@@ -19,7 +19,7 @@ driver is turned on, and drops it when no driver that is on needs it any more
 its drivers are when the board is chosen; the licenses are still accepted
 when the image is built.
 
-The entries are `rtl8822b/`, `intelax211/`, `intelbt/`, `i915/`, `brcmbt/`,
+The entries are `rtl8822b/`, `intelax211/`, `intelbt/`, `i915/`, `xe/`, `brcmbt/`,
 `bcm43455/`, `nvidia-gsp/`, `powervr/`, `intelmid64-powervr/`, `wave511/`, `mali-csf/`, and `amlogic-s7d/`; future
 RTL8822C support owns a separate `rtl8822c/` entry. RTL8822B uses its frozen GitHub
 acquisition mirror. AX211 uses the official `linux-firmware` tag `20260410`
@@ -35,7 +35,19 @@ together with the complete `LICENSE.i915`, WHENCE, and
 manifest. `LICENSE.i915` permits redistribution of the unmodified binaries
 only, with its notice, so these bytes belong to this package and not to the
 kernel. Its focused check is
-`plan/ws233/tests/run-i915-firmware-package-test.sh`. `intelbt/` (package
+`plan/ws233/tests/run-i915-firmware-package-test.sh`. `xe/` (package
+`xe-firmware`) uses the same official commit and installs every firmware file
+the xe driver names: for Lunar Lake the GuC, HuC and GSC images below
+`/lib/firmware/xe/` (`lnl_guc_70.bin`, GuC 70.60.0; `lnl_huc.bin`, HuC 9.4.13;
+`lnl_gsc_1.bin`, GSC 104.0.5) and the display DMC `/lib/firmware/i915/xe2lpd_dmc.bin`
+(v2.29); for Meteor Lake and Arrow Lake `/lib/firmware/i915/mtl_guc_70.bin`
+(GuC 70.53.0), `mtl_huc_gsc.bin` (HuC 8.5.4), `mtl_gsc_1.bin` (GSC 102.1.15)
+and `mtl_dmc.bin` (DMC 2.23). None of these names is installed by
+`i915-firmware`. The Lunar Lake GuC, HuC and GSC files are under `LICENSE.xe`
+and the other five under `LICENSE.i915`; the package installs both licenses,
+WHENCE and its manifest, and asks about each license once. Both licenses
+permit redistribution of the unmodified binaries only and forbid reverse
+engineering. `intelbt/` (package
 `intelbt-firmware`) uses the same official commit and installs the whole
 Solar block of WHENCE (`BT_Solar_REL82122_23.50.26053.82122`): the three
 `intel/ibt-*-0041.{sfi,ddc}` pairs that bluetoothd loads into an AX211's

@@ -59,6 +59,9 @@ static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION;
 
 #define SYSCTL_NAME_MAX 64U
 
+/* The most drivers whose held devices hw.gpu.start answers for. */
+#define GPU_START_DRIVERS_MAX	4U
+
 struct sysctl_leaf {
 	int oid[3];
 	unsigned oidlen;
@@ -127,14 +130,16 @@ static struct spinlock hostname_lock;
 static atomic_uint_t gpu_attaching;
 
 /*
- * The operations behind hw.gpu.start, or NULL while no driver offers a
- * start root can ask for.
+ * The operations behind hw.gpu.start, one table per driver that offers a
+ * start root can ask for, and how many of the slots are used.
  *
- * A driver installs them once on the boot thread while it registers, before
- * user space runs, so a sysctl call never sees the pointer change.  They
- * stay for the whole kernel lifetime.
+ * Each driver adds its table once on the boot thread while it registers,
+ * before user space runs, so a sysctl call never sees the list change.  The
+ * tables stay for the whole kernel lifetime; zero used slots means no driver
+ * holds devices.
  */
-static const struct kern_gpu_start_ops *gpu_start_ops;
+static const struct kern_gpu_start_ops *gpu_start_ops[GPU_START_DRIVERS_MAX];
+static unsigned gpu_start_ops_count;
 
 /*
  * The operations behind hw.tryboot, or NULL on a board without a trial
@@ -145,8 +150,8 @@ static const struct kern_tryboot_ops *tryboot_ops;
 
 /*
  * The function behind hw.gpu.powervr.stages, or NULL without the driver.
- * Installed once on the boot thread before user space runs, like
- * gpu_start_ops.
+ * Installed once on the boot thread before user space runs, like the
+ * tables in gpu_start_ops.
  */
 static kern_gpu_stages_read_t gpu_stages_read;
 
@@ -325,14 +330,30 @@ kern_usb_trace(
 }
 
 /*
- * Installs the operations behind hw.gpu.start.
+ * Adds a driver's operations to those behind hw.gpu.start.
  */
 void
 kern_gpu_start_ops_set(
 	const struct kern_gpu_start_ops *ops)
 {
+	unsigned index;
+
+	/* A driver that registers twice keeps its one place. */
+	for (index = 0U; index < gpu_start_ops_count; index++) {
+		if (gpu_start_ops[index] == ops)
+			return;
+	}
+
+	/* A driver past the limit is left out; its devices then start by themselves only. */
+	if (gpu_start_ops_count >= GPU_START_DRIVERS_MAX) {
+		kern_logf("sysctl: hw.gpu.start: more than %u drivers hold devices; one is left out\n",
+		    GPU_START_DRIVERS_MAX);
+		return;
+	}
+
 	/* Publishes the driver's operations for every later sysctl call. */
-	gpu_start_ops = ops;
+	gpu_start_ops[gpu_start_ops_count] = ops;
+	gpu_start_ops_count++;
 }
 
 /*
@@ -1293,6 +1314,10 @@ sysctl_gpu_start(
 {
 	uint64_t request;
 	uint64_t held;
+	uint64_t driver_held;
+	unsigned index;
+	unsigned started;
+	int first_error;
 	int error;
 
 	/* A length without a value asks for nothing that can be written. */
@@ -1314,20 +1339,41 @@ sysctl_gpu_start(
 		if (request != 1U)
 			return EINVAL;
 
+		/*
+		 * Hands the held devices to the start of each driver that holds
+		 * some.  Every such driver is asked even when an earlier one
+		 * fails, and the first failure is the answer.
+		 */
+		started = 0U;
+		first_error = 0;
+		for (index = 0U; index < gpu_start_ops_count; index++) {
+			/* A driver that holds nothing is not asked. */
+			driver_held = gpu_start_ops[index]->held();
+			if (driver_held == 0U)
+				continue;
+
+			/* Starts this driver's held devices. */
+			started++;
+			error = gpu_start_ops[index]->start();
+			if (error != 0 && first_error == 0)
+				first_error = error;
+		}
+
 		/* Without a driver that holds devices there is nothing to start. */
-		if (gpu_start_ops == NULL)
+		if (started == 0U)
 			return ENODEV;
 
-		/* Hands the held devices to the driver's start. */
-		error = gpu_start_ops->start();
-		if (error != 0)
-			return error;
+		/* Reports the first driver's refusal. */
+		if (first_error != 0)
+			return first_error;
 	}
 
-	/* Counts the devices still held; without a driver none is. */
+	/* Counts the devices still held by every driver; without a driver none is. */
 	held = 0U;
-	if (gpu_start_ops != NULL)
-		held = gpu_start_ops->held();
+	for (index = 0U; index < gpu_start_ops_count; index++) {
+		driver_held = gpu_start_ops[index]->held();
+		held += driver_held;
+	}
 
 	/* Reports the count to a caller that asked for it. */
 	error = sysctl_output(oldp, oldlenp, &held, sizeof(held));

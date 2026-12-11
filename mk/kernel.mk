@@ -614,6 +614,18 @@ KERN_SOURCES += \
 KERN_MANPAGES += i915
 endif
 
+# [Intel xe GPU Driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_PCI_XE)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_XE=1
+KERN_SOURCES += \
+	src/drivers/gpu/xe/xe.c \
+	src/drivers/gpu/xe/device.c \
+	src/drivers/gpu/xe/gt.c \
+	src/drivers/gpu/xe/irq.c \
+	src/drivers/gpu/xe/mmio.c \
+	src/drivers/gpu/xe/platform.c
+endif
+
 # [NVIDIA RTX GPU Driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_PCI_NVRTX)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_NVRTX=1
