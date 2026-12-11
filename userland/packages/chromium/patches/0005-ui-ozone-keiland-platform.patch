@@ -53,7 +53,7 @@
  GLOzone* HeadlessSurfaceFactory::GetGLOzone(
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/BUILD.gn
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,76 @@
 +# Copyright 2026 The Chromium Authors and zedBSD Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -69,6 +69,8 @@
 +  sources = [
 +    "client_native_pixmap_factory_keiland.cc",
 +    "client_native_pixmap_factory_keiland.h",
++    "keiland_clipboard.cc",
++    "keiland_clipboard.h",
 +    "keiland_event_reader.cc",
 +    "keiland_event_reader.h",
 +    "keiland_file_chooser.cc",
@@ -1860,13 +1862,14 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1776 @@
+@@ -0,0 +1,1782 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ui/ozone/platform/keiland/keiland_window.h"
 +
++#include "ui/ozone/platform/keiland/keiland_clipboard.h"
 +#include "ui/ozone/platform/keiland/keiland_file_chooser.h"
 +#include "ui/ozone/platform/keiland/keiland_input_method_context.h"
 +#include "ui/ozone/platform/keiland/keiland_titlebar.h"
@@ -2921,6 +2924,11 @@
 +    case KL_WINDOW_CLOSE:
 +      delegate_->OnCloseRequest();
 +      break;
++    case KL_WINDOW_SELECTION:
++      if (KeilandClipboard* clipboard = manager_->GetClipboard()) {
++        clipboard->OnSelectionChanged(input.code, input.pressed != 0);
++      }
++      break;
 +    case KL_WINDOW_TEXT_PREEDIT:
 +      if (text_input_client_) {
 +        text_input_client_->OnPreedit(input.text, input.begin, input.end);
@@ -3639,7 +3647,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.h
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,250 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3746,6 +3754,10 @@
 +  void PresentFrame(const gfx::Size& size, const std::vector<uint32_t>& pixels);
 +
 +  gfx::AcceleratedWidget widget() const { return widget_; }
++  // The libkeiland window (a toplevel's; nullptr for a subsurface), and
++  // whether it has the keyboard's focus.
++  kl_window* keiland_window() const { return window_; }
++  bool is_active() const { return active_; }
 +  base::WeakPtr<KeilandWindow> AsWeakPtr() {
 +    return weak_ptr_factory_.GetWeakPtr();
 +  }
@@ -3888,7 +3900,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.cc
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,212 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3957,6 +3969,28 @@
 +    }
 +  }
 +  return nullptr;
++}
++
++std::vector<KeilandWindow*> KeilandWindowManager::GetToplevelWindows() {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  base::AutoLock hold(lock_);
++  std::vector<KeilandWindow*> toplevels;
++  for (const auto& [widget, entry] : windows_) {
++    if (entry.window && !entry.window->is_subsurface()) {
++      toplevels.push_back(entry.window.get());
++    }
++  }
++  return toplevels;
++}
++
++void KeilandWindowManager::SetClipboard(KeilandClipboard* clipboard) {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  clipboard_ = clipboard;
++}
++
++KeilandClipboard* KeilandWindowManager::GetClipboard() const {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  return clipboard_.get();
 +}
 +
 +void KeilandWindowManager::SetOverlayCaps(gfx::AcceleratedWidget widget,
@@ -4081,7 +4115,7 @@
 +}  // namespace ui
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window_manager.h
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,155 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4109,6 +4143,7 @@
 +
 +namespace ui {
 +
++class KeilandClipboard;
 +class KeilandWindow;
 +
 +// The windows of the process, by widget.  The window's thread adds and
@@ -4132,8 +4167,14 @@
 +  void RemoveWindow(gfx::AcceleratedWidget widget);
 +  KeilandWindow* GetWindow(gfx::AcceleratedWidget widget);
 +  KeilandWindow* GetFirstToplevelWindow();
++  std::vector<KeilandWindow*> GetToplevelWindows();
 +  void SetCaptureWindow(KeilandWindow* window);
 +  KeilandWindow* GetCaptureWindow() const;
++
++  // On the window's thread: the platform's clipboard, which hears the
++  // windows' selections (nullptr before it is made and after it goes).
++  void SetClipboard(KeilandClipboard* clipboard);
++  KeilandClipboard* GetClipboard() const;
 +
 +  // On any thread: the window's connection and surface, false when the
 +  // widget is not a window of this process.
@@ -4224,6 +4265,7 @@
 +  std::vector<std::vector<uint32_t>> free_pixel_buffers_ GUARDED_BY(lock_);
 +  gfx::AcceleratedWidget next_widget_ = 1;
 +  raw_ptr<KeilandWindow> capture_window_ = nullptr;
++  raw_ptr<KeilandClipboard> clipboard_ = nullptr;
 +};
 +
 +}  // namespace ui
@@ -4231,7 +4273,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_WINDOW_MANAGER_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/ozone_platform_keiland.cc
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,334 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4256,6 +4298,7 @@
 +#include "ui/gfx/switches.h"
 +#include "ui/ozone/common/bitmap_cursor_factory.h"
 +#include "ui/ozone/common/stub_overlay_manager.h"
++#include "ui/ozone/platform/keiland/keiland_clipboard.h"
 +#include "ui/ozone/platform/keiland/keiland_input_method_context.h"
 +#include "ui/ozone/platform/keiland/keiland_screen.h"
 +#include "ui/ozone/platform/keiland/keiland_surface_factory.h"
@@ -4459,6 +4502,9 @@
 +      override {
 +    return nullptr;
 +  }
++  PlatformClipboard* GetPlatformClipboard() override {
++    return clipboard_.get();
++  }
 +  std::unique_ptr<PlatformScreen> CreateScreen() override {
 +    return std::make_unique<KeilandScreen>();
 +  }
@@ -4502,6 +4548,7 @@
 +        window_manager_.get());
 +    surface_factory_ =
 +        std::make_unique<KeilandSurfaceFactory>(window_manager_.get());
++    clipboard_ = std::make_unique<KeilandClipboard>(window_manager_.get());
 +    if (!PlatformEventSource::GetInstance()) {
 +      platform_event_source_ = std::make_unique<KeilandPlatformEventSource>();
 +    }
@@ -4544,6 +4591,8 @@
 + private:
 +  std::unique_ptr<KeyboardLayoutEngine> keyboard_layout_engine_;
 +  std::unique_ptr<KeilandWindowManager> window_manager_;
++  // After the manager: it goes first, and tells the manager.
++  std::unique_ptr<KeilandClipboard> clipboard_;
 +  std::unique_ptr<KeilandSurfaceFactory> surface_factory_;
 +  std::unique_ptr<PlatformEventSource> platform_event_source_;
 +  std::unique_ptr<CursorFactory> cursor_factory_;
@@ -5069,3 +5118,292 @@
 +}  // namespace ui
 +
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_FILE_CHOOSER_H_
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_clipboard.h
+@@ -0,0 +1,79 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_KEILAND_KEILAND_CLIPBOARD_H_
++#define UI_OZONE_PLATFORM_KEILAND_KEILAND_CLIPBOARD_H_
++
++#include <string>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "ui/ozone/public/platform_clipboard.h"
++
++struct kl_window;
++
++namespace ui {
++
++class KeilandWindowManager;
++
++// The desktop's clipboard and primary selection, through the libkeiland
++// windows' own (kl_window_copy, kl_window_paste, kl_window_select,
++// kl_window_paste_primary).  Each window has a Wayland connection of its
++// own, so a copy is made the selection of the window with the keyboard's
++// focus (the first toplevel window when none has it), with that window's
++// last input as its serial.  Only text is exchanged with other programs
++// (UTF-8, as "text/plain;charset=utf-8" and "text/plain"); while one of
++// this process's windows owns a selection, ClipboardOzone answers reads
++// from what it offered, of every type.  A paste from another program waits
++// on the window's thread until that program has written the text (at most
++// libkeiland's limit of 2 seconds).  All of it runs on the windows' thread.
++class KeilandClipboard : public PlatformClipboard {
++ public:
++  explicit KeilandClipboard(KeilandWindowManager* manager);
++
++  KeilandClipboard(const KeilandClipboard&) = delete;
++  KeilandClipboard& operator=(const KeilandClipboard&) = delete;
++
++  ~KeilandClipboard() override;
++
++  // PlatformClipboard:
++  void OfferClipboardData(ClipboardBuffer buffer,
++                          const DataMap& data_map) override;
++  void RequestClipboardData(ClipboardBuffer buffer,
++                            const std::string& mime_type,
++                            RequestDataClosure callback) override;
++  void GetAvailableMimeTypes(ClipboardBuffer buffer,
++                             GetMimeTypesClosure callback) override;
++  void IsSelectionOwner(ClipboardBuffer buffer,
++                        IsSelectionOwnerClosure callback) override;
++  void SetClipboardDataChangedCallback(
++      ClipboardDataChangedCallback callback) override;
++  bool IsSelectionBufferAvailable() const override;
++
++  // A window's KL_WINDOW_SELECTION input: the clipboard or the primary
++  // selection (KL_SELECTION_*) changed, and whether it has text.
++  void OnSelectionChanged(unsigned which, bool has_text);
++
++ private:
++  // The window a copy is made from: the focused toplevel, else the first.
++  kl_window* CopyWindow() const;
++
++  // The window a paste is read through: the focused toplevel when it can
++  // paste, else another toplevel that can; nullptr when none can.
++  kl_window* PasteWindow(ClipboardBuffer buffer) const;
++
++  // Whether the buffer's text can be pasted.
++  bool HasText(ClipboardBuffer buffer) const;
++
++  raw_ptr<KeilandWindowManager> manager_;
++  ClipboardDataChangedCallback changed_;
++
++  // Whether the primary selection has text, as the windows last told
++  // (libkeiland tells no more of the primary selection's offer).
++  bool primary_has_text_ = false;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_CLIPBOARD_H_
+--- /dev/null
++++ b/ui/ozone/platform/keiland/keiland_clipboard.cc
+@@ -0,0 +1,204 @@
++// Copyright 2026 The Chromium Authors and zedBSD Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/keiland/keiland_clipboard.h"
++
++#include <keiland/keiland_window.h>
++
++#include <utility>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "base/memory/ref_counted_memory.h"
++#include "ui/ozone/platform/keiland/keiland_window.h"
++#include "ui/ozone/platform/keiland/keiland_window_manager.h"
++
++namespace ui {
++
++namespace {
++
++// The text types, as other programs offer and take them first, then the
++// ones Chromium also writes text under (X11's names).
++constexpr const char* kTextTypes[] = {
++    "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT",
++};
++
++// The types a paste from another program is told to have.
++constexpr const char kTypeUtf8[] = "text/plain;charset=utf-8";
++constexpr const char kTypePlain[] = "text/plain";
++
++// The most text a paste takes, in bytes (libkeiland's limit of a drop's
++// text).
++constexpr size_t kPasteMax = 16U * 1024U * 1024U;
++
++bool IsTextType(const std::string& mime_type) {
++  for (const char* type : kTextTypes) {
++    if (mime_type == type) {
++      return true;
++    }
++  }
++  return false;
++}
++
++unsigned SelectionOf(ClipboardBuffer buffer) {
++  return buffer == ClipboardBuffer::kSelection ? KL_SELECTION_PRIMARY
++                                               : KL_SELECTION_CLIPBOARD;
++}
++
++}  // namespace
++
++KeilandClipboard::KeilandClipboard(KeilandWindowManager* manager)
++    : manager_(manager) {
++  manager_->SetClipboard(this);
++}
++
++KeilandClipboard::~KeilandClipboard() {
++  manager_->SetClipboard(nullptr);
++}
++
++void KeilandClipboard::OfferClipboardData(ClipboardBuffer buffer,
++                                          const DataMap& data_map) {
++  kl_window* window = CopyWindow();
++  if (!window) {
++    return;
++  }
++
++  // The text, under the first of its types; data of no text is offered as
++  // an empty text, so that this process owns the selection and keeps
++  // answering its own reads of every type.
++  const char* text = "";
++  size_t length = 0;
++  for (const char* type : kTextTypes) {
++    auto it = data_map.find(type);
++    if (it != data_map.end() && it->second) {
++      text = reinterpret_cast<const char*>(it->second->data());
++      length = it->second->size();
++      break;
++    }
++  }
++
++  if (buffer == ClipboardBuffer::kSelection) {
++    kl_window_select(window, text, length);
++  } else {
++    kl_window_copy(window, text, length);
++  }
++}
++
++void KeilandClipboard::RequestClipboardData(ClipboardBuffer buffer,
++                                            const std::string& mime_type,
++                                            RequestDataClosure callback) {
++  // Only text comes from other programs.
++  kl_window* window = IsTextType(mime_type) ? PasteWindow(buffer) : nullptr;
++  if (!window) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++
++  // The text, read through the window (it waits for the other program).
++  std::vector<uint8_t> text(kPasteMax);
++  char* room = reinterpret_cast<char*>(text.data());
++  size_t length = buffer == ClipboardBuffer::kSelection
++                      ? kl_window_paste_primary(window, room, text.size())
++                      : kl_window_paste(window, room, text.size());
++  if (length == 0U) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  auto data = base::MakeRefCounted<base::RefCountedBytes>(
++      base::span<const uint8_t>(text).first(length));
++  std::move(callback).Run(data);
++}
++
++void KeilandClipboard::GetAvailableMimeTypes(ClipboardBuffer buffer,
++                                             GetMimeTypesClosure callback) {
++  std::vector<std::string> types;
++  if (HasText(buffer)) {
++    types.emplace_back(kTypeUtf8);
++    types.emplace_back(kTypePlain);
++  }
++  std::move(callback).Run(types);
++}
++
++void KeilandClipboard::IsSelectionOwner(ClipboardBuffer buffer,
++                                        IsSelectionOwnerClosure callback) {
++  // Owned while any of this process's windows is the selection's source.
++  const unsigned which = SelectionOf(buffer);
++  bool owner = false;
++  for (KeilandWindow* window : manager_->GetToplevelWindows()) {
++    kl_window* own = window->keiland_window();
++    if (own && kl_window_selection_own(own, which)) {
++      owner = true;
++      break;
++    }
++  }
++  std::move(callback).Run(owner);
++}
++
++void KeilandClipboard::SetClipboardDataChangedCallback(
++    ClipboardDataChangedCallback callback) {
++  changed_ = std::move(callback);
++}
++
++bool KeilandClipboard::IsSelectionBufferAvailable() const {
++  return true;
++}
++
++void KeilandClipboard::OnSelectionChanged(unsigned which, bool has_text) {
++  ClipboardBuffer buffer = ClipboardBuffer::kCopyPaste;
++  if (which == KL_SELECTION_PRIMARY) {
++    primary_has_text_ = has_text;
++    buffer = ClipboardBuffer::kSelection;
++  } else if (which != KL_SELECTION_CLIPBOARD) {
++    return;
++  }
++  if (changed_) {
++    changed_.Run(buffer);
++  }
++}
++
++kl_window* KeilandClipboard::CopyWindow() const {
++  kl_window* first = nullptr;
++  for (KeilandWindow* window : manager_->GetToplevelWindows()) {
++    kl_window* own = window->keiland_window();
++    if (!own) {
++      continue;
++    }
++    if (window->is_active()) {
++      return own;
++    }
++    if (!first) {
++      first = own;
++    }
++  }
++  return first;
++}
++
++kl_window* KeilandClipboard::PasteWindow(ClipboardBuffer buffer) const {
++  // The primary selection's offer is not told; the focused window's is
++  // read.
++  if (buffer == ClipboardBuffer::kSelection) {
++    return primary_has_text_ ? CopyWindow() : nullptr;
++  }
++
++  kl_window* other = nullptr;
++  for (KeilandWindow* window : manager_->GetToplevelWindows()) {
++    kl_window* own = window->keiland_window();
++    if (!own || !kl_window_can_paste(own)) {
++      continue;
++    }
++    if (window->is_active()) {
++      return own;
++    }
++    if (!other) {
++      other = own;
++    }
++  }
++  return other;
++}
++
++bool KeilandClipboard::HasText(ClipboardBuffer buffer) const {
++  return PasteWindow(buffer) != nullptr;
++}
++
++}  // namespace ui
