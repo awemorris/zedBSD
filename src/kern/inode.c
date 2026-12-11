@@ -2257,16 +2257,26 @@ inode_rmdir_locked(
 		return EBUSY;
 	}
 
-	inode_release(target);
 	if (i->i_op != NULL && i->i_op->rmdir != NULL)
 		error = i->i_op->rmdir(i, n);
 	else
 		error = EOPNOTSUPP;
 	if (error == 0) {
 		namecache_remove(i, n);
+
+		/*
+		 * Forgets the entries the removed directory is in, as directory
+		 * or as child: an entry holds both inodes, so one under it (its
+		 * "..", which a rename's ancestry walk looks up) would keep it
+		 * and its parent from being reclaimed until evicted.
+		 */
+		namecache_purge_inode(target);
 		inode_dir_changed(i);
 		inode_touch(i, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 	}
+
+	/* The removed directory is reclaimed when its last holder lets go. */
+	inode_release(target);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -2293,6 +2303,7 @@ inode_rename_locked(
 {
 	struct inode *source;
 	struct inode *target;
+	struct inode *replaced;
 	struct backing_mutation_guard source_guard;
 	struct backing_mutation_guard target_guard;
 	int target_guarded;
@@ -2300,6 +2311,7 @@ inode_rename_locked(
 	int ancestor;
 
 	target_guarded = 0;
+	replaced = NULL;
 
 	/* A rename never crosses a mount or touches a read-only one. */
 	if (od == NULL || on == NULL || nd == NULL || nn == NULL ||
@@ -2405,7 +2417,8 @@ inode_rename_locked(
 			return EISDIR;
 		}
 
-		inode_release(target);
+		/* Keeps the replaced target until its cache entries are forgotten. */
+		replaced = target;
 	} else if (error != ENOENT) {
 		backing_mutation_end(&source_guard);
 		inode_release(source);
@@ -2423,9 +2436,19 @@ inode_rename_locked(
 		inode_dir_changed(od);
 		if (!inode_same(nd, od))
 			inode_dir_changed(nd);
-		/* A directory's visible ".." entry changes on reparenting. */
-		if (source->i_type == INODE_DIR && !inode_same(od, nd))
+
+		/*
+		 * A directory's visible ".." entry changes on reparenting; its
+		 * cached ".." would hold the old parent until evicted.
+		 */
+		if (source->i_type == INODE_DIR && !inode_same(od, nd)) {
+			namecache_purge_inode(source);
 			inode_dir_changed(source);
+		}
+
+		/* A replaced directory is gone: its entries would keep it and its parent. */
+		if (replaced != NULL && replaced->i_type == INODE_DIR)
+			namecache_purge_inode(replaced);
 		inode_touch(od, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 		if (!inode_same(nd, od))
 			inode_touch(nd, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
@@ -2433,6 +2456,8 @@ inode_rename_locked(
 
 	if (target_guarded)
 		backing_mutation_end(&target_guard);
+	if (replaced != NULL)
+		inode_release(replaced);
 	backing_mutation_end(&source_guard);
 	inode_release(source);
 
