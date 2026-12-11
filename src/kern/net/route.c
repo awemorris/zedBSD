@@ -69,7 +69,7 @@ static int sockaddr_address(const struct sockaddr *address, uint32_t *result);
 static void set_sockaddr(struct sockaddr *address, uint32_t value);
 static int route_delete_request(uint32_t network, uint32_t netmask, struct net_device *device);
 static int route_lookup_matching(uint32_t destination, const struct net_device *device, struct net_route *result);
-static bool route_better(const struct net_route *candidate, unsigned prefix, const struct net_route *best, unsigned best_prefix);
+static bool route_better(const struct net_route *candidate, unsigned prefix, int usable, const struct net_route *best, unsigned best_prefix, int best_usable);
 static unsigned route_device_rank(const struct net_device *device);
 
 /*
@@ -362,8 +362,9 @@ route_lookup_device_ref(
  *
  * The routes of the interface that holds the source are asked first, so
  * that an answer leaves by the interface its question reached; when that
- * interface has none to the destination, or the source is no longer any
- * interface's (or is unspecified), every route is asked.
+ * interface has none to the destination, is not up and running, or the
+ * source is no longer any interface's (or is unspecified), every route is
+ * asked.
  */
 int
 route_lookup_source_ref(
@@ -381,6 +382,12 @@ route_lookup_source_ref(
 		error = inet_address_ifindex(source, &ifindex);
 		if (error == 0)
 			owner = net_device_find_by_index_ref(ifindex);
+	}
+
+	/* An interface that cannot send is not asked first. */
+	if (owner != NULL && !net_device_running(owner)) {
+		net_device_release(owner);
+		owner = NULL;
 	}
 
 	/* A route of that interface, when it has one to the destination. */
@@ -711,10 +718,13 @@ route_lookup_matching(
 	unsigned best_index;
 	unsigned index;
 	unsigned prefix;
+	int best_usable;
+	int usable;
 	int live;
 
 	best = NULL;
 	best_prefix = 0;
+	best_usable = 0;
 
 	/* Rejects a missing result. */
 	if (result == NULL)
@@ -726,8 +736,12 @@ route_lookup_matching(
 	 * lookup runs twice, and a reference taken and dropped on each route
 	 * that matches costs two passes through the device registry's lock
 	 * apiece.  A best route whose device is going away falls back to the
-	 * full search below.  Between equal prefixes a wired device's route
-	 * wins over a Wi-Fi device's, then the one earlier in the table.
+	 * full search below.  A route through a device that is up and running
+	 * wins over one through a device that is not, whatever their prefixes
+	 * (an interface taken down keeps its routes, and two interfaces on one
+	 * subnet both have its route); then the longer prefix; between equal
+	 * prefixes a wired device's route wins over a Wi-Fi device's, then the
+	 * one earlier in the table.
 	 */
 	enabled = route_lock();
 	best_index = ROUTE_MAX;
@@ -739,12 +753,14 @@ route_lookup_matching(
 			continue;
 		prefix = 0;
 		(void)mask_prefix(routes[index].netmask, &prefix);
+		usable = net_device_running(routes[index].device);
 		better = true;
 		if (best_index != ROUTE_MAX)
-			better = route_better(&routes[index], prefix, &routes[best_index], best_prefix);
+			better = route_better(&routes[index], prefix, usable, &routes[best_index], best_prefix, best_usable);
 		if (better) {
 			best_index = index;
 			best_prefix = prefix;
+			best_usable = usable;
 		}
 	}
 
@@ -758,8 +774,9 @@ route_lookup_matching(
 		}
 	}
 
-	/* Keeps the matching live route with the longest prefix, the wired one between equals. */
+	/* Keeps the matching live route the same order prefers. */
 	best_prefix = 0;
+	best_usable = 0;
 	for (index = 0; index < ROUTE_MAX; index++) {
 		prefix = 0;
 		if (!route_used[index] ||
@@ -770,14 +787,16 @@ route_lookup_matching(
 		if (!net_device_ref_live(routes[index].device))
 			continue;
 		(void)mask_prefix(routes[index].netmask, &prefix);
+		usable = net_device_running(routes[index].device);
 		better = true;
 		if (best != NULL)
-			better = route_better(&routes[index], prefix, best, best_prefix);
+			better = route_better(&routes[index], prefix, usable, best, best_prefix, best_usable);
 		if (better) {
 			if (best != NULL)
 				net_device_release(best->device);
 			best = &routes[index];
 			best_prefix = prefix;
+			best_usable = usable;
 		} else {
 			net_device_release(routes[index].device);
 		}
@@ -798,19 +817,28 @@ route_lookup_matching(
 }
 
 /*
- * Tells whether a matching route (prefix: its length) is to be chosen over
- * the best one found so far: a longer prefix, or the same one through a
- * device that ranks before the best one's.
+ * Tells whether a matching route (prefix: its length; usable: its device is
+ * up and running) is to be chosen over the best one found so far: a route
+ * that can send over one that cannot, then a longer prefix, then the same
+ * prefix through a device that ranks before the best one's.
  */
 static bool
 route_better(
 	const struct net_route *candidate,
 	unsigned prefix,
+	int usable,
 	const struct net_route *best,
-	unsigned best_prefix)
+	unsigned best_prefix,
+	int best_usable)
 {
 	unsigned candidate_rank;
 	unsigned best_rank;
+
+	/* A device that can send beats one that is down or without carrier. */
+	if (usable && !best_usable)
+		return true;
+	if (!usable && best_usable)
+		return false;
 
 	/* The longer prefix is the more specific route. */
 	if (prefix > best_prefix)
