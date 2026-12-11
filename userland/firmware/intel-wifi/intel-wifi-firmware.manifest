@@ -1,12 +1,15 @@
 # zedBSD optional firmware package manifest
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
-package=intelax211-firmware
+package=intel-wifi-firmware
 package-version=89.735b75a4.0
 installed-firmware=/lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode
 installed-pnvm=/lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm
-installed-license=/usr/share/licenses/intelax211-firmware/LICENCE.iwlwifi_firmware
-installed-whence=/usr/share/licenses/intelax211-firmware/WHENCE
+installed-firmware-8265=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
+installed-firmware-9260=/lib/firmware/intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode
+installed-firmware-9560=/lib/firmware/intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode
+installed-license=/usr/share/licenses/intel-wifi-firmware/LICENCE.iwlwifi_firmware
+installed-whence=/usr/share/licenses/intel-wifi-firmware/WHENCE
 
 acquisition-repository=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
 acquisition-tag=20260410
@@ -20,6 +23,18 @@ acquisition-firmware-sha256=c569c4b0ffe2054a1cedd5affccff2da8515325eeb23f788c7ab
 acquisition-pnvm-path=intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm
 acquisition-pnvm-size=55176
 acquisition-pnvm-sha256=efa9726d4a9d44b83fc9a14cedcf306a4e439e9de919802eb9e92df4ec032b2a
+acquisition-firmware-8265-path=intel/iwlwifi/iwlwifi-8265-36.ucode
+acquisition-firmware-8265-size=2432528
+acquisition-firmware-8265-sha256=1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56
+acquisition-firmware-8265-version=36.c8e8e144.0
+acquisition-firmware-9260-path=intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode
+acquisition-firmware-9260-size=1490508
+acquisition-firmware-9260-sha256=05f4c12514fddfd56fea660b3d2eb6b6e6f4a87a324d5d40464050312ddca911
+acquisition-firmware-9260-version=46.7e3e4b69.0
+acquisition-firmware-9560-path=intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode
+acquisition-firmware-9560-size=1519568
+acquisition-firmware-9560-sha256=9a0c5d938646942f9798e6212579c25771e4bb44301cd409b82abe361ca2c3e0
+acquisition-firmware-9560-version=46.7e3e4b69.0
 acquisition-license-path=LICENCE.iwlwifi_firmware
 acquisition-license-size=2046
 acquisition-license-sha256=16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5

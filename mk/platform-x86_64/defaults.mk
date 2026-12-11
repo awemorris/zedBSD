@@ -315,7 +315,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	wallpapers\
 	xserver \
 	i915-firmware \
-	intelax211-firmware \
+	intel-wifi-firmware \
 	intelbt-firmware \
 	nvidia-gsp-firmware \
 	amd-navi-firmware \

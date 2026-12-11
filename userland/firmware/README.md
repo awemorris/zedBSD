@@ -19,7 +19,7 @@ driver is turned on, and drops it when no driver that is on needs it any more
 its drivers are when the board is chosen; the licenses are still accepted
 when the image is built.
 
-The entries are `rtl8822b/`, `intelax211/`, `intelbt/`, `i915/`, `xe/`, `brcmbt/`,
+The entries are `rtl8822b/`, `intel-wifi/`, `intelbt/`, `i915/`, `xe/`, `brcmbt/`,
 `bcm43455/`, `nvidia-gsp/`, `powervr/`, `intelmid64-powervr/`, `wave511/`, `mali-csf/`, and `amlogic-s7d/`; future
 RTL8822C support owns a separate `rtl8822c/` entry. RTL8822B uses its frozen GitHub
 acquisition mirror. AX211 uses the official `linux-firmware` tag `20260410`
