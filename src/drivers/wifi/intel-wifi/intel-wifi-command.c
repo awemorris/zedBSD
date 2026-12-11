@@ -29,18 +29,19 @@ static int iwifi_command_inactive_handle_result(const struct intel_wifi_command_
 int
 drv_intel_wifi_command_transaction_init(
 	struct intel_wifi_command_transaction *transaction,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
 	size_t max_pending,
 	uint32_t hardware_epoch)
 {
 	size_t pending;
+	int ready;
 
 	/*
 	 * Refuses missing objects, an unset epoch and a pending limit out of
 	 * range.
 	 */
 	if (transaction == NULL ||
-	    transport == NULL ||
+	    trans == NULL ||
 	    hardware_epoch == 0U ||
 	    max_pending == 0U ||
 	    max_pending > INTEL_WIFI_COMMAND_MAX_PENDING) {
@@ -51,20 +52,18 @@ drv_intel_wifi_command_transaction_init(
 	 * Refuses a command ring that is not set up, or that holds a prepared
 	 * command.
 	 */
-	if (!transport->rings_initialized ||
-	    transport->command_prepared ||
-	    transport->command_reset_required) {
+	ready = drv_intel_wifi_trans_command_ring_ready(trans);
+	if (!ready)
 		return INTEL_WIFI_COMMAND_INVALID;
-	}
 
 	/* Refuses a command ring that still holds commands. */
-	pending = drv_intel_wifi_trans_gen2_command_pending_count(transport);
+	pending = drv_intel_wifi_trans_command_pending_count(trans);
 	if (pending != 0U)
 		return INTEL_WIFI_COMMAND_INVALID;
 
 	/* Binds the transaction to the ring; handle generations start at 1. */
 	kern_memset(transaction, 0, sizeof(*transaction));
-	transaction->transport = transport;
+	transaction->trans = trans;
 	transaction->max_pending = max_pending;
 	transaction->next_generation = 1U;
 	transaction->hardware_epoch = hardware_epoch;
@@ -160,24 +159,15 @@ drv_intel_wifi_command_submit(
 		return INTEL_WIFI_COMMAND_FULL;
 
 	/*
-	 * Prepares the command in its slot, inline or through the external
-	 * buffer.
+	 * Prepares the command in its slot; the transport chooses how the
+	 * payload reaches the device.
 	 */
-	if (request->payload_length <=
-	    INTEL_WIFI_COMMAND_INLINE_PAYLOAD_SIZE) {
-		result = drv_intel_wifi_trans_gen2_command_prepare_inline(
-			transaction->transport, &request->command,
-			request->payload, request->payload_length,
-			&submitted.token);
-	} else {
-		result = drv_intel_wifi_trans_gen2_command_prepare_external(
-			transaction->transport, &request->command,
-			request->payload, request->payload_length,
-			&submitted.token);
-	}
+	result = drv_intel_wifi_trans_command_prepare(
+		transaction->trans, &request->command, request->payload,
+		request->payload_length, &submitted.token);
 
 	/* Reports why the command could not be prepared. */
-	if (result != INTEL_WIFI_TRANSPORT_OK) {
+	if (result != INTEL_WIFI_TRANS_OK) {
 		error = iwifi_command_prepare_result(result);
 		return error;
 	}
@@ -192,9 +182,9 @@ drv_intel_wifi_command_submit(
 		 * Undoes the prepared slot; a failed undo leaves the ring
 		 * untrusted.
 		 */
-		abort_result = drv_intel_wifi_trans_gen2_command_abort_prepared(
-			transaction->transport, &submitted.token);
-		if (abort_result != INTEL_WIFI_TRANSPORT_OK)
+		abort_result = drv_intel_wifi_trans_command_abort_prepared(
+			transaction->trans, &submitted.token);
+		if (abort_result != INTEL_WIFI_TRANS_OK)
 			transaction->poisoned = 1U;
 
 		/* Reports the disagreement as a transport failure. */
@@ -224,16 +214,16 @@ drv_intel_wifi_command_submit(
 	*handle = submitted;
 
 	/* Rings the doorbell. */
-	result = drv_intel_wifi_trans_gen2_command_publish(
-		transaction->transport, &submitted.token);
-	if (result == INTEL_WIFI_TRANSPORT_OK)
+	result = drv_intel_wifi_trans_command_publish(
+		transaction->trans, &submitted.token);
+	if (result == INTEL_WIFI_TRANS_OK)
 		return INTEL_WIFI_COMMAND_OK;
 
 	/*
 	 * An ambiguous doorbell may have reached the device: the slot stays
 	 * owned.
 	 */
-	if (result == INTEL_WIFI_TRANSPORT_AMBIGUOUS) {
+	if (result == INTEL_WIFI_TRANS_AMBIGUOUS) {
 		entry->abandoned = 1U;
 		transaction->poisoned = 1U;
 		return INTEL_WIFI_COMMAND_DOORBELL_FAILED;
@@ -243,9 +233,9 @@ drv_intel_wifi_command_submit(
 	 * A definite pre-doorbell failure may safely undo the prepared slot.  The slot
 	 * is forgotten when the undo succeeds.
 	 */
-	abort_result = drv_intel_wifi_trans_gen2_command_abort_prepared(
-		transaction->transport, &submitted.token);
-	if (abort_result == INTEL_WIFI_TRANSPORT_OK) {
+	abort_result = drv_intel_wifi_trans_command_abort_prepared(
+		transaction->trans, &submitted.token);
+	if (abort_result == INTEL_WIFI_TRANS_OK) {
 		drv_intel_wifi_scrub(entry, sizeof(*entry));
 		transaction->pending_count--;
 		return INTEL_WIFI_COMMAND_TRANSPORT_FAILED;
@@ -407,9 +397,9 @@ drv_intel_wifi_command_complete(
 		return INTEL_WIFI_COMMAND_OUT_OF_ORDER;
 
 	/* Refuses an answer that is not for the oldest pending command. */
-	transport_result = drv_intel_wifi_trans_gen2_command_oldest(
-		transaction->transport, &oldest);
-	if (transport_result != INTEL_WIFI_TRANSPORT_OK ||
+	transport_result = drv_intel_wifi_trans_command_oldest(
+		transaction->trans, &oldest);
+	if (transport_result != INTEL_WIFI_TRANS_OK ||
 	    oldest.queue != event.queue || oldest.index != event.index) {
 		return INTEL_WIFI_COMMAND_OUT_OF_ORDER;
 	}
@@ -458,9 +448,9 @@ drv_intel_wifi_command_complete(
 	}
 
 	/* Retires the slot; a failed retirement leaves the ring untrusted. */
-	transport_result = drv_intel_wifi_trans_gen2_command_complete(
-		transaction->transport, &oldest);
-	if (transport_result != INTEL_WIFI_TRANSPORT_OK) {
+	transport_result = drv_intel_wifi_trans_command_complete(
+		transaction->trans, &oldest);
+	if (transport_result != INTEL_WIFI_TRANS_OK) {
 		entry->abandoned = 1U;
 		transaction->poisoned = 1U;
 		return INTEL_WIFI_COMMAND_TRANSPORT_FAILED;
@@ -565,9 +555,9 @@ drv_intel_wifi_command_timeout_oldest(
 		return INTEL_WIFI_COMMAND_EMPTY;
 
 	/* Finds the oldest command on the ring. */
-	result = drv_intel_wifi_trans_gen2_command_oldest(
-		transaction->transport, &oldest);
-	if (result != INTEL_WIFI_TRANSPORT_OK)
+	result = drv_intel_wifi_trans_command_oldest(
+		transaction->trans, &oldest);
+	if (result != INTEL_WIFI_TRANS_OK)
 		return INTEL_WIFI_COMMAND_MALFORMED;
 
 	/* Refuses a ring whose oldest slot the transaction does not track. */
@@ -635,7 +625,7 @@ drv_intel_wifi_command_after_device_reset(
 	struct intel_wifi_command_transaction *transaction,
 	uint32_t hardware_epoch)
 {
-	size_t pending;
+	int result;
 	int valid;
 
 	/* Refuses an unusable transaction. */
@@ -650,14 +640,9 @@ drv_intel_wifi_command_after_device_reset(
 	}
 
 	/* Refuses a command ring that the reset has not emptied and cleaned. */
-	pending = drv_intel_wifi_trans_gen2_command_pending_count(
-		transaction->transport);
-	if (pending != 0U ||
-	    transaction->transport->command_prepared ||
-	    transaction->transport->command_reset_required ||
-	    !transaction->transport->command_reset_completed) {
+	result = drv_intel_wifi_trans_command_reset_take(transaction->trans);
+	if (result != INTEL_WIFI_TRANS_OK)
 		return INTEL_WIFI_COMMAND_TRANSPORT_FAILED;
-	}
 
 	/* Forgets every slot and starts the new epoch with a trusted ring. */
 	drv_intel_wifi_scrub(transaction->entry, sizeof(transaction->entry));
@@ -668,7 +653,6 @@ drv_intel_wifi_command_after_device_reset(
 	transaction->pending_count = 0U;
 	transaction->hardware_epoch = hardware_epoch;
 	transaction->poisoned = 0U;
-	transaction->transport->command_reset_completed = 0U;
 
 	/* Keeps handle generations nonzero. */
 	if (transaction->next_generation == 0U)
@@ -729,7 +713,7 @@ iwifi_command_transaction_valid(
 	/* Rejects an unbound transaction. */
 	if (transaction == NULL ||
 	    !transaction->initialized ||
-	    transaction->transport == NULL ||
+	    transaction->trans == NULL ||
 	    transaction->hardware_epoch == 0U) {
 		return 0;
 	}
@@ -779,15 +763,15 @@ iwifi_command_prepare_result(
 	int result)
 {
 	/* The ring has no free slot. */
-	if (result == INTEL_WIFI_TRANSPORT_FULL)
+	if (result == INTEL_WIFI_TRANS_FULL)
 		return INTEL_WIFI_COMMAND_FULL;
 
 	/* The transport refused the request. */
-	if (result == INTEL_WIFI_TRANSPORT_INVALID)
+	if (result == INTEL_WIFI_TRANS_INVALID)
 		return INTEL_WIFI_COMMAND_INVALID;
 
 	/* The command could not be written into its slot. */
-	if (result == INTEL_WIFI_TRANSPORT_IO)
+	if (result == INTEL_WIFI_TRANS_IO)
 		return INTEL_WIFI_COMMAND_ENCODE_FAILED;
 
 	/* Any other failure is a transport failure. */

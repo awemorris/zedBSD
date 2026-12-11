@@ -88,7 +88,7 @@ struct intel_wifi_runtime_start {
 	void *argument;
 	struct drv_dma_device *dma_device;
 	struct intel_wifi_mmio *mmio;
-	struct intel_wifi_transport *transport;
+	struct intel_wifi_trans *trans;
 	const struct intel_wifi_device *device;
 	uint16_t hardware_revision;
 	uint16_t rf_type;
@@ -136,7 +136,7 @@ drv_intel_wifi_runtime_start_init(
 	void *argument,
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
 	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
 	const struct intel_wifi_protocol_command_table *command_table,

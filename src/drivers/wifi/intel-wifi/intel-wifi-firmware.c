@@ -108,7 +108,7 @@ static void iwifi_release_bytes(uint8_t **bytes, size_t exact_size);
 static int iwifi_files_state(const struct intel_wifi_firmware_files *files, int *owned);
 static int iwifi_read_exact_file(const char *path, size_t exact_size, const uint8_t digest[32], uint8_t **bytes);
 static int iwifi_read_listed_file(const char *relative_path, uint8_t **bytes, size_t *size);
-static int iwifi_read_image(const struct intel_wifi_device *device, uint8_t **bytes, size_t *size);
+static int iwifi_read_image(const struct intel_wifi_device *device, uint8_t **bytes, size_t *size, const struct intel_wifi_firmware_image_id **image);
 static int iwifi_parse_ucode(const uint8_t *bytes, size_t length, struct intel_wifi_firmware_manifest *manifest);
 static int iwifi_inspect_pnvm(const uint8_t *bytes, size_t length, struct intel_wifi_pnvm_inventory *inventory);
 
@@ -170,6 +170,7 @@ drv_intel_wifi_firmware_files_load(
 	const struct intel_wifi_device *device)
 {
 	struct intel_wifi_firmware_files candidate;
+	const struct intel_wifi_firmware_image_id *image;
 	char relative_path[IWIFI_FIRMWARE_PATH_LIMIT];
 	int owned;
 	int error;
@@ -186,8 +187,9 @@ drv_intel_wifi_firmware_files_load(
 
 	/* Reads the firmware image the row allows and checks its digest. */
 	kern_memset(&candidate, 0, sizeof(candidate));
+	image = NULL;
 	error = iwifi_read_image(device, &candidate.ucode_bytes,
-				 &candidate.ucode_size);
+				 &candidate.ucode_size, &image);
 
 	/* Parses the image; a malformed image is an illegal byte sequence. */
 	if (error == 0) {
@@ -196,6 +198,13 @@ drv_intel_wifi_firmware_files_load(
 			&candidate.ucode_manifest);
 		if (parsed != INTEL_WIFI_SUCCESS)
 			error = EILSEQ;
+	}
+
+	/* Refuses an image whose version is not the accepted file's. */
+	if (error == 0 &&
+	    (candidate.ucode_manifest.api_major != image->api ||
+	     candidate.ucode_manifest.api_minor != image->minor)) {
+		error = EILSEQ;
 	}
 
 	/* Reads the PNVM file the row names and checks its digest. */
@@ -644,7 +653,7 @@ iwifi_read_listed_file(
 
 /*
  * Reads the newest firmware image of the row's API range that the table names
- * and the file system holds.
+ * and the file system holds, and names its entry of the table.
  *
  * An image the table does not name, or that is not on disk, is skipped; any
  * other failure ends the search so a corrupt file is never passed over for an
@@ -654,7 +663,8 @@ static int
 iwifi_read_image(
 	const struct intel_wifi_device *device,
 	uint8_t **bytes,
-	size_t *size)
+	size_t *size,
+	const struct intel_wifi_firmware_image_id **image)
 {
 	char relative_path[IWIFI_FIRMWARE_PATH_LIMIT];
 	unsigned api;
@@ -674,6 +684,11 @@ iwifi_read_image(
 	/* Reports the image, or why none could be read. */
 	if (error != 0)
 		return error;
+
+	/* Names the accepted file that was read. */
+	*image = drv_intel_wifi_firmware_image_lookup(relative_path);
+	if (*image == NULL)
+		return ENOENT;
 
 	/* Succeeded. */
 	return 0;

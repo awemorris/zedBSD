@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "intel-wifi-protocol.h"
+#include "intel-wifi-trans.h"
 #include "intel-wifi-tx.h"
 
 /*
@@ -249,5 +250,13 @@ int
 drv_intel_wifi_tx_ring_release(
 	struct intel_wifi_frame_ring *ring,
 	int dma_quiesced);
+
+/*
+ * The ring as the data transmit path of the AX210 generation; the path state
+ * is a struct intel_wifi_frame_ring.
+ */
+const struct intel_wifi_tx_path_ops *
+drv_intel_wifi_tx_ring_path_ops(
+	void);
 
 #endif

@@ -2677,6 +2677,100 @@ iwifi_gen2_interrupt_rearm(
 	return drv_intel_wifi_trans_gen2_interrupt_rearm(iwifi_gen2_impl(trans));
 }
 
+/*
+ * Copies the next received packet and hands its buffer back.
+ *
+ * A buffer of this generation holds one packet: a 32-bit little-endian word
+ * whose low 14 bits are the length of what follows, then that many bytes.
+ * The vector is rearmed whether or not a packet arrived.  A packet that does
+ * not fit is dropped (FULL) after its buffer was handed back.
+ */
+static int
+iwifi_gen2_rx_next_packet(
+	struct intel_wifi_trans *trans,
+	uint8_t *bytes,
+	size_t capacity,
+	size_t *length)
+{
+	struct intel_wifi_transport *transport;
+	struct intel_wifi_transport_rx_completion completion;
+	const uint8_t *buffer;
+	uint64_t device_address;
+	uint32_t frame_length;
+	size_t buffer_size;
+	size_t total_length;
+	int replenish_result;
+	int rearm_result;
+	int result;
+	int fits;
+
+	/* Refuses missing outputs. */
+	transport = iwifi_gen2_impl(trans);
+	if (bytes == NULL || capacity == 0U || length == NULL)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+	*length = 0U;
+
+	/* Takes the next completion of an active receive ring. */
+	kern_memset(&completion, 0, sizeof(completion));
+	result = INTEL_WIFI_TRANSPORT_STALE;
+	if (transport->rx_active)
+		result = drv_intel_wifi_trans_gen2_rx_next(transport, &completion);
+
+	/* Nothing arrived, or the ring failed: rearms and reports it. */
+	if (result != INTEL_WIFI_TRANSPORT_OK) {
+		rearm_result = drv_intel_wifi_trans_gen2_interrupt_rearm(transport);
+		if (rearm_result != INTEL_WIFI_TRANSPORT_OK)
+			return rearm_result;
+		return result;
+	}
+
+	/* Finds the buffer the completion names. */
+	if (transport->ops->rx_buffer == NULL)
+		return INTEL_WIFI_TRANSPORT_IO;
+	result = transport->ops->rx_buffer(transport->argument,
+					   completion.buffer_id, &buffer,
+					   &buffer_size, &device_address);
+	if (result != 0)
+		return INTEL_WIFI_TRANSPORT_IO;
+
+	/* Reads the length the buffer starts with. */
+	frame_length = 0U;
+	if (buffer_size >= 4U) {
+		frame_length = ((uint32_t)buffer[0] |
+				((uint32_t)buffer[1] << 8) |
+				((uint32_t)buffer[2] << 16) |
+				((uint32_t)buffer[3] << 24)) &
+			       0x3fffU;
+	}
+
+	/* Copies a packet that fits the buffer and the caller's room. */
+	total_length = (size_t)frame_length + 4U;
+	fits = 0;
+	if (frame_length >= 4U &&
+	    total_length <= buffer_size &&
+	    total_length <= capacity) {
+		kern_memcpy(bytes, buffer, total_length);
+		fits = 1;
+	}
+
+	/* Hands the buffer back and rearms the vector. */
+	replenish_result = drv_intel_wifi_trans_gen2_rx_replenish(
+		transport, device_address);
+	rearm_result = drv_intel_wifi_trans_gen2_interrupt_rearm(transport);
+	if (replenish_result != INTEL_WIFI_TRANSPORT_OK ||
+	    rearm_result != INTEL_WIFI_TRANSPORT_OK) {
+		return INTEL_WIFI_TRANSPORT_IO;
+	}
+
+	/* Reports a packet that did not fit. */
+	if (!fits)
+		return INTEL_WIFI_TRANSPORT_FULL;
+
+	/* Succeeded: bytes holds the packet. */
+	*length = total_length;
+	return INTEL_WIFI_TRANSPORT_OK;
+}
+
 /* Tells whether the command ring takes a new transaction. */
 static int
 iwifi_gen2_command_ring_ready(
@@ -2804,7 +2898,7 @@ static const struct intel_wifi_trans_ops iwifi_gen2_trans_ops = {
 	iwifi_gen2_disable_interrupts,
 	iwifi_gen2_interrupt_claim,
 	iwifi_gen2_interrupt_rearm,
-	NULL,
+	iwifi_gen2_rx_next_packet,
 	iwifi_gen2_command_ring_ready,
 	iwifi_gen2_command_prepare,
 	iwifi_gen2_command_publish,

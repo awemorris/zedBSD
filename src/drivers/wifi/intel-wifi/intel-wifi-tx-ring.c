@@ -1345,3 +1345,159 @@ iwifi_tx_ring_active_sequence(
 	/* No frame in flight completes with the sequence. */
 	return 0;
 }
+
+/*
+ * The ring as a data transmit path: each operation takes the ring as the
+ * path state and runs the function of the same name above.
+ */
+
+/* Checks the firmware API. */
+static int
+iwifi_tx_path_validate(
+	const struct intel_wifi_fw_api *api)
+{
+	return drv_intel_wifi_tx_ring_validate(api);
+}
+
+/* Allocates the ring. */
+static int
+iwifi_tx_path_allocate(
+	void *state,
+	struct drv_dma_device *dma_device,
+	const struct intel_wifi_tx_ring_ops *ops,
+	void *ops_argument)
+{
+	return drv_intel_wifi_tx_ring_allocate(dma_device, ops, ops_argument,
+					       state);
+}
+
+/* Builds the queue-setup command. */
+static int
+iwifi_tx_path_queue_add_build(
+	const void *state,
+	uint8_t station_id,
+	uint8_t tid,
+	struct intel_wifi_tx_queue_config *config)
+{
+	return drv_intel_wifi_tx_ring_queue_add_build(state, station_id, tid,
+						      config);
+}
+
+/* Checks the queue-setup answer. */
+static int
+iwifi_tx_path_queue_add_complete(
+	void *state,
+	const struct intel_wifi_tx_queue_config *config,
+	uint32_t hardware_generation,
+	uint64_t connection_generation,
+	const struct intel_wifi_protocol_message *message,
+	const struct intel_wifi_protocol_pending_command *pending)
+{
+	return drv_intel_wifi_tx_ring_queue_add_complete(
+		state, config, hardware_generation, connection_generation,
+		message, pending);
+}
+
+/* Queues one frame. */
+static int
+iwifi_tx_path_submit(
+	void *state,
+	const struct intel_wifi_tx_request *request,
+	uint64_t now,
+	uint64_t timeout,
+	struct intel_wifi_tx_ring_handle *handle)
+{
+	return drv_intel_wifi_tx_ring_submit(state, request, now, timeout,
+					     handle);
+}
+
+/* Retires reported frames. */
+static int
+iwifi_tx_path_complete(
+	void *state,
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	return drv_intel_wifi_tx_ring_complete(state, message, retired);
+}
+
+/* Checks the oldest frame's time. */
+static int
+iwifi_tx_path_timeout_oldest(
+	void *state,
+	uint64_t now,
+	struct intel_wifi_tx_ring_handle *handle)
+{
+	return drv_intel_wifi_tx_ring_timeout_oldest(state, now, handle);
+}
+
+/* Empties the ring. */
+static int
+iwifi_tx_path_reset(
+	void *state,
+	int dma_quiesced)
+{
+	return drv_intel_wifi_tx_ring_reset(state, dma_quiesced);
+}
+
+/* Frees the ring. */
+static int
+iwifi_tx_path_release(
+	void *state,
+	int dma_quiesced)
+{
+	return drv_intel_wifi_tx_ring_release(state, dma_quiesced);
+}
+
+/* Tells whether the queue runs. */
+static int
+iwifi_tx_path_enabled(
+	const void *state)
+{
+	const struct intel_wifi_frame_ring *ring;
+
+	/* A ring the firmware enabled. */
+	ring = state;
+	if (ring == NULL || !ring->enabled)
+		return 0;
+	return 1;
+}
+
+/* Counts the frames in the ring. */
+static size_t
+iwifi_tx_path_pending_count(
+	const void *state)
+{
+	const struct intel_wifi_frame_ring *ring;
+
+	/* The frames queued and not yet retired. */
+	ring = state;
+	if (ring == NULL)
+		return 0U;
+	return ring->pending_count;
+}
+
+/* The table of the ring. */
+static const struct intel_wifi_tx_path_ops iwifi_tx_path_operations = {
+	iwifi_tx_path_validate,
+	iwifi_tx_path_allocate,
+	iwifi_tx_path_queue_add_build,
+	iwifi_tx_path_queue_add_complete,
+	iwifi_tx_path_submit,
+	iwifi_tx_path_complete,
+	iwifi_tx_path_timeout_oldest,
+	iwifi_tx_path_reset,
+	iwifi_tx_path_release,
+	iwifi_tx_path_enabled,
+	iwifi_tx_path_pending_count
+};
+
+/*
+ * The ring as the data transmit path of the AX210 generation.
+ */
+const struct intel_wifi_tx_path_ops *
+drv_intel_wifi_tx_ring_path_ops(
+	void)
+{
+	return &iwifi_tx_path_operations;
+}

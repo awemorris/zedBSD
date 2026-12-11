@@ -105,7 +105,12 @@ enum intel_wifi_transport_wait {
 
 /*
  * What the transport needs from the PCI controller: register and periphery
- * access, NIC ownership, DMA synchronization, time, and an optional tracer.
+ * access, NIC ownership, DMA synchronization, time, an optional tracer, and
+ * the receive buffers.
+ *
+ * rx_buffer describes receive buffer buffer_id (its host bytes, its size and
+ * its device address) after ordering the reads of what the device wrote into
+ * it; it fails for a buffer the controller does not hold.
  */
 struct intel_wifi_transport_ops {
 	int (*csr_read32)(void *argument, uint32_t offset, uint32_t *value);
@@ -124,6 +129,9 @@ struct intel_wifi_transport_ops {
 	void (*trace_deadline)(void *argument,
 			       enum intel_wifi_transport_wait wait,
 			       uint64_t start_us, uint64_t deadline_us);
+	int (*rx_buffer)(void *argument, uint16_t buffer_id,
+			 const uint8_t **bytes, size_t *size,
+			 uint64_t *device_address);
 };
 
 /*

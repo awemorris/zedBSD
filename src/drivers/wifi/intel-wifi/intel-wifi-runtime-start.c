@@ -61,7 +61,7 @@ drv_intel_wifi_runtime_start_init(
 	void *argument,
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
 	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
 	const struct intel_wifi_protocol_command_table *command_table,
@@ -87,13 +87,17 @@ drv_intel_wifi_runtime_start_init(
 	/* Refuses missing controller objects and missing read-NVM outputs. */
 	if (dma_device == NULL ||
 	    mmio == NULL ||
-	    transport == NULL ||
+	    trans == NULL ||
 	    command_table == NULL ||
 	    command_table->bytes == NULL ||
 	    device == NULL ||
 	    nvm == NULL) {
 		return INTEL_WIFI_RUNTIME_START_INVALID;
 	}
+
+	/* Refuses a transport of another generation than the AX210 one. */
+	if (drv_intel_wifi_trans_gen2_of(trans) == NULL)
+		return INTEL_WIFI_RUNTIME_START_INVALID;
 
 	/* Takes the radio type the adapter's table row names. */
 	rf_type = device->rf_type;
@@ -150,7 +154,7 @@ drv_intel_wifi_runtime_start_init(
 	session->argument = argument;
 	session->dma_device = dma_device;
 	session->mmio = mmio;
-	session->transport = transport;
+	session->trans = trans;
 	session->device = device;
 	session->hardware_revision = hardware_revision;
 	session->rf_type = rf_type;
@@ -255,9 +259,8 @@ drv_intel_wifi_runtime_start_run(
 	}
 
 	/* Enables the interrupts of the running firmware. */
-	result = drv_intel_wifi_trans_gen2_enable_runtime_interrupts(
-		session->transport);
-	if (result != INTEL_WIFI_TRANSPORT_OK) {
+	result = drv_intel_wifi_trans_enable_interrupts(session->trans, 1);
+	if (result != INTEL_WIFI_TRANS_OK) {
 		result = iwifi_runtime_start_fail(
 			session, INTEL_WIFI_RUNTIME_START_TRANSPORT);
 		return result;
@@ -676,7 +679,7 @@ iwifi_runtime_start_stop_and_release(
 	 * platform (BUG-158).
 	 */
 	drain_result = session->ops->boot.interrupt_drain(session->argument);
-	quiesce_result = drv_intel_wifi_trans_gen2_quiesce(session->transport);
+	quiesce_result = drv_intel_wifi_trans_quiesce(session->trans);
 
 	/*
 	 * Resets the device; this stop's master-disable indication is observed
@@ -730,17 +733,16 @@ iwifi_runtime_start_stop_and_release(
 	 * unobservable, so the command reset below retires it.  Treating it as
 	 * a failure left the recovery stop reporting EIO (BUG-158).
 	 */
-	if (quiesce_result == INTEL_WIFI_TRANSPORT_FAILED)
-		quiesce_result = INTEL_WIFI_TRANSPORT_OK;
+	if (quiesce_result == INTEL_WIFI_TRANS_FAILED)
+		quiesce_result = INTEL_WIFI_TRANS_OK;
 
 	/* Retires the transport's command ownership. */
 	after_reset_result =
-		drv_intel_wifi_trans_gen2_command_after_device_reset(
-			session->transport);
+		drv_intel_wifi_trans_command_after_device_reset(session->trans);
 	command_result = INTEL_WIFI_COMMAND_OK;
 
 	/* Retires the command tokens once the transport is clean. */
-	if (after_reset_result == INTEL_WIFI_TRANSPORT_OK &&
+	if (after_reset_result == INTEL_WIFI_TRANS_OK &&
 	    session->commands_initialized) {
 		retired_generation = iwifi_runtime_start_next_generation(
 			session->generation);
@@ -758,8 +760,8 @@ iwifi_runtime_start_stop_and_release(
 	session->wake_held = 0U;
 
 	/* Reports a transport that failed to quiesce or to clean up. */
-	if (quiesce_result != INTEL_WIFI_TRANSPORT_OK ||
-	    after_reset_result != INTEL_WIFI_TRANSPORT_OK) {
+	if (quiesce_result != INTEL_WIFI_TRANS_OK ||
+	    after_reset_result != INTEL_WIFI_TRANS_OK) {
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 	}
 
@@ -801,6 +803,7 @@ iwifi_runtime_start_device(
 	struct intel_wifi_runtime_start *session)
 {
 	struct intel_wifi_mmio_boot mmio_boot;
+	struct intel_wifi_transport *transport;
 	size_t index;
 	int result;
 
@@ -823,19 +826,24 @@ iwifi_runtime_start_device(
 	/* Binds the sole controller transport before exposing ring storage. */
 	result = session->ops->boot.transport_bind(
 		session->argument, &session->dma, session->mmio,
-		session->transport, session->generation);
+		session->trans, session->generation);
 	if (result != 0)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 	session->transport_bound = 1U;
 
+	/* The ring setup before the firmware runs is the AX210 generation's. */
+	transport = drv_intel_wifi_trans_gen2_of(session->trans);
+	if (transport == NULL)
+		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
+
 	/* Routes the interrupts. */
-	result = drv_intel_wifi_trans_gen2_configure_msix(session->transport);
+	result = drv_intel_wifi_trans_gen2_configure_msix(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
 	/* Treats partial ring publication as device DMA ownership. */
 	session->dma_exposed = 1U;
-	result = drv_intel_wifi_trans_gen2_initialize_rings(session->transport);
+	result = drv_intel_wifi_trans_gen2_initialize_rings(transport);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
@@ -853,7 +861,7 @@ iwifi_runtime_start_device(
 
 		/* Publishes the buffer's descriptor. */
 		result = drv_intel_wifi_trans_gen2_publish_rx_descriptor(
-			session->transport, (uint16_t)index,
+			transport, (uint16_t)index,
 			session->dma.rx_buffer[index].device_address);
 		if (result != INTEL_WIFI_TRANSPORT_OK)
 			return INTEL_WIFI_RUNTIME_START_TRANSPORT;
@@ -863,9 +871,8 @@ iwifi_runtime_start_device(
 	 * Enables the firmware's interrupts; the first RX credit waits for the
 	 * hardware-ALIVE cause.
 	 */
-	result = drv_intel_wifi_trans_gen2_enable_firmware_interrupts(
-		session->transport);
-	if (result != INTEL_WIFI_TRANSPORT_OK)
+	result = drv_intel_wifi_trans_enable_interrupts(session->trans, 0);
+	if (result != INTEL_WIFI_TRANS_OK)
 		return INTEL_WIFI_RUNTIME_START_TRANSPORT;
 
 	/*
@@ -1229,7 +1236,7 @@ iwifi_runtime_start_init_firmware(
 
 	/* Binds one-command-at-a-time transactions to this hardware epoch. */
 	result = drv_intel_wifi_command_transaction_init(
-		&session->commands, session->transport, 1U,
+		&session->commands, session->trans, 1U,
 		session->generation);
 	if (result != INTEL_WIFI_COMMAND_OK)
 		return INTEL_WIFI_RUNTIME_START_COMMAND;

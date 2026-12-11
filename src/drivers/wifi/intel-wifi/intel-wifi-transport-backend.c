@@ -31,6 +31,7 @@ static int iwifi_backend_dma_sync(void *argument, enum intel_wifi_transport_dma_
 static int iwifi_backend_delay_us(void *argument, uint32_t duration_us);
 static int iwifi_backend_clock_us(void *argument, uint64_t *time_us);
 static void iwifi_backend_trace_deadline(void *argument, enum intel_wifi_transport_wait wait, uint64_t start_us, uint64_t deadline_us);
+static int iwifi_backend_rx_buffer(void *argument, uint16_t buffer_id, const uint8_t **bytes, size_t *size, uint64_t *device_address);
 
 /*
  * The transport operations carried out on the device's BAR and DMA memory.
@@ -50,7 +51,8 @@ static const struct intel_wifi_transport_ops iwifi_backend_operations = {
 	iwifi_backend_dma_sync,
 	iwifi_backend_delay_us,
 	iwifi_backend_clock_us,
-	iwifi_backend_trace_deadline};
+	iwifi_backend_trace_deadline,
+	iwifi_backend_rx_buffer};
 
 static int iwifi_backend_valid(const struct intel_wifi_transport_backend *backend);
 static int iwifi_backend_ready(const struct intel_wifi_transport_backend *backend);
@@ -911,4 +913,50 @@ iwifi_backend_trace_deadline(
 	backend->mmio->ops->trace_deadline(
 		backend->mmio->argument, INTEL_WIFI_MMIO_WAIT_MASTER_DISABLED,
 		start_us, deadline_us);
+}
+
+/*
+ * Describes one receive buffer of the prepared DMA memory, after ordering the
+ * reads of what the device wrote into it.
+ */
+static int
+iwifi_backend_rx_buffer(
+	void *argument,
+	uint16_t buffer_id,
+	const uint8_t **bytes,
+	size_t *size,
+	uint64_t *device_address)
+{
+	struct intel_wifi_transport_backend *backend;
+	struct drv_dma_buffer *buffer;
+	int valid;
+
+	/* Refuses missing outputs and an unbound or failed backend. */
+	backend = argument;
+	if (bytes == NULL || size == NULL || device_address == NULL)
+		return -1;
+	valid = iwifi_backend_valid(backend);
+	if (!valid || backend->failed)
+		return -1;
+
+	/* Refuses DMA memory that is not prepared for a boot. */
+	valid = iwifi_backend_ready(backend);
+	if (!valid)
+		return -1;
+
+	/* Refuses a buffer beyond the DMA memory, or one without storage. */
+	if (buffer_id >= backend->dma->rx_buffer_count)
+		return -1;
+	buffer = &backend->dma->rx_buffer[buffer_id];
+	if (buffer->address == NULL || buffer->device_address == 0U)
+		return -1;
+
+	/* Orders the reads of the device's writes after its completion. */
+	kern_io_read_barrier();
+
+	/* Succeeded: the buffer as the host and the device see it. */
+	*bytes = buffer->address;
+	*size = buffer->size;
+	*device_address = buffer->device_address;
+	return 0;
 }

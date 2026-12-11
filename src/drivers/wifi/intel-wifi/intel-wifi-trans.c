@@ -8,12 +8,13 @@
 /*
  * Intel Wi-Fi PCIe transport dispatch.
  *
- * Each function calls the operation of the transport's generation, and
- * refuses a missing transport, a transport without operations and an
- * operation the generation does not provide.
+ * Each function calls the operation of the transport's (or the data
+ * transmit path's) generation, and refuses a missing transport, a transport
+ * without operations and an operation the generation does not provide.
  */
 
 #include "intel-wifi-trans.h"
+#include "intel-wifi-tx-ring.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -299,4 +300,224 @@ drv_intel_wifi_trans_quiesce(
 
 	/* Runs the generation's operation. */
 	return trans->ops->quiesce(trans);
+}
+
+/*
+ * Checks that the firmware API has what the path needs.
+ */
+int
+drv_intel_wifi_tx_path_validate(
+	const struct intel_wifi_tx_path *path,
+	const struct intel_wifi_fw_api *api)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->validate == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->validate(api);
+}
+
+/*
+ * Allocates the path's memory.
+ */
+int
+drv_intel_wifi_tx_path_allocate(
+	const struct intel_wifi_tx_path *path,
+	struct drv_dma_device *dma_device,
+	const struct intel_wifi_tx_ring_ops *ops,
+	void *ops_argument)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->allocate == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->allocate(path->state, dma_device, ops, ops_argument);
+}
+
+/*
+ * Builds the queue-setup command for a station and TID.
+ */
+int
+drv_intel_wifi_tx_path_queue_add_build(
+	const struct intel_wifi_tx_path *path,
+	uint8_t station_id,
+	uint8_t tid,
+	struct intel_wifi_tx_queue_config *config)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->queue_add_build == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->queue_add_build(path->state, station_id, tid, config);
+}
+
+/*
+ * Checks the answer to the queue-setup command and enables the queue.
+ */
+int
+drv_intel_wifi_tx_path_queue_add_complete(
+	const struct intel_wifi_tx_path *path,
+	const struct intel_wifi_tx_queue_config *config,
+	uint32_t hardware_generation,
+	uint64_t connection_generation,
+	const struct intel_wifi_protocol_message *message,
+	const struct intel_wifi_protocol_pending_command *pending)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->queue_add_complete == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->queue_add_complete(path->state, config, hardware_generation, connection_generation, message, pending);
+}
+
+/*
+ * Queues one frame.
+ */
+int
+drv_intel_wifi_tx_path_submit(
+	const struct intel_wifi_tx_path *path,
+	const struct intel_wifi_tx_request *request,
+	uint64_t now,
+	uint64_t timeout,
+	struct intel_wifi_tx_ring_handle *handle)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->submit == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->submit(path->state, request, now, timeout, handle);
+}
+
+/*
+ * Retires the frames a transmit response reports.
+ */
+int
+drv_intel_wifi_tx_path_complete(
+	const struct intel_wifi_tx_path *path,
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->complete == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->complete(path->state, message, retired);
+}
+
+/*
+ * Tells whether the oldest frame ran out of time.
+ */
+int
+drv_intel_wifi_tx_path_timeout_oldest(
+	const struct intel_wifi_tx_path *path,
+	uint64_t now,
+	struct intel_wifi_tx_ring_handle *handle)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->timeout_oldest == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->timeout_oldest(path->state, now, handle);
+}
+
+/*
+ * Empties the path once the device can no longer reach it.
+ */
+int
+drv_intel_wifi_tx_path_reset(
+	const struct intel_wifi_tx_path *path,
+	int dma_quiesced)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->reset == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->reset(path->state, dma_quiesced);
+}
+
+/*
+ * Frees the path once the device can no longer reach it.
+ */
+int
+drv_intel_wifi_tx_path_release(
+	const struct intel_wifi_tx_path *path,
+	int dma_quiesced)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->release == NULL) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->release(path->state, dma_quiesced);
+}
+
+/*
+ * Tells whether the queue runs (0 when it does not).
+ */
+int
+drv_intel_wifi_tx_path_enabled(
+	const struct intel_wifi_tx_path *path)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->enabled == NULL) {
+		return 0;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->enabled(path->state);
+}
+
+/*
+ * Counts the frames the queue holds.
+ */
+size_t
+drv_intel_wifi_tx_path_pending_count(
+	const struct intel_wifi_tx_path *path)
+{
+	/* Refuses a path without this operation. */
+	if (path == NULL ||
+	    path->ops == NULL ||
+	    path->ops->pending_count == NULL) {
+		return 0U;
+	}
+
+	/* Runs the generation's operation. */
+	return path->ops->pending_count(path->state);
 }

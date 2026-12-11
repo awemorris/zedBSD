@@ -101,7 +101,7 @@ struct intel_wifi_boot_ops {
 	int (*transport_bind)(void *argument,
 			      struct intel_wifi_dma_resources *dma,
 			      struct intel_wifi_mmio *mmio,
-			      struct intel_wifi_transport *transport,
+			      struct intel_wifi_trans *trans,
 			      uint32_t generation);
 	int (*receive_event)(void *argument, uint64_t deadline_us,
 			     uint8_t *bytes, size_t capacity,
@@ -131,7 +131,7 @@ struct intel_wifi_boot {
 	void *argument;
 	struct drv_dma_device *dma_device;
 	struct intel_wifi_mmio *mmio;
-	struct intel_wifi_transport *transport;
+	struct intel_wifi_trans *trans;
 	const struct intel_wifi_device *device;
 	uint16_t hardware_revision;
 	uint16_t rf_type;
@@ -165,7 +165,7 @@ drv_intel_wifi_boot_init(
 	void *argument,
 	struct drv_dma_device *dma_device,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
 	const struct intel_wifi_device *device,
 	uint16_t hardware_revision,
 	uint32_t generation_seed);

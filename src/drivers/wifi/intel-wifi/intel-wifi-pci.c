@@ -225,6 +225,7 @@ struct iwifi_pci_controller {
 	struct intel_wifi_mmio mmio;
 	struct intel_wifi_transport_backend transport_backend;
 	struct intel_wifi_transport transport;
+	struct intel_wifi_trans trans;
 	struct intel_wifi_boot boot;
 	struct intel_wifi_runtime_start runtime_start;
 	struct intel_wifi_scan_session scan_session;
@@ -242,6 +243,7 @@ struct iwifi_pci_controller {
 	uint64_t retired_group_key_generation[INTEL_WIFI_KEY_INDEX_LIMIT];
 	uint8_t retired_group_key_remove[INTEL_WIFI_KEY_INDEX_LIMIT];
 	struct intel_wifi_frame_ring frame_ring;
+	struct intel_wifi_tx_path tx_path;
 	struct intel_wifi_tx_queue_config tx_queue_config;
 	struct intel_wifi_dma_resources *active_dma;
 	struct drv_pci_irq irq;
@@ -389,7 +391,7 @@ static int iwifi_pci_session_stop(struct iwifi_pci_controller *controller);
 static int iwifi_pci_ltr_enabled(struct iwifi_pci_controller *controller, int *enabled);
 static int iwifi_pci_irq(void *argument);
 static int iwifi_pci_receive_epoch_begin(void *argument, uint32_t generation);
-static int iwifi_pci_transport_bind(void *argument, struct intel_wifi_dma_resources *dma, struct intel_wifi_mmio *mmio, struct intel_wifi_transport *transport, uint32_t generation);
+static int iwifi_pci_transport_bind(void *argument, struct intel_wifi_dma_resources *dma, struct intel_wifi_mmio *mmio, struct intel_wifi_trans *trans, uint32_t generation);
 static int iwifi_pci_receive_event(void *argument, uint64_t deadline_us, uint8_t *bytes, size_t capacity, struct intel_wifi_boot_received_event *event);
 static int iwifi_pci_publish_pnvm(void *argument, struct intel_wifi_dma_resources *dma);
 static int iwifi_pci_after_alive(void *argument, const struct intel_wifi_protocol_alive *alive);
@@ -685,6 +687,10 @@ iwifi_pci_attach(
 	kern_memset(&profile, 0, sizeof(profile));
 	controller->device = device;
 	controller->model = model;
+	drv_intel_wifi_trans_gen2_bind(&controller->trans, &controller->transport,
+				       model);
+	controller->tx_path.ops = drv_intel_wifi_tx_ring_path_ops();
+	controller->tx_path.state = &controller->frame_ring;
 	stage = "lifecycle-lock";
 
 	/* Initializes the locks and the first epoch. */
@@ -2146,8 +2152,8 @@ iwifi_pci_session_stop(
 	 */
 	if (result == 0 && controller->tx_ring_allocated) {
 		/* A failed release is an I/O failure. */
-		release_result = drv_intel_wifi_tx_ring_release(
-			&controller->frame_ring, hardware_quiesced);
+		release_result = drv_intel_wifi_tx_path_release(
+			&controller->tx_path, hardware_quiesced);
 		if (release_result != INTEL_WIFI_TX_RING_OK)
 			result = EIO;
 		else
@@ -2383,10 +2389,11 @@ iwifi_pci_transport_bind(
 	void *argument,
 	struct intel_wifi_dma_resources *dma,
 	struct intel_wifi_mmio *mmio,
-	struct intel_wifi_transport *transport,
+	struct intel_wifi_trans *trans,
 	uint32_t generation)
 {
 	struct iwifi_pci_controller *controller;
+	struct intel_wifi_transport *transport;
 	struct intel_wifi_transport_ring_memory memory;
 	struct drv_dma_device *pci_dma;
 	unsigned count;
@@ -2405,11 +2412,16 @@ iwifi_pci_transport_bind(
 	if (controller == NULL ||
 	    dma == NULL ||
 	    mmio != &controller->mmio ||
-	    transport != &controller->transport ||
+	    trans != &controller->trans ||
 	    generation == 0U ||
 	    dma->device == NULL) {
 		return -1;
 	}
+
+	/* The controller's transport is of the AX210 generation. */
+	transport = drv_intel_wifi_trans_gen2_of(trans);
+	if (transport == NULL)
+		return -1;
 
 	/* Refuses DMA memory of another device. */
 	pci_dma = drv_pci_device_dma(controller->device);
@@ -2560,20 +2572,15 @@ iwifi_pci_receive_event(
 	struct intel_wifi_boot_received_event *event)
 {
 	struct iwifi_pci_controller *controller;
-	struct intel_wifi_transport_causes causes;
-	struct intel_wifi_transport_rx_completion completion;
-	struct drv_dma_buffer *buffer;
+	struct intel_wifi_trans_causes causes;
 	uint64_t now;
 	uint64_t remaining;
-	uint32_t frame_length;
 	uint32_t generation;
 	uint32_t delay;
 	size_t total_length;
+	size_t room;
 	unsigned long enabled;
 	int delay_result;
-	int receive_result;
-	int replenish_result;
-	int rearm_result;
 	int result;
 
 	/* Refuses missing arguments. */
@@ -2587,7 +2594,6 @@ iwifi_pci_receive_event(
 
 	/* Polls with no event received yet. */
 	kern_memset(event, 0, sizeof(*event));
-	receive_result = INTEL_WIFI_BOOT_RECEIVE_IO;
 
 	/* Polls until an event arrives, the deadline passes or a step fails. */
 	for (;;) {
@@ -2608,110 +2614,43 @@ iwifi_pci_receive_event(
 			return INTEL_WIFI_BOOT_RECEIVE_IO;
 		kern_memset(&causes, 0, sizeof(causes));
 
-		/* Claims the pending causes and records them. */
-		result = drv_intel_wifi_trans_gen2_interrupt_claim(
-			&controller->transport, &causes);
-		if (result != INTEL_WIFI_TRANSPORT_OK)
+		/*
+		 * Claims the pending causes and records them.  The claim starts
+		 * the receive ring when the firmware reports ALIVE.
+		 */
+		result = drv_intel_wifi_trans_interrupt_claim(&controller->trans,
+							      &causes);
+		if (result != INTEL_WIFI_TRANS_OK)
 			return INTEL_WIFI_BOOT_RECEIVE_IO;
-		controller->command_fh_causes |= causes.queue_causes;
-		controller->command_hw_causes |= causes.hardware;
-		controller->command_raw_fh_causes |= causes.raw_queue_causes;
-		controller->command_raw_hw_causes |= causes.raw_hardware;
+		controller->command_fh_causes |= causes.rx;
+		controller->command_hw_causes |= causes.event;
+		controller->command_raw_fh_causes |= causes.raw[0];
+		controller->command_raw_hw_causes |= causes.raw[1];
 
 		/* A fatal cause ends the receive. */
-		if ((causes.queue_causes &
-		     INTEL_WIFI_TRANSPORT_QUEUE_CAUSE_FAULT) != 0U ||
-		    (causes.hardware & INTEL_WIFI_TRANSPORT_EVENT_FATAL_CAUSES) !=
-			    0U) {
+		if (causes.fatal) {
 			kern_logf("intel-wifi: fatal firmware interrupt "
 				   "fh=%08x hw=%08x raw-fh=%08x raw-hw=%08x\n",
-				   causes.queue_causes, causes.hardware,
-				   causes.raw_queue_causes,
-				   causes.raw_hardware);
+				   causes.rx, causes.event, causes.raw[0],
+				   causes.raw[1]);
 
 			/* Reports the failure. */
 			return INTEL_WIFI_BOOT_RECEIVE_IO;
 		}
 
 		/*
-		 * AX210-generation firmware configures RFH before raising the
-		 * hardware-ALIVE cause.  Only then may the host publish its
-		 * first receive credit; an earlier doorbell can be lost across
-		 * that setup.
+		 * Takes the next packet; the transport hands its buffer back
+		 * and rearms the vector whether or not one arrived.
 		 */
-		if (!controller->transport.rx_active &&
-		    (causes.hardware & INTEL_WIFI_TRANSPORT_EVENT_CAUSE_ALIVE) !=
-			    0U) {
-			/* A failed activation ends the receive. */
-			result = drv_intel_wifi_trans_gen2_activate_rx(
-				&controller->transport);
-			if (result != INTEL_WIFI_TRANSPORT_OK)
-				return INTEL_WIFI_BOOT_RECEIVE_IO;
-		}
+		room = capacity;
+		if (room > INTEL_WIFI_BOOT_EVENT_CAPACITY)
+			room = INTEL_WIFI_BOOT_EVENT_CAPACITY;
+		total_length = 0U;
+		result = drv_intel_wifi_trans_rx_next_packet(
+			&controller->trans, bytes, room, &total_length);
 
-		/* Takes the next completion of an active receive ring. */
-		kern_memset(&completion, 0, sizeof(completion));
-
-		/* Takes the next completion of an active receive ring. */
-		if (controller->transport.rx_active) {
-			result = drv_intel_wifi_trans_gen2_rx_next(
-				&controller->transport, &completion);
-		} else {
-			result = INTEL_WIFI_TRANSPORT_STALE;
-		}
-
-		/* Copies the completed event and hands its buffer back. */
-		if (result == INTEL_WIFI_TRANSPORT_OK) {
-			/* Refuses a buffer beyond the DMA memory. */
-			if (completion.buffer_id >=
-			    controller->active_dma->rx_buffer_count) {
-				return INTEL_WIFI_BOOT_RECEIVE_IO;
-			}
-
-			/* Reads the frame length the buffer starts with. */
-			buffer = &controller->active_dma
-					  ->rx_buffer[completion.buffer_id];
-			kern_io_read_barrier();
-			if (buffer->address == NULL || buffer->size < 4U) {
-				frame_length = 0U;
-			} else {
-				frame_length =
-					iwifi_pci_get_le32(buffer->address) &
-					0x3fffU;
-			}
-
-			/* Copies an event that fits every bound. */
-			total_length = (size_t)frame_length + 4U;
-			if (frame_length >= 4U &&
-			    total_length <= INTEL_WIFI_BOOT_EVENT_CAPACITY &&
-			    total_length <= buffer->size &&
-			    total_length <= capacity) {
-				kern_memcpy(bytes, buffer->address, total_length);
-				receive_result = INTEL_WIFI_BOOT_RECEIVE_OK;
-			} else {
-				receive_result = INTEL_WIFI_BOOT_RECEIVE_IO;
-			}
-
-			/* Hands the buffer back and rearms the vector. */
-			replenish_result =
-				drv_intel_wifi_trans_gen2_rx_replenish(
-					&controller->transport,
-					buffer->device_address);
-			rearm_result =
-				drv_intel_wifi_trans_gen2_interrupt_rearm(
-					&controller->transport);
-
-			/* A failed hand-back or rearm ends the receive. */
-			if (replenish_result != INTEL_WIFI_TRANSPORT_OK ||
-			    rearm_result != INTEL_WIFI_TRANSPORT_OK) {
-				return INTEL_WIFI_BOOT_RECEIVE_IO;
-			}
-
-			/* Reports an event that did not fit. */
-			if (receive_result != INTEL_WIFI_BOOT_RECEIVE_OK)
-				return receive_result;
-
-			/* Describes the event and remembers its header. */
+		/* Describes a copied event and remembers its header. */
+		if (result == INTEL_WIFI_TRANS_OK) {
 			event->length = total_length;
 			event->generation = generation;
 			event->notification_version =
@@ -2727,15 +2666,9 @@ iwifi_pci_receive_event(
 			return INTEL_WIFI_BOOT_RECEIVE_OK;
 		}
 
-		/*
-		 * Rearms the vector; anything but an empty ring ends the wait.
-		 */
-		rearm_result = drv_intel_wifi_trans_gen2_interrupt_rearm(
-			&controller->transport);
-		if (result != INTEL_WIFI_TRANSPORT_STALE ||
-		    rearm_result != INTEL_WIFI_TRANSPORT_OK) {
+		/* Anything but an empty ring ends the wait. */
+		if (result != INTEL_WIFI_TRANS_STALE)
 			return INTEL_WIFI_BOOT_RECEIVE_IO;
-		}
 
 		/* Reads the clock. */
 		result = iwifi_pci_clock_us(controller, &now);
@@ -2863,11 +2796,11 @@ iwifi_pci_interrupt_drain(
 	spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
 
 	/* Masks every cause of a routed vector. */
-	disable_result = INTEL_WIFI_TRANSPORT_OK;
+	disable_result = INTEL_WIFI_TRANS_OK;
 	if (controller->transport.msix_configured &&
 	    (controller->irq_established || controller->irq_allocated)) {
-		disable_result = drv_intel_wifi_trans_gen2_disable_interrupts(
-			&controller->transport);
+		disable_result = drv_intel_wifi_trans_disable_interrupts(
+			&controller->trans);
 	}
 
 	/* Disestablishes the handler, which waits for a running one. */
@@ -2906,7 +2839,7 @@ iwifi_pci_interrupt_drain(
 		return -1;
 
 	/* Reports a mask that failed. */
-	if (disable_result != INTEL_WIFI_TRANSPORT_OK)
+	if (disable_result != INTEL_WIFI_TRANS_OK)
 		return -1;
 
 	/* Succeeded: no interrupt reaches the driver. */
@@ -4649,8 +4582,8 @@ iwifi_pci_assoc_exchange(
 	/* A queue addition must be the one the transmit ring builds. */
 	if (command->step == INTEL_WIFI_ASSOC_STEP_QUEUE_ENABLE) {
 		/* Builds the ring's queue command. */
-		result = drv_intel_wifi_tx_ring_queue_add_build(
-			&controller->frame_ring, IWIFI_PEER_SLOT,
+		result = drv_intel_wifi_tx_path_queue_add_build(
+			&controller->tx_path, IWIFI_PEER_SLOT,
 			INTEL_WIFI_TX_RING_MANAGEMENT_TID,
 			&controller->tx_queue_config);
 		if (result != INTEL_WIFI_TX_RING_OK)
@@ -4723,8 +4656,8 @@ iwifi_pci_assoc_exchange(
 	 */
 	if (command->step == INTEL_WIFI_ASSOC_STEP_QUEUE_ENABLE) {
 		/* Logs and refuses an answer the ring does not accept. */
-		result = drv_intel_wifi_tx_ring_queue_add_complete(
-			&controller->frame_ring, &controller->tx_queue_config,
+		result = drv_intel_wifi_tx_path_queue_add_complete(
+			&controller->tx_path, &controller->tx_queue_config,
 			controller->hardware_epoch,
 			controller->connection_generation, &message, &pending);
 		if (result != INTEL_WIFI_TX_RING_OK) {
@@ -4771,7 +4704,7 @@ iwifi_pci_assoc_exchange(
 		}
 	} else if (command->step == INTEL_WIFI_ASSOC_STEP_QUEUE_REMOVE) {
 		/* A failed reset is an I/O failure. */
-		result = drv_intel_wifi_tx_ring_reset(&controller->frame_ring, 1);
+		result = drv_intel_wifi_tx_path_reset(&controller->tx_path, 1);
 		if (result != INTEL_WIFI_TX_RING_OK)
 			return INTEL_WIFI_ASSOC_IO;
 	}
@@ -4952,8 +4885,8 @@ iwifi_pci_assoc_profile(
 	kern_memset(&queue, 0, sizeof(queue));
 
 	/* Builds the management queue's addresses. */
-	result = drv_intel_wifi_tx_ring_queue_add_build(
-		&controller->frame_ring, IWIFI_PEER_SLOT,
+	result = drv_intel_wifi_tx_path_queue_add_build(
+		&controller->tx_path, IWIFI_PEER_SLOT,
 		INTEL_WIFI_TX_RING_MANAGEMENT_TID, &queue);
 	if (result != INTEL_WIFI_TX_RING_OK) {
 		result = iwifi_pci_tx_ring_result_errno(result);
@@ -5151,8 +5084,8 @@ iwifi_pci_assoc_rollback(
 	}
 
 	/* Refuses a transmit ring that still runs or holds frames. */
-	if (controller->frame_ring.enabled ||
-	    controller->frame_ring.pending_count != 0U) {
+	if (drv_intel_wifi_tx_path_enabled(&controller->tx_path) ||
+	    drv_intel_wifi_tx_path_pending_count(&controller->tx_path) != 0U) {
 		return EIO;
 	}
 
@@ -5702,7 +5635,7 @@ iwifi_pci_tx_submit(
 	kern_memset(&handle, 0, sizeof(handle));
 
 	/* Queues the frame; a failure that poisons the ring starts recovery. */
-	result = drv_intel_wifi_tx_ring_submit(&controller->frame_ring, request,
+	result = drv_intel_wifi_tx_path_submit(&controller->tx_path, request,
 						now_us, timeout_us, &handle);
 	if (result != INTEL_WIFI_TX_RING_OK) {
 		/* Starts recovery for a ring that needs a reset. */
@@ -5752,7 +5685,7 @@ iwifi_pci_tx_dispatch(
 	tx_message.queue &= 0x7fU;
 
 	/* Ignores a repeated, stale or early response. */
-	result = drv_intel_wifi_tx_ring_complete(&controller->frame_ring,
+	result = drv_intel_wifi_tx_path_complete(&controller->tx_path,
 						  &tx_message, &retired);
 	if (result == INTEL_WIFI_TX_RING_DUPLICATE ||
 	    result == INTEL_WIFI_TX_RING_STALE ||
@@ -5844,8 +5777,8 @@ iwifi_pci_tx_timeout_check(
 	/* Nothing can time out without pending frames. */
 	if (controller == NULL ||
 	    !controller->tx_ring_allocated ||
-	    !controller->frame_ring.enabled ||
-	    controller->frame_ring.pending_count == 0U) {
+	    !drv_intel_wifi_tx_path_enabled(&controller->tx_path) ||
+	    drv_intel_wifi_tx_path_pending_count(&controller->tx_path) == 0U) {
 		return 0;
 	}
 
@@ -5853,7 +5786,7 @@ iwifi_pci_tx_timeout_check(
 	kern_memset(&handle, 0, sizeof(handle));
 
 	/* The oldest frame is still within its time. */
-	result = drv_intel_wifi_tx_ring_timeout_oldest(&controller->frame_ring,
+	result = drv_intel_wifi_tx_path_timeout_oldest(&controller->tx_path,
 							now_us, &handle);
 	if (result == INTEL_WIFI_TX_RING_PENDING ||
 	    result == INTEL_WIFI_TX_RING_NOT_READY) {
@@ -6241,7 +6174,7 @@ iwifi_pci_open_locked(
 				&iwifi_runtime_start_ops.boot,
 				controller, dma_device,
 				&controller->mmio,
-				&controller->transport,
+				&controller->trans,
 				controller->model,
 				(uint16_t)controller->hardware_revision,
 				controller->hardware_epoch);
@@ -6336,7 +6269,7 @@ iwifi_pci_open_locked(
 				&controller->runtime_start,
 				&iwifi_runtime_start_ops, controller,
 				dma_device, &controller->mmio,
-				&controller->transport,
+				&controller->trans,
 				controller->model,
 				(uint16_t)controller->hardware_revision,
 				&table, &nvm,
@@ -6424,7 +6357,8 @@ iwifi_pci_open_locked(
 
 		/* Requires the transmit command versions. */
 		if (error == 0) {
-			step_result = drv_intel_wifi_tx_ring_validate(
+			step_result = drv_intel_wifi_tx_path_validate(
+				&controller->tx_path,
 				&controller->runtime_start.api);
 			if (step_result != INTEL_WIFI_TX_RING_OK)
 				error = ENOTSUP;
@@ -6435,9 +6369,9 @@ iwifi_pci_open_locked(
 			stage = "tx-ring";
 
 			/* Counts the management cookies down from the top. */
-			step_result = drv_intel_wifi_tx_ring_allocate(
-				dma_device, &iwifi_tx_ring_ops,
-				controller, &controller->frame_ring);
+			step_result = drv_intel_wifi_tx_path_allocate(
+				&controller->tx_path, dma_device,
+				&iwifi_tx_ring_ops, controller);
 			if (step_result != INTEL_WIFI_TX_RING_OK)
 				error = ENOMEM;
 			if (error == 0) {
@@ -7478,8 +7412,9 @@ iwifi_radio_connect_start(
 		/* Clears a connection whose session rolled back cleanly. */
 		if (controller->association.phase ==
 			    INTEL_WIFI_ASSOC_PHASE_IDLE &&
-		    !controller->frame_ring.enabled &&
-		    controller->frame_ring.pending_count == 0U) {
+		    !drv_intel_wifi_tx_path_enabled(&controller->tx_path) &&
+		    drv_intel_wifi_tx_path_pending_count(&controller->tx_path) ==
+			    0U) {
 			iwifi_pci_connection_clear(controller);
 		} else {
 			result = iwifi_pci_key_fail_closed(controller, result);
@@ -7606,7 +7541,7 @@ iwifi_radio_management_transmit(
 	    controller->close_pending ||
 	    controller->recovery_pending ||
 	    controller->recovery_running ||
-	    !controller->frame_ring.enabled ||
+	    !drv_intel_wifi_tx_path_enabled(&controller->tx_path) ||
 	    controller->connection_generation != generation) {
 		/* Logs the refusal, at most once a second. */
 		log = iwifi_pci_log_rejection(controller);
@@ -7618,7 +7553,8 @@ iwifi_radio_management_transmit(
 				   controller->runtime_active,
 				   controller->recovery_pending,
 				   controller->recovery_running,
-				   controller->frame_ring.enabled,
+				   (unsigned)drv_intel_wifi_tx_path_enabled(
+					   &controller->tx_path),
 				   (unsigned)controller->connection_generation,
 				   (unsigned)generation);
 		}
@@ -7887,7 +7823,7 @@ iwifi_radio_frame_transmit(
 	    controller->close_pending ||
 	    controller->recovery_pending ||
 	    controller->recovery_running ||
-	    !controller->frame_ring.enabled) {
+	    !drv_intel_wifi_tx_path_enabled(&controller->tx_path)) {
 		result = ENETDOWN;
 	} else if (controller->connection_generation != request->generation) {
 		result = ESTALE;
