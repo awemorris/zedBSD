@@ -48,6 +48,15 @@ typedef uint64_t render_word __attribute__((__may_alias__));
 #define RENDER_PERF_PARTS	7U
 #define RENDER_PERF_MS		5000U
 
+/*
+ * The pixels a row of the page's staging buffer is rounded up to: rows on
+ * 32 bytes, which a GPU copies into the image itself (one of nvrtx's
+ * texture rows; a row of any other length it copies with the processor
+ * through its memory window, a few bytes at a time, over a second for a
+ * 4K frame).
+ */
+#define RENDER_PAGE_ROW_ALIGN	8U
+
 static VkResult render_device(struct terminal_renderer *renderer);
 static VkResult render_swapchain(struct terminal_renderer *renderer, uint32_t width, uint32_t height, VkSwapchainKHR old);
 static VkResult render_pass(struct terminal_renderer *renderer);
@@ -67,7 +76,7 @@ static void render_record(struct terminal_renderer *renderer, VkCommandBuffer co
 static VkResult render_page_make(struct terminal_renderer *renderer, uint32_t width, uint32_t height);
 static VkResult render_page_buffer(struct terminal_renderer *renderer, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *buffer, VkDeviceMemory *memory, void **map);
 static void render_page_free(struct terminal_renderer *renderer);
-static void render_page_record(struct terminal_renderer *renderer, uint32_t image);
+static void render_page_record(struct terminal_renderer *renderer, uint32_t image, const struct kl_rect *parts, unsigned count);
 static uint64_t render_now_us(void);
 static void render_perf_add(unsigned part, uint64_t started);
 static void render_perf_report(void);
@@ -367,7 +376,11 @@ terminal_renderer_draw(
  * Shows a frame painted elsewhere (width by height pixels, a row after
  * another, premultiplied 0xAARRGGBB: the swapchain's size) in the grid's
  * place: its pixels are copied into the page's image, which one quad
- * draws as a colour glyph is drawn, and the image is presented.
+ * draws as a colour glyph is drawn, and the image is presented.  With
+ * parts (count rectangles of the frame's pixels, at most
+ * KL_FRAME_PARTS_MAX) only they are copied, over the frame the image
+ * holds; the whole frame is copied without them, or while the image holds
+ * no whole frame.
  *
  * Returns VK_ERROR_OUT_OF_DATE_KHR when the swapchain no longer matches
  * the window; the caller resizes and draws again.
@@ -377,7 +390,9 @@ terminal_renderer_page(
 	struct terminal_renderer *renderer,
 	const uint32_t *pixels,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	const struct kl_rect *parts,
+	unsigned count)
 {
 	static const float corners[TERMINAL_QUAD_VERTICES][4] = {
 		{ 0.0f, 0.0f, 0.0f, 0.0f },
@@ -392,9 +407,11 @@ terminal_renderer_page(
 	VkPipelineStageFlags stage;
 	float *vertex;
 	unsigned char *row;
+	size_t offset;
 	uint32_t image;
 	uint32_t y;
 	unsigned index;
+	int whole;
 	VkResult error;
 
 	/* The frame before is finished before the host touches the page's buffers again. */
@@ -411,10 +428,31 @@ terminal_renderer_page(
 			return error;
 	}
 
-	/* The pixels, a row after another, into the buffer the image is copied from. */
+	/* By its parts only over a whole frame the image holds, each within the frame. */
+	whole = parts == NULL || count == 0U || count > KL_FRAME_PARTS_MAX || !renderer->page_filled;
+	for (index = 0U; index < count && !whole; index++) {
+		if (parts[index].x < 0 || parts[index].y < 0 || parts[index].width < 0 || parts[index].height < 0 ||
+		    (uint32_t)parts[index].x + (uint32_t)parts[index].width > width ||
+		    (uint32_t)parts[index].y + (uint32_t)parts[index].height > height) {
+			whole = 1;
+		}
+	}
+
+	/* The pixels, a row after another, into the buffer the image is copied from: all of them, or each part's. */
 	row = renderer->page_map;
-	for (y = 0U; y < height; y++)
-		memcpy(row + (size_t)y * width * 4U, pixels + (size_t)y * width, (size_t)width * 4U);
+	if (whole) {
+		for (y = 0U; y < height; y++)
+			memcpy(row + (size_t)y * renderer->page_row * 4U, pixels + (size_t)y * width, (size_t)width * 4U);
+	}
+	for (index = 0U; index < count && !whole; index++) {
+		for (y = (uint32_t)parts[index].y; y < (uint32_t)(parts[index].y + parts[index].height); y++) {
+			offset = (size_t)y * width + (size_t)parts[index].x;
+			memcpy(row + ((size_t)y * renderer->page_row + (size_t)parts[index].x) * 4U, pixels + offset, (size_t)parts[index].width * 4U);
+		}
+	}
+
+	/* The image holds no whole frame until this one is submitted. */
+	renderer->page_filled = 0;
 
 	/*
 	 * The quad over the whole frame: its corners in pixels and their
@@ -445,7 +483,11 @@ terminal_renderer_page(
 		return error;
 
 	/* The copy and the draw, recorded for this page. */
-	render_page_record(renderer, image);
+	if (whole) {
+		render_page_record(renderer, image, NULL, 0U);
+	} else {
+		render_page_record(renderer, image, parts, count);
+	}
 	renderer->operation = "vkEndCommandBuffer";
 	error = vkEndCommandBuffer(renderer->page_command);
 	if (error != VK_SUCCESS)
@@ -473,6 +515,7 @@ terminal_renderer_page(
 	if (error != VK_SUCCESS)
 		return error;
 	renderer->pending = 1;
+	renderer->page_filled = 1;
 
 	/* Presents the image to the window. */
 	memset(&present, 0, sizeof(present));
@@ -1703,8 +1746,9 @@ render_page_make(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The buffer the pixels are copied from, four bytes a pixel. */
-	error = render_page_buffer(renderer, (VkDeviceSize)width * height * 4U, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &renderer->page_staging, &renderer->page_staging_memory, &renderer->page_map);
+	/* The buffer the pixels are copied from, four bytes a pixel, its rows rounded up to RENDER_PAGE_ROW_ALIGN pixels. */
+	renderer->page_row = (width + RENDER_PAGE_ROW_ALIGN - 1U) / RENDER_PAGE_ROW_ALIGN * RENDER_PAGE_ROW_ALIGN;
+	error = render_page_buffer(renderer, (VkDeviceSize)renderer->page_row * height * 4U, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &renderer->page_staging, &renderer->page_staging_memory, &renderer->page_map);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -1833,6 +1877,8 @@ render_page_free(
 	renderer->page_map = NULL;
 	renderer->page_width = 0U;
 	renderer->page_height = 0U;
+	renderer->page_row = 0U;
+	renderer->page_filled = 0;
 }
 
 /*
@@ -1843,11 +1889,16 @@ render_page_free(
 static void
 render_page_record(
 	struct terminal_renderer *renderer,
-	uint32_t image)
+	uint32_t image,
+	const struct kl_rect *parts,
+	unsigned count)
 {
 	VkCommandBufferBeginInfo begin;
 	VkImageMemoryBarrier barrier;
+	VkBufferImageCopy regions[KL_FRAME_PARTS_MAX];
 	VkBufferImageCopy region;
+	uint32_t copies;
+	unsigned index;
 	VkRenderPassBeginInfo pass;
 	VkClearValue clear;
 	VkViewport viewport;
@@ -1861,12 +1912,14 @@ render_page_record(
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	(void)vkBeginCommandBuffer(renderer->page_command, &begin);
 
-	/* The image takes the copy after the page before was sampled. */
+	/* The image takes the copy after the page before was sampled; a copy of parts keeps the rest of its pixels. */
 	memset(&barrier, 0, sizeof(barrier));
 	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 	barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
 	barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 	barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	if (count != 0U)
+		barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1878,13 +1931,30 @@ render_page_record(
 
 	/* The whole frame's pixels into the image. */
 	memset(&region, 0, sizeof(region));
-	region.bufferRowLength = renderer->page_width;
+	region.bufferRowLength = renderer->page_row;
 	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	region.imageSubresource.layerCount = 1U;
 	region.imageExtent.width = renderer->page_width;
 	region.imageExtent.height = renderer->page_height;
 	region.imageExtent.depth = 1U;
-	vkCmdCopyBufferToImage(renderer->page_command, renderer->page_staging, renderer->page, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &region);
+	if (count == 0U)
+		vkCmdCopyBufferToImage(renderer->page_command, renderer->page_staging, renderer->page, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &region);
+
+	/* Or each part's, from the same place of the buffer (an empty part copies nothing). */
+	copies = 0U;
+	for (index = 0U; index < count && index < KL_FRAME_PARTS_MAX; index++) {
+		if (parts[index].width <= 0 || parts[index].height <= 0)
+			continue;
+		regions[copies] = region;
+		regions[copies].bufferOffset = ((VkDeviceSize)parts[index].y * renderer->page_row + (VkDeviceSize)parts[index].x) * 4U;
+		regions[copies].imageOffset.x = parts[index].x;
+		regions[copies].imageOffset.y = parts[index].y;
+		regions[copies].imageExtent.width = (uint32_t)parts[index].width;
+		regions[copies].imageExtent.height = (uint32_t)parts[index].height;
+		copies++;
+	}
+	if (copies != 0U)
+		vkCmdCopyBufferToImage(renderer->page_command, renderer->page_staging, renderer->page, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies, regions);
 
 	/* The pass samples the image after the copy. */
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;

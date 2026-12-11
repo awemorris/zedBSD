@@ -257,10 +257,18 @@ struct page_state {
 	struct kl_canvas canvas;
 	int canvas_made;
 
-	/* The pane shown, whether a frame is wanted, and whether something moves by itself. */
+	/*
+	 * The pane shown, whether a frame is wanted, whether something moves
+	 * by itself, whether only another widget was lit since the frame
+	 * shown (that frame is drawn within the widgets' parts), and whether
+	 * the pointer's main button is held (its motions drag a widget, and
+	 * every one is drawn whole).
+	 */
 	unsigned pane;
 	int dirty;
 	int moving;
+	int lit_changed;
+	int held;
 
 	/* The label column of the pane drawn (page_column), in units. */
 	int column;
@@ -406,6 +414,8 @@ static const char *const page_host_placeholders[PAGE_HOST_FIELDS] = {
 };
 
 static int page_frame(uint32_t width, uint32_t height, unsigned scale);
+static void page_pass(struct terminal_window *window, const struct terminal_page_state *state, uint64_t now);
+static void page_part_pixels(const struct kl_rect *units, struct kl_rect *pixels);
 static double page_units(double pixels);
 static int page_pixels(int units);
 static void page_layout(struct kl_rect *sidebar, struct kl_rect *content);
@@ -562,8 +572,10 @@ terminal_page_open(
  * tab is active: the pointer, the wheel, the keys (Control with C, X or V
  * copies, cuts or pastes in the field with the keyboard) and the input
  * method's text.  A motion or a leave asks for a frame only when the
- * lighting changed (or a held slider follows the pointer); the other
- * inputs always do.  Returns 1 when the page took the input.
+ * lighting changed, drawn within the lit widgets' parts; while the main
+ * button is held (a slider follows the pointer) a motion draws the whole
+ * frame, as the other inputs always do.  Returns 1 when the page took the
+ * input.
  */
 int
 terminal_page_input(
@@ -598,8 +610,10 @@ terminal_page_input(
 	case KL_WINDOW_BUTTON:
 		/* The main button only, where the pointer is. */
 		(void)kl_ui_pointer_motion(page.ui, event->x, event->y);
-		if (event->code == KL_BUTTON_LEFT)
+		if (event->code == KL_BUTTON_LEFT) {
+			page.held = event->pressed != 0;
 			(void)kl_ui_pointer_button(page.ui, event->pressed, kl_clock_us());
+		}
 		break;
 	case KL_WINDOW_AXIS:
 	case KL_WINDOW_AXIS_STOP:
@@ -635,9 +649,12 @@ terminal_page_input(
 		return 0;
 	}
 
-	/* A frame shows what the input did; a motion that lit nothing anew draws nothing. */
-	if (changed)
+	/* A frame shows what the input did; a motion that lit nothing anew draws nothing, one that lit another widget draws its parts. */
+	if (changed && (event->kind == KL_WINDOW_MOTION || event->kind == KL_WINDOW_LEAVE) && !page.held) {
+		page.lit_changed = 1;
+	} else if (changed) {
 		page.dirty = 1;
+	}
 
 	/* Succeeded: the page took it. */
 	return 1;
@@ -647,7 +664,11 @@ terminal_page_input(
  * Draws the page into its frame at the size the drawing shows (the panes
  * read the run's state: the text's size, the theme, the ambiguous width,
  * copy-on-select), carries out what the widgets reported, and gives the
- * whole frame (*pixels, width words a row).  Returns 0, or ENOMEM.
+ * frame (*pixels, width words a row) with the parts it changed (none:
+ * the whole frame).  A frame that only lights another widget is drawn
+ * within the parts the widgets tell, the rest keeping the pixels of the
+ * frame before; *pixels is NULL when that changed nothing.  Returns 0, or
+ * ENOMEM.
  */
 int
 terminal_page_draw(
@@ -655,21 +676,46 @@ terminal_page_draw(
 	const struct terminal_page_state *state,
 	uint32_t width,
 	uint32_t height,
-	const uint32_t **pixels)
+	const uint32_t **pixels,
+	struct terminal_page_parts *parts)
 {
-	const struct kl_theme *theme;
-	struct kl_rect sidebar;
-	struct kl_rect content;
-	struct kl_rect whole;
+	struct kl_rect units[TERMINAL_PAGE_PARTS];
 	struct kl_event event;
+	unsigned scale;
+	unsigned count;
+	unsigned index;
 	uint64_t now;
-	int scrolled;
-	int bottom;
-	int left;
-	int top;
-	int inner;
+	int kept;
+	int need;
 	int taken;
 	int error;
+
+	/* Nothing shown yet. */
+	*pixels = NULL;
+	parts->count = 0U;
+
+	/* Whether the frame before is kept: of the same size and scale. */
+	scale = state->scale;
+	if (scale == 0U)
+		scale = KL_SCALE_BASE;
+	kept = page.canvas_made && page.frame_width == width && page.frame_height == height && page.scale == scale;
+
+	/*
+	 * Only another widget lit, on the frame before: the parts of the
+	 * widget lit when it was drawn and of the one lit now (none when the
+	 * pointer came back; the whole frame when the parts cannot be told).
+	 */
+	count = 0U;
+	if (kept && !page.dirty && !page.moving && page.lit_changed) {
+		need = kl_ui_take_frame(page.ui, units, TERMINAL_PAGE_PARTS, &count);
+		if (need == KL_FRAME_NONE) {
+			page.lit_changed = 0;
+			return 0;
+		}
+		if (need == KL_FRAME_WHOLE)
+			count = 0U;
+	}
+	page.lit_changed = 0;
 
 	/* A frame of the size, with its canvas. */
 	error = page_frame(width, height, state->scale);
@@ -678,10 +724,94 @@ terminal_page_draw(
 
 	/* The frame of the input, the files read the first time a pane needs them. */
 	now = kl_clock_us();
-	theme = kl_theme_default();
-	page.style.theme = theme;
+	page.style.theme = kl_theme_default();
 	page.style.canvas = &page.canvas;
 	page.dirty = 0;
+
+	/* The whole frame. */
+	if (count == 0U)
+		page_pass(window, state, now);
+
+	/* Or within each part in turn, the rest keeping the pixels of the frame before. */
+	for (index = 0U; index < count; index++) {
+		kl_canvas_clip_push(&page.canvas, &units[index]);
+		page_pass(window, state, now);
+		kl_canvas_clip_pop(&page.canvas);
+		page_part_pixels(&units[index], &parts->rect[index]);
+	}
+	parts->count = count;
+
+	/*
+	 * The keys no widget took: Control with Up or Page Up shows the pane
+	 * before, Control with Down or Page Down the pane after, the others
+	 * scroll the pane.  Up and Down are there for the desktops whose
+	 * titlebar takes Control with Page Up and Down for its tabs.
+	 */
+	for (;;) {
+		taken = kl_ui_take(page.ui, &event);
+		if (!taken)
+			break;
+
+		/* Only the keys move to another pane or scroll this one. */
+		if (event.kind != KL_EVENT_KEY)
+			continue;
+
+		/* Control with Up or Page Up shows the pane before. */
+		if ((event.modifiers & KL_MOD_CTRL) != 0U &&
+		    (event.code == PAGE_KEY_UP ||
+		     event.code == PAGE_KEY_PAGEUP)) {
+			unsigned n = (page.program != NULL && page.program->extdisp != NULL) ? TERMINAL_PANES : (TERMINAL_PANES - 1U);
+			page_pane((page.pane + n - 1U) % n);
+			continue;
+		}
+
+		/* Control with Down or Page Down shows the pane after. */
+		if ((event.modifiers & KL_MOD_CTRL) != 0U &&
+		    (event.code == PAGE_KEY_DOWN ||
+		     event.code == PAGE_KEY_PAGEDOWN)) {
+			unsigned n = (page.program != NULL && page.program->extdisp != NULL) ? TERMINAL_PANES : (TERMINAL_PANES - 1U);
+			page_pane((page.pane + 1U) % n);
+			continue;
+		}
+
+		/* Any other key scrolls the pane. */
+		taken = kl_scroll_key(&page.scroll, event.code, event.modifiers, PAGE_SCROLL_LINE, now);
+		if (taken)
+			page.moving = 1;
+	}
+
+	/* The window's text input follows the focused field. */
+	page_text_follow(window);
+
+	/* Succeeded: the frame, whole or by its parts. */
+	*pixels = page.pixels;
+	return 0;
+}
+
+/*
+ * Draws the page once over the canvas (within the clip in force), from
+ * the input's frame to its end: the ground, the sidebar, the content's
+ * panel and the pane shown, scrolled, and its bar.  Notes whether
+ * something moves by itself.
+ */
+static void
+page_pass(
+	struct terminal_window *window,
+	const struct terminal_page_state *state,
+	uint64_t now)
+{
+	const struct kl_theme *theme;
+	struct kl_rect sidebar;
+	struct kl_rect content;
+	struct kl_rect whole;
+	int scrolled;
+	int bottom;
+	int left;
+	int top;
+	int inner;
+
+	/* The frame of the input. */
+	theme = page.style.theme;
 	kl_ui_begin(page.ui, now);
 
 	/* The ground (the widgets' units, at the scale). */
@@ -734,57 +864,50 @@ terminal_page_draw(
 	page.moving = kl_ui_end(page.ui, now);
 	if (scrolled)
 		page.moving = 1;
+}
 
-	/*
-	 * The keys no widget took: Control with Up or Page Up shows the pane
-	 * before, Control with Down or Page Down the pane after, the others
-	 * scroll the pane.  Up and Down are there for the desktops whose
-	 * titlebar takes Control with Page Up and Down for its tabs.
-	 */
-	for (;;) {
-		taken = kl_ui_take(page.ui, &event);
-		if (!taken)
-			break;
+/* Gives a part of the widgets' units in the frame's pixels, rounded outward and within the frame. */
+static void
+page_part_pixels(
+	const struct kl_rect *units,
+	struct kl_rect *pixels)
+{
+	int left;
+	int top;
+	int right;
+	int bottom;
 
-		/* Only the keys move to another pane or scroll this one. */
-		if (event.kind != KL_EVENT_KEY)
-			continue;
+	/* The part's edges at the scale, outward. */
+	left = units->x * (int)page.scale / (int)KL_SCALE_BASE;
+	top = units->y * (int)page.scale / (int)KL_SCALE_BASE;
+	right = ((units->x + units->width) * (int)page.scale + (int)KL_SCALE_BASE - 1) / (int)KL_SCALE_BASE;
+	bottom = ((units->y + units->height) * (int)page.scale + (int)KL_SCALE_BASE - 1) / (int)KL_SCALE_BASE;
 
-		/* Control with Up or Page Up shows the pane before. */
-		if ((event.modifiers & KL_MOD_CTRL) != 0U &&
-		    (event.code == PAGE_KEY_UP ||
-		     event.code == PAGE_KEY_PAGEUP)) {
-			unsigned n = (page.program != NULL && page.program->extdisp != NULL) ? TERMINAL_PANES : (TERMINAL_PANES - 1U);
-			page_pane((page.pane + n - 1U) % n);
-			continue;
-		}
+	/* Within the frame. */
+	if (left < 0)
+		left = 0;
+	if (top < 0)
+		top = 0;
+	if (right > (int)page.frame_width)
+		right = (int)page.frame_width;
+	if (bottom > (int)page.frame_height)
+		bottom = (int)page.frame_height;
 
-		/* Control with Down or Page Down shows the pane after. */
-		if ((event.modifiers & KL_MOD_CTRL) != 0U &&
-		    (event.code == PAGE_KEY_DOWN ||
-		     event.code == PAGE_KEY_PAGEDOWN)) {
-			unsigned n = (page.program != NULL && page.program->extdisp != NULL) ? TERMINAL_PANES : (TERMINAL_PANES - 1U);
-			page_pane((page.pane + 1U) % n);
-			continue;
-		}
-
-		/* Any other key scrolls the pane. */
-		taken = kl_scroll_key(&page.scroll, event.code, event.modifiers, PAGE_SCROLL_LINE, now);
-		if (taken)
-			page.moving = 1;
+	/* The part, empty when it lies outside. */
+	pixels->x = left;
+	pixels->y = top;
+	pixels->width = 0;
+	pixels->height = 0;
+	if (right > left && bottom > top) {
+		pixels->width = right - left;
+		pixels->height = bottom - top;
 	}
-
-	/* The window's text input follows the focused field. */
-	page_text_follow(window);
-
-	/* Succeeded: the whole frame. */
-	*pixels = page.pixels;
-	return 0;
 }
 
 /*
  * Tells whether the page wants another frame without new input: a
- * scroll gliding, a press held, or what the last frame left to do.
+ * scroll gliding, a press held, another widget lit, or what the last
+ * frame left to do.
  */
 int
 terminal_page_moving(void)
@@ -793,12 +916,36 @@ terminal_page_moving(void)
 	if (!page.made)
 		return 0;
 
-	/* Something moves, or an action asked for a frame. */
-	if (page.moving || page.dirty)
+	/* Something moves, an action asked for a frame, or another widget is lit. */
+	if (page.moving || page.dirty || page.lit_changed)
 		return 1;
 
 	/* Nothing to draw. */
 	return 0;
+}
+
+/*
+ * Tells why the page wants a frame (TERMINAL_PAGE_WANTS_* bits, 0 for
+ * none), for the measurement's lines.
+ */
+unsigned
+terminal_page_wants(void)
+{
+	unsigned wants;
+
+	/* A page not made wants nothing. */
+	wants = 0U;
+	if (!page.made)
+		return wants;
+
+	/* Each reason. */
+	if (page.dirty)
+		wants |= TERMINAL_PAGE_WANTS_DIRTY;
+	if (page.moving)
+		wants |= TERMINAL_PAGE_WANTS_MOVING;
+	if (page.lit_changed)
+		wants |= TERMINAL_PAGE_WANTS_LIT;
+	return wants;
 }
 
 /*

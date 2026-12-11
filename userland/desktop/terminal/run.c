@@ -295,6 +295,36 @@ static int run_target_saved_fullscreen;
 static uint32_t run_page_from;
 
 /*
+ * The ZTERM PAGE line's sums since it was last written (run_page_perf):
+ * the settings' page's frames, why each was asked for, how each was shown
+ * (whole, by parts, or not at all; refused by the window), the share of
+ * the frame's pixels shown, the drawing's and the showing's total and
+ * longest microseconds, and when the sums began.  Written only while the
+ * environment's TERMINAL_PERF is 1, every RUN_PAGE_PERF_MS while the page
+ * draws.
+ */
+#define RUN_PAGE_PERF_MS	1000U
+
+struct run_page_sums {
+	unsigned frames;
+	unsigned dirty;
+	unsigned moving;
+	unsigned lit;
+	unsigned whole;
+	unsigned parts;
+	unsigned none;
+	unsigned refused;
+	double area;
+	uint64_t draw_total;
+	uint64_t draw_most;
+	uint64_t show_total;
+	uint64_t show_most;
+	uint64_t since;
+};
+
+static struct run_page_sums run_page_sums;
+
+/*
  * The pixels the active picture's tab is drawn into (the drawing's size,
  * run_picture_count of them; NULL until the first is drawn), made larger
  * when the drawing grows and freed at the run's end.
@@ -395,6 +425,7 @@ static void run_touch_queue(unsigned kind, const struct terminal_touch_pointer *
 static int run_tab_settings(const struct terminal_run_options *options, struct run_state *run);
 static int run_tab_settings_open(const struct terminal_run_options *options, struct run_state *run, unsigned from);
 static int run_page_frame(struct run_state *run);
+static void run_page_perf(unsigned wants, const struct terminal_page_parts *parts, int status, uint64_t frame_pixels, uint64_t draw_us, uint64_t show_us);
 static void run_page_copy(void);
 static void run_page_paste(void);
 static void run_copy_on_select_switch(const struct terminal_run_options *options, struct run_state *run);
@@ -3356,15 +3387,21 @@ run_tab_settings_open(
 
 /*
  * Draws the settings' page and shows it, when an input or something that
- * moves asks for a frame and the window can take one.  Returns 0, or -1
+ * moves asks for a frame and the window can take one; a frame that only
+ * lit another widget is drawn and shown by its parts.  Returns 0, or -1
  * when the drawing failed.
  */
 static int
 run_page_frame(
 	struct run_state *run)
 {
+	struct terminal_page_parts parts;
 	struct terminal_page_state state;
 	const uint32_t *pixels;
+	uint64_t drawn_us;
+	uint64_t shown_us;
+	uint64_t started;
+	unsigned wants;
 	int moving;
 	int asked;
 	int wait;
@@ -3389,23 +3426,33 @@ run_page_frame(
 	state.copy_on_select = run_copy_on_select;
 	state.scale = run->scale;
 
-	/* The page's frame, at the drawing's size. */
-	asked = terminal_window_frame_ask(&run_window, terminal_clock());
-	status = terminal_page_draw(&run_window, &state, run->width, run->height, &pixels);
+	/* The page's frame, at the drawing's size (why it was asked for, and its time, for the measurement). */
+	wants = terminal_page_wants();
+	started = terminal_perf_now_us();
+	status = terminal_page_draw(&run_window, &state, run->width, run->height, &pixels, &parts);
 	if (status != 0) {
 		run->operation = "terminal_page_draw";
 		errno = status;
-		terminal_window_frame_shown(&run_window, asked, EIO);
 		return -1;
 	}
+	drawn_us = terminal_perf_now_us();
 
-	/* Shown in the grid's place; a drawing out of date is remade, and the page drawn again. */
-	status = terminal_display_page(run_display, pixels, run->width, run->height);
+	/* Another widget lit that changed nothing on the frame: nothing to show. */
+	if (pixels == NULL) {
+		run_page_perf(wants, NULL, 0, (uint64_t)run->width * run->height, drawn_us - started, 0U);
+		return 0;
+	}
+
+	/* Shown in the grid's place, whole or by its parts, with the frame callback asked for it. */
+	asked = terminal_window_frame_ask(&run_window, terminal_clock());
+	status = terminal_display_page(run_display, pixels, run->width, run->height, parts.rect, parts.count);
 	run->operation = terminal_display_operation(run_display, &run->result);
 	error = 0;
 	if (status != 0)
 		error = EIO;
 	terminal_window_frame_shown(&run_window, asked, error);
+	shown_us = terminal_perf_now_us();
+	run_page_perf(wants, &parts, status, (uint64_t)run->width * run->height, drawn_us - started, shown_us - drawn_us);
 
 	/* The window's buffers are all still with the compositor: draw again when one returns. */
 	if (status == EBUSY) {
@@ -3429,6 +3476,88 @@ run_page_frame(
 	/* Succeeded: the page is on the window. */
 	run->present_busy = 0;
 	return 0;
+}
+
+/*
+ * Sums a frame of the settings' page for the ZTERM PAGE line (only while
+ * the measurement is on, TERMINAL_PERF=1) and writes the line every
+ * RUN_PAGE_PERF_MS while the page draws: the frames, why they were asked
+ * for (dirty: an input or an action, moving: something moving by itself,
+ * lit: another widget lit), how many were shown whole, by parts, or not
+ * at all (a lighting that changed nothing), how many the window refused
+ * (busy, stale), the share of the frame's pixels shown, and the mean and
+ * longest milliseconds of the drawing and of the showing.
+ */
+static void
+run_page_perf(
+	unsigned wants,
+	const struct terminal_page_parts *parts,
+	int status,
+	uint64_t frame_pixels,
+	uint64_t draw_us,
+	uint64_t show_us)
+{
+	struct run_page_sums *sums;
+	double shown;
+	uint64_t now;
+	unsigned index;
+	int on;
+
+	/* Only for a measurement. */
+	on = terminal_perf_on();
+	if (!on)
+		return;
+
+	/* Why it was asked for. */
+	sums = &run_page_sums;
+	sums->frames++;
+	if ((wants & TERMINAL_PAGE_WANTS_DIRTY) != 0U)
+		sums->dirty++;
+	if ((wants & TERMINAL_PAGE_WANTS_MOVING) != 0U)
+		sums->moving++;
+	if ((wants & TERMINAL_PAGE_WANTS_LIT) != 0U)
+		sums->lit++;
+
+	/* What was shown of the frame, as a share of its pixels. */
+	if (parts == NULL) {
+		sums->none++;
+	} else if (parts->count == 0U) {
+		sums->whole++;
+		sums->area += 1.0;
+	} else {
+		sums->parts++;
+		shown = 0.0;
+		for (index = 0U; index < parts->count; index++)
+			shown += (double)parts->rect[index].width * (double)parts->rect[index].height;
+		if (frame_pixels != 0U)
+			sums->area += shown / (double)frame_pixels;
+	}
+	if (status != 0)
+		sums->refused++;
+
+	/* The times. */
+	sums->draw_total += draw_us;
+	if (draw_us > sums->draw_most)
+		sums->draw_most = draw_us;
+	sums->show_total += show_us;
+	if (show_us > sums->show_most)
+		sums->show_most = show_us;
+
+	/* The line, every RUN_PAGE_PERF_MS. */
+	now = terminal_perf_now_us();
+	if (sums->since == 0U)
+		sums->since = now;
+	if (now - sums->since < (uint64_t)RUN_PAGE_PERF_MS * 1000U)
+		return;
+	printf("ZTERM PAGE frames=%u dirty=%u moving=%u lit=%u whole=%u parts=%u none=%u refused=%u area=%.3f draw=%.2f/%.2f show=%.2f/%.2f\n",
+	       sums->frames, sums->dirty, sums->moving, sums->lit, sums->whole, sums->parts, sums->none, sums->refused, sums->area,
+	       (double)sums->draw_total / 1000.0 / (double)sums->frames, (double)sums->draw_most / 1000.0,
+	       (double)sums->show_total / 1000.0 / (double)sums->frames, (double)sums->show_most / 1000.0);
+	fflush(stdout);
+
+	/* The sums start again. */
+	memset(sums, 0, sizeof(*sums));
+	sums->since = now;
 }
 
 /* Copies the settings' page's selection (or the text it set aside) to the clipboard. */
@@ -3863,7 +3992,7 @@ run_picture_frame(
 	}
 
 	/* Shown in the grid's place. */
-	status = terminal_display_page(run_display, run_picture_pixels, run->width, run->height);
+	status = terminal_display_page(run_display, run_picture_pixels, run->width, run->height, NULL, 0U);
 	run->operation = terminal_display_operation(run_display, &run->result);
 	error = 0;
 	if (status != 0)
@@ -4134,7 +4263,7 @@ run_view_frame(
 	}
 
 	/* Shown in the grid's place. */
-	status = terminal_display_page(run_display, run_picture_pixels, run->width, run->height);
+	status = terminal_display_page(run_display, run_picture_pixels, run->width, run->height, NULL, 0U);
 	run->operation = terminal_display_operation(run_display, &run->result);
 	error = 0;
 	if (status != 0)

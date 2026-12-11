@@ -118,9 +118,11 @@ struct terminal_renderer {
 	 * tab's page): an optimal image of the swapchain's size in the
 	 * device's memory (page_width by page_height; none until the first
 	 * page) and its view, the descriptor set that names it, the
-	 * host-written buffer its pixels are copied from (mapped for good),
-	 * the six vertices of the one quad that shows it, and the command
-	 * buffer recorded for each page.
+	 * host-written buffer its pixels are copied from (mapped for good,
+	 * page_row pixels a row),
+	 * the six vertices of the one quad that shows it, the command
+	 * buffer recorded for each page, and whether the image holds a whole
+	 * frame (page_filled: a frame by its parts copies only them).
 	 */
 	VkImage page;
 	VkDeviceMemory page_memory;
@@ -135,6 +137,8 @@ struct terminal_renderer {
 	VkCommandBuffer page_command;
 	uint32_t page_width;
 	uint32_t page_height;
+	uint32_t page_row;
+	int page_filled;
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
@@ -144,7 +148,7 @@ struct terminal_renderer {
 VkResult terminal_renderer_open(struct terminal_renderer *renderer, struct terminal_window *window, struct terminal_font *font);
 VkResult terminal_renderer_resize(struct terminal_renderer *renderer, uint32_t width, uint32_t height);
 VkResult terminal_renderer_draw(struct terminal_renderer *renderer, struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window);
-VkResult terminal_renderer_page(struct terminal_renderer *renderer, const uint32_t *pixels, uint32_t width, uint32_t height);
+VkResult terminal_renderer_page(struct terminal_renderer *renderer, const uint32_t *pixels, uint32_t width, uint32_t height, const struct kl_rect *parts, unsigned count);
 VkResult terminal_renderer_idle(struct terminal_renderer *renderer);
 void terminal_renderer_close(struct terminal_renderer *renderer);
 

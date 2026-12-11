@@ -166,6 +166,24 @@ struct terminal_page_state {
 };
 
 /*
+ * The parts of the frame a page's frame changed, in the frame's pixels:
+ * none (count 0) when it was drawn whole.  A frame that only lights
+ * another widget is drawn within the parts the widgets tell, the rest of
+ * the frame keeping its pixels.
+ */
+#define TERMINAL_PAGE_PARTS		KL_FRAME_PARTS_MAX
+
+struct terminal_page_parts {
+	unsigned count;
+	struct kl_rect rect[TERMINAL_PAGE_PARTS];
+};
+
+/* Why the page asks for a frame (terminal_page_wants): an input or an action, something moving by itself, another widget lit. */
+#define TERMINAL_PAGE_WANTS_DIRTY	0x1U
+#define TERMINAL_PAGE_WANTS_MOVING	0x2U
+#define TERMINAL_PAGE_WANTS_LIT		0x4U
+
+/*
  * One line of known_hosts as the Keys pane lists it: its number (from 1),
  * its marker ("@revoked", "@cert-authority" or empty), its names field
  * (cut to fit), its key's type and the key's fingerprint (empty for a key
@@ -182,8 +200,9 @@ struct terminal_known_line {
 /* The settings tab (settings-page.c). */
 int terminal_page_open(const struct terminal_page_program *program, const char *font, const char *fallback);
 int terminal_page_input(struct terminal_window *window, const struct kl_window_event *event);
-int terminal_page_draw(struct terminal_window *window, const struct terminal_page_state *state, uint32_t width, uint32_t height, const uint32_t **pixels);
+int terminal_page_draw(struct terminal_window *window, const struct terminal_page_state *state, uint32_t width, uint32_t height, const uint32_t **pixels, struct terminal_page_parts *parts);
 int terminal_page_moving(void);
+unsigned terminal_page_wants(void);
 void terminal_page_paste(const char *text, size_t length);
 size_t terminal_page_copy_text(char *text, size_t size);
 int terminal_page_copy_emptied(void);
