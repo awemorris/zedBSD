@@ -1860,7 +1860,7 @@
 +#endif  // UI_OZONE_PLATFORM_KEILAND_KEILAND_TITLEBAR_H_
 --- /dev/null
 +++ b/ui/ozone/platform/keiland/keiland_window.cc
-@@ -0,0 +1,1772 @@
+@@ -0,0 +1,1776 @@
 +// Copyright 2026 The Chromium Authors and zedBSD Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -2051,7 +2051,11 @@
 +      KeilandWindow* toplevel = parent->toplevel_parent();
 +      if (toplevel && toplevel->wl_compositor_ && toplevel->wl_subcompositor_ &&
 +          toplevel->wl_shm_) {
-+        gfx::Rect bounds = properties.bounds;
++        // The widget's bounds are in DIP (the screen's units), and a
++        // window keeps its bounds in pixels, as SetBoundsInPixels gives
++        // them: converted here, as the X11 window does, so that the
++        // popup's first place and size are those of its later bounds.
++        gfx::Rect bounds = delegate->ConvertRectToPixels(properties.bounds);
 +        if (bounds.width() <= 0) {
 +          bounds.set_width(100);
 +        }
