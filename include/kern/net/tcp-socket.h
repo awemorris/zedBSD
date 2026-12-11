@@ -452,6 +452,18 @@ struct tcp_socket {
 	uint64_t rtt_start;
 	unsigned syn_timed_out;
 	/*
+	 * The tail loss probe (RFC 8985 section 7): tlp_deadline is the probe
+	 * timeout (PTO), armed while a flight is out and no loss is being
+	 * recovered, 0 for none.  tlp_out says a probe went and its outcome is
+	 * not known yet: tlp_high is the end of what was sent when it went,
+	 * and tlp_start and tlp_end the data it sent again.
+	 */
+	uint64_t tlp_deadline;
+	uint32_t tlp_high;
+	uint32_t tlp_start;
+	uint32_t tlp_end;
+	unsigned tlp_out;
+	/*
 	 * NewReno's recovery (RFC 6582, ws220-p005): duplicate_acks counts the
 	 * duplicate acknowledgements in a row; the third starts a fast
 	 * retransmit.  A fast retransmit or a timeout that really expired sets
