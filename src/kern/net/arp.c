@@ -22,6 +22,16 @@
  * for each next hop being resolved, as BSD's hold queue does, and sends
  * them when the reply arrives; the oldest is dropped for a newer one, and
  * the packets of a next hop that has not answered in time are dropped.
+ *
+ * An entry lasts ARP_ENTRY_TICKS (twenty minutes, BSD's default) from the
+ * last ARP packet its host sent; then it is no longer used and the next
+ * packet for the host asks again, so a host that changed its hardware
+ * address is found again.  An entry in use is confirmed before that: in
+ * its last ARP_REFRESH_TICKS a send through it also asks its host
+ * directly (a unicast request, as BSD's preemptive request), at most once
+ * per ARP_REFRESH_INTERVAL, and the reply renews it without a pause in
+ * the traffic.  A new entry takes a free slot, else the one used longest
+ * ago.
  */
 
 #include "kern/net/ethernet.h"
@@ -39,7 +49,7 @@
 #include <uapi/netinet.h>
 #include <uapi/errno.h>
 
-#define ARP_CACHE_MAX 16U
+#define ARP_CACHE_MAX 128U
 #define ARP_HARDWARE_ETHERNET 1U
 #define ARP_OPERATION_REQUEST 1U
 #define ARP_OPERATION_REPLY 2U
@@ -47,6 +57,9 @@
 #define ARP_RETRY_TICKS kern_ms_to_ticks(250U)
 #define ARP_HOLD_ADDRESSES 4U
 #define ARP_HOLD_TICKS kern_ms_to_ticks(1000U)
+#define ARP_ENTRY_TICKS kern_ms_to_ticks(1200000U)
+#define ARP_REFRESH_TICKS kern_ms_to_ticks(60000U)
+#define ARP_REFRESH_INTERVAL kern_ms_to_ticks(1000U)
 
 /* The packets held for one next hop: a few where the pool is large, one where it is small. */
 #if PACKET_BUF_POOL_COUNT >= 256U
@@ -55,11 +68,20 @@
 #define ARP_HOLD_PACKETS 1U
 #endif
 
+/*
+ * One host's hardware address on a device.  The entry holds its own device
+ * reference while valid.  learned is when its host last sent an ARP packet,
+ * used when a send last went through it, and requested when it last asked
+ * its host to confirm it.
+ */
 struct arp_entry {
 	struct net_device *device;
 	uint32_t address;
 	uint8_t hardware[6];
 	uint8_t valid;
+	uint64_t learned;
+	uint64_t used;
+	uint64_t requested;
 };
 
 /*
@@ -77,7 +99,6 @@ struct arp_hold {
 };
 
 static struct arp_entry cache[ARP_CACHE_MAX];
-static unsigned replacement;
 static struct spinlock cache_lock;
 static struct wait_queue cache_waitq;
 
@@ -85,7 +106,7 @@ static struct wait_queue cache_waitq;
 static struct arp_hold holds[ARP_HOLD_ADDRESSES];
 static unsigned hold_replacement;
 
-static int arp_lookup_locked(struct net_device *device, uint32_t address, uint8_t hardware[6]);
+static int arp_lookup_locked(struct net_device *device, uint32_t address, uint8_t hardware[6], int *refresh);
 static void arp_learn(struct net_device *device, uint32_t address, const uint8_t hardware[6], int targeted);
 static int arp_send(struct net_device *device, uint16_t operation, uint32_t target_address, const uint8_t target_hardware[6]);
 static int arp_input(struct packet_buf *packet);
@@ -93,6 +114,7 @@ static struct arp_hold *arp_hold_find_locked(struct net_device *device, uint32_t
 static void arp_hold_take_locked(struct arp_hold *hold, struct packet_buf **packets, unsigned *packet_count, struct net_device **devices, unsigned *device_count);
 static void arp_hold_expire_locked(uint64_t now, struct packet_buf **packets, unsigned *packet_count, struct net_device **devices, unsigned *device_count);
 static void arp_hold_send(struct net_device *device, const uint8_t hardware[6], struct packet_buf **packets, unsigned count);
+static uint64_t arp_last_use(const struct arp_entry *entry);
 
 /*
  * Drops every cache entry of a device that is going away.
@@ -103,27 +125,32 @@ void
 arp_purge_device(
 	struct net_device *device)
 {
-	struct net_device *references[ARP_CACHE_MAX + ARP_HOLD_ADDRESSES];
+	struct net_device *hold_references[ARP_HOLD_ADDRESSES];
 	struct packet_buf *held[ARP_HOLD_ADDRESSES * ARP_HOLD_PACKETS];
-	unsigned count;
+	unsigned cache_references;
+	unsigned hold_count;
 	unsigned held_count;
 	unsigned index;
 	unsigned long irq;
 
-	count = 0;
+	cache_references = 0;
+	hold_count = 0;
 	held_count = 0;
 
 	/* Ignores a missing device. */
 	if (device == NULL)
 		return;
 
-	/* Clears the device's entries and held packets, collecting their references. */
+	/*
+	 * Clears the device's entries and held packets.  Every reference they
+	 * kept is to this device, so the entries' are only counted.
+	 */
 	irq = spin_lock_irqsave(&cache_lock);
 
 	for (index = 0; index < ARP_CACHE_MAX; index++) {
 		if (!cache[index].valid || cache[index].device != device)
 			continue;
-		references[count++] = cache[index].device;
+		cache_references++;
 		kern_memset(&cache[index], 0, sizeof(cache[index]));
 	}
 
@@ -131,10 +158,10 @@ arp_purge_device(
 		if (holds[index].device != device)
 			continue;
 		arp_hold_take_locked(&holds[index], held, &held_count,
-				     references, &count);
+				     hold_references, &hold_count);
 	}
 
-	if (count != 0)
+	if (cache_references != 0 || hold_count != 0)
 		waitq_wake_all(&cache_waitq);
 
 	spin_unlock_irqrestore(&cache_lock, irq);
@@ -143,9 +170,11 @@ arp_purge_device(
 	for (index = 0; index < held_count; index++)
 		packet_buf_free(held[index]);
 
-	/* Releases the references. */
-	for (index = 0; index < count; index++)
-		net_device_release(references[index]);
+	/* Releases the references the entries and the holds kept. */
+	for (index = 0; index < cache_references; index++)
+		net_device_release(device);
+	for (index = 0; index < hold_count; index++)
+		net_device_release(hold_references[index]);
 }
 
 /*
@@ -220,7 +249,7 @@ arp_output(
 	now = sched_ticks();
 	irq = spin_lock_irqsave(&cache_lock);
 
-	error = arp_lookup_locked(device, address, hardware);
+	error = arp_lookup_locked(device, address, hardware, NULL);
 	live = net_device_is_live(device);
 	hold = NULL;
 	if (error != 0 && live) {
@@ -320,6 +349,7 @@ arp_resolve(
 	uint32_t mask;
 	uint32_t broadcast;
 	unsigned long irq;
+	int refresh;
 	int error;
 
 	/* Rejects a missing operand or a device that is not live. */
@@ -337,15 +367,20 @@ arp_resolve(
 	}
 
 	/* Looks the address up in the cache. */
+	refresh = 0;
 	irq = spin_lock_irqsave(&cache_lock);
 
-	error = arp_lookup_locked(device, address, hardware);
+	error = arp_lookup_locked(device, address, hardware, &refresh);
 
 	spin_unlock_irqrestore(&cache_lock, irq);
 
 	/* Reports why the lookup failed. */
 	if (error != 0)
 		return error;
+
+	/* An entry near the end of its life asks its host directly; a lost request is asked again by a later send. */
+	if (refresh)
+		(void)arp_send(device, ARP_OPERATION_REQUEST, address, hardware);
 
 	/* Succeeded. */
 	return 0;
@@ -384,7 +419,7 @@ arp_resolve_wait(
 	/* Requests and waits, re-checking the cache around every step. */
 	for (attempt = 0; attempt < ARP_RETRY_COUNT; attempt++) {
 		irq = spin_lock_irqsave(&cache_lock);
-		if (arp_lookup_locked(device, address, hardware) == 0) {
+		if (arp_lookup_locked(device, address, hardware, NULL) == 0) {
 			spin_unlock_irqrestore(&cache_lock, irq);
 			return 0;
 		}
@@ -399,7 +434,7 @@ arp_resolve_wait(
 
 		/* Sleeps until the cache changes or the retry interval expires. */
 		irq = spin_lock_irqsave(&cache_lock);
-		if (arp_lookup_locked(device, address, hardware) == 0) {
+		if (arp_lookup_locked(device, address, hardware, NULL) == 0) {
 			spin_unlock_irqrestore(&cache_lock, irq);
 			return 0;
 		}
@@ -407,7 +442,7 @@ arp_resolve_wait(
 		deadline = sched_ticks() + ARP_RETRY_TICKS;
 		error = waitq_sleep(&cache_waitq, &cache_lock, sequence,
 		    deadline, WAITQ_INTERRUPTIBLE);
-		if (arp_lookup_locked(device, address, hardware) == 0) {
+		if (arp_lookup_locked(device, address, hardware, NULL) == 0) {
 			spin_unlock_irqrestore(&cache_lock, irq);
 			return 0;
 		}
@@ -458,7 +493,6 @@ arp_init(
 
 	/* Starts with an empty cache and nothing held. */
 	kern_memset(cache, 0, sizeof(cache));
-	replacement = 0;
 	kern_memset(holds, 0, sizeof(holds));
 	hold_replacement = 0;
 	spin_init(&cache_lock, LOCK_RANK_NETWORK, "ARP cache");
@@ -475,27 +509,63 @@ arp_init(
 	return 0;
 }
 
-/* Finds a cached hardware address; the caller holds the cache lock. */
+/*
+ * Finds a cached hardware address that has not outlived ARP_ENTRY_TICKS;
+ * the caller holds the cache lock.  With refresh, the lookup is a send
+ * through the entry: it marks the entry used, and sets *refresh when the
+ * entry is in its last ARP_REFRESH_TICKS and its host is to be asked
+ * again (the caller sends the request after dropping the lock).
+ */
 static int
 arp_lookup_locked(
 	struct net_device *device,
 	uint32_t address,
-	uint8_t hardware[6])
+	uint8_t hardware[6],
+	int *refresh)
 {
+	struct arp_entry *entry;
+	uint64_t now;
+	uint64_t age;
 	unsigned index;
 
-	/* Searches for a valid entry of the device and address. */
+	/* Finds the valid entry of the device and address. */
+	entry = NULL;
 	for (index = 0; index < ARP_CACHE_MAX; index++) {
-		if (cache[index].valid &&
-		    cache[index].device == device &&
-		    cache[index].address == address) {
-			kern_memcpy(hardware, cache[index].hardware, 6);
-			return 0;
-		}
+		if (!cache[index].valid)
+			continue;
+		if (cache[index].device != device)
+			continue;
+		if (cache[index].address != address)
+			continue;
+		entry = &cache[index];
+		break;
 	}
 
 	/* Reports a missing entry. */
-	return ENOENT;
+	if (entry == NULL)
+		return ENOENT;
+
+	/* An entry whose host has not confirmed it for its whole life is not used; the caller asks again. */
+	now = sched_ticks();
+	age = now - entry->learned;
+	if (age >= ARP_ENTRY_TICKS)
+		return ENOENT;
+
+	/* Gives the address. */
+	kern_memcpy(hardware, entry->hardware, 6);
+
+	/* A send through the entry marks it used, and asks its host again near the end of its life. */
+	if (refresh != NULL) {
+		entry->used = now;
+		if (age >= ARP_ENTRY_TICKS - ARP_REFRESH_TICKS &&
+		    now - entry->requested >= ARP_REFRESH_INTERVAL) {
+			entry->requested = now;
+			*refresh = 1;
+		}
+	}
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -518,8 +588,11 @@ arp_learn(
 	unsigned hold_device_count;
 	unsigned index;
 	unsigned slot;
+	unsigned oldest;
 	unsigned long irq;
 	uint64_t now;
+	uint64_t last_use;
+	uint64_t oldest_use;
 	int insert_reference;
 	int expired;
 
@@ -547,7 +620,9 @@ arp_learn(
 		return;
 	}
 
-	/* Reuses the existing entry, else the first free slot. */
+	/* Reuses the existing entry (an expired one too), else the first free slot, noting the one used longest ago. */
+	oldest = ARP_CACHE_MAX;
+	oldest_use = 0;
 	for (index = 0; index < ARP_CACHE_MAX; index++) {
 		if (cache[index].valid &&
 		    cache[index].device == device &&
@@ -557,8 +632,17 @@ arp_learn(
 			break;
 		}
 
-		if (!cache[index].valid && slot == ARP_CACHE_MAX)
-			slot = index;
+		if (!cache[index].valid) {
+			if (slot == ARP_CACHE_MAX)
+				slot = index;
+			continue;
+		}
+
+		last_use = arp_last_use(&cache[index]);
+		if (oldest == ARP_CACHE_MAX || last_use < oldest_use) {
+			oldest = index;
+			oldest_use = last_use;
+		}
 	}
 
 	/* A new address is learned only when the packet was for this host or packets wait for it. */
@@ -569,22 +653,27 @@ arp_learn(
 		return;
 	}
 
-	/* With no free slot, replaces entries round-robin. */
+	/* With no free slot, replaces the entry used longest ago. */
 	if (slot == ARP_CACHE_MAX)
-		slot = replacement++ % ARP_CACHE_MAX;
+		slot = oldest;
 	if (insert_reference && cache[slot].valid)
 		release_device = cache[slot].device;
 
-	/* Publishes the entry and wakes the waiting resolvers. */
+	/* Publishes the entry, confirmed now, and wakes the waiting resolvers. */
+	now = sched_ticks();
+	if (insert_reference) {
+		cache[slot].used = now;
+		cache[slot].requested = now;
+	}
 	cache[slot].device = device;
 	cache[slot].address = address;
 	kern_memcpy(cache[slot].hardware, hardware, 6);
+	cache[slot].learned = now;
 	cache[slot].valid = 1;
 	waitq_wake_all(&cache_waitq);
 
 	/* Takes the packets that waited for this address, unless they waited too long. */
 	if (hold != NULL) {
-		now = sched_ticks();
 		if (now >= hold->deadline)
 			expired = 1;
 		arp_hold_take_locked(hold, held, &held_count, hold_devices,
@@ -608,6 +697,19 @@ arp_learn(
 		net_device_release(release_device);
 	for (index = 0; index < hold_device_count; index++)
 		net_device_release(hold_devices[index]);
+}
+
+/* Reports when an entry was last of use: confirmed by its host or sent through. */
+static uint64_t
+arp_last_use(
+	const struct arp_entry *entry)
+{
+	/* The later of the two times. */
+	if (entry->used > entry->learned)
+		return entry->used;
+
+	/* The host's confirmation is the later one. */
+	return entry->learned;
 }
 
 /* Finds the packets held for a next hop; the caller holds the cache lock. */
