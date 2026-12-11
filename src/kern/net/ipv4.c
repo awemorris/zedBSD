@@ -8,10 +8,12 @@
 /*
  * IPv4 input and output.
  *
- * Output resolves the route and the next hop's hardware address, builds a
- * header without options or fragmentation, and hands the packet to
- * Ethernet.  Input validates the header, keeps only packets for a local
- * or broadcast address, and dispatches by protocol.
+ * Output resolves the route, builds a header without options or
+ * fragmentation, and hands the packet to Ethernet with the next hop's
+ * hardware address: a sender that waits resolves it first, any other
+ * leaves the packet with ARP, which holds it until the next hop answers.
+ * Input validates the header, keeps only packets for a local or broadcast
+ * address, and dispatches by protocol.
  */
 
 #include "kern/net/ethernet.h"
@@ -77,7 +79,8 @@ ipv4_protocol_register(
 /*
  * Sends a payload to an IPv4 destination without waiting for ARP.
  *
- * An unresolved next hop gets an ARP request and reports EAGAIN.
+ * A packet for an unresolved next hop is held by ARP, which asks for the
+ * next hop and sends it when the reply arrives.
  */
 int
 ipv4_output(
@@ -172,7 +175,6 @@ ipv4_output_routed(
 	struct packet_buf *packet)
 {
 	struct ipv4_wire *header;
-	uint8_t hardware[6];
 	int error;
 
 	/* Rejects a missing packet or device. */
@@ -187,14 +189,6 @@ ipv4_output_routed(
 	if (packet->length > device->mtu - IPV4_HEADER_MIN) {
 		packet_buf_free(packet);
 		return EMSGSIZE;
-	}
-
-	/* The next hop's hardware address; an unresolved one is asked for and the packet refused, as ipv4_output does. */
-	error = arp_resolve(device, next_hop, hardware);
-	if (error != 0) {
-		(void)arp_request(device, next_hop);
-		packet_buf_free(packet);
-		return EAGAIN;
 	}
 
 	/* Prepends the header. */
@@ -218,8 +212,8 @@ ipv4_output_routed(
 	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
 	ipv4_header_checksum(device, packet, header);
 
-	/* Sends the packet as an Ethernet frame. */
-	error = ethernet_output(device, hardware, ETHERNET_TYPE_IPV4, packet);
+	/* Sends the packet to the next hop, which ARP holds while it is resolved. */
+	error = arp_output(device, next_hop, packet);
 	if (error != 0)
 		return error;
 
@@ -443,18 +437,14 @@ ipv4_output_common(
 	} else if (wait_for_neighbor) {
 		error = arp_resolve_wait(device, next_hop, hardware);
 	} else {
-		error = arp_resolve(device, next_hop, hardware);
+		/* Without waiting, ARP resolves the next hop when the packet is sent. */
+		error = 0;
 	}
 	if (error != 0) {
-		/* Without waiting, starts the resolution for a later retry. */
-		if (!wait_for_neighbor)
-			(void)arp_request(device, next_hop);
 		packet_buf_free(packet);
 		if (have_route)
 			route_release(&route);
-		if (wait_for_neighbor)
-			return error;
-		return EAGAIN;
+		return error;
 	}
 
 	/* Prepends the header. */
@@ -482,8 +472,11 @@ ipv4_output_common(
 	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
 	ipv4_header_checksum(device, packet, header);
 
-	/* Sends the packet as an Ethernet frame. */
-	error = ethernet_output(device, hardware, ETHERNET_TYPE_IPV4, packet);
+	/* Sends the packet as an Ethernet frame; without waiting, ARP holds it while the next hop is resolved. */
+	if (loopback == NULL && !wait_for_neighbor)
+		error = arp_output(device, next_hop, packet);
+	else
+		error = ethernet_output(device, hardware, ETHERNET_TYPE_IPV4, packet);
 	if (have_route)
 		route_release(&route);
 

@@ -12,6 +12,12 @@
  * Entries are learned from every ARP packet received, requests for a
  * local address are answered, and a waiting resolver retries the request
  * a few times while sleeping on the cache's wait queue.
+ *
+ * A sender that cannot wait (an answer from the input path, a TCP
+ * segment) leaves its packet with arp_output, which holds a few packets
+ * for each next hop being resolved, as BSD's hold queue does, and sends
+ * them when the reply arrives; the oldest is dropped for a newer one, and
+ * the packets of a next hop that has not answered in time are dropped.
  */
 
 #include "kern/net/ethernet.h"
@@ -35,6 +41,15 @@
 #define ARP_OPERATION_REPLY 2U
 #define ARP_RETRY_COUNT 4U
 #define ARP_RETRY_TICKS kern_ms_to_ticks(250U)
+#define ARP_HOLD_ADDRESSES 4U
+#define ARP_HOLD_TICKS kern_ms_to_ticks(1000U)
+
+/* The packets held for one next hop: a few where the pool is large, one where it is small. */
+#if PACKET_BUF_POOL_COUNT >= 256U
+#define ARP_HOLD_PACKETS 4U
+#else
+#define ARP_HOLD_PACKETS 1U
+#endif
 
 struct arp_entry {
 	struct net_device *device;
@@ -43,15 +58,37 @@ struct arp_entry {
 	uint8_t valid;
 };
 
+/*
+ * A next hop being resolved and the IPv4 packets that wait for it, oldest
+ * first.  The entry holds its own device reference; a NULL device marks a
+ * free entry.
+ */
+struct arp_hold {
+	struct net_device *device;
+	uint32_t address;
+	uint64_t requested;
+	uint64_t deadline;
+	unsigned count;
+	struct packet_buf *packets[ARP_HOLD_PACKETS];
+};
+
 static struct arp_entry cache[ARP_CACHE_MAX];
 static unsigned replacement;
 static struct spinlock cache_lock;
 static struct wait_queue cache_waitq;
 
+/* The packets waiting for their next hop, and the next entry to reuse when all are taken; under the cache lock. */
+static struct arp_hold holds[ARP_HOLD_ADDRESSES];
+static unsigned hold_replacement;
+
 static int arp_lookup_locked(struct net_device *device, uint32_t address, uint8_t hardware[6]);
 static void arp_learn(struct net_device *device, uint32_t address, const uint8_t hardware[6]);
 static int arp_send(struct net_device *device, uint16_t operation, uint32_t target_address, const uint8_t target_hardware[6]);
 static int arp_input(struct packet_buf *packet);
+static struct arp_hold *arp_hold_find_locked(struct net_device *device, uint32_t address);
+static void arp_hold_take_locked(struct arp_hold *hold, struct packet_buf **packets, unsigned *packet_count, struct net_device **devices, unsigned *device_count);
+static void arp_hold_expire_locked(uint64_t now, struct packet_buf **packets, unsigned *packet_count, struct net_device **devices, unsigned *device_count);
+static void arp_hold_send(struct net_device *device, const uint8_t hardware[6], struct packet_buf **packets, unsigned count);
 
 /*
  * Drops every cache entry of a device that is going away.
@@ -62,18 +99,21 @@ void
 arp_purge_device(
 	struct net_device *device)
 {
-	struct net_device *references[ARP_CACHE_MAX];
+	struct net_device *references[ARP_CACHE_MAX + ARP_HOLD_ADDRESSES];
+	struct packet_buf *held[ARP_HOLD_ADDRESSES * ARP_HOLD_PACKETS];
 	unsigned count;
+	unsigned held_count;
 	unsigned index;
 	unsigned long irq;
 
 	count = 0;
+	held_count = 0;
 
 	/* Ignores a missing device. */
 	if (device == NULL)
 		return;
 
-	/* Clears the device's entries, collecting their references. */
+	/* Clears the device's entries and held packets, collecting their references. */
 	irq = spin_lock_irqsave(&cache_lock);
 
 	for (index = 0; index < ARP_CACHE_MAX; index++) {
@@ -83,14 +123,181 @@ arp_purge_device(
 		kern_memset(&cache[index], 0, sizeof(cache[index]));
 	}
 
+	for (index = 0; index < ARP_HOLD_ADDRESSES; index++) {
+		if (holds[index].device != device)
+			continue;
+		arp_hold_take_locked(&holds[index], held, &held_count,
+				     references, &count);
+	}
+
 	if (count != 0)
 		waitq_wake_all(&cache_waitq);
 
 	spin_unlock_irqrestore(&cache_lock, irq);
 
+	/* Drops the held packets, which have nowhere to go. */
+	for (index = 0; index < held_count; index++)
+		packet_buf_free(held[index]);
+
 	/* Releases the references. */
 	for (index = 0; index < count; index++)
 		net_device_release(references[index]);
+}
+
+/*
+ * Sends an IPv4 packet to a next hop, holding it while the next hop is
+ * being resolved.
+ *
+ * A resolved next hop (or a broadcast) takes the packet at once.  An
+ * unresolved one is asked for, again once ARP_RETRY_TICKS have passed
+ * since the last request, and the packet waits with at most
+ * ARP_HOLD_PACKETS - 1 others for the reply, which sends them all; the
+ * oldest is dropped for a newer one, and the packets of a next hop that
+ * has not answered within ARP_HOLD_TICKS are dropped.  The packet is
+ * always consumed.  A held packet reports success, as BSD's output does:
+ * to the sender it is a frame that may yet be lost on the wire.
+ */
+int
+arp_output(
+	struct net_device *device,
+	uint32_t address,
+	struct packet_buf *packet)
+{
+	struct packet_buf *dropped[ARP_HOLD_ADDRESSES * ARP_HOLD_PACKETS];
+	struct net_device *released[ARP_HOLD_ADDRESSES + 1U];
+	struct arp_hold *hold;
+	uint8_t hardware[6];
+	uint64_t now;
+	unsigned dropped_count;
+	unsigned released_count;
+	unsigned index;
+	unsigned long irq;
+	int referenced;
+	int request;
+	int live;
+	int error;
+
+	dropped_count = 0;
+	released_count = 0;
+	request = 0;
+
+	/* Rejects a missing operand. */
+	if (device == NULL || packet == NULL) {
+		packet_buf_free(packet);
+		return EINVAL;
+	}
+
+	/* A next hop that is known takes the packet at once. */
+	error = arp_resolve(device, address, hardware);
+	if (error == 0) {
+		error = ethernet_output(device, hardware, ETHERNET_TYPE_IPV4,
+					packet);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the frame is on its way. */
+		return 0;
+	}
+
+	/* Refuses a device that is gone or an operand the lookup refused. */
+	if (error != ENOENT) {
+		packet_buf_free(packet);
+		return error;
+	}
+
+	/* Takes the reference a new hold entry keeps. */
+	referenced = net_device_ref_live(device);
+	if (!referenced) {
+		packet_buf_free(packet);
+		return ENODEV;
+	}
+
+	/* Holds the packet, unless the reply arrived meanwhile. */
+	now = sched_ticks();
+	irq = spin_lock_irqsave(&cache_lock);
+
+	error = arp_lookup_locked(device, address, hardware);
+	live = net_device_is_live(device);
+	hold = NULL;
+	if (error != 0 && live) {
+		arp_hold_expire_locked(now, dropped, &dropped_count,
+				       released, &released_count);
+		hold = arp_hold_find_locked(device, address);
+		if (hold == NULL) {
+			/* A new next hop takes a free entry, else the next one round. */
+			for (index = 0; index < ARP_HOLD_ADDRESSES; index++) {
+				if (holds[index].device == NULL) {
+					hold = &holds[index];
+					break;
+				}
+			}
+
+			if (hold == NULL) {
+				hold = &holds[hold_replacement++ % ARP_HOLD_ADDRESSES];
+				arp_hold_take_locked(hold, dropped, &dropped_count,
+						     released, &released_count);
+			}
+
+			hold->device = device;
+			hold->address = address;
+			hold->requested = now;
+			hold->deadline = now + ARP_HOLD_TICKS;
+			hold->count = 0;
+			request = 1;
+		} else {
+			/* A next hop already held keeps its own reference, and is asked again after a retry interval. */
+			released[released_count++] = device;
+			if (now - hold->requested >= ARP_RETRY_TICKS) {
+				hold->requested = now;
+				request = 1;
+			}
+		}
+
+		/* A full queue drops its oldest packet for the newest. */
+		if (hold->count == ARP_HOLD_PACKETS) {
+			dropped[dropped_count++] = hold->packets[0];
+			for (index = 1; index < ARP_HOLD_PACKETS; index++)
+				hold->packets[index - 1U] = hold->packets[index];
+			hold->count--;
+		}
+
+		hold->packets[hold->count++] = packet;
+	} else {
+		/* The packet is not held: the reference goes back. */
+		released[released_count++] = device;
+	}
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Drops what the hold let go of, and the references it no longer keeps. */
+	for (index = 0; index < dropped_count; index++)
+		packet_buf_free(dropped[index]);
+	for (index = 0; index < released_count; index++)
+		net_device_release(released[index]);
+
+	/* A reply that arrived before the packet could be held lets it go at once. */
+	if (hold == NULL) {
+		if (error != 0) {
+			/* The device went away meanwhile. */
+			packet_buf_free(packet);
+			return ENODEV;
+		}
+
+		error = ethernet_output(device, hardware, ETHERNET_TYPE_IPV4,
+					packet);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the frame is on its way. */
+		return 0;
+	}
+
+	/* Asks for the next hop; a lost request is asked again by a later packet. */
+	if (request)
+		(void)arp_request(device, address);
+
+	/* Succeeded: the packet waits for the reply. */
+	return 0;
 }
 
 /*
@@ -245,9 +452,11 @@ arp_init(
 			net_device_release(cache[index].device);
 	}
 
-	/* Starts with an empty cache. */
+	/* Starts with an empty cache and nothing held. */
 	kern_memset(cache, 0, sizeof(cache));
 	replacement = 0;
+	kern_memset(holds, 0, sizeof(holds));
+	hold_replacement = 0;
 	spin_init(&cache_lock, LOCK_RANK_NETWORK, "ARP cache");
 	waitq_init(&cache_waitq, "ARP resolution");
 
@@ -293,14 +502,24 @@ arp_learn(
 	const uint8_t hardware[6])
 {
 	struct net_device *release_device;
+	struct net_device *hold_devices[1];
+	struct packet_buf *held[ARP_HOLD_PACKETS];
+	struct arp_hold *hold;
+	unsigned held_count;
+	unsigned hold_device_count;
 	unsigned index;
 	unsigned slot;
 	unsigned long irq;
+	uint64_t now;
 	int insert_reference;
+	int expired;
 
 	release_device = NULL;
 	slot = ARP_CACHE_MAX;
 	insert_reference = 1;
+	held_count = 0;
+	hold_device_count = 0;
+	expired = 0;
 
 	/* Ignores an unspecified address or a device that is not live. */
 	if (address == 0 || !net_device_ref_live(device))
@@ -346,13 +565,119 @@ arp_learn(
 	cache[slot].valid = 1;
 	waitq_wake_all(&cache_waitq);
 
+	/* Takes the packets that waited for this address, unless they waited too long. */
+	hold = arp_hold_find_locked(device, address);
+	if (hold != NULL) {
+		now = sched_ticks();
+		if (now >= hold->deadline)
+			expired = 1;
+		arp_hold_take_locked(hold, held, &held_count, hold_devices,
+				     &hold_device_count);
+	}
+
 	spin_unlock_irqrestore(&cache_lock, irq);
 
-	/* Keeps one reference per entry: drops ours or the replaced one. */
+	/* Sends the packets that waited, or drops the ones that waited too long. */
+	if (expired) {
+		for (index = 0; index < held_count; index++)
+			packet_buf_free(held[index]);
+	} else {
+		arp_hold_send(device, hardware, held, held_count);
+	}
+
+	/* Keeps one reference per entry: drops ours or the replaced one, and the hold's. */
 	if (!insert_reference)
 		net_device_release(device);
 	if (release_device != NULL)
 		net_device_release(release_device);
+	for (index = 0; index < hold_device_count; index++)
+		net_device_release(hold_devices[index]);
+}
+
+/* Finds the packets held for a next hop; the caller holds the cache lock. */
+static struct arp_hold *
+arp_hold_find_locked(
+	struct net_device *device,
+	uint32_t address)
+{
+	unsigned index;
+
+	/* Searches the entries in use for the device and address. */
+	for (index = 0; index < ARP_HOLD_ADDRESSES; index++) {
+		if (holds[index].device == device &&
+		    holds[index].address == address)
+			return &holds[index];
+	}
+
+	/* Reports a next hop nothing waits for. */
+	return NULL;
+}
+
+/*
+ * Empties a hold entry into the caller's lists of packets and device
+ * references, to be sent or freed after the cache lock is dropped; the
+ * caller holds the cache lock.
+ */
+static void
+arp_hold_take_locked(
+	struct arp_hold *hold,
+	struct packet_buf **packets,
+	unsigned *packet_count,
+	struct net_device **devices,
+	unsigned *device_count)
+{
+	unsigned index;
+
+	/* A free entry has nothing to give. */
+	if (hold->device == NULL)
+		return;
+
+	/* Moves the packets out, oldest first. */
+	for (index = 0; index < hold->count; index++)
+		packets[(*packet_count)++] = hold->packets[index];
+
+	/* Moves the reference out and frees the entry. */
+	devices[(*device_count)++] = hold->device;
+	kern_memset(hold, 0, sizeof(*hold));
+}
+
+/*
+ * Empties every hold entry whose next hop has not answered in time; the
+ * caller holds the cache lock.
+ */
+static void
+arp_hold_expire_locked(
+	uint64_t now,
+	struct packet_buf **packets,
+	unsigned *packet_count,
+	struct net_device **devices,
+	unsigned *device_count)
+{
+	unsigned index;
+
+	/* Takes the packets and references of the entries past their deadline. */
+	for (index = 0; index < ARP_HOLD_ADDRESSES; index++) {
+		if (holds[index].device == NULL || now < holds[index].deadline)
+			continue;
+		arp_hold_take_locked(&holds[index], packets, packet_count,
+				     devices, device_count);
+	}
+}
+
+/* Sends the packets that waited for a next hop now resolved, oldest first. */
+static void
+arp_hold_send(
+	struct net_device *device,
+	const uint8_t hardware[6],
+	struct packet_buf **packets,
+	unsigned count)
+{
+	unsigned index;
+
+	/* Hands every packet to Ethernet; a refused one is lost as on the wire. */
+	for (index = 0; index < count; index++)
+		(void)ethernet_output(device, hardware, ETHERNET_TYPE_IPV4,
+				      packets[index]);
 }
 
 /* Sends an ARP request or reply; a reply goes to the target's address. */
