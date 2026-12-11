@@ -51,6 +51,22 @@ waitq_sleep(
 	uint64_t deadline,
 	unsigned flags);
 
+int
+waitq_enter(
+	struct wait_queue *queue,
+	struct wait_token *token,
+	uint64_t observed,
+	unsigned flags,
+	uint64_t *generation);
+
+int
+waitq_leave(
+	struct wait_queue *queue,
+	struct wait_token *token,
+	uint64_t observed,
+	uint64_t deadline,
+	unsigned flags);
+
 void
 waitq_wake_one(
 	struct wait_queue *queue);
