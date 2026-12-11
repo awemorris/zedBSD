@@ -1497,6 +1497,8 @@ static uint8_t dir_type(enum inode_type type);
 static int restore_directory_block(struct inode *directory, uint64_t fragment, const uint8_t *original, int original_error);
 static int dir_check_size(struct inode *directory);
 static uint32_t dir_block_count(struct inode *directory);
+static int dir_block_fragment(struct inode *directory, uint32_t index, uint64_t *fragment);
+static int dir_grow_mapped(struct inode *directory, uint32_t index, uint64_t *fragment);
 static uint32_t dir_block_length(struct inode *directory, uint32_t index);
 static int dir_check_record(const struct ufs_mount_state *ms, const uint8_t *block, uint32_t length, uint32_t pos);
 static int dir_find_in_block(const struct ufs_mount_state *ms, const uint8_t *block, uint32_t length, const struct componentname *name, uint32_t *offset, uint32_t *previous, uint32_t *number);
@@ -10471,7 +10473,7 @@ xattr_allocate_group(
  * A directory grows by whole blocks once its size fills the ones it has, so
  * the next block is the one its size would reach: every slot before it is
  * filled, it and every slot after it are empty, and no indirect block is
- * named.  Past the direct blocks the directory cannot grow here.
+ * named.  A block past the direct blocks is added by dir_grow_mapped.
  */
 static int
 directory_next_block(
@@ -12676,10 +12678,12 @@ restore_directory_block(
 }
 
 /*
- * Checks that a directory's recorded size is one its direct blocks can hold.
+ * Checks that a directory's recorded size is one it can be edited at.
  *
- * A directory grows by whole record chunks within the direct blocks; the
- * indirect blocks are read like any file's but never edited here.
+ * A directory grows by whole record chunks, through its direct blocks and
+ * then, as any file does, through its indirect blocks (4.4BSD's
+ * ufs_direnter grows it with UFS_BALLOC): its size is bounded by the
+ * largest file and by the blocks a 32-bit block index counts.
  */
 static int
 dir_check_size(
@@ -12690,7 +12694,9 @@ dir_check_size(
 
 	/* Takes the mount state this call runs against. */
 	ms = state(directory->i_mount);
-	limit = (uint64_t)UFS_NDADDR * ms->super.bsize;
+	limit = (uint64_t)UINT32_MAX * ms->super.bsize;
+	if (ms->super.maxfilesize < limit)
+		limit = ms->super.maxfilesize;
 
 	/* Refuses a size no run of whole record chunks could have. */
 	if (directory->i_size < 0)
@@ -12698,7 +12704,7 @@ dir_check_size(
 	if ((uint64_t)directory->i_size % UFS_DIRBLKSIZ != 0)
 		return EIO;
 
-	/* Refuses a directory that reaches past its direct blocks. */
+	/* Refuses a directory larger than any file of the volume. */
 	if ((uint64_t)directory->i_size > limit)
 		return EIO;
 
@@ -12720,6 +12726,88 @@ dir_block_count(
 
 	/* Reports the whole blocks the size reaches into. */
 	return (uint32_t)((size + ms->super.bsize - 1U) / ms->super.bsize);
+}
+
+/*
+ * Finds the fragment holding one block of a directory, through its direct
+ * or its indirect blocks; 0 names a block that is not there.
+ */
+static int
+dir_block_fragment(
+	struct inode *directory,
+	uint32_t index,
+	uint64_t *fragment)
+{
+	int error;
+
+	/* Maps the block as any file's. */
+	error = bmap(directory, index, fragment);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the fragment, or 0 for a hole. */
+	return 0;
+}
+
+/*
+ * Adds a block past the direct blocks to a directory, empty and past its
+ * size, as the next block it grows into: the indirect blocks that reach it
+ * are taken and published first (bmap_ensure), then the block is written
+ * empty.  A later name goes into it; a name that fails to go in leaves it
+ * there for the next one, as a direct block added in a group of its own
+ * is left.  With the batched journal the writes go into the running
+ * operation; without it each allocation is made reachable before it is
+ * used.  The caller holds the directory's lock.
+ */
+static int
+dir_grow_mapped(
+	struct inode *directory,
+	uint32_t index,
+	uint64_t *fragment)
+{
+	struct ufs_mount_state *ms;
+	uint8_t *block;
+	uint64_t blocks_before;
+	int persisted;
+	int error;
+
+	/* Only a block the indirect blocks name is added here. */
+	ms = state(directory->i_mount);
+	if (index < UFS_NDADDR)
+		return EINVAL;
+	blocks_before = info(directory)->blocks;
+
+	/* Takes the staging the empty block is written from. */
+	block = scratch_alloc(ms, ms->super.bsize, 1);
+	if (block == NULL)
+		return ENOMEM;
+
+	/* Takes the block and the indirect blocks that reach it. */
+	error = bmap_ensure(directory, index, fragment);
+
+	/* Writes the block empty, so that no old contents lie past the size. */
+	if (error == 0) {
+		kern_memset(block, 0, ms->super.bsize);
+		error = write_block(directory->i_mount, *fragment, block);
+	}
+
+	/*
+	 * Publishes the directory's count of blocks, also when a deeper step
+	 * failed after the indirect blocks above it were taken.
+	 */
+	if (error == 0 || info(directory)->blocks != blocks_before) {
+		persisted = persist_inode(directory);
+		if (error == 0)
+			error = persisted;
+	}
+	scratch_free(ms, block);
+
+	/* Reports why the block could not be added. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the empty block is the directory's. */
+	return 0;
 }
 
 /* Reports how many bytes of one directory block hold records. */
@@ -12873,6 +12961,7 @@ dir_find_record(
 {
 	struct ufs_mount_state *ms;
 	struct ufs_inode_info *ui;
+	uint64_t fragment;
 	uint32_t count;
 	uint32_t current;
 	uint32_t length;
@@ -12893,11 +12982,14 @@ dir_find_record(
 	count = dir_block_count(directory);
 	for (current = 0; current < count; current++) {
 		/* A block inside the size must have been allocated. */
-		if (ui->direct[current] == 0)
+		error = dir_block_fragment(directory, current, &fragment);
+		if (error != 0)
+			return error;
+		if (fragment == 0)
 			return EIO;
 
 		/* Reads the block. */
-		error = read_block(directory->i_mount, ui->direct[current], block);
+		error = read_block(directory->i_mount, fragment, block);
 		if (error != 0)
 			return error;
 
@@ -12991,8 +13083,9 @@ dir_put_record(
  *
  * The name goes into the first record with room after it, in any block.
  * With no such record, a new record chunk is added after the last one, in
- * the last block when it has room, or else in a new block.  Under the journal
- * only the first block can be added here; the others wait for its group.
+ * the last block when it has room, or else in a new block: a direct block
+ * (under the tail journal in a group of its own), or one past them reached
+ * through the indirect blocks (dir_grow_mapped).
  */
 static int
 dir_add(
@@ -13099,7 +13192,9 @@ dir_add_place(
 	count = dir_block_count(directory);
 	for (current = 0; current < count; current++) {
 		/* A block inside the size must have been allocated. */
-		change->fragment = ui->direct[current];
+		error = dir_block_fragment(directory, current, &change->fragment);
+		if (error != 0)
+			return error;
 		if (change->fragment == 0)
 			return EIO;
 
@@ -13125,7 +13220,8 @@ dir_add_place(
 	/* Splits the record that has room, giving the new name its slack. */
 	if (found) {
 		kern_memcpy(original, block, ms->super.bsize);
-		change->old_direct = ui->direct[change->edited];
+		if (change->edited < UFS_NDADDR)
+			change->old_direct = ui->direct[change->edited];
 		reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
 		minimum = dir_minimum(block[pos + 7U]);
 		at = pos + minimum;
@@ -13140,7 +13236,8 @@ dir_add_place(
 	/* A last block with room takes a new record chunk after its last. */
 	if ((uint64_t)directory->i_size % ms->super.bsize != 0) {
 		change->edited = count - 1U;
-		change->old_direct = ui->direct[change->edited];
+		if (change->edited < UFS_NDADDR)
+			change->old_direct = ui->direct[change->edited];
 		kern_memcpy(original, block, ms->super.bsize);
 		pos = (uint32_t)((uint64_t)directory->i_size % ms->super.bsize);
 		dir_put_record(ms, block, pos, number, UFS_DIRBLKSIZ, type, name);
@@ -13151,10 +13248,37 @@ dir_add_place(
 		return write_block(directory->i_mount, change->fragment, block);
 	}
 
-	/* Otherwise the record chunk starts a new block, if there can be one. */
+	/* Otherwise the record chunk starts a new block. */
 	change->edited = count;
-	if (count >= UFS_NDADDR)
-		return ENOSPC;
+
+	/*
+	 * A block past the direct blocks is added first, empty and past the
+	 * size, and kept if the name fails to go in; one kept from such a
+	 * failure is used as it is.
+	 */
+	if (count >= UFS_NDADDR) {
+		error = dir_block_fragment(directory, count, &change->fragment);
+		if (error != 0)
+			return error;
+		if (change->fragment == 0) {
+			error = dir_grow_mapped(directory, count, &change->fragment);
+			if (error != 0)
+				return error;
+		}
+
+		/* The added block is not undone with the name. */
+		change->old_blocks = ui->blocks;
+
+		/* Writes the block with the one record chunk the name starts. */
+		change->fresh = 1;
+		kern_memset(block, 0, ms->super.bsize);
+		dir_put_record(ms, block, 0, number, UFS_DIRBLKSIZ, type, name);
+		directory->i_size += UFS_DIRBLKSIZ;
+		change->written = 1;
+
+		/* Reports how the write went. */
+		return write_block(directory->i_mount, change->fragment, block);
+	}
 
 	/* Notes the pointer the new block's slot holds now. */
 	change->old_direct = ui->direct[count];
@@ -13232,9 +13356,10 @@ dir_add_finish(
 	if (!change->fresh)
 		rollback = restore_directory_block(directory, change->fragment, original, error);
 
-	/* Puts the inode back and publishes it. */
+	/* Puts the inode back and publishes it; a block past the direct ones stays. */
 	directory->i_size = change->old_size;
-	ui->direct[change->edited] = change->old_direct;
+	if (change->edited < UFS_NDADDR)
+		ui->direct[change->edited] = change->old_direct;
 	ui->blocks = change->old_blocks;
 	error = persist_inode(directory);
 	if (error == 0)
@@ -13298,9 +13423,10 @@ dir_remove(
 
 	/* Finds the record the name occupies, and the one before it. */
 	error = dir_find_record(directory, name, block, &index, &offset, &previous, number);
+	if (error == 0)
+		error = dir_block_fragment(directory, index, &fragment);
 	if (error == 0) {
 		kern_memcpy(original, block, ms->super.bsize);
-		fragment = info(directory)->direct[index];
 		reclen = drv_ufs_get16(block, offset + 4U, ms->super.swapped);
 
 		/* The preceding record in the same chunk absorbs the one removed. */
@@ -13370,9 +13496,10 @@ dir_replace(
 
 	/* Finds the record the name occupies. */
 	error = dir_find_record(directory, name, block, &index, &offset, &previous, old_number);
+	if (error == 0)
+		error = dir_block_fragment(directory, index, &fragment);
 	if (error == 0) {
 		kern_memcpy(original, block, ms->super.bsize);
-		fragment = info(directory)->direct[index];
 		*old_type = block[offset + 6U];
 
 		/* Points the record at the new inode. */
@@ -14366,6 +14493,7 @@ remove_group_locked(
 	struct ufs_journal_extent extents[3];
 	uint64_t fragment;
 	uint64_t parent_fragment;
+	uint64_t directory_fragment;
 	unsigned count;
 	int removing_directory;
 	uint32_t index;
@@ -14402,6 +14530,13 @@ remove_group_locked(
 
 	/* The record does not name the inode this removal was given. */
 	if (number != (uint32_t)target->i_ino)
+		return EIO;
+
+	/* The block the record is in, through the direct or the indirect blocks. */
+	error = dir_block_fragment(directory, index, &directory_fragment);
+	if (error != 0)
+		return error;
+	if (directory_fragment == 0)
 		return EIO;
 	length =
 		drv_ufs_get16(group->directory, offset + 4U, ms->super.swapped);
@@ -14466,7 +14601,7 @@ remove_group_locked(
 	 * Publishes directory bytes and all changed dinodes in one durable
 	 * transaction.
 	 */
-	extents[0].target = info(directory)->direct[index] << ms->super.fsbtodb;
+	extents[0].target = directory_fragment << ms->super.fsbtodb;
 	extents[0].sectors = ms->super.bsize / UFS_SECTOR_SIZE;
 	extents[0].payload = group->directory;
 	extents[1].target = fragment << ms->super.fsbtodb;
@@ -14658,7 +14793,7 @@ directory_image_insert(
 			return EINVAL;
 	}
 
-	/* Refuses a size the direct blocks could not hold, or a block past it. */
+	/* Refuses a size the directory could not be edited at. */
 	error = dir_check_size(directory);
 	if (error != 0)
 		return error;
@@ -14767,7 +14902,7 @@ directory_insert_block(
 	int *grow)
 {
 	struct ufs_mount_state *ms;
-	struct ufs_inode_info *ui;
+	uint64_t fragment;
 	uint32_t count;
 	uint32_t current;
 	uint32_t length;
@@ -14780,12 +14915,11 @@ directory_insert_block(
 
 	/* Takes the mount state, the private inode and the room needed. */
 	ms = state(directory->i_mount);
-	ui = info(directory);
 	need = dir_minimum((uint8_t)name->cn_namelen);
 	chosen = UINT32_MAX;
 	*grow = 0;
 
-	/* Refuses a directory whose size its direct blocks could not hold. */
+	/* Refuses a directory whose size it could not be edited at. */
 	error = dir_check_size(directory);
 	if (error != 0)
 		return error;
@@ -14794,11 +14928,14 @@ directory_insert_block(
 	count = dir_block_count(directory);
 	for (current = 0; current < count; current++) {
 		/* A block inside the size must have been allocated. */
-		if (ui->direct[current] == 0)
+		error = dir_block_fragment(directory, current, &fragment);
+		if (error != 0)
+			return error;
+		if (fragment == 0)
 			return EIO;
 
 		/* Reads the block. */
-		error = read_block(directory->i_mount, ui->direct[current], scratch);
+		error = read_block(directory->i_mount, fragment, scratch);
 		if (error != 0)
 			return error;
 
@@ -14836,11 +14973,7 @@ directory_insert_block(
 		return 0;
 	}
 
-	/* Otherwise the name starts the next block, if there can be one. */
-	if (count >= UFS_NDADDR)
-		return ENOSPC;
-
-	/* Asks the caller to add the block the name starts. */
+	/* Otherwise the name starts the next block: asks the caller to add it. */
 	*index = count;
 	*grow = 1;
 
@@ -14865,6 +14998,7 @@ directory_insert_prepare(
 	struct ufs_mount_state *ms;
 	struct ufs_inode_info *ui;
 	uint8_t *scratch;
+	uint64_t fragment;
 	int grow;
 	int handled;
 	int error;
@@ -14888,10 +15022,15 @@ directory_insert_prepare(
 		return error;
 
 	/* Adds the next block when the name starts it and it is not there yet. */
-	if (grow && ui->direct[*index] == 0) {
+	if (grow && *index < UFS_NDADDR && ui->direct[*index] == 0) {
 		error = directory_backing_group(directory, &handled);
 		if (error == 0 && !handled)
 			error = EOPNOTSUPP;
+	} else if (grow) {
+		/* A block past the direct blocks is added through the indirect blocks. */
+		error = dir_block_fragment(directory, *index, &fragment);
+		if (error == 0 && fragment == 0)
+			error = dir_grow_mapped(directory, *index, &fragment);
 	}
 
 	/* Reports the failure. */
@@ -14912,6 +15051,7 @@ link_group_locked(
 	uint32_t index)
 {
 	struct ufs_mount_state *ms;
+	uint64_t fragment;
 	int error;
 
 	/* Takes the mount state this call runs against. */
@@ -14920,6 +15060,13 @@ link_group_locked(
 	/* Refuses to write to a volume that is no longer writable. */
 	if (!ms->writable)
 		return EROFS;
+
+	/* The block the name goes into must be there. */
+	error = dir_block_fragment(directory, index, &fragment);
+	if (error != 0)
+		return error;
+	if (fragment == 0)
+		return EIO;
 
 	/* Refuses a link the target link count could not hold. */
 	if (target->i_linkcount == UINT16_MAX)
@@ -14932,7 +15079,7 @@ link_group_locked(
 
 	/* Stages the block the new name goes into. */
 	error = metadata_image_get(&group->images,
-				   info(directory)->direct[index],
+				   fragment,
 				   &group->directory);
 	if (error != 0)
 		return error;
@@ -15115,7 +15262,7 @@ directory_image_change(
 	int difference;
 	int error;
 
-	/* Refuses a size the direct blocks could not hold, or a block past it. */
+	/* Refuses a size the directory could not be edited at. */
 	ms = state(directory->i_mount);
 	error = dir_check_size(directory);
 	if (error != 0)
@@ -15200,6 +15347,8 @@ rename_group_locked(
 	uint8_t *old_block;
 	uint8_t *new_block;
 	uint8_t *child_block;
+	uint64_t old_fragment;
+	uint64_t new_fragment;
 	int moving_directory;
 	int error;
 
@@ -15271,9 +15420,18 @@ rename_group_locked(
 	 * its space.
 	 */
 
+	/* The blocks the old and the new name live in, through the direct or the indirect blocks. */
+	error = dir_block_fragment(old_directory, group->old_index, &old_fragment);
+	if (error == 0)
+		error = dir_block_fragment(new_directory, group->new_index, &new_fragment);
+	if (error != 0)
+		return error;
+	if (old_fragment == 0 || new_fragment == 0)
+		return EIO;
+
 	/* Stages the block the old name lives in. */
 	error = metadata_image_get(&group->images,
-				   info(old_directory)->direct[group->old_index], &old_block);
+				   old_fragment, &old_block);
 	if (error != 0)
 		return error;
 
@@ -15285,7 +15443,7 @@ rename_group_locked(
 
 	/* Stages the block the new name lives in. */
 	error = metadata_image_get(&group->images,
-				   info(new_directory)->direct[group->new_index], &new_block);
+				   new_fragment, &new_block);
 	if (error != 0)
 		return error;
 
@@ -15417,6 +15575,7 @@ rename_blocks_prepare(
 	struct ufs_mount_state *ms;
 	struct ufs_inode_info *ui;
 	uint8_t *scratch;
+	uint64_t fragment;
 	uint32_t offset;
 	uint32_t previous;
 	uint32_t number;
@@ -15452,10 +15611,16 @@ rename_blocks_prepare(
 	kern_free(scratch);
 
 	/* Adds the next block when the new name starts it and it is not there yet. */
-	if (error == 0 && grow && ui->direct[group->new_index] == 0) {
+	if (error == 0 && grow && group->new_index < UFS_NDADDR &&
+	    ui->direct[group->new_index] == 0) {
 		error = directory_backing_group(new_directory, &handled);
 		if (error == 0 && !handled)
 			error = EOPNOTSUPP;
+	} else if (error == 0 && grow) {
+		/* A block past the direct blocks is added through the indirect blocks. */
+		error = dir_block_fragment(new_directory, group->new_index, &fragment);
+		if (error == 0 && fragment == 0)
+			error = dir_grow_mapped(new_directory, group->new_index, &fragment);
 	}
 
 	/* Reports the failure. */
@@ -15671,7 +15836,7 @@ creation_group_locked(
 	uint32_t index)
 {
 	struct ufs_mount_state *ms;
-	struct ufs_inode_info *ui;
+	uint64_t fragment;
 	mode_t kind;
 	int error;
 	int is_directory;
@@ -15687,9 +15852,6 @@ creation_group_locked(
 
 	/* The stored mode this kind of file is written to disk as. */
 	kind = inode_type_mode(target->i_type);
-
-	/* Takes the private inode the directory block pointer lives in. */
-	ui = info(directory);
 
 	/* A name can only be added to something that is a directory. */
 	if (directory->i_type != INODE_DIR)
@@ -15708,7 +15870,10 @@ creation_group_locked(
 		return EIO;	/* Failed. */
 
 	/* And the parent has to have the block the name goes into. */
-	if (index >= UFS_NDADDR || ui->direct[index] == 0)
+	error = dir_block_fragment(directory, index, &fragment);
+	if (error != 0)
+		return error;
+	if (fragment == 0)
 		return EIO;	/* Failed. */
 
 	/* A new directory brings a link to its parent with it. */
@@ -15730,7 +15895,7 @@ creation_group_locked(
 		group->directory_image.inode.i_linkcount++;
 
 	/* Stages the block the new name goes into. */
-	error = metadata_image_get(&group->images, info(directory)->direct[index],
+	error = metadata_image_get(&group->images, fragment,
 				   &group->directory);
 	if (error != 0)
 		return error;
