@@ -493,13 +493,17 @@
 
 /*
  * LSC operations: loads and stores, the integer and float atomics, and the
- * fence.
+ * fence.  A store of a component mask names in descriptor bits 15:12 the
+ * components of each address it writes, one register of data to each, in
+ * place of a vector size.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h (enum
- * lsc_opcode).
+ * lsc_opcode), brw_eu.h (lsc_msg_desc, the component mask's bits).
  */
 #define XE_EU_LSC_OP_LOAD		0U
 #define XE_EU_LSC_OP_STORE		4U
+#define XE_EU_LSC_OP_STORE_CMASK	6U
+#define XE_EU_LSC_CMASK_SHIFT		12
 #define XE_EU_LSC_OP_ATOMIC_INC		8U
 #define XE_EU_LSC_OP_ATOMIC_DEC		9U
 #define XE_EU_LSC_OP_ATOMIC_LOAD	10U

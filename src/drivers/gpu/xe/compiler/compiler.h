@@ -48,21 +48,46 @@
 
 /*
  * What the parse lowers beyond the shared profile for this backend
- * (drv_gpu_shader_parse_features()): the storage images, lowered to a
- * storage buffer of their texels and a pushed block of their views' shapes
- * (the backend has no typed surface message of its own), modules of several
- * functions (the calls inlined before the parse), and a uniform block read
- * through an index known only at run time as one read at the named element
- * (the block pulled from memory).
+ * (drv_gpu_shader_parse_features()): the fragment shader's FragDepth output
+ * and its SampleMask input and output, OpImageQueryLod (the sampler's LOD
+ * message), the size of a uniform texel buffer (the sampler's resinfo of
+ * level 0 on its buffer surface), input attachments as sampled images
+ * fetched at the pixel, the storage images, lowered to a storage buffer of
+ * their texels and a pushed block of their views' shapes (the backend has
+ * no typed surface message of its own), modules of several functions (the
+ * calls inlined before the parse), and a uniform block read through an
+ * index known only at run time as one read at the named element (the block
+ * pulled from memory).
  */
-#define XE_SHADER_SPIRV_FEATURES	(DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES | DRV_GPU_SPIRV_FEATURE_INLINE_CALLS | \
-					 DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS)
+#define XE_SHADER_SPIRV_FEATURES	(DRV_GPU_SPIRV_FEATURE_FRAG_DEPTH | DRV_GPU_SPIRV_FEATURE_SAMPLE_MASK | \
+					 DRV_GPU_SPIRV_FEATURE_QUERY_LOD | DRV_GPU_SPIRV_FEATURE_TEXEL_BUFFER_SIZE | \
+					 DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES | \
+					 DRV_GPU_SPIRV_FEATURE_INLINE_CALLS | DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS)
 
 /*
- * The arrays of descriptors the compiler lowers: each element is a block
- * (struct xe_shader_block, `element`) of its own.
+ * The arrays of descriptors the compiler lowers: each element is a sampled
+ * image (`sampler_element`) or a block (struct xe_shader_block, `element`)
+ * of its own.
  */
-#define XE_SHADER_SPIRV_FEATURES_ARRAYS	DRV_GPU_SPIRV_FEATURE_BUFFER_ARRAYS
+#define XE_SHADER_SPIRV_FEATURES_ARRAYS	(DRV_GPU_SPIRV_FEATURE_SAMPLER_ARRAYS | DRV_GPU_SPIRV_FEATURE_BUFFER_ARRAYS)
+
+/*
+ * The sampled images a kernel reads: the n-th is binding table entry 1 + n
+ * and sampler n.
+ */
+#define XE_SHADER_MAX_SAMPLERS		16U
+
+/* The most vertex attributes, varyings and interpolated inputs of a kernel. */
+#define XE_SHADER_MAX_INPUTS		16U
+
+/*
+ * The colour locations a fragment shader may write, one render target each,
+ * and the binding table entry of render target n: entry 0 for the first
+ * (the textures follow it at 1 + m), 16 + n past the sixteen textures for
+ * the others.
+ */
+#define XE_SHADER_MAX_COLOR_OUTPUTS	4U
+#define XE_SHADER_RT_BTI(n)		((uint32_t)(n) + 16U * (uint32_t)((n) != 0U))
 
 /*
  * Compute: the registers of per-thread data after the cross-thread data,
@@ -126,6 +151,23 @@ struct xe_shader_binary {
 	uint32_t simd;
 
 	/*
+	 * The sampled images: the n-th is binding table entry 1 + n and sampler
+	 * n, the element `sampler_element[n]` of the binding's array of
+	 * descriptors (zero for a binding that is not an array).
+	 */
+	uint32_t sampler_count;
+	uint32_t sampler_set[XE_SHADER_MAX_SAMPLERS];
+	uint32_t sampler_binding[XE_SHADER_MAX_SAMPLERS];
+	uint32_t sampler_element[XE_SHADER_MAX_SAMPLERS];
+
+	/*
+	 * Vertex and fragment: the register the push data starts at, after the
+	 * registers the dispatch always writes; the attributes (vertex) or the
+	 * inputs' setup data (fragment) follow the push data.
+	 */
+	uint32_t dispatch_grf_start;
+
+	/*
 	 * Registers of push data, 64 bytes each: the push constants first
 	 * (push_constant_bytes of them), then the uniform blocks and the
 	 * storage buffers' addresses.
@@ -166,6 +208,56 @@ struct xe_shader_binary {
 	 */
 	uint32_t shared_bytes;
 	uint32_t uses_barrier;
+
+	/*
+	 * Vertex: the attributes, four registers each (x, y, z, w of the
+	 * thread's sixteen vertices); fragment: the interpolated inputs, whose
+	 * setup data comes five components to a register, an input taking four
+	 * whether or not the kernel reads them all.  In ascending location
+	 * order: the payload order.
+	 */
+	uint32_t input_count;
+	uint32_t input_locations[XE_SHADER_MAX_INPUTS];
+
+	/* Fragment: bit n is set when input n (in payload order) is Flat, set up as the provoking vertex's value. */
+	uint32_t input_flat_mask;
+
+	/*
+	 * Vertex: the VUE slots after the header and the position, and the
+	 * location each holds, ascending; fragment: equal to input_count.
+	 */
+	uint32_t varying_count;
+	uint32_t varying_locations[XE_SHADER_MAX_INPUTS];
+
+	/*
+	 * Fragment: nonzero when the kernel discards pixels (Pixel Shader Kills
+	 * Pixel); when it writes memory, and for the EarlyFragmentTests
+	 * execution mode, which decide when the depth and stencil tests run;
+	 * when it writes a second colour (Location 0 Index 1) with one
+	 * dual-source render-target write.
+	 */
+	uint32_t uses_kill;
+	uint32_t writes_memory;
+	uint32_t early_fragment_tests;
+	uint32_t dual_source;
+
+	/* Vertex: nonzero when the kernel writes the point size into its VUE header. */
+	uint32_t writes_point_size;
+
+	/*
+	 * Fragment: what the payload carries after the perspective
+	 * barycentrics (which it always carries), each only when the kernel
+	 * reads it, in this order: the linear barycentrics (two registers), the
+	 * source depth, the source w and the input coverage mask (a register
+	 * each); and nonzero when the kernel writes gl_FragDepth or
+	 * gl_SampleMask, which every render-target write then carries.
+	 */
+	uint32_t uses_linear_barycentrics;
+	uint32_t uses_source_depth;
+	uint32_t uses_source_w;
+	uint32_t uses_coverage_mask;
+	uint32_t writes_depth;
+	uint32_t writes_sample_mask;
 };
 
 int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_binary **out);

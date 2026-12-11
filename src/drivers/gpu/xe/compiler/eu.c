@@ -684,6 +684,36 @@ drv_xe_eu_mov_scalar(
 }
 
 /*
+ * Encodes a move on four channels regardless of the execution mask (a SIMD4
+ * NoMask MOV), the destination's first element naming the quad.
+ *
+ * A fine y derivative gathers each quad's rows this way: no one region of
+ * sixteen channels repeats the top row of every quad.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_generator.cpp
+ * (generate_quad_swizzle, the XYXY and ZWZW swizzles).
+ */
+void
+drv_xe_eu_mov_four(
+	struct xe_eu_buf *buffer,
+	struct xe_eu_reg dst,
+	struct xe_eu_reg src)
+{
+	uint32_t *inst;
+
+	/* Reserves the instruction; a poisoned or full buffer takes nothing. */
+	inst = xe_eu_reserve(buffer);
+	if (inst == NULL)
+		return;
+
+	/* Encodes an in-order move of the quad, outside the mask. */
+	xe_eu_common(buffer, inst, XE_EU_OP_MOV, XE_EU_IN_ORDER);
+	xe_eu_scope(buffer, inst, XE_EU_SCOPE_FOUR);
+	xe_eu_dst(buffer, inst, dst);
+	xe_eu_source(buffer, inst, &buffer->format->src0, src);
+}
+
+/*
  * Encodes a one-source operation other than a move: not, round down, round
  * toward zero, round to even or fraction.
  *
@@ -799,10 +829,9 @@ drv_xe_eu_alu2_scalar(
  * execution mask: a SIMD4 NoMask instruction, the destination's first
  * element naming the quad.
  *
- * The fine y derivative is computed this way, one add per quad.
- *
- * Procedure referenced: Mesa 25.0.7 src/intel/compiler/brw_generator.cpp
- * (generate_ddy).
+ * Only integer operands suit it on Xe2: a float destination must keep each
+ * channel's byte position in its sources, which a quad read <0;2,1> does
+ * not (drv_xe_eu_mov_four() then gathers the rows first).
  */
 void
 drv_xe_eu_alu2_four(
