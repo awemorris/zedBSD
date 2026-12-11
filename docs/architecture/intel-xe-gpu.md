@@ -69,12 +69,16 @@ While the driver keeps the firmware's picture, the election of an unshown
 GPU ([graphics](graphics-and-wayland.md#7-which-gpu-shows-the-desktop-when-there-are-several))
 starts nothing, as for i915.
 
+The kernel's `hw.gpu.start` keeps the operations of every driver that can hold
+devices, so i915, xe and other holding drivers answer it together: reading it
+gives the devices all of them hold, and writing 1 starts each of them.
+
 ---
 
 ## 4. Firmware and the GuC
 
 - The GuC is required: without its image the device is not driven and the
-  firmware's screen stays.
+  firmware's screen stays. There is no execlist path.
 - The microcontrollers' memory (WOPCM) is partitioned by whoever writes it
   first (the firmware, an earlier system or this driver) and then stays
   locked until a cold boot or a function reset. Every GuC load, also after a
@@ -89,6 +93,16 @@ starts nothing, as for i915.
   that context's session fails. A GuC that stops answering leads to a GT
   reset and a GuC reload, failing every session of that GT. A reload that
   fails marks the device failed until every open has closed.
+- The HuC is loaded into the media GT before its GuC and authenticated by the
+  GuC, which is what unprotected media work needs. The Vulkan video paths
+  (fixed-function decode, constant-QP encode) do not use it. The GSC
+  microcontroller is not loaded: only protected content and HDCP 2.x need it,
+  and both also need the host's management-engine interface, which the
+  system does not drive.
+- Before the machine restarts, the driver resets the function, so the next
+  boot finds the microcontrollers stopped and the WOPCM unlocked.
+- Every firmware file xe needs comes from linux-firmware in one package,
+  `xe-firmware`, which carries both licences the files are under.
 - The firmware licences forbid disassembly, so firmware faults are diagnosed
   only from the GuC log, status registers and the messages the GuC sends.
 
@@ -105,8 +119,9 @@ starts nothing, as for i915.
 - The firmware's framebuffer and the global GTT range its display reads
   through are kept while the driver starts, so the firmware's picture stays
   until the desktop's first frame.
-- Images shared between processes or scanned out use the layouts the device
-  names through `GPU_IMAGE_LAYOUTS`; linear rows are always among them.
+- Images shared between processes or scanned out are linear rows or Intel's
+  Tile4 layout (`GPU_IMAGE_INTEL_TILE_4`); `GPU_IMAGE_LAYOUTS` names what the
+  device offers.
 
 ---
 
