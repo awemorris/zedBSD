@@ -98,6 +98,11 @@ static const struct sysctl_leaf leaves[] = {
 #endif
 	{{ CTL_NET, NET_TCPSTATS, 0 }, 2, "net.tcpstats"},
 	{{ CTL_NET, NET_TCP, NET_TCP_CONGESTION }, 3, "net.tcp.congestion"},
+	{{ CTL_NET, NET_TCP, NET_TCP_RACK }, 3, "net.tcp.rack"},
+	{{ CTL_NET, NET_TCP, NET_TCP_FRTO }, 3, "net.tcp.frto"},
+#if CONFIG_TCP_TEST_LOSS
+	{{ CTL_NET, NET_TCP, NET_TCP_TEST_LOSS }, 3, "net.tcp.test_loss"},
+#endif
 	{{ CTL_VFS, VFS_BUFCACHE, VFS_BUFCACHE_MAX_BYTES }, 3,
 	 "vfs.bufcache.max_bytes"},
 	{{ CTL_VFS, VFS_BUFCACHE, VFS_BUFCACHE_CURRENT_BYTES }, 3,
@@ -192,6 +197,10 @@ static int sysctl_cputimes(void *oldp, size_t *oldlenp, const void *newp, size_t
 static int sysctl_diskstats(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_tcpstats(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int sysctl_tcp_congestion(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
+static int sysctl_tcp_switch(int name, void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
+#if CONFIG_TCP_TEST_LOSS
+static int sysctl_tcp_test_loss(void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
+#endif
 static int sysctl_gputelemetry(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_writeback(const int *name, void *oldp, size_t *oldlenp, const void *newp, size_t newlen, int superuser);
 static int oid_compare(const int *a, unsigned alen, const int *b, unsigned blen);
@@ -496,6 +505,21 @@ kern_sysctl(
 		error = sysctl_tcp_congestion(oldp, oldlenp, newp, newlen, superuser);
 		return error;
 	}
+
+	/* Reports or sets one of TCP's switches. */
+	if (namelen == 3 && name[0] == CTL_NET && name[1] == NET_TCP &&
+	    (name[2] == NET_TCP_RACK || name[2] == NET_TCP_FRTO)) {
+		error = sysctl_tcp_switch(name[2], oldp, oldlenp, newp, newlen, superuser);
+		return error;
+	}
+
+#if CONFIG_TCP_TEST_LOSS
+	/* Reports or sets a test kernel's TCP loss rule. */
+	if (namelen == 3 && name[0] == CTL_NET && name[1] == NET_TCP && name[2] == NET_TCP_TEST_LOSS) {
+		error = sysctl_tcp_test_loss(oldp, oldlenp, newp, newlen, superuser);
+		return error;
+	}
+#endif
 
 	/* Reports each GPU's work as its driver keeps it. */
 	if (namelen == 2 && name[0] == CTL_HW && name[1] == HW_GPUTELEMETRY) {
@@ -1144,6 +1168,101 @@ sysctl_tcp_congestion(
 	/* Succeeded: the name is reported. */
 	return 0;
 }
+
+/*
+ * Reports or sets one of TCP's switches (net.tcp.rack and the like): a
+ * uint32_t of 0 or 1, set by the superuser.
+ */
+static int
+sysctl_tcp_switch(
+	int name,
+	void *oldp,
+	size_t *oldlenp,
+	const void *newp,
+	size_t newlen,
+	int superuser)
+{
+	uint32_t value;
+	unsigned current;
+	int error;
+
+	/* A length without a value asks for nothing that can be written. */
+	if (newp == NULL && newlen != 0)
+		return EINVAL;
+
+	/* Sets the switch. */
+	if (newp != NULL) {
+		/* Only the superuser changes TCP for every connection. */
+		if (!superuser)
+			return EPERM;
+
+		/* A whole value. */
+		if (newlen != sizeof(value))
+			return EINVAL;
+		kern_memcpy(&value, newp, sizeof(value));
+		error = tcp_switch_set((unsigned)name, value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Reports the switch as it stands. */
+	error = tcp_switch_get((unsigned)name, &current);
+	if (error != 0)
+		return error;
+	value = current;
+	error = sysctl_output(oldp, oldlenp, &value, sizeof(value));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the switch is reported. */
+	return 0;
+}
+
+#if CONFIG_TCP_TEST_LOSS
+/*
+ * Reports or sets a test kernel's TCP loss rule (net.tcp.test_loss): a
+ * struct tcp_test_loss of its version, set by the superuser.
+ */
+static int
+sysctl_tcp_test_loss(
+	void *oldp,
+	size_t *oldlenp,
+	const void *newp,
+	size_t newlen,
+	int superuser)
+{
+	struct tcp_test_loss rule;
+	int error;
+
+	/* A length without a value asks for nothing that can be written. */
+	if (newp == NULL && newlen != 0)
+		return EINVAL;
+
+	/* Sets the rule. */
+	if (newp != NULL) {
+		/* Only the superuser makes TCP lose segments. */
+		if (!superuser)
+			return EPERM;
+
+		/* A whole rule. */
+		if (newlen != sizeof(rule))
+			return EINVAL;
+		kern_memcpy(&rule, newp, sizeof(rule));
+		error = tcp_test_loss_set(&rule);
+		if (error != 0)
+			return error;
+	}
+
+	/* Reports the rule in force with its counts. */
+	tcp_test_loss_get(&rule);
+	error = sysctl_output(oldp, oldlenp, &rule, sizeof(rule));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rule is reported. */
+	return 0;
+}
+#endif
 
 /*
  * Reads hw.gputelemetry: the header and each listed GPU as its driver reads
