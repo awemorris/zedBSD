@@ -1,0 +1,327 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the xe driver and the GuC firmware agree on: the firmware image's
+ * header, the load parameters, the status the GuC reports while it starts,
+ * the register messages, and the layout of its additional data structures
+ * (ADS).  These are the firmware's interface, fixed by the firmware and not
+ * chosen by the driver; nothing here touches hardware.
+ */
+
+#ifndef DRIVERS_GPU_XE_GUC_ABI_H
+#define DRIVERS_GPU_XE_GUC_ABI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * The image header (CSS) at the start of a GuC file, by byte offset: the
+ * header's size and the whole module's in 32-bit words, the RSA key, modulus
+ * and exponent sizes in words, the release and submission interface
+ * versions (major in bits 23:16, minor in 15:8, patch in 7:0), the private
+ * data the GuC needs in its ADS, and the build type in bits 3:2 of the
+ * kernel information.  The header is 128 bytes; the code follows it and the
+ * RSA key follows the code.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw_abi.h
+ * (struct uc_css_header, struct uc_css_rsa_info, struct uc_css_guc_info,
+ * CSS_SW_VERSION_UC_MAJOR, CSS_SW_VERSION_UC_MINOR, CSS_SW_VERSION_UC_PATCH,
+ * CSS_UKERNEL_INFO_BUILDTYPE).
+ */
+#define XE_CSS_HEADER_WORDS		0x04U
+#define XE_CSS_MODULE_WORDS		0x18U
+#define XE_CSS_KEY_WORDS		0x1cU
+#define XE_CSS_MODULUS_WORDS		0x20U
+#define XE_CSS_EXPONENT_WORDS		0x24U
+#define XE_CSS_RELEASE_VERSION		0x40U
+#define XE_CSS_SUBMISSION_VERSION	0x44U
+#define XE_CSS_PRIVATE_DATA_BYTES	0x78U
+#define XE_CSS_KERNEL_INFO		0x7cU
+#define XE_CSS_HEADER_BYTES		128U
+#define XE_CSS_BUILD_TYPE_SHIFT		2U
+#define XE_CSS_BUILD_TYPE_MASK		0x3U
+
+/*
+ * The oldest GuC release the interface here describes, and where the code
+ * is placed in WOPCM (the GuC's stack lies below it).  An RSA key up to 256
+ * bytes is written into 64 scratch registers; a larger one is read by the
+ * boot ROM from the GGTT address written into the first of them.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw.c
+ * (guc_read_css_info(): 70.29.2) and drivers/gpu/drm/xe/xe_guc.c
+ * (__xe_guc_upload(): 0x2000, guc_xfer_rsa(): 256 bytes,
+ * UOS_RSA_SCRATCH_COUNT).
+ */
+#define XE_GUC_OLDEST_MAJOR		70U
+#define XE_GUC_OLDEST_MINOR		29U
+#define XE_GUC_OLDEST_PATCH		2U
+#define XE_GUC_CODE_WOPCM_OFFSET	0x2000U
+#define XE_GUC_RSA_REGISTER_BYTES	256U
+#define XE_GUC_RSA_REGISTERS		64U
+
+/*
+ * The WOPCM's fixed parts: 16 KiB kept above the HuC, 16 KiB at the start
+ * of the GuC's part (8 KiB of it the stack), 36 KiB kept at the WOPCM's
+ * end, and the 16 KiB alignment of the GuC's base.  The GuC's size is a
+ * multiple of 4 KiB.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_wopcm.c
+ * (WOPCM_RESERVED_SIZE, GUC_WOPCM_RESERVED, GUC_WOPCM_STACK_RESERVED,
+ * WOPCM_HW_CTX_RESERVED, GUC_WOPCM_OFFSET_ALIGNMENT) and
+ * drivers/gpu/drm/xe/regs/xe_guc_regs.h (GUC_WOPCM_SIZE_MASK,
+ * GUC_WOPCM_OFFSET_MASK).
+ */
+#define XE_WOPCM_ABOVE_HUC_BYTES	(16U * 1024U)
+#define XE_WOPCM_GUC_HEAD_BYTES		(16U * 1024U)
+#define XE_WOPCM_GUC_STACK_BYTES	(8U * 1024U)
+#define XE_WOPCM_END_BYTES		(36U * 1024U)
+#define XE_WOPCM_GUC_BASE_ALIGNMENT	(16U * 1024U)
+#define XE_WOPCM_GUC_SIZE_MASK		0xfffff000U
+#define XE_WOPCM_GUC_BASE_MASK		0xffffc000U
+
+/*
+ * The load parameters, one word each in the scratch registers 1 to 14 (0 is
+ * cleared): the log buffer (valid, notify at half, capture in 1 MiB units,
+ * the crash, debug and capture sizes less one, the address in 4 KiB pages
+ * in bits 31:12), workarounds, features, debug, the ADS address in 4 KiB
+ * pages in bits 21:1, and the device and revision.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_fwif.h
+ * (GUC_CTL_LOG_PARAMS, GUC_LOG_VALID, GUC_LOG_NOTIFY_ON_HALF_FULL,
+ * GUC_LOG_CAPTURE_ALLOC_UNITS, GUC_LOG_CRASH, GUC_LOG_DEBUG,
+ * GUC_LOG_CAPTURE, GUC_LOG_BUF_ADDR, GUC_CTL_WA, GUC_WA_DUAL_QUEUE,
+ * GUC_CTL_FEATURE, GUC_CTL_ENABLE_SLPC, GUC_CTL_ENABLE_LITE_RESTORE,
+ * GUC_CTL_DEBUG, GUC_LOG_DISABLED, GUC_CTL_ADS, GUC_ADS_ADDR,
+ * GUC_CTL_DEVID, GUC_CTL_MAX_DWORDS).
+ */
+#define XE_GUC_PARAM_LOG		0U
+#define XE_GUC_PARAM_WORKAROUNDS	1U
+#define XE_GUC_PARAM_FEATURES		2U
+#define XE_GUC_PARAM_DEBUG		3U
+#define XE_GUC_PARAM_ADS		4U
+#define XE_GUC_PARAM_DEVICE		5U
+#define XE_GUC_PARAM_COUNT		14U
+#define XE_GUC_LOG_VALID		0x00000001U
+#define XE_GUC_LOG_NOTIFY_HALF		0x00000002U
+#define XE_GUC_LOG_CAPTURE_IN_MIB	0x00000004U
+#define XE_GUC_LOG_CRASH_SHIFT		4U
+#define XE_GUC_LOG_DEBUG_SHIFT		6U
+#define XE_GUC_LOG_CAPTURE_SHIFT	10U
+#define XE_GUC_LOG_ADDRESS_SHIFT	12U
+#define XE_GUC_WA_DUAL_QUEUE		0x00000800U
+#define XE_GUC_FEATURE_SLPC		0x00000004U
+#define XE_GUC_FEATURE_LITE_RESTORE	0x00000010U
+#define XE_GUC_DEBUG_VERBOSE_OFF	0x00000040U
+#define XE_GUC_ADS_ADDRESS_SHIFT	1U
+
+/*
+ * The GuC's log buffer: a page of state headers, then the crash, debug and
+ * capture logs of a release build.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_log.h
+ * (CRASH_BUFFER_SIZE, DEBUG_BUFFER_SIZE, CAPTURE_BUFFER_SIZE without
+ * CONFIG_DRM_XE_DEBUG_GUC) and drivers/gpu/drm/xe/xe_guc_log.c
+ * (guc_log_size()).
+ */
+#define XE_GUC_LOG_HEADER_BYTES		(4U * 1024U)
+#define XE_GUC_LOG_CRASH_BYTES		(16U * 1024U)
+#define XE_GUC_LOG_DEBUG_BYTES		(64U * 1024U)
+#define XE_GUC_LOG_CAPTURE_BYTES	(1024U * 1024U)
+
+/*
+ * The status register's fields while the GuC starts: the kernel's state in
+ * bits 15:8 (0xf0 ready, the others listed failures) and the boot ROM's in
+ * bits 7:1 (the listed failures), and bit 0 set while the GuC's core is held
+ * in reset.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_guc_regs.h
+ * (GS_UKERNEL_MASK, GS_BOOTROM_MASK, GS_MIA_IN_RESET) and
+ * drivers/gpu/drm/xe/abi/guc_errors_abi.h (XE_GUC_LOAD_STATUS_*,
+ * XE_BOOTROM_STATUS_*) as drivers/gpu/drm/xe/xe_guc.c (guc_load_done())
+ * classifies them.
+ */
+#define XE_GUC_STATUS_KERNEL_SHIFT	8U
+#define XE_GUC_STATUS_KERNEL_MASK	0xffU
+#define XE_GUC_STATUS_BOOT_SHIFT	1U
+#define XE_GUC_STATUS_BOOT_MASK		0x7fU
+#define XE_GUC_STATUS_IN_RESET		0x00000001U
+#define XE_GUC_KERNEL_READY		0xf0U
+
+/*
+ * A register message to the GuC (HXG): the origin in bit 31 (0 host, 1
+ * GuC), the type in bits 30:28 (0 request; 3 busy, 5 retry, 6 failure, 7
+ * success in a reply), and for a request the action in bits 15:0; a
+ * success carries data in bits 27:0, a failure its error in bits 15:0 and a
+ * hint in bits 27:16.  The action that reads the hardware configuration
+ * table takes its GGTT address (low, high) and size; with both zero the
+ * reply's data is the table's size.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_messages_abi.h (GUC_HXG_MSG_0_ORIGIN,
+ * GUC_HXG_MSG_0_TYPE, GUC_HXG_TYPE_*, GUC_HXG_REQUEST_MSG_0_ACTION,
+ * GUC_HXG_RESPONSE_MSG_0_DATA0, GUC_HXG_FAILURE_MSG_0_ERROR,
+ * GUC_HXG_FAILURE_MSG_0_HINT), drivers/gpu/drm/xe/abi/guc_actions_abi.h
+ * (XE_GUC_ACTION_GET_HWCONFIG) and drivers/gpu/drm/xe/xe_guc_hwconfig.c
+ * (send_get_hwconfig()).
+ */
+#define XE_HXG_FROM_GUC			0x80000000U
+#define XE_HXG_TYPE_SHIFT		28U
+#define XE_HXG_TYPE_MASK		0x7U
+#define XE_HXG_TYPE_REQUEST		0U
+#define XE_HXG_TYPE_BUSY		3U
+#define XE_HXG_TYPE_RETRY		5U
+#define XE_HXG_TYPE_FAILURE		6U
+#define XE_HXG_TYPE_SUCCESS		7U
+#define XE_HXG_ACTION_MASK		0xffffU
+#define XE_HXG_DATA_MASK		0x0fffffffU
+#define XE_HXG_ERROR_MASK		0xffffU
+#define XE_HXG_HINT_SHIFT		16U
+#define XE_HXG_HINT_MASK		0xfffU
+#define XE_GUC_ACTION_READ_HWCONFIG	0x4100U
+
+/*
+ * The ADS blob's fixed part, by byte offset from its start.  First the
+ * ADS proper: the per-engine register lists (16 classes of 32 instances, 8
+ * bytes each), the GGTT addresses of the scheduling policies and the system
+ * information, the golden context addresses and engine state sizes per
+ * class, the private data's address and the capture lists.  Then the
+ * policies, the system information (the engine mapping table of bytes, the
+ * enabled engine masks per class, and the generic words, of which word 2 is
+ * the doorbells per SQIDI), the engine usage records and the unified memory
+ * parameters.  Whatever the driver adds (register lists, golden contexts,
+ * capture lists, the private data) follows the fixed part.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ads.c
+ * (struct __guc_ads_blob), drivers/gpu/drm/xe/xe_guc_fwif.h (struct
+ * guc_ads, struct guc_policies, struct guc_gt_system_info, struct
+ * guc_engine_usage, struct guc_um_init_params, GUC_MAX_ENGINE_CLASSES,
+ * GUC_MAX_INSTANCES_PER_CLASS, GUC_GENERIC_GT_SYSINFO_MAX,
+ * GUC_GENERIC_GT_SYSINFO_DOORBELL_COUNT_PER_SQIDI, GUC_UM_HW_QUEUE_MAX) and
+ * drivers/gpu/drm/xe/abi/guc_capture_abi.h (struct guc_mmio_reg_set,
+ * GUC_CAPTURE_LIST_INDEX_MAX).
+ */
+#define XE_ADS_CLASSES			16U
+#define XE_ADS_INSTANCES		32U
+#define XE_ADS_REGISTER_LISTS		0U
+#define XE_ADS_POLICIES_ADDRESS		4100U
+#define XE_ADS_SYSTEM_INFO_ADDRESS	4104U
+#define XE_ADS_GOLDEN_CONTEXTS		4116U
+#define XE_ADS_ENGINE_STATE_SIZES	4180U
+#define XE_ADS_PRIVATE_DATA_ADDRESS	4244U
+#define XE_ADS_UNIFIED_MEMORY_ADDRESS	4248U
+#define XE_ADS_CAPTURE_INSTANCE		4252U
+#define XE_ADS_CAPTURE_CLASS		4380U
+#define XE_ADS_CAPTURE_GLOBAL		4508U
+#define XE_ADS_BYTES			4572U
+#define XE_ADS_POLICIES			4572U
+#define XE_ADS_POLICY_PROMOTE_TIME	64U
+#define XE_ADS_POLICY_VALID		68U
+#define XE_ADS_POLICY_WORK_ITEMS	72U
+#define XE_ADS_POLICY_FLAGS		76U
+#define XE_ADS_POLICIES_BYTES		96U
+#define XE_ADS_SYSTEM_INFO		4668U
+#define XE_ADS_INFO_MAPPING		0U
+#define XE_ADS_INFO_ENGINE_MASKS	512U
+#define XE_ADS_INFO_GENERIC		576U
+#define XE_ADS_INFO_DOORBELLS		(576U + 2U * 4U)
+#define XE_ADS_SYSTEM_INFO_BYTES	640U
+#define XE_ADS_ENGINE_USAGE		5308U
+#define XE_ADS_ENGINE_USAGE_BYTES	16384U
+#define XE_ADS_UNIFIED_MEMORY		21692U
+#define XE_ADS_UNIFIED_MEMORY_BYTES	128U
+#define XE_ADS_FIXED_BYTES		21820U
+
+/*
+ * The scheduling policies the driver gives: the time before a waiting
+ * context's priority is raised, and the most work items per context.  An
+ * unused mapping table entry holds the instance count.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_fwif.h
+ * (GLOBAL_POLICY_DEFAULT_DPC_PROMOTE_TIME_US, GLOBAL_POLICY_MAX_NUM_WI) and
+ * drivers/gpu/drm/xe/xe_guc_ads.c (guc_policies_init(),
+ * guc_mapping_table_init_invalid()).
+ */
+#define XE_ADS_PROMOTE_TIME_US		500000U
+#define XE_ADS_WORK_ITEMS		15U
+#define XE_ADS_UNMAPPED			32U
+
+/*
+ * What a GuC image's header says.
+ */
+struct xe_guc_image_info {
+	unsigned major;
+	unsigned minor;
+	unsigned patch;
+	unsigned interface_major;
+	unsigned interface_minor;
+	unsigned interface_patch;
+	unsigned build_type;
+	uint32_t code_bytes;
+	uint32_t rsa_bytes;
+	uint32_t private_data_bytes;
+};
+
+/*
+ * Reads a GuC image's header and checks that the image holds the header,
+ * the code and the RSA key it describes.  Returns 0, EINVAL for an image
+ * too short or inconsistent, or ENOTSUP for a release older than the
+ * interface here describes.
+ */
+int
+drv_xe_guc_image_parse(
+	const uint8_t *image,
+	size_t bytes,
+	struct xe_guc_image_info *info);
+
+/*
+ * Splits the WOPCM between the HuC (at the bottom) and the GuC.  Returns 0
+ * with the GuC's base and size, or E2BIG when the parts do not fit.
+ */
+int
+drv_xe_wopcm_partition(
+	uint32_t wopcm_bytes,
+	uint32_t guc_upload_bytes,
+	uint32_t huc_upload_bytes,
+	uint32_t *guc_base,
+	uint32_t *guc_bytes);
+
+/*
+ * Checks that a GuC part of the WOPCM (computed, or found locked) holds the
+ * GuC and leaves room below for the HuC.  Returns 0 or E2BIG.
+ */
+int
+drv_xe_wopcm_check(
+	uint32_t wopcm_bytes,
+	uint32_t guc_base,
+	uint32_t guc_bytes,
+	uint32_t guc_upload_bytes,
+	uint32_t huc_upload_bytes);
+
+/*
+ * Writes a minimal ADS blob, without engines: the policies, an unmapped
+ * engine table, the doorbell count, and the GGTT addresses of its parts
+ * (the blob is at ads_address, the private data at private_offset into it).
+ * The blob must be at least XE_ADS_FIXED_BYTES and is zeroed first.
+ */
+void
+drv_xe_ads_build_minimal(
+	uint8_t *blob,
+	size_t bytes,
+	uint32_t ads_address,
+	uint32_t private_offset,
+	uint32_t doorbells);
+
+/*
+ * Classifies a status register value of a starting GuC: 1 ready, -1 a
+ * failure the GuC or its boot ROM reported, 0 still starting.
+ */
+int
+drv_xe_guc_status_done(
+	uint32_t status);
+
+#endif

@@ -321,4 +321,93 @@
 #define XE_PLANE_HEIGHT_MASK		0xffffU
 #define XE_PLANE_SURFACE_MASK		0xfffff000U
 
+/*
+ * The GuC's registers of a GT: its status, the WOPCM split (the GuC's size
+ * with its lock bit, its base with its valid bit and the bit that lets the
+ * GuC load the HuC), the shim control (the read caches, clock gating and,
+ * in bits 27:24, the uncached object control state index), the scratch
+ * registers the load parameters go in, the RSA scratch registers, and the
+ * DMA engine that copies an image into the WOPCM (source and destination,
+ * each with its address space in bits 20:16, the size, and the control with
+ * its masked start and move bits).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_guc_regs.h
+ * (GUC_STATUS, GUC_WOPCM_SIZE, GUC_WOPCM_SIZE_LOCKED, GUC_SHIM_CONTROL,
+ * GUC_MOCS_INDEX_MASK, GUC_ENABLE_MIA_CLOCK_GATING,
+ * GUC_ENABLE_READ_CACHE_FOR_WOPCM_DATA, GUC_ENABLE_READ_CACHE_FOR_SRAM_DATA,
+ * GUC_ENABLE_READ_CACHE_LOGIC, SOFT_SCRATCH(), UOS_RSA_SCRATCH(),
+ * DMA_ADDR_0_LOW, DMA_ADDR_0_HIGH, DMA_ADDR_1_LOW, DMA_ADDR_1_HIGH,
+ * DMA_ADDRESS_SPACE_WOPCM, DMA_ADDRESS_SPACE_GGTT, DMA_COPY_SIZE, DMA_CTRL,
+ * UOS_MOVE, START_DMA, DMA_GUC_WOPCM_OFFSET, HUC_LOADING_AGENT_GUC,
+ * GUC_WOPCM_OFFSET_VALID) and drivers/gpu/drm/xe/xe_uc_fw.c (uc_fw_xfer():
+ * the 100 ms wait).
+ */
+#define XE_REG_GUC_STATUS		0x0c000U
+#define XE_REG_GUC_WOPCM_SIZE		0x0c050U
+#define XE_GUC_WOPCM_LOCKED		0x00000001U
+#define XE_REG_GUC_SHIM			0x0c064U
+#define XE_GUC_SHIM_MOCS_SHIFT		24U
+#define XE_GUC_SHIM_CLOCK_GATING	0x00008000U
+#define XE_GUC_SHIM_CACHE_WOPCM		0x00000400U
+#define XE_GUC_SHIM_CACHE_SRAM		0x00000200U
+#define XE_GUC_SHIM_CACHE_LOGIC		0x00000002U
+#define XE_REG_GUC_SCRATCH		0x0c180U
+#define XE_REG_GUC_RSA_SCRATCH		0x0c200U
+#define XE_REG_GUC_DMA_SOURCE_LOW	0x0c300U
+#define XE_REG_GUC_DMA_SOURCE_HIGH	0x0c304U
+#define XE_REG_GUC_DMA_TARGET_LOW	0x0c308U
+#define XE_REG_GUC_DMA_TARGET_HIGH	0x0c30cU
+#define XE_GUC_DMA_SPACE_WOPCM		(7U << 16)
+#define XE_GUC_DMA_SPACE_GGTT		(8U << 16)
+#define XE_REG_GUC_DMA_SIZE		0x0c310U
+#define XE_REG_GUC_DMA_CONTROL		0x0c314U
+#define XE_GUC_DMA_MOVE			0x00000010U
+#define XE_GUC_DMA_START		0x00000001U
+#define XE_GUC_DMA_TIMEOUT_US		100000U
+#define XE_REG_GUC_WOPCM_BASE		0x0c340U
+#define XE_GUC_WOPCM_HUC_BY_GUC		0x00000002U
+#define XE_GUC_WOPCM_VALID		0x00000001U
+
+/*
+ * The GT's reset domains (the GuC's alone in bit 3, with a 5 ms wait), the
+ * power interrupt mask (whose bit 9 must be clear for the GuC's timer
+ * interrupt), the doorbell enable of the power configuration, and the
+ * doorbells each SQIDI has (bits 23:16, less one).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (GDRST, GRDOM_GUC, PMINTRMSK, ARAT_EXPIRED_INTRMSK),
+ * drivers/gpu/drm/xe/regs/xe_guc_regs.h (GT_PM_CONFIG, GT_DOORBELL_ENABLE,
+ * DIST_DBS_POPULATED, DOORBELLS_PER_SQIDI_MASK) and
+ * drivers/gpu/drm/xe/xe_guc.c (xe_guc_reset(), guc_prepare_xfer()).
+ */
+#define XE_REG_GT_RESET			0x0941cU
+#define XE_GT_RESET_GUC			0x00000008U
+#define XE_GT_RESET_GUC_TIMEOUT_US	5000U
+#define XE_REG_POWER_INTERRUPT_MASK	0x0a168U
+#define XE_POWER_TIMER_MASKED		0x00000200U
+#define XE_REG_POWER_CONFIG		0x13816cU
+#define XE_POWER_DOORBELLS_ENABLED	0x00000001U
+#define XE_REG_DOORBELLS		0x00d08U
+#define XE_DOORBELLS_PER_SQIDI_SHIFT	16U
+#define XE_DOORBELLS_PER_SQIDI_MASK	0xffU
+
+/*
+ * The registers a GT's GuC is messaged through (absolute offsets): four
+ * message words for each GT, and the interrupt that tells the GuC a
+ * message waits.  A request waits 50 ms for its first reply, and 1 s more
+ * after a busy reply.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_guc_regs.h
+ * (VF_SW_FLAG(), VF_SW_FLAG_COUNT, MED_VF_SW_FLAG(), GUC_HOST_INTERRUPT,
+ * MED_GUC_HOST_INTERRUPT) and drivers/gpu/drm/xe/xe_guc.c
+ * (xe_guc_mmio_send_recv(), xe_guc_notify()).
+ */
+#define XE_REG_GUC_MESSAGE_PRIMARY	0x190240U
+#define XE_REG_GUC_MESSAGE_MEDIA	0x190310U
+#define XE_GUC_MESSAGE_WORDS		4U
+#define XE_REG_GUC_DOORBELL_PRIMARY	0x1901f0U
+#define XE_REG_GUC_DOORBELL_MEDIA	0x190304U
+#define XE_GUC_REPLY_TIMEOUT_US		50000U
+#define XE_GUC_BUSY_TIMEOUT_US		1000000U
+
 #endif

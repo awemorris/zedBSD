@@ -627,7 +627,10 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/stolen.c \
 	src/drivers/gpu/xe/ggtt.c \
 	src/drivers/gpu/xe/object.c \
-	src/drivers/gpu/xe/ppgtt.c
+	src/drivers/gpu/xe/ppgtt.c \
+	src/drivers/gpu/xe/firmware.c \
+	src/drivers/gpu/xe/guc-abi.c \
+	src/drivers/gpu/xe/guc.c
 endif
 
 # [NVIDIA RTX GPU Driver]

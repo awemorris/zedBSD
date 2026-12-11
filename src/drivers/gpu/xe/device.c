@@ -122,6 +122,7 @@ static int xe_start_versions(struct xe_device *device);
 static int xe_start_gt(struct xe_gt *gt);
 static int xe_start_memory(struct xe_device *device);
 static int xe_start_memory_awake(struct xe_device *device);
+static int xe_start_guc(struct xe_device *device);
 static void xe_start_report(const struct xe_device *device);
 
 /*
@@ -298,7 +299,15 @@ drv_xe_device_stop(
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
-	/* Stops the GPU's own memory accesses first. */
+	/* Stops each GT's GuC before the memory it reads goes away, then the image it loaded. */
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		if (device->gts[index].present != 0U)
+			drv_xe_guc_stop(&device->gts[index]);
+	}
+
+	drv_xe_guc_image_fini(device);
+
+	/* Stops the GPU's own memory accesses. */
 	if (device->bus_master_set != 0U) {
 		(void)drv_pci_device_set_bus_master(device->pci, false);
 		device->bus_master_set = 0U;
@@ -606,7 +615,7 @@ xe_attach_settled_locked(
 /*
  * Brings the device up as far as the driver can: the register block, the
  * IP versions, the interrupts turned off, each GT's wake domain, fuses and
- * steering, then the device's memory.  A step that fails names itself in device->stage;
+ * steering, the device's memory, then each GT's GuC.  A step that fails names itself in device->stage;
  * what the steps before it took is given back by the device stop.
  */
 static int
@@ -644,6 +653,11 @@ xe_device_start(
 
 	/* Sets up the stolen memory, the memory attributes and the GGTT, and lets the GPU master the bus. */
 	error = xe_start_memory(device);
+	if (error != 0)
+		return error;
+
+	/* Reads the GuC image and starts each GT's GuC. */
+	error = xe_start_guc(device);
 	if (error != 0)
 		return error;
 
@@ -934,6 +948,48 @@ xe_start_memory_awake(
 		return error;
 
 	/* Succeeded: the memory is set up. */
+	return 0;
+}
+
+/*
+ * Reads the GuC image and starts the GuC of each present GT, with the GT
+ * awake.  A GuC that does not come up stops the start: the driver has no
+ * submission without it.
+ */
+static int
+xe_start_guc(
+	struct xe_device *device)
+{
+	struct xe_gt *gt;
+	unsigned index;
+	int error;
+
+	/* Reads the image both GTs load. */
+	device->stage = "guc_image";
+	error = drv_xe_guc_image_init(device);
+	if (error != 0)
+		return error;
+
+	/* Starts each present GT's GuC. */
+	device->stage = "guc_start";
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		/* A media GT the device does not have is skipped. */
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		/* Keeps the GT awake while its GuC loads. */
+		error = drv_xe_gt_wake(gt, XE_WAKE_GT);
+		if (error != 0)
+			return error;
+
+		error = drv_xe_guc_start(gt);
+		drv_xe_gt_sleep(gt, XE_WAKE_GT);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every GT's GuC runs. */
 	return 0;
 }
 
