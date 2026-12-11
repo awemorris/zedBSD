@@ -329,6 +329,11 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  * rather than sending them in bursts (0 by default).
  */
 #define NET_TCP_PACING		6
+/*
+ * net.tcp.hystart: the first slow start leaves early when the round trip
+ * grows (HyStart++, RFC 9406) rather than only at a loss (1 by default).
+ */
+#define NET_TCP_HYSTART		7
 
 /* What a test loss rule drops: nothing, data segments going out, or pure acknowledgements coming in. */
 #define TCP_TEST_LOSS_OFF	0U

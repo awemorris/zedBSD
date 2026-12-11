@@ -760,7 +760,7 @@ and a name the kernel does not have with
 .BR ESRCH .
 A socket that already exists keeps its own.
 .TP
-.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing " (32-bit integer)"
+.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart " (32-bit integer)"
 TCP's switches, each 0 (off) or 1 (on), which every connection follows from
 its next decision on.
 .B net.tcp.rack
@@ -777,6 +777,10 @@ retransmission timeout start again from the initial window (RFC 5681).
 (0 by default) has each connection spread its segments over the round trip,
 at twice its window a round trip in slow start and 1.2 times after it, rather
 than send them in bursts.
+.B net.tcp.hystart
+(1 by default) has the first slow start of a connection end early, through a
+slower Conservative Slow Start, when the round trip grows as a queue builds
+(HyStart++, RFC 9406), rather than only at the first loss.
 The superuser sets one by writing 0 or 1 as 4 bytes; another value fails with
 .BR EINVAL .
 .TP

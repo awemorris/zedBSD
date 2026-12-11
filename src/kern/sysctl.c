@@ -102,6 +102,7 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_NET, NET_TCP, NET_TCP_FRTO }, 3, "net.tcp.frto"},
 	{{ CTL_NET, NET_TCP, NET_TCP_SLOW_START_AFTER_IDLE }, 3, "net.tcp.slow_start_after_idle"},
 	{{ CTL_NET, NET_TCP, NET_TCP_PACING }, 3, "net.tcp.pacing"},
+	{{ CTL_NET, NET_TCP, NET_TCP_HYSTART }, 3, "net.tcp.hystart"},
 #if CONFIG_TCP_TEST_LOSS
 	{{ CTL_NET, NET_TCP, NET_TCP_TEST_LOSS }, 3, "net.tcp.test_loss"},
 #endif

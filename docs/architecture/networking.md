@@ -308,7 +308,7 @@ Each step builds and is checked on its own.
 
 #### 1.3.6 Slow start and sending
 
-- **HyStart++ (RFC 9406).**  Only in the first slow start (the threshold
+- **HyStart++ (RFC 9406, `net.tcp.hystart`, on by default).**  Only in the first slow start (the threshold
   still at its initial infinity), as the RFC's section 4.3 asks: a round
   runs to `hs_round_end`, the end of what was sent when it began, and keeps
   the minimum of its first `N_RTT_SAMPLE` (8) per-acknowledgement samples;
