@@ -406,13 +406,18 @@ notify_handler(
 }
 
 /*
- * Enables at runtime the GPE a lid's or a button's _PRW names.
+ * Enables at runtime the GPE a lid's or a button's _PRW names, and lets
+ * the device wake the system from S0 idle.
  *
  * Firmware may notify the lid and the buttons from the method of the GPE
  * their _PRW names, which is kept masked at runtime as a wake-only event
  * until a driver asks for it; without it a lid's closing never comes
- * (BUG-253, the Latitude 5330's GPE 0x18).  A _PRW whose GPE is in a GPE
- * block device (a package, not an integer) is left as it is.
+ * (the Latitude 5330's GPE 0x18).  The sleep masks every GPE that is not
+ * armed for wake, so the same GPE is armed too (with the device's _DSW or
+ * _PSW and its wake power resources), or an opening lid would not end
+ * the sleep it began; Linux's button driver enables the lid's wake by
+ * default for the same reason.  A _PRW whose GPE is in a GPE block device
+ * (a package, not an integer) is left as it is.
  */
 static void
 enable_events(
@@ -451,8 +456,18 @@ enable_events(
 		return;
 	}
 
-	/* Succeeded: the device's notifies come while the system runs. */
+	/* The log shows which GPE carries the device's events. */
 	kern_logf("acpi: %s events on GPE 0x%x\n", device->subject, (unsigned)gpe);
+
+	/* The device's events also end a sleep; a refusal leaves the runtime events as they are. */
+	error = drv_acpi_device_wake_enable(device->node, DRV_ACPI_D0);
+	if (error != 0) {
+		kern_logf("acpi: %s cannot wake the system (%d)\n", device->subject, error);
+		return;
+	}
+
+	/* Succeeded: the device's notifies come while the system runs and while it sleeps. */
+	kern_logf("acpi: %s wakes the system through GPE 0x%x\n", device->subject, (unsigned)gpe);
 }
 
 /* Notes for a sleep under way what woke the system, when the kernel has the sleep's coordinator. */
