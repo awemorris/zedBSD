@@ -15,18 +15,47 @@
  * lines were skipped, so that later diagnostics keep the source positions.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
 #include "lib/zc.h"
 #include "cpp/pp.h"
 
-ZC_STUB_STATIC static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start);
-ZC_STUB_STATIC static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
-ZC_STUB_STATIC static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
+/*
+ * The most blank lines written to keep line numbers aligned.  A larger gap
+ * is shown by a line marker instead.
+ */
+#define BLANK_LINES_MAX	8
+
+/*
+ * What a line marker says about the file it names: nothing special, that a
+ * header was just entered, or that the including file was just returned to.
+ */
+#define MARKER_PLAIN	0
+#define MARKER_ENTER	1
+#define MARKER_LEAVE	2
+
+/*
+ * The single-character punctuators that no token can continue: a token
+ * written right after one of them never joins it, so the pair is not
+ * lexed again.  Constant for the life of the program.
+ */
+static const char closed_punctuators[] = "()[]{};,~?";
+
+static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma);
+static int same_name(const char *left, const char *right);
+static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start);
+static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
+static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
 
 /*
  * Writes the run's tokens as text to out (-E and .S), until the end.
+ *
+ * Each source line starts a line of the output.  The line numbers of the
+ * source are kept by blank lines for a short gap and by a line marker for
+ * a long one, a change of file or a return from a header; line_markers 0
+ * leaves the markers out.  A #pragma line is copied as it stands.
  */
 int
 pp_write_text(
@@ -34,16 +63,180 @@ pp_write_text(
 	int line_markers,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(line_markers);
-	ZC_UNUSED_PARAMETER(out);
+	struct pp_token token;
+	struct pp_token previous;
+	const char *file;
+	unsigned long line;
+	unsigned depth;
+	int at_line_start;
+	int after_pragma;
+	int saved_keep_pragmas;
+	int new_line;
+	int separate;
+	int status;
+	int result;
 
-	ZC_STUB();
-	return -1;
+	/* Starts from an empty output: the main file is the place the output is in, and no text is written yet. */
+	file = pp_presumed_file(pp);
+	line = 0;
+	depth = 0;
+	at_line_start = 1;
+	after_pragma = 0;
+	result = 0;
+	memset(&previous, 0, sizeof(previous));
+
+	/* Asks the reader to hand over #pragma lines, which the text must keep. */
+	saved_keep_pragmas = pp->keep_pragmas;
+	pp->keep_pragmas = 1;
+
+	/* Writes every token of the translation unit. */
+	for (;;) {
+		status = pp_next(pp, &token);
+
+		/* Stops at a run that an error ended; what was read is still written. */
+		if (status < 0) {
+			result = -1;
+			break;
+		}
+
+		/* Stops at the end of the translation unit. */
+		if (status == 0)
+			break;
+
+		/* Decides whether the token starts an output line of its own. */
+		new_line = begins_line(pp, &token, file, line, depth, at_line_start, after_pragma);
+
+		/* Starts a line, or separates the token from the one before it. */
+		if (new_line != 0) {
+			start_line(pp, out, &token, line_markers, &file, &line, &depth, &at_line_start);
+		} else {
+			/* White space of the source stays one space; a pair that would run together gets one. */
+			separate = 0;
+			if ((token.flags & PP_TOKEN_LEADING_SPACE) != 0)
+				separate = 1;
+			else
+				separate = needs_separator(pp, &previous, &token);
+
+			/* Writes the separating space, when there is one. */
+			if (separate != 0)
+				zc_buf_putc(out, ' ');
+		}
+
+		/* Writes the token's text as it was spelled. */
+		zc_buf_append(out, token.spelling, token.length);
+
+		/* Remembers the token as the one the next token may join. */
+		at_line_start = 0;
+		previous = token;
+
+		/* A #pragma line fills its output line, so the next token starts another. */
+		after_pragma = 0;
+		if ((token.flags & PP_TOKEN_PRAGMA) != 0)
+			after_pragma = 1;
+
+		/* Keeps the farthest source line the output line has reached, which a continued assembler statement moves on. */
+		if (token.loc.line > line)
+			line = token.loc.line;
+	}
+
+	/* Ends the last line, so that the text is a whole number of lines. */
+	if (at_line_start == 0)
+		zc_buf_putc(out, '\n');
+
+	/* Gives the reader its own setting back. */
+	pp->keep_pragmas = saved_keep_pragmas;
+
+	/* Reports whether the run read to its end (0) or was stopped by an error (-1). */
+	return result;
 }
 
-/* Starts an output line for a token, with a line marker or newlines as needed. */
-ZC_STUB_STATIC static void
+/*
+ * Tells whether a token must start a new output line.
+ *
+ * The first token of the output, the first token of a source line, any
+ * token after a #pragma line (which fills its line), and a token of
+ * another file or include depth start one.  In a C text a token whose
+ * source line differs from the line being written also starts one: a
+ * macro call that spans lines, or a macro that expanded to nothing at the
+ * start of a line, would otherwise put the following tokens on the wrong
+ * line.  In assembler text a line ends a statement, so tokens that a line
+ * continuation joined stay on one line.
+ */
+static int
+begins_line(
+	const struct pp_state *pp,
+	const struct pp_token *token,
+	const char *file,
+	unsigned long line,
+	unsigned depth,
+	int at_line_start,
+	int after_pragma)
+{
+	int same_file;
+
+	/* The first token opens the output. */
+	if (at_line_start != 0)
+		return 1;
+
+	/* A token that begins a source line begins an output line. */
+	if ((token->flags & PP_TOKEN_LINE_START) != 0)
+		return 1;
+
+	/* A #pragma line is complete in itself. */
+	if (after_pragma != 0)
+		return 1;
+
+	/* A token of an included file, or back in the including one, is on a line of that file. */
+	if (token->depth != depth)
+		return 1;
+
+	/* A token of another file than the one being written starts a line. */
+	same_file = same_name(file, token->loc.file);
+	if (same_file == 0)
+		return 1;
+
+	/* A C token on another source line than the one being written moves to its own line. */
+	if (pp->options->assembler == 0 && token->loc.line != line)
+		return 1;
+
+	/* The token continues the line being written. */
+	return 0;
+}
+
+/*
+ * Tells whether two file names are the same name; a missing name equals a missing name.
+ */
+static int
+same_name(
+	const char *left,
+	const char *right)
+{
+	int difference;
+
+	/* Two missing names are the same, one missing name is not. */
+	if (left == NULL && right == NULL)
+		return 1;
+	if (left == NULL || right == NULL)
+		return 0;
+
+	/* Compares by text, as the names of two tokens need not share one pointer. */
+	difference = strcmp(left, right);
+	if (difference != 0)
+		return 0;
+
+	/* The names are equal. */
+	return 1;
+}
+
+/*
+ * Starts an output line for a token, with a line marker or blank lines as needed.
+ *
+ * Ends the line being written, then brings the output to the token's line:
+ * blank lines for a short gap in the same file, otherwise a line marker
+ * (when markers are wanted).  On return the new line is empty and *file,
+ * *line and *depth are the token's.
+ */
+static void
 start_line(
 	struct pp_state *pp,
 	struct zc_buf *out,
@@ -54,45 +247,172 @@ start_line(
 	unsigned *depth,
 	int *at_line_start)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(token);
-	ZC_UNUSED_PARAMETER(line_markers);
-	ZC_UNUSED_PARAMETER(file);
-	ZC_UNUSED_PARAMETER(line);
-	ZC_UNUSED_PARAMETER(depth);
-	ZC_UNUSED_PARAMETER(at_line_start);
+	unsigned long wanted;
+	unsigned long gap;
+	unsigned long index;
+	int same_file;
+	int same_place;
+	int use_blank_lines;
+	int flag;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(pp);
+
+	wanted = token->loc.line;
+
+	/* The first line has no line before it to end; it only names its place, when markers are wanted. */
+	if (*at_line_start != 0) {
+		if (line_markers != 0) {
+			/* Output that begins inside a header names the main file first, so that the return to it has a name to follow. */
+			flag = MARKER_PLAIN;
+			if (token->depth > 0) {
+				/* Names the main file, which has no line of its own to show yet. */
+				if (*file != NULL)
+					write_marker(out, 1, *file, MARKER_PLAIN);
+
+				flag = MARKER_ENTER;
+			}
+
+			write_marker(out, wanted, token->loc.file, flag);
+		}
+	} else {
+		/* Ends the line being written; the next one carries the next line number. */
+		zc_buf_putc(out, '\n');
+		*line = *line + 1;
+
+		/* Finds out whether the token is in the same file at the same include depth. */
+		same_file = same_name(*file, token->loc.file);
+		same_place = 0;
+		if (same_file != 0 && *depth == token->depth)
+			same_place = 1;
+
+		/* A short gap forward in the same place is kept by blank lines. */
+		use_blank_lines = 0;
+		gap = 0;
+		if (same_place != 0 && wanted >= *line) {
+			gap = wanted - *line;
+
+			/* A gap of no more than the limit is kept as blank lines. */
+			if (gap <= BLANK_LINES_MAX)
+				use_blank_lines = 1;
+		}
+
+		/* Brings the output to the token's line. */
+		if (use_blank_lines != 0) {
+			/* Writes one empty line for each source line that held no token. */
+			for (index = 0; index < gap; index++)
+				zc_buf_putc(out, '\n');
+		} else if (line_markers != 0) {
+			/* Tells a reader of the text which file and line the next line is, and whether a header was entered or left. */
+			flag = MARKER_PLAIN;
+			if (token->depth > *depth)
+				flag = MARKER_ENTER;
+			else if (token->depth < *depth)
+				flag = MARKER_LEAVE;
+
+			write_marker(out, wanted, token->loc.file, flag);
+		}
+	}
+
+	/* Records the place the new line stands for. */
+	*file = token->loc.file;
+	*line = wanted;
+	*depth = token->depth;
+	*at_line_start = 1;
 }
 
-/* Writes one line marker. */
-ZC_STUB_STATIC static void
+/*
+ * Writes one line marker: the line number the next line carries, the file name and a flag.
+ */
+static void
 write_marker(
 	struct zc_buf *out,
 	unsigned long line,
 	const char *file,
 	int flag)
 {
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(line);
-	ZC_UNUSED_PARAMETER(file);
-	ZC_UNUSED_PARAMETER(flag);
+	const char *cursor;
 
-	ZC_STUB();
+	/* Writes the start of the marker up to the opening quote of the name. */
+	zc_buf_printf(out, "# %lu \"", line);
+
+	/* Writes the name, escaping the backslash and the double quote so that a reader finds the name's end. */
+	if (file != NULL) {
+		for (cursor = file; *cursor != '\0'; cursor++) {
+			if (*cursor == '\\' || *cursor == '"')
+				zc_buf_putc(out, '\\');
+
+			zc_buf_putc(out, *cursor);
+		}
+	}
+
+	/* Closes the name and adds the flag: 1 for a header entered, 2 for the including file returned to. */
+	zc_buf_putc(out, '"');
+	if (flag == MARKER_ENTER)
+		zc_buf_puts(out, " 1");
+	else if (flag == MARKER_LEAVE)
+		zc_buf_puts(out, " 2");
+
+	zc_buf_putc(out, '\n');
 }
 
-/* Tells whether a space must separate two tokens so they do not join. */
-ZC_STUB_STATIC static int
+/*
+ * Tells whether a space must separate two tokens so they do not join.
+ *
+ * Two tokens written with nothing between them are read back as the
+ * tokens of their joined text.  They stay apart only if that text is
+ * again exactly two tokens, the first as long as the first of the pair.
+ * A text that cannot be read (an unterminated comment, for one) needs the
+ * space too.  Nothing is diagnosed.
+ */
+static int
 needs_separator(
 	struct pp_state *pp,
 	const struct pp_token *previous,
 	const struct pp_token *next)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(previous);
-	ZC_UNUSED_PARAMETER(next);
+	struct pp_token tokens[3];
+	const char *found;
+	char *joined;
+	size_t length;
+	unsigned count;
+	int status;
 
-	ZC_STUB();
+	/* A string or character constant is complete: no token continues it. */
+	if (previous->kind == PP_TOKEN_STRING_LITERAL || previous->kind == PP_TOKEN_CHAR_CONSTANT)
+		return 0;
+
+	/* A bracket, a semicolon or a comma is a whole token that no other token continues. */
+	if (previous->length == 1) {
+		found = strchr(closed_punctuators, previous->spelling[0]);
+
+		/* The search also finds the terminating NUL of the list, which is no punctuator. */
+		if (found != NULL && previous->spelling[0] != '\0')
+			return 0;
+	}
+
+	/* Builds the text the two spellings make when written together. */
+	length = previous->length + next->length;
+	joined = zc_xmalloc(length);
+	memcpy(joined, previous->spelling, previous->length);
+	memcpy(joined + previous->length, next->spelling, next->length);
+
+	/* Reads the joined text back, quietly, up to one token more than the pair. */
+	count = 0;
+	status = pp_lex_spelling(pp, joined, length, 1, tokens, 3, &count);
+	free(joined);
+
+	/* A text that cannot be read as tokens must be kept apart. */
+	if (status < 0)
+		return 1;
+
+	/* A different number of tokens means the two have run together (or split elsewhere). */
+	if (count != 2)
+		return 1;
+
+	/* Two tokens, but the first must be the previous token and not a different split. */
+	if (tokens[0].length != previous->length)
+		return 1;
+
+	/* The pair reads back as it was written. */
 	return 0;
 }
