@@ -1,0 +1,946 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The intermediate representation between the front end and the code
+ * generators.
+ *
+ * A function is a list of basic blocks, each ending in one terminator, over
+ * typed virtual registers that are not in SSA form (a register may be
+ * assigned any number of times; there are no phi nodes).  Integer types
+ * carry no signedness: the operations do.  Aggregates live only in memory
+ * and cross calls as BLK values described by their scalar leaves.  The
+ * module has a text form for tests, an interpreter used as the reference in
+ * tests, and the -O1 passes.
+ */
+
+#ifndef ZCC_IR_IR_H
+#define ZCC_IR_IR_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lib/zc.h"
+#include "lib/zc_num.h"
+#include "lib/zc_target.h"
+
+typedef uint32_t ir_vreg;		/* 0 = no register; 1.. = function's registers */
+
+/*
+ * The type of an IR value: integers without signedness (operations carry it),
+ * the floating formats, and BLK for an aggregate that lives in memory.
+ */
+enum ir_type {
+	IR_VOID, IR_I8, IR_I16, IR_I32, IR_I64,
+	IR_F32, IR_F64, IR_F80, IR_F128,
+	IR_BLK				/* aggregate in memory; size and layout in an ir_agg */
+};
+
+/*
+ * One scalar part of an aggregate, for calling-convention classification.
+ */
+struct ir_agg_leaf {
+	uint64_t offset;
+	enum ir_type type;		/* I8..I64, F32..F128 */
+};
+
+/* Flags of an aggregate layout (struct ir_agg). */
+#define IR_AGG_COMPLEX	1U	/* a C99 _Complex value: two leaves of one floating type (x86_64 COMPLEX_X87 for long double) */
+#define IR_AGG_UNION	2U	/* a union, or contains one: the RISC-V floating-point flattening does not apply */
+
+/*
+ * How a narrow integer argument, parameter or result is widened by the caller,
+ * from the C type's signedness, as the x86_64 and RISC-V calling conventions require.
+ */
+enum ir_ext {
+	IR_EXT_NONE,		/* not a narrow integer (I32 on riscv64 is always sign-extended by the ABI) */
+	IR_EXT_SIGN,
+	IR_EXT_ZERO
+};
+
+/*
+ * The layout of a struct, union or array passed or returned by value. Leaves
+ * list every scalar member in offset order (union members overlap); aggregates
+ * larger than 64 bytes carry no leaves, since every ABI here passes them in
+ * memory.
+ */
+struct ir_agg {
+	uint64_t size;
+	unsigned align;
+	unsigned leaf_count;
+	const struct ir_agg_leaf *leaves;	/* module arena */
+	unsigned flags;			/* IR_AGG_* */
+};
+
+/*
+ * What an instruction operand is.
+ */
+enum ir_operand_kind {
+	IR_OPD_NONE,
+	IR_OPD_VREG,
+	IR_OPD_IMM,			/* integer immediate (bits, interpreted with the instruction type) */
+	IR_OPD_GLOBAL,			/* address of a module symbol plus offset */
+	IR_OPD_BLOCK			/* a block of the current function (terminators) */
+};
+
+/*
+ * One operand of an instruction: a register, an immediate, a symbol address,
+ * or a block.
+ */
+struct ir_operand {
+	enum ir_operand_kind kind;
+	union {
+		ir_vreg vreg;
+		uint64_t imm;
+		struct {
+			uint32_t symbol;	/* index into module symbols */
+			int64_t offset;
+		} global;
+		uint32_t block;
+	} u;
+};
+
+/*
+ * The operations of the IR. Every block ends in exactly one terminator.
+ */
+enum ir_op {
+	/* values */
+	IR_COPY,	/* result = a0 (VREG, IMM or GLOBAL) */
+	IR_CONST,	/* result = constant; integer: imm_low; float: imm_low/imm_high object bits */
+	IR_SLOTADDR,	/* result(I64) = address of frame slot `slot` */
+	IR_GLOBALADDR,	/* result(I64) = address of a0 (GLOBAL) */
+	/* integer arithmetic (type = operand and result type) */
+	IR_ADD, IR_SUB, IR_MUL, IR_SDIV, IR_UDIV, IR_SREM, IR_UREM,
+	IR_AND, IR_OR, IR_XOR, IR_SHL, IR_LSHR, IR_ASHR, IR_NEG, IR_NOT,
+	/* floating arithmetic */
+	IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV, IR_FNEG,
+	/* comparisons: result is I32 0 or 1; type = operand type */
+	IR_ICMP, IR_FCMP,
+	/* conversions: type = result type, from_type = operand type */
+	IR_SEXT, IR_ZEXT, IR_TRUNC,
+	IR_SITOFP, IR_UITOFP, IR_FPTOSI, IR_FPTOUI, IR_FPEXT, IR_FPTRUNC,
+	/* memory: address = a0 + offset */
+	IR_LOAD,	/* result = *(type *)address */
+	IR_STORE,	/* *(type *)address = a1 */
+	IR_MEMCPY,	/* copy size bytes from a1 to a0; align = common alignment */
+	IR_MEMSET,	/* set size bytes at a0 to the low byte of a1 */
+	IR_ALLOCA,	/* result(I64) = new stack block of a0 bytes, aligned to align */
+	IR_STACKSAVE,	/* result(I64) = the stack position (C99 VLA scopes) */
+	IR_STACKRESTORE,	/* a0 = a position from IR_STACKSAVE; frees later IR_ALLOCA blocks */
+	/* atomics (C11/C17 _Atomic; type = I8..I64; order = memory_order) */
+	IR_ATOMIC_LOAD,	/* result = *a0 */
+	IR_ATOMIC_STORE,	/* *a0 = a1 */
+	IR_ATOMIC_RMW,	/* result = old *a0; *a0 = old rmw_op a1 */
+	IR_CMPXCHG,	/* result(I32) = (*a0 == *a1) ? (*a0 = a2, 1) : (*a1 = *a0, 0); order and failure_order */
+	IR_FENCE,	/* order; flags IR_FLAG_SIGNAL_FENCE for atomic_signal_fence */
+	/* calls and variable arguments */
+	IR_CALL,
+	IR_VASTART,	/* a0 = address of a va_list object */
+	IR_VAARG,	/* scalar: result = next argument of `type`; IR_BLK: copy it to a1 (agg) */
+	IR_VACOPY,	/* *a0 = *a1 (va_list objects) */
+	IR_VAEND,	/* a0 */
+	/* terminators (last instruction of every block, and only there) */
+	IR_BR,		/* a0 = BLOCK */
+	IR_CBR,		/* a0 = condition (I32, nonzero = true), a1 = true BLOCK, a2 = false BLOCK */
+	IR_SWITCH,	/* switch_table */
+	IR_RET,		/* a0 = value, or address of the aggregate for IR_BLK, or NONE for void */
+	IR_UNREACHABLE
+};
+
+/*
+ * The condition of an integer or floating comparison.
+ */
+enum ir_cond {
+	IR_EQ, IR_NE, IR_SLT, IR_SLE, IR_SGT, IR_SGE, IR_ULT, IR_ULE, IR_UGT, IR_UGE,
+	IR_FEQ,		/* ordered and equal */
+	IR_FNE,		/* unordered or not equal (C's != ) */
+	IR_FLT, IR_FLE, IR_FGT, IR_FGE	/* ordered and ... (false on NaN) */
+};
+
+#define IR_FLAG_VOLATILE	1U
+#define IR_FLAG_SIGNAL_FENCE	2U
+
+/*
+ * C11 7.17.3 memory_order, in the order of the standard's enumeration.
+ */
+enum ir_memory_order {
+	IR_ORDER_RELAXED, IR_ORDER_CONSUME, IR_ORDER_ACQUIRE,
+	IR_ORDER_RELEASE, IR_ORDER_ACQ_REL, IR_ORDER_SEQ_CST
+};
+
+/*
+ * The operation of an atomic read-modify-write.
+ */
+enum ir_rmw_op {
+	IR_RMW_XCHG, IR_RMW_ADD, IR_RMW_SUB, IR_RMW_AND, IR_RMW_OR, IR_RMW_XOR
+};
+
+/*
+ * One argument of a call.
+ */
+struct ir_call_arg {
+	struct ir_operand value;	/* scalar value, or the address of the aggregate for IR_BLK */
+	enum ir_type type;
+	enum ir_ext ext;		/* I8/I16/I32 arguments: the C type's signedness */
+	const struct ir_agg *agg;	/* IR_BLK only */
+};
+
+/*
+ * The description of one call: callee, arguments and result (module arena).
+ */
+struct ir_call {
+	struct ir_operand callee;	/* GLOBAL (direct) or VREG (pointer) */
+	unsigned arg_count;
+	unsigned fixed_count;		/* arguments before "..."; == arg_count when not variadic */
+	int variadic;			/* callee type has "..." */
+	int unprototyped;		/* callee declared without a prototype (C90 6.3.2.2) */
+	struct ir_call_arg *args;	/* module arena */
+	enum ir_type ret_type;		/* IR_VOID, scalar, or IR_BLK */
+	enum ir_ext ret_ext;
+	const struct ir_agg *ret_agg;	/* IR_BLK only */
+	struct ir_operand ret_address;	/* IR_BLK only: where the callee's result is stored */
+};
+
+/*
+ * One case of a switch: value and target block.
+ */
+struct ir_case {
+	uint64_t value;
+	uint32_t block;
+};
+
+/*
+ * The case table of a switch (module arena).
+ */
+struct ir_switch {
+	unsigned case_count;
+	struct ir_case *cases;		/* module arena, sorted by value as unsigned, unique */
+	uint32_t default_block;
+};
+
+/*
+ * One instruction. Fields not used by the operation stay zero.
+ */
+struct ir_inst {
+	enum ir_op op;
+	enum ir_type type;
+	enum ir_type from_type;		/* conversions only */
+	enum ir_cond cond;		/* IR_ICMP, IR_FCMP */
+	ir_vreg result;			/* 0 when the instruction has none */
+	struct ir_operand a[3];
+	int64_t offset;			/* IR_LOAD, IR_STORE address offset */
+	uint32_t slot;			/* IR_SLOTADDR */
+	uint64_t imm_low;		/* IR_CONST */
+	uint64_t imm_high;		/* IR_CONST of F80/F128 */
+	uint64_t size;			/* IR_MEMCPY, IR_MEMSET */
+	unsigned align;			/* IR_MEMCPY, IR_MEMSET, IR_ALLOCA, IR_LOAD, IR_STORE */
+	unsigned flags;			/* IR_FLAG_* */
+	const struct ir_agg *agg;	/* IR_VAARG of IR_BLK */
+	enum ir_memory_order order;	/* atomics and IR_FENCE */
+	enum ir_memory_order failure_order;	/* IR_CMPXCHG */
+	enum ir_rmw_op rmw_op;		/* IR_ATOMIC_RMW */
+	struct ir_call *call;		/* IR_CALL */
+	struct ir_switch *switch_table;	/* IR_SWITCH */
+	struct zc_loc loc;
+};
+
+/*
+ * One basic block: instructions ending in a terminator.
+ */
+struct ir_block {
+	uint32_t index;			/* position in func->blocks */
+	struct zc_vec insts;		/* struct ir_inst; the last is the terminator */
+};
+
+/*
+ * One frame slot of a function.
+ */
+struct ir_slot {
+	uint64_t size;
+	unsigned align;
+	int address_taken;		/* set by the front end when & escapes; -O1 promotes the others */
+	const char *name;		/* for listings only; may be NULL */
+};
+
+/*
+ * One parameter of a function, as the body sees it.
+ */
+struct ir_param {
+	enum ir_type type;
+	enum ir_ext ext;
+	ir_vreg vreg;			/* scalar parameter value */
+	uint32_t slot;			/* IR_BLK: the slot the backend fills from the ABI locations */
+	const struct ir_agg *agg;	/* IR_BLK only */
+};
+
+/*
+ * The body of a defined function: parameters, slots, blocks and registers. Not
+ * SSA: a register may be assigned any number of times.
+ */
+struct ir_func {
+	uint32_t symbol;		/* the module symbol this defines */
+	enum ir_type ret_type;
+	enum ir_ext ret_ext;
+	const struct ir_agg *ret_agg;
+	int variadic;
+	struct zc_vec params;		/* struct ir_param */
+	struct zc_vec slots;		/* struct ir_slot */
+	struct zc_vec blocks;		/* struct ir_block *; block 0 is the entry */
+	uint32_t vreg_count;		/* registers are 1 .. vreg_count */
+	struct zc_vec vreg_types;	/* enum ir_type, index = vreg */
+	int calls_alloca;
+};
+
+/*
+ * One pointer in the data image of an object: the address of a symbol plus
+ * addend.
+ */
+struct ir_data_reloc {
+	uint64_t offset;		/* within the object; an 8-byte pointer slot */
+	uint32_t symbol;
+	int64_t addend;
+};
+
+/*
+ * The data image of a defined object.
+ */
+struct ir_data {
+	struct zc_buf bytes;		/* the initial image; empty for zero-filled objects */
+	struct zc_vec relocs;		/* struct ir_data_reloc */
+};
+
+/*
+ * Whether a symbol is visible outside the module.
+ */
+enum ir_linkage {
+	IR_LINK_EXTERNAL,
+	IR_LINK_INTERNAL
+};
+
+/*
+ * Whether a symbol is a function or an object.
+ */
+enum ir_symbol_kind {
+	IR_SYM_FUNCTION,
+	IR_SYM_OBJECT
+};
+
+/*
+ * One symbol of a module, defined or referenced. Symbols are numbered in
+ * first-mention order, which is the order of the output.
+ */
+struct ir_symbol {
+	const char *name;		/* the assembler-level name, interned */
+	enum ir_symbol_kind kind;
+	enum ir_linkage linkage;
+	int defined;
+	int weak;			/* __attribute__((weak)) */
+	unsigned visibility;		/* ZC_STV_* */
+	const char *section;		/* __attribute__((section)), or NULL */
+	int keep;			/* __attribute__((used)) */
+	int discardable;		/* internal and emitted only if referenced (static inline, C99 inline helpers) */
+	int thread_local;		/* C11 _Thread_local object: IR_GLOBALADDR of it is a TLS access */
+	/* objects */
+	uint64_t size;
+	unsigned align;
+	int read_only;			/* const-qualified with no pointer relocations: .rodata */
+	int string_literal;
+	struct ir_data *data;		/* NULL for an undefined object; bytes empty means .bss */
+	/* functions */
+	struct ir_func *func;		/* NULL for an undefined function */
+};
+
+/*
+ * One translation unit in IR: the symbols in first-mention order and an arena
+ * for everything they own.
+ */
+struct ir_module {
+	const struct zc_target *target;
+	struct zc_arena arena;
+	struct zc_vec symbols;		/* struct ir_symbol *, in first-mention order */
+	struct zc_hash symbol_index;	/* name -> (index + 1) cast to void * */
+	struct zc_diag *diag;
+	int may_be_shared;		/* the object may go into a shared object (-G, -shared, -fPIC): C17 TLS model choice */
+};
+
+/* "No such symbol, block or slot". */
+#define IR_NONE 0xffffffffU
+
+/*
+ * The state of emission: where instructions go and which location they
+ * carry.
+ */
+struct ir_builder {
+	struct ir_module *module;
+	struct ir_func *func;
+	struct ir_block *block;		/* current block; NULL after a terminator until ir_builder_set_block */
+	struct zc_loc loc;		/* copied into every emitted instruction */
+};
+
+/*
+ * Module and symbols
+ */
+
+/*
+ * Initializes an empty module for target.
+ *
+ * target and diag are borrowed and must outlive the module.  Every name of
+ * the target's runtime_functions is put in as an undefined external
+ * function symbol marked discardable (emitted only when referenced).
+ */
+void ir_module_init(struct ir_module *module, const struct zc_target *target, struct zc_diag *diag);
+
+/*
+ * Frees the module: its arena, arrays, table, data images and functions.
+ */
+void ir_module_free(struct ir_module *module);
+
+/*
+ * Returns the number of the symbol named name, creating it if absent.
+ *
+ * A new symbol is undefined, external, of default visibility; the name is
+ * copied into the module arena.  An existing symbol of another kind is an
+ * internal error (the front end checks first).  Numbers follow creation
+ * order, which is the output order.
+ */
+uint32_t ir_symbol_get(struct ir_module *module, const char *name, enum ir_symbol_kind kind);
+
+/*
+ * Returns the number of the symbol named name, or IR_NONE.
+ */
+uint32_t ir_symbol_find(const struct ir_module *module, const char *name);
+
+/*
+ * Returns the symbol numbered index; out of range is an internal error.
+ */
+struct ir_symbol *ir_symbol_at(const struct ir_module *module, uint32_t index);
+
+/*
+ * Returns the number of symbols of the module.
+ */
+uint32_t ir_symbol_count(const struct ir_module *module);
+
+/*
+ * Returns the number of a runtime function symbol the module was
+ * initialized with (memcpy, memset, the binary128 helpers).
+ *
+ * A name that is not one of the target's runtime functions is an internal
+ * error.
+ */
+uint32_t ir_module_runtime_symbol(const struct ir_module *module, const char *name);
+
+/*
+ * Defines symbol as an object of size and align and returns its new data.
+ *
+ * The image starts empty (zero-filled, .bss); to give initial bytes the
+ * caller appends exactly size bytes (zc_buf_zero, then writes).
+ */
+struct ir_data *ir_data_new(struct ir_module *module, uint32_t symbol, uint64_t size, unsigned align);
+
+/*
+ * Records that the 8 bytes at offset of an object hold the address of
+ * symbol plus addend.  offset + 8 must not pass the object's size; offset
+ * need not be aligned (packed structs).
+ */
+void ir_data_add_reloc(struct ir_module *module, struct ir_data *data, uint64_t offset, uint32_t symbol, int64_t addend);
+
+/*
+ * Returns a new aggregate layout in the module arena.
+ *
+ * The leaves are copied and sorted by offset (equal offsets by type); an
+ * aggregate larger than 64 bytes keeps no leaves.  leaves may be NULL when
+ * leaf_count is 0.
+ */
+const struct ir_agg *ir_agg_new(struct ir_module *module, uint64_t size, unsigned align, unsigned leaf_count, const struct ir_agg_leaf *leaves);
+
+/*
+ * Returns the size in bytes of a value of type: 1, 2, 4, 8, 4, 8, 16, 16, and
+ * 0 for VOID and BLK.
+ */
+unsigned ir_type_size(enum ir_type type);
+
+/*
+ * Tells whether type is I8 to I64: 1 or 0.
+ */
+int ir_type_is_int(enum ir_type type);
+
+/*
+ * Tells whether type is F32 to F128: 1 or 0.
+ */
+int ir_type_is_float(enum ir_type type);
+
+/*
+ * Returns the text name of a type: "i8" ... "f128", "blk", "void".
+ */
+const char *ir_type_name(enum ir_type type);
+
+/*
+ * Returns the text name of an operation: "add", ...
+ */
+const char *ir_op_name(enum ir_op op);
+
+/*
+ * Returns the text name of a condition: "eq" ... "fge".
+ */
+const char *ir_cond_name(enum ir_cond cond);
+
+/*
+ * Returns the text name of a memory order: "relaxed" ... "seq_cst".
+ */
+const char *ir_order_name(enum ir_memory_order order);
+
+/*
+ * Returns the text name of a read-modify-write operation: "xchg", "add", ...
+ */
+const char *ir_rmw_name(enum ir_rmw_op op);
+
+/*
+ * Functions, registers, slots, blocks
+ */
+
+/*
+ * Defines symbol as a function and returns its new, empty body.
+ *
+ * Register 0 is a VOID placeholder; there are no blocks yet (the caller
+ * makes the entry with ir_block_new).
+ */
+struct ir_func *ir_func_new(struct ir_module *module, uint32_t symbol, enum ir_type ret_type, const struct ir_agg *ret_agg, int variadic);
+
+/*
+ * Returns a new register of type (not VOID or BLK).
+ */
+ir_vreg ir_vreg_new(struct ir_func *func, enum ir_type type);
+
+/*
+ * Returns the type of a register.
+ */
+enum ir_type ir_vreg_type(const struct ir_func *func, ir_vreg vreg);
+
+/*
+ * Returns a new frame slot of size and align (a power of two).
+ *
+ * The slot starts address_taken (the safe side); the front end clears it
+ * for scalars whose address never escapes, which -O1 may promote.  name is
+ * for listings and may be NULL.
+ */
+uint32_t ir_slot_new(struct ir_func *func, uint64_t size, unsigned align, const char *name);
+
+/*
+ * Returns the slot numbered slot.
+ */
+struct ir_slot *ir_slot_at(const struct ir_func *func, uint32_t slot);
+
+/*
+ * Adds a parameter and returns its number.
+ *
+ * A scalar parameter gets a new register; a BLK parameter gets a new
+ * address-taken slot of the aggregate's size and alignment, which the back
+ * end fills from the ABI locations.
+ */
+uint32_t ir_param_add(struct ir_func *func, enum ir_type type, const struct ir_agg *agg);
+
+/*
+ * Returns the parameter numbered index.
+ */
+struct ir_param *ir_param_at(const struct ir_func *func, uint32_t index);
+
+/*
+ * Appends a new empty block to the function and returns it.
+ */
+struct ir_block *ir_block_new(struct ir_func *func);
+
+/*
+ * Returns the block numbered index.
+ */
+struct ir_block *ir_block_at(const struct ir_func *func, uint32_t index);
+
+/*
+ * Returns the number of blocks of the function.
+ */
+uint32_t ir_block_count(const struct ir_func *func);
+
+/*
+ * Returns the instruction numbered index of a block.
+ */
+struct ir_inst *ir_inst_at(const struct ir_block *block, uint32_t index);
+
+/*
+ * Returns the number of instructions of a block.
+ */
+uint32_t ir_inst_count(const struct ir_block *block);
+
+/*
+ * Returns the terminator of a block, or NULL when the block is not yet
+ * closed.
+ */
+struct ir_inst *ir_block_terminator(const struct ir_block *block);
+
+/*
+ * Tells whether op is a terminator: 1 or 0.
+ */
+int ir_op_is_terminator(enum ir_op op);
+
+/*
+ * Returns a new call description with arg_count zeroed arguments (module
+ * arena).
+ */
+struct ir_call *ir_call_new(struct ir_module *module, unsigned arg_count);
+
+/*
+ * Returns a new switch table with case_count zeroed cases (module arena).
+ */
+struct ir_switch *ir_switch_new(struct ir_module *module, unsigned case_count);
+
+/*
+ * Operands
+ */
+
+/*
+ * Returns an empty operand.
+ */
+struct ir_operand ir_opd_none(void);
+
+/*
+ * Returns a register operand.
+ */
+struct ir_operand ir_opd_vreg(ir_vreg vreg);
+
+/*
+ * Returns an integer immediate operand (bits read with the instruction's type).
+ */
+struct ir_operand ir_opd_imm(uint64_t value);
+
+/*
+ * Returns the operand "address of symbol plus offset".
+ */
+struct ir_operand ir_opd_global(uint32_t symbol, int64_t offset);
+
+/*
+ * Returns a block operand (terminators).
+ */
+struct ir_operand ir_opd_block(uint32_t block);
+
+/*
+ * Emission.  Each ir_emit_* returns the result register, or 0 for an
+ * operation without one.
+ */
+
+/*
+ * Initializes a builder for func with no current block.
+ */
+void ir_builder_init(struct ir_builder *builder, struct ir_module *module, struct ir_func *func);
+
+/*
+ * Makes block the place new instructions go.
+ */
+void ir_builder_set_block(struct ir_builder *builder, struct ir_block *block);
+
+/*
+ * Appends a zero-filled instruction of op and type to the current block.
+ *
+ * The builder's location is copied in.  result stays 0: the caller sets it,
+ * to a new register or to an existing one (the IR is not SSA), and sets the
+ * operands.  The pointer is invalidated by the next append to the same
+ * block.  No current block, or a closed one, is an internal error; a
+ * terminator clears the current block.
+ */
+struct ir_inst *ir_emit(struct ir_builder *builder, enum ir_op op, enum ir_type type);
+
+/*
+ * Emits a constant: integer in low, floating object bits in low and high.
+ */
+ir_vreg ir_emit_const(struct ir_builder *builder, enum ir_type type, uint64_t low, uint64_t high);
+
+/*
+ * Emits a copy of a register, immediate or symbol address.
+ */
+ir_vreg ir_emit_copy(struct ir_builder *builder, enum ir_type type, struct ir_operand value);
+
+/*
+ * Emits a binary integer or floating operation.
+ */
+ir_vreg ir_emit_binary(struct ir_builder *builder, enum ir_op op, enum ir_type type, struct ir_operand left, struct ir_operand right);
+
+/*
+ * Emits a unary operation (IR_NEG, IR_NOT, IR_FNEG).
+ */
+ir_vreg ir_emit_unary(struct ir_builder *builder, enum ir_op op, enum ir_type type, struct ir_operand value);
+
+/*
+ * Emits a comparison; the result is an I32 0 or 1, type is the operands'.
+ */
+ir_vreg ir_emit_compare(struct ir_builder *builder, enum ir_op op, enum ir_cond cond, enum ir_type type, struct ir_operand left, struct ir_operand right);
+
+/*
+ * Emits a conversion from type from to type to.
+ */
+ir_vreg ir_emit_convert(struct ir_builder *builder, enum ir_op op, enum ir_type to, enum ir_type from, struct ir_operand value);
+
+/*
+ * Emits the address of a frame slot (I64).
+ */
+ir_vreg ir_emit_slotaddr(struct ir_builder *builder, uint32_t slot);
+
+/*
+ * Emits the address of a symbol plus offset (I64).
+ */
+ir_vreg ir_emit_globaladdr(struct ir_builder *builder, uint32_t symbol, int64_t offset);
+
+/*
+ * Emits a load of type from address + offset; flags are IR_FLAG_*.
+ */
+ir_vreg ir_emit_load(struct ir_builder *builder, enum ir_type type, struct ir_operand address, int64_t offset, unsigned align, unsigned flags);
+
+/*
+ * Emits a store of value of type to address + offset; flags are IR_FLAG_*.
+ */
+void ir_emit_store(struct ir_builder *builder, enum ir_type type, struct ir_operand address, int64_t offset, struct ir_operand value, unsigned align, unsigned flags);
+
+/*
+ * Emits a copy of size bytes from source to destination.
+ */
+void ir_emit_memcpy(struct ir_builder *builder, struct ir_operand destination, struct ir_operand source, uint64_t size, unsigned align);
+
+/*
+ * Emits a fill of size bytes at destination with the low byte of byte.
+ */
+void ir_emit_memset(struct ir_builder *builder, struct ir_operand destination, struct ir_operand byte, uint64_t size, unsigned align);
+
+/*
+ * Emits a stack allocation of size bytes and marks the function as calling
+ * alloca.
+ */
+ir_vreg ir_emit_alloca(struct ir_builder *builder, struct ir_operand size, unsigned align);
+
+/*
+ * Emits a save of the stack position (C99 variable-length array scopes).
+ */
+ir_vreg ir_emit_stacksave(struct ir_builder *builder);
+
+/*
+ * Emits a restore of a stack position from ir_emit_stacksave.
+ */
+void ir_emit_stackrestore(struct ir_builder *builder, struct ir_operand position);
+
+/*
+ * Emits an atomic load of type from address.
+ */
+ir_vreg ir_emit_atomic_load(struct ir_builder *builder, enum ir_type type, struct ir_operand address, enum ir_memory_order order);
+
+/*
+ * Emits an atomic store of value to address.
+ */
+void ir_emit_atomic_store(struct ir_builder *builder, enum ir_type type, struct ir_operand address, struct ir_operand value, enum ir_memory_order order);
+
+/*
+ * Emits an atomic read-modify-write; the result is the old value.
+ */
+ir_vreg ir_emit_atomic_rmw(struct ir_builder *builder, enum ir_rmw_op op, enum ir_type type, struct ir_operand address, struct ir_operand value, enum ir_memory_order order);
+
+/*
+ * Emits a compare-and-exchange; the result is an I32 1 on success.
+ */
+ir_vreg ir_emit_cmpxchg(struct ir_builder *builder, enum ir_type type, struct ir_operand object, struct ir_operand expected, struct ir_operand desired, enum ir_memory_order order, enum ir_memory_order failure_order);
+
+/*
+ * Emits a fence; signal_only 1 makes it an atomic_signal_fence.
+ */
+void ir_emit_fence(struct ir_builder *builder, enum ir_memory_order order, int signal_only);
+
+/*
+ * Emits a call; returns a new register for a scalar result, 0 for VOID and
+ * BLK.
+ */
+ir_vreg ir_emit_call(struct ir_builder *builder, struct ir_call *call);
+
+/*
+ * Emits va_start on the va_list object at list.
+ */
+void ir_emit_vastart(struct ir_builder *builder, struct ir_operand list);
+
+/*
+ * Emits va_arg: a scalar returns a new register, a BLK copies the argument
+ * to destination and returns 0.
+ */
+ir_vreg ir_emit_vaarg(struct ir_builder *builder, enum ir_type type, struct ir_operand list, struct ir_operand destination, const struct ir_agg *agg);
+
+/*
+ * Emits va_copy between two va_list objects.
+ */
+void ir_emit_vacopy(struct ir_builder *builder, struct ir_operand destination, struct ir_operand source);
+
+/*
+ * Emits va_end on the va_list object at list.
+ */
+void ir_emit_vaend(struct ir_builder *builder, struct ir_operand list);
+
+/*
+ * Ends the current block with a branch to target.
+ */
+void ir_emit_br(struct ir_builder *builder, struct ir_block *target);
+
+/*
+ * Ends the current block with a conditional branch (condition I32, nonzero
+ * is true).
+ */
+void ir_emit_cbr(struct ir_builder *builder, struct ir_operand condition, struct ir_block *if_true, struct ir_block *if_false);
+
+/*
+ * Ends the current block with a switch.
+ *
+ * The cases are sorted by value as unsigned; a duplicate is an internal
+ * error (the front end reports it first).
+ */
+void ir_emit_switch(struct ir_builder *builder, enum ir_type type, struct ir_operand value, struct ir_switch *table);
+
+/*
+ * Ends the current block with a return of value (NONE for void, the
+ * aggregate's address for BLK).
+ */
+void ir_emit_ret(struct ir_builder *builder, struct ir_operand value);
+
+/*
+ * Ends the current block with unreachable.
+ */
+void ir_emit_unreachable(struct ir_builder *builder);
+
+/*
+ * Checking and text
+ */
+
+/*
+ * Checks every function and object of the module against the IR rules.
+ *
+ * Each broken rule is one diagnostic naming the rule.  Returns 0, or -1
+ * after diagnostics.
+ */
+int ir_verify(const struct ir_module *module, struct zc_diag *diag);
+
+/*
+ * Checks one function against the IR rules: 0, or -1 after diagnostics.
+ */
+int ir_verify_func(const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
+
+/*
+ * Appends the text form of the module to out (deterministic).
+ */
+void ir_print(const struct ir_module *module, struct zc_buf *out);
+
+/*
+ * Appends the text form of one function to out.
+ */
+void ir_print_func(const struct ir_module *module, const struct ir_func *func, struct zc_buf *out);
+
+/*
+ * Reads the text form into module, which the caller initialized.
+ *
+ * The text is untrusted: the reader never reads outside it and always
+ * ends.  name is used in messages.  Returns 0, or -1 after diagnostics
+ * through the module's diag.
+ */
+int ir_parse(const char *text, size_t length, const char *name, struct ir_module *module);
+
+/*
+ * Interpreter
+ */
+
+/*
+ * How an interpreted run ended.
+ */
+enum ir_interp_status {
+	IR_INTERP_EXIT,		/* main returned or exit() was called */
+	IR_INTERP_ABORT,	/* abort() was called */
+	IR_INTERP_TRAP,		/* undefined behaviour or an unsupported operation was met */
+	IR_INTERP_LIMIT		/* step, depth or memory limit */
+};
+
+/*
+ * The entry, arguments and limits of one interpreted run.
+ */
+struct ir_interp_options {
+	const char *entry;		/* "main" */
+	int argc;
+	const char *const *argv;	/* argv[0..argc-1] */
+	uint64_t step_limit;		/* instructions; 0 means 100000000 */
+	unsigned depth_limit;		/* nested calls; 0 means 10000 */
+	uint64_t memory_limit;		/* bytes of heap and stack; 0 means 256 MiB */
+};
+
+/*
+ * What one interpreted run produced; output is freed by
+ * ir_interp_result_free.
+ */
+struct ir_interp_result {
+	enum ir_interp_status status;
+	int exit_code;			/* EXIT: main's value or exit's argument */
+	char message[160];		/* TRAP and LIMIT: what and where ("trap: load out of bounds at f.c:12:5") */
+	struct zc_buf output;		/* everything the program wrote with putchar and printf */
+	uint64_t steps;
+};
+
+/*
+ * Sets the default options: entry "main", no arguments, default limits.
+ */
+void ir_interp_options_init(struct ir_interp_options *options);
+
+/*
+ * Runs the module's entry in the interpreter and fills result.
+ *
+ * External calls are limited to the built-in set (putchar, exit, abort,
+ * malloc, free, memcpy, memset, strlen and a subset of printf).  Returns 0
+ * when it ran, whatever the status, or -1 when the module cannot start (no
+ * entry, an undefined object) after a diagnostic.
+ */
+int ir_interp_run(const struct ir_module *module, const struct ir_interp_options *options, struct ir_interp_result *result);
+
+/*
+ * Frees the output of a result.
+ */
+void ir_interp_result_free(struct ir_interp_result *result);
+
+/*
+ * -O1 passes.  Each pass returns how many changes it made.
+ */
+
+/*
+ * Optimizes every function of the module at level.
+ *
+ * Level 0 does nothing; level 1 runs the passes below to a fixed point, at
+ * most 8 rounds.
+ */
+void ir_opt_run(struct ir_module *module, int level);
+
+/*
+ * Removes unreachable blocks, folds constant branches, threads empty
+ * blocks and merges straight-line blocks; returns the change count.
+ */
+unsigned ir_opt_simplify_cfg(struct ir_func *func);
+
+/*
+ * Folds operations on known constants, keeping operations that would trap;
+ * returns the change count.
+ */
+unsigned ir_opt_fold(const struct ir_module *module, struct ir_func *func);
+
+/*
+ * Promotes scalar slots whose address does not escape to registers; returns
+ * the change count.
+ */
+unsigned ir_opt_promote(struct ir_func *func);
+
+/*
+ * Propagates copies within each block; returns the change count.
+ */
+unsigned ir_opt_copy_propagate(struct ir_func *func);
+
+/*
+ * Removes computations whose results are never used and that have no side
+ * effect; returns the change count.
+ */
+unsigned ir_opt_dead_code(struct ir_func *func);
+
+#endif
