@@ -566,11 +566,31 @@ test_lower_add_i32(void)
 		NULL
 	};
 
+	static const char *const same_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v1 = add.i32 v1, v1",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const same_expected[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: JMP b1",
+		"1: ADD v0.4, v0.4",
+		"1: MOV %rax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
+
 	/* Every two-address operation copies the first operand into its result; an immediate second operand is part of the instruction. */
 	expect_function("operations", operations_ir, "f", -1, operations_expected);
 
 	/* A result that is also the second operand must not be overwritten by the copy of the first: the operation is done in a new register. */
 	expect_function("result is second operand", hazard_ir, "f", -1, hazard_expected);
+
+	/* A result that is both operands is operated on in place. */
+	expect_function("result is both operands", same_ir, "f", -1, same_expected);
 }
 
 /* Checks lower mul i8: 8-bit multiplication in 32 bits, and the immediate forms of the others. */
@@ -622,6 +642,7 @@ test_lower_mul_i8(void)
 		"  v5 = mul.i32 v4, 10",
 		"  v6 = mul.i64 v3, 0x100000000",
 		"  v7 = mul.i64 v3, 12",
+		"  v8 = mul.i64 3, v3",
 		"  ret v7",
 		"}",
 		NULL
@@ -634,10 +655,11 @@ test_lower_mul_i8(void)
 		"1: MOV v3.4, v0.4",
 		"1: IMUL2 v3.4, v1.4",
 		"1: IMUL3 v4.4, v3.4, $10",
-		"1: MOVABS v7.8, $4294967296",
+		"1: MOVABS v8.8, $4294967296",
 		"1: MOV v5.8, v2.8",
-		"1: IMUL2 v5.8, v7.8",
+		"1: IMUL2 v5.8, v8.8",
 		"1: IMUL3 v6.8, v2.8, $12",
+		"1: IMUL3 v7.8, v2.8, $3",
 		"1: MOV %rax.8, v6.8",
 		"1: RET mask=1",
 		NULL
@@ -831,6 +853,7 @@ test_lower_shift_variable(void)
 		"  v3 = shl.i32 v1, v2",
 		"  v4 = lshr.i32 v3, 3",
 		"  v5 = ashr.i32 v4, v2",
+		"  v6 = shl.i32 v5, 35",
 		"  ret v5",
 		"}",
 		NULL
@@ -847,6 +870,8 @@ test_lower_shift_variable(void)
 		"1: MOV %rcx.8, v1.8",
 		"1: MOV v4.4, v3.4",
 		"1: SAR v4.4, %rcx.1",
+		"1: MOV v5.4, v4.4",
+		"1: SHL v5.4, $3",
 		"1: MOV %rax.4, v4.4",
 		"1: RET mask=1",
 		NULL
@@ -1152,6 +1177,7 @@ test_lower_immediate_widths(void)
 		"  v5 = and.i16 v2, 0xffff",
 		"  v6 = add.i64 v3, 0x80000000",
 		"  v7 = add.i64 v3, -2147483648",
+		"  v8 = add.i64 v3, -2147483649",
 		"  ret v6",
 		"}",
 		NULL
@@ -1165,11 +1191,14 @@ test_lower_immediate_widths(void)
 		"1: ADD v3.4, $-1",
 		"1: MOV v4.2, v1.2",
 		"1: AND v4.2, $-1",
-		"1: MOVABS v7.8, $2147483648",
+		"1: MOVABS v8.8, $2147483648",
 		"1: MOV v5.8, v2.8",
-		"1: ADD v5.8, v7.8",
+		"1: ADD v5.8, v8.8",
 		"1: MOV v6.8, v2.8",
 		"1: ADD v6.8, $-2147483648",
+		"1: MOVABS v9.8, $-2147483649",
+		"1: MOV v7.8, v2.8",
+		"1: ADD v7.8, v9.8",
 		"1: MOV %rax.8, v5.8",
 		"1: RET mask=1",
 		NULL
@@ -1195,6 +1224,7 @@ test_lower_sext_zext_trunc(void)
 		"  v10 = zext.i32.i8 255",
 		"  v11 = sext.i64.i16 -2",
 		"  v12 = trunc.i8.i32 0x1234",
+		"  v13 = zext.i64.i8 v1",
 		"  ret v4",
 		"}",
 		NULL
@@ -1213,6 +1243,7 @@ test_lower_sext_zext_trunc(void)
 		"1: MOV v9.4, $255",
 		"1: MOV v10.8, $-2",
 		"1: MOV v11.1, $52",
+		"1: MOVZX v12.4, v0.1",
 		"1: MOV %rax.8, v3.8",
 		"1: RET mask=1",
 		NULL
@@ -1408,6 +1439,46 @@ test_lower_load_store_sizes(void)
 		NULL
 	};
 
+	static const char *const far_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = load.i32 [v1+4294967296] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const far_expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: JMP b1",
+		"1: MOVABS v2.8, $4294967296",
+		"1: ADD v2.8, v0.8",
+		"1: MOV v1.4, [v2+0].4",
+		"1: MOV %rax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const offsets_ir[] = {
+		"object $data size 32 align 8 local zero",
+		"func $k global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $data+16",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  v3 = load.i32 [$data+8] align 4",
+		"  v4 = load.i32 [$data+8+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const offsets_expected[] = {
+		"0: JMP b1",
+		"1: MOV v1.4, [$data+20 pcrel].4",
+		"1: MOV v2.4, [$data+8 pcrel].4",
+		"1: MOV v3.4, [$data+12 pcrel].4",
+		"1: MOV %rax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+
 	/* Each integer size is one move of that size; a constant that fits is part of the store. */
 	expect_function("integers", integer_ir, "f", -1, integer_expected);
 
@@ -1416,6 +1487,12 @@ test_lower_load_store_sizes(void)
 
 	/* A long double is moved as eight bytes and two bytes through a general register. */
 	expect_function("long double", extended_ir, "g", -1, extended_expected);
+
+	/* An offset that is not a 32-bit displacement is added to the base in a register. */
+	expect_function("far offset", far_ir, "f", -1, far_expected);
+
+	/* The offsets of a folded symbol address and of the access add up. */
+	expect_function("symbol offsets", offsets_ir, "k", -1, offsets_expected);
 
 	/* The address of a slot or of a bound symbol that is used once, by an access, is part of the access; one used twice is made once. */
 	expect_function("folded addresses", folded_ir, "h", -1, folded_expected);
@@ -1433,6 +1510,8 @@ test_lower_global_local_vs_got(void)
 		"object $local_data size 16 align 8 local zero",
 		"object $hid size 8 align 8 global hidden zero",
 		"declare object $ext",
+		"object $prot size 8 align 8 global protected zero",
+		"declare object $undef_hidden hidden",
 		"func $f global () -> i64 {",
 		"b0:",
 		"  v1 = globaladdr $local_data+4",
@@ -1441,6 +1520,8 @@ test_lower_global_local_vs_got(void)
 		"  v4 = load.i32 [$local_data+0] align 4",
 		"  v5 = load.i32 [$ext+0] align 4",
 		"  v6 = copy.i64 $ext+16",
+		"  v7 = globaladdr $prot",
+		"  v8 = globaladdr $undef_hidden",
 		"  ret v1",
 		"}",
 		NULL
@@ -1452,10 +1533,12 @@ test_lower_global_local_vs_got(void)
 		"1: ADD v1.8, $8",
 		"1: LEA v2.8, [$hid+0 pcrel].8",
 		"1: MOV v3.4, [$local_data+0 pcrel].4",
-		"1: MOV v6.8, [$ext+0 got].8",
-		"1: MOV v4.4, [v6+0].4",
+		"1: MOV v8.8, [$ext+0 got].8",
+		"1: MOV v4.4, [v8+0].4",
 		"1: MOV v5.8, [$ext+0 got].8",
 		"1: ADD v5.8, $16",
+		"1: LEA v6.8, [$prot+0 pcrel].8",
+		"1: MOV v7.8, [$undef_hidden+0 got].8",
 		"1: MOV %rax.8, v0.8",
 		"1: RET mask=1",
 		NULL
@@ -1542,23 +1625,25 @@ test_lower_call_varargs_al(void)
 {
 	static const char *const variadic_ir[] = {
 		"declare func $printf",
-		"func $f global (i64 v1, f64 v2) -> i32 {",
+		"func $f global (i64 v1, f64 v2, f64 v3) -> i32 {",
 		"b0:",
-		"  v3 = call.i32 $printf(i64 v1, f64 v2) fixed 1 variadic",
-		"  ret v3",
+		"  v4 = call.i32 $printf(i64 v1, f64 v2, f64 v3) fixed 1 variadic",
+		"  ret v4",
 		"}",
 		NULL
 	};
 	static const char *const variadic_expected[] = {
 		"0: MOV v0.8, %rdi.8",
 		"0: MOVSD v1.8, %xmm0.8",
+		"0: MOVSD v2.8, %xmm1.8",
 		"0: JMP b1",
 		"1: MOV %rdi.8, v0.8",
 		"1: MOVSD %xmm0.8, v1.8",
-		"1: MOV %rax.4, $1",
-		"1: CALL $printf call, {gp=1 sse=1 al=1 stack=0}",
-		"1: MOV v2.4, %rax.4",
-		"1: MOV %rax.4, v2.4",
+		"1: MOVSD %xmm1.8, v2.8",
+		"1: MOV %rax.4, $2",
+		"1: CALL $printf call, {gp=1 sse=2 al=1 stack=0}",
+		"1: MOV v3.4, %rax.4",
+		"1: MOV %rax.4, v3.4",
 		"1: RET mask=1",
 		NULL
 	};
@@ -1849,8 +1934,97 @@ test_lower_call_struct_args(void)
 		NULL
 	};
 
+	static const char *const hidden_ir[] = {
+		"agg A0 size 24 align 8",
+		"declare func $g",
+		"func $h global (i64 v1, i32 v2) -> void {",
+		"b0:",
+		"  call.blk $g(i32 v2) ret A0 [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const hidden_expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: MOV v1.4, %rsi.4",
+		"0: JMP b1",
+		"1: MOV %rdi.8, v0.8",
+		"1: MOV %rsi.4, v1.4",
+		"1: CALL $g call, {gp=2 sse=0 al=0 stack=0}",
+		"1: RET mask=0",
+		NULL
+	};
+
 	/* {long; double} travels in rdi and xmm0; the 24-byte aggregate is copied to the stack, which comes first. */
 	expect_function("aggregates", ir, "f", -1, expected);
+
+	/* A result in memory: the address of the buffer is the first argument, in rdi, and the others move up by one register. */
+	expect_function("result in memory", hidden_ir, "h", -1, hidden_expected);
+}
+
+/* Checks lower param struct regs: an aggregate parameter in registers is stored into its slot, which is rounded up to eight bytes. */
+static void
+test_lower_param_struct_regs(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 12 align 4 leaves 0:f32 4:f32 8:f32",
+		"func $f global (blk A0 s0, i64 v1) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MOVSD [s0+0].8, %xmm0.8",
+		"0: MOVSS [s0+8].4, %xmm1.4",
+		"0: MOV v0.8, %rdi.8",
+		"0: JMP b1",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const stack_ir[] = {
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, f80 v8) -> void {",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const stack_expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: MOV v1.8, %rsi.8",
+		"0: MOV v2.8, %rdx.8",
+		"0: MOV v3.8, %rcx.8",
+		"0: MOV v4.8, %r8.8",
+		"0: MOV v5.8, %r9.8",
+		"0: MOV v6.8, [%rbp+16].8",
+		"0: MOV v7.8, [%rbp+32].8",
+		"0: MOV [s0+0].8, v7.8",
+		"0: MOV v7.2, [%rbp+40].2",
+		"0: MOV [s0+8].2, v7.2",
+		"0: JMP b1",
+		"1: RET mask=0",
+		NULL
+	};
+	struct fixture fx;
+
+	/* {float; float; float} comes in xmm0 and xmm1, and the stores write the 12 bytes and no more. */
+	expect_function("parameter in registers", ir, "f", -1, expected);
+
+	/* The slot is a multiple of eight bytes, so that nothing needs to know how the registers were written. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		CHECK_U64(cg_slot_count(&fx.func), 1);
+		CHECK_U64(cg_slot_at(&fx.func, 0)->size, 16);
+	}
+
+	fixture_close(&fx);
+
+	/* A seventh integer is on the stack at rbp + 16; a long double after it is 16-byte aligned, so at rbp + 32. */
+	expect_function("parameters on the stack", stack_ir, "f", -1, stack_expected);
 }
 
 /* Checks lower return struct memory: a result in memory is copied to the caller's buffer and its address returned in rax. */
@@ -1945,11 +2119,31 @@ test_lower_return_struct_regs(void)
 		NULL
 	};
 
+	static const char *const pair_ir[] = {
+		"agg A0 size 16 align 8 leaves 0:i64 8:i64",
+		"func $f global (i64 v1) -> blk A0 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const pair_expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: JMP b1",
+		"1: MOV %rax.8, [v0+0].8",
+		"1: MOV %rdx.8, [v0+8].8",
+		"1: RET mask=3",
+		NULL
+	};
+
 	/* {long; double} comes back in rax and xmm0. */
 	expect_function("integer and double", mixed_ir, "f", -1, mixed_expected);
 
 	/* Three floats are an 8-byte and a 4-byte eightbyte in xmm0 and xmm1. */
 	expect_function("three floats", floats_ir, "f", -1, floats_expected);
+
+	/* {long; long} comes back in rax and rdx. */
+	expect_function("two integers", pair_ir, "f", -1, pair_expected);
 
 	/* Seven bytes are loaded as 4, 2 and 1 bytes and combined. */
 	expect_function("seven bytes", odd_ir, "f", -1, odd_expected);
@@ -2181,6 +2375,62 @@ test_lower_switch_table(void)
 	expect_function("64-bit table", wide_ir, "f", -1, wide_expected);
 }
 
+/* Lowers a switch of four cases with the given values and counts the jump tables it makes. */
+static void
+count_jump_tables(
+	const char *name,
+	unsigned first,
+	unsigned second,
+	unsigned third,
+	unsigned fourth,
+	unsigned expected)
+{
+	struct fixture fx;
+	char switch_text[160];
+	const char *lines[9];
+	unsigned tables;
+	const struct cg_block *block;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	/* A function that switches on its parameter among four cases that all go to one block. */
+	sprintf(switch_text, "  switch.i32 v1 [%u: b1, %u: b1, %u: b1, %u: b1] default b2", first, second, third, fourth);
+	lines[0] = "func $f global (i32 v1) -> i32 {";
+	lines[1] = "b0:";
+	lines[2] = switch_text;
+	lines[3] = "b1:";
+	lines[4] = "  ret 1";
+	lines[5] = "b2:";
+	lines[6] = "  ret 2";
+	lines[7] = "}";
+	lines[8] = NULL;
+	fixture_parse(&fx, lines);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		tables = 0;
+		for (block_number = 0;
+		     block_number < cg_block_count(&fx.func);
+		     block_number++) {
+			block = cg_block_at(&fx.func, block_number);
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				if (cg_inst_at(block, inst_number)->opcode == X64_JMP_TABLE)
+					tables++;
+			}
+		}
+
+		if (tables != expected)
+			printf("  in case %s: %u tables\n", name, tables);
+
+		CHECK_U64(tables, expected);
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks lower switch chain: a few cases, or ones far apart, are compared one by one, at the width of the value. */
 static void
 test_lower_switch_chain(void)
@@ -2265,6 +2515,71 @@ test_lower_switch_chain(void)
 		NULL
 	};
 
+	static const char *const three_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  switch.i32 v1 [1: b1, 2: b1, 3: b1] default b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const three_expected[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: JMP b1",
+		"1: CMP v0.4, $1",
+		"1: JCC E, b2",
+		"1: JMP b4",
+		"2: MOV %rax.4, $1",
+		"2: RET mask=1",
+		"3: MOV %rax.4, $2",
+		"3: RET mask=1",
+		"4: CMP v0.4, $2",
+		"4: JCC E, b2",
+		"4: JMP b5",
+		"5: CMP v0.4, $3",
+		"5: JCC E, b2",
+		"5: JMP b3",
+		NULL
+	};
+	static const char *const constant_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  switch.i32 -1 [5: b1, 0xffffffff: b2] default b3",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"}",
+		NULL
+	};
+	static const char *const constant_expected[] = {
+		"0: JMP b1",
+		"1: JMP b3",
+		"2: MOV %rax.4, $1",
+		"2: RET mask=1",
+		"3: MOV %rax.4, $2",
+		"3: RET mask=1",
+		"4: MOV %rax.4, $3",
+		"4: RET mask=1",
+		NULL
+	};
+
+	/* Three cases are not enough for a table. */
+	expect_function("three cases", three_ir, "f", -1, three_expected);
+
+	/* A switch on a constant goes to the block of its case. */
+	expect_function("constant value", constant_ir, "f", -1, constant_expected);
+
+	/* Four cases with a span of 12 (three times the number of cases) make a table; a span of 13 does not. */
+	count_jump_tables("dense", 0, 1, 2, 3, 1);
+	count_jump_tables("span 12", 1, 5, 9, 12, 1);
+	count_jump_tables("span 13", 0, 4, 8, 12, 0);
+
 	/* The case -1 of an int is the zero-extended value 0xffffffff, compared in 32 bits as $-1. */
 	expect_function("two cases", ir, "f", -1, expected);
 	expect_function("sparse", sparse_ir, "f", -1, sparse_expected);
@@ -2275,6 +2590,7 @@ test_lower_switch_chain(void)
 static void
 count_block_instructions(
 	const char *name,
+	const char *format,
 	unsigned size,
 	unsigned expected_calls,
 	unsigned expected_moves)
@@ -2289,7 +2605,7 @@ count_block_instructions(
 	uint32_t inst_number;
 
 	/* A function that copies size bytes between its two parameters. */
-	sprintf(size_text, "  memcpy [v1], [v2] size %u align 8", size);
+	sprintf(size_text, format, size);
 	lines[0] = "func $f global (i64 v1, i64 v2) -> void {";
 	lines[1] = "b0:";
 	lines[2] = size_text;
@@ -2390,6 +2706,23 @@ test_lower_memcpy_inline_and_call(void)
 		NULL
 	};
 
+	static const char *const byte_ir[] = {
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  memset [v1], 257 size 8 align 8",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const byte_expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: JMP b1",
+		"1: MOVABS v1.8, $72340172838076673",
+		"1: MOV [v0+0].8, v1.8",
+		"1: RET mask=0",
+		NULL
+	};
+
 	/* 13 bytes are 8, 4 and 1; 200 bytes are the call. */
 	expect_function("copy", copy_ir, "f", -1, copy_expected);
 
@@ -2397,8 +2730,15 @@ test_lower_memcpy_inline_and_call(void)
 	expect_function("fill", fill_ir, "f", -1, fill_expected);
 
 	/* The largest inline copy is 128 bytes (sixteen moves of eight bytes in and out); 129 bytes is the call. */
-	count_block_instructions("copy of 128 bytes", 128, 0, 32);
-	count_block_instructions("copy of 129 bytes", 129, 1, 0);
+	count_block_instructions("copy of 128 bytes", "  memcpy [v1], [v2] size %u align 8", 128, 0, 32);
+	count_block_instructions("copy of 129 bytes", "  memcpy [v1], [v2] size %u align 8", 129, 1, 0);
+
+	/* The same for a fill: sixteen stores of eight bytes, or the call. */
+	count_block_instructions("fill of 128 bytes", "  memset [v1], 1 size %u align 8", 128, 0, 16);
+	count_block_instructions("fill of 129 bytes", "  memset [v1], 1 size %u align 8", 129, 1, 0);
+
+	/* Only the low byte of the fill value counts. */
+	expect_function("fill byte", byte_ir, "f", -1, byte_expected);
 }
 
 /* Checks lower alloca: the size rounded up to 16, subtracted from rsp, and the frame pointer required. */
@@ -2606,6 +2946,118 @@ test_lower_vastart_vaarg_int(void)
 		NULL
 	};
 
+	static const char *const named_ir[] = {
+		"func $f global (i32 v1, f64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, ...) -> void {",
+		"  slot s0 size 24 align 8 taken",
+		"b0:",
+		"  v9 = slotaddr s0",
+		"  vastart [v9]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const named_expected[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: MOVSD v1.8, %xmm0.8",
+		"0: MOV v2.8, %rsi.8",
+		"0: MOV v3.8, %rdx.8",
+		"0: MOV v4.8, %rcx.8",
+		"0: MOV v5.8, %r8.8",
+		"0: MOV v6.8, %r9.8",
+		"0: MOV v7.8, [%rbp+16].8",
+		"0: JMP b1",
+		"1: LEA v8.8, [s0+0].8",
+		"1: MOV [v8+0].4, $48",
+		"1: MOV [v8+4].4, $64",
+		"1: LEA v9.8, [%rbp+24].8",
+		"1: MOV [v8+8].8, v9.8",
+		"1: LEA v10.8, [s1+0].8",
+		"1: MOV [v8+16].8, v10.8",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const pair_ir[] = {
+		"agg A0 size 16 align 8 leaves 0:f64 8:f64",
+		"func $f global (...) -> void {",
+		"  slot s0 size 24 align 8 taken",
+		"  slot s1 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = slotaddr s1",
+		"  vastart [v1]",
+		"  vaarg.blk A0 [v1], [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const pair_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.8, [s0+0].8",
+		"1: LEA v1.8, [s1+0].8",
+		"1: MOV [v0+0].4, $0",
+		"1: MOV [v0+4].4, $48",
+		"1: LEA v2.8, [%rbp+16].8",
+		"1: MOV [v0+8].8, v2.8",
+		"1: LEA v3.8, [s2+0].8",
+		"1: MOV [v0+16].8, v3.8",
+		"1: MOV v4.4, [v0+4].4",
+		"1: CMP v4.4, $144",
+		"1: JCC A, b2",
+		"1: JMP b3",
+		"2: MOV v9.8, [v0+8].8",
+		"2: MOV v10.8, [v9+0].8",
+		"2: MOV [v1+0].8, v10.8",
+		"2: MOV v10.8, [v9+8].8",
+		"2: MOV [v1+8].8, v10.8",
+		"2: ADD v9.8, $16",
+		"2: MOV [v0+8].8, v9.8",
+		"2: JMP b4",
+		"3: MOV v5.8, [v0+16].8",
+		"3: MOV v6.4, [v0+4].4",
+		"3: ADD v6.8, v5.8",
+		"3: MOV v7.8, [v6+0].8",
+		"3: MOV [v1+0].8, v7.8",
+		"3: MOV v8.8, [v6+16].8",
+		"3: MOV [v1+8].8, v8.8",
+		"3: ADD [v0+4].4, $32",
+		"3: JMP b4",
+		"4: RET mask=0",
+		NULL
+	};
+	static const char *const extended_ir[] = {
+		"func $f global (...) -> i32 {",
+		"  slot s0 size 24 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  vastart [v1]",
+		"  v2 = vaarg.f80 [v1]",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const extended_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.8, [s0+0].8",
+		"1: MOV [v0+0].4, $0",
+		"1: MOV [v0+4].4, $48",
+		"1: LEA v1.8, [%rbp+16].8",
+		"1: MOV [v0+8].8, v1.8",
+		"1: LEA v2.8, [s2+0].8",
+		"1: MOV [v0+16].8, v2.8",
+		"1: MOV v3.8, [v0+8].8",
+		"1: ADD v3.8, $15",
+		"1: AND v3.8, $-16",
+		"1: MOV v4.8, [v3+0].8",
+		"1: MOV [s1+0].8, v4.8",
+		"1: MOV v4.2, [v3+8].2",
+		"1: MOV [s1+8].2, v4.2",
+		"1: ADD v3.8, $16",
+		"1: MOV [v0+8].8, v3.8",
+		"1: MOV %rax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+
 	/* The first unnamed argument is at offset 8 (one named register) and 48 (no named XMM register); the overflow area starts at rbp + 16. */
 	expect_function("int", integer_ir, "f", 1, integer_expected);
 
@@ -2614,6 +3066,15 @@ test_lower_vastart_vaarg_int(void)
 
 	/* va_copy is a 24-byte copy, va_end nothing, and an unreachable block is a jump to itself. */
 	expect_function("copy", copy_ir, "h", 2, copy_expected);
+
+	/* Named parameters move the offsets past the registers they use and the overflow area past the stack arguments they use. */
+	expect_function("named parameters", named_ir, "f", 1, named_expected);
+
+	/* Two SSE registers: the offset may be at most 144, and the second eightbyte is 16 bytes on. */
+	expect_function("two doubles", pair_ir, "f", 2, pair_expected);
+
+	/* A long double is always on the stack, 16-byte aligned. */
+	expect_function("long double", extended_ir, "f", 2, extended_expected);
 
 	/* A two-register aggregate needs both of its registers free (offset at most 32) and is copied eightbyte by eightbyte from either place. */
 	expect_function("aggregate", aggregate_ir, "f", 2, aggregate_expected);
@@ -2837,6 +3298,16 @@ test_operand_info_every_opcode(void)
 	inst.op[1] = cg_opd_imm(5, 8);
 	ask_operand_info(&inst, &info);
 	CHECK_U64(info.is_copy, 0);
+
+	inst.op[1] = cg_opd_reg(CG_VREG_BASE + 1, 4);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.is_copy, 0);
+
+	inst.op[0].size = 4;
+	inst.op[1] = cg_opd_reg(CG_VREG_BASE + 1, 8);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.is_copy, 0);
+	inst.op[0].size = 8;
 
 	/* A shift by an immediate fixes no register. */
 	inst = make_register_inst(X64_SHL);
@@ -3191,23 +3662,23 @@ test_register_classes(void)
 	check_register_list("clobbers", info.clobbers, caller_saved, 25);
 }
 
-/* The IR operations the lowering of the instruction selection leaves to a later phase, and the phase that does them. */
+/* The IR operations the integer instruction selection leaves to a later lowering, and the lowering that does them. */
 struct excluded_operation {
 	enum ir_op op;
-	const char *phase;
+	const char *owner;
 };
 
 static const struct excluded_operation excluded_operations[] = {
-	{ IR_FADD, "p024" }, { IR_FSUB, "p024" }, { IR_FMUL, "p024" }, { IR_FDIV, "p024" }, { IR_FNEG, "p024" },
-	{ IR_FCMP, "p024" },
-	{ IR_SITOFP, "p024" }, { IR_UITOFP, "p024" }, { IR_FPTOSI, "p024" }, { IR_FPTOUI, "p024" },
-	{ IR_FPEXT, "p024" }, { IR_FPTRUNC, "p024" },
-	{ IR_ATOMIC_LOAD, "p056" }, { IR_ATOMIC_STORE, "p056" }, { IR_ATOMIC_RMW, "p056" },
-	{ IR_CMPXCHG, "p056" }, { IR_FENCE, "p056" },
-	{ IR_STACKSAVE, "p051" }, { IR_STACKRESTORE, "p051" }
+	{ IR_FADD, "floating point" }, { IR_FSUB, "floating point" }, { IR_FMUL, "floating point" }, { IR_FDIV, "floating point" }, { IR_FNEG, "floating point" },
+	{ IR_FCMP, "floating point" },
+	{ IR_SITOFP, "floating point" }, { IR_UITOFP, "floating point" }, { IR_FPTOSI, "floating point" }, { IR_FPTOUI, "floating point" },
+	{ IR_FPEXT, "floating point" }, { IR_FPTRUNC, "floating point" },
+	{ IR_ATOMIC_LOAD, "atomics" }, { IR_ATOMIC_STORE, "atomics" }, { IR_ATOMIC_RMW, "atomics" },
+	{ IR_CMPXCHG, "atomics" }, { IR_FENCE, "atomics" },
+	{ IR_STACKSAVE, "variable-length arrays" }, { IR_STACKRESTORE, "variable-length arrays" }
 };
 
-/* Checks every ir opcode covered: every IR operation has a lowering test, except the listed ones, each of which names the phase that does it. */
+/* Checks every ir opcode covered: every IR operation has a lowering test, except the listed ones, each of which names the lowering that does it. */
 static void
 test_every_ir_opcode_covered(void)
 {
@@ -3217,18 +3688,18 @@ test_every_ir_opcode_covered(void)
 
 	memset(excluded, 0, sizeof(excluded));
 
-	/* Each excluded operation names its phase, is listed once, and was not lowered by any test (it would have stopped at the unwritten body). */
+	/* Each excluded operation names the lowering that does it, is listed once, and was not lowered by any test (it would have stopped at the unwritten body). */
 	for (number = 0;
 	     number < sizeof(excluded_operations) / sizeof(excluded_operations[0]);
 	     number++) {
-		CHECK(excluded_operations[number].phase != NULL);
-		CHECK(excluded_operations[number].phase[0] == 'p');
+		CHECK(excluded_operations[number].owner != NULL);
+		CHECK(excluded_operations[number].owner[0] != '\0');
 		CHECK_U64(excluded[excluded_operations[number].op], 0);
 		excluded[excluded_operations[number].op] = 1;
 		CHECK_U64(covered_operations[excluded_operations[number].op], 0);
 	}
 
-	/* The thread-local address (IR_GLOBALADDR of a thread_local symbol, p055) is the one excluded form of an operation that is covered otherwise. */
+	/* The thread-local address (IR_GLOBALADDR of a thread_local symbol, left to the thread-local storage lowering) is the one excluded form of an operation that is covered otherwise. */
 	CHECK_U64(covered_operations[IR_GLOBALADDR], 1);
 
 	/* Every other operation was lowered by some test above. */
@@ -3276,6 +3747,7 @@ main(void)
 	test_lower_call_narrow_ext();
 	test_lower_return_narrow_ext();
 	test_lower_call_struct_args();
+	test_lower_param_struct_regs();
 	test_lower_return_struct_memory();
 	test_lower_return_struct_regs();
 	test_lower_return_struct_long_double();
