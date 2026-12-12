@@ -1,28 +1,44 @@
 .TH SYSINST 8
 .SH NAME
-sysinst \- install, remove and query packages
+sysinst \- upgrade the base system, install, remove and query packages
 .SH SYNOPSIS
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBlist\fR [\fB\-u\fR]
+.br
+\fBsysinst\fR \fBupdate\fR
+.br
+\fBsysinst\fR \fBupgrade\fR [\fBkernel\fR|\fBrootfs\fR] [\fB\-p\fR [\fIversion\fR]] [\fB\-f\fR] [\fB\-n\fR]
+.br
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBupgrade\fR [\fB\-f\fR] \fIname\fR
+.br
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBclean\fR
+.br
 \fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBinstall\fR [\fB\-f\fR] \fIname\fR ...
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBinstall\fR [\fB\-f\fR] \fIname\fR ...
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBuninstall\fR [\fB\-f\fR] \fIname\fR
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBuninstall\fR [\fB\-f\fR] \fIname\fR
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBlist\fR
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBsearch\fR \fIterm\fR
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBsearch\fR \fIterm\fR
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBinfo\fR [\fB\-l\fR] \fIname\fR
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBupdate\fR [\fB\-f\fR] \fIname\fR
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBwhich\fR \fIpath\fR
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBinfo\fR [\fB\-l\fR] \fIname\fR
+\fBsysinst\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBverify\fR [\fIname\fR]
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBwhich\fR \fIpath\fR
+\fBsysinst\fR \fBresume\fR
 .br
-\fBsysinst\fR [\fB\-r\fR \fIroot\fR] \fBverify\fR [\fIname\fR]
+\fBsysinst\fR \fBkernel\fR [\fBstatus\fR|\fBprevious\fR]
+.br
+\fBsysinst\fR \fBprune\-moved\fR [\fB\-b\fR] [\fB\-f\fR] [\fB\-n\fR] [\fB\-q\fR] [\fB\-r\fR \fIroot\fR]
 .SH DESCRIPTION
-\fBsysinst\fR manages the software that is added to the base system. A package is a gzip-compressed ustar archive whose first members are \fB+META\fR, the description of the package, and \fB+MANIFEST\fR, the list of its files with their SHA-256; the other members are the files, under the package's prefix (\fB/usr/local\fR for most). The ports framework makes the packages.
+\fBsysinst\fR keeps the system up to date and manages the software that is added to it. The system has two parts, the \fBkernel\fR (what is in \fB/boot\fR) and the \fBrootfs\fR (everything else), which come from the project's releases, and the \fIpackages\fR, which come from a package repository. \fBkernel\fR and \fBrootfs\fR are names that \fBsysinst\fR reserves: no package has either name, and a line of a repository's \fBINDEX\fR that has one is warned of and ignored.
 .PP
-Every installed package has a record in \fB/var/pkg/db/\fR\fIname\fR\fB/\fR. The commands that write the system (\fBinstall\fR, \fBuninstall\fR and \fBupdate\fR) are for the superuser, unless \fB\-r\fR is given; the others can be run by any user.
+The system's two parts are upgraded to the newest release (or to a nightly build, with \fB\-p\fR) by \fBupgrade\fR; a package is upgraded by \fBupgrade\fR \fIname\fR. \fBupdate\fR fetches what \fBlist\fR needs to tell what is new: the description of the releases, kept in \fB/var/db/sysinst/releases.json\fR, and the \fBINDEX\fR of the package repository.
+.PP
+A package is a gzip-compressed ustar archive whose first members are \fB+META\fR, the description of the package, and \fB+MANIFEST\fR, the list of its files with their SHA-256; the other members are the files, under the package's prefix (\fB/usr/local\fR for most). The ports framework makes the packages.
+.PP
+Every installed package has a record in \fB/var/pkg/db/\fR\fIname\fR\fB/\fR. The commands that write the system (\fBupdate\fR, \fBupgrade\fR, \fBclean\fR, \fBinstall\fR, \fBuninstall\fR, \fBresume\fR and \fBkernel previous\fR) are for the superuser, unless \fB\-r\fR is given for the package commands; the others can be run by any user. No command asks a question, and the output is the same on a terminal and in a pipe; \fB\-n\fR shows what an upgrade would do.
 .PP
 A package can also be taken from a repository: a web directory (or, for testing, a directory on a disk) with a subdirectory for each machine, \fBREPO\fR/\fBARCH\fR/, where \fBARCH\fR is \fBuname \-m\fR. That holds the \fBINDEX\fR, one line for each package the repository has, and the package files. A line of the \fBINDEX\fR is nine fields, and may have a tenth, separated by vertical bars:
 .RS
@@ -38,41 +54,88 @@ Do everything under the directory \fIroot\fR instead of the running system: the 
 .TP
 \fB\-c\fR \fIconf\fR
 Read the settings from the file \fIconf\fR (as \fB/etc/pkg.conf\fR is read, see \fBFILES\fR) in place of \fB/etc/pkg.conf\fR under the root. The file is named as it is, not relative to \fIroot\fR, and has to exist. Its \fBARCH\fR and \fBABI\fR are the machine and ABI the packages must be made for, whatever the running system is, so that a package for another machine can be installed into a \fIroot\fR that is being made for it. Like \fB\-r\fR it is given before the command name.
+.PP
+\fB\-r\fR and \fB\-c\fR are given before the command name. The commands that work on the running system alone, \fBupdate\fR, \fBupgrade\fR of \fBkernel\fR or \fBrootfs\fR (or of nothing), \fBresume\fR and \fBkernel\fR, refuse them, and refuse the environment variable \fBPKG_ROOT\fR too, with exit status 2; \fBprune\-moved\fR has its own \fB\-r\fR, which follows it. \fBPKG_REPO\fR, which names the repository, is read by every command that reads the \fBINDEX\fR.
+.TP
+\fB\-p\fR [\fIversion\fR]
+With \fBupgrade\fR of the system: take the newest nightly build (a pre\-release) instead of the newest release, or, with a \fIversion\fR (a release's tag), that release, nightly or not and even if it is older than what is installed. The word after \fB\-p\fR is its version unless it starts with a dash, so \fBupgrade \-p kernel\fR asks for a release named \fBkernel\fR: name \fBkernel\fR or \fBrootfs\fR before the options. \fB\-p\fR is for the system's parts only; \fBupgrade\fR of a package refuses it.
+.TP
+\fB\-f\fR
+With \fBupgrade\fR of the system: install even when the release installed is the newest. With the package commands, the override of a refusal each describes.
+.TP
+\fB\-n\fR
+With \fBupgrade\fR of the system: show what would be done and change nothing.
+.TP
+\fB\-u\fR
+With \fBlist\fR: ask the release server and the repository first.
 .SH COMMANDS
 .TP
 \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
-Install a package from a file. An operand with a slash or ending in \fB.tar.gz\fR or \fB.tgz\fR is a file (write \fB./name\fR for a file with another name); any other is the name of a package of the repository, see below. Before anything of the system is touched, \fBsysinst\fR checks that the package is for this machine (the \fBarch\fR of its \fB+META\fR is \fBuname \-m\fR) and this ABI (\fBzedbsd:\fR and the major number of \fBuname \-r\fR), that the base ABI version it was built for (the \fBbase\-abi\fR key of its \fB+META\fR, see below) is not newer than the system's, that it is not installed already in another version (use \fBupdate\fR to change its version; a file of the version that is installed is said to be installed already and the command succeeds), that the packages named in its \fBdepends\fR are installed, and that none of its files exists in the system or belongs to another package. It then unpacks the package into \fB/var/pkg/tmp\fR, compares each file's SHA-256 with the manifest, and moves the files into place with \fBrename\fR(2), which is why \fB/var/pkg\fR must be on the same file system as the files; the directories that are missing are made and recorded. A failure at any step puts back what was done. The record is written last.
+Install a package from a file. An operand with a slash or ending in \fB.tar.gz\fR or \fB.tgz\fR is a file (write \fB./name\fR for a file with another name); any other is the name of a package of the repository, see below. Before anything of the system is touched, \fBsysinst\fR checks that the package is for this machine (the \fBarch\fR of its \fB+META\fR is \fBuname \-m\fR) and this ABI (\fBzedbsd:\fR and the major number of \fBuname \-r\fR), that the base ABI version it was built for (the \fBbase\-abi\fR key of its \fB+META\fR, see below) is not newer than the system's, that it is not installed already in another version (use \fBupgrade\fR to change its version; a file of the version that is installed is said to be installed already and the command succeeds), that the packages named in its \fBdepends\fR are installed, and that none of its files exists in the system or belongs to another package. It then unpacks the package into \fB/var/pkg/tmp\fR, compares each file's SHA-256 with the manifest, and moves the files into place with \fBrename\fR(2), which is why \fB/var/pkg\fR must be on the same file system as the files; the directories that are missing are made and recorded. A failure at any step puts back what was done. The record is written last.
 .IP
 A path in the manifest that is not absolute, has a \fB.\fR or \fB..\fR component, or is outside the prefix, an archive member outside the prefix, and a file with a set-user-ID or set-group-ID bit, are refused.
 .IP
 With \fB\-f\fR a package for another machine or ABI, or for a newer base ABI version, is installed, and a file that is in the way is replaced (the old one is put back if the install fails). A directory where a file goes, and a file that another package's record lists, are refused even with \fB\-f\fR.
 .TP
 \fBinstall\fR [\fB\-f\fR] \fIname\fR ...
-Install packages from the repository, with the packages they need. \fBsysinst\fR reads the \fBINDEX\fR, works out which of the named packages and of the packages they need (named in the \fIdepends\fR field, followed to any depth) are not installed, and installs them, each package after the ones it needs. A package that is installed already is said to be and passed over, even if the repository has a newer version (\fBupdate\fR does that). A package that is not in the repository, a cycle among the needs, and a package made for another ABI than this system's (\fB\-f\fR installs it anyway) refuse the whole command before anything is done. Every package file is then downloaded to \fB/var/pkg/cache/\fR\fIarch\fR and checked against the \fBINDEX\fR before the first is installed, so a file that does not match refuses the whole command and installs nothing; a copy in the cache that matches is used again. The packages are installed one after another as by \fBinstall\fR of a file, with \fB+SOURCE\fR set to \fBrepo:\fR and the repository's URL; if one fails, those before it stay installed and the rest are not tried.
+Install packages from the repository, with the packages they need. \fBsysinst\fR reads the \fBINDEX\fR, works out which of the named packages and of the packages they need (named in the \fIdepends\fR field, followed to any depth) are not installed, and installs them, each package after the ones it needs. A package that is installed already is said to be and passed over, even if the repository has a newer version (\fBupgrade\fR does that). A package that is not in the repository, a cycle among the needs, and a package made for another ABI than this system's (\fB\-f\fR installs it anyway) refuse the whole command before anything is done. Every package file is then downloaded to \fB/var/pkg/cache/\fR\fIarch\fR and checked against the \fBINDEX\fR before the first is installed, so a file that does not match refuses the whole command and installs nothing; a copy in the cache that matches is used again. The packages are installed one after another as by \fBinstall\fR of a file, with \fB+SOURCE\fR set to \fBrepo:\fR and the repository's URL; if one fails, those before it stay installed and the rest are not tried.
 .TP
 \fBuninstall\fR [\fB\-f\fR] \fIname\fR
-Remove an installed package. It is refused while another installed package needs it (its record's \fB+DEPENDS\fR lists \fIname\fR); \fB\-f\fR removes it anyway. A file is removed only if its SHA-256 is still the recorded one; a file that has changed is left, with a warning. A symbolic link is removed if it still points where the package put it. The directories the install made are removed when they are empty, and the record last. The package file of that version in \fB/var/pkg/cache/\fR\fIarch\fR, if the repository download left one there, is removed too (other files in the cache are kept).
+Remove an installed package; \fBkernel\fR and \fBrootfs\fR are not packages and are refused with exit status 2 (as by \fBinstall\fR). It is refused while another installed package needs it (its record's \fB+DEPENDS\fR lists \fIname\fR); \fB\-f\fR removes it anyway. A file is removed only if its SHA-256 is still the recorded one; a file that has changed is left, with a warning. A symbolic link is removed if it still points where the package put it. The directories the install made are removed when they are empty, and the record last. The package file of that version in \fB/var/pkg/cache/\fR\fIarch\fR, if the repository download left one there, is removed too (other files in the cache are kept).
 .TP
-\fBlist\fR
-Print each installed package's name, version and comment.
+\fBlist\fR [\fB\-u\fR]
+Print a line for each of the two parts of the system and for each installed package, the fields separated by one tab: the name, the version, what is available, and a comment. The kernel and the root file system come first (not with \fB\-r\fR, which has no system to list), then the packages in the order of their names. The version of a part is the tag of the release it was installed from, \fBunknown\fR if there is no record or the record does not fit the files; the kernel's record is believed only while its SHA-256 is that of \fB/boot/vmunix\fR. What is available is \fB\-\fR when the one installed is the newest, the version that is newer, or \fB?\fR when it cannot be told because nothing was fetched yet, no release that is not a nightly build has the part, or the package is not in the repository's \fBINDEX\fR. A part is the newest if it is the newest release, or was published after it (a nightly build above the last release is not an old one; its line ends with \fB(nightly)\fR). Without \fB\-u\fR only what \fBupdate\fR kept is read, and nothing is fetched. With \fB\-u\fR the release server and the repository are asked first: by the superuser as \fBupdate\fR does, keeping what comes back, by another user without keeping anything. If that fails the lines are printed from what was kept and the exit status is 1. Any user may use \fB\-u\fR.
+.TP
+\fBupdate\fR
+Fetch the description of the releases and the \fBINDEX\fR of the package repository, and keep them for \fBlist\fR. The description is written to \fB/var/db/sysinst/releases.json\fR only if it is well formed, and replaces the old one whole. One failing does not stop the other; the exit status is 1 if either failed.
+.TP
+\fBupgrade\fR [\fBkernel\fR|\fBrootfs\fR] [\fB\-p\fR [\fIversion\fR]] [\fB\-f\fR] [\fB\-n\fR]
+Upgrade the system to the newest release, which is the newest that is not a nightly build (a pre\-release), whatever \fB/etc/installer\-helper.conf\fR says; \fB\-p\fR takes a nightly build, see \fBOPTIONS\fR. The new files are fetched and checked before the system is changed, so a failure before that leaves it as it was. The files of the root file system that the release has are put in place by one atomic switch, with the journal kept so that \fBresume\fR can finish an interrupted switch; the files that belong to the system's own data (\fB/etc\fR configuration that was edited, \fB/var\fR, \fB/usr/local\fR, \fB/boot\fR other than the kernel) are not replaced. The kernel is put in \fB/boot/vmunix\fR, and the one it replaces becomes \fB/boot/vmunix.old\fR if it differs. A plain upgrade never goes back to an older release than the one installed. The progress is a line each on the standard output, \fBSTEP\fR \fIword\fR, ending with \fBDONE up\-to\-date\fR or \fBDONE reboot\-required\fR. After a success the system is to be restarted.
+.TP
+\fBupgrade\fR [\fB\-f\fR] \fIname\fR
+Replace the installed package \fIname\fR with the repository's version, if that is newer (the versions are compared number by number, so 1.10 is newer than 1.9, and a revision \fB_\fR\fIn\fR is compared last). If it is not newer, \fBsysinst\fR says that the package is up to date and exits 0. A package that is not installed is refused (use \fBinstall\fR). Packages the new version needs that are not installed are installed first. The new files are put in place while the old record is kept; a file or link of the old version is replaced only if it is as it was installed, and one that was changed since refuses the upgrade (\fB\-f\fR replaces it). The new record then replaces the old one, and afterwards the files the old version had and the new one does not are removed, by the rule of \fBuninstall\fR (a changed one is left, with a warning), and so are the directories the old install made that are empty now. A failure before the new record is written puts the old version back as it was.
+.TP
+\fBclean\fR
+Remove what was downloaded: the regular files of the package cache, \fB/var/pkg/cache/\fR (the \fBINDEX\fR too), and, without \fB\-r\fR and when no upgrade is waiting to be resumed, the downloads of the system's parts in \fB/run/installer\-helper\fR. The directories stay. It prints the number of files removed.
+.TP
+\fBresume\fR
+Finish an upgrade of the root file system that was interrupted before its switch was done.
+.TP
+\fBkernel status\fR
+Print the SHA\-256 of \fB/boot/vmunix\fR and of \fB/boot/vmunix.old\fR. Any user may; nothing is locked.
+.TP
+\fBkernel previous\fR
+Exchange \fB/boot/vmunix\fR and \fB/boot/vmunix.old\fR, to start the previous kernel at the next restart. The boot loader starts \fB/boot/vmunix.old\fR for one start when the Alt key is held.
+.TP
+\fBprune\-moved\fR [\fB\-b\fR] [\fB\-f\fR] [\fB\-n\fR] [\fB\-q\fR] [\fB\-r\fR \fIroot\fR]
+Remove the old copies of the files that a release moved to another directory (the list is \fB/usr/share/zedbsd/moved\-paths\fR), replace the configuration files that were never edited and are named in \fB/usr/share/zedbsd/moved\-configs\fR with the release's copy, remove the files that earlier releases had and this one does not, when they are still as installed (\fB/usr/share/zedbsd/removed\-files\fR), and remove each \fB.etc\-new\fR file under \fB/etc\fR that equals its file. \fB\-b\fR is for the boot service: errors go to the system log and the exit status is 0. \fB\-f\fR scans even when the lists are the ones of the last pass, \fB\-n\fR shows what would be changed and changes nothing, \fB\-q\fR does not show the files changed, and \fB\-r\fR works on the system under \fIroot\fR.
 .TP
 \fBsearch\fR \fIterm\fR
 Print the packages of the repository whose name or comment contains \fIterm\fR (capital and small letters alike), as \fIname\fR\-\fIversion\fR, a star if the package is installed, and the comment. The exit status is 1 if none matches. Any user may search; one who may not write the system has the \fBINDEX\fR downloaded to a private directory under \fB/tmp\fR, which is removed again.
 .TP
-\fBupdate\fR [\fB\-f\fR] \fIname\fR
-Replace the installed package \fIname\fR with the repository's version, if that is newer (the versions are compared number by number, so 1.10 is newer than 1.9, and a revision \fB_\fR\fIn\fR is compared last). If it is not newer, \fBsysinst\fR says that the package is up to date and exits 0. Packages the new version needs that are not installed are installed first. The new files are put in place while the old record is kept; a file or link of the old version is replaced only if it is as it was installed, and one that was changed since refuses the update (\fB\-f\fR replaces it). The new record then replaces the old one, and afterwards the files the old version had and the new one does not are removed, by the rule of \fBuninstall\fR (a changed one is left, with a warning), and so are the directories the old install made that are empty now. A failure before the new record is written puts the old version back as it was.
-.TP
 \fBinfo\fR [\fB\-l\fR] \fIname\fR
-Print the package's description (including the \fBBase ABI\fR it was built for, or \fBnone\fR), where it came from, the number of its files and their total size. With \fB\-l\fR also its files.
+Print the package's description (including the \fBBase ABI\fR it was built for, or \fBnone\fR), where it came from, the number of its files and their total size. With \fB\-l\fR also its files. For \fBkernel\fR and \fBrootfs\fR the record of the release the part came from is printed instead (and for the kernel its SHA\-256 and, with \fB\-l\fR, its file); the parts are those of the running system, so \fB\-r\fR makes it fail.
 .TP
 \fBwhich\fR \fIpath\fR
 Print the installed package that lists the absolute \fIpath\fR. The exit status is 1 if none does.
 .TP
 \fBverify\fR [\fIname\fR]
-Compare the files of the package \fIname\fR, or of every installed package, with their records: the kind, the permission bits and the SHA-256 of a file, and the target of a link. Each difference is printed. The exit status is 1 if there is one.
+Compare the files of the package \fIname\fR, or of every installed package, with their records: the kind, the permission bits and the SHA-256 of a file, and the target of a link. Each difference is printed. The exit status is 1 if there is one. \fBverify kernel\fR compares the SHA\-256 of \fB/boot/vmunix\fR with the kernel's record; \fBverify rootfs\fR fails, as the root file system has no list of its files. Without a name only the packages are checked.
 .SH BASE ABI VERSION
-The base system has an ABI version, one integer that is raised when the base adds or changes an interface that programs built for it can need (it is \fBKERN_ABI_VERSION\fR in \fI<sys/abi.h>\fR). A package records the version it was built for as the \fBbase\-abi\fR key of its \fB+META\fR, a positive integer; a value that is not one makes the package malformed and it is refused. \fBinstall\fR, \fBupdate\fR and \fBupgrade\fR refuse a package whose \fBbase\-abi\fR, in its \fB+META\fR or in the repository's \fBINDEX\fR, is larger than the system's (the \fBINDEX\fR is checked when the packages are planned, before anything is downloaded; \fBupgrade\fR skips such a package with a warning), saying \fIname\-version\fR needs base ABI \fIN\fR, this system has \fIM\fR; \fB\-f\fR installs it anyway. A package without the key is accepted. The system's version is the sysctl \fBkern.abiversion\fR of the running kernel, else the file \fB/usr/share/zedbsd/abi-version\fR, else 1 (a base from before the version existed). With \fB\-r\fR the system is the one under \fIROOT\fR, so its file \fIROOT\fB/usr/share/zedbsd/abi-version\fR is read, else 1.
+The base system has an ABI version, one integer that is raised when the base adds or changes an interface that programs built for it can need (it is \fBKERN_ABI_VERSION\fR in \fI<sys/abi.h>\fR). A package records the version it was built for as the \fBbase\-abi\fR key of its \fB+META\fR, a positive integer; a value that is not one makes the package malformed and it is refused. \fBinstall\fR and \fBupgrade\fR refuse a package whose \fBbase\-abi\fR, in its \fB+META\fR or in the repository's \fBINDEX\fR, is larger than the system's (the \fBINDEX\fR is checked when the packages are planned, before anything is downloaded), saying \fIname\-version\fR needs base ABI \fIN\fR, this system has \fIM\fR; \fB\-f\fR installs it anyway. A package without the key is accepted. The system's version is the sysctl \fBkern.abiversion\fR of the running kernel, else the file \fB/usr/share/zedbsd/abi-version\fR, else 1 (a base from before the version existed). With \fB\-r\fR the system is the one under \fIROOT\fR, so its file \fIROOT\fB/usr/share/zedbsd/abi-version\fR is read, else 1.
 .SH FILES
+.TP
+\fB/var/db/sysinst/version\fR
+The record of the root file system: the tag, the publication date and the nightly mark of the release it came from.
+.TP
+\fB/var/db/sysinst/kernel\fR, \fB/var/db/sysinst/kernel.old\fR
+The records of the kernel and of the one it replaced, in the form of the version file, with the SHA\-256 of the kernel they are for.
+.TP
+\fB/var/db/sysinst/releases.json\fR
+The description of the releases, as \fBupdate\fR kept it.
+.TP
+\fB/etc/installer\-helper.conf\fR
+The release server (\fBapi\fR), the asset name, an extra certificate authority (\fBca\-file\fR) and the packages a new system gets, as the installer reads them. Whether nightly builds are offered is not read by \fBsysinst\fR: use \fB\-p\fR.
 .TP
 \fB/var/pkg/db/\fR\fIname\fR\fB/+META\fR
 The package's description, as the package gave it.
@@ -93,11 +156,15 @@ The names of the packages it needs, one a line.
 The work directory of an install.
 .TP
 \fB/var/pkg/cache/\fR\fIarch\fR
-The repository's \fBINDEX\fR and the package files taken from it. A download is written to a name ending in \fB.tmp\fR or \fB.part\fR and renamed only when it is whole and has passed its checks. \fBsysinst\fR keeps the files of the packages it installed new; they may be removed at any time. \fBuninstall\fR removes the file of the version it removes, and \fBupdate\fR and \fBupgrade\fR remove the files of the old and the new version of a package they replace, each with its \fB.part\fR; the \fBINDEX\fR and the files of other packages are never touched. A file that is not there is no error, and one that cannot be removed is a warning.
+The repository's \fBINDEX\fR and the package files taken from it. A download is written to a name ending in \fB.tmp\fR or \fB.part\fR and renamed only when it is whole and has passed its checks. \fBsysinst\fR keeps the files of the packages it installed new; they may be removed at any time. \fBuninstall\fR removes the file of the version it removes, and \fBupgrade\fR removes the files of the old and the new version of a package they replace, each with its \fB.part\fR; the \fBINDEX\fR and the files of other packages are never touched. A file that is not there is no error, and one that cannot be removed is a warning.
 .TP
 \fB/etc/pkg.conf\fR
 Settings, one \fBKEY=value\fR a line, \fB#\fR for comments: \fBREPO\fR (the repository's URL: \fBhttps://\fR, \fBhttp://\fR or \fBfile:///\fR for a directory on a disk, read in place; the default is the project's public package store), \fBARCH\fR and \fBABI\fR (override the running system's), and \fBFETCH\fR (the program that downloads, run as \fIprogram\fR \fB\-q \-o\fR \fIfile\fR \fIurl\fR with only a search path in its environment; by default \fB/bin/fetch\fR, or \fB/usr/bin/fetch\fR where that is where it is). The environment variable \fBPKG_REPO\fR overrides \fBREPO\fR.
+.SH LOCK
+The commands that change the running system, and \fBsearch\fR and \fBlist \-u\fR when run by the superuser (they keep the \fBINDEX\fR), take the lock \fB/run/sysinst.lock\fR, and exit with status 4 if another \fBsysinst\fR holds it. With \fB\-r\fR nothing is locked: the caller is the only writer of the tree. \fBlist\fR, \fBinfo\fR, \fBwhich\fR, \fBverify\fR and \fBkernel status\fR do not take it.
 .SH EXIT STATUS
-0 on success, 1 if the command failed or \fBverify\fR found a difference, 2 for a wrong command line.
+0 on success; 1 if the command failed, \fBverify\fR found a difference, \fBsearch\fR found nothing, or \fBlist \-u\fR could not fetch what it asked for; 2 for a wrong command line; 3 when the kernel or the root file system was replaced but a later step failed; 4 when another \fBsysinst\fR is running.
+.SH BUGS
+The upgrade of the system does not yet work as described above in these points: \fB\-p\fR \fIversion\fR is not taken (it fails); \fB\-p\fR alone takes the newest release of any kind; without \fB\-p\fR the newest release is chosen as \fB/etc/installer\-helper.conf\fR says (its \fBprereleases\fR) and an installed nightly build newer than it is replaced; \fBupgrade kernel\fR, \fBupgrade rootfs\fR and a plain \fBupgrade\fR all take the kernel and the root file system together, from the release's one system tarball, and a plain \fBupgrade\fR does not go on to the packages; \fB\-n\fR fetches and stages the release before it reports.
 .SH SEE ALSO
-\fBfetch\fR(1), \fBsysinst\fR(8)
+\fBfetch\fR(1)
