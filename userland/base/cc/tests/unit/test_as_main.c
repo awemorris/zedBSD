@@ -491,8 +491,10 @@ static void
 test_main_stdin(void)
 {
 	char output_path[PATH_MAX_TEST];
+	char input_path[PATH_MAX_TEST];
 	char saved_directory[PATH_MAX_TEST];
 	struct run_result result;
+	struct zc_obj obj;
 	const char *words[4];
 	char *got;
 	int status;
@@ -522,6 +524,36 @@ test_main_stdin(void)
 	zc_buf_free(&result.messages);
 	check_two_byte_object("stdin2.o");
 	check_same_file("stdin1.o", "stdin2.o");
+
+	/* The standard input is not read when a file is named: a bad text there makes no difference. */
+	work_write("stdin4.o", STALE_TEXT);
+	work_path(output_path, sizeof(output_path), "stdin4.o");
+	work_path(input_path, sizeof(input_path), "in.s");
+	words[0] = "-o";
+	words[1] = output_path;
+	words[2] = input_path;
+	work_write("bad.s", "\t.text\n\tbogus\n");
+	run_as(words, 3, "bad.s", &result);
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.messages.length, 0);
+	zc_buf_free(&result.messages);
+	check_two_byte_object("stdin4.o");
+
+	/* An empty input is a valid text: the object has no code. */
+	work_write("empty.s", "");
+	work_write("empty.o", STALE_TEXT);
+	work_path(output_path, sizeof(output_path), "empty.o");
+	work_path(input_path, sizeof(input_path), "empty.s");
+	run_as(words, 3, NULL, &result);
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.messages.length, 0);
+	zc_buf_free(&result.messages);
+	status = read_object("empty.o", &obj);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(zc_obj_section_at(&obj, zc_obj_find_section(&obj, ".text"))->size, 0);
+		zc_obj_free(&obj);
+	}
 
 	/* An error in the standard input is placed in "<stdin>". */
 	work_write("bad.s", "\t.text\n\tbogus\n");
