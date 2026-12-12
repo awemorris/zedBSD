@@ -97,6 +97,7 @@ lib/zc_vec.c
 ppc/p32_abi.c
 ppc/p64_abi.c
 ppc/ppc.h
+ppc/ppc_enc.c
 riscv64/rv.h
 riscv64/rv_abi.c
 riscv64/rv_emit.c
@@ -315,6 +316,7 @@ tests/unit/test_pp_lex.c
 tests/unit/test_pp_macro.c
 tests/unit/test_pp_out.c
 tests/unit/test_ppc_dec.c
+tests/unit/test_ppc_enc.c
 tests/unit/test_rv_abi.c
 tests/unit/test_rv_c17.c
 tests/unit/test_rv_emit.c
