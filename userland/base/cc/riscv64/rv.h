@@ -383,4 +383,36 @@ void rv_copy_memory(struct rv_isel *isel, const struct cg_operand *dst, const st
 struct cg_operand rv_object_address(struct rv_isel *isel, const struct ir_operand *base, int64_t offset, uint64_t size);
 void rv_emit_call(struct rv_isel *isel, const struct rv_call_request *request);
 
+/*
+ * The immediate of the atomic and fence instructions.
+ *
+ * RV_LR (operand 2), RV_SC (operand 3): RV_ATOMIC_WIDE selects the doubleword
+ * form (the word form when clear), RV_ATOMIC_AQ and RV_ATOMIC_RL the ordering
+ * bits.  RV_AMO (operand 3) adds the funct5 field above them.
+ *
+ * RV_FENCE (operand 0): the successor set in bits 0 to 3, the predecessor set
+ * in bits 4 to 7 and the fence mode in bits 8 to 11 (RV_FENCE_FM_TSO with the
+ * sets read and write on both sides is written as fence.tso).
+ *
+ * Values referenced: [RVISA] "A" Standard Extension (the funct5 values of the
+ * AMO instructions) and "Memory-Ordering Instructions" (the set bits of FENCE).
+ */
+#define RV_ATOMIC_WIDE		1U
+#define RV_ATOMIC_AQ		2U
+#define RV_ATOMIC_RL		4U
+#define RV_ATOMIC_FUNCT5_SHIFT	3U
+#define RV_AMO_ADD		0U
+#define RV_AMO_SWAP		1U
+#define RV_AMO_XOR		4U
+#define RV_AMO_OR		8U
+#define RV_AMO_AND		12U
+
+#define RV_FENCE_W		1U
+#define RV_FENCE_R		2U
+#define RV_FENCE_O		4U
+#define RV_FENCE_I		8U
+#define RV_FENCE_PRED_SHIFT	4U
+#define RV_FENCE_FM_SHIFT	8U
+#define RV_FENCE_FM_TSO		8U
+
 #endif
