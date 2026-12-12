@@ -49,6 +49,26 @@
 /* The largest alignment of a stacked argument or of an even register pair; a larger natural alignment counts as this. */
 #define A64_ALIGN_LIMIT	16U
 
+/* The bytes of the frame record, x29 and x30, that sits above the outgoing argument area. */
+#define A64_FRAME_RECORD_BYTES	16U
+
+/* The most callee-saved registers a function saves: x19 to x28 and the low halves of v8 to v15. */
+#define A64_SAVED_LIMIT	18U
+
+/* The bit of a call's packed operand where the outgoing argument bytes start. */
+#define A64_CALL_STACK_SHIFT	20U
+
+/* The largest and the smallest displacement of a pair load or store, in bytes (a signed 7-bit field scaled by 8). */
+#define A64_PAIR_OFFSET_MAX	504
+#define A64_PAIR_OFFSET_MIN	(-512)
+
+/* The least and the most a load or store holds as an unscaled displacement. */
+#define A64_UNSCALED_MIN	(-256)
+#define A64_UNSCALED_MAX	255
+
+/* The most a load or store holds as a scaled displacement, in units of its access size. */
+#define A64_SCALED_UNITS_MAX	4095U
+
 /* The general registers that carry arguments and the first results, in the order the standard hands them out. */
 static const cg_reg a64_gpr_registers[A64_ARG_GPR_COUNT] = {
 	A64_X0, A64_X1, A64_X2, A64_X3, A64_X4, A64_X5, A64_X6, A64_X7
@@ -69,13 +89,21 @@ static void a64_fill_fpr_parts(struct a64_arg_loc *loc, unsigned first, unsigned
 static void a64_assign_gpr(struct a64_arg_loc *loc, const struct a64_classification *cls, unsigned *ngrn, uint64_t *nsaa);
 static void a64_assign_fpr(struct a64_arg_loc *loc, const struct a64_classification *cls, unsigned *nsrn, uint64_t *nsaa);
 static void a64_layout_return(const struct a64_classification *cls, struct a64_arg_loc *ret);
-ZC_STUB_STATIC static unsigned a64_callee_saved_list(const struct cg_func *func, cg_reg *list);
-ZC_STUB_STATIC static uint64_t a64_layout_slots(struct cg_func *func, uint64_t start);
-ZC_STUB_STATIC static uint64_t a64_outgoing_area(const struct cg_func *func);
-ZC_STUB_STATIC static void a64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t outgoing);
-ZC_STUB_STATIC static void a64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t outgoing);
-ZC_STUB_STATIC static void a64_fix_large_offsets(struct cg_func *func);
-ZC_STUB_STATIC static int a64_offset_fits(const struct cg_inst *inst, int64_t disp);
+static unsigned a64_callee_saved_list(const struct cg_func *func, cg_reg *list);
+static uint64_t a64_layout_slots(struct cg_func *func, uint64_t start);
+static uint64_t a64_outgoing_area(const struct cg_func *func);
+static void a64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t outgoing);
+static void a64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t outgoing);
+static void a64_fix_large_offsets(struct cg_func *func);
+static int a64_offset_fits(const struct cg_inst *inst, int64_t disp);
+static struct cg_inst *a64_put(struct cg_block *block, uint32_t *position, uint32_t opcode, unsigned operand_count);
+static void a64_put_constant(struct cg_block *block, uint32_t *position, cg_reg reg, uint64_t value);
+static void a64_put_adjust(struct cg_block *block, uint32_t *position, cg_reg dst, cg_reg src, int64_t amount);
+static void a64_put_save(struct cg_block *block, uint32_t *position, cg_reg reg, int64_t disp, int is_load);
+static const struct cg_operand *a64_memory_operand(const struct cg_inst *inst);
+static int a64_slot_displacement(const struct cg_func *func, const struct cg_inst *inst, int64_t *disp);
+static void a64_fix_slot_memory(struct cg_func *func, struct cg_block *block, uint32_t *position);
+static void a64_fix_slot_address(struct cg_func *func, struct cg_block *block, uint32_t *position, uint64_t outgoing);
 
 /*
  * Classifies a scalar or an aggregate: general registers, one V register, an HFA in V registers, or indirect (a composite over 16 bytes).
@@ -287,18 +315,42 @@ a64_layout_call(
 
 /*
  * Lays out the frame of an allocated function: the frame record at the bottom above the outgoing area, callee-saved saves, slots, prologue and epilogues, and large offsets through x15.
+ *
+ * From the stack pointer upward: the outgoing argument area, the frame record (x29 points at it), the callee-saved registers, then the slots.  The caller's stack arguments start where this frame ends.
+ *
+ * Values referenced: [AAPCS64] 2026Q3, "The Stack" (sp is a multiple of 16 at every public interface) and "The Frame Pointer" (the frame record holds the caller's x29 and the return address).
  */
 void
 a64_finish_frame(
 	struct cg_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	cg_reg saved[A64_SAVED_LIMIT];
+	unsigned saved_count;
+	uint64_t outgoing;
+	uint64_t above;
+	uint64_t frame_size;
 
-	ZC_STUB();
+	/* Finds the callee-saved registers the allocation used and the outgoing argument area the calls need. */
+	saved_count = a64_callee_saved_list(func, saved);
+	outgoing = a64_outgoing_area(func);
+
+	/* Places the slots above the frame record and the saves; this is what lies between the outgoing area and the caller's arguments. */
+	above = a64_layout_slots(func, A64_FRAME_RECORD_BYTES + (uint64_t)saved_count * A64_SLOT_BYTES);
+	frame_size = outgoing + above;
+
+	/* Moves the accesses whose displacement an instruction cannot hold through x15, then names every slot by x29 and a displacement. */
+	a64_fix_large_offsets(func);
+	cg_frame_resolve_slots(func, A64_X29, 0);
+
+	/* Adds the epilogues first, so that the prologue's insertion at the top of block 0 cannot move the returns it looks for. */
+	a64_insert_epilogues(func, saved, saved_count, frame_size, outgoing);
+	a64_insert_prologue(func, saved, saved_count, frame_size, outgoing);
 }
 
 /*
  * Appends the load or store of a physical register from or to a spill slot.
+ *
+ * A V register of a spill is a float or a double, so the access is eight bytes (a d register).
  */
 void
 a64_spill_code(
@@ -309,14 +361,33 @@ a64_spill_code(
 	int32_t slot,
 	int is_load)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(insts);
-	ZC_UNUSED_PARAMETER(reg);
-	ZC_UNUSED_PARAMETER(reg_class);
-	ZC_UNUSED_PARAMETER(slot);
-	ZC_UNUSED_PARAMETER(is_load);
+	struct cg_inst *inst;
+	uint32_t load_opcode;
+	uint32_t store_opcode;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(func);
+
+	/* The two classes differ only in the instruction that moves the register. */
+	load_opcode = A64_LDR;
+	store_opcode = A64_STR;
+	if (reg_class == A64_CLASS_FPR) {
+		load_opcode = A64_LDR_FP;
+		store_opcode = A64_STR_FP;
+	}
+
+	/* A load reads the slot into the register; a store writes the register to the slot. */
+	inst = zc_vec_push(insts);
+	memset(inst, 0, sizeof(*inst));
+	inst->operand_count = 2;
+	if (is_load) {
+		inst->opcode = load_opcode;
+		inst->op[0] = cg_opd_reg(reg, 8);
+		inst->op[1] = cg_opd_slot((uint32_t)slot, 0, 8);
+	} else {
+		inst->opcode = store_opcode;
+		inst->op[0] = cg_opd_reg(reg, 8);
+		inst->op[1] = cg_opd_slot((uint32_t)slot, 0, 8);
+	}
 }
 
 /* Returns the natural alignment of a scalar type. */
@@ -611,45 +682,119 @@ a64_layout_return(
 	}
 }
 
-/* Lists the callee-saved registers the function uses, in register order. */
-ZC_STUB_STATIC static unsigned
+/*
+ * Lists the callee-saved registers the function uses, in register order: x19 to x28, then v8 to v15.
+ *
+ * Values referenced: [AAPCS64] 2026Q3, "General-purpose Registers" (x19 to x28 are callee-saved) and "SIMD and Floating-Point Registers" (the low 64 bits of v8 to v15).
+ */
+static unsigned
 a64_callee_saved_list(
 	const struct cg_func *func,
 	cg_reg *list)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(list);
+	cg_reg reg;
+	unsigned count;
 
-	ZC_STUB();
-	return 0;
+	/* Takes each used general register from x19 up to x28. */
+	count = 0;
+	for (reg = A64_X19;
+	     reg <= A64_X28;
+	     reg++) {
+		if ((func->used_callee_saved & ((uint64_t)1 << reg)) != 0) {
+			list[count] = reg;
+			count++;
+		}
+	}
+
+	/* Then each used V register from v8 up to v15, saved as eight-byte doubles. */
+	for (reg = A64_V8;
+	     reg <= A64_V15;
+	     reg++) {
+		if ((func->used_callee_saved & ((uint64_t)1 << reg)) != 0) {
+			list[count] = reg;
+			count++;
+		}
+	}
+
+	/* Succeeded: the count of registers listed. */
+	return count;
 }
 
-/* Assigns slot offsets above the callee-saved saves; returns the frame size. */
-ZC_STUB_STATIC static uint64_t
+/*
+ * Assigns slot offsets from x29 above the callee-saved saves; returns the bytes from x29 to the end of the frame, a multiple of 16.
+ *
+ * A slot of size zero marks where the caller's stack arguments begin, which is the end of the frame.
+ */
+static uint64_t
 a64_layout_slots(
 	struct cg_func *func,
 	uint64_t start)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(start);
+	struct cg_slot *slot;
+	uint64_t end;
+	uint64_t above;
+	uint32_t slot_number;
 
-	ZC_STUB();
-	return 0;
+	/* Places the slots from the end of the saves; the frame stays a multiple of 16 bytes. */
+	end = cg_frame_assign(func, start, NULL);
+	above = cg_align_up(end, 16);
+
+	/* The marker slots of size zero point at the caller's first stack argument. */
+	for (slot_number = 0;
+	     slot_number < cg_slot_count(func);
+	     slot_number++) {
+		slot = cg_slot_at(func, slot_number);
+		if (slot->size == 0)
+			slot->offset = (int64_t)above;
+	}
+
+	/* Succeeded: the bytes of the frame above the outgoing area. */
+	return above;
 }
 
-/* Returns the size of the outgoing argument area of the function's calls. */
-ZC_STUB_STATIC static uint64_t
+/* Returns the size of the outgoing argument area of the function's calls, a multiple of 16. */
+static uint64_t
 a64_outgoing_area(
 	const struct cg_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint64_t largest;
+	uint64_t bytes;
+	uint32_t block_number;
+	uint32_t inst_number;
 
-	ZC_STUB();
-	return 0;
+	/* A call carries the bytes of its stack arguments in the upper bits of its packed operand. */
+	largest = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode != A64_BL)
+				continue;
+
+			bytes = (uint64_t)inst->op[1].u.imm >> A64_CALL_STACK_SHIFT;
+			if (bytes > largest)
+				largest = bytes;
+		}
+	}
+
+	/* Succeeded: the stack pointer keeps its 16-byte alignment. */
+	return cg_align_up(largest, 16);
 }
 
-/* Inserts the prologue: reserve the frame, store the frame record and the callee-saved registers. */
-ZC_STUB_STATIC static void
+/*
+ * Inserts the prologue: reserve the frame, store the frame record and the callee-saved registers.
+ *
+ * The frame record sits at sp + outgoing, so the stores of x29 and x30 are at the pair's largest reach when the outgoing area is small, and go through x15 when it is not.
+ *
+ * Values referenced: [ARMARM] STP (signed offset): a 7-bit signed offset scaled by 8, -512 to 504.
+ */
+static void
 a64_insert_prologue(
 	struct cg_func *func,
 	const cg_reg *saved,
@@ -657,17 +802,53 @@ a64_insert_prologue(
 	uint64_t frame_size,
 	uint64_t outgoing)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(saved);
-	ZC_UNUSED_PARAMETER(saved_count);
-	ZC_UNUSED_PARAMETER(frame_size);
-	ZC_UNUSED_PARAMETER(outgoing);
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint32_t position;
+	unsigned number;
 
-	ZC_STUB();
+	/* The prologue opens the entry block. */
+	block = cg_block_at(func, 0);
+	position = 0;
+
+	/* Reserves the whole frame. */
+	a64_put_adjust(block, &position, A64_SP, A64_SP, -(int64_t)frame_size);
+
+	/* Stores the caller's x29 and x30 where the frame pointer will point, then points x29 at them. */
+	if (outgoing <= (uint64_t)A64_PAIR_OFFSET_MAX) {
+		inst = a64_put(block, &position, A64_STP, 3);
+		inst->op[0] = cg_opd_reg(A64_X29, 8);
+		inst->op[1] = cg_opd_reg(A64_X30, 8);
+		inst->op[2] = cg_opd_mem(A64_SP, CG_REG_NONE, 1, (int64_t)outgoing, 8);
+
+		a64_put_adjust(block, &position, A64_X29, A64_SP, (int64_t)outgoing);
+	} else {
+		/* The record is too far from sp for the pair's offset: x15 holds its address. */
+		a64_put_adjust(block, &position, A64_X15, A64_SP, (int64_t)outgoing);
+
+		inst = a64_put(block, &position, A64_STP, 3);
+		inst->op[0] = cg_opd_reg(A64_X29, 8);
+		inst->op[1] = cg_opd_reg(A64_X30, 8);
+		inst->op[2] = cg_opd_mem(A64_X15, CG_REG_NONE, 1, 0, 8);
+
+		inst = a64_put(block, &position, A64_MOV, 2);
+		inst->op[0] = cg_opd_reg(A64_X29, 8);
+		inst->op[1] = cg_opd_reg(A64_X15, 8);
+	}
+
+	/* Saves each callee-saved register right above the frame record. */
+	for (number = 0;
+	     number < saved_count;
+	     number++)
+		a64_put_save(block, &position, saved[number], (int64_t)(A64_FRAME_RECORD_BYTES + number * A64_SLOT_BYTES), 0);
 }
 
-/* Inserts an epilogue before every return. */
-ZC_STUB_STATIC static void
+/*
+ * Inserts an epilogue before every return: restore the callee-saved registers, pop the frame and reload x29 and x30.
+ *
+ * x29 is the one register every slot and save is addressed by, so sp is rebuilt from it before the pair is reloaded.
+ */
+static void
 a64_insert_epilogues(
 	struct cg_func *func,
 	const cg_reg *saved,
@@ -675,34 +856,510 @@ a64_insert_epilogues(
 	uint64_t frame_size,
 	uint64_t outgoing)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(saved);
-	ZC_UNUSED_PARAMETER(saved_count);
-	ZC_UNUSED_PARAMETER(frame_size);
-	ZC_UNUSED_PARAMETER(outgoing);
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t position;
+	unsigned number;
 
-	ZC_STUB();
+	/* Visits every block; a return is a terminator so it is the first terminator of its block. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		position = 0;
+
+		/* Walks the instructions, counting the ones the epilogue adds. */
+		inst_count = cg_inst_count(block);
+		while (position < inst_count) {
+			inst = cg_inst_at(block, position);
+			if (inst->opcode != A64_RET) {
+				position++;
+				continue;
+			}
+
+			/* Restores the callee-saved registers from their saves. */
+			for (number = 0;
+			     number < saved_count;
+			     number++)
+				a64_put_save(block, &position, saved[number], (int64_t)(A64_FRAME_RECORD_BYTES + number * A64_SLOT_BYTES), 1);
+
+			/* Moves sp to the frame record and reloads the caller's x29 and x30 from it. */
+			a64_put_adjust(block, &position, A64_SP, A64_X29, 0);
+
+			inst = a64_put(block, &position, A64_LDP, 3);
+			inst->op[0] = cg_opd_reg(A64_X29, 8);
+			inst->op[1] = cg_opd_reg(A64_X30, 8);
+			inst->op[2] = cg_opd_mem(A64_SP, CG_REG_NONE, 1, 0, 8);
+
+			/* Pops the rest of the frame, which leaves sp where the caller had it. */
+			a64_put_adjust(block, &position, A64_SP, A64_SP, (int64_t)(frame_size - outgoing));
+
+			/* Steps over the return itself; the block is longer by what was inserted. */
+			position++;
+			inst_count = cg_inst_count(block);
+		}
+	}
 }
 
-/* Rewrites slot accesses whose offsets an instruction cannot hold through x15. */
-ZC_STUB_STATIC static void
+/*
+ * Rewrites the accesses to slots whose offsets an instruction cannot hold, and the address forms of slots and of the alloca block.
+ *
+ * Runs after the slot offsets are known and before they are folded into the displacements.
+ */
+static void
 a64_fix_large_offsets(
 	struct cg_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint64_t outgoing;
+	int64_t disp;
+	uint32_t opcode;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t position;
+	int has_slot;
+	int fits;
 
-	ZC_STUB();
+	outgoing = a64_outgoing_area(func);
+
+	/* Visits every instruction of every block. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		position = 0;
+
+		/* Walks the instructions, which may grow by what a rewrite inserts. */
+		inst_count = cg_inst_count(block);
+		while (position < inst_count) {
+			inst = cg_inst_at(block, position);
+			opcode = inst->opcode;
+
+			/* A load or store of a slot is moved through x15 when the final displacement does not fit. */
+			if (opcode == A64_LDR || opcode == A64_STR ||
+			    opcode == A64_LDR_FP || opcode == A64_STR_FP ||
+			    opcode == A64_LDP || opcode == A64_STP) {
+				has_slot = a64_slot_displacement(func, inst, &disp);
+				if (has_slot) {
+					fits = a64_offset_fits(inst, disp);
+					if (!fits)
+						a64_fix_slot_memory(func, block, &position);
+				}
+			} else if (opcode == A64_ADD && inst->operand_count == 2) {
+				/* The address of a slot becomes an add from x29. */
+				a64_fix_slot_address(func, block, &position, outgoing);
+			} else if (opcode == A64_ALLOCA_ADDR) {
+				/* The address of the alloca block becomes an add from sp. */
+				a64_fix_slot_address(func, block, &position, outgoing);
+			}
+
+			position++;
+			inst_count = cg_inst_count(block);
+		}
+	}
 }
 
 /* Tells whether an instruction's form can hold a displacement. */
-ZC_STUB_STATIC static int
+static int
 a64_offset_fits(
 	const struct cg_inst *inst,
 	int64_t disp)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(disp);
+	const struct cg_operand *memory;
+	int64_t size;
 
-	ZC_STUB();
-	return 0;
+	/* The access size of the instruction is the size of its memory operand. */
+	memory = a64_memory_operand(inst);
+	if (memory == NULL)
+		return 0;
+
+	size = (int64_t)memory->size;
+
+	/* A pair holds a multiple of eight in a signed 7-bit field. */
+	if (inst->opcode == A64_LDP || inst->opcode == A64_STP) {
+		if ((disp % 8) != 0)
+			return 0;
+
+		if (disp < A64_PAIR_OFFSET_MIN || disp > A64_PAIR_OFFSET_MAX)
+			return 0;
+
+		return 1;
+	}
+
+	/* The unscaled form holds a signed byte of any alignment. */
+	if (disp >= A64_UNSCALED_MIN && disp <= A64_UNSCALED_MAX)
+		return 1;
+
+	/* The scaled form holds an unsigned 12-bit count of the access size. */
+	if (disp < 0)
+		return 0;
+
+	if ((disp % size) != 0)
+		return 0;
+
+	if ((disp / size) > (int64_t)A64_SCALED_UNITS_MAX)
+		return 0;
+
+	/* Succeeded: the access is encodable as it is. */
+	return 1;
+}
+
+/* Inserts one instruction at a position of a block, advances the position past it and returns it with empty operands. */
+static struct cg_inst *
+a64_put(
+	struct cg_block *block,
+	uint32_t *position,
+	uint32_t opcode,
+	unsigned operand_count)
+{
+	struct cg_inst *inst;
+
+	/* Inserts before the instruction now at the position. */
+	inst = cg_insert(block, *position, opcode, operand_count, NULL);
+	*position += 1;
+
+	/* Succeeded: the caller fills the operands before the next change to the block. */
+	return inst;
+}
+
+/*
+ * Inserts the shortest instructions that make a 64-bit constant in a register, by the same rules as the instruction selection: one movz, one movn, a logical immediate, then movn or movz with movk for the chunks that differ.
+ *
+ * Values referenced: [ARMARM] MOVZ, MOVN, MOVK (16-bit chunks at shifts 0, 16, 32 and 48) and ORR (immediate).
+ */
+static void
+a64_put_constant(
+	struct cg_block *block,
+	uint32_t *position,
+	cg_reg reg,
+	uint64_t value)
+{
+	struct cg_inst *inst;
+	unsigned chunk[4];
+	unsigned zero_count;
+	unsigned ones_count;
+	unsigned logical_n;
+	unsigned logical_immr;
+	unsigned logical_imms;
+	unsigned first;
+	unsigned number;
+	unsigned count;
+	int is_logical;
+	int use_not;
+
+	/* Splits the value into four 16-bit chunks and counts the all-zero and the all-one ones. */
+	zero_count = 0;
+	ones_count = 0;
+	for (number = 0;
+	     number < 4;
+	     number++) {
+		chunk[number] = (unsigned)((value >> (16 * number)) & 0xffffU);
+		if (chunk[number] == 0)
+			zero_count++;
+
+		if (chunk[number] == 0xffffU)
+			ones_count++;
+	}
+
+	/* A value with at most one nonzero chunk is one movz. */
+	if (zero_count >= 3) {
+		first = 0;
+		for (number = 0;
+		     number < 4;
+		     number++) {
+			if (chunk[number] != 0)
+				first = number;
+		}
+
+		inst = a64_put(block, position, A64_MOVZ, 3);
+		inst->op[0] = cg_opd_reg(reg, 8);
+		inst->op[1] = cg_opd_imm((int64_t)chunk[first], 8);
+		inst->op[2] = cg_opd_imm((int64_t)(16 * first), 8);
+		return;
+	}
+
+	/* A value with at most one chunk that is not all ones is one movn of that chunk inverted. */
+	if (ones_count >= 3) {
+		first = 0;
+		for (number = 0;
+		     number < 4;
+		     number++) {
+			if (chunk[number] != 0xffffU)
+				first = number;
+		}
+
+		inst = a64_put(block, position, A64_MOVN, 3);
+		inst->op[0] = cg_opd_reg(reg, 8);
+		inst->op[1] = cg_opd_imm((int64_t)((~chunk[first]) & 0xffffU), 8);
+		inst->op[2] = cg_opd_imm((int64_t)(16 * first), 8);
+		return;
+	}
+
+	/* A repeating run of ones is one orr with a logical immediate. */
+	is_logical = a64_logical_immediate(value, 64, &logical_n, &logical_immr, &logical_imms);
+	if (is_logical) {
+		inst = a64_put(block, position, A64_ORR_IMM_ZR, 2);
+		inst->op[0] = cg_opd_reg(reg, 8);
+		inst->op[1] = cg_opd_imm((int64_t)value, 8);
+		return;
+	}
+
+	/* Starts from the kind of move that makes the most chunks right at once, then patches the others in with movk. */
+	use_not = 0;
+	if (ones_count > zero_count)
+		use_not = 1;
+
+	count = 0;
+	for (number = 0;
+	     number < 4;
+	     number++) {
+		/* The chunks that the first move leaves as they are need no movk. */
+		if (use_not && chunk[number] == 0xffffU)
+			continue;
+
+		if (!use_not && chunk[number] == 0)
+			continue;
+
+		if (count == 0) {
+			if (use_not)
+				inst = a64_put(block, position, A64_MOVN, 3);
+			else
+				inst = a64_put(block, position, A64_MOVZ, 3);
+
+			inst->op[0] = cg_opd_reg(reg, 8);
+			if (use_not)
+				inst->op[1] = cg_opd_imm((int64_t)((~chunk[number]) & 0xffffU), 8);
+			else
+				inst->op[1] = cg_opd_imm((int64_t)chunk[number], 8);
+		} else {
+			inst = a64_put(block, position, A64_MOVK, 3);
+			inst->op[0] = cg_opd_reg(reg, 8);
+			inst->op[1] = cg_opd_imm((int64_t)chunk[number], 8);
+		}
+
+		inst->op[2] = cg_opd_imm((int64_t)(16 * number), 8);
+		count++;
+	}
+}
+
+/*
+ * Inserts dst = src + amount: one add or sub with an immediate when the magnitude is encodable, else the magnitude is made in x15 first.
+ *
+ * Values referenced: [ARMARM] ADD and SUB (immediate): a 12-bit value, optionally shifted left by 12.
+ */
+static void
+a64_put_adjust(
+	struct cg_block *block,
+	uint32_t *position,
+	cg_reg dst,
+	cg_reg src,
+	int64_t amount)
+{
+	struct cg_inst *inst;
+	uint64_t magnitude;
+	uint32_t opcode;
+	unsigned imm12;
+	unsigned shift12;
+	int encodable;
+
+	/* A negative amount subtracts its magnitude. */
+	opcode = A64_ADD;
+	magnitude = (uint64_t)amount;
+	if (amount < 0) {
+		opcode = A64_SUB;
+		magnitude = (uint64_t)(-amount);
+	}
+
+	/* A magnitude that does not fit the immediate is made in x15 and added as a register. */
+	encodable = a64_add_immediate(magnitude, &imm12, &shift12);
+	if (!encodable) {
+		a64_put_constant(block, position, A64_X15, magnitude);
+
+		inst = a64_put(block, position, opcode, 3);
+		inst->op[0] = cg_opd_reg(dst, 8);
+		inst->op[1] = cg_opd_reg(src, 8);
+		inst->op[2] = cg_opd_reg(A64_X15, 8);
+		return;
+	}
+
+	/* The immediate form is one instruction. */
+	inst = a64_put(block, position, opcode, 3);
+	inst->op[0] = cg_opd_reg(dst, 8);
+	inst->op[1] = cg_opd_reg(src, 8);
+	inst->op[2] = cg_opd_imm((int64_t)magnitude, 8);
+}
+
+/* Inserts the store or the load of one callee-saved register, eight bytes at a displacement from x29. */
+static void
+a64_put_save(
+	struct cg_block *block,
+	uint32_t *position,
+	cg_reg reg,
+	int64_t disp,
+	int is_load)
+{
+	struct cg_inst *inst;
+	uint32_t opcode;
+
+	/* A V register is saved as a double. */
+	if (reg >= A64_V0)
+		opcode = A64_STR_FP;
+	else
+		opcode = A64_STR;
+
+	if (is_load) {
+		if (reg >= A64_V0)
+			opcode = A64_LDR_FP;
+		else
+			opcode = A64_LDR;
+	}
+
+	inst = a64_put(block, position, opcode, 2);
+	inst->op[0] = cg_opd_reg(reg, 8);
+	inst->op[1] = cg_opd_mem(A64_X29, CG_REG_NONE, 1, disp, 8);
+}
+
+/* Returns the first memory operand of an instruction, or NULL. */
+static const struct cg_operand *
+a64_memory_operand(
+	const struct cg_inst *inst)
+{
+	unsigned number;
+
+	/* The memory operand is the second operand of a load or store and the third of a pair. */
+	for (number = 0;
+	     number < inst->operand_count;
+	     number++) {
+		if (inst->op[number].kind == CG_OPD_MEM)
+			return &inst->op[number];
+	}
+
+	/* Succeeded: there is none. */
+	return NULL;
+}
+
+/* Reports whether an instruction addresses a slot and, if so, the displacement it would have once the slot is placed. */
+static int
+a64_slot_displacement(
+	const struct cg_func *func,
+	const struct cg_inst *inst,
+	int64_t *disp)
+{
+	const struct cg_operand *memory;
+	const struct cg_slot *slot;
+
+	/* Only a memory operand on a slot is of interest. */
+	memory = a64_memory_operand(inst);
+	if (memory == NULL)
+		return 0;
+
+	if (memory->u.mem.slot < 0)
+		return 0;
+
+	/* The slot's place in the frame plus the displacement inside it. */
+	slot = cg_slot_at(func, (uint32_t)memory->u.mem.slot);
+	*disp = slot->offset + memory->u.mem.disp;
+
+	/* Succeeded: the displacement is known. */
+	return 1;
+}
+
+/*
+ * Makes the address of a slot access in x15 before the instruction at *position and points the instruction at x15.
+ *
+ * *position is moved past the inserted instructions, so it names the access again.
+ */
+static void
+a64_fix_slot_memory(
+	struct cg_func *func,
+	struct cg_block *block,
+	uint32_t *position)
+{
+	struct cg_inst *inst;
+	struct cg_operand *memory;
+	unsigned number;
+	int64_t disp;
+
+	/* The address of the slot is x29 plus its final displacement. */
+	inst = cg_inst_at(block, *position);
+	a64_slot_displacement(func, inst, &disp);
+	a64_put_adjust(block, position, A64_X15, A64_X29, disp);
+
+	/* The access itself is now at the position and reads through x15. */
+	inst = cg_inst_at(block, *position);
+	memory = NULL;
+	for (number = 0;
+	     number < inst->operand_count;
+	     number++) {
+		if (inst->op[number].kind == CG_OPD_MEM)
+			memory = &inst->op[number];
+	}
+
+	memory->u.mem.base = A64_X15;
+	memory->u.mem.disp = 0;
+	memory->u.mem.slot = -1;
+}
+
+/*
+ * Rewrites the address of a slot, or of the alloca block, as an add from x29 or from sp.
+ *
+ * The alloca block starts right above the outgoing argument area at the current sp.  A distance that is not an add immediate is made in x15 before the add, and *position is moved past those instructions so that it still names the add.
+ *
+ * Values referenced: [ARMARM] ADD and SUB (immediate): a 12-bit value, optionally shifted left by 12.
+ */
+static void
+a64_fix_slot_address(
+	struct cg_func *func,
+	struct cg_block *block,
+	uint32_t *position,
+	uint64_t outgoing)
+{
+	struct cg_inst *inst;
+	cg_reg result;
+	cg_reg base;
+	int64_t amount;
+	uint64_t magnitude;
+	uint32_t opcode;
+	unsigned imm12;
+	unsigned shift12;
+	int encodable;
+
+	/* The result register, the register the address is counted from, and the distance. */
+	inst = cg_inst_at(block, *position);
+	result = inst->op[0].u.reg;
+	if (inst->opcode == A64_ALLOCA_ADDR) {
+		base = A64_SP;
+		amount = (int64_t)outgoing;
+	} else {
+		base = A64_X29;
+		a64_slot_displacement(func, inst, &amount);
+	}
+
+	/* A negative distance subtracts its magnitude. */
+	opcode = A64_ADD;
+	magnitude = (uint64_t)amount;
+	if (amount < 0) {
+		opcode = A64_SUB;
+		magnitude = (uint64_t)(-amount);
+	}
+
+	/* A magnitude that does not fit the immediate is made in x15 first. */
+	encodable = a64_add_immediate(magnitude, &imm12, &shift12);
+	if (!encodable) {
+		a64_put_constant(block, position, A64_X15, magnitude);
+		inst = cg_inst_at(block, *position);
+	}
+
+	/* The instruction becomes the three-operand add or sub. */
+	inst->opcode = opcode;
+	inst->operand_count = 3;
+	inst->op[0] = cg_opd_reg(result, 8);
+	inst->op[1] = cg_opd_reg(base, 8);
+	if (encodable)
+		inst->op[2] = cg_opd_imm((int64_t)magnitude, 8);
+	else
+		inst->op[2] = cg_opd_reg(A64_X15, 8);
 }
