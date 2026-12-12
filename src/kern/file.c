@@ -177,7 +177,7 @@ static int file_regular_io_lock(struct inode *inode, unsigned internal_flags);
 static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
-static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found);
+static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created);
 static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
 
 /*
@@ -272,8 +272,10 @@ file_openat_cred(
 	int error;
 	unsigned attempts;
 	int requested;
+	int created;
 
 	inode = NULL;
+	created = 0;
 
 	/* Rejects unsupported or inconsistent flags. */
 	if (context == NULL || path == NULL || result == NULL)
@@ -305,7 +307,7 @@ file_openat_cred(
 	attempts = 0;
 	do {
 		error = file_open_lookup_or_create(context, cred, path, flags,
-		    mode, &found);
+		    mode, &found, &created);
 		attempts++;
 	} while (error == EEXIST &&
 	    (flags & O_EXCL) == 0 &&
@@ -321,12 +323,24 @@ file_openat_cred(
 		goto fail_file;
 	}
 
-	if (cred != NULL) {
+	/*
+	 * The open that made the file may use it in the mode it asked for,
+	 * whatever permission bits the creation gave it, as POSIX requires:
+	 * a file created with mode 0444 is still written through this
+	 * descriptor.  Only an object that was already there is checked
+	 * against the access the flags need.
+	 */
+	if (cred != NULL && created == 0) {
+		/* Reading needs read permission. */
 		requested = 0;
 		if ((flags & O_ACCMODE) != O_WRONLY)
 			requested |= R_OK;
+
+		/* Writing, and truncating even in a read-only open, need write permission. */
 		if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC) != 0)
 			requested |= W_OK;
+
+		/* Refuses an open the permissions of the existing object do not allow. */
 		error = vfs_access(inode, cred, requested);
 		if (error != 0) {
 			path_release(&found);
@@ -374,8 +388,12 @@ file_openat_cred(
 	/*
 	 * Truncation and set-id removal are one inode content transaction.
 	 * A metadata failure must fail open before the backend is changed.
+	 * A file this open made is empty already, and truncating it would
+	 * take away the set-id bits the creation asked for.
 	 */
-	if ((flags & O_TRUNC) && inode->i_type == INODE_REG &&
+	if ((flags & O_TRUNC) != 0 &&
+	    created == 0 &&
+	    inode->i_type == INODE_REG &&
 	    (flags & O_ACCMODE) != O_RDONLY) {
 		error = inode_truncate_limited_cred(inode, 0, UINT64_MAX, cred,
 		    NULL);
@@ -591,6 +609,8 @@ file_substitute_descriptor(
  * make the name in between.  EEXIST means that the name exists, either
  * because O_CREAT and O_EXCL found it or because another creation made it
  * after the first lookup; the caller decides whether to look again.
+ * created is set only when this call made the file, so the caller can
+ * tell the new file from one that was already there.
  */
 static int
 file_open_lookup_or_create(
@@ -599,13 +619,17 @@ file_open_lookup_or_create(
 	const char *path,
 	int flags,
 	mode_t mode,
-	struct path *found)
+	struct path *found,
+	int *created)
 {
 	struct path parent;
 	struct componentname last;
 	char storage[NAME_MAX + 1U];
 	unsigned namei_flags;
 	int error;
+
+	/* Nothing is made until the creation below succeeds. */
+	*created = 0;
 
 	/* O_NOFOLLOW refuses a final symbolic link instead of following it. */
 	if ((flags & O_NOFOLLOW) != 0)
@@ -656,7 +680,8 @@ file_open_lookup_or_create(
 	if (error != 0)
 		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the open made the file it names. */
+	*created = 1;
 	return 0;
 }
 
