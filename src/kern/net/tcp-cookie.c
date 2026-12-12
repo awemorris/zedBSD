@@ -277,6 +277,8 @@ tcp_siphash24(
 		shift = (unsigned)(8U * index);
 		word |= (uint64_t)bytes[blocks * 8U + index] << shift;
 	}
+
+	/* Absorbs that last word into the state. */
 	state[3] ^= word;
 	tcp_siphash_round(state);
 	tcp_siphash_round(state);
