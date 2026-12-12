@@ -132,6 +132,7 @@ su_cmd_update(
 	unsigned count;
 	int root_fd;
 	int failed;
+	int kept;
 	int error;
 
 	/* Opens the base system's root. */
@@ -142,28 +143,15 @@ su_cmd_update(
 		return 1;
 	}
 
-	/* Makes the place the description is kept. */
-	failed = 0;
-	error = sync_ensure_directory(root_fd);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: /var/db/sysinst: %s\n", strerror(error));
-		close(root_fd);
-		return 1;
-	}
-
 	/* Fetches the releases' description, and keeps it only when it is one. */
-	error = sync_fetch_releases(&text, &length, &count);
-	if (error != 0) {
+	failed = 0;
+	error = su_sync_releases(root_fd, &text, &length, &count, &kept);
+	if (error != 0 || !kept)
 		failed = 1;
-	} else {
-		error = sync_store_releases(root_fd, text, length);
+	if (error == 0) {
 		free(text);
-		if (error != 0) {
-			fprintf(stderr, "sysinst: the releases could not be kept: %s\n", strerror(error));
-			failed = 1;
-		} else {
+		if (kept)
 			printf("releases: %u for this machine\n", count);
-		}
 	}
 	close(root_fd);
 
@@ -183,6 +171,48 @@ su_cmd_update(
 		return 1;
 
 	/* Succeeded: both are kept. */
+	return 0;
+}
+
+/*
+ * Fetches the releases' description and keeps it in the base system.
+ *
+ * root_fd is the base system's root.  On success the text (which the caller
+ * frees) and its length are given, count is the number of releases that have
+ * the system for this machine, and kept says whether the description could be
+ * written to /var/db/sysinst/releases.json (the text is good all the same).
+ * Says why on failure and returns an errno value.
+ */
+int
+su_sync_releases(
+	int root_fd,
+	char **text,
+	size_t *length,
+	unsigned *count,
+	int *kept)
+{
+	int error;
+
+	/* Makes the place the description is kept. */
+	*kept = 0;
+	error = sync_ensure_directory(root_fd);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: /var/db/sysinst: %s\n", strerror(error));
+		return error;
+	}
+
+	/* Fetches the description; only one that is understood is kept. */
+	error = sync_fetch_releases(text, length, count);
+	if (error != 0)
+		return error;
+	error = sync_store_releases(root_fd, *text, *length);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: the releases could not be kept: %s\n", strerror(error));
+		return 0;
+	}
+
+	/* Succeeded: the description is kept. */
+	*kept = 1;
 	return 0;
 }
 

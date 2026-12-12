@@ -48,7 +48,9 @@
 #define CONF_FILE_MAX		(64U * 1024U)
 
 /* The file that holds the base ABI version, under the root, and the most it may hold. */
+#ifndef CONF_ABI_FILE
 #define CONF_ABI_FILE		"/usr/share/zedbsd/abi-version"
+#endif
 #define CONF_ABI_FILE_MAX	64U
 
 /* Where the packages are fetched from when nothing says otherwise. */
@@ -156,13 +158,18 @@ conf_require_writer(
  *
  * With a root (-r or PKG_ROOT) that is the root's own base, which is not
  * the running one when a system is being installed: its file under the
- * root.  Without a root it is the running kernel's answer, else the file;
- * a base that has neither (one from before the version existed) is 1.
+ * root.  Without a root it is the larger of the running kernel's answer and
+ * the file: after an upgrade of the base system that has not been restarted
+ * yet, the files are the new base's while the kernel is still the old one,
+ * and a package for the new base is not to be refused for that.  A base that
+ * has neither (one from before the version existed) is 1.
  */
 unsigned
 conf_base_abi(
 	const struct pkg_conf *conf)
 {
+	unsigned from_kernel;
+	unsigned from_file;
 	unsigned version;
 
 	/* A root of its own is read as it is. */
@@ -173,15 +180,18 @@ conf_base_abi(
 		return version;
 	}
 
-	/* The running system answers by sysctl. */
-	version = conf_abi_from_kernel();
-	if (version != 0U)
-		return version;
+	/* The running system answers by sysctl, and its files by the file. */
+	from_kernel = conf_abi_from_kernel();
+	from_file = conf_abi_from_file("");
 
-	/* A running system without the sysctl may have the file. */
-	version = conf_abi_from_file("");
+	/* The larger of the two is the base the packages may be for. */
+	version = from_kernel;
+	if (from_file > version)
+		version = from_file;
 	if (version == 0U)
 		version = 1U;
+
+	/* Reports the version. */
 	return version;
 }
 
@@ -190,7 +200,10 @@ static unsigned
 conf_abi_from_kernel(
 	void)
 {
-#ifdef CONF_HAVE_SYSCTL
+#ifdef SYSINST_TEST_KERNEL_ABI
+	/* A test build names the kernel's answer. */
+	return (unsigned)(SYSINST_TEST_KERNEL_ABI);
+#elif defined(CONF_HAVE_SYSCTL)
 	int mib[2];
 	int value;
 	size_t size;

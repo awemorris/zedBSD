@@ -2715,8 +2715,27 @@ test_ld_program_main(void)
 	CHECK_U64(machine, ZC_EM_RISCV);
 	remove(output);
 
-	/* The default output is a position-independent executable and -shared a shared object; their files are made with the dynamic sections, which the tests of the dynamic outputs check, so here only the kind each word selects is looked at (test_ld_program_arguments). */
+	/* The default output is a position-independent executable and -shared a shared object: both files are of the dynamic kind (their contents are checked by the tests of the dynamic outputs). */
 	words[1] = "--target=x86_64";
+	words[2] = "-o";
+	words[3] = output;
+	words[4] = object_paths[0];
+	status = ld_program_main(5, words);
+	CHECK_I64(status, 0);
+	read_output_kind(output, &type, &machine);
+	CHECK_U64(type, ZC_ET_DYN);
+	CHECK_U64(machine, ZC_EM_X86_64);
+	remove(output);
+	words[2] = "-shared";
+	words[3] = "-o";
+	words[4] = output;
+	words[5] = object_paths[0];
+	status = ld_program_main(6, words);
+	CHECK_I64(status, 0);
+	read_output_kind(output, &type, &machine);
+	CHECK_U64(type, ZC_ET_DYN);
+	CHECK_U64(machine, ZC_EM_X86_64);
+	remove(output);
 
 	/* An unknown target or emulation, in each of the forms, is a usage error and writes nothing. */
 	words[1] = "--target=bogus";
