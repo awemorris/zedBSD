@@ -27,11 +27,13 @@
 /*
  * The list of files that moved to another directory (old path, new path), the
  * list of stock versions of configuration files that name them (path,
- * checksum), and the checksum of the two lists that the last complete pass of
- * prune-moved read.
+ * checksum), the list of files and directories that earlier releases had and
+ * this one does not (path, checksum or link target), and the checksum of the
+ * three lists that the last complete pass of prune-moved read.
  */
 #define SYSINST_MOVED_LIST	"/usr/share/zedbsd/moved-paths"
 #define SYSINST_MOVED_CONFIGS	"/usr/share/zedbsd/moved-configs"
+#define SYSINST_REMOVED_LIST	"/usr/share/zedbsd/removed-files"
 #define SYSINST_MOVED_STAMP	SYSINST_DB_DIR "/moved-paths.sha256"
 
 /* Recorded system version (from /var/db/sysinst/version). */

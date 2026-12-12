@@ -26,6 +26,13 @@
  * PATH.etc-old and the release's copy takes its place.  An edited PATH is left
  * with its .etc-new and the pass says so.
  *
+ * A release also drops files outright (a package that left the image).  A
+ * third list, "PATH SHA256" or "PATH link:TARGET" lines, names every file and
+ * link such a package put in the root; one that is still the installed file
+ * (same checksum, same link target) is removed, one that changed is kept and
+ * reported, and a directory the list names ("PATH dir") is removed once it is
+ * empty.  Only the listed directories are touched, never a base directory.
+ *
  * It runs at the end of an upgrade and once per boot.  The boot pass must
  * never hold the boot back: in boot mode every failure goes to the system log
  * and the exit status is 0.  The checksum of the two lists together is kept
@@ -36,6 +43,7 @@
 #include "sysinst.h"
 #include "../common/sha256.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -58,6 +66,9 @@
 /* The exit status of a pass that found another run of sysinst going. */
 #define SU_PRUNE_BUSY		4
 
+/* The longest list of removed files that is read, in bytes; it names every file of a few packages. */
+#define SU_PRUNE_REMOVED_MAX	4194304
+
 /* The longest configuration file that is compared with a stock version, in bytes. */
 #define SU_PRUNE_CONFIG_MAX	1048576
 
@@ -78,10 +89,32 @@ struct su_prune_config {
 	const char *sha256;	/* one stock version of it, 64 lowercase hexadecimal digits */
 };
 
+/*
+ * What one line of the list of removed files says about its path.
+ */
+enum su_prune_removed_kind {
+	SU_REMOVED_FILE = 0,	/* a regular file with this checksum */
+	SU_REMOVED_LINK,	/* a symbolic link with this target */
+	SU_REMOVED_DIR		/* a directory that goes once it is empty */
+};
+
+/*
+ * One line of the list of removed files.
+ *
+ * The strings point into the text of the list, which is cut up in place and
+ * outlives the entries.
+ */
+struct su_prune_removed {
+	const char *path;	/* the path, absolute, under the root */
+	const char *value;	/* the checksum or the link target; NULL for a directory */
+	int kind;		/* one of enum su_prune_removed_kind */
+};
+
 static void su_prune_log(const struct su_prune_options *options, int priority, const char *format, ...) __attribute__((format(printf, 3, 4)));
 static int su_prune_join(char *out, size_t cap, const char *root, const char *path);
 static int su_prune_path_ok(const char *path);
-static int su_prune_read_list(const char *root, const char *list, char **text_out, size_t *length_out);
+static int su_prune_read_list(const char *root, const char *list, size_t limit, char **text_out, size_t *length_out);
+static int su_prune_read_optional(const struct su_prune_options *options, const char *list, size_t limit, char **text_out, size_t *length_out);
 static int su_prune_stamp_matches(const char *root, const char *hex);
 static int su_prune_stamp_write(const char *root, const char *hex);
 static int su_prune_same_directory(const char *old_full, const char *new_full);
@@ -92,12 +125,18 @@ static int su_prune_config_parse(const struct su_prune_options *options, char *t
 static int su_prune_config_old_name(const struct su_prune_options *options, const char *path, char *old_full, size_t cap, int *number_out);
 static int su_prune_config_one(const struct su_prune_options *options, const struct su_prune_config *entries, size_t count, size_t index, unsigned *replaced);
 static int su_prune_config_scan(const struct su_prune_options *options, char *text, unsigned *replaced);
+static int su_prune_removed_parse(const struct su_prune_options *options, char *text, struct su_prune_removed *entries, size_t *count_out);
+static int su_prune_removed_compare(const void *first, const void *second);
+static int su_prune_removed_one(const struct su_prune_options *options, const struct su_prune_removed *entries, size_t count, size_t index, unsigned *removed);
+static int su_prune_removed_dir(const struct su_prune_options *options, const char *path);
+static int su_prune_removed_scan(const struct su_prune_options *options, char *text, unsigned *removed);
+static void su_prune_report(const struct su_prune_options *options, int pass, unsigned moved, unsigned replaced, unsigned gone);
 static void su_prune_usage(void);
 
 /*
  * Removes the old copies of the moved files of a system.
  *
- * The list is read from the system under options->root.  Returns 0 when the
+ * The lists are read from the system under options->root.  Returns 0 when the
  * pass ended without an error, and otherwise an error number; the files that
  * could be handled are handled whatever the later ones do.
  */
@@ -109,36 +148,41 @@ su_prune_moved(const struct su_prune_options *options)
 	struct command_sha256_context context;
 	char *text;
 	char *config_text;
+	char *removed_text;
 	size_t length;
 	size_t config_length;
+	size_t removed_length;
 	unsigned removed;
 	unsigned replaced;
+	unsigned gone;
 	int error;
+	int matches;
 	int scan_error;
 	int config_error;
+	int removed_error;
 
 	/* Reads the list of the moved files. */
-	error = su_prune_read_list(options->root, SYSINST_MOVED_LIST, &text, &length);
+	error = su_prune_read_list(options->root, SYSINST_MOVED_LIST, SU_PRUNE_LIST_MAX, &text, &length);
 	if (error != 0) {
 		su_prune_log(options, LOG_WARNING, "sysinst: cannot read %s: %s", SYSINST_MOVED_LIST, strerror(error));
+		su_prune_report(options, 0, 0U, 0U, 0U);
 		return error;
 	}
 
 	/* Reads the list of the stock configuration files; a release without one has none to replace. */
-	error = su_prune_read_list(options->root, SYSINST_MOVED_CONFIGS, &config_text, &config_length);
-	if (error == ENOENT) {
-		config_text = malloc(1U);
-		if (config_text == NULL) {
-			free(text);
-			return ENOMEM;
-		}
-		config_text[0] = '\0';
-		config_length = 0U;
-		error = 0;
-	}
+	error = su_prune_read_optional(options, SYSINST_MOVED_CONFIGS, SU_PRUNE_LIST_MAX, &config_text, &config_length);
 	if (error != 0) {
 		free(text);
-		su_prune_log(options, LOG_WARNING, "sysinst: cannot read %s: %s", SYSINST_MOVED_CONFIGS, strerror(error));
+		su_prune_report(options, 0, 0U, 0U, 0U);
+		return error;
+	}
+
+	/* Reads the list of the removed files; a release without one drops none. */
+	error = su_prune_read_optional(options, SYSINST_REMOVED_LIST, SU_PRUNE_REMOVED_MAX, &removed_text, &removed_length);
+	if (error != 0) {
+		free(text);
+		free(config_text);
+		su_prune_report(options, 0, 0U, 0U, 0U);
 		return error;
 	}
 
@@ -147,9 +191,12 @@ su_prune_moved(const struct su_prune_options *options)
 	error = command_sha256_update(&context, (const uint8_t *)text, length);
 	if (error == 0)
 		error = command_sha256_update(&context, (const uint8_t *)config_text, config_length);
+	if (error == 0)
+		error = command_sha256_update(&context, (const uint8_t *)removed_text, removed_length);
 	if (error != 0) {
 		free(text);
 		free(config_text);
+		free(removed_text);
 		su_prune_log(options, LOG_ERR, "sysinst: cannot checksum %s", SYSINST_MOVED_LIST);
 		return EOVERFLOW;
 	}
@@ -157,27 +204,36 @@ su_prune_moved(const struct su_prune_options *options)
 	su_records_hex(sha, hex);
 
 	/* Leaves a system alone whose lists are the ones of the last complete pass. */
-	if (!options->force && !options->dry_run && su_prune_stamp_matches(options->root, hex)) {
-		free(text);
-		free(config_text);
-		return 0;
+	if (!options->force && !options->dry_run) {
+		matches = su_prune_stamp_matches(options->root, hex);
+		if (matches != 0) {
+			free(text);
+			free(config_text);
+			free(removed_text);
+			su_prune_report(options, 0, 0U, 0U, 0U);
+
+			/* Succeeded: nothing changed since the last complete pass. */
+			return 0;
+		}
 	}
 
-	/* Removes the old copy of each move, then replaces the configuration files that were never edited. */
+	/* Removes the old copy of each move, drops the removed files, then replaces the configuration files that were never edited. */
 	removed = 0U;
 	replaced = 0U;
+	gone = 0U;
 	scan_error = su_prune_scan(options, text, &removed);
+	removed_error = su_prune_removed_scan(options, removed_text, &gone);
 	config_error = su_prune_config_scan(options, config_text, &replaced);
 	free(text);
 	free(config_text);
+	free(removed_text);
+	if (scan_error == 0)
+		scan_error = removed_error;
 	if (scan_error == 0)
 		scan_error = config_error;
 
 	/* Reports how many files went, unless the pass was silent. */
-	if (!options->quiet && !options->boot && !options->dry_run) {
-		printf("sysinst: %u moved file(s) removed\n", removed);
-		printf("sysinst: %u config file(s) replaced\n", replaced);
-	}
+	su_prune_report(options, 1, removed, replaced, gone);
 
 	/* Leaves the checksum unrecorded after an error, so the next pass looks again. */
 	if (scan_error != 0)
@@ -192,7 +248,7 @@ su_prune_moved(const struct su_prune_options *options)
 		}
 	}
 
-	/* Succeeded: every line of both lists was handled. */
+	/* Succeeded: every line of the lists was handled. */
 	return 0;
 }
 
@@ -362,13 +418,15 @@ su_prune_path_ok(
 /*
  * Reads a list of the release (under the root) into a new buffer that ends in a NUL.
  *
- * Returns 0 with the buffer and its length (to be freed by the caller), or an
- * error number.  A list with a NUL byte in it is refused.
+ * The list may be `limit` bytes long at most.  Returns 0 with the buffer and
+ * its length (to be freed by the caller), or an error number.  A list with a
+ * NUL byte in it is refused.
  */
 static int
 su_prune_read_list(
 	const char *root,
 	const char *list,
+	size_t limit,
 	char **text_out,
 	size_t *length_out)
 {
@@ -390,7 +448,7 @@ su_prune_read_list(
 		return errno;
 
 	/* Makes the buffer, one byte larger than the longest list, for the NUL and for the test of the size. */
-	text = malloc(SU_PRUNE_LIST_MAX + 1U);
+	text = malloc(limit + 1U);
 	if (text == NULL) {
 		close(fd);
 		return ENOMEM;
@@ -399,7 +457,7 @@ su_prune_read_list(
 	/* Reads the whole list. */
 	length = 0U;
 	for (;;) {
-		got = read(fd, text + length, (SU_PRUNE_LIST_MAX + 1U) - length);
+		got = read(fd, text + length, (limit + 1U) - length);
 		if (got < 0) {
 			if (errno == EINTR)
 				continue;
@@ -411,7 +469,7 @@ su_prune_read_list(
 		if (got == 0)
 			break;
 		length += (size_t)got;
-		if (length > SU_PRUNE_LIST_MAX) {
+		if (length > limit) {
 			close(fd);
 			free(text);
 			return EFBIG;
@@ -429,6 +487,46 @@ su_prune_read_list(
 	/* Succeeded: the caller owns the buffer. */
 	*text_out = text;
 	*length_out = length;
+	return 0;
+}
+
+/*
+ * Reads a list that a release may leave out.
+ *
+ * A list that is not there reads as an empty text; any other failure is
+ * reported to the log and returned.
+ */
+static int
+su_prune_read_optional(
+	const struct su_prune_options *options,
+	const char *list,
+	size_t limit,
+	char **text_out,
+	size_t *length_out)
+{
+	char *text;
+	int error;
+
+	/* Reads the list. */
+	error = su_prune_read_list(options->root, list, limit, text_out, length_out);
+	if (error == 0)
+		return 0;
+
+	/* Reports a list that cannot be read, though it is there. */
+	if (error != ENOENT) {
+		su_prune_log(options, LOG_WARNING, "sysinst: cannot read %s: %s", list, strerror(error));
+		return error;
+	}
+
+	/* Makes the empty text of a release without the list. */
+	text = malloc(1U);
+	if (text == NULL)
+		return ENOMEM;
+	text[0] = '\0';
+	*text_out = text;
+	*length_out = 0U;
+
+	/* Succeeded: the release has no such list. */
 	return 0;
 }
 
@@ -1109,6 +1207,435 @@ su_prune_config_scan(
 
 	/* Succeeded: every file was handled. */
 	return 0;
+}
+
+/*
+ * Cuts the lines of the list of removed files into entries.
+ *
+ * The entries point into the text, which is cut up in place.  A line that is
+ * not an absolute path and one of a checksum, "link:TARGET" and "dir" is
+ * reported and skipped.  The array has room for one entry per line.  Returns 0
+ * with the number of entries.
+ */
+static int
+su_prune_removed_parse(
+	const struct su_prune_options *options,
+	char *text,
+	struct su_prune_removed *entries,
+	size_t *count_out)
+{
+	char *cursor;
+	char *line;
+	char *newline;
+	char *path;
+	char *value;
+	char *separator;
+	char *end;
+	size_t count;
+	int kind;
+
+	/* Goes through the list one line at a time. */
+	count = 0U;
+	cursor = text;
+	while (*cursor != '\0') {
+		line = cursor;
+		newline = strchr(cursor, '\n');
+		if (newline != NULL) {
+			*newline = '\0';
+			cursor = newline + 1;
+		} else {
+			cursor = line + strlen(line);
+		}
+
+		/* Skips the blank and comment lines. */
+		while (*line == ' ' || *line == '\t')
+			line++;
+		if (*line == '\0' || *line == '#')
+			continue;
+
+		/* Cuts the line into the path and the value. */
+		path = line;
+		separator = strpbrk(line, " \t");
+		if (separator == NULL) {
+			su_prune_log(options, LOG_WARNING, "sysinst: removed-files: line without a value: %s", path);
+			continue;
+		}
+		*separator = '\0';
+		value = separator + 1;
+		while (*value == ' ' || *value == '\t')
+			value++;
+		end = value + strlen(value);
+		while (end > value && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) {
+			end--;
+			*end = '\0';
+		}
+
+		/* Tells what the value says about the path. */
+		kind = -1;
+		if (strcmp(value, "dir") == 0) {
+			kind = SU_REMOVED_DIR;
+		} else if (strncmp(value, "link:", 5U) == 0 && value[5] != '\0' && strpbrk(value, " \t") == NULL) {
+			kind = SU_REMOVED_LINK;
+			value += 5;
+		} else if (su_prune_hex_ok(value)) {
+			kind = SU_REMOVED_FILE;
+		}
+
+		/* Skips a line that is not a path and a value of those kinds. */
+		if (kind < 0 || !su_prune_path_ok(path) || strcmp(path, "/") == 0) {
+			su_prune_log(options, LOG_WARNING, "sysinst: removed-files: ignored line for %s", path);
+			continue;
+		}
+
+		/* Keeps the entry. */
+		entries[count].path = path;
+		entries[count].value = value;
+		entries[count].kind = kind;
+		if (kind == SU_REMOVED_DIR)
+			entries[count].value = NULL;
+		count++;
+	}
+
+	/* Succeeded: the entries are ready. */
+	*count_out = count;
+	return 0;
+}
+
+/* Orders the entries of the list of removed files by path, then by kind, then by value. */
+static int
+su_prune_removed_compare(
+	const void *first,
+	const void *second)
+{
+	const struct su_prune_removed *left;
+	const struct su_prune_removed *right;
+	int order;
+
+	/* Orders by path. */
+	left = first;
+	right = second;
+	order = strcmp(left->path, right->path);
+	if (order != 0)
+		return order;
+
+	/* Orders by kind. */
+	if (left->kind != right->kind)
+		return left->kind - right->kind;
+
+	/* A directory has no value to order by. */
+	if (left->value == NULL || right->value == NULL)
+		return 0;
+
+	/* Orders by value. */
+	order = strcmp(left->value, right->value);
+
+	/* Reports how the two lines order. */
+	return order;
+}
+
+/*
+ * Removes one file or link of the list when it is still the installed one.
+ *
+ * The entries are sorted, so every line of a path is next to the others, and
+ * only the first line of a path works.  A file that is there but is not one of
+ * the listed versions was changed by the person, and stays.  Counts a removal
+ * in *removed.  Returns 0 when the path was handled or does not apply, and the
+ * error number when it could not be.
+ */
+static int
+su_prune_removed_one(
+	const struct su_prune_options *options,
+	const struct su_prune_removed *entries,
+	size_t count,
+	size_t index,
+	unsigned *removed)
+{
+	char full[SU_PRUNE_PATH_MAX];
+	char target[SU_PRUNE_PATH_MAX];
+	const char *path;
+	struct stat file_stat;
+	uint8_t sha[32];
+	char hex[65];
+	ssize_t length;
+	size_t i;
+	int listed;
+	int matched;
+	int error;
+
+	/* Leaves a directory to the later pass, and a path that an entry before this one has handled. */
+	path = entries[index].path;
+	if (entries[index].kind == SU_REMOVED_DIR)
+		return 0;
+	if (index > 0U && strcmp(entries[index - 1U].path, path) == 0 && entries[index - 1U].kind != SU_REMOVED_DIR)
+		return 0;
+
+	/* Names the path under the root. */
+	error = su_prune_join(full, sizeof(full), options->root, path);
+	if (error != 0)
+		return error;
+
+	/* Looks at the path itself, not at what a link points to. */
+	if (lstat(full, &file_stat) != 0) {
+		/* A system that never had the file has nothing to remove. */
+		if (errno == ENOENT || errno == ENOTDIR)
+			return 0;
+		error = errno;
+		su_prune_log(options, LOG_ERR, "sysinst: cannot examine %s: %s", path, strerror(error));
+		return error;
+	}
+
+	/* Compares a regular file with each listed version of it. */
+	matched = 0;
+	if (S_ISREG(file_stat.st_mode)) {
+		/* Computes the checksum, once, when the path has a listed file version. */
+		listed = 0;
+		for (i = index;
+		     i < count && strcmp(entries[i].path, path) == 0;
+		     i++) {
+			if (entries[i].kind == SU_REMOVED_FILE)
+				listed = 1;
+		}
+		if (listed) {
+			error = su_records_sha256_file(AT_FDCWD, full, sha);
+			if (error != 0) {
+				su_prune_log(options, LOG_ERR, "sysinst: cannot read %s: %s", path, strerror(error));
+				return error;
+			}
+			su_records_hex(sha, hex);
+
+			/* Looks for the checksum among the listed versions. */
+			for (i = index;
+			     i < count && strcmp(entries[i].path, path) == 0;
+			     i++) {
+				if (entries[i].kind == SU_REMOVED_FILE && strcmp(entries[i].value, hex) == 0)
+					matched = 1;
+			}
+		}
+	} else if (S_ISLNK(file_stat.st_mode)) {
+		/* Reads where the link points. */
+		length = readlink(full, target, sizeof(target) - 1U);
+		if (length < 0) {
+			error = errno;
+			su_prune_log(options, LOG_ERR, "sysinst: cannot read link %s: %s", path, strerror(error));
+			return error;
+		}
+		target[length] = '\0';
+
+		/* Looks for the target among the listed ones. */
+		for (i = index;
+		     i < count && strcmp(entries[i].path, path) == 0;
+		     i++) {
+			if (entries[i].kind == SU_REMOVED_LINK && strcmp(entries[i].value, target) == 0)
+				matched = 1;
+		}
+	}
+
+	/* Keeps what is there but is not the file that was installed, and says so. */
+	if (!matched) {
+		if (options->dry_run) {
+			printf("would keep %s: changed since install\n", path);
+		} else {
+			syslog(LOG_NOTICE, "sysinst: kept %s: changed since install", path);
+			if (!options->quiet)
+				printf("sysinst: kept %s: changed since install\n", path);
+		}
+		return 0;
+	}
+
+	/* Shows a removal that would happen and stops there. */
+	if (options->dry_run) {
+		printf("would remove %s (no longer in the release)\n", path);
+		(*removed)++;
+		return 0;
+	}
+
+	/* Removes the file or the link. */
+	error = unlink(full);
+	if (error != 0) {
+		error = errno;
+		su_prune_log(options, LOG_ERR, "sysinst: cannot remove %s: %s", path, strerror(error));
+		return error;
+	}
+	(*removed)++;
+
+	/* Records the removal in the system log and for the person who ran the command. */
+	syslog(LOG_NOTICE, "sysinst: removed file %s no longer in the release", path);
+	if (!options->quiet)
+		printf("sysinst: removed file %s no longer in the release\n", path);
+
+	/* Succeeded: the installed file is gone. */
+	return 0;
+}
+
+/*
+ * Removes one directory of the list when nothing is left in it.
+ *
+ * A directory that is not empty, is not there or is not a directory stays, and
+ * a pass that only shows its work cannot tell which will be empty, so it names
+ * the ones that are empty already.  Returns 0 when the path was handled or
+ * does not apply, and the error number when it could not be.
+ */
+static int
+su_prune_removed_dir(
+	const struct su_prune_options *options,
+	const char *path)
+{
+	char full[SU_PRUNE_PATH_MAX];
+	struct stat dir_stat;
+	DIR *handle;
+	struct dirent *entry;
+	int empty;
+	int error;
+
+	/* Names the directory under the root. */
+	error = su_prune_join(full, sizeof(full), options->root, path);
+	if (error != 0)
+		return error;
+
+	/* Looks at the path itself; a link to a directory is not the directory that was made. */
+	if (lstat(full, &dir_stat) != 0) {
+		if (errno == ENOENT || errno == ENOTDIR)
+			return 0;
+		error = errno;
+		su_prune_log(options, LOG_ERR, "sysinst: cannot examine %s: %s", path, strerror(error));
+		return error;
+	}
+	if (!S_ISDIR(dir_stat.st_mode))
+		return 0;
+
+	/* Shows a removal that would happen: only a directory that is empty now. */
+	if (options->dry_run) {
+		handle = opendir(full);
+		if (handle == NULL)
+			return 0;
+		empty = 1;
+		for (entry = readdir(handle);
+		     entry != NULL;
+		     entry = readdir(handle)) {
+			if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+				empty = 0;
+		}
+		closedir(handle);
+		if (empty)
+			printf("would remove directory %s (no longer in the release)\n", path);
+		return 0;
+	}
+
+	/* Removes the directory; one that still holds something is a directory of another package and stays. */
+	if (rmdir(full) != 0) {
+		if (errno == ENOTEMPTY || errno == EEXIST)
+			return 0;
+		error = errno;
+		su_prune_log(options, LOG_ERR, "sysinst: cannot remove directory %s: %s", path, strerror(error));
+		return error;
+	}
+
+	/* Records the removal in the system log and for the person who ran the command. */
+	syslog(LOG_NOTICE, "sysinst: removed directory %s no longer in the release", path);
+	if (!options->quiet)
+		printf("sysinst: removed directory %s no longer in the release\n", path);
+
+	/* Succeeded: the empty directory is gone. */
+	return 0;
+}
+
+/*
+ * Handles each line of the list of removed files, which it cuts up in place.
+ *
+ * The files and links go first, then the directories, the deepest first (a
+ * directory sorts before everything under it, so the sorted list read from
+ * the end shows the children first).  Returns 0, or the first error number of
+ * a path that could not be handled; the paths after it are handled all the
+ * same.
+ */
+static int
+su_prune_removed_scan(
+	const struct su_prune_options *options,
+	char *text,
+	unsigned *removed)
+{
+	struct su_prune_removed *entries;
+	const char *cursor;
+	size_t lines;
+	size_t count;
+	size_t i;
+	int first_error;
+	int error;
+
+	/* Counts the lines, which is the most entries there can be. */
+	lines = 1U;
+	for (cursor = text; *cursor != '\0'; cursor++) {
+		if (*cursor == '\n')
+			lines++;
+	}
+
+	/* Makes room for the entries. */
+	entries = calloc(lines, sizeof(*entries));
+	if (entries == NULL)
+		return ENOMEM;
+
+	/* Reads the entries. */
+	error = su_prune_removed_parse(options, text, entries, &count);
+	if (error != 0) {
+		free(entries);
+		return error;
+	}
+
+	/* Puts the lines of one path together, and a directory before the paths below it. */
+	if (count > 1U)
+		qsort(entries, count, sizeof(*entries), su_prune_removed_compare);
+
+	/* Removes each file and link that is still the installed one. */
+	first_error = 0;
+	for (i = 0U; i < count; i++) {
+		error = su_prune_removed_one(options, entries, count, i, removed);
+		if (error != 0 && first_error == 0)
+			first_error = error;
+	}
+
+	/* Removes each directory that is empty, the children before their parent. */
+	for (i = count; i > 0U; i--) {
+		if (entries[i - 1U].kind != SU_REMOVED_DIR)
+			continue;
+		error = su_prune_removed_dir(options, entries[i - 1U].path);
+		if (error != 0 && first_error == 0)
+			first_error = error;
+	}
+	free(entries);
+
+	/* Reports the first error of the pass, or that there was none. */
+	if (first_error != 0)
+		return first_error;
+
+	/* Succeeded: every line was handled. */
+	return 0;
+}
+
+/*
+ * Tells the person who ran the command how many files went.
+ *
+ * `pass` is 1 when the lists were scanned.  A silent pass, the boot service
+ * and a pass that only shows its work say nothing here.
+ */
+static void
+su_prune_report(
+	const struct su_prune_options *options,
+	int pass,
+	unsigned moved,
+	unsigned replaced,
+	unsigned gone)
+{
+	/* Stays silent when the pass is. */
+	if (options->quiet || options->boot || options->dry_run)
+		return;
+
+	/* Reports what the lists removed or replaced. */
+	if (pass) {
+		printf("sysinst: %u moved file(s) removed\n", moved);
+		printf("sysinst: %u config file(s) replaced\n", replaced);
+		printf("sysinst: %u file(s) no longer in the release removed\n", gone);
+	}
+
 }
 
 /* Shows how to run the command. */
