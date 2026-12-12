@@ -112,22 +112,23 @@ headers, `.pc` files and development links with its libraries.
 ### 2.5 Default packages
 
 Besides the units, the helper installs packages into the new system with
-`pkg` (see the pkg design) after the units are unpacked. The names come from
+`sysinst` (`/sbin/sysinst`, which also installs the system's updates; see the
+sysinst manual page) after the units are unpacked. The names come from
 the `packages` setting of `/etc/installer-helper.conf`: names separated by
 blanks, `chromium` when the setting is absent (its dependencies come with it
 through the package index), none for `packages` with no names. A name must be
 a package name: not an option, not containing `/`, not ending in `.tar.gz` or
 `.tgz`; at most 16 names and 255 bytes; the file is refused otherwise, as for
 any other bad setting. The packages go under `/usr/local` of the new system
-and are recorded by `pkg` itself in its `/var/pkg/db`, not in the installer's
+and are recorded by `sysinst` itself in its `/var/pkg/db`, not in the installer's
 records (4.4).
 
 The packages are downloaded from the package store named by `/etc/pkg.conf` of
 the new system (the public store when it names none). The installer
 therefore needs the network for this, as it does for the release.
 
-`pkg` keeps what it downloads (the `INDEX` and each package file) in the new
-root's `/var/pkg/cache/ARCH/`. When `pkg` has succeeded, the helper unlinks the
+`sysinst` keeps what it downloads (the `INDEX` and each package file) in the new
+root's `/var/pkg/cache/ARCH/`. When `sysinst` has succeeded, the helper unlinks the
 regular files directly in each directory of `/var/pkg/cache` (the directories
 stay), so the new system does not carry the downloaded files, a package file
 such as Chromium's being about 200 MiB. The cleaning is bounded (at most 16
@@ -320,19 +321,19 @@ are built from the identity just read, not from a child's output.
 | 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` a new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
 | 5 | `mount` | mount the root on `/run/installer-helper/target`, `nosuid`, `nodev` |
 | 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel and logo into `/boot`, checked against the index |
-| 7 | `packages` | the default packages (2.5): `/usr/sbin/pkg -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log, then the downloaded files in the new root's `/var/pkg/cache` removed (2.5); nothing to do when there are none or the person switched them off |
+| 7 | `packages` | the default packages (2.5): `/sbin/sysinst -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log, then the downloaded files in the new root's `/var/pkg/cache` removed (2.5); nothing to do when there are none or the person switched them off |
 | 8 | `settings` | accounts, hostname, swap file, sshd, records |
 | 9 | `sync` | unmount and synchronize the root |
 | 10 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
 | 11 | `finish` | unmount the ESP; write the boot entry (section 6) |
 
 A failure stops at its step with nothing left mounted and nothing rolled back.
-That includes the `packages` step: if `pkg` exits with a non-zero status (no
+That includes the `packages` step: if `sysinst` exits with a non-zero status (no
 network, a package missing from the index, a checksum that does not match, no
 room), cannot run, or takes longer than two hours, the installation stops with
-`FAIL packages` and `pkg`'s last line of output, and the Failure screen names
+`FAIL packages` and `sysinst`'s last line of output, and the Failure screen names
 the step; the packages are not retried and the installation is not completed
-without them. A cancellation ends `pkg` at once. The settings file is read in
+without them. A cancellation ends `sysinst` at once. The settings file is read in
 the `check` step, so a bad one stops the installation before anything is
 written.
 Because `zedbsd.cfg` is written last, a target whose `esp` step did not finish

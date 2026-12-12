@@ -1,5 +1,5 @@
 program /sbin/sysinst
-argv list-upgrade
+argv list -u
 title Check for zedBSD updates
 title.ja zedBSD のアップデートを確認
 message Check available system updates from the release server.
