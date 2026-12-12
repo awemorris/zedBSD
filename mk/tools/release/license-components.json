@@ -1,5 +1,5 @@
 {
- "comment": "ws129-p002: the components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (the user must decide) or decided (the user decided; decision: the date and source).",
+ "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
  "components": [
   {
    "id": "zedbsd",
@@ -144,7 +144,7 @@
    "paths": [
     "userland/desktop/ime/dict/"
    ],
-   "note": "Under the project's license file (ws095 D1)."
+   "note": "Under the project's license file."
   },
   {
    "id": "ime-dict-skk",
@@ -157,7 +157,7 @@
    "paths": [
     "userland/desktop/ime/skk-dict/"
    ],
-   "note": "Under the project's license file (ws095 D1); no entry is copied from SKK-JISYO.L."
+   "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
   },
   {
    "id": "openssl",
@@ -453,7 +453,7 @@
     "/usr/share/licenses/gtk4/COPYING"
    ],
    "paths": [],
-   "note": "LGPL: outside the release image; adding it needs the user's decision (the guardrail keeps GPL-family code out).",
+   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
    "status": "decision"
   },
   {
@@ -467,7 +467,7 @@
     "/usr/share/licenses/glib/COPYING"
    ],
    "paths": [],
-   "note": "LGPL: outside the release image; adding it needs the user's decision (the guardrail keeps GPL-family code out).",
+   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
    "status": "decision"
   },
   {
@@ -481,7 +481,7 @@
     "/usr/share/licenses/pango/COPYING"
    ],
    "paths": [],
-   "note": "LGPL: outside the release image; adding it needs the user's decision (the guardrail keeps GPL-family code out).",
+   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
    "status": "decision"
   },
   {
@@ -493,7 +493,7 @@
    "version": "ext:cairo",
    "notices": [],
    "paths": [],
-   "note": "Its license files are chosen by the package's Makefile; LGPL: outside the release image; adding it needs the user's decision (the guardrail keeps GPL-family code out).",
+   "note": "Its license files are chosen by the package's Makefile; LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
    "status": "decision"
   },
   {
@@ -507,7 +507,7 @@
     "/usr/share/licenses/fribidi/COPYING"
    ],
    "paths": [],
-   "note": "LGPL: outside the release image; adding it needs the user's decision (the guardrail keeps GPL-family code out).",
+   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
    "status": "decision"
   },
   {
@@ -521,7 +521,7 @@
     "/usr/share/licenses/gdk-pixbuf/COPYING"
    ],
    "paths": [],
-   "note": "LGPL: outside the release image; adding it needs the user's decision (the guardrail keeps GPL-family code out).",
+   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
    "status": "decision"
   },
   {
@@ -706,7 +706,7 @@
     "/usr/share/licenses/ffmpeg/LICENSE.md"
    ],
    "paths": [],
-   "note": "LGPL 2.1 or later as built (no --enable-gpl, --enable-version3 or --enable-nonfree; configure must report it). Shared libraries, so they can be replaced. In the image by the user's decision of 2026-10-05 (WS122: libavcodec and a simple player in beta 1); the corresponding source is the upstream tarball with no patches and the configure options in the package Makefile.",
+   "note": "LGPL 2.1 or later as built (no --enable-gpl, --enable-version3 or --enable-nonfree; configure must report it). Shared libraries, so they can be replaced. In the image together with a simple player; the corresponding source is the upstream tarball with no patches and the configure options in the package Makefile.",
    "status": "decided",
    "decision": "2026-10-05 user (WS122): libavcodec in the image from beta 1, with a simple player"
   }

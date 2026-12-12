@@ -86,8 +86,8 @@ BOARD_VARIANTS = {
 }
 
 # The names the Packages menu gives the directories of userland/packages
-# (WS193: the menu is built from the directories the packages are in, so a
-# new directory needs no change here; one without a name here is shown
+# (the menu is built from the directories the packages are in, so a new
+# directory needs no change here; one without a name here is shown
 # capitalized).
 PACKAGE_LABELS = {
     "lang": "Languages",
@@ -100,9 +100,8 @@ PACKAGE_LABELS = {
     "security": "Security",
 }
 
-# The CPUs and the boards each one boots on (2026-10-09 user, WS193; i386
-# with the PC-9800 and the PC/AT, 2026-10-14 user, WS232): the platform each
-# pair builds.  Choosing a CPU selects its first board; a CPU with more than
+# The CPUs and the boards each one boots on (i386 has both the PC-9800 and the
+# PC/AT): the platform each pair builds.  Choosing a CPU selects its first board; a CPU with more than
 # one board offers them under Board.  Another platform read from a config.mk
 # is kept as it is and shown as the current one.
 MENU_CPUS = [
@@ -120,24 +119,17 @@ MENU_CPUS = [
 # The user programs' groups the Base, Desktop and Firmware menus select
 # from.  The test programs, the X11 programs other than Retro's, the disk
 # layout (Variant), the kernel's options, the test hooks and Noct's GPU
-# accelerator are not in the menu (2026-10-09 user: "menu から外す",
-# "X11とTestsはメニューから削除し、直接記述のみにする"): they are set in
-# config.mk by hand, and the values a config.mk holds are read and written
-# back as they are.
+# accelerator are not in the menu: they are set in config.mk by hand, and the
+# values a config.mk holds are read and written back as they are.
 BASE_GROUPS = ("base", "comp")
 DESKTOP_GROUPS = ("desktop",)
 FIRMWARE_GROUPS = ("firmware",)
 
-# The Retro menu, on every CPU (2026-10-14 user, WS232: "アーキにかかわらず
-# menuconfigのトップにRetroというメニューを追加して、Xzed, zwm, zshell, zterm
-# を追加してほしいです。"), the main menu's entry right after Base (2026-10-14
-# user: "Retroが一番上に来てます。Baseの下にしてください。", "全部の CPU で
-# Base の下"): these X11 programs by name, in this order, each shown as its
-# command's name.
+# The Retro menu, on every CPU, is the main menu's entry right after Base:
+# these X11 programs by name, in this order, each shown as its command's name.
 RETRO_PROGRAMS = ("Xzed", "zwm", "zshell", "zterm")
 
-# The boards the Desktop (Keiland, Vulkan, Wayland) is not built for
-# (2026-10-14 user, WS232: "i386 では Desktop を自動で外す"): on them the
+# The boards the Desktop (Keiland, Vulkan, Wayland) is not built for: on them the
 # menu offers no Desktop and writes none of its programs, nor a program that
 # needs one of them, as config/ci/config-pc98.mk has only Retro and Base.
 # As with any selection that does not build for the target, the menu keeps
@@ -292,9 +284,8 @@ def driver_firmware(values: dict[str, object], platform: str) -> set[str]:
 
 
 def follow_driver_firmware(values: dict[str, object], before: set[str]) -> None:
-    """Brings the Firmware selection in line with the drivers after a change
-    (2026-10-14 user, WS232 p004): a package the drivers needed before and
-    no longer need is taken out, and every package they need now is in.  A
+    """Brings the Firmware selection in line with the drivers after a change: a package the
+    drivers needed before and no longer need is taken out, and every package they need now is in.  A
     package chosen in the Firmware menu that no driver needed is kept."""
     after = driver_firmware(values, str(values["ZEDBSD_PLATFORM"]))
     programs = values.setdefault("ZEDBSD_USER_PROGRAMS", set())
@@ -323,7 +314,7 @@ def driver_groups(platform: str) -> list[tuple[str, list[list[str]]]]:
     """The functional categories on a platform, each containing its driver
     rows.  config/drivers/menu.list places every bus driver, the same on
     every CPU; Platform holds the architecture catalogs' drivers of this
-    platform alone (2026-10-14 user, WS232 p004)."""
+    platform alone."""
     board = {row[0] for path in architecture_files()
              for row in read_rows(path, 6) if row[0] != "-"}
     catalog = {row[0]: row for row in driver_rows()}
@@ -348,7 +339,7 @@ def driver_groups(platform: str) -> list[tuple[str, list[list[str]]]]:
 
 
 def defaults() -> dict[str, object]:
-    # amd64 is the default target (2026-09-29 user decision): the default image
+    # amd64 is the default target: the default image
     # is the one that starts the desktop.
     values: dict[str, object] = {
         "ZEDBSD_PLATFORM": "amd64",
@@ -876,7 +867,7 @@ def user_program_rows() -> list[list[str]]:
     return rows
 
 
-# Firmware licenses (plan/ws233/phase002/phase.md).  The build fetches a
+# Firmware licenses.  The build fetches a
 # firmware package only after its license is accepted once; make records the
 # acceptance and asks on its standard input, which this menu cannot give it,
 # so the menu asks first, in a screen of its own, through the same script.
@@ -1191,7 +1182,7 @@ def draw_progress(screen, values: dict[str, object], done: int, total: int,
 
 def build_boot_image(screen, values: dict[str, object], output: Path) -> None:
     """Saves the configuration and builds the boot image with as many jobs as
-    the machine has processors (2026-10-09 user: this menu only), showing a
+    the machine has processors (this menu only), showing a
     progress bar and the target being built."""
     answer = choose(screen, "Build boot image: are you sure?",
                     ["Yes", "No"], target_label(values))
