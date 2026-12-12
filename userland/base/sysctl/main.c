@@ -486,6 +486,8 @@ set_name(
 		/* Only a 32-bit value fits a switch. */
 		if (parsed > 0xffffffffULL)
 			return EINVAL;
+
+		/* Writes the 32-bit value to the switch. */
 		switch_value = (uint32_t)parsed;
 		error = sysctlbyname(name, NULL, NULL, &switch_value, sizeof(switch_value));
 		if (error != 0)
@@ -874,8 +876,12 @@ show_tcpstats(
 		copied = header->struct_size;
 		if (copied > sizeof(header_copy))
 			copied = sizeof(header_copy);
+
+		/* Keeps the copy within what the buffer holds. */
 		if (copied > length)
 			copied = length;
+
+		/* Reads the header from the copy. */
 		memcpy(&header_copy, buffer, copied);
 		header = &header_copy;
 	}
@@ -921,6 +927,8 @@ show_tcpstats(
 	copied = header->element_size;
 	if (copied > sizeof(entry_copy))
 		copied = sizeof(entry_copy);
+
+	/* Prints each entry of the table. */
 	for (index = 0; index < header->count; index++) {
 		memset(&entry_copy, 0, sizeof(entry_copy));
 		memcpy(&entry_copy, buffer + header->struct_size + (size_t)index * header->element_size, copied);
@@ -961,6 +969,8 @@ show_tcpstats(
 			cc_name = "cubic";
 		else if (entry->cc == TCP_STATS_CC_BBR)
 			cc_name = "bbr";
+
+		/* Prints the congestion control state when the entry has it. */
 		if ((entry->features & TCP_STATS_HAVE_CC) != 0) {
 			printf(" cc=%s cubic_w_max_kb=%u cubic_k_ms=%u cwnd_state=0x%x", cc_name, entry->cubic_w_max_kb,
 			       entry->cubic_k_ms, entry->cwnd_state);

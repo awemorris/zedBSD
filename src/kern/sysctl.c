@@ -1207,6 +1207,8 @@ sysctl_tcp_switch(
 		/* A whole value. */
 		if (newlen != sizeof(value))
 			return EINVAL;
+
+		/* Copies the new value in and applies it. */
 		kern_memcpy(&value, newp, sizeof(value));
 		error = tcp_switch_set((unsigned)name, value);
 		if (error != 0)
@@ -1217,6 +1219,8 @@ sysctl_tcp_switch(
 	error = tcp_switch_get((unsigned)name, &current);
 	if (error != 0)
 		return error;
+
+	/* Copies the value out. */
 	value = current;
 	error = sysctl_output(oldp, oldlenp, &value, sizeof(value));
 	if (error != 0)
@@ -1255,6 +1259,8 @@ sysctl_tcp_test_loss(
 		/* A whole rule. */
 		if (newlen != sizeof(rule))
 			return EINVAL;
+
+		/* Copies the new rule in and applies it. */
 		kern_memcpy(&rule, newp, sizeof(rule));
 		error = tcp_test_loss_set(&rule);
 		if (error != 0)

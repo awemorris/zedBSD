@@ -148,8 +148,12 @@ net_device_running(
 	/* Whether the model says the device is live. */
 	if (device == &wired)
 		return wired_live;
+
+	/* The second wired device's state. */
 	if (device == &wired_second)
 		return wired_second_live;
+
+	/* The wireless device's state. */
 	if (device == &wlan)
 		return wlan_live;
 
