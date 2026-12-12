@@ -160,32 +160,6 @@
    "note": "Under the project's license file (ws095 D1); no entry is copied from SKK-JISYO.L."
   },
   {
-   "id": "clang",
-   "name": "Clang, LLD, LLDB and LLVM tools",
-   "when": "program:clang",
-   "license": "Apache-2.0 WITH LLVM-exception",
-   "upstream": "LLVM project",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/clang/LICENSE.TXT"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libcxx",
-   "name": "libc++ and libc++abi",
-   "when": "program:libcxx",
-   "license": "Apache-2.0 WITH LLVM-exception",
-   "upstream": "LLVM project",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/libcxx/LICENSE.TXT"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
    "id": "openssl",
    "name": "OpenSSL",
    "when": "program:openssl",
