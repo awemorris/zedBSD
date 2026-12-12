@@ -379,6 +379,11 @@ static const char *const text_struct[] = {
 	"agg A4 size 24 align 8",
 	"agg A5 size 8 align 4 leaves 0:i32 4:f32",
 	"agg A6 size 8 align 4 leaves 0:i32 4:i32",
+	"agg A7 size 3 align 1 leaves 0:i8 1:i8 2:i8",
+	"agg A8 size 5 align 1 leaves 0:i8 1:i8 2:i8 3:i8 4:i8",
+	"agg A9 size 6 align 2 leaves 0:i16 2:i16 4:i16",
+	"agg A10 size 12 align 1 leaves 0:i8 1:i8 2:i8 3:i8 4:i8 5:i8 6:i8 7:i8 8:i8 9:i8 10:i8 11:i8",
+	"agg A11 size 7 align 1 leaves 0:i8 1:i32 5:i16",
 	"func $take global (blk A0 s0, blk A1 s1, blk A2 s2, blk A3 s3, blk A4 s4, blk A5 s5, i32 v1) -> i64 {",
 	"  slot s0 size 16 align 8 taken",
 	"  slot s1 size 16 align 8 taken",
@@ -524,6 +529,153 @@ static const char *const text_struct[] = {
 	"  store.f32 [v2+4], v4 align 4",
 	"  ret v2",
 	"}",
+	"func $take_odd global (blk A7 s0, blk A8 s1, blk A9 s2, blk A10 s3) -> i64 {",
+	"  slot s0 size 3 align 1 taken",
+	"  slot s1 size 5 align 1 taken",
+	"  slot s2 size 6 align 2 taken",
+	"  slot s3 size 12 align 1 taken",
+	"b0:",
+	"  v1 = slotaddr s0",
+	"  v2 = load.i8 [v1+0] align 1",
+	"  v3 = load.i8 [v1+1] align 1",
+	"  v4 = load.i8 [v1+2] align 1",
+	"  v5 = zext.i64.i8 v2",
+	"  v6 = zext.i64.i8 v3",
+	"  v7 = zext.i64.i8 v4",
+	"  v8 = mul.i64 v6, 3",
+	"  v9 = mul.i64 v7, 5",
+	"  v10 = add.i64 v5, v8",
+	"  v11 = add.i64 v10, v9",
+	"  v12 = slotaddr s1",
+	"  v13 = load.i8 [v12+0] align 1",
+	"  v14 = load.i8 [v12+4] align 1",
+	"  v15 = zext.i64.i8 v13",
+	"  v16 = zext.i64.i8 v14",
+	"  v17 = mul.i64 v15, 7",
+	"  v18 = mul.i64 v16, 11",
+	"  v19 = add.i64 v11, v17",
+	"  v20 = add.i64 v19, v18",
+	"  v21 = slotaddr s2",
+	"  v22 = load.i16 [v21+0] align 2",
+	"  v23 = load.i16 [v21+2] align 2",
+	"  v24 = load.i16 [v21+4] align 2",
+	"  v25 = sext.i64.i16 v22",
+	"  v26 = sext.i64.i16 v23",
+	"  v27 = sext.i64.i16 v24",
+	"  v28 = mul.i64 v25, 13",
+	"  v29 = mul.i64 v26, 17",
+	"  v30 = mul.i64 v27, 19",
+	"  v31 = add.i64 v20, v28",
+	"  v32 = add.i64 v31, v29",
+	"  v33 = add.i64 v32, v30",
+	"  v34 = slotaddr s3",
+	"  v35 = load.i8 [v34+0] align 1",
+	"  v36 = load.i8 [v34+7] align 1",
+	"  v37 = load.i8 [v34+8] align 1",
+	"  v38 = load.i8 [v34+11] align 1",
+	"  v39 = zext.i64.i8 v35",
+	"  v40 = zext.i64.i8 v36",
+	"  v41 = zext.i64.i8 v37",
+	"  v42 = zext.i64.i8 v38",
+	"  v43 = mul.i64 v39, 23",
+	"  v44 = mul.i64 v40, 29",
+	"  v45 = mul.i64 v41, 31",
+	"  v46 = mul.i64 v42, 37",
+	"  v47 = add.i64 v33, v43",
+	"  v48 = add.i64 v47, v44",
+	"  v49 = add.i64 v48, v45",
+	"  v50 = add.i64 v49, v46",
+	"  ret v50",
+	"}",
+	"func $ret_c3 global (i64 v1) -> blk A7 {",
+	"  slot s0 size 3 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = trunc.i8.i64 v1",
+	"  store.i8 [v2+0], v3 align 1",
+	"  v4 = add.i64 v1, 1",
+	"  v5 = trunc.i8.i64 v4",
+	"  store.i8 [v2+1], v5 align 1",
+	"  v6 = add.i64 v1, 2",
+	"  v7 = trunc.i8.i64 v6",
+	"  store.i8 [v2+2], v7 align 1",
+	"  ret v2",
+	"}",
+	"func $ret_c5 global (i64 v1) -> blk A8 {",
+	"  slot s0 size 5 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = trunc.i8.i64 v1",
+	"  store.i8 [v2+0], v3 align 1",
+	"  v4 = add.i64 v1, 4",
+	"  v5 = trunc.i8.i64 v4",
+	"  store.i8 [v2+4], v5 align 1",
+	"  ret v2",
+	"}",
+	"func $ret_c6 global (i64 v1) -> blk A9 {",
+	"  slot s0 size 6 align 2 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = trunc.i16.i64 v1",
+	"  store.i16 [v2+0], v3 align 2",
+	"  v4 = mul.i64 v1, 3",
+	"  v5 = trunc.i16.i64 v4",
+	"  store.i16 [v2+2], v5 align 2",
+	"  v6 = mul.i64 v1, 5",
+	"  v7 = trunc.i16.i64 v6",
+	"  store.i16 [v2+4], v7 align 2",
+	"  ret v2",
+	"}",
+	"func $ret_c12 global (i64 v1) -> blk A10 {",
+	"  slot s0 size 12 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = trunc.i8.i64 v1",
+	"  store.i8 [v2+0], v3 align 1",
+	"  v4 = add.i64 v1, 7",
+	"  v5 = trunc.i8.i64 v4",
+	"  store.i8 [v2+7], v5 align 1",
+	"  v6 = add.i64 v1, 8",
+	"  v7 = trunc.i8.i64 v6",
+	"  store.i8 [v2+8], v7 align 1",
+	"  v8 = add.i64 v1, 11",
+	"  v9 = trunc.i8.i64 v8",
+	"  store.i8 [v2+11], v9 align 1",
+	"  ret v2",
+	"}",
+	"func $take_packed global (blk A11 s0, i32 v1) -> i64 {",
+	"  slot s0 size 7 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = load.i8 [v2+0] align 1",
+	"  v4 = load.i32 [v2+1] align 1",
+	"  v5 = load.i16 [v2+5] align 1",
+	"  v6 = sext.i64.i8 v3",
+	"  v7 = sext.i64.i32 v4",
+	"  v8 = sext.i64.i16 v5",
+	"  v9 = mul.i64 v7, 2",
+	"  v10 = mul.i64 v8, 3",
+	"  v11 = sext.i64.i32 v1",
+	"  v12 = mul.i64 v11, 4",
+	"  v13 = add.i64 v6, v9",
+	"  v14 = add.i64 v13, v10",
+	"  v15 = add.i64 v14, v12",
+	"  ret v15",
+	"}",
+	"func $ret_packed global (i64 v1) -> blk A11 {",
+	"  slot s0 size 7 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = trunc.i8.i64 v1",
+	"  store.i8 [v2+0], v3 align 1",
+	"  v4 = mul.i64 v1, 10",
+	"  v5 = trunc.i32.i64 v4",
+	"  store.i32 [v2+1], v5 align 1",
+	"  v6 = mul.i64 v1, 100",
+	"  v7 = trunc.i16.i64 v6",
+	"  store.i16 [v2+5], v7 align 1",
+	"  ret v2",
+	"}",
 	"func $main global () -> i32 {",
 	"  slot s0 size 16 align 8 taken",
 	"  slot s1 size 16 align 8 taken",
@@ -534,6 +686,11 @@ static const char *const text_struct[] = {
 	"  slot s6 size 8 align 4 taken",
 	"  slot s7 size 16 align 8 taken",
 	"  slot s8 size 24 align 8 taken",
+	"  slot s9 size 3 align 1 taken",
+	"  slot s10 size 5 align 1 taken",
+	"  slot s11 size 6 align 2 taken",
+	"  slot s12 size 12 align 1 taken",
+	"  slot s13 size 7 align 1 taken",
 	"b0:",
 	"  v1 = slotaddr s0",
 	"  v2 = slotaddr s1",
@@ -607,6 +764,80 @@ static const char *const text_struct[] = {
 	"  v36 = fptosi.i64.f32 v35",
 	"  call.void $show(i64 v34)",
 	"  call.void $show(i64 v36)",
+	"  v50 = slotaddr s9",
+	"  v51 = slotaddr s10",
+	"  v52 = slotaddr s11",
+	"  v53 = slotaddr s12",
+	"  store.i8 [v50+0], 2 align 1",
+	"  store.i8 [v50+1], 3 align 1",
+	"  store.i8 [v50+2], 4 align 1",
+	"  store.i8 [v51+0], 5 align 1",
+	"  store.i8 [v51+4], 6 align 1",
+	"  store.i16 [v52+0], -7 align 2",
+	"  store.i16 [v52+2], 8 align 2",
+	"  store.i16 [v52+4], -9 align 2",
+	"  store.i8 [v53+0], 10 align 1",
+	"  store.i8 [v53+7], 11 align 1",
+	"  store.i8 [v53+8], 12 align 1",
+	"  store.i8 [v53+11], 13 align 1",
+	"  v54 = call.i64 $take_odd(blk A7 v50, blk A8 v51, blk A9 v52, blk A10 v53)",
+	"  call.void $show(i64 v54)",
+	"  call.blk $ret_c3(i64 100) ret A7 [v50]",
+	"  v55 = load.i8 [v50+0] align 1",
+	"  v56 = load.i8 [v50+1] align 1",
+	"  v57 = load.i8 [v50+2] align 1",
+	"  v58 = zext.i64.i8 v55",
+	"  v59 = zext.i64.i8 v56",
+	"  v60 = zext.i64.i8 v57",
+	"  call.void $show(i64 v58)",
+	"  call.void $show(i64 v59)",
+	"  call.void $show(i64 v60)",
+	"  call.blk $ret_c5(i64 20) ret A8 [v51]",
+	"  v61 = load.i8 [v51+0] align 1",
+	"  v62 = load.i8 [v51+4] align 1",
+	"  v63 = zext.i64.i8 v61",
+	"  v64 = zext.i64.i8 v62",
+	"  call.void $show(i64 v63)",
+	"  call.void $show(i64 v64)",
+	"  call.blk $ret_c6(i64 1000) ret A9 [v52]",
+	"  v65 = load.i16 [v52+0] align 2",
+	"  v66 = load.i16 [v52+2] align 2",
+	"  v67 = load.i16 [v52+4] align 2",
+	"  v68 = zext.i64.i16 v65",
+	"  v69 = zext.i64.i16 v66",
+	"  v70 = zext.i64.i16 v67",
+	"  call.void $show(i64 v68)",
+	"  call.void $show(i64 v69)",
+	"  call.void $show(i64 v70)",
+	"  call.blk $ret_c12(i64 50) ret A10 [v53]",
+	"  v71 = load.i8 [v53+0] align 1",
+	"  v72 = load.i8 [v53+7] align 1",
+	"  v73 = load.i8 [v53+8] align 1",
+	"  v74 = load.i8 [v53+11] align 1",
+	"  v75 = zext.i64.i8 v71",
+	"  v76 = zext.i64.i8 v72",
+	"  v77 = zext.i64.i8 v73",
+	"  v78 = zext.i64.i8 v74",
+	"  call.void $show(i64 v75)",
+	"  call.void $show(i64 v76)",
+	"  call.void $show(i64 v77)",
+	"  call.void $show(i64 v78)",
+	"  v80 = slotaddr s13",
+	"  store.i8 [v80+0], -3 align 1",
+	"  store.i32 [v80+1], 100000 align 1",
+	"  store.i16 [v80+5], -200 align 1",
+	"  v81 = call.i64 $take_packed(blk A11 v80, i32 -9)",
+	"  call.void $show(i64 v81)",
+	"  call.blk $ret_packed(i64 7) ret A11 [v80]",
+	"  v82 = load.i8 [v80+0] align 1",
+	"  v83 = load.i32 [v80+1] align 1",
+	"  v84 = load.i16 [v80+5] align 1",
+	"  v85 = zext.i64.i8 v82",
+	"  v86 = zext.i64.i32 v83",
+	"  v87 = zext.i64.i16 v84",
+	"  call.void $show(i64 v85)",
+	"  call.void $show(i64 v86)",
+	"  call.void $show(i64 v87)",
 	"  ret 0",
 	"}",
 	NULL
@@ -1033,6 +1264,18 @@ static const char *const text_struct_host[] = {
 	"agg A4 size 24 align 8",
 	"agg A5 size 8 align 4 leaves 0:i32 4:f32",
 	"agg A6 size 8 align 4 leaves 0:i32 4:i32",
+	"agg A7 size 3 align 1 leaves 0:i8 1:i8 2:i8",
+	"agg A8 size 5 align 1 leaves 0:i8 1:i8 2:i8 3:i8 4:i8",
+	"agg A9 size 6 align 2 leaves 0:i16 2:i16 4:i16",
+	"agg A10 size 12 align 1 leaves 0:i8 1:i8 2:i8 3:i8 4:i8 5:i8 6:i8 7:i8 8:i8 9:i8 10:i8 11:i8",
+	"declare func $host_take_odd",
+	"declare func $host_make_c3",
+	"declare func $host_make_c5",
+	"declare func $host_make_c6",
+	"declare func $host_make_c12",
+	"agg A11 size 7 align 1 leaves 0:i8 1:i32 5:i16",
+	"declare func $host_take_packed",
+	"declare func $host_make_packed",
 	"declare func $host_take_structs",
 	"declare func $host_make_pair",
 	"declare func $host_make_mixed",
@@ -1153,6 +1396,144 @@ static const char *const text_struct_host[] = {
 	"  v49 = add.i64 v48, v44",
 	"  v50 = add.i64 v49, v45",
 	"  ret v50",
+	"}",
+	"func $call_odd global (i64 v1) -> i64 {",
+	"  slot s0 size 3 align 1 taken",
+	"  slot s1 size 5 align 1 taken",
+	"  slot s2 size 6 align 2 taken",
+	"  slot s3 size 12 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = slotaddr s1",
+	"  v4 = slotaddr s2",
+	"  v5 = slotaddr s3",
+	"  v6 = trunc.i8.i64 v1",
+	"  store.i8 [v2+0], v6 align 1",
+	"  v7 = add.i64 v1, 1",
+	"  v8 = trunc.i8.i64 v7",
+	"  store.i8 [v2+1], v8 align 1",
+	"  v9 = add.i64 v1, 2",
+	"  v10 = trunc.i8.i64 v9",
+	"  store.i8 [v2+2], v10 align 1",
+	"  v11 = add.i64 v1, 3",
+	"  v12 = trunc.i8.i64 v11",
+	"  store.i8 [v3+0], v12 align 1",
+	"  v13 = add.i64 v1, 4",
+	"  v14 = trunc.i8.i64 v13",
+	"  store.i8 [v3+1], v14 align 1",
+	"  v15 = add.i64 v1, 5",
+	"  v16 = trunc.i8.i64 v15",
+	"  store.i8 [v3+2], v16 align 1",
+	"  v17 = add.i64 v1, 6",
+	"  v18 = trunc.i8.i64 v17",
+	"  store.i8 [v3+3], v18 align 1",
+	"  v19 = add.i64 v1, 7",
+	"  v20 = trunc.i8.i64 v19",
+	"  store.i8 [v3+4], v20 align 1",
+	"  v21 = trunc.i16.i64 v1",
+	"  store.i16 [v4+0], v21 align 2",
+	"  v22 = mul.i64 v1, 3",
+	"  v23 = trunc.i16.i64 v22",
+	"  store.i16 [v4+2], v23 align 2",
+	"  v24 = mul.i64 v1, 5",
+	"  v25 = trunc.i16.i64 v24",
+	"  store.i16 [v4+4], v25 align 2",
+	"  v26 = copy.i64 0",
+	"  br b1",
+	"b1:",
+	"  v27 = icmp.slt.i64 v26, 12",
+	"  cbr v27, b2, b3",
+	"b2:",
+	"  v28 = add.i64 v5, v26",
+	"  v29 = mul.i64 v26, 3",
+	"  v30 = add.i64 v29, v1",
+	"  v31 = trunc.i8.i64 v30",
+	"  store.i8 [v28+0], v31 align 1",
+	"  v26 = add.i64 v26, 1",
+	"  br b1",
+	"b3:",
+	"  v32 = call.i64 $host_take_odd(blk A7 v2, blk A8 v3, blk A9 v4, blk A10 v5)",
+	"  ret v32",
+	"}",
+	"func $call_make_odd global (i64 v1) -> i64 {",
+	"  slot s0 size 3 align 1 taken",
+	"  slot s1 size 5 align 1 taken",
+	"  slot s2 size 6 align 2 taken",
+	"  slot s3 size 12 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = slotaddr s1",
+	"  v4 = slotaddr s2",
+	"  v5 = slotaddr s3",
+	"  call.blk $host_make_c3(i64 v1) ret A7 [v2]",
+	"  call.blk $host_make_c5(i64 v1) ret A8 [v3]",
+	"  call.blk $host_make_c6(i64 v1) ret A9 [v4]",
+	"  call.blk $host_make_c12(i64 v1) ret A10 [v5]",
+	"  v6 = load.i8 [v2+0] align 1",
+	"  v7 = load.i8 [v2+2] align 1",
+	"  v8 = load.i8 [v3+0] align 1",
+	"  v9 = load.i8 [v3+4] align 1",
+	"  v10 = load.i16 [v4+0] align 2",
+	"  v11 = load.i16 [v4+4] align 2",
+	"  v12 = load.i8 [v5+0] align 1",
+	"  v13 = load.i8 [v5+7] align 1",
+	"  v14 = load.i8 [v5+11] align 1",
+	"  v15 = zext.i64.i8 v6",
+	"  v16 = zext.i64.i8 v7",
+	"  v17 = zext.i64.i8 v8",
+	"  v18 = zext.i64.i8 v9",
+	"  v19 = sext.i64.i16 v10",
+	"  v20 = sext.i64.i16 v11",
+	"  v21 = zext.i64.i8 v12",
+	"  v22 = zext.i64.i8 v13",
+	"  v23 = zext.i64.i8 v14",
+	"  v24 = mul.i64 v16, 3",
+	"  v25 = mul.i64 v17, 5",
+	"  v26 = mul.i64 v18, 7",
+	"  v27 = mul.i64 v19, 11",
+	"  v28 = mul.i64 v20, 13",
+	"  v29 = mul.i64 v21, 17",
+	"  v30 = mul.i64 v22, 19",
+	"  v31 = mul.i64 v23, 23",
+	"  v32 = add.i64 v15, v24",
+	"  v33 = add.i64 v32, v25",
+	"  v34 = add.i64 v33, v26",
+	"  v35 = add.i64 v34, v27",
+	"  v36 = add.i64 v35, v28",
+	"  v37 = add.i64 v36, v29",
+	"  v38 = add.i64 v37, v30",
+	"  v39 = add.i64 v38, v31",
+	"  ret v39",
+	"}",
+	"func $call_packed global (i64 v1) -> i64 {",
+	"  slot s0 size 7 align 1 taken",
+	"  slot s1 size 7 align 1 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  v3 = slotaddr s1",
+	"  v4 = trunc.i8.i64 v1",
+	"  store.i8 [v2+0], v4 align 1",
+	"  v5 = mul.i64 v1, 7",
+	"  v6 = trunc.i32.i64 v5",
+	"  store.i32 [v2+1], v6 align 1",
+	"  v7 = mul.i64 v1, 9",
+	"  v8 = trunc.i16.i64 v7",
+	"  store.i16 [v2+5], v8 align 1",
+	"  v9 = call.i64 $host_take_packed(blk A11 v2, i32 5)",
+	"  call.blk $host_make_packed(i64 v1) ret A11 [v3]",
+	"  v10 = load.i8 [v3+0] align 1",
+	"  v11 = load.i32 [v3+1] align 1",
+	"  v12 = load.i16 [v3+5] align 1",
+	"  v13 = sext.i64.i8 v10",
+	"  v14 = sext.i64.i32 v11",
+	"  v15 = sext.i64.i16 v12",
+	"  v16 = mul.i64 v14, 3",
+	"  v17 = mul.i64 v15, 5",
+	"  v18 = add.i64 v13, v16",
+	"  v19 = add.i64 v18, v17",
+	"  v20 = mul.i64 v9, 1000",
+	"  v21 = add.i64 v19, v20",
+	"  ret v21",
 	"}",
 	NULL
 };
@@ -1287,6 +1668,28 @@ static const char *const text_sse[] = {
 	"  v6 = add.i64 v5, v4",
 	"  ret v6",
 	"}",
+	"func $sse_reuse global (f64 v1, i32 v2, f32 v5) -> f64 {",
+	"b0:",
+	"  v3 = const.f64 0x4000000000000000",
+	"  v6 = const.f32 0x40400000",
+	"  v4 = copy.i32 0",
+	"  br b1",
+	"b1:",
+	"  v7 = icmp.slt.i32 v4, v2",
+	"  cbr v7, b2, b3",
+	"b2:",
+	"  v3 = fsub.f64 v1, v3",
+	"  v3 = fdiv.f64 v1, v3",
+	"  v6 = fsub.f32 v5, v6",
+	"  v6 = fadd.f32 v5, v6",
+	"  v6 = fmul.f32 v6, v5",
+	"  v4 = add.i32 v4, 1",
+	"  br b1",
+	"b3:",
+	"  v8 = fpext.f64.f32 v6",
+	"  v9 = fadd.f64 v3, v8",
+	"  ret v9",
+	"}",
 	"func $main global () -> i32 {",
 	"b0:",
 	"  v1 = const.f64 0x3ff0000000000000",
@@ -1308,6 +1711,14 @@ static const char *const text_sse[] = {
 	"  call.void $show_f32(f32 v14)",
 	"  v15 = call.i64 $sse_to_int(f64 v4, f32 v11)",
 	"  call.void $show(i64 v15)",
+	"  v16 = const.f64 0x4014000000000000",
+	"  v17 = const.f32 0x3fc00000",
+	"  v18 = call.f64 $sse_reuse(f64 v16, i32 0, f32 v17)",
+	"  call.void $show_f64(f64 v18)",
+	"  v19 = call.f64 $sse_reuse(f64 v16, i32 1, f32 v17)",
+	"  call.void $show_f64(f64 v19)",
+	"  v20 = call.f64 $sse_reuse(f64 v16, i32 7, f32 v17)",
+	"  call.void $show_f64(f64 v20)",
 	"  ret 0",
 	"}",
 	NULL
@@ -1435,6 +1846,33 @@ struct host_ints {
 	int32_t b;
 };
 
+/* A packed structure: a field that is not at a multiple of its alignment makes it travel in memory. */
+struct __attribute__((__packed__)) host_packed {
+	signed char a;
+	int32_t b;
+	short c;
+};
+
+/* Three bytes: passed in the low bytes of a register. */
+struct host_c3 {
+	signed char b[3];
+};
+
+/* Five bytes. */
+struct host_c5 {
+	signed char b[5];
+};
+
+/* Three shorts: six bytes. */
+struct host_c6 {
+	short s[3];
+};
+
+/* Twelve bytes: a full register and the low half of a second. */
+struct host_c12 {
+	signed char b[12];
+};
+
 /*
  * A host function that every kind of host function pointer can be made from,
  * to call generated code with the exact C types of its signature.
@@ -1460,6 +1898,14 @@ union host_function {
 	struct host_doubles (*ret_doubles)(int64_t);
 	struct host_big (*ret_big)(int64_t);
 	struct host_int_float (*ret_int_float)(int64_t);
+	int64_t (*take_packed)(struct host_packed, int32_t);
+	struct host_packed (*ret_packed)(int64_t);
+	int64_t (*take_odd)(struct host_c3, struct host_c5, struct host_c6, struct host_c12);
+	struct host_c3 (*ret_c3)(int64_t);
+	struct host_c5 (*ret_c5)(int64_t);
+	struct host_c6 (*ret_c6)(int64_t);
+	struct host_c12 (*ret_c12)(int64_t);
+	double (*sse_reuse)(double, int, float);
 	double (*sse_many)(double, double, double, double, double, double, double, double, double, double, float, int);
 	double (*sse_struct)(struct host_floats, struct host_doubles, float, double);
 	double (*sse_unary)(float, double);
@@ -1673,6 +2119,127 @@ host_make_int_float(
 	return result;
 }
 
+/* Takes four structures of odd sizes and returns a number that depends on every byte, weighted by position. */
+static int64_t
+host_take_odd(
+	struct host_c3 a,
+	struct host_c5 b,
+	struct host_c6 c,
+	struct host_c12 d)
+{
+	int64_t sum;
+	unsigned index;
+
+	sum = 0;
+	for (index = 0;
+	     index < 3;
+	     index++)
+		sum += (int64_t)(unsigned char)a.b[index] * (int64_t)(index + 1);
+
+	for (index = 0;
+	     index < 5;
+	     index++)
+		sum += (int64_t)(unsigned char)b.b[index] * (int64_t)(index + 4);
+
+	for (index = 0;
+	     index < 3;
+	     index++)
+		sum += (int64_t)c.s[index] * (int64_t)(index + 9);
+
+	for (index = 0;
+	     index < 12;
+	     index++)
+		sum += (int64_t)(unsigned char)d.b[index] * (int64_t)(index + 12);
+
+	return sum;
+}
+
+/* Takes a packed structure and an integer. */
+static int64_t
+host_take_packed(
+	struct host_packed packed,
+	int32_t value)
+{
+	return packed.a + 2 * (int64_t)packed.b + 3 * (int64_t)packed.c + 4 * (int64_t)value;
+}
+
+/* Makes a packed structure from a base value. */
+static struct host_packed
+host_make_packed(
+	int64_t value)
+{
+	struct host_packed result;
+
+	result.a = (signed char)value;
+	result.b = (int32_t)(value * 10);
+	result.c = (short)(value * 100);
+	return result;
+}
+
+/* Makes three bytes from a base value. */
+static struct host_c3
+host_make_c3(
+	int64_t value)
+{
+	struct host_c3 result;
+	unsigned index;
+
+	for (index = 0;
+	     index < 3;
+	     index++)
+		result.b[index] = (signed char)(value + (int64_t)index);
+
+	return result;
+}
+
+/* Makes five bytes. */
+static struct host_c5
+host_make_c5(
+	int64_t value)
+{
+	struct host_c5 result;
+	unsigned index;
+
+	for (index = 0;
+	     index < 5;
+	     index++)
+		result.b[index] = (signed char)(value + 2 * (int64_t)index);
+
+	return result;
+}
+
+/* Makes three shorts. */
+static struct host_c6
+host_make_c6(
+	int64_t value)
+{
+	struct host_c6 result;
+	unsigned index;
+
+	for (index = 0;
+	     index < 3;
+	     index++)
+		result.s[index] = (short)(value * (int64_t)(index + 1));
+
+	return result;
+}
+
+/* Makes twelve bytes. */
+static struct host_c12
+host_make_c12(
+	int64_t value)
+{
+	struct host_c12 result;
+	unsigned index;
+
+	for (index = 0;
+	     index < 12;
+	     index++)
+		result.b[index] = (signed char)(value + 3 * (int64_t)index);
+
+	return result;
+}
+
 /* Returns the address of a host function as an ordinary pointer. */
 static void *
 function_address(
@@ -1689,7 +2256,7 @@ function_address(
  * The host functions the loaded code may call by name, filled before the first
  * load.  The functions that print write to the captured text.
  */
-static struct x64run_import imports[24];
+static struct x64run_import imports[40];
 
 /* How many entries of imports are filled. */
 static size_t import_count;
@@ -1734,6 +2301,13 @@ fill_imports(void)
 	add_import("host_make_floats", (void (*)(void))host_make_floats);
 	add_import("host_make_doubles", (void (*)(void))host_make_doubles);
 	add_import("host_make_int_float", (void (*)(void))host_make_int_float);
+	add_import("host_take_odd", (void (*)(void))host_take_odd);
+	add_import("host_take_packed", (void (*)(void))host_take_packed);
+	add_import("host_make_packed", (void (*)(void))host_make_packed);
+	add_import("host_make_c3", (void (*)(void))host_make_c3);
+	add_import("host_make_c5", (void (*)(void))host_make_c5);
+	add_import("host_make_c6", (void (*)(void))host_make_c6);
+	add_import("host_make_c12", (void (*)(void))host_make_c12);
 	imports[import_count].name = "host_counter";
 	imports[import_count].address = &host_counter_variable;
 	import_count++;
@@ -2059,6 +2633,7 @@ compare_main(
 		printf("FAIL %s: the interpreter ended with status %d, exit %d\n", name, (int)outcome.status, outcome.exit_code);
 	}
 
+	CHECK(outcome.output.length > 0);
 	zc_buf_putc(&outcome.output, '\0');
 	if (expected != NULL)
 		expect_same_text(name, "the interpreter's text", (const char *)outcome.output.data, expected);
@@ -3596,6 +4171,50 @@ test_run_struct_by_value(void)
 				result = entry.take_stack(1, 2, 3, 4, 5, pair, 99, ints);
 				CHECK_I64(result, -69430885);
 			}
+
+			/* A packed structure goes to the stack: the fields are not aligned. */
+			entry.address = unit_symbol(&unit, "take_packed");
+			if (entry.address != NULL) {
+				struct host_packed packed;
+
+				packed.a = -3;
+				packed.b = 100000;
+				packed.c = -200;
+				result = entry.take_packed(packed, -9);
+
+				/* -3 + 200000 - 600 - 36. */
+				CHECK_I64(result, 199361);
+			}
+
+			/* Structures of 3, 5, 6 and 12 bytes: the pieces of a register that do not fill it. */
+			entry.address = unit_symbol(&unit, "take_odd");
+			if (entry.address != NULL) {
+				struct host_c3 c3;
+				struct host_c5 c5;
+				struct host_c6 c6;
+				struct host_c12 c12;
+
+				memset(&c3, 0, sizeof(c3));
+				memset(&c5, 0, sizeof(c5));
+				memset(&c6, 0, sizeof(c6));
+				memset(&c12, 0, sizeof(c12));
+				c3.b[0] = 2;
+				c3.b[1] = 3;
+				c3.b[2] = 4;
+				c5.b[0] = 5;
+				c5.b[4] = 6;
+				c6.s[0] = -7;
+				c6.s[1] = 8;
+				c6.s[2] = -9;
+				c12.b[0] = 10;
+				c12.b[7] = 11;
+				c12.b[8] = 12;
+				c12.b[11] = 13;
+				result = entry.take_odd(c3, c5, c6, c12);
+
+				/* 2 + 9 + 20, then 35 + 66, then -91 + 136 - 171, then 230 + 319 + 372 + 481. */
+				CHECK_I64(result, 1408);
+			}
 		}
 
 		unit_close(&unit);
@@ -3617,6 +4236,11 @@ test_run_struct_return(void)
 	struct host_doubles doubles;
 	struct host_big big;
 	struct host_int_float int_float;
+	struct host_c3 c3;
+	struct host_c5 c5;
+	struct host_c6 c6;
+	struct host_c12 c12;
+	struct host_packed packed;
 	struct host_pair host_pair_value;
 	struct host_mixed host_mixed_value;
 	struct host_floats host_floats_value;
@@ -3679,6 +4303,46 @@ test_run_struct_return(void)
 				CHECK_I64(big.c, host_big_value.c);
 			}
 
+			entry.address = unit_symbol(&unit, "ret_packed");
+			if (entry.address != NULL) {
+				packed = entry.ret_packed(7);
+				CHECK_I64(packed.a, 7);
+				CHECK_I64(packed.b, 70);
+				CHECK_I64(packed.c, 700);
+			}
+
+			entry.address = unit_symbol(&unit, "ret_c3");
+			if (entry.address != NULL) {
+				c3 = entry.ret_c3(100);
+				CHECK_I64(c3.b[0], 100);
+				CHECK_I64(c3.b[1], 101);
+				CHECK_I64(c3.b[2], 102);
+			}
+
+			entry.address = unit_symbol(&unit, "ret_c5");
+			if (entry.address != NULL) {
+				c5 = entry.ret_c5(20);
+				CHECK_I64(c5.b[0], 20);
+				CHECK_I64(c5.b[4], 24);
+			}
+
+			entry.address = unit_symbol(&unit, "ret_c6");
+			if (entry.address != NULL) {
+				c6 = entry.ret_c6(1000);
+				CHECK_I64(c6.s[0], 1000);
+				CHECK_I64(c6.s[1], 3000);
+				CHECK_I64(c6.s[2], 5000);
+			}
+
+			entry.address = unit_symbol(&unit, "ret_c12");
+			if (entry.address != NULL) {
+				c12 = entry.ret_c12(50);
+				CHECK_I64(c12.b[0], 50);
+				CHECK_I64(c12.b[7], 57);
+				CHECK_I64(c12.b[8], 58);
+				CHECK_I64(c12.b[11], 61);
+			}
+
 			entry.address = unit_symbol(&unit, "ret_if");
 			if (entry.address != NULL) {
 				int_float = entry.ret_int_float(-6);
@@ -3735,6 +4399,79 @@ test_run_struct_return(void)
 					g.b = (int32_t)(base + 7);
 					expected = host_take_structs(a, b, c, d, e, f, g, base * 11);
 					result = entry.i64_of_i64(base);
+					CHECK_I64(result, expected);
+				}
+			}
+
+			entry.address = unit_symbol(&unit, "call_odd");
+			if (entry.address != NULL) {
+				static const int64_t starts[3] = { 1, -3, 200 };
+				unsigned index;
+				unsigned byte;
+
+				for (index = 0;
+				     index < 3;
+				     index++) {
+					int64_t base;
+
+					base = starts[index];
+					for (byte = 0;
+					     byte < 3;
+					     byte++)
+						c3.b[byte] = (signed char)(base + (int64_t)byte);
+
+					for (byte = 0;
+					     byte < 5;
+					     byte++)
+						c5.b[byte] = (signed char)(base + 3 + (int64_t)byte);
+
+					c6.s[0] = (short)base;
+					c6.s[1] = (short)(base * 3);
+					c6.s[2] = (short)(base * 5);
+					for (byte = 0;
+					     byte < 12;
+					     byte++)
+						c12.b[byte] = (signed char)(base + 3 * (int64_t)byte);
+
+					expected = host_take_odd(c3, c5, c6, c12);
+					result = entry.i64_of_i64(base);
+					CHECK_I64(result, expected);
+				}
+			}
+
+			entry.address = unit_symbol(&unit, "call_packed");
+			if (entry.address != NULL) {
+				static const int64_t numbers[3] = { 4, -6, 77 };
+				unsigned index;
+
+				for (index = 0;
+				     index < 3;
+				     index++) {
+					packed.a = (signed char)numbers[index];
+					packed.b = (int32_t)(numbers[index] * 7);
+					packed.c = (short)(numbers[index] * 9);
+					expected = host_take_packed(packed, 5);
+					packed = host_make_packed(numbers[index]);
+					expected = packed.a + 3 * (int64_t)packed.b + 5 * (int64_t)packed.c + 1000 * expected;
+					result = entry.i64_of_i64(numbers[index]);
+					CHECK_I64(result, expected);
+				}
+			}
+
+			entry.address = unit_symbol(&unit, "call_make_odd");
+			if (entry.address != NULL) {
+				static const int64_t values[3] = { 9, -4, 120 };
+				unsigned index;
+
+				for (index = 0;
+				     index < 3;
+				     index++) {
+					c3 = host_make_c3(values[index]);
+					c5 = host_make_c5(values[index]);
+					c6 = host_make_c6(values[index]);
+					c12 = host_make_c12(values[index]);
+					expected = (int64_t)(unsigned char)c3.b[0] + 3 * (int64_t)(unsigned char)c3.b[2] + 5 * (int64_t)(unsigned char)c5.b[0] + 7 * (int64_t)(unsigned char)c5.b[4] + 11 * (int64_t)c6.s[0] + 13 * (int64_t)c6.s[2] + 17 * (int64_t)(unsigned char)c12.b[0] + 19 * (int64_t)(unsigned char)c12.b[7] + 23 * (int64_t)(unsigned char)c12.b[11];
+					result = entry.i64_of_i64(values[index]);
 					CHECK_I64(result, expected);
 				}
 			}
@@ -3892,6 +4629,39 @@ test_run_call_snprintf(void)
 	zc_buf_free(&text);
 }
 
+/*
+ * Assembles a text and tries to load it with the host imports: the load must
+ * fail with a message that has the given words, and leave no image behind.
+ */
+static void
+expect_load_failure(
+	const char *text,
+	const char *words)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	struct x64run_image image;
+	char message[256];
+	int status;
+
+	fill_imports();
+	zc_diag_init(&diag, "test_x64_run", stderr);
+	zc_obj_init(&obj, &zc_target_x86_64);
+	status = as_assemble("load.s", text, strlen(text), &zc_target_x86_64, &obj, &diag);
+	CHECK_I64(status, 0);
+	message[0] = '\0';
+	status = x64run_load(&obj, imports, import_count, &image, message, sizeof(message));
+	CHECK_I64(status, -1);
+	if (strstr(message, words) == NULL) {
+		check_failures++;
+		printf("FAIL load failure message \"%s\" lacks \"%s\"\n", message, words);
+	}
+
+	CHECK(image.base == NULL);
+	CHECK(image.section_address == NULL);
+	zc_obj_free(&obj);
+}
+
 /* Checks run import far: calls through the stubs to host functions anywhere in the address space, a data address through the table of addresses, and an absolute address in data. */
 static void
 test_run_import_far(void)
@@ -3899,9 +4669,17 @@ test_run_import_far(void)
 	struct zc_buf text;
 	struct unit unit;
 	union host_function entry;
+	const struct zc_obj_section *section;
+	size_t section_number;
 	int optimize;
 	int64_t result;
 	int64_t expected;
+
+	/* Loads that must fail: an import nobody provides, an absolute 32-bit reference to a host function, a type the loader does not apply, an address of the image that does not fit in 32 bits. */
+	expect_load_failure(".text\nf:\n\tcall nosuch@PLT\n\tret\n", "undefined symbol nosuch");
+	expect_load_failure(".text\nf:\n\tmovq $host_add3, %rax\n\tret\n", "absolute 32-bit reference to the import host_add3");
+	expect_load_failure(".text\nf:\n\tmovl $host_add3, %eax\n\tret\n", "unsupported relocation against host_add3");
+	expect_load_failure(".data\nd:\n\t.quad 0\n.text\nf:\n\tmovq $d, %rax\n\tret\n", "does not fit in 32 bits");
 
 	zc_buf_init(&text);
 	join_lines(&text, text_far);
@@ -3920,6 +4698,21 @@ test_run_import_far(void)
 				CHECK_I64(result, expected);
 				CHECK_I64(host_counter_variable, 105);
 			}
+
+			/* Only the sections that occupy memory at run time are loaded, each at its own place; a symbol that is not defined has no address. */
+			for (section_number = 1;
+			     section_number < unit.obj.sections.count;
+			     section_number++) {
+				section = zc_obj_section_at(&unit.obj, (uint32_t)section_number);
+				if ((section->flags & ZC_SHF_ALLOC) != 0)
+					CHECK(unit.image.section_address[section_number] != 0);
+				else
+					CHECK_U64(unit.image.section_address[section_number], 0);
+			}
+
+			CHECK(x64run_symbol(&unit.image, &unit.obj, "nosuch") == NULL);
+			CHECK(x64run_symbol(&unit.image, &unit.obj, "host_add3") == NULL);
+			CHECK(x64run_symbol(&unit.image, &unit.obj, "far") != NULL);
 
 			/* Everything the image holds, stubs and slots included, is within 2 GiB, so that its own displacements fit. */
 			CHECK(unit.image.size < ((size_t)1 << 31));
@@ -4040,6 +4833,32 @@ test_run_switch(void)
 	zc_buf_free(&text);
 }
 
+/* Works out what the function that reuses its result registers returns, with the host's own arithmetic. */
+static double
+sse_reuse_reference(
+	double c,
+	int count,
+	float f)
+{
+	double x;
+	float y;
+	int index;
+
+	x = 2.0;
+	y = 3.0f;
+	for (index = 0;
+	     index < count;
+	     index++) {
+		x = c - x;
+		x = c / x;
+		y = f - y;
+		y = f + y;
+		y = y * f;
+	}
+
+	return x + (double)y;
+}
+
 /* Checks run float sse: arithmetic and comparisons on every pair of edge values, calls with floats in registers and on the stack, and structures of floats. */
 static void
 test_run_float_sse(void)
@@ -4069,7 +4888,7 @@ test_run_float_sse(void)
 	join_lines(&text, text_float_show);
 	join_lines(&text, text_sse);
 	zc_buf_putc(&text, '\0');
-	compare_main("float calls", (const char *)text.data, "40c8b24000000000\nc00c000000000000\n40400000\nfa1\n");
+	compare_main("float calls", (const char *)text.data, "40c8b24000000000\nc00c000000000000\n40400000\nfa1\n4014000000000000\n3ffaaaaaaaaaaaab\nc03151f51b3bea36\n");
 	for (optimize = 0;
 	     optimize <= 1;
 	     optimize++) {
@@ -4103,6 +4922,16 @@ test_run_float_sse(void)
 			entry.address = unit_symbol(&unit, "sse_float_ret");
 			if (entry.address != NULL)
 				CHECK(entry.float_ret(3.0) == 3.0f);
+
+			/* A result register that is also the second operand, in a loop. */
+			entry.address = unit_symbol(&unit, "sse_reuse");
+			if (entry.address != NULL) {
+				for (index = 0; index < 10; index++) {
+					result = entry.sse_reuse(5.0, index, 1.5f);
+					expected = sse_reuse_reference(5.0, index, 1.5f);
+					CHECK(result == expected);
+				}
+			}
 
 			entry.address = unit_symbol(&unit, "sse_to_int");
 			if (entry.address != NULL)
