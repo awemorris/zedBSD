@@ -62,8 +62,9 @@ enum xe_wake_domain {
  *
  * PENDING: attached, not brought up; HELD_BEFORE: held by xe.start=manual
  * until root's start, hardware untouched; STARTING: the start worker runs;
- * HELD_AFTER: brought up without a display, held for root's start;
- * PUBLISHED: the node is served; STOPPED: the start failed and the device
+ * HELD_AFTER: brought up without a display (or with a node that could
+ * not be published), held for root's start; PUBLISHED: the node is served,
+ * published by the start when the display came up, else by root's start; STOPPED: the start failed and the device
  * is left to the firmware.
  */
 enum xe_device_state {
@@ -596,6 +597,7 @@ struct xe_recovery {
 
 struct xe_telemetry;
 struct xe_node;
+struct xe_bootfb;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -661,6 +663,9 @@ struct xe_device {
 
 	/* The GPU node once published (session.h), NULL before and after. */
 	struct xe_node *node;
+
+	/* The display on the firmware's framebuffer (display/bootfb.h), NULL when the device has none. */
+	struct xe_bootfb *bootfb;
 };
 
 /*

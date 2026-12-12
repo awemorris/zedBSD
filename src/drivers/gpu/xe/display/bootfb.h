@@ -1,0 +1,131 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The boot framebuffer display of an xe node (bootfb.c).
+ *
+ * The firmware lit the panel and its plane keeps scanning out the
+ * framebuffer the loader handed over, which lies in the GPU's stolen
+ * memory.  Until the driver drives the display engine itself, the node
+ * offers one display on that framebuffer: every presented frame is copied
+ * by the CPU from the frame's memory into the framebuffer, at the
+ * resolution the firmware chose.  A device whose framebuffer cannot be
+ * used this way has no display.
+ */
+
+#ifndef DRIVERS_GPU_XE_DISPLAY_BOOTFB_H
+#define DRIVERS_GPU_XE_DISPLAY_BOOTFB_H
+
+#include <stdint.h>
+
+struct drv_gpu_ops;
+struct kern_boot_framebuffer;
+struct xe_device;
+
+/* The refresh the display reports: the firmware's mode is not read, and laptop panels run at 60 Hz. */
+#define XE_BOOTFB_REFRESH_MILLIHZ	60000U
+
+/* The largest framebuffer side the display takes. */
+#define XE_BOOTFB_MAX_SIDE		8192U
+
+/*
+ * What the firmware's framebuffer is, as the display uses it.
+ *
+ * Filled from the boot handoff by drv_xe_bootfb_layout(); every field is
+ * in bytes unless it says pixels.
+ */
+struct xe_bootfb_layout {
+	/* The visible extent in pixels, and the bytes from one row to the next. */
+	uint32_t width;
+	uint32_t height;
+	uint32_t fb_stride_bytes;
+
+	/* Nonzero when a pixel is R, G, B, X in memory; zero for B, G, R, X. */
+	int rgbx;
+
+	/* The physical start and the bytes the visible rows span. */
+	uint64_t fb_physical;
+	uint64_t fb_bytes;
+};
+
+/*
+ * ==== The device (device.c, node.c and session.c call these) ====
+ */
+
+/*
+ * Prepares the display on the firmware's framebuffer while the device is
+ * brought up: the framebuffer the loader handed over, lying in the usable
+ * stolen memory, scanned out by a plane whose GGTT range the start kept.
+ * Returns 0 with the display ready, or the reason the device has none.
+ */
+int
+drv_xe_bootfb_init(
+	struct xe_device *device);
+
+/* Binds the display and scanout operations into a node's table when the device has the display. */
+void
+drv_xe_bootfb_bind_ops(
+	struct xe_device *device,
+	struct drv_gpu_ops *ops);
+
+/* Reports nonzero when the device has the display. */
+int
+drv_xe_bootfb_ready(
+	const struct xe_device *device);
+
+/* Ends the lease a closing session still holds. */
+void
+drv_xe_bootfb_session_close(
+	struct xe_device *device,
+	void *session);
+
+/* Removes the framebuffer's view and forgets the display; nothing may use it any more. */
+void
+drv_xe_bootfb_fini(
+	struct xe_device *device);
+
+/*
+ * ==== The arithmetic (host-tested) ====
+ */
+
+/* Checks the boot handoff's framebuffer and lays out the display's use of it. */
+int
+drv_xe_bootfb_layout(
+	const struct kern_boot_framebuffer *fb,
+	struct xe_bootfb_layout *layout);
+
+/* Reports nonzero when the visible rows lie wholly inside a range of bus addresses. */
+int
+drv_xe_bootfb_inside(
+	const struct xe_bootfb_layout *layout,
+	uint64_t first,
+	uint64_t bytes);
+
+/* Clips a presented frame to the framebuffer; reports the extent that is copied. */
+int
+drv_xe_bootfb_clip(
+	const struct xe_bootfb_layout *layout,
+	uint32_t width,
+	uint32_t height,
+	uint32_t *copy_width,
+	uint32_t *copy_height);
+
+/* Reports nonzero when a frame of the presented format needs its red and blue swapped on the framebuffer. */
+int
+drv_xe_bootfb_swap(
+	const struct xe_bootfb_layout *layout,
+	uint32_t format);
+
+/* Copies one row of pixels to the framebuffer, swapping red and blue when asked. */
+void
+drv_xe_bootfb_copy_row(
+	volatile uint32_t *destination,
+	const uint32_t *source,
+	uint32_t columns,
+	int swap);
+
+#endif /* DRIVERS_GPU_XE_DISPLAY_BOOTFB_H */
