@@ -473,6 +473,11 @@ Each step builds and is checked on its own.
   and the resend and the segments after it are cut to it.  It stays for the
   connection (no upward probing; PLPMTUD, RFC 4821, is not done) and counts
   in `pmtu_changes`.
+- **A floor under the peer's MSS.**  However small the MSS a peer's SYN
+  offers, a connection sends segments of at least 48 bytes
+  (`TCP_SEND_MSS_MIN`, Linux's `tcp_min_snd_mss`, which it added for
+  CVE-2019-11479), less the timestamps option: an offer of a few bytes
+  would otherwise cut every write into as many packets of the shared pool.
 - **`TCP_MAXSEG` (Linux's and FreeBSD's number 2).**  An int from 88 to
   65535 kept as `user_mss`: `tcp_path_mss()` caps both the MSS a SYN offers
   and the size the connection starts with by it; on an open connection a

@@ -43,6 +43,8 @@ take up to 4 MiB; either option fixes that buffer at its size.
 Congestion control is Reno or CUBIC; a new connection starts with CUBIC unless
 .B net.tcp.congestion
 has set another.
+TCP sends segments of at least 48 bytes, however small the maximum segment
+size the peer offers.
 TCP sets DF on its IPv4 packets and lowers its segments to the path MTU an
 ICMP fragmentation needed reports (RFC 1191), when the message quotes a
 segment the connection has not seen acknowledged (no lower than an MTU of

@@ -123,6 +123,19 @@
 #define TCP_DEFAULT_MSS6 1220U
 
 /*
+ * The least segment size a connection sends with, however small the MSS
+ * the peer's SYN offered: an offer of a few bytes would have each write
+ * cut into as many packets, which take the shared packet pool and the
+ * CPU, and multiply the SACK work a peer can ask for (Linux added the
+ * same floor for CVE-2019-11479).  Less the timestamps option when the
+ * connection uses it, as any other size.
+ *
+ * Value referenced: Linux 6.12 include/net/tcp.h (TCP_MIN_SND_MSS, the
+ * default of net.ipv4.tcp_min_snd_mss).
+ */
+#define TCP_SEND_MSS_MIN 48U
+
+/*
  * The headroom of a segment's copy in the send ring: the default headroom
  * for the link and IP headers and a TCP header with the longest options,
  * which its first transmission pushes in front of the payload.  Two bytes
@@ -6265,6 +6278,13 @@ tcp_start_sending(
 	/* No larger than the path carries. */
 	if (mss > limit)
 		mss = limit;
+
+	/*
+	 * No smaller than TCP_SEND_MSS_MIN, whatever the peer offered: a tiny
+	 * offer would have every write cut into a packet a few bytes long.
+	 */
+	if (mss < TCP_SEND_MSS_MIN)
+		mss = TCP_SEND_MSS_MIN;
 
 	/* Published under the lock, before the writers send. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
