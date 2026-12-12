@@ -22,8 +22,11 @@
  * images are recorded once; a later load only copies them into the new
  * ADS.
  *
- * The engine workaround tables are not applied: the registers listed are
- * the driver's own settings.
+ * The IP's workaround and tuning settings (platform.h) are written here
+ * too: the GT's own before its engines, each engine's with the engine's
+ * other registers (and listed with them for the GuC), and the context
+ * settings in the golden image's setup, so every context starts with
+ * them.
  */
 
 #include "xe.h"
@@ -33,9 +36,6 @@
 #include <kern/kmem.h>
 
 #include <uapi/errno.h>
-
-/* The half of a masked register's value that says which bits a write changes. */
-#define XE_MASKED_SHIFT			16U
 
 /*
  * How long the GT's first job and each golden recording job may take.
@@ -51,12 +51,17 @@
 static unsigned xe_engine_guc_class(unsigned hw_class);
 static enum xe_wake_domain xe_engine_domain(const struct xe_engine_info *info);
 static void xe_engine_list_registers(struct xe_engine *engine, unsigned unit_mode);
+static void xe_engine_list_settings(struct xe_engine *engine, enum xe_setting_place place, unsigned unit_mode);
 static void xe_engine_add_register(struct xe_engine *engine, uint32_t offset, uint32_t flags);
+static const struct xe_register_setting *xe_engine_settings(const struct xe_gt *gt, unsigned *count);
+static int xe_engine_apply_gt_settings(struct xe_gt *gt);
+static int xe_engine_apply_settings(struct xe_engine *engine, enum xe_setting_place place, unsigned unit_mode);
 static int xe_engine_program(struct xe_engine *engine, unsigned unit_mode);
+static void xe_engine_adjust_idle_delay(struct xe_engine *engine);
 static int xe_engine_first_job(struct xe_gt *gt);
 static int xe_engine_record_class(struct xe_gt *gt, struct xe_engine *engine);
 static int xe_engine_run(struct xe_engine *engine, struct xe_context *context, const uint32_t *words, unsigned count);
-static unsigned xe_engine_setup_commands(struct xe_engine *engine, uint32_t *words, unsigned capacity);
+static int xe_engine_setup_commands(struct xe_engine *engine, uint32_t *words, unsigned capacity, unsigned *count);
 
 /*
  * Lists a GT's engines, gives each its status page and works out its
@@ -135,11 +140,13 @@ drv_xe_engines_init(
 }
 
 /*
- * Sets each engine of a GT up for submission through the GuC.
+ * Writes the GT's own settings, then sets each engine of the GT up for
+ * submission through the GuC.
  *
- * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
- * (hw_engine_init(), xe_hw_engine_enable_ring(),
- * hw_engine_setup_default_state()).
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt.c
+ * (the GT's save-restore list applied before the engines) and
+ * drivers/gpu/drm/xe/xe_hw_engine.c (hw_engine_init(),
+ * xe_hw_engine_enable_ring(), hw_engine_setup_default_state()).
  */
 int
 drv_xe_engines_start(
@@ -151,6 +158,11 @@ drv_xe_engines_start(
 	int error;
 
 	submission = &gt->submission;
+
+	/* The GT's own workaround and tuning settings. */
+	error = xe_engine_apply_gt_settings(gt);
+	if (error != 0)
+		return error;
 
 	/* Programs each engine; the first render or compute engine also turns the compute engines on. */
 	unit_mode = 1U;
@@ -361,6 +373,10 @@ xe_engine_list_registers(
 			xe_engine_add_register(engine, base + XE_ENGINE_STREAMER_CHICKEN, XE_ADS_REGISTER_MASKED);
 	}
 
+	/* The IP's settings of the engine, and of the render reset domain on its first engine. */
+	xe_engine_list_settings(engine, XE_SETTING_ENGINE, unit_mode);
+	xe_engine_list_settings(engine, XE_SETTING_RESET_DOMAIN, unit_mode);
+
 	/* Every engine's mode, status page and interrupt mask. */
 	xe_engine_add_register(engine, base + XE_ENGINE_MODE, XE_ADS_REGISTER_MASKED);
 	xe_engine_add_register(engine, base + XE_ENGINE_STATUS_PAGE, 0U);
@@ -380,14 +396,71 @@ xe_engine_list_registers(
 		xe_engine_add_register(engine, base + XE_ENGINE_IDLE_DELAY, 0U);
 }
 
-/* Adds one register to an engine's register list, which has room for every register the driver lists. */
+/*
+ * Lists the registers of one place of the IP's settings in an engine's
+ * register list: masked ones as masked, and replicated ones with the
+ * steering target the GuC reads them through.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ads.c
+ * (guc_mmio_regset_write_one(): the steering of a replicated register).
+ */
+static void
+xe_engine_list_settings(
+	struct xe_engine *engine,
+	enum xe_setting_place place,
+	unsigned unit_mode)
+{
+	const struct xe_register_setting *table;
+	struct xe_register_value values[XE_SETTINGS_PER_ENGINE];
+	unsigned table_count;
+	unsigned count;
+	unsigned index;
+	unsigned group;
+	unsigned instance;
+	uint32_t flags;
+
+	/* Gathers the place's registers for the engine; the tables fit the room (the host test checks). */
+	table = xe_engine_settings(engine->gt, &table_count);
+	count = drv_xe_platform_gather_settings(table, table_count, place, engine->info, unit_mode, values, XE_SETTINGS_PER_ENGINE);
+	if (count > XE_SETTINGS_PER_ENGINE)
+		count = XE_SETTINGS_PER_ENGINE;
+
+	/* Lists each register with its flags. */
+	for (index = 0U; index < count; index++) {
+		flags = 0U;
+		if ((values[index].flags & XE_SETTING_MASKED) != 0U)
+			flags |= XE_ADS_REGISTER_MASKED;
+
+		if (drv_xe_gt_steering_target(engine->gt, values[index].offset, &group, &instance) != 0U) {
+			flags |= XE_ADS_REGISTER_STEERED;
+			flags |= (group & XE_ADS_REGISTER_GROUP_MASK) << XE_ADS_REGISTER_GROUP_SHIFT;
+			flags |= (instance & XE_ADS_REGISTER_INSTANCE_MASK) << XE_ADS_REGISTER_INSTANCE_SHIFT;
+		}
+
+		xe_engine_add_register(engine, values[index].offset, flags);
+	}
+}
+
+/*
+ * Adds one register to an engine's register list, once: a register listed
+ * before keeps its first entry.  The list has room for every register the
+ * driver lists.
+ */
 static void
 xe_engine_add_register(
 	struct xe_engine *engine,
 	uint32_t offset,
 	uint32_t flags)
 {
-	/* The list never grows past its room: the driver lists at most seven registers. */
+	unsigned index;
+
+	/* A register already listed is not listed again. */
+	for (index = 0U; index < engine->register_count; index++) {
+		if (engine->registers[index].offset == offset)
+			return;
+	}
+
+	/* The list never grows past its room: the driver lists at most 16 registers on an engine. */
 	if (engine->register_count >= XE_ADS_REGISTERS_PER_ENGINE)
 		return;
 
@@ -396,11 +469,118 @@ xe_engine_add_register(
 	engine->register_count++;
 }
 
+/* Reports the settings table of a GT's IP and the number of its settings. */
+static const struct xe_register_setting *
+xe_engine_settings(
+	const struct xe_gt *gt,
+	unsigned *count)
+{
+	/* The primary GT's settings are its graphics IP's, the media GT's its media IP's. */
+	if (gt->graphics != NULL) {
+		*count = gt->graphics->setting_count;
+		return gt->graphics->settings;
+	}
+
+	*count = gt->media->setting_count;
+	return gt->media->settings;
+}
+
+/*
+ * Writes the GT's own settings (those not on an engine's registers), with
+ * the GT's domains awake: the render domain too on the primary GT.
+ */
+static int
+xe_engine_apply_gt_settings(
+	struct xe_gt *gt)
+{
+	const struct xe_register_setting *table;
+	struct xe_register_value values[XE_SETTINGS_PER_ENGINE];
+	unsigned table_count;
+	unsigned count;
+	unsigned index;
+	int error;
+
+	/* Gathers the GT's registers; the tables fit the room (the host test checks). */
+	table = xe_engine_settings(gt, &table_count);
+	count = drv_xe_platform_gather_settings(table, table_count, XE_SETTING_GT, NULL, 0U, values, XE_SETTINGS_PER_ENGINE);
+	if (count > XE_SETTINGS_PER_ENGINE)
+		count = XE_SETTINGS_PER_ENGINE;
+
+	/* A GT without settings of its own has nothing to wake. */
+	if (count == 0U)
+		return 0;
+
+	/* The primary GT's caches answer in the render domain as well. */
+	if (gt->graphics != NULL) {
+		error = drv_xe_gt_wake(gt, XE_WAKE_RENDER);
+		if (error != 0)
+			return error;
+	}
+
+	/* Writes each register. */
+	error = 0;
+	for (index = 0U; index < count; index++) {
+		error = drv_xe_gt_write_setting(gt, &values[index]);
+		if (error != 0)
+			break;
+	}
+
+	if (gt->graphics != NULL)
+		drv_xe_gt_sleep(gt, XE_WAKE_RENDER);
+
+	if (error != 0) {
+		kern_logf("xe: %s GT: its settings were not written: %d\n", gt->name, error);
+		return error;
+	}
+
+	/* Succeeded: the GT holds its settings. */
+	return 0;
+}
+
+/*
+ * Writes the registers of one place of the IP's settings on an engine,
+ * whose domain is awake.
+ */
+static int
+xe_engine_apply_settings(
+	struct xe_engine *engine,
+	enum xe_setting_place place,
+	unsigned unit_mode)
+{
+	const struct xe_register_setting *table;
+	struct xe_register_value values[XE_SETTINGS_PER_ENGINE];
+	unsigned table_count;
+	unsigned count;
+	unsigned index;
+	int error;
+
+	/* Gathers the place's registers for the engine; the tables fit the room (the host test checks). */
+	table = xe_engine_settings(engine->gt, &table_count);
+	count = drv_xe_platform_gather_settings(table, table_count, place, engine->info, unit_mode, values, XE_SETTINGS_PER_ENGINE);
+	if (count > XE_SETTINGS_PER_ENGINE)
+		count = XE_SETTINGS_PER_ENGINE;
+
+	/* Writes each register. */
+	for (index = 0U; index < count; index++) {
+		error = drv_xe_gt_write_setting(engine->gt, &values[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the engine holds the place's settings. */
+	return 0;
+}
+
 /*
  * Programs one engine with its domain awake: the compute engines on (on
  * the render reset domain's engine), the status writes masked, the status
- * page, the mode, the ring not stopped, and the defaults of the primary
- * GT's engines.
+ * page, the mode, the ring not stopped, the defaults of the primary GT's
+ * engines, the IP's settings of the engine (and of the render reset
+ * domain on its first engine), and the idle delay.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
+ * (hw_engine_init(): the engine's save-restore list applied, then the
+ * ring enabled, then adjust_idledly()).
  */
 static int
 xe_engine_program(
@@ -454,10 +634,96 @@ xe_engine_program(
 					    (XE_ENGINE_PRIORITY_READ << XE_MASKED_SHIFT) | XE_ENGINE_PRIORITY_READ);
 	}
 
+	/* The IP's settings: the GT's on the engine's registers, the engine's own, and the reset domain's. */
+	error = xe_engine_apply_settings(engine, XE_SETTING_GT, unit_mode);
+	if (error == 0)
+		error = xe_engine_apply_settings(engine, XE_SETTING_ENGINE, unit_mode);
+	if (error == 0)
+		error = xe_engine_apply_settings(engine, XE_SETTING_RESET_DOMAIN, unit_mode);
+	if (error != 0) {
+		drv_xe_gt_sleep(gt, engine->domain);
+
+		kern_logf("xe: %s GT: the settings of %s were not written: %d\n", gt->name, engine->info->name, error);
+		return error;
+	}
+
+	/* An idle delay the firmware left too long for the power context is shortened. */
+	xe_engine_adjust_idle_delay(engine);
+
 	drv_xe_gt_sleep(gt, engine->domain);
 
 	/* Succeeded: the engine is set up. */
 	return 0;
+}
+
+/*
+ * Keeps an engine's idle delay within what its power context waits: a
+ * delay as long as the wait or longer is cut to just under it, and the
+ * bit that keeps the engine from switching contexts until a preemption is
+ * cleared.  Only on an IP that needs the delay kept across a reset, and
+ * once the GT's clock is known.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
+ * (adjust_idledly(), for the 16023105232 of drivers/gpu/drm/xe/xe_wa_oob.rules).
+ * Unlike that procedure, a delay that is short enough is written back in
+ * its own units when only the bit is cleared.
+ */
+static void
+xe_engine_adjust_idle_delay(
+	struct xe_engine *engine)
+{
+	struct xe_gt *gt;
+	uint32_t base;
+	uint32_t register_value;
+	uint64_t unit_ps;
+	uint64_t delay_ns;
+	uint64_t longest_ns;
+	uint32_t delay;
+	unsigned changed;
+	unsigned needed;
+
+	gt = engine->gt;
+	base = engine->info->mmio_base;
+
+	/* Only an IP that keeps the delay across a reset needs it adjusted, and only with a known clock. */
+	needed = 0U;
+	if (gt->graphics != NULL)
+		needed = gt->graphics->save_idle_delay;
+	if (gt->media != NULL)
+		needed = gt->media->save_idle_delay;
+	if (needed == 0U || gt->tick_base_ps == 0U)
+		return;
+
+	/* The delay and the power context's longest wait, both in nanoseconds. */
+	register_value = drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_IDLE_DELAY);
+	delay = register_value & XE_ENGINE_IDLE_DELAY_MASK;
+	unit_ps = 8U * (uint64_t)gt->tick_base_ps;
+	delay_ns = ((uint64_t)delay * unit_ps + 500U) / 1000U;
+	longest_ns = (uint64_t)(drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_IDLE_LONGEST) & XE_ENGINE_IDLE_LONGEST_MASK) *
+		XE_ENGINE_IDLE_LONGEST_NS;
+
+	/* The inhibiting bit is always cleared. */
+	changed = 0U;
+	if ((register_value & XE_ENGINE_IDLE_INHIBIT) != 0U)
+		changed = 1U;
+
+	/* A delay as long as the wait is cut to just under it (to 0 when the wait is 0). */
+	if (delay_ns >= longest_ns) {
+		delay = 0U;
+		if (longest_ns != 0U)
+			delay = (uint32_t)(((longest_ns - 1U) * 1000U) / unit_ps);
+
+		kern_logf("xe: %s GT: %s's idle delay of %u ns cut under its power context's %u ns\n",
+		    gt->name,
+		    engine->info->name,
+		    (unsigned)delay_ns,
+		    (unsigned)longest_ns);
+		changed = 1U;
+	}
+
+	/* Writes the delay back without the inhibiting bit. */
+	if (changed != 0U)
+		drv_xe_mmio_write32(&gt->mmio, base + XE_ENGINE_IDLE_DELAY, delay & XE_ENGINE_IDLE_DELAY_MASK);
 }
 
 /*
@@ -569,7 +835,11 @@ xe_engine_record_class(
 	if (words == NULL)
 		return ENOMEM;
 
-	count = xe_engine_setup_commands(engine, words, XE_SUBMIT_WORDS_MAX);
+	error = xe_engine_setup_commands(engine, words, XE_SUBMIT_WORDS_MAX, &count);
+	if (error != 0) {
+		kern_free(words);
+		return error;
+	}
 
 	/* The context whose image becomes the golden one runs the setup. */
 	error = drv_xe_context_create(engine, 0U, 0U, &primed);
@@ -657,41 +927,90 @@ xe_engine_run(
 
 /*
  * Writes the commands a class's golden image is primed with: the copy
- * engine's default object control (uncached) on the primary GT, and the
- * render engine's 3D state.  Returns the number of words.
+ * engine's default object control (uncached) on the primary GT, the IP's
+ * context settings of the class, and the render engine's 3D state.  Sets
+ * count to the number of words.
+ *
+ * A context setting of a register that is not masked and keeps some bits
+ * needs the register's value: the driver reads it once here, before any
+ * context of the class has run, so it is the hardware's own, and the
+ * register load writes the whole word.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
  * (xe_hw_engine_setup_default_lrc_state(): BLIT_CCTL) and
- * drivers/gpu/drm/xe/xe_gt.c (emit_wa_job()).
+ * drivers/gpu/drm/xe/xe_gt.c (emit_wa_job(): the context's save-restore
+ * list as one register load, then the 3D state; that procedure reads and
+ * changes a kept register on the engine instead).
  */
-static unsigned
+static int
 xe_engine_setup_commands(
 	struct xe_engine *engine,
 	uint32_t *words,
-	unsigned capacity)
+	unsigned capacity,
+	unsigned *count)
 {
 	const struct xe_context_layout *layout;
+	const struct xe_register_setting *table;
+	struct xe_register_value settings[XE_SETTINGS_PER_ENGINE];
+	uint32_t offsets[XE_SETTINGS_PER_ENGINE + 1U];
+	uint32_t values[XE_SETTINGS_PER_ENGINE + 1U];
 	struct xe_gt *gt;
-	uint32_t offset;
-	uint32_t value;
-	unsigned count;
+	uint32_t current;
+	unsigned table_count;
+	unsigned setting_count;
+	unsigned register_count;
+	unsigned index;
+	int error;
 
 	gt = engine->gt;
 	layout = gt->device->gts[XE_GT_PRIMARY].graphics->contexts;
 
 	/* A copy engine of the primary GT names its uncached object control for both directions. */
-	count = 0U;
+	register_count = 0U;
 	if (engine->info->hw_class == XE_HW_CLASS_COPY && gt->graphics != NULL) {
-		offset = engine->info->mmio_base + XE_ENGINE_COPY_CONTROL;
-		value = (gt->graphics->mocs_uncached << XE_ENGINE_COPY_WRITE_SHIFT) |
+		offsets[register_count] = engine->info->mmio_base + XE_ENGINE_COPY_CONTROL;
+		values[register_count] = (gt->graphics->mocs_uncached << XE_ENGINE_COPY_WRITE_SHIFT) |
 			(gt->graphics->mocs_uncached << XE_ENGINE_READ_CONTROL_SHIFT);
-		count = drv_xe_ring_load_registers(&offset, &value, 1U, words, capacity);
+		register_count++;
 	}
+
+	/* The IP's context settings of the class; the tables fit the room (the host test checks). */
+	table = xe_engine_settings(gt, &table_count);
+	setting_count = drv_xe_platform_gather_settings(table, table_count, XE_SETTING_CONTEXT, engine->info, 0U, settings, XE_SETTINGS_PER_ENGINE);
+	if (setting_count > XE_SETTINGS_PER_ENGINE)
+		setting_count = XE_SETTINGS_PER_ENGINE;
+
+	/* Each setting's whole word: the changed bits of a masked one, a kept register's other bits as they are. */
+	for (index = 0U; index < setting_count; index++) {
+		offsets[register_count] = settings[index].offset;
+		if ((settings[index].flags & XE_SETTING_MASKED) != 0U) {
+			values[register_count] = (settings[index].clear << XE_MASKED_SHIFT) | settings[index].set;
+		} else {
+			/* Reads the register's value with its domain awake. */
+			error = drv_xe_gt_wake(gt, engine->domain);
+			if (error != 0)
+				return error;
+
+			error = drv_xe_gt_steered_read32(gt, settings[index].offset, &current);
+			drv_xe_gt_sleep(gt, engine->domain);
+			if (error != 0)
+				return error;
+
+			values[register_count] = (current & ~settings[index].clear) | settings[index].set;
+		}
+
+		register_count++;
+	}
+
+	/* One register load of every register. */
+	*count = 0U;
+	if (register_count != 0U)
+		*count = drv_xe_ring_load_registers(offsets, values, register_count, words, capacity);
 
 	/* The render engine's 3D state, so later contexts do not inherit an earlier one's. */
 	if (engine->info->hw_class == XE_HW_CLASS_RENDER)
-		count += drv_xe_ring_render_state(layout, words + count, capacity - count);
+		*count += drv_xe_ring_render_state(layout, words + *count, capacity - *count);
 
-	/* The words written. */
-	return count;
+	/* Succeeded: the setup commands are written. */
+	return 0;
 }

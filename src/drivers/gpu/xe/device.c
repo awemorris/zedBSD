@@ -803,7 +803,7 @@ xe_start_versions(
 	return 0;
 }
 
-/* Wakes a GT, reads its fuses and steering targets, and lets it sleep again. */
+/* Wakes a GT, reads its fuses, steering targets and clocks, and lets it sleep again. */
 static int
 xe_start_gt(
 	struct xe_gt *gt)
@@ -820,12 +820,18 @@ xe_start_gt(
 	gt->device->stage = "gt_fuses";
 	error = drv_xe_gt_read_fuses(gt);
 
-	/* Lets the GT sleep again, whether or not the fuses were read. */
+	/* Reads the GT's clocks, which the engines' delays and the timestamps count in. */
+	if (error == 0) {
+		gt->device->stage = "gt_clock";
+		error = drv_xe_gt_read_clock(gt);
+	}
+
+	/* Lets the GT sleep again, whether or not the fuses and the clocks were read. */
 	drv_xe_gt_sleep(gt, XE_WAKE_GT);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the GT's engines are known. */
+	/* Succeeded: the GT's engines and clocks are known. */
 	return 0;
 }
 

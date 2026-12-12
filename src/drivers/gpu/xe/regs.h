@@ -507,4 +507,42 @@
 #define XE_IRQ_ENGINE_USER		0x0001U
 #define XE_IRQ_ENGINE_NOTIFY		0x0010U
 
+/* The half of a masked register's value that names the bits a write changes. */
+#define XE_MASKED_SHIFT			16U
+
+/*
+ * A GT's clock configuration (the crystal's frequency in bits 5:3, the
+ * timestamp's shift in bits 2:1) and its timestamp mode (bit 0 divides the
+ * timestamp's source).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (RPM_CONFIG0, RPM_CONFIG0_CRYSTAL_CLOCK_FREQ_MASK,
+ * RPM_CONFIG0_CTC_SHIFT_PARAMETER_MASK, CTC_MODE,
+ * CTC_SOURCE_DIVIDE_LOGIC).
+ */
+#define XE_REG_CLOCK_CONFIG		0x0d00U
+#define XE_CLOCK_CRYSTAL_SHIFT		3U
+#define XE_CLOCK_CRYSTAL_MASK		0x7U
+#define XE_CLOCK_TIMESTAMP_SHIFT	1U
+#define XE_CLOCK_TIMESTAMP_MASK		0x3U
+#define XE_REG_TIMESTAMP_MODE		0xa26cU
+#define XE_TIMESTAMP_MODE_DIVIDER	0x00000001U
+
+/*
+ * An engine's idle delay (from its register base, as XE_ENGINE_IDLE_DELAY:
+ * the delay in bits 20:0, and bit 31 keeps the engine from switching
+ * contexts until it is preempted) and its power context's longest wait
+ * (bits 19:0, in units of 640 ns).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_engine_regs.h
+ * (RING_IDLEDLY, IDLE_DELAY, INHIBIT_SWITCH_UNTIL_PREEMPTED,
+ * RING_PWRCTX_MAXCNT, IDLE_WAIT_TIME) and drivers/gpu/drm/xe/xe_hw_engine.c
+ * (adjust_idledly(): the 640 ns units).
+ */
+#define XE_ENGINE_IDLE_DELAY_MASK	0x001fffffU
+#define XE_ENGINE_IDLE_INHIBIT		0x80000000U
+#define XE_ENGINE_IDLE_LONGEST		0x054U
+#define XE_ENGINE_IDLE_LONGEST_MASK	0x000fffffU
+#define XE_ENGINE_IDLE_LONGEST_NS	640U
+
 #endif

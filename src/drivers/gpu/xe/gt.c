@@ -381,6 +381,162 @@ drv_xe_gt_multicast_write32(
 }
 
 /*
+ * Reports the steering target of a replicated register of a GT: nonzero
+ * with the group and instance filled in when the register is replicated
+ * and the target is known, zero otherwise.
+ */
+unsigned
+drv_xe_gt_steering_target(
+	const struct xe_gt *gt,
+	uint32_t offset,
+	unsigned *group,
+	unsigned *instance)
+{
+	const struct xe_steering_range *const *tables;
+	enum xe_steering_kind kind;
+
+	/* Finds the IP's ranges of replicated registers. */
+	if (gt->graphics != NULL) {
+		tables = gt->graphics->steering;
+	} else {
+		tables = gt->media->steering;
+	}
+
+	/* A register that is not replicated, or a GT whose fuses are not read yet, has no target. */
+	kind = drv_xe_platform_steering_kind(tables, drv_xe_mmio_offset(&gt->mmio, offset));
+	if (kind == XE_STEERING_KIND_COUNT || gt->steering_ready == 0U)
+		return 0U;
+
+	*group = gt->steering[kind].group;
+	*instance = gt->steering[kind].instance;
+
+	/* The register is read through this target. */
+	return 1U;
+}
+
+/*
+ * Writes one gathered register setting of a GT: a masked register takes
+ * the changed bits in its upper half, a register whose every bit the
+ * setting gives takes the value as it is, and any other register is read,
+ * changed and written back (through its steering target and to every
+ * instance when it is replicated).
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_reg_sr.c
+ * (apply_one_mmio()).
+ */
+int
+drv_xe_gt_write_setting(
+	struct xe_gt *gt,
+	const struct xe_register_value *setting)
+{
+	uint32_t value;
+	unsigned group;
+	unsigned instance;
+	int error;
+
+	/* A masked register needs no read: the upper half names the bits that change. */
+	if ((setting->flags & XE_SETTING_MASKED) != 0U) {
+		value = (setting->clear << XE_MASKED_SHIFT) | setting->set;
+		drv_xe_mmio_write32(&gt->mmio, setting->offset, value);
+		return 0;
+	}
+
+	/* The register's other bits are kept, unless the setting gives every bit. */
+	value = 0U;
+	if (setting->clear != 0xffffffffU) {
+		error = drv_xe_gt_steered_read32(gt, setting->offset, &value);
+		if (error != 0)
+			return error;
+	}
+
+	value = (value & ~setting->clear) | setting->set;
+
+	/* A register that is not replicated is written directly. */
+	if (drv_xe_gt_steering_target(gt, setting->offset, &group, &instance) == 0U) {
+		drv_xe_mmio_write32(&gt->mmio, setting->offset, value);
+		return 0;
+	}
+
+	/* Writes every instance of a replicated register. */
+	error = drv_xe_gt_multicast_write32(gt, setting->offset, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the register holds the setting. */
+	return 0;
+}
+
+/*
+ * Reads a GT's clocks: the frequency the command streamer's timestamp
+ * counts at, and the base of the GT's tick-counted delays.  A crystal the
+ * driver does not know leaves both zero.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_clock.c
+ * (xe_gt_clock_init(), read_crystal_clock(), check_ctc_mode()).
+ */
+int
+drv_xe_gt_read_clock(
+	struct xe_gt *gt)
+{
+	uint32_t config;
+	uint32_t crystal;
+	uint32_t shift;
+
+	/* The timestamp's divider is not documented for Xe2; the driver goes on as if it were off. */
+	if ((drv_xe_mmio_read32(&gt->mmio, XE_REG_TIMESTAMP_MODE) & XE_TIMESTAMP_MODE_DIVIDER) != 0U)
+		kern_logf("xe: %s GT: the timestamp divider is on, which is not expected\n", gt->name);
+
+	/* The crystal's frequency, and the shift the timestamp counts at. */
+	config = drv_xe_mmio_read32(&gt->mmio, XE_REG_CLOCK_CONFIG);
+	crystal = (config >> XE_CLOCK_CRYSTAL_SHIFT) & XE_CLOCK_CRYSTAL_MASK;
+	shift = (config >> XE_CLOCK_TIMESTAMP_SHIFT) & XE_CLOCK_TIMESTAMP_MASK;
+
+	/*
+	 * The crystal's frequency and the tick base it gives.
+	 *
+	 * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_clock.c
+	 * (f19_2_mhz, f24_mhz, f25_mhz, f38_4_mhz, ts_base_83, ts_base_52,
+	 * ts_base_80, read_crystal_clock()) and
+	 * drivers/gpu/drm/xe/regs/xe_gt_regs.h
+	 * (RPM_CONFIG0_CRYSTAL_CLOCK_FREQ_24_MHZ and the others).
+	 */
+	switch (crystal) {
+	case 0U:
+		/* 24 MHz. */
+		gt->timestamp_hz = 24000000U;
+		gt->tick_base_ps = 83333U;
+		break;
+	case 1U:
+		/* 19.2 MHz. */
+		gt->timestamp_hz = 19200000U;
+		gt->tick_base_ps = 52083U;
+		break;
+	case 2U:
+		/* 38.4 MHz. */
+		gt->timestamp_hz = 38400000U;
+		gt->tick_base_ps = 52083U;
+		break;
+	case 3U:
+		/* 25 MHz. */
+		gt->timestamp_hz = 25000000U;
+		gt->tick_base_ps = 80000U;
+		break;
+	default:
+		/* A frequency the driver does not know: the clock stays unknown, and what needs it is left alone. */
+		gt->timestamp_hz = 0U;
+		gt->tick_base_ps = 0U;
+		kern_logf("xe: %s GT: unknown crystal clock %u\n", gt->name, (unsigned)crystal);
+		return 0;
+	}
+
+	/* The timestamp counts once every 2^(3 - shift) crystal cycles. */
+	gt->timestamp_hz >>= 3U - shift;
+
+	/* Succeeded: the GT's clocks are known. */
+	return 0;
+}
+
+/*
  * Reports the request and acknowledgment registers of a wake domain, or
  * ENODEV when the GT does not have the domain.
  *
