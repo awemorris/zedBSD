@@ -2309,6 +2309,32 @@ test_rv_enc_immediate_bounds(void)
 	operands[2] = make_immediate(31);
 	check_encoded("sraiw a0, a1, 31", "sraiw", 3, operands, 0x41F5D51BU);
 
+	/*
+	 * A modifier on a number cuts the number: %hi is the upper 20 bits rounded so that %lo, the lower 12 bits as a signed number,
+	 * can be added to it.  0x12345678 has a low part of 0x678 (below 0x800), 0x12345800 rounds up to 0x12346 with a low part of -2048.
+	 */
+	check_assembled_word("lui a0, %hi(0x12345678)", 0x12345537U);
+	check_assembled_word("addi a0, a0, %lo(0x12345678)", 0x67850513U);
+	check_assembled_word("lui a0, %hi(0x12345800)", 0x12346537U);
+	check_assembled_word("addi a0, a0, %lo(0x12345800)", 0x80050513U);
+	check_assembled_word("lui a0, %hi(0x7FFFFFFF)", 0x80000537U);
+	check_assembled_word("addi a0, a0, %lo(0x7FFFFFFF)", 0xFFF50513U);
+	check_assembled_word("lui a0, %hi(-1)", 0x00000537U);
+	check_assembled_word("addi a0, a0, %lo(-1)", 0xFFF50513U);
+	check_assembled_word("lui a0, %hi(0xFFFFFFFF)", 0x00000537U);
+	check_assembled_word("lui a0, %hi(0x80000000)", 0x80000537U);
+	check_assembled_word("lui a0, %hi(-2147483648)", 0x80000537U);
+	check_assembled_word("lui a0, %tprel_hi(0x12345800)", 0x12346537U);
+	check_assembled_word("addi a0, a0, %tprel_lo(0x12345800)", 0x80050513U);
+	check_assembled_word("ld a0, %lo(0x12345800)(a1)", 0x8005B503U);
+	check_assembled_word("sd a0, %lo(0x7FF)(a1)", 0x7EA5BFA3U);
+	check_assembled_word("sd a0, %lo(0x800)(a1)", 0x80A5B023U);
+	check_assembled_word("sd a0, %tprel_lo(0x12345FFF)(a1)", 0xFEA5BFA3U);
+	check_rejected("lui a0, %hi(0x100000000)");
+	check_rejected("lui a0, %hi(-2147483649)");
+	check_rejected("lui a0, %lo(0x1000)");
+	check_rejected("addi a0, a0, %hi(0x1000)");
+
 	/* Through the assembler, with the distance made by .skip: the branch reaches 4094 bytes ahead and 4096 behind; one word more is out of reach. */
 	for (index = 0;
 	     index < 4;
@@ -2441,6 +2467,52 @@ test_rv_enc_pseudos(void)
 	     index < sizeof(pseudo_vectors) / sizeof(pseudo_vectors[0]);
 	     index++)
 		check_sequence_vector(&pseudo_vectors[index]);
+
+	/* A call or tail given a plain offset is split at once: 2048 rounds the upper part up, -2049 rounds it down. */
+	{
+		struct rv_asm_operand operands[1];
+		struct rv_encoded out;
+		const char *message;
+		unsigned position;
+		static const struct {
+			const char *mnemonic;
+			int64_t offset;
+			uint32_t first;
+			uint32_t second;
+		} offsets[] = {
+			{ "call", 0, 0x00000097U, 0x000080E7U }, { "call", 2047, 0x00000097U, 0x7FF080E7U }, { "call", 2048, 0x00001097U, 0x800080E7U },
+			{ "call", -2048, 0x00000097U, 0x800080E7U }, { "call", -2049, 0xFFFFF097U, 0x7FF080E7U }, { "call", 4096, 0x00001097U, 0x000080E7U },
+			{ "call", 0x7FFFF7FF, 0x7FFFF097U, 0x7FF080E7U }, { "call", -2147483647 - 1, 0x80000097U, 0x000080E7U },
+			{ "tail", 4, 0x00000317U, 0x00430067U }, { "tail", 2048, 0x00001317U, 0x80030067U }, { "tail", -2049, 0xFFFFF317U, 0x7FF30067U }
+		};
+
+		for (position = 0;
+		     position < sizeof(offsets) / sizeof(offsets[0]);
+		     position++) {
+			operands[0] = make_target(offsets[position].offset);
+			status = encode_operands(offsets[position].mnemonic, 1, operands, &out, &message);
+			CHECK_I64(status, 0);
+			if (status == 0) {
+				CHECK_U64(out.word_count, 2);
+				CHECK_U64(out.fixup_count, 0);
+				CHECK_U64(out.words[0], offsets[position].first);
+				CHECK_U64(out.words[1], offsets[position].second);
+			}
+		}
+		operands[0] = make_target(0x7FFFF800L);
+		check_refused("call 0x7FFFF800", "call", 1, operands);
+		operands[0] = make_target(-2147483647L - 1 - 2049);
+		check_refused("call -2^31-2049", "call", 1, operands);
+	}
+
+	/* The labels of two la in different sections at the same offset differ, so neither is defined twice. */
+	status = assemble_text("\tla a0, sym\n\tla a1, sym2\n\t.section .text.other,\"ax\"\n\tla a2, sym3\n", &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(text_section(&obj)->relocs.count, 4);
+		CHECK_U64(zc_obj_section_at(&obj, zc_obj_find_section(&obj, ".text.other"))->relocs.count, 2);
+	}
+	zc_obj_free(&obj);
 
 	/* A fence with no operands is fence iorw, iorw (pred and succ 1111). */
 	check_assembled_word("fence", 0x0FF0000FU);
