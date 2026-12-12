@@ -1,3 +1,4 @@
+# The installer domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/installer.keys:3
 msg	The running system uses this disk.	正在运行的系统正在使用此磁盘。
 # userland/desktop/locale/installer.keys:4
@@ -24,7 +25,7 @@ msg	The disk's EFI system partition is too small or cannot be used.	磁盘的 EF
 msg	EFI system	EFI 系统
 # userland/desktop/locale/installer.keys:16
 msg	System (UFS)	系统 (UFS)
-# userland/desktop/locale/installer.keys:17, userland/desktop/installer/screens.c:1906, userland/desktop/installer/screens.c:2249
+# userland/desktop/locale/installer.keys:17, userland/desktop/installer/screens.c:1955, userland/desktop/installer/screens.c:2302
 msg	Swap	交换分区
 # userland/desktop/locale/installer.keys:18
 msg	Unassigned	未分配
@@ -56,11 +57,11 @@ msg	Keep	保留
 msg	Erase	抹掉
 # userland/desktop/locale/installer.keys:33
 msg	Continue	继续
-# userland/desktop/locale/installer.keys:34, userland/desktop/installer/screens.c:309
+# userland/desktop/locale/installer.keys:34, userland/desktop/installer/screens.c:312
 msg	Back	返回
 # userland/desktop/locale/installer.keys:35
 msg	Leave out	忽略
-# userland/desktop/locale/installer.keys:36, userland/desktop/installer/screens.c:320, userland/desktop/installer/screens.c:1944
+# userland/desktop/locale/installer.keys:36, userland/desktop/installer/screens.c:323, userland/desktop/installer/screens.c:1993
 msg	Install	安装
 # userland/desktop/locale/installer.keys:37
 msg	Not yet	暂不
@@ -79,62 +80,64 @@ msg	Mounting the system's partition	正在挂载系统分区
 # userland/desktop/locale/installer.keys:45
 msg	Copying the system	正在复制系统
 # userland/desktop/locale/installer.keys:46
-msg	Writing the settings	正在写入设置
+msg	Installing the default packages	正在安装默认软件包
 # userland/desktop/locale/installer.keys:47
-msg	Writing everything to the disk	正在将所有内容写入磁盘
+msg	Writing the settings	正在写入设置
 # userland/desktop/locale/installer.keys:48
-msg	Making the disk start	正在使磁盘可启动
+msg	Writing everything to the disk	正在将所有内容写入磁盘
 # userland/desktop/locale/installer.keys:49
+msg	Making the disk start	正在使磁盘可启动
+# userland/desktop/locale/installer.keys:50
 msg	Finishing	正在完成
-# userland/desktop/locale/installer.keys:51
-msg	Base System	基础系统
 # userland/desktop/locale/installer.keys:52
-msg	Keiland Desktop	Keiland 桌面
+msg	Base System	基础系统
 # userland/desktop/locale/installer.keys:53
-msg	Firmware	固件
+msg	Keiland Desktop	Keiland 桌面
 # userland/desktop/locale/installer.keys:54
+msg	Firmware	固件
+# userland/desktop/locale/installer.keys:55, userland/desktop/installer/screens.c:1997
 msg	Packages	软件包
-# userland/desktop/locale/installer.keys:55
-msg	Clang	Clang
 # userland/desktop/locale/installer.keys:56
-msg	OpenSSH	OpenSSH
+msg	Clang	Clang
 # userland/desktop/locale/installer.keys:57
-msg	OpenSSL and CA certificates	OpenSSL 与 CA 证书
+msg	OpenSSH	OpenSSH
 # userland/desktop/locale/installer.keys:58
-msg	GTK4	GTK4
+msg	OpenSSL and CA certificates	OpenSSL 与 CA 证书
 # userland/desktop/locale/installer.keys:59
-msg	Fonts	字体
+msg	GTK4	GTK4
 # userland/desktop/locale/installer.keys:60
-msg	libavcodec	libavcodec
+msg	Fonts	字体
 # userland/desktop/locale/installer.keys:61
-msg	curl	curl
+msg	libavcodec	libavcodec
 # userland/desktop/locale/installer.keys:62
-msg	Python	Python
+msg	curl	curl
 # userland/desktop/locale/installer.keys:63
+msg	Python	Python
+# userland/desktop/locale/installer.keys:64
 msg	Other packages	其他软件包
-# userland/desktop/locale/installer.keys:65
-msg	The download does not match the SHA-256 GitHub gives for the release. It was not used.	下载内容与 GitHub 提供的 SHA-256 不匹配，未使用。
 # userland/desktop/locale/installer.keys:66
-msg	Stopped.	已停止。
+msg	The download does not match the SHA-256 GitHub gives for the release. It was not used.	下载内容与 GitHub 提供的 SHA-256 不匹配，未使用。
 # userland/desktop/locale/installer.keys:67
-msg	The release is no longer offered.	此版本已不再提供。
+msg	Stopped.	已停止。
 # userland/desktop/locale/installer.keys:68
-msg	There is not enough memory to keep the downloaded system.	内存不足，无法保留已下载的系统。
+msg	The release is no longer offered.	此版本已不再提供。
 # userland/desktop/locale/installer.keys:69
-msg	The answer about the releases could not be understood.	无法解析版本信息响应。
+msg	There is not enough memory to keep the downloaded system.	内存不足，无法保留已下载的系统。
 # userland/desktop/locale/installer.keys:70
+msg	The answer about the releases could not be understood.	无法解析版本信息响应。
+# userland/desktop/locale/installer.keys:71
 msg	The releases could not be reached. Check the network connection, then try again.	无法获取版本列表。请检查网络连接后重试。
 # userland/desktop/installer/flow.c:195, userland/desktop/installer/flow.c:210, userland/desktop/installer/flow.c:1227
 msg	The installer's helper did not answer.	安装程序助手未响应。
 # userland/desktop/installer/flow.c:236
 msg	The installer's helper ended.	安装程序助手已退出。
-# userland/desktop/installer/flow.c:260, userland/desktop/installer/flow.c:285, userland/desktop/installer/screens.c:811
+# userland/desktop/installer/flow.c:260, userland/desktop/installer/flow.c:285, userland/desktop/installer/screens.c:814
 msg	Looking at the disks...	正在检查磁盘...
 # userland/desktop/installer/flow.c:262
 msg	The disks could not be read.	无法读取磁盘。
 # userland/desktop/installer/flow.c:264
 msg	The installer works only on a computer started with UEFI.	安装程序仅支持以 UEFI 启动的计算机。
-# userland/desktop/installer/flow.c:268, userland/desktop/installer/screens.c:870
+# userland/desktop/installer/flow.c:268, userland/desktop/installer/screens.c:873
 msg	Looking for the releases...	正在查找可用版本...
 # userland/desktop/installer/flow.c:270
 msg	The releases could not be read.	无法读取版本列表。
@@ -150,7 +153,7 @@ msg	Choose a disk.	请选择一个磁盘。
 msg	The disk is gone.	磁盘已移除。
 # userland/desktop/installer/flow.c:291
 msg	Choose how to use the disk.	请选择如何使用该磁盘。
-# userland/desktop/installer/flow.c:303, userland/desktop/installer/screens.c:1234
+# userland/desktop/installer/flow.c:303, userland/desktop/installer/screens.c:1237
 msg	Writing to the disk...	正在写入磁盘...
 # userland/desktop/installer/flow.c:305
 msg	The new partitions can be used only after a restart.	新分区需要重启后才能使用。
@@ -202,331 +205,333 @@ msg	Root's two passwords differ.	两次输入的 root 密码不一致。
 msg	The computer's name takes small letters, digits and -, up to 63.	计算机名可包含小写字母、数字和 -，最多 63 个字符。
 # userland/desktop/installer/flow.c:1041, userland/desktop/installer/flow.c:1065, userland/desktop/installer/flow.c:1151
 msg	The installer's helper could not be started.	无法启动安装程序助手。
-# userland/desktop/installer/flow.c:1238
+# userland/desktop/installer/flow.c:1240
 msg	The downloaded system's list of what it holds cannot be read.	无法读取已下载系统的内容列表。
-# userland/desktop/installer/flow.c:1368
+# userland/desktop/installer/flow.c:1370
 msg	A new EFI system partition and partition could not be removed after the failure.	失败后无法移除新建的 EFI 系统分区和分区。
-# userland/desktop/installer/flow.c:1394, userland/desktop/installer/flow.c:1672
+# userland/desktop/installer/flow.c:1396, userland/desktop/installer/flow.c:1674
 msg	The disk was not changed	磁盘未被更改
-# userland/desktop/installer/flow.c:1396
+# userland/desktop/installer/flow.c:1398
 msg	The change failed after the table was written	写入分区表后更改失败
 # userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:778
 msg	Installer	安装程序
-# userland/desktop/installer/screens.c:227, userland/desktop/installer/screens.c:233
+# userland/desktop/installer/screens.c:230, userland/desktop/installer/screens.c:236
 msg	Cancel	取消
-# userland/desktop/installer/screens.c:282, userland/desktop/installer/screens.c:283
+# userland/desktop/installer/screens.c:285, userland/desktop/installer/screens.c:286
 msg	Close	关闭
-# userland/desktop/installer/screens.c:288, userland/desktop/installer/screens.c:289
+# userland/desktop/installer/screens.c:291, userland/desktop/installer/screens.c:292
 msg	Start over	重新开始
-# userland/desktop/installer/screens.c:293, userland/desktop/installer/screens.c:294
+# userland/desktop/installer/screens.c:296, userland/desktop/installer/screens.c:297
 msg	Restart	重启
-# userland/desktop/installer/screens.c:317
+# userland/desktop/installer/screens.c:320
 msg	Next	下一步
-# userland/desktop/installer/screens.c:456
+# userland/desktop/installer/screens.c:459
 msg	Cancel the installation?	取消安装？
-# userland/desktop/installer/screens.c:457
+# userland/desktop/installer/screens.c:460
 msg	Nothing more is written. What was already written to the disk stays.	将不再写入任何内容。已写入磁盘的内容将保留。
-# userland/desktop/installer/screens.c:461
+# userland/desktop/installer/screens.c:464
 msg	Changes here are written at once	此处的更改将立即写入
-# userland/desktop/installer/screens.c:463
+# userland/desktop/installer/screens.c:466
 msg	Deleting or creating a partition on this screen writes to the disk when you press the button. Cancelling later does not undo it.	在此屏幕删除或创建分区会在点击按钮时立即写入磁盘。之后取消无法撤销。
-# userland/desktop/installer/screens.c:480
+# userland/desktop/installer/screens.c:483
 msg	Delete this partition?	删除此分区？
-# userland/desktop/installer/screens.c:481
-msg	{1}. The partition and everything on it are erased.	{1}。该分区及其上的所有内容将被抹掉。
 # userland/desktop/installer/screens.c:484
+msg	{1}. The partition and everything on it are erased.	{1}。该分区及其上的所有内容将被抹掉。
+# userland/desktop/installer/screens.c:487
 msg	Erase this partition?	抹掉此分区？
-# userland/desktop/installer/screens.c:485
+# userland/desktop/installer/screens.c:488
 msg	{1}. It is formatted: everything on it is erased.	{1}。它将被格式化：上面的所有内容将被抹掉。
-# userland/desktop/installer/screens.c:493, userland/desktop/installer/screens.c:1296
+# userland/desktop/installer/screens.c:496, userland/desktop/installer/screens.c:1299
 msg	No swap partition	无交换分区
-# userland/desktop/installer/screens.c:494
+# userland/desktop/installer/screens.c:497
 msg	A swap file is made on the system's partition instead.	将在系统分区上创建交换文件代替。
-# userland/desktop/installer/screens.c:498
+# userland/desktop/installer/screens.c:501
 msg	Leave the desktop out?	不包含桌面环境？
-# userland/desktop/installer/screens.c:499
+# userland/desktop/installer/screens.c:502
 msg	The installed system then has only the console's login, without the graphical desktop.	安装后的系统将仅提供控制台登录，没有图形桌面。
-# userland/desktop/installer/screens.c:503
+# userland/desktop/installer/screens.c:506
 msg	Leave the firmware out?	不包含固件？
-# userland/desktop/installer/screens.c:504
+# userland/desktop/installer/screens.c:507
 msg	Devices that need firmware, such as Wi-Fi and graphics, may not work.	需要固件的设备（如 Wi-Fi 和显卡）可能无法工作。
-# userland/desktop/installer/screens.c:508
+# userland/desktop/installer/screens.c:511
 msg	Write to the disk now?	现在写入磁盘？
-# userland/desktop/installer/screens.c:512
+# userland/desktop/installer/screens.c:515
 msg	The installation starts and writes to {1}.	安装将开始并写入 {1}。
-# userland/desktop/installer/screens.c:516
+# userland/desktop/installer/screens.c:519
 msg	Stop the installation?	停止安装？
-# userland/desktop/installer/screens.c:517
+# userland/desktop/installer/screens.c:520
 msg	It stops at the end of the step it is in. The disk is left partly written and does not start.	将在当前步骤结束时停止。磁盘将处于部分写入状态且无法启动。
-# userland/desktop/installer/screens.c:791
-msg	{1} will be installed on a disk of this computer.	将在本计算机的磁盘上安装 {1}。
 # userland/desktop/installer/screens.c:794
+msg	{1} will be installed on a disk of this computer.	将在本计算机的磁盘上安装 {1}。
+# userland/desktop/installer/screens.c:797
 msg	The installer asks which release, which disk, how to use it and what to install, then writes it. Nothing is written before you confirm.	安装程序将询问版本、磁盘、使用方式和安装内容，然后写入。确认之前不会写入任何内容。
-# userland/desktop/installer/screens.c:799
+# userland/desktop/installer/screens.c:802
 msg	Back up your data first	请先备份您的数据
-# userland/desktop/installer/screens.c:800
+# userland/desktop/installer/screens.c:803
 msg	Installing may erase what is on the disk you choose. Copy anything you want to keep to another place before you go on.	安装可能会抹掉所选磁盘上的内容。继续前请将需要保留的数据复制到其他位置。
-# userland/desktop/installer/screens.c:804
+# userland/desktop/installer/screens.c:807
 msg	Connect to the Internet	连接到互联网
-# userland/desktop/installer/screens.c:805
+# userland/desktop/installer/screens.c:808
 msg	The system is downloaded from its published releases on GitHub and checked before it is installed. Connect this computer to a network first.	系统将从 GitHub 发布的版本下载并在安装前校验。请先将计算机连接到网络。
-# userland/desktop/installer/screens.c:813
+# userland/desktop/installer/screens.c:816
 msg	The disks could not be read:	无法读取磁盘：
-# userland/desktop/installer/screens.c:815, userland/desktop/installer/screens.c:876
+# userland/desktop/installer/screens.c:818, userland/desktop/installer/screens.c:879
 msg	Try again	重试
-# userland/desktop/installer/screens.c:820
+# userland/desktop/installer/screens.c:823
 msg	This computer was not started with UEFI. The installer installs only on a computer started with UEFI.	此计算机未使用 UEFI 启动。安装程序仅支持 UEFI 启动的计算机。
-# userland/desktop/installer/screens.c:825
+# userland/desktop/installer/screens.c:828
 msg	The installer's words follow the desktop's language (Settings, Languages).	安装程序的语言跟随桌面语言（设置 > 语言）。
-# userland/desktop/installer/screens.c:863
+# userland/desktop/installer/screens.c:866
 msg	{1} is installed from one of its published releases. The newest is chosen; choose another to install it instead.	将从已发布的版本中安装 {1}。默认选择最新版本；您也可以选择其他版本。
-# userland/desktop/installer/screens.c:874
+# userland/desktop/installer/screens.c:877
 msg	The releases could not be read:	无法读取版本列表：
-# userland/desktop/installer/screens.c:882
-msg	No release of {1} for this computer has been published yet, so there is nothing to install.	尚未发布适用于此计算机的 {1} 版本，无可安装内容。
 # userland/desktop/installer/screens.c:885
+msg	No release of {1} for this computer has been published yet, so there is nothing to install.	尚未发布适用于此计算机的 {1} 版本，无可安装内容。
+# userland/desktop/installer/screens.c:888
 msg	Look again	重新查找
-# userland/desktop/installer/screens.c:897
+# userland/desktop/installer/screens.c:900
 msg	newest	最新
-# userland/desktop/installer/screens.c:900
+# userland/desktop/installer/screens.c:903
 msg	Published	发布于
-# userland/desktop/installer/screens.c:900
+# userland/desktop/installer/screens.c:903
 msg	download	下载
-# userland/desktop/installer/screens.c:922
-msg	Downloading {1}: {2} of {3}	正在下载 {1}：{2} / {3}
 # userland/desktop/installer/screens.c:925
-msg	{1} is downloaded and checked.	{1} 已下载并校验完成。
+msg	Downloading {1}: {2} of {3}	正在下载 {1}：{2} / {3}
 # userland/desktop/installer/screens.c:928
+msg	{1} is downloaded and checked.	{1} 已下载并校验完成。
+# userland/desktop/installer/screens.c:931
 msg	The system could not be downloaded:	无法下载系统：
-# userland/desktop/installer/screens.c:930
+# userland/desktop/installer/screens.c:933
 msg	Next tries again.	点击“下一步”重试。
-# userland/desktop/installer/screens.c:932
+# userland/desktop/installer/screens.c:935
 msg	Next downloads the system of the release chosen and checks it.	点击“下一步”将下载所选版本并校验。
-# userland/desktop/installer/screens.c:979
+# userland/desktop/installer/screens.c:982
 msg	none	无
-# userland/desktop/installer/screens.c:982
+# userland/desktop/installer/screens.c:985
 msg	Partition table	分区表
-# userland/desktop/installer/screens.c:982
+# userland/desktop/installer/screens.c:985
 msg	partitions	个分区
-# userland/desktop/installer/screens.c:1005
+# userland/desktop/installer/screens.c:1008
 msg	No disk was found. Connect one, then press Reload.	未找到磁盘。请连接磁盘后点击“重新加载”。
-# userland/desktop/installer/screens.c:1012
+# userland/desktop/installer/screens.c:1015
 msg	Reload	重新加载
-# userland/desktop/installer/screens.c:1051
+# userland/desktop/installer/screens.c:1054
 msg	Use the whole disk	使用整个磁盘
-# userland/desktop/installer/screens.c:1052
+# userland/desktop/installer/screens.c:1055
 msg	Every partition on the disk is erased; an EFI system partition, a swap partition and the system's partition are made.	磁盘上的所有分区将被抹掉；将创建 EFI 系统分区、交换分区和系统分区。
-# userland/desktop/installer/screens.c:1059
+# userland/desktop/installer/screens.c:1062
 msg	These partitions are erased:	这些分区将被抹掉：
-# userland/desktop/installer/screens.c:1077
+# userland/desktop/installer/screens.c:1080
 msg	Keep the partitions there are; delete or create some, then choose where the system goes.	保留现有分区；删除或创建分区后，选择系统安装位置。
-# userland/desktop/installer/screens.c:1078
+# userland/desktop/installer/screens.c:1081
 msg	Choose partitions	选择分区
-# userland/desktop/installer/screens.c:1142, userland/desktop/installer/screens.c:1374
+# userland/desktop/installer/screens.c:1145, userland/desktop/installer/screens.c:1377
 msg	New, not used yet	新建，尚未使用
-# userland/desktop/installer/screens.c:1144
+# userland/desktop/installer/screens.c:1147
 msg	Mounted now (it is unmounted before a write)	当前已挂载（写入前将卸载）
-# userland/desktop/installer/screens.c:1179
+# userland/desktop/installer/screens.c:1182
 msg	Free space: {1} at most in one place	可用空间：单段最多 {1}
-# userland/desktop/installer/screens.c:1187
+# userland/desktop/installer/screens.c:1190
 msg	Delete partition	删除分区
-# userland/desktop/installer/screens.c:1210
+# userland/desktop/installer/screens.c:1213
 msg	Size	大小
-# userland/desktop/installer/screens.c:1217
+# userland/desktop/installer/screens.c:1220
 msg	Create partition	创建分区
-# userland/desktop/installer/screens.c:1228
+# userland/desktop/installer/screens.c:1231
 msg	The disk has no EFI system partition: one of 512 MiB is made before the first new partition.	磁盘没有 EFI 系统分区：将在首个新建分区前创建一个 512 MiB 的 EFI 分区。
-# userland/desktop/installer/screens.c:1244
+# userland/desktop/installer/screens.c:1247
 msg	The table was written, but the new partitions can be used only after the computer restarts.	分区表已写入，但新分区需重启计算机后方可使用。
-# userland/desktop/installer/screens.c:1266
+# userland/desktop/installer/screens.c:1269
 msg	The system needs at least {1}. The partition chosen is formatted (UFS).	系统至少需要 {1}。所选分区将被格式化为 UFS。
-# userland/desktop/installer/screens.c:1290
+# userland/desktop/installer/screens.c:1293
 msg	A swap file of {1} is made on the system's partition.	将在系统分区上创建 {1} 的交换文件。
-# userland/desktop/installer/screens.c:1376
+# userland/desktop/installer/screens.c:1379
 msg	In use by the running system	正在被当前运行系统使用
-# userland/desktop/installer/screens.c:1378
-msg	unknown contents	未知内容
 # userland/desktop/installer/screens.c:1381
+msg	unknown contents	未知内容
+# userland/desktop/installer/screens.c:1384
 msg	Its contents are erased:	其内容将被抹掉：
-# userland/desktop/installer/screens.c:1463
+# userland/desktop/installer/screens.c:1469
 msg	The firmware comes under its makers' licences. Read them, and agree to install the firmware.	固件受其制造商许可协议约束。请阅读并同意以安装固件。
-# userland/desktop/installer/screens.c:1465
+# userland/desktop/installer/screens.c:1471
 msg	Read the licences	阅读许可协议
-# userland/desktop/installer/screens.c:1485
+# userland/desktop/installer/screens.c:1491
 msg	I agree to the firmware's licences	我同意固件许可协议
-# userland/desktop/installer/screens.c:1510
+# userland/desktop/installer/screens.c:1516
 msg	Needs {1} (with room to spare); the system's partition has {2}.	需要 {1}（含余量）；系统分区有 {2}。
-# userland/desktop/installer/screens.c:1565
+# userland/desktop/installer/screens.c:1547
+msg	Default packages: {1}	默认软件包：{1}
+# userland/desktop/installer/screens.c:1614
 msg	Show	显示
-# userland/desktop/installer/screens.c:1567
+# userland/desktop/installer/screens.c:1616
 msg	Hide	隐藏
-# userland/desktop/installer/screens.c:1581
+# userland/desktop/installer/screens.c:1630
 msg	required	必需
-# userland/desktop/installer/screens.c:1583
+# userland/desktop/installer/screens.c:1632
 msg	comes with another item	随其他项目附带
-# userland/desktop/installer/screens.c:1648
+# userland/desktop/installer/screens.c:1697
 msg	Licence {1} of {2}: {3}, {4}	许可 {1} / {2}：{3}，{4}
-# userland/desktop/installer/screens.c:1658
+# userland/desktop/installer/screens.c:1707
 msg	Previous licence	上一份许可
-# userland/desktop/installer/screens.c:1667
+# userland/desktop/installer/screens.c:1716
 msg	Next licence	下一份许可
-# userland/desktop/installer/screens.c:1676
+# userland/desktop/installer/screens.c:1725
 msg	Previous page	上一页
-# userland/desktop/installer/screens.c:1687
+# userland/desktop/installer/screens.c:1736
 msg	Next page	下一页
-# userland/desktop/installer/screens.c:1700
+# userland/desktop/installer/screens.c:1749
 msg	Back to the items	返回项目列表
-# userland/desktop/installer/screens.c:1766
+# userland/desktop/installer/screens.c:1815
 msg	User name	用户名
-# userland/desktop/installer/screens.c:1766
+# userland/desktop/installer/screens.c:1815
 msg	small letters, such as alice	小写字母，如 alice
-# userland/desktop/installer/screens.c:1767
+# userland/desktop/installer/screens.c:1816
 msg	Full name	全名
-# userland/desktop/installer/screens.c:1767
+# userland/desktop/installer/screens.c:1816
 msg	Optional	可选
-# userland/desktop/installer/screens.c:1768
+# userland/desktop/installer/screens.c:1817
 msg	Password	密码
-# userland/desktop/installer/screens.c:1768
+# userland/desktop/installer/screens.c:1817
 msg	The user's password	用户密码
-# userland/desktop/installer/screens.c:1769
+# userland/desktop/installer/screens.c:1818
 msg	Password again	再次输入密码
-# userland/desktop/installer/screens.c:1769, userland/desktop/installer/screens.c:1771
+# userland/desktop/installer/screens.c:1818, userland/desktop/installer/screens.c:1820
 msg	The same again	再次输入相同的密码
-# userland/desktop/installer/screens.c:1770
+# userland/desktop/installer/screens.c:1819
 msg	Root's password	Root 密码
-# userland/desktop/installer/screens.c:1770
+# userland/desktop/installer/screens.c:1819
 msg	The administrator's password	管理员密码
-# userland/desktop/installer/screens.c:1771
+# userland/desktop/installer/screens.c:1820
 msg	Root's password again	再次输入 Root 密码
-# userland/desktop/installer/screens.c:1772, userland/desktop/installer/screens.c:1957
+# userland/desktop/installer/screens.c:1821, userland/desktop/installer/screens.c:2010
 msg	Computer's name	计算机名
-# userland/desktop/installer/screens.c:1775
+# userland/desktop/installer/screens.c:1824
 msg	Log in automatically	自动登录
-# userland/desktop/installer/screens.c:1789
+# userland/desktop/installer/screens.c:1838
 msg	The user is an administrator of the installed system (the wheel group).	该用户是所安装系统的管理员（wheel 组）。
-# userland/desktop/installer/screens.c:1865
+# userland/desktop/installer/screens.c:1914
 msg	Disk	磁盘
-# userland/desktop/installer/screens.c:1871
+# userland/desktop/installer/screens.c:1920
 msg	The whole disk: an EFI system partition of {1}, a swap partition of {2}, the system's partition in the rest	整个磁盘：{1} 的 EFI 系统分区、{2} 的交换分区，其余为系统分区
-# userland/desktop/installer/screens.c:1873, userland/desktop/installer/screens.c:2241
+# userland/desktop/installer/screens.c:1922, userland/desktop/installer/screens.c:2294
 msg	Partitions	分区
-# userland/desktop/installer/screens.c:1877
+# userland/desktop/installer/screens.c:1926
 msg	Erased:	将抹掉：
-# userland/desktop/installer/screens.c:1885
+# userland/desktop/installer/screens.c:1934
 msg	EFI system partition	EFI 系统分区
-# userland/desktop/installer/screens.c:1891, userland/desktop/installer/screens.c:1899
+# userland/desktop/installer/screens.c:1940, userland/desktop/installer/screens.c:1948
 msg	formatted	已格式化
-# userland/desktop/installer/screens.c:1892
+# userland/desktop/installer/screens.c:1941
 msg	System's partition	系统分区
-# userland/desktop/installer/screens.c:1902
-msg	A swap file of {1} on the system's partition	系统分区上 {1} 的交换文件
-# userland/desktop/installer/screens.c:1915
-msg	the loader there is kept	保留现有引导加载程序
-# userland/desktop/installer/screens.c:1916
-msg	Loader	引导加载程序
 # userland/desktop/installer/screens.c:1951
+msg	A swap file of {1} on the system's partition	系统分区上 {1} 的交换文件
+# userland/desktop/installer/screens.c:1964
+msg	the loader there is kept	保留现有引导加载程序
+# userland/desktop/installer/screens.c:1965
+msg	Loader	引导加载程序
+# userland/desktop/installer/screens.c:2004
 msg	logs in automatically	自动登录
-# userland/desktop/installer/screens.c:1956, userland/desktop/installer/screens.c:2257
+# userland/desktop/installer/screens.c:2009, userland/desktop/installer/screens.c:2310
 msg	User	用户
-# userland/desktop/installer/screens.c:1962
+# userland/desktop/installer/screens.c:2015
 msg	Everything on the disk is erased.	磁盘上的所有内容将被抹掉。
-# userland/desktop/installer/screens.c:1973
+# userland/desktop/installer/screens.c:2026
 msg	Erase the disk	抹掉磁盘
-# userland/desktop/installer/screens.c:2032
+# userland/desktop/installer/screens.c:2085
 msg	Starting	正在启动
-# userland/desktop/installer/screens.c:2035
+# userland/desktop/installer/screens.c:2088
 msg	Step {1} of {2}: {3}	第 {1} / {2} 步：{3}
-# userland/desktop/installer/screens.c:2038
+# userland/desktop/installer/screens.c:2091
 msg	stopping	正在停止
-# userland/desktop/installer/screens.c:2068
+# userland/desktop/installer/screens.c:2121
 msg	{1}: {2} of {3}	{1}：{2} / {3}
-# userland/desktop/installer/screens.c:2075
+# userland/desktop/installer/screens.c:2128
 msg	Time so far: {1}	已用时间：{1}
-# userland/desktop/installer/screens.c:2079
+# userland/desktop/installer/screens.c:2132
 msg	Do not turn off or restart the computer	请勿关闭或重启计算机
-# userland/desktop/installer/screens.c:2080
+# userland/desktop/installer/screens.c:2133
 msg	The disk is being written. Turning the computer off now leaves the disk partly written. Making the swap file can take several minutes.	正在写入磁盘。此时关机将导致磁盘写入不完整。创建交换文件可能需要几分钟。
-# userland/desktop/installer/screens.c:2106
+# userland/desktop/installer/screens.c:2159
 msg	At the step {1}: {2}	在步骤 {1}：{2}
-# userland/desktop/installer/screens.c:2114
+# userland/desktop/installer/screens.c:2167
 msg	What the disk holds now	磁盘当前内容
-# userland/desktop/installer/screens.c:2116
+# userland/desktop/installer/screens.c:2169
 msg	The disk was not changed.	磁盘未被更改。
-# userland/desktop/installer/screens.c:2127
+# userland/desktop/installer/screens.c:2180
 msg	The installation began: the partition table and the partitions may have been changed and formatted. The installed system does not start, for its start was not written. A restart may be needed before the disk is used again.	安装已开始：分区表和分区可能已被修改和格式化。系统尚未写入引导，无法启动。重新使用磁盘前可能需要重启。
-# userland/desktop/installer/screens.c:2136
+# userland/desktop/installer/screens.c:2189
 msg	Start over to choose again, or close the installer and keep using the desktop.	重新开始以重新选择，或关闭安装程序继续使用桌面。
-# userland/desktop/installer/screens.c:2166
+# userland/desktop/installer/screens.c:2219
 msg	{1} is installed.	{1} 已安装。
-# userland/desktop/installer/screens.c:2171
+# userland/desktop/installer/screens.c:2224
 msg	{1} was added to the firmware's boot menu, at the end of its boot order. Restart; if another system starts first, choose {1} in the firmware's boot menu.	已将 {1} 添加到固件引导菜单末尾。请重启；若其他系统先启动，请在固件引导菜单中选择 {1}。
-# userland/desktop/installer/screens.c:2175
-msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	磁盘已有引导程序并已保留。请重启并在固件引导菜单中选择 {1}（\\EFI\\ZEDBSD\\BOOTX64.EFI）。
-# userland/desktop/installer/screens.c:2179
-msg	Restart and choose the disk in the firmware's boot menu; the firmware's settings can make it the first to start.	请重启并在固件引导菜单中选择该磁盘；可在固件设置中将其设为首选启动项。
-# userland/desktop/installer/screens.c:2184
-msg	Start the installed system	启动已安装的系统
-# userland/desktop/installer/screens.c:2187
-msg	Log in as {1} with the password you chose.	使用您设置的密码以 {1} 登录。
-# userland/desktop/installer/screens.c:2191
-msg	The system has no swap: the swap file could not be used.	系统没有交换空间：无法使用交换文件。
-# userland/desktop/installer/screens.c:2194
-msg	Remove the drive this system started from	请移除启动本系统的驱动器
-# userland/desktop/installer/screens.c:2195
-msg	Once the installed system starts, remove the USB drive or disk this system was started from. Until it is removed the firmware may start from it again.	当已安装的系统启动后，请移除启动本系统的 USB 驱动器或磁盘，否则固件可能会再次从其启动。
-# userland/desktop/installer/screens.c:2203
-msg	Close goes back to the desktop of the system started now.	点击“关闭”返回当前启动系统的桌面。
-# userland/desktop/installer/screens.c:2222
-msg	Welcome	欢迎
-# userland/desktop/installer/screens.c:2223
-msg	Install {1} on this computer	在此计算机上安装 {1}
-# userland/desktop/installer/screens.c:2227
-msg	Release	版本
 # userland/desktop/installer/screens.c:2228
-msg	The release of {1} to install	要安装的 {1} 版本
+msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	磁盘已有引导程序并已保留。请重启并在固件引导菜单中选择 {1}（\\EFI\\ZEDBSD\\BOOTX64.EFI）。
 # userland/desktop/installer/screens.c:2232
-msg	Choose a disk	选择磁盘
-# userland/desktop/installer/screens.c:2233
-msg	The disk {1} is installed on	安装 {1} 的磁盘
+msg	Restart and choose the disk in the firmware's boot menu; the firmware's settings can make it the first to start.	请重启并在固件引导菜单中选择该磁盘；可在固件设置中将其设为首选启动项。
 # userland/desktop/installer/screens.c:2237
-msg	How to use the disk	如何使用磁盘
-# userland/desktop/installer/screens.c:2238
-msg	The whole disk, or partitions you choose	整个磁盘或自定义分区
-# userland/desktop/installer/screens.c:2242
-msg	Delete or create partitions (written at once)	删除或创建分区（立即写入）
-# userland/desktop/installer/screens.c:2245
-msg	The system's partition	系统分区
-# userland/desktop/installer/screens.c:2246
-msg	Where the system goes	系统安装位置
-# userland/desktop/installer/screens.c:2250
-msg	A swap partition, or a swap file	交换分区或交换文件
-# userland/desktop/installer/screens.c:2253
-msg	What to install	安装内容
-# userland/desktop/installer/screens.c:2254
-msg	The base system, the desktop, the firmware and packages	基础系统、桌面、固件与软件包
-# userland/desktop/installer/screens.c:2258
-msg	The user, the passwords and the computer's name	用户、密码与计算机名
-# userland/desktop/installer/screens.c:2261
-msg	Confirm	确认
-# userland/desktop/installer/screens.c:2262
-msg	Nothing is written before Install	点击“安装”前不会写入任何内容
-# userland/desktop/installer/screens.c:2265
-msg	Installing	正在安装
-# userland/desktop/installer/screens.c:2266
-msg	{1} is being written to the disk	正在将 {1} 写入磁盘
-# userland/desktop/installer/screens.c:2271
-msg	The installation was cancelled	安装已取消
-# userland/desktop/installer/screens.c:2273
-msg	The installation failed	安装失败
-# userland/desktop/installer/screens.c:2274
-msg	The installed system does not start	已安装的系统无法启动
+msg	Start the installed system	启动已安装的系统
+# userland/desktop/installer/screens.c:2240
+msg	Log in as {1} with the password you chose.	使用您设置的密码以 {1} 登录。
+# userland/desktop/installer/screens.c:2244
+msg	The system has no swap: the swap file could not be used.	系统没有交换空间：无法使用交换文件。
+# userland/desktop/installer/screens.c:2247
+msg	Remove the drive this system started from	请移除启动本系统的驱动器
+# userland/desktop/installer/screens.c:2248
+msg	Once the installed system starts, remove the USB drive or disk this system was started from. Until it is removed the firmware may start from it again.	当已安装的系统启动后，请移除启动本系统的 USB 驱动器或磁盘，否则固件可能会再次从其启动。
+# userland/desktop/installer/screens.c:2256
+msg	Close goes back to the desktop of the system started now.	点击“关闭”返回当前启动系统的桌面。
+# userland/desktop/installer/screens.c:2275
+msg	Welcome	欢迎
 # userland/desktop/installer/screens.c:2276
-msg	Nothing was installed	未安装任何内容
-# userland/desktop/installer/screens.c:2279
-msg	Done	完成
+msg	Install {1} on this computer	在此计算机上安装 {1}
 # userland/desktop/installer/screens.c:2280
+msg	Release	版本
+# userland/desktop/installer/screens.c:2281
+msg	The release of {1} to install	要安装的 {1} 版本
+# userland/desktop/installer/screens.c:2285
+msg	Choose a disk	选择磁盘
+# userland/desktop/installer/screens.c:2286
+msg	The disk {1} is installed on	安装 {1} 的磁盘
+# userland/desktop/installer/screens.c:2290
+msg	How to use the disk	如何使用磁盘
+# userland/desktop/installer/screens.c:2291
+msg	The whole disk, or partitions you choose	整个磁盘或自定义分区
+# userland/desktop/installer/screens.c:2295
+msg	Delete or create partitions (written at once)	删除或创建分区（立即写入）
+# userland/desktop/installer/screens.c:2298
+msg	The system's partition	系统分区
+# userland/desktop/installer/screens.c:2299
+msg	Where the system goes	系统安装位置
+# userland/desktop/installer/screens.c:2303
+msg	A swap partition, or a swap file	交换分区或交换文件
+# userland/desktop/installer/screens.c:2306
+msg	What to install	安装内容
+# userland/desktop/installer/screens.c:2307
+msg	The base system, the desktop, the firmware and packages	基础系统、桌面、固件与软件包
+# userland/desktop/installer/screens.c:2311
+msg	The user, the passwords and the computer's name	用户、密码与计算机名
+# userland/desktop/installer/screens.c:2314
+msg	Confirm	确认
+# userland/desktop/installer/screens.c:2315
+msg	Nothing is written before Install	点击“安装”前不会写入任何内容
+# userland/desktop/installer/screens.c:2318
+msg	Installing	正在安装
+# userland/desktop/installer/screens.c:2319
+msg	{1} is being written to the disk	正在将 {1} 写入磁盘
+# userland/desktop/installer/screens.c:2324
+msg	The installation was cancelled	安装已取消
+# userland/desktop/installer/screens.c:2326
+msg	The installation failed	安装失败
+# userland/desktop/installer/screens.c:2327
+msg	The installed system does not start	已安装的系统无法启动
+# userland/desktop/installer/screens.c:2329
+msg	Nothing was installed	未安装任何内容
+# userland/desktop/installer/screens.c:2332
+msg	Done	完成
+# userland/desktop/installer/screens.c:2333
 msg	The installation has finished	安装已完成
-# userland/desktop/installer/screens.c:2316
+# userland/desktop/installer/screens.c:2369
 msg	SATA/IDE	SATA/IDE
-# userland/desktop/installer/screens.c:2323
+# userland/desktop/installer/screens.c:2376
 msg	USB or removable	USB 或可移动设备
