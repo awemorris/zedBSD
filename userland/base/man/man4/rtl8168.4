@@ -61,6 +61,40 @@ shows it as TX dropped); it was not sent, and TCP sends it again later.
 When the interface is opened the driver lets the controller read up to 4096
 bytes with one PCI Express request, so that it fetches a whole frame at once.
 .PP
+The controller interrupts for the frames it has sent (TxOK) as well as for
+those it receives, and the driver gives the packets of sent frames back to the
+network stack as the controller finishes them.
+That is what lets TCP bound how much of a connection's data waits on the ring
+when the boot parameter
+.B tcp.tsq=on
+(TCP small queues, see
+.BR ipv4 (4))
+is given.
+A frame is refused with
+.B ENETDOWN
+while the interface has no link.
+When the link goes down with frames still on the transmit ring, the link
+thread restarts the controller, which gives their packets back, so that a
+connection whose data they hold is not left throttled.
+.PP
+The driver can send a TCP segment of up to 64000 bytes in one frame, in at most
+64 descriptors, which the controller cuts into segments (TCP segmentation
+offload of IPv4).
+It offers this only when the boot parameter
+.B rtl8168.tso=on
+is given; it is off by default, because other systems disagree on whether
+these controllers' large send is sound, and the parameter is meant for a trial
+on the machine's own controller.
+The first descriptor of the frame is given to the controller last, and the
+packet is returned when the controller has sent the whole frame.
+A packet that does not fit is refused with
+.BR EOPNOTSUPP ,
+and TCP sends its segments one by one.
+Only IPv4 is offered.
+The RTL8125 family (see
+.BR rtl8125 (4))
+has no such offload.
+.PP
 The driver resets the controller when it attaches and when the interface is
 closed, so a Wake-on-LAN setting that the firmware made is not kept;
 Wake-on-LAN is not supported.
@@ -125,6 +159,15 @@ The controller did not finish its reset when the interface was closed.
 The controller took no frame from its transmit ring for about two seconds, and
 the driver is stopping and starting it again.
 .TP
+.B rtl8168: reN link down with frames on the transmit ring, restarting
+The link went down while frames were still on the transmit ring, and the driver
+is stopping and starting the controller to give their packets back.
+.TP
+.B rtl8168: reN TCP segmentation offload on
+The boot parameter
+.B rtl8168.tso=on
+was given and the interface offers TCP segmentation offload.
+.TP
 .B rtl8168: reN restart failed (%d)
 The controller could not be started again after a stalled transmit ring.
 .TP
@@ -138,6 +181,7 @@ gets a carrier.
 .SH SEE ALSO
 .BR net (4),
 .BR ethernet (4),
+.BR ipv4 (4),
 .BR rtl8125 (4),
 .BR ifconfig (8),
 .BR networkd (8),
