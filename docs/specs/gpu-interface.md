@@ -415,7 +415,7 @@ returns the 168- or the 176-byte form differs by driver and hardware.
 
 Nine kernel drivers publish nodes, each built when its driver option is
 enabled for the platform. Six publish one node per GPU that renders and
-displays (xe, while it has no display of its own, renders only); bcm2711, mali and powervr publish a display node and a render node
+displays (an xe node whose device's display could not be taken over renders only); bcm2711, mali and powervr publish a display node and a render node
 per GPU. The capability bits decide what a node offers at run time.
 
 | Driver | Hardware | Nodes | Display behaviour |
@@ -428,7 +428,7 @@ per GPU. The capability bits decide what a node offers at run time.
 | nvrtx | NVIDIA RTX | One. | One output, the head the firmware lit; mode changes with EDID. |
 | powervr | Imagination PowerVR (VisionFive 2) | Render; display (DC8200) on the boot framebuffer | One output in the loader's mode. |
 | venus | QEMU's virtual GPU | One per virtual GPU. | One output per virtual output; mode and image change in one step; virtual refresh clock. |
-| xe | Intel Meteor Lake, Arrow Lake and Lunar Lake | One per GPU. | No display yet: the node renders only, and the driver publishes it when root writes `hw.gpu.start` ([Intel xe GPU driver](../architecture/intel-xe-gpu.md)). Blobs are shared between the opens of the node in linear rows (`SHARE`); a scanout import is refused (`ENOTSUP`). Its capset is the 176-byte form with vendor flags 7 and the Vulkan 1.1 and 1.2 queries, and no video. Built only when its driver option is on. Its reports (`GPU_DIAGNOSE`) are in [`<uapi/xe.h>`](../../include/uapi/xe.h). |
+| xe | Intel Meteor Lake, Arrow Lake and Lunar Lake | One per GPU. | One output on the firmware's framebuffer, in the firmware's mode at 60 Hz with a virtual refresh clock; frames are copied by the CPU, shared or copied (`GPU_SCANOUT_SHARED`, `GPU_SCANOUT_COPY`, 128-byte alignments), no cursor. A device whose framebuffer cannot be taken over is held, and its node, rendering only, is published when root writes `hw.gpu.start` ([Intel xe GPU driver](../architecture/intel-xe-gpu.md)). Blobs are shared between the opens of the node in linear rows (`SHARE`); a scanout import from the same node is an ordinary import on a node with the display and refused (`ENOTSUP`) on one without. Its capset is the 176-byte form with vendor flags 7 and the Vulkan 1.1 and 1.2 queries, and no video. Built only when its driver option is on. Its reports (`GPU_DIAGNOSE`) are in [`<uapi/xe.h>`](../../include/uapi/xe.h). |
 
 Render/display pairs: a display node has `GPU_CAP_DISPLAY` and none of the
 rendering bits, and `GPU_DEVICE_QUERY` reports only `GPU_DEVICE_DISPLAY`; the

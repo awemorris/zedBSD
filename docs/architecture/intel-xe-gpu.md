@@ -50,7 +50,7 @@ timing), SPIR-V front end and command stream codec.
 | Submission | Contexts registered with the GuC; jobs, fences, recovery and session failure through the GPU framework. |
 | Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1) and video. |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
-| Display | Takes over the head the firmware lit: first by copying frames into the firmware's framebuffer, then by driving the display engine itself. |
+| Display | Takes over the head the firmware lit: for now by copying frames into the firmware's framebuffer (section 3.1); driving the display engine itself comes later. |
 
 ---
 
@@ -72,6 +72,36 @@ starts nothing, as for i915.
 The kernel's `hw.gpu.start` keeps the operations of every driver that can hold
 devices, so i915, xe and other holding drivers answer it together: reading it
 gives the devices all of them hold, and writing 1 starts each of them.
+
+The start publishes the node before it stops counting the device in
+`hw.gpu.attaching`, so the graphical login, which waits while that count is
+nonzero, finds `/dev/gpu0`.
+
+### 3.1 The display on the firmware's framebuffer
+
+- The firmware's plane keeps scanning out the framebuffer the loader handed
+  over, which lies in the stolen memory; the start kept that plane's GGTT
+  range and the stolen pages it names (section 5). The device has a display
+  when the loader's framebuffer lies wholly in the usable stolen memory BAR 2
+  shows and the start kept at least one lit plane; a framebuffer elsewhere
+  is another device's picture.
+- The node offers one output, as i915's boot framebuffer display does: the
+  built-in panel, connected, in the firmware's mode at 60 Hz (the firmware's
+  refresh is not read), with refresh boundaries from a virtual clock; FIFO
+  presentation of copied or shared frames in BGRA or RGBA; one lease at a
+  time; no cursor, no overlays, no power control and no EDID.
+- A presentation is synchronous. The CPU reads the frame from the session's
+  memory, which is one physically contiguous run in the direct map, and
+  writes its rows into the framebuffer through a write-combining view,
+  swapping red and blue when the framebuffer's order is not the frame's.
+  The GPU takes no part: an extra copy through it would not spare the CPU's.
+  Memory the GPU writes without snooping the CPU's caches has its lines
+  dropped first. A larger frame is clipped to its top-left; a smaller one
+  leaves the rest as the claim cleared it. Frames can tear, since the copy
+  does not wait for the panel's refresh.
+- A claim stops the kernel's text console and clears the framebuffer; the
+  end of the lease, also by the holder's exit, gives the console the screen
+  back.
 
 ---
 
@@ -184,8 +214,9 @@ gives the devices all of them hold, and writing 1 starts each of them.
   attribute the blob was made with. The pages go back when the blob, its
   exports and its imports have all gone, and are kept for good if any of
   them could not have its translations dropped. Nothing is shared with
-  another device, and while the node has no display a scanout import is
-  refused, so the program copies.
+  another device. On a node with the display a scanout import is an
+  ordinary import, since the display copies any frame; on one without, it
+  is refused and the program copies.
 - A marker or a supervised job is a job of the session's render context
   that writes only its sequence number, so it completes after every
   earlier job of the context.
