@@ -20,6 +20,9 @@
 #include "lib/zc_target.h"
 #include "ir/ir.h"
 #include "cg/cg.h"
+#include "as/as.h"
+#include "ld/ld.h"
+#include "arm64/a64.h"
 
 static int compile_function(const struct ir_module *module, const struct cg_target_ops *ops, uint32_t symbol, int optimize, struct zc_buf *out, struct zc_diag *diag);
 static void mark_referenced(const struct ir_module *module, unsigned char *referenced);
@@ -46,8 +49,7 @@ cg_target_ops_for(
 		return NULL;
 
 	case ZC_ARCH_ARM64:
-		ZC_STUB();
-		return NULL;
+		return &a64_cg_target_ops;
 
 	case ZC_ARCH_RISCV64:
 		ZC_STUB();
