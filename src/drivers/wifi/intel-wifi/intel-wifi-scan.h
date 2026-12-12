@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 passive-scan contract.
+ * Intel Wi-Fi passive-scan contract: the unified API 89 image and the
+ * two-image (8000 and 9000) images.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_SCAN_H
@@ -118,6 +119,31 @@
 #define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_FRAGMENTED 44U
 #define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_EXTENDED 90U
 #define INTEL_WIFI_SCAN_CONFIG_LEGACY_CHANNEL_FLAGS 0x0fU
+
+/*
+ * The scan request of the two-image devices (family 1, opcode 0x0d):
+ * version 7 (adaptive stays) with a 48-byte header, or version 8 (adaptive
+ * stays with per-band stays) with a 52-byte header.  The header is followed
+ * by one 8-byte channel entry per channel slot of the image and by a
+ * 1220-byte tail: two 4-byte schedule plans, the 2-byte delay and 2 reserved
+ * bytes, the probe template with four 4-byte segment descriptors and its
+ * 512-byte frame area, and 20 directed SSID elements of 34 bytes.  With the
+ * 52 slots of the 8265 and 9260 images the request has 1684 or 1688 bytes.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
+ * iwl_scan_req_umac and its v7 and v8 parts, IWL_SCAN_REQ_UMAC_SIZE_V7,
+ * struct iwl_scan_umac_chan_param, struct iwl_scan_channel_cfg_umac,
+ * struct iwl_scan_req_umac_tail_v1, struct iwl_scan_umac_schedule, struct
+ * iwl_scan_probe_req_v1, struct iwl_ssid_ie and PROBE_OPTION_MAX).
+ */
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V7 7U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V8 8U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V7_HEADER 48U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V8_HEADER 52U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_ENTRY 8U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_TAIL 1220U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_SLOT_LIMIT 255U
 
 /* The results of the scan codecs and of the scan bookkeeping. */
 enum intel_wifi_scan_result {
@@ -248,6 +274,41 @@ int
 drv_intel_wifi_scan_request_encode(
 	const struct intel_wifi_scan_profile *profile,
 	uint8_t output[INTEL_WIFI_SCAN_REQUEST_SIZE]);
+
+/*
+ * Encodes the passive scan request of a two-image device into payload, in
+ * layout 7 or 8, with one entry per channel slot of the image (the
+ * profile's channels first, zeros after).
+ *
+ * Reports INVALID for missing arguments, an unusable profile, no slot, more
+ * slots than the count field holds or more channels than slots, UNSUPPORTED
+ * for another layout, and OVERSIZED when the payload's capacity is smaller
+ * than the request.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_scan_request_legacy_encode(
+	const struct intel_wifi_scan_profile *profile,
+	unsigned layout,
+	size_t channel_slots,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Decodes one scan notification of a two-image device: the completion
+ * (opcode 0x0f, 16 bytes) or a pass report (opcode 0xb5, 16 bytes and 8 per
+ * channel).  The images send them in family 0 or 1 and without a version.
+ *
+ * Reports OK for a pass report; COMPLETE, ABORTED or FAILED for a
+ * completion by its status; FAILED for a notification the firmware marked
+ * as failed; and INVALID, UNSUPPORTED, TRUNCATED, OVERSIZED or OUT_OF_ORDER
+ * (another scan id) when it cannot be taken.  *event is written for a
+ * decoded notification only.
+ */
+int
+drv_intel_wifi_scan_legacy_event_decode(
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_scan_event *event);
 
 int
 drv_intel_wifi_scan_abort_encode(

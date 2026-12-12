@@ -28,9 +28,13 @@
  * kept PHY database sections, its PHY configuration, the coexistence and
  * platform settings, switched to dynamic queue allocation, given the
  * auxiliary station that scanning uses and told the thermal, latency and
- * power settings.  The coordinator records what the firmware
- * reported and stops the device again; the runtime image is not brought
- * into operation yet, so a run that went that far reports UNSUPPORTED.
+ * power settings, asked for the current country and given its scan setup.
+ * As a check of the configured image, the coordinator then runs one passive
+ * scan over the usable channels and counts what the image reports (its pass
+ * reports and the received frames) until the scan completes.  The
+ * coordinator records what the firmware reported and stops the device
+ * again; the runtime image is not brought into operation yet, so a run that
+ * went that far reports UNSUPPORTED.
  *
  * While the initialization image runs, every PHY database notification the
  * coordinator receives, whatever it waits for, goes straight into the PHY
@@ -240,6 +244,26 @@
 #define INTEL_WIFI_BOOT_SPLIT_CAPA_UMAC_SCAN 2U
 
 /*
+ * The passive scan that checks the configured runtime image.
+ *
+ * The request (family 1, 0x0d) is answered at once; the image then sends
+ * pass reports and the completion, and passes every received beacon and
+ * probe response up as a PHY notification (0xc0) and a frame (0xc1).  The
+ * coordinator waits at most 10 seconds (51 channels of 110 TU listening each
+ * take about 6) and at most 4096 packets for the completion; both limits
+ * are zedBSD's.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (SCAN_REQ_UMAC, REPLY_RX_PHY_CMD, REPLY_RX_MPDU_CMD) and
+ * fw/api/scan.h (SCAN_COMPLETE_UMAC, SCAN_ITERATION_COMPLETE_UMAC).
+ */
+#define INTEL_WIFI_BOOT_SPLIT_SCAN_REQUEST_OPCODE 0x0dU
+#define INTEL_WIFI_BOOT_SPLIT_RX_PHY_OPCODE 0xc0U
+#define INTEL_WIFI_BOOT_SPLIT_RX_FRAME_OPCODE 0xc1U
+#define INTEL_WIFI_BOOT_SPLIT_SCAN_TIMEOUT_US 10000000U
+#define INTEL_WIFI_BOOT_SPLIT_SCAN_PACKET_LIMIT 4096U
+
+/*
  * The optional commands of the first configuration, as bits of
  * runtime_sent: those an image or a link may go without.
  */
@@ -251,6 +275,7 @@
 #define INTEL_WIFI_BOOT_SPLIT_SENT_LTR 0x0020U
 #define INTEL_WIFI_BOOT_SPLIT_SENT_MCC 0x0040U
 #define INTEL_WIFI_BOOT_SPLIT_SENT_SCAN_CONFIG 0x0080U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_SCAN 0x0100U
 
 /* The results of the two-image coordinator. */
 enum intel_wifi_boot_split_result {
@@ -314,7 +339,8 @@ enum intel_wifi_boot_split_step {
 	INTEL_WIFI_BOOT_SPLIT_STEP_LTR = 34,
 	INTEL_WIFI_BOOT_SPLIT_STEP_DEVICE_POWER = 35,
 	INTEL_WIFI_BOOT_SPLIT_STEP_MCC = 36,
-	INTEL_WIFI_BOOT_SPLIT_STEP_SCAN_CONFIG = 37
+	INTEL_WIFI_BOOT_SPLIT_STEP_SCAN_CONFIG = 37,
+	INTEL_WIFI_BOOT_SPLIT_STEP_SCAN = 38
 };
 
 /*
@@ -391,7 +417,16 @@ struct intel_wifi_boot_split_ops {
  * in mcc (with mcc_valid set) and the result of the decode in mcc_result (an
  * intel_wifi_runtime_result); mcc_source is the source byte sent.  The scan
  * setup leaves its length and listed channels in scan_config_length and
- * scan_config_channels.  command_result is the raw command result of
+ * scan_config_channels.  The check scan leaves the request's length and
+ * the channels it lists in scan_request_length and scan_profile_channels,
+ * the pass reports in scan_passes (with the channel count and the last
+ * channel of the last one in scan_channels and scan_last_channel), the
+ * received PHY notifications and frames in scan_rx_phy and scan_rx_frames,
+ * the other notifications in scan_other, the last scan codec result in
+ * scan_result (an intel_wifi_scan_result), and with scan_done set the
+ * completion's status and energy-scan status in scan_status and
+ * scan_ebs_status and the time from the request to the completion in
+ * scan_elapsed_us.  command_result is the raw command result of
  * the last command sent; command_bytes holds the payload of a command being
  * built.
  */
@@ -452,6 +487,19 @@ struct intel_wifi_boot_split {
 	uint8_t mcc_source;
 	uint32_t scan_config_length;
 	uint32_t scan_config_channels;
+	uint32_t scan_request_length;
+	uint32_t scan_profile_channels;
+	uint32_t scan_passes;
+	uint32_t scan_channels;
+	uint32_t scan_rx_phy;
+	uint32_t scan_rx_frames;
+	uint32_t scan_other;
+	uint32_t scan_elapsed_us;
+	uint8_t scan_result;
+	uint8_t scan_status;
+	uint8_t scan_ebs_status;
+	uint8_t scan_last_channel;
+	uint8_t scan_done;
 	uint8_t command_bytes[INTEL_WIFI_MAX_COMMAND_PAYLOAD];
 	uint32_t wfmp_raw[2];
 	uint8_t nvm_valid;

@@ -7151,6 +7151,31 @@ iwifi_pci_split_runtime_log(
 		   (unsigned)split->mcc_result,
 		   (unsigned)split->scan_config_length,
 		   (unsigned)split->scan_config_channels);
+
+	/*
+	 * Logs the check scan: whether it completed, the last scan codec
+	 * result, the request's length and listed channels, the completion's
+	 * status and energy-scan status, the pass reports with the channel
+	 * count and last channel of the last one, the received PHY
+	 * notifications and frames, the other notifications and the time it
+	 * took.
+	 */
+	kern_logf("intel-wifi: runtime image scan done=%u result=%u request=%u profile=%u "
+		   "status=%u ebs=%u passes=%u channels=%u last=%u rx-phy=%u rx-frames=%u "
+		   "other=%u elapsed-ms=%u\n",
+		   (unsigned)split->scan_done,
+		   (unsigned)split->scan_result,
+		   (unsigned)split->scan_request_length,
+		   (unsigned)split->scan_profile_channels,
+		   (unsigned)split->scan_status,
+		   (unsigned)split->scan_ebs_status,
+		   (unsigned)split->scan_passes,
+		   (unsigned)split->scan_channels,
+		   (unsigned)split->scan_last_channel,
+		   (unsigned)split->scan_rx_phy,
+		   (unsigned)split->scan_rx_frames,
+		   (unsigned)split->scan_other,
+		   (unsigned)(split->scan_elapsed_us / 1000U));
 }
 
 /* Shows a country code byte as itself when it is a letter or a digit. */

@@ -20,9 +20,10 @@
  * command at a time: its paging memory, the shared-memory query, the
  * smart-FIFO state, the valid antennas, the kept PHY database, its PHY
  * configuration, coexistence, the platform, dynamic queue allocation, the
- * auxiliary station, and the thermal, latency and power settings.  Last,
- * the device is stopped
- * again in the
+ * auxiliary station, the thermal, latency and power settings, the country
+ * and the scan setup.  One passive scan then checks the configured image:
+ * its pass reports and the frames received during it are counted until it
+ * completes.  Last, the device is stopped again in the
  * order the newer families' first boot uses: the interrupt drained, the
  * device stopped and reset, bus mastering off, and only then the boot memory
  * released.
@@ -110,6 +111,8 @@ static int iwifi_split_aux_station(struct intel_wifi_boot_split *split, struct i
 static int iwifi_split_device_settings(struct intel_wifi_boot_split *split);
 static int iwifi_split_country(struct intel_wifi_boot_split *split);
 static int iwifi_split_scan_config(struct intel_wifi_boot_split *split);
+static int iwifi_split_check_scan(struct intel_wifi_boot_split *split);
+static int iwifi_split_check_scan_wait(struct intel_wifi_boot_split *split, uint64_t start);
 static void iwifi_split_put_le16(uint8_t *bytes, uint16_t value);
 static int iwifi_split_command_result(int result);
 static void iwifi_split_cpu_status(struct intel_wifi_trans_gen1 *gen1, uint32_t *words, uint8_t *valid);
@@ -266,6 +269,10 @@ drv_intel_wifi_boot_split_run(
 	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
 		result = iwifi_split_configure_runtime(split, gen1);
 
+	/* Checks the configured image with one passive scan. */
+	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
+		result = iwifi_split_check_scan(split);
+
 	/* Stops the device and releases what the run held. */
 	stop_result = iwifi_split_stop(split);
 	if (stop_result != INTEL_WIFI_BOOT_SPLIT_OK) {
@@ -369,6 +376,19 @@ iwifi_split_forget(
 	split->mcc_source = 0U;
 	split->scan_config_length = 0U;
 	split->scan_config_channels = 0U;
+	split->scan_request_length = 0U;
+	split->scan_profile_channels = 0U;
+	split->scan_passes = 0U;
+	split->scan_channels = 0U;
+	split->scan_rx_phy = 0U;
+	split->scan_rx_frames = 0U;
+	split->scan_other = 0U;
+	split->scan_elapsed_us = 0U;
+	split->scan_result = INTEL_WIFI_SCAN_OK;
+	split->scan_status = 0U;
+	split->scan_ebs_status = 0U;
+	split->scan_last_channel = 0U;
+	split->scan_done = 0U;
 	split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_NONE;
 	split->last_error = INTEL_WIFI_BOOT_SPLIT_OK;
 }
@@ -2013,6 +2033,165 @@ iwifi_split_scan_config(
 
 	/* Succeeded: the scanner is set up. */
 	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Runs one passive scan over the usable channels on the configured runtime
+ * image and counts what it reports until the scan completes.  An image that
+ * does not scan on its upper CPU is not checked.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * scan.c (iwl_mvm_reg_scan_start and iwl_mvm_scan_umac: a scan with no SSID
+ * is passive, and lists the channels the regulatory domain allows).
+ */
+static int
+iwifi_split_check_scan(
+	struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_firmware_manifest *manifest;
+	const struct intel_wifi_runtime_mcc *mcc;
+	struct intel_wifi_scan_profile profile;
+	uint64_t start;
+	size_t length;
+	int result;
+
+	/* An image that does not scan on its upper CPU is not checked. */
+	manifest = &split->files.ucode_manifest;
+	if (!iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_UMAC_SCAN))
+		return INTEL_WIFI_BOOT_SPLIT_OK;
+
+	/* Lists the usable channels: the country answer's, or the NVM's. */
+	mcc = NULL;
+	if (split->mcc_valid)
+		mcc = &split->mcc;
+	result = drv_intel_wifi_scan_profile_from_nvm(&split->nvm.nvm, mcc, split->nvm.address, &profile);
+	split->scan_result = (uint8_t)result;
+	if (result != INTEL_WIFI_SCAN_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_SCAN;
+		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+	}
+	split->scan_profile_channels = (uint32_t)profile.channel_count;
+
+	/* Builds the request in the image's layout. */
+	length = 0U;
+	result = drv_intel_wifi_scan_request_legacy_encode(&profile,
+							   split->api.scan_request_layout,
+							   split->api.scan_channel_slots,
+							   split->command_bytes,
+							   sizeof(split->command_bytes),
+							   &length);
+	split->scan_result = (uint8_t)result;
+	if (result != INTEL_WIFI_SCAN_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_SCAN;
+		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+	}
+	split->scan_request_length = (uint32_t)length;
+
+	/* Sends the request. */
+	result = split->ops->clock_us(split->argument, &start);
+	if (result != 0) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_SCAN;
+		return INTEL_WIFI_BOOT_SPLIT_IO;
+	}
+	result = iwifi_split_send_fixed(split,
+					INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC_WIDE,
+					INTEL_WIFI_BOOT_SPLIT_SCAN_REQUEST_OPCODE,
+					split->command_bytes,
+					length,
+					INTEL_WIFI_BOOT_SPLIT_STEP_SCAN);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+	split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_SCAN;
+
+	/* Waits for the completion, counting what arrives meanwhile. */
+	result = iwifi_split_check_scan_wait(split, start);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_SCAN);
+	return result;
+}
+
+/*
+ * Reads the packets of the running check scan until its completion: pass
+ * reports, received PHY notifications and frames, and other notifications
+ * are counted.  A completion that is not a finished scan, a malformed scan
+ * notification, the deadline and the packet limit fail the check.
+ */
+static int
+iwifi_split_check_scan_wait(
+	struct intel_wifi_boot_split *split,
+	uint64_t start)
+{
+	struct intel_wifi_protocol_message message;
+	struct intel_wifi_scan_event event;
+	uint64_t deadline;
+	uint64_t now;
+	unsigned count;
+	int result;
+
+	/* Reads packets until the completion, a failure or a limit. */
+	deadline = start + INTEL_WIFI_BOOT_SPLIT_SCAN_TIMEOUT_US;
+	for (count = 0U; count < INTEL_WIFI_BOOT_SPLIT_SCAN_PACKET_LIMIT; count++) {
+		/* Takes the next packet of the epoch. */
+		result = iwifi_split_receive(split, deadline, &message);
+		if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+			return result;
+
+		/* Counts the received PHY notifications and frames. */
+		if (message.group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC &&
+		    message.opcode == INTEL_WIFI_BOOT_SPLIT_RX_PHY_OPCODE) {
+			split->scan_rx_phy++;
+			continue;
+		}
+		if (message.group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC &&
+		    message.opcode == INTEL_WIFI_BOOT_SPLIT_RX_FRAME_OPCODE) {
+			split->scan_rx_frames++;
+			continue;
+		}
+
+		/* Counts and passes over any other packet. */
+		if (message.opcode != INTEL_WIFI_SCAN_FINISHED_OPCODE &&
+		    message.opcode != INTEL_WIFI_SCAN_PASS_FINISHED_OPCODE) {
+			split->scan_other++;
+			continue;
+		}
+
+		/* Decodes the scan notification. */
+		kern_memset(&event, 0, sizeof(event));
+		result = drv_intel_wifi_scan_legacy_event_decode(&message, &event);
+		split->scan_result = (uint8_t)result;
+
+		/* A pass report: keeps its channel count and last channel. */
+		if (result == INTEL_WIFI_SCAN_OK) {
+			split->scan_passes++;
+			split->scan_channels = (uint32_t)event.channel_count;
+			split->scan_last_channel = event.last_channel;
+			continue;
+		}
+
+		/* A completion: keeps its status, whatever it is. */
+		if (result == INTEL_WIFI_SCAN_COMPLETE ||
+		    result == INTEL_WIFI_SCAN_ABORTED ||
+		    (result == INTEL_WIFI_SCAN_FAILED &&
+		     event.kind == INTEL_WIFI_SCAN_EVENT_COMPLETE)) {
+			split->scan_status = event.status;
+			split->scan_ebs_status = event.energy_skip_status;
+		}
+
+		/* Anything but a finished scan fails the check. */
+		if (result != INTEL_WIFI_SCAN_COMPLETE)
+			return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+
+		/* Succeeded: records the time the scan took. */
+		result = split->ops->clock_us(split->argument, &now);
+		if (result != 0)
+			return INTEL_WIFI_BOOT_SPLIT_IO;
+		split->scan_elapsed_us = (uint32_t)(now - start);
+		split->scan_done = 1U;
+		return INTEL_WIFI_BOOT_SPLIT_OK;
+	}
+
+	/* Too many packets without the completion. */
+	return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
 }
 
 /*

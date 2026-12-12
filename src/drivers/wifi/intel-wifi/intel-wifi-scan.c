@@ -6,7 +6,9 @@
  */
 
 /*
- * Intel Wi-Fi private API89 passive-scan codecs and state.
+ * Intel Wi-Fi passive-scan codecs and state: the scan setup and request of
+ * the unified API 89 image and of the two-image (8000 and 9000) images, and
+ * the scan notifications.
  */
 
 #include "intel-wifi-scan.h"
@@ -71,12 +73,62 @@
 #define IWIFI_SCAN_OUTCOME_FINISHED 1U
 #define IWIFI_SCAN_OUTCOME_CANCELLED 2U
 
+/*
+ * The fields of the scan request of the two-image devices (versions 7 and
+ * 8), as byte offsets, and the values written there.
+ *
+ * Both versions start with the request flags (0, a regular scan), the scan
+ * id at 4, the out-of-channel priority at 8 (0) and the general flags at 12
+ * (16 bits).  Version 7 has the probing, listening and fragmented stays at
+ * 16, 17 and 18; version 8 has the probing stay of each band at 16 and 17,
+ * the second flags at 21 and the listening stay of each band at 44 and 45.
+ * Both have the adaptive default access-point counts for the other and the
+ * social channels at 19 and 20, the adaptive budget at 22 (16 bits), the
+ * out-of-channel and suspend times of each band at 24 and 32 (zero without
+ * an associated interface) and the scan priority at 40.  The channel
+ * section (flags, count) follows at 44 (version 7) or 48 (version 8), and
+ * the channel entries 4 bytes later.  A channel entry holds the directed
+ * SSID bits (32 bits, none for a passive scan), the channel number at 4 and
+ * its repetition count (1) at 5.  The tail's first schedule plan runs once
+ * (its repetition count at 2), and the probe template starts at 12 of the
+ * tail.
+ *
+ * The general flags are those of a single passive scan reporting every
+ * beacon and each pass, with adaptive stays: PASS_ALL (bit 2), PASSIVE (bit
+ * 3), ITER_COMPLETE (bit 5) and ADAPTIVE_DWELL (bit 13).  Version 8 also
+ * lets the firmware reorder the channels (bit 1 of the second flags).  The
+ * stays are 10 TU probing, 110 TU listening and 44 TU fragmented, the
+ * adaptive defaults 2 and 10 access points, the budget 300 TU and the
+ * priority 6.  No energy-based skipping is asked for: every channel is
+ * visited.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
+ * iwl_scan_req_umac v7 and v8, struct iwl_scan_channel_cfg_umac v1, struct
+ * iwl_scan_req_umac_tail_v1, enum iwl_umac_scan_general_flags, enum
+ * iwl_umac_scan_general_flags2 and enum iwl_scan_priority_ext) and
+ * mvm/scan.c (IWL_SCAN_DWELL_ACTIVE, IWL_SCAN_DWELL_PASSIVE,
+ * IWL_SCAN_DWELL_FRAGMENTED, IWL_SCAN_ADWELL_MAX_BUDGET_FULL_SCAN,
+ * IWL_SCAN_ADWELL_DEFAULT_LB_N_APS, IWL_SCAN_ADWELL_DEFAULT_N_APS_SOCIAL
+ * and the IWL_SCAN_TYPE_UNASSOC row of scan_timing).
+ */
+#define IWIFI_SCAN_LEGACY_GENERAL_FLAGS 0x202cU
+#define IWIFI_SCAN_LEGACY_FLAGS2_REORDER 0x02U
+#define IWIFI_SCAN_LEGACY_DWELL_ACTIVE 10U
+#define IWIFI_SCAN_LEGACY_DWELL_PASSIVE 110U
+#define IWIFI_SCAN_LEGACY_DWELL_FRAGMENTED 44U
+#define IWIFI_SCAN_LEGACY_ADWELL_APS 2U
+#define IWIFI_SCAN_LEGACY_ADWELL_APS_SOCIAL 10U
+#define IWIFI_SCAN_LEGACY_ADWELL_BUDGET 300U
+#define IWIFI_SCAN_LEGACY_PRIORITY 6U
+#define IWIFI_SCAN_LEGACY_PROBE_OFFSET 12U
+
 static int iwifi_scan_station_valid(const uint8_t address[6]);
 static void iwifi_scan_profile_add(struct intel_wifi_scan_profile *profile, const struct intel_wifi_protocol_channel *candidate, const struct intel_wifi_runtime_mcc *mcc, size_t regulatory_index, int firmware_regulatory);
 static int iwifi_scan_profile_valid(const struct intel_wifi_scan_profile *profile);
 static void iwifi_scan_put_le32(uint8_t *bytes, uint32_t value);
 static void iwifi_scan_put_le16(uint8_t *bytes, uint16_t value);
-static void iwifi_scan_probe_encode(const struct intel_wifi_scan_profile *profile, uint8_t *probe);
+static void iwifi_scan_probe_encode(const struct intel_wifi_scan_profile *profile, uint8_t *probe, size_t band_parts);
 static int iwifi_scan_event_header(const struct intel_wifi_scan_state *state, const struct intel_wifi_protocol_message *message, uint64_t now_us);
 static int iwifi_scan_complete_decode(const struct intel_wifi_protocol_message *message, struct intel_wifi_scan_event *event);
 static uint32_t iwifi_scan_get_le32(const uint8_t *bytes);
@@ -356,10 +408,143 @@ drv_intel_wifi_scan_request_encode(
 
 	/* Runs the first schedule plan once and writes the probe template. */
 	output[IWIFI_SCAN_PERIODIC_OFFSET + 2U] = 1U;
-	iwifi_scan_probe_encode(profile, output + IWIFI_SCAN_PROBE_OFFSET);
+	iwifi_scan_probe_encode(profile, output + IWIFI_SCAN_PROBE_OFFSET, 3U);
 
 	/* Succeeded: the request is ready to send. */
 	return INTEL_WIFI_SCAN_OK;
+}
+
+/*
+ * Encodes the passive scan request of a two-image device.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * scan.c (iwl_mvm_scan_umac, iwl_mvm_scan_umac_dwell,
+ * iwl_mvm_scan_umac_flags, iwl_mvm_fill_scan_sched_params,
+ * iwl_mvm_umac_scan_cfg_channels and iwl_mvm_scan_set_legacy_probe_req: the
+ * channel entries take as many slots as the image has, the tail follows
+ * them, a regular scan has one plan run once, and the probe template has
+ * two band parts).
+ */
+int
+drv_intel_wifi_scan_request_legacy_encode(
+	const struct intel_wifi_scan_profile *profile,
+	unsigned layout,
+	size_t channel_slots,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	uint8_t *entry;
+	uint8_t *tail;
+	size_t header;
+	size_t total;
+	size_t index;
+	int valid;
+
+	/* Refuses missing arguments and an unusable profile. */
+	valid = iwifi_scan_profile_valid(profile);
+	if (!valid || payload == NULL || length == NULL)
+		return INTEL_WIFI_SCAN_INVALID;
+
+	/* Takes the header of the layout; others are not encoded here. */
+	if (layout == INTEL_WIFI_SCAN_REQUEST_LEGACY_V7)
+		header = INTEL_WIFI_SCAN_REQUEST_LEGACY_V7_HEADER;
+	else if (layout == INTEL_WIFI_SCAN_REQUEST_LEGACY_V8)
+		header = INTEL_WIFI_SCAN_REQUEST_LEGACY_V8_HEADER;
+	else
+		return INTEL_WIFI_SCAN_UNSUPPORTED;
+
+	/* Refuses no slot, more slots than the count holds, or too few. */
+	if (channel_slots == 0U ||
+	    channel_slots > INTEL_WIFI_SCAN_REQUEST_LEGACY_SLOT_LIMIT ||
+	    profile->channel_count > channel_slots) {
+		return INTEL_WIFI_SCAN_INVALID;
+	}
+
+	/* Refuses a payload too small for the request. */
+	total = header + channel_slots * INTEL_WIFI_SCAN_REQUEST_LEGACY_ENTRY +
+		INTEL_WIFI_SCAN_REQUEST_LEGACY_TAIL;
+	if (capacity < total)
+		return INTEL_WIFI_SCAN_OVERSIZED;
+
+	/* Writes the scan id and the general flags. */
+	kern_memset(payload, 0, total);
+	iwifi_scan_put_le32(payload + 4U, INTEL_WIFI_SCAN_UID);
+	iwifi_scan_put_le16(payload + 12U, IWIFI_SCAN_LEGACY_GENERAL_FLAGS);
+
+	/* Writes the stays of the layout. */
+	if (layout == INTEL_WIFI_SCAN_REQUEST_LEGACY_V7) {
+		/* One probing, listening and fragmented stay. */
+		payload[16U] = IWIFI_SCAN_LEGACY_DWELL_ACTIVE;
+		payload[17U] = IWIFI_SCAN_LEGACY_DWELL_PASSIVE;
+		payload[18U] = IWIFI_SCAN_LEGACY_DWELL_FRAGMENTED;
+	} else {
+		/* The first band's stays, and channel reordering allowed. */
+		payload[16U] = IWIFI_SCAN_LEGACY_DWELL_ACTIVE;
+		payload[21U] = IWIFI_SCAN_LEGACY_FLAGS2_REORDER;
+		payload[44U] = IWIFI_SCAN_LEGACY_DWELL_PASSIVE;
+	}
+
+	/* Writes the adaptive defaults, the budget and the priority. */
+	payload[19U] = IWIFI_SCAN_LEGACY_ADWELL_APS;
+	payload[20U] = IWIFI_SCAN_LEGACY_ADWELL_APS_SOCIAL;
+	iwifi_scan_put_le16(payload + 22U, IWIFI_SCAN_LEGACY_ADWELL_BUDGET);
+	iwifi_scan_put_le32(payload + 40U, IWIFI_SCAN_LEGACY_PRIORITY);
+
+	/* Writes the channel count, with no energy-based skipping. */
+	payload[header - 3U] = (uint8_t)profile->channel_count;
+
+	/* Writes one entry per channel: no directed SSID, one repetition. */
+	for (index = 0U; index < profile->channel_count; index++) {
+		entry = payload + header + index * INTEL_WIFI_SCAN_REQUEST_LEGACY_ENTRY;
+		entry[4U] = profile->channel[index];
+		entry[5U] = 1U;
+	}
+
+	/* Runs the first schedule plan once and writes the probe template. */
+	tail = payload + header + channel_slots * INTEL_WIFI_SCAN_REQUEST_LEGACY_ENTRY;
+	tail[2U] = 1U;
+	iwifi_scan_probe_encode(profile, tail + IWIFI_SCAN_LEGACY_PROBE_OFFSET, 2U);
+
+	/* Succeeded: publishes the length. */
+	*length = total;
+	return INTEL_WIFI_SCAN_OK;
+}
+
+/*
+ * Decodes one scan notification of a two-image device.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * scan.c (iwl_mvm_rx_umac_scan_complete_notif and
+ * iwl_mvm_rx_umac_scan_iter_complete_notif).
+ */
+int
+drv_intel_wifi_scan_legacy_event_decode(
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_scan_event *event)
+{
+	/* Refuses missing arguments. */
+	if (message == NULL || message->payload == NULL || event == NULL)
+		return INTEL_WIFI_SCAN_INVALID;
+
+	/* Refuses a notification of another family. */
+	if (message->group != INTEL_WIFI_SCAN_FAMILY_CLASSIC &&
+	    message->group != INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE) {
+		return INTEL_WIFI_SCAN_UNSUPPORTED;
+	}
+
+	/* Reports a notification the firmware marked as failed. */
+	if ((message->flags & INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK) != 0U)
+		return INTEL_WIFI_SCAN_FAILED;
+
+	/* Decodes the completion or the pass report. */
+	if (message->opcode == INTEL_WIFI_SCAN_FINISHED_OPCODE)
+		return iwifi_scan_complete_decode(message, event);
+	if (message->opcode == INTEL_WIFI_SCAN_PASS_FINISHED_OPCODE)
+		return iwifi_scan_iteration_decode(message, event);
+
+	/* Other notifications are not scan events. */
+	return INTEL_WIFI_SCAN_UNSUPPORTED;
 }
 
 /*
@@ -738,7 +923,8 @@ iwifi_scan_put_le16(
 static void
 iwifi_scan_probe_encode(
 	const struct intel_wifi_scan_profile *profile,
-	uint8_t *probe)
+	uint8_t *probe,
+	size_t band_parts)
 {
 	/* The supported and extended rates, in units of 500 kbit/s. */
 	static const uint8_t rates[12] = {2U,  4U,  11U, 22U, 12U, 18U,
@@ -747,7 +933,8 @@ iwifi_scan_probe_encode(
 	size_t offset;
 
 	/*
-	 * Segment descriptors precede the fixed 512-byte frame area.  This
+	 * Segment descriptors (the MAC header, band_parts band parts and the
+	 * common part, 4 bytes each) precede the fixed 512-byte frame area.  This
 	 * first profile is forced passive, so firmware never transmits this
 	 * frame.  Keep a valid legacy 11g probe body here; a later active-scan
 	 * profile must add its negotiated HT/HE information.
@@ -767,7 +954,8 @@ iwifi_scan_probe_encode(
 	 *
 	 * Values referenced: Linux v6.17
 	 * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
-	 * iwl_scan_probe_req) and IEEE Std 802.11-2020 (the probe request
+	 * iwl_scan_probe_req), Linux 7.2 of the same file (struct
+	 * iwl_scan_probe_req_v1) and IEEE Std 802.11-2020 (the probe request
 	 * frame and its elements).
 	 *
 	 * Procedure referenced: OpenBSD 0f464d413c50 sys/dev/pci/if_iwx.c
@@ -777,11 +965,11 @@ iwifi_scan_probe_encode(
 	iwifi_scan_put_le16(probe + 2U, 26U);
 	iwifi_scan_put_le16(probe + 4U, 26U);
 	iwifi_scan_put_le16(probe + 6U, 19U);
-	iwifi_scan_put_le16(probe + 16U, 45U);
-	iwifi_scan_put_le16(probe + 18U, 0U);
+	iwifi_scan_put_le16(probe + 4U * (band_parts + 1U), 45U);
+	iwifi_scan_put_le16(probe + 4U * (band_parts + 1U) + 2U, 0U);
 
 	/* Builds a broadcast probe request with the basic rate elements. */
-	frame = probe + 20U;
+	frame = probe + 4U * (band_parts + 2U);
 	frame[0] = 0x40U;
 	kern_memset(frame + 4U, 0xff, 6U);
 	kern_memcpy(frame + 10U, profile->station_address, 6U);
