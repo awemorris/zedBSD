@@ -74,7 +74,7 @@ i386_layout_call(
 	layout->arg_count = count;
 	offset = 0;
 
-	/* Gives the arguments their places, in the arena of the caller. */
+	/* Gives the arguments their places, in the arena of the caller, which hands out zeroed memory. */
 	if (count > 0)
 		layout->args = zc_arena_alloc(arena, (size_t)count * sizeof(struct i386_arg_loc), 8);
 
@@ -90,7 +90,6 @@ i386_layout_call(
 	     arg_number < count;
 	     arg_number++) {
 		loc = &layout->args[arg_number];
-		memset(loc, 0, sizeof(*loc));
 
 		/* An argument cannot be void. */
 		if (types[arg_number] == IR_VOID)
