@@ -118,19 +118,16 @@
  * takes it in the system group, an older one in the classic group, and both
  * answer with the layout of the device's FIFOs (at least 68 bytes, 100 with
  * the extension; the coordinator only logs it).  The smart-FIFO
- * configuration is 92 bytes: the state, two watermarks, then an aging and an
- * idle timer for each of five traffic kinds, once for the long-delay state
- * and once for the full-on state.  The queue-allocation switch is 4 bytes of
- * the data-path group: the command queue.
+ * configuration is the association commands' (intel-wifi-assoc-legacy.h).
+ * The queue-allocation switch is 4 bytes of the data-path group: the command
+ * queue.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
  * commands.h (SYSTEM_GROUP, DATA_PATH_GROUP, SHARED_MEM_CFG,
- * REPLY_SF_CFG_CMD, SHARED_MEM_CFG_CMD), fw/api/datapath.h (DQA_ENABLE_CMD),
- * fw/api/config.h (struct iwl_dqa_enable_cmd), fw/api/txq.h
- * (IWL_MVM_DQA_CMD_QUEUE), fw/api/debug.h (struct iwl_shared_mem_cfg_v2),
- * fw/api/sf.h (struct iwl_sf_cfg_cmd) and fw/file.h
- * (IWL_UCODE_TLV_CAPA_EXTEND_SHARED_MEM_CFG, capability 80;
- * IWL_UCODE_TLV_API_SMART_FIFO_OFFLOAD, API 68).
+ * SHARED_MEM_CFG_CMD), fw/api/datapath.h (DQA_ENABLE_CMD), fw/api/config.h
+ * (struct iwl_dqa_enable_cmd), fw/api/txq.h (IWL_MVM_DQA_CMD_QUEUE),
+ * fw/api/debug.h (struct iwl_shared_mem_cfg_v2) and fw/file.h
+ * (IWL_UCODE_TLV_CAPA_EXTEND_SHARED_MEM_CFG, capability 80).
  */
 #define INTEL_WIFI_BOOT_SPLIT_SMEM_GROUP 2U
 #define INTEL_WIFI_BOOT_SPLIT_SMEM_OPCODE 0x00U
@@ -138,9 +135,6 @@
 #define INTEL_WIFI_BOOT_SPLIT_SMEM_MIN 68U
 #define INTEL_WIFI_BOOT_SPLIT_SMEM_MAX 128U
 #define INTEL_WIFI_BOOT_SPLIT_CAPA_EXTENDED_SMEM 80U
-#define INTEL_WIFI_BOOT_SPLIT_SF_OPCODE 0xd1U
-#define INTEL_WIFI_BOOT_SPLIT_SF_SIZE 92U
-#define INTEL_WIFI_BOOT_SPLIT_API_SF_OFFLOAD 68U
 #define INTEL_WIFI_BOOT_SPLIT_DQA_GROUP 5U
 #define INTEL_WIFI_BOOT_SPLIT_DQA_OPCODE 0x00U
 #define INTEL_WIFI_BOOT_SPLIT_DQA_SIZE 4U

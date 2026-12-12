@@ -492,4 +492,138 @@ drv_intel_wifi_assoc_legacy_beacon_filter_encode(
 	size_t capacity,
 	size_t *length);
 
+/*
+ * The smart-FIFO configuration (classic group, 92 bytes) and the image
+ * interface bit that says the firmware runs the smart FIFO itself.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (REPLY_SF_CFG_CMD), fw/api/sf.h (struct iwl_sf_cfg_cmd) and
+ * fw/file.h (IWL_UCODE_TLV_API_SMART_FIFO_OFFLOAD).
+ */
+#define INTEL_WIFI_ASSOC_LEGACY_SMART_FIFO_OPCODE	0xd1U
+#define INTEL_WIFI_ASSOC_LEGACY_SMART_FIFO_SIZE	92U
+#define INTEL_WIFI_ASSOC_LEGACY_API_SMART_FIFO_OFFLOAD	68U
+
+/*
+ * Encodes the smart-FIFO configuration into payload: with associated 0 the
+ * initial-off state of no bound interface, with associated 1 the full-on
+ * state of one station associated with an access point that is not HT.
+ *
+ * Reports INVALID for missing arguments or associated above 1, and
+ * OVERSIZED when the payload's capacity is smaller than the command.  The
+ * length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_smart_fifo_encode(
+	uint8_t associated,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * The steps of the session engine (intel-wifi-assoc.c) for the older
+ * images.
+ *
+ * The engine keeps its order, deadlines, answers and rollback; these
+ * functions give it the older images' commands.  The objects the session
+ * creates are the MAC context (id 0, color 0), the channel context (id 0,
+ * color 0), their binding (id 0), the access point's station (0), the data
+ * queue (4, TID 0) and the management queue (5, TID 8), both on the best
+ * effort FIFO, and the time event that protects the connection exchange.
+ * TID 8 carries the frames without a QoS TID.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * txq.h (IWL_MVM_DQA_BSS_CLIENT_QUEUE, IWL_MVM_DQA_MIN_MGMT_QUEUE) and
+ * iwl-trans.h (IWL_MAX_TID_COUNT).
+ */
+#define INTEL_WIFI_ASSOC_LEGACY_STATION_ID	0U
+#define INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE	4U
+#define INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_QUEUE	5U
+#define INTEL_WIFI_ASSOC_LEGACY_DATA_TID	0U
+#define INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_TID	8U
+
+/*
+ * Checks that api is an older image whose association commands are the
+ * ones encoded here and, when session is not NULL, records in it the
+ * channel context layout and whether the time quota and the smart-FIFO
+ * state are sent.  Reports INVALID for a missing api and UNSUPPORTED for
+ * another image.
+ */
+int
+drv_intel_wifi_assoc_legacy_select(
+	const struct intel_wifi_fw_api *api,
+	struct intel_wifi_assoc_legacy_session *session);
+
+/*
+ * Reports whether the older images' commands can carry profile: 1 when
+ * they can, 0 when not.  The engine has checked the common fields.
+ */
+int
+drv_intel_wifi_assoc_legacy_profile_valid(
+	const struct intel_wifi_assoc_profile *profile);
+
+/*
+ * Encodes the command of state's current step, which is one of the older
+ * images' steps.  A queue enable needs the transport's start recorded and a
+ * queue disable the transport's stop.  Reports INVALID for a step that is
+ * not encodable now.
+ */
+int
+drv_intel_wifi_assoc_legacy_step_encode(
+	const struct intel_wifi_assoc_state *state,
+	struct intel_wifi_assoc_command *command);
+
+/*
+ * Reports the step after state's current step in the authentication or
+ * the association stage, or STEP_NONE when the stage ends with it.
+ */
+enum intel_wifi_assoc_step
+drv_intel_wifi_assoc_legacy_step_next(
+	const struct intel_wifi_assoc_state *state);
+
+/*
+ * Reports the removal of the newest object of state, or STEP_NONE when
+ * nothing is left.
+ */
+enum intel_wifi_assoc_step
+drv_intel_wifi_assoc_legacy_rollback_step(
+	const struct intel_wifi_assoc_state *state);
+
+/*
+ * Records the object step created or removed: certain 1 for an accepted
+ * answer, 0 for a command without a clear answer, which may have created
+ * its object but removed nothing.
+ */
+void
+drv_intel_wifi_assoc_legacy_step_mark(
+	struct intel_wifi_assoc_state *state,
+	enum intel_wifi_assoc_step step,
+	int certain);
+
+/*
+ * Reports whether step enables (enable 1) or disables (enable 0) one of
+ * the session's transmit queues: 1 with the queue number and its index in
+ * the session's queue records (0 the data queue, 1 the management queue;
+ * the queue's bit in queue_started and queue_stopped is 1 << index), 0 for
+ * any other step.
+ */
+int
+drv_intel_wifi_assoc_legacy_step_queue(
+	enum intel_wifi_assoc_step step,
+	uint8_t *queue,
+	uint8_t *index,
+	uint8_t *enable);
+
+/*
+ * Accepts a time event notice for state: SESSION_EXPIRED when it reports
+ * the end of the session's time event, or that the firmware could not
+ * schedule it; EVENT_IGNORED for another event or its start; DUPLICATE for
+ * a second end; TRUNCATED for a notice of another length.
+ */
+int
+drv_intel_wifi_assoc_legacy_notice_accept(
+	struct intel_wifi_assoc_state *state,
+	const uint8_t *notice,
+	size_t length);
+
 #endif

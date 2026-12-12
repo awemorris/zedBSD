@@ -4866,7 +4866,7 @@ iwifi_pci_assoc_exchange(
 		maximum = INTEL_WIFI_ASSOC_QUEUE_RESPONSE_SIZE;
 	} else if (command->response_kind ==
 		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED) {
-		maximum = INTEL_WIFI_ASSOC_RESPONSE_MAX;
+		maximum = INTEL_WIFI_ASSOC_IGNORED_RESPONSE_MAX;
 	}
 
 	/* A queue addition must be the one the transmit ring builds. */

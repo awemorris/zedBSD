@@ -136,7 +136,81 @@
 #define IWIFI_LEGACY_EVENT_TYPES	16U
 #define IWIFI_LEGACY_EVENT_POLICY	0x0803U
 
+/*
+ * The smart-FIFO command: the state at 0, the long-delay and full-on
+ * watermarks at 4 and 8, then the long-delay timers and the full-on timers,
+ * five traffic kinds (single unicast, aggregated unicast, multicast, block
+ * acknowledgment, transmit retry) of one aging and one idle timer each.
+ * With no bound interface the state is initial-off, the full-on watermark
+ * that of two streams and the full-on timers the defaults; with a station
+ * associated to an access point that is not HT the state is full-on, the
+ * watermark that of legacy rates and the timers those of a managed
+ * station.  The long-delay watermark is the scan's and its timers one
+ * second.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * sf.h (enum iwl_sf_state, SF_W_MARK_*, SF_*_TIMER_DEF, SF_*_TIMER,
+ * SF_LONG_DELAY_AGING_TIMER, SF_NUM_SCENARIO, struct iwl_sf_cfg_cmd).
+ */
+#define IWIFI_LEGACY_SF_FULL_ON		1U
+#define IWIFI_LEGACY_SF_INIT_OFF	3U
+#define IWIFI_LEGACY_SF_MARK_SCAN	4096U
+#define IWIFI_LEGACY_SF_MARK_MIMO2	8192U
+#define IWIFI_LEGACY_SF_MARK_LEGACY	4096U
+#define IWIFI_LEGACY_SF_LONG_DELAY	1000000U
+#define IWIFI_LEGACY_SF_AGING_DEFAULT	400U
+#define IWIFI_LEGACY_SF_IDLE_DEFAULT	160U
+#define IWIFI_LEGACY_SF_KINDS		5U
+
+/*
+ * The objects an older image's session has created, so that a rollback
+ * removes exactly those in the reverse order, and two states of the
+ * firmware the rollback undoes: the MAC context told it is associated,
+ * the time quota that gives the binding air time and the smart FIFO in
+ * full-on.  zedBSD's own bits, above those of the newer images' session.
+ */
+#define IWIFI_LEGACY_RESOURCE_MAC		0x00000100U
+#define IWIFI_LEGACY_RESOURCE_PHY		0x00000200U
+#define IWIFI_LEGACY_RESOURCE_BINDING		0x00000400U
+#define IWIFI_LEGACY_RESOURCE_STATION		0x00000800U
+#define IWIFI_LEGACY_RESOURCE_DATA_QUEUE	0x00001000U
+#define IWIFI_LEGACY_RESOURCE_MANAGEMENT_QUEUE	0x00002000U
+#define IWIFI_LEGACY_RESOURCE_TIME_EVENT	0x00004000U
+#define IWIFI_LEGACY_RESOURCE_ASSOCIATED	0x00008000U
+#define IWIFI_LEGACY_RESOURCE_QUOTA		0x00010000U
+#define IWIFI_LEGACY_RESOURCE_SMART_FIFO	0x00020000U
+
+/*
+ * The session's fixed choices: the context numbers, the transmit FIFO of
+ * both queues (best effort, 1), the aggregation window (64), the receive
+ * chain counts (one idle, one active: the default power scheme allows no
+ * diversity), the listen interval, and the time event that protects the
+ * connection exchange (600 time units, starting within 500).  Every TID
+ * is barred from aggregation.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * txq.h (IWL_MVM_TX_FIFO_BE), mvm/time-event.h
+ * (IWL_MVM_TE_SESSION_PROTECTION_MAX_TIME_MS), mvm/mac80211.c
+ * (iwl_mvm_protect_assoc: the delay of 500) and iwl-trans.h
+ * (IWL_FRAME_LIMIT).
+ */
+#define IWIFI_LEGACY_CONTEXT_ID		0U
+#define IWIFI_LEGACY_CONTEXT_COLOR	0U
+#define IWIFI_LEGACY_QUEUE_FIFO		1U
+#define IWIFI_LEGACY_QUEUE_WINDOW	64U
+#define IWIFI_LEGACY_TIDS_BARRED	0xffffU
+#define IWIFI_LEGACY_EVENT_DURATION_TU	600U
+#define IWIFI_LEGACY_EVENT_DELAY_TU	500U
+
+/*
+ * The time event and beacon filter layouts the image must list: the second
+ * time event layout and the 44-byte beacon filter (the selection's values).
+ */
+#define IWIFI_LEGACY_TIME_EVENT_LAYOUT	2U
+#define IWIFI_LEGACY_BEACON_FILTER_LAYOUT	3U
+
 static int iwifi_legacy_channel_valid(uint8_t channel);
+static enum intel_wifi_assoc_step iwifi_legacy_after_quota(const struct intel_wifi_assoc_state *state);
 static unsigned iwifi_legacy_bits(uint8_t mask);
 static int iwifi_legacy_address_valid(const uint8_t address[6]);
 static void iwifi_legacy_edca_encode(const struct intel_wifi_assoc_profile *profile, uint8_t *output);
@@ -965,6 +1039,730 @@ drv_intel_wifi_assoc_legacy_beacon_filter_encode(
 	/* Succeeded: publishes the length. */
 	*length = INTEL_WIFI_ASSOC_LEGACY_BEACON_FILTER_SIZE;
 	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes the smart-FIFO configuration.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sf.c (iwl_mvm_sf_update and iwl_mvm_fill_sf_command: initial-off with no
+ * bound interface; full-on once the one station is associated with a known
+ * DTIM period, with the legacy-rate watermark for a peer that is not HT and
+ * the managed station's timers).
+ */
+int
+drv_intel_wifi_assoc_legacy_smart_fifo_encode(
+	uint8_t associated,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	static const uint32_t station_timers[IWIFI_LEGACY_SF_KINDS][2] = {
+		{2016U, 320U}, {2016U, 320U}, {10016U, 2016U}, {2016U, 320U},
+		{2016U, 320U}};
+	uint32_t aging;
+	uint32_t idle;
+	unsigned index;
+
+	/* Refuses missing arguments and an unknown state. */
+	if (payload == NULL || length == NULL || associated > 1U)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_SMART_FIFO_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the state and the two watermarks. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_SMART_FIFO_SIZE);
+	if (associated) {
+		iwifi_legacy_put_le32(payload, IWIFI_LEGACY_SF_FULL_ON);
+		iwifi_legacy_put_le32(payload + 8U, IWIFI_LEGACY_SF_MARK_LEGACY);
+	} else {
+		iwifi_legacy_put_le32(payload, IWIFI_LEGACY_SF_INIT_OFF);
+		iwifi_legacy_put_le32(payload + 8U, IWIFI_LEGACY_SF_MARK_MIMO2);
+	}
+	iwifi_legacy_put_le32(payload + 4U, IWIFI_LEGACY_SF_MARK_SCAN);
+
+	/* Writes the long-delay timers, then the full-on aging and idle timers. */
+	for (index = 0U; index < IWIFI_LEGACY_SF_KINDS; index++) {
+		/* The managed station's timers, or the defaults. */
+		if (associated) {
+			aging = station_timers[index][0];
+			idle = station_timers[index][1];
+		} else {
+			aging = IWIFI_LEGACY_SF_AGING_DEFAULT;
+			idle = IWIFI_LEGACY_SF_IDLE_DEFAULT;
+		}
+		iwifi_legacy_put_le32(payload + 12U + index * 8U, IWIFI_LEGACY_SF_LONG_DELAY);
+		iwifi_legacy_put_le32(payload + 16U + index * 8U, IWIFI_LEGACY_SF_LONG_DELAY);
+		iwifi_legacy_put_le32(payload + 52U + index * 8U, aging);
+		iwifi_legacy_put_le32(payload + 56U + index * 8U, idle);
+	}
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_SMART_FIFO_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Checks that api is an older image whose association commands are encoded
+ * here, and records the session's choices.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sf.c (iwl_mvm_sf_update: nothing is sent when the image runs the smart
+ * FIFO itself) and mvm/quota.c (iwl_mvm_update_quotas: nothing is sent when
+ * the image shares the air time itself).
+ */
+int
+drv_intel_wifi_assoc_legacy_select(
+	const struct intel_wifi_fw_api *api,
+	struct intel_wifi_assoc_legacy_session *session)
+{
+	uint32_t offload;
+
+	/* Refuses a missing selection. */
+	if (api == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Refuses an image of another command set. */
+	if (api->station_api != INTEL_WIFI_STATION_API_LEGACY)
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+
+	/* Refuses a channel context or station layout not encoded here. */
+	if ((api->phy_context_layout != INTEL_WIFI_ASSOC_LEGACY_PHY_LAYOUT_NARROW &&
+	     api->phy_context_layout != INTEL_WIFI_ASSOC_LEGACY_PHY_LAYOUT_WIDE) ||
+	    api->add_sta_layout != INTEL_WIFI_ASSOC_LEGACY_STA_SIZE) {
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+	}
+
+	/* Refuses a time event or beacon filter layout not encoded here. */
+	if (api->session_layout != IWIFI_LEGACY_TIME_EVENT_LAYOUT ||
+	    api->beacon_filter_layout != IWIFI_LEGACY_BEACON_FILTER_LAYOUT) {
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+	}
+
+	/* Succeeded: records the choices when asked. */
+	if (session != NULL) {
+		/* The layout and the two optional commands. */
+		offload = api->api_words[INTEL_WIFI_ASSOC_LEGACY_API_SMART_FIFO_OFFLOAD / 32U] &
+			  (UINT32_C(1) << (INTEL_WIFI_ASSOC_LEGACY_API_SMART_FIFO_OFFLOAD % 32U));
+		session->phy_layout = api->phy_context_layout;
+		session->send_time_quota = api->send_time_quota != 0U;
+		session->send_smart_fifo = offload == 0U;
+	}
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Reports whether the older images' commands can carry profile: 1 when they
+ * can, 0 when not.
+ */
+int
+drv_intel_wifi_assoc_legacy_profile_valid(
+	const struct intel_wifi_assoc_profile *profile)
+{
+	/* Refuses a missing profile. */
+	if (profile == NULL)
+		return 0;
+
+	/* Refuses no or too many transmit chains and a zero listen interval. */
+	if (profile->tx_chain_mask == 0U || profile->tx_chain_mask > 0x0fU ||
+	    profile->listen_interval == 0U) {
+		return 0;
+	}
+
+	/* Refuses acknowledgment rates the MAC context cannot carry. */
+	if (profile->cck_ack_rates > 0x0fU || profile->ofdm_ack_rates == 0U)
+		return 0;
+
+	/* The profile is valid. */
+	return 1;
+}
+
+/*
+ * Encodes the command of state's current step.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * mac80211.c (iwl_mvm_mac_add_interface, iwl_mvm_assign_vif_chanctx,
+ * iwl_mvm_protect_assoc, iwl_mvm_bss_info_changed_station and
+ * iwl_mvm_unassign_vif_chanctx), mvm/sta.c (iwl_mvm_add_sta,
+ * iwl_mvm_sta_alloc_queue: the station is added without queues, each queue
+ * is enabled and then the station names its queues; iwl_mvm_update_sta;
+ * iwl_mvm_disable_txq and iwl_mvm_rm_sta), mvm/binding.c (status answer)
+ * and mvm/time-event.c (iwl_mvm_remove_time_event).
+ */
+int
+drv_intel_wifi_assoc_legacy_step_encode(
+	const struct intel_wifi_assoc_state *state,
+	struct intel_wifi_assoc_command *command)
+{
+	const struct intel_wifi_assoc_profile *profile;
+	struct intel_wifi_assoc_legacy_mac mac;
+	struct intel_wifi_assoc_legacy_phy phy;
+	struct intel_wifi_assoc_legacy_binding binding;
+	struct intel_wifi_assoc_legacy_quota quota;
+	struct intel_wifi_assoc_legacy_station station;
+	struct intel_wifi_assoc_legacy_queue queue;
+	struct intel_wifi_assoc_legacy_time_event event;
+	uint32_t beacon_ms;
+	uint8_t dtim_period;
+	uint8_t queue_number;
+	uint8_t queue_index;
+	uint8_t queue_bit;
+	uint8_t enable;
+	uint8_t associated;
+	uint8_t *payload;
+	size_t capacity;
+	size_t length;
+	int is_queue;
+	int result;
+
+	/* Refuses missing arguments. */
+	if (state == NULL || command == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* The narrow header of the classic group; the answer is not read. */
+	profile = &state->profile;
+	command->header = INTEL_WIFI_ASSOC_HEADER_LEGACY;
+	command->group = INTEL_WIFI_ASSOC_FAMILY_CLASSIC;
+	command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_IGNORED;
+	payload = command->payload;
+	capacity = sizeof(command->payload);
+	length = 0U;
+
+	/* The MAC context the steps name. */
+	kern_memset(&mac, 0, sizeof(mac));
+	mac.id = IWIFI_LEGACY_CONTEXT_ID;
+	mac.color = IWIFI_LEGACY_CONTEXT_COLOR;
+	mac.profile = profile;
+	mac.listen_interval = profile->listen_interval;
+
+	/* The access point's station the steps name. */
+	kern_memset(&station, 0, sizeof(station));
+	station.station_id = INTEL_WIFI_ASSOC_LEGACY_STATION_ID;
+	station.mac_id = IWIFI_LEGACY_CONTEXT_ID;
+	station.mac_color = IWIFI_LEGACY_CONTEXT_COLOR;
+	station.station_type = INTEL_WIFI_ASSOC_LEGACY_STA_TYPE_LINK;
+	kern_memcpy(station.address, profile->bssid, 6U);
+	station.tid_disable_tx = IWIFI_LEGACY_TIDS_BARRED;
+	station.rx_streams = 1U;
+	station.wme = profile->qos;
+
+	/* A queue step needs the transport's part done first. */
+	is_queue = drv_intel_wifi_assoc_legacy_step_queue(state->step, &queue_number, &queue_index, &enable);
+	if (is_queue) {
+		/* The queue's bit in the transport's records. */
+		queue_bit = (uint8_t)(1U << queue_index);
+
+		/* An enable needs the start, a disable the stop. */
+		if (enable && (state->legacy.queue_started & queue_bit) == 0U)
+			return INTEL_WIFI_ASSOC_INVALID;
+		if (!enable && (state->legacy.queue_stopped & queue_bit) == 0U)
+			return INTEL_WIFI_ASSOC_INVALID;
+
+		/* The station, TID, FIFO, window and the transport's start. */
+		kern_memset(&queue, 0, sizeof(queue));
+		queue.queue = queue_number;
+		queue.station_id = INTEL_WIFI_ASSOC_LEGACY_STATION_ID;
+		queue.tid = INTEL_WIFI_ASSOC_LEGACY_DATA_TID;
+		if (queue_index == 1U)
+			queue.tid = INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_TID;
+		queue.enable = enable;
+		if (enable) {
+			/* The best effort FIFO and the transport's start. */
+			queue.fifo = IWIFI_LEGACY_QUEUE_FIFO;
+			queue.window = IWIFI_LEGACY_QUEUE_WINDOW;
+			queue.ssn = state->legacy.queue_ssn[queue_index];
+		}
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_QUEUE_OPCODE;
+		result = drv_intel_wifi_assoc_legacy_queue_encode(&queue, payload, capacity, &length);
+		command->payload_length = length;
+		return result;
+	}
+
+	/* Encodes the step's command. */
+	switch (state->step) {
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_DISASSOCIATE:
+		/* Adds the MAC context, or tells it the association. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_MAC_OPCODE;
+		mac.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_MODIFY;
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD)
+			mac.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_ADD;
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE)
+			mac.update = &state->update;
+		result = drv_intel_wifi_assoc_legacy_mac_encode(&mac, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE:
+		/* Removes the MAC context. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_MAC_OPCODE;
+		result = drv_intel_wifi_assoc_legacy_mac_remove_encode(IWIFI_LEGACY_CONTEXT_ID, IWIFI_LEGACY_CONTEXT_COLOR, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_ADD:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE:
+		/* Adds or removes the channel context on the session's channel. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_PHY_OPCODE;
+		kern_memset(&phy, 0, sizeof(phy));
+		phy.id = IWIFI_LEGACY_CONTEXT_ID;
+		phy.color = IWIFI_LEGACY_CONTEXT_COLOR;
+		phy.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_ADD;
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE)
+			phy.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_REMOVE;
+		phy.layout = state->legacy.phy_layout;
+		phy.channel = profile->channel;
+		phy.tx_chain_mask = profile->tx_chain_mask;
+		phy.rx_chain_mask = profile->rx_chain_mask;
+		phy.chains_static = 1U;
+		phy.chains_dynamic = 1U;
+		result = drv_intel_wifi_assoc_legacy_phy_encode(&phy, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_ADD:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_REMOVE:
+		/* Binds the MAC context to the channel context, or unbinds it. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_BINDING_OPCODE;
+		command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_STATUS_ZERO;
+		kern_memset(&binding, 0, sizeof(binding));
+		binding.phy_id = IWIFI_LEGACY_CONTEXT_ID;
+		binding.phy_color = IWIFI_LEGACY_CONTEXT_COLOR;
+		binding.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_REMOVE;
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_ADD) {
+			/* The one MAC context. */
+			binding.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_ADD;
+			binding.mac_count = 1U;
+			binding.mac_id[0] = IWIFI_LEGACY_CONTEXT_ID;
+			binding.mac_color[0] = IWIFI_LEGACY_CONTEXT_COLOR;
+		}
+		result = drv_intel_wifi_assoc_legacy_binding_encode(&binding, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_IDLE:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_ACTIVE:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_RELEASE:
+		/* Gives the binding all the air time once associated, else none. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_QUOTA_OPCODE;
+		kern_memset(&quota, 0, sizeof(quota));
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_ACTIVE) {
+			/* The one binding. */
+			quota.binding_count = 1U;
+			quota.binding_id[0] = IWIFI_LEGACY_CONTEXT_ID;
+			quota.binding_color[0] = IWIFI_LEGACY_CONTEXT_COLOR;
+		}
+		result = drv_intel_wifi_assoc_legacy_quota_encode(&quota, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ADD:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_QUEUES:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ASSOCIATE:
+		/* Adds the station, names its queues, or gives its association id. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_STA_OPCODE;
+		command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_STATION;
+		if (state->step != INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ADD) {
+			/* The two queues, and the association id once associated. */
+			station.modify = 1U;
+			station.queue_mask = UINT32_C(1) << INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE |
+					     UINT32_C(1) << INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_QUEUE;
+			if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_QUEUES)
+				station.modify_queues = 1U;
+			else
+				station.association_id = state->update.association_id;
+		}
+		result = drv_intel_wifi_assoc_legacy_station_encode(&station, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_REMOVE:
+		/* Removes the station. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_OPCODE;
+		result = drv_intel_wifi_assoc_legacy_station_remove_encode(INTEL_WIFI_ASSOC_LEGACY_STATION_ID, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_ADD:
+		/* Protects the connection exchange. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_OPCODE;
+		command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_TIME_EVENT;
+		kern_memset(&event, 0, sizeof(event));
+		event.mac_id = IWIFI_LEGACY_CONTEXT_ID;
+		event.mac_color = IWIFI_LEGACY_CONTEXT_COLOR;
+		event.event_type = INTEL_WIFI_ASSOC_LEGACY_EVENT_ASSOC;
+		event.max_delay_tu = IWIFI_LEGACY_EVENT_DELAY_TU;
+		event.duration_tu = IWIFI_LEGACY_EVENT_DURATION_TU;
+		result = drv_intel_wifi_assoc_legacy_time_event_encode(&event, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_REMOVE:
+		/* Removes the time event by the unique id its answer gave. */
+		if (!state->legacy.time_event_valid)
+			return INTEL_WIFI_ASSOC_INVALID;
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_OPCODE;
+		result = drv_intel_wifi_assoc_legacy_time_event_remove_encode(IWIFI_LEGACY_CONTEXT_ID,
+									      IWIFI_LEGACY_CONTEXT_COLOR,
+									      state->legacy.time_event_id,
+									      payload,
+									      capacity,
+									      &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_FULL:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_OFF:
+		/* Moves the smart FIFO to full-on, or back to initial-off. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_SMART_FIFO_OPCODE;
+		associated = state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_FULL;
+		result = drv_intel_wifi_assoc_legacy_smart_fifo_encode(associated, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_POWER:
+		/* Power save off, keep-alive from the DTIM interval. */
+		command->opcode = INTEL_WIFI_ASSOC_POWER_SAVE_OPCODE;
+		dtim_period = state->update.dtim_period;
+		if (dtim_period == 0U)
+			dtim_period = profile->dtim_period;
+		beacon_ms = ((uint32_t)profile->beacon_interval_tu * 1024U + 999U) / 1000U;
+		result = drv_intel_wifi_assoc_mac_power_encode(dtim_period, beacon_ms, payload, capacity);
+		length = INTEL_WIFI_ASSOC_POWER_SAVE_SIZE;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MULTICAST:
+		/* Passes all multicast of the network. */
+		command->opcode = INTEL_WIFI_ASSOC_MULTICAST_LIST_OPCODE;
+		result = drv_intel_wifi_assoc_mcast_filter_encode(profile->bssid, payload, capacity);
+		length = INTEL_WIFI_ASSOC_MULTICAST_LIST_SIZE;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_BEACON_FILTER:
+		/* Every beacon reaches the host. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_BEACON_FILTER_OPCODE;
+		result = drv_intel_wifi_assoc_legacy_beacon_filter_encode(payload, capacity, &length);
+		break;
+	default:
+		/* Refuses a step that is not one of the older images'. */
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Reports a command the encoder refused. */
+	if (result != INTEL_WIFI_ASSOC_OK)
+		return result;
+
+	/* Succeeded: the command is encoded. */
+	command->payload_length = length;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Reports the step after state's current step in its stage, or STEP_NONE at
+ * the end of the stage.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * mac80211.c (iwl_mvm_bss_info_changed_station: on association the
+ * station is updated first, then the MAC context, the quota, the smart
+ * FIFO when the DTIM period is known, and the power table) and mvm/sf.c
+ * (iwl_mvm_sf_update).
+ */
+enum intel_wifi_assoc_step
+drv_intel_wifi_assoc_legacy_step_next(
+	const struct intel_wifi_assoc_state *state)
+{
+	/* Nothing follows without a state. */
+	if (state == NULL)
+		return INTEL_WIFI_ASSOC_STEP_NONE;
+
+	/* Finds the next step of the stage. */
+	switch (state->step) {
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_ADD;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_ADD:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_ADD;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_ADD:
+		/* The quota only when the image does not share the time itself. */
+		if (state->legacy.send_time_quota)
+			return INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_IDLE;
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ADD;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_IDLE:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ADD;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ADD:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_ENABLE;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_ENABLE:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_ENABLE;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_ENABLE:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_QUEUES;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_QUEUES:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_ADD;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ASSOCIATE:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE:
+		/* The quota only when the image does not share the time itself. */
+		if (state->legacy.send_time_quota)
+			return INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_ACTIVE;
+		return iwifi_legacy_after_quota(state);
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_ACTIVE:
+		return iwifi_legacy_after_quota(state);
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_FULL:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_POWER;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_POWER:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_MULTICAST;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MULTICAST:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_BEACON_FILTER;
+	default:
+		/* The time event and the beacon filter end their stages. */
+		return INTEL_WIFI_ASSOC_STEP_NONE;
+	}
+}
+
+/*
+ * Reports the removal of the newest object of state, or STEP_NONE.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * mac80211.c (iwl_mvm_bss_info_changed_station on disassociation: the
+ * smart FIFO first, then the quota and the MAC context; the station's
+ * removal with its time event, iwl_mvm_unassign_vif_chanctx and
+ * iwl_mvm_mac_remove_interface) and mvm/sta.c (iwl_mvm_rm_sta: the queues
+ * before the station).
+ */
+enum intel_wifi_assoc_step
+drv_intel_wifi_assoc_legacy_rollback_step(
+	const struct intel_wifi_assoc_state *state)
+{
+	/* The removals, newest object first, by the bit each removes. */
+	static const struct {
+		uint32_t resource;
+		enum intel_wifi_assoc_step step;
+	} order[] = {
+		{IWIFI_LEGACY_RESOURCE_SMART_FIFO, INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_OFF},
+		{IWIFI_LEGACY_RESOURCE_QUOTA, INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_RELEASE},
+		{IWIFI_LEGACY_RESOURCE_ASSOCIATED, INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_DISASSOCIATE},
+		{IWIFI_LEGACY_RESOURCE_TIME_EVENT, INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_REMOVE},
+		{IWIFI_LEGACY_RESOURCE_MANAGEMENT_QUEUE,
+		 INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_DISABLE},
+		{IWIFI_LEGACY_RESOURCE_DATA_QUEUE, INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_DISABLE},
+		{IWIFI_LEGACY_RESOURCE_STATION, INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_REMOVE},
+		{IWIFI_LEGACY_RESOURCE_BINDING, INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_REMOVE},
+		{IWIFI_LEGACY_RESOURCE_PHY, INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE},
+		{IWIFI_LEGACY_RESOURCE_MAC, INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE}};
+	size_t index;
+
+	/* Nothing to remove without a state. */
+	if (state == NULL)
+		return INTEL_WIFI_ASSOC_STEP_NONE;
+
+	/* Finds the first object the session still holds. */
+	for (index = 0U; index < sizeof(order) / sizeof(order[0]); index++) {
+		/* The newest object left. */
+		if ((state->resources & order[index].resource) != 0U)
+			return order[index].step;
+	}
+
+	/* Nothing is left. */
+	return INTEL_WIFI_ASSOC_STEP_NONE;
+}
+
+/*
+ * Records the object step created or removed.
+ */
+void
+drv_intel_wifi_assoc_legacy_step_mark(
+	struct intel_wifi_assoc_state *state,
+	enum intel_wifi_assoc_step step,
+	int certain)
+{
+	uint32_t created;
+	uint32_t removed;
+
+	/* Nothing to record without a state. */
+	if (state == NULL)
+		return;
+
+	/* Finds what the step creates or removes. */
+	created = 0U;
+	removed = 0U;
+	switch (step) {
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD:
+		created = IWIFI_LEGACY_RESOURCE_MAC;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_ADD:
+		created = IWIFI_LEGACY_RESOURCE_PHY;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_ADD:
+		created = IWIFI_LEGACY_RESOURCE_BINDING;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ADD:
+		created = IWIFI_LEGACY_RESOURCE_STATION;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_ENABLE:
+		/* Only a queue the transport has started. */
+		if ((state->legacy.queue_started & 0x01U) != 0U)
+			created = IWIFI_LEGACY_RESOURCE_DATA_QUEUE;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_ENABLE:
+		/* Only a queue the transport has started. */
+		if ((state->legacy.queue_started & 0x02U) != 0U)
+			created = IWIFI_LEGACY_RESOURCE_MANAGEMENT_QUEUE;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_ADD:
+		/* Only an event with a known unique id that has not ended. */
+		if (state->legacy.time_event_valid && !state->session_ended)
+			created = IWIFI_LEGACY_RESOURCE_TIME_EVENT;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE:
+		created = IWIFI_LEGACY_RESOURCE_ASSOCIATED;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_ACTIVE:
+		created = IWIFI_LEGACY_RESOURCE_QUOTA;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_FULL:
+		created = IWIFI_LEGACY_RESOURCE_SMART_FIFO;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_OFF:
+		removed = IWIFI_LEGACY_RESOURCE_SMART_FIFO;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_RELEASE:
+		removed = IWIFI_LEGACY_RESOURCE_QUOTA;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_DISASSOCIATE:
+		removed = IWIFI_LEGACY_RESOURCE_ASSOCIATED;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_REMOVE:
+		removed = IWIFI_LEGACY_RESOURCE_TIME_EVENT;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_DISABLE:
+		removed = IWIFI_LEGACY_RESOURCE_MANAGEMENT_QUEUE;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_DISABLE:
+		removed = IWIFI_LEGACY_RESOURCE_DATA_QUEUE;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_REMOVE:
+		removed = IWIFI_LEGACY_RESOURCE_STATION;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_REMOVE:
+		removed = IWIFI_LEGACY_RESOURCE_BINDING;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE:
+		removed = IWIFI_LEGACY_RESOURCE_PHY;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE:
+		removed = IWIFI_LEGACY_RESOURCE_MAC;
+		break;
+	default:
+		break;
+	}
+
+	/* A command without a clear answer may have created, never removed. */
+	state->resources |= created;
+	if (certain) {
+		/* A removed time event has ended. */
+		state->resources &= ~removed;
+		if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_REMOVE)
+			state->session_ended = 1U;
+	}
+}
+
+/*
+ * Reports whether step enables or disables one of the session's queues.
+ */
+int
+drv_intel_wifi_assoc_legacy_step_queue(
+	enum intel_wifi_assoc_step step,
+	uint8_t *queue,
+	uint8_t *index,
+	uint8_t *enable)
+{
+	uint8_t number;
+	uint8_t which;
+	uint8_t on;
+
+	/* Finds the queue and the direction. */
+	switch (step) {
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_ENABLE:
+		number = INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE;
+		which = 0U;
+		on = 1U;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_ENABLE:
+		number = INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_QUEUE;
+		which = 1U;
+		on = 1U;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_DISABLE:
+		number = INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE;
+		which = 0U;
+		on = 0U;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_DISABLE:
+		number = INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_QUEUE;
+		which = 1U;
+		on = 0U;
+		break;
+	default:
+		/* Not a queue step. */
+		return 0;
+	}
+
+	/* Succeeded: publishes the queue when asked. */
+	if (queue != NULL)
+		*queue = number;
+	if (index != NULL)
+		*index = which;
+	if (enable != NULL)
+		*enable = on;
+	return 1;
+}
+
+/*
+ * Accepts a time event notice for state.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * time-event.c (iwl_mvm_rx_time_event_notif and iwl_mvm_te_handle_notif:
+ * a notice names its event by the unique id; a zero status means the
+ * firmware could not schedule the event, and the end bit means it is over;
+ * either clears the event) and mvm/mac80211.c (iwl_mvm_protect_assoc: the
+ * connection exchange does not wait for the start).
+ */
+int
+drv_intel_wifi_assoc_legacy_notice_accept(
+	struct intel_wifi_assoc_state *state,
+	const uint8_t *notice,
+	size_t length)
+{
+	struct intel_wifi_assoc_legacy_time_notice decoded;
+	int result;
+
+	/* Refuses missing arguments. */
+	if (state == NULL || notice == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Refuses a notice of another length. */
+	result = drv_intel_wifi_assoc_legacy_time_notice_decode(notice, length, &decoded);
+	if (result != INTEL_WIFI_ASSOC_OK)
+		return result;
+
+	/* Ignores a notice of another event or MAC context. */
+	if (!state->legacy.time_event_valid ||
+	    decoded.unique_id != state->legacy.time_event_id ||
+	    decoded.mac_id != IWIFI_LEGACY_CONTEXT_ID ||
+	    decoded.mac_color != IWIFI_LEGACY_CONTEXT_COLOR) {
+		return INTEL_WIFI_ASSOC_EVENT_IGNORED;
+	}
+
+	/* Ignores the start of a scheduled event. */
+	if (decoded.status != 0U &&
+	    (decoded.action & INTEL_WIFI_ASSOC_LEGACY_NOTICE_END) == 0U) {
+		return INTEL_WIFI_ASSOC_EVENT_IGNORED;
+	}
+
+	/* Refuses a second end. */
+	if (state->session_ended)
+		return INTEL_WIFI_ASSOC_DUPLICATE;
+
+	/* Succeeded: the event is over and needs no removal. */
+	state->session_ended = 1U;
+	state->resources &= ~IWIFI_LEGACY_RESOURCE_TIME_EVENT;
+	return INTEL_WIFI_ASSOC_SESSION_EXPIRED;
+}
+
+/*
+ * Reports the association stage's step after the quota: the smart FIFO's
+ * full-on when the image asks for it and the DTIM period is known, else the
+ * power table.
+ */
+static enum intel_wifi_assoc_step
+iwifi_legacy_after_quota(
+	const struct intel_wifi_assoc_state *state)
+{
+	/* Full-on only when the image asks and the DTIM period is known. */
+	if (state->legacy.send_smart_fifo && state->update.dtim_period != 0U)
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_FULL;
+
+	/* Otherwise the power table. */
+	return INTEL_WIFI_ASSOC_STEP_LEGACY_POWER;
 }
 
 /*

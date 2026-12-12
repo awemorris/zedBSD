@@ -21,7 +21,10 @@
 /*
  * zedBSD's bounds of the association session: one second per command, at
  * most 32 commands in one session, the largest payload (the 208-byte link
- * setup), and a 20 MHz channel.  EDCA has four access categories.
+ * setup), the largest answer (the 16-byte answer of the older images' time
+ * event), and a 20 MHz channel.  An answer the session does not read is
+ * still bounded, to the 8 bytes of the newer images' queue answer.  EDCA
+ * has four access categories.
  *
  * Value referenced: IEEE Std 802.11-2020 9.4.2.28 (the four access categories
  * of EDCA).
@@ -29,7 +32,8 @@
 #define INTEL_WIFI_ASSOC_COMMAND_TIMEOUT_US	1000000U
 #define INTEL_WIFI_ASSOC_COMMAND_LIMIT		32U
 #define INTEL_WIFI_ASSOC_PAYLOAD_MAX		208U
-#define INTEL_WIFI_ASSOC_RESPONSE_MAX		8U
+#define INTEL_WIFI_ASSOC_RESPONSE_MAX		16U
+#define INTEL_WIFI_ASSOC_IGNORED_RESPONSE_MAX	8U
 #define INTEL_WIFI_ASSOC_CHANNEL_WIDTH_MHZ	20U
 #define INTEL_WIFI_ASSOC_EDCA_COUNT		4U
 
@@ -202,6 +206,10 @@ enum intel_wifi_assoc_phase {
  * The commands of the session: the authentication stage, the association
  * stage, then the rollback's removals, which start with the interface's
  * disassociation when the association stage marked it associated.
+ *
+ * Steps 1 to 20 are those of images with the MAC, link and station command
+ * set; steps 21 on are those of the older images (intel-wifi-assoc-legacy.h),
+ * in the same three parts.
  */
 enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_NONE = 0,
@@ -224,8 +232,38 @@ enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_LINK_REMOVE = 17,
 	INTEL_WIFI_ASSOC_STEP_MAC_REMOVE = 18,
 	INTEL_WIFI_ASSOC_STEP_PHY_REMOVE = 19,
-	INTEL_WIFI_ASSOC_STEP_MAC_DISASSOCIATE = 20
+	INTEL_WIFI_ASSOC_STEP_MAC_DISASSOCIATE = 20,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD = 21,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_ADD = 22,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_ADD = 23,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_IDLE = 24,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ADD = 25,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_ENABLE = 26,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_ENABLE = 27,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_QUEUES = 28,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_ADD = 29,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ASSOCIATE = 30,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE = 31,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_ACTIVE = 32,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_FULL = 33,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_POWER = 34,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MULTICAST = 35,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_BEACON_FILTER = 36,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_SMART_FIFO_OFF = 37,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_QUOTA_RELEASE = 38,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_DISASSOCIATE = 39,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_TIME_EVENT_REMOVE = 40,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MANAGEMENT_QUEUE_DISABLE = 41,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_DISABLE = 42,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_REMOVE = 43,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_REMOVE = 44,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE = 45,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE = 46
 };
+
+/* The first and the last step of the older images. */
+#define INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD
+#define INTEL_WIFI_ASSOC_STEP_LEGACY_LAST INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE
 
 /* The command header a command is sent with. */
 enum intel_wifi_assoc_header {
@@ -233,12 +271,19 @@ enum intel_wifi_assoc_header {
 	INTEL_WIFI_ASSOC_HEADER_WIDE = 1
 };
 
-/* The kind of answer a command expects. */
+/*
+ * The kind of answer a command expects: none, one status word of zero, the
+ * newer images' queue answer, an answer that is not read, one status word
+ * whose low byte is 1 (the older images' station answer), or the older
+ * images' time event answer, whose unique id the session keeps.
+ */
 enum intel_wifi_assoc_response_kind {
 	INTEL_WIFI_ASSOC_RESPONSE_EMPTY = 0,
 	INTEL_WIFI_ASSOC_RESPONSE_STATUS_ZERO = 1,
 	INTEL_WIFI_ASSOC_RESPONSE_QUEUE = 2,
-	INTEL_WIFI_ASSOC_RESPONSE_IGNORED = 3
+	INTEL_WIFI_ASSOC_RESPONSE_IGNORED = 3,
+	INTEL_WIFI_ASSOC_RESPONSE_STATION = 4,
+	INTEL_WIFI_ASSOC_RESPONSE_TIME_EVENT = 5
 };
 
 /*
@@ -255,6 +300,11 @@ struct intel_wifi_assoc_edca {
 /*
  * What the authentication stage needs: the addresses, the channel, the rates
  * and timing of the network, and the management queue's DMA addresses.
+ *
+ * The older images also need the valid transmit chains and the listen
+ * interval (in beacon intervals) the association request announces, and
+ * do not use the queue's DMA addresses: their transmit queues belong to the
+ * host transport.  The newer images ignore those two fields.
  */
 struct intel_wifi_assoc_profile {
 	uint8_t station_address[6];
@@ -262,6 +312,8 @@ struct intel_wifi_assoc_profile {
 	uint8_t channel;
 	uint8_t channel_width_mhz;
 	uint8_t rx_chain_mask;
+	uint8_t tx_chain_mask;
+	uint16_t listen_interval;
 	uint8_t cck_ack_rates;
 	uint8_t ofdm_ack_rates;
 	uint8_t short_preamble;
@@ -317,8 +369,29 @@ struct intel_wifi_assoc_reply {
 };
 
 /*
- * One association session: the current step and its deadline, the firmware
- * objects it has created, and the failure that started a rollback.
+ * What a session of the older images keeps besides the common state: the
+ * channel context layout, whether the time quota and the smart-FIFO state
+ * are sent, the unique id of the time event once its answer came, the
+ * first sequence number the transport gave each of the two transmit
+ * queues, and which queues the transport has started (queue_started) and
+ * stopped again in the rollback (queue_stopped), one bit per queue: bit 0
+ * the data queue, bit 1 the management queue.
+ */
+struct intel_wifi_assoc_legacy_session {
+	uint8_t phy_layout;
+	uint8_t send_time_quota;
+	uint8_t send_smart_fifo;
+	uint8_t time_event_valid;
+	uint32_t time_event_id;
+	uint16_t queue_ssn[2];
+	uint8_t queue_started;
+	uint8_t queue_stopped;
+};
+
+/*
+ * One association session: the command set of the image, the current step
+ * and its deadline, the firmware objects it has created, and the failure
+ * that started a rollback.
  */
 struct intel_wifi_assoc_state {
 	struct intel_wifi_assoc_profile profile;
@@ -337,16 +410,28 @@ struct intel_wifi_assoc_state {
 	uint8_t initialized;
 	uint8_t update_valid;
 	uint8_t session_ended;
+	uint8_t station_api;
+	struct intel_wifi_assoc_legacy_session legacy;
 };
 
 /*
  * exchange sends one descriptor and normalizes its command ACK and optional
  * response.  Any non-OK return is treated as uncertain and is never retried;
  * the state machine performs bounded reverse-order cleanup instead.
+ *
+ * queue_start and queue_stop are needed by the older images only, whose
+ * transmit queues the host transport runs.  queue_start starts the
+ * transport's queue before the firmware is told to enable it and reports
+ * the first sequence number the queue starts at; when it fails, it leaves
+ * the queue stopped.  queue_stop stops the transport's queue, dropping what
+ * it still holds, before the firmware is told to disable it.  Both return
+ * INTEL_WIFI_ASSOC_OK on success.
  */
 struct intel_wifi_assoc_ops {
 	uint64_t (*clock_us)(void *argument);
 	int (*exchange)(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
+	int (*queue_start)(void *argument, uint8_t queue, uint16_t *ssn);
+	int (*queue_stop)(void *argument, uint8_t queue);
 };
 
 /* Zero-initialize state before first use; an IDLE rollback may be reused. */
@@ -399,6 +484,12 @@ int drv_intel_wifi_assoc_accept(
  * protection end for this MAC cleared the private resource; EVENT_IGNORED
  * means another MAC/configuration, a start, or an unsuccessful notification
  * made no state change.
+ *
+ * A session of the older images takes their time event notice instead.
+ * SESSION_EXPIRED means the notice reported the end of the session's time
+ * event, or that the firmware could not schedule it, and the event needs no
+ * removal; EVENT_IGNORED means another event or its start.  The session does
+ * not wait for the start: it goes on once the event's answer came.
  */
 int
 drv_intel_wifi_assoc_session_event_accept(

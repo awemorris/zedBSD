@@ -58,28 +58,6 @@
 /* The queue bit of a packet the firmware sent on its own (a notification). */
 #define IWIFI_SPLIT_QUEUE_NOTIFICATION	0x80U
 
-/*
- * The smart-FIFO configuration while no interface is bound: the
- * initial-off state, the scan watermark for the long-delay state and the
- * two-stream watermark for the full-on state, the long-delay timers of one
- * second, and the default full-on timers (aging, then idle) of every
- * traffic kind.
- *
- * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
- * sf.h (SF_INIT_OFF, SF_W_MARK_SCAN, SF_W_MARK_MIMO2,
- * SF_LONG_DELAY_AGING_TIMER, the *_AGING_TIMER_DEF and *_IDLE_TIMER_DEF
- * values, SF_NUM_SCENARIO, SF_NUM_TIMEOUT_TYPES) and mvm/sf.c
- * (iwl_mvm_sf_update, iwl_mvm_fill_sf_command: the state and values with no
- * station).
- */
-#define IWIFI_SPLIT_SF_STATE_INIT_OFF	3U
-#define IWIFI_SPLIT_SF_WATERMARK_SCAN	4096U
-#define IWIFI_SPLIT_SF_WATERMARK_MIMO2	8192U
-#define IWIFI_SPLIT_SF_LONG_DELAY	1000000U
-#define IWIFI_SPLIT_SF_AGING_DEFAULT	400U
-#define IWIFI_SPLIT_SF_IDLE_DEFAULT	160U
-#define IWIFI_SPLIT_SF_SCENARIOS	5U
-
 static void iwifi_split_forget(struct intel_wifi_boot_split *split);
 static int iwifi_split_load(struct intel_wifi_boot_split *split);
 static int iwifi_split_start(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
@@ -1455,39 +1433,33 @@ iwifi_split_smart_fifo(
 {
 	const struct intel_wifi_firmware_manifest *manifest;
 	uint8_t *bytes;
+	size_t length;
 	size_t answer_length;
-	unsigned index;
 	int offload;
 	int result;
 
 	/* An image that runs the smart FIFO itself needs no command. */
 	manifest = &split->files.ucode_manifest;
-	offload = iwifi_split_has_bit(manifest->api_changes, 4U, INTEL_WIFI_BOOT_SPLIT_API_SF_OFFLOAD);
+	offload = iwifi_split_has_bit(manifest->api_changes, 4U, INTEL_WIFI_ASSOC_LEGACY_API_SMART_FIFO_OFFLOAD);
 	if (offload)
 		return INTEL_WIFI_BOOT_SPLIT_OK;
 
-	/* Writes the state and the two watermarks. */
+	/* Writes the initial-off state of no bound interface. */
 	bytes = split->command_bytes;
-	kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_SF_SIZE);
-	iwifi_split_put_le32(bytes, IWIFI_SPLIT_SF_STATE_INIT_OFF);
-	iwifi_split_put_le32(bytes + 4U, IWIFI_SPLIT_SF_WATERMARK_SCAN);
-	iwifi_split_put_le32(bytes + 8U, IWIFI_SPLIT_SF_WATERMARK_MIMO2);
-
-	/* Writes the long-delay timers, then the full-on aging and idle timers. */
-	for (index = 0U; index < IWIFI_SPLIT_SF_SCENARIOS; index++) {
-		iwifi_split_put_le32(bytes + 12U + index * 8U, IWIFI_SPLIT_SF_LONG_DELAY);
-		iwifi_split_put_le32(bytes + 16U + index * 8U, IWIFI_SPLIT_SF_LONG_DELAY);
-		iwifi_split_put_le32(bytes + 52U + index * 8U, IWIFI_SPLIT_SF_AGING_DEFAULT);
-		iwifi_split_put_le32(bytes + 56U + index * 8U, IWIFI_SPLIT_SF_IDLE_DEFAULT);
+	length = 0U;
+	result = drv_intel_wifi_assoc_legacy_smart_fifo_encode(0U, bytes, sizeof(split->command_bytes), &length);
+	if (result != INTEL_WIFI_ASSOC_OK) {
+		iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_SMART_FIFO);
+		return INTEL_WIFI_BOOT_SPLIT_INVALID;
 	}
 
 	/* Sends the configuration. */
 	answer_length = 0U;
 	result = iwifi_split_command(split,
 				     INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
-				     INTEL_WIFI_BOOT_SPLIT_SF_OPCODE,
+				     INTEL_WIFI_ASSOC_LEGACY_SMART_FIFO_OPCODE,
 				     bytes,
-				     INTEL_WIFI_BOOT_SPLIT_SF_SIZE,
+				     length,
 				     0U,
 				     INTEL_WIFI_BOOT_SPLIT_ACK_MAX,
 				     split->ack_answer,
