@@ -160,6 +160,7 @@ harness_open(
 		text[length] = '\n';
 		length++;
 	}
+
 	text[length] = '\0';
 	harness->pp = pp_open_memory(&harness->options, name, text, length, &harness->diag);
 	free(text);
@@ -170,6 +171,7 @@ harness_open(
 		CHECK(strlen(config->date_text) < sizeof(harness->pp->date_text));
 		strcpy(harness->pp->date_text, config->date_text);
 	}
+
 	if (harness->pp != NULL && config->time_text != NULL) {
 		CHECK(strlen(config->time_text) < sizeof(harness->pp->time_text));
 		strcpy(harness->pp->time_text, config->time_text);
@@ -244,6 +246,7 @@ run_macros(
 			result->finished = 1;
 			break;
 		}
+
 		guard++;
 		if (guard > RUN_GUARD)
 			break;
@@ -265,6 +268,7 @@ run_macros(
 				saved->spelling[token.length] = '\0';
 			}
 		}
+
 		result->count++;
 
 		/* Joins the spelling to the text with one space between tokens. */
@@ -274,6 +278,7 @@ run_macros(
 				result->text[used] = ' ';
 				used++;
 			}
+
 			memcpy(result->text + used, token.spelling, length);
 			used += length;
 			result->text[used] = '\0';
@@ -345,10 +350,12 @@ normalize(
 			out[used] = ' ';
 			used++;
 		}
+
 		memcpy(out + used, tokens[index].spelling, tokens[index].length);
 		used += tokens[index].length;
 		out[used] = '\0';
 	}
+
 	harness_close(&harness);
 }
 
@@ -438,6 +445,7 @@ check_hide_set_algebra(void)
 		harness_close(&harness);
 		return;
 	}
+
 	pp = harness.pp;
 
 	/* Names get numbers from 1 in the order of first use, and keep them. */
@@ -1029,12 +1037,14 @@ test_deep_nesting(void)
 		source[used + 1] = '(';
 		used += 2;
 	}
+
 	source[used] = '1';
 	used++;
 	for (level = 0; level < depth; level++) {
 		source[used] = ')';
 		used++;
 	}
+
 	source[used] = '\0';
 	run_simple(options, 1, source, &result);
 	expect_exact(&result, "1", 0, 0);
@@ -1048,12 +1058,14 @@ test_deep_nesting(void)
 		source[used + 1] = '(';
 		used += 2;
 	}
+
 	source[used] = '1';
 	used++;
 	for (level = 0; level < depth; level++) {
 		source[used] = ')';
 		used++;
 	}
+
 	source[used] = '\0';
 	run_simple(options, 1, source, &result);
 	CHECK_I64(result.stopped, 1);
@@ -1128,8 +1140,10 @@ test_random_macros(void)
 			} else {
 				sprintf(option_text[index], "-D%s(%s)=%s", names[next_random(&seed) % 6], params[kind - 1], body);
 			}
+
 			options[index] = option_text[index];
 		}
+
 		random_text(&seed, input_words, ZC_COUNTOF(input_words), next_random(&seed) % 12, source);
 
 		/* The run ends: it reads to the end of the text before the guard of the harness. */

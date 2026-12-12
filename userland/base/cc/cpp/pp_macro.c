@@ -132,6 +132,7 @@ pp_define_option(
 			if (pair[0].kind == PP_TOKEN_IDENTIFIER)
 				valid = 1;
 		}
+
 		if (valid == 0) {
 			zc_error(pp->diag, &loc, "invalid macro name \"%s\" in -U", text);
 			return -1;
@@ -516,6 +517,7 @@ hide_set_combine(
 			return 0;
 		return right;
 	}
+
 	if (right_count == 0) {
 		if (intersect != 0)
 			return 0;
@@ -534,6 +536,7 @@ hide_set_combine(
 				merged[merged_count] = left_ids[left_at];
 				merged_count++;
 			}
+
 			left_at++;
 		} else if (left_ids[left_at] > right_ids[right_at]) {
 			/* An id only in the right list is in the union only. */
@@ -541,6 +544,7 @@ hide_set_combine(
 				merged[merged_count] = right_ids[right_at];
 				merged_count++;
 			}
+
 			right_at++;
 		} else {
 			/* An id in both lists is in both results, once. */
@@ -558,6 +562,7 @@ hide_set_combine(
 			merged_count++;
 			left_at++;
 		}
+
 		while (right_at < right_count) {
 			merged[merged_count] = right_ids[right_at];
 			merged_count++;
@@ -616,6 +621,7 @@ define_from_line(
 		zc_error(pp->diag, loc, "macro name missing");
 		return -1;
 	}
+
 	if (tokens[0].kind != PP_TOKEN_IDENTIFIER) {
 		zc_error(pp->diag, loc, "macro names must be identifiers");
 		return -1;
@@ -643,6 +649,7 @@ define_from_line(
 		if (is_open != 0 && (tokens[1].flags & PP_TOKEN_LEADING_SPACE) == 0)
 			function_like = 1;
 	}
+
 	macro->function_like = function_like;
 
 	/* Reads the parameter names up to the closing parenthesis. */
@@ -673,6 +680,7 @@ define_from_line(
 						if (different == 0)
 							failed = 1;
 					}
+
 					if (failed != 0) {
 						zc_error(pp->diag, loc, "duplicate macro parameter \"%s\"", token->spelling);
 					} else {
@@ -713,9 +721,11 @@ define_from_line(
 			zc_error(pp->diag, loc, "missing ) in the parameters of the macro \"%s\"", macro->name);
 			failed = 1;
 		}
+
 		if (failed != 0)
 			return -1;
 	}
+
 	macro->param_count = param_count;
 	macro->params = params;
 
@@ -730,6 +740,7 @@ define_from_line(
 			zc_error(pp->diag, loc, "## cannot begin the replacement list of \"%s\"", macro->name);
 			return -1;
 		}
+
 		is_paste = is_punctuator(&tokens[count - 1], "##");
 		if (is_paste != 0) {
 			zc_error(pp->diag, loc, "## cannot end the replacement list of \"%s\"", macro->name);
@@ -750,6 +761,7 @@ define_from_line(
 				if (after->kind == PP_TOKEN_IDENTIFIER)
 					param = find_param(macro, after->spelling);
 			}
+
 			if (param < 0) {
 				zc_error(pp->diag, loc, "# is not followed by a parameter of the macro \"%s\"", macro->name);
 				return -1;
@@ -773,6 +785,7 @@ define_from_line(
 		/* The list's own leading space is not part of it. */
 		macro->body[0].flags = 0;
 	}
+
 	macro->body_count = (unsigned)body_count;
 
 	/* A name already defined may be defined again only the same way (C90 6.8.3). */
@@ -829,6 +842,7 @@ expand_tokens(
 		pp->stopped = 1;
 		return -1;
 	}
+
 	pp->expansion_depth++;
 
 	/* Pushes the tokens followed by an end marker, so that reading stops with them. */
@@ -840,6 +854,7 @@ expand_tokens(
 		slot = zc_vec_push(&context->tokens);
 		*slot = tokens[index];
 	}
+
 	slot = zc_vec_push(&context->tokens);
 	slot->kind = PP_TOKEN_END;
 	slot->spelling = "";
@@ -869,6 +884,7 @@ expand_tokens(
 						failed = 1;
 						break;
 					}
+
 					if (replaced != 0)
 						continue;
 				}
@@ -973,6 +989,7 @@ collect_arguments(
 			slot = zc_vec_push(&pragmas);
 			*slot = token;
 		}
+
 		if (pragmas.count > 0)
 			pp_unread(pp, pragmas.items, pragmas.count);
 		zc_vec_free(&pragmas);
@@ -996,6 +1013,7 @@ collect_arguments(
 			failed = 1;
 			continue;
 		}
+
 		if ((token.flags & PP_TOKEN_PRAGMA) != 0)
 			continue;
 
@@ -1027,6 +1045,7 @@ collect_arguments(
 			*slot = token;
 		}
 	}
+
 	pp->collecting_arguments = 0;
 	if (failed != 0) {
 		zc_vec_free(&pragmas);
@@ -1126,6 +1145,7 @@ stringize(
 			escape = 1;
 		append_escaped(&text, token->spelling, escape);
 	}
+
 	zc_buf_putc(&text, '"');
 
 	/* The result must be one valid string literal; an argument ending in a backslash is not (C90 6.8.3.2). */
@@ -1136,6 +1156,7 @@ stringize(
 		if (check[0].kind == PP_TOKEN_STRING_LITERAL)
 			valid = 1;
 	}
+
 	if (valid == 0) {
 		zc_error(pp->diag, loc, "the # operator did not make a valid string literal");
 		zc_buf_free(&text);
@@ -1211,6 +1232,7 @@ paste_all(
 		*slot = *token;
 		slot->flags &= ~PP_TOKEN_PASTE_OP;
 	}
+
 	zc_vec_free(&pasted);
 
 	/* Reports whether every join made a valid token. */
@@ -1241,8 +1263,10 @@ paste_pair(
 			result->flags &= ~PP_TOKEN_LEADING_SPACE;
 			result->flags |= left->flags & PP_TOKEN_LEADING_SPACE;
 		}
+
 		return 0;
 	}
+
 	if ((right->flags & PP_TOKEN_PLACEMARKER) != 0) {
 		*result = *left;
 		return 0;
@@ -1329,6 +1353,7 @@ substitute(
 			if (next_token->kind == PP_TOKEN_IDENTIFIER)
 				next_param = find_param(macro, next_token->spelling);
 		}
+
 		if (next_param >= 0) {
 			source_tokens = zc_vec_at(arguments, (size_t)next_param);
 			status = stringize(pp, source_tokens, &name->loc, &made);
@@ -1339,6 +1364,7 @@ substitute(
 				if (macro->system != 0)
 					slot->flags |= PP_TOKEN_SYSTEM_HEADER;
 			}
+
 			index += 2;
 			continue;
 		}
@@ -1396,6 +1422,7 @@ substitute(
 				slot->flags &= ~PP_TOKEN_LEADING_SPACE;
 				slot->flags |= body_token->flags & PP_TOKEN_LEADING_SPACE;
 			}
+
 			index++;
 			continue;
 		}
@@ -1439,6 +1466,7 @@ substitute(
 		if (ready[item] != 0)
 			zc_vec_free(&expanded_cache[item]);
 	}
+
 	free(expanded_cache);
 	free(ready);
 
