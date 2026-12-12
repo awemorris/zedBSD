@@ -4,9 +4,9 @@ pax \- portable archive interchange
 .SH SYNOPSIS
 \fBpax\fR [\fB\-rv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
 .br
-\fBpax\fR \fB\-w\fR [\fB\-av\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
+\fBpax\fR \fB\-w\fR [\fB\-adv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-o\fR \fIkeyword\fR=\fIvalue\fR[,...]]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
 .br
-\fBpax\fR \fB\-rw\fR [\fB\-v\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
+\fBpax\fR \fB\-rw\fR [\fB\-dv\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
 .SH DESCRIPTION
 \fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format; a member whose name or size does not fit it is written with a \fBpax\fR extended header, and a reader also takes the long\-name headers of GNU \fBtar\fR.
 .PP
@@ -36,6 +36,12 @@ Which attributes of the archive the extracted files keep, one letter each: \fBe\
 .IP
 Without \fB\-p\fR, a file keeps its times, is owned by the user running \fBpax\fR, and has the archived mode bits less the umask. The set\-user\-ID and set\-group\-ID bits are kept only with the owner (\fBe\fR or \fBo\fR). A ustar archive holds no access time; one copied with \fB\-rw\fR keeps it. A user or group name the system knows is taken before the numeric ID. An attribute that cannot be kept (the owner, for a user who is not the superuser) is reported, and the exit status is 1. The attributes of a directory are set after the last member, so a directory without write permission still receives its files.
 .TP
+\fB\-d\fR
+With \fB\-w\fR (or \fB\-rw\fR), write a directory, named as a \fIfile\fR operand or on standard input, as that entry only, without the files under it. The names given then decide every member of the archive and their order, for example \fBfind . | LC_ALL=C sort | pax \-w \-d\fR.
+.TP
+\fB\-o\fR \fIkeyword\fR=\fIvalue\fR
+With \fB\-w\fR, write these owner fields in every member header instead of the file's own. The keywords are \fBuid\fR and \fBgid\fR (a number up to 2097151, the most a ustar header holds) and \fBuname\fR and \fBgname\fR (a name of at most 31 characters). Several keywords may be given, separated by commas or by repeating \fB\-o\fR. An ID given without its name leaves the name field of the header empty, so that a reader takes the ID, rather than pairing it with the name of the file's real owner. Any other keyword, or a value that does not fit, is refused with a usage error. With \fB\-d\fR, a sorted list of names and these owner fields make an archive that does not depend on the user who writes it or on the order of the directory.
+.TP
 \fB\-v\fR
 Write the name of each member as it is read or written (a long listing in list mode).
 .SH EXIT STATUS
@@ -53,6 +59,13 @@ Write a directory to an archive:
 .RS
 .EX
 pax \-w \-f backup.pax project
+.EE
+.RE
+.PP
+Write a tree reproducibly, in sorted order and owned by root:
+.RS
+.EX
+find project | LC_ALL=C sort | pax \-w \-d \-o uid=0,gid=0,uname=root,gname=wheel \-f project.pax
 .EE
 .RE
 .PP
