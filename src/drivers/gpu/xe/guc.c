@@ -15,7 +15,9 @@
  * twice: a minimal load with an ADS that names no engines, enough for the
  * primary GT's GuC to hand out its hardware configuration table through the
  * message registers; then, after a reset of the GuC alone, the load the GT
- * runs with.
+ * runs with.  On the media GT the HuC is copied into the bottom of the
+ * WOPCM just before that load and authenticated by the GuC once it runs
+ * (huc.c).
  *
  * A load writes the parameters into scratch registers, sets the shim up,
  * gives the boot ROM the image's RSA key, has the DMA engine copy the
@@ -216,6 +218,8 @@ drv_xe_guc_start(
 	if (error != 0)
 		return error;
 
+	/* The HuC goes into the WOPCM first, then the GuC that authenticates it. */
+	drv_xe_huc_transfer(gt);
 	error = xe_guc_load(gt, 0);
 	if (error != 0)
 		return error;
@@ -244,6 +248,9 @@ drv_xe_guc_start(
 
 	/* The GuC manages the GT's frequency and sleep from here on (a failure there only leaves them as they are). */
 	drv_xe_power_start(gt);
+
+	/* The GuC authenticates the HuC (a failure there only leaves the video engines without it). */
+	drv_xe_huc_authenticate(gt);
 
 	/* Succeeded: the GuC runs, answers through its transport and schedules the GT's work. */
 	return 0;
@@ -517,6 +524,8 @@ xe_guc_wopcm(
 	struct xe_guc *guc;
 	uint32_t wopcm_bytes;
 	uint32_t upload_bytes;
+	uint32_t huc_bytes;
+	uint32_t huc_agent;
 	uint32_t size_register;
 	uint32_t base_register;
 	uint32_t last;
@@ -525,6 +534,8 @@ xe_guc_wopcm(
 	guc = &gt->guc;
 	wopcm_bytes = gt->device->family_info->wopcm_bytes;
 	upload_bytes = XE_CSS_HEADER_BYTES + gt->device->guc_image.info.code_bytes;
+	huc_bytes = drv_xe_huc_upload_bytes(gt);
+	gt->huc.room = 0U;
 
 	/* A split locked by the firmware or an earlier system is the one to fit into. */
 	size_register = drv_xe_mmio_read32(&gt->mmio, XE_REG_GUC_WOPCM_SIZE);
@@ -534,7 +545,7 @@ xe_guc_wopcm(
 		guc->wopcm_bytes = size_register & XE_WOPCM_GUC_SIZE_MASK;
 		guc->wopcm_was_locked = 1U;
 
-		/* The GuC must fit what was locked; the HuC is not loaded, so it needs no room. */
+		/* The GuC must fit what was locked. */
 		error = drv_xe_wopcm_check(wopcm_bytes, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, 0U);
 		if (error != 0) {
 			kern_logf("xe: %s GT: the locked WOPCM split (GuC at 0x%x, %u KiB) cannot hold the GuC\n",
@@ -544,6 +555,19 @@ xe_guc_wopcm(
 			return error;
 		}
 
+		/*
+		 * The HuC fits only when the split leaves it room below the GuC
+		 * and lets the GuC load it; otherwise the GT goes on without it
+		 * (a cold boot or a function reset unlocks the WOPCM).
+		 */
+		if (huc_bytes != 0U) {
+			error = drv_xe_wopcm_check(wopcm_bytes, guc->wopcm_base, guc->wopcm_bytes, upload_bytes, huc_bytes);
+			if (error == 0 && (base_register & XE_GUC_WOPCM_HUC_BY_GUC) != 0U)
+				gt->huc.room = 1U;
+			else
+				kern_logf("xe: %s GT: HuC: the locked WOPCM split has no room for it; the video engines run without it\n", gt->name);
+		}
+
 		kern_logf("xe: %s GT: WOPCM already locked: GuC at 0x%x, %u KiB\n",
 		    gt->name,
 		    (unsigned)guc->wopcm_base,
@@ -551,9 +575,14 @@ xe_guc_wopcm(
 		return 0;
 	}
 
-	/* Splits the WOPCM: no HuC is loaded, so the GuC takes the room above the margin. */
+	/* Splits the WOPCM: the HuC, when the GT loads one, at the bottom; the GuC above it and its margin. */
 	guc->wopcm_was_locked = 0U;
-	error = drv_xe_wopcm_partition(wopcm_bytes, upload_bytes, 0U, &guc->wopcm_base, &guc->wopcm_bytes);
+	error = drv_xe_wopcm_partition(wopcm_bytes, upload_bytes, huc_bytes, &guc->wopcm_base, &guc->wopcm_bytes);
+	if (error != 0 && huc_bytes != 0U) {
+		kern_logf("xe: %s GT: HuC: the WOPCM cannot hold both; the video engines run without the HuC\n", gt->name);
+		huc_bytes = 0U;
+		error = drv_xe_wopcm_partition(wopcm_bytes, upload_bytes, 0U, &guc->wopcm_base, &guc->wopcm_bytes);
+	}
 	if (error != 0) {
 		kern_logf("xe: %s GT: the GuC does not fit the WOPCM\n", gt->name);
 		return error;
@@ -567,18 +596,23 @@ xe_guc_wopcm(
 		return EIO;
 	}
 
-	/* Writes the GuC's base; the hardware marks it valid. */
-	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_WOPCM_BASE, guc->wopcm_base);
+	/* Writes the GuC's base, with the bit that lets the GuC load the HuC; the hardware marks it valid. */
+	huc_agent = 0U;
+	if (huc_bytes != 0U)
+		huc_agent = XE_GUC_WOPCM_HUC_BY_GUC;
+	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_WOPCM_BASE, guc->wopcm_base | huc_agent);
 	last = drv_xe_mmio_read32(&gt->mmio, XE_REG_GUC_WOPCM_BASE);
-	if ((last & (XE_WOPCM_GUC_BASE_MASK | XE_GUC_WOPCM_VALID)) != (guc->wopcm_base | XE_GUC_WOPCM_VALID)) {
+	if ((last & (XE_WOPCM_GUC_BASE_MASK | XE_GUC_WOPCM_VALID | huc_agent)) != (guc->wopcm_base | XE_GUC_WOPCM_VALID | huc_agent)) {
 		kern_logf("xe: %s GT: the WOPCM base did not take (0x%08x)\n", gt->name, (unsigned)last);
 		return EIO;
 	}
+	gt->huc.room = huc_bytes != 0U ? 1U : 0U;
 
-	kern_logf("xe: %s GT: WOPCM split: GuC at 0x%x, %u KiB\n",
+	kern_logf("xe: %s GT: WOPCM split: GuC at 0x%x, %u KiB%s\n",
 	    gt->name,
 	    (unsigned)guc->wopcm_base,
-	    (unsigned)(guc->wopcm_bytes / 1024U));
+	    (unsigned)(guc->wopcm_bytes / 1024U),
+	    huc_bytes != 0U ? ", the HuC below it" : "");
 
 	/* Succeeded: the split is locked. */
 	return 0;
@@ -971,37 +1005,60 @@ xe_guc_load(
 }
 
 /*
- * Has the DMA engine copy the image's header and code from the GGTT to
+ * Has the DMA engine copy the GuC image's header and code from the GGTT to
  * the code's place in the WOPCM.
- *
- * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw.c
- * (uc_fw_xfer()).
  */
 static int
 xe_guc_transfer(
 	struct xe_gt *gt)
 {
 	const struct xe_guc_image *image;
-	uint64_t source;
+	int error;
+
+	/* The image's start in the GGTT; the header and the code in one copy, the key not copied. */
+	image = &gt->device->guc_image;
+	error = drv_xe_guc_dma(gt,
+			       image->object.ggtt_address,
+			       XE_GUC_CODE_WOPCM_OFFSET,
+			       XE_CSS_HEADER_BYTES + image->info.code_bytes,
+			       XE_GUC_DMA_MOVE);
+	if (error != 0) {
+		kern_logf("xe: %s GT: the GuC image's DMA did not finish\n", gt->name);
+		return error;
+	}
+
+	/* Succeeded: the WOPCM holds the image. */
+	return 0;
+}
+
+/*
+ * Has the DMA engine copy bytes from a GGTT address into the WOPCM.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw.c
+ * (uc_fw_xfer()).
+ */
+int
+drv_xe_guc_dma(
+	struct xe_gt *gt,
+	uint64_t source,
+	uint32_t target,
+	uint32_t bytes,
+	uint32_t flags)
+{
 	uint32_t last;
 	int error;
 
-	image = &gt->device->guc_image;
-
-	/* The source: the image's start in the GGTT. */
-	source = image->object.ggtt_address;
+	/* The source in the GGTT. */
 	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_DMA_SOURCE_LOW, (uint32_t)source);
 	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_DMA_SOURCE_HIGH, (uint32_t)(source >> 32) | XE_GUC_DMA_SPACE_GGTT);
 
-	/* The target: the code's place in the WOPCM. */
-	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_DMA_TARGET_LOW, XE_GUC_CODE_WOPCM_OFFSET);
+	/* The target in the WOPCM. */
+	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_DMA_TARGET_LOW, target);
 	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_DMA_TARGET_HIGH, XE_GUC_DMA_SPACE_WOPCM);
 
-	/* The header and the code, in one copy; the key is not copied. */
-	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_DMA_SIZE, XE_CSS_HEADER_BYTES + image->info.code_bytes);
-
-	/* Starts the copy and waits for the start bit to clear. */
-	xe_guc_masked_write(&gt->mmio, XE_REG_GUC_DMA_CONTROL, XE_GUC_DMA_MOVE | XE_GUC_DMA_START, 1);
+	/* The size, then the start with the caller's bits; the start bit clears when the copy is done. */
+	drv_xe_mmio_write32(&gt->mmio, XE_REG_GUC_DMA_SIZE, bytes);
+	xe_guc_masked_write(&gt->mmio, XE_REG_GUC_DMA_CONTROL, flags | XE_GUC_DMA_START, 1);
 	error = drv_xe_mmio_wait32(&gt->mmio,
 				   XE_REG_GUC_DMA_CONTROL,
 				   XE_GUC_DMA_START,
@@ -1010,14 +1067,14 @@ xe_guc_transfer(
 				   1,
 				   &last);
 
-	/* Clears the move bit whether or not the copy finished. */
-	xe_guc_masked_write(&gt->mmio, XE_REG_GUC_DMA_CONTROL, XE_GUC_DMA_MOVE, 0);
+	/* Clears the caller's bits whether or not the copy finished. */
+	xe_guc_masked_write(&gt->mmio, XE_REG_GUC_DMA_CONTROL, flags, 0);
 	if (error != 0) {
-		kern_logf("xe: %s GT: the GuC image's DMA did not finish (control 0x%08x)\n", gt->name, (unsigned)last);
+		kern_logf("xe: %s GT: a DMA into the WOPCM did not finish (control 0x%08x)\n", gt->name, (unsigned)last);
 		return error;
 	}
 
-	/* Succeeded: the WOPCM holds the image. */
+	/* Succeeded: the WOPCM holds the bytes. */
 	return 0;
 }
 

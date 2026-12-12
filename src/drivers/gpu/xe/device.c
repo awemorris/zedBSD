@@ -330,6 +330,7 @@ drv_xe_device_stop(
 	}
 
 	drv_xe_guc_image_fini(device);
+	drv_xe_huc_image_fini(device);
 
 	/* Stops the GPU's own memory accesses. */
 	if (device->bus_master_set != 0U) {
@@ -1086,6 +1087,9 @@ xe_start_guc(
 	error = drv_xe_guc_image_init(device);
 	if (error != 0)
 		return error;
+
+	/* Reads the image the media GT's HuC runs, when it has one (the GT starts without it otherwise). */
+	drv_xe_huc_image_init(device);
 
 	/* Starts each present GT's GuC. */
 	device->stage = "guc_start";

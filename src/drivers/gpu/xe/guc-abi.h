@@ -48,6 +48,53 @@
 #define XE_CSS_BUILD_TYPE_MASK		0x3U
 
 /*
+ * A HuC file in the code partition directory (CPD) layout, which every
+ * HuC this driver loads has: a 20-byte header (its marker, the number of
+ * entries in the word at 0x04, the header's length in the byte at 0x0a)
+ * followed by 24-byte entries (a 12-byte name, then the entry's offset
+ * from the file's start in bits 24:0 of the word at 0x0c).  The entry
+ * "HUCP.man" is the manifest, whose release version is four 16-bit words
+ * (major, minor, hotfix, build) at 0x24 of its 128 bytes; the entry
+ * "huc_fw" is the CSS header the HuC's code and RSA key follow, as a GuC
+ * file's do.  A HuC file without the marker is a bare CSS image.
+ *
+ * The HuC is authenticated by the GuC: the request carries the GGTT address
+ * of the image's RSA key (right after its code); the HuC's status register
+ * shows bit 0 once it is authenticated, within 100 ms.  The DMA engine
+ * copies a HuC image with the HuC bit of its control set, to the WOPCM's
+ * start.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw_abi.h
+ * (struct gsc_cpd_header_v2, GSC_CPD_HEADER_MARKER, struct gsc_cpd_entry,
+ * GSC_CPD_ENTRY_OFFSET_MASK, struct gsc_manifest_header, struct
+ * gsc_version), drivers/gpu/drm/xe/xe_uc_fw.c (parse_headers(),
+ * parse_cpd_header(): "HUCP.man" and "huc_fw"),
+ * drivers/gpu/drm/xe/xe_uc_fw.h (xe_uc_fw_rsa_offset()),
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h (XE_GUC_ACTION_AUTHENTICATE_HUC),
+ * drivers/gpu/drm/xe/regs/xe_guc_regs.h (HUC_KERNEL_LOAD_INFO,
+ * HUC_LOAD_SUCCESSFUL, HUC_UKERNEL) and drivers/gpu/drm/xe/xe_huc.c
+ * (xe_huc_upload(): offset 0; xe_huc_auth(): the 100 ms wait).
+ */
+#define XE_CPD_MARKER			0x44504324U
+#define XE_CPD_ENTRY_COUNT		0x04U
+#define XE_CPD_HEADER_LENGTH		0x0aU
+#define XE_CPD_HEADER_BYTES		20U
+#define XE_CPD_ENTRY_BYTES		24U
+#define XE_CPD_ENTRY_NAME_BYTES		12U
+#define XE_CPD_ENTRY_OFFSET		0x0cU
+#define XE_CPD_ENTRY_OFFSET_MASK	0x01ffffffU
+#define XE_CPD_MANIFEST_VERSION		0x24U
+#define XE_CPD_MANIFEST_BYTES		128U
+#define XE_CPD_HUC_MANIFEST		"HUCP.man"
+#define XE_CPD_HUC_CSS			"huc_fw"
+#define XE_GUC_ACTION_AUTHENTICATE_HUC	0x4000U
+#define XE_REG_HUC_STATUS		0x0c1dcU
+#define XE_HUC_AUTHENTICATED		0x00000001U
+#define XE_GUC_DMA_HUC			0x00000200U
+#define XE_HUC_WOPCM_OFFSET		0U
+#define XE_HUC_AUTH_TIMEOUT_US		100000U
+
+/*
  * The oldest GuC release the interface here describes, and where the code
  * is placed in WOPCM (the GuC's stack lies below it).  An RSA key up to 256
  * bytes is written into 64 scratch registers; a larger one is read by the
@@ -710,6 +757,35 @@ drv_xe_guc_image_parse(
 	const uint8_t *image,
 	size_t bytes,
 	struct xe_guc_image_info *info);
+
+/*
+ * What a HuC file holds: the release its manifest names (its CSS header's
+ * when it has no manifest), whether it is in the CPD layout, where its CSS
+ * header starts, and the code and RSA key that follow the header.  The
+ * DMA copies the header and the code; the key lies at css_offset + the
+ * header + code_bytes.
+ */
+struct xe_huc_image_info {
+	unsigned major;
+	unsigned minor;
+	unsigned patch;
+	unsigned cpd;
+	uint32_t css_offset;
+	uint32_t code_bytes;
+	uint32_t rsa_bytes;
+};
+
+/*
+ * Reads a HuC file's headers: the CPD directory, its manifest and the CSS
+ * header of its code, or a bare CSS header.  Returns 0, or EINVAL for a
+ * file too short or inconsistent (a missing entry, an entry past the end,
+ * a CSS header that does not describe the bytes after it).
+ */
+int
+drv_xe_huc_image_parse(
+	const uint8_t *image,
+	size_t bytes,
+	struct xe_huc_image_info *info);
 
 /*
  * Splits the WOPCM between the HuC (at the bottom) and the GuC.  Returns 0

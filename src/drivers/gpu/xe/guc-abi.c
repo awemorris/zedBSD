@@ -68,6 +68,8 @@ static uint64_t xe_guc_abi_page_align(uint64_t bytes);
 static uint32_t xe_guc_abi_read32(const uint8_t *bytes, size_t offset);
 static void xe_guc_abi_write32(uint8_t *bytes, size_t offset, uint32_t value);
 static void xe_guc_abi_version(uint32_t word, unsigned *major, unsigned *minor, unsigned *patch);
+static int xe_guc_abi_css_sizes(const uint8_t *image, size_t bytes, uint32_t *code_bytes, uint32_t *rsa_bytes);
+static int xe_guc_abi_cpd_entry(const uint8_t *image, size_t bytes, const char *name, uint32_t *offset);
 
 /*
  * Reads a GuC image's header and checks that the image holds what it
@@ -82,40 +84,14 @@ drv_xe_guc_image_parse(
 	size_t bytes,
 	struct xe_guc_image_info *info)
 {
-	uint32_t header_words;
-	uint32_t module_words;
-	uint32_t key_words;
-	uint32_t modulus_words;
-	uint32_t exponent_words;
 	uint32_t version;
 	uint32_t kernel_info;
-	uint64_t needed;
+	int error;
 
-	/* The header must be there to be read. */
-	if (bytes < XE_CSS_HEADER_BYTES)
-		return EINVAL;
-
-	/* The header's size less the key's parts is the fixed header. */
-	header_words = xe_guc_abi_read32(image, XE_CSS_HEADER_WORDS);
-	key_words = xe_guc_abi_read32(image, XE_CSS_KEY_WORDS);
-	modulus_words = xe_guc_abi_read32(image, XE_CSS_MODULUS_WORDS);
-	exponent_words = xe_guc_abi_read32(image, XE_CSS_EXPONENT_WORDS);
-	if ((uint64_t)key_words + modulus_words + exponent_words > header_words)
-		return EINVAL;
-	if ((uint64_t)(header_words - key_words - modulus_words - exponent_words) * 4U != XE_CSS_HEADER_BYTES)
-		return EINVAL;
-
-	/* The code is the module less its header; the key follows the code. */
-	module_words = xe_guc_abi_read32(image, XE_CSS_MODULE_WORDS);
-	if (module_words < header_words)
-		return EINVAL;
-	info->code_bytes = (module_words - header_words) * 4U;
-	info->rsa_bytes = key_words * 4U;
-
-	/* The image must hold the header, the code and the key. */
-	needed = (uint64_t)XE_CSS_HEADER_BYTES + info->code_bytes + info->rsa_bytes;
-	if (needed > bytes)
-		return EINVAL;
+	/* The header, and the code and key it describes. */
+	error = xe_guc_abi_css_sizes(image, bytes, &info->code_bytes, &info->rsa_bytes);
+	if (error != 0)
+		return error;
 
 	/* The release's version and the submission interface's. */
 	version = xe_guc_abi_read32(image, XE_CSS_RELEASE_VERSION);
@@ -137,6 +113,62 @@ drv_xe_guc_image_parse(
 		return ENOTSUP;
 
 	/* Succeeded: the header describes the image. */
+	return 0;
+}
+
+/*
+ * Reads a HuC file's headers: the CPD directory with its manifest and the
+ * CSS header of the code, or a bare CSS header.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw.c
+ * (parse_headers(), parse_cpd_header(), entry_offset(),
+ * parse_css_header()).
+ */
+int
+drv_xe_huc_image_parse(
+	const uint8_t *image,
+	size_t bytes,
+	struct xe_huc_image_info *info)
+{
+	uint32_t manifest;
+	uint32_t css;
+	uint32_t version;
+	int error;
+
+	/* A file without the directory's marker is a bare CSS image, versioned by its header. */
+	if (bytes < XE_CPD_HEADER_BYTES || xe_guc_abi_read32(image, 0U) != XE_CPD_MARKER) {
+		error = xe_guc_abi_css_sizes(image, bytes, &info->code_bytes, &info->rsa_bytes);
+		if (error != 0)
+			return error;
+		version = xe_guc_abi_read32(image, XE_CSS_RELEASE_VERSION);
+		xe_guc_abi_version(version, &info->major, &info->minor, &info->patch);
+		info->cpd = 0U;
+		info->css_offset = 0U;
+		return 0;
+	}
+
+	/* The manifest names the release. */
+	error = xe_guc_abi_cpd_entry(image, bytes, XE_CPD_HUC_MANIFEST, &manifest);
+	if (error != 0)
+		return error;
+	if ((uint64_t)manifest + XE_CPD_MANIFEST_BYTES > bytes)
+		return EINVAL;
+	version = xe_guc_abi_read32(image, manifest + XE_CPD_MANIFEST_VERSION);
+	info->major = version & 0xffffU;
+	info->minor = version >> 16;
+	info->patch = xe_guc_abi_read32(image, manifest + XE_CPD_MANIFEST_VERSION + 4U) & 0xffffU;
+
+	/* The code's CSS header, which must describe the bytes after it. */
+	error = xe_guc_abi_cpd_entry(image, bytes, XE_CPD_HUC_CSS, &css);
+	if (error != 0)
+		return error;
+	error = xe_guc_abi_css_sizes(image + css, bytes - css, &info->code_bytes, &info->rsa_bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the code's place and size. */
+	info->cpd = 1U;
+	info->css_offset = css;
 	return 0;
 }
 
@@ -1137,4 +1169,110 @@ drv_xe_frequency_decode(
 
 	/* The frequency in MHz. */
 	return mhz;
+}
+
+/*
+ * Reads a CSS header's sizes: the code is the module less the header, the
+ * RSA key follows the code, and the bytes given must hold all three.
+ * EINVAL for a header that is short or not the 128-byte header.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw.c
+ * (parse_css_header()).
+ */
+static int
+xe_guc_abi_css_sizes(
+	const uint8_t *image,
+	size_t bytes,
+	uint32_t *code_bytes,
+	uint32_t *rsa_bytes)
+{
+	uint32_t header_words;
+	uint32_t module_words;
+	uint32_t key_words;
+	uint32_t modulus_words;
+	uint32_t exponent_words;
+	uint64_t needed;
+
+	/* The header must be there to be read. */
+	if (bytes < XE_CSS_HEADER_BYTES)
+		return EINVAL;
+
+	/* The header's size less the key's parts is the fixed header. */
+	header_words = xe_guc_abi_read32(image, XE_CSS_HEADER_WORDS);
+	key_words = xe_guc_abi_read32(image, XE_CSS_KEY_WORDS);
+	modulus_words = xe_guc_abi_read32(image, XE_CSS_MODULUS_WORDS);
+	exponent_words = xe_guc_abi_read32(image, XE_CSS_EXPONENT_WORDS);
+	if ((uint64_t)key_words + modulus_words + exponent_words > header_words)
+		return EINVAL;
+	if ((uint64_t)(header_words - key_words - modulus_words - exponent_words) * 4U != XE_CSS_HEADER_BYTES)
+		return EINVAL;
+
+	/* The code is the module less its header; the key follows the code. */
+	module_words = xe_guc_abi_read32(image, XE_CSS_MODULE_WORDS);
+	if (module_words < header_words)
+		return EINVAL;
+	if ((uint64_t)(module_words - header_words) * 4U > UINT32_MAX || (uint64_t)key_words * 4U > UINT32_MAX)
+		return EINVAL;
+	*code_bytes = (module_words - header_words) * 4U;
+	*rsa_bytes = key_words * 4U;
+
+	/* The image must hold the header, the code and the key. */
+	needed = (uint64_t)XE_CSS_HEADER_BYTES + *code_bytes + *rsa_bytes;
+	if (needed > bytes)
+		return EINVAL;
+
+	/* Succeeded: the sizes describe the image. */
+	return 0;
+}
+
+/*
+ * Finds an entry of a CPD directory by its name and reports its offset
+ * from the file's start.  EINVAL when the directory runs past the file,
+ * names no such entry, or puts it at or past the end.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_uc_fw.c
+ * (parse_cpd_header(), entry_offset()).
+ */
+static int
+xe_guc_abi_cpd_entry(
+	const uint8_t *image,
+	size_t bytes,
+	const char *name,
+	uint32_t *offset)
+{
+	uint32_t count;
+	uint32_t header_bytes;
+	uint32_t index;
+	uint32_t place;
+	uint64_t end;
+	const uint8_t *entry;
+	unsigned letter;
+
+	/* The header and every entry must lie in the file. */
+	count = xe_guc_abi_read32(image, XE_CPD_ENTRY_COUNT);
+	header_bytes = image[XE_CPD_HEADER_LENGTH];
+	if (header_bytes < XE_CPD_HEADER_BYTES)
+		return EINVAL;
+	end = (uint64_t)header_bytes + (uint64_t)count * XE_CPD_ENTRY_BYTES;
+	if (end > bytes)
+		return EINVAL;
+
+	/* The entry whose name is the one asked for, NUL-terminated within its twelve bytes or filling them. */
+	for (index = 0U; index < count; index++) {
+		entry = image + header_bytes + (size_t)index * XE_CPD_ENTRY_BYTES;
+		for (letter = 0U; letter < XE_CPD_ENTRY_NAME_BYTES; letter++) {
+			if ((uint8_t)name[letter] != entry[letter] || name[letter] == '\0')
+				break;
+		}
+		if (letter == XE_CPD_ENTRY_NAME_BYTES || (name[letter] == '\0' && entry[letter] == 0U)) {
+			place = xe_guc_abi_read32(entry, XE_CPD_ENTRY_OFFSET) & XE_CPD_ENTRY_OFFSET_MASK;
+			if (place == 0U || place >= bytes)
+				return EINVAL;
+			*offset = place;
+			return 0;
+		}
+	}
+
+	/* No entry has the name. */
+	return EINVAL;
 }
