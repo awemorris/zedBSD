@@ -177,6 +177,8 @@ tcp_syncookie_ts_options(
 	/* SACK-Permitted and ECN. */
 	if (options->sack)
 		bits |= TCP_SYNCOOKIE_TS_SACK;
+
+	/* Carries ECN support in the cookie timestamp. */
 	if (options->ecn)
 		bits |= TCP_SYNCOOKIE_TS_ECN;
 
