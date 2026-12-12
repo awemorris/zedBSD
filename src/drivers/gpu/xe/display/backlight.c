@@ -37,7 +37,9 @@
  */
 
 #include "backlight.h"
+#include "aux.h"
 #include "de-regs.h"
+#include "ports.h"
 #include "power-well.h"
 #include "vbt.h"
 #include "../xe.h"
@@ -103,64 +105,6 @@
 #define XE_PWM_ENABLE			0x80000000U
 
 /*
- * The AUX channels of display 20: ports A and B after the four Type-C
- * channels, 0x200 apart from USB-C 1's at 0x16f210, the data registers
- * after the control; the control's busy, done, timeout error, the longest
- * timeout, receive error, message size (bits 24:20), power request, and
- * the fast wake and ordinary sync pulse counts less one.
- *
- * Values referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_dp_aux_regs.h
- * (__xe2lpd_aux_ch_idx(), _XELPDP_USBC1_AUX_CH_CTL,
- * _XELPDP_USBC2_AUX_CH_CTL, _XELPDP_USBC1_AUX_CH_DATA1,
- * DP_AUX_CH_CTL_SEND_BUSY, DP_AUX_CH_CTL_DONE,
- * DP_AUX_CH_CTL_TIME_OUT_ERROR, DP_AUX_CH_CTL_TIME_OUT_MAX,
- * DP_AUX_CH_CTL_RECEIVE_ERROR, DP_AUX_CH_CTL_MESSAGE_SIZE_MASK,
- * XELPDP_DP_AUX_CH_CTL_POWER_REQUEST, XELPDP_DP_AUX_CH_CTL_POWER_STATUS)
- * and intel_dp_aux.c (skl_get_aux_send_ctl(), intel_dp_aux_sync_len():
- * 32, intel_dp_aux_fw_sync_len(): 18).
- */
-#define XE_AUX_USBC1			0x16f210U
-#define XE_AUX_CHANNEL_STRIDE		0x200U
-#define XE_AUX_PORT_A_INDEX		4U
-#define XE_AUX_DATA			4U
-#define XE_AUX_DATA_REGISTERS		5U
-#define XE_AUX_BUSY			0x80000000U
-#define XE_AUX_DONE			0x40000000U
-#define XE_AUX_TIMEOUT			0x10000000U
-#define XE_AUX_TIMEOUT_MAX		0x0c000000U
-#define XE_AUX_RECEIVE_ERROR		0x02000000U
-#define XE_AUX_SIZE_SHIFT		20U
-#define XE_AUX_SIZE_MASK		0x01f00000U
-#define XE_AUX_POWER_REQUEST		0x00080000U
-#define XE_AUX_POWER_STATUS		0x00040000U
-#define XE_AUX_FAST_SYNC		((18U - 1U) << 5)
-#define XE_AUX_SYNC			(32U - 1U)
-
-/*
- * An AUX request: native write 8 and read 9 in the high nibble of the
- * first byte, the reply's code in bits 5:4 (0 acknowledged, 2 deferred),
- * at most 16 bytes of data.
- *
- * Values referenced: VESA DisplayPort 1.4 (the AUX request transaction
- * syntax and the native reply codes), as Linux v6.8.12
- * include/drm/display/drm_dp.h names them (DP_AUX_NATIVE_WRITE,
- * DP_AUX_NATIVE_READ, DP_AUX_NATIVE_REPLY_ACK, DP_AUX_NATIVE_REPLY_DEFER).
- */
-#define XE_AUX_NATIVE_WRITE		0x8U
-#define XE_AUX_NATIVE_READ		0x9U
-#define XE_AUX_REPLY_MASK		0x30U
-#define XE_AUX_REPLY_ACK		0x00U
-#define XE_AUX_REPLY_DEFER		0x20U
-#define XE_AUX_MAX_DATA			16U
-#define XE_AUX_HEADER			4U
-
-/* How often an AUX request is tried, and how long the channel may stay busy, in milliseconds. */
-#define XE_AUX_ERROR_TRIES		5U
-#define XE_AUX_DEFER_TRIES		32U
-#define XE_AUX_BUSY_MS			10U
-
-/*
  * The panel's eDP brightness registers: the general capability (light
  * enable over AUX in bit 2), the adjustment capability (brightness over
  * AUX in bit 1, two bytes in bit 2), the display control (light enable in
@@ -210,7 +154,7 @@ struct xe_backlight {
 	uint32_t pwm_at;
 	uint32_t period;
 	uint32_t min_duty;
-	uint32_t aux_control;
+	struct xe_aux aux;
 	int two_bytes;
 	int aux_enable;
 	uint32_t aux_max;
@@ -227,8 +171,6 @@ static int xe_backlight_pwm_start(struct xe_backlight *backlight, const struct x
 static int xe_backlight_aux_start(struct xe_backlight *backlight, const struct xe_vbt_light *light, unsigned port);
 static int xe_backlight_level(struct xe_backlight *backlight, uint32_t percent);
 static int xe_backlight_read_level(struct xe_backlight *backlight, uint32_t *percent);
-static int xe_aux_transfer(struct xe_backlight *backlight, int write, uint32_t address, uint8_t *data, unsigned count);
-static int xe_aux_once(struct xe_backlight *backlight, const uint8_t *message, unsigned length, uint8_t *reply, unsigned *reply_length);
 static uint32_t xe_le16(const uint8_t *bytes);
 
 /* The provider's operations. */
@@ -377,11 +319,11 @@ drv_xe_backlight_power(
 		} else {
 			control = 0U;
 			if (backlight->aux_enable)
-				error = xe_aux_transfer(backlight, 1, XE_DPCD_CONTROL, &control, 1U);
+				error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_CONTROL, &control, 1U);
 			zero[0] = 0U;
 			zero[1] = 0U;
 			if (error == 0)
-				error = xe_aux_transfer(backlight, 1, XE_DPCD_BRIGHTNESS, zero, backlight->two_bytes ? 2U : 1U);
+				error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_BRIGHTNESS, zero, backlight->two_bytes ? 2U : 1U);
 		}
 		if (error == 0)
 			backlight->off = 1;
@@ -389,7 +331,7 @@ drv_xe_backlight_power(
 		/* On: the panel's light enabled again, then the brightness asked for. */
 		control = XE_DPCD_CONTROL_LIGHT;
 		if (backlight->kind == XE_LIGHT_AUX && backlight->aux_enable)
-			error = xe_aux_transfer(backlight, 1, XE_DPCD_CONTROL, &control, 1U);
+			error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_CONTROL, &control, 1U);
 		if (error == 0)
 			error = xe_backlight_level(backlight, backlight->percent);
 		if (error == 0)
@@ -544,98 +486,6 @@ drv_xe_light_percent(
 	return (uint32_t)(((uint64_t)(duty - min_duty) * XE_LIGHT_PERCENT_MAX + (period - min_duty) / 2U) / (period - min_duty));
 }
 
-/*
- * Builds an AUX request: the request in the high nibble of the first
- * byte with the address's bits 19:16, its bits 15:8 and 7:0, the byte
- * count less one, then a write's data.
- */
-unsigned
-drv_xe_aux_request(
-	uint8_t *message,
-	int write,
-	uint32_t address,
-	const uint8_t *data,
-	unsigned count)
-{
-	unsigned request;
-	unsigned index;
-
-	/* The header. */
-	request = XE_AUX_NATIVE_READ;
-	if (write)
-		request = XE_AUX_NATIVE_WRITE;
-	message[0] = (uint8_t)((request << 4) | ((address >> 16) & 0x0fU));
-	message[1] = (uint8_t)(address >> 8);
-	message[2] = (uint8_t)address;
-	message[3] = (uint8_t)(count - 1U);
-
-	/* A read carries no data. */
-	if (!write)
-		return XE_AUX_HEADER;
-
-	/* A write's data after the header. */
-	for (index = 0U; index < count; index++)
-		message[XE_AUX_HEADER + index] = data[index];
-
-	/* Succeeded: the header and the data. */
-	return XE_AUX_HEADER + count;
-}
-
-/* Packs up to four bytes, the first in the high byte. */
-uint32_t
-drv_xe_aux_pack(
-	const uint8_t *bytes,
-	unsigned count)
-{
-	uint32_t word;
-	unsigned index;
-
-	/* Each byte from the high end down. */
-	word = 0U;
-	for (index = 0U; index < count && index < 4U; index++)
-		word |= (uint32_t)bytes[index] << (24U - 8U * index);
-
-	/* Succeeded: the register's word. */
-	return word;
-}
-
-/* Unpacks up to four bytes, the first from the high byte. */
-void
-drv_xe_aux_unpack(
-	uint32_t word,
-	uint8_t *bytes,
-	unsigned count)
-{
-	unsigned index;
-
-	/* Each byte from the high end down. */
-	for (index = 0U; index < count && index < 4U; index++)
-		bytes[index] = (uint8_t)(word >> (24U - 8U * index));
-}
-
-/*
- * Reports a port's AUX control register on display 20: ports A (0) and B
- * (1) after the four Type-C channels, the Type-C ports' own (2 to 5).
- */
-uint32_t
-drv_xe_aux_control(
-	unsigned port)
-{
-	unsigned index;
-
-	/* Ports A and B are indexed after the Type-C channels. */
-	if (port < 2U) {
-		index = XE_AUX_PORT_A_INDEX + port;
-	} else if (port < 6U) {
-		index = port - 2U;
-	} else {
-		return 0U;
-	}
-
-	/* Succeeded: the channel's control. */
-	return XE_AUX_USBC1 + index * XE_AUX_CHANNEL_STRIDE;
-}
-
 /* Reads the brightness for the class: the provider's get. */
 static int
 xe_backlight_get(
@@ -761,45 +611,33 @@ xe_backlight_aux_start(
 	const struct xe_vbt_light *light,
 	unsigned port)
 {
-	uint64_t deadline;
-	uint64_t now;
 	uint8_t caps[2];
 	uint8_t byte;
-	uint32_t control;
+	unsigned channel;
 	int error;
 
 	UNUSED_PARAMETER(light);
 
-	/* The port's channel. */
+	/* The port's channel: A and B have theirs after the Type-C ones. */
 	backlight->kind = XE_LIGHT_AUX;
-	backlight->aux_control = drv_xe_aux_control(port);
-	if (backlight->aux_control == 0U)
+	if (port == XE_PORT_A) {
+		channel = XE_AUX_A;
+	} else if (port == XE_PORT_B) {
+		channel = XE_AUX_B;
+	} else if (port >= XE_PORT_TC1 && port <= XE_PORT_TC4) {
+		channel = XE_AUX_USBC1 + (port - XE_PORT_TC1);
+	} else {
+		return ENOTSUP;
+	}
+	error = drv_xe_aux_init(&backlight->aux, &backlight->de, channel);
+	if (error != 0)
 		return ENOTSUP;
 
-	/* The channel's power, asked for and waited for. */
-	control = drv_xe_de_read(&backlight->de, backlight->aux_control);
-	if ((control & XE_AUX_POWER_REQUEST) == 0U)
-		drv_xe_de_write(&backlight->de, backlight->aux_control, control | XE_AUX_POWER_REQUEST);
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_AUX_BUSY_MS);
-	for (;;) {
-		/* The power is on once its status says so. */
-		control = drv_xe_de_read(&backlight->de, backlight->aux_control);
-		if ((control & XE_AUX_POWER_STATUS) != 0U)
-			break;
-
-		/* The time ran out. */
-		now = sched_ticks();
-		if (now >= deadline) {
-			kern_logf("xe: backlight: the AUX channel of port %c is not powered (0x%08x); no backlight device\n", 'A' + (int)port, (unsigned)control);
-			return EIO;
-		}
-
-		/* Sleeps a millisecond before looking again. */
-		sched_sleep(now + kern_ms_to_ticks(1U));
-	}
+	/* The channel's power. */
+	drv_xe_aux_power(&backlight->aux, 1);
 
 	/* The panel's capabilities: brightness over AUX, one or two bytes, the light enabled over AUX. */
-	error = xe_aux_transfer(backlight, 0, XE_DPCD_GENERAL_CAP, caps, 2U);
+	error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_GENERAL_CAP, caps, 2U);
 	if (error != 0) {
 		kern_logf("xe: backlight: the panel on port %c does not answer over AUX: %d; no backlight device\n", 'A' + (int)port, error);
 		return EIO;
@@ -818,16 +656,16 @@ xe_backlight_aux_start(
 	backlight->min_level = (uint32_t)(((uint64_t)backlight->aux_max * light->min_brightness) / XE_LIGHT_SCALE);
 
 	/* Brightness over AUX, keeping the mode register's other bits. */
-	error = xe_aux_transfer(backlight, 0, XE_DPCD_MODE, &byte, 1U);
+	error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_MODE, &byte, 1U);
 	if (error == 0 && (byte & XE_DPCD_MODE_MASK) != XE_DPCD_MODE_AUX) {
 		byte = (uint8_t)((byte & ~XE_DPCD_MODE_MASK) | XE_DPCD_MODE_AUX);
-		error = xe_aux_transfer(backlight, 1, XE_DPCD_MODE, &byte, 1U);
+		error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_MODE, &byte, 1U);
 	}
 
 	/* The panel's light on over AUX when it can be. */
 	if (error == 0 && backlight->aux_enable) {
 		byte = XE_DPCD_CONTROL_LIGHT;
-		error = xe_aux_transfer(backlight, 1, XE_DPCD_CONTROL, &byte, 1U);
+		error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_CONTROL, &byte, 1U);
 	}
 	if (error != 0) {
 		kern_logf("xe: backlight: the panel's AUX brightness mode could not be set: %d; no backlight device\n", error);
@@ -862,7 +700,7 @@ xe_backlight_level(
 		bytes[0] = (uint8_t)(level >> 8);
 		bytes[1] = (uint8_t)level;
 	}
-	error = xe_aux_transfer(backlight, 1, XE_DPCD_BRIGHTNESS, bytes, backlight->two_bytes ? 2U : 1U);
+	error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_BRIGHTNESS, bytes, backlight->two_bytes ? 2U : 1U);
 	if (error != 0)
 		return error;
 
@@ -891,7 +729,7 @@ xe_backlight_read_level(
 	/* The panel: its brightness register. */
 	bytes[0] = 0U;
 	bytes[1] = 0U;
-	error = xe_aux_transfer(backlight, 0, XE_DPCD_BRIGHTNESS, bytes, backlight->two_bytes ? 2U : 1U);
+	error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_BRIGHTNESS, bytes, backlight->two_bytes ? 2U : 1U);
 	if (error != 0)
 		return error;
 	level = bytes[0];
@@ -900,162 +738,6 @@ xe_backlight_read_level(
 
 	/* Succeeded: the share of the panel's range. */
 	*percent = drv_xe_light_percent(level, backlight->min_level, backlight->aux_max);
-	return 0;
-}
-
-/*
- * Moves count bytes (at most 16) to or from a DPCD address over the AUX
- * channel, tried again after a timeout, a damaged reply or a deferral.
- * Returns 0, ETIMEDOUT, EIO for a refusal or a short reply.
- *
- * Procedure referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_dp_aux.c (intel_dp_aux_xfer(): five
- * tries for an error) and drivers/gpu/drm/display/drm_dp_helper.c
- * (drm_dp_dpcd_access(): 32 tries for a deferral).
- */
-static int
-xe_aux_transfer(
-	struct xe_backlight *backlight,
-	int write,
-	uint32_t address,
-	uint8_t *data,
-	unsigned count)
-{
-	uint8_t message[XE_AUX_HEADER + XE_AUX_MAX_DATA];
-	uint8_t reply[XE_AUX_DATA_REGISTERS * 4U];
-	unsigned length;
-	unsigned reply_length;
-	unsigned errors;
-	unsigned defers;
-	unsigned index;
-	int error;
-
-	/* At most one message's data. */
-	if (count == 0U || count > XE_AUX_MAX_DATA)
-		return EINVAL;
-	length = drv_xe_aux_request(message, write, address, data, count);
-
-	/* Tries until the sink acknowledges or the tries run out. */
-	errors = 0U;
-	defers = 0U;
-	for (;;) {
-		error = xe_aux_once(backlight, message, length, reply, &reply_length);
-		if (error == 0 && reply_length >= 1U && (reply[0] & XE_AUX_REPLY_MASK) == XE_AUX_REPLY_ACK)
-			break;
-
-		/* A deferral, or a channel error, is tried again a millisecond later. */
-		if (error == 0 && reply_length >= 1U && (reply[0] & XE_AUX_REPLY_MASK) == XE_AUX_REPLY_DEFER) {
-			defers++;
-			if (defers >= XE_AUX_DEFER_TRIES)
-				return ETIMEDOUT;
-		} else if (error != 0) {
-			errors++;
-			if (errors >= XE_AUX_ERROR_TRIES)
-				return error;
-		} else {
-			/* A refusal. */
-			return EIO;
-		}
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(1U));
-	}
-
-	/* A write is done; a read's data follows the reply's code. */
-	if (write)
-		return 0;
-	if (reply_length < count + 1U)
-		return EIO;
-	for (index = 0U; index < count; index++)
-		data[index] = reply[1U + index];
-
-	/* Succeeded: the bytes are read. */
-	return 0;
-}
-
-/*
- * Sends one AUX message and collects its reply.  Returns 0 with the
- * reply, ETIMEDOUT when the channel stays busy or the sink does not
- * answer, or EIO for a damaged reply.
- *
- * Procedure referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_dp_aux.c (intel_dp_aux_xfer(),
- * skl_get_aux_send_ctl(), intel_dp_aux_pack(), intel_dp_aux_unpack()).
- */
-static int
-xe_aux_once(
-	struct xe_backlight *backlight,
-	const uint8_t *message,
-	unsigned length,
-	uint8_t *reply,
-	unsigned *reply_length)
-{
-	struct xe_de *de;
-	uint64_t deadline;
-	uint64_t now;
-	uint32_t control;
-	uint32_t status;
-	unsigned index;
-	unsigned chunk;
-
-	de = &backlight->de;
-
-	/* The message's bytes into the data registers. */
-	for (index = 0U; index < length; index += 4U) {
-		chunk = length - index;
-		if (chunk > 4U)
-			chunk = 4U;
-		drv_xe_de_write(de, backlight->aux_control + XE_AUX_DATA + index, drv_xe_aux_pack(message + index, chunk));
-	}
-
-	/* The control starts it, clearing the last status and keeping the power request. */
-	control = XE_AUX_BUSY |
-		XE_AUX_DONE |
-		XE_AUX_TIMEOUT |
-		XE_AUX_TIMEOUT_MAX |
-		XE_AUX_RECEIVE_ERROR |
-		((length << XE_AUX_SIZE_SHIFT) & XE_AUX_SIZE_MASK) |
-		XE_AUX_FAST_SYNC |
-		XE_AUX_SYNC |
-		XE_AUX_POWER_REQUEST;
-	drv_xe_de_write(de, backlight->aux_control, control);
-
-	/* Waits until the channel is no longer busy. */
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_AUX_BUSY_MS);
-	for (;;) {
-		/* Done once the channel is not busy. */
-		status = drv_xe_de_read(de, backlight->aux_control);
-		if ((status & XE_AUX_BUSY) == 0U)
-			break;
-
-		/* The time ran out. */
-		now = sched_ticks();
-		if (now >= deadline)
-			return ETIMEDOUT;
-
-		/* Sleeps a millisecond before looking again. */
-		sched_sleep(now + kern_ms_to_ticks(1U));
-	}
-
-	/* The status is cleared for the next message. */
-	drv_xe_de_write(de, backlight->aux_control, (status & ~XE_AUX_BUSY) | XE_AUX_DONE | XE_AUX_TIMEOUT | XE_AUX_RECEIVE_ERROR | XE_AUX_POWER_REQUEST);
-
-	/* No answer, or a damaged one. */
-	if ((status & XE_AUX_TIMEOUT) != 0U)
-		return ETIMEDOUT;
-	if ((status & XE_AUX_RECEIVE_ERROR) != 0U)
-		return EIO;
-
-	/* The reply's bytes out of the data registers. */
-	*reply_length = (status & XE_AUX_SIZE_MASK) >> XE_AUX_SIZE_SHIFT;
-	if (*reply_length == 0U || *reply_length > XE_AUX_DATA_REGISTERS * 4U)
-		return EIO;
-	for (index = 0U; index < *reply_length; index += 4U) {
-		chunk = *reply_length - index;
-		if (chunk > 4U)
-			chunk = 4U;
-		drv_xe_aux_unpack(drv_xe_de_read(de, backlight->aux_control + XE_AUX_DATA + index), reply + index, chunk);
-	}
-
-	/* Succeeded: the reply. */
 	return 0;
 }
 

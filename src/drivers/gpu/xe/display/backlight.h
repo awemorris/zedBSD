@@ -118,35 +118,4 @@ drv_xe_light_percent(
 	uint32_t min_duty,
 	uint32_t period);
 
-/*
- * Builds an AUX request's bytes: the native write (write nonzero) or read
- * of count bytes at a DPCD address, then the data to write.  Returns the
- * request's length.
- */
-unsigned
-drv_xe_aux_request(
-	uint8_t *message,
-	int write,
-	uint32_t address,
-	const uint8_t *data,
-	unsigned count);
-
-/* Packs up to four bytes into an AUX data register, the first in the high byte. */
-uint32_t
-drv_xe_aux_pack(
-	const uint8_t *bytes,
-	unsigned count);
-
-/* Unpacks an AUX data register into up to four bytes. */
-void
-drv_xe_aux_unpack(
-	uint32_t word,
-	uint8_t *bytes,
-	unsigned count);
-
-/* Reports the AUX control and data registers of a DDI port's channel on display 20 (0 for a port without one). */
-uint32_t
-drv_xe_aux_control(
-	unsigned port);
-
 #endif /* DRIVERS_GPU_XE_DISPLAY_BACKLIGHT_H */
