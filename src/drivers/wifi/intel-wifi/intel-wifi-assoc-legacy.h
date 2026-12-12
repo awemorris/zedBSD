@@ -424,4 +424,72 @@ drv_intel_wifi_assoc_legacy_time_notice_decode(
 	size_t length,
 	struct intel_wifi_assoc_legacy_time_notice *decoded);
 
+/*
+ * The transmit queue setup (classic group, 12 bytes) and the beacon filter
+ * (44 bytes, the layout without the absolute thresholds' long form).
+ *
+ * The queue setup names the station, the TID and the scheduler queue, the
+ * action (1 enable, 0 disable), the transmit FIFO, the aggregation window
+ * and the first sequence number.  Queue 0 carries commands; the others
+ * up to 31 can be set up.  TIDs 0 to 7 carry QoS data and TID 8 the rest.
+ * The beacon filter is sent all zero: filtering off, so that every beacon
+ * reaches the host.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (SCD_QUEUE_CFG, REPLY_BEACON_FILTERING_CMD), fw/api/tx.h
+ * (struct iwl_scd_txq_cfg_cmd, SCD_CFG_ENABLE_QUEUE, SCD_CFG_DISABLE_QUEUE),
+ * fw/api/power.h (struct iwl_beacon_filter_cmd) and iwl-trans.h
+ * (IWL_MAX_HW_QUEUES, IWL_MAX_TID_COUNT).
+ */
+#define INTEL_WIFI_ASSOC_LEGACY_QUEUE_OPCODE	0x1dU
+#define INTEL_WIFI_ASSOC_LEGACY_QUEUE_SIZE	12U
+#define INTEL_WIFI_ASSOC_LEGACY_BEACON_FILTER_OPCODE	0xd2U
+#define INTEL_WIFI_ASSOC_LEGACY_BEACON_FILTER_SIZE	44U
+#define INTEL_WIFI_ASSOC_LEGACY_QUEUES	32U
+#define INTEL_WIFI_ASSOC_LEGACY_TIDS	9U
+#define INTEL_WIFI_ASSOC_LEGACY_FIFOS	8U
+
+/*
+ * One transmit queue setup: the scheduler queue, the station and TID it
+ * serves, whether it is enabled, and for an enabled queue its transmit
+ * FIFO, aggregation window and first sequence number (the transport's
+ * start).
+ */
+struct intel_wifi_assoc_legacy_queue {
+	uint8_t queue;
+	uint8_t station_id;
+	uint8_t tid;
+	uint8_t enable;
+	uint8_t fifo;
+	uint8_t window;
+	uint16_t ssn;
+};
+
+/*
+ * Encodes a transmit queue setup into payload.
+ *
+ * Reports INVALID for missing arguments or a queue, station, TID or FIFO
+ * out of range, and OVERSIZED when the payload's capacity is smaller than
+ * the command.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_queue_encode(
+	const struct intel_wifi_assoc_legacy_queue *queue,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Encodes the beacon filter with filtering off into payload.
+ *
+ * Reports INVALID for missing arguments and OVERSIZED when the payload's
+ * capacity is smaller than the command.  The length is returned on success
+ * only.
+ */
+int
+drv_intel_wifi_assoc_legacy_beacon_filter_encode(
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
 #endif

@@ -888,6 +888,86 @@ drv_intel_wifi_assoc_legacy_time_notice_decode(
 }
 
 /*
+ * Encodes a transmit queue setup.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_enable_txq: the station, TID, queue, FIFO, window and the
+ * transport's start as the first sequence number, no aggregation;
+ * iwl_mvm_disable_txq: a disabling names the station, TID and queue
+ * only).
+ */
+int
+drv_intel_wifi_assoc_legacy_queue_encode(
+	const struct intel_wifi_assoc_legacy_queue *queue,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	/* Refuses missing arguments and numbers out of range. */
+	if (queue == NULL || payload == NULL || length == NULL ||
+	    queue->queue == 0U ||
+	    queue->queue >= INTEL_WIFI_ASSOC_LEGACY_QUEUES ||
+	    queue->station_id >= INTEL_WIFI_ASSOC_LEGACY_STATIONS ||
+	    queue->tid >= INTEL_WIFI_ASSOC_LEGACY_TIDS ||
+	    queue->enable > 1U ||
+	    queue->fifo >= INTEL_WIFI_ASSOC_LEGACY_FIFOS) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_QUEUE_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the station, the TID, the queue and the action. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_QUEUE_SIZE);
+	payload[1] = queue->station_id;
+	payload[2] = queue->tid;
+	payload[3] = queue->queue;
+	payload[4] = queue->enable;
+
+	/* An enabled queue also gets its FIFO, window and first sequence. */
+	if (queue->enable) {
+		payload[6] = queue->fifo;
+		payload[7] = queue->window;
+		iwifi_legacy_put_le16(payload + 8U, queue->ssn);
+	}
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_QUEUE_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes the beacon filter with filtering off.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * power.c (_iwl_mvm_disable_beacon_filter and
+ * iwl_mvm_beacon_filter_send_cmd: the whole command zero, of the shorter
+ * length when the image lacks the long thresholds).
+ */
+int
+drv_intel_wifi_assoc_legacy_beacon_filter_encode(
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	/* Refuses missing arguments. */
+	if (payload == NULL || length == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_BEACON_FILTER_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the command: every field zero, filtering off. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_BEACON_FILTER_SIZE);
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_BEACON_FILTER_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
  * Reports whether channel is a 20 MHz channel of 2.4 GHz (1 to 14) or 5 GHz
  * (36 to 144 and 149 to 181 in steps of 4): 1 when it is, 0 when not.
  */

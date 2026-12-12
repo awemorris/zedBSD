@@ -155,11 +155,9 @@
  * system group, only for an image with the capability): the flags (bit 0
  * discrete module, bit 1 low-latency crystal, bits 3:2 the latency-
  * tolerance delay of an integrated module) and the crystal start-up latency.
- * The queue setup (12 bytes): a token, the station, the TID, the queue, the
- * action (1, enable), aggregation, the FIFO, the window and the sequence
- * number.  The auxiliary station that scanning uses (its addition is
- * encoded with the association commands) has the auxiliary queue (1, on
- * the multicast FIFO 5, TID 8, window 64) as its queue mask.  The
+ * The auxiliary station that scanning uses and its queue (both encoded
+ * with the association commands) have the auxiliary queue (1, on the
+ * multicast FIFO 5, TID 8, window 64).  The
  * auxiliary station is 1: station 0 stays reserved for the access point.  The temperature
  * thresholds (20 bytes, radio group, empty) hand the thermal shutdown to an
  * image that can do it; latency tolerance (32 bytes) enables the feature
@@ -167,13 +165,12 @@
  * power command (4 bytes) is all zero, power saving off.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
- * commands.h (BT_CONFIG, SCD_QUEUE_CFG, LTR_CONFIG,
+ * commands.h (BT_CONFIG, LTR_CONFIG,
  * POWER_TABLE_CMD, SOC_CONFIGURATION_CMD, PHY_OPS_GROUP), fw/api/phy.h
  * (TEMP_REPORTING_THRESHOLDS_CMD), fw/api/coex.h (struct iwl_bt_coex_cmd,
  * BT_COEX_NW and the enabled modules), mvm/constants.h
  * (IWL_MVM_BT_COEX_SYNC2SCO, IWL_MVM_BT_COEX_MPLUT), fw/api/system.h (struct
- * iwl_soc_configuration_cmd and its flags), fw/api/tx.h (struct
- * iwl_scd_txq_cfg_cmd, SCD_CFG_ENABLE_QUEUE), fw/api/txq.h
+ * iwl_soc_configuration_cmd and its flags), fw/api/txq.h
  * (IWL_MVM_DQA_AUX_QUEUE, IWL_MVM_TX_FIFO_MCAST), fw/api/power.h
  * (struct iwl_ltr_config_cmd, struct iwl_device_power_cmd), fw/api/
  * phy.h (struct temp_report_ths_cmd), mvm/sta.c (iwl_mvm_find_free_sta_id:
@@ -192,9 +189,6 @@
 #define INTEL_WIFI_BOOT_SPLIT_SOC_DISCRETE 0x01U
 #define INTEL_WIFI_BOOT_SPLIT_SOC_LOW_LATENCY 0x02U
 #define INTEL_WIFI_BOOT_SPLIT_SOC_LTR_SHIFT 2U
-#define INTEL_WIFI_BOOT_SPLIT_QUEUE_OPCODE 0x1dU
-#define INTEL_WIFI_BOOT_SPLIT_QUEUE_SIZE 12U
-#define INTEL_WIFI_BOOT_SPLIT_QUEUE_ENABLE 1U
 #define INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE 1U
 #define INTEL_WIFI_BOOT_SPLIT_AUX_FIFO 5U
 #define INTEL_WIFI_BOOT_SPLIT_AUX_TID 8U

@@ -1753,6 +1753,7 @@ iwifi_split_aux_station(
 	struct intel_wifi_trans_gen1 *gen1)
 {
 	struct intel_wifi_assoc_legacy_station station;
+	struct intel_wifi_assoc_legacy_queue queue;
 	uint8_t *bytes;
 	size_t answer_length;
 	size_t length;
@@ -1768,21 +1769,32 @@ iwifi_split_aux_station(
 	}
 	split->aux_queue_start = start;
 
-	/* Sets the queue up in the firmware's scheduler. */
+	/* Encodes the queue's setup in the firmware's scheduler. */
 	bytes = split->command_bytes;
-	kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_QUEUE_SIZE);
-	bytes[1] = INTEL_WIFI_BOOT_SPLIT_AUX_STATION;
-	bytes[2] = INTEL_WIFI_BOOT_SPLIT_AUX_TID;
-	bytes[3] = INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE;
-	bytes[4] = INTEL_WIFI_BOOT_SPLIT_QUEUE_ENABLE;
-	bytes[6] = INTEL_WIFI_BOOT_SPLIT_AUX_FIFO;
-	bytes[7] = INTEL_WIFI_BOOT_SPLIT_AUX_WINDOW;
-	iwifi_split_put_le16(bytes + 8U, start);
+	kern_memset(&queue, 0, sizeof(queue));
+	queue.queue = INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE;
+	queue.station_id = INTEL_WIFI_BOOT_SPLIT_AUX_STATION;
+	queue.tid = INTEL_WIFI_BOOT_SPLIT_AUX_TID;
+	queue.enable = 1U;
+	queue.fifo = INTEL_WIFI_BOOT_SPLIT_AUX_FIFO;
+	queue.window = INTEL_WIFI_BOOT_SPLIT_AUX_WINDOW;
+	queue.ssn = start;
+	length = 0U;
+	result = drv_intel_wifi_assoc_legacy_queue_encode(&queue,
+							  bytes,
+							  sizeof(split->command_bytes),
+							  &length);
+	if (result != INTEL_WIFI_ASSOC_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_AUX_QUEUE;
+		return INTEL_WIFI_BOOT_SPLIT_INVALID;
+	}
+
+	/* Sets the queue up. */
 	result = iwifi_split_send_fixed(split,
 					INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
-					INTEL_WIFI_BOOT_SPLIT_QUEUE_OPCODE,
+					INTEL_WIFI_ASSOC_LEGACY_QUEUE_OPCODE,
 					bytes,
-					INTEL_WIFI_BOOT_SPLIT_QUEUE_SIZE,
+					length,
 					INTEL_WIFI_BOOT_SPLIT_STEP_AUX_QUEUE);
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
 		return result;
