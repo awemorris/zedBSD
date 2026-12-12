@@ -18,7 +18,7 @@
 
 #include "lib/zc.h"
 
-ZC_STUB_STATIC static void vec_grow(struct zc_vec *vec);
+static void vec_grow(struct zc_vec *vec);
 
 /*
  * Initializes an empty array of items of item_size bytes (1 or more).
@@ -28,10 +28,15 @@ zc_vec_init(
 	struct zc_vec *vec,
 	size_t item_size)
 {
-	ZC_UNUSED_PARAMETER(vec);
-	ZC_UNUSED_PARAMETER(item_size);
+	/* An item must have a size, or the indexes would all name one place. */
+	if (item_size == 0)
+		zc_internal_error(__FILE__, __LINE__, "vector item size is 0");
 
-	ZC_STUB();
+	/* Starts with no storage; the first push allocates it. */
+	vec->items = NULL;
+	vec->count = 0;
+	vec->capacity = 0;
+	vec->item_size = item_size;
 }
 
 /*
@@ -41,9 +46,11 @@ void
 zc_vec_free(
 	struct zc_vec *vec)
 {
-	ZC_UNUSED_PARAMETER(vec);
-
-	ZC_STUB();
+	/* Releases the storage; the vector can be pushed to again. */
+	free(vec->items);
+	vec->items = NULL;
+	vec->count = 0;
+	vec->capacity = 0;
 }
 
 /*
@@ -53,10 +60,19 @@ void *
 zc_vec_push(
 	struct zc_vec *vec)
 {
-	ZC_UNUSED_PARAMETER(vec);
+	unsigned char *item;
 
-	ZC_STUB();
-	return NULL;
+	/* Makes room for one more item when the storage is full. */
+	if (vec->count == vec->capacity)
+		vec_grow(vec);
+
+	/* Takes the next free slot, zero-filled, and counts it. */
+	item = (unsigned char *)vec->items + vec->count * vec->item_size;
+	memset(item, 0, vec->item_size);
+	vec->count++;
+
+	/* Succeeded: the new item, valid until the next push. */
+	return item;
 }
 
 /*
@@ -67,11 +83,15 @@ zc_vec_at(
 	const struct zc_vec *vec,
 	size_t index)
 {
-	ZC_UNUSED_PARAMETER(vec);
-	ZC_UNUSED_PARAMETER(index);
+	unsigned char *item;
 
-	ZC_STUB();
-	return NULL;
+	/* Every index comes from the tools themselves, so a bad one is a bug. */
+	if (index >= vec->count)
+		zc_internal_error(__FILE__, __LINE__, "vector index is out of range");
+
+	/* Succeeded: the item at the index. */
+	item = (unsigned char *)vec->items + index * vec->item_size;
+	return item;
 }
 
 /*
@@ -82,18 +102,29 @@ zc_vec_truncate(
 	struct zc_vec *vec,
 	size_t count)
 {
-	ZC_UNUSED_PARAMETER(vec);
-	ZC_UNUSED_PARAMETER(count);
+	/* Truncation never adds items. */
+	if (count > vec->count)
+		zc_internal_error(__FILE__, __LINE__, "vector truncated past its count");
 
-	ZC_STUB();
+	/* Forgets the later items; the storage stays. */
+	vec->count = count;
 }
 
 /* Doubles the capacity. */
-ZC_STUB_STATIC static void
+static void
 vec_grow(
 	struct zc_vec *vec)
 {
-	ZC_UNUSED_PARAMETER(vec);
+	size_t capacity;
 
-	ZC_STUB();
+	/* Starts at 8 items, then doubles; an overflowing size is exhaustion in zc_xrealloc. */
+	capacity = 8;
+	if (vec->capacity > SIZE_MAX / 2)
+		capacity = SIZE_MAX;
+	else if (vec->capacity * 2 > capacity)
+		capacity = vec->capacity * 2;
+
+	/* Moves the items to the larger storage. */
+	vec->items = zc_xrealloc(vec->items, capacity, vec->item_size);
+	vec->capacity = capacity;
 }

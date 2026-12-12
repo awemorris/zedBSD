@@ -33,10 +33,10 @@ struct zc_arena_chunk {
 	size_t used;			/* bytes handed out */
 };
 
-ZC_STUB_STATIC static void out_of_memory(void);
-ZC_STUB_STATIC static size_t chunk_header_size(void);
-ZC_STUB_STATIC static unsigned char *chunk_bytes(struct zc_arena_chunk *chunk);
-ZC_STUB_STATIC static struct zc_arena_chunk *new_chunk(size_t capacity);
+static void out_of_memory(void);
+static size_t chunk_header_size(void);
+static unsigned char *chunk_bytes(struct zc_arena_chunk *chunk);
+static struct zc_arena_chunk *new_chunk(size_t capacity);
 
 /*
  * Allocates size bytes, or exits.
@@ -45,10 +45,19 @@ void *
 zc_xmalloc(
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(size);
+	void *pointer;
 
-	ZC_STUB();
-	return NULL;
+	/* A request for nothing still takes one byte, so NULL always means failure. */
+	if (size == 0)
+		size = 1;
+
+	/* Allocates the block, and gives up the whole run when none is left. */
+	pointer = malloc(size);
+	if (pointer == NULL)
+		out_of_memory();
+
+	/* Succeeded: the caller owns the block. */
+	return pointer;
 }
 
 /*
@@ -59,11 +68,25 @@ zc_xcalloc(
 	size_t count,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(size);
+	void *pointer;
+	size_t total;
 
-	ZC_STUB();
-	return NULL;
+	/* A product that does not fit in size_t is treated as exhaustion. */
+	if (count != 0 && size > SIZE_MAX / count)
+		out_of_memory();
+
+	/* A request for nothing still takes one byte, so NULL always means failure. */
+	total = count * size;
+	if (total == 0)
+		total = 1;
+
+	/* Allocates the zero-filled block, and gives up the whole run when none is left. */
+	pointer = calloc(1, total);
+	if (pointer == NULL)
+		out_of_memory();
+
+	/* Succeeded: the caller owns the zero-filled block. */
+	return pointer;
 }
 
 /*
@@ -75,12 +98,25 @@ zc_xrealloc(
 	size_t count,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(old);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(size);
+	void *pointer;
+	size_t total;
 
-	ZC_STUB();
-	return NULL;
+	/* A product that does not fit in size_t is treated as exhaustion. */
+	if (count != 0 && size > SIZE_MAX / count)
+		out_of_memory();
+
+	/* A new size of nothing keeps one byte, so NULL always means failure. */
+	total = count * size;
+	if (total == 0)
+		total = 1;
+
+	/* Resizes the block; old stays valid on failure, but the run ends anyway. */
+	pointer = realloc(old, total);
+	if (pointer == NULL)
+		out_of_memory();
+
+	/* Succeeded: the caller owns the resized block. */
+	return pointer;
 }
 
 /*
@@ -90,10 +126,17 @@ char *
 zc_xstrdup(
 	const char *text)
 {
-	ZC_UNUSED_PARAMETER(text);
+	char *copy;
+	size_t length;
 
-	ZC_STUB();
-	return NULL;
+	/* Measures the text so the copy can be taken whole. */
+	length = strlen(text);
+
+	/* Copies the text and its terminator. */
+	copy = zc_xstrndup(text, length);
+
+	/* Succeeded: the caller owns the copy. */
+	return copy;
 }
 
 /*
@@ -104,11 +147,22 @@ zc_xstrndup(
 	const char *text,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
+	char *copy;
 
-	ZC_STUB();
-	return NULL;
+	/* One byte more than the text is needed for the terminator. */
+	if (length == SIZE_MAX)
+		out_of_memory();
+
+	/* Allocates room for the text and its terminator. */
+	copy = zc_xmalloc(length + 1);
+
+	/* Copies the bytes as they are, NUL bytes inside the range included. */
+	if (length != 0)
+		memcpy(copy, text, length);
+	copy[length] = '\0';
+
+	/* Succeeded: the caller owns the copy. */
+	return copy;
 }
 
 /*
@@ -119,10 +173,13 @@ zc_arena_init(
 	struct zc_arena *arena,
 	size_t chunk_size)
 {
-	ZC_UNUSED_PARAMETER(arena);
-	ZC_UNUSED_PARAMETER(chunk_size);
+	/* A chunk size of 0 asks for the default. */
+	if (chunk_size == 0)
+		chunk_size = 65536;
 
-	ZC_STUB();
+	/* Starts with no chunk; the first allocation makes one. */
+	arena->chunks = NULL;
+	arena->chunk_size = chunk_size;
 }
 
 /*
@@ -134,12 +191,56 @@ zc_arena_alloc(
 	size_t size,
 	size_t align)
 {
-	ZC_UNUSED_PARAMETER(arena);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
+	struct zc_arena_chunk *chunk;
+	size_t offset;
+	size_t capacity;
+	size_t header;
+	unsigned char *pointer;
 
-	ZC_STUB();
-	return NULL;
+	/* The alignment is limited to what a chunk's start guarantees. */
+	if (align == 0 || align > 16)
+		zc_internal_error(__FILE__, __LINE__, "arena alignment is not 1..16");
+	if ((align & (align - 1)) != 0)
+		zc_internal_error(__FILE__, __LINE__, "arena alignment is not a power of two");
+
+	/* A zero-size request still takes one byte, so every result is distinct. */
+	if (size == 0)
+		size = 1;
+
+	/* Looks for room in the newest chunk, after aligning the next free offset. */
+	chunk = arena->chunks;
+	offset = 0;
+	if (chunk != NULL)
+		offset = (chunk->used + align - 1) & ~(align - 1);
+
+	/* Starts a new chunk when the newest one cannot hold the request. */
+	if (chunk == NULL ||
+	    offset > chunk->capacity ||
+	    size > chunk->capacity - offset) {
+		/* A request beyond the default size gets a chunk of exactly that size. */
+		capacity = arena->chunk_size;
+		if (size > capacity)
+			capacity = size;
+
+		/* Refuses a chunk whose header and padding would overflow the size type. */
+		header = chunk_header_size();
+		if (capacity > SIZE_MAX - 16 - header)
+			out_of_memory();
+
+		/* Links the new chunk in front, and starts handing out from its first byte. */
+		chunk = new_chunk(capacity);
+		chunk->next = arena->chunks;
+		arena->chunks = chunk;
+		offset = 0;
+	}
+
+	/* Hands out the bytes, zero-filled. */
+	pointer = chunk_bytes(chunk) + offset;
+	memset(pointer, 0, size);
+	chunk->used = offset + size;
+
+	/* Succeeded: the zero-filled, aligned bytes. */
+	return pointer;
 }
 
 /*
@@ -151,12 +252,21 @@ zc_arena_strndup(
 	const char *text,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(arena);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
+	char *copy;
 
-	ZC_STUB();
-	return NULL;
+	/* One byte more than the text is needed for the terminator. */
+	if (length == SIZE_MAX)
+		out_of_memory();
+
+	/* Takes room for the text and its terminator; the bytes start out zero. */
+	copy = zc_arena_alloc(arena, length + 1, 1);
+
+	/* Copies the bytes as they are; the zero fill supplies the terminator. */
+	if (length != 0)
+		memcpy(copy, text, length);
+
+	/* Succeeded: the copy lives until the arena is freed. */
+	return copy;
 }
 
 /*
@@ -166,9 +276,19 @@ void
 zc_arena_free(
 	struct zc_arena *arena)
 {
-	ZC_UNUSED_PARAMETER(arena);
+	struct zc_arena_chunk *chunk;
+	struct zc_arena_chunk *next;
 
-	ZC_STUB();
+	/* Releases the chunks one by one, newest first. */
+	chunk = arena->chunks;
+	while (chunk != NULL) {
+		next = chunk->next;
+		free(chunk);
+		chunk = next;
+	}
+
+	/* Leaves the arena empty, ready for a new first allocation. */
+	arena->chunks = NULL;
 }
 
 /*
@@ -179,11 +299,21 @@ zc_align_up(
 	uint64_t value,
 	uint64_t align)
 {
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(align);
+	uint64_t mask;
 
-	ZC_STUB();
-	return 0;
+	/* The rounding below only works for a power of two. */
+	if (align == 0)
+		zc_internal_error(__FILE__, __LINE__, "alignment is 0");
+	if ((align & (align - 1)) != 0)
+		zc_internal_error(__FILE__, __LINE__, "alignment is not a power of two");
+
+	/* Reports an overflowing rounding as 0, which the caller turns into an error. */
+	mask = align - 1;
+	if (value > UINT64_MAX - mask)
+		return 0;
+
+	/* Succeeded: the next multiple of align at or above value. */
+	return (value + mask) & ~mask;
 }
 
 /*
@@ -193,45 +323,80 @@ int
 zc_is_power_of_two(
 	uint64_t value)
 {
-	ZC_UNUSED_PARAMETER(value);
+	/* Zero has no bit set, so it is not a power of two. */
+	if (value == 0)
+		return 0;
 
-	ZC_STUB();
-	return 0;
+	/* A power of two has exactly one bit set, so clearing the lowest leaves 0. */
+	if ((value & (value - 1)) != 0)
+		return 0;
+
+	/* Succeeded: exactly one bit is set. */
+	return 1;
 }
 
-/* Prints "<program>: out of memory" to stderr and exit(2) */
-ZC_STUB_STATIC static void
+/* Prints "<program>: out of memory" to stderr and exits with status 2. */
+static void
 out_of_memory(void)
 {
-	ZC_STUB();
+	/* Names the program as the last diagnostic sink did. */
+	fprintf(stderr, "%s: out of memory\n", zc_diag_program());
+	fflush(stderr);
+
+	/* Ends the run: no caller handles exhaustion. */
+	exit(2);
 }
 
-/* Sizeof(struct zc_arena_chunk) rounded up to 16. */
-ZC_STUB_STATIC static size_t
+/* Returns sizeof(struct zc_arena_chunk) rounded up to 16. */
+static size_t
 chunk_header_size(void)
 {
-	ZC_STUB();
-	return 0;
+	size_t size;
+
+	/* Rounds the header up so the bytes after it start on a 16-byte boundary. */
+	size = sizeof(struct zc_arena_chunk);
+	size = (size + 15) & ~(size_t)15;
+
+	/* Succeeded: the header size. */
+	return size;
 }
 
-/* Returns the first usable byte of a chunk. */
-ZC_STUB_STATIC static unsigned char *
+/* Returns the first usable byte of a chunk, on a 16-byte boundary. */
+static unsigned char *
 chunk_bytes(
 	struct zc_arena_chunk *chunk)
 {
-	ZC_UNUSED_PARAMETER(chunk);
+	uintptr_t address;
 
-	ZC_STUB();
-	return NULL;
+	/* Aligns the address itself, since malloc may only promise less than 16. */
+	address = (uintptr_t)chunk + chunk_header_size();
+	address = (address + 15) & ~(uintptr_t)15;
+
+	/* Succeeded: the first usable byte. */
+	return (unsigned char *)address;
 }
 
-/* Allocates the header and capacity bytes, used = 0. */
-ZC_STUB_STATIC static struct zc_arena_chunk *
+/* Allocates the header and capacity bytes (plus alignment padding), used = 0. */
+static struct zc_arena_chunk *
 new_chunk(
 	size_t capacity)
 {
-	ZC_UNUSED_PARAMETER(capacity);
+	struct zc_arena_chunk *chunk;
+	size_t header;
 
-	ZC_STUB();
-	return NULL;
+	/* Refuses a size that would overflow the size type. */
+	header = chunk_header_size();
+	if (capacity > SIZE_MAX - 16 - header)
+		out_of_memory();
+
+	/* Allocates the header, the usable bytes and up to 15 bytes of alignment padding. */
+	chunk = zc_xmalloc(header + capacity + 15);
+
+	/* Starts the chunk empty. */
+	chunk->next = NULL;
+	chunk->capacity = capacity;
+	chunk->used = 0;
+
+	/* Succeeded: an empty chunk. */
+	return chunk;
 }
