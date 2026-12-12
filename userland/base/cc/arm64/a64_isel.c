@@ -206,8 +206,6 @@ static void a64_map_registers(struct a64_isel *isel);
 static void a64_lower_entry(struct a64_isel *isel);
 static void a64_lower_block(struct a64_isel *isel, const struct ir_block *block);
 static void a64_lower_inst(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
-static cg_reg a64_value(struct a64_isel *isel, const struct ir_operand *operand, enum ir_type type);
-static struct cg_operand a64_address(struct a64_isel *isel, const struct ir_operand *base, int64_t offset, unsigned access_size);
 static void a64_lower_global_address(struct a64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
 static int a64_symbol_is_local(const struct ir_module *module, uint32_t symbol);
 static void a64_lower_binary(struct a64_isel *isel, const struct ir_inst *inst);
@@ -229,7 +227,6 @@ static void a64_lower_vastart(struct a64_isel *isel, const struct ir_inst *inst)
 static void a64_lower_vaarg(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_load_pieces(struct a64_isel *isel, cg_reg dst, const struct cg_operand *address, unsigned size);
 static void a64_store_pieces(struct a64_isel *isel, const struct cg_operand *address, cg_reg src, unsigned size);
-static void a64_move_constant(struct a64_isel *isel, cg_reg dst, uint64_t value, unsigned size);
 ZC_STUB_STATIC static void a64_lower_stacksave(struct a64_isel *isel, const struct ir_inst *inst);
 ZC_STUB_STATIC static void a64_lower_stackrestore(struct a64_isel *isel, const struct ir_inst *inst);
 ZC_STUB_STATIC static void a64_lower_tls_address(struct a64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
@@ -241,38 +238,25 @@ ZC_STUB_STATIC static void a64_lower_fence(struct a64_isel *isel, const struct i
 
 /* The helpers of this file that the design does not name. */
 static void a64_note_use(unsigned *use_count, const struct ir_operand *operand);
-static cg_reg a64_new_register(struct a64_isel *isel, unsigned reg_class);
 static struct cg_inst *a64_append(struct a64_isel *isel, uint32_t opcode, unsigned operand_count);
-static void a64_emit1(struct a64_isel *isel, uint32_t opcode, struct cg_operand first);
-static void a64_emit2(struct a64_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second);
-static void a64_emit3(struct a64_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second, struct cg_operand third);
 static uint32_t a64_new_block(struct a64_isel *isel);
-static uint32_t a64_ir_block(const struct a64_isel *isel, uint32_t block);
-static unsigned a64_reg_size(enum ir_type type);
-static uint64_t a64_type_mask(enum ir_type type);
 static int64_t a64_sign_extend(uint64_t value, unsigned bytes);
 static int a64_displacement_fits(int64_t disp, unsigned size);
 static struct cg_operand a64_memory_base(struct a64_isel *isel, cg_reg base, int64_t disp, unsigned size);
-static struct cg_operand a64_memory_at(struct a64_isel *isel, const struct cg_operand *memory, int64_t extra, unsigned size);
 static cg_reg a64_memory_address(struct a64_isel *isel, const struct cg_operand *memory);
 static void a64_add_constant(struct a64_isel *isel, cg_reg dst, cg_reg src, int64_t value);
-static void a64_copy_memory(struct a64_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size);
 static void a64_fill_memory(struct a64_isel *isel, const struct cg_operand *dst, cg_reg pattern, uint64_t size);
 static void a64_call_runtime(struct a64_isel *isel, const char *name, const struct cg_operand *arguments, unsigned count);
 static int64_t a64_pack_call(unsigned gpr_mask, unsigned fpr_mask, unsigned uses_x8, uint64_t stack_bytes);
 static int32_t a64_entry_args_slot(struct a64_isel *isel);
-static int a64_branch_fused(const struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static int a64_foldable_slot_address(const struct ir_inst *inst);
 static void a64_lower_copy(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_constant(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_unary(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_emit_compare_constant(struct a64_isel *isel, cg_reg reg, int64_t value, unsigned size);
 static cg_reg a64_extended(struct a64_isel *isel, const struct ir_operand *operand, enum ir_type type, int is_signed);
-static void a64_extend_register(struct a64_isel *isel, cg_reg dst, cg_reg src, enum ir_type type, int is_signed);
-static void a64_load_scalar_into(struct a64_isel *isel, cg_reg dst, const struct ir_operand *operand, enum ir_type type);
 static void a64_load_part(struct a64_isel *isel, cg_reg dst, const struct a64_part *part, const struct cg_operand *object);
 static void a64_store_part(struct a64_isel *isel, const struct cg_operand *object, const struct a64_part *part, cg_reg src);
-static void a64_emit_call(struct a64_isel *isel, struct cg_operand callee, unsigned gpr_mask, unsigned fpr_mask, unsigned uses_x8, uint64_t stack_bytes);
 static void a64_store_stack_argument(struct a64_isel *isel, const struct ir_call_arg *argument, const struct a64_arg_loc *loc, cg_reg pointer);
 static void a64_place_register_argument(struct a64_isel *isel, const struct ir_call_arg *argument, const struct a64_arg_loc *loc, cg_reg pointer, unsigned *gpr_mask, unsigned *fpr_mask);
 static void a64_take_call_result(struct a64_isel *isel, const struct ir_inst *inst, const struct a64_arg_loc *ret);
@@ -1066,7 +1050,7 @@ a64_lower_block(
  * Tells whether a comparison and the conditional branch after it become one
  * compare and branch: the comparison's result is read only by that branch.
  */
-static int
+int
 a64_branch_fused(
 	const struct a64_isel *isel,
 	const struct ir_inst *inst,
@@ -1298,7 +1282,7 @@ a64_lower_inst(
 }
 
 /* Makes a new virtual register of a class. */
-static cg_reg
+cg_reg
 a64_new_register(
 	struct a64_isel *isel,
 	unsigned reg_class)
@@ -1331,7 +1315,7 @@ a64_append(
 }
 
 /* Appends an instruction of one operand. */
-static void
+void
 a64_emit1(
 	struct a64_isel *isel,
 	uint32_t opcode,
@@ -1345,7 +1329,7 @@ a64_emit1(
 }
 
 /* Appends an instruction of two operands. */
-static void
+void
 a64_emit2(
 	struct a64_isel *isel,
 	uint32_t opcode,
@@ -1361,7 +1345,7 @@ a64_emit2(
 }
 
 /* Appends an instruction of three operands. */
-static void
+void
 a64_emit3(
 	struct a64_isel *isel,
 	uint32_t opcode,
@@ -1393,7 +1377,7 @@ a64_new_block(
 }
 
 /* Returns the machine block of an IR block. */
-static uint32_t
+uint32_t
 a64_ir_block(
 	const struct a64_isel *isel,
 	uint32_t block)
@@ -1403,7 +1387,7 @@ a64_ir_block(
 }
 
 /* Returns the size of the register operand that holds a value of an integer type: 8 for 64 bits, 4 for the narrower ones. */
-static unsigned
+unsigned
 a64_reg_size(
 	enum ir_type type)
 {
@@ -1416,7 +1400,7 @@ a64_reg_size(
 }
 
 /* Returns the mask of the bits a value of an integer type uses. */
-static uint64_t
+uint64_t
 a64_type_mask(
 	enum ir_type type)
 {
@@ -1508,7 +1492,7 @@ a64_memory_base(
 }
 
 /* Returns a memory operand moved by extra bytes and accessing size bytes; a frame slot is left to the frame layout. */
-static struct cg_operand
+struct cg_operand
 a64_memory_at(
 	struct a64_isel *isel,
 	const struct cg_operand *memory,
@@ -1611,7 +1595,7 @@ a64_add_constant(
  * Values referenced: [ARMARM] "MOVZ", "MOVN", "MOVK" (16-bit chunks, lsl 0/16/32/48) and "ORR
  * (immediate)" with the bitmask immediates.
  */
-static void
+void
 a64_move_constant(
 	struct a64_isel *isel,
 	cg_reg dst,
@@ -1747,7 +1731,7 @@ a64_move_constant(
 }
 
 /* Returns the register of an IR value: a register as it is, a constant or a symbol address made in a new register. */
-static cg_reg
+cg_reg
 a64_value(
 	struct a64_isel *isel,
 	const struct ir_operand *operand,
@@ -1779,7 +1763,7 @@ a64_value(
 }
 
 /* Returns the memory operand of base plus offset for an access of access_size bytes. */
-static struct cg_operand
+struct cg_operand
 a64_address(
 	struct a64_isel *isel,
 	const struct ir_operand *base,
@@ -2110,7 +2094,7 @@ a64_extended(
 }
 
 /* Extends the low byte or halfword of a register into dst, as a 32-bit value. */
-static void
+void
 a64_extend_register(
 	struct a64_isel *isel,
 	cg_reg dst,
@@ -2442,7 +2426,7 @@ a64_lower_store(
 }
 
 /* Copies size bytes between two memory operands, inline through one register or by the library for a large block. */
-static void
+void
 a64_copy_memory(
 	struct a64_isel *isel,
 	const struct cg_operand *dst,
@@ -2577,7 +2561,7 @@ a64_pack_call(
 }
 
 /* Appends the call instruction and notes that the function calls. */
-static void
+void
 a64_emit_call(
 	struct a64_isel *isel,
 	struct cg_operand callee,
@@ -3092,7 +3076,7 @@ a64_store_part(
 }
 
 /* Puts an integer operand into a register that is already chosen, with the shortest instructions. */
-static void
+void
 a64_load_scalar_into(
 	struct a64_isel *isel,
 	cg_reg dst,
