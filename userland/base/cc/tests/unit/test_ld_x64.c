@@ -1545,6 +1545,9 @@ struct session {
 	struct lk_options options;
 	struct lk_ctx ctx;
 	int started;
+	int last_status;			/* what the stage that failed returned, or 0 */
+	int skip_undefined_check;		/* leave out the check for undefined names (a test of a dynamic symbol in an executable) */
+	void (*after_scan)(struct session *);	/* called after the scan, before the GOT is sized, or NULL */
 };
 
 /* How far session_run goes. */
@@ -1570,6 +1573,9 @@ session_start(
 	if (kind == LK_OUTPUT_SHARED)
 		session->options.entry = NULL;
 	session->started = 0;
+	session->last_status = 0;
+	session->skip_undefined_check = 0;
+	session->after_scan = NULL;
 }
 
 /* Frees the session. */
@@ -1583,7 +1589,7 @@ session_stop(
 	fclose(session->log);
 }
 
-/* Runs the stages of lk_link up to the one asked for, without the sections a dynamic output builds itself; -1 after the first stage that reported an error. */
+/* Runs the stages of lk_link up to the one asked for, without the sections a dynamic output builds itself; -1 after the first stage that reported an error (what that stage returned is in last_status). */
 static int
 session_run(
 	struct session *session,
@@ -1608,46 +1614,70 @@ session_run(
 	/* Starts the link and reads the inputs. */
 	status = lk_ctx_init(&session->ctx, &session->options, &session->diag);
 	session->started = 1;
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 	status = lk_load_inputs(&session->ctx, inputs, count);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 	status = lk_resolve_archives(&session->ctx);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 	status = lk_symbols_finish(&session->ctx);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 
 	/* Sections and the scan. */
 	status = lk_assign_sections(&session->ctx);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 	status = lk_scan_relocations(&session->ctx);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
-	status = lk_symbols_check_undefined(&session->ctx);
-	if (status != 0)
-		return -1;
+	}
+	if (session->skip_undefined_check == 0) {
+		status = lk_symbols_check_undefined(&session->ctx);
+		if (status != 0) {
+			session->last_status = status;
+			return -1;
+		}
+	}
+	if (session->after_scan != NULL)
+		session->after_scan(session);
 	if (stop == STOP_SCAN)
 		return 0;
 
 	/* The GOT and PLT sizes, the layout and the image. */
 	lk_got_prepare(&session->ctx);
 	status = lk_layout(&session->ctx);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 	status = lk_image_prepare(&session->ctx);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 	if (stop == STOP_IMAGE)
 		return 0;
 
 	/* The relocations. */
 	status = lk_apply_relocations(&session->ctx);
-	if (status != 0)
+	if (status != 0) {
+		session->last_status = status;
 		return -1;
+	}
 	if (session->options.kind == LK_OUTPUT_EXEC)
 		lk_got_fill_static(&session->ctx);
 
@@ -2833,6 +2863,971 @@ test_static_hello_libc(void)
 }
 
 /*
+ * A small made-up input for the tests that call the relocation functions
+ * of the x86_64 part directly: one file with four symbols and one section of
+ * bytes with relocations, and a context with only the options, the
+ * diagnostics and the target's table set.
+ */
+#define WORLD_BYTES 32
+
+struct world {
+	struct zc_diag diag;
+	FILE *log;
+	struct lk_options options;
+	struct lk_ctx ctx;
+	struct lk_file file;
+	struct lk_symbol symbols[4];
+	struct lk_symbol *pointers[5];
+	struct zc_obj_section section;
+	struct lk_input_section input;
+	struct lk_reloc_site site;
+	unsigned char bytes[WORLD_BYTES];
+};
+
+/* Starts a world whose section is size bytes of 0x11, 0x22, ... (never 0, so a byte a check forgot to compare shows). */
+static void
+world_start(
+	struct world *world,
+	size_t size)
+{
+	size_t index;
+
+	/* Everything starts as zero. */
+	memset(world, 0, sizeof(*world));
+	world->log = open_log(&world->diag);
+	lk_options_init(&world->options, &zc_target_x86_64);
+	world->options.kind = LK_OUTPUT_EXEC;
+	world->ctx.options = &world->options;
+	world->ctx.target = &zc_target_x86_64;
+	world->ctx.ops = &x64_lk_target_ops;
+	world->ctx.diag = &world->diag;
+
+	/* The file, its symbols (number 1 is __tls_get_addr, 2 another function, 3 a data label, 4 a thread-local variable) and the section. */
+	world->file.kind = LK_FILE_OBJECT;
+	world->file.name = "t.o";
+	world->file.symbols = world->pointers;
+	world->pointers[0] = NULL;
+	for (index = 0; index < 4; index++) {
+		world->pointers[index + 1] = &world->symbols[index];
+		world->symbols[index].state = LK_SYM_DEFINED;
+		world->symbols[index].got_index = LK_NONE;
+		world->symbols[index].plt_index = LK_NONE;
+		world->symbols[index].tls_gd_index = LK_NONE;
+		world->symbols[index].tls_ie_index = LK_NONE;
+	}
+	world->symbols[0].name = "__tls_get_addr";
+	world->symbols[1].name = "other";
+	world->symbols[2].name = "local_data";
+	world->symbols[3].name = "tls_var";
+	world->symbols[3].type = ZC_STT_TLS;
+	world->section.name = ".text";
+	world->section.size = size;
+	zc_vec_init(&world->section.relocs, sizeof(struct zc_obj_reloc));
+	world->input.file = &world->file;
+	world->input.section = &world->section;
+	for (index = 0; index < WORLD_BYTES; index++)
+		world->bytes[index] = (unsigned char)(0x11 * ((index % 15) + 1));
+}
+
+/* Frees a world. */
+static void
+world_stop(
+	struct world *world)
+{
+	/* The relocations and the log; the rest is in the structure. */
+	zc_vec_free(&world->section.relocs);
+	fclose(world->log);
+}
+
+/* Adds a relocation to the world's section. */
+static void
+world_reloc(
+	struct world *world,
+	uint64_t offset,
+	uint32_t type,
+	uint32_t symbol,
+	int64_t addend)
+{
+	struct zc_obj_reloc *reloc;
+
+	/* The relocation as an object holds it. */
+	reloc = zc_vec_push(&world->section.relocs);
+	reloc->offset = offset;
+	reloc->type = type;
+	reloc->symbol = symbol;
+	reloc->addend = addend;
+}
+
+/* Makes the world's site for a relocation; its bytes are the world's bytes at the relocation's offset. */
+static struct lk_reloc_site *
+world_site(
+	struct world *world,
+	uint32_t reloc_index)
+{
+	const struct zc_obj_reloc *reloc;
+
+	/* The site's fields. */
+	reloc = zc_vec_at(&world->section.relocs, reloc_index);
+	memset(&world->site, 0, sizeof(world->site));
+	world->site.section = &world->input;
+	world->site.reloc = reloc;
+	world->site.reloc_index = reloc_index;
+	world->site.symbol = world->pointers[reloc->symbol];
+	world->site.bytes = world->bytes + reloc->offset;
+
+	/* The site. */
+	return &world->site;
+}
+
+/* Reads what a world's diagnostics hold. */
+static void
+world_message(
+	struct world *world,
+	char *text,
+	size_t size)
+{
+	/* The log's content. */
+	read_log(world->log, text, size);
+}
+
+/* Sets the sequence bytes of a world: the given bytes at the start, the rest as world_start made it. */
+static void
+world_bytes(
+	struct world *world,
+	const unsigned char *bytes,
+	size_t count)
+{
+	/* Copies the pattern. */
+	memcpy(world->bytes, bytes, count);
+}
+
+/*
+ * The checks of the thread-local sequences, called on a made-up input so
+ * each byte of the pattern, the position of the call and the call's
+ * relocation can be changed one at a time.
+ *
+ * The general-dynamic sequence is the 16 bytes 66 48 8d 3d d32 66 66 48 e8
+ * d32, the relocation of the lea's field at 4 and of the call's field at 12;
+ * the local-dynamic one is the 12 bytes 48 8d 3d d32 e8 d32, fields at 3 and 8.
+ */
+static void
+test_tls_sequence_checks(void)
+{
+	static const unsigned char gd[16] = {
+		0x66, 0x48, 0x8d, 0x3d, 0xa1, 0xa2, 0xa3, 0xa4,
+		0x66, 0x66, 0x48, 0xe8, 0xb1, 0xb2, 0xb3, 0xb4
+	};
+	static const unsigned char ld[12] = {
+		0x48, 0x8d, 0x3d, 0xa1, 0xa2, 0xa3, 0xa4,
+		0xe8, 0xb1, 0xb2, 0xb3, 0xb4
+	};
+	static const unsigned gd_pattern[8] = { 0, 1, 2, 3, 8, 9, 10, 11 };
+	static const unsigned ld_pattern[4] = { 0, 1, 2, 7 };
+	struct world world;
+	struct lk_reloc_site *site;
+	char message[TEXT_MAX];
+	unsigned char saved;
+	uint32_t call_index;
+	size_t index;
+
+	/* A good general-dynamic sequence: the call's relocation is found and its number returned. */
+	world_start(&world, 16);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 4, ZC_R_X86_64_TLSGD, 4, -4);
+	world_reloc(&world, 12, ZC_R_X86_64_PLT32, 1, -4);
+	site = world_site(&world, 0);
+	call_index = 77;
+	CHECK_I64(x64_gd_sequence(&world.ctx, site, &call_index), 0);
+	CHECK_U64(call_index, 1);
+	CHECK_U64(world.diag.error_count, 0);
+
+	/* Any of the eight fixed bytes changed: -1 and a message. */
+	for (index = 0; index < 8; index++) {
+		saved = world.bytes[gd_pattern[index]];
+		world.bytes[gd_pattern[index]] = (unsigned char)(saved ^ 0x01);
+		CHECK_I64(x64_gd_sequence(&world.ctx, site, &call_index), -1);
+		world.bytes[gd_pattern[index]] = saved;
+	}
+	CHECK_U64(world.diag.error_count, 8);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "t.o(.text+0x4): unrecognized TLS GD sequence"));
+	CHECK_I64(x64_gd_sequence(&world.ctx, site, &call_index), 0);
+	world_stop(&world);
+
+	/* The call's relocation may be PC32, must exist, must be a call kind and against __tls_get_addr. */
+	world_start(&world, 16);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 4, ZC_R_X86_64_TLSGD, 4, -4);
+	world_reloc(&world, 12, ZC_R_X86_64_PC32, 1, -4);
+	CHECK_I64(x64_gd_sequence(&world.ctx, world_site(&world, 0), &call_index), 0);
+	world_stop(&world);
+	world_start(&world, 16);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 4, ZC_R_X86_64_TLSGD, 4, -4);
+	CHECK_I64(x64_gd_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call has no relocation"));
+	world_stop(&world);
+	world_start(&world, 16);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 4, ZC_R_X86_64_TLSGD, 4, -4);
+	world_reloc(&world, 12, ZC_R_X86_64_GOTPCREL, 1, -4);
+	CHECK_I64(x64_gd_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call has a relocation of another kind"));
+	world_stop(&world);
+	world_start(&world, 16);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 4, ZC_R_X86_64_TLSGD, 4, -4);
+	world_reloc(&world, 12, ZC_R_X86_64_PLT32, 2, -4);
+	CHECK_I64(x64_gd_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call is not to __tls_get_addr"));
+	world_stop(&world);
+	world_start(&world, 16);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 4, ZC_R_X86_64_TLSGD, 4, -4);
+	world_reloc(&world, 12, ZC_R_X86_64_PLT32, 0, -4);
+	CHECK_I64(x64_gd_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call is not to __tls_get_addr"));
+	world_stop(&world);
+
+	/* The 16 bytes must be inside the section: one byte short is an error, the exact size is not; the field must have 4 bytes before it. */
+	world_start(&world, 15);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 4, ZC_R_X86_64_TLSGD, 4, -4);
+	world_reloc(&world, 12, ZC_R_X86_64_PLT32, 1, -4);
+	CHECK_I64(x64_gd_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "does not fit in the section"));
+	world_stop(&world);
+	world_start(&world, 16);
+	world_bytes(&world, gd, sizeof(gd));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSGD, 4, -4);
+	CHECK_I64(x64_gd_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "does not fit in the section"));
+	world_stop(&world);
+
+	/* A good local-dynamic sequence, and each fixed byte changed. */
+	world_start(&world, 12);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSLD, 4, -4);
+	world_reloc(&world, 8, ZC_R_X86_64_PLT32, 1, -4);
+	site = world_site(&world, 0);
+	call_index = 77;
+	CHECK_I64(x64_ld_sequence(&world.ctx, site, &call_index), 0);
+	CHECK_U64(call_index, 1);
+	for (index = 0; index < 4; index++) {
+		saved = world.bytes[ld_pattern[index]];
+		world.bytes[ld_pattern[index]] = (unsigned char)(saved ^ 0x01);
+		CHECK_I64(x64_ld_sequence(&world.ctx, site, &call_index), -1);
+		world.bytes[ld_pattern[index]] = saved;
+	}
+	CHECK_U64(world.diag.error_count, 4);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "t.o(.text+0x3): unrecognized TLS LD sequence"));
+	world_stop(&world);
+
+	/* The local-dynamic call's relocation: kinds, name, presence; and the section's size and the position. */
+	world_start(&world, 12);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSLD, 4, -4);
+	world_reloc(&world, 8, ZC_R_X86_64_PC32, 1, -4);
+	CHECK_I64(x64_ld_sequence(&world.ctx, world_site(&world, 0), &call_index), 0);
+	world_stop(&world);
+	world_start(&world, 12);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSLD, 4, -4);
+	CHECK_I64(x64_ld_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call has no relocation"));
+	world_stop(&world);
+	world_start(&world, 12);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSLD, 4, -4);
+	world_reloc(&world, 8, ZC_R_X86_64_GOTPCREL, 1, -4);
+	CHECK_I64(x64_ld_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call has a relocation of another kind"));
+	world_stop(&world);
+	world_start(&world, 12);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSLD, 4, -4);
+	world_reloc(&world, 8, ZC_R_X86_64_PLT32, 2, -4);
+	CHECK_I64(x64_ld_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call is not to __tls_get_addr"));
+	world_stop(&world);
+	world_start(&world, 12);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSLD, 4, -4);
+	world_reloc(&world, 8, ZC_R_X86_64_PLT32, 0, -4);
+	CHECK_I64(x64_ld_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the call is not to __tls_get_addr"));
+	world_stop(&world);
+	world_start(&world, 11);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 3, ZC_R_X86_64_TLSLD, 4, -4);
+	world_reloc(&world, 8, ZC_R_X86_64_PLT32, 1, -4);
+	CHECK_I64(x64_ld_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "does not fit in the section"));
+	world_stop(&world);
+	world_start(&world, 12);
+	world_bytes(&world, ld, sizeof(ld));
+	world_reloc(&world, 2, ZC_R_X86_64_TLSLD, 4, -4);
+	CHECK_I64(x64_ld_sequence(&world.ctx, world_site(&world, 0), &call_index), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "does not fit in the section"));
+	world_stop(&world);
+}
+
+/* Fills the world's bytes at offset with a RIP-relative load's opcode and ModRM byte, the two bytes before a field at offset + 2. */
+static void
+world_load(
+	struct world *world,
+	unsigned opcode,
+	unsigned modrm)
+{
+	/* The two bytes before the field at offset 2. */
+	world->bytes[0] = (unsigned char)opcode;
+	world->bytes[1] = (unsigned char)modrm;
+}
+
+/* Returns what x64_gotpcrelx_relaxable says of a field at offset 2 of a section of size bytes, for a relocation of a type against a symbol. */
+static int
+world_relaxable(
+	struct world *world,
+	uint32_t type,
+	uint32_t symbol)
+{
+	int answer;
+
+	/* A relocation at offset 2 of the world's section. */
+	world_reloc(world, 2, type, symbol, -4);
+	answer = x64_gotpcrelx_relaxable(&world->ctx, world_site(world, (uint32_t)(world->section.relocs.count - 1U)));
+
+	/* The answer. */
+	return answer;
+}
+
+/*
+ * The decision to turn a GOT load into a lea, on a made-up input: the kind
+ * of the relocation, the option, the symbol (defined here, not defined,
+ * absolute in a position-independent output) and the bytes before the
+ * field (8b is the opcode of mov, and any ModRM byte with mod 00 and r/m
+ * 101 is the RIP-relative form).
+ */
+static void
+test_gotpcrelx_decision(void)
+{
+	struct world world;
+	unsigned modrm;
+
+	/* The load of a defined symbol, in each of the ModRM bytes for the 16 registers' low eight (reg 0 .. 7, mod 00, r/m 101). */
+	world_start(&world, 6);
+	for (modrm = 0x05; modrm <= 0x3d; modrm += 8) {
+		world_load(&world, 0x8b, modrm);
+		CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 1);
+	}
+	world_load(&world, 0x8b, 0x05);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_GOTPCRELX, 3), 1);
+
+	/* The plain kind never relaxes. */
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_GOTPCREL, 3), 0);
+
+	/* The bytes that are not that load: another opcode, a ModRM with a displacement or a base register. */
+	world_load(&world, 0x8d, 0x05);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world_load(&world, 0x8b, 0x45);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world_load(&world, 0x8b, 0x85);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world_load(&world, 0x8b, 0x04);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world_load(&world, 0x8b, 0x06);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+
+	/* A symbol that is not defined, and no symbol. */
+	world_load(&world, 0x8b, 0x05);
+	world.symbols[2].state = LK_SYM_UNDEFINED;
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world.symbols[2].state = LK_SYM_DEFINED;
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 0), 0);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 1);
+
+	/* The option that keeps every load. */
+	world.options.no_relax = 1;
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world.options.no_relax = 0;
+	world_stop(&world);
+
+	/* The bytes must be in the section: a field at 2 with 4 bytes after it needs a section of 6; at 1 there are not 2 bytes before. */
+	world_start(&world, 5);
+	world_load(&world, 0x8b, 0x05);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world_stop(&world);
+	world_start(&world, 6);
+	world_load(&world, 0x8b, 0x05);
+	world_reloc(&world, 1, ZC_R_X86_64_REX_GOTPCRELX, 3, -4);
+	CHECK_I64(x64_gotpcrelx_relaxable(&world.ctx, world_site(&world, 0)), 0);
+	world_stop(&world);
+
+	/* A PIE moves, and an absolute value does not move with it: the load of a section's symbol relaxes, of an absolute symbol does not. */
+	world_start(&world, 6);
+	world.options.kind = LK_OUTPUT_PIE;
+	world.symbols[2].section = &world.input;
+	world_load(&world, 0x8b, 0x05);
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 1);
+	world.symbols[2].section = NULL;
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 0);
+	world.options.kind = LK_OUTPUT_EXEC;
+	CHECK_I64(world_relaxable(&world, ZC_R_X86_64_REX_GOTPCRELX, 3), 1);
+	world_stop(&world);
+}
+
+/*
+ * Small decisions of the x86_64 part, called directly: the writes of a
+ * field with their checks and their sizes, which symbols are absolute, which
+ * relocations are thread-local, the symbol the relocation must have, and
+ * the offsets a thread-local relocation holds.
+ */
+static void
+test_x64_decisions(void)
+{
+	struct world world;
+	struct lk_reloc_site *site;
+	struct lk_target_ops ops;
+	char message[TEXT_MAX];
+	uint64_t offset;
+
+	/* Writes: each size lands little endian in the world's bytes, and the bytes after the field are not touched. */
+	world_start(&world, 16);
+	world_reloc(&world, 4, ZC_R_X86_64_PC32, 3, 0);
+	site = world_site(&world, 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, 0x0807060504030201U, 8, 0), 0);
+	CHECK_U64(le(world.bytes + 4, 8), 0x0807060504030201U);
+	CHECK_U64(world.bytes[3], 0x44);
+	CHECK_U64(world.bytes[12], 0xdd);
+	CHECK_I64(x64_write_field(&world.ctx, site, 0x1122334455667788U, 4, 0), 0);
+	CHECK_U64(le(world.bytes + 4, 4), 0x55667788U);
+	CHECK_U64(world.bytes[8], 0x05);
+	CHECK_I64(x64_write_field(&world.ctx, site, 0xaabbU, 2, 0), 0);
+	CHECK_U64(le(world.bytes + 4, 2), 0xaabbU);
+	CHECK_U64(world.bytes[6], 0x66);
+	CHECK_I64(x64_write_field(&world.ctx, site, 0x5cU, 1, 0), 0);
+	CHECK_U64(world.bytes[4], 0x5c);
+	CHECK_U64(world.bytes[5], 0xaa);
+
+	/* The checks: signed ranges of each size and unsigned ones. */
+	CHECK_I64(x64_write_field(&world.ctx, site, 127, 1, 1), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, (uint64_t)-128, 1, 1), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, 128, 1, 1), -1);
+	CHECK_I64(x64_write_field(&world.ctx, site, 255, 1, 2), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, 256, 1, 2), -1);
+	CHECK_I64(x64_write_field(&world.ctx, site, 32767, 2, 1), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, 32768, 2, 1), -1);
+	CHECK_I64(x64_write_field(&world.ctx, site, 65535, 2, 2), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, 65536, 2, 2), -1);
+	CHECK_I64(x64_write_field(&world.ctx, site, (uint64_t)TWO_31 - 1U, 4, 1), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, (uint64_t)TWO_31, 4, 1), -1);
+	CHECK_I64(x64_write_field(&world.ctx, site, (uint64_t)TWO_32 - 1U, 4, 2), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, (uint64_t)TWO_32, 4, 2), -1);
+	CHECK_I64(x64_write_field(&world.ctx, site, (uint64_t)-1, 8, 1), 0);
+	CHECK_I64(x64_write_field(&world.ctx, site, (uint64_t)-1, 8, 2), 0);
+	world_stop(&world);
+
+	/* A field that is not wholly in the section is refused whatever the value: 4 bytes at offset 13 of 16. */
+	world_start(&world, 16);
+	world_reloc(&world, 13, ZC_R_X86_64_PC32, 3, 0);
+	CHECK_I64(x64_write_field(&world.ctx, world_site(&world, 0), 0, 4, 0), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "the 4-byte field of R_X86_64_PC32 extends past the end of the section"));
+	world_stop(&world);
+
+	/* Absolute symbols: defined with no section, or the linker's with no section. */
+	world_start(&world, 16);
+	world.symbols[0].state = LK_SYM_DEFINED;
+	world.symbols[0].section = NULL;
+	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 1);
+	world.symbols[0].section = &world.input;
+	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 0);
+	world.symbols[0].state = LK_SYM_SYNTHETIC;
+	world.symbols[0].synthetic_section = NULL;
+	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 1);
+	world.symbols[0].synthetic_section = (struct lk_output_section *)&world;
+	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 0);
+	world.symbols[0].state = LK_SYM_UNDEFINED;
+	world.symbols[0].section = NULL;
+	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 0);
+	world.symbols[0].state = LK_SYM_SHARED;
+	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 0);
+
+	/* The relocation must have a symbol where the kind computes from one. */
+	world_reloc(&world, 0, ZC_R_X86_64_GOTPCREL, 0, 0);
+	world_reloc(&world, 0, ZC_R_X86_64_GOTPCREL, 3, 0);
+	CHECK_I64(x64_needs_symbol(&world.ctx, world_site(&world, 0)), -1);
+	world_message(&world, message, sizeof(message));
+	CHECK(contains(message, "R_X86_64_GOTPCREL needs a symbol"));
+	CHECK_I64(x64_needs_symbol(&world.ctx, world_site(&world, 1)), 0);
+	world_stop(&world);
+
+	/* Which kinds are thread-local models. */
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_TLSGD), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_TLSLD), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_DTPOFF32), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_DTPOFF64), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_GOTTPOFF), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_TPOFF32), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_GOTPC32_TLSDESC), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_TLSDESC_CALL), 1);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_NONE), 0);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_64), 0);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_PC32), 0);
+	CHECK_I64(x64_is_tls_relocation(ZC_R_X86_64_GOTPCREL), 0);
+
+	/* Thread-local symbols and relocations that do not belong together, by the symbol's type and by its section's flag. */
+	world_start(&world, 16);
+	world_reloc(&world, 0, ZC_R_X86_64_64, 2, 0);
+	world_reloc(&world, 0, ZC_R_X86_64_TPOFF32, 2, 0);
+	world_reloc(&world, 0, ZC_R_X86_64_TLSLD, 2, 0);
+	world_reloc(&world, 0, ZC_R_X86_64_NONE, 2, 0);
+	world_reloc(&world, 0, ZC_R_X86_64_64, 0, 0);
+
+	/* An ordinary symbol: the ordinary kinds are fine, the model kinds are not, except local-dynamic and "none". */
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 0)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 1)), -1);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 2)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 3)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 4)), 0);
+
+	/* A symbol of the thread-local type: the model kinds are fine, the ordinary ones are not, and the "none" kind and local-dynamic are. */
+	world.symbols[1].type = ZC_STT_TLS;
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 0)), -1);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 1)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 2)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 3)), 0);
+
+	/* A section's own symbol in a thread-local section counts too; a symbol with no definition says nothing. */
+	world.symbols[1].type = ZC_STT_SECTION;
+	world.symbols[1].section = &world.input;
+	world.section.flags = ZC_SHF_ALLOC;
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 0)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 1)), -1);
+	world.section.flags = ZC_SHF_ALLOC | ZC_SHF_TLS;
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 0)), -1);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 1)), 0);
+	world.symbols[1].state = LK_SYM_UNDEFINED;
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 0)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 1)), 0);
+	CHECK_I64(x64_check_thread_local(&world.ctx, world_site(&world, 4)), 0);
+	world_stop(&world);
+
+	/* The offset a DTPOFF relocation holds.  The block starts at 0x1000, is 8 bytes of alignment 8: the offset from the thread pointer of the byte at 0x1004 is 4 - 8 = -4, in the module's block 4. */
+	world_start(&world, 16);
+	world.ctx.tls_address = 0x1000;
+	world.ctx.tls_memory_size = 8;
+	world.ctx.tls_align = 8;
+	world_reloc(&world, 0, ZC_R_X86_64_DTPOFF32, 4, 2);
+	site = world_site(&world, 0);
+	site->value = 0x1004;
+	offset = x64_tls_offset(&world.ctx, site);
+	CHECK_U64(offset, (uint64_t)-2);
+
+	/* A shared object counts from the start of its block and takes the target's bias off. */
+	world.options.kind = LK_OUTPUT_SHARED;
+	offset = x64_tls_offset(&world.ctx, site);
+	CHECK_U64(offset, 6);
+	ops = x64_lk_target_ops;
+	ops.tls_dtv_bias = 0x10;
+	world.ctx.ops = &ops;
+	offset = x64_tls_offset(&world.ctx, site);
+	CHECK_U64(offset, (uint64_t)6 - 0x10U);
+	world_stop(&world);
+}
+
+/*
+ * What each stage returns when a relocation is refused: the scan and the
+ * apply return -1 (they are tested here through the stages, not through the
+ * count of diagnostics lk_link looks at).
+ */
+static void
+test_stage_statuses(void)
+{
+	struct zc_obj *object;
+	struct session session;
+	char message[TEXT_MAX];
+
+	/* A refused relocation number, found in the scan. */
+	object = assemble(START_TEXT "\tret\n\t.data\n\t.quad 0\n");
+	add_reloc(object, ".data", 0, ZC_R_X86_64_GOT32, "_start", 0);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	CHECK_U64(session.diag.error_count, 1);
+	session_stop(&session);
+	free_object(object);
+
+	/* A thread-local variable used by an ordinary relocation: found in the scan, before the other checks of the kind. */
+	object = assemble(START_TEXT "\tret\n\t.data\n\t.quad y\n" TDATA8);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_stop(&session);
+	free_object(object);
+
+	/* A GOT kind with no symbol: GOTOFF64 and a TLS model. */
+	object = assemble(START_TEXT "\tret\n\t.data\n\t.quad 0\n\t.quad 0\n");
+	zc_obj_add_reloc(object, zc_obj_find_section(object, ".data"), 0, ZC_R_X86_64_GOTOFF64, 0, 0);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "R_X86_64_GOTOFF64 needs a symbol"));
+	session_stop(&session);
+	free_object(object);
+	object = assemble(START_TEXT "\tret\n\t.data\n\t.quad 0\n");
+	zc_obj_add_reloc(object, zc_obj_find_section(object, ".data"), 0, ZC_R_X86_64_GOTTPOFF, 0, 0);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_stop(&session);
+	free_object(object);
+
+	/* A TLS model on a symbol that this output does not define (a weak one nothing defines). */
+	object = assemble(START_TEXT "\t.weak w\n\t.byte 0x66\n\tleaq w@tlsgd(%rip), %rdi\n\t.byte 0x66, 0x66, 0x48\n\tcall __tls_get_addr@PLT\n");
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "the thread-local symbol `w' is not defined in this output"));
+	session_stop(&session);
+	free_object(object);
+
+	/* A bad general-dynamic and local-dynamic sequence. */
+	object = assemble(START_TEXT "\t.byte 0x67\n\tleaq y@tlsgd(%rip), %rdi\n\t.byte 0x66, 0x66, 0x48\n\tcall __tls_get_addr@PLT\n" TDATA8);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_stop(&session);
+	free_object(object);
+	object = assemble(START_TEXT "\tleaq y@tlsld(%rip), %rsi\n\tcall __tls_get_addr@PLT\n" TDATA8);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_stop(&session);
+	free_object(object);
+
+	/* A DTPOFF against a symbol the output does not define, and a local-exec offset against one found at run time (here an undefined one in a PIE, which is dynamic). */
+	object = assemble(START_TEXT "\tret\n\t.data\n\t.quad 0\n");
+	add_reloc(object, ".data", 0, ZC_R_X86_64_DTPOFF64, "nowhere", 0);
+	session_start(&session, LK_OUTPUT_EXEC);
+	session.skip_undefined_check = 1;
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_stop(&session);
+	free_object(object);
+	object = assemble(START_TEXT "\tret\n\t.data\n\t.quad 0\n");
+	add_reloc(object, ".data", 0, ZC_R_X86_64_TPOFF32, "nowhere", 0);
+	session_start(&session, LK_OUTPUT_PIE);
+	session.skip_undefined_check = 1;
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "which is found at run time"));
+	session_stop(&session);
+	free_object(object);
+
+	/* The same GOTOFF64 relocation against a name found at run time (in a shared object, an undefined one). */
+	object = assemble("\t.text\n\tret\n\t.data\n\t.quad 0\n");
+	add_reloc(object, ".data", 0, ZC_R_X86_64_GOTOFF64, "ext", 0);
+	session_start(&session, LK_OUTPUT_SHARED);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "R_X86_64_GOTOFF64 against the run-time symbol `ext'; recompile with -fPIC"));
+	session_stop(&session);
+	free_object(object);
+
+	/* A value that does not fit, found in the apply, which returns -1 too. */
+	object = assemble(START_TEXT "\tmovl $x, %eax\n\tret\nx:\tnop\n");
+	set_addend(object, ".text", 0, -0x600000);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	CHECK_U64(session.diag.error_count, 1);
+	session_stop(&session);
+	free_object(object);
+
+	/* A relocation to a symbol of a section nothing keeps: found in the scan (a debug section and a discarded one). */
+	object = assemble(START_TEXT "\tret\n\t.section .debug_info,\"\",@progbits\ndbg:\t.quad 0\n\t.data\n\t.quad dbg\n");
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_SCAN), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "reference to discarded section"));
+	session_stop(&session);
+	free_object(object);
+	object = assemble(START_TEXT "\tret\n\t.section .eh_frame,\"a\",@progbits\nframe:\t.quad 0\n\t.data\n\t.quad frame\n");
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_SCAN), -1);
+	CHECK_I64(session.last_status, -1);
+	CHECK_U64(session.diag.error_count, 1);
+	session_stop(&session);
+	free_object(object);
+
+	/* The plain PC32 kind on a call to a name found at run time that is not known to be a function: the PLT cannot be used, as with the address taken. */
+	object = assemble("\t.text\n\tcall ext\n");
+	set_type(object, ".text", 0, ZC_R_X86_64_PC32);
+	session_start(&session, LK_OUTPUT_SHARED);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "R_X86_64_PC32 against the shared symbol `ext'"));
+	session_stop(&session);
+	free_object(object);
+
+	/* An initial-exec load that is rewritten to local-exec needs the usual addend of -4, as the general-dynamic sequence does. */
+	object = assemble(START_TEXT "\tmovq y@gottpoff(%rip), %rcx\n" TDATA8);
+	set_addend(object, ".text", 0, 0);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "unexpected addend in TLS sequence"));
+	session_stop(&session);
+	free_object(object);
+
+	/* A weak thread-local name nothing defines, used by a PIE: it is not a name found at run time (a weak reference), so the sequence cannot be rewritten to either local-exec or initial-exec. */
+	object = assemble("\t.text\n\t.globl _start\n_start:\t.weak w\n\t.byte 0x66\n\tleaq w@tlsgd(%rip), %rdi\n\t.byte 0x66, 0x66, 0x48\n\tcall __tls_get_addr@PLT\n");
+	session_start(&session, LK_OUTPUT_PIE);
+	CHECK_I64(session_run(&session, &object, 1, STOP_APPLY), -1);
+	CHECK_I64(session.last_status, -1);
+	session_message(&session, message, sizeof(message));
+	CHECK(contains(message, "the thread-local symbol `w' is not defined in this output"));
+	session_stop(&session);
+	free_object(object);
+
+	/* A relocation outside its section: found in the scan too. */
+	object = assemble(START_TEXT "\tret\n\t.zero 3\n");
+	add_reloc(object, ".text", 40, ZC_R_X86_64_PC32, "_start", 0);
+	session_start(&session, LK_OUTPUT_EXEC);
+	CHECK_I64(session_run(&session, &object, 1, STOP_SCAN), -1);
+	CHECK_I64(session.last_status, -1);
+	session_stop(&session);
+	free_object(object);
+}
+
+/*
+ * The marks a slot leaves on a symbol: a name found at run time (an
+ * undefined one in a shared object) must be in the dynamic symbol table, a
+ * definition bound here need not be.
+ */
+static void
+test_dynsym_marks(void)
+{
+	struct zc_obj *object;
+	struct session session;
+	struct lk_symbol *ext;
+	struct lk_symbol *own;
+
+	/* ext is undefined and own is hidden. */
+	object = assemble("\t.text\n\t.globl own\n\t.hidden own\nown:\tcall ext\n\tret\n");
+	session_start(&session, LK_OUTPUT_SHARED);
+	must_run(&session, &object, 1, STOP_SCAN);
+	ext = lk_symbol_lookup(&session.ctx, "ext");
+	own = lk_symbol_lookup(&session.ctx, "own");
+	CHECK(ext != NULL && own != NULL);
+	if (ext != NULL && own != NULL) {
+		/* A PLT entry: always in the table (the name is the entry's reason to exist). */
+		own->needs = 0;
+		ext->needs = 0;
+		lk_got_slot(&session.ctx, ext);
+		lk_got_slot(&session.ctx, own);
+		CHECK_U64(ext->needs & LK_NEED_DYNSYM, LK_NEED_DYNSYM);
+		CHECK_U64(own->needs & LK_NEED_DYNSYM, 0);
+		CHECK_U64(own->needs & LK_NEED_GOT, LK_NEED_GOT);
+		ext->needs = 0;
+		own->needs = 0;
+		lk_tls_gd_slots(&session.ctx, ext);
+		lk_tls_gd_slots(&session.ctx, own);
+		CHECK_U64(ext->needs & LK_NEED_DYNSYM, LK_NEED_DYNSYM);
+		CHECK_U64(own->needs & LK_NEED_DYNSYM, 0);
+		CHECK_U64(own->needs & LK_NEED_TLS_GD, LK_NEED_TLS_GD);
+		ext->needs = 0;
+		own->needs = 0;
+		lk_tls_ie_slot(&session.ctx, ext);
+		lk_tls_ie_slot(&session.ctx, own);
+		CHECK_U64(ext->needs & LK_NEED_DYNSYM, LK_NEED_DYNSYM);
+		CHECK_U64(own->needs & LK_NEED_DYNSYM, 0);
+		CHECK_U64(own->needs & LK_NEED_TLS_IE, LK_NEED_TLS_IE);
+	}
+	session_stop(&session);
+	free_object(object);
+}
+
+/*
+ * A position-independent executable that uses a thread-local variable it
+ * does not define (found at run time): general-dynamic becomes an
+ * initial-exec load from a slot, the call's relocation is dropped, and the
+ * add's displacement is the distance from the end of the 16 bytes to the
+ * slot.  Local-exec is refused, and so is the local-exec offset of a
+ * name found at run time.
+ */
+static void
+test_pic_tls_run_time_symbol(void)
+{
+	static const unsigned char head[12] = {
+		0x64, 0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00,
+		0x48, 0x03, 0x05
+	};
+	struct zc_obj *object;
+	struct session session;
+	struct lk_output_section *got;
+	struct lk_output_section *text;
+	const struct lk_got_entry *entry;
+	struct lk_symbol *ext;
+
+	/* The variable is not in the object: the name is found at run time, whatever the object says of its type. */
+	object = assemble("\t.text\n\t.globl _start\n_start:\t.byte 0x66\n\tleaq ext@tlsgd(%rip), %rdi\n\t.byte 0x66, 0x66, 0x48\n\tcall __tls_get_addr@PLT\n");
+	session_start(&session, LK_OUTPUT_PIE);
+	session.skip_undefined_check = 1;
+	must_run(&session, &object, 1, STOP_APPLY);
+	if (session.last_status == 0) {
+		got = output_named(&session, ".got");
+		text = output_named(&session, ".text");
+		ext = lk_symbol_lookup(&session.ctx, "ext");
+		CHECK(got != NULL && text != NULL && ext != NULL);
+		if (got != NULL && text != NULL && ext != NULL) {
+			/* One slot for the symbol's offset from the thread pointer; the call's relocation was consumed, so __tls_get_addr has no use. */
+			CHECK_U64(got->size, 8);
+			entry = zc_vec_at(&session.ctx.got, 0);
+			CHECK_U64(entry->kind, LK_GOT_TLS_TPOFF);
+			CHECK(entry->symbol == ext);
+			CHECK_U64(lk_symbol_tls_ie_index(ext), 0);
+			CHECK_U64(lk_symbol_tls_gd_index(ext), LK_NONE);
+			CHECK_U64(lk_symbol_lookup(&session.ctx, "__tls_get_addr")->live_references, 0);
+			CHECK_U64(session.ctx.plt.count, 0);
+
+			/* The 16 bytes: the thread pointer load, then addq slot(%rip), %rax with the distance from the end (start + 16) to the slot. */
+			CHECK_MEM(lk_image_at(&session.ctx, text->address), head, sizeof(head));
+			CHECK_U64(image32(&session, text->address + 12), (uint32_t)(got->address - (text->address + 16U)));
+		}
+	}
+	session_stop(&session);
+	free_object(object);
+}
+
+/*
+ * Absolute data words in a position-independent output that need no run-time
+ * relocation: a word with no symbol (the addend), a word that is the
+ * address of an absolute symbol, and a word that is a weak name nothing
+ * defines (0 plus the addend) are written as they are and no relocation is made.
+ */
+static void
+test_pic_abs64_plain(void)
+{
+	struct zc_obj *object;
+	struct session session;
+	uint32_t section;
+	uint32_t symbol;
+	uint64_t place;
+
+	/* Three words: no symbol with an addend of 0x1234, the absolute symbol (value 0x77) plus 3, the weak name plus 5. */
+	object = assemble("\t.text\n\t.globl _start\n_start:\tret\n\t.data\n\t.p2align 3\n\t.globl p\np:\t.quad 0\n\t.quad 0\n\t.quad 0\n");
+	section = zc_obj_find_section(object, ".data");
+	zc_obj_add_reloc(object, section, 0, ZC_R_X86_64_64, 0, 0x1234);
+	symbol = zc_obj_add_symbol(object, "absolute", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_ABS, 0x77, 0);
+	zc_obj_add_reloc(object, section, 8, ZC_R_X86_64_64, symbol, 3);
+	symbol = zc_obj_add_symbol(object, "weakname", ZC_STB_WEAK, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0, 0);
+	zc_obj_add_reloc(object, section, 16, ZC_R_X86_64_64, symbol, 5);
+	session_start(&session, LK_OUTPUT_PIE);
+	must_run(&session, &object, 1, STOP_APPLY);
+	if (session.last_status == 0) {
+		place = global_address(&session, "p");
+		CHECK_U64(session.ctx.dyn_relocs.count, 0);
+		CHECK_U64(session.ctx.dyn_reserved, 0);
+		CHECK_U64(image64(&session, place), 0x1234);
+		CHECK_U64(image64(&session, place + 8), 0x7a);
+		CHECK_U64(image64(&session, place + 16), 5);
+	}
+	session_stop(&session);
+	free_object(object);
+}
+
+/* Adds the slots of the fill test before the GOT is sized. */
+static void
+add_fill_slots(
+	struct session *session)
+{
+	struct lk_got_entry *entry;
+
+	/* An address slot of a, a zero word, a thread-pointer offset slot of the variable y. */
+	entry = zc_vec_push(&session->ctx.got);
+	entry->kind = LK_GOT_ADDRESS;
+	entry->symbol = lk_symbol_lookup(&session->ctx, "a");
+	entry = zc_vec_push(&session->ctx.got);
+	entry->kind = LK_GOT_ZERO;
+	entry->symbol = NULL;
+	entry = zc_vec_push(&session->ctx.got);
+	entry->kind = LK_GOT_TLS_TPOFF;
+	entry->symbol = lk_symbol_lookup(&session->ctx, "y");
+	session->ctx.got_referenced = 1;
+}
+
+/*
+ * A GOT slot filled by the static fill from each kind it knows: an
+ * address, a thread-pointer offset (a constant), and a zero word; and the
+ * kinds a static link never makes are internal errors that are not tested
+ * here.
+ */
+static void
+test_got_fill_static(void)
+{
+	struct zc_obj *object;
+	struct session session;
+	struct lk_output_section *got;
+
+	/* The slots are 8 bytes each; the first holds a's address, the second 0, the third -4 (y is at offset 4 of an 8-byte block). */
+	object = assemble("\t.text\n\t.globl _start\n\t.globl a\n_start:\na:\tret\n" TDATA8);
+	session_start(&session, LK_OUTPUT_EXEC);
+	session.after_scan = add_fill_slots;
+	must_run(&session, &object, 1, STOP_APPLY);
+	if (session.last_status == 0) {
+		got = output_named(&session, ".got");
+		CHECK(got != NULL);
+		if (got != NULL) {
+			CHECK_U64(got->size, 24);
+			CHECK_U64(image64(&session, got->address), global_address(&session, "a"));
+			CHECK_U64(image64(&session, got->address + 8), 0);
+			CHECK_U64(image64(&session, got->address + 16), (uint64_t)-4);
+		}
+	}
+	session_stop(&session);
+	free_object(object);
+}
+
+/*
+ * A relocation against a symbol that lies in a section the output does not
+ * keep and that is not discarded for a reason of its own (a debug section)
+ * is refused as one into a discarded section is.
+ */
+static void
+test_non_allocated_target(void)
+{
+	struct linked result;
+
+	/* The label is in a debug section: no address. */
+	link_text(&result, START_TEXT "\tret\n\t.section .debug_info,\"\",@progbits\ndbg:\t.quad 0\n\t.data\n\t.quad dbg\n");
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "reference to discarded section"));
+	CHECK(contains(result.message, "a.o(.data+0x0)"));
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2886,6 +3881,15 @@ main(void)
 	test_x64_instruction_forms();
 	test_reloc_services();
 	test_got_prepare();
+	test_tls_sequence_checks();
+	test_gotpcrelx_decision();
+	test_x64_decisions();
+	test_stage_statuses();
+	test_dynsym_marks();
+	test_pic_tls_run_time_symbol();
+	test_pic_abs64_plain();
+	test_got_fill_static();
+	test_non_allocated_target();
 	test_static_hello_libc();
 
 	/* Prints the summary line the test runner reads. */

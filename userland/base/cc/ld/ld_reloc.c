@@ -46,6 +46,7 @@ static uint64_t site_symbol_value(const struct lk_ctx *ctx, const struct lk_symb
 static int is_consumed(const struct lk_input_section *input, uint32_t index);
 static int check_discarded_target(struct lk_ctx *ctx, const struct lk_reloc_site *site);
 static int walk_relocations(struct lk_ctx *ctx, int apply_pass);
+static int walk_section(struct lk_ctx *ctx, struct lk_input_section *input, int apply_pass);
 static uint32_t got_entry_add(struct lk_ctx *ctx, enum lk_got_kind kind, struct lk_symbol *symbol);
 
 /*
@@ -736,19 +737,14 @@ walk_relocations(
 	struct lk_ctx *ctx,
 	int apply_pass)
 {
-	struct lk_reloc_site site;
 	struct lk_file *file;
 	struct lk_input_section *input;
-	const struct zc_obj_reloc *reloc;
 	size_t file_index;
 	size_t section_index;
-	uint32_t reloc_index;
-	size_t size;
-	int consumed;
 	int status;
 	int failed;
 
-	/* Visits the files in link order, their sections in order and each section's relocations in order. */
+	/* Visits the files in link order and each file's sections in order. */
 	failed = 0;
 	for (file_index = 0;
 	     file_index < ctx->files.count;
@@ -764,49 +760,11 @@ walk_relocations(
 			/* A section the output does not keep has no relocations to make. */
 			if (input->output == NULL || input->discarded != 0)
 				continue;
-			for (reloc_index = 0;
-			     reloc_index < input->section->relocs.count;
-			     reloc_index++) {
-				/* A relocation a sequence rewrite already covered is skipped by both passes. */
-				consumed = is_consumed(input, reloc_index);
-				if (consumed != 0)
-					continue;
 
-				/* The place must be inside the section's contents; a NOBITS section has none. */
-				reloc = zc_vec_at(&input->section->relocs, reloc_index);
-				size = (size_t)input->section->size;
-				if (input->section->type == ZC_SHT_NOBITS || reloc->offset >= size) {
-					make_site(ctx, input, reloc_index, 0, &site);
-					lk_reloc_error(ctx, &site, "relocation offset is outside the section");
-					failed = 1;
-					continue;
-				}
-
-				/* The target sees the relocation as a site. */
-				make_site(ctx, input, reloc_index, apply_pass, &site);
-
-				/* The first pass refuses a target in a discarded section. */
-				if (apply_pass == 0) {
-					status = check_discarded_target(ctx, &site);
-					if (status != 0) {
-						failed = 1;
-						continue;
-					}
-				}
-
-				/* The target reserves (scan) or writes (apply). */
-				if (apply_pass == 0)
-					status = ctx->ops->scan(ctx, &site);
-				else
-					status = ctx->ops->apply(ctx, &site);
-				if (status != 0)
-					failed = 1;
-
-				/* The first pass also counts the references that stay: a relocation the target consumed while scanning it (one that does nothing) is not a use of its symbol. */
-				consumed = is_consumed(input, reloc_index);
-				if (apply_pass == 0 && site.symbol != NULL && consumed == 0)
-					site.symbol->live_references++;
-			}
+			/* Its relocations, in order. */
+			status = walk_section(ctx, input, apply_pass);
+			if (status != 0)
+				failed = 1;
 		}
 	}
 
@@ -815,6 +773,73 @@ walk_relocations(
 		return -1;
 
 	/* Succeeded: every relocation was accepted. */
+	return 0;
+}
+
+/* Runs the target's scan or apply over the relocations of one kept section: 0, or -1 when one was refused. */
+static int
+walk_section(
+	struct lk_ctx *ctx,
+	struct lk_input_section *input,
+	int apply_pass)
+{
+	struct lk_reloc_site site;
+	const struct zc_obj_reloc *reloc;
+	uint32_t reloc_index;
+	int consumed;
+	int status;
+	int failed;
+
+	/* Visits the section's relocations in order. */
+	failed = 0;
+	for (reloc_index = 0;
+	     reloc_index < input->section->relocs.count;
+	     reloc_index++) {
+		/* A relocation a sequence rewrite already covered is skipped by both passes. */
+		consumed = is_consumed(input, reloc_index);
+		if (consumed != 0)
+			continue;
+
+		/* The place must be inside the section's contents; a NOBITS section has none. */
+		reloc = zc_vec_at(&input->section->relocs, reloc_index);
+		if (input->section->type == ZC_SHT_NOBITS || reloc->offset >= input->section->size) {
+			make_site(ctx, input, reloc_index, 0, &site);
+			lk_reloc_error(ctx, &site, "relocation offset is outside the section");
+			failed = 1;
+			continue;
+		}
+
+		/* The target sees the relocation as a site. */
+		make_site(ctx, input, reloc_index, apply_pass, &site);
+
+		/* The first pass refuses a target in a discarded section. */
+		if (apply_pass == 0) {
+			status = check_discarded_target(ctx, &site);
+			if (status != 0) {
+				failed = 1;
+				continue;
+			}
+		}
+
+		/* The target reserves (scan) or writes (apply). */
+		if (apply_pass == 0)
+			status = ctx->ops->scan(ctx, &site);
+		else
+			status = ctx->ops->apply(ctx, &site);
+		if (status != 0)
+			failed = 1;
+
+		/* The first pass also counts the references that stay: a relocation the target consumed while scanning it (one that does nothing) is not a use of its symbol. */
+		consumed = is_consumed(input, reloc_index);
+		if (apply_pass == 0 && site.symbol != NULL && consumed == 0)
+			site.symbol->live_references++;
+	}
+
+	/* Reports whether any relocation of the section was refused. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the section's relocations were accepted. */
 	return 0;
 }
 

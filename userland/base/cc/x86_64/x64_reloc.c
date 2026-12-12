@@ -1313,9 +1313,11 @@ x64_check_thread_local(
 	if (symbol->section != NULL && (symbol->section->section->flags & ZC_SHF_TLS) != 0)
 		symbol_is_tls = 1;
 
-	/* The local-dynamic model names the module, and any symbol will do. */
+	/* The local-dynamic model names the module, and any symbol will do; a relocation that does nothing has no use for the symbol. */
 	type = site->reloc->type;
 	if (type == ZC_R_X86_64_TLSLD)
+		return 0;
+	if (type == ZC_R_X86_64_NONE)
 		return 0;
 	reloc_is_tls = x64_is_tls_relocation(type);
 
@@ -1367,18 +1369,17 @@ x64_needs_symbol(
 	return -1;
 }
 
-/* Tells whether the site's symbol is found at run time: 1 or 0. */
+/* Tells whether the site's symbol (not NULL: x64_needs_symbol came first) is found at run time: 1 or 0. */
 static int
 x64_run_time_symbol(
 	const struct lk_ctx *ctx,
 	const struct lk_reloc_site *site)
 {
-	/* No symbol is found at run time by the name 0. */
-	if (site->symbol == NULL)
-		return 0;
+	int dynamic;
 
 	/* The output kind and the symbol decide. */
-	return lk_symbol_is_dynamic(ctx, site->symbol);
+	dynamic = lk_symbol_is_dynamic(ctx, site->symbol);
+	return dynamic;
 }
 
 /* A general-dynamic access to a symbol of a shared object, from a position-independent executable. */
