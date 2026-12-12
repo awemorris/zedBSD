@@ -605,18 +605,18 @@ static const struct dec_vector table_vectors[] = {
 	{ "D8 F9", "fdivr\t%st(1), %st", "D8 F8+i FDIVR ST(0),ST(i)" },
 	{ "DC C1", "fadd\t%st, %st(1)", "DC C0+i FADD ST(i),ST(0): the destination is ST(i)" },
 	{ "DC C9", "fmul\t%st, %st(1)", "DC C8+i FMUL ST(i),ST(0)" },
-	{ "DC E1", "fsubr\t%st, %st(1)", "DC E0+i is FSUBR ST(i),ST(0): the manual's pages for FSUB and FSUBR" },
-	{ "DC E9", "fsub\t%st, %st(1)", "DC E8+i is FSUB ST(i),ST(0)" },
-	{ "DC F1", "fdivr\t%st, %st(1)", "DC F0+i is FDIVR ST(i),ST(0)" },
-	{ "DC F9", "fdiv\t%st, %st(1)", "DC F8+i is FDIV ST(i),ST(0)" },
+	{ "DC E1", "fsub\t%st, %st(1)", "DC E0+i is FSUBR ST(i),ST(0) in the manual; the GNU AT&T convention writes the reverse name, fsub" },
+	{ "DC E9", "fsubr\t%st, %st(1)", "DC E8+i is FSUB ST(i),ST(0) in the manual; written fsubr" },
+	{ "DC F1", "fdiv\t%st, %st(1)", "DC F0+i is FDIVR ST(i),ST(0) in the manual; written fdiv" },
+	{ "DC F9", "fdivr\t%st, %st(1)", "DC F8+i is FDIV ST(i),ST(0) in the manual; written fdivr" },
 	{ "DC C2", "fadd\t%st, %st(2)", "DC C2: ST(2)" },
 	{ "DE C1", "faddp\t%st, %st(1)", "DE C0+i FADDP ST(i),ST(0)" },
 	{ "DE C2", "faddp\t%st, %st(2)", "DE C2 is ST(2)" },
 	{ "DE C9", "fmulp\t%st, %st(1)", "DE C8+i FMULP ST(i),ST(0)" },
-	{ "DE E1", "fsubrp\t%st, %st(1)", "DE E0+i is FSUBRP ST(i),ST(0)" },
-	{ "DE E9", "fsubp\t%st, %st(1)", "DE E8+i is FSUBP ST(i),ST(0)" },
-	{ "DE F1", "fdivrp\t%st, %st(1)", "DE F0+i is FDIVRP ST(i),ST(0)" },
-	{ "DE F9", "fdivp\t%st, %st(1)", "DE F8+i is FDIVP ST(i),ST(0)" },
+	{ "DE E1", "fsubp\t%st, %st(1)", "DE E0+i is FSUBRP ST(i),ST(0) in the manual; written fsubp" },
+	{ "DE E9", "fsubrp\t%st, %st(1)", "DE E8+i is FSUBP ST(i),ST(0) in the manual; written fsubrp" },
+	{ "DE F1", "fdivp\t%st, %st(1)", "DE F0+i is FDIVRP ST(i),ST(0) in the manual; written fdivp" },
+	{ "DE F9", "fdivrp\t%st, %st(1)", "DE F8+i is FDIVP ST(i),ST(0) in the manual; written fdivrp" },
 	{ "DF E0", "fnstsw\t%ax", "DF E0 FNSTSW AX" },
 	{ "DF E9", "fucomip\t%st(1), %st", "DF E8+i FUCOMIP ST,ST(i): the source ST(i) is written first" },
 	{ "DF EA", "fucomip\t%st(2), %st", "DF EA is ST(2)" },
@@ -699,10 +699,20 @@ static const struct dec_vector short_vectors[] = {
 	{ "EB 7F", "jmp\t.+129", "displacement 127" },
 
 	/* The short XCHG with the accumulator (91 to 97). */
-	{ "91", "xchgl\t%eax, %ecx", "91 XCHG EAX,r32: 91 is ecx" },
-	{ "93", "xchgl\t%eax, %ebx", "93 is ebx" },
-	{ "97", "xchgl\t%eax, %edi", "97 is edi" },
-	{ "66 91", "xchgw\t%ax, %cx", "66 91 XCHG AX,r16" }
+	{ "91", "xchgl\t%ecx, %eax", "91 XCHG EAX,r32: 91 is ecx; the register is written first, as the reg operand of 87 /r is" },
+	{ "93", "xchgl\t%ebx, %eax", "93 is ebx; the same text as 87 D8" },
+	{ "97", "xchgl\t%edi, %eax", "97 is edi" },
+	{ "66 91", "xchgw\t%cx, %ax", "66 91 XCHG AX,r16" },
+
+	/* The accumulator and an absolute address (A0 to A3), and the breakpoint. */
+	{ "A0 78 56 34 12", "movb\t305419896, %al", "A0 MOV AL,moffs8: the offset is a 32-bit address" },
+	{ "A1 78 56 34 12", "movl\t305419896, %eax", "A1 MOV eAX,moffs32" },
+	{ "A2 FC FF FF FF", "movb\t%al, -4", "A2 MOV moffs8,AL: offset FFFFFFFC is -4" },
+	{ "A3 00 00 00 00", "movl\t%eax, 0", "A3 MOV moffs32,eAX: a zero offset is written" },
+	{ "66 A1 78 56 34 12", "movw\t305419896, %ax", "66 A1: a 16-bit datum with the 32-bit address" },
+	{ "65 A1 00 00 00 00", "movl\t%gs:0, %eax", "65 is the GS override" },
+	{ "65 A3 08 00 00 00", "movl\t%eax, %gs:8", "GS override with A3" },
+	{ "CC", "int\t$3", "CC INT3 is INT 3 in one byte" }
 };
 
 /*
@@ -730,7 +740,6 @@ static const struct dec_vector reject_vectors[] = {
 	{ "F2 E8 00 00 00 00", NULL, "a repeat prefix on CALL" },
 	{ "8C D8", NULL, "MOV r/m,Sreg moves a segment register" },
 	{ "8E D8", NULL, "MOV Sreg,r/m" },
-	{ "CC", NULL, "INT3 is not in the subset (INT imm8 is)" },
 	{ "CE", NULL, "INTO" },
 	{ "F0 39 18", NULL, "LOCK on CMP, which does not write its destination" },
 	{ "F0 8B 00", NULL, "LOCK on MOV, which cannot be locked" },
@@ -795,7 +804,6 @@ static const struct dec_vector reject_vectors[] = {
 	{ "E4 10", NULL, "IN is a system instruction" },
 	{ "E3 00", NULL, "JECXZ is not in the subset" },
 	{ "E2 00", NULL, "LOOP is not in the subset" },
-	{ "A0 00 00 00 00", NULL, "MOV AL,moffs8 is not in the subset (the ModRM form is)" },
 	{ "D9 D0", NULL, "FNOP" },
 	{ "D9 FA", NULL, "FSQRT is not in the subset" },
 	{ "DA C1", NULL, "FCMOVB" },
@@ -886,20 +894,20 @@ static const struct register_run register_runs[] = {
 	{ "D9", 0xC8, "", "fxch", RS_STI, "fxch" },
 	{ "DC", 0xC0, "", "fadd", RS_ST_STI, "fadd" },
 	{ "DC", 0xC8, "", "fmul", RS_ST_STI, "fmul" },
-	{ "DC", 0xE0, "", "fsubr", RS_ST_STI, "fsubr" },
-	{ "DC", 0xE8, "", "fsub", RS_ST_STI, "fsub" },
-	{ "DC", 0xF0, "", "fdivr", RS_ST_STI, "fdivr" },
-	{ "DC", 0xF8, "", "fdiv", RS_ST_STI, "fdiv" },
+	{ "DC", 0xE0, "", "fsub", RS_ST_STI, "fsub" },
+	{ "DC", 0xE8, "", "fsubr", RS_ST_STI, "fsubr" },
+	{ "DC", 0xF0, "", "fdiv", RS_ST_STI, "fdiv" },
+	{ "DC", 0xF8, "", "fdivr", RS_ST_STI, "fdivr" },
 	{ "DD", 0xD0, "", "fst", RS_STI, "fst" },
 	{ "DD", 0xD8, "", "fstp", RS_STI, "fstp" },
 	{ "DD", 0xE0, "", "fucom", RS_STI, "fucom" },
 	{ "DD", 0xE8, "", "fucomp", RS_STI, "fucomp" },
 	{ "DE", 0xC0, "", "faddp", RS_ST_STI, "faddp" },
 	{ "DE", 0xC8, "", "fmulp", RS_ST_STI, "fmulp" },
-	{ "DE", 0xE0, "", "fsubrp", RS_ST_STI, "fsubrp" },
-	{ "DE", 0xE8, "", "fsubp", RS_ST_STI, "fsubp" },
-	{ "DE", 0xF0, "", "fdivrp", RS_ST_STI, "fdivrp" },
-	{ "DE", 0xF8, "", "fdivp", RS_ST_STI, "fdivp" },
+	{ "DE", 0xE0, "", "fsubp", RS_ST_STI, "fsubp" },
+	{ "DE", 0xE8, "", "fsubrp", RS_ST_STI, "fsubrp" },
+	{ "DE", 0xF0, "", "fdivp", RS_ST_STI, "fdivp" },
+	{ "DE", 0xF8, "", "fdivrp", RS_ST_STI, "fdivrp" },
 	{ "DF", 0xE8, "", "fucomip", RS_STI_ST, "fucomip" },
 	{ "DF", 0xF0, "", "fcomip", RS_STI_ST, "fcomip" }
 };
@@ -1139,7 +1147,7 @@ test_dec_register_runs(void)
 			if (run->style == RS_R32_IMM)
 				sprintf(expected, "%s\t$305419896, %%%s", run->mnemonic, names32[number]);
 			if (run->style == RS_XCHG)
-				sprintf(expected, "%s\t%%eax, %%%s", run->mnemonic, names32[number + 1]);
+				sprintf(expected, "%s\t%%%s, %%eax", run->mnemonic, names32[number + 1]);
 			if (run->style == RS_STI)
 				sprintf(expected, "%s\t%s", run->mnemonic, name);
 			if (run->style == RS_STI_ST)

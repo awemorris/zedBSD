@@ -80,7 +80,10 @@ enum i386dec_shape {
 	I386DEC_S_E_ONE,	/* $1, r/m (a shift by one) */
 	I386DEC_S_E_CL,		/* %cl, r/m */
 	I386DEC_S_PLUS_R,	/* the register in the low bits of the opcode */
-	I386DEC_S_XCHG_ACC,	/* the accumulator, the register in the low bits of the opcode (90 to 97) */
+	I386DEC_S_XCHG_ACC,	/* the register in the low bits of the opcode, the accumulator (91 to 97) */
+	I386DEC_S_MOFFS_LOAD,	/* moffs, the accumulator (A0, A1) */
+	I386DEC_S_MOFFS_STORE,	/* the accumulator, moffs (A2, A3) */
+	I386DEC_S_INT3,		/* $3: the one-byte breakpoint */
 	I386DEC_S_MOV_B_IMM,	/* imm8, the register in the low bits of the opcode (B0 to B7) */
 	I386DEC_S_MOV_V_IMM,	/* imm (the operand size), the register in the low bits (B8 to BF) */
 	I386DEC_S_IMUL3,	/* imm (the operand size), r/m, reg */
@@ -285,6 +288,12 @@ static const struct i386dec_entry i386dec_one_byte_map[] = {
 	{ 0x99, 1, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_NONE, 0, 0, "cltd" },
 	{ 0x9E, 1, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_NONE, 0, 0, "sahf" },
 
+	/* MOV between the accumulator and an absolute address, with the 32-bit address of the instruction (A0 to A3). */
+	{ 0xA0, 1, I386DEC_ANY_DIGIT, I386DEC_Z_B, I386DEC_S_MOFFS_LOAD, I386DEC_F_SUFFIX, 0, "mov" },
+	{ 0xA1, 1, I386DEC_ANY_DIGIT, I386DEC_Z_V, I386DEC_S_MOFFS_LOAD, I386DEC_F_SUFFIX, 0, "mov" },
+	{ 0xA2, 1, I386DEC_ANY_DIGIT, I386DEC_Z_B, I386DEC_S_MOFFS_STORE, I386DEC_F_SUFFIX, 0, "mov" },
+	{ 0xA3, 1, I386DEC_ANY_DIGIT, I386DEC_Z_V, I386DEC_S_MOFFS_STORE, I386DEC_F_SUFFIX, 0, "mov" },
+
 	/* TEST AL,Ib and eAX,Iz (A8, A9). */
 	{ 0xA8, 1, I386DEC_ANY_DIGIT, I386DEC_Z_B, I386DEC_S_ACC_I, I386DEC_F_SUFFIX, 0, "test" },
 	{ 0xA9, 1, I386DEC_ANY_DIGIT, I386DEC_Z_V, I386DEC_S_ACC_I, I386DEC_F_SUFFIX, 0, "test" },
@@ -312,6 +321,9 @@ static const struct i386dec_entry i386dec_one_byte_map[] = {
 	{ 0xD3, 1, 4, I386DEC_Z_V, I386DEC_S_E_CL, I386DEC_F_SUFFIX, 0, "shl" },
 	{ 0xD3, 1, 5, I386DEC_Z_V, I386DEC_S_E_CL, I386DEC_F_SUFFIX, 0, "shr" },
 	{ 0xD3, 1, 7, I386DEC_Z_V, I386DEC_S_E_CL, I386DEC_F_SUFFIX, 0, "sar" },
+
+	/* INT3 (CC) is the one-byte form of INT 3. */
+	{ 0xCC, 1, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_INT3, 0, 0, "int" },
 
 	/* RET Iw (C2), RET (C3), MOV Eb,Ib (C6 /0), MOV Ev,Iz (C7 /0), LEAVE (C9), INT Ib (CD). */
 	{ 0xC2, 1, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_RET_I, 0, 0, "ret" },
@@ -433,7 +445,7 @@ static const struct i386dec_x87_memory i386dec_x87_memory_map[] = {
 /*
  * The x87 instructions with a register operand (a ModRM byte of C0 and above), by escape byte and run of ModRM bytes.
  *
- * The names follow the meaning of the operation as the manual states it, so that the form with %st as the destination is the one the manual writes ST(0), ST(i) (D8) and the form with %st(i) as the destination is the one it writes ST(i), ST(0) (DC and DE); in particular DC E0+i is FSUBR and DC E8+i is FSUB (and DE E0+i FSUBRP, DE E8+i FSUBP, DC F0+i FDIVR, DC F8+i FDIV, DE F0+i FDIVRP, DE F8+i FDIVP).
+ * The names of the forms with %st(i) as the destination (DC and DE, E0 and above) follow the GNU assembler's AT&T convention, in which the subtract and divide mnemonics of those forms are the reverse of the manual's: DC E0+i is written fsub (the manual's FSUBR ST(i),ST(0)), DC E8+i fsubr (FSUB), DC F0+i fdiv (FDIVR), DC F8+i fdivr (FDIV), and likewise DE E0+i fsubp, DE E8+i fsubrp, DE F0+i fdivp, DE F8+i fdivrp.  The forms with %st as the destination (D8) keep the manual's names.  The text so reads back through the GNU assembler to the same bytes.
  *
  * Values referenced: [SDM2] Appendix A, A.4 "Escape Opcode Instructions" Tables A-7 to A-14 (the register rows), and the pages FADD/FADDP/FIADD (D8 C0+i, DC C0+i, DE C0+i), FMUL (C8), FCOM/FCOMP/FCOMPP (D8 D0+i, D8 D8+i, DE D9), FSUB (D8 E0+i, DC E8+i, DE E8+i), FSUBR (D8 E8+i, DC E0+i, DE E0+i), FDIV (D8 F0+i, DC F8+i, DE F8+i), FDIVR (D8 F8+i, DC F0+i, DE F0+i), FLD ST(i) (D9 C0+i), FXCH (D9 C8+i), FCHS (D9 E0), FABS (D9 E1), FLD1 (D9 E8), FLDZ (D9 EE), FUCOMPP (DA E9), FST/FSTP ST(i) (DD D0+i, D8+i), FUCOM/FUCOMP (DD E0+i, E8+i), FNSTSW AX (DF E0), FUCOMIP (DF E8+i), FCOMIP (DF F0+i).
  */
@@ -455,10 +467,10 @@ static const struct i386dec_x87_register i386dec_x87_register_map[] = {
 	{ 0xDA, 0xE9, 1, I386DEC_X_NONE, "fucompp" },
 	{ 0xDC, 0xC0, 8, I386DEC_X_ST_STI, "fadd" },
 	{ 0xDC, 0xC8, 8, I386DEC_X_ST_STI, "fmul" },
-	{ 0xDC, 0xE0, 8, I386DEC_X_ST_STI, "fsubr" },
-	{ 0xDC, 0xE8, 8, I386DEC_X_ST_STI, "fsub" },
-	{ 0xDC, 0xF0, 8, I386DEC_X_ST_STI, "fdivr" },
-	{ 0xDC, 0xF8, 8, I386DEC_X_ST_STI, "fdiv" },
+	{ 0xDC, 0xE0, 8, I386DEC_X_ST_STI, "fsub" },
+	{ 0xDC, 0xE8, 8, I386DEC_X_ST_STI, "fsubr" },
+	{ 0xDC, 0xF0, 8, I386DEC_X_ST_STI, "fdiv" },
+	{ 0xDC, 0xF8, 8, I386DEC_X_ST_STI, "fdivr" },
 	{ 0xDD, 0xD0, 8, I386DEC_X_ST_I, "fst" },
 	{ 0xDD, 0xD8, 8, I386DEC_X_ST_I, "fstp" },
 	{ 0xDD, 0xE0, 8, I386DEC_X_ST_I, "fucom" },
@@ -466,10 +478,10 @@ static const struct i386dec_x87_register i386dec_x87_register_map[] = {
 	{ 0xDE, 0xC0, 8, I386DEC_X_ST_STI, "faddp" },
 	{ 0xDE, 0xC8, 8, I386DEC_X_ST_STI, "fmulp" },
 	{ 0xDE, 0xD9, 1, I386DEC_X_NONE, "fcompp" },
-	{ 0xDE, 0xE0, 8, I386DEC_X_ST_STI, "fsubrp" },
-	{ 0xDE, 0xE8, 8, I386DEC_X_ST_STI, "fsubp" },
-	{ 0xDE, 0xF0, 8, I386DEC_X_ST_STI, "fdivrp" },
-	{ 0xDE, 0xF8, 8, I386DEC_X_ST_STI, "fdivp" },
+	{ 0xDE, 0xE0, 8, I386DEC_X_ST_STI, "fsubp" },
+	{ 0xDE, 0xE8, 8, I386DEC_X_ST_STI, "fsubrp" },
+	{ 0xDE, 0xF0, 8, I386DEC_X_ST_STI, "fdivp" },
+	{ 0xDE, 0xF8, 8, I386DEC_X_ST_STI, "fdivrp" },
 	{ 0xDF, 0xE0, 1, I386DEC_X_AX, "fnstsw" },
 	{ 0xDF, 0xE8, 8, I386DEC_X_STI_ST, "fucomip" },
 	{ 0xDF, 0xF0, 8, I386DEC_X_STI_ST, "fcomip" }
@@ -485,6 +497,7 @@ static int i386dec_modrm(struct i386dec_state *state);
 static void i386dec_register_text(struct i386dec_state *state, char *buffer, size_t size, unsigned size_bytes, unsigned number);
 static void i386dec_rm_text(struct i386dec_state *state, char *buffer, size_t size, unsigned size_bytes);
 static int i386dec_immediate(struct i386dec_state *state, unsigned count, int is_signed, char *buffer, size_t size);
+static int i386dec_absolute(struct i386dec_state *state, char *buffer, size_t size);
 static int i386dec_relative(struct i386dec_state *state, unsigned count, char *buffer, size_t size);
 static int i386dec_operand_size(const struct i386dec_state *state, const struct i386dec_entry *entry, unsigned *size_bytes);
 static int i386dec_shape_has_modrm(unsigned shape);
@@ -936,6 +949,38 @@ i386dec_immediate(
 }
 
 /*
+ * Reads a 32-bit absolute address (the moffs of A0 to A3) and writes it as a memory operand, with the segment override when there is one: 0, or -1 when it runs past the bytes.
+ *
+ * Values referenced: [SDM2] MOV page (A0 to A3: MOV AL,moffs8; MOV eAX,moffs; the offset is the size of the address, 32 bits here, and the operand-size prefix changes only the size of the data).
+ */
+static int
+i386dec_absolute(
+	struct i386dec_state *state,
+	char *buffer,
+	size_t size)
+{
+	unsigned long value;
+	int status;
+
+	/* Reads the 32-bit offset. */
+	status = i386dec_take(state, 4, &value);
+	if (status != 0)
+		return -1;
+
+	/* Writes the offset as a lone displacement, after the segment override. */
+	buffer[0] = '\0';
+	if (state->segment)
+		i386dec_cat(state, buffer, size, "%gs:");
+	i386dec_cat_signed(state, buffer, size, value, 4);
+
+	/* The segment override is spent on this memory operand. */
+	state->memory_used = 1;
+
+	/* Succeeded: the address is read. */
+	return 0;
+}
+
+/*
  * Reads a relative displacement of count bytes and writes the target as .+N or .-N from the start of the instruction: 0, or -1 when it runs past the bytes.
  *
  * The displacement is relative to the end of the instruction, which is where the displacement ends, so the target from the start is the length plus the displacement.
@@ -1040,6 +1085,9 @@ i386dec_shape_has_modrm(
 	case I386DEC_S_ACC_I:
 	case I386DEC_S_PLUS_R:
 	case I386DEC_S_XCHG_ACC:
+	case I386DEC_S_MOFFS_LOAD:
+	case I386DEC_S_MOFFS_STORE:
+	case I386DEC_S_INT3:
 	case I386DEC_S_MOV_B_IMM:
 	case I386DEC_S_MOV_V_IMM:
 	case I386DEC_S_REL8:
@@ -1265,10 +1313,34 @@ i386dec_operands(
 		break;
 
 	case I386DEC_S_XCHG_ACC:
-		/* The accumulator is written first, then the register of the opcode. */
+		/* The register of the opcode is written first and the accumulator second, as the reg and r/m operands of the long form (87 /r) are, so that both forms read the same. */
+		state->operand_count = 2;
+		i386dec_register_text(state, state->operand[0], I386DEC_OPERAND_SIZE, size_bytes, opcode & 7U);
+		i386dec_register_text(state, state->operand[1], I386DEC_OPERAND_SIZE, size_bytes, 0);
+		break;
+
+	case I386DEC_S_MOFFS_LOAD:
+		/* The absolute address is the source and the accumulator the destination. */
+		state->operand_count = 2;
+		status = i386dec_absolute(state, state->operand[0], I386DEC_OPERAND_SIZE);
+		if (status != 0)
+			return -1;
+		i386dec_register_text(state, state->operand[1], I386DEC_OPERAND_SIZE, size_bytes, 0);
+		break;
+
+	case I386DEC_S_MOFFS_STORE:
+		/* The accumulator is the source and the absolute address the destination. */
 		state->operand_count = 2;
 		i386dec_register_text(state, state->operand[0], I386DEC_OPERAND_SIZE, size_bytes, 0);
-		i386dec_register_text(state, state->operand[1], I386DEC_OPERAND_SIZE, size_bytes, opcode & 7U);
+		status = i386dec_absolute(state, state->operand[1], I386DEC_OPERAND_SIZE);
+		if (status != 0)
+			return -1;
+		break;
+
+	case I386DEC_S_INT3:
+		state->operand_count = 1;
+		state->operand[0][0] = '\0';
+		i386dec_cat(state, state->operand[0], I386DEC_OPERAND_SIZE, "$3");
 		break;
 
 	case I386DEC_S_MOV_B_IMM:
