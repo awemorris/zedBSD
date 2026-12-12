@@ -16,8 +16,11 @@
 #   meson-cross.ini     a Meson cross file, with meson-native.ini
 #   lib/                the shared libraries a program links against
 #
-# The generators are the ones the in-tree external packages use, so the two
-# give the same result.  Nothing here runs unless cross-env is named.
+# The in-tree external packages (userland/packages/external.mk) use this same
+# directory and these same files, so a package and a ports tree see one cross
+# environment.  The root build makes it before those packages
+# (packages-cross-toolchain, mk/userland.mk); nothing else runs it unless
+# cross-env is named.
 #
 
 CROSS_ENV_BUILD := $(abspath $(BUILD))
@@ -26,7 +29,7 @@ CROSS_ENV_LINK_DIR := $(CROSS_ENV_DIR)/lib
 CROSS_ENV_SYSROOT := $(CROSS_ENV_BUILD)/sysroot
 CROSS_ENV_DYNAMIC := $(CROSS_ENV_BUILD)/dynamic
 CROSS_ENV_LLVM_BIN := $(abspath build/llvm/bin)
-CROSS_ENV_TOOLS := $(abspath userland/packages/tools)
+CROSS_ENV_TOOLS := $(abspath mk/tools)
 
 # The target triple of the configured architecture; empty for one that has
 # no cross environment.
@@ -42,18 +45,39 @@ CROSS_ENV_TRIPLE := $(strip \
 CROSS_ENV_LINK_LIBS := libc.so \
 	$(if $(filter x86_64 arm64 riscv64 armv7,$(ARCHITECTURE)),libutil.so)
 
-# Each library is copied only when it changed, so that a rebuilt C library
-# reaches the programs linked later and an unchanged one touches nothing.
-.PHONY: cross-env
+# What says the entry points are current: one stamp for the compiler wrappers
+# and files, and one for the Meson files, which are written after them.
+CROSS_ENV_GEN_CROSS := $(CROSS_ENV_TOOLS)/gen-cross-toolchain.sh
+CROSS_ENV_GEN_MESON := $(CROSS_ENV_TOOLS)/gen-meson-cross.sh
+CROSS_ENV_STAMP := $(CROSS_ENV_DIR)/.zedbsd-cross-toolchain
+CROSS_ENV_MESON_STAMP := $(CROSS_ENV_DIR)/.zedbsd-meson-cross
+
+# The sysroot is made by a make of its own, so its stamp is only current to
+# this make once that has run.  cross-env therefore makes the sysroot first
+# and then asks a new make for the stamps, which reads the stamp of the
+# sysroot as it is by then.
+.PHONY: cross-env cross-env-stamps
 cross-env: sysroot
+	@$(MAKE) --no-print-directory cross-env-stamps
+
+cross-env-stamps: $(CROSS_ENV_MESON_STAMP)
+	@:
+
+# Each library is copied when its source is newer, so that a rebuilt C
+# library reaches the programs linked later; it is an order-only prerequisite
+# of the entry points because a new C library does not make them again.
+$(CROSS_ENV_LINK_DIR)/%.so: $(CROSS_ENV_DYNAMIC)/%.so
+	@mkdir -p '$(CROSS_ENV_LINK_DIR)'
+	cp '$<' '$@.tmp'
+	@mv '$@.tmp' '$@'
+
+$(CROSS_ENV_STAMP): $(CROSS_ENV_GEN_CROSS) $(CROSS_ENV_SYSROOT)/.zedbsd-sysroot-complete \
+	| $(addprefix $(CROSS_ENV_LINK_DIR)/,$(CROSS_ENV_LINK_LIBS))
 	@test -n '$(CROSS_ENV_TRIPLE)' || \
 		{ echo 'cross-env: no cross environment for $(ARCHITECTURE)' >&2; exit 1; }
-	@mkdir -p '$(CROSS_ENV_LINK_DIR)'
-	@set -e; for library in $(CROSS_ENV_LINK_LIBS); do \
-		if ! cmp -s '$(CROSS_ENV_DYNAMIC)/'"$$library" '$(CROSS_ENV_LINK_DIR)/'"$$library"; then \
-			cp '$(CROSS_ENV_DYNAMIC)/'"$$library" '$(CROSS_ENV_LINK_DIR)/'"$$library"'.tmp'; \
-			mv '$(CROSS_ENV_LINK_DIR)/'"$$library"'.tmp' '$(CROSS_ENV_LINK_DIR)/'"$$library"; \
-		fi; \
-	done
-	'$(CROSS_ENV_TOOLS)/gen-cross-toolchain.sh' '$(CROSS_ENV_TRIPLE)' '$(CROSS_ENV_LLVM_BIN)' '$(CROSS_ENV_SYSROOT)' '$(CROSS_ENV_LINK_DIR)' '$(CROSS_ENV_DIR)'
-	'$(CROSS_ENV_TOOLS)/gen-meson-cross.sh' '$(CROSS_ENV_TRIPLE)' '$(CROSS_ENV_DIR)'
+	'$(CROSS_ENV_GEN_CROSS)' '$(CROSS_ENV_TRIPLE)' '$(CROSS_ENV_LLVM_BIN)' '$(CROSS_ENV_SYSROOT)' '$(CROSS_ENV_LINK_DIR)' '$(CROSS_ENV_DIR)'
+	@touch '$@'
+
+$(CROSS_ENV_MESON_STAMP): $(CROSS_ENV_STAMP) $(CROSS_ENV_GEN_MESON)
+	'$(CROSS_ENV_GEN_MESON)' '$(CROSS_ENV_TRIPLE)' '$(CROSS_ENV_DIR)'
+	@touch '$@'

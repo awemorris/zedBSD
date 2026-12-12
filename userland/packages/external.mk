@@ -90,51 +90,28 @@ EXTERNAL_DYNAMIC := $(EXTERNAL_BUILD_DIR)/dynamic
 # One generated set of entry points per configured target: the wrappers, a
 # CMake toolchain file with a platform description, an autoconf cross cache and
 # an environment file.  A package uses these instead of naming compiler flags
-# of its own, so the link contract lives in one place.
-EXTERNAL_CROSS_DIR := $(EXTERNAL_BUILD_DIR)/packages/toolchain
+# of its own, so the link contract lives in one place.  The root build writes
+# them (mk/cross-env.mk) into the build directory's cross/, and a ports tree
+# uses the same files; this file only names them.  A package made on its own
+# needs them made first (`make PLATFORM=... cross-env` in the repository root).
+EXTERNAL_CROSS_DIR := $(EXTERNAL_BUILD_DIR)/cross
 EXTERNAL_CROSS_ENV := $(EXTERNAL_CROSS_DIR)/environment.sh
 EXTERNAL_CROSS_STAMP := $(EXTERNAL_CROSS_DIR)/.zedbsd-cross-toolchain
-EXTERNAL_GEN_CROSS := $(EXTERNAL_TOOLS)/gen-cross-toolchain.sh
-EXTERNAL_CROSS_INPUTS := $(EXTERNAL_GEN_CROSS) $(EXTERNAL_SYSROOT)/.zedbsd-sysroot-complete
 
-# The shared libraries the wrappers link against (BUG-081).  The packages are
-# built once for every build directory, so the libraries they link against
-# are not any one build directory's: they are copies kept beside the
-# wrappers, taken from the build directory being built (from the default
-# one when a package is built on its own).  Only the soname reaches a
-# program, so any build of this tree's libraries serves.  The list is what
-# the packages link: the C library, and libutil (openpty, for OpenSSH),
-# available on the LP64 targets and armv7; a package that links another of this tree's
-# shared libraries adds it here.  A copy is refreshed whenever its source
-# changes, and the copies are order-only prerequisites of the wrappers: they
-# have to exist before a package links, and a new C library does not
-# configure the packages again.
+# The shared libraries the wrappers link against (BUG-081) are copies kept in
+# lib/ beside the wrappers, made by cross-env from the build directory's.
 EXTERNAL_LINK_DIR := $(EXTERNAL_CROSS_DIR)/lib
-EXTERNAL_LINK_LIBS := libc.so $(if $(filter x86_64 arm64 riscv64 armv7,$(ARCHITECTURE)),libutil.so)
-EXTERNAL_LINK_SOURCE := $(if $(TOPLEVEL_BUILD),\
-	$(BUILD)/dynamic,$(EXTERNAL_DYNAMIC))
 
-$(EXTERNAL_LINK_DIR)/%.so: $(EXTERNAL_LINK_SOURCE)/%.so
-	@mkdir -p '$(EXTERNAL_LINK_DIR)'
-	cp '$<' '$@.tmp'
-	@mv '$@.tmp' '$@'
-
-$(EXTERNAL_CROSS_STAMP): $(EXTERNAL_CROSS_INPUTS) \
-	| $(addprefix $(EXTERNAL_LINK_DIR)/,$(EXTERNAL_LINK_LIBS))
-	$(EXTERNAL_GEN_CROSS) '$(EXTERNAL_TRIPLE)' '$(EXTERNAL_LLVM_BIN)' '$(EXTERNAL_SYSROOT)' '$(EXTERNAL_LINK_DIR)' '$(EXTERNAL_CROSS_DIR)'
-	@touch '$@'
-
-.PHONY: packages-cross-toolchain
-packages-cross-toolchain: $(EXTERNAL_CROSS_STAMP)
-	@:
+$(EXTERNAL_CROSS_STAMP):
+	@echo '$(notdir $(CURDIR)): the cross environment is missing: run make cross-env for this platform in $(EXTERNAL_ROOT)' >&2
+	@false
 
 # ---------------------------------------------------------------- Meson
 
 # Meson is given the same wrappers through a cross file, a native file for
 # the programs that run during the build, and a pkg-config that sees only the
-# packages a build declares (gen-meson-cross.sh says why each is the way it
-# is).  They are written beside the other entry points.
-EXTERNAL_GEN_MESON := $(EXTERNAL_TOOLS)/gen-meson-cross.sh
+# packages a build declares (mk/tools/gen-meson-cross.sh says why each is the
+# way it is).  cross-env writes them beside the other entry points.
 EXTERNAL_MESON_CROSS := $(EXTERNAL_CROSS_DIR)/meson-cross.ini
 EXTERNAL_MESON_NATIVE := $(EXTERNAL_CROSS_DIR)/meson-native.ini
 EXTERNAL_PKG_CONFIG := $(EXTERNAL_CROSS_DIR)/bin/zedbsd-pkg-config
@@ -156,14 +133,9 @@ EXTERNAL_HOST_BIN_DIRS :=
 EXTERNAL_EMPTY :=
 EXTERNAL_SPACE := $(EXTERNAL_EMPTY) $(EXTERNAL_EMPTY)
 
-$(EXTERNAL_MESON_STAMP): $(EXTERNAL_CROSS_STAMP) $(EXTERNAL_GEN_MESON)
-	$(EXTERNAL_GEN_MESON) '$(EXTERNAL_TRIPLE)' \
-		'$(EXTERNAL_CROSS_DIR)'
-	@touch '$@'
-
-.PHONY: packages-meson-cross
-packages-meson-cross: $(EXTERNAL_MESON_STAMP)
-	@:
+$(EXTERNAL_MESON_STAMP):
+	@echo '$(notdir $(CURDIR)): the cross environment is missing: run make cross-env for this platform in $(EXTERNAL_ROOT)' >&2
+	@false
 
 # The packages a package builds against, with the packages they build
 # against in turn, each once.  $(1) = package names.  Every external package
