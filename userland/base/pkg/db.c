@@ -17,8 +17,9 @@
  *
  * A record is written whole into a hidden directory next to the others and
  * renamed to its name, so a reader never sees half of one, and a record is
- * removed by renaming it away first.  A name beginning with a dot in the
- * database directory is such a leftover and is not a package.
+ * removed by renaming it away first.  A record is replaced by renaming the
+ * old one aside and the new one into its place.  A name beginning with a
+ * dot in the database directory is such a leftover and is not a package.
  */
 
 #include "pkg.h"
@@ -34,6 +35,7 @@
 /* Where the database is, below the root. */
 #define DB_DIRECTORY		"/var/pkg/db"
 
+static int db_write_hidden(const struct pkg_conf *conf, const char *name, const struct pkg_record *record, char *hidden, size_t capacity);
 static int db_write_files(const char *directory, const struct pkg_record *record);
 static int db_hidden_path(const struct pkg_conf *conf, const char *name, const char *suffix, char *output, size_t capacity);
 static int db_text_has_line(const char *text, const char *line);
@@ -270,6 +272,56 @@ db_load_manifest(
 }
 
 /*
+ * Reads the directories a package's install made, from its +DIRS.
+ *
+ * Each line that is a plain absolute path is added to the list; a line
+ * that is not is passed over, as the removal does, because a damaged
+ * record must not make the tool remove what the record does not name.
+ */
+int
+db_load_dirs(
+	const struct pkg_conf *conf,
+	const char *name,
+	struct pkg_names *dirs)
+{
+	char *text;
+	char *line;
+	char *newline;
+	size_t length;
+	int error;
+
+	/* Reads the file. */
+	error = db_read_file(conf, name, "+DIRS", &text, &length);
+	if (error != 0)
+		return error;
+
+	/* Takes each line that is a plain path. */
+	line = text;
+	while (*line != '\0') {
+		newline = strchr(line, '\n');
+		if (newline != NULL)
+			*newline = '\0';
+		error = pkg_path_plain(line);
+		if (error == 0) {
+			error = pkg_names_add(dirs, line);
+			if (error != 0) {
+				free(text);
+				return error;
+			}
+		}
+		if (newline == NULL)
+			break;
+		line = newline + 1;
+	}
+
+	/* Frees the text. */
+	free(text);
+
+	/* Succeeded: the directories are listed. */
+	return 0;
+}
+
+/*
  * Writes a package's record.
  *
  * The record is made whole under a hidden name and renamed to the
@@ -284,38 +336,15 @@ db_write(
 {
 	char hidden[PKG_PATH_MAX];
 	char final[PKG_PATH_MAX];
-	struct stat status;
 	int error;
 
-	/* Makes sure the database directory is there. */
-	error = pkg_mkdir_p(conf->root, DB_DIRECTORY, NULL);
+	/* Makes the whole record under its hidden name. */
+	error = db_write_hidden(conf, name, record, hidden, sizeof(hidden));
 	if (error != 0)
 		return error;
 
-	/* Names the hidden directory and the final one. */
-	error = db_hidden_path(conf, name, ".tmp", hidden, sizeof(hidden));
-	if (error != 0)
-		return error;
+	/* Names the final directory. */
 	error = db_record_path(conf, name, NULL, final, sizeof(final));
-	if (error != 0)
-		return error;
-
-	/* A hidden directory a failed install left is cleared. */
-	error = lstat(hidden, &status);
-	if (error == 0) {
-		error = pkg_remove_tree(hidden);
-		if (error != 0)
-			return error;
-	}
-
-	/* Makes the hidden directory and writes the record's files in it. */
-	error = mkdir(hidden, 0755);
-	if (error != 0) {
-		error = errno;
-		pkg_error("%s: %s", hidden, strerror(error));
-		return error;
-	}
-	error = db_write_files(hidden, record);
 	if (error != 0) {
 		(void)pkg_remove_tree(hidden);
 		return error;
@@ -331,6 +360,85 @@ db_write(
 	}
 
 	/* Succeeded: the record is written. */
+	return 0;
+}
+
+/*
+ * Replaces a package's record with a new one.
+ *
+ * The new record is made whole under a hidden name first.  The old one is
+ * then renamed aside and the new one renamed into its place; if that
+ * second rename fails the old record is put back, so a failure leaves the
+ * package with the record it had.  Only after the new record is in place
+ * is the old one removed.
+ */
+int
+db_replace(
+	const struct pkg_conf *conf,
+	const char *name,
+	const struct pkg_record *record)
+{
+	char hidden[PKG_PATH_MAX];
+	char final[PKG_PATH_MAX];
+	char previous[PKG_PATH_MAX];
+	struct stat status;
+	int error;
+	int saved;
+
+	/* Makes the whole new record under its hidden name. */
+	error = db_write_hidden(conf, name, record, hidden, sizeof(hidden));
+	if (error != 0)
+		return error;
+
+	/* Names the record and the place the old one is kept. */
+	error = db_record_path(conf, name, NULL, final, sizeof(final));
+	if (error != 0) {
+		(void)pkg_remove_tree(hidden);
+		return error;
+	}
+	error = db_hidden_path(conf, name, ".prev", previous, sizeof(previous));
+	if (error != 0) {
+		(void)pkg_remove_tree(hidden);
+		return error;
+	}
+
+	/* A leftover of an earlier replacement is cleared. */
+	error = lstat(previous, &status);
+	if (error == 0) {
+		error = pkg_remove_tree(previous);
+		if (error != 0) {
+			(void)pkg_remove_tree(hidden);
+			return error;
+		}
+	}
+
+	/* Sets the old record aside. */
+	error = rename(final, previous);
+	if (error != 0) {
+		error = errno;
+		pkg_error("%s: %s", final, strerror(error));
+		(void)pkg_remove_tree(hidden);
+		return error;
+	}
+
+	/* Puts the new record in its place, or the old one back. */
+	error = rename(hidden, final);
+	if (error != 0) {
+		saved = errno;
+		pkg_error("%s: %s", final, strerror(saved));
+		error = rename(previous, final);
+		if (error != 0)
+			pkg_error("%s: the old record could not be put back: %s (it is in %s)", final, strerror(errno), previous);
+		(void)pkg_remove_tree(hidden);
+		return saved;
+	}
+
+	/* The old record is no longer needed; a failure to remove it only leaves a hidden directory. */
+	error = pkg_remove_tree(previous);
+	if (error != 0)
+		pkg_warning("%s: the old record could not be removed", previous);
+
+	/* Succeeded: the new record is the package's. */
 	return 0;
 }
 
@@ -452,6 +560,58 @@ db_dependents(
 	pkg_names_free(&installed);
 
 	/* Succeeded: the dependents are listed. */
+	return 0;
+}
+
+/*
+ * Makes a record whole under its hidden name.
+ *
+ * The hidden directory is ".NAME.tmp" next to the records; one an earlier
+ * failure left is cleared first.  Its path is given back in hidden.
+ */
+static int
+db_write_hidden(
+	const struct pkg_conf *conf,
+	const char *name,
+	const struct pkg_record *record,
+	char *hidden,
+	size_t capacity)
+{
+	struct stat status;
+	int error;
+
+	/* Makes sure the database directory is there. */
+	error = pkg_mkdir_p(conf->root, DB_DIRECTORY, NULL);
+	if (error != 0)
+		return error;
+
+	/* Names the hidden directory. */
+	error = db_hidden_path(conf, name, ".tmp", hidden, capacity);
+	if (error != 0)
+		return error;
+
+	/* A hidden directory a failed install left is cleared. */
+	error = lstat(hidden, &status);
+	if (error == 0) {
+		error = pkg_remove_tree(hidden);
+		if (error != 0)
+			return error;
+	}
+
+	/* Makes the hidden directory and writes the record's files in it. */
+	error = mkdir(hidden, 0755);
+	if (error != 0) {
+		error = errno;
+		pkg_error("%s: %s", hidden, strerror(error));
+		return error;
+	}
+	error = db_write_files(hidden, record);
+	if (error != 0) {
+		(void)pkg_remove_tree(hidden);
+		return error;
+	}
+
+	/* Succeeded: the record is whole under its hidden name. */
 	return 0;
 }
 

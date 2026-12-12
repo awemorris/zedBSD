@@ -10,16 +10,20 @@
  * installed.
  *
  *   pkg [-r ROOT] install [-f] FILE.tar.gz
+ *   pkg [-r ROOT] install [-f] NAME...
  *   pkg [-r ROOT] uninstall [-f] NAME
  *   pkg [-r ROOT] list
+ *   pkg [-r ROOT] search TERM
+ *   pkg [-r ROOT] update [-f] NAME
+ *   pkg [-r ROOT] upgrade [-f]
  *   pkg [-r ROOT] info [-l] NAME
  *   pkg [-r ROOT] which PATH
  *   pkg [-r ROOT] verify [NAME]
  *
  * -r ROOT (or PKG_ROOT) makes every path relative to ROOT, as DESTDIR does
- * for a build, which is how the installer fills a new system.  search,
- * update and upgrade are for the repository and are not written yet.
- * The commands that write need root unless a ROOT was given.
+ * for a build, which is how the installer fills a new system.  install of
+ * a name, search, update and upgrade use the repository (repo.c).  The
+ * commands that write need root unless a ROOT was given.
  */
 
 #include "pkg.h"
@@ -47,7 +51,9 @@ static int main_list(struct pkg_conf *conf, int argc, char **argv);
 static int main_info(struct pkg_conf *conf, int argc, char **argv);
 static int main_which(struct pkg_conf *conf, int argc, char **argv);
 static int main_verify(struct pkg_conf *conf, int argc, char **argv);
-static int main_not_written(struct pkg_conf *conf, int argc, char **argv);
+static int main_search(struct pkg_conf *conf, int argc, char **argv);
+static int main_update(struct pkg_conf *conf, int argc, char **argv);
+static int main_upgrade(struct pkg_conf *conf, int argc, char **argv);
 static int main_flags(int argc, char **argv, const char *allowed, unsigned char *seen, int *first);
 static int main_usage(void);
 static int main_is_local_file(const char *argument);
@@ -55,9 +61,7 @@ static int main_is_local_file(const char *argument);
 /*
  * The commands, looked up by name.
  *
- * The functions are declared above because the table names them.  search,
- * update and upgrade need the repository and answer that they are not
- * written yet.
+ * The functions are declared above because the table names them.
  */
 static const struct pkg_command main_commands[] = {
 	{ "install", main_install, 1 },
@@ -66,9 +70,9 @@ static const struct pkg_command main_commands[] = {
 	{ "info", main_info, 0 },
 	{ "which", main_which, 0 },
 	{ "verify", main_verify, 0 },
-	{ "search", main_not_written, 0 },
-	{ "update", main_not_written, 0 },
-	{ "upgrade", main_not_written, 0 }
+	{ "search", main_search, 0 },
+	{ "update", main_update, 1 },
+	{ "upgrade", main_upgrade, 1 }
 };
 
 /*
@@ -157,7 +161,14 @@ main(
 	return 0;
 }
 
-/* Installs a package from a file. */
+/*
+ * Installs a package from a file, or packages by name from the repository.
+ *
+ * One operand that is a package file's name (see main_is_local_file) is
+ * installed from that file; any other operands are package names, which are
+ * taken from the repository with what they need.  A file and a name are not
+ * given together.
+ */
 static int
 main_install(
 	struct pkg_conf *conf,
@@ -167,27 +178,42 @@ main_install(
 	unsigned char seen[256];
 	int first;
 	int local;
+	int other;
+	int i;
 	int error;
 
-	/* Reads -f and takes the one operand. */
+	/* Reads -f and takes the operands. */
 	error = main_flags(argc, argv, "f", seen, &first);
-	if (error != 0 || argc - first != 1)
+	if (error != 0 || argc - first < 1)
 		return main_usage();
 	conf->force = seen['f'];
 
-	/* A name that is no file would be fetched from the repository, which is not written yet. */
+	/* Sees whether the operands are files or names: each is one or the other. */
 	local = main_is_local_file(argv[first]);
-	if (!local) {
-		pkg_error("%s: repository install is not implemented yet; give the path of a package file", argv[first]);
-		return ENOSYS;
+	for (i = first + 1; i < argc; i++) {
+		other = main_is_local_file(argv[i]);
+		if (other != local)
+			return main_usage();
 	}
 
-	/* Installs the file. */
-	error = install_package(conf, argv[first]);
+	/* A file is installed alone. */
+	if (local) {
+		if (argc - first != 1)
+			return main_usage();
+		error = install_package(conf, argv[first]);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the package is installed. */
+		return 0;
+	}
+
+	/* Names are taken from the repository. */
+	error = repo_install(conf, argv + first, argc - first);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the package is installed. */
+	/* Succeeded: the packages are installed. */
 	return 0;
 }
 
@@ -323,19 +349,81 @@ main_verify(
 	return 0;
 }
 
-/* Answers a command that needs the repository. */
+/* Searches the repository for a word. */
 static int
-main_not_written(
+main_search(
 	struct pkg_conf *conf,
 	int argc,
 	char **argv)
 {
-	(void)conf;
-	(void)argc;
+	unsigned char seen[256];
+	int first;
+	int error;
 
-	/* Says so. */
-	pkg_error("%s: not implemented yet", argv[0]);
-	return ENOSYS;
+	/* Takes the one operand. */
+	error = main_flags(argc, argv, "", seen, &first);
+	if (error != 0 || argc - first != 1)
+		return main_usage();
+
+	/* Searches. */
+	error = query_search(conf, argv[first]);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: something matched. */
+	return 0;
+}
+
+/* Updates one installed package to the repository's version. */
+static int
+main_update(
+	struct pkg_conf *conf,
+	int argc,
+	char **argv)
+{
+	unsigned char seen[256];
+	int first;
+	int error;
+
+	/* Reads -f and takes the one operand. */
+	error = main_flags(argc, argv, "f", seen, &first);
+	if (error != 0 || argc - first != 1)
+		return main_usage();
+	conf->force = seen['f'];
+
+	/* Updates the package. */
+	error = update_package(conf, argv[first]);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the package is up to date. */
+	return 0;
+}
+
+/* Updates every installed package that the repository has a newer version of. */
+static int
+main_upgrade(
+	struct pkg_conf *conf,
+	int argc,
+	char **argv)
+{
+	unsigned char seen[256];
+	int first;
+	int error;
+
+	/* Reads -f; takes no operand. */
+	error = main_flags(argc, argv, "f", seen, &first);
+	if (error != 0 || argc - first != 0)
+		return main_usage();
+	conf->force = seen['f'];
+
+	/* Upgrades. */
+	error = upgrade_all(conf);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every package is up to date. */
+	return 0;
 }
 
 /*
@@ -395,12 +483,15 @@ main_usage(void)
 	/* Writes the command forms. */
 	fputs("usage: pkg [-r root] command [argument ...]\n"
 	      "  pkg install [-f] file.tar.gz   install a package file\n"
+	      "  pkg install [-f] name ...      install packages from the repository\n"
 	      "  pkg uninstall [-f] name        remove a package\n"
 	      "  pkg list                       list the installed packages\n"
+	      "  pkg search term                search the repository\n"
+	      "  pkg update [-f] name           update a package to the repository's version\n"
+	      "  pkg upgrade [-f]               update every package that has a newer version\n"
 	      "  pkg info [-l] name             show a package (-l: its files)\n"
 	      "  pkg which path                 name the package that has a file\n"
-	      "  pkg verify [name]              check installed files against the records\n"
-	      "  pkg search | update | upgrade  (not implemented yet)\n",
+	      "  pkg verify [name]              check installed files against the records\n",
 	      stderr);
 
 	/* A wrong command line exits with 2. */
@@ -410,24 +501,18 @@ main_usage(void)
 /*
  * Tells whether an install argument names a package file.
  *
- * A path that exists is one.  A bare name (no slash and no .tar.gz or .tgz
- * ending) is a package of the repository.  Anything else is a file path,
- * and the install says why it cannot be read.
+ * An argument with a slash, or one that ends in .tar.gz or .tgz, is a file
+ * (write ./name to name a file that has no such ending).  Any other
+ * argument is a package of the repository, whatever files the current
+ * directory has.
  */
 static int
 main_is_local_file(
 	const char *argument)
 {
-	struct stat status;
 	const char *slash;
 	size_t length;
-	int error;
 	int difference;
-
-	/* A file that is there is a local file. */
-	error = stat(argument, &status);
-	if (error == 0)
-		return 1;
 
 	/* A name with a slash is a path. */
 	slash = strchr(argument, '/');

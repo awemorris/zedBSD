@@ -16,6 +16,11 @@
  * (the names of the packages it needs, one a line).  The ports framework
  * writes the same records.
  *
+ * The packages themselves come from a file or from a repository: a
+ * directory (an HTTP(S) or file URL) that holds, for each machine, an INDEX
+ * (one line a package) and the package files the INDEX names with their
+ * sizes and SHA-256 (repo.c).
+ *
  * Every function that touches the file system reports what went wrong on
  * the standard error stream, naming the path, and returns an errno value
  * (0 for success); the callers only pass the value on.
@@ -41,6 +46,11 @@
 #define PKG_PACKAGE_FILE_MAX	0xc0000000U
 #define PKG_ARCHIVE_MAX		0xc0000000U
 
+/* The largest INDEX file, and the most packages and the longest line it may have. */
+#define PKG_INDEX_FILE_MAX	(8U * 1024U * 1024U)
+#define PKG_INDEX_ENTRIES_MAX	16384U
+#define PKG_INDEX_LINE_MAX	4096U
+
 /* The most files one package may name in its manifest. */
 #define PKG_ENTRIES_MAX		(1U << 20)
 
@@ -59,8 +69,19 @@ struct pkg_conf {
 	/* Whether the root was asked for (-r or PKG_ROOT), which lets a user other than root write. */
 	int root_given;
 
-	/* The repository's URL, from /etc/pkg.conf or PKG_REPO (used by the commands that fetch). */
+	/*
+	 * The repository's URL (https://..., http://... or file:///...),
+	 * from the built-in default, /etc/pkg.conf or PKG_REPO.  The index
+	 * of this machine's packages is at REPO/ARCH/INDEX.
+	 */
 	char repo[PKG_PATH_MAX];
+
+	/*
+	 * The program that downloads (FETCH in /etc/pkg.conf), run as
+	 * "PROGRAM -q -o FILE URL".  Empty means /bin/fetch, or
+	 * /usr/bin/fetch where that is where it is.
+	 */
+	char fetch[PKG_PATH_MAX];
 
 	/* The machine and ABI a package must be made for. */
 	char arch[PKG_FIELD_MAX];
@@ -128,6 +149,48 @@ struct pkg_names {
 };
 
 /*
+ * One line of a repository's INDEX: a package the repository has.  The
+ * file is the package's file name in the machine's directory, size and
+ * digest are what the downloaded file must be, and abi is the ABI the
+ * package is made for.
+ */
+struct pkg_index_entry {
+	char name[PKG_NAME_MAX];
+	char version[PKG_VERSION_MAX];
+	char origin[PKG_FIELD_MAX];
+	char comment[PKG_FIELD_MAX];
+	char depends[PKG_DEPENDS_MAX];
+	char file[PKG_FIELD_MAX];
+	char abi[PKG_FIELD_MAX];
+	uint64_t size;
+	uint8_t digest[32];
+};
+
+/* A repository's INDEX read into memory, one entry for each package name. */
+struct pkg_index {
+	struct pkg_index_entry *entry;
+	size_t count;
+	size_t capacity;
+};
+
+/*
+ * How an install is made: where the package came from, and whether it
+ * replaces the installed version of the same package.  A request that
+ * names the package it expects refuses a file that is another one.
+ */
+struct install_request {
+	/* The text of +SOURCE, or NULL for the package's own origin or file. */
+	const char *source;
+
+	/* The name and version the file must be (the INDEX's), or NULL for no check. */
+	const char *expect_name;
+	const char *expect_version;
+
+	/* Whether the package is the new version of an installed one. */
+	int replace;
+};
+
+/*
  * What a record holds, as text: the package's +META and +MANIFEST are
  * kept as the package gave them, the others are made by the install.
  */
@@ -171,6 +234,9 @@ int conf_require_writer(const struct pkg_conf *conf);
 int meta_parse(const char *text, size_t length, struct pkg_meta *meta);
 int meta_format(const struct pkg_meta *meta, char *output, size_t capacity, size_t *length);
 int meta_next_depend(const char **cursor, char *name, size_t capacity);
+int meta_index_parse(const char *text, size_t length, struct pkg_index *index);
+void meta_index_free(struct pkg_index *index);
+const struct pkg_index_entry *meta_index_find(const struct pkg_index *index, const char *name);
 int version_compare(const char *first, const char *second);
 
 /* manifest.c */
@@ -187,7 +253,9 @@ int db_list(const struct pkg_conf *conf, struct pkg_names *names);
 int db_read_file(const struct pkg_conf *conf, const char *name, const char *file, char **text, size_t *length);
 int db_load_meta(const struct pkg_conf *conf, const char *name, struct pkg_meta *meta);
 int db_load_manifest(const struct pkg_conf *conf, const char *name, struct pkg_manifest *manifest);
+int db_load_dirs(const struct pkg_conf *conf, const char *name, struct pkg_names *dirs);
 int db_write(const struct pkg_conf *conf, const char *name, const struct pkg_record *record);
+int db_replace(const struct pkg_conf *conf, const char *name, const struct pkg_record *record);
 int db_remove(const struct pkg_conf *conf, const char *name);
 int db_dependents(const struct pkg_conf *conf, const char *name, struct pkg_names *dependents);
 
@@ -196,13 +264,25 @@ int archive_load(const char *path, uint8_t **archive, size_t *length);
 
 /* install.c */
 int install_package(const struct pkg_conf *conf, const char *file);
+int install_package_as(const struct pkg_conf *conf, const char *file, const struct install_request *request);
 
 /* remove.c */
 int uninstall_package(const struct pkg_conf *conf, const char *name);
+unsigned remove_entry(const struct pkg_conf *conf, const char *name, const struct pkg_entry *entry);
+
+/* repo.c */
+int repo_load_index(const struct pkg_conf *conf, struct pkg_index *index);
+int repo_fetch_package(const struct pkg_conf *conf, const struct pkg_index_entry *entry, char *path, size_t capacity);
+
+/* update.c */
+int repo_install(const struct pkg_conf *conf, char **names, int count);
+int update_package(const struct pkg_conf *conf, const char *name);
+int upgrade_all(const struct pkg_conf *conf);
 
 /* query.c */
 int query_list(const struct pkg_conf *conf);
 int query_info(const struct pkg_conf *conf, const char *name, int files);
+int query_search(const struct pkg_conf *conf, const char *term);
 int query_which(const struct pkg_conf *conf, const char *path);
 int query_verify(const struct pkg_conf *conf, const char *name);
 
