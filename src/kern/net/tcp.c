@@ -54,6 +54,7 @@
 #include "kern/uaccess.h"
 #include "internal.h"
 #include "ipv6.h"
+#include "tcp-cookie.h"
 #include "tcp-cubic.h"
 #include "wire.h"
 #include <kern/kcrt.h>
@@ -271,6 +272,9 @@
 #define TCP_OPTION_SACK 5U
 #define TCP_OPTION_TIMESTAMP 8U
 
+/* The most bytes of options a header holds (its data offset of 15 words less the fixed 5; RFC 9293 section 3.1). */
+#define TCP_OPTIONS_MAX 40U
+
 /*
  * The timestamps option (RFC 7323 section 3): kind 8 with a length of 10,
  * TSval and TSecr.  This end sends it after two NOPs (the section's
@@ -473,6 +477,30 @@ struct tcp_segment_addresses {
 	struct in6_addr source6;
 	struct in6_addr destination6;
 	unsigned ifindex;
+};
+
+/*
+ * What a SYN that came to a listener offers, as tcp_segment_input reads
+ * it for tcp_passive_syn: the peer's initial sequence number, its maximum
+ * segment size (0: none offered), its window scale (-1: none), whether it
+ * offers SACK and timestamps (and its TSval), what it asks of ECN
+ * (TCP_ECN_OFFER_FIELD_SHIFT), whether it carries the Fast Open option
+ * (fastopen) with a cookie of cookie_length bytes (0: a request for one),
+ * and the bytes of data after its header_length bytes of header.
+ */
+struct tcp_syn_offer {
+	uint32_t sequence;
+	uint32_t mss;
+	int wscale;
+	int sack;
+	int timestamps;
+	uint32_t timestamp;
+	unsigned ecn;
+	int fastopen;
+	uint8_t cookie_length;
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	size_t header_length;
+	size_t data_length;
 };
 
 /*
@@ -712,9 +740,54 @@ enum tcp_drain {
 #define TCP_ISN_CLOCK_US 4U
 #define TCP_ISN_KEY_BYTES 32U
 
-/* The uses of the four-tuple's keyed hash (tcp_tuple_hash): the initial sequence number, the timestamps' offset. */
+/*
+ * The uses of the four-tuple's keyed hash (tcp_tuple_hash): the initial
+ * sequence number, the timestamps' offset, and a SYN cookie's hash
+ * (tcp-cookie.c), which follows the same key and four-tuple.
+ */
 #define TCP_TUPLE_HASH_ISN 0U
 #define TCP_TUPLE_HASH_TIMESTAMP 1U
+#define TCP_TUPLE_HASH_COOKIE 2U
+
+/* The most bytes of a four-tuple as tcp_tuple_layout lays it out: the family, two IPv6 addresses and two ports. */
+#define TCP_TUPLE_BYTES (1U + 16U + 2U + 16U + 2U)
+
+/*
+ * The Fast Open option (RFC 7413 section 4.1.1): kind 34, its length 2 for
+ * a request and 6 to 18 (even) with a cookie of 4 to 16 bytes.  This end's
+ * cookies are 8 bytes, SipHash-2-4's output; the option goes after two
+ * NOPs, 12 bytes with a cookie of 8 and 4 for a request.
+ *
+ * Values referenced: RFC 7413 section 4.1.1 (kind 34, the lengths);
+ * FreeBSD 15.0-RELEASE sys/netinet/tcp_fastopen.h
+ * (TCP_FASTOPEN_COOKIE_LEN 8).
+ */
+#define TCP_OPTION_FASTOPEN 34U
+#define TCP_FASTOPEN_COOKIE_BYTES 8U
+
+/*
+ * Fast Open's keeping of keys and paths: a server's key is replaced every
+ * TCP_FASTOPEN_KEY_PERIOD_MS, the one before still checking cookies for a
+ * period; a client's cache holds TCP_FASTOPEN_CACHE_SIZE servers, and a
+ * path whose Fast Open failed goes without it for
+ * TCP_FASTOPEN_DISABLE_MS.  At most TCP_FASTOPEN_PENDING_MAX connections
+ * opened with SYN data wait for their handshake at once (RFC 7413 section
+ * 4.2's PendingFastOpenRequests, here for the whole system); more go as
+ * plain handshakes.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE sys/netinet/tcp_fastopen.c
+ * (net.inet.tcp.fastopen.autokey 120 seconds, TCP_FASTOPEN_MAX_KEYS 2,
+ * TCP_FASTOPEN_PATH_DISABLE_TIME_DEFAULT 900 seconds, the pending limit of
+ * half the listen queue).
+ */
+#define TCP_FASTOPEN_KEY_PERIOD_MS 120000U
+#define TCP_FASTOPEN_CACHE_SIZE 16U
+#define TCP_FASTOPEN_DISABLE_MS 900000U
+#define TCP_FASTOPEN_PENDING_MAX (TCP_LISTEN_BACKLOG_MAX / 2U)
+
+/* The data a client's SYN carries without a segment size from its cache (RFC 7413 section 4.1.3: IPv4's and IPv6's defaults). */
+#define TCP_FASTOPEN_MSS_DEFAULT 536U
+#define TCP_FASTOPEN_MSS_DEFAULT6 1220U
 
 /* How a reset that came in is taken (RFC 5961 section 3.2). */
 enum tcp_reset_check {
@@ -766,7 +839,11 @@ enum tcp_refusal {
 #define CONFIG_TCP_KEEPALIVE_COUNT 9U
 #endif
 
-#define TCP_LISTEN_BACKLOG_MAX 16U
+/*
+ * The most connections a listener holds for accept(2), half-open and
+ * established together (listen(2)'s backlog is cut to it).
+ */
+#define TCP_LISTEN_BACKLOG_MAX 128U
 
 /*
  * The number of sockets the retransmission timer snapshots on its own
@@ -863,6 +940,64 @@ static unsigned tcp_pmtud_blackhole_enabled = 1U;
  * (V_tcp_do_ecn: the default 2).
  */
 static unsigned tcp_ecn_mode = TCP_ECN_ACCEPT;
+
+/*
+ * When a listener answers a SYN with a SYN cookie (net.tcp.syncookies,
+ * TCP_SYNCOOKIES_*: by default once its half-open connections fill its
+ * backlog); read as tcp_rack_enabled.
+ */
+static unsigned tcp_syncookies_mode = TCP_SYNCOOKIES_ON;
+
+/*
+ * Which sides may use Fast Open (net.tcp.fastopen, TCP_FASTOPEN_CLIENT and
+ * TCP_FASTOPEN_SERVER; neither by default); read as tcp_rack_enabled.
+ */
+static unsigned tcp_fastopen_mode = 0U;
+
+/*
+ * A server's Fast Open keys (RFC 7413 section 4.1.2): tcp_fastopen_keys[0]
+ * makes the cookies given now, tcp_fastopen_keys[1], the one it replaced,
+ * still checks them, tcp_fastopen_key_count says how many of the two are
+ * made (0 until the first SYN that asks for Fast Open), and
+ * tcp_fastopen_key_ticks is when the current one was made.  Under
+ * tcp_fastopen_lock.
+ */
+static uint8_t tcp_fastopen_keys[2][TCP_SIPHASH_KEY_BYTES];
+static unsigned tcp_fastopen_key_count;
+static uint64_t tcp_fastopen_key_ticks;
+
+/*
+ * One server a client knows for Fast Open: its address and port (family 0:
+ * the entry is free), the cookie it gave (cookie_length 0: none) and its
+ * segment size, when the entry was last used, and until when Fast Open to
+ * it is not tried (0: it is), after a SYN with data went unanswered or
+ * unacknowledged (RFC 7413 section 4.1.3.1).
+ */
+struct tcp_fastopen_server {
+	unsigned family;
+	uint32_t address;
+	struct in6_addr address6;
+	uint16_t port;
+	uint8_t cookie_length;
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	uint32_t mss;
+	uint64_t used_ticks;
+	uint64_t disabled_until;
+};
+
+/* The client's cache of servers, the least recently used replaced first; under tcp_fastopen_lock. */
+static struct tcp_fastopen_server tcp_fastopen_cache[TCP_FASTOPEN_CACHE_SIZE];
+
+/* The lock of Fast Open's keys and cache, a leaf lock never taken under a socket lock. */
+static struct spinlock tcp_fastopen_lock;
+
+/*
+ * The connections opened with SYN data whose handshake is not complete
+ * (each with tfo_pending set), within TCP_FASTOPEN_PENDING_MAX.  A child
+ * takes a place by compare and exchange and gives it back when the
+ * handshake ends or the socket is freed.  No lock guards it.
+ */
+static atomic_uint_t tcp_fastopen_pending;
 
 #if CONFIG_TCP_TEST_LOSS
 /*
@@ -964,6 +1099,9 @@ static int tcp_sequence_at_or_before(uint32_t left, uint32_t right);
 static uint32_t tcp_initial_sequence(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_tuple_hash(const struct tcp_endpoint *endpoint, uint8_t use);
 static const uint8_t * tcp_isn_key(void);
+static size_t tcp_tuple_layout(const struct tcp_endpoint *endpoint, uint8_t tuple[TCP_TUPLE_BYTES]);
+static size_t tcp_segment_tuple(const struct tcp_segment_addresses *addresses, uint16_t local_port, uint16_t remote_port, uint8_t tuple[TCP_TUPLE_BYTES]);
+static uint32_t tcp_tuple_bytes_hash(const uint8_t *tuple, size_t length, uint8_t use);
 static void tcp_isn_key_init(void);
 static void tcp_connect_source(struct tcp_endpoint *endpoint);
 static int tcp_abort_resets(enum tcp_state state);
@@ -999,6 +1137,7 @@ static uint32_t tcp_initial_window(uint32_t mss);
 static void tcp_start_sending(struct tcp_endpoint *endpoint, uint32_t offered_mss);
 static uint32_t tcp_device_mss(const struct net_device *device, int ipv6, int local);
 static uint32_t tcp_path_mss(struct tcp_endpoint *endpoint, struct net_device *device, int ipv6);
+static uint32_t tcp_path_mss_to(struct net_device *device, int ipv6, uint32_t remote, const struct in6_addr *remote6, unsigned user_mss);
 static int tcp_copy_is_jumbo(const struct packet_buf *packet);
 static uint32_t tcp_receive_mss(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_segment_size_locked(const struct tcp_endpoint *endpoint);
@@ -1157,7 +1296,27 @@ static int tcp_keepalive_get(struct tcp_endpoint *endpoint, int option);
 static struct tcp_endpoint * tcp_lookup(const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_connection_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_listener_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t destination_port);
-static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint32_t sequence, uint32_t offered_mss, int offered_wscale, int offered_sack, int offered_timestamps, uint32_t timestamp, unsigned ecn_offer);
+static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, const struct tcp_syn_offer *offer, struct packet_buf **packet);
+static void tcp_child_inherit_locked(struct tcp_endpoint *child, struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, const struct tcp_syn_offer *offer);
+static int tcp_fastopen_option(const struct tcp_wire *tcp, size_t header_length, uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN], uint8_t *cookie_length);
+static int tcp_fastopen_set(struct tcp_endpoint *endpoint, const void *value, socklen_t length);
+static int tcp_fastopen_cache_lookup(struct tcp_endpoint *endpoint, uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN], uint8_t *cookie_length, uint32_t *mss);
+static void tcp_fastopen_cache_update(struct tcp_endpoint *endpoint, const uint8_t *cookie, uint8_t cookie_length, uint32_t mss, int disable);
+static struct tcp_fastopen_server * tcp_fastopen_cache_find_locked(struct tcp_endpoint *endpoint);
+static ssize_t tcp_fastopen_sendto(struct tcp_endpoint *endpoint, const void *buffer, size_t length, int flags, const struct sockaddr *address, socklen_t address_length);
+static int tcp_connect_start(struct tcp_endpoint *endpoint, const struct sockaddr *address, socklen_t length, const void *data, size_t data_length, uint32_t *started);
+static uint32_t tcp_fastopen_own_mss(struct tcp_endpoint *endpoint);
+static void tcp_fastopen_unsend_locked(struct tcp_endpoint *endpoint);
+static int tcp_fastopen_server_cookie(const struct tcp_segment_addresses *addresses, const struct tcp_syn_offer *offer, uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES]);
+static void tcp_fastopen_address_cookie(const uint8_t key[TCP_SIPHASH_KEY_BYTES], const struct tcp_segment_addresses *addresses, uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES]);
+static int tcp_fastopen_pending_take(void);
+static void tcp_fastopen_pending_give_locked(struct tcp_endpoint *endpoint);
+static uint32_t tcp_syncookie_count_now(void);
+static uint32_t tcp_syncookie_window(struct tcp_endpoint *listener);
+static int tcp_syncookie_route(const struct tcp_segment_addresses *addresses, struct tcp_endpoint *listener, struct net_device **device, uint32_t *mss);
+static void tcp_syncookie_send(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, const struct tcp_syn_offer *offer);
+static unsigned tcp_syncookie_ecn(const struct tcp_syn_offer *offer, uint8_t *flags, int *ae);
+static int tcp_syncookie_ack(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, const struct tcp_wire *segment, size_t header_length, struct packet_buf **packet, unsigned ace);
 static void tcp_child_addresses(struct tcp_endpoint *child, const struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses);
 static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
@@ -1278,6 +1437,7 @@ tcp_init(
 	spin_init(&tcp_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "TCP socket registry");
 	spin_init(&tcp_ack_lock, LOCK_RANK_NETWORK, "TCP delayed acknowledgements");
+	spin_init(&tcp_fastopen_lock, LOCK_RANK_NETWORK, "TCP Fast Open");
 	tcp_ack_head = NULL;
 #if CONFIG_TCP_TEST_LOSS
 	spin_init(&tcp_test_loss_lock, LOCK_RANK_NETWORK, "TCP test loss");
@@ -2006,6 +2166,14 @@ tcp_timer_run(
 		sequence = oldest->sequence;
 		flags = oldest->flags;
 		length = oldest->length;
+
+		/*
+		 * A SYN with Fast Open's data goes again without it, and without
+		 * the option (RFC 7413 section 4.2.2): the data follows the
+		 * handshake, which acknowledges the SYN alone.
+		 */
+		if ((flags & TCP_SYN) != 0)
+			length = 0;
 		if (length > sizeof(tcp_timer_payload)) {
 			tcp_retransmit_reset(endpoint, &discard);
 			endpoint->tcp.state = TCP_CLOSED;
@@ -2777,10 +2945,22 @@ tcp_setsockopt(
 		irq = spin_lock_irqsave(&socket->lock);
 
 		tcp_cc_set_locked(endpoint, cc);
+		endpoint->tcp.cc_chosen = 1;
 
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Succeeded: the connection uses it. */
+		return 0;
+	}
+
+	/* TCP_FASTOPEN: an int, or a struct tcp_fastopen with a key shared with the server. */
+	if (option == TCP_FASTOPEN) {
+		endpoint = tcp_endpoint(socket);
+		error = tcp_fastopen_set(endpoint, value, length);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: Fast Open is on or off for the socket. */
 		return 0;
 	}
 
@@ -2931,6 +3111,27 @@ tcp_getsockopt(
 		*length = sizeof(enabled);
 
 		/* Succeeded: the value is given. */
+		return 0;
+	}
+
+	/* TCP_FASTOPEN: an int, 1 while it is on (and on an accepted connection whose SYN carried the option). */
+	if (option == TCP_FASTOPEN) {
+		endpoint = tcp_endpoint(socket);
+		if (value == NULL || length == NULL || *length < sizeof(int))
+			return EINVAL;
+
+		/* Samples the socket's switch. */
+		irq = spin_lock_irqsave(&socket->lock);
+
+		enabled = endpoint->tcp.tfo_on != 0;
+
+		spin_unlock_irqrestore(&socket->lock, irq);
+
+		/* Gives it as an int. */
+		kern_memcpy(value, &enabled, sizeof(enabled));
+		*length = (socklen_t)sizeof(enabled);
+
+		/* Succeeded: the switch is given. */
 		return 0;
 	}
 
@@ -3103,7 +3304,12 @@ tcp_listener_remove(
 	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 }
 
-/* Moves a child whose handshake completed to its listener's accept queue. */
+/*
+ * Moves a child from its listener's half-open queue to its accept queue:
+ * when its handshake completed, or, for a Fast Open child that took its
+ * SYN's data, at once.  A child no longer half-open (that Fast Open child
+ * at its handshake's end) stays where it is.
+ */
 static void
 tcp_listener_established(
 	struct tcp_endpoint *child)
@@ -3111,6 +3317,7 @@ tcp_listener_established(
 	struct tcp_endpoint *listener;
 	struct tcp_socket **link;
 	unsigned long irq;
+	int found;
 
 	/* Ignores a child without a listener. */
 	if (child == NULL || child->tcp.listener == NULL)
@@ -3119,14 +3326,22 @@ tcp_listener_established(
 	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
 
 	/* Unlinks the child from the half-open queue. */
+	found = 0;
 	for (link = &listener->tcp.half_open_head; *link != NULL;
 	     link = &(*link)->queue_next) {
 		if (*link == &child->tcp) {
 			*link = child->tcp.queue_next;
 			if (listener->tcp.half_open_count != 0)
 				listener->tcp.half_open_count--;
+			found = 1;
 			break;
 		}
+	}
+
+	/* One already on the accept queue, or accepted, stays. */
+	if (!found) {
+		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+		return;
 	}
 
 	/* Appends it to the accept queue and wakes the acceptors. */
@@ -4014,6 +4229,15 @@ tcp_stats_fill_locked(
 	entry->ce_delivered = counters->ce_delivered;
 	entry->cwr_out = counters->cwr_out;
 	entry->ecn_cuts = counters->ecn_cuts;
+
+	/* SYN cookies (a listener's) and Fast Open (a connection's) (version 4). */
+	entry->features |= TCP_STATS_HAVE_SYNCOOKIES | TCP_STATS_HAVE_FASTOPEN;
+	entry->syncookies_sent = counters->syncookies_sent;
+	entry->syncookies_accepted = counters->syncookies_accepted;
+	entry->syncookies_refused = counters->syncookies_refused;
+	entry->fastopen_cookies_sent = counters->fastopen_cookies_sent;
+	entry->fastopen_data_accepted = counters->fastopen_data_accepted;
+	entry->fastopen_fallbacks = counters->fastopen_fallbacks;
 }
 
 /*
@@ -4150,6 +4374,10 @@ tcp_info_fill_locked(
 	 */
 	if (tcp->ecn_on != TCP_ECN_STATE_NONE)
 		info->tcpi_options |= TCPI_OPT_ECN;
+
+	/* Fast Open, while TCP_FASTOPEN is on (as FreeBSD reports TF_FASTOPEN). */
+	if (tcp->tfo_on != 0)
+		info->tcpi_options |= TCPI_OPT_TFO;
 	info->tcpi_received_ce = (uint32_t)tcp->counters.ce_in;
 	info->tcpi_delivered_ce = (uint32_t)tcp->counters.ce_delivered;
 	if (tcp->ecn_on == TCP_ECN_STATE_ACCURATE) {
@@ -4264,6 +4492,8 @@ tcp_output_segment(
 	uint32_t sent_e0b;
 	uint32_t sent_e1b;
 	uint32_t sent_ceb;
+	size_t fastopen;
+	size_t pad;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -4292,6 +4522,20 @@ tcp_output_segment(
 		options += 4U;
 	if ((flags & TCP_SYN) != 0 && endpoint->tcp.wscale_offered != 0)
 		options += 4U;
+
+	/*
+	 * Fast Open's option (RFC 7413 section 4.1.1) on a first SYN or
+	 * SYN-ACK, never a resent one (section 4.2.1): a client's cookie or
+	 * request, a server's child's cookie for the client, after NOPs that
+	 * bring it to a word.  It goes only where it fits beside the others.
+	 */
+	fastopen = 0;
+	if ((flags & TCP_SYN) != 0 && endpoint->tcp.tfo_option != 0 && endpoint->tcp.syn_timed_out == 0) {
+		fastopen = (2U + endpoint->tcp.tfo_cookie_length + 3U) & ~(size_t)3U;
+		if (options + fastopen > TCP_OPTIONS_MAX)
+			fastopen = 0;
+		options += fastopen;
+	}
 
 	/*
 	 * A segment without data that acknowledges (not a SYN or a reset)
@@ -4514,6 +4758,17 @@ tcp_output_segment(
 			option[at + 2U] = 3U;
 			option[at + 3U] = endpoint->tcp.receive_wscale;
 			at += 4U;
+		}
+
+		/* Then Fast Open's: the NOPs in front, kind 34, its length, and the cookie (none in a request). */
+		if (fastopen != 0) {
+			pad = fastopen - (2U + endpoint->tcp.tfo_cookie_length);
+			for (index = 0; index < pad; index++)
+				option[at + index] = TCP_OPTION_NOP;
+			option[at + pad] = TCP_OPTION_FASTOPEN;
+			option[at + pad + 1U] = (uint8_t)(2U + endpoint->tcp.tfo_cookie_length);
+			kern_memcpy(&option[at + pad + 2U], endpoint->tcp.tfo_cookie, endpoint->tcp.tfo_cookie_length);
+			at += fastopen;
 		}
 	}
 
@@ -4938,18 +5193,32 @@ tcp_tuple_hash(
 	const struct tcp_endpoint *endpoint,
 	uint8_t use)
 {
-	struct blake2s_state hash;
-	uint8_t digest[BLAKE2S_DIGEST_BYTES];
-	uint8_t tuple[1U + 16U + 2U + 16U + 2U];
-	const uint8_t *key;
+	uint8_t tuple[TCP_TUPLE_BYTES];
 	uint32_t value;
+	size_t length;
+
+	/* Lays out the four-tuple, then hashes it. */
+	length = tcp_tuple_layout(endpoint, tuple);
+	value = tcp_tuple_bytes_hash(tuple, length, use);
+
+	/* Succeeded: the hash. */
+	return value;
+}
+
+/*
+ * Lays out a connection's four-tuple for its keyed hashes: the family,
+ * then this end's address and port, then the peer's, each in network
+ * byte order.  Gives its length.
+ */
+static size_t
+tcp_tuple_layout(
+	const struct tcp_endpoint *endpoint,
+	uint8_t tuple[TCP_TUPLE_BYTES])
+{
 	size_t length;
 	int ipv6;
 
-	/*
-	 * Lays out the four-tuple: the family, then this end's address and
-	 * port, then the peer's, each in network byte order.
-	 */
+	/* IPv6's addresses, or IPv4's (an IPv4-mapped connection's too). */
 	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
 	length = 0;
 	if (ipv6) {
@@ -4975,6 +5244,71 @@ tcp_tuple_hash(
 		wire_put16(&tuple[length], endpoint->tcp.inet.remote_port);
 		length += 2U;
 	}
+
+	/* Succeeded: the length laid out. */
+	return length;
+}
+
+/*
+ * Lays out the four-tuple of a segment that came to a listener, as
+ * tcp_tuple_layout lays out that of the connection it would make: the
+ * address the segment came to is this end's.  Gives its length.
+ */
+static size_t
+tcp_segment_tuple(
+	const struct tcp_segment_addresses *addresses,
+	uint16_t local_port,
+	uint16_t remote_port,
+	uint8_t tuple[TCP_TUPLE_BYTES])
+{
+	size_t length;
+
+	/* IPv6's addresses, or IPv4's (one to an IPv6 listener makes an IPv4-mapped child, laid out as IPv4). */
+	length = 0;
+	if (addresses->family == AF_INET6) {
+		tuple[length] = 6U;
+		length++;
+		kern_memcpy(&tuple[length], addresses->destination6.s6_addr, 16U);
+		length += 16U;
+		wire_put16(&tuple[length], local_port);
+		length += 2U;
+		kern_memcpy(&tuple[length], addresses->source6.s6_addr, 16U);
+		length += 16U;
+		wire_put16(&tuple[length], remote_port);
+		length += 2U;
+	} else {
+		tuple[length] = 4U;
+		length++;
+		wire_put32(&tuple[length], addresses->destination);
+		length += 4U;
+		wire_put16(&tuple[length], local_port);
+		length += 2U;
+		wire_put32(&tuple[length], addresses->source);
+		length += 4U;
+		wire_put16(&tuple[length], remote_port);
+		length += 2U;
+	}
+
+	/* Succeeded: the length laid out. */
+	return length;
+}
+
+/*
+ * Hashes a four-tuple laid out: BLAKE2s-256 of the secret key, the
+ * four-tuple, and the use when it is not the initial sequence number's;
+ * BLAKE2s has no length extension, so the hash of a secret prefix serves
+ * as a keyed function.  Gives its first 32 bits.
+ */
+static uint32_t
+tcp_tuple_bytes_hash(
+	const uint8_t *tuple,
+	size_t length,
+	uint8_t use)
+{
+	struct blake2s_state hash;
+	uint8_t digest[BLAKE2S_DIGEST_BYTES];
+	const uint8_t *key;
+	uint32_t value;
 
 	/* Hashes the secret key, the four-tuple, and the use when it is not the initial sequence number's. */
 	key = tcp_isn_key();
@@ -6623,10 +6957,35 @@ tcp_path_mss(
 	struct net_device *device,
 	int ipv6)
 {
+	unsigned user_mss;
+	uint32_t limit;
+
+	/* The path to the peer, within TCP_MAXSEG. */
+	user_mss = atomic_load_acquire(&endpoint->tcp.user_mss);
+	limit = tcp_path_mss_to(device, ipv6, endpoint->tcp.inet.remote_address, &endpoint->tcp.inet.remote6, user_mss);
+
+	/* Succeeded: the path's segment size. */
+	return limit;
+}
+
+/*
+ * Gives the largest payload a segment to a peer carries, through the
+ * device that reaches it: the device's, Ethernet's through an IPv4
+ * gateway, the path's MTU, and no more than user_mss (TCP_MAXSEG; 0:
+ * none).  A listener's SYN cookie, which has no connection yet, takes it
+ * from the segment's addresses.
+ */
+static uint32_t
+tcp_path_mss_to(
+	struct net_device *device,
+	int ipv6,
+	uint32_t remote,
+	const struct in6_addr *remote6,
+	unsigned user_mss)
+{
 	struct net_route route;
 	struct in6_addr chosen;
 	unsigned path_mtu;
-	unsigned user_mss;
 	uint32_t limit;
 	int gateway;
 	int local;
@@ -6634,22 +6993,21 @@ tcp_path_mss(
 
 	/* Over IPv6: the device's, and the path's. */
 	if (ipv6) {
-		local = in6_is_loopback(&endpoint->tcp.inet.remote6) ||
-		    ipv6_address_is_local(&endpoint->tcp.inet.remote6);
+		local = in6_is_loopback(remote6) || ipv6_address_is_local(remote6);
 		limit = tcp_device_mss(device, 1, local);
 		if (device == NULL && !local)
 			limit = TCP_SEGMENT_MAX_JUMBO;
 		path_mtu = 0;
-		error = ipv6_route_source(device, &endpoint->tcp.inet.remote6, &chosen, &path_mtu);
+		error = ipv6_route_source(device, remote6, &chosen, &path_mtu);
 		if (error == 0 && path_mtu > TCP_HEADERS6 && path_mtu - TCP_HEADERS6 < limit)
 			limit = path_mtu - TCP_HEADERS6;
 	} else {
 		/* Over IPv4: the device's, Ethernet's through a gateway, and the path's. */
-		local = inet_address_is_local(endpoint->tcp.inet.remote_address);
+		local = inet_address_is_local(remote);
 		limit = tcp_device_mss(device, 0, local);
 		if (!local && limit > TCP_GATEWAY_MSS) {
 			gateway = 0;
-			error = route_lookup_ref(endpoint->tcp.inet.remote_address, &route);
+			error = route_lookup_ref(remote, &route);
 			if (error == 0) {
 				gateway = route.gateway != 0;
 				route_release(&route);
@@ -6660,14 +7018,13 @@ tcp_path_mss(
 				limit = TCP_GATEWAY_MSS;
 		}
 		if (!local) {
-			path_mtu = icmp_path_mtu(endpoint->tcp.inet.remote_address, limit + TCP_HEADERS);
+			path_mtu = icmp_path_mtu(remote, limit + TCP_HEADERS);
 			if (path_mtu > TCP_HEADERS && path_mtu - TCP_HEADERS < limit)
 				limit = path_mtu - TCP_HEADERS;
 		}
 	}
 
 	/* No more than TCP_MAXSEG lets it be. */
-	user_mss = atomic_load_acquire(&endpoint->tcp.user_mss);
 	if (user_mss != 0 && user_mss < limit)
 		limit = user_mss;
 
@@ -9837,63 +10194,42 @@ tcp_accept(
 	return 0;
 }
 
-/* Starts or resumes an active connection to a peer. */
+/*
+ * Starts an active open: records the peer, takes a local port, sets the
+ * connection's options and sends the SYN, with Fast Open's request or
+ * cookie when the socket set TCP_FASTOPEN, and up to data_length bytes of
+ * data in it when a cookie lets them go (tcp_fastopen_sendto).  Gives the
+ * attempt's generation in *started.
+ */
 static int
-tcp_connect(
-	struct socket *socket,
+tcp_connect_start(
+	struct tcp_endpoint *endpoint,
 	const struct sockaddr *address,
 	socklen_t length,
-	unsigned io_flags)
+	const void *data,
+	size_t data_length,
+	uint32_t *started)
 {
-	struct tcp_endpoint *endpoint;
+	struct socket *socket;
 	struct thread *thread;
 	struct tcp_discard cancelled;
-	uint64_t deadline;
-	uint64_t timeout;
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	uint8_t cookie_length;
 	uint32_t generation;
+	uint32_t server_mss;
+	uint32_t own_mss;
 	unsigned long irq;
 	unsigned attempt;
+	size_t syn_length;
+	int fastopen;
+	int usable;
 	int duplicate;
 	int error;
-	uint64_t sequence;
 
-	endpoint = tcp_endpoint(socket);
+	socket = &endpoint->tcp.inet.socket;
 	thread = thread_current();
 	tcp_discard_init(&cancelled);
-	deadline = 0;
-
-	/*
-	 * STOP/CONT is transparent at the syscall layer.  A redispatched connect
-	 * resumes the existing attempt; an ordinary second connect still
-	 * observes EALREADY/EISCONN as required by the socket API.
-	 */
-	if (thread != NULL && thread->syscall_stop_redispatch) {
-		irq = spin_lock_irqsave(&socket->lock);
-		if (endpoint->tcp.state == TCP_ESTABLISHED) {
-			endpoint->tcp.connect_wait_deadline = 0;
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return 0;
-		}
-
-		if (socket->error != 0) {
-			error = socket->error;
-			socket->error = 0;
-			endpoint->tcp.connect_wait_deadline = 0;
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return error;
-		}
-
-		if (endpoint->tcp.state != TCP_SYN_SENT ||
-		    endpoint->tcp.active_connect_generation == 0) {
-			endpoint->tcp.connect_wait_deadline = 0;
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return ECONNABORTED;
-		}
-
-		generation = endpoint->tcp.active_connect_generation;
-		deadline = endpoint->tcp.connect_wait_deadline;
-		goto wait_for_connect;
-	}
+	server_mss = 0;
 
 	/* Only a closed socket can start connecting. */
 	irq = spin_lock_irqsave(&socket->lock);
@@ -9944,6 +10280,35 @@ tcp_connect(
 	 * which is hashed from it, is chosen.
 	 */
 	tcp_connect_source(endpoint);
+
+	/*
+	 * Fast Open (RFC 7413 section 4.2): a socket that set TCP_FASTOPEN,
+	 * while net.tcp.fastopen allows the client, asks for a cookie; with
+	 * data to send and a cookie known for the server, the SYN carries the
+	 * cookie and as much of the data as the server's segment size, less
+	 * the SYN's options, and this end's route let it.
+	 */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	fastopen = endpoint->tcp.tfo_on != 0 && (tcp_fastopen_mode & TCP_FASTOPEN_CLIENT) != 0;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	cookie_length = 0;
+	syn_length = 0;
+	usable = 0;
+	if (fastopen && data_length != 0)
+		usable = tcp_fastopen_cache_lookup(endpoint, cookie, &cookie_length, &server_mss);
+	if (usable) {
+		own_mss = tcp_fastopen_own_mss(endpoint);
+		if (server_mss == 0 || server_mss > own_mss)
+			server_mss = own_mss;
+		syn_length = data_length;
+		if (server_mss <= TCP_OPTIONS_MAX)
+			syn_length = 0;
+		else if (syn_length > server_mss - TCP_OPTIONS_MAX)
+			syn_length = server_mss - TCP_OPTIONS_MAX;
+	}
 
 	/* Starts a new attempt with a fresh generation and sequence space. */
 	irq = spin_lock_irqsave(&socket->lock);
@@ -9997,11 +10362,27 @@ tcp_connect(
 	/* A new connection measures its own round trip (ws220-p004). */
 	tcp_rtt_forget_locked(endpoint);
 
+	/*
+	 * Fast Open's option: the cookie (under the shared key, SipHash-2-4 of
+	 * it, as FreeBSD sends it) when the SYN carries data, else a request.
+	 */
+	endpoint->tcp.tfo_option = (uint8_t)fastopen;
+	endpoint->tcp.tfo_cookie_length = 0;
+	endpoint->tcp.tfo_syn_data = (uint8_t)(syn_length != 0);
+	endpoint->tcp.tfo_mss = server_mss;
+	if (syn_length != 0 && endpoint->tcp.tfo_psk_set != 0) {
+		tcp_siphash24(endpoint->tcp.tfo_psk, cookie, cookie_length, endpoint->tcp.tfo_cookie);
+		endpoint->tcp.tfo_cookie_length = (uint8_t)TCP_FASTOPEN_COOKIE_BYTES;
+	} else if (syn_length != 0) {
+		kern_memcpy(endpoint->tcp.tfo_cookie, cookie, cookie_length);
+		endpoint->tcp.tfo_cookie_length = cookie_length;
+	}
+
 	spin_unlock_irqrestore(&socket->lock, irq);
 
 	/* Sends the SYN, retrying a few times when buffers are short. */
 	for (attempt = 0; attempt < 4U; attempt++) {
-		error = tcp_send_reliable(endpoint, TCP_SYN, NULL, NULL, 0, 0);
+		error = tcp_send_reliable(endpoint, TCP_SYN, data, NULL, 0, syn_length);
 		if (error == 0)
 			break;
 		if (error != EAGAIN && error != EBUSY && error != ENOBUFS) {
@@ -10024,6 +10405,180 @@ tcp_connect(
 		tcp_discard_free(&cancelled);
 		return error;
 	}
+
+	/* Succeeded: the SYN went. */
+	*started = generation;
+	return 0;
+}
+
+/*
+ * Gives the segment size this end's route to a connection's peer carries,
+ * which bounds the data a Fast Open SYN takes.
+ */
+static uint32_t
+tcp_fastopen_own_mss(
+	struct tcp_endpoint *endpoint)
+{
+	struct net_device *device;
+	struct in6_addr source6;
+	uint32_t source;
+	uint32_t mss;
+	int ipv6;
+	int error;
+
+	/* The route the SYN will take, and the size over it; RFC 9293's default without one. */
+	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
+	mss = ipv6 ? TCP_FASTOPEN_MSS_DEFAULT6 : TCP_FASTOPEN_MSS_DEFAULT;
+	device = NULL;
+	if (ipv6)
+		error = tcp6_route(endpoint, &device, &source6);
+	else
+		error = tcp_route(endpoint, &device, &source);
+	if (error == 0)
+		mss = tcp_path_mss(endpoint, device, ipv6);
+	if (device != NULL)
+		net_device_release(device);
+
+	/* Succeeded: the size. */
+	return mss;
+}
+
+/*
+ * Sends with an address: on a socket that set TCP_FASTOPEN and has not
+ * connected, an implied connect whose SYN carries the first bytes when a
+ * cookie for the server is known (FreeBSD's way; RFC 7413 section 4.2.2).
+ * The rest, and all of it without a cookie, go once the handshake is done:
+ * a blocking call waits for that, a non-blocking one gives what the SYN
+ * took, or EINPROGRESS when it took nothing.  An address on a socket
+ * already connected is not looked at, as a connected stream has one peer;
+ * one on a socket without Fast Open is refused with EINVAL.
+ */
+static ssize_t
+tcp_fastopen_sendto(
+	struct tcp_endpoint *endpoint,
+	const void *buffer,
+	size_t length,
+	int flags,
+	const struct sockaddr *address,
+	socklen_t address_length)
+{
+	struct socket *socket;
+	unsigned long irq;
+	uint32_t generation;
+	size_t taken;
+	ssize_t result;
+	int fastopen;
+	int closed;
+	int error;
+
+	/* The socket's switch and whether it has begun connecting. */
+	socket = &endpoint->tcp.inet.socket;
+	irq = spin_lock_irqsave(&socket->lock);
+
+	fastopen = endpoint->tcp.tfo_on != 0;
+	closed = endpoint->tcp.state == TCP_CLOSED;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* A connected socket sends as without the address; one without Fast Open does not take one. */
+	if (!closed) {
+		result = tcp_send_bytes(socket, buffer, NULL, 0, length, flags);
+		return result;
+	}
+	if (!fastopen)
+		return -EINVAL;
+
+	/* The implied connect, with what the SYN may take. */
+	error = tcp_connect_start(endpoint, address, address_length, buffer, length, &generation);
+	if (error != 0)
+		return -(ssize_t)error;
+
+	/* What the SYN took. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	taken = 0;
+	if (endpoint->tcp.tfo_syn_data != 0 && endpoint->tcp.send_count != 0)
+		taken = endpoint->tcp.send_queue[endpoint->tcp.send_first].length;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* All of it went in the SYN. */
+	if (taken == length)
+		return (ssize_t)taken;
+
+	/* The rest after the handshake, which tcp_send_bytes waits for while the call may wait. */
+	result = tcp_send_bytes(socket, (const uint8_t *)buffer + taken, NULL, 0, length - taken, flags);
+	if (result >= 0)
+		return (ssize_t)taken + result;
+	if (taken != 0)
+		return (ssize_t)taken;
+	if (result == -EAGAIN)
+		return -EINPROGRESS;
+
+	/* Nothing went. */
+	return result;
+}
+
+/* Starts or resumes an active connection to a peer. */
+static int
+tcp_connect(
+	struct socket *socket,
+	const struct sockaddr *address,
+	socklen_t length,
+	unsigned io_flags)
+{
+	struct tcp_endpoint *endpoint;
+	struct thread *thread;
+	struct tcp_discard cancelled;
+	uint64_t deadline;
+	uint64_t timeout;
+	uint32_t generation;
+	unsigned long irq;
+	int error;
+	uint64_t sequence;
+
+	endpoint = tcp_endpoint(socket);
+	thread = thread_current();
+	tcp_discard_init(&cancelled);
+	deadline = 0;
+
+	/*
+	 * STOP/CONT is transparent at the syscall layer.  A redispatched connect
+	 * resumes the existing attempt; an ordinary second connect still
+	 * observes EALREADY/EISCONN as required by the socket API.
+	 */
+	if (thread != NULL && thread->syscall_stop_redispatch) {
+		irq = spin_lock_irqsave(&socket->lock);
+		if (endpoint->tcp.state == TCP_ESTABLISHED) {
+			endpoint->tcp.connect_wait_deadline = 0;
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return 0;
+		}
+
+		if (socket->error != 0) {
+			error = socket->error;
+			socket->error = 0;
+			endpoint->tcp.connect_wait_deadline = 0;
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return error;
+		}
+
+		if (endpoint->tcp.state != TCP_SYN_SENT ||
+		    endpoint->tcp.active_connect_generation == 0) {
+			endpoint->tcp.connect_wait_deadline = 0;
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return ECONNABORTED;
+		}
+
+		generation = endpoint->tcp.active_connect_generation;
+		deadline = endpoint->tcp.connect_wait_deadline;
+		goto wait_for_connect;
+	}
+
+	/* Starts the attempt: the peer recorded, the SYN sent (with Fast Open's request when the socket set it). */
+	error = tcp_connect_start(endpoint, address, length, NULL, 0, &generation);
+	if (error != 0)
+		return error;
 
 	/* A non-blocking connect completes through the timer and poll. */
 	if ((io_flags & SOCKET_IO_NONBLOCK) != 0)
@@ -10110,11 +10665,15 @@ tcp_sendto(
 {
 	ssize_t result;
 
-	(void)address_length;
-
-	/* Rejects an address, or a missing buffer. */
-	if (address != NULL || (buffer == NULL && length != 0))
+	/* Rejects a missing buffer. */
+	if (buffer == NULL && length != 0)
 		return -EINVAL;
+
+	/* An address: Fast Open's implied connect (tcp_fastopen_sendto). */
+	if (address != NULL) {
+		result = tcp_fastopen_sendto(tcp_endpoint(socket), buffer, length, flags, address, address_length);
+		return result;
+	}
 
 	/* Sends from the kernel buffer. */
 	result = tcp_send_bytes(socket, buffer, NULL, 0, length, flags);
@@ -10171,6 +10730,7 @@ tcp_send_bytes(
 	int room;
 	int grow;
 	int grow_tried;
+	int early;
 	int error;
 	uint64_t sequence;
 
@@ -10186,6 +10746,30 @@ tcp_send_bytes(
 	 * connection (a reset: ECONNRESET) is told once, first.
 	 */
 	irq = spin_lock_irqsave(&socket->lock);
+
+	/*
+	 * A Fast Open child that accept(2) gave before its handshake ended,
+	 * and a Fast Open client whose SYN went, send once established: a
+	 * write waits for that, as one on a connecting socket would, or fails
+	 * with EAGAIN when it may not wait.
+	 */
+	for (;;) {
+		early = endpoint->tcp.state == TCP_SYN_RECEIVED && endpoint->tcp.tfo_early != 0;
+		if (endpoint->tcp.state == TCP_SYN_SENT && endpoint->tcp.tfo_on != 0)
+			early = 1;
+		if (!early || socket->error != 0)
+			break;
+		if ((flags & MSG_DONTWAIT) != 0 || thread == NULL) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return -EAGAIN;
+		}
+		sequence = waitq_sequence(&socket->send_waitq);
+		error = waitq_sleep(&socket->send_waitq, &socket->lock, sequence, 0, WAITQ_INTERRUPTIBLE);
+		if (error == EINTR) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return -EINTR;
+		}
+	}
 
 	error = 0;
 	if (endpoint->tcp.state != TCP_ESTABLISHED && endpoint->tcp.state != TCP_CLOSE_WAIT) {
@@ -11087,8 +11671,13 @@ tcp_close(
 	struct tcp_socket *queued;
 	unsigned long irq;
 
-	/* A connection sends its FIN; a child leaves its listener. */
+	/* A connection sends its FIN; a child leaves its listener, and the pending Fast Open connections. */
 	endpoint = tcp_endpoint(socket);
+	irq = spin_lock_irqsave(&socket->lock);
+
+	tcp_fastopen_pending_give_locked(endpoint);
+
+	spin_unlock_irqrestore(&socket->lock, irq);
 	if (endpoint->tcp.state == TCP_ESTABLISHED ||
 	    endpoint->tcp.state == TCP_CLOSE_WAIT)
 		(void)tcp_shutdown(socket, SHUT_RDWR);
@@ -11894,31 +12483,97 @@ tcp_listener_matches(
 	return TCP_MATCH_NONE;
 }
 
-/* Creates a half-open child for a SYN that reached a listener. */
+/*
+ * Answers a SYN that reached a listener: with a half-open child, or with a
+ * SYN cookie and no child at all.  A SYN with a valid Fast Open cookie and
+ * data has its data taken by the child (*packet is then NULL), which goes
+ * to the accept queue at once, still in SYN_RECEIVED.
+ */
 static struct tcp_endpoint *
 tcp_passive_syn(
 	struct tcp_endpoint *listener,
 	const struct tcp_segment_addresses *addresses,
 	uint16_t source_port,
-	uint32_t sequence,
-	uint32_t offered_mss,
-	int offered_wscale,
-	int offered_sack,
-	int offered_timestamps,
-	uint32_t timestamp,
-	unsigned ecn_offer)
+	const struct tcp_syn_offer *offer,
+	struct packet_buf **packet)
 {
 	struct socket *created;
 	struct tcp_endpoint *child;
+	struct packet_buf *data;
+	uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES];
 	unsigned long irq;
-	unsigned packets;
-	unsigned user_mss;
+	unsigned cookies;
+	unsigned fastopen;
+	void *pulled;
+	int listening;
+	int half_full;
+	int full;
+	int use_cookie;
+	int tfo_listener;
+	int tfo_cookie;
+	int tfo_valid;
+	int tfo_data;
 	int error;
+
+	/* Where the listener's backlog stands, and whether it takes Fast Open. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	listening = listener->tcp.state == TCP_LISTEN;
+	half_full = listener->tcp.half_open_count >= listener->tcp.listen_backlog;
+	full = listener->tcp.half_open_count + listener->tcp.accept_count >= listener->tcp.listen_backlog;
+	tfo_listener = listener->tcp.tfo_on != 0;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* A socket no longer listening takes nothing. */
+	if (!listening)
+		return NULL;
+
+	/*
+	 * A SYN cookie under net.tcp.syncookies: when the half-open
+	 * connections alone fill the backlog, never because the application
+	 * accepts slowly (or always, to test them).
+	 */
+	cookies = tcp_syncookies_mode;
+	use_cookie = 0;
+	if (cookies == TCP_SYNCOOKIES_ALWAYS)
+		use_cookie = 1;
+	else if (cookies == TCP_SYNCOOKIES_ON && half_full)
+		use_cookie = 1;
+	if (use_cookie) {
+		tcp_syncookie_send(listener, addresses, source_port, offer);
+		return NULL;
+	}
+
+	/* A backlog that the connections waiting for accept(2) fill drops the SYN; the peer sends it again. */
+	if (full)
+		return NULL;
+
+	/*
+	 * Fast Open (RFC 7413 section 4.2.2), for a listener that set
+	 * TCP_FASTOPEN while net.tcp.fastopen allows the server, and a SYN
+	 * with the option: the SYN-ACK gives the client's cookie made afresh,
+	 * and the SYN's data is taken when its cookie checks and the system's
+	 * Fast Open connections still waiting for their handshake leave room.
+	 */
+	fastopen = tcp_fastopen_mode;
+	tfo_cookie = 0;
+	tfo_valid = 0;
+	if (tfo_listener && (fastopen & TCP_FASTOPEN_SERVER) != 0 && offer->fastopen) {
+		tfo_valid = tcp_fastopen_server_cookie(addresses, offer, cookie);
+		tfo_cookie = 1;
+	}
+	tfo_data = 0;
+	if (tfo_valid && offer->data_length != 0)
+		tfo_data = tcp_fastopen_pending_take();
 
 	/* Creates the child socket, of the listener's family. */
 	error = socket_create(listener->tcp.inet.family, SOCK_STREAM, IPPROTO_TCP, &created);
-	if (error != 0)
+	if (error != 0) {
+		if (tfo_data)
+			atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
 		return NULL;
+	}
 	child = tcp_endpoint(created);
 
 	/* The listener must still listen and have backlog room. */
@@ -11929,8 +12584,105 @@ tcp_passive_syn(
 	    listener->tcp.listen_backlog) {
 		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 		socket_release(created);
+		if (tfo_data)
+			atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
 		return NULL;
 	}
+
+	/* The child takes what the SYN offers and what the listener passes on. */
+	tcp_child_inherit_locked(child, listener, addresses, source_port, offer);
+
+	/* Its Fast Open: the cookie its SYN-ACK gives, and whether it took the SYN's data. */
+	if (tfo_cookie) {
+		child->tcp.tfo_on = 1;
+		child->tcp.tfo_option = 1;
+		child->tcp.tfo_cookie_length = (uint8_t)TCP_FASTOPEN_COOKIE_BYTES;
+		kern_memcpy(child->tcp.tfo_cookie, cookie, TCP_FASTOPEN_COOKIE_BYTES);
+		child->tcp.counters.fastopen_cookies_sent++;
+	}
+	if (offer->fastopen && offer->cookie_length != 0 && !tfo_data)
+		child->tcp.counters.fastopen_fallbacks++;
+	if (tfo_data) {
+		child->tcp.tfo_syn_data = 1;
+		child->tcp.tfo_early = 1;
+		child->tcp.tfo_pending = 1;
+	}
+
+	child->tcp.queue_next = listener->tcp.half_open_head;
+	listener->tcp.half_open_head = &child->tcp;
+	listener->tcp.half_open_count++;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/*
+	 * The SYN's data, taken: the child's receive queue holds it and
+	 * receive_next moves past it, so the SYN-ACK acknowledges it (RFC
+	 * 7413 section 4.2.2, step 4).  No one else sees the child yet.
+	 */
+	if (tfo_data) {
+		data = *packet;
+		*packet = NULL;
+		pulled = packet_buf_pull(data, offer->header_length);
+		if (pulled == NULL)
+			packet_buf_free(data);
+		else
+			(void)socket_enqueue_stream_advance(&child->tcp.inet.socket, data, &child->tcp.receive_next);
+
+		/* Counted as data that came, and as Fast Open's. */
+		irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
+
+		child->tcp.counters.data_bytes_in += offer->data_length;
+		child->tcp.counters.fastopen_data_accepted++;
+		child->tcp.last_data_in_ticks = sched_ticks();
+
+		spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
+	}
+
+	/* Answers with a SYN-ACK, dropping the child when that fails. */
+	irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
+
+	child->tcp.state = TCP_SYN_RECEIVED;
+
+	spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
+
+	/* Sends the SYN-ACK. */
+	error = tcp_send_reliable(child, TCP_SYN | TCP_ACK, NULL, NULL, 0, 0);
+	if (error != 0) {
+		tcp_listener_remove(child);
+		irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
+
+		tcp_fastopen_pending_give_locked(child);
+
+		spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
+		socket_release(created);
+		return NULL;
+	}
+
+	/* A child that took the SYN's data goes to accept(2) now, before its handshake ends. */
+	if (tfo_data)
+		tcp_listener_established(child);
+
+	/* Reports the half-open child. */
+	return child;
+}
+
+/*
+ * Gives a new child of a listener what a SYN offers and what the listener
+ * passes on: its addresses and ports, the peer's options, ECN, its initial
+ * sequence number, and the listener's timeouts, options and buffers.  The
+ * caller holds the listener's lock; the child is not yet where a segment
+ * finds it.
+ */
+static void
+tcp_child_inherit_locked(
+	struct tcp_endpoint *child,
+	struct tcp_endpoint *listener,
+	const struct tcp_segment_addresses *addresses,
+	uint16_t source_port,
+	const struct tcp_syn_offer *offer)
+{
+	unsigned packets;
+	unsigned user_mss;
 
 	/* The child inherits the listener's address, options, and timeouts. */
 	tcp_child_addresses(child, listener, addresses);
@@ -11938,36 +12690,36 @@ tcp_passive_syn(
 	child->tcp.inet.remote_port = source_port;
 	child->tcp.inet.ifindex = listener->tcp.inet.ifindex;
 	child->tcp.inet.inet_flags = INET_SOCKET_BOUND | INET_SOCKET_CONNECTED;
-	child->tcp.receive_next = sequence + 1U;
-	child->tcp.peer_mss = offered_mss;
+	child->tcp.receive_next = offer->sequence + 1U;
+	child->tcp.peer_mss = offer->mss;
 
 	/* A SYN that offers window scaling is answered with the option, and both ends then scale (RFC 7323). */
-	if (offered_wscale >= 0) {
+	if (offer->wscale >= 0) {
 		child->tcp.wscale_offered = 1;
 		child->tcp.wscale_on = 1;
-		child->tcp.peer_wscale = (uint8_t)offered_wscale;
+		child->tcp.peer_wscale = (uint8_t)offer->wscale;
 		child->tcp.receive_wscale = TCP_RECEIVE_WSCALE;
 	}
 
 	/* A SYN that offers selective acknowledgements is answered with SACK-Permitted, and both ends use them. */
-	child->tcp.sack_offered = (uint8_t)(offered_sack != 0);
-	child->tcp.sack_on = (uint8_t)(offered_sack != 0);
+	child->tcp.sack_offered = (uint8_t)(offer->sack != 0);
+	child->tcp.sack_on = (uint8_t)(offer->sack != 0);
 
 	/*
 	 * A SYN that offers timestamps, while net.tcp.timestamps is on, is
 	 * answered with them, echoing its TSval, and both ends use them.
 	 */
-	if (offered_timestamps && tcp_timestamps_enabled != 0) {
+	if (offer->timestamps && tcp_timestamps_enabled != 0) {
 		child->tcp.ts_offered = 1;
 		child->tcp.ts_on = 1;
-		child->tcp.ts_recent = timestamp;
+		child->tcp.ts_recent = offer->timestamp;
 		child->tcp.ts_recent_ticks = sched_ticks();
 		child->tcp.ts_offset = tcp_timestamp_offset(child);
 		atomic_store_release(&child->tcp.ts_last_sent, tcp_timestamp_now(child));
 	}
 
 	/* ECN as the SYN asks and net.tcp.ecn allows. */
-	tcp_ecn_passive_syn(child, ecn_offer);
+	tcp_ecn_passive_syn(child, offer->ecn);
 
 	/* The initial sequence number, from the clock and the four-tuple just set. */
 	child->tcp.send_next = tcp_initial_sequence(child);
@@ -11979,7 +12731,17 @@ tcp_passive_syn(
 	    listener->tcp.inet.socket.send_timeout_ticks;
 	child->tcp.maxunack = listener->tcp.maxunack;
 	child->tcp.maxunack_seconds = listener->tcp.maxunack_seconds;
-	child->tcp.cc = listener->tcp.cc;
+
+	/*
+	 * The congestion control the listener chose with TCP_CONGESTION, or
+	 * else the system's default now (net.tcp.congestion), as Linux gives
+	 * an accepted connection: the listener's own was the default when it
+	 * was made, which may since have changed.
+	 */
+	child->tcp.cc = tcp_cc_default();
+	child->tcp.cc_chosen = listener->tcp.cc_chosen;
+	if (listener->tcp.cc_chosen != 0)
+		child->tcp.cc = listener->tcp.cc;
 	child->tcp.keepalive_idle = listener->tcp.keepalive_idle;
 	child->tcp.keepalive_idle_ms = listener->tcp.keepalive_idle_ms;
 	child->tcp.keepalive_interval = listener->tcp.keepalive_interval;
@@ -12012,30 +12774,935 @@ tcp_passive_syn(
 		child->tcp.send_auto = 0;
 		child->tcp.inet.socket.send_hiwat_bytes = listener->tcp.inet.socket.send_hiwat_bytes;
 	}
+}
+
+/*
+ * Sets TCP_FASTOPEN on a socket, by FreeBSD's rules: EPERM while
+ * net.tcp.fastopen allows neither side, or on a listener while it does
+ * not allow the server; EINVAL on a socket past connecting.  The struct's
+ * key, given to a socket that will connect, is kept for its SYN.
+ */
+static int
+tcp_fastopen_set(
+	struct tcp_endpoint *endpoint,
+	const void *value,
+	socklen_t length)
+{
+	struct tcp_fastopen argument;
+	unsigned long irq;
+	unsigned mode;
+	int full;
+	int error;
+
+	/* An int at least, or the whole struct. */
+	if (value == NULL || length < sizeof(int))
+		return EINVAL;
+	kern_memset(&argument, 0, sizeof(argument));
+	full = length >= sizeof(argument);
+	if (full)
+		kern_memcpy(&argument, value, sizeof(argument));
+	else
+		kern_memcpy(&argument.enable, value, sizeof(int));
+
+	/* Nothing while net.tcp.fastopen allows neither side. */
+	mode = tcp_fastopen_mode;
+	if ((mode & (TCP_FASTOPEN_CLIENT | TCP_FASTOPEN_SERVER)) == 0)
+		return EPERM;
+
+	/* Only a socket that has not begun connecting, or a listener while the server is allowed. */
+	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+	error = 0;
+	if (endpoint->tcp.state != TCP_CLOSED && endpoint->tcp.state != TCP_LISTEN)
+		error = EINVAL;
+	else if (argument.enable != 0 && endpoint->tcp.state == TCP_LISTEN && (mode & TCP_FASTOPEN_SERVER) == 0)
+		error = EPERM;
+	if (error == 0) {
+		endpoint->tcp.tfo_on = (uint8_t)(argument.enable != 0);
+		endpoint->tcp.tfo_psk_set = 0;
+		if (argument.enable != 0 && full && endpoint->tcp.state == TCP_CLOSED) {
+			kern_memcpy(endpoint->tcp.tfo_psk, argument.psk, TCP_FASTOPEN_PSK_LEN);
+			endpoint->tcp.tfo_psk_set = 1;
+		}
+	}
+
+	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
+
+	/* Refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the switch is set. */
+	return 0;
+}
+
+/*
+ * Looks a server up in the client's Fast Open cache: its cookie and
+ * segment size.  Reports whether it has a cookie Fast Open may use now
+ * (none, or a path that failed recently, is a plain handshake that asks
+ * for one).
+ */
+static int
+tcp_fastopen_cache_lookup(
+	struct tcp_endpoint *endpoint,
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN],
+	uint8_t *cookie_length,
+	uint32_t *mss)
+{
+	struct tcp_fastopen_server *server;
+	unsigned long irq;
+	uint64_t now;
+	int usable;
+
+	/* The server's entry, if the cache has it, and whether its cookie may go now. */
+	usable = 0;
+	*cookie_length = 0;
+	*mss = 0;
+	now = sched_ticks();
+	irq = spin_lock_irqsave(&tcp_fastopen_lock);
+
+	server = tcp_fastopen_cache_find_locked(endpoint);
+	if (server != NULL) {
+		server->used_ticks = now;
+		if (server->disabled_until != 0 && now >= server->disabled_until)
+			server->disabled_until = 0;
+		if (server->disabled_until == 0 && server->cookie_length != 0) {
+			kern_memcpy(cookie, server->cookie, server->cookie_length);
+			*cookie_length = server->cookie_length;
+			*mss = server->mss;
+			usable = 1;
+		}
+	}
+
+	spin_unlock_irqrestore(&tcp_fastopen_lock, irq);
+
+	/* Succeeded: whether a cookie was found. */
+	return usable;
+}
+
+/*
+ * Notes what a server's SYN-ACK said in the client's Fast Open cache: the
+ * cookie and segment size it gave, or (cookie_length 0 with disable) that
+ * Fast Open to it failed, which it goes without for
+ * TCP_FASTOPEN_DISABLE_MS (RFC 7413 section 4.1.3.1).  A server not yet
+ * cached takes the least recently used entry.
+ */
+static void
+tcp_fastopen_cache_update(
+	struct tcp_endpoint *endpoint,
+	const uint8_t *cookie,
+	uint8_t cookie_length,
+	uint32_t mss,
+	int disable)
+{
+	struct tcp_fastopen_server *server;
+	unsigned long irq;
+	unsigned index;
+	uint64_t now;
+
+	/* The server's entry, or the free or least recently used one for it. */
+	now = sched_ticks();
+	irq = spin_lock_irqsave(&tcp_fastopen_lock);
+
+	server = tcp_fastopen_cache_find_locked(endpoint);
+	if (server == NULL) {
+		server = &tcp_fastopen_cache[0];
+		for (index = 1; index < TCP_FASTOPEN_CACHE_SIZE; index++) {
+			if (server->family != 0 && (tcp_fastopen_cache[index].family == 0 ||
+			    tcp_fastopen_cache[index].used_ticks < server->used_ticks))
+				server = &tcp_fastopen_cache[index];
+		}
+		kern_memset(server, 0, sizeof(*server));
+		server->family = inet_socket_speaks_ipv6(&endpoint->tcp.inet) ? AF_INET6 : AF_INET;
+		server->address = endpoint->tcp.inet.remote_address;
+		server->address6 = endpoint->tcp.inet.remote6;
+		server->port = endpoint->tcp.inet.remote_port;
+	}
+
+	/* What the SYN-ACK said. */
+	server->used_ticks = now;
+	if (disable) {
+		server->cookie_length = 0;
+		server->mss = 0;
+		if (server->disabled_until == 0)
+			server->disabled_until = now + kern_ms_to_ticks(TCP_FASTOPEN_DISABLE_MS);
+	} else if (cookie_length != 0) {
+		kern_memcpy(server->cookie, cookie, cookie_length);
+		server->cookie_length = cookie_length;
+		server->mss = mss;
+		server->disabled_until = 0;
+	}
+
+	spin_unlock_irqrestore(&tcp_fastopen_lock, irq);
+}
+
+/* Finds a connection's server in the client's Fast Open cache (NULL: not cached); under tcp_fastopen_lock. */
+static struct tcp_fastopen_server *
+tcp_fastopen_cache_find_locked(
+	struct tcp_endpoint *endpoint)
+{
+	struct tcp_fastopen_server *server;
+	unsigned family;
+	unsigned index;
+	int same;
+
+	/* The family, then each entry of it with the same address and port. */
+	family = inet_socket_speaks_ipv6(&endpoint->tcp.inet) ? AF_INET6 : AF_INET;
+	for (index = 0; index < TCP_FASTOPEN_CACHE_SIZE; index++) {
+		server = &tcp_fastopen_cache[index];
+		if (server->family != family || server->port != endpoint->tcp.inet.remote_port)
+			continue;
+		if (family == AF_INET6)
+			same = in6_equal(&server->address6, &endpoint->tcp.inet.remote6);
+		else
+			same = server->address == endpoint->tcp.inet.remote_address;
+		if (same)
+			return server;
+	}
+
+	/* Not cached. */
+	return NULL;
+}
+
+/*
+ * Makes the data of a client's Fast Open SYN, which the SYN-ACK did not
+ * acknowledge, the connection's first segment, unsent for the output retry
+ * to send at once: the SYN's entry, the only one, loses its SYN and the
+ * sequence number it took.  Its next sending is a resend, never timed.
+ * Under the socket lock.
+ */
+static void
+tcp_fastopen_unsend_locked(
+	struct tcp_endpoint *endpoint)
+{
+	struct tcp_pending *entry;
+
+	/* The SYN's entry becomes a data segment after the SYN. */
+	entry = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+	entry->sequence++;
+	entry->advance--;
+	entry->flags = TCP_ACK | TCP_PSH;
+	entry->rewound = 1;
+	entry->retransmitted = 1;
+	entry->sacked = 0;
+	entry->lost = 0;
+	endpoint->tcp.send_unsent = endpoint->tcp.send_count;
+
+	/* No timer runs for it until it goes; the output retry sends it on the network worker's next pass. */
+	endpoint->tcp.retransmit_deadline = 0;
+	endpoint->tcp.retransmit_count = 0;
+	endpoint->tcp.retransmit_since = 0;
+	endpoint->tcp.retransmit_refused = 0;
+	endpoint->tcp.retransmit_immediate = 0;
+	endpoint->tcp.output_retry_on_pass = 1;
+	endpoint->tcp.output_retry_deadline = sched_ticks();
+}
+
+/*
+ * Reads a SYN's Fast Open option (RFC 7413 section 4.1.1: kind 34, length
+ * 2 for a request or 6 to 18, even, with a cookie).  Reports whether the
+ * segment carries a valid one, and its cookie (cookie_length 0: a
+ * request); one with an invalid length is ignored, as the RFC says.
+ */
+static int
+tcp_fastopen_option(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN],
+	uint8_t *cookie_length)
+{
+	const uint8_t *options;
+	size_t length;
+	size_t at;
+	uint8_t kind;
+	uint8_t size;
+
+	/* The options between the fixed header and the data. */
+	options = (const uint8_t *)(tcp + 1);
+	length = header_length - sizeof(*tcp);
+	*cookie_length = 0;
+
+	/* Each option in turn until the Fast Open option is found or the options end. */
+	at = 0;
+	while (at < length) {
+		kind = options[at];
+
+		/* The end of the options. */
+		if (kind == TCP_OPTION_END)
+			break;
+
+		/* A padding byte is a single byte long. */
+		if (kind == TCP_OPTION_NOP) {
+			at++;
+			continue;
+		}
+
+		/* An option with a length: one that does not fit ends the list. */
+		if (at + 1U >= length)
+			break;
+
+		/* Reads the option's length; one too short or running past the options ends the list. */
+		size = options[at + 1U];
+		if (size < 2U || at + size > length)
+			break;
+
+		/* The Fast Open option, a request or a cookie of a valid length. */
+		if (kind == TCP_OPTION_FASTOPEN) {
+			if (size == 2U)
+				return 1;
+			if (size < 2U + TCP_FASTOPEN_MIN_COOKIE_LEN || size > 2U + TCP_FASTOPEN_MAX_COOKIE_LEN ||
+			    (size & 1U) != 0)
+				return 0;
+			*cookie_length = (uint8_t)(size - 2U);
+			kern_memcpy(cookie, &options[at + 2U], *cookie_length);
+			return 1;
+		}
+
+		/* Any other option is skipped by its length. */
+		at += size;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Makes a client's Fast Open cookie under the server's current key, and
+ * tells whether the cookie the SYN carries checks under that key or the
+ * one before it (RFC 7413 section 4.1.2).  The key is made at the first
+ * call and replaced every TCP_FASTOPEN_KEY_PERIOD_MS.
+ */
+static int
+tcp_fastopen_server_cookie(
+	const struct tcp_segment_addresses *addresses,
+	const struct tcp_syn_offer *offer,
+	uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES])
+{
+	uint8_t key[TCP_SIPHASH_KEY_BYTES];
+	uint8_t fresh[TCP_SIPHASH_KEY_BYTES];
+	uint8_t previous[TCP_SIPHASH_KEY_BYTES];
+	uint8_t old_cookie[TCP_FASTOPEN_COOKIE_BYTES];
+	unsigned long irq;
+	unsigned count;
+	uint64_t now;
+	uint64_t period;
+	int stale;
+	int made;
+	int same;
+	int valid;
+	int error;
+
+	/* A key made beforehand, in case the current one is missing or old (the generator is not called under the lock). */
+	error = kern_random_read(fresh, sizeof(fresh), 0);
+	made = error == 0;
+
+	/* The current key and the one before it, replaced when old. */
+	now = sched_ticks();
+	period = kern_ms_to_ticks(TCP_FASTOPEN_KEY_PERIOD_MS);
+	irq = spin_lock_irqsave(&tcp_fastopen_lock);
+
+	stale = tcp_fastopen_key_count == 0 || now - tcp_fastopen_key_ticks >= period;
+	if (stale && made) {
+		kern_memcpy(tcp_fastopen_keys[1], tcp_fastopen_keys[0], TCP_SIPHASH_KEY_BYTES);
+		kern_memcpy(tcp_fastopen_keys[0], fresh, TCP_SIPHASH_KEY_BYTES);
+		if (tcp_fastopen_key_count < 2U)
+			tcp_fastopen_key_count++;
+		tcp_fastopen_key_ticks = now;
+	}
+	count = tcp_fastopen_key_count;
+	kern_memcpy(key, tcp_fastopen_keys[0], TCP_SIPHASH_KEY_BYTES);
+	kern_memcpy(previous, tcp_fastopen_keys[1], TCP_SIPHASH_KEY_BYTES);
+
+	spin_unlock_irqrestore(&tcp_fastopen_lock, irq);
+
+	/* No key yet (the generator failed): no cookie, and none checks. */
+	valid = 0;
+	if (count == 0) {
+		kern_memset(cookie, 0, TCP_FASTOPEN_COOKIE_BYTES);
+		kern_memset_explicit(fresh, 0, sizeof(fresh));
+		return 0;
+	}
+
+	/* The cookie under the current key, and whether the SYN's is it or the one under the key before. */
+	tcp_fastopen_address_cookie(key, addresses, cookie);
+	if (offer->cookie_length == TCP_FASTOPEN_COOKIE_BYTES) {
+		same = kern_memcmp(offer->cookie, cookie, TCP_FASTOPEN_COOKIE_BYTES) == 0;
+		if (same)
+			valid = 1;
+		if (!same && count > 1U) {
+			tcp_fastopen_address_cookie(previous, addresses, old_cookie);
+			same = kern_memcmp(offer->cookie, old_cookie, TCP_FASTOPEN_COOKIE_BYTES) == 0;
+			if (same)
+				valid = 1;
+		}
+	}
+
+	/* Clears the keys off the stack. */
+	kern_memset_explicit(key, 0, sizeof(key));
+	kern_memset_explicit(previous, 0, sizeof(previous));
+	kern_memset_explicit(fresh, 0, sizeof(fresh));
+
+	/* Succeeded: whether the SYN's cookie checks. */
+	return valid;
+}
+
+/* Makes the Fast Open cookie of a SYN's sender: SipHash-2-4 of its address (4 or 16 bytes) under a key, as FreeBSD makes it. */
+static void
+tcp_fastopen_address_cookie(
+	const uint8_t key[TCP_SIPHASH_KEY_BYTES],
+	const struct tcp_segment_addresses *addresses,
+	uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES])
+{
+	uint8_t address[4];
+
+	/* The peer's IPv6 address, or its IPv4 address in network byte order. */
+	if (addresses->family == AF_INET6) {
+		tcp_siphash24(key, addresses->source6.s6_addr, 16U, cookie);
+		return;
+	}
+	wire_put32(address, addresses->source);
+	tcp_siphash24(key, address, sizeof(address), cookie);
+}
+
+/*
+ * Takes a place among the Fast Open connections waiting for their
+ * handshake.  Reports whether there was one (within
+ * TCP_FASTOPEN_PENDING_MAX); without one, the SYN's data is not taken.
+ */
+static int
+tcp_fastopen_pending_take(
+	void)
+{
+	unsigned count;
+	int exchanged;
+
+	/* Adds one while the count stays within the limit, by compare and exchange. */
+	count = atomic_load_acquire(&tcp_fastopen_pending);
+	for (;;) {
+		if (count >= TCP_FASTOPEN_PENDING_MAX)
+			return 0;
+		exchanged = atomic_compare_exchange(&tcp_fastopen_pending, &count, count + 1U);
+		if (exchanged)
+			break;
+	}
+
+	/* Succeeded: a place is taken. */
+	return 1;
+}
+
+/* Gives back a connection's place among the Fast Open connections waiting for their handshake, if it holds one; under its socket lock. */
+static void
+tcp_fastopen_pending_give_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* Only a connection that took one. */
+	if (endpoint->tcp.tfo_pending == 0)
+		return;
+	endpoint->tcp.tfo_pending = 0;
+	(void)atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
+}
+
+/* Gives the clock in SYN cookie steps (TCP_SYNCOOKIE_STEP_US). */
+static uint32_t
+tcp_syncookie_count_now(
+	void)
+{
+	uint32_t count;
+
+	/* The TCP clock divided into steps, modulo 2^32. */
+	count = (uint32_t)(tcp_now_us64() / TCP_SYNCOOKIE_STEP_US);
+
+	/* Succeeded: the count. */
+	return count;
+}
+
+/*
+ * Gives the window a SYN cookie's SYN-ACK offers, and its child then
+ * keeps to: what the listener's buffer would give a child, within the
+ * unscaled field of a SYN.  The caller holds the listener's lock.
+ */
+static uint32_t
+tcp_syncookie_window(
+	struct tcp_endpoint *listener)
+{
+	uint32_t window;
+
+	/* The listener's room, which a child starts with, cut to the field. */
+	window = tcp_receive_window(listener);
+	if (window > 0xffffU)
+		window = 0xffffU;
+
+	/* Succeeded: the window. */
+	return window;
+}
+
+/*
+ * Finds how a SYN cookie's SYN-ACK goes back to a SYN's sender: the
+ * device (held, or NULL for IPv6 to a peer not on a link-local address)
+ * and the segment size this end offers, as tcp_path_mss gives a
+ * connection's within the listener's TCP_MAXSEG.
+ */
+static int
+tcp_syncookie_route(
+	const struct tcp_segment_addresses *addresses,
+	struct tcp_endpoint *listener,
+	struct net_device **device,
+	uint32_t *mss)
+{
+	struct net_route route;
+	unsigned user_mss;
+	int linklocal;
+	int error;
+
+	/* Over IPv6: the interface of a link-local peer, else the routing's. */
+	*device = NULL;
+	user_mss = atomic_load_acquire(&listener->tcp.user_mss);
+	if (addresses->family == AF_INET6) {
+		linklocal = in6_is_linklocal(&addresses->source6);
+		if (linklocal) {
+			*device = net_device_find_by_index_ref(addresses->ifindex);
+			if (*device == NULL)
+				return ENETUNREACH;
+		}
+		*mss = tcp_path_mss_to(*device, 1, 0, &addresses->source6, user_mss);
+		return 0;
+	}
+
+	/* Over IPv4: the interface the peer is reached through, from the address the SYN came to. */
+	error = route_lookup_source_ref(addresses->source, addresses->destination, &route);
+	if (error != 0)
+		return error;
+	*device = route.device;
+	route.device = NULL;
+	route_release(&route);
+	if (*device == NULL)
+		return ENETUNREACH;
+	*mss = tcp_path_mss_to(*device, 0, addresses->source, &addresses->source6, user_mss);
+
+	/* Succeeded: the way and the size. */
+	return 0;
+}
+
+/*
+ * Tells what ECN a SYN cookie's SYN-ACK agrees to, as tcp_ecn_passive_syn
+ * would for a child, and adds its flags: ECE for RFC 3168's, or Accurate
+ * ECN's echo of the SYN's ECN field (RFC 9768 table 2).  Gives 1 when it
+ * agrees to either.
+ */
+static unsigned
+tcp_syncookie_ecn(
+	const struct tcp_syn_offer *offer,
+	uint8_t *flags,
+	int *ae)
+{
+	unsigned mode;
+	unsigned bits;
+	unsigned field;
+	unsigned ace;
+	int accurate;
+
+	/* None when net.tcp.ecn says so. */
+	mode = tcp_ecn_mode;
+	if (mode == TCP_ECN_OFF)
+		return 0;
+	bits = offer->ecn & TCP_ACE_MASK;
+
+	/* Accurate ECN where net.tcp.ecn takes it and the SYN asks for it: the SYN's field fed back. */
+	accurate = 0;
+	if (mode == TCP_ECN_ACCURATE || mode == TCP_ECN_ACCURATE_ACCEPT) {
+		if (bits != 0 && bits != (TCP_ACE_CWR | TCP_ACE_ECE))
+			accurate = 1;
+	}
+	if (accurate) {
+		field = (offer->ecn >> TCP_ECN_OFFER_FIELD_SHIFT) & PACKET_BUF_ECN_MASK;
+		ace = TCP_ACCECN_ACE_NOT_ECT;
+		if (field == PACKET_BUF_ECN_ECT1)
+			ace = TCP_ACCECN_ACE_ECT1;
+		else if (field == PACKET_BUF_ECN_ECT0)
+			ace = TCP_ACCECN_ACE_ECT0;
+		else if (field == PACKET_BUF_ECN_CE)
+			ace = TCP_ACCECN_ACE_CE;
+		*flags |= tcp_ace_flags(ace, ae);
+		return 1;
+	}
+
+	/* RFC 3168's for an ECN-setup SYN. */
+	if ((bits & (TCP_ACE_CWR | TCP_ACE_ECE)) == (TCP_ACE_CWR | TCP_ACE_ECE)) {
+		*flags |= TCP_ECE;
+		return 1;
+	}
+
+	/* None asked for. */
+	return 0;
+}
+
+/*
+ * Answers a SYN with a SYN cookie (RFC 4987 section 3.6): a SYN-ACK built
+ * and sent here, as tcp_send_reset sends a reset, with no connection kept.
+ * Its initial sequence number is the cookie; with timestamps, its TSval
+ * carries the window scale, SACK-Permitted and ECN the SYN offered, and
+ * without them it offers none of these, so neither end assumes them.
+ */
+static void
+tcp_syncookie_send(
+	struct tcp_endpoint *listener,
+	const struct tcp_segment_addresses *addresses,
+	uint16_t source_port,
+	const struct tcp_syn_offer *offer)
+{
+	struct net_device *device;
+	struct packet_buf *packet;
+	struct tcp_wire *tcp;
+	struct tcp_syncookie_options cookie_options;
+	uint8_t tuple[TCP_TUPLE_BYTES];
+	const uint8_t *key;
+	uint8_t *option;
+	size_t tuple_length;
+	size_t options;
+	size_t at;
+	unsigned long irq;
+	unsigned index;
+	unsigned bits;
+	uint32_t peer_mss;
+	uint32_t mss;
+	uint32_t window;
+	uint32_t sequence;
+	uint32_t offset;
+	uint32_t tsval;
+	uint16_t local_port;
+	uint16_t checksum;
+	uint8_t flags;
+	int timestamps;
+	int ecn;
+	int ae;
+	int ipv6;
+	int error;
+
+	/* The listener's port and the window a child would offer. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	local_port = listener->tcp.inet.local_port;
+	window = tcp_syncookie_window(listener);
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* The way back and the segment size this end offers. */
+	error = tcp_syncookie_route(addresses, listener, &device, &mss);
+	if (error != 0)
+		return;
+
+	/* The cookie: the size the SYN offered (RFC 9293's default without one), the clock and the four-tuple. */
+	ipv6 = addresses->family == AF_INET6;
+	peer_mss = offer->mss;
+	if (peer_mss == 0)
+		peer_mss = ipv6 ? TCP_FASTOPEN_MSS_DEFAULT6 : TCP_FASTOPEN_MSS_DEFAULT;
+	index = tcp_syncookie_mss_index(peer_mss);
+	tuple_length = tcp_segment_tuple(addresses, local_port, source_port, tuple);
+	key = tcp_isn_key();
+	sequence = tcp_syncookie_make(key, TCP_ISN_KEY_BYTES, tuple, tuple_length, TCP_TUPLE_HASH_COOKIE,
+	    offer->sequence, tcp_syncookie_count_now(), index);
+
+	/* The options it offers: the MSS always; timestamps, SACK-Permitted, the window scale and ECN only with timestamps. */
+	timestamps = offer->timestamps && tcp_timestamps_enabled != 0;
+	flags = TCP_SYN | TCP_ACK;
+	ae = 0;
+	ecn = 0;
+	options = 4U;
+	if (timestamps) {
+		ecn = (int)tcp_syncookie_ecn(offer, &flags, &ae);
+		options += TCP_TIMESTAMP_BYTES;
+		if (offer->sack)
+			options += 4U;
+		if (offer->wscale >= 0)
+			options += 4U;
+	}
+
+	/* Builds the segment. */
+	packet = packet_buf_alloc(PACKET_BUF_DEFAULT_HEADROOM);
+	if (packet == NULL) {
+		if (device != NULL)
+			net_device_release(device);
+		return;
+	}
+	tcp = packet_buf_append(packet, sizeof(*tcp) + options);
+	if (tcp == NULL) {
+		packet_buf_free(packet);
+		if (device != NULL)
+			net_device_release(device);
+		return;
+	}
+
+	/* The header: the cookie, the SYN acknowledged, the window unscaled as in any SYN. */
+	kern_memset(tcp, 0, sizeof(*tcp) + options);
+	wire_put16(tcp->source, local_port);
+	wire_put16(tcp->destination, source_port);
+	wire_put32(tcp->sequence, sequence);
+	wire_put32(tcp->acknowledgement, offer->sequence + 1U);
+	tcp->data_offset = (uint8_t)((5U + options / 4U) << 4);
+	if (ae)
+		tcp->data_offset |= TCP_AE_BIT;
+	tcp->flags = flags;
+	wire_put16(tcp->window, (uint16_t)window);
+
+	/* The timestamps first, the options in TSval's low bits, the SYN's TSval echoed. */
+	option = (uint8_t *)(tcp + 1);
+	at = 0;
+	if (timestamps) {
+		cookie_options.wscale = offer->wscale;
+		cookie_options.sack = offer->sack;
+		cookie_options.ecn = ecn;
+		bits = tcp_syncookie_ts_options(&cookie_options);
+		offset = tcp_tuple_bytes_hash(tuple, tuple_length, TCP_TUPLE_HASH_TIMESTAMP);
+		tsval = tcp_syncookie_tsval(tcp_now_ms() + offset, bits);
+		option[0] = TCP_OPTION_NOP;
+		option[1] = TCP_OPTION_NOP;
+		option[2] = TCP_OPTION_TIMESTAMP;
+		option[3] = TCP_TIMESTAMP_LENGTH;
+		wire_put32(option + 4U, tsval);
+		wire_put32(option + 8U, offer->timestamp);
+		at = TCP_TIMESTAMP_BYTES;
+	}
+
+	/* The MSS, then SACK-Permitted and the window scale as tcp_output_segment lays them out. */
+	option[at] = TCP_OPTION_MSS;
+	option[at + 1U] = 4U;
+	option[at + 2U] = (uint8_t)(mss >> 8);
+	option[at + 3U] = (uint8_t)(mss & 0xffU);
+	at += 4U;
+	if (timestamps && offer->sack) {
+		option[at] = TCP_OPTION_NOP;
+		option[at + 1U] = TCP_OPTION_NOP;
+		option[at + 2U] = TCP_OPTION_SACK_PERMITTED;
+		option[at + 3U] = 2U;
+		at += 4U;
+	}
+	if (timestamps && offer->wscale >= 0) {
+		option[at] = TCP_OPTION_NOP;
+		option[at + 1U] = TCP_OPTION_WSCALE;
+		option[at + 2U] = 3U;
+		option[at + 3U] = TCP_RECEIVE_WSCALE;
+	}
+
+	/* The class the listener's packets go with; the SYN-ACK itself is Not-ECT. */
+	packet->traffic_class = inet_socket_send_class(&listener->tcp.inet, ipv6);
+
+	/* Counted on the listener, which checks the acknowledgements that match no connection as cookies from now. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	listener->tcp.counters.syncookies_sent++;
+	listener->tcp.syncookie_last_ticks = sched_ticks();
+	if (listener->tcp.syncookie_last_ticks == 0)
+		listener->tcp.syncookie_last_ticks = 1;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* Over IPv6, from the address the SYN came to; a SYN-ACK lost is answered again at the next SYN. */
+	if (ipv6) {
+		checksum = net_checksum_pseudo6(addresses->destination6.s6_addr, addresses->source6.s6_addr, IPPROTO_TCP,
+		    packet->data, packet->length);
+		wire_put16(tcp->checksum, checksum);
+		(void)ipv6_output(device, &addresses->destination6, &addresses->source6, IPPROTO_TCP, 0U, packet);
+		if (device != NULL)
+			net_device_release(device);
+		return;
+	}
+
+	/* Over IPv4 likewise. */
+	checksum = net_checksum_pseudo(addresses->destination, addresses->source, IPPROTO_TCP,
+	    packet->data, packet->length);
+	wire_put16(tcp->checksum, checksum);
+	(void)ipv4_output_from(device, addresses->source, IPPROTO_TCP, addresses->destination, packet);
+	net_device_release(device);
+}
+
+/*
+ * Takes an acknowledgement that matched no connection at a listener as
+ * the answer to a SYN cookie.  One that checks makes the child as
+ * tcp_passive_syn would, in SYN_RECEIVED with the cookie's SYN-ACK as
+ * sent, and goes to it to complete the handshake (*packet is then NULL);
+ * one whose accept queue is full is dropped, the peer sending it again.
+ * Reports whether the segment was taken; one that was not is answered
+ * with a reset.
+ */
+static int
+tcp_syncookie_ack(
+	struct tcp_endpoint *listener,
+	const struct tcp_segment_addresses *addresses,
+	const struct tcp_wire *segment,
+	size_t header_length,
+	struct packet_buf **packet,
+	unsigned ace)
+{
+	struct socket *created;
+	struct tcp_endpoint *child;
+	struct net_device *device;
+	struct tcp_syn_offer offer;
+	struct tcp_syncookie_options cookie_options;
+	uint8_t tuple[TCP_TUPLE_BYTES];
+	const uint8_t *key;
+	size_t tuple_length;
+	unsigned long irq;
+	unsigned mode;
+	unsigned ecn_mode;
+	unsigned index;
+	uint64_t now;
+	uint64_t last;
+	uint64_t life;
+	uint32_t sequence;
+	uint32_t acknowledgement;
+	uint32_t timestamp;
+	uint32_t echo;
+	uint32_t mss;
+	uint32_t window;
+	uint16_t local_port;
+	uint16_t source_port;
+	int timestamped;
+	int listening;
+	int full;
+	int valid;
+	int error;
+
+	/* Only under net.tcp.syncookies, and never a SYN or a reset. */
+	mode = tcp_syncookies_mode;
+	if (mode == TCP_SYNCOOKIES_OFF || (segment->flags & (TCP_SYN | TCP_RST)) != 0)
+		return 0;
+
+	/* Whether the listener still listens, its port, and when its last cookie went. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	listening = listener->tcp.state == TCP_LISTEN;
+	local_port = listener->tcp.inet.local_port;
+	last = listener->tcp.syncookie_last_ticks;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* A listener that sent no cookie within a cookie's life takes none (but always under 2). */
+	if (!listening)
+		return 0;
+	now = sched_ticks();
+	life = kern_ms_to_ticks(TCP_SYNCOOKIE_STEP_US * TCP_SYNCOOKIE_AGE / 1000U);
+	if (mode != TCP_SYNCOOKIES_ALWAYS && (last == 0 || now - last > life))
+		return 0;
+
+	/* The cookie is the acknowledgement less one, made for the peer's initial number, the sequence less one. */
+	sequence = wire_get32(segment->sequence);
+	acknowledgement = wire_get32(segment->acknowledgement);
+	source_port = wire_get16(segment->source);
+	tuple_length = tcp_segment_tuple(addresses, local_port, source_port, tuple);
+	key = tcp_isn_key();
+	index = 0;
+	valid = tcp_syncookie_check(key, TCP_ISN_KEY_BYTES, tuple, tuple_length, TCP_TUPLE_HASH_COOKIE,
+	    sequence - 1U, tcp_syncookie_count_now(), acknowledgement - 1U, &index);
+	if (!valid) {
+		irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+		listener->tcp.counters.syncookies_refused++;
+
+		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+		return 0;
+	}
+
+	/* The options the cookie's TSval kept, when the acknowledgement echoes it. */
+	timestamp = 0;
+	echo = 0;
+	timestamped = tcp_timestamp_option(segment, header_length, &timestamp, &echo);
+	cookie_options.wscale = -1;
+	cookie_options.sack = 0;
+	cookie_options.ecn = 0;
+	if (timestamped && tcp_timestamps_enabled != 0)
+		tcp_syncookie_ts_decode(echo, &cookie_options);
+
+	/* What the SYN offered, as far as the cookie kept it. */
+	kern_memset(&offer, 0, sizeof(offer));
+	offer.sequence = sequence - 1U;
+	offer.mss = tcp_syncookie_mss(index);
+	offer.wscale = cookie_options.wscale;
+	offer.sack = cookie_options.sack;
+	offer.timestamps = timestamped && tcp_timestamps_enabled != 0;
+	offer.timestamp = timestamp;
+
+	/* The segment size the SYN-ACK offered, found again the same way. */
+	error = tcp_syncookie_route(addresses, listener, &device, &mss);
+	if (device != NULL)
+		net_device_release(device);
+	if (error != 0)
+		return 0;
+
+	/* Creates the child socket, of the listener's family. */
+	error = socket_create(listener->tcp.inet.family, SOCK_STREAM, IPPROTO_TCP, &created);
+	if (error != 0) {
+		packet_buf_free(*packet);
+		*packet = NULL;
+		return 1;
+	}
+	child = tcp_endpoint(created);
+
+	/* A full accept queue drops it (as Linux does), and a listener gone takes nothing. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	full = listener->tcp.accept_count >= listener->tcp.listen_backlog;
+	if (listener->tcp.state != TCP_LISTEN || full) {
+		if (full)
+			listener->tcp.counters.syncookies_refused++;
+		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+		socket_release(created);
+		packet_buf_free(*packet);
+		*packet = NULL;
+		return 1;
+	}
+
+	/* The child takes what the SYN offered and what the listener passes on. */
+	tcp_child_inherit_locked(child, listener, addresses, source_port, &offer);
+
+	/* Its sequence space starts at the cookie, the SYN-ACK sent and nothing kept of it. */
+	child->tcp.send_unacknowledged = acknowledgement - 1U;
+	child->tcp.send_next = acknowledgement;
+	child->tcp.send_max = acknowledgement;
+
+	/*
+	 * ECN as the SYN-ACK agreed (RFC 9768 section 5.1): Accurate ECN when
+	 * the acknowledgement's ACE is 2 to 7 and net.tcp.ecn takes it, which
+	 * only an Accurate ECN client sends; RFC 3168's otherwise.
+	 */
+	ecn_mode = tcp_ecn_mode;
+	if (cookie_options.ecn && ace >= TCP_ACCECN_ACE_NOT_ECT &&
+	    (ecn_mode == TCP_ECN_ACCURATE || ecn_mode == TCP_ECN_ACCURATE_ACCEPT)) {
+		tcp_ecn_accurate_start_locked(child);
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+	} else if (cookie_options.ecn && ecn_mode != TCP_ECN_OFF) {
+		child->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+	}
+
+	/* The segment size and the window the SYN-ACK offered, which the child keeps to. */
+	window = tcp_syncookie_window(listener);
+	child->tcp.receive_mss = mss;
+	child->tcp.advertised_window = window;
+	child->tcp.receive_edge = child->tcp.receive_next + window;
+	child->tcp.receive_edge_set = 1;
 
 	child->tcp.queue_next = listener->tcp.half_open_head;
 	listener->tcp.half_open_head = &child->tcp;
 	listener->tcp.half_open_count++;
+	listener->tcp.counters.syncookies_accepted++;
 
 	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 
-	/* Answers with a SYN-ACK, dropping the child when that fails. */
+	/* Half-open, its SYN-ACK acknowledged by the segment now taken. */
 	irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
 
 	child->tcp.state = TCP_SYN_RECEIVED;
 
 	spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
 
-	/* Sends the SYN-ACK. */
-	error = tcp_send_reliable(child, TCP_SYN | TCP_ACK, NULL, NULL, 0, 0);
-	if (error != 0) {
-		tcp_listener_remove(child);
-		socket_release(created);
-		return NULL;
-	}
+	/* The segment goes to the child, which the lookup now finds, and completes its handshake. */
+	(void)tcp_segment_input(*packet, addresses);
+	*packet = NULL;
 
-	/* Reports the half-open child. */
-	return child;
+	/* Succeeded: the segment was taken. */
+	return 1;
 }
 
 /*
@@ -12299,7 +13966,6 @@ tcp_segment_input(
 	uint32_t previous_window;
 	int offered_wscale;
 	int offered_sack;
-	uint32_t offered_mss;
 	int within_max;
 	int before;
 	int retired;
@@ -12317,7 +13983,16 @@ tcp_segment_input(
 	struct packet_buf *eof;
 	void *pulled;
 	unsigned ace;
-	unsigned ecn_offer;
+	struct tcp_syn_offer offer;
+	int taken;
+	int repeated;
+	int carries;
+	int syn_only;
+	int tfo_sent;
+	int tfo_data_sent;
+	int tfo_present;
+	uint8_t tfo_cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	uint8_t tfo_cookie_length;
 	unsigned accecn_have;
 	uint32_t accecn_fields[3];
 	uint32_t ecn_delivered;
@@ -12399,14 +14074,24 @@ tcp_segment_input(
 	 */
 	if (state == TCP_LISTEN) {
 		if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN) {
-			offered_mss = tcp_syn_offered_mss(tcp, header_length);
-			offered_wscale = tcp_syn_offered_wscale(tcp, header_length);
-			offered_sack = tcp_syn_offered_sack(tcp, header_length);
-			ecn_offer = ace | ((unsigned)packet->ecn << TCP_ECN_OFFER_FIELD_SHIFT);
-			(void)tcp_passive_syn(endpoint, addresses, source_port, sequence, offered_mss, offered_wscale,
-			    offered_sack, timestamped, timestamp, ecn_offer);
+			/* What the SYN offers, its Fast Open cookie and data among it. */
+			kern_memset(&offer, 0, sizeof(offer));
+			offer.sequence = sequence;
+			offer.mss = tcp_syn_offered_mss(tcp, header_length);
+			offer.wscale = tcp_syn_offered_wscale(tcp, header_length);
+			offer.sack = tcp_syn_offered_sack(tcp, header_length);
+			offer.timestamps = timestamped;
+			offer.timestamp = timestamp;
+			offer.ecn = ace | ((unsigned)packet->ecn << TCP_ECN_OFFER_FIELD_SHIFT);
+			offer.fastopen = tcp_fastopen_option(tcp, header_length, offer.cookie, &offer.cookie_length);
+			offer.header_length = header_length;
+			offer.data_length = payload_length;
+			(void)tcp_passive_syn(endpoint, addresses, source_port, &offer, &packet);
 		} else if ((flags & (TCP_ACK | TCP_RST)) == TCP_ACK) {
-			tcp_send_reset(addresses, tcp, payload_length);
+			/* An acknowledgement may answer a SYN cookie, which makes its connection now; else a reset. */
+			taken = tcp_syncookie_ack(endpoint, addresses, tcp, header_length, &packet, ace);
+			if (!taken)
+				tcp_send_reset(addresses, tcp, payload_length);
 		}
 
 		packet_buf_free(packet);
@@ -12492,9 +14177,13 @@ tcp_segment_input(
 		resend_sequence = 0;
 		resend = 0;
 		established = 0;
+		carries = 0;
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
-		if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN &&
-		    sequence + 1U == endpoint->tcp.receive_next) {
+		repeated = (flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN && sequence + 1U == endpoint->tcp.receive_next;
+		if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN && endpoint->tcp.tfo_syn_data != 0 &&
+		    tcp_sequence_before(sequence, endpoint->tcp.receive_next))
+			repeated = 1;
+		if (repeated) {
 			resend = 1;
 
 			/*
@@ -12527,11 +14216,15 @@ tcp_segment_input(
 			/*
 			 * ECN: the ACK's own field, and under Accurate ECN a pure
 			 * one's ACE says how the SYN-ACK came (RFC 9768 section
-			 * 3.2.2.1).
+			 * 3.2.2.1).  One with data or a FIN goes on below as any
+			 * segment of the connection, which takes its field there.
 			 */
-			(void)tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length);
-			if (payload_length == 0 && !has_sack)
-				tcp_ecn_handshake_ack_locked(endpoint, ace);
+			carries = payload_length != 0 || (flags & TCP_FIN) != 0;
+			if (!carries) {
+				(void)tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length);
+				if (!has_sack)
+					tcp_ecn_handshake_ack_locked(endpoint, ace);
+			}
 
 			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
@@ -12543,6 +14236,9 @@ tcp_segment_input(
 			endpoint->tcp.last_receive = sched_ticks();
 			tcp_keepalive_arm_locked(endpoint);
 			established = 1;
+
+			/* A Fast Open child's handshake ends: its place among the pending ones goes back. */
+			tcp_fastopen_pending_give_locked(endpoint);
 		}
 
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
@@ -12556,9 +14252,18 @@ tcp_segment_input(
 			tcp_listener_established(endpoint);
 		}
 
-		packet_buf_free(packet);
-		socket_release(&endpoint->tcp.inet.socket);
-		return 0;
+		/*
+		 * The handshake's ACK with data or a FIN (a client's first
+		 * write, or a SYN cookie's acknowledgement carrying it) goes on
+		 * as a segment of the connection now established, rather than
+		 * being dropped for the peer to send again.
+		 */
+		if (!established || !carries) {
+			packet_buf_free(packet);
+			socket_release(&endpoint->tcp.inet.socket);
+			return 0;
+		}
+		state = TCP_ESTABLISHED;
 	}
 
 	/* An active connect completes on the SYN-ACK for its sequence. */
@@ -12611,9 +14316,20 @@ tcp_segment_input(
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK))
 			tcp_start_sending(endpoint, tcp_syn_offered_mss(tcp, header_length));
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+		/*
+		 * Fast Open: a SYN-ACK may acknowledge the SYN without the data
+		 * it carried (the server took none), which then goes again at
+		 * once as the connection's first segment (RFC 7413 section
+		 * 4.2.2, FreeBSD's tfo_partial_ack).
+		 */
+		syn_only = endpoint->tcp.tfo_syn_data != 0 && endpoint->tcp.send_count != 0 &&
+		    acknowledgement == endpoint->tcp.send_unacknowledged + 1U;
+		tfo_sent = endpoint->tcp.tfo_option != 0;
+		tfo_data_sent = endpoint->tcp.tfo_syn_data != 0;
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
 		    endpoint->tcp.active_connect_generation != 0 &&
-		    acknowledgement == endpoint->tcp.send_next) {
+		    (acknowledgement == endpoint->tcp.send_next || syn_only)) {
 			/* ECN as the SYN-ACK answers, before the handshake forgets that the SYN was resent. */
 			tcp_ecn_syn_ack_locked(endpoint, flags, (ace & TCP_ACE_AE) != 0, packet->ecn);
 			if (accecn_have != 0)
@@ -12621,7 +14337,16 @@ tcp_segment_input(
 
 			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
-			tcp_retransmit_reset(endpoint, &retransmit);
+			if (syn_only) {
+				tcp_fastopen_unsend_locked(endpoint);
+				endpoint->tcp.counters.fastopen_fallbacks++;
+			} else {
+				tcp_retransmit_reset(endpoint, &retransmit);
+				if (tfo_data_sent)
+					endpoint->tcp.counters.fastopen_data_accepted++;
+			}
+			endpoint->tcp.tfo_syn_data = 0;
+			endpoint->tcp.tfo_option = 0;
 			endpoint->tcp.receive_next = sequence + 1U;
 
 			/* Scaling is on when the SYN-ACK offers it too; the SYN-ACK's own window is never scaled. */
@@ -12652,6 +14377,26 @@ tcp_segment_input(
 
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 		tcp_discard_free(&retransmit);
+
+		/*
+		 * The client's Fast Open cache learns what the SYN-ACK said: a
+		 * cookie and the segment size, or, without the option, that Fast
+		 * Open to this server failed for now (FreeBSD's
+		 * tcp_fastopen_disable_path).
+		 */
+		if (established && tfo_sent) {
+			tfo_cookie_length = 0;
+			tfo_present = tcp_fastopen_option(tcp, header_length, tfo_cookie, &tfo_cookie_length);
+			if (tfo_present && tfo_cookie_length != 0)
+				tcp_fastopen_cache_update(endpoint, tfo_cookie, tfo_cookie_length,
+				    tcp_syn_offered_mss(tcp, header_length), 0);
+			else if (!tfo_present)
+				tcp_fastopen_cache_update(endpoint, NULL, 0, 0, 1);
+		}
+
+		/* The data the SYN carried and the server did not take goes now. */
+		if (established && syn_only)
+			net_worker_wakeup();
 		if (established)
 			(void)tcp_send_ack(endpoint, 0);
 		packet_buf_free(packet);
@@ -14526,15 +16271,28 @@ tcp_switch_get(
 		return 0;
 	}
 
+	/* SYN cookies. */
+	if (name == NET_TCP_SYNCOOKIES) {
+		*value = tcp_syncookies_mode;
+		return 0;
+	}
+
+	/* Fast Open's sides. */
+	if (name == NET_TCP_FASTOPEN) {
+		*value = tcp_fastopen_mode;
+		return 0;
+	}
+
 	/* No such switch. */
 	return ENOENT;
 }
 
 /*
  * Sets one of TCP's switches; a value other than 0 or 1 is refused with
- * EINVAL, and for net.tcp.ecn one past TCP_ECN_ACCURATE_ACCEPT.
- * Connections take it from their next decision on (net.tcp.ecn from the
- * next that opens).
+ * EINVAL, and for net.tcp.ecn one past TCP_ECN_ACCURATE_ACCEPT, for
+ * net.tcp.syncookies one past TCP_SYNCOOKIES_ALWAYS, for net.tcp.fastopen
+ * a bit other than the two sides'.  Connections take it from their next
+ * decision on (net.tcp.ecn from the next that opens).
  */
 int
 tcp_switch_set(
@@ -14546,6 +16304,22 @@ tcp_switch_set(
 		if (value > TCP_ECN_ACCURATE_ACCEPT)
 			return EINVAL;
 		tcp_ecn_mode = value;
+		return 0;
+	}
+
+	/* SYN cookies, of their three values. */
+	if (name == NET_TCP_SYNCOOKIES) {
+		if (value > TCP_SYNCOOKIES_ALWAYS)
+			return EINVAL;
+		tcp_syncookies_mode = value;
+		return 0;
+	}
+
+	/* Fast Open, of its two bits. */
+	if (name == NET_TCP_FASTOPEN) {
+		if ((value & ~(TCP_FASTOPEN_CLIENT | TCP_FASTOPEN_SERVER)) != 0)
+			return EINVAL;
+		tcp_fastopen_mode = value;
 		return 0;
 	}
 
