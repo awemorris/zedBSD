@@ -6,7 +6,7 @@
  */
 
 /*
- * An interface's IPv6 addresses (in6.h; ws130-p002, RFC 4862): adding one
+ * An interface's IPv6 addresses (in6.h; RFC 4862): adding one
  * (tentative while duplicate address detection runs, unless NODAD),
  * renewing its lifetimes, the times that make it preferred, deprecated or
  * gone, a duplicate, and the choice of a source address among them

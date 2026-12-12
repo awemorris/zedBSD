@@ -6,13 +6,13 @@
  */
 
 /*
- * ICMPv6 (ws130-p002; RFC 4443): the checksum, the echo's answer, the
+ * ICMPv6 (RFC 4443): the checksum, the echo's answer, the
  * error messages the layer sends (rate-limited, never about an error or a
  * group but where the RFC allows it), the path MTU a Packet Too Big
  * teaches, and the hand-off of neighbor discovery and multicast listener
  * messages.  Every message is also copied to the raw ICMPv6 sockets, and
  * an error about a UDP datagram or a TCP segment this host sent is told to
- * the transport (ws130-p003).
+ * the transport.
  */
 
 #include "ipv6.h"
@@ -99,7 +99,7 @@ icmp6_input(
 		return EINVAL;
 	}
 
-	/* A copy for the raw ICMPv6 sockets (ws130-p003). */
+	/* A copy for the raw ICMPv6 sockets. */
 	icmp6_raw_deliver(packet, source, destination);
 
 	/* The hop limit it came with (neighbor discovery's messages need 255). */

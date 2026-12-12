@@ -6,13 +6,12 @@
  */
 
 /*
- * IPv6's pure parts (ws130-p002): the address tests, the tables of an
+ * IPv6's pure parts: the address tests, the tables of an
  * interface's addresses, of the routes and of the neighbors, and the
  * choice of a source address.  Nothing here takes a lock, sends a packet
  * or reads the clock: the caller holds what it must and passes the time
  * in milliseconds, and a function that decides on a packet says so in its
- * result.  So the host tests build these files alone
- * (plan/ws130/tests/).
+ * result.  So the host tests build these files alone.
  */
 
 #ifndef KERN_NET_IN6_H

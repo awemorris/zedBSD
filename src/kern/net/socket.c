@@ -1001,7 +1001,7 @@ socket_enqueue_packet_wait(
 		error = waitq_sleep(&socket->receive_space_waitq,
 		    &socket->lock, sequence, deadline, WAITQ_INTERRUPTIBLE);
 
-		/* EAGAIN from the sleep is a wakeup that came before it: the room is looked at again (BUG-057). */
+		/* EAGAIN from the sleep is a wakeup that came before it: the room is looked at again. */
 		if (error == EAGAIN) {
 			error = 0;
 			continue;
@@ -1250,7 +1250,7 @@ socket_poll_common(
 
 	/*
 	 * A socket being closed reports an error.  This end's own write
-	 * shutdown only withholds POLLOUT; it is not an error (BUG-149).
+	 * shutdown only withholds POLLOUT; it is not an error.
 	 */
 	if (socket->lifecycle != SOCKET_OPEN)
 		result |= POLLERR;
