@@ -507,9 +507,11 @@ static int iwifi_pci_open_locked(struct iwifi_pci_controller *controller, int re
 static int iwifi_pci_transport_select(struct iwifi_pci_controller *controller);
 static int iwifi_pci_firmware_start_unified(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, struct intel_wifi_protocol_command_table *table, struct intel_wifi_protocol_nvm *nvm, const char **stage);
 static int iwifi_pci_firmware_start_split(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, const char **stage);
-static void iwifi_pci_split_load_log(struct iwifi_pci_controller *controller, const struct intel_wifi_gen1_load_trace *trace);
+static void iwifi_pci_split_load_log(struct iwifi_pci_controller *controller, const char *image, const struct intel_wifi_gen1_load_trace *trace);
 static void iwifi_pci_split_path_log(struct iwifi_pci_controller *controller);
 static void iwifi_pci_split_nvm_log(const struct intel_wifi_boot_split *split);
+static void iwifi_pci_split_calibration_log(const struct intel_wifi_boot_split *split);
+static void iwifi_pci_split_alive_log(const char *image, const struct intel_wifi_protocol_alive *alive);
 static void iwifi_pci_split_path_commands(struct iwifi_pci_controller *controller, uint16_t *commands);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
 static void iwifi_net_close(struct net_device *device);
@@ -6767,6 +6769,7 @@ iwifi_pci_firmware_start_unified(
 static void
 iwifi_pci_split_load_log(
 	struct iwifi_pci_controller *controller,
+	const char *image,
 	const struct intel_wifi_gen1_load_trace *trace)
 {
 	const uint32_t *registers;
@@ -6774,9 +6777,10 @@ iwifi_pci_split_load_log(
 	int error;
 
 	/* The step and where in the image it was. */
-	kern_logf("intel-wifi: init image load step=%u result=%d section=%u "
+	kern_logf("intel-wifi: %s image load step=%u result=%d section=%u "
 		   "offset=%08x dest=%08x length=%08x chunks=%u wait=%u "
 		   "register=%08x waited=%u bounce=%08x%08x\n",
+		   image,
 		   (unsigned)trace->step,
 		   (int)trace->result,
 		   (unsigned)trace->section,
@@ -6802,11 +6806,12 @@ iwifi_pci_split_load_log(
 
 	/* The registers of the failure. */
 	registers = trace->registers;
-	kern_logf("intel-wifi: init image load registers read=%u held=%u "
+	kern_logf("intel-wifi: %s image load registers read=%u held=%u "
 		   "int=%08x mask=%08x fh-int=%08x gp=%08x reset=%08x "
 		   "load-status=%08x tx-config=%08x tx-buffer=%08x "
 		   "tx-status=%08x tx-error=%08x chick=%08x cpu-reset=%08x "
 		   "pci-status=%04x\n",
+		   image,
 		   (unsigned)trace->registers_read,
 		   (unsigned)trace->held_read,
 		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_INT],
@@ -7001,13 +7006,83 @@ iwifi_pci_split_nvm_log(
 		   (unsigned)nvm->address_source);
 }
 
+/* Logs an image's ALIVE: its status, versions, error logs and scheduler base. */
+static void
+iwifi_pci_split_alive_log(
+	const char *image,
+	const struct intel_wifi_protocol_alive *alive)
+{
+	/* One line per image. */
+	kern_logf("intel-wifi: %s image alive status=%04x "
+		   "lmac=%u.%u umac=%u.%u error-log=%08x "
+		   "umac-error-log=%08x scd-base=%08x\n",
+		   image,
+		   alive->status,
+		   (unsigned)alive->lmac[0].major,
+		   (unsigned)alive->lmac[0].minor,
+		   (unsigned)alive->umac.major,
+		   (unsigned)alive->umac.minor,
+		   (unsigned)alive->lmac[0].error_log_address,
+		   (unsigned)alive->umac.upper_error_log_address,
+		   (unsigned)alive->lmac[0].scheduler_sram_base);
+}
+
+/*
+ * Logs the calibration of a two-image run: what was sent, the lengths of the
+ * answers, whether the initialization completed, and the PHY database kept
+ * (section lengths, -1 for one that is absent).
+ */
+static void
+iwifi_pci_split_calibration_log(
+	const struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_phydb *db;
+	long cfg;
+	long nch;
+
+	/* A run that kept nothing and sent nothing has nothing to log. */
+	db = &split->phydb;
+	if (split->phydb_events == 0U && split->tx_ant_sent == 0U)
+		return;
+
+	/* Takes the lengths of the two sections without a group. */
+	cfg = -1L;
+	nch = -1L;
+	if (db->cfg.present)
+		cfg = (long)db->cfg.size;
+	if (db->nch.present)
+		nch = (long)db->nch.size;
+
+	/* Logs the commands, the end of the initialization and the database. */
+	kern_logf("intel-wifi: init image calibration tx-ant=%x "
+		   "phy-config=%08x answers=%u/%u init-complete=%u "
+		   "phydb events=%u stored=%u result=%u last=%u/%u cfg=%ld "
+		   "nch=%ld papd=%u txp=%u used=%u\n",
+		   (unsigned)split->tx_ant_sent,
+		   (unsigned)split->phy_config_sent,
+		   (unsigned)split->tx_ant_answer,
+		   (unsigned)split->phy_config_answer,
+		   (unsigned)split->init_complete,
+		   (unsigned)split->phydb_events,
+		   (unsigned)db->stored,
+		   (unsigned)split->phydb_result,
+		   (unsigned)db->last_type,
+		   (unsigned)db->last_length,
+		   cfg,
+		   nch,
+		   (unsigned)db->papd_count,
+		   (unsigned)db->txp_count,
+		   (unsigned)db->used);
+}
+
 /*
  * Brings up a device with separate initialization and runtime images.  The
  * lifecycle mutex is held by the caller.  *stage names the step that failed.
  *
- * The two-image coordinator brings the initialization image up to its ALIVE
- * and stops the device again; the runtime image is not brought up, so the
- * open fails as unsupported after the ALIVE values are logged.
+ * The two-image coordinator runs the initialization image through its NVM
+ * read and calibration, brings the runtime image up to its ALIVE and stops
+ * the device again; the runtime image is not configured yet, so the open
+ * fails as unsupported after the values of the run are logged.
  */
 static int
 iwifi_pci_firmware_start_split(
@@ -7015,9 +7090,9 @@ iwifi_pci_firmware_start_split(
 	struct drv_dma_device *dma_device,
 	const char **stage)
 {
-	const struct intel_wifi_protocol_alive *alive;
 	struct intel_wifi_boot_split *split;
 	const struct intel_wifi_trans_gen1 *gen1;
+	const char *image;
 	uint32_t last_wait;
 	uint32_t last_register;
 	unsigned tx_started;
@@ -7047,33 +7122,18 @@ iwifi_pci_firmware_start_split(
 	result = drv_intel_wifi_boot_split_run(split);
 	controller->hardware_epoch = split->generation;
 
-	/* Logs the initialization image's ALIVE. */
-	alive = &split->alive;
+	/* Logs the initialization image's ALIVE and its scheduler bases. */
 	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
 	if (split->alive_valid) {
-		kern_logf("intel-wifi: init image alive status=%04x "
-			   "lmac=%u.%u umac=%u.%u error-log=%08x "
-			   "umac-error-log=%08x scd-base=%08x\n",
-			   alive->status,
-			   (unsigned)alive->lmac[0].major,
-			   (unsigned)alive->lmac[0].minor,
-			   (unsigned)alive->umac.major,
-			   (unsigned)alive->umac.minor,
-			   (unsigned)alive->lmac[0].error_log_address,
-			   (unsigned)alive->umac.upper_error_log_address,
-			   (unsigned)alive->lmac[0].scheduler_sram_base);
-	}
-
-	/* Logs the scheduler base the device reported and the TX start. */
-	if (split->alive_valid && gen1 != NULL) {
 		/* The transmit side started unless that step failed. */
+		iwifi_pci_split_alive_log("init", &split->alive);
 		tx_started = 1U;
 		if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_TX_START)
 			tx_started = 0U;
 		kern_logf("intel-wifi: init image scd-base device=%08x "
 			   "alive=%08x tx-start=%u\n",
-			   (unsigned)gen1->scheduler_base,
-			   (unsigned)gen1->scheduler_base_alive,
+			   (unsigned)split->init_scheduler_base,
+			   (unsigned)split->alive.lmac[0].scheduler_sram_base,
 			   tx_started);
 	}
 
@@ -7085,9 +7145,12 @@ iwifi_pci_firmware_start_split(
 		last_register = gen1->last_register;
 	}
 
-	/* Logs where the image's load got to and the registers of a failure. */
+	/* Logs where the last image's load got to and the registers of a failure. */
+	image = "init";
+	if (split->runtime_started)
+		image = "runtime";
 	if (gen1 != NULL && gen1->load_trace.step != INTEL_WIFI_GEN1_LOAD_NONE)
-		iwifi_pci_split_load_log(controller, &gen1->load_trace);
+		iwifi_pci_split_load_log(controller, image, &gen1->load_trace);
 
 	/* Logs the secure-boot status of both CPUs. */
 	if (split->cpu_status_valid) {
@@ -7097,15 +7160,43 @@ iwifi_pci_firmware_start_split(
 			   (unsigned)split->cpu_status[1]);
 	}
 
-	/* Logs the NVM the initialization image handed out. */
+	/* Logs the NVM the initialization image handed out and its calibration. */
 	iwifi_pci_split_nvm_log(split);
+	iwifi_pci_split_calibration_log(split);
 
-	/* Logs where a run that did not reach the runtime image stopped. */
+	/* Logs the runtime image's ALIVE, its scheduler bases and its secure boot. */
+	if (split->runtime_alive_valid && gen1 != NULL) {
+		/* The transmit side started unless that step failed. */
+		iwifi_pci_split_alive_log("runtime", &split->runtime_alive);
+		tx_started = 1U;
+		if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_START)
+			tx_started = 0U;
+		kern_logf("intel-wifi: runtime image scd-base device=%08x "
+			   "alive=%08x tx-start=%u\n",
+			   (unsigned)gen1->scheduler_base,
+			   (unsigned)split->runtime_alive.lmac[0].scheduler_sram_base,
+			   tx_started);
+	}
+	if (split->runtime_cpu_status_valid) {
+		kern_logf("intel-wifi: runtime image secure-boot cpu1=%08x "
+			   "cpu2=%08x\n",
+			   (unsigned)split->runtime_cpu_status[0],
+			   (unsigned)split->runtime_cpu_status[1]);
+	}
+
+	/*
+	 * Logs where the run stopped, with the last notification passed over and
+	 * the interrupt causes the run saw (the first generation's CSR_INT and
+	 * FH_INT).
+	 */
 	kern_logf("intel-wifi: two-image boot result=%d step=%u "
-		   "other-events=%u stop-wait=%u stop-register=%08x fh=%08x hw=%08x\n",
+		   "other-events=%u last-other=%02x/%02x stop-wait=%u "
+		   "stop-register=%08x int=%08x fh-int=%08x\n",
 		   result,
 		   (unsigned)split->failed_step,
 		   (unsigned)split->other_events,
+		   (unsigned)split->last_other_group,
+		   (unsigned)split->last_other_opcode,
 		   (unsigned)last_wait,
 		   (unsigned)last_register,
 		   (unsigned)controller->command_raw_fh_causes,

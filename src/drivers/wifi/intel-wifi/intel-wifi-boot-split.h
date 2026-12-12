@@ -17,11 +17,19 @@
  * families does: the NVM answer, the command-version table, the ALIVE values
  * and the DMA memory of the running image.
  *
- * The coordinator brings the initialization image up as far as its ALIVE
- * notification and the transmit side's start, reads and parses the NVM
- * through it, records what the firmware reported, and stops the device
- * again; the runtime image is not brought up yet, so a run that went that
- * far reports UNSUPPORTED.
+ * The coordinator brings the initialization image up to its ALIVE, starts
+ * the transmit side, reads and parses the NVM, tells the image the valid
+ * transmit antennas and the PHY configuration, keeps the calibration results
+ * (the PHY database) until the image reports that its initialization is
+ * complete, and stops the device.  It then powers the device up again,
+ * loads the runtime image, waits for its ALIVE and starts the transmit side
+ * on it, records what the firmware reported, and stops the device again; the
+ * runtime image is not configured yet, so a run that went that far reports
+ * UNSUPPORTED.
+ *
+ * While the initialization image runs, every PHY database notification the
+ * coordinator receives, whatever it waits for, goes straight into the PHY
+ * database and is not counted as another notification.
  *
  * Ownership: the coordinator holds the firmware file and the boot memory only
  * during a run.  A run whose stop failed keeps the boot memory (the device may
@@ -41,6 +49,7 @@
 #include "intel-wifi-fwapi.h"
 #include "intel-wifi-gen1-dma.h"
 #include "intel-wifi-nvm.h"
+#include "intel-wifi-phydb.h"
 #include "intel-wifi-protocol.h"
 #include "intel-wifi-trans.h"
 
@@ -56,6 +65,41 @@
  */
 #define INTEL_WIFI_BOOT_SPLIT_ALIVE_TIMEOUT_US 2000000U
 #define INTEL_WIFI_BOOT_SPLIT_EVENT_LIMIT 64U
+
+/*
+ * How long the initialization image may calibrate before it reports that its
+ * initialization is complete, and the most PHY database notifications one
+ * run takes.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
+ * (MVM_UCODE_CALIB_TIMEOUT).
+ */
+#define INTEL_WIFI_BOOT_SPLIT_CALIB_TIMEOUT_US 2000000U
+#define INTEL_WIFI_BOOT_SPLIT_PHYDB_LIMIT 256U
+
+/*
+ * The commands and the notification of the initialization image's
+ * calibration, all of the classic group: the valid transmit antennas (4
+ * bytes: the antenna mask), the PHY configuration in its first layout (12
+ * bytes: the PHY configuration word, then the flow and the event triggers
+ * of the image's calibrations) and the notification that the initialization
+ * is complete.  The PHY configuration word is the file's, with its antenna
+ * fields narrowed to the valid antennas.  The answers of the two commands
+ * carry no data the coordinator reads; ACK_MAX bounds them.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (TX_ANT_CONFIGURATION_CMD, PHY_CONFIGURATION_CMD,
+ * INIT_COMPLETE_NOTIF), fw/api/config.h (struct iwl_tx_ant_cfg_cmd, struct
+ * iwl_phy_cfg_cmd_v1, struct iwl_calib_ctrl), fw/file.h (enum
+ * iwl_fw_phy_cfg) and mvm/mvm.h (iwl_mvm_get_phy_config).
+ */
+#define INTEL_WIFI_BOOT_SPLIT_TX_ANT_OPCODE 0x98U
+#define INTEL_WIFI_BOOT_SPLIT_TX_ANT_SIZE 4U
+#define INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_OPCODE 0x6aU
+#define INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_SIZE 12U
+#define INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_LAYOUT 1U
+#define INTEL_WIFI_BOOT_SPLIT_INIT_COMPLETE_OPCODE 0x04U
+#define INTEL_WIFI_BOOT_SPLIT_ACK_MAX 16U
 
 /* The results of the two-image coordinator. */
 enum intel_wifi_boot_split_result {
@@ -93,7 +137,16 @@ enum intel_wifi_boot_split_step {
 	INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE = 8,
 	INTEL_WIFI_BOOT_SPLIT_STEP_TX_START = 9,
 	INTEL_WIFI_BOOT_SPLIT_STEP_STOP = 10,
-	INTEL_WIFI_BOOT_SPLIT_STEP_NVM = 11
+	INTEL_WIFI_BOOT_SPLIT_STEP_NVM = 11,
+	INTEL_WIFI_BOOT_SPLIT_STEP_TX_ANT = 12,
+	INTEL_WIFI_BOOT_SPLIT_STEP_PHY_CONFIG = 13,
+	INTEL_WIFI_BOOT_SPLIT_STEP_CALIBRATION = 14,
+	INTEL_WIFI_BOOT_SPLIT_STEP_INIT_STOP = 15,
+	INTEL_WIFI_BOOT_SPLIT_STEP_RT_POWER = 16,
+	INTEL_WIFI_BOOT_SPLIT_STEP_RT_LOAD = 17,
+	INTEL_WIFI_BOOT_SPLIT_STEP_RT_ALIVE = 18,
+	INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_START = 19,
+	INTEL_WIFI_BOOT_SPLIT_STEP_PHY_DB = 20
 };
 
 /*
@@ -139,6 +192,19 @@ struct intel_wifi_boot_split_ops {
  * is copied into nvm.address.  commands is the command transaction of the
  * run's epoch; commands_started says the run sent commands, so the stop
  * empties the command queue.
+ *
+ * The calibration leaves the antenna mask and the PHY configuration word
+ * sent in tx_ant_sent and phy_config_sent, the lengths of their answers in
+ * tx_ant_answer and phy_config_answer, the sections in phydb (open for new
+ * sections while phydb_open is set) with phydb_events the notifications
+ * offered to it and phydb_result the result of the last one, and sets
+ * init_complete once the image reported the end of its initialization.
+ * last_other_group and last_other_opcode name the last notification counted
+ * in other_events.  init_scheduler_base is the scheduler base the device
+ * reported for the initialization image.  The runtime image's ALIVE is in runtime_alive when
+ * runtime_alive_valid is set, its secure-boot status words in
+ * runtime_cpu_status when runtime_cpu_status_valid is set; runtime_started is
+ * set once the runtime image's load began.
  */
 struct intel_wifi_boot_split {
 	const struct intel_wifi_boot_split_ops *ops;
@@ -158,6 +224,24 @@ struct intel_wifi_boot_split {
 	struct intel_wifi_nvm_store nvm_store;
 	struct intel_wifi_nvm_parsed nvm;
 	uint8_t nvm_answer[INTEL_WIFI_NVM_ANSWER_MAX];
+	uint8_t ack_answer[INTEL_WIFI_BOOT_SPLIT_ACK_MAX];
+	struct intel_wifi_phydb phydb;
+	uint32_t phydb_events;
+	uint32_t tx_ant_sent;
+	uint32_t phy_config_sent;
+	uint32_t tx_ant_answer;
+	uint32_t phy_config_answer;
+	uint32_t init_scheduler_base;
+	struct intel_wifi_protocol_alive runtime_alive;
+	uint32_t runtime_cpu_status[2];
+	uint8_t phydb_open;
+	uint8_t phydb_result;
+	uint8_t init_complete;
+	uint8_t runtime_started;
+	uint8_t runtime_alive_valid;
+	uint8_t runtime_cpu_status_valid;
+	uint8_t last_other_group;
+	uint8_t last_other_opcode;
 	uint32_t wfmp_raw[2];
 	uint8_t nvm_valid;
 	uint8_t nvm_result;
@@ -184,13 +268,14 @@ struct intel_wifi_boot_split {
 int drv_intel_wifi_boot_split_init(struct intel_wifi_boot_split *split, const struct intel_wifi_boot_split_ops *ops, void *argument, struct drv_dma_device *dma_device, struct intel_wifi_trans *trans, const struct intel_wifi_device *device, uint32_t generation_seed);
 
 /*
- * Brings the initialization image up to its ALIVE, reads its NVM and stops
- * the device.
+ * Brings the initialization image up, reads its NVM, runs its calibration,
+ * brings the runtime image up to its ALIVE and stops the device.
  *
  * Reports INVALID when the coordinator is not prepared, UNSUPPORTED when the
- * image reported a healthy ALIVE, its NVM was parsed and the device was
- * stopped again (the runtime image is not brought up), STOP_REQUIRED when the stop failed, and
- * otherwise the failure of the step failed_step names, after the stop.
+ * runtime image reported a healthy ALIVE and the device was stopped again
+ * (the runtime image is not configured yet), STOP_REQUIRED when the stop
+ * failed, and otherwise the failure of the step failed_step names, after the
+ * stop.
  */
 int drv_intel_wifi_boot_split_run(struct intel_wifi_boot_split *split);
 

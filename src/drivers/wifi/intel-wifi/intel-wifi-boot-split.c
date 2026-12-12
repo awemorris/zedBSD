@@ -12,9 +12,14 @@
  * prepares the boot memory, powers the device up, binds its interrupt, loads
  * the initialization image and waits for the image's ALIVE.  The transmit
  * side is then started on the scheduler base the device reports, the NVM is
- * read section by section and parsed, and the device is stopped again in the order the newer families' first boot uses:
- * the interrupt drained, the device stopped and reset, bus mastering off, and
- * only then the boot memory released.
+ * read section by section and parsed, and the image calibrates the radio: it
+ * is told the valid antennas and the PHY configuration and reports its
+ * results into the PHY database until its initialization is complete.  The
+ * device is then stopped and powered up again for the runtime image, whose
+ * ALIVE is awaited the same way.  Last, the device is stopped again in the
+ * order the newer families' first boot uses: the interrupt drained, the
+ * device stopped and reset, bus mastering off, and only then the boot memory
+ * released.
  */
 
 #include "intel-wifi-boot-split.h"
@@ -38,6 +43,7 @@
 #define IWIFI_SPLIT_PHY_RX_SHIFT	20U
 #define IWIFI_SPLIT_PHY_ANTENNA_MASK	0xfU
 #define IWIFI_SPLIT_CAPA_LAR		0x00000002U
+#define IWIFI_SPLIT_PHY_CHAINS		0x00ff0000U
 
 /* The queue bit of a packet the firmware sent on its own (a notification). */
 #define IWIFI_SPLIT_QUEUE_NOTIFICATION	0x80U
@@ -46,12 +52,20 @@ static void iwifi_split_forget(struct intel_wifi_boot_split *split);
 static int iwifi_split_load(struct intel_wifi_boot_split *split);
 static int iwifi_split_start(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_split_receive(struct intel_wifi_boot_split *split, uint64_t deadline, struct intel_wifi_protocol_message *message);
-static int iwifi_split_wait_alive(struct intel_wifi_boot_split *split);
+static int iwifi_split_receive_one(struct intel_wifi_boot_split *split, uint64_t deadline, struct intel_wifi_protocol_message *message);
+static int iwifi_split_wait_alive(struct intel_wifi_boot_split *split, struct intel_wifi_protocol_alive *alive, uint8_t *valid, uint8_t step);
+static void iwifi_split_other(struct intel_wifi_boot_split *split, const struct intel_wifi_protocol_message *message);
+static int iwifi_split_calibrate(struct intel_wifi_boot_split *split);
+static int iwifi_split_wait_init_complete(struct intel_wifi_boot_split *split);
+static int iwifi_split_init_stop(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
+static int iwifi_split_start_runtime(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
+static void iwifi_split_step(struct intel_wifi_boot_split *split, uint8_t step);
+static void iwifi_split_put_le32(uint8_t *bytes, uint32_t value);
 static int iwifi_split_read_nvm(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_split_parse_nvm(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_split_command(struct intel_wifi_boot_split *split, uint8_t opcode, const void *payload, size_t length, size_t minimum, size_t maximum, uint8_t *response, size_t capacity, size_t *response_length);
 static int iwifi_split_command_result(int result);
-static void iwifi_split_cpu_status(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
+static void iwifi_split_cpu_status(struct intel_wifi_trans_gen1 *gen1, uint32_t *words, uint8_t *valid);
 static int iwifi_split_stop(struct intel_wifi_boot_split *split);
 static void iwifi_split_files_release(struct intel_wifi_boot_split *split);
 static void iwifi_split_fail(struct intel_wifi_boot_split *split, int *result, int failure, uint8_t step);
@@ -111,8 +125,8 @@ drv_intel_wifi_boot_split_init(
 }
 
 /*
- * Brings the initialization image up to its ALIVE, reads its NVM and stops
- * the device.
+ * Brings the initialization image up, reads its NVM, runs its calibration,
+ * brings the runtime image up to its ALIVE and stops the device.
  *
  * The run takes the next epoch, so a later run never shares an epoch with an
  * earlier one.  Every step after the power-up is followed by the stop, also
@@ -150,11 +164,11 @@ drv_intel_wifi_boot_split_run(
 
 	/* Waits for the image's ALIVE. */
 	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
-		result = iwifi_split_wait_alive(split);
+		result = iwifi_split_wait_alive(split, &split->alive, &split->alive_valid, INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE);
 
 	/* Records the secure-boot status of a device that was started. */
 	if (split->hardware_touched)
-		iwifi_split_cpu_status(split, gen1);
+		iwifi_split_cpu_status(gen1, split->cpu_status, &split->cpu_status_valid);
 
 	/* Starts the transmit side on the scheduler base. */
 	if (result == INTEL_WIFI_BOOT_SPLIT_OK) {
@@ -164,11 +178,42 @@ drv_intel_wifi_boot_split_run(
 			split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_TX_START;
 			result = INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
 		}
+		split->init_scheduler_base = gen1->scheduler_base;
 	}
 
 	/* Reads and parses the NVM through the running image. */
 	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
 		result = iwifi_split_read_nvm(split, gen1);
+
+	/* Lets the image calibrate the radio into the PHY database. */
+	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
+		result = iwifi_split_calibrate(split);
+
+	/* Stops the initialization image; the PHY database stays. */
+	split->phydb_open = 0U;
+	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
+		result = iwifi_split_init_stop(split, gen1);
+
+	/* Powers the device up again and loads the runtime image. */
+	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
+		result = iwifi_split_start_runtime(split, gen1);
+
+	/* Waits for the runtime image's ALIVE and records its secure boot. */
+	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
+		result = iwifi_split_wait_alive(split, &split->runtime_alive, &split->runtime_alive_valid,
+						INTEL_WIFI_BOOT_SPLIT_STEP_RT_ALIVE);
+	if (split->runtime_started)
+		iwifi_split_cpu_status(gen1, split->runtime_cpu_status, &split->runtime_cpu_status_valid);
+
+	/* Starts the transmit side on the runtime image's scheduler base. */
+	if (result == INTEL_WIFI_BOOT_SPLIT_OK) {
+		/* A failed start leaves the transport failed until the stop. */
+		result = drv_intel_wifi_trans_gen1_after_alive(gen1, split->runtime_alive.lmac[0].scheduler_sram_base);
+		if (result != INTEL_WIFI_TRANS_OK) {
+			split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_START;
+			result = INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
+		}
+	}
 
 	/* Stops the device and releases what the run held. */
 	stop_result = iwifi_split_stop(split);
@@ -185,7 +230,7 @@ drv_intel_wifi_boot_split_run(
 		return result;
 	}
 
-	/* Succeeded as far as the runtime image, which is not brought up. */
+	/* Succeeded as far as the runtime image's ALIVE; it is not configured. */
 	split->last_error = INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED;
 	return INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED;
 }
@@ -237,6 +282,24 @@ iwifi_split_forget(
 	split->wfmp_raw[1] = 0U;
 	split->commands_started = 0U;
 	kern_memset(&split->nvm, 0, sizeof(split->nvm));
+	drv_intel_wifi_phydb_reset(&split->phydb);
+	split->phydb_events = 0U;
+	split->phydb_result = INTEL_WIFI_PHYDB_OK;
+	split->phydb_open = 0U;
+	split->tx_ant_sent = 0U;
+	split->phy_config_sent = 0U;
+	split->tx_ant_answer = 0U;
+	split->phy_config_answer = 0U;
+	split->init_complete = 0U;
+	split->runtime_started = 0U;
+	split->init_scheduler_base = 0U;
+	kern_memset(&split->runtime_alive, 0, sizeof(split->runtime_alive));
+	split->runtime_alive_valid = 0U;
+	split->runtime_cpu_status[0] = 0U;
+	split->runtime_cpu_status[1] = 0U;
+	split->runtime_cpu_status_valid = 0U;
+	split->last_other_group = 0U;
+	split->last_other_opcode = 0U;
 	split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_NONE;
 	split->last_error = INTEL_WIFI_BOOT_SPLIT_OK;
 }
@@ -343,6 +406,12 @@ iwifi_split_start(
 	}
 	split->interrupt_bound = 1U;
 
+	/*
+	 * Takes PHY database sections from here on: the image may report them
+	 * before its ALIVE.
+	 */
+	split->phydb_open = 1U;
+
 	/* Describes the initialization image inside the loaded file. */
 	manifest = &split->files.ucode_manifest;
 	kern_memset(&image, 0, sizeof(image));
@@ -367,9 +436,58 @@ iwifi_split_start(
 	return INTEL_WIFI_BOOT_SPLIT_OK;
 }
 
-/* Receives one notification of the epoch and describes it as a message. */
+/*
+ * Receives the next packet of the epoch that is not a PHY database
+ * notification of the initialization image; those go into the PHY database
+ * on the way.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
+ * (iwl_run_init_mvm_ucode and iwl_wait_phy_db_entry: the wait for the PHY
+ * database notifications is set up before the initialization image is
+ * loaded, so every one of them is kept, whatever the driver waits for).
+ */
 static int
 iwifi_split_receive(
+	struct intel_wifi_boot_split *split,
+	uint64_t deadline,
+	struct intel_wifi_protocol_message *message)
+{
+	int result;
+
+	/* Reads packets until one that is not for the PHY database. */
+	for (;;) {
+		/* Takes the next packet. */
+		result = iwifi_split_receive_one(split, deadline, message);
+		if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+			return result;
+
+		/* Hands back any packet the PHY database does not take. */
+		if (!split->phydb_open ||
+		    message->group != INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC ||
+		    message->opcode != INTEL_WIFI_PHYDB_NOTIFICATION_OPCODE) {
+			return INTEL_WIFI_BOOT_SPLIT_OK;
+		}
+
+		/* Bounds the sections one run takes. */
+		if (split->phydb_events >= INTEL_WIFI_BOOT_SPLIT_PHYDB_LIMIT) {
+			iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_PHY_DB);
+			return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+		}
+		split->phydb_events++;
+
+		/* Keeps the section; a refused one fails the run. */
+		result = drv_intel_wifi_phydb_store(&split->phydb, message->payload, message->payload_length);
+		split->phydb_result = (uint8_t)result;
+		if (result != INTEL_WIFI_PHYDB_OK) {
+			iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_PHY_DB);
+			return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+		}
+	}
+}
+
+/* Receives one packet of the epoch and describes it as a message. */
+static int
+iwifi_split_receive_one(
 	struct intel_wifi_boot_split *split,
 	uint64_t deadline,
 	struct intel_wifi_protocol_message *message)
@@ -428,15 +546,18 @@ iwifi_split_receive(
 }
 
 /*
- * Waits for the initialization image's ALIVE, passing over the other
- * notifications that arrive before it.
+ * Waits for an image's ALIVE, passing over the other notifications that
+ * arrive before it, and keeps it in *alive with *valid set.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
  * (iwl_mvm_load_ucode_wait_alive and iwl_alive_fn).
  */
 static int
 iwifi_split_wait_alive(
-	struct intel_wifi_boot_split *split)
+	struct intel_wifi_boot_split *split,
+	struct intel_wifi_protocol_alive *alive,
+	uint8_t *valid,
+	uint8_t step)
 {
 	struct intel_wifi_protocol_message message;
 	uint64_t deadline;
@@ -447,7 +568,7 @@ iwifi_split_wait_alive(
 	/* Starts the wait's clock. */
 	result = split->ops->clock_us(split->argument, &now);
 	if (result != 0) {
-		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE;
+		iwifi_split_step(split, step);
 		return INTEL_WIFI_BOOT_SPLIT_IO;
 	}
 	deadline = now + INTEL_WIFI_BOOT_SPLIT_ALIVE_TIMEOUT_US;
@@ -457,31 +578,31 @@ iwifi_split_wait_alive(
 		/* Takes the next notification. */
 		result = iwifi_split_receive(split, deadline, &message);
 		if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
-			split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE;
+			iwifi_split_step(split, step);
 			return result;
 		}
 
 		/* Counts and passes over a notification that is not ALIVE. */
 		if (message.group != INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC ||
 		    message.opcode != INTEL_WIFI_PROTOCOL_ALIVE_OPCODE) {
-			split->other_events++;
+			iwifi_split_other(split, &message);
 			continue;
 		}
 
 		/* Decodes ALIVE; an unhealthy status fails the run. */
-		result = drv_intel_wifi_protocol_alive_decode_split(&message, split->generation, &split->alive);
+		result = drv_intel_wifi_protocol_alive_decode_split(&message, split->generation, alive);
 		if (result != INTEL_WIFI_PROTOCOL_OK) {
-			split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE;
+			iwifi_split_step(split, step);
 			return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
 		}
 
 		/* Succeeded: the image is alive. */
-		split->alive_valid = 1U;
+		*valid = 1U;
 		return INTEL_WIFI_BOOT_SPLIT_OK;
 	}
 
 	/* Too many notifications without ALIVE. */
-	split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE;
+	iwifi_split_step(split, step);
 	return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
 }
 
@@ -539,7 +660,7 @@ iwifi_split_read_nvm(
 					     sizeof(split->nvm_answer),
 					     &answer_length);
 		if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
-			split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_NVM;
+			iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_NVM);
 			return result;
 		}
 
@@ -674,7 +795,7 @@ iwifi_split_command(
 
 		/* Counts and passes over a notification. */
 		if ((message.queue & IWIFI_SPLIT_QUEUE_NOTIFICATION) != 0U) {
-			split->other_events++;
+			iwifi_split_other(split, &message);
 			continue;
 		}
 
@@ -692,6 +813,276 @@ iwifi_split_command(
 
 	/* Too many notifications without the answer. */
 	return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+}
+
+/*
+ * Tells the initialization image the valid transmit antennas and the PHY
+ * configuration, which starts its calibration, and waits until it reports
+ * that its initialization is complete.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
+ * (iwl_run_init_mvm_ucode, iwl_send_tx_ant_cfg and iwl_send_phy_cfg_cmd: the
+ * antennas are those of the file narrowed by the NVM, the PHY configuration
+ * word is the file's with its antenna fields narrowed the same way, and the
+ * triggers are the initialization image's default calibrations).  The 9000
+ * family's shared-clock flag is not set here.
+ */
+static int
+iwifi_split_calibrate(
+	struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_firmware_manifest *manifest;
+	const struct intel_wifi_firmware_calibration *calibration;
+	struct intel_wifi_protocol_command_table table;
+	struct intel_wifi_protocol_command_version version;
+	uint8_t payload[INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_SIZE];
+	size_t answer_length;
+	uint32_t chains;
+	uint32_t phy_config;
+	int result;
+
+	/* Refuses a PHY configuration layout other than the first. */
+	manifest = &split->files.ucode_manifest;
+	result = drv_intel_wifi_protocol_command_table_parse(split->files.ucode_bytes +
+							     manifest->command_versions_offset,
+							     manifest->command_versions_length,
+							     &table);
+	if (result == INTEL_WIFI_PROTOCOL_OK)
+		result = drv_intel_wifi_protocol_command_version_lookup(&table,
+									INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+									INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_OPCODE,
+									&version);
+	if (result == INTEL_WIFI_PROTOCOL_OK &&
+	    version.command_version > INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_LAYOUT) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_PHY_CONFIG;
+		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+	}
+
+	/* Sends the valid transmit antennas. */
+	split->tx_ant_sent = split->nvm.nvm.tx_chain_mask;
+	iwifi_split_put_le32(payload, split->tx_ant_sent);
+	answer_length = 0U;
+	result = iwifi_split_command(split,
+				     INTEL_WIFI_BOOT_SPLIT_TX_ANT_OPCODE,
+				     payload,
+				     INTEL_WIFI_BOOT_SPLIT_TX_ANT_SIZE,
+				     0U,
+				     INTEL_WIFI_BOOT_SPLIT_ACK_MAX,
+				     split->ack_answer,
+				     sizeof(split->ack_answer),
+				     &answer_length);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_TX_ANT);
+		return result;
+	}
+	split->tx_ant_answer = (uint32_t)answer_length;
+
+	/*
+	 * Narrows the file's PHY configuration word to the valid antennas and
+	 * adds the initialization image's calibration triggers.
+	 */
+	chains = (uint32_t)split->nvm.nvm.tx_chain_mask << IWIFI_SPLIT_PHY_TX_SHIFT |
+		 (uint32_t)split->nvm.nvm.rx_chain_mask << IWIFI_SPLIT_PHY_RX_SHIFT;
+	phy_config = manifest->radio_profile & (~IWIFI_SPLIT_PHY_CHAINS | chains);
+	split->phy_config_sent = phy_config;
+	calibration = &manifest->calibration[INTEL_WIFI_FIRMWARE_IMAGE_INIT];
+	iwifi_split_put_le32(payload, phy_config);
+	iwifi_split_put_le32(payload + 4U, calibration->present ? calibration->flow_trigger : 0U);
+	iwifi_split_put_le32(payload + 8U, calibration->present ? calibration->event_trigger : 0U);
+
+	/* Sends the PHY configuration, which starts the calibration. */
+	answer_length = 0U;
+	result = iwifi_split_command(split,
+				     INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_OPCODE,
+				     payload,
+				     INTEL_WIFI_BOOT_SPLIT_PHY_CONFIG_SIZE,
+				     0U,
+				     INTEL_WIFI_BOOT_SPLIT_ACK_MAX,
+				     split->ack_answer,
+				     sizeof(split->ack_answer),
+				     &answer_length);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_PHY_CONFIG);
+		return result;
+	}
+	split->phy_config_answer = (uint32_t)answer_length;
+
+	/* Keeps the results until the initialization is complete. */
+	return iwifi_split_wait_init_complete(split);
+}
+
+/*
+ * Waits for the initialization image's report that its initialization is
+ * complete; the PHY database notifications before it are kept on the way.
+ */
+static int
+iwifi_split_wait_init_complete(
+	struct intel_wifi_boot_split *split)
+{
+	struct intel_wifi_protocol_message message;
+	uint64_t deadline;
+	uint64_t now;
+	unsigned count;
+	int result;
+
+	/* Starts the wait's clock. */
+	result = split->ops->clock_us(split->argument, &now);
+	if (result != 0) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_CALIBRATION;
+		return INTEL_WIFI_BOOT_SPLIT_IO;
+	}
+	deadline = now + INTEL_WIFI_BOOT_SPLIT_CALIB_TIMEOUT_US;
+
+	/* Reads notifications until the report, a failure or the limit. */
+	for (count = 0U; count < INTEL_WIFI_BOOT_SPLIT_EVENT_LIMIT; count++) {
+		/* Takes the next notification. */
+		result = iwifi_split_receive(split, deadline, &message);
+		if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+			iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_CALIBRATION);
+			return result;
+		}
+
+		/* Succeeded: the initialization is complete. */
+		if (message.group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC &&
+		    message.opcode == INTEL_WIFI_BOOT_SPLIT_INIT_COMPLETE_OPCODE) {
+			split->init_complete = 1U;
+			return INTEL_WIFI_BOOT_SPLIT_OK;
+		}
+
+		/* Counts and passes over any other notification. */
+		iwifi_split_other(split, &message);
+	}
+
+	/* Too many notifications without the report. */
+	split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_CALIBRATION;
+	return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+}
+
+/*
+ * Stops the initialization image: no new command, the device stopped and
+ * reset, and the command queue emptied for the runtime image.  The interrupt
+ * stays bound and the boot memory stays prepared.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
+ * (iwl_mvm_load_rt_fw: the device is stopped after the initialization image
+ * and started again for the runtime image).
+ */
+static int
+iwifi_split_init_stop(
+	struct intel_wifi_boot_split *split,
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	int result;
+
+	/* Stops taking work; every command was answered. */
+	result = drv_intel_wifi_trans_gen1_quiesce(gen1);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_INIT_STOP;
+		return INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
+	}
+
+	/* Stops and resets the device. */
+	result = drv_intel_wifi_trans_gen1_stop_device(gen1);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_INIT_STOP;
+		return INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
+	}
+
+	/* Empties the command queue and takes the note of the reset. */
+	if (split->commands_started) {
+		result = drv_intel_wifi_trans_gen1_command_after_device_reset(gen1);
+		if (result == INTEL_WIFI_TRANS_OK)
+			result = drv_intel_wifi_trans_gen1_command_reset_take(gen1);
+		if (result != INTEL_WIFI_TRANS_OK) {
+			split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_INIT_STOP;
+			return INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
+		}
+		split->commands_started = 0U;
+	}
+
+	/* Succeeded: the device is stopped with its memory kept. */
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Powers the device up again and loads the runtime image from the same
+ * file; its ALIVE is due on return.
+ */
+static int
+iwifi_split_start_runtime(
+	struct intel_wifi_boot_split *split,
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	const struct intel_wifi_firmware_manifest *manifest;
+	struct intel_wifi_gen1_image image;
+	int result;
+
+	/* Powers the device up. */
+	result = drv_intel_wifi_trans_gen1_start_hw(gen1);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_RT_POWER;
+		return INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
+	}
+
+	/* Describes the runtime image inside the loaded file. */
+	manifest = &split->files.ucode_manifest;
+	kern_memset(&image, 0, sizeof(image));
+	image.file = split->files.ucode_bytes;
+	image.file_length = split->files.ucode_size;
+	image.sections = manifest->runtime;
+	image.section_count = manifest->runtime_count;
+	image.phy_config = manifest->radio_profile;
+
+	/* Loads the image; it starts on its own once the last section is in. */
+	split->runtime_started = 1U;
+	result = drv_intel_wifi_trans_gen1_load_firmware(gen1, &image);
+	if (result == INTEL_WIFI_TRANS_TIMEOUT) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_RT_LOAD;
+		return INTEL_WIFI_BOOT_SPLIT_TIMEOUT;
+	}
+	if (result != INTEL_WIFI_TRANS_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_RT_LOAD;
+		return INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
+	}
+
+	/* Succeeded: the runtime image runs and its ALIVE is due. */
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/* Counts a notification the coordinator passes over and remembers its name. */
+static void
+iwifi_split_other(
+	struct intel_wifi_boot_split *split,
+	const struct intel_wifi_protocol_message *message)
+{
+	/* Keeps the last one for the log. */
+	split->other_events++;
+	split->last_other_group = message->group;
+	split->last_other_opcode = message->opcode;
+}
+
+/* Records the failed step, unless a deeper step already did. */
+static void
+iwifi_split_step(
+	struct intel_wifi_boot_split *split,
+	uint8_t step)
+{
+	/* Keeps the first step recorded. */
+	if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_NONE)
+		split->failed_step = step;
+}
+
+/* Writes a little-endian 32-bit word. */
+static void
+iwifi_split_put_le32(
+	uint8_t *bytes,
+	uint32_t value)
+{
+	/* The low byte comes first. */
+	bytes[0] = (uint8_t)value;
+	bytes[1] = (uint8_t)(value >> 8);
+	bytes[2] = (uint8_t)(value >> 16);
+	bytes[3] = (uint8_t)(value >> 24);
 }
 
 /* Maps the result of a command transaction to the coordinator's. */
@@ -730,8 +1121,9 @@ iwifi_split_command_result(
  */
 static void
 iwifi_split_cpu_status(
-	struct intel_wifi_boot_split *split,
-	struct intel_wifi_trans_gen1 *gen1)
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t *words,
+	uint8_t *valid)
 {
 	uint32_t first;
 	uint32_t second;
@@ -753,9 +1145,9 @@ iwifi_split_cpu_status(
 
 	/* Records the words only when every step succeeded. */
 	if (result == INTEL_WIFI_MMIO_OK && release_result == INTEL_WIFI_MMIO_OK) {
-		split->cpu_status[0] = first;
-		split->cpu_status[1] = second;
-		split->cpu_status_valid = 1U;
+		words[0] = first;
+		words[1] = second;
+		*valid = 1U;
 	}
 }
 
