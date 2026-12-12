@@ -47,6 +47,46 @@ static const int host_is_x86_64 = 1;
 static const int host_is_x86_64 = 0;
 #endif
 
+/* The IR text of a module that converts integer constants, which the code generator moves into a register first. */
+static const char *const text_float_constants[] = {
+	"func $imm_a global () -> f64 {",
+	"b0:",
+	"  v1 = sitofp.f64.i64 0x123456789abcdef0",
+	"  ret v1",
+	"}",
+	"func $imm_b global () -> f64 {",
+	"b0:",
+	"  v1 = sitofp.f64.i32 -5",
+	"  ret v1",
+	"}",
+	"func $imm_c global () -> f32 {",
+	"b0:",
+	"  v1 = uitofp.f32.i64 0x8000000000000001",
+	"  ret v1",
+	"}",
+	"func $imm_d global () -> f64 {",
+	"b0:",
+	"  v1 = uitofp.f64.i32 0xfffffff0",
+	"  ret v1",
+	"}",
+	"func $imm_e global () -> f64 {",
+	"b0:",
+	"  v1 = sitofp.f64.i64 -4294967296",
+	"  ret v1",
+	"}",
+	"func $imm_f global () -> f64 {",
+	"b0:",
+	"  v1 = sitofp.f64.i64 2147483647",
+	"  ret v1",
+	"}",
+	"func $imm_g global () -> f64 {",
+	"b0:",
+	"  v1 = sitofp.f64.i64 2147483648",
+	"  ret v1",
+	"}",
+	NULL
+};
+
 /* The IR text of one module, a line per string. */
 static const char *const text_prelude[] = {
 	"object $fmt size 5 align 1 local readonly string {",
@@ -212,6 +252,31 @@ static const char *const text_memory[] = {
 	"  v7 = add.i64 v5, v6",
 	"  ret v7",
 	"}",
+	"func $folded local (i64 v1) -> i64 {",
+	"  slot s0 size 16 align 8 taken",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  store.i64 [v2+8], v1 align 8",
+	"  v3 = slotaddr s0",
+	"  v4 = load.i64 [v3+8] align 8",
+	"  v5 = globaladdr $buf",
+	"  v6 = load.i32 [v5+4] align 4",
+	"  v7 = zext.i64.i32 v6",
+	"  v8 = globaladdr $counter",
+	"  v9 = load.i64 [v8+0] align 8",
+	"  v10 = globaladdr $zeros+16",
+	"  store.i64 [v10+16], v1 align 8",
+	"  v11 = globaladdr $zeros+24",
+	"  v12 = load.i64 [v11+8] align 8",
+	"  v13 = globaladdr $buf+1",
+	"  v14 = load.i8 [v13+2] align 1",
+	"  v15 = zext.i64.i8 v14",
+	"  v16 = add.i64 v4, v7",
+	"  v17 = add.i64 v16, v9",
+	"  v18 = add.i64 v17, v12",
+	"  v19 = add.i64 v18, v15",
+	"  ret v19",
+	"}",
 	"func $main global () -> i32 {",
 	"  slot s0 size 1024 align 16 taken",
 	"  slot s1 size 1024 align 16 taken",
@@ -235,6 +300,10 @@ static const char *const text_memory[] = {
 	"  v9 = load.i8 [$buf+0] align 1",
 	"  v10 = zext.i64.i8 v9",
 	"  call.void $show(i64 v10)",
+	"  v20 = call.i64 $folded(i64 12345)",
+	"  call.void $show(i64 v20)",
+	"  v21 = call.i64 $folded(i64 -7)",
+	"  call.void $show(i64 v21)",
 	"  ret 0",
 	"}",
 	NULL
@@ -1906,6 +1975,8 @@ union host_function {
 	struct host_c6 (*ret_c6)(int64_t);
 	struct host_c12 (*ret_c12)(int64_t);
 	double (*sse_reuse)(double, int, float);
+	double (*double_of_void)(void);
+	float (*float_of_void)(void);
 	double (*sse_many)(double, double, double, double, double, double, double, double, double, double, float, int);
 	double (*sse_struct)(struct host_floats, struct host_doubles, float, double);
 	double (*sse_unary)(float, double);
@@ -3933,6 +4004,9 @@ static void
 test_run_conversions(void)
 {
 	struct zc_buf module;
+	struct unit unit;
+	union host_function entry;
+	int optimize;
 
 	run_hand_cases("conversion hand cases", conversion_cases, sizeof(conversion_cases) / sizeof(conversion_cases[0]));
 	run_fp_cases("float conversion hand cases", conversion_fp_cases, sizeof(conversion_fp_cases) / sizeof(conversion_fp_cases[0]));
@@ -3940,6 +4014,35 @@ test_run_conversions(void)
 	generate_conversion_module(&module);
 	zc_buf_putc(&module, '\0');
 	compare_main("conversion families", (const char *)module.data, NULL);
+	zc_buf_free(&module);
+
+	/* Integer constants converted without a register of their own: the host's casts give the values. */
+	zc_buf_init(&module);
+	join_lines(&module, text_float_constants);
+	zc_buf_putc(&module, '\0');
+	for (optimize = 0;
+	     optimize <= 1;
+	     optimize++) {
+		if (unit_open(&unit, (const char *)module.data, optimize, 0) == 0) {
+			entry.address = unit_symbol(&unit, "imm_a");
+			CHECK(entry.double_of_void() == (double)(int64_t)0x123456789abcdef0);
+			entry.address = unit_symbol(&unit, "imm_b");
+			CHECK(entry.double_of_void() == -5.0);
+			entry.address = unit_symbol(&unit, "imm_c");
+			CHECK(entry.float_of_void() == (float)(uint64_t)0x8000000000000001);
+			entry.address = unit_symbol(&unit, "imm_d");
+			CHECK(entry.double_of_void() == 4294967280.0);
+			entry.address = unit_symbol(&unit, "imm_e");
+			CHECK(entry.double_of_void() == -4294967296.0);
+			entry.address = unit_symbol(&unit, "imm_f");
+			CHECK(entry.double_of_void() == 2147483647.0);
+			entry.address = unit_symbol(&unit, "imm_g");
+			CHECK(entry.double_of_void() == 2147483648.0);
+		}
+
+		unit_close(&unit);
+	}
+
 	zc_buf_free(&module);
 }
 
@@ -4662,6 +4765,40 @@ expect_load_failure(
 	zc_obj_free(&obj);
 }
 
+/* Checks that a loaded image keeps no address for a section that holds no program: a note, though it is allocated. */
+static void
+expect_note_not_loaded(void)
+{
+	static const char *const text = ".section .note.test,\"a\",@note\n.long 1\n.text\nf:\n\tret\n";
+	struct zc_obj obj;
+	struct zc_diag diag;
+	struct x64run_image image;
+	char message[256];
+	uint32_t note;
+	uint32_t code;
+	int status;
+
+	zc_diag_init(&diag, "test_x64_run", stderr);
+	zc_obj_init(&obj, &zc_target_x86_64);
+	status = as_assemble("note.s", text, strlen(text), &zc_target_x86_64, &obj, &diag);
+	CHECK_I64(status, 0);
+	status = x64run_load(&obj, imports, import_count, &image, message, sizeof(message));
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		note = zc_obj_find_section(&obj, ".note.test");
+		code = zc_obj_find_section(&obj, ".text");
+		CHECK(note != ZC_OBJ_NONE && code != ZC_OBJ_NONE);
+		if (note != ZC_OBJ_NONE && code != ZC_OBJ_NONE) {
+			CHECK_U64(image.section_address[note], 0);
+			CHECK(image.section_address[code] != 0);
+		}
+
+		x64run_unload(&image);
+	}
+
+	zc_obj_free(&obj);
+}
+
 /* Checks run import far: calls through the stubs to host functions anywhere in the address space, a data address through the table of addresses, and an absolute address in data. */
 static void
 test_run_import_far(void)
@@ -4674,6 +4811,9 @@ test_run_import_far(void)
 	int optimize;
 	int64_t result;
 	int64_t expected;
+
+	fill_imports();
+	expect_note_not_loaded();
 
 	/* Loads that must fail: an import nobody provides, an absolute 32-bit reference to a host function, a type the loader does not apply, an address of the image that does not fit in 32 bits. */
 	expect_load_failure(".text\nf:\n\tcall nosuch@PLT\n\tret\n", "undefined symbol nosuch");
