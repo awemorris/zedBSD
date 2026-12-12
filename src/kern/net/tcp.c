@@ -41,6 +41,14 @@
  * millisecond of pacing (an eighth of the window without it).  A way that
  * cannot take it has the segments unsent again and sent one by one.
  *
+ * A packet GRO merged from segments that followed one another in the input
+ * queue (ipv4.c) is taken whole by an established connection when it
+ * starts at receive_next: one lookup, one pass over its acknowledgement,
+ * timestamps and window, its payloads queued in order one packet each,
+ * and the counters, Accurate ECN's packet count and the delayed
+ * acknowledgement moved by its segment count.  Any other is taken apart
+ * and goes segment by segment, as they came.
+ *
  * Listeners hold half-open children until their handshake completes and then
  * queue them for accept.  Payload is delivered in order only; anything else
  * is dropped and re-acknowledged.
@@ -1206,7 +1214,7 @@ static uint64_t tcp_cc_now_ms(void);
 static void tcp_cubic_grow_locked(struct tcp_endpoint *endpoint, uint32_t acked, uint32_t mss);
 static void tcp_cubic_loss_locked(struct tcp_endpoint *endpoint, uint32_t flight, int timeout);
 static void tcp_cc_set_locked(struct tcp_endpoint *endpoint, unsigned cc);
-static void tcp_ack_delay(struct tcp_endpoint *endpoint);
+static void tcp_ack_delay(struct tcp_endpoint *endpoint, unsigned segments);
 static int tcp_send_wake_due_locked(const struct tcp_endpoint *endpoint);
 
 /*
@@ -1257,7 +1265,7 @@ static void tcp_ecn_accurate_start_locked(struct tcp_endpoint *endpoint);
 static void tcp_ecn_passive_syn(struct tcp_endpoint *child, unsigned offer);
 static void tcp_ecn_syn_ack_locked(struct tcp_endpoint *endpoint, uint8_t flags, int ae, unsigned field);
 static void tcp_ecn_handshake_ack_locked(struct tcp_endpoint *endpoint, unsigned ace);
-static int tcp_ecn_receive_locked(struct tcp_endpoint *endpoint, unsigned field, uint8_t flags, size_t payload);
+static int tcp_ecn_receive_locked(struct tcp_endpoint *endpoint, unsigned field, uint8_t flags, size_t payload, unsigned segments);
 static void tcp_ecn_ack_locked(struct tcp_endpoint *endpoint, uint8_t flags, unsigned ace, uint32_t delivered, unsigned have, const uint32_t *fields);
 static int tcp_ecn_react_locked(struct tcp_endpoint *endpoint);
 static uint8_t tcp_ace_flags(unsigned ace, int *ae);
@@ -1358,6 +1366,8 @@ static void tcp_child_addresses(struct tcp_endpoint *child, const struct tcp_end
 static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 static int tcp_segment_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
+static int tcp_gro_split_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
+static int tcp_enqueue_merged(struct tcp_endpoint *endpoint, struct packet_buf *packet, size_t *bytes, unsigned *refused);
 static int tcp6_route(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source);
 static int tcp6_route_cached(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source, struct ipv6_way *way);
 static void tcp6_route_remember(struct tcp_endpoint *endpoint, struct net_device *device, unsigned long generation);
@@ -8457,14 +8467,16 @@ tcp_cc_set_locked(
 }
 
 /*
- * Owes the peer an acknowledgement of one more in-order segment: the
- * second sends it at once (RFC 5681 section 4.2); a first one waits on the
- * list of delayed acknowledgements, which the network worker flushes when
- * it has taken the input that had arrived.
+ * Owes the peer an acknowledgement of more in-order segments (segments:
+ * one, or as many as a packet GRO merged stands for): the second sends it
+ * at once (RFC 5681 section 4.2); a first one waits on the list of delayed
+ * acknowledgements, which the network worker flushes when it has taken the
+ * input that had arrived.
  */
 static void
 tcp_ack_delay(
-	struct tcp_endpoint *endpoint)
+	struct tcp_endpoint *endpoint,
+	unsigned segments)
 {
 	struct socket *socket;
 	unsigned long irq;
@@ -8476,7 +8488,7 @@ tcp_ack_delay(
 	socket = &endpoint->tcp.inet.socket;
 	irq = spin_lock_irqsave(&socket->lock);
 
-	endpoint->tcp.ack_owed++;
+	endpoint->tcp.ack_owed += segments;
 	owed = endpoint->tcp.ack_owed;
 	listing = 0;
 	if (owed < TCP_ACK_SEGMENTS && endpoint->tcp.ack_listed == 0) {
@@ -14288,6 +14300,119 @@ tcp_input(
 	return 0;
 }
 
+/*
+ * Takes a packet GRO merged apart and hands each segment on in order, as
+ * they came: the head with its own payload, then each merged one with its
+ * own TCP header put back in front of its payload (GRO left it in place,
+ * and it is as long as the head's).  Reports the first segment's failure.
+ */
+static int
+tcp_gro_split_input(
+	struct packet_buf *packet,
+	const struct tcp_segment_addresses *addresses)
+{
+	const struct tcp_wire *tcp;
+	struct packet_buf *segment;
+	struct packet_buf *following;
+	size_t header_length;
+	void *pushed;
+	int first_error;
+	int error;
+
+	/* The head goes first, alone. */
+	tcp = (const struct tcp_wire *)packet->data;
+	header_length = (size_t)(tcp->data_offset >> 4) * 4U;
+	following = packet->gro_next;
+	packet->gro_next = NULL;
+	packet->gro_segs = 0;
+	first_error = tcp_segment_input(packet, addresses);
+
+	/* Then each merged segment, its header back on. */
+	while (following != NULL) {
+		segment = following;
+		following = segment->gro_next;
+		segment->gro_next = NULL;
+		pushed = packet_buf_push(segment, header_length);
+		if (pushed == NULL) {
+			packet_buf_free(segment);
+			continue;
+		}
+
+		error = tcp_segment_input(segment, addresses);
+		if (first_error == 0)
+			first_error = error;
+	}
+
+	/* Reports what the first failing segment met. */
+	if (first_error != 0)
+		return first_error;
+
+	/* Succeeded: every segment taken. */
+	return 0;
+}
+
+/*
+ * Queues a merged packet's payloads for the reader in order, each as its
+ * own packet (the head already at its payload, the others left there by
+ * GRO), each moving receive_next as it is queued.  Those after a payload
+ * the queue refused are refused too, since queued they would leave a gap
+ * in the stream, and freed.  bytes says how many bytes were queued and
+ * refused how many segments were not; the head's result is reported.
+ */
+static int
+tcp_enqueue_merged(
+	struct tcp_endpoint *endpoint,
+	struct packet_buf *packet,
+	size_t *bytes,
+	unsigned *refused)
+{
+	struct packet_buf *segment;
+	struct packet_buf *following;
+	size_t length;
+	int head_error;
+	int error;
+
+	/* The head first, detached from the others. */
+	following = packet->gro_next;
+	packet->gro_next = NULL;
+	packet->gro_segs = 0;
+	length = packet->length;
+	*bytes = 0;
+	*refused = 0;
+	head_error = socket_enqueue_stream_advance(&endpoint->tcp.inet.socket, packet, &endpoint->tcp.receive_next);
+	error = head_error;
+	if (error == 0)
+		*bytes += length;
+	else
+		*refused += 1U;
+
+	/* Then each one after it while the queue takes them. */
+	while (following != NULL) {
+		segment = following;
+		following = segment->gro_next;
+		segment->gro_next = NULL;
+		if (error != 0) {
+			packet_buf_free(segment);
+			*refused += 1U;
+			continue;
+		}
+
+		length = segment->length;
+		error = socket_enqueue_stream_advance(&endpoint->tcp.inet.socket, segment, &endpoint->tcp.receive_next);
+		if (error == 0)
+			*bytes += length;
+		else
+			*refused += 1U;
+	}
+
+	/* The head refused: nothing was queued. */
+	if (head_error != 0)
+		return head_error;
+
+	/* Succeeded: the head queued, and the others as bytes and refused say. */
+	return 0;
+}
+
 /* Takes an IPv6 TCP segment whose checksum holds (ws130-p003). */
 static int
 tcp6_input(
@@ -14437,6 +14562,13 @@ tcp_segment_input(
 	uint64_t prior_delivered_total;
 	int has_sack;
 	int ecn_ack_now;
+	struct packet_buf *merged;
+	unsigned segments;
+	unsigned refused_segments;
+	uint32_t window_sequence;
+	size_t last_payload;
+	size_t queued_bytes;
+	int whole;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -14453,6 +14585,16 @@ tcp_segment_input(
 	source_port = wire_get16(tcp->source);
 	destination_port = wire_get16(tcp->destination);
 	endpoint = tcp_lookup(addresses, source_port, destination_port);
+	if (endpoint == NULL && packet->gro_next != NULL) {
+		/* A merged packet is answered segment by segment, as they came. */
+		error = tcp_gro_split_input(packet, addresses);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: each segment answered. */
+		return 0;
+	}
+
 	if (endpoint == NULL) {
 		tcp_send_reset(addresses, tcp, packet->length - header_length);
 		packet_buf_free(packet);
@@ -14463,6 +14605,26 @@ tcp_segment_input(
 	acknowledgement = wire_get32(tcp->acknowledgement);
 	flags = tcp->flags;
 	payload_length = packet->length - header_length;
+
+	/*
+	 * A packet GRO merged (ipv4.c) stands for its segments: one sequence
+	 * range of all their payloads under the head's header, which the
+	 * others repeat but for the sequence number and a PSH on the last
+	 * (which this input does not read).  window_sequence is the last
+	 * segment's, the one the window update of each segment in turn would
+	 * have recorded last.
+	 */
+	segments = 1;
+	window_sequence = sequence;
+	last_payload = payload_length;
+	merged = packet->gro_next;
+	while (merged != NULL) {
+		segments++;
+		window_sequence += (uint32_t)last_payload;
+		last_payload = merged->length;
+		payload_length += merged->length;
+		merged = merged->gro_next;
+	}
 
 	/* The timestamps the segment carries (RFC 7323), if any. */
 	timestamp = 0;
@@ -14487,10 +14649,44 @@ tcp_segment_input(
 	accecn_have = tcp_accecn_option(tcp, header_length, accecn_fields, &has_sack);
 	ecn_ack_now = 0;
 
+	/*
+	 * The state, and whether a merged packet is taken whole: only by an
+	 * established connection, and only when it starts at receive_next
+	 * (which nothing but this worker moves), so that it is all new data
+	 * in order.  Anything else (a handshake, a closing connection, a
+	 * segment out of order, repeated or overlapping) goes segment by
+	 * segment, which reorders, trims, reports duplicates and acknowledges
+	 * each as it came.  net.tcpstats counts the segments merged onto
+	 * another either way.
+	 */
 	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
 	state = endpoint->tcp.state;
+	whole = 0;
+	if (segments > 1 &&
+	    state == TCP_ESTABLISHED &&
+	    sequence == endpoint->tcp.receive_next)
+		whole = 1;
+	if (segments > 1)
+		endpoint->tcp.counters.gro_merges += segments - 1U;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+
+#if CONFIG_TCP_TEST_LOSS
+	/* A test kernel's loss rule sees each segment. */
+	whole = 0;
+#endif
+
+	/* A merged packet not taken whole goes as its segments, each looked up again. */
+	if (segments > 1 && !whole) {
+		socket_release(&endpoint->tcp.inet.socket);
+		error = tcp_gro_split_input(packet, addresses);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: each segment taken as it came. */
+		return 0;
+	}
 
 #if CONFIG_TCP_TEST_LOSS
 	/* A test kernel loses the acknowledgements its loss rule names before TCP sees them. */
@@ -14659,7 +14855,7 @@ tcp_segment_input(
 			 */
 			carries = payload_length != 0 || (flags & TCP_FIN) != 0;
 			if (!carries) {
-				(void)tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length);
+				(void)tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length, 1);
 				if (!has_sack)
 					tcp_ecn_handshake_ack_locked(endpoint, ace);
 			}
@@ -14931,11 +15127,11 @@ tcp_segment_input(
 		    sched_ticks() + endpoint->tcp.keepalive_idle;
 	}
 
-	/* The segment of a connection past its handshake is counted for net.tcpstats. */
-	endpoint->tcp.counters.segments_in++;
+	/* The segment of a connection past its handshake is counted for net.tcpstats (a merged packet as its segments). */
+	endpoint->tcp.counters.segments_in += segments;
 
 	/* Its ECN field, fed back to the peer; some ask for an acknowledgement at once. */
-	ecn_ack_now = tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length);
+	ecn_ack_now = tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length, segments);
 
 	/* The peer answers: the persist timer does not give it up (ws220-p005). */
 	endpoint->tcp.last_receive = sched_ticks();
@@ -14950,7 +15146,7 @@ tcp_segment_input(
 		tcp_discard_init(&retransmit);
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
-		endpoint->tcp.counters.acks_in++;
+		endpoint->tcp.counters.acks_in += segments;
 
 		/*
 		 * The rate sample starts empty (draft-ietf-ccwg-bbr section
@@ -15041,12 +15237,12 @@ tcp_segment_input(
 		window_opened = 0;
 		window_update = 0;
 		if (!acknowledges_old)
-			window_update = tcp_send_window_update_allowed_locked(endpoint, sequence, acknowledgement);
+			window_update = tcp_send_window_update_allowed_locked(endpoint, window_sequence, acknowledgement);
 		if (window_update) {
 			if (segment_window > endpoint->tcp.peer_window)
 				window_opened = 1;
 			endpoint->tcp.peer_window = segment_window;
-			endpoint->tcp.send_window_sequence = sequence;
+			endpoint->tcp.send_window_sequence = window_sequence;
 			endpoint->tcp.send_window_acknowledgement = acknowledgement;
 
 			/* A closed window is counted for net.tcpstats. */
@@ -15352,6 +15548,18 @@ tcp_segment_input(
 		}
 
 		/*
+		 * A merged packet was taken whole only at receive_next, which
+		 * nothing but this worker moves; should it not start there now,
+		 * its segments are refused and left for the peer to send again.
+		 */
+		if (segments > 1 && !accept_payload) {
+			endpoint->tcp.counters.receive_refused += segments;
+			spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+			(void)tcp_send_ack(endpoint, 0);
+			goto payload_done;
+		}
+
+		/*
 		 * Nothing follows the peer's FIN: data past it is ignored and
 		 * only acknowledged (RFC 9293 section 3.10.7.4, the seventh
 		 * step), which keeps receive_next at the FIN that TIME_WAIT
@@ -15459,7 +15667,20 @@ tcp_segment_input(
 		 */
 		queued = 1;
 		advanced = 0;
-		if (!discard_payload) {
+		queued_bytes = payload_length;
+		refused_segments = 0;
+		if (!discard_payload && segments > 1) {
+			/* A merged packet's payloads, each its own packet in the queue. */
+			enqueue_error = tcp_enqueue_merged(endpoint, packet, &queued_bytes, &refused_segments);
+			packet = NULL;
+			queued = 0;
+
+			/* The head's payload queued has moved receive_next, and those after it that were. */
+			if (enqueue_error == 0) {
+				queued = 1;
+				advanced = 1;
+			}
+		} else if (!discard_payload) {
 			enqueue_error = socket_enqueue_stream_advance(&endpoint->tcp.inet.socket, packet,
 			    &endpoint->tcp.receive_next);
 			packet = NULL;
@@ -15482,7 +15703,7 @@ tcp_segment_input(
 
 		/* A payload taken is counted; data has come, so ACE carries the counter from now on. */
 		if (queued) {
-			endpoint->tcp.counters.data_bytes_in += payload_length;
+			endpoint->tcp.counters.data_bytes_in += queued_bytes;
 			endpoint->tcp.last_data_in_ticks = sched_ticks();
 			endpoint->tcp.ecn_handshake_ace = 0;
 		}
@@ -15493,7 +15714,9 @@ tcp_segment_input(
 
 		/* A segment the receive queue had no room for is counted for net.tcpstats. */
 		if (!queued)
-			endpoint->tcp.counters.receive_refused++;
+			endpoint->tcp.counters.receive_refused += segments;
+		else
+			endpoint->tcp.counters.receive_refused += refused_segments;
 
 		/* Segments kept ahead of a gap mean this one filled it, or part of it. */
 		gap_filled = endpoint->tcp.reorder_count != 0;
@@ -15502,15 +15725,16 @@ tcp_segment_input(
 		/*
 		 * The segments kept ahead that now follow on, then one
 		 * acknowledgement for all: at once for a segment that filled a gap
-		 * (RFC 5681 section 4.2) or that the queue refused, else delayed
-		 * to the second segment or the end of the batch of input.
+		 * (RFC 5681 section 4.2) or that the queue refused, wholly or in
+		 * part, else delayed to the second segment (a merged packet counts
+		 * as its segments) or the end of the batch of input.
 		 */
 		if (queued)
 			tcp_reorder_drain(endpoint, discard_payload);
-		if (!queued || gap_filled || ecn_ack_now)
+		if (!queued || gap_filled || ecn_ack_now || refused_segments != 0)
 			(void)tcp_send_ack(endpoint, 0);
 		else
-			tcp_ack_delay(endpoint);
+			tcp_ack_delay(endpoint, segments);
 		if (!queued)
 			goto fin_done;
 	}
@@ -17996,15 +18220,17 @@ tcp_ecn_handshake_ack_locked(
  * payload.  Reports whether an acknowledgement is to go at once: a data
  * segment marked CE after one that was not (Change-Triggered), or enough
  * marks since the last acknowledgement (Increment-Triggered, section
- * 3.2.2.5.1).  net.tcpstats counts the CE.  The caller holds the socket
- * lock.
+ * 3.2.2.5.1).  net.tcpstats counts the CE.  A packet GRO merged comes as
+ * its segments (segments, all with one ECN field) and payload bytes
+ * together.  The caller holds the socket lock.
  */
 static int
 tcp_ecn_receive_locked(
 	struct tcp_endpoint *endpoint,
 	unsigned field,
 	uint8_t flags,
-	size_t payload)
+	size_t payload,
+	unsigned segments)
 {
 	unsigned marks;
 	int ce;
@@ -18015,7 +18241,7 @@ tcp_ecn_receive_locked(
 		return 0;
 	ce = field == PACKET_BUF_ECN_CE;
 	if (ce)
-		endpoint->tcp.counters.ce_in++;
+		endpoint->tcp.counters.ce_in += segments;
 
 	/* RFC 3168: CWR ends ECE, a CE starts it again. */
 	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC) {
@@ -18028,10 +18254,10 @@ tcp_ecn_receive_locked(
 
 	/* Accurate ECN: the packet and its payload counted by their codepoint. */
 	if (ce) {
-		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_cep, 1U);
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_cep, segments);
 		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_ceb, (unsigned)payload);
 		endpoint->tcp.ecn_bytes_ce += (uint32_t)payload;
-		endpoint->tcp.ecn_ce_unacked++;
+		endpoint->tcp.ecn_ce_unacked += segments;
 	} else if (field == PACKET_BUF_ECN_ECT0) {
 		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_e0b, (unsigned)payload);
 		endpoint->tcp.ecn_bytes_e0 += (uint32_t)payload;
