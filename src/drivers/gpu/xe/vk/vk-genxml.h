@@ -393,8 +393,10 @@ xe2_pack_compute_walker(
 /*
  * RENDER_SURFACE_STATE: sixteen dwords, 64-byte aligned in the surface
  * heap.  The surface types, tile modes and the horizontal (bytes) and
- * vertical (rows) alignments the executor names, the cube faces, and the
- * L1 cache control of every surface (write back).
+ * vertical (rows) alignments the executor names, the cube faces, the
+ * multisampled storage formats (the samples of a colour surface stored
+ * apart, or a depth or stencil surface's samples interleaved), and the L1
+ * cache control of every surface (write back).
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml
  * (RENDER_SURFACE_STATE, STATE_SURFACE_TYPE) and gen125.xml
@@ -408,7 +410,10 @@ xe2_pack_compute_walker(
 #define XE2_SURFTYPE_BUFFER		4U
 #define XE2_SURFTYPE_NULL		7U
 #define XE2_TILE_LINEAR			0U
+#define XE2_TILE_TILE64			1U
 #define XE2_TILE_TILE4			3U
+#define XE2_MSFMT_MSS			0U
+#define XE2_MSFMT_DEPTH_STENCIL		1U
 #define XE2_HALIGN_16			0U
 #define XE2_HALIGN_32			1U
 #define XE2_HALIGN_64			2U
@@ -428,8 +433,10 @@ xe2_pack_compute_walker(
  * The fields of one surface state the executor sets.  width, height and
  * pitch are the counts themselves (the packer stores them less one);
  * depth, view_extent and mip_count are the fields' values (counts less
- * one); qpitch is the rows from slice to slice; channels is dword 7's
- * channel select (XE2_RSS_CHANNELS_IDENTITY for none).
+ * one); qpitch is the rows from slice to slice; samples_log2 is the log2
+ * of the samples a pixel has and msfmt how they are stored
+ * (XE2_MSFMT_*); channels is dword 7's channel select
+ * (XE2_RSS_CHANNELS_IDENTITY for none).
  */
 struct xe2_surface_state {
 	uint32_t type;
@@ -450,6 +457,8 @@ struct xe2_surface_state {
 	uint32_t mip_count;
 	uint32_t min_lod;
 	uint32_t mip_tail_start;
+	uint32_t samples_log2;
+	uint32_t msfmt;
 	uint32_t channels;
 	uint64_t address;
 };
@@ -520,7 +529,10 @@ xe2_pack_surface_state(
 	words[1] = (surface->qpitch / 4U) | (surface->mocs << 24);
 	words[2] = (surface->width - 1U) | ((surface->height - 1U) << 16);
 	words[3] = (surface->pitch - 1U) | (surface->depth << 21);
-	words[4] = (surface->view_extent << 7) | (surface->min_array_element << 18);
+	words[4] = (surface->samples_log2 << 3) |
+	    (surface->msfmt << 6) |
+	    (surface->view_extent << 7) |
+	    (surface->min_array_element << 18);
 	words[5] = surface->mip_count |
 	    (surface->min_lod << 4) |
 	    (surface->mip_tail_start << 8) |

@@ -240,9 +240,12 @@ struct xe_gfx_image {
 	uint32_t slice_rows;
 
 	/*
-	 * The samples per pixel, and the extent of the planes in samples.
-	 * Only images of one sample are laid out yet (Xe2 multisamples only
-	 * Tile64 surfaces), whose extent is their own.
+	 * The samples per pixel, and the extent of the planes in samples.  A
+	 * multisampled image is in Tile64 (the only layout Xe2 multisamples):
+	 * a colour one keeps each pixel's samples apart within the tiles and
+	 * has its own extent; a depth or stencil one interleaves them, two
+	 * side by side and four in a square, so its planes are wider (and
+	 * with four samples taller) than the image.
 	 */
 	uint32_t samples;
 	uint32_t sample_width;
@@ -251,7 +254,8 @@ struct xe_gfx_image {
 	/*
 	 * A format with stencil (D32_SFLOAT_S8_UINT, S8_UINT): nonzero, and the
 	 * separate stencil plane's offset from the image's start, its pitch and
-	 * its rows from slice to slice (bytes in Tile4).
+	 * its rows from slice to slice (bytes in Tile4; in Tile64, interleaved
+	 * as the depth is, when the image is multisampled).
 	 */
 	uint32_t stencil;
 	uint64_t stencil_offset;
@@ -755,6 +759,14 @@ struct xe_gfx_pipeline {
 };
 
 /*
+ * The layouts of a surface: linear rows, Intel's Tile4, or Intel's Tile64
+ * (the only layout Xe2 multisamples).
+ */
+#define XE_GFX_SURFACE_LINEAR	0U
+#define XE_GFX_SURFACE_TILE4	1U
+#define XE_GFX_SURFACE_TILE64	2U
+
+/*
  * A 2D surface in the session's address space: an image, a buffer region
  * or a scanout buffer that a GPU rectangle reads or writes.
  */
@@ -771,10 +783,20 @@ struct xe_gfx_surface {
 	uint32_t format;
 
 	/*
-	 * Nonzero for a surface laid out in Tile4; zero for a linear one.  A
-	 * depth or stencil format is in Tile4 whatever this says.
+	 * The layout (XE_GFX_SURFACE_*).  A depth or stencil format of one
+	 * sample is in Tile4 whatever this says; a multisampled surface is in
+	 * Tile64.
 	 */
 	uint32_t tiled;
+
+	/*
+	 * The samples of a pixel; 0 reads as one.  A multisampled colour
+	 * surface stores each pixel's samples apart within its tiles, a
+	 * multisampled depth or stencil surface interleaves them; a rectangle
+	 * reads one sample of either through the sampler, and writes the
+	 * samples of a colour surface the sample mask lets through.
+	 */
+	uint32_t samples;
 };
 
 /*
@@ -1234,10 +1256,12 @@ int drv_xe_gfx_submit_end(struct xe_vk_session *session);
  * dst_rect of `dst`, scaled when the sizes differ with `linear` selecting
  * the filter (XE_GFX_RECT_LINEAR, nonzero for the linear one) and
  * mirroring the source along x or y (XE_GFX_RECT_MIRROR_X, _Y), or, with
- * src NULL, a fill of dst_rect with the four words of `clear`.
- * drv_xe_gfx_rect records it into the submission's batch, or runs it to
- * its end outside a submission; drv_xe_gfx_resolve averages four sample
- * surfaces into dst_rect the same way.
+ * src NULL, a fill of dst_rect with the four words of `clear` (every
+ * sample of a multisampled dst).  drv_xe_gfx_rect records it into the
+ * submission's batch, or runs it to its end outside a submission.  Of a
+ * multisampled src of the same size as dst_rect, drv_xe_gfx_resolve writes
+ * the mean of each pixel's samples, and drv_xe_gfx_rect_sample one sample
+ * (into the same sample of a multisampled dst), the same way.
  */
 #define XE_GFX_RECT_LINEAR		1
 #define XE_GFX_RECT_MIRROR_X		2
@@ -1245,7 +1269,8 @@ int drv_xe_gfx_submit_end(struct xe_vk_session *session);
 
 int drv_xe_gfx_rect_prepare(struct xe_vk_session *session);
 int drv_xe_gfx_rect(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *src, const struct xe_gfx_rect *src_rect, const uint32_t clear[4], int linear);
-int drv_xe_gfx_resolve(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *samples, const struct xe_gfx_rect *src_rect);
+int drv_xe_gfx_resolve(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *src, const struct xe_gfx_rect *src_rect);
+int drv_xe_gfx_rect_sample(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *src, const struct xe_gfx_rect *src_rect, uint32_t sample);
 
 
 #endif

@@ -87,6 +87,7 @@ drv_xe_user_object_create(
 	uint64_t rounded;
 	uint64_t limit;
 	uint64_t *next;
+	uint64_t start;
 	uint64_t end;
 	int error;
 
@@ -98,14 +99,15 @@ drv_xe_user_object_create(
 		return EINVAL;
 	rounded = (bytes + XE_PAGE_BYTES - 1U) & ~((uint64_t)XE_PAGE_BYTES - 1U);
 
-	/* The part of the address space the object goes in, which must have room. */
+	/* The part of the address space the object goes in, from its next 64 KiB boundary, which must have room. */
 	next = &session->next_high;
 	end = XE_SESSION_HIGH_END;
 	if (low != 0U) {
 		next = &session->next_low;
 		end = XE_SESSION_LOW_END;
 	}
-	if (rounded > end - *next)
+	start = (*next + XE_SESSION_OBJECT_ALIGN - 1U) & ~(XE_SESSION_OBJECT_ALIGN - 1U);
+	if (start > end || rounded > end - start)
 		return ENOSPC;
 
 	object = kern_calloc(1U, sizeof(*object));
@@ -143,17 +145,17 @@ drv_xe_user_object_create(
 		drv_xe_cpu_flush(object->address, (size_t)rounded);
 	}
 
-	/* The GPU's view, at the next address of its part. */
-	error = drv_xe_ppgtt_map(&session->ppgtt, *next, (uint64_t)object->run.paddr, rounded, object->pat_index, 1U);
+	/* The GPU's view, at the next boundary of its part. */
+	error = drv_xe_ppgtt_map(&session->ppgtt, start, (uint64_t)object->run.paddr, rounded, object->pat_index, 1U);
 	if (error != 0) {
 		(void)kern_pmem_free(&object->run);
 		kern_free(object);
 		return error;
 	}
 
-	object->gpu_address = *next;
+	object->gpu_address = start;
 	object->mapped = 1U;
-	*next += rounded;
+	*next = start + rounded;
 
 	/* Numbers the object and links it into the session's memory. */
 	object->slot = session->next_slot;

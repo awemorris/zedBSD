@@ -13,7 +13,9 @@
  * the vertex fetcher's entry of a VkFormat (ENOTSUP for one it is not
  * given); drv_xe_gfx_vertex_format_supported() whether there is one; and
  * drv_xe_gfx_texel_buffer_format() the surface format and texel size of
- * a texel buffer's format (ENOTSUP for another).
+ * a texel buffer's format (ENOTSUP for another); and
+ * drv_xe_gfx_format_channels() how many colour channels a format's texel
+ * holds.
  */
 
 #ifndef DRIVERS_GPU_XE_VK_VK_FORMAT_H
@@ -37,5 +39,6 @@ int drv_xe_gfx_surface_format(uint32_t format, uint32_t *surface_format);
 int drv_xe_gfx_vertex_format(uint32_t format, const struct xe_gfx_vertex_format **entry);
 int drv_xe_gfx_vertex_format_supported(uint32_t format);
 int drv_xe_gfx_texel_buffer_format(uint32_t format, uint32_t *surface_format, uint32_t *bytes);
+uint32_t drv_xe_gfx_format_channels(uint32_t format);
 
 #endif

@@ -52,12 +52,14 @@
  * compute thread reads its indirect data through a 32-bit address), the
  * program's memory from 4 GiB up to 2^47.  Each part is handed out by a
  * bump allocator that never gives an address twice, so a translation the
- * GPU may still hold never names a later object.
+ * GPU may still hold never names a later object.  Every object starts on a
+ * 64 KiB boundary, where a Tile64 surface at its start must begin.
  */
 #define XE_SESSION_LOW_FIRST		0x0000000000100000ULL
 #define XE_SESSION_LOW_END		0x0000000100000000ULL
 #define XE_SESSION_HIGH_FIRST		0x0000000100000000ULL
 #define XE_SESSION_HIGH_END		0x0000800000000000ULL
+#define XE_SESSION_OBJECT_ALIGN		0x0000000000010000ULL
 
 /* The engines a session runs work on: the render engine and the copy engine. */
 #define XE_SESSION_RENDER		0U

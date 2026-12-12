@@ -43,6 +43,13 @@
 
 #include "../../i915/vk/vk-codec.inc"
 
+/*
+ * The page an allocation is made of, and the alignment of a Tile64 tile,
+ * where a multisampled image starts.
+ */
+#define XE_VK_MEMORY_PAGE_BYTES		4096U
+#define XE_VK_MEMORY_TILE64_BYTES	65536U
+
 static int xe_gfx_bind_image(struct xe_vk_session *session, struct xe_gfx_memory *memory, uint64_t resource, uint64_t offset);
 static int xe_gfx_bind_buffer(struct xe_vk_session *session, struct xe_gfx_memory *memory, uint64_t resource, uint64_t offset);
 static struct xe_user_object *memory_import_object(struct xe_vk_session *session, uint32_t resource);
@@ -584,6 +591,7 @@ drv_xe_gfx_requirements(
 	struct xe_gfx_buffer *buffer_target;
 	uint64_t resource;
 	uint64_t bytes;
+	uint64_t alignment;
 
 	/* Reads the resource between the device and the output's presence marker. */
 	(void)drv_i915_wire_read_u64(reader);
@@ -592,22 +600,29 @@ drv_xe_gfx_requirements(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* Finds how many bytes the image or the buffer occupies. */
+	/* Finds how many bytes the image or the buffer occupies, and the alignment it starts at. */
 	bytes = 0U;
+	alignment = XE_VK_MEMORY_PAGE_BYTES;
 	if (image != 0) {
 		image_target = drv_xe_vk_object_lookup(session, XE_VK_OBJ_IMAGE, resource);
 		if (image_target != NULL)
 			bytes = image_target->bytes;
+		if (image_target != NULL && image_target->samples > 1U)
+			alignment = XE_VK_MEMORY_TILE64_BYTES;
 	} else {
 		buffer_target = drv_xe_vk_object_lookup(session, XE_VK_OBJ_BUFFER, resource);
 		if (buffer_target != NULL)
 			bytes = buffer_target->size;
 	}
 
-	/* Asks for whole pages: the storage of an allocation is a blob, and a blob is pages. */
+	/*
+	 * Asks for whole pages: the storage of an allocation is a blob, and a
+	 * blob is pages, which start on a 64 KiB boundary of the GPU's
+	 * addresses; a multisampled image (Tile64) starts on one too.
+	 */
 	kern_memset(&requirements, 0, sizeof(requirements));
-	requirements.size = (bytes + 4095U) & ~(uint64_t)4095U;
-	requirements.alignment = 4096U;
+	requirements.size = (bytes + XE_VK_MEMORY_PAGE_BYTES - 1U) & ~(uint64_t)(XE_VK_MEMORY_PAGE_BYTES - 1U);
+	requirements.alignment = alignment;
 
 	/* Either memory type serves every resource that needs memory at all. */
 	requirements.memoryTypeBits = 0U;
@@ -751,6 +766,10 @@ xe_gfx_bind_image(
 
 	/* Refuses an image that runs past the end of the allocation. */
 	if (image->bytes > memory->size - offset)
+		return EINVAL;
+
+	/* Refuses a multisampled image off the 64 KiB its Tile64 surface starts on. */
+	if (image->samples > 1U && (offset & (XE_VK_MEMORY_TILE64_BYTES - 1U)) != 0U)
 		return EINVAL;
 
 	/* Succeeded: the image lives in the allocation from the offset on. */

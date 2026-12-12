@@ -44,7 +44,7 @@
 #define XE_VK_HEAP_BYTES		(1024ULL * 1024ULL * 1024ULL)
 _Static_assert(XE_VK_HEAP_BYTES >= XE_MAX_RESOURCE_BYTES, "the heap must hold the largest allocation");
 
-/* The sample counts an attachment may have: one, two or four (vk-image.c). */
+/* The sample counts an attachment or a sampled image may have: one, two or four (Tile64, vk-image.c). */
 #define XE_VK_INSTANCE_ATTACHMENT_SAMPLES \
 	(VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT)
 
@@ -611,8 +611,9 @@ xe_instance_limits(
 	limits->subPixelInterpolationOffsetBits = 4U;
 
 	/*
-	 * Framebuffers and sample counts: attachments of one, two or four
-	 * samples (vk-image.c); a sampled or storage image has one.
+	 * Framebuffers and sample counts: attachments and sampled images of
+	 * one, two or four samples (vk-image.c, the sampler's multisample
+	 * fetch); a storage image has one.
 	 */
 	limits->maxFramebufferWidth = 16384U;
 	limits->maxFramebufferHeight = 16384U;
@@ -624,8 +625,8 @@ xe_instance_limits(
 	limits->maxColorAttachments = 4U;
 	limits->sampledImageColorSampleCounts = XE_VK_INSTANCE_ATTACHMENT_SAMPLES;
 	limits->sampledImageIntegerSampleCounts = XE_VK_INSTANCE_ATTACHMENT_SAMPLES;
-	limits->sampledImageDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-	limits->sampledImageStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+	limits->sampledImageDepthSampleCounts = XE_VK_INSTANCE_ATTACHMENT_SAMPLES;
+	limits->sampledImageStencilSampleCounts = XE_VK_INSTANCE_ATTACHMENT_SAMPLES;
 	limits->storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
 	limits->maxSampleMaskWords = 1U;
 
@@ -1185,15 +1186,16 @@ xe_instance_image_format_properties(
 	uint32_t usage;
 	uint32_t features;
 	uint32_t required;
+	uint32_t flags;
 	int depth;
 
-	/* Reads the format, the type, the tiling and the usage, and skips the create flags. */
+	/* Reads the format, the type, the tiling, the usage and the create flags. */
 	(void)drv_i915_wire_read_u64(reader);
 	format = drv_i915_wire_read_u32(reader);
 	type = drv_i915_wire_read_u32(reader);
 	tiling = drv_i915_wire_read_u32(reader);
 	usage = drv_i915_wire_read_u32(reader);
-	(void)drv_i915_wire_read_u32(reader);
+	flags = drv_i915_wire_read_u32(reader);
 	(void)drv_i915_wire_read_u64(reader);
 	if (reader->error != 0)
 		return EINVAL;
@@ -1211,8 +1213,9 @@ xe_instance_image_format_properties(
 	/*
 	 * A format without features in that tiling, an image that is not 1D, 2D
 	 * or 3D (a depth image 2D) and a usage the features do not cover reply
-	 * VK_ERROR_FORMAT_NOT_SUPPORTED.  XXX: the create flags are not
-	 * consulted; a cube compatible image is a 2D one.
+	 * VK_ERROR_FORMAT_NOT_SUPPORTED.  XXX: the create flags are consulted
+	 * only for the sample counts; a cube compatible image is otherwise a
+	 * 2D one.
 	 */
 	depth = 0;
 	if (format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D16_UNORM ||
@@ -1250,24 +1253,17 @@ xe_instance_image_format_properties(
 
 	/*
 	 * One sample; two or four for an optimal 2D image that is rendered to
-	 * and not stored: a colour image may also be sampled (texelFetch of a
-	 * sampler2DMS reads its samples as layers), a depth or
-	 * stencil one not (its samples are interleaved); a resource of up to
-	 * 1 GiB.
+	 * and not stored, nor cube compatible, which is laid out in Tile64 and
+	 * may also be sampled (texelFetch of a sampler2DMS is the sampler's
+	 * multisample fetch); a resource of up to 1 GiB.
 	 */
 	image.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
 	if (type == VK_IMAGE_TYPE_2D &&
 	    tiling == VK_IMAGE_TILING_OPTIMAL &&
-	    (usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0U) {
-		if ((features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U) {
-			/* A colour target, sampled or not. */
-			image.sampleCounts = XE_VK_INSTANCE_ATTACHMENT_SAMPLES;
-		} else if ((features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0U &&
-			   (usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0U) {
-			/* A depth or stencil target that is not sampled. */
-			image.sampleCounts = XE_VK_INSTANCE_ATTACHMENT_SAMPLES;
-		}
-	}
+	    (usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0U &&
+	    (flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) == 0U &&
+	    (features & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) != 0U)
+		image.sampleCounts = XE_VK_INSTANCE_ATTACHMENT_SAMPLES;
 	image.maxResourceSize = 1ULL << 30;
 
 	/* Replies VK_SUCCESS, the present word and the record. */

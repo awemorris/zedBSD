@@ -174,7 +174,8 @@ gives the devices all of them hold, and writing 1 starts each of them.
   the node is published only on a bus that maps memory one to one.
 - Addresses are never given twice in a session: the executor's own
   objects take them below 4 GiB, where a compute thread's 32-bit reads
-  reach, and the program's memory from 4 GiB up. Freeing memory drops the
+  reach, and the program's memory from 4 GiB up. Every object starts on a
+  64 KiB boundary, where a Tile64 image may begin. Freeing memory drops the
   GPU's translations of it through the GuC first; memory whose
   translations could not be proven gone is never given back.
 - A marker or a supervised job is a job of the session's render context
@@ -230,8 +231,26 @@ gives the devices all of them hold, and writing 1 starts each of them.
   buffers of texels and the executor's CPU paths copy texels by row. Its
   mip levels are aligned to 128 bytes across and 4 rows down, as Xe2 wants
   for a linear surface. Depth and stencil planes are in Tile4, which Xe2
-  requires for them, without a mip tail. Xe2 multisamples only Tile64
-  surfaces, so a multisampled image needs a Tile64 layout of its own.
+  requires for them, without a mip tail.
+- Xe2 multisamples only Tile64 surfaces, so a multisampled image (2D, one
+  level and one layer, two or four samples) is in Tile64: whole 64 KiB
+  tiles, starting on a 64 KiB boundary. A colour image's tiles hold every
+  sample of the pixels they cover; a depth or stencil image interleaves
+  its samples (two side by side, four in a square) in a plane of one
+  sample that is that much larger.
+- Nothing reads or writes a sample on the CPU: Tile64's arrangement of
+  the samples within a tile is the hardware's, and the sampler's
+  multisample fetch knows it. A multisampled colour image is filled on
+  every sample by one rectangle, copied sample by sample (a rectangle
+  that fetches one sample and writes only that sample), and resolved
+  (vkCmdResolveImage and a subpass's resolve attachments) by a rectangle
+  that averages the samples, or copies sample 0 of an integer format. A
+  multisampled depth or stencil plane is filled and copied as the larger
+  plane of one sample it is, in windows of whole tiles no wider or taller
+  than a surface state names, and resolved by fetching sample 0.
+- A sampled surface whose format lacks some channels selects 0 for a
+  missing red, green or blue and 1 for a missing alpha, as Xe2 requires;
+  a render target keeps its own channels.
 - The executor's own state, batches and kernels live in three objects of
   each session below 4 GiB, made at the session's first GPU operation:
   slots of surface and dynamic state (one per operation of a batch),
@@ -275,6 +294,12 @@ IR, one instruction at a time, to Xe2 EU code.
   register. The binary lists the inputs, varyings and sampled images in the
   order the kernel numbers them, and what the draw must declare (discard,
   dual source, depth and sample mask written, point size).
+- **A multisampled image is read one sample at a time.** A fetch of a
+  sample (`texelFetch` of a `sampler2DMS`) is the sampler's multisample
+  fetch, whose parameters (the sample, the four words of a control surface,
+  which are zero because no surface is compressed, and the coordinate) are
+  16-bit values, each parameter's sixteen packed into a register of its
+  own.
 - **Outputs are messages.** A vertex thread writes its VUE (header with the
   1x1 shading rate, position, varyings) to the URB with LSC stores, two
   slots at a time; a vertex shader with too many attributes and varyings to

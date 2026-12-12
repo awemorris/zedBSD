@@ -37,8 +37,19 @@
 /* The largest width and height of a 2D surface. */
 #define XE_SURFACE_MAX_EXTENT		16384U
 
-/* The Mip Tail Start LOD that keeps every level out of a mip tail. */
+/*
+ * The Mip Tail Start LOD that keeps every level out of a mip tail, and the
+ * one of a Tile64 surface: the level after its one level, so none is in
+ * the tail (as isl chooses for a surface of one level).
+ *
+ * Value referenced: Mesa 25.0.7 src/intel/isl/isl.c
+ * (isl_choose_miptail_start_level).
+ */
 #define XE_SURFACE_NO_MIP_TAIL		15U
+#define XE_SURFACE_TILE64_MIP_TAIL	1U
+
+/* The bytes of one Tile64 tile, and the alignment of a Tile64 surface's address. */
+#define XE_SURFACE_TILE64_BYTES		65536U
 
 /* The fields' widths: the depth and the array elements (11 bits), and a level (4 bits). */
 #define XE_SURFACE_DEPTH_MASK		0x7ffU
@@ -100,9 +111,172 @@ static const uint32_t xe_sampler_shadow_functions[8] = {
 	1U,
 };
 
+/*
+ * The extent of one Tile64 tile of a 2D surface, by the samples it holds
+ * of each texel (one, two, four) and the bytes of a texel (1, 2, 4, 8,
+ * 16): the log2 of the bytes across a row of the tile, and of its rows.
+ * The samples of a texel share the tile's 64 KiB, so a tile of more
+ * samples covers fewer texels.  A depth or stencil plane interleaves its
+ * samples, and its tile is the one of a single sample.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_tiling_get_info,
+ * ISL_TILING_64_XE2: the 2D table of each sample count, Cu the bytes and
+ * Cv the rows).
+ */
+static const uint8_t xe_surface_tile64_shape[3][5][2] = {
+	{ { 8U, 8U }, { 9U, 7U }, { 9U, 7U }, { 10U, 6U }, { 10U, 6U } },
+	{ { 7U, 8U }, { 8U, 7U }, { 8U, 7U }, { 9U, 6U }, { 10U, 5U } },
+	{ { 7U, 7U }, { 8U, 6U }, { 8U, 6U }, { 9U, 5U }, { 9U, 5U } },
+};
+
 static int xe_surface_depth_plane(uint32_t format, int sampled, struct xe_surface_plane *plane);
 static uint32_t xe_surface_slices(const struct xe_gfx_image *image);
 static uint32_t xe_sampler_address_mode(uint32_t mode);
+static int xe_surface_tile64_rows(uint32_t texel_bytes, uint32_t samples, uint32_t height, uint32_t *rows);
+static uint32_t xe_surface_log2(uint32_t value);
+static uint32_t xe_surface_present_channels(uint32_t channels, uint32_t format);
+
+/*
+ * Lays out one 2D plane of one level and one layer in Tile64: the plane of
+ * a colour image of `samples` samples (each tile holding every sample of
+ * its texels), or with `interleaved` the plane of a depth or stencil image,
+ * whose samples are side by side (two across, four in a square) in a plane
+ * of one sample that is that much larger, its extent first rounded up to
+ * whole pixel pairs.  The plane is whole tiles across and down: the pitch
+ * is a whole number of tile rows' bytes, the rows (the QPitch) a whole
+ * number of tiles' rows, and the bytes the tiles.
+ *
+ * Returns EINVAL for an empty plane, a texel size that is not a power of
+ * two up to 16 bytes, or samples other than one, two and four.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_surf_init_s:
+ * the physical extent of an interleaved plane,
+ * isl_msaa_interleaved_scale_px_to_sa; the row pitch and the size in whole
+ * tiles) and isl_gfx20.c (isl_gfx20_choose_image_alignment_el: a Tile64
+ * surface aligned to whole tiles).
+ */
+int
+drv_xe_gfx_tile64_layout(
+	uint32_t texel_bytes,
+	uint32_t samples,
+	int interleaved,
+	uint32_t width,
+	uint32_t height,
+	struct xe_tile64_layout *layout)
+{
+	const uint8_t *shape;
+	uint32_t tile_samples;
+	uint32_t row_bytes;
+	uint32_t tile_width;
+	uint32_t tile_rows;
+	uint32_t tiles_across;
+	uint32_t tiles_down;
+	int error;
+
+	/* Refuses an empty plane, and samples Xe2 has no Tile64 layout of here. */
+	if (width == 0U || height == 0U)
+		return EINVAL;
+	if (samples != 1U && samples != 2U && samples != 4U)
+		return EINVAL;
+
+	/* The extent in samples: an interleaved plane's pixel pairs, two samples across and with four two down. */
+	layout->sample_width = width;
+	layout->sample_height = height;
+	tile_samples = samples;
+	if (interleaved != 0 && samples > 1U) {
+		layout->sample_width = ((width + 1U) & ~1U) * 2U;
+		layout->sample_height = (height + 1U) & ~1U;
+		if (samples == 4U)
+			layout->sample_height *= 2U;
+		tile_samples = 1U;
+	}
+
+	/* The plane's rows in whole tiles; refuses a texel size without a tile. */
+	error = xe_surface_tile64_rows(texel_bytes, tile_samples, layout->sample_height, &layout->rows);
+	if (error != 0)
+		return error;
+
+	/* The tile's shape (the table's row is the log2 of its samples, its column the log2 of the texel's bytes). */
+	shape = xe_surface_tile64_shape[xe_surface_log2(tile_samples)][xe_surface_log2(texel_bytes)];
+	row_bytes = 1U << shape[0];
+	tile_rows = 1U << shape[1];
+	tile_width = row_bytes / texel_bytes;
+
+	/* The pitch in whole tiles across, and the plane's tiles. */
+	tiles_across = (layout->sample_width + tile_width - 1U) / tile_width;
+	tiles_down = layout->rows / tile_rows;
+	layout->pitch = tiles_across * row_bytes;
+	layout->bytes = (uint64_t)tiles_across * tiles_down * XE_SURFACE_TILE64_BYTES;
+
+	/* Succeeded: the plane is whole 64 KiB tiles. */
+	return 0;
+}
+
+/*
+ * Lays out a multisampled image (2D, one level, one layer) in Tile64:
+ * a colour image is one plane whose tiles hold every sample of their
+ * texels; a depth image is one plane of its samples interleaved, and a
+ * format with stencil adds, on the next tile, a stencil plane of its
+ * bytes laid out alike (a stencil-only image is that plane alone).  The
+ * slice rows are the plane's rows, whole tiles, which the surface states
+ * and the depth buffer name as the QPitch.  `texel_bytes` is the bytes of
+ * the main plane's texel.  Returns EINVAL for more than one level or
+ * layer, or a texel size or a sample count Tile64 does not lay out.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/isl/isl_gfx20.c
+ * (isl_gfx20_filter_tiling: multisampling only in Tile64) and
+ * src/intel/isl/isl_gfx8.c (isl_gfx8_choose_msaa_layout: the samples of a
+ * depth or stencil surface interleaved, of a colour one apart).
+ */
+int
+drv_xe_gfx_multisample_layout(
+	struct xe_gfx_image *image,
+	uint32_t texel_bytes)
+{
+	struct xe_tile64_layout plane;
+	struct xe_tile64_layout stencil;
+	struct xe_surface_plane depth;
+	int interleaved;
+	int error;
+
+	/* Only one level of one layer. */
+	if (image->levels != 1U || xe_surface_slices(image) != 1U)
+		return EINVAL;
+
+	/* The main plane: the colour's, or the depth's interleaved (a stencil-only image's stencil plane). */
+	interleaved = 0;
+	error = xe_surface_depth_plane(image->format, 0, &depth);
+	if (error == 0)
+		interleaved = 1;
+	error = drv_xe_gfx_tile64_layout(texel_bytes, image->samples, interleaved, image->width, image->height, &plane);
+	if (error != 0)
+		return error;
+	image->pitch = plane.pitch;
+	image->slice_rows = plane.rows;
+	image->bytes = plane.bytes;
+	image->sample_width = plane.sample_width;
+	image->sample_height = plane.sample_height;
+	image->stencil = 0U;
+
+	/* A format without stencil is the one plane. */
+	if (image->format != VK_FORMAT_D32_SFLOAT_S8_UINT && image->format != VK_FORMAT_S8_UINT)
+		return 0;
+
+	/* The stencil plane: its bytes interleaved alike, after the depth plane (at the start of a stencil-only image). */
+	error = drv_xe_gfx_tile64_layout(1U, image->samples, 1, image->width, image->height, &stencil);
+	if (error != 0)
+		return error;
+	image->stencil = 1U;
+	image->stencil_offset = image->bytes;
+	if (image->format == VK_FORMAT_S8_UINT)
+		image->stencil_offset = 0U;
+	image->stencil_pitch = stencil.pitch;
+	image->stencil_slice_rows = stencil.rows;
+	image->bytes = image->stencil_offset + stencil.bytes;
+
+	/* Succeeded: the depth and the stencil planes are whole tiles. */
+	return 0;
+}
 
 /*
  * Writes the RENDER_SURFACE_STATE of a 2D one-level surface: a render
@@ -110,18 +284,26 @@ static uint32_t xe_sampler_address_mode(uint32_t mode);
  *
  * The surface is checked first: a GPU address, an extent of at most 16384
  * each way, and a pitch that holds a row of its texels.  A depth or
- * stencil format is its plane in Tile4 (R32_FLOAT, R16_UNORM, R8_UNORM); a
- * colour surface is linear, or in Tile4 when the surface says so.
+ * stencil format is its plane (R32_FLOAT, R16_UNORM, R8_UNORM), in Tile4
+ * when it has one sample; a colour surface of one sample is linear, or in
+ * Tile4 or Tile64 as the surface says.  A multisampled surface is in
+ * Tile64, its samples stored apart for a colour format and interleaved for
+ * a depth or stencil one, with the QPitch of whole tiles.  A `sampled`
+ * surface (a rectangle's source) reads the channels its format lacks as 0
+ * (alpha as 1), which Xe2 wants said in the channel select.
  */
 int
 drv_xe_gfx_surface_write(
 	uint32_t *rss,
 	const struct xe_gfx_surface *surface,
-	uint32_t mocs)
+	uint32_t mocs,
+	int sampled)
 {
 	struct xe2_surface_state state;
 	struct xe_surface_plane plane;
+	struct xe_tile64_layout layout;
 	uint32_t texel_bytes;
+	uint32_t samples;
 	int depth;
 	int error;
 
@@ -150,6 +332,8 @@ drv_xe_gfx_surface_write(
 	state.mip_count = 0U;
 	state.min_lod = 0U;
 	state.mip_tail_start = 1U;
+	state.samples_log2 = 0U;
+	state.msfmt = XE2_MSFMT_MSS;
 	state.channels = XE2_RSS_CHANNELS_IDENTITY;
 	state.address = surface->va;
 	state.qpitch = (surface->height + 3U) & ~3U;
@@ -162,6 +346,7 @@ drv_xe_gfx_surface_write(
 		state.valign = plane.valign;
 		state.tile = XE2_TILE_TILE4;
 		state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
+		state.msfmt = XE2_MSFMT_DEPTH_STENCIL;
 		texel_bytes = plane.texel_bytes;
 	} else {
 		/* Refuses a colour format the surface state cannot name. */
@@ -175,16 +360,49 @@ drv_xe_gfx_surface_write(
 			texel_bytes = 4U;
 
 		/* A colour surface in Tile4. */
-		if (surface->tiled != 0U) {
+		if (surface->tiled == XE_GFX_SURFACE_TILE4) {
 			state.tile = XE2_TILE_TILE4;
 			state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
 		}
 	}
 
-	/* Refuses a pitch too short for a row of texels, and a Tile4 surface of partial tiles. */
+	/*
+	 * A multisampled surface, or a plane in Tile64 of one sample (an
+	 * interleaved plane drawn as the pixels it holds), is in Tile64 with
+	 * the alignments it ignores and its one level out of the mip tail;
+	 * its QPitch is whole
+	 * tiles of the plane (a depth or stencil plane's samples
+	 * interleaved).
+	 */
+	samples = surface->samples;
+	if (samples == 0U)
+		samples = 1U;
+	if (samples > 1U || surface->tiled == XE_GFX_SURFACE_TILE64) {
+		error = drv_xe_gfx_tile64_layout(texel_bytes, samples, depth == 0, surface->width, surface->height, &layout);
+		if (error != 0)
+			return EINVAL;
+		state.tile = XE2_TILE_TILE64;
+		state.halign = XE2_HALIGN_128;
+		state.valign = XE2_VALIGN_4;
+		state.mip_tail_start = XE_SURFACE_TILE64_MIP_TAIL;
+		state.samples_log2 = xe_surface_log2(samples);
+		state.qpitch = layout.rows;
+	}
+
+	/* Only a multisampled surface names how its samples are stored. */
+	if (samples == 1U)
+		state.msfmt = XE2_MSFMT_MSS;
+
+	/* A sampled surface selects 0 or 1 for the channels its format lacks. */
+	if (sampled != 0)
+		state.channels = xe_surface_present_channels(state.channels, surface->format);
+
+	/* Refuses a pitch too short for a row of texels, and a tiled surface of partial tiles. */
 	if (surface->pitch < surface->width * texel_bytes)
 		return EINVAL;
 	if (state.tile == XE2_TILE_TILE4 && ((surface->pitch & 127U) != 0U || (surface->va & 4095U) != 0U))
+		return EINVAL;
+	if (state.tile == XE2_TILE_TILE64 && ((surface->pitch & 127U) != 0U || (surface->va & (XE_SURFACE_TILE64_BYTES - 1U)) != 0U))
 		return EINVAL;
 
 	/* Succeeded: the surface state describes the surface. */
@@ -201,9 +419,12 @@ drv_xe_gfx_surface_write(
  * Depth the cubes less one); a render target is 2D, or 3D for a 3D image,
  * and writes level MIP Count at Minimum Array Element.  A colour image is
  * linear; a depth image is sampled as the R32_FLOAT or R16_UNORM it holds
- * and the stencil plane as R8_UINT, in Tile4.  Returns EINVAL for a format
- * the surface state cannot name, levels or layers the image does not have,
- * or a multisampled image.
+ * and the stencil plane as R8_UINT, in Tile4.  A multisampled image is in
+ * Tile64: a colour one with its samples stored apart (sampled or a render
+ * target), a depth or stencil plane with them interleaved (sampled); its
+ * QPitch is the image's slice rows, whole tiles.  Returns EINVAL for a
+ * format the surface state cannot name, levels or layers the image does
+ * not have, or a multisampled depth or stencil plane as a render target.
  */
 int
 drv_xe_gfx_image_surface_write(
@@ -215,15 +436,14 @@ drv_xe_gfx_image_surface_write(
 {
 	struct xe2_surface_state state;
 	struct xe_surface_plane plane;
+	uint32_t channel_format;
 	uint32_t slices;
 	uint32_t rows;
 	int depth;
 	int error;
 
-	/* Refuses an image with no storage, and a multisampled one, which is not laid out. */
+	/* Refuses an image with no storage. */
 	if (va == 0U)
-		return EINVAL;
-	if (image->samples > 1U)
 		return EINVAL;
 
 	/* Refuses an empty range of levels, and one past the image's last level. */
@@ -254,10 +474,28 @@ drv_xe_gfx_image_surface_write(
 	state.min_array_element = range->base_layer & XE_SURFACE_DEPTH_MASK;
 	state.view_extent = 0U;
 	state.mip_tail_start = image->levels & XE_SURFACE_LOD_MASK;
+	state.samples_log2 = 0U;
+	state.msfmt = XE2_MSFMT_MSS;
 	state.channels = XE2_RSS_CHANNELS_IDENTITY;
 	if (range->render_target == 0 && range->swizzle_set != 0U)
 		state.channels = range->channel_select;
 	state.address = va;
+
+	/*
+	 * A multisampled image is in Tile64, with the alignments Tile64
+	 * ignores and its one level out of the mip tail; a depth or stencil
+	 * one is only sampled, its samples interleaved.
+	 */
+	if (image->samples > 1U) {
+		depth = xe_surface_depth_plane(image->format, 1, &plane);
+		if (depth == 0 && range->render_target != 0)
+			return EINVAL;
+		state.tile = XE2_TILE_TILE64;
+		state.mip_tail_start = XE_SURFACE_TILE64_MIP_TAIL;
+		state.samples_log2 = xe_surface_log2(image->samples);
+		if (depth == 0)
+			state.msfmt = XE2_MSFMT_DEPTH_STENCIL;
+	}
 
 	/*
 	 * The QPitch is the rows from slice to slice; a single slice counts
@@ -277,23 +515,31 @@ drv_xe_gfx_image_surface_write(
 		state.format = XE_SURFACE_R8_UINT;
 		state.halign = XE2_HALIGN_16;
 		state.valign = XE2_VALIGN_8;
-		state.tile = XE2_TILE_TILE4;
+		if (image->samples > 1U) {
+			state.halign = XE2_HALIGN_128;
+			state.valign = XE2_VALIGN_4;
+		} else {
+			state.tile = XE2_TILE_TILE4;
+			state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
+		}
 		state.pitch = image->stencil_pitch;
 		state.address = va + image->stencil_offset;
-		state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
 		rows = image->stencil_slice_rows;
 		if (range->layer_count > 1U || range->view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
 			state.array = 1U;
 		state.qpitch = rows;
 		state.mip_count = 0U;
 		state.min_lod = 0U;
+		state.channels = xe_surface_present_channels(state.channels, VK_FORMAT_S8_UINT);
 		xe2_pack_surface_state(rss, &state);
 		return 0;
 	}
 
 	/* A depth image is the colour it holds, in Tile4; a colour one its view's format or its own. */
 	depth = xe_surface_depth_plane(image->format, 1, &plane);
-	if (depth == 0) {
+	if (depth == 0 && image->samples > 1U) {
+		state.format = plane.format;
+	} else if (depth == 0) {
 		state.format = plane.format;
 		state.halign = plane.halign;
 		state.valign = plane.valign;
@@ -309,6 +555,14 @@ drv_xe_gfx_image_surface_write(
 			return EINVAL;
 	}
 	state.qpitch = (rows + 3U) & ~3U;
+
+	/* A sampled surface selects 0 or 1 for the channels its format (the view's, or a depth image's own) lacks. */
+	if (range->render_target == 0) {
+		channel_format = image->format;
+		if (range->format != 0U && depth != 0)
+			channel_format = range->format;
+		state.channels = xe_surface_present_channels(state.channels, channel_format);
+	}
 
 	/* A 3D image is a 3D surface: its depth, and for a render target the one slice written. */
 	if (image->type == VK_IMAGE_TYPE_3D) {
@@ -427,7 +681,7 @@ drv_xe_gfx_buffer_surface_write(
 	rss[2] = (last & 0x7fU) | (((last >> 7) & 0x3fffU) << 16);
 	rss[3] = (((last >> 21) & 0x7ffU) << 21) | (bytes - 1U);
 	rss[5] = XE2_L1_CACHE_WB << 16;
-	rss[7] = XE2_RSS_CHANNELS_IDENTITY;
+	rss[7] = xe_surface_present_channels(XE2_RSS_CHANNELS_IDENTITY, view->format);
 	rss[8] = (uint32_t)va;
 	rss[9] = (uint32_t)(va >> 32);
 
@@ -666,4 +920,94 @@ xe_sampler_address_mode(
 
 	/* Succeeded: the hardware's mode. */
 	return xe_sampler_address_modes[mode];
+}
+
+/*
+ * Reports the rows of a Tile64 plane `height` rows high: whole tiles of a
+ * texel of `texel_bytes` bytes holding `samples` samples.  Returns EINVAL
+ * for a texel size that is not a power of two up to 16 bytes, or samples
+ * other than one, two and four.
+ */
+static int
+xe_surface_tile64_rows(
+	uint32_t texel_bytes,
+	uint32_t samples,
+	uint32_t height,
+	uint32_t *rows)
+{
+	uint32_t tile_rows;
+
+	/* Refuses a texel size, and samples, the table has no tile of. */
+	if (texel_bytes == 0U || texel_bytes > 16U || (texel_bytes & (texel_bytes - 1U)) != 0U)
+		return EINVAL;
+	if (samples != 1U && samples != 2U && samples != 4U)
+		return EINVAL;
+
+	/* Rounds the height up to whole tiles. */
+	tile_rows = 1U << xe_surface_tile64_shape[xe_surface_log2(samples)][xe_surface_log2(texel_bytes)][1];
+	*rows = (height + tile_rows - 1U) & ~(tile_rows - 1U);
+
+	/* Succeeded: the rows are whole tiles. */
+	return 0;
+}
+
+/* Returns the log2 of a power of two. */
+static uint32_t
+xe_surface_log2(
+	uint32_t value)
+{
+	uint32_t power;
+
+	/* Counts the halvings down to one. */
+	power = 0U;
+	while (value > 1U) {
+		value >>= 1;
+		power++;
+	}
+
+	/* Succeeded: the exponent. */
+	return power;
+}
+
+/*
+ * Returns a channel select (RENDER_SURFACE_STATE dword 7) with each
+ * channel that selects one the format lacks selecting 0 instead, or 1 for
+ * alpha: Xe2 leaves a channel undefined that selects a missing one.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl_surface_state.c
+ * (isl_get_shader_channel_select: the format's own select of 0 for a
+ * missing red, green or blue and 1 for a missing alpha, composed with the
+ * view's).
+ */
+static uint32_t
+xe_surface_present_channels(
+	uint32_t channels,
+	uint32_t format)
+{
+	uint32_t present;
+	uint32_t output;
+	uint32_t shift;
+	uint32_t select;
+	uint32_t composed;
+
+	/* The channels the format has, from red. */
+	present = drv_xe_gfx_format_channels(format);
+
+	/* Each output channel's select (red at bit 25, then green, blue, alpha three bits lower each). */
+	composed = channels & ~(0xfffU << 16);
+	for (output = 0U; output < 4U; output++) {
+		shift = 25U - 3U * output;
+		select = (channels >> shift) & 7U;
+
+		/* A select of a red, green or blue the format lacks reads 0, of a missing alpha 1. */
+		if (select == 7U && present < 4U) {
+			select = 1U;
+		} else if (select >= 4U && select - 4U >= present) {
+			select = 0U;
+		}
+		composed |= select << shift;
+	}
+
+	/* Succeeded: every select names a channel the format has, or 0 or 1. */
+	return composed;
 }
