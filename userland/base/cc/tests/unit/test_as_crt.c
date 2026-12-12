@@ -782,6 +782,8 @@ check_file(
 	int status;
 	int dump_status;
 	int64_t displacement;
+	size_t function_end;
+	const char *visibility;
 
 	/* Preprocesses, assembles and reads the object back. */
 	work_setup();
@@ -877,12 +879,22 @@ check_file(
 	global_row = 0;
 	for (function_index = 0; function_index < file->function_count; function_index++) {
 		function = &file->functions[function_index];
+		/* It ends where the next function starts, or at the end of the code for the last one. */
 		target_row = function_first[function_index] + function->row_count;
+		function_end = offset;
+		if (target_row < row_total)
+			function_end = starts[target_row];
+
+		/* Its visibility is the one the source declares. */
+		visibility = "DEFAULT";
+		if (function->visibility == ZC_STV_HIDDEN)
+			visibility = "HIDDEN";
+
 		sprintf(expected, "\"%s\" value=0x%lx size=%lu bind=GLOBAL type=FUNC vis=%s shndx=%lu",
 			function->name,
 			(unsigned long)starts[function_first[function_index]],
-			(unsigned long)(((target_row < row_total) ? starts[target_row] : offset) - starts[function_first[function_index]]),
-			function->visibility == ZC_STV_HIDDEN ? "HIDDEN" : "DEFAULT",
+			(unsigned long)(function_end - starts[function_first[function_index]]),
+			visibility,
 			(unsigned long)text_index);
 		CHECK_U64(count_lines(&dump, "symbol ", expected, NULL), 1);
 	}
