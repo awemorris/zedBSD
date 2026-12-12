@@ -36,26 +36,39 @@ enum tcp_state {
 /*
  * How many segments may be outstanding at once, and one of them.
  *
- * The window this opens is TCP_SEND_QUEUE_MAX segments; the congestion
- * window and the peer's advertised window narrow it further whenever they
- * are smaller.  Each queued segment keeps a copy of its payload in a
- * packet of the shared pool, so the 64-bit machines, whose pool is large,
- * keep more than the largest window their receive side grows to (768
- * segments of 1460 bytes, 1.1 MB, against 1 MB), and the 32-bit boards a
- * few.  When a link carries a transfer each way at once, each direction's
+ * A connection's ring of queued segments starts with TCP_SEND_QUEUE_START
+ * entries and may grow, doubling, up to TCP_SEND_QUEUE_MAX; the congestion
+ * window and the peer's advertised window narrow what it opens further
+ * whenever they are smaller.  Each queued segment keeps a copy of its
+ * payload in a packet of the shared pool, so the 64-bit machines, whose
+ * pool is large, start with more than the largest window their receive
+ * side grows to (768 segments of 1460 bytes, 1.1 MB, against 1 MB), and
+ * grow while the send buffer (grown with the congestion window) holds more
+ * than the ring does in full segments and the pool has the room (tcp.c's
+ * tcp_send_ring_grow); the 32-bit boards keep a few and do not grow.
+ * When a link carries a transfer each way at once, each direction's
  * acknowledgements wait behind the other's data, so the two share one
  * round trip and divide the link as their windows stand to each other: a
  * ring smaller than the window this end offers the peer would leave this
  * end's sending that share of the link.
  */
-#ifndef CONFIG_TCP_SEND_QUEUE_MAX
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_ARM64) || \
     defined(HAL_ARCH_RISCV64)
-#define CONFIG_TCP_SEND_QUEUE_MAX 768
+#ifndef CONFIG_TCP_SEND_QUEUE_START
+#define CONFIG_TCP_SEND_QUEUE_START 768
+#endif
+#ifndef CONFIG_TCP_SEND_QUEUE_MAX
+#define CONFIG_TCP_SEND_QUEUE_MAX 4096
+#endif
 #else
+#ifndef CONFIG_TCP_SEND_QUEUE_START
+#define CONFIG_TCP_SEND_QUEUE_START 8
+#endif
+#ifndef CONFIG_TCP_SEND_QUEUE_MAX
 #define CONFIG_TCP_SEND_QUEUE_MAX 8
 #endif
 #endif
+#define TCP_SEND_QUEUE_START ((unsigned)CONFIG_TCP_SEND_QUEUE_START)
 #define TCP_SEND_QUEUE_MAX ((unsigned)CONFIG_TCP_SEND_QUEUE_MAX)
 
 /*
@@ -315,6 +328,16 @@ struct tcp_socket {
 	uint64_t receive_tune_start_us;
 	uint32_t receive_rtt_us;
 	/*
+	 * The send buffer's automatic sizing: while send_auto is set (cleared
+	 * for good once SO_SNDBUF sets a buffer), the buffer grows with the
+	 * congestion window to twice it, as Linux's tcp_wmem, up to what the
+	 * largest ring holds.  send_auto_bytes is what it grew to (0 before),
+	 * in force where it is more than the socket's send_hiwat_bytes.  Moved
+	 * under the socket lock.
+	 */
+	uint8_t send_auto;
+	size_t send_auto_bytes;
+	/*
 	 * The congestion control of RFC 5681 in bytes: the congestion window
 	 * (RFC 6928's ten segments to start), the slow start threshold, and
 	 * the bytes acknowledged towards the next segment of growth in
@@ -448,8 +471,14 @@ struct tcp_socket {
 	 * SND.NXT); and send_next, the end of what was queued, which the next
 	 * segment takes.  Unlike BSD's snd_max, send_next is never behind
 	 * what was sent.
+	 *
+	 * The ring is send_capacity entries allocated apart from the socket
+	 * (TCP_SEND_QUEUE_START when it is made); a growth replaces it, under
+	 * the socket lock, by a larger one holding the same entries from its
+	 * first, so a pointer to an entry is good only while the lock is held.
 	 */
-	struct tcp_pending send_queue[CONFIG_TCP_SEND_QUEUE_MAX];
+	struct tcp_pending *send_queue;
+	unsigned send_capacity;
 	unsigned send_first;
 	unsigned send_count;
 	unsigned send_unsent;

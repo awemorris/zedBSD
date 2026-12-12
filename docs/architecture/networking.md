@@ -374,11 +374,48 @@ Each step builds and is checked on its own.
   cleared; either way the cut is undone (`undo_events`), as Linux's
   `tcp_try_undo_loss` and `tcp_try_undo_partial`.  The D-SACK undo stays for
   peers without timestamps and for the resends after the first.
-- **Send buffer auto-tuning.**  The send buffer starts smaller and grows
-  with the window (twice the congestion window, as Linux's `tcp_wmem`),
-  up to its maximum; `SO_SNDBUF` turns it off.  Whether the ring and the
-  window scale grow past today's 768 segments and 1 MB (for paths whose
-  bandwidth-delay product is larger) is a decision for the user.
+- **Send buffer auto-tuning (`send_auto`, 64-bit machines).**  The send
+  buffer starts at 1152 KiB, as before, and grows with the congestion
+  window to twice it (as Linux's `tcp_wmem`) on each acknowledgement that
+  grows the window, up to what the largest ring holds in full segments
+  (4096 × `send_mss`); it never shrinks.  The size grown to is kept apart
+  (`send_auto_bytes`) from the socket's `send_hiwat_bytes`, and the larger
+  of the two is in force while `send_auto` is set, so an `SO_SNDBUF` set
+  meanwhile is not overwritten.  `SO_SNDBUF` clears `send_auto` for good,
+  and a child of a listener that had it set takes the listener's buffer
+  fixed (as with `SO_RCVBUF`).
+- **A ring that grows.**  The ring is `send_capacity` entries allocated
+  apart from the socket: `TCP_SEND_QUEUE_START` (768) when the socket is
+  made, doubling up to `TCP_SEND_QUEUE_MAX` (4096); the 32-bit boards keep
+  8.  A writer that finds the ring full grows it when the ring alone holds
+  the segment back (the windows and the buffer have room) and the buffer
+  is larger than the ring holds in full segments, so the ring follows the
+  buffer, and the buffer the window.  A growth adds no more entries than
+  half of the standard packets the pool has free for held copies at that
+  moment (the pool's free packets less `PACKET_BUF_HOLD_RESERVE`), so a
+  second large sender finds as many and the receive queues and the frames
+  passing through keep the rest.  The larger ring is allocated with no lock
+  held; under the socket lock the entries move into it oldest first
+  (`send_first` becomes 0) unless another writer grew it meanwhile, and the
+  old ring is freed after.  A pointer to an entry is therefore good only
+  while the socket lock is held.  Positions in the ring go through
+  `tcp_send_slot()` (one subtraction at the end instead of a remainder).
+  `net.tcpstats` reports the ring's size as `send_ring`.
+- **The copies taken off the ring.**  `struct tcp_discard`, which carries
+  the copies an acknowledgement or a reset takes off the ring to be freed
+  after the lock, is a chain through the packets' `next` rather than an
+  array the size of the ring (4096 pointers would not fit a kernel stack).
+  A copy another holder still has (the device sending it, whose queue may
+  chain it through `next`, or a resend in progress) only loses the ring's
+  reference there; the last holder's free returns it to the pool.
+- **The pool.**  A 64-bit machine's pool is 16384 standard packets (about
+  38 MB, `include/kern/net/packet-buf.h`), so one connection can keep
+  4096 segments in flight and leave as many to the others.  What follows
+  the pool's size grows with it: the network input queue's limit (the
+  pool), a datagram socket's largest queue (an eighth of the pool), and
+  the receive queues' shared budget (a quarter of the pool); the receive
+  buffer itself still stops at 1 MB (`SOCKET_BUFFER_MAX`), so between two
+  zedBSD machines the window, not the ring, bounds a transfer.
 
 #### 1.3.8 Path and options
 
