@@ -399,6 +399,53 @@
 #define ZC_R_RISCV_SET32	56
 #define ZC_R_RISCV_32_PCREL	57
 #define ZC_R_RISCV_IRELATIVE	58
+
+/*
+ * Intel386 relocation types.
+ *
+ * Values referenced: [I386ABI] 3.3.1 "Relocation Types", Table 3.6 (Name and Value).
+ */
+#define ZC_R_386_NONE	0
+#define ZC_R_386_32	1
+#define ZC_R_386_PC32	2
+#define ZC_R_386_GOT32	3
+#define ZC_R_386_PLT32	4
+#define ZC_R_386_COPY	5
+#define ZC_R_386_GLOB_DAT	6
+#define ZC_R_386_JUMP_SLOT	7
+#define ZC_R_386_RELATIVE	8
+#define ZC_R_386_GOTOFF	9
+#define ZC_R_386_GOTPC	10
+#define ZC_R_386_TLS_TPOFF	14
+#define ZC_R_386_TLS_IE	15
+#define ZC_R_386_TLS_GOTIE	16
+#define ZC_R_386_TLS_LE	17
+#define ZC_R_386_TLS_GD	18
+#define ZC_R_386_TLS_LDM	19
+#define ZC_R_386_16	20
+#define ZC_R_386_PC16	21
+#define ZC_R_386_8	22
+#define ZC_R_386_PC8	23
+#define ZC_R_386_TLS_GD_32	24
+#define ZC_R_386_TLS_GD_PUSH	25
+#define ZC_R_386_TLS_GD_CALL	26
+#define ZC_R_386_TLS_GD_POP	27
+#define ZC_R_386_TLS_LDM_32	28
+#define ZC_R_386_TLS_LDM_PUSH	29
+#define ZC_R_386_TLS_LDM_CALL	30
+#define ZC_R_386_TLS_LDM_POP	31
+#define ZC_R_386_TLS_LDO_32	32
+#define ZC_R_386_TLS_IE_32	33
+#define ZC_R_386_TLS_LE_32	34
+#define ZC_R_386_TLS_DTPMOD32	35
+#define ZC_R_386_TLS_DTPOFF32	36
+#define ZC_R_386_TLS_TPOFF32	37
+#define ZC_R_386_SIZE32	38
+#define ZC_R_386_TLS_GOTDESC	39
+#define ZC_R_386_TLS_DESC_CALL	40
+#define ZC_R_386_TLS_DESC	41
+#define ZC_R_386_IRELATIVE	42
+
 /*
  * Field codecs.
  *
