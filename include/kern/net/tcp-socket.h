@@ -279,6 +279,12 @@ struct tcp_counters {
 	uint64_t fastopen_cookies_sent;
 	uint64_t fastopen_data_accepted;
 	uint64_t fastopen_fallbacks;
+	/*
+	 * TSO packets handed to the device (each several segments), and the
+	 * received segments that GRO merged onto the one before them.
+	 */
+	uint64_t tso_frames;
+	uint64_t gro_merges;
 };
 
 struct tcp_socket {
@@ -519,6 +525,16 @@ struct tcp_socket {
 	unsigned long route_generation_seen;
 	uint32_t route_source;
 	uint32_t route_next_hop;
+	/*
+	 * What the interface of that way takes of TSO, kept with it (valid
+	 * under route_cached and route_generation_seen too): the largest TSO
+	 * packet, headers included, and the most segments in one (0: no TSO,
+	 * as for an IPv6 way), and whether it keeps CWR on the first segment
+	 * (NET_DEVICE_CAP_TSO_ECN).
+	 */
+	uint32_t route_tso_bytes;
+	uint32_t route_tso_segments;
+	unsigned route_tso_ecn;
 	/*
 	 * The same for IPv6 segments, under route_cached and
 	 * route_generation_seen too: the interface the route goes out of

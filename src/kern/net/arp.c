@@ -238,6 +238,15 @@ arp_output(
 		return error;
 	}
 
+	/*
+	 * A TSO packet is never held: EOPNOTSUPP has its sender send the
+	 * segments one by one, the first of which asks for the next hop.
+	 */
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0) {
+		packet_buf_free(packet);
+		return EOPNOTSUPP;
+	}
+
 	/* Takes the reference a new hold entry keeps. */
 	referenced = net_device_ref_live(device);
 	if (!referenced) {

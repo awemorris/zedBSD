@@ -29,6 +29,8 @@
 #include <uapi/errno.h>
 
 #define IPV4_HEADER_MIN 20U
+/* The most bytes an IPv4 datagram's 16-bit total length counts, header included. */
+#define IPV4_TOTAL_LENGTH_MAX 65535U
 #define IPV4_PROTOCOL_MAX 8U
 
 struct ipv4_protocol_entry {
@@ -175,6 +177,7 @@ ipv4_output_routed(
 	struct packet_buf *packet)
 {
 	struct ipv4_wire *header;
+	size_t payload;
 	int error;
 
 	/* Rejects a missing packet or device. */
@@ -185,8 +188,19 @@ ipv4_output_routed(
 		return ENETUNREACH;
 	}
 
-	/* Rejects a payload that cannot fit the MTU with a header. */
-	if (packet->length > device->mtu - IPV4_HEADER_MIN) {
+	/*
+	 * Rejects a payload that cannot fit the MTU with a header.  A TSO
+	 * packet, which only its device cuts, may go above the MTU up to what
+	 * an IPv4 length holds (the device's own limit is checked as it is
+	 * handed over).
+	 */
+	payload = packet_buf_total_length(packet);
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0) {
+		if (payload > IPV4_TOTAL_LENGTH_MAX - IPV4_HEADER_MIN) {
+			packet_buf_free(packet);
+			return EMSGSIZE;
+		}
+	} else if (packet->length > device->mtu - IPV4_HEADER_MIN) {
 		packet_buf_free(packet);
 		return EMSGSIZE;
 	}
@@ -202,7 +216,7 @@ ipv4_output_routed(
 	kern_memset(header, 0, sizeof(*header));
 	header->version_ihl = 0x45U;
 	header->tos = packet->traffic_class;
-	wire_put16(header->total_length, (uint16_t)packet->length);
+	wire_put16(header->total_length, (uint16_t)(payload + sizeof(*header)));
 	wire_put16(header->identification, ++next_identification);
 	wire_put16(header->fragment, 0x4000U);
 	header->ttl = 64;
@@ -211,6 +225,13 @@ ipv4_output_routed(
 	wire_put32(header->destination, destination);
 	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
 	ipv4_header_checksum(device, packet, header);
+
+	/*
+	 * A TSO packet's segments take identifications after its own (the
+	 * device counts them up), so the next datagram skips them.
+	 */
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0 && packet->gso_size != 0)
+		next_identification = (uint16_t)(next_identification + (payload - 1U) / packet->gso_size);
 
 	/* Sends the packet to the next hop, which ARP holds while it is resolved. */
 	error = arp_output(device, next_hop, packet);

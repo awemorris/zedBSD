@@ -18,6 +18,7 @@
  */
 
 #include "kern/net/net-device.h"
+#include "kern/net/ethernet.h"
 #include "kern/net/packet-buf.h"
 #include "kern/net/socket.h"
 #include <kern/kcrt.h>
@@ -1010,15 +1011,31 @@ net_device_transmit(
 {
 	bool enabled;
 	size_t length;
+	unsigned tso;
 	int error;
 
 	/* Rejects a missing packet or device. */
 	if (packet == NULL)
 		return EINVAL;
-	length = packet->length;
+	length = packet_buf_total_length(packet);
 	if (device == NULL) {
 		packet_buf_free(packet);
 		return ENODEV;
+	}
+
+	/*
+	 * A TSO packet goes only to a device that cuts one, of IPv4 TCP (the
+	 * only kind TCP builds), within its limit: the loopback, Wi-Fi and
+	 * every other device never see one.  EOPNOTSUPP has the sender send
+	 * the segments one by one.
+	 */
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0) {
+		tso = NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4;
+		if ((device->capabilities & tso) != tso || packet->protocol != ETHERNET_TYPE_IPV4 ||
+		    length > device->tso_max_bytes) {
+			packet_buf_free(packet);
+			return EOPNOTSUPP;
+		}
 	}
 
 	/* Only a live, up, and running device transmits. */

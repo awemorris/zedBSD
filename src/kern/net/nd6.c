@@ -137,6 +137,15 @@ nd6_output(
 		return error;
 	}
 
+	/*
+	 * A TSO packet is never held: EOPNOTSUPP has its sender send the
+	 * segments one by one, the first of which solicits the neighbor.
+	 */
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0) {
+		packet_buf_free(packet);
+		return EOPNOTSUPP;
+	}
+
 	/* The device's retransmission timer, for a neighbor to solicit. */
 	error = ipv6_link_get(device, &link);
 	if (error != 0) {

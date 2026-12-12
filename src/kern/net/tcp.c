@@ -34,6 +34,13 @@
  * connection's output lock, so the device takes the connection's segments
  * in the order their headers were written.
  *
+ * When the device of a connection's IPv4 way cuts TSO packets, the network
+ * worker sends full new segments queued in a row as one: a packet of the
+ * headers that lends the ring copies' payloads (a reference on each, the
+ * copies never written), within the device's limits, the windows and a
+ * millisecond of pacing (an eighth of the window without it).  A way that
+ * cannot take it has the segments unsent again and sent one by one.
+ *
  * Listeners hold half-open children until their handshake completes and then
  * queue them for accept.  Payload is delivered in order only; anything else
  * is dropped and re-acknowledged.
@@ -222,6 +229,26 @@
  * fastest.
  */
 #define TCP_COPY_HEADROOM (PACKET_BUF_DEFAULT_HEADROOM + 62U)
+
+/*
+ * The most bytes of headers in front of a TSO packet's payload, which its
+ * size limits count: the Ethernet header, an IPv4 header without options
+ * and a TCP header with the longest options.
+ */
+#define TCP_TSO_HEADER_BOUND (14U + 20U + 20U + TCP_OPTIONS_MAX)
+
+/* The most bytes an IPv4 datagram's total length counts. */
+#define TCP_TSO_IPV4_TOTAL_MAX 65535U
+
+/*
+ * Without pacing, a TSO packet holds no more than this fraction of the
+ * congestion window, and never fewer than TCP_TSO_SEGMENTS_MIN segments.
+ *
+ * Value referenced: Linux 7.2 net/ipv4/tcp_ipv4.c (the default of
+ * net.ipv4.tcp_min_tso_segs, 2).
+ */
+#define TCP_TSO_CWND_DIVISOR 8U
+#define TCP_TSO_SEGMENTS_MIN 2U
 
 /* The IPv4 and TCP headers without options, and the IPv6 and TCP headers. */
 #define TCP_HEADERS 40U
@@ -1098,6 +1125,9 @@ static void tcp_output_retry_settle_locked(struct tcp_endpoint *endpoint);
 static int tcp_output_retry_due_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_output_retry(struct tcp_endpoint *endpoint, uint8_t *payload, uint64_t now);
 static void tcp_send_unsent(struct tcp_endpoint *endpoint, uint8_t *payload);
+static struct packet_buf *tcp_tso_take_locked(struct tcp_endpoint *endpoint, uint8_t flags, unsigned *count, uint8_t *tso_flags);
+static int tcp_tso_entry_fits_locked(const struct tcp_endpoint *endpoint, const struct tcp_pending *entry, uint32_t mss, uint32_t bytes, uint32_t limit);
+static void tcp_tso_unmark_locked(struct tcp_endpoint *endpoint, uint32_t sequence, unsigned count);
 static void tcp_send_ack_pending(struct tcp_endpoint *endpoint);
 static int tcp_send_ack(struct tcp_endpoint *endpoint, int duplicate);
 static int tcp_send_ack_news(struct tcp_endpoint *endpoint, int duplicate, int news_only);
@@ -3694,6 +3724,9 @@ tcp_route_remember(
 	unsigned long irq;
 	uint32_t destination;
 	uint32_t next_hop;
+	uint32_t tso_bytes;
+	uint32_t tso_segments;
+	unsigned tso;
 	int local;
 	int error;
 
@@ -3712,6 +3745,18 @@ tcp_route_remember(
 		next_hop = route.gateway;
 	route_release(&route);
 
+	/*
+	 * What the device takes of TSO: a TSO packet of IPv4 needs it to send
+	 * scattered pieces, cut them and fill both checksums.
+	 */
+	tso_bytes = 0;
+	tso_segments = 0;
+	tso = NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4 | NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	if ((device->capabilities & tso) == tso && device->tso_max_segments > 1U) {
+		tso_bytes = device->tso_max_bytes;
+		tso_segments = device->tso_max_segments;
+	}
+
 	/* Kept for the segments after, with the count it holds for. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
@@ -3719,6 +3764,9 @@ tcp_route_remember(
 	endpoint->tcp.route_generation_seen = generation;
 	endpoint->tcp.route_source = source;
 	endpoint->tcp.route_next_hop = next_hop;
+	endpoint->tcp.route_tso_bytes = tso_bytes;
+	endpoint->tcp.route_tso_segments = tso_segments;
+	endpoint->tcp.route_tso_ecn = (device->capabilities & NET_DEVICE_CAP_TSO_ECN) != 0;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
@@ -3856,6 +3904,9 @@ tcp6_route_remember(
 	endpoint->tcp.route_next_hop6 = way.next_hop;
 	endpoint->tcp.route_hop_limit = way.hop_limit;
 	endpoint->tcp.route_mtu = way.mtu;
+	endpoint->tcp.route_tso_bytes = 0;
+	endpoint->tcp.route_tso_segments = 0;
+	endpoint->tcp.route_tso_ecn = 0;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
@@ -4248,6 +4299,11 @@ tcp_stats_fill_locked(
 	entry->fastopen_cookies_sent = counters->fastopen_cookies_sent;
 	entry->fastopen_data_accepted = counters->fastopen_data_accepted;
 	entry->fastopen_fallbacks = counters->fastopen_fallbacks;
+
+	/* The offloads: TSO packets sent, segments GRO merged (version 4). */
+	entry->features |= TCP_STATS_HAVE_OFFLOAD;
+	entry->tso_frames = counters->tso_frames;
+	entry->gro_merges = counters->gro_merges;
 }
 
 /*
@@ -4540,6 +4596,8 @@ tcp_output_segment_owned(
 	uint32_t sent_ceb;
 	size_t fastopen;
 	size_t pad;
+	unsigned needed;
+	int tso;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -4695,6 +4753,23 @@ tcp_output_segment_owned(
 	if (error != 0) {
 		packet_buf_free(carrier);
 		return error;
+	}
+
+	/*
+	 * A TSO packet goes only by the way kept for IPv4 segments, through a
+	 * device that cuts it into no more segments than it takes; otherwise
+	 * EOPNOTSUPP has the caller send its entries one by one.
+	 */
+	tso = carrier != NULL && (carrier->flags & PACKET_BUF_TX_TSO) != 0;
+	if (tso) {
+		needed = NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4 | NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+		if (ipv6 || !routed || device == NULL || (device->capabilities & needed) != needed ||
+		    carrier->frag_count > device->tso_max_segments) {
+			packet_buf_free(carrier);
+			if (device != NULL)
+				net_device_release(device);
+			return EOPNOTSUPP;
+		}
 	}
 
 	/* The size a SYN offers, which the connection's receive window then counts in. */
@@ -4969,7 +5044,12 @@ tcp_output_segment_owned(
 	 * Hands the segment to IPv4: with its checksum, or with the
 	 * pseudo-header's partial sum for a device that completes it.
 	 */
-	if (device != NULL && (device->capabilities & NET_DEVICE_CAP_TX_CSUM_IPV4_TCP) != 0) {
+	if (tso) {
+		/* A TSO packet's partial sum leaves the length out: the device adds each segment's. */
+		checksum = net_checksum_pseudo_partial(source, endpoint->tcp.inet.remote_address, IPPROTO_TCP, 0);
+		packet->flags |= PACKET_BUF_TX_CSUM_TCP;
+		packet->l4_offset = (uint16_t)(packet->data - packet->storage);
+	} else if (device != NULL && (device->capabilities & NET_DEVICE_CAP_TX_CSUM_IPV4_TCP) != 0) {
 		checksum = net_checksum_pseudo_partial(source, endpoint->tcp.inet.remote_address,
 		    IPPROTO_TCP, packet->length);
 		packet->flags |= PACKET_BUF_TX_CSUM_TCP;
@@ -9705,6 +9785,10 @@ tcp_send_unsent(
 	uint32_t pace_wait_us;
 	unsigned output;
 	enum tcp_refusal refusal;
+	struct packet_buf *tso;
+	unsigned count;
+	uint8_t tso_flags;
+	int tso_refused;
 	int progressed;
 	int retries;
 	int holds;
@@ -9714,6 +9798,7 @@ tcp_send_unsent(
 	/* The socket whose lock guards the ring and the retry. */
 	socket = &endpoint->tcp.inet.socket;
 	progressed = 0;
+	tso_refused = 0;
 
 	/* Sends each unsent entry in turn, the lock held between them. */
 	irq = spin_lock_irqsave(&socket->lock);
@@ -9765,6 +9850,60 @@ tcp_send_unsent(
 		if (!resend && length != 0)
 			output = TCP_OUTPUT_NEW_DATA;
 		flags |= tcp_ecn_cwr_take_locked(endpoint, flags, length, resend);
+
+		/*
+		 * Full entries sent for the first time, with more after them,
+		 * go as one TSO packet when the way's device cuts one: the
+		 * entries after this one are marked sent too, each lending its
+		 * copy (a reference) to the packet.
+		 */
+		tso = NULL;
+		count = 0;
+		if (!resend && !tso_refused)
+			tso = tcp_tso_take_locked(endpoint, flags, &count, &tso_flags);
+		if (tso != NULL) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+
+			/* Hands the packet to the device, which cuts it. */
+			error = tcp_output_segment(endpoint, sequence, tso_flags, NULL, 0, tso, TCP_OUTPUT_NEW_DATA);
+			refusal = tcp_refusal_of(error);
+			retries = tcp_refusal_retries(refusal);
+
+			irq = spin_lock_irqsave(&socket->lock);
+
+			/*
+			 * A way that takes no TSO packet now (another device, a
+			 * next hop being resolved) has every entry unsent again,
+			 * the last first, and sent one by one for the rest of
+			 * this call.  A device or pool without room has them
+			 * unsent again for the output retry.
+			 */
+			if (error == EOPNOTSUPP || retries) {
+				tcp_tso_unmark_locked(endpoint, sequence, count);
+				if (error == EOPNOTSUPP) {
+					tso_refused = 1;
+					continue;
+				}
+				endpoint->tcp.counters.send_refused += count;
+				tcp_output_refused_locked(endpoint, refusal, progressed, now);
+				break;
+			}
+
+			/* In flight, and counted as the segments the device makes of it. */
+			tcp_cwnd_note_sent_locked(endpoint);
+			if (error != 0) {
+				endpoint->tcp.counters.segment_send_failures++;
+			} else {
+				endpoint->tcp.counters.segments_out += count;
+				endpoint->tcp.counters.tso_frames++;
+				if (endpoint->tcp.advertised_window == 0)
+					endpoint->tcp.counters.zero_windows_out++;
+				endpoint->tcp.ack_owed = 0;
+				endpoint->tcp.ecn_ce_unacked = 0;
+			}
+			progressed = 1;
+			continue;
+		}
 
 		/*
 		 * A payload larger than a segment is never queued (a write
@@ -9827,6 +9966,252 @@ tcp_send_unsent(
 	tcp_output_retry_settle_locked(endpoint);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
+}
+
+/*
+ * Extends the sending of the entry just marked sent (the caller's, its
+ * flags with any CWR taken) to a TSO packet, under the socket lock: when
+ * the way's device cuts one, the entry is full-size and sent for the
+ * first time, and at least the entry after it may go now, those entries
+ * are marked sent too and lent to a new packet (a reference on each
+ * copy), which is returned with the count of entries and the flags of its
+ * header.  NULL when they go one by one, nothing more marked.
+ *
+ * Each entry after the first is new data no larger than a segment, within
+ * the peer's window, the congestion window and the device's limits; one
+ * that is shorter or carries FIN ends the packet.  FIN and PSH go on the
+ * header for its last segment (the device keeps them there only), CWR
+ * only with a device that keeps it on the first segment
+ * (NET_DEVICE_CAP_TSO_ECN), and none under Accurate ECN without one,
+ * whose ACE counter lies in the flags.  The packet is at most what pacing
+ * sends in TCP_PACE_QUANTUM_US, or without pacing the congestion window
+ * over TCP_TSO_CWND_DIVISOR, and never under TCP_TSO_SEGMENTS_MIN
+ * segments.  A test kernel never builds one.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c (tcp_tso_autosize:
+ * the size from the pacing rate, with a floor of segments).
+ */
+static struct packet_buf *
+tcp_tso_take_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	unsigned *count,
+	uint8_t *tso_flags)
+{
+	struct tcp_pending *entry;
+	struct packet_buf *packet;
+	struct packet_buf_frag *frags;
+	uintptr_t area;
+	uint64_t paced;
+	uint64_t now;
+	uint32_t interval;
+	uint32_t bytes;
+	uint32_t limit;
+	uint32_t floor;
+	uint32_t mss;
+	unsigned segments;
+	unsigned sent;
+	unsigned slot;
+	unsigned taken;
+	uint8_t push;
+	int fits;
+	int error;
+
+	*count = 0;
+	*tso_flags = 0;
+
+	/* A test kernel sends every segment on its own, for its loss rules. */
+	if (CONFIG_TCP_TEST_LOSS)
+		return NULL;
+
+	/* The way kept for the connection's IPv4 segments, still current, whose device cuts TSO packets. */
+	if (inet_socket_speaks_ipv6(&endpoint->tcp.inet) || endpoint->tcp.route_cached == 0 ||
+	    endpoint->tcp.route_generation_seen != route_generation() ||
+	    endpoint->tcp.route_tso_bytes <= TCP_TSO_HEADER_BOUND || endpoint->tcp.route_tso_segments < 2U)
+		return NULL;
+
+	/* Another entry waits, and the flags allow one: no CWR or Accurate ECN unless the device keeps CWR first. */
+	if (endpoint->tcp.send_unsent == 0)
+		return NULL;
+	if (endpoint->tcp.route_tso_ecn == 0 &&
+	    ((flags & TCP_CWR) != 0 || endpoint->tcp.ecn_on == TCP_ECN_STATE_ACCURATE))
+		return NULL;
+	if ((flags & (TCP_SYN | TCP_FIN | TCP_RST)) != 0)
+		return NULL;
+
+	/* The entry just marked: a full one, not a probe. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent == 0)
+		return NULL;
+	slot = tcp_send_slot(endpoint, sent - 1U);
+	entry = &endpoint->tcp.send_queue[slot];
+	mss = tcp_segment_size_locked(endpoint);
+	if (entry->length != mss || entry->probe != 0)
+		return NULL;
+
+	/* The payload the device and an IPv4 length take beside the headers. */
+	limit = endpoint->tcp.route_tso_bytes - TCP_TSO_HEADER_BOUND;
+	if (limit > TCP_TSO_IPV4_TOTAL_MAX - (TCP_TSO_HEADER_BOUND - 14U))
+		limit = TCP_TSO_IPV4_TOTAL_MAX - (TCP_TSO_HEADER_BOUND - 14U);
+
+	/* What pacing sends in its quantum, or a share of the window without it, never under the floor. */
+	floor = TCP_TSO_SEGMENTS_MIN * mss;
+	interval = tcp_pace_interval_us_locked(endpoint, mss);
+	if (interval != 0) {
+		paced = (uint64_t)mss * TCP_PACE_QUANTUM_US / interval;
+		if (paced < floor)
+			paced = floor;
+		if (paced < limit)
+			limit = (uint32_t)paced;
+	} else if (endpoint->tcp.cwnd != 0) {
+		bytes = endpoint->tcp.cwnd / TCP_TSO_CWND_DIVISOR;
+		if (bytes < floor)
+			bytes = floor;
+		if (bytes < limit)
+			limit = bytes;
+	}
+
+	/* The most segments, which the device and a packet's fragments bound. */
+	segments = endpoint->tcp.route_tso_segments;
+	if (segments > PACKET_BUF_FRAGS_MAX)
+		segments = PACKET_BUF_FRAGS_MAX;
+
+	/* The next entry may go with it, or nothing is taken. */
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
+	fits = tcp_tso_entry_fits_locked(endpoint, &endpoint->tcp.send_queue[slot], mss, mss, limit);
+	if (!fits)
+		return NULL;
+
+	/* The packet of the headers, whose storage ends with the fragments' array. */
+	packet = packet_buf_alloc_for(TCP_COPY_HEADROOM, 0, 0, &error);
+	if (packet == NULL)
+		return NULL;
+	area = (uintptr_t)(packet->storage + packet->capacity - PACKET_BUF_FRAGS_MAX * sizeof(*frags));
+	area &= ~(uintptr_t)(sizeof(void *) - 1U);
+	frags = (struct packet_buf_frag *)area;
+
+	/* The entry marked by the caller lends its payload first. */
+	frags[0].packet = entry->packet;
+	frags[0].offset = entry->payload_offset;
+	frags[0].length = entry->length;
+	packet_buf_ref(entry->packet);
+	taken = 1;
+	bytes = entry->length;
+	push = (uint8_t)(flags & TCP_PSH);
+
+	/* Then each entry after it that may go, marked sent in turn, until a short one or a FIN. */
+	now = sched_ticks();
+	while (taken < segments && endpoint->tcp.send_unsent != 0) {
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
+		entry = &endpoint->tcp.send_queue[slot];
+		fits = tcp_tso_entry_fits_locked(endpoint, entry, mss, bytes, limit);
+		if (!fits)
+			break;
+
+		tcp_mark_sent_locked(endpoint, now);
+		entry->rewound = 0;
+		frags[taken].packet = entry->packet;
+		frags[taken].offset = entry->payload_offset;
+		frags[taken].length = entry->length;
+		packet_buf_ref(entry->packet);
+		taken++;
+		bytes += entry->length;
+		push |= (uint8_t)(entry->flags & TCP_PSH);
+
+		/* A short entry or a FIN is the last segment. */
+		if (entry->length < mss || (entry->flags & TCP_FIN) != 0) {
+			flags |= (uint8_t)(entry->flags & TCP_FIN);
+			break;
+		}
+	}
+
+	/* Succeeded: the packet with its fragments, the header's flags with FIN and PSH for the last segment. */
+	packet->flags |= PACKET_BUF_TX_TSO;
+	packet->gso_size = (uint16_t)mss;
+	packet->frag_count = (uint16_t)taken;
+	packet->frags = frags;
+	*count = taken;
+	*tso_flags = (uint8_t)((flags & ~TCP_PSH) | push);
+	return packet;
+}
+
+/*
+ * Tells whether the first unsent entry may join a TSO packet of bytes
+ * payload bytes so far, under the socket lock: new data no larger than a
+ * segment (mss) and no SYN, within limit, the peer's window (it would be
+ * no probe), the congestion window, and not held by Nagle's algorithm.
+ */
+static int
+tcp_tso_entry_fits_locked(
+	const struct tcp_endpoint *endpoint,
+	const struct tcp_pending *entry,
+	uint32_t mss,
+	uint32_t bytes,
+	uint32_t limit)
+{
+	uint32_t edge;
+	int holds;
+	int fits;
+
+	/* New data of at most a segment, within the packet's limit. */
+	if (entry->rewound != 0 || entry->length == 0 || entry->length > mss ||
+	    (entry->flags & (TCP_SYN | TCP_RST)) != 0)
+		return 0;
+	if (bytes + entry->length > limit)
+		return 0;
+
+	/* Within the window the peer advertised, so not a probe of it. */
+	edge = entry->sequence + entry->advance - endpoint->tcp.send_unacknowledged;
+	if (edge > (uint32_t)endpoint->tcp.peer_window)
+		return 0;
+
+	/* Not the last entry, short, that Nagle's algorithm holds. */
+	if (endpoint->tcp.send_unsent == 1U) {
+		holds = tcp_nagle_holds_locked(endpoint);
+		if (holds)
+			return 0;
+	}
+
+	/* Within the congestion window with what is in flight. */
+	fits = tcp_unsent_fits_cwnd_locked(endpoint);
+	if (!fits)
+		return 0;
+
+	/* Succeeded: it may join. */
+	return 1;
+}
+
+/*
+ * Makes the entries of a TSO packet the device or the way refused unsent
+ * again, the last first, under the socket lock: count entries from
+ * sequence, as far as they are still the last ones sent (an
+ * acknowledgement cannot have taken them, a reset may have emptied the
+ * ring).
+ */
+static void
+tcp_tso_unmark_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t sequence,
+	unsigned count)
+{
+	const struct tcp_pending *entry;
+	unsigned index;
+	unsigned sent;
+	unsigned slot;
+	int before;
+
+	/* Each in turn from the last one sent, while it is one of the packet's. */
+	for (index = 0; index < count; index++) {
+		sent = tcp_sent_count_locked(endpoint);
+		if (sent == 0)
+			return;
+		slot = tcp_send_slot(endpoint, sent - 1U);
+		entry = &endpoint->tcp.send_queue[slot];
+		before = tcp_sequence_before(entry->sequence, sequence);
+		if (before)
+			return;
+		tcp_unmark_sent_locked(endpoint, entry->packet);
+	}
 }
 
 /*
