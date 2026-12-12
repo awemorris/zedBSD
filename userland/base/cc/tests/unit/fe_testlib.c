@@ -180,6 +180,9 @@ fe_test_compile(
 
 /*
  * Compiles source, verifies the IR and runs main in the interpreter.
+ *
+ * Until the whole translation exists, the unit is parsed and the IR of every
+ * function with a body is generated here, in the order the file declared them.
  */
 int
 fe_test_run(
@@ -188,13 +191,72 @@ fe_test_run(
 	int *exit_status,
 	struct zc_buf *output)
 {
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(exit_status);
-	ZC_UNUSED_PARAMETER(output);
+	struct fe_test_unit unit;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	struct fe_symbol **symbols;
+	struct fe_symbol *symbol;
+	size_t index;
+	int status;
+	int outcome;
 
-	ZC_STUB();
-	return -1;
+	/* Opens the source with the checks and the code generation on. */
+	status = fe_test_open(&unit, target, source, 0);
+	if (status != 0)
+		return -1;
+
+	/* Reads the unit; a program that does not compile cannot run. */
+	status = fe_test_parse(&unit);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	/* Generates the IR of every function that has a body. */
+	symbols = (struct fe_symbol **)unit.ctx.file_symbols.items;
+	for (index = 0;
+	     index < unit.ctx.file_symbols.count;
+	     index++) {
+		symbol = symbols[index];
+		if (symbol->kind != FE_SYM_FUNCTION || symbol->function == NULL)
+			continue;
+
+		status = fe_irgen_function(&unit.ctx, symbol, symbol->function);
+		if (status != 0) {
+			fe_test_close(&unit);
+			return -1;
+		}
+	}
+
+	/* The IR must satisfy the rules of the IR before it runs. */
+	status = ir_verify(&unit.module, &unit.diag);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	/* Runs main; only a normal exit counts. */
+	ir_interp_options_init(&options);
+	status = ir_interp_run(&unit.module, &options, &result);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	outcome = -1;
+	if (result.status == IR_INTERP_EXIT) {
+		*exit_status = result.exit_code & 255;
+		if (output != NULL && result.output.length != 0)
+			zc_buf_append(output, result.output.data, result.output.length);
+
+		outcome = 0;
+	}
+
+	ir_interp_result_free(&result);
+	fe_test_close(&unit);
+
+	/* Succeeded when main exited: the status and the output are returned. */
+	return outcome;
 }
 
 /*

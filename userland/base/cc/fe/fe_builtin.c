@@ -170,7 +170,7 @@ static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, e
 static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
-ZC_STUB_STATIC static int irgen_bswap(struct fe_irgen *gen, const struct fe_expr *call, unsigned bytes, struct fe_value *value);
+static int irgen_bswap(struct fe_irgen *gen, const struct fe_expr *call, unsigned bytes, struct fe_value *value);
 
 /*
  * Reads zero or more __attribute__((...)) lists into attrs: 0, or -1 after a diagnostic.
@@ -422,7 +422,10 @@ fe_builtin_sema(
 }
 
 /*
- * IR for a typed FE_E_BUILTIN_CALL.
+ * Generates the IR of a builtin call that is typed but not folded.
+ *
+ * The byte swaps are shifted and masked into place, alloca allocates stack,
+ * and expect gives the value of its first argument.
  */
 int
 fe_builtin_irgen(
@@ -430,11 +433,66 @@ fe_builtin_irgen(
 	const struct fe_expr *call,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(call);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_value argument;
+	struct fe_value discarded;
+	struct ir_block *block;
+	ir_vreg result;
+	int status;
 
-	ZC_STUB();
+	/* Chooses by the builtin. */
+	switch (call->builtin) {
+	case FE_BUILTIN_BSWAP16:
+		status = irgen_bswap(gen, call, 2, value);
+		break;
+
+	case FE_BUILTIN_BSWAP32:
+		status = irgen_bswap(gen, call, 4, value);
+		break;
+
+	case FE_BUILTIN_BSWAP64:
+		status = irgen_bswap(gen, call, 8, value);
+		break;
+
+	case FE_BUILTIN_ALLOCA:
+		/* The size is a register or a constant; the memory lives to the end of the function. */
+		status = fe_irgen_rvalue(gen, call->args[0], &argument);
+		if (status != 0)
+			return -1;
+
+		if (gen->builder.block == NULL) {
+			block = ir_block_new(gen->func);
+			ir_builder_set_block(&gen->builder, block);
+		}
+
+		result = ir_emit_alloca(&gen->builder, argument.operand, 16);
+		memset(value, 0, sizeof(*value));
+		value->kind = FE_VALUE_SCALAR;
+		value->type = IR_I64;
+		value->operand = ir_opd_vreg(result);
+		status = 0;
+		break;
+
+	case FE_BUILTIN_EXPECT:
+		/* The expectation is only a hint; the value is the first argument. */
+		status = fe_irgen_rvalue(gen, call->args[0], value);
+		if (status != 0)
+			return -1;
+
+		status = fe_irgen_rvalue(gen, call->args[1], &discarded);
+		break;
+
+	default:
+		/* The typing folds the infinities and NaNs, and the atomics wait for their standard. */
+		zc_internal_error(__FILE__, __LINE__, "a builtin the code generator does not know");
+		status = -1;
+		break;
+	}
+
+	/* Reports whether the builtin was generated. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the builtin. */
 	return 0;
 }
 
@@ -1164,19 +1222,72 @@ builtin_expect(
 	return call;
 }
 
-/* Generates a byte swap of bytes bytes. */
-ZC_STUB_STATIC static int
+/*
+ * Generates a byte swap of bytes bytes: each byte is taken out of its place
+ * with a shift and a mask, moved to the mirrored place and merged.
+ */
+static int
 irgen_bswap(
 	struct fe_irgen *gen,
 	const struct fe_expr *call,
 	unsigned bytes,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(call);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_value argument;
+	struct ir_block *block;
+	struct ir_operand part;
+	struct ir_operand merged;
+	enum ir_type ir_type;
+	ir_vreg vreg;
+	unsigned index;
+	unsigned target;
+	int status;
 
-	ZC_STUB();
+	/* The argument was converted to the unsigned type of the swap. */
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	if (gen->builder.block == NULL) {
+		block = ir_block_new(gen->func);
+		ir_builder_set_block(&gen->builder, block);
+	}
+
+	ir_type = fe_type_ir(gen->ctx, call->type);
+	merged = ir_opd_imm(0);
+
+	/* Each byte goes to the mirrored place. */
+	for (index = 0;
+	     index < bytes;
+	     index++) {
+		part = argument.operand;
+		if (index != 0) {
+			vreg = ir_emit_binary(&gen->builder, IR_LSHR, ir_type, part, ir_opd_imm(8 * index));
+			part = ir_opd_vreg(vreg);
+		}
+
+		vreg = ir_emit_binary(&gen->builder, IR_AND, ir_type, part, ir_opd_imm(0xff));
+		part = ir_opd_vreg(vreg);
+		target = bytes - 1 - index;
+		if (target != 0) {
+			vreg = ir_emit_binary(&gen->builder, IR_SHL, ir_type, part, ir_opd_imm(8 * target));
+			part = ir_opd_vreg(vreg);
+		}
+
+		/* The first byte starts the result and the others are merged into it. */
+		if (index == 0) {
+			merged = part;
+		} else {
+			vreg = ir_emit_binary(&gen->builder, IR_OR, ir_type, merged, part);
+			merged = ir_opd_vreg(vreg);
+		}
+	}
+
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_VALUE_SCALAR;
+	value->type = ir_type;
+	value->operand = merged;
+
+	/* Succeeded: the swapped value. */
 	return 0;
 }
