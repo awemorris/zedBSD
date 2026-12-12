@@ -225,6 +225,17 @@ gives the devices all of them hold, and writing 1 starts each of them.
 - Images shared between processes or scanned out are linear rows or Intel's
   Tile4 layout (`GPU_IMAGE_INTEL_TILE_4`); `GPU_IMAGE_LAYOUTS` names what the
   device offers.
+- Inside the Vulkan executor a colour image is linear rows whatever tiling
+  the program asks for, as with i915: shaders read storage images as
+  buffers of texels and the executor's CPU paths copy texels by row. Its
+  mip levels are aligned to 128 bytes across and 4 rows down, as Xe2 wants
+  for a linear surface. Depth and stencil planes are in Tile4, which Xe2
+  requires for them, without a mip tail. Xe2 multisamples only Tile64
+  surfaces, so a multisampled image needs a Tile64 layout of its own.
+- The executor's own state, batches and kernels live in three objects of
+  each session below 4 GiB, made at the session's first GPU operation:
+  slots of surface and dynamic state (one per operation of a batch),
+  instruction windows, and the batch itself.
 
 ---
 
