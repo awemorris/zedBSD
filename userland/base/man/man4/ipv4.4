@@ -34,13 +34,16 @@ for IPv6 sockets and Wi-Fi interfaces as well.
 TCP.
 The protocol argument is 0 or
 .BR IPPROTO_TCP .
-The listen backlog is at most 16.
+The listen backlog is at most 128; when connections still in their handshake
+alone fill it, the listener answers with SYN cookies and keeps none of them
+(see
+.BR net.tcp.syncookies ).
 TCP uses selective acknowledgements and window scaling.
 On a 64-bit machine a TCP socket's send and receive buffers grow by
 themselves with the transfer, the receive buffer up to 4 MiB, and
 .BR SO_SNDBUF " and " SO_RCVBUF
 take up to 4 MiB; either option fixes that buffer at its size.
-Congestion control is Reno or CUBIC; a new connection starts with CUBIC unless
+Congestion control is Reno, CUBIC or BBR; a new connection starts with CUBIC unless
 .B net.tcp.congestion
 has set another.
 TCP sends segments of at least 48 bytes, however small the maximum segment
@@ -66,6 +69,78 @@ The protocol argument is 0 or
 any other fails with
 .BR EPROTONOSUPPORT .
 Raw sockets can be made only by the superuser.
+.SS TCP
+This is how TCP behaves; its socket options follow, and every variable,
+structure and limit is described in
+.IR docs/specs/tcp.md .
+.TP
+Loss recovery
+TCP finds losses by the selective acknowledgements, by three duplicate
+acknowledgements and by the time each segment was sent (RACK, RFC 8985); it
+probes a tail loss before the retransmission timeout (RFC 8985), spreads the
+window's reduction over a recovery (PRR, RFC 6937), checks a timeout for being
+spurious (F-RTO, RFC 5682) and undoes the window cut of a resend that proved
+needless, by a D-SACK (RFC 3708) or by the timestamps (Eifel, RFC 3522).
+.TP
+Congestion control
+Reno (RFC 5681), CUBIC (RFC 9438) and BBR version 3.
+The first slow start ends early when the round trip grows (HyStart++,
+RFC 9406).
+A connection idle for longer than its retransmission timeout restarts from the
+initial window (RFC 5681), and a window that the sending does not fill does not
+grow (RFC 7661).
+TCP can pace its segments over the round trip (off unless
+.B net.tcp.pacing
+is set; BBR always paces).
+.TP
+Timestamps
+TCP offers the timestamps option (RFC 7323) in the SYN: it times the round
+trip of every acknowledgement and drops old duplicates (PAWS).
+.TP
+Path MTU
+See the description of
+.B SOCK_STREAM
+above: DF is set, a fragmentation needed message lowers the segments, and a
+black hole falls back to 1024 bytes.
+.TP
+ECN
+Explicit Congestion Notification (RFC 3168) and Accurate ECN (RFC 9768), by
+.BR net.tcp.ecn .
+.TP
+SYN cookies and Fast Open
+A listener under a SYN flood answers with SYN cookies (RFC 4987), and
+a program may carry data in the SYN with TCP Fast Open (RFC 7413); see
+.B net.tcp.syncookies
+and
+.B net.tcp.fastopen
+and the option
+.BR TCP_FASTOPEN .
+.TP
+Offloads
+Three features are built and off by default, and a token on the boot
+command line turns each on (see
+.BR boot (7)):
+.B rtl8168.tso=on
+and
+.B intel-gbe.tso=on
+let those drivers send one large packet for several TCP segments of IPv4 and
+have the controller cut it (see
+.BR rtl8168 (4)
+and
+.BR intel-gbe (4));
+.B ipv4.gro=on
+merges the in-order segments of one connection that are already queued into one
+packet for TCP;
+.B tcp.tsq=on
+keeps a connection from filling the transmit queue of a device that reports its
+completions, by holding what is more than about a millisecond of its data in
+TCP.
+The counts of the first two are
+.I tso_frames
+and
+.I gro_merges
+of
+.BR net.tcpstats .
 .SS Socket options
 .TP
 .B SO_BINDTODEVICE
@@ -318,6 +393,13 @@ in
 .IR <uapi/sysctl.h> .
 Sockets of both IPv4 and IPv6 are included.
 .TP
+.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart ", " net.tcp.timestamps ", " net.tcp.pmtud ", " net.tcp.pmtud_blackhole
+TCP's switches, each 0 or 1 (all 1 by default except
+.BR net.tcp.pacing ,
+which is 0).
+They are described in
+.BR sysctl (7).
+.TP
 .B net.tcp.congestion
 The congestion control that new TCP sockets start with, as a string:
 .BR reno ,
@@ -354,7 +436,10 @@ The kernel has no options to join an IP multicast group.
 .BR net (4),
 .BR ipv6 (4),
 .BR ethernet (4),
+.BR rtl8168 (4),
+.BR intel-gbe (4),
 .BR wifi (4),
+.BR sysctl (7),
 .BR ifconfig (8),
 .BR route (8),
 .BR networkd (8),
