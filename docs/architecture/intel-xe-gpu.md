@@ -115,9 +115,11 @@ gives the devices all of them hold, and writing 1 starts each of them.
   reset that fails. A failed device refuses new work and fails every
   context, but keeps every memory the GPU may still reach; only a device
   reset (root's) brings it back.
-- The driver's reports are the device's state (each GT's GuC, transport,
-  submission, resets and contexts by state), a GT's GuC log as the GuC
-  wrote it, and a GT's contexts one by one.
+- The driver's reports (`GPU_DIAGNOSE`, laid out in `<uapi/xe.h>`) are the
+  device's state (each GT's GuC, transport, submission, resets and contexts
+  by state), a GT's GuC log as the GuC wrote it (root's only: it holds the
+  firmware's records and the kernel's GPU addresses), and a GT's contexts
+  one by one.
 - The HuC is loaded into the media GT before its GuC and authenticated by the
   GuC, which is what unprotected media work needs. The Vulkan video paths
   (fixed-function decode, constant-QP encode) do not use it. The GSC

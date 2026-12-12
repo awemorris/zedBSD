@@ -124,7 +124,10 @@ and the layout in the low 16; `GPU_IMAGE_LINEAR` (1) is common to every device.
 `GPU_IMAGE_INTEL_TILE_Y` is Intel's legacy Y tiles (128 bytes by 32 rows, stride
 a multiple of 128, offset of 4 KiB); an NV12 picture in it keeps the linear
 NV12's `layout_parameter` (CbCr offset, colour space, range) with the CbCr half on
-a row of tiles. The export checks an NV12 picture's parameter and shape in every
+a row of tiles. `GPU_IMAGE_INTEL_TILE_4` is the Tile4 of Intel's Xe-HPG and later
+GPUs: the same tile size, stride, offset and parameter rules, with the bytes in
+a tile in the order the header's formula gives. The xe driver keeps Tile4 images
+inside a process; it names no layouts yet, so what it shares is linear rows. The export checks an NV12 picture's parameter and shape in every
 layout, bounds a linear one by its rows and any other by the bytes the device's
 layout says it takes. A display commit hands the backend the descriptor each
 imported image carried; a plane of a layout other than linear rows must name its

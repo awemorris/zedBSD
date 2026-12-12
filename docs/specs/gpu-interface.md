@@ -413,9 +413,9 @@ returns the 168- or the 176-byte form differs by driver and hardware.
 
 ## Drivers and node kinds
 
-Eight kernel drivers publish nodes, each built when its driver option is
-enabled for the platform. Five publish one node per GPU that renders and
-displays; bcm2711, mali and powervr publish a display node and a render node
+Nine kernel drivers publish nodes, each built when its driver option is
+enabled for the platform. Six publish one node per GPU that renders and
+displays (xe, while it has no display of its own, renders only); bcm2711, mali and powervr publish a display node and a render node
 per GPU. The capability bits decide what a node offers at run time.
 
 | Driver | Hardware | Nodes | Display behaviour |
@@ -428,6 +428,7 @@ per GPU. The capability bits decide what a node offers at run time.
 | nvrtx | NVIDIA RTX | One. | One output, the head the firmware lit; mode changes with EDID. |
 | powervr | Imagination PowerVR (VisionFive 2) | Render; display (DC8200) on the boot framebuffer | One output in the loader's mode. |
 | venus | QEMU's virtual GPU | One per virtual GPU. | One output per virtual output; mode and image change in one step; virtual refresh clock. |
+| xe | Intel Meteor Lake, Arrow Lake and Lunar Lake | One per GPU. | No display yet: the node renders only, and the driver publishes it when root writes `hw.gpu.start` ([Intel xe GPU driver](../architecture/intel-xe-gpu.md)). Built only when its driver option is on. Its reports (`GPU_DIAGNOSE`) are in [`<uapi/xe.h>`](../../include/uapi/xe.h). |
 
 Render/display pairs: a display node has `GPU_CAP_DISPLAY` and none of the
 rendering bits, and `GPU_DEVICE_QUERY` reports only `GPU_DEVICE_DISPLAY`; the

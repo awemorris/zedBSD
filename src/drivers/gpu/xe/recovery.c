@@ -40,6 +40,11 @@
 #include <kern/thread.h>
 
 #include <uapi/errno.h>
+#include <uapi/xe.h>
+
+/* The status report has a place for each GT and each context state. */
+_Static_assert(XE_DIAGNOSE_GTS == XE_GT_COUNT, "a status report entry per GT");
+_Static_assert(XE_DIAGNOSE_CONTEXT_STATES >= XE_CONTEXT_STATE_COUNT, "a count per context state");
 
 static void xe_recovery_thread(void *argument);
 static int xe_recovery_reset_gt(struct xe_gt *gt, const char *reason, unsigned asked);
@@ -717,7 +722,7 @@ xe_recovery_status(
 			count = XE_CONTEXT_IDS;
 
 		for (context = 0U; context < count; context++) {
-			if (records[context].state < 8U)
+			if (records[context].state < XE_DIAGNOSE_CONTEXT_STATES)
 				entry->contexts[records[context].state]++;
 			if (records[context].error != 0)
 				entry->contexts_failed++;

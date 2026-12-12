@@ -1048,9 +1048,9 @@ drv_xe_submission_contexts(
 			record->ring_head = context->ring_head;
 			record->ring_tail = context->ring_tail;
 			if (context->stopping != 0U)
-				record->flags |= 0x1U;
+				record->flags |= XE_DIAGNOSE_CONTEXT_STOPPING;
 			if (context->abandoned != 0U)
-				record->flags |= 0x2U;
+				record->flags |= XE_DIAGNOSE_CONTEXT_ABANDONED;
 
 			/* The jobs written and not finished. */
 			for (index = 0U; index < XE_CONTEXT_JOBS; index++) {

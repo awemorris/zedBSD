@@ -111,6 +111,21 @@
  * Y half and takes stride * (height / 2 rounded up to 32) bytes.
  */
 #define GPU_IMAGE_INTEL_TILE_Y		0x00030001U
+
+/*
+ * Intel's Tile4 (Xe-HPG and later): tiles of 4 KiB, 128 bytes by 32 rows,
+ * the tiles in rows stride bytes apart; stride is a multiple of 128,
+ * offset a multiple of 4 KiB, and an image takes stride * (height rounded
+ * up to 32) bytes.  Within a tile, byte x of row y (x below 128, y below
+ * 32) is at
+ *   (y / 8) * 1024 + (x / 64) * 512 + ((y / 4) % 2) * 256
+ *   + ((x / 16) % 4) * 64 + (y % 4) * 16 + x % 16:
+ * blocks of 64 bytes by 8 rows, two across and four down; in a block,
+ * cells of 16 bytes by 4 rows, four across and two down; in a cell, rows
+ * of 16 bytes one after another.  layout_parameter as for
+ * GPU_IMAGE_INTEL_TILE_Y.
+ */
+#define GPU_IMAGE_INTEL_TILE_4		0x00030002U
 #define GPU_HANDLE_CLOEXEC		1U
 #define GPU_HANDLE_CLOFORK		2U
 #define GPU_COPY_MAX			65536U
