@@ -9,9 +9,11 @@
  * The TCP socket implementation.
  *
  * A socket may have several segments outstanding at once, held oldest first
- * in a fixed ring.  How many is bounded by that ring and by the window the
- * peer advertises, so a sender does not have to wait a round trip for each
- * segment.  An acknowledgement retires every segment it covers.  The network
+ * in a ring.  How many is bounded by that ring, the send buffer and the
+ * windows, so a sender does not have to wait a round trip for each segment;
+ * the send buffer grows with the congestion window, and a full ring with
+ * the buffer, as far as the packet pool has room for the copies.  An
+ * acknowledgement retires every segment it covers.  The network
  * worker's timer resends the oldest outstanding segment with exponential
  * backoff until it is acknowledged or the attempt is abandoned; the ones
  * behind it follow once it is taken.  Before that timeout, a flight whose
@@ -220,12 +222,33 @@
 #define TCP_WSCALE_MAX 14U
 
 /*
- * This end's window scale shift: the smallest that lets the window cover
- * the largest receive buffer a socket may ask for (SOCKET_BUFFER_MAX, 1 MB:
- * 65535 << 5 is just over 2 MB, << 4 just under 1 MB).  The windows it
- * advertises then go in steps of 32 bytes, always rounded down.
+ * The largest SO_SNDBUF or SO_RCVBUF a TCP socket takes, and the largest
+ * receive buffer it grows to by itself (TCP_RECEIVE_AUTO_MAX): 4 MB where
+ * the pool is large (the 64-bit machines), so that a window covers a fast
+ * link over a longer round trip (2.5 Gbit/s over 10 ms takes 3 MB), as
+ * Linux's tcp_rmem and FreeBSD's net.inet.tcp.recvbuf_max let it grow to a
+ * few MB.  Elsewhere the common limit (SOCKET_BUFFER_MAX).  A buffer this
+ * large takes 4096 packets of the receive queues' shared budget (a quarter
+ * of the pool), so one connection at a time grows to it in full.
  */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_BUFFER_MAX (4096U * 1024U)
+#else
+#define TCP_BUFFER_MAX SOCKET_BUFFER_MAX
+#endif
+
+/*
+ * This end's window scale shift: the smallest that lets the window cover
+ * the largest receive buffer a socket may ask for (TCP_BUFFER_MAX: for 4 MB,
+ * 65535 << 7 is just under 8 MB and << 6 just under 4 MB; for 1 MB, << 5 is
+ * just over 2 MB and << 4 just under 1 MB).  The windows it advertises then
+ * go in steps of 128 (or 32) bytes, always rounded down.
+ */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_RECEIVE_WSCALE 7U
+#else
 #define TCP_RECEIVE_WSCALE 5U
+#endif
 
 /*
  * The receive buffer a connection starts with: twice the common default
@@ -268,7 +291,7 @@
  * SO_RCVBUF takes, which this end's window scale (TCP_RECEIVE_WSCALE)
  * still covers.
  */
-#define TCP_RECEIVE_AUTO_MAX SOCKET_BUFFER_MAX
+#define TCP_RECEIVE_AUTO_MAX TCP_BUFFER_MAX
 
 /*
  * The share of the packet pool the receive queues may take together
@@ -293,16 +316,38 @@
 
 /*
  * The send buffer a connection starts with: on the 64-bit machines more
- * than their ring holds in segments of an Ethernet MTU (768 of 1460
- * bytes), so the ring bounds a transfer unless SO_SNDBUF sets a smaller
- * buffer; elsewhere the common default, which is more than their ring of
- * 8 holds.
+ * than their starting ring holds in segments of an Ethernet MTU (768 of
+ * 1460 bytes), so a full ring grows (TCP_SEND_AUTO) unless SO_SNDBUF sets
+ * a smaller buffer; elsewhere the common default, which is more than their
+ * ring of 8 holds.
  */
 #if PACKET_BUF_POOL_COUNT >= 1024U
 #define TCP_SEND_BUFFER (1152U * 1024U)
 #else
 #define TCP_SEND_BUFFER SOCKET_BUFFER_DEFAULT
 #endif
+
+/*
+ * Whether a connection's send buffer grows by itself with its congestion
+ * window (tcp_send_auto_locked), and its ring with the buffer
+ * (tcp_send_ring_grow): on the machines whose pool has room for it (the
+ * 64-bit ones, whose ring may grow to TCP_SEND_QUEUE_MAX).  SO_SNDBUF turns
+ * it off for its socket.  A path whose bandwidth-delay product is more than
+ * the starting buffer (1 MB lasts 0.8 ms at 10 Gbit/s) would otherwise send
+ * a buffer a round trip.
+ */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_SEND_AUTO 1U
+#else
+#define TCP_SEND_AUTO 0U
+#endif
+
+/*
+ * The share of the pool's free packets one growth of a ring may promise to
+ * its copies: half, so that a second large sender finds as much, and the
+ * receive queues and the frames that only pass through the rest.
+ */
+#define TCP_SEND_RING_POOL_SHARE 2U
 
 /*
  * The largest segment this end takes, which the SYN offers (BUG-222): an
@@ -839,6 +884,11 @@ static uint32_t tcp_segment_size_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_send_limit_locked(const struct tcp_endpoint *endpoint);
 static int tcp_send_room_locked(const struct tcp_endpoint *endpoint, size_t length);
 static int tcp_send_buffer_room_locked(const struct tcp_endpoint *endpoint, size_t length);
+static unsigned tcp_send_slot(const struct tcp_endpoint *endpoint, unsigned position);
+static int tcp_send_ring_wants_locked(const struct tcp_endpoint *endpoint, size_t length);
+static int tcp_send_ring_grow(struct tcp_endpoint *endpoint);
+static void tcp_send_auto_locked(struct tcp_endpoint *endpoint);
+static size_t tcp_send_buffer_locked(const struct tcp_endpoint *endpoint);
 static int tcp_nagle_holds_locked(const struct tcp_endpoint *endpoint);
 static int tcp_unsent_fits_cwnd_locked(const struct tcp_endpoint *endpoint);
 static size_t tcp_tail_room_locked(const struct tcp_endpoint *endpoint);
@@ -861,12 +911,21 @@ static void tcp_cubic_loss_locked(struct tcp_endpoint *endpoint, uint32_t flight
 static void tcp_cc_set_locked(struct tcp_endpoint *endpoint, unsigned cc);
 static void tcp_ack_delay(struct tcp_endpoint *endpoint);
 static int tcp_send_wake_due_locked(const struct tcp_endpoint *endpoint);
+
+/*
+ * The ring's copies a caller took off the ring under the socket lock, to
+ * free once the lock is released: those it holds the last reference to,
+ * chained through their next fields (head), and how many entries it took
+ * in all (count), those another holder still had included.
+ */
 struct tcp_discard {
-	struct packet_buf *packets[CONFIG_TCP_SEND_QUEUE_MAX];
+	struct packet_buf *head;
 	unsigned count;
 };
 
 static void tcp_retransmit_reset(struct tcp_endpoint *endpoint, struct tcp_discard *discard);
+static void tcp_discard_init(struct tcp_discard *discard);
+static void tcp_discard_add(struct tcp_discard *discard, struct packet_buf *packet);
 static void tcp_discard_free(struct tcp_discard *discard);
 static uint32_t tcp_in_flight(const struct tcp_endpoint *endpoint);
 static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo, struct tcp_discard *discard);
@@ -1007,6 +1066,15 @@ tcp_socket_create(
 	endpoint = kern_calloc(1, sizeof(*endpoint));
 	if (endpoint == NULL)
 		return ENOMEM;
+
+	/* Its ring of queued segments, at the starting size. */
+	endpoint->tcp.send_queue = kern_calloc(TCP_SEND_QUEUE_START, sizeof(*endpoint->tcp.send_queue));
+	if (endpoint->tcp.send_queue == NULL) {
+		kern_free(endpoint);
+		return ENOMEM;
+	}
+	endpoint->tcp.send_capacity = TCP_SEND_QUEUE_START;
+
 	inet_socket_object_init(&endpoint->tcp.inet, SOCK_STREAM, IPPROTO_TCP,
 	    &tcp_ops);
 	endpoint->tcp.state = TCP_CLOSED;
@@ -1018,8 +1086,12 @@ tcp_socket_create(
 	 */
 	endpoint->tcp.inet.socket.receive_packet_limit = TCP_RECEIVE_PACKETS;
 	endpoint->tcp.inet.socket.receive_hiwat_bytes = TCP_RECEIVE_BUFFER;
+	endpoint->tcp.inet.socket.buffer_max_bytes = TCP_BUFFER_MAX;
 	endpoint->tcp.receive_auto = (uint8_t)TCP_RECEIVE_AUTO;
+
+	/* Its send buffer, which grows with the congestion window until SO_SNDBUF sets one. */
 	endpoint->tcp.inet.socket.send_hiwat_bytes = TCP_SEND_BUFFER;
+	endpoint->tcp.send_auto = (uint8_t)TCP_SEND_AUTO;
 
 	/* The system's TCP_MAXUNACKTIME (ws220-p005). */
 	endpoint->tcp.maxunack_seconds = CONFIG_TCP_MAXUNACKTIME_MS / 1000U;
@@ -1158,7 +1230,7 @@ tcp6_error(
 		return;
 
 	/* A connect still sending its SYN is refused. */
-	retransmit.count = 0;
+	tcp_discard_init(&retransmit);
 	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
 	refused = 0;
@@ -1252,7 +1324,7 @@ tcp6_path_mtu_lowered(
 		 */
 		sent = tcp_sent_count_locked(endpoint);
 		for (index = 0; index < sent; index++) {
-			slot = (endpoint->tcp.send_first + index) % TCP_SEND_QUEUE_MAX;
+			slot = tcp_send_slot(endpoint, index);
 			entry = &endpoint->tcp.send_queue[slot];
 			if (entry->length > endpoint_mss)
 				break;
@@ -1261,7 +1333,7 @@ tcp6_path_mtu_lowered(
 		/* Unsends the entries from the first larger one, or has the timer probe with it. */
 		if (index < sent && endpoint->tcp.send_flushing == 0) {
 			for (slot = index; slot < sent; slot++)
-				endpoint->tcp.send_queue[(endpoint->tcp.send_first + slot) % TCP_SEND_QUEUE_MAX].rewound = 1;
+				endpoint->tcp.send_queue[tcp_send_slot(endpoint, slot)].rewound = 1;
 			endpoint->tcp.send_unsent = endpoint->tcp.send_count - index;
 			if (index == 0) {
 				endpoint->tcp.retransmit_deadline = 0;
@@ -1419,7 +1491,7 @@ tcp_timer_run(
 
 	/* Handles each socket whose retransmission deadline passed. */
 	for (index = 0; index < count; index++) {
-		discard.count = 0;
+		tcp_discard_init(&discard);
 		endpoint = snapshot[index];
 		socket = &endpoint->tcp.inet.socket;
 
@@ -1739,7 +1811,7 @@ tcp_timer_run(
 			} else if (endpoint->tcp.send_flushing == 0) {
 				endpoint->tcp.recovery_by_timeout = 1;
 				for (rewind = 1; rewind < sent; rewind++)
-					endpoint->tcp.send_queue[(endpoint->tcp.send_first + rewind) % TCP_SEND_QUEUE_MAX].rewound = 1;
+					endpoint->tcp.send_queue[tcp_send_slot(endpoint, rewind)].rewound = 1;
 				endpoint->tcp.send_unsent = endpoint->tcp.send_count - 1U;
 			} else {
 				endpoint->tcp.recovery_by_timeout = 2;
@@ -3408,7 +3480,7 @@ tcp_stats_fill_locked(
 		entry->features |= TCP_STATS_HAVE_WSCALE;
 	entry->in_flight_bytes = sent_end - tcp->send_unacknowledged;
 	entry->send_segments = tcp->send_count;
-	entry->send_ring = TCP_SEND_QUEUE_MAX;
+	entry->send_ring = tcp->send_capacity;
 	entry->send_mss = tcp_segment_size_locked(endpoint);
 
 	/* The congestion window and the slow start threshold (RFC 5681), once the connection has them. */
@@ -3944,11 +4016,10 @@ tcp_retransmit_reset(
 	unsigned slot;
 
 	/* Hands every outstanding payload to the caller to free unlocked. */
-	discard->count = 0;
+	tcp_discard_init(discard);
 	for (index = 0; index < endpoint->tcp.send_count; index++) {
-		slot = (endpoint->tcp.send_first + index) % TCP_SEND_QUEUE_MAX;
-		discard->packets[discard->count++] =
-		    endpoint->tcp.send_queue[slot].packet;
+		slot = tcp_send_slot(endpoint, index);
+		tcp_discard_add(discard, endpoint->tcp.send_queue[slot].packet);
 		endpoint->tcp.send_queue[slot].packet = NULL;
 	}
 	endpoint->tcp.send_first = 0;
@@ -3985,16 +4056,64 @@ tcp_retransmit_reset(
 	tcp_output_retry_settle_locked(endpoint);
 }
 
-/* Frees the payloads a reset handed over, outside any lock. */
+/* Empties a discard before the ring's copies are handed to it. */
+static void
+tcp_discard_init(
+	struct tcp_discard *discard)
+{
+	discard->head = NULL;
+	discard->count = 0;
+}
+
+/*
+ * Hands a copy taken off the ring to a discard; the caller holds the
+ * socket lock.
+ *
+ * Only threads that found the entry on the ring under the lock take a
+ * reference to its copy (a send, a resend), so once it is off the ring the
+ * count only falls.  While another holder has it (the device sending it,
+ * whose queue may chain it through next), the ring's reference is dropped
+ * here and that holder's free returns it to the pool.  Otherwise the
+ * reference is the last, next is no one else's, and the copy is chained
+ * for tcp_discard_free.
+ */
+static void
+tcp_discard_add(
+	struct tcp_discard *discard,
+	struct packet_buf *packet)
+{
+	unsigned count;
+
+	/* An entry without a copy counts, with nothing to free. */
+	discard->count++;
+	if (packet == NULL)
+		return;
+
+	/* Drops the ring's reference while another holder still has the copy. */
+	count = refcount_put_not_last(&packet->refcount);
+	if (count != 0)
+		return;
+
+	/* The last reference: what the other holders wrote before they let go is seen (acquire), and the copy is chained. */
+	(void)refcount_load(&packet->refcount);
+	packet->next = discard->head;
+	discard->head = packet;
+}
+
+/* Frees the payloads a discard took, outside any lock. */
 static void
 tcp_discard_free(
 	struct tcp_discard *discard)
 {
-	unsigned index;
+	struct packet_buf *packet;
 
-	/* Process each remaining element. */
-	for (index = 0; index < discard->count; index++)
-		packet_buf_free(discard->packets[index]);
+	/* Returns each chained copy to the pool, its next field cleared for the pool's next user. */
+	while (discard->head != NULL) {
+		packet = discard->head;
+		discard->head = packet->next;
+		packet->next = NULL;
+		packet_buf_free(packet);
+	}
 	discard->count = 0;
 }
 
@@ -5324,7 +5443,7 @@ tcp_sack_take_locked(
 
 		/* The segments within it. */
 		for (position = 0; position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 
 			/* A segment already marked, or one that carries no data, is passed by. */
 			if (entry->sacked != 0 || entry->length == 0)
@@ -5361,7 +5480,7 @@ tcp_sack_take_locked(
 	 * finds lost retransmissions): it may go again, the oldest at once.
 	 */
 	for (position = 0; resend_held && position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 
 		/* Only a resend that is not held while a later one is was lost. */
 		if (entry->sacked != 0 ||
@@ -5398,7 +5517,7 @@ tcp_sack_clear_locked(
 
 	/* Each entry in the ring. */
 	for (position = 0; position < endpoint->tcp.send_count; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		entry->resent = 0;
 
 		/* The SACK mark and the loss mark go too when asked. */
@@ -5477,7 +5596,7 @@ tcp_sack_resend(
 		position = sent;
 		while (position > 0) {
 			position--;
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			if (entry->sacked != 0) {
 				held_above += entry->length;
 				continue;
@@ -5544,7 +5663,7 @@ tcp_sack_resend(
 		/* A refused one is marked to go again. */
 		sent = tcp_sent_count_locked(endpoint);
 		for (position = 0; retries && position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			if (entry->sequence == sequence)
 				entry->resent = 0;
 		}
@@ -5928,12 +6047,199 @@ tcp_send_buffer_room_locked(
 		return 1;
 
 	/* Others while they stay within the buffer. */
-	limit = endpoint->tcp.inet.socket.send_hiwat_bytes;
+	limit = tcp_send_buffer_locked(endpoint);
 	if (endpoint->tcp.send_bytes + length > limit)
 		return 0;
 
 	/* Succeeded: it fits. */
 	return 1;
+}
+
+/*
+ * Reports the ring's slot of the entry at position from the oldest (no
+ * further than one past the last).  The caller holds the socket lock.
+ */
+static unsigned
+tcp_send_slot(
+	const struct tcp_endpoint *endpoint,
+	unsigned position)
+{
+	unsigned slot;
+
+	/* Counts from the oldest entry, wrapping once at the ring's end. */
+	slot = endpoint->tcp.send_first + position;
+	if (slot >= endpoint->tcp.send_capacity)
+		slot -= endpoint->tcp.send_capacity;
+
+	/* The slot. */
+	return slot;
+}
+
+/*
+ * Tells whether a full ring should grow for a data segment of length
+ * bytes: it is below the largest, the segment is held back by the ring
+ * alone (the windows and the send buffer have room for it), and the send
+ * buffer holds more than the ring does in full segments.  So the ring
+ * grows only as far as the buffer asks, which SO_SNDBUF fixes and the
+ * automatic sizing grows with the congestion window.  The caller holds the
+ * socket lock.
+ */
+static int
+tcp_send_ring_wants_locked(
+	const struct tcp_endpoint *endpoint,
+	size_t length)
+{
+	size_t holds;
+
+	/* Only a full ring below the largest grows. */
+	if (endpoint->tcp.send_count < endpoint->tcp.send_capacity ||
+	    endpoint->tcp.send_capacity >= TCP_SEND_QUEUE_MAX)
+		return 0;
+
+	/* Not while the windows or the buffer would hold the segment back anyway. */
+	if (!tcp_send_room_locked(endpoint, length) || !tcp_send_buffer_room_locked(endpoint, length))
+		return 0;
+
+	/* Only while the buffer is larger than what the ring holds in full segments. */
+	holds = (size_t)endpoint->tcp.send_capacity * tcp_segment_size_locked(endpoint);
+	return holds < tcp_send_buffer_locked(endpoint);
+}
+
+/*
+ * Grows a connection's ring of queued segments, and reports whether it
+ * grew (by this call or by another thread meanwhile).
+ *
+ * The ring doubles, up to TCP_SEND_QUEUE_MAX, but adds no more entries
+ * than a share (1 / TCP_SEND_RING_POOL_SHARE) of the standard packets the
+ * pool has free for held copies now: each new entry's copy is such a
+ * packet, and the share leaves the rest to a second large sender, to the
+ * receive queues and to what only passes through.  The larger ring is
+ * allocated with no lock held; the entries move into it, oldest first,
+ * under the socket lock, and the old ring is freed after.  A failed
+ * allocation leaves the ring as it is.  The caller holds no lock.
+ */
+static int
+tcp_send_ring_grow(
+	struct tcp_endpoint *endpoint)
+{
+	struct packet_buf_pool_usage usage;
+	struct tcp_pending *ring;
+	struct tcp_pending *old;
+	struct socket *socket;
+	unsigned long irq;
+	unsigned capacity;
+	unsigned count;
+	unsigned grown;
+	unsigned spare;
+	unsigned position;
+	int replaced;
+
+	/* The ring's size and use now. */
+	socket = &endpoint->tcp.inet.socket;
+	irq = spin_lock_irqsave(&socket->lock);
+
+	capacity = endpoint->tcp.send_capacity;
+	count = endpoint->tcp.send_count;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Twice the size, within the largest. */
+	grown = capacity * 2U;
+	if (grown > TCP_SEND_QUEUE_MAX)
+		grown = TCP_SEND_QUEUE_MAX;
+
+	/* The standard packets the pool has free for held copies (the reserve kept from them is not). */
+	packet_buf_pool_usage(&usage);
+	spare = 0;
+	if (usage.total > usage.used + PACKET_BUF_HOLD_RESERVE)
+		spare = usage.total - usage.used - PACKET_BUF_HOLD_RESERVE;
+
+	/* No more new entries than the share of them; too few for any leaves the ring as it is. */
+	if (grown > count + spare / TCP_SEND_RING_POOL_SHARE)
+		grown = count + spare / TCP_SEND_RING_POOL_SHARE;
+	if (grown <= capacity)
+		return 0;
+
+	/* The larger ring. */
+	ring = kern_calloc(grown, sizeof(*ring));
+	if (ring == NULL)
+		return 0;
+
+	/* Moves the entries into it from its first, unless another thread grew the ring meanwhile. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	old = NULL;
+	replaced = endpoint->tcp.send_capacity == capacity;
+	if (replaced) {
+		for (position = 0; position < endpoint->tcp.send_count; position++)
+			ring[position] = endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+		old = endpoint->tcp.send_queue;
+		endpoint->tcp.send_queue = ring;
+		endpoint->tcp.send_first = 0;
+		endpoint->tcp.send_capacity = grown;
+	}
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Frees the ring no longer used: the old one, or the new one another growth made needless. */
+	if (replaced)
+		kern_free(old);
+	else
+		kern_free(ring);
+
+	/* The ring is larger than the caller saw. */
+	return 1;
+}
+
+/*
+ * Grows the send buffer with the congestion window, while its automatic
+ * sizing is on: to twice the window (Linux's tcp_wmem does the same), so
+ * the buffer keeps a window in flight and the next one written, up to what
+ * the largest ring holds in full segments.  It never shrinks.  The size
+ * grown to is kept apart from the socket's buffer (send_auto_bytes), so an
+ * SO_SNDBUF set meanwhile is not overwritten.  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_send_auto_locked(
+	struct tcp_endpoint *endpoint)
+{
+	size_t wanted;
+	size_t largest;
+
+	/* Only a buffer that sizes itself, once the connection has a window. */
+	if (endpoint->tcp.send_auto == 0 || endpoint->tcp.cwnd == 0)
+		return;
+
+	/* Twice the window, within what the largest ring holds. */
+	wanted = (size_t)endpoint->tcp.cwnd * 2U;
+	largest = (size_t)TCP_SEND_QUEUE_MAX * tcp_segment_size_locked(endpoint);
+	if (wanted > largest)
+		wanted = largest;
+
+	/* Only ever larger. */
+	if (wanted > endpoint->tcp.send_auto_bytes)
+		endpoint->tcp.send_auto_bytes = wanted;
+}
+
+/*
+ * Reports the send buffer in force: the one the socket has (the starting
+ * one, or what SO_SNDBUF set), or what the automatic sizing grew it to
+ * while that is on and larger.  The caller holds the socket lock.
+ */
+static size_t
+tcp_send_buffer_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	size_t buffer;
+
+	/* The socket's buffer, unless the automatic sizing grew past it. */
+	buffer = endpoint->tcp.inet.socket.send_hiwat_bytes;
+	if (endpoint->tcp.send_auto != 0 && endpoint->tcp.send_auto_bytes > buffer)
+		buffer = endpoint->tcp.send_auto_bytes;
+
+	/* The buffer. */
+	return buffer;
 }
 
 /*
@@ -5975,7 +6281,7 @@ tcp_nagle_holds_locked(
 		return 0;
 
 	/* The last entry: a data segment shorter than a full one. */
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - 1U) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 	entry = &endpoint->tcp.send_queue[slot];
 	if (entry->length == 0 || (entry->flags & (TCP_SYN | TCP_FIN)) != 0)
 		return 0;
@@ -6008,7 +6314,7 @@ tcp_unsent_fits_cwnd_locked(
 		return 1;
 
 	/* The first unsent entry: a data segment. */
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 	entry = &endpoint->tcp.send_queue[slot];
 	if (entry->length == 0)
 		return 1;
@@ -6053,7 +6359,7 @@ tcp_tail_room_locked(
 	/* An unsent last entry. */
 	if (endpoint->tcp.send_unsent == 0)
 		return 0;
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - 1U) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 	entry = &endpoint->tcp.send_queue[slot];
 
 	/* Never sent, and a data segment. */
@@ -6096,10 +6402,10 @@ tcp_send_wake_due_locked(
 		return 1;
 
 	/* Too few free entries, or too little of the send buffer free. */
-	ring_free = TCP_SEND_QUEUE_MAX - endpoint->tcp.send_count;
-	if (ring_free < (TCP_SEND_QUEUE_MAX + 1U) / 2U)
+	ring_free = endpoint->tcp.send_capacity - endpoint->tcp.send_count;
+	if (ring_free < (endpoint->tcp.send_capacity + 1U) / 2U)
 		return 0;
-	if (endpoint->tcp.send_bytes > endpoint->tcp.inet.socket.send_hiwat_bytes / 2U)
+	if (endpoint->tcp.send_bytes > tcp_send_buffer_locked(endpoint) / 2U)
 		return 0;
 
 	/* Too little of the limit free. */
@@ -7089,10 +7395,10 @@ tcp_retire_acknowledged(
 		if (copy_jumbo && endpoint->tcp.send_jumbo != 0)
 			endpoint->tcp.send_jumbo--;
 		endpoint->tcp.send_bytes -= entry->length;
-		discard->packets[discard->count++] = entry->packet;
+		tcp_discard_add(discard, entry->packet);
 		entry->packet = NULL;
 		endpoint->tcp.send_first =
-		    (endpoint->tcp.send_first + 1U) % TCP_SEND_QUEUE_MAX;
+		    tcp_send_slot(endpoint, 1U);
 		endpoint->tcp.send_count--;
 		progressed = 1;
 	}
@@ -7264,6 +7570,9 @@ tcp_retire_acknowledged(
 		/* HyStart++ watches the round trip of the first slow start before the window grows. */
 		tcp_hystart_ack_locked(endpoint, acknowledgement, sampled, sample_us);
 		tcp_cwnd_grow_locked(endpoint, acked);
+
+		/* The send buffer follows the window grown. */
+		tcp_send_auto_locked(endpoint);
 	}
 
 	/* The round of the window's use ends once this acknowledgement reaches its end. */
@@ -7348,7 +7657,7 @@ tcp_connect_cancel_locked(
 	struct socket *socket;
 
 	socket = &endpoint->tcp.inet.socket;
-	discard->count = 0;
+	tcp_discard_init(discard);
 
 	/*
 	 * The generation check prevents a waiter from cancelling a later
@@ -7473,7 +7782,7 @@ tcp_send_reliable(
 	control = (flags & (TCP_SYN | TCP_FIN)) != 0;
 	jumbo = tcp_copy_is_jumbo(copy);
 	append = !control && length != 0 && length <= tcp_tail_room_locked(endpoint);
-	if (!append && (endpoint->tcp.send_count >= TCP_SEND_QUEUE_MAX ||
+	if (!append && (endpoint->tcp.send_count >= endpoint->tcp.send_capacity ||
 	    (jumbo && endpoint->tcp.send_jumbo >= TCP_SEND_JUMBO_MAX))) {
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 		packet_buf_free(copy);
@@ -7496,7 +7805,7 @@ tcp_send_reliable(
 	 */
 	spare = NULL;
 	if (append) {
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - 1U) % TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 		entry = &endpoint->tcp.send_queue[slot];
 		tail = packet_buf_append(entry->packet, length);
 		kern_memcpy(tail, payload, length);
@@ -7510,8 +7819,7 @@ tcp_send_reliable(
 		flags = entry->flags;
 	} else {
 		sequence = endpoint->tcp.send_next;
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count) %
-		    TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count);
 		entry = &endpoint->tcp.send_queue[slot];
 		entry->packet = copy;
 		entry->sequence = sequence;
@@ -7625,7 +7933,7 @@ tcp_send_reliable(
 	retries = tcp_refusal_retries(refusal);
 
 	/* Settles what became of the entry, and gives the sending up. */
-	discard.count = 0;
+	tcp_discard_init(&discard);
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
 	/* One the device took is in flight, for the measure of the congestion window's use. */
@@ -7653,12 +7961,11 @@ tcp_send_reliable(
 		 * last in the ring (a connect's SYN without a route reports the
 		 * error); with others queued after it, it stays.
 		 */
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-		    1U) % TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 		if (!append && endpoint->tcp.send_unsent == 0 &&
 		    endpoint->tcp.send_count != 0 &&
 		    endpoint->tcp.send_queue[slot].packet == copy) {
-			discard.packets[discard.count++] = copy;
+			tcp_discard_add(&discard, copy);
 			endpoint->tcp.send_queue[slot].packet = NULL;
 			endpoint->tcp.send_count--;
 			if (jumbo && endpoint->tcp.send_jumbo != 0)
@@ -7824,8 +8131,7 @@ tcp_sent_end_locked(
 		return endpoint->tcp.send_next;
 
 	/* The first unsent entry, after the ones sent. */
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-	    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 
 	/* Succeeded: what was sent ends where it starts. */
 	return endpoint->tcp.send_queue[slot].sequence;
@@ -7857,7 +8163,7 @@ tcp_mark_sent_locked(
 
 	/* What was in flight before it, and the entry itself, the first unsent one. */
 	sent = tcp_sent_count_locked(endpoint);
-	slot = (endpoint->tcp.send_first + sent) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, sent);
 	entry = &endpoint->tcp.send_queue[slot];
 
 	/*
@@ -7971,7 +8277,7 @@ tcp_unmark_sent_locked(
 		return;
 
 	/* The last entry sent, which another packet shows is not the caller's. */
-	slot = (endpoint->tcp.send_first + sent - 1U) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, sent - 1U);
 	if (endpoint->tcp.send_queue[slot].packet != packet)
 		return;
 
@@ -8234,8 +8540,7 @@ tcp_send_unsent(
 		}
 
 		/* The first unsent entry, marked sent and copied out. */
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-		    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 		entry = &endpoint->tcp.send_queue[slot];
 		packet = entry->packet;
 		sequence = entry->sequence;
@@ -8275,8 +8580,7 @@ tcp_send_unsent(
 		irq = spin_lock_irqsave(&socket->lock);
 		if (retries) {
 			tcp_unmark_sent_locked(endpoint, packet);
-			slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-			    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+			slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 			if (endpoint->tcp.send_unsent != 0 && endpoint->tcp.send_queue[slot].packet == packet)
 				endpoint->tcp.send_queue[slot].rewound = resend;
 			if (length != 0)
@@ -8739,7 +9043,7 @@ tcp_connect(
 
 	endpoint = tcp_endpoint(socket);
 	thread = thread_current();
-	cancelled.count = 0;
+	tcp_discard_init(&cancelled);
 	deadline = 0;
 
 	/*
@@ -9043,6 +9347,8 @@ tcp_send_bytes(
 	int standard_only;
 	int resize;
 	int room;
+	int grow;
+	int grow_tried;
 	int error;
 	uint64_t sequence;
 
@@ -9137,11 +9443,14 @@ tcp_send_bytes(
 		 * Waits for room rather than for silence: several segments may
 		 * be queued, so the send proceeds as long as the ring has a
 		 * free entry and the windows have space for this many more
-		 * bytes.  Past the first segment the call returns instead.
+		 * bytes.  A full ring the buffer asks to be larger grows first,
+		 * once for each look at the room.  Past the first segment the
+		 * call returns instead.
 		 */
+		grow_tried = 0;
 		for (;;) {
 			irq = spin_lock_irqsave(&socket->lock);
-			room = endpoint->tcp.send_count < TCP_SEND_QUEUE_MAX &&
+			room = endpoint->tcp.send_count < endpoint->tcp.send_capacity &&
 			    tcp_send_room_locked(endpoint, chunk) &&
 			    tcp_send_buffer_room_locked(endpoint, chunk) &&
 			    (chunk <= TCP_SEGMENT_MAX ||
@@ -9149,6 +9458,15 @@ tcp_send_bytes(
 			if (room) {
 				spin_unlock_irqrestore(&socket->lock, irq);
 				break;
+			}
+
+			/* A ring that alone holds the segment back grows, and the room is looked at again. */
+			grow = !grow_tried && tcp_send_ring_wants_locked(endpoint, chunk);
+			if (grow) {
+				spin_unlock_irqrestore(&socket->lock, irq);
+				grow_tried = 1;
+				(void)tcp_send_ring_grow(endpoint);
+				continue;
 			}
 
 			/* What was queued already is the call's result. */
@@ -9175,6 +9493,9 @@ tcp_send_bytes(
 			spin_unlock_irqrestore(&socket->lock, irq);
 			if (error == EINTR)
 				return -EINTR;
+
+			/* Woken: a ring still full may grow again. */
+			grow_tried = 0;
 		}
 
 		/* Our own traffic also restarts the idle period. */
@@ -9765,11 +10086,11 @@ tcp_receive_tune_locked(
 }
 
 /*
- * Takes a receive buffer SO_RCVBUF set (the socket layer has stored its
- * bytes): the buffer no longer grows by itself, and the queue's packet
- * limit follows the bytes as far as the shared budget lets it (no fewer
- * than the default), so that a buffer larger than the default is a larger
- * window too.
+ * Takes a buffer SO_SNDBUF or SO_RCVBUF set (the socket layer has stored
+ * its bytes): the buffer no longer grows by itself.  For the receive
+ * buffer, the queue's packet limit follows the bytes as far as the shared
+ * budget lets it (no fewer than the default), so that a buffer larger than
+ * the default is a larger window too.
  */
 static void
 tcp_buffer_changed(
@@ -9780,12 +10101,20 @@ tcp_buffer_changed(
 	unsigned long irq;
 	unsigned packets;
 
-	/* Only the receive buffer concerns the window. */
+	/* A send buffer SO_SNDBUF set stays as set: its automatic sizing ends. */
+	endpoint = tcp_endpoint(socket);
+	if (option == SO_SNDBUF) {
+		irq = spin_lock_irqsave(&socket->lock);
+		endpoint->tcp.send_auto = 0;
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return;
+	}
+
+	/* Otherwise only the receive buffer concerns the window. */
 	if (option != SO_RCVBUF)
 		return;
 
 	/* Fixes the buffer and sets the packets it takes. */
-	endpoint = tcp_endpoint(socket);
 	irq = spin_lock_irqsave(&socket->lock);
 
 	endpoint->tcp.receive_auto = 0;
@@ -9995,6 +10324,7 @@ tcp_close(
 
 	tcp_retransmit_clear(endpoint);
 	tcp_reorder_free(endpoint);
+	kern_free(endpoint->tcp.send_queue);
 	kern_free(endpoint);
 }
 
@@ -10008,12 +10338,11 @@ tcp_drain_done(
 
 	/* Room for one more segment. */
 	if (until == TCP_DRAIN_ROOM)
-		return endpoint->tcp.send_count < TCP_SEND_QUEUE_MAX;
+		return endpoint->tcp.send_count < endpoint->tcp.send_capacity;
 
 	/* No outstanding segment carries data; a FIN alone does not count. */
 	for (index = 0; index < endpoint->tcp.send_count; index++) {
-		if (endpoint->tcp.send_queue[(endpoint->tcp.send_first + index) %
-		    TCP_SEND_QUEUE_MAX].length != 0)
+		if (endpoint->tcp.send_queue[tcp_send_slot(endpoint, index)].length != 0)
 			return 0;
 	}
 	return 1;
@@ -10562,7 +10891,7 @@ tcp_poll(
 		if (!socket->write_shutdown &&
 		    (endpoint->tcp.state == TCP_ESTABLISHED ||
 		     endpoint->tcp.state == TCP_CLOSE_WAIT) &&
-		    endpoint->tcp.send_count < TCP_SEND_QUEUE_MAX)
+		    endpoint->tcp.send_count < endpoint->tcp.send_capacity)
 			result |= events & (POLLOUT | POLLWRNORM);
 		if (endpoint->tcp.state == TCP_SYN_SENT && socket->error != 0)
 			result |= events & (POLLOUT | POLLWRNORM);
@@ -10847,6 +11176,12 @@ tcp_passive_syn(
 		packets = (unsigned)((child->tcp.inet.socket.receive_hiwat_bytes + SOCKET_STREAM_PACKET_BYTES - 1U) /
 		    SOCKET_STREAM_PACKET_BYTES);
 		(void)tcp_receive_packets_set_locked(child, packets);
+	}
+
+	/* A send buffer SO_SNDBUF set on the listener is the child's too, fixed in the same way. */
+	if (TCP_SEND_AUTO != 0U && listener->tcp.send_auto == 0) {
+		child->tcp.send_auto = 0;
+		child->tcp.inet.socket.send_hiwat_bytes = listener->tcp.inet.socket.send_hiwat_bytes;
 	}
 
 	child->tcp.queue_next = listener->tcp.half_open_head;
@@ -11225,7 +11560,7 @@ tcp_segment_input(
 
 	/* A reset closes the connection and fails any pending connect. */
 	if (flags & TCP_RST) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 
@@ -11297,7 +11632,7 @@ tcp_segment_input(
 
 	/* A half-open child completes on the handshake ACK, or repeats its SYN-ACK. */
 	if (state == TCP_SYN_RECEIVED) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		resend_sequence = 0;
 		resend = 0;
 		established = 0;
@@ -11361,7 +11696,7 @@ tcp_segment_input(
 
 	/* An active connect completes on the SYN-ACK for its sequence. */
 	if (state == TCP_SYN_SENT) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		established = 0;
 
 		/*
@@ -11554,7 +11889,7 @@ tcp_segment_input(
 	 * knows how much it may put in flight.
 	 */
 	if ((flags & TCP_ACK) != 0) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 		endpoint->tcp.counters.acks_in++;
@@ -11577,8 +11912,7 @@ tcp_segment_input(
 		within_max = tcp_sequence_at_or_before(acknowledgement, endpoint->tcp.send_max);
 		if (acknowledges_unsent && endpoint->tcp.send_flushing == 0 && within_max) {
 			while (endpoint->tcp.send_unsent != 0) {
-				slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-				    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+				slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 				before = tcp_sequence_before(endpoint->tcp.send_queue[slot].sequence, acknowledgement);
 				if (!before)
 					break;
@@ -11911,7 +12245,7 @@ tcp_segment_input(
 
 		/* The connection is dropped; the reset goes once the lock is released. */
 		if (abort_payload) {
-			retransmit.count = 0;
+			tcp_discard_init(&retransmit);
 			tcp_retransmit_reset(endpoint, &retransmit);
 			endpoint->tcp.state = TCP_CLOSED;
 			tcp_forget_peer(endpoint);
@@ -12785,7 +13119,7 @@ tcp_tlp_take_locked(
 
 	/* The last segment sent. */
 	sent = tcp_sent_count_locked(endpoint);
-	last = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + sent - 1U) % TCP_SEND_QUEUE_MAX];
+	last = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, sent - 1U)];
 	if (last->length > TCP_SEGMENT_MAX_JUMBO || last->packet == NULL)
 		return 0;
 
@@ -13401,7 +13735,7 @@ tcp_sack_oldest_lost_locked(
 	held_bytes = 0;
 	held_segments = 0;
 	for (position = 1; position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked == 0)
 			continue;
 		held_bytes += entry->length;
@@ -13566,7 +13900,7 @@ tcp_rack_detect_locked(
 	wait = 0;
 	sent = tcp_sent_count_locked(endpoint);
 	for (position = 0; position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked != 0 || entry->length == 0)
 			continue;
 		if (entry->lost != 0 && entry->resent == 0)
@@ -13680,7 +14014,7 @@ tcp_rack_reo_wnd_locked(
 		held = 0;
 		sent = tcp_sent_count_locked(endpoint);
 		for (position = 0; position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			if (entry->sacked != 0)
 				held++;
 		}
@@ -13777,7 +14111,7 @@ tcp_sack_pipe_locked(
 	pipe = 0;
 	sent = tcp_sent_count_locked(endpoint);
 	for (position = 0; position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked != 0)
 			continue;
 
@@ -13999,7 +14333,7 @@ tcp_frto_fall_back_locked(
 	if (endpoint->tcp.send_flushing == 0) {
 		endpoint->tcp.recovery_by_timeout = 1;
 		for (rewind = 0; rewind < sent; rewind++)
-			endpoint->tcp.send_queue[(endpoint->tcp.send_first + rewind) % TCP_SEND_QUEUE_MAX].rewound = 1;
+			endpoint->tcp.send_queue[tcp_send_slot(endpoint, rewind)].rewound = 1;
 		endpoint->tcp.send_unsent = endpoint->tcp.send_count;
 	} else {
 		endpoint->tcp.recovery_by_timeout = 2;
@@ -14092,7 +14426,7 @@ tcp_eifel_ack_locked(
 		endpoint->tcp.recovery_by_timeout = 0;
 		endpoint->tcp.prr_on = 0;
 		for (position = 0; position < endpoint->tcp.send_count; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			entry->resent = 0;
 			entry->lost = 0;
 		}

@@ -113,8 +113,8 @@ makes datagram sockets attach the time of arrival (control message
 .BR SCM_TIMESTAMP ).
 .TP
 .BR SO_SNDBUF ", " SO_RCVBUF
-The buffer sizes, from 2048 bytes to 1 MiB; a value outside this range fails
-with
+The buffer sizes, from 2048 bytes to 1 MiB (4 MiB for a TCP socket on a
+64-bit machine); a value outside this range fails with
 .BR EINVAL .
 The default is 64 KiB.
 .TP

@@ -24,9 +24,11 @@
  * for each kilobyte of it, which grows by itself to a megabyte while the
  * receive queues together take no more than a quarter of the pool, and
  * keeps a copy of each segment it sends until the peer has it (768 of them
- * a connection): 4096 packets, about 9 MB, leave the rest to the senders'
- * copies and the frames that arrive while one connection has the largest
- * window and another sends.  The 32-bit boards keep the small pool their
+ * a connection to start with, growing to 4096 with the window as long as
+ * the pool has free packets for them): 16384 packets, about 38 MB, let one
+ * connection keep 4096 segments in flight (a 6 MB window, a 10 Gbit/s path
+ * of 5 ms) and leave as many again to a second sender, the receive queues
+ * and the frames that arrive.  The 32-bit boards keep the small pool their
  * memory map was laid out for and have no jumbo packets.
  *
  * PACKET_BUF_JUMBO_RESERVE jumbo packets are kept for the drivers'
@@ -49,7 +51,7 @@
 #if defined(CONFIG_PACKET_BUF_POOL_COUNT)
 #define PACKET_BUF_POOL_COUNT		CONFIG_PACKET_BUF_POOL_COUNT
 #else
-#define PACKET_BUF_POOL_COUNT		4096U
+#define PACKET_BUF_POOL_COUNT		16384U
 #endif
 #define PACKET_BUF_JUMBO_STORAGE_SIZE	9216U
 #define PACKET_BUF_JUMBO_COUNT		32U

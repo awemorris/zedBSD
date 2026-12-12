@@ -50,6 +50,10 @@
 #define SOCKET_RECEIVE_JUMBO_MAX 2U
 #define SOCKET_BUFFER_DEFAULT (64U * 1024U)
 #define SOCKET_BUFFER_MIN 2048U
+/*
+ * The largest SO_SNDBUF or SO_RCVBUF a socket takes, unless its protocol
+ * sets another (struct socket's buffer_max_bytes; TCP takes more).
+ */
 #define SOCKET_BUFFER_MAX (1024U * 1024U)
 /*
  * The bytes each packet of a stream's receive queue holds at least, but
@@ -163,6 +167,11 @@ struct socket {
 	size_t receive_packet_limit;
 	size_t receive_hiwat_bytes;
 	size_t send_hiwat_bytes;
+	/*
+	 * The largest SO_SNDBUF or SO_RCVBUF taken: SOCKET_BUFFER_MAX, or what
+	 * the protocol set as it made the socket.  Never changes after.
+	 */
+	size_t buffer_max_bytes;
 	uint64_t receive_timeout_ticks;
 	uint64_t send_timeout_ticks;
 	unsigned reuse_address;
