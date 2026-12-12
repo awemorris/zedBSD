@@ -48,7 +48,7 @@ timing), SPIR-V front end and command stream codec.
 | Memory | Stolen memory, the global GTT (keeping the range the firmware's display uses), page attribute tables, per-process page tables, objects and TLB invalidation through the GuC. |
 | Firmware | Microcontroller images read from the root file system: the GuC image is placed in the global GTT and copied into the microcontrollers' memory by DMA; the display DMC program is written by the driver through registers. |
 | Submission | Contexts registered with the GuC; jobs, fences, recovery and session failure through the GPU framework. |
-| Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). |
+| Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1) and video. |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
 | Display | Takes over the head the firmware lit: first by copying frames into the firmware's framebuffer, then by driving the display engine itself. |
 
