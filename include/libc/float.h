@@ -9,6 +9,13 @@
 #define LIBC_FLOAT_H
 
 #define FLT_RADIX 2
+
+/*
+ * Rounding is always to nearest: fesetround accepts only FE_TONEAREST, so
+ * the mode cannot change and a constant meets C90 and C99 5.2.4.2.2.
+ */
+#define FLT_ROUNDS 1
+
 #define FLT_MANT_DIG 24
 #define FLT_MIN_EXP (-125)
 #define FLT_MAX_EXP 128
@@ -64,5 +71,10 @@
 #define DECIMAL_DIG LDBL_DECIMAL_DIG
 
 #define FLT_EVAL_METHOD __FLT_EVAL_METHOD__
+
+/* Every floating type has subnormal numbers; no target flushes them to zero. */
+#define FLT_HAS_SUBNORM 1
+#define DBL_HAS_SUBNORM 1
+#define LDBL_HAS_SUBNORM 1
 
 #endif
