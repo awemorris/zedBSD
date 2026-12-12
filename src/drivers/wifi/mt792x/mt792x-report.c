@@ -20,7 +20,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
+#include <kern/kcrt.h>
 
 #include <uapi/errno.h>
 
@@ -56,12 +56,12 @@ drv_mt792x_report_init(
 		return EINVAL;
 
 	/* Clears the entries, the slot states and the merge mark. */
-	memset(queue->entries, 0, sizeof(queue->entries));
+	kern_memset(queue->entries, 0, sizeof(queue->entries));
 	queue->entry_head = 0;
 	queue->entry_count = 0;
-	memset(queue->slot_busy, 0, sizeof(queue->slot_busy));
+	kern_memset(queue->slot_busy, 0, sizeof(queue->slot_busy));
 	queue->link_loss_queued = 0;
-	memset(queue->reserved, 0, sizeof(queue->reserved));
+	kern_memset(queue->reserved, 0, sizeof(queue->reserved));
 
 	/* Succeeded: the queue is empty. */
 	return 0;
@@ -89,7 +89,7 @@ drv_mt792x_report_tx_complete(
 		return EINVAL;
 
 	/* Builds the report from the arguments of the WLAN entry point. */
-	memset(&report, 0, sizeof(report));
+	kern_memset(&report, 0, sizeof(report));
 	report.kind = MT792X_REPORT_TX_COMPLETE;
 	report.generation = generation;
 	report.cookie = cookie;
@@ -253,7 +253,7 @@ drv_mt792x_report_link_loss(
 		return 0;
 
 	/* Builds the report from the arguments of the WLAN entry point. */
-	memset(&report, 0, sizeof(report));
+	kern_memset(&report, 0, sizeof(report));
 	report.kind = MT792X_REPORT_LINK_LOSS;
 	report.generation = generation;
 	report.error = error;

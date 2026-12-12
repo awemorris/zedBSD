@@ -19,7 +19,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
+#include <kern/kcrt.h>
 
 #include <uapi/errno.h>
 
@@ -47,7 +47,7 @@ drv_mt792x_token_init(
 		return EINVAL;
 
 	/* Clears every mark and owner, so no token starts out. */
-	memset(table, 0, sizeof(*table));
+	kern_memset(table, 0, sizeof(*table));
 	table->count = count;
 	table->free_count = count;
 
@@ -153,7 +153,7 @@ drv_mt792x_token_release(
 
 	/* Hands the owner back and forgets it. */
 	*owner = table->owner[token - 1U];
-	memset(&table->owner[token - 1U], 0, sizeof(table->owner[token - 1U]));
+	kern_memset(&table->owner[token - 1U], 0, sizeof(table->owner[token - 1U]));
 
 	/* Puts the token on the free stack. */
 	table->free_stack[table->free_count] = token;
@@ -280,7 +280,7 @@ drv_mt792x_token_drain_next(
 	/* Clears the mark, hands the owner back and forgets it. */
 	table->in_use[index] = 0;
 	*owner = table->owner[index];
-	memset(&table->owner[index], 0, sizeof(table->owner[index]));
+	kern_memset(&table->owner[index], 0, sizeof(table->owner[index]));
 
 	/* Puts the token on the free stack and reports its number. */
 	*token = (uint16_t)(index + 1U);
