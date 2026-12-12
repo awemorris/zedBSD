@@ -91,6 +91,7 @@ static void process_vmspace_reaper_notify(void *argument);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
 static int process_reap_threads(struct process *process);
+static void process_reap_wait_other(struct process *process, struct thread *thread);
 static int fork_process(struct process *parent, struct process **result, struct process_vfork_wait *vfork_wait);
 static int process_autoreap_claim(struct process *process);
 static int process_autoreap_commit(struct process *process);
@@ -2860,17 +2861,79 @@ process_reap_threads(
 	 */
 	for (;;) {
 		irq = spin_lock_irqsave(&process->lock);
+
 		thread = process->threads;
 		if (thread != NULL)
 			thread_ref(thread);
+
 		spin_unlock_irqrestore(&process->lock, irq);
+
+		/* Every thread has been reaped. */
 		if (thread == NULL)
 			return 0;
+
+		/* Reaps the first thread still linked. */
 		error = thread_wait(thread, NULL);
+
+		/*
+		 * EBUSY means another reaper claimed the thread first: a
+		 * detached thread reaping itself in its retirement hook, which
+		 * runs after the zombie was already published to this waiter.
+		 * That reaper unlinks the thread in a moment, so the scan waits
+		 * for it rather than handing waitpid() an errno it never
+		 * reports.
+		 */
+		if (error == EBUSY) {
+			process_reap_wait_other(process, thread);
+			error = 0;
+		}
+
+		/* Drops the scan's reference; the reaper dropped the creator's. */
 		thread_release(thread);
+
+		/* Reports a thread that could not be reaped at all. */
 		if (error != 0)
 			return error;
 	}
+}
+
+/* Waits until another reaper has unlinked a thread, or left it a zombie again. */
+static void
+process_reap_wait_other(
+	struct process *process,
+	struct thread *thread)
+{
+	unsigned long irq;
+	unsigned state;
+	uint64_t sequence;
+
+	/*
+	 * The joiner's wait queue is woken both when the thread becomes a
+	 * zombie and when its reaper marks it dead, so the sleep ends at
+	 * whichever comes.  The caller's reference keeps the queue alive
+	 * after the reaper drops the creator's.  The sleep is not
+	 * interruptible because the other reaper never blocks before the
+	 * unlink.
+	 */
+	irq = spin_lock_irqsave(&process->lock);
+
+	for (;;) {
+		state = atomic_raw_load_acquire((volatile unsigned *)&thread->state);
+
+		/* The other reaper has unlinked it. */
+		if (state == THREAD_DEAD)
+			break;
+
+		/* It is claimable again, and the scan retries the claim. */
+		if (state == THREAD_ZOMBIE)
+			break;
+
+		/* Sleeps until the reaper or the retirement publishes a change. */
+		sequence = waitq_sequence(&thread->join_waitq);
+		(void)waitq_sleep(&thread->join_waitq, &process->lock, sequence, 0, 0);
+	}
+
+	spin_unlock_irqrestore(&process->lock, irq);
 }
 
 /* Reserves an autoreaped zombie for the reaper, as waitpid() reserves for a waiter. */

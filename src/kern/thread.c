@@ -590,7 +590,8 @@ thread_sched_retired(
  * Reaps a zombie thread, reporting its exit status.
  *
  * Exactly one caller wins the zombie; EBUSY reports a thread that is not
- * a zombie or was already claimed.
+ * a zombie or was already claimed.  The joiner's wait queue is woken once
+ * the winner has unlinked the thread.
  */
 int
 thread_wait(
@@ -629,6 +630,12 @@ thread_wait(
 	thread->proc->thread_count--;
 	atomic_raw_store_release((volatile unsigned *)&thread->state,
 	    THREAD_DEAD);
+
+	/*
+	 * A waitpid() that found this thread already claimed sleeps on the
+	 * joiner's queue until the unlink above is done.
+	 */
+	waitq_wake_all(&thread->join_waitq);
 
 	spin_unlock_irqrestore(&thread->proc->lock, irq);
 
