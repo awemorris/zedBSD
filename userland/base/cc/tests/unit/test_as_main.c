@@ -305,6 +305,30 @@ check_two_byte_object(
 	zc_obj_free(&obj);
 }
 
+/*
+ * Checks that the object file is a plain file the owner can read and write and nobody can execute (mode 0644, less
+ * what the process's umask takes away).
+ */
+static void
+check_file_mode(
+	const char *name)
+{
+	struct stat information;
+	char path[PATH_MAX_TEST];
+	int status;
+
+	/* Reads the file's mode. */
+	work_path(path, sizeof(path), name);
+	status = stat(path, &information);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	/* The owner can read and write it, and no one can run it. */
+	CHECK_U64(information.st_mode & 0600, 0600);
+	CHECK_U64(information.st_mode & 0111, 0);
+}
+
 /* Checks that the working file still has the stale text a failed run must not replace. */
 static void
 check_still_stale(
@@ -415,6 +439,9 @@ test_main_output_option(void)
 	work_setup();
 	work_write("in.s", source_two_bytes);
 	work_write("a.out", STALE_TEXT);
+	work_write("out1.o", STALE_TEXT);
+	work_write("out2.o", STALE_TEXT);
+	work_write("out3.o", STALE_TEXT);
 	work_path(input_path, sizeof(input_path), "in.s");
 	work_path(output_one, sizeof(output_one), "out1.o");
 	work_path(output_two, sizeof(output_two), "out2.o");
@@ -449,6 +476,7 @@ test_main_output_option(void)
 
 	/* Each run wrote its own file, with the same bytes. */
 	check_two_byte_object("out1.o");
+	check_file_mode("out1.o");
 	check_two_byte_object("out2.o");
 	check_two_byte_object("out3.o");
 	check_same_file("out1.o", "out2.o");
@@ -463,11 +491,16 @@ static void
 test_main_stdin(void)
 {
 	char output_path[PATH_MAX_TEST];
+	char saved_directory[PATH_MAX_TEST];
 	struct run_result result;
 	const char *words[4];
+	char *got;
+	int status;
 
 	work_setup();
 	work_write("in.s", source_two_bytes);
+	work_write("stdin1.o", STALE_TEXT);
+	work_write("stdin2.o", STALE_TEXT);
 	work_path(output_path, sizeof(output_path), "stdin1.o");
 
 	/* With no input named the program reads the standard input. */
@@ -499,6 +532,23 @@ test_main_stdin(void)
 	CHECK_I64(result.status, 1);
 	CHECK(has_message(&result, "<stdin>:2"));
 	zc_buf_free(&result.messages);
+
+	/* A file with a one-character name is a file and not the standard input: the message names it. */
+	work_write("z", "\t.text\n\tbogus\n");
+	got = getcwd(saved_directory, sizeof(saved_directory));
+	CHECK(got != NULL);
+	status = chdir(work_directory);
+	CHECK_I64(status, 0);
+	words[0] = "-o";
+	words[1] = output_path;
+	words[2] = "z";
+	run_as(words, 3, NULL, &result);
+	status = chdir(saved_directory);
+	CHECK_I64(status, 0);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "z:2"));
+	CHECK(has_message(&result, "<stdin>") == 0);
+	zc_buf_free(&result.messages);
 }
 
 /* Checks main multiple inputs line markers. */
@@ -527,6 +577,7 @@ test_main_multiple_inputs_line_markers(void)
 	work_write("m1.s", "\t.text\n\t.globl f\nf:\n\tnop");
 	work_write("m2.s", "\t.globl g\ng:\n\tcall f\n");
 	work_write("m3.s", "\t.text\n\tnop\n\tbogus\n");
+	work_write("multi.o", STALE_TEXT);
 	work_path(first_path, sizeof(first_path), "m1.s");
 	work_path(second_path, sizeof(second_path), "m2.s");
 	work_path(third_path, sizeof(third_path), "m3.s");
@@ -603,6 +654,22 @@ test_main_multiple_inputs_line_markers(void)
 	CHECK(has_message(&result, "no-such-input.s"));
 	zc_buf_free(&result.messages);
 	check_still_stale("multi.o");
+
+	/* A name with a quote or a backslash goes through the line marker whole: the message shows it as it is. */
+	work_write("q\"uote.s", "\t.text\n\tbogus\n");
+	work_write("b\\slash.s", "\t.text\n\tbogus\n");
+	work_path(first_path, sizeof(first_path), "q\"uote.s");
+	work_path(second_path, sizeof(second_path), "b\\slash.s");
+	words[2] = first_path;
+	run_as(words, 3, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "/q\"uote.s:2"));
+	zc_buf_free(&result.messages);
+	words[2] = second_path;
+	run_as(words, 3, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "/b\\slash.s:2"));
+	zc_buf_free(&result.messages);
 }
 
 /* Checks main bad option status 2. */
@@ -615,6 +682,15 @@ test_main_bad_option_status_2(void)
 	static const char *const unknown_target[] = { "--target=nosuch" };
 	static const char *const target_without_name[] = { "-target" };
 	static const char *const sixty_four_for_arm[] = { "--64", "--target=arm64" };
+	static const char *const case_messages[6] = {
+		"unknown option -X",
+		"unknown option --no-such-option",
+		"option -o needs an argument",
+		"unknown target 'nosuch'",
+		"option -target needs an argument",
+		"option --64 needs the x86_64 target"
+	};
+	static const char *const unknown_separate_target[] = { "-target", "nosuch" };
 	const char *const *cases[6];
 	size_t counts[6];
 	struct run_result result;
@@ -638,13 +714,20 @@ test_main_bad_option_status_2(void)
 	cases[5] = sixty_four_for_arm;
 	counts[5] = 2;
 
-	/* Each bad command line ends with status 2 and the usage text, and writes no object. */
+	/* Each bad command line ends with status 2, the message that says what is wrong and the usage text, and writes no object. */
 	for (index = 0; index < 6; index++) {
 		run_as(cases[index], counts[index], NULL, &result);
 		CHECK_I64(result.status, 2);
+		CHECK(has_message(&result, case_messages[index]));
 		CHECK(has_message(&result, "usage: as"));
 		zc_buf_free(&result.messages);
 	}
+
+	/* A target named in the next word and unknown is the same error. */
+	run_as(unknown_separate_target, 2, NULL, &result);
+	CHECK_I64(result.status, 2);
+	CHECK(has_message(&result, "unknown target 'nosuch'"));
+	zc_buf_free(&result.messages);
 
 	/* A good input beside a bad option is not assembled. */
 	work_path(input_path, sizeof(input_path), "in.s");
@@ -682,6 +765,19 @@ test_main_error_status_1_no_output(void)
 	CHECK(has_message(&result, "err.s:2"));
 	zc_buf_free(&result.messages);
 	check_still_stale("err.o");
+
+	/* An output that cannot be written (its directory is missing) is an error of the run too: status 1 and the message. */
+	work_write("ok.s", source_two_bytes);
+	work_path(input_path, sizeof(input_path), "ok.s");
+	work_path(output_path, sizeof(output_path), "no-such-directory/out.o");
+	words[0] = "-o";
+	words[1] = output_path;
+	words[2] = input_path;
+	run_as(words, 3, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "no-such-directory/out.o: "));
+	zc_buf_free(&result.messages);
+	work_path(output_path, sizeof(output_path), "err.o");
 
 	/* A section with no flags given is only a warning: the object is written. */
 	work_write("warn.s", "\t.section .unflagged\n\t.byte 1\n");
@@ -729,6 +825,11 @@ test_main_target_option(void)
 
 	work_setup();
 	work_write("in.s", source_two_bytes);
+	work_write("tgt1.o", STALE_TEXT);
+	work_write("tgt2.o", STALE_TEXT);
+	work_write("tgt3.o", STALE_TEXT);
+	work_write("tgt4.o", STALE_TEXT);
+	work_write("tgt5.o", STALE_TEXT);
 	work_path(input_path, sizeof(input_path), "in.s");
 	work_path(output_one, sizeof(output_one), "tgt1.o");
 	work_path(output_two, sizeof(output_two), "tgt2.o");
@@ -802,6 +903,22 @@ test_main_target_option(void)
 	run_as(words, 4, NULL, &result);
 	CHECK_I64(result.status, 1);
 	CHECK(has_message(&result, "error:"));
+	zc_buf_free(&result.messages);
+	check_still_stale("tgt6.o");
+
+	/* The separate forms of the option choose the target too: the same x86_64 instruction fails for arm64. */
+	words[0] = "-target";
+	words[1] = "arm64";
+	words[2] = "-o";
+	words[3] = output_one;
+	words[4] = input_path;
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 1);
+	zc_buf_free(&result.messages);
+	check_still_stale("tgt6.o");
+	words[0] = "--target";
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 1);
 	zc_buf_free(&result.messages);
 	check_still_stale("tgt6.o");
 }

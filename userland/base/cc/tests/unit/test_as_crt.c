@@ -524,6 +524,62 @@ format_instruction(
 }
 
 /*
+ * Assembles source text for x86_64, writes the object under the working directory as name, and reads it back into obj.
+ * Returns 0, or -1 after a diagnostic.  The assembler must have said nothing: no error and no warning.
+ */
+static int
+assemble_text(
+	const char *source_name,
+	const char *text,
+	size_t length,
+	const char *name,
+	struct zc_obj *obj)
+{
+	struct zc_diag diag;
+	struct zc_buf image;
+	struct zc_obj built;
+	char object_path[PATH_MAX_TEST];
+	int status;
+	int error;
+
+	/* Assembles the text for x86_64. */
+	zc_diag_init(&diag, "test_as_crt", stderr);
+	zc_obj_init(&built, &zc_target_x86_64);
+	status = as_assemble(source_name, text, length, &zc_target_x86_64, &built, &diag);
+	CHECK_I64(status, 0);
+
+	/* Writes the ELF image of the object. */
+	zc_buf_init(&image);
+	if (status == 0) {
+		status = zc_elf_write_rel(&built, &image, &diag);
+		CHECK_I64(status, 0);
+	}
+	zc_obj_free(&built);
+	if (status != 0) {
+		zc_buf_free(&image);
+		return -1;
+	}
+
+	/* The assembler must have said nothing: no error and no warning. */
+	CHECK_U64(diag.error_count, 0);
+	CHECK_U64(diag.warning_count, 0);
+
+	/* Puts the image in a file for the ELF dump, and reads it back as an object. */
+	work_path(object_path, sizeof(object_path), name);
+	error = zc_file_write(object_path, image.data, image.length, 0644);
+	CHECK_I64(error, 0);
+	zc_obj_init(obj, NULL);
+	status = zc_elf_read(image.data, image.length, name, &zc_target_x86_64, obj, &diag);
+	CHECK_I64(status, 0);
+	zc_buf_free(&image);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the object is in the file and in obj. */
+	return 0;
+}
+
+/*
  * Preprocesses and assembles one file of the tree the way the tree's build does, writes the object under
  * the working directory as name, and reads it back into obj.  Returns 0, or -1 after a diagnostic.
  */
@@ -538,16 +594,12 @@ assemble_tree_file(
 	struct pp_state *pp;
 	struct zc_diag diag;
 	struct zc_buf text;
-	struct zc_buf image;
-	struct zc_obj built;
 	char *directory;
 	char *root;
 	char *path;
 	char *include_directory;
-	char object_path[PATH_MAX_TEST];
 	const char **entry;
 	int status;
-	int error;
 
 	/* The tree's root is five directories above this test's directory. */
 	directory = zc_path_dirname(__FILE__);
@@ -589,36 +641,9 @@ assemble_tree_file(
 		return -1;
 	}
 
-	/* Assembles the text for x86_64. */
-	zc_obj_init(&built, &zc_target_x86_64);
-	status = as_assemble(relative, (const char *)text.data, text.length, &zc_target_x86_64, &built, &diag);
-	CHECK_I64(status, 0);
+	/* Assembles the text for x86_64, writes the object and reads it back. */
+	status = assemble_text(relative, (const char *)text.data, text.length, name, obj);
 	zc_buf_free(&text);
-
-	/* Writes the ELF image of the object. */
-	zc_buf_init(&image);
-	if (status == 0) {
-		status = zc_elf_write_rel(&built, &image, &diag);
-		CHECK_I64(status, 0);
-	}
-	zc_obj_free(&built);
-	if (status != 0) {
-		zc_buf_free(&image);
-		return -1;
-	}
-
-	/* The assembler must have said nothing: no error and no warning. */
-	CHECK_U64(diag.error_count, 0);
-	CHECK_U64(diag.warning_count, 0);
-
-	/* Puts the image in a file for the ELF dump, and reads it back as an object. */
-	work_path(object_path, sizeof(object_path), name);
-	error = zc_file_write(object_path, image.data, image.length, 0644);
-	CHECK_I64(error, 0);
-	zc_obj_init(obj, NULL);
-	status = zc_elf_read(image.data, image.length, name, &zc_target_x86_64, obj, &diag);
-	CHECK_I64(status, 0);
-	zc_buf_free(&image);
 	if (status != 0)
 		return -1;
 
@@ -933,6 +958,67 @@ check_file(
 	zc_obj_free(&obj);
 }
 
+/*
+ * Checks the relocations of GOT references to symbols defined in the same object.
+ *
+ * A reference that goes through the GOT is made for the symbol itself, so the linker gives that symbol its
+ * slot; every other reference to a local symbol is rewritten against the section the symbol is in.  The offsets
+ * are those of the instructions in [SDM2] encodings: nop is 1 byte (at 0), movq r64,m64 is REX.W 8B /r with a
+ * RIP-relative disp32 (7 bytes, the disp32 from its fourth byte), movl is 8B /r (6 bytes, disp32 from the third),
+ * addq is REX.W 03 /r (7 bytes).
+ */
+static void
+test_got_local_symbol(void)
+{
+	static const char source[] =
+		"\t.text\n"
+		"loc:\n"
+		"\tnop\n"
+		"\tmovq loc@GOTPCREL(%rip), %rax\n"
+		"\tmovl loc@GOTPCREL(%rip), %eax\n"
+		"\taddq loc@GOTPCREL(%rip), %rax\n"
+		"\tmovq .Lt@GOTPCREL(%rip), %rax\n"
+		".Lt:\n"
+		"\tleaq dat+8(%rip), %rax\n"
+		"\t.data\n"
+		"\t.long 0\n"
+		"dat:\n"
+		"\t.long 1\n";
+	struct zc_obj obj;
+	struct zc_buf dump;
+	int status;
+	int dump_status;
+
+	/* Assembles the source and dumps the object with the independent reader. */
+	work_setup();
+	status = assemble_text("got.s", source, strlen(source), "got.o", &obj);
+	if (status != 0)
+		return;
+	dump_status = run_dump("got.o", &dump);
+	CHECK_I64(dump_status, 0);
+
+	/* The load of a local symbol through the GOT names the symbol, with the relocation the linker may relax. */
+	CHECK(dump_has(&dump, "reloc .rela.text offset=0x4 type=R_X86_64_REX_GOTPCRELX(42) symbol=\"loc\" addend=-4"));
+
+	/* The other forms name the symbol too, with the plain GOT relocation. */
+	CHECK(dump_has(&dump, "reloc .rela.text offset=0xa type=R_X86_64_GOTPCREL(9) symbol=\"loc\" addend=-4"));
+	CHECK(dump_has(&dump, "reloc .rela.text offset=0x11 type=R_X86_64_GOTPCREL(9) symbol=\"loc\" addend=-4"));
+
+	/* A label that is not a symbol of the table otherwise is kept in it, as a local symbol at its place, for the GOT reference. */
+	CHECK(dump_has(&dump, "reloc .rela.text offset=0x18 type=R_X86_64_REX_GOTPCRELX(42) symbol=\".Lt\" addend=-4"));
+	CHECK(dump_has(&dump, "\".Lt\" value=0x1c size=0 bind=LOCAL type=NOTYPE vis=DEFAULT shndx=1"));
+	CHECK(dump_has(&dump, "\"loc\" value=0x0 size=0 bind=LOCAL type=NOTYPE vis=DEFAULT shndx=1"));
+
+	/* A reference that does not use the GOT is still made against the section: dat is 4 bytes into .data, and the field is 4 bytes before the end of the instruction. */
+	CHECK(dump_has(&dump, "reloc .rela.text offset=0x1f type=R_X86_64_PC32(2) symbol=\".data\" addend=8"));
+
+	/* Those five are all the relocations. */
+	CHECK_U64(count_lines(&dump, "reloc ", NULL, NULL), 5);
+
+	zc_buf_free(&dump);
+	zc_obj_free(&obj);
+}
+
 /* Checks crt0 x86 64. */
 static void
 test_crt0_x86_64(void)
@@ -982,6 +1068,7 @@ main(void)
 	test_syscall_amd64();
 	test_entry_amd64();
 	test_tlsdesc_amd64();
+	test_got_local_symbol();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_crt");
