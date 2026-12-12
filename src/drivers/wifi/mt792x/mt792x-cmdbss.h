@@ -66,6 +66,10 @@ struct mt792x_dev_info {
  * band WLAN_BAND_*.  beacon_interval in TU, dtim_period beacons.
  * legacy_rates as in struct wlan_link_capabilities.  qos 1 when the access
  * point sent a WMM element.  he_bss_color 0 when HE is not used.
+ * tx_streams is the radio's transmit stream count and rx_chains its receive
+ * chain mask (3 for two chains), both from the NIC capabilities;
+ * he_tx_mcs_80/he_tx_mcs_160 are the radio's own HE transmit MCS-NSS maps
+ * (0xffff when unsupported).
  */
 struct mt792x_bss_info {
 	uint8_t active;
@@ -87,6 +91,10 @@ struct mt792x_bss_info {
 	uint16_t beacon_interval;
 	uint16_t legacy_rates;
 	uint8_t bssid[6];
+	uint8_t tx_streams;
+	uint8_t rx_chains;
+	uint16_t he_tx_mcs_80;
+	uint16_t he_tx_mcs_160;
 };
 
 /*
@@ -106,6 +114,9 @@ struct mt792x_sta_info {
 	uint8_t has_caps;
 	uint8_t group;
 	struct mt792x_sta_caps caps;
+	uint8_t rcpi;			/* initial signal, 2 * dBm + 220 */
+	uint8_t reserved;
+	uint16_t basic_rates;		/* the BSS's basic rates, as legacy_rates */
 };
 
 /* One CCMP key for a station record (add = 0 removes the record's key). */
@@ -151,8 +162,8 @@ int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
 
 /*
  * The BSS information command: the BASIC TLV always; with connected = 1
- * also RLM (channel and width), QoS, RATE and, when he, HE_BASIC and
- * BSS_COLOR.  Connac3 always adds the MLD TLV with "no MLD" values
+ * also RLM (channel and width), QoS, RATE (connac3 only) and, when he,
+ * HE_BASIC and BSS_COLOR.  Connac3 always adds the MLD TLV with "no MLD" values
  * that the firmware requires even without multi-link operation.
  */
 int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
