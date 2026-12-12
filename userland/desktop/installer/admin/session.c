@@ -23,6 +23,7 @@
 #include "session.h"
 
 #include "payload.h"
+#include "pkgcache.h"
 #include "probe.h"
 #include "release.h"
 #include "target.h"
@@ -103,10 +104,14 @@
 /*
  * The room the default packages take besides the units.  The index does
  * not carry the size of a package; Chromium, the default, is about 420 MiB
- * installed, and its package file stays in /var/pkg/cache of the new root
- * (about 200 MiB) with the packages it needs.
+ * installed.  The files pkg downloaded are removed from /var/pkg/cache of
+ * the new root once the packages are installed, but they are there while
+ * pkg works, and the allowance keeps a margin over the installed size.
  */
-#define SESSION_PACKAGES_BYTES	(768ULL << 20)
+#define SESSION_PACKAGES_BYTES	(512ULL << 20)
+
+/* The new root's package cache, which holds what pkg downloaded. */
+#define SESSION_PACKAGES_CACHE	SESSION_TARGET "/var/pkg/cache"
 
 /* The seconds the packages' installation may take (it downloads them), and the longest line of pkg's output kept. */
 #define SESSION_PACKAGES_SECONDS	7200U
@@ -2789,6 +2794,7 @@ session_install_packages(
 {
 	char *argument[SESSION_ARGUMENTS_MAX];
 	char names[RELEASE_PACKAGES_MAX];
+	unsigned removed;
 	pid_t child;
 	int output;
 	int status;
@@ -2838,6 +2844,13 @@ session_install_packages(
 			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "pkg failed (status %d): %s", status, installation->output_line);
 		return EIO;
 	}
+
+	/* Removes what pkg downloaded; a failure of it is logged and does not fail the installation. */
+	error = pkgcache_clean(SESSION_PACKAGES_CACHE, &removed);
+	if (error != 0)
+		syslog(LOG_WARNING, "the package cache was not fully cleaned (%u files removed): %s", removed, strerror(error));
+	else
+		syslog(LOG_INFO, "the package cache was cleaned (%u files removed)", removed);
 
 	/* Cancelled: taken at the end of the step. */
 	canceled = session_look_for_cancel(installation->session);

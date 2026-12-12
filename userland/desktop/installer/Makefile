@@ -23,6 +23,7 @@ INSTALLER_HELPER_SOURCES := \
 	userland/desktop/installer/admin/index.c \
 	userland/desktop/installer/admin/release.c \
 	userland/desktop/installer/admin/payload.c \
+	userland/desktop/installer/admin/pkgcache.c \
 	userland/desktop/installer/admin/unpack.c \
 	userland/desktop/installer/admin/plan.c \
 	userland/desktop/installer/admin/target.c \

@@ -97,12 +97,12 @@
 /*
  * The longest list of default packages, and the room they take on the
  * root besides the units: Chromium, the default, is about 420 MiB
- * installed, and its package file stays in the new root's package cache
- * (about 200 MiB) with the packages it needs.  The helper keeps the same
- * allowance (SESSION_PACKAGES_BYTES).
+ * installed.  The files pkg downloads are removed from the new root's
+ * package cache when the packages are installed, and the allowance keeps a
+ * margin.  The helper keeps the same allowance (SESSION_PACKAGES_BYTES).
  */
 #define INST_PACKAGES_MAX	256U
-#define INST_PACKAGES_BYTES	(768ULL * INST_MIB)
+#define INST_PACKAGES_BYTES	(512ULL * INST_MIB)
 
 /* The screens, in the order of the wizard (S1a between S1 and S2, S7a between S7 and S8). */
 enum inst_screen {

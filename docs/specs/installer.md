@@ -126,6 +126,14 @@ The packages are downloaded from the package store named by `/etc/pkg.conf` of
 the new system (the public store when it names none). The installer
 therefore needs the network for this, as it does for the release.
 
+`pkg` keeps what it downloads (the `INDEX` and each package file) in the new
+root's `/var/pkg/cache/ARCH/`. When `pkg` has succeeded, the helper unlinks the
+regular files directly in each directory of `/var/pkg/cache` (the directories
+stay), so the new system does not carry the downloaded files, a package file
+such as Chromium's being about 200 MiB. The cleaning is bounded (at most 16
+directories and 1024 names in each) and does not follow symbolic links. A
+failure of it is logged and does not fail the installation.
+
 ## 3. The installer screens
 
 The installer reads and writes nothing on a disk itself; everything goes
@@ -168,12 +176,13 @@ Rules the screens apply (the helper checks them again, section 4.3):
   reload the table. After any write the screens show the table read back, and
   earlier Root, Swap and Confirm choices are cleared.
 - **Root size.** At least 1.1 times the unpacked size of the chosen units,
-  plus the swap file, plus 1 GiB, plus 768 MiB when the default packages are
+  plus the swap file, plus 1 GiB, plus 512 MiB when the default packages are
   installed, and enough inodes for 1.2 times the units' file count, as
-  `mkfs -t ufs --profile=native --check-size` reports. The 768 MiB is a fixed
+  `mkfs -t ufs --profile=native --check-size` reports. The 512 MiB is a fixed
   allowance, because the package index carries no installed size: Chromium is
-  about 420 MiB installed, and its package file (about 200 MiB) stays in the
-  new root's `/var/pkg/cache` with the packages it needs. The Disk and Root
+  about 420 MiB installed, which the allowance covers with a margin. The
+  downloaded files in the new root's `/var/pkg/cache` are removed when the
+  packages are installed (2.5). The Disk and Root
   screens count the smallest installation, without the packages; the Install
   screen counts them while their switch is on, so a root too small for them is
   refused there and the switch can be turned off.
@@ -311,7 +320,7 @@ are built from the identity just read, not from a child's output.
 | 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` a new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
 | 5 | `mount` | mount the root on `/run/installer-helper/target`, `nosuid`, `nodev` |
 | 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel and logo into `/boot`, checked against the index |
-| 7 | `packages` | the default packages (2.5): `/usr/sbin/pkg -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log; nothing to do when there are none or the person switched them off |
+| 7 | `packages` | the default packages (2.5): `/usr/sbin/pkg -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log, then the downloaded files in the new root's `/var/pkg/cache` removed (2.5); nothing to do when there are none or the person switched them off |
 | 8 | `settings` | accounts, hostname, swap file, sshd, records |
 | 9 | `sync` | unmount and synchronize the root |
 | 10 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
