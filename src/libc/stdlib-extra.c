@@ -23,7 +23,15 @@
 #include <unistd.h>
 extern pid_t waitpid(pid_t, int *, int);
 
-#define EXIT_HANDLER_MAX 64
+/*
+ * How many handlers a list holds before it first needs the heap.
+ *
+ * C and POSIX require room for at least 32 atexit() registrations and allow
+ * more; a list has no upper bound, but its first block is static so that a
+ * small program, or one that registers before its heap is usable, never
+ * allocates for its handlers.
+ */
+#define EXIT_HANDLER_FIRST_BLOCK 64
 
 /*
  * An exit handler is either a plain atexit function or the C++ ABI's form,
@@ -41,14 +49,66 @@ struct exit_handler {
 	void *owner;
 };
 
-static struct exit_handler exit_handlers[EXIT_HANDLER_MAX];
-static void (*quick_handlers[EXIT_HANDLER_MAX])(void);
-static size_t exit_handler_count, quick_handler_count;
+/*
+ * One list of handlers, oldest first, that grows without a limit.
+ *
+ * It starts in its static first block.  When a registration finds it full,
+ * the entries move to a heap block twice the size, and each later doubling
+ * frees the heap block it leaves.  A list never shrinks, so the room left
+ * by handlers already run is reused.  The handler lock protects every
+ * field.
+ */
+struct exit_handler_list {
+	struct exit_handler *entries;
+	size_t count;
+	size_t capacity;
+	struct exit_handler *first_block;
+};
+
+/*
+ * The first blocks of the two lists.
+ *
+ * They are the lists' storage until the first doubling, and stay unused
+ * afterwards; they are never freed.
+ */
+static struct exit_handler exit_handler_block[EXIT_HANDLER_FIRST_BLOCK];
+static struct exit_handler quick_handler_block[EXIT_HANDLER_FIRST_BLOCK];
+
+/*
+ * The handlers exit() runs: atexit() and __cxa_atexit() registrations not
+ * yet run, which __cxa_finalize() also runs early for one object.
+ */
+static struct exit_handler_list exit_handlers = {
+	exit_handler_block,
+	0,
+	EXIT_HANDLER_FIRST_BLOCK,
+	exit_handler_block
+};
+
+/*
+ * The handlers quick_exit() runs: at_quick_exit() registrations, all of
+ * the plain form and owned by no object.
+ */
+static struct exit_handler_list quick_handlers = {
+	quick_handler_block,
+	0,
+	EXIT_HANDLER_FIRST_BLOCK,
+	quick_handler_block
+};
+
+/*
+ * The lock over both handler lists.
+ *
+ * It is held only to change a list, never while a handler runs or while
+ * memory is allocated or freed, so a handler may register or finalize
+ * others.  Zero means nobody holds it.
+ */
 static volatile uint32_t handler_lock;
 
 static void *exit_handler_owner(const void *address);
-static int exit_handler_add(const struct exit_handler *handler);
-static int exit_handler_take(void *owner, struct exit_handler *handler);
+static int exit_handler_add(struct exit_handler_list *list, const struct exit_handler *handler);
+static int exit_handler_take(struct exit_handler_list *list, void *owner, struct exit_handler *handler);
+static void exit_handler_run(const struct exit_handler *handler);
 
 static void lock_handlers(void)
 { while (__atomic_exchange_n(&handler_lock, 1U, __ATOMIC_ACQUIRE) != 0) ; }
@@ -82,10 +142,14 @@ atexit(
 	handler.owner = exit_handler_owner((const void *)fn);
 
 	/* Records it after every earlier registration. */
-	error = exit_handler_add(&handler);
+	error = exit_handler_add(&exit_handlers, &handler);
 
-	/* Reports whether there was room. */
-	return error;
+	/* Reports that there was no memory to record it. */
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: exit() or the object's unloading will run it. */
+	return 0;
 }
 
 /*
@@ -121,10 +185,14 @@ __cxa_atexit(
 		handler.owner = exit_handler_owner((const void *)destructor);
 
 	/* Records it after every earlier registration. */
-	error = exit_handler_add(&handler);
+	error = exit_handler_add(&exit_handlers, &handler);
 
-	/* Reports whether there was room. */
-	return error;
+	/* Reports that there was no memory to record it. */
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: exit() or the object's unloading will run it. */
+	return 0;
 }
 
 /*
@@ -133,7 +201,8 @@ __cxa_atexit(
  * The dynamic loader calls it with an object's handle before it unloads
  * the object.  The handlers run newest first; each is taken out of the list
  * before it is called, so it runs once even if it exits or the object is
- * closed again, and a handler may register or finalize others.
+ * closed again, and a handler may register or finalize others.  A handler
+ * registered while this runs joins the list and is run in its turn.
  */
 void
 __cxa_finalize(
@@ -144,17 +213,106 @@ __cxa_finalize(
 
 	/* Runs the object's handlers until none of them is left. */
 	for (;;) {
-		taken = exit_handler_take(handle, &handler);
+		taken = exit_handler_take(&exit_handlers, handle, &handler);
 		if (!taken)
 			return;
 
-		/* Runs whichever form this registration was. */
-		if (handler.with_argument != NULL) {
-			handler.with_argument(handler.argument);
-		} else {
-			handler.plain();
-		}
+		/* Runs it after it has left the list, so it runs only once. */
+		exit_handler_run(&handler);
 	}
+}
+
+/*
+ * Registers a function for quick_exit() to run.
+ *
+ * These handlers are separate from the atexit() ones: exit() does not run
+ * them, and quick_exit() runs only them, newest first.
+ */
+int
+at_quick_exit(
+	void (*fn)(void))
+{
+	struct exit_handler handler;
+	int error;
+
+	/* Rejects a registration with nothing to run. */
+	if (fn == NULL)
+		return -1;
+
+	/* Describes the plain form; nothing unloads these early. */
+	handler.plain = fn;
+	handler.with_argument = NULL;
+	handler.argument = NULL;
+	handler.owner = NULL;
+
+	/* Records it after every earlier quick-exit registration. */
+	error = exit_handler_add(&quick_handlers, &handler);
+
+	/* Reports that there was no memory to record it. */
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: quick_exit() will run it. */
+	return 0;
+}
+
+/*
+ * Runs every exit handler left, newest first, as exit() does.
+ */
+void
+__libc_run_exit_handlers(
+	void)
+{
+	/* Runs the handlers of every object. */
+	__cxa_finalize(NULL);
+}
+
+/*
+ * Runs every quick-exit handler left, newest first, as quick_exit() does.
+ *
+ * Each is taken out of the list before it is called, as for exit().
+ */
+void
+__libc_run_quick_exit_handlers(
+	void)
+{
+	struct exit_handler handler;
+	int taken;
+
+	/* Runs the newest handler until none is left. */
+	for (;;) {
+		taken = exit_handler_take(&quick_handlers, NULL, &handler);
+		if (!taken)
+			return;
+
+		/* Runs it after it has left the list, so it runs only once. */
+		exit_handler_run(&handler);
+	}
+}
+
+/*
+ * Ends the process at once, running no handler and flushing no stream.
+ */
+void
+_Exit(
+	int status)
+{
+	/* Leaves through the system call, as the C standard's _Exit() does. */
+	_exit(status);
+}
+
+/*
+ * Runs the quick-exit handlers and ends the process without the exit ones.
+ */
+void
+quick_exit(
+	int status)
+{
+	/* Runs the at_quick_exit() registrations, newest first. */
+	__libc_run_quick_exit_handlers();
+
+	/* Ends the process without running the atexit() handlers. */
+	_Exit(status);
 }
 
 /* Finds the handle of the object an address lies in, NULL without one. */
@@ -180,35 +338,94 @@ exit_handler_owner(
 #endif
 }
 
-/* Appends one handler to the list; -1 when the list is full. */
+/*
+ * Appends one handler to a list, doubling the list when it is full; -1
+ * only when the larger block cannot be allocated.
+ */
 static int
 exit_handler_add(
+	struct exit_handler_list *list,
 	const struct exit_handler *handler)
 {
-	int error;
+	struct exit_handler *block;
+	struct exit_handler *old_block;
+	size_t capacity;
+	size_t index;
+	int appended;
 
-	/* Appends the handler, if there is room. */
-	lock_handlers();
+	/* Tries until the handler is appended or no memory is left. */
+	for (;;) {
+		/* Appends the handler while there is room, else notes the size. */
+		lock_handlers();
 
-	error = -1;
-	if (exit_handler_count < EXIT_HANDLER_MAX) {
-		exit_handlers[exit_handler_count] = *handler;
-		exit_handler_count++;
-		error = 0;
+		/* Room left in the list takes the handler after the newest. */
+		appended = 0;
+		capacity = list->capacity;
+		if (list->count < list->capacity) {
+			list->entries[list->count] = *handler;
+			list->count++;
+			appended = 1;
+		}
+
+		unlock_handlers();
+
+		/* Succeeded at once: the list had room. */
+		if (appended)
+			return 0;
+
+		/* Refuses a doubling whose byte count would not fit a size_t. */
+		if (capacity > SIZE_MAX / 2U / sizeof(struct exit_handler))
+			return -1;
+
+		/*
+		 * Allocates the doubled block without the lock, which a handler
+		 * registered from inside the allocator would otherwise wait on
+		 * forever.
+		 */
+		block = malloc(capacity * 2U * sizeof(struct exit_handler));
+		if (block == NULL)
+			return -1;
+
+		/*
+		 * Moves the list into the new block, unless another registration
+		 * doubled it while the lock was free; the loop then retries in
+		 * the list as it now is.
+		 */
+		lock_handlers();
+
+		/* The list still has the size this block was allocated for. */
+		old_block = NULL;
+		if (list->capacity == capacity) {
+			/* Copies the handlers, oldest first, to the new block. */
+			for (index = 0; index < list->count; index++)
+				block[index] = list->entries[index];
+
+			/* The list lives in the new block from here on. */
+			old_block = list->entries;
+			list->entries = block;
+			list->capacity = capacity * 2U;
+			block = NULL;
+		}
+
+		unlock_handlers();
+
+		/* Gives back the block another registration made unnecessary. */
+		if (block != NULL)
+			free(block);
+
+		/* Frees the heap block the list left; the static one stays. */
+		if (old_block != NULL && old_block != list->first_block)
+			free(old_block);
 	}
-
-	unlock_handlers();
-
-	/* Reports whether it was added. */
-	return error;
 }
 
 /*
  * Takes the newest handler of an owner, or of any owner when it is NULL,
- * out of the list.  Reports whether there was one.
+ * out of a list.  Reports whether there was one.
  */
 static int
 exit_handler_take(
+	struct exit_handler_list *list,
 	void *owner,
 	struct exit_handler *handler)
 {
@@ -218,17 +435,20 @@ exit_handler_take(
 	/* Finds the newest match and closes its gap, keeping the order. */
 	lock_handlers();
 
+	/* Walks from the newest handler towards the oldest. */
 	taken = 0;
-	for (index = exit_handler_count; index > 0; index--) {
+	for (index = list->count; index > 0; index--) {
 		/* Skips a handler of another object. */
-		if (owner != NULL && exit_handlers[index - 1U].owner != owner)
+		if (owner != NULL && list->entries[index - 1U].owner != owner)
 			continue;
 
 		/* Takes this one and moves the newer ones down over it. */
-		*handler = exit_handlers[index - 1U];
-		for (; index < exit_handler_count; index++)
-			exit_handlers[index - 1U] = exit_handlers[index];
-		exit_handler_count--;
+		*handler = list->entries[index - 1U];
+		for (; index < list->count; index++)
+			list->entries[index - 1U] = list->entries[index];
+
+		/* The handler has left the list, so nothing runs it again. */
+		list->count--;
 		taken = 1;
 		break;
 	}
@@ -239,30 +459,18 @@ exit_handler_take(
 	return taken;
 }
 
-int at_quick_exit(void (*fn)(void))
+/* Calls a handler taken out of its list, in whichever form it was given. */
+static void
+exit_handler_run(
+	const struct exit_handler *handler)
 {
-	if (fn == NULL) return -1;
-	lock_handlers();
-	if (quick_handler_count == EXIT_HANDLER_MAX) { unlock_handlers(); return -1; }
-	quick_handlers[quick_handler_count++] = fn;
-	unlock_handlers(); return 0;
+	/* Passes the C++ form its object; the plain form takes nothing. */
+	if (handler->with_argument != NULL) {
+		handler->with_argument(handler->argument);
+	} else {
+		handler->plain();
+	}
 }
-/*
- * Runs every exit handler left, newest first, as exit() does.
- */
-void
-__libc_run_exit_handlers(
-	void)
-{
-	/* Runs the handlers of every object. */
-	__cxa_finalize(NULL);
-}
-
-void __libc_run_quick_exit_handlers(void)
-{ for (;;) { void (*fn)(void); lock_handlers(); if (!quick_handler_count) { unlock_handlers(); return; } fn = quick_handlers[--quick_handler_count]; unlock_handlers(); fn(); } }
-void _Exit(int status) { _exit(status); }
-void quick_exit(int status)
-{ __libc_run_quick_exit_handlers(); _Exit(status); }
 
 void *aligned_alloc(size_t alignment, size_t size)
 {
