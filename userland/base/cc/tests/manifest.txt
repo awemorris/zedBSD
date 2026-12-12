@@ -221,6 +221,8 @@ tests/elfdump.c
 tests/gen-expr.c
 tests/header-sweep-c89-skip.txt
 tests/header-sweep.sh
+tests/i386dec.c
+tests/i386dec.h
 tests/ir/arith.ir
 tests/ir/atomics.ir
 tests/ir/calls.ir
@@ -285,6 +287,7 @@ tests/unit/test_fe_tok.c
 tests/unit/test_fe_type.c
 tests/unit/test_gen_expr.c
 tests/unit/test_i386_abi.c
+tests/unit/test_i386_dec.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c
