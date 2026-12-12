@@ -329,6 +329,8 @@ static const struct dec_vector alternative_vectors[] = {
 	{ "34 01", "xorb $1, %al", "XOR AL,imm8 = 34 ib" },
 	{ "2C 01", "subb $1, %al", "SUB AL,imm8 = 2C ib" },
 	{ "A8 01", "testb $1, %al", "TEST AL,imm8 = A8 ib" },
+	{ "66 A9 34 12", "testw $4660, %ax", "66 A9 iw" },
+	{ "48 A9 00 01 00 00", "testq $256, %rax", "REX.W A9 id" },
 	{ "74 05", "je rel(5)", "Jcc rel8 = 70+cc cb" },
 	{ "7F FE", "jg rel(-2)", "cc 1111 is G" },
 	{ "EB FE", "jmp rel(-2)", "JMP rel8 = EB cb" },
@@ -716,6 +718,9 @@ test_dec_prefixes(void)
 	check_refused("F0 39 03");
 	check_refused("F0 48 8B 03");
 	check_refused("F0 90");
+	check_refused("F0 F7 13");
+	check_refused("F0 F7 1B");
+	check_refused("F0 F6 1B");
 	check_refused("F0 8D 03");
 
 	/* A segment prefix needs a memory operand. */
