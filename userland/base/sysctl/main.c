@@ -996,6 +996,12 @@ show_tcpstats(
 			       (unsigned long long)entry->fastopen_fallbacks);
 		}
 
+		/* The offloads' counts, from a kernel that keeps them (version 4). */
+		if ((entry->features & TCP_STATS_HAVE_OFFLOAD) != 0) {
+			printf(" tso_frames=%llu gro_merges=%llu", (unsigned long long)entry->tso_frames,
+			       (unsigned long long)entry->gro_merges);
+		}
+
 		/* BBR's state and model, for a connection under BBR (version 4). */
 		if ((entry->features & TCP_STATS_HAVE_BBR) != 0) {
 			printf(" bbr_state=%u bbr_bandwidth=%llu bbr_min_rtt_us=%u", entry->bbr_state,

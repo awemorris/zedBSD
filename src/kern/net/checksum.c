@@ -112,7 +112,7 @@ net_checksum_pseudo_partial(
  * for a device or a frame that cannot: the IPv4 header's and the TCP
  * segment's, whose field holds the pseudo-header's partial sum.  The
  * packet's l3_offset names the IPv4 header.  A packet that left none is
- * not changed.
+ * not changed, nor is a TSO packet (PACKET_BUF_TX_TSO).
  */
 void
 packet_buf_checksum_finish(
@@ -124,8 +124,12 @@ packet_buf_checksum_finish(
 	size_t header_length;
 	size_t total;
 
-	/* Nothing was left to the device. */
-	if (packet == NULL || (packet->flags & (PACKET_BUF_TX_CSUM_TCP | PACKET_BUF_TX_CSUM_IPV4)) == 0)
+	/*
+	 * Nothing was left to the device, or the packet is a TSO packet,
+	 * whose segments only its device makes (it is left as it is).
+	 */
+	if (packet == NULL || (packet->flags & (PACKET_BUF_TX_CSUM_TCP | PACKET_BUF_TX_CSUM_IPV4)) == 0 ||
+	    (packet->flags & PACKET_BUF_TX_TSO) != 0)
 		return;
 	packet->flags &= ~(PACKET_BUF_TX_CSUM_TCP | PACKET_BUF_TX_CSUM_IPV4);
 	if (packet->l3_offset == PACKET_OFFSET_NONE)
