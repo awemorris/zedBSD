@@ -1358,6 +1358,7 @@ static void tcp_child_addresses(struct tcp_endpoint *child, const struct tcp_end
 static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 static int tcp_segment_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
+static int tcp_gro_split_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp6_route(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source);
 static int tcp6_route_cached(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source, struct ipv6_way *way);
 static void tcp6_route_remember(struct tcp_endpoint *endpoint, struct net_device *device, unsigned long generation);
@@ -14280,11 +14281,65 @@ tcp_input(
 	addresses.family = AF_INET;
 	addresses.source = source;
 	addresses.destination = destination;
-	error = tcp_segment_input(packet, &addresses);
+	if (packet->gro_next != NULL)
+		error = tcp_gro_split_input(packet, &addresses);
+	else
+		error = tcp_segment_input(packet, &addresses);
 	if (error != 0)
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Takes a packet GRO merged apart and hands each segment on in order, as
+ * they came: the head with its own payload, then each merged one with its
+ * own TCP header put back in front of its payload (GRO left it in place,
+ * and it is as long as the head's).  Reports the first segment's failure.
+ */
+static int
+tcp_gro_split_input(
+	struct packet_buf *packet,
+	const struct tcp_segment_addresses *addresses)
+{
+	const struct tcp_wire *tcp;
+	struct packet_buf *segment;
+	struct packet_buf *following;
+	size_t header_length;
+	void *pushed;
+	int first_error;
+	int error;
+
+	/* The head goes first, alone. */
+	tcp = (const struct tcp_wire *)packet->data;
+	header_length = (size_t)(tcp->data_offset >> 4) * 4U;
+	following = packet->gro_next;
+	packet->gro_next = NULL;
+	packet->gro_segs = 0;
+	first_error = tcp_segment_input(packet, addresses);
+
+	/* Then each merged segment, its header back on. */
+	while (following != NULL) {
+		segment = following;
+		following = segment->gro_next;
+		segment->gro_next = NULL;
+		pushed = packet_buf_push(segment, header_length);
+		if (pushed == NULL) {
+			packet_buf_free(segment);
+			continue;
+		}
+
+		error = tcp_segment_input(segment, addresses);
+		if (first_error == 0)
+			first_error = error;
+	}
+
+	/* Reports what the first failing segment met. */
+	if (first_error != 0)
+		return first_error;
+
+	/* Succeeded: every segment taken. */
 	return 0;
 }
 

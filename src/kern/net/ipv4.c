@@ -14,6 +14,14 @@
  * leaves the packet with ARP, which holds it until the next hop answers.
  * Input validates the header, keeps only packets for a local or broadcast
  * address, and dispatches by protocol.
+ *
+ * Before a TCP segment goes to TCP, input merges onto it the segments of
+ * the same flow that follow it in the network worker's input queue (GRO):
+ * only frames that have already arrived, so nothing waits.  The merged
+ * ones hang from the head's gro_next with their payload exposed, the
+ * head's IP length counts them all, and TCP takes them as one or apart.
+ * A segment merges only when nothing TCP reads differs from the head's but
+ * its sequence number, length and a final PSH (ipv4_gro_follows).
  */
 
 #include "kern/net/ethernet.h"
@@ -33,9 +41,39 @@
 #define IPV4_TOTAL_LENGTH_MAX 65535U
 #define IPV4_PROTOCOL_MAX 8U
 
+/*
+ * GRO: the most segments one merged packet stands for, the TCP flags it
+ * looks at (a head carries ACK and at most ECE and CWR besides, a merged
+ * segment the same or that and PSH, which ends the packet), and the one
+ * option layout it merges, NOP, NOP and timestamps.
+ *
+ * Values referenced: RFC 9293 section 3.1 (the flags); RFC 7323 appendix A
+ * (the timestamps option's layout).
+ */
+#define IPV4_GRO_SEGMENTS_MAX 64U
+#define IPV4_GRO_TCP_PSH 0x08U
+#define IPV4_GRO_TCP_ACK 0x10U
+#define IPV4_GRO_TCP_ECE 0x40U
+#define IPV4_GRO_TCP_CWR 0x80U
+#define IPV4_GRO_TCP_HEADER_MIN 20U
+#define IPV4_GRO_TCP_HEADER_TIMESTAMPS 32U
+
 struct ipv4_protocol_entry {
 	uint8_t protocol;
 	ipv4_input_fn input;
+};
+
+/*
+ * The flow GRO merges onto a received TCP segment: the head's IPv4 and TCP
+ * headers, which a following segment must match, the sequence number it
+ * must start at, and the IP length of the packet merged so far.
+ */
+struct ipv4_gro_flow {
+	const struct ipv4_wire *ip;
+	const struct tcp_wire *tcp;
+	size_t tcp_header_length;
+	uint32_t next_sequence;
+	size_t total;
 };
 
 static struct ipv4_protocol_entry protocols[IPV4_PROTOCOL_MAX];
@@ -45,6 +83,10 @@ static uint16_t next_identification;
 static int ipv4_output_common(struct net_device *device, uint32_t destination, uint8_t protocol, uint32_t source, int source_given, int wait_for_neighbor, struct packet_buf *packet);
 static int ipv4_input(struct packet_buf *packet);
 static int ipv4_accepts_destination(struct net_device *device, uint32_t destination);
+static size_t ipv4_gro(struct packet_buf *packet, size_t total);
+static int ipv4_gro_head(struct packet_buf *packet, size_t total, struct ipv4_gro_flow *flow);
+static int ipv4_gro_options(const struct tcp_wire *tcp, size_t header_length);
+static int ipv4_gro_follows(const uint8_t *network, size_t length, uint32_t packet_flags, void *context);
 static void ipv4_header_checksum(struct net_device *device, struct packet_buf *packet, struct ipv4_wire *header);
 
 /*
@@ -525,6 +567,7 @@ ipv4_input(
 	uint16_t total;
 	uint16_t fragment;
 	size_t header_length;
+	size_t merged_total;
 	unsigned index;
 	int error;
 
@@ -577,7 +620,17 @@ ipv4_input(
 		}
 	}
 
-	/* Trims the frame padding and strips the header. */
+	/*
+	 * Merges onto a TCP segment the ones of its flow that follow it in the
+	 * input queue.  The IP length the protocol sees counts them; the head
+	 * itself keeps its own datagram's length.
+	 */
+	merged_total = total;
+	if (header->protocol == IPPROTO_TCP)
+		merged_total = ipv4_gro(packet, total);
+	packet->l3_length = (uint16_t)merged_total;
+
+	/* Trims the frame padding off the head's own datagram and strips the header. */
 	if (packet_buf_trim(packet, total) != 0 ||
 	    packet_buf_pull(packet, header_length) == NULL) {
 		packet_buf_free(packet);
@@ -642,5 +695,320 @@ ipv4_accepts_destination(
 		return 0;
 
 	/* Succeeded: the packet is for this host. */
+	return 1;
+}
+
+/*
+ * Merges onto a received TCP segment the segments of its flow that follow
+ * it in the input queue, and reports the IP length of the whole.
+ *
+ * packet is at its IPv4 header, which input found valid, for this host,
+ * and total bytes long.  A segment the head's rules refuse is left alone
+ * (total).  Each merged segment has its IPv4 and TCP checksums checked, or
+ * checked by the device, and is left at its payload with its own headers
+ * in front of it, so that TCP can put it back as it came.  With at least
+ * one merged, the head's IP header carries the whole length (and a
+ * checksum for it), both checksums count as checked, and gro_segs says
+ * how many segments the packet stands for.
+ */
+static size_t
+ipv4_gro(
+	struct packet_buf *packet,
+	size_t total)
+{
+	struct ipv4_gro_flow flow;
+	struct ipv4_wire *ip;
+	const struct ipv4_wire *merged_ip;
+	const struct tcp_wire *merged_tcp;
+	struct packet_buf *tail;
+	struct packet_buf *merged;
+	unsigned segments;
+	size_t payload;
+	uint16_t checksum;
+	uint8_t merged_flags;
+	int eligible;
+	void *pulled;
+
+	/* A segment that may not head a merge is left as it came. */
+	eligible = ipv4_gro_head(packet, total, &flow);
+	if (!eligible)
+		return total;
+
+	/* Takes the following segments of the flow, in order, up to the limits or a PSH. */
+	tail = packet;
+	segments = 1;
+	while (segments < IPV4_GRO_SEGMENTS_MAX) {
+		merged = ethernet_input_take_following(packet, ipv4_gro_follows, &flow);
+		if (merged == NULL)
+			break;
+
+		/* Its own TCP checksum, unless the device found it right; a corrupt one is dropped as TCP would. */
+		merged_ip = (const struct ipv4_wire *)merged->data;
+		checksum = 0;
+		if ((merged->flags & PACKET_BUF_RX_CSUM_L4) == 0) {
+			checksum = net_checksum_pseudo(wire_get32(merged_ip->source),
+						       wire_get32(merged_ip->destination),
+						       IPPROTO_TCP,
+						       merged->data + IPV4_HEADER_MIN,
+						       merged->length - IPV4_HEADER_MIN);
+		}
+		if (checksum != 0) {
+			packet_buf_free(merged);
+			break;
+		}
+
+		/* What IP input would record on it, its headers kept in front of its payload. */
+		merged_tcp = (const struct tcp_wire *)(merged->data + IPV4_HEADER_MIN);
+		merged_flags = merged_tcp->flags;
+		merged->l3_length = (uint16_t)merged->length;
+		merged->ecn = (uint8_t)(merged_ip->tos & PACKET_BUF_ECN_MASK);
+		merged->flags |= PACKET_BUF_RX_CSUM_IPV4 | PACKET_BUF_RX_CSUM_L4;
+		payload = merged->length - IPV4_HEADER_MIN - flow.tcp_header_length;
+		pulled = packet_buf_pull(merged, IPV4_HEADER_MIN);
+		if (pulled == NULL) {
+			packet_buf_free(merged);
+			break;
+		}
+
+		merged->l4_offset = (uint16_t)(merged->data - merged->storage);
+		pulled = packet_buf_pull(merged, flow.tcp_header_length);
+		if (pulled == NULL) {
+			packet_buf_free(merged);
+			break;
+		}
+
+		/* Hangs it after the last one; the next must start where its payload ends. */
+		tail->gro_next = merged;
+		tail = merged;
+		segments++;
+		flow.next_sequence += (uint32_t)payload;
+		flow.total += payload;
+
+		/* A PSH ends the packet. */
+		if ((merged_flags & IPV4_GRO_TCP_PSH) != 0)
+			break;
+	}
+
+	/* Nothing followed. */
+	if (segments == 1)
+		return total;
+
+	/* The head now stands for the whole, as one valid datagram. */
+	ip = (struct ipv4_wire *)packet->data;
+	wire_put16(ip->total_length, (uint16_t)flow.total);
+	wire_put16(ip->checksum, 0);
+	checksum = net_checksum(ip, IPV4_HEADER_MIN);
+	wire_put16(ip->checksum, checksum);
+	packet->flags |= PACKET_BUF_RX_CSUM_IPV4 | PACKET_BUF_RX_CSUM_L4;
+	packet->gro_segs = (uint16_t)segments;
+
+	/* Succeeded: the IP length of the merged packet. */
+	return flow.total;
+}
+
+/*
+ * Tests whether a received TCP segment may head a merge, and records its
+ * flow.  It may when it is not shared, did not come round the loopback, has
+ * no IPv4 options and no frame padding, carries payload, its flags are ACK
+ * with at most ECE and CWR, its options at most timestamps, and its TCP
+ * checksum holds (checked here unless the device did, and marked so that
+ * TCP does not check it again).
+ */
+static int
+ipv4_gro_head(
+	struct packet_buf *packet,
+	size_t total,
+	struct ipv4_gro_flow *flow)
+{
+	const struct ipv4_wire *ip;
+	const struct tcp_wire *tcp;
+	size_t header_length;
+	unsigned references;
+	unsigned device_flags;
+	uint16_t checksum;
+	uint8_t flags;
+	int options;
+
+	/* A shared packet, or one the loopback turned round, is not this host's to rewrite. */
+	references = refcount_load(&packet->refcount);
+	if (references != 1U)
+		return 0;
+	device_flags = net_device_flags_get(packet->device);
+	if ((device_flags & NET_DEVICE_LOOPBACK) != 0)
+		return 0;
+
+	/* No IPv4 options, and the frame exactly the datagram. */
+	ip = (const struct ipv4_wire *)packet->data;
+	if (ip->version_ihl != 0x45U || packet->length != total)
+		return 0;
+
+	/* A whole TCP header with payload after it. */
+	if (total < IPV4_HEADER_MIN + IPV4_GRO_TCP_HEADER_MIN)
+		return 0;
+	tcp = (const struct tcp_wire *)(packet->data + IPV4_HEADER_MIN);
+	header_length = (size_t)(tcp->data_offset >> 4) * 4U;
+	if (header_length < IPV4_GRO_TCP_HEADER_MIN ||
+	    IPV4_HEADER_MIN + header_length >= total)
+		return 0;
+
+	/* ACK, with at most ECE and CWR besides: no SYN, FIN, RST, URG or PSH. */
+	flags = (uint8_t)(tcp->flags & ~(IPV4_GRO_TCP_ECE | IPV4_GRO_TCP_CWR));
+	if (flags != IPV4_GRO_TCP_ACK)
+		return 0;
+
+	/* Options at most timestamps. */
+	options = ipv4_gro_options(tcp, header_length);
+	if (!options)
+		return 0;
+
+	/* The TCP checksum holds, found by the device or here. */
+	if ((packet->flags & PACKET_BUF_RX_CSUM_L4) == 0) {
+		checksum = net_checksum_pseudo(wire_get32(ip->source),
+					       wire_get32(ip->destination),
+					       IPPROTO_TCP,
+					       tcp,
+					       total - IPV4_HEADER_MIN);
+		if (checksum != 0)
+			return 0;
+
+		/* Checked once: TCP takes it as the device's. */
+		packet->flags |= PACKET_BUF_RX_CSUM_L4;
+	}
+
+	/* Succeeded: the flow a following segment must match. */
+	flow->ip = ip;
+	flow->tcp = tcp;
+	flow->tcp_header_length = header_length;
+	flow->next_sequence = wire_get32(tcp->sequence) + (uint32_t)(total - IPV4_HEADER_MIN - header_length);
+	flow->total = total;
+	return 1;
+}
+
+/*
+ * Tests whether a TCP header's options are ones GRO merges: none, or NOP,
+ * NOP and timestamps.  Any other (SACK blocks, the Accurate ECN option,
+ * one this end does not know) belongs to TCP segment by segment.
+ */
+static int
+ipv4_gro_options(
+	const struct tcp_wire *tcp,
+	size_t header_length)
+{
+	const uint8_t *option;
+
+	/* No options. */
+	if (header_length == IPV4_GRO_TCP_HEADER_MIN)
+		return 1;
+
+	/* Only the timestamps' length is left. */
+	if (header_length != IPV4_GRO_TCP_HEADER_TIMESTAMPS)
+		return 0;
+
+	/* NOP, NOP, then timestamps of 10 bytes. */
+	option = (const uint8_t *)tcp + IPV4_GRO_TCP_HEADER_MIN;
+	if (option[0] != 1U || option[1] != 1U || option[2] != 8U || option[3] != 10U)
+		return 0;
+
+	/* Succeeded: timestamps alone. */
+	return 1;
+}
+
+/*
+ * Tests whether a queued frame's network-layer bytes follow the flow GRO
+ * is merging: an IPv4 datagram whose header is the head's but for its
+ * length, identification and checksum (so the same ECN field, fragment
+ * field, TTL and addresses) and whose length is the frame's, with a valid
+ * header checksum; a TCP segment of the same ports, starting at the next
+ * sequence number, with payload, the same acknowledgement, data offset
+ * byte (header length and AE), window and option bytes, and the head's
+ * flags or those and PSH; and room for it in the IP length.  It runs under
+ * the input queue's lock and reads headers only; the TCP checksum is the
+ * caller's to check.
+ */
+static int
+ipv4_gro_follows(
+	const uint8_t *network,
+	size_t length,
+	uint32_t packet_flags,
+	void *context)
+{
+	const struct ipv4_gro_flow *flow;
+	const struct ipv4_wire *ip;
+	const struct tcp_wire *tcp;
+	size_t total;
+	size_t payload;
+	uint32_t sequence;
+	uint16_t checksum;
+	uint8_t flags;
+	int differs;
+
+	/* The flow being merged. */
+	flow = context;
+
+	/* Too short for the head's headers and a byte of payload. */
+	if (length <= IPV4_HEADER_MIN + flow->tcp_header_length)
+		return 0;
+
+	/* The IPv4 header: the head's but for length, identification and checksum. */
+	ip = (const struct ipv4_wire *)network;
+	if (ip->version_ihl != flow->ip->version_ihl ||
+	    ip->tos != flow->ip->tos ||
+	    ip->ttl != flow->ip->ttl ||
+	    ip->protocol != flow->ip->protocol)
+		return 0;
+	differs = kern_memcmp(ip->fragment, flow->ip->fragment, sizeof(ip->fragment));
+	if (differs != 0)
+		return 0;
+	differs = kern_memcmp(ip->source, flow->ip->source, sizeof(ip->source) + sizeof(ip->destination));
+	if (differs != 0)
+		return 0;
+
+	/* Exactly the frame, and room for it in the merged datagram. */
+	total = wire_get16(ip->total_length);
+	if (total != length)
+		return 0;
+	payload = total - IPV4_HEADER_MIN - flow->tcp_header_length;
+	if (flow->total + payload > IPV4_TOTAL_LENGTH_MAX)
+		return 0;
+
+	/* A header checksum that holds, found by the device or here. */
+	if ((packet_flags & PACKET_BUF_RX_CSUM_IPV4) == 0) {
+		checksum = net_checksum(ip, IPV4_HEADER_MIN);
+		if (checksum != 0)
+			return 0;
+	}
+
+	/* The same ports, at the next sequence number. */
+	tcp = (const struct tcp_wire *)(network + IPV4_HEADER_MIN);
+	differs = kern_memcmp(tcp->source, flow->tcp->source, sizeof(tcp->source) + sizeof(tcp->destination));
+	if (differs != 0)
+		return 0;
+	sequence = wire_get32(tcp->sequence);
+	if (sequence != flow->next_sequence)
+		return 0;
+
+	/* The same acknowledgement, data offset byte and window. */
+	differs = kern_memcmp(tcp->acknowledgement, flow->tcp->acknowledgement, sizeof(tcp->acknowledgement));
+	if (differs != 0)
+		return 0;
+	if (tcp->data_offset != flow->tcp->data_offset)
+		return 0;
+	differs = kern_memcmp(tcp->window, flow->tcp->window, sizeof(tcp->window));
+	if (differs != 0)
+		return 0;
+
+	/* The head's flags, a PSH allowed besides. */
+	flags = (uint8_t)(tcp->flags & ~IPV4_GRO_TCP_PSH);
+	if (flags != flow->tcp->flags)
+		return 0;
+
+	/* The same option bytes: the same timestamps, or none. */
+	differs = kern_memcmp((const uint8_t *)tcp + IPV4_GRO_TCP_HEADER_MIN,
+			      (const uint8_t *)flow->tcp + IPV4_GRO_TCP_HEADER_MIN,
+			      flow->tcp_header_length - IPV4_GRO_TCP_HEADER_MIN);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: it follows. */
 	return 1;
 }

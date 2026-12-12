@@ -11,16 +11,20 @@
  * Received frames are classified by destination, offered to the packet
  * sockets, and handed to the protocol registered for their type.  Sent
  * frames get a header in the packet's headroom before going to the
- * device.
+ * device.  GRO (in IPv4 input) takes the frames that follow the one being
+ * received from the input queue through here, so that each still reaches
+ * the packet sockets on its own.
  */
 
 #include "kern/net/ethernet.h"
 #include "kern/net/net-device.h"
 #include "kern/net/packet-buf.h"
 #include "kern/net/socket.h"
+#include "internal.h"
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
+#include <uapi/socket.h>
 
 #define ETHERNET_PROTOCOL_MAX 8U
 
@@ -29,10 +33,22 @@ struct ethernet_protocol {
 	ethernet_input_fn input;
 };
 
+/*
+ * What ethernet_frame_follows compares a queued frame with: the frame being
+ * received, whose Ethernet header is still in its storage at l2_offset,
+ * and the network layer's test of the bytes after the header.
+ */
+struct ethernet_follow {
+	const struct packet_buf *head;
+	ethernet_follows_fn follows;
+	void *context;
+};
+
 static struct ethernet_protocol protocols[ETHERNET_PROTOCOL_MAX];
 static unsigned protocol_count;
 
 static int is_broadcast(const uint8_t address[6]);
+static int ethernet_frame_follows(const struct packet_buf *candidate, void *context);
 
 /*
  * Initializes the protocol table.
@@ -190,6 +206,91 @@ ethernet_output(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Takes the next queued frame when it follows head at the link layer.
+ *
+ * It follows when it came from the same device, is not shared, carries a
+ * byte-identical Ethernet header (so it is addressed to this host as head
+ * is, from the same neighbour, of the same type), and follows accepts the
+ * bytes after the header.  The frame taken goes through what
+ * ethernet_input does before the protocol: its header is recorded and
+ * offered to the packet sockets, then stripped.  NULL when the next frame
+ * does not follow.
+ */
+struct packet_buf *
+ethernet_input_take_following(
+	const struct packet_buf *head,
+	ethernet_follows_fn follows,
+	void *context)
+{
+	struct ethernet_follow follow;
+	struct packet_buf *packet;
+	const uint8_t *header;
+	void *pulled;
+
+	/* Takes the next frame if it follows. */
+	follow.head = head;
+	follow.follows = follows;
+	follow.context = context;
+	packet = net_input_take_following(ethernet_frame_follows, &follow);
+	if (packet == NULL)
+		return NULL;
+
+	/* Records the header and offers the frame to the packet sockets. */
+	header = packet->data;
+	packet->l2_offset = (uint16_t)(packet->data - packet->storage);
+	packet->protocol = head->protocol;
+	packet_socket_deliver(packet, header + 6, L2_PACKET_HOST);
+
+	/* Strips the header, which the test found whole. */
+	pulled = packet_buf_pull(packet, ETHERNET_HEADER_LENGTH);
+	if (pulled == NULL) {
+		packet_buf_free(packet);
+		return NULL;
+	}
+
+	/* Succeeded: the frame at its network-layer header. */
+	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
+	return packet;
+}
+
+/* Tests whether a queued frame follows the frame being received at the link layer. */
+static int
+ethernet_frame_follows(
+	const struct packet_buf *candidate,
+	void *context)
+{
+	const struct ethernet_follow *follow;
+	const struct packet_buf *head;
+	unsigned references;
+	int following;
+	int differs;
+
+	/* The frame being received. */
+	follow = context;
+	head = follow->head;
+
+	/* From another device, shared, or too short for the header: it does not. */
+	if (candidate->device != head->device ||
+	    candidate->length <= ETHERNET_HEADER_LENGTH)
+		return 0;
+	references = refcount_load(&candidate->refcount);
+	if (references != 1U)
+		return 0;
+
+	/* The same Ethernet header as head's. */
+	differs = kern_memcmp(candidate->data, head->storage + head->l2_offset, ETHERNET_HEADER_LENGTH);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: as the network layer finds its bytes. */
+	following = follow->follows(candidate->data + ETHERNET_HEADER_LENGTH,
+				    candidate->length - ETHERNET_HEADER_LENGTH,
+				    candidate->flags,
+				    follow->context);
+	return following;
 }
 
 /* Tests whether an address is the broadcast address. */

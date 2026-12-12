@@ -278,7 +278,8 @@ packet_buf_ref(
  * Drops a reference on a packet and returns the last one to the pool.
  *
  * The device reference and the control block are released outside the
- * pool lock.
+ * pool lock, and so are a TSO packet's fragments and the segments GRO
+ * merged onto a received packet (gro_next).
  */
 void
 packet_buf_free(
@@ -286,6 +287,8 @@ packet_buf_free(
 {
 	struct net_device *device;
 	struct packet_buf_frag *frags;
+	struct packet_buf *merged;
+	struct packet_buf *following;
 	void *control;
 	void (*control_release)(void *);
 	uintptr_t address;
@@ -323,6 +326,26 @@ packet_buf_free(
 		packet_unlock(enabled);
 		for (index = 0; index < frag_count; index++)
 			packet_buf_free(frags[index].packet);
+		enabled = packet_lock();
+	}
+
+	/*
+	 * Releases the segments GRO merged onto a received packet with it,
+	 * outside the lock, one after another: a merged segment never has
+	 * segments of its own.
+	 */
+	if (packet->gro_next != NULL) {
+		merged = packet->gro_next;
+		packet->gro_next = NULL;
+		packet->gro_segs = 0;
+		packet_unlock(enabled);
+		while (merged != NULL) {
+			following = merged->gro_next;
+			merged->gro_next = NULL;
+			packet_buf_free(merged);
+			merged = following;
+		}
+
 		enabled = packet_lock();
 	}
 
