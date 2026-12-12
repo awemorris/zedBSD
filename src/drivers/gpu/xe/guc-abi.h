@@ -250,6 +250,149 @@
 #define XE_GUC_EARLY_EXCEPTION		0x40000000U
 
 /*
+ * The actions that drive contexts: schedule a context's new work, set its
+ * scheduling on or off (answered by an event with the ID and 1 or 0),
+ * register it, deregister it (answered by an event with the ID), and set
+ * its policies; the GuC's reports that it reset a context (the ID) and
+ * that an engine reset failed (the GuC class, the instance and a reason);
+ * and the action that sets the GuC's global scheduling policies.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h (XE_GUC_ACTION_SCHED_CONTEXT,
+ * XE_GUC_ACTION_SCHED_CONTEXT_MODE_SET,
+ * XE_GUC_ACTION_SCHED_CONTEXT_MODE_DONE,
+ * XE_GUC_ACTION_CONTEXT_RESET_NOTIFICATION,
+ * XE_GUC_ACTION_ENGINE_FAILURE_NOTIFICATION,
+ * XE_GUC_ACTION_HOST2GUC_UPDATE_CONTEXT_POLICIES,
+ * XE_GUC_ACTION_REGISTER_CONTEXT, XE_GUC_ACTION_DEREGISTER_CONTEXT,
+ * XE_GUC_ACTION_DEREGISTER_CONTEXT_DONE,
+ * XE_GUC_ACTION_UPDATE_SCHEDULING_POLICIES_KLV) and
+ * drivers/gpu/drm/xe/xe_guc_fwif.h (GUC_CONTEXT_DISABLE,
+ * GUC_CONTEXT_ENABLE).
+ */
+#define XE_GUC_ACTION_SCHEDULE		0x1000U
+#define XE_GUC_ACTION_SCHEDULING	0x1001U
+#define XE_GUC_EVENT_SCHEDULING_DONE	0x1002U
+#define XE_GUC_EVENT_CONTEXT_RESET	0x1008U
+#define XE_GUC_EVENT_ENGINE_FAILURE	0x1009U
+#define XE_GUC_ACTION_CONTEXT_POLICIES	0x100bU
+#define XE_GUC_ACTION_REGISTER		0x4502U
+#define XE_GUC_ACTION_DEREGISTER	0x4503U
+#define XE_GUC_EVENT_DEREGISTER_DONE	0x4600U
+#define XE_GUC_ACTION_GLOBAL_POLICIES	0x0509U
+#define XE_GUC_SCHEDULING_OFF		0U
+#define XE_GUC_SCHEDULING_ON		1U
+
+/*
+ * A context's registration: after the action, the flags (bit 0 a context
+ * of the kernel driver, bits 2:1 the context's type, 0 for an ordinary
+ * one), the ID, the GuC class, the engines it may run on as a mask of
+ * logical instances, the work queue's descriptor and buffer (both zero
+ * for a context that takes one ring) and size, and the descriptor (low,
+ * high).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h (enum
+ * xe_guc_register_context_param_offsets) and
+ * drivers/gpu/drm/xe/xe_guc_fwif.h (struct guc_ctxt_registration_info,
+ * CONTEXT_REGISTRATION_FLAG_KMD, CONTEXT_REGISTRATION_FLAG_TYPE,
+ * GUC_CONTEXT_NORMAL).
+ */
+#define XE_GUC_REGISTER_WORDS		12U
+#define XE_GUC_REGISTER_FLAGS		1U
+#define XE_GUC_REGISTER_ID		2U
+#define XE_GUC_REGISTER_CLASS		3U
+#define XE_GUC_REGISTER_ENGINES		4U
+#define XE_GUC_REGISTER_QUEUE_SIZE	9U
+#define XE_GUC_REGISTER_DESCRIPTOR_LOW	10U
+#define XE_GUC_REGISTER_DESCRIPTOR_HIGH	11U
+#define XE_GUC_REGISTER_KERNEL		0x00000001U
+
+/*
+ * A context's policies: after the action and the ID, one key-length word
+ * (length 1) and one value per policy.  The keys set the time slice and
+ * the preemption timeout (both in microseconds), the priority (0 kernel
+ * high, 2 kernel normal) and the frequency hint (0 none).  A kernel
+ * context of the driver's gets a time slice of 1 ms and a preemption
+ * timeout of 640 ms.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/abi/guc_klvs_abi.h
+ * (GUC_CONTEXT_POLICIES_KLV_ID_EXECUTION_QUANTUM,
+ * GUC_CONTEXT_POLICIES_KLV_ID_PREEMPTION_TIMEOUT,
+ * GUC_CONTEXT_POLICIES_KLV_ID_SCHEDULING_PRIORITY,
+ * GUC_CONTEXT_POLICIES_KLV_ID_SLPM_GT_FREQUENCY),
+ * drivers/gpu/drm/xe/xe_guc_fwif.h (GUC_CLIENT_PRIORITY_KMD_HIGH,
+ * GUC_CLIENT_PRIORITY_KMD_NORMAL), drivers/gpu/drm/xe/xe_guc_submit.c
+ * (init_policies(), xe_exec_queue_prio_to_guc[]) and
+ * drivers/gpu/drm/xe/xe_hw_engine.c (hw_engine_init_early(): the time
+ * slice of 1 ms, XE_HW_ENGINE_PREEMPT_TIMEOUT).
+ */
+#define XE_GUC_POLICY_QUANTUM		0x2001U
+#define XE_GUC_POLICY_PREEMPT_TIMEOUT	0x2002U
+#define XE_GUC_POLICY_PRIORITY		0x2003U
+#define XE_GUC_POLICY_FREQUENCY		0x2005U
+#define XE_GUC_POLICY_WORDS		10U
+#define XE_GUC_PRIORITY_KERNEL_HIGH	0U
+#define XE_GUC_PRIORITY_KERNEL_NORMAL	2U
+#define XE_GUC_QUANTUM_US		1000U
+#define XE_GUC_PREEMPT_TIMEOUT_US	640000U
+
+/*
+ * The global scheduling policy the driver sets on a GT with compute
+ * engines, from submission interface 1.1.0 on: the render and compute
+ * engines yield to each other for 20 percent of every 80 ms (key 0x1001,
+ * two words).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/abi/guc_klvs_abi.h
+ * (GUC_KLV_SCHEDULING_POLICIES_RENDER_COMPUTE_YIELD_KEY,
+ * GUC_KLV_SCHEDULING_POLICIES_RENDER_COMPUTE_YIELD_LEN) and
+ * drivers/gpu/drm/xe/xe_guc_submit.c (guc_init_global_schedule_policy(),
+ * RC_YIELD_DURATION, RC_YIELD_RATIO).
+ */
+#define XE_GUC_POLICY_YIELD		0x1001U
+#define XE_GUC_YIELD_PERIOD_MS		80U
+#define XE_GUC_YIELD_PERCENT		20U
+#define XE_GUC_YIELD_INTERFACE		0x010100U
+
+/*
+ * A TLB invalidation: the action and its answer (the seqno), then the
+ * seqno (from 1, counting below 2^20) and the operation: the type in bits
+ * 7:0 (0 every translation, 1 a range of one address space, 3 the GuC's
+ * GGTT translations), the heavy mode (0) in bits 15:8 and bit 31 to flush
+ * the caches with it.  A range adds the address space ID, the start (low,
+ * high) and the length as a power of two of pages.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h (XE_GUC_ACTION_TLB_INVALIDATION,
+ * XE_GUC_ACTION_TLB_INVALIDATION_DONE, XE_GUC_TLB_INVAL_TYPE_SHIFT,
+ * XE_GUC_TLB_INVAL_MODE_SHIFT, XE_GUC_TLB_INVAL_FLUSH_CACHE,
+ * XE_GUC_TLB_INVAL_FULL, XE_GUC_TLB_INVAL_PAGE_SELECTIVE,
+ * XE_GUC_TLB_INVAL_GUC, XE_GUC_TLB_INVAL_MODE_HEAVY),
+ * drivers/gpu/drm/xe/xe_tlb_inval_types.h (TLB_INVALIDATION_SEQNO_MAX) and
+ * drivers/gpu/drm/xe/xe_guc_tlb_inval.c (send_tlb_inval_ppgtt(): the 16 MiB
+ * least range around 2 MiB pages).
+ */
+#define XE_GUC_ACTION_TLB		0x7000U
+#define XE_GUC_EVENT_TLB_DONE		0x7001U
+#define XE_GUC_TLB_EVERYTHING		0x0U
+#define XE_GUC_TLB_RANGE		0x1U
+#define XE_GUC_TLB_GGTT			0x3U
+#define XE_GUC_TLB_MODE_SHIFT		8U
+#define XE_GUC_TLB_FLUSH_CACHES		0x80000000U
+#define XE_GUC_TLB_SEQNO_LIMIT		0x100000U
+#define XE_GUC_TLB_WORDS_MAX		7U
+
+/*
+ * A register the GuC saves before and restores after an engine reset, in
+ * an engine's register list: flag bit 0 marks a masked register (the bits
+ * to change in 31:16).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/abi/guc_capture_abi.h
+ * (GUC_REGSET_MASKED).
+ */
+#define XE_ADS_REGISTER_MASKED		0x00000001U
+
+/*
  * The command transport's object: the host-to-GuC ring's descriptor at its
  * start, the GuC-to-host ring's 2 KiB in, then the host-to-GuC ring of 4
  * KiB and the GuC-to-host ring of 128 KiB.  A descriptor holds its ring's
@@ -494,10 +637,31 @@ struct xe_ads_layout {
 };
 
 /*
+ * One register in an engine's register list: its offset and its flags.
+ */
+struct xe_ads_register {
+	uint32_t offset;
+	uint32_t flags;
+};
+
+/*
+ * The registers the GuC saves and restores around a reset of one engine,
+ * named by its GuC class and physical instance.
+ */
+struct xe_ads_engine_registers {
+	unsigned guc_class;
+	unsigned instance;
+	const struct xe_ads_register *registers;
+	unsigned count;
+};
+
+/*
  * What a full ADS describes of its GT: the engines by GuC class (physical
  * instance bits), the doorbells each SQIDI has, the GuC release (major in
  * bits 23:16, minor in 15:8, patch in 7:0) the workarounds are checked
- * against, and the workarounds of the GT's IP.
+ * against, and the workarounds of the GT's IP; per GuC class the size of
+ * the class's golden image (0 for none) and where its engine state starts;
+ * and the register list of each engine.
  */
 struct xe_ads_config {
 	uint32_t engine_masks[XE_ADS_CLASSES];
@@ -505,6 +669,10 @@ struct xe_ads_config {
 	uint32_t release;
 	const struct xe_guc_workaround *workarounds;
 	unsigned workaround_count;
+	uint32_t golden_bytes[XE_ADS_CLASSES];
+	uint32_t engine_state_offset;
+	const struct xe_ads_engine_registers *engine_registers;
+	unsigned engine_register_count;
 };
 
 /*
@@ -594,12 +762,15 @@ drv_xe_ads_engine_masks(
 	uint32_t *masks);
 
 /*
- * Writes a full ADS blob without golden contexts: the policies, the
- * engines' masks and mapping table, the doorbells, the workarounds the
- * GuC release knows, capture lists without registers and the GGTT
- * addresses of its parts (the blob is at ads_address).  The register lists
- * stay empty.  The blob must be layout->bytes long and is zeroed first.
- * Returns 0, or E2BIG when the workarounds do not fit their page.
+ * Writes a full ADS blob: the policies, the engines' masks and mapping
+ * table, the doorbells, the workarounds the GuC release knows, capture
+ * lists without registers, the engines' register lists, the golden
+ * images' addresses and engine state sizes (the images themselves are
+ * copied in later, at drv_xe_ads_golden_offset()), and the GGTT addresses
+ * of its parts (the blob is at ads_address).  The blob must be
+ * layout->bytes long and is zeroed first.  Returns 0, or E2BIG when the
+ * workarounds, the register lists or the golden images do not fit their
+ * room.
  */
 int
 drv_xe_ads_build_full(
@@ -608,6 +779,57 @@ drv_xe_ads_build_full(
 	uint32_t ads_address,
 	const struct xe_ads_layout *layout,
 	const struct xe_ads_config *config);
+
+/*
+ * Reports where in the ADS blob a GuC class's golden image goes.  Returns
+ * 0 with the offset, or ENOENT for a class without a golden image.
+ */
+int
+drv_xe_ads_golden_offset(
+	const struct xe_ads_layout *layout,
+	const struct xe_ads_config *config,
+	unsigned guc_class,
+	uint32_t *offset);
+
+/*
+ * Writes a context's registration (XE_GUC_REGISTER_WORDS words): its ID,
+ * GuC class, engines it may run on (logical instance bits) and descriptor.
+ */
+void
+drv_xe_guc_register_message(
+	uint32_t *message,
+	unsigned id,
+	unsigned guc_class,
+	uint32_t engines,
+	uint64_t descriptor);
+
+/*
+ * Writes a context's policies (XE_GUC_POLICY_WORDS words): its ID, time
+ * slice, preemption timeout and priority, and no frequency hint.
+ */
+void
+drv_xe_guc_policies_message(
+	uint32_t *message,
+	unsigned id,
+	uint32_t quantum_us,
+	uint32_t preempt_timeout_us,
+	uint32_t priority);
+
+/*
+ * Writes a TLB invalidation (at most XE_GUC_TLB_WORDS_MAX words): of the
+ * GuC's GGTT translations (ggtt nonzero), of every translation (length 0),
+ * or of a range of one address space, widened to an aligned power of two
+ * of at least a page (16 MiB once it reaches 2 MiB).  Returns the number of
+ * words.
+ */
+unsigned
+drv_xe_guc_tlb_message(
+	uint32_t *message,
+	uint32_t seqno,
+	unsigned ggtt,
+	uint32_t address_space,
+	uint64_t start,
+	uint64_t length);
 
 /*
  * Builds a ring message's header word: the fence and the number of words

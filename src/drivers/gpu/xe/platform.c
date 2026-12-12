@@ -210,6 +210,162 @@ static const struct xe_guc_workaround xe_guc_workarounds_xe2_media[] = {
 };
 
 /*
+ * What the hardware calls each engine of platform.h's numbering: the
+ * render engine, the nine copy engines, the eight video decoders, the four
+ * video enhancement engines, the four compute engines and the security
+ * engine, with their hardware classes, instances and register bases.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_hw_engine.c
+ * (engine_infos[]: class, instance, mmio_base) and
+ * drivers/gpu/drm/xe/regs/xe_engine_regs.h (RENDER_RING_BASE,
+ * BLT_RING_BASE, XEHPC_BCS1_RING_BASE to XEHPC_BCS8_RING_BASE,
+ * BSD_RING_BASE to XEHP_BSD8_RING_BASE, VEBOX_RING_BASE to
+ * XEHP_VEBOX4_RING_BASE, COMPUTE0_RING_BASE to COMPUTE3_RING_BASE,
+ * GSCCS_RING_BASE).
+ */
+static const struct xe_engine_info xe_engine_infos[XE_ENGINE_COUNT] = {
+	{ "rcs0", XE_HW_CLASS_RENDER, 0U, 0x002000U },
+	{ "bcs0", XE_HW_CLASS_COPY, 0U, 0x022000U },
+	{ "bcs1", XE_HW_CLASS_COPY, 1U, 0x3e0000U },
+	{ "bcs2", XE_HW_CLASS_COPY, 2U, 0x3e2000U },
+	{ "bcs3", XE_HW_CLASS_COPY, 3U, 0x3e4000U },
+	{ "bcs4", XE_HW_CLASS_COPY, 4U, 0x3e6000U },
+	{ "bcs5", XE_HW_CLASS_COPY, 5U, 0x3e8000U },
+	{ "bcs6", XE_HW_CLASS_COPY, 6U, 0x3ea000U },
+	{ "bcs7", XE_HW_CLASS_COPY, 7U, 0x3ec000U },
+	{ "bcs8", XE_HW_CLASS_COPY, 8U, 0x3ee000U },
+	{ "vcs0", XE_HW_CLASS_VIDEO, 0U, 0x1c0000U },
+	{ "vcs1", XE_HW_CLASS_VIDEO, 1U, 0x1c4000U },
+	{ "vcs2", XE_HW_CLASS_VIDEO, 2U, 0x1d0000U },
+	{ "vcs3", XE_HW_CLASS_VIDEO, 3U, 0x1d4000U },
+	{ "vcs4", XE_HW_CLASS_VIDEO, 4U, 0x1e0000U },
+	{ "vcs5", XE_HW_CLASS_VIDEO, 5U, 0x1e4000U },
+	{ "vcs6", XE_HW_CLASS_VIDEO, 6U, 0x1f0000U },
+	{ "vcs7", XE_HW_CLASS_VIDEO, 7U, 0x1f4000U },
+	{ "vecs0", XE_HW_CLASS_ENHANCE, 0U, 0x1c8000U },
+	{ "vecs1", XE_HW_CLASS_ENHANCE, 1U, 0x1d8000U },
+	{ "vecs2", XE_HW_CLASS_ENHANCE, 2U, 0x1e8000U },
+	{ "vecs3", XE_HW_CLASS_ENHANCE, 3U, 0x1f8000U },
+	{ "ccs0", XE_HW_CLASS_COMPUTE, 0U, 0x01a000U },
+	{ "ccs1", XE_HW_CLASS_COMPUTE, 1U, 0x01c000U },
+	{ "ccs2", XE_HW_CLASS_COMPUTE, 2U, 0x01e000U },
+	{ "ccs3", XE_HW_CLASS_COMPUTE, 3U, 0x026000U },
+	{ "gsccs0", XE_HW_CLASS_OTHER, 0U, 0x11a000U }
+};
+
+/*
+ * The registers every Xe2 context image loads first, by offset from the
+ * engine's base: the context save control, the ring's head, tail, start
+ * and control, the batch's address (high, low) and state, the per-context
+ * and indirect context pointers and offset, the context ID, the semaphore
+ * token and the preemption batch state (low, high); then the context
+ * timestamp (low, high), the indirect ring state, a spare register, the
+ * counter threshold, the address space IDs and the page table root (high,
+ * low).  The render image adds the scheduling attributes, the preemption
+ * status and the power clock state; the copy image the copy engine's
+ * software control and default object control.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_lrc.c
+ * (XE2_CTX_COMMON, xe2_rcs_offsets[], xe2_bcs_offsets[],
+ * xe2_xcs_offsets[]).
+ */
+static const uint16_t xe_lrc_xe2_ring_registers[15] = {
+	0x244U, 0x034U, 0x030U, 0x038U, 0x03cU, 0x168U, 0x140U, 0x110U,
+	0x1c0U, 0x1c4U, 0x1c8U, 0x180U, 0x2b4U, 0x120U, 0x124U
+};
+static const uint16_t xe_lrc_xe2_context_registers[9] = {
+	0x3a8U, 0x3acU, 0x108U, 0x284U, 0x280U, 0x27cU, 0x278U, 0x274U, 0x270U
+};
+static const uint16_t xe_lrc_xe2_render_registers[2] = {
+	0x5a8U, 0x5acU
+};
+static const uint16_t xe_lrc_xe2_render_power_registers[1] = {
+	0x0c8U
+};
+static const uint16_t xe_lrc_xe2_copy_registers[2] = {
+	0x200U, 0x204U
+};
+
+/* The steps of the Xe2 images: every class's two first loads, and the render and copy classes' own. */
+static const struct xe_lrc_step xe_lrc_xe2_render_steps[] = {
+	{ 1U, 1U, 15U, xe_lrc_xe2_ring_registers },
+	{ 1U, 1U, 9U, xe_lrc_xe2_context_registers },
+	{ 2U, 1U, 2U, xe_lrc_xe2_render_registers },
+	{ 6U, 0U, 1U, xe_lrc_xe2_render_power_registers }
+};
+static const struct xe_lrc_step xe_lrc_xe2_copy_steps[] = {
+	{ 1U, 1U, 15U, xe_lrc_xe2_ring_registers },
+	{ 1U, 1U, 9U, xe_lrc_xe2_context_registers },
+	{ 13U, 1U, 2U, xe_lrc_xe2_copy_registers }
+};
+static const struct xe_lrc_step xe_lrc_xe2_other_steps[] = {
+	{ 1U, 1U, 15U, xe_lrc_xe2_ring_registers },
+	{ 1U, 1U, 9U, xe_lrc_xe2_context_registers }
+};
+
+/*
+ * The 3D state commands an Xe2 render golden image is primed with, so a
+ * context that does not set one of them does not inherit the last
+ * context's setting: the first word of each (pipeline 3, opcode and
+ * sub-opcode) and its length in words.  Xe2 sets the drawing rectangle
+ * with its pipelined form.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_lrc.c
+ * (xe_hpg_svg_state[], xe_lrc_emit_hwe_state_instructions(): the
+ * replacement of the drawing rectangle on graphics 20),
+ * drivers/gpu/drm/xe/instructions/xe_gfxpipe_commands.h (the CMD_3DSTATE_*
+ * opcodes) and drivers/gpu/drm/xe/xe_wa_oob.rules (14019789679 for
+ * graphics 12.70 to 20.04).
+ */
+static const struct xe_lrc_state_command xe_lrc_xe2_render_state[] = {
+	{ 0x78150000U, 11U }, { 0x78190000U, 11U }, { 0x781a0000U, 11U }, { 0x78160000U, 11U },
+	{ 0x78090000U, 69U }, { 0x78550000U, 5U }, { 0x784a0000U, 2U }, { 0x78560000U, 3U },
+	{ 0x78100000U, 9U }, { 0x78260000U, 2U }, { 0x782b0000U, 2U }, { 0x78580000U, 3U },
+	{ 0x781e0000U, 5U }, { 0x78600000U, 8U }, { 0x78610000U, 8U }, { 0x78620000U, 8U },
+	{ 0x78630000U, 8U }, { 0x78120000U, 4U }, { 0x786c0000U, 6U }, { 0x78810000U, 2U },
+	{ 0x78130000U, 4U }, { 0x780f0000U, 2U }, { 0x78210000U, 2U }, { 0x78500000U, 5U },
+	{ 0x786e0000U, 4U }, { 0x78520000U, 6U }, { 0x780d0000U, 2U }, { 0x781b0000U, 9U },
+	{ 0x78270000U, 2U }, { 0x782c0000U, 2U }, { 0x78590000U, 3U }, { 0x787c0000U, 3U },
+	{ 0x787d0000U, 7U }, { 0x787e0000U, 10U }, { 0x78800000U, 3U }, { 0x781c0000U, 5U },
+	{ 0x78790000U, 2U }, { 0x781d0000U, 11U }, { 0x78280000U, 2U }, { 0x782d0000U, 2U },
+	{ 0x785a0000U, 3U }, { 0x78110000U, 10U }, { 0x78290000U, 2U }, { 0x782e0000U, 2U },
+	{ 0x785b0000U, 3U }, { 0x78770000U, 3U }, { 0x787b0000U, 10U }, { 0x787f0000U, 3U },
+	{ 0x787a0000U, 8U }, { 0x78000000U, 4U }
+};
+
+/*
+ * How Xe2 contexts are laid out: a page of status then three pages of
+ * render state, two of compute state and one of any other engine's state;
+ * the engine state proper starts after the status page and the 96 words
+ * of register loads.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_lrc.c
+ * (xe_gt_lrc_size() for graphics 20, xe_lrc_reg_size(), xe_lrc_skip_size()).
+ */
+static const struct xe_context_layout xe_contexts_xe2 = {
+	{ 4U * 4096U, 2U * 4096U, 2U * 4096U, 2U * 4096U, 2U * 4096U, 3U * 4096U },
+	{
+		xe_lrc_xe2_render_steps,
+		xe_lrc_xe2_other_steps,
+		xe_lrc_xe2_other_steps,
+		xe_lrc_xe2_copy_steps,
+		xe_lrc_xe2_other_steps,
+		xe_lrc_xe2_other_steps
+	},
+	{
+		sizeof(xe_lrc_xe2_render_steps) / sizeof(xe_lrc_xe2_render_steps[0]),
+		sizeof(xe_lrc_xe2_other_steps) / sizeof(xe_lrc_xe2_other_steps[0]),
+		sizeof(xe_lrc_xe2_other_steps) / sizeof(xe_lrc_xe2_other_steps[0]),
+		sizeof(xe_lrc_xe2_copy_steps) / sizeof(xe_lrc_xe2_copy_steps[0]),
+		sizeof(xe_lrc_xe2_other_steps) / sizeof(xe_lrc_xe2_other_steps[0]),
+		sizeof(xe_lrc_xe2_other_steps) / sizeof(xe_lrc_xe2_other_steps[0])
+	},
+	4096U + 96U * 4U,
+	xe_lrc_xe2_render_state,
+	sizeof(xe_lrc_xe2_render_state) / sizeof(xe_lrc_xe2_render_state[0])
+};
+
+/*
  * The graphics IP versions.  Xe2_LPG (Lunar Lake) is driven; Xe_LPG and
  * Xe_LPG+ (Meteor Lake, Arrow Lake) are known and not driven yet: their
  * register steering, page attributes, object control states and
@@ -219,7 +375,11 @@ static const struct xe_guc_workaround xe_guc_workarounds_xe2_media[] = {
  * (graphics_ips[], graphics_xelpg, XE2_GFX_FEATURES: the engines, the
  * page table levels as vm_max_level + 1, has_flat_ccs) and
  * drivers/gpu/drm/xe/xe_gt_mcr.c (dss_per_group(), the fallback of 4 DSS
- * per steering group until the GuC's table says otherwise).
+ * per steering group until the GuC's table says otherwise),
+ * drivers/gpu/drm/xe/xe_hw_engine.c (hw_engine_setup_default_state(): the
+ * priority memory read from graphics 20.01) and
+ * drivers/gpu/drm/xe/xe_wa_oob.rules (16023105232 for graphics 20.01 to
+ * 30.05: the idle delay in each engine's saved registers).
  */
 static const struct xe_graphics_ip xe_graphics_ips[] = {
 	{
@@ -241,7 +401,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		xe_pat_xe2, 32U, 0x00fU, 2U, 3U,
 		xe_mocs_xe2, 16U, 3U,
 		xe_guc_workarounds_xe2_graphics,
-		sizeof(xe_guc_workarounds_xe2_graphics) / sizeof(xe_guc_workarounds_xe2_graphics[0])
+		sizeof(xe_guc_workarounds_xe2_graphics) / sizeof(xe_guc_workarounds_xe2_graphics[0]),
+		&xe_contexts_xe2,
+		1U, 1U
 	},
 	{
 		1270U, "Xe_LPG", 0U,
@@ -252,7 +414,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		{ NULL, NULL, NULL, NULL },
 		NULL, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
-		NULL, 0U
+		NULL, 0U,
+		NULL,
+		0U, 0U
 	},
 	{
 		1271U, "Xe_LPG", 0U,
@@ -263,7 +427,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		{ NULL, NULL, NULL, NULL },
 		NULL, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
-		NULL, 0U
+		NULL, 0U,
+		NULL,
+		0U, 0U
 	},
 	{
 		1274U, "Xe_LPG+", 0U,
@@ -274,7 +440,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		{ NULL, NULL, NULL, NULL },
 		NULL, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
-		NULL, 0U
+		NULL, 0U,
+		NULL,
+		0U, 0U
 	}
 };
 
@@ -299,7 +467,9 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c (media_ips[]),
  * drivers/gpu/drm/xe/xe_wa_oob.rules (14019821291 for media 13.00 to
  * 20.00, 22019338487 for media 20.00) and drivers/gpu/drm/xe/xe_ggtt.c
- * (ggtt_update_access_counter(): 63 writes).
+ * (ggtt_update_access_counter(): 63 writes); the idle delay in each
+ * engine's saved registers from drivers/gpu/drm/xe/xe_wa_oob.rules
+ * (16023105232 for media 13.01 to 30.02).
  */
 static const struct xe_media_ip xe_media_ips[] = {
 	{
@@ -313,14 +483,16 @@ static const struct xe_media_ip xe_media_ips[] = {
 		},
 		63U, 1U,
 		xe_guc_workarounds_xe2_media,
-		sizeof(xe_guc_workarounds_xe2_media) / sizeof(xe_guc_workarounds_xe2_media[0])
+		sizeof(xe_guc_workarounds_xe2_media) / sizeof(xe_guc_workarounds_xe2_media[0]),
+		1U
 	},
 	{
 		1300U, "Xe_LPM+", 0U,
 		XE_MEDIA_ENGINES,
 		{ NULL, NULL, NULL, NULL },
 		0U, 1U,
-		NULL, 0U
+		NULL, 0U,
+		0U
 	}
 };
 
@@ -509,4 +681,19 @@ drv_xe_platform_steering_kind(
 
 	/* The register is not replicated. */
 	return XE_STEERING_KIND_COUNT;
+}
+
+/*
+ * Reports what the hardware calls an engine.
+ */
+const struct xe_engine_info *
+drv_xe_platform_engine(
+	unsigned engine)
+{
+	/* A number past the last engine names none. */
+	if (engine >= XE_ENGINE_COUNT)
+		return NULL;
+
+	/* The engine's entry. */
+	return &xe_engine_infos[engine];
 }

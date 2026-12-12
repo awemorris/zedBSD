@@ -23,7 +23,9 @@
 #ifndef DRIVERS_GPU_XE_XE_H
 #define DRIVERS_GPU_XE_XE_H
 
+#include "context-state.h"
 #include "guc-abi.h"
+#include "lrc.h"
 #include "memory.h"
 #include "mmio.h"
 #include "platform.h"
@@ -312,6 +314,134 @@ struct xe_guc {
 	struct xe_ct ct;
 };
 
+struct xe_context;
+struct drv_gpu_completion;
+
+/*
+ * One engine of a GT the driver submits to: its number in platform.h's
+ * numbering and what the hardware calls it, its GuC class and logical
+ * instance (its place among the GT's engines of its class), the wake
+ * domain its registers live in, its own hardware status page, the
+ * registers the GuC saves and restores around its reset, and the contexts
+ * made on it (linked under the GT's submission state lock, for the user
+ * interrupt to find their finished jobs).
+ */
+struct xe_engine {
+	struct xe_gt *gt;
+	unsigned number;
+	const struct xe_engine_info *info;
+	unsigned guc_class;
+	unsigned logical;
+	enum xe_wake_domain domain;
+	struct xe_object status;
+	struct xe_ads_register registers[XE_ADS_REGISTERS_PER_ENGINE];
+	unsigned register_count;
+	struct xe_context *contexts;
+	uint64_t interrupts;
+};
+
+/* The jobs one context has reserved or in flight at most, and the size of its ring. */
+#define XE_CONTEXT_JOBS			16U
+#define XE_CONTEXT_RING_BYTES		(16U * 1024U)
+
+/*
+ * Where one job slot of a context stands: free, reserved for a job not yet
+ * written, or written into the ring and not yet finished.
+ */
+enum xe_job_slot_state {
+	XE_JOB_FREE = 0,
+	XE_JOB_RESERVED,
+	XE_JOB_RUNNING
+};
+
+/*
+ * One job of a context: its slot's state, the seqno it writes when done,
+ * the ring's tail after its commands (the head once it is done), and the
+ * GPU framework's completion it finishes (NULL for the kernel's own jobs,
+ * which are waited for by seqno).
+ */
+struct xe_job_slot {
+	enum xe_job_slot_state state;
+	uint32_t seqno;
+	uint32_t ring_end;
+	struct drv_gpu_completion *completion;
+};
+
+/*
+ * One context the driver runs work in: on one engine, with its image and
+ * ring in one object, the GuC ID it is registered under, its state with
+ * the GuC (context-state.h) and its job slots.
+ *
+ * The state, the error, the slots and the retired place are guarded by
+ * the GT's submission state lock; the ring's tail and the seqno count by
+ * the GT's submission lock.  error is the first failure: EIO once the GuC
+ * reset the context, ETIMEDOUT once an answer never came; a failed context
+ * takes no more work.
+ */
+struct xe_context {
+	struct xe_engine *engine;
+	struct xe_context *next;
+	struct xe_object object;
+	uint32_t *image;
+	uint32_t *ring;
+	uint32_t ring_tail;
+	uint32_t ring_head;
+	unsigned id;
+	unsigned page_tables;
+	enum xe_context_state state;
+	int error;
+	uint32_t next_seqno;
+	struct xe_job_slot slots[XE_CONTEXT_JOBS];
+};
+
+/* The most words one job of the kernel's own may write into a ring. */
+#define XE_SUBMIT_WORDS_MAX		1024U
+
+/*
+ * A GT's submission through its GuC: its engines, its contexts by GuC ID,
+ * the golden images recorded once per hardware class, and the GuC's TLB
+ * invalidations.
+ *
+ * It lives in its GT.  The lock serializes the senders: every message
+ * that moves a context and every write into a ring, and the words buffer
+ * jobs are built in.  The state lock (taken with interrupts off, by the
+ * receiver thread and the interrupt handler too, and never held while a
+ * message is sent) guards the contexts' states and slots, the IDs and the
+ * TLB seqnos; the state queue wakes whoever waits on any of them.  Lock
+ * order: the lock, then the transport's send lock; the state lock is
+ * taken alone.
+ */
+struct xe_submission {
+	unsigned initialized;
+	unsigned enabled;
+	struct mutex lock;
+	struct spinlock state_lock;
+	struct wait_queue state_queue;
+
+	/* The GT's engines, those of the security engine aside. */
+	struct xe_engine engines[XE_ENGINE_COUNT];
+	unsigned engine_count;
+
+	/* The GuC IDs taken, where the next search starts, and the context of each. */
+	uint32_t id_bitmap[XE_CONTEXT_ID_WORDS];
+	unsigned id_hint;
+	struct xe_context *contexts[XE_CONTEXT_IDS];
+
+	/* The golden image of each hardware class, once recorded (NULL before). */
+	uint32_t *golden[XE_HW_CLASS_COUNT];
+
+	/* The words a job is built in, under the lock. */
+	uint32_t words[XE_SUBMIT_WORDS_MAX + XE_RING_JOB_WORDS_MAX];
+
+	/* The next TLB invalidation's seqno, and the last one the GuC answered. */
+	uint32_t tlb_next;
+	uint32_t tlb_done;
+
+	/* What the submission has seen, for its report. */
+	uint64_t events;
+	uint64_t strays;
+};
+
 /*
  * One GT of a device.
  *
@@ -349,6 +479,9 @@ struct xe_gt {
 
 	/* The GT's GuC. */
 	struct xe_guc guc;
+
+	/* The GT's submission through its GuC. */
+	struct xe_submission submission;
 };
 
 /*
@@ -792,6 +925,204 @@ drv_xe_ct_post(
  */
 void
 drv_xe_ct_interrupt(
+	struct xe_gt *gt);
+
+/*
+ * Lists a GT's engines (all but the security engine), gives each its
+ * hardware status page and works out the registers the GuC saves and
+ * restores around its reset (engine.c).
+ */
+int
+drv_xe_engines_init(
+	struct xe_gt *gt);
+
+/*
+ * Sets each engine of a GT up for submission through the GuC: its status
+ * page, its mode and the defaults of its registers (engine.c).  Sleeps.
+ */
+int
+drv_xe_engines_start(
+	struct xe_gt *gt);
+
+/*
+ * Gives a GT's engines' status pages and golden images back (engine.c).
+ * The GuC must no longer run.
+ */
+void
+drv_xe_engines_fini(
+	struct xe_gt *gt);
+
+/*
+ * Finds a GT's engine by hardware class and instance, or NULL (engine.c).
+ */
+struct xe_engine *
+drv_xe_engine_find(
+	struct xe_gt *gt,
+	unsigned hw_class,
+	unsigned instance);
+
+/*
+ * Runs a GT's first job and records the golden image of each of its
+ * engine classes, then copies the images into the GuC's ADS (engine.c).
+ * Done after the GuC's load and the transport; the images are recorded
+ * once and copied again after every later load.
+ */
+int
+drv_xe_engines_record_golden(
+	struct xe_gt *gt);
+
+/*
+ * Retires the finished jobs of every context of an engine whose user
+ * interrupt came (context.c).  Called from the interrupt handler.
+ */
+void
+drv_xe_engine_interrupt(
+	struct xe_engine *engine);
+
+/*
+ * Prepares a GT's submission state: its locks and IDs (context.c).
+ */
+void
+drv_xe_submission_init(
+	struct xe_gt *gt);
+
+/*
+ * Turns a GT's submission on once its contexts' golden images are in the
+ * ADS: the global scheduling policies (context.c).
+ */
+int
+drv_xe_submission_enable(
+	struct xe_gt *gt);
+
+/*
+ * Makes a context on an engine, from the class's golden image when there
+ * is one, in the GGTT or, when root is nonzero, in the page tables at root
+ * with an address space ID (context.c).  The context is registered with
+ * the GuC at its first job.
+ */
+int
+drv_xe_context_create(
+	struct xe_engine *engine,
+	uint64_t root,
+	uint32_t address_space,
+	struct xe_context **result);
+
+/*
+ * Takes the context down: scheduling off, deregistered, its ID and memory
+ * given back (context.c).  Sleeps.  A context the GuC no longer answers
+ * for keeps its memory until the GuC is loaded again.
+ */
+void
+drv_xe_context_destroy(
+	struct xe_context *context);
+
+/*
+ * Reserves a job slot of a context.  Returns 0 with the slot, EAGAIN when
+ * every slot is taken, or the context's error (context.c).
+ */
+int
+drv_xe_context_reserve(
+	struct xe_context *context,
+	unsigned *slot);
+
+/*
+ * Gives a reserved slot back unused (context.c).
+ */
+void
+drv_xe_context_unreserve(
+	struct xe_context *context,
+	unsigned slot);
+
+/*
+ * Reports how many job slots of a context are free (context.c).
+ */
+unsigned
+drv_xe_context_capacity(
+	struct xe_context *context);
+
+/*
+ * Writes a job into a reserved slot of a context and has the GuC schedule
+ * it: inline commands and a batch to start (none when batch_address is
+ * 0), finishing completion (NULL for none) when the job's seqno is
+ * written.  Returns 0 with the job's seqno, or ENOSPC when the ring has no
+ * room yet, or the context's or the transport's error, which gives the
+ * slot back (context.c).  Sleeps.
+ */
+int
+drv_xe_context_submit(
+	struct xe_context *context,
+	unsigned slot,
+	const uint32_t *inline_words,
+	unsigned inline_count,
+	uint64_t batch_address,
+	struct drv_gpu_completion *completion,
+	uint32_t *seqno);
+
+/*
+ * Waits up to timeout_ms for a context's job of the given seqno to
+ * finish.  Returns 0, ETIMEDOUT, or the context's error (context.c).
+ */
+int
+drv_xe_context_wait(
+	struct xe_context *context,
+	uint32_t seqno,
+	unsigned timeout_ms);
+
+/*
+ * Acts on an event the GuC sent about contexts, an engine or a TLB
+ * invalidation (context.c).  Returns 1 when the event was one of those,
+ * 0 otherwise.  Called by the receiver thread.
+ */
+int
+drv_xe_submission_event(
+	struct xe_gt *gt,
+	unsigned action,
+	const uint32_t *payload,
+	unsigned words);
+
+/*
+ * Has a GT drop its GGTT translations: through its GuC once the GT's
+ * submission is on, through the registers before (tlb.c).  Sleeps once
+ * the GuC does it.
+ */
+void
+drv_xe_tlb_invalidate_ggtt(
+	struct xe_gt *gt);
+
+/*
+ * Has a GT drop the translations of a range of an address space, or every
+ * translation when length is 0, through its GuC (tlb.c).  Sleeps.
+ * Returns 0, ETIMEDOUT, or ENODEV while the GT's submission is off.
+ */
+int
+drv_xe_tlb_invalidate_range(
+	struct xe_gt *gt,
+	uint32_t address_space,
+	uint64_t start,
+	uint64_t length);
+
+/*
+ * Records the GuC's answer to a TLB invalidation (tlb.c).  Called by the
+ * receiver thread.
+ */
+void
+drv_xe_tlb_done(
+	struct xe_gt *gt,
+	uint32_t seqno);
+
+/*
+ * Lets each engine of a GT interrupt the host when a job of it is done
+ * (irq.c).
+ */
+void
+drv_xe_irq_engines_enable(
+	struct xe_gt *gt);
+
+/*
+ * Copies the golden images a GT recorded into its GuC's ADS (guc.c).
+ */
+void
+drv_xe_guc_golden_install(
 	struct xe_gt *gt);
 
 #endif

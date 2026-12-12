@@ -455,4 +455,56 @@
 #define XE_GUC_REPLY_TIMEOUT_US		50000U
 #define XE_GUC_BUSY_TIMEOUT_US		1000000U
 
+/*
+ * The engine registers the driver sets, by offset from the engine's base:
+ * the hardware status page's address, the interrupt mask of the hardware
+ * status writes, the ring's mode (bit 8 stops it), the interrupt mask, the
+ * default object control of the command streamer (masked: write in bits
+ * 13:8, read in bits 6:1), the command streamer's chicken bits (masked:
+ * bit 7 reads memory at the streamer's priority), the idle delay, the mode
+ * (masked: bit 3 leaves the legacy ring mode), and the copy engine's
+ * default object control (write in bits 14:9, read in bits 6:1).  The
+ * render reset domain's unit mode (masked: bit 0 enables the compute
+ * engines) is absolute.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_engine_regs.h
+ * (RING_HWS_PGA, RING_HWSTAM, RING_MI_MODE, STOP_RING, RING_IMR,
+ * RING_CMD_CCTL, CMD_CCTL_WRITE_OVERRIDE_MASK, CMD_CCTL_READ_OVERRIDE_MASK,
+ * CSFE_CHICKEN1, CS_PRIORITY_MEM_READ, RING_IDLEDLY, RING_MODE,
+ * GFX_DISABLE_LEGACY_MODE, BLIT_CCTL, BLIT_CCTL_DST_MOCS_MASK,
+ * BLIT_CCTL_SRC_MOCS_MASK) and drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (RCU_MODE, RCU_MODE_CCS_ENABLE).
+ */
+#define XE_ENGINE_STATUS_PAGE		0x080U
+#define XE_ENGINE_STATUS_MASK		0x098U
+#define XE_ENGINE_RING_MODE		0x09cU
+#define XE_ENGINE_INTERRUPT_MASK	0x0a8U
+#define XE_ENGINE_DEFAULT_CONTROL	0x0c4U
+#define XE_ENGINE_STREAMER_CHICKEN	0x0d4U
+#define XE_ENGINE_COPY_CONTROL		0x204U
+#define XE_ENGINE_IDLE_DELAY		0x23cU
+#define XE_ENGINE_MODE			0x29cU
+#define XE_ENGINE_RING_STOP		0x00000100U
+#define XE_ENGINE_WRITE_CONTROL_SHIFT	8U
+#define XE_ENGINE_READ_CONTROL_SHIFT	1U
+#define XE_ENGINE_CONTROL_FIELD		0x3fU
+#define XE_ENGINE_COPY_WRITE_SHIFT	9U
+#define XE_ENGINE_PRIORITY_READ		0x00000080U
+#define XE_ENGINE_MODE_NO_LEGACY	0x00000008U
+#define XE_REG_RENDER_UNIT_MODE		0x14800U
+#define XE_RENDER_UNIT_COMPUTE		0x00000001U
+
+/*
+ * The bits of an engine's interrupt the driver takes under the GuC: the
+ * user interrupt (bit 0) and the pipe control notify (bit 4), both in the
+ * low half of an engine's field, and the copy engines' field pairs.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_irq_regs.h
+ * (GT_RENDER_USER_INTERRUPT, GT_RENDER_PIPECTL_NOTIFY_INTERRUPT) and
+ * drivers/gpu/drm/xe/xe_irq.c (xe_irq_enable_hwe(): the irqs, dmask and
+ * smask, and which mask register each engine pair uses).
+ */
+#define XE_IRQ_ENGINE_USER		0x0001U
+#define XE_IRQ_ENGINE_NOTIFY		0x0010U
+
 #endif

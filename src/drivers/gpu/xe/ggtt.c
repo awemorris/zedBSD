@@ -283,7 +283,8 @@ drv_xe_ggtt_unbind(
  *
  * A read of a device register first orders the entry writes before it
  * ahead of the GuC's next reads.  Each GT then takes the invalidation
- * through its GuC's descriptors, with its GT domain awake.
+ * (tlb.c): through its GuC's descriptors, with its GT domain awake, until
+ * its submission is on, and through a request to its GuC after.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_ggtt.c
  * (xe_ggtt_invalidate(), ggtt_invalidate_gt_tlb()) and
@@ -296,30 +297,18 @@ drv_xe_ggtt_invalidate(
 {
 	struct xe_gt *gt;
 	unsigned index;
-	int error;
 
 	/* Orders the entry writes ahead of what the GTs read next. */
 	(void)drv_xe_mmio_read32(&device->gts[XE_GT_PRIMARY].mmio, XE_REG_GGTT_WRITE_BARRIER);
 
-	/* Tells each present GT to drop its GGTT translations. */
+	/* Tells each present GT to drop its GGTT translations, through its GuC once that schedules work. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {
 		/* A media GT the device does not have caches nothing. */
 		gt = &device->gts[index];
 		if (gt->present == 0U)
 			continue;
 
-		/* The GT must be awake to take the request. */
-		error = drv_xe_gt_wake(gt, XE_WAKE_GT);
-		if (error != 0) {
-			kern_logf("xe: %s GT: GGTT invalidation skipped: the GT did not wake: %d\n", gt->name, error);
-			continue;
-		}
-
-		/* Asks the GT's GuC hardware to invalidate its GGTT translations. */
-		drv_xe_mmio_write32(&gt->mmio, XE_REG_TLB_DESCRIPTOR1, XE_TLB_DESCRIPTOR1_INVALIDATE);
-		drv_xe_mmio_write32(&gt->mmio, XE_REG_TLB_DESCRIPTOR0, XE_TLB_DESCRIPTOR0_VALID);
-
-		drv_xe_gt_sleep(gt, XE_WAKE_GT);
+		drv_xe_tlb_invalidate_ggtt(gt);
 	}
 }
 
