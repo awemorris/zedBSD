@@ -993,7 +993,7 @@ static const struct fixup_case fixup_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* An unknown mnemonic or condition. */
-	"foo %eax", "setfoo %al", "jfoo bar", "cmovfool %eax, %ebx", "cmovex %eax, %ebx", "lockk addl $1, (%eax)", "cmovl %eax, %ebx", "fild (%eax)", "fldt (%eax)",
+	"foo %eax", "setfoo %al", "jfoo bar", "cmovfool %eax, %ebx", "cmovex %eax, %ebx", "cmoveq %eax, %ebx", "cmovew %ax, %bx", "lockk addl $1, (%eax)", "cmovl %eax, %ebx", "fild (%eax)", "fldt (%eax)",
 	"addq %eax, %ebx", "movq %eax, %ebx", "movsbq %al, %eax", "pushw $1", "cwtl",
 
 	/* An operand of the wrong kind or size for every form of the mnemonic. */
