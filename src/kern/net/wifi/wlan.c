@@ -61,12 +61,21 @@ enum wlan_scan_step_state {
 	WLAN_SCAN_STEP_DWELL
 };
 
-/* The most refused BSSIDs one scan names in the kernel log. */
+/*
+ * The most BSSIDs one scan names in the kernel log for frames the parser
+ * refused, and apart from them for records the scan dropped (another
+ * channel's, one out of the dwell, or one after the deadline).
+ */
 #define WLAN_SCAN_DIAG_BSSID_MAX 8U
+#define WLAN_SCAN_DIAG_DROP_BSSID_MAX 16U
 
 /*
- * What one scan refused or dropped, for its summary line in the kernel log.
- * The counts start with each scan and hold no SSID.
+ * What one scan refused or dropped, for its summary line in the kernel log:
+ * the frames the parser refused, the records of another channel, those out
+ * of the dwell and those after the deadline (late), and the cache's
+ * evictions and drops; with the BSSIDs already named for parser refusals
+ * (logged) and for dropped records (drop_logged).  The counts start with
+ * each scan and hold no SSID.
  */
 struct wlan_scan_diag {
 	uint32_t parse_refused;
@@ -74,8 +83,11 @@ struct wlan_scan_diag {
 	uint32_t outside_dwell;
 	uint32_t evicted;
 	uint32_t dropped_full;
+	uint32_t late;
 	uint32_t logged_count;
 	uint8_t logged[WLAN_SCAN_DIAG_BSSID_MAX][6];
+	uint32_t drop_logged_count;
+	uint8_t drop_logged[WLAN_SCAN_DIAG_DROP_BSSID_MAX][6];
 	int summary_pending;
 	uint64_t generation;
 };
@@ -256,6 +268,7 @@ static int station_select_bss_locked(struct wlan_station *station, const uint8_t
 static void station_ssid_security_locked(const struct wlan_station *station, const uint8_t *ssid, uint32_t ssid_length, uint32_t *matches, uint32_t *security);
 static void station_connect_refusal_log(struct wlan_station *station, const char *reason, int error, uint32_t matches, uint32_t security);
 static int scan_diag_bssid_first_locked(struct wlan_station *station, const uint8_t bssid[6]);
+static int scan_diag_drop_first_locked(struct wlan_station *station, const uint8_t bssid[6]);
 static void station_scan_frame_refusal_log(struct wlan_station *station, uint64_t generation, const uint8_t *frame, size_t length, uint8_t channel_hint, int error, const struct wlan_frame_parse_note *note);
 static void station_scan_summary_log(struct wlan_station *station);
 static void scan_request_output_locked(struct wlan_station *station, struct wlan_scan_request *request);
@@ -590,10 +603,13 @@ wlan_station_report_scan_bss(
 	struct wlan_bss_record normalized;
 	unsigned long enabled;
 	uint64_t now;
+	char name[NET_DEVICE_NAME_MAX];
 	int scan_channel_accepting;
 	int wake_worker;
+	int drop_first;
 	int error;
 	uint32_t expected_frequency;
+	uint8_t step_channel;
 	const uint32_t known_security = WLAN_SECURITY_PRIVACY |
 	    WLAN_SECURITY_WPA1 | WLAN_SECURITY_WPA2 | WLAN_SECURITY_TKIP |
 	    WLAN_SECURITY_CCMP | WLAN_SECURITY_PSK |
@@ -606,6 +622,9 @@ wlan_station_report_scan_bss(
 #endif
 
 	wake_worker = 0;
+	drop_first = 0;
+	step_channel = 0U;
+	kern_memset(name, 0, sizeof(name));
 
 	/* Rejects a malformed record. */
 	if (bss == NULL ||
@@ -659,17 +678,19 @@ wlan_station_report_scan_bss(
 	    station->scan_step_index >= station->scan_profile.channel_count ||
 	    station->scan_profile.channels[station->scan_step_index].channel !=
 	    normalized.channel) {
-		/* Counts a frame of another channel apart from one out of time. */
+		/* Counts a frame of another channel apart from one out of time, and names its BSSID. */
 		if (station->scan_state == WLAN_SCAN_RUNNING &&
 		    station->scan_generation == generation &&
 		    station->scan_step_index <
 		    station->scan_profile.channel_count) {
-			if (station->scan_profile.channels[
-			    station->scan_step_index].channel !=
-			    normalized.channel)
+			step_channel = station->scan_profile.channels[
+			    station->scan_step_index].channel;
+			if (step_channel != normalized.channel)
 				station->scan_diag.other_channel++;
 			else
 				station->scan_diag.outside_dwell++;
+			drop_first = scan_diag_drop_first_locked(station,
+			    normalized.bssid);
 		}
 		error = ESTALE;
 	} else if (deadline_expired(now, station->scan_deadline) ||
@@ -678,19 +699,38 @@ wlan_station_report_scan_bss(
 		 * Report paths may be IRQ/USB completion context.  They
 		 * never call back into a driver or join their own producer.
 		 * The network worker owns terminal timeout and synchronous
-		 * stop.
+		 * stop.  The late record is counted and its BSSID named.
 		 */
+		step_channel = station->scan_profile.channels[
+		    station->scan_step_index].channel;
+		station->scan_diag.late++;
+		drop_first = scan_diag_drop_first_locked(station,
+		    normalized.bssid);
 		wake_worker = 1;
 		error = ETIMEDOUT;
 	} else {
 		error = cache_insert_locked(station, &normalized, now);
 	}
 
+	if (drop_first && station->device != NULL)
+		kern_memcpy(name, station->device->name, sizeof(name) - 1U);
+
 	spin_unlock_irqrestore(&station->lock, enabled);
 
 	if (wake_worker)
 		wlan_worker_wakeup();
 	station_leave(station);
+
+	/* Names the first dropped record of a BSSID in this scan, without its SSID. */
+	if (drop_first) {
+		kern_logf("wlan: %s: scan record dropped bssid=%02x:%02x:%02x:%02x:%02x:%02x "
+		    "channel=%u step-channel=%u error=%d\n",
+		    name, (unsigned)normalized.bssid[0],
+		    (unsigned)normalized.bssid[1], (unsigned)normalized.bssid[2],
+		    (unsigned)normalized.bssid[3], (unsigned)normalized.bssid[4],
+		    (unsigned)normalized.bssid[5], (unsigned)normalized.channel,
+		    (unsigned)step_channel, error);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -4658,6 +4698,35 @@ scan_diag_bssid_first_locked(
 }
 
 /*
+ * Tells whether a record the scan dropped is the first of its BSSID in this
+ * scan to be named, and keeps it as named while the list has room; the
+ * caller holds the station lock.
+ */
+static int
+scan_diag_drop_first_locked(
+	struct wlan_station *station,
+	const uint8_t bssid[6])
+{
+	struct wlan_scan_diag *diag;
+	uint32_t index;
+
+	diag = &station->scan_diag;
+
+	/* A BSSID already named is not named again. */
+	for (index = 0; index < diag->drop_logged_count; index++) {
+		if (bssid_compare(diag->drop_logged[index], bssid) == 0)
+			return 0;
+	}
+
+	/* Names a new BSSID while the list has room. */
+	if (diag->drop_logged_count >= WLAN_SCAN_DIAG_DROP_BSSID_MAX)
+		return 0;
+	kern_memcpy(diag->drop_logged[diag->drop_logged_count], bssid, 6U);
+	diag->drop_logged_count++;
+	return 1;
+}
+
+/*
  * Counts a beacon or probe response the parser refused during a scan, and
  * logs it once per BSSID and scan.
  *
@@ -4753,11 +4822,12 @@ station_scan_summary_log(
 	/* Writes the counts of the scan. */
 	kern_logf("wlan: %s: scan published generation=%llu results=%u "
 	    "truncated=%u evicted=%u dropped-full=%u parse-refused=%u "
-	    "other-channel=%u outside-dwell=%u\n",
+	    "other-channel=%u outside-dwell=%u late=%u\n",
 	    name, (unsigned long long)diag.generation, (unsigned)results,
 	    (unsigned)truncated, (unsigned)diag.evicted,
 	    (unsigned)diag.dropped_full, (unsigned)diag.parse_refused,
-	    (unsigned)diag.other_channel, (unsigned)diag.outside_dwell);
+	    (unsigned)diag.other_channel, (unsigned)diag.outside_dwell,
+	    (unsigned)diag.late);
 }
 
 /* Fills the output fields of a scan request; the caller holds the station lock. */

@@ -65,17 +65,19 @@
 
 /*
  * The radio information of the last PHY notification of the 8000 family,
- * for the frame notification after it.  valid is set once one was stored in
- * the firmware epoch generation.
+ * for the frame notification after it: the clocks, the signal, the channel,
+ * and the PHY flags and rate word as the firmware gave them.  valid is set
+ * once one was stored in the firmware epoch generation.
  */
 struct intel_wifi_rx_phy {
 	uint64_t tsf;
 	uint32_t generation;
 	uint32_t device_clock;
+	uint32_t rate_flags;
 	int32_t rssi_dbm;
+	uint16_t phy_flags;
 	uint8_t channel;
 	uint8_t valid;
-	uint8_t reserved[2];
 };
 
 /* How a delivered frame was protected: zedBSD's own codes. */

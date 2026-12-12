@@ -110,8 +110,10 @@
 /* The fields of the 8000 family's PHY notification and frame notification. */
 #define IWIFI_RX_PHY_DEVICE_CLOCK_OFFSET 4U
 #define IWIFI_RX_PHY_TSF_OFFSET 8U
+#define IWIFI_RX_PHY_FLAGS_OFFSET 20U
 #define IWIFI_RX_PHY_CHANNEL_OFFSET 22U
 #define IWIFI_RX_PHY_ENERGY_OFFSET 28U
+#define IWIFI_RX_PHY_RATE_OFFSET 56U
 #define IWIFI_RX_PAIR_ASSIST_AMSDU 0x4000U
 
 static int iwifi_rx_descriptor_decode(const struct intel_wifi_protocol_message *message, uint32_t generation, int version, size_t descriptor_size, size_t radio, uint8_t *output, size_t output_capacity, struct intel_wifi_rx_delivery *mpdu);
@@ -416,11 +418,14 @@ iwifi_rx_descriptor_decode(
 
 /*
  * Stores the radio information of the 8000 family's PHY notification for the
- * frame notification that follows it.
+ * frame notification that follows it: the clocks, the channel, the signal,
+ * and the PHY flags and rate word the scan diagnostics log.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/rx.c
  * (iwl_mvm_rx_rx_phy_cmd, iwl_mvm_get_signal_strength: the stored PHY
  * information and the stronger of the two energies).
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/rx.h
+ * (struct iwl_rx_phy_info: phy_flags and rate_n_flags).
  */
 int
 drv_intel_wifi_rx_phy_decode(
@@ -460,6 +465,8 @@ drv_intel_wifi_rx_phy_decode(
 	decoded.device_clock = iwifi_rx_get_le32(bytes +
 						 IWIFI_RX_PHY_DEVICE_CLOCK_OFFSET);
 	decoded.tsf = iwifi_rx_get_le64(bytes + IWIFI_RX_PHY_TSF_OFFSET);
+	decoded.phy_flags = iwifi_rx_get_le16(bytes + IWIFI_RX_PHY_FLAGS_OFFSET);
+	decoded.rate_flags = iwifi_rx_get_le32(bytes + IWIFI_RX_PHY_RATE_OFFSET);
 	decoded.channel = (uint8_t)iwifi_rx_get_le16(bytes +
 						     IWIFI_RX_PHY_CHANNEL_OFFSET);
 	decoded.rssi_dbm = iwifi_rx_rssi(bytes[IWIFI_RX_PHY_ENERGY_OFFSET],
