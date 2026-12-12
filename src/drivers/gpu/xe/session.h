@@ -15,7 +15,8 @@
  * engine, registered with the primary GT's GuC.  A session's memory (its
  * storage resources and blobs) is physically contiguous system memory,
  * mapped into the session's address space and, for blobs, into the
- * program.  The Vulkan executor decodes the command streams the session
+ * program.  A blob may be shared with another open of the node, which
+ * maps the same pages into its own address space.  The Vulkan executor decodes the command streams the session
  * submits and runs their work in the session's contexts.
  *
  * Markers and supervised jobs are jobs of the render context that only
@@ -80,7 +81,11 @@
 /* The most address space IDs; 0 is never given. */
 #define XE_ADDRESS_SPACE_LIMIT		(1U << 20)
 
-/* The node's capabilities: storage, CPU copies, streams with completions, jobs, the capset, blobs and their mappings. */
+/*
+ * The node's capabilities: storage, CPU copies, streams with completions,
+ * jobs, the capset, blobs, their mappings, and sharing blobs between the
+ * node's opens.
+ */
 #define XE_CAPABILITIES		(GPU_CAP_RESOURCE | \
 				 GPU_CAP_TRANSFER | \
 				 GPU_CAP_COMMAND | \
@@ -89,7 +94,8 @@
 				 GPU_CAP_JOB_CAPACITY | \
 				 GPU_CAP_CAPSET | \
 				 GPU_CAP_BLOB | \
-				 GPU_CAP_MAPPING)
+				 GPU_CAP_MAPPING | \
+				 GPU_CAP_SHARE)
 
 struct xe_session;
 struct xe_vk_device;
@@ -102,9 +108,21 @@ struct xe_vk_session;
  * write_combine is nonzero for memory the GPU does not snoop the CPU's
  * caches for, which the program maps uncached.
  *
- * It lives from its creation to its destroy, linked in its session's list
- * under the session's lock.  retained is nonzero for an object whose
- * translations could not be proven gone: its memory is kept for good.
+ * It is linked in its session's list under the session's lock from its
+ * creation to its destroy.  retained is nonzero for an object whose
+ * translations could not be proven gone.
+ *
+ * Sharing: an import is an alias, an object of the importing session
+ * whose pages are another object's (alias_of, its owner; NULL for an
+ * object with pages of its own).  An owner's pages are held by itself
+ * until its destroy, by each export of it and by each alias of it;
+ * holders counts them, changed only by atomic operations since the
+ * holders are in different sessions.  The last holder to let go gives
+ * the pages back and frees the owner, which may outlive its destroy and
+ * its session; its session pointer is not used after the destroy.
+ * pages_retained is set on the owner, before its holder lets go, by any
+ * holder whose translations could not be proven gone: the pages are then
+ * kept for good.
  */
 struct xe_user_object {
 	struct xe_session *session;
@@ -121,6 +139,11 @@ struct xe_user_object {
 	/* The resource handle the program gave it, and its number in the session. */
 	uint64_t handle;
 	uint32_t slot;
+
+	/* The owner of an alias's pages, and an owner's holders and whether its pages are kept for good. */
+	struct xe_user_object *alias_of;
+	uint32_t holders;
+	uint32_t pages_retained;
 };
 
 /*
@@ -249,8 +272,8 @@ drv_xe_session_context(
 	struct xe_context **result);
 
 /*
- * Binds the resource, blob and mapping operations into the node's table
- * (resource.c).
+ * Binds the resource, blob, mapping and sharing operations into the
+ * node's table (resource.c).
  */
 void
 drv_xe_resource_bind_ops(

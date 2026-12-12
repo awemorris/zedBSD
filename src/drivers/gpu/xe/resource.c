@@ -28,6 +28,16 @@
  * translations of it, and only then gives the memory back; when the GT
  * cannot confirm that, the memory is kept for good, since the GPU could
  * still reach it.
+ *
+ * Sharing is between the opens of this node only, as with i915: an export
+ * is one more holder of the blob's pages, and an import is an alias, an
+ * object of the importing session mapped at its own address with the
+ * owner's page attribute, that holds the owner's pages and frees only
+ * itself.  The pages go back when the last holder (the owner until its
+ * destroy, an export until its release, an alias until its destroy) lets
+ * go, unless a holder's translations could not be proven gone.  The node
+ * names no image layouts of its own (the executor draws every colour
+ * image in linear rows), so what it shares is linear rows.
  */
 
 #include "session.h"
@@ -51,6 +61,24 @@ static int xe_blob_create(void *opaque, void *private_session, const struct gpu_
 static int xe_resource_map(void *opaque, void *private_session, void *private_object, struct drv_gpu_mapping *mapping);
 static int xe_object_range(const struct xe_user_object *object, uint64_t offset, uint32_t bytes);
 static void xe_object_unlink(struct xe_user_object *object);
+static int xe_share_export(void *opaque, void *private_session, void *private_object, const struct gpu_image_descriptor *image, void **result);
+static void xe_share_release(void *opaque, void *shared);
+static int xe_share_import(void *opaque, void *private_session, void *shared, uint32_t flags, void **result, uint32_t *resource_id);
+static void xe_object_hold(struct xe_user_object *owner);
+static void xe_object_let_go(struct xe_user_object *owner);
+
+/*
+ * The sharing operations of the node.  The node has no display of its
+ * own, so it lends no scanout backing; it shares no allocation without
+ * an image (GPU_CAP_ALLOCATION_SHARE is not offered).
+ */
+static const struct drv_gpu_share_ops xe_share_ops = {
+	xe_share_export,
+	xe_share_release,
+	xe_share_import,
+	NULL,
+	NULL
+};
 
 /*
  * Binds the resource, blob and mapping operations into the node's table.
@@ -68,6 +96,9 @@ drv_xe_resource_bind_ops(
 	/* Blobs and their CPU mappings. */
 	ops->blob_create = xe_blob_create;
 	ops->resource_map = xe_resource_map;
+
+	/* Sharing between the opens of the node. */
+	ops->share = &xe_share_ops;
 }
 
 /*
@@ -136,6 +167,7 @@ drv_xe_user_object_create(
 	kern_memset(object->address, 0, (size_t)rounded);
 	object->session = session;
 	object->bytes = rounded;
+	object->holders = 1U;
 	object->pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_user_cached;
 
 	/* Memory the GPU does not snoop holds the zeros in memory, not in the CPU's caches. */
@@ -170,19 +202,25 @@ drv_xe_user_object_create(
 }
 
 /*
- * Unmaps an object, drops the GPU's translations of it and gives its
- * memory back.
+ * Unmaps an object, drops the GPU's translations of it and lets go of its
+ * pages.
  */
 void
 drv_xe_user_object_destroy(
 	struct xe_user_object *object)
 {
 	struct xe_session *session;
+	struct xe_user_object *owner;
 	struct xe_gt *gt;
 	int error;
 
 	session = object->session;
 	gt = &session->device->gts[XE_GT_PRIMARY];
+
+	/* The object whose pages these are: an alias's owner, or the object itself. */
+	owner = object;
+	if (object->alias_of != NULL)
+		owner = object->alias_of;
 
 	/* The object leaves the session's memory whatever becomes of its pages. */
 	xe_object_unlink(object);
@@ -199,20 +237,24 @@ drv_xe_user_object_destroy(
 
 	/*
 	 * A GT that could not confirm the invalidation may still hold a
-	 * translation of the pages, so they are never given back.  (A GT
-	 * whose submission is off holds none: it was reset.)
+	 * translation of the pages, so they are never given back, by this
+	 * holder or any other.  (A GT whose submission is off holds none: it
+	 * was reset.)
 	 */
 	if (object->retained != 0U) {
 		kern_logf("xe: session %u: %llu bytes at 0x%llx kept: the GPU's translations of them were not dropped\n",
 		    session->identifier,
 		    (unsigned long long)object->bytes,
 		    (unsigned long long)object->gpu_address);
-		kern_free(object);
-		return;
+		__atomic_store_n(&owner->pages_retained, 1U, __ATOMIC_RELAXED);
 	}
 
-	(void)kern_pmem_free(&object->run);
-	kern_free(object);
+	/* An alias is freed now; it held the owner's pages, which it lets go of. */
+	if (owner != object)
+		kern_free(object);
+
+	/* Lets go of the pages: the last holder gives them back. */
+	xe_object_let_go(owner);
 }
 
 /* Allocates a storage resource in the session's memory. */
@@ -387,10 +429,15 @@ xe_blob_create(
 	*result = NULL;
 	*resource_id = 0U;
 
-	/* Only mappable memory of this node; sharing comes with the share operations. */
-	if ((request->flags & GPU_BLOB_MAPPABLE) == 0U)
+	/*
+	 * Mappable or shareable memory; the processor reaches every blob, so
+	 * any of them maps.  A cross-device blob is accepted with the others:
+	 * the node takes no import from another device, and the framework
+	 * refuses one into it.
+	 */
+	if (request->flags == 0U)
 		return EOPNOTSUPP;
-	if ((request->flags & ~GPU_BLOB_MAPPABLE) != 0U)
+	if ((request->flags & ~(GPU_BLOB_MAPPABLE | GPU_BLOB_SHAREABLE | GPU_BLOB_CROSS_DEVICE)) != 0U)
 		return EOPNOTSUPP;
 
 	/* A failed device or a stopping session adds nothing the GPU could see. */
@@ -464,6 +511,181 @@ xe_resource_map(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Exports a blob to the other opens of the node: one more holder of its
+ * pages, which outlive the blob's destroy until the export is released.
+ * An alias exports its owner's pages.
+ */
+static int
+xe_share_export(
+	void *opaque,
+	void *private_session,
+	void *private_object,
+	const struct gpu_image_descriptor *image,
+	void **result)
+{
+	struct xe_user_object *object;
+	struct xe_user_object *owner;
+
+	UNUSED_PARAMETER(opaque);
+	UNUSED_PARAMETER(private_session);
+	UNUSED_PARAMETER(image);
+
+	/* The pages' owner: the object, or the owner of the alias it is. */
+	object = private_object;
+	owner = object;
+	if (object->alias_of != NULL)
+		owner = object->alias_of;
+
+	/* The export holds the owner's pages until its release. */
+	xe_object_hold(owner);
+
+	*result = owner;
+
+	/* Succeeded: the framework holds the export until it releases it. */
+	return 0;
+}
+
+/* Releases one export of a blob's pages. */
+static void
+xe_share_release(
+	void *opaque,
+	void *shared)
+{
+	UNUSED_PARAMETER(opaque);
+
+	/* Lets go of the pages: the last holder gives them back. */
+	xe_object_let_go(shared);
+}
+
+/*
+ * Imports an export into a session as an alias: an object of the session
+ * mapped at its own address with the owner's page attribute, holding the
+ * owner's pages.  The node has no display, so it cannot give a resource
+ * a display of its own scans out (ENOTSUP for GPU_IMPORT_SCANOUT, and the
+ * program copies instead).
+ */
+static int
+xe_share_import(
+	void *opaque,
+	void *private_session,
+	void *shared,
+	uint32_t flags,
+	void **result,
+	uint32_t *resource_id)
+{
+	struct xe_device *device;
+	struct xe_session *session;
+	struct xe_user_object *owner;
+	struct xe_user_object *alias;
+	uint64_t start;
+	int error;
+
+	/* A failed import stays invisible to the framework's resource table. */
+	device = opaque;
+	session = private_session;
+	owner = shared;
+	*result = NULL;
+	*resource_id = 0U;
+
+	/* No display of the node's own scans the import out. */
+	if ((flags & GPU_IMPORT_SCANOUT) != 0U)
+		return ENOTSUP;
+
+	/* A failed device or a stopping session adds nothing the GPU could see. */
+	if (device->recovery.failed != 0U || session->stopping != 0U)
+		return ENODEV;
+
+	alias = kern_calloc(1U, sizeof(*alias));
+	if (alias == NULL)
+		return ENOMEM;
+
+	/* The alias's pages and their attributes are the owner's, which no one changes after its creation. */
+	alias->session = session;
+	alias->run = owner->run;
+	alias->address = owner->address;
+	alias->bytes = owner->bytes;
+	alias->pat_index = owner->pat_index;
+	alias->write_combine = owner->write_combine;
+	alias->alias_of = owner;
+
+	/* Maps the pages at the next 64 KiB boundary of the session's program part, under its lock. */
+	mutex_lock(&session->lock);
+
+	start = (session->next_high + XE_SESSION_OBJECT_ALIGN - 1U) & ~(XE_SESSION_OBJECT_ALIGN - 1U);
+	error = ENOSPC;
+	if (start <= XE_SESSION_HIGH_END && alias->bytes <= XE_SESSION_HIGH_END - start)
+		error = drv_xe_ppgtt_map(&session->ppgtt, start, (uint64_t)alias->run.paddr, alias->bytes, alias->pat_index, 1U);
+	if (error != 0) {
+		mutex_unlock(&session->lock);
+		kern_logf("xe: session %u: import of %llu bytes refused (error %d)\n",
+		    session->identifier,
+		    (unsigned long long)alias->bytes,
+		    error);
+		kern_free(alias);
+		return error;
+	}
+
+	alias->gpu_address = start;
+	alias->mapped = 1U;
+	session->next_high = start + alias->bytes;
+
+	/* The alias holds the owner's pages until its destroy. */
+	xe_object_hold(owner);
+
+	/* Numbers the alias and links it into the session's memory. */
+	alias->slot = session->next_slot;
+	session->next_slot++;
+	alias->next = session->objects;
+	session->objects = alias;
+
+	mutex_unlock(&session->lock);
+
+	*result = alias;
+	*resource_id = alias->slot;
+
+	/* Succeeded: the session reaches the shared pages through the alias. */
+	return 0;
+}
+
+/*
+ * Adds a holder of an owner's pages.  The caller is a holder already (the
+ * owner before its destroy, or an export the framework keeps), so the
+ * count is above zero.
+ */
+static void
+xe_object_hold(
+	struct xe_user_object *owner)
+{
+	/* One more holder; the count never rises from zero. */
+	(void)__atomic_add_fetch(&owner->holders, 1U, __ATOMIC_RELAXED);
+}
+
+/*
+ * Lets one holder of an owner's pages go.  The last gives the pages back,
+ * unless a holder's translations of them could not be proven gone, and
+ * frees the owner.
+ */
+static void
+xe_object_let_go(
+	struct xe_user_object *owner)
+{
+	uint32_t remaining;
+	uint32_t retained;
+
+	/* One holder fewer; the stores of every holder before its let-go are seen by the last. */
+	remaining = __atomic_sub_fetch(&owner->holders, 1U, __ATOMIC_ACQ_REL);
+	if (remaining != 0U)
+		return;
+
+	/* The last holder: the pages go back unless one holder could not drop the GPU's translations of them. */
+	retained = __atomic_load_n(&owner->pages_retained, __ATOMIC_RELAXED);
+	if (retained == 0U)
+		(void)kern_pmem_free(&owner->run);
+
+	kern_free(owner);
 }
 
 /* Checks that a byte range lies inside an object: 0 or EINVAL. */

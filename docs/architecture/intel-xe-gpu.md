@@ -178,6 +178,14 @@ gives the devices all of them hold, and writing 1 starts each of them.
   64 KiB boundary, where a Tile64 image may begin. Freeing memory drops the
   GPU's translations of it through the GuC first; memory whose
   translations could not be proven gone is never given back.
+- A blob can be shared with another open of the node, as with i915: an
+  export holds the blob's pages, and an import maps the same pages into
+  the importer's address space, at an address of its own with the page
+  attribute the blob was made with. The pages go back when the blob, its
+  exports and its imports have all gone, and are kept for good if any of
+  them could not have its translations dropped. Nothing is shared with
+  another device, and while the node has no display a scanout import is
+  refused, so the program copies.
 - A marker or a supervised job is a job of the session's render context
   that writes only its sequence number, so it completes after every
   earlier job of the context.
@@ -225,7 +233,12 @@ gives the devices all of them hold, and writing 1 starts each of them.
   until the desktop's first frame.
 - Images shared between processes or scanned out are linear rows or Intel's
   Tile4 layout (`GPU_IMAGE_INTEL_TILE_4`); `GPU_IMAGE_LAYOUTS` names what the
-  device offers.
+  device offers. As long as the executor draws every colour image in linear
+  rows and there is no video decoder, the node names no layouts of its own
+  and shares linear rows: naming Tile4 for RGB would only make a swapchain
+  shown on a display of linear rows take the slower path. Tile4 for RGB
+  comes with a display that scans Tile4 out and an executor that draws
+  colour images in it; NV12 in Tile4 with the video decoder.
 - Inside the Vulkan executor a colour image is linear rows whatever tiling
   the program asks for, as with i915: shaders read storage images as
   buffers of texels and the executor's CPU paths copy texels by row. Its

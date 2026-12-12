@@ -127,7 +127,8 @@ NV12's `layout_parameter` (CbCr offset, colour space, range) with the CbCr half 
 a row of tiles. `GPU_IMAGE_INTEL_TILE_4` is the Tile4 of Intel's Xe-HPG and later
 GPUs: the same tile size, stride, offset and parameter rules, with the bytes in
 a tile in the order the header's formula gives. The xe driver keeps Tile4 images
-inside a process; it names no layouts yet, so what it shares is linear rows. The export checks an NV12 picture's parameter and shape in every
+inside a process; it names no layouts of its own (its renderer draws every colour
+image in linear rows), so what it shares is linear rows. The export checks an NV12 picture's parameter and shape in every
 layout, bounds a linear one by its rows and any other by the bytes the device's
 layout says it takes. A display commit hands the backend the descriptor each
 imported image carried; a plane of a layout other than linear rows must name its
