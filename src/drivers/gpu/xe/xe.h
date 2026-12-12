@@ -973,6 +973,16 @@ drv_xe_guc_message(
 	uint32_t *data);
 
 /*
+ * Reads one value of the primary GT's GuC hardware configuration table
+ * (guc.c).  Returns 0 with the value, or ENOENT when there is none.
+ */
+int
+drv_xe_guc_hwconfig_value(
+	const struct xe_device *device,
+	uint32_t key,
+	uint32_t *value);
+
+/*
  * Turns off and masks every interrupt source of the device and clears the
  * masters (irq.c).
  */

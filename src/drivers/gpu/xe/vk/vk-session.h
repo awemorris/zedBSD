@@ -94,6 +94,9 @@ struct xe_gfx_session {
 	uint32_t resolve_window;
 	uint32_t resolve_generation;
 
+	/* The draws since the session opened: the first is logged with its layout. */
+	uint32_t draws;
+
 	/* The operations and the runs since the session opened, for the log of its close. */
 	uint64_t ops_total;
 	uint64_t runs_total;
@@ -133,5 +136,7 @@ int drv_xe_gfx_op_end(struct xe_vk_session *session, struct xe_gfx_session *work
 int drv_xe_gfx_flush(struct xe_vk_session *session, struct xe_gfx_session *work);
 void drv_xe_gfx_pass_barrier(struct xe_gfx_session *work);
 uint32_t drv_xe_gfx_kernel_offset(const struct xe_gfx_op_space *space, uint32_t offset);
+int drv_xe_gfx_object_create(struct xe_vk_session *session, uint64_t bytes, struct xe_user_object **result);
+void drv_xe_gfx_object_destroy(struct xe_vk_session *session, struct xe_user_object *object);
 
 #endif

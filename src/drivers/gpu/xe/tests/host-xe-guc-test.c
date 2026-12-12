@@ -47,6 +47,7 @@ static void make_image(uint8_t *image, uint32_t version);
 static void test_parse(void);
 static void test_real_image(const char *directory, const char *name);
 static void test_wopcm(void);
+static void test_hwconfig(void);
 static void test_ads(void);
 static void test_layout(void);
 static void test_engine_masks(void);
@@ -68,6 +69,7 @@ main(
 		test_real_image(argv[1], "mtl_guc_70.bin");
 	}
 	test_wopcm();
+	test_hwconfig();
 	test_ads();
 	test_layout();
 	test_engine_masks();
@@ -261,6 +263,37 @@ test_wopcm(void)
 	check(drv_xe_wopcm_check(8U << 20, 16U * 1024U, 4U << 20, 400U * 1024U, 100U * 1024U) == E2BIG, "wopcm: no room below for the HuC");
 	check(drv_xe_wopcm_check(8U << 20, 2U << 20, 6U << 20, 400U * 1024U, 0U) == E2BIG, "wopcm: a part past the end");
 	check(drv_xe_wopcm_check(8U << 20, 2U << 20, 4U << 20, 400U * 1024U, 0U) == 0, "wopcm: a locked split that fits");
+}
+
+/* Checks the walk of the hardware configuration table: key, length in words, values. */
+static void
+test_hwconfig(void)
+{
+	static const uint32_t table[] = {
+		1U, 1U, 4U,
+		68U, 0U,
+		12U, 3U, 7U, 8U, 9U,
+		68U, 2U, 1024U, 5U,
+		70U, 1U, 3U,
+	};
+	static const uint32_t cut[] = {
+		1U, 1U, 4U,
+		68U, 9U, 1024U,
+	};
+	uint32_t value;
+
+	/* The first entry of a key with a value; an entry of no value is passed over. */
+	value = 0U;
+	check(drv_xe_hwconfig_find(table, sizeof(table), 68U, &value) == 0, "hwconfig: the URB key is found");
+	check(value == 1024U, "hwconfig: the URB key's first value");
+	check(drv_xe_hwconfig_find(table, sizeof(table), 12U, &value) == 0 && value == 7U, "hwconfig: an entry of three values");
+	check(drv_xe_hwconfig_find(table, sizeof(table), 70U, &value) == 0 && value == 3U, "hwconfig: the last entry");
+
+	/* A key the table does not hold, an entry that runs past the end, and an empty table. */
+	check(drv_xe_hwconfig_find(table, sizeof(table), 99U, &value) == ENOENT, "hwconfig: a missing key");
+	check(drv_xe_hwconfig_find(cut, sizeof(cut), 68U, &value) == EINVAL, "hwconfig: an entry past the end");
+	check(drv_xe_hwconfig_find(table, 0U, 68U, &value) == ENOENT, "hwconfig: an empty table");
+	check(drv_xe_hwconfig_find(table, 6U, 1U, &value) == ENOENT, "hwconfig: a table shorter than a key and a length");
 }
 
 /* Checks the minimal ADS bytes. */

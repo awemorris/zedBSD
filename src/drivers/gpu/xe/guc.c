@@ -350,6 +350,36 @@ drv_xe_guc_golden_install(
 }
 
 /*
+ * Reads one value of the hardware configuration table the primary GT's
+ * GuC wrote when it started.
+ *
+ * Returns 0 with the key's first value, ENOENT when the GuC gave no table
+ * or the table does not hold the key, or EINVAL for a malformed table.
+ */
+int
+drv_xe_guc_hwconfig_value(
+	const struct xe_device *device,
+	uint32_t key,
+	uint32_t *value)
+{
+	const struct xe_guc *guc;
+	int error;
+
+	/* A GuC that has not given its table has nothing to read. */
+	guc = &device->gts[XE_GT_PRIMARY].guc;
+	if (guc->hwconfig.allocated == 0U || guc->hwconfig_bytes == 0U)
+		return ENOENT;
+
+	/* Looks the key up in the table's entries. */
+	error = drv_xe_hwconfig_find(guc->hwconfig.buffer.address, guc->hwconfig_bytes, key, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is the GuC's. */
+	return 0;
+}
+
+/*
  * Sends a GT's GuC a request through its message registers and waits for
  * the reply.
  *

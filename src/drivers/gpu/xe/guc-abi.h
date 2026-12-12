@@ -736,6 +736,18 @@ drv_xe_wopcm_check(
 	uint32_t huc_upload_bytes);
 
 /*
+ * Finds a key of the GuC's hardware configuration table and reads its
+ * first value.  Returns 0 with the value, ENOENT when the table does not
+ * hold the key, or EINVAL for a table whose entry runs past its end.
+ */
+int
+drv_xe_hwconfig_find(
+	const uint32_t *table,
+	size_t bytes,
+	uint32_t key,
+	uint32_t *value);
+
+/*
  * Writes a minimal ADS blob, without engines: the policies, an unmapped
  * engine table, the doorbell count, and the GGTT addresses of its parts
  * (the blob is at ads_address, the private data at private_offset into it).

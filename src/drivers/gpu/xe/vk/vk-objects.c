@@ -27,6 +27,7 @@
 #include "vk-memory.h"
 #include "vk-object.h"
 #include "vk-pipeline.h"
+#include "vk-query.h"
 #include "vk-render-pass.h"
 #include "vk-sync.h"
 
@@ -353,6 +354,15 @@ drv_xe_gfx_objects_release(
 		drv_xe_fence_free(fence);
 	}
 
+	/* The query pools, with their counters' objects. */
+	for (;;) {
+		object = drv_xe_vk_object_take(session, XE_VK_OBJ_QUERY_POOL, NULL, NULL);
+		if (object == NULL)
+			break;
+
+		/* Frees the one taken. */
+		drv_xe_gfx_query_pool_free(session, object);
+	}
 
 	/* The allocations, which leave the list the blob attach searches. */
 	for (;;) {
