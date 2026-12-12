@@ -398,6 +398,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-key.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-mmio.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-nvm.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-paging.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-pci-mmio.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-pci.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-phydb.c \

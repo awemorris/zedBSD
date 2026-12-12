@@ -21,6 +21,7 @@ static struct intel_wifi_phydb_entry *iwifi_phydb_entry(struct intel_wifi_phydb 
 static void iwifi_phydb_remove(struct intel_wifi_phydb *db, struct intel_wifi_phydb_entry *entry);
 static void iwifi_phydb_shift(struct intel_wifi_phydb_entry *entry, uint32_t offset, uint32_t size);
 static uint16_t iwifi_phydb_le16(const uint8_t *bytes);
+static void iwifi_phydb_put_le16(uint8_t *bytes, uint16_t value);
 
 /*
  * Empties the store.
@@ -157,6 +158,50 @@ drv_intel_wifi_phydb_section(
 	return INTEL_WIFI_PHYDB_OK;
 }
 
+/*
+ * Encodes the command that hands one kept section to the runtime image.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/
+ * iwl-phy-db.c (iwl_send_phy_db_cmd: the type and the length, then the
+ * section's data as it was kept).
+ */
+int
+drv_intel_wifi_phydb_command(
+	const struct intel_wifi_phydb *db,
+	uint16_t type,
+	uint16_t group,
+	uint8_t *bytes,
+	size_t capacity,
+	size_t *length)
+{
+	const uint8_t *data;
+	uint16_t size;
+	int result;
+
+	/* Refuses missing objects. */
+	if (db == NULL || bytes == NULL || length == NULL)
+		return INTEL_WIFI_PHYDB_INVALID;
+
+	/* Finds the section; one that is not kept has no command. */
+	result = drv_intel_wifi_phydb_section(db, type, group, &data, &size);
+	if (result != INTEL_WIFI_PHYDB_OK)
+		return result;
+
+	/* Refuses a command larger than the caller's buffer. */
+	if ((size_t)size > capacity || capacity - (size_t)size < INTEL_WIFI_PHYDB_HEADER_SIZE)
+		return INTEL_WIFI_PHYDB_FULL;
+
+	/* Writes the type and the length, then the data. */
+	iwifi_phydb_put_le16(bytes, type);
+	iwifi_phydb_put_le16(bytes + 2U, size);
+	if (size != 0U)
+		kern_memcpy(bytes + INTEL_WIFI_PHYDB_HEADER_SIZE, data, size);
+
+	/* Succeeded: the command is the header and the data. */
+	*length = INTEL_WIFI_PHYDB_HEADER_SIZE + (size_t)size;
+	return INTEL_WIFI_PHYDB_OK;
+}
+
 /* Finds the slot of a type and group, or NULL for an unknown one. */
 static struct intel_wifi_phydb_entry *
 iwifi_phydb_entry(
@@ -234,4 +279,15 @@ iwifi_phydb_le16(
 {
 	/* The low byte comes first. */
 	return (uint16_t)(bytes[0] | (uint16_t)bytes[1] << 8);
+}
+
+/* Writes a little-endian 16-bit word. */
+static void
+iwifi_phydb_put_le16(
+	uint8_t *bytes,
+	uint16_t value)
+{
+	/* The low byte comes first. */
+	bytes[0] = (uint8_t)value;
+	bytes[1] = (uint8_t)(value >> 8);
 }

@@ -23,9 +23,12 @@
  * (the PHY database) until the image reports that its initialization is
  * complete, and stops the device.  It then powers the device up again,
  * loads the runtime image, waits for its ALIVE and starts the transmit side
- * on it, records what the firmware reported, and stops the device again; the
- * runtime image is not configured yet, so a run that went that far reports
- * UNSUPPORTED.
+ * on it.  The runtime image is given its paging memory, asked for its shared
+ * memory layout, told the smart-FIFO state, the valid antennas again, the
+ * kept PHY database sections and its PHY configuration, and switched to
+ * dynamic queue allocation.  The coordinator records what the firmware
+ * reported and stops the device again; the runtime image is not brought
+ * into operation yet, so a run that went that far reports UNSUPPORTED.
  *
  * While the initialization image runs, every PHY database notification the
  * coordinator receives, whatever it waits for, goes straight into the PHY
@@ -101,6 +104,40 @@
 #define INTEL_WIFI_BOOT_SPLIT_INIT_COMPLETE_OPCODE 0x04U
 #define INTEL_WIFI_BOOT_SPLIT_ACK_MAX 16U
 
+/*
+ * The commands that configure the runtime image before its operation.
+ *
+ * The shared-memory query has no payload; an image with the extended query
+ * takes it in the system group, an older one in the classic group, and both
+ * answer with the layout of the device's FIFOs (at least 68 bytes, 100 with
+ * the extension; the coordinator only logs it).  The smart-FIFO
+ * configuration is 92 bytes: the state, two watermarks, then an aging and an
+ * idle timer for each of five traffic kinds, once for the long-delay state
+ * and once for the full-on state.  The queue-allocation switch is 4 bytes of
+ * the data-path group: the command queue.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (SYSTEM_GROUP, DATA_PATH_GROUP, SHARED_MEM_CFG,
+ * REPLY_SF_CFG_CMD, SHARED_MEM_CFG_CMD), fw/api/datapath.h (DQA_ENABLE_CMD),
+ * fw/api/config.h (struct iwl_dqa_enable_cmd), fw/api/txq.h
+ * (IWL_MVM_DQA_CMD_QUEUE), fw/api/debug.h (struct iwl_shared_mem_cfg_v2),
+ * fw/api/sf.h (struct iwl_sf_cfg_cmd) and fw/file.h
+ * (IWL_UCODE_TLV_CAPA_EXTEND_SHARED_MEM_CFG, capability 80;
+ * IWL_UCODE_TLV_API_SMART_FIFO_OFFLOAD, API 68).
+ */
+#define INTEL_WIFI_BOOT_SPLIT_SMEM_GROUP 2U
+#define INTEL_WIFI_BOOT_SPLIT_SMEM_OPCODE 0x00U
+#define INTEL_WIFI_BOOT_SPLIT_SMEM_CLASSIC_OPCODE 0x25U
+#define INTEL_WIFI_BOOT_SPLIT_SMEM_MIN 68U
+#define INTEL_WIFI_BOOT_SPLIT_SMEM_MAX 128U
+#define INTEL_WIFI_BOOT_SPLIT_CAPA_EXTENDED_SMEM 80U
+#define INTEL_WIFI_BOOT_SPLIT_SF_OPCODE 0xd1U
+#define INTEL_WIFI_BOOT_SPLIT_SF_SIZE 92U
+#define INTEL_WIFI_BOOT_SPLIT_API_SF_OFFLOAD 68U
+#define INTEL_WIFI_BOOT_SPLIT_DQA_GROUP 5U
+#define INTEL_WIFI_BOOT_SPLIT_DQA_OPCODE 0x00U
+#define INTEL_WIFI_BOOT_SPLIT_DQA_SIZE 4U
+
 /* The results of the two-image coordinator. */
 enum intel_wifi_boot_split_result {
 	INTEL_WIFI_BOOT_SPLIT_OK = 0,
@@ -146,7 +183,15 @@ enum intel_wifi_boot_split_step {
 	INTEL_WIFI_BOOT_SPLIT_STEP_RT_LOAD = 17,
 	INTEL_WIFI_BOOT_SPLIT_STEP_RT_ALIVE = 18,
 	INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_START = 19,
-	INTEL_WIFI_BOOT_SPLIT_STEP_PHY_DB = 20
+	INTEL_WIFI_BOOT_SPLIT_STEP_PHY_DB = 20,
+	INTEL_WIFI_BOOT_SPLIT_STEP_RT_COMMANDS = 21,
+	INTEL_WIFI_BOOT_SPLIT_STEP_PAGING = 22,
+	INTEL_WIFI_BOOT_SPLIT_STEP_SHARED_MEMORY = 23,
+	INTEL_WIFI_BOOT_SPLIT_STEP_SMART_FIFO = 24,
+	INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_ANT = 25,
+	INTEL_WIFI_BOOT_SPLIT_STEP_PHY_DB_SEND = 26,
+	INTEL_WIFI_BOOT_SPLIT_STEP_RT_PHY_CONFIG = 27,
+	INTEL_WIFI_BOOT_SPLIT_STEP_DQA = 28
 };
 
 /*
@@ -205,6 +250,18 @@ struct intel_wifi_boot_split_ops {
  * runtime_alive_valid is set, its secure-boot status words in
  * runtime_cpu_status when runtime_cpu_status_valid is set; runtime_started is
  * set once the runtime image's load began.
+ *
+ * The configuration of the runtime image leaves the paging command's flags
+ * and paged blocks in paging_flags and paging_blocks (zero when the image
+ * pages nothing), the shared-memory answer in smem_answer (smem_length
+ * bytes), sf_result the raw command result of the smart-FIFO configuration
+ * (a rejection by the firmware is logged and passed over), phydb_commands
+ * the PHY database sections handed back, runtime_phy_config_sent the PHY
+ * configuration word sent to the runtime image (and the length of its answer
+ * in runtime_phy_config_answer), and runtime_configured once
+ * every command was answered.  command_result is the raw command result of
+ * the last command sent; command_bytes holds the payload of a command being
+ * built.
  */
 struct intel_wifi_boot_split {
 	const struct intel_wifi_boot_split_ops *ops;
@@ -242,6 +299,17 @@ struct intel_wifi_boot_split {
 	uint8_t runtime_cpu_status_valid;
 	uint8_t last_other_group;
 	uint8_t last_other_opcode;
+	uint32_t paging_flags;
+	uint32_t paging_blocks;
+	uint8_t smem_answer[INTEL_WIFI_BOOT_SPLIT_SMEM_MAX];
+	uint32_t smem_length;
+	uint32_t phydb_commands;
+	uint32_t runtime_phy_config_sent;
+	uint32_t runtime_phy_config_answer;
+	uint8_t sf_result;
+	uint8_t command_result;
+	uint8_t runtime_configured;
+	uint8_t command_bytes[INTEL_WIFI_MAX_COMMAND_PAYLOAD];
 	uint32_t wfmp_raw[2];
 	uint8_t nvm_valid;
 	uint8_t nvm_result;
@@ -269,11 +337,12 @@ int drv_intel_wifi_boot_split_init(struct intel_wifi_boot_split *split, const st
 
 /*
  * Brings the initialization image up, reads its NVM, runs its calibration,
- * brings the runtime image up to its ALIVE and stops the device.
+ * brings the runtime image up to its ALIVE, gives it its paging memory, the
+ * calibration results and its first configuration, and stops the device.
  *
  * Reports INVALID when the coordinator is not prepared, UNSUPPORTED when the
- * runtime image reported a healthy ALIVE and the device was stopped again
- * (the runtime image is not configured yet), STOP_REQUIRED when the stop
+ * runtime image took its first configuration and the device was stopped
+ * again (the runtime image is not brought into operation yet), STOP_REQUIRED when the stop
  * failed, and otherwise the failure of the step failed_step names, after the
  * stop.
  */

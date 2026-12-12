@@ -511,6 +511,8 @@ static void iwifi_pci_split_load_log(struct iwifi_pci_controller *controller, co
 static void iwifi_pci_split_path_log(struct iwifi_pci_controller *controller);
 static void iwifi_pci_split_nvm_log(const struct intel_wifi_boot_split *split);
 static void iwifi_pci_split_calibration_log(const struct intel_wifi_boot_split *split);
+static void iwifi_pci_split_runtime_log(const struct intel_wifi_boot_split *split);
+static uint32_t iwifi_pci_split_smem_word(const struct intel_wifi_boot_split *split, size_t offset);
 static void iwifi_pci_split_alive_log(const char *image, const struct intel_wifi_protocol_alive *alive);
 static void iwifi_pci_split_path_commands(struct iwifi_pci_controller *controller, uint16_t *commands);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
@@ -7076,13 +7078,77 @@ iwifi_pci_split_calibration_log(
 }
 
 /*
+ * Logs the first configuration of the runtime image: the paging command's
+ * flags and blocks, the shared-memory answer (its length and the shared
+ * memory, the first transmit FIFO, the first receive FIFO and the page
+ * buffer it reports, 0 for a word the answer lacks), the raw result of the
+ * smart-FIFO command, the PHY database sections handed back, the PHY
+ * configuration word and the length of its answer, and whether every
+ * command was answered.
+ */
+static void
+iwifi_pci_split_runtime_log(
+	const struct intel_wifi_boot_split *split)
+{
+	/* A run that never reached the runtime image's ALIVE configured nothing. */
+	if (!split->runtime_alive_valid)
+		return;
+
+	/*
+	 * Logs the configuration.  The shared-memory words are those of its
+	 * second layout: the shared memory at 0 and 4, the first transmit FIFO's
+	 * size at 20, the first receive FIFO's size at 52 and the page buffer at
+	 * 60 and 64.
+	 *
+	 * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+	 * debug.h (struct iwl_shared_mem_cfg_v2).
+	 */
+	kern_logf("intel-wifi: runtime image config paging=%08x blocks=%u "
+		   "smem=%u shared=%08x/%08x txf0=%08x rxf1=%08x page-buffer=%08x/%08x "
+		   "sf=%u phydb=%u phy-config=%08x answer=%u configured=%u\n",
+		   (unsigned)split->paging_flags,
+		   (unsigned)split->paging_blocks,
+		   (unsigned)split->smem_length,
+		   (unsigned)iwifi_pci_split_smem_word(split, 0U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 4U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 20U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 52U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 60U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 64U),
+		   (unsigned)split->sf_result,
+		   (unsigned)split->phydb_commands,
+		   (unsigned)split->runtime_phy_config_sent,
+		   (unsigned)split->runtime_phy_config_answer,
+		   (unsigned)split->runtime_configured);
+}
+
+/* Reads a little-endian word of the shared-memory answer, 0 past its end. */
+static uint32_t
+iwifi_pci_split_smem_word(
+	const struct intel_wifi_boot_split *split,
+	size_t offset)
+{
+	const uint8_t *bytes;
+
+	/* A word the answer does not hold reads as zero. */
+	if (offset + 4U > split->smem_length)
+		return 0U;
+
+	/* The low byte comes first. */
+	bytes = split->smem_answer + offset;
+	return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 |
+	       (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
+}
+
+/*
  * Brings up a device with separate initialization and runtime images.  The
  * lifecycle mutex is held by the caller.  *stage names the step that failed.
  *
  * The two-image coordinator runs the initialization image through its NVM
- * read and calibration, brings the runtime image up to its ALIVE and stops
- * the device again; the runtime image is not configured yet, so the open
- * fails as unsupported after the values of the run are logged.
+ * read and calibration, brings the runtime image up to its ALIVE, gives it
+ * its first configuration and stops the device again; the runtime image is
+ * not brought into operation yet, so the open fails as unsupported after the
+ * values of the run are logged.
  */
 static int
 iwifi_pci_firmware_start_split(
@@ -7183,6 +7249,9 @@ iwifi_pci_firmware_start_split(
 			   (unsigned)split->runtime_cpu_status[0],
 			   (unsigned)split->runtime_cpu_status[1]);
 	}
+
+	/* Logs how far the runtime image's first configuration went. */
+	iwifi_pci_split_runtime_log(split);
 
 	/*
 	 * Logs where the run stopped, with the last notification passed over and

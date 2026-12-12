@@ -116,4 +116,14 @@ int drv_intel_wifi_phydb_store(struct intel_wifi_phydb *db, const uint8_t *paylo
  */
 int drv_intel_wifi_phydb_section(const struct intel_wifi_phydb *db, uint16_t type, uint16_t group, const uint8_t **data, uint16_t *size);
 
+/*
+ * Encodes the command that hands the kept section of a type and group to the
+ * runtime image into bytes (capacity of them): the type (le16), the length of
+ * the data (le16) and the data.  *length is the command's length.
+ *
+ * Reports MISSING when the section is not kept and FULL when the command does
+ * not fit capacity.
+ */
+int drv_intel_wifi_phydb_command(const struct intel_wifi_phydb *db, uint16_t type, uint16_t group, uint8_t *bytes, size_t capacity, size_t *length);
+
 #endif
