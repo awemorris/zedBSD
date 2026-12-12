@@ -50,6 +50,8 @@ static const char *const target_names[] = {"x86_64", "arm64", "riscv64"};
 static void run_cases(const struct run_case *cases, unsigned count);
 static const struct fe_symbol *find_function(struct fe_test_unit *unit, const char *name);
 static unsigned long count_accesses(const struct ir_func *func, enum ir_op op, unsigned flag);
+static const struct ir_call *nth_call(const struct ir_func *func, unsigned long number);
+static const struct ir_inst *first_inst(const struct ir_func *func, enum ir_op op);
 
 /*
  * Runs every case on every target and checks the exit status and the output.
@@ -144,6 +146,73 @@ count_accesses(
 }
 
 /*
+ * Returns the first instruction of op in a function in the order of its blocks, or NULL.
+ */
+static const struct ir_inst *
+first_inst(
+	const struct ir_func *func,
+	enum ir_op op)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* Walks every instruction of every block until one matches. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->op == op)
+				return inst;
+		}
+	}
+
+	/* There is none. */
+	return NULL;
+}
+
+/*
+ * Returns the description of the number-th call of a function in the order of its blocks, or NULL.
+ */
+static const struct ir_call *
+nth_call(
+	const struct ir_func *func,
+	unsigned long number)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* Walks every instruction of every block, counting the calls. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->op != IR_CALL)
+				continue;
+
+			if (number == 0)
+				return inst->call;
+
+			number--;
+		}
+	}
+
+	/* There are fewer calls than that. */
+	return NULL;
+}
+
+/*
  * Returns the symbol of a function the unit defines, or NULL.
  */
 static const struct fe_symbol *
@@ -176,6 +245,8 @@ test_irgen_arith(void)
 		/* 6.3.7: >> of a signed negative value shifts the sign in; of an unsigned value shifts zeros in. */
 		{"int main(void) { return (int)((unsigned)-1 >> 28); }", 15, -1, NULL},
 		{"int main(void) { return -16 >> 2; }", 252, -1, NULL},
+		{"int main(void) { int a = -16; return (a >> 2) == -4; }", 1, -1, NULL},
+		{"int main(void) { unsigned a = 0xfffffff0u; return (int)(a >> 28); }", 15, -1, NULL},
 		{"int main(void) { unsigned long x = 1ul << 40; return (int)(x >> 38); }", 4, -1, NULL},
 		{"int main(void) { int s = 3; return 5 << s; }", 40, -1, NULL},
 		/* 6.3.6, 6.3.5: precedence and association. */
@@ -187,6 +258,9 @@ test_irgen_arith(void)
 		{"int main(void) { return (int)((unsigned)-1 % 10u); }", 5, -1, NULL},
 		{"int main(void) { return -1 < 0u; }", 0, -1, NULL},
 		{"int main(void) { return -1 < 0; }", 1, -1, NULL},
+		{"int main(void) { int a = -1; return (a < 0) + (a <= 0) * 2 + (a > 0) * 4 + (a >= 0) * 8; }", 3, -1, NULL},
+		{"int main(void) { unsigned a = 0xffffffffu; return (a < 0) + (a <= 0) * 2 + (a > 0) * 4 + (a >= 0) * 8; }", 12, -1, NULL},
+		{"int main(void) { double a = -1.5; return (a < 0) + (a <= 0) * 2 + (a > 0) * 4 + (a >= 0) * 8 + (a == -1.5) * 16 + (a != -1.5) * 32; }", 19, -1, NULL},
 		/* 6.3.10 to 6.3.12: bitwise operators. */
 		{"int main(void) { int a = 5, b = 3; return (a & b) | (a ^ b) << 2; }", 25, -1, NULL},
 		{"int main(void) { return ~5 & 0xff; }", 250, -1, NULL},
@@ -228,6 +302,8 @@ test_irgen_conversions(void)
 		{"int main(void) { double d = 1e10; long l = (long)d; return l == 10000000000L; }", 1, -1, NULL},
 		{"int main(void) { unsigned u = (unsigned)3000000000.0; return u == 3000000000u; }", 1, -1, NULL},
 		{"int main(void) { unsigned char c = (unsigned char)200.5; return c; }", 200, -1, NULL},
+		{"int main(void) { unsigned long u = (unsigned long)1.8e19; return u > 9000000000000000000UL; }", 1, -1, NULL},
+		{"int main(void) { unsigned long u = 18000000000000000000UL; double d = (double)u; return d > 1.7e19 && d < 1.9e19; }", 1, -1, NULL},
 		{"int main(void) { signed char c = (signed char)-3.5; return c == -3; }", 1, -1, NULL},
 		{"int main(void) { double d = 3; return (int)(d * 2); }", 6, -1, NULL},
 		/* The extension _Bool converts by testing against zero, as C99 6.3.1.2 does. */
@@ -292,6 +368,8 @@ test_irgen_logical(void)
 		{"int main(void) { int i = 0; int r = (i++ == 0) && (i++ == 1); return r * 10 + i; }", 12, -1, NULL},
 		{"int main(void) { int x = 5; return x > 3 && x < 10; }", 1, -1, NULL},
 		{"int main(void) { return 0 || 0; }", 0, -1, NULL},
+		{"int main(void) { int x = 0; int y = 1; return (x && 1) * 10 + (y || 0); }", 1, -1, NULL},
+		{"int main(void) { int x = 0; int y = 1; return (y && 7) * 10 + (x || 9); }", 11, -1, NULL},
 		{"int main(void) { int x = 0; return !x; }", 1, -1, NULL},
 		{"int main(void) { return !!7; }", 1, -1, NULL},
 		/* The operands may be any scalar. */
@@ -359,6 +437,7 @@ test_irgen_bitfields(void)
 		/* 9 does not fit three bits and is stored as 1; 15 in four signed bits reads as -1: 100 + (-1). */
 		{"int main(void) { struct { unsigned a:3; int b:4; } s; s.a = 9; s.b = 15; return s.a * 100 + s.b; }", 99, -1, NULL},
 		{"int main(void) { struct { unsigned a:3; int b:4; } s; s.b = 7; return s.b; }", 7, -1, NULL},
+		{"int main(void) { struct { unsigned a:3; int b:4; } s; s.b = 0; s.a = 15; return s.b * 10 + s.a; }", 7, -1, NULL},
 		/* The value of the assignment is the value the field holds: 12 in three bits is 4. */
 		{"int main(void) { struct { unsigned a:3; int b:4; } s; return (s.a = 12); }", 4, -1, NULL},
 		{"int main(void) { struct { int x:3; } s; s.x = 5; return s.x == -3; }", 1, -1, NULL},
@@ -482,6 +561,8 @@ test_irgen_floats(void)
 		/* binary32: 1/3 is 0x3eaaaaab, three times it is 1.0000000298 and rounds to exactly 1.0. */
 		{"int main(void) { float f = 1.0f / 3.0f; return f * 3.0f == 1.0f; }", 1, -1, NULL},
 		{"int main(void) { return (int)(2.5 * 2); }", 5, -1, NULL},
+		{"int main(void) { double a = 5.5, b = 2.0; return (int)(a - b) * 10 + (int)(a * b) + (int)(a / b); }", 43, -1, NULL},
+		{"int main(void) { float a = 5.5f, b = 2.0f; return (int)(a - b) * 10 + (int)(a * b) + (int)(a / b); }", 43, -1, NULL},
 		{"int main(void) { return 1.5 + 1.5 == 3.0; }", 1, -1, NULL},
 		{"int main(void) { double d = 2.5; return (int)-d; }", 254, -1, NULL},
 		{"int main(void) { double a = 7.0, b = 2.0; return (int)(a / b * 10); }", 35, -1, NULL},
@@ -538,10 +619,23 @@ test_irgen_locals_init(void)
 	    "int taken(void) { int x = 1; int *p = &x; return *p + x; }\n"
 	    "int vol(void) { volatile int v; v = 1; v; return v; }\n"
 	    "int volderef(volatile int *p) { *p = 2; return *p + 0; }\n"
-	    "int notvol(void) { int v; v = 1; v; return v; }\n";
+	    "int notvol(void) { int v; v = 1; v; return v; }\n"
+	    "int zinit(void) { int a[5] = {1}; return a[0] + a[4]; }\n";
+	static const char abi_source[] =
+	    "int g1(signed char a, unsigned char b, unsigned c) { return a + b + c; }\n"
+	    "signed char r1(void) { return -1; }\n"
+	    "unsigned short r2(void) { return 7; }\n"
+	    "int v(int n, ...);\n"
+	    "int old();\n"
+	    "struct P { int a, b; };\n"
+	    "int sum(struct P v);\n"
+	    "int usesum(void) { struct P p; p.a = 1; return sum(p); }\n"
+	    "int caller(void) { int x = g1(-1, 255, 5u); x += r1(); x += r2(); x += v(1, 2, 3); x += old(4); return x; }\n";
 	struct fe_test_unit unit;
 	const struct fe_symbol *symbol;
 	const struct ir_func *func;
+	const struct ir_call *call;
+	const struct ir_inst *copy;
 	unsigned long index;
 	unsigned long all_taken;
 	unsigned long none_taken;
@@ -623,6 +717,110 @@ test_irgen_locals_init(void)
 		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
 		CHECK_U64(count_accesses(func, IR_LOAD, IR_FLAG_VOLATILE), 0);
 		CHECK_U64(count_accesses(func, IR_LOAD, 0), 1);
+
+		/* 6.5.7: the parts of an aggregate that the initializer does not name are zero, so the object is cleared first. */
+		symbol = find_function(&unit, "zinit");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(count_accesses(func, IR_MEMSET, 0), 1);
+	}
+
+
+	/* The description of a call carries what the back end needs: how narrow values are widened, what is variable and what a prototype did not promise. */
+	fe_test_close(&unit);
+	status = fe_test_open(&unit, "x86_64", abi_source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		symbol = find_function(&unit, "g1");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(ir_param_at(func, 0)->ext, IR_EXT_SIGN);
+		CHECK_U64(ir_param_at(func, 1)->ext, IR_EXT_ZERO);
+		CHECK_U64(ir_param_at(func, 2)->ext, IR_EXT_ZERO);
+		CHECK_U64(func->ret_ext, IR_EXT_SIGN);
+
+		symbol = find_function(&unit, "r1");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(func->ret_ext, IR_EXT_SIGN);
+
+		symbol = find_function(&unit, "r2");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(func->ret_ext, IR_EXT_ZERO);
+
+		/* 6.3.2.2: an aggregate is passed by value, so the call gets a private copy: one copy, and the argument is not the object itself. */
+		symbol = find_function(&unit, "usesum");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(count_accesses(func, IR_MEMCPY, 0), 1);
+		call = nth_call(func, 0);
+		CHECK(call != NULL);
+		if (call != NULL) {
+			CHECK_U64(call->args[0].type, IR_BLK);
+			CHECK(call->args[0].agg != NULL);
+			copy = first_inst(func, IR_MEMCPY);
+			CHECK(copy != NULL);
+			if (copy != NULL) {
+				CHECK_U64(call->args[0].value.kind, IR_OPD_VREG);
+				CHECK_U64(call->args[0].value.u.vreg, copy->a[0].u.vreg);
+			}
+		}
+
+		symbol = find_function(&unit, "caller");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		call = nth_call(func, 0);
+		CHECK(call != NULL);
+		if (call != NULL) {
+			CHECK_U64(call->arg_count, 3);
+			CHECK_U64(call->args[0].ext, IR_EXT_SIGN);
+			CHECK_U64(call->args[1].ext, IR_EXT_ZERO);
+			CHECK_U64(call->args[2].ext, IR_EXT_ZERO);
+			CHECK_U64(call->unprototyped, 0);
+			CHECK_U64(call->variadic, 0);
+			CHECK_U64(call->fixed_count, 3);
+			CHECK_U64(call->ret_ext, IR_EXT_SIGN);
+		}
+
+		call = nth_call(func, 1);
+		CHECK(call != NULL);
+		if (call != NULL)
+			CHECK_U64(call->ret_ext, IR_EXT_SIGN);
+
+		call = nth_call(func, 2);
+		CHECK(call != NULL);
+		if (call != NULL)
+			CHECK_U64(call->ret_ext, IR_EXT_ZERO);
+
+		call = nth_call(func, 3);
+		CHECK(call != NULL);
+		if (call != NULL) {
+			CHECK_U64(call->arg_count, 3);
+			CHECK_U64(call->fixed_count, 1);
+			CHECK_U64(call->variadic, 1);
+			CHECK_U64(call->unprototyped, 0);
+		}
+
+		call = nth_call(func, 4);
+		CHECK(call != NULL);
+		if (call != NULL) {
+			CHECK_U64(call->arg_count, 1);
+			CHECK_U64(call->fixed_count, 1);
+			CHECK_U64(call->variadic, 0);
+			CHECK_U64(call->unprototyped, 1);
+		}
 	}
 
 	fe_test_close(&unit);
