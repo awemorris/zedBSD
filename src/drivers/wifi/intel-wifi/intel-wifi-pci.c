@@ -10630,6 +10630,24 @@ iwifi_net_transmit(
 
 #if CONFIG_INTEL_WIFI_TEST_NMI
 /*
+ * Arms the forced NMI once the initial keys are active and none is armed,
+ * while the budget of this boot lasts.
+ */
+static void
+iwifi_pci_test_nmi_arm(
+	struct iwifi_pci_controller *controller)
+{
+	/* Arms once per set of keys, within the budget of the boot. */
+	if (controller->test_nmi_deadline != 0U ||
+	    controller->test_nmi_count >= IWIFI_TEST_NMI_LIMIT ||
+	    !iwifi_pci_keys_have_active(controller)) {
+		return;
+	}
+	controller->test_nmi_deadline =
+		clock_ticks() + kern_ms_to_ticks(IWIFI_TEST_NMI_DELAY_MS);
+}
+
+/*
  * Forces a firmware NMI once the armed time has come: rings the NMI bit of
  * the upper-CPU doorbell while the device is held awake.
  */
@@ -12181,6 +12199,11 @@ iwifi_radio_key_install(
 		 */
 		if (result == 0)
 			iwifi_pci_ratefw_widen(controller);
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+		if (result == 0)
+			iwifi_pci_test_nmi_arm(controller);
+#endif
 	}
 
 	/* Clears the private copy of the key. */
@@ -12542,13 +12565,8 @@ iwifi_radio_keys_activate(
 			iwifi_pci_ratefw_widen(controller);
 
 #if CONFIG_INTEL_WIFI_TEST_NMI
-		/* Arms the forced NMI while the budget lasts. */
-		if (result == 0 &&
-		    controller->test_nmi_count < IWIFI_TEST_NMI_LIMIT) {
-			controller->test_nmi_deadline =
-				clock_ticks() +
-				kern_ms_to_ticks(IWIFI_TEST_NMI_DELAY_MS);
-		}
+		if (result == 0)
+			iwifi_pci_test_nmi_arm(controller);
 #endif
 	}
 
