@@ -126,8 +126,9 @@ static void p64_place_return(struct p64_call_layout *layout, enum ir_type type, 
  * asks for and is allowed; a call with no argument reserves none.
  *
  * For a variadic function's own parameters, pass only the named parameters:
- * the first variadic argument is then the doubleword numbered gpr_used when
- * psa_bytes is 64, and psa_bytes / 8 when it is larger.
+ * the doublewords they cover, counted from the start of the parameter save
+ * area, are gpr_used when psa_bytes is at most 64 and psa_bytes / 8 when it
+ * is larger, and the first variadic argument is the next one.
  *
  * A named floating point value of a prototyped call goes to a floating point
  * register; one past the thirteenth, or after the first fixed_count

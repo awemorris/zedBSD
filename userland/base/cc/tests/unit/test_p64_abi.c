@@ -120,6 +120,15 @@ static const struct ir_agg_leaf leaves_overlapping_floats[] = { {0, IR_F32}, {0,
 /* A malformed layout with a float outside its size. */
 static const struct ir_agg_leaf leaves_outside_floats[] = { {0, IR_F32}, {8, IR_F32} };
 
+/* A malformed struct of 8 bytes with a third float at offset 8, one member too many. */
+static const struct ir_agg_leaf leaves_one_float_too_many[] = { {0, IR_F32}, {4, IR_F32}, {8, IR_F32} };
+
+/* A malformed struct of 8 bytes where two floats claim offset 0 and a third is at 4: every place is covered but one twice. */
+static const struct ir_agg_leaf leaves_overlap_covered[] = { {0, IR_F32}, {0, IR_F32}, {4, IR_F32} };
+
+/* A struct of 8 bytes with its only float at offset 4: the first member place has no scalar. */
+static const struct ir_agg_leaf leaves_second_float_only[] = { {4, IR_F32} };
+
 /* Two integer leaves under the complex flag, which makes no sense. */
 static const struct ir_agg_leaf leaves_two_ints[] = { {0, IR_I32}, {4, IR_I32} };
 
@@ -157,6 +166,16 @@ static const struct ir_agg agg_complex_float = { 8, 4, 2, leaves_two_floats, IR_
 static const struct ir_agg agg_complex_double = { 16, 8, 2, leaves_two_doubles, IR_AGG_COMPLEX };
 static const struct ir_agg agg_complex_ints = { 8, 4, 2, leaves_two_ints, IR_AGG_COMPLEX };
 static const struct ir_agg agg_empty = { 0, 1, 0, NULL, 0 };
+static const struct ir_agg agg_one_byte = { 1, 1, 0, NULL, 0 };
+static const struct ir_agg agg_nine_bytes = { 9, 1, 0, NULL, 0 };
+static const struct ir_agg agg_leaves_missing = { 8, 4, 2, NULL, 0 };
+static const struct ir_agg agg_size_zero_with_leaf = { 0, 4, 1, leaves_one_float, 0 };
+static const struct ir_agg agg_odd_size_float = { 6, 2, 1, leaves_one_float, 0 };
+static const struct ir_agg agg_one_float_too_many = { 8, 4, 3, leaves_one_float_too_many, 0 };
+static const struct ir_agg agg_overlap_covered = { 8, 4, 3, leaves_overlap_covered, 0 };
+static const struct ir_agg agg_second_float_only = { 8, 4, 1, leaves_second_float_only, 0 };
+static const struct ir_agg agg_complex_three = { 12, 4, 3, leaves_three_floats, IR_AGG_COMPLEX };
+static const struct ir_agg agg_limit = { (uint64_t)1 << 40, 8, 0, NULL, 0 };
 static const struct ir_agg agg_huge = { (uint64_t)1 << 41, 8, 0, NULL, 0 };
 
 /* One register piece as the cases write it. */
@@ -1137,6 +1156,54 @@ static const struct layout_case layout_cases[] = {
 	},
 
 	/*
+	 * Sizes that are one over a multiple of eight take a doubleword more than
+	 * the multiple: one byte is d0 (r3, the byte in the least significant
+	 * end) and nine bytes are d1 d2 (r4 and r5, the last holding one byte
+	 * from its most significant end).
+	 */
+	{
+		"one byte and nine bytes", 2,
+		{IR_BLK, IR_BLK}, {&agg_one_byte, &agg_nine_bytes},
+		2, 0, IR_VOID, NULL,
+		{
+			{1, {{3, 0, 0, 1}}, 0, 0, 0, 0, 0},
+			{2, {{4, 0, 0, 8}, {5, 0, 8, 1}}, 0, 0, 0, 0, 0}
+		},
+		{0, {{0, 0, 0, 0}}, 0, 0, 0, 0, 0},
+		3, 0, 64
+	},
+
+	/*
+	 * A complex double after thirteen doubles has no register for either
+	 * part: d13 d14 are the save area at 104 for 16 bytes.  Fifteen
+	 * doublewords: 120 bytes.
+	 */
+	{
+		"complex double, no register", 14,
+		{IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_BLK},
+		{NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &agg_complex_double},
+		14, 0, IR_VOID, NULL,
+		{
+			{1, {{1, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{2, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{3, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{4, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{5, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{6, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{7, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{8, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{9, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{10, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{11, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{12, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{1, {{13, 1, 0, 8}}, 0, 0, 0, 0, 0},
+			{0, {{0, 0, 0, 0}}, 1, 104, 16, 0, 0}
+		},
+		{0, {{0, 0, 0, 0}}, 0, 0, 0, 0, 0},
+		8, 13, 120
+	},
+
+	/*
 	 * Result types, with no argument.  Integers and pointers: r3, the size of
 	 * the type (the value is extended to 64 bits).
 	 */
@@ -1367,7 +1434,13 @@ static const struct hfa_case hfa_cases[] = {
 	{"float outside the size", &agg_outside_floats, 0, IR_VOID, 0},
 	{"complex float", &agg_complex_float, 1, IR_F32, 2},
 	{"complex double", &agg_complex_double, 1, IR_F64, 2},
-	{"empty", &agg_empty, 0, IR_VOID, 0}
+	{"empty", &agg_empty, 0, IR_VOID, 0},
+	{"leaf count with no leaves", &agg_leaves_missing, 0, IR_VOID, 0},
+	{"zero size with a leaf", &agg_size_zero_with_leaf, 0, IR_VOID, 0},
+	{"size that is not a whole number of members", &agg_odd_size_float, 0, IR_VOID, 0},
+	{"a float past the last member", &agg_one_float_too_many, 0, IR_VOID, 0},
+	{"a place covered twice in a struct", &agg_overlap_covered, 0, IR_VOID, 0},
+	{"first member place empty", &agg_second_float_only, 0, IR_VOID, 0}
 };
 
 /* Prints the case a failed check belongs to, since a check in a helper names the helper's line. */
@@ -1612,8 +1685,11 @@ enum abort_case {
 	ABORT_CASE_BLK_WITHOUT_LAYOUT,
 	ABORT_CASE_BLK_RESULT_WITHOUT_LAYOUT,
 	ABORT_CASE_COMPLEX_OF_INTS,
+	ABORT_CASE_COMPLEX_OF_THREE,
 	ABORT_CASE_HUGE_ARGUMENT,
-	ABORT_CASE_HUGE_RESULT
+	ABORT_CASE_HUGE_RESULT,
+	ABORT_CASE_LIMIT_ARGUMENT,
+	ABORT_CASE_LIMIT_RESULT
 };
 
 /* Makes the call of one abort case. */
@@ -1665,9 +1741,21 @@ make_abort_call(
 		types[1] = IR_BLK;
 		aggs[1] = &agg_complex_ints;
 		break;
+	case ABORT_CASE_COMPLEX_OF_THREE:
+		types[1] = IR_BLK;
+		aggs[1] = &agg_complex_three;
+		break;
 	case ABORT_CASE_HUGE_ARGUMENT:
 		types[1] = IR_BLK;
 		aggs[1] = &agg_huge;
+		break;
+	case ABORT_CASE_LIMIT_ARGUMENT:
+		types[1] = IR_BLK;
+		aggs[1] = &agg_limit;
+		break;
+	case ABORT_CASE_LIMIT_RESULT:
+		ret_type = IR_BLK;
+		ret_agg = &agg_limit;
 		break;
 	case ABORT_CASE_HUGE_RESULT:
 		ret_type = IR_BLK;
@@ -1738,8 +1826,13 @@ test_internal_errors(void)
 	CHECK_I64(call_aborts(ABORT_CASE_BLK_WITHOUT_LAYOUT), 1);
 	CHECK_I64(call_aborts(ABORT_CASE_BLK_RESULT_WITHOUT_LAYOUT), 1);
 	CHECK_I64(call_aborts(ABORT_CASE_COMPLEX_OF_INTS), 1);
+	CHECK_I64(call_aborts(ABORT_CASE_COMPLEX_OF_THREE), 1);
 	CHECK_I64(call_aborts(ABORT_CASE_HUGE_ARGUMENT), 1);
 	CHECK_I64(call_aborts(ABORT_CASE_HUGE_RESULT), 1);
+
+	/* The largest aggregate counted is exactly 2^40 bytes, which is still accepted. */
+	CHECK_I64(call_aborts(ABORT_CASE_LIMIT_ARGUMENT), 0);
+	CHECK_I64(call_aborts(ABORT_CASE_LIMIT_RESULT), 0);
 }
 
 /*
