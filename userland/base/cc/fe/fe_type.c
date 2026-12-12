@@ -10,6 +10,26 @@
  * struct and union layout with bit-fields by the psABI rules, compatibility
  * and composite types (C90 6.1.2.6), the conversions' result types, and the
  * IR types and aggregate layouts the code generators classify.
+ *
+ * A type is a node in the translation unit's arena.  A qualified type is a
+ * copy of the plain node with its own qualifier set, and every copy points
+ * back to the plain node, so a comparison that ignores qualifiers can start
+ * from the plain one.  A struct, union or enum node does not hold its members:
+ * all nodes of one tag share one record, which is how two spellings of the
+ * same tag are the same type.
+ *
+ * Procedure referenced: [C90] 6.1.2.5 (types), 6.1.2.6 (compatible type and
+ * composite type), 6.2.1.1 (integral promotions), 6.2.1.5 (usual arithmetic
+ * conversions), 6.3.2.2 (default argument promotions), 6.5.2.1 (structure
+ * and union layout), 6.5.3 (type qualifiers), 6.5.4.3 (function
+ * declarators).
+ * Values referenced: [X64] 3.1.2 "Aggregates and Unions" and "Bit-Fields"
+ * (a member takes the lowest offset that has its alignment, a bit-field lives
+ * in a storage unit of its declared type, unnamed bit-fields do not change the
+ * alignment of the aggregate); [AAPCS64] 10.1.8 "Bit-fields" (the container
+ * rule; the container of an unnamed or zero-width bit-field does change the
+ * alignment); [RVPSABI] "C/C++ type details" (a bit-field that would span
+ * the alignment boundary of its type starts at the next boundary).
  */
 
 #include <string.h>
@@ -22,21 +42,56 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-ZC_STUB_STATIC static struct fe_type *type_new(struct fe_ctx *ctx, enum fe_type_kind kind);
-ZC_STUB_STATIC static uint64_t round_up(uint64_t value, uint64_t align);
-ZC_STUB_STATIC static unsigned basic_size(struct fe_ctx *ctx, enum fe_type_kind kind);
-ZC_STUB_STATIC static unsigned basic_align(struct fe_ctx *ctx, enum fe_type_kind kind);
-ZC_STUB_STATIC static int func_compatible(const struct fe_type *left, const struct fe_type *right);
-ZC_STUB_STATIC static int params_survive_promotion(const struct fe_func_info *info);
-ZC_STUB_STATIC static int old_style_matches(const struct fe_func_info *prototype, const struct fe_func_info *old_style);
-ZC_STUB_STATIC static void layout_struct(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
-ZC_STUB_STATIC static void layout_union(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
-ZC_STUB_STATIC static int place_bitfield(struct fe_ctx *ctx, struct fe_member *member, uint64_t *bit_cursor, unsigned *record_align, int packed);
-ZC_STUB_STATIC static int member_has_const(const struct fe_type *type);
-ZC_STUB_STATIC static void agg_collect(struct fe_ctx *ctx, const struct fe_type *type, uint64_t base, struct zc_vec *leaves);
-ZC_STUB_STATIC static void agg_sort(struct zc_vec *leaves);
-ZC_STUB_STATIC static void print_type(const struct fe_type *type, struct zc_buf *out);
-ZC_STUB_STATIC static void layout_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *member, uint64_t *bit_cursor);
+/*
+ * The outcomes of asking for the size of a type without a diagnostic.
+ */
+#define SIZE_OK			0
+#define SIZE_INCOMPLETE		1
+#define SIZE_FUNCTION		2
+#define SIZE_TOO_LARGE		3
+
+/*
+ * The largest size, in bytes, a struct or union may have.  It keeps the
+ * layout arithmetic, which counts in bits, far from overflowing.
+ */
+#define RECORD_SIZE_LIMIT	((uint64_t)1 << 48)
+
+/*
+ * The most bytes an aggregate may have and still be described by leaves;
+ * larger ones are passed in memory by every target.
+ */
+#define AGG_LEAF_LIMIT		64
+
+static struct fe_type *type_new(struct fe_ctx *ctx, enum fe_type_kind kind);
+static uint64_t round_up(uint64_t value, uint64_t align);
+static unsigned basic_size(struct fe_ctx *ctx, enum fe_type_kind kind);
+static unsigned basic_align(struct fe_ctx *ctx, enum fe_type_kind kind);
+static int func_compatible(const struct fe_type *left, const struct fe_type *right);
+static int params_survive_promotion(const struct fe_func_info *info);
+static int old_style_matches(const struct fe_func_info *prototype, const struct fe_func_info *old_style);
+static void layout_struct(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
+static void layout_union(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
+static int place_bitfield(struct fe_ctx *ctx, struct fe_member *member, uint64_t *bit_cursor, unsigned *record_align, int packed);
+static int member_has_const(const struct fe_type *type);
+static void agg_collect(struct fe_ctx *ctx, const struct fe_type *type, uint64_t base, struct zc_vec *leaves);
+static void agg_sort(struct zc_vec *leaves);
+static void print_type(const struct fe_type *type, struct zc_buf *out);
+static void layout_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *member, uint64_t *bit_cursor);
+static enum zc_ctype basic_ctype(enum fe_type_kind kind);
+static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
+static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
+static int types_match(const struct fe_type *left, const struct fe_type *right);
+static const struct fe_type *composite_function(struct fe_ctx *ctx, const struct fe_type *left, const struct fe_type *right);
+static int param_survives(const struct fe_type *type);
+static enum ir_type int_ir_type(unsigned size);
+static enum ir_type long_double_ir_type(struct fe_ctx *ctx);
+static int type_contains_union(const struct fe_type *type);
+static void leaf_add(struct zc_vec *leaves, uint64_t offset, enum ir_type type, int skip_duplicate);
+static void print_qualifiers(unsigned quals, struct zc_buf *out);
+static const char *basic_name(enum fe_type_kind kind);
+static int has_named_member(const struct fe_member *members, unsigned count);
+static const char *member_label(const struct fe_member *member);
+static int member_is_flexible_last(const struct fe_member *members, unsigned count);
 
 /*
  * Returns the shared unqualified basic type of kind.
@@ -46,15 +101,25 @@ fe_type_basic(
 	struct fe_ctx *ctx,
 	enum fe_type_kind kind)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
+	const struct fe_type *type;
 
-	ZC_STUB();
-	return NULL;
+	/* Refuses a kind that has no shared node: derived types and tagged types are built, not shared. */
+	if ((unsigned)kind >= (unsigned)FE_TY_COUNT)
+		zc_internal_error(__FILE__, __LINE__, "type kind out of range");
+
+	type = ctx->basic[kind];
+	if (type == NULL)
+		zc_internal_error(__FILE__, __LINE__, "no shared type of this kind");
+
+	/* Succeeded: the shared node. */
+	return type;
 }
 
 /*
  * Returns type with the qualifiers quals added.
+ *
+ * The qualifiers of an array belong to its elements, so qualifying an array
+ * qualifies the element type (C90 6.5.3).  A function type takes none.
  */
 const struct fe_type *
 fe_type_qualified(
@@ -62,12 +127,42 @@ fe_type_qualified(
 	const struct fe_type *type,
 	unsigned quals)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(quals);
+	struct fe_type *copy;
+	const struct fe_type *element;
+	unsigned merged;
 
-	ZC_STUB();
-	return NULL;
+	/* A function type cannot be qualified; it stays as it is. */
+	if (type->kind == FE_TY_FUNCTION)
+		return type;
+
+	/* Moves the qualifiers of an array to its element type. */
+	if (type->kind == FE_TY_ARRAY) {
+		element = fe_type_qualified(ctx, type->base, quals);
+		if (element == type->base)
+			return type;
+
+		copy = type_new(ctx, FE_TY_ARRAY);
+		*copy = *type;
+		copy->unqualified = copy;
+		copy->base = element;
+
+		/* Succeeded: a new array type of the qualified elements. */
+		return copy;
+	}
+
+	/* Adding nothing new leaves the type itself. */
+	merged = type->quals | quals;
+	if (merged == type->quals)
+		return type;
+
+	/* Makes the qualified copy that points back to the plain node. */
+	copy = type_new(ctx, type->kind);
+	*copy = *type;
+	copy->quals = merged;
+	copy->unqualified = type->unqualified;
+
+	/* Succeeded: the qualified node. */
+	return copy;
 }
 
 /*
@@ -78,11 +173,14 @@ fe_type_pointer(
 	struct fe_ctx *ctx,
 	const struct fe_type *pointee)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(pointee);
+	struct fe_type *type;
 
-	ZC_STUB();
-	return NULL;
+	/* A pointer type is a fresh node over its pointee. */
+	type = type_new(ctx, FE_TY_POINTER);
+	type->base = pointee;
+
+	/* Succeeded: the pointer type. */
+	return type;
 }
 
 /*
@@ -95,13 +193,18 @@ fe_type_array(
 	uint64_t length,
 	int complete)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(element);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(complete);
+	struct fe_type *type;
 
-	ZC_STUB();
-	return NULL;
+	/* An array type is a fresh node over its element type. */
+	type = type_new(ctx, FE_TY_ARRAY);
+	type->base = element;
+	type->array_length = length;
+	type->array_complete = 0;
+	if (complete != 0)
+		type->array_complete = 1;
+
+	/* Succeeded: the array type. */
+	return type;
 }
 
 /*
@@ -113,12 +216,15 @@ fe_type_function(
 	const struct fe_type *ret,
 	const struct fe_func_info *info)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(ret);
-	ZC_UNUSED_PARAMETER(info);
+	struct fe_type *type;
 
-	ZC_STUB();
-	return NULL;
+	/* A function type is a fresh node over its return type; info is shared, not copied. */
+	type = type_new(ctx, FE_TY_FUNCTION);
+	type->base = ret;
+	type->func = info;
+
+	/* Succeeded: the function type. */
+	return type;
 }
 
 /*
@@ -131,17 +237,41 @@ fe_record_new(
 	const char *tag,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(tag);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_record *record;
+	struct fe_type *type;
 
-	ZC_STUB();
-	return NULL;
+	/* Only the three tagged kinds have a record. */
+	if (kind != FE_TY_STRUCT && kind != FE_TY_UNION && kind != FE_TY_ENUM)
+		zc_internal_error(__FILE__, __LINE__, "a record is a struct, union or enum");
+
+	/* Starts the record incomplete, with the tag and the place of its first mention. */
+	record = zc_arena_alloc(&ctx->arena, sizeof(*record), 8);
+	record->kind = kind;
+	record->tag = tag;
+	record->align = 1;
+	if (loc != NULL)
+		record->loc = *loc;
+
+	/* An enum has the size of an int whether or not its list is seen. */
+	if (kind == FE_TY_ENUM) {
+		record->size = basic_size(ctx, FE_TY_ENUM);
+		record->align = basic_align(ctx, FE_TY_ENUM);
+	}
+
+	/* Makes the unqualified type that every use of the tag shares. */
+	type = type_new(ctx, kind);
+	type->record = record;
+	record->type = type;
+
+	/* Succeeded: the new incomplete tag. */
+	return record;
 }
 
 /*
  * Completes a struct or union with its members and lays it out by the target's psABI rules: 0, or -1 after a diagnostic.
+ *
+ * The record's packed flag and tag alignment are set before this call; the
+ * members arrive with their types and widths, and leave with their offsets.
  */
 int
 fe_record_complete(
@@ -150,13 +280,84 @@ fe_record_complete(
 	const struct fe_member *members,
 	unsigned member_count)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
-	ZC_UNUSED_PARAMETER(members);
-	ZC_UNUSED_PARAMETER(member_count);
+	struct fe_member *copy;
+	struct fe_member *member;
+	unsigned index;
+	unsigned long errors_before;
+	uint64_t size;
+	int status;
+	int has_named;
+	int has_const;
+	const char *kind_name;
 
-	ZC_STUB();
-	return -1;
+	/* Only a struct or union that is not yet complete can be completed. */
+	if (record->kind != FE_TY_STRUCT && record->kind != FE_TY_UNION)
+		zc_internal_error(__FILE__, __LINE__, "only a struct or union has members");
+
+	if (record->complete != 0)
+		zc_internal_error(__FILE__, __LINE__, "the record is complete already");
+
+	kind_name = "struct";
+	if (record->kind == FE_TY_UNION)
+		kind_name = "union";
+
+	errors_before = ctx->diag->error_count;
+
+	/* Keeps a copy of the members in the arena, where the layout writes the offsets. */
+	copy = zc_arena_alloc(&ctx->arena, (size_t)member_count * sizeof(*copy), 8);
+	if (member_count != 0)
+		memcpy(copy, members, (size_t)member_count * sizeof(*copy));
+
+	/* Refuses a member that has no size: only a flexible last member may have an unknown length. */
+	for (index = 0; index < member_count; index++) {
+		member = &copy[index];
+		if (member->type->kind == FE_TY_FUNCTION) {
+			zc_error(ctx->diag, &member->loc, "field '%s' has function type", member_label(member));
+			continue;
+		}
+
+		if (member->is_flexible != 0)
+			continue;
+
+		status = type_size_status(ctx, member->type, &size);
+		if (status == SIZE_INCOMPLETE)
+			zc_error(ctx->diag, &member->loc, "field '%s' has incomplete type", member_label(member));
+		else if (status == SIZE_TOO_LARGE)
+			zc_error(ctx->diag, &member->loc, "field '%s' is too large", member_label(member));
+	}
+
+	/* A struct or union without any named member is refused. */
+	has_named = has_named_member(copy, member_count);
+	if (has_named == 0)
+		zc_error(ctx->diag, &record->loc, "%s has no named members", kind_name);
+
+	/* Places every member. */
+	if (record->kind == FE_TY_STRUCT)
+		layout_struct(ctx, record, copy, member_count);
+	else
+		layout_union(ctx, record, copy, member_count);
+
+	/* Finds out whether a member is const, which makes the whole struct not assignable. */
+	has_const = 0;
+	for (index = 0; index < member_count; index++) {
+		status = member_has_const(copy[index].type);
+		if (status != 0)
+			has_const = 1;
+	}
+
+	/* Publishes the members and the facts about them. */
+	record->members = copy;
+	record->member_count = member_count;
+	record->has_const_member = has_const;
+	record->has_flexible_member = member_is_flexible_last(copy, member_count);
+	record->complete = 1;
+
+	/* Reports a layout that was refused after the diagnostic. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the record has its size, alignment and member offsets. */
+	return 0;
 }
 
 /*
@@ -166,9 +367,14 @@ int
 fe_type_is_integer(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* The integral types are the kinds from _Bool through unsigned long long, and the enumerations. */
+	if (type->kind >= FE_TY_BOOL && type->kind <= FE_TY_ULLONG)
+		return 1;
 
-	ZC_STUB();
+	if (type->kind == FE_TY_ENUM)
+		return 1;
+
+	/* Everything else is not integral. */
 	return 0;
 }
 
@@ -179,9 +385,18 @@ int
 fe_type_is_arithmetic(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	int integer;
 
-	ZC_STUB();
+	/* An integral type is arithmetic. */
+	integer = fe_type_is_integer(type);
+	if (integer != 0)
+		return 1;
+
+	/* So are the real floating types. */
+	if (type->kind >= FE_TY_FLOAT && type->kind <= FE_TY_LDOUBLE)
+		return 1;
+
+	/* Everything else is not arithmetic. */
 	return 0;
 }
 
@@ -192,24 +407,58 @@ int
 fe_type_is_scalar(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	int arithmetic;
 
-	ZC_STUB();
+	/* A pointer is a scalar. */
+	if (type->kind == FE_TY_POINTER)
+		return 1;
+
+	/* So is an arithmetic type. */
+	arithmetic = fe_type_is_arithmetic(type);
+	if (arithmetic != 0)
+		return 1;
+
+	/* Everything else is not a scalar. */
 	return 0;
 }
 
 /*
  * Plain char by target.
+ *
+ * An enumeration has the type int here, so it is signed; a floating type
+ * is signed too.  A pointer, _Bool and the other unsigned types are not.
  */
 int
 fe_type_is_signed(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	/* The signedness of plain char is the target's. */
+	if (type->kind == FE_TY_CHAR) {
+		if (ctx->target->char_is_signed != 0)
+			return 1;
 
-	ZC_STUB();
+		return 0;
+	}
+
+	/* The kinds that are signed whatever the target. */
+	switch (type->kind) {
+	case FE_TY_SCHAR:
+	case FE_TY_SHORT:
+	case FE_TY_INT:
+	case FE_TY_LONG:
+	case FE_TY_LLONG:
+	case FE_TY_ENUM:
+	case FE_TY_FLOAT:
+	case FE_TY_DOUBLE:
+	case FE_TY_LDOUBLE:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Everything else is unsigned or has no sign. */
 	return 0;
 }
 
@@ -220,27 +469,50 @@ int
 fe_type_is_complete(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* An array is complete once its length is known. */
+	if (type->kind == FE_TY_ARRAY) {
+		if (type->array_complete != 0)
+			return 1;
 
-	ZC_STUB();
-	return 0;
+		return 0;
+	}
+
+	/* A tagged type is complete once its list of members or enumerators has been seen. */
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION || type->kind == FE_TY_ENUM) {
+		if (type->record->complete != 0)
+			return 1;
+
+		return 0;
+	}
+
+	/* void has no size and a function has none either. */
+	if (type->kind == FE_TY_VOID || type->kind == FE_TY_FUNCTION)
+		return 0;
+
+	/* Every other type has its size from the target. */
+	return 1;
 }
 
 /*
- * Not function.
+ * Tells whether type is an object type, that is not a function type: 1 or 0.
  */
 int
 fe_type_is_object(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* A function type is the only type that is not an object type. */
+	if (type->kind == FE_TY_FUNCTION)
+		return 0;
 
-	ZC_STUB();
-	return 0;
+	/* Everything else describes an object, complete or not. */
+	return 1;
 }
 
 /*
- * Diagnoses incomplete/function; returns 1 then.
+ * Returns the size of type in bytes, or reports that it has none and returns 1.
+ *
+ * An incomplete type, void and a function type have no size; the 1 keeps the
+ * compiler going after the diagnostic.
  */
 uint64_t
 fe_type_size(
@@ -248,27 +520,75 @@ fe_type_size(
 	const struct fe_type *type,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(loc);
+	struct zc_buf text;
+	uint64_t size;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* Asks for the size without a diagnostic first. */
+	status = type_size_status(ctx, type, &size);
+	if (status == SIZE_OK)
+		return size;
+
+	/* Names the type in the diagnostic. */
+	zc_buf_init(&text);
+	fe_type_print(type, &text);
+
+	/* Reports why the type has no size. */
+	if (status == SIZE_INCOMPLETE)
+		zc_error(ctx->diag, loc, "size of incomplete type '%s' is not known", (const char *)text.data);
+	else if (status == SIZE_FUNCTION)
+		zc_error(ctx->diag, loc, "size of function type '%s' is not defined", (const char *)text.data);
+	else
+		zc_error(ctx->diag, loc, "size of '%s' is too large", (const char *)text.data);
+
+	zc_buf_free(&text);
+
+	/* Reports 1 so that the caller carries on after the error. */
+	return 1;
 }
 
 /*
  * Returns the alignment of type in bytes.
+ *
+ * A type of unknown size has the alignment 1; an alignment requested on the
+ * type itself raises the result.
  */
 unsigned
 fe_type_align(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	unsigned align;
 
-	ZC_STUB();
-	return 0;
+	/* Takes the natural alignment of the kind. */
+	switch (type->kind) {
+	case FE_TY_ARRAY:
+		align = fe_type_align(ctx, type->base);
+		break;
+
+	case FE_TY_STRUCT:
+	case FE_TY_UNION:
+		align = 1;
+		if (type->record->complete != 0)
+			align = type->record->align;
+		break;
+
+	case FE_TY_VOID:
+	case FE_TY_FUNCTION:
+		align = 1;
+		break;
+
+	default:
+		align = basic_align(ctx, type->kind);
+		break;
+	}
+
+	/* Applies the alignment asked for on a typedef or declaration. */
+	if (type->forced_align > align)
+		align = type->forced_align;
+
+	/* Succeeded: the alignment. */
+	return align;
 }
 
 /*
@@ -278,25 +598,64 @@ unsigned
 fe_type_rank(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* The rank of each integral kind. */
+	switch (type->kind) {
+	case FE_TY_BOOL:
+		return 0;
 
-	ZC_STUB();
+	case FE_TY_CHAR:
+	case FE_TY_SCHAR:
+	case FE_TY_UCHAR:
+		return 1;
+
+	case FE_TY_SHORT:
+	case FE_TY_USHORT:
+		return 2;
+
+	case FE_TY_INT:
+	case FE_TY_UINT:
+	case FE_TY_ENUM:
+		return 3;
+
+	case FE_TY_LONG:
+	case FE_TY_ULONG:
+		return 4;
+
+	case FE_TY_LLONG:
+	case FE_TY_ULLONG:
+		return 5;
+
+	default:
+		break;
+	}
+
+	/* A type that is not integral has no rank. */
 	return 0;
 }
 
 /*
- * C90 6.1.2.6, qualifiers included.
+ * Tells whether two types are compatible, qualifiers included (C90 6.1.2.6): 1 or 0.
  */
 int
 fe_type_compatible(
 	const struct fe_type *left,
 	const struct fe_type *right)
 {
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	int match;
 
-	ZC_STUB();
-	return 0;
+	/* The same node is compatible with itself. */
+	if (left == right)
+		return 1;
+
+	/* Qualifiers must agree. */
+	if (left->quals != right->quals)
+		return 0;
+
+	/* Compares the types without their qualifiers. */
+	match = types_match(left, right);
+
+	/* Succeeded: whether the structures agree. */
+	return match;
 }
 
 /*
@@ -307,15 +666,20 @@ fe_type_compatible_unqualified(
 	const struct fe_type *left,
 	const struct fe_type *right)
 {
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	int match;
 
-	ZC_STUB();
-	return 0;
+	/* Compares the plain nodes. */
+	match = fe_type_compatible(left->unqualified, right->unqualified);
+
+	/* Succeeded: whether the plain types agree. */
+	return match;
 }
 
 /*
- * Precondition: compatible.
+ * Returns the composite type of two compatible types (C90 6.1.2.6).
+ *
+ * Precondition: the types are compatible.  The result takes the known length
+ * of an array and the parameter types of a prototype.
  */
 const struct fe_type *
 fe_type_composite(
@@ -323,46 +687,148 @@ fe_type_composite(
 	const struct fe_type *left,
 	const struct fe_type *right)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	const struct fe_type *plain;
+	const struct fe_type *base;
+	const struct fe_type *result;
+	uint64_t length;
+	int complete;
 
-	ZC_STUB();
-	return NULL;
+	/* The same node needs no combining. */
+	if (left == right)
+		return left;
+
+	/* Combines the plain types and then puts the qualifiers back. */
+	if (left->quals != 0) {
+		plain = fe_type_composite(ctx, left->unqualified, right->unqualified);
+		result = fe_type_qualified(ctx, plain, left->quals);
+
+		/* Succeeded: the qualified composite. */
+		return result;
+	}
+
+	/* Different kinds are an enumeration against int, which stays as it is. */
+	if (left->kind != right->kind)
+		return left;
+
+	/* Combines the pointed-to types. */
+	if (left->kind == FE_TY_POINTER) {
+		base = fe_type_composite(ctx, left->base, right->base);
+		if (base == left->base)
+			return left;
+
+		result = fe_type_pointer(ctx, base);
+
+		/* Succeeded: a pointer to the composite. */
+		return result;
+	}
+
+	/* Combines the element types and takes whichever length is known. */
+	if (left->kind == FE_TY_ARRAY) {
+		base = fe_type_composite(ctx, left->base, right->base);
+		if (base == left->base && left->array_complete != 0)
+			return left;
+
+		length = left->array_length;
+		complete = left->array_complete;
+		if (complete == 0) {
+			length = right->array_length;
+			complete = right->array_complete;
+		}
+
+		result = fe_type_array(ctx, base, length, complete);
+
+		/* Succeeded: an array of the composite elements. */
+		return result;
+	}
+
+	/* Combines the return types and the parameters. */
+	if (left->kind == FE_TY_FUNCTION) {
+		result = composite_function(ctx, left, right);
+
+		/* Succeeded: the composite function type. */
+		return result;
+	}
+
+	/* The basic types and the tagged types are their own composite. */
+	return left;
 }
 
 /*
- * Integral promotion, 6.2.1.1.
+ * Returns the type of an integral value after the integral promotions (C90 6.2.1.1).
+ *
+ * Types narrower than int and enumerations become int, since int holds every
+ * value of them; any other integral type is unchanged, with no qualifiers; a
+ * type that is not integral is returned as it is.
  */
 const struct fe_type *
 fe_type_promote(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *promoted;
+	int integer;
 
-	ZC_STUB();
-	return NULL;
+	/* The narrow types and enumerations become int. */
+	switch (type->kind) {
+	case FE_TY_BOOL:
+	case FE_TY_CHAR:
+	case FE_TY_SCHAR:
+	case FE_TY_UCHAR:
+	case FE_TY_SHORT:
+	case FE_TY_USHORT:
+	case FE_TY_ENUM:
+		promoted = fe_type_basic(ctx, FE_TY_INT);
+
+		/* Succeeded: int. */
+		return promoted;
+
+	default:
+		break;
+	}
+
+	/* The value of an integral type has no qualifiers. */
+	integer = fe_type_is_integer(type);
+	if (integer != 0)
+		return type->unqualified;
+
+	/* Succeeded: not an integral type, unchanged. */
+	return type;
 }
 
 /*
- * Promotions + float->double, 6.3.2.2.
+ * Returns the type of an argument that has no parameter type to meet (C90 6.3.2.2).
+ *
+ * The integral promotions, and float becomes double.
  */
 const struct fe_type *
 fe_type_default_arg(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *promoted;
 
-	ZC_STUB();
-	return NULL;
+	/* float is passed as double. */
+	if (type->kind == FE_TY_FLOAT) {
+		promoted = fe_type_basic(ctx, FE_TY_DOUBLE);
+
+		/* Succeeded: double. */
+		return promoted;
+	}
+
+	/* The integral promotions do the rest. */
+	promoted = fe_type_promote(ctx, type);
+
+	/* Succeeded: the promoted type. */
+	return promoted;
 }
 
 /*
- * 6.2.1.5.
+ * Returns the common type of the operands of an arithmetic operator (C90 6.2.1.5).
+ *
+ * The floating types first, then the integral promotions and the rank rules
+ * with long long (an extension) between long and unsigned long long.  Every
+ * target is LP64, so long holds every value of unsigned int and long long
+ * does not hold every value of unsigned long.
  */
 const struct fe_type *
 fe_type_usual_arith(
@@ -370,61 +836,229 @@ fe_type_usual_arith(
 	const struct fe_type *left,
 	const struct fe_type *right)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	const struct fe_type *left_type;
+	const struct fe_type *right_type;
+	const struct fe_type *result;
+	enum fe_type_kind left_kind;
+	enum fe_type_kind right_kind;
+	enum fe_type_kind kind;
+	int left_integer;
+	int right_integer;
 
-	ZC_STUB();
-	return NULL;
+	/* If either operand is a floating type, the widest floating type wins. */
+	if (left->kind == FE_TY_LDOUBLE || right->kind == FE_TY_LDOUBLE) {
+		result = fe_type_basic(ctx, FE_TY_LDOUBLE);
+		return result;
+	}
+
+	if (left->kind == FE_TY_DOUBLE || right->kind == FE_TY_DOUBLE) {
+		result = fe_type_basic(ctx, FE_TY_DOUBLE);
+		return result;
+	}
+
+	if (left->kind == FE_TY_FLOAT || right->kind == FE_TY_FLOAT) {
+		result = fe_type_basic(ctx, FE_TY_FLOAT);
+		return result;
+	}
+
+	/* Both operands are integral: promotes them first. */
+	left_integer = fe_type_is_integer(left);
+	right_integer = fe_type_is_integer(right);
+	if (left_integer == 0 || right_integer == 0)
+		zc_internal_error(__FILE__, __LINE__, "usual arithmetic conversions of a type that is not arithmetic");
+
+	left_type = fe_type_promote(ctx, left);
+	right_type = fe_type_promote(ctx, right);
+	left_kind = left_type->kind;
+	right_kind = right_type->kind;
+
+	/* The same type needs no conversion. */
+	if (left_kind == right_kind)
+		return left_type;
+
+	/* Chooses by the highest rank present; unsigned long long first. */
+	if (left_kind == FE_TY_ULLONG || right_kind == FE_TY_ULLONG) {
+		kind = FE_TY_ULLONG;
+	} else if (left_kind == FE_TY_LLONG || right_kind == FE_TY_LLONG) {
+		/* long long cannot hold every unsigned long, so that pair goes to unsigned long long. */
+		kind = FE_TY_LLONG;
+		if (left_kind == FE_TY_ULONG || right_kind == FE_TY_ULONG)
+			kind = FE_TY_ULLONG;
+	} else if (left_kind == FE_TY_ULONG || right_kind == FE_TY_ULONG) {
+		kind = FE_TY_ULONG;
+	} else if (left_kind == FE_TY_LONG || right_kind == FE_TY_LONG) {
+		/* long holds every value of unsigned int on these targets. */
+		kind = FE_TY_LONG;
+	} else if (left_kind == FE_TY_UINT || right_kind == FE_TY_UINT) {
+		kind = FE_TY_UINT;
+	} else {
+		kind = FE_TY_INT;
+	}
+
+	/* Succeeded: the shared type of that kind. */
+	result = fe_type_basic(ctx, kind);
+	return result;
 }
 
 /*
- * Array -> pointer, function -> pointer, 6.2.2.1.
+ * Returns the type an expression of type has in a value context: arrays and functions become pointers (C90 6.2.2.1).
  */
 const struct fe_type *
 fe_type_decay(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *pointer;
 
-	ZC_STUB();
-	return NULL;
+	/* An array becomes a pointer to its element type. */
+	if (type->kind == FE_TY_ARRAY) {
+		pointer = fe_type_pointer(ctx, type->base);
+
+		/* Succeeded: pointer to the element. */
+		return pointer;
+	}
+
+	/* A function becomes a pointer to the function. */
+	if (type->kind == FE_TY_FUNCTION) {
+		pointer = fe_type_pointer(ctx, type);
+
+		/* Succeeded: pointer to the function. */
+		return pointer;
+	}
+
+	/* Every other type stays. */
+	return type;
 }
 
 /*
- * Scalar IR type, or IR_BLK, or IR_VOID.
+ * Returns the scalar IR type of type, IR_BLK for an aggregate, or IR_VOID.
+ *
+ * A function type has no IR type; asking for it is a bug of the caller.
  */
 enum ir_type
 fe_type_ir(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	enum ir_type ir_type;
+	unsigned size;
 
-	ZC_STUB();
-	return IR_VOID;
+	/* The kinds that are not an integer of their size. */
+	switch (type->kind) {
+	case FE_TY_VOID:
+		return IR_VOID;
+
+	case FE_TY_FLOAT:
+		return IR_F32;
+
+	case FE_TY_DOUBLE:
+		return IR_F64;
+
+	case FE_TY_LDOUBLE:
+		ir_type = long_double_ir_type(ctx);
+
+		/* Succeeded: the long double format of the target. */
+		return ir_type;
+
+	case FE_TY_ARRAY:
+	case FE_TY_STRUCT:
+	case FE_TY_UNION:
+	case FE_TY_COMPLEX_FLOAT:
+	case FE_TY_COMPLEX_DOUBLE:
+	case FE_TY_COMPLEX_LDOUBLE:
+		return IR_BLK;
+
+	case FE_TY_FUNCTION:
+		zc_internal_error(__FILE__, __LINE__, "a function type has no IR type");
+		return IR_VOID;
+
+	default:
+		break;
+	}
+
+	/* The integral types, enumerations and pointers are integers of their size. */
+	size = basic_size(ctx, type->kind);
+	ir_type = int_ir_type(size);
+
+	/* Succeeded: the integer type. */
+	return ir_type;
 }
 
 /*
- * Struct/union/array layout leaves.
+ * Returns the layout of a struct, union or array for the code generators to classify.
+ *
+ * The leaves are the scalar parts in offset order; an aggregate larger than 64
+ * bytes has none.  The layout of a struct or union is kept in its record.
  */
 const struct ir_agg *
 fe_type_agg(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	struct zc_vec leaves;
+	const struct ir_agg *agg;
+	struct ir_agg *flagged;
+	struct fe_record *record;
+	uint64_t size;
+	unsigned align;
+	unsigned flags;
+	int status;
+	int has_union;
+	int is_complex;
 
-	ZC_STUB();
-	return NULL;
+	/* A struct or union that was laid out before has its answer. */
+	record = NULL;
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) {
+		record = type->record;
+		if (record->agg != NULL)
+			return record->agg;
+	}
+
+	/* The layout needs the size, so the type must be complete. */
+	status = type_size_status(ctx, type, &size);
+	if (status != SIZE_OK)
+		zc_internal_error(__FILE__, __LINE__, "aggregate layout of a type with no size");
+
+	align = fe_type_align(ctx, type);
+
+	/* Collects the scalar leaves of an aggregate small enough to be described by them. */
+	zc_vec_init(&leaves, sizeof(struct ir_agg_leaf));
+	if (size <= AGG_LEAF_LIMIT) {
+		agg_collect(ctx, type, 0, &leaves);
+		agg_sort(&leaves);
+	}
+
+	/* Builds the layout in the module, which sorts and copies the leaves. */
+	agg = ir_agg_new(ctx->module, size, align, (unsigned)leaves.count, leaves.items);
+	zc_vec_free(&leaves);
+
+	/* The construction function takes no flags, so they are set on the new layout. */
+	has_union = type_contains_union(type);
+	is_complex = fe_type_is_complex(type);
+	flags = 0;
+	if (has_union != 0)
+		flags |= IR_AGG_UNION;
+
+	if (is_complex != 0)
+		flags |= IR_AGG_COMPLEX;
+
+	flagged = (struct ir_agg *)agg;
+	flagged->flags = flags;
+
+	/* Keeps the layout of a tagged type with its record. */
+	if (record != NULL)
+		record->agg = agg;
+
+	/* Succeeded: the layout. */
+	return agg;
 }
 
 /*
- * Direct members, then through unnamed struct/union members (depth first, declaration order); *offset gets the total byte offset.
+ * Finds a member by name, also through the unnamed struct and union members.
+ *
+ * The direct members are looked at first; then each unnamed member is searched
+ * in declaration order, depth first.  *offset gets the byte offset of the
+ * member from the start of record.
  */
 const struct fe_member *
 fe_record_find_member(
@@ -432,26 +1066,76 @@ fe_record_find_member(
 	const char *name,
 	uint64_t *offset)
 {
-	ZC_UNUSED_PARAMETER(record);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(offset);
+	const struct fe_member *member;
+	const struct fe_member *found;
+	uint64_t inner_offset;
+	unsigned index;
+	int different;
 
-	ZC_STUB();
+	/* Nothing is found by no name or in a record that has no member list. */
+	if (name == NULL || record == NULL || record->complete == 0)
+		return NULL;
+
+	/* Looks at the direct members first. */
+	for (index = 0; index < record->member_count; index++) {
+		member = &record->members[index];
+		if (member->name == NULL)
+			continue;
+
+		different = strcmp(member->name, name);
+		if (different != 0)
+			continue;
+
+		/* Succeeded: the member is a direct one. */
+		if (offset != NULL)
+			*offset = member->offset;
+
+		return member;
+	}
+
+	/* Looks through the unnamed struct and union members, each from its own start. */
+	for (index = 0; index < record->member_count; index++) {
+		member = &record->members[index];
+		if (member->is_anonymous == 0)
+			continue;
+
+		if (member->type->record == NULL)
+			continue;
+
+		found = fe_record_find_member(member->type->record, name, &inner_offset);
+		if (found == NULL)
+			continue;
+
+		/* Succeeded: the member is inside an unnamed member. */
+		if (offset != NULL)
+			*offset = member->offset + inner_offset;
+
+		return found;
+	}
+
+	/* No member has that name. */
 	return NULL;
 }
 
 /*
- * "pointer to const int" for diagnostics and tests.
+ * Writes type in words to out, such as "pointer to const int", for diagnostics and tests.
+ *
+ * The text is followed by a NUL that is not counted in out->length, so
+ * out->data can be used as a string until more is appended.  Returns 0.
  */
 int
 fe_type_print(
 	const struct fe_type *type,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(out);
+	/* Writes the words. */
+	print_type(type, out);
 
-	ZC_STUB();
+	/* Ends the text with a NUL that is not part of the length. */
+	zc_buf_putc(out, 0);
+	out->length--;
+
+	/* Succeeded: the type is written. */
 	return 0;
 }
 
@@ -462,9 +1146,21 @@ int
 fe_type_is_variably_modified(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *current;
 
-	ZC_STUB();
+	/* Follows the derivation from the outermost type down to the innermost. */
+	current = type;
+	while (current != NULL) {
+		if (current->kind == FE_TY_ARRAY && current->is_vla != 0)
+			return 1;
+
+		if (current->kind != FE_TY_POINTER && current->kind != FE_TY_ARRAY && current->kind != FE_TY_FUNCTION)
+			break;
+
+		current = current->base;
+	}
+
+	/* No array of variable length was found. */
 	return 0;
 }
 
@@ -475,9 +1171,11 @@ int
 fe_type_is_complex(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* The three complex kinds are consecutive. */
+	if (type->kind >= FE_TY_COMPLEX_FLOAT && type->kind <= FE_TY_COMPLEX_LDOUBLE)
+		return 1;
 
-	ZC_STUB();
+	/* Every other kind is not complex. */
 	return 0;
 }
 
@@ -529,128 +1227,337 @@ fe_type_atomic(
 }
 
 /* Returns a new zero-filled type node (arena) */
-ZC_STUB_STATIC static struct fe_type *
+static struct fe_type *
 type_new(
 	struct fe_ctx *ctx,
 	enum fe_type_kind kind)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
+	struct fe_type *type;
 
-	ZC_STUB();
-	return NULL;
+	/* The node comes from the translation unit's arena, zero filled. */
+	type = zc_arena_alloc(&ctx->arena, sizeof(*type), 8);
+	type->kind = kind;
+
+	/* A node with no qualifiers is its own plain version. */
+	type->unqualified = type;
+
+	/* Succeeded: the new node. */
+	return type;
 }
 
 /* Align is a power of two. */
-ZC_STUB_STATIC static uint64_t
+static uint64_t
 round_up(
 	uint64_t value,
 	uint64_t align)
 {
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(align);
+	uint64_t mask;
 
-	ZC_STUB();
-	return 0;
+	/* Adds the largest possible padding and clears the low bits. */
+	mask = align - 1;
+	return (value + mask) & ~mask;
 }
 
-/* From target->size. */
-ZC_STUB_STATIC static unsigned
+/* Returns the size of a basic type from target->size. */
+static unsigned
 basic_size(
 	struct fe_ctx *ctx,
 	enum fe_type_kind kind)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
+	enum zc_ctype ctype;
+	unsigned size;
 
-	ZC_STUB();
-	return 0;
+	/* _Bool is one byte whatever char is. */
+	if (kind == FE_TY_BOOL)
+		return 1;
+
+	/* The size from the target's table; a complex type is two of its real type. */
+	ctype = basic_ctype(kind);
+	size = ctx->target->size[ctype];
+	if (kind >= FE_TY_COMPLEX_FLOAT && kind <= FE_TY_COMPLEX_LDOUBLE)
+		size = size * 2;
+
+	/* Succeeded: the size in bytes. */
+	return size;
 }
 
 /* Returns the alignment of a basic type from the target. */
-ZC_STUB_STATIC static unsigned
+static unsigned
 basic_align(
 	struct fe_ctx *ctx,
 	enum fe_type_kind kind)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
+	enum zc_ctype ctype;
 
-	ZC_STUB();
-	return 0;
+	/* _Bool is one byte whatever char is. */
+	if (kind == FE_TY_BOOL)
+		return 1;
+
+	/* The alignment from the target's table; a complex type aligns as its real type. */
+	ctype = basic_ctype(kind);
+	return ctx->target->align[ctype];
 }
 
-/* 6.5.4.3 rules. */
-ZC_STUB_STATIC static int
+/* Tells whether two function types agree, return type and parameters (C90 6.5.4.3). */
+static int
 func_compatible(
 	const struct fe_type *left,
 	const struct fe_type *right)
 {
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	const struct fe_func_info *left_info;
+	const struct fe_func_info *right_info;
+	unsigned index;
+	int left_prototyped;
+	int right_prototyped;
+	int match;
 
-	ZC_STUB();
-	return 0;
+	/* The return types must agree. */
+	match = fe_type_compatible(left->base, right->base);
+	if (match == 0)
+		return 0;
+
+	left_info = left->func;
+	right_info = right->func;
+	left_prototyped = 0;
+	right_prototyped = 0;
+	if (left_info != NULL && left_info->prototyped != 0)
+		left_prototyped = 1;
+
+	if (right_info != NULL && right_info->prototyped != 0)
+		right_prototyped = 1;
+
+	/* With no parameter information on either side nothing more can disagree. */
+	if (left_prototyped == 0 && right_prototyped == 0)
+		return 1;
+
+	/* Two prototypes: the same count, the same ellipsis, and compatible parameters once qualifiers are dropped. */
+	if (left_prototyped != 0 && right_prototyped != 0) {
+		if (left_info->param_count != right_info->param_count)
+			return 0;
+
+		if (left_info->variadic != right_info->variadic)
+			return 0;
+
+		for (index = 0; index < left_info->param_count; index++) {
+			match = fe_type_compatible_unqualified(left_info->params[index].type, right_info->params[index].type);
+			if (match == 0)
+				return 0;
+		}
+
+		return 1;
+	}
+
+	/* A prototype against an identifier-list definition. */
+	if (left_prototyped != 0 && right_info != NULL && right_info->old_style != 0) {
+		match = old_style_matches(left_info, right_info);
+		return match;
+	}
+
+	if (right_prototyped != 0 && left_info != NULL && left_info->old_style != 0) {
+		match = old_style_matches(right_info, left_info);
+		return match;
+	}
+
+	/* A prototype against a declaration with no parameter list: every parameter must survive the default promotions. */
+	if (left_prototyped != 0) {
+		match = params_survive_promotion(left_info);
+		return match;
+	}
+
+	match = params_survive_promotion(right_info);
+	return match;
 }
 
 /* Every type equals its default promotion, no ellipsis. */
-ZC_STUB_STATIC static int
+static int
 params_survive_promotion(
 	const struct fe_func_info *info)
 {
-	ZC_UNUSED_PARAMETER(info);
+	unsigned index;
+	int survives;
 
-	ZC_STUB();
-	return 0;
+	/* An ellipsis cannot be matched by a call that has no prototype. */
+	if (info->variadic != 0)
+		return 0;
+
+	/* Each parameter type must be one the default promotions leave alone. */
+	for (index = 0; index < info->param_count; index++) {
+		survives = param_survives(info->params[index].type);
+		if (survives == 0)
+			return 0;
+	}
+
+	/* Succeeded: no parameter is changed by the promotions. */
+	return 1;
 }
 
 /* Tells whether an old-style definition agrees with a prototype (C90 6.5.4.3) */
-ZC_STUB_STATIC static int
+static int
 old_style_matches(
 	const struct fe_func_info *prototype,
 	const struct fe_func_info *old_style)
 {
-	ZC_UNUSED_PARAMETER(prototype);
-	ZC_UNUSED_PARAMETER(old_style);
+	unsigned index;
+	int match;
 
-	ZC_STUB();
-	return 0;
+	/* The counts must agree and the prototype has no ellipsis. */
+	if (prototype->variadic != 0)
+		return 0;
+
+	if (prototype->param_count != old_style->param_count)
+		return 0;
+
+	/* Each prototype parameter is compatible with the promoted type of the definition's parameter. */
+	for (index = 0; index < prototype->param_count; index++) {
+		match = fe_type_compatible_unqualified(prototype->params[index].type, old_style->params[index].type);
+		if (match == 0)
+			return 0;
+	}
+
+	/* Succeeded: the definition agrees with the prototype. */
+	return 1;
 }
 
 /* Lays out a struct's members with padding and bit-fields. */
-ZC_STUB_STATIC static void
+static void
 layout_struct(
 	struct fe_ctx *ctx,
 	struct fe_record *record,
 	struct fe_member *members,
 	unsigned count)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
-	ZC_UNUSED_PARAMETER(members);
-	ZC_UNUSED_PARAMETER(count);
+	struct fe_member *member;
+	uint64_t cursor;
+	uint64_t offset;
+	uint64_t size;
+	unsigned align;
+	unsigned index;
+	int status;
 
-	ZC_STUB();
+	/* The running alignment of the struct is kept in the record while the members are placed. */
+	cursor = 0;
+	record->align = 1;
+	record->size = 0;
+
+	/* Places the members in order; cursor counts bits from the start of the struct. */
+	for (index = 0; index < count; index++) {
+		member = &members[index];
+		if (member->is_flexible != 0) {
+			layout_flexible_member(ctx, record, member, &cursor);
+			continue;
+		}
+
+		if (member->is_bitfield != 0) {
+			place_bitfield(ctx, member, &cursor, &record->align, record->packed);
+			continue;
+		}
+
+		/* An ordinary member takes the lowest offset that has its alignment. */
+		align = member_alignment(ctx, member, record->packed);
+		status = type_size_status(ctx, member->type, &size);
+		if (status != SIZE_OK)
+			size = 0;
+
+		offset = round_up((cursor + 7) / 8, align);
+		if (offset > RECORD_SIZE_LIMIT || size > RECORD_SIZE_LIMIT - offset) {
+			zc_error(ctx->diag, &record->loc, "struct is too large");
+			return;
+		}
+
+		member->offset = offset;
+		cursor = (offset + size) * 8;
+		if (align > record->align)
+			record->align = align;
+	}
+
+	/* The alignment requested on the tag raises the struct's alignment. */
+	if (record->forced_align > record->align)
+		record->align = record->forced_align;
+
+	/* The size is a multiple of the alignment. */
+	record->size = round_up((cursor + 7) / 8, record->align);
 }
 
 /* Lays out a union's members at offset 0. */
-ZC_STUB_STATIC static void
+static void
 layout_union(
 	struct fe_ctx *ctx,
 	struct fe_record *record,
 	struct fe_member *members,
 	unsigned count)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
-	ZC_UNUSED_PARAMETER(members);
-	ZC_UNUSED_PARAMETER(count);
+	struct fe_member *member;
+	uint64_t largest;
+	uint64_t size;
+	unsigned align;
+	unsigned index;
+	int status;
 
-	ZC_STUB();
+	/* Every member starts at the start of the union. */
+	largest = 0;
+	record->align = 1;
+	record->size = 0;
+
+	/* Finds the largest member and the strictest alignment. */
+	for (index = 0; index < count; index++) {
+		member = &members[index];
+		member->offset = 0;
+		member->bit_offset = 0;
+		if (member->is_flexible != 0)
+			continue;
+
+		size = 0;
+		if (member->is_bitfield != 0) {
+			if (record->packed != 0) {
+				zc_error(ctx->diag, &member->loc, "a bit-field in a packed union is not supported");
+				continue;
+			}
+
+			/* A bit-field counts the bytes of its bits; only a named one sets the alignment. */
+			size = (member->bit_width + 7) / 8;
+			if (member->name != NULL) {
+				align = fe_type_align(ctx, member->type);
+				if (align > record->align)
+					record->align = align;
+			}
+		} else {
+			align = member_alignment(ctx, member, record->packed);
+			status = type_size_status(ctx, member->type, &size);
+			if (status != SIZE_OK)
+				size = 0;
+
+			if (align > record->align)
+				record->align = align;
+		}
+
+		if (size > largest)
+			largest = size;
+	}
+
+	/* The alignment requested on the tag raises the union's alignment. */
+	if (record->forced_align > record->align)
+		record->align = record->forced_align;
+
+	/* The size is a multiple of the alignment. */
+	record->size = round_up(largest, record->align);
 }
 
-/* Places one bit-field in a storage unit by the psABI rules. */
-ZC_STUB_STATIC static int
+/*
+ * Places one bit-field in a storage unit by the psABI rules: 0, or -1 after a diagnostic.
+ *
+ * Every target puts a bit-field in a unit of its declared type and starts it
+ * at the next unit boundary when it would cross the end of the unit.  The
+ * targets differ in one thing, whether an unnamed or zero-width bit-field
+ * gives its type's alignment to the struct:
+ * - x86_64: no ([X64] 3.1.2 "Bit-Fields": unnamed bit-fields' types do not
+ *   affect the alignment of a structure or union);
+ * - arm64: yes ([AAPCS64] 10.1.8: the container type contributes to the
+ *   alignment of the aggregate without exception for zero-sized or
+ *   anonymous bit-fields);
+ * - riscv64: the psABI (v1.0, chapter 4) does not say; an unnamed bit-field
+ *   is taken not to be a member, as on x86_64.
+ */
+static int
 place_bitfield(
 	struct fe_ctx *ctx,
 	struct fe_member *member,
@@ -658,77 +1565,900 @@ place_bitfield(
 	unsigned *record_align,
 	int packed)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(member);
-	ZC_UNUSED_PARAMETER(bit_cursor);
-	ZC_UNUSED_PARAMETER(record_align);
-	ZC_UNUSED_PARAMETER(packed);
+	uint64_t unit_bytes;
+	uint64_t unit_bits;
+	uint64_t unit_start;
+	unsigned align;
+	unsigned width;
+	int affects_align;
+	int status;
 
-	ZC_STUB();
+	/* A packed struct's bit-fields would need the byte-granular layout, which is not supported. */
+	if (packed != 0) {
+		zc_error(ctx->diag, &member->loc, "a bit-field in a packed struct is not supported");
+		return -1;
+	}
+
+	/* The storage unit has the size of the declared type. */
+	status = type_size_status(ctx, member->type, &unit_bytes);
+	if (status != SIZE_OK)
+		unit_bytes = 1;
+
+	align = fe_type_align(ctx, member->type);
+	width = member->bit_width;
+	unit_bits = unit_bytes * 8;
+	if (width > unit_bits) {
+		zc_error(ctx->diag, &member->loc, "width of bit-field '%s' exceeds its type", member_label(member));
+		return -1;
+	}
+
+	/* A named bit-field's type sets the alignment of the struct; an unnamed or zero-width one does so only where the target says. */
+	affects_align = 0;
+	if (member->name != NULL && width != 0)
+		affects_align = 1;
+
+	if (ctx->target->arch == ZC_ARCH_ARM64)
+		affects_align = 1;
+
+	/* A zero width moves the next member to the next unit boundary and takes no bits. */
+	if (width == 0) {
+		*bit_cursor = round_up(*bit_cursor, unit_bits);
+		member->offset = *bit_cursor / 8;
+		member->bit_offset = 0;
+		if (affects_align != 0 && align > *record_align)
+			*record_align = align;
+
+		/* Succeeded: the boundary is passed. */
+		return 0;
+	}
+
+	/* A bit-field that would cross the end of its unit starts at the next unit that has its alignment. */
+	unit_start = (*bit_cursor / unit_bits) * unit_bits;
+	if (*bit_cursor + width > unit_start + unit_bits)
+		*bit_cursor = round_up(*bit_cursor, (uint64_t)align * 8);
+
+	/* The member is the unit that holds its first bit, and the bit offset counts from the unit's low end. */
+	member->offset = (*bit_cursor / unit_bits) * unit_bytes;
+	member->bit_offset = (unsigned)(*bit_cursor - member->offset * 8);
+	*bit_cursor = *bit_cursor + width;
+	if (affects_align != 0 && align > *record_align)
+		*record_align = align;
+
+	/* Succeeded: the bit-field is placed. */
 	return 0;
 }
 
 /* Const anywhere in a member (recursively) */
-ZC_STUB_STATIC static int
+static int
 member_has_const(
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	int has_const;
 
-	ZC_STUB();
+	/* A const member makes the struct not assignable. */
+	if ((type->quals & FE_QUAL_CONST) != 0)
+		return 1;
+
+	/* An array of const elements, or elements that contain const. */
+	if (type->kind == FE_TY_ARRAY) {
+		has_const = member_has_const(type->base);
+		return has_const;
+	}
+
+	/* A struct or union that holds a const member. */
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) {
+		if (type->record->has_const_member != 0)
+			return 1;
+	}
+
+	/* No const inside. */
 	return 0;
 }
 
 /* Collects the scalar leaves of a type at base for an aggregate layout. */
-ZC_STUB_STATIC static void
+static void
 agg_collect(
 	struct fe_ctx *ctx,
 	const struct fe_type *type,
 	uint64_t base,
 	struct zc_vec *leaves)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(base);
-	ZC_UNUSED_PARAMETER(leaves);
+	const struct fe_record *record;
+	const struct fe_member *member;
+	uint64_t element_size;
+	uint64_t index;
+	unsigned member_index;
+	unsigned part_size;
+	enum ir_type part_type;
+	enum ir_type scalar_type;
+	int status;
 
-	ZC_STUB();
+	/* Takes the parts of each kind of type. */
+	switch (type->kind) {
+	case FE_TY_VOID:
+	case FE_TY_FUNCTION:
+		return;
+
+	case FE_TY_ARRAY:
+		/* An array is its elements, one after another. */
+		if (type->array_complete == 0)
+			return;
+
+		status = type_size_status(ctx, type->base, &element_size);
+		if (status != SIZE_OK || element_size == 0)
+			return;
+
+		for (index = 0; index < type->array_length; index++)
+			agg_collect(ctx, type->base, base + index * element_size, leaves);
+
+		return;
+
+	case FE_TY_STRUCT:
+	case FE_TY_UNION:
+		/* A struct or union is its members, which overlap in a union. */
+		record = type->record;
+		for (member_index = 0; member_index < record->member_count; member_index++) {
+			member = &record->members[member_index];
+			if (member->is_flexible != 0)
+				continue;
+
+			if (member->is_bitfield == 0) {
+				agg_collect(ctx, member->type, base + member->offset, leaves);
+				continue;
+			}
+
+			/* A bit-field is the unit that holds it, once; unnamed and zero-width ones hold no data. */
+			if (member->name == NULL || member->bit_width == 0)
+				continue;
+
+			status = type_size_status(ctx, member->type, &element_size);
+			if (status != SIZE_OK)
+				continue;
+
+			scalar_type = int_ir_type((unsigned)element_size);
+			leaf_add(leaves, base + member->offset, scalar_type, 1);
+		}
+
+		return;
+
+	case FE_TY_COMPLEX_FLOAT:
+	case FE_TY_COMPLEX_DOUBLE:
+	case FE_TY_COMPLEX_LDOUBLE:
+		/* A complex value is two real parts side by side. */
+		part_type = IR_F32;
+		if (type->kind == FE_TY_COMPLEX_DOUBLE)
+			part_type = IR_F64;
+
+		if (type->kind == FE_TY_COMPLEX_LDOUBLE)
+			part_type = long_double_ir_type(ctx);
+
+		part_size = basic_size(ctx, type->kind) / 2;
+		leaf_add(leaves, base, part_type, 0);
+		leaf_add(leaves, base + part_size, part_type, 0);
+		return;
+
+	default:
+		break;
+	}
+
+	/* Every other type is one scalar. */
+	scalar_type = fe_type_ir(ctx, type);
+	leaf_add(leaves, base, scalar_type, 0);
 }
 
 /* Stable insertion sort by offset. */
-ZC_STUB_STATIC static void
+static void
 agg_sort(
 	struct zc_vec *leaves)
 {
-	ZC_UNUSED_PARAMETER(leaves);
+	struct ir_agg_leaf *items;
+	struct ir_agg_leaf moving;
+	size_t index;
+	size_t position;
 
-	ZC_STUB();
+	/* Moves each leaf back past the leaves with a larger offset; equal offsets keep their order. */
+	items = leaves->items;
+	for (index = 1; index < leaves->count; index++) {
+		moving = items[index];
+		position = index;
+		while (position > 0 && items[position - 1].offset > moving.offset) {
+			items[position] = items[position - 1];
+			position--;
+		}
+
+		items[position] = moving;
+	}
 }
 
 /* Writes a type in words, as fe_type_print does. */
-ZC_STUB_STATIC static void
+static void
 print_type(
 	const struct fe_type *type,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(out);
+	const struct fe_func_info *info;
+	const char *tag;
+	unsigned index;
 
-	ZC_STUB();
+	/* Qualifiers come first: "const pointer to int", "const int". */
+	print_qualifiers(type->quals, out);
+
+	/* Describes the kind of type, from the outside in. */
+	switch (type->kind) {
+	case FE_TY_POINTER:
+		zc_buf_puts(out, "pointer to ");
+		print_type(type->base, out);
+		return;
+
+	case FE_TY_ARRAY:
+		if (type->is_vla != 0)
+			zc_buf_puts(out, "array[*] of ");
+		else if (type->array_complete != 0)
+			zc_buf_printf(out, "array[%lu] of ", (unsigned long)type->array_length);
+		else
+			zc_buf_puts(out, "array[] of ");
+
+		print_type(type->base, out);
+		return;
+
+	case FE_TY_FUNCTION:
+		/* The parameters: nothing for no parameter information, "void" for an empty list. */
+		info = type->func;
+		zc_buf_puts(out, "function(");
+		if (info != NULL && info->prototyped != 0 && info->param_count == 0) {
+			zc_buf_puts(out, "void");
+		} else if (info != NULL && info->prototyped != 0) {
+			for (index = 0; index < info->param_count; index++) {
+				if (index != 0)
+					zc_buf_puts(out, ", ");
+
+				print_type(info->params[index].type, out);
+			}
+
+			if (info->variadic != 0)
+				zc_buf_puts(out, ", ...");
+		}
+
+		zc_buf_puts(out, ") returning ");
+		print_type(type->base, out);
+		return;
+
+	case FE_TY_STRUCT:
+	case FE_TY_UNION:
+	case FE_TY_ENUM:
+		/* A tagged type is its keyword and its tag. */
+		tag = type->record->tag;
+		if (tag == NULL)
+			tag = "<anonymous>";
+
+		zc_buf_puts(out, basic_name(type->kind));
+		zc_buf_putc(out, ' ');
+		zc_buf_puts(out, tag);
+		return;
+
+	default:
+		break;
+	}
+
+	/* The basic types are named by their keywords. */
+	zc_buf_puts(out, basic_name(type->kind));
 }
 
 /* Places a flexible array member at the end of a struct. */
-ZC_STUB_STATIC static void
+static void
 layout_flexible_member(
 	struct fe_ctx *ctx,
 	struct fe_record *record,
 	struct fe_member *member,
 	uint64_t *bit_cursor)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
-	ZC_UNUSED_PARAMETER(member);
-	ZC_UNUSED_PARAMETER(bit_cursor);
+	const struct fe_type *element;
+	uint64_t offset;
+	unsigned align;
 
-	ZC_STUB();
+	/* The member has the alignment of its element type and adds no size of its own. */
+	element = member->type;
+	if (element->kind == FE_TY_ARRAY)
+		element = element->base;
+
+	align = fe_type_align(ctx, element);
+	if (record->packed != 0)
+		align = 1;
+
+	if (member->forced_align > align)
+		align = member->forced_align;
+
+	/* Starts at the first offset that has the alignment, and counts the padding before it in the size. */
+	offset = round_up((*bit_cursor + 7) / 8, align);
+	member->offset = offset;
+	*bit_cursor = offset * 8;
+	if (align > record->align)
+		record->align = align;
+}
+
+/* Returns the entry of target->size and align that holds a basic type's size and alignment. */
+static enum zc_ctype
+basic_ctype(
+	enum fe_type_kind kind)
+{
+	/* Each basic kind is stored as one of the target's C types. */
+	switch (kind) {
+	case FE_TY_BOOL:
+	case FE_TY_CHAR:
+	case FE_TY_SCHAR:
+	case FE_TY_UCHAR:
+		return ZC_CT_CHAR;
+
+	case FE_TY_SHORT:
+	case FE_TY_USHORT:
+		return ZC_CT_SHORT;
+
+	case FE_TY_INT:
+	case FE_TY_UINT:
+	case FE_TY_ENUM:
+		return ZC_CT_INT;
+
+	case FE_TY_LONG:
+	case FE_TY_ULONG:
+		return ZC_CT_LONG;
+
+	case FE_TY_LLONG:
+	case FE_TY_ULLONG:
+		return ZC_CT_LONG_LONG;
+
+	case FE_TY_FLOAT:
+	case FE_TY_COMPLEX_FLOAT:
+		return ZC_CT_FLOAT;
+
+	case FE_TY_DOUBLE:
+	case FE_TY_COMPLEX_DOUBLE:
+		return ZC_CT_DOUBLE;
+
+	case FE_TY_LDOUBLE:
+	case FE_TY_COMPLEX_LDOUBLE:
+		return ZC_CT_LONG_DOUBLE;
+
+	case FE_TY_POINTER:
+		return ZC_CT_POINTER;
+
+	default:
+		break;
+	}
+
+	/* A kind with no entry of its own has no size from the table. */
+	zc_internal_error(__FILE__, __LINE__, "this type kind has no size of its own");
+	return ZC_CT_CHAR;
+}
+
+/* Finds the size of type without a diagnostic: SIZE_OK with *size set, or the reason it has none. */
+static int
+type_size_status(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	uint64_t *size)
+{
+	uint64_t element_size;
+	uint64_t largest;
+	int status;
+
+	/* A type with no size reports zero. */
+	*size = 0;
+
+	/* Takes the size by kind. */
+	switch (type->kind) {
+	case FE_TY_VOID:
+		return SIZE_INCOMPLETE;
+
+	case FE_TY_FUNCTION:
+		return SIZE_FUNCTION;
+
+	case FE_TY_ARRAY:
+		/* An array is its element size times its length, when both are known. */
+		if (type->array_complete == 0)
+			return SIZE_INCOMPLETE;
+
+		status = type_size_status(ctx, type->base, &element_size);
+		if (status != SIZE_OK)
+			return status;
+
+		largest = (uint64_t)0 - 1;
+		if (type->array_length != 0 && element_size > largest / type->array_length)
+			return SIZE_TOO_LARGE;
+
+		*size = element_size * type->array_length;
+		return SIZE_OK;
+
+	case FE_TY_STRUCT:
+	case FE_TY_UNION:
+		/* A struct or union has the size its record was given when it was completed. */
+		if (type->record->complete == 0)
+			return SIZE_INCOMPLETE;
+
+		*size = type->record->size;
+		return SIZE_OK;
+
+	case FE_TY_ENUM:
+		/* An enumeration has the size of int once its list is known. */
+		if (type->record->complete == 0)
+			return SIZE_INCOMPLETE;
+
+		*size = basic_size(ctx, FE_TY_ENUM);
+		return SIZE_OK;
+
+	default:
+		break;
+	}
+
+	/* Every other type has its size from the target. */
+	*size = basic_size(ctx, type->kind);
+	return SIZE_OK;
+}
+
+/* Returns the alignment of a member in a struct or union: its type's, 1 when packed, raised by its own request. */
+static unsigned
+member_alignment(
+	struct fe_ctx *ctx,
+	const struct fe_member *member,
+	int packed)
+{
+	unsigned align;
+
+	/* The type's alignment, or no padding at all in a packed struct. */
+	align = fe_type_align(ctx, member->type);
+	if (packed != 0)
+		align = 1;
+
+	/* An alignment requested on the member raises it, packed or not. */
+	if (member->forced_align > align)
+		align = member->forced_align;
+
+	/* Succeeded: the alignment. */
+	return align;
+}
+
+/* Tells whether two types of the same qualifiers have the same structure (C90 6.1.2.6). */
+static int
+types_match(
+	const struct fe_type *left,
+	const struct fe_type *right)
+{
+	int match;
+
+	/* An enumeration is compatible with int, its underlying type here. */
+	if (left->kind != right->kind) {
+		if (left->kind == FE_TY_ENUM && right->kind == FE_TY_INT)
+			return 1;
+
+		if (left->kind == FE_TY_INT && right->kind == FE_TY_ENUM)
+			return 1;
+
+		return 0;
+	}
+
+	/* Compares by kind. */
+	switch (left->kind) {
+	case FE_TY_POINTER:
+		match = fe_type_compatible(left->base, right->base);
+		return match;
+
+	case FE_TY_ARRAY:
+		/* The elements must agree, and the lengths when both are known. */
+		match = fe_type_compatible(left->base, right->base);
+		if (match == 0)
+			return 0;
+
+		if (left->array_complete != 0 && right->array_complete != 0) {
+			if (left->array_length != right->array_length)
+				return 0;
+		}
+
+		return 1;
+
+	case FE_TY_FUNCTION:
+		match = func_compatible(left, right);
+		return match;
+
+	case FE_TY_STRUCT:
+	case FE_TY_UNION:
+	case FE_TY_ENUM:
+		/* Two tagged types are the same only when they name the same tag. */
+		if (left->record == right->record)
+			return 1;
+
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* The same basic kind is the same type. */
+	return 1;
+}
+
+/* Returns the composite of two compatible function types: the return types combined and the parameters of a prototype. */
+static const struct fe_type *
+composite_function(
+	struct fe_ctx *ctx,
+	const struct fe_type *left,
+	const struct fe_type *right)
+{
+	const struct fe_func_info *left_info;
+	const struct fe_func_info *right_info;
+	const struct fe_func_info *chosen;
+	const struct fe_type *chosen_type;
+	const struct fe_type *ret;
+	const struct fe_type *plain;
+	const struct fe_type *parameter;
+	struct fe_func_info *info;
+	struct fe_param *params;
+	const struct fe_param *left_param;
+	const struct fe_param *right_param;
+	const struct fe_type *result;
+	unsigned index;
+	int left_prototyped;
+	int right_prototyped;
+	int changed;
+
+	/* The return types combine first. */
+	ret = fe_type_composite(ctx, left->base, right->base);
+
+	left_info = left->func;
+	right_info = right->func;
+	left_prototyped = 0;
+	right_prototyped = 0;
+	if (left_info != NULL && left_info->prototyped != 0)
+		left_prototyped = 1;
+
+	if (right_info != NULL && right_info->prototyped != 0)
+		right_prototyped = 1;
+
+	/* Without a prototype on either side only the return type can differ. */
+	if (left_prototyped == 0 && right_prototyped == 0) {
+		if (ret == left->base)
+			return left;
+
+		result = fe_type_function(ctx, ret, left_info);
+
+		/* Succeeded: the function type with the combined return type. */
+		return result;
+	}
+
+	/* With a prototype on one side only, that prototype is the parameter part. */
+	if (left_prototyped == 0 || right_prototyped == 0) {
+		chosen = left_info;
+		chosen_type = left;
+		if (left_prototyped == 0) {
+			chosen = right_info;
+			chosen_type = right;
+		}
+
+		if (ret == chosen_type->base)
+			return chosen_type;
+
+		result = fe_type_function(ctx, ret, chosen);
+
+		/* Succeeded: the prototype with the combined return type. */
+		return result;
+	}
+
+	/* Two prototypes: combines the parameters one by one, on their plain types. */
+	params = zc_arena_alloc(&ctx->arena, (size_t)left_info->param_count * sizeof(*params), 8);
+	changed = 0;
+	for (index = 0; index < left_info->param_count; index++) {
+		left_param = &left_info->params[index];
+		right_param = &right_info->params[index];
+		plain = fe_type_composite(ctx, left_param->type->unqualified, right_param->type->unqualified);
+		parameter = fe_type_qualified(ctx, plain, left_param->type->quals);
+		if (parameter != left_param->type)
+			changed = 1;
+
+		params[index] = *left_param;
+		params[index].type = parameter;
+		if (params[index].name == NULL)
+			params[index].name = right_param->name;
+	}
+
+	/* Nothing was combined: the left type already is the composite. */
+	if (changed == 0 && ret == left->base)
+		return left;
+
+	/* Builds the combined parameter part. */
+	info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
+	info->prototyped = 1;
+	info->variadic = left_info->variadic;
+	info->param_count = left_info->param_count;
+	info->params = params;
+	result = fe_type_function(ctx, ret, info);
+
+	/* Succeeded: the function type with the combined parts. */
+	return result;
+}
+
+/* Tells whether a parameter of this type is passed unchanged by the default argument promotions. */
+static int
+param_survives(
+	const struct fe_type *type)
+{
+	/* The narrow integral types and float are widened by the promotions. */
+	switch (type->kind) {
+	case FE_TY_BOOL:
+	case FE_TY_CHAR:
+	case FE_TY_SCHAR:
+	case FE_TY_UCHAR:
+	case FE_TY_SHORT:
+	case FE_TY_USHORT:
+	case FE_TY_FLOAT:
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* Every other type is passed as it is. */
+	return 1;
+}
+
+/* Returns the IR integer type of a size in bytes. */
+static enum ir_type
+int_ir_type(
+	unsigned size)
+{
+	/* Each integer size has its IR type. */
+	switch (size) {
+	case 1:
+		return IR_I8;
+
+	case 2:
+		return IR_I16;
+
+	case 4:
+		return IR_I32;
+
+	case 8:
+		return IR_I64;
+
+	default:
+		break;
+	}
+
+	/* No other size is an integer in the IR. */
+	zc_internal_error(__FILE__, __LINE__, "no IR integer type of this size");
+	return IR_I32;
+}
+
+/* Returns the IR floating type of the target's long double. */
+static enum ir_type
+long_double_ir_type(
+	struct fe_ctx *ctx)
+{
+	/* The format of the target decides. */
+	switch (ctx->target->long_double_format) {
+	case ZC_FP_BINARY32:
+		return IR_F32;
+
+	case ZC_FP_BINARY64:
+		return IR_F64;
+
+	case ZC_FP_X87_80:
+		return IR_F80;
+
+	case ZC_FP_BINARY128:
+		return IR_F128;
+	}
+
+	/* A format that is not one of the four is a bug. */
+	zc_internal_error(__FILE__, __LINE__, "unknown long double format");
+	return IR_F128;
+}
+
+/* Tells whether a type is, or holds, a union. */
+static int
+type_contains_union(
+	const struct fe_type *type)
+{
+	const struct fe_record *record;
+	unsigned index;
+	int inside;
+
+	/* A union is one. */
+	if (type->kind == FE_TY_UNION)
+		return 1;
+
+	/* An array holds its element type's unions. */
+	if (type->kind == FE_TY_ARRAY) {
+		inside = type_contains_union(type->base);
+		return inside;
+	}
+
+	/* A struct holds the unions of its members. */
+	if (type->kind == FE_TY_STRUCT && type->record->complete != 0) {
+		record = type->record;
+		for (index = 0; index < record->member_count; index++) {
+			inside = type_contains_union(record->members[index].type);
+			if (inside != 0)
+				return 1;
+		}
+	}
+
+	/* No union inside. */
+	return 0;
+}
+
+/* Appends a leaf, or skips it when skip_duplicate is set and the same leaf is there already. */
+static void
+leaf_add(
+	struct zc_vec *leaves,
+	uint64_t offset,
+	enum ir_type type,
+	int skip_duplicate)
+{
+	struct ir_agg_leaf *items;
+	struct ir_agg_leaf *leaf;
+	size_t index;
+
+	/* Bit-fields of one unit give the same leaf many times. */
+	if (skip_duplicate != 0) {
+		items = leaves->items;
+		for (index = 0; index < leaves->count; index++) {
+			if (items[index].offset == offset && items[index].type == type)
+				return;
+		}
+	}
+
+	/* Records the leaf. */
+	leaf = zc_vec_push(leaves);
+	leaf->offset = offset;
+	leaf->type = type;
+}
+
+/* Writes the qualifier words of a type, each followed by a space. */
+static void
+print_qualifiers(
+	unsigned quals,
+	struct zc_buf *out)
+{
+	/* Each qualifier that is present, in a fixed order. */
+	if ((quals & FE_QUAL_CONST) != 0)
+		zc_buf_puts(out, "const ");
+
+	if ((quals & FE_QUAL_VOLATILE) != 0)
+		zc_buf_puts(out, "volatile ");
+
+	if ((quals & FE_QUAL_RESTRICT) != 0)
+		zc_buf_puts(out, "restrict ");
+
+	if ((quals & FE_QUAL_ATOMIC) != 0)
+		zc_buf_puts(out, "_Atomic ");
+}
+
+/* Returns the keyword text of a basic kind or of the keyword that starts a tagged type. */
+static const char *
+basic_name(
+	enum fe_type_kind kind)
+{
+	/* The spelling of each kind. */
+	switch (kind) {
+	case FE_TY_VOID:
+		return "void";
+
+	case FE_TY_BOOL:
+		return "_Bool";
+
+	case FE_TY_CHAR:
+		return "char";
+
+	case FE_TY_SCHAR:
+		return "signed char";
+
+	case FE_TY_UCHAR:
+		return "unsigned char";
+
+	case FE_TY_SHORT:
+		return "short";
+
+	case FE_TY_USHORT:
+		return "unsigned short";
+
+	case FE_TY_INT:
+		return "int";
+
+	case FE_TY_UINT:
+		return "unsigned int";
+
+	case FE_TY_LONG:
+		return "long";
+
+	case FE_TY_ULONG:
+		return "unsigned long";
+
+	case FE_TY_LLONG:
+		return "long long";
+
+	case FE_TY_ULLONG:
+		return "unsigned long long";
+
+	case FE_TY_FLOAT:
+		return "float";
+
+	case FE_TY_DOUBLE:
+		return "double";
+
+	case FE_TY_LDOUBLE:
+		return "long double";
+
+	case FE_TY_COMPLEX_FLOAT:
+		return "float _Complex";
+
+	case FE_TY_COMPLEX_DOUBLE:
+		return "double _Complex";
+
+	case FE_TY_COMPLEX_LDOUBLE:
+		return "long double _Complex";
+
+	case FE_TY_ENUM:
+		return "enum";
+
+	case FE_TY_STRUCT:
+		return "struct";
+
+	case FE_TY_UNION:
+		return "union";
+
+	default:
+		break;
+	}
+
+	/* The derived kinds are written by their own structure, not by a name. */
+	return "<type>";
+}
+
+/* Tells whether any member has a name, or is an unnamed struct or union whose members have names. */
+static int
+has_named_member(
+	const struct fe_member *members,
+	unsigned count)
+{
+	unsigned index;
+
+	/* One named member is enough. */
+	for (index = 0; index < count; index++) {
+		if (members[index].name != NULL)
+			return 1;
+
+		if (members[index].is_anonymous != 0)
+			return 1;
+	}
+
+	/* Only unnamed bit-fields, or nothing at all. */
+	return 0;
+}
+
+/* Returns the name of a member for a message, or a word for an unnamed one. */
+static const char *
+member_label(
+	const struct fe_member *member)
+{
+	/* An unnamed member has no name to show. */
+	if (member->name == NULL)
+		return "<unnamed>";
+
+	/* Succeeded: the member's name. */
+	return member->name;
+}
+
+/* Tells whether the last of the members is a flexible array member. */
+static int
+member_is_flexible_last(
+	const struct fe_member *members,
+	unsigned count)
+{
+	/* A struct with no member has none. */
+	if (count == 0)
+		return 0;
+
+	/* Only the last member can be flexible. */
+	if (members[count - 1].is_flexible != 0)
+		return 1;
+
+	return 0;
 }

@@ -12,6 +12,12 @@
  *
  * A scope's tables are freed when it closes; the symbols stay in the arena,
  * because the syntax tree keeps pointing at them.
+ *
+ * Procedure referenced: [C90] 6.1.2.1 (scopes of identifiers: file, function,
+ * function prototype and block; an inner declaration hides an outer one),
+ * 6.1.2.2 (linkages of identifiers: every declaration of an identifier with
+ * linkage in a translation unit denotes the same entity), 6.1.2.3 (name
+ * spaces of identifiers: labels, tags, members, and ordinary identifiers).
  */
 
 #include <string.h>
@@ -24,22 +30,42 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-ZC_STUB_STATIC static struct fe_scope *scope_new(struct fe_ctx *ctx, enum fe_scope_kind kind);
-ZC_STUB_STATIC static void scope_release(struct fe_scope *scope);
-ZC_STUB_STATIC static struct fe_symbol *symbol_new(struct fe_ctx *ctx, const char *name, enum fe_symbol_kind kind, const struct zc_loc *loc);
+static struct fe_scope *scope_new(struct fe_ctx *ctx, enum fe_scope_kind kind);
+static void scope_release(struct fe_scope *scope);
+static struct fe_symbol *symbol_new(struct fe_ctx *ctx, const char *name, enum fe_symbol_kind kind, const struct zc_loc *loc);
+static struct fe_symbol *lookup_ordinary_from(const struct fe_scope *scope, const char *name);
+static struct fe_symbol *lookup_tag_from(const struct fe_scope *scope, const char *tag);
 
 /*
  * Opens a new innermost scope.
+ *
+ * The first scope opened is the file scope; every later one is inside the
+ * innermost scope at the time.
  */
 void
 fe_scope_push(
 	struct fe_ctx *ctx,
 	enum fe_scope_kind kind)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
+	struct fe_scope *scope;
 
-	ZC_STUB();
+	/* The file scope is outermost and there is only one. */
+	if (kind == FE_SCOPE_FILE && ctx->scope != NULL)
+		zc_internal_error(__FILE__, __LINE__, "the file scope is opened twice");
+
+	if (kind != FE_SCOPE_FILE && ctx->scope == NULL)
+		zc_internal_error(__FILE__, __LINE__, "a scope is opened before the file scope");
+
+	/* Makes the scope and links it inside the innermost one. */
+	scope = scope_new(ctx, kind);
+	scope->parent = ctx->scope;
+	scope->depth = 0;
+	if (ctx->scope != NULL)
+		scope->depth = ctx->scope->depth + 1;
+
+	ctx->scope = scope;
+	if (kind == FE_SCOPE_FILE)
+		ctx->file_scope = scope;
 }
 
 /*
@@ -49,9 +75,16 @@ void
 fe_scope_pop(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_scope *scope;
 
-	ZC_STUB();
+	/* The file scope lasts until the translation unit ends. */
+	scope = ctx->scope;
+	if (scope == NULL || scope == ctx->file_scope)
+		zc_internal_error(__FILE__, __LINE__, "the file scope cannot be closed");
+
+	/* Moves out to the enclosing scope and frees the tables of the closed one. */
+	ctx->scope = scope->parent;
+	scope_release(scope);
 }
 
 /*
@@ -62,11 +95,13 @@ fe_scope_lookup(
 	struct fe_ctx *ctx,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
-	return NULL;
+	/* Looks from the innermost scope outward. */
+	symbol = lookup_ordinary_from(ctx->scope, name);
+
+	/* Succeeded: the nearest declaration, or NULL. */
+	return symbol;
 }
 
 /*
@@ -77,11 +112,13 @@ fe_scope_lookup_current(
 	struct fe_ctx *ctx,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
-	return NULL;
+	/* Looks in the innermost scope's table only. */
+	symbol = zc_hash_get(&ctx->scope->ordinary, name, strlen(name));
+
+	/* Succeeded: the declaration there, or NULL. */
+	return symbol;
 }
 
 /*
@@ -93,16 +130,27 @@ fe_scope_lookup_tag(
 	const char *tag,
 	int current_only)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(tag);
-	ZC_UNUSED_PARAMETER(current_only);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
-	return NULL;
+	/* Looks in the innermost scope's tags only. */
+	if (current_only != 0) {
+		symbol = zc_hash_get(&ctx->scope->tags, tag, strlen(tag));
+		return symbol;
+	}
+
+	/* Looks from the innermost scope outward. */
+	symbol = lookup_tag_from(ctx->scope, tag);
+
+	/* Succeeded: the nearest declaration of the tag, or NULL. */
+	return symbol;
 }
 
 /*
  * New symbol in the innermost scope; does not check redeclaration.
+ *
+ * The new symbol hides, and is linked to, the symbol of the same name in the
+ * enclosing scopes.  A declaration of the same name in the same scope is
+ * replaced.
  */
 struct fe_symbol *
 fe_scope_declare(
@@ -111,13 +159,26 @@ fe_scope_declare(
 	enum fe_symbol_kind kind,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
-	return NULL;
+	/* Labels belong to the function, and tags are declared with their record. */
+	if (kind == FE_SYM_LABEL)
+		zc_internal_error(__FILE__, __LINE__, "a label is declared with fe_label_lookup");
+
+	if (kind == FE_SYM_TAG)
+		zc_internal_error(__FILE__, __LINE__, "a tag is declared with fe_scope_declare_tag");
+
+	/* Makes the symbol and remembers what it hides. */
+	symbol = symbol_new(ctx, name, kind, loc);
+	symbol->shadowed = NULL;
+	if (ctx->scope->parent != NULL)
+		symbol->shadowed = lookup_ordinary_from(ctx->scope->parent, name);
+
+	/* Enters it in the innermost scope's table. */
+	zc_hash_put(&ctx->scope->ordinary, name, strlen(name), symbol);
+
+	/* Succeeded: the new symbol. */
+	return symbol;
 }
 
 /*
@@ -129,12 +190,25 @@ fe_scope_declare_tag(
 	struct fe_record *record,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
-	return NULL;
+	/* A record with no tag has nothing to declare. */
+	if (record->tag == NULL)
+		zc_internal_error(__FILE__, __LINE__, "an anonymous record has no tag to declare");
+
+	/* Makes the symbol, which names the record and its type, and remembers the tag it hides. */
+	symbol = symbol_new(ctx, record->tag, FE_SYM_TAG, loc);
+	symbol->record = record;
+	symbol->type = record->type;
+	symbol->shadowed = NULL;
+	if (ctx->scope->parent != NULL)
+		symbol->shadowed = lookup_tag_from(ctx->scope->parent, record->tag);
+
+	/* Enters it in the innermost scope's tags. */
+	zc_hash_put(&ctx->scope->tags, record->tag, strlen(record->tag), symbol);
+
+	/* Succeeded: the tag symbol. */
+	return symbol;
 }
 
 /*
@@ -145,25 +219,31 @@ fe_scope_entity(
 	struct fe_ctx *ctx,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
+	struct fe_symbol *entity;
 
-	ZC_STUB();
-	return NULL;
+	/* Looks the name up among the identifiers that have linkage. */
+	entity = zc_hash_get(&ctx->entities, name, strlen(name));
+
+	/* Succeeded: the entity, or NULL when the name has none yet. */
+	return entity;
 }
 
 /*
  * Records entity as the translation unit's entity of its name (C90 6.1.2.2).
+ *
+ * An entity that has no entity of its own yet becomes its own entity.
  */
 void
 fe_scope_set_entity(
 	struct fe_ctx *ctx,
 	struct fe_symbol *entity)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(entity);
+	/* The entity is its own entity until a later declaration says otherwise. */
+	if (entity->entity == NULL)
+		entity->entity = entity;
 
-	ZC_STUB();
+	/* Makes it the one every declaration of the name finds. */
+	zc_hash_put(&ctx->entities, entity->name, strlen(entity->name), entity);
 }
 
 /*
@@ -175,65 +255,144 @@ fe_label_lookup(
 	const char *name,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_symbol *label;
 
-	ZC_STUB();
-	return NULL;
+	/* A label exists only inside a function body. */
+	if (ctx->function == NULL)
+		zc_internal_error(__FILE__, __LINE__, "a label is looked up outside a function");
+
+	/* A label that was mentioned before is the same label. */
+	label = zc_hash_get(&ctx->function->labels, name, strlen(name));
+	if (label != NULL)
+		return label;
+
+	/* The first mention makes the label, which is not defined until its statement is seen. */
+	label = symbol_new(ctx, name, FE_SYM_LABEL, loc);
+	zc_hash_put(&ctx->function->labels, name, strlen(name), label);
+
+	/* Succeeded: the new label. */
+	return label;
 }
 
 /*
  * The typedef-name rule of 6.5.6.
+ *
+ * A name is a typedef name when the nearest declaration of it is a typedef; an
+ * object declared in an inner scope hides the typedef.
  */
 int
 fe_is_typedef_name(
 	struct fe_ctx *ctx,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
+	const struct fe_symbol *symbol;
 
-	ZC_STUB();
+	/* Finds the nearest declaration. */
+	symbol = fe_scope_lookup(ctx, name);
+	if (symbol == NULL)
+		return 0;
+
+	/* Only a typedef declaration makes the name a type. */
+	if (symbol->kind == FE_SYM_TYPEDEF)
+		return 1;
+
+	/* Any other declaration makes it an ordinary name. */
 	return 0;
 }
 
 /* Returns a new scope with empty tables. */
-ZC_STUB_STATIC static struct fe_scope *
+static struct fe_scope *
 scope_new(
 	struct fe_ctx *ctx,
 	enum fe_scope_kind kind)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
+	struct fe_scope *scope;
 
-	ZC_STUB();
-	return NULL;
+	/* The scope itself comes from the arena, zero filled. */
+	scope = zc_arena_alloc(&ctx->arena, sizeof(*scope), 8);
+	scope->kind = kind;
+
+	/* The tables of ordinary identifiers and of tags start empty. */
+	zc_hash_init(&scope->ordinary);
+	zc_hash_init(&scope->tags);
+
+	/* Succeeded: the new scope. */
+	return scope;
 }
 
 /* Frees the hash tables; symbols stay in the arena. */
-ZC_STUB_STATIC static void
+static void
 scope_release(
 	struct fe_scope *scope)
 {
-	ZC_UNUSED_PARAMETER(scope);
-
-	ZC_STUB();
+	/* The tables are malloc'd; the symbols they point to are in the arena. */
+	zc_hash_free(&scope->ordinary);
+	zc_hash_free(&scope->tags);
 }
 
 /* Returns a new zero-filled symbol (arena) */
-ZC_STUB_STATIC static struct fe_symbol *
+static struct fe_symbol *
 symbol_new(
 	struct fe_ctx *ctx,
 	const char *name,
 	enum fe_symbol_kind kind,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
+	/* The symbol comes from the arena, zero filled, so a flag that is not set reads as 0. */
+	symbol = zc_arena_alloc(&ctx->arena, sizeof(*symbol), 8);
+	symbol->name = name;
+	symbol->kind = kind;
+	if (loc != NULL)
+		symbol->loc = *loc;
+
+	/* Succeeded: the new symbol. */
+	return symbol;
+}
+
+/* Finds an ordinary identifier from scope outward. */
+static struct fe_symbol *
+lookup_ordinary_from(
+	const struct fe_scope *scope,
+	const char *name)
+{
+	struct fe_symbol *symbol;
+	size_t length;
+
+	/* Looks at each scope's table from the inside out. */
+	length = strlen(name);
+	while (scope != NULL) {
+		symbol = zc_hash_get(&scope->ordinary, name, length);
+		if (symbol != NULL)
+			return symbol;
+
+		scope = scope->parent;
+	}
+
+	/* Nothing of that name is visible. */
+	return NULL;
+}
+
+/* Finds a tag from scope outward. */
+static struct fe_symbol *
+lookup_tag_from(
+	const struct fe_scope *scope,
+	const char *tag)
+{
+	struct fe_symbol *symbol;
+	size_t length;
+
+	/* Looks at each scope's tags from the inside out. */
+	length = strlen(tag);
+	while (scope != NULL) {
+		symbol = zc_hash_get(&scope->tags, tag, length);
+		if (symbol != NULL)
+			return symbol;
+
+		scope = scope->parent;
+	}
+
+	/* No such tag is visible. */
 	return NULL;
 }

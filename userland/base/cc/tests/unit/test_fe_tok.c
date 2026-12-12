@@ -323,13 +323,14 @@ check_char(
 }
 
 /*
- * Checks that source is a character constant with the value, one warning and no error.
+ * Checks that source is a character constant with the value, the number of warnings and no error.
  */
 static void
 check_char_warning(
 	const char *source,
 	int64_t value,
-	const char *message)
+	const char *message,
+	unsigned long warnings)
 {
 	struct fe_test_unit unit;
 	struct fe_token token;
@@ -338,15 +339,12 @@ check_char_warning(
 	before = check_failures;
 	open_source(&unit, "x86_64", source);
 
-	/* -Wall asks for the warnings that are not on by default. */
-	unit.options.warn_all = 1;
-	restart_lexer(&unit);
 	token = take(&unit);
 
 	CHECK_U64(token.kind, FE_T_CHAR_CONST);
 	CHECK_I64((int64_t)token.int_value, value);
 	CHECK_U64(fe_test_error_count(&unit), 0);
-	CHECK_U64(unit.diag.warning_count, 1);
+	CHECK_U64(unit.diag.warning_count, warnings);
 	CHECK_I64(fe_test_diag_contains(&unit, message), 1);
 	expect_eof(&unit);
 
@@ -871,26 +869,28 @@ test_tok_char(void)
 	check_char("x86_64", "L'\360\237\230\200'", 0x1f600, 1);
 
 	/* Several characters in a narrow constant: the bytes big endian, wrapped to 32 bits as an int. */
-	check_char("x86_64", "'ab'", 0x6162, 0);
-	check_char("x86_64", "'abcd'", 0x61626364, 0);
-	check_char("x86_64", "'\\1011'", 0x4131, 0);
-	check_char("x86_64", "'\xc3\xa9'", 0xc3a9, 0);
-	check_char("x86_64", "'\\377\\377\\377\\377'", -1, 0);
-	check_char("x86_64", "'abcde'", 0x62636465, 0);
+	check_char_warning("'\\1011'", 0x4131, "multi-character", 1);
+	check_char_warning("'\xc3\xa9'", 0xc3a9, "multi-character", 1);
+	check_char_warning("'\\377\\377\\377\\377'", -1, "multi-character", 1);
 
-	/* With -Wall a constant of several characters is warned about, and a wide one too. */
-	check_char_warning("'ab'", 0x6162, "multi-character");
-	check_char_warning("L'ab'", 97, "more than one character");
+	/* A constant of several characters is always warned about, and a wide one too. */
+	check_char_warning("'ab'", 0x6162, "multi-character", 1);
+	check_char_warning("'abcd'", 0x61626364, "multi-character", 1);
+	check_char_warning("L'ab'", 97, "more than one character", 1);
+
+	/* More characters than an int has bytes: the last four remain, one more warning, no error. */
+	check_char_warning("'abcde'", 0x62636465, "too long for its type", 2);
+	check_char_warning("'abcdef'", 0x63646566, "multi-character", 2);
 
 	/* A broken UTF-8 sequence in a wide constant is its bytes, one element each. */
-	check_char_warning("L'\303('", 0xc3, "more than one character");
-	check_char_warning("L'\300\200'", 0xc0, "more than one character");
-	check_char_warning("L'\340\200\200'", 0xe0, "more than one character");
-	check_char_warning("L'\355\240\200'", 0xed, "more than one character");
+	check_char_warning("L'\303('", 0xc3, "more than one character", 1);
+	check_char_warning("L'\300\200'", 0xc0, "more than one character", 1);
+	check_char_warning("L'\340\200\200'", 0xe0, "more than one character", 1);
+	check_char_warning("L'\355\240\200'", 0xed, "more than one character", 1);
 
 	/* An escape C90 does not define warns, and stands for the character. */
-	check_char_warning("'\\q'", 113, "unknown escape sequence");
-	check_char_warning("'\\e'", 101, "unknown escape sequence");
+	check_char_warning("'\\q'", 113, "unknown escape sequence", 1);
+	check_char_warning("'\\e'", 101, "unknown escape sequence", 1);
 
 	/* Errors: empty, a value too large for a character, an escape with no digits. */
 	check_bad_char("''");

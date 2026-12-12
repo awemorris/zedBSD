@@ -475,6 +475,11 @@ test_char_constants(void)
 	expect_value_with(&config, "'abcd' == 0x61626364", 1, 0, 1);
 	expect_value_with(&config, "'\\377\\377\\377\\377' == -1", 1, 0, 1);
 
+	/* More characters than an int has bytes: the last four remain, with a second warning and no error. */
+	expect_value_with(&config, "'abcde' == 0x62636465", 1, 0, 2);
+	expect_value_with(&config, "'abcdef' == 0x63646566", 1, 0, 2);
+	expect_value_with(&config, "'\\1\\2\\3\\4\\5\\6\\7\\10\\11' == 0x06070809", 1, 0, 2);
+
 	/* An escape that C90 does not define is a warning and stands for the character. */
 	expect_value_with(&config, "'\\q' == 113", 1, 0, 1);
 
@@ -506,7 +511,6 @@ test_char_constants(void)
 
 	/* A character constant that cannot be a value is an error. */
 	expect_error(&config, "''");
-	expect_error(&config, "'abcde'");
 	expect_error(&config, "'\\x100'");
 	expect_error(&config, "'\\x'");
 	expect_error(&config, "'\\777'");
