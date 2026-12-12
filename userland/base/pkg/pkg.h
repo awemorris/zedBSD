@@ -273,6 +273,8 @@ unsigned remove_entry(const struct pkg_conf *conf, const char *name, const struc
 /* repo.c */
 int repo_load_index(const struct pkg_conf *conf, struct pkg_index *index);
 int repo_fetch_package(const struct pkg_conf *conf, const struct pkg_index_entry *entry, char *path, size_t capacity);
+void repo_cache_forget(const struct pkg_conf *conf, const char *file);
+void repo_cache_forget_version(const struct pkg_conf *conf, const char *name, const char *version);
 
 /* update.c */
 int repo_install(const struct pkg_conf *conf, char **names, int count);
