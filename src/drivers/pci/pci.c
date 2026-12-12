@@ -1371,13 +1371,36 @@ drv_pci_device_restore_enable_state(
 
 /*
  * Lets a device master the bus, or stops it.
+ *
+ * Turning it on also lets each bridge above the device master the bus: a
+ * bridge whose bus mastering is off does not pass requests from below it
+ * upstream, so the device's DMA would not reach memory.  The walk stops at
+ * the first function above that is not a bridge (the function presenting a
+ * root bus, whose own driver decides).  Turning it off leaves the bridges as
+ * they are, since other devices below them may still master the bus.
+ *
+ * Procedure referenced: Linux 7.2 drivers/pci/pci.c (pci_enable_device_flags
+ * and pci_enable_bridge: each upstream bridge has bus mastering turned on).
  */
 int
 drv_pci_device_set_bus_master(
 	struct drv_pci_device *d,
 	bool on)
 {
+	struct drv_pci_device *above;
 	int error;
+
+	/* Lets each bridge above pass the device's requests upstream. */
+	if (on && d != NULL) {
+		for (above = drv_pci_device_upstream(d);
+		     above != NULL && drv_pci_device_is_bridge(above);
+		     above = drv_pci_device_upstream(above)) {
+			/* Reports a bridge whose command word cannot be set. */
+			error = command_set(above, PCI_COMMAND_MASTER, 0);
+			if (error != 0)
+				return error;
+		}
+	}
 
 	/* Obtains the command set result. */
 	error = command_set(d, on ? PCI_COMMAND_MASTER : 0,

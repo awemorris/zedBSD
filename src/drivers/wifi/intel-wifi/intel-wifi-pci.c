@@ -330,7 +330,8 @@ struct iwifi_pci_controller {
 	unsigned irq_established;
 	unsigned receive_enabled;
 	unsigned split_bound;
-	uint16_t split_bind_command;
+	uint16_t split_path_before[IWIFI_PCI_PATH_DEPTH_MAX];
+	uint16_t split_path_after[IWIFI_PCI_PATH_DEPTH_MAX];
 	unsigned irq_latched;
 	unsigned boot_initialized;
 	unsigned runtime_initialized;
@@ -508,6 +509,7 @@ static int iwifi_pci_firmware_start_unified(struct iwifi_pci_controller *control
 static int iwifi_pci_firmware_start_split(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, const char **stage);
 static void iwifi_pci_split_load_log(struct iwifi_pci_controller *controller, const struct intel_wifi_gen1_load_trace *trace);
 static void iwifi_pci_split_path_log(struct iwifi_pci_controller *controller);
+static void iwifi_pci_split_path_commands(struct iwifi_pci_controller *controller, uint16_t *commands);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
 static void iwifi_net_close(struct net_device *device);
 static int iwifi_net_transmit(struct net_device *device, struct packet_buf *packet);
@@ -2753,17 +2755,12 @@ iwifi_pci_split_interrupt_bind(
 	if (result != 0)
 		return -1;
 
-	/* Turns bus mastering on. */
+	/* Turns bus mastering on, here and in the bridges above. */
+	iwifi_pci_split_path_commands(controller, controller->split_path_before);
 	result = drv_pci_device_set_bus_master(controller->device, true);
+	iwifi_pci_split_path_commands(controller, controller->split_path_after);
 	if (result != 0)
 		return -1;
-
-	/* Keeps the command word as the load will find it; all ones when unread. */
-	controller->split_bind_command = 0xffffU;
-	if (drv_pci_device_config_read16(controller->device, IWIFI_PCI_COMMAND,
-					 &controller->split_bind_command) != 0) {
-		controller->split_bind_command = 0xffffU;
-	}
 
 	/* Allocates exactly one vector of the kind the transport uses. */
 	count = 0U;
@@ -6808,7 +6805,7 @@ iwifi_pci_split_load_log(
 		   "int=%08x mask=%08x fh-int=%08x gp=%08x reset=%08x "
 		   "load-status=%08x tx-config=%08x tx-buffer=%08x "
 		   "tx-status=%08x tx-error=%08x chick=%08x cpu-reset=%08x "
-		   "pci-status=%04x bind-command=%04x\n",
+		   "pci-status=%04x\n",
 		   (unsigned)trace->registers_read,
 		   (unsigned)trace->held_read,
 		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_INT],
@@ -6823,17 +6820,44 @@ iwifi_pci_split_load_log(
 		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_ERROR],
 		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_LMPM_CHICK],
 		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_CPU_RESET],
-		   (unsigned)pci_status,
-		   (unsigned)controller->split_bind_command);
+		   (unsigned)pci_status);
 
 	/* The function and the bridges its DMA passes. */
 	iwifi_pci_split_path_log(controller);
 }
 
 /*
+ * Reads the command word of the function and of each function above it, up
+ * to a fixed depth; all ones where there is no function or no word.
+ */
+static void
+iwifi_pci_split_path_commands(
+	struct iwifi_pci_controller *controller,
+	uint16_t *commands)
+{
+	struct drv_pci_device *device;
+	unsigned depth;
+
+	/* From the function upward. */
+	device = controller->device;
+	for (depth = 0U; depth < IWIFI_PCI_PATH_DEPTH_MAX; depth++) {
+		/* One word per depth. */
+		commands[depth] = 0xffffU;
+		if (device != NULL &&
+		    drv_pci_device_config_read16(device, IWIFI_PCI_COMMAND,
+						 &commands[depth]) != 0) {
+			commands[depth] = 0xffffU;
+		}
+		if (device != NULL)
+			device = drv_pci_device_upstream(device);
+	}
+}
+
+/*
  * Logs the function and each function above it, up to a fixed depth: the
- * command and status words, a bridge's secondary status and the PCI Express
- * device status, all ones where a word cannot be read.
+ * command word before and after the bind turned bus mastering on and now, the
+ * status word, a bridge's secondary status and the PCI Express device status,
+ * all ones where a word cannot be read.
  */
 static void
 iwifi_pci_split_path_log(
@@ -6878,12 +6902,15 @@ iwifi_pci_split_path_log(
 		/* One line per function. */
 		drv_pci_device_address(device, &address);
 		kern_logf("intel-wifi: init image load path depth=%u pci=%04x:%02x:%02x.%u "
-			   "command=%04x status=%04x secondary-status=%04x express-status=%04x\n",
+			   "command-before-bind=%04x command-after-bind=%04x command=%04x "
+			   "status=%04x secondary-status=%04x express-status=%04x\n",
 			   depth,
 			   (unsigned)address.segment,
 			   (unsigned)address.bus,
 			   (unsigned)address.device,
 			   (unsigned)address.function,
+			   (unsigned)controller->split_path_before[depth],
+			   (unsigned)controller->split_path_after[depth],
 			   (unsigned)command,
 			   (unsigned)status,
 			   (unsigned)secondary,
