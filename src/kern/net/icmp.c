@@ -25,6 +25,7 @@
 #include "kern/net/byteorder.h"
 #include "kern/net/net-device.h"
 #include "kern/net/packet-buf.h"
+#include "kern/clock.h"
 #include "kern/kmem.h"
 #include "internal.h"
 #include "ipv6.h"
@@ -923,7 +924,7 @@ icmp_path_mtu_note(
 	int lowered;
 
 	/* The destination's entry, a free one, or the one that runs out first. */
-	now = ipv6_now_ms();
+	now = kern_ticks_to_ms(clock_ticks());
 	irq = spin_lock_irqsave(&icmp_path_lock);
 
 	slot = 0U;
@@ -970,7 +971,7 @@ icmp_path_mtu(
 	uint64_t now;
 
 	/* A remembered path. */
-	now = ipv6_now_ms();
+	now = kern_ticks_to_ms(clock_ticks());
 	mtu = link_mtu;
 	irq = spin_lock_irqsave(&icmp_path_lock);
 
