@@ -33,7 +33,7 @@
  * which need the thread pointer's offset in the TLS block, the module index
  * and the GOT entries of the TLS accesses; the inputs here do not carry them,
  * and the code that uses the relocations is rewritten by the linker
- * (section 4.15.4).
+ * (the link editor optimizations of [PPC32ABI] 4.15.4).
  */
 
 #include <stdint.h>
