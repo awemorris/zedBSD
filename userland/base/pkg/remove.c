@@ -27,7 +27,6 @@
 #include <unistd.h>
 
 static int uninstall_check_dependents(const struct pkg_conf *conf, const char *name);
-static unsigned uninstall_entry(const struct pkg_conf *conf, const char *name, const struct pkg_entry *entry);
 static void uninstall_directories(const struct pkg_conf *conf, const char *name);
 
 /*
@@ -78,7 +77,7 @@ uninstall_package(
 	/* Removes each file and link the manifest lists. */
 	kept = 0;
 	for (i = 0; i < manifest.count; i++)
-		kept += uninstall_entry(conf, name, &manifest.entry[i]);
+		kept += remove_entry(conf, name, &manifest.entry[i]);
 	manifest_free(&manifest);
 
 	/* Removes the directories the install made, when empty. */
@@ -140,9 +139,15 @@ uninstall_check_dependents(
 	return EBUSY;
 }
 
-/* Removes one file or link of a package; returns 1 when it was kept because it changed, else 0. */
-static unsigned
-uninstall_entry(
+/*
+ * Removes one file or link of a package.
+ *
+ * Returns 1 when the path was kept (it has changed since the install, or
+ * could not be removed), else 0.  An update uses it for the files the new
+ * version no longer has.
+ */
+unsigned
+remove_entry(
 	const struct pkg_conf *conf,
 	const char *name,
 	const struct pkg_entry *entry)
@@ -223,36 +228,16 @@ uninstall_directories(
 {
 	char full[PKG_PATH_MAX];
 	struct pkg_names dirs;
-	char *text;
-	char *line;
-	char *newline;
-	size_t length;
 	size_t i;
 	int error;
 
-	/* Reads +DIRS, one path a line. */
-	error = db_read_file(conf, name, "+DIRS", &text, &length);
-	if (error != 0)
-		return;
+	/* Reads +DIRS, one path a line; a record with none has no directory to remove. */
 	memset(&dirs, 0, sizeof(dirs));
-	line = text;
-	while (*line != '\0') {
-		newline = strchr(line, '\n');
-		if (newline != NULL)
-			*newline = '\0';
-
-		/* Only a plain absolute path is taken as a directory to remove. */
-		error = pkg_path_plain(line);
-		if (error == 0) {
-			error = pkg_names_add(&dirs, line);
-			if (error != 0)
-				break;
-		}
-		if (newline == NULL)
-			break;
-		line = newline + 1;
+	error = db_load_dirs(conf, name, &dirs);
+	if (error != 0) {
+		pkg_names_free(&dirs);
+		return;
 	}
-	free(text);
 
 	/* Puts the paths in order, so that a directory comes after the ones inside it. */
 	pkg_names_sort(&dirs);

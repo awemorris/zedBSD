@@ -19,6 +19,8 @@ SRCS := \
 	archive.c \
 	install.c \
 	remove.c \
+	repo.c \
+	update.c \
 	query.c \
 	util.c \
 	shared_unpack.c \

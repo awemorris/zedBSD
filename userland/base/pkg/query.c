@@ -6,9 +6,9 @@
  */
 
 /*
- * The commands that only read the records: list, info, which and verify.
+ * The commands that only read: list, search, info, which and verify.
  *
- * Any user may run them.  Their answers go to the standard output; what
+ * Any user may run them (search reads the repository's INDEX).  Their answers go to the standard output; what
  * went wrong goes to the standard error stream.
  */
 
@@ -18,6 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int query_contains(const char *text, const char *term);
 
 /*
  * Lists the installed packages: name, version and comment, a line each.
@@ -53,6 +55,63 @@ query_list(
 	pkg_names_free(&names);
 
 	/* Succeeded: the list is printed. */
+	return 0;
+}
+
+/*
+ * Searches the repository's INDEX for a word.
+ *
+ * A package matches when the word is part of its name or of its comment,
+ * letters of either case alike.  Each match is printed as name-version and
+ * the comment, and the ones that are installed are marked.  Returns ENOENT
+ * when nothing matches, after saying so.
+ */
+int
+query_search(
+	const struct pkg_conf *conf,
+	const char *term)
+{
+	struct pkg_index index;
+	const struct pkg_index_entry *entry;
+	char label[PKG_NAME_MAX + PKG_VERSION_MAX + 2U];
+	size_t i;
+	unsigned matches;
+	int found;
+	int installed;
+	int error;
+
+	/* Reads the repository's index. */
+	error = repo_load_index(conf, &index);
+	if (error != 0)
+		return error;
+
+	/* Prints each package whose name or comment holds the word. */
+	matches = 0;
+	for (i = 0; i < index.count; i++) {
+		entry = &index.entry[i];
+		found = query_contains(entry->name, term);
+		if (!found)
+			found = query_contains(entry->comment, term);
+		if (!found)
+			continue;
+
+		/* The line: name-version, a mark for an installed package, then the comment. */
+		installed = db_exists(conf, entry->name);
+		snprintf(label, sizeof(label), "%s-%s", entry->name, entry->version);
+		printf("%-32s %c %s\n", label, installed ? '*' : ' ', entry->comment);
+		matches++;
+	}
+
+	/* Frees the index. */
+	meta_index_free(&index);
+
+	/* A search that finds nothing fails, as grep does. */
+	if (matches == 0U) {
+		pkg_error("no package matches '%s'", term);
+		return ENOENT;
+	}
+
+	/* Succeeded: the matches are printed. */
 	return 0;
 }
 
@@ -247,5 +306,49 @@ query_verify(
 	}
 
 	/* Succeeded: every package is as installed. */
+	return 0;
+}
+
+/*
+ * Tells whether a text holds a word, letters of either case alike.
+ *
+ * An empty word is in every text.
+ */
+static int
+query_contains(
+	const char *text,
+	const char *term)
+{
+	size_t text_length;
+	size_t term_length;
+	size_t start;
+	size_t i;
+	int first;
+	int second;
+
+	/* A word longer than the text is not in it. */
+	text_length = strlen(text);
+	term_length = strlen(term);
+	if (term_length > text_length)
+		return 0;
+
+	/* Tries each place the word could start. */
+	for (start = 0; start + term_length <= text_length; start++) {
+		/* Compares the letters there, folding upper case to lower. */
+		for (i = 0; i < term_length; i++) {
+			first = (unsigned char)text[start + i];
+			second = (unsigned char)term[i];
+			if (first >= 'A' && first <= 'Z')
+				first += 'a' - 'A';
+			if (second >= 'A' && second <= 'Z')
+				second += 'a' - 'A';
+			if (first != second)
+				break;
+		}
+		if (i == term_length)
+			return 1;
+	}
+
+	/* The word is not in the text. */
 	return 0;
 }
