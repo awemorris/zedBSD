@@ -540,8 +540,9 @@ xe_recovery_reset_gt(
 
 	kern_logf("xe: %s GT: reset: %s\n", gt->name, reason != NULL ? reason : "asked for");
 
-	/* No new work while the GT is reset, and the GuC stops. */
+	/* No new work while the GT is reset, the render C-states come back, and the GuC stops. */
 	drv_xe_submission_block(gt, EAGAIN, 0U);
+	drv_xe_power_stop(gt);
 	drv_xe_guc_halt(gt);
 
 	/* Resets the whole GT and sets it up again, awake. */

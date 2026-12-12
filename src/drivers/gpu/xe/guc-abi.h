@@ -900,4 +900,89 @@ int
 drv_xe_guc_status_done(
 	uint32_t status);
 
+/*
+ * The GuC's power management (SLPC): its request action, the event and
+ * the count of its arguments in the request's first word (bits 15:8 and
+ * 7:0), its events (reset with the shared data's address, query of the
+ * task state, set of a parameter), its parameters (the lowest and highest
+ * unsliced frequency in MHz, the strategies, the power profile), the
+ * strategy that favors compute, the base power profile, its global states
+ * (running), and the action that hands the render C-states to the GuC.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_slpc_abi.h
+ * (GUC_ACTION_HOST2GUC_PC_SLPC_REQUEST, HOST2GUC_PC_SLPC_REQUEST_MSG_1_EVENT_ID,
+ * HOST2GUC_PC_SLPC_REQUEST_MSG_1_EVENT_ARGC, SLPC_EVENT_RESET,
+ * SLPC_EVENT_QUERY_TASK_STATE, SLPC_EVENT_PARAMETER_SET,
+ * SLPC_PARAM_GLOBAL_MIN_GT_UNSLICE_FREQ_MHZ,
+ * SLPC_PARAM_GLOBAL_MAX_GT_UNSLICE_FREQ_MHZ, SLPC_PARAM_STRATEGIES,
+ * SLPC_PARAM_POWER_PROFILE, SLPC_OPTIMIZED_STRATEGY_COMPUTE,
+ * SLPC_POWER_PROFILE_BASE, SLPC_GLOBAL_STATE_RUNNING,
+ * GUC_ACTION_HOST2GUC_SETUP_PC_GUCRC, GUCRC_HOST_CONTROL,
+ * GUCRC_FIRMWARE_CONTROL).
+ */
+#define XE_GUC_ACTION_POWER		0x3003U
+#define XE_POWER_EVENT_SHIFT		8U
+#define XE_POWER_EVENT_RESET		0U
+#define XE_POWER_EVENT_QUERY		5U
+#define XE_POWER_EVENT_SET		6U
+#define XE_POWER_PARAM_MIN_MHZ		6U
+#define XE_POWER_PARAM_MAX_MHZ		7U
+#define XE_POWER_PARAM_STRATEGIES	26U
+#define XE_POWER_PARAM_PROFILE		27U
+#define XE_POWER_STRATEGY_COMPUTE	0x00000001U
+#define XE_POWER_PROFILE_BASE		0U
+#define XE_POWER_STATE_RUNNING		3U
+#define XE_GUC_ACTION_RENDER_SLEEP	0x3004U
+#define XE_RENDER_SLEEP_HOST		0U
+#define XE_RENDER_SLEEP_FIRMWARE	1U
+
+/*
+ * The power management's shared data: its size (two pages), and where the
+ * size, the global state and the task state's frequency word (the highest
+ * unsliced frequency in bits 7:0, the lowest in bits 15:8, both in the
+ * frequency's raw units) sit in it.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_slpc_abi.h (struct slpc_shared_data,
+ * struct slpc_shared_data_header, struct slpc_task_state_data,
+ * SLPC_SHARED_DATA_SIZE_BYTE_HEADER,
+ * SLPC_SHARED_DATA_SIZE_BYTE_PLATFORM_INFO, SLPC_MAX_UNSLICE_FREQ_MASK,
+ * SLPC_MIN_UNSLICE_FREQ_MASK).
+ */
+#define XE_POWER_DATA_BYTES		8192U
+#define XE_POWER_DATA_SIZE		0U
+#define XE_POWER_DATA_STATE		4U
+#define XE_POWER_DATA_FREQUENCY		132U
+#define XE_POWER_MAX_SHIFT		0U
+#define XE_POWER_MIN_SHIFT		8U
+#define XE_POWER_FREQUENCY_MASK		0xffU
+
+/*
+ * How long the GuC's management may take to run after its reset: the
+ * usual bound, then the longest the driver waits.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_pc.c
+ * (SLPC_RESET_TIMEOUT_MS, SLPC_RESET_EXTENDED_TIMEOUT_MS).
+ */
+#define XE_POWER_START_MS		5U
+#define XE_POWER_START_LONGEST_MS	1000U
+
+/*
+ * Builds the first word of a power management request: the event and the
+ * count of its arguments.
+ */
+uint32_t
+drv_xe_power_event(
+	unsigned event,
+	unsigned arguments);
+
+/*
+ * Converts a frequency in the hardware's raw units (50/3 MHz) to MHz,
+ * rounded to the nearest.
+ */
+uint32_t
+drv_xe_frequency_decode(
+	uint32_t raw);
+
 #endif

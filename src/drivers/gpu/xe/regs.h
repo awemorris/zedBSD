@@ -576,4 +576,49 @@
 #define XE_FLR_DONE			0x80000000U
 #define XE_FLR_TIMEOUT_US		3000000U
 
+/*
+ * The GT's frequencies and sleep: the fused highest and lowest frequency of
+ * the graphics and of the media GT (bits 8:0 and 24:16, raw units), the
+ * efficient and the most efficient frequency of each (bits 8:0), the
+ * frequency the GT runs at now (relative, bits 8:0, 0 while asleep), the
+ * frequency requested (bits 31:23), the render C-state control and state,
+ * the power gating enables (render bit 0, media bit 1, each video
+ * decoder's two units from bit 3 on, two bits each), and the time the
+ * graphics GT and the media GT slept (units of 1.28 us, 32 bits).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_regs.h
+ * (MTL_RP_STATE_CAP, MTL_GT_RPA_FREQUENCY, MTL_GT_RPE_FREQUENCY,
+ * MTL_MEDIAP_STATE_CAP, MTL_RPN_CAP_MASK, MTL_RP0_CAP_MASK,
+ * MTL_MPA_FREQUENCY, MTL_RPA_MASK, MTL_MPE_FREQUENCY, MTL_RPE_MASK),
+ * drivers/gpu/drm/xe/regs/xe_gt_regs.h (MTL_MIRROR_TARGET_WP1,
+ * MTL_CAGF_MASK, RPNSWREQ, REQ_RATIO_MASK, RC_CONTROL, RC_STATE,
+ * POWERGATE_ENABLE, RENDER_POWERGATE_ENABLE, MEDIA_POWERGATE_ENABLE,
+ * VDN_HCP_POWERGATE_ENABLE, VDN_MFXVDENC_POWERGATE_ENABLE, GT_GFX_RC6,
+ * MTL_MEDIA_MC6) and drivers/gpu/drm/xe/xe_gt_idle.c (xe_gt_idle_init():
+ * the 1280 ns units).
+ */
+#define XE_REG_GRAPHICS_FUSED_FREQUENCY	0x138000U
+#define XE_REG_GRAPHICS_MOST_EFFICIENT	0x138008U
+#define XE_REG_GRAPHICS_EFFICIENT	0x13800cU
+#define XE_REG_MEDIA_FUSED_FREQUENCY	0x138020U
+#define XE_REG_MEDIA_MOST_EFFICIENT	0x138028U
+#define XE_REG_MEDIA_EFFICIENT		0x13802cU
+#define XE_FUSED_HIGHEST_MASK		0x000001ffU
+#define XE_FUSED_LOWEST_SHIFT		16U
+#define XE_FUSED_LOWEST_MASK		0x000001ffU
+#define XE_FREQUENCY_FIELD_MASK		0x000001ffU
+#define XE_REG_FREQUENCY_NOW		0x0c60U
+#define XE_REG_FREQUENCY_REQUEST	0xa008U
+#define XE_FREQUENCY_REQUEST_SHIFT	23U
+#define XE_REG_RENDER_SLEEP_CONTROL	0xa090U
+#define XE_REG_RENDER_SLEEP_STATE	0xa094U
+#define XE_REG_POWER_GATING		0xa210U
+#define XE_POWER_GATING_RENDER		0x00000001U
+#define XE_POWER_GATING_MEDIA		0x00000002U
+#define XE_POWER_GATING_DECODER_SHIFT	3U
+#define XE_POWER_GATING_DECODER_UNITS	0x3U
+#define XE_REG_GRAPHICS_SLEEP_TIME	0x138108U
+#define XE_REG_MEDIA_SLEEP_TIME		0x138048U
+#define XE_SLEEP_TIME_UNIT_NS		1280U
+
 #endif

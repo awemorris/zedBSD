@@ -466,6 +466,29 @@ struct xe_submission {
 };
 
 /*
+ * A GT's frequency and sleep management, which the GuC runs: the data it
+ * shares with the GuC, whether it runs, the fused highest and lowest
+ * frequencies, the efficient and the most efficient ones, and the range
+ * the GuC keeps the GT in (all in MHz).  The sleep lock guards the sleep
+ * time: the last raw count read and the nanoseconds counted so far, which
+ * outlive the count's 32-bit wrap.
+ */
+struct xe_power {
+	struct xe_object data;
+	unsigned running;
+	uint32_t highest_mhz;
+	uint32_t lowest_mhz;
+	uint32_t efficient_mhz;
+	uint32_t most_efficient_mhz;
+	uint32_t min_mhz;
+	uint32_t max_mhz;
+	struct spinlock sleep_lock;
+	unsigned sleep_initialized;
+	uint32_t sleep_raw;
+	uint64_t sleep_ns;
+};
+
+/*
  * One GT of a device.
  *
  * It lives inside its device.  present is zero for a media GT the device
@@ -513,6 +536,9 @@ struct xe_gt {
 
 	/* The GT's submission through its GuC. */
 	struct xe_submission submission;
+
+	/* The GT's frequency and sleep management through its GuC. */
+	struct xe_power power;
 };
 
 /*
@@ -565,6 +591,8 @@ struct xe_recovery {
 	/* Whether the last shutdown reset the function, and how it ended. */
 	int flr_result;
 };
+
+struct xe_telemetry;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -624,6 +652,9 @@ struct xe_device {
 
 	/* The recovery from a GuC's failure, and the device's failure. */
 	struct xe_recovery recovery;
+
+	/* The device's record in hw.gputelemetry once listed (power.c), NULL before. */
+	struct xe_telemetry *telemetry;
 };
 
 /*
@@ -1438,5 +1469,46 @@ drv_xe_submission_contexts(
 	unsigned first,
 	struct xe_diagnose_context *records,
 	unsigned capacity);
+
+/*
+ * Starts a GT's frequency and sleep management through its GuC once its
+ * submission is on (power.c): the power gating, the GuC's power
+ * management with its range checked against the fused frequencies, and
+ * the render C-states handed to the GuC.  A GuC whose management does not
+ * start leaves the GT at the firmware's frequency, logged; the start goes
+ * on.
+ */
+void
+drv_xe_power_start(
+	struct xe_gt *gt);
+
+/*
+ * Takes the render C-states back from a GT's GuC and turns them off,
+ * before the GuC stops (power.c).
+ */
+void
+drv_xe_power_stop(
+	struct xe_gt *gt);
+
+/*
+ * Gives a GT's power management data back (power.c).
+ */
+void
+drv_xe_power_fini(
+	struct xe_gt *gt);
+
+/*
+ * Lists a started device in hw.gputelemetry, once (power.c).
+ */
+void
+drv_xe_telemetry_register(
+	struct xe_device *device);
+
+/*
+ * Takes a device out of hw.gputelemetry before it goes away (power.c).
+ */
+void
+drv_xe_telemetry_unregister(
+	struct xe_device *device);
 
 #endif

@@ -637,7 +637,8 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/engine.c \
 	src/drivers/gpu/xe/context.c \
 	src/drivers/gpu/xe/tlb.c \
-	src/drivers/gpu/xe/recovery.c
+	src/drivers/gpu/xe/recovery.c \
+	src/drivers/gpu/xe/power.c
 endif
 
 # [NVIDIA RTX GPU Driver]

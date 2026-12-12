@@ -242,6 +242,9 @@ drv_xe_guc_start(
 	if (error != 0)
 		return error;
 
+	/* The GuC manages the GT's frequency and sleep from here on (a failure there only leaves them as they are). */
+	drv_xe_power_start(gt);
+
 	/* Succeeded: the GuC runs, answers through its transport and schedules the GT's work. */
 	return 0;
 }
@@ -283,7 +286,8 @@ drv_xe_guc_stop(
 
 	device = gt->device;
 
-	/* A running GuC is reset before the memory it reads goes away. */
+	/* The render C-states come back from the GuC, then a running GuC is reset before the memory it reads goes away. */
+	drv_xe_power_stop(gt);
 	drv_xe_guc_halt(gt);
 
 	/* A GuC still running keeps its objects, so it never reads memory given back. */
@@ -295,6 +299,7 @@ drv_xe_guc_stop(
 	/* Stops the receiver and gives the transport, the engines' pages and the objects back. */
 	drv_xe_ct_fini(gt);
 	drv_xe_engines_fini(gt);
+	drv_xe_power_fini(gt);
 	drv_xe_object_destroy(device, &gt->guc.hwconfig);
 	drv_xe_object_destroy(device, &gt->guc.log);
 	drv_xe_object_destroy(device, &gt->guc.ads);
@@ -847,7 +852,7 @@ xe_guc_params(
 		return;
 
 	/* The features, and the dual queue where compute engines share the GT with render. */
-	guc->params[XE_GUC_PARAM_FEATURES] = XE_GUC_FEATURE_LITE_RESTORE;
+	guc->params[XE_GUC_PARAM_FEATURES] = XE_GUC_FEATURE_LITE_RESTORE | XE_GUC_FEATURE_SLPC;
 	if ((gt->engine_mask & (((uint64_t)((1U << XE_ENGINE_COMPUTE_COUNT) - 1U)) << XE_ENGINE_COMPUTE0)) != 0U)
 		guc->params[XE_GUC_PARAM_WORKAROUNDS] |= XE_GUC_WA_DUAL_QUEUE;
 }
