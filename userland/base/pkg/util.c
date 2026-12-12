@@ -347,6 +347,41 @@ pkg_join(
 }
 
 /*
+ * Reads a positive decimal integer of at most nine digits.
+ *
+ * The text is exactly the digits (a trailing line feed is the caller's to
+ * drop); a sign, a space, an empty text, zero or a larger number is refused
+ * with EINVAL and leaves the value alone.
+ */
+int
+pkg_parse_positive(
+	const char *text,
+	size_t length,
+	unsigned *value)
+{
+	unsigned number;
+	size_t i;
+
+	/* Digits only, and few enough that the number cannot overflow. */
+	if (length == 0U || length > 9U)
+		return EINVAL;
+	number = 0;
+	for (i = 0; i < length; i++) {
+		if (text[i] < '0' || text[i] > '9')
+			return EINVAL;
+		number = number * 10U + (unsigned)(text[i] - '0');
+	}
+
+	/* Zero is not a version. */
+	if (number == 0U)
+		return EINVAL;
+
+	/* Succeeded: the number is read. */
+	*value = number;
+	return 0;
+}
+
+/*
  * Tells whether a path from a package is absolute and plain.
  *
  * Plain means it has no empty, "." or ".." component and does not end in a

@@ -12,11 +12,13 @@
  * writes it, and the ports framework's meta.sh is its definition):
  *
  *   name version origin arch abi prefix comment www license depends flatsize
+ *   base-abi
  *
  * name, version, arch, abi and prefix are required.  A key the tool does
  * not know is passed over, so that a later builder may add one; a key given
  * twice is refused.  depends is the names of the packages needed, separated
- * by spaces.
+ * by spaces.  base-abi is the base ABI version (a positive integer) the
+ * package was built for; a package without it is taken to run on any base.
  *
  * A version is DISTVERSION, then _N when the package was made again from
  * the same release (the revision).  Two versions are compared piece by
@@ -50,6 +52,9 @@
 
 /* How many keys of +META the tool reads. */
 #define META_KEY_COUNT		10U
+
+/* The bit of the set of keys seen that base-abi has (the one past flatsize). */
+#define META_BASE_ABI_BIT	(META_KEY_COUNT + 1U)
 
 /* The fields of an INDEX line, and the longest decimal number its size may be. */
 #define META_INDEX_FIELDS	9U
@@ -93,6 +98,7 @@ static const struct meta_key meta_keys[] = {
 
 static int meta_set_line(struct pkg_meta *meta, const char *line, size_t length, unsigned *seen);
 static int meta_set_flatsize(struct pkg_meta *meta, const char *value, size_t length, unsigned *seen);
+static int meta_set_base_abi(struct pkg_meta *meta, const char *value, size_t length, unsigned *seen);
 static int meta_version_valid(const char *version);
 static int meta_index_line(struct pkg_index *index, const char *line, size_t length, unsigned number);
 static int meta_index_fill(struct pkg_index_entry *entry, char **field, unsigned number);
@@ -213,6 +219,14 @@ meta_format(
 		key = &meta_keys[i];
 		value = (const char *)meta + key->offset;
 		written = snprintf(output + used, capacity - used, "%s=%s\n", key->name, value);
+		if (written < 0 || (size_t)written >= capacity - used)
+			return ENAMETOOLONG;
+		used += (size_t)written;
+	}
+
+	/* Writes the base ABI version when the package has one. */
+	if (meta->base_abi != 0U) {
+		written = snprintf(output + used, capacity - used, "base-abi=%u\n", meta->base_abi);
 		if (written < 0 || (size_t)written >= capacity - used)
 			return ENAMETOOLONG;
 		used += (size_t)written;
@@ -465,6 +479,15 @@ meta_set_line(
 		return 0;
 	}
 
+	/* The base ABI version is a positive number. */
+	difference = strcmp(name, "base-abi");
+	if (difference == 0) {
+		error = meta_set_base_abi(meta, value, value_length, seen);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* Looks for the key among the strings. */
 	for (i = 0; i < sizeof(meta_keys) / sizeof(meta_keys[0]); i++) {
 		key = &meta_keys[i];
@@ -533,6 +556,38 @@ meta_set_flatsize(
 	meta->flatsize = number;
 
 	/* Succeeded: the size is stored. */
+	return 0;
+}
+
+/* Reads the base-abi value, a positive decimal number. */
+static int
+meta_set_base_abi(
+	struct pkg_meta *meta,
+	const char *value,
+	size_t length,
+	unsigned *seen)
+{
+	unsigned number;
+	int error;
+
+	/* Only one base-abi may be given. */
+	if ((*seen & (1U << META_BASE_ABI_BIT)) != 0U) {
+		pkg_error("+META: base-abi given twice");
+		return EINVAL;
+	}
+	*seen |= 1U << META_BASE_ABI_BIT;
+
+	/* A value that is not a positive integer makes the package malformed. */
+	error = pkg_parse_positive(value, length, &number);
+	if (error != 0) {
+		pkg_error("+META: bad base-abi");
+		return EINVAL;
+	}
+
+	/* Stores the number. */
+	meta->base_abi = number;
+
+	/* Succeeded: the version is stored. */
 	return 0;
 }
 

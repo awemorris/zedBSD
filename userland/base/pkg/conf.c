@@ -32,15 +32,29 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+/* The running system's base ABI is asked of the kernel where there is a sysctl to ask. */
+#if defined(__has_include)
+#if __has_include(<sys/sysctl.h>)
+#include <sys/sysctl.h>
+#define CONF_HAVE_SYSCTL 1
+#endif
+#endif
+
 /* The file of settings, under the root. */
 #define CONF_FILE		"/etc/pkg.conf"
 
 /* The most the file may hold. */
 #define CONF_FILE_MAX		(64U * 1024U)
 
+/* The file that holds the base ABI version, under the root, and the most it may hold. */
+#define CONF_ABI_FILE		"/usr/share/zedbsd/abi-version"
+#define CONF_ABI_FILE_MAX	64U
+
 /* Where the packages are fetched from when nothing says otherwise. */
 #define CONF_DEFAULT_REPO	"https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/packages"
 
+static unsigned conf_abi_from_kernel(void);
+static unsigned conf_abi_from_file(const char *root);
 static int conf_set_defaults(struct pkg_conf *conf);
 static int conf_read_file(struct pkg_conf *conf);
 static int conf_apply_line(struct pkg_conf *conf, char *line);
@@ -131,6 +145,104 @@ conf_require_writer(
 
 	/* Succeeded: the user may write. */
 	return 0;
+}
+
+/*
+ * Tells the base ABI version of the system the packages are for.
+ *
+ * With a root (-r or PKG_ROOT) that is the root's own base, which is not
+ * the running one when a system is being installed: its file under the
+ * root.  Without a root it is the running kernel's answer, else the file;
+ * a base that has neither (one from before the version existed) is 1.
+ */
+unsigned
+conf_base_abi(
+	const struct pkg_conf *conf)
+{
+	unsigned version;
+
+	/* A root of its own is read as it is. */
+	if (conf->root[0] != '\0') {
+		version = conf_abi_from_file(conf->root);
+		if (version == 0U)
+			version = 1U;
+		return version;
+	}
+
+	/* The running system answers by sysctl. */
+	version = conf_abi_from_kernel();
+	if (version != 0U)
+		return version;
+
+	/* A running system without the sysctl may have the file. */
+	version = conf_abi_from_file("");
+	if (version == 0U)
+		version = 1U;
+	return version;
+}
+
+/* Asks the kernel for kern.abiversion; returns 0 when it does not say. */
+static unsigned
+conf_abi_from_kernel(
+	void)
+{
+#ifdef CONF_HAVE_SYSCTL
+	int mib[2];
+	int value;
+	size_t size;
+	int error;
+
+	/* Reads the kernel's version, an int. */
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_ABIVERSION;
+	value = 0;
+	size = sizeof(value);
+	error = sysctl(mib, 2U, &value, &size, NULL, 0U);
+	if (error != 0 || size != sizeof(value) || value <= 0)
+		return 0U;
+
+	/* Succeeded: the kernel's version is known. */
+	return (unsigned)value;
+#else
+	return 0U;
+#endif
+}
+
+/* Reads ROOT/usr/share/zedbsd/abi-version; returns 0 when it is absent or not a version. */
+static unsigned
+conf_abi_from_file(
+	const char *root)
+{
+	char path[PKG_PATH_MAX];
+	struct stat status;
+	char *text;
+	size_t length;
+	unsigned version;
+	int error;
+
+	/* An absent file is a base from before the version existed (no complaint). */
+	error = pkg_join(path, sizeof(path), root, CONF_ABI_FILE);
+	if (error != 0)
+		return 0U;
+	error = stat(path, &status);
+	if (error != 0)
+		return 0U;
+
+	/* Reads the one line. */
+	error = pkg_read_file(path, CONF_ABI_FILE_MAX, &text, &length);
+	if (error != 0)
+		return 0U;
+	while (length > 0U && (text[length - 1U] == '\n' || text[length - 1U] == '\r'))
+		length--;
+	error = pkg_parse_positive(text, length, &version);
+	free(text);
+	if (error != 0) {
+		pkg_warning("%s: not a base ABI version", path);
+		return 0U;
+	}
+
+	/* Succeeded: the root's version is known. */
+	return version;
 }
 
 /* Takes the running system's machine and ABI from uname, and the default repository. */

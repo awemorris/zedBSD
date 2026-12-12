@@ -108,6 +108,9 @@ struct pkg_meta {
 	char license[PKG_FIELD_MAX];
 	char depends[PKG_DEPENDS_MAX];
 	uint64_t flatsize;
+
+	/* The base ABI version the package was built for; 0 when +META has no base-abi. */
+	unsigned base_abi;
 };
 
 /* The two kinds of line a +MANIFEST has. */
@@ -214,6 +217,7 @@ int pkg_read_file(const char *path, size_t limit, char **text, size_t *length);
 int pkg_write_file(const char *path, const char *text, size_t length, unsigned mode);
 int pkg_sha256_file(const char *path, uint8_t digest[32]);
 void pkg_digest_text(const uint8_t digest[32], char text[65]);
+int pkg_parse_positive(const char *text, size_t length, unsigned *value);
 int pkg_join(char *output, size_t capacity, const char *first, const char *second);
 int pkg_path_plain(const char *path);
 int pkg_path_under(const char *path, const char *prefix);
@@ -229,6 +233,7 @@ int pkg_names_has(const struct pkg_names *names, const char *name);
 /* conf.c */
 int conf_init(struct pkg_conf *conf, const char *root);
 int conf_require_writer(const struct pkg_conf *conf);
+unsigned conf_base_abi(const struct pkg_conf *conf);
 
 /* meta.c */
 int meta_parse(const char *text, size_t length, struct pkg_meta *meta);
