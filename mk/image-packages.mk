@@ -35,6 +35,8 @@
 IMAGE_PACKAGES_REPO ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/packages
 IMAGE_PACKAGES_OFFLINE ?= no
 
+# The list once each: defaults.mk may be read twice and append again.
+IMAGE_PACKAGES_LIST = $(sort $(CONFIG_IMAGE_PACKAGES))
 IMAGE_PACKAGES_DIR := $(BUILD)/image-packages
 IMAGE_PACKAGES_STAMP := $(IMAGE_PACKAGES_DIR)/.stamp
 IMAGE_PACKAGES_CONFIG := $(IMAGE_PACKAGES_DIR)/.config
@@ -59,7 +61,7 @@ IMAGE_PACKAGES_HOST_SOURCES := \
 .PHONY: FORCE_IMAGE_PACKAGES_CONFIG
 $(IMAGE_PACKAGES_CONFIG): FORCE_IMAGE_PACKAGES_CONFIG
 	@mkdir -p $(dir $@)
-	@printf '%s\n' 'arch=$(IMAGE_PACKAGES_ARCH) abi=$(IMAGE_PACKAGES_ABI) packages=$(strip $(CONFIG_IMAGE_PACKAGES))' > $@.new
+	@printf '%s\n' 'arch=$(IMAGE_PACKAGES_ARCH) abi=$(IMAGE_PACKAGES_ABI) packages=$(IMAGE_PACKAGES_LIST)' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; fi
 
 ROOTFS_EXTRA_INPUTS += $(IMAGE_PACKAGES_CONFIG)
@@ -81,12 +83,12 @@ $(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_CONFIG) \
 		--repo $(IMAGE_PACKAGES_REPO) --arch $(IMAGE_PACKAGES_ARCH) \
 		--cache $(IMAGE_PACKAGES_CACHE) \
 		$(if $(filter yes,$(IMAGE_PACKAGES_OFFLINE)),--offline) \
-		$(CONFIG_IMAGE_PACKAGES)
+		$(IMAGE_PACKAGES_LIST)
 	@printf 'REPO=file://%s\nARCH=%s\nABI=%s\n' \
 		'$(abspath $(IMAGE_PACKAGES_CACHE))' '$(IMAGE_PACKAGES_ARCH)' '$(IMAGE_PACKAGES_ABI)' \
 		> $(IMAGE_PACKAGES_CONF)
 	$(IMAGE_PACKAGES_HOST_PKG) -c $(IMAGE_PACKAGES_CONF) -r $(abspath $(BUILD)/rootfs) \
-		install $(CONFIG_IMAGE_PACKAGES)
+		install $(IMAGE_PACKAGES_LIST)
 	@for source in $(abspath $(BUILD)/rootfs)/var/pkg/db/*/+SOURCE; do \
 		sed 's|^repo:file://$(abspath $(IMAGE_PACKAGES_CACHE))$$|repo:$(IMAGE_PACKAGES_REPO)|' "$$source" > "$$source.new" && \
 		mv -f "$$source.new" "$$source"; \
