@@ -5309,6 +5309,14 @@ iwifi_pci_sram_read_locked(
  * Captures only the stable LMAC/UMAC error-table fields needed to identify a
  * firmware assertion.  The ALIVE pointers are firmware-owned SRAM addresses;
  * cache-control tag bits are not part of the address.
+ *
+ * The SRAM window is read only while the NIC is held awake.  A waited
+ * command already holds it; the poll that finds the fatal cause does not,
+ * so the dump takes its own hold for the reads and releases it after.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/
+ * pcie/trans.c (iwl_trans_pcie_read_mem: the device memory is read with
+ * NIC access grabbed, also after a firmware error).
  */
 static void
 iwifi_pci_firmware_error_dump(
@@ -5321,6 +5329,8 @@ iwifi_pci_firmware_error_dump(
 	uint32_t umac_address;
 	int lmac_result;
 	int umac_result;
+	int hold_result;
+	int held;
 
 	/* Nothing to read without a controller. */
 	if (controller == NULL)
@@ -5339,6 +5349,21 @@ iwifi_pci_firmware_error_dump(
 		return;
 	}
 
+	/* Holds the NIC awake for the reads unless a command already does. */
+	held = 0;
+	if (controller->mmio.wake_hold_depth == 0U) {
+		hold_result = drv_intel_wifi_mmio_wake_hold(&controller->mmio);
+		if (hold_result != INTEL_WIFI_MMIO_OK) {
+			kern_logf("intel-wifi: firmware error table unavailable "
+				  "(the NIC does not wake: %d)\n",
+				  hold_result);
+
+			/* Nothing can be read. */
+			return;
+		}
+		held = 1;
+	}
+
 	/* Reads both tables. */
 	kern_memset(lmac, 0, sizeof(lmac));
 	kern_memset(umac, 0, sizeof(umac));
@@ -5349,6 +5374,10 @@ iwifi_pci_firmware_error_dump(
 						 IWIFI_LMAC_ERROR_WORD_COUNT);
 	umac_result = iwifi_pci_sram_read_locked(controller, umac_address, umac,
 						 IWIFI_UMAC_ERROR_WORD_COUNT);
+
+	/* Releases the hold the dump took; a failed release is only logged. */
+	if (held && iwifi_pci_wake_release(controller) != 0)
+		kern_logf("intel-wifi: NIC release after the error dump failed\n");
 
 	/* Logs the LMAC table, or why it could not be read. */
 	if (lmac_result == 0) {
