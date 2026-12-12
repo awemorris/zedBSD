@@ -335,6 +335,78 @@ drv_intel_wifi_runtime_mcc_decode(
 }
 
 /*
+ * Decodes the version 3 answer to the country update: the country and its
+ * channels.  A country code of 0 is the world domain.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * nvm.c (iwl_mvm_update_mcc: the payload length must equal the header and
+ * the channel list, and a country code of 0 is replaced by "00").
+ */
+int
+drv_intel_wifi_runtime_mcc_decode_legacy(
+	const uint8_t *payload,
+	size_t length,
+	struct intel_wifi_runtime_mcc *mcc)
+{
+	struct intel_wifi_runtime_mcc parsed;
+	size_t expected;
+	size_t index;
+
+	/* Refuses missing arguments. */
+	if (mcc == NULL)
+		return INTEL_WIFI_RUNTIME_INVALID;
+
+	/* Refuses a payload shorter than the 16-byte header. */
+	if (payload == NULL || length < INTEL_WIFI_RUNTIME_COUNTRY_LEGACY_HEADER)
+		return INTEL_WIFI_RUNTIME_TRUNCATED;
+
+	/* Decodes the header. */
+	kern_memset(&parsed, 0, sizeof(parsed));
+	parsed.status = iwifi_runtime_get_le32(payload);
+	parsed.mcc = iwifi_runtime_get_le16(payload + 4U);
+	parsed.capabilities = payload[6U];
+	parsed.source = payload[7U];
+	parsed.time = iwifi_runtime_get_le16(payload + 8U);
+	parsed.geographic_info = iwifi_runtime_get_le16(payload + 10U);
+	parsed.channel_count = iwifi_runtime_get_le32(payload + 12U);
+
+	/* Every documented status still carries a usable channel list. */
+	if (parsed.status > INTEL_WIFI_RUNTIME_COUNTRY_STATUS_MAX)
+		return INTEL_WIFI_RUNTIME_FAILED;
+
+	/* Refuses an answer without channels. */
+	if (parsed.channel_count == 0U)
+		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
+
+	/* Refuses more channels than the record holds. */
+	if (parsed.channel_count > INTEL_WIFI_RUNTIME_COUNTRY_CHANNEL_LIMIT)
+		return INTEL_WIFI_RUNTIME_OVERSIZED;
+
+	/* Refuses a payload shorter than its channel list. */
+	expected = INTEL_WIFI_RUNTIME_COUNTRY_LEGACY_HEADER + (size_t)parsed.channel_count * 4U;
+	if (length < expected)
+		return INTEL_WIFI_RUNTIME_TRUNCATED;
+
+	/* Refuses a payload longer than its channel list. */
+	if (length > expected)
+		return INTEL_WIFI_RUNTIME_OVERSIZED;
+
+	/* Decodes the flag word of every channel. */
+	for (index = 0U; index < parsed.channel_count; index++) {
+		parsed.channel[index] = iwifi_runtime_get_le32(
+			payload + INTEL_WIFI_RUNTIME_COUNTRY_LEGACY_HEADER + index * 4U);
+	}
+
+	/* A country code of 0 names the world domain. */
+	if (parsed.mcc == 0U)
+		parsed.mcc = INTEL_WIFI_RUNTIME_COUNTRY_WORLD;
+
+	/* Succeeded: publishes the answer. */
+	*mcc = parsed;
+	return INTEL_WIFI_RUNTIME_OK;
+}
+
+/*
  * Starts the runtime sequence of one firmware epoch at its first step.
  */
 int

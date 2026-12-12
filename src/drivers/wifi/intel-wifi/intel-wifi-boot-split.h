@@ -56,6 +56,7 @@
 #include "intel-wifi-nvm.h"
 #include "intel-wifi-phydb.h"
 #include "intel-wifi-protocol.h"
+#include "intel-wifi-runtime.h"
 #include "intel-wifi-trans.h"
 
 #include <stddef.h>
@@ -217,6 +218,28 @@
 #define INTEL_WIFI_BOOT_SPLIT_POWER_SIZE 4U
 
 /*
+ * The country update and the scan setup that end the first configuration.
+ *
+ * The country update (classic group, 0xc8, 28 bytes) is sent when the NVM
+ * and the image both let the firmware decide the regulatory domain; its
+ * answer holds at most 110 channel words.  The scan setup (family 1, 0x0c)
+ * is sent to an image that scans on its upper CPU.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (MCC_UPDATE_CMD, SCAN_CFG_CMD) and fw/file.h
+ * (IWL_UCODE_TLV_API_WIFI_MCC_UPDATE, IWL_UCODE_TLV_CAPA_UMAC_SCAN,
+ * IWL_UCODE_TLV_CAPA_LAR_MULTI_MCC).
+ */
+#define INTEL_WIFI_BOOT_SPLIT_MCC_OPCODE 0xc8U
+#define INTEL_WIFI_BOOT_SPLIT_MCC_SIZE 28U
+#define INTEL_WIFI_BOOT_SPLIT_MCC_ANSWER_MAX \
+	(INTEL_WIFI_RUNTIME_COUNTRY_LEGACY_HEADER + INTEL_WIFI_RUNTIME_COUNTRY_CHANNEL_LIMIT * 4U)
+#define INTEL_WIFI_BOOT_SPLIT_API_WIFI_MCC 9U
+#define INTEL_WIFI_BOOT_SPLIT_CAPA_MULTI_MCC 29U
+#define INTEL_WIFI_BOOT_SPLIT_SCAN_CONFIG_OPCODE 0x0cU
+#define INTEL_WIFI_BOOT_SPLIT_CAPA_UMAC_SCAN 2U
+
+/*
  * The optional commands of the first configuration, as bits of
  * runtime_sent: those an image or a link may go without.
  */
@@ -226,6 +249,8 @@
 #define INTEL_WIFI_BOOT_SPLIT_SENT_DQA 0x0008U
 #define INTEL_WIFI_BOOT_SPLIT_SENT_TEMPERATURE 0x0010U
 #define INTEL_WIFI_BOOT_SPLIT_SENT_LTR 0x0020U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_MCC 0x0040U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_SCAN_CONFIG 0x0080U
 
 /* The results of the two-image coordinator. */
 enum intel_wifi_boot_split_result {
@@ -287,7 +312,9 @@ enum intel_wifi_boot_split_step {
 	INTEL_WIFI_BOOT_SPLIT_STEP_AUX_STATION = 32,
 	INTEL_WIFI_BOOT_SPLIT_STEP_TEMPERATURE = 33,
 	INTEL_WIFI_BOOT_SPLIT_STEP_LTR = 34,
-	INTEL_WIFI_BOOT_SPLIT_STEP_DEVICE_POWER = 35
+	INTEL_WIFI_BOOT_SPLIT_STEP_DEVICE_POWER = 35,
+	INTEL_WIFI_BOOT_SPLIT_STEP_MCC = 36,
+	INTEL_WIFI_BOOT_SPLIT_STEP_SCAN_CONFIG = 37
 };
 
 /*
@@ -360,7 +387,11 @@ struct intel_wifi_boot_split_ops {
  * the sequence number the auxiliary queue started at and aux_station_status
  * the status word of the auxiliary station's addition.  ltr_enabled is set
  * by the controller after the preparation when the link has latency
- * tolerance reporting enabled.  command_result is the raw command result of
+ * tolerance reporting enabled.  The country update leaves its decoded answer
+ * in mcc (with mcc_valid set) and the result of the decode in mcc_result (an
+ * intel_wifi_runtime_result); mcc_source is the source byte sent.  The scan
+ * setup leaves its length and listed channels in scan_config_length and
+ * scan_config_channels.  command_result is the raw command result of
  * the last command sent; command_bytes holds the payload of a command being
  * built.
  */
@@ -414,6 +445,13 @@ struct intel_wifi_boot_split {
 	uint32_t runtime_sent;
 	uint32_t aux_station_status;
 	uint16_t aux_queue_start;
+	struct intel_wifi_runtime_mcc mcc;
+	uint8_t mcc_answer[INTEL_WIFI_BOOT_SPLIT_MCC_ANSWER_MAX];
+	uint8_t mcc_valid;
+	uint8_t mcc_result;
+	uint8_t mcc_source;
+	uint32_t scan_config_length;
+	uint32_t scan_config_channels;
 	uint8_t command_bytes[INTEL_WIFI_MAX_COMMAND_PAYLOAD];
 	uint32_t wfmp_raw[2];
 	uint8_t nvm_valid;

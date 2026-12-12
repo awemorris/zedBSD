@@ -79,6 +79,46 @@
 #define INTEL_WIFI_SCAN_ACK_TIMEOUT_US 1000000U
 #define INTEL_WIFI_SCAN_WATCHDOG_US 5000000U
 
+/*
+ * The scan setup of the two-image devices (version 1, family 1, opcode
+ * 0x0c).
+ *
+ * The command is a 36-byte header (flags at 0, transmit chains at 4, receive
+ * chains at 8, legacy rates at 12, out-of-channel time at 16, suspend time
+ * at 20, four dwell bytes at 24, the station address at 28, the broadcast
+ * station at 34, the channel flags at 35) followed by one byte per channel
+ * slot of the image (TLV 31; 52 for the 8265 and 9260 images, 88 bytes in
+ * all).  The flags activate the scanner, allow hub requests and set the
+ * chains, the auxiliary station, all times, the channel flags, the legacy
+ * rates and the address, clear fragmented scanning, and carry the channel
+ * count in bits 31:26.  The rates are every legacy rate, as basic (bits
+ * 11:0) and supported (bits 27:16).  Without an associated interface the
+ * times are zero.  The dwells are 10 (active), 110 (passive), 44
+ * (fragmented) and 90 (channels 1, 6 and 11) TU.  The channel flags enable
+ * energy-based scanning (EBS), its accurate and additive modes, and the
+ * passive-to-active change.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
+ * iwl_scan_config_v1, struct iwl_scan_dwell, enum scan_config_flags,
+ * SCAN_CONFIG_N_CHANNELS, enum scan_config_rates,
+ * SCAN_CONFIG_SUPPORTED_RATE and enum iwl_channel_flags) and mvm/scan.c
+ * (IWL_SCAN_DWELL_ACTIVE, IWL_SCAN_DWELL_PASSIVE,
+ * IWL_SCAN_DWELL_FRAGMENTED, IWL_SCAN_DWELL_EXTENDED and the
+ * IWL_SCAN_TYPE_UNASSOC row of scan_timing).
+ */
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_VERSION 1U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_HEADER 36U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_SLOT_LIMIT 63U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_FLAGS 0x0002ef09U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_COUNT_SHIFT 26U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_RATES 0x0fff0fffU
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_ACTIVE 10U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_PASSIVE 110U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_FRAGMENTED 44U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_EXTENDED 90U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_CHANNEL_FLAGS 0x0fU
+
 /* The results of the scan codecs and of the scan bookkeeping. */
 enum intel_wifi_scan_result {
 	INTEL_WIFI_SCAN_OK = 0,
@@ -120,6 +160,23 @@ struct intel_wifi_scan_profile {
 	uint8_t channel_width_mhz;
 	uint8_t channel[INTEL_WIFI_SCAN_CHANNEL_LIMIT];
 	size_t channel_count;
+};
+
+/*
+ * What the scan setup of a two-image device is built from: the NVM's
+ * channels, whether the firmware decides the regulatory domain (then every
+ * channel of an enabled band is listed, and the country update decides
+ * which may be used), the station address, the auxiliary station, the
+ * chains and the image's channel slots.
+ */
+struct intel_wifi_scan_config_legacy {
+	const struct intel_wifi_protocol_nvm *nvm;
+	uint8_t station_address[6];
+	uint8_t broadcast_station;
+	uint8_t firmware_regulatory;
+	uint32_t tx_chains;
+	uint32_t rx_chains;
+	size_t channel_slots;
 };
 
 /* The result of one channel in a pass report. */
@@ -164,6 +221,24 @@ drv_intel_wifi_scan_profile_from_nvm(
 	const struct intel_wifi_runtime_mcc *mcc,
 	const uint8_t station_address[6],
 	struct intel_wifi_scan_profile *profile);
+
+/*
+ * Encodes the scan setup of a two-image device into payload: the header and
+ * one byte per channel slot, the listed channels first and zeros after.
+ *
+ * Reports INVALID for missing arguments, missing chains, no channel slot or
+ * more slots than the channel count field holds, OVERSIZED when the
+ * payload's capacity is smaller than the command, and UNSUPPORTED when no
+ * channel can be listed.  The length and the number of listed channels are
+ * returned on success only.
+ */
+int
+drv_intel_wifi_scan_config_legacy_encode(
+	const struct intel_wifi_scan_config_legacy *config,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length,
+	size_t *channel_count);
 
 int
 drv_intel_wifi_scan_validate(

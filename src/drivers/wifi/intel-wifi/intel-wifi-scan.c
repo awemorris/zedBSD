@@ -158,6 +158,102 @@ drv_intel_wifi_scan_profile_from_nvm(
 }
 
 /*
+ * Encodes the scan setup of a two-image device.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * scan.c (iwl_mvm_legacy_config_scan, iwl_mvm_fill_scan_config_v1 and
+ * iwl_mvm_fill_channels: the 2.4 GHz channels then the 5 GHz channels, at
+ * most as many as the image has slots, and the command as long as the
+ * header and every slot) and iwl-nvm-parse.c (iwl_init_channel_map: with
+ * the firmware deciding the regulatory domain every channel of an enabled
+ * band is listed, otherwise only the valid ones).
+ */
+int
+drv_intel_wifi_scan_config_legacy_encode(
+	const struct intel_wifi_scan_config_legacy *config,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length,
+	size_t *channel_count)
+{
+	const struct intel_wifi_protocol_nvm *nvm;
+	const struct intel_wifi_protocol_channel *channel;
+	uint8_t *list;
+	size_t total;
+	size_t count;
+	size_t index;
+	int listed;
+
+	/* Refuses missing arguments and missing chains. */
+	if (config == NULL || config->nvm == NULL || payload == NULL ||
+	    length == NULL || channel_count == NULL ||
+	    config->tx_chains == 0U || config->rx_chains == 0U) {
+		return INTEL_WIFI_SCAN_INVALID;
+	}
+
+	/* Refuses no slot, or more slots than the count field holds. */
+	if (config->channel_slots == 0U ||
+	    config->channel_slots > INTEL_WIFI_SCAN_CONFIG_LEGACY_SLOT_LIMIT) {
+		return INTEL_WIFI_SCAN_INVALID;
+	}
+
+	/* Refuses a payload too small for the header and every slot. */
+	total = INTEL_WIFI_SCAN_CONFIG_LEGACY_HEADER + config->channel_slots;
+	if (capacity < total)
+		return INTEL_WIFI_SCAN_OVERSIZED;
+
+	/* Lists the channels, 2.4 GHz first, up to the slots. */
+	nvm = config->nvm;
+	kern_memset(payload, 0, total);
+	list = payload + INTEL_WIFI_SCAN_CONFIG_LEGACY_HEADER;
+	count = 0U;
+	for (index = 0U; index < nvm->channel_24ghz_count &&
+	     index < INTEL_WIFI_PROTOCOL_24GHZ_CHANNEL_LIMIT; index++) {
+		/* A channel is listed when valid, or always under the firmware's domain. */
+		channel = &nvm->channel_24ghz[index];
+		listed = channel->valid || config->firmware_regulatory;
+		if (listed && count < config->channel_slots) {
+			list[count] = channel->number;
+			count++;
+		}
+	}
+	for (index = 0U; nvm->band_52_enabled && index < nvm->channel_5ghz_count &&
+	     index < INTEL_WIFI_PROTOCOL_5GHZ_CHANNEL_LIMIT; index++) {
+		/* The same rule within the enabled 5 GHz band. */
+		channel = &nvm->channel_5ghz[index];
+		listed = channel->valid || config->firmware_regulatory;
+		if (listed && count < config->channel_slots) {
+			list[count] = channel->number;
+			count++;
+		}
+	}
+
+	/* Refuses a setup without channels. */
+	if (count == 0U)
+		return INTEL_WIFI_SCAN_UNSUPPORTED;
+
+	/* Writes the header. */
+	iwifi_scan_put_le32(payload,
+			    INTEL_WIFI_SCAN_CONFIG_LEGACY_FLAGS |
+			    (uint32_t)count << INTEL_WIFI_SCAN_CONFIG_LEGACY_COUNT_SHIFT);
+	iwifi_scan_put_le32(payload + 4U, config->tx_chains);
+	iwifi_scan_put_le32(payload + 8U, config->rx_chains);
+	iwifi_scan_put_le32(payload + 12U, INTEL_WIFI_SCAN_CONFIG_LEGACY_RATES);
+	payload[24U] = INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_ACTIVE;
+	payload[25U] = INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_PASSIVE;
+	payload[26U] = INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_FRAGMENTED;
+	payload[27U] = INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_EXTENDED;
+	kern_memcpy(payload + 28U, config->station_address, 6U);
+	payload[34U] = config->broadcast_station;
+	payload[35U] = INTEL_WIFI_SCAN_CONFIG_LEGACY_CHANNEL_FLAGS;
+
+	/* Succeeded: publishes the length and the channel count. */
+	*length = total;
+	*channel_count = count;
+	return INTEL_WIFI_SCAN_OK;
+}
+
+/*
  * Checks that the selected firmware layouts are the scan layouts encoded
  * here.
  */

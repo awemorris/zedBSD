@@ -513,6 +513,7 @@ static void iwifi_pci_split_nvm_log(const struct intel_wifi_boot_split *split);
 static void iwifi_pci_split_calibration_log(const struct intel_wifi_boot_split *split);
 static void iwifi_pci_split_runtime_log(const struct intel_wifi_boot_split *split);
 static uint32_t iwifi_pci_split_smem_word(const struct intel_wifi_boot_split *split, size_t offset);
+static int iwifi_pci_country_char(uint8_t value);
 static void iwifi_pci_split_alive_log(const char *image, const struct intel_wifi_protocol_alive *alive);
 static void iwifi_pci_split_path_commands(struct iwifi_pci_controller *controller, uint16_t *commands);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
@@ -7086,7 +7087,8 @@ iwifi_pci_split_calibration_log(
  * configuration word and the length of its answer, the optional commands
  * sent (a mask of INTEL_WIFI_BOOT_SPLIT_SENT_*), the auxiliary queue's start
  * and the auxiliary station's status, whether the link reports latency
- * tolerance, and whether every command was answered.
+ * tolerance, and whether every command was answered; then the country
+ * answer and the scan setup.
  */
 static void
 iwifi_pci_split_runtime_log(
@@ -7127,6 +7129,41 @@ iwifi_pci_split_runtime_log(
 		   (unsigned)split->aux_station_status,
 		   (unsigned)split->ltr_enabled,
 		   (unsigned)split->runtime_configured);
+
+	/*
+	 * Logs the country answer (code, status, source asked and answered,
+	 * capability byte, channel words) and the scan setup (length and
+	 * listed channels).
+	 */
+	kern_logf("intel-wifi: runtime image country valid=%u mcc=%04x country=%c%c status=%u "
+		   "source=%02x/%02x cap=%02x geo=%04x channels=%u result=%u "
+		   "scan-config=%u scan-channels=%u\n",
+		   (unsigned)split->mcc_valid,
+		   (unsigned)split->mcc.mcc,
+		   iwifi_pci_country_char((uint8_t)(split->mcc.mcc >> 8)),
+		   iwifi_pci_country_char((uint8_t)split->mcc.mcc),
+		   (unsigned)split->mcc.status,
+		   (unsigned)split->mcc_source,
+		   (unsigned)split->mcc.source,
+		   (unsigned)split->mcc.capabilities,
+		   (unsigned)split->mcc.geographic_info,
+		   (unsigned)split->mcc.channel_count,
+		   (unsigned)split->mcc_result,
+		   (unsigned)split->scan_config_length,
+		   (unsigned)split->scan_config_channels);
+}
+
+/* Shows a country code byte as itself when it is a letter or a digit. */
+static int
+iwifi_pci_country_char(
+	uint8_t value)
+{
+	/* Letters and digits print as themselves. */
+	if ((value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9'))
+		return value;
+
+	/* Anything else prints as a question mark. */
+	return '?';
 }
 
 /* Reads a little-endian word of the shared-memory answer, 0 past its end. */

@@ -32,6 +32,7 @@
 #include "intel-wifi-gen1-regs.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-paging.h"
+#include "intel-wifi-scan.h"
 #include "intel-wifi-trans-gen1.h"
 #include <kern/kcrt.h>
 
@@ -107,6 +108,8 @@ static int iwifi_split_coexistence(struct intel_wifi_boot_split *split);
 static int iwifi_split_platform(struct intel_wifi_boot_split *split);
 static int iwifi_split_aux_station(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_split_device_settings(struct intel_wifi_boot_split *split);
+static int iwifi_split_country(struct intel_wifi_boot_split *split);
+static int iwifi_split_scan_config(struct intel_wifi_boot_split *split);
 static void iwifi_split_put_le16(uint8_t *bytes, uint16_t value);
 static int iwifi_split_command_result(int result);
 static void iwifi_split_cpu_status(struct intel_wifi_trans_gen1 *gen1, uint32_t *words, uint8_t *valid);
@@ -360,6 +363,12 @@ iwifi_split_forget(
 	split->runtime_sent = 0U;
 	split->aux_station_status = 0U;
 	split->aux_queue_start = 0U;
+	kern_memset(&split->mcc, 0, sizeof(split->mcc));
+	split->mcc_valid = 0U;
+	split->mcc_result = INTEL_WIFI_RUNTIME_OK;
+	split->mcc_source = 0U;
+	split->scan_config_length = 0U;
+	split->scan_config_channels = 0U;
 	split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_NONE;
 	split->last_error = INTEL_WIFI_BOOT_SPLIT_OK;
 }
@@ -1270,6 +1279,14 @@ iwifi_split_configure_runtime(
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
 		return result;
 
+	/* Asks for the current country, then sets the scanner up. */
+	result = iwifi_split_country(split);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+	result = iwifi_split_scan_config(split);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
 	/* Succeeded: every command of the first configuration was answered. */
 	split->runtime_configured = 1U;
 	return INTEL_WIFI_BOOT_SPLIT_OK;
@@ -1859,6 +1876,142 @@ iwifi_split_device_settings(
 		return result;
 
 	/* Succeeded: the device settings are told. */
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Asks the image for the current country when the NVM and the image both let
+ * the firmware decide the regulatory domain, and keeps its answer: the
+ * country code and the flags of every channel.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * fw.c (iwl_mvm_up: the country after the device power command),
+ * mvm/nvm.c (iwl_mvm_init_mcc: only with the regulatory domain in the
+ * firmware, the first update asks for "ZZ"), mvm/mac80211.c
+ * (iwl_mvm_get_current_regdomain: the source that asks for the current
+ * country when the image takes a country from Wi-Fi or several countries)
+ * and mvm/mvm.h (iwl_mvm_is_lar_supported and
+ * iwl_mvm_is_wifi_mcc_supported).  The country from the platform firmware
+ * (ACPI) is not asked for.
+ */
+static int
+iwifi_split_country(
+	struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_firmware_manifest *manifest;
+	uint8_t *bytes;
+	size_t answer_length;
+	int wifi;
+	int multiple;
+	int result;
+
+	/* Without the regulatory domain in the firmware, the NVM's channels stand. */
+	if (!split->nvm.nvm.firmware_regulatory)
+		return INTEL_WIFI_BOOT_SPLIT_OK;
+
+	/* Chooses the source byte. */
+	manifest = &split->files.ucode_manifest;
+	wifi = iwifi_split_has_bit(manifest->api_changes, 4U, INTEL_WIFI_BOOT_SPLIT_API_WIFI_MCC);
+	multiple = iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_MULTI_MCC);
+	split->mcc_source = INTEL_WIFI_RUNTIME_COUNTRY_SOURCE_OLD;
+	if (wifi || multiple)
+		split->mcc_source = INTEL_WIFI_RUNTIME_COUNTRY_SOURCE_CURRENT;
+
+	/* Asks for "ZZ", the current country. */
+	bytes = split->command_bytes;
+	kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_MCC_SIZE);
+	iwifi_split_put_le16(bytes, (uint16_t)('Z' << 8 | 'Z'));
+	bytes[2] = split->mcc_source;
+	answer_length = 0U;
+	result = iwifi_split_command(split,
+				     INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+				     INTEL_WIFI_BOOT_SPLIT_MCC_OPCODE,
+				     bytes,
+				     INTEL_WIFI_BOOT_SPLIT_MCC_SIZE,
+				     INTEL_WIFI_RUNTIME_COUNTRY_LEGACY_HEADER,
+				     INTEL_WIFI_BOOT_SPLIT_MCC_ANSWER_MAX,
+				     split->mcc_answer,
+				     sizeof(split->mcc_answer),
+				     &answer_length);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_MCC);
+		return result;
+	}
+	split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_MCC;
+
+	/* Refuses an answer that is not a version 3 country answer. */
+	result = drv_intel_wifi_runtime_mcc_decode_legacy(split->mcc_answer, answer_length, &split->mcc);
+	split->mcc_result = (uint8_t)result;
+	if (result != INTEL_WIFI_RUNTIME_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_MCC;
+		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+	}
+
+	/* Succeeded: the country and its channels are known. */
+	split->mcc_valid = 1U;
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Sets the scanner of an image that scans on its upper CPU up: the chains,
+ * the auxiliary station, the station address and the channels.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * fw.c (iwl_mvm_up: the scan setup after the country, only with UMAC scan)
+ * and mvm/scan.c (iwl_mvm_config_scan and iwl_mvm_legacy_config_scan: the
+ * first version of the setup before the 22000 family, the valid antennas of
+ * the NVM).
+ */
+static int
+iwifi_split_scan_config(
+	struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_firmware_manifest *manifest;
+	struct intel_wifi_scan_config_legacy config;
+	size_t length;
+	size_t channels;
+	int result;
+
+	/* An image that does not scan on its upper CPU takes no setup. */
+	manifest = &split->files.ucode_manifest;
+	if (!iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_UMAC_SCAN))
+		return INTEL_WIFI_BOOT_SPLIT_OK;
+
+	/* Builds the setup from the NVM and the auxiliary station. */
+	kern_memset(&config, 0, sizeof(config));
+	config.nvm = &split->nvm.nvm;
+	kern_memcpy(config.station_address, split->nvm.address, sizeof(config.station_address));
+	config.broadcast_station = INTEL_WIFI_BOOT_SPLIT_AUX_STATION;
+	config.firmware_regulatory = split->nvm.nvm.firmware_regulatory ? 1U : 0U;
+	config.tx_chains = split->nvm.nvm.tx_chain_mask;
+	config.rx_chains = split->nvm.nvm.rx_chain_mask;
+	config.channel_slots = split->api.scan_channel_slots;
+	length = 0U;
+	channels = 0U;
+	result = drv_intel_wifi_scan_config_legacy_encode(&config,
+							  split->command_bytes,
+							  sizeof(split->command_bytes),
+							  &length,
+							  &channels);
+	if (result != INTEL_WIFI_SCAN_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_SCAN_CONFIG;
+		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+	}
+	split->scan_config_length = (uint32_t)length;
+	split->scan_config_channels = (uint32_t)channels;
+
+	/* Sends the setup. */
+	result = iwifi_split_send_fixed(split,
+					INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC_WIDE,
+					INTEL_WIFI_BOOT_SPLIT_SCAN_CONFIG_OPCODE,
+					split->command_bytes,
+					length,
+					INTEL_WIFI_BOOT_SPLIT_STEP_SCAN_CONFIG);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+	split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_SCAN_CONFIG;
+
+	/* Succeeded: the scanner is set up. */
 	return INTEL_WIFI_BOOT_SPLIT_OK;
 }
 

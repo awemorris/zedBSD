@@ -169,6 +169,32 @@
 #define INTEL_WIFI_RUNTIME_COUNTRY_CHANNEL_LIMIT 110U
 #define INTEL_WIFI_RUNTIME_COUNTRY_STATUS_MAX 8U
 
+/*
+ * The country update of the two-image devices and its version 3 answer.
+ *
+ * The request is the same 28 bytes in the classic group: the country code
+ * (high byte first character) and the source byte.  "ZZ" asks for the
+ * current country; the source is 0x10 (ask for the current one) when the
+ * image can take a country from Wi-Fi or several countries, and 0 otherwise.
+ * The answer has a 16-byte header (status at 0, country code at 4, one
+ * capability byte at 6, the source at 7, time at 8, geographic information
+ * at 10, channel count at 12) and one 32-bit flag word per channel, of which
+ * the low 16 bits are used.  A country code of 0 means the world domain,
+ * "00".
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h (struct
+ * iwl_mcc_update_cmd, struct iwl_mcc_update_resp_v3 and enum
+ * iwl_mcc_source: MCC_SOURCE_OLD_FW, MCC_SOURCE_GET_CURRENT),
+ * fw/file.h (IWL_UCODE_TLV_API_WIFI_MCC_UPDATE,
+ * IWL_UCODE_TLV_CAPA_LAR_MULTI_MCC) and mvm/nvm.c (iwl_mvm_update_mcc: the
+ * world-domain value 0x3030 for a country code of 0).
+ */
+#define INTEL_WIFI_RUNTIME_COUNTRY_LEGACY_HEADER 16U
+#define INTEL_WIFI_RUNTIME_COUNTRY_SOURCE_OLD 0x00U
+#define INTEL_WIFI_RUNTIME_COUNTRY_SOURCE_CURRENT 0x10U
+#define INTEL_WIFI_RUNTIME_COUNTRY_WORLD 0x3030U
+
 /* The results of the runtime codecs and of the runtime sequence. */
 enum intel_wifi_runtime_result {
 	INTEL_WIFI_RUNTIME_OK = 0,
@@ -272,6 +298,21 @@ int
 drv_intel_wifi_runtime_mcc_decode(
 	const struct intel_wifi_protocol_message *message,
 	uint32_t generation,
+	struct intel_wifi_runtime_mcc *mcc);
+
+/*
+ * Decodes the version 3 answer to the country update of a two-image device
+ * from its payload.
+ *
+ * Reports FAILED for a status beyond the documented ones, UNSUPPORTED for
+ * an answer without channels, OVERSIZED for more channels than the record
+ * holds or a payload longer than its list, and TRUNCATED for a payload
+ * shorter than its header or its list.  A failure leaves mcc unchanged.
+ */
+int
+drv_intel_wifi_runtime_mcc_decode_legacy(
+	const uint8_t *payload,
+	size_t length,
 	struct intel_wifi_runtime_mcc *mcc);
 
 int
