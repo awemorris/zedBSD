@@ -97,17 +97,20 @@ static int gen_compound(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_local_declaration(struct fe_irgen *gen, const struct fe_local_decl *decl);
 static int gen_return(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static ir_vreg convert_scalar(struct fe_irgen *gen, struct ir_operand value, const struct fe_type *from, const struct fe_type *to);
-ZC_STUB_STATIC static int gen_if(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_while(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_do(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_for(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static struct ir_block *label_block(struct fe_irgen *gen, struct fe_symbol *label);
-ZC_STUB_STATIC static void sort_switch_cases(struct ir_switch *table);
+static void branch_to(struct fe_irgen *gen, struct ir_block *target);
+static void enter_jump_scope(struct fe_irgen *gen, struct ir_block *leave_block, struct ir_block *continue_block);
+static void leave_jump_scope(struct fe_irgen *gen, int has_continue);
+static int gen_if(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_while(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_do(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_for(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static struct ir_block *label_block(struct fe_irgen *gen, struct fe_symbol *label);
+static void sort_switch_cases(struct ir_switch *table);
 ZC_STUB_STATIC static int gen_compound_literal(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 ZC_STUB_STATIC static int gen_vla_declaration(struct fe_irgen *gen, struct fe_symbol *symbol);
 ZC_STUB_STATIC static int gen_vla_sizeof(struct fe_irgen *gen, const struct fe_type *type, struct fe_value *value);
@@ -3467,144 +3470,506 @@ gen_return(
 }
 
 
-/* Generates an if statement. */
-ZC_STUB_STATIC static int
+/* Ends the current block with a jump to target, unless the code before it already left the block. */
+static void
+branch_to(
+	struct fe_irgen *gen,
+	struct ir_block *target)
+{
+	/* After a jump or a return nothing falls through, so no jump is needed. */
+	if (gen->builder.block == NULL)
+		return;
+
+	/* Makes the fall-through into the target explicit. */
+	ir_emit_br(&gen->builder, target);
+}
+
+/* Opens a loop or a switch: break leaves to leave_block and continue goes to continue_block (NULL for a switch). */
+static void
+enter_jump_scope(
+	struct fe_irgen *gen,
+	struct ir_block *leave_block,
+	struct ir_block *continue_block)
+{
+	struct ir_block **slot;
+
+	/* The innermost break target is the last one. */
+	slot = zc_vec_push(&gen->break_blocks);
+	*slot = leave_block;
+
+	/* A switch does not take continue; the loop around it keeps its own target. */
+	if (continue_block == NULL)
+		return;
+
+	slot = zc_vec_push(&gen->continue_blocks);
+	*slot = continue_block;
+}
+
+/* Closes what enter_jump_scope opened. */
+static void
+leave_jump_scope(
+	struct fe_irgen *gen,
+	int has_continue)
+{
+	/* Drops the innermost break target. */
+	zc_vec_truncate(&gen->break_blocks, gen->break_blocks.count - 1);
+
+	/* A loop also drops its continue target. */
+	if (has_continue != 0)
+		zc_vec_truncate(&gen->continue_blocks, gen->continue_blocks.count - 1);
+}
+
+/* Generates an if statement (C90 6.6.4.1). */
+static int
 gen_if(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct ir_block *then_block;
+	struct ir_block *else_block;
+	struct ir_block *join_block;
+	int status;
 
-	ZC_STUB();
+	/* The blocks of the arms and the block where they meet; without an else the false branch goes straight to the join. */
+	then_block = new_block(gen);
+	join_block = new_block(gen);
+	else_block = join_block;
+	if (stmt->else_body != NULL)
+		else_block = new_block(gen);
+
+	/* Branches on the condition. */
+	status = fe_irgen_condition(gen, stmt->expr, then_block, else_block);
+	if (status != 0)
+		return -1;
+
+	/* Generates the statement that runs when the condition holds. */
+	start_block(gen, then_block);
+	status = fe_irgen_stmt(gen, stmt->body);
+	if (status != 0)
+		return -1;
+
+	branch_to(gen, join_block);
+
+	/* Generates the else arm. */
+	if (stmt->else_body != NULL) {
+		start_block(gen, else_block);
+		status = fe_irgen_stmt(gen, stmt->else_body);
+		if (status != 0)
+			return -1;
+
+		branch_to(gen, join_block);
+	}
+
+	/* The code after the statement goes where the arms meet. */
+	start_block(gen, join_block);
+
+	/* Succeeded: the if statement is generated. */
 	return 0;
 }
 
-/* Generates a while statement. */
-ZC_STUB_STATIC static int
+/* Generates a while statement (C90 6.6.5.1): the condition is tested before each pass. */
+static int
 gen_while(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct ir_block *condition_block;
+	struct ir_block *body_block;
+	struct ir_block *exit_block;
+	int status;
 
-	ZC_STUB();
+	/* The test, the body and the place after the loop. */
+	condition_block = new_block(gen);
+	body_block = new_block(gen);
+	exit_block = new_block(gen);
+
+	/* Enters the loop at its test. */
+	branch_to(gen, condition_block);
+	start_block(gen, condition_block);
+	status = fe_irgen_condition(gen, stmt->expr, body_block, exit_block);
+	if (status != 0)
+		return -1;
+
+	/* Generates the body, where break leaves the loop and continue goes back to the test. */
+	enter_jump_scope(gen, exit_block, condition_block);
+	start_block(gen, body_block);
+	status = fe_irgen_stmt(gen, stmt->body);
+	leave_jump_scope(gen, 1);
+	if (status != 0)
+		return -1;
+
+	/* The next pass tests the condition again. */
+	branch_to(gen, condition_block);
+
+	/* The code after the loop goes after the test fails. */
+	start_block(gen, exit_block);
+
+	/* Succeeded: the while statement is generated. */
 	return 0;
 }
 
-/* Generates a do statement. */
-ZC_STUB_STATIC static int
+/* Generates a do statement (C90 6.6.5.2): the body runs once before the first test. */
+static int
 gen_do(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct ir_block *body_block;
+	struct ir_block *condition_block;
+	struct ir_block *exit_block;
+	int status;
 
-	ZC_STUB();
+	/* The body, the test after it and the place after the loop. */
+	body_block = new_block(gen);
+	condition_block = new_block(gen);
+	exit_block = new_block(gen);
+
+	/* Enters the loop at its body. */
+	branch_to(gen, body_block);
+
+	/* Generates the body, where continue goes to the test that follows it. */
+	enter_jump_scope(gen, exit_block, condition_block);
+	start_block(gen, body_block);
+	status = fe_irgen_stmt(gen, stmt->body);
+	leave_jump_scope(gen, 1);
+	if (status != 0)
+		return -1;
+
+	/* The body falls into the test. */
+	branch_to(gen, condition_block);
+
+	/* Tests the condition, and runs the body again when it holds. */
+	start_block(gen, condition_block);
+	status = fe_irgen_condition(gen, stmt->expr, body_block, exit_block);
+	if (status != 0)
+		return -1;
+
+	/* The code after the loop goes after the test fails. */
+	start_block(gen, exit_block);
+
+	/* Succeeded: the do statement is generated. */
 	return 0;
 }
 
-/* Generates a for statement. */
-ZC_STUB_STATIC static int
+/* Generates a for statement (C90 6.6.5.3). */
+static int
 gen_for(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct ir_block *condition_block;
+	struct ir_block *body_block;
+	struct ir_block *step_block;
+	struct ir_block *exit_block;
+	struct ir_block *continue_block;
+	int status;
 
-	ZC_STUB();
+	/* A declaration in the first clause is a C99 form with a scope of its own. */
+	if (stmt->init_decl != NULL) {
+		status = gen_for_decl(gen, stmt);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* Runs the first clause once, for its effects. */
+	if (stmt->expr != NULL) {
+		status = gen_expression_statement(gen, stmt->expr);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Without a condition the loop never ends by itself, so the body is the head of the loop. */
+	body_block = new_block(gen);
+	exit_block = new_block(gen);
+	condition_block = body_block;
+	if (stmt->cond != NULL)
+		condition_block = new_block(gen);
+
+	/* A continue runs the step when there is one, and otherwise goes to the head of the loop. */
+	continue_block = condition_block;
+	step_block = NULL;
+	if (stmt->step != NULL) {
+		step_block = new_block(gen);
+		continue_block = step_block;
+	}
+
+	/* Enters the loop at its head. */
+	branch_to(gen, condition_block);
+
+	/* Tests the second clause before each pass. */
+	if (stmt->cond != NULL) {
+		start_block(gen, condition_block);
+		status = fe_irgen_condition(gen, stmt->cond, body_block, exit_block);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Generates the body, where break leaves the loop. */
+	enter_jump_scope(gen, exit_block, continue_block);
+	start_block(gen, body_block);
+	status = fe_irgen_stmt(gen, stmt->body);
+	leave_jump_scope(gen, 1);
+	if (status != 0)
+		return -1;
+
+	/* The body falls into the step, or straight back to the head. */
+	branch_to(gen, continue_block);
+
+	/* Runs the third clause after each pass and goes back to the head. */
+	if (step_block != NULL) {
+		start_block(gen, step_block);
+		status = gen_expression_statement(gen, stmt->step);
+		if (status != 0)
+			return -1;
+
+		branch_to(gen, condition_block);
+	}
+
+	/* The code after the loop goes after the test fails. */
+	start_block(gen, exit_block);
+
+	/* Succeeded: the for statement is generated. */
 	return 0;
 }
 
-/* Generates a switch statement with its case table. */
-ZC_STUB_STATIC static int
+/*
+ * Generates a switch statement with its case table (C90 6.6.4.2).
+ *
+ * The case values were converted to the promoted type of the controlling
+ * expression by the parser; the table holds them as unsigned bit patterns of
+ * that type's width.  Each case and default statement finds its block through
+ * the entry the parser kept, so the body can be generated in source order, a
+ * case label falling through from the code before it.
+ */
+static int
 gen_switch(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct fe_switch_info *info;
+	struct fe_switch_info *outer_switch;
+	struct fe_case *entry;
+	struct fe_value value;
+	struct ir_switch *table;
+	struct ir_block *exit_block;
+	struct ir_block *case_block;
+	struct ir_operand control;
+	enum ir_type control_ir;
+	unsigned width;
+	size_t entry_count;
+	size_t index;
+	unsigned case_count;
+	unsigned position;
+	int status;
 
-	ZC_STUB();
+	info = stmt->switch_info;
+
+	/* Evaluates the controlling expression in the promoted type. */
+	status = fe_irgen_rvalue(gen, stmt->expr, &value);
+	if (status != 0)
+		return -1;
+
+	control = convert_operand(gen, value.operand, stmt->expr->type, info->control_type);
+	control_ir = fe_type_ir(gen->ctx, info->control_type);
+	width = ir_type_size(control_ir) * 8;
+
+	/* The table has a row for each case that is not the default. */
+	entry_count = info->cases.count;
+	case_count = 0;
+	for (index = 0;
+	     index < entry_count;
+	     index++) {
+		entry = zc_vec_at(&info->cases, index);
+		if (entry->is_default == 0)
+			case_count++;
+	}
+
+	table = ir_switch_new(gen->module, case_count);
+	exit_block = new_block(gen);
+	table->default_block = exit_block->index;
+
+	/* Gives each case its block, and records it where the case statement will look for it. */
+	position = 0;
+	for (index = 0;
+	     index < entry_count;
+	     index++) {
+		entry = zc_vec_at(&info->cases, index);
+		case_block = new_block(gen);
+		entry->block = case_block->index + 1;
+		if (entry->is_default != 0) {
+			table->default_block = case_block->index;
+			continue;
+		}
+
+		table->cases[position].value = zc_int_wrap(entry->value, width, 0);
+		table->cases[position].block = case_block->index;
+		position++;
+	}
+
+	sort_switch_cases(table);
+
+	/* Ends the current block with the multi-way branch. */
+	current_block(gen);
+	ir_emit_switch(&gen->builder, control_ir, control, table);
+
+	/* Generates the body, where break leaves the switch. */
+	outer_switch = gen->current_switch;
+	gen->current_switch = info;
+	enter_jump_scope(gen, exit_block, NULL);
+	status = fe_irgen_stmt(gen, stmt->body);
+	leave_jump_scope(gen, 0);
+	gen->current_switch = outer_switch;
+	if (status != 0)
+		return -1;
+
+	/* The end of the body falls out of the switch. */
+	branch_to(gen, exit_block);
+	start_block(gen, exit_block);
+
+	/* Succeeded: the switch statement is generated. */
 	return 0;
 }
 
-/* Generates a case or default label. */
-ZC_STUB_STATIC static int
+/* Generates a case or default label: the code before it falls into its block. */
+static int
 gen_case(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct ir_block *block;
+	int status;
 
-	ZC_STUB();
+	/* The parser gives every case of a switch an entry; one without is outside any switch and was reported. */
+	if (stmt->case_entry == NULL || stmt->case_entry->block == 0)
+		zc_internal_error(__FILE__, __LINE__, "a case label without a switch table");
+
+	/* The statement after the label starts the case's block, which the switch jumps to. */
+	block = ir_block_at(gen->func, stmt->case_entry->block - 1);
+	branch_to(gen, block);
+	start_block(gen, block);
+
+	/* Generates the statement the label is on. */
+	status = fe_irgen_stmt(gen, stmt->body);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the labeled statement is generated. */
 	return 0;
 }
 
-/* Generates a goto. */
-ZC_STUB_STATIC static int
+/* Generates a goto (C90 6.6.6.1). */
+static int
 gen_goto(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct ir_block *target;
 
-	ZC_STUB();
+	/* Jumps to the block of the label, which is made at the first mention. */
+	target = label_block(gen, stmt->label);
+	current_block(gen);
+	ir_emit_br(&gen->builder, target);
+
+	/* Succeeded: the block ends with the jump. */
 	return 0;
 }
 
-/* Generates a labeled statement. */
-ZC_STUB_STATIC static int
+/* Generates a labeled statement: the code before it falls into the label's block. */
+static int
 gen_label(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct ir_block *block;
+	int status;
 
-	ZC_STUB();
+	/* The label's block, made earlier if a goto came first. */
+	block = label_block(gen, stmt->label);
+	branch_to(gen, block);
+	start_block(gen, block);
+
+	/* Generates the statement the label is on. */
+	status = fe_irgen_stmt(gen, stmt->body);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the labeled statement is generated. */
 	return 0;
 }
 
-/* Generates break or continue. */
-ZC_STUB_STATIC static int
+/* Generates break or continue (C90 6.6.6.2, 6.6.6.3): a jump to the innermost target. */
+static int
 gen_break_continue(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct zc_vec *targets;
+	struct ir_block *target;
 
-	ZC_STUB();
+	/* A break leaves the innermost loop or switch; a continue goes to the innermost loop's next pass. */
+	targets = &gen->continue_blocks;
+	if (stmt->kind == FE_S_BREAK)
+		targets = &gen->break_blocks;
+
+	/* The parser refused a jump outside a loop or a switch. */
+	if (targets->count == 0)
+		zc_internal_error(__FILE__, __LINE__, "a break or continue without a target");
+
+	/* Jumps to the innermost target. */
+	target = *(struct ir_block **)zc_vec_at(targets, targets->count - 1);
+	current_block(gen);
+	ir_emit_br(&gen->builder, target);
+
+	/* Succeeded: the block ends with the jump. */
 	return 0;
 }
 
-/* Created on first mention; index kept in label->label_block. */
-ZC_STUB_STATIC static struct ir_block *
+/* Returns the block of a label, making it at the first mention (by a goto or by the label itself). */
+static struct ir_block *
 label_block(
 	struct fe_irgen *gen,
 	struct fe_symbol *label)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(label);
+	struct ir_block *block;
 
-	ZC_STUB();
-	return NULL;
+	/* A block made before is the label's one block; its number is kept in the symbol. */
+	if (label->label_block != 0) {
+		block = ir_block_at(gen->func, label->label_block - 1);
+		return block;
+	}
+
+	/* The first mention makes the block and remembers it. */
+	block = new_block(gen);
+	label->label_block = block->index + 1;
+
+	/* Succeeded: the new block. */
+	return block;
 }
 
-/* Sorts a switch table's cases by value as unsigned. */
-ZC_STUB_STATIC static void
+/* Sorts a switch table's cases by value as unsigned, as the IR requires. */
+static void
 sort_switch_cases(
 	struct ir_switch *table)
 {
-	ZC_UNUSED_PARAMETER(table);
+	struct ir_case moved;
+	unsigned index;
+	unsigned position;
 
-	ZC_STUB();
+	/* Inserts each row into the sorted rows before it. */
+	for (index = 1;
+	     index < table->case_count;
+	     index++) {
+		moved = table->cases[index];
+		position = index;
+		while (position > 0 && table->cases[position - 1].value > moved.value) {
+			table->cases[position] = table->cases[position - 1];
+			position--;
+		}
+
+		table->cases[position] = moved;
+	}
 }
 
 /* Generates a compound literal's object (C99) */

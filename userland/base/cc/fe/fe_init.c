@@ -44,6 +44,7 @@ static enum zc_fp_format float_format_of(struct fe_ctx *ctx, const struct fe_typ
 static int is_aggregate_type(const struct fe_type *type);
 static unsigned next_member(const struct fe_record *record, unsigned from);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
+static void warn_empty_braces(struct fe_ctx *ctx);
 static int close_braces(struct fe_ctx *ctx);
 static int unbraced_error(struct fe_ctx *ctx, const struct zc_loc *loc, const char *message);
 static void skip_to_list_end(struct fe_ctx *ctx);
@@ -258,6 +259,7 @@ init_object(
 	/* A list in braces, or the members of a sub-aggregate whose braces are left out. */
 	if (braced != 0) {
 		fe_advance(&ctx->lexer);
+		warn_empty_braces(ctx);
 		status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 0);
 		return status;
 	}
@@ -1136,6 +1138,44 @@ token_is_punct(
 
 	/* The punctuator is there. */
 	return 1;
+}
+
+/*
+ * Diagnoses an initializer list with nothing in it when the next token closes it.
+ *
+ * C90 6.5.7 needs at least one initializer in the braces; the empty list is
+ * a later addition that compilers accept, so it is only reported when
+ * -pedantic asks, as an error under -pedantic-errors, and never for a token
+ * of a system header.
+ */
+static void
+warn_empty_braces(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	int is_close;
+
+	/* Only a list that is closed at once is empty. */
+	is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+	if (is_close == 0)
+		return;
+
+	/* A system header may write it; the standard's strictness is not asked for otherwise. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->from_system_header != 0)
+		return;
+
+	if (ctx->options->standard != FE_STD_C89)
+		return;
+
+	if (ctx->options->pedantic == 0 && ctx->options->pedantic_errors == 0)
+		return;
+
+	/* Reports the extension by the level the options ask. */
+	if (ctx->options->pedantic_errors != 0)
+		zc_error(ctx->diag, &token->loc, "ISO C90 does not allow an empty initializer list");
+	else
+		zc_warning(ctx->diag, &token->loc, "ISO C90 does not allow an empty initializer list");
 }
 
 /* Reads the closing brace of a list: 0, or -1 after a diagnostic. */

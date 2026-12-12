@@ -160,6 +160,7 @@ static int nested_declarator_follows(struct fe_ctx *ctx, int allow_abstract);
 static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
 static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_derive *derive, const struct fe_type *base);
 static const struct fe_type *adjust_parameter_type(struct fe_ctx *ctx, const struct fe_type *type);
+static struct fe_derive *declarator_last_derive(const struct fe_declarator *declarator);
 static struct fe_derive *declarator_function(const struct fe_declarator *declarator);
 static struct fe_symbol *declare(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int is_definition, int has_initializer);
 static enum fe_linkage decide_linkage(struct fe_ctx *ctx, enum fe_storage storage, int is_function, const char *name, struct fe_symbol **prior);
@@ -2252,28 +2253,58 @@ adjust_parameter_type(
 	return adjusted;
 }
 
+/*
+ * Returns the derivation applied last to the declared name, or NULL when the declarator writes none.
+ *
+ * The derivations of a nested declarator are applied after those around it,
+ * and within one declarator the pointers are applied left to right and then
+ * the suffixes from the right, so the last one is the first suffix written,
+ * or else the last pointer.  A nested declarator with no derivation, such as
+ * the parentheses in (name)(int), leaves the one of the declarator around it.
+ */
+static struct fe_derive *
+declarator_last_derive(
+	const struct fe_declarator *declarator)
+{
+	struct fe_derive *last;
+
+	/* What the declarator inside writes is applied after what is written around it. */
+	if (declarator->inner != NULL) {
+		last = declarator_last_derive(declarator->inner);
+		if (last != NULL)
+			return last;
+	}
+
+	/* The first suffix written is applied last of the suffixes. */
+	if (declarator->suffix_count != 0)
+		return &declarator->suffixes[0];
+
+	/* Without suffixes the last pointer is the last derivation. */
+	if (declarator->pointer_count != 0)
+		return &declarator->pointers[declarator->pointer_count - 1];
+
+	/* Succeeded: a declarator with no derivation at all. */
+	return NULL;
+}
+
 /* The derivation that makes the outermost function type, or NULL. */
 static struct fe_derive *
 declarator_function(
 	const struct fe_declarator *declarator)
 {
-	const struct fe_declarator *core;
+	struct fe_derive *last;
 
-	/* The name sits in the innermost declarator, and the suffix written first is applied last. */
-	core = declarator;
-	while (core->inner != NULL)
-		core = core->inner;
-
-	/* Only a first suffix that is a function makes the declared name a function. */
-	if (core->suffix_count == 0)
+	/* Only a last derivation that is a function makes the declared name a function. */
+	last = declarator_last_derive(declarator);
+	if (last == NULL)
 		return NULL;
 
-	/* A declarator whose first suffix is not a function does not declare one. */
-	if (core->suffixes[0].kind != FE_DERIVE_FUNCTION)
+	/* A declarator whose last derivation is not a function does not declare one. */
+	if (last->kind != FE_DERIVE_FUNCTION)
 		return NULL;
 
 	/* Succeeded: the function derivation. */
-	return &core->suffixes[0];
+	return last;
 }
 
 /* Declares the identifier of a declarator in the current scope with its linkage. */

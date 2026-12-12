@@ -167,22 +167,28 @@ fe_test_function_body(
 
 /*
  * Translates the unit into unit->module: 0, or -1.
+ *
+ * The translation makes its own context over the unit's preprocessor and
+ * module; the context fe_test_open made stays unused until the unit is
+ * closed.
  */
 int
 fe_test_compile(
 	struct fe_test_unit *unit)
 {
-	ZC_UNUSED_PARAMETER(unit);
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Translates the whole unit, which also checks the module against the IR rules. */
+	status = fe_translate(&unit->options, unit->pp, &unit->module, &unit->diag);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the module holds the unit. */
+	return 0;
 }
 
 /*
  * Compiles source, verifies the IR and runs main in the interpreter.
- *
- * Until the whole translation exists, the unit is parsed and the IR of every
- * function with a body is generated here, in the order the file declared them.
  */
 int
 fe_test_run(
@@ -194,9 +200,6 @@ fe_test_run(
 	struct fe_test_unit unit;
 	struct ir_interp_options options;
 	struct ir_interp_result result;
-	struct fe_symbol **symbols;
-	struct fe_symbol *symbol;
-	size_t index;
 	int status;
 	int outcome;
 
@@ -205,31 +208,8 @@ fe_test_run(
 	if (status != 0)
 		return -1;
 
-	/* Reads the unit; a program that does not compile cannot run. */
-	status = fe_test_parse(&unit);
-	if (status != 0) {
-		fe_test_close(&unit);
-		return -1;
-	}
-
-	/* Generates the IR of every function that has a body. */
-	symbols = (struct fe_symbol **)unit.ctx.file_symbols.items;
-	for (index = 0;
-	     index < unit.ctx.file_symbols.count;
-	     index++) {
-		symbol = symbols[index];
-		if (symbol->kind != FE_SYM_FUNCTION || symbol->function == NULL)
-			continue;
-
-		status = fe_irgen_function(&unit.ctx, symbol, symbol->function);
-		if (status != 0) {
-			fe_test_close(&unit);
-			return -1;
-		}
-	}
-
-	/* The IR must satisfy the rules of the IR before it runs. */
-	status = ir_verify(&unit.module, &unit.diag);
+	/* Translates the unit; a program that does not compile cannot run. */
+	status = fe_test_compile(&unit);
 	if (status != 0) {
 		fe_test_close(&unit);
 		return -1;
