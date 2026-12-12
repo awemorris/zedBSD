@@ -6,10 +6,14 @@
  */
 
 /*
- * Intel Wi-Fi PCI/CNVio2 transport.
+ * Intel Wi-Fi PCI controller.
  *
- * Binds the PCI function, runs the firmware epochs and connects the device to
- * the network interface and to the common WLAN layer.
+ * Binds the PCI function, picks its row of the device table and the transport
+ * the row names (the second generation of the AX211, with one image and its
+ * PNVM, or the first generation of the 8265, with its initialization and
+ * runtime images), runs the firmware epochs and connects the device to the
+ * network interface and to the common WLAN layer.  The scan trace switch
+ * below adds debug-level scan lines; it is off in the product build.
  */
 
 #include "intel-wifi-internal.h"
@@ -271,9 +275,21 @@ struct iwifi_pci_deferred_event {
 #define IWIFI_PCI_SCAN_DROP_BSSID_MAX 8U
 
 /*
- * The scan diagnostics: the 2.4 GHz channels (1 to 14) whose dwell and frames
- * each scan counts, and the most BSSIDs whose first beacon or probe response
- * one firmware epoch names in the log.
+ * Debug-level scan tracing stays off in the product build.  Set it to 1 to
+ * log, for each scan, the dwell and the frame counts of every 2.4 GHz channel,
+ * and the first beacon or probe response of each BSSID in a firmware epoch
+ * with its PHY rate word and flags.  The lines tell a frame the firmware never
+ * passed from one the driver or the WLAN layer dropped.  User-level
+ * diagnostics (refused frames, failed scans) stay on.
+ */
+#ifndef INTEL_WIFI_SCAN_TRACE
+#define INTEL_WIFI_SCAN_TRACE 0
+#endif
+
+/*
+ * The scan trace: the 2.4 GHz channels (1 to 14) whose dwell and frames each
+ * scan counts, and the most BSSIDs whose first beacon or probe response one
+ * firmware epoch names in the log.
  */
 #define IWIFI_PCI_SCAN_HEARD_CHANNELS 14U
 #define IWIFI_PCI_SCAN_HEARD_BSSID_MAX 128U
@@ -350,13 +366,13 @@ struct iwifi_pci_controller {
 	uint8_t scan_drop_bssid[IWIFI_PCI_SCAN_DROP_BSSID_MAX][6];
 	unsigned scan_drop_bssid_count;
 	/*
-	 * What the scans heard, for the log.  For the scan being counted
-	 * (scan_heard_generation) and each 2.4 GHz channel: the dwell from the
-	 * acknowledgement of its request to its completion, the frame
-	 * notifications that arrived meanwhile, those that decoded as a beacon
-	 * or probe response, and those the decoder dropped; pending while a
-	 * count is not yet logged.  The BSSIDs already named in the epoch
-	 * scan_heard_epoch.
+	 * What the scans heard, kept only for the scan trace.  For the scan
+	 * being counted (scan_heard_generation) and each 2.4 GHz channel: the
+	 * dwell from the acknowledgement of its request to its completion, the
+	 * frame notifications that arrived meanwhile, those that decoded as a
+	 * beacon or probe response, and those the decoder dropped; pending
+	 * while a count is not yet logged.  The BSSIDs already named in the
+	 * epoch scan_heard_epoch.
 	 */
 	uint64_t scan_heard_generation;
 	uint64_t scan_heard_start_us;
@@ -3758,7 +3774,7 @@ iwifi_pci_scan_command_dispatch(
 			&controller->scan_session, bytes, length,
 			controller->hardware_epoch, now);
 		if (result == INTEL_WIFI_SCAN_SESSION_OK) {
-			/* Starts the channel's dwell for the diagnostics. */
+			/* Starts the channel's dwell for the scan trace. */
 			iwifi_pci_scan_heard_start(controller, now);
 
 			/*
@@ -3874,7 +3890,7 @@ iwifi_pci_scan_notification_dispatch(
 
 	/* Advances the common channel only after a validated firmware event. */
 	if (result == INTEL_WIFI_SCAN_SESSION_COMPLETE) {
-		/* Ends the channel's dwell for the diagnostics. */
+		/* Ends the channel's dwell for the scan trace. */
 		iwifi_pci_scan_heard_complete(controller, now);
 
 		/* A refused report is a scan failure. */
@@ -3922,8 +3938,8 @@ iwifi_pci_scan_heard_flush(
 	unsigned index;
 	int length;
 
-	/* Nothing to log, or already logged. */
-	if (!controller->scan_heard_pending)
+	/* Nothing to log, or already logged, or the trace is off. */
+	if (!INTEL_WIFI_SCAN_TRACE || !controller->scan_heard_pending)
 		return;
 	controller->scan_heard_pending = 0U;
 
@@ -3969,6 +3985,10 @@ iwifi_pci_scan_heard_start(
 	uint64_t generation;
 	uint8_t channel;
 
+	/* The counts are kept only for the trace. */
+	if (!INTEL_WIFI_SCAN_TRACE)
+		return;
+
 	/* A new scan logs the last counts and starts its own. */
 	generation = controller->scan_session.common_generation;
 	if (controller->scan_heard_generation != generation) {
@@ -4011,6 +4031,10 @@ iwifi_pci_scan_heard_complete(
 	uint64_t dwell;
 	uint8_t channel;
 
+	/* The dwell is kept only for the trace. */
+	if (!INTEL_WIFI_SCAN_TRACE)
+		return;
+
 	/* Only a dwell that was started in this scan, on a 2.4 GHz channel. */
 	channel = controller->scan_session.channel;
 	if (!controller->scan_heard_started ||
@@ -4050,8 +4074,8 @@ iwifi_pci_scan_heard_frame(
 	uint16_t frame_control;
 	int compared;
 
-	/* Only a running scan's frames. */
-	if (!controller->scan_initialized ||
+	/* Only a running scan's frames, and only for the trace. */
+	if (!INTEL_WIFI_SCAN_TRACE || !controller->scan_initialized ||
 	    controller->scan_session.phase != INTEL_WIFI_SCAN_SESSION_RUNNING)
 		return;
 
@@ -4285,7 +4309,7 @@ iwifi_pci_rx_dispatch(
 				   ((uint16_t)mpdu.frame[1U] << 8));
 	subtype = frame_control & 0x00f0U;
 
-	/* Counts the frame of a running scan for the diagnostics. */
+	/* Counts the frame of a running scan for the scan trace. */
 	if ((frame_control & 0x000cU) == 0U &&
 	    (subtype == 0x0080U || subtype == 0x0050U))
 		iwifi_pci_scan_heard_frame(controller, INTEL_WIFI_RX_OK, &mpdu);

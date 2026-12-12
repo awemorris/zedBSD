@@ -6,7 +6,9 @@
  */
 
 /*
- * Intel Wi-Fi private API89 runtime codecs and state.
+ * Intel Wi-Fi runtime codecs and state: the API 89 image's first commands,
+ * and the country answer of both the API 89 image and the older (8000 and
+ * 9000) images.
  */
 
 #include "intel-wifi-runtime.h"

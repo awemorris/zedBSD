@@ -8,8 +8,10 @@
 /*
  * Intel Wi-Fi firmware and descriptor core.
  *
- * Parses the pinned firmware and PNVM files and encodes the descriptors and
- * the boot context the device reads.
+ * Parses the pinned firmware files (the unified image and its PNVM, or the
+ * split image of the 8000 and 9000 families with its initialization and
+ * runtime images) and encodes the second-generation descriptors and the boot
+ * context the device reads.
  */
 
 #include "intel-wifi-internal.h"

@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 runtime contract.
+ * Intel Wi-Fi runtime codecs contract: the API 89 image's, and the older
+ * images' country answer.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_RUNTIME_H

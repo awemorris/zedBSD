@@ -62,6 +62,17 @@ enum wlan_scan_step_state {
 };
 
 /*
+ * Debug-level scan tracing stays off in the product build.  Set it to 1 to
+ * log a summary of every published scan (its results and what it refused or
+ * dropped) and the BSSID of each record a scan dropped because it came from
+ * another channel, out of the dwell or after the deadline.  A frame the
+ * parser refused is logged whatever the setting.
+ */
+#ifndef WLAN_SCAN_TRACE
+#define WLAN_SCAN_TRACE 0
+#endif
+
+/*
  * The most BSSIDs one scan names in the kernel log for frames the parser
  * refused, and apart from them for records the scan dropped (another
  * channel's, one out of the dwell, or one after the deadline).
@@ -4712,6 +4723,10 @@ scan_diag_drop_first_locked(
 
 	diag = &station->scan_diag;
 
+	/* Dropped records are named only by the scan trace. */
+	if (!WLAN_SCAN_TRACE)
+		return 0;
+
 	/* A BSSID already named is not named again. */
 	for (index = 0; index < diag->drop_logged_count; index++) {
 		if (bssid_compare(diag->drop_logged[index], bssid) == 0)
@@ -4787,8 +4802,9 @@ station_scan_frame_refusal_log(
 }
 
 /*
- * Logs the summary of a scan just published: its results and what it
- * refused or dropped.  It runs once per published scan, outside the lock.
+ * Logs the summary of a scan just published, for the scan trace: its results
+ * and what it refused or dropped.  It runs once per published scan, outside
+ * the lock.
  */
 static void
 station_scan_summary_log(
@@ -4815,8 +4831,8 @@ station_scan_summary_log(
 
 	spin_unlock_irqrestore(&station->lock, enabled);
 
-	/* Nothing was published since the last summary. */
-	if (!pending)
+	/* Nothing was published since the last summary, or the trace is off. */
+	if (!WLAN_SCAN_TRACE || !pending)
 		return;
 
 	/* Writes the counts of the scan. */

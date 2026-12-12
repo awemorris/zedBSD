@@ -6,7 +6,9 @@
  */
 
 /*
- * Intel Wi-Fi private API89 transmit implementation.
+ * Intel Wi-Fi transmit commands: the API 89 image's and the older (8000 and
+ * 9000) images', with their responses.  Every frame is sent at the band's
+ * lowest basic rate; no rate table is set up.
  */
 
 #include "intel-wifi-tx.h"

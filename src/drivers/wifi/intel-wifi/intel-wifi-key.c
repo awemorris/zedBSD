@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 CCMP key implementation.
+ * Intel Wi-Fi CCMP key commands: SEC_KEY of the API 89 image and ADD_STA_KEY
+ * of the older (8000 and 9000) images.
  */
 
 #include "intel-wifi-key.h"

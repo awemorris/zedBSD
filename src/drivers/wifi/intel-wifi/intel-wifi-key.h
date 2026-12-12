@@ -6,7 +6,7 @@
  */
 
 /*
- * Intel Wi-Fi private API89 CCMP key contract.
+ * Intel Wi-Fi CCMP key commands contract: SEC_KEY and ADD_STA_KEY.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_KEY_H

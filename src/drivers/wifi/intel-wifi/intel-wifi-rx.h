@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 receive contract.
+ * Intel Wi-Fi receive notifications contract: the API 89 image's, the 9000
+ * family's and the 8000 family's layouts.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_RX_H

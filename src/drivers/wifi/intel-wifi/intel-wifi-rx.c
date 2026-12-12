@@ -6,7 +6,9 @@
  */
 
 /*
- * Intel Wi-Fi private API89 receive implementation.
+ * Intel Wi-Fi receive notifications: the frame notification with its 64-byte
+ * descriptor (API 89 image), with the 48-byte descriptor (9000 family), and
+ * the 8000 family's pair of a PHY notification and a frame notification.
  */
 
 #include "intel-wifi-rx.h"

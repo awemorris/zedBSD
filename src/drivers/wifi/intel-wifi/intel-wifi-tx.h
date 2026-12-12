@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 transmit contract.
+ * Intel Wi-Fi transmit commands contract: the API 89 image's and the older
+ * (8000 and 9000) images'.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_TX_H
