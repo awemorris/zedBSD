@@ -52,19 +52,25 @@
  *
  * The PCI identity itself comes from the device table.  The class code is
  * 0x0280 (other network controller) and the command register bits are memory
- * space 1 and bus master 2.  BAR0 must map at least 16 KiB: the MSI-X cause
- * and vector registers this driver uses lie up to 0x2890, and the receive
- * free-index doorbell at 0x1c80.
+ * space 1 and bus master 2.
+ *
+ * BAR0 must cover every register the transport of the adapter uses.  The
+ * AX210 generation needs 16 KiB: its MSI-X cause and vector registers lie up
+ * to 0x2890.  The first generation (the 8000 family) decodes an 8 KiB BAR0
+ * and uses MSI, so its highest register is the transmit DMA status at 0x1eb0;
+ * the periphery space it reaches through the indirect window is not in BAR0.
  *
  * Values referenced: the PCI Local Bus Specification (the class code and the
- * command register bits).
+ * command register bits); Linux v6.17 drivers/net/wireless/intel/iwlwifi
+ * iwl-csr.h and iwl-fh.h (the register offsets above).
  */
 #define IWIFI_PCI_CLASS 0x028000U
 #define IWIFI_PCI_CLASS_MASK 0xffffffU
 #define IWIFI_PCI_COMMAND 0x04U
 #define IWIFI_PCI_COMMAND_MEMORY 0x0002U
 #define IWIFI_PCI_COMMAND_MASTER 0x0004U
-#define IWIFI_BAR0_MINIMUM_SIZE 0x4000U
+#define IWIFI_BAR0_MINIMUM_SIZE_GEN1 0x2000U
+#define IWIFI_BAR0_MINIMUM_SIZE_GEN2 0x4000U
 
 /* zedBSD's own limits and timings of the network interface and its events. */
 #define IWIFI_MTU 1500U
@@ -374,7 +380,8 @@ static int iwifi_pci_detach(struct drv_pci_device *device, unsigned flags);
 static int iwifi_pci_suspend(struct drv_pci_device *device);
 static int iwifi_pci_resume(struct drv_pci_device *device);
 static const struct intel_wifi_device *iwifi_pci_model(const struct drv_pci_device *device);
-static int iwifi_pci_bar_validate(const struct drv_pci_bar *bar);
+static size_t iwifi_pci_bar_minimum(const struct intel_wifi_device *model);
+static int iwifi_pci_bar_validate(const struct drv_pci_bar *bar, size_t minimum);
 static uint32_t iwifi_pci_read32(const struct iwifi_pci_controller *controller, unsigned offset);
 static int iwifi_pci_hardware_validate(const struct intel_wifi_device *model, uint32_t hardware_revision, uint32_t radio_identity);
 static int iwifi_pci_profile(struct iwifi_pci_controller *controller, struct intel_wifi_mmio_profile *profile);
@@ -998,10 +1005,24 @@ iwifi_pci_model(
 	return model;
 }
 
+/* Reports the smallest BAR0 that covers the registers of the transport. */
+static size_t
+iwifi_pci_bar_minimum(
+	const struct intel_wifi_device *model)
+{
+	/* The first generation decodes 8 KiB and has no MSI-X registers. */
+	if (model->transport == INTEL_WIFI_TRANS_GEN1)
+		return IWIFI_BAR0_MINIMUM_SIZE_GEN1;
+
+	/* The AX210 generation reaches its MSI-X registers past 8 KiB. */
+	return IWIFI_BAR0_MINIMUM_SIZE_GEN2;
+}
+
 /* Validates BAR0 before PCI decode or MMIO is changed. */
 static int
 iwifi_pci_bar_validate(
-	const struct drv_pci_bar *bar)
+	const struct drv_pci_bar *bar,
+	size_t minimum)
 {
 	/* Refuses a missing BAR. */
 	if (bar == NULL)
@@ -1014,7 +1035,7 @@ iwifi_pci_bar_validate(
 	}
 
 	/* Refuses a BAR smaller than the registers the driver uses. */
-	if (bar->size < IWIFI_BAR0_MINIMUM_SIZE)
+	if (bar->size < minimum)
 		return ENODEV;
 
 	/* Succeeded. */
@@ -1099,6 +1120,7 @@ iwifi_pci_acquire(
 {
 	struct drv_pci_bar bar;
 	uint16_t command;
+	size_t minimum;
 	int error;
 
 	/* Claims BAR0. */
@@ -1113,9 +1135,16 @@ iwifi_pci_acquire(
 		return error;
 
 	/* Validates BAR0 and remembers it. */
-	error = iwifi_pci_bar_validate(&bar);
-	if (error != 0)
+	minimum = iwifi_pci_bar_minimum(controller->model);
+	error = iwifi_pci_bar_validate(&bar, minimum);
+	if (error != 0) {
+		/* Names the BAR the adapter offered. */
+		kern_logf("intel-wifi: BAR0 refused type=%u size=%08x:%08x "
+			  "minimum=%08x\n",
+			  (unsigned)bar.type, (uint32_t)(bar.size >> 32),
+			  (uint32_t)bar.size, (uint32_t)minimum);
 		return error;
+	}
 	controller->original_bar = bar;
 	controller->original_bar_valid = 1U;
 
@@ -1145,7 +1174,7 @@ iwifi_pci_acquire(
 	if (controller->mapping.address == NULL ||
 	    (controller->mapping.type != DRV_PCI_BAR_MEMORY32 &&
 	     controller->mapping.type != DRV_PCI_BAR_MEMORY64) ||
-	    controller->mapping.size < IWIFI_BAR0_MINIMUM_SIZE ||
+	    controller->mapping.size < minimum ||
 	    controller->mapping.size > bar.size) {
 		return EIO;
 	}

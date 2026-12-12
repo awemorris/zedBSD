@@ -19,8 +19,12 @@
 #include "kern/atomic.h"
 #include "kern/clock.h"
 
-/* The smallest BAR0 mapping that covers every register the driver uses. */
-#define IWIFI_PCI_MMIO_MINIMUM_SIZE 0x4000U
+/*
+ * The smallest BAR0 mapping of any supported adapter (the first generation's
+ * 8 KiB).  The attach checks the size its transport needs; every access here
+ * is checked against the mapping as well.
+ */
+#define IWIFI_PCI_MMIO_MINIMUM_SIZE 0x2000U
 
 /*
  * The indirect window into the periphery (PRPH) register space.
