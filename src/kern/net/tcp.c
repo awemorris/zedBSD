@@ -1609,6 +1609,8 @@ tcp_init(
 	line = kern_boot_handoff("boot.command-line");
 	if (line != NULL)
 		tcp_tsq_on = kern_boot_parameters_token_present(line, TCP_TSQ_TOKEN) != 0;
+
+	/* Announces that TCP small queues are on. */
 	if (tcp_tsq_on != 0)
 		kern_logf("tcp: TCP small queues on\n");
 
@@ -1817,6 +1819,8 @@ tcp_path_mss_lower_locked(
 	if (index < sent && endpoint->tcp.send_flushing == 0) {
 		for (slot = index; slot < sent; slot++)
 			endpoint->tcp.send_queue[tcp_send_slot(endpoint, slot)].rewound = 1;
+
+		/* Counts the rewound entries as unsent. */
 		endpoint->tcp.send_unsent = endpoint->tcp.send_count - index;
 		if (index == 0) {
 			endpoint->tcp.retransmit_deadline = 0;
@@ -1980,6 +1984,8 @@ tcp4_path_mtu_lowered(
 	/* The segment size the path carries (icmp.c keeps the MTU above the headers). */
 	if (mtu <= TCP_HEADERS + TCP_TIMESTAMP_BYTES)
 		return;
+
+	/* The segment size the headers leave. */
 	mss = mtu - TCP_HEADERS;
 
 	/* Every connection to the destination over IPv4. */
@@ -1991,6 +1997,8 @@ tcp4_path_mtu_lowered(
 		accepts = inet_socket_accepts_ipv4(&endpoint->tcp.inet);
 		if (!accepts)
 			continue;
+
+		/* Only the connections to the destination. */
 		if (endpoint->tcp.inet.remote_address != destination)
 			continue;
 
@@ -2000,6 +2008,8 @@ tcp4_path_mtu_lowered(
 		work = 0;
 		if (endpoint->tcp.state != TCP_LISTEN && endpoint->tcp.state != TCP_CLOSED)
 			work = tcp_path_mss_lower_locked(endpoint, mss);
+
+		/* Wakes the worker when a connection cut its segments. */
 		if (work)
 			wake = 1;
 
@@ -2187,6 +2197,8 @@ tcp_timer_run(
 		rack = 0;
 		if (!reset_peer)
 			rack = tcp_rack_timer_locked(endpoint, now);
+
+		/* Resends the segments the loss detection marked. */
 		if (rack) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 			tcp_sack_resend(endpoint);
@@ -2344,6 +2356,8 @@ tcp_timer_run(
 		 */
 		if ((flags & TCP_SYN) != 0)
 			length = 0;
+
+		/* Drops the connection when the data does not fit the timer's buffer. */
 		if (length > sizeof(tcp_timer_payload)) {
 			tcp_retransmit_reset(endpoint, &discard);
 			endpoint->tcp.state = TCP_CLOSED;
@@ -2474,6 +2488,8 @@ tcp_timer_run(
 				endpoint->tcp.recovery_by_timeout = 1;
 				for (rewind = 1; rewind < sent; rewind++)
 					endpoint->tcp.send_queue[tcp_send_slot(endpoint, rewind)].rewound = 1;
+
+				/* Leaves everything but the oldest entry for the sender. */
 				endpoint->tcp.send_unsent = endpoint->tcp.send_count - 1U;
 			} else {
 				endpoint->tcp.recovery_by_timeout = 2;
@@ -2515,6 +2531,8 @@ tcp_timer_run(
 		 */
 		if (endpoint->tcp.state == TCP_SYN_SENT || endpoint->tcp.state == TCP_SYN_RECEIVED)
 			endpoint->tcp.syn_timed_out = 1;
+
+		/* A resent SYN-ACK goes without ECN. */
 		if (endpoint->tcp.state == TCP_SYN_RECEIVED)
 			endpoint->tcp.ecn_ect = 0;
 
@@ -2684,6 +2702,8 @@ tcp_timer_next_deadline(
 		probe = 0;
 		if (sent != 0)
 			probe = endpoint->tcp.loss_deadline;
+
+		/* Takes the probe when it comes first. */
 		if (probe != 0 && (candidate == 0 || probe < candidate))
 			candidate = probe;
 
@@ -3161,12 +3181,16 @@ tcp_setsockopt(
 	if (option == TCP_MAXSEG) {
 		if (enabled < (int)TCP_MAXSEG_MIN || enabled > 65535)
 			return EINVAL;
+
+		/* Applies the cap to the connection and cuts its segment size to it. */
 		irq = spin_lock_irqsave(&socket->lock);
 
 		atomic_store_release(&endpoint->tcp.user_mss, (unsigned)enabled);
 		mss = (uint32_t)enabled;
 		if (endpoint->tcp.ts_on != 0)
 			mss -= TCP_TIMESTAMP_BYTES;
+
+		/* Cuts the segment size already in use to the cap. */
 		if (endpoint->tcp.send_mss != 0 && mss < endpoint->tcp.send_mss) {
 			endpoint->tcp.send_mss = mss;
 			tcp_cwnd_usage_reset_locked(endpoint);
@@ -3339,6 +3363,8 @@ tcp_getsockopt(
 	if (option == TCP_INFO) {
 		if (value == NULL || length == NULL)
 			return EINVAL;
+
+		/* Finds the connection the socket holds. */
 		endpoint = tcp_endpoint(socket);
 
 		/* Samples the connection at one moment. */
@@ -3353,6 +3379,8 @@ tcp_getsockopt(
 		copied = sizeof(info);
 		if (copied > *length)
 			copied = *length;
+
+		/* Copies out what the caller has room for. */
 		kern_memcpy(value, &info, copied);
 		*length = (socklen_t)copied;
 
@@ -3503,6 +3531,8 @@ tcp_listener_established(
 			*link = child->tcp.queue_next;
 			if (listener->tcp.half_open_count != 0)
 				listener->tcp.half_open_count--;
+
+			/* Records that the child was found, and stops. */
 			found = 1;
 			break;
 		}
@@ -4500,6 +4530,8 @@ tcp_info_sack_blocks_locked(
 		joins = 0;
 		if (index != 0)
 			joins = tcp_sequence_at_or_before(tcp->reorder_sequence[index], end);
+
+		/* Starts a new block when this one does not join the last. */
 		if (!joins) {
 			blocks++;
 			end = tcp->reorder_sequence[index];
@@ -4530,6 +4562,8 @@ tcp_info_us(
 	microseconds = kern_ticks_to_us(ticks);
 	if (microseconds > UINT32_MAX)
 		microseconds = UINT32_MAX;
+
+	/* Succeeded: the saturated microseconds. */
 	return (uint32_t)microseconds;
 }
 
@@ -4557,8 +4591,12 @@ tcp_info_fill_locked(
 	info->tcpi_state = tcp_info_state(tcp->state);
 	if (tcp->ts_on != 0)
 		info->tcpi_options |= TCPI_OPT_TIMESTAMPS;
+
+	/* Reports SACK when it was negotiated. */
 	if (tcp->sack_on != 0)
 		info->tcpi_options |= TCPI_OPT_SACK;
+
+	/* Reports the window scales when they were negotiated. */
 	if (tcp->wscale_on != 0) {
 		info->tcpi_options |= TCPI_OPT_WSCALE;
 		info->tcpi_snd_wscale = (uint8_t)(tcp->peer_wscale & 0x0fU);
@@ -4576,6 +4614,8 @@ tcp_info_fill_locked(
 	/* Fast Open, while TCP_FASTOPEN is on (as FreeBSD reports TF_FASTOPEN). */
 	if (tcp->tfo_on != 0)
 		info->tcpi_options |= TCPI_OPT_TFO;
+
+	/* Reports the CE packets and, under Accurate ECN, the byte counters. */
 	info->tcpi_received_ce = (uint32_t)tcp->counters.ce_in;
 	info->tcpi_delivered_ce = (uint32_t)tcp->counters.ce_delivered;
 	if (tcp->ecn_on == TCP_ECN_STATE_ACCURATE) {
@@ -4672,6 +4712,8 @@ tcp_tsq_done(
 		taken = bytes;
 		if (taken > (state & TCP_TSQ_BYTES))
 			taken = state & TCP_TSQ_BYTES;
+
+		/* Leaves the bytes that remain, with the throttle cleared. */
 		next = (state - taken) & ~TCP_TSQ_THROTTLED;
 		exchanged = atomic_compare_exchange(&endpoint->tcp.tsq_state, &state, next);
 		if (exchanged)
@@ -4701,6 +4743,8 @@ tcp_tsq_counts(
 	/* Only through a device that gives its packets back. */
 	if (device == NULL)
 		return 0;
+
+	/* The device must give back packets it has sent. */
 	if ((device->capabilities & NET_DEVICE_CAP_TX_DONE) == 0)
 		return 0;
 
@@ -4838,6 +4882,8 @@ tcp_tsq_ceiling_locked(
 		grown = elapsed / endpoint->tcp.srtt_us;
 		if (grown >= TCP_TSQ_LIMIT_MAX)
 			return 0;
+
+		/* Turns the elapsed round trips into bytes. */
 		grown *= tcp_segment_size_locked(endpoint);
 	}
 
@@ -4886,9 +4932,13 @@ tcp_tsq_limit_locked(
 		flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
 		if (flight > window)
 			window = flight;
+
+		/* Chooses the ratio for the phase of the congestion window. */
 		ratio = TCP_TSQ_RATIO_AVOIDANCE;
 		if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh / 2U)
 			ratio = TCP_TSQ_RATIO_SLOW_START;
+
+		/* The rate that window and ratio give. */
 		rate = window * ratio * 10000U / endpoint->tcp.srtt_us;
 	}
 
@@ -4899,6 +4949,8 @@ tcp_tsq_limit_locked(
 		limit = rate >> TCP_TSQ_RATE_SHIFT;
 		if (limit < floor)
 			limit = floor;
+
+		/* No more than the cap. */
 		if (limit > TCP_TSQ_LIMIT_MAX)
 			limit = TCP_TSQ_LIMIT_MAX;
 	}
@@ -4957,8 +5009,12 @@ tcp_tsq_holds_locked(
 	for (;;) {
 		if ((state & TCP_TSQ_BYTES) <= limit)
 			return 0;
+
+		/* Another sender already throttled the connection. */
 		if ((state & TCP_TSQ_THROTTLED) != 0)
 			return 1;
+
+		/* Marks the connection throttled, reading the state again if it changed. */
 		exchanged = atomic_compare_exchange(&endpoint->tcp.tsq_state, &state, state | TCP_TSQ_THROTTLED);
 		if (exchanged)
 			return 1;
@@ -5176,8 +5232,12 @@ tcp_output_segment_owned(
 	options = 0;
 	if (timestamps)
 		options = TCP_TIMESTAMP_BYTES;
+
+	/* A SYN carries the MSS option. */
 	if ((flags & TCP_SYN) != 0)
 		options += 4U;
+
+	/* A SYN offers SACK. */
 	if ((flags & TCP_SYN) != 0 && endpoint->tcp.sack_offered != 0)
 		options += 4U;
 	if ((flags & TCP_SYN) != 0 && endpoint->tcp.wscale_offered != 0)
@@ -5194,6 +5254,8 @@ tcp_output_segment_owned(
 		fastopen = (2U + endpoint->tcp.tfo_cookie_length + 3U) & ~(size_t)3U;
 		if (options + fastopen > TCP_OPTIONS_MAX)
 			fastopen = 0;
+
+		/* Counts the Fast Open option. */
 		options += fastopen;
 	}
 
@@ -5210,6 +5272,8 @@ tcp_output_segment_owned(
 	sack_limit = TCP_SACK_BLOCKS_MAX;
 	if (timestamps)
 		sack_limit = TCP_SACK_BLOCKS_MAX_TIMESTAMPS;
+
+	/* Only a pure acknowledgement carries SACK blocks. */
 	if ((flags & (TCP_SYN | TCP_RST)) == 0 &&
 	    (flags & TCP_ACK) != 0 &&
 	    length == 0 &&
@@ -5230,6 +5294,8 @@ tcp_output_segment_owned(
 	pure = 0;
 	if ((flags & (TCP_SYN | TCP_RST)) == 0 && length == 0 && carrier == NULL && sack_count == 0)
 		pure = 1;
+
+	/* Asks for the ECN flags this segment takes. */
 	ae = 0;
 	ecn_flags = tcp_ecn_output_flags(endpoint, flags, pure, &ae);
 	flags = (uint8_t)((flags & ~(TCP_ECE | TCP_CWR)) | ecn_flags);
@@ -5324,6 +5390,8 @@ tcp_output_segment_owned(
 			packet_buf_free(carrier);
 			if (device != NULL)
 				net_device_release(device);
+
+			/* Reports that this device cannot carry the packet. */
 			return EOPNOTSUPP;
 		}
 	}
@@ -5388,6 +5456,8 @@ tcp_output_segment_owned(
 	tcp->data_offset = (uint8_t)((5U + options / 4U) << 4);
 	if (ae)
 		tcp->data_offset |= TCP_AE_BIT;
+
+	/* Sets the flag bits the ECN rules gave. */
 	tcp->flags = flags;
 
 	/*
@@ -5442,6 +5512,8 @@ tcp_output_segment_owned(
 			pad = fastopen - (2U + endpoint->tcp.tfo_cookie_length);
 			for (index = 0; index < pad; index++)
 				option[at + index] = TCP_OPTION_NOP;
+
+			/* Writes the option itself: kind, length and cookie. */
 			option[at + pad] = TCP_OPTION_FASTOPEN;
 			option[at + pad + 1U] = (uint8_t)(2U + endpoint->tcp.tfo_cookie_length);
 			kern_memcpy(&option[at + pad + 2U], endpoint->tcp.tfo_cookie, endpoint->tcp.tfo_cookie_length);
@@ -5558,6 +5630,8 @@ tcp_output_segment_owned(
 		packet_buf_free(packet);
 		if (device != NULL)
 			net_device_release(device);
+
+		/* Succeeded: the test dropped the segment as the wire would. */
 		return 0;
 	}
 #endif
@@ -5600,6 +5674,8 @@ tcp_output_segment_owned(
 		/* Settles the charge now that IPv6 has taken or refused the segment. */
 		if (charged)
 			tcp_tsq_settle(endpoint, packet, error);
+
+		/* Gives back the device. */
 		if (device != NULL)
 			net_device_release(device);
 		if (error != 0)
@@ -5639,6 +5715,8 @@ tcp_output_segment_owned(
 	/* Settles the charge now that IPv4 has taken or refused the segment. */
 	if (charged)
 		tcp_tsq_settle(endpoint, packet, error);
+
+	/* Gives back the device. */
 	net_device_release(device);
 
 	/* Reports the failure. */
@@ -6014,6 +6092,8 @@ tcp_tuple_bytes_hash(
 	blake2s_update(&hash, tuple, length);
 	if (use != TCP_TUPLE_HASH_ISN)
 		blake2s_update(&hash, &use, 1U);
+
+	/* Finishes the hash and takes the first word of the digest. */
 	blake2s_final(&hash, digest);
 	value = wire_get32(digest);
 
@@ -7973,6 +8053,8 @@ tcp_send_ring_grow(
 	/* No more new entries than the share of them; too few for any leaves the ring as it is. */
 	if (grown > count + spare / TCP_SEND_RING_POOL_SHARE)
 		grown = count + spare / TCP_SEND_RING_POOL_SHARE;
+
+	/* A ring that would not grow stays as it is. */
 	if (grown <= capacity)
 		return 0;
 
@@ -7989,6 +8071,8 @@ tcp_send_ring_grow(
 	if (replaced) {
 		for (position = 0; position < endpoint->tcp.send_count; position++)
 			ring[position] = endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+
+		/* Swaps the larger ring in and starts the queue at its first slot. */
 		old = endpoint->tcp.send_queue;
 		endpoint->tcp.send_queue = ring;
 		endpoint->tcp.send_first = 0;
@@ -8139,6 +8223,8 @@ tcp_unsent_fits_cwnd_locked(
 	if (endpoint->tcp.prr_on != 0) {
 		if ((uint64_t)endpoint->tcp.prr_pipe + entry->length <= endpoint->tcp.cwnd)
 			return 1;
+
+		/* The entry does not fit in what the pipe leaves. */
 		return 0;
 	}
 
@@ -8175,6 +8261,8 @@ tcp_tail_room_locked(
 	/* An unsent last entry. */
 	if (endpoint->tcp.send_unsent == 0)
 		return 0;
+
+	/* The last entry, as the queue holds it. */
 	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 	entry = &endpoint->tcp.send_queue[slot];
 
@@ -8355,6 +8443,8 @@ tcp_cwnd_loss_locked(
 		flight = 0;
 		if (!timeout)
 			flight = tcp_rate_in_flight_locked(endpoint);
+
+		/* Hands the window to BBR's recovery. */
 		tcp_bbr_recovery_enter(&endpoint->tcp.bbr, endpoint->tcp.cwnd, timeout, flight, endpoint->tcp.recovery != 0);
 		endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
 		endpoint->tcp.cwnd_acked = 0;
@@ -8614,6 +8704,8 @@ tcp_hystart_ack_locked(
 	reached = 1;
 	if (endpoint->tcp.hs_round_set != 0)
 		reached = tcp_sequence_at_or_before(endpoint->tcp.hs_round_end, acknowledgement);
+
+	/* A new round starts, with the minimum of the last one kept. */
 	if (reached) {
 		endpoint->tcp.hs_last_min_us = endpoint->tcp.hs_cur_min_us;
 		endpoint->tcp.hs_cur_min_us = UINT32_MAX;
@@ -8637,6 +8729,8 @@ tcp_hystart_ack_locked(
 	if (sampled) {
 		if (sample_us < endpoint->tcp.hs_cur_min_us)
 			endpoint->tcp.hs_cur_min_us = sample_us;
+
+		/* Counts the sample, up to the number a round needs. */
 		if (endpoint->tcp.hs_samples < TCP_HYSTART_N_RTT_SAMPLE)
 			endpoint->tcp.hs_samples++;
 	}
@@ -8665,6 +8759,8 @@ tcp_hystart_ack_locked(
 	threshold = endpoint->tcp.hs_last_min_us / TCP_HYSTART_MIN_RTT_DIVISOR;
 	if (threshold < TCP_HYSTART_MIN_RTT_THRESH_US)
 		threshold = TCP_HYSTART_MIN_RTT_THRESH_US;
+
+	/* At most the largest threshold. */
 	if (threshold > TCP_HYSTART_MAX_RTT_THRESH_US)
 		threshold = TCP_HYSTART_MAX_RTT_THRESH_US;
 
@@ -8744,15 +8840,21 @@ tcp_pace_interval_us_locked(
 	if (endpoint->tcp.cc == TCP_CC_BBR) {
 		if (endpoint->tcp.bbr.pacing_rate == 0)
 			return 0;
+
+		/* Spreads the bytes over BBR's pacing rate, within a quarter of the range. */
 		interval = (uint64_t)bytes * 1000000U / endpoint->tcp.bbr.pacing_rate;
 		if (interval > UINT32_MAX / 4U)
 			interval = UINT32_MAX / 4U;
+
+		/* Succeeded: the interval BBR's rate gives. */
 		return (uint32_t)interval;
 	}
 
 	/* Pacing off, or no rate. */
 	if (tcp_pacing_enabled == 0)
 		return 0;
+
+	/* Needs a window and a round trip sample to derive a rate. */
 	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.rtt_samples == 0 || endpoint->tcp.srtt_us == 0)
 		return 0;
 
@@ -8796,6 +8898,8 @@ tcp_pace_wait_us_locked(
 	pair = tcp_pace_interval_us_locked(endpoint, 2U * mss);
 	if (pair == 0)
 		return 0;
+
+	/* The quantum is at least the interval of a pair of segments. */
 	quantum = TCP_PACE_QUANTUM_US;
 	if (pair > quantum)
 		quantum = pair;
@@ -9294,8 +9398,12 @@ tcp_retire_acknowledged(
 		tcp_rack_note_delivered_locked(endpoint, entry);
 		if (entry->sacked == 0)
 			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
+
+		/* An entry already counted as selectively acknowledged leaves that count. */
 		if (entry->sacked != 0 && endpoint->tcp.sacked_bytes >= entry->length)
 			endpoint->tcp.sacked_bytes -= entry->length;
+
+		/* Remembers when the oldest acknowledged entry was sent. */
 		if (!progressed)
 			oldest_sent_us = entry->sent_us;
 
@@ -9352,6 +9460,8 @@ tcp_retire_acknowledged(
 		if (elapsed < TCP_ECHO_SAMPLE_MAX_MS) {
 			if (elapsed == 0)
 				elapsed = 1;
+
+			/* Takes the echo in microseconds. */
 			echo_us = elapsed * 1000U;
 			echo_sampled = 1;
 		}
@@ -9516,6 +9626,8 @@ tcp_retire_acknowledged(
 		tcp_rtt_sample_us_locked(endpoint, sample_us);
 	else if (echo_sampled)
 		tcp_rtt_sample_us_locked(endpoint, echo_us);
+
+	/* Derives the timeout from the new estimate. */
 	rto = tcp_rto_locked(endpoint);
 
 	/*
@@ -10115,6 +10227,8 @@ tcp_mark_sent_locked(
 	if (entry->fresh != 0 && entry->length != 0) {
 		if (sent == 0)
 			tcp_idle_restart_locked(endpoint, now);
+
+		/* Remembers when data was last sent. */
 		endpoint->tcp.last_send_ticks = now;
 	}
 
@@ -10522,6 +10636,8 @@ tcp_send_unsent(
 		output = 0;
 		if (!resend && length != 0)
 			output = TCP_OUTPUT_NEW_DATA;
+
+		/* The first segment after a window reduction carries CWR. */
 		flags |= tcp_ecn_cwr_take_locked(endpoint, flags, length, resend);
 
 		/*
@@ -10534,6 +10650,8 @@ tcp_send_unsent(
 		count = 0;
 		if (!resend && !tso_refused)
 			tso = tcp_tso_take_locked(endpoint, flags, &count, &tso_flags);
+
+		/* A run of full entries goes as one packet. */
 		if (tso != NULL) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 
@@ -10574,6 +10692,8 @@ tcp_send_unsent(
 				endpoint->tcp.counters.tso_frames++;
 				if (endpoint->tcp.advertised_window == 0)
 					endpoint->tcp.counters.zero_windows_out++;
+
+				/* The segment carried the acknowledgement and the ECN echo that were owed. */
 				endpoint->tcp.ack_owed = 0;
 				endpoint->tcp.ecn_ce_unacked = 0;
 			}
@@ -10712,6 +10832,8 @@ tcp_tso_take_locked(
 	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
 	if (ipv6)
 		return NULL;
+
+	/* Needs a kept way. */
 	if (endpoint->tcp.route_cached == 0)
 		return NULL;
 
@@ -10727,6 +10849,8 @@ tcp_tso_take_locked(
 	/* Another entry waits, and the flags allow one: no CWR or Accurate ECN unless the device keeps CWR first. */
 	if (endpoint->tcp.send_unsent == 0)
 		return NULL;
+
+	/* CWR and Accurate ECN stay out unless the device keeps CWR first. */
 	if (endpoint->tcp.route_tso_ecn == 0 &&
 	    ((flags & TCP_CWR) != 0 || endpoint->tcp.ecn_on == TCP_ECN_STATE_ACCURATE))
 		return NULL;
@@ -10737,6 +10861,8 @@ tcp_tso_take_locked(
 	sent = tcp_sent_count_locked(endpoint);
 	if (sent == 0)
 		return NULL;
+
+	/* The last sent entry, which the run extends. */
 	slot = tcp_send_slot(endpoint, sent - 1U);
 	entry = &endpoint->tcp.send_queue[slot];
 	mss = tcp_segment_size_locked(endpoint);
@@ -10755,12 +10881,16 @@ tcp_tso_take_locked(
 		paced = (uint64_t)mss * TCP_PACE_QUANTUM_US / interval;
 		if (paced < floor)
 			paced = floor;
+
+		/* The pacing quantum bounds the run. */
 		if (paced < limit)
 			limit = (uint32_t)paced;
 	} else if (endpoint->tcp.cwnd != 0) {
 		bytes = endpoint->tcp.cwnd / TCP_TSO_CWND_DIVISOR;
 		if (bytes < floor)
 			bytes = floor;
+
+		/* The window bounds the run. */
 		if (bytes < limit)
 			limit = bytes;
 	}
@@ -10780,6 +10910,8 @@ tcp_tso_take_locked(
 	packet = packet_buf_alloc_for(TCP_COPY_HEADROOM, 0, 0, &error);
 	if (packet == NULL)
 		return NULL;
+
+	/* Places the fragment array at the end of the storage. */
 	area = (uintptr_t)(packet->storage + packet->capacity - PACKET_BUF_FRAGS_MAX * sizeof(*frags));
 	area &= ~(uintptr_t)(sizeof(void *) - 1U);
 	frags = (struct packet_buf_frag *)area;
@@ -10900,11 +11032,15 @@ tcp_tso_unmark_locked(
 		sent = tcp_sent_count_locked(endpoint);
 		if (sent == 0)
 			return;
+
+		/* The last sent entry. */
 		slot = tcp_send_slot(endpoint, sent - 1U);
 		entry = &endpoint->tcp.send_queue[slot];
 		before = tcp_sequence_before(entry->sequence, sequence);
 		if (before)
 			return;
+
+		/* Takes the entry off the sent ones. */
 		tcp_unmark_sent_locked(endpoint, entry->packet);
 	}
 }
@@ -11074,6 +11210,8 @@ tcp_send_ack_news(
 	output = 0;
 	if (news_only)
 		output = TCP_OUTPUT_NEWS_ONLY;
+
+	/* Sends the acknowledgement. */
 	error = tcp_send_segment_news(endpoint, sequence, TCP_ACK, NULL, 0, output);
 	if (error == EALREADY)
 		return error;
@@ -11427,10 +11565,14 @@ tcp_connect_start(
 	usable = 0;
 	if (fastopen && data_length != 0)
 		usable = tcp_fastopen_cache_lookup(endpoint, cookie, &cookie_length, &server_mss);
+
+	/* Uses the cached cookie and the server's segment size. */
 	if (usable) {
 		own_mss = tcp_fastopen_own_mss(endpoint);
 		if (server_mss == 0 || server_mss > own_mss)
 			server_mss = own_mss;
+
+		/* Sizes the data the SYN may carry beside its options. */
 		syn_length = data_length;
 		if (server_mss <= TCP_OPTIONS_MAX)
 			syn_length = 0;
@@ -11485,6 +11627,8 @@ tcp_connect_start(
 	endpoint->tcp.ecn_mode = TCP_ECN_OFF;
 	if (tcp_ecn_mode == TCP_ECN_ON || tcp_ecn_mode == TCP_ECN_ACCURATE)
 		endpoint->tcp.ecn_mode = (uint8_t)tcp_ecn_mode;
+
+	/* No ECN is in use until the handshake settles it. */
 	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
 
 	/* A new connection measures its own round trip. */
@@ -11562,8 +11706,12 @@ tcp_fastopen_own_mss(
 		error = tcp6_route(endpoint, &device, &source6);
 	else
 		error = tcp_route(endpoint, &device, &source);
+
+	/* The size the path carries. */
 	if (error == 0)
 		mss = tcp_path_mss(endpoint, device, ipv6);
+
+	/* Gives back the route's device. */
 	if (device != NULL)
 		net_device_release(device);
 
@@ -11640,8 +11788,12 @@ tcp_fastopen_sendto(
 	result = tcp_send_bytes(socket, (const uint8_t *)buffer + taken, NULL, 0, length - taken, flags);
 	if (result >= 0)
 		return (ssize_t)taken + result;
+
+	/* When the rest failed, the SYN's data is what went. */
 	if (taken != 0)
 		return (ssize_t)taken;
+
+	/* A rest that would wait leaves the connect in progress. */
 	if (result == -EAGAIN)
 		return -EINPROGRESS;
 
@@ -11717,6 +11869,8 @@ tcp_connect(
 	/* A non-blocking connect completes through the timer and poll. */
 	if ((io_flags & SOCKET_IO_NONBLOCK) != 0)
 		return EINPROGRESS;
+
+	/* Without a thread to wait on, the call cannot wait. */
 	if (thread == NULL)
 		return EAGAIN;
 
@@ -11892,8 +12046,12 @@ tcp_send_bytes(
 		early = endpoint->tcp.state == TCP_SYN_RECEIVED && endpoint->tcp.tfo_early != 0;
 		if (endpoint->tcp.state == TCP_SYN_SENT && endpoint->tcp.tfo_on != 0)
 			early = 1;
+
+		/* Stops waiting once the connection is established or has failed. */
 		if (!early || socket->error != 0)
 			break;
+
+		/* A call that may not wait fails now. */
 		if ((flags & MSG_DONTWAIT) != 0 || thread == NULL) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 			return -EAGAIN;
@@ -13574,9 +13732,13 @@ tcp_connection_matches(
 	accepts = inet_socket_accepts_ipv6(&endpoint->tcp.inet);
 	if (!accepts)
 		return 0;
+
+	/* The remote address must be the segment's source. */
 	same = in6_equal(&endpoint->tcp.inet.remote6, &addresses->source6);
 	if (!same)
 		return 0;
+
+	/* The local address must be the segment's destination, or unspecified. */
 	unspecified = in6_is_unspecified(&endpoint->tcp.inet.local6);
 	same = in6_equal(&endpoint->tcp.inet.local6, &addresses->destination6);
 	if (!unspecified && !same)
@@ -13611,10 +13773,16 @@ tcp_listener_matches(
 		accepts = inet_socket_accepts_ipv4(&endpoint->tcp.inet);
 		if (!accepts)
 			return TCP_MATCH_NONE;
+
+		/* The listener's own address is an exact match. */
 		if (endpoint->tcp.inet.local_address == addresses->destination)
 			return TCP_MATCH_EXACT;
+
+		/* A listener on the wildcard address matches too. */
 		if (endpoint->tcp.inet.local_address == 0)
 			return TCP_MATCH_WILDCARD;
+
+		/* Any other address does not match. */
 		return TCP_MATCH_NONE;
 	}
 
@@ -13622,9 +13790,13 @@ tcp_listener_matches(
 	accepts = inet_socket_accepts_ipv6(&endpoint->tcp.inet);
 	if (!accepts)
 		return TCP_MATCH_NONE;
+
+	/* The listener's own address is an exact match. */
 	same = in6_equal(&endpoint->tcp.inet.local6, &addresses->destination6);
 	if (same)
 		return TCP_MATCH_EXACT;
+
+	/* An unspecified address is a wildcard match. */
 	unspecified = in6_is_unspecified(&endpoint->tcp.inet.local6);
 	if (unspecified)
 		return TCP_MATCH_WILDCARD;
@@ -13690,6 +13862,8 @@ tcp_passive_syn(
 		use_cookie = 1;
 	else if (cookies == TCP_SYNCOOKIES_ON && half_full)
 		use_cookie = 1;
+
+	/* A cookie answer keeps no state. */
 	if (use_cookie) {
 		tcp_syncookie_send(listener, addresses, source_port, offer);
 		return NULL;
@@ -13724,6 +13898,8 @@ tcp_passive_syn(
 	if (error != 0) {
 		if (tfo_data)
 			atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
+
+		/* Fails with nothing created. */
 		return NULL;
 	}
 
@@ -13740,6 +13916,8 @@ tcp_passive_syn(
 		socket_release(created);
 		if (tfo_data)
 			atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
+
+		/* Fails with the socket released. */
 		return NULL;
 	}
 
@@ -13758,6 +13936,8 @@ tcp_passive_syn(
 	/* Counts a SYN that offered a cookie but whose data was not accepted early. */
 	if (offer->fastopen && offer->cookie_length != 0 && !tfo_data)
 		child->tcp.counters.fastopen_fallbacks++;
+
+	/* Early data marks the child as one that took Fast Open data. */
 	if (tfo_data) {
 		child->tcp.tfo_syn_data = 1;
 		child->tcp.tfo_early = 1;
@@ -13899,6 +14079,8 @@ tcp_child_inherit_locked(
 	child->tcp.cc_chosen = listener->tcp.cc_chosen;
 	if (listener->tcp.cc_chosen != 0)
 		child->tcp.cc = listener->tcp.cc;
+
+	/* Takes the listener's keepalive settings. */
 	child->tcp.keepalive_idle = listener->tcp.keepalive_idle;
 	child->tcp.keepalive_idle_ms = listener->tcp.keepalive_idle_ms;
 	child->tcp.keepalive_interval = listener->tcp.keepalive_interval;
@@ -13954,6 +14136,8 @@ tcp_fastopen_set(
 	/* An int at least, or the whole struct. */
 	if (value == NULL || length < sizeof(int))
 		return EINVAL;
+
+	/* Reads the argument: an int, or the whole struct. */
 	kern_memset(&argument, 0, sizeof(argument));
 	full = length >= sizeof(argument);
 	if (full)
@@ -13974,6 +14158,8 @@ tcp_fastopen_set(
 		error = EINVAL;
 	else if (argument.enable != 0 && endpoint->tcp.state == TCP_LISTEN && (mode & TCP_FASTOPEN_SERVER) == 0)
 		error = EPERM;
+
+	/* Applies the option. */
 	if (error == 0) {
 		endpoint->tcp.tfo_on = (uint8_t)(argument.enable != 0);
 		endpoint->tcp.tfo_psk_set = 0;
@@ -14023,6 +14209,8 @@ tcp_fastopen_cache_lookup(
 		server->used_ticks = now;
 		if (server->disabled_until != 0 && now >= server->disabled_until)
 			server->disabled_until = 0;
+
+		/* Hands out the cookie unless the server is disabled. */
 		if (server->disabled_until == 0 && server->cookie_length != 0) {
 			kern_memcpy(cookie, server->cookie, server->cookie_length);
 			*cookie_length = server->cookie_length;
@@ -14111,10 +14299,14 @@ tcp_fastopen_cache_find_locked(
 		server = &tcp_fastopen_cache[index];
 		if (server->family != family || server->port != endpoint->tcp.inet.remote_port)
 			continue;
+
+		/* Compares the address by its family. */
 		if (family == AF_INET6)
 			same = in6_equal(&server->address6, &endpoint->tcp.inet.remote6);
 		else
 			same = server->address == endpoint->tcp.inet.remote_address;
+
+		/* The entry with the same address is the server's. */
 		if (same)
 			return server;
 	}
@@ -14218,6 +14410,8 @@ tcp_fastopen_option(
 		if (kind == TCP_OPTION_FASTOPEN) {
 			if (size == 2U)
 				return 1;
+
+			/* Only a cookie of an even length in range is valid. */
 			if (size < 2U + TCP_FASTOPEN_MIN_COOKIE_LEN || size > 2U + TCP_FASTOPEN_MAX_COOKIE_LEN ||
 			    (size & 1U) != 0)
 				return 0;
@@ -14275,6 +14469,8 @@ tcp_fastopen_server_cookie(
 		kern_memcpy(tcp_fastopen_keys[0], fresh, TCP_SIPHASH_KEY_BYTES);
 		if (tcp_fastopen_key_count < 2U)
 			tcp_fastopen_key_count++;
+
+		/* Records when the key was rotated. */
 		tcp_fastopen_key_ticks = now;
 	}
 
@@ -14299,6 +14495,8 @@ tcp_fastopen_server_cookie(
 		same = kern_memcmp(offer->cookie, cookie, TCP_FASTOPEN_COOKIE_BYTES) == 0;
 		if (same)
 			valid = 1;
+
+		/* Accepts a cookie the previous key made. */
 		if (!same && count > 1U) {
 			tcp_fastopen_address_cookie(previous, addresses, old_cookie);
 			same = kern_memcmp(offer->cookie, old_cookie, TCP_FASTOPEN_COOKIE_BYTES) == 0;
@@ -14353,6 +14551,8 @@ tcp_fastopen_pending_take(
 	for (;;) {
 		if (count >= TCP_FASTOPEN_PENDING_MAX)
 			return 0;
+
+		/* Claims one place of the pending count. */
 		exchanged = atomic_compare_exchange(&tcp_fastopen_pending, &count, count + 1U);
 		if (exchanged)
 			break;
@@ -14370,6 +14570,8 @@ tcp_fastopen_pending_give_locked(
 	/* Only a connection that took one. */
 	if (endpoint->tcp.tfo_pending == 0)
 		return;
+
+	/* Releases its place. */
 	endpoint->tcp.tfo_pending = 0;
 	(void)atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
 }
@@ -14446,11 +14648,15 @@ tcp_syncookie_route(
 	error = route_lookup_source_ref(addresses->source, addresses->destination, &route);
 	if (error != 0)
 		return error;
+
+	/* Hands the device out and gives the route back. */
 	*device = route.device;
 	route.device = NULL;
 	route_release(&route);
 	if (*device == NULL)
 		return ENETUNREACH;
+
+	/* The segment size over that device. */
 	*mss = tcp_path_mss_to(*device, 0, addresses->source, &addresses->source6, user_mss);
 
 	/* Succeeded: the way and the size. */
@@ -14479,6 +14685,8 @@ tcp_syncookie_ecn(
 	mode = tcp_ecn_mode;
 	if (mode == TCP_ECN_OFF)
 		return 0;
+
+	/* Takes the SYN's ECN bits. */
 	bits = offer->ecn & TCP_ACE_MASK;
 
 	/* Accurate ECN where net.tcp.ecn takes it and the SYN asks for it: the SYN's field fed back. */
@@ -14498,6 +14706,8 @@ tcp_syncookie_ecn(
 			ace = TCP_ACCECN_ACE_ECT0;
 		else if (field == PACKET_BUF_ECN_CE)
 			ace = TCP_ACCECN_ACE_CE;
+
+		/* Puts the codepoint into the flags. */
 		*flags |= tcp_ace_flags(ace, ae);
 		return 1;
 	}
@@ -14572,6 +14782,8 @@ tcp_syncookie_send(
 	peer_mss = offer->mss;
 	if (peer_mss == 0)
 		peer_mss = ipv6 ? TCP_FASTOPEN_MSS_DEFAULT6 : TCP_FASTOPEN_MSS_DEFAULT;
+
+	/* The cookie names the nearest size the table keeps. */
 	index = tcp_syncookie_mss_index(peer_mss);
 	tuple_length = tcp_segment_tuple(addresses, local_port, source_port, tuple);
 	key = tcp_isn_key();
@@ -14589,6 +14801,8 @@ tcp_syncookie_send(
 		options += TCP_TIMESTAMP_BYTES;
 		if (offer->sack)
 			options += 4U;
+
+		/* Counts the window scale option. */
 		if (offer->wscale >= 0)
 			options += 4U;
 	}
@@ -14598,6 +14812,8 @@ tcp_syncookie_send(
 	if (packet == NULL) {
 		if (device != NULL)
 			net_device_release(device);
+
+		/* Without a packet there is nothing to send. */
 		return;
 	}
 
@@ -14607,6 +14823,8 @@ tcp_syncookie_send(
 		packet_buf_free(packet);
 		if (device != NULL)
 			net_device_release(device);
+
+		/* Gives up with the packet and the device released. */
 		return;
 	}
 
@@ -14619,6 +14837,8 @@ tcp_syncookie_send(
 	tcp->data_offset = (uint8_t)((5U + options / 4U) << 4);
 	if (ae)
 		tcp->data_offset |= TCP_AE_BIT;
+
+	/* Sets the flags. */
 	tcp->flags = flags;
 	wire_put16(tcp->window, (uint16_t)window);
 
@@ -14684,6 +14904,8 @@ tcp_syncookie_send(
 		(void)ipv6_output(device, &addresses->destination6, &addresses->source6, IPPROTO_TCP, 0U, packet);
 		if (device != NULL)
 			net_device_release(device);
+
+		/* The answer went over IPv6; nothing more to do. */
 		return;
 	}
 
@@ -14759,6 +14981,8 @@ tcp_syncookie_ack(
 	/* A listener that sent no cookie within a cookie's life takes none (but always under 2). */
 	if (!listening)
 		return 0;
+
+	/* A cookie was sent within its life, or the mode is always. */
 	now = sched_ticks();
 	life = kern_ms_to_ticks(TCP_SYNCOOKIE_STEP_US * TCP_SYNCOOKIE_AGE / 1000U);
 	if (mode != TCP_SYNCOOKIES_ALWAYS && (last == 0 || now - last > life))
@@ -14805,6 +15029,8 @@ tcp_syncookie_ack(
 	error = tcp_syncookie_route(addresses, listener, &device, &mss);
 	if (device != NULL)
 		net_device_release(device);
+
+	/* A SYN with no usable route gets no child. */
 	if (error != 0)
 		return 0;
 
@@ -14826,6 +15052,8 @@ tcp_syncookie_ack(
 	if (listener->tcp.state != TCP_LISTEN || full) {
 		if (full)
 			listener->tcp.counters.syncookies_refused++;
+
+		/* Releases the lock, the socket and the packet. */
 		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 		socket_release(created);
 		packet_buf_free(*packet);
@@ -15372,10 +15600,16 @@ tcp_segment_input(
 	ace = 0;
 	if ((tcp->data_offset & TCP_AE_BIT) != 0)
 		ace |= TCP_ACE_AE;
+
+	/* CWR is part of the counter. */
 	if ((flags & TCP_CWR) != 0)
 		ace |= TCP_ACE_CWR;
+
+	/* ECE is part of the counter. */
 	if ((flags & TCP_ECE) != 0)
 		ace |= TCP_ACE_ECE;
+
+	/* Starts with no option fields and no SACK blocks. */
 	accecn_fields[0] = 0;
 	accecn_fields[1] = 0;
 	accecn_fields[2] = 0;
@@ -15776,6 +16010,8 @@ tcp_segment_input(
 		/* The data the SYN carried and the server did not take goes now. */
 		if (established && syn_only)
 			net_worker_wakeup();
+
+		/* Acknowledges the handshake. */
 		if (established)
 			(void)tcp_send_ack(endpoint, 0);
 		packet_buf_free(packet);
@@ -15851,10 +16087,14 @@ tcp_segment_input(
 	paws = 0;
 	if (timestamped && endpoint->tcp.ts_on != 0)
 		paws = tcp_paws_rejects_locked(endpoint, sequence, timestamp);
+
+	/* Answers with an acknowledgement when the segment carried data. */
 	if (paws) {
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 		if (payload_length != 0 || (flags & TCP_FIN) != 0)
 			(void)tcp_send_ack(endpoint, 0);
+
+		/* Drops the rejected segment. */
 		packet_buf_free(packet);
 		socket_release(&endpoint->tcp.inet.socket);
 		return 0;
@@ -15983,6 +16223,8 @@ tcp_segment_input(
 		window_update = 0;
 		if (!acknowledges_old)
 			window_update = tcp_send_window_update_allowed_locked(endpoint, window_sequence, acknowledgement);
+
+		/* Takes the window the segment gives. */
 		if (window_update) {
 			if (segment_window > endpoint->tcp.peer_window)
 				window_opened = 1;
@@ -16064,6 +16306,8 @@ tcp_segment_input(
 		eifel_output = 0;
 		if (endpoint->tcp.eifel_state == TCP_EIFEL_SENT && !acknowledges_old)
 			eifel_output = tcp_eifel_ack_locked(endpoint, acknowledgement, timestamped, timestamp_echo);
+
+		/* Wakes the sender when the Eifel state asks for output. */
 		if (eifel_output)
 			limited_wake = 1;
 
@@ -16071,6 +16315,8 @@ tcp_segment_input(
 		frto_output = 0;
 		if (endpoint->tcp.frto_state != 0 && !acknowledges_old)
 			frto_output = tcp_frto_ack_locked(endpoint, acknowledgement, moved);
+
+		/* Wakes the sender when F-RTO asks for output. */
 		if (frto_output)
 			limited_wake = 1;
 
@@ -16120,6 +16366,8 @@ tcp_segment_input(
 			oldest_lost = 0;
 			if (endpoint->tcp.recovery == 0 && sack_new > 0)
 				oldest_lost = tcp_sack_oldest_lost_locked(endpoint);
+
+			/* Marks the loss that the SACK blocks show. */
 			if (oldest_lost)
 				sack_lost = 1;
 		}
@@ -16137,10 +16385,14 @@ tcp_segment_input(
 			ecn_delivered = 0;
 			if (moved)
 				ecn_delivered = acknowledgement - previous_unacknowledged;
+
+			/* Adds the bytes the SACK blocks newly delivered. */
 			if (endpoint->tcp.sacked_bytes >= previous_sacked)
 				ecn_delivered += endpoint->tcp.sacked_bytes - previous_sacked;
 			else if (ecn_delivered >= previous_sacked - endpoint->tcp.sacked_bytes)
 				ecn_delivered -= previous_sacked - endpoint->tcp.sacked_bytes;
+
+			/* Hands the delivered bytes to the ECN state. */
 			tcp_ecn_ack_locked(endpoint, flags, ace, ecn_delivered, accecn_have, accecn_fields);
 		}
 
@@ -16149,15 +16401,21 @@ tcp_segment_input(
 			delivered = acknowledgement - previous_unacknowledged;
 			if (!moved)
 				delivered = 0;
+
+			/* Adds the bytes the SACK blocks newly delivered. */
 			if (endpoint->tcp.sacked_bytes >= previous_sacked)
 				delivered += endpoint->tcp.sacked_bytes - previous_sacked;
 			else if (delivered >= previous_sacked - endpoint->tcp.sacked_bytes)
 				delivered -= previous_sacked - endpoint->tcp.sacked_bytes;
+
+			/* Hands the delivered bytes to PRR. */
 			tcp_prr_ack_locked(endpoint, delivered);
 			if (endpoint->tcp.send_unsent != 0) {
 				endpoint->tcp.output_retry_on_pass = 1;
 				if (endpoint->tcp.output_retry_deadline == 0)
 					endpoint->tcp.output_retry_deadline = sched_ticks();
+
+				/* Wakes the sender to use the room. */
 				limited_wake = 1;
 			}
 		}
@@ -16174,6 +16432,8 @@ tcp_segment_input(
 		 */
 		if (moved || endpoint->tcp.recovery != 0)
 			endpoint->tcp.limited_transmit = 0;
+
+		/* A duplicate below the fast retransmit threshold lets one new segment beyond the window go. */
 		if (counted &&
 		    endpoint->tcp.recovery == 0 &&
 		    endpoint->tcp.duplicate_acks < TCP_DUPLICATE_ACKS_FAST) {
@@ -16182,6 +16442,8 @@ tcp_segment_input(
 				endpoint->tcp.output_retry_on_pass = 1;
 				if (endpoint->tcp.output_retry_deadline == 0)
 					endpoint->tcp.output_retry_deadline = sched_ticks();
+
+				/* Wakes the sender to use the room. */
 				limited_wake = 1;
 			}
 		}
@@ -16478,10 +16740,14 @@ tcp_segment_input(
 		 */
 		if (queued)
 			tcp_reorder_drain(endpoint, discard_payload);
+
+		/* Acknowledges at once, or delays the acknowledgement. */
 		if (!queued || gap_filled || ecn_ack_now || refused_segments != 0)
 			(void)tcp_send_ack(endpoint, 0);
 		else
 			tcp_ack_delay(endpoint, segments);
+
+		/* A segment the queue did not keep goes on to the FIN. */
 		if (!queued)
 			goto fin_done;
 	}
@@ -17173,8 +17439,12 @@ tcp_tlp_take_locked(
 	/* Only a probe whose deadline has come. */
 	if (endpoint->tcp.loss_timer != TCP_LOSS_TIMER_TLP)
 		return 0;
+
+	/* Only a probe whose deadline has come. */
 	if (endpoint->tcp.loss_deadline == 0 || endpoint->tcp.loss_deadline > now)
 		return 0;
+
+	/* The probe's timer is spent. */
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 
@@ -17390,6 +17660,8 @@ tcp_dsack_present(
 	block = tcp_sack_option(tcp, header_length, &blocks);
 	if (block == NULL)
 		return 0;
+
+	/* Reads the first block's edges. */
 	left = wire_get32(block);
 	right = wire_get32(block + 4U);
 
@@ -17442,8 +17714,12 @@ tcp_test_loss_set(
 	/* Refuses a rule this kernel does not know. */
 	if (rule->version != TCP_TEST_LOSS_VERSION)
 		return EINVAL;
+
+	/* Refuses a direction this kernel does not know. */
 	if (rule->direction > TCP_TEST_LOSS_IN)
 		return EINVAL;
+
+	/* Refuses a pattern this kernel does not know. */
 	if (rule->pattern > TCP_TEST_LOSS_RUN)
 		return EINVAL;
 
@@ -17506,6 +17782,8 @@ tcp_test_loss_out(
 	/* Counted, and dropped when the pattern says so. */
 	if (matches)
 		drop = tcp_test_loss_take_locked();
+
+	/* A tail rule remembers the sequence it dropped. */
 	if (drop && tcp_test_loss_rule.pattern == TCP_TEST_LOSS_TAIL) {
 		tcp_test_loss_tail_sequence = sequence;
 		tcp_test_loss_tail_set = 1;
@@ -17535,8 +17813,12 @@ tcp_test_loss_in(
 	/* Only pure acknowledgements. */
 	if (payload_length != 0)
 		return 0;
+
+	/* No SYN, FIN or RST. */
 	if ((flags & (TCP_SYN | TCP_FIN | TCP_RST)) != 0)
 		return 0;
+
+	/* An acknowledgement. */
 	if ((flags & TCP_ACK) == 0)
 		return 0;
 
@@ -17548,6 +17830,8 @@ tcp_test_loss_in(
 	matches = 0;
 	if (tcp_test_loss_rule.direction == TCP_TEST_LOSS_IN)
 		matches = tcp_test_loss_matches_locked(source_port);
+
+	/* Takes the decision for a segment that matches. */
 	if (matches)
 		drop = tcp_test_loss_take_locked();
 
@@ -17603,6 +17887,8 @@ tcp_test_loss_take_locked(void)
 	if (tcp_test_loss_rule.pattern == TCP_TEST_LOSS_RUN) {
 		if (seen < start || seen >= start + count)
 			return 0;
+
+		/* Counts the segment this run drops. */
 		tcp_test_loss_rule.dropped++;
 		return 1;
 	}
@@ -17610,6 +17896,8 @@ tcp_test_loss_take_locked(void)
 	/* Every Nth (1 or 0: each), no more than count of them. */
 	if (count != 0 && tcp_test_loss_rule.dropped >= count)
 		return 0;
+
+	/* Only every Nth one. */
 	if (every > 1U && seen % every != 0U)
 		return 0;
 
@@ -17714,6 +18002,8 @@ tcp_switch_set(
 	if (name == NET_TCP_ECN) {
 		if (value > TCP_ECN_ACCURATE_ACCEPT)
 			return EINVAL;
+
+		/* Takes the ECN mode. */
 		tcp_ecn_mode = value;
 		return 0;
 	}
@@ -17722,6 +18012,8 @@ tcp_switch_set(
 	if (name == NET_TCP_SYNCOOKIES) {
 		if (value > TCP_SYNCOOKIES_ALWAYS)
 			return EINVAL;
+
+		/* Takes the SYN cookie mode. */
 		tcp_syncookies_mode = value;
 		return 0;
 	}
@@ -17730,6 +18022,8 @@ tcp_switch_set(
 	if (name == NET_TCP_FASTOPEN) {
 		if ((value & ~(TCP_FASTOPEN_CLIENT | TCP_FASTOPEN_SERVER)) != 0)
 			return EINVAL;
+
+		/* Takes the Fast Open mode. */
 		tcp_fastopen_mode = value;
 		return 0;
 	}
@@ -17886,6 +18180,8 @@ tcp_sack_oldest_lost_locked(
 	sent = tcp_sent_count_locked(endpoint);
 	if (sent < 2U)
 		return 0;
+
+	/* The oldest entry, which must be unacknowledged and carry data. */
 	entry = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
 	if (entry->sacked != 0 || entry->length == 0)
 		return 0;
@@ -17898,12 +18194,16 @@ tcp_sack_oldest_lost_locked(
 		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked == 0)
 			continue;
+
+		/* Counts the SACKed bytes and segments. */
 		held_bytes += entry->length;
 		held_segments++;
 
 		/* DupThresh segments, or more than DupThresh - 1 segments' bytes. */
 		if (held_segments >= TCP_DUPLICATE_ACKS_FAST)
 			return 1;
+
+		/* More than DupThresh - 1 segments' bytes. */
 		if (held_bytes > threshold)
 			return 1;
 	}
@@ -17943,6 +18243,8 @@ tcp_rack_note_delivered_locked(
 	newer = 1;
 	if (endpoint->tcp.rack_valid != 0)
 		newer = tcp_sequence_before(endpoint->tcp.rack_fack, end);
+
+	/* Keeps the furthest delivered end. */
 	if (newer)
 		endpoint->tcp.rack_fack = end;
 
@@ -18019,6 +18321,8 @@ tcp_rack_detect_locked(
 		probe = 0;
 		if (endpoint->tcp.tlp_out != 0 && endpoint->tcp.delivered_end == endpoint->tcp.tlp_end)
 			probe = 1;
+
+		/* Takes the round trip when the resend or probe cannot mislead. */
 		if (endpoint->tcp.delivered_retransmitted == 0 ||
 		    probe ||
 		    endpoint->tcp.rack_min_rtt_us == 0 ||
@@ -18030,6 +18334,8 @@ tcp_rack_detect_locked(
 				newer = 1;
 			else if (later == 0)
 				newer = tcp_sequence_before(endpoint->tcp.rack_end, endpoint->tcp.delivered_end);
+
+			/* Keeps the delivery that was sent last. */
 			if (newer) {
 				endpoint->tcp.rack_xmit_us = endpoint->tcp.delivered_xmit_us;
 				endpoint->tcp.rack_end = endpoint->tcp.delivered_end;
@@ -18043,6 +18349,8 @@ tcp_rack_detect_locked(
 			window_ticks = kern_ms_to_ticks(TCP_RACK_MIN_RTT_WINDOW_MS);
 			if (now_tick - endpoint->tcp.rack_min_rtt_tick >= window_ticks)
 				expired = 1;
+
+			/* Keeps the smallest round trip of the window. */
 			if (endpoint->tcp.rack_min_rtt_us == 0 || rtt < endpoint->tcp.rack_min_rtt_us || expired) {
 				endpoint->tcp.rack_min_rtt_us = rtt;
 				endpoint->tcp.rack_min_rtt_tick = now_tick;
@@ -18071,6 +18379,8 @@ tcp_rack_detect_locked(
 		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked != 0 || entry->length == 0)
 			continue;
+
+		/* A lost entry that was not resent is already counted. */
 		if (entry->lost != 0 && entry->resent == 0)
 			continue;
 
@@ -18083,6 +18393,7 @@ tcp_rack_detect_locked(
 		if (later > 0) {
 			if (entry->retransmitted == 0 && endpoint->tcp.recovery == 0)
 				break;
+
 			continue;
 		}
 
@@ -18117,6 +18428,8 @@ tcp_rack_detect_locked(
 		timeout = kern_us_to_ticks(wait);
 		if (timeout == 0)
 			timeout = 1;
+
+		/* Arms the reordering timer. */
 		endpoint->tcp.loss_deadline = now_tick + timeout;
 		endpoint->tcp.loss_timer = TCP_LOSS_TIMER_RACK;
 	} else if (endpoint->tcp.loss_timer == TCP_LOSS_TIMER_RACK) {
@@ -18155,6 +18468,8 @@ tcp_rack_dsack_locked(
 		endpoint->tcp.rack_dsack_round_set = 1;
 		if (endpoint->tcp.rack_reo_wnd_mult < TCP_RACK_REO_WND_MULT_MAX)
 			endpoint->tcp.rack_reo_wnd_mult++;
+
+		/* Keeps the wider window for a while. */
 		endpoint->tcp.rack_reo_wnd_persist = TCP_RACK_REO_WND_PERSIST;
 	}
 
@@ -18184,6 +18499,8 @@ tcp_rack_reo_wnd_locked(
 	if (endpoint->tcp.rack_reordering_seen == 0) {
 		if (endpoint->tcp.recovery != 0)
 			return 0;
+
+		/* Starts counting the SACKed entries. */
 		held = 0;
 		sent = tcp_sent_count_locked(endpoint);
 		for (position = 0; position < sent; position++) {
@@ -18201,6 +18518,8 @@ tcp_rack_reo_wnd_locked(
 	mult = endpoint->tcp.rack_reo_wnd_mult;
 	if (mult == 0)
 		mult = 1;
+
+	/* A quarter of the least round trip for each step, within the smoothed one. */
 	window = (uint64_t)endpoint->tcp.rack_min_rtt_us / 4U * mult;
 	if (window > endpoint->tcp.srtt_us)
 		window = endpoint->tcp.srtt_us;
@@ -18225,8 +18544,12 @@ tcp_rack_timer_locked(
 	/* Only the reordering timer, when it is due. */
 	if (endpoint->tcp.loss_timer != TCP_LOSS_TIMER_RACK)
 		return 0;
+
+	/* The timer is due. */
 	if (endpoint->tcp.loss_deadline == 0 || endpoint->tcp.loss_deadline > now)
 		return 0;
+
+	/* The reordering timer is spent. */
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 
@@ -18341,6 +18664,8 @@ tcp_prr_ack_locked(
 		limit = (int64_t)endpoint->tcp.prr_delivered - (int64_t)endpoint->tcp.prr_out;
 		if (limit < (int64_t)delivered)
 			limit = (int64_t)delivered;
+
+		/* One segment more than what was delivered. */
 		limit += mss;
 		sndcnt = (int64_t)ssthresh - (int64_t)pipe;
 		if (sndcnt > limit)
@@ -18372,6 +18697,8 @@ tcp_undo_dsack_locked(
 	/* Only while a cut may be undone, for data after it. */
 	if (endpoint->tcp.undo_on == 0 || endpoint->tcp.undo_retrans == 0)
 		return;
+
+	/* Only an entry after the marker. */
 	after = tcp_sequence_before(endpoint->tcp.undo_marker, end);
 	if (!after)
 		return;
@@ -18395,6 +18722,8 @@ tcp_undo_try_locked(
 	/* Only a cut with resends, all shown needless. */
 	if (endpoint->tcp.undo_on == 0)
 		return;
+
+	/* Only when every resend was shown needless. */
 	if (endpoint->tcp.undo_resent == 0 || endpoint->tcp.undo_retrans != 0)
 		return;
 
@@ -18430,8 +18759,12 @@ tcp_undo_locked(
 	/* The window and the threshold as they were, or larger. */
 	if (endpoint->tcp.cwnd < endpoint->tcp.undo_cwnd)
 		endpoint->tcp.cwnd = endpoint->tcp.undo_cwnd;
+
+	/* The threshold as it was, or larger. */
 	if (endpoint->tcp.ssthresh < endpoint->tcp.undo_ssthresh)
 		endpoint->tcp.ssthresh = endpoint->tcp.undo_ssthresh;
+
+	/* Restarts the growth from the restored window. */
 	endpoint->tcp.cwnd_acked = 0;
 	endpoint->tcp.cubic_epoch_started = 0;
 	tcp_cwnd_usage_reset_locked(endpoint);
@@ -18480,6 +18813,8 @@ tcp_frto_ack_locked(
 		endpoint->tcp.output_retry_on_pass = 1;
 		if (endpoint->tcp.output_retry_deadline == 0)
 			endpoint->tcp.output_retry_deadline = sched_ticks();
+
+		/* Succeeded: two new segments are allowed. */
 		return 1;
 	}
 
@@ -18530,6 +18865,8 @@ tcp_frto_fall_back_locked(
 		endpoint->tcp.recovery_by_timeout = 1;
 		for (rewind = 0; rewind < sent; rewind++)
 			endpoint->tcp.send_queue[tcp_send_slot(endpoint, rewind)].rewound = 1;
+
+		/* All of the entries are sent again. */
 		endpoint->tcp.send_unsent = endpoint->tcp.send_count;
 	} else {
 		endpoint->tcp.recovery_by_timeout = 2;
@@ -18539,6 +18876,8 @@ tcp_frto_fall_back_locked(
 	endpoint->tcp.output_retry_on_pass = 1;
 	if (endpoint->tcp.output_retry_deadline == 0)
 		endpoint->tcp.output_retry_deadline = sched_ticks();
+
+	/* Measures the window's use afresh. */
 	tcp_cwnd_usage_reset_locked(endpoint);
 }
 
@@ -18590,14 +18929,20 @@ tcp_eifel_ack_locked(
 	/* Only the acknowledgement that covers the resend, once. */
 	if (endpoint->tcp.eifel_state != TCP_EIFEL_SENT)
 		return 0;
+
+	/* The acknowledgement must cover the resend. */
 	covered = tcp_sequence_at_or_before(endpoint->tcp.eifel_end, acknowledgement);
 	if (!covered)
 		return 0;
+
+	/* The state is settled. */
 	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
 
 	/* The echo of a sending before the resend. */
 	if (!timestamped)
 		return 0;
+
+	/* The echo must be of a sending before the resend. */
 	earlier = tcp_sequence_before(echo, endpoint->tcp.eifel_ts);
 	if (!earlier)
 		return 0;
@@ -18662,8 +19007,12 @@ tcp_ace_flags(
 	flags = 0;
 	if ((ace & TCP_ACE_AE) != 0)
 		*ae = 1;
+
+	/* CWR is part of the counter. */
 	if ((ace & TCP_ACE_CWR) != 0)
 		flags |= TCP_CWR;
+
+	/* ECE is part of the counter. */
 	if ((ace & TCP_ACE_ECE) != 0)
 		flags |= TCP_ECE;
 
@@ -18704,6 +19053,8 @@ tcp_ecn_output_flags(
 	if ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) {
 		if (endpoint->tcp.syn_timed_out != 0)
 			return 0;
+
+		/* A SYN asking for Accurate ECN sets both flags and the AE bit. */
 		if (endpoint->tcp.ecn_mode == TCP_ECN_ACCURATE) {
 			*ae = 1;
 			return TCP_CWR | TCP_ECE;
@@ -18712,6 +19063,8 @@ tcp_ecn_output_flags(
 		/* Classic ECN answers with both flags. */
 		if (endpoint->tcp.ecn_mode == TCP_ECN_ON)
 			return TCP_CWR | TCP_ECE;
+
+		/* Anything else asks for nothing. */
 		return 0;
 	}
 
@@ -18720,8 +19073,12 @@ tcp_ecn_output_flags(
 	if ((flags & TCP_SYN) != 0) {
 		if (endpoint->tcp.syn_timed_out != 0)
 			return 0;
+
+		/* Classic ECN answers with ECE. */
 		if (on == TCP_ECN_STATE_CLASSIC)
 			return TCP_ECE;
+
+		/* Anything but Accurate ECN answers with nothing. */
 		if (on != TCP_ECN_STATE_ACCURATE)
 			return 0;
 
@@ -18734,6 +19091,8 @@ tcp_ecn_output_flags(
 			ace = TCP_ACCECN_ACE_ECT0;
 		else if (field == PACKET_BUF_ECN_CE)
 			ace = TCP_ACCECN_ACE_CE;
+
+		/* Takes the flags the codepoint makes. */
 		ecn = tcp_ace_flags(ace, ae);
 		return ecn;
 	}
@@ -18744,6 +19103,8 @@ tcp_ecn_output_flags(
 		ece = atomic_load_acquire(&endpoint->tcp.ecn_ece);
 		if (ece != 0)
 			ecn |= TCP_ECE;
+
+		/* Succeeded: the flags the state calls for. */
 		return ecn;
 	}
 
@@ -18755,6 +19116,8 @@ tcp_ecn_output_flags(
 	ace = atomic_load_acquire(&endpoint->tcp.ecn_r_cep) & TCP_ACE_MASK;
 	if (pure && endpoint->tcp.ecn_handshake_ace != 0)
 		ace = endpoint->tcp.ecn_handshake_ace;
+
+	/* The counter's flags. */
 	ecn = tcp_ace_flags(ace, ae);
 
 	/* Succeeded: the counter's flags. */
@@ -18776,6 +19139,8 @@ tcp_ecn_cwr_take_locked(
 	/* Only under RFC 3168, owed, on new data. */
 	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_CLASSIC || endpoint->tcp.ecn_cwr == 0)
 		return 0;
+
+	/* Not for a SYN, an empty segment or a resend. */
 	if (length == 0 || resend || (flags & TCP_SYN) != 0)
 		return 0;
 
@@ -18837,6 +19202,8 @@ tcp_ecn_passive_syn(
 	child->tcp.ecn_on = TCP_ECN_STATE_NONE;
 	if (mode == TCP_ECN_OFF)
 		return;
+
+	/* Takes the SYN's ECN bits. */
 	bits = offer & TCP_ACE_MASK;
 
 	/* Accurate ECN where net.tcp.ecn takes it and the SYN asks for it. */
@@ -18882,6 +19249,8 @@ tcp_ecn_syn_ack_locked(
 	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
 	if (endpoint->tcp.syn_timed_out != 0)
 		return;
+
+	/* A request needs net.tcp.ecn to take it. */
 	if (endpoint->tcp.ecn_mode != TCP_ECN_ON && endpoint->tcp.ecn_mode != TCP_ECN_ACCURATE)
 		return;
 
@@ -18889,8 +19258,12 @@ tcp_ecn_syn_ack_locked(
 	ace = 0;
 	if (ae)
 		ace |= TCP_ACE_AE;
+
+	/* CWR is part of the answer. */
 	if ((flags & TCP_CWR) != 0)
 		ace |= TCP_ACE_CWR;
+
+	/* ECE is part of the answer. */
 	if ((flags & TCP_ECE) != 0)
 		ace |= TCP_ACE_ECE;
 
@@ -18947,6 +19320,8 @@ tcp_ecn_syn_ack_locked(
 		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_ECT0;
 	else if (field == PACKET_BUF_ECN_CE)
 		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_CE;
+
+	/* A CE-marked SYN counts as the first mark. */
 	if (field == PACKET_BUF_ECN_CE) {
 		atomic_store_release(&endpoint->tcp.ecn_r_cep, TCP_ACCECN_CEP_CE_SYN);
 		endpoint->tcp.counters.ce_in++;
@@ -19019,6 +19394,8 @@ tcp_ecn_receive_locked(
 	/* Nothing without ECN. */
 	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_NONE)
 		return 0;
+
+	/* Counts the CE marks. */
 	ce = field == PACKET_BUF_ECN_CE;
 	if (ce)
 		endpoint->tcp.counters.ce_in += segments;
@@ -19027,8 +19404,12 @@ tcp_ecn_receive_locked(
 	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC) {
 		if ((flags & TCP_CWR) != 0)
 			atomic_store_release(&endpoint->tcp.ecn_ece, 0);
+
+		/* A CE mark turns ECE on. */
 		if (ce)
 			atomic_store_release(&endpoint->tcp.ecn_ece, 1);
+
+		/* Succeeded: classic ECN never acknowledges at once. */
 		return 0;
 	}
 
@@ -19050,12 +19431,16 @@ tcp_ecn_receive_locked(
 	now = 0;
 	if (ce && payload != 0 && endpoint->tcp.ecn_last_ce == 0)
 		now = 1;
+
+	/* Remembers whether the last packet carried CE. */
 	endpoint->tcp.ecn_last_ce = (uint8_t)ce;
 
 	/* Two marks with data not yet acknowledged, three without. */
 	marks = TCP_ACCECN_ACK_MARKS;
 	if (payload != 0 || endpoint->tcp.ack_owed != 0)
 		marks = TCP_ACCECN_ACK_MARKS_DATA;
+
+	/* Enough marks make it acknowledge now. */
 	if (endpoint->tcp.ecn_ce_unacked >= marks)
 		now = 1;
 
@@ -19095,9 +19480,13 @@ tcp_ecn_ack_locked(
 	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC) {
 		if ((flags & TCP_ECE) == 0)
 			return;
+
+		/* Reacts once to an ECE. */
 		reacted = tcp_ecn_react_locked(endpoint);
 		if (reacted)
 			endpoint->tcp.counters.ce_delivered++;
+
+		/* Classic ECN is done. */
 		return;
 	}
 
@@ -19109,8 +19498,12 @@ tcp_ecn_ack_locked(
 	delta_ceb = 0;
 	if (have != 0)
 		endpoint->tcp.ecn_option_seen = 1;
+
+	/* Moves the ECT(0) byte counter forward. */
 	if ((have & TCP_ACCECN_HAVE_E0B) != 0)
 		endpoint->tcp.ecn_s_e0b += (fields[0] - endpoint->tcp.ecn_s_e0b) & TCP_ACCECN_FIELD_MASK;
+
+	/* Moves the CE byte counter forward. */
 	if ((have & TCP_ACCECN_HAVE_CEB) != 0) {
 		delta_ceb = (fields[1] - endpoint->tcp.ecn_s_ceb) & TCP_ACCECN_FIELD_MASK;
 		endpoint->tcp.ecn_s_ceb += delta_ceb;
@@ -19134,6 +19527,8 @@ tcp_ecn_ack_locked(
 	safe = delta;
 	if (packets > TCP_ACE_MASK)
 		safe = packets - ((packets - delta) & TCP_ACE_MASK);
+
+	/* Starts from the safe reading. */
 	use_safe = 1;
 	if (endpoint->tcp.ecn_option_seen != 0 && (have & TCP_ACCECN_HAVE_CEB) != 0) {
 		if (delta_ceb == 0) {
@@ -19153,6 +19548,8 @@ tcp_ecn_ack_locked(
 	endpoint->tcp.ecn_s_cep += delta;
 	if (delta == 0)
 		return;
+
+	/* Counts the marks delivered. */
 	endpoint->tcp.counters.ce_delivered += delta;
 	if (endpoint->tcp.ecn_respond != 0)
 		(void)tcp_ecn_react_locked(endpoint);
@@ -19296,11 +19693,15 @@ tcp_accecn_option(
 			count = ((size_t)size - 2U) / 3U;
 			if (count > 3U)
 				count = 3U;
+
+			/* Takes each field of the option. */
 			for (index = 0; index < count; index++) {
 				field = options + at + 2U + 3U * index;
 				slot = (unsigned)index;
 				if (kind == TCP_OPTION_ACCECN1 && index != 1U)
 					slot = 2U - (unsigned)index;
+
+				/* Reads the three-byte field. */
 				fields[slot] = ((uint32_t)field[0] << 16) | ((uint32_t)field[1] << 8) | field[2];
 				have |= 1U << slot;
 			}
@@ -19515,6 +19916,8 @@ tcp_rate_ack_locked(
 	/* Only BBR takes the sample, from an acknowledgement that delivered or lost data. */
 	if (endpoint->tcp.cc != TCP_CC_BBR)
 		return;
+
+	/* Counts what the acknowledgement delivered. */
 	newly_acked = (uint32_t)(endpoint->tcp.rs_delivered - prior_delivered);
 	if (endpoint->tcp.rs_have_sample == 0 && endpoint->tcp.ack_newly_lost == 0 && newly_acked == 0)
 		return;
@@ -19525,6 +19928,8 @@ tcp_rate_ack_locked(
 		interval = endpoint->tcp.rs_send_elapsed_us;
 		if (endpoint->tcp.rs_ack_elapsed_us > interval)
 			interval = endpoint->tcp.rs_ack_elapsed_us;
+
+		/* Fills the rate from the sample. */
 		sample.has_rate = 1;
 		sample.prior_delivered = endpoint->tcp.rs_prior_delivered;
 		sample.delivered = endpoint->tcp.rs_delivered - endpoint->tcp.rs_prior_delivered;
@@ -19586,6 +19991,8 @@ tcp_bbr_start_locked(
 	srtt_us = 0;
 	if (endpoint->tcp.rtt_samples != 0)
 		srtt_us = endpoint->tcp.srtt_us;
+
+	/* Starts BBR from the window and the smoothed round trip. */
 	tcp_bbr_init(&endpoint->tcp.bbr, endpoint->tcp.cwnd, srtt_us, tcp_now_us64());
 	endpoint->tcp.bbr.mss = tcp_segment_size_locked(endpoint);
 	endpoint->tcp.pace_set = 0;
