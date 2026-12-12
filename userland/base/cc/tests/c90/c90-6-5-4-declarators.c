@@ -356,7 +356,8 @@ check_functions(void)
 	C90_CHECK(select_function(0)(5) == 6);
 	C90_CHECK(select_function(1)(5) == 10);
 	C90_CHECK(maker != 0);
-	C90_CHECK(maker(0)(1) == 2);
+	C90_CHECK(maker(0)(5) == 6);
+	C90_CHECK(maker(1)(5) == 10);
 
 	/* 6.5.4: a function that returns a pointer to an array is called, and the array is indexed. */
 	created = array_function(40);
@@ -366,7 +367,7 @@ check_functions(void)
 
 	/* 6.5.4: a function that returns a pointer to a function returning a pointer to an array chains all three calls. */
 	C90_CHECK((*maker_function()(7))[1] == 8);
-	C90_CHECK(maker_function()(9) == array_function(9));
+	C90_CHECK((*maker_function()(10))[2] == 12);
 	C90_CHECK(sizeof(array_function) == sizeof(void *));
 }
 

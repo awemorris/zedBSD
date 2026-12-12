@@ -149,9 +149,9 @@ check_pointers(void)
 	/* 6.3.2.4: an assignment through a postfix increment fills the objects in order. */
 	pointer = array;
 	*pointer++ = 1;
-	*pointer++ = 2;
+	*pointer++ = 7;
 	C90_CHECK(array[0] == 1);
-	C90_CHECK(array[1] == 2);
+	C90_CHECK(array[1] == 7);
 	C90_CHECK(pointer == array + 2);
 
 	/* 6.3.2.4: incrementing the object pointed to is different from incrementing the pointer. */
@@ -171,7 +171,7 @@ check_pointers(void)
 	taken = array[index++];
 	C90_CHECK(taken == 2);
 	taken = array[index++];
-	C90_CHECK(taken == 2);
+	C90_CHECK(taken == 7);
 	taken = array[index++];
 	C90_CHECK(taken == 30);
 	C90_CHECK(index == 3);
@@ -194,7 +194,7 @@ check_compound_objects(void)
 	pointer = &counter;
 	array[0] = 1;
 	array[1] = 2;
-	array[2] = 3;
+	array[2] = 5;
 	byte = 255;
 	negative = -128;
 	old_value = 0;
@@ -209,8 +209,8 @@ check_compound_objects(void)
 	array[1]++;
 	C90_CHECK(array[1] == 3);
 	old_value = array[2]--;
-	C90_CHECK(old_value == 3);
-	C90_CHECK(array[2] == 2);
+	C90_CHECK(old_value == 5);
+	C90_CHECK(array[2] == 4);
 
 	/* 6.3.2.4: the object of an unsigned narrow type wraps around after the largest value. */
 	old_value = byte++;

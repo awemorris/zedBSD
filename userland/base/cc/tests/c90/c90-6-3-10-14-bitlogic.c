@@ -79,7 +79,7 @@ check_bitwise(void)
 	/* Gives the operands bit patterns that overlap in some positions. */
 	left = 0xf0;
 	right = 0x3c;
-	unsigned_left = 0xff00ff00U;
+	unsigned_left = 0xff00ff0fU;
 	wide = 0x1ffffffffUL;
 	byte = 0xaa;
 
@@ -95,7 +95,7 @@ check_bitwise(void)
 	C90_CHECK((left ^ right) == 0xcc);
 	C90_CHECK((left ^ left) == 0);
 	C90_CHECK((left ^ 0) == left);
-	C90_CHECK((unsigned_left ^ 0xffffffffU) == 0x00ff00ffU);
+	C90_CHECK((unsigned_left ^ 0xffffffffU) == 0x00ff00f0U);
 	C90_CHECK(((left ^ right) ^ right) == left);
 
 	/* 6.3.12: the inclusive or has a bit set where either operand has it set. */
@@ -270,8 +270,8 @@ check_sequence_and_precedence(void)
 	C90_CHECK(i == 1);
 	C90_CHECK(j == 1);
 
-	/* 6.3.10: the equality operators bind tighter than the bitwise and, so this is 6 and (3 == 3). */
-	C90_CHECK((6 & 3 == 3) == 0);
+	/* 6.3.10: the equality operators bind tighter than the bitwise and, so this is 6 and (3 == 2), which is zero, and not (6 and 3) == 2, which is one. */
+	C90_CHECK((6 & 3 == 2) == 0);
 	C90_CHECK(((6 & 3) == 2) == 1);
 
 	/* 6.3.10: the bitwise and binds tighter than the exclusive or, which binds tighter than the inclusive or. */

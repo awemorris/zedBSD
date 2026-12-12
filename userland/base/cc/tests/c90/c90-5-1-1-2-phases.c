@@ -119,7 +119,7 @@ gr == 6);
 	C90_CHECK((6 ??' 3) == 5);
 
 	/* 5.2.1.1: the trigraph for the vertical bar is the inclusive-or operator. */
-	C90_CHECK((4 ??! 1) == 5);
+	C90_CHECK((4 ??! 2) == 6);
 
 	/* 5.2.1.1: the trigraph for the tilde is the complement operator. */
 	C90_CHECK(??-0 == -1);
