@@ -588,6 +588,23 @@ expect_function(
 	fixture_close(&fx);
 }
 
+/* Checks the shape of a frame slot of the machine function: its size and alignment. */
+static void
+check_slot(
+	const struct cg_func *func,
+	uint32_t index,
+	uint64_t size,
+	unsigned align)
+{
+	/* The slot must exist. */
+	CHECK(index < cg_slot_count(func));
+	if (index >= cg_slot_count(func))
+		return;
+
+	CHECK_U64(cg_slot_at(func, index)->size, size);
+	CHECK_U64(cg_slot_at(func, index)->align, align);
+}
+
 /* Checks lower add imm and reg: a sum takes an immediate that an add holds, shifted or not, and any other constant goes through a register. */
 static void
 test_a64_lower_add_imm_and_reg(void)
@@ -721,6 +738,8 @@ test_a64_move_constant_rules(void)
 		"  v11 = const.i64 0xFFFFFFFF00000000",
 		"  v12 = const.i64 0x00000000FFFF0000",
 		"  v13 = const.i64 0x0001000200030004",
+		"  v14 = const.i64 0xFFFFFFFF1234FFFF",
+		"  v15 = const.i64 0x5678FFFF1234FFFF",
 		"  ret",
 		"}",
 		NULL
@@ -748,6 +767,9 @@ test_a64_move_constant_rules(void)
 		"1: MOVK v12.8, $3, $16",
 		"1: MOVK v12.8, $2, $32",
 		"1: MOVK v12.8, $1, $48",
+		"1: MOVN v13.8, $60875, $16",
+		"1: MOVN v14.8, $60875, $16",
+		"1: MOVK v14.8, $22136, $48",
 		"1: RET mask=0",
 		NULL
 	};
@@ -2049,8 +2071,40 @@ test_a64_lower_call_stack_args(void)
 		NULL
 	};
 
+	static const char *const float_ir[] = {
+		"declare func $g",
+		"func $h global (f64 v1, f32 v2) -> void {",
+		"b0:",
+		"  call.void $g(f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f32 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+
+	static const char *const float_expected[] = {
+		"0: FMOV v0.8, %v0.8",
+		"0: FMOV v1.4, %v1.4",
+		"0: B b1",
+		"1: STR_FP v0.8, [%sp+0].8",
+		"1: STR_FP v1.4, [%sp+8].4",
+		"1: FMOV %v0.8, v0.8",
+		"1: FMOV %v1.8, v0.8",
+		"1: FMOV %v2.8, v0.8",
+		"1: FMOV %v3.8, v0.8",
+		"1: FMOV %v4.8, v0.8",
+		"1: FMOV %v5.8, v0.8",
+		"1: FMOV %v6.8, v0.8",
+		"1: FMOV %v7.8, v0.8",
+		"1: BL $g call, {gpr=0 fpr=255 x8=0 stack=16}",
+		"1: RET mask=0",
+		NULL
+	};
+
 	/* The ninth and tenth integers go to [sp] and [sp+8]; the call reads x0 to x7 and v0 and has 16 bytes of stack. */
 	expect_function("stack arguments", ir, "f", expected);
+
+	/* Floating-point arguments past v7 are stored from their V registers at their own width, 8 bytes apart. */
+	expect_function("stacked floating-point", float_ir, "h", float_expected);
 }
 
 /* Checks lower return values: each kind of result goes to its registers, and the return lists the registers it reads. */
@@ -2104,6 +2158,7 @@ test_a64_lower_return_values(void)
 		"1: RET mask=2",
 		NULL
 	};
+	struct fixture fx;
 	static const char *const long_double_ir[] = {
 		"func $k global (f128 v1) -> f128 {",
 		"b0:",
@@ -2124,6 +2179,16 @@ test_a64_lower_return_values(void)
 	expect_function("floats", floats_ir, "g", floats_expected);
 	expect_function("integers", pair_ir, "h", pair_expected);
 	expect_function("long double", long_double_ir, "k", long_double_expected);
+
+	/* The slot of a long double is 16 bytes aligned to 16. */
+	fixture_parse(&fx, long_double_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "k");
+
+	if (fx.lowered)
+		check_slot(&fx.func, 0, 16, 16);
+
+	fixture_close(&fx);
 }
 
 /* Checks lower call results: a result is taken from x0 or v0, an aggregate is stored by its registers, and one in memory is passed by x8. */
@@ -2193,6 +2258,924 @@ test_a64_lower_unary_and_constant_left(void)
 
 	/* The difference has no immediate form with the constant first, so 10 is made first. */
 	expect_function("unary", ir, "f", expected);
+}
+
+/* Checks lower switch shapes: a constant selector, tables at each width and over a start that is not an immediate, the density limit of a table, and a far last case. */
+static void
+test_a64_lower_switch_shapes(void)
+{
+	static const char *const constant_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  switch.i32 3 [1: b1, 3: b2, 5: b1] default b3",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"}",
+		"func $g global () -> i32 {",
+		"b0:",
+		"  switch.i32 4 [1: b1, 3: b2, 5: b1] default b3",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"}",
+		NULL
+	};
+	static const char *const constant_f_expected[] = {
+		"0: B b1",
+		"1: B b3",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $3, $0",
+		"4: RET mask=1",
+		NULL
+	};
+	static const char *const constant_g_expected[] = {
+		"0: B b1",
+		"1: B b4",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $3, $0",
+		"4: RET mask=1",
+		NULL
+	};
+	static const char *const half_ir[] = {
+		"func $f global (i16 v1) -> i32 {",
+		"b0:",
+		"  switch.i16 v1 [10: b1, 11: b2, 12: b3, 13: b1] default b4",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"b4:",
+		"  ret 4",
+		"}",
+		"func $g global (i8 v1) -> i32 {",
+		"b0:",
+		"  switch.i8 v1 [250: b1, 251: b2, 252: b3, 253: b1] default b4",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"b4:",
+		"  ret 4",
+		"}",
+		NULL
+	};
+	static const char *const half_f_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: UXTH v1.4, v0.4",
+		"1: SUB v1.8, v1.8, $10",
+		"1: CMP v1.8, $3",
+		"1: BCOND hi, b5",
+		"1: B b6",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $3, $0",
+		"4: RET mask=1",
+		"5: MOVZ %x0.4, $4, $0",
+		"5: RET mask=1",
+		"6: JMP_TABLE v1.8, $0",
+		"6: JT_TARGET b2",
+		"6: JT_TARGET b3",
+		"6: JT_TARGET b4",
+		"6: JT_TARGET b2",
+		NULL
+	};
+	static const char *const half_g_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: UXTB v1.4, v0.4",
+		"1: SUB v1.8, v1.8, $250",
+		"1: CMP v1.8, $3",
+		"1: BCOND hi, b5",
+		"1: B b6",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $3, $0",
+		"4: RET mask=1",
+		"5: MOVZ %x0.4, $4, $0",
+		"5: RET mask=1",
+		"6: JMP_TABLE v1.8, $0",
+		"6: JT_TARGET b2",
+		"6: JT_TARGET b3",
+		"6: JT_TARGET b4",
+		"6: JT_TARGET b2",
+		NULL
+	};
+	static const char *const big_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  switch.i64 v1 [100000: b1, 100001: b2, 100002: b3, 100003: b1] default b4",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"b4:",
+		"  ret 4",
+		"}",
+		NULL
+	};
+	static const char *const big_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: MOV v1.8, v0.8",
+		"1: MOVZ v2.8, $34464, $0",
+		"1: MOVK v2.8, $1, $16",
+		"1: SUB v1.8, v1.8, v2.8",
+		"1: CMP v1.8, $3",
+		"1: BCOND hi, b5",
+		"1: B b6",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $3, $0",
+		"4: RET mask=1",
+		"5: MOVZ %x0.4, $4, $0",
+		"5: RET mask=1",
+		"6: JMP_TABLE v1.8, $0",
+		"6: JT_TARGET b2",
+		"6: JT_TARGET b3",
+		"6: JT_TARGET b4",
+		"6: JT_TARGET b2",
+		NULL
+	};
+	static const char *const far_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  switch.i32 v1 [1: b1, 2: b1, 3: b1, 1000: b1] default b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const far_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: CMP v0.4, $1",
+		"1: BCOND eq, b2",
+		"1: B b4",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: CMP v0.4, $2",
+		"4: BCOND eq, b2",
+		"4: B b5",
+		"5: CMP v0.4, $3",
+		"5: BCOND eq, b2",
+		"5: B b6",
+		"6: CMP v0.4, $1000",
+		"6: BCOND eq, b2",
+		"6: B b3",
+		NULL
+	};
+	static const char *const dense_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  switch.i32 v1 [0: b1, 1: b1, 2: b1, 11: b1] default b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const dense_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: UXTW v1.8, v0.4",
+		"1: CMP v1.8, $11",
+		"1: BCOND hi, b3",
+		"1: B b4",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: JMP_TABLE v1.8, $0",
+		"4: JT_TARGET b2",
+		"4: JT_TARGET b2",
+		"4: JT_TARGET b2",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b3",
+		"4: JT_TARGET b2",
+		NULL
+	};
+
+	/* A switch on a constant is a jump to the block of the matching case, or the default. */
+	expect_function("constant match", constant_ir, "f", constant_f_expected);
+	expect_function("constant default", constant_ir, "g", constant_g_expected);
+
+	/* The value is zero-extended by its own width into the table index, and the first case is subtracted. */
+	expect_function("16-bit table", half_ir, "f", half_f_expected);
+	expect_function("8-bit table", half_ir, "g", half_g_expected);
+
+	/* A first case that an immediate cannot hold is made in a register first; a 64-bit value needs no extension. */
+	expect_function("big first case", big_ir, "f", big_expected);
+
+	/* The last case is far from the others: not a table. */
+	expect_function("far last case", far_ir, "f", far_expected);
+
+	/* Twelve entries for four cases is the densest allowed: a table, with the holes going to the default. */
+	expect_function("dense limit", dense_ir, "f", dense_expected);
+}
+
+/* Checks lower block sizes: the pieces of an inline copy and fill, the size at which the library takes over, and a fill with a byte in a register. */
+static void
+test_a64_lower_block_sizes(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i64 v2, i32 v3) -> void {",
+		"b0:",
+		"  memcpy [v1], [v2] size 7 align 1",
+		"  memset [v1], 9 size 3 align 1",
+		"  memset [v1], v3 size 8 align 1",
+		"  memcpy [v1], [v2] size 129 align 8",
+		"  memset [v1], 0 size 128 align 8",
+		"  memset [v1], 0 size 6 align 1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: MOV v2.4, %x2.4",
+		"0: B b1",
+		"1: LDR v3.4, [v1+0].4",
+		"1: STR v3.4, [v0+0].4",
+		"1: LDR v3.4, [v1+4].2",
+		"1: STR v3.4, [v0+4].2",
+		"1: LDR v3.4, [v1+6].1",
+		"1: STR v3.4, [v0+6].1",
+		"1: MOVZ v4.8, $2313, $0",
+		"1: MOVK v4.8, $2313, $16",
+		"1: MOVK v4.8, $2313, $32",
+		"1: MOVK v4.8, $2313, $48",
+		"1: STR v4.4, [v0+0].2",
+		"1: STR v4.4, [v0+2].1",
+		"1: UXTB v5.4, v2.4",
+		"1: ORR_IMM_ZR v6.8, $72340172838076673",
+		"1: MUL v5.8, v5.8, v6.8",
+		"1: STR v5.8, [v0+0].8",
+		"1: MOV %x0.8, v0.8",
+		"1: MOV %x1.8, v1.8",
+		"1: MOVZ %x2.8, $129, $0",
+		"1: BL $memcpy call, {gpr=7 fpr=0 x8=0 stack=0}",
+		"1: STR %xzr.8, [v0+0].8",
+		"1: STR %xzr.8, [v0+8].8",
+		"1: STR %xzr.8, [v0+16].8",
+		"1: STR %xzr.8, [v0+24].8",
+		"1: STR %xzr.8, [v0+32].8",
+		"1: STR %xzr.8, [v0+40].8",
+		"1: STR %xzr.8, [v0+48].8",
+		"1: STR %xzr.8, [v0+56].8",
+		"1: STR %xzr.8, [v0+64].8",
+		"1: STR %xzr.8, [v0+72].8",
+		"1: STR %xzr.8, [v0+80].8",
+		"1: STR %xzr.8, [v0+88].8",
+		"1: STR %xzr.8, [v0+96].8",
+		"1: STR %xzr.8, [v0+104].8",
+		"1: STR %xzr.8, [v0+112].8",
+		"1: STR %xzr.8, [v0+120].8",
+		"1: STR %xzr.4, [v0+0].4",
+		"1: STR %xzr.4, [v0+4].2",
+		"1: RET mask=0",
+		NULL
+	};
+
+	/* 7 bytes are 4 + 2 + 1; 0x09 repeated is not a run of ones, so it is built by chunks; a byte in a register is multiplied by 0x0101010101010101; 129 bytes are the library's and 128 are not. */
+	expect_function("block sizes", ir, "f", expected);
+}
+
+/* Checks lower call big copy: a large aggregate copied to its temporary slot goes through the library, and the slot's address is made for it. */
+static void
+test_a64_lower_call_big_copy(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 200 align 8",
+		"declare func $g",
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: ADD v1.8, [s0+0].8",
+		"1: MOV %x0.8, v1.8",
+		"1: MOV %x1.8, v0.8",
+		"1: MOVZ %x2.8, $200, $0",
+		"1: BL $memcpy call, {gpr=7 fpr=0 x8=0 stack=0}",
+		"1: ADD v2.8, [s0+0].8",
+		"1: MOV %x0.8, v2.8",
+		"1: BL $g call, {gpr=1 fpr=0 x8=0 stack=0}",
+		"1: RET mask=0",
+		NULL
+	};
+
+	expect_function("big copy", ir, "f", expected);
+}
+
+/* Checks lower entry stack shapes: two stacked parameters follow one another, and an aggregate passed by address with its pointer on the stack is copied from there. */
+static void
+test_a64_lower_entry_stack_shapes(void)
+{
+	static const char *const two_ir[] = {
+		"func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8, i32 v9, i32 v10) -> i32 {",
+		"b0:",
+		"  ret v10",
+		"}",
+		NULL
+	};
+	static const char *const two_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.4, %x1.4",
+		"0: MOV v2.4, %x2.4",
+		"0: MOV v3.4, %x3.4",
+		"0: MOV v4.4, %x4.4",
+		"0: MOV v5.4, %x5.4",
+		"0: MOV v6.4, %x6.4",
+		"0: MOV v7.4, %x7.4",
+		"0: LDR v8.4, [s0+0].4",
+		"0: LDR v9.4, [s0+8].4",
+		"0: B b1",
+		"1: MOV %x0.4, v9.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const pointer_ir[] = {
+		"agg A0 size 24 align 8",
+		"func $g global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, blk A0 s0) -> void {",
+		"  slot s0 size 24 align 8 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const pointer_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: MOV v2.8, %x2.8",
+		"0: MOV v3.8, %x3.8",
+		"0: MOV v4.8, %x4.8",
+		"0: MOV v5.8, %x5.8",
+		"0: MOV v6.8, %x6.8",
+		"0: MOV v7.8, %x7.8",
+		"0: LDR v8.8, [s1+0].8",
+		"0: LDR v9.8, [v8+0].8",
+		"0: STR v9.8, [s0+0].8",
+		"0: LDR v9.8, [v8+8].8",
+		"0: STR v9.8, [s0+8].8",
+		"0: LDR v9.8, [v8+16].8",
+		"0: STR v9.8, [s0+16].8",
+		"0: B b1",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const long_double_ir[] = {
+		"declare func $g",
+		"func $f global (f128 v1, f64 v2) -> void {",
+		"b0:",
+		"  call.void $g(f128 v1, f128 v1)",
+		"  call.void $g(f64 v2, f64 v2, f64 v2, f64 v2, f64 v2, f64 v2, f64 v2, f64 v2, f128 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const long_double_expected[] = {
+		"0: STR_FP %v0.16, [s0+0].16",
+		"0: FMOV v0.8, %v1.8",
+		"0: B b1",
+		"1: LDR_FP %v0.16, [s0+0].16",
+		"1: LDR_FP %v1.16, [s0+0].16",
+		"1: BL $g call, {gpr=0 fpr=3 x8=0 stack=0}",
+		"1: LDR v1.8, [s0+0].8",
+		"1: STR v1.8, [%sp+0].8",
+		"1: LDR v1.8, [s0+8].8",
+		"1: STR v1.8, [%sp+8].8",
+		"1: FMOV %v0.8, v0.8",
+		"1: FMOV %v1.8, v0.8",
+		"1: FMOV %v2.8, v0.8",
+		"1: FMOV %v3.8, v0.8",
+		"1: FMOV %v4.8, v0.8",
+		"1: FMOV %v5.8, v0.8",
+		"1: FMOV %v6.8, v0.8",
+		"1: FMOV %v7.8, v0.8",
+		"1: BL $g call, {gpr=0 fpr=255 x8=0 stack=16}",
+		"1: RET mask=0",
+		NULL
+	};
+
+	/* The second stacked integer is 8 bytes after the first and still in the same slot of the caller's arguments. */
+	expect_function("two stacked", two_ir, "f", two_expected);
+
+	/* The pointer is the ninth argument; the entry slot comes after the parameter's own slot. */
+	expect_function("pointer on the stack", pointer_ir, "g", pointer_expected);
+
+	/* A long double in a register is loaded whole into q registers; one past the eight V registers is copied to the stack at 16-byte alignment. */
+	expect_function("long double arguments", long_double_ir, "f", long_double_expected);
+}
+
+/* Checks lower va_arg shapes: a large aggregate through its pointer, a 16-aligned aggregate and a long double rounded up on both paths. */
+static void
+test_a64_lower_vaarg_shapes(void)
+{
+	static const char *const indirect_ir[] = {
+		"agg A0 size 24 align 8",
+		"func $f global (i64 v1, i64 v2, ...) -> void {",
+		"b0:",
+		"  vastart [v1]",
+		"  vaarg.blk A0 [v1], [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const indirect_expected[] = {
+		"0: STR %x0.8, [s0+0].8",
+		"0: STR %x1.8, [s0+8].8",
+		"0: STR %x2.8, [s0+16].8",
+		"0: STR %x3.8, [s0+24].8",
+		"0: STR %x4.8, [s0+32].8",
+		"0: STR %x5.8, [s0+40].8",
+		"0: STR %x6.8, [s0+48].8",
+		"0: STR %x7.8, [s0+56].8",
+		"0: STR_FP %v0.16, [s1+0].16",
+		"0: STR_FP %v1.16, [s1+16].16",
+		"0: STR_FP %v2.16, [s1+32].16",
+		"0: STR_FP %v3.16, [s1+48].16",
+		"0: STR_FP %v4.16, [s1+64].16",
+		"0: STR_FP %v5.16, [s1+80].16",
+		"0: STR_FP %v6.16, [s1+96].16",
+		"0: STR_FP %v7.16, [s1+112].16",
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: ADD v2.8, [s2+0].8",
+		"1: STR v2.8, [v0+0].8",
+		"1: ADD v3.8, [s0+64].8",
+		"1: STR v3.8, [v0+8].8",
+		"1: ADD v4.8, [s1+128].8",
+		"1: STR v4.8, [v0+16].8",
+		"1: MOVN v5.4, $47, $0",
+		"1: STR v5.4, [v0+24].4",
+		"1: MOVN v6.4, $127, $0",
+		"1: STR v6.4, [v0+28].4",
+		"1: LDR v7.4, [v0+24].4",
+		"1: CMP v7.4, $0",
+		"1: BCOND ge, b4",
+		"1: B b2",
+		"2: ADD v8.4, v7.4, $8",
+		"2: STR v8.4, [v0+24].4",
+		"2: CMP v8.4, $0",
+		"2: BCOND gt, b4",
+		"2: B b3",
+		"3: LDR v9.8, [v0+8].8",
+		"3: SXTW v10.8, v7.4",
+		"3: ADD v11.8, v9.8, v10.8",
+		"3: LDR v12.8, [v11+0].8",
+		"3: LDR v13.8, [v12+0].8",
+		"3: STR v13.8, [v1+0].8",
+		"3: LDR v13.8, [v12+8].8",
+		"3: STR v13.8, [v1+8].8",
+		"3: LDR v13.8, [v12+16].8",
+		"3: STR v13.8, [v1+16].8",
+		"3: B b5",
+		"4: LDR v14.8, [v0+0].8",
+		"4: LDR v15.8, [v14+0].8",
+		"4: LDR v16.8, [v15+0].8",
+		"4: STR v16.8, [v1+0].8",
+		"4: LDR v16.8, [v15+8].8",
+		"4: STR v16.8, [v1+8].8",
+		"4: LDR v16.8, [v15+16].8",
+		"4: STR v16.8, [v1+16].8",
+		"4: ADD v17.8, v14.8, $8",
+		"4: STR v17.8, [v0+0].8",
+		"4: B b5",
+		"5: RET mask=0",
+		NULL
+	};
+	static const char *const aligned_ir[] = {
+		"agg A0 size 16 align 16 leaves 0:i64 8:i64",
+		"func $g global (i64 v1, i64 v2, ...) -> void {",
+		"b0:",
+		"  vaarg.blk A0 [v1], [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const aligned_expected[] = {
+		"0: STR %x0.8, [s0+0].8",
+		"0: STR %x1.8, [s0+8].8",
+		"0: STR %x2.8, [s0+16].8",
+		"0: STR %x3.8, [s0+24].8",
+		"0: STR %x4.8, [s0+32].8",
+		"0: STR %x5.8, [s0+40].8",
+		"0: STR %x6.8, [s0+48].8",
+		"0: STR %x7.8, [s0+56].8",
+		"0: STR_FP %v0.16, [s1+0].16",
+		"0: STR_FP %v1.16, [s1+16].16",
+		"0: STR_FP %v2.16, [s1+32].16",
+		"0: STR_FP %v3.16, [s1+48].16",
+		"0: STR_FP %v4.16, [s1+64].16",
+		"0: STR_FP %v5.16, [s1+80].16",
+		"0: STR_FP %v6.16, [s1+96].16",
+		"0: STR_FP %v7.16, [s1+112].16",
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: LDR v2.4, [v0+24].4",
+		"1: CMP v2.4, $0",
+		"1: BCOND ge, b4",
+		"1: B b2",
+		"2: ADD v3.4, v2.4, $15",
+		"2: AND v3.4, v3.4, $4294967280",
+		"2: ADD v4.4, v3.4, $16",
+		"2: STR v4.4, [v0+24].4",
+		"2: CMP v4.4, $0",
+		"2: BCOND gt, b4",
+		"2: B b3",
+		"3: LDR v5.8, [v0+8].8",
+		"3: SXTW v6.8, v3.4",
+		"3: ADD v7.8, v5.8, v6.8",
+		"3: LDR v8.8, [v7+0].8",
+		"3: STR v8.8, [v1+0].8",
+		"3: LDR v8.8, [v7+8].8",
+		"3: STR v8.8, [v1+8].8",
+		"3: B b5",
+		"4: LDR v9.8, [v0+0].8",
+		"4: ADD v10.8, v9.8, $15",
+		"4: AND v10.8, v10.8, $-16",
+		"4: LDR v11.8, [v10+0].8",
+		"4: STR v11.8, [v1+0].8",
+		"4: LDR v11.8, [v10+8].8",
+		"4: STR v11.8, [v1+8].8",
+		"4: ADD v12.8, v10.8, $16",
+		"4: STR v12.8, [v0+0].8",
+		"4: B b5",
+		"5: RET mask=0",
+		NULL
+	};
+	static const char *const quad_ir[] = {
+		"func $h global (i64 v1, ...) -> void {",
+		"b0:",
+		"  v2 = vaarg.f128 [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const quad_expected[] = {
+		"0: STR %x0.8, [s1+0].8",
+		"0: STR %x1.8, [s1+8].8",
+		"0: STR %x2.8, [s1+16].8",
+		"0: STR %x3.8, [s1+24].8",
+		"0: STR %x4.8, [s1+32].8",
+		"0: STR %x5.8, [s1+40].8",
+		"0: STR %x6.8, [s1+48].8",
+		"0: STR %x7.8, [s1+56].8",
+		"0: STR_FP %v0.16, [s2+0].16",
+		"0: STR_FP %v1.16, [s2+16].16",
+		"0: STR_FP %v2.16, [s2+32].16",
+		"0: STR_FP %v3.16, [s2+48].16",
+		"0: STR_FP %v4.16, [s2+64].16",
+		"0: STR_FP %v5.16, [s2+80].16",
+		"0: STR_FP %v6.16, [s2+96].16",
+		"0: STR_FP %v7.16, [s2+112].16",
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v1.4, [v0+28].4",
+		"1: CMP v1.4, $0",
+		"1: BCOND ge, b4",
+		"1: B b2",
+		"2: ADD v2.4, v1.4, $16",
+		"2: STR v2.4, [v0+28].4",
+		"2: CMP v2.4, $0",
+		"2: BCOND gt, b4",
+		"2: B b3",
+		"3: LDR v3.8, [v0+16].8",
+		"3: SXTW v4.8, v1.4",
+		"3: ADD v5.8, v3.8, v4.8",
+		"3: LDR v6.8, [v5+0].8",
+		"3: STR v6.8, [s0+0].8",
+		"3: LDR v6.8, [v5+8].8",
+		"3: STR v6.8, [s0+8].8",
+		"3: B b5",
+		"4: LDR v7.8, [v0+0].8",
+		"4: ADD v8.8, v7.8, $15",
+		"4: AND v8.8, v8.8, $-16",
+		"4: LDR v9.8, [v8+0].8",
+		"4: STR v9.8, [s0+0].8",
+		"4: LDR v9.8, [v8+8].8",
+		"4: STR v9.8, [s0+8].8",
+		"4: ADD v10.8, v8.8, $16",
+		"4: STR v10.8, [v0+0].8",
+		"4: B b5",
+		"5: RET mask=0",
+		NULL
+	};
+	struct fixture fx;
+
+	/* A 24-byte aggregate is passed as a pointer, so one 8-byte step is taken and the object is copied through the pointer. */
+	expect_function("indirect aggregate", indirect_ir, "f", indirect_expected);
+
+	/* 16-byte alignment rounds the register offset up by 15 and clears the low four bits, and rounds the stack position the same way. */
+	expect_function("aligned aggregate", aligned_ir, "g", aligned_expected);
+
+	/* A long double is 16 bytes in the V save area and 16-aligned on the stack. */
+	expect_function("long double", quad_ir, "h", quad_expected);
+
+	/* The variadic save areas are 64 and 128 bytes, 16-aligned, and the marker of the stacked arguments has no size. */
+	fixture_parse(&fx, indirect_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		check_slot(&fx.func, 0, 64, 16);
+		check_slot(&fx.func, 1, 128, 16);
+		check_slot(&fx.func, 2, 0, 16);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks lower vastart zero offsets: when the named arguments use every register of both save areas the offsets are zero and come from the zero register. */
+static void
+test_a64_lower_vastart_zero_offsets(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, f64 v9, f64 v10, f64 v11, f64 v12, f64 v13, f64 v14, f64 v15, f64 v16, ...) -> void {",
+		"b0:",
+		"  vastart [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: STR %x0.8, [s0+0].8",
+		"0: STR %x1.8, [s0+8].8",
+		"0: STR %x2.8, [s0+16].8",
+		"0: STR %x3.8, [s0+24].8",
+		"0: STR %x4.8, [s0+32].8",
+		"0: STR %x5.8, [s0+40].8",
+		"0: STR %x6.8, [s0+48].8",
+		"0: STR %x7.8, [s0+56].8",
+		"0: STR_FP %v0.16, [s1+0].16",
+		"0: STR_FP %v1.16, [s1+16].16",
+		"0: STR_FP %v2.16, [s1+32].16",
+		"0: STR_FP %v3.16, [s1+48].16",
+		"0: STR_FP %v4.16, [s1+64].16",
+		"0: STR_FP %v5.16, [s1+80].16",
+		"0: STR_FP %v6.16, [s1+96].16",
+		"0: STR_FP %v7.16, [s1+112].16",
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: MOV v2.8, %x2.8",
+		"0: MOV v3.8, %x3.8",
+		"0: MOV v4.8, %x4.8",
+		"0: MOV v5.8, %x5.8",
+		"0: MOV v6.8, %x6.8",
+		"0: MOV v7.8, %x7.8",
+		"0: FMOV v8.8, %v0.8",
+		"0: FMOV v9.8, %v1.8",
+		"0: FMOV v10.8, %v2.8",
+		"0: FMOV v11.8, %v3.8",
+		"0: FMOV v12.8, %v4.8",
+		"0: FMOV v13.8, %v5.8",
+		"0: FMOV v14.8, %v6.8",
+		"0: FMOV v15.8, %v7.8",
+		"0: B b1",
+		"1: ADD v16.8, [s2+0].8",
+		"1: STR v16.8, [v0+0].8",
+		"1: ADD v17.8, [s0+64].8",
+		"1: STR v17.8, [v0+8].8",
+		"1: ADD v18.8, [s1+128].8",
+		"1: STR v18.8, [v0+16].8",
+		"1: STR %xzr.4, [v0+24].4",
+		"1: STR %xzr.4, [v0+28].4",
+		"1: RET mask=0",
+		NULL
+	};
+
+	/* All eight x and all eight V registers are named, so nothing is left in the save areas and nothing is stacked. */
+	expect_function("zero offsets", ir, "f", expected);
+}
+
+/* Checks lower address shapes: a displacement at the edge of the unscaled form, a symbol that is protected, and the address of a global used once as a base. */
+static void
+test_a64_lower_address_shapes(void)
+{
+	static const char *const edge_ir[] = {
+		"func $g global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = load.i32 [v1+255] align 1",
+		"  v3 = load.i32 [v1+256] align 4",
+		"  v4 = load.i32 [v1-256] align 4",
+		"  v5 = load.i32 [v1-257] align 1",
+		"  v6 = load.i32 [v1+100000] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const edge_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v1.4, [v0+255].4",
+		"1: LDR v2.4, [v0+256].4",
+		"1: LDR v3.4, [v0-256].4",
+		"1: SUB v6.8, v0.8, $257",
+		"1: LDR v4.4, [v6+0].4",
+		"1: MOVZ v8.8, $34464, $0",
+		"1: MOVK v8.8, $1, $16",
+		"1: ADD v7.8, v0.8, v8.8",
+		"1: LDR v5.4, [v7+0].4",
+		"1: MOV %x0.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const symbol_ir[] = {
+		"object $p size 8 align 8 global protected zero",
+		"object $d size 8 align 8 global zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $p",
+		"  v2 = load.i64 [v1+0] align 8",
+		"  v3 = globaladdr $d",
+		"  store.i64 [v1+8], $p+16 align 8",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const symbol_expected[] = {
+		"0: B b1",
+		"1: ADRP v0.8, $p pcrel",
+		"1: ADD_LO12 v0.8, v0.8, $p pcrel",
+		"1: LDR v1.8, [v0+0].8",
+		"1: ADRP v2.8, $d got",
+		"1: LDR_GOT v2.8, v2.8, $d got",
+		"1: ADRP v3.8, $p+16 pcrel",
+		"1: ADD_LO12 v3.8, v3.8, $p+16 pcrel",
+		"1: STR v3.8, [v0+8].8",
+		"1: MOV %x0.8, v1.8",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const fold_ir[] = {
+		"func $k global (i32 v1) -> i64 {",
+		"  slot s0 size 16 align 4 local",
+		"  slot s1 size 16 align 4 local",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  store.i32 [v2+4], v1 align 4",
+		"  v3 = slotaddr s1",
+		"  v4 = add.i64 v3, 8",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const fold_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: STR v0.4, [s0+4].4",
+		"1: ADD v2.8, [s1+0].8",
+		"1: ADD v3.8, v2.8, $8",
+		"1: MOV %x0.8, v3.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	/* 255 is the last byte offset of the unscaled form and 256 is a whole word offset the scaled form holds; -256 fits and -257 does not. */
+	expect_function("unscaled edge", edge_ir, "g", edge_expected);
+
+	/* A protected definition cannot be interposed, so it is reached from the program counter; an exported one through the GOT; an address made by globaladdr stays in a register even when only a load uses it. */
+	expect_function("symbols", symbol_ir, "f", symbol_expected);
+
+	/* A slot address used once by a store is folded into it; one used by anything else is made in a register. */
+	expect_function("folding", fold_ir, "k", fold_expected);
+}
+
+/* Checks lower narrow shapes: the other signed conditions on 8 and 16 bits, an unsigned one with a constant, signed constants in 16-bit divisions, and logical immediates at the width of the operand. */
+static void
+test_a64_lower_narrow_shapes(void)
+{
+	static const char *const compare_ir[] = {
+		"func $f global (i8 v1, i16 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.sle.i8 v1, 5",
+		"  v4 = icmp.sgt.i16 v2, -7",
+		"  v5 = icmp.sge.i8 v1, v1",
+		"  v6 = icmp.ule.i16 v2, 300",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const compare_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.4, %x1.4",
+		"0: B b1",
+		"1: SXTB v6.4, v0.4",
+		"1: CMP v6.4, $5",
+		"1: CSET v2.4, le",
+		"1: SXTH v7.4, v1.4",
+		"1: CMP v7.4, $-7",
+		"1: CSET v3.4, gt",
+		"1: SXTB v8.4, v0.4",
+		"1: SXTB v9.4, v0.4",
+		"1: CMP v8.4, v9.4",
+		"1: CSET v4.4, ge",
+		"1: UXTH v10.4, v1.4",
+		"1: CMP v10.4, $300",
+		"1: CSET v5.4, ls",
+		"1: MOV %x0.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const divide_ir[] = {
+		"func $f global (i16 v1) -> i16 {",
+		"b0:",
+		"  v2 = sdiv.i16 v1, -3",
+		"  v3 = urem.i16 v1, 65535",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const divide_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: SXTH v3.4, v0.4",
+		"1: MOVN v4.4, $2, $0",
+		"1: SDIV v1.4, v3.4, v4.4",
+		"1: UXTH v5.4, v0.4",
+		"1: MOVZ v6.4, $65535, $0",
+		"1: UDIV v7.4, v5.4, v6.4",
+		"1: MUL v8.4, v7.4, v6.4",
+		"1: SUB v2.4, v5.4, v8.4",
+		"1: MOV %x0.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const logical_ir[] = {
+		"func $f global (i64 v1, i32 v2) -> i64 {",
+		"b0:",
+		"  v3 = and.i64 v1, 0x1000000ff",
+		"  v4 = and.i32 v2, 0x80000001",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const logical_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.4, %x1.4",
+		"0: B b1",
+		"1: MOVZ v4.8, $255, $0",
+		"1: MOVK v4.8, $1, $32",
+		"1: AND v2.8, v0.8, v4.8",
+		"1: AND v3.4, v1.4, $2147483649",
+		"1: MOV %x0.8, v2.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	/* le, gt, ge and ls: the signed ones sign-extend to 32 bits, the unsigned one zero-extends; -7 and 300 are compared as the extension sees them. */
+	expect_function("narrow compares", compare_ir, "f", compare_expected);
+
+	/* -3 in 16 bits is 0xfffffffd after the sign extension (MOVN), 65535 is itself after a zero extension. */
+	expect_function("16-bit divides", divide_ir, "f", divide_expected);
+
+	/* 0x1000000ff is two runs in 64 bits though its low word is one; 0x80000001 is one rotated run in 32 bits though it is not in 64. */
+	expect_function("logical widths", logical_ir, "f", logical_expected);
 }
 
 /* Checks uses per class limit: no instruction of any lowered function reads more than two virtual registers of one class, and the counter does see three. */
@@ -2486,14 +3469,15 @@ test_a64_operand_info_every_opcode(void)
 	call_row.opcode = A64_BL;
 	call_row.shape = "SI";
 	build_instruction(&inst, &call_row);
-	inst.op[1] = cg_opd_imm((int64_t)(3 | (1 << 8) | (1 << 16) | ((int64_t)32 << 20)), 8);
+	inst.op[1] = cg_opd_imm((int64_t)(3 | (2 << 8) | (1 << 16) | ((int64_t)32 << 20)), 8);
 	ask_operand_info(&inst, &info);
 	CHECK_I64(info.is_call, 1);
 	CHECK_I64(info.is_terminator, 0);
 	CHECK_U64(list_length(info.implicit_uses), 4);
 	CHECK(list_has(info.implicit_uses, A64_X0));
 	CHECK(list_has(info.implicit_uses, A64_X1));
-	CHECK(list_has(info.implicit_uses, A64_V0));
+	CHECK(list_has(info.implicit_uses, A64_V1));
+	CHECK(!list_has(info.implicit_uses, A64_V0));
 	CHECK(list_has(info.implicit_uses, A64_X8));
 	CHECK_U64(list_length(info.implicit_defs), 6);
 	CHECK(list_has(info.implicit_defs, A64_X0));
@@ -2684,6 +3668,14 @@ main(void)
 	test_a64_lower_return_values();
 	test_a64_lower_call_results();
 	test_a64_lower_unary_and_constant_left();
+	test_a64_lower_switch_shapes();
+	test_a64_lower_block_sizes();
+	test_a64_lower_call_big_copy();
+	test_a64_lower_entry_stack_shapes();
+	test_a64_lower_vaarg_shapes();
+	test_a64_lower_vastart_zero_offsets();
+	test_a64_lower_address_shapes();
+	test_a64_lower_narrow_shapes();
 	test_a64_uses_per_class_limit();
 	test_a64_operand_info_every_opcode();
 	test_a64_successors();
