@@ -608,6 +608,72 @@ drv_xe_context_wait(
 }
 
 /*
+ * Waits up to timeout_ms until no job of a context runs.  Jobs end by
+ * their seqno, or with an error when the context fails or stops.
+ */
+int
+drv_xe_context_drain(
+	struct xe_context *context,
+	unsigned timeout_ms)
+{
+	struct drv_gpu_completion *finished[XE_CONTEXT_JOBS];
+	int errors[XE_CONTEXT_JOBS];
+	struct xe_submission *submission;
+	uint64_t observed;
+	uint64_t deadline;
+	unsigned count;
+	unsigned running;
+	unsigned index;
+	unsigned long enabled;
+	int error;
+
+	submission = &context->engine->gt->submission;
+	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+
+	/* Retires what finished and sleeps until the interrupt, a failure or the deadline. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	error = ETIMEDOUT;
+	for (;;) {
+		/* Retires every job whose seqno was written. */
+		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, 0);
+		if (count != 0U) {
+			spin_unlock_irqrestore(&submission->state_lock, enabled);
+			xe_context_finish(finished, errors, count);
+			enabled = spin_lock_irqsave(&submission->state_lock);
+		}
+
+		/* No job runs any more. */
+		running = 0U;
+		for (index = 0U; index < XE_CONTEXT_JOBS; index++) {
+			if (context->slots[index].state == XE_JOB_RUNNING)
+				running++;
+		}
+		if (running == 0U) {
+			error = 0;
+			break;
+		}
+
+		/* The deadline passed. */
+		if (sched_ticks() >= deadline)
+			break;
+
+		/* Sleeps, looking again at least every tick of the deadline. */
+		observed = waitq_sequence(&submission->state_queue);
+		(void)waitq_sleep(&submission->state_queue, &submission->state_lock, observed, deadline, 0U);
+	}
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	/* Jobs still run. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every job of the context finished. */
+	return 0;
+}
+
+/*
  * Retires the finished jobs of every context of an engine.
  */
 void

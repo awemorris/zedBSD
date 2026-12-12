@@ -1214,6 +1214,16 @@ drv_xe_context_wait(
 	unsigned timeout_ms);
 
 /*
+ * Waits up to timeout_ms until no job of a context runs, whether its
+ * jobs end by their seqno or by the context's failure.  Returns 0 or
+ * ETIMEDOUT (context.c).
+ */
+int
+drv_xe_context_drain(
+	struct xe_context *context,
+	unsigned timeout_ms);
+
+/*
  * Acts on an event the GuC sent about contexts, an engine or a TLB
  * invalidation (context.c).  Returns 1 when the event was one of those,
  * 0 otherwise.  Called by the receiver thread.

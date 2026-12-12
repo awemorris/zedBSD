@@ -147,7 +147,9 @@ static const struct xe_steering_range xe_steering_xe2_media_slice[] = {
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pat.c
  * (xe2_pat_table, xe2_pat_ats, the XE2_PAT() field positions, and
  * xe_pat_init_early(): index 2 for cached kernel memory, index 3 for
- * uncached).
+ * uncached).  Value referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c
+ * (the Xe2 features' cached_coherent entry: index 1 for the programs'
+ * memory the CPU sees cached).
  */
 static const uint32_t xe_pat_xe2[32] = {
 	0x00cU, 0x00eU, 0x00fU, 0x03cU, 0x032U, 0x03eU, 0x41cU, 0x033U,
@@ -584,7 +586,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 			xe_steering_xe2_graphics_node,
 			NULL
 		},
-		xe_pat_xe2, 32U, 0x00fU, 2U, 3U,
+		xe_pat_xe2, 32U, 0x00fU, 2U, 3U, 1U,
 		xe_mocs_xe2, 16U, 3U,
 		xe_guc_workarounds_xe2_graphics,
 		sizeof(xe_guc_workarounds_xe2_graphics) / sizeof(xe_guc_workarounds_xe2_graphics[0]),
@@ -600,7 +602,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
-		NULL, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
 		NULL, 0U,
 		NULL,
@@ -614,7 +616,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
-		NULL, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
 		NULL, 0U,
 		NULL,
@@ -628,7 +630,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
-		NULL, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
 		NULL, 0U,
 		NULL,

@@ -476,7 +476,8 @@ login. Drivers that count are amdrdna, i915, mali, nvrtx, powervr and xe.
 `hw.gpu.start`: the i915 driver on amd64 holds its devices when booted with
 `i915.start=manual`; the xe driver holds its devices when booted with
 `xe.start=manual`, and holds a device it has brought up without a display
-it can show the desktop on; the Raspberry Pi 5 driver holds the V3D engine
+it can show the desktop on, whose node (rendering only) a write publishes;
+the Raspberry Pi 5 driver holds the V3D engine
 and display when booted with `rpi5gpu.start=hold` (otherwise it starts at
 boot). A write
 must be one 8-byte value equal to 1; it fails with `EPERM` (not superuser),

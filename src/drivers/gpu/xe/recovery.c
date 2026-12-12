@@ -30,6 +30,7 @@
  */
 
 #include "xe.h"
+#include "session.h"
 #include "regs.h"
 #include <drivers/gpu/gpu.h>
 #include <kern/clock.h>
@@ -540,6 +541,7 @@ xe_recovery_reset_gt(
 		    XE_RECOVERY_BURST,
 		    XE_RECOVERY_BURST_MS);
 		drv_xe_device_fault(device, EIO);
+		drv_xe_node_report_failure(device, EIO);
 		return EIO;
 	}
 
@@ -574,6 +576,10 @@ xe_recovery_reset_gt(
 		kern_logf("xe: %s GT: reset failed: %d\n", gt->name, error);
 		drv_xe_guc_halt(gt);
 		drv_xe_device_fault(device, EIO);
+
+		/* A reset the device's own recovery ran tells the GPU framework; root's reset answers with its error. */
+		if (asked != 0U)
+			drv_xe_node_report_failure(device, EIO);
 		return error;
 	}
 
