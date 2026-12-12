@@ -2654,6 +2654,26 @@ test_lk_link_stages(void)
 	free_object(second);
 }
 
+/* Makes the bytes of an object file in bytes (which the caller frees). */
+static void
+write_object_bytes(
+	struct zc_obj *object,
+	struct zc_buf *bytes)
+{
+	struct zc_diag diag;
+	FILE *log;
+	int status;
+
+	/* The bytes of the object, as an object file. */
+	log = tmpfile();
+	CHECK(log != NULL);
+	zc_diag_init(&diag, "ld", log);
+	zc_buf_init(bytes);
+	status = zc_elf_write_rel(object, bytes, &diag);
+	CHECK_I64(status, 0);
+	fclose(log);
+}
+
 /* Writes an object to a file of the temporary directory; the path is put in path (at least 256 bytes). */
 static void
 write_object_file(
@@ -2661,21 +2681,12 @@ write_object_file(
 	struct zc_obj *object,
 	char *path)
 {
-	struct zc_diag diag;
 	struct zc_buf bytes;
 	const char *directory;
-	FILE *log;
 	FILE *file;
-	int status;
 
 	/* The bytes of the object, as an object file. */
-	log = tmpfile();
-	CHECK(log != NULL);
-	zc_diag_init(&diag, "ld", log);
-	zc_buf_init(&bytes);
-	status = zc_elf_write_rel(object, &bytes, &diag);
-	CHECK_I64(status, 0);
-	fclose(log);
+	write_object_bytes(object, &bytes);
 
 	/* The file. */
 	directory = getenv("TMPDIR");
@@ -2718,6 +2729,8 @@ read_output_kind(
 	*machine = (unsigned)zc_get_le(header + 18, 2);
 }
 
+static void write_archive_file(const char *path, const struct zc_buf *member);
+
 /* Runs the ld program's main in this process on object files and checks its exit status, the target it picked and the file it wrote. */
 static void
 test_ld_program_main(void)
@@ -2726,8 +2739,13 @@ test_ld_program_main(void)
 	const struct zc_target *targets[3];
 	char object_paths[3][256];
 	char output[256];
+	char message[TEXT_MAX];
+	char library_directory[256];
+	char library_path[300];
 	char *words[12];
 	const char *directory;
+	struct zc_obj *member;
+	struct zc_buf bytes;
 	unsigned type;
 	unsigned machine;
 	uint32_t code;
@@ -2874,6 +2892,41 @@ test_ld_program_main(void)
 	CHECK_I64(ld_program_main(3, words), 2);
 	read_output_kind(output, &type, &machine);
 	CHECK_U64(type, 0);
+
+	/* The messages for an unknown target or emulation, from the program itself. */
+	CHECK_I64(run_ld_text("--target=bogus a.o", message, sizeof(message)), 2);
+	CHECK(contains(message, "unknown target `bogus'"));
+	CHECK_I64(run_ld_text("-m bogus2 a.o", message, sizeof(message)), 2);
+	CHECK(contains(message, "unknown emulation `bogus2'"));
+	CHECK_I64(run_ld_text("-mbogus3 a.o", message, sizeof(message)), 2);
+	CHECK(contains(message, "unknown emulation `bogus3'"));
+
+	/* A library found by -L comes first among the inputs, an archive none of whose members is needed is read and left: the link succeeds. */
+	sprintf(library_directory, "%s/zcc-ldmain-lib-%lu", directory, (unsigned long)getpid());
+	CHECK_I64(mkdir(library_directory, 0700), 0);
+	sprintf(library_path, "%s/libempty.a", library_directory);
+	member = new_object();
+	code = add_section(member, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x50);
+	add_global(member, "libfunc", ZC_STT_FUNC, code, 0);
+	write_object_bytes(member, &bytes);
+	write_archive_file(library_path, &bytes);
+	zc_buf_free(&bytes);
+	free_object(member);
+	words[1] = "--target=x86_64";
+	words[2] = "-static";
+	words[3] = "-o";
+	words[4] = output;
+	words[5] = "-lempty";
+	words[6] = object_paths[0];
+	words[7] = "-L";
+	words[8] = library_directory;
+	status = ld_program_main(9, words);
+	CHECK_I64(status, 0);
+	read_output_kind(output, &type, &machine);
+	CHECK_U64(type, ZC_ET_EXEC);
+	remove(output);
+	remove(library_path);
+	remove(library_directory);
 
 	/* No words, or no input, is a usage error. */
 	CHECK_I64(ld_program_main(1, words), 2);
@@ -3119,6 +3172,21 @@ test_dynamic_layout(void)
 	CHECK_U64(address_of(&fixture, ".interp"), 0x190);
 	CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), 0x190);
 	CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 32, 8), 0);
+	stop(&fixture);
+	free_object(object);
+
+	/* The same sections in a static executable, whose base is not 0: the file offset of an empty section is its address less the base, 0x158 here (PHDR, LOAD R, LOAD R X, LOAD R W and the stack). */
+	object = new_object();
+	code = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+	add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x20);
+	add_global(object, "_start", ZC_STT_FUNC, code, 0);
+	start(&fixture, LK_OUTPUT_EXEC);
+	fixture.dynamic_parts = 2;
+	status = link_one(&fixture, object);
+	CHECK_I64(status, 0);
+	CHECK_U64(fixture.ctx.segments.count, 5);
+	CHECK_U64(address_of(&fixture, ".interp"), 0x400158);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), 0x158);
 	stop(&fixture);
 	free_object(object);
 }
