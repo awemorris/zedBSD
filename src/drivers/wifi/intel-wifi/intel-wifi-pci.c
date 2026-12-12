@@ -107,6 +107,13 @@
  * bitmaps).
  */
 #define IWIFI_PEER_SLOT 0U
+
+/*
+ * The listen interval, in beacon intervals, that the common WLAN layer's
+ * association request announces; the older images' interface command
+ * carries the same value.
+ */
+#define IWIFI_LISTEN_INTERVAL 1U
 #define IWIFI_ASSOC_CCK_ACK_RATES 0x0fU
 #define IWIFI_ASSOC_OFDM_ACK_RATES 0x15U
 #define IWIFI_CAPABILITY_SHORT_PREAMBLE 0x0020U
@@ -480,6 +487,8 @@ static int iwifi_pci_tx_sync_for_device(void *argument, const struct drv_dma_buf
 static int iwifi_pci_tx_write32(void *argument, uint32_t offset, uint32_t value);
 static uint64_t iwifi_pci_assoc_clock_us(void *argument);
 static int iwifi_pci_assoc_exchange(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
+static int iwifi_pci_assoc_queue_start(void *argument, uint8_t queue, uint16_t *ssn);
+static int iwifi_pci_assoc_queue_stop(void *argument, uint8_t queue);
 static const struct intel_wifi_fw_api *iwifi_pci_running_api(const struct iwifi_pci_controller *controller);
 static struct intel_wifi_command_transaction *iwifi_pci_running_commands(struct iwifi_pci_controller *controller);
 static const struct intel_wifi_protocol_alive *iwifi_pci_running_alive(const struct iwifi_pci_controller *controller);
@@ -638,7 +647,9 @@ static const struct intel_wifi_tx_ring_ops iwifi_tx_ring_ops = {
 /* What the association session calls back into this controller for. */
 static const struct intel_wifi_assoc_ops iwifi_assoc_ops = {
 	.clock_us = iwifi_pci_assoc_clock_us,
-	.exchange = iwifi_pci_assoc_exchange};
+	.exchange = iwifi_pci_assoc_exchange,
+	.queue_start = iwifi_pci_assoc_queue_start,
+	.queue_stop = iwifi_pci_assoc_queue_stop};
 
 /*
  * Registers the exact Intel Wi-Fi PCI transport driver.
@@ -5045,8 +5056,24 @@ iwifi_pci_assoc_exchange(
 		minimum = INTEL_WIFI_ASSOC_QUEUE_RESPONSE_SIZE;
 		maximum = INTEL_WIFI_ASSOC_QUEUE_RESPONSE_SIZE;
 	} else if (command->response_kind ==
+		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED &&
+		   command->step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
+		   command->step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST) {
+		/* An older image's answer that is not read: at most 16 bytes. */
+		maximum = INTEL_WIFI_ASSOC_RESPONSE_MAX;
+	} else if (command->response_kind ==
 		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED) {
 		maximum = INTEL_WIFI_ASSOC_IGNORED_RESPONSE_MAX;
+	} else if (command->response_kind ==
+		   INTEL_WIFI_ASSOC_RESPONSE_STATION) {
+		/* An older image's station answer: one status word. */
+		minimum = 4U;
+		maximum = 4U;
+	} else if (command->response_kind ==
+		   INTEL_WIFI_ASSOC_RESPONSE_TIME_EVENT) {
+		/* An older image's time event answer. */
+		minimum = INTEL_WIFI_ASSOC_LEGACY_TIME_ANSWER_SIZE;
+		maximum = INTEL_WIFI_ASSOC_LEGACY_TIME_ANSWER_SIZE;
 	}
 
 	/* A queue addition must be the one the transmit ring builds. */
@@ -5183,6 +5210,102 @@ iwifi_pci_assoc_exchange(
 	return INTEL_WIFI_ASSOC_OK;
 }
 
+/*
+ * Starts a first-generation transmit queue for the association session
+ * before the firmware is told to enable it, and names the firmware epoch and
+ * the connection whose frames the data transmit path takes.
+ */
+static int
+iwifi_pci_assoc_queue_start(
+	void *argument,
+	uint8_t queue,
+	uint16_t *ssn)
+{
+	struct iwifi_pci_controller *controller;
+	struct intel_wifi_trans_gen1 *gen1;
+	uint16_t start;
+	int result;
+
+	/* Refuses missing arguments and a transport of another generation. */
+	controller = argument;
+	if (controller == NULL || ssn == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL || controller->connection_generation == 0U)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Starts the queue at the sequence number asked for, or one after. */
+	start = 0U;
+	result = drv_intel_wifi_trans_gen1_txq_enable(gen1, queue, *ssn, &start);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		kern_logf("intel-wifi: transmit queue %u start failed "
+			   "result=%d\n",
+			   (unsigned)queue, result);
+		return INTEL_WIFI_ASSOC_IO;
+	}
+
+	/* Takes the connection's frames on the running epoch. */
+	result = drv_intel_wifi_trans_gen1_tx_bind(
+		gen1, controller->hardware_epoch,
+		controller->connection_generation);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Succeeded: the firmware sets the queue up from start. */
+	*ssn = start;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Stops a first-generation transmit queue for the association session's
+ * rollback, before the firmware is told to disable it.  The frames it still
+ * holds are dropped: their connection ends with the rollback, which also
+ * forgets their reports.  Once neither connection queue runs, the data
+ * transmit path takes no frame.
+ */
+static int
+iwifi_pci_assoc_queue_stop(
+	void *argument,
+	uint8_t queue)
+{
+	uint64_t cookies[INTEL_WIFI_GEN1_DATA_SLOTS];
+	struct iwifi_pci_controller *controller;
+	struct intel_wifi_trans_gen1 *gen1;
+	size_t count;
+	int result;
+
+	/* Refuses a missing controller and a transport of another generation. */
+	controller = argument;
+	if (controller == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Stops the queue and drops what it holds. */
+	count = 0U;
+	result = drv_intel_wifi_trans_gen1_txq_disable(
+		gen1, queue, cookies, INTEL_WIFI_GEN1_DATA_SLOTS, &count);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		kern_logf("intel-wifi: transmit queue %u stop failed "
+			   "result=%d\n",
+			   (unsigned)queue, result);
+		return INTEL_WIFI_ASSOC_IO;
+	}
+	if (count != 0U) {
+		kern_logf("intel-wifi: transmit queue %u stopped, %u frames "
+			   "dropped\n",
+			   (unsigned)queue, (unsigned)count);
+	}
+
+	/* The path takes no frame once neither connection queue runs. */
+	if (!drv_intel_wifi_tx_path_enabled(&controller->tx_path))
+		(void)drv_intel_wifi_trans_gen1_tx_bind(gen1, 0U, 0U);
+
+	/* Succeeded: the queue holds nothing more. */
+	return INTEL_WIFI_ASSOC_OK;
+}
+
 /* Maps the association session's results to errno values. */
 static int
 iwifi_pci_assoc_result_errno(
@@ -5309,6 +5432,7 @@ iwifi_pci_assoc_profile(
 	struct intel_wifi_bss_entry entry;
 	struct intel_wifi_tx_queue_config queue;
 	int present;
+	int legacy;
 	int result;
 
 	/*
@@ -5354,13 +5478,21 @@ iwifi_pci_assoc_profile(
 		return EIO;
 	kern_memset(&queue, 0, sizeof(queue));
 
-	/* Builds the management queue's addresses. */
-	result = drv_intel_wifi_tx_path_queue_add_build(
-		&controller->tx_path, IWIFI_PEER_SLOT,
-		INTEL_WIFI_TX_RING_MANAGEMENT_TID, &queue);
-	if (result != INTEL_WIFI_TX_RING_OK) {
-		result = iwifi_pci_tx_ring_result_errno(result);
-		return result;
+	/*
+	 * Builds the management queue's addresses; the older images' queues
+	 * belong to the host transport, which the session starts itself.
+	 */
+	legacy = 0;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT)
+		legacy = 1;
+	if (!legacy) {
+		result = drv_intel_wifi_tx_path_queue_add_build(
+			&controller->tx_path, IWIFI_PEER_SLOT,
+			INTEL_WIFI_TX_RING_MANAGEMENT_TID, &queue);
+		if (result != INTEL_WIFI_TX_RING_OK) {
+			result = iwifi_pci_tx_ring_result_errno(result);
+			return result;
+		}
 	}
 
 	/* Describes the addresses, the channel and the receive chains. */
@@ -5369,7 +5501,21 @@ iwifi_pci_assoc_profile(
 	kern_memcpy(profile->bssid, metadata.bssid, 6U);
 	profile->channel = metadata.channel;
 	profile->channel_width_mhz = INTEL_WIFI_ASSOC_CHANNEL_WIDTH_MHZ;
-	profile->rx_chain_mask = controller->runtime_start.nvm.rx_chain_mask;
+	if (legacy) {
+		/*
+		 * The older images also take the transmit chains and the
+		 * listen interval the association request announces; the
+		 * common WLAN layer announces one beacon interval.
+		 */
+		profile->rx_chain_mask =
+			controller->boot_split.nvm.nvm.rx_chain_mask;
+		profile->tx_chain_mask =
+			controller->boot_split.nvm.nvm.tx_chain_mask;
+		profile->listen_interval = IWIFI_LISTEN_INTERVAL;
+	} else {
+		profile->rx_chain_mask =
+			controller->runtime_start.nvm.rx_chain_mask;
+	}
 
 	/*
 	 * Preserve the mandatory 1 Mbps fallback bitmap used by the reference
@@ -8760,7 +8906,8 @@ iwifi_radio_management_transmit(
 
 /*
  * Runs the association stage of the session with the access point's answer,
- * then sets the multicast filter and the power configuration.
+ * then sets the multicast filter and the power configuration (an older
+ * image's stage sends both itself).
  */
 static int
 iwifi_radio_association_set(
@@ -8774,6 +8921,7 @@ iwifi_radio_association_set(
 	struct intel_wifi_assoc_update update;
 	uint64_t now;
 	uint64_t ticks;
+	int legacy;
 	int same;
 	int result;
 
@@ -8852,8 +9000,18 @@ iwifi_radio_association_set(
 				result = EIO;
 			}
 
+			/*
+			 * Sets the multicast filter and the power configuration;
+			 * an older image's association stage already sent both.
+			 */
+			legacy = 0;
+			if (controller->association.station_api ==
+			    INTEL_WIFI_STATION_API_LEGACY) {
+				legacy = 1;
+			}
+
 			/* Sets the multicast filter. */
-			if (result == 0) {
+			if (result == 0 && !legacy) {
 				/* Configures it and logs a failure. */
 				result = iwifi_pci_mcast_filter_configure(
 					controller, deadline);
@@ -8867,7 +9025,7 @@ iwifi_radio_association_set(
 			}
 
 			/* Sets the power configuration. */
-			if (result == 0) {
+			if (result == 0 && !legacy) {
 				/* Configures it and logs a failure. */
 				result = iwifi_pci_mac_power_configure(
 					controller, deadline);

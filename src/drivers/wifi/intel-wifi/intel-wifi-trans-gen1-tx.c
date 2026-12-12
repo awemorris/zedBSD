@@ -1552,22 +1552,32 @@ iwifi_gen1_path_release(
 	return iwifi_gen1_path_reset(state, dma_quiesced);
 }
 
-/* Tells whether a data queue runs. */
+/*
+ * Tells whether a queue the path's frames go on runs: the connection's data
+ * or management queue.  The auxiliary queue the firmware's first
+ * configuration starts carries no frame of the host and does not count.
+ */
 static int
 iwifi_gen1_path_enabled(
 	const void *state)
 {
+	static const unsigned queues[2] = {
+		INTEL_WIFI_TX_LEGACY_DATA_QUEUE,
+		INTEL_WIFI_TX_LEGACY_MANAGEMENT_QUEUE
+	};
 	const struct intel_wifi_trans_gen1 *gen1;
-	size_t data;
+	size_t index;
+	int data;
 
 	/* A missing path runs nothing. */
 	gen1 = state;
 	if (gen1 == NULL)
 		return 0;
 
-	/* Any running queue counts. */
-	for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++) {
-		if (gen1->data[data].active)
+	/* Either connection queue counts. */
+	for (index = 0U; index < 2U; index++) {
+		data = iwifi_gen1_data_queue(queues[index]);
+		if (data >= 0 && gen1->data[data].active)
 			return 1;
 	}
 	return 0;
