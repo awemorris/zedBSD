@@ -248,6 +248,8 @@ wlan_reorder_release_to(
 
 	/* Releases the run now at the head, which the host way never leaves held. */
 	reorder_release_run(buffer, output);
+
+	/* Times the next gap from the oldest frame still held. */
 	if (buffer->held_count != 0U)
 		reorder_wait_from_nearest(buffer);
 
@@ -292,6 +294,8 @@ wlan_reorder_timeout(
 	/* Releases everything held once the firmware has been silent for too long. */
 	if (buffer->kind == WLAN_REORDER_FIRMWARE_NEXT) {
 		deadline_ms = reorder_add_ms(buffer->head_wait_ms, WLAN_REORDER_FIRMWARE_GUARD_MS);
+
+		/* Waits until the silence limit has passed. */
 		if (now_ms < deadline_ms)
 			return 0;
 		reorder_release_all(buffer, output);
@@ -302,11 +306,15 @@ wlan_reorder_timeout(
 	/* Skips each head gap that has been open too long, releasing the run behind it. */
 	while (buffer->held_count != 0U) {
 		deadline_ms = reorder_add_ms(buffer->head_wait_ms, WLAN_REORDER_TIMEOUT_MS);
+
+		/* Waits until the gap has been open for its limit. */
 		if (now_ms < deadline_ms)
 			break;
 
 		/* Moves the head to the first frame held, which ends the gap. */
 		found = reorder_first_held(buffer, &first);
+
+		/* Stops when nothing is held any more. */
 		if (found == 0)
 			break;
 		buffer->head = first;
@@ -570,6 +578,8 @@ reorder_release_before(
 	for (offset = 0U; offset < count; offset++) {
 		sequence = reorder_add(buffer->head, offset);
 		index = (uint32_t)sequence % REORDER_SLOT_COUNT;
+
+		/* Releases the frame held at this number, if any. */
 		if (buffer->held[index] != 0U)
 			reorder_take(buffer, sequence, output);
 	}
@@ -613,6 +623,8 @@ reorder_release_all(
 	for (offset = 0U; offset < buffer->window; offset++) {
 		sequence = reorder_add(buffer->head, offset);
 		index = (uint32_t)sequence % REORDER_SLOT_COUNT;
+
+		/* Releases the frame held at this number, if any. */
 		if (buffer->held[index] != 0U) {
 			reorder_take(buffer, sequence, output);
 			last = sequence;
@@ -639,6 +651,8 @@ reorder_first_held(
 	for (offset = 0U; offset < buffer->window; offset++) {
 		candidate = reorder_add(buffer->head, offset);
 		index = (uint32_t)candidate % REORDER_SLOT_COUNT;
+
+		/* Releases the frame held at this number, if any. */
 		if (buffer->held[index] != 0U) {
 			*sequence = candidate;
 			return 1;

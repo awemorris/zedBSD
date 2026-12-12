@@ -186,10 +186,16 @@ wlan_ba_frame_build(
 	/* Refuses a field that does not fit the bits the format gives it. */
 	if (frame->tid > BA_TID_MAX)
 		return EINVAL;
+
+	/* Refuses a window that does not fit the 10 bits of the parameter set. */
 	if (frame->window > BA_WINDOW_FIELD_MAX)
 		return EINVAL;
+
+	/* Refuses a starting sequence outside the 12 bits. */
 	if (frame->start_sequence > BA_SEQUENCE_MAX)
 		return EINVAL;
+
+	/* Refuses an initiator that is not 0 or 1. */
 	if (frame->initiator > 1U)
 		return EINVAL;
 
@@ -214,8 +220,12 @@ wlan_ba_frame_build(
 	fields = output + BA_OFFSET_FIELDS;
 	parameters = (uint16_t)(((uint16_t)frame->tid << BA_PARAMETERS_TID_SHIFT) |
 				((uint16_t)frame->window << BA_PARAMETERS_WINDOW_SHIFT));
+
+	/* Marks A-MSDU permitted when the frame asks for it. */
 	if (frame->amsdu != 0U)
 		parameters = (uint16_t)(parameters | BA_PARAMETERS_AMSDU);
+
+	/* Marks the immediate policy when the frame asks for it. */
 	if (frame->immediate != 0U)
 		parameters = (uint16_t)(parameters | BA_PARAMETERS_IMMEDIATE);
 
@@ -235,6 +245,8 @@ wlan_ba_frame_build(
 	} else {
 		/* Writes the fields of a DELBA: its own parameter set and the reason. */
 		parameters = (uint16_t)((uint16_t)frame->tid << BA_DELBA_TID_SHIFT);
+
+		/* Marks the initiator bit when the DELBA comes from the originator. */
 		if (frame->initiator != 0U)
 			parameters = (uint16_t)(parameters | BA_DELBA_INITIATOR);
 		ba_put_le16(fields + BA_DELBA_PARAMETERS, parameters);
@@ -498,6 +510,8 @@ wlan_ba_rx_event(
 		error = ba_rx_report(session, event, actions);
 		break;
 	case WLAN_BA_EVENT_FRAME:
+
+		/* Routes a frame event by the kind of frame. */
 		if (event->frame.kind == WLAN_BA_FRAME_ADDBA_REQUEST) {
 			error = ba_rx_request(session, event, actions);
 		} else if (event->frame.kind == WLAN_BA_FRAME_DELBA) {
@@ -671,14 +685,19 @@ ba_tx_report(
 
 	/* Takes the report of a prepare request. */
 	if (session->state == WLAN_BA_TX_DRAINING) {
+		/* Takes the driver's answer to the prepare request. */
 		if (event->report == WLAN_BA_FAILED) {
 			/* Stops the attempt the driver could not prepare. */
 			actions->flags = WLAN_BA_DO_TX_STOP;
 			ba_tx_fail(session, event->now_ms);
 			return 0;
 		}
+
+		/* Refuses any answer other than PREPARED while draining. */
 		if (event->report != WLAN_BA_PREPARED)
 			return EINVAL;
+
+		/* Refuses a starting sequence outside the 12 bits. */
 		if (event->sequence > BA_SEQUENCE_MAX)
 			return EINVAL;
 
@@ -709,12 +728,15 @@ ba_tx_report(
 
 	/* Takes the report of an operational request. */
 	if (session->state == WLAN_BA_TX_CONFIGURING) {
+		/* Takes the driver's answer to the operational request. */
 		if (event->report == WLAN_BA_FAILED) {
 			/* Stops the attempt the driver could not configure. */
 			actions->flags = WLAN_BA_DO_TX_STOP;
 			ba_tx_fail(session, event->now_ms);
 			return 0;
 		}
+
+		/* Refuses any answer other than OPERATIONAL while configuring. */
 		if (event->report != WLAN_BA_OPERATIONAL)
 			return EINVAL;
 
@@ -751,8 +773,11 @@ ba_tx_frame(
 
 	/* Takes the answer to the ADDBA Request. */
 	if (frame->kind == WLAN_BA_FRAME_ADDBA_RESPONSE) {
+		/* Refuses an answer when no request is waiting. */
 		if (session->state != WLAN_BA_TX_WAIT_RESPONSE)
 			return EINVAL;
+
+		/* Refuses an answer to another request, told by its dialog token. */
 		if (frame->dialog_token != session->dialog_token)
 			return EINVAL;
 
@@ -763,10 +788,14 @@ ba_tx_frame(
 			return 0;
 		}
 
-		/* Takes the smaller of the radio's and the access point's window; 0 means the largest. */
+		/* Starts from the window the access point answered with. */
 		window = frame->window;
+
+		/* Takes a window of 0 as the largest. */
 		if (window == 0U)
 			window = (uint16_t)WLAN_BA_WINDOW_MAX;
+
+		/* Limits the window to the largest a session may have. */
 		if (window > WLAN_BA_WINDOW_MAX)
 			window = (uint16_t)WLAN_BA_WINDOW_MAX;
 
@@ -783,8 +812,11 @@ ba_tx_frame(
 
 	/* Takes a DELBA that the access point, as recipient, sent for this session. */
 	if (frame->kind == WLAN_BA_FRAME_DELBA) {
+		/* Refuses a DELBA meant for the other direction. */
 		if (frame->initiator != 0U)
 			return EINVAL;
+
+		/* Refuses a DELBA in a state that has no session. */
 		if (session->state != WLAN_BA_TX_WAIT_RESPONSE &&
 		    session->state != WLAN_BA_TX_CONFIGURING &&
 		    session->state != WLAN_BA_TX_OPERATIONAL)
@@ -812,6 +844,8 @@ ba_tx_timer(
 	/* Does nothing when no wait is running or its end is still ahead. */
 	if (session->deadline_ms == 0U)
 		return 0;
+
+	/* Does nothing before the end of the wait. */
 	if (event->now_ms < session->deadline_ms)
 		return 0;
 
@@ -851,7 +885,16 @@ ba_tx_end(
 	session->state = (uint8_t)WLAN_BA_TX_IDLE;
 }
 
-/* Gives the window of a receive session: the request's (0 is the largest), the radio's and 64 at most. */
+/*
+ * Gives the window of a receive session.
+ *
+ * A request of 0 leaves the choice to this side, so it takes the largest
+ * window; the result is never above the radio's limit or 64.
+ *
+ * Procedure referenced: Linux 7.2 net/mac80211/agg-rx.c
+ * (__ieee80211_start_rx_ba_session): a buffer size of 0 is taken as the
+ * largest the station supports, then limited to what the hardware accepts.
+ */
 static uint16_t
 ba_rx_window(
 	uint16_t requested,
@@ -955,7 +998,12 @@ ba_rx_request(
 	if (request->tid != session->tid)
 		return EINVAL;
 
-	/* Declines when the radio has no room for a window at all. */
+	/*
+	 * Declines only when the radio itself supports no receive window (its
+	 * limit is 0).  A requested buffer size of 0 is not a refusal: it means
+	 * the originator has no preference, and the recipient picks its own
+	 * largest window.
+	 */
 	window = ba_rx_window(request->window, session->window_max);
 	if (window == 0U) {
 		ba_rx_respond(request, WLAN_BA_STATUS_REQUEST_DECLINED, request->window, request->tid, actions);
@@ -994,6 +1042,8 @@ ba_rx_delba(
 	/* Refuses a DELBA for another TID or one the access point sent as recipient. */
 	if (event->frame.tid != session->tid)
 		return EINVAL;
+
+	/* Refuses a DELBA the access point sent as the recipient. */
 	if (event->frame.initiator != 1U)
 		return EINVAL;
 
@@ -1055,8 +1105,12 @@ ba_rx_timer(
 	/* Does nothing unless a start is waiting past its deadline. */
 	if (session->state != WLAN_BA_RX_STARTING)
 		return 0;
+
+	/* Does nothing when no wait is running. */
 	if (session->deadline_ms == 0U)
 		return 0;
+
+	/* Does nothing before the end of the wait. */
 	if (event->now_ms < session->deadline_ms)
 		return 0;
 
