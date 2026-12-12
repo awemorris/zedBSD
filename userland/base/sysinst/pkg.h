@@ -6,9 +6,9 @@
  */
 
 /*
- * The package tool's shared declarations.
+ * The package commands' shared declarations.
  *
- * pkg installs a package (a gzip-compressed ustar archive whose first
+ * sysinst installs a package (a gzip-compressed ustar archive whose first
  * members are +META and +MANIFEST), removes it again, and answers questions
  * about what is installed.  Each installed package has a record under
  * ROOT/var/pkg/db/NAME/ (db.c): its +META, its +MANIFEST, +DIRS (the
@@ -26,8 +26,8 @@
  * (0 for success); the callers only pass the value on.
  */
 
-#ifndef USERLAND_BASE_PKG_PKG_H
-#define USERLAND_BASE_PKG_PKG_H
+#ifndef USERLAND_BASE_SYSINST_PKG_H
+#define USERLAND_BASE_SYSINST_PKG_H
 
 #include <stddef.h>
 #include <stdint.h>

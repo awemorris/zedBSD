@@ -18,7 +18,7 @@
  * separate checksum of the INDEX.
  *
  * Downloads are made by the fetch program, run as a child process with
- * posix_spawn and the arguments "-q -o FILE URL"; pkg does not speak
+ * posix_spawn and the arguments "-q -o FILE URL"; sysinst does not speak
  * HTTP or TLS itself.  A download goes to a ".part" or ".tmp" name in the
  * cache, ROOT/var/pkg/cache/ARCH/, and is renamed to its name only when it
  * is whole and checked, so the cache never holds a half-made file under a

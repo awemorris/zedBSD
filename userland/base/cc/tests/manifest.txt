@@ -55,6 +55,7 @@ fe/fe_stmt.c
 fe/fe_tok.c
 fe/fe_type.c
 i386/i386.h
+i386/i386_reloc.c
 ir/ir.h
 ir/ir_core.c
 ir/ir_interp.c
@@ -91,6 +92,7 @@ lib/zc_str.c
 lib/zc_target.c
 lib/zc_target.h
 lib/zc_vec.c
+ppc/ppc.h
 riscv64/rv.h
 riscv64/rv_abi.c
 riscv64/rv_emit.c
@@ -281,6 +283,7 @@ tests/unit/test_fe_sema.c
 tests/unit/test_fe_tok.c
 tests/unit/test_fe_type.c
 tests/unit/test_gen_expr.c
+tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c
 tests/unit/test_ir_opt.c

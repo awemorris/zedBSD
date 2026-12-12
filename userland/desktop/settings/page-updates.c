@@ -6,9 +6,11 @@
  */
 
 /*
- * The Updates page (SE_PAGE_UPDATES): shows the installed base-system
- * version, checks for newer releases via sysinst-list, and installs
- * updates via sysinst-upgrade.
+ * The Updates page (SE_PAGE_UPDATES): shows the installed system version,
+ * checks for newer releases and package versions with "sysinst list -u" (an
+ * ordinary process: it needs no administrator), and installs updates with
+ * the sysinst-upgrade action, which runs "sysinst upgrade" as an
+ * administrator.  What the two print is read in updates-check.c.
  */
 
 #include "settings.h"
@@ -21,6 +23,17 @@
 #define UPDATES_CHECK		1
 #define UPDATES_INSTALL		2
 #define UPDATES_REBOOT		3
+
+/* The exit status "sysinst upgrade" ends with when it put a kernel or a root file system down and a later step failed. */
+#define UPDATES_EXIT_PARTIAL	3
+
+static void updates_read_version(struct se_updates *u);
+static void updates_ensure_loaded(struct se_app *app);
+static void updates_start_action(struct se_app *app, const char *action, unsigned kind);
+static void updates_handle_list_line(struct se_updates *u, const char *line);
+static void updates_handle_upgrade_line(struct se_updates *u, const char *line);
+static void updates_finish_check(struct se_updates *u, unsigned exit_kind, int exit_code);
+static void updates_finish_upgrade(struct se_updates *u, unsigned exit_kind, int exit_code);
 
 static void
 updates_read_version(struct se_updates *u)
@@ -60,7 +73,7 @@ updates_ensure_loaded(struct se_app *app)
 static void
 updates_start_action(struct se_app *app, const char *action, unsigned kind)
 {
-	const char *const list_argv[] = { "/sbin/sysinst", "list-upgrade", NULL };
+	const char *const list_argv[] = { "/sbin/sysinst", "list", "-u", NULL };
 	const char *const upgrade_argv[] = { "upgrade", NULL };
 	struct se_updates *u = &app->updates;
 	int err;
@@ -99,6 +112,8 @@ updates_start_action(struct se_app *app, const char *action, unsigned kind)
 	u->available[0] = '\0';
 	u->error_line[0] = '\0';
 	u->reboot_required = 0;
+	u->warned = 0;
+	se_check_reset(&u->check);
 	if (kind == 1U) {
 		u->state = SE_UPDATES_CHECKING;
 		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Checking for updates..."));
@@ -112,41 +127,155 @@ updates_start_action(struct se_app *app, const char *action, unsigned kind)
 static void
 updates_handle_list_line(struct se_updates *u, const char *line)
 {
-	char pkg[64];
-	char cur[64];
-	char next[64];
-
-	if (sscanf(line, "%63s\t%63s\t%63s", pkg, cur, next) == 3 &&
-	    strcmp(pkg, "base-system") == 0) {
-		if (strcmp(next, "up") == 0) {
-			u->state = SE_UPDATES_UP_TO_DATE;
-			snprintf(u->status, sizeof(u->status), "%s", kl_tr("System is up to date."));
-		} else {
-			u->state = SE_UPDATES_AVAILABLE;
-			snprintf(u->available, sizeof(u->available), "%s", next);
-			kl_tr_format(u->status, sizeof(u->status), kl_tr("Update available: {1}"), next, (const char *)NULL);
-		}
-	}
+	/* The row is kept; what it comes to is told when the command has ended. */
+	se_check_line(&u->check, line);
 }
 
 static void
 updates_handle_upgrade_line(struct se_updates *u, const char *line)
 {
-	if (strncmp(line, "STEP ", 5) == 0) {
-		if (strcmp(line + 5, "checking") == 0)
-			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Checking release..."));
-		else if (strncmp(line + 5, "downloading ", 12) == 0)
-			kl_tr_format(u->status, sizeof(u->status), kl_tr("Downloading {1}..."), line + 17, (const char *)NULL);
-		else if (strcmp(line + 5, "staging") == 0)
-			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Staging update..."));
-		else if (strcmp(line + 5, "applying") == 0)
-			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Applying update..."));
-		else
-			snprintf(u->status, sizeof(u->status), "%s", line + 5);
-	} else if (strcmp(line, "DONE up-to-date") == 0) {
+	const char *argument;
+	unsigned kind;
+
+	/* Tells what the line says. */
+	argument = "";
+	kind = se_upgrade_line(line, &argument);
+
+	/* Shows the step, or notes how the run ended. */
+	switch (kind) {
+	case SE_LINE_UPDATE:
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Checking release..."));
+		break;
+	case SE_LINE_DOWNLOAD:
+		kl_tr_format(u->status, sizeof(u->status), kl_tr("Downloading {1}..."), argument, (const char *)NULL);
+		break;
+	case SE_LINE_STAGING:
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Staging update..."));
+		break;
+	case SE_LINE_APPLYING:
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Applying update..."));
+		break;
+	case SE_LINE_KERNEL:
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Installing kernel..."));
+		break;
+	case SE_LINE_PRUNING:
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Removing old files..."));
+		break;
+	case SE_LINE_DEFAULTS:
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Installing default packages..."));
+		break;
+	case SE_LINE_PACKAGES:
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Updating packages..."));
+		break;
+	case SE_LINE_STEP_OTHER:
+		snprintf(u->status, sizeof(u->status), "%s", argument);
+		break;
+	case SE_LINE_WARN:
+		/* A step failed and the run goes on; the warning is what the page shows as the details. */
+		snprintf(u->error_line, sizeof(u->error_line), "%s", argument);
+		u->warned = 1;
+		break;
+	case SE_LINE_DONE_CURRENT:
 		u->state = SE_UPDATES_UP_TO_DATE;
 		snprintf(u->status, sizeof(u->status), "%s", kl_tr("System is up to date."));
-	} else if (strcmp(line, "DONE reboot-required") == 0) {
+		break;
+	case SE_LINE_DONE_UPGRADED:
+		/* Only packages changed: nothing has to be restarted. */
+		u->state = SE_UPDATES_DONE;
+		u->reboot_required = 0;
+		updates_read_version(u);
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Updated."));
+		break;
+	case SE_LINE_DONE_REBOOT:
+		u->state = SE_UPDATES_DONE;
+		u->reboot_required = 1;
+		updates_read_version(u);
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed. Restart to finish."));
+		break;
+	default:
+		break;
+	}
+}
+
+static void
+updates_finish_check(struct se_updates *u, unsigned exit_kind, int exit_code)
+{
+	char tag[SE_CHECK_TEXT];
+	char number[16];
+	char packages_text[64];
+	char summary[160];
+	unsigned packages;
+	unsigned result;
+
+	/* A check that failed, or that could not tell, is not an answer about the updates. */
+	if (exit_kind != KL_PROCESS_EXITED || exit_code != 0) {
+		u->state = SE_UPDATES_ERROR;
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Could not check for updates."));
+		return;
+	}
+	result = se_check_result(&u->check, tag, sizeof(tag), &packages);
+	if (result == SE_CHECK_UNKNOWN) {
+		u->state = SE_UPDATES_ERROR;
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Could not check for updates."));
+		return;
+	}
+
+	/* Nothing is newer. */
+	if (result == SE_CHECK_CURRENT) {
+		u->state = SE_UPDATES_UP_TO_DATE;
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("System is up to date."));
+		return;
+	}
+
+	/* How many packages, in words. */
+	packages_text[0] = '\0';
+	if (packages != 0U) {
+		snprintf(number, sizeof(number), "%u", packages);
+		kl_tr_format(packages_text, sizeof(packages_text), kl_trn("{1} package", "{1} packages", (unsigned long)packages), number, (const char *)NULL);
+	}
+
+	/* What is to be installed: the release, the packages, or both. */
+	if (tag[0] != '\0' && packages != 0U)
+		kl_tr_format(summary, sizeof(summary), kl_tr("{1} and {2}"), tag, packages_text, (const char *)NULL);
+	else if (tag[0] != '\0')
+		snprintf(summary, sizeof(summary), "%s", tag);
+	else
+		snprintf(summary, sizeof(summary), "%s", packages_text);
+
+	/* The page offers the update. */
+	u->state = SE_UPDATES_AVAILABLE;
+	snprintf(u->available, sizeof(u->available), "%s", summary);
+	kl_tr_format(u->status, sizeof(u->status), kl_tr("Update available: {1}"), summary, (const char *)NULL);
+}
+
+static void
+updates_finish_upgrade(struct se_updates *u, unsigned exit_kind, int exit_code)
+{
+	/* An update that was cancelled or killed. */
+	if (exit_kind != KL_PROCESS_EXITED) {
+		u->state = SE_UPDATES_ERROR;
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update action was cancelled or failed."));
+		return;
+	}
+
+	/* A kernel or a root file system was put down and a later step failed: it takes a restart, with the warnings shown. */
+	if (exit_code == UPDATES_EXIT_PARTIAL) {
+		u->state = SE_UPDATES_DONE;
+		u->reboot_required = 1;
+		updates_read_version(u);
+		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed with warnings. Restart to finish."));
+		return;
+	}
+
+	/* Any other failure. */
+	if (exit_code != 0) {
+		u->state = SE_UPDATES_ERROR;
+		snprintf(u->status, sizeof(u->status), "%s (%d)", kl_tr("Update action failed."), exit_code);
+		return;
+	}
+
+	/* Ended without a line that says how: the system was changed and has to be restarted. */
+	if (u->state == SE_UPDATES_UPGRADING) {
 		u->state = SE_UPDATES_DONE;
 		u->reboot_required = 1;
 		updates_read_version(u);
@@ -180,7 +309,8 @@ se_updates_process_event(
 
 	if ((ready & KL_PROCESS_READY_ERROR) != 0U) {
 		while (kl_process_read_line(process, KL_PROCESS_ERROR, line, sizeof(line)) != 0) {
-			if (line[0] != '\0')
+			/* A warning of the update stays as the details over what the command says on its error output. */
+			if (line[0] != '\0' && !u->warned)
 				snprintf(u->error_line, sizeof(u->error_line), "%s", line);
 			app->dirty = 1;
 		}
@@ -188,21 +318,10 @@ se_updates_process_event(
 
 	if ((ready & KL_PROCESS_READY_EXIT) != 0U) {
 		exit_kind = kl_process_exit(process, &exit_code);
-		if (exit_kind != KL_PROCESS_EXITED || exit_code != 0) {
-			u->state = SE_UPDATES_ERROR;
-			if (exit_kind != KL_PROCESS_EXITED)
-				snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update action was cancelled or failed."));
-			else
-				snprintf(u->status, sizeof(u->status), "%s (%d)", kl_tr("Update action failed."), exit_code);
-		} else if (u->proc_kind == 1U && u->state == SE_UPDATES_CHECKING) {
-			u->state = SE_UPDATES_UP_TO_DATE;
-			snprintf(u->status, sizeof(u->status), "%s", kl_tr("System is up to date."));
-		} else if (u->proc_kind == 2U && u->state == SE_UPDATES_UPGRADING) {
-			u->state = SE_UPDATES_DONE;
-			u->reboot_required = 1;
-			updates_read_version(u);
-			snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed. Restart to finish."));
-		}
+		if (u->proc_kind == 1U)
+			updates_finish_check(u, exit_kind, exit_code);
+		else
+			updates_finish_upgrade(u, exit_kind, exit_code);
 		kl_process_close(u->proc);
 		u->proc = NULL;
 		u->proc_kind = 0U;
@@ -242,13 +361,15 @@ se_updates_draw(
 
 	updates_ensure_loaded(app);
 
-	rows = (u->state == SE_UPDATES_ERROR && u->error_line[0] != '\0') ? 4 : 3;
+	rows = 3;
+	if (u->error_line[0] != '\0' && (u->state == SE_UPDATES_ERROR || (u->state == SE_UPDATES_DONE && u->warned)))
+		rows = 4;
 	height = se_card_height(rows, 1) + 50;
 
 	y = se_card_begin(app, canvas, x, top, width, height,
 	    kl_tr("System Update"),
-	    kl_tr("Check for and install base-system updates."));
-	y = se_row_value(app, canvas, x, y, width, kl_tr("Package"), "base-system", 0);
+	    kl_tr("Check for and install system and package updates."));
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Package"), "zedBSD", 0);
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Installed"), u->current, 0);
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Status"), u->status, rows == 3);
 	if (rows == 4)
