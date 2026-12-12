@@ -870,7 +870,9 @@ static const struct dec_vector reject_vectors[] = {
 	{ "66 F7 FB", NULL, "66 F7 /7 IDIV r/m16: the 16-bit form is outside the list" },
 	{ "66 8D 45 08", NULL, "66 8D /r LEA r16,m: the 16-bit destination is outside the list" },
 	{ "66 0F 44 C3", NULL, "66 0F 44 CMOVE r16,r/m16: the 16-bit conditional move is outside the list" },
-	{ "66 0F 4F C3", NULL, "66 0F 4F CMOVG r16,r/m16" }
+	{ "66 0F 4F C3", NULL, "66 0F 4F CMOVG r16,r/m16" },
+	{ "65 8D 00", NULL, "LEA with a segment override: the address is not used to reach memory, so the override has no meaning and the form is outside the list" },
+	{ "8D C0", NULL, "LEA with a register in ModRM (11:000:000) has no address" }
 };
 
 /*
@@ -1101,8 +1103,11 @@ static const struct alt_pattern alt_patterns[] = {
  * Values referenced: [SDM2] JMP, CALL and Jcc (the displacement is added to the address of the next instruction modulo 2^32).
  */
 static const struct alt_vector wrap_vectors[] = {
+	{ "E9 FB FF FF 7F", "jmp\t.-2147483648", "E9 FB FF FF 7F", "5 + 7FFFFFFB = 80000000: the lowest signed 32-bit target" },
+	{ "E9 FF FF FF 7F", "jmp\t.-2147483644", "E9 FF FF FF 7F", "5 + 7FFFFFFF = 80000004: wraps to -2147483644" },
 	{ "E8 00 00 00 80", "call\t.-2147483643", "E8 00 00 00 80", "5 + 80000000 = 80000005: wraps to -2147483643" },
 	{ "E8 FA FF FF 7F", "call\t.+2147483647", "E8 FA FF FF 7F", "5 + 7FFFFFFA = 7FFFFFFF: the highest signed 32-bit target" },
+	{ "0F 85 FF FF FF 7F", "jne\t.-2147483643", "0F 85 FF FF FF 7F", "6 + 7FFFFFFF = 80000005: wraps to -2147483643" },
 	{ "0F 85 00 00 00 80", "jne\t.-2147483642", "0F 85 00 00 00 80", "6 + 80000000 = 80000006: wraps to -2147483642" },
 	{ "E9 00 00 00 00", "jmp\t.+5", "E9 00 00 00 00", "the next instruction" },
 	{ "E9 FB FF FF FF", "jmp\t.+0", "E9 FB FF FF FF", "the instruction itself" }
@@ -1919,7 +1924,7 @@ rt_operand(
 		operand.st_index = rt_below(8);
 		return operand;
 	case RK_REL:
-		/* A target near the instruction, within a few pages, or anywhere a 32-bit displacement reaches (a displacement of 32 bits from an instruction of 5 or 6 bytes). */
+		/* A target near the instruction, within a few pages, or anywhere in the 32-bit address space (the ends wrap around). */
 		draw = rt_below(10);
 		if (draw < 4)
 			value = (int64_t)rt_below(500) - 200;
@@ -1927,8 +1932,6 @@ rt_operand(
 			value = (int64_t)rt_below(140000) - 70000;
 		else
 			value = rt_random_value(32);
-		if (value < -2147483640)
-			value = -2147483640;
 		memset(&operand, 0, sizeof(operand));
 		operand.kind = I386_OPD_TARGET;
 		operand.scale = 1;
