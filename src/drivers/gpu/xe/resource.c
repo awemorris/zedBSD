@@ -654,6 +654,39 @@ xe_share_import(
 }
 
 /*
+ * Adds a holder of the pages an object stores: the object's own, or its
+ * owner's when it is an alias.  Reports the owner.
+ */
+struct xe_user_object *
+drv_xe_user_object_hold(
+	struct xe_user_object *object)
+{
+	struct xe_user_object *owner;
+
+	/* The pages' owner: the object, or the owner of the alias it is. */
+	owner = object;
+	if (object->alias_of != NULL)
+		owner = object->alias_of;
+
+	/* One more holder of the owner's pages. */
+	xe_object_hold(owner);
+
+	/* Succeeded: the pages stay until the let-go. */
+	return owner;
+}
+
+/*
+ * Lets one holder of an owner's pages go; the last gives them back.
+ */
+void
+drv_xe_user_object_let_go(
+	struct xe_user_object *owner)
+{
+	/* One holder fewer. */
+	xe_object_let_go(owner);
+}
+
+/*
  * Adds a holder of an owner's pages.  The caller is a holder already (the
  * owner before its destroy, or an export the framework keeps), so the
  * count is above zero.

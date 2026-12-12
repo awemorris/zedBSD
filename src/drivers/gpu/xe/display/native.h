@@ -1,0 +1,196 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The native display of an xe node (native.c): the firmware's panel
+ * taken over and its plane flipped by the driver.
+ *
+ * The boot framebuffer display (bootfb.c) owns the node's display
+ * operations.  When the display version is driven natively and what the
+ * firmware left can be taken over, it hands its presentations, waits and
+ * refresh boundaries to this file, which flips the firmware's plane to
+ * frames of its own: no copy into the firmware's framebuffer, no tearing,
+ * and real refresh boundaries.  When a flip fails the presentations go
+ * back to the copies for the rest of the boot.
+ */
+
+#ifndef DRIVERS_GPU_XE_DISPLAY_NATIVE_H
+#define DRIVERS_GPU_XE_DISPLAY_NATIVE_H
+
+#include <stdint.h>
+
+struct gpu_display_present;
+struct xe_bootfb_layout;
+struct xe_device;
+struct xe_user_object;
+
+/* What a firmware's plane must be for the driver to take it over (drv_xe_native_check()). */
+#define XE_NATIVE_TAKEN			0
+#define XE_NATIVE_NO_PIPE		1
+#define XE_NATIVE_PIPE_OFF		2
+#define XE_NATIVE_PLANE_OFF		3
+#define XE_NATIVE_PLANE_FORMAT		4
+#define XE_NATIVE_PLANE_TILED		5
+#define XE_NATIVE_PLANE_ROTATED		6
+#define XE_NATIVE_PLANE_ASYNC		7
+#define XE_NATIVE_PLANE_OFFSET		8
+#define XE_NATIVE_PLANE_SIZE		9
+#define XE_NATIVE_FRAMEBUFFER		10
+#define XE_NATIVE_SELF_REFRESH		11
+#define XE_NATIVE_STRIDE		12
+
+/*
+ * The registers of the firmware's pipe and plane, as read before the
+ * driver writes any: what drv_xe_native_check() decides on.
+ */
+struct xe_native_firmware {
+	unsigned pipe;
+	uint32_t transcoder;
+	uint32_t ddi;
+	uint32_t source;
+	uint32_t control;
+	uint32_t stride;
+	uint32_t position;
+	uint32_t size;
+	uint32_t surface;
+	uint32_t offset;
+	uint32_t psr1;
+	uint32_t psr2;
+	uint32_t dp2;
+	uint32_t horizontal;
+	uint32_t vertical;
+};
+
+/*
+ * ==== The device (bootfb.c and device.c call these) ====
+ */
+
+/*
+ * Takes the firmware's display over when the display version is driven
+ * natively: reads what the firmware left, starts the display engine's
+ * power and its DMC, measures the refresh, and makes the two buffers.
+ * Returns 0 with the native display ready, or the reason the copies stay.
+ */
+int
+drv_xe_native_init(
+	struct xe_device *device,
+	const struct xe_bootfb_layout *layout);
+
+/* Reports nonzero while the native display flips the presentations. */
+int
+drv_xe_native_ready(
+	const struct xe_device *device);
+
+/* Reports the refresh the panel runs at, in millihertz. */
+uint32_t
+drv_xe_native_refresh_millihz(
+	const struct xe_device *device);
+
+/* Starts a lease: both buffers are cleared. */
+void
+drv_xe_native_lease_start(
+	struct xe_device *device);
+
+/*
+ * Shows a frame by flipping the plane (the caller holds the display's
+ * lease lock).  Returns 0 once the flip is armed (and, for a frame
+ * scanned out where it lies, latched), or EIO when the flips failed and
+ * the caller copies instead.
+ */
+int
+drv_xe_native_present(
+	struct xe_device *device,
+	struct xe_user_object *frame,
+	const struct gpu_display_present *request);
+
+/*
+ * Waits until the newest flip has latched, for at most timeout_ns.
+ * Returns 0 with the tick it was seen latched at, ETIMEDOUT, or EIO when
+ * the flips failed.
+ */
+int
+drv_xe_native_wait(
+	struct xe_device *device,
+	uint64_t timeout_ns,
+	uint64_t *latched_tick);
+
+/*
+ * Ends a lease: the plane goes back to the firmware's framebuffer, so the
+ * text console is on the screen again, and every frame scanned out where
+ * it lay is given back.
+ */
+void
+drv_xe_native_lease_end(
+	struct xe_device *device);
+
+/*
+ * Reports the panel's refresh boundaries: the frame count, waiting for one
+ * above cursor (nonzero) for at most timeout_ns.  Returns 0, ETIMEDOUT,
+ * or EIO when the flips failed.
+ */
+int
+drv_xe_native_refresh(
+	struct xe_device *device,
+	uint64_t cursor,
+	uint64_t timeout_ns,
+	uint64_t *sequence);
+
+/* Gives the display back to the firmware's framebuffer and frees everything; nothing may use it any more. */
+void
+drv_xe_native_fini(
+	struct xe_device *device);
+
+/*
+ * ==== The arithmetic (host-tested) ====
+ */
+
+/*
+ * Decides whether the firmware's pipe and plane can be taken over for a
+ * framebuffer of the given extent at the given GGTT address.  Returns
+ * XE_NATIVE_TAKEN or the reason.
+ */
+int
+drv_xe_native_check(
+	const struct xe_native_firmware *firmware,
+	uint32_t width,
+	uint32_t height,
+	uint64_t ggtt_address);
+
+/* Reports the plane's stride field for a stride in bytes, linear or in Tile4 (0 for one the plane cannot take). */
+uint32_t
+drv_xe_native_stride_field(
+	uint32_t stride_bytes,
+	int tile4);
+
+/*
+ * Reports nonzero when a frame can be scanned out where it lies: linear,
+ * at least the plane's extent, its rows a whole number of 64-byte units
+ * the plane can take, starting on a page, every row inside its object.
+ */
+int
+drv_xe_native_direct_fits(
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint64_t object_bytes,
+	uint64_t offset,
+	uint32_t stride,
+	uint32_t width,
+	uint32_t height);
+
+/* Works out the refresh in millihertz from frames counted over a time in microseconds (0 when nothing was counted). */
+uint32_t
+drv_xe_native_refresh_from(
+	uint32_t frames,
+	uint64_t elapsed_us);
+
+/* Extends the 32-bit frame counter to 64 bits after the last extended value. */
+uint64_t
+drv_xe_native_count_extend(
+	uint64_t last,
+	uint32_t counter);
+
+#endif /* DRIVERS_GPU_XE_DISPLAY_NATIVE_H */
