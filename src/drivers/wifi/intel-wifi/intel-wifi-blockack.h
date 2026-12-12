@@ -14,8 +14,9 @@
  * newer images.  This module encodes the commands that open and close a
  * receive session, decodes every block-ack notification of both firmware
  * generations and the aggregate transmit response of the older one, decodes
- * the reorder word of a received frame, and builds the block-ack request
- * frame the older images need the driver to send.
+ * the reorder word of a received frame, tells which received frames can
+ * belong to a receive session, and builds the block-ack request frame the
+ * older images need the driver to send.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_BLOCKACK_H
@@ -278,6 +279,12 @@ int
 drv_intel_wifi_blockack_reorder_decode(
 	uint32_t word,
 	struct intel_wifi_blockack_reorder *reorder);
+
+int
+drv_intel_wifi_blockack_frame_tid(
+	const uint8_t *frame,
+	size_t length,
+	uint8_t *tid);
 
 int
 drv_intel_wifi_blockack_request_frame_build(

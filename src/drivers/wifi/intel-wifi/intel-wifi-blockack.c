@@ -223,6 +223,27 @@
 #define BLOCKACK_FRAME_SEQUENCE_SHIFT 4U
 #define BLOCKACK_ADDRESS_SIZE 6U
 
+/*
+ * The fields of a received frame that decide whether it can belong to a
+ * receive session: the type and subtype bits and the DS bits of the frame
+ * control, the group bit of the receiver address (its first byte, at the
+ * receiver offset above), and where the QoS control lies after a three- or
+ * four-address header.
+ *
+ * Values referenced: IEEE Std 802.11-2020, clauses "Frame Control field",
+ * "Data frame format" and "QoS Control field" (section numbers unverified).
+ */
+#define BLOCKACK_FRAME_ADDRESS_END 10U
+#define BLOCKACK_FRAME_TYPE_MASK 0x000cU
+#define BLOCKACK_FRAME_TYPE_DATA 0x0008U
+#define BLOCKACK_FRAME_SUBTYPE_QOS 0x0080U
+#define BLOCKACK_FRAME_SUBTYPE_NO_DATA 0x0040U
+#define BLOCKACK_FRAME_DS_MASK 0x0300U
+#define BLOCKACK_ADDRESS_GROUP 0x01U
+#define BLOCKACK_FRAME_QOS_OFFSET 24U
+#define BLOCKACK_FRAME_QOS_OFFSET_FOUR 30U
+#define BLOCKACK_FRAME_QOS_TID_MASK 0x0fU
+
 /* Checks a message's group, opcode and payload length before a field is read. */
 static int blockack_message_check(const struct intel_wifi_protocol_message *message, uint8_t group, uint8_t opcode, size_t minimum);
 
@@ -691,6 +712,55 @@ drv_intel_wifi_blockack_reorder_decode(
 
 	/* Succeeded: the reorder fields. */
 	*reorder = decoded;
+	return INTEL_WIFI_BLOCKACK_OK;
+}
+
+/*
+ * Tells whether a received 802.11 frame can belong to a receive block-ack
+ * session, and of which TID: an individually addressed QoS data frame that
+ * carries data (type 2, subtype bit 3 set and bit 2 clear), whose QoS
+ * control follows the three-address header, or the four-address one when
+ * both DS bits are set.  Reports UNSUPPORTED for any other frame and
+ * TRUNCATED for one too short for its QoS control.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mld/
+ * agg.c (iwl_mld_reorder: only QoS data that carries data, to this station
+ * alone, is reordered).
+ */
+int
+drv_intel_wifi_blockack_frame_tid(
+	const uint8_t *frame,
+	size_t length,
+	uint8_t *tid)
+{
+	uint16_t frame_control;
+	size_t qos_offset;
+
+	/* Refuses missing arguments. */
+	if (frame == NULL || tid == NULL)
+		return INTEL_WIFI_BLOCKACK_INVALID;
+
+	/* Refuses a frame without its frame control and first address. */
+	if (length < BLOCKACK_FRAME_ADDRESS_END)
+		return INTEL_WIFI_BLOCKACK_TRUNCATED;
+
+	/* Only QoS data that carries data, to this station alone. */
+	frame_control = blockack_get_le16(frame);
+	if ((frame_control & BLOCKACK_FRAME_TYPE_MASK) != BLOCKACK_FRAME_TYPE_DATA ||
+	    (frame_control & BLOCKACK_FRAME_SUBTYPE_QOS) == 0U ||
+	    (frame_control & BLOCKACK_FRAME_SUBTYPE_NO_DATA) != 0U ||
+	    (frame[BLOCKACK_FRAME_RECEIVER_OFFSET] & BLOCKACK_ADDRESS_GROUP) != 0U)
+		return INTEL_WIFI_BLOCKACK_UNSUPPORTED;
+
+	/* Finds the QoS control after the header. */
+	qos_offset = BLOCKACK_FRAME_QOS_OFFSET;
+	if ((frame_control & BLOCKACK_FRAME_DS_MASK) == BLOCKACK_FRAME_DS_MASK)
+		qos_offset = BLOCKACK_FRAME_QOS_OFFSET_FOUR;
+	if (length < qos_offset + 2U)
+		return INTEL_WIFI_BLOCKACK_TRUNCATED;
+
+	/* Succeeded: the TID is the low four bits of the QoS control. */
+	*tid = (uint8_t)(frame[qos_offset] & BLOCKACK_FRAME_QOS_TID_MASK);
 	return INTEL_WIFI_BLOCKACK_OK;
 }
 

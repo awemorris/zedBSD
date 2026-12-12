@@ -11,6 +11,7 @@
 
 #include "intel-wifi-fwapi.h"
 #include "intel-wifi-assoc.h"
+#include "intel-wifi-blockack.h"
 #include "intel-wifi-internal.h"
 #include "intel-wifi-init.h"
 #include "intel-wifi-key.h"
@@ -234,6 +235,7 @@ static int iwifi_fwapi_split_station(const struct intel_wifi_protocol_command_ta
 static int iwifi_fwapi_split_data(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_probe_check(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], const struct iwifi_fwapi_probe *probe);
 static int iwifi_fwapi_rate_control_mld(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
+static int iwifi_fwapi_rx_session_mld(const struct intel_wifi_protocol_command_table *table, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_rate_control_split(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
 
 /*
@@ -363,6 +365,11 @@ iwifi_fwapi_select_mld(
 
 	/* Chooses who picks the transmit rate. */
 	result = iwifi_fwapi_rate_control_mld(table, capabilities, selected);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
+	/* Chooses the layout of the receive block-ack session command. */
+	result = iwifi_fwapi_rx_session_mld(table, selected);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return result;
 
@@ -950,6 +957,44 @@ iwifi_fwapi_rate_control_mld(
 	selected->rate_control = INTEL_WIFI_RATE_CONTROL_FIRMWARE;
 	selected->ratefw_config_layout = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
 	selected->ratefw_notice_layout = INTEL_WIFI_RATEFW_NOTICE_LAYOUT;
+	return INTEL_WIFI_PROTOCOL_OK;
+}
+
+/*
+ * Chooses the layout of the receive block-ack session command of an image
+ * that speaks the MLD command set.
+ *
+ * The image takes receive sessions only when its table lists the command at
+ * the layout the driver encodes; without it, or at another layout, the image
+ * takes none and every aggregate the access point offers is declined.  Only
+ * a table that cannot be read is refused.
+ */
+static int
+iwifi_fwapi_rx_session_mld(
+	const struct intel_wifi_protocol_command_table *table,
+	struct intel_wifi_fw_api *selected)
+{
+	struct intel_wifi_protocol_command_version session;
+	int result;
+
+	/* Starts from no receive session. */
+	selected->rx_session_layout = 0U;
+
+	/* Looks up the session command. */
+	result = drv_intel_wifi_protocol_command_version_lookup(
+		table, INTEL_WIFI_BLOCKACK_SESSION_GROUP,
+		INTEL_WIFI_BLOCKACK_SESSION_OPCODE, &session);
+	if (result == INTEL_WIFI_PROTOCOL_MISSING)
+		return INTEL_WIFI_PROTOCOL_OK;
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Another layout takes no receive session. */
+	if (session.command_version != INTEL_WIFI_BLOCKACK_SESSION_LAYOUT)
+		return INTEL_WIFI_PROTOCOL_OK;
+
+	/* Succeeded: the image takes receive sessions. */
+	selected->rx_session_layout = INTEL_WIFI_BLOCKACK_SESSION_LAYOUT;
 	return INTEL_WIFI_PROTOCOL_OK;
 }
 
