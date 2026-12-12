@@ -281,7 +281,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	klsudo \
 	installer \
 	sysinst \
-	pkg \
 	libGL \
 	libbrowser \
 	libcrypto-compat \

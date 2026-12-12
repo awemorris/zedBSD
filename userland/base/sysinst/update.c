@@ -190,7 +190,7 @@ update_package(
 	/* The package has to be installed. */
 	installed = db_exists(conf, name);
 	if (!installed) {
-		pkg_error("%s is not installed (pkg install %s)", name, name);
+		pkg_error("%s is not installed (sysinst install %s)", name, name);
 		return ENOENT;
 	}
 
