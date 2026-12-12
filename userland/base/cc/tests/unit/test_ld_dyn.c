@@ -1152,8 +1152,8 @@ test_sysv_hash(void)
  *
  * The count of buckets is the smallest of the listed counts that is not under half the
  * number of symbols: 3 / 2 = 1, so one bucket.  bucket[0] is the first name's index (1) and
- * the chain goes on to 2: chain = {0, 2, 0}.  Twenty names (21 with the null one) need at
- * least 10 buckets, which is 17.
+ * the chain goes on to 2: chain = {0, 2, 0}.  Thirty-five names (36 with the null one) need
+ * at least 18 buckets, which is 37.
  */
 static void
 test_hash_table_layout(void)
@@ -1197,10 +1197,10 @@ test_hash_table_layout(void)
 	}
 	release(&result);
 
-	/* Twenty exported functions: 17 buckets, and every name can be found through the table. */
+	/* Thirty-five exported functions: 36 entries with the null one, so at least 18 buckets, which is 37; every name can be found through the table. */
 	text[0] = '\0';
 	strcat(text, "\t.text\n");
-	for (index = 0; index < 20; index++) {
+	for (index = 0; index < 35; index++) {
 		sprintf(line, "\t.globl fn%u\n\t.type fn%u,@function\nfn%u:\tret\n", index, index, index);
 		strcat(text, line);
 	}
@@ -1209,8 +1209,8 @@ test_hash_table_layout(void)
 	if (result.status == 0) {
 		hash = need_section(&result, ".hash");
 		table = result.bytes + hash.offset;
-		CHECK_U64(le(table, 4), 17);
-		CHECK_U64(le(table + 4, 4), 21);
+		CHECK_U64(le(table, 4), 37);
+		CHECK_U64(le(table + 4, 4), 36);
 		check_hash_finds_all(&result);
 	}
 	release(&result);
@@ -1393,6 +1393,8 @@ check_plt_call(
 	CHECK_I64(rela.addend, 0);
 
 	/* The section links: its symbols are in .dynsym and it applies to .got, with the flag that says so. */
+	CHECK_U64(relaplt.align, 8);
+	CHECK_U64(relaplt.entsize, RELA_SIZE);
 	CHECK_U64(relaplt.link, section_number(result, ".dynsym"));
 	CHECK_U64(relaplt.info, got.index);
 	CHECK((relaplt.flags & ZC_SHF_INFO_LINK) != 0);
@@ -1509,6 +1511,62 @@ test_pc32_shared_data_error(void)
 	release(&result);
 }
 
+/* The words of .data of the mixed-order link: r is a pointer to x (relative), s one to puts (symbolic). */
+#define MIXED_PATTERN "srrssrsssrrsr"
+
+/*
+ * Links thirteen data words in the order of MIXED_PATTERN and checks the table lists the
+ * relative relocations first and the symbolic ones after, each group in the order of the
+ * addresses (the order the words are at).
+ */
+static void
+check_mixed_order(
+	const struct build *build)
+{
+	static const char pattern[] = MIXED_PATTERN;
+	struct linked result;
+	struct section_view data;
+	struct rela_view rela;
+	char text[TEXT_MAX];
+	unsigned position;
+	unsigned next;
+
+	/* The assembly: one word for each letter of the pattern. */
+	strcpy(text, START_TEXT "ret\n\t.data\n\t.p2align 3\n\t.globl x\nx:\n");
+	for (position = 0; position < 13; position++) {
+		if (pattern[position] == 'r')
+			strcat(text, "\t.quad x\n");
+		else
+			strcat(text, "\t.quad puts\n");
+	}
+	link_text(&result, build, text, 1);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		data = need_section(&result, ".data");
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 13);
+
+		/* The relative words, then the symbolic ones. */
+		next = 0;
+		for (position = 0; position < 13; position++) {
+			if (pattern[position] != 'r')
+				continue;
+			rela_entry(&result, ".rela.dyn", next, &rela);
+			CHECK_U64(rela.offset, data.address + 8U * position);
+			CHECK_U64(rela.type, R_RELATIVE);
+			next++;
+		}
+		for (position = 0; position < 13; position++) {
+			if (pattern[position] == 'r')
+				continue;
+			rela_entry(&result, ".rela.dyn", next, &rela);
+			CHECK_U64(rela.offset, data.address + 8U * position);
+			CHECK_U64(rela.type, R_64);
+			next++;
+		}
+	}
+	release(&result);
+}
+
 /*
  * Absolute pointers in data: R_X86_64_RELATIVE (the loader adds the load address to the
  * addend) for a definition of this output, R_X86_64_64 against the name for a name found at
@@ -1585,22 +1643,8 @@ test_abs64_data(void)
 	}
 	release(&result);
 
-	/* Ten words alternating relative and symbolic: five relative ones first, then five symbolic ones, each group by address. */
-	link_text(&result, &build, START_TEXT "ret\n\t.data\n\t.p2align 3\n\t.globl x\nx:\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n", 1);
-	CHECK_I64(result.status, 0);
-	if (result.status == 0) {
-		data = need_section(&result, ".data");
-		CHECK_U64(rela_count(&result, ".rela.dyn"), 10);
-		for (index = 0; index < 5; index++) {
-			rela_entry(&result, ".rela.dyn", index, &rela);
-			CHECK_U64(rela.offset, data.address + 16U * index);
-			CHECK_U64(rela.type, R_RELATIVE);
-			rela_entry(&result, ".rela.dyn", 5U + index, &rela);
-			CHECK_U64(rela.offset, data.address + 16U * index + 8U);
-			CHECK_U64(rela.type, R_64);
-		}
-	}
-	release(&result);
+	/* Thirteen words in a mixed order: all the relative ones first, then the symbolic ones, each group by address. */
+	check_mixed_order(&build);
 
 	/* A pointer in .rodata. */
 	link_text(&result, &build, START_TEXT "ret\n\t.section .rodata\n\t.quad _start\n", 1);
@@ -1676,7 +1720,7 @@ test_dynamic_tags(void)
 	/* A position-independent executable with every group of tags. */
 	make_shared("libc.so", libc_symbols, 3);
 	build = pie_build();
-	link_text(&result, &build, START_TEXT "call puts@PLT\n\tret\n\t.data\n\t.p2align 3\nx:\t.quad _start\n\t.section .preinit_array,\"aw\",@preinit_array\n\t.p2align 3\n\t.quad _start\n\t.section .init_array,\"aw\",@init_array\n\t.p2align 3\n\t.quad _start\n\t.section .fini_array,\"aw\",@fini_array\n\t.p2align 3\n\t.quad _start\n", 1);
+	link_text(&result, &build, "\t.section .preinit_array,\"aw\",@preinit_array\n\t.p2align 3\n\t.quad _start\n\t.section .init_array,\"aw\",@init_array\n\t.p2align 3\n\t.quad _start\n\t.section .fini_array,\"aw\",@fini_array\n\t.p2align 3\n\t.quad _start\n" START_TEXT "call puts@PLT\n\tret\n\t.data\n\t.p2align 3\nx:\t.quad _start\n", 1);
 	CHECK_I64(result.status, 0);
 	if (result.status == 0) {
 		dynamic = need_section(&result, ".dynamic");
@@ -1748,6 +1792,30 @@ test_dynamic_tags(void)
 		CHECK_U64(value, 0);
 		dynamic_entry(&result, 20, &tag, &value);
 		CHECK_U64(value, 0);
+	}
+	release(&result);
+
+	/* A shared object without a name has no DT_SONAME, and an executable never has one even when a name is given. */
+	build = shared_build();
+	build.soname = NULL;
+	link_text(&result, &build, "\t.text\n\t.globl f\n\t.type f,@function\nf:\tret\n", 0);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		dynstr = need_section(&result, ".dynstr");
+		CHECK(dynamic_find(&result, T_SONAME, &value) == 0);
+		CHECK_U64(dynamic_count(&result), 7);
+		CHECK_U64(dynstr.size, 3);
+		CHECK(dynsym_find(&result, "f", &symbol) != 0);
+		CHECK_U64(symbol.name, 1);
+	}
+	release(&result);
+	build = pie_build();
+	build.soname = "libignored.so";
+	link_text(&result, &build, START_TEXT "ret\n", 0);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		CHECK(dynamic_find(&result, T_SONAME, &value) == 0);
+		CHECK_U64(need_section(&result, ".dynstr").size, 1);
 	}
 	release(&result);
 
