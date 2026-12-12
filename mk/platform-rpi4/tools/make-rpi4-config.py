@@ -5,7 +5,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""Writes the Raspberry Pi 4's config.txt for the build's configuration (ws215-p003).
+"""Writes the Raspberry Pi 4's config.txt for the build's configuration.
 
 The source (platform/arm64/config.txt) routes the PL011 to the serial pins and
 switches the onboard Bluetooth off (enable_uart, uart_2ndstage and the
