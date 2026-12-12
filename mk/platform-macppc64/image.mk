@@ -29,5 +29,5 @@ $(DISK_IMAGE_ARTIFACT): $(BUILD)/vmunix.elf32 $(BUILD)/rootfs/.stamp \
 .PHONY: disk-image image-platform image-macppc64
 
 disk-image: $(DISK_IMAGE_ARTIFACT)
-image-platform: rootfs $(DISK_IMAGE_ARTIFACT)
+image-platform: rootfs-platform $(DISK_IMAGE_ARTIFACT)
 image-macppc64: image-platform
