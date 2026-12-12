@@ -28,6 +28,12 @@
  * packets again.  A pure acknowledgement refused the same way is counted
  * and sent again with them.
  *
+ * Whichever thread builds a segment of a connection (the writer, the
+ * reader's window update, the network worker's acknowledgements, resends
+ * and output retry), it builds it and hands it to the device under the
+ * connection's output lock, so the device takes the connection's segments
+ * in the order their headers were written.
+ *
  * Listeners hold half-open children until their handshake completes and then
  * queue them for accept.  Payload is delivered in order only; anything else
  * is dropped and re-acknowledged.
@@ -1076,6 +1082,7 @@ static uint8_t tcp_info_state(enum tcp_state state);
 static uint32_t tcp_info_sack_blocks_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_info_us(uint64_t ticks);
 static int tcp_output_segment(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, unsigned output);
+static int tcp_output_segment_owned(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, unsigned output);
 static int tcp_send_segment_carried(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, struct packet_buf *carrier);
 static void tcp_stats_fill_locked(const struct tcp_endpoint *endpoint, uint64_t now, int superuser, struct tcp_stats_entry *entry);
 static int tcp_allocate_port(struct tcp_endpoint *endpoint);
@@ -1373,6 +1380,9 @@ tcp_socket_create(
 		return ENOMEM;
 	}
 	endpoint->tcp.send_capacity = TCP_SEND_QUEUE_START;
+
+	/* The lock that keeps its segments in order on their way to the device. */
+	(void)mutex_init(&endpoint->tcp.output_lock, LOCK_RANK_SOCKET, "tcp output");
 
 	inet_socket_object_init(&endpoint->tcp.inet, SOCK_STREAM, IPPROTO_TCP,
 	    &tcp_ops);
@@ -4442,9 +4452,45 @@ tcp_info_fill_locked(
 	info->tcpi_dupacks = tcp->duplicate_acks;
 }
 
-/* Builds and transmits one segment with an explicit sequence number. */
+/*
+ * Builds and transmits one segment with an explicit sequence number, in
+ * turn with the connection's other segments.
+ *
+ * The connection's output lock is held from the header's first byte to
+ * the device's acceptance, so the device takes the segments in the order
+ * they were built, whichever thread builds each.  The caller holds no
+ * socket lock.
+ */
 static int
 tcp_output_segment(
+	struct tcp_endpoint *endpoint,
+	uint32_t sequence,
+	uint8_t flags,
+	const void *data,
+	size_t length,
+	struct packet_buf *carrier,
+	unsigned output)
+{
+	int error;
+
+	/* Builds the segment and hands it to the device while no other segment of the connection can pass it. */
+	mutex_lock(&endpoint->tcp.output_lock);
+
+	error = tcp_output_segment_owned(endpoint, sequence, flags, data, length, carrier, output);
+
+	mutex_unlock(&endpoint->tcp.output_lock);
+
+	/* Reports why the segment did not go. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the device has the segment. */
+	return 0;
+}
+
+/* Builds and transmits one segment, the caller holding the connection's output lock. */
+static int
+tcp_output_segment_owned(
 	struct tcp_endpoint *endpoint,
 	uint32_t sequence,
 	uint8_t flags,

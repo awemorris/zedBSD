@@ -570,7 +570,7 @@ This comes in three steps, in this order:
 
 - **Step 7:** ECN, AccECN and BBR. Built (`tcp.c`, `tcp-bbr.c`).
 - **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Built (`tcp.c`, `tcp-cookie.c`).
-- **Step 9:** serialized output for each connection, then TSO and GRO. Design.
+- **Step 9:** serialized output for each connection (built), then TSO and GRO (design).
 
 Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
 
@@ -676,9 +676,10 @@ Each step is checked on its own. The last part of this section lists what each s
 **The congestion control of an accepted connection.** A child takes the listener's congestion control only when the listener chose it with `TCP_CONGESTION` (`cc_chosen`); otherwise it takes `net.tcp.congestion` as it is when the SYN comes, as Linux does. Before, every child took the listener's, which was the default when the listener was made, so a server started before `net.tcp.congestion` changed kept the old control for every connection it accepted.
 
 **Serialized output, TSO and software GSO (step 9).**
-- Serialized output first. `send_flushing` already serializes sends from the ring. Acknowledgements, window updates and resends from the timer, SACK and other paths are not serialized with it; only the `ts_last_sent` compare-and-exchange orders their TSvals.
-  - On a clean link the sender can therefore reorder its own segments. The SV7 counters suggest it: almost every resend drew a D-SACK, but this is unconfirmed.
-  - Step 9 first makes one owner at a time hand a connection's segments to the device, and checks that this ends the needless resends.
+- Serialized output first (built). Every segment of a connection is built and handed to the device under the connection's output lock (`output_lock`, a mutex taken by `tcp_output_segment` with no socket lock held), so the device takes them in the order their headers were written.
+  - Before it, `send_flushing` already kept new data in order: only the writer's own send and the network worker's `tcp_send_unsent` hand new data to the device, one at a time. TCP input, the timers and the output retry all run in the one network worker, so resends were in order with one another. What could pass one another were the writer's or the reader's segments and the worker's (acknowledgements, window updates, resends), whose TSvals only the `ts_last_sent` compare-and-exchange kept in order.
+  - The lock is a mutex because a driver's transmit may sleep (USB and Wi-Fi). It adds no new wait to the worker: the holder waits only on what the worker would wait on if it sent the segment itself (the route, the pool, the driver).
+  - The SV7's needless resends (almost every one drew a D-SACK) need data that arrived out of order, which the source does not show this TCP producing. Whether serialized output ends them, or the reordering lies on the path, is checked on the SV7 with a capture at the receiver.
 - The super-segment.
   - It is a newly allocated header packet holding the headers. It owns an array of `{packet reference, offset, length}`: one `packet_buf_ref` on each ring copy, taken under the socket lock and released when the device completes.
   - The ring copies are never written. Their payload is read at `storage + payload_offset`, which is unaffected by an earlier send's headers.

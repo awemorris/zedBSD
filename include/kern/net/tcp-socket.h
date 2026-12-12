@@ -589,6 +589,16 @@ struct tcp_socket {
 	 */
 	unsigned send_flushing;
 	/*
+	 * Held by whichever thread builds a segment of the connection and
+	 * hands it to the device (tcp_output_segment), so that segments reach
+	 * the device in the order their headers were written: the writer's
+	 * new data, the network worker's acknowledgements and resends, and
+	 * the reader's window updates never pass one another, and no TSval
+	 * or acknowledgement goes out ahead of an earlier one.  Taken with no
+	 * socket lock held; the socket lock nests inside it.
+	 */
+	struct mutex output_lock;
+	/*
 	 * Pure acknowledgements the device or the pool refused, which the
 	 * output retry sends again, and the receive_next of the last one
 	 * refused: while it stands they are duplicates, each of which the
