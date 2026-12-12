@@ -490,6 +490,7 @@ static void
 test_sym_equated_chain_and_cycle(void)
 {
 	static const unsigned char seven[] = { 7 };
+	static const unsigned char one[] = { 1 };
 	struct run result;
 
 	/* Symbols set to others resolve at the end: a = b + 1 = c + 3, with c at 0. */
@@ -512,6 +513,12 @@ test_sym_equated_chain_and_cycle(void)
 	run_toy(&result, "a: t.nop\nb: t.nop\n.set d, b-a\n.data\n.byte d\n");
 	CHECK_I64(result.status, 0);
 	expect_symbol(&result, "d", ZC_STB_LOCAL, ZC_OBJ_ABS, 1);
+	run_free(&result);
+
+	/* An equated symbol that is subtracted counts too: d2 = h2 - f2 with f2 = g2 + 2 is 3 - 2 = 1. */
+	run_toy(&result, ".set d2, h2-f2\n.set f2, g2+2\ng2: t.nop\nt.nop\nt.nop\nh2: t.nop\n.data\n.byte d2\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", one, 1);
 	run_free(&result);
 
 	/* Cycles, and symbols set to what is not defined, are errors. */
