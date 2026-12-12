@@ -93,20 +93,6 @@ drv_xe_backlight_fini(
  */
 
 /*
- * Finds the VBT in an 8 KiB OpRegion at physical address asls: its
- * physical address and size (the raw VBT the version 2 OpRegion names, or
- * the copy in mailbox 4, *in_mailbox nonzero).  Returns 0, or EINVAL.
- */
-int
-drv_xe_vbt_locate(
-	const uint8_t *opregion,
-	size_t size,
-	uint64_t asls,
-	uint64_t *address,
-	uint32_t *vbt_size,
-	int *in_mailbox);
-
-/*
  * Reads the panel's light from a VBT: the panel type from the LFP options,
  * then its entry of the LFP backlight block.  Returns 0 (present zero
  * when the panel's light is not a PWM light), or EINVAL for a VBT that
@@ -131,36 +117,5 @@ drv_xe_light_percent(
 	uint32_t duty,
 	uint32_t min_duty,
 	uint32_t period);
-
-/*
- * Builds an AUX request's bytes: the native write (write nonzero) or read
- * of count bytes at a DPCD address, then the data to write.  Returns the
- * request's length.
- */
-unsigned
-drv_xe_aux_request(
-	uint8_t *message,
-	int write,
-	uint32_t address,
-	const uint8_t *data,
-	unsigned count);
-
-/* Packs up to four bytes into an AUX data register, the first in the high byte. */
-uint32_t
-drv_xe_aux_pack(
-	const uint8_t *bytes,
-	unsigned count);
-
-/* Unpacks an AUX data register into up to four bytes. */
-void
-drv_xe_aux_unpack(
-	uint32_t word,
-	uint8_t *bytes,
-	unsigned count);
-
-/* Reports the AUX control and data registers of a DDI port's channel on display 20 (0 for a port without one). */
-uint32_t
-drv_xe_aux_control(
-	unsigned port);
 
 #endif /* DRIVERS_GPU_XE_DISPLAY_BACKLIGHT_H */
