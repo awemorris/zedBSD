@@ -34,6 +34,13 @@
  * connection's output lock, so the device takes the connection's segments
  * in the order their headers were written.
  *
+ * When the device of a connection's IPv4 way cuts TSO packets, the network
+ * worker sends full new segments queued in a row as one: a packet of the
+ * headers that lends the ring copies' payloads (a reference on each, the
+ * copies never written), within the device's limits, the windows and a
+ * millisecond of pacing (an eighth of the window without it).  A way that
+ * cannot take it has the segments unsent again and sent one by one.
+ *
  * Listeners hold half-open children until their handshake completes and then
  * queue them for accept.  Payload is delivered in order only; anything else
  * is dropped and re-acknowledged.

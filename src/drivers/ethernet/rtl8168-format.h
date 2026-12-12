@@ -90,6 +90,30 @@
 #define RTL8168_TX_TRANSPORT_OFFSET_MASK	0x000003ffU
 
 /*
+ * The large send (TSO) of an IPv4 TCP frame on the controllers with the
+ * second descriptor layout: the command word asks for it and says where
+ * the TCP header starts (seven bits above the large-send request); the
+ * extended word carries the segment size (eleven bits).  Every descriptor
+ * of the frame carries both words' requests.  The controller cuts the
+ * frame into segments of that size, each with the headers, its lengths,
+ * sequence number and checksums filled in.  It takes a frame of at most
+ * 64000 bytes and 64 segments.
+ *
+ * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (enum rtl_tx_desc_bit_1: TD1_GTSENV4, GTTCPHO_SHIFT, GTTCPHO_MAX,
+ * TD1_MSS_SHIFT; TD_MSS_MAX; RTL_GSO_MAX_SIZE_V2, RTL_GSO_MAX_SEGS_V2;
+ * rtl8169_tso_csum_v2, where the words are built, and rtl8169_start_xmit
+ * with rtl8169_xmit_frags, where each descriptor takes them).
+ */
+#define RTL8168_TX_LARGE_SEND_IPV4		0x04000000U
+#define RTL8168_TX_LARGE_SEND_OFFSET_SHIFT	18U
+#define RTL8168_TX_LARGE_SEND_OFFSET_MASK	0x0000007fU
+#define RTL8168_TX_SEGMENT_SIZE_SHIFT		18U
+#define RTL8168_TX_SEGMENT_SIZE_MASK		0x000007ffU
+#define RTL8168_TSO_MAX_BYTES			64000U
+#define RTL8168_TSO_MAX_SEGMENTS		64U
+
+/*
  * The length fields of a receive descriptor: the size of the buffer the
  * driver hands over, and the length of the frame the controller wrote back,
  * which counts the frame check sequence.  Both are fourteen bits wide on
@@ -287,6 +311,72 @@ rtl8168_tx_command(
 }
 
 /*
+ * Builds the command word of one descriptor of a frame in several
+ * buffers: whether it holds the frame's first and its last part, the
+ * end of the ring, the large-send request (extra), and the buffer's
+ * length.  The first descriptor's word is stored after every other
+ * descriptor of the frame is complete, because it gives the frame away.
+ */
+static __inline uint32_t
+rtl8168_tx_command_part(
+	unsigned slot,
+	unsigned count,
+	uint32_t length,
+	int first,
+	int last,
+	uint32_t extra)
+{
+	uint32_t command;
+
+	/* Owns the descriptor, with the request every descriptor of the frame repeats. */
+	command = RTL8168_DESCRIPTOR_OWN | extra;
+
+	/* The frame's first and last parts. */
+	if (first)
+		command |= RTL8168_DESCRIPTOR_FIRST;
+	if (last)
+		command |= RTL8168_DESCRIPTOR_LAST;
+
+	/* Tells the controller to wrap to the first descriptor after the last slot. */
+	if (slot + 1U == count)
+		command |= RTL8168_DESCRIPTOR_END_OF_RING;
+
+	/* Adds the buffer's length without letting it spill into the flags. */
+	command |= length & RTL8168_TX_LENGTH_MASK;
+
+	/* Reports the word to store in the command field. */
+	return command;
+}
+
+/*
+ * Builds the two requests of a large send: the command word's (the
+ * request and the TCP header's offset in the frame) and the extended
+ * word's (the segment size).  Reports 0 for an offset or a segment size
+ * the descriptor cannot name, and 1 with the words otherwise.
+ */
+static __inline int
+rtl8168_tx_large_send(
+	uint32_t transport_offset,
+	uint32_t segment_size,
+	uint32_t *command,
+	uint32_t *extended)
+{
+	/* Nothing a descriptor cannot say. */
+	*command = 0U;
+	*extended = 0U;
+	if (transport_offset > RTL8168_TX_LARGE_SEND_OFFSET_MASK || segment_size == 0U ||
+	    segment_size > RTL8168_TX_SEGMENT_SIZE_MASK)
+		return 0;
+
+	/* The request with the TCP header's offset, and the segment size. */
+	*command = RTL8168_TX_LARGE_SEND_IPV4 | (transport_offset << RTL8168_TX_LARGE_SEND_OFFSET_SHIFT);
+	*extended = segment_size << RTL8168_TX_SEGMENT_SIZE_SHIFT;
+
+	/* Succeeded: both words. */
+	return 1;
+}
+
+/*
  * Builds the extended word of a transmit descriptor.
  *
  * A frame whose checksums the controller computes asks for the IPv4
@@ -318,9 +408,9 @@ rtl8168_tx_extended(
  * Reports whether the controller wrote an error into a finished transmit
  * descriptor.
  *
- * The status is valid only in the last descriptor of a frame, which every
- * descriptor of the driver is, and only once the controller gave the
- * descriptor back.
+ * The status is valid only in the last descriptor of a frame, and only
+ * once the controller gave the descriptor back; the others of a frame in
+ * several buffers carry none.
  */
 static __inline int
 rtl8168_tx_failed(

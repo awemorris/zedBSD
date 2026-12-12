@@ -141,6 +141,20 @@ Both drivers share the same contract with the stack:
   IPv4 header's and the TCP checksum; for a frame shorter than 60 bytes, which
   the driver pads in a copy, the driver computes them itself.  Received IPv4,
   TCP and UDP checksums the controller found right are marked on the packet.
+- TCP segmentation offload (TSO) of IPv4, in `rtl8168.c` only and only with
+  the boot parameter `rtl8168.tso=on` (off by default until it has been tried
+  on the machine's own controller).  The driver then offers
+  `NET_DEVICE_CAP_SG` and `NET_DEVICE_CAP_TSO4`, up to 64000 bytes and 64
+  segments (Linux's values for this descriptor layout), and sends a TSO
+  packet as one frame of several descriptors: the headers (in place or in the
+  first slot's bounce buffer), then each lent fragment in place.  Every
+  descriptor carries the large-send request, the TCP header's offset and the
+  segment size; the first descriptor is given to the controller last, and the
+  packet, which holds the fragments' references, stays on the last slot until
+  the frame is sent.  Descriptors are reclaimed one by one, as the controller
+  gives each back.  A packet the descriptors cannot carry is refused with
+  `EOPNOTSUPP`, and TCP sends its segments one by one.  `rtl8125.c` has no TSO
+  (its 32-byte descriptors have no public source for the large-send bits).
 
 ### 1.2.1 Intel Gigabit Ethernet Driver
 
@@ -570,7 +584,7 @@ This comes in three steps, in this order:
 
 - **Step 7:** ECN, AccECN and BBR. Built (`tcp.c`, `tcp-bbr.c`).
 - **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Built (`tcp.c`, `tcp-cookie.c`).
-- **Step 9:** serialized output for each connection (built), then TSO and GRO (design).
+- **Step 9:** serialized output for each connection and TSO of IPv4 (built), then GRO (design).
 
 Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
 
@@ -675,29 +689,33 @@ Each step is checked on its own. The last part of this section lists what each s
 
 **The congestion control of an accepted connection.** A child takes the listener's congestion control only when the listener chose it with `TCP_CONGESTION` (`cc_chosen`); otherwise it takes `net.tcp.congestion` as it is when the SYN comes, as Linux does. Before, every child took the listener's, which was the default when the listener was made, so a server started before `net.tcp.congestion` changed kept the old control for every connection it accepted.
 
-**Serialized output, TSO and software GSO (step 9).**
+**Serialized output, TSO and software GSO (step 9; TSO built for IPv4).**
 - Serialized output first (built). Every segment of a connection is built and handed to the device under the connection's output lock (`output_lock`, a mutex taken by `tcp_output_segment` with no socket lock held), so the device takes them in the order their headers were written.
   - Before it, `send_flushing` already kept new data in order: only the writer's own send and the network worker's `tcp_send_unsent` hand new data to the device, one at a time. TCP input, the timers and the output retry all run in the one network worker, so resends were in order with one another. What could pass one another were the writer's or the reader's segments and the worker's (acknowledgements, window updates, resends), whose TSvals only the `ts_last_sent` compare-and-exchange kept in order.
   - The lock is a mutex because a driver's transmit may sleep (USB and Wi-Fi). It adds no new wait to the worker: the holder waits only on what the worker would wait on if it sent the segment itself (the route, the pool, the driver).
   - The SV7's needless resends (almost every one drew a D-SACK) need data that arrived out of order, which the source does not show this TCP producing. Whether serialized output ends them, or the reordering lies on the path, is checked on the SV7 with a capture at the receiver.
-- The super-segment.
-  - It is a newly allocated header packet holding the headers. It owns an array of `{packet reference, offset, length}`: one `packet_buf_ref` on each ring copy, taken under the socket lock and released when the device completes.
-  - The ring copies are never written. Their payload is read at `storage + payload_offset`, which is unaffected by an earlier send's headers.
-  - Only full-size entries (equal to `gso_size`) are chained; the last may be shorter.
-  - At most 64 KB including the headers.
-  - FIN and PSH go only on the last segment, and so does CWR unless the device advertises TSO with ECN.
-  - `packet_buf_free`, `copy`, `copy_region`, `physical` and `checksum_finish` get defined behaviour for such a packet. Only a device that advertises scatter-gather and TSO is given one; loopback, Wi-Fi, ARP and neighbour-discovery holds, and packet sockets never see one.
+- The super-segment (a TSO packet, `PACKET_BUF_TX_TSO`).
+  - It is a newly allocated header packet holding the headers. It owns an array of `{packet reference, offset, length}` (`frags`, at the end of its own storage, at most `PACKET_BUF_FRAGS_MAX`): one `packet_buf_ref` on each ring copy, taken under the socket lock and released when the device frees the packet (`packet_buf_free` releases the fragments with it).
+  - The ring copies are never written. Their payload is read at `storage + payload_offset`, which is unaffected by an earlier send's headers. A copy is lent only at its first sending by the network worker, when no write can append to it any more.
+  - Where: `tcp_send_unsent`, after it marked the first unsent entry sent, extends it (`tcp_tso_take_locked`) with the entries after it that may go now, marking each sent. The writer's own send of a lone entry stays one segment.
+  - Only full-size entries (equal to `gso_size`, the segment size) are chained, sent for the first time; the last may be shorter, and one that is shorter or carries FIN ends the packet.
+  - At most 64 KB including the headers, and within the device's `tso_max_bytes` (the frame, Ethernet header included) and `tso_max_segments`.
+  - FIN and PSH go only on the last segment (the header carries them; the device keeps them there only). CWR, and any segment under Accurate ECN (whose ACE counter lies in the flags), go only through a device that advertises TSO with ECN; otherwise those segments go one by one.
+  - `packet_buf_free`, `copy`, `copy_region`, `physical` and `checksum_finish` get defined behaviour for such a packet (released, refused, refused, the headers only, left alone); `packet_buf_total_length` counts the fragments. Only a device that advertises scatter-gather and TSO4 is given one (`net_device_transmit` refuses it otherwise with `EOPNOTSUPP`); loopback and Wi-Fi never advertise them, ARP and neighbour discovery never hold one (`EOPNOTSUPP` while the next hop is unresolved), and packet sockets only see received frames.
 - What TCP and IP change for it:
+  - The connection keeps what the device of its cached IPv4 way takes of TSO (`route_tso_bytes`, `route_tso_segments`, `route_tso_ecn`), recorded with the way and valid while it is.
   - The TCP pseudo-header partial sum leaves the length out under TSO.
-  - `ipv4_output` and the driver accept frames above the MTU only for TSO packets.
+  - `ipv4_output_routed` accepts a payload above the MTU only for TSO packets, writes the total length with the fragments, and moves the IPv4 identification past the segments the device numbers.
   - Resends, probes and the test loss hook never use TSO; test builds turn it off.
-  - A super-segment is no larger than what the windows allow. When pacing is on, it is also no larger than the pacing rate times 1 ms (Linux's TSO autosizing); with pacing off, the bound is the congestion window over 8.
-- IPv6. TSO6 also needs an IPv6 transmit checksum capability.
+  - A super-segment is no larger than what the windows allow. When pacing is on, it is also no larger than the pacing rate times 1 ms (Linux's TSO autosizing); with pacing off, the bound is the congestion window over 8. Never fewer than 2 segments (Linux's `tcp_min_tso_segs`).
+  - Refusals. `EOPNOTSUPP` (another device, an unresolved next hop) makes every entry of the packet unsent again, the last first, and the rest of that pass sends one segment at a time. A device or pool without room makes them unsent again for the output retry, as for one segment. Otherwise the entries are in flight as the segments the device makes, and `net.tcpstats` counts the packet in `tso_frames`.
+- IPv6. Not built: TCP makes TSO packets for IPv4 only (decided 2026-12-12). TSO6 would also need an IPv6 transmit checksum capability (`NET_DEVICE_CAP_TX_CSUM_IPV6_TCP`), which no driver offers yet.
 - Drivers. Both Realtek drivers send one descriptor per frame today. TSO there means rewriting the transmit ring for frames of several descriptors:
   - OWN is written on the first descriptor last;
   - descriptors are reclaimed per frame;
   - the packet reference is kept on the last slot.
   The large-send bits come from the vendors' or other systems' drivers, marked "Value referenced". FreeBSD's `re(4)` keeps TSO off by default, reportedly over corrupt segments, so each driver advertises TSO only after a test on its own hardware.
+  - Order (decided 2026-12-12): `rtl8168.c` first, behind the boot parameter `rtl8168.tso=on` until a test on the desktop machine's `re0` (built, section 1.2); the Intel 82574L second; none for the I219 (its errata); the RTL8125 family on hold.
 - Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
 
 **GRO (software); no LRO.**
@@ -733,12 +751,12 @@ Each step is checked on its own. The last part of this section lists what each s
   - `"bbr"`;
   - the AccECN fields of `struct tcp_info`, filled under FreeBSD's names (in place);
   - with ECN, the texts that said this TCP does not negotiate ECN (`netinet.h`, `inet-socket.c`) and the congestion names in `sysctl.h`, sysctl(7) and sysctl(8) (in place).
-- `net-device.h`:
+- `net-device.h` (approved and in place with step 9):
   - TSO4 and TSO6 capability bits with their limits;
   - an IPv6 transmit checksum capability;
   - a scatter-gather capability;
   - a TSO-with-ECN capability.
-- `packet-buf.h`:
+- `packet-buf.h` (approved and in place with step 9):
   - the received ECN field (2 bits; in place);
   - `gro_segs`;
   - the fragment array, `gso_size` and `PACKET_BUF_TX_TSO`, with the changed meaning of free, copy and physical for such packets.

@@ -395,6 +395,15 @@ numbers the buses behind it and publishes them as a PCI segment of their own.
 maps its configuration space, logs what the firmware left, and stops;
 `noscan` arranges buses and the interrupt vector but publishes no bus.
 
+**`rtl8168.tso=on`.** The RTL8168 driver (`re0` and on) advertises TCP
+segmentation offload of IPv4: TCP hands it one packet of up to 64000 bytes and
+64 segments, sent as a frame of several descriptors that the controller cuts.
+Off without the token, because other systems disagree on whether these
+controllers' large send is sound (Linux turns it on for the RTL8168H, FreeBSD's
+re(4) keeps it off); it is meant for a test on the machine's own controller.
+The driver reads the loader's line when it publishes the interface, and logs
+`rtl8168: re0 TCP segmentation offload on`.
+
 **`fpga.no-pl-wait=1`.** ZYBO in the emulator only. The emulated device
 configuration interface never raises INIT or PCFG_DONE, so with this token,
 and only when the SLCR `PSS_IDCODE` reads 0, the driver skips those waits and
