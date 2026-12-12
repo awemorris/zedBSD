@@ -166,6 +166,8 @@ struct rv_isel {
 	uint64_t max_call_stack;
 	unsigned jump_table_count;
 	unsigned label_count;		/* .L labels for %pcrel_lo, numbered per function */
+	const struct ir_inst **folded_address;	/* IR vreg -> the SLOTADDR that folds into its one load or store, or NULL */
+	int32_t save_mark_slot;		/* the slot that marks the variadic register save area, or -1 */
 };
 
 /*
