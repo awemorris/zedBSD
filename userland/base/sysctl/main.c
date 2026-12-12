@@ -112,6 +112,7 @@ show_all(
 	    "net.tcp.timestamps",
 	    "net.tcp.pmtud",
 	    "net.tcp.pmtud_blackhole",
+	    "net.tcp.ecn",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
@@ -391,7 +392,7 @@ show_name(
 	}
 }
 
-/* Tells whether a name is one of TCP's switches, a uint32_t of 0 or 1. */
+/* Tells whether a name is one of TCP's switches, a uint32_t of 0 or 1 (net.tcp.ecn: 0 to 4). */
 static int
 tcp_switch_name(
 	const char *name)
@@ -405,6 +406,7 @@ tcp_switch_name(
 	    "net.tcp.timestamps",
 	    "net.tcp.pmtud",
 	    "net.tcp.pmtud_blackhole",
+	    "net.tcp.ecn",
 	};
 	unsigned i;
 	int compare;
@@ -474,11 +476,11 @@ set_name(
 		return EINVAL;
 	value = (uint64_t)parsed;
 
-	/* TCP's switches take a 32-bit 0 or 1. */
+	/* TCP's switches take a 32-bit 0 or 1 (net.tcp.ecn 0 to 4), which the kernel checks. */
 	is_switch = tcp_switch_name(name);
 	if (is_switch) {
-		/* Only 0 and 1 fit a switch. */
-		if (parsed > 1ULL)
+		/* Only a 32-bit value fits a switch. */
+		if (parsed > 0xffffffffULL)
 			return EINVAL;
 		switch_value = (uint32_t)parsed;
 		error = sysctlbyname(name, NULL, NULL, &switch_value, sizeof(switch_value));
@@ -948,6 +950,8 @@ show_tcpstats(
 		cc_name = "reno";
 		if (entry->cc == TCP_STATS_CC_CUBIC)
 			cc_name = "cubic";
+		else if (entry->cc == TCP_STATS_CC_BBR)
+			cc_name = "bbr";
 		if ((entry->features & TCP_STATS_HAVE_CC) != 0) {
 			printf(" cc=%s cubic_w_max_kb=%u cubic_k_ms=%u cwnd_state=0x%x", cc_name, entry->cubic_w_max_kb,
 			       entry->cubic_k_ms, entry->cwnd_state);
@@ -960,13 +964,29 @@ show_tcpstats(
 		}
 		printf(" tlp_probes=%llu tlp_repairs=%llu rack_lost=%llu sack_recoveries=%llu undo_events=%llu "
 		       "spurious_rtos=%llu dsacks_in=%llu hystart_exits=%llu pacing_waits=%llu paws_drops=%llu "
-		       "pmtu_changes=%llu\n",
+		       "pmtu_changes=%llu",
 		       (unsigned long long)entry->tlp_probes, (unsigned long long)entry->tlp_repairs,
 		       (unsigned long long)entry->rack_lost, (unsigned long long)entry->sack_recoveries,
 		       (unsigned long long)entry->undo_events, (unsigned long long)entry->spurious_rtos,
 		       (unsigned long long)entry->dsacks_in, (unsigned long long)entry->hystart_exits,
 		       (unsigned long long)entry->pacing_waits, (unsigned long long)entry->paws_drops,
 		       (unsigned long long)entry->pmtu_changes);
+
+		/* ECN's state and counts, from a kernel that keeps them (version 4). */
+		if ((entry->features & TCP_STATS_HAVE_ECN) != 0) {
+			printf(" ecn_state=%u ce_in=%llu ce_delivered=%llu cwr_out=%llu ecn_cuts=%llu", entry->ecn_state,
+			       (unsigned long long)entry->ce_in, (unsigned long long)entry->ce_delivered,
+			       (unsigned long long)entry->cwr_out, (unsigned long long)entry->ecn_cuts);
+		}
+
+		/* BBR's state and model, for a connection under BBR (version 4). */
+		if ((entry->features & TCP_STATS_HAVE_BBR) != 0) {
+			printf(" bbr_state=%u bbr_bandwidth=%llu bbr_min_rtt_us=%u", entry->bbr_state,
+			       (unsigned long long)entry->bbr_bandwidth, entry->bbr_min_rtt_us);
+		}
+
+		/* The line ends. */
+		printf("\n");
 	}
 
 	/* The value is not needed any more. */

@@ -550,16 +550,18 @@ struct tcp_segment_addresses {
 
 /*
  * The congestion control a new socket starts with until net.tcp.congestion
- * sets another (TCP_CC_RENO or TCP_CC_CUBIC): CUBIC, as Linux, Windows and
- * FreeBSD have it, which keeps a long round trip's link busier after a
- * loss and is no slower on a LAN.
+ * sets another (TCP_CC_RENO, TCP_CC_CUBIC or TCP_CC_BBR): CUBIC, as Linux,
+ * Windows and FreeBSD have it, which keeps a long round trip's link busier
+ * after a loss and is no slower on a LAN.  BBR is meant to take its place
+ * once it has proved itself on real machines; this line is then the only
+ * one that changes.
  */
 #ifndef CONFIG_TCP_CC_DEFAULT
 #define CONFIG_TCP_CC_DEFAULT TCP_CC_CUBIC
 #endif
 
 /* The congestion controls by number (TCP_CC_*), with the names TCP_CONGESTION and net.tcp.congestion give them. */
-#define TCP_CC_COUNT 2U
+#define TCP_CC_COUNT 3U
 
 /* The duplicate acknowledgements in a row that start a fast retransmit (RFC 5681 section 3.2). */
 #define TCP_DUPLICATE_ACKS_FAST 3U
@@ -815,7 +817,7 @@ static struct spinlock tcp_registry_lock;
 static unsigned tcp_cc_default_value = CONFIG_TCP_CC_DEFAULT;
 
 /* The names of the congestion controls by number (TCP_CC_*), which TCP_CONGESTION and net.tcp.congestion use. */
-static const char *const tcp_cc_names[TCP_CC_COUNT] = { "reno", "cubic" };
+static const char *const tcp_cc_names[TCP_CC_COUNT] = { "reno", "cubic", "bbr" };
 
 /*
  * The connections owing a delayed acknowledgement, linked by ack_next,
@@ -1083,6 +1085,13 @@ static int tcp_ecn_receive_locked(struct tcp_endpoint *endpoint, unsigned field,
 static void tcp_ecn_ack_locked(struct tcp_endpoint *endpoint, uint8_t flags, unsigned ace, uint32_t delivered, unsigned have, const uint32_t *fields);
 static int tcp_ecn_react_locked(struct tcp_endpoint *endpoint);
 static uint8_t tcp_ace_flags(unsigned ace, int *ae);
+static uint32_t tcp_rate_in_flight_locked(const struct tcp_endpoint *endpoint);
+static void tcp_rate_sent_locked(struct tcp_endpoint *endpoint, struct tcp_pending *entry);
+static void tcp_rate_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry, uint32_t now_us);
+static void tcp_rate_lost_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
+static void tcp_rate_check_app_limited_locked(struct tcp_endpoint *endpoint);
+static void tcp_rate_ack_locked(struct tcp_endpoint *endpoint, uint64_t prior_delivered);
+static void tcp_bbr_start_locked(struct tcp_endpoint *endpoint);
 static unsigned tcp_accecn_option(const struct tcp_wire *tcp, size_t header_length, uint32_t *fields, int *sack);
 static int tcp_sack_oldest_lost_locked(const struct tcp_endpoint *endpoint);
 static void tcp_rack_note_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
@@ -2160,6 +2169,7 @@ tcp_timer_run(
 		 */
 		oldest->retransmitted = 1;
 		oldest->sent_us = tcp_now_us();
+		tcp_rate_sent_locked(endpoint, oldest);
 
 		/*
 		 * A SYN (or SYN-ACK) resent, which goes without ECN: a server
@@ -3898,6 +3908,16 @@ tcp_stats_fill_locked(
 		entry->cubic_k_ms = tcp->cubic_k_ms;
 	}
 
+	/* BBR's state, the bandwidth its model uses, and its least round trip (version 4). */
+	if (tcp->cc == TCP_CC_BBR) {
+		entry->cc = TCP_STATS_CC_BBR;
+		entry->features |= TCP_STATS_HAVE_BBR;
+		entry->bbr_state = tcp->bbr.state;
+		entry->bbr_bandwidth = tcp->bbr.bw;
+		if (tcp->bbr.min_rtt_us != UINT32_MAX)
+			entry->bbr_min_rtt_us = tcp->bbr.min_rtt_us;
+	}
+
 	/* A queued segment the window held back in this round. */
 	if (tcp->cwnd_blocked != 0)
 		entry->cwnd_state |= TCP_STATS_CWND_BLOCKED;
@@ -3986,6 +4006,14 @@ tcp_stats_fill_locked(
 	entry->pacing_waits = counters->pacing_waits;
 	entry->paws_drops = counters->paws_drops;
 	entry->pmtu_changes = counters->pmtu_changes;
+
+	/* What ECN the ends agreed, and its counts (version 4). */
+	entry->features |= TCP_STATS_HAVE_ECN;
+	entry->ecn_state = tcp->ecn_on;
+	entry->ce_in = counters->ce_in;
+	entry->ce_delivered = counters->ce_delivered;
+	entry->cwr_out = counters->cwr_out;
+	entry->ecn_cuts = counters->ecn_cuts;
 }
 
 /*
@@ -4113,6 +4141,25 @@ tcp_info_fill_locked(
 		info->tcpi_options |= TCPI_OPT_WSCALE;
 		info->tcpi_snd_wscale = (uint8_t)(tcp->peer_wscale & 0x0fU);
 		info->tcpi_rcv_wscale = (uint8_t)(tcp->receive_wscale & 0x0fU);
+	}
+
+	/*
+	 * ECN: the option bits, the CE packets received and reported, and
+	 * under Accurate ECN the payload bytes by codepoint, received and as
+	 * the peer's option reported them (less the counters' first values).
+	 */
+	if (tcp->ecn_on != TCP_ECN_STATE_NONE)
+		info->tcpi_options |= TCPI_OPT_ECN;
+	info->tcpi_received_ce = (uint32_t)tcp->counters.ce_in;
+	info->tcpi_delivered_ce = (uint32_t)tcp->counters.ce_delivered;
+	if (tcp->ecn_on == TCP_ECN_STATE_ACCURATE) {
+		info->tcpi_options |= TCPI_OPT_ACE;
+		info->__tcpi_delivered_e1_bytes = tcp->ecn_s_e1b - TCP_ACCECN_E1B_START;
+		info->__tcpi_delivered_e0_bytes = tcp->ecn_s_e0b - TCP_ACCECN_E0B_START;
+		info->__tcpi_delivered_ce_bytes = tcp->ecn_s_ceb;
+		info->__tcpi_received_e1_bytes = tcp->ecn_bytes_e1;
+		info->__tcpi_received_e0_bytes = tcp->ecn_bytes_e0;
+		info->__tcpi_received_ce_bytes = tcp->ecn_bytes_ce;
 	}
 
 	/* The timeout as it stands, doubled by the timeouts since the last sample. */
@@ -6123,11 +6170,12 @@ tcp_sack_take_locked(
 			if (!ends_inside)
 				continue;
 
-			/* Marks the segment as held by the peer, delivered for RACK. */
+			/* Marks the segment as held by the peer, delivered for RACK and the rate estimation. */
 			entry->sacked = 1;
 			endpoint->tcp.sacked_bytes += entry->length;
 			newly++;
 			tcp_rack_note_delivered_locked(endpoint, entry);
+			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
 
 			/* The latest resend the peer now reports held. */
 			if (entry->resent != 0 &&
@@ -6305,6 +6353,7 @@ tcp_sack_resend(
 		flags = chosen->flags;
 		chosen->retransmitted = 1;
 		chosen->sent_us = tcp_now_us();
+		tcp_rate_sent_locked(endpoint, chosen);
 
 		spin_unlock_irqrestore(&socket->lock, irq);
 
@@ -6503,6 +6552,10 @@ tcp_start_sending(
 	tcp_hystart_reset_locked(endpoint);
 	endpoint->tcp.last_send_ticks = 0;
 	endpoint->tcp.pace_set = 0;
+
+	/* BBR starts its model from the initial window. */
+	if (endpoint->tcp.cc == TCP_CC_BBR)
+		tcp_bbr_start_locked(endpoint);
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
@@ -7122,8 +7175,8 @@ tcp_cwnd_grow_locked(
 	uint32_t share;
 	int limited;
 
-	/* A connection not yet sending has no window to grow. */
-	if (endpoint->tcp.cwnd == 0)
+	/* A connection not yet sending has no window to grow; BBR sets its own at each acknowledgement. */
+	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.cc == TCP_CC_BBR)
 		return;
 	mss = tcp_segment_size_locked(endpoint);
 
@@ -7202,6 +7255,21 @@ tcp_cwnd_loss_locked(
 
 	/* A loss ends the first slow start, and HyStart++ with it (RFC 9406 section 4.3). */
 	endpoint->tcp.hs_state = TCP_HYSTART_DONE;
+
+	/*
+	 * BBR saves its window and model; after a timeout, every segment out
+	 * presumed lost, it lets one segment go (draft-ietf-ccwg-bbr section
+	 * 5.6.2, OnEnterRTO and OnEnterFastRecovery).
+	 */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		flight = 0;
+		if (!timeout)
+			flight = tcp_rate_in_flight_locked(endpoint);
+		tcp_bbr_recovery_enter(&endpoint->tcp.bbr, endpoint->tcp.cwnd, timeout, flight, endpoint->tcp.recovery != 0);
+		endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+		endpoint->tcp.cwnd_acked = 0;
+		return;
+	}
 
 	/*
 	 * A repeated timeout: the threshold is held constant (RFC 5681
@@ -7392,8 +7460,8 @@ tcp_hystart_ack_locked(
 	uint32_t threshold;
 	int reached;
 
-	/* Only in the first slow start: not once it is done, nor without a window. */
-	if (endpoint->tcp.hs_state == TCP_HYSTART_DONE || endpoint->tcp.cwnd == 0)
+	/* Only in the first slow start: not once it is done, nor without a window, nor under BBR, which has its own. */
+	if (endpoint->tcp.hs_state == TCP_HYSTART_DONE || endpoint->tcp.cwnd == 0 || endpoint->tcp.cc == TCP_CC_BBR)
 		return;
 
 	/* Switched off: plain slow start, and none of Conservative Slow Start's slower growth. */
@@ -7492,9 +7560,11 @@ tcp_idle_restart_locked(
 	uint32_t window;
 	uint32_t threshold;
 
-	/* Switched off, no window yet, or no data sent before. */
-	if (tcp_idle_restart_enabled == 0)
+	/* Switched off, or BBR, which restarts from idle its own way (tcp_bbr_transmit). */
+	if (tcp_idle_restart_enabled == 0 || endpoint->tcp.cc == TCP_CC_BBR)
 		return;
+
+	/* No window yet, or no data sent before. */
 	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.last_send_ticks == 0)
 		return;
 
@@ -7533,6 +7603,16 @@ tcp_pace_interval_us_locked(
 {
 	uint64_t ratio;
 	uint64_t interval;
+
+	/* BBR paces at its own rate, whatever net.tcp.pacing says (0: none yet). */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		if (endpoint->tcp.bbr.pacing_rate == 0)
+			return 0;
+		interval = (uint64_t)bytes * 1000000U / endpoint->tcp.bbr.pacing_rate;
+		if (interval > UINT32_MAX / 4U)
+			interval = UINT32_MAX / 4U;
+		return (uint32_t)interval;
+	}
 
 	/* Pacing off, or no rate. */
 	if (tcp_pacing_enabled == 0)
@@ -7878,6 +7958,10 @@ tcp_cc_set_locked(
 
 	/* The window's use is measured afresh for it. */
 	tcp_cwnd_round_reset_locked(endpoint);
+
+	/* BBR starts its model from the window there is. */
+	if (cc == TCP_CC_BBR)
+		tcp_bbr_start_locked(endpoint);
 }
 
 /*
@@ -8067,8 +8151,10 @@ tcp_retire_acknowledged(
 		if (entry->retransmitted != 0)
 			karn = 1;
 
-		/* What RACK learns from a segment delivered; a SACKed one leaves the SACKed bytes. */
+		/* What RACK and the rate estimation learn from a segment delivered; a SACKed one was, and leaves the SACKed bytes. */
 		tcp_rack_note_delivered_locked(endpoint, entry);
+		if (entry->sacked == 0)
+			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
 		if (entry->sacked != 0 && endpoint->tcp.sacked_bytes >= entry->length)
 			endpoint->tcp.sacked_bytes -= entry->length;
 		if (!progressed)
@@ -8254,6 +8340,12 @@ tcp_retire_acknowledged(
 		if (endpoint->tcp.cwnd > endpoint->tcp.ssthresh || prr_ended)
 			endpoint->tcp.cwnd = endpoint->tcp.ssthresh;
 		endpoint->tcp.cwnd_acked = 0;
+
+		/* BBR's window returns to at least what it saved (draft-ietf-ccwg-bbr section 5.6.2). */
+		if (endpoint->tcp.cc == TCP_CC_BBR) {
+			tcp_bbr_recovery_exit(&endpoint->tcp.bbr, endpoint->tcp.cwnd);
+			endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+		}
 
 		/* A cut whose resends all proved needless is undone (RFC 3708). */
 		tcp_undo_try_locked(endpoint);
@@ -8491,6 +8583,10 @@ tcp_send_reliable(
 			return EAGAIN;
 		}
 	}
+
+	/* A write that finds the sending run out of data starts an application-limited time (draft-ietf-ccwg-bbr section 4.1.2.4). */
+	if (length != 0)
+		tcp_rate_check_app_limited_locked(endpoint);
 
 	/*
 	 * The bytes join the short last entry, which takes them whole (its
@@ -8943,6 +9039,9 @@ tcp_mark_sent_locked(
 	entry->lost = 0;
 	if (entry->rewound != 0)
 		entry->retransmitted = 1;
+
+	/* What the delivery rate estimation takes from the sending. */
+	tcp_rate_sent_locked(endpoint, entry);
 
 	/* A data segment moves the pacing on by its time at the rate. */
 	if (entry->length != 0)
@@ -12213,6 +12312,7 @@ tcp_segment_input(
 	unsigned accecn_have;
 	uint32_t accecn_fields[3];
 	uint32_t ecn_delivered;
+	uint64_t prior_delivered_total;
 	int has_sack;
 	int ecn_ack_now;
 #if CONFIG_TCP_TEST_LOSS
@@ -12661,6 +12761,17 @@ tcp_segment_input(
 		endpoint->tcp.counters.acks_in++;
 
 		/*
+		 * The rate sample starts empty (draft-ietf-ccwg-bbr section
+		 * 4.1.2.3), after a check of whether the sending ran out of data
+		 * (section 4.1.2.4).
+		 */
+		tcp_rate_check_app_limited_locked(endpoint);
+		endpoint->tcp.rs_have_sample = 0;
+		endpoint->tcp.ack_rtt_us = 0;
+		endpoint->tcp.ack_newly_lost = 0;
+		prior_delivered_total = endpoint->tcp.rs_delivered;
+
+		/*
 		 * Where the acknowledgement lies, modulo 2^32 (RFC 9293
 		 * section 3.4): past what was handed to the device (the
 		 * unsent entries are not; ws220-p003), before what is
@@ -12915,6 +13026,10 @@ tcp_segment_input(
 				limited_wake = 1;
 			}
 		}
+
+		/* The rate sample made, and BBR's model and window and rate from it. */
+		if (!acknowledges_old)
+			tcp_rate_ack_locked(endpoint, prior_delivered_total);
 
 		/*
 		 * Limited Transmit (RFC 3042): the first and second duplicates in
@@ -13932,6 +14047,7 @@ tcp_tlp_take_locked(
 	/* A segment sent again gives no round-trip sample (Karn); this is its latest sending. */
 	last->retransmitted = 1;
 	last->sent_us = tcp_now_us();
+	tcp_rate_sent_locked(endpoint, last);
 
 	/* The probe is out until an acknowledgement tells what became of it. */
 	endpoint->tcp.tlp_out = 1;
@@ -14395,20 +14511,36 @@ tcp_switch_get(
 		return 0;
 	}
 
+	/* ECN. */
+	if (name == NET_TCP_ECN) {
+		*value = tcp_ecn_mode;
+		return 0;
+	}
+
 	/* No such switch. */
 	return ENOENT;
 }
 
 /*
  * Sets one of TCP's switches; a value other than 0 or 1 is refused with
- * EINVAL.  Connections take it from their next decision on.
+ * EINVAL, and for net.tcp.ecn one past TCP_ECN_ACCURATE_ACCEPT.
+ * Connections take it from their next decision on (net.tcp.ecn from the
+ * next that opens).
  */
 int
 tcp_switch_set(
 	unsigned name,
 	unsigned value)
 {
-	/* Only off or on. */
+	/* ECN, of its five values. */
+	if (name == NET_TCP_ECN) {
+		if (value > TCP_ECN_ACCURATE_ACCEPT)
+			return EINVAL;
+		tcp_ecn_mode = value;
+		return 0;
+	}
+
+	/* The others: only off or on. */
 	if (value > 1U)
 		return EINVAL;
 
@@ -14500,9 +14632,9 @@ tcp_recovery_enter_locked(
 	tcp_sack_clear_locked(endpoint, 0);
 	tcp_cwnd_loss_locked(endpoint, 0, 0);
 
-	/* With SACK, PRR spreads the cut over the recovery (RFC 6937). */
+	/* With SACK, PRR spreads the cut over the recovery (RFC 6937); BBR sets its window itself. */
 	endpoint->tcp.prr_on = 0;
-	if (endpoint->tcp.sack_on != 0) {
+	if (endpoint->tcp.sack_on != 0 && endpoint->tcp.cc != TCP_CC_BBR) {
 		endpoint->tcp.prr_on = 1;
 		endpoint->tcp.prr_recover_fs = flight;
 		endpoint->tcp.prr_delivered = 0;
@@ -14765,6 +14897,7 @@ tcp_rack_detect_locked(
 			entry->lost = 1;
 			entry->resent = 0;
 			endpoint->tcp.counters.rack_lost++;
+			tcp_rate_lost_locked(endpoint, entry);
 			marked = 1;
 		} else if ((uint32_t)remaining > wait) {
 			wait = (uint32_t)remaining;
@@ -15066,6 +15199,16 @@ tcp_undo_locked(
 	/* A cut ECN marks answered too stays: they showed the congestion real. */
 	if (endpoint->tcp.ecn_no_undo != 0) {
 		endpoint->tcp.undo_on = 0;
+		return;
+	}
+
+	/* BBR restores its window and bounds itself (draft-ietf-ccwg-bbr section 5.6.3). */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		tcp_bbr_spurious(&endpoint->tcp.bbr, endpoint->tcp.cwnd);
+		endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+		tcp_cwnd_round_reset_locked(endpoint);
+		endpoint->tcp.undo_on = 0;
+		endpoint->tcp.counters.undo_events++;
 		return;
 	}
 
@@ -15941,4 +16084,279 @@ tcp_accecn_option(
 
 	/* Succeeded: the fields carried. */
 	return have;
+}
+
+/*
+ * Gives the data in flight as the rate estimation and BBR count it: what
+ * was sent and not acknowledged, less what the peer reported held.  The
+ * caller holds the socket lock.
+ */
+static uint32_t
+tcp_rate_in_flight_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t flight;
+
+	/* The sequence space sent and not acknowledged, less the SACKed bytes. */
+	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
+	if (flight > endpoint->tcp.sacked_bytes)
+		flight -= endpoint->tcp.sacked_bytes;
+	else
+		flight = 0;
+
+	/* Succeeded: what is in flight. */
+	return flight;
+}
+
+/*
+ * Takes a sending (the first, or any resend) into the delivery rate
+ * estimation (draft-ietf-ccwg-bbr section 4.1.2.2, OnPacketSent): a
+ * flight that starts with nothing before it starts the intervals, and
+ * the entry keeps what was delivered, in flight and lost then.  Under BBR
+ * the sending is BBR's too (OnTransmit).  entry->sent_us is the time it
+ * went.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_sent_locked(
+	struct tcp_endpoint *endpoint,
+	struct tcp_pending *entry)
+{
+	uint32_t in_flight;
+	uint32_t before;
+
+	/* What is in flight with the entry, and before it. */
+	in_flight = tcp_rate_in_flight_locked(endpoint);
+	before = 0;
+	if (in_flight > entry->length)
+		before = in_flight - entry->length;
+
+	/* Nothing in flight before it: the intervals start now. */
+	if (before == 0) {
+		endpoint->tcp.rs_first_sent_us = entry->sent_us;
+		endpoint->tcp.rs_delivered_us = entry->sent_us;
+	}
+
+	/* What the entry keeps. */
+	entry->rs_first_sent_us = endpoint->tcp.rs_first_sent_us;
+	entry->rs_delivered_us = endpoint->tcp.rs_delivered_us;
+	entry->rs_delivered = endpoint->tcp.rs_delivered;
+	entry->rs_app_limited = (uint8_t)(endpoint->tcp.rs_app_limited != 0);
+	entry->rs_in_flight = in_flight;
+	entry->rs_lost = endpoint->tcp.rs_lost;
+
+	/* BBR's restart from idle. */
+	if (endpoint->tcp.cc == TCP_CC_BBR)
+		tcp_bbr_transmit(&endpoint->tcp.bbr, before, endpoint->tcp.rs_app_limited != 0, tcp_now_us64());
+}
+
+/*
+ * Takes a segment newly delivered, cumulatively or by SACK, into the
+ * delivery rate estimation (draft-ietf-ccwg-bbr section 4.1.2.3,
+ * UpdateRateSample): the delivered count and time move on, and the
+ * newest segment the acknowledgement delivered makes its sample, whose
+ * round trip it also gives unless it was resent (Karn).  now_us is the
+ * TCP clock.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_delivered_locked(
+	struct tcp_endpoint *endpoint,
+	const struct tcp_pending *entry,
+	uint32_t now_us)
+{
+	int32_t later;
+	int newest;
+
+	/* The delivered count and time. */
+	endpoint->tcp.rs_delivered += entry->length;
+	endpoint->tcp.rs_delivered_us = now_us;
+
+	/* The newest segment delivered by this acknowledgement (IsNewestPacket, ties to the later one). */
+	newest = 1;
+	if (endpoint->tcp.rs_have_sample != 0) {
+		later = (int32_t)(entry->sent_us - endpoint->tcp.rs_first_sent_us);
+		if (later < 0)
+			newest = 0;
+	}
+	if (!newest)
+		return;
+
+	/* The sample from it. */
+	endpoint->tcp.rs_have_sample = 1;
+	endpoint->tcp.rs_prior_delivered = entry->rs_delivered;
+	endpoint->tcp.rs_prior_us = entry->rs_delivered_us;
+	endpoint->tcp.rs_sample_app_limited = entry->rs_app_limited;
+	endpoint->tcp.rs_send_elapsed_us = entry->sent_us - entry->rs_first_sent_us;
+	endpoint->tcp.rs_ack_elapsed_us = now_us - entry->rs_delivered_us;
+	endpoint->tcp.rs_tx_in_flight = entry->rs_in_flight;
+	endpoint->tcp.rs_lost_at_send = entry->rs_lost;
+	endpoint->tcp.rs_newest_sent_us = entry->sent_us;
+	endpoint->tcp.rs_first_sent_us = entry->sent_us;
+
+	/* Its round trip, at least a microsecond, when it went once. */
+	endpoint->tcp.ack_rtt_us = 0;
+	if (entry->retransmitted == 0) {
+		endpoint->tcp.ack_rtt_us = now_us - entry->sent_us;
+		if (endpoint->tcp.ack_rtt_us == 0)
+			endpoint->tcp.ack_rtt_us = 1;
+	}
+}
+
+/*
+ * Takes a segment the loss detection has just marked lost into the rate
+ * estimation (C.lost) and, under BBR, into its model
+ * (draft-ietf-ccwg-bbr section 5.5.10.2, HandleLostPacket).  The caller
+ * holds the socket lock.
+ */
+static void
+tcp_rate_lost_locked(
+	struct tcp_endpoint *endpoint,
+	const struct tcp_pending *entry)
+{
+	/* The data lost so far, and by this acknowledgement. */
+	endpoint->tcp.rs_lost += entry->length;
+	endpoint->tcp.ack_newly_lost += entry->length;
+
+	/* BBR judges it against what was in flight and lost when it went. */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		tcp_bbr_lost(&endpoint->tcp.bbr,
+			     entry->length,
+			     entry->rs_in_flight,
+			     endpoint->tcp.rs_lost - entry->rs_lost,
+			     entry->rs_app_limited,
+			     endpoint->tcp.sack_on != 0,
+			     endpoint->tcp.rs_delivered,
+			     endpoint->tcp.recovery != 0,
+			     tcp_now_us64());
+	}
+}
+
+/*
+ * Marks the sending application-limited when it has run out of data
+ * (draft-ietf-ccwg-bbr section 4.1.2.4, CheckIfApplicationLimited):
+ * nothing unsent, less in flight than the window, and no loss being
+ * repaired.  The samples of the data sent until then is delivered say
+ * so.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_check_app_limited_locked(
+	struct tcp_endpoint *endpoint)
+{
+	uint32_t in_flight;
+
+	/* Data waits, or a loss is repaired. */
+	if (endpoint->tcp.send_unsent != 0 || endpoint->tcp.recovery != 0)
+		return;
+
+	/* The window is full. */
+	in_flight = tcp_rate_in_flight_locked(endpoint);
+	if (in_flight >= endpoint->tcp.cwnd)
+		return;
+
+	/* Limited until what is in flight is delivered (MarkConnectionAppLimited). */
+	endpoint->tcp.rs_app_limited = endpoint->tcp.rs_delivered + in_flight;
+	if (endpoint->tcp.rs_app_limited == 0)
+		endpoint->tcp.rs_app_limited = 1;
+}
+
+/*
+ * Finishes an acknowledgement's rate sample (draft-ietf-ccwg-bbr section
+ * 4.1.2.3, GenerateRateSample) and, under BBR, hands it to the model,
+ * whose window and pacing rate the connection then takes (UpdateOnACK).
+ * prior_delivered is the delivered count before the acknowledgement.  The
+ * rate is 0 when the interval was shorter than the least round trip.  The
+ * random value BBR draws its probing times from is a hash of the clock and
+ * the counts, which needs no secrecy.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t prior_delivered)
+{
+	struct tcp_bbr_sample sample;
+	uint64_t now_us;
+	uint32_t interval;
+	uint32_t in_flight;
+	uint32_t newly_acked;
+
+	/* The application-limited time ends once its data is delivered. */
+	if (endpoint->tcp.rs_app_limited != 0 && endpoint->tcp.rs_delivered > endpoint->tcp.rs_app_limited)
+		endpoint->tcp.rs_app_limited = 0;
+
+	/* Only BBR takes the sample, from an acknowledgement that delivered or lost data. */
+	if (endpoint->tcp.cc != TCP_CC_BBR)
+		return;
+	newly_acked = (uint32_t)(endpoint->tcp.rs_delivered - prior_delivered);
+	if (endpoint->tcp.rs_have_sample == 0 && endpoint->tcp.ack_newly_lost == 0 && newly_acked == 0)
+		return;
+
+	/* The rate over the longer of the sending and acknowledging intervals. */
+	kern_memset(&sample, 0, sizeof(sample));
+	if (endpoint->tcp.rs_have_sample != 0) {
+		interval = endpoint->tcp.rs_send_elapsed_us;
+		if (endpoint->tcp.rs_ack_elapsed_us > interval)
+			interval = endpoint->tcp.rs_ack_elapsed_us;
+		sample.has_rate = 1;
+		sample.prior_delivered = endpoint->tcp.rs_prior_delivered;
+		sample.delivered = endpoint->tcp.rs_delivered - endpoint->tcp.rs_prior_delivered;
+		sample.tx_in_flight = endpoint->tcp.rs_tx_in_flight;
+		sample.lost = endpoint->tcp.rs_lost - endpoint->tcp.rs_lost_at_send;
+		sample.app_limited = endpoint->tcp.rs_sample_app_limited;
+		if (interval != 0 && interval >= endpoint->tcp.rack_min_rtt_us)
+			sample.rate = sample.delivered * 1000000U / interval;
+	}
+
+	/* The rest of the acknowledgement and the connection. */
+	now_us = tcp_now_us64();
+	in_flight = tcp_rate_in_flight_locked(endpoint);
+	sample.rtt_us = endpoint->tcp.ack_rtt_us;
+	sample.delivered_total = endpoint->tcp.rs_delivered;
+	sample.newly_acked = newly_acked;
+	sample.newly_lost = endpoint->tcp.ack_newly_lost;
+	sample.inflight = in_flight;
+	sample.cwnd = endpoint->tcp.cwnd;
+	sample.mss = tcp_segment_size_locked(endpoint);
+	sample.random = (uint32_t)((now_us ^ (endpoint->tcp.rs_delivered << 7)) * 0x9e3779b1U);
+	sample.cwnd_limited = (uint8_t)(endpoint->tcp.cwnd_blocked != 0);
+	sample.in_recovery = (uint8_t)(endpoint->tcp.recovery != 0);
+	sample.sack = (uint8_t)(endpoint->tcp.sack_on != 0);
+
+	/* The model, then the window and rate it gives. */
+	tcp_bbr_ack(&endpoint->tcp.bbr, &sample, now_us);
+	endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+	if (endpoint->tcp.cwnd > TCP_CWND_MAX)
+		endpoint->tcp.cwnd = TCP_CWND_MAX;
+
+	/* ProbeRTT asks the sending to count as application-limited. */
+	if (endpoint->tcp.bbr.mark_app_limited != 0) {
+		endpoint->tcp.rs_app_limited = endpoint->tcp.rs_delivered + in_flight;
+		if (endpoint->tcp.rs_app_limited == 0)
+			endpoint->tcp.rs_app_limited = 1;
+	}
+
+	/* The send buffer follows the window. */
+	tcp_send_auto_locked(endpoint);
+}
+
+/*
+ * Starts BBR on a connection that is sending (draft-ietf-ccwg-bbr section
+ * 5.2.1, OnInit), from its window and smoothed round trip; one that is not
+ * yet sending starts when it does.  The caller holds the socket lock.
+ */
+static void
+tcp_bbr_start_locked(
+	struct tcp_endpoint *endpoint)
+{
+	uint32_t srtt_us;
+
+	/* Not yet sending. */
+	if (endpoint->tcp.cwnd == 0)
+		return;
+
+	/* The model from the window, and the round trip if there is one. */
+	srtt_us = 0;
+	if (endpoint->tcp.rtt_samples != 0)
+		srtt_us = endpoint->tcp.srtt_us;
+	tcp_bbr_init(&endpoint->tcp.bbr, endpoint->tcp.cwnd, srtt_us, tcp_now_us64());
+	endpoint->tcp.bbr.mss = tcp_segment_size_locked(endpoint);
+	endpoint->tcp.pace_set = 0;
 }
