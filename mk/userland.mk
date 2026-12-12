@@ -232,16 +232,16 @@ $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stam
 #
 
 # The packages built from upstream release tarballs (userland/packages/)
-# share one set of cross entry points per build directory
-# (userland/packages/external.mk).  They are made once, before any of those
+# share one set of cross entry points per build directory, the ones cross-env
+# writes (mk/cross-env.mk).  They are made once, before any of those
 # packages' own makes, so that two packages made at the same time do not
 # write them at the same time.
 EXTERNAL_PROGRAM_DIRS := $(filter userland/packages/%,$(ALL_PROGRAM_DIRS))
 EXTERNAL_PROGRAM_STAMPS := $(foreach d,$(EXTERNAL_PROGRAM_DIRS),$(BUILD)/packages/$(notdir $(patsubst %/,%,$(d)))/.stamp)
 
 .PHONY: packages-cross-toolchain
-packages-cross-toolchain:
-	@$(MAKE) -C userland/packages/pkgconf $(SUBMAKE_CONFIG) packages-cross-toolchain
+packages-cross-toolchain: cross-env
+	@:
 
 $(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
 
@@ -250,6 +250,5 @@ $(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
 # make has to be finished by then; otherwise the two makes fetch, extract
 # and build the same tree at the same time.  These follow the packages'
 # EXT_<name>_DEPENDS and the stages their Makefiles name.
-$(BUILD)/packages/clang/.stamp:         $(BUILD)/packages/libcxx/.stamp
 $(BUILD)/packages/emacs/.stamp:         $(BUILD)/packages/curses/.stamp
 $(BUILD)/packages/chromium/.stamp:      $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp
