@@ -7,7 +7,7 @@
 #
 # The SD card's FAT partition carries the Pi's GPU firmware
 # (start4.elf and fixup4.dat), the board's device tree, the one
-# overlay platform/arm64/config.txt names, and the Broadcom licence of
+# overlay mk/platform-rpi4/config.txt names, and the Broadcom licence of
 # the firmware.
 #
 

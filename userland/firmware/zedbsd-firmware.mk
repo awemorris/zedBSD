@@ -2,12 +2,11 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #
 # Every firmware file the build fetches (the packages below this directory,
-# the Raspberry Pi 4 and 5 boot files, platform/arm64/firmware.mk and
-# rpi5-firmware.mk, and the VisionFive 2 device trees, platform/riscv64/
-# visionfive2/dtb.mk) is also kept, byte for byte, in one GitHub repository,
-# one directory per package, together with its license texts
-# (plan/ws233/phase001/phase.md).  A package
-# fetches FILE from
+# the Raspberry Pi 4 and 5 boot files, mk/platform-rpi4/firmware.mk and
+# mk/platform-rpi5/firmware.mk, and the VisionFive 2 device trees,
+# mk/platform-vf2/firmware.mk) is also kept, byte for byte, in one GitHub
+# repository, one directory per package, together with its license texts.
+# A package fetches FILE from
 #
 #	$(ZEDBSD_FIRMWARE_REPOSITORY_URL)/PACKAGE/FILE
 #
@@ -29,7 +28,7 @@ endif
 
 override ZEDBSD_FIRMWARE_REPOSITORY_URL := $(if $(ZEDBSD_FIRMWARE_REPOSITORY_REVISION),$(ZEDBSD_FIRMWARE_REPOSITORY_BASE_URL)/$(ZEDBSD_FIRMWARE_REPOSITORY_REVISION))
 
-# License acceptance (plan/ws233/phase001/phase.md, section 4c).  The first
+# License acceptance.  The first
 # time a package's firmware is fetched, license-agree.sh shows what it is,
 # its copyright, the whole license text, and asks yes/no; an accepted text is
 # recorded in CACHE-ROOT/license-accepted and not asked about again.

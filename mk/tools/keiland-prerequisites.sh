@@ -1,6 +1,6 @@
 #!/bin/sh
-# The host packages the native Keiland builds need, and the install after a build (WS194, the 2026-10-09 user
-# request): "make keiland-linux" and "make keiland-freebsd" run this before and after the build.
+# The host packages the native Keiland builds need, and the install after a build:
+# "make keiland-linux" and "make keiland-freebsd" run this before and after the build.
 #
 #   keiland-prerequisites.sh check linux|freebsd
 #       Lists the packages the build needs that the host's package manager (apt, dnf or yum, pacman; FreeBSD's pkg)

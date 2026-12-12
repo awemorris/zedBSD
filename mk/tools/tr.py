@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tr.py: the catalogs of Keiland's translations (WS158, libkeiland's kl_tr_*).
+"""tr.py: the catalogs of Keiland's translations (libkeiland's kl_tr_*).
 
 Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 

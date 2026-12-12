@@ -838,8 +838,8 @@ pc98_whole_cylinders(
  * NEC's fixed-disk tools, FreeBSD(98) and the Linux PC-98 image that a
  * PC-9821 Ra43 boots all start and end every partition on a cylinder
  * boundary, while a partition starting inside a cylinder is the observed
- * difference of a disk that the Ra43 firmware does not offer for booting
- * (BUG-309).  The boot partition moves to the first cylinder boundary at
+ * difference of a disk that the Ra43 firmware does not offer for booting.
+ * The boot partition moves to the first cylinder boundary at
  * or after its requested start that is also 4 KiB aligned, it and the
  * optional UFS root partition that follows it grow to whole cylinders, and
  * the disk grows to cover them.
@@ -967,7 +967,7 @@ hex_digit_value(
  * FAT32 volume (the Basic Data type, labelled ZEDBSD) with the kernel,
  * zedbsd.cfg and the logo: the loader searches every FAT volume of its disk
  * for zedbsd.cfg and makes the one it finds boot0, and other systems mount
- * it as a plain FAT volume, which they do not do with an ESP (WS238, so
+ * it as a plain FAT volume, which they do not do with an ESP (so
  * that a kernel log can be copied there and read on another machine).  The
  * root partition is the given UFS image, mounted read-write through
  * rootpart=; the swap partition is the given swap image, header and all,
@@ -1215,7 +1215,7 @@ disk_create_native(
 	shell_copy(temporary, boot_start * 512U, o->kernel, "/vmunix");
 	shell_copy(temporary, boot_start * 512U, o->kern_config, "/zedbsd.cfg");
 
-	/* The boot logo zedbsd.cfg may name (logo=logo.ppm, ws035-p096). */
+	/* The boot logo zedbsd.cfg may name (logo=logo.ppm). */
 	if (o->logo != NULL)
 		shell_copy(temporary, boot_start * 512U, o->logo, "/logo.ppm");
 

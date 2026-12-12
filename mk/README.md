@@ -74,11 +74,11 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 | Target | Prerequisite | Target run in the platform make |
 |---|---|---|
 | `all`, `world` | `disk` | (same as `disk`) |
-| `help` | none | (printed by the top-level `Makefile`; lists only some targets, and lists `clean`, for which the top-level `Makefile` has no rule) |
+| `help` | none | (printed by the top-level `Makefile`; lists only some targets: `world`, `toolchain`, `vmunix`, `userland` and `disk`) |
 | `toolchain` | none | `toolchain-platform` |
 | `toolchain-cached` | none | `toolchain-cached-platform` (fetch a prebuilt toolchain) |
 | `firmware` | `toolchain` | `firmware-platform` |
-| `firmware-licenses`, `firmware-licenses-pending` | none | `firmware-licenses-platform`, `firmware-licenses-pending-platform` (the latter is defined only by `rpi4` and `rpi5`) |
+| `firmware-licenses`, `firmware-licenses-pending` | none | `firmware-licenses-platform`, `firmware-licenses-pending-platform` (the latter is defined only by `rpi4` and `rpi5`, each depending on its own board's `*-boot-firmware-license-pending` target) |
 | `bootloader` | `firmware` | `bootloader-platform` |
 | `libc` | `toolchain` | `libc-platform` |
 | `sysroot` | `libc` | `sysroot-platform` |
@@ -107,11 +107,10 @@ For what each stage builds, and what happens on a platform that has no file for 
 | `userland.mk` | Selection of userland packages and the build rules (`programs`) | platform `programs.mk` |
 | `rootfs.mk` | Rules for assembling the root tree | platform `rootfs.mk` |
 | `tracking.mk` | Tracking of when objects must be rebuilt | the platform `Makefile` (last) |
-| `toolchain.mk` | Reads both the LLVM and GCC definitions and selects the fetch target | the `Makefile`s of `platform-macppc32` and `platform-macppc64` |
+| `toolchain.mk` | Reads both the LLVM and GCC definitions and selects the fetch target | the `Makefile`s of `platform-macppc32` and `platform-macppc64` (`platform-mac68k` reads `toolchain-gcc/gcc.mk` directly) |
 | `build-jobs.mk` | The number of jobs allowed to nested build tools | the toolchain mk files, `platform-vf2/libc.mk`, `userland/packages/external.mk`, `userland/base/noct/Makefile` |
 | `cross-env.mk` | A cross environment for building third-party software | the top-level `Makefile`, `userland.mk` |
 | `foreign.mk` | Targets for the host, such as Keiland | the top-level `Makefile` |
-| `os-name.mk` | Extraction of the OS name | no make file reads it |
 
 ### 3.1 Options and the kernel
 
@@ -154,8 +153,9 @@ the options of `test-config.mk`, and so on). It is read by `kernel.mk`.
 
 **`toolchain.mk`** reads both `toolchain-llvm/llvm.mk` and `toolchain-gcc/gcc.mk`. It sets `toolchain-cached` to
 `toolchain-gcc-cached` if `PLATFORM_TOOLCHAIN` is `gcc`, and to `toolchain-llvm-cached` otherwise. Currently only the
-`Makefile`s of `platform-macppc32` and `platform-macppc64` read it; the other platforms read `llvm.mk` directly.
-`platform-macppc64` does not define `toolchain-cached-platform`, so `toolchain-cached` does not work for that platform.
+`Makefile`s of `platform-macppc32` and `platform-macppc64` read it; `platform-mac68k` reads `gcc.mk` directly, and the
+other platforms read `llvm.mk` directly. `platform-macppc64` does not define `toolchain-cached-platform`, so
+`toolchain-cached` does not work for that platform.
 
 **`build-jobs.mk`** decides in one place how many jobs nested build tools (such as cmake, which chooses its own
 parallelism) may use. `BUILD_JOBS` is the number given with the caller's `-j` if there is one; otherwise it is the
@@ -182,10 +182,6 @@ file, and the external packages in `userland/packages/` use the same cross envir
 `keiland-linux-install`, `keiland-freebsd` and `keiland-freebsd-install` (build and install the Keiland desktop on a Linux
 or FreeBSD host; `mk/tools/keiland-prerequisites.sh` checks whether the host's packages are sufficient), and
 `browser-win32` and `terminal-win32` for Windows.
-
-**`os-name.mk`** is meant to extract `OS_NAME` and `OS_ID` from `include/kern/os-name.h`, and stops with `$(error)` if it
-cannot. No make file reads it at present, and the macro name its `sed` looks for for `OS_NAME` (`ZEDBSDOS_NAME`) does
-not match the header's `ZEDBSD_OS_NAME`.
 
 ### 3.3 libc, userland, rootfs and tracking
 
@@ -279,7 +275,7 @@ targets):
 | `bootloader.mk` | Builds the files used for booting (an empty target on platforms that have none) | `bootloader-platform` |
 | `programs.mk` | Reads `mk/userland.mk` and sets `USER_CPPFLAGS` and `USER_CFLAGS`, which are passed to the package makes | `programs` (defined by `userland.mk`) |
 | `rootfs.mk` | Reads `mk/rootfs.mk` and calls `ROOTFS_TREE_RULE` with the platform's id | `rootfs-platform` (`$(BUILD)/rootfs/.stamp`) |
-| `image.mk` | Gathers the parts and builds the disk image (Section 4.3) | `image-platform`, `$(BUILD)/hdd-image.img` |
+| `image.mk` | Gathers the parts and builds the disk image (Section 4.3). `image-platform` depends on `rootfs-platform` (except on `mac68k`, which has no root tree yet) | `image-platform`, `$(BUILD)/hdd-image.img` |
 | `Makefile` | Decides the order in which the files above are read | `toolchain-platform`, `toolchain-cached-platform` |
 | `vmunix.ld`, `user.ld` | Linker scripts for the kernel and for user programs (`user.ld` goes into the sysroot) | |
 | `zedbsd.cfg` | The source of the boot-time configuration (`kernel=`, `rootpart=`, `swap0=` and so on). The `image.mk` of x86 and PC-98 adds lines according to config options before putting it in the image | |
@@ -293,7 +289,7 @@ confirms the licenses of the selected firmware packages.
 |---|---|---|---|
 | `x86_64` | x86_64 / pcat | UEFI (`BOOTX64.EFI`), BIOS (stage1, `stage2-chain`, `partition-pbr`, `BOOTZBSD.EXE`), or both (hybrid). Selected with `VARIANT` (default `uefi`) | `make-x86-hdd-image.py`. FAT boot partition, UFS root, swap |
 | `i386` | i386 / pcat | `bootloader-platform` builds the BIOS stages (there is also a rule for `BOOTX32.EFI`). The image is BIOS (`image.mk` passes `--variant bios`) | `make-x86-hdd-image.py` |
-| `intelmid64` | x86_64 / pcat | UEFI (edk2-intel-mid). Uses the x86_64 stage files as they are | Same as x86_64 |
+| `intelmid64` | x86_64 / pcat | UEFI (edk2-intel-mid). Uses the x86_64 stage files as they are, and adds `-DPCI_INTEL_MID_QUIRKS` to the kernel flags | Same as x86_64 |
 | `pc9821`, `pc9801ns` | i386 / pc98 | The PC-98 loader stages: stage1 (IPL), stage2 (LBA2 loader), `partition-pbr` and `BOOTZBSD.EXE`. After linking, `patch-stage2.py` fixes the kernel's header | `make-pc98-hdd-image.py` (number of heads: 8 for `pc9821`, 4 for `pc9801ns`) |
 | `rpi4` | arm64 / rpi4 | The Raspberry Pi firmware (`start4.elf` and others) reads the kernel (the flat binary `vmunix`) from the FAT partition of the SD card. `config.txt`, `cmdline.txt` and the device tree are generated | `make-rpi4-ufs-root-hdd-image.py` (`make-rpi4-hdd-image.py` builds an MBR/FAT32 boot partition, and the UFS root and swap are added) |
 | `rpi5` | arm64 / rpi5 | The EEPROM bootloader reads `config.txt`, the kernel and the device tree from FAT | Same tool as `rpi4` |
@@ -307,13 +303,15 @@ How complete the set of stage files is on each platform:
 - `intelmid64`: has only `defaults.mk`, `Makefile` and `vmunix.ld`. `defaults.mk` reads the x86_64 defaults, removes the
   desktop GPU drivers and firmware, and adds the PowerVR driver and firmware package. The `Makefile` reads the x86_64
   stage files (`vmunix.mk` uses the `vmunix.ld` of `$(PLATFORM)`, so this platform's linker script is the one used).
+  Because the x86_64 `vmunix.mk` sets `KERN_CPPFLAGS` afresh, the `Makefile` adds `-DPCI_INTEL_MID_QUIRKS` (the SoC's PCI
+  bus has functions at every slot and fixed BARs) after reading it; no other platform sets this define.
 - `mac68k`: has no `libc.mk`, `sysroot.mk`, `programs.mk`, `rootfs.mk` or `user.ld`; it has a `firmware.mk`, but the
   `Makefile` does not read it. As the comment in `image.mk` says, run `image-platform` directly, not `make ... disk`.
   The kernel uses the headers in `include/libc` rather than a libc, and `vmunix.mk` lists only the HAL and platform
-  sources without reading `mk/kernel.mk`. `defaults.mk` sets `PLATFORM_TOOLCHAIN := gcc`, but the `Makefile` reads
-  `llvm.mk` (not `gcc.mk`).
-- `macppc64`: has no `zedbsd.cfg`. Its `libc.mk` does not read `mk/libc.mk`. Its `Makefile` defines no
-  `toolchain-cached-platform`.
+  sources without reading `mk/kernel.mk` (it is a small bring-up kernel, so this is intended). `defaults.mk` sets
+  `PLATFORM_TOOLCHAIN := gcc`, and the `Makefile` reads `mk/toolchain-gcc/gcc.mk` (`toolchain-platform` is
+  `toolchain-gcc`, and `toolchain-cached-platform` is `toolchain-gcc-cached`).
+- `macppc64`: has no `zedbsd.cfg`. Its `Makefile` defines no `toolchain-cached-platform`.
 - `macppc32`: has a `zedbsd.cfg`, but `image.mk` does not use it.
 - `rpi4`, `rpi5` and `vf2`: `firmware.mk` fetches the firmware and device tree. The fetch into the cache checks the size
   and SHA-256, and the license confirmation is done (through the mechanism of `userland/firmware/zedbsd-firmware.mk`).
@@ -367,10 +365,10 @@ This builds a GNU toolchain from GNU release tarballs, for architectures that LL
 | `gcc.mk` | Compiler definitions for platforms with `PLATFORM_TOOLCHAIN := gcc`, `toolchain-gcc` (build binutils and GCC), `toolchain-gcc-cached` (fetch a prebuilt archive), `toolchain-gcc-cache-archive` (create that archive) and `gcc-download` |
 | `version.mk` | The URLs and SHA-256 of the binutils, GCC, GMP, MPFR and MPC archives, and the name and SHA-256 of the cache archive |
 | `patches/` | Patches applied to GCC (they align the C types of the freestanding target with zedBSD's other 32-bit ports) |
-| `Makefile` | A stand-alone entry point. The path it reads is written as `mk/gcc/gcc.mk`, and that path does not exist in this tree |
+| `Makefile` | A stand-alone entry point (`make -C mk/toolchain-gcc`, which builds `toolchain-gcc`) |
 
-At present the only make file that reads `gcc.mk` is `mk/toolchain.mk` (which `platform-macppc32` and `platform-macppc64`
-read).
+The make files that read `gcc.mk` are `mk/toolchain.mk` (which `platform-macppc32` and `platform-macppc64` read) and
+`mk/platform-mac68k/Makefile`.
 
 ### 5.3 `mk/tools/`
 
