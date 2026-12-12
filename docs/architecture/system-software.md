@@ -90,9 +90,39 @@ those an install on the target makes.
   offered, or a package the INDEX lacks). A nightly build published after the
   newest release counts as the newest.
 
+## The base upgrade
+
+- A release offers the kernel and the root file system as two ustar archives,
+  `zedbsd-kernel-ARCH.tar` (`boot/` and an index of the boot files) and
+  `zedbsd-rootfs-ARCH.tar` (the units and an index of them), and, while older
+  sysinst still reads it, `zedbsd-system-ARCH.tar` with both. A part is taken
+  from its own archive; a release with none is taken from the system archive,
+  which has the part's files among the rest. The loader (`BOOTX64.EFI`) is in
+  the kernel archive as an `esp:` record that sysinst does not place.
+- `upgrade kernel` and `upgrade rootfs` each fetch the archive, check its
+  size and SHA-256, read its index, stage the part (the unpacked units, or the
+  kernel copied beside `/boot`, each checked against the index), and only then
+  put it in place: the units by the journaled switch, the kernel by a rename
+  that keeps the previous one as `vmunix.old`. A failure before that leaves
+  the system as it was. What was fetched is removed at the end, together with
+  what an older sysinst left in the helper's directory.
+- The release is chosen from the description of the releases: the newest that
+  is not a nightly build; with `-p` the newest nightly build; with `-p VER` the
+  release of that tag, which is taken even when older than what is installed.
+  A part with a record that is the target's tag, or that was published after
+  the target (unless a release was named), is left alone, so a plain upgrade
+  never goes back. `-f` takes the release anyway. A release that has neither
+  the part's archive nor the system archive is not a candidate; when none is,
+  the upgrade fails, saying whether nothing is offered for the machine or only
+  nightly builds are.
+- The kernel's record `/var/db/sysinst/kernel` is written when the kernel is
+  replaced, and the root file system's upgrade first keeps the kernel's record
+  that the old system's version file implied, so that the kernel stays known
+  after the version file names the new root file system.
+
 ## To be written
 
-- The release format: separate kernel and root file system archives, and how
-  the previous kernel is kept.
-- Choosing a release or a nightly build.
+- How the previous kernel's record and the mark of a kernel that has not
+  started yet are kept.
+- The upgrade with no operand, and `-p` without a part.
 - Default packages after a base upgrade.

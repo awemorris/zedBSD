@@ -8,6 +8,8 @@
 #ifndef USERLAND_BASE_SYSINST_SYSINST_H
 #define USERLAND_BASE_SYSINST_SYSINST_H
 
+#include "../../desktop/installer/admin/release.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -168,11 +170,34 @@ void su_base_read(int root_fd, const char *part, struct su_base_state *state);
 int su_base_info(const char *package_root, const char *name, int files);
 int su_base_verify(const char *package_root, const char *name);
 
+/*
+ * base.c: the release a part of the base system is taken from, and the
+ * upgrade of one part (or of both, from the one tarball of an older release).
+ *
+ * The asset a part is taken from is the part's own tarball of the release
+ * (zedbsd-kernel-ARCH.tar, zedbsd-rootfs-ARCH.tar), or, in a release that has
+ * none, the tarball of the whole system (zedbsd-system-ARCH.tar), which then
+ * has the part's files among the rest.
+ */
+struct su_base_target {
+	/* The release, and its asset that the part is taken from. */
+	struct release_asset asset;
+
+	/* Set when the asset is the whole system's tarball, not the part's own. */
+	int legacy;
+};
+
+int su_base_choose(const char *text, size_t length, const struct release_config *config, const char *part, int nightly,
+		   const char *version, struct su_base_target *target, unsigned *offered);
+int su_base_upgrade_part(const char *part, int nightly, const char *version, int force, int dry_run);
+int su_cmd_upgrade(int prereleases, int force, int dry_run);
+
 /* sync.c: update, list and the cache of the releases' description. */
 const char *su_package_root(const char *given);
 int su_root_given(const char *given);
 int su_cmd_update(void);
 int su_cmd_list(const char *root, const char *settings, int sync);
 int su_cmd_clean(const char *root, const char *settings);
+void su_clean_helper(unsigned *removed);
 
 #endif

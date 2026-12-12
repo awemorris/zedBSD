@@ -41,9 +41,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* The names of a release's assets are "zedbsd-system-ARCH.tar", "zedbsd-kernel-ARCH.tar" and so on. */
-#define SYNC_SYSTEM_PREFIX	"zedbsd-system-"
-
 /* The most the cached description of the releases may be (the largest one the fetch takes). */
 #define SYNC_RELEASES_MAX	RELEASE_TEXT_MAX
 
@@ -68,7 +65,6 @@ static void sync_available(int cached, unsigned offered, const struct su_base_st
 static void sync_base_rows(int root_fd, const char *text, size_t length, int cached);
 static void sync_package_rows(const struct pkg_conf *conf, const struct pkg_index *index, int have_index);
 static void sync_print_field(const char *text);
-static void sync_clean_helper(unsigned *removed);
 
 /*
  * Gives the root the package commands work under.
@@ -362,7 +358,7 @@ su_cmd_clean(
 		if (error == 0)
 			fprintf(stderr, "sysinst: an upgrade is not finished (sysinst resume); its downloads are kept\n");
 		else
-			sync_clean_helper(&helper_removed);
+			su_clean_helper(&helper_removed);
 		close(root_fd);
 	}
 
@@ -571,12 +567,12 @@ sync_ensure_directory(
  * Finds the newest release that is not a pre-release for a part of the base
  * system.
  *
- * A release has the part if it has the part's own asset or the whole
- * system's; the newer of the two found is the target.  offered is the number
- * of releases that have either, pre-releases included, so that "no release at
- * all for this machine" is told from "none but nightly builds".  Returns 0
- * with the release in target, ENOENT when no release that is not a
- * pre-release has the part, or EINVAL for a description that is not one.
+ * The choice is su_base_choose()'s: the part's own asset, or the whole
+ * system's in a release that has none.  offered is the number of releases that
+ * have either, pre-releases included, so that "no release at all for this
+ * machine" is told from "none but nightly builds".  Returns 0 with the release
+ * in target, ENOENT when no release that is not a pre-release has the part, or
+ * EINVAL for a description that is not one.
  */
 static int
 sync_target(
@@ -587,66 +583,16 @@ sync_target(
 	struct release_asset *target,
 	unsigned *offered)
 {
-	struct release_config asked;
-	struct release_asset *list;
-	struct release_asset best;
-	unsigned count;
-	unsigned i;
-	unsigned round;
-	int found;
-	int newer;
-	int difference;
+	struct su_base_target chosen;
 	int error;
 
-	/* The names of the assets that have the part: its own first, then the whole system's. */
-	*offered = 0;
-	found = 0;
-	memset(&best, 0, sizeof(best));
-	list = calloc(RELEASE_LIST_MAX, sizeof(*list));
-	if (list == NULL)
-		return ENOMEM;
-
-	/* Looks for each name; the pre-releases are listed so that they can be counted. */
-	for (round = 0; round < 2U; round++) {
-		asked = *config;
-		asked.prereleases = 1;
-		if (round == 0U) {
-			difference = strncmp(config->asset, SYNC_SYSTEM_PREFIX, sizeof(SYNC_SYSTEM_PREFIX) - 1U);
-			if (difference != 0)
-				continue;
-			snprintf(asked.asset, sizeof(asked.asset), "zedbsd-%s-%s", part, config->asset + sizeof(SYNC_SYSTEM_PREFIX) - 1U);
-		}
-		error = release_list(text, length, &asked, list, RELEASE_LIST_MAX, &count);
-		if (error != 0) {
-			free(list);
-			return error;
-		}
-		*offered += count;
-
-		/* The first that is not a pre-release is the newest of this name. */
-		for (i = 0; i < count; i++) {
-			if (list[i].prerelease)
-				continue;
-			newer = 0;
-			if (!found)
-				newer = 1;
-			else if (strcmp(list[i].published, best.published) > 0)
-				newer = 1;
-			if (newer) {
-				best = list[i];
-				found = 1;
-			}
-			break;
-		}
-	}
-	free(list);
-
-	/* No release that is not a pre-release has the part. */
-	if (!found)
-		return ENOENT;
+	/* The newest release that is not a pre-release. */
+	error = su_base_choose(text, length, config, part, 0, NULL, &chosen, offered);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the newest is the target. */
-	*target = best;
+	*target = chosen.asset;
 	return 0;
 }
 
@@ -839,8 +785,8 @@ sync_print_field(
  * partial downloads, the index and the licences go; removed counts the files
  * that were there.
  */
-static void
-sync_clean_helper(
+void
+su_clean_helper(
 	unsigned *removed)
 {
 	char path[PKG_PATH_MAX];
