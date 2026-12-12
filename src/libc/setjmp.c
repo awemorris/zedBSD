@@ -12,29 +12,26 @@
  * setjmp, _setjmp and sigsetjmp are assembly: they record the caller's
  * registers in the buffer and then reach __zed_sigsetjmp_save here, which
  * records the signal mask when asked and returns 0 to their caller.
- * longjmp hands the saved registers to __zed_longjmp, which restores them
- * and makes the recorded setjmp return the value in the return register.
+ * longjmp hands the saved registers to __zed_jmp_restore, which restores
+ * them and makes the recorded setjmp return the value in the return
+ * register.
  *
- * The other targets record the state through the compiler's
- * __builtin_setjmp in the header's macros, and the value travels in the
- * buffer instead.
+ * The header binds these functions to their own symbols (__zed_setjmp_v2,
+ * __zed_longjmp_v2 and the others), so the definitions below, written
+ * under the standard names, are emitted under those.  The jumps of the
+ * older layout, which programs built before keep calling under the plain
+ * names, are in setjmp-compat.c, as are the jumps of the targets that
+ * record the state with the compiler's __builtin_setjmp.
  */
 
 #include <setjmp.h>
 
 #if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) ||       \
 	defined(__riscv) || defined(__arm__)
-#define SETJMP_HAS_SAVE_ROUTINE 1
-#else
-#define SETJMP_HAS_SAVE_ROUTINE 0
-#endif
 
-#if SETJMP_HAS_SAVE_ROUTINE
 int __zed_sigsetjmp_save(sigjmp_buf environment, int save) __attribute__((__visibility__("hidden")));
-void __zed_longjmp(long *state, int value) __attribute__((__noreturn__));
-#endif
+void __zed_jmp_restore(void *state, int value) __attribute__((__noreturn__, __visibility__("hidden")));
 
-#if SETJMP_HAS_SAVE_ROUTINE
 /*
  * Records whether a jump to the buffer restores the signal mask.
  *
@@ -60,14 +57,13 @@ __zed_sigsetjmp_save(
 	/* Succeeded: the first return of setjmp is 0. */
 	return 0;
 }
-#endif
 
 /*
  * Resumes the program at the point recorded in the buffer.
  *
  * The recorded setjmp returns the value, or 1 when the value is 0, so the
  * second return is always distinguishable from the first.  The signal
- * mask is left as it is.
+ * mask is left as it is.  _longjmp is the same symbol.
  */
 void
 longjmp(
@@ -82,12 +78,7 @@ longjmp(
 		resumed_value = 1;
 
 	/* Restores the registers and returns from the recorded setjmp. */
-#if SETJMP_HAS_SAVE_ROUTINE
-	__zed_longjmp(environment[0].__state, resumed_value);
-#else
-	environment[0].__result = resumed_value;
-	__builtin_longjmp((void **)environment[0].__state, 1);
-#endif
+	__zed_jmp_restore(environment[0].__state, resumed_value);
 }
 
 /*
@@ -109,17 +100,4 @@ siglongjmp(
 	longjmp(environment, value);
 }
 
-/*
- * Resumes the program at the point recorded by _setjmp.
- *
- * Neither longjmp nor _longjmp touches the signal mask, so the two are
- * the same jump.
- */
-void
-_longjmp(
-	jmp_buf environment,
-	int value)
-{
-	/* Jumps to the recorded point. */
-	longjmp(environment, value);
-}
+#endif

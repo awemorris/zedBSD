@@ -30,35 +30,10 @@
 	.text
 
 /*
- * int setjmp(jmp_buf environment)
- * int _setjmp(jmp_buf environment)
- *
- * Records the caller's resumable state without the signal mask and
- * returns 0.  A later longjmp returns its value from here.
+ * Stores the callee-saved state into the buffer x0 points at, in the
+ * slot order above.  Every entry that records a resumable point uses it.
  */
-	.balign 16
-	.global setjmp
-	.type setjmp,%function
-	.global _setjmp
-	.type _setjmp,%function
-setjmp:
-_setjmp:
-	mov w1, #0
-	b .Lsave_registers
-	.size setjmp,.-setjmp
-	.size _setjmp,.-_setjmp
-
-/*
- * int sigsetjmp(sigjmp_buf environment, int save)
- *
- * Records the caller's resumable state, and the signal mask when save is
- * not 0, and returns 0.  A later siglongjmp returns its value from here.
- */
-	.balign 16
-	.global sigsetjmp
-	.type sigsetjmp,%function
-sigsetjmp:
-.Lsave_registers:
+	.macro save_registers
 	stp x19, x20, [x0, #0]
 	stp x21, x22, [x0, #16]
 	stp x23, x24, [x0, #32]
@@ -71,24 +46,71 @@ sigsetjmp:
 	stp d10, d11, [x0, #120]
 	stp d12, d13, [x0, #136]
 	stp d14, d15, [x0, #152]
+	.endm
+
+/*
+ * int setjmp(jmp_buf environment), symbol __zed_setjmp_v2
+ * int _setjmp(jmp_buf environment), the same symbol
+ *
+ * Records the caller's resumable state without the signal mask and
+ * returns 0.  A later longjmp returns its value from here.
+ */
+	.balign 16
+	.global __zed_setjmp_v2
+	.type __zed_setjmp_v2, %function
+__zed_setjmp_v2:
+	mov w1, #0
+	b .Lsave_registers
+	.size __zed_setjmp_v2, .-__zed_setjmp_v2
+
+/*
+ * int sigsetjmp(sigjmp_buf environment, int save), symbol
+ * __zed_sigsetjmp_v2
+ *
+ * Records the caller's resumable state, and the signal mask when save is
+ * not 0, and returns 0.  A later siglongjmp returns its value from here.
+ */
+	.balign 16
+	.global __zed_sigsetjmp_v2
+	.type __zed_sigsetjmp_v2, %function
+__zed_sigsetjmp_v2:
+.Lsave_registers:
+	save_registers
 
 	/*
 	 * The mask flag is written in C.  The link register still holds the
 	 * caller's return address, so its 0 goes straight back to the caller.
 	 */
 	b __zed_sigsetjmp_save
-	.size sigsetjmp,.-sigsetjmp
+	.size __zed_sigsetjmp_v2, .-__zed_sigsetjmp_v2
 
 /*
- * void __zed_longjmp(long *state, int value)
+ * int __zed_setjmp(void *context)
+ *
+ * Records the caller's resumable state and returns 0.  This is the entry
+ * of the older jmp_buf layout, whose setjmp macro programs built before
+ * still inline; the register slots are the same as in the new buffer.
+ */
+	.balign 16
+	.global __zed_setjmp
+	.type __zed_setjmp, %function
+__zed_setjmp:
+	save_registers
+	mov w0, #0
+	ret
+	.size __zed_setjmp, .-__zed_setjmp
+
+/*
+ * void __zed_jmp_restore(void *state, int value)
  *
  * Restores the recorded state and returns value from the matching
  * setjmp.  The caller has already forced a zero value to one.
  */
 	.balign 16
-	.global __zed_longjmp
-	.type __zed_longjmp,%function
-__zed_longjmp:
+	.global __zed_jmp_restore
+	.hidden __zed_jmp_restore
+	.type __zed_jmp_restore, %function
+__zed_jmp_restore:
 	ldp x19, x20, [x0, #0]
 	ldp x21, x22, [x0, #16]
 	ldp x23, x24, [x0, #32]
@@ -103,6 +125,6 @@ __zed_longjmp:
 	mov sp, x2
 	mov w0, w1
 	ret
-	.size __zed_longjmp,.-__zed_longjmp
+	.size __zed_jmp_restore, .-__zed_jmp_restore
 
 	.section .note.GNU-stack,"",%progbits

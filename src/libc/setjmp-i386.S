@@ -23,35 +23,32 @@
 	.text
 
 /*
- * int setjmp(jmp_buf environment)
- * int _setjmp(jmp_buf environment)
+ * int setjmp(jmp_buf environment), symbol __zed_setjmp_v2
+ * int _setjmp(jmp_buf environment), the same symbol
  *
  * Records the caller's resumable state without the signal mask and
  * returns 0.  A later longjmp returns its value from here.
  */
 	.balign 16
-	.global setjmp
-	.type setjmp, @function
-	.global _setjmp
-	.type _setjmp, @function
-setjmp:
-_setjmp:
+	.global __zed_setjmp_v2
+	.type __zed_setjmp_v2, @function
+__zed_setjmp_v2:
 	movl	4(%esp), %ecx
 	xorl	%edx, %edx
 	jmp	.Lsave_registers
-	.size setjmp, .-setjmp
-	.size _setjmp, .-_setjmp
+	.size __zed_setjmp_v2, .-__zed_setjmp_v2
 
 /*
- * int sigsetjmp(sigjmp_buf environment, int save)
+ * int sigsetjmp(sigjmp_buf environment, int save), symbol
+ * __zed_sigsetjmp_v2
  *
  * Records the caller's resumable state, and the signal mask when save is
  * not 0, and returns 0.  A later siglongjmp returns its value from here.
  */
 	.balign 16
-	.global sigsetjmp
-	.type sigsetjmp, @function
-sigsetjmp:
+	.global __zed_sigsetjmp_v2
+	.type __zed_sigsetjmp_v2, @function
+__zed_sigsetjmp_v2:
 	movl	4(%esp), %ecx
 	movl	8(%esp), %edx
 .Lsave_registers:
@@ -77,18 +74,19 @@ sigsetjmp:
 	call	__zed_sigsetjmp_save
 	addl	$12, %esp
 	ret
-	.size sigsetjmp, .-sigsetjmp
+	.size __zed_sigsetjmp_v2, .-__zed_sigsetjmp_v2
 
 /*
- * void __zed_longjmp(long *state, int value)
+ * void __zed_jmp_restore(void *state, int value)
  *
  * Restores the recorded state and returns value from the matching setjmp.
  * The caller has already forced a zero value to one.
  */
 	.balign 16
-	.global __zed_longjmp
-	.type __zed_longjmp, @function
-__zed_longjmp:
+	.global __zed_jmp_restore
+	.hidden __zed_jmp_restore
+	.type __zed_jmp_restore, @function
+__zed_jmp_restore:
 	movl	4(%esp), %ecx
 	movl	8(%esp), %eax
 
@@ -101,6 +99,6 @@ __zed_longjmp:
 	/* Returns value from setjmp on the recorded stack. */
 	movl	16(%ecx), %esp
 	jmp	*20(%ecx)
-	.size __zed_longjmp, .-__zed_longjmp
+	.size __zed_jmp_restore, .-__zed_jmp_restore
 
 	.section .note.GNU-stack,"",@progbits
