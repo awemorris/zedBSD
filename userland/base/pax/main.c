@@ -9,6 +9,24 @@
 
 /*
  * Implements the zedBSD pax userland command.
+ *
+ * Write mode (-w) archives the named files and what lies under each
+ * directory, in ustar or pax format.  Two options make the archive
+ * reproducible from a tree whose owner, and whose directory order, the
+ * builder does not control:
+ *
+ *   -d  A directory operand, or a directory named on standard input, is
+ *       written as that entry only; nothing under it is visited.  The
+ *       caller names every member, in the order it wants them.
+ *
+ *   -o uid=N, -o gid=N, -o uname=NAME, -o gname=NAME
+ *       Every member header carries these owner fields instead of the
+ *       file's own.  An ID given without its name leaves the name field
+ *       empty (a reader then takes the ID), so a header never pairs the
+ *       replaced ID with the real owner's name.  Keywords are separated by
+ *       commas or given by repeating -o; any other keyword is refused.
+ *
+ * tar runs on the same engine and does not use either option.
  */
 
 #include <sys/stat.h>
@@ -53,6 +71,25 @@ struct tar_header {
 	char devminor[8];
 	char prefix[155];
 	char padding[12];
+};
+
+/*
+ * The owner fields -o replaces in every member header written.
+ *
+ * One instance is filled while the command line is parsed and read while
+ * members are written.  A field with no "have" flag is taken from the file
+ * as usual.
+ */
+struct owner_override {
+	int any;		/* some keyword was given */
+	int have_uid;
+	uint64_t uid;
+	int have_gid;
+	uint64_t gid;
+	int have_uname;
+	char uname[32];
+	int have_gname;
+	char gname[32];
 };
 
 struct hard_link {
@@ -193,6 +230,21 @@ static mode_t creation_mask;
  */
 static int write_access_times;
 
+/*
+ * Whether a directory is archived as its own entry only (-d), so that the
+ * caller's list of names decides every member.  It is set while the command
+ * line is parsed, stays set for the run, and is zero for tar, which never
+ * sets it.
+ */
+static int write_no_descent;
+
+/*
+ * The owner replacement asked for with -o, all zero (no replacement) unless
+ * the command line gave a keyword.  It is read for every member written and
+ * is never changed after the command line is parsed.
+ */
+static struct owner_override owner_override;
+
 /* The owners looked up last: by ID when writing, by name when extracting. */
 static struct name_cache user_name_cache;
 static struct name_cache group_name_cache;
@@ -201,6 +253,9 @@ static struct name_cache group_id_cache;
 
 static int add_substitution(const char *argument);
 static void usage(void);
+static int parse_owner_keywords(const char *argument);
+static int parse_owner_id(const char *value, uint64_t *id);
+static int parse_owner_name(const char *value, size_t length, char *field, size_t field_size);
 static int copy_operands(char **operands, int count, const char *destination);
 static int write_operands(char **operands, int count);
 static void write_standard_input_names(void);
@@ -218,6 +273,8 @@ static int remember_link(const struct stat *status, const char *name);
 static int parse_preserve(const char *string);
 static int write_access_header(const struct stat *status);
 static void fill_owner_names(struct tar_header *header, const struct stat *status);
+static void fill_file_owner_name(struct tar_header *header, const struct stat *status);
+static void fill_file_group_name(struct tar_header *header, const struct stat *status);
 static int read_members(int extract, char **patterns, int pattern_count);
 static void read_metadata(const struct tar_header *header, uint64_t mode, uint64_t mtime, struct member_metadata *metadata);
 static int extract_member(char type, const char *name, const char *linkname, uint64_t size, const struct member_metadata *metadata);
@@ -306,7 +363,7 @@ main(
 	keep_set_id = 0;
 
 	/* Parse each command-line option. */
-	while ((option = getopt(argc, argv, "rwaf:x:s:vp:")) != -1) {
+	while ((option = getopt(argc, argv, "rwaf:x:s:vp:do:")) != -1) {
 		/* Dispatch the selected command-line option. */
 		switch (option) {
 		case 'r':
@@ -338,6 +395,21 @@ main(
 		case 'v':
 			verbose = 1;
 			break;
+		case 'd':
+			/* Archives a directory as its own entry only. */
+			write_no_descent = 1;
+			break;
+		case 'o':
+			/* Takes the owner fields to write in place of the files' own. */
+			error = parse_owner_keywords(optarg);
+			if (error != 0) {
+				fprintf(stderr, "pax: invalid -o option: %s\n", optarg);
+				usage();
+				return 2;
+			}
+
+			/* Every keyword was taken. */
+			break;
 		case 'p':
 			/* Takes the characteristics to keep or to drop. */
 			error = parse_preserve(optarg);
@@ -362,6 +434,25 @@ main(
 		fprintf(stderr, "pax: -a requires -w\n");
 
 		/* Reports operation failure. */
+		return 2;
+	}
+
+	/* -d concerns the files a write or a copy visits, so it needs -w. */
+	if (write_no_descent && !write_mode) {
+		fprintf(stderr, "pax: -d requires -w\n");
+		usage();
+		return 2;
+	}
+
+	/* -o replaces the owner in the headers a plain write makes, not those of a copy. */
+	if (owner_override.any && !write_mode) {
+		fprintf(stderr, "pax: -o requires -w\n");
+		usage();
+		return 2;
+	}
+	if (owner_override.any && read_mode) {
+		fprintf(stderr, "pax: -o cannot be used with -r\n");
+		usage();
 		return 2;
 	}
 
@@ -556,8 +647,143 @@ usage(
 {
 	fprintf(stderr,
 		"usage: pax [-rv] [-f archive] [-p string] [-s replacement] [pattern ...]\n"
-		"       pax -w [-av] [-f archive] [-x ustar] [file ...]\n"
-		"       pax -rw [-v] [-p string] [file ...] directory\n");
+		"       pax -w [-adv] [-f archive] [-x ustar] [-o keyword=value[,...]] [file ...]\n"
+		"           keywords: uid=N gid=N uname=NAME gname=NAME\n"
+		"       pax -rw [-dv] [-p string] [file ...] directory\n");
+}
+
+/*
+ * Takes the argument of one -o: owner keywords separated by commas, each
+ * keyword=value.  uid and gid take a number that fits the ustar field, and
+ * uname and gname a name that fits it with its terminator; any other
+ * keyword is refused, and so is a value that does not fit.  Returns 0 when
+ * every keyword was taken, else -1 and nothing of a refused keyword is kept.
+ */
+static int
+parse_owner_keywords(
+	const char *argument)
+{
+	const char *start;
+	const char *end;
+	const char *comma;
+	const char *equals;
+	const char *value;
+	size_t key_length;
+	size_t value_length;
+	uint64_t id;
+	int error;
+
+	/* Takes each comma-separated keyword in turn. */
+	start = argument;
+	for (;;) {
+		comma = strchr(start, ',');
+		end = start + strlen(start);
+		if (comma != NULL)
+			end = comma;
+
+		/* A keyword is name=value; a bare word or an empty keyword is not one. */
+		equals = memchr(start, '=', (size_t)(end - start));
+		if (equals == NULL)
+			return -1;
+		key_length = (size_t)(equals - start);
+		value = equals + 1;
+		value_length = (size_t)(end - value);
+		if (value_length == 0)
+			return -1;
+
+		/* Stores the value under the keyword it names. */
+		if (key_length == 3 && memcmp(start, "uid", 3) == 0) {
+			error = parse_owner_id(value, &id);
+			if (error != 0)
+				return -1;
+			owner_override.uid = id;
+			owner_override.have_uid = 1;
+		} else if (key_length == 3 && memcmp(start, "gid", 3) == 0) {
+			error = parse_owner_id(value, &id);
+			if (error != 0)
+				return -1;
+			owner_override.gid = id;
+			owner_override.have_gid = 1;
+		} else if (key_length == 5 && memcmp(start, "uname", 5) == 0) {
+			error = parse_owner_name(value, value_length, owner_override.uname, sizeof(owner_override.uname));
+			if (error != 0)
+				return -1;
+			owner_override.have_uname = 1;
+		} else if (key_length == 5 && memcmp(start, "gname", 5) == 0) {
+			error = parse_owner_name(value, value_length, owner_override.gname, sizeof(owner_override.gname));
+			if (error != 0)
+				return -1;
+			owner_override.have_gname = 1;
+		} else {
+			/* No other keyword is supported. */
+			return -1;
+		}
+		owner_override.any = 1;
+
+		/* The last keyword ends the argument. */
+		if (comma == NULL)
+			break;
+		start = comma + 1;
+	}
+
+	/* Succeeded: every keyword was taken. */
+	return 0;
+}
+
+/*
+ * Reads a decimal owner ID.  It must be digits only and fit the seven octal
+ * digits of a ustar uid or gid field (at most 2097151).  Returns 0 and the
+ * ID, or -1.  The text ends at the end of the string or at a comma.
+ */
+static int
+parse_owner_id(
+	const char *value,
+	uint64_t *id)
+{
+	uint64_t result;
+	int digit;
+
+	/* Accumulates the digits, refusing a value that no longer fits. */
+	result = 0;
+	if (*value < '0' || *value > '9')
+		return -1;
+	while (*value >= '0' && *value <= '9') {
+		digit = *value - '0';
+		result = result * 10 + (uint64_t)digit;
+		if (result > 2097151U)
+			return -1;
+		value++;
+	}
+
+	/* Anything left that is not the end of the keyword is not a number. */
+	if (*value != '\0' && *value != ',')
+		return -1;
+	*id = result;
+
+	/* Succeeded: the ID fits its header field. */
+	return 0;
+}
+
+/*
+ * Copies an owner name into its field of the replacement.  It must fit the
+ * ustar uname or gname field with its terminator (31 characters).  Returns 0,
+ * or -1 for a name that is too long.
+ */
+static int
+parse_owner_name(
+	const char *value,
+	size_t length,
+	char *field,
+	size_t field_size)
+{
+	/* A name as long as the field would lose its terminator. */
+	if (length >= field_size)
+		return -1;
+	memset(field, 0, field_size);
+	memcpy(field, value, length);
+
+	/* Succeeded: the name fits its header field. */
+	return 0;
 }
 
 /*
@@ -787,6 +1013,10 @@ write_tree(
 
 	/* Handles a failed S ISDIR operation. */
 	if (!S_ISDIR(status.st_mode))
+		return 0;
+
+	/* With -d the directory is the whole entry and nothing under it is visited. */
+	if (write_no_descent)
 		return 0;
 	directory = opendir(filesystem_name);
 
@@ -1052,15 +1282,25 @@ fill_header(
 	off_t size)
 {
 	unsigned checksum;
+	uint64_t owner_id;
+	uint64_t group_id;
 
 	memset(header, 0, sizeof(*header));
+
+	/* The owner and group IDs, the file's own unless -o replaced them. */
+	owner_id = (uint64_t)status->st_uid;
+	if (owner_override.have_uid)
+		owner_id = owner_override.uid;
+	group_id = (uint64_t)status->st_gid;
+	if (owner_override.have_gid)
+		group_id = owner_override.gid;
 
 	/* Handles a failed split header name operation. */
 	if (split_header_name(header, name) != 0 ||
 	    format_octal(header->mode, sizeof(header->mode),
 			 status->st_mode & 07777) ||
-	    format_octal(header->uid, sizeof(header->uid), status->st_uid) ||
-	    format_octal(header->gid, sizeof(header->gid), status->st_gid) ||
+	    format_octal(header->uid, sizeof(header->uid), owner_id) ||
+	    format_octal(header->gid, sizeof(header->gid), group_id) ||
 	    format_octal(header->size, sizeof(header->size), (uint64_t)size) ||
 	    format_octal(header->mtime, sizeof(header->mtime),
 			 (uint64_t)status->st_mtime))
@@ -1098,20 +1338,49 @@ fill_header(
 }
 
 /*
- * Fills the uname and gname fields with the names of the file's owner and
- * group, as ustar has them.  An ID with no name, or a name too long for
- * the field, leaves the field empty, and a reader takes the ID.
+ * Fills the uname and gname fields.
+ *
+ * Each is the name of the file's owner or group, as ustar has them, or
+ * what -o gave.  An ID with no name, or a name too long for the field,
+ * leaves the field empty, and a reader takes the ID.
  */
 static void
 fill_owner_names(
 	struct tar_header *header,
 	const struct stat *status)
 {
+	/*
+	 * A replaced ID takes the name given with it, or no name at all: the
+	 * real owner's name next to a replaced ID would name a different
+	 * owner, and would make the archive depend on who built it.
+	 */
+	if (owner_override.have_uname) {
+		memcpy(header->uname, owner_override.uname, strlen(owner_override.uname));
+	} else if (!owner_override.have_uid) {
+		fill_file_owner_name(header, status);
+	}
+
+	/* The group's name likewise. */
+	if (owner_override.have_gname) {
+		memcpy(header->gname, owner_override.gname, strlen(owner_override.gname));
+	} else if (!owner_override.have_gid) {
+		fill_file_group_name(header, status);
+	}
+}
+
+/*
+ * Fills the uname field with the name of the file's owner, looked up again
+ * only for another owner than the last one.
+ */
+static void
+fill_file_owner_name(
+	struct tar_header *header,
+	const struct stat *status)
+{
 	struct passwd *user;
-	struct group *group;
 	size_t length;
 
-	/* The owner's name, looked up again only for another owner. */
+	/* Looks the owner up when it is not the one found last. */
 	if (!user_id_cache.valid || user_id_cache.id != (unsigned long)status->st_uid) {
 		user_id_cache.valid = 1;
 		user_id_cache.found = 0;
@@ -1129,8 +1398,21 @@ fill_owner_names(
 	/* A name found goes in the field; none leaves it empty. */
 	if (user_id_cache.found)
 		memcpy(header->uname, user_id_cache.name, strlen(user_id_cache.name));
+}
 
-	/* The group's name likewise. */
+/*
+ * Fills the gname field with the name of the file's group, looked up again
+ * only for another group than the last one.
+ */
+static void
+fill_file_group_name(
+	struct tar_header *header,
+	const struct stat *status)
+{
+	struct group *group;
+	size_t length;
+
+	/* Looks the group up when it is not the one found last. */
 	if (!group_id_cache.valid || group_id_cache.id != (unsigned long)status->st_gid) {
 		group_id_cache.valid = 1;
 		group_id_cache.found = 0;
