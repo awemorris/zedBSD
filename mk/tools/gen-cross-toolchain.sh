@@ -176,6 +176,12 @@ set(CMAKE_SHARED_LIBRARY_PREFIX "lib")
 set(CMAKE_SHARED_LIBRARY_SUFFIX ".so")
 set(CMAKE_FIND_LIBRARY_PREFIXES "lib")
 set(CMAKE_FIND_LIBRARY_SUFFIXES ".so" ".a")
+
+# Where find_library, find_path and find_package look.  This is cmake's own
+# description of a Unix-like layout (/usr, /usr/local, their lib and include
+# directories); with CMAKE_FIND_ROOT_PATH set to the sysroot, every one of
+# those is searched inside the sysroot and never on the build host.
+include(Platform/UnixPaths)
 PLATFORM
 
 cat > "$outdir/zedbsd.cmake" <<CMAKE
