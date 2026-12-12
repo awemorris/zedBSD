@@ -15,6 +15,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
@@ -116,10 +117,9 @@ const struct zc_target zc_target_riscv64 = {
 };
 
 /*
- * The targets in enum zc_arch order, for the lookups.  Marked
- * ZC_STUB_STATIC until the lookups read it.
+ * The targets in enum zc_arch order, for the lookups.
  */
-ZC_STUB_STATIC static const struct zc_target *const zc_targets[3] = {
+static const struct zc_target *const zc_targets[3] = {
 	&zc_target_x86_64,
 	&zc_target_arm64,
 	&zc_target_riscv64
@@ -132,9 +132,29 @@ const struct zc_target *
 zc_target_find(
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(name);
+	size_t index;
+	int different;
 
-	ZC_STUB();
+	/* A missing name is not any target's name. */
+	if (name == NULL)
+		return NULL;
+
+	/* Accepts the target's own name, case sensitive. */
+	for (index = 0; index < ZC_COUNTOF(zc_targets); index++) {
+		different = strcmp(name, zc_targets[index]->name);
+		if (different == 0)
+			return zc_targets[index];
+	}
+
+	/* Accepts the names the platforms and toolchains use for the same CPUs. */
+	different = strcmp(name, "amd64");
+	if (different == 0)
+		return &zc_target_x86_64;
+	different = strcmp(name, "aarch64");
+	if (different == 0)
+		return &zc_target_arm64;
+
+	/* Reports an unknown name. */
 	return NULL;
 }
 
@@ -144,8 +164,19 @@ zc_target_find(
 const struct zc_target *
 zc_target_default(void)
 {
-	ZC_STUB();
+	/*
+	 * The compiler that built the tools names the CPU it targets through a
+	 * predefined macro; a CPU without a back end has none of them.
+	 */
+#if defined(__x86_64__)
+	return &zc_target_x86_64;
+#elif defined(__aarch64__)
+	return &zc_target_arm64;
+#elif defined(__riscv) && defined(__riscv_xlen) && (__riscv_xlen == 64)
+	return &zc_target_riscv64;
+#else
 	return NULL;
+#endif
 }
 
 /*
@@ -155,8 +186,14 @@ const struct zc_target *
 zc_target_for_machine(
 	uint16_t machine)
 {
-	ZC_UNUSED_PARAMETER(machine);
+	size_t index;
 
-	ZC_STUB();
+	/* Finds the table entry that carries the machine number. */
+	for (index = 0; index < ZC_COUNTOF(zc_targets); index++) {
+		if (zc_targets[index]->elf_machine == machine)
+			return zc_targets[index];
+	}
+
+	/* Reports a machine none of the targets has. */
 	return NULL;
 }
