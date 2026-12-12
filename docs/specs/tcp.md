@@ -36,7 +36,11 @@ for the system variables and `net.tcpstats`.
 
 ## 3. System variables
 
-<!-- placeholder: a link to the net rows of the sysctl list, and for each switch whether a change affects new connections only or open ones too -->
+The run-time switches of TCP are system variables; their types, defaults,
+values and manual pages are in
+[the net rows of the list of system variables](sysctl.md#net).
+
+<!-- placeholder: for each switch, whether a change affects new connections only or open ones too -->
 
 ## 4. Statistics (net.tcpstats)
 
@@ -62,7 +66,8 @@ for the system variables and `net.tcpstats`.
 
 TCP segmentation offload (TSO), generic receive offload (GRO) and TCP small
 queues (TSQ) are built and are off by default. Each is turned on by a token
-of the [kernel boot parameters](kernel-boot-parameters.md).
+of the [kernel boot parameters](kernel-boot-parameters.md), which lists every
+boot token of the network stack and its drivers in one section.
 
 <!-- placeholder: TSO (IPv4; the rtl8168.tso=on and intel-gbe.tso=on tokens; no I219, no RTL8125), GRO (TCP over IPv4; its token; what gro_merges counts), TSQ (devices that report completions; its token); what each changes when on -->
 
