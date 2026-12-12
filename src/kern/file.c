@@ -288,6 +288,15 @@ file_openat_cred(
 		return EINVAL;
 
 	/*
+	 * Refuses O_CREAT with O_DIRECTORY before any lookup.  Creation only
+	 * makes a regular file, so the pair can never open what it would
+	 * create; refusing it whether or not the name exists leaves nothing
+	 * behind, and is the answer Linux 6.4 and later give.
+	 */
+	if ((flags & (O_CREAT | O_DIRECTORY)) == (O_CREAT | O_DIRECTORY))
+		return EINVAL;
+
+	/*
 	 * Reserve the system-wide open-file object before pathname
 	 * operations which may create or truncate an inode.  ENFILE must
 	 * not leave a namespace or data side effect behind.
