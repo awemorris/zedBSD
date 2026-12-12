@@ -19,6 +19,7 @@
 
 #include "session.h"
 #include "display/bootfb.h"
+#include "display/native.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -59,6 +60,8 @@ drv_xe_node_publish(
 {
 	struct xe_node *node;
 	struct xe_object *scratch;
+	const char *display;
+	int native;
 	int error;
 
 	/* A node already there is the answer. */
@@ -110,6 +113,9 @@ drv_xe_node_publish(
 	node->ops.recovery = &xe_recovery_ops;
 	node->ops.service = &xe_service_ops;
 
+	/* The image layouts besides linear rows: Tile4 for what the node shares and its display scans out. */
+	node->ops.layouts = &drv_xe_layout_ops;
+
 	/* The display on the firmware's framebuffer, when the device has it. */
 	drv_xe_bootfb_bind_ops(device, &node->ops);
 
@@ -128,9 +134,17 @@ drv_xe_node_publish(
 		return error;
 	}
 
-	kern_logf("xe: device 8086:%04x: GPU node registered (Vulkan, jobs; %s)\n",
+	/* Says how the node's display shows frames: flipped natively, copied onto the firmware's framebuffer, or not at all. */
+	display = "no display";
+	if (node->ops.display != NULL) {
+		display = "display copied onto the firmware's framebuffer";
+		native = drv_xe_native_ready(device);
+		if (native)
+			display = "display flipped natively, Tile4 scanout";
+	}
+	kern_logf("xe: device 8086:%04x: GPU node registered (Vulkan, jobs, Tile4 sharing; %s)\n",
 	    (unsigned)device->product,
-	    (node->ops.display != NULL) ? "display on the firmware's framebuffer" : "no display");
+	    display);
 
 	/* Succeeded: the node takes opens. */
 	return 0;

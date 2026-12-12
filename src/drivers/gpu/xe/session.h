@@ -17,7 +17,9 @@
  * mapped into the session's address space and, for blobs, into the
  * program.  A blob may be shared with another open of the node, which
  * maps the same pages into its own address space.  The Vulkan executor decodes the command streams the session
- * submits and runs their work in the session's contexts.
+ * submits and runs their work in the session's contexts.  Besides linear
+ * rows the node names Intel's Tile4 for the RGB images it shares and its
+ * display scans out (image-layout.h).
  *
  * Markers and supervised jobs are jobs of the render context that only
  * write their seqno: since every earlier job of the context finished
