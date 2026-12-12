@@ -14,8 +14,16 @@
  * name, and is pushed as a context to be rescanned.  Hide sets are interned
  * sorted id lists, so the sets are shared and compare by index.  Argument
  * pre-expansion is bounded in depth.
+ *
+ * Expanding a token list in isolation (an argument, or a line of a
+ * directive) pushes the tokens as a context that ends in a marker token of
+ * kind PP_TOKEN_END, and reads until the marker, so that nothing after the
+ * list is consumed and a function-like macro name at its end is not an
+ * invocation.  The contexts above the marker are dropped when the
+ * expansion ends.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -23,37 +31,70 @@
 #include "lib/zc.h"
 #include "cpp/pp.h"
 
-ZC_STUB_STATIC static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
-ZC_STUB_STATIC static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
-ZC_STUB_STATIC static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
-ZC_STUB_STATIC static int paste_all(struct pp_state *pp, struct zc_vec *tokens);
-ZC_STUB_STATIC static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
-ZC_STUB_STATIC static int substitute(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, uint32_t hide_set, struct zc_vec *result);
-ZC_STUB_STATIC static int expand_builtin(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name);
-ZC_STUB_STATIC static int same_definition(const struct pp_macro *left, const struct pp_macro *right);
-ZC_STUB_STATIC static int find_param(const struct pp_macro *macro, const char *name);
-ZC_STUB_STATIC static const struct pp_hide_set *hide_set_at(const struct pp_state *pp, uint32_t index);
-ZC_STUB_STATIC static uint32_t hide_set_make(struct pp_state *pp, const uint32_t *ids, unsigned count);
-ZC_STUB_STATIC static void push_context(struct pp_state *pp, struct zc_vec *tokens);
+static int is_punctuator(const struct pp_token *token, const char *text);
+static int reserved_name(const struct pp_state *pp, const char *name);
+static void free_arguments(struct zc_vec *arguments);
+static uint32_t hide_set_combine(struct pp_state *pp, uint32_t left, uint32_t right, int intersect);
+static int define_from_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_vec *line);
+static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, size_t count, struct zc_vec *expanded);
+static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
+static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
+static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
+static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
+static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
+static int paste_all(struct pp_state *pp, struct zc_vec *tokens);
+static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
+static int substitute(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, uint32_t hide_set, struct zc_vec *result);
+static int expand_builtin(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name);
+static int same_definition(const struct pp_macro *left, const struct pp_macro *right);
+static int find_param(const struct pp_macro *macro, const char *name);
+static const struct pp_hide_set *hide_set_at(const struct pp_state *pp, uint32_t index);
+static uint32_t hide_set_make(struct pp_state *pp, const uint32_t *ids, unsigned count);
+static void push_context(struct pp_state *pp, struct zc_vec *tokens);
 ZC_STUB_STATIC static int parse_variadic_params(struct pp_state *pp, struct pp_macro *macro, struct zc_vec *line);
 ZC_STUB_STATIC static int collect_variadic_argument(struct pp_state *pp, const struct pp_macro *macro, struct zc_vec *arguments);
 
 /*
  * #define: reads the rest of the line.
+ *
+ * The line's tokens are read up to the new-line; the first is the macro's
+ * name.  A malformed definition is diagnosed and leaves the macro table as
+ * it was.
  */
 void
 pp_define_macro(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct zc_vec line;
+	struct pp_token token;
+	struct pp_token *slot;
+	int status;
 
-	ZC_STUB();
+	/* Starts an empty list for the tokens of the directive line. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+
+	/* Reads the tokens up to the end of the line or of the file. */
+	for (;;) {
+		status = pp_lex_token(pp, pp->source, 0, &token);
+		if (status <= 0)
+			break;
+
+		slot = zc_vec_push(&line);
+		*slot = token;
+	}
+
+	/* Defines the macro the line describes. */
+	define_from_line(pp, loc, &line);
+	zc_vec_free(&line);
 }
 
 /*
  * -D name[=value] / -U name; 0 or -1.
+ *
+ * -D name is the definition "name 1" and -D name=value is "name value", so
+ * the text before the first '=' may carry a parameter list.  -U forgets the
+ * name.
  */
 int
 pp_define_option(
@@ -61,16 +102,105 @@ pp_define_option(
 	const char *text,
 	int undefine)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(undefine);
+	struct zc_loc loc;
+	struct zc_vec line;
+	struct zc_buf definition;
+	struct pp_token pair[2];
+	struct pp_token *lexed;
+	struct pp_token *slot;
+	const char *equal;
+	size_t length;
+	size_t index;
+	unsigned count;
+	int status;
+	int reserved;
+	int valid;
 
-	ZC_STUB();
-	return -1;
+	/* A command-line definition has no file. */
+	loc.file = NULL;
+	loc.line = 0;
+	loc.column = 0;
+
+	/* -U: reads the name and drops its definition. */
+	if (undefine != 0) {
+		length = strlen(text);
+
+		/* The text must be exactly one identifier. */
+		status = pp_lex_spelling(pp, text, length, 1, pair, 2, &count);
+		valid = 0;
+		if (status == 0 && count == 1) {
+			if (pair[0].kind == PP_TOKEN_IDENTIFIER)
+				valid = 1;
+		}
+		if (valid == 0) {
+			zc_error(pp->diag, &loc, "invalid macro name \"%s\" in -U", text);
+			return -1;
+		}
+
+		/* defined and the built-in macros cannot be undefined (C90 6.8.8). */
+		reserved = reserved_name(pp, pair[0].spelling);
+		if (reserved != 0) {
+			zc_error(pp->diag, &loc, "\"%s\" cannot be undefined", text);
+			return -1;
+		}
+
+		/* The table never removes a key, so the tombstone says it is gone. */
+		zc_hash_put(&pp->macros, pair[0].spelling, pair[0].length, &pp_undefined_marker);
+
+		/* Succeeded: the name is no longer a macro. */
+		return 0;
+	}
+
+	/* Makes the text of the equivalent #define line. */
+	zc_buf_init(&definition);
+	equal = strchr(text, '=');
+	if (equal == NULL) {
+		zc_buf_puts(&definition, text);
+		zc_buf_puts(&definition, " 1");
+	} else {
+		zc_buf_append(&definition, text, (size_t)(equal - text));
+		zc_buf_putc(&definition, ' ');
+		zc_buf_puts(&definition, equal + 1);
+	}
+
+	/* Lexes it; no token is longer than a character, so the text bounds their number. */
+	lexed = zc_xmalloc((definition.length + 1) * sizeof(*lexed));
+	status = pp_lex_spelling(pp, (const char *)definition.data, definition.length, 1, lexed, (unsigned)(definition.length + 1), &count);
+	if (status != 0) {
+		zc_error(pp->diag, &loc, "invalid macro definition \"%s\" in -D", text);
+		free(lexed);
+		zc_buf_free(&definition);
+		return -1;
+	}
+
+	/* Collects the tokens as the line of a #define. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	for (index = 0; index < count; index++) {
+		slot = zc_vec_push(&line);
+		*slot = lexed[index];
+	}
+
+	/* Defines the macro. */
+	status = define_from_line(pp, &loc, &line);
+	zc_vec_free(&line);
+	free(lexed);
+	zc_buf_free(&definition);
+
+	/* Reports a definition that was refused. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the macro is defined. */
+	return 0;
 }
 
 /*
  * 1 if replaced (result pushed as a context), 0 if not an invocation.
+ *
+ * An invocation that is malformed (a wrong number of arguments, a missing
+ * closing parenthesis, an expansion nested too deep) is consumed, diagnosed
+ * and replaced by nothing, and 1 is returned; an expansion nested too deep
+ * also sets the run's stopped flag.
  */
 int
 pp_expand(
@@ -78,16 +208,69 @@ pp_expand(
 	const struct pp_token *name,
 	struct pp_macro *macro)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(macro);
+	struct zc_vec arguments;
+	struct zc_vec result;
+	struct pp_token close_paren;
+	uint32_t hide_set;
+	uint32_t shared;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* A built-in macro is replaced by a token computed from the invocation. */
+	if (macro->builtin != 0) {
+		status = expand_builtin(pp, macro, name);
+		return status;
+	}
+
+	/* Starts the argument list and the replacement. */
+	zc_vec_init(&arguments, sizeof(struct zc_vec));
+	zc_vec_init(&result, sizeof(struct pp_token));
+
+	/* Finds the hide set of the replacement: the names that may not be replaced in it again. */
+	if (macro->function_like == 0) {
+		hide_set = pp_hide_set_add(pp, name->hide_set, macro->name_id);
+	} else {
+		status = collect_arguments(pp, macro, name, &arguments, &close_paren);
+
+		/* A name not followed by an open parenthesis stays what it is. */
+		if (status == 0) {
+			free_arguments(&arguments);
+			zc_vec_free(&result);
+			return 0;
+		}
+
+		/* A malformed invocation was diagnosed and is dropped. */
+		if (status < 0) {
+			free_arguments(&arguments);
+			zc_vec_free(&result);
+			return 1;
+		}
+
+		/* Names are inherited only when the name and the closing parenthesis came from one expansion. */
+		shared = pp_hide_set_intersect(pp, name->hide_set, close_paren.hide_set);
+		hide_set = pp_hide_set_add(pp, shared, macro->name_id);
+	}
+
+	/* Builds the replacement with the arguments put in. */
+	status = substitute(pp, macro, name, &arguments, hide_set, &result);
+	free_arguments(&arguments);
+	if (status < 0) {
+		zc_vec_free(&result);
+		return 1;
+	}
+
+	/* Pushes the replacement to be read again, which is the rescan. */
+	push_context(pp, &result);
+
+	/* Succeeded: the invocation was replaced. */
+	return 1;
 }
 
 /*
  * Fully expands a token list in isolation (#include, #line, #if); 0 or -1.
+ *
+ * result is initialized here to the expanded tokens (struct pp_token) and
+ * belongs to the caller afterwards.  -1 means the expansion was nested too
+ * deep and the run is stopped.
  */
 int
 pp_expand_line(
@@ -96,13 +279,20 @@ pp_expand_line(
 	size_t count,
 	struct zc_vec *result)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(result);
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Starts the result empty. */
+	zc_vec_init(result, sizeof(struct pp_token));
+
+	/* Expands the list as if it were all of the source. */
+	status = expand_tokens(pp, tokens, count, result);
+
+	/* Reports an expansion that had to stop. */
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: result holds the expanded tokens. */
+	return 0;
 }
 
 /*
@@ -114,12 +304,15 @@ pp_hide_set_add(
 	uint32_t set,
 	uint32_t name_id)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(set);
-	ZC_UNUSED_PARAMETER(name_id);
+	uint32_t single;
+	uint32_t added;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the set that holds only the name, then joins the two. */
+	single = hide_set_make(pp, &name_id, 1);
+	added = hide_set_combine(pp, set, single, 0);
+
+	/* Succeeded: the set with the name in it. */
+	return added;
 }
 
 /*
@@ -131,12 +324,13 @@ pp_hide_set_union(
 	uint32_t left,
 	uint32_t right)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	uint32_t joined;
 
-	ZC_STUB();
-	return 0;
+	/* Merges the two sorted lists keeping every id. */
+	joined = hide_set_combine(pp, left, right, 0);
+
+	/* Succeeded: the set of the ids of either. */
+	return joined;
 }
 
 /*
@@ -148,12 +342,13 @@ pp_hide_set_intersect(
 	uint32_t left,
 	uint32_t right)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	uint32_t common;
 
-	ZC_STUB();
-	return 0;
+	/* Merges the two sorted lists keeping only the ids in both. */
+	common = hide_set_combine(pp, left, right, 1);
+
+	/* Succeeded: the set of the ids of both. */
+	return common;
 }
 
 /*
@@ -165,11 +360,28 @@ pp_hide_set_contains(
 	uint32_t set,
 	uint32_t name_id)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(set);
-	ZC_UNUSED_PARAMETER(name_id);
+	const struct pp_hide_set *members;
+	unsigned low;
+	unsigned high;
+	unsigned middle;
 
-	ZC_STUB();
+	/* Bisects the sorted ids. */
+	members = hide_set_at(pp, set);
+	low = 0;
+	high = members->count;
+	while (low < high) {
+		middle = low + (high - low) / 2;
+		if (members->ids[middle] < name_id) {
+			low = middle + 1;
+		} else if (members->ids[middle] > name_id) {
+			high = middle;
+		} else {
+			/* The id is a member. */
+			return 1;
+		}
+	}
+
+	/* The id is not a member. */
 	return 0;
 }
 
@@ -181,15 +393,543 @@ pp_name_id(
 	struct pp_state *pp,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(name);
+	const char *interned;
+	uint32_t *slot;
 
-	ZC_STUB();
+	/* Interns the name, so that the table's key lives as long as the run. */
+	interned = pp_intern(pp, name, strlen(name));
+
+	/* A name seen before keeps its number. */
+	slot = zc_hash_get(&pp->name_ids, interned, strlen(interned));
+	if (slot != NULL)
+		return *slot;
+
+	/* Gives the name the next number; the numbers start at 1 so that 0 means none. */
+	if (pp->next_name_id == 0)
+		pp->next_name_id = 1;
+	slot = zc_arena_alloc(&pp->arena, sizeof(*slot), 4);
+	*slot = pp->next_name_id;
+	pp->next_name_id++;
+	zc_hash_put(&pp->name_ids, interned, strlen(interned), slot);
+
+	/* Succeeded: the new number of the name. */
+	return *slot;
+}
+
+/* Tells whether a token is the punctuator spelled text. */
+static int
+is_punctuator(
+	const struct pp_token *token,
+	const char *text)
+{
+	int different;
+
+	/* Only a punctuator token can be an operator of the preprocessor. */
+	if (token->kind != PP_TOKEN_PUNCTUATOR)
+		return 0;
+
+	/* Compares the spelling with the operator asked for. */
+	different = strcmp(token->spelling, text);
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: the token is that punctuator. */
+	return 1;
+}
+
+/* Tells whether a name is defined or the name of a built-in macro, which no directive may redefine (C90 6.8.8). */
+static int
+reserved_name(
+	const struct pp_state *pp,
+	const char *name)
+{
+	const struct pp_macro *existing;
+	int different;
+
+	/* defined is an operator of #if, never a macro. */
+	different = strcmp(name, "defined");
+	if (different == 0)
+		return 1;
+
+	/* A built-in macro stays what the preprocessor made it. */
+	existing = zc_hash_get(&pp->macros, name, strlen(name));
+	if (existing != NULL && existing->builtin != 0)
+		return 1;
+
+	/* Succeeded: any other name may be defined. */
 	return 0;
 }
 
+/* Frees a list of arguments and every argument's tokens. */
+static void
+free_arguments(
+	struct zc_vec *arguments)
+{
+	struct zc_vec *argument;
+	size_t index;
+
+	/* Frees each argument's token list. */
+	for (index = 0; index < arguments->count; index++) {
+		argument = zc_vec_at(arguments, index);
+		zc_vec_free(argument);
+	}
+
+	/* Frees the list itself. */
+	zc_vec_free(arguments);
+}
+
+/* Merges two sorted id lists into the union or the intersection and returns its hide set. */
+static uint32_t
+hide_set_combine(
+	struct pp_state *pp,
+	uint32_t left,
+	uint32_t right,
+	int intersect)
+{
+	const struct pp_hide_set *left_set;
+	const struct pp_hide_set *right_set;
+	const uint32_t *left_ids;
+	const uint32_t *right_ids;
+	uint32_t *merged;
+	unsigned left_count;
+	unsigned right_count;
+	unsigned left_at;
+	unsigned right_at;
+	unsigned merged_count;
+	uint32_t combined;
+
+	/* A set combined with itself is itself, for the union and the intersection alike. */
+	if (left == right)
+		return left;
+
+	/* Reads both lists out first, since making a set may move the table. */
+	left_set = hide_set_at(pp, left);
+	left_ids = left_set->ids;
+	left_count = left_set->count;
+	right_set = hide_set_at(pp, right);
+	right_ids = right_set->ids;
+	right_count = right_set->count;
+
+	/* The empty set is the identity of the union and the zero of the intersection. */
+	if (left_count == 0) {
+		if (intersect != 0)
+			return 0;
+		return right;
+	}
+	if (right_count == 0) {
+		if (intersect != 0)
+			return 0;
+		return left;
+	}
+
+	/* Walks both lists in order, taking the smaller id first. */
+	merged = zc_xmalloc((size_t)(left_count + right_count) * sizeof(*merged));
+	left_at = 0;
+	right_at = 0;
+	merged_count = 0;
+	while (left_at < left_count && right_at < right_count) {
+		if (left_ids[left_at] < right_ids[right_at]) {
+			/* An id only in the left list is in the union only. */
+			if (intersect == 0) {
+				merged[merged_count] = left_ids[left_at];
+				merged_count++;
+			}
+			left_at++;
+		} else if (left_ids[left_at] > right_ids[right_at]) {
+			/* An id only in the right list is in the union only. */
+			if (intersect == 0) {
+				merged[merged_count] = right_ids[right_at];
+				merged_count++;
+			}
+			right_at++;
+		} else {
+			/* An id in both lists is in both results, once. */
+			merged[merged_count] = left_ids[left_at];
+			merged_count++;
+			left_at++;
+			right_at++;
+		}
+	}
+
+	/* The union keeps what is left of either list. */
+	if (intersect == 0) {
+		while (left_at < left_count) {
+			merged[merged_count] = left_ids[left_at];
+			merged_count++;
+			left_at++;
+		}
+		while (right_at < right_count) {
+			merged[merged_count] = right_ids[right_at];
+			merged_count++;
+			right_at++;
+		}
+	}
+
+	/* Finds or makes the shared set of the merged list. */
+	combined = hide_set_make(pp, merged, merged_count);
+	free(merged);
+
+	/* Succeeded: the combined set. */
+	return combined;
+}
+
+/* Defines a macro from the tokens of a #define line (the name first); 0, or -1 after a diagnostic. */
+static int
+define_from_line(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	struct zc_vec *line)
+{
+	const struct pp_token *tokens;
+	const struct pp_token *token;
+	const struct pp_token *after;
+	struct pp_macro *macro;
+	struct pp_macro *existing;
+	const char **params;
+	size_t count;
+	size_t index;
+	size_t body_start;
+	size_t body_count;
+	size_t other;
+	unsigned param_count;
+	int function_like;
+	int expect_name;
+	int first;
+	int closed;
+	int failed;
+	int is_open;
+	int is_close;
+	int is_comma;
+	int is_ellipsis;
+	int is_hash;
+	int is_paste;
+	int param;
+	int status;
+	int same;
+	int different;
+
+	tokens = line->items;
+	count = line->count;
+
+	/* The first token is the macro's name. */
+	if (count == 0) {
+		zc_error(pp->diag, loc, "macro name missing");
+		return -1;
+	}
+	if (tokens[0].kind != PP_TOKEN_IDENTIFIER) {
+		zc_error(pp->diag, loc, "macro names must be identifiers");
+		return -1;
+	}
+
+	/* Refuses the names a directive may not define. */
+	status = reserved_name(pp, tokens[0].spelling);
+	if (status != 0) {
+		zc_error(pp->diag, loc, "\"%s\" cannot be used as a macro name", tokens[0].spelling);
+		return -1;
+	}
+
+	/* Starts the definition; its parts are filled in below. */
+	macro = zc_arena_alloc(&pp->arena, sizeof(*macro), 8);
+	macro->name = tokens[0].spelling;
+	macro->name_id = pp_name_id(pp, macro->name);
+	macro->loc = *loc;
+	if (pp->source != NULL)
+		macro->system = pp->source->system;
+
+	/* A parenthesis right after the name, with no space, opens a parameter list (C90 6.8.3). */
+	function_like = 0;
+	if (count > 1) {
+		is_open = is_punctuator(&tokens[1], "(");
+		if (is_open != 0 && (tokens[1].flags & PP_TOKEN_LEADING_SPACE) == 0)
+			function_like = 1;
+	}
+	macro->function_like = function_like;
+
+	/* Reads the parameter names up to the closing parenthesis. */
+	index = 1;
+	param_count = 0;
+	params = NULL;
+	if (function_like != 0) {
+		params = zc_arena_alloc(&pp->arena, count * sizeof(*params), 8);
+		index = 2;
+		expect_name = 1;
+		first = 1;
+		closed = 0;
+		failed = 0;
+		while (index < count && closed == 0 && failed == 0) {
+			token = &tokens[index];
+			is_close = is_punctuator(token, ")");
+			is_comma = is_punctuator(token, ",");
+			is_ellipsis = is_punctuator(token, "...");
+
+			if (first != 0 && is_close != 0) {
+				/* An empty list: the macro takes no arguments. */
+				closed = 1;
+			} else if (expect_name != 0) {
+				if (token->kind == PP_TOKEN_IDENTIFIER) {
+					/* A name must not repeat. */
+					for (other = 0; other < param_count; other++) {
+						different = strcmp(params[other], token->spelling);
+						if (different == 0)
+							failed = 1;
+					}
+					if (failed != 0) {
+						zc_error(pp->diag, loc, "duplicate macro parameter \"%s\"", token->spelling);
+					} else {
+						params[param_count] = token->spelling;
+						param_count++;
+						expect_name = 0;
+					}
+				} else if (is_ellipsis != 0) {
+					/* A variable argument list is not in C90. */
+					if (pp->options->standard == PP_STD_C89) {
+						zc_error(pp->diag, loc, "variadic macros need C99 or later");
+						failed = 1;
+					} else {
+						status = parse_variadic_params(pp, macro, line);
+						if (status < 0)
+							failed = 1;
+						closed = 1;
+					}
+				} else {
+					zc_error(pp->diag, loc, "expected a parameter name in the macro \"%s\"", macro->name);
+					failed = 1;
+				}
+			} else if (is_close != 0) {
+				closed = 1;
+			} else if (is_comma != 0) {
+				expect_name = 1;
+			} else {
+				zc_error(pp->diag, loc, "expected , or ) in the parameters of the macro \"%s\"", macro->name);
+				failed = 1;
+			}
+
+			first = 0;
+			index++;
+		}
+
+		/* A list that never closed is an error too. */
+		if (failed == 0 && closed == 0) {
+			zc_error(pp->diag, loc, "missing ) in the parameters of the macro \"%s\"", macro->name);
+			failed = 1;
+		}
+		if (failed != 0)
+			return -1;
+	}
+	macro->param_count = param_count;
+	macro->params = params;
+
+	/* The rest of the line is the replacement list. */
+	body_start = index;
+	body_count = count - body_start;
+
+	/* ## may not begin or end the list (C90 6.8.3.3). */
+	if (body_count > 0) {
+		is_paste = is_punctuator(&tokens[body_start], "##");
+		if (is_paste != 0) {
+			zc_error(pp->diag, loc, "## cannot begin the replacement list of \"%s\"", macro->name);
+			return -1;
+		}
+		is_paste = is_punctuator(&tokens[count - 1], "##");
+		if (is_paste != 0) {
+			zc_error(pp->diag, loc, "## cannot end the replacement list of \"%s\"", macro->name);
+			return -1;
+		}
+	}
+
+	/* In a function-like macro, # must be followed by a parameter name (C90 6.8.3.2). */
+	if (function_like != 0) {
+		for (other = body_start; other < count; other++) {
+			is_hash = is_punctuator(&tokens[other], "#");
+			if (is_hash == 0)
+				continue;
+
+			param = -1;
+			if (other + 1 < count) {
+				after = &tokens[other + 1];
+				if (after->kind == PP_TOKEN_IDENTIFIER)
+					param = find_param(macro, after->spelling);
+			}
+			if (param < 0) {
+				zc_error(pp->diag, loc, "# is not followed by a parameter of the macro \"%s\"", macro->name);
+				return -1;
+			}
+
+			/* The parameter belongs to this #; the next token is not looked at as an operator. */
+			other++;
+		}
+	}
+
+	/* Keeps the replacement list, with only the white-space flag of each token (C90 6.8.3 compares that). */
+	if (body_count > 0) {
+		macro->body = zc_arena_alloc(&pp->arena, body_count * sizeof(*macro->body), 8);
+		for (other = 0; other < body_count; other++) {
+			macro->body[other] = tokens[body_start + other];
+			macro->body[other].flags &= PP_TOKEN_LEADING_SPACE;
+			macro->body[other].hide_set = 0;
+			macro->body[other].depth = 0;
+		}
+
+		/* The list's own leading space is not part of it. */
+		macro->body[0].flags = 0;
+	}
+	macro->body_count = (unsigned)body_count;
+
+	/* A name already defined may be defined again only the same way (C90 6.8.3). */
+	existing = pp_macro_find(pp, macro->name);
+	if (existing != NULL) {
+		same = same_definition(existing, macro);
+		if (same != 0)
+			return 0;
+
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, loc, "\"%s\" redefined", macro->name);
+		else
+			zc_warning(pp->diag, loc, "\"%s\" redefined", macro->name);
+		zc_note(pp->diag, &existing->loc, "the previous definition of \"%s\" is here", macro->name);
+	}
+
+	/* Enters the macro in the table, replacing an older definition. */
+	zc_hash_put(&pp->macros, macro->name, strlen(macro->name), macro);
+
+	/* Succeeded: the macro is defined. */
+	return 0;
+}
+
+/* Expands tokens as if they were all the source and appends the result to expanded; 0, or -1 when the run is stopped. */
+static int
+expand_tokens(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	struct zc_vec *expanded)
+{
+	struct pp_context *saved;
+	struct pp_context *context;
+	struct pp_token token;
+	struct pp_token *slot;
+	const struct zc_loc *where;
+	struct pp_macro *macro;
+	size_t index;
+	int found;
+	int hidden;
+	int replaced;
+	int failed;
+
+	/* An error that stopped the run leaves nothing to expand. */
+	if (pp->stopped != 0)
+		return -1;
+
+	/* Expansions nested without bound stop the run (a 256-deep nest is far past any real source). */
+	if (pp->expansion_depth >= PP_EXPANSION_DEPTH_MAX) {
+		where = NULL;
+		if (count > 0)
+			where = &tokens[0].loc;
+		zc_error(pp->diag, where, "macro arguments nested more than %u deep", (unsigned)PP_EXPANSION_DEPTH_MAX);
+		pp->stopped = 1;
+		return -1;
+	}
+	pp->expansion_depth++;
+
+	/* Pushes the tokens followed by an end marker, so that reading stops with them. */
+	saved = pp->contexts;
+	context = zc_xmalloc(sizeof(*context));
+	zc_vec_init(&context->tokens, sizeof(struct pp_token));
+	context->position = 0;
+	for (index = 0; index < count; index++) {
+		slot = zc_vec_push(&context->tokens);
+		*slot = tokens[index];
+	}
+	slot = zc_vec_push(&context->tokens);
+	slot->kind = PP_TOKEN_END;
+	slot->spelling = "";
+	context->next = pp->contexts;
+	pp->contexts = context;
+
+	/* Reads tokens until the marker, replacing every macro invocation (the same walk as pp_next). */
+	failed = 0;
+	for (;;) {
+		found = pp_read_raw(pp, &token);
+		if (found == 0)
+			break;
+		if (token.kind == PP_TOKEN_END)
+			break;
+
+		/* Replaces the invocation of a macro, unless its name is barred. */
+		if (token.kind == PP_TOKEN_IDENTIFIER && (token.flags & PP_TOKEN_NO_EXPAND) == 0) {
+			macro = pp_macro_find(pp, token.spelling);
+			if (macro != NULL) {
+				hidden = pp_hide_set_contains(pp, token.hide_set, macro->name_id);
+				if (hidden != 0) {
+					/* A name its own expansion produced is never replaced again (C90 6.8.3.4). */
+					token.flags |= PP_TOKEN_NO_EXPAND;
+				} else {
+					replaced = pp_expand(pp, &token, macro);
+					if (pp->stopped != 0) {
+						failed = 1;
+						break;
+					}
+					if (replaced != 0)
+						continue;
+				}
+			}
+		}
+
+		/* Keeps the token as the result. */
+		slot = zc_vec_push(expanded);
+		*slot = token;
+	}
+
+	/* Drops the marker's context and anything above it, and leaves the nest. */
+	restore_contexts(pp, saved);
+	pp->expansion_depth--;
+
+	/* Reports an expansion the run could not finish. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: expanded holds the tokens. */
+	return 0;
+}
+
+/* Pops and frees the contexts above saved. */
+static void
+restore_contexts(
+	struct pp_state *pp,
+	struct pp_context *saved)
+{
+	struct pp_context *context;
+
+	/* Frees each context that was pushed after saved. */
+	while (pp->contexts != NULL && pp->contexts != saved) {
+		context = pp->contexts;
+		pp->contexts = context->next;
+		zc_vec_free(&context->tokens);
+		free(context);
+	}
+}
+
+/* Appends a spelling to text, putting a backslash before every " and \ when escape is set. */
+static void
+append_escaped(
+	struct zc_buf *text,
+	const char *spelling,
+	int escape)
+{
+	size_t position;
+	char character;
+
+	/* Copies the spelling a character at a time. */
+	for (position = 0; spelling[position] != '\0'; position++) {
+		character = spelling[position];
+		if (escape != 0 && (character == '"' || character == '\\'))
+			zc_buf_putc(text, '\\');
+		zc_buf_putc(text, character);
+	}
+}
+
 /* Arguments: one struct zc_vec of tokens per argument; 1 ok, 0 not an invocation, -1 error. */
-ZC_STUB_STATIC static int
+static int
 collect_arguments(
 	struct pp_state *pp,
 	const struct pp_macro *macro,
@@ -197,80 +937,346 @@ collect_arguments(
 	struct zc_vec *arguments,
 	struct pp_token *close_paren)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(macro);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(arguments);
-	ZC_UNUSED_PARAMETER(close_paren);
+	struct zc_vec pragmas;
+	struct zc_vec *current;
+	struct pp_token token;
+	struct pp_token *slot;
+	size_t index;
+	unsigned depth;
+	int found;
+	int is_open;
+	int is_close;
+	int is_comma;
+	int finished;
+	int failed;
 
-	ZC_STUB();
-	return -1;
+	/* Reads the token after the name, setting #pragma lines aside, since they are not part of the invocation. */
+	zc_vec_init(&pragmas, sizeof(struct pp_token));
+	for (;;) {
+		found = pp_read_raw(pp, &token);
+		if (found == 0)
+			break;
+		if ((token.flags & PP_TOKEN_PRAGMA) == 0)
+			break;
+
+		slot = zc_vec_push(&pragmas);
+		*slot = token;
+	}
+
+	/* Anything but an open parenthesis means the name is not an invocation. */
+	is_open = 0;
+	if (found != 0)
+		is_open = is_punctuator(&token, "(");
+	if (is_open == 0) {
+		/* Puts back what was read, in the order it was read. */
+		if (found != 0) {
+			slot = zc_vec_push(&pragmas);
+			*slot = token;
+		}
+		if (pragmas.count > 0)
+			pp_unread(pp, pragmas.items, pragmas.count);
+		zc_vec_free(&pragmas);
+		return 0;
+	}
+
+	/* Reads the arguments: commas at the outermost level separate them, the matching parenthesis ends them. */
+	pp->collecting_arguments = 1;
+	current = zc_vec_push(arguments);
+	zc_vec_init(current, sizeof(struct pp_token));
+	depth = 1;
+	finished = 0;
+	failed = 0;
+	while (finished == 0 && failed == 0) {
+		found = pp_read_raw(pp, &token);
+		if (found == 0 || token.kind == PP_TOKEN_END) {
+			/* The text ended inside the argument list; the marker is put back for the reader. */
+			zc_error(pp->diag, &name->loc, "unterminated argument list invoking the macro \"%s\"", macro->name);
+			if (found != 0)
+				pp_unread(pp, &token, 1);
+			failed = 1;
+			continue;
+		}
+		if ((token.flags & PP_TOKEN_PRAGMA) != 0)
+			continue;
+
+		/* A new-line inside the list is white space. */
+		if ((token.flags & PP_TOKEN_LINE_START) != 0) {
+			token.flags &= ~PP_TOKEN_LINE_START;
+			token.flags |= PP_TOKEN_LEADING_SPACE;
+		}
+
+		is_open = is_punctuator(&token, "(");
+		is_close = is_punctuator(&token, ")");
+		is_comma = is_punctuator(&token, ",");
+
+		if (is_close != 0 && depth == 1) {
+			/* The parenthesis that matches the opening one ends the list. */
+			*close_paren = token;
+			finished = 1;
+		} else if (is_comma != 0 && depth == 1) {
+			/* A comma outside inner parentheses starts the next argument. */
+			current = zc_vec_push(arguments);
+			zc_vec_init(current, sizeof(struct pp_token));
+		} else {
+			if (is_open != 0)
+				depth++;
+			if (is_close != 0)
+				depth--;
+			current = zc_vec_at(arguments, arguments->count - 1);
+			slot = zc_vec_push(current);
+			*slot = token;
+		}
+	}
+	pp->collecting_arguments = 0;
+	if (failed != 0) {
+		zc_vec_free(&pragmas);
+		return -1;
+	}
+
+	/* A macro with no parameters takes the empty list "()" as its one empty argument (C90 6.8.3). */
+	if (macro->param_count == 0 && arguments->count == 1) {
+		current = zc_vec_at(arguments, 0);
+		if (current->count == 0) {
+			zc_vec_free(current);
+			zc_vec_truncate(arguments, 0);
+		}
+	}
+
+	/* The number of arguments must be the number of parameters (C90 6.8.3). */
+	if (arguments->count != macro->param_count) {
+		zc_error(pp->diag, &name->loc, "the macro \"%s\" takes %lu arguments, but %lu were given", macro->name, (unsigned long)macro->param_count, (unsigned long)arguments->count);
+		zc_vec_free(&pragmas);
+		return -1;
+	}
+
+	/* An empty argument is allowed, but C90 does not define it. */
+	if (pp->options->pedantic != 0) {
+		for (index = 0; index < arguments->count; index++) {
+			current = zc_vec_at(arguments, index);
+			if (current->count != 0)
+				continue;
+
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, &name->loc, "empty argument %lu of the macro \"%s\"", (unsigned long)(index + 1), macro->name);
+			else
+				zc_warning(pp->diag, &name->loc, "empty argument %lu of the macro \"%s\"", (unsigned long)(index + 1), macro->name);
+		}
+	}
+
+	/* Pushes the #pragma lines seen before the parenthesis, so that they are read after the replacement. */
+	if (pragmas.count > 0)
+		pp_unread(pp, pragmas.items, pragmas.count);
+	zc_vec_free(&pragmas);
+
+	/* Succeeded: the arguments are collected. */
+	return 1;
 }
 
 /* Fully expands one argument in isolation (C90 6.8.3.1) */
-ZC_STUB_STATIC static int
+static int
 expand_argument(
 	struct pp_state *pp,
 	const struct zc_vec *argument,
 	struct zc_vec *expanded)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(argument);
-	ZC_UNUSED_PARAMETER(expanded);
+	int status;
 
-	ZC_STUB();
+	/* Expands the argument's tokens as if they were all the source. */
+	status = expand_tokens(pp, argument->items, argument->count, expanded);
+
+	/* Reports an expansion that had to stop. */
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: expanded holds the argument's tokens. */
 	return 0;
 }
 
 /* Makes the # operator's string literal from an argument (C90 6.8.3.2) */
-ZC_STUB_STATIC static int
+static int
 stringize(
 	struct pp_state *pp,
 	const struct zc_vec *argument,
 	const struct zc_loc *loc,
 	struct pp_token *result)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(argument);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(result);
+	struct zc_buf text;
+	struct pp_token check[2];
+	const struct pp_token *token;
+	const char *spelling;
+	size_t index;
+	unsigned count;
+	int escape;
+	int status;
+	int valid;
 
-	ZC_STUB();
+	/* Writes the opening quote, then each token, with one space where white space was. */
+	zc_buf_init(&text);
+	zc_buf_putc(&text, '"');
+	for (index = 0; index < argument->count; index++) {
+		token = zc_vec_at(argument, index);
+		if (index > 0 && (token->flags & PP_TOKEN_LEADING_SPACE) != 0)
+			zc_buf_putc(&text, ' ');
+
+		/* Only a string literal or a character constant has its " and \ escaped. */
+		escape = 0;
+		if (token->kind == PP_TOKEN_STRING_LITERAL)
+			escape = 1;
+		else if (token->kind == PP_TOKEN_CHAR_CONSTANT)
+			escape = 1;
+		append_escaped(&text, token->spelling, escape);
+	}
+	zc_buf_putc(&text, '"');
+
+	/* The result must be one valid string literal; an argument ending in a backslash is not (C90 6.8.3.2). */
+	spelling = (const char *)text.data;
+	status = pp_lex_spelling(pp, spelling, text.length, 1, check, 2, &count);
+	valid = 0;
+	if (status == 0 && count == 1) {
+		if (check[0].kind == PP_TOKEN_STRING_LITERAL)
+			valid = 1;
+	}
+	if (valid == 0) {
+		zc_error(pp->diag, loc, "the # operator did not make a valid string literal");
+		zc_buf_free(&text);
+		return -1;
+	}
+
+	/* Makes the token. */
+	memset(result, 0, sizeof(*result));
+	result->kind = PP_TOKEN_STRING_LITERAL;
+	result->spelling = pp_intern(pp, spelling, text.length);
+	result->length = text.length;
+	result->loc = *loc;
+	zc_buf_free(&text);
+
+	/* Succeeded: result is the string literal. */
 	return 0;
 }
 
 /* Applies every ## left to right. */
-ZC_STUB_STATIC static int
+static int
 paste_all(
 	struct pp_state *pp,
 	struct zc_vec *tokens)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
+	struct zc_vec pasted;
+	struct pp_token *token;
+	struct pp_token *left;
+	struct pp_token *right;
+	struct pp_token *slot;
+	struct pp_token joined;
+	size_t index;
+	int is_operator;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	/* Walks the tokens, joining each ## operator's neighbours into the token before it. */
+	zc_vec_init(&pasted, sizeof(struct pp_token));
+	failed = 0;
+	index = 0;
+	while (index < tokens->count) {
+		token = zc_vec_at(tokens, index);
+
+		is_operator = 0;
+		if ((token->flags & PP_TOKEN_PASTE_OP) != 0) {
+			if (pasted.count > 0 && index + 1 < tokens->count)
+				is_operator = 1;
+		}
+
+		if (is_operator != 0) {
+			/* A ## operator: the token before it and the token after it become one. */
+			left = zc_vec_at(&pasted, pasted.count - 1);
+			right = zc_vec_at(tokens, index + 1);
+			status = paste_pair(pp, left, right, &joined);
+			if (status < 0)
+				failed = 1;
+			*left = joined;
+			index += 2;
+		} else {
+			slot = zc_vec_push(&pasted);
+			*slot = *token;
+			index++;
+		}
+	}
+
+	/* Replaces the tokens by the joined ones, dropping the empty placeholders and the operator marks. */
+	zc_vec_truncate(tokens, 0);
+	for (index = 0; index < pasted.count; index++) {
+		token = zc_vec_at(&pasted, index);
+		if ((token->flags & PP_TOKEN_PLACEMARKER) != 0)
+			continue;
+
+		slot = zc_vec_push(tokens);
+		*slot = *token;
+		slot->flags &= ~PP_TOKEN_PASTE_OP;
+	}
+	zc_vec_free(&pasted);
+
+	/* Reports whether every join made a valid token. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: every ## is applied. */
 	return 0;
 }
 
 /* Joins two tokens with ## and lexes the result as one token (C90 6.8.3.3) */
-ZC_STUB_STATIC static int
+static int
 paste_pair(
 	struct pp_state *pp,
 	const struct pp_token *left,
 	const struct pp_token *right,
 	struct pp_token *result)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
-	ZC_UNUSED_PARAMETER(result);
+	struct zc_buf text;
+	struct pp_token lexed[2];
+	unsigned count;
+	int status;
 
-	ZC_STUB();
+	/* An empty argument joins to the other side as it is (C99 6.10.3.3; the C90 text has no such case). */
+	if ((left->flags & PP_TOKEN_PLACEMARKER) != 0) {
+		*result = *right;
+		if ((right->flags & PP_TOKEN_PLACEMARKER) == 0) {
+			result->flags &= ~PP_TOKEN_LEADING_SPACE;
+			result->flags |= left->flags & PP_TOKEN_LEADING_SPACE;
+		}
+		return 0;
+	}
+	if ((right->flags & PP_TOKEN_PLACEMARKER) != 0) {
+		*result = *left;
+		return 0;
+	}
+
+	/* Writes the two spellings side by side and reads them back as tokens. */
+	zc_buf_init(&text);
+	zc_buf_append(&text, left->spelling, left->length);
+	zc_buf_append(&text, right->spelling, right->length);
+	status = pp_lex_spelling(pp, (const char *)text.data, text.length, 1, lexed, 2, &count);
+	zc_buf_free(&text);
+
+	/* A join that is not exactly one token is undefined in C90; it is an error here, and the left token stays. */
+	if (status != 0 || count != 1) {
+		zc_error(pp->diag, &left->loc, "pasting \"%s\" and \"%s\" does not give a valid preprocessing token", left->spelling, right->spelling);
+		*result = *left;
+		result->flags &= ~PP_TOKEN_PASTE_OP;
+		return -1;
+	}
+
+	/* The new token takes the left token's place and white space, and bars what either part barred. */
+	*result = lexed[0];
+	result->loc = left->loc;
+	result->depth = left->depth;
+	result->flags = left->flags & (PP_TOKEN_LEADING_SPACE | PP_TOKEN_LINE_START);
+	result->flags |= (left->flags | right->flags) & PP_TOKEN_SYSTEM_HEADER;
+	result->hide_set = pp_hide_set_union(pp, left->hide_set, right->hide_set);
+
+	/* Succeeded: result is the joined token. */
 	return 0;
 }
 
 /* Builds a macro's replacement with its arguments and the new hide set. */
-ZC_STUB_STATIC static int
+static int
 substitute(
 	struct pp_state *pp,
 	const struct pp_macro *macro,
@@ -279,96 +1285,389 @@ substitute(
 	uint32_t hide_set,
 	struct zc_vec *result)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(macro);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(arguments);
-	ZC_UNUSED_PARAMETER(hide_set);
-	ZC_UNUSED_PARAMETER(result);
+	struct zc_vec *expanded_cache;
+	int *ready;
+	const struct pp_token *body_token;
+	const struct pp_token *next_token;
+	const struct pp_token *source_token;
+	const struct zc_vec *source_tokens;
+	struct pp_token *slot;
+	struct pp_token made;
+	size_t index;
+	size_t item;
+	size_t first;
+	int param;
+	int next_param;
+	int is_hash;
+	int is_paste;
+	int paste_before;
+	int paste_after;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	/* Keeps each argument's full expansion, which is made the first time it is needed (C90 6.8.3.1). */
+	expanded_cache = NULL;
+	ready = NULL;
+	if (macro->param_count > 0) {
+		expanded_cache = zc_xcalloc(macro->param_count, sizeof(*expanded_cache));
+		ready = zc_xcalloc(macro->param_count, sizeof(*ready));
+	}
+
+	/* Walks the replacement list, putting each argument where its parameter stands. */
+	failed = 0;
+	index = 0;
+	while (index < macro->body_count && failed == 0) {
+		body_token = &macro->body[index];
+
+		/* A # in a function-like macro makes the string of the parameter after it (C90 6.8.3.2). */
+		is_hash = 0;
+		next_param = -1;
+		if (macro->function_like != 0)
+			is_hash = is_punctuator(body_token, "#");
+		if (is_hash != 0 && index + 1 < macro->body_count) {
+			next_token = &macro->body[index + 1];
+			if (next_token->kind == PP_TOKEN_IDENTIFIER)
+				next_param = find_param(macro, next_token->spelling);
+		}
+		if (next_param >= 0) {
+			source_tokens = zc_vec_at(arguments, (size_t)next_param);
+			status = stringize(pp, source_tokens, &name->loc, &made);
+			if (status == 0) {
+				slot = zc_vec_push(result);
+				*slot = made;
+				slot->flags = body_token->flags & PP_TOKEN_LEADING_SPACE;
+				if (macro->system != 0)
+					slot->flags |= PP_TOKEN_SYSTEM_HEADER;
+			}
+			index += 2;
+			continue;
+		}
+
+		/* A parameter name is replaced by its argument. */
+		param = -1;
+		if (macro->function_like != 0 && body_token->kind == PP_TOKEN_IDENTIFIER)
+			param = find_param(macro, body_token->spelling);
+		if (param >= 0) {
+			/* An operand of ## is not expanded first (C90 6.8.3.3), an empty one becomes a placeholder. */
+			paste_before = 0;
+			paste_after = 0;
+			if (index > 0)
+				paste_before = is_punctuator(&macro->body[index - 1], "##");
+			if (index + 1 < macro->body_count)
+				paste_after = is_punctuator(&macro->body[index + 1], "##");
+
+			source_tokens = zc_vec_at(arguments, (size_t)param);
+			first = result->count;
+			if (paste_before != 0 || paste_after != 0) {
+				if (source_tokens->count == 0) {
+					slot = zc_vec_push(result);
+					slot->kind = PP_TOKEN_OTHER;
+					slot->spelling = pp_intern(pp, "", 0);
+					slot->flags = PP_TOKEN_PLACEMARKER;
+				}
+
+				/* Copies the argument's tokens as they were written. */
+				for (item = 0; item < source_tokens->count; item++) {
+					source_token = zc_vec_at(source_tokens, item);
+					slot = zc_vec_push(result);
+					*slot = *source_token;
+				}
+			} else {
+				/* Any other use gets the argument completely replaced. */
+				if (ready[param] == 0) {
+					zc_vec_init(&expanded_cache[param], sizeof(struct pp_token));
+					ready[param] = 1;
+					status = expand_argument(pp, source_tokens, &expanded_cache[param]);
+					if (status < 0)
+						failed = 1;
+				}
+
+				/* Copies the replaced argument's tokens. */
+				for (item = 0; item < expanded_cache[param].count && failed == 0; item++) {
+					source_token = zc_vec_at(&expanded_cache[param], item);
+					slot = zc_vec_push(result);
+					*slot = *source_token;
+				}
+			}
+
+			/* The argument's first token stands where the parameter stood, with its white space. */
+			if (result->count > first) {
+				slot = zc_vec_at(result, first);
+				slot->flags &= ~PP_TOKEN_LEADING_SPACE;
+				slot->flags |= body_token->flags & PP_TOKEN_LEADING_SPACE;
+			}
+			index++;
+			continue;
+		}
+
+		/* Any other token is copied; a ## of the list itself is marked as an operator. */
+		slot = zc_vec_push(result);
+		*slot = *body_token;
+		slot->flags &= PP_TOKEN_LEADING_SPACE;
+		is_paste = is_punctuator(body_token, "##");
+		if (is_paste != 0)
+			slot->flags |= PP_TOKEN_PASTE_OP;
+		if (macro->system != 0)
+			slot->flags |= PP_TOKEN_SYSTEM_HEADER;
+		index++;
+	}
+
+	/* Joins the operands of the ## operators, which may make a macro name that the rescan replaces (C90 6.8.3.3). */
+	if (failed == 0)
+		paste_all(pp, result);
+
+	/* Puts every token at the invocation's place, barred from the macros that are being replaced. */
+	if (failed == 0) {
+		for (item = 0; item < result->count; item++) {
+			slot = zc_vec_at(result, item);
+			slot->loc = name->loc;
+			slot->depth = name->depth;
+			slot->flags &= ~PP_TOKEN_LINE_START;
+			slot->hide_set = pp_hide_set_union(pp, hide_set, slot->hide_set);
+		}
+
+		/* The result begins where the invocation began, on its line and with its white space. */
+		if (result->count > 0) {
+			slot = zc_vec_at(result, 0);
+			slot->flags &= ~PP_TOKEN_LEADING_SPACE;
+			slot->flags |= name->flags & (PP_TOKEN_LEADING_SPACE | PP_TOKEN_LINE_START);
+		}
+	}
+
+	/* Frees the expanded arguments. */
+	for (item = 0; item < macro->param_count; item++) {
+		if (ready[item] != 0)
+			zc_vec_free(&expanded_cache[item]);
+	}
+	free(expanded_cache);
+	free(ready);
+
+	/* Reports an expansion that had to stop. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: result holds the replacement. */
 	return 0;
 }
 
 /* __FILE__ __LINE__ __DATE__ __TIME__. */
-ZC_STUB_STATIC static int
+static int
 expand_builtin(
 	struct pp_state *pp,
 	const struct pp_macro *macro,
 	const struct pp_token *name)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(macro);
-	ZC_UNUSED_PARAMETER(name);
+	struct zc_vec result;
+	struct zc_buf text;
+	struct pp_token *token;
+	const char *file;
+	char number[32];
 
-	ZC_STUB();
-	return 0;
+	/* Makes the text and the kind of the replacement token. */
+	zc_buf_init(&text);
+	zc_vec_init(&result, sizeof(struct pp_token));
+	token = zc_vec_push(&result);
+
+	/* Each built-in macro is a different computed token. */
+	switch (macro->builtin) {
+	case PP_BUILTIN_FILE:
+		/* The presumed name of the file, as a string literal. */
+		file = name->loc.file;
+		if (file == NULL)
+			file = "";
+		zc_buf_putc(&text, '"');
+		append_escaped(&text, file, 1);
+		zc_buf_putc(&text, '"');
+		token->kind = PP_TOKEN_STRING_LITERAL;
+		break;
+	case PP_BUILTIN_LINE:
+		/* The presumed line of the invocation, as a number. */
+		sprintf(number, "%lu", name->loc.line);
+		zc_buf_puts(&text, number);
+		token->kind = PP_TOKEN_PP_NUMBER;
+		break;
+	case PP_BUILTIN_DATE:
+		/* The date of the translation; the epoch if it was never set. */
+		if (pp->date_text[0] != '\0')
+			zc_buf_puts(&text, pp->date_text);
+		else
+			zc_buf_puts(&text, "\"Jan  1 1970\"");
+		token->kind = PP_TOKEN_STRING_LITERAL;
+		break;
+	case PP_BUILTIN_TIME:
+		/* The time of the translation; midnight if it was never set. */
+		if (pp->time_text[0] != '\0')
+			zc_buf_puts(&text, pp->time_text);
+		else
+			zc_buf_puts(&text, "\"00:00:00\"");
+		token->kind = PP_TOKEN_STRING_LITERAL;
+		break;
+	default:
+		zc_internal_error(__FILE__, __LINE__, "unknown built-in macro");
+		break;
+	}
+
+	/* Fills in the token at the invocation's place. */
+	token->spelling = pp_intern(pp, (const char *)text.data, text.length);
+	token->length = text.length;
+	token->loc = name->loc;
+	token->flags = name->flags & (PP_TOKEN_LEADING_SPACE | PP_TOKEN_LINE_START);
+	token->hide_set = name->hide_set;
+	token->depth = name->depth;
+	zc_buf_free(&text);
+
+	/* Pushes it to be read in place of the name. */
+	push_context(pp, &result);
+
+	/* Succeeded: the name was replaced. */
+	return 1;
 }
 
 /* Tells whether two definitions of a name are the same (C90 6.8.3) */
-ZC_STUB_STATIC static int
+static int
 same_definition(
 	const struct pp_macro *left,
 	const struct pp_macro *right)
 {
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	const struct pp_token *left_token;
+	const struct pp_token *right_token;
+	unsigned index;
+	int different;
 
-	ZC_STUB();
-	return 0;
+	/* The form, the parameters and the length of the replacement list must agree. */
+	if (left->function_like != right->function_like)
+		return 0;
+	if (left->param_count != right->param_count)
+		return 0;
+	if (left->body_count != right->body_count)
+		return 0;
+
+	/* The parameters must have the same names in the same order. */
+	for (index = 0; index < left->param_count; index++) {
+		different = strcmp(left->params[index], right->params[index]);
+		if (different != 0)
+			return 0;
+	}
+
+	/* The tokens must have the same spellings and the same white space between them. */
+	for (index = 0; index < left->body_count; index++) {
+		left_token = &left->body[index];
+		right_token = &right->body[index];
+		if (left_token->kind != right_token->kind)
+			return 0;
+		different = strcmp(left_token->spelling, right_token->spelling);
+		if (different != 0)
+			return 0;
+		if (index > 0 && (left_token->flags & PP_TOKEN_LEADING_SPACE) != (right_token->flags & PP_TOKEN_LEADING_SPACE))
+			return 0;
+	}
+
+	/* Succeeded: the definitions are the same. */
+	return 1;
 }
 
 /* Index, or -1. */
-ZC_STUB_STATIC static int
+static int
 find_param(
 	const struct pp_macro *macro,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(macro);
-	ZC_UNUSED_PARAMETER(name);
+	unsigned index;
+	int different;
 
-	ZC_STUB();
-	return 0;
+	/* Looks for the name among the parameters. */
+	for (index = 0; index < macro->param_count; index++) {
+		different = strcmp(macro->params[index], name);
+		if (different == 0)
+			return (int)index;
+	}
+
+	/* The name is not a parameter. */
+	return -1;
 }
 
 /* Returns the hide set at index. */
-ZC_STUB_STATIC static const struct pp_hide_set *
+static const struct pp_hide_set *
 hide_set_at(
 	const struct pp_state *pp,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(index);
+	const struct pp_hide_set *members;
 
-	ZC_STUB();
-	return NULL;
+	/* An index past the table is a broken invariant, not an input. */
+	if (index >= pp->hide_sets.count)
+		zc_internal_error(__FILE__, __LINE__, "hide set index is out of range");
+
+	/* Succeeded: the set at the index. */
+	members = zc_vec_at(&pp->hide_sets, index);
+	return members;
 }
 
 /* Interns a sorted id list. */
-ZC_STUB_STATIC static uint32_t
+static uint32_t
 hide_set_make(
 	struct pp_state *pp,
 	const uint32_t *ids,
 	unsigned count)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(ids);
-	ZC_UNUSED_PARAMETER(count);
+	struct pp_hide_set *members;
+	uint32_t *copy;
+	uint32_t *slot;
+	uint32_t index;
+	size_t bytes;
 
-	ZC_STUB();
-	return 0;
+	/* The empty list is the empty set, which is index 0. */
+	if (count == 0)
+		return 0;
+
+	/* A list made before has its set already. */
+	bytes = (size_t)count * sizeof(uint32_t);
+	slot = zc_hash_get(&pp->hide_set_index, (const char *)ids, bytes);
+	if (slot != NULL) {
+		index = *slot - 1;
+		return index;
+	}
+
+	/* Keeps a copy of the list, which the table's key points at, and adds the set. */
+	copy = zc_arena_alloc(&pp->arena, bytes, 4);
+	memcpy(copy, ids, bytes);
+	members = zc_vec_push(&pp->hide_sets);
+	members->count = count;
+	members->ids = copy;
+	index = (uint32_t)(pp->hide_sets.count - 1);
+
+	/* Remembers the set by its list; the stored number is one more than the index so that it is never 0. */
+	slot = zc_arena_alloc(&pp->arena, sizeof(*slot), 4);
+	*slot = index + 1;
+	zc_hash_put(&pp->hide_set_index, (const char *)copy, bytes, slot);
+
+	/* Succeeded: the new set. */
+	return index;
 }
 
 /* Takes ownership of tokens. */
-ZC_STUB_STATIC static void
+static void
 push_context(
 	struct pp_state *pp,
 	struct zc_vec *tokens)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
+	struct pp_context *context;
 
-	ZC_STUB();
+	/* Nothing to read again means nothing to push. */
+	if (tokens->count == 0) {
+		zc_vec_free(tokens);
+		return;
+	}
+
+	/* Moves the tokens into a context on top of the others, so that they are read first. */
+	context = zc_xmalloc(sizeof(*context));
+	context->tokens = *tokens;
+	context->position = 0;
+	context->next = pp->contexts;
+	pp->contexts = context;
+
+	/* The caller's list no longer owns the tokens. */
+	zc_vec_init(tokens, sizeof(struct pp_token));
 }
 
 /* Reads a "..." parameter and allows __VA_ARGS__ in the replacement list only (C99 6.10.3) */
