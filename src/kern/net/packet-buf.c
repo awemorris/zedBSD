@@ -296,6 +296,7 @@ packet_buf_free(
 	uintptr_t end;
 	size_t frag_count;
 	size_t index;
+	unsigned held;
 	bool enabled;
 
 	device = NULL;
@@ -317,7 +318,8 @@ packet_buf_free(
 	 * A sender's completion nothing ran yet runs now, outside the lock: no
 	 * one else holds the packet, so it is the only one to run.
 	 */
-	if (atomic_load_acquire(&packet->tx_bytes) != 0) {
+	held = atomic_load_acquire(&packet->tx_bytes);
+	if (held != 0) {
 		packet_unlock(enabled);
 		packet_buf_tx_done(packet);
 		enabled = packet_lock();
@@ -356,6 +358,7 @@ packet_buf_free(
 			merged = following;
 		}
 
+		/* Takes the packet lock again now that the merged packets are freed. */
 		enabled = packet_lock();
 	}
 
