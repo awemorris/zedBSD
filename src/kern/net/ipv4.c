@@ -410,6 +410,8 @@ ipv4_init(
 	line = kern_boot_handoff("boot.command-line");
 	if (line != NULL)
 		ipv4_gro_on = kern_boot_parameters_token_present(line, IPV4_GRO_TOKEN) != 0;
+
+	/* Announces that generic receive offload is on. */
 	if (ipv4_gro_on != 0)
 		kern_logf("ipv4: generic receive offload on\n");
 
@@ -867,6 +869,8 @@ ipv4_gro_head(
 	references = refcount_load(&packet->refcount);
 	if (references != 1U)
 		return 0;
+
+	/* Reads the device flags to refuse a loopback packet. */
 	device_flags = net_device_flags_get(packet->device);
 	if ((device_flags & NET_DEVICE_LOOPBACK) != 0)
 		return 0;
@@ -879,6 +883,8 @@ ipv4_gro_head(
 	/* A whole TCP header with payload after it. */
 	if (total < IPV4_HEADER_MIN + IPV4_GRO_TCP_HEADER_MIN)
 		return 0;
+
+	/* Reads the TCP header that follows the IPv4 header. */
 	tcp = (const struct tcp_wire *)(packet->data + IPV4_HEADER_MIN);
 	header_length = (size_t)(tcp->data_offset >> 4) * 4U;
 	if (header_length < IPV4_GRO_TCP_HEADER_MIN ||
@@ -993,6 +999,8 @@ ipv4_gro_follows(
 	differs = kern_memcmp(ip->fragment, flow->ip->fragment, sizeof(ip->fragment));
 	if (differs != 0)
 		return 0;
+
+	/* Compares the source and destination addresses. */
 	differs = kern_memcmp(ip->source, flow->ip->source, sizeof(ip->source) + sizeof(ip->destination));
 	if (differs != 0)
 		return 0;
@@ -1001,6 +1009,8 @@ ipv4_gro_follows(
 	total = wire_get16(ip->total_length);
 	if (total != length)
 		return 0;
+
+	/* Takes the payload length and refuses a merge that would exceed the IPv4 length limit. */
 	payload = total - IPV4_HEADER_MIN - flow->tcp_header_length;
 	if (flow->total + payload > IPV4_TOTAL_LENGTH_MAX)
 		return 0;
@@ -1017,6 +1027,8 @@ ipv4_gro_follows(
 	differs = kern_memcmp(tcp->source, flow->tcp->source, sizeof(tcp->source) + sizeof(tcp->destination));
 	if (differs != 0)
 		return 0;
+
+	/* Reads the sequence number of the segment. */
 	sequence = wire_get32(tcp->sequence);
 	if (sequence != flow->next_sequence)
 		return 0;
@@ -1025,8 +1037,12 @@ ipv4_gro_follows(
 	differs = kern_memcmp(tcp->acknowledgement, flow->tcp->acknowledgement, sizeof(tcp->acknowledgement));
 	if (differs != 0)
 		return 0;
+
+	/* Compares the data offset byte. */
 	if (tcp->data_offset != flow->tcp->data_offset)
 		return 0;
+
+	/* Compares the window. */
 	differs = kern_memcmp(tcp->window, flow->tcp->window, sizeof(tcp->window));
 	if (differs != 0)
 		return 0;

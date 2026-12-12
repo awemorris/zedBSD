@@ -1017,6 +1017,8 @@ net_device_transmit(
 	/* Rejects a missing packet or device. */
 	if (packet == NULL)
 		return EINVAL;
+
+	/* Takes the length now, then refuses a missing device. */
 	length = packet_buf_total_length(packet);
 	if (device == NULL) {
 		packet_buf_free(packet);

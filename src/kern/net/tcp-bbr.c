@@ -198,6 +198,8 @@ tcp_bbr_init(
 	bbr->min_rtt_us = TCP_BBR_INFINITE;
 	if (srtt_us != 0)
 		bbr->min_rtt_us = srtt_us;
+
+	/* Stamps the round trip floor with now. */
 	bbr->min_rtt_stamp_us = now_us;
 	bbr->min_rtt_expired = 0;
 
@@ -246,6 +248,8 @@ tcp_bbr_init(
 	rtt_us = TCP_BBR_DEFAULT_RTT_US;
 	if (srtt_us != 0)
 		rtt_us = srtt_us;
+
+	/* The nominal rate: the window over that round trip. */
 	nominal = (uint64_t)cwnd * TCP_BBR_US_PER_S / rtt_us;
 	bbr->pacing_rate = nominal * TCP_BBR_STARTUP_PACING_GAIN / TCP_BBR_UNIT;
 
@@ -275,8 +279,12 @@ tcp_bbr_ack(
 	bbr->loss_round_start = 0;
 	if (sample->rate > bbr->bw_latest)
 		bbr->bw_latest = sample->rate;
+
+	/* The most the sample delivered is the inflight signal. */
 	if (sample->delivered > bbr->inflight_latest)
 		bbr->inflight_latest = tcp_bbr_clamp(sample->delivered);
+
+	/* A sample sent after the previous round ended starts a new loss round. */
 	if (sample->has_rate && sample->prior_delivered >= bbr->loss_round_delivered) {
 		bbr->loss_round_delivered = sample->delivered_total;
 		bbr->loss_round_start = 1;
@@ -352,6 +360,8 @@ tcp_bbr_lost(
 	/* Only a segment sent while probing the bandwidth is judged. */
 	if (!bbr->check_probe_loss)
 		return;
+
+	/* Judges whether the loss rate is too high for this inflight. */
 	too_high = tcp_bbr_inflight_too_high(lost_since_sent, tx_in_flight, sack);
 	if (!too_high)
 		return;
@@ -444,8 +454,12 @@ tcp_bbr_spurious(
 	/* The bounds, at least as they were saved. */
 	if (bbr->undo_bw_shortterm > bbr->bw_shortterm)
 		bbr->bw_shortterm = bbr->undo_bw_shortterm;
+
+	/* The short-term inflight bound, at least as it was saved. */
 	if (bbr->undo_inflight_shortterm > bbr->inflight_shortterm)
 		bbr->inflight_shortterm = bbr->undo_inflight_shortterm;
+
+	/* The long-term inflight bound, at least as it was saved. */
 	if (bbr->undo_inflight_longterm > bbr->inflight_longterm)
 		bbr->inflight_longterm = bbr->undo_inflight_longterm;
 
@@ -482,6 +496,8 @@ tcp_bbr_transmit(
 	/* Only a restart from idle. */
 	if (inflight != 0 || !app_limited)
 		return;
+
+	/* Marks the restart and starts a new extra-acked interval. */
 	bbr->idle_restart = 1;
 	bbr->extra_acked_interval_start_us = now_us;
 
@@ -605,6 +621,8 @@ tcp_bbr_quantum(
 	quantum = bbr->pacing_rate * TCP_BBR_QUANTUM_US / TCP_BBR_US_PER_S;
 	if (quantum > TCP_BBR_QUANTUM_MAX)
 		quantum = TCP_BBR_QUANTUM_MAX;
+
+	/* At least the minimum number of segments. */
 	if (quantum < (uint64_t)TCP_BBR_QUANTUM_MIN_SEGMENTS * bbr->mss)
 		quantum = (uint64_t)TCP_BBR_QUANTUM_MIN_SEGMENTS * bbr->mss;
 
@@ -658,6 +676,8 @@ tcp_bbr_quantization_budget(
 	budget = TCP_BBR_OFFLOAD_QUANTA * tcp_bbr_quantum(bbr);
 	if (cap < budget)
 		cap = budget;
+
+	/* The least pipe the window may be cut to. */
 	floor = tcp_bbr_min_pipe(bbr);
 	if (cap < floor)
 		cap = floor;
@@ -710,6 +730,8 @@ tcp_bbr_inflight_with_headroom(
 	room = 0;
 	if (bbr->inflight_longterm > headroom)
 		room = bbr->inflight_longterm - headroom;
+
+	/* Never below the floor. */
 	if (room < floor)
 		room = floor;
 
@@ -738,10 +760,16 @@ tcp_bbr_in_probe_bw(
 	/* DOWN, CRUISE, REFILL and UP. */
 	if (bbr->state == TCP_BBR_PROBE_BW_DOWN)
 		return 1;
+
+	/* CRUISE is a ProbeBW state. */
 	if (bbr->state == TCP_BBR_PROBE_BW_CRUISE)
 		return 1;
+
+	/* REFILL is a ProbeBW state. */
 	if (bbr->state == TCP_BBR_PROBE_BW_REFILL)
 		return 1;
+
+	/* UP is a ProbeBW state. */
 	if (bbr->state == TCP_BBR_PROBE_BW_UP)
 		return 1;
 
@@ -757,8 +785,12 @@ tcp_bbr_probing_bw(
 	/* The three that raise the rate. */
 	if (bbr->state == TCP_BBR_STARTUP)
 		return 1;
+
+	/* REFILL raises the rate. */
 	if (bbr->state == TCP_BBR_PROBE_BW_REFILL)
 		return 1;
+
+	/* UP raises the rate. */
 	if (bbr->state == TCP_BBR_PROBE_BW_UP)
 		return 1;
 
@@ -1002,6 +1034,8 @@ tcp_bbr_raise_longterm_slope(
 	per_inc = bbr->cwnd / growth;
 	if (per_inc < bbr->mss)
 		per_inc = bbr->mss;
+
+	/* Keeps the increment at least one segment. */
 	bbr->probe_up_acked_per_inc = per_inc;
 }
 
@@ -1072,6 +1106,8 @@ tcp_bbr_adapt_long_term_model(
 	/* The bound is at least what was in flight safely, and grows in UP. */
 	if (sample->tx_in_flight > bbr->inflight_longterm)
 		bbr->inflight_longterm = sample->tx_in_flight;
+
+	/* Raises the bound in UP. */
 	if (bbr->state == TCP_BBR_PROBE_BW_UP)
 		tcp_bbr_probe_longterm_upward(bbr, sample);
 
@@ -1103,6 +1139,8 @@ tcp_bbr_time_to_probe_bw(
 	reno_rounds = TCP_BBR_RENO_ROUNDS_MAX;
 	if (bbr->mss != 0 && target / bbr->mss < reno_rounds)
 		reno_rounds = target / bbr->mss;
+
+	/* Starts to refill after as many rounds as Reno would take. */
 	if (bbr->rounds_since_probe_up >= reno_rounds) {
 		tcp_bbr_start_probe_bw_refill(bbr);
 		return 1;
@@ -1181,9 +1219,13 @@ tcp_bbr_update_probe_bw_cycle(
 	/* Only after Startup filled the pipe, and only from ProbeBW's states. */
 	if (!bbr->full_bw_reached)
 		return;
+
+	/* Lets the long-term model decide first. */
 	decided = tcp_bbr_adapt_long_term_model(bbr, sample);
 	if (decided)
 		return;
+
+	/* The rest is ProbeBW's. */
 	probe_bw = tcp_bbr_in_probe_bw(bbr);
 	if (!probe_bw)
 		return;
@@ -1195,9 +1237,12 @@ tcp_bbr_update_probe_bw_cycle(
 		due = tcp_bbr_time_to_probe_bw(bbr, now_us);
 		if (due)
 			break;
+
+		/* Cruises once the pipe is full enough. */
 		due = tcp_bbr_time_to_cruise(bbr, sample);
 		if (due)
 			tcp_bbr_start_probe_bw_cruise(bbr);
+
 		break;
 	case TCP_BBR_PROBE_BW_CRUISE:
 		/* To probe. */
@@ -1245,8 +1290,12 @@ tcp_bbr_update_max_bw(
 	/* The rate into this cycle's slot. */
 	if (sample->rate == 0)
 		return;
+
+	/* An application-limited sample below the maximum says nothing. */
 	if (sample->rate < bbr->max_bw && sample->app_limited)
 		return;
+
+	/* Keeps the largest rate of the cycle. */
 	if (sample->rate > bbr->max_bw_slot[1])
 		bbr->max_bw_slot[1] = sample->rate;
 
@@ -1282,12 +1331,18 @@ tcp_bbr_update_congestion_signals(
 	if (!probing && bbr->is_loss_in_round) {
 		if (bbr->bw_shortterm == TCP_BBR_INFINITE_BW)
 			bbr->bw_shortterm = bbr->max_bw;
+
+		/* The short-term inflight starts from the window when it was not set. */
 		if (bbr->inflight_shortterm == TCP_BBR_INFINITE)
 			bbr->inflight_shortterm = bbr->cwnd;
+
+		/* Cuts the bandwidth by beta, but not below the latest round's. */
 		bw_cut = bbr->bw_shortterm / TCP_BBR_UNIT * TCP_BBR_BETA;
 		bbr->bw_shortterm = bbr->bw_latest;
 		if (bw_cut > bbr->bw_shortterm)
 			bbr->bw_shortterm = bw_cut;
+
+		/* Cuts the inflight by beta, but not below the latest round's. */
 		inflight_cut = (uint32_t)((uint64_t)bbr->inflight_shortterm * TCP_BBR_BETA / TCP_BBR_UNIT);
 		bbr->inflight_shortterm = bbr->inflight_latest;
 		if (inflight_cut > bbr->inflight_shortterm)
@@ -1328,6 +1383,8 @@ tcp_bbr_update_ack_aggregation(
 	extra = 0;
 	if (bbr->extra_acked_delivered > expected)
 		extra = bbr->extra_acked_delivered - expected;
+
+	/* At most the window. */
 	if (extra > bbr->cwnd)
 		extra = bbr->cwnd;
 
@@ -1335,6 +1392,8 @@ tcp_bbr_update_ack_aggregation(
 	window = 1U;
 	if (bbr->full_bw_reached)
 		window = TCP_BBR_EXTRA_ACKED_ROUNDS;
+
+	/* Keeps the maximum over the window of rounds. */
 	bbr->extra_acked = tcp_bbr_filter_update(&bbr->extra_acked_filter, window, bbr->round_count, extra);
 }
 
@@ -1433,6 +1492,8 @@ tcp_bbr_update_min_rtt(
 	bbr->min_rtt_expired = 0;
 	if (now_us > bbr->min_rtt_stamp_us + TCP_BBR_MIN_RTT_FILTER_US)
 		bbr->min_rtt_expired = 1;
+
+	/* An expired round trip floor sets the ProbeRTT window. */
 	if (bbr->min_rtt_expired)
 		bbr->probe_rtt_cwnd = tcp_bbr_bdp_multiple(bbr, bbr->bw, TCP_BBR_PROBE_RTT_CWND_GAIN);
 
@@ -1535,6 +1596,8 @@ tcp_bbr_check_probe_rtt(
 			/* A round and the time. */
 			if (bbr->round_start)
 				bbr->probe_rtt_round_done = 1;
+
+			/* A finished round with the time up ends ProbeRTT. */
 			if (bbr->probe_rtt_round_done)
 				tcp_bbr_check_probe_rtt_done(bbr, now_us);
 		}
@@ -1594,6 +1657,8 @@ tcp_bbr_set_cwnd(
 	if (bbr->full_bw_reached) {
 		if (grown > bbr->max_inflight)
 			grown = bbr->max_inflight;
+
+		/* Takes the window the growth gives. */
 		bbr->cwnd = tcp_bbr_clamp(grown);
 	} else if (bbr->cwnd < bbr->max_inflight || sample->delivered_total < bbr->initial_cwnd) {
 		bbr->cwnd = tcp_bbr_clamp(grown);
@@ -1622,8 +1687,12 @@ tcp_bbr_set_cwnd(
 	/* The short-term bound, and the least window under both. */
 	if (bbr->inflight_shortterm < cap)
 		cap = bbr->inflight_shortterm;
+
+	/* At least the floor. */
 	if (cap < floor)
 		cap = floor;
+
+	/* The window stays under the cap. */
 	if (bbr->cwnd > cap)
 		bbr->cwnd = cap;
 }

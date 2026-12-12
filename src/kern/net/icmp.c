@@ -854,6 +854,8 @@ icmp_needs_fragment(
 	/* The ICMP header, the next hop's MTU, and an IPv4 header after them. */
 	if (packet->length < ICMP_ERROR_HEADER + sizeof(*inner))
 		return;
+
+	/* Reads the inner IPv4 header and its length. */
 	inner = (const struct ipv4_wire *)(packet->data + ICMP_ERROR_HEADER);
 	header_length = (unsigned)(inner->version_ihl & 0x0fU) * 4U;
 	if ((inner->version_ihl >> 4) != 4U || header_length < sizeof(*inner))
@@ -980,6 +982,8 @@ icmp_path_mtu(
 	for (index = 0U; index < ICMP_PATHS_MAX; index++) {
 		if (icmp_paths[index].expires_ms == 0U || now >= icmp_paths[index].expires_ms)
 			continue;
+
+		/* Lowers the MTU to the entry that matches the destination. */
 		if (icmp_paths[index].destination == destination && icmp_paths[index].mtu < mtu)
 			mtu = icmp_paths[index].mtu;
 	}

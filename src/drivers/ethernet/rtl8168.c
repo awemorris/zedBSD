@@ -2411,6 +2411,8 @@ transmit_large(
 	/* The packet goes back unless the ring holds it; the finished ones are given back; failures counted. */
 	if (error != 0)
 		packet_buf_free(packet);
+
+	/* Gives back the finished packets and counts the failures. */
 	free_tx_done(net, done);
 	report_tx_errors(net, errors);
 
@@ -2440,9 +2442,13 @@ frag_bus_address(
 	/* The lending packet's data, then the fragment's place from the storage's start. */
 	if (frag->packet == NULL || frag->length == 0U)
 		return ENOENT;
+
+	/* Takes the bus address of the packet that lends its data. */
 	error = packet_buf_physical(frag->packet, &physical);
 	if (error != 0)
 		return ENOENT;
+
+	/* Moves the address to the fragment's place in the storage. */
 	physical -= (uint64_t)(frag->packet->data - frag->packet->storage);
 	physical += frag->offset;
 
