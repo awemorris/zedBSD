@@ -1408,6 +1408,13 @@ error_expression(
 	expr = fe_expr_new(ctx, FE_E_INT, loc);
 	expr->int_type = FE_ICT_INT;
 
+	/*
+	 * The mark that the mistake is reported already: the semantic checks
+	 * and the constant evaluation recognize a node by the context in its
+	 * symbol field and add no second report for it.
+	 */
+	expr->symbol = (struct fe_symbol *)(void *)ctx;
+
 	/* Succeeded: the stand-in node. */
 	return expr;
 }

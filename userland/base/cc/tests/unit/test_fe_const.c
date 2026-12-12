@@ -120,6 +120,14 @@ static const struct value_case integer_cases[] = {
 	{ "-1 < 0u", 1, 0, "int", 0 },
 	{ "-1 > 0u", 1, 1, "int", 0 },
 	{ "2 <= 2", 1, 1, "int", 0 },
+	{ "2 >= 2", 1, 1, "int", 0 },
+	{ "2 < 2", 1, 0, "int", 0 },
+	{ "2 > 2", 1, 0, "int", 0 },
+	{ "1 < 2", 1, 1, "int", 0 },
+	{ "(unsigned long)-1 > 1", 1, 1, "int", 0 },
+	{ "(unsigned long)-1 < 1", 1, 0, "int", 0 },
+	{ "0 && x", 0, 0, NULL, 0 },
+	{ "1 || x", 0, 0, NULL, 0 },
 	{ "2 >= 3", 1, 0, "int", 0 },
 	{ "'a'", 1, 97, "int", 0 },
 	{ "'a' + 1", 1, 98, "int", 0 },
@@ -132,6 +140,8 @@ static const struct value_case integer_cases[] = {
 	{ "(_Bool)5", 1, 1, "_Bool", 0 },
 	{ "(_Bool)0", 1, 0, "_Bool", 0 },
 	{ "(_Bool)256", 1, 1, "_Bool", 0 },
+	{ "(_Bool)0.5", 1, 1, "_Bool", 0 },
+	{ "(_Bool)0.0", 1, 0, "_Bool", 0 },
 	{ "1 + 1L", 1, 2, "long", 0 },
 	{ "1 < 2", 1, 1, "int", 0 },
 	{ "(int)3.9", 1, 3, "int", 0 },
@@ -598,6 +608,7 @@ test_const_overflow(void)
 	/* Where a constant is needed, one report is made and no other follows from the value it leaves behind. */
 	check_declared_type("int a[2147483647 + 1];\n", "a", NULL, 1);
 	check_declared_type("int a[1 / 0];\n", "a", NULL, 1);
+	check_declared_type("int a[f(undeclared_name)];\n", "a", NULL, 1);
 	check_declared_type("int a[1 % 0];\n", "a", NULL, 1);
 	check_declared_type("int a[1u << 32];\n", "a", NULL, 1);
 	check_declared_type("int a[(1 << 31) - 1 + 1 + 1];\n", "a", NULL, 1);
@@ -768,6 +779,9 @@ test_const_static_assert(void)
 static void
 test_const_array_size(void)
 {
+	struct fe_test_unit unit;
+	int status;
+
 	/* A length is a constant expression, folded in its own type, and the declared type shows it. */
 	check_declared_type("int c[3 * 2 + 1];\n", "c", "array[7] of int", 0);
 	check_declared_type("int d[sizeof(int) * 2];\n", "d", "array[8] of int", 0);
@@ -785,6 +799,19 @@ test_const_array_size(void)
 	check_declared_type("int a[0];\n", "a", NULL, 1);
 	check_declared_type("int b[-1];\n", "b", NULL, 1);
 	check_declared_type("int s[1 - 1];\n", "s", NULL, 1);
+
+	/* A mistake in the text of the length is reported by the parser, and the 0 it leaves behind is not reported as a length again. */
+	status = open_source(&unit, "x86_64", "int a[(];\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.error_count, 1);
+	CHECK(fe_test_diag_contains(&unit, "expected an expression") != 0);
+	CHECK(fe_test_diag_contains(&unit, "greater than zero") == 0);
+	fe_test_close(&unit);
+
+	status = open_source(&unit, "x86_64", "enum { E = (, F };\nint b[(];\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	CHECK(fe_test_diag_contains(&unit, "greater than zero") == 0);
+	fe_test_close(&unit);
 
 	/* A length that is not an integral constant expression is reported once. */
 	check_declared_type("int f[1.5];\n", "f", NULL, 1);

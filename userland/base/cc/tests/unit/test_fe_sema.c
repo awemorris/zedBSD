@@ -66,6 +66,7 @@ static const struct fe_expr *open_expression(struct fe_test_unit *unit, const ch
 static int open_source(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
 static const struct fe_symbol *declared_symbol(const struct fe_stmt *body, unsigned item);
 static const char *type_text(const struct fe_type *type);
+static void count_hook(void *argument, const struct fe_expr *expr);
 
 /*
  * The types of the constants.
@@ -188,6 +189,8 @@ static const struct typing_case pointer_cases[] = {
 	{ "*p++", "int", 0, 0 },
 	{ "p++", "pointer to int", 0, 0 },
 	{ "--p", "pointer to int", 0, 0 },
+	{ "v++", NULL, 1, 0 },
+	{ "++v", NULL, 1, 0 },
 	{ "*cp", "const int", 0, 0 },
 	{ "&*cp", "pointer to const int", 0, 0 },
 	{ "(p, q)", "pointer to int", 0, 0 },
@@ -343,6 +346,8 @@ static const struct typing_case conditional_cases[] = {
  * s; struct T { int b; } t; int i; void *v; int (*fn)(void);".
  */
 static const struct typing_case assign_cases[] = {
+	{ "bl = p", "_Bool", 0, 0 },
+	{ "vi = 1", "int", 0, 0 },
 	{ "p = cp", "pointer to int", 0, 1 },
 	{ "cp = p", "pointer to const int", 0, 0 },
 	{ "p = c", "pointer to int", 0, 1 },
@@ -550,6 +555,29 @@ declared_symbol(
 	return body->items[item]->decls[0].symbol;
 }
 
+/*
+ * How many times the test hook was called and the type of the root of the
+ * last call, for the test of the hook.
+ */
+static unsigned hook_calls;
+static char hook_last[64];
+
+/* Records one call of the test hook. */
+static void
+count_hook(
+	void *argument,
+	const struct fe_expr *expr)
+{
+	const char *text;
+
+	/* Counts the call and keeps the type of the root. */
+	ZC_UNUSED_PARAMETER(argument);
+	hook_calls++;
+	text = type_text(expr->type);
+	strncpy(hook_last, text, sizeof(hook_last) - 1);
+	hook_last[sizeof(hook_last) - 1] = '\0';
+}
+
 /* Prints a type in words into a static buffer, for a check. */
 static const char *
 type_text(
@@ -580,6 +608,7 @@ test_sema_constant_types(void)
 {
 	struct fe_test_unit unit;
 	const struct fe_expr *root;
+	int status;
 
 	/* The type of every kind of constant. */
 	check_typings("x86_64", "", constant_cases, ZC_COUNTOF(constant_cases));
@@ -638,6 +667,18 @@ test_sema_constant_types(void)
 
 	fe_test_close(&unit);
 
+	/* The test hook is called with the typed root of each full expression: the array size and the statement. */
+	status = fe_test_open(&unit, "x86_64", "int a[1 + 2];\nvoid f(void) { (1 + 2L); }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	hook_calls = 0;
+	hook_last[0] = '\0';
+	unit.options.test_hook = count_hook;
+	unit.options.test_hook_argument = NULL;
+	fe_test_parse(&unit);
+	CHECK_U64(hook_calls, 2);
+	CHECK_STR(hook_last, "long");
+	fe_test_close(&unit);
+
 	/* long long is an extension of C89 that -pedantic reports once, and nothing reports without it. */
 	root = open_expression(&unit, "x86_64", "", "1LL + 2ULL + 3LL", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC);
 	CHECK(root != NULL);
@@ -674,6 +715,27 @@ test_sema_arith_types(void)
 		CHECK_U64(root->left->left->kind, FE_E_IDENT);
 		CHECK_U64(root->right->kind, FE_E_IDENT);
 		CHECK_U64(root->is_lvalue, 0);
+	}
+
+	fe_test_close(&unit);
+
+	/* Every binary operator converts both operands to the common type. */
+	root = open_expression(&unit, "x86_64", "int i; long l;", "i * l", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->left->kind, FE_E_CONVERT);
+		CHECK_STR(type_text(root->left->type), "long");
+		CHECK_U64(root->right->kind, FE_E_IDENT);
+	}
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "int i; long l;", "l & i", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->left->kind, FE_E_IDENT);
+		CHECK_U64(root->right->kind, FE_E_CONVERT);
+		CHECK_STR(type_text(root->right->type), "long");
 	}
 
 	fe_test_close(&unit);
@@ -807,7 +869,9 @@ test_sema_lvalues(void)
 {
 	struct fe_test_unit unit;
 	const struct fe_expr *root;
+	const struct fe_stmt *body;
 	const struct fe_symbol *symbol;
+	int status;
 
 	/* The type of every case and the mistakes that are reported. */
 	check_typings("x86_64", "extern const int k; int a[3]; struct S { const int m; } s; register int r; struct B { int f:3; } b, bb; int f(void); int x; register int ra[2];", lvalue_cases, ZC_COUNTOF(lvalue_cases));
@@ -911,6 +975,87 @@ test_sema_lvalues(void)
 
 	fe_test_close(&unit);
 
+	/* An object with linkage is one entity for the whole unit, and the entity has its address taken too. */
+	status = open_source(&unit, "x86_64", "int g;\nvoid h(void) { extern int g; (&g); }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	body = fe_test_function_body(&unit, "h");
+	CHECK(body != NULL && body->item_count != 0);
+	if (body != NULL && body->item_count != 0) {
+		root = body->items[body->item_count - 1]->expr;
+		symbol = root->left->symbol;
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_U64(symbol->address_taken, 1);
+			CHECK(symbol->entity != NULL && symbol->entity != symbol);
+			if (symbol->entity != NULL)
+				CHECK_U64(symbol->entity->address_taken, 1);
+		}
+	}
+
+	fe_test_close(&unit);
+
+	/* Only a modifiable lvalue can be assigned: an array, a function, a const object and a value cannot. */
+	root = open_expression(&unit, "x86_64", "int a[2]; int x; const int k; int f(void);", "a", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL)
+		CHECK_I64(fe_is_modifiable_lvalue(root), 0);
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "int a[2]; int x; const int k; int f(void);", "x", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL)
+		CHECK_I64(fe_is_modifiable_lvalue(root), 1);
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "int a[2]; int x; const int k; int f(void);", "k", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL)
+		CHECK_I64(fe_is_modifiable_lvalue(root), 0);
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "int a[2]; int x; const int k; int f(void);", "f", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->is_lvalue, 0);
+		CHECK_I64(fe_is_modifiable_lvalue(root), 0);
+	}
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "int a[2]; int x; const int k; int f(void);", "x + 1", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL)
+		CHECK_I64(fe_is_modifiable_lvalue(root), 0);
+
+	fe_test_close(&unit);
+
+	/* A member through a pointer is an lvalue even when the pointer is a value; the dereference of a function pointer is not one. */
+	root = open_expression(&unit, "x86_64", "struct T { int m; } *tp;", "(tp + 1)->m", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL)
+		CHECK_U64(root->is_lvalue, 1);
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "int (*fn)(void);", "*fn", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->kind, FE_E_DEREF);
+		CHECK_U64(root->is_lvalue, 0);
+	}
+
+	fe_test_close(&unit);
+
+	/* A member of an incomplete type is reported as such. */
+	status = open_source(&unit, "x86_64", "struct Inc; void h(struct Inc *ip) { (ip->m); }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.error_count, 1);
+	CHECK(fe_test_diag_contains(&unit, "incomplete type") != 0);
+	fe_test_close(&unit);
+
 	/* A member found through an unnamed member has the offset from the outer structure. */
 	root = open_expression(&unit, "x86_64", "struct U { int a; struct { int b; int c; }; } u;", "u.c", FE_TEST_NO_CODEGEN);
 	CHECK(root != NULL);
@@ -928,6 +1073,8 @@ test_sema_calls(void)
 {
 	struct fe_test_unit unit;
 	const struct fe_expr *root;
+	const struct fe_symbol *symbol;
+	int status;
 
 	/* The type of every call and the mistakes that are reported. */
 	check_typings("x86_64", "int f(int, double); int g(); int v(int, ...); struct P { int a; } mk(void); int (*fp)(int); int x; int *p; char *cp2(void);", call_cases, ZC_COUNTOF(call_cases));
@@ -989,10 +1136,20 @@ test_sema_calls(void)
 
 	fe_test_close(&unit);
 
-	/* A call of a function the program may return from twice is accepted like any other. */
-	root = open_expression(&unit, "x86_64", "int setjmp(int *);", "setjmp(0)", FE_TEST_NO_CODEGEN);
-	CHECK(root != NULL);
+	/* A function that calls one the program may return from twice keeps all its locals in memory; any other function does not. */
+	status = open_source(&unit, "x86_64", "int setjmp(int *);\nint plain(int);\nint g(void) { setjmp(0); return 0; }\nint h(void) { plain(0); return 0; }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
 	CHECK_U64(unit.diag.error_count, 0);
+	symbol = fe_scope_lookup(&unit.ctx, "g");
+	CHECK(symbol != NULL && symbol->function != NULL);
+	if (symbol != NULL && symbol->function != NULL)
+		CHECK_U64(symbol->function->calls_returns_twice, 1);
+
+	symbol = fe_scope_lookup(&unit.ctx, "h");
+	CHECK(symbol != NULL && symbol->function != NULL);
+	if (symbol != NULL && symbol->function != NULL)
+		CHECK_U64(symbol->function->calls_returns_twice, 0);
+
 	fe_test_close(&unit);
 }
 
@@ -1061,12 +1218,85 @@ test_sema_assign_rules(void)
 		"\treturn \"abc\";\n"
 		"}\n";
 	struct fe_test_unit unit;
+	const struct fe_expr *root;
 	const struct fe_stmt *body;
 	const struct fe_stmt *statement;
 	int status;
 
 	/* The conversion, the warning or the error of every pair of types. */
-	check_typings("x86_64", "int *p; const int *cp; char *c; const char *cc; double d; struct S { int a; } s; struct T { int b; } t; int i; void *v; int (*fn)(void);", assign_cases, ZC_COUNTOF(assign_cases));
+	check_typings("x86_64", "int *p; const int *cp; char *c; const char *cc; double d; struct S { int a; } s; struct T { int b; } t; int i; void *v; int (*fn)(void); _Bool bl; volatile int vi;", assign_cases, ZC_COUNTOF(assign_cases));
+
+	/* A compound assignment keeps the type its operation is done in, and converts the right operand to it except for a shift count or a pointer step. */
+	root = open_expression(&unit, "x86_64", "int i;", "i += 1.5", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->kind, FE_E_COMPOUND);
+		CHECK_STR(type_text(root->type), "int");
+		CHECK(root->type_operand != NULL);
+		if (root->type_operand != NULL)
+			CHECK_STR(type_text(root->type_operand), "double");
+
+		CHECK_U64(root->right->kind, FE_E_FLOAT);
+	}
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "double d;", "d += 1", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->right->kind, FE_E_CONVERT);
+		CHECK_STR(type_text(root->right->type), "double");
+	}
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "char c;", "c += 1", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_STR(type_text(root->type), "char");
+		CHECK(root->type_operand != NULL);
+		if (root->type_operand != NULL)
+			CHECK_STR(type_text(root->type_operand), "int");
+	}
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "int *p;", "p += 2", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK(root->type_operand != NULL);
+		if (root->type_operand != NULL)
+			CHECK_STR(type_text(root->type_operand), "pointer to int");
+
+		CHECK_U64(root->right->kind, FE_E_INT);
+		CHECK_STR(type_text(root->right->type), "int");
+	}
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "short s;", "s <<= 2L", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK(root->type_operand != NULL);
+		if (root->type_operand != NULL)
+			CHECK_STR(type_text(root->type_operand), "int");
+
+		CHECK_U64(root->right->kind, FE_E_INT);
+		CHECK_STR(type_text(root->right->type), "long");
+		CHECK_STR(type_text(root->type), "short");
+	}
+
+	fe_test_close(&unit);
+
+	/* An assignment converts the right operand to the type of the left one. */
+	root = open_expression(&unit, "x86_64", "double d;", "d = 1", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->right->kind, FE_E_CONVERT);
+		CHECK_STR(type_text(root->right->type), "double");
+	}
+
+	fe_test_close(&unit);
 
 	/* A returned lvalue is read as a value, so the qualifier of the object does not reach the result. */
 	status = open_source(&unit, "x86_64", return_source, FE_TEST_NO_CODEGEN);
@@ -1322,6 +1552,7 @@ test_sema_va(void)
 		"\treturn 0;\n"
 		"}\n";
 	struct fe_test_unit unit;
+	const struct fe_expr *root;
 	const struct fe_stmt *body;
 	const struct fe_symbol *symbol;
 	struct typing typing;
@@ -1373,6 +1604,27 @@ test_sema_va(void)
 
 	fe_test_close(&unit);
 
+	/* va_start alone takes the address of the list, and so does the second list of va_copy. */
+	status = open_source(&unit, "x86_64", "#include <stdarg.h>\nint h(int n, ...) { va_list ap; va_start(ap, n); return 0; }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.error_count, 0);
+	body = fe_test_function_body(&unit, "h");
+	symbol = declared_symbol(body, 0);
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->address_taken, 1);
+
+	fe_test_close(&unit);
+
+	root = open_expression(&unit, "x86_64", "#include <stdarg.h>\nva_list ap, bp;", "va_copy(ap, bp)", FE_TEST_NO_CODEGEN);
+	CHECK(root != NULL);
+	if (root != NULL) {
+		CHECK_U64(root->left->symbol->address_taken, 1);
+		CHECK_U64(root->right->symbol->address_taken, 1);
+	}
+
+	fe_test_close(&unit);
+
 	/* va_start is refused in a function that has no variable argument list. */
 	status = open_source(&unit, "x86_64", "#include <stdarg.h>\nint h(int last) { va_list ap; va_start(ap, last); return 0; }\n", FE_TEST_NO_CODEGEN);
 	CHECK_I64(status, 0);
@@ -1404,6 +1656,10 @@ test_sema_va(void)
 	CHECK_STR(typing.type, "int");
 	CHECK_U64(typing.errors, 0);
 	CHECK_U64(typing.warnings, 0);
+
+	type_it("x86_64", "#include <stdarg.h>\nva_list ap;", "va_arg(ap, const long)", &typing);
+	CHECK_STR(typing.type, "long");
+	CHECK_U64(typing.errors, 0);
 
 	type_it("x86_64", "#include <stdarg.h>\nva_list ap;", "va_arg(ap, double)", &typing);
 	CHECK_STR(typing.type, "double");
@@ -1473,12 +1729,19 @@ test_sema_errors(void)
 		{ "sizeof(struct Incomplete)", NULL, 1, 0 },
 		{ "sizeof(struct Incomplete) + 1", NULL, 1, 0 },
 		{ "sizeof(void)", NULL, 1, 0 },
+		{ "ip->m", NULL, 1, 0 },
+		{ "__builtin_offsetof(struct BF, f)", NULL, 1, 0 },
+		{ "__builtin_offsetof(int, x)", NULL, 1, 0 },
+		{ "__builtin_offsetof(struct S, nomember)", NULL, 1, 0 },
+		{ "__builtin_offsetof(struct S, m[1])", NULL, 1, 0 },
+		{ "__builtin_offsetof(struct S, m)", "unsigned long", 0, 0 },
 		{ "sizeof(f)", NULL, 1, 0 },
 		{ "(struct S)x", NULL, 1, 0 },
 		{ "(int)s", NULL, 1, 0 },
 		{ "(int *)1.5", NULL, 1, 0 },
 		{ "(double)p", NULL, 1, 0 },
-		{ "(void)s", "void", 0, 0 },
+		{ "(const int)1", "int", 0, 0 },
+	{ "(void)s", "void", 0, 0 },
 		{ "(char)p", "char", 0, 0 },
 		{ "(int *)x", "pointer to int", 0, 0 },
 		{ "s + 1", NULL, 1, 0 },
@@ -1502,7 +1765,7 @@ test_sema_errors(void)
 	int status;
 
 	/* A mistake is reported once, by the check that finds it, whatever surrounds it. */
-	check_typings("x86_64", "int x; int *p; struct S { int m; } s; struct S *sp; int f(int, int);", once_cases, ZC_COUNTOF(once_cases));
+	check_typings("x86_64", "int x; int *p; struct S { int m; } s; struct S *sp; struct Inc *ip; struct BF { int f:3; } bf; int f(int, int);", once_cases, ZC_COUNTOF(once_cases));
 
 	/* The controlling expression of a switch has to be an integer, and each mistake is reported once. */
 	status = open_source(&unit, "x86_64", switch_source, FE_TEST_NO_CODEGEN);
@@ -1514,6 +1777,12 @@ test_sema_errors(void)
 	status = open_source(&unit, "x86_64", "struct S { int a; }; void f(struct S s, int *p, double d) { if (s) ; if (p) ; if (d) ; while (s) ; for (;s;) ; do ; while (s); }\n", FE_TEST_NO_CODEGEN);
 	CHECK_I64(status, 0);
 	CHECK_U64(unit.diag.error_count, 4);
+	fe_test_close(&unit);
+
+	/* An array or a function is a valid condition: it becomes a pointer. */
+	status = open_source(&unit, "x86_64", "int f(void); void g(void) { int arr[2]; if (arr) ; while (f) ; }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.error_count, 0);
 	fe_test_close(&unit);
 
 	/* A return that does not match the function is reported once, and the function is still read. */
