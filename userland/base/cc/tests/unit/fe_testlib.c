@@ -37,6 +37,7 @@ static char *include_directory;
 
 static const char *tree_directory(char **cache, const char *relative);
 static int unit_open(struct fe_test_unit *unit, const char *target, const char *source, int with_headers);
+static void read_diagnostics(struct fe_test_unit *unit, struct zc_buf *out);
 
 /*
  * Opens source with the preprocessor and a lexer only (unit->ctx.lexer): 0, or -1.
@@ -243,14 +244,50 @@ fe_test_expr_type(
 	struct zc_buf *type_text,
 	struct zc_buf *diagnostics)
 {
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(declarations);
-	ZC_UNUSED_PARAMETER(expression);
-	ZC_UNUSED_PARAMETER(type_text);
-	ZC_UNUSED_PARAMETER(diagnostics);
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	const struct fe_stmt *body;
+	const struct fe_stmt *last;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Makes the text of a function whose body is the declarations and then the expression as a statement. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "void fe_test_expression(void)\n{\n");
+	zc_buf_puts(&source, declarations);
+	zc_buf_puts(&source, "\n(");
+	zc_buf_puts(&source, expression);
+	zc_buf_puts(&source, ");\n}\n");
+	zc_buf_putc(&source, 0);
+
+	/* Opens it with the checks of the expressions on and no code generation. */
+	status = fe_test_open(&unit, target, (const char *)source.data, FE_TEST_NO_CODEGEN);
+	zc_buf_free(&source);
+	if (status != 0)
+		return -1;
+
+	/* Reads the unit; the diagnostics are collected whatever the outcome. */
+	fe_test_parse(&unit);
+	read_diagnostics(&unit, diagnostics);
+
+	/* The expression is the last statement of the body, and its root is the typed tree. */
+	body = fe_test_function_body(&unit, "fe_test_expression");
+	if (body == NULL || body->item_count == 0) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	last = body->items[body->item_count - 1];
+	if (last->kind != FE_S_EXPR || last->expr == NULL || last->expr->type == NULL) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	/* Writes the type of the root. */
+	fe_type_print(last->expr->type, type_text);
+	fe_test_close(&unit);
+
+	/* Succeeded: the type is written. */
+	return 0;
 }
 
 /*
@@ -349,6 +386,39 @@ fe_test_close(
 
 	/* Leaves the unit empty, so a second close does nothing. */
 	memset(unit, 0, sizeof(*unit));
+}
+
+/* Appends everything written to the diagnostics file so far to out, with a NUL after it that is not counted. */
+static void
+read_diagnostics(
+	struct fe_test_unit *unit,
+	struct zc_buf *out)
+{
+	unsigned char chunk[512];
+	size_t count;
+	int status;
+
+	/* Reads back from the start of the diagnostics file. */
+	status = fflush(unit->diag.stream);
+	if (status != 0)
+		return;
+
+	status = fseek(unit->diag.stream, 0, SEEK_SET);
+	if (status != 0)
+		return;
+
+	for (;;) {
+		count = fread(chunk, 1, sizeof(chunk), unit->diag.stream);
+		if (count == 0)
+			break;
+
+		zc_buf_append(out, chunk, count);
+	}
+
+	/* Puts the write position back at the end, where the next message goes, and ends the text. */
+	fseek(unit->diag.stream, 0, SEEK_END);
+	zc_buf_putc(out, 0);
+	out->length--;
 }
 
 /* Returns the directory of a tree path relative to this source file, made once and kept in *cache. */
