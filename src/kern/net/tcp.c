@@ -61,6 +61,7 @@
 #include <uapi/netinet.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
+#include <uapi/tcp-info.h>
 
 #define TCP_FIN 0x01U
 #define TCP_SYN 0x02U
@@ -84,12 +85,25 @@
 #define TCP_SEGMENT_MAX_JUMBO (PACKET_BUF_MAX_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM - 64U)
 
 /*
- * The segment size towards an IPv4 peer behind a gateway: Ethernet's.
- * Nothing here learns an IPv4 path's MTU (ICMP's fragmentation needed is
- * not read), and a router between two jumbo networks may well carry only
- * 1500-byte frames, which would drop every larger segment unseen.
+ * The segment size towards an IPv4 peer behind a gateway: Ethernet's.  A
+ * router between two jumbo networks may well carry only 1500-byte frames,
+ * and one that sends no fragmentation needed (or a firewall that drops it)
+ * would leave every larger segment lost unseen; the path MTU an ICMP
+ * message reports (icmp_path_mtu) lowers the size from here.
  */
 #define TCP_GATEWAY_MSS 1460U
+
+/*
+ * The segment size a connection falls to when its full-sized segments
+ * time out twice in a row (net.tcp.pmtud_blackhole): a path that drops
+ * larger packets with no ICMP message carries this much in all but the
+ * most unusual tunnels.  Less the timestamps option when the connection
+ * uses it, as the size a path MTU gives.
+ *
+ * Value referenced: Linux 6.12 net/ipv4/tcp_ipv4.c (the default of
+ * net.ipv4.tcp_base_mss, which net.ipv4.tcp_mtu_probing = 1 falls back to).
+ */
+#define TCP_BLACKHOLE_MSS 1024U
 
 /*
  * The jumbo packets one connection holds at most: as copies in its send
@@ -107,6 +121,19 @@
  */
 #define TCP_DEFAULT_MSS 536U
 #define TCP_DEFAULT_MSS6 1220U
+
+/*
+ * The least segment size a connection sends with, however small the MSS
+ * the peer's SYN offered: an offer of a few bytes would have each write
+ * cut into as many packets, which take the shared packet pool and the
+ * CPU, and multiply the SACK work a peer can ask for (Linux added the
+ * same floor for CVE-2019-11479).  Less the timestamps option when the
+ * connection uses it, as any other size.
+ *
+ * Value referenced: Linux 6.12 include/net/tcp.h (TCP_MIN_SND_MSS, the
+ * default of net.ipv4.tcp_min_snd_mss).
+ */
+#define TCP_SEND_MSS_MIN 48U
 
 /*
  * The headroom of a segment's copy in the send ring: the default headroom
@@ -749,6 +776,12 @@ static unsigned tcp_hystart_enabled = 1U;
 /* Whether new connections offer the timestamps option (net.tcp.timestamps, 1 by default); read as tcp_rack_enabled. */
 static unsigned tcp_timestamps_enabled = 1U;
 
+/* Whether IPv4's fragmentation needed lowers the segment size (net.tcp.pmtud, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_pmtud_enabled = 1U;
+
+/* Whether two timeouts of a full-sized segment cut it to TCP_BLACKHOLE_MSS (net.tcp.pmtud_blackhole, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_pmtud_blackhole_enabled = 1U;
+
 #if CONFIG_TCP_TEST_LOSS
 /*
  * The test kernel's loss rule (net.tcp.test_loss) with what it has counted
@@ -819,6 +852,12 @@ static void tcp_route_remember(struct tcp_endpoint *endpoint, struct net_device 
 static int tcp_send_segment_at(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length);
 static int tcp_send_segment_news(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, int news_only);
 static int tcp_send_segment_cut(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length);
+static void tcp_blackhole_check_locked(struct tcp_endpoint *endpoint, size_t length);
+static int tcp_path_mss_lower_locked(struct tcp_endpoint *endpoint, uint32_t mss);
+static void tcp_info_fill_locked(struct tcp_endpoint *endpoint, uint64_t now, struct tcp_info *info);
+static uint8_t tcp_info_state(enum tcp_state state);
+static uint32_t tcp_info_sack_blocks_locked(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_info_us(uint64_t ticks);
 static int tcp_output_segment(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, int news_only);
 static int tcp_send_segment_carried(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, struct packet_buf *carrier);
 static void tcp_stats_fill_locked(const struct tcp_endpoint *endpoint, uint64_t now, int superuser, struct tcp_stats_entry *entry);
@@ -1255,14 +1294,135 @@ tcp6_error(
 }
 
 /*
+ * Falls back to TCP_BLACKHOLE_MSS when the oldest segment, of length
+ * bytes, timed out the second time in a row (net.tcp.pmtud_blackhole):
+ * a path that drops packets larger than its MTU and sends no ICMP message
+ * to say so (a firewall that drops them, a tunnel) would otherwise lose
+ * every full-sized segment until the connection gives up.  Only a segment
+ * the connection's size filled, past the handshake, and a size larger
+ * than the fallback; the timeout's resend that follows is cut to it
+ * (tcp_send_segment_cut), as are the segments sent after.  It stays for
+ * the connection (Linux's net.ipv4.tcp_mtu_probing = 1 also stays, until
+ * it probes upward).  Counted as a path MTU change.  The caller holds the
+ * socket lock.
+ */
+static void
+tcp_blackhole_check_locked(
+	struct tcp_endpoint *endpoint,
+	size_t length)
+{
+	uint32_t mss;
+
+	/* Switched off, or not the second timeout in a row. */
+	if (tcp_pmtud_blackhole_enabled == 0 || endpoint->tcp.rto_backoff != 2U)
+		return;
+
+	/* A SYN carries no full-sized segment. */
+	if (endpoint->tcp.state == TCP_SYN_SENT || endpoint->tcp.state == TCP_SYN_RECEIVED)
+		return;
+
+	/* The fallback, less the timestamps option the segments carry. */
+	mss = TCP_BLACKHOLE_MSS;
+	if (endpoint->tcp.ts_on != 0)
+		mss -= TCP_TIMESTAMP_BYTES;
+
+	/* Only a connection whose segments are larger, and a segment that filled one. */
+	if (endpoint->tcp.send_mss <= mss || length < endpoint->tcp.send_mss)
+		return;
+
+	/* The connection's segments fall to the fallback. */
+	endpoint->tcp.send_mss = mss;
+	endpoint->tcp.counters.pmtu_changes++;
+}
+
+/*
+ * Cuts one connection's segments to a path's new segment size, mss (less
+ * the timestamps option when the connection uses it), when they are
+ * larger, and counts the change (pmtu_changes).  The entries already sent
+ * that are larger, which the path dropped, go again at once, cut, as
+ * Linux's simple retransmit has them: they are unsent again from the first
+ * of them, so the output retry sends them in order, and they are not a
+ * loss the congestion window answers.  Entries queued larger than the new
+ * size are cut when they are sent (tcp_send_segment_cut).  Reports whether
+ * the network worker has segments to send.  The caller holds the socket
+ * lock.
+ */
+static int
+tcp_path_mss_lower_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t mss)
+{
+	struct tcp_pending *entry;
+	unsigned index;
+	unsigned slot;
+	unsigned sent;
+	uint32_t endpoint_mss;
+	int wake;
+
+	/* The size less the timestamps option, when the connection's segments carry it. */
+	endpoint_mss = mss;
+	if (endpoint->tcp.ts_on != 0)
+		endpoint_mss -= TCP_TIMESTAMP_BYTES;
+
+	/* Only a connection whose segments are larger. */
+	if (endpoint->tcp.send_mss == 0 || endpoint->tcp.send_mss <= endpoint_mss)
+		return 0;
+
+	/* The connection's segments are cut to the new size. */
+	endpoint->tcp.send_mss = endpoint_mss;
+	endpoint->tcp.counters.pmtu_changes++;
+
+	/*
+	 * The first entry sent that is larger, and every one after it,
+	 * unsent again, unless a thread is sending them now (it cuts the
+	 * rest; the timer resends the oldest).
+	 */
+	sent = tcp_sent_count_locked(endpoint);
+	for (index = 0; index < sent; index++) {
+		slot = tcp_send_slot(endpoint, index);
+		entry = &endpoint->tcp.send_queue[slot];
+		if (entry->length > endpoint_mss)
+			break;
+	}
+
+	/* Unsends the entries from the first larger one, or has the timer probe with it. */
+	wake = 0;
+	if (index < sent && endpoint->tcp.send_flushing == 0) {
+		for (slot = index; slot < sent; slot++)
+			endpoint->tcp.send_queue[tcp_send_slot(endpoint, slot)].rewound = 1;
+		endpoint->tcp.send_unsent = endpoint->tcp.send_count - index;
+		if (index == 0) {
+			endpoint->tcp.retransmit_deadline = 0;
+			endpoint->tcp.retransmit_count = 0;
+			endpoint->tcp.retransmit_since = 0;
+			endpoint->tcp.retransmit_refused = 0;
+			endpoint->tcp.retransmit_immediate = 0;
+			endpoint->tcp.persist = 0;
+			endpoint->tcp.persist_shift = 0;
+		}
+
+		/* The output retry runs at once, on the next pass. */
+		endpoint->tcp.output_retry_on_pass = 1;
+		endpoint->tcp.output_retry_deadline = sched_ticks();
+		wake = 1;
+	} else if (index < sent && index == 0) {
+		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
+		endpoint->tcp.retransmit_deadline = sched_ticks();
+		wake = 1;
+	}
+
+	/* The window's use is measured afresh in the smaller segments. */
+	tcp_cwnd_round_reset_locked(endpoint);
+
+	/* Reports whether the worker has work. */
+	return wake;
+}
+
+/*
  * Takes a Packet Too Big for a destination (RFC 8201 section 4): each
- * connection to it whose segments the new path MTU no longer carries
- * cuts them to it (never under IPv6's minimum), and the entries already
- * sent that are larger, which the path dropped, go again at once, cut, as
- * Linux's simple retransmit has them: they are unsent again from the
- * first of them, so the output retry sends them in order, and they are
- * not a loss the congestion window answers.  Entries queued larger than
- * the new size are cut when they are sent (tcp_send_segment_cut).
+ * connection to it whose segments the new path MTU no longer carries cuts
+ * them to it (never under IPv6's minimum), as tcp_path_mss_lower_locked
+ * does.
  */
 void
 tcp6_path_mtu_lowered(
@@ -1270,17 +1430,13 @@ tcp6_path_mtu_lowered(
 	unsigned mtu)
 {
 	struct tcp_endpoint *endpoint;
-	struct tcp_pending *entry;
 	unsigned long irq;
 	unsigned long socket_irq;
-	unsigned index;
-	unsigned slot;
-	unsigned sent;
-	uint32_t endpoint_mss;
 	uint32_t mss;
 	int ipv6;
 	int same;
 	int wake;
+	int work;
 
 	/* The segment size the path carries. */
 	if (mtu < IPV6_MINIMUM_MTU)
@@ -1300,63 +1456,125 @@ tcp6_path_mtu_lowered(
 		if (!same)
 			continue;
 
-		/* Holds the connection still while its segments are cut. */
+		/* Cuts its segments, holding the connection still meanwhile. */
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-		/* The size less the timestamps option, when the connection's segments carry it. */
-		endpoint_mss = mss;
-		if (endpoint->tcp.ts_on != 0)
-			endpoint_mss -= TCP_TIMESTAMP_BYTES;
+		work = tcp_path_mss_lower_locked(endpoint, mss);
+		if (work)
+			wake = 1;
 
-		/* Only a connection whose segments are larger. */
-		if (endpoint->tcp.send_mss == 0 || endpoint->tcp.send_mss <= endpoint_mss) {
-			spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+	}
+
+	spin_unlock_irqrestore(&tcp_registry_lock, irq);
+
+	/* The worker sends them. */
+	if (wake)
+		net_worker_wakeup();
+}
+
+/*
+ * Tells whether an ICMP fragmentation needed that quotes a segment this
+ * host sent (its addresses, ports and sequence number) answers one of a
+ * connection's: one whose peer and ports it names, that is past its
+ * handshake, and whose unacknowledged data the sequence number falls in
+ * (SND.UNA <= SEG.SEQ < SND.NXT, RFC 5927 section 4.1; SND.NXT here the
+ * most ever sent, send_max, as BSD checks against snd_max, since a
+ * timeout's go-back-N sets the next to send back), so that a forged
+ * message, which cannot know it, does not shrink the connection's
+ * segments.  Also no when net.tcp.pmtud is off.
+ */
+int
+tcp4_path_mtu_quotes_segment(
+	uint32_t source,
+	uint32_t destination,
+	uint16_t source_port,
+	uint16_t destination_port,
+	uint32_t sequence)
+{
+	struct tcp_segment_addresses addresses;
+	struct tcp_endpoint *endpoint;
+	unsigned long irq;
+	int quoted;
+
+	/* Ignored altogether when switched off. */
+	if (tcp_pmtud_enabled == 0)
+		return 0;
+
+	/*
+	 * The connection the quoted segment left, found as a segment from its
+	 * peer would find it: the addresses and ports the other way round.
+	 */
+	kern_memset(&addresses, 0, sizeof(addresses));
+	addresses.family = AF_INET;
+	addresses.source = destination;
+	addresses.destination = source;
+	endpoint = tcp_lookup(&addresses, destination_port, source_port);
+	if (endpoint == NULL)
+		return 0;
+
+	/* A synchronized connection whose unacknowledged data holds the sequence number. */
+	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+	quoted = 0;
+	if (endpoint->tcp.state != TCP_LISTEN &&
+	    endpoint->tcp.state != TCP_CLOSED &&
+	    endpoint->tcp.state != TCP_SYN_SENT &&
+	    endpoint->tcp.state != TCP_SYN_RECEIVED &&
+	    sequence - endpoint->tcp.send_unacknowledged < endpoint->tcp.send_max - endpoint->tcp.send_unacknowledged)
+		quoted = 1;
+
+	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
+	socket_release(&endpoint->tcp.inet.socket);
+
+	/* Reports whether the message is the connection's. */
+	return quoted;
+}
+
+/*
+ * Takes a fragmentation needed for an IPv4 destination (RFC 1191 section
+ * 6.1), which icmp.c has checked (tcp4_path_mtu_quotes_segment) and kept:
+ * each connection to the destination whose segments the new path MTU no
+ * longer carries cuts them to it, as tcp_path_mss_lower_locked does.
+ */
+void
+tcp4_path_mtu_lowered(
+	uint32_t destination,
+	unsigned mtu)
+{
+	struct tcp_endpoint *endpoint;
+	unsigned long irq;
+	unsigned long socket_irq;
+	uint32_t mss;
+	int accepts;
+	int wake;
+	int work;
+
+	/* The segment size the path carries (icmp.c keeps the MTU above the headers). */
+	if (mtu <= TCP_HEADERS + TCP_TIMESTAMP_BYTES)
+		return;
+	mss = mtu - TCP_HEADERS;
+
+	/* Every connection to the destination over IPv4. */
+	wake = 0;
+	irq = spin_lock_irqsave(&tcp_registry_lock);
+
+	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		/* Only a connection that speaks IPv4 to the destination. */
+		accepts = inet_socket_accepts_ipv4(&endpoint->tcp.inet);
+		if (!accepts)
 			continue;
-		}
+		if (endpoint->tcp.inet.remote_address != destination)
+			continue;
 
-		/* The connection's segments are cut to the new size. */
-		endpoint->tcp.send_mss = endpoint_mss;
+		/* Cuts its segments, holding the connection still meanwhile. */
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-		/*
-		 * The first entry sent that is larger, and every one after it,
-		 * unsent again, unless a thread is sending them now (it cuts the
-		 * rest; the timer resends the oldest).
-		 */
-		sent = tcp_sent_count_locked(endpoint);
-		for (index = 0; index < sent; index++) {
-			slot = tcp_send_slot(endpoint, index);
-			entry = &endpoint->tcp.send_queue[slot];
-			if (entry->length > endpoint_mss)
-				break;
-		}
-
-		/* Unsends the entries from the first larger one, or has the timer probe with it. */
-		if (index < sent && endpoint->tcp.send_flushing == 0) {
-			for (slot = index; slot < sent; slot++)
-				endpoint->tcp.send_queue[tcp_send_slot(endpoint, slot)].rewound = 1;
-			endpoint->tcp.send_unsent = endpoint->tcp.send_count - index;
-			if (index == 0) {
-				endpoint->tcp.retransmit_deadline = 0;
-				endpoint->tcp.retransmit_count = 0;
-				endpoint->tcp.retransmit_since = 0;
-				endpoint->tcp.retransmit_refused = 0;
-				endpoint->tcp.retransmit_immediate = 0;
-				endpoint->tcp.persist = 0;
-				endpoint->tcp.persist_shift = 0;
-			}
-
-			/* The output retry runs at once, on the next pass. */
-			endpoint->tcp.output_retry_on_pass = 1;
-			endpoint->tcp.output_retry_deadline = sched_ticks();
+		work = 0;
+		if (endpoint->tcp.state != TCP_LISTEN && endpoint->tcp.state != TCP_CLOSED)
+			work = tcp_path_mss_lower_locked(endpoint, mss);
+		if (work)
 			wake = 1;
-		} else if (index < sent && index == 0) {
-			endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
-			endpoint->tcp.retransmit_deadline = sched_ticks();
-			wake = 1;
-		}
-
-		/* The window's use is measured afresh in the smaller segments. */
-		tcp_cwnd_round_reset_locked(endpoint);
 
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 	}
@@ -1558,6 +1776,7 @@ tcp_timer_run(
 				endpoint->tcp.counters.retransmit_segments++;
 				endpoint->tcp.counters.retransmit_bytes += length;
 				endpoint->tcp.counters.tlp_probes++;
+				endpoint->tcp.counters.tlp_bytes += length;
 			} else {
 				endpoint->tcp.tlp_out = 0;
 			}
@@ -1745,6 +1964,9 @@ tcp_timer_run(
 		 * acknowledgements as before.
 		 */
 		if (!immediate && !persist) {
+			/* A full-sized segment lost twice in a row may be one a path drops unseen. */
+			tcp_blackhole_check_locked(endpoint, length - skip);
+
 			/*
 			 * The SACK marks go (RFC 6675 section 5.1): after a
 			 * timeout what the peer holds is learnt again.
@@ -2378,6 +2600,7 @@ tcp_setsockopt(
 	struct tcp_endpoint *endpoint;
 	unsigned long irq;
 	unsigned cc;
+	uint32_t mss;
 	int enabled;
 	int error;
 	int wake;
@@ -2453,8 +2676,12 @@ tcp_setsockopt(
 		return 0;
 	}
 
+	/* TCP_INFO is read only (FreeBSD refuses it the same way). */
+	if (option == TCP_INFO)
+		return EINVAL;
+
 	/* The other options are an int. */
-	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME)
+	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME && option != TCP_MAXSEG)
 		return ENOPROTOOPT;
 	if (value == NULL || length != sizeof(enabled))
 		return EINVAL;
@@ -2465,6 +2692,33 @@ tcp_setsockopt(
 	/* Handles a socket that is not a TCP endpoint. */
 	if (endpoint == NULL)
 		return ENOPROTOOPT;
+
+	/*
+	 * TCP_MAXSEG: a cap on the segment size, which the SYN's offer and the
+	 * size the connection starts with take (tcp_path_mss), and which an
+	 * established connection's segments take at once when they are
+	 * larger; the entries queued larger are cut as they go
+	 * (tcp_send_segment_cut).  It never raises them.
+	 */
+	if (option == TCP_MAXSEG) {
+		if (enabled < (int)TCP_MAXSEG_MIN || enabled > 65535)
+			return EINVAL;
+		irq = spin_lock_irqsave(&socket->lock);
+
+		atomic_store_release(&endpoint->tcp.user_mss, (unsigned)enabled);
+		mss = (uint32_t)enabled;
+		if (endpoint->tcp.ts_on != 0)
+			mss -= TCP_TIMESTAMP_BYTES;
+		if (endpoint->tcp.send_mss != 0 && mss < endpoint->tcp.send_mss) {
+			endpoint->tcp.send_mss = mss;
+			tcp_cwnd_round_reset_locked(endpoint);
+		}
+
+		spin_unlock_irqrestore(&socket->lock, irq);
+
+		/* Succeeded: the cap is in force. */
+		return 0;
+	}
 
 	/*
 	 * TCP_MAXUNACKTIME: the seconds a connection's data may go without
@@ -2522,10 +2776,14 @@ tcp_getsockopt(
 	socklen_t *length)
 {
 	struct tcp_endpoint *endpoint;
+	struct tcp_info info;
 	const char *name;
 	unsigned long irq;
 	unsigned cc;
+	unsigned user_mss;
 	size_t name_length;
+	size_t copied;
+	uint64_t now;
 	int enabled;
 	int error;
 
@@ -2598,8 +2856,33 @@ tcp_getsockopt(
 		return 0;
 	}
 
+	/* TCP_INFO: the connection's struct tcp_info, cut to the length given (as FreeBSD gives it). */
+	if (option == TCP_INFO) {
+		if (value == NULL || length == NULL)
+			return EINVAL;
+		endpoint = tcp_endpoint(socket);
+
+		/* Samples the connection at one moment. */
+		now = sched_ticks();
+		irq = spin_lock_irqsave(&socket->lock);
+
+		tcp_info_fill_locked(endpoint, now, &info);
+
+		spin_unlock_irqrestore(&socket->lock, irq);
+
+		/* Copies no more of it than the length given. */
+		copied = sizeof(info);
+		if (copied > *length)
+			copied = *length;
+		kern_memcpy(value, &info, copied);
+		*length = (socklen_t)copied;
+
+		/* Succeeded: the information is given. */
+		return 0;
+	}
+
 	/* The other options are an int. */
-	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME)
+	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME && option != TCP_MAXSEG)
 		return ENOPROTOOPT;
 	if (value == NULL || length == NULL || *length < sizeof(enabled))
 		return EINVAL;
@@ -2610,11 +2893,23 @@ tcp_getsockopt(
 	if (endpoint == NULL)
 		return ENOPROTOOPT;
 
-	/* The option's value: TCP_NODELAY as set, or TCP_MAXUNACKTIME in seconds. */
+	/*
+	 * The option's value: TCP_NODELAY as set, TCP_MAXUNACKTIME in seconds,
+	 * or TCP_MAXSEG as the size the connection sends now (before it has
+	 * one, the cap set, or RFC 9293's default; Linux gives the same).
+	 */
 	irq = spin_lock_irqsave(&socket->lock);
 
 	if (option == TCP_MAXUNACKTIME) {
 		enabled = (int)endpoint->tcp.maxunack_seconds;
+	} else if (option == TCP_MAXSEG) {
+		user_mss = atomic_load_acquire(&endpoint->tcp.user_mss);
+		enabled = (int)TCP_DEFAULT_MSS;
+		if (endpoint->tcp.send_mss != 0) {
+			enabled = (int)endpoint->tcp.send_mss;
+		} else if (user_mss != 0) {
+			enabled = (int)user_mss;
+		}
 	} else {
 		enabled = endpoint->tcp.nodelay != 0;
 	}
@@ -3587,6 +3882,185 @@ tcp_stats_fill_locked(
 	entry->pacing_waits = counters->pacing_waits;
 	entry->paws_drops = counters->paws_drops;
 	entry->pmtu_changes = counters->pmtu_changes;
+}
+
+/*
+ * Gives the state the connection is in as FreeBSD numbers it (TCPS_*),
+ * for TCP_INFO.
+ */
+static uint8_t
+tcp_info_state(
+	enum tcp_state state)
+{
+	/* Each of this stack's states, by its FreeBSD number. */
+	switch (state) {
+	case TCP_LISTEN:
+		return TCPS_LISTEN;
+	case TCP_SYN_SENT:
+		return TCPS_SYN_SENT;
+	case TCP_SYN_RECEIVED:
+		return TCPS_SYN_RECEIVED;
+	case TCP_ESTABLISHED:
+		return TCPS_ESTABLISHED;
+	case TCP_FIN_WAIT_1:
+		return TCPS_FIN_WAIT_1;
+	case TCP_FIN_WAIT_2:
+		return TCPS_FIN_WAIT_2;
+	case TCP_CLOSE_WAIT:
+		return TCPS_CLOSE_WAIT;
+	case TCP_LAST_ACK:
+		return TCPS_LAST_ACK;
+	case TCP_TIME_WAIT:
+		return TCPS_TIME_WAIT;
+	case TCP_CLOSING:
+		return TCPS_CLOSING;
+	default:
+		break;
+	}
+
+	/* Closed. */
+	return TCPS_CLOSED;
+}
+
+/*
+ * Counts the blocks the segments kept ahead of a gap make, which this
+ * end's SACK option reports: segments that touch or overlap make one.
+ * The caller holds the socket lock.
+ */
+static uint32_t
+tcp_info_sack_blocks_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct tcp_socket *tcp = &endpoint->tcp;
+	unsigned index;
+	uint32_t blocks;
+	uint32_t end;
+	uint32_t entry_end;
+	int joins;
+	int longer;
+
+	/* The kept segments, lowest first; a gap before one starts a block. */
+	blocks = 0;
+	end = 0;
+	for (index = 0; index < tcp->reorder_count; index++) {
+		joins = 0;
+		if (index != 0)
+			joins = tcp_sequence_at_or_before(tcp->reorder_sequence[index], end);
+		if (!joins) {
+			blocks++;
+			end = tcp->reorder_sequence[index];
+		}
+
+		/* The block reaches the further end. */
+		entry_end = tcp->reorder_sequence[index] + tcp->reorder_length[index];
+		longer = tcp_sequence_before(end, entry_end);
+		if (longer)
+			end = entry_end;
+	}
+
+	/* Reports the count. */
+	return blocks;
+}
+
+/*
+ * Converts ticks to the microseconds TCP_INFO gives, at most what its
+ * fields hold.
+ */
+static uint32_t
+tcp_info_us(
+	uint64_t ticks)
+{
+	uint64_t microseconds;
+
+	/* The time, held to the field. */
+	microseconds = kern_ticks_to_us(ticks);
+	if (microseconds > UINT32_MAX)
+		microseconds = UINT32_MAX;
+	return (uint32_t)microseconds;
+}
+
+/*
+ * Fills TCP_INFO's struct tcp_info (FreeBSD's layout, <uapi/tcp-info.h>)
+ * from the fields net.tcpstats reads too; the ones this TCP does not keep
+ * stay 0.  The caller holds the socket lock.
+ */
+static void
+tcp_info_fill_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now,
+	struct tcp_info *info)
+{
+	const struct tcp_socket *tcp = &endpoint->tcp;
+	const struct tcp_counters *counters = &endpoint->tcp.counters;
+	uint64_t rto;
+	uint64_t timeout;
+	int ipv6;
+
+	/* Nothing is kept but what is filled below. */
+	kern_memset(info, 0, sizeof(*info));
+
+	/* The state and the options both ends agreed on. */
+	info->tcpi_state = tcp_info_state(tcp->state);
+	if (tcp->ts_on != 0)
+		info->tcpi_options |= TCPI_OPT_TIMESTAMPS;
+	if (tcp->sack_on != 0)
+		info->tcpi_options |= TCPI_OPT_SACK;
+	if (tcp->wscale_on != 0) {
+		info->tcpi_options |= TCPI_OPT_WSCALE;
+		info->tcpi_snd_wscale = (uint8_t)(tcp->peer_wscale & 0x0fU);
+		info->tcpi_rcv_wscale = (uint8_t)(tcp->receive_wscale & 0x0fU);
+	}
+
+	/* The timeout as it stands, doubled by the timeouts since the last sample. */
+	rto = tcp_rto_locked(endpoint);
+	timeout = tcp_backoff_timeout(rto, tcp->rto_backoff);
+	info->tcpi_rto = tcp_info_us(timeout);
+
+	/* The segment sizes: what goes now, and what this end's SYN offered. */
+	info->tcpi_snd_mss = tcp_segment_size_locked(endpoint);
+	info->tcpi_rcv_mss = tcp->receive_mss;
+	if (info->tcpi_rcv_mss == 0) {
+		ipv6 = inet_socket_speaks_ipv6(&tcp->inet);
+		info->tcpi_rcv_mss = TCP_RECEIVE_MSS;
+		if (ipv6)
+			info->tcpi_rcv_mss = TCP_RECEIVE_MSS6;
+	}
+
+	/* The time since payload last came. */
+	if (tcp->last_data_in_ticks != 0 && now > tcp->last_data_in_ticks)
+		info->tcpi_last_data_recv = tcp_info_us(now - tcp->last_data_in_ticks);
+
+	/* The round trip (nothing before a sample), and the least of the last five minutes. */
+	if (tcp->rtt_samples != 0) {
+		info->tcpi_rtt = tcp->srtt_us;
+		info->tcpi_rttvar = tcp->rttvar_us;
+	}
+	info->tcpi_rttmin = tcp->rack_min_rtt_us;
+
+	/* The windows. */
+	info->tcpi_snd_ssthresh = tcp->ssthresh;
+	info->tcpi_snd_cwnd = tcp->cwnd;
+	info->tcpi_rcv_space = tcp->advertised_window;
+	info->tcpi_snd_wnd = tcp->peer_window;
+
+	/* The sequence numbers. */
+	info->tcpi_snd_una = tcp->send_unacknowledged;
+	info->tcpi_snd_nxt = tcp_sent_end_locked(endpoint);
+	info->tcpi_snd_max = tcp->send_max;
+	info->tcpi_rcv_nxt = tcp->receive_next;
+	if (tcp->receive_edge_set != 0)
+		info->tcpi_rcv_adv = tcp->receive_edge;
+
+	/* The counts, held to their fields as FreeBSD's are. */
+	info->tcpi_snd_rexmitpack = (uint32_t)counters->retransmit_segments;
+	info->tcpi_rcv_ooopack = (uint32_t)counters->out_of_order_in;
+	info->tcpi_snd_zerowin = (uint32_t)counters->zero_windows_out;
+	info->tcpi_total_tlp = (uint32_t)counters->tlp_probes;
+	info->tcpi_total_tlp_bytes = counters->tlp_bytes;
+
+	/* What the receive side holds past a gap, and the duplicates in a row. */
+	info->tcpi_rcv_numsacks = tcp_info_sack_blocks_locked(endpoint);
+	info->tcpi_dupacks = tcp->duplicate_acks;
 }
 
 /* Builds and transmits one segment with an explicit sequence number. */
@@ -5805,6 +6279,13 @@ tcp_start_sending(
 	if (mss > limit)
 		mss = limit;
 
+	/*
+	 * No smaller than TCP_SEND_MSS_MIN, whatever the peer offered: a tiny
+	 * offer would have every write cut into a packet a few bytes long.
+	 */
+	if (mss < TCP_SEND_MSS_MIN)
+		mss = TCP_SEND_MSS_MIN;
+
 	/* Published under the lock, before the writers send. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
@@ -5878,9 +6359,11 @@ tcp_device_mss(
 /*
  * Reports the segment size of the way to the connection's peer through
  * device (over IPv6 NULL is the route's): tcp_device_mss, over IPv6 no
- * more than the path MTU less the headers (Packet Too Big lowers it),
- * and over IPv4 TCP_GATEWAY_MSS at most through a gateway.  Called without
- * the socket lock, which the route lookups must not be taken under.
+ * more than the path MTU less the headers (Packet Too Big lowers it), and
+ * over IPv4 TCP_GATEWAY_MSS at most through a gateway and no more than the
+ * path MTU a fragmentation needed reported; and never more than
+ * TCP_MAXSEG's cap.  Called without the socket lock, which the route
+ * lookups must not be taken under.
  */
 static uint32_t
 tcp_path_mss(
@@ -5891,6 +6374,7 @@ tcp_path_mss(
 	struct net_route route;
 	struct in6_addr chosen;
 	unsigned path_mtu;
+	unsigned user_mss;
 	uint32_t limit;
 	int gateway;
 	int local;
@@ -5907,24 +6391,33 @@ tcp_path_mss(
 		error = ipv6_route_source(device, &endpoint->tcp.inet.remote6, &chosen, &path_mtu);
 		if (error == 0 && path_mtu > TCP_HEADERS6 && path_mtu - TCP_HEADERS6 < limit)
 			limit = path_mtu - TCP_HEADERS6;
-		return limit;
+	} else {
+		/* Over IPv4: the device's, Ethernet's through a gateway, and the path's. */
+		local = inet_address_is_local(endpoint->tcp.inet.remote_address);
+		limit = tcp_device_mss(device, 0, local);
+		if (!local && limit > TCP_GATEWAY_MSS) {
+			gateway = 0;
+			error = route_lookup_ref(endpoint->tcp.inet.remote_address, &route);
+			if (error == 0) {
+				gateway = route.gateway != 0;
+				route_release(&route);
+			}
+
+			/* A peer through a gateway gets the size every router passes. */
+			if (gateway)
+				limit = TCP_GATEWAY_MSS;
+		}
+		if (!local) {
+			path_mtu = icmp_path_mtu(endpoint->tcp.inet.remote_address, limit + TCP_HEADERS);
+			if (path_mtu > TCP_HEADERS && path_mtu - TCP_HEADERS < limit)
+				limit = path_mtu - TCP_HEADERS;
+		}
 	}
 
-	/* Over IPv4: the device's, and Ethernet's through a gateway. */
-	local = inet_address_is_local(endpoint->tcp.inet.remote_address);
-	limit = tcp_device_mss(device, 0, local);
-	if (local || limit <= TCP_GATEWAY_MSS)
-		return limit;
-	gateway = 0;
-	error = route_lookup_ref(endpoint->tcp.inet.remote_address, &route);
-	if (error == 0) {
-		gateway = route.gateway != 0;
-		route_release(&route);
-	}
-
-	/* A peer through a gateway gets the size every router passes. */
-	if (gateway)
-		limit = TCP_GATEWAY_MSS;
+	/* No more than TCP_MAXSEG lets it be. */
+	user_mss = atomic_load_acquire(&endpoint->tcp.user_mss);
+	if (user_mss != 0 && user_mss < limit)
+		limit = user_mss;
 
 	/* Succeeded: the path's segment size. */
 	return limit;
@@ -11089,6 +11582,7 @@ tcp_passive_syn(
 	struct tcp_endpoint *child;
 	unsigned long irq;
 	unsigned packets;
+	unsigned user_mss;
 	int error;
 
 	/* Creates the child socket, of the listener's family. */
@@ -11160,6 +11654,8 @@ tcp_passive_syn(
 	child->tcp.keepalive_count = listener->tcp.keepalive_count;
 	child->tcp.inet.tos = listener->tcp.inet.tos;
 	child->tcp.inet.tclass = listener->tcp.inet.tclass;
+	user_mss = atomic_load_acquire(&listener->tcp.user_mss);
+	atomic_store_release(&child->tcp.user_mss, user_mss);
 	child->tcp.inet.socket.reuse_address =
 	    listener->tcp.inet.socket.reuse_address;
 	child->tcp.inet.bind_reuse_address =
@@ -12388,8 +12884,10 @@ tcp_segment_input(
 			endpoint->tcp.receive_next += (uint32_t)payload_length;
 
 		/* A payload taken is counted. */
-		if (queued)
+		if (queued) {
 			endpoint->tcp.counters.data_bytes_in += payload_length;
+			endpoint->tcp.last_data_in_ticks = sched_ticks();
+		}
 
 		/* A payload queued in order may end a measurement of the receive buffer's sizing. */
 		if (advanced)
@@ -12852,6 +13350,7 @@ tcp_reorder_drain(
 		irq = spin_lock_irqsave(&tcp->inet.socket.lock);
 
 		tcp->counters.data_bytes_in += length - taken;
+		tcp->last_data_in_ticks = sched_ticks();
 
 		spin_unlock_irqrestore(&tcp->inet.socket.lock, irq);
 	}
@@ -13578,6 +14077,18 @@ tcp_switch_get(
 		return 0;
 	}
 
+	/* IPv4's path MTU discovery. */
+	if (name == NET_TCP_PMTUD) {
+		*value = tcp_pmtud_enabled;
+		return 0;
+	}
+
+	/* The black hole fallback. */
+	if (name == NET_TCP_PMTUD_BLACKHOLE) {
+		*value = tcp_pmtud_blackhole_enabled;
+		return 0;
+	}
+
 	/* No such switch. */
 	return ENOENT;
 }
@@ -13628,6 +14139,18 @@ tcp_switch_set(
 	/* The timestamps option. */
 	if (name == NET_TCP_TIMESTAMPS) {
 		tcp_timestamps_enabled = value;
+		return 0;
+	}
+
+	/* IPv4's path MTU discovery. */
+	if (name == NET_TCP_PMTUD) {
+		tcp_pmtud_enabled = value;
+		return 0;
+	}
+
+	/* The black hole fallback. */
+	if (name == NET_TCP_PMTUD_BLACKHOLE) {
+		tcp_pmtud_blackhole_enabled = value;
 		return 0;
 	}
 

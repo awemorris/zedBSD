@@ -341,6 +341,20 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  * (1 by default).
  */
 #define NET_TCP_TIMESTAMPS	8
+/*
+ * net.tcp.pmtud: a connection over IPv4 takes the path MTU an ICMP
+ * "fragmentation needed" message reports (RFC 1191), once the message
+ * quotes one of its segments still unacknowledged (RFC 5927 section 4.1),
+ * and cuts its segments to it (1 by default).  Off, such messages are
+ * ignored; the segments still go with DF set.
+ */
+#define NET_TCP_PMTUD		9
+/*
+ * net.tcp.pmtud_blackhole: a connection whose full-sized segment times out
+ * twice in a row cuts its segments to 1024 bytes, in case a path drops the
+ * larger packets with no ICMP message to say so (1 by default).
+ */
+#define NET_TCP_PMTUD_BLACKHOLE	10
 
 /* What a test loss rule drops: nothing, data segments going out, or pure acknowledgements coming in. */
 #define TCP_TEST_LOSS_OFF	0U
@@ -521,7 +535,8 @@ struct tcp_stats_header {
  * or the timestamps (Eifel) found spurious (spurious_rtos); D-SACK blocks received (dsacks_in);
  * slow starts HyStart++ ended (hystart_exits); sends pacing held back
  * (pacing_waits); segments PAWS dropped (paws_drops); and changes of the
- * segment size for the path MTU (pmtu_changes).
+ * segment size for the path MTU (pmtu_changes: an IPv6 Packet Too Big, an
+ * IPv4 fragmentation needed, or the black hole fallback).
  */
 struct tcp_stats_entry {
 	uint32_t family;

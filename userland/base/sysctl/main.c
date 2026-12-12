@@ -110,6 +110,8 @@ show_all(
 	    "net.tcp.pacing",
 	    "net.tcp.hystart",
 	    "net.tcp.timestamps",
+	    "net.tcp.pmtud",
+	    "net.tcp.pmtud_blackhole",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
@@ -401,6 +403,8 @@ tcp_switch_name(
 	    "net.tcp.pacing",
 	    "net.tcp.hystart",
 	    "net.tcp.timestamps",
+	    "net.tcp.pmtud",
+	    "net.tcp.pmtud_blackhole",
 	};
 	unsigned i;
 	int compare;

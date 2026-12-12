@@ -95,9 +95,18 @@ accepts
 .BR TCP_MAXUNACKTIME ,
 .BR TCP_KEEPIDLE ,
 .BR TCP_KEEPINTVL ,
-.B TCP_KEEPCNT
+.BR TCP_KEEPCNT ,
+.B TCP_MAXSEG
 and
-.BR TCP_CONGESTION .
+.BR TCP_CONGESTION ;
+.B getsockopt
+returns them and
+.BR TCP_INFO ,
+a
+.I "struct tcp_info"
+(FreeBSD's layout, in
+.IR <netinet/tcp.h> ),
+cut to the length given.
 .PP
 Other options are passed to the protocol of the socket.
 .SH RETURN VALUE

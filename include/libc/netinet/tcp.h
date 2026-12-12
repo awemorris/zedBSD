@@ -22,13 +22,16 @@
  * really implements, and only those: TCP_MAXUNACKTIME (FreeBSD's name and
  * number) drops a connection that has made no progress for that many
  * seconds, TCP_CONGESTION (FreeBSD's too) names its congestion control, of
- * at most TCP_CA_NAME_MAX - 1 bytes, and TCP_KEEPIDLE, TCP_KEEPINTVL and
+ * at most TCP_CA_NAME_MAX - 1 bytes, TCP_KEEPIDLE, TCP_KEEPINTVL and
  * TCP_KEEPCNT (the BSDs' and Linux's names, FreeBSD's numbers) time the
- * idle probes of SO_KEEPALIVE.  A name a program can detect but not use
- * would make it take a path that fails at run time, so no other vendor
- * name appears.
+ * idle probes of SO_KEEPALIVE, TCP_MAXSEG caps the segment size, and
+ * TCP_INFO reads a connection's struct tcp_info, in FreeBSD's layout with
+ * its TCPS_* states and TCPI_OPT_* bits.  A name a program can detect but
+ * not use would make it take a path that fails at run time, so no other
+ * vendor name appears.
  */
 
 #include <uapi/netinet.h>
+#include <uapi/tcp-info.h>
 
 #endif

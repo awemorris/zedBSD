@@ -298,6 +298,17 @@ Each step builds and is checked on its own.
   `struct tcp_stats_entry` with `TCP_STATS_VERSION` 3 and a
   `TCP_STATS_HAVE_RECOVERY` bit; `sysctl` prints them.  This changes the
   `net.tcpstats` ABI, which only the in-tree `sysctl` reads.
+- **Switches.**  Each feature that changes how a connection behaves has a
+  `uint32_t` switch of 0 or 1 under `net.tcp` (`<uapi/sysctl.h>`,
+  `tcp_switch_get()` and `tcp_switch_set()`), which the superuser sets for
+  every connection from its next decision on: `net.tcp.rack` (3, on),
+  `net.tcp.frto` (4, on), `net.tcp.slow_start_after_idle` (5, on),
+  `net.tcp.pacing` (6, off), `net.tcp.hystart` (7, on),
+  `net.tcp.timestamps` (8, on; new connections only),
+  `net.tcp.pmtud` (9, on) and `net.tcp.pmtud_blackhole` (10, on).  The
+  other names under `net.tcp` are `net.tcp.congestion` (1, the congestion
+  control new sockets start with) and, in a test build only,
+  `net.tcp.test_loss` (2).  `sysctl(7)` and `sysctl(8)` list the same.
 - **Test loss hook.**  `CONFIG_TCP_TEST_LOSS` (0 by default, set only by a
   test image's configuration) compiles a drop point into TCP's output and
   input.  In such a build only, `net.tcp.test_loss` takes a rule: the
@@ -491,21 +502,62 @@ Each step builds and is checked on its own.
 
 #### 1.3.8 Path and options
 
-- **IPv4 path MTU discovery (RFC 1191).**  TCP sets DF already.  ICMP
-  destination unreachable, fragmentation needed (type 3, code 4), is read
-  in [`icmp.c`](../../src/kern/net/icmp.c), checked against the quoted TCP
-  header (a sequence number between `SND.UNA` and `SND.NXT`, RFC 5927
-  section 4.1) and handed to a `tcp4_path_mtu_lowered()` that shares the
-  IPv6 path's code (`tcp6_path_mtu_lowered()`); the route keeps the MTU.
-  Not below 552 bytes.  The 1460-byte segment cap towards gateways stays as
-  the starting point.
-- **Black hole fallback (Linux's `tcp_mtu_probing` = 1).**  When the
-  timeout fires twice on a full-sized segment, the segment size falls to
-  1024 bytes for the connection.
-- **`TCP_MAXSEG`.**  Lowers this end's segment size (and the MSS a SYN
-  offers when set before connect); reading gives `send_mss`.
-- **`TCP_INFO`.**  A `struct tcp_info` filled from the same fields as
-  `net.tcpstats`; its layout is a decision for the user.
+- **IPv4 path MTU discovery (RFC 1191, `net.tcp.pmtud`, on by default).**
+  TCP sets DF on every IPv4 packet already (the stack does not fragment).
+  [`icmp.c`](../../src/kern/net/icmp.c) reads a destination unreachable,
+  fragmentation needed (type 3, code 4): the quoted IPv4 header must be a
+  TCP segment from one of this host's addresses, and the MTU must be
+  smaller than the packet refused (an MTU of 0, from a router before RFC
+  1191, takes the next plateau of RFC 1191's table below it; less than 552
+  is taken as 552, Linux's `min_pmtu`, so a forged message cannot make the
+  segments tiny).  `tcp4_path_mtu_quotes_segment()` then finds the
+  connection by the quoted addresses and ports and takes the message only
+  past the handshake and when the quoted sequence number lies in
+  `SND.UNA <= SEG.SEQ < SND.NXT` (RFC 5927 section 4.1; `send_max`, the
+  most ever sent, stands for `SND.NXT` as BSD's `snd_max` does).  The MTU
+  is kept in a table of 16 destinations in `icmp.c` for ten minutes (RFC 1191
+  section 6.3), as ICMPv6 keeps its own, and `tcp_path_mss()` takes it for
+  later connections; `tcp4_path_mtu_lowered()` cuts the connections to the
+  destination at once.  The cut is shared with IPv6's Packet Too Big
+  (`tcp_path_mss_lower_locked()`): the segment size less the timestamps
+  option, the entries already sent that are larger unsent again from the
+  first of them and sent cut, not counted as a loss, and `pmtu_changes`
+  counted.  The 1460-byte cap towards a
+  gateway stays as the starting point.  With the switch off, the messages
+  are ignored.
+- **Black hole fallback (`net.tcp.pmtud_blackhole`, on by default;
+  Linux's `tcp_mtu_probing` = 1).**  When the retransmission timeout of a
+  full-sized segment fires the second time in a row (`rto_backoff` 2) past
+  the handshake, the connection's segment size falls to 1024 bytes
+  (`TCP_BLACKHOLE_MSS`, less the timestamps option, Linux's `tcp_base_mss`)
+  and the resend and the segments after it are cut to it.  It stays for the
+  connection (no upward probing; PLPMTUD, RFC 4821, is not done) and counts
+  in `pmtu_changes`.
+- **A floor under the peer's MSS.**  However small the MSS a peer's SYN
+  offers, a connection sends segments of at least 48 bytes
+  (`TCP_SEND_MSS_MIN`, Linux's `tcp_min_snd_mss`, which it added for
+  CVE-2019-11479), less the timestamps option: an offer of a few bytes
+  would otherwise cut every write into as many packets of the shared pool.
+- **`TCP_MAXSEG` (Linux's and FreeBSD's number 2).**  An int from 88 to
+  65535 kept as `user_mss`: `tcp_path_mss()` caps both the MSS a SYN offers
+  and the size the connection starts with by it; on an open connection a
+  smaller value cuts `send_mss` at once (less the timestamps option); it
+  never raises them.  A child of a listener takes the listener's.  Reading
+  gives `send_mss`, before the connection has one the cap, or else 536, as
+  Linux gives it.
+- **`TCP_INFO` (FreeBSD's number 32 and `struct tcp_info`,
+  `include/uapi/tcp-info.h`).**  Read only, cut to the length given (the
+  socket option buffer of the system calls is 256 bytes for it).  The
+  fields FreeBSD fills are filled from the same fields as `net.tcpstats`:
+  the state in FreeBSD's `TCPS_*` numbers (this stack's enum differs, so
+  the header defines them), `TCPI_OPT_*`, the window scales, the timeout
+  and the round trip in microseconds (`tcpi_rttmin` from RACK's five-minute
+  minimum), the sizes, windows and sequence numbers, the resends, segments
+  out of order, zero windows sent and tail loss probes (with their bytes,
+  a count kept for it), the SACK blocks held, the duplicate
+  acknowledgements in a row, and the time since payload last arrived
+  (`last_data_in_ticks`).  The fields with two underscores and the ECN and
+  TOE ones stay 0.
 
 #### 1.3.9 Not planned now
 

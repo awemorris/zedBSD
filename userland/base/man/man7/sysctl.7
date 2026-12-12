@@ -760,7 +760,7 @@ and a name the kernel does not have with
 .BR ESRCH .
 A socket that already exists keeps its own.
 .TP
-.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart ", " net.tcp.timestamps " (32-bit integer)"
+.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart ", " net.tcp.timestamps ", " net.tcp.pmtud ", " net.tcp.pmtud_blackhole " (32-bit integer)"
 TCP's switches, each 0 (off) or 1 (on), which every connection follows from
 its next decision on.
 .B net.tcp.rack
@@ -789,6 +789,17 @@ segments (PAWS),
 and shows a resend needless when the acknowledgement echoes the time of the
 segment sent before it (Eifel, RFC 3522), whose window cut is then undone.
 A connection already open keeps what its handshake chose.
+.B net.tcp.pmtud
+(1 by default) has a connection over IPv4 take the path MTU an ICMP
+fragmentation needed reports (RFC 1191), when the message quotes one of its
+segments not yet acknowledged (RFC 5927), and cut its segments to it; off,
+the messages are ignored (the segments still go with DF set).
+.B net.tcp.pmtud_blackhole
+(1 by default) has a connection whose full-sized segment times out twice in
+a row cut its segments to 1024 bytes, for a path that drops larger packets
+with no ICMP message to say so.
+Both count the change in
+.BR pmtu_changes .
 The superuser sets one by writing 0 or 1 as 4 bytes; another value fails with
 .BR EINVAL .
 .TP
@@ -817,7 +828,9 @@ bit
 tail loss probes sent and those that repaired a loss, segments RACK marked
 lost, recoveries started by the SACK scoreboard or RACK, window cuts undone,
 spurious timeouts, D-SACK blocks received, slow starts HyStart++ ended, sends
-pacing held back, segments PAWS dropped and path MTU changes.
+pacing held back, segments PAWS dropped and changes of the segment size for
+the path (an IPv6 Packet Too Big, an IPv4 fragmentation needed, or the black
+hole fallback).
 A count of a part of TCP the kernel does not have yet stays 0.
 .I features
 says which of the fields that depend on a part of TCP are kept; a field whose

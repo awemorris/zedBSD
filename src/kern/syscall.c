@@ -81,6 +81,7 @@
 #include <uapi/statvfs.h>
 #include <uapi/wait.h>
 #include <uapi/sandbox.h>
+#include <uapi/tcp-info.h>
 #include <uapi/unistd.h>
 
 #define SYSCALL_IO_CHUNK 512U
@@ -95,7 +96,13 @@
 #define SYSCALL_SOCKET_BUFFER_MAX (64U * 1024U)
 #define SOCKET_SEND_FLAGS (MSG_DONTWAIT | MSG_NOSIGNAL)
 #define SOCKET_RECV_FLAGS (MSG_DONTWAIT | MSG_PEEK | MSG_TRUNC | MSG_WAITALL)
-#define SYSCALL_SOCKET_OPTION_MAX 128U
+/*
+ * The largest socket option value setsockopt and getsockopt carry, on the
+ * kernel stack: TCP_INFO's struct tcp_info is the largest.
+ */
+#define SYSCALL_SOCKET_OPTION_MAX 256U
+_Static_assert(sizeof(struct tcp_info) <= SYSCALL_SOCKET_OPTION_MAX,
+    "TCP_INFO must fit the socket option buffer");
 /*
  * The page mask at the width of a syscall argument: a narrower mask would
  * drop the high half of a 64-bit length when its complement is applied.

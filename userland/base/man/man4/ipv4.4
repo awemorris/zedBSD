@@ -43,6 +43,18 @@ take up to 4 MiB; either option fixes that buffer at its size.
 Congestion control is Reno or CUBIC; a new connection starts with CUBIC unless
 .B net.tcp.congestion
 has set another.
+TCP sends segments of at least 48 bytes, however small the maximum segment
+size the peer offers.
+TCP sets DF on its IPv4 packets and lowers its segments to the path MTU an
+ICMP fragmentation needed reports (RFC 1191), when the message quotes a
+segment the connection has not seen acknowledged (no lower than an MTU of
+552; kept for ten minutes), and to 1024 bytes when a full-sized segment
+times out twice in a row (see
+.B net.tcp.pmtud
+and
+.B net.tcp.pmtud_blackhole
+in
+.BR sysctl (7)).
 .TP
 .B SOCK_DGRAM
 UDP.
@@ -80,6 +92,28 @@ At level
 is a number of seconds; when sent data makes no progress for that time the
 connection is reset.
 0, the default, turns it off.
+.TP
+.B TCP_MAXSEG
+A cap on the segment size, from 88 to 65535: set before the connection
+opens, the maximum segment size its SYN offers is no larger; the segments it
+sends are no larger (less the 12 bytes of the timestamps option when the
+connection uses it), at once on an open connection.
+It never raises them.
+Reading gives the size the connection sends now, or before it opens the cap
+set, or else 536.
+A socket that
+.BR accept (2)
+gives takes its listener's.
+.TP
+.B TCP_INFO
+Read only: the connection's
+.I "struct tcp_info"
+in FreeBSD's layout, defined in
+.IR <netinet/tcp.h> :
+its state, the options agreed, the round trip and timeout in microseconds,
+the windows, the sequence numbers and counts of resends and tail loss
+probes.
+The fields this TCP does not keep are 0.
 .TP
 .B TCP_CONGESTION
 The name of the congestion control, "reno" or "cubic".

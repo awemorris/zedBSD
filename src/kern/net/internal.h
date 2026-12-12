@@ -156,6 +156,15 @@ ipv4_output_from(
 int
 icmp_init(void);
 
+/*
+ * Gives the MTU of the IPv4 path to a destination: link_mtu, or less while
+ * a fragmentation needed that TCP took for it is remembered.
+ */
+unsigned
+icmp_path_mtu(
+	uint32_t destination,
+	unsigned link_mtu);
+
 int
 icmp_socket_create(
 	int protocol,
@@ -195,5 +204,25 @@ tcp_ack_flush(void);
 
 uint64_t
 tcp_timer_next_deadline(void);
+
+/*
+ * Tells whether a fragmentation needed quoting a TCP segment this host
+ * sent (its IPv4 source and destination, ports and sequence number)
+ * answers one of a connection's unacknowledged segments (RFC 5927 section
+ * 4.1), and so may lower the path's MTU.
+ */
+int
+tcp4_path_mtu_quotes_segment(
+	uint32_t source,
+	uint32_t destination,
+	uint16_t source_port,
+	uint16_t destination_port,
+	uint32_t sequence);
+
+/* Cuts the segments of the connections to an IPv4 destination to its new path MTU. */
+void
+tcp4_path_mtu_lowered(
+	uint32_t destination,
+	unsigned mtu);
 
 #endif

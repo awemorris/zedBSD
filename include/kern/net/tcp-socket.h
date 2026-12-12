@@ -222,6 +222,8 @@ struct tcp_counters {
 	uint64_t pacing_waits;
 	uint64_t paws_drops;
 	uint64_t pmtu_changes;
+	/* The bytes of the tail loss probes sent (TCP_INFO's tcpi_total_tlp_bytes; not in net.tcpstats). */
+	uint64_t tlp_bytes;
 };
 
 struct tcp_socket {
@@ -308,6 +310,18 @@ struct tcp_socket {
 	 * updates count in.
 	 */
 	uint32_t receive_mss;
+	/*
+	 * TCP_MAXSEG's cap on both (0: none set), which tcp_path_mss applies
+	 * as it applies the path's.  Written under the socket lock with a
+	 * release store, read with an acquire load by tcp_path_mss, which
+	 * runs without the lock (the route lookups must not be taken under it).
+	 */
+	atomic_uint_t user_mss;
+	/*
+	 * When payload last arrived in order (sched_ticks; 0 before any), for
+	 * TCP_INFO's tcpi_last_data_recv.
+	 */
+	uint64_t last_data_in_ticks;
 	/*
 	 * The receive buffer's automatic sizing (dynamic right-sizing).
 	 * receive_auto says the buffer grows by itself as the transfer asks
