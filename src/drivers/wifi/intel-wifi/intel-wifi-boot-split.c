@@ -19,7 +19,9 @@
  * ALIVE is awaited the same way.  The runtime image is then configured, one
  * command at a time: its paging memory, the shared-memory query, the
  * smart-FIFO state, the valid antennas, the kept PHY database, its PHY
- * configuration and dynamic queue allocation.  Last, the device is stopped
+ * configuration, coexistence, the platform, dynamic queue allocation, the
+ * auxiliary station, and the thermal, latency and power settings.  Last,
+ * the device is stopped
  * again in the
  * order the newer families' first boot uses: the interrupt drained, the
  * device stopped and reset, bus mastering off, and only then the boot memory
@@ -92,7 +94,7 @@ static int iwifi_split_read_nvm(struct intel_wifi_boot_split *split, struct inte
 static int iwifi_split_parse_nvm(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_split_command(struct intel_wifi_boot_split *split, uint8_t group, uint8_t opcode, const void *payload, size_t length, size_t minimum, size_t maximum, uint8_t *response, size_t capacity, size_t *response_length);
 static int iwifi_split_send_phy_config(struct intel_wifi_boot_split *split, unsigned image, uint32_t *sent, uint32_t *answer);
-static int iwifi_split_configure_runtime(struct intel_wifi_boot_split *split);
+static int iwifi_split_configure_runtime(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_split_paging(struct intel_wifi_boot_split *split);
 static int iwifi_split_shared_memory(struct intel_wifi_boot_split *split);
 static int iwifi_split_smart_fifo(struct intel_wifi_boot_split *split);
@@ -100,6 +102,12 @@ static int iwifi_split_send_phydb(struct intel_wifi_boot_split *split);
 static int iwifi_split_send_phydb_section(struct intel_wifi_boot_split *split, uint16_t type, uint16_t group);
 static int iwifi_split_dqa(struct intel_wifi_boot_split *split);
 static int iwifi_split_has_bit(const uint32_t *words, size_t count, unsigned bit);
+static int iwifi_split_send_fixed(struct intel_wifi_boot_split *split, uint8_t group, uint8_t opcode, const uint8_t *payload, size_t length, uint8_t step);
+static int iwifi_split_coexistence(struct intel_wifi_boot_split *split);
+static int iwifi_split_platform(struct intel_wifi_boot_split *split);
+static int iwifi_split_aux_station(struct intel_wifi_boot_split *split, struct intel_wifi_trans_gen1 *gen1);
+static int iwifi_split_device_settings(struct intel_wifi_boot_split *split);
+static void iwifi_split_put_le16(uint8_t *bytes, uint16_t value);
 static int iwifi_split_command_result(int result);
 static void iwifi_split_cpu_status(struct intel_wifi_trans_gen1 *gen1, uint32_t *words, uint8_t *valid);
 static int iwifi_split_stop(struct intel_wifi_boot_split *split);
@@ -253,7 +261,7 @@ drv_intel_wifi_boot_split_run(
 
 	/* Gives the runtime image its memory, calibration and configuration. */
 	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
-		result = iwifi_split_configure_runtime(split);
+		result = iwifi_split_configure_runtime(split, gen1);
 
 	/* Stops the device and releases what the run held. */
 	stop_result = iwifi_split_stop(split);
@@ -349,6 +357,9 @@ iwifi_split_forget(
 	split->sf_result = INTEL_WIFI_COMMAND_OK;
 	split->command_result = INTEL_WIFI_COMMAND_OK;
 	split->runtime_configured = 0U;
+	split->runtime_sent = 0U;
+	split->aux_station_status = 0U;
+	split->aux_queue_start = 0U;
 	split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_NONE;
 	split->last_error = INTEL_WIFI_BOOT_SPLIT_OK;
 }
@@ -1160,16 +1171,21 @@ iwifi_split_start_runtime(
 /*
  * Configures the running runtime image, one command at a time: its paging
  * memory, the shared-memory query, the smart-FIFO state, the valid antennas,
- * the kept PHY database, its PHY configuration and dynamic queue allocation.
+ * the kept PHY database, its PHY configuration, coexistence, the platform,
+ * dynamic queue allocation, the auxiliary station, and the thermal, latency
+ * and power settings.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
  * (iwl_mvm_load_rt_fw: the paging right after the runtime ALIVE; iwl_mvm_up:
  * the shared memory, the smart FIFO, the antennas, the PHY database and the
- * PHY configuration of a two-image device, and the queue allocation).
+ * PHY configuration of a two-image device, coexistence, the platform, the
+ * queue allocation, the auxiliary station of the older station interface,
+ * the temperature, latency tolerance and device power, in that order).
  */
 static int
 iwifi_split_configure_runtime(
-	struct intel_wifi_boot_split *split)
+	struct intel_wifi_boot_split *split,
+	struct intel_wifi_trans_gen1 *gen1)
 {
 	uint8_t payload[INTEL_WIFI_BOOT_SPLIT_TX_ANT_SIZE];
 	size_t answer_length;
@@ -1231,8 +1247,26 @@ iwifi_split_configure_runtime(
 		return result;
 	}
 
+	/* Tells the coexistence and the platform settings. */
+	result = iwifi_split_coexistence(split);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+	result = iwifi_split_platform(split);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
 	/* Switches the image to dynamic queue allocation. */
 	result = iwifi_split_dqa(split);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
+	/* Adds the auxiliary station with its queue. */
+	result = iwifi_split_aux_station(split, gen1);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
+	/* Tells the thermal, latency and power settings. */
+	result = iwifi_split_device_settings(split);
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
 		return result;
 
@@ -1313,6 +1347,7 @@ iwifi_split_paging(
 	}
 
 	/* Succeeded: the image pages from host memory. */
+	split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_PAGING;
 	return INTEL_WIFI_BOOT_SPLIT_OK;
 }
 
@@ -1430,6 +1465,7 @@ iwifi_split_smart_fifo(
 	}
 
 	/* Succeeded: the image knows the state, or refused it harmlessly. */
+	split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_SMART_FIFO;
 	return INTEL_WIFI_BOOT_SPLIT_OK;
 }
 
@@ -1568,7 +1604,310 @@ iwifi_split_dqa(
 	}
 
 	/* Succeeded: the image allocates its queues dynamically. */
+	split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_DQA;
 	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Tells the image the coexistence with Bluetooth: the firmware shares the
+ * antenna, with the multi-priority table when the image supports it.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * coex.c (iwl_mvm_send_bt_init_conf without a forced antenna mode).
+ */
+static int
+iwifi_split_coexistence(
+	struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_firmware_manifest *manifest;
+	uint8_t payload[INTEL_WIFI_BOOT_SPLIT_BT_SIZE];
+	uint32_t modules;
+	int mplut;
+	int result;
+
+	/* Chooses the modules; the table only when the image has it. */
+	manifest = &split->files.ucode_manifest;
+	modules = INTEL_WIFI_BOOT_SPLIT_BT_SYNC2SCO | INTEL_WIFI_BOOT_SPLIT_BT_HIGH_BAND;
+	mplut = iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_MPLUT);
+	if (mplut)
+		modules |= INTEL_WIFI_BOOT_SPLIT_BT_MPLUT;
+
+	/* Sends the mode and the modules. */
+	iwifi_split_put_le32(payload, INTEL_WIFI_BOOT_SPLIT_BT_MODE);
+	iwifi_split_put_le32(payload + 4U, modules);
+	result = iwifi_split_send_fixed(split,
+					INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+					INTEL_WIFI_BOOT_SPLIT_BT_OPCODE,
+					payload,
+					sizeof(payload),
+					INTEL_WIFI_BOOT_SPLIT_STEP_BT);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
+	/* Succeeded: the image knows the coexistence. */
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Tells an image that asks for it the platform it runs on: discrete or
+ * integrated, the low-latency crystal and the crystal's start-up latency of
+ * the device row.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/
+ * init.c (iwl_set_soc_latency: the discrete flag for a module that is not
+ * integrated, the latency-tolerance delay of an integrated one, the
+ * low-latency flag when the scan request is of the second layout or later).
+ */
+static int
+iwifi_split_platform(
+	struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_device *device;
+	uint8_t payload[INTEL_WIFI_BOOT_SPLIT_SOC_SIZE];
+	uint32_t flags;
+	int result;
+
+	/* An image without the capability takes no platform settings. */
+	if (!split->api.send_soc_config)
+		return INTEL_WIFI_BOOT_SPLIT_OK;
+
+	/* Builds the flags from the device row. */
+	device = split->device;
+	flags = 0U;
+	if (!device->integrated)
+		flags |= INTEL_WIFI_BOOT_SPLIT_SOC_DISCRETE;
+	if (device->integrated && device->ltr_delay != 0U)
+		flags |= (uint32_t)device->ltr_delay << INTEL_WIFI_BOOT_SPLIT_SOC_LTR_SHIFT;
+	if (device->low_latency_xtal && split->api.scan_request_layout >= 2U)
+		flags |= INTEL_WIFI_BOOT_SPLIT_SOC_LOW_LATENCY;
+
+	/* Sends the flags and the crystal's latency. */
+	iwifi_split_put_le32(payload, flags);
+	iwifi_split_put_le32(payload + 4U, device->xtal_latency_us);
+	result = iwifi_split_send_fixed(split,
+					INTEL_WIFI_BOOT_SPLIT_SOC_GROUP,
+					INTEL_WIFI_BOOT_SPLIT_SOC_OPCODE,
+					payload,
+					sizeof(payload),
+					INTEL_WIFI_BOOT_SPLIT_STEP_SOC);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
+	/* Succeeded: the image knows its platform. */
+	split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_SOC;
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Adds the auxiliary station that scanning uses: its queue is started on the
+ * transport and set up in the firmware first, then the station is added with
+ * that queue.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_add_aux_sta, iwl_mvm_add_int_sta_with_queue,
+ * iwl_mvm_enable_aux_snif_queue, iwl_mvm_enable_txq and
+ * iwl_mvm_add_int_sta_common: the queue before the station, the queue's
+ * start as the scheduler's sequence number, every TID barred).
+ */
+static int
+iwifi_split_aux_station(
+	struct intel_wifi_boot_split *split,
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	uint8_t *bytes;
+	size_t answer_length;
+	uint16_t start;
+	int result;
+
+	/* Starts the auxiliary queue on the transport. */
+	start = 0U;
+	result = drv_intel_wifi_trans_gen1_txq_enable(gen1, INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE, 0U, &start);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_AUX_QUEUE;
+		return INTEL_WIFI_BOOT_SPLIT_TRANSPORT;
+	}
+	split->aux_queue_start = start;
+
+	/* Sets the queue up in the firmware's scheduler. */
+	bytes = split->command_bytes;
+	kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_QUEUE_SIZE);
+	bytes[1] = INTEL_WIFI_BOOT_SPLIT_AUX_STATION;
+	bytes[2] = INTEL_WIFI_BOOT_SPLIT_AUX_TID;
+	bytes[3] = INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE;
+	bytes[4] = INTEL_WIFI_BOOT_SPLIT_QUEUE_ENABLE;
+	bytes[6] = INTEL_WIFI_BOOT_SPLIT_AUX_FIFO;
+	bytes[7] = INTEL_WIFI_BOOT_SPLIT_AUX_WINDOW;
+	iwifi_split_put_le16(bytes + 8U, start);
+	result = iwifi_split_send_fixed(split,
+					INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+					INTEL_WIFI_BOOT_SPLIT_QUEUE_OPCODE,
+					bytes,
+					INTEL_WIFI_BOOT_SPLIT_QUEUE_SIZE,
+					INTEL_WIFI_BOOT_SPLIT_STEP_AUX_QUEUE);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
+	/*
+	 * Writes the station: every TID barred, the auxiliary MAC index, the
+	 * station number and type, and the queue's mask.
+	 */
+	kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_STA_SIZE);
+	iwifi_split_put_le16(bytes + 2U, 0xffffU);
+	iwifi_split_put_le32(bytes + 4U, INTEL_WIFI_BOOT_SPLIT_AUX_MAC_INDEX);
+	bytes[16] = INTEL_WIFI_BOOT_SPLIT_AUX_STATION;
+	bytes[35] = INTEL_WIFI_BOOT_SPLIT_AUX_STATION_TYPE;
+	iwifi_split_put_le32(bytes + 40U, 1U << INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE);
+
+	/* Adds the station; its answer carries a status word. */
+	answer_length = 0U;
+	result = iwifi_split_command(split,
+				     INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+				     INTEL_WIFI_BOOT_SPLIT_STA_OPCODE,
+				     bytes,
+				     INTEL_WIFI_BOOT_SPLIT_STA_SIZE,
+				     4U,
+				     INTEL_WIFI_BOOT_SPLIT_ACK_MAX,
+				     split->ack_answer,
+				     sizeof(split->ack_answer),
+				     &answer_length);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		iwifi_split_step(split, INTEL_WIFI_BOOT_SPLIT_STEP_AUX_STATION);
+		return result;
+	}
+
+	/* Refuses an addition the firmware did not report as a success. */
+	split->aux_station_status = (uint32_t)split->ack_answer[0] |
+				    (uint32_t)split->ack_answer[1] << 8 |
+				    (uint32_t)split->ack_answer[2] << 16 |
+				    (uint32_t)split->ack_answer[3] << 24;
+	if ((split->aux_station_status & 0xffU) != INTEL_WIFI_BOOT_SPLIT_STA_SUCCESS) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_AUX_STATION;
+		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+	}
+
+	/* Succeeded: scanning has its station. */
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Tells the thermal, latency and power settings: empty temperature
+ * thresholds to an image that handles overheating itself, latency
+ * tolerance when the link has it and the image does not set it itself, and
+ * the device power command with power saving off.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/fw.c
+ * (iwl_mvm_up and iwl_mvm_config_ltr), mvm/tt.c
+ * (iwl_mvm_send_temp_report_ths_cmd without a thermal zone) and mvm/power.c
+ * (iwl_mvm_power_update_device with the power-saving scheme off).
+ */
+static int
+iwifi_split_device_settings(
+	struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_firmware_manifest *manifest;
+	uint8_t *bytes;
+	int thermal;
+	int reporting;
+	int self_ltr;
+	int result;
+
+	/* Hands the thermal shutdown to an image that can do it. */
+	manifest = &split->files.ucode_manifest;
+	bytes = split->command_bytes;
+	thermal = iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_CT_KILL);
+	reporting = iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_TEMP_REPORT);
+	if (thermal && reporting) {
+		/* Sends the empty thresholds. */
+		kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_TEMP_SIZE);
+		result = iwifi_split_send_fixed(split,
+						INTEL_WIFI_BOOT_SPLIT_TEMP_GROUP,
+						INTEL_WIFI_BOOT_SPLIT_TEMP_OPCODE,
+						bytes,
+						INTEL_WIFI_BOOT_SPLIT_TEMP_SIZE,
+						INTEL_WIFI_BOOT_SPLIT_STEP_TEMPERATURE);
+		if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+			return result;
+		split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_TEMPERATURE;
+	}
+
+	/* Enables latency tolerance when the link has it. */
+	self_ltr = iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_SELF_LTR);
+	if (split->ltr_enabled && !self_ltr) {
+		/* Sends the feature flag; the static values stay zero. */
+		kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_LTR_SIZE);
+		iwifi_split_put_le32(bytes, INTEL_WIFI_BOOT_SPLIT_LTR_ENABLE);
+		result = iwifi_split_send_fixed(split,
+						INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+						INTEL_WIFI_BOOT_SPLIT_LTR_OPCODE,
+						bytes,
+						INTEL_WIFI_BOOT_SPLIT_LTR_SIZE,
+						INTEL_WIFI_BOOT_SPLIT_STEP_LTR);
+		if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+			return result;
+		split->runtime_sent |= INTEL_WIFI_BOOT_SPLIT_SENT_LTR;
+	}
+
+	/* Sends the device power command with power saving off. */
+	kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_POWER_SIZE);
+	result = iwifi_split_send_fixed(split,
+					INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+					INTEL_WIFI_BOOT_SPLIT_POWER_OPCODE,
+					bytes,
+					INTEL_WIFI_BOOT_SPLIT_POWER_SIZE,
+					INTEL_WIFI_BOOT_SPLIT_STEP_DEVICE_POWER);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return result;
+
+	/* Succeeded: the device settings are told. */
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/*
+ * Sends one command whose answer carries nothing the coordinator reads, and
+ * records step when it fails.
+ */
+static int
+iwifi_split_send_fixed(
+	struct intel_wifi_boot_split *split,
+	uint8_t group,
+	uint8_t opcode,
+	const uint8_t *payload,
+	size_t length,
+	uint8_t step)
+{
+	size_t answer_length;
+	int result;
+
+	/* Sends the command and waits for its answer. */
+	answer_length = 0U;
+	result = iwifi_split_command(split,
+				     group,
+				     opcode,
+				     payload,
+				     length,
+				     0U,
+				     INTEL_WIFI_BOOT_SPLIT_ACK_MAX,
+				     split->ack_answer,
+				     sizeof(split->ack_answer),
+				     &answer_length);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		iwifi_split_step(split, step);
+		return result;
+	}
+
+	/* Succeeded: the image answered. */
+	return INTEL_WIFI_BOOT_SPLIT_OK;
+}
+
+/* Writes a little-endian 16-bit word. */
+static void
+iwifi_split_put_le16(
+	uint8_t *bytes,
+	uint16_t value)
+{
+	/* The low byte comes first. */
+	bytes[0] = (uint8_t)value;
+	bytes[1] = (uint8_t)(value >> 8);
 }
 
 /* Tells whether a bit is set in an array of count 32-bit words. */

@@ -25,8 +25,10 @@
  * loads the runtime image, waits for its ALIVE and starts the transmit side
  * on it.  The runtime image is given its paging memory, asked for its shared
  * memory layout, told the smart-FIFO state, the valid antennas again, the
- * kept PHY database sections and its PHY configuration, and switched to
- * dynamic queue allocation.  The coordinator records what the firmware
+ * kept PHY database sections, its PHY configuration, the coexistence and
+ * platform settings, switched to dynamic queue allocation, given the
+ * auxiliary station that scanning uses and told the thermal, latency and
+ * power settings.  The coordinator records what the firmware
  * reported and stops the device again; the runtime image is not brought
  * into operation yet, so a run that went that far reports UNSUPPORTED.
  *
@@ -138,6 +140,93 @@
 #define INTEL_WIFI_BOOT_SPLIT_DQA_OPCODE 0x00U
 #define INTEL_WIFI_BOOT_SPLIT_DQA_SIZE 4U
 
+/*
+ * The rest of the runtime image's first configuration.
+ *
+ * Coexistence (8 bytes, classic group): the mode (1, shared antenna with
+ * the firmware deciding) and the enabled modules (bit 0 the multi-priority
+ * table, when the image supports it; bit 2 synchronizing to voice links;
+ * bit 4 the high-band retention).  The platform configuration (8 bytes,
+ * system group, only for an image with the capability): the flags (bit 0
+ * discrete module, bit 1 low-latency crystal, bits 3:2 the latency-
+ * tolerance delay of an integrated module) and the crystal start-up latency.
+ * The queue setup (12 bytes): a token, the station, the TID, the queue, the
+ * action (1, enable), aggregation, the FIFO, the window and the sequence
+ * number.  The station addition (48 bytes) of the auxiliary station that
+ * scanning uses: the MAC index of auxiliary activity (4), the station type
+ * (4), every TID barred from transmission and the auxiliary queue (1, on the
+ * multicast FIFO 5, TID 8, window 64) as its queue mask; its answer starts
+ * with a status word whose low byte is 1 on success.  The auxiliary station
+ * is 1: station 0 stays reserved for the access point.  The temperature
+ * thresholds (20 bytes, radio group, empty) hand the thermal shutdown to an
+ * image that can do it; latency tolerance (32 bytes) enables the feature
+ * when the link has it and the image does not set it itself; the device
+ * power command (4 bytes) is all zero, power saving off.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (BT_CONFIG, SCD_QUEUE_CFG, ADD_STA, LTR_CONFIG,
+ * POWER_TABLE_CMD, SOC_CONFIGURATION_CMD, PHY_OPS_GROUP), fw/api/phy.h
+ * (TEMP_REPORTING_THRESHOLDS_CMD), fw/api/coex.h (struct iwl_bt_coex_cmd,
+ * BT_COEX_NW and the enabled modules), mvm/constants.h
+ * (IWL_MVM_BT_COEX_SYNC2SCO, IWL_MVM_BT_COEX_MPLUT), fw/api/system.h (struct
+ * iwl_soc_configuration_cmd and its flags), fw/api/tx.h (struct
+ * iwl_scd_txq_cfg_cmd, SCD_CFG_ENABLE_QUEUE), fw/api/txq.h
+ * (IWL_MVM_DQA_AUX_QUEUE, IWL_MVM_TX_FIFO_MCAST), fw/api/sta.h (struct
+ * iwl_mvm_add_sta_cmd, IWL_STA_AUX_ACTIVITY, ADD_STA_SUCCESS,
+ * IWL_ADD_STA_STATUS_MASK), fw/api/mac.h (MAC_INDEX_AUX), fw/api/power.h
+ * (struct iwl_ltr_config_cmd, struct iwl_device_power_cmd), fw/api/
+ * phy.h (struct temp_report_ths_cmd), mvm/sta.c (iwl_mvm_find_free_sta_id:
+ * station 0 reserved) and fw/file.h (capabilities 37, 50, 67, 74 and 75).
+ */
+#define INTEL_WIFI_BOOT_SPLIT_BT_OPCODE 0x9bU
+#define INTEL_WIFI_BOOT_SPLIT_BT_SIZE 8U
+#define INTEL_WIFI_BOOT_SPLIT_BT_MODE 1U
+#define INTEL_WIFI_BOOT_SPLIT_BT_MPLUT 0x01U
+#define INTEL_WIFI_BOOT_SPLIT_BT_SYNC2SCO 0x04U
+#define INTEL_WIFI_BOOT_SPLIT_BT_HIGH_BAND 0x10U
+#define INTEL_WIFI_BOOT_SPLIT_CAPA_MPLUT 67U
+#define INTEL_WIFI_BOOT_SPLIT_SOC_GROUP 2U
+#define INTEL_WIFI_BOOT_SPLIT_SOC_OPCODE 0x01U
+#define INTEL_WIFI_BOOT_SPLIT_SOC_SIZE 8U
+#define INTEL_WIFI_BOOT_SPLIT_SOC_DISCRETE 0x01U
+#define INTEL_WIFI_BOOT_SPLIT_SOC_LOW_LATENCY 0x02U
+#define INTEL_WIFI_BOOT_SPLIT_SOC_LTR_SHIFT 2U
+#define INTEL_WIFI_BOOT_SPLIT_QUEUE_OPCODE 0x1dU
+#define INTEL_WIFI_BOOT_SPLIT_QUEUE_SIZE 12U
+#define INTEL_WIFI_BOOT_SPLIT_QUEUE_ENABLE 1U
+#define INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE 1U
+#define INTEL_WIFI_BOOT_SPLIT_AUX_FIFO 5U
+#define INTEL_WIFI_BOOT_SPLIT_AUX_TID 8U
+#define INTEL_WIFI_BOOT_SPLIT_AUX_WINDOW 64U
+#define INTEL_WIFI_BOOT_SPLIT_AUX_STATION 1U
+#define INTEL_WIFI_BOOT_SPLIT_AUX_MAC_INDEX 4U
+#define INTEL_WIFI_BOOT_SPLIT_AUX_STATION_TYPE 4U
+#define INTEL_WIFI_BOOT_SPLIT_STA_OPCODE 0x18U
+#define INTEL_WIFI_BOOT_SPLIT_STA_SIZE 48U
+#define INTEL_WIFI_BOOT_SPLIT_STA_SUCCESS 1U
+#define INTEL_WIFI_BOOT_SPLIT_TEMP_GROUP 4U
+#define INTEL_WIFI_BOOT_SPLIT_TEMP_OPCODE 0x04U
+#define INTEL_WIFI_BOOT_SPLIT_TEMP_SIZE 20U
+#define INTEL_WIFI_BOOT_SPLIT_CAPA_CT_KILL 74U
+#define INTEL_WIFI_BOOT_SPLIT_CAPA_TEMP_REPORT 75U
+#define INTEL_WIFI_BOOT_SPLIT_LTR_OPCODE 0xeeU
+#define INTEL_WIFI_BOOT_SPLIT_LTR_SIZE 32U
+#define INTEL_WIFI_BOOT_SPLIT_LTR_ENABLE 1U
+#define INTEL_WIFI_BOOT_SPLIT_CAPA_SELF_LTR 50U
+#define INTEL_WIFI_BOOT_SPLIT_POWER_OPCODE 0x77U
+#define INTEL_WIFI_BOOT_SPLIT_POWER_SIZE 4U
+
+/*
+ * The optional commands of the first configuration, as bits of
+ * runtime_sent: those an image or a link may go without.
+ */
+#define INTEL_WIFI_BOOT_SPLIT_SENT_PAGING 0x0001U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_SMART_FIFO 0x0002U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_SOC 0x0004U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_DQA 0x0008U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_TEMPERATURE 0x0010U
+#define INTEL_WIFI_BOOT_SPLIT_SENT_LTR 0x0020U
+
 /* The results of the two-image coordinator. */
 enum intel_wifi_boot_split_result {
 	INTEL_WIFI_BOOT_SPLIT_OK = 0,
@@ -191,7 +280,14 @@ enum intel_wifi_boot_split_step {
 	INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_ANT = 25,
 	INTEL_WIFI_BOOT_SPLIT_STEP_PHY_DB_SEND = 26,
 	INTEL_WIFI_BOOT_SPLIT_STEP_RT_PHY_CONFIG = 27,
-	INTEL_WIFI_BOOT_SPLIT_STEP_DQA = 28
+	INTEL_WIFI_BOOT_SPLIT_STEP_DQA = 28,
+	INTEL_WIFI_BOOT_SPLIT_STEP_BT = 29,
+	INTEL_WIFI_BOOT_SPLIT_STEP_SOC = 30,
+	INTEL_WIFI_BOOT_SPLIT_STEP_AUX_QUEUE = 31,
+	INTEL_WIFI_BOOT_SPLIT_STEP_AUX_STATION = 32,
+	INTEL_WIFI_BOOT_SPLIT_STEP_TEMPERATURE = 33,
+	INTEL_WIFI_BOOT_SPLIT_STEP_LTR = 34,
+	INTEL_WIFI_BOOT_SPLIT_STEP_DEVICE_POWER = 35
 };
 
 /*
@@ -259,7 +355,12 @@ struct intel_wifi_boot_split_ops {
  * the PHY database sections handed back, runtime_phy_config_sent the PHY
  * configuration word sent to the runtime image (and the length of its answer
  * in runtime_phy_config_answer), and runtime_configured once
- * every command was answered.  command_result is the raw command result of
+ * every command was answered.  runtime_sent holds the bits of the optional
+ * commands that were sent (INTEL_WIFI_BOOT_SPLIT_SENT_*), aux_queue_start
+ * the sequence number the auxiliary queue started at and aux_station_status
+ * the status word of the auxiliary station's addition.  ltr_enabled is set
+ * by the controller after the preparation when the link has latency
+ * tolerance reporting enabled.  command_result is the raw command result of
  * the last command sent; command_bytes holds the payload of a command being
  * built.
  */
@@ -309,6 +410,10 @@ struct intel_wifi_boot_split {
 	uint8_t sf_result;
 	uint8_t command_result;
 	uint8_t runtime_configured;
+	uint8_t ltr_enabled;
+	uint32_t runtime_sent;
+	uint32_t aux_station_status;
+	uint16_t aux_queue_start;
 	uint8_t command_bytes[INTEL_WIFI_MAX_COMMAND_PAYLOAD];
 	uint32_t wfmp_raw[2];
 	uint8_t nvm_valid;

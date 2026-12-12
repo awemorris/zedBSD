@@ -7083,8 +7083,10 @@ iwifi_pci_split_calibration_log(
  * memory, the first transmit FIFO, the first receive FIFO and the page
  * buffer it reports, 0 for a word the answer lacks), the raw result of the
  * smart-FIFO command, the PHY database sections handed back, the PHY
- * configuration word and the length of its answer, and whether every
- * command was answered.
+ * configuration word and the length of its answer, the optional commands
+ * sent (a mask of INTEL_WIFI_BOOT_SPLIT_SENT_*), the auxiliary queue's start
+ * and the auxiliary station's status, whether the link reports latency
+ * tolerance, and whether every command was answered.
  */
 static void
 iwifi_pci_split_runtime_log(
@@ -7105,7 +7107,8 @@ iwifi_pci_split_runtime_log(
 	 */
 	kern_logf("intel-wifi: runtime image config paging=%08x blocks=%u "
 		   "smem=%u shared=%08x/%08x txf0=%08x rxf1=%08x page-buffer=%08x/%08x "
-		   "sf=%u phydb=%u phy-config=%08x answer=%u configured=%u\n",
+		   "sf=%u phydb=%u phy-config=%08x answer=%u sent=%04x aux-queue=%u "
+		   "aux-status=%08x ltr=%u configured=%u\n",
 		   (unsigned)split->paging_flags,
 		   (unsigned)split->paging_blocks,
 		   (unsigned)split->smem_length,
@@ -7119,6 +7122,10 @@ iwifi_pci_split_runtime_log(
 		   (unsigned)split->phydb_commands,
 		   (unsigned)split->runtime_phy_config_sent,
 		   (unsigned)split->runtime_phy_config_answer,
+		   (unsigned)split->runtime_sent,
+		   (unsigned)split->aux_queue_start,
+		   (unsigned)split->aux_station_status,
+		   (unsigned)split->ltr_enabled,
 		   (unsigned)split->runtime_configured);
 }
 
@@ -7162,6 +7169,7 @@ iwifi_pci_firmware_start_split(
 	uint32_t last_wait;
 	uint32_t last_register;
 	unsigned tx_started;
+	int ltr_enabled;
 	int result;
 
 	/* Starts the run's interrupt-cause record afresh. */
@@ -7182,6 +7190,15 @@ iwifi_pci_firmware_start_split(
 						controller->hardware_epoch);
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
 		return EIO;
+
+	/* Tells the coordinator whether the link reports latency tolerance. */
+	*stage = "ltr";
+	ltr_enabled = 0;
+	result = iwifi_pci_ltr_enabled(controller, &ltr_enabled);
+	if (result != 0)
+		return result;
+	if (ltr_enabled)
+		split->ltr_enabled = 1U;
 
 	/* Runs the initialization image and takes the epoch the run used. */
 	*stage = "boot-split";
