@@ -56,13 +56,49 @@ struct value_case {
 struct evaluation {
 	int opened;
 	int status;
+	int kind;
 	uint64_t bits;
 	char type[128];
+	char symbol[64];
+	int has_string;
+	int64_t offset;
 	unsigned long typing_errors;
 	unsigned long errors;
 };
 
+/*
+ * One expression folded as an initializer: what kind of constant it is, the
+ * type it has, and for an address the name it is relative to ("" for none, ".str" for
+ * a string literal), the offset, and for an integer its bits.
+ */
+struct address_case {
+	const char *expression;
+	int kind;
+	const char *type;
+	const char *symbol;
+	int64_t offset;
+};
+
+/*
+ * One object's expected image, as in the tests of initializers: a length of 0
+ * stands for an image with no bytes (.bss).
+ */
+struct image_case {
+	const char *source;
+	const char *name;
+	size_t size;
+	size_t length;
+	unsigned char bytes[32];
+};
+
 static void evaluate(const char *target, const char *declarations, const char *expression, struct evaluation *result);
+static void evaluate_in(const char *target, const char *declarations, const char *expression, enum fe_const_context context, struct evaluation *result);
+static void check_addresses(const char *declarations, const struct address_case *cases, size_t count);
+static void check_images(const char *target, const struct image_case *cases, size_t count, unsigned long errors, unsigned flags);
+static const struct ir_symbol *find_object(const struct fe_test_unit *unit, const char *name);
+static void check_errors_plain(const char *source, unsigned long errors, unsigned long warnings);
+static void check_errors_pedantic(const char *source, unsigned long errors, unsigned long warnings);
+static void check_errors_with(const char *source, unsigned long errors, unsigned long warnings, unsigned flags);
 static void check_values(const char *declarations, const struct value_case *cases, size_t count);
 static int open_source(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
 static const struct fe_stmt *nth_switch(const struct fe_stmt *body, unsigned number);
@@ -222,6 +258,19 @@ evaluate(
 	const char *expression,
 	struct evaluation *result)
 {
+	/* An integral constant expression is what the places that need a number ask for. */
+	evaluate_in(target, declarations, expression, FE_CONST_INTEGRAL, result);
+}
+
+/* Folds one expression typed after its declarations as a constant of context and gathers what it gave. */
+static void
+evaluate_in(
+	const char *target,
+	const char *declarations,
+	const char *expression,
+	enum fe_const_context context,
+	struct evaluation *result)
+{
 	struct fe_test_unit unit;
 	struct fe_const constant;
 	struct zc_buf source;
@@ -264,11 +313,18 @@ evaluate(
 	result->opened = 1;
 	result->typing_errors = unit.diag.error_count;
 	before = unit.diag.error_count;
-	result->status = fe_const_eval(&unit.ctx, root, FE_CONST_INTEGRAL, &constant);
+	result->status = fe_const_eval(&unit.ctx, root, context, &constant);
 	result->errors = unit.diag.error_count - before;
 	if (result->status == 1) {
+		result->kind = (int)constant.kind;
 		result->bits = constant.bits;
+		result->offset = constant.offset;
 		strncpy(result->type, type_text(constant.type), sizeof(result->type) - 1);
+		if (constant.symbol != NULL)
+			strncpy(result->symbol, constant.symbol->name, sizeof(result->symbol) - 1);
+
+		if (constant.string != NULL)
+			result->has_string = 1;
 	}
 
 	fe_test_close(&unit);
@@ -445,6 +501,160 @@ type_text(
 
 	/* Succeeded: the text. */
 	return text;
+}
+
+/* Reads a source text with the data of its objects built and compares how many errors and warnings it gets (-pedantic when asked). */
+static void
+check_errors_with(
+	const char *source,
+	unsigned long errors,
+	unsigned long warnings,
+	unsigned flags)
+{
+	struct fe_test_unit unit;
+	unsigned long before;
+	int status;
+
+	before = check_failures;
+	status = fe_test_open(&unit, "x86_64", source, flags);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(unit.diag.error_count, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	if (check_failures != before)
+		printf("  in the source: %s\n", source);
+
+	fe_test_close(&unit);
+}
+
+/* Returns the object the module holds under name, or NULL. */
+static const struct ir_symbol *
+find_object(
+	const struct fe_test_unit *unit,
+	const char *name)
+{
+	uint32_t number;
+
+	/* Looks the name up in the module. */
+	number = ir_symbol_find(&unit->module, name);
+	if (number == IR_NONE)
+		return NULL;
+
+	/* Succeeded: the symbol. */
+	return ir_symbol_at(&unit->module, number);
+}
+
+/* Reads each case's source with the data of its objects built and compares the object's size and image on one target. */
+static void
+check_images(
+	const char *target,
+	const struct image_case *cases,
+	size_t count,
+	unsigned long errors,
+	unsigned flags)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	unsigned long before;
+	size_t index;
+	int status;
+
+	/* Each case is a unit of its own. */
+	for (index = 0; index < count; index++) {
+		before = check_failures;
+		status = fe_test_open(&unit, target, cases[index].source, flags);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, errors);
+		symbol = find_object(&unit, cases[index].name);
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK(symbol->defined != 0);
+			CHECK_U64(symbol->size, cases[index].size);
+			CHECK(symbol->data != NULL);
+			if (symbol->data != NULL) {
+				CHECK_U64(symbol->data->bytes.length, cases[index].length);
+				if (symbol->data->bytes.length == cases[index].length && cases[index].length != 0)
+					CHECK_MEM(symbol->data->bytes.data, cases[index].bytes, cases[index].length);
+			}
+		}
+
+		if (check_failures != before)
+			printf("  in [%s] the source: %s\n", target, cases[index].source);
+
+		fe_test_close(&unit);
+	}
+}
+
+/* Folds each expression of a table in the context of an initializer and compares the kind, the type, the object and the offset. */
+static void
+check_addresses(
+	const char *declarations,
+	const struct address_case *cases,
+	size_t count)
+{
+	struct evaluation result;
+	unsigned long before;
+	size_t index;
+
+	/* Folds each expression in turn. */
+	for (index = 0; index < count; index++) {
+		before = check_failures;
+		evaluate_in("x86_64", declarations, cases[index].expression, FE_CONST_INITIALIZER, &result);
+		CHECK(result.opened != 0);
+		CHECK_U64(result.typing_errors, 0);
+		CHECK_U64(result.errors, 0);
+		if (cases[index].type == NULL) {
+			CHECK_I64(result.status, 0);
+		} else {
+			CHECK_I64(result.status, 1);
+			CHECK_I64(result.kind, cases[index].kind);
+			CHECK_STR(result.type, cases[index].type);
+			if (cases[index].kind == FE_CONST_INT) {
+				CHECK_I64(result.bits, cases[index].offset);
+			} else {
+				CHECK_I64(result.offset, cases[index].offset);
+				if (strcmp(cases[index].symbol, ".str") == 0) {
+					CHECK_U64(result.has_string, 1);
+					CHECK_STR(result.symbol, "");
+				} else {
+					CHECK_U64(result.has_string, 0);
+					CHECK_STR(result.symbol, cases[index].symbol);
+				}
+			}
+		}
+
+		if (check_failures != before)
+			printf("  in [%s] the expression: %s\n", declarations, cases[index].expression);
+	}
+}
+
+/* Compares the errors and warnings of a source read by default. */
+static void
+check_errors_plain(
+	const char *source,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	/* No flag: every object's data is built, nothing is pedantic. */
+	check_errors_with(source, errors, warnings, 0);
+}
+
+/* Compares the errors and warnings of a source read under -pedantic. */
+static void
+check_errors_pedantic(
+	const char *source,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	/* Only -pedantic differs. */
+	check_errors_with(source, errors, warnings, FE_TEST_PEDANTIC);
 }
 
 /* Checks integral constant expressions: values, types, what is not constant, and the case labels of a switch. */
@@ -819,18 +1029,224 @@ test_const_array_size(void)
 	check_declared_type("int h[sizeof(int) * x];\nint x;\n", "h", NULL, 1);
 }
 
-/* Checks floating constants, which belong to a later part of the front end. */
+/*
+ * Floating constants as the initial values of objects: the bytes of IEEE
+ * 754 binary32 and binary64 (little endian), worked out by hand.  1/3 in
+ * binary64 is 0x3fd5555555555555 (1/3 = 0.0101...b, rounded to even); 0.1
+ * rounded to binary64 and then to binary32 is 0x3dcccccd; 2^24 + 1 does not
+ * fit the 24 bits of a float, and the tie goes to the even 2^24 = 0x4b800000.
+ */
+static const struct image_case float_cases[] = {
+	{ "static double d = 1.0 / 3.0;", "d", 8, 8, { 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xd5, 0x3f } },
+	{ "static float f = 0.1;", "f", 4, 4, { 0xcd, 0xcc, 0xcc, 0x3d } },
+	{ "static float f = 0.1f;", "f", 4, 4, { 0xcd, 0xcc, 0xcc, 0x3d } },
+	{ "static int i = 2.9;", "i", 4, 4, { 2, 0, 0, 0 } },
+	{ "static int t = (int)-3.9;", "t", 4, 4, { 0xfd, 0xff, 0xff, 0xff } },
+	{ "static unsigned ui = 3000000000.0;", "ui", 4, 4, { 0x00, 0x5e, 0xd0, 0xb2 } },
+	{ "static double neg = -2.5;", "neg", 8, 8, { 0, 0, 0, 0, 0, 0, 0x04, 0xc0 } },
+	{ "static double sum = 1.5 + 2.25;", "sum", 8, 8, { 0, 0, 0, 0, 0, 0, 0x0e, 0x40 } },
+	{ "static double quo = 7.0 / 2.0;", "quo", 8, 8, { 0, 0, 0, 0, 0, 0, 0x0c, 0x40 } },
+	{ "static double dif = 5.0 - 1.5;", "dif", 8, 8, { 0, 0, 0, 0, 0, 0, 0x0c, 0x40 } },
+	{ "static double one = 2.0 * 0.5;", "one", 8, 8, { 0, 0, 0, 0, 0, 0, 0xf0, 0x3f } },
+	{ "static double iv = 3;", "iv", 8, 8, { 0, 0, 0, 0, 0, 0, 0x08, 0x40 } },
+	{ "static double uv = 4000000000u;", "uv", 8, 8, { 0, 0, 0, 0, 0x65, 0xcd, 0xed, 0x41 } },
+	{ "static float big = 16777217;", "big", 4, 4, { 0x00, 0x00, 0x80, 0x4b } },
+	{ "static double wid = (float)0.1;", "wid", 8, 8, { 0x00, 0x00, 0x00, 0xa0, 0x99, 0x99, 0xb9, 0x3f } },
+	{ "static int c1 = 1.5 < 2.5;", "c1", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c2 = 2.5 < 1.5;", "c2", 4, 0, { 0 } },
+	{ "static int c3 = 1.5 == 1.5;", "c3", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c4 = !0.0;", "c4", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c5 = 0.5 && 0.0;", "c5", 4, 0, { 0 } },
+	{ "static int c6 = 1.5 >= 2.5 || 0.25;", "c6", 4, 4, { 1, 0, 0, 0 } },
+	{ "static double sel = 1 ? 2.5 : 0.0;", "sel", 8, 8, { 0, 0, 0, 0, 0, 0, 0x04, 0x40 } },
+	{ "static double sel = 0.0 ? 1.0 : 3.0;", "sel", 8, 8, { 0, 0, 0, 0, 0, 0, 0x08, 0x40 } },
+	{ "static double inf = 1.0 / 0.0;", "inf", 8, 8, { 0, 0, 0, 0, 0, 0, 0xf0, 0x7f } },
+	{ "static double nz = -0.0;", "nz", 8, 8, { 0, 0, 0, 0, 0, 0, 0, 0x80 } },
+	{ "static double pz = 0.0;", "pz", 8, 0, { 0 } },
+	{ "static double dv[2] = { 1, 2.5f };", "dv", 16, 16, { 0, 0, 0, 0, 0, 0, 0xf0, 0x3f, 0, 0, 0, 0, 0, 0, 0x04, 0x40 } }
+};
+
+/*
+ * long double: the x87 80-bit extended format padded to 16 bytes on x86_64
+ * (1.0 has the exponent 0x3fff and the explicit integer bit), binary128 on
+ * arm64 and riscv64 (1.0 is 0x3fff followed by zeros).
+ */
+static const struct image_case x87_cases[] = {
+	{ "static long double ld = 1.0;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f, 0, 0, 0, 0, 0, 0 } },
+	{ "static long double ld = 2.5L;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0xa0, 0x00, 0x40, 0, 0, 0, 0, 0, 0 } },
+	{ "static long double ld = -1;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0xbf, 0, 0, 0, 0, 0, 0 } }
+};
+
+static const struct image_case quad_cases[] = {
+	{ "static long double ld = 1.0;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x3f } },
+	{ "static long double ld = 2.5L;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x00, 0x40 } }
+};
+
+/* Checks floating constants: arithmetic constant expressions in initializers, folded in the format of their type. */
 static void
 test_const_float(void)
 {
-	CHECK_TODO();
+	static const struct value_case integral_cases[] = {
+		{ "1.5 + 2.5", 0, 0, NULL, 0 },
+		{ "1.5 < 2.5", 0, 0, NULL, 0 },
+		{ "!0.0", 0, 0, NULL, 0 },
+		{ "1.5 ? 2 : 3", 0, 0, NULL, 0 },
+		{ "(int)(1.5 + 2.5)", 0, 0, NULL, 0 },
+		{ "(int)1.5", 1, 1, "int", 0 },
+		{ "(int)-1.5", 0, 0, NULL, 0 },
+		{ "(long)2.9e3", 1, 2900, "long", 0 }
+	};
+	struct evaluation result;
+
+	/* The format of each type and the rounding at every step, on every target that has the same layout. */
+	check_images("x86_64", float_cases, ZC_COUNTOF(float_cases), 0, 0);
+	check_images("arm64", float_cases, ZC_COUNTOF(float_cases), 0, 0);
+	check_images("riscv64", float_cases, ZC_COUNTOF(float_cases), 0, 0);
+	check_images("x86_64", x87_cases, ZC_COUNTOF(x87_cases), 0, 0);
+	check_images("arm64", quad_cases, ZC_COUNTOF(quad_cases), 0, 0);
+	check_images("riscv64", quad_cases, ZC_COUNTOF(quad_cases), 0, 0);
+
+	/* A value that does not fit the integer, and a value that is not constant, are reported once. */
+	check_errors_plain("static int j = 1e20;\n", 1, 0);
+	check_errors_plain("static int j = -1e20;\n", 1, 0);
+	check_errors_plain("static unsigned j = -1.5;\n", 1, 0);
+	check_errors_plain("double v;\nstatic double w = v;\n", 1, 0);
+	check_errors_plain("double v;\nstatic double w = v + 1.0;\n", 1, 0);
+	check_errors_plain("double v;\nstatic int c = v < 1.0;\n", 1, 0);
+
+	/* An exceptional result is the IEEE one, without a report. */
+	check_errors_plain("static double inf = 1.0 / 0.0;\nstatic double nan = 0.0 / 0.0;\n", 0, 0);
+	check_errors_pedantic("static double inf = 1.0 / 0.0;\nstatic double nan = 0.0 / 0.0;\n", 0, 0);
+
+	/* An integral constant expression takes no floating operation, only a floating constant cast directly. */
+	check_values("", integral_cases, ZC_COUNTOF(integral_cases));
+
+	/* The same expression as an arithmetic constant is a float constant of the right type and value. */
+	evaluate_in("x86_64", "", "1.5 + 2.25", FE_CONST_ARITHMETIC, &result);
+	CHECK_I64(result.status, 1);
+	CHECK_I64(result.kind, FE_CONST_FLOAT);
+	CHECK_STR(result.type, "double");
+
+	evaluate_in("x86_64", "", "1.5f * 2", FE_CONST_ARITHMETIC, &result);
+	CHECK_I64(result.status, 1);
+	CHECK_I64(result.kind, FE_CONST_FLOAT);
+	CHECK_STR(result.type, "float");
+
+	evaluate_in("x86_64", "", "1.5 < 2.5", FE_CONST_ARITHMETIC, &result);
+	CHECK_I64(result.status, 1);
+	CHECK_I64(result.kind, FE_CONST_INT);
+	CHECK_I64(result.bits, 1);
+	CHECK_STR(result.type, "int");
+
+	evaluate_in("x86_64", "double v;", "v * 2.0", FE_CONST_ARITHMETIC, &result);
+	CHECK_I64(result.status, 0);
 }
 
-/* Checks address constants, which belong to a later part of the front end. */
+/*
+ * Address constants as the initial values of objects: the bytes of a fixed
+ * address and the pointer an offset from a null base gives; an address of an
+ * object is a relocation, which the tests of initializers check.
+ */
+static const struct image_case address_image_cases[] = {
+	{ "static void *vp = (void *)0x1000;", "vp", 8, 8, { 0, 0x10, 0, 0, 0, 0, 0, 0 } },
+	{ "static int *z = 0;", "z", 8, 0, { 0 } },
+	{ "struct S { int a; int m; };\nstatic long o = (long)&((struct S *)0)->m;", "o", 8, 8, { 4, 0, 0, 0, 0, 0, 0, 0 } },
+	{ "struct S { int a; int m; };\nstatic int o = (int)&((struct S *)0)->m;", "o", 4, 4, { 4, 0, 0, 0 } },
+	{ "struct S { int a; int m[3]; };\nstatic unsigned long o = (unsigned long)&((struct S *)0)->m[2];", "o", 8, 8, { 12, 0, 0, 0, 0, 0, 0, 0 } },
+	{ "static char *c = (char *)8 + 1;", "c", 8, 8, { 9, 0, 0, 0, 0, 0, 0, 0 } },
+	{ "static long l = (long)(char *)0;", "l", 8, 0, { 0 } }
+};
+
+/*
+ * Address constants folded on their own, in the context of an initializer:
+ * what kind of constant, its type, the object it is relative to and the
+ * offset.  Sizes are those of the LP64 targets: int 4, struct S { char c;
+ * int v[2]; } has v at offset 4.
+ */
+static const struct address_case address_cases[] = {
+	{ "&x", FE_CONST_ADDRESS, "pointer to int", "x", 0 },
+	{ "arr", FE_CONST_ADDRESS, "array[4] of int", "arr", 0 },
+	{ "arr + 2", FE_CONST_ADDRESS, "pointer to int", "arr", 8 },
+	{ "2 + arr", FE_CONST_ADDRESS, "pointer to int", "arr", 8 },
+	{ "arr + 3 - 1", FE_CONST_ADDRESS, "pointer to int", "arr", 8 },
+	{ "&arr[3]", FE_CONST_ADDRESS, "pointer to int", "arr", 12 },
+	{ "&arr[0] + 1", FE_CONST_ADDRESS, "pointer to int", "arr", 4 },
+	{ "&arr", FE_CONST_ADDRESS, "pointer to array[4] of int", "arr", 0 },
+	{ "&t.v[1]", FE_CONST_ADDRESS, "pointer to int", "t", 8 },
+	{ "&t.c", FE_CONST_ADDRESS, "pointer to char", "t", 0 },
+	{ "t.v", FE_CONST_ADDRESS, "array[2] of int", "t", 4 },
+	{ "&t", FE_CONST_ADDRESS, "pointer to struct S", "t", 0 },
+	{ "&ts[1]", FE_CONST_ADDRESS, "pointer to struct S", "ts", 12 },
+	{ "&ts[1].v[1]", FE_CONST_ADDRESS, "pointer to int", "ts", 20 },
+	{ "f", FE_CONST_ADDRESS, "function(void) returning int", "f", 0 },
+	{ "&f", FE_CONST_ADDRESS, "pointer to function(void) returning int", "f", 0 },
+	{ "\"abc\" + 1", FE_CONST_ADDRESS, "pointer to char", ".str", 1 },
+	{ "\"abc\"", FE_CONST_ADDRESS, "array[4] of char", ".str", 0 },
+	{ "\"abc\" + 0", FE_CONST_ADDRESS, "pointer to char", ".str", 0 },
+	{ "(char *)0", FE_CONST_INT, "pointer to char", "", 0 },
+	{ "(void *)16", FE_CONST_INT, "pointer to void", "", 16 },
+	{ "(long)&x", FE_CONST_ADDRESS, "long", "x", 0 },
+	{ "(unsigned long)&arr[1]", FE_CONST_ADDRESS, "unsigned long", "arr", 4 },
+	{ "(char *)&x", FE_CONST_ADDRESS, "pointer to char", "x", 0 },
+	{ "(char *)(long)&x", FE_CONST_ADDRESS, "pointer to char", "x", 0 },
+	{ "1 ? &x : 0", FE_CONST_ADDRESS, "pointer to int", "x", 0 },
+	{ "0 ? &x : arr", FE_CONST_ADDRESS, "pointer to int", "arr", 0 },
+	{ "&((struct S *)0)->v", FE_CONST_ADDRESS, "pointer to array[2] of int", "", 4 },
+	{ "&((struct S *)0)->v[1]", FE_CONST_ADDRESS, "pointer to int", "", 8 },
+	{ "(long)&((struct S *)0)->v[1]", FE_CONST_INT, "long", "", 8 },
+	{ "(int)&((struct S *)0)->v[1]", FE_CONST_INT, "int", "", 8 },
+	{ "&*arr", FE_CONST_ADDRESS, "pointer to int", "arr", 0 },
+	{ "x", 0, NULL, NULL, 0 },
+	{ "*arr", 0, NULL, NULL, 0 },
+	{ "p", 0, NULL, NULL, 0 },
+	{ "p + 1", 0, NULL, NULL, 0 },
+	{ "&p->c", 0, NULL, NULL, 0 },
+	{ "&p[1]", 0, NULL, NULL, 0 },
+	{ "(int)&x", 0, NULL, NULL, 0 },
+	{ "(char)&x", 0, NULL, NULL, 0 },
+	{ "(_Bool)&x", 0, NULL, NULL, 0 },
+	{ "&x - &x", 0, NULL, NULL, 0 },
+	{ "(long)&x + 1", 0, NULL, NULL, 0 },
+	{ "&x == &x", 0, NULL, NULL, 0 },
+	{ "f()", 0, NULL, NULL, 0 },
+	{ "&arr[x]", 0, NULL, NULL, 0 }
+};
+
+/* Checks address constants: which expressions are one, what they are relative to, and which are not constant. */
 static void
 test_const_address(void)
 {
-	CHECK_TODO();
+	static const struct value_case integral_cases[] = {
+		{ "(long)&x", 0, 0, NULL, 0 },
+		{ "(long)(char *)0", 0, 0, NULL, 0 },
+		{ "(int)&((struct S *)0)->v", 0, 0, NULL, 0 },
+		{ "sizeof(struct S)", 1, 12, "unsigned long", 0 }
+	};
+	struct evaluation result;
+
+	/* Each expression folded on its own in the context of an initializer. */
+	check_addresses("int x; int arr[4]; struct S { char c; int v[2]; } t; struct S ts[3]; struct S *p; int f(void); int r;", address_cases, ZC_COUNTOF(address_cases));
+
+	/* The kinds of address and fixed addresses as the bytes of objects. */
+	check_images("x86_64", address_image_cases, ZC_COUNTOF(address_image_cases), 0, 0);
+	check_images("arm64", address_image_cases, ZC_COUNTOF(address_image_cases), 0, 0);
+
+	/* The same expression is not an integral constant expression, in which no address is. */
+	check_values("int x; struct S { char c; int v[2]; };", integral_cases, ZC_COUNTOF(integral_cases));
+	evaluate_in("x86_64", "int x;", "&x", FE_CONST_ARITHMETIC, &result);
+	CHECK_I64(result.status, 0);
+
+	/* What is not a constant is reported once where a constant is needed. */
+	check_errors_plain("int y;\nstatic int z = y;\n", 1, 0);
+	check_errors_plain("static int a[4];\nstatic int n = (int)&a[1];\n", 1, 0);
+	check_errors_plain("static int a[4];\nstatic char n = (char)&a[1];\n", 1, 0);
+	check_errors_plain("static int a[4];\nstatic _Bool n = (_Bool)&a[1];\n", 1, 0);
+	check_errors_plain("int *p;\nstatic int *q = p;\n", 1, 0);
+	check_errors_plain("int *p;\nstatic int *q = p + 1;\n", 1, 0);
+	check_errors_plain("void g(void) { int x; static int *p = &x; }\n", 1, 0);
+	check_errors_plain("void g(int x) { static int *p = &x; }\n", 1, 0);
+	check_errors_plain("static int a[4];\nstatic long dd = (long)&a[2] - (long)&a[0];\n", 1, 0);
+	check_errors_plain("int f(void);\nstatic int v = f();\n", 1, 0);
 }
 
 /*

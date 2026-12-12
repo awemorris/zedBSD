@@ -87,6 +87,7 @@ static int is_returns_twice(const char *name);
 static void report_operand(struct fe_ctx *ctx, const struct zc_loc *loc, const char *message, const struct fe_type *type);
 static void report_operands(struct fe_ctx *ctx, const struct zc_loc *loc, const char *message, const struct fe_type *left, const struct fe_type *right);
 static void report_conversion(struct fe_ctx *ctx, const struct zc_loc *loc, int is_error, const char *message, const char *context, const struct fe_type *from, const struct fe_type *to);
+static void report_pointer_order(struct fe_ctx *ctx, const struct zc_loc *loc, const struct fe_type *left, const struct fe_type *right);
 static struct fe_symbol *declare_implicit(struct fe_ctx *ctx, const struct fe_expr *expr);
 static struct fe_expr *sema_builtin_call(struct fe_ctx *ctx, struct fe_expr *expr, enum fe_builtin builtin);
 static int check_arguments(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *function_type);
@@ -1059,6 +1060,44 @@ report_conversion(
 
 	zc_buf_free(&from_text);
 	zc_buf_free(&to_text);
+}
+
+/*
+ * Reports an ordered comparison of a pointer to void with a pointer to an object.
+ *
+ * It breaks the constraint of C90 6.3.8 that both operands point to
+ * compatible object types, so a diagnostic is required: a warning, which
+ * -pedantic-errors turns into an error.
+ */
+static void
+report_pointer_order(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const struct fe_type *left,
+	const struct fe_type *right)
+{
+	struct zc_buf left_text;
+	struct zc_buf right_text;
+	int is_error;
+
+	/* Writes both types in words. */
+	zc_buf_init(&left_text);
+	zc_buf_init(&right_text);
+	fe_type_print(left, &left_text);
+	fe_type_print(right, &right_text);
+
+	/* The pedantic-errors mode makes every violation of a constraint an error. */
+	is_error = 0;
+	if (ctx->options->pedantic_errors != 0)
+		is_error = 1;
+
+	if (is_error != 0)
+		zc_error(ctx->diag, loc, "ordered comparison of a pointer to void with a pointer to an object (have '%s' and '%s')", (const char *)left_text.data, (const char *)right_text.data);
+	else
+		zc_warning(ctx->diag, loc, "ordered comparison of a pointer to void with a pointer to an object (have '%s' and '%s')", (const char *)left_text.data, (const char *)right_text.data);
+
+	zc_buf_free(&left_text);
+	zc_buf_free(&right_text);
 }
 
 /*
@@ -2347,7 +2386,8 @@ sema_shift(
  *
  * Two numbers are compared in their common type; two pointers to compatible
  * object types are compared as they are.  A pointer to void with a pointer to
- * an object is accepted, as other compilers do.  The result is an int.
+ * an object is ordered with a diagnostic (6.3.8 does not allow it).  The
+ * result is an int.
  */
 static struct fe_expr *
 sema_relational(
@@ -2394,10 +2434,17 @@ sema_relational(
 		if (compatible != 0)
 			return expr;
 
-		/* A pointer to void against a pointer to an object or an incomplete type is accepted as well. */
+		/*
+		 * A pointer to void against a pointer to an object or an incomplete
+		 * type is ordered, as other compilers do, but C90 6.3.8 requires
+		 * pointers to compatible object types, so it is diagnosed: a warning,
+		 * and an error under -pedantic-errors.
+		 */
 		type = merged_pointer(ctx, left->type, right->type);
-		if (type != NULL)
+		if (type != NULL) {
+			report_pointer_order(ctx, &expr->loc, left->type, right->type);
 			return expr;
+		}
 	}
 
 	/* Nothing else is ordered. */
