@@ -36,6 +36,7 @@
  */
 
 #include "bootfb.h"
+#include "native.h"
 #include "../session.h"
 #include <kern/kcrt.h>
 
@@ -290,6 +291,11 @@ drv_xe_bootfb_init(
 	/* The device has the display from here on. */
 	device->bootfb = bootfb;
 
+	/* Where the display version is driven natively, the firmware's plane is flipped instead, at the measured refresh. */
+	error = drv_xe_native_init(device, &layout);
+	if (error == 0)
+		bootfb->refresh_millihz = drv_xe_native_refresh_millihz(device);
+
 	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
 	    layout.width,
 	    layout.height,
@@ -382,6 +388,9 @@ drv_xe_bootfb_fini(
 	bootfb = device->bootfb;
 	if (bootfb == NULL)
 		return;
+
+	/* The firmware's plane goes back to the framebuffer first. */
+	drv_xe_native_fini(device);
 
 	/* Removes the view. */
 	if (bootfb->fb_view != NULL) {
@@ -582,6 +591,7 @@ xe_bootfb_query(
 	struct xe_bootfb *bootfb;
 	struct drv_pci_address address;
 	int active;
+	int native;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -605,7 +615,10 @@ xe_bootfb_query(
 	/* The display and its state: active while a lease has frames on it. */
 	request->display_id = XE_BOOTFB_DISPLAY_ID;
 	request->generation = XE_BOOTFB_GENERATION;
-	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER | GPU_DISPLAY_VIRTUAL_CLOCK;
+	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER;
+	native = drv_xe_native_ready(device);
+	if (!native)
+		request->flags |= GPU_DISPLAY_VIRTUAL_CLOCK;
 	if (active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 
@@ -736,6 +749,7 @@ xe_bootfb_claim(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	int native;
 
 	device = opaque;
 	bootfb = device->bootfb;
@@ -764,9 +778,12 @@ xe_bootfb_claim(
 	bootfb->present_tick = 0U;
 	request->lease = bootfb->lease;
 
-	/* The text console stops drawing over the frames, which start on a cleared framebuffer. */
+	/* The text console stops drawing over the frames, which start on a cleared framebuffer (and cleared buffers when flipped). */
 	kern_text_suspend();
 	xe_bootfb_clear(bootfb);
+	native = drv_xe_native_ready(device);
+	if (native)
+		drv_xe_native_lease_start(device);
 
 	mutex_unlock(&bootfb->lock);
 
@@ -827,11 +844,12 @@ xe_bootfb_present(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
-	const struct xe_user_object *frame;
+	struct xe_user_object *frame;
 	uint32_t copy_width;
 	uint32_t copy_height;
 	uint64_t started;
 	uint64_t shown;
+	int native;
 	int error;
 
 	device = opaque;
@@ -860,9 +878,14 @@ xe_bootfb_present(
 		return error;
 	}
 
-	/* The CPU copies the rows on to the framebuffer. */
+	/* The plane is flipped to the frame when the display is native; else, or when the flips failed, the CPU copies the rows on to the framebuffer. */
 	started = sched_ticks();
-	xe_bootfb_copy(bootfb, frame, request, copy_width, copy_height);
+	error = EIO;
+	native = drv_xe_native_ready(device);
+	if (native)
+		error = drv_xe_native_present(device, frame, request);
+	if (error != 0)
+		xe_bootfb_copy(bootfb, frame, request, copy_width, copy_height);
 	shown = sched_ticks();
 
 	/*
@@ -901,6 +924,9 @@ xe_bootfb_wait(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	uint64_t latched;
+	int native;
+	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
@@ -918,6 +944,20 @@ xe_bootfb_wait(
 	if (bootfb->sequence == 0U) {
 		mutex_unlock(&bootfb->lock);
 		return EAGAIN;
+	}
+
+	/* A flipped frame is adopted once its flip latched: none yet is EAGAIN without a wait, ETIMEDOUT after one. */
+	native = drv_xe_native_ready(device);
+	if (native) {
+		error = drv_xe_native_wait(device, request->timeout_ns, &latched);
+		if (error == ETIMEDOUT) {
+			mutex_unlock(&bootfb->lock);
+			if (request->timeout_ns == 0U)
+				return EAGAIN;
+			return ETIMEDOUT;
+		}
+		if (error == 0)
+			bootfb->present_tick = latched;
 	}
 
 	/* The newest sequence, the tick it completed at, and the one generation. */
@@ -995,6 +1035,8 @@ xe_bootfb_refresh(
 	uint64_t deadline;
 	uint64_t now;
 	uint64_t count;
+	int native;
+	int error;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -1004,6 +1046,28 @@ xe_bootfb_refresh(
 	/* Only the one display exists. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
 		return ENOENT;
+
+	/* The panel's own frame counter while the display is native; the virtual clock after the flips failed. */
+	native = drv_xe_native_ready(device);
+	if (native) {
+		error = drv_xe_native_refresh(device, request->cursor, request->timeout_ns, &count);
+		if (error == ETIMEDOUT)
+			return ETIMEDOUT;
+		if (error == 0) {
+			/* The virtual clock never counts below what the panel counted. */
+			mutex_lock(&bootfb->lock);
+
+			if (count > bootfb->refresh_count)
+				bootfb->refresh_count = count;
+
+			mutex_unlock(&bootfb->lock);
+
+			request->sequence = count;
+			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->flags = 0U;
+			return 0;
+		}
+	}
 
 	/* Looks at the virtual clock until it passes the cursor or the time runs out. */
 	deadline = sched_ticks() + kern_ns_to_ticks(request->timeout_ns);
@@ -1053,7 +1117,8 @@ xe_bootfb_device_query(
 
 /*
  * Answers the scanout constraints of the display: shared or copied
- * frames, BGRA or RGBA, rows and starts on 128 bytes, any placement.
+ * frames, BGRA or RGBA, rows on 128 bytes, starts on 128 bytes (a page
+ * when the plane is flipped), any placement.
  * Returns 0, or ENOENT or ESTALE for another display.
  */
 static int
@@ -1062,8 +1127,12 @@ xe_bootfb_constraints(
 	void *private_session,
 	struct gpu_scanout_constraints *request)
 {
-	UNUSED_PARAMETER(opaque);
+	struct xe_device *device;
+	int native;
+
 	UNUSED_PARAMETER(private_session);
+
+	device = opaque;
 
 	/* Only the one display of this generation exists. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
@@ -1071,13 +1140,19 @@ xe_bootfb_constraints(
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
-	/* A shared blob and a copied frame are both read by the CPU. */
+	/* A shared blob and a copied frame are both taken, by the CPU or the flipped plane. */
 	request->flags = GPU_SCANOUT_SHARED | GPU_SCANOUT_COPY;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 
-	/* A linear surface of the executor, anywhere in the session's memory. */
+	/*
+	 * A linear surface of the executor, anywhere in the session's memory;
+	 * a flipped plane reads a frame where it lies when it starts on a page.
+	 */
 	request->stride_alignment = XE_BOOTFB_IMPORT_ALIGN;
 	request->offset_alignment = XE_BOOTFB_IMPORT_ALIGN;
+	native = drv_xe_native_ready(device);
+	if (native)
+		request->offset_alignment = XE_BOOTFB_PAGE_BYTES;
 	request->placement = 0U;
 	request->max_dma_address = 0U;
 
@@ -1220,8 +1295,9 @@ static void
 xe_bootfb_end_lease(
 	struct xe_bootfb *bootfb)
 {
-	/* The display shows no frame of a lease any more. */
+	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer. */
 	bootfb->active = 0;
+	drv_xe_native_lease_end(bootfb->device);
 
 	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the screen goes back to the text console\n",
 	    (unsigned long long)bootfb->lease,

@@ -297,6 +297,24 @@ drv_xe_user_object_create(
 	struct xe_user_object **result);
 
 /*
+ * Adds a holder of the pages an object stores: the object's own, or its
+ * owner's when it is an alias.  Reports the owner, whose pages stay until
+ * drv_xe_user_object_let_go() (resource.c).  The caller holds the object
+ * (a framework reference to it) while it calls.
+ */
+struct xe_user_object *
+drv_xe_user_object_hold(
+	struct xe_user_object *object);
+
+/*
+ * Lets one holder of an owner's pages go; the last gives them back
+ * (resource.c).
+ */
+void
+drv_xe_user_object_let_go(
+	struct xe_user_object *owner);
+
+/*
  * Writes back and drops the CPU's cached lines of a range of memory, so a
  * device that does not snoop the caches and the CPU see the same bytes
  * (resource.c).

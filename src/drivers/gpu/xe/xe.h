@@ -598,6 +598,7 @@ struct xe_recovery {
 struct xe_telemetry;
 struct xe_node;
 struct xe_bootfb;
+struct xe_native;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -666,6 +667,9 @@ struct xe_device {
 
 	/* The display on the firmware's framebuffer (display/bootfb.h), NULL when the device has none. */
 	struct xe_bootfb *bootfb;
+
+	/* The firmware's panel taken over and flipped (display/native.h), NULL while the copies show the frames. */
+	struct xe_native *native;
 };
 
 /*

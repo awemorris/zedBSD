@@ -135,4 +135,87 @@
 #define XE_DE_WAKE_REQUEST		0x80000000U
 #define XE_DE_WAKE_ACK			0x00008000U
 
+/*
+ * A pipe's first universal plane (the next pipe's 4 KiB further): its
+ * control, stride, position, size, surface, offset and the surface it
+ * scans out now.  The control's enable, its pixel format (bits 27:23,
+ * 4 for 32-bit XRGB), the RGB order (set: R in the low byte), the
+ * decompression enable, the tiling (bits 12:10: linear 0, Tile4 5), the
+ * asynchronous flip and the rotation (bits 1:0).  The stride counts
+ * 64-byte units for a linear surface and 128-byte tiles for a tiled one;
+ * a surface address keeps bits 31:12.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (_PLANE_CTL_1_A, _PLANE_CTL_1_B, _PLANE_STRIDE_1_A, _PLANE_POS_1_A,
+ * _PLANE_SIZE_1_A, _PLANE_SURF_1_A, _PLANE_OFFSET_1_A,
+ * _PLANE_SURFLIVE_1_A, PLANE_CTL_ENABLE, PLANE_CTL_FORMAT_MASK_ICL,
+ * PLANE_CTL_FORMAT_XRGB_8888, PLANE_CTL_ORDER_RGBX,
+ * PLANE_CTL_RENDER_DECOMPRESSION_ENABLE, PLANE_CTL_TILED_MASK,
+ * PLANE_CTL_TILED_4, PLANE_CTL_ASYNC_FLIP, PLANE_CTL_ROTATE_MASK,
+ * PLANE_STRIDE__MASK, PLANE_SURF_ADDR_MASK) and
+ * drivers/gpu/drm/i915/display/intel_fb.c (intel_fb_stride_alignment()).
+ */
+#define XE_DE_PLANE_PIPE_STRIDE		0x1000U
+#define XE_DE_PLANE_CONTROL		0x70180U
+#define XE_DE_PLANE_STRIDE		0x70188U
+#define XE_DE_PLANE_POSITION		0x7018cU
+#define XE_DE_PLANE_SIZE		0x70190U
+#define XE_DE_PLANE_SURFACE		0x7019cU
+#define XE_DE_PLANE_OFFSET		0x701a4U
+#define XE_DE_PLANE_LIVE		0x701acU
+#define XE_DE_PLANE_ENABLE		0x80000000U
+#define XE_DE_PLANE_FORMAT_MASK		0x0f800000U
+#define XE_DE_PLANE_FORMAT_XRGB		0x02000000U
+#define XE_DE_PLANE_RGB_ORDER		0x00100000U
+#define XE_DE_PLANE_DECOMPRESS		0x00008000U
+#define XE_DE_PLANE_TILING_MASK		0x00001c00U
+#define XE_DE_PLANE_TILING_LINEAR	0x00000000U
+#define XE_DE_PLANE_TILING_4		0x00001400U
+#define XE_DE_PLANE_ASYNC		0x00000200U
+#define XE_DE_PLANE_ROTATION_MASK	0x00000003U
+#define XE_DE_PLANE_STRIDE_MASK		0x00000fffU
+#define XE_DE_PLANE_LINEAR_UNIT		64U
+#define XE_DE_PLANE_TILE_UNIT		128U
+#define XE_DE_PLANE_SURFACE_MASK	0xfffff000U
+
+/*
+ * A pipe's source size (width less one in bits 31:16, height less one
+ * below), its transcoder's enable and DDI function control, the frame
+ * counter, and the transcoder's horizontal and vertical totals (each the
+ * total less one in bits 31:16 and the active less one below); the
+ * transcoders sit 4 KiB apart like the pipes, and the pipe's transcoder
+ * is its own on display 12 and later.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (_PIPEASRC,
+ * _TRANSACONF, TRANSCONF_ENABLE, _PIPEA_FRMCOUNT_G4X, _TRANS_HTOTAL_A,
+ * _TRANS_VTOTAL_A, _TRANS_DDI_FUNC_CTL_A, TRANS_DDI_FUNC_ENABLE).
+ */
+#define XE_DE_PIPE_SOURCE		0x6001cU
+#define XE_DE_TRANSCODER_CONFIG		0x70008U
+#define XE_DE_TRANSCODER_ENABLE		0x80000000U
+#define XE_DE_DDI_FUNCTION		0x60400U
+#define XE_DE_DDI_FUNCTION_ENABLE	0x80000000U
+#define XE_DE_FRAME_COUNT		0x70040U
+#define XE_DE_HORIZONTAL_TOTAL		0x60000U
+#define XE_DE_VERTICAL_TOTAL		0x6000cU
+
+/*
+ * The transcoder's panel self refresh controls: PSR1's and PSR2's
+ * enable, and Panel Replay's enable in the DP 2 control.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_psr_regs.h (_SRD_CTL_A,
+ * EDP_PSR_ENABLE, _PSR2_CTL_A, EDP_PSR2_ENABLE) and
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (_TRANS_DP2_CTL_A,
+ * TRANS_DP2_PANEL_REPLAY_ENABLE).
+ */
+#define XE_DE_PSR1_CONTROL		0x60800U
+#define XE_DE_PSR1_ENABLE		0x80000000U
+#define XE_DE_PSR2_CONTROL		0x60900U
+#define XE_DE_PSR2_ENABLE		0x80000000U
+#define XE_DE_DP2_CONTROL		0x600a0U
+#define XE_DE_PANEL_REPLAY_ENABLE	0x40000000U
+
 #endif /* DRIVERS_GPU_XE_DISPLAY_DE_REGS_H */
