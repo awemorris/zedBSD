@@ -506,6 +506,18 @@ static const struct i386_vector unary_vectors[] = {
 	{ "xchgl %ecx, (%edx)", "87 0A", "reg=ecx(1) rm=(edx): ModRM 00 001 010" },
 	{ "xchgb %al, (%ebx)", "86 03", "XCHG r/m8,r8 = 86 /r" },
 	{ "xchgw %ax, (%ebx)", "66 87 03", "66 87 /r" },
+	{ "xchgl %ecx, %eax", "87 C8", "87 /r; reg=ecx(1) rm=eax(0): ModRM 11 001 000; the short form 91 is not written" },
+	{ "xchgl %eax, %eax", "87 C0", "87 /r; ModRM 11 000 000; the one-byte nop 90 is not used" },
+	{ "xchgl (%edx), %ecx", "87 0A", "the other operand order: same bytes as xchgl %ecx, (%edx)" },
+	{ "xchgl 8(%ebp), %edx", "87 55 08", "87 /r; reg=edx(2) rm=8(ebp): ModRM 01 010 101; disp8 08" },
+	{ "xchgb (%ebx), %al", "86 03", "86 /r; the other operand order" },
+	{ "xchgb (%ebx), %cl", "86 0B", "86 /r; reg=cl(1) rm=(ebx): ModRM 00 001 011" },
+	{ "xchgw (%ebx), %ax", "66 87 03", "66 87 /r; the other operand order" },
+	{ "xchgb %ch, %dl", "86 EA", "86 /r; reg=ch(5) rm=dl(2): ModRM 11 101 010" },
+	{ "lock xchgl (%ebx), %eax", "F0 87 03", "LOCK F0, 87 /r; the memory operand first" },
+	{ "lock xchgb (%ebx), %al", "F0 86 03", "LOCK F0, 86 /r" },
+	{ "lock xchgw (%ebx), %ax", "F0 66 87 03", "LOCK F0, 66, 87 /r" },
+	{ "lock xchgl %ecx, (%edx)", "F0 87 0A", "LOCK F0, 87 /r; the memory operand last" },
 };
 
 /*
@@ -975,8 +987,8 @@ static const struct fixup_case fixup_cases[] = {
 	{ 1, 4, 305419896, 0, "78 56 34 12" }, { 1, 4, -2147483648, 0, "00 00 00 80" },
 	{ 1, 4, 4294967296, -1, NULL }, { 1, 4, -2147483649, -1, NULL },
 	{ 2, 4, -4, 0, "FC FF FF FF" }, { 2, 4, 2147483647, 0, "FF FF FF 7F" }, { 2, 4, -2147483648, 0, "00 00 00 80" },
-	{ 2, 4, 2147483648, -1, NULL }, { 2, 4, -2147483649, -1, NULL },
-	{ 4, 4, -4, 0, "FC FF FF FF" }, { 4, 4, 2147483647, 0, "FF FF FF 7F" }, { 4, 4, 2147483648, -1, NULL },
+	{ 2, 4, 2147483648, 0, "00 00 00 80" }, { 2, 4, -2147483649, 0, "FF FF FF 7F" }, { 2, 4, 4294967296, 0, "00 00 00 00" },
+	{ 4, 4, -4, 0, "FC FF FF FF" }, { 4, 4, 2147483647, 0, "FF FF FF 7F" }, { 4, 4, 2147483648, 0, "00 00 00 80" },
 	{ 20, 2, 65535, 0, "FF FF" }, { 20, 2, -32768, 0, "00 80" }, { 20, 2, 65536, -1, NULL }, { 20, 2, -32769, -1, NULL },
 	{ 21, 2, 32767, 0, "FF 7F" }, { 21, 2, -32768, 0, "00 80" }, { 21, 2, 32768, -1, NULL }, { 21, 2, -32769, -1, NULL },
 	{ 22, 1, 255, 0, "FF" }, { 22, 1, -128, 0, "80" }, { 22, 1, 256, -1, NULL }, { 22, 1, -129, -1, NULL },
@@ -1000,7 +1012,7 @@ static const char *const rejected_texts[] = {
 	"movl %al, %eax", "movb %eax, %al", "movw %eax, %ax", "movl $1, $2", "movl (%eax), (%ebx)", "movl %eax", "movl",
 	"movzbl %ax, %ecx", "movzwl %al, %ecx", "movsbl %eax, %ecx", "movb %ah, %ax", "movw %ah, %ax", "addl %ax, %eax",
 	"setl %eax", "leal %eax, %ebx", "leal (%eax)", "pushl %ax", "pushl %al", "popl $1", "idivb %al", "mulw %ax",
-	"imull $1, %eax, %ebx, %ecx", "movl %eax, %ebx, %ecx", "xchgl (%eax), %eax", "shll $1", "shll %eax, %ebx",
+	"imull $1, %eax, %ebx, %ecx", "movl %eax, %ebx, %ecx", "shll $1", "shll %eax, %ebx",
 	"shll %ch, %eax", "shll %cx, %eax", "fnstsw %al", "fnstsw %eax", "testl (%eax), %eax", "cmovel %eax, (%ebx)",
 	"bswapw %ax", "bswapl (%eax)", "shldl %cl, %eax, %ebx", "movl %eax, %st", "int %al", "ret %eax",
 
@@ -2399,6 +2411,12 @@ test_enc_apply_fixup(void)
 	check_expected_text("call foo\nfoo:", (const unsigned char *)"\xE8\x00\x00\x00\x00", 5);
 	check_expected_text("jmp 2f\n1: nop\n2: jmp 1b", (const unsigned char *)"\xE9\x01\x00\x00\x00\x90\xE9\xFA\xFF\xFF\xFF", 11);
 
+	/* A 32-bit PC-relative field wraps modulo 2^32: a distance back by 2^31 or more lands where the matching distance forward does. */
+	check_expected_text("jmp .+2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
+	check_expected_text("jmp .-2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
+	check_expected_text("jmp .-2147483644", (const unsigned char *)"\xE9\xFF\xFF\xFF\x7F", 5);
+	check_expected_text("jne .-2147483643", (const unsigned char *)"\x0F\x85\xFF\xFF\xFF\x7F", 6);
+
 	/* Data fields are written through the same hook, with their ranges. */
 	check_expected_text(".long 5\n.long -1\n.short 65535\n.byte 255\n.byte -128",
 		(const unsigned char *)"\x05\x00\x00\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x80", 12);
@@ -2716,6 +2734,13 @@ test_enc_format(void)
 	/* Calls and jumps: a relative target from the start of the instruction, and the star of an indirect one. */
 	check_format("call", 0, 1, op_target(5), none, none, "call\t.+5", 0);
 	check_format("jmp", 0, 1, op_target(-2), none, none, "jmp\t.-2", 0);
+
+	/* A distance is read modulo 2^32 as a signed 32-bit number. */
+	check_format("jmp", 0, 1, op_target(0x7FFFFFFF), none, none, "jmp\t.+2147483647", 0);
+	check_format("jmp", 0, 1, op_target((int64_t)1 << 31), none, none, "jmp\t.-2147483648", 0);
+	check_format("jmp", 0, 1, op_target(((int64_t)1 << 32) - 5), none, none, "jmp\t.-5", 0);
+	check_format("jmp", 0, 1, op_target(-((int64_t)1 << 31) - 1), none, none, "jmp\t.+2147483647", 0);
+	check_format("call", 0, 1, op_target(((int64_t)1 << 32) + 5), none, none, "call\t.+5", 0);
 	inst.op[0] = op_reg(I386_EAX, 4);
 	inst.op[0].indirect = 1;
 	check_format("call", 0, 1, inst.op[0], none, none, "call\t*%eax", 1);
