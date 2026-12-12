@@ -585,6 +585,91 @@ drv_intel_wifi_tx_ring_complete(
 }
 
 /*
+ * Retires the oldest frame in flight when it lies before a queue position.
+ *
+ * A firmware that aggregates frames reports them together: it names the
+ * position after the last frame it retired, and every frame from the
+ * oldest up to that position has been sent.  The caller calls this until
+ * it reports PENDING.  OK retires one frame into *retired (acknowledged);
+ * PENDING says the oldest frame is at index, so nothing lies before it;
+ * STALE says index names no position in flight (a repeat or a position
+ * already passed) and nothing was retired.
+ */
+int
+drv_intel_wifi_tx_ring_retire_before(
+	struct intel_wifi_frame_ring *ring,
+	uint8_t index,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	struct intel_wifi_tx_ring_retired candidate;
+	struct intel_wifi_tx_ring_slot *slot;
+	uint8_t oldest;
+	uint8_t distance;
+	int valid;
+
+	/* Refuses an unusable ring. */
+	valid = iwifi_tx_ring_valid(ring);
+	if (!valid)
+		return INTEL_WIFI_TX_RING_INVALID;
+
+	/* Refuses a missing outcome. */
+	if (retired == NULL)
+		return INTEL_WIFI_TX_RING_INVALID;
+
+	/* Refuses a ring that is not a firmware queue. */
+	if (!ring->enabled)
+		return INTEL_WIFI_TX_RING_NOT_READY;
+
+	/* Refuses a ring that a failure left untrusted. */
+	if (ring->poisoned)
+		return INTEL_WIFI_TX_RING_POISONED;
+
+	/*
+	 * Measures how far index lies past the oldest frame, around the ring.
+	 * Zero means the oldest frame is at index; a distance beyond the
+	 * frames in flight names a position that is not in flight.
+	 */
+	oldest = (uint8_t)ring->read_sequence;
+	distance = (uint8_t)(index - oldest);
+	if (distance == 0U)
+		return INTEL_WIFI_TX_RING_PENDING;
+	if (distance > ring->pending_count)
+		return INTEL_WIFI_TX_RING_STALE;
+
+	/*
+	 * Refuses an oldest slot that is idle or belongs to another epoch or
+	 * connection.
+	 */
+	slot = &ring->slot[oldest];
+	if (!slot->active ||
+	    slot->handle.hardware_generation != ring->hardware_generation ||
+	    slot->handle.connection_generation != ring->connection_generation) {
+		return INTEL_WIFI_TX_RING_MALFORMED;
+	}
+
+	/* Records the frame as sent; the firmware kept its retries itself. */
+	kern_memset(&candidate, 0, sizeof(candidate));
+	candidate.handle = slot->handle;
+	candidate.byte_count = slot->frame_length;
+	candidate.acknowledged = 1U;
+
+	/*
+	 * Retires the slot.  The last completion names the scheduler position
+	 * after it, so a TX response the firmware still sends for this frame
+	 * is recognized as a repeat.
+	 */
+	iwifi_tx_ring_slot_scrub(ring, oldest);
+	ring->pending_count--;
+	ring->read_sequence = (uint16_t)(ring->read_sequence + 1U);
+	ring->last_completion_sequence = ring->read_sequence;
+	ring->has_last_completion = 1U;
+	*retired = candidate;
+
+	/* Succeeded: one frame before index is retired. */
+	return INTEL_WIFI_TX_RING_OK;
+}
+
+/*
  * Times out the oldest frame in flight, which leaves the ring untrusted.
  */
 int

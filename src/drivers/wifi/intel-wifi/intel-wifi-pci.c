@@ -22,6 +22,8 @@
 #include "intel-wifi-bss.h"
 #include "intel-wifi-boot.h"
 #include "intel-wifi-boot-split.h"
+#include "intel-wifi-blockack.h"
+#include "intel-wifi-caps.h"
 #include "intel-wifi-cmdq.h"
 #include "intel-wifi-devices.h"
 #include "intel-wifi-key.h"
@@ -125,6 +127,65 @@
  */
 #define IWIFI_LEGACY_RATES_CCK 0x000fU
 #define IWIFI_LEGACY_RATES_OFDM_MANDATORY 0x0150U
+
+/*
+ * The second-generation transmit rings of a connection, as indexes of the
+ * controller's bookkeeping: the first carries management frames, EAPOL and
+ * data that is not QoS data on the queue of TID 15, the second the QoS data
+ * of TID 0 once a QoS link set its queue up.
+ */
+#define IWIFI_RING_MANAGEMENT 0U
+#define IWIFI_RING_DATA 1U
+#define IWIFI_RING_COUNT 2U
+
+/* The TID whose queue carries the QoS data of a link. */
+#define IWIFI_DATA_TID 0U
+
+/*
+ * The most queue entries of one block-ack notice the driver reads.  A
+ * notice names one entry per queue it concerns, and a connection has two;
+ * the bound leaves room for repeats.  zedBSD's own bound.
+ */
+#define IWIFI_BLOCKACK_RETIRE_MAX 32U
+
+/* At most one log line a second about a block-ack notice the driver drops. */
+#define IWIFI_BLOCKACK_LOG_INTERVAL_MS 1000U
+
+/*
+ * The antennas of a rate word of the firmware's rate control (bits 14-15
+ * of the newer rate format).  The firmware alternates the antenna of a
+ * single-stream rate on its own; a rate log line is written only when
+ * something else in the word changed.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/rs.h (RATE_MCS_ANT_POS and
+ * RATE_MCS_ANT_AB_MSK of the rate_n_flags format version 2).
+ */
+#define IWIFI_RATE_WORD_ANTENNAS 0x0000c000U
+
+/*
+ * The widths a channel may be used at, in a channel word of the NVM or of
+ * the country answer: bit 9 for 40 MHz, bit 10 for 80 MHz and bit 11 for
+ * 160 MHz.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.h (NVM_CHANNEL_40MHZ,
+ * NVM_CHANNEL_80MHZ, NVM_CHANNEL_160MHZ).
+ */
+#define IWIFI_CHANNEL_WIDTH_40 0x00000200U
+#define IWIFI_CHANNEL_WIDTH_80 0x00000400U
+#define IWIFI_CHANNEL_WIDTH_160 0x00000800U
+
+/*
+ * The widest channel of the AX210 family's adapters and of the others, in
+ * MHz.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c (iwl_init_vht_hw_capab:
+ * 160 MHz when the NVM supports it, which every AX210 family adapter does).
+ */
+#define IWIFI_MAX_WIDTH_AX210_MHZ 160U
+#define IWIFI_MAX_WIDTH_OTHER_MHZ 80U
 
 /*
  * How many times in a row a recovery may restart the epoch by itself before
@@ -548,6 +609,49 @@ struct iwifi_pci_controller {
 	 * frames are pending.  Under lifecycle_lock.
 	 */
 	uint64_t tx_progress_us;
+
+	/*
+	 * The second-generation ring of TID 0's QoS data, allocated with the
+	 * first ring when the epoch opens and released with it; its queue
+	 * setup command; whether it is allocated; and, as for the first ring,
+	 * whether each slot's completion is reported and when the ring last
+	 * advanced.  The queue exists in the firmware only while a QoS link
+	 * is associated.  Under lifecycle_lock.
+	 */
+	struct intel_wifi_frame_ring data_ring;
+	struct intel_wifi_tx_queue_config data_queue_config;
+	unsigned data_ring_allocated;
+	uint8_t data_report_completion[INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS];
+	uint64_t data_progress_us;
+
+	/*
+	 * The station registered the radio's HT and VHT capabilities with the
+	 * common layer.  Set once by an open; the registration lasts for the
+	 * station's life.
+	 */
+	unsigned capabilities_registered;
+
+	/*
+	 * What the current connection agreed with the access point, narrowed
+	 * to the regulatory width, while link_generation equals
+	 * connection_generation; and whether the firmware's rate control was
+	 * already told the link's full width after the keys were set.
+	 * Cleared with the connection.
+	 */
+	struct wlan_link_capabilities link;
+	uint64_t link_generation;
+	unsigned ratefw_widened;
+
+	/*
+	 * The channel words of the 5 GHz channels in the NVM's order (the
+	 * country answer's when the firmware decides the regulatory domain),
+	 * copied when scanning is initialized; they say at which widths each
+	 * channel may be used.
+	 */
+	uint32_t regulatory_5ghz[INTEL_WIFI_PROTOCOL_5GHZ_CHANNEL_LIMIT];
+
+	/* The clock tick before which no dropped block-ack notice is logged. */
+	uint64_t blockack_log_ticks;
 };
 
 /*
@@ -669,7 +773,7 @@ static void iwifi_pci_staged_key_clear(struct iwifi_pci_staged_key *staged);
 static int iwifi_pci_keys_have_active(const struct iwifi_pci_controller *controller);
 static int iwifi_pci_key_request_address_valid( const struct iwifi_pci_controller *controller, const struct wlan_radio_key_request *request);
 static int iwifi_pci_key_fail_closed(struct iwifi_pci_controller *controller, int error);
-static int iwifi_pci_tx_submit(struct iwifi_pci_controller *controller, const struct intel_wifi_tx_request *request, uint64_t deadline_ticks, int report_completion);
+static int iwifi_pci_tx_submit(struct iwifi_pci_controller *controller, const struct intel_wifi_tx_request *request, uint64_t deadline_ticks, int report_completion, unsigned ring_index);
 static int iwifi_pci_tx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static int iwifi_pci_tx_timeout_check(struct iwifi_pci_controller *controller, uint64_t now_us);
 static void iwifi_pci_cmdq_epoch_start(struct iwifi_pci_controller *controller);
@@ -677,7 +781,19 @@ static void iwifi_pci_cmdq_epoch_end(struct iwifi_pci_controller *controller);
 static int iwifi_pci_cmdq_submit(struct iwifi_pci_controller *controller, const struct intel_wifi_command_request *request, const struct intel_wifi_cmdq_entry *entry);
 static int iwifi_pci_cmdq_dispatch(struct iwifi_pci_controller *controller, const uint8_t *bytes, size_t length, uint8_t queue, uint8_t index, int *handled);
 static int iwifi_pci_cmdq_expiry_check(struct iwifi_pci_controller *controller);
-static void iwifi_pci_ratefw_configure(struct iwifi_pci_controller *controller);
+static void iwifi_pci_ratefw_configure(struct iwifi_pci_controller *controller, int authorized);
+static int iwifi_radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline);
+static void iwifi_pci_capabilities_register(struct iwifi_pci_controller *controller);
+static const struct wlan_link_capabilities *iwifi_pci_link(const struct iwifi_pci_controller *controller);
+static void iwifi_pci_link_narrow(const struct iwifi_pci_controller *controller, struct wlan_link_capabilities *link, unsigned *regulatory_code);
+static int iwifi_pci_link_update(struct iwifi_pci_controller *controller, struct intel_wifi_assoc_link *assoc_link);
+static int iwifi_pci_tx_report(struct iwifi_pci_controller *controller, unsigned ring_index, const struct intel_wifi_tx_ring_retired *retired, int result);
+static int iwifi_pci_ring_retire_before(struct iwifi_pci_controller *controller, unsigned ring_index, uint8_t index, unsigned *count);
+static int iwifi_pci_blockack_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
+static int iwifi_pci_ring_timeout_check(struct iwifi_pci_controller *controller, unsigned ring_index, uint64_t now_us);
+static uint8_t *iwifi_pci_ring_reports(struct iwifi_pci_controller *controller, unsigned ring_index);
+static uint64_t *iwifi_pci_ring_progress(struct iwifi_pci_controller *controller, unsigned ring_index);
+static int iwifi_pci_data_ring_idle(const struct iwifi_pci_controller *controller);
 static void iwifi_pci_ratefw_notice(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static int iwifi_pci_connection_rx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_rx_delivery *mpdu, uint16_t frame_control);
 static int iwifi_net_open(struct net_device *device);
@@ -767,7 +883,8 @@ static const struct wlan_radio_ops iwifi_radio_ops = {
 	.keys_activate = iwifi_radio_keys_activate,
 	.quiesce = iwifi_radio_quiesce,
 	.stop_retry = iwifi_radio_stop_retry,
-	.restart = iwifi_radio_restart};
+	.restart = iwifi_radio_restart,
+	.link_capabilities_set = iwifi_radio_link_capabilities_set};
 
 /* The network device operations of the AX211 interface. */
 static const struct net_device_ops iwifi_net_ops = {
@@ -2499,6 +2616,17 @@ iwifi_pci_session_stop(
 			controller->tx_ring_allocated = 0U;
 	}
 
+	/* Releases the data ring under the same barrier. */
+	if (result == 0 && controller->data_ring_allocated) {
+		/* A failed release is an I/O failure. */
+		release_result = drv_intel_wifi_tx_ring_release(
+			&controller->data_ring, hardware_quiesced);
+		if (release_result != INTEL_WIFI_TX_RING_OK)
+			result = EIO;
+		else
+			controller->data_ring_allocated = 0U;
+	}
+
 	/* Forgets the connection of a stopped session. */
 	if (result == 0) {
 		iwifi_pci_connection_clear(controller);
@@ -3522,6 +3650,8 @@ iwifi_pci_scan_initialize(
 	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_runtime_mcc mcc;
 	struct wlan_scan_profile profile;
+	size_t regulatory_index;
+	size_t index;
 	int validate_result;
 	int result;
 
@@ -3574,6 +3704,28 @@ iwifi_pci_scan_initialize(
 			&controller->scan_session, commands, api, nvm,
 			country, controller->net_device->hwaddr,
 			controller->hardware_epoch);
+	}
+
+	/*
+	 * Keeps the 5 GHz channel words that say at which widths a link may
+	 * run: the country answer's under a firmware regulatory domain (its
+	 * 5 GHz entries follow the 14 of 2.4 GHz), else the NVM's own.
+	 */
+	kern_memset(controller->regulatory_5ghz, 0,
+		    sizeof(controller->regulatory_5ghz));
+	if (result == INTEL_WIFI_SCAN_SESSION_OK) {
+		for (index = 0U; index < nvm->channel_5ghz_count; index++) {
+			regulatory_index =
+				INTEL_WIFI_PROTOCOL_24GHZ_CHANNEL_LIMIT + index;
+			if (!nvm->firmware_regulatory) {
+				controller->regulatory_5ghz[index] =
+					nvm->channel_5ghz[index].flags;
+			} else if (country != NULL &&
+				   regulatory_index < country->channel_count) {
+				controller->regulatory_5ghz[index] =
+					country->channel[regulatory_index];
+			}
+		}
 	}
 
 	/* Clears the country answer. */
@@ -4584,6 +4736,22 @@ iwifi_pci_runtime_event_dispatch(
 
 		/* Reports a failed dispatch. */
 		result = iwifi_pci_tx_dispatch(controller, &message);
+		if (result != 0)
+			return result;
+
+		/* Succeeded. */
+		return 0;
+	}
+
+	/*
+	 * Hands a second-generation block-ack notice to the transmit rings:
+	 * it retires the frames the firmware sent in an aggregate.
+	 */
+	if (!legacy &&
+	    message.group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC &&
+	    message.opcode == INTEL_WIFI_BLOCKACK_NOTICE_OPCODE) {
+		/* Reports a failed dispatch. */
+		result = iwifi_pci_blockack_dispatch(controller, &message);
 		if (result != 0)
 			return result;
 
@@ -5896,23 +6064,32 @@ iwifi_pci_cmdq_expiry_check(
 }
 
 /*
- * Tells the firmware which legacy rates the connection's data may use, at
- * 20 MHz, without waiting for the answer.
+ * Tells the firmware's rate control what the connection's data may use,
+ * without waiting for the answer.
  *
- * The rates are the access point's rates of the band (no CCK on 5 GHz), or
- * the rates every station of the band supports when the access point's are
- * unknown, on the transmit chains the NVM names.  Until the answer arrives,
- * and when the firmware refuses, data keeps the basic rate.  A failure is
- * logged and does not fail the association.
+ * With an agreed link, the link's amendment, streams, MCS sets and coding:
+ * at 20 MHz until the keys are set (authorized 0), at the link's width
+ * after.  Without one, the access point's legacy rates of the band (no CCK
+ * on 5 GHz), or the rates every station of the band supports when the
+ * access point's are unknown, at 20 MHz.  The chains are the transmit
+ * chains the NVM names.  Until the answer arrives, and when the firmware
+ * refuses, data keeps the basic rate.  A failure is logged and does not
+ * fail the association.
  */
 static void
 iwifi_pci_ratefw_configure(
-	struct iwifi_pci_controller *controller)
+	struct iwifi_pci_controller *controller,
+	int authorized)
 {
+	static const char *const mode_names[] = {
+		"?", "legacy", "ht", "vht", "he"
+	};
+	const struct wlan_link_capabilities *link;
 	struct intel_wifi_ratefw_config config;
 	struct intel_wifi_command_request request;
 	struct intel_wifi_cmdq_entry entry;
 	uint8_t payload[INTEL_WIFI_RATEFW_CONFIG_SIZE];
+	const char *mode_name;
 	size_t length;
 	uint16_t rates;
 	uint8_t chains;
@@ -5925,6 +6102,12 @@ iwifi_pci_ratefw_configure(
 	    !controller->selected_bss_valid) {
 		return;
 	}
+
+	/* Takes the transmit chains the NVM names, or the first one. */
+	chains = controller->runtime_start.nvm.tx_chain_mask &
+		 (INTEL_WIFI_RATEFW_CHAIN_A | INTEL_WIFI_RATEFW_CHAIN_B);
+	if (chains == 0U)
+		chains = INTEL_WIFI_RATEFW_CHAIN_A;
 
 	/* Takes the access point's legacy rates of the band. */
 	rates = controller->selected_metadata.legacy_rates;
@@ -5943,15 +6126,19 @@ iwifi_pci_ratefw_configure(
 		}
 	}
 
-	/* Takes the transmit chains the NVM names, or the first one. */
-	chains = controller->runtime_start.nvm.tx_chain_mask &
-		 (INTEL_WIFI_RATEFW_CHAIN_A | INTEL_WIFI_RATEFW_CHAIN_B);
-	if (chains == 0U)
-		chains = INTEL_WIFI_RATEFW_CHAIN_A;
-
-	/* Builds the legacy configuration of the access point's station. */
-	result = drv_intel_wifi_ratefw_config_legacy(
-		INTEL_WIFI_ASSOC_PEER_SLOT, rates, chains, &config);
+	/*
+	 * Builds the configuration of the access point's station from the
+	 * agreed link, or from the legacy rates without one.
+	 */
+	link = iwifi_pci_link(controller);
+	if (link != NULL) {
+		result = drv_intel_wifi_ratefw_config_from_link(
+			link, INTEL_WIFI_ASSOC_PEER_SLOT, chains,
+			(uint8_t)authorized, &config);
+	} else {
+		result = drv_intel_wifi_ratefw_config_legacy(
+			INTEL_WIFI_ASSOC_PEER_SLOT, rates, chains, &config);
+	}
 	if (result == INTEL_WIFI_RATEFW_OK) {
 		result = drv_intel_wifi_ratefw_config_encode(
 			&config, payload, sizeof(payload), &length);
@@ -5989,10 +6176,389 @@ iwifi_pci_ratefw_configure(
 		return;
 	}
 
+	/* Names the configuration's amendment for the log. */
+	mode_name = mode_names[0];
+	if (link != NULL && link->mode < sizeof(mode_names) / sizeof(mode_names[0]))
+		mode_name = mode_names[link->mode];
+	else if (link == NULL)
+		mode_name = mode_names[1];
+
 	/* Logs what was offered. */
-	kern_logf("intel-wifi: firmware rate configuration sent "
-		  "rates=%03x chains=%x width=20\n",
-		  (unsigned)rates, (unsigned)chains);
+	kern_logf("intel-wifi: firmware rate configuration sent mode=%s "
+		  "rates=%03x chains=%x width-code=%u\n",
+		  mode_name, (unsigned)config.legacy_rates,
+		  (unsigned)config.chains, (unsigned)config.max_width);
+}
+
+/*
+ * Registers the radio's HT and VHT capabilities with the station, once,
+ * while it is still down.
+ *
+ * Only a second-generation image whose firmware chooses the rate and a
+ * controller with its data ring offer them.  Receive block-ack sessions,
+ * the firmware's reorder word and transmit completion tracking are not
+ * offered yet.  A failure leaves the station without them: it associates
+ * as before, with legacy rates.
+ */
+static void
+iwifi_pci_capabilities_register(
+	struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_caps_input input;
+	struct wlan_radio_capabilities capabilities;
+	int result;
+
+	/* Nothing to do once registered, or without a station. */
+	if (controller->capabilities_registered || controller->station == NULL)
+		return;
+
+	/* Only the firmware's rate control and the data ring carry HT and VHT. */
+	if (controller->model->boot_flow != INTEL_WIFI_BOOT_UNIFIED_GEN3 ||
+	    !controller->ratefw_enabled ||
+	    !controller->data_ring_allocated) {
+		return;
+	}
+
+	/* Describes the radio from the NVM, the adapter and the firmware. */
+	kern_memset(&input, 0, sizeof(input));
+	input.nvm = &controller->runtime_start.nvm;
+	input.max_width_mhz = IWIFI_MAX_WIDTH_OTHER_MHZ;
+	if (controller->model->family == INTEL_WIFI_FAMILY_AX210)
+		input.max_width_mhz = IWIFI_MAX_WIDTH_AX210_MHZ;
+	input.firmware_rate_control = 1U;
+	kern_memset(&capabilities, 0, sizeof(capabilities));
+	result = drv_intel_wifi_caps_build(&input, &capabilities);
+	if (result != INTEL_WIFI_CAPS_OK) {
+		kern_logf("intel-wifi: radio capabilities not built (%d); "
+			  "legacy rates only\n",
+			  result);
+		return;
+	}
+
+	/* Receive block-ack sessions are not set up yet: declines them. */
+	capabilities.flags &= ~(WLAN_RADIO_CAP_RX_BA |
+				WLAN_RADIO_CAP_REORDER_FIRMWARE);
+	capabilities.rx_ba_window_max = 0U;
+
+	/* Hands the description to the station. */
+	result = wlan_station_capabilities_set(controller->station,
+					       &capabilities);
+	if (result != 0) {
+		kern_logf("intel-wifi: radio capabilities not registered "
+			  "(%d); legacy rates only\n",
+			  result);
+		return;
+	}
+
+	/* Succeeded: the next connections may agree HT and VHT links. */
+	controller->capabilities_registered = 1U;
+	kern_logf("intel-wifi: radio capabilities registered ht=%x vht=%x "
+		  "width=%u\n",
+		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].ht_capability_info,
+		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].vht_capability_info,
+		  (unsigned)input.max_width_mhz);
+}
+
+/*
+ * Reports the link the current connection agreed, or NULL when it agreed
+ * none.
+ */
+static const struct wlan_link_capabilities *
+iwifi_pci_link(
+	const struct iwifi_pci_controller *controller)
+{
+	/* A link of another connection, or none, is not the current one. */
+	if (controller->link_generation == 0U ||
+	    controller->link_generation != controller->connection_generation) {
+		return NULL;
+	}
+
+	/* Reports the link. */
+	return &controller->link;
+}
+
+/*
+ * Narrows a 5 GHz link to the widest width its primary channel may be used
+ * at, moving the centre to the narrower block that holds the primary
+ * channel.  *regulatory_code reports that widest width's code.
+ */
+static void
+iwifi_pci_link_narrow(
+	const struct iwifi_pci_controller *controller,
+	struct wlan_link_capabilities *link,
+	unsigned *regulatory_code)
+{
+	const struct intel_wifi_protocol_nvm *nvm;
+	uint32_t word;
+	size_t index;
+	unsigned allowed;
+	int found;
+
+	/* Finds the primary channel's word among the 5 GHz channels. */
+	nvm = &controller->runtime_start.nvm;
+	word = 0U;
+	found = 0;
+	for (index = 0U; index < nvm->channel_5ghz_count; index++) {
+		if (nvm->channel_5ghz[index].number == link->primary_channel) {
+			word = controller->regulatory_5ghz[index];
+			found = 1;
+			break;
+		}
+	}
+
+	/* Works out the widest width the word allows. */
+	allowed = WLAN_LINK_WIDTH_20;
+	if (found && (word & IWIFI_CHANNEL_WIDTH_40) != 0U) {
+		allowed = WLAN_LINK_WIDTH_40;
+		if ((word & IWIFI_CHANNEL_WIDTH_80) != 0U) {
+			allowed = WLAN_LINK_WIDTH_80;
+			if ((word & IWIFI_CHANNEL_WIDTH_160) != 0U)
+				allowed = WLAN_LINK_WIDTH_160;
+		}
+	}
+	*regulatory_code = allowed;
+
+	/*
+	 * Halves the channel until it is allowed: the centre moves by a
+	 * quarter of the old width, toward the primary channel (channel
+	 * numbers are 5 MHz apart).
+	 */
+	while (link->width_code > allowed) {
+		if (link->width_code == WLAN_LINK_WIDTH_40) {
+			link->center_channel = link->primary_channel;
+		} else if (link->primary_channel < link->center_channel) {
+			link->center_channel = (uint8_t)(link->center_channel -
+				(2U << (link->width_code - 1U)));
+		} else {
+			link->center_channel = (uint8_t)(link->center_channel +
+				(2U << (link->width_code - 1U)));
+		}
+		link->width_code--;
+	}
+
+	/* The short guard interval of a width no longer used goes with it. */
+	if (link->width_code < WLAN_LINK_WIDTH_160)
+		link->flags &= ~WLAN_LINK_SGI_160;
+	if (link->width_code < WLAN_LINK_WIDTH_80)
+		link->flags &= ~WLAN_LINK_SGI_80;
+	if (link->width_code < WLAN_LINK_WIDTH_40)
+		link->flags &= ~WLAN_LINK_SGI_40;
+}
+
+/*
+ * Takes over the link the association agreed: right before the
+ * association is set up, the common layer hands it over; the driver
+ * narrows it to the regulatory width and keeps it for the connection.
+ */
+static int
+iwifi_radio_link_capabilities_set(
+	void *context,
+	uint64_t generation,
+	const struct wlan_link_capabilities *link,
+	uint64_t deadline)
+{
+	static const char *const mode_names[] = {
+		"?", "legacy", "HT", "VHT", "HE"
+	};
+	static const unsigned width_mhz[] = { 20U, 40U, 80U, 160U };
+	struct iwifi_pci_controller *controller;
+	struct wlan_link_capabilities narrowed;
+	const char *mode_name;
+	unsigned regulatory_code;
+	int result;
+
+	(void)deadline;
+
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	/* Refuses an unset generation, a missing link and codes out of range. */
+	if (generation == 0U ||
+	    link == NULL ||
+	    link->mode < WLAN_LINK_LEGACY ||
+	    link->mode > WLAN_LINK_HE ||
+	    link->width_code > WLAN_LINK_WIDTH_160) {
+		return EINVAL;
+	}
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Refuses a stopped runtime, another connection and a radio without links. */
+	result = 0;
+	if (!controller->runtime_active ||
+	    controller->close_pending ||
+	    controller->recovery_pending ||
+	    controller->recovery_running ||
+	    !controller->selected_bss_valid) {
+		result = ENETDOWN;
+	} else if (controller->connection_generation != generation) {
+		result = ESTALE;
+	} else if (!controller->capabilities_registered) {
+		result = EOPNOTSUPP;
+	}
+
+	/* Keeps the link narrowed to the regulatory width. */
+	if (result == 0) {
+		narrowed = *link;
+		regulatory_code = WLAN_LINK_WIDTH_20;
+		if (controller->selected_metadata.channel > 14U) {
+			iwifi_pci_link_narrow(controller, &narrowed,
+					      &regulatory_code);
+		}
+		controller->link = narrowed;
+		controller->link_generation = generation;
+		controller->ratefw_widened = 0U;
+
+		/* Logs the link, without the network's name. */
+		mode_name = mode_names[narrowed.mode];
+		kern_logf("intel-wifi: %s link mode=%s width=%u nss=%u "
+			  "primary=%u center=%u qos=%u sgi=%02x ampdu-exp=%u "
+			  "density=%u (regulatory width=%u)\n",
+			  controller->net_device->name, mode_name,
+			  width_mhz[narrowed.width_code],
+			  (unsigned)narrowed.tx_nss,
+			  (unsigned)narrowed.primary_channel,
+			  (unsigned)narrowed.center_channel,
+			  (unsigned)((narrowed.flags & WLAN_LINK_QOS) != 0U),
+			  (unsigned)((narrowed.flags >> 4) & 0x0fU),
+			  (unsigned)narrowed.ampdu_exponent,
+			  (unsigned)narrowed.mpdu_density_code,
+			  width_mhz[regulatory_code]);
+	}
+
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports the failure. */
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the association stage uses the link. */
+	return 0;
+}
+
+/*
+ * Describes the current connection's link for the association stage: the
+ * channel's width and primary position, QoS and its EDCA, HT protection,
+ * MIMO, the A-MPDU limits and, on a QoS link, the data queue's addresses.
+ * Leaves *assoc_link zero when the connection agreed no link.
+ */
+static int
+iwifi_pci_link_update(
+	struct iwifi_pci_controller *controller,
+	struct intel_wifi_assoc_link *assoc_link)
+{
+	const struct wlan_link_capabilities *link;
+	const struct wlan_link_edca *edca;
+	struct intel_wifi_assoc_edca *entry;
+	unsigned category;
+	int offset;
+	int result;
+
+	/* A connection without a link adds nothing. */
+	kern_memset(assoc_link, 0, sizeof(*assoc_link));
+	link = iwifi_pci_link(controller);
+	if (link == NULL)
+		return 0;
+
+	/*
+	 * Describes the width and the primary channel's position: its
+	 * distance from the centre in 20 MHz channels (4 channel numbers),
+	 * 0-3 below the centre and 4-7 above it.
+	 */
+	assoc_link->valid = 1U;
+	assoc_link->width_code = link->width_code;
+	if (link->width_code != WLAN_LINK_WIDTH_20) {
+		offset = (int)link->primary_channel - (int)link->center_channel;
+		if (offset < 0) {
+			assoc_link->position = (uint8_t)((-offset - 2) / 4);
+		} else {
+			assoc_link->position = (uint8_t)(4 + (offset - 2) / 4);
+		}
+	}
+
+	/*
+	 * Asks for HT protection as the access point's HT protection mode
+	 * does: for non-member and non-HT mixed protection always, for 20 MHz
+	 * protection when the link is wider than 20 MHz.
+	 *
+	 * Procedure referenced: Linux 7.2
+	 * drivers/net/wireless/intel/iwlwifi/mvm/mac-ctxt.c
+	 * (iwl_mvm_set_fw_protection_flags).
+	 */
+	if (link->mode >= WLAN_LINK_HT) {
+		assoc_link->ht = 1U;
+		if (link->ht_protection == 1U || link->ht_protection == 3U)
+			assoc_link->protection = 1U;
+		if (link->ht_protection == 2U &&
+		    link->width_code != WLAN_LINK_WIDTH_20) {
+			assoc_link->protection = 1U;
+		}
+
+		/*
+		 * The access point receives two streams, and its A-MPDU
+		 * limits in the codes of the station command (exponents
+		 * above 7 are beyond its fields).
+		 *
+		 * Procedure referenced: Linux 7.2
+		 * drivers/net/wireless/intel/iwlwifi/mvm/mld-sta.c
+		 * (iwl_mvm_mld_cfg_sta) and mvm/sta.c
+		 * (iwl_mvm_get_sta_ampdu_dens).
+		 */
+		if (link->tx_nss > 1U)
+			assoc_link->mimo = 1U;
+		assoc_link->ampdu_spacing = (uint8_t)(link->mpdu_density_code & 7U);
+		assoc_link->ampdu_exponent = link->ampdu_exponent;
+		if (assoc_link->ampdu_exponent > 7U)
+			assoc_link->ampdu_exponent = 7U;
+	}
+
+	/* A link without QoS needs no EDCA and no data queue. */
+	if ((link->flags & WLAN_LINK_QOS) == 0U)
+		return 0;
+
+	/* Refuses a QoS link without the ring its data needs. */
+	if (!controller->data_ring_allocated)
+		return EIO;
+
+	/*
+	 * Copies the access point's EDCA; a category the commands cannot
+	 * carry (a reversed window, values out of range) keeps the default.
+	 */
+	assoc_link->qos = 1U;
+	for (category = 0U; category < INTEL_WIFI_ASSOC_EDCA_COUNT; category++) {
+		edca = &link->edca[category];
+		entry = &assoc_link->edca[category];
+		if (edca->ecw_min > 15U ||
+		    edca->ecw_max > 15U ||
+		    edca->ecw_min > edca->ecw_max ||
+		    edca->aifsn > 15U ||
+		    edca->txop_32us > 2047U) {
+			*entry = controller->association.profile.edca[category];
+			continue;
+		}
+		entry->aifsn = edca->aifsn;
+		entry->ecw_min = edca->ecw_min;
+		entry->ecw_max = edca->ecw_max;
+		entry->txop_32us = edca->txop_32us;
+	}
+
+	/* Builds the data queue's command, whose addresses the stage sends. */
+	result = drv_intel_wifi_tx_ring_queue_add_build(
+		&controller->data_ring, IWIFI_PEER_SLOT, IWIFI_DATA_TID,
+		&controller->data_queue_config);
+	if (result != INTEL_WIFI_TX_RING_OK) {
+		result = iwifi_pci_tx_ring_result_errno(result);
+		return result;
+	}
+	assoc_link->data_queue = 1U;
+	assoc_link->data_queue_byte_count_address =
+		controller->data_queue_config.byte_count_address;
+	assoc_link->data_queue_descriptor_address =
+		controller->data_queue_config.tfd_address;
+
+	/* Succeeded: the association stage carries the link. */
+	return 0;
 }
 
 /*
@@ -6032,8 +6598,14 @@ iwifi_pci_ratefw_notice(
 		return;
 	if (notice.station != INTEL_WIFI_ASSOC_PEER_SLOT)
 		return;
-	if (notice.rate_word == controller->ratefw_logged_word)
+	/*
+	 * A word that differs from the logged one only in its antennas is not
+	 * a new rate: the firmware alternates the antenna of one stream.
+	 */
+	if ((notice.rate_word & ~IWIFI_RATE_WORD_ANTENNAS) ==
+	    (controller->ratefw_logged_word & ~IWIFI_RATE_WORD_ANTENNAS)) {
 		return;
+	}
 
 	/* Logs at most one change a second. */
 	now_ticks = clock_ticks();
@@ -6169,6 +6741,33 @@ iwifi_pci_assoc_exchange(
 			return INTEL_WIFI_ASSOC_INVALID;
 	}
 
+	/* A data queue addition must be the one the data ring builds. */
+	if (command->step == INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE) {
+		/* Refuses an addition without the data ring. */
+		if (!controller->data_ring_allocated)
+			return INTEL_WIFI_ASSOC_INVALID;
+
+		/* Builds the data ring's queue command. */
+		result = drv_intel_wifi_tx_ring_queue_add_build(
+			&controller->data_ring, IWIFI_PEER_SLOT, IWIFI_DATA_TID,
+			&controller->data_queue_config);
+		if (result != INTEL_WIFI_TX_RING_OK)
+			return INTEL_WIFI_ASSOC_INVALID;
+
+		/* Refuses a command of another length. */
+		if (command->payload_length !=
+		    sizeof(controller->data_queue_config.command)) {
+			return INTEL_WIFI_ASSOC_INVALID;
+		}
+
+		/* Refuses other command bytes. */
+		same = kern_memcmp(command->payload,
+				   controller->data_queue_config.command,
+				   sizeof(controller->data_queue_config.command));
+		if (same != 0)
+			return INTEL_WIFI_ASSOC_INVALID;
+	}
+
 	/*
 	 * Describes the command; a wide header carries the wire version, a
 	 * narrow one the layout version.
@@ -6273,6 +6872,40 @@ iwifi_pci_assoc_exchange(
 		result = drv_intel_wifi_tx_path_reset(&controller->tx_path, 1);
 		if (result != INTEL_WIFI_TX_RING_OK)
 			return INTEL_WIFI_ASSOC_IO;
+	} else if (command->step == INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE) {
+		/* Enables the data ring on the queue the answer names. */
+		result = drv_intel_wifi_tx_ring_queue_add_complete(
+			&controller->data_ring, &controller->data_queue_config,
+			controller->hardware_epoch,
+			controller->connection_generation, &message, &pending);
+		if (result != INTEL_WIFI_TX_RING_OK) {
+			kern_logf("intel-wifi: data queue add response rejected "
+				  "result=%d length=%u\n",
+				  result, (unsigned)response_length);
+			return INTEL_WIFI_ASSOC_FIRMWARE;
+		}
+
+		/* Logs the queue the QoS data goes on. */
+		kern_logf("intel-wifi: data queue %u of TID 0 set up\n",
+			  (unsigned)controller->data_ring.queue);
+	} else if (command->step == INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE) {
+		/*
+		 * The firmware removed the queue: the ring's frames are
+		 * dropped and the ring is set back.  A failed reset is an
+		 * I/O failure.
+		 */
+		if (controller->data_ring.pending_count != 0U) {
+			kern_logf("intel-wifi: data queue removed, %u frames "
+				  "dropped\n",
+				  (unsigned)controller->data_ring.pending_count);
+		}
+
+		/* Sets the ring back and forgets its reporting flags. */
+		result = drv_intel_wifi_tx_ring_reset(&controller->data_ring, 1);
+		if (result != INTEL_WIFI_TX_RING_OK)
+			return INTEL_WIFI_ASSOC_IO;
+		iwifi_pci_scrub(controller->data_report_completion,
+				sizeof(controller->data_report_completion));
 	}
 
 	/* Succeeded: *reply holds the answer. */
@@ -6682,6 +7315,11 @@ iwifi_pci_connection_clear(
 	controller->ratefw_generation = 0U;
 	controller->ratefw_logged_word = 0U;
 	controller->ratefw_log_ticks = 0U;
+	controller->ratefw_widened = 0U;
+
+	/* Forgets the connection's link. */
+	controller->link_generation = 0U;
+	iwifi_pci_scrub(&controller->link, sizeof(controller->link));
 
 	/* Clears the connection's state, its session and its keys. */
 	controller->connection_generation = 0U;
@@ -6716,6 +7354,10 @@ iwifi_pci_connection_clear(
 			sizeof(controller->tx_queue_config));
 	iwifi_pci_scrub(controller->tx_report_completion,
 			sizeof(controller->tx_report_completion));
+	iwifi_pci_scrub(&controller->data_queue_config,
+			sizeof(controller->data_queue_config));
+	iwifi_pci_scrub(controller->data_report_completion,
+			sizeof(controller->data_report_completion));
 }
 
 /* Performs the association state machine's finite reverse-order teardown. */
@@ -6725,6 +7367,7 @@ iwifi_pci_assoc_rollback(
 	uint64_t generation)
 {
 	uint64_t now;
+	int idle;
 	int result;
 
 	/* Refuses a missing controller. */
@@ -6787,6 +7430,11 @@ iwifi_pci_assoc_rollback(
 	    drv_intel_wifi_tx_path_pending_count(&controller->tx_path) != 0U) {
 		return EIO;
 	}
+
+	/* Refuses a data ring that still runs or holds frames. */
+	idle = iwifi_pci_data_ring_idle(controller);
+	if (!idle)
+		return EIO;
 
 	/* Succeeded: forgets the connection. */
 	iwifi_pci_connection_clear(controller);
@@ -7432,15 +8080,22 @@ iwifi_pci_key_fail_closed(
 	return EIO;
 }
 
-/* Queues one frame on the transmit ring under the caller's deadline. */
+/*
+ * Queues one frame on a transmit ring under the caller's deadline: the
+ * data ring of TID 0 for ring_index IWIFI_RING_DATA, else the ring of the
+ * device's transmit path.
+ */
 static int
 iwifi_pci_tx_submit(
 	struct iwifi_pci_controller *controller,
 	const struct intel_wifi_tx_request *request,
 	uint64_t deadline_ticks,
-	int report_completion)
+	int report_completion,
+	unsigned ring_index)
 {
 	struct intel_wifi_tx_ring_handle handle;
+	uint8_t *reports;
+	uint64_t *progress;
 	uint64_t deadline_us;
 	uint64_t now_us;
 	uint64_t timeout_us;
@@ -7452,8 +8107,16 @@ iwifi_pci_tx_submit(
 	if (controller == NULL ||
 	    request == NULL ||
 	    (report_completion != 0 && report_completion != 1) ||
+	    ring_index >= IWIFI_RING_COUNT ||
 	    !controller->tx_ring_allocated) {
 		return EINVAL;
+	}
+
+	/* Refuses the data ring while no QoS link has its queue set up. */
+	if (ring_index == IWIFI_RING_DATA &&
+	    (!controller->data_ring_allocated ||
+	     !controller->data_ring.enabled)) {
+		return ENETDOWN;
 	}
 
 	/* Converts the deadline into a timeout. */
@@ -7471,24 +8134,37 @@ iwifi_pci_tx_submit(
 	kern_memset(&handle, 0, sizeof(handle));
 
 	/*
-	 * The caller's deadline only bounds the acceptance of the frame.  The
+	 * The caller's deadline only bounds the acceptance of the frame.  A
 	 * second-generation ring is watched from its last progress instead: a
 	 * frame keeps the watchdog time, which runs out only after the ring
-	 * has stood still that long (iwifi_pci_tx_timeout_check), and a frame
-	 * queued on an empty ring is the ring's progress.
+	 * has stood still that long (iwifi_pci_ring_timeout_check), and a
+	 * frame queued on an empty ring is the ring's progress.
 	 */
 	ring_was_empty = 0;
 	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
 		timeout_us = IWIFI_TX_QUEUE_WATCHDOG_US;
-		pending = drv_intel_wifi_tx_path_pending_count(
-			&controller->tx_path);
+		if (ring_index == IWIFI_RING_DATA) {
+			pending = controller->data_ring.pending_count;
+		} else {
+			pending = drv_intel_wifi_tx_path_pending_count(
+				&controller->tx_path);
+		}
 		if (pending == 0U)
 			ring_was_empty = 1;
 	}
 
-	/* Queues the frame; a failure that poisons the ring starts recovery. */
-	result = drv_intel_wifi_tx_path_submit(&controller->tx_path, request,
-						now_us, timeout_us, &handle);
+	/* Queues the frame on the ring. */
+	if (ring_index == IWIFI_RING_DATA) {
+		result = drv_intel_wifi_tx_ring_submit(&controller->data_ring,
+						       request, now_us,
+						       timeout_us, &handle);
+	} else {
+		result = drv_intel_wifi_tx_path_submit(&controller->tx_path,
+						       request, now_us,
+						       timeout_us, &handle);
+	}
+
+	/* A failure that poisons the ring starts recovery. */
 	if (result != INTEL_WIFI_TX_RING_OK) {
 		/* Starts recovery for a ring that needs a reset. */
 		if (result == INTEL_WIFI_TX_RING_KICK_FAILED ||
@@ -7503,72 +8179,94 @@ iwifi_pci_tx_submit(
 	}
 
 	/* Starts the watchdog of a ring that was empty. */
+	progress = iwifi_pci_ring_progress(controller, ring_index);
 	if (ring_was_empty)
-		controller->tx_progress_us = now_us;
+		*progress = now_us;
 
-	/* Succeeded: records whether the completion is reported. */
+	/* Records whether the frame's completion is reported. */
+	reports = iwifi_pci_ring_reports(controller, ring_index);
 	if (report_completion != 0)
-		controller->tx_report_completion[handle.index] = 1U;
+		reports[handle.index] = 1U;
 	else
-		controller->tx_report_completion[handle.index] = 0U;
+		reports[handle.index] = 0U;
+
+	/* Succeeded: the frame is queued. */
 	return 0;
 }
 
-/* Retires an exact TX response before publishing its common completion. */
-static int
-iwifi_pci_tx_dispatch(
+/* Reports where a ring keeps whether each slot's completion is reported. */
+static uint8_t *
+iwifi_pci_ring_reports(
 	struct iwifi_pci_controller *controller,
-	const struct intel_wifi_protocol_message *message)
+	unsigned ring_index)
 {
-	struct intel_wifi_tx_ring_retired retired;
-	struct intel_wifi_protocol_message tx_message;
+	/* The data ring keeps its own flags. */
+	if (ring_index == IWIFI_RING_DATA)
+		return controller->data_report_completion;
+
+	/* The ring of the transmit path. */
+	return controller->tx_report_completion;
+}
+
+/* Reports where a ring keeps the time it last advanced. */
+static uint64_t *
+iwifi_pci_ring_progress(
+	struct iwifi_pci_controller *controller,
+	unsigned ring_index)
+{
+	/* The data ring keeps its own time. */
+	if (ring_index == IWIFI_RING_DATA)
+		return &controller->data_progress_us;
+
+	/* The ring of the transmit path. */
+	return &controller->tx_progress_us;
+}
+
+/*
+ * Reports whether the data ring holds no frame and runs no firmware queue:
+ * 1 when it is idle (or does not exist), 0 when not.
+ */
+static int
+iwifi_pci_data_ring_idle(
+	const struct iwifi_pci_controller *controller)
+{
+	/* A controller without the ring has nothing in it. */
+	if (!controller->data_ring_allocated)
+		return 1;
+
+	/* A ring the firmware still runs, or that holds frames, is busy. */
+	if (controller->data_ring.enabled ||
+	    controller->data_ring.pending_count != 0U) {
+		return 0;
+	}
+
+	/* The ring is idle. */
+	return 1;
+}
+
+/*
+ * Reports one retired frame of a ring to the common layer when its
+ * completion was asked for: acknowledged for a sent frame, EIO for one the
+ * firmware could not send (result INTEL_WIFI_TX_RING_TX_FAILED).
+ */
+static int
+iwifi_pci_tx_report(
+	struct iwifi_pci_controller *controller,
+	unsigned ring_index,
+	const struct intel_wifi_tx_ring_retired *retired,
+	int result)
+{
 	struct wlan_station *station;
-	uint64_t now_us;
+	uint8_t *reports;
 	unsigned report_completion;
 	int acknowledged;
 	int status;
-	int clock_result;
 	int report_result;
-	int result;
-
-	/* Refuses missing arguments. */
-	if (controller == NULL || message == NULL)
-		return EINVAL;
-
-	/* Nothing to retire without a ring. */
-	if (!controller->tx_ring_allocated)
-		return 0;
-	kern_memset(&retired, 0, sizeof(retired));
-	tx_message = *message;
-	tx_message.queue &= 0x7fU;
-
-	/* Ignores a repeated, stale or early response. */
-	result = drv_intel_wifi_tx_path_complete(&controller->tx_path,
-						  &tx_message, &retired);
-	if (result == INTEL_WIFI_TX_RING_DUPLICATE ||
-	    result == INTEL_WIFI_TX_RING_STALE ||
-	    result == INTEL_WIFI_TX_RING_NOT_READY) {
-		return 0;
-	}
-
-	/* Refuses any other failure than a failed transmission. */
-	if (result != INTEL_WIFI_TX_RING_OK &&
-	    result != INTEL_WIFI_TX_RING_TX_FAILED) {
-		return EIO;
-	}
-
-	/*
-	 * A retired frame is the ring's progress; a clock that cannot be read
-	 * leaves the watchdog where it was.
-	 */
-	clock_result = iwifi_pci_clock_us(controller, &now_us);
-	if (clock_result == 0)
-		controller->tx_progress_us = now_us;
 
 	/* Takes the frame's reporting flag. */
-	report_completion =
-		controller->tx_report_completion[retired.handle.index];
-	controller->tx_report_completion[retired.handle.index] = 0U;
+	reports = iwifi_pci_ring_reports(controller, ring_index);
+	report_completion = reports[retired->handle.index];
+	reports[retired->handle.index] = 0U;
 	station = NULL;
 
 	/* A frame without reporting is retired. */
@@ -7579,10 +8277,10 @@ iwifi_pci_tx_dispatch(
 	if (result == INTEL_WIFI_TX_RING_TX_FAILED) {
 		kern_logf("intel-wifi: TX failed generation=%u cookie=%u "
 			   "acknowledged=%u failure=%u/%u\n",
-			   (unsigned)retired.handle.connection_generation,
-			   (unsigned)retired.handle.cookie,
-			   retired.acknowledged, retired.rts_retries,
-			   retired.frame_retries);
+			   (unsigned)retired->handle.connection_generation,
+			   (unsigned)retired->handle.cookie,
+			   retired->acknowledged, retired->rts_retries,
+			   retired->frame_retries);
 	}
 
 	/* A station that is gone takes no report. */
@@ -7610,8 +8308,8 @@ iwifi_pci_tx_dispatch(
 
 	/* Reports the completion. */
 	report_result = wlan_station_report_tx_complete(
-		station, retired.handle.connection_generation,
-		retired.handle.cookie, acknowledged, status);
+		station, retired->handle.connection_generation,
+		retired->handle.cookie, acknowledged, status);
 	mutex_lock(&controller->lifecycle_lock);
 
 	iwifi_pci_operation_leave_locked(controller);
@@ -7627,14 +8325,316 @@ iwifi_pci_tx_dispatch(
 	return 0;
 }
 
-/* Fails one uncertain oldest TX and resets the complete hardware epoch. */
+/*
+ * Retires every frame of a second-generation ring before a queue position,
+ * as sent, and reports them; *count says how many.  A position that names
+ * no frame in flight retires nothing.
+ */
+static int
+iwifi_pci_ring_retire_before(
+	struct iwifi_pci_controller *controller,
+	unsigned ring_index,
+	uint8_t index,
+	unsigned *count)
+{
+	struct intel_wifi_tx_ring_retired retired;
+	struct intel_wifi_frame_ring *ring;
+	uint64_t now_us;
+	unsigned retired_count;
+	int clock_result;
+	int result;
+
+	/* Takes the ring. */
+	if (ring_index == IWIFI_RING_DATA)
+		ring = &controller->data_ring;
+	else
+		ring = &controller->frame_ring;
+	retired_count = 0U;
+	*count = 0U;
+
+	/*
+	 * Retires the frames one at a time, oldest first, until the position;
+	 * a ring holds at most INTEL_WIFI_TX_RING_INFLIGHT_LIMIT of them.
+	 */
+	for (;;) {
+		/* Retires the oldest frame when it lies before the position. */
+		kern_memset(&retired, 0, sizeof(retired));
+		result = drv_intel_wifi_tx_ring_retire_before(ring, index,
+							      &retired);
+		if (result != INTEL_WIFI_TX_RING_OK)
+			break;
+		retired_count++;
+
+		/* Reports it; a failed report fails the dispatch. */
+		result = iwifi_pci_tx_report(controller, ring_index, &retired,
+					     INTEL_WIFI_TX_RING_OK);
+		if (result != 0) {
+			*count = retired_count;
+			return result;
+		}
+
+		/* Stops a loop the ring's limit cannot explain. */
+		if (retired_count > INTEL_WIFI_TX_RING_INFLIGHT_LIMIT)
+			return EIO;
+	}
+
+	/* A retired frame is the ring's progress. */
+	if (retired_count != 0U) {
+		clock_result = iwifi_pci_clock_us(controller, &now_us);
+		if (clock_result == 0)
+			*iwifi_pci_ring_progress(controller, ring_index) = now_us;
+	}
+	*count = retired_count;
+
+	/* Nothing before the position, or a position not in flight, is no failure. */
+	if (result == INTEL_WIFI_TX_RING_PENDING ||
+	    result == INTEL_WIFI_TX_RING_STALE ||
+	    result == INTEL_WIFI_TX_RING_NOT_READY) {
+		return 0;
+	}
+
+	/* Refuses any other outcome of the ring. */
+	return EIO;
+}
+
+/*
+ * Retires an exact TX response before publishing its common completion.
+ *
+ * On a second-generation device the response's queue picks the ring.  A
+ * response for a frame after the ring's oldest one also retires the frames
+ * before it, which the firmware sent in an aggregate whose block-ack notice
+ * has not been seen.
+ */
+static int
+iwifi_pci_tx_dispatch(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_protocol_message *message)
+{
+	struct intel_wifi_tx_ring_retired retired;
+	struct intel_wifi_protocol_message tx_message;
+	uint64_t now_us;
+	uint16_t response_queue;
+	unsigned ring_index;
+	unsigned count;
+	int clock_result;
+	int result;
+
+	/* Refuses missing arguments. */
+	if (controller == NULL || message == NULL)
+		return EINVAL;
+
+	/* Nothing to retire without a ring. */
+	if (!controller->tx_ring_allocated)
+		return 0;
+	kern_memset(&retired, 0, sizeof(retired));
+	tx_message = *message;
+	tx_message.queue &= 0x7fU;
+
+	/*
+	 * Picks the ring by the queue the response names (the 16-bit word at
+	 * byte 36 of the transmit response, intel-wifi-tx.c).
+	 */
+	ring_index = IWIFI_RING_MANAGEMENT;
+	if (controller->data_ring_allocated &&
+	    controller->data_ring.enabled &&
+	    message->payload != NULL &&
+	    message->payload_length >= 38U) {
+		response_queue = (uint16_t)((uint16_t)message->payload[36U] |
+					    ((uint16_t)message->payload[37U] << 8));
+		if (response_queue == controller->data_ring.queue)
+			ring_index = IWIFI_RING_DATA;
+	}
+
+	/* Retires the frame the response names. */
+	if (ring_index == IWIFI_RING_DATA) {
+		result = drv_intel_wifi_tx_ring_complete(&controller->data_ring,
+							 &tx_message, &retired);
+	} else {
+		result = drv_intel_wifi_tx_path_complete(&controller->tx_path,
+							 &tx_message, &retired);
+	}
+
+	/*
+	 * A second-generation response past the oldest frame retires the
+	 * frames before it, then the frame itself.
+	 */
+	if (result == INTEL_WIFI_TX_RING_OUT_OF_ORDER &&
+	    controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
+		/* Retires the frames before the response's slot. */
+		result = iwifi_pci_ring_retire_before(controller, ring_index,
+						      tx_message.index, &count);
+		if (result != 0)
+			return result;
+
+		/* Retires the frame of the response. */
+		kern_memset(&retired, 0, sizeof(retired));
+		if (ring_index == IWIFI_RING_DATA) {
+			result = drv_intel_wifi_tx_ring_complete(
+				&controller->data_ring, &tx_message, &retired);
+		} else {
+			result = drv_intel_wifi_tx_path_complete(
+				&controller->tx_path, &tx_message, &retired);
+		}
+	}
+
+	/* Ignores a repeated, stale or early response. */
+	if (result == INTEL_WIFI_TX_RING_DUPLICATE ||
+	    result == INTEL_WIFI_TX_RING_STALE ||
+	    result == INTEL_WIFI_TX_RING_NOT_READY) {
+		return 0;
+	}
+
+	/* Refuses any other failure than a failed transmission. */
+	if (result != INTEL_WIFI_TX_RING_OK &&
+	    result != INTEL_WIFI_TX_RING_TX_FAILED) {
+		return EIO;
+	}
+
+	/*
+	 * A retired frame is the ring's progress; a clock that cannot be read
+	 * leaves the watchdog where it was.
+	 */
+	clock_result = iwifi_pci_clock_us(controller, &now_us);
+	if (clock_result == 0)
+		*iwifi_pci_ring_progress(controller, ring_index) = now_us;
+
+	/* Reports the frame. */
+	result = iwifi_pci_tx_report(controller, ring_index, &retired, result);
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the completion is reported. */
+	return 0;
+}
+
+/*
+ * Retires the frames a block-ack notice of the firmware names.
+ *
+ * The firmware sends the frames of TID 0 in aggregates on its own, and
+ * those frames get no TX response: the notice names, for each queue it
+ * concerns, the position before which every frame is done.  Each frame is
+ * reported as sent; the firmware kept its retries.  A notice that does not
+ * decode, or that names a queue of no ring of the connection, is dropped
+ * and logged at most once a second; the ring then advances with the next
+ * response or notice, or its watchdog.
+ */
+static int
+iwifi_pci_blockack_dispatch(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_protocol_message *message)
+{
+	struct intel_wifi_blockack_retire retire[IWIFI_BLOCKACK_RETIRE_MAX];
+	struct intel_wifi_blockack_notice notice;
+	uint64_t now_ticks;
+	unsigned ring_index;
+	unsigned count;
+	unsigned entry;
+	int known;
+	int decoded;
+	int result;
+
+	/* Nothing to retire without a ring. */
+	if (!controller->tx_ring_allocated)
+		return 0;
+
+	/* Decodes the notice and its queue entries. */
+	kern_memset(&notice, 0, sizeof(notice));
+	kern_memset(retire, 0, sizeof(retire));
+	decoded = drv_intel_wifi_blockack_notice_decode(message, &notice,
+							 retire,
+							 IWIFI_BLOCKACK_RETIRE_MAX);
+
+	/* Retires each entry's ring up to its position. */
+	known = 1;
+	if (decoded == INTEL_WIFI_BLOCKACK_OK) {
+		for (entry = 0U; entry < notice.entry_count; entry++) {
+			/* Picks the ring of the entry's queue. */
+			if (controller->frame_ring.enabled &&
+			    retire[entry].queue == controller->frame_ring.queue) {
+				ring_index = IWIFI_RING_MANAGEMENT;
+			} else if (controller->data_ring_allocated &&
+				   controller->data_ring.enabled &&
+				   retire[entry].queue ==
+					   controller->data_ring.queue) {
+				ring_index = IWIFI_RING_DATA;
+			} else {
+				known = 0;
+				continue;
+			}
+
+			/*
+			 * Retires up to the position, which counts in the
+			 * ring's slots like the firmware's.
+			 */
+			result = iwifi_pci_ring_retire_before(
+				controller, ring_index,
+				(uint8_t)(retire[entry].index &
+					  (INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS - 1U)),
+				&count);
+			if (result != 0)
+				return result;
+		}
+	}
+
+	/* A notice that is understood entirely needs no log. */
+	if (decoded == INTEL_WIFI_BLOCKACK_OK && known)
+		return 0;
+
+	/* Logs a dropped notice or entry at most once a second. */
+	now_ticks = clock_ticks();
+	if (now_ticks >= controller->blockack_log_ticks) {
+		controller->blockack_log_ticks =
+			now_ticks +
+			kern_ms_to_ticks(IWIFI_BLOCKACK_LOG_INTERVAL_MS);
+		kern_logf("intel-wifi: block-ack notice dropped (decode=%d "
+			  "length=%u entries=%u)\n",
+			  decoded, (unsigned)message->payload_length,
+			  (unsigned)notice.entry_count);
+	}
+
+	/* Succeeded: what could be retired is retired. */
+	return 0;
+}
+
+/*
+ * Fails one uncertain oldest TX of any ring and resets the complete
+ * hardware epoch.
+ */
 static int
 iwifi_pci_tx_timeout_check(
 	struct iwifi_pci_controller *controller,
 	uint64_t now_us)
 {
+	unsigned ring_index;
+	int result;
+
+	/* Nothing can time out without a ring. */
+	if (controller == NULL || !controller->tx_ring_allocated)
+		return 0;
+
+	/* Checks the ring of the transmit path, then the data ring. */
+	for (ring_index = 0U; ring_index < IWIFI_RING_COUNT; ring_index++) {
+		result = iwifi_pci_ring_timeout_check(controller, ring_index,
+						      now_us);
+		if (result != 0)
+			return result;
+	}
+
+	/* Succeeded: no ring timed out. */
+	return 0;
+}
+
+/* Fails one uncertain oldest TX of one ring; ETIMEDOUT resets the epoch. */
+static int
+iwifi_pci_ring_timeout_check(
+	struct iwifi_pci_controller *controller,
+	unsigned ring_index,
+	uint64_t now_us)
+{
 	struct intel_wifi_tx_ring_handle handle;
 	struct wlan_station *station;
+	uint8_t *reports;
+	uint64_t progress_us;
 	uint64_t still_us;
 	unsigned report_completion;
 	int watched;
@@ -7642,11 +8642,16 @@ iwifi_pci_tx_timeout_check(
 	int report_result;
 	int result;
 
-	/* Nothing can time out without pending frames. */
-	if (controller == NULL ||
-	    !controller->tx_ring_allocated ||
-	    !drv_intel_wifi_tx_path_enabled(&controller->tx_path) ||
-	    drv_intel_wifi_tx_path_pending_count(&controller->tx_path) == 0U) {
+	/* Nothing can time out on a ring without pending frames. */
+	if (ring_index == IWIFI_RING_DATA) {
+		if (!controller->data_ring_allocated ||
+		    !controller->data_ring.enabled ||
+		    controller->data_ring.pending_count == 0U) {
+			return 0;
+		}
+	} else if (!drv_intel_wifi_tx_path_enabled(&controller->tx_path) ||
+		   drv_intel_wifi_tx_path_pending_count(&controller->tx_path) ==
+			   0U) {
 		return 0;
 	}
 
@@ -7660,9 +8665,10 @@ iwifi_pci_tx_timeout_check(
 	still_us = 0U;
 	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
 		/* A clock behind the last progress has not run the time out. */
-		if (now_us < controller->tx_progress_us)
+		progress_us = *iwifi_pci_ring_progress(controller, ring_index);
+		if (now_us < progress_us)
 			return 0;
-		still_us = now_us - controller->tx_progress_us;
+		still_us = now_us - progress_us;
 		if (still_us < IWIFI_TX_QUEUE_WATCHDOG_US)
 			return 0;
 		watched = 1;
@@ -7670,10 +8676,15 @@ iwifi_pci_tx_timeout_check(
 
 	/* Takes the oldest frame whose time ran out. */
 	kern_memset(&handle, 0, sizeof(handle));
+	if (ring_index == IWIFI_RING_DATA) {
+		result = drv_intel_wifi_tx_ring_timeout_oldest(
+			&controller->data_ring, now_us, &handle);
+	} else {
+		result = drv_intel_wifi_tx_path_timeout_oldest(
+			&controller->tx_path, now_us, &handle);
+	}
 
 	/* The oldest frame is still within its time. */
-	result = drv_intel_wifi_tx_path_timeout_oldest(&controller->tx_path,
-							now_us, &handle);
 	if (result == INTEL_WIFI_TX_RING_PENDING ||
 	    result == INTEL_WIFI_TX_RING_NOT_READY) {
 		return 0;
@@ -7685,8 +8696,8 @@ iwifi_pci_tx_timeout_check(
 
 	/* Logs how long a watched ring stood still. */
 	if (watched) {
-		kern_logf("intel-wifi: TX queue stuck for %u ms\n",
-			  (unsigned)(still_us / 1000U));
+		kern_logf("intel-wifi: TX queue stuck for %u ms ring=%u\n",
+			  (unsigned)(still_us / 1000U), ring_index);
 	}
 
 	/* Logs the timeout and takes the frame's reporting flag. */
@@ -7694,8 +8705,9 @@ iwifi_pci_tx_timeout_check(
 		"intel-wifi: TX completion timeout generation=%u cookie=%u\n",
 		(unsigned)handle.connection_generation,
 		(unsigned)handle.cookie);
-	report_completion = controller->tx_report_completion[handle.index];
-	controller->tx_report_completion[handle.index] = 0U;
+	reports = iwifi_pci_ring_reports(controller, ring_index);
+	report_completion = reports[handle.index];
+	reports[handle.index] = 0U;
 	station = NULL;
 
 	/* Reports the timed-out frame to a station that takes reports. */
@@ -8115,6 +9127,26 @@ iwifi_pci_open_locked(
 			}
 		}
 
+		/*
+		 * Allocates the second-generation ring of TID 0's QoS data.
+		 * Without it the radio offers no HT or VHT link and keeps the
+		 * legacy rates.
+		 */
+		if (error == 0 &&
+		    controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3 &&
+		    !controller->data_ring_allocated) {
+			step_result = drv_intel_wifi_tx_ring_allocate(
+				dma_device, &iwifi_tx_ring_ops, controller,
+				&controller->data_ring);
+			if (step_result == INTEL_WIFI_TX_RING_OK) {
+				controller->data_ring_allocated = 1U;
+			} else {
+				kern_logf("intel-wifi: data ring not allocated "
+					  "(%d); legacy rates only\n",
+					  step_result);
+			}
+		}
+
 		/* Initializes scanning. */
 		if (error == 0) {
 			stage = "scan-init";
@@ -8124,6 +9156,10 @@ iwifi_pci_open_locked(
 		/* Empties the table of commands sent without waiting. */
 		if (error == 0)
 			iwifi_pci_cmdq_epoch_start(controller);
+
+		/* Offers the radio's HT and VHT links while the station is down. */
+		if (error == 0)
+			iwifi_pci_capabilities_register(controller);
 
 		/* Marks the runtime active for the interrupt handler. */
 		if (error == 0) {
@@ -10013,7 +11049,9 @@ iwifi_radio_connect_start(
 			    INTEL_WIFI_ASSOC_PHASE_IDLE &&
 		    !drv_intel_wifi_tx_path_enabled(&controller->tx_path) &&
 		    drv_intel_wifi_tx_path_pending_count(&controller->tx_path) ==
-			    0U) {
+			    0U &&
+		    !controller->data_ring.enabled &&
+		    controller->data_ring.pending_count == 0U) {
 			iwifi_pci_connection_clear(controller);
 		} else {
 			result = iwifi_pci_key_fail_closed(controller, result);
@@ -10184,7 +11222,8 @@ iwifi_radio_management_transmit(
 				controller->next_management_cookie = UINT64_MAX;
 			request.cookie = controller->next_management_cookie--;
 			result = iwifi_pci_tx_submit(controller, &request,
-						     deadline, 0);
+						     deadline, 0,
+						     IWIFI_RING_MANAGEMENT);
 			attempt++;
 		}
 	}
@@ -10273,8 +11312,12 @@ iwifi_radio_association_set(
 			controller->selected_metadata.beacon_arrive_time;
 		update.beacon_timestamp = controller->selected_metadata.beacon_timestamp;
 
+		/* Adds the link the association agreed, when there is one. */
+		result = iwifi_pci_link_update(controller, &update.link);
+
 		/* Runs the stage under the caller's deadline. */
-		result = iwifi_pci_clock_us(controller, &now);
+		if (result == 0)
+			result = iwifi_pci_clock_us(controller, &now);
 		if (result == 0) {
 			/* Begins the stage and drives it. */
 			controller->control_deadline_ticks = deadline;
@@ -10333,9 +11376,12 @@ iwifi_radio_association_set(
 				}
 			}
 
-			/* Lets the firmware choose the rate of the data. */
+			/*
+			 * Lets the firmware choose the rate of the data, at
+			 * 20 MHz until the keys are set.
+			 */
 			if (result == 0 && !legacy)
-				iwifi_pci_ratefw_configure(controller);
+				iwifi_pci_ratefw_configure(controller, 0);
 
 			/* A failure fails the keys closed. */
 			if (result != 0) {
@@ -10410,6 +11456,7 @@ iwifi_radio_frame_transmit(
 {
 	struct iwifi_pci_controller *controller;
 	struct intel_wifi_tx_request tx;
+	unsigned ring_index;
 	int result;
 
 	/* Refuses a missing controller. */
@@ -10517,11 +11564,22 @@ iwifi_radio_frame_transmit(
 				}
 			}
 
-			/* Queues the frame. */
+			/*
+			 * Queues the frame: QoS data on the ring of its TID,
+			 * every other frame on the management ring.  Only TID
+			 * 0 has a queue.
+			 */
+			ring_index = IWIFI_RING_MANAGEMENT;
+			if (result == 0 && request->tid != WLAN_TID_NONE) {
+				if (request->tid == IWIFI_DATA_TID)
+					ring_index = IWIFI_RING_DATA;
+				else
+					result = EINVAL;
+			}
 			if (result == 0) {
 				result = iwifi_pci_tx_submit(
 					controller, &tx,
-					request->deadline_ticks, 1);
+					request->deadline_ticks, 1, ring_index);
 			}
 		}
 
@@ -10956,6 +12014,7 @@ iwifi_radio_keys_activate(
 	uint64_t group_key_generation,
 	uint64_t deadline)
 {
+	const struct wlan_link_capabilities *link;
 	struct iwifi_pci_controller *controller;
 	struct iwifi_pci_staged_key *group;
 	uint64_t old_group[INTEL_WIFI_KEY_INDEX_LIMIT];
@@ -11095,6 +12154,16 @@ iwifi_radio_keys_activate(
 
 		/* Clears the copy of the replaced keys. */
 		iwifi_pci_scrub(old_group, sizeof(old_group));
+
+		/*
+		 * Once the keys are set, the firmware's rate control may use
+		 * the link's full width; it is told once per connection.
+		 */
+		link = iwifi_pci_link(controller);
+		if (result == 0 && link != NULL && !controller->ratefw_widened) {
+			controller->ratefw_widened = 1U;
+			iwifi_pci_ratefw_configure(controller, 1);
+		}
 	}
 
 	mutex_unlock(&controller->lifecycle_lock);

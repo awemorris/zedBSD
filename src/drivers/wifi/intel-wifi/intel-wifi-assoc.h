@@ -62,11 +62,13 @@
  * image lists, and the API 89 check refuses an image that lists any of them
  * differently.
  *
- * - CHANNEL_CONTEXT (0/0x08, v4, 32 bytes) adds or removes the channel the
- *   link runs on: action at byte 4, channel number as a 32-bit word at 8,
- *   band at 12.  The LMAC number at byte 16 stays zero on this
- *   single-band radio.  It is the one association command with the narrow
- *   header.
+ * - CHANNEL_CONTEXT (0/0x08, v4, 32 bytes) adds, widens or removes the
+ *   channel the link runs on: action at byte 4, the primary channel number
+ *   as a 32-bit word at 8, band at 12, width at 13 (0: 20, 1: 40, 2: 80,
+ *   3: 160 MHz) and the primary channel's position at 14 (0-3: the first
+ *   to fourth 20 MHz channel below the centre, 4-7: the first to fourth
+ *   above it).  The LMAC number at byte 16 stays zero on this single-band
+ *   radio.  It is the one association command with the narrow header.
  * - INTERFACE_SETUP (3/0x08, v2, 52 bytes) adds, modifies or removes the
  *   station interface: slot at 0, action at 4, interface kind at 8, own
  *   address at 12, receive filter at 20, the no-ACK flag at 32, associated
@@ -77,19 +79,27 @@
  *   28, ACK rates at 36 and 40, preamble at 44, slot time at 48, QoS at 56,
  *   the four EDCA entries from 60 (8 bytes each), beacon interval at 136 and
  *   DTIM interval at 140.
+ * - LINK_SETUP's protection word at 52 sets bit 1 (HT protection) and bit
+ *   2 (40 MHz protection) together, and its QoS word at 56 sets bit 0 (use
+ *   the EDCA entries) and bit 1 (the link is HT).
  * - PEER_SETUP (3/0x0a, v1, 96 bytes) and PEER_REMOVE (3/0x0c, v1, 4 bytes)
  *   add and remove the access point's station entry: slot at 0, link at 4,
- *   its address at 8 and 16, kind at 24 and association id at 28.
+ *   its address at 8 and 16, kind at 24 and association id at 28.  After
+ *   association PEER_SETUP also carries MIMO at 40 (the access point
+ *   receives two streams), MIMO protection at 44, the minimum A-MPDU start
+ *   spacing at 56 and the maximum A-MPDU length exponent at 60, both in the
+ *   codes of the HT and VHT capabilities.
  * - RECEIVE_CHAINS (5/0x08, v2, 32 bytes) sets the receive chains: the chain
  *   mask shifted left by one, with bits 10 and 12, at byte 4.  Unlike the
  *   other wide commands, the API 89 firmware wants the layout version 2 in
  *   the version byte of the wide header as well; every other command of
  *   this file sends 0 there.
  * - QUEUE_SETUP (5/0x17, v3, 36 bytes; answer v2, 8 bytes) adds or removes
- *   the transmit queue of management traffic (TID 15): operation at 0,
- *   station mask at 4, TID at 8, size code at 16, byte-count table address
- *   at 20 and descriptor ring address at 28.  The answer names the queue
- *   the firmware allocated.
+ *   a transmit queue: the management traffic's (TID 15) and, on a QoS
+ *   link, the data traffic's (TID 0): operation at 0, station mask at 4,
+ *   TID at 8, size code at 16, byte-count table address at 20 and
+ *   descriptor ring address at 28.  The answer names the queue the
+ *   firmware allocated.
  * - TIME_RESERVATION (3/0x05, v2, 24 bytes) asks the firmware to stay on the
  *   channel for the join: interface slot at 0, action at 4, the join
  *   configuration (0) at 8 and the duration at 12, nine beacon intervals.
@@ -114,6 +124,12 @@
  * drivers/net/wireless/intel/iwlwifi/fw/api/time-event.h,
  * drivers/net/wireless/intel/iwlwifi/fw/api/power.h and
  * drivers/net/wireless/intel/iwlwifi/fw/api/mac.h (the numbers and layouts).
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/phy-ctxt.h (the width and
+ * primary position codes of struct iwl_fw_channel_info) and
+ * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
+ * iwl_link_config_cmd's protection and QoS words, enum
+ * iwl_link_ctx_protection_flags, and struct iwl_sta_cfg_cmd_v1).
  */
 #define INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_OPCODE 0x08U
 #define INTEL_WIFI_ASSOC_INTERFACE_SETUP_OPCODE 0x08U
@@ -208,8 +224,11 @@ enum intel_wifi_assoc_phase {
  * disassociation when the association stage marked it associated.
  *
  * Steps 1 to 20 are those of images with the MAC, link and station command
- * set; steps 21 on are those of the older images (intel-wifi-assoc-legacy.h),
- * in the same three parts.
+ * set; steps 21 to 46 are those of the older images
+ * (intel-wifi-assoc-legacy.h), in the same three parts.  Steps 47 to 49
+ * belong to the newer images again and run only for an association that
+ * agreed a link: the channel's widening at the start of the association
+ * stage, the data queue at its end, and that queue's removal.
  */
 enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_NONE = 0,
@@ -258,7 +277,10 @@ enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_REMOVE = 43,
 	INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_REMOVE = 44,
 	INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE = 45,
-	INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE = 46
+	INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE = 46,
+	INTEL_WIFI_ASSOC_STEP_PHY_WIDEN = 47,
+	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE = 48,
+	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE = 49
 };
 
 /* The first and the last step of the older images. */
@@ -326,13 +348,47 @@ struct intel_wifi_assoc_profile {
 	struct intel_wifi_assoc_edca edca[INTEL_WIFI_ASSOC_EDCA_COUNT];
 };
 
-/* What the association stage adds from the access point's answer. */
+/*
+ * What an association that agreed a link with the access point adds to the
+ * newer images' commands.
+ *
+ * valid is 0 when no link was agreed: the association stage then sends the
+ * same commands as before links existed.  width_code and position are the
+ * channel context's width and primary position codes; a width of 20 MHz
+ * leaves the channel as the authentication stage set it.  qos asks for the
+ * EDCA entries of edca (best effort, background, video, voice) and HT
+ * marks an HT or wider link; protection asks for HT protection.  mimo says
+ * the access point receives two streams, and ampdu_spacing and
+ * ampdu_exponent are its A-MPDU limits.  data_queue asks for the queue of
+ * TID 0 at the two addresses, which the QoS data of the link is sent on.
+ */
+struct intel_wifi_assoc_link {
+	uint8_t valid;
+	uint8_t width_code;
+	uint8_t position;
+	uint8_t qos;
+	uint8_t ht;
+	uint8_t protection;
+	uint8_t mimo;
+	uint8_t ampdu_spacing;
+	uint8_t ampdu_exponent;
+	uint8_t data_queue;
+	struct intel_wifi_assoc_edca edca[INTEL_WIFI_ASSOC_EDCA_COUNT];
+	uint64_t data_queue_byte_count_address;
+	uint64_t data_queue_descriptor_address;
+};
+
+/*
+ * What the association stage adds from the access point's answer, and the
+ * link the association agreed (zero when none).
+ */
 struct intel_wifi_assoc_update {
 	uint16_t association_id;
 	uint8_t dtim_period;
 	uint8_t dtim_count;
 	uint32_t beacon_arrive_time;
 	uint64_t beacon_timestamp;
+	struct intel_wifi_assoc_link link;
 };
 
 /*

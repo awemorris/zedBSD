@@ -234,6 +234,12 @@ drv_intel_wifi_tx_ring_complete(
 	struct intel_wifi_tx_ring_retired *retired);
 
 int
+drv_intel_wifi_tx_ring_retire_before(
+	struct intel_wifi_frame_ring *ring,
+	uint8_t index,
+	struct intel_wifi_tx_ring_retired *retired);
+
+int
 drv_intel_wifi_tx_ring_timeout_oldest(
 	struct intel_wifi_frame_ring *ring,
 	uint64_t now,
