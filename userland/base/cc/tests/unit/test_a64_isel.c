@@ -367,13 +367,13 @@ compare_text(
 	}
 }
 
-/* Parses IR text into a fresh module of the arm64 target; the lines end with NULL. */
+/* Parses IR text given as one text into a fresh module of the arm64 target. */
 static void
-fixture_parse(
+fixture_parse_text(
 	struct fixture *fx,
-	const char *const *lines)
+	const char *text,
+	size_t length)
 {
-	struct zc_buf text;
 	int status;
 
 	/* Starts the diagnostics, the module and the arena of the machine function. */
@@ -383,13 +383,25 @@ fixture_parse(
 	ir_module_init(&fx->module, &zc_target_arm64, &fx->diag);
 
 	/* Reads the text. */
-	zc_buf_init(&text);
-	join_lines(&text, lines);
-	status = ir_parse((const char *)text.data, text.length, "case.ir", &fx->module);
-	zc_buf_free(&text);
+	status = ir_parse(text, length, "case.ir", &fx->module);
 	CHECK_I64(status, 0);
 	if (status == 0)
 		fx->parsed = 1;
+}
+
+/* Parses IR text into a fresh module of the arm64 target; the lines end with NULL. */
+static void
+fixture_parse(
+	struct fixture *fx,
+	const char *const *lines)
+{
+	struct zc_buf text;
+
+	/* Joins the lines and reads them. */
+	zc_buf_init(&text);
+	join_lines(&text, lines);
+	fixture_parse_text(fx, (const char *)text.data, text.length);
+	zc_buf_free(&text);
 }
 
 /* Finds the IR function of the given name. */
@@ -2993,6 +3005,303 @@ test_a64_lower_vastart_zero_offsets(void)
 	expect_function("zero offsets", ir, "f", expected);
 }
 
+/* Checks lower stacked floats and pointers: floating-point and long double parameters past v7, and a large aggregate whose pointer is the ninth argument. */
+static void
+test_a64_lower_stacked_floats_and_pointers(void)
+{
+	static const char *const double_ir[] = {
+		"func $f global (f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9) -> f64 {",
+		"b0:",
+		"  ret v9",
+		"}",
+		NULL
+	};
+	static const char *const double_expected[] = {
+		"0: FMOV v0.8, %v0.8",
+		"0: FMOV v1.8, %v1.8",
+		"0: FMOV v2.8, %v2.8",
+		"0: FMOV v3.8, %v3.8",
+		"0: FMOV v4.8, %v4.8",
+		"0: FMOV v5.8, %v5.8",
+		"0: FMOV v6.8, %v6.8",
+		"0: FMOV v7.8, %v7.8",
+		"0: LDR_FP v8.8, [s0+0].8",
+		"0: B b1",
+		"1: FMOV %v0.8, v8.8",
+		"1: RET mask=16",
+		NULL
+	};
+	static const char *const quad_ir[] = {
+		"func $g global (f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f128 v9) -> void {",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const quad_expected[] = {
+		"0: FMOV v0.8, %v0.8",
+		"0: FMOV v1.8, %v1.8",
+		"0: FMOV v2.8, %v2.8",
+		"0: FMOV v3.8, %v3.8",
+		"0: FMOV v4.8, %v4.8",
+		"0: FMOV v5.8, %v5.8",
+		"0: FMOV v6.8, %v6.8",
+		"0: FMOV v7.8, %v7.8",
+		"0: LDR v8.8, [s1+0].8",
+		"0: STR v8.8, [s0+0].8",
+		"0: LDR v8.8, [s1+8].8",
+		"0: STR v8.8, [s0+8].8",
+		"0: B b1",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const pointer_ir[] = {
+		"agg A0 size 24 align 8",
+		"declare func $g",
+		"func $h global (i64 v1) -> void {",
+		"b0:",
+		"  call.void $g(i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const pointer_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v1.8, [v0+0].8",
+		"1: STR v1.8, [s0+0].8",
+		"1: LDR v1.8, [v0+8].8",
+		"1: STR v1.8, [s0+8].8",
+		"1: LDR v1.8, [v0+16].8",
+		"1: STR v1.8, [s0+16].8",
+		"1: ADD v2.8, [s0+0].8",
+		"1: STR v2.8, [%sp+0].8",
+		"1: MOV %x0.8, v0.8",
+		"1: MOV %x1.8, v0.8",
+		"1: MOV %x2.8, v0.8",
+		"1: MOV %x3.8, v0.8",
+		"1: MOV %x4.8, v0.8",
+		"1: MOV %x5.8, v0.8",
+		"1: MOV %x6.8, v0.8",
+		"1: MOV %x7.8, v0.8",
+		"1: BL $g call, {gpr=255 fpr=0 x8=0 stack=16}",
+		"1: RET mask=0",
+		NULL
+	};
+
+	/* The ninth double is the first stacked argument, and a long double after eight doubles is copied from the stack into its slot. */
+	expect_function("stacked double", double_ir, "f", double_expected);
+	expect_function("stacked long double", quad_ir, "g", quad_expected);
+
+	/* With all eight x registers taken, the address of the copy of a large aggregate is stored at the stack pointer. */
+	expect_function("pointer on the stack", pointer_ir, "h", pointer_expected);
+}
+
+/* Checks lower constant shapes: constants whose sign or width decides the form, constants on the left of a product and a mask, and a 16-bit switch compared in a chain. */
+static void
+test_a64_lower_constant_shapes(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i8 v1, i32 v2, i64 v3, i16 v4) -> i32 {",
+		"b0:",
+		"  v5 = icmp.slt.i8 v1, 100",
+		"  v6 = icmp.ult.i8 v1, 200",
+		"  v7 = add.i32 v2, 0x40000000",
+		"  v8 = mul.i64 3, v3",
+		"  v9 = and.i64 0xff, v3",
+		"  switch.i16 v4 [3: b1, 40000: b2] default b3",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"}",
+		"object $i size 8 align 8 global internal zero",
+		"func $g global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $i",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.4, %x1.4",
+		"0: MOV v2.8, %x2.8",
+		"0: MOV v3.4, %x3.4",
+		"0: B b1",
+		"1: SXTB v9.4, v0.4",
+		"1: CMP v9.4, $100",
+		"1: CSET v4.4, lt",
+		"1: UXTB v10.4, v0.4",
+		"1: CMP v10.4, $200",
+		"1: CSET v5.4, lo",
+		"1: MOVZ v11.4, $16384, $16",
+		"1: ADD v6.4, v1.4, v11.4",
+		"1: MOVZ v12.8, $3, $0",
+		"1: MUL v7.8, v2.8, v12.8",
+		"1: AND v8.8, v2.8, $255",
+		"1: UXTH v13.4, v3.4",
+		"1: CMP v13.4, $3",
+		"1: BCOND eq, b2",
+		"1: B b5",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $2, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $3, $0",
+		"4: RET mask=1",
+		"5: MOVZ v14.4, $40000, $0",
+		"5: CMP v13.4, v14.4",
+		"5: BCOND eq, b3",
+		"5: B b4",
+		NULL
+	};
+	static const char *const internal_expected[] = {
+		"0: B b1",
+		"1: ADRP v0.8, $i pcrel",
+		"1: ADD_LO12 v0.8, v0.8, $i pcrel",
+		"1: MOV %x0.8, v0.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	/* 100 and 200 are compared as the sign or the zero extension makes them; 0x40000000 has only a high chunk and a sign bit that is not the top of 8 bits; 3 and 0xff sit on the left of a product and a mask. */
+	expect_function("constants", ir, "f", expected);
+
+	/* A definition with internal visibility cannot be replaced either. */
+	expect_function("internal symbol", ir, "g", internal_expected);
+}
+
+/* Checks lower copy pieces: the edge of the inline copy, and pieces that are exactly 4 and 2 bytes. */
+static void
+test_a64_lower_copy_pieces(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i64 v2) -> void {",
+		"b0:",
+		"  memcpy [v1], [v2] size 128 align 8",
+		"  memcpy [v1], [v2] size 12 align 4",
+		"  memcpy [v1], [v2] size 10 align 2",
+		"  ret",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf actual;
+	struct zc_buf expected;
+	unsigned offset;
+
+	/* 128 bytes are 16 words, 12 bytes a word and a word of 4, 10 bytes a word and one of 2. */
+	zc_buf_init(&expected);
+	zc_buf_puts(&expected, "0: MOV v0.8, %x0.8\n0: MOV v1.8, %x1.8\n0: B b1\n");
+	for (offset = 0;
+	     offset < 128;
+	     offset += 8) {
+		zc_buf_printf(&expected, "1: LDR v2.8, [v1+%u].8\n", offset);
+		zc_buf_printf(&expected, "1: STR v2.8, [v0+%u].8\n", offset);
+	}
+
+	zc_buf_puts(&expected, "1: LDR v3.8, [v1+0].8\n1: STR v3.8, [v0+0].8\n1: LDR v3.4, [v1+8].4\n1: STR v3.4, [v0+8].4\n");
+	zc_buf_puts(&expected, "1: LDR v4.8, [v1+0].8\n1: STR v4.8, [v0+0].8\n1: LDR v4.4, [v1+8].2\n1: STR v4.4, [v0+8].2\n");
+	zc_buf_puts(&expected, "1: RET mask=0\n");
+	zc_buf_putc(&expected, 0);
+
+	fixture_parse(&fx, ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.func);
+		compare_text("copy pieces", (const char *)actual.data, (const char *)expected.data);
+		zc_buf_free(&actual);
+	}
+
+	fixture_close(&fx);
+	zc_buf_free(&expected);
+}
+
+/* Counts the instructions of one opcode in a machine function. */
+static unsigned
+count_opcode(
+	const struct cg_func *func,
+	uint32_t opcode)
+{
+	const struct cg_block *block;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned count;
+
+	/* Looks at every instruction of every block. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			if (cg_inst_at(block, inst_number)->opcode == opcode)
+				count++;
+		}
+	}
+
+	return count;
+}
+
+/* Lowers a switch of cases at multiples of 3 up to a last case, and returns the machine function in the fixture. */
+static void
+lower_big_switch(
+	struct fixture *fx,
+	unsigned regular_count,
+	unsigned last_case)
+{
+	struct zc_buf text;
+	unsigned number;
+
+	/* The text of a function that switches on the cases 0, 3, 6 ... and the last case. */
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "func $f global (i32 v1) -> i32 {\nb0:\n  switch.i32 v1 [");
+	for (number = 0;
+	     number < regular_count;
+	     number++)
+		zc_buf_printf(&text, "%u: b1, ", 3 * number);
+
+	zc_buf_printf(&text, "%u: b1] default b2\nb1:\n  ret 1\nb2:\n  ret 2\n}\n", last_case);
+	fixture_parse_text(fx, (const char *)text.data, text.length);
+	zc_buf_free(&text);
+	if (fx->parsed)
+		fixture_lower(fx, "f");
+}
+
+/* Checks lower switch limits: a table may span 65535 values from the first case to the last and no more, even when the cases are dense enough. */
+static void
+test_a64_lower_switch_limits(void)
+{
+	struct fixture fx;
+
+	/* 21846 cases up to 65535: a span of 65535, the largest table. */
+	lower_big_switch(&fx, 21845, 65535);
+	if (fx.lowered) {
+		CHECK_U64(count_opcode(&fx.func, A64_JMP_TABLE), 1);
+		CHECK_U64(count_opcode(&fx.func, A64_JT_TARGET), 65536);
+		CHECK_U64(count_opcode(&fx.func, A64_BCOND), 1);
+	}
+
+	fixture_close(&fx);
+
+	/* The same number of cases with the last at 65536: a span of 65536, one too many, so every case is compared. */
+	lower_big_switch(&fx, 21845, 65536);
+	if (fx.lowered) {
+		CHECK_U64(count_opcode(&fx.func, A64_JMP_TABLE), 0);
+		CHECK_U64(count_opcode(&fx.func, A64_BCOND), 21846);
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks lower address shapes: a displacement at the edge of the unscaled form, a symbol that is protected, and the address of a global used once as a base. */
 static void
 test_a64_lower_address_shapes(void)
@@ -3033,7 +3342,7 @@ test_a64_lower_address_shapes(void)
 		"  v1 = globaladdr $p",
 		"  v2 = load.i64 [v1+0] align 8",
 		"  v3 = globaladdr $d",
-		"  store.i64 [v1+8], $p+16 align 8",
+		"  store.i64 [v3+8], $p+16 align 8",
 		"  ret v2",
 		"}",
 		NULL
@@ -3047,7 +3356,7 @@ test_a64_lower_address_shapes(void)
 		"1: LDR_GOT v2.8, v2.8, $d got",
 		"1: ADRP v3.8, $p+16 pcrel",
 		"1: ADD_LO12 v3.8, v3.8, $p+16 pcrel",
-		"1: STR v3.8, [v0+8].8",
+		"1: STR v3.8, [v2+8].8",
 		"1: MOV %x0.8, v1.8",
 		"1: RET mask=1",
 		NULL
@@ -3675,6 +3984,10 @@ main(void)
 	test_a64_lower_vaarg_shapes();
 	test_a64_lower_vastart_zero_offsets();
 	test_a64_lower_address_shapes();
+	test_a64_lower_stacked_floats_and_pointers();
+	test_a64_lower_constant_shapes();
+	test_a64_lower_copy_pieces();
+	test_a64_lower_switch_limits();
 	test_a64_lower_narrow_shapes();
 	test_a64_uses_per_class_limit();
 	test_a64_operand_info_every_opcode();

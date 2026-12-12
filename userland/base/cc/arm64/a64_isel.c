@@ -700,6 +700,7 @@ static void
 a64_count_uses(
 	struct a64_isel *isel)
 {
+	const struct ir_param *param;
 	const struct ir_func *func;
 	const struct ir_block *block;
 	const struct ir_inst *inst;
@@ -735,8 +736,9 @@ a64_count_uses(
 	for (number = 0;
 	     number < func->params.count;
 	     number++) {
-		if (ir_param_at(func, number)->type != IR_BLK)
-			definition_count[ir_param_at(func, number)->vreg]++;
+		param = ir_param_at(func, number);
+		if (param->type != IR_BLK)
+			definition_count[param->vreg]++;
 	}
 
 	/* Counts every use and every definition. */
@@ -904,6 +906,7 @@ static void
 a64_lower_entry(
 	struct a64_isel *isel)
 {
+	int is_float;
 	const struct ir_func *func;
 	const struct ir_param *param;
 	const struct a64_arg_loc *loc;
@@ -962,6 +965,7 @@ a64_lower_entry(
 	     number++) {
 		param = ir_param_at(func, number);
 		loc = &isel->params.args[number];
+		is_float = ir_type_is_float(param->type);
 
 		/* A parameter that takes no register and no stack (an empty aggregate) has nothing to copy. */
 		if (loc->cls.kind == A64_ARG_NONE)
@@ -1006,11 +1010,11 @@ a64_lower_entry(
 			/* A scalar that did not fit in a register is loaded from the stack. */
 			size = ir_type_size(param->type);
 			source.size = size;
-			if (ir_type_is_float(param->type))
+			if (is_float)
 				a64_emit2(isel, A64_LDR_FP, cg_opd_reg(isel->vreg_map[param->vreg], size), source);
 			else
 				a64_emit2(isel, A64_LDR, cg_opd_reg(isel->vreg_map[param->vreg], a64_reg_size(param->type)), source);
-		} else if (ir_type_is_float(param->type)) {
+		} else if (is_float) {
 			/* A floating-point scalar in a V register is copied to its virtual register. */
 			size = ir_type_size(param->type);
 			a64_emit2(isel, A64_FMOV, cg_opd_reg(isel->vreg_map[param->vreg], size), cg_opd_reg(loc->parts[0].reg, size));
@@ -1094,23 +1098,27 @@ a64_lower_inst(
 	const struct ir_inst *inst,
 	const struct ir_inst *next)
 {
+	int is_float;
 	const struct ir_inst *branch;
 	struct cg_operand destination_list;
 	struct cg_operand source_list;
 	cg_reg result;
 	int fused;
 
+	/* Whether the instruction works on a floating-point value, which another file lowers. */
+	is_float = ir_type_is_float(inst->type);
+
 	/* Lowers the instruction by its operation. */
 	switch (inst->op) {
 	case IR_COPY:
-		if (ir_type_is_float(inst->type))
+		if (is_float)
 			a64_fp_lower(isel, inst, next);
 		else
 			a64_lower_copy(isel, inst);
 		break;
 
 	case IR_CONST:
-		if (ir_type_is_float(inst->type))
+		if (is_float)
 			a64_fp_lower(isel, inst, next);
 		else
 			a64_lower_constant(isel, inst);
@@ -1189,14 +1197,14 @@ a64_lower_inst(
 		break;
 
 	case IR_LOAD:
-		if (ir_type_is_float(inst->type))
+		if (is_float)
 			a64_fp_lower(isel, inst, next);
 		else
 			a64_lower_load(isel, inst);
 		break;
 
 	case IR_STORE:
-		if (ir_type_is_float(inst->type))
+		if (is_float)
 			a64_fp_lower(isel, inst, next);
 		else
 			a64_lower_store(isel, inst);
@@ -1528,6 +1536,7 @@ a64_memory_address(
 	struct a64_isel *isel,
 	const struct cg_operand *memory)
 {
+	int is_virtual;
 	cg_reg address;
 
 	/* The address of a frame slot is made by the frame layout. */
@@ -1538,7 +1547,8 @@ a64_memory_address(
 	}
 
 	/* A register with no displacement is the address itself. */
-	if (memory->u.mem.disp == 0 && cg_reg_is_virtual(memory->u.mem.base))
+	is_virtual = cg_reg_is_virtual(memory->u.mem.base);
+	if (memory->u.mem.disp == 0 && is_virtual)
 		return memory->u.mem.base;
 
 	/* Anything else is the base plus the displacement. */
@@ -2409,6 +2419,7 @@ a64_lower_store(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
+	uint64_t mask;
 	cg_reg value;
 	struct cg_operand memory;
 	unsigned access;
@@ -2419,7 +2430,8 @@ a64_lower_store(
 	memory = a64_address(isel, &inst->a[0], inst->offset, access);
 
 	/* A zero is stored from the zero register. */
-	if (inst->a[1].kind == IR_OPD_IMM && (inst->a[1].u.imm & a64_type_mask(inst->type)) == 0) {
+	mask = a64_type_mask(inst->type);
+	if (inst->a[1].kind == IR_OPD_IMM && (inst->a[1].u.imm & mask) == 0) {
 		a64_emit2(isel, A64_STR, cg_opd_reg(A64_XZR, size), memory);
 		return;
 	}
@@ -3115,6 +3127,8 @@ a64_store_stack_argument(
 	const struct a64_arg_loc *loc,
 	cg_reg pointer)
 {
+	uint64_t mask;
+	int is_float;
 	struct cg_operand destination;
 	struct cg_operand source;
 	cg_reg value;
@@ -3145,9 +3159,10 @@ a64_store_stack_argument(
 	}
 
 	size = ir_type_size(argument->type);
+	is_float = ir_type_is_float(argument->type);
 
 	/* A float or double is stored from its V register. */
-	if (ir_type_is_float(argument->type)) {
+	if (is_float) {
 		value = isel->vreg_map[argument->value.u.vreg];
 		destination = a64_memory_base(isel, A64_SP, (int64_t)loc->stack_offset, size);
 		a64_emit2(isel, A64_STR_FP, cg_opd_reg(value, size), destination);
@@ -3157,7 +3172,8 @@ a64_store_stack_argument(
 	/* An integer is stored at its own width; a zero comes from the zero register. */
 	reg_size = a64_reg_size(argument->type);
 	destination = a64_memory_base(isel, A64_SP, (int64_t)loc->stack_offset, size);
-	if (argument->value.kind == IR_OPD_IMM && (argument->value.u.imm & a64_type_mask(argument->type)) == 0) {
+	mask = a64_type_mask(argument->type);
+	if (argument->value.kind == IR_OPD_IMM && (argument->value.u.imm & mask) == 0) {
 		a64_emit2(isel, A64_STR, cg_opd_reg(A64_XZR, reg_size), destination);
 		return;
 	}
@@ -3176,6 +3192,7 @@ a64_place_register_argument(
 	unsigned *gpr_mask,
 	unsigned *fpr_mask)
 {
+	int is_float;
 	struct cg_operand source;
 	unsigned number;
 	unsigned size;
@@ -3217,7 +3234,8 @@ a64_place_register_argument(
 	}
 
 	/* A float or double is copied to its V register. */
-	if (ir_type_is_float(argument->type)) {
+	is_float = ir_type_is_float(argument->type);
+	if (is_float) {
 		size = ir_type_size(argument->type);
 		a64_emit2(isel, A64_FMOV, cg_opd_reg(loc->parts[0].reg, size), cg_opd_reg(isel->vreg_map[argument->value.u.vreg], size));
 		return;
@@ -3234,6 +3252,7 @@ a64_take_call_result(
 	const struct ir_inst *inst,
 	const struct a64_arg_loc *ret)
 {
+	int is_float;
 	const struct ir_call *call;
 	struct cg_operand destination;
 	cg_reg result;
@@ -3270,7 +3289,8 @@ a64_take_call_result(
 
 	/* A float, a double or an integer is copied out of v0 or x0. */
 	result = isel->vreg_map[inst->result];
-	if (ir_type_is_float(call->ret_type)) {
+	is_float = ir_type_is_float(call->ret_type);
+	if (is_float) {
 		size = ir_type_size(call->ret_type);
 		a64_emit2(isel, A64_FMOV, cg_opd_reg(result, size), cg_opd_reg(A64_V0, size));
 	} else {
@@ -3382,6 +3402,7 @@ a64_lower_return(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
+	int is_float;
 	const struct ir_func *func;
 	const struct a64_arg_loc *ret;
 	struct cg_operand destination;
@@ -3396,6 +3417,7 @@ a64_lower_return(
 	ret = &isel->params.ret;
 	x_count = 0;
 	v_count = 0;
+	is_float = ir_type_is_float(func->ret_type);
 
 	if (func->ret_type == IR_VOID) {
 		/* Nothing is returned. */
@@ -3421,7 +3443,7 @@ a64_lower_return(
 		source = cg_opd_slot((uint32_t)isel->f128_slot[inst->a[0].u.vreg], 0, 16);
 		a64_emit2(isel, A64_LDR_FP, cg_opd_reg(A64_V0, 16), source);
 		v_count = 1;
-	} else if (ir_type_is_float(func->ret_type)) {
+	} else if (is_float) {
 		/* A float or double goes to v0. */
 		size = ir_type_size(func->ret_type);
 		value = isel->vreg_map[inst->a[0].u.vreg];
@@ -3512,6 +3534,7 @@ a64_va_take_value(
 	const struct cg_operand *source,
 	const struct cg_operand *dest)
 {
+	int is_float;
 	struct cg_operand memory;
 	struct cg_operand slot_memory;
 	cg_reg pointer;
@@ -3547,7 +3570,8 @@ a64_va_take_value(
 	size = ir_type_size(inst->type);
 	result = isel->vreg_map[inst->result];
 	memory = a64_memory_at(isel, source, 0, size);
-	if (ir_type_is_float(inst->type))
+	is_float = ir_type_is_float(inst->type);
+	if (is_float)
 		a64_emit2(isel, A64_LDR_FP, cg_opd_reg(result, size), memory);
 	else
 		a64_emit2(isel, A64_LDR, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
