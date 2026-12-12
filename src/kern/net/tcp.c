@@ -12986,6 +12986,13 @@ tcp_fastopen_unsend_locked(
 	entry->retransmitted = 1;
 	entry->sacked = 0;
 	entry->lost = 0;
+
+	/* While a thread is sending, the timer resends it at once instead (as a Packet Too Big's rewind does). */
+	if (endpoint->tcp.send_flushing != 0) {
+		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
+		endpoint->tcp.retransmit_deadline = sched_ticks();
+		return;
+	}
 	endpoint->tcp.send_unsent = endpoint->tcp.send_count;
 
 	/* No timer runs for it until it goes; the output retry sends it on the network worker's next pass. */
