@@ -30,8 +30,9 @@
 static void
 su_usage(void)
 {
+	fputs("usage:\n", stderr);
+	fputs(pkgcmd_usage_text, stderr);
 	fprintf(stderr,
-	    "usage:\n"
 	    "  sysinst list-upgrade [-p]\n"
 	    "  sysinst upgrade [-p] [-f] [-n] [<package-name>]\n"
 	    "  sysinst resume\n"
@@ -648,6 +649,80 @@ su_cmd_kernel(const char *sub)
 	return 0;
 }
 
+/*
+ * Tells whether a name is one of sysinst's own commands (those that work on
+ * the base system), which take no -r and -c before them.
+ */
+static int
+su_is_base_command(const char *name)
+{
+	if (strcmp(name, "prune-moved") == 0)
+		return 1;
+	if (strcmp(name, "list-upgrade") == 0)
+		return 1;
+	if (strcmp(name, "upgrade") == 0)
+		return 1;
+	if (strcmp(name, "resume") == 0)
+		return 1;
+	if (strcmp(name, "kernel") == 0)
+		return 1;
+	return 0;
+}
+
+/*
+ * Runs a package command: reads the -r and -c options that come before the
+ * command and gives the command to pkgcmd.
+ *
+ * A name that is not a command of either kind, and a missing command, give
+ * the usage and 2.
+ */
+static int
+su_package_main(int argc, char **argv)
+{
+	const char *root = NULL;
+	const char *settings = NULL;
+	int i = 1;
+
+	while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+		if (strcmp(argv[i], "--") == 0) {
+			i++;
+			break;
+		}
+		if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "-c") == 0) {
+			if (i + 1 >= argc) {
+				su_usage();
+				return 2;
+			}
+			if (argv[i][1] == 'r')
+				root = argv[i + 1];
+			else
+				settings = argv[i + 1];
+			i += 2;
+			continue;
+		}
+		if (argv[i][1] == 'r') {
+			root = argv[i] + 2;
+			i++;
+			continue;
+		}
+		if (argv[i][1] == 'c') {
+			settings = argv[i] + 2;
+			i++;
+			continue;
+		}
+		su_usage();
+		return 2;
+	}
+
+	/* The command must be a package command. */
+	if (i >= argc || !pkgcmd_is_command(argv[i]) || strcmp(argv[i], "upgrade") == 0) {
+		su_usage();
+		return 2;
+	}
+
+	return pkgcmd_run(root, settings, argc - i, argv + i);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -662,6 +737,12 @@ main(int argc, char **argv)
 		su_usage();
 		return 2;
 	}
+
+	/* The package commands, with or without the options before the command, are pkgcmd's. */
+	if (argv[1][0] == '-' && argv[1][1] != '\0')
+		return su_package_main(argc, argv);
+	if (!su_is_base_command(argv[1]))
+		return su_package_main(argc, argv);
 
 	/* prune-moved takes the administrator and the lock itself: -r works on a tree that is not the running system. */
 	if (strcmp(argv[1], "prune-moved") == 0)

@@ -512,7 +512,7 @@ install_check_depends(
 
 	/* Names the packages that are missing. */
 	if (missing.count > 0U) {
-		fprintf(stderr, "pkg: %s needs packages that are not installed:", state->meta.name);
+		fprintf(stderr, "sysinst: %s needs packages that are not installed:", state->meta.name);
 		for (i = 0; i < missing.count; i++)
 			fprintf(stderr, " %s", missing.item[i]);
 		fputc('\n', stderr);

@@ -50,7 +50,7 @@ pkg_error(
 	va_list arguments;
 
 	/* Writes the tool's name, then the message. */
-	fputs("pkg: ", stderr);
+	fputs("sysinst: ", stderr);
 	va_start(arguments, format);
 	vfprintf(stderr, format, arguments);
 	va_end(arguments);
@@ -70,7 +70,7 @@ pkg_warning(
 	va_list arguments;
 
 	/* Writes the tool's name, then the message. */
-	fputs("pkg: warning: ", stderr);
+	fputs("sysinst: warning: ", stderr);
 	va_start(arguments, format);
 	vfprintf(stderr, format, arguments);
 	va_end(arguments);
