@@ -1,0 +1,15 @@
+# Stock versions of configuration files that name a program or library that
+# moved (see moved-paths).  Each line is a path, a space and the SHA-256 of one
+# old stock version of the file.  `sysinst prune-moved` replaces the file with
+# the release's copy (kept as PATH.etc-new by the upgrade) when the file
+# is one of these versions, that is, was not edited; the old file is kept as
+# PATH.etc-old.  Lines that start with # and empty lines are ignored.
+/etc/keiland/apps.conf 0453ab7304a0de3de5e79a2ce7843c61e42203d924337801bae629795cc8353d
+/etc/keiland/apps.conf 3b7146a210ab68dd286c68591564ba31a98a3a2e4a2409fc7f76ef8e0f1916ac
+/etc/keiland/apps.conf a1c22dbe6d777662dbdca1df376ee7feec90ef6c115b313e29bb9d806faa4d0c
+/etc/keiland/apps.conf aa78a990cb8e379e7cb8313bed2d2f62b66924a77aa4a7479ce51c2b4f81f481
+/etc/keiland/apps.conf bc6ca72e0de01b9b1867d54ce047418710738b647c957cacf6722ce001754167
+/etc/keiland/apps.conf e78023d567832a042a35cf1918fdc04c6c66504a567972558eb59dd45b669758
+/etc/keiland/apps.conf eb1384549131f05a5503663dfdbfc593e8cc674e7fd22e4cd8637bb23ab36270
+/etc/keiland/session 2c998305e2c23462edd6ffd8f2e71eb956a564d7b7c6374085456752755b8cda
+/etc/keiland/session d724df7d58dd13813484fbf46cba45da0228f73aad9e65989cc019fb5961cd52
