@@ -2,11 +2,17 @@
 .SH NAME
 fetch \- retrieve a file by HTTP or HTTPS
 .SH SYNOPSIS
-\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-o\fR \fIfile\fR|\fB\-\fR] \fIURL\fR
+\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-A\fR \fBs3\fR[:\fIregion\fR]] [\fB\-o\fR \fIfile\fR|\fB\-\fR] \fIURL\fR
+.br
+\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-A\fR \fBs3\fR[:\fIregion\fR]] \fB\-T\fR \fIfile\fR \fIURL\fR
 .SH DESCRIPTION
 Retrieve one file over HTTP/1.1, plain or over TLS (\fBhttps\fR), and follow redirections (at most 5 for one URL). The output goes to \fIfile\fR; if no \fB\-o\fR is given, to a file named by the last part of the URL (\fBindex.html\fR if the URL ends with a slash or has no path).
 .PP
 A TLS connection is TLS 1.2 or later. The server's certificate chain is verified against the system's roots, \fB/etc/ssl/cert.pem\fR, and against the file given with \fB\-C\fR, and the certificate's name is checked against the host of the URL; a server that does not verify is refused before the request is sent. The host name is sent with SNI unless it is an address literal.
+.PP
+With \fB\-T\fR a file is sent instead: \fBfetch\fR makes a PUT request whose body is the file as it is, with its length in a Content-Length field. A PUT is not redirected. The upload succeeded if the server answers 200, 201 or 204; any other answer is a failure, and \fBfetch\fR shows its status and the first 4096 bytes of its body on standard error.
+.PP
+With \fB\-A\fR each request is signed with AWS Signature Version 4, which an S3 compatible object store (Amazon S3, Cloudflare R2 and others) requires. The signature also covers a GET, so that a private bucket can be read. The credentials are read from the environment (see \fBENVIRONMENT\fR) and never from the command line, where other users could see them with \fBps\fR(1). The signature carries the time of the request, so a store refuses it (usually with status 403) if the clock of this system is more than a few minutes off.
 .SH OPTIONS
 .TP
 \fB\-o\fR \fIfile\fR
@@ -15,11 +21,24 @@ Write to \fIfile\fR, or to standard output if it is \fB\-\fR.
 \fB\-C\fR \fIcafile\fR
 Trust the certificate authorities in this file in addition to the system's roots.
 .TP
+\fB\-T\fR \fIfile\fR
+Send \fIfile\fR, which must be a regular file, to the URL with PUT. The URL names the object, for instance \fBhttps://bucket.example.org/dir/name.tar\fR. No output file is made, and \fB\-o\fR cannot be given with it.
+.TP
+\fB\-A\fR \fBs3\fR[:\fIregion\fR]
+Sign the requests with AWS Signature Version 4 for the S3 service. \fIregion\fR names the region of the credential scope; it is \fBauto\fR if omitted, which is what Cloudflare R2 takes. It is made of letters, digits, hyphens, underscores and periods.
+.TP
 \fB\-q\fR
 Do not show the URLs.
 .TP
 \fB\-v\fR
 Show the heads of the responses.
+.SH ENVIRONMENT
+.TP
+\fBAWS_ACCESS_KEY_ID\fR, \fBAWS_SECRET_ACCESS_KEY\fR
+The credentials of \fB\-A\fR. Both must be set. They are read only from the environment, never from an option, so that the secret does not appear in the process list.
+.TP
+\fBAWS_SESSION_TOKEN\fR
+The session token of temporary credentials, which is signed and sent as the x-amz-security-token field. Optional.
 .SH FILES
 .TP
 /etc/ssl/cert.pem
@@ -27,7 +46,7 @@ The system's root certificates.
 .SH EXIT STATUS
 .TP
 0
-The file was retrieved.
+The file was retrieved, or sent.
 .TP
 1
 The retrieval failed.
@@ -46,6 +65,21 @@ Write to standard output:
 .RS
 .EX
 fetch \-q \-o \- http://example.org/
+.EE
+.RE
+.PP
+Upload a file to an S3 compatible store, with the credentials in the environment:
+.RS
+.EX
+AWS_ACCESS_KEY_ID=\fIid\fR AWS_SECRET_ACCESS_KEY=\fIsecret\fR \\
+    fetch \-A s3 \-T file.tar https://bucket.example.org/file.tar
+.EE
+.RE
+.PP
+Read from a private bucket:
+.RS
+.EX
+fetch \-A s3:us\-east\-1 https://bucket.example.org/file.tar
 .EE
 .RE
 .SH SEE ALSO

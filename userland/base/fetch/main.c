@@ -9,7 +9,15 @@
 
 /*
  * The fetch program: retrieves one file over HTTP/1.1 (RFC 9112), plain or
- * over TLS (https, RFC 9110 section 4.2.2), and follows redirections.
+ * over TLS (https, RFC 9110 section 4.2.2), and follows redirections.  With
+ * -T it sends a file instead, with PUT (RFC 9110 section 9.3.4): the file's
+ * bytes as they are, with a Content-Length, and a PUT is not redirected.
+ *
+ * With -A s3[:REGION] a request is signed with AWS Signature Version 4
+ * (sigv4.c), for an S3 compatible store.  The credentials are read from the
+ * environment (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, if there is
+ * one, AWS_SESSION_TOKEN) and never from the command line, where another
+ * user's ps would show them.
  *
  * TLS is libssl-compat and libcrypto-compat, zedBSD's own TLS libraries
  * with OpenSSL 3.5's API, which the program links.  A connection is TLS
@@ -38,11 +46,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <compat/ssl/ssl.h>
 
 #include "include/kern/os-name.h"
+#include "userland/base/fetch/sigv4.h"
 
 /* The size of the buffer a response is read through. */
 #define BUFFER_SIZE		16384U
@@ -61,6 +72,15 @@
 
 /* The file of the system's roots, which the ca-certificates package installs. */
 #define SYSTEM_ROOTS_FILE	"/etc/ssl/cert.pem"
+
+/* The size of the header lines a signature adds to a request. */
+#define EXTRA_HEADERS_MAX	4096U
+
+/* The most of the body of a refused PUT that is shown. */
+#define FAILURE_BODY_MAX	4096U
+
+/* The region a signature names when -A gives none: R2's. */
+#define DEFAULT_REGION		"auto"
 
 /* How the end of a response body is known (RFC 9112 section 6.3). */
 enum body_framing {
@@ -88,6 +108,17 @@ struct connection {
 	int fd;
 	SSL *ssl;
 	const char *host;
+};
+
+/*
+ * The file a PUT sends: its descriptor, how many bytes of it are sent and,
+ * when the request is signed, their SHA-256 in hexadecimal.  It is opened
+ * once for the one request and closed after it.
+ */
+struct upload {
+	int fd;
+	unsigned long long size;
+	char hash[SIGV4_HASH_SIZE];
 };
 
 /*
@@ -120,6 +151,25 @@ static int verbose;
 /* The CA file given with -C, trusted besides the system's roots, or NULL; set before the first connection. */
 static const char *ca_file;
 
+/* The file given with -T, which is sent with PUT, or NULL for a GET; set before the first connection. */
+static const char *upload_name;
+
+/* Set by -A: each request is signed with AWS Signature Version 4. */
+static int sign_enabled;
+
+/* The region of the credential scope, from -A s3:REGION; set when sign_enabled is. */
+static const char *sign_region;
+
+/*
+ * The credentials of a signature, which point into the environment, so
+ * that no copy of the secret key is made here.  They are read once before
+ * the first request, and only when sign_enabled is set; the token is NULL
+ * when there is none.
+ */
+static const char *sign_access_key;
+static const char *sign_secret_key;
+static const char *sign_token;
+
 /*
  * The TLS context every https connection is made from (the roots and the
  * settings), made at the first https URL and kept for the program's life;
@@ -129,9 +179,17 @@ static SSL_CTX *tls_context;
 
 static void usage(void);
 static int read_options(int argc, char **argv, const char **output_name, const char **url);
+static int read_sign_option(const char *text);
+static int load_credentials(void);
 static const char *default_output(const char *url);
-static int fetch_once(const char *url_text, int output, char redirect[URL_MAX]);
-static int send_request(struct connection *connection, const struct url *url);
+static int run_upload(const char *url_text);
+static int fetch_once(const char *url_text, int output, char redirect[URL_MAX], const struct upload *upload);
+static int make_authority(const struct url *url, char *authority, size_t capacity);
+static int sign_headers(const struct url *url, const char *method, const struct upload *upload, char *extra, size_t capacity);
+static int send_request(struct connection *connection, const struct url *url, const char *method, const char *extra, const struct upload *upload);
+static int send_body(struct connection *connection, const struct upload *upload);
+static void report_put_failure(struct reader *reader, const struct response_head *head);
+static size_t read_body_text(struct reader *reader, const struct response_head *head, char *text, size_t capacity);
 static int read_head(struct reader *reader, const struct url *url, struct response_head *head, char redirect[URL_MAX]);
 static int read_field(char *line, const struct url *url, struct response_head *head, char redirect[URL_MAX]);
 static int parse_url(const char *text, struct url *url);
@@ -158,7 +216,8 @@ static int write_all(int fd, const void *buffer, size_t length);
 static int copy_to_eof(struct reader *reader, int output);
 
 /*
- * Runs the fetch command: fetch [-qv] [-C cafile] [-o file|-] URL.
+ * Runs the fetch command: fetch [-qv] [-C cafile] [-A s3[:region]] [-o file|-] URL
+ * or fetch [-qv] [-C cafile] [-A s3[:region]] -T file URL.
  */
 int
 main(
@@ -190,6 +249,13 @@ main(
 		return 2;
 	}
 
+	/* A PUT writes no output file, which would be the very file sent when the URL ends with its name. */
+	if (upload_name != NULL && output_name != NULL) {
+		fprintf(stderr, "fetch: -T and -o cannot be used together\n");
+		usage();
+		return 2;
+	}
+
 	/* Refuses a URL longer than any this program keeps. */
 	length = strlen(url);
 	if (length >= sizeof(current)) {
@@ -197,9 +263,12 @@ main(
 		return 2;
 	}
 
-	/* Names the output after the last part of the URL when -o is not given. */
-	if (output_name == NULL)
-		output_name = default_output(url);
+	/* Reads the credentials of a signature, so that a request is not begun without them. */
+	if (sign_enabled) {
+		error = load_credentials();
+		if (error != 0)
+			return 1;
+	}
 
 	/*
 	 * A server that closes first must not end the program with SIGPIPE on
@@ -207,6 +276,20 @@ main(
 	 * fails with EPIPE instead.
 	 */
 	(void)signal(SIGPIPE, SIG_IGN);
+
+	/* Sends the file of -T, which is the whole of a PUT. */
+	if (upload_name != NULL) {
+		result = run_upload(url);
+		if (result != 0)
+			return 1;
+
+		/* Succeeded: the file is sent. */
+		return 0;
+	}
+
+	/* Names the output after the last part of the URL when -o is not given. */
+	if (output_name == NULL)
+		output_name = default_output(url);
 
 	/* Opens the output, - being the standard output. */
 	to_standard_output = 0;
@@ -230,7 +313,7 @@ main(
 			fprintf(stderr, "fetch: %s\n", current);
 
 		/* Fetches it: 0 is the body written, 1 a redirection, -1 a failure. */
-		result = fetch_once(current, output, redirect);
+		result = fetch_once(current, output, redirect, NULL);
 		if (result != 1)
 			break;
 
@@ -270,7 +353,8 @@ static void
 usage(void)
 {
 	/* The synopsis. */
-	fprintf(stderr, "usage: fetch [-qv] [-C cafile] [-o file|-] URL\n");
+	fprintf(stderr, "usage: fetch [-qv] [-C cafile] [-A s3[:region]] [-o file|-] URL\n");
+	fprintf(stderr, "       fetch [-qv] [-C cafile] [-A s3[:region]] -T file URL\n");
 }
 
 /* Reads the options and the one URL; returns 0, or -1 for a usage error. */
@@ -283,6 +367,7 @@ read_options(
 {
 	const char *argument;
 	int index;
+	int error;
 
 	/* Takes each argument in turn. */
 	for (index = 1; index < argc; index++) {
@@ -324,6 +409,22 @@ read_options(
 				return -1;
 			ca_file = argv[index];
 			break;
+		case 'T':
+			/* The file to send with PUT. */
+			index++;
+			if (index >= argc)
+				return -1;
+			upload_name = argv[index];
+			break;
+		case 'A':
+			/* Signs the requests: the service and region. */
+			index++;
+			if (index >= argc)
+				return -1;
+			error = read_sign_option(argv[index]);
+			if (error != 0)
+				return -1;
+			break;
 		default:
 			/* An option this program does not know. */
 			return -1;
@@ -335,6 +436,99 @@ read_options(
 		return -1;
 
 	/* Succeeded: the options are set. */
+	return 0;
+}
+
+/*
+ * Reads the argument of -A: "s3", or "s3:REGION" to name the region.
+ * Only the S3 service is signed.  Returns 0, or -1 for one that is not
+ * understood (reported).
+ */
+static int
+read_sign_option(
+	const char *text)
+{
+	int different;
+	int valid;
+
+	/* The service, which is s3. */
+	different = strncmp(text, "s3", 2);
+	if (different != 0) {
+		fprintf(stderr, "fetch: -A takes s3 or s3:region\n");
+		return -1;
+	}
+
+	/* No region: the default one. */
+	if (text[2] == '\0') {
+		sign_region = DEFAULT_REGION;
+		sign_enabled = 1;
+		return 0;
+	}
+
+	/* Anything but a colon after s3 names another service. */
+	if (text[2] != ':') {
+		fprintf(stderr, "fetch: -A takes s3 or s3:region\n");
+		return -1;
+	}
+
+	/* The region, which becomes a part of the credential scope and so must be a plain name. */
+	valid = sigv4_valid_region(text + 3);
+	if (!valid) {
+		fprintf(stderr, "fetch: -A has a bad region name\n");
+		return -1;
+	}
+
+	/* Succeeded: the requests are signed for this region. */
+	sign_region = text + 3;
+	sign_enabled = 1;
+	return 0;
+}
+
+/*
+ * Reads the credentials of a signature from the environment: the access
+ * key, the secret key and an optional session token.  They are not taken
+ * from the command line, which other users can read with ps.  Returns 0, or
+ * -1 for credentials that are missing or cannot be sent (reported).
+ */
+static int
+load_credentials(void)
+{
+	const char *token;
+	int valid;
+
+	/* The access key and the secret key. */
+	sign_access_key = getenv("AWS_ACCESS_KEY_ID");
+	sign_secret_key = getenv("AWS_SECRET_ACCESS_KEY");
+	if (sign_access_key == NULL || sign_secret_key == NULL) {
+		fprintf(stderr, "fetch: -A needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment\n");
+		return -1;
+	}
+
+	/* Refuses an empty value or a character that cannot be sent in a header. */
+	valid = sigv4_valid_value(sign_access_key);
+	if (!valid) {
+		fprintf(stderr, "fetch: AWS_ACCESS_KEY_ID is empty or has a character that cannot be sent\n");
+		return -1;
+	}
+	valid = sigv4_valid_value(sign_secret_key);
+	if (!valid) {
+		fprintf(stderr, "fetch: AWS_SECRET_ACCESS_KEY is empty or has a character that cannot be sent\n");
+		return -1;
+	}
+
+	/* The session token, which an empty one leaves out. */
+	sign_token = NULL;
+	token = getenv("AWS_SESSION_TOKEN");
+	if (token != NULL && token[0] != '\0') {
+		valid = sigv4_valid_value(token);
+		if (!valid) {
+			fprintf(stderr, "fetch: AWS_SESSION_TOKEN has a character that cannot be sent\n");
+			return -1;
+		}
+		sign_token = token;
+	}
+
+	/* Succeeded: the credentials are read. */
 	return 0;
 }
 
@@ -359,20 +553,88 @@ default_output(
 }
 
 /*
- * Fetches one URL into the output.  Returns 0 when the body is written, 1
- * when the server redirects (the URL is in redirect), or -1 on a failure
+ * Sends the file of -T to the URL with PUT, which is not redirected.
+ * Returns 0 when the server accepted it, or -1 (reported).
+ */
+static int
+run_upload(
+	const char *url_text)
+{
+	struct upload upload;
+	struct stat info;
+	char redirect[URL_MAX];
+	unsigned long long hashed;
+	int result;
+	int error;
+
+	/* Opens the file to send. */
+	upload.fd = open(upload_name, O_RDONLY);
+	if (upload.fd < 0) {
+		fprintf(stderr, "fetch: cannot open %s: %s\n", upload_name, strerror(errno));
+		return -1;
+	}
+
+	/* Takes the file's size, which is the Content-Length; only a regular file has one that stays. */
+	error = fstat(upload.fd, &info);
+	if (error != 0) {
+		fprintf(stderr, "fetch: cannot examine %s: %s\n", upload_name, strerror(errno));
+		close(upload.fd);
+		return -1;
+	}
+	if (!S_ISREG(info.st_mode)) {
+		fprintf(stderr, "fetch: %s is not a regular file\n", upload_name);
+		close(upload.fd);
+		return -1;
+	}
+	upload.size = (unsigned long long)info.st_size;
+	upload.hash[0] = '\0';
+
+	/* A signed request names the hash of its body, which takes one read of the file before it is sent. */
+	if (sign_enabled) {
+		error = sigv4_payload_hash(upload.fd, upload.hash, &hashed);
+		if (error != 0) {
+			fprintf(stderr, "fetch: cannot read %s: %s\n", upload_name, strerror(errno));
+			close(upload.fd);
+			return -1;
+		}
+
+		/* The bytes sent are the bytes hashed, so a file that grew meanwhile is cut at the hashed size. */
+		upload.size = hashed;
+	}
+
+	/* Shows the URL being sent to. */
+	if (!quiet)
+		fprintf(stderr, "fetch: %s\n", url_text);
+
+	/* Sends it: no output, and a redirection is a failure. */
+	result = fetch_once(url_text, -1, redirect, &upload);
+	close(upload.fd);
+	if (result != 0)
+		return -1;
+
+	/* Succeeded: the server accepted the file. */
+	return 0;
+}
+
+/*
+ * Fetches one URL into the output, or sends the upload to it with PUT.
+ * Returns 0 when the body is written (or the upload accepted), 1 when the
+ * server redirects a GET (the URL is in redirect), or -1 on a failure
  * (already reported).
  */
 static int
 fetch_once(
 	const char *url_text,
 	int output,
-	char redirect[URL_MAX])
+	char redirect[URL_MAX],
+	const struct upload *upload)
 {
 	struct url url;
 	struct connection connection;
 	struct reader reader;
 	struct response_head head;
+	char extra[EXTRA_HEADERS_MAX];
+	const char *method;
 	int redirection;
 	int error;
 	int copied;
@@ -380,8 +642,18 @@ fetch_once(
 	/* Starts with no redirect target. */
 	redirect[0] = '\0';
 
+	/* The method: PUT for an upload, GET otherwise. */
+	method = "GET";
+	if (upload != NULL)
+		method = "PUT";
+
 	/* Takes the URL apart. */
 	error = parse_url(url_text, &url);
+	if (error != 0)
+		return -1;
+
+	/* Signs the request before connecting, so that a request that cannot be signed leaves nothing on the network. */
+	error = sign_headers(&url, method, upload, extra, sizeof(extra));
 	if (error != 0)
 		return -1;
 
@@ -403,11 +675,21 @@ fetch_once(
 	}
 
 	/* Sends the request. */
-	error = send_request(&connection, &url);
+	error = send_request(&connection, &url, method, extra, upload);
 	if (error != 0) {
 		fprintf(stderr, "fetch: %s: cannot send the request\n", url.host);
 		connection_close(&connection);
 		return -1;
+	}
+
+	/* Sends the file, which follows the head of a PUT. */
+	if (upload != NULL) {
+		error = send_body(&connection, upload);
+		if (error != 0) {
+			fprintf(stderr, "fetch: %s: cannot send %s\n", url.host, upload_name);
+			connection_close(&connection);
+			return -1;
+		}
 	}
 
 	/* Reads the status line and the header fields. */
@@ -417,6 +699,21 @@ fetch_once(
 	head.framing = BODY_TO_EOF;
 	error = read_head(&reader, &url, &head, redirect);
 	if (error != 0) {
+		connection_close(&connection);
+		return -1;
+	}
+
+	/* A PUT is judged by its status alone: 200, 201 and 204 mean the object is stored. */
+	if (upload != NULL) {
+		if (head.status == 200 || head.status == 201 || head.status == 204) {
+			connection_close(&connection);
+
+			/* Succeeded: the server stored the file. */
+			return 0;
+		}
+
+		/* Anything else is a failure, which shows what the server said; a PUT is not redirected. */
+		report_put_failure(&reader, &head);
 		connection_close(&connection);
 		return -1;
 	}
@@ -461,39 +758,164 @@ fetch_once(
 	return 0;
 }
 
-/* Sends a GET request for the URL's path; returns 0 or -1. */
+/*
+ * Writes the value of the Host field: the host, with the port when it is
+ * not the scheme's own (RFC 9110 section 7.2).  Returns 0, or -1 when it
+ * does not fit.
+ */
 static int
-send_request(
-	struct connection *connection,
-	const struct url *url)
+make_authority(
+	const struct url *url,
+	char *authority,
+	size_t capacity)
 {
-	char request[URL_MAX + 256U];
-	char authority[sizeof(url->host) + 8U];
 	unsigned default_port;
 	int length;
-	int error;
 
-	/* The Host field names the port only when it is not the scheme's own (RFC 9110 section 7.2). */
+	/* The port is named only when it is not the scheme's own. */
 	default_port = HTTP_PORT;
 	if (url->secure)
 		default_port = HTTPS_PORT;
 	if (url->port == default_port) {
-		length = snprintf(authority, sizeof(authority), "%s", url->host);
+		length = snprintf(authority, capacity, "%s", url->host);
 	} else {
-		length = snprintf(authority, sizeof(authority), "%s:%u", url->host, url->port);
+		length = snprintf(authority, capacity, "%s:%u", url->host, url->port);
 	}
 
 	/* Refuses an authority that did not fit. */
-	if (length < 0 || length >= (int)sizeof(authority))
+	if (length < 0 || length >= (int)capacity)
 		return -1;
 
-	/* The request: one GET, and the connection closed after the response. */
+	/* Succeeded: the authority is written. */
+	return 0;
+}
+
+/*
+ * Writes the header lines a signature adds to a request into extra: the
+ * date, the hash of the body, the session token if there is one and the
+ * Authorization.  Writes nothing when -A is not given.  Returns 0, or -1
+ * (reported).
+ */
+static int
+sign_headers(
+	const struct url *url,
+	const char *method,
+	const struct upload *upload,
+	char *extra,
+	size_t capacity)
+{
+	struct sigv4_request request;
+	struct sigv4_signature signature;
+	char authority[sizeof(url->host) + 8U];
+	time_t now;
+	int length;
+	int error;
+
+	/* A request that is not signed adds nothing. */
+	extra[0] = '\0';
+	if (!sign_enabled)
+		return 0;
+
+	/* The Host field the signature covers, which must be the one that is sent. */
+	error = make_authority(url, authority, sizeof(authority));
+	if (error != 0)
+		return -1;
+
+	/* The time of the signature, which the server refuses when its own clock is more than a few minutes away. */
+	now = time(NULL);
+	if (now == (time_t)-1) {
+		fprintf(stderr, "fetch: cannot read the clock to sign the request\n");
+		return -1;
+	}
+
+	/* What is signed: the method, the Host, the path with its query and the hash of the body. */
+	memset(&request, 0, sizeof(request));
+	request.method = method;
+	request.host = authority;
+	request.target = url->path;
+	request.service = "s3";
+	request.region = sign_region;
+	request.access_key = sign_access_key;
+	request.secret_key = sign_secret_key;
+	request.session_token = sign_token;
+	request.payload_hash = SIGV4_EMPTY_HASH;
+	if (upload != NULL)
+		request.payload_hash = upload->hash;
+	request.now = now;
+
+	/* Signs it. */
+	error = sigv4_sign(&request, &signature);
+	if (error != 0) {
+		fprintf(stderr, "fetch: cannot sign the request for %s\n", url->host);
+		return -1;
+	}
+
+	/* The header lines, with the token's between the hash and the Authorization when there is one. */
+	if (sign_token != NULL) {
+		length = snprintf(extra,
+				  capacity,
+				  "x-amz-date: %s\r\nx-amz-content-sha256: %s\r\nx-amz-security-token: %s\r\nAuthorization: %s\r\n",
+				  signature.date,
+				  request.payload_hash,
+				  sign_token,
+				  signature.authorization);
+	} else {
+		length = snprintf(extra,
+				  capacity,
+				  "x-amz-date: %s\r\nx-amz-content-sha256: %s\r\nAuthorization: %s\r\n",
+				  signature.date,
+				  request.payload_hash,
+				  signature.authorization);
+	}
+	if (length < 0 || length >= (int)capacity)
+		return -1;
+
+	/* Succeeded: the headers of the signature are made. */
+	return 0;
+}
+
+/*
+ * Sends the head of a request for the URL's path with the method: the
+ * header lines of a signature in extra, and for an upload the
+ * Content-Length.  Returns 0 or -1.
+ */
+static int
+send_request(
+	struct connection *connection,
+	const struct url *url,
+	const char *method,
+	const char *extra,
+	const struct upload *upload)
+{
+	char request[URL_MAX + 256U + EXTRA_HEADERS_MAX];
+	char authority[sizeof(url->host) + 8U];
+	char content_length[48];
+	int length;
+	int error;
+
+	/* The Host field names the port only when it is not the scheme's own. */
+	error = make_authority(url, authority, sizeof(authority));
+	if (error != 0)
+		return -1;
+
+	/* An upload says how long its body is; a GET has none. */
+	content_length[0] = '\0';
+	if (upload != NULL) {
+		length = snprintf(content_length, sizeof(content_length), "Content-Length: %llu\r\n", upload->size);
+		if (length < 0 || length >= (int)sizeof(content_length))
+			return -1;
+	}
+
+	/* The request: one method, and the connection closed after the response. */
 	length = snprintf(request,
 			  sizeof(request),
-			  "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " ZEDBSD_OS_NAME "-fetch/0.2\r\n"
-			  "Accept: */*\r\nConnection: close\r\n\r\n",
+			  "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " ZEDBSD_OS_NAME "-fetch/0.2\r\n"
+			  "Accept: */*\r\n%s%sConnection: close\r\n\r\n",
+			  method,
 			  url->path,
-			  authority);
+			  authority,
+			  extra,
+			  content_length);
 	if (length < 0 || length >= (int)sizeof(request))
 		return -1;
 
@@ -504,6 +926,149 @@ send_request(
 
 	/* Succeeded: the request is sent. */
 	return 0;
+}
+
+/* Sends the upload's bytes, exactly as many as the Content-Length said; returns 0 or -1. */
+static int
+send_body(
+	struct connection *connection,
+	const struct upload *upload)
+{
+	unsigned char block[BUFFER_SIZE];
+	unsigned long long remaining;
+	size_t want;
+	ssize_t count;
+	int error;
+
+	/* Reads the file a block at a time and sends each block. */
+	remaining = upload->size;
+	while (remaining != 0) {
+		/* Up to the bytes still owed. */
+		want = sizeof(block);
+		if ((unsigned long long)want > remaining)
+			want = (size_t)remaining;
+
+		/* A file that ends early cannot make up the length that was promised. */
+		count = read(upload->fd, block, want);
+		if (count <= 0)
+			return -1;
+
+		/* Sends the block. */
+		error = connection_send(connection, block, (size_t)count);
+		if (error != 0)
+			return -1;
+		remaining -= (unsigned long long)count;
+	}
+
+	/* Succeeded: the whole file is sent. */
+	return 0;
+}
+
+/*
+ * Shows why a PUT was refused: the status and the start of the body the
+ * server sent with it, which says what was wrong (S3 stores answer with
+ * an XML error).
+ */
+static void
+report_put_failure(
+	struct reader *reader,
+	const struct response_head *head)
+{
+	char text[FAILURE_BODY_MAX];
+	size_t count;
+
+	/* The status. */
+	fprintf(stderr, "fetch: HTTP status %d\n", head->status);
+
+	/* The first part of the body. */
+	count = read_body_text(reader, head, text, sizeof(text));
+	if (count != 0) {
+		fwrite(text, 1, count, stderr);
+		if (text[count - 1U] != '\n')
+			fputc('\n', stderr);
+	}
+
+	/* A refused signature is most often a clock that is off, which the server's reason does not say. */
+	if (head->status == 403)
+		fprintf(stderr, "fetch: a signature is refused when this system's clock is more than a few minutes off\n");
+}
+
+/*
+ * Reads the start of a response body, framing removed, into text: up to
+ * capacity bytes, with a byte that is not printable (a terminal could take
+ * it as a command) turned into '?'.  Stops at the end of the body, at a
+ * failure or when text is full.  Returns how many bytes were read.
+ */
+static size_t
+read_body_text(
+	struct reader *reader,
+	const struct response_head *head,
+	char *text,
+	size_t capacity)
+{
+	char line[64];
+	char *end;
+	unsigned long long remaining;
+	unsigned long long amount;
+	size_t used;
+	int after_data;
+	int byte;
+	int error;
+
+	/* Starts at the first byte of the body; a body with a length has that many bytes to give. */
+	used = 0;
+	after_data = 0;
+	remaining = 0;
+	if (head->framing == BODY_LENGTH)
+		remaining = head->content_length;
+
+	/* Takes bytes until the body ends or the text is full. */
+	while (used < capacity) {
+		/* The size of the next chunk, after the CR LF that ends the data of the one before. */
+		if (head->framing == BODY_CHUNKED && remaining == 0) {
+			if (after_data) {
+				error = reader_line(reader, line, sizeof(line), NULL);
+				if (error != 0)
+					break;
+			}
+			error = reader_line(reader, line, sizeof(line), NULL);
+			if (error != 0)
+				break;
+			amount = strtoull(line, &end, 16);
+			if (end == line)
+				break;
+
+			/* The last chunk ends the body. */
+			if (amount == 0)
+				break;
+			remaining = amount;
+			after_data = 1;
+		}
+
+		/* A body with a length ends when it is used up. */
+		if (head->framing == BODY_LENGTH && remaining == 0)
+			break;
+
+		/* The next byte; the end of the connection ends a body that has no length. */
+		byte = reader_byte(reader);
+		if (byte < 0)
+			break;
+
+		/* A control character is shown as a question mark, a line feed or a tab as itself. */
+		if (byte < 0x20 && byte != '\n' && byte != '\t')
+			byte = '?';
+		if (byte >= 0x7f)
+			byte = '?';
+		text[used] = (char)byte;
+		used++;
+
+		/* Counts the byte against its chunk or the length. */
+		if (head->framing != BODY_TO_EOF)
+			remaining--;
+	}
+
+	/* The bytes that were read. */
+	return used;
 }
 
 /*
