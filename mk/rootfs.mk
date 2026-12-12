@@ -83,7 +83,8 @@ ROOTFS_DYNAMIC_FILES := \
 ROOTFS_PACKAGE_LINKS ?= \
 	/usr/bin/env=/bin/env \
 	/sbin/umount=mount \
-	$(if $(filter curl,$(CONFIG_USERLAND_PROGRAMS)),/usr/lib/libcurl.so=libcurl.so.4)
+	$(if $(filter curl,$(CONFIG_USERLAND_PROGRAMS)),/usr/lib/libcurl.so=libcurl.so.4) \
+	$(if $(filter chromium,$(CONFIG_IMAGE_PACKAGES)),/usr/bin/chromium=../local/bin/chromium)
 
 include userland/desktop/wallpapers/Makefile
 
@@ -290,3 +291,5 @@ ROOTFS_LIBEXEC_INPUTS := $(ROOTFS_LIBEXEC_FILES)
 
 ROOTFS_INPUTS ?= $(ROOTFS_ACCOUNT_INPUTS) $(ROOTFS_SERVICE_INPUTS) $(ROOTFS_DYNAMIC_INPUTS) $(ROOTFS_BIN_INPUTS) $(ROOTFS_SBIN_INPUTS) $(ROOTFS_USR_BIN_INPUTS) $(ROOTFS_USR_SBIN_INPUTS) $(ROOTFS_LIBEXEC_INPUTS)
 ROOTFS_FILES  ?= $(ROOTFS_ACCOUNT_FILES) $(ROOTFS_SPOOL_FILES) $(ROOTFS_SERVICE_FILES) $(ROOTFS_DYNAMIC_FILES)
+
+include mk/image-packages.mk
