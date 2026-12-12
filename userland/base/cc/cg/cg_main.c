@@ -21,6 +21,8 @@
 #include "ir/ir.h"
 #include "cg/cg.h"
 #include "as/as.h"
+#include "ld/ld.h"
+#include "arm64/a64.h"
 #include "x86_64/x64.h"
 #include "riscv64/rv.h"
 
@@ -48,8 +50,7 @@ cg_target_ops_for(
 		return &x64_cg_target_ops;
 
 	case ZC_ARCH_ARM64:
-		ZC_STUB();
-		return NULL;
+		return &a64_cg_target_ops;
 
 	case ZC_ARCH_RISCV64:
 		return &rv_cg_target_ops;

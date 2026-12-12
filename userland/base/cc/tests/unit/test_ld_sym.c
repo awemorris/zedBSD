@@ -37,31 +37,6 @@
 #define TEXT_MAX 4096
 
 /*
- * The relocation part of x86_64 as the linker's context sees it.
- *
- * lk_ctx_init asks for the target's relocation part, which is written by
- * another part of the linker; the symbol resolution never calls it, so the
- * tests give a table of the right shape with no scan or apply.  This test
- * program defines lk_target_ops_for itself, so it links without that part.
- */
-static const struct lk_target_ops test_ops = {
-	&zc_target_x86_64,
-	NULL,
-	NULL,
-	16,
-	NULL,
-	8,
-	6,
-	7,
-	1,
-	18,
-	16,
-	17,
-	0,
-	0xcc
-};
-
-/*
  * One link under test: the diagnostics captured in a temporary file, the
  * options and the link's context.  It must not move after start.
  */
@@ -88,19 +63,6 @@ struct pair {
  * by path; a slot is reused by the test that writes it again.
  */
 static FILE *temp_files[TEMP_SLOTS];
-
-/* The relocation part the context asks for: x86_64 only. */
-const struct lk_target_ops *
-lk_target_ops_for(
-	enum zc_arch arch)
-{
-	/* Only the target the tests link for has a part. */
-	if (arch == ZC_ARCH_X86_64)
-		return &test_ops;
-
-	/* No other target. */
-	return NULL;
-}
 
 /* Starts a link of the given kind with the diagnostics captured; the entry is "_start". */
 static void
@@ -2867,6 +2829,41 @@ test_entry_missing(void)
 	free_object(section_object);
 }
 
+/* Checks the defaults lk_options_init gives each target, over a buffer that holds other bytes before. */
+static void
+test_options_init(void)
+{
+	static const struct zc_target *const targets[3] = { &zc_target_x86_64, &zc_target_arm64, &zc_target_riscv64 };
+	struct lk_options options;
+	size_t index;
+
+	/* Every field is set whatever the buffer held, for each of the three targets. */
+	for (index = 0; index < 3; index++) {
+		memset(&options, 0xa5, sizeof(options));
+		lk_options_init(&options, targets[index]);
+		CHECK(options.target == targets[index]);
+
+		/* A position-independent executable named a.out that asks for the target's loader and starts at _start. */
+		CHECK_U64(options.kind, LK_OUTPUT_PIE);
+		CHECK_STR(options.output, "a.out");
+		CHECK_STR(options.interpreter, "/lib/ld.so");
+		CHECK(options.interpreter == targets[index]->dynamic_linker);
+		CHECK_STR(options.entry, "_start");
+
+		/* No soname, no run path, and the 1 MiB stack the kernel's loader allows at most. */
+		CHECK(options.soname == NULL);
+		CHECK(options.runpath == NULL);
+		CHECK_U64(options.stack_size, 0x100000U);
+
+		/* Every switch is off. */
+		CHECK_I64(options.strip, 0);
+		CHECK_I64(options.export_dynamic, 0);
+		CHECK_I64(options.symbolic_functions, 0);
+		CHECK_I64(options.symbolic, 0);
+		CHECK_I64(options.no_relax, 0);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -2899,6 +2896,7 @@ main(void)
 	test_object_beats_shared();
 	test_bad_archive();
 	test_entry_missing();
+	test_options_init();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ld_sym");

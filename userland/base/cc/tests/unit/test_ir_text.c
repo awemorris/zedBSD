@@ -27,7 +27,9 @@
 #include "tests/check.h"
 #include "lib/zc.h"
 #include "lib/zc_target.h"
+#include "cpp/pp.h"
 #include "ir/ir.h"
+#include "fe/fe.h"
 
 /*
  * The sample files of tests/ir that carry the whole text form.
@@ -426,7 +428,13 @@ test_parse_errors(void)
 		{ "pointer too long", "declare func $g\nobject $o size 4 align 4 global {\n  ptr $g+0\n}\n", 0, "does not fit" },
 		{ "wide case", "func $f global (i8 v1) -> void {\nb0:\n  switch.i8 v1 [300: b0] default b0\n}\n", 0, "does not fit the type" },
 		{ "condition kind", "func $f global (i32 v1) -> void {\nb0:\n  v2 = icmp.feq.i32 v1, v1\n  ret\n}\n", 0, "condition of the comparison's kind" },
-		{ "parameter register", "func $f global (i32 v5) -> void {\nb0:\n  ret\n}\n", 0, "parameter register must be v1" },
+		{ "parameter register zero", "func $f global (i32 v0) -> void {\nb0:\n  ret\n}\n", 0, "parameter register must be v1 or a larger number" },
+		{ "parameter register falling", "func $f global (i32 v3, i32 v2) -> void {\nb0:\n  ret\n}\n", 0, "parameter register must be v4 or a larger number" },
+		{ "parameter register twice", "func $f global (i32 v1, i32 v1) -> void {\nb0:\n  ret\n}\n", 0, "parameter register must be v2 or a larger number" },
+		{ "parameter slot falling", "agg A0 size 8 align 8 leaves 0:i64\nfunc $f global (blk A0 s2, blk A0 s1) -> void {\nb0:\n  ret\n}\n", 0, "aggregate parameter slot must be s3 or a larger number" },
+		{ "room slot without a line", "agg A0 size 8 align 8 leaves 0:i64\nfunc $f global (blk A0 s1) -> void {\n  slot s1 size 8 align 8 taken\nb0:\n  ret\n}\n", 0, "slot s0 has no line" },
+		{ "room slot twice", "agg A0 size 8 align 8 leaves 0:i64\nfunc $f global (blk A0 s1) -> void {\n  slot s0 size 8 align 8 taken\n  slot s0 size 8 align 8 taken\n  slot s1 size 8 align 8 taken\nb0:\n  ret\n}\n", 0, "slot s0 is defined twice" },
+		{ "huge parameter register", "func $f global (i32 v99999) -> void {\nb0:\n  ret\n}\n", 0, "parameter register must be v1 or a larger number" },
 		{ "memory order", "func $f global (i64 v1) -> void {\nb0:\n  v2 = atomic.load.i32 [v1] mostly\n  ret\n}\n", 0, "memory order" },
 		{ "void returns a value", "func $f global () -> void {\nb0:\n  ret 1\n}\n", 0, "returns no value" },
 		{ "aggregate return", "declare func $g\nfunc $f global () -> void {\nb0:\n  call.blk $g()\n  ret\n}\n", 0, "needs ret" }
@@ -565,6 +573,728 @@ test_parse_fuzz(void)
 }
 
 /*
+ * Tells how two aggregate layouts differ, or NULL when they are the same
+ * (they live in two modules, so the pointers are not compared).
+ */
+static const char *
+diff_agg(const struct ir_agg *first, const struct ir_agg *second)
+{
+	unsigned index;
+
+	/* Both absent is the same. */
+	if (first == NULL || second == NULL) {
+		if (first != second)
+			return "aggregate present in one";
+
+		return NULL;
+	}
+
+	/* The size, the alignment, the flags and the leaves. */
+	if (first->size != second->size || first->align != second->align || first->flags != second->flags)
+		return "aggregate size, alignment or flags";
+
+	if (first->leaf_count != second->leaf_count)
+		return "aggregate leaf count";
+
+	for (index = 0; index < first->leaf_count; index++) {
+		if (first->leaves[index].offset != second->leaves[index].offset)
+			return "aggregate leaf offset";
+
+		if (first->leaves[index].type != second->leaves[index].type)
+			return "aggregate leaf type";
+	}
+
+	/* Same. */
+	return NULL;
+}
+
+/*
+ * Tells how two operands differ, or NULL when they are the same; a symbol
+ * is compared by its name, since the two modules number them alike only by
+ * accident.
+ */
+static const char *
+diff_operand(const struct ir_module *first_module, const struct ir_operand *first, const struct ir_module *second_module, const struct ir_operand *second)
+{
+	const struct ir_symbol *first_symbol;
+	const struct ir_symbol *second_symbol;
+
+	/* The kind first. */
+	if (first->kind != second->kind)
+		return "operand kind";
+
+	if (first->kind == IR_OPD_VREG && first->u.vreg != second->u.vreg)
+		return "operand register";
+
+	if (first->kind == IR_OPD_IMM && first->u.imm != second->u.imm)
+		return "operand immediate";
+
+	if (first->kind == IR_OPD_BLOCK && first->u.block != second->u.block)
+		return "operand block";
+
+	if (first->kind == IR_OPD_GLOBAL) {
+		first_symbol = ir_symbol_at(first_module, first->u.global.symbol);
+		second_symbol = ir_symbol_at(second_module, second->u.global.symbol);
+		if (strcmp(first_symbol->name, second_symbol->name) != 0)
+			return "operand symbol";
+
+		if (first->u.global.offset != second->u.global.offset)
+			return "operand symbol offset";
+	}
+
+	/* Same. */
+	return NULL;
+}
+
+/*
+ * Tells how two instructions differ, or NULL when they are the same.  The
+ * extension marks (ext) are not in the text form and are not compared.
+ */
+static const char *
+diff_inst(const struct ir_module *first_module, const struct ir_inst *first, const struct ir_module *second_module, const struct ir_inst *second)
+{
+	const struct ir_call *first_call;
+	const struct ir_call *second_call;
+	const char *reason;
+	unsigned index;
+
+	/* The fields every instruction has. */
+	if (first->op != second->op)
+		return "op";
+
+	if (first->type != second->type || first->from_type != second->from_type || first->cond != second->cond)
+		return "type or condition";
+
+	if (first->result != second->result)
+		return "result register";
+
+	for (index = 0; index < 3; index++) {
+		reason = diff_operand(first_module, &first->a[index], second_module, &second->a[index]);
+		if (reason != NULL)
+			return reason;
+	}
+
+	if (first->offset != second->offset || first->slot != second->slot)
+		return "offset or slot";
+
+	if (first->imm_low != second->imm_low || first->imm_high != second->imm_high)
+		return "constant";
+
+	if (first->size != second->size || first->align != second->align || first->flags != second->flags)
+		return "size, alignment or flags";
+
+	if (first->order != second->order || first->failure_order != second->failure_order || first->rmw_op != second->rmw_op)
+		return "atomic fields";
+
+	reason = diff_agg(first->agg, second->agg);
+	if (reason != NULL)
+		return reason;
+
+	/* The position: the same line and column and the same file name. */
+	if (first->loc.line != second->loc.line || first->loc.column != second->loc.column)
+		return "position";
+
+	if ((first->loc.file == NULL) != (second->loc.file == NULL))
+		return "position file";
+
+	if (first->loc.file != NULL && strcmp(first->loc.file, second->loc.file) != 0)
+		return "position file";
+
+	/* A call's description. */
+	if ((first->call == NULL) != (second->call == NULL))
+		return "call description";
+
+	if (first->call != NULL) {
+		first_call = first->call;
+		second_call = second->call;
+		reason = diff_operand(first_module, &first_call->callee, second_module, &second_call->callee);
+		if (reason != NULL)
+			return reason;
+
+		if (first_call->arg_count != second_call->arg_count || first_call->fixed_count != second_call->fixed_count || first_call->variadic != second_call->variadic)
+			return "call argument counts";
+
+		if (first_call->ret_type != second_call->ret_type)
+			return "call return type";
+
+		reason = diff_agg(first_call->ret_agg, second_call->ret_agg);
+		if (reason != NULL)
+			return reason;
+
+		for (index = 0; index < first_call->arg_count; index++) {
+			if (first_call->args[index].type != second_call->args[index].type)
+				return "call argument type";
+
+			reason = diff_operand(first_module, &first_call->args[index].value, second_module, &second_call->args[index].value);
+			if (reason != NULL)
+				return reason;
+
+			reason = diff_agg(first_call->args[index].agg, second_call->args[index].agg);
+			if (reason != NULL)
+				return reason;
+		}
+
+		if (first_call->ret_type == IR_BLK) {
+			reason = diff_operand(first_module, &first_call->ret_address, second_module, &second_call->ret_address);
+			if (reason != NULL)
+				return reason;
+		}
+	}
+
+	/* A switch's table. */
+	if ((first->switch_table == NULL) != (second->switch_table == NULL))
+		return "switch table";
+
+	if (first->switch_table != NULL) {
+		if (first->switch_table->case_count != second->switch_table->case_count || first->switch_table->default_block != second->switch_table->default_block)
+			return "switch table size or default";
+
+		for (index = 0; index < first->switch_table->case_count; index++) {
+			if (first->switch_table->cases[index].value != second->switch_table->cases[index].value || first->switch_table->cases[index].block != second->switch_table->cases[index].block)
+				return "switch case";
+		}
+	}
+
+	/* Same. */
+	return NULL;
+}
+
+/*
+ * Marks the register of an operand, when it is one, in the table of the
+ * registers the text of a function names.
+ */
+static void
+mark_operand(unsigned char *named, const struct ir_operand *operand)
+{
+	/* Only a register operand names a register. */
+	if (operand->kind == IR_OPD_VREG)
+		named[operand->u.vreg] = 1;
+}
+
+/*
+ * Marks every register an instruction names: its result and its operands,
+ * the callee and arguments of a call.
+ */
+static void
+mark_inst(unsigned char *named, const struct ir_inst *inst)
+{
+	unsigned index;
+
+	/* The result and the three operands. */
+	if (inst->result != 0)
+		named[inst->result] = 1;
+
+	for (index = 0; index < 3; index++)
+		mark_operand(named, &inst->a[index]);
+
+	/* A call's callee, arguments and the address of an aggregate result. */
+	if (inst->call != NULL) {
+		mark_operand(named, &inst->call->callee);
+		for (index = 0; index < inst->call->arg_count; index++)
+			mark_operand(named, &inst->call->args[index].value);
+
+		if (inst->call->ret_type == IR_BLK)
+			mark_operand(named, &inst->call->ret_address);
+	}
+}
+
+/*
+ * Tells how two functions differ, or NULL when they are the same: the
+ * parameters, the slots, every register and its type, and every
+ * instruction of every block.  The first function is the original, and a
+ * register no parameter, result or operand of it names (the front end
+ * leaves some unused) is not in the text, so only the registers the
+ * original names are compared by type, and the second function has as many
+ * registers as the highest one named.
+ */
+static const char *
+diff_func(const struct ir_module *first_module, const struct ir_func *first, const struct ir_module *second_module, const struct ir_func *second)
+{
+	const struct ir_param *first_param;
+	const struct ir_param *second_param;
+	const struct ir_slot *first_slot;
+	const struct ir_slot *second_slot;
+	const struct ir_block *first_block;
+	const struct ir_block *second_block;
+	const struct ir_inst *first_inst;
+	const struct ir_inst *second_inst;
+	const char *reason;
+	enum ir_type *first_type;
+	enum ir_type *second_type;
+	unsigned char *named;
+	unsigned index;
+	unsigned count;
+	unsigned highest;
+
+	/* The signature. */
+	if (first->ret_type != second->ret_type || first->variadic != second->variadic)
+		return "return type or variadic";
+
+	reason = diff_agg(first->ret_agg, second->ret_agg);
+	if (reason != NULL)
+		return reason;
+
+	if (first->params.count != second->params.count)
+		return "parameter count";
+
+	for (index = 0; index < first->params.count; index++) {
+		first_param = zc_vec_at(&first->params, index);
+		second_param = zc_vec_at(&second->params, index);
+		if (first_param->type != second_param->type || first_param->vreg != second_param->vreg || first_param->slot != second_param->slot)
+			return "parameter";
+
+		reason = diff_agg(first_param->agg, second_param->agg);
+		if (reason != NULL)
+			return reason;
+	}
+
+	/* The registers the original names: the parameters, and what the instructions name. */
+	named = calloc((size_t)first->vreg_count + 1, 1);
+	CHECK(named != NULL);
+	if (named == NULL)
+		return "out of memory";
+
+	for (index = 0; index < first->params.count; index++) {
+		first_param = zc_vec_at(&first->params, index);
+		if (first_param->type != IR_BLK)
+			named[first_param->vreg] = 1;
+	}
+
+	for (index = 0; index < first->blocks.count; index++) {
+		first_block = ir_block_at(first, index);
+		for (count = 0; count < first_block->insts.count; count++)
+			mark_inst(named, zc_vec_at(&first_block->insts, count));
+	}
+
+	/* The second has as many registers as the highest named, and a named register has the same type in both. */
+	highest = 0;
+	for (index = 1; index <= first->vreg_count; index++) {
+		if (named[index])
+			highest = index;
+	}
+
+	reason = NULL;
+	if (second->vreg_count != highest)
+		reason = "register count";
+
+	for (index = 1; reason == NULL && index <= highest; index++) {
+		if (!named[index])
+			continue;
+
+		first_type = zc_vec_at(&first->vreg_types, index);
+		second_type = zc_vec_at(&second->vreg_types, index);
+		if (*first_type != *second_type)
+			reason = "register type";
+	}
+
+	free(named);
+	if (reason != NULL)
+		return reason;
+
+	/* The slots. */
+	if (first->slots.count != second->slots.count)
+		return "slot count";
+
+	for (index = 0; index < first->slots.count; index++) {
+		first_slot = zc_vec_at(&first->slots, index);
+		second_slot = zc_vec_at(&second->slots, index);
+		if (first_slot->size != second_slot->size || first_slot->align != second_slot->align || first_slot->address_taken != second_slot->address_taken)
+			return "slot";
+
+		if ((first_slot->name == NULL) != (second_slot->name == NULL))
+			return "slot name";
+
+		if (first_slot->name != NULL && strcmp(first_slot->name, second_slot->name) != 0)
+			return "slot name";
+	}
+
+	if (first->calls_alloca != second->calls_alloca)
+		return "calls_alloca";
+
+	/* The blocks. */
+	if (first->blocks.count != second->blocks.count)
+		return "block count";
+
+	for (index = 0; index < first->blocks.count; index++) {
+		first_block = ir_block_at(first, index);
+		second_block = ir_block_at(second, index);
+		if (first_block->insts.count != second_block->insts.count)
+			return "instruction count";
+
+		for (count = 0; count < first_block->insts.count; count++) {
+			first_inst = zc_vec_at(&first_block->insts, count);
+			second_inst = zc_vec_at(&second_block->insts, count);
+			reason = diff_inst(first_module, first_inst, second_module, second_inst);
+			if (reason != NULL)
+				return reason;
+		}
+	}
+
+	/* Same. */
+	return NULL;
+}
+
+/*
+ * Tells whether a function has a scalar parameter whose register is not the
+ * one after the register of the parameter before it.
+ */
+static int
+has_param_gap(const struct ir_func *func)
+{
+	const struct ir_param *param;
+	unsigned index;
+	ir_vreg expected;
+
+	/* The first register of a parameter list would be v1 if the parameters were packed. */
+	expected = 1;
+	for (index = 0; index < func->params.count; index++) {
+		param = zc_vec_at(&func->params, index);
+		if (param->type == IR_BLK)
+			continue;
+
+		if (param->vreg != expected)
+			return 1;
+
+		expected = param->vreg + 1;
+	}
+
+	/* Packed. */
+	return 0;
+}
+
+/*
+ * The text of a function whose parameters sit on registers and slots with
+ * numbers left between them, as the front end numbers them, in the
+ * printer's own form.
+ */
+static const char *const gap_lines[] = {
+	"agg A0 size 16 align 8 leaves 0:i64 8:i64",
+	"func $g global (i32 v1, blk A0 s1, f64 v3, i64 v5) -> i64 {",
+	"  slot s0 size 4 align 4 local \"a\"",
+	"  slot s1 size 16 align 8 taken",
+	"  slot s2 size 8 align 8 local \"d\"",
+	"b0:",
+	"  v2 = slotaddr s0",
+	"  store.i32 [v2+0], v1 align 4",
+	"  v4 = slotaddr s2",
+	"  store.f64 [v4+0], v3 align 8",
+	"  v6 = slotaddr s1",
+	"  v7 = load.i64 [v6+8] align 8",
+	"  v8 = load.i32 [v2+0] align 4",
+	"  v9 = sext.i64.i32 v8",
+	"  v10 = add.i64 v7, v9",
+	"  v11 = add.i64 v10, v5",
+	"  ret v11",
+	"}",
+	"func $h global (i32 v3, i64 v7) -> i32 {",
+	"b0:",
+	"  v1 = const.i32 1",
+	"  v2 = add.i32 v3, v1",
+	"  v4 = trunc.i32.i64 v7",
+	"  v5 = add.i32 v2, v4",
+	"  ret v5",
+	"}"
+};
+
+/* Checks that parameters on registers and slots with gaps read back as the same function. */
+static void
+test_param_gaps(void)
+{
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_module again;
+	const struct ir_func *func;
+	const struct ir_param *param;
+	struct zc_buf first;
+	struct zc_buf second;
+	struct zc_buf gap;
+	const char *reason;
+	FILE *log;
+	uint32_t symbol;
+	unsigned line;
+	int status;
+
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+
+	/* The text is joined from its lines, since one C90 string literal is limited to 509 characters. */
+	zc_buf_init(&gap);
+	for (line = 0; line < ZC_COUNTOF(gap_lines); line++) {
+		zc_buf_puts(&gap, gap_lines[line]);
+		zc_buf_putc(&gap, '\n');
+	}
+
+	/* The text reads and passes the verifier. */
+	status = ir_parse((const char *)gap.data, gap.length, "gap.ir", &module);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_I64(ir_verify(&module, &diag), 0);
+
+		/* The parameters keep the numbers of the text, and the room between them is registers of the function. */
+		symbol = ir_symbol_find(&module, "g");
+		CHECK(symbol != IR_NONE);
+		func = ir_symbol_at(&module, symbol)->func;
+		CHECK_U64(func->params.count, 4);
+		CHECK_U64(func->vreg_count, 11);
+		CHECK_U64(func->slots.count, 3);
+		param = zc_vec_at(&func->params, 0);
+		CHECK_U64(param->vreg, 1);
+		param = zc_vec_at(&func->params, 1);
+		CHECK_I64(param->type, IR_BLK);
+		CHECK_U64(param->slot, 1);
+		param = zc_vec_at(&func->params, 2);
+		CHECK_U64(param->vreg, 3);
+		CHECK_I64(*(enum ir_type *)zc_vec_at(&func->vreg_types, 3), IR_F64);
+		CHECK_I64(*(enum ir_type *)zc_vec_at(&func->vreg_types, 2), IR_I64);
+		param = zc_vec_at(&func->params, 3);
+		CHECK_U64(param->vreg, 5);
+		CHECK_I64(*(enum ir_type *)zc_vec_at(&func->vreg_types, 5), IR_I64);
+
+		/* The second function's first parameter is not v1. */
+		symbol = ir_symbol_find(&module, "h");
+		func = ir_symbol_at(&module, symbol)->func;
+		param = zc_vec_at(&func->params, 0);
+		CHECK_U64(param->vreg, 3);
+		CHECK_I64(*(enum ir_type *)zc_vec_at(&func->vreg_types, 1), IR_I32);
+
+		/* The text prints as itself, and the printed text reads back as the same module. */
+		print_module(&module, &first);
+		CHECK_U64(first.length, gap.length);
+		if (first.length == gap.length)
+			CHECK_MEM(first.data, gap.data, first.length);
+
+		ir_module_init(&again, &zc_target_x86_64, &diag);
+		status = ir_parse((const char *)first.data, first.length, "again.ir", &again);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(ir_verify(&again, &diag), 0);
+			print_module(&again, &second);
+			CHECK_U64(second.length, first.length);
+			if (second.length == first.length)
+				CHECK_MEM(second.data, first.data, first.length);
+
+			zc_buf_free(&second);
+
+			/* Both functions are the same, field by field. */
+			reason = diff_func(&module, ir_symbol_at(&module, ir_symbol_find(&module, "g"))->func, &again, ir_symbol_at(&again, ir_symbol_find(&again, "g"))->func);
+			CHECK(reason == NULL);
+			reason = diff_func(&module, ir_symbol_at(&module, ir_symbol_find(&module, "h"))->func, &again, ir_symbol_at(&again, ir_symbol_find(&again, "h"))->func);
+			CHECK(reason == NULL);
+		}
+
+		ir_module_free(&again);
+		zc_buf_free(&first);
+	}
+
+	zc_buf_free(&gap);
+	ir_module_free(&module);
+	fclose(log);
+}
+
+/*
+ * The C functions whose IR the front end numbers with gaps (a parameter is
+ * stored into a slot of its own, which takes registers and slots between
+ * the parameters), for the round trip through the text form.
+ */
+static const char *const frontend_sources[] = {
+	"long f(int a, int b, long c) { return a + b + c; }\n",
+	"struct S { long a; long b; };\n"
+	"long g(int a, struct S s, double d, int *p) { return s.b + a + (long)d + *p; }\n",
+	"struct S { long a; long b; };\n"
+	"struct S pass(struct S x, struct S y, int k) { return k ? x : y; }\n"
+	"long use(void) { struct S a; struct S b; struct S r; a.a = 1; a.b = 2; b.a = 3; b.b = 4; r = pass(a, b, 1); return r.a + r.b; }\n",
+	"int printf(const char *, ...);\n"
+	"int say(const char *fmt, int n, double x, char c) { int i; for (i = 0; i < n; i++) printf(fmt, i, x, c); return n; }\n",
+	"int sw(int k, long m, unsigned char c) { switch (k) { case 1: return (int)m; case 7: return c; case 300: return k * 2; default: return -1; } }\n",
+	"double fl(float a, double b, long double c, short s) { return a * b + (double)c - s; }\n",
+	"static int counter;\n"
+	"int bump(int *p, int step, void (*fn)(int)) { int local = step; int *q = &local; *p += *q; counter += step; if (fn) fn(local); return counter + *q; }\n",
+	"int (*pick(int which, int (*a)(int), int (*b)(int)))(int) { return which ? a : b; }\n",
+	"int va(int n, ...) { return n; }\n"
+	"int callva(int a, double b) { return va(a, b, a, \"x\"); }\n",
+	"unsigned long mix(char a, short b, unsigned c, unsigned long long d, float e) { return a + b + c + d + (unsigned long)e; }\n"
+};
+
+/*
+ * Compiles text as C for target, optimizes it at level, prints it, reads
+ * the print into a second module, and checks that the second module
+ * verifies, prints the same text and holds the same functions.
+ */
+static void
+check_frontend_roundtrip(const struct zc_target *target, const char *source, int level, int *saw_gap)
+{
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_module again;
+	struct pp_options pp_options;
+	struct pp_state *pp;
+	struct fe_options fe_options;
+	struct ir_symbol *symbol;
+	struct ir_symbol *other;
+	struct zc_buf first;
+	struct zc_buf second;
+	const char *reason;
+	FILE *log;
+	uint32_t number;
+	uint32_t other_number;
+	int status;
+
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, target, &diag);
+	pp_options_init(&pp_options, target);
+	pp_options.standard = PP_STD_C89;
+	pp_options.no_standard_includes = 1;
+	pp = pp_open_memory(&pp_options, "fe.c", source, strlen(source), &diag);
+	CHECK(pp != NULL);
+	if (pp == NULL) {
+		ir_module_free(&module);
+		pp_options_free(&pp_options);
+		fclose(log);
+		return;
+	}
+
+	/* The front end's own output for the source. */
+	fe_options_init(&fe_options);
+	status = fe_translate(&fe_options, pp, &module, &diag);
+	CHECK_I64(status, 0);
+	CHECK_U64(diag.error_count, 0);
+	if (status == 0 && level > 0)
+		ir_opt_run(&module, level);
+
+	if (status == 0) {
+		CHECK_I64(ir_verify(&module, &diag), 0);
+		print_module(&module, &first);
+		for (number = 0; number < ir_symbol_count(&module); number++) {
+			symbol = ir_symbol_at(&module, number);
+			if (symbol->func != NULL && has_param_gap(symbol->func))
+				*saw_gap = 1;
+		}
+
+		/* The printed text reads into a second module that verifies. */
+		ir_module_init(&again, target, &diag);
+		status = ir_parse((const char *)first.data, first.length, "printed.ir", &again);
+		if (status != 0)
+			printf("source: %s\n", source);
+
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(ir_verify(&again, &diag), 0);
+			print_module(&again, &second);
+			CHECK_U64(second.length, first.length);
+			if (second.length == first.length)
+				CHECK_MEM(second.data, first.data, first.length);
+
+			zc_buf_free(&second);
+
+			/* Every defined function of the first module is the same in the second. */
+			for (number = 0; number < ir_symbol_count(&module); number++) {
+				symbol = ir_symbol_at(&module, number);
+				if (symbol->func == NULL)
+					continue;
+
+				other_number = ir_symbol_find(&again, symbol->name);
+				CHECK(other_number != IR_NONE);
+				if (other_number == IR_NONE)
+					continue;
+
+				other = ir_symbol_at(&again, other_number);
+				CHECK(other->func != NULL);
+				if (other->func == NULL)
+					continue;
+
+				reason = diff_func(&module, symbol->func, &again, other->func);
+				if (reason != NULL)
+					printf("function %s differs: %s\n", symbol->name, reason);
+
+				CHECK(reason == NULL);
+			}
+		}
+
+		ir_module_free(&again);
+		zc_buf_free(&first);
+	}
+
+	ir_module_free(&module);
+	pp_close(pp);
+	pp_options_free(&pp_options);
+	fclose(log);
+}
+
+/* Checks that the front end's functions print and read back as the same functions. */
+static void
+test_frontend_roundtrip(void)
+{
+	static const struct zc_target *const targets[] = { &zc_target_x86_64, &zc_target_arm64, &zc_target_riscv64 };
+	unsigned source_index;
+	unsigned target_index;
+	int level;
+	int saw_gap;
+
+	/* Each source on each target, as the front end makes it and after the optimizer. */
+	saw_gap = 0;
+	for (source_index = 0; source_index < ZC_COUNTOF(frontend_sources); source_index++) {
+		for (target_index = 0; target_index < ZC_COUNTOF(targets); target_index++) {
+			for (level = 0; level <= 1; level++)
+				check_frontend_roundtrip(targets[target_index], frontend_sources[source_index], level, &saw_gap);
+		}
+	}
+
+	/* The sources do make parameters with numbers between them; without it this test would not test the reader's new rule. */
+	CHECK(saw_gap);
+}
+
+/* Checks that a negative integer constant is held in its type's bits with the upper bits zero. */
+static void
+test_const_bits(void)
+{
+	static const char text[] =
+		"func $f global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = const.i32 -1\n"
+		"  v2 = const.i8 -2\n"
+		"  v3 = const.i64 -3\n"
+		"  ret v1\n"
+		"}\n";
+	struct zc_diag diag;
+	struct ir_module module;
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	struct zc_buf printed;
+	FILE *log;
+	int status;
+
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	status = ir_parse(text, sizeof(text) - 1, "const.ir", &module);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func;
+		block = ir_block_at(func, 0);
+		inst = zc_vec_at(&block->insts, 0);
+		CHECK_U64(inst->imm_low, 0xFFFFFFFFUL);
+		inst = zc_vec_at(&block->insts, 1);
+		CHECK_U64(inst->imm_low, 0xFEUL);
+		inst = zc_vec_at(&block->insts, 2);
+		CHECK_U64(inst->imm_low, (uint64_t)-3);
+
+		/* The print still writes them as negative numbers. */
+		print_module(&module, &printed);
+		CHECK_U64(printed.length, sizeof(text) - 1);
+		if (printed.length == sizeof(text) - 1)
+			CHECK_MEM(printed.data, text, printed.length);
+
+		zc_buf_free(&printed);
+	}
+
+	ir_module_free(&module);
+	fclose(log);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -575,6 +1305,9 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_print_example();
 	test_roundtrip_files();
+	test_param_gaps();
+	test_const_bits();
+	test_frontend_roundtrip();
 	test_parse_errors();
 	test_parse_fuzz();
 
