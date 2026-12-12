@@ -75,8 +75,8 @@
 #define ACCOUNT_PASSWORD_CHARACTER	3
 #define ACCOUNT_PASSWORD_SAME		4
 
-/* The secure PATH of a command run as another user. */
-#define ACCOUNT_SECURE_PATH		"/bin:/sbin:/usr/bin:/usr/sbin"
+/* The secure PATH of a command run as another user, with the directories of the programs added by packages. */
+#define ACCOUNT_SECURE_PATH		"/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 
 /* The most variables account_environment writes. */
 #define ACCOUNT_ENVIRONMENT_MAX		32U
