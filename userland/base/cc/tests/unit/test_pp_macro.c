@@ -79,6 +79,7 @@ struct run_config {
 	const char *name;
 	int pedantic;
 	int pedantic_errors;
+	int has_source_epoch;
 	const char *date_text;
 	const char *time_text;
 };
@@ -127,6 +128,7 @@ harness_open(
 	harness->options.standard = PP_STD_C89;
 	harness->options.pedantic = config->pedantic;
 	harness->options.pedantic_errors = config->pedantic_errors;
+	harness->options.has_source_epoch = config->has_source_epoch;
 	zc_vec_init(&harness->options.include_dirs, sizeof(const char *));
 	zc_vec_init(&harness->options.system_dirs, sizeof(const char *));
 	zc_vec_init(&harness->options.predefines, sizeof(struct pp_define));
@@ -679,13 +681,12 @@ test_c90_examples(void)
 {
 	/*
 	 * The examples of 3.8.3.5, taken from the draft's text.  The first
-	 * defines and undefines x, so the definitions are given as options in
-	 * order: x is 3 when f is defined, and then 2.
+	 * defines x as 3, undefines it and defines it as 2; the options cannot
+	 * express that order (every -U is applied after every -D), and the value
+	 * 3 is never used by an expansion, so x is given as 2 only.
 	 */
 	static const char *const redefine[] = {
-		"-Dx=3",
 		"-Df(a)=f(x * (a))",
-		"-Ux",
 		"-Dx=2",
 		"-Dg=f",
 		"-Dz=z[0]",
@@ -707,7 +708,7 @@ test_c90_examples(void)
 	struct run_result result;
 
 	/* The rescanning and redefinition example: two statements. */
-	run_simple(redefine, 10,
+	run_simple(redefine, 8,
 		   "f(y+1) + f(f(z)) % t(t(g)(0) + t)(1);\n"
 		   "g(x+(3,4)-w) | h 5) & m\n"
 		   "(f)^m(m);\n",
@@ -955,9 +956,9 @@ test_redefinition(void)
 	run_macros(&config, &result);
 	expect_exact(&result, "2", 1, 0);
 
-	/* A macro forgotten by -U may be defined differently without a diagnostic. */
+	/* A name given to -U ends up undefined whatever the order of the options (the second -D is a redefinition, warned about). */
 	run_simple(forgotten, 3, "X", &result);
-	expect_exact(&result, "2", 0, 0);
+	expect_exact(&result, "X", 0, 1);
 }
 
 /* Checks builtins. */
@@ -1004,8 +1005,9 @@ test_builtins(void)
 	run_macros(&config, &result);
 	expect_exact(&result, "\"Jan  1 1971\" \"00:00:00\"", 0, 0);
 
-	/* With no date or time installed, the epoch is what is used. */
+	/* With the epoch 0 given as SOURCE_DATE_EPOCH and no date installed, the epoch is what is used. */
 	run_config_init(&config, NULL, 0, "__DATE__ __TIME__");
+	config.has_source_epoch = 1;
 	run_macros(&config, &result);
 	expect_exact(&result, "\"Jan  1 1970\" \"00:00:00\"", 0, 0);
 

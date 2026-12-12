@@ -16,6 +16,13 @@
  * directory; a file with #pragma once or a closed include guard is not read
  * twice.  The predefined macros of each target are a static table here,
  * because the cpp program does not link the driver.
+ *
+ * Each file keeps its own stack of open #if groups, so a group cannot be
+ * closed by another file.  A group that is not taken is read line by line
+ * without lexing its text beyond the first token, so that quotes in skipped
+ * text are not diagnosed.  A file whose whole text is one "#ifndef NAME"
+ * group is remembered as guarded by NAME and is not opened again while NAME
+ * is defined; the result is the same as reading it, only faster.
  */
 
 #include <errno.h>
@@ -25,6 +32,7 @@
 #include <stdint.h>
 
 #include "lib/zc.h"
+#include "lib/zc_num.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
 
@@ -34,67 +42,355 @@
 #define PP_DIR_IFNDEF	2
 
 /*
+ * What a source file is known to be, for the include-guard shortcut: nothing
+ * decided yet, inside the one group that spans the file, past the end of that
+ * group, or not a guarded file.
+ */
+#define GUARD_UNDECIDED	0
+#define GUARD_OPEN	1
+#define GUARD_CLOSED	2
+#define GUARD_NONE	3
+
+/*
+ * The directives this preprocessor knows by name.
+ */
+enum directive_kind {
+	DIRECTIVE_UNKNOWN,
+	DIRECTIVE_DEFINE,
+	DIRECTIVE_UNDEF,
+	DIRECTIVE_INCLUDE,
+	DIRECTIVE_IF,
+	DIRECTIVE_IFDEF,
+	DIRECTIVE_IFNDEF,
+	DIRECTIVE_ELIF,
+	DIRECTIVE_ELSE,
+	DIRECTIVE_ENDIF,
+	DIRECTIVE_LINE,
+	DIRECTIVE_ERROR,
+	DIRECTIVE_PRAGMA
+};
+
+/*
+ * One directive name and its kind.
+ */
+struct directive_name {
+	const char *name;
+	enum directive_kind kind;
+};
+
+/*
  * The tombstone of an undefined macro name (see pp.h).  Only its address
  * matters; its fields stay zero for the life of the program.
  */
 struct pp_macro pp_undefined_marker;
 
 /*
- * The predefined macros of each target, "name=value" strings in the order
- * they are installed, ending in NULL.  pp_options_init puts the row of the
- * options' target into the predefines.  The values are those of the
- * driver's predefined macro table: the C type sizes, limits and floating
- * parameters of each target's psABI.  Marked ZC_STUB_STATIC until the
- * table is filled.
+ * The value stored in the once-only table for a path; only its address
+ * matters, since the table needs a non-NULL value for each key.
  */
-ZC_STUB_STATIC static const char *const pp_x86_64_predefines[] = {
+static int pp_present_marker;
+
+/*
+ * The names of #if group directives and the others, searched in order.
+ */
+static const struct directive_name directive_names[] = {
+	{ "define", DIRECTIVE_DEFINE },
+	{ "undef", DIRECTIVE_UNDEF },
+	{ "include", DIRECTIVE_INCLUDE },
+	{ "if", DIRECTIVE_IF },
+	{ "ifdef", DIRECTIVE_IFDEF },
+	{ "ifndef", DIRECTIVE_IFNDEF },
+	{ "elif", DIRECTIVE_ELIF },
+	{ "else", DIRECTIVE_ELSE },
+	{ "endif", DIRECTIVE_ENDIF },
+	{ "line", DIRECTIVE_LINE },
+	{ "error", DIRECTIVE_ERROR },
+	{ "pragma", DIRECTIVE_PRAGMA },
+	{ NULL, DIRECTIVE_UNKNOWN }
+};
+
+/*
+ * The English month names of __DATE__ (C90 6.8.8), indexed from January.
+ */
+static const char *const month_names[12] = {
+	"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+};
+
+/*
+ * The predefined macros every target has, "name=value" strings in the order
+ * they are installed, ending in NULL.  The names are those of the C type
+ * sizes, limits and integer types the library headers need; all three
+ * targets are LP64 and little endian.  The values are the psABI type
+ * sizes of each target (all the same here) and the ranges derived from them.
+ */
+static const char *const pp_common_predefines[] = {
+	"__ZEDBSD__=1",
+	"__ELF__=1",
+	"__unix__=1",
+	"__unix=1",
+	"__LP64__=1",
+	"_LP64=1",
+	"__CHAR_BIT__=8",
+	"__SIZEOF_SHORT__=2",
+	"__SIZEOF_INT__=4",
+	"__SIZEOF_LONG__=8",
+	"__SIZEOF_LONG_LONG__=8",
+	"__SIZEOF_POINTER__=8",
+	"__SIZEOF_FLOAT__=4",
+	"__SIZEOF_DOUBLE__=8",
+	"__SIZEOF_LONG_DOUBLE__=16",
+	"__SIZEOF_SIZE_T__=8",
+	"__SIZEOF_PTRDIFF_T__=8",
+	"__SIZEOF_WCHAR_T__=4",
+	"__ORDER_LITTLE_ENDIAN__=1234",
+	"__ORDER_BIG_ENDIAN__=4321",
+	"__BYTE_ORDER__=__ORDER_LITTLE_ENDIAN__",
+	"__INT8_TYPE__=signed char",
+	"__INT16_TYPE__=short",
+	"__INT32_TYPE__=int",
+	"__INT64_TYPE__=long int",
+	"__UINT8_TYPE__=unsigned char",
+	"__UINT16_TYPE__=unsigned short",
+	"__UINT32_TYPE__=unsigned int",
+	"__UINT64_TYPE__=unsigned long int",
+	"__INT_LEAST8_TYPE__=signed char",
+	"__INT_LEAST16_TYPE__=short",
+	"__INT_LEAST32_TYPE__=int",
+	"__INT_LEAST64_TYPE__=long int",
+	"__UINT_LEAST8_TYPE__=unsigned char",
+	"__UINT_LEAST16_TYPE__=unsigned short",
+	"__UINT_LEAST32_TYPE__=unsigned int",
+	"__UINT_LEAST64_TYPE__=unsigned long int",
+	"__INT_FAST8_TYPE__=signed char",
+	"__INT_FAST16_TYPE__=short",
+	"__INT_FAST32_TYPE__=int",
+	"__INT_FAST64_TYPE__=long int",
+	"__UINT_FAST8_TYPE__=unsigned char",
+	"__UINT_FAST16_TYPE__=unsigned short",
+	"__UINT_FAST32_TYPE__=unsigned int",
+	"__UINT_FAST64_TYPE__=unsigned long int",
+	"__INTPTR_TYPE__=long int",
+	"__UINTPTR_TYPE__=unsigned long int",
+	"__INTMAX_TYPE__=long int",
+	"__UINTMAX_TYPE__=unsigned long int",
+	"__SIZE_TYPE__=unsigned long int",
+	"__PTRDIFF_TYPE__=long int",
+	"__CHAR16_TYPE__=unsigned short",
+	"__CHAR32_TYPE__=unsigned int",
+	"__INT8_MAX__=127",
+	"__INT16_MAX__=32767",
+	"__INT32_MAX__=2147483647",
+	"__INT64_MAX__=9223372036854775807L",
+	"__UINT8_MAX__=255",
+	"__UINT16_MAX__=65535",
+	"__UINT32_MAX__=4294967295U",
+	"__UINT64_MAX__=18446744073709551615UL",
+	"__INT_LEAST8_MAX__=127",
+	"__INT_LEAST16_MAX__=32767",
+	"__INT_LEAST32_MAX__=2147483647",
+	"__INT_LEAST64_MAX__=9223372036854775807L",
+	"__UINT_LEAST8_MAX__=255",
+	"__UINT_LEAST16_MAX__=65535",
+	"__UINT_LEAST32_MAX__=4294967295U",
+	"__UINT_LEAST64_MAX__=18446744073709551615UL",
+	"__INT_FAST8_MAX__=127",
+	"__INT_FAST16_MAX__=32767",
+	"__INT_FAST32_MAX__=2147483647",
+	"__INT_FAST64_MAX__=9223372036854775807L",
+	"__UINT_FAST8_MAX__=255",
+	"__UINT_FAST16_MAX__=65535",
+	"__UINT_FAST32_MAX__=4294967295U",
+	"__UINT_FAST64_MAX__=18446744073709551615UL",
+	"__INTPTR_MAX__=9223372036854775807L",
+	"__INTMAX_MAX__=9223372036854775807L",
+	"__PTRDIFF_MAX__=9223372036854775807L",
+	"__LONG_MAX__=9223372036854775807L",
+	"__UINTPTR_MAX__=18446744073709551615UL",
+	"__UINTMAX_MAX__=18446744073709551615UL",
+	"__SIZE_MAX__=18446744073709551615UL",
+	"__SIG_ATOMIC_MAX__=2147483647",
+	"__SIG_ATOMIC_MIN__=(-2147483647-1)",
+	"__INT8_C_SUFFIX__=",
+	"__INT16_C_SUFFIX__=",
+	"__INT32_C_SUFFIX__=",
+	"__INT64_C_SUFFIX__=L",
+	"__UINT8_C_SUFFIX__=",
+	"__UINT16_C_SUFFIX__=",
+	"__UINT32_C_SUFFIX__=U",
+	"__UINT64_C_SUFFIX__=UL",
+	"__INTMAX_C_SUFFIX__=L",
+	"__UINTMAX_C_SUFFIX__=UL",
+	"__FLT_EVAL_METHOD__=0",
 	NULL
 };
 
-/* The arm64 row of the predefined macros (see pp_x86_64_predefines). */
-ZC_STUB_STATIC static const char *const pp_arm64_predefines[] = {
+/*
+ * The predefined macros of x86_64 only: the CPU's marks, the type of wchar_t
+ * and the parameters of the x87 80-bit long double (64-bit significand).
+ * The decimal values are the exact values 2^emax * (1 - 2^-64), 2^emin,
+ * 2^-63 and 2^(emin - 63) rounded to 21 significant digits.
+ */
+static const char *const pp_x86_64_predefines[] = {
+	"__x86_64__=1",
+	"__x86_64=1",
+	"__amd64__=1",
+	"__amd64=1",
+	"__SSE__=1",
+	"__SSE2__=1",
+	"__WCHAR_TYPE__=int",
+	"__WCHAR_MAX__=2147483647",
+	"__WCHAR_MIN__=(-2147483647-1)",
+	"__LDBL_MANT_DIG__=64",
+	"__LDBL_DIG__=18",
+	"__LDBL_DECIMAL_DIG__=21",
+	"__LDBL_MIN_EXP__=(-16381)",
+	"__LDBL_MAX_EXP__=16384",
+	"__LDBL_MIN_10_EXP__=(-4931)",
+	"__LDBL_MAX_10_EXP__=4932",
+	"__LDBL_MAX__=1.18973149535723176502e+4932L",
+	"__LDBL_MIN__=3.36210314311209350626e-4932L",
+	"__LDBL_EPSILON__=1.08420217248550443401e-19L",
+	"__LDBL_DENORM_MIN__=3.64519953188247460253e-4951L",
 	NULL
 };
 
-/* The riscv64 row of the predefined macros (see pp_x86_64_predefines). */
-ZC_STUB_STATIC static const char *const pp_riscv64_predefines[] = {
+/*
+ * The predefined macros of arm64 only: the CPU's marks, unsigned char and
+ * the unsigned wchar_t of the AArch64 procedure call standard.  Its long
+ * double is binary128 (see pp_binary128_predefines).
+ */
+static const char *const pp_arm64_predefines[] = {
+	"__aarch64__=1",
+	"__AARCH64EL__=1",
+	"__CHAR_UNSIGNED__=1",
+	"__WCHAR_TYPE__=unsigned int",
+	"__WCHAR_MAX__=4294967295U",
+	"__WCHAR_MIN__=0U",
 	NULL
 };
 
-ZC_STUB_STATIC static int read_directive(struct pp_state *pp, const struct pp_token *hash);
-ZC_STUB_STATIC static void directive_undef(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static void directive_include(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static void directive_if(struct pp_state *pp, const struct zc_loc *loc, int kind);
-ZC_STUB_STATIC static void directive_elif(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static void directive_else(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static void directive_endif(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static void directive_line(struct pp_state *pp, const struct zc_loc *loc, int from_marker);
-ZC_STUB_STATIC static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
-ZC_STUB_STATIC static int skipping(const struct pp_state *pp);
-ZC_STUB_STATIC static int open_include(struct pp_state *pp, const char *name, int angled, const struct zc_loc *loc);
-ZC_STUB_STATIC static char *search_include(struct pp_state *pp, const char *name, int angled);
-ZC_STUB_STATIC static void set_date_time(struct pp_state *pp);
-ZC_STUB_STATIC static void pop_source(struct pp_state *pp);
-ZC_STUB_STATIC static void install_standard_predefines(struct pp_state *pp);
+/*
+ * The predefined macros of riscv64 only: the CPU's marks for rv64gc with the
+ * lp64d ABI, unsigned char and the signed int wchar_t.  Its long double is
+ * binary128 (see pp_binary128_predefines).
+ */
+static const char *const pp_riscv64_predefines[] = {
+	"__riscv=1",
+	"__riscv_xlen=64",
+	"__riscv_flen=64",
+	"__riscv_float_abi_double=1",
+	"__riscv_mul=1",
+	"__riscv_div=1",
+	"__CHAR_UNSIGNED__=1",
+	"__WCHAR_TYPE__=int",
+	"__WCHAR_MAX__=2147483647",
+	"__WCHAR_MIN__=(-2147483647-1)",
+	NULL
+};
+
+/*
+ * The long double parameters of the targets whose long double is IEEE
+ * binary128 (arm64 and riscv64): a 113-bit significand.  The decimal values
+ * are 2^16384 * (1 - 2^-113), 2^-16382, 2^-112 and 2^-16494 rounded to 36
+ * significant digits.
+ */
+static const char *const pp_binary128_predefines[] = {
+	"__LDBL_MANT_DIG__=113",
+	"__LDBL_DIG__=33",
+	"__LDBL_DECIMAL_DIG__=36",
+	"__LDBL_MIN_EXP__=(-16381)",
+	"__LDBL_MAX_EXP__=16384",
+	"__LDBL_MIN_10_EXP__=(-4931)",
+	"__LDBL_MAX_10_EXP__=4932",
+	"__LDBL_MAX__=1.18973149535723176508575932662800702e+4932L",
+	"__LDBL_MIN__=3.36210314311209350626267781732175260e-4932L",
+	"__LDBL_EPSILON__=1.92592994438723585305597794258492732e-34L",
+	"__LDBL_DENORM_MIN__=6.47517511943802511092443895822764655e-4966L",
+	NULL
+};
+
+static void push_predefines(struct pp_options *options, const char *const *table);
+static int read_directive(struct pp_state *pp, const struct pp_token *hash);
+static void directive_undef(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_include(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_if(struct pp_state *pp, const struct zc_loc *loc, int kind);
+static void directive_elif(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_else(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_endif(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_line(struct pp_state *pp, const struct zc_loc *loc, int from_marker);
+static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
+static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
+static int skipping(const struct pp_state *pp);
+static int open_include(struct pp_state *pp, const char *name, int angled, const struct zc_loc *loc);
+static char *search_include(struct pp_state *pp, const char *name, int angled, int *system);
+static void set_date_time(struct pp_state *pp);
+static void pop_source(struct pp_state *pp);
+static void install_standard_predefines(struct pp_state *pp);
 ZC_STUB_STATIC static void install_c99_predefines(struct pp_state *pp);
 ZC_STUB_STATIC static int apply_pragma_operator(struct pp_state *pp, const struct pp_token *name);
 static void install_predefines(struct pp_state *pp);
 static void install_builtins(struct pp_state *pp);
+static int is_hash(const struct pp_token *token);
+static int is_spelling(const struct pp_token *token, const char *text);
+static enum directive_kind find_directive(const struct pp_token *name);
+static void skip_group_line(struct pp_state *pp, struct pp_source *source);
+static void note_directive(struct pp_source *source, enum directive_kind kind);
+static void check_open_conditions(struct pp_state *pp, struct pp_source *source);
+static void push_condition(struct pp_source *source, enum pp_cond_state state, const struct zc_loc *loc);
+static void warn_extra_tokens(struct pp_state *pp, const char *directive);
+static void append_tokens(struct zc_buf *text, const struct pp_token *tokens, size_t count);
+static int include_name_from_tokens(struct pp_state *pp, const struct zc_vec *tokens, const struct zc_loc *loc, char **name, int *angled);
+static int candidate_readable(const char *path);
+static void record_dependency(struct pp_state *pp, const char *path, int system);
+static void put_digits(char *out, long value, int width);
 
 /*
  * Initializes options for target with the target's predefined macros.
+ *
+ * __STDC__ is predefined for every run, since it does not depend on the
+ * target; the rest of the table is added only when a target is given.
  */
 void
 pp_options_init(
 	struct pp_options *options,
 	const struct zc_target *target)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(target);
+	struct pp_define *define;
 
-	ZC_STUB();
+	/* Starts with every switch off and every list empty. */
+	memset(options, 0, sizeof(*options));
+	options->standard = PP_STD_C89;
+	options->target = target;
+	options->standard_dir = "/usr/include";
+	zc_vec_init(&options->include_dirs, sizeof(const char *));
+	zc_vec_init(&options->system_dirs, sizeof(const char *));
+	zc_vec_init(&options->predefines, sizeof(struct pp_define));
+	zc_vec_init(&options->defines, sizeof(struct pp_define));
+
+	/* Defines __STDC__, which C90 6.8.8 requires whatever the target. */
+	define = zc_vec_push(&options->predefines);
+	define->undefine = 0;
+	define->text = "__STDC__=1";
+
+	/* A run with no target has no further macros. */
+	if (target == NULL)
+		return;
+
+	/* Adds the macros every target has. */
+	push_predefines(options, pp_common_predefines);
+
+	/* Adds the macros of the target's own CPU. */
+	if (target->arch == ZC_ARCH_X86_64) {
+		push_predefines(options, pp_x86_64_predefines);
+	} else if (target->arch == ZC_ARCH_ARM64) {
+		push_predefines(options, pp_arm64_predefines);
+		push_predefines(options, pp_binary128_predefines);
+	} else if (target->arch == ZC_ARCH_RISCV64) {
+		push_predefines(options, pp_riscv64_predefines);
+		push_predefines(options, pp_binary128_predefines);
+	}
 }
 
 /*
@@ -104,9 +400,11 @@ void
 pp_options_free(
 	struct pp_options *options)
 {
-	ZC_UNUSED_PARAMETER(options);
-
-	ZC_STUB();
+	/* Releases the lists; the strings in them are not owned. */
+	zc_vec_free(&options->include_dirs);
+	zc_vec_free(&options->system_dirs);
+	zc_vec_free(&options->predefines);
+	zc_vec_free(&options->defines);
 }
 
 /*
@@ -118,20 +416,41 @@ pp_open(
 	const char *path,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(path);
-	ZC_UNUSED_PARAMETER(diag);
+	struct zc_buf contents;
+	struct pp_state *pp;
+	const char *name;
+	const char *data;
+	int error;
 
-	ZC_STUB();
-	return NULL;
+	/* Reads the whole file, or the standard input for "-". */
+	zc_buf_init(&contents);
+	error = zc_file_read(path, &contents);
+	if (error != 0) {
+		zc_error(diag, NULL, "%s: %s", path, strerror(error));
+		zc_buf_free(&contents);
+		return NULL;
+	}
+
+	/* The standard input has no file name of its own. */
+	name = path;
+	if (path[0] == '-' && path[1] == '\0')
+		name = "<stdin>";
+
+	/* An empty file has no bytes to point at. */
+	data = (const char *)contents.data;
+	if (data == NULL)
+		data = "";
+
+	/* Opens the text as the main file. */
+	pp = pp_open_memory(options, name, data, contents.length, diag);
+	zc_buf_free(&contents);
+
+	/* Succeeded: the run is ready, or NULL when the text could not be loaded. */
+	return pp;
 }
 
 /*
  * Opens length bytes of text, copied, as a file named name.
- *
- * This first body handles no directive and no include: it reads the text
- * as one file and installs the macros, which is what macro expansion needs
- * to be tested.  The complete reader replaces it.
  */
 struct pp_state *
 pp_open_memory(
@@ -177,6 +496,9 @@ pp_open_memory(
 		return NULL;
 	}
 
+	/* Fixes the translation date and time that __DATE__ and __TIME__ stand for. */
+	set_date_time(pp);
+
 	/* Installs the built-in macros, then the predefined and command-line ones. */
 	install_builtins(pp);
 	install_predefines(pp);
@@ -188,8 +510,8 @@ pp_open_memory(
 /*
  * Reads the next fully macro-expanded preprocessing token.
  *
- * This first body expands macros over pp_read_raw; the complete reader
- * adds the end-of-file checks of the open conditionals.
+ * A run that an error stopped (include nesting, argument nesting) answers
+ * -1 once, in the call that found it, and the end from then on.
  */
 int
 pp_next(
@@ -211,6 +533,11 @@ pp_next(
 	/* Reads raw tokens until one is not replaced by a macro expansion. */
 	for (;;) {
 		found = pp_read_raw(pp, token);
+
+		/* Reports an error that stopped the run while the token was read. */
+		if (pp->stopped)
+			return -1;
+
 		if (found == 0)
 			break;
 
@@ -232,6 +559,8 @@ pp_next(
 
 		/* Replaces the invocation; the result is read again from a context. */
 		expanded = pp_expand(pp, token, macro);
+		if (pp->stopped)
+			return -1;
 		if (expanded == 0)
 			return 1;
 	}
@@ -247,17 +576,12 @@ struct zc_intern *
 pp_intern_table(
 	struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
-
-	ZC_STUB();
-	return NULL;
+	/* The table belongs to the state and lives as long as it does. */
+	return &pp->intern;
 }
 
 /*
  * Frees everything of a run; the spellings of its tokens become invalid.
- *
- * This first body frees what the first pp_open_memory makes; the complete
- * reader keeps the same order.
  */
 void
 pp_close(
@@ -302,10 +626,12 @@ const char *
 pp_presumed_file(
 	const struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
+	/* A run always has its main file open. */
+	if (pp->source == NULL)
+		return NULL;
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the name the next token will be reported under. */
+	return pp->source->presumed;
 }
 
 /*
@@ -315,18 +641,18 @@ const struct zc_vec *
 pp_dependencies(
 	const struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
-
-	ZC_STUB();
-	return NULL;
+	/* The list belongs to the state and grows as headers are opened. */
+	return &pp->dependencies;
 }
 
 /*
  * Reads the next token from the pushed contexts or the file, unexpanded.
  *
- * This first body reads the main file only and handles no directive: a
- * '#' line comes through as tokens.  The complete reader carries out the
- * directives and follows includes.
+ * Every directive line of the file is carried out here and leaves no token
+ * (a kept #pragma line is pushed as a context token).  A token that is
+ * pushed, an end marker included, is returned as it is.  The end of the
+ * innermost included file continues in the file that included it, and the
+ * end of the main file is answered again on every call.
  */
 int
 pp_read_raw(
@@ -335,36 +661,79 @@ pp_read_raw(
 {
 	struct pp_context *context;
 	struct pp_token *pushed;
+	struct pp_source *source;
+	int at_end;
 	int lexed;
+	int hash;
 
-	/* Reads pushed tokens first, dropping each context once it is used up. */
-	while (pp->contexts != NULL) {
-		context = pp->contexts;
-		if (context->position < context->tokens.count) {
-			pushed = zc_vec_at(&context->tokens, context->position);
-			*token = *pushed;
-			context->position++;
-			return 1;
+	for (;;) {
+		/* Reads pushed tokens first, dropping each context once it is used up. */
+		while (pp->contexts != NULL) {
+			context = pp->contexts;
+			if (context->position < context->tokens.count) {
+				pushed = zc_vec_at(&context->tokens, context->position);
+				*token = *pushed;
+				context->position++;
+				return 1;
+			}
+
+			pp->contexts = context->next;
+			zc_vec_free(&context->tokens);
+			free(context);
 		}
 
-		pp->contexts = context->next;
-		zc_vec_free(&context->tokens);
-		free(context);
-	}
-
-	/* Reads the file line after line until a token or the end of the file. */
-	for (;;) {
-		lexed = pp_lex_token(pp, pp->source, 0, token);
-		if (lexed > 0)
-			return 1;
-		if (lexed < 0)
+		/* Answers the end when no file is left to read. */
+		source = pp->source;
+		if (source == NULL)
 			break;
+
+		/* Reads one more line of the file, or one more token of it. */
+		at_end = 0;
+		if (skipping(pp)) {
+			/* A group that is not taken is read a line at a time. */
+			if (source->position >= source->length)
+				at_end = 1;
+			else
+				skip_group_line(pp, source);
+		} else {
+			lexed = pp_lex_token(pp, source, 0, token);
+			if (lexed > 0) {
+				/* A '#' that starts a line begins a directive, which leaves no token. */
+				hash = is_hash(token);
+				if (hash && (token->flags & PP_TOKEN_LINE_START) != 0) {
+					read_directive(pp, token);
+				} else {
+					/* A token before or after the guard group means the file is not guarded by it. */
+					if (source->guard_state == GUARD_UNDECIDED || source->guard_state == GUARD_CLOSED)
+						source->guard_state = GUARD_NONE;
+					return 1;
+				}
+			} else if (lexed < 0) {
+				at_end = 1;
+			}
+		}
+
+		/* Stops reading after an error that ended the run. */
+		if (pp->stopped)
+			break;
+
+		/* Leaves the file whose text is used up. */
+		if (at_end) {
+			if (source->parent != NULL) {
+				pop_source(pp);
+			} else {
+				/* The main file ends the translation unit; its open groups are checked once. */
+				if (pp->ended == 0)
+					check_open_conditions(pp, source);
+				pp->ended = 1;
+				break;
+			}
+		}
 	}
 
 	/* Reports the end of the translation unit. */
 	memset(token, 0, sizeof(*token));
 	token->kind = PP_TOKEN_END;
-	pp->ended = 1;
 	return 0;
 }
 
@@ -414,215 +783,1015 @@ pp_macro_find(
 	return macro;
 }
 
-/* Dispatches one directive line. */
-ZC_STUB_STATIC static int
+/* Adds every "name=value" of a NULL-terminated table to the predefined macros. */
+static void
+push_predefines(
+	struct pp_options *options,
+	const char *const *table)
+{
+	struct pp_define *define;
+	size_t index;
+
+	/* Adds each entry as a definition made before the command line's. */
+	for (index = 0; table[index] != NULL; index++) {
+		define = zc_vec_push(&options->predefines);
+		define->undefine = 0;
+		define->text = table[index];
+	}
+}
+
+/*
+ * Dispatches one directive line; hash is its '#'.
+ *
+ * The rest of the line is read here and by the directive's own reader, so
+ * that nothing of it is left for the next token.  Returns 0 (the directive
+ * leaves no token).
+ */
+static int
 read_directive(
 	struct pp_state *pp,
 	const struct pp_token *hash)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(hash);
+	struct pp_source *source;
+	struct pp_token name;
+	struct zc_loc loc;
+	enum directive_kind kind;
+	size_t saved_position;
+	int status;
+	int is_skipped;
 
-	ZC_STUB();
+	source = pp->source;
+	loc = hash->loc;
+
+	/* A directive between the arguments of a macro invocation is refused and left without effect. */
+	if (pp->collecting_arguments != 0) {
+		zc_error(pp->diag, &loc, "preprocessing directive inside the arguments of a macro invocation");
+		pp_lex_skip_line(pp, source);
+		return 0;
+	}
+
+	/* Reads the directive's name; a '#' alone on its line is the null directive (C90 6.8.7). */
+	is_skipped = skipping(pp);
+	saved_position = source->position;
+	status = pp_lex_token(pp, source, 0, &name);
+	if (status <= 0)
+		return 0;
+
+	/* Preprocessed input has only line markers and #pragma. */
+	if (pp->options->preprocessed != 0 && is_skipped == 0) {
+		kind = find_directive(&name);
+		if (name.kind == PP_TOKEN_PP_NUMBER) {
+			/* A line marker "# 12 "file" 1": read again from its number. */
+			source->position = saved_position;
+			directive_line(pp, &loc, 1);
+		} else if (kind == DIRECTIVE_PRAGMA) {
+			directive_pragma(pp, &loc);
+		} else {
+			zc_error(pp->diag, &loc, "preprocessing directive in preprocessed input");
+			pp_lex_skip_line(pp, source);
+		}
+
+		return 0;
+	}
+
+	/* Finds the directive the name stands for. */
+	kind = find_directive(&name);
+
+	/* A group that is skipped carries out only the directives that open and close groups. */
+	if (is_skipped != 0) {
+		if (kind != DIRECTIVE_IF && kind != DIRECTIVE_IFDEF && kind != DIRECTIVE_IFNDEF &&
+		    kind != DIRECTIVE_ELIF && kind != DIRECTIVE_ELSE && kind != DIRECTIVE_ENDIF) {
+			pp_lex_skip_line(pp, source);
+			return 0;
+		}
+	}
+
+	/* A '#' line that names no directive is an error, or an assembler comment that is dropped. */
+	if (kind == DIRECTIVE_UNKNOWN) {
+		if (pp->options->assembler == 0) {
+			if (name.kind == PP_TOKEN_IDENTIFIER)
+				zc_error(pp->diag, &loc, "invalid preprocessing directive #%s", name.spelling);
+			else
+				zc_error(pp->diag, &loc, "invalid preprocessing directive");
+		}
+
+		pp_lex_skip_line(pp, source);
+		return 0;
+	}
+
+	/* Records what the directive does to the file's include-guard candidacy. */
+	note_directive(source, kind);
+
+	/* Carries out the directive. */
+	switch (kind) {
+	case DIRECTIVE_DEFINE:
+		pp_define_macro(pp, &loc);
+		break;
+	case DIRECTIVE_UNDEF:
+		directive_undef(pp, &loc);
+		break;
+	case DIRECTIVE_INCLUDE:
+		directive_include(pp, &loc);
+		break;
+	case DIRECTIVE_IF:
+		directive_if(pp, &loc, PP_DIR_IF);
+		break;
+	case DIRECTIVE_IFDEF:
+		directive_if(pp, &loc, PP_DIR_IFDEF);
+		break;
+	case DIRECTIVE_IFNDEF:
+		directive_if(pp, &loc, PP_DIR_IFNDEF);
+		break;
+	case DIRECTIVE_ELIF:
+		directive_elif(pp, &loc);
+		break;
+	case DIRECTIVE_ELSE:
+		directive_else(pp, &loc);
+		break;
+	case DIRECTIVE_ENDIF:
+		directive_endif(pp, &loc);
+		break;
+	case DIRECTIVE_LINE:
+		directive_line(pp, &loc, 0);
+		break;
+	case DIRECTIVE_ERROR:
+		directive_error(pp, &loc);
+		break;
+	case DIRECTIVE_PRAGMA:
+		directive_pragma(pp, &loc);
+		break;
+	default:
+		zc_internal_error(__FILE__, __LINE__, "unknown directive kind");
+		break;
+	}
+
+	/* Succeeded: the directive line is used up. */
 	return 0;
 }
 
 /* Carries out #undef. */
-ZC_STUB_STATIC static void
+static void
 directive_undef(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_source *source;
+	struct pp_token name;
+	struct pp_macro *existing;
+	int status;
+	int different;
 
-	ZC_STUB();
+	source = pp->source;
+
+	/* Reads the macro's name. */
+	status = pp_lex_token(pp, source, 0, &name);
+	if (status <= 0) {
+		zc_error(pp->diag, loc, "no macro name given in #undef");
+		return;
+	}
+
+	if (name.kind != PP_TOKEN_IDENTIFIER) {
+		zc_error(pp->diag, loc, "macro names must be identifiers");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* defined and the built-in macros cannot be undefined (C90 6.8.8). */
+	different = strcmp(name.spelling, "defined");
+	existing = zc_hash_get(&pp->macros, name.spelling, name.length);
+	if (different == 0 || (existing != NULL && existing->builtin != 0)) {
+		zc_error(pp->diag, loc, "\"%s\" cannot be undefined", name.spelling);
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* The table never removes a key, so the tombstone says the name is gone. */
+	zc_hash_put(&pp->macros, name.spelling, name.length, &pp_undefined_marker);
+
+	/* Warns about text after the name. */
+	warn_extra_tokens(pp, "undef");
 }
 
-/* Carries out #include, with the macro-expanded form. */
-ZC_STUB_STATIC static void
+/*
+ * Carries out #include.
+ *
+ * The name is a header-name token, or the macro-expanded form of the line
+ * that gives a string literal or a "<" ... ">" sequence (C90 6.8.2).  The
+ * rest of the line is read before the included file is pushed, so that the
+ * line is never read again after the file ends.
+ */
+static void
 directive_include(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_source *source;
+	struct pp_token first;
+	struct pp_token *slot;
+	struct zc_vec line;
+	struct zc_vec expanded;
+	char *name;
+	int angled;
+	int status;
+	int named;
 
-	ZC_STUB();
+	source = pp->source;
+	name = NULL;
+	angled = 0;
+
+	/* Reads the first token, where a header-name is allowed. */
+	status = pp_lex_token(pp, source, 1, &first);
+	if (status <= 0) {
+		zc_error(pp->diag, loc, "#include expects \"FILENAME\" or <FILENAME>");
+		return;
+	}
+
+	if (first.kind == PP_TOKEN_HEADER_NAME) {
+		/* The delimiters say where to search; the name is between them. */
+		if (first.spelling[0] == '<')
+			angled = 1;
+		name = zc_xstrndup(first.spelling + 1, first.length - 2);
+
+		/* Warns about text after the name. */
+		warn_extra_tokens(pp, "include");
+	} else {
+		/* Collects the whole line, the first token included. */
+		zc_vec_init(&line, sizeof(struct pp_token));
+		slot = zc_vec_push(&line);
+		*slot = first;
+		collect_line(pp, &line);
+
+		/* Expands the macros of the line, which must then give one of the two forms. */
+		status = pp_expand_line(pp, line.items, line.count, &expanded);
+		zc_vec_free(&line);
+		if (status < 0) {
+			zc_vec_free(&expanded);
+			return;
+		}
+
+		named = include_name_from_tokens(pp, &expanded, loc, &name, &angled);
+		zc_vec_free(&expanded);
+		if (named != 0)
+			return;
+	}
+
+	/* Searches for the file and starts reading it. */
+	open_include(pp, name, angled, loc);
+	free(name);
 }
 
-/* PP_DIR_IF / IFDEF / IFNDEF. */
-ZC_STUB_STATIC static void
+/* Carries out #if, #ifdef and #ifndef (kind PP_DIR_*). */
+static void
 directive_if(
 	struct pp_state *pp,
 	const struct zc_loc *loc,
 	int kind)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(kind);
+	struct pp_source *source;
+	struct pp_token name;
+	struct pp_macro *macro;
+	enum pp_cond_state state;
+	const char *directive;
+	int value;
+	int status;
+	int valid;
+	int top_level;
 
-	ZC_STUB();
+	source = pp->source;
+
+	/* A group inside one that is not taken is not taken, and its test is not evaluated. */
+	if (skipping(pp)) {
+		push_condition(source, PP_COND_PARENT_SKIPPING, loc);
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	top_level = 0;
+	if (source->conditions.count == 0)
+		top_level = 1;
+	value = 0;
+	valid = 0;
+
+	/* Finds out whether the group is taken. */
+	if (kind == PP_DIR_IF) {
+		pp_eval_if(pp, loc, &value);
+	} else {
+		directive = "ifdef";
+		if (kind == PP_DIR_IFNDEF)
+			directive = "ifndef";
+
+		status = pp_lex_token(pp, source, 0, &name);
+		if (status <= 0) {
+			zc_error(pp->diag, loc, "no macro name given in #%s", directive);
+		} else if (name.kind != PP_TOKEN_IDENTIFIER) {
+			zc_error(pp->diag, loc, "macro names must be identifiers");
+			pp_lex_skip_line(pp, source);
+		} else {
+			valid = 1;
+			macro = pp_macro_find(pp, name.spelling);
+			if (macro != NULL)
+				value = 1;
+			if (kind == PP_DIR_IFNDEF)
+				value = !value;
+			warn_extra_tokens(pp, directive);
+		}
+	}
+
+	/* A file that starts with one #ifndef may be skipped later while its macro is defined. */
+	if (kind == PP_DIR_IFNDEF && top_level != 0 && source->guard_state == GUARD_UNDECIDED) {
+		if (valid != 0) {
+			source->guard_state = GUARD_OPEN;
+			source->guard_name = name.spelling;
+		} else {
+			source->guard_state = GUARD_NONE;
+		}
+	}
+
+	/* Opens the group, taken or looking for a later one that is. */
+	state = PP_COND_LOOKING;
+	if (value != 0)
+		state = PP_COND_TAKING;
+	push_condition(source, state, loc);
 }
 
 /* Carries out #elif. */
-ZC_STUB_STATIC static void
+static void
 directive_elif(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_source *source;
+	struct pp_condition *condition;
+	size_t depth;
+	int value;
+	int status;
 
-	ZC_STUB();
+	source = pp->source;
+	depth = source->conditions.count;
+
+	/* An #elif needs an open #if of the same file (C90 6.8.1). */
+	if (depth == 0) {
+		zc_error(pp->diag, loc, "#elif without #if");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	condition = zc_vec_at(&source->conditions, depth - 1);
+	if (condition->seen_else != 0) {
+		zc_error(pp->diag, loc, "#elif after #else");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* A guarded file has no alternative groups. */
+	if (depth == 1 && source->guard_state == GUARD_OPEN)
+		source->guard_state = GUARD_NONE;
+
+	/* A group already taken ends the choice; one that is looking evaluates its test; the rest stay skipped. */
+	if (condition->state == PP_COND_TAKING) {
+		condition->state = PP_COND_DONE;
+		pp_lex_skip_line(pp, source);
+	} else if (condition->state == PP_COND_LOOKING) {
+		value = 0;
+		status = pp_eval_if(pp, loc, &value);
+		condition = zc_vec_at(&source->conditions, depth - 1);
+		if (status == 0 && value != 0)
+			condition->state = PP_COND_TAKING;
+	} else {
+		pp_lex_skip_line(pp, source);
+	}
 }
 
 /* Carries out #else. */
-ZC_STUB_STATIC static void
+static void
 directive_else(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_source *source;
+	struct pp_condition *condition;
+	size_t depth;
 
-	ZC_STUB();
+	source = pp->source;
+	depth = source->conditions.count;
+
+	/* An #else needs an open #if of the same file, with no #else yet (C90 6.8.1). */
+	if (depth == 0) {
+		zc_error(pp->diag, loc, "#else without #if");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	condition = zc_vec_at(&source->conditions, depth - 1);
+	if (condition->seen_else != 0) {
+		zc_error(pp->diag, loc, "#else after #else");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* A guarded file has no alternative groups. */
+	if (depth == 1 && source->guard_state == GUARD_OPEN)
+		source->guard_state = GUARD_NONE;
+
+	/* Takes the group if none was taken, and closes the choice. */
+	condition->seen_else = 1;
+	if (condition->state == PP_COND_TAKING) {
+		condition->state = PP_COND_DONE;
+		warn_extra_tokens(pp, "else");
+	} else if (condition->state == PP_COND_LOOKING) {
+		condition->state = PP_COND_TAKING;
+		warn_extra_tokens(pp, "else");
+	} else {
+		pp_lex_skip_line(pp, source);
+	}
 }
 
 /* Carries out #endif. */
-ZC_STUB_STATIC static void
+static void
 directive_endif(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_source *source;
+	struct pp_condition *condition;
+	enum pp_cond_state state;
+	size_t depth;
 
-	ZC_STUB();
+	source = pp->source;
+	depth = source->conditions.count;
+
+	/* An #endif needs an open #if of the same file (C90 6.8.1). */
+	if (depth == 0) {
+		zc_error(pp->diag, loc, "#endif without #if");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* Closes the group; the end of the file's one outermost group may end a guard. */
+	condition = zc_vec_at(&source->conditions, depth - 1);
+	state = condition->state;
+	zc_vec_truncate(&source->conditions, depth - 1);
+	if (depth == 1 && source->guard_state == GUARD_OPEN)
+		source->guard_state = GUARD_CLOSED;
+
+	/* Warns about text after #endif, except in a group that was never read. */
+	if (state == PP_COND_PARENT_SKIPPING)
+		pp_lex_skip_line(pp, source);
+	else
+		warn_extra_tokens(pp, "endif");
 }
 
-/* Carries out #line, or a line marker of preprocessed input. */
-ZC_STUB_STATIC static void
+/*
+ * Carries out #line, or a line marker of preprocessed input.
+ *
+ * The line number and the file name apply from the next line of the file
+ * on.  A marker is not macro-expanded and may end in flag numbers, which are
+ * ignored here.
+ */
+static void
 directive_line(
 	struct pp_state *pp,
 	const struct zc_loc *loc,
 	int from_marker)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(from_marker);
+	struct pp_source *source;
+	struct zc_vec line;
+	struct zc_vec expanded;
+	struct zc_loc next;
+	const struct pp_token *tokens;
+	const char *spelling;
+	char *name;
+	uint64_t number;
+	long physical;
+	size_t count;
+	size_t index;
+	size_t used;
+	int expanded_made;
+	int status;
+	int valid;
 
-	ZC_STUB();
+	source = pp->source;
+	name = NULL;
+	expanded_made = 0;
+
+	/* Collects the rest of the line. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	collect_line(pp, &line);
+	tokens = line.items;
+	count = line.count;
+
+	/* A #line directive is macro-expanded; a marker is taken as it stands. */
+	if (from_marker == 0) {
+		status = pp_expand_line(pp, line.items, line.count, &expanded);
+		expanded_made = 1;
+		if (status < 0) {
+			zc_vec_free(&line);
+			zc_vec_free(&expanded);
+			return;
+		}
+
+		tokens = expanded.items;
+		count = expanded.count;
+	}
+
+	/* The first token is the line number: decimal digits only (C90 6.8.4). */
+	valid = 0;
+	if (count == 0) {
+		zc_error(pp->diag, loc, "#line requires a line number");
+	} else if (tokens[0].kind != PP_TOKEN_PP_NUMBER) {
+		zc_error(pp->diag, loc, "\"%s\" after #line is not a positive integer", tokens[0].spelling);
+	} else {
+		valid = 1;
+		spelling = tokens[0].spelling;
+		for (index = 0; index < tokens[0].length; index++) {
+			if (spelling[index] < '0' || spelling[index] > '9')
+				valid = 0;
+		}
+
+		if (valid == 0)
+			zc_error(pp->diag, loc, "\"%s\" after #line is not a positive integer", spelling);
+	}
+
+	/* The number must be positive and fit what a later reader keeps. */
+	number = 0;
+	if (valid != 0) {
+		status = zc_int_parse(tokens[0].spelling, tokens[0].length, 10, &number);
+		if (status != 0 || number > 2147483647UL || (number == 0 && from_marker == 0)) {
+			zc_error(pp->diag, loc, "line number out of range");
+			valid = 0;
+		} else if (number > 32767UL && pp->options->pedantic != 0) {
+			zc_warning(pp->diag, loc, "line number out of range for C90");
+		}
+	}
+
+	/* An optional string literal names the file; only \\ and \" are escapes in it. */
+	if (valid != 0 && count > 1) {
+		if (tokens[1].kind != PP_TOKEN_STRING_LITERAL || tokens[1].spelling[0] != '"') {
+			zc_error(pp->diag, loc, "invalid file name \"%s\" in #line", tokens[1].spelling);
+			valid = 0;
+		} else {
+			name = zc_xmalloc(tokens[1].length);
+			used = 0;
+			for (index = 1; index + 1 < tokens[1].length; index++) {
+				if (tokens[1].spelling[index] == '\\' && index + 2 < tokens[1].length &&
+				    (tokens[1].spelling[index + 1] == '\\' || tokens[1].spelling[index + 1] == '"'))
+					index++;
+				name[used] = tokens[1].spelling[index];
+				used++;
+			}
+
+			name[used] = '\0';
+		}
+	}
+
+	/* A #line directive with more after the file name is questionable; a marker has its flags there. */
+	if (valid != 0 && from_marker == 0 && count > 2)
+		zc_warning(pp->diag, loc, "extra tokens at end of #line directive");
+
+	/* Makes the next physical line carry the number, and the file the name. */
+	if (valid != 0) {
+		source->line_offset = 0;
+		next = pp_source_loc(source, source->position);
+		physical = (long)next.line;
+		source->line_offset = (long)number - physical;
+		if (name != NULL)
+			source->presumed = pp_intern(pp, name, strlen(name));
+	}
+
+	/* Releases the lists. */
+	free(name);
+	zc_vec_free(&line);
+	if (expanded_made != 0)
+		zc_vec_free(&expanded);
 }
 
 /* Carries out #error: an error with the line's text. */
-ZC_STUB_STATIC static void
+static void
 directive_error(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct zc_vec line;
+	struct zc_buf text;
+	const char *message;
 
-	ZC_STUB();
+	/* Collects the rest of the line and joins its tokens as the message. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	collect_line(pp, &line);
+	zc_buf_init(&text);
+	append_tokens(&text, line.items, line.count);
+	zc_buf_putc(&text, '\0');
+
+	/* The first token's leading space only separates it from the directive's name. */
+	message = (const char *)text.data;
+	if (message[0] == ' ')
+		message++;
+
+	/* Reports the message and goes on, so that later errors are found too. */
+	zc_error(pp->diag, loc, "#error %s", message);
+
+	zc_buf_free(&text);
+	zc_vec_free(&line);
 }
 
-/* Carries out #pragma: once is understood, others are dropped or kept for -E. */
-ZC_STUB_STATIC static void
+/*
+ * Carries out #pragma: once is understood, others are dropped or kept for -E.
+ *
+ * When the run keeps pragma lines (-E output) the whole line is pushed as one
+ * token of its own, which pp_next returns only to a reader that asked for them.
+ */
+static void
 directive_pragma(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_source *source;
+	struct pp_token pragma;
+	struct zc_vec line;
+	struct zc_buf text;
+	const struct pp_token *tokens;
+	int is_once;
 
-	ZC_STUB();
+	source = pp->source;
+
+	/* Collects the rest of the line. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	collect_line(pp, &line);
+	tokens = line.items;
+
+	/* #pragma once: this file is not read again (and is remembered by the name it was opened under). */
+	is_once = 0;
+	if (line.count > 0 && tokens[0].kind == PP_TOKEN_IDENTIFIER && tokens[0].spelling == pp->name_pragma_once)
+		is_once = 1;
+	if (is_once != 0 && source->path != NULL)
+		zc_hash_put(&pp->once_paths, source->path, strlen(source->path), &pp_present_marker);
+
+	/* Keeps the line, as text, for the reader that writes the preprocessed output. */
+	if (pp->keep_pragmas != 0) {
+		zc_buf_init(&text);
+		zc_buf_puts(&text, "#pragma");
+		append_tokens(&text, line.items, line.count);
+
+		memset(&pragma, 0, sizeof(pragma));
+		pragma.kind = PP_TOKEN_OTHER;
+		pragma.spelling = pp_intern(pp, (const char *)text.data, text.length);
+		pragma.length = text.length;
+		pragma.loc = *loc;
+		pragma.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
+		pragma.depth = source->depth;
+		pp_unread(pp, &pragma, 1);
+		zc_buf_free(&text);
+	}
+
+	zc_vec_free(&line);
 }
 
-/* Rest of the directive line, unexpanded; returns count. */
-ZC_STUB_STATIC static int
+/*
+ * Appends the rest of the directive line to tokens, unexpanded; returns how many were added.
+ *
+ * The line's new-line is consumed.
+ */
+static int
 collect_line(
 	struct pp_state *pp,
 	struct zc_vec *tokens)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
+	struct pp_token token;
+	struct pp_token *slot;
+	int added;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* Reads tokens up to the end of the line or of the file. */
+	added = 0;
+	for (;;) {
+		status = pp_lex_token(pp, pp->source, 0, &token);
+		if (status <= 0)
+			break;
+
+		slot = zc_vec_push(tokens);
+		*slot = token;
+		added++;
+	}
+
+	/* Succeeded: the line is read. */
+	return added;
 }
 
-/* Tells whether the innermost group is being skipped. */
-ZC_STUB_STATIC static int
+/* Tells whether the innermost group of the innermost file is being skipped. */
+static int
 skipping(
 	const struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
+	const struct pp_source *source;
+	const struct pp_condition *condition;
 
-	ZC_STUB();
+	/* Outside any file or any group, text is read. */
+	source = pp->source;
+	if (source == NULL)
+		return 0;
+	if (source->conditions.count == 0)
+		return 0;
+
+	/* The innermost group decides. */
+	condition = zc_vec_at(&source->conditions, source->conditions.count - 1);
+	if (condition->state != PP_COND_TAKING)
+		return 1;
+
+	/* Succeeded: the group is the one being read. */
 	return 0;
 }
 
-/* Opens an include file found by name and pushes it as the innermost source. */
-ZC_STUB_STATIC static int
+/*
+ * Finds an include file by name and pushes it as the innermost source.
+ *
+ * A file already read under #pragma once, or one whose include guard macro
+ * is defined, is found but not read again.  Returns 0, or -1 after a
+ * diagnostic.
+ */
+static int
 open_include(
 	struct pp_state *pp,
 	const char *name,
 	int angled,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(angled);
-	ZC_UNUSED_PARAMETER(loc);
+	struct zc_buf contents;
+	struct pp_source *child;
+	struct pp_macro *macro;
+	const char *interned;
+	const char *const *guard;
+	const char *data;
+	char *path;
+	unsigned depth;
+	int system;
+	int error;
+	int loaded;
+	void *seen;
 
-	ZC_STUB();
+	/* Include nesting this deep means a file includes itself; the run stops. */
+	depth = pp->source->depth + 1;
+	if (depth > PP_INCLUDE_DEPTH_MAX) {
+		zc_error(pp->diag, loc, "#include nested more than %u deep", (unsigned)PP_INCLUDE_DEPTH_MAX);
+		pp->stopped = 1;
+		return -1;
+	}
+
+	/* Finds the file along the search path. */
+	system = 0;
+	path = search_include(pp, name, angled, &system);
+	if (path == NULL) {
+		if (angled != 0)
+			zc_error(pp->diag, loc, "<%s>: no such file or directory", name);
+		else
+			zc_error(pp->diag, loc, "\"%s\": no such file or directory", name);
+		return -1;
+	}
+
+	interned = pp_intern(pp, path, strlen(path));
+	free(path);
+
+	/* Lists the header for dependency output, whether or not it is read again. */
+	record_dependency(pp, interned, system);
+
+	/* A file with #pragma once is read once. */
+	seen = zc_hash_get(&pp->once_paths, interned, strlen(interned));
+	if (seen != NULL)
+		return 0;
+
+	/* A file guarded by a macro that is defined has nothing to give. */
+	guard = zc_hash_get(&pp->guard_macros, interned, strlen(interned));
+	if (guard != NULL) {
+		macro = pp_macro_find(pp, *guard);
+		if (macro != NULL)
+			return 0;
+	}
+
+	/* Reads the file. */
+	zc_buf_init(&contents);
+	error = zc_file_read(interned, &contents);
+	if (error != 0) {
+		zc_error(pp->diag, loc, "%s: %s", interned, strerror(error));
+		zc_buf_free(&contents);
+		return -1;
+	}
+
+	/* An empty file has no bytes to point at. */
+	data = (const char *)contents.data;
+	if (data == NULL)
+		data = "";
+
+	/* Pushes it as the file being read. */
+	loaded = pp_source_load(pp, interned, data, contents.length, depth, &child);
+	zc_buf_free(&contents);
+	if (loaded != 0)
+		return -1;
+
+	child->parent = pp->source;
+	child->system = system;
+	pp->source = child;
+
+	/* Succeeded: the next token comes from the included file. */
 	return 0;
 }
 
-/* Malloc'd full path, or NULL. */
-ZC_STUB_STATIC static char *
+/*
+ * Returns the malloc'd path of the file an include name stands for, or NULL when none is readable.
+ *
+ * An absolute name stands for itself.  A "..." name is looked for first in the
+ * including file's directory, then, like a <...> name, in the -I directories,
+ * the -isystem directories and the standard directory.  *system tells that the
+ * file came from the system directories or from a system file's own directory.
+ */
+static char *
 search_include(
 	struct pp_state *pp,
 	const char *name,
-	int angled)
+	int angled,
+	int *system)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(angled);
+	const struct pp_options *options;
+	const char *const *slot;
+	char *directory;
+	char *candidate;
+	size_t index;
+	int readable;
 
-	ZC_STUB();
+	options = pp->options;
+	*system = 0;
+
+	/* An absolute name is not searched for. */
+	if (name[0] == '/') {
+		candidate = zc_path_join("", name);
+		readable = candidate_readable(candidate);
+		if (readable != 0)
+			return candidate;
+
+		free(candidate);
+		return NULL;
+	}
+
+	/* A "..." name is tried next to the file that includes it. */
+	if (angled == 0) {
+		directory = zc_path_dirname(pp->source->path);
+		candidate = zc_path_join(directory, name);
+		free(directory);
+		readable = candidate_readable(candidate);
+		if (readable != 0) {
+			*system = pp->source->system;
+			return candidate;
+		}
+
+		free(candidate);
+	}
+
+	/* Tries the -I directories in order. */
+	for (index = 0; index < options->include_dirs.count; index++) {
+		slot = zc_vec_at(&options->include_dirs, index);
+		candidate = zc_path_join(*slot, name);
+		readable = candidate_readable(candidate);
+		if (readable != 0)
+			return candidate;
+
+		free(candidate);
+	}
+
+	/* Tries the -isystem directories in order. */
+	for (index = 0; index < options->system_dirs.count; index++) {
+		slot = zc_vec_at(&options->system_dirs, index);
+		candidate = zc_path_join(*slot, name);
+		readable = candidate_readable(candidate);
+		if (readable != 0) {
+			*system = 1;
+			return candidate;
+		}
+
+		free(candidate);
+	}
+
+	/* Tries the standard directory last, unless -nostdinc. */
+	if (options->no_standard_includes == 0 && options->standard_dir != NULL) {
+		candidate = zc_path_join(options->standard_dir, name);
+		readable = candidate_readable(candidate);
+		if (readable != 0) {
+			*system = 1;
+			return candidate;
+		}
+
+		free(candidate);
+	}
+
+	/* None of the directories has the file. */
 	return NULL;
 }
 
-/* Sets the __DATE__ and __TIME__ texts from SOURCE_DATE_EPOCH or the clock. */
-ZC_STUB_STATIC static void
+/*
+ * Sets the __DATE__ and __TIME__ texts from SOURCE_DATE_EPOCH (the option) or the clock.
+ *
+ * __DATE__ is "Mmm dd yyyy" with a space in place of a leading zero of the
+ * day, __TIME__ is "hh:mm:ss" (C90 6.8.8); both are string literals with
+ * their quotes.  The texts of the epoch 0 are used when no time can be read
+ * or the year does not fit four digits.
+ */
+static void
 set_date_time(
 	struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
+	time_t seconds;
+	const struct tm *broken;
+	struct tm moment;
+	char *date;
+	char *clock_text;
+	int year;
 
-	ZC_STUB();
+	/* Starts from the fixed texts that stand for a time that cannot be read. */
+	strcpy(pp->date_text, "\"Jan  1 1970\"");
+	strcpy(pp->time_text, "\"00:00:00\"");
+
+	/* Takes the time from the option when it is given (UTC), else from the clock (local time). */
+	broken = NULL;
+	if (pp->options->has_source_epoch != 0) {
+		seconds = (time_t)pp->options->source_epoch;
+		broken = gmtime(&seconds);
+	} else {
+		seconds = time(NULL);
+		if (seconds != (time_t)-1)
+			broken = localtime(&seconds);
+	}
+
+	if (broken == NULL)
+		return;
+
+	/* Copies the time out of the library's static result. */
+	moment = *broken;
+	year = moment.tm_year + 1900;
+	if (year < 1000 || year > 9999)
+		return;
+	if (moment.tm_mon < 0 || moment.tm_mon > 11)
+		return;
+
+	/* Writes "Mmm dd yyyy", the day space-padded. */
+	date = pp->date_text;
+	date[0] = '"';
+	memcpy(date + 1, month_names[moment.tm_mon], 3);
+	date[4] = ' ';
+	put_digits(date + 5, moment.tm_mday, 2);
+	if (date[5] == '0')
+		date[5] = ' ';
+	date[7] = ' ';
+	put_digits(date + 8, year, 4);
+	date[12] = '"';
+	date[13] = '\0';
+
+	/* Writes "hh:mm:ss". */
+	clock_text = pp->time_text;
+	clock_text[0] = '"';
+	put_digits(clock_text + 1, moment.tm_hour, 2);
+	clock_text[3] = ':';
+	put_digits(clock_text + 4, moment.tm_min, 2);
+	clock_text[6] = ':';
+	put_digits(clock_text + 7, moment.tm_sec, 2);
+	clock_text[9] = '"';
+	clock_text[10] = '\0';
 }
 
-/* At end of an included file; checks its conditions. */
-ZC_STUB_STATIC static void
+/*
+ * Leaves the innermost included file at its end: its open groups are errors, a guard is remembered.
+ */
+static void
 pop_source(
 	struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
+	struct pp_source *source;
+	const char **slot;
 
-	ZC_STUB();
+	source = pp->source;
+
+	/* A group must be closed in the file that opened it (C90 6.8.1). */
+	check_open_conditions(pp, source);
+
+	/* A file that was one #ifndef group is skipped later while the macro is defined. */
+	if (source->guard_state == GUARD_CLOSED && source->guard_name != NULL && source->path != NULL) {
+		slot = zc_arena_alloc(&pp->arena, sizeof(*slot), 8);
+		*slot = source->guard_name;
+		zc_hash_put(&pp->guard_macros, source->path, strlen(source->path), slot);
+	}
+
+	/* Returns to the file that included it. */
+	pp->source = source->parent;
+	pp_source_free(source);
 }
 
 /* Installs the macros that depend on the standard: nothing for C89, install_c99_predefines otherwise. */
-ZC_STUB_STATIC static void
+static void
 install_standard_predefines(
 	struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
+	/* C90 has no macro of its own beyond the target's. */
+	if (pp->options->standard == PP_STD_C89)
+		return;
 
-	ZC_STUB();
+	/* The later standards add __STDC_VERSION__ and the others. */
+	install_c99_predefines(pp);
 }
 
 /* Installs __STDC_VERSION__, __STDC_HOSTED__ and, for C17, __STDC_UTF_16__ and __STDC_UTF_32__. */
@@ -648,7 +1817,12 @@ apply_pragma_operator(
 	return 0;
 }
 
-/* Installs the target's predefined macros, then the -D and -U options in order. */
+/*
+ * Installs the target's predefined macros, then the -D options, then the -U options.
+ *
+ * Every -U is applied after every -D, whatever their order on the command
+ * line, so a name given to both ends up undefined.
+ */
 static void
 install_predefines(
 	struct pp_state *pp)
@@ -662,10 +1836,25 @@ install_predefines(
 		pp_define_option(pp, define->text, define->undefine);
 	}
 
-	/* Applies the command line's -D and -U options in their order. */
+	/* Defines the macros that the language standard calls for. */
+	install_standard_predefines(pp);
+
+	/* An assembler source says so to the headers that tell assembly from C. */
+	if (pp->options->assembler != 0)
+		pp_define_option(pp, "__ASSEMBLER__", 0);
+
+	/* Applies the command line's -D options in their order. */
 	for (index = 0; index < pp->options->defines.count; index++) {
 		define = zc_vec_at(&pp->options->defines, index);
-		pp_define_option(pp, define->text, define->undefine);
+		if (define->undefine == 0)
+			pp_define_option(pp, define->text, 0);
+	}
+
+	/* Applies the command line's -U options after them. */
+	for (index = 0; index < pp->options->defines.count; index++) {
+		define = zc_vec_at(&pp->options->defines, index);
+		if (define->undefine != 0)
+			pp_define_option(pp, define->text, 1);
 	}
 }
 
@@ -693,5 +1882,364 @@ install_builtins(
 		macro->name_id = pp_name_id(pp, macro->name);
 		macro->builtin = PP_BUILTIN_FILE + (int)index;
 		zc_hash_put(&pp->macros, macro->name, strlen(macro->name), macro);
+	}
+}
+
+/* Tells whether a token is the '#' punctuator. */
+static int
+is_hash(
+	const struct pp_token *token)
+{
+	/* Only the one-character punctuator '#' begins a directive. */
+	if (token->kind != PP_TOKEN_PUNCTUATOR)
+		return 0;
+	if (token->length != 1)
+		return 0;
+	if (token->spelling[0] != '#')
+		return 0;
+
+	/* Succeeded: the token is '#'. */
+	return 1;
+}
+
+/* Tells whether a token's spelling is text. */
+static int
+is_spelling(
+	const struct pp_token *token,
+	const char *text)
+{
+	int different;
+
+	/* Compares the spelling with the text. */
+	different = strcmp(token->spelling, text);
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: they are the same. */
+	return 1;
+}
+
+/* Returns the directive a name token stands for, or DIRECTIVE_UNKNOWN. */
+static enum directive_kind
+find_directive(
+	const struct pp_token *name)
+{
+	size_t index;
+	int same;
+
+	/* Only an identifier can name a directive. */
+	if (name->kind != PP_TOKEN_IDENTIFIER)
+		return DIRECTIVE_UNKNOWN;
+
+	/* Looks the spelling up in the table. */
+	for (index = 0; directive_names[index].name != NULL; index++) {
+		same = is_spelling(name, directive_names[index].name);
+		if (same != 0)
+			return directive_names[index].kind;
+	}
+
+	/* No directive has this name. */
+	return DIRECTIVE_UNKNOWN;
+}
+
+/*
+ * Reads one line of a group that is not taken.
+ *
+ * Only a line whose first token is '#' is lexed as text, since it may be a
+ * directive that ends the group; every other line is skipped without
+ * diagnostics for quotes, which are common in skipped prose.
+ */
+static void
+skip_group_line(
+	struct pp_state *pp,
+	struct pp_source *source)
+{
+	struct pp_token hash;
+	const char *text;
+	size_t length;
+	size_t position;
+	int character;
+	int found_hash;
+	int status;
+
+	text = source->text;
+	length = source->length;
+	position = source->position;
+	found_hash = 0;
+
+	/* Looks past white space and comments for the first character of the line. */
+	while (position < length) {
+		character = (unsigned char)text[position];
+		if (character == ' ' || character == '\t' || character == '\v' || character == '\f') {
+			position++;
+			continue;
+		}
+
+		if (character == '/' && text[position + 1] == '*') {
+			position += 2;
+			while (position + 1 < length && (text[position] != '*' || text[position + 1] != '/'))
+				position++;
+			if (position + 1 >= length) {
+				position = length;
+				break;
+			}
+
+			position += 2;
+			continue;
+		}
+
+		if (character == '#')
+			found_hash = 1;
+		break;
+	}
+
+	/* Lexes a possible directive; skips any other line. */
+	if (found_hash != 0) {
+		status = pp_lex_token(pp, source, 0, &hash);
+		if (status > 0)
+			read_directive(pp, &hash);
+		return;
+	}
+
+	pp_lex_skip_line(pp, source);
+}
+
+/*
+ * Records what a directive means for the file's include-guard candidacy.
+ *
+ * A file can be a guarded file only if its first directive is an #ifndef
+ * (which directive_if then examines) and nothing but that group follows.
+ */
+static void
+note_directive(
+	struct pp_source *source,
+	enum directive_kind kind)
+{
+	/* The first directive must open the one group; anything after the group's end ruins it. */
+	if (source->guard_state == GUARD_UNDECIDED) {
+		if (kind != DIRECTIVE_IFNDEF)
+			source->guard_state = GUARD_NONE;
+	} else if (source->guard_state == GUARD_CLOSED) {
+		source->guard_state = GUARD_NONE;
+	}
+}
+
+/* Reports every group a file left open, innermost last, and forgets them. */
+static void
+check_open_conditions(
+	struct pp_state *pp,
+	struct pp_source *source)
+{
+	const struct pp_condition *condition;
+	size_t index;
+
+	/* Each open group is an error at the directive that opened it (C90 6.8.1). */
+	for (index = 0; index < source->conditions.count; index++) {
+		condition = zc_vec_at(&source->conditions, index);
+		zc_error(pp->diag, &condition->loc, "unterminated conditional directive");
+	}
+
+	zc_vec_truncate(&source->conditions, 0);
+}
+
+/* Opens a group of the file with a state. */
+static void
+push_condition(
+	struct pp_source *source,
+	enum pp_cond_state state,
+	const struct zc_loc *loc)
+{
+	struct pp_condition *condition;
+
+	/* The new group is the innermost one, with no #else yet. */
+	condition = zc_vec_push(&source->conditions);
+	condition->state = state;
+	condition->seen_else = 0;
+	condition->loc = *loc;
+}
+
+/*
+ * Reads the rest of a directive line and warns when it holds a token.
+ *
+ * Text after the directive's operands is a syntax error that a program can
+ * live with; a warning says so and the line is used up.
+ */
+static void
+warn_extra_tokens(
+	struct pp_state *pp,
+	const char *directive)
+{
+	struct pp_token token;
+	int status;
+
+	/* Looks for a token before the end of the line. */
+	status = pp_lex_token(pp, pp->source, 0, &token);
+	if (status <= 0)
+		return;
+
+	zc_warning(pp->diag, &token.loc, "extra tokens at end of #%s directive", directive);
+	pp_lex_skip_line(pp, pp->source);
+}
+
+/* Appends tokens to text, each after one space where it had white space before it (the first token too). */
+static void
+append_tokens(
+	struct zc_buf *text,
+	const struct pp_token *tokens,
+	size_t count)
+{
+	size_t index;
+
+	/* Joins the spellings, keeping a space where the source had one. */
+	for (index = 0; index < count; index++) {
+		if ((tokens[index].flags & PP_TOKEN_LEADING_SPACE) != 0)
+			zc_buf_putc(text, ' ');
+		zc_buf_append(text, tokens[index].spelling, tokens[index].length);
+	}
+}
+
+/*
+ * Turns the expanded tokens of a #include line into the file name and the search kind.
+ *
+ * The line is a string literal, or "<" followed by tokens and ">".  Returns
+ * 0 with the malloc'd name, or -1 after a diagnostic.
+ */
+static int
+include_name_from_tokens(
+	struct pp_state *pp,
+	const struct zc_vec *tokens,
+	const struct zc_loc *loc,
+	char **name,
+	int *angled)
+{
+	const struct pp_token *items;
+	struct zc_buf text;
+	size_t index;
+	size_t close;
+	size_t extra;
+	int is_open;
+	int is_close;
+
+	items = tokens->items;
+	*name = NULL;
+	*angled = 0;
+
+	/* An empty line names nothing. */
+	if (tokens->count == 0) {
+		zc_error(pp->diag, loc, "#include expects \"FILENAME\" or <FILENAME>");
+		return -1;
+	}
+
+	/* A string literal without a prefix is a "..." name; its text is not unescaped. */
+	if (items[0].kind == PP_TOKEN_STRING_LITERAL && items[0].spelling[0] == '"') {
+		*name = zc_xstrndup(items[0].spelling + 1, items[0].length - 2);
+		extra = 1;
+	} else {
+		is_open = 0;
+		if (items[0].kind == PP_TOKEN_PUNCTUATOR)
+			is_open = is_spelling(&items[0], "<");
+		if (is_open == 0) {
+			zc_error(pp->diag, loc, "#include expects \"FILENAME\" or <FILENAME>");
+			return -1;
+		}
+
+		/* A <...> name is the spellings up to the next ">", with a space where the source had one. */
+		close = 0;
+		for (index = 1; index < tokens->count && close == 0; index++) {
+			is_close = 0;
+			if (items[index].kind == PP_TOKEN_PUNCTUATOR)
+				is_close = is_spelling(&items[index], ">");
+			if (is_close != 0)
+				close = index;
+		}
+
+		if (close == 0) {
+			zc_error(pp->diag, loc, "missing terminating > character in #include");
+			return -1;
+		}
+
+		zc_buf_init(&text);
+		for (index = 1; index < close; index++) {
+			if (index > 1 && (items[index].flags & PP_TOKEN_LEADING_SPACE) != 0)
+				zc_buf_putc(&text, ' ');
+			zc_buf_append(&text, items[index].spelling, items[index].length);
+		}
+
+		*name = zc_xstrndup((const char *)text.data, text.length);
+		zc_buf_free(&text);
+		*angled = 1;
+		extra = close + 1;
+	}
+
+	/* An empty name cannot be a file. */
+	if ((*name)[0] == '\0') {
+		zc_error(pp->diag, loc, "empty file name in #include");
+		free(*name);
+		*name = NULL;
+		return -1;
+	}
+
+	/* Warns about text after the name. */
+	if (extra < tokens->count)
+		zc_warning(pp->diag, loc, "extra tokens at end of #include directive");
+
+	/* Succeeded: the name and the kind of search are known. */
+	return 0;
+}
+
+/* Tells whether the file at path can be read as a file (a directory cannot). */
+static int
+candidate_readable(
+	const char *path)
+{
+	struct zc_buf contents;
+	int error;
+
+	/* Reading the file shows what opening it would. */
+	zc_buf_init(&contents);
+	error = zc_file_read(path, &contents);
+	zc_buf_free(&contents);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the file can be read. */
+	return 1;
+}
+
+/* Lists a header once, in the order it was first opened. */
+static void
+record_dependency(
+	struct pp_state *pp,
+	const char *path,
+	int system)
+{
+	struct pp_dependency *dependency;
+	void *seen;
+
+	/* A header already listed is not listed again. */
+	seen = zc_hash_get(&pp->dependency_paths, path, strlen(path));
+	if (seen != NULL)
+		return;
+
+	/* Remembers the path (an interned string) and what kind of directory had it. */
+	zc_hash_put(&pp->dependency_paths, path, strlen(path), &pp_present_marker);
+	dependency = zc_vec_push(&pp->dependencies);
+	dependency->path = path;
+	dependency->system = system;
+}
+
+/* Writes value as width decimal digits, with leading zeros, at out (no terminator). */
+static void
+put_digits(
+	char *out,
+	long value,
+	int width)
+{
+	int index;
+
+	/* Writes the least significant digit last. */
+	for (index = width - 1; index >= 0; index--) {
+		out[index] = (char)('0' + (int)(value % 10));
+		value /= 10;
 	}
 }
