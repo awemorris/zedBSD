@@ -29,9 +29,16 @@ extern int exit_status;
 extern int verbose;
 extern FILE *verbose_stream;
 
-/* Whether extracted members get their archived permissions and times. */
+/*
+ * What extracted members are given of what the archive holds: the mode
+ * bits, the modification time, the access time and the owner, and whether
+ * the set-ID bits are kept when the owner is not.
+ */
 extern int preserve_mode;
 extern int preserve_time;
+extern int preserve_access_time;
+extern int preserve_owner;
+extern int keep_set_id;
 
 /* The name the engine's messages start with. */
 extern const char *program_name;

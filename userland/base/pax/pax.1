@@ -2,11 +2,11 @@
 .SH NAME
 pax \- portable archive interchange
 .SH SYNOPSIS
-\fBpax\fR [\fB\-rv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
+\fBpax\fR [\fB\-rv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
 .br
-\fBpax\fR \fB\-w\fR [\fB\-av\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-p\fR \fIstring\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
+\fBpax\fR \fB\-w\fR [\fB\-av\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
 .br
-\fBpax\fR \fB\-rw\fR [\fB\-v\fR] [\fB\-p\fR \fIstring\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
+\fBpax\fR \fB\-rw\fR [\fB\-v\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
 .SH DESCRIPTION
 \fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format; a member whose name or size does not fit it is written with a \fBpax\fR extended header, and a reader also takes the long\-name headers of GNU \fBtar\fR.
 .PP
@@ -14,7 +14,7 @@ With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose 
 .SH OPTIONS
 .TP
 \fB\-r\fR
-Read an archive and extract the members that match a \fIpattern\fR. A member whose path is absolute or contains a \fB..\fR component is not extracted.
+Read an archive and extract the members that match a \fIpattern\fR. A member whose path is absolute or contains a \fB..\fR component is not extracted, nor is a hard link to such a path. A symbolic link is made with its target as the archive holds it (absolute or with \fB..\fR), and no member is extracted through a symbolic link.
 .TP
 \fB\-w\fR
 Write the \fIfile\fR operands, and the files under each directory, as an archive.
@@ -32,7 +32,9 @@ The format to write: \fBustar\fR (the default) or \fBpax\fR.
 Change the names of the members with \fBed\fR\-style \fBs\fR command, \fB/\fR\fIold\fR\fB/\fR\fInew\fR\fB/\fR[\fBgp\fR]: \fIold\fR is a basic regular expression, \fBg\fR replaces every match, and the delimiter may be any character. May be given more than once.
 .TP
 \fB\-p\fR \fIstring\fR
-Keep attributes: the letter \fBp\fR keeps the permission bits, \fBm\fR the time of modification, and \fBe\fR both (and everything else the archive holds).
+Which attributes of the archive the extracted files keep, one letter each: \fBe\fR keeps everything (owner, group, mode bits, access and modification times), \fBo\fR the owner and group, \fBp\fR the mode bits, \fBa\fR drops the access time and \fBm\fR the modification time. Where letters disagree the later wins, so \fB\-p eme\fR keeps the modification time. May be given more than once.
+.IP
+Without \fB\-p\fR, a file keeps its times, is owned by the user running \fBpax\fR, and has the archived mode bits less the umask. The set\-user\-ID and set\-group\-ID bits are kept only with the owner (\fBe\fR or \fBo\fR). A ustar archive holds no access time; one copied with \fB\-rw\fR keeps it. A user or group name the system knows is taken before the numeric ID. An attribute that cannot be kept (the owner, for a user who is not the superuser) is reported, and the exit status is 1. The attributes of a directory are set after the last member, so a directory without write permission still receives its files.
 .TP
 \fB\-v\fR
 Write the name of each member as it is read or written (a long listing in list mode).

@@ -210,7 +210,10 @@ tar_main(
 	if (command.mode != TAR_MODE_LIST && command.verbose_count > 0)
 		verbose = 1;
 	preserve_mode = 1;
+	keep_set_id = 1;
+	preserve_owner = 0;
 	preserve_time = !command.keep_times;
+	preserve_access_time = !command.keep_times;
 
 	/*
 	 * Names the members on standard output, as tar does, unless standard

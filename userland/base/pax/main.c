@@ -16,8 +16,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <grp.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pwd.h>
 #include <regex.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -81,6 +83,45 @@ struct extension {
 	uint64_t size;
 	int have_mtime;
 	uint64_t mtime;
+	int have_atime;
+	uint64_t atime;
+};
+
+/*
+ * What an extracted member is given besides its contents: its mode, its
+ * times and its owner, as the archive holds them.  Which of them it is
+ * really given is up to -p.
+ */
+struct member_metadata {
+	mode_t mode;
+	time_t modification;
+	int have_access;	/* the archive holds an access time (pax atime) */
+	time_t access;
+	int have_owner;		/* the owner fields could be read */
+	uid_t user;
+	gid_t group;
+};
+
+/*
+ * A directory extracted, whose metadata waits for the end of the archive:
+ * the members created in it afterwards would change its time, and a mode
+ * without write permission would keep them from being created.
+ */
+struct deferred_directory {
+	char *name;
+	struct member_metadata metadata;
+	struct deferred_directory *next;
+};
+
+/*
+ * The last name looked up in the user or group database and the ID it
+ * gave, so that a tree owned by a few users costs a few lookups.
+ */
+struct name_cache {
+	int valid;
+	int found;
+	unsigned long id;
+	char name[33];
 };
 
 /*
@@ -100,9 +141,23 @@ int exit_status;
 int verbose;
 FILE *verbose_stream;
 
-/* Whether extracted members get the permissions and the times they were archived with. */
-int preserve_mode = 1;
+/*
+ * What extracted members are given of what the archive holds (pax -p):
+ * the mode bits, the modification time, the access time and the owner.
+ * A member whose mode bits are not kept gets them from the archive less
+ * the umask, as a file the process creates would.
+ */
+int preserve_mode;
 int preserve_time = 1;
+int preserve_access_time = 1;
+int preserve_owner;
+
+/*
+ * Whether the set-user-ID and set-group-ID bits are kept with the mode even
+ * when the owner is not: tar keeps them; pax gives them only to a member
+ * whose owner it kept (POSIX pax -p).
+ */
+int keep_set_id;
 
 /* The name the messages start with: pax, or tar when tar runs the engine. */
 const char *program_name = "pax";
@@ -126,6 +181,24 @@ unsigned strip_components;
 static struct hard_link *links;
 static struct substitution *substitutions;
 
+/* The directories whose metadata is applied when the archive has been read. */
+static struct deferred_directory *deferred_directories;
+
+/* The umask, which a member whose mode bits are not kept is subject to. */
+static mode_t creation_mask;
+
+/*
+ * Whether each member written carries its access time in a pax extended
+ * header: set while pax -rw copies, so that -p e and -p a can keep it.
+ */
+static int write_access_times;
+
+/* The owners looked up last: by ID when writing, by name when extracting. */
+static struct name_cache user_name_cache;
+static struct name_cache group_name_cache;
+static struct name_cache user_id_cache;
+static struct name_cache group_id_cache;
+
 static int add_substitution(const char *argument);
 static void usage(void);
 static int copy_operands(char **operands, int count, const char *destination);
@@ -142,16 +215,23 @@ static int copy_stream(FILE *input, FILE *output, uint64_t length);
 static int read_all(FILE *file, void *buffer, size_t length);
 static int pad_output(uint64_t length);
 static int remember_link(const struct stat *status, const char *name);
-static int extract_member(char type, const char *name, const char *linkname, uint64_t size, uint64_t mode, uint64_t mtime);
-static void extract_directory(const char *name, mode_t mode, time_t mtime);
-static void extract_link(const char *name, const char *linkname, int symbolic);
-static void extract_fifo(const char *name, mode_t mode);
+static int parse_preserve(const char *string);
+static int write_access_header(const struct stat *status);
+static void fill_owner_names(struct tar_header *header, const struct stat *status);
+static int read_members(int extract, char **patterns, int pattern_count);
+static void read_metadata(const struct tar_header *header, uint64_t mode, uint64_t mtime, struct member_metadata *metadata);
+static int extract_member(char type, const char *name, const char *linkname, uint64_t size, const struct member_metadata *metadata);
+static void extract_directory(const char *name, const struct member_metadata *metadata);
+static void defer_directory(const char *name, const struct member_metadata *metadata);
+static void apply_deferred_directories(void);
+static void extract_link(const char *name, const char *linkname, int symbolic, const struct member_metadata *metadata);
+static void extract_fifo(const char *name, const struct member_metadata *metadata);
 static int read_extension(char type, uint64_t size, struct extension *extension);
 static int parse_extension_records(const char *records, size_t length, struct extension *extension);
 static int apply_extension_record(const char *key, size_t key_length, const char *value, size_t value_length, struct extension *extension);
 static int key_is(const char *key, size_t key_length, const char *word);
 static int parse_decimal(const char *text, size_t length, uint64_t *value);
-static int take_extension(struct extension *extension, const struct tar_header *header, char **raw_name, char **linkname, uint64_t *size, uint64_t *mtime);
+static int take_extension(struct extension *extension, const struct tar_header *header, char **raw_name, char **linkname, uint64_t *size, uint64_t *mtime, uint64_t *atime);
 static char *header_linkname(const struct tar_header *header);
 static void clear_extension(struct extension *extension);
 static int zero_block(const unsigned char *block);
@@ -162,10 +242,12 @@ static char *replace_once(const char *input, const struct substitution *rule, in
 static int matches_patterns(const char *name, char **patterns, int pattern_count);
 static int skip_payload(uint64_t length);
 static int safe_path(const char *path);
-static int extract_regular(const char *path, uint64_t size, mode_t mode, time_t mtime);
+static int extract_regular(const char *path, uint64_t size, const struct member_metadata *metadata);
 static int make_parents(const char *path);
 static int remove_existing(const char *path, int directory);
-static void apply_metadata(const char *path, mode_t mode, time_t modification, int symlink);
+static void apply_metadata(const char *path, const struct member_metadata *metadata, int symlink);
+static int lookup_user(const char *name, size_t length, uid_t *user);
+static int lookup_group(const char *name, size_t length, gid_t *group);
 static int consume_padding(uint64_t size);
 static char *strip_name(char *name);
 static void list_member(const struct tar_header *header, const char *name, const char *linkname, uint64_t size, uint64_t mode, uint64_t mtime);
@@ -191,6 +273,7 @@ main(
 	const char *invoked_name;
 	int invoked_as_tar;
 	int tar_status;
+	int error;
 
 	/* The engine writes the names of -v to standard error unless the command says otherwise. */
 	verbose_stream = stderr;
@@ -211,6 +294,16 @@ main(
 	append_mode = 0;
 	archive_name_value = NULL;
 	format = "ustar";
+
+	/*
+	 * pax keeps neither the mode bits nor the owner unless -p asks, and
+	 * then the set-ID bits only with the owner; the times are kept.
+	 */
+	preserve_mode = 0;
+	preserve_time = 1;
+	preserve_access_time = 1;
+	preserve_owner = 0;
+	keep_set_id = 0;
 
 	/* Parse each command-line option. */
 	while ((option = getopt(argc, argv, "rwaf:x:s:vp:")) != -1) {
@@ -246,10 +339,15 @@ main(
 			verbose = 1;
 			break;
 		case 'p':
-			preserve_mode = strchr(optarg, 'p') != NULL ||
-					strchr(optarg, 'e') != NULL;
-			preserve_time = strchr(optarg, 'm') != NULL ||
-					strchr(optarg, 'e') != NULL;
+			/* Takes the characteristics to keep or to drop. */
+			error = parse_preserve(optarg);
+			if (error != 0) {
+				fprintf(stderr, "pax: invalid -p string: %s\n", optarg);
+				usage();
+				return 2;
+			}
+
+			/* Every letter was taken. */
 			break;
 		default:
 			usage();
@@ -457,9 +555,51 @@ usage(
 	void)
 {
 	fprintf(stderr,
-		"usage: pax [-rv] [-f archive] [-s replacement] [pattern ...]\n"
+		"usage: pax [-rv] [-f archive] [-p string] [-s replacement] [pattern ...]\n"
 		"       pax -w [-av] [-f archive] [-x ustar] [file ...]\n"
-		"       pax -rw [-v] [file ...] directory\n");
+		"       pax -rw [-v] [-p string] [file ...] directory\n");
+}
+
+/*
+ * Takes a -p string: each letter keeps (e, o, p) or drops (a, m) a
+ * characteristic of the extracted files, the later letter winning where
+ * two disagree (POSIX pax).  Returns -1 for a letter it does not know.
+ */
+static int
+parse_preserve(
+	const char *string)
+{
+	const char *letter;
+
+	/* Each letter, in order. */
+	for (letter = string; *letter != '\0'; letter++) {
+		/* What the letter keeps or drops. */
+		switch (*letter) {
+		case 'a':
+			preserve_access_time = 0;
+			break;
+		case 'e':
+			preserve_owner = 1;
+			preserve_mode = 1;
+			preserve_access_time = 1;
+			preserve_time = 1;
+			break;
+		case 'm':
+			preserve_time = 0;
+			break;
+		case 'o':
+			preserve_owner = 1;
+			break;
+		case 'p':
+			preserve_mode = 1;
+			break;
+		default:
+			return -1;
+		}
+	}
+
+	/* Succeeded: every letter was known. */
+	return 0;
 }
 
 /* Supports the copy operands operation. */
@@ -471,6 +611,7 @@ copy_operands(
 {
 	FILE *temporary;
 	int saved_directory;
+	int error;
 	struct stat status;
 
 	/* Handles a failed stat operation. */
@@ -489,12 +630,19 @@ copy_operands(
 		return -1;
 	archive_file = temporary;
 
-	/* Handles a failed write operands operation. */
-	if (write_operands(operands, count) != 0 ||
-	    fseeko(temporary, 0, SEEK_SET) != 0) {
-		fclose(temporary);
+	/*
+	 * The copy is a pax archive read back at once, so it carries the
+	 * access times the ustar header has no field for.
+	 */
+	write_access_times = 1;
+	error = write_operands(operands, count);
+	write_access_times = 0;
 
-		/* Reports operation failure. */
+	/* The archive is read back from its start. */
+	if (error == 0)
+		error = fseeko(temporary, 0, SEEK_SET);
+	if (error != 0) {
+		fclose(temporary);
 		return -1;
 	}
 	saved_directory = open(".", O_RDONLY | O_DIRECTORY);
@@ -709,6 +857,7 @@ write_member(
 	char type;
 	off_t size;
 	FILE *input;
+	int error;
 
 	hardlink = NULL;
 	size = 0;
@@ -744,6 +893,15 @@ write_member(
 
 		/* Reports operation failure. */
 		return -1;
+	}
+
+	/* While copying, a pax extended header carries the access time first. */
+	if (write_access_times) {
+		error = write_access_header(status);
+		if (error != 0) {
+			warn_path("write archive member", stored_name);
+			return -1;
+		}
 	}
 
 	/* Handles a failed fill header operation. */
@@ -800,6 +958,65 @@ write_member(
 		fprintf(verbose_stream, "%s\n", stored_name);
 
 	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Writes a pax extended header (type x) with the access time of the member
+ * that follows: one record, "LENGTH atime=SECONDS\n", whose LENGTH counts
+ * the whole record with its own digits.
+ */
+static int
+write_access_header(
+	const struct stat *status)
+{
+	struct tar_header header;
+	char record[64];
+	char body[48];
+	int body_length;
+	int length;
+	int digits;
+	int limit;
+	int error;
+
+	/* The record without its length, then the length that includes itself. */
+	body_length = snprintf(body, sizeof(body), " atime=%lld\n",
+			       (long long)status->st_atime);
+	if (body_length < 0 || (size_t)body_length >= sizeof(body))
+		return -1;
+
+	/* The length counts its own digits: one more when they carry it over a power of ten. */
+	digits = 1;
+	limit = 10;
+	while (body_length + digits >= limit) {
+		digits++;
+		limit *= 10;
+	}
+
+	/* The whole record. */
+	length = snprintf(record, sizeof(record), "%d%s", body_length + digits,
+			  body);
+	if (length < 0 || (size_t)length >= sizeof(record))
+		return -1;
+
+	/* The header of the record, which a reader takes for the next member. */
+	error = fill_header(&header, "PaxHeader", status, 'x', NULL,
+			    (off_t)length);
+	if (error != 0)
+		return -1;
+
+	/* The header, the record and its padding. */
+	error = write_all(archive_file, &header, sizeof(header));
+	if (error != 0)
+		return -1;
+	error = write_all(archive_file, record, (size_t)length);
+	if (error != 0)
+		return -1;
+	error = pad_output((uint64_t)length);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the next header is the member's. */
 	return 0;
 }
 
@@ -865,6 +1082,11 @@ fill_header(
 	}
 	memcpy(header->magic, "ustar", 5);
 	memcpy(header->version, "00", 2);
+
+	/* The owner's and the group's names, which a reader prefers to the IDs. */
+	fill_owner_names(header, status);
+
+	/* The checksum covers every field set above. */
 	checksum = header_checksum(header);
 	(void)snprintf(header->checksum, sizeof(header->checksum), "%06o",
 		       checksum);
@@ -873,6 +1095,59 @@ fill_header(
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/*
+ * Fills the uname and gname fields with the names of the file's owner and
+ * group, as ustar has them.  An ID with no name, or a name too long for
+ * the field, leaves the field empty, and a reader takes the ID.
+ */
+static void
+fill_owner_names(
+	struct tar_header *header,
+	const struct stat *status)
+{
+	struct passwd *user;
+	struct group *group;
+	size_t length;
+
+	/* The owner's name, looked up again only for another owner. */
+	if (!user_id_cache.valid || user_id_cache.id != (unsigned long)status->st_uid) {
+		user_id_cache.valid = 1;
+		user_id_cache.found = 0;
+		user_id_cache.id = (unsigned long)status->st_uid;
+		user = getpwuid(status->st_uid);
+		length = 0;
+		if (user != NULL)
+			length = strlen(user->pw_name);
+		if (user != NULL && length < sizeof(header->uname)) {
+			memcpy(user_id_cache.name, user->pw_name, length + 1);
+			user_id_cache.found = 1;
+		}
+	}
+
+	/* A name found goes in the field; none leaves it empty. */
+	if (user_id_cache.found)
+		memcpy(header->uname, user_id_cache.name, strlen(user_id_cache.name));
+
+	/* The group's name likewise. */
+	if (!group_id_cache.valid || group_id_cache.id != (unsigned long)status->st_gid) {
+		group_id_cache.valid = 1;
+		group_id_cache.found = 0;
+		group_id_cache.id = (unsigned long)status->st_gid;
+		group = getgrgid(status->st_gid);
+		length = 0;
+		if (group != NULL)
+			length = strlen(group->gr_name);
+		if (group != NULL && length < sizeof(header->gname)) {
+			memcpy(group_id_cache.name, group->gr_name, length + 1);
+			group_id_cache.found = 1;
+		}
+	}
+
+	/* A name found goes in the field; none leaves it empty. */
+	if (group_id_cache.found)
+		memcpy(header->gname, group_id_cache.name, strlen(group_id_cache.name));
 }
 
 /* Supports the split header name operation. */
@@ -1133,9 +1408,32 @@ read_archive(
 	char **patterns,
 	int pattern_count)
 {
+	int result;
+
+	/* The umask applies to the mode bits of a member that does not keep them. */
+	creation_mask = umask(0);
+	(void)umask(creation_mask);
+
+	/*
+	 * Reads the members, then gives the directories their metadata, which
+	 * the members created in them would otherwise have changed.
+	 */
+	result = read_members(extract, patterns, pattern_count);
+	apply_deferred_directories();
+	return result;
+}
+
+/* Lists or extracts the members of archive_file that match the patterns. */
+static int
+read_members(
+	int extract,
+	char **patterns,
+	int pattern_count)
+{
+	struct member_metadata metadata;
 	struct extension extension;
 	struct tar_header *header;
-	uint64_t size, mode, mtime, stored_checksum;
+	uint64_t size, mode, mtime, atime, stored_checksum;
 	char *raw_name;
 	char *name;
 	char *linkname;
@@ -1214,8 +1512,9 @@ read_archive(
 		}
 
 		/* Resolves the member's name, link target, size and time. */
+		atime = UINT64_MAX;
 		error = take_extension(&extension, header, &raw_name, &linkname,
-				       &size, &mtime);
+				       &size, &mtime, &atime);
 		if (error != 0)
 			return -1;
 
@@ -1304,9 +1603,16 @@ read_archive(
 			continue;
 		}
 
-		/* Creates the member in the file system. */
-		error = extract_member(header->type, name, linkname, size, mode,
-				       mtime);
+		/* Creates the member in the file system, with what -p keeps of its metadata. */
+		read_metadata(header, mode, mtime, &metadata);
+		if (atime != UINT64_MAX) {
+			metadata.have_access = 1;
+			metadata.access = (time_t)atime;
+		}
+
+		/* The member itself. */
+		error = extract_member(header->type, name, linkname, size,
+				       &metadata);
 		free(name);
 		free(linkname);
 		if (error != 0)
@@ -1321,14 +1627,13 @@ extract_member(
 	const char *name,
 	const char *linkname,
 	uint64_t size,
-	uint64_t mode,
-	uint64_t mtime)
+	const struct member_metadata *metadata)
 {
 	int error;
 
 	/* A regular file (7, contiguous, is one too) is its body; nothing else has one worth reading. */
 	if (type == '0' || type == '\0' || type == '7') {
-		error = extract_regular(name, size, (mode_t)mode, (time_t)mtime);
+		error = extract_regular(name, size, metadata);
 		if (error != 0) {
 			warn_path("extract", name);
 			return -1;
@@ -1350,13 +1655,13 @@ extract_member(
 
 	/* Creates the directory, link or fifo the header describes. */
 	if (type == '5') {
-		extract_directory(name, (mode_t)mode, (time_t)mtime);
+		extract_directory(name, metadata);
 	} else if (type == '2') {
-		extract_link(name, linkname, 1);
+		extract_link(name, linkname, 1, metadata);
 	} else if (type == '1') {
-		extract_link(name, linkname, 0);
+		extract_link(name, linkname, 0, metadata);
 	} else if (type == '6') {
-		extract_fifo(name, (mode_t)mode);
+		extract_fifo(name, metadata);
 	} else {
 		fprintf(stderr, "%s: unsupported archive member type %c: %s\n",
 			program_name, type, name);
@@ -1367,13 +1672,19 @@ extract_member(
 	return 0;
 }
 
-/* Creates a directory member, reusing one that already exists. */
+/*
+ * Creates a directory member, reusing a directory that already exists.
+ * Anything else in its place (a symbolic link among them) is replaced, so
+ * that the metadata never reaches through a link.  The metadata waits for
+ * the end of the archive.
+ */
 static void
 extract_directory(
 	const char *name,
-	mode_t mode,
-	time_t mtime)
+	const struct member_metadata *metadata)
 {
+	struct stat status;
+	int is_directory;
 	int error;
 
 	/* The parents come first. */
@@ -1383,23 +1694,101 @@ extract_directory(
 		return;
 	}
 
-	/* Makes the directory itself; one that already exists is kept. */
-	error = mkdir(name, mode);
+	/* A directory already there is kept; anything else makes way. */
+	error = lstat(name, &status);
+	is_directory = 0;
+	if (error == 0)
+		is_directory = S_ISDIR(status.st_mode);
+	if (error == 0 && !is_directory) {
+		error = remove_existing(name, 0);
+		if (error != 0) {
+			warn_path("mkdir", name);
+			return;
+		}
+	}
+
+	/* Makes the directory, writable by its maker until its metadata is applied. */
+	error = mkdir(name, 0700);
 	if (error != 0 && errno != EEXIST) {
 		warn_path("mkdir", name);
 		return;
 	}
 
-	/* Gives the directory the archive's mode and time. */
-	apply_metadata(name, mode, mtime, 0);
+	/* The mode, owner and times are given once the archive has been read. */
+	defer_directory(name, metadata);
 }
 
-/* Creates a symbolic or hard link member in place of whatever is there. */
+/* Remembers a directory whose metadata is applied after the last member. */
+static void
+defer_directory(
+	const char *name,
+	const struct member_metadata *metadata)
+{
+	struct deferred_directory *entry;
+
+	/* The entry, with its own copy of the name. */
+	entry = malloc(sizeof(*entry));
+	if (entry == NULL) {
+		warn_path("mkdir", name);
+		return;
+	}
+
+	/* The name, which the archive's buffers do not keep. */
+	entry->name = strdup(name);
+	if (entry->name == NULL) {
+		free(entry);
+		warn_path("mkdir", name);
+		return;
+	}
+
+	/* The newest first, so that a directory is done before its parent. */
+	entry->metadata = *metadata;
+	entry->next = deferred_directories;
+	deferred_directories = entry;
+}
+
+/*
+ * Gives each directory extracted its metadata, now that no member will be
+ * created in it.  A name that is no longer a directory (a later member
+ * replaced it) is left alone.
+ */
+static void
+apply_deferred_directories(
+	void)
+{
+	struct deferred_directory *entry;
+	struct stat status;
+	int is_directory;
+	int error;
+
+	/* Each directory, the last extracted first. */
+	while (deferred_directories != NULL) {
+		entry = deferred_directories;
+		deferred_directories = entry->next;
+		error = lstat(entry->name, &status);
+		is_directory = 0;
+		if (error == 0)
+			is_directory = S_ISDIR(status.st_mode);
+		if (is_directory)
+			apply_metadata(entry->name, &entry->metadata, 0);
+		free(entry->name);
+		free(entry);
+	}
+}
+
+/*
+ * Creates a symbolic or hard link member in place of whatever is there.
+ * A symbolic link holds its target as the archive gives it (absolute, or
+ * with .. in it): nothing is extracted through a link, as make_parents
+ * refuses a link among the parents.  A hard link names another member, so
+ * its target must stay inside the destination.
+ */
 static void
 extract_link(
 	const char *name,
 	const char *linkname,
-	int symbolic)
+	int symbolic,
+	const struct member_metadata *metadata)
 {
 	const char *operation;
 	int safe;
@@ -1411,11 +1800,17 @@ extract_link(
 	else
 		operation = "hard link";
 
-	/* Refuses a target that would escape the destination. */
-	safe = safe_path(linkname);
-	if (!safe) {
-		warn_path(operation, name);
-		return;
+	/* Refuses a hard link to a file outside the destination. */
+	if (!symbolic) {
+		safe = safe_path(linkname);
+		if (!safe) {
+			fprintf(stderr, "%s: refusing unsafe hard link target: %s -> %s\n",
+				program_name,
+				name,
+				linkname);
+			exit_status = 1;
+			return;
+		}
 	}
 
 	/* Makes room for the link. */
@@ -1427,20 +1822,29 @@ extract_link(
 		return;
 	}
 
-	/* Makes the link of the requested kind. */
-	if (symbolic)
+	/* Makes the link of the requested kind; a hard link has its target's metadata. */
+	if (symbolic) {
 		error = symlink(linkname, name);
-	else
+	} else {
 		error = link(linkname, name);
-	if (error != 0)
+	}
+
+	/* A link that could not be made is reported and passed over. */
+	if (error != 0) {
 		warn_path(operation, name);
+		return;
+	}
+
+	/* A symbolic link takes the owner and times (it has no mode of its own). */
+	if (symbolic)
+		apply_metadata(name, metadata, 1);
 }
 
 /* Creates a fifo member in place of whatever is there. */
 static void
 extract_fifo(
 	const char *name,
-	mode_t mode)
+	const struct member_metadata *metadata)
 {
 	int error;
 
@@ -1449,9 +1853,14 @@ extract_fifo(
 	if (error == 0)
 		error = remove_existing(name, 0);
 	if (error == 0)
-		error = mkfifo(name, mode);
-	if (error != 0)
+		error = mkfifo(name, 0600);
+	if (error != 0) {
 		warn_path("fifo", name);
+		return;
+	}
+
+	/* The mode, owner and times. */
+	apply_metadata(name, metadata, 0);
 }
 
 /* Reads the body of an extension header into the pending extension. */
@@ -1609,6 +2018,7 @@ apply_extension_record(
 	int is_linkpath;
 	int is_size;
 	int is_mtime;
+	int is_atime;
 	int error;
 
 	/* Recognizes the keywords this reader applies. */
@@ -1616,6 +2026,7 @@ apply_extension_record(
 	is_linkpath = key_is(key, key_length, "linkpath");
 	is_size = key_is(key, key_length, "size");
 	is_mtime = key_is(key, key_length, "mtime");
+	is_atime = key_is(key, key_length, "atime");
 
 	/* path and linkpath replace the name and link name of the member. */
 	if (is_path || is_linkpath) {
@@ -1655,6 +2066,17 @@ apply_extension_record(
 		if (error != 0)
 			return -1;
 		extension->have_mtime = 1;
+
+		/* Succeeded: the time waits for the next member. */
+		return 0;
+	}
+
+	/* atime likewise; it has no ustar field at all. */
+	if (is_atime) {
+		error = parse_decimal(value, value_length, &extension->atime);
+		if (error != 0)
+			return -1;
+		extension->have_atime = 1;
 
 		/* Succeeded: the time waits for the next member. */
 		return 0;
@@ -1724,7 +2146,11 @@ parse_decimal(
 	return 0;
 }
 
-/* Takes the member's name, link target, size and time from the pending extension, else the ustar header. */
+/*
+ * Takes the member's name, link target, size and times from the pending
+ * extension, else the ustar header; *atime is left alone when the archive
+ * holds no access time.
+ */
 static int
 take_extension(
 	struct extension *extension,
@@ -1732,7 +2158,8 @@ take_extension(
 	char **raw_name,
 	char **linkname,
 	uint64_t *size,
-	uint64_t *mtime)
+	uint64_t *mtime,
+	uint64_t *atime)
 {
 	/* The extension's path replaces the ustar prefix and name. */
 	if (extension->path != NULL) {
@@ -1755,6 +2182,10 @@ take_extension(
 		*size = extension->size;
 	if (extension->have_mtime)
 		*mtime = extension->mtime;
+
+	/* The access time is only in an extension. */
+	if (extension->have_atime)
+		*atime = extension->atime;
 	clear_extension(extension);
 
 	/* Reports an allocation failure with nothing left behind. */
@@ -1766,6 +2197,58 @@ take_extension(
 
 	/* Succeeded: the caller owns both strings. */
 	return 0;
+}
+
+/*
+ * Fills a member's metadata from its header: the mode, the modification
+ * time and, when -p keeps the owner, the owner.  A user or group name the
+ * system knows is taken before the ID (ustar); an ID that cannot be read
+ * leaves the owner as the extraction makes it.  No access time yet.
+ */
+static void
+read_metadata(
+	const struct tar_header *header,
+	uint64_t mode,
+	uint64_t mtime,
+	struct member_metadata *metadata)
+{
+	uint64_t user;
+	uint64_t group;
+	uid_t named_user;
+	gid_t named_group;
+	size_t length;
+	int found;
+	int error;
+
+	/* The mode and the time. */
+	memset(metadata, 0, sizeof(*metadata));
+	metadata->mode = (mode_t)mode;
+	metadata->modification = (time_t)mtime;
+
+	/* The owner is looked up only when it is to be kept. */
+	if (!preserve_owner)
+		return;
+
+	/* The IDs. */
+	error = parse_octal(header->uid, sizeof(header->uid), &user);
+	if (error != 0)
+		return;
+	error = parse_octal(header->gid, sizeof(header->gid), &group);
+	if (error != 0)
+		return;
+	metadata->user = (uid_t)user;
+	metadata->group = (gid_t)group;
+	metadata->have_owner = 1;
+
+	/* The names, where the system knows them. */
+	length = strnlen(header->uname, sizeof(header->uname));
+	found = lookup_user(header->uname, length, &named_user);
+	if (found)
+		metadata->user = named_user;
+	length = strnlen(header->gname, sizeof(header->gname));
+	found = lookup_group(header->gname, length, &named_group);
+	if (found)
+		metadata->group = named_group;
 }
 
 /* Copies the ustar link name field as a terminated string. */
@@ -2110,8 +2593,7 @@ static int
 extract_regular(
 	const char *path,
 	uint64_t size,
-	mode_t mode,
-	time_t mtime)
+	const struct member_metadata *metadata)
 {
 	char *template;
 	size_t length;
@@ -2168,7 +2650,7 @@ extract_regular(
 	if (failed)
 		unlink(template);
 	else
-		apply_metadata(path, mode, mtime, 0);
+		apply_metadata(path, metadata, 0);
 	free(template);
 
 	/* Returns the computed result. */
@@ -2253,31 +2735,173 @@ remove_existing(
 	return function_result;
 }
 
-/* Supports the apply metadata operation. */
+/*
+ * Gives an extracted file what -p keeps of its metadata (POSIX pax -p):
+ * the owner first (changing the owner clears the set-ID bits), then the
+ * mode, then the times.  A characteristic that cannot be kept is reported
+ * and sets the exit status; the file stays.  A symbolic link takes the
+ * owner and the times, not a mode.
+ */
 static void
 apply_metadata(
 	const char *path,
-	mode_t mode,
-	time_t modification,
+	const struct member_metadata *metadata,
 	int symlink)
 {
 	struct timespec times[2];
+	mode_t mode;
+	int owner_kept;
+	int link_flag;
+	int error;
 
-	/* Handles a failed chmod operation. */
-	if (!symlink && preserve_mode && chmod(path, mode & 07777) != 0)
-		warn_path("chmod", path);
+	/* A symbolic link is changed itself, not what it points to. */
+	link_flag = 0;
+	if (symlink)
+		link_flag = AT_SYMLINK_NOFOLLOW;
 
-	/* Handles the preserve time condition. */
-	if (preserve_time) {
-		times[0].tv_sec = modification;
-		times[0].tv_nsec = 0;
-		times[1] = times[0];
-
-		/* Handles a failed utimensat operation. */
-		if (utimensat(AT_FDCWD, path, times,
-			      symlink ? AT_SYMLINK_NOFOLLOW : 0) != 0)
-			warn_path("set time", path);
+	/* The archived owner, with -p o or e. */
+	owner_kept = 0;
+	if (preserve_owner && metadata->have_owner) {
+		error = fchownat(AT_FDCWD, path, metadata->user, metadata->group,
+				 link_flag);
+		if (error != 0)
+			warn_path("chown", path);
+		else
+			owner_kept = 1;
 	}
+
+	/*
+	 * The mode: the archived bits with -p p or e, else those bits less the
+	 * umask.  The set-ID bits stay only with the owner (or for tar).
+	 */
+	if (!symlink) {
+		mode = metadata->mode & 07777;
+		if (!preserve_mode)
+			mode = metadata->mode & 0777 & ~creation_mask;
+		if (!owner_kept && !keep_set_id)
+			mode &= ~(mode_t)(S_ISUID | S_ISGID);
+		error = chmod(path, mode);
+		if (error != 0)
+			warn_path("chmod", path);
+	}
+
+	/* The times kept; one not kept, or not in the archive, stays as created. */
+	times[0].tv_sec = 0;
+	times[0].tv_nsec = UTIME_OMIT;
+	times[1] = times[0];
+	if (preserve_access_time && metadata->have_access) {
+		times[0].tv_sec = metadata->access;
+		times[0].tv_nsec = 0;
+	}
+
+	/* The modification time is in every header. */
+	if (preserve_time) {
+		times[1].tv_sec = metadata->modification;
+		times[1].tv_nsec = 0;
+	}
+
+	/* Sets them, unless neither is kept. */
+	if (times[0].tv_nsec == UTIME_OMIT && times[1].tv_nsec == UTIME_OMIT)
+		return;
+	error = utimensat(AT_FDCWD, path, times, link_flag);
+	if (error != 0)
+		warn_path("set time", path);
+}
+
+/*
+ * Looks up the user of a name (not terminated, length bytes).  Returns 1
+ * with *user, or 0 when the name is empty or unknown.
+ */
+static int
+lookup_user(
+	const char *name,
+	size_t length,
+	uid_t *user)
+{
+	struct passwd *entry;
+	size_t cached_length;
+	int difference;
+
+	/* An empty field names nobody, and a longer one cannot be in the cache. */
+	if (length == 0 || length >= sizeof(user_name_cache.name))
+		return 0;
+
+	/* A name other than the last one is looked up. */
+	difference = 1;
+	if (user_name_cache.valid) {
+		cached_length = strlen(user_name_cache.name);
+		if (cached_length == length)
+			difference = memcmp(user_name_cache.name, name, length);
+	}
+
+	/* The lookup, remembered whatever it finds. */
+	if (difference != 0) {
+		memcpy(user_name_cache.name, name, length);
+		user_name_cache.name[length] = '\0';
+		user_name_cache.valid = 1;
+		user_name_cache.found = 0;
+		entry = getpwnam(user_name_cache.name);
+		if (entry != NULL) {
+			user_name_cache.found = 1;
+			user_name_cache.id = (unsigned long)entry->pw_uid;
+		}
+	}
+
+	/* An unknown name gives no user. */
+	if (!user_name_cache.found)
+		return 0;
+
+	/* Succeeded: the user the name has. */
+	*user = (uid_t)user_name_cache.id;
+	return 1;
+}
+
+/*
+ * Looks up the group of a name (not terminated, length bytes).  Returns 1
+ * with *group, or 0 when the name is empty or unknown.
+ */
+static int
+lookup_group(
+	const char *name,
+	size_t length,
+	gid_t *group)
+{
+	struct group *entry;
+	size_t cached_length;
+	int difference;
+
+	/* An empty field names no group, and a longer one cannot be in the cache. */
+	if (length == 0 || length >= sizeof(group_name_cache.name))
+		return 0;
+
+	/* A name other than the last one is looked up. */
+	difference = 1;
+	if (group_name_cache.valid) {
+		cached_length = strlen(group_name_cache.name);
+		if (cached_length == length)
+			difference = memcmp(group_name_cache.name, name, length);
+	}
+
+	/* The lookup, remembered whatever it finds. */
+	if (difference != 0) {
+		memcpy(group_name_cache.name, name, length);
+		group_name_cache.name[length] = '\0';
+		group_name_cache.valid = 1;
+		group_name_cache.found = 0;
+		entry = getgrnam(group_name_cache.name);
+		if (entry != NULL) {
+			group_name_cache.found = 1;
+			group_name_cache.id = (unsigned long)entry->gr_gid;
+		}
+	}
+
+	/* An unknown name gives no group. */
+	if (!group_name_cache.found)
+		return 0;
+
+	/* Succeeded: the group the name has. */
+	*group = (gid_t)group_name_cache.id;
+	return 1;
 }
 
 /* Supports the consume padding operation. */

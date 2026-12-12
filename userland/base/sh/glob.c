@@ -13,8 +13,8 @@
  * A pattern comes with a mask that says which of its characters were
  * quoted; a quoted character always stands for itself.  * matches any
  * string, ? any character, and a bracket expression one character of a set
- * ([abc], [a-z], [!...], [[:class:]]).  A [ with no closing ] is an ordinary
- * character.
+ * ([abc], [a-z], [!...], [[:class:]], [[.c.]], [[=c=]]).  A [ with no
+ * closing ] is an ordinary character.
  *
  * Pathname expansion matches a field component by component against the
  * directories it names.  A component with no pattern character is taken as
@@ -30,6 +30,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+/* What an element of a bracket expression is (bracket_element). */
+#define ELEMENT_CHARACTER	0	/* a character */
+#define ELEMENT_SYMBOL		1	/* a collating symbol, [.c.] */
+#define ELEMENT_EQUIVALENCE	2	/* an equivalence class, [=c=] */
 
 /* A test of a character class, [:name:]. */
 struct char_class {
@@ -80,6 +85,7 @@ static int match_end(const struct glob_pattern *pattern, const char *prefix);
 static int match_append(struct matches *matches, const char *path);
 static char *join_path(const char *prefix, const char *name, size_t name_length);
 static int bracket_match(const char *pattern, const unsigned char *quoted, size_t length, unsigned char value, size_t *end);
+static int bracket_element(const char *pattern, const unsigned char *quoted, size_t length, size_t at, int *value, size_t *end);
 static int class_match(const char *pattern, size_t length, size_t at, unsigned char value, size_t *end);
 static int match_component(const char *pattern, const unsigned char *quoted, size_t length, const char *name);
 static int match_star(const char *pattern, const unsigned char *quoted, size_t length, const char *name);
@@ -327,7 +333,12 @@ expand_path(
 	return expand_directory(pattern, position, end, prefix);
 }
 
-/* Expands below a component that has no pattern character. */
+/*
+ * Expands below a component that has no pattern character.  The component
+ * is not read from a directory, so when it is the last one the path is
+ * looked up: only a path that exists (a dangling symbolic link does) is a
+ * match.
+ */
 static int
 expand_literal(
 	const struct glob_pattern *pattern,
@@ -335,13 +346,24 @@ expand_literal(
 	size_t end,
 	const char *prefix)
 {
+	struct stat status;
 	char *next;
+	int error;
 	int ok;
 
 	/* The component joined to the prefix. */
 	next = join_path(prefix, pattern->text + position, end - position);
 	if (next == NULL)
 		return 0;
+
+	/* The last component names a path that must exist. */
+	if (end == pattern->length) {
+		error = lstat(next, &status);
+		if (error != 0) {
+			free(next);
+			return 1;
+		}
+	}
 
 	/* Succeeded: the rest below it. */
 	ok = expand_path(pattern, next_component(pattern, end), next);
@@ -543,10 +565,10 @@ join_path(
 
 /*
  * Matches one character against the bracket expression at the start of the
- * pattern: [abc], [a-z], [!...], [[:class:]], and a ] first in the set
- * stands for itself.  A quoted character in the set is literal.  Returns 1
- * or 0, with *end after the closing bracket, or -1 when the brackets do not
- * close, and the '[' is then an ordinary character.
+ * pattern: [abc], [a-z], [!...], [[:class:]], [[.c.]] and [[=c=]], and a ]
+ * first in the set stands for itself.  A quoted character in the set is
+ * literal.  Returns 1 or 0, with *end after the closing bracket, or -1 when
+ * the brackets do not close, and the '[' is then an ordinary character.
  */
 static int
 bracket_match(
@@ -558,8 +580,9 @@ bracket_match(
 {
 	size_t start;
 	size_t close;
-	unsigned char first;
-	unsigned char last;
+	int first;
+	int last;
+	int kind;
 	int negate;
 	int matched;
 	int in_class;
@@ -594,19 +617,24 @@ bracket_match(
 				continue;
 		}
 
-		/* A character, or a range of them. */
-		first = (unsigned char)pattern[close];
+		/* A character, a collating symbol or an equivalence class. */
+		kind = bracket_element(pattern, quoted, length, close, &first,
+				       &close);
+
+		/* An equivalence class is never the start of a range. */
 		last = first;
-		close++;
-		if (close + 1 < length && pattern[close] == '-' &&
-		    !quoted[close] &&
+		if (kind != ELEMENT_EQUIVALENCE && close + 1 < length &&
+		    pattern[close] == '-' && !quoted[close] &&
 		    !(pattern[close + 1] == ']' && !quoted[close + 1])) {
-			last = (unsigned char)pattern[close + 1];
-			close += 2;
+			/* The end of the range, after the -. */
+			kind = bracket_element(pattern, quoted, length,
+					       close + 1, &last, &close);
+			if (kind == ELEMENT_EQUIVALENCE)
+				last = -1;
 		}
 
-		/* The character is in the range. */
-		if (value >= first && value <= last)
+		/* The character is in the range (an unknown element matches none). */
+		if (first >= 0 && last >= 0 && value >= first && value <= last)
 			matched = 1;
 	}
 
@@ -615,6 +643,59 @@ bracket_match(
 	if (negate)
 		return !matched;
 	return matched;
+}
+
+/*
+ * Reads one element of a bracket expression at the position at: a
+ * character, a collating symbol [.c.] or an equivalence class [=c=].  The
+ * shell collates in the order of the bytes, where every collating element
+ * is a single character and every equivalence class holds just the one
+ * character that names it; a symbol of several characters names no element
+ * and gives *value -1.  A [. or [= that does not close is an ordinary [.
+ * Returns the kind (ELEMENT_*), with *value and *end after the element.
+ */
+static int
+bracket_element(
+	const char *pattern,
+	const unsigned char *quoted,
+	size_t length,
+	size_t at,
+	int *value,
+	size_t *end)
+{
+	size_t close;
+	char delimiter;
+
+	/* A plain character, unless [. or [= opens a symbol or a class. */
+	*value = (unsigned char)pattern[at];
+	*end = at + 1;
+	if (quoted[at] || pattern[at] != '[' || at + 1 >= length)
+		return ELEMENT_CHARACTER;
+	delimiter = pattern[at + 1];
+	if (quoted[at + 1] || (delimiter != '.' && delimiter != '='))
+		return ELEMENT_CHARACTER;
+
+	/*
+	 * The delimiter and ] close it; the name is at least one character,
+	 * so a ] or the delimiter itself can be named.
+	 */
+	close = at + 3;
+	while (close + 1 < length &&
+	       !(pattern[close] == delimiter && pattern[close + 1] == ']'))
+		close++;
+	if (close + 1 >= length)
+		return ELEMENT_CHARACTER;
+
+	/* The element: one character, or a name that is no element. */
+	*end = close + 2;
+	*value = (unsigned char)pattern[at + 2];
+	if (close != at + 3)
+		*value = -1;
+
+	/* Succeeded: a symbol or a class. */
+	if (delimiter == '=')
+		return ELEMENT_EQUIVALENCE;
+	return ELEMENT_SYMBOL;
 }
 
 /*

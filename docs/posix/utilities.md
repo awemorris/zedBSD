@@ -104,7 +104,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `paste` | Base | dir | supported | P | installed |
 | `patch` | Base | dir | supported | P | installed |
 | `pathchk` | Base | dir | supported | P | installed |
-| `pax` | Base | dir | partial | O | the `getopt` string lacks `-H -L -X -b -c -d -i -k -l -n -o -t -u` of the standard's synopsis |
+| `pax` | Base | dir | partial | O | the `getopt` string lacks `-H -L -X -b -c -d -i -k -l -n -o -t -u` of the standard's synopsis; `-p` takes the letters `a`, `e`, `m`, `o` and `p` as the standard defines them (host test of `pax -rw` at commit `95fc7da147`, as a user and as root) |
 | `pr` | XSI | dir | supported | P | installed |
 | `printf` | Base | dir+builtin | supported | H | installed; shell case(s) b48 as expected |
 | `prs` | XSI | dir | supported | P | installed |

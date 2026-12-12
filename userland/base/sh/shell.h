@@ -168,6 +168,7 @@ struct sh_case_item {
 	struct sh_token **patterns;
 	size_t pattern_count;
 	struct sh_node *body;
+	int fall_through;	/* ended by ;&: the next arm's list runs too */
 };
 
 /*
