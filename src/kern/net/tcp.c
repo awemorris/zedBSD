@@ -222,12 +222,33 @@
 #define TCP_WSCALE_MAX 14U
 
 /*
- * This end's window scale shift: the smallest that lets the window cover
- * the largest receive buffer a socket may ask for (SOCKET_BUFFER_MAX, 1 MB:
- * 65535 << 5 is just over 2 MB, << 4 just under 1 MB).  The windows it
- * advertises then go in steps of 32 bytes, always rounded down.
+ * The largest SO_SNDBUF or SO_RCVBUF a TCP socket takes, and the largest
+ * receive buffer it grows to by itself (TCP_RECEIVE_AUTO_MAX): 4 MB where
+ * the pool is large (the 64-bit machines), so that a window covers a fast
+ * link over a longer round trip (2.5 Gbit/s over 10 ms takes 3 MB), as
+ * Linux's tcp_rmem and FreeBSD's net.inet.tcp.recvbuf_max let it grow to a
+ * few MB.  Elsewhere the common limit (SOCKET_BUFFER_MAX).  A buffer this
+ * large takes 4096 packets of the receive queues' shared budget (a quarter
+ * of the pool), so one connection at a time grows to it in full.
  */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_BUFFER_MAX (4096U * 1024U)
+#else
+#define TCP_BUFFER_MAX SOCKET_BUFFER_MAX
+#endif
+
+/*
+ * This end's window scale shift: the smallest that lets the window cover
+ * the largest receive buffer a socket may ask for (TCP_BUFFER_MAX: for 4 MB,
+ * 65535 << 7 is just under 8 MB and << 6 just under 4 MB; for 1 MB, << 5 is
+ * just over 2 MB and << 4 just under 1 MB).  The windows it advertises then
+ * go in steps of 128 (or 32) bytes, always rounded down.
+ */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_RECEIVE_WSCALE 7U
+#else
 #define TCP_RECEIVE_WSCALE 5U
+#endif
 
 /*
  * The receive buffer a connection starts with: twice the common default
@@ -270,7 +291,7 @@
  * SO_RCVBUF takes, which this end's window scale (TCP_RECEIVE_WSCALE)
  * still covers.
  */
-#define TCP_RECEIVE_AUTO_MAX SOCKET_BUFFER_MAX
+#define TCP_RECEIVE_AUTO_MAX TCP_BUFFER_MAX
 
 /*
  * The share of the packet pool the receive queues may take together
@@ -1065,6 +1086,7 @@ tcp_socket_create(
 	 */
 	endpoint->tcp.inet.socket.receive_packet_limit = TCP_RECEIVE_PACKETS;
 	endpoint->tcp.inet.socket.receive_hiwat_bytes = TCP_RECEIVE_BUFFER;
+	endpoint->tcp.inet.socket.buffer_max_bytes = TCP_BUFFER_MAX;
 	endpoint->tcp.receive_auto = (uint8_t)TCP_RECEIVE_AUTO;
 
 	/* Its send buffer, which grows with the congestion window until SO_SNDBUF sets one. */

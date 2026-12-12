@@ -62,8 +62,8 @@ accept
 .B SO_RCVTIMEO
 and
 .BR SO_SNDTIMEO .
-The buffer sizes must lie between 2048 bytes and 1 MiB; a value outside of
-this range fails with
+The buffer sizes must lie between 2048 bytes and 1 MiB (4 MiB for a TCP
+socket on a 64-bit machine); a value outside of this range fails with
 .B EINVAL
 and is not rounded.
 The default is 64 KiB.

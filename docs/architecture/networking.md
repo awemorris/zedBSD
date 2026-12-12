@@ -413,9 +413,21 @@ Each step builds and is checked on its own.
   4096 segments in flight and leave as many to the others.  What follows
   the pool's size grows with it: the network input queue's limit (the
   pool), a datagram socket's largest queue (an eighth of the pool), and
-  the receive queues' shared budget (a quarter of the pool); the receive
-  buffer itself still stops at 1 MB (`SOCKET_BUFFER_MAX`), so between two
-  zedBSD machines the window, not the ring, bounds a transfer.
+  the receive queues' shared budget (a quarter of the pool).
+- **The receive buffer's limit.**  A TCP socket on a 64-bit machine takes
+  `SO_SNDBUF` and `SO_RCVBUF` up to 4 MB (`TCP_BUFFER_MAX`, set in the
+  socket's `buffer_max_bytes`), and its receive buffer grows by itself to
+  that much (`TCP_RECEIVE_AUTO_MAX`), as Linux's `tcp_rmem` and FreeBSD's
+  `recvbuf_max` let it reach a few MB: 2.5 Gbit/s over a 10 ms round trip
+  takes 3 MB.  Its window scale is 7 (65535 << 7 is just under 8 MB, << 6
+  just under 4 MB), so the window goes in steps of 128 bytes.  Every other
+  socket (UDP, raw, local, route, packet) and the 32-bit boards' TCP keep
+  the common limit of 1 MB (`SOCKET_BUFFER_MAX`, and TCP's scale 5 there).
+  A 4 MB buffer counts 4096 packets of the receive queues' shared budget
+  (a quarter of the pool, 4096 beyond each queue's own 128), so one
+  connection at a time grows to it in full; the next ones grow as far as
+  the budget has left.  Between two zedBSD machines the window (4 MB) now
+  reaches past the starting ring, so the ring grows.
 
 #### 1.3.8 Path and options
 

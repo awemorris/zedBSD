@@ -41,11 +41,12 @@ enum tcp_state {
  * window and the peer's advertised window narrow what it opens further
  * whenever they are smaller.  Each queued segment keeps a copy of its
  * payload in a packet of the shared pool, so the 64-bit machines, whose
- * pool is large, start with more than the largest window their receive
- * side grows to (768 segments of 1460 bytes, 1.1 MB, against 1 MB), and
+ * pool is large, start with 768 (1.1 MB in segments of 1460 bytes) and
  * grow while the send buffer (grown with the congestion window) holds more
  * than the ring does in full segments and the pool has the room (tcp.c's
- * tcp_send_ring_grow); the 32-bit boards keep a few and do not grow.
+ * tcp_send_ring_grow), up to more than the largest window their receive
+ * side grows to (4096 segments, 6 MB, against 4 MB); the 32-bit boards
+ * keep a few and do not grow.
  * When a link carries a transfer each way at once, each direction's
  * acknowledgements wait behind the other's data, so the two share one
  * round trip and divide the link as their windows stand to each other: a
