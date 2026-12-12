@@ -600,6 +600,7 @@ struct xe_node;
 struct xe_backlight;
 struct xe_bootfb;
 struct xe_native;
+struct xe_outputs;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -674,6 +675,9 @@ struct xe_device {
 
 	/* The light of the firmware's panel (display/backlight.h), NULL when it is not offered. */
 	struct xe_backlight *backlight;
+
+	/* The external outputs (display/outputs.h), NULL without the native display or without a port. */
+	struct xe_outputs *outputs;
 };
 
 /*

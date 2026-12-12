@@ -36,7 +36,7 @@
  *           pages, the surface address naming the table.  The
  *           presentation waits for that flip to latch, so the frame shown
  *           before is no longer read when the session draws into it
- *           again.  Up to XE_NATIVE_SLOTS frames stay bound; the one used
+ *           again.  Up to XE_DIRECT_SLOTS frames stay bound; the one used
  *           longest ago that the plane does not show gives its place up.
  *   copied  any other frame: the CPU copies its rows (gathered from the
  *           tiles of a Tile4 frame) into the buffer the plane does not
@@ -90,9 +90,6 @@
 #include <uapi/gpu-display.h>
 #include <stddef.h>
 
-/* How many frames scanned out where they lie stay bound. */
-#define XE_NATIVE_SLOTS			4U
-
 /* How long a flip may take to latch, and how often the live surface is read, in milliseconds. */
 #define XE_NATIVE_LATCH_MS		1000U
 #define XE_NATIVE_POLL_MS		1U
@@ -133,22 +130,6 @@
 #define XE_NATIVE_PIXEL_BYTES		4U
 
 /*
- * One frame scanned out where it lies: the pages' owner the slot holds,
- * the frame's place in it and whether it is in Tile4, the GGTT address the
- * plane is given (the frame's own range, or a Tile4 frame's display page
- * table), the table, and when it was last flipped to.
- */
-struct xe_native_slot {
-	struct xe_user_object *owner;
-	uint64_t offset;
-	uint32_t stride;
-	int tile4;
-	uint64_t ggtt_address;
-	struct xe_object dpt;
-	uint64_t used;
-};
-
-/*
  * The native display of one device.
  *
  * Made by drv_xe_native_init() and kept until the device stops.  The
@@ -183,9 +164,8 @@ struct xe_native {
 	unsigned armed_latched;
 	uint64_t latched_tick;
 
-	/* The frames scanned out where they lie, and the clock of their uses. */
-	struct xe_native_slot slots[XE_NATIVE_SLOTS];
-	uint64_t use_clock;
+	/* The frames scanned out where they lie. */
+	struct xe_direct direct;
 
 	/* The pipe's cursor plane, and whether it is offered. */
 	struct xe_cursor cursor;
@@ -211,10 +191,9 @@ static int xe_native_buffers(struct xe_native *native);
 static void xe_native_arm(struct xe_native *native, uint32_t surface, uint32_t stride_bytes, uint32_t format, int tile4);
 static int xe_native_wait_latch(struct xe_native *native, uint64_t timeout_ms);
 static int xe_native_direct(struct xe_native *native, struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t *surface);
-static int xe_native_bind(struct xe_native *native, const struct xe_user_object *owner, const struct xe_frame_layout *layout, struct xe_native_slot *slot);
+static int xe_direct_bind(struct xe_direct *direct, const struct xe_user_object *owner, const struct xe_frame_layout *layout, uint32_t plane_height, struct xe_direct_slot *slot);
 static void xe_native_copy(struct xe_native *native, const struct xe_user_object *frame, const struct xe_frame_layout *layout);
-static void xe_native_slot_free(struct xe_native *native, struct xe_native_slot *slot);
-static void xe_native_slots_free(struct xe_native *native);
+static void xe_direct_slot_free(struct xe_direct *direct, struct xe_direct_slot *slot);
 static void xe_native_restore(struct xe_native *native);
 static void xe_native_fail(struct xe_native *native, const char *why);
 static void xe_native_way(struct xe_native *native, unsigned way, const char *why);
@@ -290,6 +269,7 @@ drv_xe_native_init(
 
 	/* The firmware's plane, its extent, and the counts. */
 	native->device = device;
+	native->direct.device = device;
 	native->firmware = firmware;
 	native->plane_offset = firmware.pipe * XE_DE_PLANE_PIPE_STRIDE;
 	native->width = layout->width;
@@ -357,6 +337,23 @@ drv_xe_native_ready(
 
 	/* Succeeded: the flips go on. */
 	return 1;
+}
+
+/*
+ * Reports the display engine the native display took over, which the
+ * external outputs drive too (its DC states and wake lock are counted
+ * for both), or NULL without the native display.
+ */
+struct xe_de *
+drv_xe_native_de(
+	struct xe_device *device)
+{
+	/* Without the native display, no display engine is driven. */
+	if (device->native == NULL)
+		return NULL;
+
+	/* Succeeded: the native display's engine. */
+	return &device->native->de;
 }
 
 /*
@@ -513,7 +510,7 @@ drv_xe_native_lease_end(
 	}
 
 	/* No frame of the lease is read any more, and its cursor is hidden and forgotten. */
-	xe_native_slots_free(native);
+	drv_xe_direct_free(&native->direct);
 	if (native->cursor_ready)
 		drv_xe_cursor_hide(&native->cursor, 1);
 
@@ -695,7 +692,7 @@ drv_xe_native_fini(
 
 	/* What the plane may still read stays; the rest goes. */
 	if (error == 0) {
-		xe_native_slots_free(native);
+		drv_xe_direct_free(&native->direct);
 		for (index = 0U; index < 2U; index++)
 			drv_xe_object_destroy(device, &native->buffers[index]);
 	} else {
@@ -960,6 +957,125 @@ drv_xe_native_count_extend(
 
 	/* Succeeded: the last value moved on as far. */
 	return last + moved;
+}
+
+/*
+ * Finds or makes the binding of a shared frame a plane of the given
+ * extent reads where it lies.
+ *
+ * The frame must suit the plane in its layout (linear rows, or Tile4
+ * through a display page table).  A frame bound already is flipped to
+ * again; otherwise a free slot, or the one used longest ago that the
+ * plane does not show (armed_surface), takes it, holding the frame's
+ * pages while the plane may read them.  Both the panel and the external
+ * outputs flip this way.  Returns 0 with the surface's GGTT address, or
+ * the reason the frame is copied instead, in *refusal too (EINVAL for a
+ * frame that does not fit, ENOSPC or the binding's error).
+ */
+int
+drv_xe_direct_frame(
+	struct xe_direct *direct,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout,
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint32_t armed_surface,
+	uint32_t *surface,
+	const char **refusal)
+{
+	struct xe_direct_slot *slot;
+	struct xe_direct_slot *oldest;
+	struct xe_user_object *owner;
+	unsigned index;
+	int fits;
+	int error;
+
+	*refusal = "";
+
+	/* The frame must be one the plane reads as it is, in its layout. */
+	if (layout->tile4) {
+		fits = drv_xe_native_tile4_fits(plane_width, plane_height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
+	} else {
+		fits = drv_xe_native_direct_fits(plane_width, plane_height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
+	}
+	if (!fits) {
+		*refusal = "the frame's layout does not suit the plane";
+		return EINVAL;
+	}
+
+	/* The pages' owner; an alias and its owner share one binding. */
+	owner = frame;
+	if (frame->alias_of != NULL)
+		owner = frame->alias_of;
+
+	/* A frame bound already is flipped to again. */
+	direct->use_clock++;
+	for (index = 0U; index < XE_DIRECT_SLOTS; index++) {
+		slot = &direct->slots[index];
+		if (slot->owner == owner &&
+		    slot->offset == layout->offset &&
+		    slot->stride == layout->stride &&
+		    slot->tile4 == layout->tile4) {
+			slot->used = direct->use_clock;
+			*surface = (uint32_t)slot->ggtt_address;
+			return 0;
+		}
+	}
+
+	/* A free slot, or the one used longest ago that the plane does not show. */
+	oldest = NULL;
+	for (index = 0U; index < XE_DIRECT_SLOTS; index++) {
+		slot = &direct->slots[index];
+		if (slot->owner == NULL) {
+			oldest = slot;
+			break;
+		}
+		if ((uint32_t)slot->ggtt_address == armed_surface)
+			continue;
+		if (oldest == NULL || slot->used < oldest->used)
+			oldest = slot;
+	}
+	if (oldest == NULL) {
+		*refusal = "no slot for the frame";
+		return ENOSPC;
+	}
+	if (oldest->owner != NULL)
+		xe_direct_slot_free(direct, oldest);
+
+	/* Binds the frame the way its layout is read. */
+	error = xe_direct_bind(direct, owner, layout, plane_height, oldest);
+	if (error != 0) {
+		*refusal = "the frame could not be bound";
+		return error;
+	}
+
+	/* The slot holds the pages while the plane may read them. */
+	oldest->owner = drv_xe_user_object_hold(frame);
+	oldest->offset = layout->offset;
+	oldest->stride = layout->stride;
+	oldest->tile4 = layout->tile4;
+	oldest->used = direct->use_clock;
+	*surface = (uint32_t)oldest->ggtt_address;
+
+	/* Succeeded: the frame can be scanned out. */
+	return 0;
+}
+
+/*
+ * Frees every slot of a plane's direct frames: the bindings go and the
+ * pages are let go.  The plane reads none of them any more.
+ */
+void
+drv_xe_direct_free(
+	struct xe_direct *direct)
+{
+	unsigned index;
+
+	/* Each slot in use. */
+	for (index = 0U; index < XE_DIRECT_SLOTS; index++) {
+		if (direct->slots[index].owner != NULL)
+			xe_direct_slot_free(direct, &direct->slots[index]);
+	}
 }
 
 /* Reads the firmware's pipe and plane registers, writing nothing. */
@@ -1239,143 +1355,25 @@ xe_native_direct(
 	const struct xe_frame_layout *layout,
 	uint32_t *surface)
 {
-	struct xe_native_slot *slot;
-	struct xe_native_slot *oldest;
-	struct xe_user_object *owner;
-	unsigned index;
-	int fits;
+	const char *refusal;
 	int error;
 
-	/* The frame must be one the plane reads as it is, in its layout. */
-	if (layout->tile4) {
-		fits = drv_xe_native_tile4_fits(native->width, native->height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
-	} else {
-		fits = drv_xe_native_direct_fits(native->width, native->height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
-	}
-	if (!fits) {
-		xe_native_way(native, 2U, "the frame's layout does not suit the plane");
-		return EINVAL;
-	}
-
-	/* The pages' owner; an alias and its owner share one binding. */
-	owner = frame;
-	if (frame->alias_of != NULL)
-		owner = frame->alias_of;
-
-	/* A frame bound already is flipped to again. */
-	native->use_clock++;
-	for (index = 0U; index < XE_NATIVE_SLOTS; index++) {
-		slot = &native->slots[index];
-		if (slot->owner == owner &&
-		    slot->offset == layout->offset &&
-		    slot->stride == layout->stride &&
-		    slot->tile4 == layout->tile4) {
-			slot->used = native->use_clock;
-			*surface = (uint32_t)slot->ggtt_address;
-			xe_native_way(native, 1U, "");
-			return 0;
-		}
-	}
-
-	/* A free slot, or the one used longest ago that the plane does not show. */
-	oldest = NULL;
-	for (index = 0U; index < XE_NATIVE_SLOTS; index++) {
-		slot = &native->slots[index];
-		if (slot->owner == NULL) {
-			oldest = slot;
-			break;
-		}
-		if ((uint32_t)slot->ggtt_address == native->armed_surface)
-			continue;
-		if (oldest == NULL || slot->used < oldest->used)
-			oldest = slot;
-	}
-	if (oldest == NULL) {
-		xe_native_way(native, 2U, "no slot for the frame");
-		return ENOSPC;
-	}
-	if (oldest->owner != NULL)
-		xe_native_slot_free(native, oldest);
-
-	/* Binds the frame the way its layout is read. */
-	error = xe_native_bind(native, owner, layout, oldest);
+	/* The binding, found or made for the plane's extent; one shown now keeps its place. */
+	error = drv_xe_direct_frame(&native->direct,
+				    frame,
+				    layout,
+				    native->width,
+				    native->height,
+				    native->armed_surface,
+				    surface,
+				    &refusal);
 	if (error != 0) {
-		xe_native_way(native, 2U, "the frame could not be bound");
+		xe_native_way(native, 2U, refusal);
 		return error;
 	}
-
-	/* The slot holds the pages while the plane may read them. */
-	oldest->owner = drv_xe_user_object_hold(frame);
-	oldest->offset = layout->offset;
-	oldest->stride = layout->stride;
-	oldest->tile4 = layout->tile4;
-	oldest->used = native->use_clock;
-	*surface = (uint32_t)oldest->ggtt_address;
-	xe_native_way(native, 1U, "");
 
 	/* Succeeded: the frame can be scanned out. */
-	return 0;
-}
-
-/*
- * Binds a frame of an owner's pages for the plane, with the uncached
- * attribute the display reads through: the rows of a linear frame the
- * plane reads straight into the GGTT; for a Tile4 frame a display page
- * table of its rows of tiles, written back and bound on its alignment.
- * Records the address the plane is given in the slot.  Returns 0, or the
- * allocation's, the encoding's or the binding's error with nothing kept.
- */
-static int
-xe_native_bind(
-	struct xe_native *native,
-	const struct xe_user_object *owner,
-	const struct xe_frame_layout *layout,
-	struct xe_native_slot *slot)
-{
-	struct xe_device *device;
-	uint64_t bytes;
-	uint64_t bus_address;
-	unsigned pat_index;
-	int error;
-
-	device = native->device;
-	pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_kernel_uncached;
-	bus_address = (uint64_t)owner->run.paddr + layout->offset;
-
-	/* A linear frame: the rows the plane reads, whole pages, straight into the GGTT. */
-	if (!layout->tile4) {
-		bytes = xe_image_align((uint64_t)layout->stride * native->height, XE_NATIVE_PAGE_BYTES);
-		error = drv_xe_ggtt_bind(device, bus_address, bytes, pat_index, &slot->ggtt_address);
-		if (error != 0)
-			return error;
-
-		/* Succeeded: the plane reads the frame at its own range. */
-		return 0;
-	}
-
-	/* A Tile4 frame: a table of its rows of tiles. */
-	bytes = (uint64_t)layout->stride * xe_image_align(layout->height, XE_TILE4_ROWS);
-	error = drv_xe_object_create(device, drv_xe_native_dpt_bytes(bytes), &slot->dpt);
-	if (error != 0)
-		return error;
-
-	/* The entries of the frame's pages, written back for the display, which does not snoop. */
-	error = drv_xe_native_dpt_fill(slot->dpt.buffer.address, bus_address, bytes, pat_index);
-	if (error != 0) {
-		drv_xe_object_destroy(device, &slot->dpt);
-		return error;
-	}
-	drv_xe_cpu_flush(slot->dpt.buffer.address, (size_t)slot->dpt.bytes);
-
-	/* The table into the GGTT on its alignment. */
-	error = drv_xe_object_bind_aligned(device, &slot->dpt, pat_index, XE_NATIVE_DPT_ALIGNMENT);
-	if (error != 0) {
-		drv_xe_object_destroy(device, &slot->dpt);
-		return error;
-	}
-
-	/* Succeeded: the plane reads the frame through the table, which starts with it. */
-	slot->ggtt_address = slot->dpt.ggtt_address;
+	xe_native_way(native, 1U, "");
 	return 0;
 }
 
@@ -1443,50 +1441,6 @@ xe_native_copy(
 	}
 	drv_xe_cpu_flush(buffer, (size_t)native->buffer_stride * copy_height);
 	xe_native_way(native, 2U, "an ordinary frame");
-}
-
-/* Unbinds a slot's frame (and its display page table) and lets its pages go. */
-static void
-xe_native_slot_free(
-	struct xe_native *native,
-	struct xe_native_slot *slot)
-{
-	int error;
-
-	/* The binding goes; a binding that does not go keeps the pages for good. */
-	if (slot->tile4) {
-		drv_xe_object_destroy(native->device, &slot->dpt);
-		error = 0;
-		if (slot->dpt.allocated != 0U)
-			error = EBUSY;
-	} else {
-		error = drv_xe_ggtt_unbind(native->device, slot->ggtt_address);
-	}
-	if (error != 0) {
-		kern_logf("xe: display: XXX a frame's binding could not be removed: %d; its pages are kept\n", error);
-	} else {
-		drv_xe_user_object_let_go(slot->owner);
-	}
-
-	/* The slot is free; a table that could not be removed is kept for good. */
-	slot->owner = NULL;
-	slot->ggtt_address = 0U;
-	slot->tile4 = 0;
-	kern_memset(&slot->dpt, 0, sizeof(slot->dpt));
-}
-
-/* Frees every slot; the plane reads none of them. */
-static void
-xe_native_slots_free(
-	struct xe_native *native)
-{
-	unsigned index;
-
-	/* Each slot in use. */
-	for (index = 0U; index < XE_NATIVE_SLOTS; index++) {
-		if (native->slots[index].owner != NULL)
-			xe_native_slot_free(native, &native->slots[index]);
-	}
 }
 
 /* Arms the flip back to the firmware's framebuffer, with the firmware's stride and control. */
@@ -1614,4 +1568,98 @@ xe_native_reason(
 	default:
 		return "unknown";
 	}
+}
+
+/*
+ * Binds a frame of an owner's pages for a plane, with the uncached
+ * attribute the display reads through: the rows of a linear frame the
+ * plane reads (plane_height of them) straight into the GGTT; for a Tile4
+ * frame a display page table of its rows of tiles, written back and bound
+ * on its alignment.  Records the address the plane is given in the slot.
+ * Returns 0, or the allocation's, the encoding's or the binding's error
+ * with nothing kept.
+ */
+static int
+xe_direct_bind(
+	struct xe_direct *direct,
+	const struct xe_user_object *owner,
+	const struct xe_frame_layout *layout,
+	uint32_t plane_height,
+	struct xe_direct_slot *slot)
+{
+	struct xe_device *device;
+	uint64_t bytes;
+	uint64_t bus_address;
+	unsigned pat_index;
+	int error;
+
+	device = direct->device;
+	pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_kernel_uncached;
+	bus_address = (uint64_t)owner->run.paddr + layout->offset;
+
+	/* A linear frame: the rows the plane reads, whole pages, straight into the GGTT. */
+	if (!layout->tile4) {
+		bytes = xe_image_align((uint64_t)layout->stride * plane_height, XE_NATIVE_PAGE_BYTES);
+		error = drv_xe_ggtt_bind(device, bus_address, bytes, pat_index, &slot->ggtt_address);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the plane reads the frame at its own range. */
+		return 0;
+	}
+
+	/* A Tile4 frame: a table of its rows of tiles. */
+	bytes = (uint64_t)layout->stride * xe_image_align(layout->height, XE_TILE4_ROWS);
+	error = drv_xe_object_create(device, drv_xe_native_dpt_bytes(bytes), &slot->dpt);
+	if (error != 0)
+		return error;
+
+	/* The entries of the frame's pages, written back for the display, which does not snoop. */
+	error = drv_xe_native_dpt_fill(slot->dpt.buffer.address, bus_address, bytes, pat_index);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		return error;
+	}
+	drv_xe_cpu_flush(slot->dpt.buffer.address, (size_t)slot->dpt.bytes);
+
+	/* The table into the GGTT on its alignment. */
+	error = drv_xe_object_bind_aligned(device, &slot->dpt, pat_index, XE_NATIVE_DPT_ALIGNMENT);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		return error;
+	}
+
+	/* Succeeded: the plane reads the frame through the table, which starts with it. */
+	slot->ggtt_address = slot->dpt.ggtt_address;
+	return 0;
+}
+
+/* Unbinds a slot's frame (and its display page table) and lets its pages go. */
+static void
+xe_direct_slot_free(
+	struct xe_direct *direct,
+	struct xe_direct_slot *slot)
+{
+	int error;
+
+	/* The binding goes; a binding that does not go keeps the pages for good. */
+	if (slot->tile4) {
+		drv_xe_object_destroy(direct->device, &slot->dpt);
+		error = 0;
+		if (slot->dpt.allocated != 0U)
+			error = EBUSY;
+	} else {
+		error = drv_xe_ggtt_unbind(direct->device, slot->ggtt_address);
+	}
+	if (error != 0) {
+		kern_logf("xe: display: XXX a frame's binding could not be removed: %d; its pages are kept\n", error);
+	} else {
+		drv_xe_user_object_let_go(slot->owner);
+	}
+
+	/* The slot is free; a table that could not be removed is kept for good. */
+	slot->owner = NULL;
+	slot->ggtt_address = 0U;
+	slot->tile4 = 0;
+	kern_memset(&slot->dpt, 0, sizeof(slot->dpt));
 }

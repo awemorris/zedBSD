@@ -50,7 +50,7 @@ timing), SPIR-V front end and command stream codec.
 | Submission | Contexts registered with the GuC; jobs, fences, recovery and session failure through the GPU framework. |
 | Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1) and video. |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
-| Display | Takes over the head the firmware lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. Mode setting and other outputs come later. |
+| Display | Takes over the head the firmware lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. On display 20 the external ports the VBT names are further outputs (section 3.2): listed with hotplug, lit on pipe B only for a lease holder's frames, in the mode the frames pick. The panel's mode is not changed. |
 
 ---
 
@@ -85,10 +85,12 @@ nonzero, finds `/dev/gpu0`.
   when the loader's framebuffer lies wholly in the usable stolen memory BAR 2
   shows and the start kept at least one lit plane; a framebuffer elsewhere
   is another device's picture.
-- The node offers one output, as i915's boot framebuffer display does: the
-  built-in panel, connected, in the firmware's mode; FIFO presentation of
-  copied or shared frames in BGRA or RGBA; one lease at a time; no overlays
-  and no EDID. How frames reach the panel depends on the display version.
+- The node's first output (display 1), as i915's boot framebuffer display
+  does: the built-in panel, connected, in the firmware's mode; FIFO
+  presentation of copied or shared frames in BGRA or RGBA; one lease at a
+  time; no overlays and no EDID (`GPU_DISPLAY_EDID` answers `EOPNOTSUPP`).
+  How frames reach the panel depends on the display version. On display 20
+  the external outputs follow it (section 3.2).
 - **Display 20, flipped natively.** When exactly one pipe is lit, its
   transcoder runs, and its first plane scans the loader's framebuffer out
   in linear 32-bit XRGB with no rotation, offset, asynchronous flip or
@@ -140,6 +142,108 @@ nonzero, finds `/dev/gpu0`.
 - A claim stops the kernel's text console and clears the framebuffer; the
   end of the lease, also by the holder's exit, gives the console the screen
   back.
+
+### 3.2 External outputs (display 20)
+
+The scanout rule of every GPU driver holds: the driver lights nothing but
+the head the firmware lit, unless the graphical session asks. So the
+external outputs are listed and watched, and an output is lit only by its
+lease holder's first frame.
+
+- **Listing.** The VBT's child devices name the external ports: A and B on
+  C10 PHYs, TC1 to TC4 on C20 PHYs. Each child gives the signals (DP, HDMI,
+  DVI), the AUX channel, the DDC pin, whether the port is a USB Type-C
+  connector or a fixed connector the board wires to the port, the lane
+  reversal and the VBT's limits. The panel's eDP port is not listed. Every
+  port is an output from display 2 on, with or without a sink
+  (`GPU_DISPLAY_QUERY`'s count is one more than the ports). Its key is
+  `zedbsd-port-v1:pci:<address>:dp:TC1` or `...:hdmi:B`. The outputs need
+  the display engine the native panel took over: without the native
+  display, or without a VBT, the node lists the panel alone.
+- **Hotplug.** No display interrupt is used. A thread reads the ports'
+  hotplug live status every 500 ms: the PICA's status for DP alternate mode
+  and Thunderbolt, the south display's for a fixed connector. A status read
+  twice in a row is the port's state. A port that changed is probed with
+  the DC states held off. A Type-C port is first connected for one lane
+  (the PICA's power well, the TCSS power, the PHY ready, the ownership),
+  then let go again after the probe. A DisplayPort sink answers its
+  capabilities and EDID over AUX. Without one, an HDMI or DVI sink answers
+  its EDID on the DDC through GMBUS.
+  - A sink that came, went or was replaced moves the output's generation.
+    Each poll that moved any generation moves the device's event sequence
+    once (`GPU_DISPLAY_EVENTS`) and signals the hotplug fences.
+  - A live port whose sink does not answer is probed again for up to four
+    polls, since a Type-C alternate mode may not be ready when its pins
+    are.
+  - A Thunderbolt connection (TBT alt mode) is logged, and the output
+    stays unconnected.
+- **Modes and EDID.** The modes are those of the shared EDID and mode
+  helpers that the link, the controller and the PHY can all carry. For
+  DisplayPort that is the lanes and rate both ends take (8b/10b up to HBR3,
+  SST). For TMDS it is up to 165 MHz for DVI and up to 600 MHz for HDMI,
+  scrambled above 340 MHz for a sink with SCDC. The pixel clock is limited
+  to twice the present CD clock, which is never raised, and the plane to
+  5120 by 4320. On a C10 PHY, only the clocks in its PLL tables are listed.
+  `GPU_DISPLAY_EDID` returns the EDID the probe read for the output's
+  generation.
+- **Leases.** An external output has a lease of its own, apart from the
+  panel's. Lease values come from one counter for the whole device, so a
+  value names one display. A claim writes no hardware. One external output
+  is lit at a time (on pipe B), so while one is claimed the others are
+  `GPU_DISPLAY_LIMITED` and their claims fail with `ENOSPC`.
+- **Lighting.** The lease holder's first frame picks a listed mode by its
+  size and rate (`GPU_DISPLAY_ATOMIC_MODE_PRESENT`). The output is lit in
+  that mode, in the hardware's order, with the plane on the first of two
+  black buffers; the frame is then shown as every later one is (below):
+  - For every output: the DC states held off, the Type-C port connected
+    for the link's lanes, and the PUnit's power demand raised (two pipes,
+    the slices, the PHYs, the PLLs, the DDI clock and voltage). Then the
+    display buffer is split: when the firmware joined the memory bus,
+    pipe A's planes are moved into slices 0 and 1 and the bus is split,
+    and slices 2 and 3 serve pipe B. Then pipe B's power well.
+  - For DisplayPort: the AUX power, the sink woken, the PHY's PLL, the
+    transcoder clock and the DDI function selected. Then the link is
+    trained (clock recovery and channel equalization, a lower link tried
+    when it fails), the stream starts, and the timings and M/N, the plane
+    and the transcoder follow.
+  - For HDMI and DVI: the PHY's PLL, the clock, and an AVI InfoFrame (RGB,
+    full range) for an HDMI sink. Then the timings, the plane and the
+    transcoder; the sink's scrambling and TMDS clock ratio over SCDC; the
+    swing and the DDI buffer.
+  - The steps done are recorded. Turning dark undoes exactly those, in
+    reverse, with the DisplayPort sink put to sleep before its port stops.
+    A lighting that fails leaves nothing on and limits the output until
+    its generation moves.
+- **Frames.** Every frame waits for the flip before it to latch, then is
+  shown one of two ways, as on the panel (the same slots of bound frames):
+  - **Direct.** A shared frame (`GPU_DISPLAY_PRESENT_BLOB`) that pipe B's
+    plane can read where it lies is bound and flipped to: linear rows
+    (at least the mode's extent, rows of whole 64-byte units, starting on
+    a page) straight into the global GTT, or a Tile4 frame through a
+    display page table. The present waits for that flip to latch, so the
+    frame shown before may be drawn into again. Up to four frames stay
+    bound; the output going dark gives them back.
+  - **Copied.** Any other frame, and a shared one the plane cannot read
+    where it lies, is copied by the CPU into the buffer the plane does not
+    show, and the flip to it is armed.
+  - Either flip takes effect at the next vertical blank, so frames do not
+    tear, and `GPU_DISPLAY_WAIT` waits for the latch. A flip that does not
+    latch within a second fails the present with `EIO`.
+    `GPU_DISPLAY_CONSTRAINTS` offers shared and copied frames (a shared
+    one starting on a page).
+  - A frame of another listed mode turns the output dark and lights it in
+    the new mode, or back in the old one when that fails (`EIO`).
+  - Refresh boundaries are pipe B's frame counter while the output is lit.
+    A dark output makes none.
+  - There is no power control, no cursor plane and no overlay. pipe B's
+    watermarks are computed for linear rows, as the panel's are.
+- **Dark again.** The release, the end of the holder's session, an unplug
+  and the device's stop turn the output dark. pipe A keeps its half of the
+  display buffer, and the bus is not joined again.
+- **Not supported.** DisplayPort UHBR (128b/132b), MST, DSC and FEC; HDMI
+  FRL; audio; HDCP; the Thunderbolt DisplayPort tunnel; a CD clock change;
+  a second external output lit at the same time; external outputs across
+  S0ix.
 
 ---
 

@@ -596,6 +596,25 @@ drv_xe_pipe_enable(
 }
 
 /*
+ * Points transcoder B's DDI function at its port and mode without
+ * enabling it, so the transcoder's DisplayPort transport reaches the
+ * port while the link trains.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c
+ * (intel_ddi_config_transcoder_func(): the word without its enable bit,
+ * before mtl_ddi_pre_enable_dp() trains the link).
+ */
+void
+drv_xe_pipe_ddi_select(
+	struct xe_de *de,
+	uint32_t ddi_function)
+{
+	/* The word, its enable bit clear. */
+	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_DDI), ddi_function & ~XE_DDI_FUNCTION_ON);
+}
+
+/*
  * Disables the transcoder and its DDI function.
  *
  * Procedure referenced: Linux 6.18.67
@@ -840,6 +859,42 @@ drv_xe_pipe_flip(
 	} else {
 		(void)drv_xe_de_rmw(de, xe_pipe_b(XE_DE_PLANE_CONTROL), XE_DE_PLANE_RGB_ORDER, 0U);
 	}
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_SURFACE), ggtt_address & XE_DE_PLANE_SURFACE_MASK);
+}
+
+/*
+ * Flips pipe B's first plane to a frame of its own layout: the stride
+ * field (64-byte units for linear rows, tiles for Tile4) and the control
+ * (the frame's byte order and tiling), then the surface, which arms them
+ * for the next vertical blank.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_plane_update_noarm(), icl_plane_update_arm(): PLANE_SURF written
+ * last).
+ */
+void
+drv_xe_pipe_flip_surface(
+	struct xe_de *de,
+	uint32_t ggtt_address,
+	uint32_t stride_field,
+	int rgbx,
+	int tile4)
+{
+	uint32_t clear;
+	uint32_t set;
+
+	/* The frame's tiling and order. */
+	clear = XE_DE_PLANE_RGB_ORDER | XE_DE_PLANE_TILING_MASK;
+	set = XE_DE_PLANE_TILING_LINEAR;
+	if (tile4)
+		set = XE_DE_PLANE_TILING_4;
+	if (rgbx)
+		set |= XE_DE_PLANE_RGB_ORDER;
+
+	/* The stride and the control, then the surface that arms them. */
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_STRIDE), stride_field);
+	(void)drv_xe_de_rmw(de, xe_pipe_b(XE_DE_PLANE_CONTROL), clear, set);
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_SURFACE), ggtt_address & XE_DE_PLANE_SURFACE_MASK);
 }
 

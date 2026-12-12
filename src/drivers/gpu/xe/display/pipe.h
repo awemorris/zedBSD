@@ -144,6 +144,16 @@ drv_xe_pipe_enable(
 	struct xe_de *de,
 	uint32_t ddi_function);
 
+/*
+ * Writes the transcoder's DDI function word with its enable bit clear, so
+ * the transcoder's DisplayPort transport reaches the port for the
+ * training before the transcoder runs.
+ */
+void
+drv_xe_pipe_ddi_select(
+	struct xe_de *de,
+	uint32_t ddi_function);
+
 /* Disables the transcoder, waits for it to stop, and clears its DDI function. */
 void
 drv_xe_pipe_disable(
@@ -196,6 +206,19 @@ drv_xe_pipe_flip(
 	struct xe_de *de,
 	uint32_t ggtt_address,
 	int rgbx);
+
+/*
+ * Flips pipe B's first plane to a frame of its own layout: a stride field
+ * (64-byte units, or tiles for Tile4), the byte order and the tiling,
+ * latched at the next vertical blank.
+ */
+void
+drv_xe_pipe_flip_surface(
+	struct xe_de *de,
+	uint32_t ggtt_address,
+	uint32_t stride_field,
+	int rgbx,
+	int tile4);
 
 /* Reports the address pipe B's first plane scans out now. */
 uint32_t
