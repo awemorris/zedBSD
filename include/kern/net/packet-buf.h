@@ -100,8 +100,10 @@
 #define PACKET_BUF_RX_CSUM_L4		0x00000008U
 
 /*
- * The values of a received packet's ECN field (RFC 3168 section 5): not
- * ECN-capable, ECT(1), ECT(0), and Congestion Experienced.
+ * The values of a received packet's ECN field: not ECN-capable, ECT(1),
+ * ECT(0), and Congestion Experienced.
+ *
+ * Values referenced: RFC 3168 section 5 (the ECN field's codepoints).
  */
 #define PACKET_BUF_ECN_NOT_ECT	0x0U
 #define PACKET_BUF_ECN_ECT1	0x1U
