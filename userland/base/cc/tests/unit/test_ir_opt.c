@@ -3250,7 +3250,7 @@ fixture_open_c(
 /*
  * Optimizes one of two copies of a program and checks that the two run alike; adds the instruction counts to before_count and after_count.
  *
- * When reparse is not 0, the optimized module is also printed and read back, which the text form of a program written by hand can do.
+ * When reparse is not 0, the optimized module is also printed and read back (the text of a program the front end made and one written by hand both do), and the module read back runs like the others.
  */
 static void
 check_equivalent_pair(
@@ -3265,12 +3265,15 @@ check_equivalent_pair(
 	struct fixture again;
 	struct ir_interp_result plain_result;
 	struct ir_interp_result optimized_result;
+	struct ir_interp_result again_result;
 	struct ir_symbol *symbol;
 	struct zc_buf printed;
 	uint32_t count;
 	uint32_t index;
 	int opened;
 	int ran;
+	int again_opened;
+	int again_ready;
 
 	/* Runs the whole pipeline on one copy. */
 	ir_opt_run(&optimized->module, 1);
@@ -3291,6 +3294,8 @@ check_equivalent_pair(
 	}
 
 	/* The optimized module prints and reads back, so the passes leave nothing the text cannot hold. */
+	again_opened = 0;
+	again_ready = 0;
 	if (reparse) {
 		zc_buf_init(&printed);
 		ir_print(&optimized->module, &printed);
@@ -3299,14 +3304,19 @@ check_equivalent_pair(
 		if (opened != 0)
 			printf("  case: %s (the optimized module's text)\n", label);
 
-		fixture_close(&again);
+		again_opened = 1;
+		again_ready = (opened == 0);
 		zc_buf_free(&printed);
 	}
 
 	/* Runs both and compares. */
 	ran = run_module(plain, &plain_result);
-	if (ran != 0)
+	if (ran != 0) {
+		if (again_opened)
+			fixture_close(&again);
+
 		return;
+	}
 
 	ran = run_module(optimized, &optimized_result);
 	if (ran == 0) {
@@ -3318,6 +3328,18 @@ check_equivalent_pair(
 
 		ir_interp_result_free(&optimized_result);
 	}
+
+	/* The module read back from the text runs like the others. */
+	if (again_ready) {
+		ran = run_module(&again, &again_result);
+		if (ran == 0) {
+			expect_same_result(label, &plain_result, &again_result);
+			ir_interp_result_free(&again_result);
+		}
+	}
+
+	if (again_opened)
+		fixture_close(&again);
 
 	ir_interp_result_free(&plain_result);
 }
@@ -3380,7 +3402,7 @@ check_equivalent_c(
 	}
 
 	if (opened == 0)
-		check_equivalent_pair(label, &plain, &optimized, 1, 0, before_count, after_count);
+		check_equivalent_pair(label, &plain, &optimized, 1, 1, before_count, after_count);
 
 	if (optimized_opened)
 		fixture_close(&optimized);
