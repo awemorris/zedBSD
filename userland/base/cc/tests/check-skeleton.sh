@@ -54,10 +54,10 @@ if [ $missing -ne 0 ] || [ $extra -ne 0 ]; then
 	failures="$failures manifest"
 fi
 
-# 2. The headers against BASE.
+# 2. The headers against BASE (a header added since BASE is not frozen yet).
 if [ -n "${BASE:-}" ]; then
-	if ! git -C "$tree" diff --quiet "$BASE" -- $(grep '\.h$' tests/manifest.txt | sed "s|^|userland/base/cc/|"); then
-		git -C "$tree" diff --stat "$BASE" -- $(grep '\.h$' tests/manifest.txt | sed "s|^|userland/base/cc/|")
+	if ! git -C "$tree" diff --quiet --diff-filter=a "$BASE" -- $(grep '\.h$' tests/manifest.txt | sed "s|^|userland/base/cc/|"); then
+		git -C "$tree" diff --stat --diff-filter=a "$BASE" -- $(grep '\.h$' tests/manifest.txt | sed "s|^|userland/base/cc/|")
 		failures="$failures frozen-headers"
 	fi
 fi
