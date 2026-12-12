@@ -279,7 +279,7 @@ static const struct i386dec_entry i386dec_one_byte_map[] = {
 	{ 0x8B, 1, I386DEC_ANY_DIGIT, I386DEC_Z_V, I386DEC_S_RM, I386DEC_F_SUFFIX, 0, "mov" },
 
 	/* LEA Gv,M (8D) and POP Ev (8F /0, Group 1A). */
-	{ 0x8D, 1, I386DEC_ANY_DIGIT, I386DEC_Z_V, I386DEC_S_RM, I386DEC_F_SUFFIX | I386DEC_F_MEM_ONLY | I386DEC_F_NO_SEGMENT, 0, "lea" },
+	{ 0x8D, 1, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_RM, I386DEC_F_SUFFIX | I386DEC_F_MEM_ONLY | I386DEC_F_NO_SEGMENT, 0, "lea" },
 	{ 0x8F, 1, 0, I386DEC_Z_32, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "pop" },
 
 	/* NOP (90), XCHG eAX with a register (91 to 97), CWD/CDQ (99), SAHF (9E). */
@@ -343,17 +343,13 @@ static const struct i386dec_entry i386dec_one_byte_map[] = {
 	{ 0xF6, 1, 0, I386DEC_Z_B, I386DEC_S_MI, I386DEC_F_SUFFIX, 0, "test" },
 	{ 0xF6, 1, 2, I386DEC_Z_B, I386DEC_S_E, I386DEC_F_SUFFIX | I386DEC_F_LOCK, 0, "not" },
 	{ 0xF6, 1, 3, I386DEC_Z_B, I386DEC_S_E, I386DEC_F_SUFFIX | I386DEC_F_LOCK, 0, "neg" },
-	{ 0xF6, 1, 4, I386DEC_Z_B, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "mul" },
-	{ 0xF6, 1, 5, I386DEC_Z_B, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "imul" },
-	{ 0xF6, 1, 6, I386DEC_Z_B, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "div" },
-	{ 0xF6, 1, 7, I386DEC_Z_B, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "idiv" },
 	{ 0xF7, 1, 0, I386DEC_Z_V, I386DEC_S_MI, I386DEC_F_SUFFIX, 0, "test" },
 	{ 0xF7, 1, 2, I386DEC_Z_V, I386DEC_S_E, I386DEC_F_SUFFIX | I386DEC_F_LOCK, 0, "not" },
 	{ 0xF7, 1, 3, I386DEC_Z_V, I386DEC_S_E, I386DEC_F_SUFFIX | I386DEC_F_LOCK, 0, "neg" },
-	{ 0xF7, 1, 4, I386DEC_Z_V, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "mul" },
-	{ 0xF7, 1, 5, I386DEC_Z_V, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "imul" },
-	{ 0xF7, 1, 6, I386DEC_Z_V, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "div" },
-	{ 0xF7, 1, 7, I386DEC_Z_V, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "idiv" },
+	{ 0xF7, 1, 4, I386DEC_Z_32, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "mul" },
+	{ 0xF7, 1, 5, I386DEC_Z_32, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "imul" },
+	{ 0xF7, 1, 6, I386DEC_Z_32, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "div" },
+	{ 0xF7, 1, 7, I386DEC_Z_32, I386DEC_S_E, I386DEC_F_SUFFIX, 0, "idiv" },
 
 	/* Group 4 (FE): INC /0, DEC /1.  Group 5 (FF): INC /0, DEC /1, CALL near /2, JMP near /4, PUSH /6. */
 	{ 0xFE, 1, 0, I386DEC_Z_B, I386DEC_S_E, I386DEC_F_SUFFIX | I386DEC_F_LOCK, 0, "inc" },
@@ -375,7 +371,7 @@ static const struct i386dec_entry i386dec_two_byte_map[] = {
 	{ 0x0B, 1, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_NONE, 0, 0, "ud2" },
 
 	/* CMOVcc Gv,Ev (0F 40 to 4F): a Pentium Pro instruction. */
-	{ 0x40, 16, I386DEC_ANY_DIGIT, I386DEC_Z_V, I386DEC_S_RM, I386DEC_F_CONDITION | I386DEC_F_SUFFIX, 0, "cmov" },
+	{ 0x40, 16, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_RM, I386DEC_F_CONDITION | I386DEC_F_SUFFIX, 0, "cmov" },
 
 	/* Jcc Jz (0F 80 to 8F) and SETcc Eb (0F 90 to 9F). */
 	{ 0x80, 16, I386DEC_ANY_DIGIT, I386DEC_Z_32, I386DEC_S_REL32, I386DEC_F_CONDITION, 0, "j" },
@@ -983,7 +979,7 @@ i386dec_absolute(
 /*
  * Reads a relative displacement of count bytes and writes the target as .+N or .-N from the start of the instruction: 0, or -1 when it runs past the bytes.
  *
- * The displacement is relative to the end of the instruction, which is where the displacement ends, so the target from the start is the length plus the displacement.
+ * The displacement is relative to the end of the instruction, which is where the displacement ends, so the target from the start is the length plus the displacement.  The address space is 32 bits, so the sum is taken modulo 2^32 and read as a signed 32-bit number: a displacement that wraps past the top of the address space is a target before the start, and the other way round.
  */
 static int
 i386dec_relative(
@@ -993,10 +989,8 @@ i386dec_relative(
 	size_t size)
 {
 	unsigned long value;
-	unsigned long mask;
-	unsigned long sign_bit;
-	unsigned long magnitude;
 	unsigned long total;
+	unsigned long magnitude;
 	int status;
 
 	/* Reads the displacement. */
@@ -1004,35 +998,32 @@ i386dec_relative(
 	if (status != 0)
 		return -1;
 
-	/* Finds the bits and the sign bit of the field. */
-	mask = 0xFFUL;
-	if (count == 4)
-		mask = 0xFFFFFFFFUL;
-	value &= mask;
-	sign_bit = (mask >> 1) + 1UL;
+	/* A one-byte displacement is sign-extended to 32 bits; a four-byte one is already that wide. */
+	value &= 0xFFFFFFFFUL;
+	if (count == 1) {
+		value &= 0xFFUL;
+		if ((value & 0x80UL) != 0)
+			value |= 0xFFFFFF00UL;
+	}
+
+	/* The target from the start of the instruction, modulo 2^32. */
+	total = ((unsigned long)state->position + value) & 0xFFFFFFFFUL;
 
 	/* Starts the text with the dot. */
 	buffer[0] = '\0';
 	i386dec_cat(state, buffer, size, ".");
 
-	/* A forward displacement adds to the length of the instruction. */
-	if ((value & sign_bit) == 0) {
-		total = (unsigned long)state->position + value;
+	/* A target with the top bit clear is after the start. */
+	if ((total & 0x80000000UL) == 0) {
 		i386dec_cat(state, buffer, size, "+");
 		i386dec_cat_unsigned(state, buffer, size, total);
 		return 0;
 	}
 
-	/* A backward displacement subtracts its magnitude from the length: the target is after the start when the magnitude is not more than the length. */
-	magnitude = ((~value) & mask) + 1UL;
-	if (magnitude > state->position) {
-		total = magnitude - (unsigned long)state->position;
-		i386dec_cat(state, buffer, size, "-");
-	} else {
-		total = (unsigned long)state->position - magnitude;
-		i386dec_cat(state, buffer, size, "+");
-	}
-	i386dec_cat_unsigned(state, buffer, size, total);
+	/* A target with the top bit set is before the start: the magnitude of the negative number. */
+	magnitude = ((~total) & 0xFFFFFFFFUL) + 1UL;
+	i386dec_cat(state, buffer, size, "-");
+	i386dec_cat_unsigned(state, buffer, size, magnitude);
 
 	/* Succeeded: the target is written. */
 	return 0;
