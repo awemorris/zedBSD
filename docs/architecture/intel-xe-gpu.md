@@ -88,6 +88,17 @@ gives the devices all of them hold, and writing 1 starts each of them.
   configuration table, then the real load, the command transport, the
   recording of each engine class's default context, and the GuC's frequency
   and power management.
+- The GuC picks each GT's frequency and puts the GT to sleep when it idles.
+  After every load the driver resets the GuC's management on a shared page,
+  keeps its range within the fused highest frequency, asks for the strategy
+  that favors compute and the base power profile, and hands the render
+  sleep states to the GuC; it takes them back before the GuC stops. The
+  power gating of idle units is the driver's own setting. A GuC whose
+  management does not start leaves the GT at the firmware's frequency and
+  the device still starts.
+- `hw.gputelemetry` lists an `xe` entry per started device: the frequency
+  the primary GT runs at (0 asleep) and the one requested, the range, and
+  the time the GT slept.
 - Recovery escalates. A context that runs past its time limit has its
   scheduling disabled through the GuC, and the GuC resets a hung engine; only
   that context's session fails. A GuC that stops answering leads to a GT

@@ -303,7 +303,8 @@ drv_xe_device_stop(
 	if (device->irq_allocated != 0U)
 		drv_xe_irq_uninstall(device);
 
-	/* No GT is reset any more: the recovery's thread leaves, after a reset it runs. */
+	/* The telemetry no longer reads the device, and no GT is reset any more: the recovery's thread leaves, after a reset it runs. */
+	drv_xe_telemetry_unregister(device);
 	drv_xe_recovery_fini(device);
 
 	/* Stops each GT's GuC before the memory it reads goes away, then the image it loaded. */
@@ -681,8 +682,9 @@ xe_device_start(
 	if (error != 0)
 		return error;
 
-	/* From here on a failing GuC has its GT reset. */
+	/* From here on a failing GuC has its GT reset, and the device is in the GPU telemetry. */
 	drv_xe_recovery_arm(device);
+	drv_xe_telemetry_register(device);
 
 	/* Says what was found. */
 	xe_start_report(device);

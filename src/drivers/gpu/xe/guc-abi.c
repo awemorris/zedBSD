@@ -1057,3 +1057,39 @@ xe_guc_abi_version(
 	*minor = (word >> 8) & 0xffU;
 	*patch = word & 0xffU;
 }
+
+/*
+ * Builds the first word of a power management request.
+ */
+uint32_t
+drv_xe_power_event(
+	unsigned event,
+	unsigned arguments)
+{
+	uint32_t word;
+
+	/* The event above the count of its arguments. */
+	word = ((uint32_t)(event & 0xffU) << XE_POWER_EVENT_SHIFT) | (uint32_t)(arguments & 0xffU);
+
+	/* The word. */
+	return word;
+}
+
+/*
+ * Converts a raw frequency to MHz.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_pc.c
+ * (GT_FREQUENCY_MULTIPLIER, GT_FREQUENCY_SCALER, decode_freq()).
+ */
+uint32_t
+drv_xe_frequency_decode(
+	uint32_t raw)
+{
+	uint32_t mhz;
+
+	/* Units of 50/3 MHz, rounded to the nearest MHz. */
+	mhz = (raw * 50U + 1U) / 3U;
+
+	/* The frequency in MHz. */
+	return mhz;
+}
