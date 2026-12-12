@@ -44,38 +44,152 @@ struct as_section_default {
 	uint64_t flags;
 };
 
-/* The core directives; only the terminating row until the table is filled. */
-ZC_STUB_STATIC static const struct as_directive_entry as_directives[] = {
+/* The most symbols one .globl, .weak, .hidden or similar directive may name. */
+#define AS_SYMBOL_LIST_MAX 64
+
+/* The largest alignment a directive may ask for: 2^24 bytes. */
+#define AS_ALIGN_MAX_LOG2 24U
+
+/* The max-skip value of an alignment that has no maximum. */
+#define AS_NO_MAX_SKIP ((uint64_t)0xffffffffffffffffUL)
+
+/* The most bytes .zero, .skip and .space may reserve in a section with contents. */
+#define AS_SPACE_MAX 0x40000000UL
+
+/* Values of as_directive_entry.argument for .section and .pushsection. */
+#define AS_SECTION_PLAIN	0U
+#define AS_SECTION_PUSH		1U
+
+/* Values of as_directive_entry.argument for .globl, .local and .weak. */
+#define AS_BINDING_GLOBAL	0U
+#define AS_BINDING_LOCAL	1U
+#define AS_BINDING_WEAK		2U
+
+/* Values of as_directive_entry.argument for .align, .p2align and .balign. */
+#define AS_ALIGN_NATIVE		0U
+#define AS_ALIGN_POWER		1U
+#define AS_ALIGN_BYTES		2U
+
+/* Values of as_directive_entry.argument for .ascii, .asciz and .string. */
+#define AS_STRING_PLAIN		0U
+#define AS_STRING_TERMINATED	1U
+
+/* Values of as_directive_entry.argument for .comm and .lcomm. */
+#define AS_COMM_COMMON		0U
+#define AS_COMM_LOCAL		1U
+
+/* The argument of .word, whose size depends on the target. */
+#define AS_DATA_WORD		0U
+
+static int as_dir_section_switch(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_section(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_popsection(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_previous(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_binding(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_visibility(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_type(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_size(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_align(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_data(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_space(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_string(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_comm(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_set(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_file(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_ignore(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+
+/*
+ * The core directives, by name without the leading '.'.
+ *
+ * as_directive searches it from the top; a name that begins with "cfi_" is
+ * ignored without a row.  It is constant and lives as long as the program.
+ */
+static const struct as_directive_entry as_directives[] = {
+	{ "text", as_dir_section_switch, 0 },
+	{ "data", as_dir_section_switch, 0 },
+	{ "bss", as_dir_section_switch, 0 },
+	{ "rodata", as_dir_section_switch, 0 },
+	{ "section", as_dir_section, AS_SECTION_PLAIN },
+	{ "pushsection", as_dir_section, AS_SECTION_PUSH },
+	{ "popsection", as_dir_popsection, 0 },
+	{ "previous", as_dir_previous, 0 },
+	{ "globl", as_dir_binding, AS_BINDING_GLOBAL },
+	{ "global", as_dir_binding, AS_BINDING_GLOBAL },
+	{ "local", as_dir_binding, AS_BINDING_LOCAL },
+	{ "weak", as_dir_binding, AS_BINDING_WEAK },
+	{ "hidden", as_dir_visibility, ZC_STV_HIDDEN },
+	{ "protected", as_dir_visibility, ZC_STV_PROTECTED },
+	{ "internal", as_dir_visibility, ZC_STV_INTERNAL },
+	{ "type", as_dir_type, 0 },
+	{ "size", as_dir_size, 0 },
+	{ "align", as_dir_align, AS_ALIGN_NATIVE },
+	{ "p2align", as_dir_align, AS_ALIGN_POWER },
+	{ "balign", as_dir_align, AS_ALIGN_BYTES },
+	{ "byte", as_dir_data, 1 },
+	{ "short", as_dir_data, 2 },
+	{ "2byte", as_dir_data, 2 },
+	{ "hword", as_dir_data, 2 },
+	{ "long", as_dir_data, 4 },
+	{ "4byte", as_dir_data, 4 },
+	{ "int", as_dir_data, 4 },
+	{ "quad", as_dir_data, 8 },
+	{ "8byte", as_dir_data, 8 },
+	{ "word", as_dir_data, AS_DATA_WORD },
+	{ "zero", as_dir_space, 0 },
+	{ "skip", as_dir_space, 0 },
+	{ "space", as_dir_space, 0 },
+	{ "ascii", as_dir_string, AS_STRING_PLAIN },
+	{ "asciz", as_dir_string, AS_STRING_TERMINATED },
+	{ "string", as_dir_string, AS_STRING_TERMINATED },
+	{ "comm", as_dir_comm, AS_COMM_COMMON },
+	{ "lcomm", as_dir_comm, AS_COMM_LOCAL },
+	{ "set", as_dir_set, 0 },
+	{ "equ", as_dir_set, 0 },
+	{ "file", as_dir_file, 0 },
+	{ "ident", as_dir_ignore, 0 },
+	{ "loc", as_dir_ignore, 0 },
+	{ "addrsig", as_dir_ignore, 0 },
+	{ "addrsig_sym", as_dir_ignore, 0 },
 	{ NULL, NULL, 0 }
 };
 
-/* The section defaults, exact names before prefixes; only the terminating row until filled. */
-ZC_STUB_STATIC static const struct as_section_default as_section_defaults[] = {
+/*
+ * The flags and type a section gets when .section names it without them.
+ *
+ * Exact names come before prefixes, because as_section_get tries every exact
+ * row first and the prefix rows after.  The rows are constant.
+ * Values referenced: the special sections table of the ELF specification
+ * (names, types and flags); the prefix rows are this assembler's choice.
+ */
+static const struct as_section_default as_section_defaults[] = {
+	{ ".note.GNU-stack", 0, ZC_SHT_PROGBITS, 0 },
+	{ ".comment", 0, ZC_SHT_PROGBITS, ZC_SHF_MERGE | ZC_SHF_STRINGS },
+	{ ".text", 1, ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR },
+	{ ".data", 1, ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE },
+	{ ".bss", 1, ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE },
+	{ ".rodata", 1, ZC_SHT_PROGBITS, ZC_SHF_ALLOC },
+	{ ".tdata", 1, ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS },
+	{ ".tbss", 1, ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS },
+	{ ".init_array", 1, ZC_SHT_INIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE },
+	{ ".fini_array", 1, ZC_SHT_FINI_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE },
+	{ ".preinit_array", 1, ZC_SHT_PREINIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE },
+	{ ".note", 1, ZC_SHT_NOTE, ZC_SHF_ALLOC },
 	{ NULL, 0, 0, 0 }
 };
 
-ZC_STUB_STATIC static int as_dir_section_switch(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_section(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_popsection(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_previous(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_binding(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_visibility(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_type(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_size(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_align(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_data(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_space(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_string(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_comm(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_set(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_file(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_dir_ignore(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
-ZC_STUB_STATIC static int as_parse_section_flags(struct as_ctx *ctx, const char *text, size_t length, uint64_t *flags);
-ZC_STUB_STATIC static int as_parse_section_type(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *type);
-ZC_STUB_STATIC static uint32_t as_section_get(struct as_ctx *ctx, const char *name, uint32_t type, uint64_t flags, uint64_t entry_size, int explicit_flags);
-ZC_STUB_STATIC static int as_read_symbol_list(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbols, size_t capacity, size_t *count);
-ZC_STUB_STATIC static int as_pad(struct as_ctx *ctx, uint64_t alignment, int has_fill, uint64_t fill, uint64_t max_skip);
-ZC_STUB_STATIC static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
+static int as_read_constant(struct as_ctx *ctx, struct as_lexer *lex, int64_t *value);
+static const struct as_section_default *as_section_default_for(const char *name);
+static void as_switch_section(struct as_ctx *ctx, uint32_t section);
+static int as_read_section_name(struct as_ctx *ctx, struct as_lexer *lex, char **name);
+static int as_read_at_name(struct as_ctx *ctx, struct as_lexer *lex, const char *const *names, size_t count, size_t *chosen);
+static int as_parse_section_flags(struct as_ctx *ctx, const char *text, size_t length, uint64_t *flags);
+static int as_parse_section_type(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *type);
+static uint32_t as_section_get(struct as_ctx *ctx, const char *name, uint32_t type, uint64_t flags, uint64_t entry_size, int explicit_flags);
+static int as_read_symbol_list(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbols, size_t capacity, size_t *count);
+static int as_read_symbol_name(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbol);
+static int as_pad(struct as_ctx *ctx, uint64_t alignment, int has_fill, uint64_t fill, uint64_t max_skip);
+static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
+static void as_emit_zeros(struct as_ctx *ctx, uint64_t count, unsigned char fill);
 
 /*
  * Carries out one core directive (name without the leading '.').
@@ -86,288 +200,1255 @@ as_directive(
 	const char *name,
 	struct as_lexer *lex)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(lex);
+	const struct as_directive_entry *entry;
+	int different;
+	int status;
 
-	ZC_STUB();
+	/* Directives of the DWARF call frame family are accepted and dropped as a group. */
+	different = strncmp(name, "cfi_", 4);
+	if (different == 0) {
+		status = as_dir_ignore(ctx, lex, NULL);
+		if (status != 0)
+			return -1;
+		return 1;
+	}
+
+	/* Looks for the name in the table of core directives. */
+	for (entry = as_directives;
+	     entry->name != NULL;
+	     entry++) {
+		different = strcmp(entry->name, name);
+		if (different != 0)
+			continue;
+
+		/* Runs the directive's handler. */
+		status = entry->handler(ctx, lex, entry);
+		if (status != 0)
+			return -1;
+		return 1;
+	}
+
+	/* An unknown directive is skipped to the end of its statement, once reported. */
+	zc_error(ctx->diag, &ctx->loc, "unknown directive '.%s'", name);
+	lex->position = lex->length;
+	lex->has_peeked = 0;
+	return -1;
+}
+
+/* Reads an expression that must be a constant: 0, or -1 after a diagnostic. */
+static int
+as_read_constant(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	int64_t *value)
+{
+	struct as_expr expr;
+	int status;
+
+	/* Reads the expression. */
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+
+	/* A value that needs a symbol is not known while the directive is read. */
+	if (!expr.is_constant) {
+		zc_error(ctx->diag, &ctx->loc, "expression must be a constant here");
+		return -1;
+	}
+
+	/* Succeeded: the constant. */
+	*value = expr.value;
 	return 0;
 }
 
+/* Finds the row of the section defaults for a name: exact names first, then prefixes; NULL when none. */
+static const struct as_section_default *
+as_section_default_for(
+	const char *name)
+{
+	const struct as_section_default *row;
+	size_t length;
+	int different;
+
+	/* Tries the exact names first, in the order of the table. */
+	for (row = as_section_defaults;
+	     row->name != NULL;
+	     row++) {
+		if (row->is_prefix)
+			continue;
+		different = strcmp(row->name, name);
+		if (different == 0)
+			return row;
+	}
+
+	/* Then the prefix rows: the name itself, or the name and a '.' before more. */
+	for (row = as_section_defaults;
+	     row->name != NULL;
+	     row++) {
+		if (!row->is_prefix)
+			continue;
+		length = strlen(row->name);
+		different = strncmp(row->name, name, length);
+		if (different != 0)
+			continue;
+		if (name[length] == '\0' || name[length] == '.')
+			return row;
+	}
+
+	/* No default is known for the name. */
+	return NULL;
+}
+
+/* Makes a section current and the one before it the previous one. */
+static void
+as_switch_section(
+	struct as_ctx *ctx,
+	uint32_t section)
+{
+	/* Staying in the same section changes nothing. */
+	if (section == ctx->current)
+		return;
+
+	/* Remembers where we came from, for .previous. */
+	ctx->previous = ctx->current;
+	ctx->current = section;
+}
+
 /* .text .data .bss .rodata. */
-ZC_STUB_STATIC static int
+static int
 as_dir_section_switch(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	char name[16];
+	uint32_t section;
+	int at_end;
 
-	ZC_STUB();
+	/* A subsection number cannot be honored: each section is one run of bytes. */
+	at_end = as_lex_at_end(lex);
+	if (!at_end) {
+		zc_error(ctx->diag, &ctx->loc, "subsections are not supported");
+		return -1;
+	}
+
+	/* Finds or makes the section named after the directive, with its usual flags. */
+	sprintf(name, ".%s", entry->name);
+	section = as_section_get(ctx, name, 0, 0, 0, 0);
+	if (section == ZC_OBJ_NONE)
+		return -1;
+
+	/* Makes it the current section. */
+	as_switch_section(ctx, section);
+
+	/* Succeeded: the section is current. */
+	return 0;
+}
+
+/* Reads the name of the section of a .section directive, raw or quoted: 0, or -1 after a diagnostic. */
+static int
+as_read_section_name(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	char **name)
+{
+	struct as_token token;
+	size_t start;
+	size_t end;
+	int status;
+	int c;
+
+	/* Skips the blanks before the name. */
+	while (lex->position < lex->length) {
+		c = (unsigned char)lex->text[lex->position];
+		if (c != ' ' && c != '\t')
+			break;
+		lex->position++;
+	}
+
+	/* A quoted name is an ordinary string token. */
+	if (lex->position < lex->length && lex->text[lex->position] == '"') {
+		status = as_lex_next(lex, &token);
+		if (status != 0)
+			return -1;
+		*name = zc_xstrndup(token.string, token.string_length);
+		return 0;
+	}
+
+	/* An unquoted name runs to the next comma or blank; it may hold a '-', as .note.GNU-stack does. */
+	start = lex->position;
+	end = start;
+	while (end < lex->length) {
+		c = (unsigned char)lex->text[end];
+		if (c == ',' || c == ' ' || c == '\t')
+			break;
+		end++;
+	}
+
+	/* A section needs a name. */
+	if (end == start) {
+		zc_error(ctx->diag, &ctx->loc, "expected a section name");
+		return -1;
+	}
+
+	/* Takes the name and moves the cursor past it. */
+	*name = zc_xstrndup(lex->text + start, end - start);
+	lex->position = end;
+	lex->has_peeked = 0;
+
+	/* Succeeded: the name, which the caller frees. */
 	return 0;
 }
 
 /* .section .pushsection. */
-ZC_STUB_STATIC static int
+static int
 as_dir_section(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	struct as_token token;
+	char *name;
+	uint64_t flags;
+	uint64_t entry_size;
+	int64_t size_value;
+	uint32_t type;
+	uint32_t section;
+	int explicit_flags;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	/* Reads the section's name. */
+	status = as_read_section_name(ctx, lex, &name);
+	if (status != 0)
+		return -1;
+
+	/* The flags, the type and the entry size are optional, in that order. */
+	explicit_flags = 0;
+	flags = 0;
+	type = ZC_SHT_PROGBITS;
+	entry_size = 0;
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		/* The flags are a string of letters. */
+		status = as_lex_next(lex, &token);
+		if (status != 0 || token.kind != AS_TOK_STRING) {
+			if (status == 0)
+				zc_error(ctx->diag, &ctx->loc, "expected a quoted flags string");
+			free(name);
+			return -1;
+		}
+		status = as_parse_section_flags(ctx, token.string, token.string_length, &flags);
+		if (status != 0) {
+			free(name);
+			return -1;
+		}
+		explicit_flags = 1;
+
+		/* The type follows, as "@progbits" or "%progbits". */
+		accepted = as_lex_accept(lex, ',');
+		if (accepted) {
+			status = as_parse_section_type(ctx, lex, &type);
+			if (status != 0) {
+				free(name);
+				return -1;
+			}
+		}
+
+		/* The entry size follows for a section of fixed-size entries. */
+		accepted = as_lex_accept(lex, ',');
+		if (accepted) {
+			status = as_read_constant(ctx, lex, &size_value);
+			if (status != 0 || size_value < 0) {
+				if (status == 0)
+					zc_error(ctx->diag, &ctx->loc, "entry size is negative");
+				free(name);
+				return -1;
+			}
+			entry_size = (uint64_t)size_value;
+		}
+
+		/* Merging needs the size of the entries to merge. */
+		if ((flags & ZC_SHF_MERGE) != 0 && entry_size == 0) {
+			zc_error(ctx->diag, &ctx->loc, "the 'M' flag needs an entry size");
+			free(name);
+			return -1;
+		}
+	}
+
+	/* Finds or makes the section. */
+	section = as_section_get(ctx, name, type, flags, entry_size, explicit_flags);
+	free(name);
+	if (section == ZC_OBJ_NONE)
+		return -1;
+
+	/* .pushsection keeps the section left on the stack. */
+	if (entry->argument == AS_SECTION_PUSH) {
+		if (ctx->section_depth >= AS_SECTION_STACK_MAX) {
+			zc_error(ctx->diag, &ctx->loc, ".pushsection nests too deeply");
+			return -1;
+		}
+		ctx->section_stack[ctx->section_depth] = ctx->current;
+		ctx->section_depth++;
+	}
+
+	/* Makes the section current. */
+	as_switch_section(ctx, section);
+
+	/* Succeeded: the section is current. */
 	return 0;
 }
 
 /* .popsection. */
-ZC_STUB_STATIC static int
+static int
 as_dir_popsection(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
 	ZC_UNUSED_PARAMETER(lex);
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
+	/* There must be a section to return to. */
+	if (ctx->section_depth == 0) {
+		zc_error(ctx->diag, &ctx->loc, ".popsection without a matching .pushsection");
+		return -1;
+	}
+
+	/* Goes back to the section the last .pushsection left. */
+	ctx->section_depth--;
+	ctx->previous = ctx->current;
+	ctx->current = ctx->section_stack[ctx->section_depth];
+
+	/* Succeeded: the pushed section is current again. */
 	return 0;
 }
 
 /* Carries out .previous. */
-ZC_STUB_STATIC static int
+static int
 as_dir_previous(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	uint32_t swap;
+
 	ZC_UNUSED_PARAMETER(lex);
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
+	/* Swaps the current section with the one before it. */
+	swap = ctx->current;
+	ctx->current = ctx->previous;
+	ctx->previous = swap;
+
+	/* Succeeded: the previous section is current. */
+	return 0;
+}
+
+/* Reads one symbol name of a list. */
+static int
+as_read_symbol_name(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	uint32_t *symbol)
+{
+	struct as_token token;
+	int status;
+
+	/* A symbol is a plain name. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME) {
+		zc_error(ctx->diag, &ctx->loc, "expected a symbol name");
+		return -1;
+	}
+
+	/* Finds or makes the symbol. */
+	*symbol = as_symbol_lookup(ctx, token.text, token.length);
+
+	/* Succeeded: the id of the symbol. */
+	return 0;
+}
+
+/* Reads a comma-separated list of symbol names. */
+static int
+as_read_symbol_list(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	uint32_t *symbols,
+	size_t capacity,
+	size_t *count)
+{
+	int accepted;
+	int status;
+
+	/* Reads names while commas follow. */
+	*count = 0;
+	while (1) {
+		/* Refuses a list longer than the room for it. */
+		if (*count >= capacity) {
+			zc_error(ctx->diag, &ctx->loc, "too many symbols in one directive");
+			return -1;
+		}
+		status = as_read_symbol_name(ctx, lex, &symbols[*count]);
+		if (status != 0)
+			return -1;
+		(*count)++;
+		accepted = as_lex_accept(lex, ',');
+		if (!accepted)
+			break;
+	}
+
+	/* Succeeded: the names were read. */
 	return 0;
 }
 
 /* .globl .global .local .weak. */
-ZC_STUB_STATIC static int
+static int
 as_dir_binding(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	uint32_t symbols[AS_SYMBOL_LIST_MAX];
+	struct as_symbol *symbol;
+	size_t count;
+	size_t index;
+	int failed;
+	int status;
 
-	ZC_STUB();
+	/* Reads the symbols the directive names. */
+	status = as_read_symbol_list(ctx, lex, symbols, AS_SYMBOL_LIST_MAX, &count);
+	if (status != 0)
+		return -1;
+
+	/* Gives each symbol the binding. */
+	failed = 0;
+	for (index = 0;
+	     index < count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, symbols[index] - 1);
+		if (entry->argument == AS_BINDING_GLOBAL) {
+			/* A symbol that was made weak cannot be made global. */
+			if (symbol->binding_explicit && symbol->binding == ZC_STB_WEAK) {
+				zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already weak", symbol->name);
+				failed = 1;
+				continue;
+			}
+			symbol->binding = ZC_STB_GLOBAL;
+		} else if (entry->argument == AS_BINDING_WEAK) {
+			symbol->binding = ZC_STB_WEAK;
+		} else {
+			symbol->binding = ZC_STB_LOCAL;
+		}
+		symbol->binding_explicit = 1;
+	}
+
+	/* Reports a symbol that could not take the binding. */
+	if (failed)
+		return -1;
+
+	/* Succeeded: every symbol has its binding. */
 	return 0;
 }
 
 /* .hidden .protected .internal. */
-ZC_STUB_STATIC static int
+static int
 as_dir_visibility(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	uint32_t symbols[AS_SYMBOL_LIST_MAX];
+	struct as_symbol *symbol;
+	size_t count;
+	size_t index;
+	int status;
 
-	ZC_STUB();
+	/* Reads the symbols the directive names. */
+	status = as_read_symbol_list(ctx, lex, symbols, AS_SYMBOL_LIST_MAX, &count);
+	if (status != 0)
+		return -1;
+
+	/* Gives each symbol the visibility the directive stands for. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, symbols[index] - 1);
+		symbol->visibility = (unsigned char)entry->argument;
+	}
+
+	/* Succeeded: every symbol has its visibility. */
 	return 0;
 }
 
+/* Reads "@name" or "%name" and picks the name from a list: 0, or -1 after a diagnostic. */
+static int
+as_read_at_name(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const char *const *names,
+	size_t count,
+	size_t *chosen)
+{
+	struct as_token token;
+	size_t index;
+	size_t name_length;
+	int status;
+	int different;
+
+	/* The name begins with '@' or '%'. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_PUNCT ||
+	    (token.punct != '@' &&
+	     token.punct != '%')) {
+		zc_error(ctx->diag, &ctx->loc, "expected '@' or '%%' and a name");
+		return -1;
+	}
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME) {
+		zc_error(ctx->diag, &ctx->loc, "expected a name after '@' or '%%'");
+		return -1;
+	}
+
+	/* Looks the name up in the list. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		name_length = strlen(names[index]);
+		if (name_length != token.length)
+			continue;
+		different = memcmp(names[index], token.text, token.length);
+		if (different == 0) {
+			*chosen = index;
+			return 0;
+		}
+	}
+
+	/* A name the list does not have. */
+	zc_error(ctx->diag, &ctx->loc, "unknown name '%.*s'", (int)token.length, token.text);
+	return -1;
+}
+
 /* Carries out .type. */
-ZC_STUB_STATIC static int
+static int
 as_dir_type(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
+	static const char *const names[] = { "function", "object", "notype", "tls_object" };
+	static const unsigned char types[] = { ZC_STT_FUNC, ZC_STT_OBJECT, ZC_STT_NOTYPE, ZC_STT_TLS };
+	struct as_symbol *symbol;
+	size_t chosen;
+	uint32_t id;
+	int accepted;
+	int status;
+
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
+	/* Reads the symbol, a comma and the type's name. */
+	status = as_read_symbol_name(ctx, lex, &id);
+	if (status != 0)
+		return -1;
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted) {
+		zc_error(ctx->diag, &ctx->loc, "expected ',' after the symbol of .type");
+		return -1;
+	}
+	status = as_read_at_name(ctx, lex, names, ZC_COUNTOF(names), &chosen);
+	if (status != 0)
+		return -1;
+
+	/* Gives the symbol the type. */
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+	symbol->type = types[chosen];
+
+	/* Succeeded: the symbol has its type. */
 	return 0;
 }
 
 /* Carries out .size. */
-ZC_STUB_STATIC static int
+static int
 as_dir_size(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
+	struct as_symbol *symbol;
+	struct as_expr expr;
+	uint32_t id;
+	int accepted;
+	int status;
+
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
+	/* Reads the symbol, a comma and the size expression. */
+	status = as_read_symbol_name(ctx, lex, &id);
+	if (status != 0)
+		return -1;
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted) {
+		zc_error(ctx->diag, &ctx->loc, "expected ',' after the symbol of .size");
+		return -1;
+	}
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+
+	/* Keeps the expression for the end, when the symbols' places are known. */
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+	symbol->has_size_expr = 1;
+	symbol->size_expr = expr;
+
+	/* Succeeded: the size is recorded. */
+	return 0;
+}
+
+/* Pads the current section to a multiple of alignment: 0, or -1 after a diagnostic. */
+static int
+as_pad(
+	struct as_ctx *ctx,
+	uint64_t alignment,
+	int has_fill,
+	uint64_t fill,
+	uint64_t max_skip)
+{
+	struct zc_obj_section *section;
+	unsigned char *buffer;
+	uint64_t offset;
+	uint64_t padding;
+	uint64_t remainder;
+	int status;
+
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+
+	/* The section as a whole must be at least as aligned as the padding. */
+	if (section->align < alignment)
+		section->align = alignment;
+
+	/* Works out how many bytes reach the next multiple. */
+	offset = as_offset(ctx);
+	remainder = offset & (alignment - 1);
+	if (remainder == 0)
+		return 0;
+	padding = alignment - remainder;
+
+	/* A maximum smaller than the padding means no padding at all. */
+	if (max_skip != AS_NO_MAX_SKIP && padding > max_skip)
+		return 0;
+
+	/* Chooses the filling: the given byte, no-ops in code, or zeros. */
+	buffer = zc_xmalloc((size_t)padding);
+	if (has_fill) {
+		memset(buffer, (int)(fill & 0xff), (size_t)padding);
+	} else if ((section->flags & ZC_SHF_EXECINSTR) != 0) {
+		status = ctx->ops->fill_code(buffer, (size_t)padding);
+		if (status < 0) {
+			zc_error(ctx->diag, &ctx->loc, "cannot fill %lu bytes of code padding", (unsigned long)padding);
+			free(buffer);
+			return -1;
+		}
+	} else {
+		memset(buffer, 0, (size_t)padding);
+	}
+
+	/* Appends the padding to the section. */
+	as_emit_bytes(ctx, buffer, (size_t)padding);
+	free(buffer);
+
+	/* Succeeded: the offset is aligned. */
 	return 0;
 }
 
 /* .align .p2align .balign. */
-ZC_STUB_STATIC static int
+static int
 as_dir_align(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	struct as_token token;
+	int64_t amount;
+	int64_t fill;
+	int64_t max_skip;
+	uint64_t alignment;
+	unsigned kind;
+	int power_of_two;
+	int has_fill;
+	int has_max;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	/* Reads the alignment amount. */
+	status = as_read_constant(ctx, lex, &amount);
+	if (status != 0)
+		return -1;
+
+	/* .align counts bytes on x86_64 and powers of two on the other targets. */
+	kind = entry->argument;
+	if (kind == AS_ALIGN_NATIVE) {
+		kind = AS_ALIGN_POWER;
+		if (ctx->target->arch == ZC_ARCH_X86_64)
+			kind = AS_ALIGN_BYTES;
+	}
+
+	/* Turns the amount into a byte count, refusing one that is not a power of two or is too large. */
+	if (kind == AS_ALIGN_POWER) {
+		if (amount < 0 || amount > (int64_t)AS_ALIGN_MAX_LOG2) {
+			zc_error(ctx->diag, &ctx->loc, "alignment 2^%ld is out of range", (long)amount);
+			return -1;
+		}
+		alignment = (uint64_t)1 << amount;
+	} else {
+		alignment = (uint64_t)amount;
+		power_of_two = 0;
+		if (amount > 0 && amount <= ((int64_t)1 << AS_ALIGN_MAX_LOG2))
+			power_of_two = zc_is_power_of_two(alignment);
+		if (!power_of_two) {
+			zc_error(ctx->diag, &ctx->loc, "alignment %ld is not a power of two in range", (long)amount);
+			return -1;
+		}
+	}
+
+	/* An optional fill byte, then an optional maximum number of bytes to skip. */
+	has_fill = 0;
+	has_max = 0;
+	fill = 0;
+	max_skip = 0;
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		/* The fill may be left empty: ".p2align 4,,15". */
+		status = as_lex_peek(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind != AS_TOK_PUNCT || token.punct != ',') {
+			status = as_read_constant(ctx, lex, &fill);
+			if (status != 0)
+				return -1;
+			has_fill = 1;
+		}
+		accepted = as_lex_accept(lex, ',');
+		if (accepted) {
+			status = as_read_constant(ctx, lex, &max_skip);
+			if (status != 0)
+				return -1;
+			if (max_skip < 0) {
+				zc_error(ctx->diag, &ctx->loc, "maximum skip is negative");
+				return -1;
+			}
+			has_max = 1;
+		}
+	}
+
+	/* Pads. */
+	if (has_max)
+		status = as_pad(ctx, alignment, has_fill, (uint64_t)fill, (uint64_t)max_skip);
+	else
+		status = as_pad(ctx, alignment, has_fill, (uint64_t)fill, AS_NO_MAX_SKIP);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the offset is aligned. */
 	return 0;
 }
 
+/* Writes one value of a data directive: bytes for a constant, a fixup for a symbol. */
+static void
+as_emit_data_value(
+	struct as_ctx *ctx,
+	const struct as_expr *expr,
+	unsigned size)
+{
+	struct as_fixup fixup;
+	unsigned char bytes[8];
+	int64_t minimum;
+	int64_t maximum;
+	uint32_t relocation_type;
+	unsigned bits;
+
+	memset(bytes, 0, sizeof(bytes));
+
+	/* A constant must fit the size, as a signed or an unsigned number; every 64-bit value fits eight bytes. */
+	if (expr->is_constant) {
+		if (size < 8) {
+			bits = size * 8;
+			minimum = -((int64_t)1 << (bits - 1));
+			maximum = ((int64_t)1 << bits) - 1;
+			if (expr->value < minimum || expr->value > maximum) {
+				zc_error(ctx->diag, &ctx->loc, "value %ld does not fit in %u bytes", (long)expr->value, size);
+				as_emit_bytes(ctx, bytes, size);
+				return;
+			}
+		}
+
+		/* Writes the value least significant byte first. */
+		zc_put_le(bytes, (uint64_t)expr->value, size);
+		as_emit_bytes(ctx, bytes, size);
+		return;
+	}
+
+	/* A value with a symbol needs a relocation of the size and kind the target has. */
+	relocation_type = ctx->ops->data_reloc(size, 0, expr->modifier);
+	if (relocation_type == 0) {
+		zc_error(ctx->diag, &ctx->loc, "no relocation for this data size");
+		as_emit_bytes(ctx, bytes, size);
+		return;
+	}
+
+	/* Leaves zeros to be patched, and asks for the fixup at their place. */
+	memset(&fixup, 0, sizeof(fixup));
+	fixup.offset = as_offset(ctx);
+	fixup.reloc_type = relocation_type;
+	fixup.expr = *expr;
+	fixup.pc_relative = 0;
+	fixup.size = size;
+	as_emit_bytes(ctx, bytes, size);
+	as_add_fixup(ctx, &fixup);
+}
+
 /* .byte .short ... .quad. */
-ZC_STUB_STATIC static int
+static int
 as_dir_data(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	struct as_expr expr;
+	unsigned size;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	/* The size is fixed by the directive, but .word follows the target. */
+	size = entry->argument;
+	if (size == AS_DATA_WORD) {
+		size = 4;
+		if (ctx->target->arch == ZC_ARCH_X86_64)
+			size = 2;
+	}
+
+	/* Writes each comma-separated value. */
+	while (1) {
+		status = as_parse_expr(ctx, lex, &expr);
+		if (status != 0)
+			return -1;
+		as_emit_data_value(ctx, &expr, size);
+		accepted = as_lex_accept(lex, ',');
+		if (!accepted)
+			break;
+	}
+
+	/* Succeeded: every value is written. */
 	return 0;
 }
 
+/* Appends count copies of fill to the current section, in pieces. */
+static void
+as_emit_zeros(
+	struct as_ctx *ctx,
+	uint64_t count,
+	unsigned char fill)
+{
+	unsigned char chunk[4096];
+	uint64_t piece;
+
+	/* Writes the bytes 4096 at a time. */
+	memset(chunk, fill, sizeof(chunk));
+	while (count > 0) {
+		piece = count;
+		if (piece > sizeof(chunk))
+			piece = sizeof(chunk);
+		as_emit_bytes(ctx, chunk, (size_t)piece);
+		count -= piece;
+	}
+}
+
 /* .zero .skip .space. */
-ZC_STUB_STATIC static int
+static int
 as_dir_space(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
+	struct zc_obj_section *section;
+	int64_t count;
+	int64_t fill;
+	int accepted;
+	int status;
+
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
+	/* Reads the number of bytes and the optional fill byte. */
+	status = as_read_constant(ctx, lex, &count);
+	if (status != 0)
+		return -1;
+	fill = 0;
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		status = as_read_constant(ctx, lex, &fill);
+		if (status != 0)
+			return -1;
+	}
+
+	/* A negative or absurd count is refused. */
+	if (count < 0) {
+		zc_error(ctx->diag, &ctx->loc, "negative space size");
+		return -1;
+	}
+
+	/* A section with no contents in the file only grows, and a fill other than zero cannot be kept there. */
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+	if (section->type == ZC_SHT_NOBITS) {
+		if ((fill & 0xff) != 0) {
+			zc_error(ctx->diag, &ctx->loc, "non-zero data in the NOBITS section '%s'", section->name);
+			return -1;
+		}
+		if ((uint64_t)count > (uint64_t)0x7fffffffffffUL - section->size) {
+			zc_error(ctx->diag, &ctx->loc, "section is too large");
+			return -1;
+		}
+		section->size += (uint64_t)count;
+		return 0;
+	}
+
+	/* A section with contents holds every byte, so the count is bounded. */
+	if ((uint64_t)count > AS_SPACE_MAX) {
+		zc_error(ctx->diag, &ctx->loc, "space of %ld bytes is too large", (long)count);
+		return -1;
+	}
+	as_emit_zeros(ctx, (uint64_t)count, (unsigned char)(fill & 0xff));
+
+	/* Succeeded: the space is reserved. */
 	return 0;
 }
 
 /* .ascii .asciz .string. */
-ZC_STUB_STATIC static int
+static int
 as_dir_string(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	struct as_token token;
+	unsigned char terminator;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	terminator = 0;
+
+	/* Writes each string; .asciz and .string end each with a zero byte. */
+	while (1) {
+		status = as_lex_next(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind != AS_TOK_STRING) {
+			zc_error(ctx->diag, &ctx->loc, "expected a quoted string");
+			return -1;
+		}
+		as_emit_bytes(ctx, (const unsigned char *)token.string, token.string_length);
+		if (entry->argument == AS_STRING_TERMINATED)
+			as_emit_bytes(ctx, &terminator, 1);
+		accepted = as_lex_accept(lex, ',');
+		if (!accepted)
+			break;
+	}
+
+	/* Succeeded: every string is written. */
 	return 0;
 }
 
 /* .comm .lcomm. */
-ZC_STUB_STATIC static int
+static int
 as_dir_comm(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(entry);
+	struct as_symbol *symbol;
+	struct zc_obj_section *bss;
+	int64_t size;
+	int64_t alignment;
+	uint32_t id;
+	uint32_t bss_index;
+	uint32_t saved;
+	int power_of_two;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	/* Reads the symbol, its size and the optional alignment. */
+	status = as_read_symbol_name(ctx, lex, &id);
+	if (status != 0)
+		return -1;
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted) {
+		zc_error(ctx->diag, &ctx->loc, "expected ',' and a size");
+		return -1;
+	}
+	status = as_read_constant(ctx, lex, &size);
+	if (status != 0)
+		return -1;
+	alignment = 1;
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		status = as_read_constant(ctx, lex, &alignment);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The size and the alignment must make sense. */
+	if (size < 0) {
+		zc_error(ctx->diag, &ctx->loc, "negative size");
+		return -1;
+	}
+	power_of_two = 0;
+	if (alignment > 0 && alignment <= ((int64_t)1 << AS_ALIGN_MAX_LOG2))
+		power_of_two = zc_is_power_of_two((uint64_t)alignment);
+	if (!power_of_two) {
+		zc_error(ctx->diag, &ctx->loc, "alignment %ld is not a power of two in range", (long)alignment);
+		return -1;
+	}
+
+	/* A symbol that has a place cannot be made a common one. */
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+	if (symbol->defined) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already defined", symbol->name);
+		return -1;
+	}
+
+	/* A common symbol is global, with the alignment in place of its value, and is merged by the linker. */
+	if (entry->argument == AS_COMM_COMMON) {
+		symbol->defined = 1;
+		symbol->section = ZC_OBJ_COMMON;
+		symbol->value = (uint64_t)alignment;
+		symbol->size = (uint64_t)size;
+		symbol->binding = ZC_STB_GLOBAL;
+		symbol->binding_explicit = 1;
+		if (symbol->type == ZC_STT_NOTYPE)
+			symbol->type = ZC_STT_OBJECT;
+		symbol->defined_at = ctx->loc;
+		return 0;
+	}
+
+	/* A local common symbol takes room in .bss, aligned. */
+	bss_index = as_section_get(ctx, ".bss", 0, 0, 0, 0);
+	if (bss_index == ZC_OBJ_NONE)
+		return -1;
+	saved = ctx->current;
+	ctx->current = bss_index;
+	status = as_pad(ctx, (uint64_t)alignment, 0, 0, AS_NO_MAX_SKIP);
+	if (status != 0) {
+		ctx->current = saved;
+		return -1;
+	}
+
+	/* Defines the symbol at the aligned place and reserves its bytes. */
+	bss = zc_obj_section_at(ctx->obj, bss_index);
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+	symbol->defined = 1;
+	symbol->section = bss_index;
+	symbol->value = bss->size;
+	symbol->size = (uint64_t)size;
+	symbol->defined_at = ctx->loc;
+	bss->size += (uint64_t)size;
+	ctx->current = saved;
+
+	/* Succeeded: the symbol is a local object in .bss. */
 	return 0;
 }
 
 /* .set .equ. */
-ZC_STUB_STATIC static int
+static int
 as_dir_set(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
+	struct as_symbol *symbol;
+	struct as_expr expr;
+	uint32_t id;
+	int accepted;
+	int status;
+
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
+	/* Reads the symbol, a comma and the value. */
+	status = as_read_symbol_name(ctx, lex, &id);
+	if (status != 0)
+		return -1;
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted) {
+		zc_error(ctx->diag, &ctx->loc, "expected ',' and a value");
+		return -1;
+	}
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+
+	/* A symbol that already has a value or a place cannot be given another. */
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+	if (symbol->defined) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already defined", symbol->name);
+		return -1;
+	}
+
+	/* A constant value becomes an absolute symbol at once. */
+	symbol->defined = 1;
+	symbol->section = ZC_OBJ_ABS;
+	symbol->defined_at = ctx->loc;
+	if (expr.is_constant) {
+		symbol->value = (uint64_t)expr.value;
+		return 0;
+	}
+
+	/* A value with symbols in it is worked out at the end, when the symbols have places. */
+	symbol->equated = 1;
+	symbol->equ_expr = expr;
+
+	/* Succeeded: the symbol is set. */
 	return 0;
 }
 
 /* Carries out .file. */
-ZC_STUB_STATIC static int
+static int
 as_dir_file(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
+	struct as_token token;
+	int status;
+
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
-	return 0;
+	/* Reads the first operand: the file name, or the number of a file in a debug table. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+
+	/* A quoted name becomes the file symbol of the object. */
+	if (token.kind == AS_TOK_STRING) {
+		ctx->file_symbol = zc_intern_text(&ctx->names, token.string, token.string_length);
+		return 0;
+	}
+
+	/* The debug-table form carries the file number first; the whole directive is dropped. */
+	if (token.kind == AS_TOK_NUMBER) {
+		lex->position = lex->length;
+		lex->has_peeked = 0;
+		return 0;
+	}
+
+	/* Anything else is not a file name. */
+	zc_error(ctx->diag, &ctx->loc, "expected a file name");
+	return -1;
 }
 
 /* .ident .loc .cfi_*. */
-ZC_STUB_STATIC static int
+static int
 as_dir_ignore(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
 	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
 	ZC_UNUSED_PARAMETER(entry);
 
-	ZC_STUB();
+	/* Skips the rest of the statement unread, so odd arguments cannot be errors. */
+	lex->position = lex->length;
+	lex->has_peeked = 0;
+
+	/* Succeeded: the directive is accepted and dropped. */
 	return 0;
 }
 
 /* Reads the flags string of .section. */
-ZC_STUB_STATIC static int
+static int
 as_parse_section_flags(
 	struct as_ctx *ctx,
 	const char *text,
 	size_t length,
 	uint64_t *flags)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(flags);
+	uint64_t result;
+	size_t index;
 
-	ZC_STUB();
+	/* Adds the bit each letter stands for. */
+	result = 0;
+	for (index = 0;
+	     index < length;
+	     index++) {
+		switch (text[index]) {
+		case 'a':
+			result |= ZC_SHF_ALLOC;
+			break;
+
+		case 'w':
+			result |= ZC_SHF_WRITE;
+			break;
+
+		case 'x':
+			result |= ZC_SHF_EXECINSTR;
+			break;
+
+		case 'M':
+			result |= ZC_SHF_MERGE;
+			break;
+
+		case 'S':
+			result |= ZC_SHF_STRINGS;
+			break;
+
+		case 'T':
+			result |= ZC_SHF_TLS;
+			break;
+
+		case 'R':
+			/* Accepted and dropped. */
+			break;
+
+		default:
+			zc_error(ctx->diag, &ctx->loc, "unsupported section flag '%c'", text[index]);
+			return -1;
+		}
+	}
+
+	/* Succeeded: the flags. */
+	*flags = result;
 	return 0;
 }
 
 /* Reads the @type of .section. */
-ZC_STUB_STATIC static int
+static int
 as_parse_section_type(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	uint32_t *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(type);
+	static const char *const names[] = { "progbits", "nobits", "note", "init_array", "fini_array", "preinit_array" };
+	static const uint32_t types[] = {
+		ZC_SHT_PROGBITS, ZC_SHT_NOBITS, ZC_SHT_NOTE,
+		ZC_SHT_INIT_ARRAY, ZC_SHT_FINI_ARRAY, ZC_SHT_PREINIT_ARRAY
+	};
+	size_t chosen;
+	int status;
 
-	ZC_STUB();
+	/* Reads "@name" or "%name" and maps the name to the type. */
+	status = as_read_at_name(ctx, lex, names, ZC_COUNTOF(names), &chosen);
+	if (status != 0)
+		return -1;
+	*type = types[chosen];
+
+	/* Succeeded: the type. */
 	return 0;
 }
 
 /* Returns the object section of a name, creating it with its defaults or the given flags. */
-ZC_STUB_STATIC static uint32_t
+static uint32_t
 as_section_get(
 	struct as_ctx *ctx,
 	const char *name,
@@ -376,65 +1457,43 @@ as_section_get(
 	uint64_t entry_size,
 	int explicit_flags)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(flags);
-	ZC_UNUSED_PARAMETER(entry_size);
-	ZC_UNUSED_PARAMETER(explicit_flags);
+	const struct as_section_default *row;
+	const struct zc_obj_section *existing;
+	uint32_t index;
 
-	ZC_STUB();
-	return 0;
-}
+	/* A section that exists is reused; naming it again with other flags is a mistake. */
+	index = zc_obj_find_section(ctx->obj, name);
+	if (index != ZC_OBJ_NONE) {
+		existing = zc_obj_section_at(ctx->obj, index);
+		if (explicit_flags) {
+			if (existing->type != type || existing->flags != flags) {
+				zc_error(ctx->diag, &ctx->loc, "section flags changed for '%s'", name);
+				return ZC_OBJ_NONE;
+			}
+		}
+		return index;
+	}
 
-/* Reads a comma-separated list of symbol names. */
-ZC_STUB_STATIC static int
-as_read_symbol_list(
-	struct as_ctx *ctx,
-	struct as_lexer *lex,
-	uint32_t *symbols,
-	size_t capacity,
-	size_t *count)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(symbols);
-	ZC_UNUSED_PARAMETER(capacity);
-	ZC_UNUSED_PARAMETER(count);
+	/* A new section takes the usual flags of its name unless the directive gave them. */
+	if (!explicit_flags) {
+		type = ZC_SHT_PROGBITS;
+		flags = 0;
+		row = as_section_default_for(name);
+		if (row != NULL) {
+			type = row->type;
+			flags = row->flags;
+		} else {
+			zc_warning(ctx->diag, &ctx->loc, "section flags not specified for '%s'", name);
+		}
+	}
 
-	ZC_STUB();
-	return 0;
-}
+	/* A section of strings with no stated entry size has one-byte characters. */
+	if ((flags & ZC_SHF_STRINGS) != 0 && entry_size == 0)
+		entry_size = 1;
 
-/* Pads the current section to an alignment with a fill value or no-ops. */
-ZC_STUB_STATIC static int
-as_pad(
-	struct as_ctx *ctx,
-	uint64_t alignment,
-	int has_fill,
-	uint64_t fill,
-	uint64_t max_skip)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(alignment);
-	ZC_UNUSED_PARAMETER(has_fill);
-	ZC_UNUSED_PARAMETER(fill);
-	ZC_UNUSED_PARAMETER(max_skip);
+	/* Makes the section. */
+	index = zc_obj_add_section(ctx->obj, name, type, flags, 1, entry_size);
 
-	ZC_STUB();
-	return 0;
-}
-
-/* Emits one data value of size bytes, with a fixup when it is not constant. */
-ZC_STUB_STATIC static void
-as_emit_data_value(
-	struct as_ctx *ctx,
-	const struct as_expr *expr,
-	unsigned size)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(size);
-
-	ZC_STUB();
+	/* Succeeded: the new section. */
+	return index;
 }

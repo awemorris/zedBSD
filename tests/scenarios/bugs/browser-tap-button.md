@@ -16,7 +16,7 @@ touch の tap が click になり、HTML の中の button が押されること�
 AAT の image。`/tmp/aat-work/b182.html`（窓の幅いっぱい・高さ 420 px の button が 1 つ、onclick で `console.log('aat-bug182-click')`）を helper が書く。
 
 ## 操作と確認
-1. 操作: Browser を `/bin/browser /tmp/aat-work/b182.html` で開く。
+1. 操作: Browser を `/usr/bin/browser /tmp/aat-work/b182.html` で開く。
    確認事項: 頁の表示。正解: `ZBROWSER READY` か `ZBROWSER NAVIGATE`。確認方法: log。
 2. 操作: button を pointer で click（比べるため）。
    確認事項: button が押される。正解: `ZBROWSER CONSOLE level=N aat-bug182-click`。確認方法: log。
