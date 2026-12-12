@@ -875,6 +875,7 @@ static void check_expected_words(int mode64, const char *text, const char *words
 static void check_rejected(int mode64, const char *text);
 static void check_accepted(int mode64, const char *text);
 static void check_one_reloc(const struct ppc_reloc_vector *vector);
+static void check_idiom(int mode64, const char *text, size_t length, unsigned relocation_count);
 static void check_range_text(int mode64, const char *prefix, unsigned long skip, const char *suffix, int accepted);
 static struct ppc_asm_operand op_gpr(unsigned number);
 static struct ppc_asm_operand op_number(int64_t value);
@@ -1230,6 +1231,38 @@ check_one_reloc(
 	}
 	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
 	CHECK_STR(symbol->name, "foo");
+	zc_obj_free(&obj);
+}
+
+/*
+ * Assembles a text of the start files' kind and checks its size and how many relocations it leaves.
+ */
+static void
+check_idiom(
+	int mode64,
+	const char *text,
+	size_t length,
+	unsigned relocation_count)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	int status;
+
+	/* The text must assemble without an error. */
+	status = assemble_text(mode64, text, &obj, &diag);
+	check_count++;
+	if (status != 0 || diag.error_count != 0) {
+		sprintf(check_message, "[%.300s] did not assemble in the %d-bit mode", text, mode64 ? 64 : 32);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* Every instruction is one word; the unresolved references are relocations. */
+	section = text_section(&obj);
+	CHECK_U64(section->data.length, length);
+	CHECK_U64(section->relocs.count, relocation_count);
 	zc_obj_free(&obj);
 }
 
@@ -1830,6 +1863,11 @@ test_enc_modifiers(void)
 	CHECK_U64(ppc_as_modifier("hi"), 0);
 	CHECK_U64(ppc_as_modifier("tls"), 0);
 	CHECK_U64(ppc_as_modifier("hab"), 0);
+
+	/* The idioms of the start files: the TOC or GOT pointer from the place of a bcl, the frame set-up, and the calls. */
+	check_idiom(1, "bcl 20, 31, 1f\n1: mflr %r2\naddis %r2, %r2, (.TOC.-1b)@ha\naddi %r2, %r2, (.TOC.-1b)@l\nmr %r9, %r1\nld %r29, 0(%r9)\naddi %r30, %r9, 8\nsldi %r31, %r29, 3\nadd %r31, %r30, %r31\nclrrdi %r1, %r1, 4\nli %r0, 0\nstdu %r0, -32(%r1)\nmtlr %r0\nbl __libc_init\nnop\nbl exit\nnop\n2: trap\nb 2b", 19 * 4, 4);
+	check_idiom(0, "mr %r9, %r1\nlwz %r27, 0(%r9)\nslwi %r29, %r27, 2\nclrrwi %r1, %r1, 4\nstwu %r0, -16(%r1)\nbcl 20, 31, 1f\n1: mflr %r30\naddis %r30, %r30, _GLOBAL_OFFSET_TABLE_-1b@ha\naddi %r30, %r30, _GLOBAL_OFFSET_TABLE_-1b@l\nbl __libc_init@plt\nbl main@plt\n2: trap\nb 2b", 13 * 4, 4);
+	check_idiom(1, "__syscall6:\nmr %r0, %r3\nmr %r3, %r4\nsc\nblr\ncmpdi %r3, 0\nbne 1f\nstd %r0, 16(%r1)\n1: lwz %r3, 0(%r1)\nld %r4, 8(%r1)\nmtctr %r29\nbctrl", 11 * 4, 0);
 
 	/* The numbers are the ones the header lists, in its order. */
 	CHECK_U64(PPC_MOD_L, 1);

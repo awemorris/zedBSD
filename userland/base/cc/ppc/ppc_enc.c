@@ -2420,9 +2420,12 @@ ppc_encode_form(
 {
 	const struct ppc_form *form;
 	size_t length;
+	size_t name_length;
 	unsigned index;
 	unsigned operand_index;
+	unsigned count;
 	uint32_t word;
+	int same_prefix;
 	int dotted;
 	int exact;
 	int record_match;
@@ -2453,13 +2456,18 @@ ppc_encode_form(
 		exact = (strcmp(form->mnemonic, inst->mnemonic) == 0);
 		record_match = 0;
 		if (!exact && dotted && (form->flags & PPF_RC) != 0) {
-			if (strlen(form->mnemonic) == length - 1 && memcmp(form->mnemonic, inst->mnemonic, length - 1) == 0)
-				record_match = 1;
+			name_length = strlen(form->mnemonic);
+			if (name_length == length - 1) {
+				same_prefix = memcmp(form->mnemonic, inst->mnemonic, name_length);
+				if (same_prefix == 0)
+					record_match = 1;
+			}
 		}
 		if (!exact && !record_match)
 			continue;
 		named = 1;
-		if (ppc_kind_count(form) != inst->operand_count)
+		count = ppc_kind_count(form);
+		if (count != inst->operand_count)
 			continue;
 		counted = 1;
 		if ((form->flags & PPF_MODE64) != 0 && mode == PPC_MODE_32) {
