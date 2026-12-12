@@ -207,6 +207,19 @@ drv_xe_pipe_flip(
 	uint32_t ggtt_address,
 	int rgbx);
 
+/*
+ * Flips pipe B's first plane to a frame of its own layout: a stride field
+ * (64-byte units, or tiles for Tile4), the byte order and the tiling,
+ * latched at the next vertical blank.
+ */
+void
+drv_xe_pipe_flip_surface(
+	struct xe_de *de,
+	uint32_t ggtt_address,
+	uint32_t stride_field,
+	int rgbx,
+	int tile4);
+
 /* Reports the address pipe B's first plane scans out now. */
 uint32_t
 drv_xe_pipe_live(

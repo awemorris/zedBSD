@@ -39,10 +39,20 @@
  * lighting that failed limits the output until its generation moves, so
  * the lease holder does not try it again and again.
  *
- * Frames are copied by the CPU into the buffer the plane does not show
- * (after the flip before has latched, so the plane never shows a buffer
- * being written) and the plane is flipped to it at the next vertical
- * blank.  The first frame is copied before the plane is pointed at it.
+ * The output lights on a black buffer, and every frame, the first too,
+ * waits for the flip before it to latch.  A shared frame the plane can
+ * read where it lies is bound (native.c's slots, as the panel's: linear
+ * rows straight into the GGTT, Tile4 through a display page table) and
+ * flipped to, and that flip is waited for, so the frame shown before may
+ * be drawn into again; any other frame, and a shared one that does not
+ * suit the plane, is copied by the CPU into the buffer the plane does not
+ * show and the flip to it is armed.  Both take effect at the next
+ * vertical blank.  The shared frames are given back when the output goes
+ * dark.
+ *
+ * XXX: pipe B's watermarks are computed for linear rows; a Tile4 frame
+ * fetches in other bursts and may need more (an underrun shows as a torn
+ * or flickering picture), as on the panel.
  */
 
 #include "outputs.h"
@@ -92,8 +102,9 @@
 /* The largest frame an output takes from a session (64 MiB, as the panel's). */
 #define XE_OUTPUTS_MAX_FRAME_BYTES	(64ULL << 20)
 
-/* The alignment of a frame's rows and start the copies need. */
+/* The alignment of a frame's rows, and of a shared frame's start the plane reads where it lies (a page). */
 #define XE_OUTPUTS_ALIGN		128U
+#define XE_OUTPUTS_PAGE_BYTES		4096U
 
 /* The bytes of a pixel, and the lanes of a TMDS link. */
 #define XE_OUTPUTS_PIXEL_BYTES		4U
@@ -124,7 +135,9 @@
 static void xe_outputs_thread(void *argument);
 static int xe_outputs_change(struct xe_outputs *outputs, struct xe_output *output, unsigned live);
 static int xe_outputs_probe(struct xe_outputs *outputs, struct xe_output *output);
-static int xe_outputs_light(struct xe_outputs *outputs, struct xe_output *output, uint32_t mode_index, const struct xe_user_object *frame, const struct xe_frame_layout *layout);
+static int xe_outputs_light(struct xe_outputs *outputs, struct xe_output *output, uint32_t mode_index);
+static int xe_outputs_show(struct xe_outputs *outputs, struct xe_output *output, struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t flags);
+static void xe_outputs_way(struct xe_outputs *outputs, struct xe_output *output, unsigned way, const char *why);
 static int xe_outputs_light_dp(struct xe_outputs *outputs, struct xe_output *output);
 static int xe_outputs_light_tmds(struct xe_outputs *outputs, struct xe_output *output);
 static int xe_outputs_phy_on(struct xe_outputs *outputs, struct xe_output *output, unsigned signal, uint32_t clock_khz, unsigned lanes);
@@ -202,6 +215,7 @@ drv_xe_outputs_init(
 	/* The device, its display engine, the locks, the thread's queue, and the first event sequence. */
 	outputs->device = device;
 	outputs->de = de;
+	outputs->direct.device = device;
 	(void)mutex_init(&outputs->lock, LOCK_RANK_DEVICE, "xe outputs");
 	(void)mutex_init(&outputs->publish_lock, LOCK_RANK_DEVICE, "xe outputs publish");
 	spin_init(&outputs->lease_lock, LOCK_RANK_DEVICE, "xe outputs lease");
@@ -896,7 +910,6 @@ drv_xe_outputs_present(
 	struct xe_outputs *outputs;
 	struct xe_output *output;
 	struct xe_frame_layout layout;
-	uint32_t surface;
 	uint32_t index;
 	uint32_t old_index;
 	int error;
@@ -956,8 +969,8 @@ drv_xe_outputs_present(
 		mutex_unlock(&outputs->lock);
 		return EBUSY;
 	} else if (outputs->lit != output) {
-		/* The first frame lights the output; a failure limits it. */
-		error = xe_outputs_light(outputs, output, index, frame, &layout);
+		/* The first frame lights the output on a black buffer; a failure limits it. */
+		error = xe_outputs_light(outputs, output, index);
 		if (error != 0) {
 			output->limited = 1U;
 			mutex_unlock(&outputs->lock);
@@ -972,35 +985,21 @@ drv_xe_outputs_present(
 		    request->height,
 		    request->refresh_millihz);
 		xe_outputs_off(outputs);
-		error = xe_outputs_light(outputs, output, index, frame, &layout);
+		error = xe_outputs_light(outputs, output, index);
 		if (error != 0) {
-			error = xe_outputs_light(outputs, output, old_index, frame, &layout);
+			error = xe_outputs_light(outputs, output, old_index);
 			if (error != 0)
 				output->limited = 1U;
 			mutex_unlock(&outputs->lock);
 			return EIO;
 		}
-	} else {
-		/* The buffer the plane does not show, once the flip before has latched. */
-		error = xe_outputs_wait_latch(outputs, output, XE_OUTPUTS_LATCH_MS);
-		if (error != 0) {
-			mutex_unlock(&outputs->lock);
-			kern_logf("xe: outputs: display %u: XXX the flip before did not latch in %u ms\n",
-			    output->display_id,
-			    XE_OUTPUTS_LATCH_MS);
-			return EIO;
-		}
+	}
 
-		/* The frame into the back buffer, and the flip to it armed in the frame's byte order. */
-		xe_outputs_copy(outputs, outputs->back, frame, &layout);
-		surface = (uint32_t)outputs->buffers[outputs->back].ggtt_address;
-		outputs->rgbx = 0;
-		if (layout.format == GPU_PIXEL_RGBA8888)
-			outputs->rgbx = 1;
-		drv_xe_pipe_flip(outputs->de, surface, outputs->rgbx);
-		outputs->armed_surface = surface & XE_DE_PLANE_SURFACE_MASK;
-		outputs->armed_latched = 0U;
-		outputs->back ^= 1U;
+	/* The frame on the plane: where it lies when it can be, else copied. */
+	error = xe_outputs_show(outputs, output, frame, &layout, request->flags);
+	if (error != 0) {
+		mutex_unlock(&outputs->lock);
+		return error;
 	}
 
 	/* The frame is armed: the sequence advances. */
@@ -1199,8 +1198,9 @@ drv_xe_outputs_refresh(
 }
 
 /*
- * Answers the scanout constraints of an external output: copied frames
- * only, BGRA or RGBA, rows and starts on 128 bytes, any placement.
+ * Answers the scanout constraints of an external output: shared frames
+ * the plane scans out where they lie, or copied ones; BGRA or RGBA; rows
+ * on 128 bytes, a shared frame starting on a page; any placement.
  */
 int
 drv_xe_outputs_constraints(
@@ -1230,11 +1230,11 @@ drv_xe_outputs_constraints(
 	if (request->generation != generation)
 		return ESTALE;
 
-	/* Copies only: the CPU reads a frame anywhere in the session's memory. */
-	request->flags = GPU_SCANOUT_COPY;
+	/* A shared frame is flipped to where it lies, starting on a page; any other is copied. */
+	request->flags = GPU_SCANOUT_SHARED | GPU_SCANOUT_COPY;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->stride_alignment = XE_OUTPUTS_ALIGN;
-	request->offset_alignment = XE_OUTPUTS_ALIGN;
+	request->offset_alignment = XE_OUTPUTS_PAGE_BYTES;
 	request->placement = 0U;
 	request->max_dma_address = 0U;
 
@@ -1319,8 +1319,8 @@ drv_xe_outputs_flags(
 	if (!connected)
 		return flags;
 
-	/* A sink: connected, and a present of another listed mode switches to it. */
-	flags |= GPU_DISPLAY_CONNECTED | GPU_DISPLAY_ATOMIC_MODE_PRESENT;
+	/* A sink: connected, shared frames scanned out where they lie, and a present of another listed mode switches to it. */
+	flags |= GPU_DISPLAY_CONNECTED | GPU_DISPLAY_BLOB | GPU_DISPLAY_ATOMIC_MODE_PRESENT;
 
 	/* Limited while it cannot be lit now. */
 	if (limited)
@@ -1574,19 +1574,17 @@ xe_outputs_probe(
 }
 
 /*
- * Lights an output in a listed mode with a frame: the buffers made and
- * the frame copied into the first, then the steps every output takes and
- * those of its signal.  The caller holds the mutex and no output is lit.
- * Returns 0 with the output lit, or the failing step's error with
- * everything done undone.
+ * Lights an output in a listed mode: the buffers made (black), then the
+ * steps every output takes and those of its signal, the plane on the
+ * first buffer.  The caller holds the mutex and no output is lit; it
+ * shows the frame next.  Returns 0 with the output lit, or the failing
+ * step's error with everything done undone.
  */
 static int
 xe_outputs_light(
 	struct xe_outputs *outputs,
 	struct xe_output *output,
-	uint32_t mode_index,
-	const struct xe_user_object *frame,
-	const struct xe_frame_layout *layout)
+	uint32_t mode_index)
 {
 	struct xe_connector *connector;
 	struct xe_pmdemand demand;
@@ -1614,15 +1612,12 @@ xe_outputs_light(
 		lanes = XE_OUTPUTS_TMDS_LANES;
 	}
 
-	/* The buffers, the first holding the frame before the plane reads it, in the frame's byte order. */
+	/* The buffers, black until a frame is copied into one (the plane starts on the first). */
 	outputs->rgbx = 0;
-	if (layout->format == GPU_PIXEL_RGBA8888)
-		outputs->rgbx = 1;
 	error = xe_outputs_frames(outputs);
 	if (error != 0)
 		goto fail;
 	outputs->steps |= XE_LIT_FRAMES;
-	xe_outputs_copy(outputs, 0U, frame, layout);
 
 	/* The DC states stay off while the output is lit. */
 	drv_xe_de_dc_off_get(outputs->de);
@@ -1947,9 +1942,116 @@ xe_outputs_phy_on(
 }
 
 /*
- * Points pipe B's plane at the first buffer, which holds the first frame,
- * with its watermarks for the mode.  The first buffer is the armed one,
- * and the second is the next to be written.
+ * Shows a frame on the lit output once the flip before has latched (so
+ * the buffer or the shared frame it left is no longer read).  A shared
+ * frame the plane reads where it lies (linear, or Tile4 through a display
+ * page table) is bound and flipped to, and the flip is waited for, so the
+ * frame shown before may be drawn into again when this returns; any
+ * other frame is copied by the CPU into the buffer the plane does not
+ * show and the flip to it is armed.  The caller holds the mutex.
+ * Returns 0, or EIO when a flip does not latch.
+ */
+static int
+xe_outputs_show(
+	struct xe_outputs *outputs,
+	struct xe_output *output,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout,
+	uint32_t flags)
+{
+	const char *refusal;
+	uint32_t surface;
+	uint32_t stride_field;
+	int rgbx;
+	int error;
+
+	/* The plane takes the frame's byte order. */
+	rgbx = 0;
+	if (layout->format == GPU_PIXEL_RGBA8888)
+		rgbx = 1;
+
+	/* The buffer or frame the flip before left is free once that flip has latched. */
+	error = xe_outputs_wait_latch(outputs, output, XE_OUTPUTS_LATCH_MS);
+	if (error != 0) {
+		kern_logf("xe: outputs: display %u: XXX the flip before did not latch in %u ms\n",
+		    output->display_id,
+		    XE_OUTPUTS_LATCH_MS);
+		return EIO;
+	}
+
+	/* A shared frame the plane reads where it lies is scanned out directly. */
+	if ((flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) {
+		error = drv_xe_direct_frame(&outputs->direct,
+					    frame,
+					    layout,
+					    outputs->timing.h_active,
+					    outputs->timing.v_active,
+					    outputs->armed_surface,
+					    &surface,
+					    &refusal);
+		if (error == 0) {
+			/* The flip to it, in its layout, waited for. */
+			stride_field = drv_xe_native_stride_field(layout->stride, layout->tile4);
+			drv_xe_pipe_flip_surface(outputs->de, surface, stride_field, rgbx, layout->tile4);
+			outputs->armed_surface = surface & XE_DE_PLANE_SURFACE_MASK;
+			outputs->armed_latched = 0U;
+			outputs->rgbx = rgbx;
+			xe_outputs_way(outputs, output, 1U, "");
+			error = xe_outputs_wait_latch(outputs, output, XE_OUTPUTS_LATCH_MS);
+			if (error != 0) {
+				kern_logf("xe: outputs: display %u: XXX a direct flip did not latch in %u ms\n",
+				    output->display_id,
+				    XE_OUTPUTS_LATCH_MS);
+				return EIO;
+			}
+
+			/* Succeeded: the frame is on the screen. */
+			return 0;
+		}
+		xe_outputs_way(outputs, output, 2U, refusal);
+	}
+
+	/* Any other frame into the back buffer, and the flip to it armed. */
+	xe_outputs_copy(outputs, outputs->back, frame, layout);
+	surface = (uint32_t)outputs->buffers[outputs->back].ggtt_address;
+	drv_xe_pipe_flip_surface(outputs->de, surface, outputs->buffer_stride / XE_DE_PLANE_LINEAR_UNIT, rgbx, 0);
+	outputs->armed_surface = surface & XE_DE_PLANE_SURFACE_MASK;
+	outputs->armed_latched = 0U;
+	outputs->rgbx = rgbx;
+	outputs->back ^= 1U;
+
+	/* Succeeded: the frame shows from the next vertical blank. */
+	return 0;
+}
+
+/*
+ * Logs which way the frames go when it changes: 1 scanned out where they
+ * lie, 2 copied (with why a shared frame was not).
+ */
+static void
+xe_outputs_way(
+	struct xe_outputs *outputs,
+	struct xe_output *output,
+	unsigned way,
+	const char *why)
+{
+	/* The same way as the frame before says nothing new. */
+	if (outputs->way == way)
+		return;
+	outputs->way = way;
+
+	/* Says the new way. */
+	if (way == 1U) {
+		kern_logf("xe: outputs: display %u: frames are scanned out where they lie\n", output->display_id);
+	} else {
+		kern_logf("xe: outputs: display %u: frames are copied (%s)\n", output->display_id, why);
+	}
+}
+
+/*
+ * Points pipe B's plane at the first buffer, black, with its watermarks
+ * for the mode.  The first buffer is the armed one, and the second is the
+ * next to be written.
  */
 static void
 xe_outputs_plane_on(
@@ -1974,7 +2076,8 @@ xe_outputs_plane_on(
  * InfoFrame off, the sink put to sleep, the DDI buffer off, the clock
  * deselected, the PLL off, the AUX power, pipe B's well, the display
  * buffer's slices, the power demand put back, the Type-C port let go,
- * the DC states let in, the buffers given back.  The caller holds the
+ * the DC states let in, the shared frames and the buffers given back.
+ * The caller holds the
  * mutex.  Nothing when no output is lit.
  *
  * Procedure referenced: Linux 6.18.67
@@ -2032,6 +2135,7 @@ xe_outputs_off(
 		drv_xe_tc_disconnect(&output->tc);
 	if ((steps & XE_LIT_DC_OFF) != 0U)
 		drv_xe_de_dc_off_put(outputs->de);
+	drv_xe_direct_free(&outputs->direct);
 	if ((steps & XE_LIT_FRAMES) != 0U)
 		xe_outputs_frames_free(outputs);
 
@@ -2042,6 +2146,7 @@ xe_outputs_off(
 	outputs->steps = 0U;
 	outputs->armed_surface = 0U;
 	outputs->armed_latched = 0U;
+	outputs->way = 0U;
 }
 
 /*

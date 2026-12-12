@@ -862,6 +862,42 @@ drv_xe_pipe_flip(
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_SURFACE), ggtt_address & XE_DE_PLANE_SURFACE_MASK);
 }
 
+/*
+ * Flips pipe B's first plane to a frame of its own layout: the stride
+ * field (64-byte units for linear rows, tiles for Tile4) and the control
+ * (the frame's byte order and tiling), then the surface, which arms them
+ * for the next vertical blank.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_plane_update_noarm(), icl_plane_update_arm(): PLANE_SURF written
+ * last).
+ */
+void
+drv_xe_pipe_flip_surface(
+	struct xe_de *de,
+	uint32_t ggtt_address,
+	uint32_t stride_field,
+	int rgbx,
+	int tile4)
+{
+	uint32_t clear;
+	uint32_t set;
+
+	/* The frame's tiling and order. */
+	clear = XE_DE_PLANE_RGB_ORDER | XE_DE_PLANE_TILING_MASK;
+	set = XE_DE_PLANE_TILING_LINEAR;
+	if (tile4)
+		set = XE_DE_PLANE_TILING_4;
+	if (rgbx)
+		set |= XE_DE_PLANE_RGB_ORDER;
+
+	/* The stride and the control, then the surface that arms them. */
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_STRIDE), stride_field);
+	(void)drv_xe_de_rmw(de, xe_pipe_b(XE_DE_PLANE_CONTROL), clear, set);
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_SURFACE), ggtt_address & XE_DE_PLANE_SURFACE_MASK);
+}
+
 /* Reports the surface pipe B's first plane scans out now. */
 uint32_t
 drv_xe_pipe_live(

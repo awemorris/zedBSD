@@ -23,6 +23,8 @@
 
 #include <stdint.h>
 
+#include "../xe.h"
+
 struct gpu_display_cursor_image;
 struct gpu_display_present;
 struct xe_bootfb_layout;
@@ -45,6 +47,36 @@ struct xe_user_object;
 #define XE_NATIVE_FRAMEBUFFER		10
 #define XE_NATIVE_SELF_REFRESH		11
 #define XE_NATIVE_STRIDE		12
+
+/* How many frames scanned out where they lie stay bound for one plane. */
+#define XE_DIRECT_SLOTS			4U
+
+/*
+ * One frame a plane scans out where it lies: the pages' owner the slot
+ * holds, the frame's place in it and whether it is in Tile4, the GGTT
+ * address the plane is given (the frame's own range, or a Tile4 frame's
+ * display page table), the table, and when it was last flipped to.
+ */
+struct xe_direct_slot {
+	struct xe_user_object *owner;
+	uint64_t offset;
+	uint32_t stride;
+	int tile4;
+	uint64_t ggtt_address;
+	struct xe_object dpt;
+	uint64_t used;
+};
+
+/*
+ * The frames one plane scans out where they lie (the panel's, or pipe
+ * B's for an external output), and the clock of their uses.  Kept by
+ * the plane's owner and used under its lock.
+ */
+struct xe_direct {
+	struct xe_device *device;
+	struct xe_direct_slot slots[XE_DIRECT_SLOTS];
+	uint64_t use_clock;
+};
 
 /*
  * The registers of the firmware's pipe and plane, as read before the
@@ -179,6 +211,29 @@ drv_xe_native_cursor_move(
 int
 drv_xe_native_cursor_hide(
 	struct xe_device *device);
+
+/*
+ * Finds or makes the binding of a shared frame a plane of the given
+ * extent reads where it lies (linear, or Tile4 through a display page
+ * table), keeping the one the plane shows (armed_surface).  Returns 0
+ * with the surface's GGTT address, or the reason the frame is copied
+ * instead, with a phrase for the log in *refusal.
+ */
+int
+drv_xe_direct_frame(
+	struct xe_direct *direct,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout,
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint32_t armed_surface,
+	uint32_t *surface,
+	const char **refusal);
+
+/* Frees every direct frame of a plane that reads none of them any more. */
+void
+drv_xe_direct_free(
+	struct xe_direct *direct);
 
 /* Gives the display back to the firmware's framebuffer and frees everything; nothing may use it any more. */
 void

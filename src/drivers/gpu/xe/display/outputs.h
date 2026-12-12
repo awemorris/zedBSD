@@ -22,9 +22,11 @@
  * an unplug or the device's stop turn it dark again.  One external
  * output is lit at a time: while one is claimed, the others are limited.
  *
- * Each frame is copied by the CPU into the one of two buffers the plane
- * does not show and the plane is flipped to it at the next vertical
- * blank.  A frame of another listed mode changes the mode first.
+ * A shared frame the plane can read where it lies is flipped to directly
+ * (linear, or Tile4 through a display page table), as on the panel; any
+ * other frame is copied by the CPU into the one of two buffers the plane
+ * does not show.  Either flip takes effect at the next vertical blank.  A
+ * frame of another listed mode changes the mode first.
  */
 
 #ifndef DRIVERS_GPU_XE_DISPLAY_OUTPUTS_H
@@ -37,6 +39,7 @@
 #include "aux.h"
 #include "cx0.h"
 #include "dp.h"
+#include "native.h"
 #include "pipe.h"
 #include "ports.h"
 #include "tc.h"
@@ -215,6 +218,10 @@ struct xe_outputs {
 	uint32_t armed_surface;
 	unsigned armed_latched;
 
+	/* The shared frames pipe B's plane scans out where they lie, and the way the last frame went (1 direct, 2 copied). */
+	struct xe_direct direct;
+	unsigned way;
+
 	/* Pipe B's refresh boundaries counted to 64 bits, and the frame counter last read. */
 	uint64_t refresh_count;
 	uint32_t frame_last;
@@ -323,7 +330,8 @@ drv_xe_outputs_release(
 
 /*
  * Shows a frame on the leased external output: its first frame lights
- * it, a frame of another listed mode changes the mode, every frame is
+ * it, a frame of another listed mode changes the mode; a shared frame is
+ * flipped to where it lies when the plane can read it there, any other is
  * copied and flipped to.  Returns 0 with the sequence once the flip is
  * armed, EINVAL, ESTALE, ENXIO without a sink, EBUSY while another
  * output is still lit, or EIO when the output cannot be lit or a flip
@@ -356,7 +364,7 @@ drv_xe_outputs_refresh(
 	struct xe_device *device,
 	struct gpu_display_refresh *request);
 
-/* Answers the scanout constraints of an external output: copies only.  Returns 0, ENOENT or ESTALE. */
+/* Answers the scanout constraints of an external output: shared or copied frames.  Returns 0, ENOENT or ESTALE. */
 int
 drv_xe_outputs_constraints(
 	struct xe_device *device,
@@ -390,8 +398,8 @@ drv_xe_outputs_demand(
 	struct xe_pmdemand *demand);
 
 /*
- * Reports an external output's flags (GPU_DISPLAY_*): connected, FIFO
- * and mode-changing presents; limited, active and counting refresh
+ * Reports an external output's flags (GPU_DISPLAY_*): connected, FIFO,
+ * shared frames and mode-changing presents; limited, active and counting refresh
  * boundaries as the facts say.
  */
 uint32_t
