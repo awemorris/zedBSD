@@ -71,12 +71,16 @@ static void case_init(struct text_case *test, const char *source);
 static int run_case(const struct text_case *test, char *result, size_t size, unsigned long *errors);
 static void expect_output(const struct text_case *test, const char *expected);
 static void tree_path(char *out, size_t size, const char *relative);
+static void tree_make_dir(const char *relative);
 static void tree_write(const char *relative, const char *contents);
 static void tree_setup(void);
 static int run_cpp(const char *arguments);
 static int run_cpp_environment(const char *environment, const char *arguments);
 static void read_text_file(const char *relative, char *result, size_t size);
 static void check_blank_gap(unsigned gap);
+static void check_stopped_run(void);
+static void expect_program(const char *environment, const char *arguments, int expected_status, const char *output_name, const char *expected_text);
+static void check_ignored_epoch(const char *environment, const char *output_name);
 static void check_program_basics(void);
 static void check_program_options(void);
 static void check_program_assembler(void);
@@ -231,6 +235,23 @@ tree_path(
 }
 
 /*
+ * Makes a directory of the tree; one left by an earlier run is as good.
+ */
+static void
+tree_make_dir(
+	const char *relative)
+{
+	char path[PATH_MAX_TEST];
+	int status;
+
+	/* Makes the directory, and accepts that it exists already. */
+	tree_path(path, sizeof(path), relative);
+	status = mkdir(path, 0777);
+	if (status != 0)
+		CHECK(errno == EEXIST);
+}
+
+/*
  * Writes a file of the tree with the given contents.
  */
 static void
@@ -253,6 +274,7 @@ tree_write(
 static void
 tree_setup(void)
 {
+	char standard_text[PATH_MAX_TEST + 64];
 	const char *temporary;
 	size_t length;
 	int status;
@@ -273,6 +295,8 @@ tree_setup(void)
 	tree_write("a.h", "int h;\n");
 	tree_write("b.h", "#include \"a.h\"\nint b;\n");
 	tree_write("lead.h", "\n\nint lead;\n");
+	tree_write("rec.h", "#ifndef R\n#define R\nx\n#include \"rec.h\"\ny\n#else\nz\n#endif\n");
+	tree_write("self.h", "x\n#include \"self.h\"\n");
 
 	/* The inputs of the cpp program tests. */
 	tree_write("in.c", "int x;\n#define A 5\nA\n");
@@ -281,6 +305,13 @@ tree_setup(void)
 	tree_write("in_include.c", "#include <a.h>\n");
 	tree_write("in_date.c", "__DATE__ __TIME__\n");
 	tree_write("in_std.c", "__STDC__\n");
+	tree_write("-dash.c", "int d;\n");
+	tree_make_dir("inc1");
+	tree_make_dir("inc2");
+	sprintf(standard_text, "#include <../../%s/a.h>\n", tree_root + 1);
+	tree_write("in_standard.c", standard_text);
+	tree_write("inc1/a.h", "int inc1;\n");
+	tree_write("inc2/a.h", "int inc2;\n");
 	tree_write("in_asm.S", "# a comment\n.globl start\nmovq %rsp, %r12\n");
 	tree_write("in_asm_lower.s", "# a comment\n.globl start\n");
 }
@@ -374,6 +405,7 @@ test_line_markers(void)
 	char root_a[PATH_MAX_TEST];
 	char root_b[PATH_MAX_TEST];
 	char root_lead[PATH_MAX_TEST];
+	char root_rec[PATH_MAX_TEST];
 
 	tree_path(root_a, sizeof(root_a), "a.h");
 	tree_path(root_b, sizeof(root_b), "b.h");
@@ -397,6 +429,13 @@ test_line_markers(void)
 	sprintf(expected, "# 1 \"main.c\"\nint x;\n# 3 \"%s\" 1\nint lead;\n", root_lead);
 	expect_output(&test, expected);
 
+	/* A header that includes itself once: the inner copy is the same file one level deeper, so it gets a marker with the flag 1, and the return the flag 2. */
+	tree_path(root_rec, sizeof(root_rec), "rec.h");
+	case_init(&test, "#include \"rec.h\"\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 1 \"main.c\"\n# 3 \"%s\" 1\nx\n# 7 \"%s\" 1\nz\n# 5 \"%s\" 2\ny\n", root_rec, root_rec, root_rec);
+	expect_output(&test, expected);
+
 	/* A #line directive changes the name and the number with no flag. */
 	case_init(&test, "a\n#line 100 \"x.c\"\nb\n");
 	expect_output(&test, "# 1 \"main.c\"\na\n# 100 \"x.c\"\nb\n");
@@ -405,6 +444,49 @@ test_line_markers(void)
 	case_init(&test, "a\n");
 	test.name = "d\\x\"y.c";
 	expect_output(&test, "# 1 \"d\\\\x\\\"y.c\"\na\n");
+
+	/* A run that the include depth limit stops. */
+	check_stopped_run();
+}
+
+/*
+ * Checks a run that stops with an error: the text read so far is written and the result is -1.
+ *
+ * A header that includes itself without end is read 200 levels deep; the
+ * 201st include is the error that stops the run.
+ */
+static void
+check_stopped_run(void)
+{
+	struct text_case test;
+	char result[OUTPUT_MAX];
+	unsigned long errors;
+	size_t length;
+	size_t count;
+	size_t index;
+	int status;
+
+	/* Runs the text without markers, so that each header's token is one short line. */
+	case_init(&test, "#include \"self.h\"\n");
+	test.include_dir = tree_root;
+	test.line_markers = 0;
+	status = run_case(&test, result, sizeof(result), &errors);
+
+	/* The run was stopped, with one error, and what had been read is written whole. */
+	CHECK_I64(status, -1);
+	CHECK_U64(errors, 1);
+	length = strlen(result);
+	CHECK(length > 0);
+	if (length > 0)
+		CHECK(result[length - 1] == '\n');
+
+	/* The output is the 200 levels' x, one on each line. */
+	count = 0;
+	for (index = 0; index < length; index++) {
+		if (result[index] == 'x')
+			count++;
+	}
+	CHECK_U64(count, 200);
 }
 
 /*
@@ -512,6 +594,7 @@ test_separator(void)
 	static const char *const number[] = { "-DA=1e" };
 	static const char *const call[] = { "-DI(x)=x" };
 	static const char *const identity[] = { "-DJ(a)=a" };
+	static const char *const constants[] = { "-DS=\"a\"", "-DC='c'" };
 
 	/* A + next to a + from a macro would read back as ++. */
 	case_init(&test, "p+\n");
@@ -567,6 +650,20 @@ test_separator(void)
 	test.line_markers = 0;
 	expect_output(&test, "x=y+1;f(a,b)[2]->c.d\n");
 
+	/* Two tokens that read back as two, but split differently, are kept apart: + then += would read as ++ then =. */
+	case_init(&test, "p+=\n");
+	test.options = plus;
+	test.option_count = 1;
+	test.line_markers = 0;
+	expect_output(&test, "+ +=\n");
+
+	/* A string or character constant is complete: the next token is written right after it. */
+	case_init(&test, "S\"b\" C'd'\n");
+	test.options = constants;
+	test.option_count = 2;
+	test.line_markers = 0;
+	expect_output(&test, "\"a\"\"b\" 'c''d'\n");
+
 	/* Each run of white space becomes one space, and a line's indentation is dropped. */
 	case_init(&test, "   a   +   b  /* c */  d\n");
 	test.line_markers = 0;
@@ -586,6 +683,7 @@ test_pragma_passthrough(void)
 	struct pp_token token;
 	struct zc_buf joined;
 	static const char *const function[] = { "-Df(a)=a" };
+	static const char *const empty_macro[] = { "-DE=" };
 	static const char text[] = "#pragma foo bar\nint x;\n";
 	FILE *stream;
 	unsigned guard;
@@ -608,6 +706,13 @@ test_pragma_passthrough(void)
 	test.options = function;
 	test.option_count = 1;
 	expect_output(&test, "# 1 \"main.c\"\nf\n#pragma x\ny\n");
+
+	/* In assembler text a token after a pragma line stays off that line even if a macro that expanded to nothing took its line's mark. */
+	case_init(&test, "#pragma x\nE y\n");
+	test.options = empty_macro;
+	test.option_count = 1;
+	test.assembler = 1;
+	expect_output(&test, "# 1 \"main.c\"\n#pragma x\ny\n");
 
 	/* #pragma once is understood by the preprocessor and still copied into the output. */
 	case_init(&test, "#pragma once\nint x;\n");
@@ -722,6 +827,40 @@ test_assembler_output(void)
 }
 
 /*
+ * Runs the cpp program and checks its exit status and the text it wrote.
+ *
+ * output_name names the file the arguments make the program write (in the
+ * tree); it is first filled with a marker text, so that a file left by an
+ * earlier run cannot pass for this run's output.  expected_text NULL skips
+ * the comparison of the text.
+ */
+static void
+expect_program(
+	const char *environment,
+	const char *arguments,
+	int expected_status,
+	const char *output_name,
+	const char *expected_text)
+{
+	char result[OUTPUT_MAX];
+	int status;
+
+	/* Replaces any output of an earlier run with a text no run writes. */
+	if (output_name != NULL)
+		tree_write(output_name, "<not written>\n");
+
+	/* Runs the program, and checks how it exited. */
+	status = run_cpp_environment(environment, arguments);
+	CHECK_I64(status, expected_status);
+
+	/* Checks the text it wrote, when the test knows it. */
+	if (output_name != NULL && expected_text != NULL) {
+		read_text_file(output_name, result, sizeof(result));
+		CHECK_STR(result, expected_text);
+	}
+}
+
+/*
  * Checks the cpp program's output files, standard input and output, and the -P switch.
  */
 static void
@@ -731,132 +870,102 @@ check_program_basics(void)
 	int status;
 
 	/* A file to a file: the line numbers of the source are kept by one blank line, and markers are written. */
-	status = run_cpp("in.c out.i");
-	CHECK_I64(status, 0);
-	read_text_file("out.i", result, sizeof(result));
-	CHECK_STR(result, "# 1 \"in.c\"\nint x;\n\n5\n");
+	expect_program("", "in.c out.i", 0, "out.i", "# 1 \"in.c\"\nint x;\n\n5\n");
 
 	/* -P leaves the marker out. */
-	status = run_cpp("-P in.c out_p.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_p.i", result, sizeof(result));
-	CHECK_STR(result, "int x;\n\n5\n");
+	expect_program("", "-P in.c out_p.i", 0, "out_p.i", "int x;\n\n5\n");
 
 	/* No operands: the standard input to the standard output. */
-	status = run_cpp("-P < in.c > out_stdio.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_stdio.i", result, sizeof(result));
-	CHECK_STR(result, "int x;\n\n5\n");
+	expect_program("", "-P < in.c > out_stdio.i", 0, "out_stdio.i", "int x;\n\n5\n");
 
 	/* "-" names the standard input and the standard output as operands. */
-	status = run_cpp("-P - - < in.c > out_dash.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_dash.i", result, sizeof(result));
-	CHECK_STR(result, "int x;\n\n5\n");
+	expect_program("", "-P - - < in.c > out_dash.i", 0, "out_dash.i", "int x;\n\n5\n");
 
-	/* The marker of standard input names it "<stdin>" or whatever the run calls it: the text after it is the same. */
-	status = run_cpp("< in.c > out_marker.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_marker.i", result, sizeof(result));
-	CHECK(strstr(result, "int x;\n\n5\n") != NULL);
+	/* The marker of the standard input names it "<stdin>". */
+	expect_program("", "< in.c > out_marker.i", 0, "out_marker.i", "# 1 \"<stdin>\"\nint x;\n\n5\n");
 
 	/* An error in the input: the output is still written, and the status is 1. */
-	status = run_cpp("-P in_error.c out_error.i");
-	CHECK_I64(status, 1);
-	read_text_file("out_error.i", result, sizeof(result));
-	CHECK_STR(result, "int z;\n");
+	expect_program("", "-P in_error.c out_error.i", 1, "out_error.i", "int z;\n");
 
-	/* A file that cannot be read: status 1. */
-	status = run_cpp("-P nonexistent.c out_none.i");
-	CHECK_I64(status, 1);
+	/* A file that cannot be read: status 1, and no output file is written. */
+	expect_program("", "-P nonexistent.c out_none.i", 1, "out_none.i", "<not written>\n");
+
+	/* The output goes to the file named, and the input is not changed. */
+	status = run_cpp("-P in.c out_again.i");
+	CHECK_I64(status, 0);
+	read_text_file("in.c", result, sizeof(result));
+	CHECK_STR(result, "int x;\n#define A 5\nA\n");
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
 {
-	char result[OUTPUT_MAX];
-	int status;
+	/* -D with the name and value in one word or two; the target's own macro is defined. */
+	expect_program("", "-P -target x86_64 -D X=3 in_define.c out_d1.i", 0, "out_d1.i", "3 1 __aarch64__\n");
+	expect_program("", "-P -target arm64 -DX=4 in_define.c out_d2.i", 0, "out_d2.i", "4 __x86_64__ 1\n");
+	expect_program("", "-P --target=arm64 -DX=4 in_define.c out_d5.i", 0, "out_d5.i", "4 __x86_64__ 1\n");
+	expect_program("", "-P --target arm64 -DX=4 in_define.c out_d6.i", 0, "out_d6.i", "4 __x86_64__ 1\n");
 
-	/* -D with the name and value in one word or two; the host target's macro is defined. */
-	status = run_cpp("-P -target x86_64 -D X=3 in_define.c out_d1.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_d1.i", result, sizeof(result));
-	CHECK_STR(result, "3 1 __aarch64__\n");
+	/* -U wins over -D whichever comes first. */
+	expect_program("", "-P -target x86_64 -D X=3 -U X in_define.c out_d3.i", 0, "out_d3.i", "X 1 __aarch64__\n");
+	expect_program("", "-P -target x86_64 -U X -D X=3 in_define.c out_d4.i", 0, "out_d4.i", "X 1 __aarch64__\n");
 
-	status = run_cpp("-P -target arm64 -DX=4 in_define.c out_d2.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_d2.i", result, sizeof(result));
-	CHECK_STR(result, "4 __x86_64__ 1\n");
+	/* -I with its argument in the same word or the next, and without the standard directory. */
+	expect_program("", "-P -nostdinc -I . in_include.c out_i1.i", 0, "out_i1.i", "int h;\n");
+	expect_program("", "-P -nostdinc -I. in_include.c out_i2.i", 0, "out_i2.i", "int h;\n");
 
-	/* -U after -D wins, as does -U before -D (the -U names are applied last). */
-	status = run_cpp("-P -target x86_64 -D X=3 -U X in_define.c out_d3.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_d3.i", result, sizeof(result));
-	CHECK_STR(result, "X 1 __aarch64__\n");
+	/* Without -I and with -nostdinc the header is not found: an error, status 1. */
+	expect_program("", "-P -nostdinc in_include.c out_i3.i", 1, NULL, NULL);
 
-	status = run_cpp("-P -target x86_64 -U X -D X=3 in_define.c out_d4.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_d4.i", result, sizeof(result));
-	CHECK_STR(result, "X 1 __aarch64__\n");
+	/* -isystem is a search directory too, searched after the -I directories whatever the order of the options. */
+	expect_program("", "-P -nostdinc -isystem . in_include.c out_i4.i", 0, "out_i4.i", "int h;\n");
+	expect_program("", "-P -nostdinc -isystem inc1 -I inc2 in_include.c out_i5.i", 0, "out_i5.i", "int inc2;\n");
 
-	/* -I and -nostdinc: the header is found through -I, and not at all without it. */
-	status = run_cpp("-P -nostdinc -I . in_include.c out_i1.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_i1.i", result, sizeof(result));
-	CHECK_STR(result, "int h;\n");
-
-	status = run_cpp("-P -nostdinc -I. in_include.c out_i2.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_i2.i", result, sizeof(result));
-	CHECK_STR(result, "int h;\n");
-
-	status = run_cpp("-P -nostdinc in_include.c out_i3.i");
-	CHECK_I64(status, 1);
-
-	/* -isystem is a search directory too. */
-	status = run_cpp("-P -nostdinc -isystem . in_include.c out_i4.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_i4.i", result, sizeof(result));
-	CHECK_STR(result, "int h;\n");
+	/* The standard directory (/usr/include) is searched unless -nostdinc says not to. */
+	expect_program("", "-P in_standard.c out_n1.i", 0, "out_n1.i", "int h;\n");
+	expect_program("", "-P -nostdinc in_standard.c out_n2.i", 1, NULL, NULL);
 
 	/* -std=c89 and its names are accepted; __STDC__ is 1. */
-	status = run_cpp("-P -std=c89 in_std.c out_s1.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_s1.i", result, sizeof(result));
-	CHECK_STR(result, "1\n");
-
-	status = run_cpp("-P -std=iso9899:1990 in_std.c out_s2.i");
-	CHECK_I64(status, 0);
+	expect_program("", "-P -std=c89 in_std.c out_s1.i", 0, "out_s1.i", "1\n");
+	expect_program("", "-P -std=iso9899:1990 in_std.c out_s2.i", 0, "out_s2.i", "1\n");
+	expect_program("", "-P -std=ansi in_std.c out_s3.i", 0, "out_s3.i", "1\n");
 
 	/* SOURCE_DATE_EPOCH gives the translation time in UTC: 0 is the first second of 1970, a year of days later is 1971. */
-	status = run_cpp_environment("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_e1.i", result, sizeof(result));
-	CHECK_STR(result, "\"Jan  1 1970\" \"00:00:00\"\n");
+	expect_program("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i", 0, "out_e1.i", "\"Jan  1 1970\" \"00:00:00\"\n");
+	expect_program("SOURCE_DATE_EPOCH=31536000", "-P in_date.c out_e2.i", 0, "out_e2.i", "\"Jan  1 1971\" \"00:00:00\"\n");
 
-	status = run_cpp_environment("SOURCE_DATE_EPOCH=31536000", "-P in_date.c out_e2.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_e2.i", result, sizeof(result));
-	CHECK_STR(result, "\"Jan  1 1971\" \"00:00:00\"\n");
+	/* A value that is not a count of seconds is ignored with a warning: the run succeeds and the date is the clock's. */
+	check_ignored_epoch("SOURCE_DATE_EPOCH=abc", "out_e3.i");
+	check_ignored_epoch("SOURCE_DATE_EPOCH=99999999999999999999999", "out_e4.i");
+	check_ignored_epoch("SOURCE_DATE_EPOCH=", "out_e5.i");
+	check_ignored_epoch("SOURCE_DATE_EPOCH=12x", "out_e6.i");
+}
 
-	/* A value that is not a count of seconds is ignored with a warning: the run succeeds and the date is not the epoch's. */
-	status = run_cpp_environment("SOURCE_DATE_EPOCH=abc", "-P in_date.c out_e3.i");
+/*
+ * Checks that an unusable SOURCE_DATE_EPOCH is ignored: the run succeeds and the date is not the epoch's.
+ */
+static void
+check_ignored_epoch(
+	const char *environment,
+	const char *output_name)
+{
+	char result[OUTPUT_MAX];
+	char arguments[PATH_MAX_TEST];
+	int status;
+
+	/* Runs the program with the bad value and a fresh output file. */
+	tree_write(output_name, "<not written>\n");
+	sprintf(arguments, "-P in_date.c %s", output_name);
+	status = run_cpp_environment(environment, arguments);
 	CHECK_I64(status, 0);
-	read_text_file("out_e3.i", result, sizeof(result));
+
+	/* The text is a date and a time of the clock (not the first of 1970, which a value of 0 or a parse of "12" could give). */
+	read_text_file(output_name, result, sizeof(result));
 	CHECK(strstr(result, "1970") == NULL);
-
-	status = run_cpp_environment("SOURCE_DATE_EPOCH=99999999999999999999999", "-P in_date.c out_e4.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_e4.i", result, sizeof(result));
-	CHECK(strstr(result, "1970") == NULL);
-
-	status = run_cpp_environment("SOURCE_DATE_EPOCH=", "-P in_date.c out_e5.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_e5.i", result, sizeof(result));
-	CHECK(strstr(result, "1970") == NULL);
+	CHECK(strstr(result, "<not written>") == NULL);
 }
 
 /*
@@ -865,77 +974,55 @@ check_program_options(void)
 static void
 check_program_assembler(void)
 {
-	char result[OUTPUT_MAX];
-	int status;
-
 	/* -x assembler-with-cpp drops the comment line. */
-	status = run_cpp("-P -x assembler-with-cpp in_asm.S out_a1.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_a1.i", result, sizeof(result));
-	CHECK_STR(result, ".globl start\nmovq %rsp, %r12\n");
+	expect_program("", "-P -x assembler-with-cpp in_asm.S out_a1.i", 0, "out_a1.i", ".globl start\nmovq %rsp, %r12\n");
 
 	/* The suffix .S alone chooses the assembler mode. */
-	status = run_cpp("-P in_asm.S out_a2.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_a2.i", result, sizeof(result));
-	CHECK_STR(result, ".globl start\nmovq %rsp, %r12\n");
+	expect_program("", "-P in_asm.S out_a2.i", 0, "out_a2.i", ".globl start\nmovq %rsp, %r12\n");
 
-	/* The lower-case .s does not: the number sign line is an unknown directive, an error. */
-	status = run_cpp("-P in_asm_lower.s out_a3.i");
-	CHECK_I64(status, 1);
+	/* The lower-case .s does not: the number sign line is an unknown directive, an error (the text is still written). */
+	expect_program("", "-P in_asm_lower.s out_a3.i", 1, "out_a3.i", ".globl start\n");
 
 	/* -x c turns the assembler mode off for a .S file, so its comment line is an error. */
-	status = run_cpp("-P -x c in_asm.S out_a4.i");
-	CHECK_I64(status, 1);
+	expect_program("", "-P -x c in_asm.S out_a4.i", 1, "out_a4.i", NULL);
 
 	/* -x assembler-with-cpp turns it on for a .s file. */
-	status = run_cpp("-P -x assembler-with-cpp in_asm_lower.s out_a5.i");
-	CHECK_I64(status, 0);
-	read_text_file("out_a5.i", result, sizeof(result));
-	CHECK_STR(result, ".globl start\n");
+	expect_program("", "-P -x assembler-with-cpp in_asm_lower.s out_a5.i", 0, "out_a5.i", ".globl start\n");
+
+	/* -x none goes back to the suffix. */
+	expect_program("", "-P -x assembler-with-cpp -x none in_asm_lower.s out_a6.i", 1, "out_a6.i", NULL);
 }
 
 /*
- * Checks the cpp program's exit status 2 for each kind of usage error.
+ * Checks the cpp program's exit status 2 for each kind of usage error, and the words that are not errors.
  */
 static void
 check_program_errors(void)
 {
-	int status;
-
 	/* An option the program does not have. */
-	status = run_cpp("-bogus in.c out_u.i");
-	CHECK_I64(status, 2);
+	expect_program("", "-bogus in.c out_u.i", 2, NULL, NULL);
 
 	/* Three operands. */
-	status = run_cpp("in.c out_u.i extra");
-	CHECK_I64(status, 2);
+	expect_program("", "in.c out_u.i extra", 2, NULL, NULL);
 
 	/* An option that needs an argument and has none. */
-	status = run_cpp("in.c -I");
-	CHECK_I64(status, 2);
+	expect_program("", "in.c -I", 2, NULL, NULL);
+	expect_program("", "in.c -x", 2, NULL, NULL);
+	expect_program("", "in.c -target", 2, NULL, NULL);
 
 	/* A target the tools do not have. */
-	status = run_cpp("-target nosuch in.c out_u.i");
-	CHECK_I64(status, 2);
+	expect_program("", "-target nosuch in.c out_u.i", 2, NULL, NULL);
 
 	/* The standards the preprocessor cannot follow yet, and one that does not exist. */
-	status = run_cpp("-std=c99 in.c out_u.i");
-	CHECK_I64(status, 2);
-
-	status = run_cpp("-std=c17 in.c out_u.i");
-	CHECK_I64(status, 2);
-
-	status = run_cpp("-std=gnu89 in.c out_u.i");
-	CHECK_I64(status, 2);
+	expect_program("", "-std=c99 in.c out_u.i", 2, NULL, NULL);
+	expect_program("", "-std=c17 in.c out_u.i", 2, NULL, NULL);
+	expect_program("", "-std=gnu89 in.c out_u.i", 2, NULL, NULL);
 
 	/* A language the program does not know. */
-	status = run_cpp("-x c++ in.c out_u.i");
-	CHECK_I64(status, 2);
+	expect_program("", "-x c++ in.c out_u.i", 2, NULL, NULL);
 
 	/* "--" ends the options: the word after it is an operand even if it starts with a minus. */
-	status = run_cpp("-P -- in.c out_u.i");
-	CHECK_I64(status, 0);
+	expect_program("", "-P -- -dash.c out_dd.i", 0, "out_dd.i", "int d;\n");
 }
 
 /*
