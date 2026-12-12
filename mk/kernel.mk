@@ -82,6 +82,7 @@ KERN_SOURCES := \
 	src/kern/user-probe.c \
 	src/kern/syscall.c \
 	src/kern/uaccess.c \
+	src/kern/sha256.c \
 	src/kern/tmpfs.c \
 	src/kern/tmpfs-pages.c \
 	src/kern/test-checkpoint.c \
@@ -429,6 +430,37 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx-ring.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx.c
 KERN_MANPAGES += intel-wifi
+endif
+
+# [MediaTek MT792x PCIe Wi-Fi driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_PCI_MT792X)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_MT792X=1
+KERN_SOURCES += \
+	src/drivers/wifi/mt792x/mt792x-caps.c \
+	src/drivers/wifi/mt792x/mt792x-cmdbss.c \
+	src/drivers/wifi/mt792x/mt792x-cmdfw.c \
+	src/drivers/wifi/mt792x/mt792x-cmdscan.c \
+	src/drivers/wifi/mt792x/mt792x-devices.c \
+	src/drivers/wifi/mt792x/mt792x-dma.c \
+	src/drivers/wifi/mt792x/mt792x-frame.c \
+	src/drivers/wifi/mt792x/mt792x-fwfile.c \
+	src/drivers/wifi/mt792x/mt792x-fwimage.c \
+	src/drivers/wifi/mt792x/mt792x-fwload.c \
+	src/drivers/wifi/mt792x/mt792x-mcu.c \
+	src/drivers/wifi/mt792x/mt792x-mcuq.c \
+	src/drivers/wifi/mt792x/mt792x-mmio.c \
+	src/drivers/wifi/mt792x/mt792x-pci.c \
+	src/drivers/wifi/mt792x/mt792x-radio.c \
+	src/drivers/wifi/mt792x/mt792x-recover.c \
+	src/drivers/wifi/mt792x/mt792x-regd.c \
+	src/drivers/wifi/mt792x/mt792x-remap.c \
+	src/drivers/wifi/mt792x/mt792x-report.c \
+	src/drivers/wifi/mt792x/mt792x-ring.c \
+	src/drivers/wifi/mt792x/mt792x-rxd.c \
+	src/drivers/wifi/mt792x/mt792x-token.c \
+	src/drivers/wifi/mt792x/mt792x-txd.c \
+	src/drivers/wifi/mt792x/mt792x-txrx.c
+KERN_MANPAGES += mt792x
 endif
 
 # [Realtek RTL8822BU USB WiFi driver]
