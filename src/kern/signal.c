@@ -88,6 +88,8 @@ static void signal_take_process_locked(struct process *process, int signo, struc
 static void signal_discard_locked(struct process *process, sigset_t set, struct signal_timer_completion *completions, unsigned *completion_count);
 static int signal_permitted(const struct process *sender, const struct process *target, int signo);
 static int signal_kill_all_selects(const struct process *sender, const struct process *target);
+static int signal_handler_left(const struct thread *thread, const struct thread_signal_level *level, uintptr_t user_stack_pointer);
+static int signal_on_altstack(const struct thread *thread, uintptr_t stack_pointer);
 
 /*
  * Tests whether a thread has a deliverable signal; the caller holds the
@@ -825,6 +827,70 @@ signal_exec(
 }
 
 /*
+ * Forgets the handler levels of a thread that the program has left by
+ * longjmp() instead of returning.
+ *
+ * POSIX lets a program leave a handler with siglongjmp(), and nothing
+ * then retires the level the handler was entered with.  A level is left
+ * once the user stack pointer has climbed back over the stack the
+ * handler ran on; such levels are dropped from the innermost outward,
+ * in the thread and in the HAL alike, so that they neither fill the
+ * nesting nor keep the alternate stack marked in use.  The thread must
+ * be the current one, inside a system call or trap from user mode.
+ */
+void
+signal_forget_left_handlers(
+	struct thread *thread,
+	uintptr_t user_stack_pointer)
+{
+	struct thread_signal_level *level;
+	unsigned top;
+	int left;
+	int error;
+
+	/* Only the current thread's HAL contexts can be dropped. */
+	if (thread == NULL || thread != curthread)
+		return;
+
+	/* Without a user stack pointer nothing can be judged left. */
+	if (user_stack_pointer == 0)
+		return;
+
+	/* Drops left levels until the innermost one is still running. */
+	while (thread->signal_depth > 0) {
+		top = thread->signal_depth - 1U;
+		level = &thread->signal_levels[top];
+
+		/* Stops at a handler that is still running. */
+		left = signal_handler_left(thread, level, user_stack_pointer);
+		if (!left)
+			break;
+
+		/*
+		 * Drops the context the HAL saved for the level without
+		 * touching the frame.  The HAL and the thread push and pop
+		 * their levels together, so a refusal means they disagree.
+		 */
+		error = hal_task_signal_discard(level->token);
+		if (error != 0)
+			exit1_signal(SIGSEGV);
+
+		/* A level that moved onto the alternate stack gives it up. */
+		if (level->used_altstack && thread->signal_on_altstack_depth != 0)
+			thread->signal_on_altstack_depth--;
+
+		/* Retires the level and exposes the token of the one below. */
+		kern_memset(level, 0, sizeof(*level));
+		thread->signal_depth = top;
+		if (top == 0) {
+			thread->signal_token = 0;
+		} else {
+			thread->signal_token = thread->signal_levels[top - 1U].token;
+		}
+	}
+}
+
+/*
  * Fills the description of a signal that a handler and a debugger both
  * read.  The two see the same account of what happened.
  */
@@ -880,6 +946,7 @@ signal_deliver_on_user_return(
 	unsigned long irq;
 	int signo;
 	unsigned used_altstack;
+	int context_error;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1035,12 +1102,18 @@ retry:
 		exit1_signal(signo);
 	}
 
-	/* Too deep a handler nesting or an unreadable user frame is fatal. */
-	if (thread->signal_depth >= SIGNAL_NEST_MAX)
+	/* Reads the interrupted user context; an unreadable frame is fatal. */
+	context_error = hal_task_get_user_context(&interrupted_pc,
+						  &interrupted_sp,
+						  &interrupted_return);
+	if (context_error != 0)
 		exit1_signal(SIGSEGV);
-	if (hal_task_get_user_context(&interrupted_pc,
-				      &interrupted_sp,
-				      &interrupted_return) != 0)
+
+	/* Forgets the levels of handlers the program has left by longjmp(). */
+	signal_forget_left_handlers(thread, interrupted_sp);
+
+	/* Too deep a handler nesting is fatal. */
+	if (thread->signal_depth >= SIGNAL_NEST_MAX)
 		exit1_signal(SIGSEGV);
 
 	/*
@@ -1824,4 +1897,78 @@ signal_log_fault_context(
 			  (unsigned long long)words[index + 4U], (unsigned long long)words[index + 5U],
 			  (unsigned long long)words[index + 6U], (unsigned long long)words[index + 7U]);
 	}
+}
+
+/*
+ * Tests whether the program has left a handler, judged by where the user
+ * stack pointer is now; the caller asks only about the innermost level.
+ */
+static int
+signal_handler_left(
+	const struct thread *thread,
+	const struct thread_signal_level *level,
+	uintptr_t user_stack_pointer)
+{
+	uintptr_t interrupted;
+	int now_on_altstack;
+	int interrupted_on_altstack;
+
+	/*
+	 * A handler that moved onto the alternate stack runs on it, with
+	 * everything it calls, so it is still running while the stack
+	 * pointer is there.
+	 */
+	now_on_altstack = signal_on_altstack(thread, user_stack_pointer);
+	if (level->used_altstack && now_on_altstack)
+		return 0;
+
+	/* The program has left it once the stack pointer is anywhere else. */
+	if (level->used_altstack)
+		return 1;
+
+	/*
+	 * Any other handler runs below the stack pointer it interrupted, on
+	 * the same stack; on the other stack its frames have been given up.
+	 */
+	interrupted = (uintptr_t)level->saved_ucontext.uc_mcontext.mc_sp;
+	interrupted_on_altstack = signal_on_altstack(thread, interrupted);
+	if (now_on_altstack != interrupted_on_altstack)
+		return 1;
+
+	/* At or above the stack pointer it interrupted, they have been too. */
+	if (user_stack_pointer >= interrupted)
+		return 1;
+
+	/* The handler is still running. */
+	return 0;
+}
+
+/* Tests whether a stack pointer lies on the thread's alternate stack. */
+static int
+signal_on_altstack(
+	const struct thread *thread,
+	uintptr_t stack_pointer)
+{
+	uintptr_t base;
+	uintptr_t top;
+
+	/* A disabled alternate stack holds nothing. */
+	if ((thread->signal_altstack_flags & SS_DISABLE) != 0)
+		return 0;
+
+	/*
+	 * The top is inclusive: a handler entered on the alternate stack
+	 * starts with the stack pointer at its very top.
+	 */
+	base = thread->signal_altstack_base;
+	top = base + thread->signal_altstack_size;
+	if (stack_pointer < base)
+		return 0;
+
+	/* Nor does memory above its top. */
+	if (stack_pointer > top)
+		return 0;
+
+	/* The pointer is on the alternate stack. */
+	return 1;
 }

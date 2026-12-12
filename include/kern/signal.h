@@ -186,6 +186,11 @@ void
 signal_exec(
 	struct process *process);
 
+void
+signal_forget_left_handlers(
+	struct thread *thread,
+	uintptr_t user_stack_pointer);
+
 int
 signal_timedwait(
 	struct thread *thread,

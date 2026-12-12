@@ -1144,6 +1144,26 @@ hal_task_signal_return(
 	intptr_t *return_value);
 
 /*
+ * Forget the user context that the innermost signal handler interrupted,
+ * without restoring it.
+ *
+ * For a handler that the program left by longjmp() instead of returning:
+ * nothing it saved is ever resumed.  token must be the one given to the
+ * innermost hal_task_signal_enter().  The saved user registers and
+ * floating-point state of that handler are dropped, and the one below it
+ * becomes the innermost; the active frame and the live floating-point
+ * state are not changed.  Valid only for the current task, while it has
+ * an active return-to-user frame.
+ *
+ * Returns 0, or -1 without changing anything when there is no user
+ * frame, no handler is active, or token is 0 or not the innermost
+ * handler's.
+ */
+int
+hal_task_signal_discard(
+	uint32_t token);
+
+/*
  * Get the current task.
  */
 hal_task_t

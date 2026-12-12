@@ -559,6 +559,45 @@ hal_task_signal_return(
 }
 
 /*
+ * Forgets the context the innermost signal handler interrupted, without
+ * restoring it.
+ */
+int
+hal_task_signal_discard(
+	uint32_t token)
+{
+	unsigned depth;
+
+	/* Requires a user frame. */
+	if (current_task == NULL || current_task->active_user_frame == NULL)
+		return -1;
+
+	/* Requires a handler to forget. */
+	if (current_task->signal_depth == 0)
+		return -1;
+
+	/* Refuses the token 0, which no handler is given. */
+	if (token == 0)
+		return -1;
+
+	/* Refuses a token that is not the innermost handler's. */
+	depth = current_task->signal_depth - 1U;
+	if (token != current_task->signal_token[depth])
+		return -1;
+
+	/*
+	 * Drops the saved context and leaves the frame and the live
+	 * floating-point state alone: the program left the handler by
+	 * longjmp(), and what runs now is not what the context would resume.
+	 */
+	current_task->signal_token[depth] = 0;
+	current_task->signal_depth = depth;
+
+	/* Succeeded: the handler below is now the innermost. */
+	return 0;
+}
+
+/*
  * Destroys one inactive amd64 task.
  */
 void

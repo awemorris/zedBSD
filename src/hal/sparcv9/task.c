@@ -465,6 +465,19 @@ hal_task_fork_current(
 	/* Starts the child at the entry that reloads the user windows. */
 	child->windows.window[1][TASK_WINDOW_IN7] = (uintptr_t)sparcv9_user_fork_entry - 8U;
 
+	/*
+	 * Copies the contexts saved by the signal handlers the parent is
+	 * inside.  A fork in a handler leaves the child in the same handler,
+	 * and its return from it restores the context of the copy.
+	 */
+	hal_memcpy(child->signal_windows, running->signal_windows, sizeof(child->signal_windows));
+	hal_memcpy(child->signal_frame, running->signal_frame, sizeof(child->signal_frame));
+	hal_memcpy(child->signal_pc, running->signal_pc, sizeof(child->signal_pc));
+	hal_memcpy(child->signal_next_pc, running->signal_next_pc, sizeof(child->signal_next_pc));
+	hal_memcpy(child->signal_tstate, running->signal_tstate, sizeof(child->signal_tstate));
+	hal_memcpy(child->signal_token, running->signal_token, sizeof(child->signal_token));
+	child->signal_depth = running->signal_depth;
+
 	/* Succeeded: the child runs at its first switch. */
 	return child;
 }
@@ -685,6 +698,45 @@ hal_task_signal_return(
 	running->signal_depth = depth;
 
 	/* Succeeded: the trap returns into the interrupted context. */
+	return 0;
+}
+
+/*
+ * Forgets the context the innermost signal handler interrupted, without
+ * restoring it.
+ */
+int
+hal_task_signal_discard(
+	uint32_t token)
+{
+	unsigned depth;
+
+	/* Requires a user frame. */
+	if (running == NULL || running->active_user_frame == NULL)
+		return -1;
+
+	/* Requires a handler to forget. */
+	if (running->signal_depth == 0)
+		return -1;
+
+	/* Refuses the token 0, which no handler is given. */
+	if (token == 0)
+		return -1;
+
+	/* Refuses a token that is not the innermost handler's. */
+	depth = running->signal_depth - 1U;
+	if (token != running->signal_token[depth])
+		return -1;
+
+	/*
+	 * Drops the saved context and leaves the frame and the live
+	 * floating-point state alone: the program left the handler by
+	 * longjmp(), and what runs now is not what the context would resume.
+	 */
+	running->signal_token[depth] = 0;
+	running->signal_depth = depth;
+
+	/* Succeeded: the handler below is now the innermost. */
 	return 0;
 }
 

@@ -7803,10 +7803,18 @@ sys_sigaltstack_call(
 {
 	struct sigaltstack_record requested;
 	struct sigaltstack_record old;
+	uintptr_t user_stack_pointer;
 	int error;
 
 	if (curthread == NULL)
 		return -EINVAL;
+
+	/*
+	 * Forgets the handlers the program has left by longjmp(), so that a
+	 * stack they ran on is no longer reported or refused as in use.
+	 */
+	user_stack_pointer = hal_task_get_user_stack();
+	signal_forget_left_handlers(curthread, user_stack_pointer);
 
 	/* Snapshots the current stack, marking it in use when it is. */
 	kern_memset(&old, 0, sizeof(old));
