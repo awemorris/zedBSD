@@ -1309,6 +1309,28 @@ net_device_tx_error(
 }
 
 /*
+ * Gives back a packet the driver's transmit accepted, once the device no
+ * longer reads it: runs its sender's completion, if that has not run, and
+ * drops the driver's reference.
+ */
+void
+net_device_tx_done(
+	struct net_device *device,
+	struct packet_buf *packet)
+{
+	/* The device is the driver's for its own bookkeeping; the packet is all this needs. */
+	(void)device;
+
+	/* Ignores a missing packet. */
+	if (packet == NULL)
+		return;
+
+	/* The completion first, then the reference, which may be the last. */
+	packet_buf_tx_done(packet);
+	packet_buf_free(packet);
+}
+
+/*
  * Queues a packet received by a driver for the network worker.
  *
  * The packet is consumed and the statistics updated either way.

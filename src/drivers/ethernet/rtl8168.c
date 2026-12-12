@@ -119,23 +119,25 @@
 /*
  * The interrupt sources, as the 16-bit status register has them, and the
  * ones the driver unmasks while the interface is open.  Frames sent are
- * not among them: the transmit ring is reclaimed by the poll.  A system
- * error is recorded when the status shows it but is never unmasked, as
- * some parts raise it for no reason.
+ * among them, so the poll reclaims the transmit ring and gives the packets
+ * back to the stack without waiting for a frame to arrive.  A system error
+ * is recorded when the status shows it but is never unmasked, as some
+ * parts raise it for no reason.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (enum rtl_register_content: SYSErr, LinkChg, TxErr, RxErr, RxOK; the
- * interrupt mask set up in rtl_init_one); OpenBSD sys/dev/ic/rtl81x9reg.h
- * 1.105 (RL_ISR_SYSTEM_ERR, RL_ISR_LINKCHG, RL_ISR_TX_ERR, RL_ISR_RX_ERR,
- * RL_ISR_RX_OK).
+ * (enum rtl_register_content: SYSErr, LinkChg, TxErr, TxOK, RxErr, RxOK;
+ * the interrupt mask set up in rtl_set_irq_mask); OpenBSD
+ * sys/dev/ic/rtl81x9reg.h 1.105 (RL_ISR_SYSTEM_ERR, RL_ISR_LINKCHG,
+ * RL_ISR_TX_ERR, RL_ISR_RX_ERR, RL_ISR_RX_OK).
  */
 #define RTL8168_INTERRUPT_RX_OK			0x0001U
 #define RTL8168_INTERRUPT_RX_ERROR		0x0002U
+#define RTL8168_INTERRUPT_TX_OK			0x0004U
 #define RTL8168_INTERRUPT_TX_ERROR		0x0008U
 #define RTL8168_INTERRUPT_LINK_CHANGE		0x0020U
 #define RTL8168_INTERRUPT_SYSTEM_ERROR		0x8000U
 #define RTL8168_INTERRUPTS_RUNNING		(RTL8168_INTERRUPT_RX_OK | RTL8168_INTERRUPT_RX_ERROR | \
-						 RTL8168_INTERRUPT_TX_ERROR | \
+						 RTL8168_INTERRUPT_TX_OK | RTL8168_INTERRUPT_TX_ERROR | \
 						 RTL8168_INTERRUPT_LINK_CHANGE)
 
 /*
@@ -922,7 +924,7 @@ static int setup_interrupt(struct rtl8168_device *device);
 static int rtl8168_interrupt(void *argument);
 static int publish_interface(struct rtl8168_device *device);
 static struct packet_buf *take_tx_done_locked(struct rtl8168_device *device);
-static void free_tx_done(struct packet_buf *list);
+static void free_tx_done(struct net_device *net, struct packet_buf *list);
 static int phy_space_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
 static int phy_space_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
 static int mii_read(struct rtl8168_device *device, unsigned reg, uint16_t *value);
@@ -1980,7 +1982,7 @@ publish_interface(
 	device->net->hwaddr_len = 6U;
 	kern_memcpy(device->net->hwaddr, device->mac, 6U);
 	device->net->flags = NET_DEVICE_BROADCAST | NET_DEVICE_MULTICAST;
-	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
 
 	/* TCP segmentation offload of IPv4, only when the boot parameter asks for it. */
 	if (tso_wanted()) {
@@ -2232,12 +2234,18 @@ rtl8168_transmit(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Releases the packet unless a descriptor holds it, outside the lock. */
-	if (!in_place || error != 0)
+	/*
+	 * Releases the packet unless a descriptor holds it, outside the lock:
+	 * a refused one is freed, and one copied to a bounce buffer goes back
+	 * to the stack as sent.
+	 */
+	if (error != 0)
 		packet_buf_free(packet);
+	else if (!in_place)
+		net_device_tx_done(net, packet);
 
-	/* Frees the packets of the frames the controller finished, outside the lock. */
-	free_tx_done(done);
+	/* Gives back the packets of the frames the controller finished, outside the lock. */
+	free_tx_done(net, done);
 
 	/* Counts the frames that failed on the wire. */
 	report_tx_errors(net, errors);
@@ -2387,10 +2395,10 @@ transmit_large(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* The packet goes back unless the ring holds it; the finished ones are freed; failures counted. */
+	/* The packet goes back unless the ring holds it; the finished ones are given back; failures counted. */
 	if (error != 0)
 		packet_buf_free(packet);
-	free_tx_done(done);
+	free_tx_done(net, done);
 	report_tx_errors(net, errors);
 
 	/* Reports a closed interface, no link or a full ring. */
@@ -2498,7 +2506,7 @@ rtl8168_poll(
 	spin_unlock_irqrestore(&device->lock, irq);
 
 	/* The packets of the sent frames, outside the lock. */
-	free_tx_done(done);
+	free_tx_done(net, done);
 
 	/* Counts sent frames that failed. */
 	report_tx_errors(net, errors);
@@ -2669,8 +2677,8 @@ free_held_packets(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Frees them outside the lock. */
-	free_tx_done(done);
+	/* Gives them back outside the lock. */
+	free_tx_done(device->net, done);
 }
 
 /*
@@ -3984,18 +3992,22 @@ take_tx_done_locked(
 	return list;
 }
 
-/* Frees a list of packets linked by next. */
+/*
+ * Gives a list of packets linked by next, which the controller no longer
+ * reads (sent, or held at a stop), back to the stack.
+ */
 static void
 free_tx_done(
+	struct net_device *net,
 	struct packet_buf *list)
 {
 	struct packet_buf *next;
 
-	/* Frees each packet in turn. */
+	/* Gives each packet back in turn. */
 	while (list != NULL) {
 		next = list->next;
 		list->next = NULL;
-		packet_buf_free(list);
+		net_device_tx_done(net, list);
 		list = next;
 	}
 }

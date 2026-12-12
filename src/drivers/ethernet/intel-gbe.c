@@ -260,20 +260,23 @@
 #define INTEL_GBE_CONFIG_GATE_PHY		0x00000080U
 
 /*
- * The interrupt causes the driver unmasks: receive descriptors below their
+ * The interrupt causes the driver unmasks: a transmit descriptor written
+ * back (so the packets of sent frames go back to the stack without
+ * waiting for a frame to arrive), receive descriptors below their
  * threshold, receiver overrun and receive timer; and the bit that tells
  * an interrupt this controller asserted.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/defines.h
- * (E1000_ICR_RXDMT0, E1000_ICR_RXO, E1000_ICR_RXT0, and
+ * (E1000_ICR_TXDW, E1000_ICR_RXDMT0, E1000_ICR_RXO, E1000_ICR_RXT0, and
  * E1000_ICR_INT_ASSERTED, the bit that says this controller raised its
- * pin).
+ * pin; IMS_ENABLE_MASK, which unmasks TXDW with the receive causes).
  */
+#define INTEL_GBE_INTERRUPT_TX_WRITTEN		0x00000001U
 #define INTEL_GBE_INTERRUPT_RX_LOW		0x00000010U
 #define INTEL_GBE_INTERRUPT_RX_OVERRUN		0x00000040U
 #define INTEL_GBE_INTERRUPT_RX_TIMER		0x00000080U
-#define INTEL_GBE_INTERRUPTS_RUNNING		(INTEL_GBE_INTERRUPT_RX_LOW | INTEL_GBE_INTERRUPT_RX_OVERRUN | \
-						 INTEL_GBE_INTERRUPT_RX_TIMER)
+#define INTEL_GBE_INTERRUPTS_RUNNING		(INTEL_GBE_INTERRUPT_TX_WRITTEN | INTEL_GBE_INTERRUPT_RX_LOW | \
+						 INTEL_GBE_INTERRUPT_RX_OVERRUN | INTEL_GBE_INTERRUPT_RX_TIMER)
 #define INTEL_GBE_INTERRUPTS_ALL		0xffffffffU
 #define INTEL_GBE_INTERRUPT_ASSERTED		0x80000000U
 #define INTEL_GBE_REGISTER_GONE			0xffffffffU
@@ -930,7 +933,7 @@ static unsigned reclaim_tx(struct intel_gbe_device *device);
 static unsigned receive_frames(struct net_device *net, unsigned budget);
 static void report_tx_errors(struct net_device *net, unsigned errors);
 static struct packet_buf *take_tx_done_locked(struct intel_gbe_device *device);
-static void free_tx_done(struct packet_buf *list);
+static void free_tx_done(struct net_device *net, struct packet_buf *list);
 static void start_link_thread(struct intel_gbe_device *device);
 static void link_worker(void *argument);
 static void check_link(struct intel_gbe_device *device);
@@ -1922,7 +1925,7 @@ publish_interface(
 	device->net->hwaddr_len = 6U;
 	kern_memcpy(device->net->hwaddr, device->mac, 6U);
 	device->net->flags = NET_DEVICE_BROADCAST | NET_DEVICE_MULTICAST;
-	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
 	device->net->ops = &intel_gbe_operations;
 	device->net->driver_data = device;
 
@@ -3076,12 +3079,18 @@ intel_gbe_transmit(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Releases the packet unless a descriptor holds it, outside the lock. */
-	if (!in_place || error != 0)
+	/*
+	 * Releases the packet unless a descriptor holds it, outside the lock:
+	 * a refused one is freed, and one copied to a bounce buffer goes back
+	 * to the stack as sent.
+	 */
+	if (error != 0)
 		packet_buf_free(packet);
+	else if (!in_place)
+		net_device_tx_done(net, packet);
 
-	/* Frees the packets of the frames the controller finished, outside the lock. */
-	free_tx_done(done);
+	/* Gives back the packets of the frames the controller finished, outside the lock. */
+	free_tx_done(net, done);
 
 	/* Counts the frames that failed on the wire. */
 	report_tx_errors(net, errors);
@@ -3124,7 +3133,7 @@ intel_gbe_poll(
 	spin_unlock_irqrestore(&device->lock, irq);
 
 	/* The packets of the sent frames, outside the lock. */
-	free_tx_done(done);
+	free_tx_done(net, done);
 
 	/* Counts sent frames that failed. */
 	report_tx_errors(net, errors);
@@ -3333,8 +3342,8 @@ free_held_packets(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Frees them outside the lock. */
-	free_tx_done(done);
+	/* Gives them back outside the lock. */
+	free_tx_done(device->net, done);
 }
 
 /*
@@ -3884,18 +3893,22 @@ take_tx_done_locked(
 	return done;
 }
 
-/* Frees a list of finished packets, outside the lock. */
+/*
+ * Gives a list of packets the controller no longer reads (sent, or held at
+ * a stop) back to the stack, outside the lock.
+ */
 static void
 free_tx_done(
+	struct net_device *net,
 	struct packet_buf *list)
 {
 	struct packet_buf *next;
 
-	/* Frees each packet in turn. */
+	/* Gives each packet back in turn. */
 	while (list != NULL) {
 		next = list->next;
 		list->next = NULL;
-		packet_buf_free(list);
+		net_device_tx_done(net, list);
 		list = next;
 	}
 }

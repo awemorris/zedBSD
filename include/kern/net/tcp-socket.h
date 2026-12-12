@@ -615,6 +615,16 @@ struct tcp_socket {
 	 */
 	struct mutex output_lock;
 	/*
+	 * TCP Small Queues: the bytes of this connection's segments that a
+	 * device reporting its completions (NET_DEVICE_CAP_TX_DONE) holds
+	 * and has not given back (TCP_TSQ_BYTES), with TCP_TSQ_THROTTLED
+	 * while new data waits for one to come back and TCP_TSQ_DEAD once the
+	 * socket is closed and waits for the last.  One word, so that the
+	 * completion takes its bytes and the throttle in one atomic step, and
+	 * the connection's memory is freed only when no byte is left.
+	 */
+	atomic_uint_t tsq_state;
+	/*
 	 * Pure acknowledgements the device or the pool refused, which the
 	 * output retry sends again, and the receive_next of the last one
 	 * refused: while it stands they are duplicates, each of which the

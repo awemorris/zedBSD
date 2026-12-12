@@ -4381,10 +4381,15 @@ rtl_tx_submit(
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Frees the frames carried (or, on a failure, those that would have been); the core counted them. */
+	/*
+	 * Gives back the frames carried, now in the block (or, on a failure,
+	 * those that would have been); the core counted them.  The block's
+	 * buffer is the device's queue from here, as Linux 7.2's r8152 frees each
+	 * buffer once it is copied into its aggregate (r8152_tx_agg_fill).
+	 */
 	for (frame = 0; frame < taken; frame++) {
 		list[frame]->next = NULL;
-		packet_buf_free(list[frame]);
+		net_device_tx_done(adapter->net_device, list[frame]);
 	}
 
 	/* Submits the block; a block of a whole number of packets ends with a zero-length one. */
@@ -4406,7 +4411,7 @@ rtl_tx_submit(
 	return 0;
 }
 
-/* Frees every frame still waiting for a transmit transfer. */
+/* Gives back every frame still waiting for a transmit transfer, which transmit accepted. */
 static void
 rtl_tx_queue_free(
 	struct rtl_adapter *adapter)
@@ -4426,13 +4431,14 @@ rtl_tx_queue_free(
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Frees it outside the lock. */
+	/* Gives it back outside the lock. */
 	for (;;) {
 		packet = packets;
 		if (packet == NULL)
 			break;
 		packets = packet->next;
-		packet_buf_free(packet);
+		packet->next = NULL;
+		net_device_tx_done(adapter->net_device, packet);
 	}
 }
 
@@ -5281,7 +5287,7 @@ rtl_net_device_create(
 	device->mtu_max = NET_MTU_MAX;
 	kern_memcpy(device->hwaddr, adapter->mac, 6U);
 	device->hwaddr_len = 6U;
-	device->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	device->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
 	device->ops = &rtl_net_ops;
 	device->driver_data = adapter;
 

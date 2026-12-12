@@ -314,6 +314,16 @@ packet_buf_free(
 	}
 
 	/*
+	 * A sender's completion nothing ran yet runs now, outside the lock: no
+	 * one else holds the packet, so it is the only one to run.
+	 */
+	if (atomic_load_acquire(&packet->tx_bytes) != 0) {
+		packet_unlock(enabled);
+		packet_buf_tx_done(packet);
+		enabled = packet_lock();
+	}
+
+	/*
 	 * Releases a TSO packet's fragments first, outside the lock (their own
 	 * frees take it).  No one else holds the packet now, and a fragment's
 	 * packet is never a TSO packet, so this goes one level deep.
@@ -613,6 +623,36 @@ packet_buf_copy_region(
 
 	/* Reports the copy. */
 	return copy;
+}
+
+/*
+ * Runs a packet's sender completion (tx_done) unless it has run: whoever
+ * takes tx_bytes from its value to 0 runs it, once, with that value.
+ */
+void
+packet_buf_tx_done(
+	struct packet_buf *packet)
+{
+	unsigned bytes;
+	int taken;
+
+	/* A missing packet has none. */
+	if (packet == NULL)
+		return;
+
+	/* Takes the bytes, or finds them taken (or never set). */
+	bytes = atomic_load_acquire(&packet->tx_bytes);
+	for (;;) {
+		if (bytes == 0)
+			return;
+		taken = atomic_compare_exchange(&packet->tx_bytes, &bytes, 0);
+		if (taken)
+			break;
+	}
+
+	/* Runs the completion with the bytes taken. */
+	if (packet->tx_done != NULL)
+		packet->tx_done(packet->tx_owner, bytes);
 }
 
 /*
