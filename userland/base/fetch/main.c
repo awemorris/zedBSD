@@ -19,6 +19,14 @@
  * one, AWS_SESSION_TOKEN) and never from the command line, where another
  * user's ps would show them.
  *
+ * With -H 'Field: value' a request carries one more header field (at most
+ * MAX_USER_HEADERS of them), after the built-in ones and outside the
+ * signature; it is sent only to the host of the URL given on the command
+ * line, not to another host a redirection leads to.  With -D file the status
+ * line and the header fields of the last response read are written to the
+ * file, with each line ended by a line feed and not CR LF, whatever the
+ * status was.
+ *
  * TLS is libssl-compat and libcrypto-compat, zedBSD's own TLS libraries
  * with OpenSSL 3.5's API, which the program links.  A connection is TLS
  * 1.2 or later.  The server's chain is verified against the system's roots
@@ -75,6 +83,12 @@
 
 /* The size of the header lines a signature adds to a request. */
 #define EXTRA_HEADERS_MAX	4096U
+
+/* The most header fields -H adds to a request. */
+#define MAX_USER_HEADERS	8U
+
+/* The longest header field -H takes, without its terminator. */
+#define USER_HEADER_MAX		1024U
 
 /* The most of the body of a refused PUT that is shown. */
 #define FAILURE_BODY_MAX	4096U
@@ -170,6 +184,19 @@ static const char *sign_access_key;
 static const char *sign_secret_key;
 static const char *sign_token;
 
+/* The header fields of -H, in the order given, which point into the argument vector; user_header_count is how many. */
+static const char *user_headers[MAX_USER_HEADERS];
+static unsigned user_header_count;
+
+/* The file given with -D, which receives the head of each response, or NULL; set before the first connection. */
+static const char *header_name;
+
+/* The descriptor of header_name once it is opened, or -1 while there is none; set before the first connection. */
+static int header_fd = -1;
+
+/* Whether the file of -D is a regular file, which can be cut and rewound for each response; set when it is opened. */
+static int header_regular;
+
 /*
  * The TLS context every https connection is made from (the roots and the
  * settings), made at the first https URL and kept for the program's life;
@@ -180,13 +207,23 @@ static SSL_CTX *tls_context;
 static void usage(void);
 static int read_options(int argc, char **argv, const char **output_name, const char **url);
 static int read_sign_option(const char *text);
+static int check_header(const char *text);
+static int is_token_character(int c);
+static int is_forbidden_header(const char *name, size_t length);
+static int same_file(const char *left, const char *right);
+static int open_header_file(void);
+static int close_header_file(void);
+static int record_head_start(void);
+static int record_head_line(const char *line);
+static int format_user_headers(char *text, size_t capacity);
+static int is_same_origin(const struct url *left, const struct url *right);
 static int load_credentials(void);
 static const char *default_output(const char *url);
 static int run_upload(const char *url_text);
-static int fetch_once(const char *url_text, int output, char redirect[URL_MAX], const struct upload *upload);
+static int fetch_once(const char *url_text, const char *origin_text, int output, char redirect[URL_MAX], const struct upload *upload);
 static int make_authority(const struct url *url, char *authority, size_t capacity);
 static int sign_headers(const struct url *url, const char *method, const struct upload *upload, char *extra, size_t capacity);
-static int send_request(struct connection *connection, const struct url *url, const char *method, const char *extra, const struct upload *upload);
+static int send_request(struct connection *connection, const struct url *url, const char *method, const char *extra, const struct upload *upload, int with_user_headers);
 static int send_body(struct connection *connection, const struct upload *upload);
 static void report_put_failure(struct reader *reader, const struct response_head *head);
 static size_t read_body_text(struct reader *reader, const struct response_head *head, char *text, size_t capacity);
@@ -216,8 +253,9 @@ static int write_all(int fd, const void *buffer, size_t length);
 static int copy_to_eof(struct reader *reader, int output);
 
 /*
- * Runs the fetch command: fetch [-qv] [-C cafile] [-A s3[:region]] [-o file|-] URL
- * or fetch [-qv] [-C cafile] [-A s3[:region]] -T file URL.
+ * Runs the fetch command:
+ * fetch [-qv] [-C cafile] [-A s3[:region]] [-H field]... [-D file] [-o file|-] URL
+ * or fetch [-qv] [-C cafile] [-A s3[:region]] [-H field]... [-D file] -T file URL.
  */
 int
 main(
@@ -226,6 +264,7 @@ main(
 {
 	const char *output_name;
 	const char *url;
+	const char *target;
 	char current[URL_MAX];
 	char redirect[URL_MAX];
 	size_t length;
@@ -235,6 +274,8 @@ main(
 	int redirects;
 	int closed;
 	int error;
+	int head_closed;
+	int same;
 
 	/* Starts with no output name, URL or descriptor, and no redirect followed yet. */
 	output_name = NULL;
@@ -263,11 +304,30 @@ main(
 		return 2;
 	}
 
+	/* Names the output after the last part of the URL when -o is not given. */
+	if (upload_name == NULL && output_name == NULL)
+		output_name = default_output(url);
+
 	/* Reads the credentials of a signature, so that a request is not begun without them. */
 	if (sign_enabled) {
 		error = load_credentials();
 		if (error != 0)
 			return 1;
+	}
+
+	/* The header file must not be the file that is sent or the one that is written, which it would cut or fill with heads. */
+	if (header_name != NULL) {
+		target = output_name;
+		if (upload_name != NULL)
+			target = upload_name;
+		if (target[0] != '-' || target[1] != '\0') {
+			same = same_file(header_name, target);
+			if (same) {
+				fprintf(stderr, "fetch: -D names the same file as the one sent or written\n");
+				usage();
+				return 2;
+			}
+		}
 	}
 
 	/*
@@ -277,19 +337,27 @@ main(
 	 */
 	(void)signal(SIGPIPE, SIG_IGN);
 
+	/* Opens the file of -D, which is left empty if no response is read. */
+	if (header_name != NULL) {
+		error = open_header_file();
+		if (error != 0)
+			return 1;
+	}
+
 	/* Sends the file of -T, which is the whole of a PUT. */
 	if (upload_name != NULL) {
 		result = run_upload(url);
+
+		/* Closes the header file; a failed close loses the heads. */
+		head_closed = close_header_file();
 		if (result != 0)
+			return 1;
+		if (head_closed != 0)
 			return 1;
 
 		/* Succeeded: the file is sent. */
 		return 0;
 	}
-
-	/* Names the output after the last part of the URL when -o is not given. */
-	if (output_name == NULL)
-		output_name = default_output(url);
 
 	/* Opens the output, - being the standard output. */
 	to_standard_output = 0;
@@ -301,6 +369,7 @@ main(
 		output = open(output_name, O_WRONLY | O_CREAT | O_TRUNC, 0666);
 		if (output < 0) {
 			fprintf(stderr, "fetch: cannot create %s: %s\n", output_name, strerror(errno));
+			(void)close_header_file();
 			return 1;
 		}
 	}
@@ -313,7 +382,7 @@ main(
 			fprintf(stderr, "fetch: %s\n", current);
 
 		/* Fetches it: 0 is the body written, 1 a redirection, -1 a failure. */
-		result = fetch_once(current, output, redirect, NULL);
+		result = fetch_once(current, url, output, redirect, NULL);
 		if (result != 1)
 			break;
 
@@ -328,6 +397,11 @@ main(
 		/* The next URL is the one the server named. */
 		memcpy(current, redirect, sizeof(current));
 	}
+
+	/* Closes the header file; a failed close loses the heads. */
+	head_closed = close_header_file();
+	if (head_closed != 0)
+		result = -1;
 
 	/* Closes the output; a failed close loses the file. */
 	if (!to_standard_output) {
@@ -353,8 +427,8 @@ static void
 usage(void)
 {
 	/* The synopsis. */
-	fprintf(stderr, "usage: fetch [-qv] [-C cafile] [-A s3[:region]] [-o file|-] URL\n");
-	fprintf(stderr, "       fetch [-qv] [-C cafile] [-A s3[:region]] -T file URL\n");
+	fprintf(stderr, "usage: fetch [-qv] [-C cafile] [-A s3[:region]] [-H field]... [-D file] [-o file|-] URL\n");
+	fprintf(stderr, "       fetch [-qv] [-C cafile] [-A s3[:region]] [-H field]... [-D file] -T file URL\n");
 }
 
 /* Reads the options and the one URL; returns 0, or -1 for a usage error. */
@@ -425,6 +499,32 @@ read_options(
 			if (error != 0)
 				return -1;
 			break;
+		case 'H':
+			/* A header field added to each request. */
+			index++;
+			if (index >= argc)
+				return -1;
+			error = check_header(argv[index]);
+			if (error != 0)
+				return -1;
+			if (user_header_count >= MAX_USER_HEADERS) {
+				fprintf(stderr, "fetch: -H is given at most %u times\n", MAX_USER_HEADERS);
+				return -1;
+			}
+			user_headers[user_header_count] = argv[index];
+			user_header_count++;
+			break;
+		case 'D':
+			/* The file the heads of the responses are written to. */
+			index++;
+			if (index >= argc)
+				return -1;
+			if (argv[index][0] == '-' && argv[index][1] == '\0') {
+				fprintf(stderr, "fetch: -D needs a file name, not -\n");
+				return -1;
+			}
+			header_name = argv[index];
+			break;
 		default:
 			/* An option this program does not know. */
 			return -1;
@@ -481,6 +581,343 @@ read_sign_option(
 	/* Succeeded: the requests are signed for this region. */
 	sign_region = text + 3;
 	sign_enabled = 1;
+	return 0;
+}
+
+/*
+ * Tells whether a character may be in the name of a header field: a token
+ * character (RFC 9110 section 5.6.2), a letter, a digit or one of
+ * ! # $ % & ' * + - . ^ _ ` | ~
+ */
+static int
+is_token_character(
+	int c)
+{
+	/* A letter or a digit. */
+	if (c >= 'a' && c <= 'z')
+		return 1;
+	if (c >= 'A' && c <= 'Z')
+		return 1;
+	if (c >= '0' && c <= '9')
+		return 1;
+
+	/* Any of the punctuation marks that a token allows. */
+	if (c != '\0' && strchr("!#$%&'*+-.^_`|~", c) != NULL)
+		return 1;
+
+	/* Anything else ends a token. */
+	return 0;
+}
+
+/*
+ * Tells whether a header name is one that -H may not set, because the
+ * program sends it itself or because it frames the message or carries the
+ * credentials: Host, Content-Length, Authorization, Transfer-Encoding and
+ * Connection in any case, and every x-amz- field, which the signature of
+ * -A owns.
+ */
+static int
+is_forbidden_header(
+	const char *name,
+	size_t length)
+{
+	static const char *const reserved[] = {
+		"host",
+		"content-length",
+		"authorization",
+		"transfer-encoding",
+		"connection"
+	};
+	char lower[32];
+	size_t index;
+	size_t position;
+	int different;
+
+	/* A name too long to be any of the reserved ones is compared by its start for x-amz-. */
+	for (position = 0; position < length && position < sizeof(lower) - 1U; position++)
+		lower[position] = (char)ascii_lower((unsigned char)name[position]);
+	lower[position] = '\0';
+
+	/* The fields of the signature. */
+	different = strncmp(lower, "x-amz-", 6);
+	if (different == 0)
+		return 1;
+
+	/* The reserved names, which must match in full. */
+	for (index = 0; index < sizeof(reserved) / sizeof(reserved[0]); index++) {
+		if (strlen(reserved[index]) != length)
+			continue;
+		different = strcmp(lower, reserved[index]);
+		if (different == 0)
+			return 1;
+	}
+
+	/* A name that may be set. */
+	return 0;
+}
+
+/*
+ * Checks a header field given with -H, "Name: value": the name must be a
+ * token (RFC 9110 section 5.6.2) that is not one the program owns, and the
+ * value must hold no control character but a tab, so that no line break
+ * can start a second field.  Returns 0, or -1 for one that is refused
+ * (reported).
+ */
+static int
+check_header(
+	const char *text)
+{
+	const char *colon;
+	const char *cursor;
+	size_t length;
+	int forbidden;
+	int token;
+	int c;
+
+	/* The field is a name, a colon and a value. */
+	colon = strchr(text, ':');
+	if (colon == NULL) {
+		fprintf(stderr, "fetch: -H needs a field of the form 'Name: value'\n");
+		return -1;
+	}
+
+	/* The name is not empty. */
+	length = (size_t)(colon - text);
+	if (length == 0) {
+		fprintf(stderr, "fetch: -H has an empty field name\n");
+		return -1;
+	}
+
+	/* The whole field fits in what is kept for it. */
+	if (strlen(text) > USER_HEADER_MAX) {
+		fprintf(stderr, "fetch: -H field is longer than %u bytes\n", USER_HEADER_MAX);
+		return -1;
+	}
+
+	/* The name is made of token characters, which a space, a tab or a control character is not. */
+	for (cursor = text; cursor < colon; cursor++) {
+		token = is_token_character((unsigned char)*cursor);
+		if (!token) {
+			fprintf(stderr, "fetch: -H has a bad character in the field name\n");
+			return -1;
+		}
+	}
+
+	/* The program's own fields, and the signature's, are not to be set. */
+	forbidden = is_forbidden_header(text, length);
+	if (forbidden) {
+		fprintf(stderr, "fetch: -H may not set %.*s\n", (int)length, text);
+		return -1;
+	}
+
+	/* The value holds no line break or other control character, which could end the field and start another. */
+	for (cursor = colon + 1; *cursor != '\0'; cursor++) {
+		c = (unsigned char)*cursor;
+		if ((c < 0x20 && c != '\t') || c == 0x7f) {
+			fprintf(stderr, "fetch: -H has a control character in the value\n");
+			return -1;
+		}
+	}
+
+	/* Succeeded: the field can be sent as it is. */
+	return 0;
+}
+
+/* Writes the fields of -H into text, each ended by CR LF; returns 0, or -1 when they do not fit. */
+static int
+format_user_headers(
+	char *text,
+	size_t capacity)
+{
+	size_t used;
+	size_t length;
+	unsigned index;
+
+	/* Appends each field in the order given. */
+	used = 0;
+	for (index = 0; index < user_header_count; index++) {
+		length = strlen(user_headers[index]);
+		if (used + length + 3U > capacity)
+			return -1;
+		memcpy(text + used, user_headers[index], length);
+		used += length;
+		text[used] = '\r';
+		text[used + 1U] = '\n';
+		used += 2U;
+	}
+
+	/* Ends the text. */
+	text[used] = '\0';
+
+	/* Succeeded: the fields are in text. */
+	return 0;
+}
+
+/* Tells whether two URLs name the same scheme, host and port, which is what a redirection that stays on its server keeps. */
+static int
+is_same_origin(
+	const struct url *left,
+	const struct url *right)
+{
+	int equal;
+
+	/* The scheme. */
+	if (left->secure != right->secure)
+		return 0;
+
+	/* The port. */
+	if (left->port != right->port)
+		return 0;
+
+	/* The host, whose case does not matter. */
+	equal = equal_case(left->host, right->host);
+	if (!equal)
+		return 0;
+
+	/* The same server. */
+	return 1;
+}
+
+/* Tells whether two path names are the same existing file, by the device and inode they resolve to. */
+static int
+same_file(
+	const char *left,
+	const char *right)
+{
+	struct stat left_info;
+	struct stat right_info;
+	int error;
+
+	/* A name that does not exist is no file at all, so it cannot be the same. */
+	error = stat(left, &left_info);
+	if (error != 0)
+		return 0;
+	error = stat(right, &right_info);
+	if (error != 0)
+		return 0;
+
+	/* The same device and the same inode are the same file. */
+	if (left_info.st_dev != right_info.st_dev)
+		return 0;
+	if (left_info.st_ino != right_info.st_ino)
+		return 0;
+
+	/* One file under two names. */
+	return 1;
+}
+
+/* Opens the file of -D and empties it, so that it is there even when no response is read; returns 0, or -1 (reported). */
+static int
+open_header_file(void)
+{
+	struct stat info;
+	int error;
+
+	/* Creates it without cutting it yet, as nothing has been checked about the file but its name. */
+	header_fd = open(header_name, O_WRONLY | O_CREAT, 0666);
+	if (header_fd < 0) {
+		fprintf(stderr, "fetch: cannot create %s: %s\n", header_name, strerror(errno));
+		return -1;
+	}
+
+	/* Only a regular file can be cut and rewound; a device or a pipe takes the heads as they come. */
+	header_regular = 0;
+	error = fstat(header_fd, &info);
+	if (error == 0 && S_ISREG(info.st_mode))
+		header_regular = 1;
+
+	/* Empties it. */
+	if (header_regular) {
+		error = ftruncate(header_fd, 0);
+		if (error != 0) {
+			fprintf(stderr, "fetch: cannot empty %s: %s\n", header_name, strerror(errno));
+			close(header_fd);
+			header_fd = -1;
+			return -1;
+		}
+	}
+
+	/* Succeeded: the file is open and empty. */
+	return 0;
+}
+
+/* Closes the file of -D when it is open; returns 0, or -1 when the close failed (reported). */
+static int
+close_header_file(void)
+{
+	int error;
+
+	/* No -D, or already closed. */
+	if (header_fd < 0)
+		return 0;
+
+	/* A failed close may lose the last bytes. */
+	error = close(header_fd);
+	header_fd = -1;
+	if (error != 0) {
+		fprintf(stderr, "fetch: cannot write %s: %s\n", header_name, strerror(errno));
+		return -1;
+	}
+
+	/* Succeeded: the heads are in the file. */
+	return 0;
+}
+
+/*
+ * Starts the file of -D over for a new response, so that after a chain of
+ * redirections it holds the head of the last response read.  A file that
+ * is not a regular file (a device) is left as it is, and the heads follow
+ * one another.  Returns 0, or -1 (reported).
+ */
+static int
+record_head_start(void)
+{
+	off_t position;
+	int error;
+
+	/* No -D, or a file that cannot be cut: nothing to start. */
+	if (header_fd < 0)
+		return 0;
+	if (!header_regular)
+		return 0;
+
+	/* Back to the start, and the earlier head cut off. */
+	position = lseek(header_fd, 0, SEEK_SET);
+	if (position < 0) {
+		fprintf(stderr, "fetch: cannot rewind %s: %s\n", header_name, strerror(errno));
+		return -1;
+	}
+	error = ftruncate(header_fd, 0);
+	if (error != 0) {
+		fprintf(stderr, "fetch: cannot empty %s: %s\n", header_name, strerror(errno));
+		return -1;
+	}
+
+	/* Succeeded: the file is ready for a head. */
+	return 0;
+}
+
+/* Writes one line of a response head to the file of -D, ended by a line feed; returns 0, or -1 (reported). */
+static int
+record_head_line(
+	const char *line)
+{
+	int error;
+
+	/* No -D: nothing to write. */
+	if (header_fd < 0)
+		return 0;
+
+	/* The line, and its line feed. */
+	error = write_all(header_fd, line, strlen(line));
+	if (error == 0)
+		error = write_all(header_fd, "\n", 1U);
+	if (error != 0) {
+		fprintf(stderr, "fetch: cannot write %s: %s\n", header_name, strerror(errno));
+		return -1;
+	}
+
+	/* Succeeded: the line is written. */
 	return 0;
 }
 
@@ -607,7 +1044,7 @@ run_upload(
 		fprintf(stderr, "fetch: %s\n", url_text);
 
 	/* Sends it: no output, and a redirection is a failure. */
-	result = fetch_once(url_text, -1, redirect, &upload);
+	result = fetch_once(url_text, url_text, -1, redirect, &upload);
 	close(upload.fd);
 	if (result != 0)
 		return -1;
@@ -618,23 +1055,27 @@ run_upload(
 
 /*
  * Fetches one URL into the output, or sends the upload to it with PUT.
- * Returns 0 when the body is written (or the upload accepted), 1 when the
+ * origin_text is the URL given on the command line, which the -H fields
+ * are meant for.  Returns 0 when the body is written (or the upload accepted), 1 when the
  * server redirects a GET (the URL is in redirect), or -1 on a failure
  * (already reported).
  */
 static int
 fetch_once(
 	const char *url_text,
+	const char *origin_text,
 	int output,
 	char redirect[URL_MAX],
 	const struct upload *upload)
 {
 	struct url url;
+	struct url origin;
 	struct connection connection;
 	struct reader reader;
 	struct response_head head;
 	char extra[EXTRA_HEADERS_MAX];
 	const char *method;
+	int with_user_headers;
 	int redirection;
 	int error;
 	int copied;
@@ -651,6 +1092,12 @@ fetch_once(
 	error = parse_url(url_text, &url);
 	if (error != 0)
 		return -1;
+
+	/* The -H fields go to the host of the URL given on the command line, and not to one a redirection leads to. */
+	error = parse_url(origin_text, &origin);
+	if (error != 0)
+		return -1;
+	with_user_headers = is_same_origin(&url, &origin);
 
 	/* Signs the request before connecting, so that a request that cannot be signed leaves nothing on the network. */
 	error = sign_headers(&url, method, upload, extra, sizeof(extra));
@@ -675,7 +1122,7 @@ fetch_once(
 	}
 
 	/* Sends the request. */
-	error = send_request(&connection, &url, method, extra, upload);
+	error = send_request(&connection, &url, method, extra, upload, with_user_headers);
 	if (error != 0) {
 		fprintf(stderr, "fetch: %s: cannot send the request\n", url.host);
 		connection_close(&connection);
@@ -876,8 +1323,9 @@ sign_headers(
 
 /*
  * Sends the head of a request for the URL's path with the method: the
- * header lines of a signature in extra, and for an upload the
- * Content-Length.  Returns 0 or -1.
+ * header lines of a signature in extra, for an upload the Content-Length
+ * and, when with_user_headers is set, the fields of -H after the built-in
+ * ones.  Returns 0 or -1.
  */
 static int
 send_request(
@@ -885,9 +1333,11 @@ send_request(
 	const struct url *url,
 	const char *method,
 	const char *extra,
-	const struct upload *upload)
+	const struct upload *upload,
+	int with_user_headers)
 {
-	char request[URL_MAX + 256U + EXTRA_HEADERS_MAX];
+	char request[URL_MAX + 256U + EXTRA_HEADERS_MAX + MAX_USER_HEADERS * (USER_HEADER_MAX + 2U)];
+	char user_text[MAX_USER_HEADERS * (USER_HEADER_MAX + 2U) + 1U];
 	char authority[sizeof(url->host) + 8U];
 	char content_length[48];
 	int length;
@@ -906,16 +1356,25 @@ send_request(
 			return -1;
 	}
 
-	/* The request: one method, and the connection closed after the response. */
+	/* The fields of -H, which a host that was only redirected to does not get. */
+	user_text[0] = '\0';
+	if (with_user_headers) {
+		error = format_user_headers(user_text, sizeof(user_text));
+		if (error != 0)
+			return -1;
+	}
+
+	/* The request: one method, the built-in fields, the connection closed after the response and then the fields of -H. */
 	length = snprintf(request,
 			  sizeof(request),
 			  "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " ZEDBSD_OS_NAME "-fetch/0.2\r\n"
-			  "Accept: */*\r\n%s%sConnection: close\r\n\r\n",
+			  "Accept: */*\r\n%s%sConnection: close\r\n%s\r\n",
 			  method,
 			  url->path,
 			  authority,
 			  extra,
-			  content_length);
+			  content_length,
+			  user_text);
 	if (length < 0 || length >= (int)sizeof(request))
 		return -1;
 
@@ -1112,6 +1571,14 @@ read_head(
 	/* Reads the status code. */
 	head->status = (int)strtoul(space + 1, &end, 10);
 
+	/* Starts the file of -D over with this response, so that it keeps the last one's head. */
+	error = record_head_start();
+	if (error != 0)
+		return -1;
+	error = record_head_line(line);
+	if (error != 0)
+		return -1;
+
 	/* Shows the status line with -v. */
 	if (verbose)
 		fprintf(stderr, "%s\n", line);
@@ -1124,6 +1591,11 @@ read_head(
 			fprintf(stderr, "fetch: %s: the response head is cut short or too long\n", url->host);
 			return -1;
 		}
+
+		/* A field too long for the buffer is written to the file of -D as far as it was kept. */
+		error = record_head_line(line);
+		if (error != 0)
+			return -1;
 
 		/* A field too long for the buffer is refused if it is one this program uses, else passed over. */
 		if (truncated) {
