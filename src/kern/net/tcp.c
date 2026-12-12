@@ -41,6 +41,13 @@
  * millisecond of pacing (an eighth of the window without it).  A way that
  * cannot take it has the segments unsent again and sent one by one.
  *
+ * TCP Small Queues: through a device that gives back each packet it sent
+ * (NET_DEVICE_CAP_TX_DONE), a connection counts the bytes of its data
+ * segments the device holds, and new data waits once they pass about a
+ * millisecond at its pacing rate; the completion gives them back and wakes
+ * the network worker.  A closed connection is freed only when no device
+ * holds a byte of it.
+ *
  * A packet GRO merged from segments that followed one another in the input
  * queue (ipv4.c) is taken whole by an established connection when it
  * starts at receive_next: one lookup, one pass over its acknowledgement,
