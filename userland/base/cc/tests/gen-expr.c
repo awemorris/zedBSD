@@ -441,8 +441,12 @@ main(
 		}
 	}
 
+	/* Keeps the size inside the range the generator supports. */
+	if (size > GX_MAX_SIZE)
+		size = GX_MAX_SIZE;
+
 	/* Generates the program and writes it out. */
-	gx_generate(&gen, (uint64_t)seed, (int)(size > GX_MAX_SIZE ? GX_MAX_SIZE : size));
+	gx_generate(&gen, (uint64_t)seed, (int)size);
 	fwrite(gen.text.data, 1, gen.text.length, stdout);
 
 	/* Releases what the generator holds. */
@@ -561,12 +565,16 @@ gx_make_constant(
 	unsigned long limit;
 	unsigned long magnitude;
 	unsigned long size_class;
+	int lucky;
 
 	/* Makes the node and decides whether a signed constant is negative. */
 	info = &gx_types[type];
 	node = gx_node_new(gen, GX_CONSTANT, type);
-	if (info->is_signed && gx_chance(gen, 30UL))
-		node->negative = 1;
+	if (info->is_signed) {
+		lucky = gx_chance(gen, 30UL);
+		if (lucky)
+			node->negative = 1;
+	}
 
 	/* Finds the largest magnitude the type allows with this sign. */
 	limit = info->maximum;
@@ -977,6 +985,7 @@ gx_make_expr(
 	unsigned long choice;
 	unsigned long sub;
 	int other;
+	int lucky;
 
 	/* Makes a leaf when the depth is used up. */
 	if (depth <= 0) {
@@ -1000,7 +1009,8 @@ gx_make_expr(
 	if (choice < 38UL) {
 		node = gx_node_new(gen, GX_DIVIDE, type);
 		node->op = '/';
-		if (gx_chance(gen, 40UL))
+		lucky = gx_chance(gen, 40UL);
+		if (lucky)
 			node->op = '%';
 		node->left = gx_make_expr(gen, depth - 1, type);
 		node->right = gx_make_expr(gen, depth - 1, type);
@@ -1013,7 +1023,8 @@ gx_make_expr(
 	if (choice < 46UL) {
 		node = gx_node_new(gen, GX_SHIFT, type);
 		node->op = '<';
-		if (gx_chance(gen, 50UL))
+		lucky = gx_chance(gen, 50UL);
+		if (lucky)
 			node->op = '>';
 		node->masked = 1;
 		node->left = gx_make_expr(gen, depth - 1, type);
@@ -1024,7 +1035,8 @@ gx_make_expr(
 	/* Makes a negation or a complement. */
 	if (choice < 53UL) {
 		node = gx_node_new(gen, GX_NEGATE, type);
-		if (gx_chance(gen, 50UL))
+		lucky = gx_chance(gen, 50UL);
+		if (lucky)
 			node->kind = GX_COMPLEMENT;
 		node->left = gx_make_expr(gen, depth - 1, type);
 		return node;
@@ -1042,7 +1054,8 @@ gx_make_expr(
 		} else if (sub < 85UL) {
 			inner = gx_node_new(gen, GX_LOGICAL, GX_INT);
 			inner->op = '&';
-			if (gx_chance(gen, 50UL))
+			lucky = gx_chance(gen, 50UL);
+			if (lucky)
 				inner->op = '|';
 			inner->left = gx_make_expr(gen, depth - 1, (int)gx_below(gen, GX_TYPE_COUNT));
 			inner->right = gx_make_expr(gen, depth - 1, (int)gx_below(gen, GX_TYPE_COUNT));
@@ -1450,6 +1463,7 @@ gx_if(
 	int depth)
 {
 	struct gx_node *condition;
+	int lucky;
 
 	/* Writes the condition as a test against zero. */
 	condition = gx_make_expr(gen, gen->size, (int)gx_below(gen, GX_TYPE_COUNT));
@@ -1462,7 +1476,8 @@ gx_if(
 	gx_statements(gen, level + 1, depth - 1, 1 + (int)gx_below(gen, 3UL));
 
 	/* Writes the else arm half of the time. */
-	if (gx_chance(gen, 50UL)) {
+	lucky = gx_chance(gen, 50UL);
+	if (lucky) {
 		gx_indent(gen, level);
 		zc_buf_puts(&gen->text, "} else {\n");
 		gx_statements(gen, level + 1, depth - 1, 1 + (int)gx_below(gen, 3UL));
@@ -1555,6 +1570,7 @@ gx_switch(
 	unsigned long cases;
 	unsigned long i;
 	int fall;
+	int lucky;
 
 	/* Writes the switch header with the reduced selector. */
 	cases = 3UL + gx_below(gen, 6UL);
@@ -1570,8 +1586,13 @@ gx_switch(
 		zc_buf_printf(&gen->text, "case %lu:\n", i);
 		gx_statements(gen, level + 1, depth - 1, 1);
 		fall = 0;
-		if (i == 0UL || (i + 1UL < cases && gx_chance(gen, 30UL)))
+		if (i == 0UL) {
 			fall = 1;
+		} else if (i + 1UL < cases) {
+			lucky = gx_chance(gen, 30UL);
+			if (lucky)
+				fall = 1;
+		}
 		if (!fall) {
 			gx_indent(gen, level + 1);
 			zc_buf_puts(&gen->text, "break;\n");
@@ -1895,11 +1916,13 @@ gx_name_function(
 	struct gx_function *function;
 	int i;
 	int struct_params;
+	int lucky;
 
 	/* Names the function and draws its result: a struct a quarter of the time. */
 	function = &gen->functions[index];
 	sprintf(function->name, "f%d", index);
-	if (gx_chance(gen, 25UL)) {
+	lucky = gx_chance(gen, 25UL);
+	if (lucky) {
 		function->returns_struct = 1;
 		function->return_type = (int)gx_below(gen, GX_STRUCT_TYPES);
 		gen->struct_result_functions++;
@@ -1912,7 +1935,10 @@ gx_name_function(
 	function->param_count = (int)gx_below(gen, GX_MAX_PARAMS + 1);
 	struct_params = 0;
 	for (i = 0; i < function->param_count; i++) {
-		if (struct_params < 2 && gx_chance(gen, 15UL)) {
+		lucky = 0;
+		if (struct_params < 2)
+			lucky = gx_chance(gen, 15UL);
+		if (lucky) {
 			function->params[i].is_struct = 1;
 			function->params[i].type = (int)gx_below(gen, GX_STRUCT_TYPES);
 			struct_params++;

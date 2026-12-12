@@ -312,6 +312,7 @@ run_command(
 	ssize_t received;
 	size_t total;
 	int raw_status;
+	int exited;
 	int error;
 	int result;
 
@@ -371,7 +372,8 @@ run_command(
 	/* Waits for the child and takes its exit status; a signal counts as 255. */
 	waitpid(child, &raw_status, 0);
 	*status = 255;
-	if (WIFEXITED(raw_status))
+	exited = WIFEXITED(raw_status);
+	if (exited)
 		*status = WEXITSTATUS(raw_status);
 }
 
@@ -643,17 +645,20 @@ build_executable(void)
 
 /*
  * Builds a shared object with an interpreter segment, a dynamic segment, a
- * dynamic symbol table of two symbols and a hash table.
+ * dynamic symbol table of three symbols and a hash table.
  *
  * Layout: header 0..63; two program headers at 64; .interp bytes at 176
- * (11 bytes); .dynstr at 192 (17 bytes: "\0libc.so\0foo\0bar\0"); .dynsym at
- * 216 (three symbols); .hash at 288 (3 buckets, 3 chain entries, 32 bytes);
- * .dynamic at 320 (seven entries, 112 bytes); .shstrtab at 432 (50 bytes);
- * section headers at 488 (seven of them).
+ * (11 bytes); .dynstr at 192 (26 bytes: "\0libc.so\0foo\0bar\0ztringzz"); .dynsym
+ * at 224 (four symbols, 96 bytes); .hash at 320 (3 buckets, 4 chain
+ * entries, 36 bytes); .dynamic at 360 (ten entries, 160 bytes); .shstrtab at
+ * 520 (50 bytes); section headers at 576 (seven of them).
  *
- * The hash of "foo" is 0x6d5f and the hash of "bar" is 0x6882, both of
- * which leave remainder 0 modulo 3, so both symbols are in bucket 0: the
- * bucket holds bar (symbol 2) and the chain of bar leads to foo (symbol 1).
+ * The hash function of the generic ABI gives 0x6d5f for "foo", 0x6882 for
+ * "bar" and 0x0b90470a for "ztringzz" (the last one needs the step that
+ * folds the top four bits back in twice: after the seventh letter the top
+ * nibble is 8, after the eighth it is 1, which is bit 28).  The
+ * remainders modulo 3 are 0, 0 and 2: bucket 0 holds bar (symbol 2) whose
+ * chain leads to foo (symbol 1), and bucket 2 holds ztringzz (symbol 3).
  */
 static void
 build_shared_object(void)
@@ -661,74 +666,91 @@ build_shared_object(void)
 	size_t entry;
 
 	/* Writes the header: ET_DYN (3), EM_X86_64, two segments, seven sections, names in section header 6. */
-	put_elf_header(3, 62, 0, 64, 488, 2, 7, 6);
+	put_elf_header(3, 62, 0, 64, 576, 2, 7, 6);
 
 	/* Writes the interpreter path, the dynamic strings and the section names. */
 	put_text(176, "/lib/ld.so", 11);
-	put_text(192, "\0libc.so\0foo\0bar", 17);
-	put_text(432, "\0.interp\0.hash\0.dynsym\0.dynstr\0.dynamic\0.shstrtab", 50);
+	put_text(192, "\0libc.so\0foo\0bar\0ztringzz", 26);
+	put_text(520, "\0.interp\0.hash\0.dynsym\0.dynstr\0.dynamic\0.shstrtab", 50);
 
 	/* Writes the interpreter segment: PT_INTERP (3), PF_R (4), 11 bytes at 176. */
 	put_program_header(64, 3, 4, 176, 176, 11, 11, 1);
 
-	/* Writes the dynamic segment: PT_DYNAMIC (2), PF_R | PF_W, 112 bytes at 320. */
-	put_program_header(64 + 56, 2, 6, 320, 320, 112, 112, 8);
+	/* Writes the dynamic segment: PT_DYNAMIC (2), PF_R | PF_W, 160 bytes at 360. */
+	put_program_header(64 + 56, 2, 6, 360, 360, 160, 160, 8);
 
 	/* Writes dynamic symbol 1, the undefined global foo (STB_GLOBAL STT_NOTYPE, 0x10). */
-	put_symbol(216 + 24, 9, 0x10, 0, 0, 0, 0);
+	put_symbol(224 + 24, 9, 0x10, 0, 0, 0, 0);
 
 	/* Writes dynamic symbol 2, the global function bar (0x12), absolute (SHN_ABS), value 0x1234, size 8. */
-	put_symbol(216 + 48, 13, 0x12, 0, 0xfff1, 0x1234, 8);
+	put_symbol(224 + 48, 13, 0x12, 0, 0xfff1, 0x1234, 8);
 
-	/* Writes the hash table: nbucket 3, nchain 3, bucket[0] = 2, chain[2] = 1. */
-	put_u32(288, 3);
-	put_u32(292, 3);
-	put_u32(296, 2);
-	put_u32(288 + 8 + 12 + 8, 1);
+	/* Writes dynamic symbol 3, the undefined global ztringzz. */
+	put_symbol(224 + 72, 17, 0x10, 0, 0, 0, 0);
 
-	/* Writes the dynamic entries, each a 64-bit tag and a 64-bit value. */
-	entry = 320;
+	/* Writes the hash table: nbucket 3, nchain 4, bucket[0] = 2, bucket[2] = 3, chain[2] = 1. */
+	put_u32(320, 3);
+	put_u32(324, 4);
+	put_u32(328, 2);
+	put_u32(336, 3);
+	put_u32(348, 1);
+
+	/* Writes the dynamic entries, each a 64-bit tag and a 64-bit value: DT_NEEDED, DT_SONAME, DT_RPATH, DT_RUNPATH name strings. */
+	entry = 360;
 	put_u64(entry, 0, 1);
 	put_u64(entry + 8, 0, 1);
 	entry += 16;
+	put_u64(entry, 0, 14);
+	put_u64(entry + 8, 0, 9);
+	entry += 16;
+	put_u64(entry, 0, 15);
+	put_u64(entry + 8, 0, 13);
+	entry += 16;
+	put_u64(entry, 0, 29);
+	put_u64(entry + 8, 0, 17);
+
+	/* Writes DT_HASH, DT_STRTAB and DT_SYMTAB with the addresses of the tables, DT_STRSZ and DT_SYMENT with sizes. */
+	entry += 16;
 	put_u64(entry, 0, 4);
-	put_u64(entry + 8, 0, 0x120);
+	put_u64(entry + 8, 0, 320);
 	entry += 16;
 	put_u64(entry, 0, 5);
-	put_u64(entry + 8, 0, 0xc0);
+	put_u64(entry + 8, 0, 192);
 	entry += 16;
 	put_u64(entry, 0, 6);
-	put_u64(entry + 8, 0, 0xd8);
+	put_u64(entry + 8, 0, 224);
 	entry += 16;
 	put_u64(entry, 0, 10);
-	put_u64(entry + 8, 0, 17);
+	put_u64(entry + 8, 0, 26);
 	entry += 16;
 	put_u64(entry, 0, 11);
 	put_u64(entry + 8, 0, 24);
+
+	/* Writes DT_NULL, which ends the section. */
 	entry += 16;
 	put_u64(entry, 0, 0);
 	put_u64(entry + 8, 0, 0);
 
 	/* Writes section header 1, .interp: SHT_PROGBITS, SHF_ALLOC (2). */
-	put_section(488, 1, 1, 1, 2, 176, 176, 11, 0, 0, 1, 0);
+	put_section(576, 1, 1, 1, 2, 176, 176, 11, 0, 0, 1, 0);
 
 	/* Writes section header 2, .hash: SHT_HASH (5), SHF_ALLOC, symbols in section header 3, entries of 4 bytes. */
-	put_section(488, 2, 9, 5, 2, 288, 288, 32, 3, 0, 8, 4);
+	put_section(576, 2, 9, 5, 2, 320, 320, 36, 3, 0, 8, 4);
 
 	/* Writes section header 3, .dynsym: SHT_DYNSYM (11), strings in section header 4, first global symbol 1. */
-	put_section(488, 3, 15, 11, 2, 216, 216, 72, 4, 1, 8, 24);
+	put_section(576, 3, 15, 11, 2, 224, 224, 96, 4, 1, 8, 24);
 
 	/* Writes section header 4, .dynstr: SHT_STRTAB. */
-	put_section(488, 4, 23, 3, 2, 192, 192, 17, 0, 0, 1, 0);
+	put_section(576, 4, 23, 3, 2, 192, 192, 26, 0, 0, 1, 0);
 
 	/* Writes section header 5, .dynamic: SHT_DYNAMIC (6), SHF_WRITE | SHF_ALLOC, strings in section header 4. */
-	put_section(488, 5, 31, 6, 3, 320, 320, 112, 4, 0, 8, 16);
+	put_section(576, 5, 31, 6, 3, 360, 360, 160, 4, 0, 8, 16);
 
 	/* Writes section header 6, .shstrtab. */
-	put_section(488, 6, 40, 3, 0, 0, 432, 50, 0, 0, 1, 0);
+	put_section(576, 6, 40, 3, 0, 0, 520, 50, 0, 0, 1, 0);
 
-	/* Records the size of the image: the section headers end at 488 + 7 * 64. */
-	image_length = 936;
+	/* Records the size of the image: the section headers end at 576 + 7 * 64. */
+	image_length = 1024;
 }
 
 /*
@@ -772,6 +794,7 @@ test_elfdump_empty_rel(void)
 	};
 	char output[OUTPUT_CAPACITY];
 	int status;
+	int index;
 
 	/* Dumps the empty relocatable file with the default options. */
 	build_empty_object();
@@ -808,12 +831,14 @@ test_elfdump_empty_rel(void)
 	CHECK_I64(status, 1);
 	CHECK_STR(output, "elfdump: bad ELF header\n");
 
-	/* Refuses wrong magic bytes. */
-	build_empty_object();
-	image_bytes[1] = 'X';
-	run_image("", image_length, output, sizeof(output), &status);
-	CHECK_I64(status, 1);
-	CHECK_STR(output, "elfdump: bad magic\n");
+	/* Refuses a wrong byte in each of the four magic bytes. */
+	for (index = 0; index < 4; index++) {
+		build_empty_object();
+		image_bytes[index] = 'X';
+		run_image("", image_length, output, sizeof(output), &status);
+		CHECK_I64(status, 1);
+		CHECK_STR(output, "elfdump: bad magic\n");
+	}
 
 	/* Refuses the 32-bit class (ELFCLASS32 is 1). */
 	build_empty_object();
@@ -948,6 +973,12 @@ test_elfdump_rela(void)
 	CHECK_I64(status, 0);
 	CHECK(strstr(output, "reloc .rela.text offset=0x1 type=UNKNOWN(9999) symbol=\"printf\" addend=-4\n") != NULL);
 
+	/* Keeps the whole 32 bits of the type: 70000 does not fit in 16 bits. */
+	build_relocatable(62, 70000, 2, 1);
+	run_image("-r", image_length, output, sizeof(output), &status);
+	CHECK_I64(status, 0);
+	CHECK(strstr(output, "reloc .rela.text offset=0x1 type=UNKNOWN(70000) symbol=\"printf\" addend=-4\n") != NULL);
+
 	/* Names the types of a machine the tool does not know UNKNOWN. */
 	build_relocatable(3, 1, 2, 1);
 	run_image("-r", image_length, output, sizeof(output), &status);
@@ -1036,25 +1067,29 @@ test_elfdump_dynamic(void)
 	static const char *const expected[] = {
 		"header class=64 data=lsb version=1 type=DYN machine=62 entry=0x0 flags=0x0 phnum=2 shnum=7 shstrndx=6",
 		"section" " 1 .interp type=PROGBITS flags=A addr=0xb0 size=0xb align=1 link=0 info=0 entsize=0",
-		"section" " 2 .hash type=HASH flags=A addr=0x120 size=0x20 align=8 link=3 info=0 entsize=4",
-		"section" " 3 .dynsym type=DYNSYM flags=A addr=0xd8 size=0x48 align=8 link=4 info=1 entsize=24",
-		"section" " 4 .dynstr type=STRTAB flags=A addr=0xc0 size=0x11 align=1 link=0 info=0 entsize=0",
-		"section" " 5 .dynamic type=DYNAMIC flags=WA addr=0x140 size=0x70 align=8 link=4 info=0 entsize=16",
+		"section" " 2 .hash type=HASH flags=A addr=0x140 size=0x24 align=8 link=3 info=0 entsize=4",
+		"section" " 3 .dynsym type=DYNSYM flags=A addr=0xe0 size=0x60 align=8 link=4 info=1 entsize=24",
+		"section" " 4 .dynstr type=STRTAB flags=A addr=0xc0 size=0x1a align=1 link=0 info=0 entsize=0",
+		"section" " 5 .dynamic type=DYNAMIC flags=WA addr=0x168 size=0xa0 align=8 link=4 info=0 entsize=16",
 		"section" " 6 .shstrtab type=STRTAB flags=0 addr=0x0 size=0x32 align=1 link=0 info=0 entsize=0",
 		"dynsym 0 \"\" value=0x0 size=0 bind=LOCAL type=NOTYPE vis=DEFAULT shndx=UNDEF",
 		"dynsym 1 \"foo\" value=0x0 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=UNDEF",
 		"dynsym 2 \"bar\" value=0x1234 size=8 bind=GLOBAL type=FUNC vis=DEFAULT shndx=ABS",
+		"dynsym 3 \"ztringzz\" value=0x0 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=UNDEF",
 		"segment INTERP offset=0xb0 vaddr=0xb0 paddr=0xb0 filesz=0xb memsz=0xb flags=R align=0x1",
 		"interp \"/lib/ld.so\"",
-		"segment DYNAMIC offset=0x140 vaddr=0x140 paddr=0x140 filesz=0x70 memsz=0x70 flags=RW align=0x8",
+		"segment DYNAMIC offset=0x168 vaddr=0x168 paddr=0x168 filesz=0xa0 memsz=0xa0 flags=RW align=0x8",
 		"dynamic NEEDED \"libc.so\"",
-		"dynamic HASH 0x120",
+		"dynamic SONAME \"foo\"",
+		"dynamic RPATH \"bar\"",
+		"dynamic RUNPATH \"ztringzz\"",
+		"dynamic HASH 0x140",
 		"dynamic STRTAB 0xc0",
-		"dynamic SYMTAB 0xd8",
-		"dynamic STRSZ 0x11",
+		"dynamic SYMTAB 0xe0",
+		"dynamic STRSZ 0x1a",
 		"dynamic SYMENT 0x18",
 		"dynamic NULL 0x0",
-		"hash nbucket=3 nchain=3"
+		"hash nbucket=3 nchain=4"
 	};
 	char output[OUTPUT_CAPACITY];
 	int status;
@@ -1063,46 +1098,46 @@ test_elfdump_dynamic(void)
 	build_shared_object();
 	run_image("", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 0);
-	check_lines(output, expected, 21);
+	check_lines(output, expected, 25);
 
 	/* Dumps only the dynamic section and the hash table with -d. */
 	run_image("-d", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 0);
 	CHECK(strstr(output, "dynamic NEEDED \"libc.so\"\n") == output);
-	CHECK(strstr(output, "hash nbucket=3 nchain=3\n") != NULL);
+	CHECK(strstr(output, "hash nbucket=3 nchain=4\n") != NULL);
 	CHECK(strstr(output, "section ") == NULL);
 
 	/* Refuses a hash table whose bucket leads to the wrong symbol: bar is no longer found. */
 	build_shared_object();
-	put_u32(296, 1);
+	put_u32(328, 1);
 	run_image("-d", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 1);
 	CHECK(strstr(output, "elfdump: bad hash lookup\n") != NULL);
 
 	/* Refuses a hash table with a chain entry that is not a symbol number. */
 	build_shared_object();
-	put_u32(288 + 8 + 12 + 4, 3);
+	put_u32(344, 4);
 	run_image("-d", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 1);
 	CHECK(strstr(output, "elfdump: bad hash entry\n") != NULL);
 
 	/* Refuses a hash table whose chain count differs from the number of dynamic symbols. */
 	build_shared_object();
-	put_u32(292, 2);
+	put_u32(324, 3);
 	run_image("-d", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 1);
 	CHECK(strstr(output, "elfdump: bad hash") != NULL);
 
 	/* Refuses a dynamic section with no DT_NULL entry: the last entry becomes DT_STRSZ. */
 	build_shared_object();
-	put_u64(320 + 96, 0, 10);
+	put_u64(360 + 144, 0, 10);
 	run_image("-d", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 1);
 	CHECK(strstr(output, "elfdump: bad dynamic terminator\n") != NULL);
 
 	/* Refuses a library name whose offset is past the dynamic string table. */
 	build_shared_object();
-	put_u64(320 + 8, 0, 17);
+	put_u64(360 + 8, 0, 26);
 	run_image("-d", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 1);
 	CHECK(strstr(output, "elfdump: bad dynamic string\n") != NULL);
@@ -1117,7 +1152,7 @@ test_elfdump_dynamic(void)
 	/* Reads a section count of 0 with a table present from the size field of section header 0. */
 	build_shared_object();
 	put_u16(60, 0);
-	put_u64(488 + 32, 0, 7);
+	put_u64(576 + 32, 0, 7);
 	run_image("-h", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 0);
 	CHECK(strstr(output, "shnum=7 shstrndx=6\n") != NULL);
@@ -1125,7 +1160,7 @@ test_elfdump_dynamic(void)
 	/* Reads a name table index of 0xffff from the link field of section header 0. */
 	build_shared_object();
 	put_u16(62, 0xffff);
-	put_u32(488 + 40, 6);
+	put_u32(576 + 40, 6);
 	run_image("-h", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 0);
 	CHECK(strstr(output, "shnum=7 shstrndx=6\n") != NULL);
@@ -1133,7 +1168,7 @@ test_elfdump_dynamic(void)
 	/* Reads a program header count of 0xffff from the info field of section header 0. */
 	build_shared_object();
 	put_u16(56, 0xffff);
-	put_u32(488 + 44, 2);
+	put_u32(576 + 44, 2);
 	run_image("-h", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 0);
 	CHECK(strstr(output, "phnum=2 shnum=7 shstrndx=6\n") != NULL);

@@ -156,6 +156,7 @@ test_gen_expr_deterministic(void)
 	struct gx_gen second;
 	uint64_t seed;
 	int size;
+	size_t common;
 
 	/* The same seed and size give the same bytes, for a range of seeds and sizes. */
 	for (size = 1; size <= 5; size++) {
@@ -163,7 +164,10 @@ test_gen_expr_deterministic(void)
 			generate(seed, size, &first);
 			generate(seed, size, &second);
 			CHECK_U64(first.text.length, second.text.length);
-			CHECK_MEM(first.text.data, second.text.data, first.text.length);
+			common = first.text.length;
+			if (second.text.length < common)
+				common = second.text.length;
+			CHECK_MEM(first.text.data, second.text.data, common);
 			CHECK(first.text.length > 1000);
 			gx_free(&first);
 			gx_free(&second);
@@ -181,7 +185,10 @@ test_gen_expr_deterministic(void)
 	generate(0, 3, &first);
 	generate(1, 3, &second);
 	CHECK_U64(first.text.length, second.text.length);
-	CHECK_MEM(first.text.data, second.text.data, first.text.length);
+	common = first.text.length;
+	if (second.text.length < common)
+		common = second.text.length;
+	CHECK_MEM(first.text.data, second.text.data, common);
 	gx_free(&first);
 	gx_free(&second);
 
