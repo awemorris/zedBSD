@@ -83,8 +83,7 @@ ROOTFS_DYNAMIC_FILES := \
 ROOTFS_PACKAGE_LINKS ?= \
 	/usr/bin/env=/bin/env \
 	/sbin/umount=mount \
-	$(if $(filter curl,$(CONFIG_USERLAND_PROGRAMS)),/usr/lib/libcurl.so=libcurl.so.4) \
-	$(if $(filter chromium,$(CONFIG_IMAGE_PACKAGES)),/usr/bin/chromium=../local/bin/chromium)
+	$(if $(filter curl,$(CONFIG_USERLAND_PROGRAMS)),/usr/lib/libcurl.so=libcurl.so.4)
 
 include userland/desktop/wallpapers/Makefile
 
