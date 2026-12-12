@@ -328,6 +328,7 @@ rv_reloc_apply(
 {
 	struct lk_symbol *symbol;
 	uint32_t type;
+	uint32_t index;
 	int64_t value;
 	int64_t offset;
 	int store;
@@ -404,19 +405,22 @@ rv_reloc_apply(
 
 	case ZC_R_RISCV_GOT_HI20:
 		/* The distance to the symbol's slot: G + GOT + A - P. */
-		value = rv_slot_displacement(ctx, site, lk_symbol_got_index(symbol));
+		index = lk_symbol_got_index(symbol);
+		value = rv_slot_displacement(ctx, site, index);
 		status = rv_write_hi20(ctx, site, value);
 		return status;
 
 	case ZC_R_RISCV_TLS_GOT_HI20:
 		/* The distance to the slot that holds the thread-pointer offset. */
-		value = rv_slot_displacement(ctx, site, lk_symbol_tls_ie_index(symbol));
+		index = lk_symbol_tls_ie_index(symbol);
+		value = rv_slot_displacement(ctx, site, index);
 		status = rv_write_hi20(ctx, site, value);
 		return status;
 
 	case ZC_R_RISCV_TLS_GD_HI20:
 		/* The distance to the first slot of the symbol's pair. */
-		value = rv_slot_displacement(ctx, site, lk_symbol_tls_gd_index(symbol));
+		index = lk_symbol_tls_gd_index(symbol);
+		value = rv_slot_displacement(ctx, site, index);
 		status = rv_write_hi20(ctx, site, value);
 		return status;
 
@@ -868,6 +872,7 @@ rv_apply_call(
 {
 	struct lk_symbol *symbol;
 	uint64_t target;
+	uint32_t plt_index;
 	uint32_t hi20;
 	uint32_t word;
 	int32_t lo12;
@@ -888,8 +893,10 @@ rv_apply_call(
 	has_entry = 0;
 	if (symbol != NULL)
 		has_entry = lk_has_plt_entry(symbol);
-	if (has_entry != 0)
-		target = lk_plt_entry_address(ctx, lk_symbol_plt_index(symbol));
+	if (has_entry != 0) {
+		plt_index = lk_symbol_plt_index(symbol);
+		target = lk_plt_entry_address(ctx, plt_index);
+	}
 
 	/* The distance from the auipc to the target, split like a pc-relative pair. */
 	value = (int64_t)(target + (uint64_t)site->reloc->addend - site->place);
@@ -1265,6 +1272,7 @@ rv_scan_data(
 	int dynamic;
 	int local;
 	int pic;
+	int writable;
 
 	/* A static executable keeps every address as the link made it. */
 	pic = lk_output_is_pic(ctx);
@@ -1290,7 +1298,8 @@ rv_scan_data(
 		return 0;
 
 	/* The loader must add the base or look the name up, which needs a place it may write. */
-	if (lk_section_is_writable(site->section) == 0) {
+	writable = lk_section_is_writable(site->section);
+	if (writable == 0) {
 		lk_reloc_error(ctx, site, "%s against `%s' in a read-only section would need a text relocation", rv_reloc_name(site->reloc->type), symbol->name);
 		return -1;
 	}

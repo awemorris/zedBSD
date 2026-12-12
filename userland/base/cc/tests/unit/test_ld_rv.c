@@ -279,6 +279,27 @@ contains(
 	return 1;
 }
 
+/* Counts the non-overlapping occurrences of needle in text. */
+static unsigned
+count_of(
+	const char *text,
+	const char *needle)
+{
+	const char *position;
+	unsigned count;
+
+	/* Each search starts after the occurrence before. */
+	count = 0;
+	position = strstr(text, needle);
+	while (position != NULL) {
+		count++;
+		position = strstr(position + strlen(needle), needle);
+	}
+
+	/* The count. */
+	return count;
+}
+
 /* Frees an object made by new_object. */
 static void
 free_object(
@@ -700,6 +721,7 @@ find_section(
 	unsigned count;
 	unsigned names_index;
 	unsigned index;
+	int difference;
 
 	/* e_shoff at 0x28, e_shnum at 0x3c, e_shstrndx at 0x3e; each header is 64 bytes. */
 	table = le(result->bytes + 0x28, 8);
@@ -711,7 +733,8 @@ find_section(
 	/* Looks at each section's name. */
 	for (index = 1; index < count; index++) {
 		header = result->bytes + table + (uint64_t)index * 64U;
-		if (strcmp((const char *)names + le(header, 4), name) != 0)
+		difference = strcmp((const char *)names + le(header, 4), name);
+		if (difference != 0)
 			continue;
 		view->index = index;
 		view->type = (uint32_t)le(header + 4, 4);
@@ -755,6 +778,7 @@ find_segment(
 {
 	const unsigned char *header;
 	uint64_t table;
+	uint32_t header_type;
 	unsigned count;
 	unsigned index;
 
@@ -766,7 +790,8 @@ find_segment(
 	/* Looks at each header's type. */
 	for (index = 0; index < count; index++) {
 		header = result->bytes + table + (uint64_t)index * 56U;
-		if ((uint32_t)le(header, 4) != type)
+		header_type = (uint32_t)le(header, 4);
+		if (header_type != type)
 			continue;
 		view->type = type;
 		view->vaddr = le(header + 0x10, 8);
@@ -792,6 +817,7 @@ find_symbol(
 	const unsigned char *entry;
 	const char *names;
 	uint64_t position;
+	int difference;
 	int found;
 
 	/* The table and its strings. */
@@ -806,7 +832,8 @@ find_symbol(
 	/* Each entry is 24 bytes: name (4), info, other, shndx (2), value (8), size (8). */
 	for (position = 24; position < symtab.size; position += 24) {
 		entry = result->bytes + symtab.offset + position;
-		if (strcmp(names + le(entry, 4), name) != 0)
+		difference = strcmp(names + le(entry, 4), name);
+		if (difference != 0)
 			continue;
 		*value = le(entry + 8, 8);
 		return 1;
@@ -844,6 +871,8 @@ bytes_at(
 	uint64_t table;
 	uint64_t section_address;
 	uint64_t section_size;
+	uint64_t section_flags;
+	uint64_t section_type;
 	unsigned count;
 	unsigned index;
 
@@ -852,9 +881,11 @@ bytes_at(
 	count = (unsigned)le(result->bytes + 0x3c, 2);
 	for (index = 1; index < count; index++) {
 		header = result->bytes + table + (uint64_t)index * 64U;
-		if ((le(header + 8, 8) & 2U) == 0)
+		section_flags = le(header + 8, 8);
+		section_type = le(header + 4, 4);
+		if ((section_flags & 2U) == 0)
 			continue;
-		if (le(header + 4, 4) == 8U)
+		if (section_type == 8U)
 			continue;
 		section_address = le(header + 0x10, 8);
 		section_size = le(header + 0x20, 8);
@@ -1002,6 +1033,7 @@ dynamic_find(
 {
 	struct section_view dynamic;
 	const unsigned char *entry;
+	int64_t entry_tag;
 	unsigned count;
 	unsigned index;
 
@@ -1010,7 +1042,8 @@ dynamic_find(
 	count = (unsigned)(dynamic.size / DYN_SIZE);
 	for (index = 0; index < count; index++) {
 		entry = result->bytes + dynamic.offset + (uint64_t)index * DYN_SIZE;
-		if ((int64_t)le(entry, 8) != tag)
+		entry_tag = (int64_t)le(entry, 8);
+		if (entry_tag != tag)
 			continue;
 		*value = le(entry + 8, 8);
 		return 1;
@@ -1668,6 +1701,23 @@ test_ldrv_call_plt_dynamic(void)
 	unsigned slot_index;
 	int status;
 
+	/* The table the linker reads: the numbers of [RVPSABI] Table 9 (RELATIVE 3, 64 2, JUMP_SLOT 5, TLS_DTPMOD64 7, TLS_DTPREL64 9, TLS_TPREL64 11, no GLOB_DAT so a slot takes 64), the 16-byte entry, the 0x800 bias of the DTP offset and zero padding of code. */
+	CHECK(rv_lk_target_ops.target == &zc_target_riscv64);
+	CHECK(rv_lk_target_ops.scan != NULL);
+	CHECK(rv_lk_target_ops.apply != NULL);
+	CHECK(rv_lk_target_ops.write_plt_entry != NULL);
+	CHECK_U64(rv_lk_target_ops.plt_entry_size, 16);
+	CHECK_U64(rv_lk_target_ops.dyn_relative, 3);
+	CHECK_U64(rv_lk_target_ops.dyn_glob_dat, 2);
+	CHECK_U64(rv_lk_target_ops.dyn_jump_slot, 5);
+	CHECK_U64(rv_lk_target_ops.dyn_abs64, 2);
+	CHECK_U64(rv_lk_target_ops.dyn_tpoff64, 11);
+	CHECK_U64(rv_lk_target_ops.dyn_dtpmod64, 7);
+	CHECK_U64(rv_lk_target_ops.dyn_dtpoff64, 9);
+	CHECK_I64(rv_lk_target_ops.tls_dtv_bias, 0x800);
+	CHECK_U64(rv_lk_target_ops.text_fill, 0);
+	CHECK(lk_target_ops_for(ZC_ARCH_RISCV64) == &rv_lk_target_ops);
+
 	/* The entries from the formats, byte by byte. */
 	for (index = 0;
 	     index < ZC_COUNTOF(entries);
@@ -2275,7 +2325,7 @@ test_ldrv_abs_hi_lo_static(void)
 	}
 }
 
-/* Builds an object whose data section holds R_RISCV_64 words: at 0 the address of y plus 8, at 8 (when asked) the address of ext plus 4, at 0x10 an absolute 0x1234 plus 1 and at 0x18 no symbol and an addend of 0x100; y is defined at 0x20. */
+/* Builds an object whose data section holds R_RISCV_64 words: at 0 the address of y plus 8, at 8 (when asked) the address of ext plus 4, at 0x10 an absolute 0x1234 plus 1, at 0x18 no symbol and an addend of 0x100 and at 0x28 an undefined weak symbol plus 7; y is defined at 0x20. */
 static struct zc_obj *
 make_word_object(
 	int external)
@@ -2284,8 +2334,8 @@ make_word_object(
 	uint32_t data_index;
 	uint32_t symbol;
 
-	/* The sections: a code section with the entry symbol and the data. */
-	memset(data_buffer, 0, sizeof(data_buffer));
+	/* The sections: a code section with the entry symbol and the data, which starts as a pattern so that a word the linker leaves alone, or writes too far, shows. */
+	memset(data_buffer, 0xEE, sizeof(data_buffer));
 	memset(text_buffer, 0, TEXT_SMALL);
 	object = new_object();
 	add_text(object, 0x100);
@@ -2301,6 +2351,8 @@ make_word_object(
 	symbol = add_absolute(object, "ab", 0x1234);
 	zc_obj_add_reloc(object, data_index, 0x10, ZC_R_RISCV_64, symbol, 1);
 	zc_obj_add_reloc(object, data_index, 0x18, ZC_R_RISCV_64, 0, 0x100);
+	symbol = zc_obj_add_symbol(object, "wk", ZC_STB_WEAK, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0, 0);
+	zc_obj_add_reloc(object, data_index, 0x28, ZC_R_RISCV_64, symbol, 7);
 
 	/* The object. */
 	return object;
@@ -2340,7 +2392,13 @@ test_ldrv_data_64_pie(void)
 		CHECK_U64(word_at(&result, data.address, 8), y + 8U);
 		CHECK_U64(word_at(&result, data.address + 0x10U, 8), 0x1235);
 		CHECK_U64(word_at(&result, data.address + 0x18U, 8), 0x100);
+		CHECK_U64(word_at(&result, data.address + 0x28U, 8), 7);
 		CHECK_U64(rela_count(&result, ".rela.dyn"), 0);
+
+		/* The words the relocations do not name stay as they were, so no relocation wrote past its field. */
+		CHECK_U64(word_at(&result, data.address + 8U, 8), 0xEEEEEEEEEEEEEEEEU);
+		CHECK_U64(word_at(&result, data.address + 0x20U, 8), 0xEEEEEEEEEEEEEEEEU);
+		CHECK_U64(word_at(&result, data.address + 0x30U, 8), 0xEEEEEEEEEEEEEEEEU);
 		release(&result);
 	}
 
@@ -2373,9 +2431,10 @@ test_ldrv_data_64_pie(void)
 		CHECK_I64(rela.addend, 4);
 		CHECK_U64(word_at(&result, data.address + 8U, 8), 0);
 
-		/* The absolute value and the word without a symbol are written as they are. */
+		/* The absolute value and the word without a symbol are written as they are, and so is a name that resolves to 0 (an undefined weak symbol): none of them has a relocation. */
 		CHECK_U64(word_at(&result, data.address + 0x10U, 8), 0x1235);
 		CHECK_U64(word_at(&result, data.address + 0x18U, 8), 0x100);
+		CHECK_U64(word_at(&result, data.address + 0x28U, 8), 7);
 		release(&result);
 	}
 
@@ -2386,13 +2445,21 @@ test_ldrv_data_64_pie(void)
 	CHECK_I64(result.status, 0);
 	if (result.status == 0) {
 		data = need_section(&result, ".data");
-		CHECK_U64(rela_count(&result, ".rela.dyn"), 1);
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 2);
 		found = rela_at(&result, ".rela.dyn", data.address, &rela);
 		CHECK(found != 0);
 		CHECK_U64(rela.type, R_64);
 		CHECK_STR(dynsym_name(&result, rela.symbol), "y");
 		CHECK_I64(rela.addend, 8);
 		CHECK_U64(word_at(&result, data.address, 8), 0);
+
+		/* In a shared object every undefined name is left to the loader, the weak one too. */
+		found = rela_at(&result, ".rela.dyn", data.address + 0x28U, &rela);
+		CHECK(found != 0);
+		CHECK_U64(rela.type, R_64);
+		CHECK_STR(dynsym_name(&result, rela.symbol), "wk");
+		CHECK_I64(rela.addend, 7);
+		CHECK_U64(word_at(&result, data.address + 0x28U, 8), 0);
 		release(&result);
 	}
 
@@ -2462,7 +2529,10 @@ test_ldrv_add_sub_set(void)
 		{ ZC_R_RISCV_ADD8, 0x2A, "abA", 0 },
 		{ ZC_R_RISCV_SUB8, 0x2B, "abB", 0 },
 		{ ZC_R_RISCV_ADD16, 0x2C, "abC", 0 },
-		{ ZC_R_RISCV_ADD64, 0x30, "abD", 0 }
+		{ ZC_R_RISCV_ADD64, 0x30, "abD", 0 },
+		{ ZC_R_RISCV_32, 0x38, "abE", 0 },
+		{ ZC_R_RISCV_SUB6, 0x40, "abF", 0 },
+		{ ZC_R_RISCV_SET6, 0x41, "abG", 0 }
 	};
 	static const struct {
 		const char *name;
@@ -2480,7 +2550,10 @@ test_ldrv_add_sub_set(void)
 		{ "abA", 0xFF },
 		{ "abB", 0x03 },
 		{ "abC", 0x02 },
-		{ "abD", 0x100000000 }
+		{ "abD", 0x100000000 },
+		{ "abE", 0xFFFFFFFF80000000U },
+		{ "abF", 0x01 },
+		{ "abG", 0x02 }
 	};
 	struct linked result;
 	struct zc_obj *object;
@@ -2503,6 +2576,8 @@ test_ldrv_add_sub_set(void)
 	data_buffer[0x2B] = 0x01;
 	put_le(data_buffer + 0x2C, 0xFFFF, 2);
 	put_le(data_buffer + 0x30, 0x10, 8);
+	data_buffer[0x40] = 0x05;
+	data_buffer[0x41] = 0x41;
 
 	/* The code section: labels, and two words that hold a difference from their own place. */
 	memset(text_buffer, 0, TEXT_SMALL);
@@ -2562,6 +2637,13 @@ test_ldrv_add_sub_set(void)
 		CHECK_U64(word_at(&result, data.address + 0x2CU, 2), 0x0001);
 		CHECK_U64(word_at(&result, data.address + 0x30U, 8), 0x100000010);
 
+		/* -2^31 is the smallest 32-bit signed number and fits. */
+		CHECK_U64(word_at(&result, data.address + 0x38U, 4), 0x80000000U);
+
+		/* The bits above the 6 stay, and the 6 are only what the arithmetic makes: 5 - 1 = 4 (bit 0 clear although it was set), and 0x41 set to 2 is 0x42. */
+		CHECK_U64(word_at(&result, data.address + 0x40U, 1), 0x04);
+		CHECK_U64(word_at(&result, data.address + 0x41U, 1), 0x42);
+
 		/* S + A - P for the words in the code section: la - 0x60 = -0x40 and lb - 0x64 = 0x11f0. */
 		CHECK_U64(word_at(&result, text.address + 0x60U, 4), 0xFFFFFFC0U);
 		CHECK_U64(word_at(&result, text.address + 0x64U, 4), 0x000011F0U);
@@ -2591,6 +2673,29 @@ test_ldrv_add_sub_set(void)
 	object = new_object();
 	text_index = add_text(object, 0x100);
 	symbol = add_absolute(object, "big", 0x100000000);
+	zc_obj_add_reloc(object, text_index, 0x40, ZC_R_RISCV_32_PCREL, symbol, 0);
+	link_static(&result, object);
+	free_object(object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "out of range"));
+
+	/* A distance of more than 2^30 (the symbol at 0x7ff00000 from near 4 MiB) is still a 32-bit signed number; one of 2^31 or more (0x80500000) is not. */
+	memset(text_buffer, 0, TEXT_SMALL);
+	object = new_object();
+	text_index = add_text(object, 0x100);
+	symbol = add_absolute(object, "far", 0x7FF00000);
+	zc_obj_add_reloc(object, text_index, 0x40, ZC_R_RISCV_32_PCREL, symbol, 0);
+	link_static(&result, object);
+	free_object(object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		text = need_section(&result, ".text");
+		CHECK_U64(word_at(&result, text.address + 0x40U, 4), (uint32_t)(0x7FF00000U - (text.address + 0x40U)));
+		release(&result);
+	}
+	object = new_object();
+	text_index = add_text(object, 0x100);
+	symbol = add_absolute(object, "farther", 0x80500000U);
 	zc_obj_add_reloc(object, text_index, 0x40, ZC_R_RISCV_32_PCREL, symbol, 0);
 	link_static(&result, object);
 	free_object(object);
@@ -2650,8 +2755,8 @@ make_local_exec_object(
 /*
  * R_RISCV_TPREL_HI20, _LO12_I, _LO12_S and _ADD: the local-exec model.  The value is the offset from
  * the thread pointer plus the addend; the add is a marker and is left alone.  The tree's
- * loader puts the first byte of the template at tp plus (p_vaddr mod p_align) (variant I, no gap;
- * docs/specs/executable-tls.md), so for a symbol x bytes into the template the offset is
+ * loader puts the first byte of the template at tp plus (p_vaddr mod p_align) (variant I, no gap),
+ * so for a symbol x bytes into the template the offset is
  * (p_vaddr mod p_align) + x: with .tdata at 0x12010 and a 16-byte alignment, a symbol at
  * 0x12018 is at 0 + 8 = 8, and with .tdata at 0x12018 and a 64-byte alignment it is 24 + 8 = 32.
  * The program header of the output gives p_vaddr and p_align.
@@ -2659,11 +2764,16 @@ make_local_exec_object(
 static void
 test_ldrv_tls_le(void)
 {
+	static const struct shared_symbol library[1] = {
+		{ "tw", 0x16, 1, 0, 4 }
+	};
 	struct linked result;
 	struct zc_obj *object;
 	struct segment_view tls;
 	struct section_view text;
 	struct section_view tdata;
+	uint32_t text_index;
+	uint32_t symbol;
 	uint64_t padding;
 	uint64_t place;
 	uint64_t offset;
@@ -2751,8 +2861,8 @@ test_ldrv_tls_le(void)
 		site.value = 0x12020;
 		site.bytes = field;
 
-		/* The addend 0x7f8 makes the offset 0x818: the upper part 1 and the lower part -0x7e8 (0x818 as 12 bits). */
-		reloc.addend = (set == 2) ? 0x7F8 : 0;
+		/* The addend 0x7e0 makes the offset 0x800: the upper part 1 and the lower part -0x800 (0x800 as 12 bits); it would be 0x7e8 and no carry from the symbol's offset in the template (8) alone. */
+		reloc.addend = (set == 2) ? 0x7E0 : 0;
 		put_le(field, W_LUI_A5, 4);
 		reloc.type = ZC_R_RISCV_TPREL_HI20;
 		status = rv_reloc_apply(&context, &site);
@@ -2762,12 +2872,12 @@ test_ldrv_tls_le(void)
 		reloc.type = ZC_R_RISCV_TPREL_LO12_I;
 		status = rv_reloc_apply(&context, &site);
 		CHECK_I64(status, 0);
-		CHECK_U64(le(field, 4), (set == 2) ? 0x8187A283U : 0x0207A283U);
+		CHECK_U64(le(field, 4), (set == 2) ? 0x8007A283U : 0x0207A283U);
 		put_le(field, W_SW_T0_A5, 4);
 		reloc.type = ZC_R_RISCV_TPREL_LO12_S;
 		status = rv_reloc_apply(&context, &site);
 		CHECK_I64(status, 0);
-		CHECK_U64(le(field, 4), (set == 2) ? 0x8057AC23U : 0x0257A023U);
+		CHECK_U64(le(field, 4), (set == 2) ? 0x8057A023U : 0x0257A023U);
 	}
 
 	/* A local-exec relocation against an ordinary symbol is an error. */
@@ -2776,6 +2886,19 @@ test_ldrv_tls_le(void)
 	free_object(object);
 	CHECK_I64(result.status, -1);
 	CHECK(contains(result.message, "R_RISCV_TPREL_HI20 against the symbol `tv', which is not thread-local"));
+
+	/* A thread-local symbol of a shared object has no offset known at link time: an error in a position-independent executable. */
+	make_shared("libtw.so", library, 1);
+	memset(text_buffer, 0, TEXT_SMALL);
+	put_le(text_buffer + 0x10, W_LUI_A5, 4);
+	object = new_object();
+	text_index = add_text(object, 0x100);
+	symbol = zc_obj_add_symbol(object, "tw", ZC_STB_GLOBAL, ZC_STT_TLS, ZC_OBJ_UNDEF, 0, 0);
+	zc_obj_add_reloc(object, text_index, 0x10, ZC_R_RISCV_TPREL_HI20, symbol, 0);
+	link_inputs(&result, LK_OUTPUT_PIE, &object, 1, 1);
+	free_object(object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "R_RISCV_TPREL_HI20 against `tw', which is found at run time"));
 
 	/* A shared object cannot use it: the template's place from tp is only fixed in an executable. */
 	object = make_local_exec_object(ZC_R_RISCV_TPREL_HI20, 1);
@@ -3118,6 +3241,7 @@ test_ldrv_align_error(void)
 	struct section_view text;
 	uint32_t text_index;
 	uint32_t target;
+	uint32_t nowhere;
 
 	/* An alignment relocation at the start of padding is an error. */
 	memset(text_buffer, 0, TEXT_SMALL);
@@ -3139,8 +3263,13 @@ test_ldrv_align_error(void)
 	target = add_global(object, "target", ZC_STT_FUNC, text_index, 0x12355);
 	zc_obj_add_reloc(object, text_index, 0x10, ZC_R_RISCV_CALL_PLT, target, 0);
 	zc_obj_add_reloc(object, text_index, 0x10, ZC_R_RISCV_RELAX, 0, 0);
-	zc_obj_add_reloc(object, text_index, 0x20, ZC_R_RISCV_NONE, 0, 0);
+	zc_obj_add_reloc(object, text_index, 0x20, ZC_R_RISCV_NONE, target, 0);
 	zc_obj_add_reloc(object, text_index, 0x24, ZC_R_RISCV_RELAX, target, 0);
+
+	/* A hint or a NONE against a name nothing defines is no use of the name: it is not reported as undefined. */
+	nowhere = add_global(object, "nowhere", ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0);
+	zc_obj_add_reloc(object, text_index, 0x28, ZC_R_RISCV_RELAX, nowhere, 0);
+	zc_obj_add_reloc(object, text_index, 0x2C, ZC_R_RISCV_NONE, nowhere, 0);
 	link_static(&result, object);
 	free_object(object);
 	CHECK_I64(result.status, 0);
@@ -3157,19 +3286,29 @@ static struct zc_obj *
 make_flags_object(
 	uint32_t e_flags,
 	int with_entry,
-	int reloc_in_second_section)
+	int reloc_in_second_section,
+	int debug_first)
 {
 	struct zc_obj *object;
 	uint32_t text_index;
 	uint32_t second_index;
+	uint32_t debug_index;
 	uint32_t label;
 	uint32_t relocated;
 
-	/* The code: a nop, and a jal to the next word. */
+	/* The code: a nop, and two jals to the word after each. */
 	memset(text_buffer, 0, TEXT_SMALL);
 	put_le(text_buffer + 0x10, W_JAL, 4);
+	put_le(text_buffer + 0x20, W_JAL, 4);
 	object = new_object();
 	object->elf_flags = e_flags;
+
+	/* A section the output leaves out (not allocated) that has a relocation too, ahead of the code. */
+	if (debug_first != 0) {
+		debug_index = add_section(object, ".debug_info", ZC_SHT_PROGBITS, 0, 1, text_buffer, 0x40);
+		label = add_label(object, "debug_label", debug_index, 0x20);
+		zc_obj_add_reloc(object, debug_index, 0x10, ZC_R_RISCV_32, label, 0);
+	}
 	if (with_entry != 0) {
 		text_index = add_text(object, 0x40);
 	} else {
@@ -3185,6 +3324,8 @@ make_flags_object(
 	}
 	label = add_label(object, "label", relocated, 0x14);
 	zc_obj_add_reloc(object, relocated, 0x10, ZC_R_RISCV_JAL, label, 0);
+	label = add_label(object, "label2", relocated, 0x24);
+	zc_obj_add_reloc(object, relocated, 0x20, ZC_R_RISCV_JAL, label, 0);
 
 	/* The object. */
 	return object;
@@ -3220,16 +3361,27 @@ test_ldrv_flags(void)
 	for (index = 0;
 	     index < ZC_COUNTOF(bad);
 	     index++) {
-		objects[0] = make_flags_object(bad[index].flags, 1, 0);
+		objects[0] = make_flags_object(bad[index].flags, 1, 0, 0);
 		link_static(&result, objects[0]);
 		free_object(objects[0]);
 		CHECK_I64(result.status, -1);
 		CHECK(contains(result.message, bad[index].message));
 		CHECK(contains(result.message, "a.o(.text+0x10)"));
+
+		/* The object has two relocations, and the message is made once for the object. */
+		CHECK_U64(count_of(result.message, "floating-point ABI") + count_of(result.message, "RV64E"), 1);
 	}
 
+	/* A relocation of a section the output leaves out comes first in the object, and does not take the place of the first: the flags are still checked. */
+	objects[0] = make_flags_object(0x2, 1, 0, 1);
+	link_static(&result, objects[0]);
+	free_object(objects[0]);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "(e_flags 0x2)"));
+	CHECK_U64(count_of(result.message, "floating-point ABI"), 1);
+
 	/* The relocation in a second section of the input is checked as well. */
-	objects[0] = make_flags_object(0x0, 1, 1);
+	objects[0] = make_flags_object(0x0, 1, 1, 0);
 	link_static(&result, objects[0]);
 	free_object(objects[0]);
 	CHECK_I64(result.status, -1);
@@ -3237,8 +3389,8 @@ test_ldrv_flags(void)
 	CHECK(contains(result.message, "a.o(.text.more+0x10)"));
 
 	/* A bad input after a good one is found too, and the message is made once for the input, not for each relocation. */
-	objects[0] = make_flags_object(0x4, 1, 0);
-	objects[1] = make_flags_object(0x2, 0, 0);
+	objects[0] = make_flags_object(0x4, 1, 0, 0);
+	objects[1] = make_flags_object(0x2, 0, 0, 0);
 	link_inputs(&result, LK_OUTPUT_EXEC, objects, 2, 0);
 	free_object(objects[0]);
 	free_object(objects[1]);
@@ -3247,7 +3399,7 @@ test_ldrv_flags(void)
 	CHECK(!contains(result.message, "(e_flags 0x4)"));
 
 	/* No input uses compressed instructions: the output says so. */
-	objects[0] = make_flags_object(0x4, 1, 0);
+	objects[0] = make_flags_object(0x4, 1, 0, 0);
 	link_static(&result, objects[0]);
 	free_object(objects[0]);
 	CHECK_I64(result.status, 0);
@@ -3257,8 +3409,8 @@ test_ldrv_flags(void)
 	}
 
 	/* One of the two uses them: the flag is the or of the inputs'. */
-	objects[0] = make_flags_object(0x4, 1, 0);
-	objects[1] = make_flags_object(0x5, 0, 0);
+	objects[0] = make_flags_object(0x4, 1, 0, 0);
+	objects[1] = make_flags_object(0x5, 0, 0, 0);
 	link_inputs(&result, LK_OUTPUT_EXEC, objects, 2, 0);
 	free_object(objects[0]);
 	free_object(objects[1]);
@@ -3269,8 +3421,8 @@ test_ldrv_flags(void)
 	}
 
 	/* The flag of the first input alone is carried too. */
-	objects[0] = make_flags_object(0x5, 1, 0);
-	objects[1] = make_flags_object(0x4, 0, 0);
+	objects[0] = make_flags_object(0x5, 1, 0, 0);
+	objects[1] = make_flags_object(0x4, 0, 0, 0);
 	link_inputs(&result, LK_OUTPUT_EXEC, objects, 2, 0);
 	free_object(objects[0]);
 	free_object(objects[1]);
@@ -3342,22 +3494,22 @@ test_ldrv_field_bounds(void)
 		uint64_t first_miss;
 		int absolute;
 	} cases[] = {
-		{ ZC_R_RISCV_CALL_PLT, 8, 0x18, 0x1C, 0 },
-		{ ZC_R_RISCV_BRANCH, 4, 0x1C, 0x1E, 0 },
-		{ ZC_R_RISCV_JAL, 4, 0x1C, 0x1E, 0 },
+		{ ZC_R_RISCV_CALL_PLT, 8, 0x18, 0x19, 0 },
+		{ ZC_R_RISCV_BRANCH, 4, 0x1C, 0x1D, 0 },
+		{ ZC_R_RISCV_JAL, 4, 0x1C, 0x1D, 0 },
 		{ ZC_R_RISCV_RVC_BRANCH, 2, 0x1E, 0x1F, 0 },
 		{ ZC_R_RISCV_RVC_JUMP, 2, 0x1E, 0x1F, 0 },
-		{ ZC_R_RISCV_PCREL_HI20, 4, 0x1C, 0x1E, 0 },
-		{ ZC_R_RISCV_HI20, 4, 0x1C, 0x1E, 1 },
-		{ ZC_R_RISCV_LO12_I, 4, 0x1C, 0x1E, 1 },
-		{ ZC_R_RISCV_LO12_S, 4, 0x1C, 0x1E, 1 },
-		{ ZC_R_RISCV_32, 4, 0x1C, 0x1E, 1 },
-		{ ZC_R_RISCV_64, 8, 0x18, 0x1C, 1 },
+		{ ZC_R_RISCV_PCREL_HI20, 4, 0x1C, 0x1D, 0 },
+		{ ZC_R_RISCV_HI20, 4, 0x1C, 0x1D, 1 },
+		{ ZC_R_RISCV_LO12_I, 4, 0x1C, 0x1D, 1 },
+		{ ZC_R_RISCV_LO12_S, 4, 0x1C, 0x1D, 1 },
+		{ ZC_R_RISCV_32, 4, 0x1C, 0x1D, 1 },
+		{ ZC_R_RISCV_64, 8, 0x18, 0x19, 1 },
 		{ ZC_R_RISCV_ADD16, 2, 0x1E, 0x1F, 1 },
-		{ ZC_R_RISCV_SUB32, 4, 0x1C, 0x1E, 1 },
-		{ ZC_R_RISCV_ADD64, 8, 0x18, 0x1C, 1 },
+		{ ZC_R_RISCV_SUB32, 4, 0x1C, 0x1D, 1 },
+		{ ZC_R_RISCV_ADD64, 8, 0x18, 0x19, 1 },
 		{ ZC_R_RISCV_SET8, 1, 0x1F, 0x20, 1 },
-		{ ZC_R_RISCV_32_PCREL, 4, 0x1C, 0x1E, 0 }
+		{ ZC_R_RISCV_32_PCREL, 4, 0x1C, 0x1D, 0 }
 	};
 	struct linked result;
 	struct single spec;
