@@ -1,0 +1,419 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The MT792x receive descriptor.
+ *
+ * Declared in mt792x-rxd.h.  Only connac2 is built.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <uapi/errno.h>
+
+#include "mt792x-bytes.h"
+#include "mt792x-rxd.h"
+
+/*
+ * The connac2 receive descriptor's first word: the packet type is in bits
+ * 31:27 and a packet flag in bits 19:16.  The types: 0 transmit status, 2
+ * a received frame, 6 a TX-free notice, 7 an MCU event (a flag of 1 makes
+ * it a frame the MCU hands over) and 8 a received frame from the MCU.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac.h (enum rx_pkt_type), mt76_connac2_mac.h (MT_RXD0_*) and
+ * mt7921/mac.c (mt7921_queue_rx_skb).
+ */
+#define RXD0_TYPE_SHIFT 27U
+#define RXD0_FLAG_SHIFT 16U
+#define RXD0_FLAG_MASK 0x0fU
+#define PACKET_TYPE_STATUS 0U
+#define PACKET_TYPE_NORMAL 2U
+#define PACKET_TYPE_TXFREE 6U
+#define PACKET_TYPE_EVENT 7U
+#define PACKET_TYPE_NORMAL_MCU 8U
+#define PACKET_FLAG_EVENT_IS_FRAME 1U
+
+/*
+ * The fields of a received frame's descriptor.
+ *
+ * Word 1: the station index (bits 9:0), the group-present bits (bit 11
+ * group 1, 12 group 2, 13 group 3, 14 group 4, 15 group 5), the security
+ * mode (bits 20:16), the key index (bits 22:21), the "cipher mismatch" bit
+ * (bit 23), the "cipher length mismatch" bit (bit 24), the ICV error bit
+ * (bit 25), the FCS error bit (bit 27) and the band index bit (bit 28).
+ * Word 2: the header translated bit (bit 13), the header offset (bits
+ * 15:14, in 2-byte units), the A-MSDU error bit (bit 23), the maximum
+ * length error bit (bit 24), the fragment bit (bit 27) and the non-A-MPDU
+ * bit (bit 30).  Word 3: the channel (bits 15:8).  Word 4: the payload
+ * format (bits 1:0), which is not 0 for a part of an A-MSDU.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac2_mac.h (MT_RXD1_NORMAL_* to MT_RXD4_NORMAL_*) and
+ * mt7921/mac.c (mt7921_mac_fill_rx).
+ */
+#define RXD1_WCID_MASK 0x03ffU
+#define RXD1_GROUP_1 0x00000800UL
+#define RXD1_GROUP_2 0x00001000UL
+#define RXD1_GROUP_3 0x00002000UL
+#define RXD1_GROUP_4 0x00004000UL
+#define RXD1_GROUP_5 0x00008000UL
+#define RXD1_SECURITY_SHIFT 16U
+#define RXD1_SECURITY_MASK 0x1fU
+#define RXD1_KEY_SHIFT 21U
+#define RXD1_KEY_MASK 0x03U
+#define RXD1_CIPHER_MISMATCH 0x00800000UL
+#define RXD1_CIPHER_LENGTH_MISMATCH 0x01000000UL
+#define RXD1_ICV_ERROR 0x02000000UL
+#define RXD1_FCS_ERROR 0x08000000UL
+#define RXD1_BAND_INDEX 0x10000000UL
+#define RXD2_HEADER_TRANSLATED 0x00002000UL
+#define RXD2_HEADER_OFFSET_SHIFT 14U
+#define RXD2_HEADER_OFFSET_MASK 0x03U
+#define RXD2_AMSDU_ERROR 0x00800000UL
+#define RXD2_LENGTH_ERROR 0x01000000UL
+#define RXD2_FRAGMENT 0x08000000UL
+#define RXD2_NON_AMPDU 0x40000000UL
+#define RXD3_CHANNEL_SHIFT 8U
+#define RXD4_PAYLOAD_FORMAT_MASK 0x03UL
+
+/*
+ * The sizes, in bytes, of the receive descriptor's base words and of its
+ * optional groups on connac2.  The groups follow the base words in the
+ * order 4, 1, 2, 3, 5.  Group 1 starts with the 6-byte packet number of a
+ * decrypted frame (byte 0 is the least significant).  Group 3 is the
+ * received signal vector; the second of its two words holds the received
+ * channel power indicator of four chains (one byte each, chain 0 first).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/mac.c (mt7921_mac_fill_rx) and mt76_connac2_mac.h (MT_PRXV_RCPI*).
+ */
+#define BASE_BYTES 24U
+#define GROUP_4_BYTES 16U
+#define GROUP_1_BYTES 16U
+#define GROUP_2_BYTES 8U
+#define GROUP_3_BYTES 8U
+#define GROUP_5_BYTES 72U
+#define PACKET_NUMBER_BYTES 6U
+#define SIGNAL_WORD_OFFSET 4U
+#define CHAIN_COUNT 4U
+
+/*
+ * The conversion from a received channel power indicator to dBm: one unit
+ * is half a dB above -110 dBm, so the value is (indicator - 220) / 2.  The
+ * strongest chain wins and a chain at or above 0 dBm is not a measurement.
+ * -128 stands for "unknown".
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/mac.c (mt7921_mac_fill_rx, to_rssi).
+ */
+#define RCPI_OFFSET 220U
+#define RSSI_UNKNOWN (-128)
+
+static enum mt792x_rx_kind rxd_classify(uint32_t word0);
+static int32_t rxd_rcpi_to_dbm(uint8_t rcpi);
+static int rxd_group_fits(size_t position, size_t size, size_t length);
+
+/*
+ * Classifies a receive packet and parses a frame's descriptor.
+ *
+ * *info is cleared first, so a packet that is not a frame has every field 0
+ * except its kind and -128 for the signal.  Only connac2 is built.
+ */
+int
+drv_mt792x_rxd_parse(
+	enum mt792x_gen gen,
+	const uint8_t *packet,
+	size_t length,
+	struct mt792x_rxd_info *info)
+{
+	uint32_t word0;
+	uint32_t word1;
+	uint32_t word2;
+	uint32_t word3;
+	uint32_t word4;
+	size_t position;
+	size_t offset_pad;
+	int32_t strongest;
+	int32_t signal;
+	unsigned int chain;
+
+	/* Refuses a missing argument. */
+	if (packet == NULL || info == NULL)
+		return EINVAL;
+
+	/* Refuses a value that names no generation. */
+	if (gen != MT792X_GEN_CONNAC2 && gen != MT792X_GEN_CONNAC3)
+		return EINVAL;
+
+	/* Refuses a generation whose descriptor is not built. */
+	if (gen != MT792X_GEN_CONNAC2)
+		return ENOTSUP;
+
+	/* Starts from an empty description. */
+	info->kind = MT792X_RX_OTHER;
+	info->wcid = 0;
+	info->channel = 0;
+	info->band_index = 0;
+	info->cipher = 0;
+	info->key_index = 0;
+	info->decrypted = 0;
+	info->integrity_error = 0;
+	info->fcs_error = 0;
+	info->length_error = 0;
+	info->header_translated = 0;
+	info->amsdu = 0;
+	info->fragment = 0;
+	info->non_ampdu = 0;
+	info->has_packet_number = 0;
+	info->reserved = 0;
+	info->rssi_dbm = RSSI_UNKNOWN;
+	info->packet_number = 0;
+	info->frame_offset = 0;
+	info->frame_length = 0;
+
+	/* Refuses a packet too short to hold the first word. */
+	if (length < 4U)
+		return EINVAL;
+
+	/* Classifies the packet by its first word. */
+	word0 = mt792x_le32_load(packet);
+	info->kind = rxd_classify(word0);
+
+	/* Only a received frame has more to parse. */
+	if (info->kind != MT792X_RX_FRAME)
+		return 0;
+
+	/* Refuses a frame shorter than the base descriptor. */
+	if (length < BASE_BYTES)
+		return EINVAL;
+
+	/* Reads the base words that carry the frame's flags. */
+	word1 = mt792x_le32_load(packet + 4);
+	word2 = mt792x_le32_load(packet + 8);
+	word3 = mt792x_le32_load(packet + 12);
+	word4 = mt792x_le32_load(packet + 16);
+
+	/* Takes the station, the channel and the position of the frame. */
+	info->wcid = (uint16_t)(word1 & RXD1_WCID_MASK);
+	info->channel = (uint8_t)((word3 >> RXD3_CHANNEL_SHIFT) & 0xffU);
+	if ((word1 & RXD1_BAND_INDEX) != 0)
+		info->band_index = 1;
+
+	/* Takes what the chip did to the frame and what it found wrong with it. */
+	info->cipher = (uint8_t)((word1 >> RXD1_SECURITY_SHIFT) & RXD1_SECURITY_MASK);
+	info->key_index = (uint8_t)((word1 >> RXD1_KEY_SHIFT) & RXD1_KEY_MASK);
+	if (info->cipher != 0 && (word1 & (RXD1_CIPHER_MISMATCH | RXD1_CIPHER_LENGTH_MISMATCH)) == 0)
+		info->decrypted = 1;
+	if ((word1 & RXD1_ICV_ERROR) != 0)
+		info->integrity_error = 1;
+	if ((word1 & RXD1_FCS_ERROR) != 0)
+		info->fcs_error = 1;
+	if ((word2 & (RXD2_LENGTH_ERROR | RXD2_AMSDU_ERROR)) != 0)
+		info->length_error = 1;
+	if ((word2 & RXD2_HEADER_TRANSLATED) != 0)
+		info->header_translated = 1;
+	if ((word2 & RXD2_FRAGMENT) != 0)
+		info->fragment = 1;
+	if ((word2 & RXD2_NON_AMPDU) != 0)
+		info->non_ampdu = 1;
+	if ((word4 & RXD4_PAYLOAD_FORMAT_MASK) != 0)
+		info->amsdu = 1;
+
+	/* Skips group 4, which is not read. */
+	position = BASE_BYTES;
+	if ((word1 & RXD1_GROUP_4) != 0) {
+		if (!rxd_group_fits(position, GROUP_4_BYTES, length))
+			return EINVAL;
+		position += GROUP_4_BYTES;
+	}
+
+	/* Reads group 1: the packet number of a decrypted CCMP frame. */
+	if ((word1 & RXD1_GROUP_1) != 0) {
+		if (!rxd_group_fits(position, GROUP_1_BYTES, length))
+			return EINVAL;
+
+		/* Byte 0 is the least significant byte of the 48-bit packet number. */
+		if (info->decrypted != 0 && info->cipher == MT792X_RX_CIPHER_CCMP) {
+			info->packet_number = (uint64_t)packet[position];
+			info->packet_number |= (uint64_t)packet[position + 1] << 8;
+			info->packet_number |= (uint64_t)packet[position + 2] << 16;
+			info->packet_number |= (uint64_t)packet[position + 3] << 24;
+			info->packet_number |= (uint64_t)packet[position + 4] << 32;
+			info->packet_number |= (uint64_t)packet[position + 5] << 40;
+			info->has_packet_number = 1;
+		}
+		position += GROUP_1_BYTES;
+	}
+
+	/* Skips group 2, which is not read. */
+	if ((word1 & RXD1_GROUP_2) != 0) {
+		if (!rxd_group_fits(position, GROUP_2_BYTES, length))
+			return EINVAL;
+		position += GROUP_2_BYTES;
+	}
+
+	/* Reads group 3: the strongest of the four chains' signal. */
+	if ((word1 & RXD1_GROUP_3) != 0) {
+		if (!rxd_group_fits(position, GROUP_3_BYTES, length))
+			return EINVAL;
+
+		/* Keeps the strongest chain that holds a measurement. */
+		strongest = RSSI_UNKNOWN;
+		for (chain = 0; chain < CHAIN_COUNT; chain++) {
+			signal = rxd_rcpi_to_dbm(packet[position + SIGNAL_WORD_OFFSET + chain]);
+			if (signal < 0 && signal > strongest)
+				strongest = signal;
+		}
+		info->rssi_dbm = strongest;
+		position += GROUP_3_BYTES;
+	}
+
+	/* Skips group 5, which is not read. */
+	if ((word1 & RXD1_GROUP_5) != 0) {
+		if (!rxd_group_fits(position, GROUP_5_BYTES, length))
+			return EINVAL;
+		position += GROUP_5_BYTES;
+	}
+
+	/* The header offset field moves the frame on by 2 bytes a unit. */
+	offset_pad = 2U * (size_t)((word2 >> RXD2_HEADER_OFFSET_SHIFT) & RXD2_HEADER_OFFSET_MASK);
+	position += offset_pad;
+
+	/* Refuses a packet that leaves no byte for the frame. */
+	if (position >= length)
+		return EINVAL;
+
+	/* Publishes where the 802.11 frame is. */
+	info->frame_offset = position;
+	info->frame_length = length - position;
+
+	/* Succeeded: the frame is located and described. */
+	return 0;
+}
+
+/*
+ * Tells whether a parsed frame may go to the WLAN layer.
+ *
+ * It returns 0 for NULL.
+ */
+int
+drv_mt792x_rxd_deliverable(
+	const struct mt792x_rxd_info *info)
+{
+	/* Refuses a missing description. */
+	if (info == NULL)
+		return 0;
+
+	/* Only a received frame can be delivered. */
+	if (info->kind != MT792X_RX_FRAME)
+		return 0;
+
+	/* Refuses a frame the chip found damaged. */
+	if (info->fcs_error != 0)
+		return 0;
+	if (info->length_error != 0)
+		return 0;
+
+	/* Refuses a frame of the second band, which this driver does not use. */
+	if (info->band_index != 0)
+		return 0;
+
+	/* Refuses a frame whose header the chip translated to Ethernet. */
+	if (info->header_translated != 0)
+		return 0;
+
+	/* Refuses a part of an A-MSDU and a fragment, which the WLAN layer cannot take. */
+	if (info->amsdu != 0)
+		return 0;
+	if (info->fragment != 0)
+		return 0;
+
+	/* An unencrypted frame is deliverable as it is. */
+	if (info->cipher == 0)
+		return 1;
+
+	/* An encrypted frame must be CCMP, decrypted and carry its packet number. */
+	if (info->cipher != MT792X_RX_CIPHER_CCMP)
+		return 0;
+	if (info->decrypted == 0)
+		return 0;
+	if (info->has_packet_number == 0)
+		return 0;
+
+	/* A decrypted CCMP frame with its packet number is deliverable. */
+	return 1;
+}
+
+/* Maps the packet type (and flag) of the first word to what the packet is. */
+static enum mt792x_rx_kind
+rxd_classify(
+	uint32_t word0)
+{
+	uint32_t type;
+	uint32_t flag;
+
+	/* Reads the packet type and the packet flag. */
+	type = word0 >> RXD0_TYPE_SHIFT;
+	flag = (word0 >> RXD0_FLAG_SHIFT) & RXD0_FLAG_MASK;
+
+	/* Picks the kind of the packet. */
+	switch (type) {
+	case PACKET_TYPE_NORMAL:
+	case PACKET_TYPE_NORMAL_MCU:
+		return MT792X_RX_FRAME;
+	case PACKET_TYPE_EVENT:
+		/* An event with flag 1 is a frame the MCU hands over. */
+		if (flag == PACKET_FLAG_EVENT_IS_FRAME)
+			return MT792X_RX_FRAME;
+		return MT792X_RX_EVENT;
+	case PACKET_TYPE_TXFREE:
+		return MT792X_RX_TXFREE;
+	case PACKET_TYPE_STATUS:
+		return MT792X_RX_TXS;
+	default:
+		break;
+	}
+
+	/* Any other packet type is not handled. */
+	return MT792X_RX_OTHER;
+}
+
+/*
+ * Converts a received channel power indicator to dBm, (indicator - 220) / 2
+ * rounded toward zero.
+ */
+static int32_t
+rxd_rcpi_to_dbm(
+	uint8_t rcpi)
+{
+	/* An indicator at or above 220 is 0 dBm or more, which is no measurement. */
+	if (rcpi >= RCPI_OFFSET)
+		return (int32_t)((rcpi - RCPI_OFFSET) / 2U);
+
+	/* A weaker indicator is a negative number of half-dB steps below. */
+	return -(int32_t)((RCPI_OFFSET - rcpi) / 2U);
+}
+
+/*
+ * Tells whether a group of size bytes at position leaves at least one byte
+ * of the packet after it.
+ */
+static int
+rxd_group_fits(
+	size_t position,
+	size_t size,
+	size_t length)
+{
+	/* The group must end before the packet does. */
+	if (position + size >= length)
+		return 0;
+
+	/* The group lies inside the packet with data to follow. */
+	return 1;
+}

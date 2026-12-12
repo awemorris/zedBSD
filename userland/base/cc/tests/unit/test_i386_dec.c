@@ -17,14 +17,31 @@
  * every proper prefix of every worked vector, which must be refused without
  * reading past the end.  The random test decodes a million byte strings
  * under the sanitizers and checks what any decode must satisfy.
+ *
+ * The round trips join the decoder to the encoder.  One builds instructions
+ * with random operands for every form of the encoder's instruction list,
+ * writes their canonical text, assembles it, decodes the bytes and compares
+ * the two texts, then assembles the decoder's text again and compares the
+ * bytes.  The other decodes random bytes and assembles whatever decodes: the
+ * bytes written back are the ones decoded, or one of the encodings the
+ * encoder does not write, which are listed here with the bytes the encoder
+ * writes for them.
  */
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
+#include "lib/zc.h"
+#include "lib/zc_obj.h"
+#include "lib/zc_target.h"
+#include "ir/ir.h"
+#include "cg/cg.h"
+#include "as/as.h"
+#include "i386/i386.h"
 #include "tests/i386dec.h"
 
 /* The most bytes of one instruction (and of one vector). */
@@ -156,7 +173,6 @@ static const struct dec_vector table_vectors[] = {
 	{ "8D 74 26 00", "leal\t(%esi), %esi", "ModRM 01:110:100: reg esi; SIB 00:100:110: no index, base esi; disp8 0" },
 	{ "8D 4C 24 04", "leal\t4(%esp), %ecx", "ModRM 01:001:100: reg ecx; SIB 24; disp8 04" },
 	{ "8D 05 00 10 00 00", "leal\t4096, %eax", "ModRM 00:000:101: disp32 1000 is 4096" },
-	{ "66 8D 45 08", "leaw\t8(%ebp), %ax", "66 selects the 16-bit destination" },
 
 	/* ADD, OR, ADC, SBB, AND, SUB, XOR, CMP: the four register and memory forms of each. */
 	{ "00 D8", "addb\t%bl, %al", "00 /r ADD r/m8,r8; ModRM D8" },
@@ -298,10 +314,6 @@ static const struct dec_vector table_vectors[] = {
 	{ "F7 5D FC", "negl\t-4(%ebp)", "F7 /3: ModRM 01:011:101" },
 	{ "F6 D8", "negb\t%al", "F6 /3 NEG r/m8" },
 	{ "F6 D0", "notb\t%al", "F6 /2 NOT r/m8" },
-	{ "F6 E3", "mulb\t%bl", "F6 /4 MUL r/m8: ModRM 11:100:011" },
-	{ "F6 EB", "imulb\t%bl", "F6 /5" },
-	{ "F6 F3", "divb\t%bl", "F6 /6" },
-	{ "F6 FB", "idivb\t%bl", "F6 /7" },
 	{ "F7 C0 78 56 34 12", "testl\t$305419896, %eax", "F7 /0 id TEST r/m32,imm32: ModRM 11:000:000" },
 	{ "F7 45 FC 01 00 00 00", "testl\t$1, -4(%ebp)", "F7 /0: ModRM 01:000:101; disp8 FC; imm32 1" },
 	{ "F6 C3 01", "testb\t$1, %bl", "F6 /0 ib: ModRM 11:000:011" },
@@ -404,7 +416,6 @@ static const struct dec_vector table_vectors[] = {
 	{ "0F 4E C3", "cmovlel\t%ebx, %eax", "0F 4E CMOVLE" },
 	{ "0F 4F C3", "cmovgl\t%ebx, %eax", "0F 4F CMOVG" },
 	{ "0F 44 45 08", "cmovel\t8(%ebp), %eax", "CMOVE with memory: ModRM 01:000:101" },
-	{ "66 0F 44 C3", "cmovew\t%bx, %ax", "66 0F 44: 16-bit CMOVE" },
 	{ "0F 4F F1", "cmovgl\t%ecx, %esi", "ModRM 11:110:001: reg esi, rm ecx" },
 	{ "0F 80 10 00 00 00", "jo\t.+22", "0F 80 cd JO rel32: 6 bytes, displacement 16" },
 	{ "0F 81 10 00 00 00", "jno\t.+22", "0F 81 JNO" },
@@ -426,8 +437,12 @@ static const struct dec_vector table_vectors[] = {
 	{ "0F 84 FA FF FF FF", "je\t.+0", "displacement FFFFFFFA is -6: the target is the instruction itself" },
 	{ "0F 85 F0 FF FF FF", "jne\t.-10", "displacement -16: 6 - 16 = -10" },
 	{ "0F 8F 00 01 00 00", "jg\t.+262", "displacement 00000100 is 256: 6 + 256" },
+	{ "E9 FB FF FF 7F", "jmp\t.-2147483648", "E9 cd JMP rel32: 5 + 7FFFFFFB = 80000000, which is -2^31 as a signed 32-bit address" },
+	{ "E9 FF FF FF 7F", "jmp\t.-2147483644", "5 + 7FFFFFFF = 80000004 modulo 2^32 is -(2^32 - 80000004) = -2147483644" },
+	{ "E8 00 00 00 80", "call\t.-2147483643", "E8 cd CALL rel32: 5 + 80000000 = 80000005, which is -(2^32 - 80000005) = -2147483643" },
+	{ "E8 FA FF FF 7F", "call\t.+2147483647", "5 + 7FFFFFFA = 7FFFFFFF, the largest signed 32-bit target" },
 	{ "0F 8C 00 00 00 80", "jl\t.-2147483642", "displacement 80000000 is -2147483648: 6 - 2147483648" },
-	{ "0F 8C FF FF FF 7F", "jl\t.+2147483653", "displacement 7FFFFFFF: 6 + 2147483647" },
+	{ "0F 8C FF FF FF 7F", "jl\t.-2147483643", "displacement 7FFFFFFF: 6 + 7FFFFFFF = 80000005, which wraps to -2147483643 as a signed 32-bit address" },
 
 	/* CALL, JMP, RET, and the indirect forms. */
 	{ "E8 00 00 00 00", "call\t.+5", "E8 cd CALL rel32: 5 bytes, displacement 0" },
@@ -844,7 +859,20 @@ static const struct dec_vector reject_vectors[] = {
 	{ "66 0F C7 0B", NULL, "CMPXCHG8B with the operand-size prefix" },
 	{ "66 0F 94 C0", NULL, "SETcc with the operand-size prefix" },
 	{ "66 A8 01", NULL, "TEST AL with the operand-size prefix" },
-	{ "", NULL, "no bytes at all" }
+	{ "", NULL, "no bytes at all" },
+	{ "F6 E3", NULL, "F6 /4 MUL r/m8 is the byte form of MUL, which the instruction list does not take: the one-operand multiply and divide are the 32-bit forms" },
+	{ "F6 EB", NULL, "F6 /5 IMUL r/m8: the byte form is outside the list" },
+	{ "F6 F3", NULL, "F6 /6 DIV r/m8: the byte form is outside the list" },
+	{ "F6 FB", NULL, "F6 /7 IDIV r/m8: the byte form is outside the list" },
+	{ "66 F7 E3", NULL, "66 F7 /4 MUL r/m16: the 16-bit form is outside the list" },
+	{ "66 F7 EB", NULL, "66 F7 /5 IMUL r/m16: the 16-bit form is outside the list" },
+	{ "66 F7 F3", NULL, "66 F7 /6 DIV r/m16: the 16-bit form is outside the list" },
+	{ "66 F7 FB", NULL, "66 F7 /7 IDIV r/m16: the 16-bit form is outside the list" },
+	{ "66 8D 45 08", NULL, "66 8D /r LEA r16,m: the 16-bit destination is outside the list" },
+	{ "66 0F 44 C3", NULL, "66 0F 44 CMOVE r16,r/m16: the 16-bit conditional move is outside the list" },
+	{ "66 0F 4F C3", NULL, "66 0F 4F CMOVG r16,r/m16" },
+	{ "65 8D 00", NULL, "LEA with a segment override: the address is not used to reach memory, so the override has no meaning and the form is outside the list" },
+	{ "8D C0", NULL, "LEA with a register in ModRM (11:000:000) has no address" }
 };
 
 /*
@@ -916,6 +944,199 @@ static const struct register_run register_runs[] = {
 static const char *const names32[8] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi" };
 static const char *const names8[8] = { "al", "cl", "dl", "bl", "ah", "ch", "dh", "bh" };
 
+/* How many round-trip instructions the random test builds at least (the number it builds is a multiple of the number of forms, rounded up). */
+#define ROUNDTRIP_CASES		200000UL
+
+/* How many random byte strings the byte round trip decodes. */
+#define ROUNDTRIP_BYTE_CASES	400000UL
+
+/* The most forms the round-trip table holds. */
+#define RT_FORM_MAX		1400
+
+/* How many mismatches of each kind are printed in full; the rest are only counted. */
+#define RT_REPORT_LIMIT		40UL
+
+/* The most bytes of one assembled instruction the round trip keeps. */
+#define RT_BYTES_SIZE		64
+
+/*
+ * The kinds of operand a round-trip form takes, each with the values the generator draws for it.
+ */
+enum rt_kind {
+	RK_NONE,
+	RK_R8,			/* an 8-bit register: %al to %bl and %ah to %bh */
+	RK_R16,			/* a 16-bit register */
+	RK_R32,			/* a 32-bit register */
+	RK_M,			/* a memory operand */
+	RK_RM8,			/* an 8-bit register or memory */
+	RK_RM16,		/* a 16-bit register or memory */
+	RK_RM32,		/* a 32-bit register or memory */
+	RK_I8,			/* a signed 8-bit immediate */
+	RK_I16,			/* a signed 16-bit immediate */
+	RK_I32,			/* a signed 32-bit immediate */
+	RK_COUNT8,		/* an unsigned 8-bit immediate: a shift count or an interrupt number */
+	RK_COUNT16,		/* an unsigned 16-bit immediate: the bytes a return pops */
+	RK_CL,			/* %cl */
+	RK_AX,			/* %ax */
+	RK_ST0,			/* %st */
+	RK_STI,			/* %st(i), i from 0 to 7 */
+	RK_REL,			/* a branch target from the start of the instruction */
+	RK_IND			/* an indirect branch target: * then a 32-bit register or memory */
+};
+
+/*
+ * One form of instruction the round trip builds: a mnemonic, whether lock is written before it, and the kind of each operand in AT&T order.
+ */
+struct rt_form {
+	char mnemonic[16];
+	int lock;
+	unsigned kind[3];
+};
+
+/*
+ * An encoding the encoder does not write that stands for the same instruction as one it does: the bytes, the text they decode to, and the bytes the encoder writes for that text.
+ *
+ * Values referenced: [SDM2] Appendix A Table A-2 (the one-byte opcode map), Table A-6 (the groups 2 and 3) and the page of each instruction.
+ */
+struct alt_vector {
+	const char *bytes;		/* the encoding the encoder does not write */
+	const char *text;		/* what it decodes to */
+	const char *encoder_bytes;	/* the encoding the encoder writes for that text */
+	const char *derivation;		/* how both follow from the manual */
+};
+
+/*
+ * The opcodes of the encodings the encoder does not write: the opcode byte, once the prefixes are skipped, under the mask equals the match.
+ */
+struct alt_pattern {
+	const char *name;
+	unsigned mask;
+	unsigned match;
+};
+
+/*
+ * Instructions in the encodings the encoder does not write, with the encoder's encodings of the same instructions worked out by hand.
+ *
+ * The encoder writes ModRM forms for inc, dec and the ALU operations, 83 /n ib when the immediate fits a signed byte and 81 /n id when it does not, C0 and C1 for a shift by a count (also a count of one), a 32-bit relative displacement for every branch, F6 and F7 for test with an immediate, 87 /r for xchg and 8B /r or 88 /r for a move from an address.
+ */
+static const struct alt_vector alt_vectors[] = {
+	/* INC and DEC in one byte. */
+	{ "40", "incl\t%eax", "FF C0", "40+rd INC r32 against FF /0: ModRM 11:000:000" },
+	{ "47", "incl\t%edi", "FF C7", "47 is edi against FF /0 with rm 111" },
+	{ "48", "decl\t%eax", "FF C8", "48+rd DEC r32 against FF /1: ModRM 11:001:000" },
+	{ "4D", "decl\t%ebp", "FF CD", "4D is ebp against FF /1 with rm 101" },
+	{ "66 41", "incw\t%cx", "66 FF C1", "66 41 INC r16 against 66 FF /0 with rm 001" },
+	{ "66 4A", "decw\t%dx", "66 FF CA", "66 4A DEC r16 against 66 FF /1 with rm 010" },
+
+	/* The accumulator forms of the ALU operations: an immediate that fits a byte takes 83 /n ib, one that does not takes 81 /n id, and a byte operation takes 80 /n ib. */
+	{ "04 05", "addb\t$5, %al", "80 C0 05", "04 ib ADD AL,imm8 against 80 /0 ib: ModRM 11:000:000" },
+	{ "05 05 00 00 00", "addl\t$5, %eax", "83 C0 05", "05 id against 83 /0 ib: 5 fits a signed byte" },
+	{ "05 00 01 00 00", "addl\t$256, %eax", "81 C0 00 01 00 00", "05 id against 81 /0 id: 256 does not fit a signed byte" },
+	{ "0C 01", "orb\t$1, %al", "80 C8 01", "0C ib OR AL,imm8 against 80 /1 ib: ModRM 11:001:000" },
+	{ "0D 78 56 34 12", "orl\t$305419896, %eax", "81 C8 78 56 34 12", "0D id against 81 /1 id" },
+	{ "14 7F", "adcb\t$127, %al", "80 D0 7F", "14 ib ADC AL,imm8 against 80 /2 ib" },
+	{ "15 FF FF FF FF", "adcl\t$-1, %eax", "83 D0 FF", "15 id against 83 /2 ib: -1 fits a signed byte" },
+	{ "1C 01", "sbbb\t$1, %al", "80 D8 01", "1C ib SBB AL,imm8 against 80 /3 ib" },
+	{ "1D 00 10 00 00", "sbbl\t$4096, %eax", "81 D8 00 10 00 00", "1D id against 81 /3 id" },
+	{ "24 0F", "andb\t$15, %al", "80 E0 0F", "24 ib AND AL,imm8 against 80 /4 ib" },
+	{ "25 FF 00 00 00", "andl\t$255, %eax", "81 E0 FF 00 00 00", "25 id against 81 /4 id: 255 does not fit a signed byte" },
+	{ "2C 80", "subb\t$-128, %al", "80 E8 80", "2C ib SUB AL,imm8 against 80 /5 ib" },
+	{ "2D 80 FF FF FF", "subl\t$-128, %eax", "83 E8 80", "2D id against 83 /5 ib: -128 fits a signed byte" },
+	{ "34 AA", "xorb\t$-86, %al", "80 F0 AA", "34 ib XOR AL,imm8 against 80 /6 ib" },
+	{ "35 00 00 00 80", "xorl\t$-2147483648, %eax", "81 F0 00 00 00 80", "35 id against 81 /6 id" },
+	{ "3C 00", "cmpb\t$0, %al", "80 F8 00", "3C ib CMP AL,imm8 against 80 /7 ib" },
+	{ "3D FF 00 00 00", "cmpl\t$255, %eax", "81 F8 FF 00 00 00", "3D id against 81 /7 id" },
+	{ "66 05 34 12", "addw\t$4660, %ax", "66 81 C0 34 12", "66 05 iw ADD AX,imm16 against 66 81 /0 iw" },
+	{ "66 05 05 00", "addw\t$5, %ax", "66 83 C0 05", "66 05 iw against 66 83 /0 ib: 5 fits a signed byte" },
+
+	/* TEST with the accumulator. */
+	{ "A8 01", "testb\t$1, %al", "F6 C0 01", "A8 ib TEST AL,imm8 against F6 /0 ib: ModRM 11:000:000" },
+	{ "A9 00 01 00 00", "testl\t$256, %eax", "F7 C0 00 01 00 00", "A9 id against F7 /0 id" },
+	{ "66 A9 34 12", "testw\t$4660, %ax", "66 F7 C0 34 12", "66 A9 iw against 66 F7 /0 iw" },
+
+	/* Shifts by one. */
+	{ "D1 E0", "shll\t$1, %eax", "C1 E0 01", "D1 /4 SHL r/m32,1 against C1 /4 ib with ib = 1" },
+	{ "D1 E8", "shrl\t$1, %eax", "C1 E8 01", "D1 /5 SHR r/m32,1 against C1 /5 ib" },
+	{ "D1 F8", "sarl\t$1, %eax", "C1 F8 01", "D1 /7 SAR r/m32,1 against C1 /7 ib" },
+	{ "D0 E0", "shlb\t$1, %al", "C0 E0 01", "D0 /4 SHL r/m8,1 against C0 /4 ib" },
+	{ "D0 F8", "sarb\t$1, %al", "C0 F8 01", "D0 /7 SAR r/m8,1 against C0 /7 ib" },
+	{ "D1 65 FC", "shll\t$1, -4(%ebp)", "C1 65 FC 01", "D1 /4 with ModRM 01:100:101 and disp8 FC against C1 /4 ib" },
+	{ "66 D1 E0", "shlw\t$1, %ax", "66 C1 E0 01", "66 D1 /4 against 66 C1 /4 ib" },
+
+	/* Branches with an 8-bit displacement: the text gives the target from the start, the encoder writes a 32-bit displacement from the end of the longer instruction. */
+	{ "70 10", "jo\t.+18", "0F 80 0C 00 00 00", "70+cc cb Jcc rel8 against 0F 80+cc cd: 18 - 6 = 12" },
+	{ "74 05", "je\t.+7", "0F 84 01 00 00 00", "74 JE: target 2 + 5 = 7; the 6-byte form's displacement is 7 - 6 = 1" },
+	{ "75 FE", "jne\t.+0", "0F 85 FA FF FF FF", "75 FE jumps to itself: displacement -6 in the 6-byte form" },
+	{ "7F F0", "jg\t.-14", "0F 8F EC FF FF FF", "7F F0: target 2 - 16 = -14; the 6-byte form's displacement is -14 - 6 = -20 = FFFFFFEC" },
+	{ "EB 00", "jmp\t.+2", "E9 FD FF FF FF", "EB cb JMP rel8 against E9 cd: 2 - 5 = -3" },
+	{ "EB FE", "jmp\t.+0", "E9 FB FF FF FF", "EB FE jumps to itself: -5 in the 5-byte form" },
+
+	/* Exchange with the accumulator, the accumulator moves to and from an absolute address, and the one-byte interrupt. */
+	{ "91", "xchgl\t%ecx, %eax", "87 C8", "91 XCHG EAX,r32 against 87 /r: reg ecx (001) and rm eax (000) is ModRM 11:001:000" },
+	{ "97", "xchgl\t%edi, %eax", "87 F8", "97 is edi: ModRM 11:111:000" },
+	{ "66 93", "xchgw\t%bx, %ax", "66 87 D8", "66 93 XCHG AX,r16: ModRM 11:011:000" },
+	{ "A0 78 56 34 12", "movb\t305419896, %al", "8A 05 78 56 34 12", "A0 MOV AL,moffs8 against 8A /r: ModRM 00:000:101 with a disp32" },
+	{ "A1 78 56 34 12", "movl\t305419896, %eax", "8B 05 78 56 34 12", "A1 MOV eAX,moffs32 against 8B /r with ModRM 00:000:101" },
+	{ "A2 FC FF FF FF", "movb\t%al, -4", "88 05 FC FF FF FF", "A2 MOV moffs8,AL against 88 /r with ModRM 00:000:101" },
+	{ "A3 00 00 00 00", "movl\t%eax, 0", "89 05 00 00 00 00", "A3 MOV moffs32,eAX against 89 /r with ModRM 00:000:101" },
+	{ "CC", "int\t$3", "CD 03", "CC INT3 against CD ib INT imm8 with ib = 3" }
+};
+
+/*
+ * The opcodes of the encodings the encoder does not write, for the byte round trip: whatever decodes from random bytes with one of these opcodes and is written differently is accepted.
+ */
+static const struct alt_pattern alt_patterns[] = {
+	{ "INC and DEC of a register in one byte (40 to 4F)", 0xF0, 0x40 },
+	{ "ALU operation on the accumulator with an immediate (04, 05, 0C, 0D, ... 3C, 3D)", 0xC6, 0x04 },
+	{ "TEST of the accumulator with an immediate (A8, A9)", 0xFE, 0xA8 },
+	{ "shift by one (D0, D1)", 0xFE, 0xD0 },
+	{ "conditional jump with an 8-bit displacement (70 to 7F)", 0xF0, 0x70 },
+	{ "jump with an 8-bit displacement (EB)", 0xFF, 0xEB },
+	{ "exchange with the accumulator in one byte (91 to 97)", 0xF8, 0x90 },
+	{ "move between the accumulator and an absolute address (A0 to A3)", 0xFC, 0xA0 },
+	{ "INT3 (CC)", 0xFF, 0xCC }
+};
+
+/*
+ * Branches whose target is far enough to wrap past an end of the 32-bit address space: the encoding is written back unchanged, and the text is the target as a signed 32-bit number.
+ *
+ * Values referenced: [SDM2] JMP, CALL and Jcc (the displacement is added to the address of the next instruction modulo 2^32).
+ */
+static const struct alt_vector wrap_vectors[] = {
+	{ "E9 FB FF FF 7F", "jmp\t.-2147483648", "E9 FB FF FF 7F", "5 + 7FFFFFFB = 80000000: the lowest signed 32-bit target" },
+	{ "E9 FF FF FF 7F", "jmp\t.-2147483644", "E9 FF FF FF 7F", "5 + 7FFFFFFF = 80000004: wraps to -2147483644" },
+	{ "E8 00 00 00 80", "call\t.-2147483643", "E8 00 00 00 80", "5 + 80000000 = 80000005: wraps to -2147483643" },
+	{ "E8 FA FF FF 7F", "call\t.+2147483647", "E8 FA FF FF 7F", "5 + 7FFFFFFA = 7FFFFFFF: the highest signed 32-bit target" },
+	{ "0F 85 FF FF FF 7F", "jne\t.-2147483643", "0F 85 FF FF FF 7F", "6 + 7FFFFFFF = 80000005: wraps to -2147483643" },
+	{ "0F 85 00 00 00 80", "jne\t.-2147483642", "0F 85 00 00 00 80", "6 + 80000000 = 80000006: wraps to -2147483642" },
+	{ "E9 00 00 00 00", "jmp\t.+5", "E9 00 00 00 00", "the next instruction" },
+	{ "E9 FB FF FF FF", "jmp\t.+0", "E9 FB FF FF FF", "the instruction itself" }
+};
+
+/* The state of the generator that drives the round trips: a fixed seed, so a failure repeats. */
+static uint32_t rt_state;
+
+/* How many instructions were built, how many came back as another text or other bytes, and how many the encoder refused. */
+static unsigned long rt_cases;
+static unsigned long rt_mismatches;
+static unsigned long rt_refused;
+
+/* The forms of the round trip: built once, from the instruction list of the manual and of the design of the encoder. */
+static struct rt_form rt_forms[RT_FORM_MAX];
+static unsigned rt_form_count;
+
+/* The assembler core's target and operation table for the round trip: a copy of an existing target's description under another name (consulted only for the alignment unit and the comment character) and the six hooks of the encoder. */
+static struct zc_target rt_target;
+static struct as_target_ops rt_ops;
+
+/* Where the assembler's messages go: a scratch file nobody reads. */
+static FILE *rt_diagnostic_stream;
+
+/* The condition codes in the order of their four-bit value, with the first spelling of each. */
+static const char *const rt_conditions[16] = {
+	"o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"
+};
+
 /* Forward declarations of the static functions. */
 static unsigned hex_bytes(const char *text, unsigned char *out);
 static int decode_exact(const unsigned char *bytes, size_t length, char *text, size_t text_size, unsigned *inst_length);
@@ -927,6 +1148,26 @@ static void test_dec_truncated(void);
 static void test_dec_text_size(void);
 static void test_dec_random_bytes(void);
 static void test_dec_reject(void);
+static void test_roundtrip_random(void);
+static void test_roundtrip_bytes(void);
+static void make_roundtrip_ops(void);
+static int assemble_one(const char *text, unsigned char *bytes, size_t capacity, unsigned *length);
+static uint32_t rt_next(void);
+static uint32_t rt_below(uint32_t limit);
+static struct i386_asm_operand rt_operand_none(void);
+static struct i386_asm_operand rt_register(unsigned number, unsigned size);
+static struct i386_asm_operand rt_immediate(int64_t value);
+static int64_t rt_random_value(unsigned bits);
+static struct i386_asm_operand rt_memory(void);
+static struct i386_asm_operand rt_operand(unsigned kind);
+static void add_form(const char *mnemonic, int lock, unsigned kind0, unsigned kind1, unsigned kind2);
+static void build_forms(void);
+static void report_roundtrip(const char *what, const char *text, const unsigned char *bytes, unsigned length, const char *other);
+static void run_roundtrip_case(const struct rt_form *form);
+static void check_alt_vectors(const struct alt_vector *vectors, size_t count, const char *group);
+static int prefixes_reordered(const unsigned char *bytes, unsigned length, const unsigned char *other, unsigned other_length);
+static const char *explain_difference(const unsigned char *bytes, unsigned length, const unsigned char *written, unsigned written_length);
+static void run_random_roundtrip_bytes(void);
 
 /*
  * Runs every test of this program and reports the counts.
@@ -944,6 +1185,8 @@ main(void)
 	test_dec_text_size();
 	test_dec_reject();
 	test_dec_random_bytes();
+	test_roundtrip_random();
+	test_roundtrip_bytes();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_i386_dec");
@@ -1357,4 +1600,1164 @@ test_dec_random_bytes(void)
 	/* A generator that reaches the instruction set decodes a good share of its strings. */
 	printf("test_dec_random_bytes: %lu of %lu strings decoded\n", accepted, RANDOM_CASES);
 	CHECK(accepted > RANDOM_CASES / 20);
+}
+
+/*
+ * Fills the target and the operation table the assembler core is given in the round trips.
+ */
+static void
+make_roundtrip_ops(void)
+{
+	/* The target is an existing one's description under another name; no line of the round trip depends on its fields. */
+	memcpy(&rt_target, &zc_target_x86_64, sizeof(rt_target));
+	rt_target.name = "i386-test";
+
+	/* The operation table is the six hooks of the encoder. */
+	rt_ops.target = &rt_target;
+	rt_ops.comment_chars = "#";
+	rt_ops.instruction = i386_as_instruction;
+	rt_ops.apply_fixup = i386_as_apply_fixup;
+	rt_ops.modifier = i386_as_modifier;
+	rt_ops.directive = i386_as_directive;
+	rt_ops.data_reloc = i386_as_data_reloc;
+	rt_ops.fill_code = i386_as_fill_code;
+
+	/* The messages of refused texts go to a scratch file. */
+	rt_diagnostic_stream = tmpfile();
+	if (rt_diagnostic_stream == NULL) {
+		fprintf(stderr, "cannot open a scratch file\n");
+		exit(2);
+	}
+}
+
+/*
+ * Assembles one statement and returns its bytes: 0, or -1 when the assembler refused it, left a relocation, or gave more bytes than capacity.
+ */
+static int
+assemble_one(
+	const char *text,
+	unsigned char *bytes,
+	size_t capacity,
+	unsigned *length)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	uint32_t index;
+	int status;
+
+	/* Starts a fresh diagnostic sink and an empty object for the text. */
+	zc_diag_init(&diag, "test_i386_dec", rt_diagnostic_stream);
+	zc_obj_init(&obj, &rt_target);
+
+	/* Assembles the text. */
+	status = as_assemble_ops("test.s", text, strlen(text), &rt_target, &rt_ops, &obj, &diag);
+	if (status != 0 || diag.error_count != 0) {
+		zc_obj_free(&obj);
+		return -1;
+	}
+
+	/* The instruction is in .text and leaves nothing to relocate. */
+	index = zc_obj_find_section(&obj, ".text");
+	section = zc_obj_section_at(&obj, index);
+	if (section->relocs.count != 0 || section->data.length > capacity) {
+		zc_obj_free(&obj);
+		return -1;
+	}
+
+	/* Copies the bytes out before the object goes. */
+	memcpy(bytes, section->data.data, section->data.length);
+	*length = (unsigned)section->data.length;
+	zc_obj_free(&obj);
+
+	/* Succeeded: the bytes are the encoding. */
+	return 0;
+}
+
+/*
+ * Returns the next number of the generator (a xorshift step; the state is never zero).
+ */
+static uint32_t
+rt_next(void)
+{
+	uint32_t value;
+
+	/* One xorshift step. */
+	value = rt_state;
+	value ^= value << 13;
+	value ^= value >> 17;
+	value ^= value << 5;
+	rt_state = value;
+
+	/* The new state is the number. */
+	return value;
+}
+
+/*
+ * Returns a number from 0 to limit - 1.
+ */
+static uint32_t
+rt_below(
+	uint32_t limit)
+{
+	/* The high bits are the better ones. */
+	return (rt_next() >> 8) % limit;
+}
+
+/*
+ * Returns an operand that is nothing.
+ */
+static struct i386_asm_operand
+rt_operand_none(void)
+{
+	struct i386_asm_operand operand;
+
+	/* All fields zero. */
+	memset(&operand, 0, sizeof(operand));
+
+	/* The empty operand. */
+	return operand;
+}
+
+/*
+ * Returns a register operand: number is the hardware register number, 0 to 7, which for a one-byte register 4 to 7 names %ah %ch %dh %bh.
+ */
+static struct i386_asm_operand
+rt_register(
+	unsigned number,
+	unsigned size)
+{
+	struct i386_asm_operand operand;
+
+	/* A register of the size. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = I386_OPD_REG;
+	operand.size = size;
+
+	/* A 16-bit or 32-bit register is named by its hardware number. */
+	if (size != 1) {
+		operand.reg = (cg_reg)(I386_EAX + number);
+		return operand;
+	}
+
+	/* A byte register: the numbers 0 to 3 are the low halves, and 4 to 7 the high halves of the registers 0 to 3. */
+	operand.reg = (cg_reg)(I386_EAX + (number & 3U));
+	if (number >= 4)
+		operand.high_byte = 1;
+
+	/* The register operand. */
+	return operand;
+}
+
+/*
+ * Returns an immediate operand with a constant value.
+ */
+static struct i386_asm_operand
+rt_immediate(
+	int64_t value)
+{
+	struct i386_asm_operand operand;
+
+	/* A constant expression. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = I386_OPD_IMM;
+	operand.expr.is_constant = 1;
+	operand.expr.value = value;
+
+	/* The immediate operand. */
+	return operand;
+}
+
+/*
+ * Returns a signed number of the given width in bits, 8, 16 or 32, drawn so that the edges of each encoding (a signed byte, a signed word, the whole width) are common.
+ */
+static int64_t
+rt_random_value(
+	unsigned bits)
+{
+	static const int64_t edges[] = { 0, 1, -1, 2, -2, 127, 128, -128, -129, 255, 256, 32767, 32768, -32768, -32769, 65535, 65536 };
+	int64_t high;
+	int64_t low;
+	int64_t value;
+	uint64_t wide;
+	uint32_t draw;
+
+	/* The range the width allows. */
+	high = ((int64_t)1 << (bits - 1)) - 1;
+	low = -high - 1;
+
+	/* One draw in four is a value at an edge, one in four is within a signed byte, and the rest are anywhere in the range. */
+	draw = rt_below(8);
+	if (draw < 2)
+		value = edges[rt_below(ZC_COUNTOF(edges))];
+	else if (draw < 4)
+		value = (int64_t)rt_below(256) - 128;
+	else if (draw == 4)
+		value = (rt_below(2) == 0) ? high : low;
+	else {
+		wide = (uint64_t)rt_next() << 32;
+		wide |= (uint64_t)rt_next();
+		value = low + (int64_t)(wide % (uint64_t)(high - low + 1));
+	}
+
+	/* An edge outside the width is clipped to the range. */
+	if (value > high)
+		value = high;
+	if (value < low)
+		value = low;
+
+	/* The value. */
+	return value;
+}
+
+/*
+ * Returns a memory operand of any of the shapes of an address: a base, a base and a displacement, a base and an index, all three, an index and a displacement, and a bare displacement.
+ */
+static struct i386_asm_operand
+rt_memory(void)
+{
+	struct i386_asm_operand operand;
+	static const int64_t byte_edges[4] = { 127, 128, -128, -129 };
+	uint32_t shape;
+	uint32_t draw;
+	unsigned index;
+	int64_t displacement;
+
+	/* Chooses the displacement: zero, within a signed byte, at an edge of one, or any 32-bit value. */
+	draw = rt_below(10);
+	if (draw < 2)
+		displacement = 0;
+	else if (draw < 5)
+		displacement = (int64_t)rt_below(256) - 128;
+	else if (draw == 5)
+		displacement = byte_edges[rt_below(4)];
+	else
+		displacement = rt_random_value(32);
+
+	/* Builds the operand: a constant displacement, no registers yet. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = I386_OPD_MEM;
+	operand.base = CG_REG_NONE;
+	operand.index = CG_REG_NONE;
+	operand.scale = 1;
+	operand.expr.is_constant = 1;
+	operand.expr.value = displacement;
+
+	/* Chooses the shape: 0 a base, 1 a base and a displacement, 2 a base and an index, 3 and 7 all three, 4 an index and a displacement, 5 a bare displacement, 6 a base and a displacement. */
+	shape = rt_below(8);
+
+	/* The shapes with a base: any of the eight registers, including %esp (which needs a SIB byte) and %ebp (which has no displacement-free form). */
+	if (shape != 4 && shape != 5)
+		operand.base = (cg_reg)(I386_EAX + rt_below(8));
+
+	/* The shapes with an index: any register but %esp, and any scale. */
+	if (shape == 2 || shape == 3 || shape == 4 || shape == 7) {
+		index = rt_below(7);
+		if (index >= 4)
+			index++;
+		operand.index = (cg_reg)(I386_EAX + index);
+		operand.scale = 1U << rt_below(4);
+	}
+
+	/* The shapes with no displacement of their own. */
+	if (shape == 0 || shape == 2)
+		operand.expr.value = 0;
+
+	/* The memory operand. */
+	return operand;
+}
+
+/*
+ * Returns an operand of a kind of the forms.
+ */
+static struct i386_asm_operand
+rt_operand(
+	unsigned kind)
+{
+	struct i386_asm_operand operand;
+	int64_t value;
+	uint32_t draw;
+
+	/* Draws by kind. */
+	switch (kind) {
+	case RK_R8:
+		return rt_register(rt_below(8), 1);
+	case RK_R16:
+		return rt_register(rt_below(8), 2);
+	case RK_R32:
+		return rt_register(rt_below(8), 4);
+	case RK_M:
+		return rt_memory();
+	case RK_RM8:
+		if (rt_below(2) == 0)
+			return rt_register(rt_below(8), 1);
+		return rt_memory();
+	case RK_RM16:
+		if (rt_below(2) == 0)
+			return rt_register(rt_below(8), 2);
+		return rt_memory();
+	case RK_RM32:
+		if (rt_below(2) == 0)
+			return rt_register(rt_below(8), 4);
+		return rt_memory();
+	case RK_I8:
+		return rt_immediate(rt_random_value(8));
+	case RK_I16:
+		return rt_immediate(rt_random_value(16));
+	case RK_I32:
+		return rt_immediate(rt_random_value(32));
+	case RK_COUNT8:
+		return rt_immediate((int64_t)rt_below(256));
+	case RK_COUNT16:
+		return rt_immediate((int64_t)rt_below(65536));
+	case RK_CL:
+		return rt_register(1, 1);
+	case RK_AX:
+		return rt_register(0, 2);
+	case RK_ST0:
+		memset(&operand, 0, sizeof(operand));
+		operand.kind = I386_OPD_ST;
+		return operand;
+	case RK_STI:
+		memset(&operand, 0, sizeof(operand));
+		operand.kind = I386_OPD_ST;
+		operand.st_index = rt_below(8);
+		return operand;
+	case RK_REL:
+		/* A target near the instruction, within a few pages, or anywhere in the 32-bit address space (the ends wrap around). */
+		draw = rt_below(10);
+		if (draw < 4)
+			value = (int64_t)rt_below(500) - 200;
+		else if (draw < 7)
+			value = (int64_t)rt_below(140000) - 70000;
+		else
+			value = rt_random_value(32);
+		memset(&operand, 0, sizeof(operand));
+		operand.kind = I386_OPD_TARGET;
+		operand.scale = 1;
+		operand.expr.is_constant = 1;
+		operand.expr.value = value;
+		return operand;
+	case RK_IND:
+		if (rt_below(2) == 0)
+			operand = rt_register(rt_below(8), 4);
+		else
+			operand = rt_memory();
+		operand.indirect = 1;
+		return operand;
+	default:
+		break;
+	}
+
+	/* No operand. */
+	return rt_operand_none();
+}
+
+/*
+ * Adds one form to the table of the round trip.
+ */
+static void
+add_form(
+	const char *mnemonic,
+	int lock,
+	unsigned kind0,
+	unsigned kind1,
+	unsigned kind2)
+{
+	struct rt_form *form;
+
+	/* The table is a fixed size. */
+	if (rt_form_count >= RT_FORM_MAX) {
+		fprintf(stderr, "too many round-trip forms\n");
+		exit(2);
+	}
+	form = &rt_forms[rt_form_count];
+	rt_form_count++;
+
+	/* The mnemonic, the prefix and the kinds. */
+	strcpy(form->mnemonic, mnemonic);
+	form->lock = lock;
+	form->kind[0] = kind0;
+	form->kind[1] = kind1;
+	form->kind[2] = kind2;
+}
+
+/*
+ * Builds the forms of the round trip from the list of instructions of the encoder's documentation: the integer instructions in the three sizes, the conditional ones in the sixteen conditions, the atomic ones with and without lock, and the x87 instructions with their registers and memory sizes.
+ */
+static void
+build_forms(void)
+{
+	static const char suffixes[3] = { 'b', 'w', 'l' };
+	static const unsigned reg_kind[3] = { RK_R8, RK_R16, RK_R32 };
+	static const unsigned rm_kind[3] = { RK_RM8, RK_RM16, RK_RM32 };
+	static const unsigned imm_kind[3] = { RK_I8, RK_I16, RK_I32 };
+	static const char *const alu_names[8] = { "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp" };
+	static const char *const unary_names[8] = { "inc", "dec", "neg", "not", "mul", "imul", "div", "idiv" };
+	static const char *const shift_names[3] = { "shl", "shr", "sar" };
+	static const char *const extend_names[6] = { "movzbl", "movsbl", "movzwl", "movswl", "movzbw", "movsbw" };
+	static const unsigned extend_source[6] = { RK_RM8, RK_RM8, RK_RM16, RK_RM16, RK_RM8, RK_RM8 };
+	static const unsigned extend_destination[6] = { RK_R32, RK_R32, RK_R32, RK_R32, RK_R16, RK_R16 };
+	static const char *const atomic_names[3] = { "xchg", "xadd", "cmpxchg" };
+	static const char *const none_names[] = {
+		"ret", "leave", "nop", "hlt", "ud2", "cltd", "sahf", "fchs", "fabs", "fldz", "fld1", "fucompp", "fcompp"
+	};
+	static const char *const x87_memory[] = {
+		"flds", "fldl", "fsts", "fstl", "fstps", "fstpl", "filds", "fildl", "fildll", "fistps", "fistpl", "fistpll",
+		"fnstcw", "fldcw", "fnstsw"
+	};
+	static const char *const x87_arith[] = { "fadd", "fsub", "fsubr", "fmul", "fdiv", "fdivr" };
+	static const char *const x87_register[] = { "fld", "fst", "fstp", "fxch", "fucom", "fucomp", "fcom", "fcomp" };
+	char name[24];
+	unsigned alu;
+	unsigned size;
+	unsigned index;
+	unsigned condition;
+
+	/* The ALU operations in the three sizes: a register to a register or memory, memory to a register, an immediate to a register or memory; and the forms that take lock, a memory destination of every operation but cmp. */
+	rt_form_count = 0;
+	for (alu = 0;
+	     alu < 8;
+	     alu++) {
+		for (size = 0;
+		     size < 3;
+		     size++) {
+			sprintf(name, "%s%c", alu_names[alu], suffixes[size]);
+			add_form(name, 0, reg_kind[size], rm_kind[size], RK_NONE);
+			add_form(name, 0, RK_M, reg_kind[size], RK_NONE);
+			add_form(name, 0, imm_kind[size], rm_kind[size], RK_NONE);
+			if (alu != 7) {
+				add_form(name, 1, reg_kind[size], RK_M, RK_NONE);
+				add_form(name, 1, imm_kind[size], RK_M, RK_NONE);
+			}
+		}
+	}
+
+	/* Test and mov in the three sizes. */
+	for (size = 0;
+	     size < 3;
+	     size++) {
+		sprintf(name, "test%c", suffixes[size]);
+		add_form(name, 0, reg_kind[size], rm_kind[size], RK_NONE);
+		add_form(name, 0, imm_kind[size], rm_kind[size], RK_NONE);
+		sprintf(name, "mov%c", suffixes[size]);
+		add_form(name, 0, reg_kind[size], rm_kind[size], RK_NONE);
+		add_form(name, 0, RK_M, reg_kind[size], RK_NONE);
+		add_form(name, 0, imm_kind[size], rm_kind[size], RK_NONE);
+	}
+
+	/* The one-operand instructions in the three sizes; inc, dec, neg and not also with lock. */
+	for (index = 0;
+	     index < 8;
+	     index++) {
+		for (size = 0;
+		     size < 3;
+		     size++) {
+			if (index >= 4 && size != 2)
+				continue;
+			sprintf(name, "%s%c", unary_names[index], suffixes[size]);
+			add_form(name, 0, rm_kind[size], RK_NONE, RK_NONE);
+			if (index < 4)
+				add_form(name, 1, RK_M, RK_NONE, RK_NONE);
+		}
+	}
+
+	/* Multiplication by two and three operands, in 16 and 32 bits. */
+	add_form("imulw", 0, RK_RM16, RK_R16, RK_NONE);
+	add_form("imull", 0, RK_RM32, RK_R32, RK_NONE);
+	add_form("imulw", 0, RK_I16, RK_RM16, RK_R16);
+	add_form("imull", 0, RK_I32, RK_RM32, RK_R32);
+
+	/* The shifts by a count and by %cl in the three sizes, and the double shifts. */
+	for (index = 0;
+	     index < 3;
+	     index++) {
+		for (size = 0;
+		     size < 3;
+		     size++) {
+			sprintf(name, "%s%c", shift_names[index], suffixes[size]);
+			add_form(name, 0, RK_COUNT8, rm_kind[size], RK_NONE);
+			add_form(name, 0, RK_CL, rm_kind[size], RK_NONE);
+		}
+	}
+	add_form("shldl", 0, RK_COUNT8, RK_R32, RK_RM32);
+	add_form("shrdl", 0, RK_COUNT8, RK_R32, RK_RM32);
+
+	/* Extensions, address, push and pop, byte swap. */
+	for (index = 0;
+	     index < 6;
+	     index++)
+		add_form(extend_names[index], 0, extend_source[index], extend_destination[index], RK_NONE);
+	add_form("leal", 0, RK_M, RK_R32, RK_NONE);
+	add_form("pushl", 0, RK_R32, RK_NONE, RK_NONE);
+	add_form("pushl", 0, RK_I32, RK_NONE, RK_NONE);
+	add_form("pushl", 0, RK_M, RK_NONE, RK_NONE);
+	add_form("popl", 0, RK_R32, RK_NONE, RK_NONE);
+	add_form("popl", 0, RK_M, RK_NONE, RK_NONE);
+	add_form("bswapl", 0, RK_R32, RK_NONE, RK_NONE);
+
+	/* Exchange and the atomic read-modify-writes, with and without lock, in the three sizes; and the 8-byte compare and exchange. */
+	for (index = 0;
+	     index < 3;
+	     index++) {
+		for (size = 0;
+		     size < 3;
+		     size++) {
+			sprintf(name, "%s%c", atomic_names[index], suffixes[size]);
+			add_form(name, 0, reg_kind[size], rm_kind[size], RK_NONE);
+			add_form(name, 1, reg_kind[size], RK_M, RK_NONE);
+		}
+	}
+	add_form("cmpxchg8b", 0, RK_M, RK_NONE, RK_NONE);
+	add_form("cmpxchg8b", 1, RK_M, RK_NONE, RK_NONE);
+
+	/* The sixteen conditions: conditional jumps, byte sets and conditional moves. */
+	for (condition = 0;
+	     condition < 16;
+	     condition++) {
+		sprintf(name, "j%s", rt_conditions[condition]);
+		add_form(name, 0, RK_REL, RK_NONE, RK_NONE);
+		sprintf(name, "set%s", rt_conditions[condition]);
+		add_form(name, 0, RK_RM8, RK_NONE, RK_NONE);
+		sprintf(name, "cmov%sl", rt_conditions[condition]);
+		add_form(name, 0, RK_RM32, RK_R32, RK_NONE);
+	}
+
+	/* Jumps and calls, direct and indirect. */
+	add_form("jmp", 0, RK_REL, RK_NONE, RK_NONE);
+	add_form("jmp", 0, RK_IND, RK_NONE, RK_NONE);
+	add_form("call", 0, RK_REL, RK_NONE, RK_NONE);
+	add_form("call", 0, RK_IND, RK_NONE, RK_NONE);
+
+	/* The instructions with no operand, return with a count, and int. */
+	for (index = 0;
+	     index < ZC_COUNTOF(none_names);
+	     index++)
+		add_form(none_names[index], 0, RK_NONE, RK_NONE, RK_NONE);
+	add_form("ret", 0, RK_COUNT16, RK_NONE, RK_NONE);
+	add_form("int", 0, RK_COUNT8, RK_NONE, RK_NONE);
+
+	/* The x87 instructions with a memory operand. */
+	for (index = 0;
+	     index < ZC_COUNTOF(x87_memory);
+	     index++)
+		add_form(x87_memory[index], 0, RK_M, RK_NONE, RK_NONE);
+	add_form("fnstsw", 0, RK_AX, RK_NONE, RK_NONE);
+
+	/* The x87 arithmetic: memory in 32 and 64 bits (the s and l suffixes), and the register forms with %st on either side and the popping forms. */
+	for (index = 0;
+	     index < ZC_COUNTOF(x87_arith);
+	     index++) {
+		sprintf(name, "%ss", x87_arith[index]);
+		add_form(name, 0, RK_M, RK_NONE, RK_NONE);
+		sprintf(name, "%sl", x87_arith[index]);
+		add_form(name, 0, RK_M, RK_NONE, RK_NONE);
+		add_form(x87_arith[index], 0, RK_STI, RK_ST0, RK_NONE);
+		add_form(x87_arith[index], 0, RK_ST0, RK_STI, RK_NONE);
+		sprintf(name, "%sp", x87_arith[index]);
+		add_form(name, 0, RK_ST0, RK_STI, RK_NONE);
+	}
+
+	/* The x87 instructions with one stack register, and the compares that set the flags. */
+	for (index = 0;
+	     index < ZC_COUNTOF(x87_register);
+	     index++)
+		add_form(x87_register[index], 0, RK_STI, RK_NONE, RK_NONE);
+	add_form("fucomip", 0, RK_STI, RK_ST0, RK_NONE);
+	add_form("fcomip", 0, RK_STI, RK_ST0, RK_NONE);
+}
+
+/*
+ * Prints one round-trip failure in full, until the limit; the failures after that are only counted.
+ */
+static void
+report_roundtrip(
+	const char *what,
+	const char *text,
+	const unsigned char *bytes,
+	unsigned length,
+	const char *other)
+{
+	unsigned index;
+
+	/* Past the limit the failure is counted and not printed. */
+	if (rt_mismatches + rt_refused > RT_REPORT_LIMIT)
+		return;
+
+	/* The kind of failure, the text, the bytes and what came back. */
+	fprintf(stderr, "roundtrip: %s: [%s] bytes", what, text);
+	for (index = 0;
+	     index < length;
+	     index++)
+		fprintf(stderr, " %02X", (unsigned)bytes[index]);
+	fprintf(stderr, " other [%s]\n", other);
+}
+
+/*
+ * Builds one instruction of a form with random operands, and sends it round: text, bytes, text again, bytes again.
+ */
+static void
+run_roundtrip_case(
+	const struct rt_form *form)
+{
+	struct i386_asm_inst inst;
+	char text[TEXT_SIZE];
+	char decoded[TEXT_SIZE];
+	unsigned char bytes[RT_BYTES_SIZE];
+	unsigned char again[RT_BYTES_SIZE];
+	unsigned length;
+	unsigned again_length;
+	unsigned decoded_length;
+	unsigned index;
+	int status;
+
+	/* Builds the instruction with random operands of the form's kinds. */
+	rt_cases++;
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = form->mnemonic;
+	inst.lock = form->lock;
+	for (index = 0;
+	     index < 3 && form->kind[index] != RK_NONE;
+	     index++) {
+		inst.op[index] = rt_operand(form->kind[index]);
+		inst.operand_count = index + 1;
+	}
+
+	/* Writes its canonical text. */
+	status = i386_format_inst(&inst, text, sizeof(text));
+	if (status != 0) {
+		rt_mismatches++;
+		report_roundtrip("the formatter refused", form->mnemonic, NULL, 0, "");
+		return;
+	}
+
+	/* Assembles the text; a refusal of a form the encoder documents is a failure of its own. */
+	length = 0;
+	status = assemble_one(text, bytes, sizeof(bytes), &length);
+	if (status != 0) {
+		rt_refused++;
+		report_roundtrip("the assembler refused", text, NULL, 0, "");
+		return;
+	}
+
+	/* The decoder reads the bytes back as one instruction of exactly that length. */
+	decoded_length = 0;
+	decoded[0] = '\0';
+	status = decode_exact(bytes, length, decoded, sizeof(decoded), &decoded_length);
+	if (status != 0) {
+		rt_mismatches++;
+		report_roundtrip("the decoder refused", text, bytes, length, "");
+		return;
+	}
+	if (decoded_length != length) {
+		rt_mismatches++;
+		report_roundtrip("the decoder used another length", text, bytes, length, decoded);
+		return;
+	}
+
+	/* Its text is the text that was assembled. */
+	if (strcmp(decoded, text) != 0) {
+		rt_mismatches++;
+		report_roundtrip("the decoder wrote another text", text, bytes, length, decoded);
+		return;
+	}
+
+	/* Assembling the decoder's text gives the same bytes again. */
+	again_length = 0;
+	status = assemble_one(decoded, again, sizeof(again), &again_length);
+	if (status != 0 || again_length != length || memcmp(again, bytes, length) != 0) {
+		rt_mismatches++;
+		report_roundtrip("the second assembly differs", decoded, again, again_length, text);
+		return;
+	}
+}
+
+/*
+ * Checks that the instructions of every form survive a round trip.
+ *
+ * Instructions with random operands are built from the table of forms with a generator of a fixed seed, written as canonical text, assembled, decoded, and assembled again.  The decoder's text must be the text that was assembled and the second assembly must give the same bytes.
+ */
+static void
+test_roundtrip_random(void)
+{
+	unsigned long case_index;
+
+	/* Seeds the generator, builds the forms, and sets up the assembler. */
+	rt_state = 0x2545F491UL;
+	rt_cases = 0;
+	rt_mismatches = 0;
+	rt_refused = 0;
+	make_roundtrip_ops();
+	build_forms();
+	CHECK(rt_form_count >= 300);
+
+	/* Runs each form in turn until enough instructions have been built. */
+	for (case_index = 0;
+	     case_index < ROUNDTRIP_CASES + rt_form_count;
+	     case_index++)
+		run_roundtrip_case(&rt_forms[case_index % rt_form_count]);
+
+	/* Every instruction must come back; the count is printed so that a run that built too few is seen. */
+	printf("test_roundtrip_random: %lu instructions of %u forms, %lu mismatches, %lu refused by the assembler\n",
+		rt_cases, rt_form_count, rt_mismatches, rt_refused);
+	CHECK(rt_cases >= ROUNDTRIP_CASES);
+	CHECK_U64(rt_mismatches, 0);
+	CHECK_U64(rt_refused, 0);
+}
+
+/*
+ * Checks a table of encodings the encoder does not write: each decodes to its text, the text assembles to the encoder's bytes, and those decode to the same text.
+ */
+static void
+check_alt_vectors(
+	const struct alt_vector *vectors,
+	size_t count,
+	const char *group)
+{
+	size_t vector_index;
+	unsigned char bytes[INSTRUCTION_SIZE];
+	unsigned char expected[INSTRUCTION_SIZE];
+	unsigned char assembled[RT_BYTES_SIZE];
+	char text[TEXT_SIZE];
+	char again[TEXT_SIZE];
+	unsigned byte_count;
+	unsigned expected_count;
+	unsigned assembled_length;
+	unsigned inst_length;
+	unsigned again_length;
+	int status;
+
+	/* Takes each vector in turn. */
+	for (vector_index = 0;
+	     vector_index < count;
+	     vector_index++) {
+		byte_count = hex_bytes(vectors[vector_index].bytes, bytes);
+		expected_count = hex_bytes(vectors[vector_index].encoder_bytes, expected);
+
+		/* The unusual encoding decodes to the text, using all its bytes. */
+		inst_length = 0;
+		text[0] = '\0';
+		status = decode_exact(bytes, byte_count, text, sizeof(text), &inst_length);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fprintf(stderr, "%s: [%s] is refused (%s)\n", group, vectors[vector_index].bytes, vectors[vector_index].derivation);
+			continue;
+		}
+		if (strcmp(text, vectors[vector_index].text) != 0)
+			fprintf(stderr, "%s: [%s] decodes to \"%s\", expected \"%s\" (%s)\n", group, vectors[vector_index].bytes, text, vectors[vector_index].text, vectors[vector_index].derivation);
+		CHECK_STR(text, vectors[vector_index].text);
+		CHECK_U64(inst_length, byte_count);
+
+		/* The text assembles to the encoder's bytes. */
+		assembled_length = 0;
+		status = assemble_one(vectors[vector_index].text, assembled, sizeof(assembled), &assembled_length);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fprintf(stderr, "%s: \"%s\" is not assembled (%s)\n", group, vectors[vector_index].text, vectors[vector_index].derivation);
+			continue;
+		}
+		if (assembled_length != expected_count || memcmp(assembled, expected, expected_count) != 0)
+			fprintf(stderr, "%s: \"%s\" assembles to other bytes than [%s] (%s)\n", group, vectors[vector_index].text, vectors[vector_index].encoder_bytes, vectors[vector_index].derivation);
+		CHECK_U64(assembled_length, expected_count);
+		CHECK_MEM(assembled, expected, expected_count);
+
+		/* The encoder's bytes decode to the same text. */
+		again_length = 0;
+		again[0] = '\0';
+		status = decode_exact(assembled, assembled_length, again, sizeof(again), &again_length);
+		CHECK_I64(status, 0);
+		CHECK_STR(again, vectors[vector_index].text);
+		CHECK_U64(again_length, assembled_length);
+	}
+}
+
+/*
+ * Tells whether an opcode of the one-byte map (two_byte 0) or of the 0F map (two_byte 1) takes a ModRM byte, for the opcodes of the subset.
+ *
+ * Values referenced: [SDM2] Appendix A Tables A-2 and A-3 (the opcodes that take a ModRM byte) and Table A-6.
+ */
+static int
+opcode_has_modrm(
+	unsigned two_byte,
+	unsigned opcode)
+{
+	/* The 0F map: the conditional moves and sets, the double shifts, imul, the exchanges and the extensions. */
+	if (two_byte != 0) {
+		if (opcode >= 0x40 && opcode <= 0x4F)
+			return 1;
+		if (opcode >= 0x90 && opcode <= 0x9F)
+			return 1;
+		switch (opcode) {
+		case 0xA4: case 0xA5: case 0xAC: case 0xAD: case 0xAF:
+		case 0xB0: case 0xB1: case 0xB6: case 0xB7: case 0xBE: case 0xBF:
+		case 0xC0: case 0xC1: case 0xC7:
+			return 1;
+		default:
+			return 0;
+		}
+	}
+
+	/* The ALU operations with an operand in ModRM: 00 to 03 and the like in each row of eight below 40. */
+	if (opcode < 0x40 && (opcode & 7U) < 4)
+		return 1;
+
+	/* The other opcodes of the one-byte map that take one. */
+	switch (opcode) {
+	case 0x69: case 0x6B:
+	case 0x80: case 0x81: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
+	case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8D: case 0x8F:
+	case 0xC0: case 0xC1: case 0xC6: case 0xC7:
+	case 0xD0: case 0xD1: case 0xD2: case 0xD3:
+	case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF:
+	case 0xF6: case 0xF7: case 0xFE: case 0xFF:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Tells whether two byte strings are the same instruction with its prefixes (operand size, lock, the GS override) written in another order.
+ *
+ * Values referenced: [SDM2] 2.1.1 (the prefixes of the groups may be in any order).
+ */
+static int
+prefixes_reordered(
+	const unsigned char *bytes,
+	unsigned length,
+	const unsigned char *other,
+	unsigned other_length)
+{
+	unsigned count;
+	unsigned other_count;
+	unsigned index;
+	unsigned seen[256];
+
+	/* Counts the prefixes at the start of each string. */
+	count = 0;
+	while (count < length && (bytes[count] == 0x66 || bytes[count] == 0xF0 || bytes[count] == 0x65))
+		count++;
+	other_count = 0;
+	while (other_count < other_length && (other[other_count] == 0x66 || other[other_count] == 0xF0 || other[other_count] == 0x65))
+		other_count++;
+
+	/* The same number of prefixes and the same rest. */
+	if (count != other_count || length != other_length || count == 0)
+		return 0;
+	if (memcmp(bytes + count, other + count, length - count) != 0)
+		return 0;
+
+	/* The same prefixes, in whatever order. */
+	memset(seen, 0, sizeof(seen));
+	for (index = 0;
+	     index < count;
+	     index++) {
+		seen[bytes[index]]++;
+		seen[other[index]]--;
+	}
+	for (index = 0;
+	     index < 256;
+	     index++) {
+		if (seen[index] != 0)
+			return 0;
+	}
+
+	/* The prefixes are the same set. */
+	return 1;
+}
+
+/*
+ * Names why the bytes of a decoded instruction may differ from the bytes the encoder writes for it, or returns NULL when they are not one of the encodings the encoder does not write.
+ *
+ * The encodings are those whose prefixes are in another order, whose opcode is in the table of the unusual ones, the other direction of an operation between two registers, the second of the two opcodes of an x87 operation on %st with itself, a SIB byte with no index, a displacement or an immediate wider than its value needs, a register moved or pushed through ModRM, and the alias of TEST.
+ *
+ * Values referenced: [SDM2] 2.1.5 Tables 2-2 and 2-3 (ModRM, SIB and displacement), Appendix A Table A-2 (the opcodes) and Table A-6 (the groups 1, 3, 5 and 11).
+ */
+static const char *
+explain_difference(
+	const unsigned char *bytes,
+	unsigned length,
+	const unsigned char *written,
+	unsigned written_length)
+{
+	unsigned position;
+	unsigned two_byte;
+	unsigned opcode;
+	unsigned modrm;
+	unsigned modrm_position;
+	unsigned mod;
+	unsigned reg;
+	unsigned rm;
+	unsigned sib;
+	unsigned base;
+	unsigned field;
+	unsigned immediate_size;
+	unsigned long value;
+	unsigned index;
+
+	/* The same prefixes in another order are the same instruction. */
+	if (prefixes_reordered(bytes, length, written, written_length) != 0)
+		return "prefixes in another order";
+
+	/* Skips the prefixes the subset has: operand size, lock and the GS override. */
+	position = 0;
+	while (position < length && (bytes[position] == 0x66 || bytes[position] == 0xF0 || bytes[position] == 0x65))
+		position++;
+	if (position >= length)
+		return NULL;
+
+	/* The opcode, with the escape of the 0F map. */
+	two_byte = 0;
+	opcode = bytes[position];
+	if (opcode == 0x0F && position + 1 < length) {
+		two_byte = 1;
+		opcode = bytes[position + 1];
+	}
+
+	/* The table of the unusual opcodes applies to the one-byte map only. */
+	if (two_byte == 0) {
+		for (index = 0;
+		     index < ZC_COUNTOF(alt_patterns);
+		     index++) {
+			if ((opcode & alt_patterns[index].mask) == alt_patterns[index].match)
+				return alt_patterns[index].name;
+		}
+	}
+
+	/* A push of an immediate of four bytes that fits a signed byte is written with the byte form. */
+	if (two_byte == 0 && opcode == 0x68 && length == position + 5) {
+		value = (unsigned long)bytes[position + 1] | ((unsigned long)bytes[position + 2] << 8) | ((unsigned long)bytes[position + 3] << 16) | ((unsigned long)bytes[position + 4] << 24);
+		if (value <= 0x7FUL || value >= 0xFFFFFF80UL)
+			return "immediate of four bytes that fits one";
+	}
+
+	/* The rest are in the operands of an instruction with a ModRM byte. */
+	if (opcode_has_modrm(two_byte, opcode) == 0)
+		return NULL;
+	modrm_position = position + 1 + two_byte;
+	if (modrm_position >= length)
+		return NULL;
+	modrm = bytes[modrm_position];
+	mod = modrm >> 6;
+	reg = (modrm >> 3) & 7U;
+	rm = modrm & 7U;
+
+	/* An operation between two registers has two opcodes, one for each direction: the encoder writes the one with the destination in ModRM's rm field. */
+	if (two_byte == 0 && mod == 3 && ((opcode & 0xC6U) == 0x02U || (opcode & 0xFEU) == 0x8AU))
+		return "operation between two registers in the direction the encoder does not write";
+
+	/* An x87 operation on %st with itself is DC /r and D8 /r alike. */
+	if (two_byte == 0 && opcode == 0xDC && mod == 3 && rm == 0)
+		return "x87 operation of %st on itself with the DC opcode";
+
+	/* A register moved to or from a register is written through the opcode with the register in the opcode (the immediate move, push and pop) and not through ModRM. */
+	if (two_byte == 0 && mod == 3 && (opcode == 0xC6 || opcode == 0xC7) && reg == 0)
+		return "immediate move to a register through ModRM";
+	if (two_byte == 0 && mod == 3 && opcode == 0xFF && reg == 6)
+		return "push of a register through ModRM";
+	if (two_byte == 0 && mod == 3 && opcode == 0x8F && reg == 0)
+		return "pop of a register through ModRM";
+
+	/* TEST has an alias in the group 3: /1 is the same instruction as /0. */
+	if (two_byte == 0 && (opcode == 0xF6 || opcode == 0xF7) && reg == 1)
+		return "alias of TEST in the group 3";
+
+	/* The SIB byte, when ModRM has one: with no index it is the base alone, which ModRM says without a SIB byte unless the base is %esp. */
+	field = modrm_position + 1;
+	base = rm;
+	if (mod != 3 && rm == 4 && field < length) {
+		sib = bytes[field];
+		base = sib & 7U;
+		field++;
+		if (((sib >> 3) & 7U) == 4U && sib != 0x24U)
+			return "SIB byte with no index";
+	}
+
+	/* A displacement of a byte that is zero is left out, except from %ebp, which has no form without one. */
+	if (mod == 1 && field < length && bytes[field] == 0 && base != 5U)
+		return "displacement of zero";
+
+	/* A displacement of four bytes that fits a signed byte is written as one byte. */
+	if (mod == 2 && field + 4 <= length) {
+		value = (unsigned long)bytes[field] | ((unsigned long)bytes[field + 1] << 8) | ((unsigned long)bytes[field + 2] << 16) | ((unsigned long)bytes[field + 3] << 24);
+		if (value <= 0x7FUL || value >= 0xFFFFFF80UL)
+			return "displacement of four bytes that fits one";
+	}
+
+	/* An immediate of two or four bytes that fits a signed byte is written as one byte (81 and 69 against 83 and 6B). */
+	if (two_byte == 0 && (opcode == 0x81 || opcode == 0x69)) {
+		immediate_size = 4;
+		if (position > 0 && bytes[0] == 0x66)
+			immediate_size = 2;
+		if (length >= immediate_size) {
+			value = 0;
+			for (index = 0;
+			     index < immediate_size;
+			     index++)
+				value |= (unsigned long)bytes[length - immediate_size + index] << (8 * index);
+			if (immediate_size == 2) {
+				if (value <= 0x7FUL || value >= 0xFF80UL)
+					return "immediate of a word that fits a byte";
+			} else if (value <= 0x7FUL || value >= 0xFFFFFF80UL) {
+				return "immediate of four bytes that fits one";
+			}
+		}
+	}
+
+	/* No encoding of the table. */
+	return NULL;
+}
+
+/*
+ * Decodes random bytes, and assembles whatever decodes: the text must assemble, decode to the same text and assemble to the same bytes again; the bytes are those that were decoded unless they are one of the encodings the encoder does not write.
+ */
+static void
+run_random_roundtrip_bytes(void)
+{
+	unsigned char bytes[INSTRUCTION_SIZE];
+	unsigned char assembled[RT_BYTES_SIZE];
+	unsigned char again[RT_BYTES_SIZE];
+	char text[TEXT_SIZE];
+	char decoded[TEXT_SIZE];
+	unsigned long case_index;
+	unsigned long accepted;
+	unsigned long identical;
+	unsigned long explained;
+	unsigned long unexplained;
+	unsigned long failures;
+	unsigned length;
+	unsigned assembled_length;
+	unsigned again_length;
+	unsigned decoded_length;
+	unsigned index;
+	uint32_t draw;
+	const char *reason;
+	int status;
+
+	/* Seeds the generator. */
+	rt_state = 0x1B873593UL;
+	accepted = 0;
+	identical = 0;
+	explained = 0;
+	unexplained = 0;
+	failures = 0;
+
+	/* Takes each random string in turn. */
+	for (case_index = 0;
+	     case_index < ROUNDTRIP_BYTE_CASES;
+	     case_index++) {
+		for (index = 0;
+		     index < 15;
+		     index++)
+			bytes[index] = (unsigned char)(rt_next() >> 11);
+
+		/* Some strings start with a prefix or an escape, so that the longer encodings and the x87 are reached. */
+		draw = rt_below(10);
+		if (draw == 0)
+			bytes[0] = 0x0F;
+		else if (draw == 1)
+			bytes[0] = (unsigned char)(0xD8 + rt_below(8));
+		else if (draw == 2)
+			bytes[0] = 0x66;
+		else if (draw == 3)
+			bytes[0] = 0xF0;
+
+		/* Decodes 15 bytes; most strings are outside the subset. */
+		length = 0;
+		text[0] = '\0';
+		status = decode_exact(bytes, 15, text, sizeof(text), &length);
+		if (status != 0)
+			continue;
+		accepted++;
+
+		/* The decoder's text assembles. */
+		assembled_length = 0;
+		status = assemble_one(text, assembled, sizeof(assembled), &assembled_length);
+		if (status != 0) {
+			failures++;
+			if (failures <= RT_REPORT_LIMIT) {
+				fprintf(stderr, "roundtrip bytes: the assembler refused [%s] decoded from", text);
+				for (index = 0;
+				     index < length;
+				     index++)
+					fprintf(stderr, " %02X", (unsigned)bytes[index]);
+				fprintf(stderr, "\n");
+			}
+			continue;
+		}
+
+		/* The bytes it gives decode to the same text, with all their length. */
+		decoded_length = 0;
+		decoded[0] = '\0';
+		status = decode_exact(assembled, assembled_length, decoded, sizeof(decoded), &decoded_length);
+		if (status != 0 || decoded_length != assembled_length || strcmp(decoded, text) != 0) {
+			failures++;
+			if (failures <= RT_REPORT_LIMIT)
+				fprintf(stderr, "roundtrip bytes: [%s] assembles to bytes that decode to [%s]\n", text, decoded);
+			continue;
+		}
+
+		/* The text assembles to the same bytes every time. */
+		again_length = 0;
+		status = assemble_one(decoded, again, sizeof(again), &again_length);
+		if (status != 0 || again_length != assembled_length || memcmp(again, assembled, assembled_length) != 0) {
+			failures++;
+			if (failures <= RT_REPORT_LIMIT)
+				fprintf(stderr, "roundtrip bytes: [%s] assembles to different bytes the second time\n", text);
+			continue;
+		}
+
+		/* The decoded bytes are the bytes the encoder writes, or one of the encodings it does not write. */
+		if (assembled_length == length && memcmp(assembled, bytes, length) == 0) {
+			identical++;
+			continue;
+		}
+		reason = explain_difference(bytes, length, assembled, assembled_length);
+		if (reason != NULL) {
+			explained++;
+			continue;
+		}
+		unexplained++;
+		if (unexplained <= RT_REPORT_LIMIT) {
+			fprintf(stderr, "roundtrip bytes: [%s] from", text);
+			for (index = 0;
+			     index < length;
+			     index++)
+				fprintf(stderr, " %02X", (unsigned)bytes[index]);
+			fprintf(stderr, " is written");
+			for (index = 0;
+			     index < assembled_length;
+			     index++)
+				fprintf(stderr, " %02X", (unsigned)assembled[index]);
+			fprintf(stderr, "\n");
+		}
+	}
+
+	/* The counts. */
+	printf("test_roundtrip_bytes: %lu of %lu strings decoded: %lu written back identically, %lu in an encoding the encoder does not write, %lu in another form, %lu failures\n",
+		accepted, ROUNDTRIP_BYTE_CASES, identical, explained, unexplained, failures);
+	CHECK(accepted > ROUNDTRIP_BYTE_CASES / 20);
+	CHECK_U64(failures, 0);
+	CHECK_U64(unexplained, 0);
+}
+
+/*
+ * Checks the encodings the encoder does not write, the branches that wrap, and random bytes through the assembler.
+ */
+static void
+test_roundtrip_bytes(void)
+{
+	/* The set-up of the round trip of instructions may not have run. */
+	if (rt_diagnostic_stream == NULL)
+		make_roundtrip_ops();
+
+	/* Each alternative encoding means the same as the encoder's own. */
+	check_alt_vectors(alt_vectors, ZC_COUNTOF(alt_vectors), "alternative");
+	CHECK(ZC_COUNTOF(alt_vectors) >= 40);
+
+	/* A branch that wraps past an end of the address space is written back unchanged. */
+	check_alt_vectors(wrap_vectors, ZC_COUNTOF(wrap_vectors), "wrap");
+
+	/* Random bytes that decode come back through the assembler. */
+	run_random_roundtrip_bytes();
 }

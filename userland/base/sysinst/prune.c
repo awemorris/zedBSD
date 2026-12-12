@@ -303,11 +303,12 @@ su_prune_main(
 	size_t root_length;
 	int have_root;
 	int lock_fd;
+	int root_fd;
 	int error;
 	int i;
 
 	memset(&options, 0, sizeof(options));
-	options.root = "";
+	options.root = su_prune_root();
 	have_root = 0;
 
 	/* Reads the options of the command line. */
@@ -360,6 +361,15 @@ su_prune_main(
 			if (options.boot)
 				return 0;
 			return SU_PRUNE_BUSY;
+		}
+	}
+
+	/* The boot service sees whether the kernel that was put in place has started, before anything else. */
+	if (options.boot && !have_root) {
+		root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
+		if (root_fd >= 0) {
+			su_kernel_check_booted(root_fd);
+			close(root_fd);
 		}
 	}
 

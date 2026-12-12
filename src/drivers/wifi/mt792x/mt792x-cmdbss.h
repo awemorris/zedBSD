@@ -1,0 +1,203 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * MT792x commands that describe the station's own interface (device
+ * information), its BSS (BSS information) and the access point it talks to
+ * (the station record, with its keys and block-ack sessions).
+ *
+ * The station runs one interface: own-MAC index 0, BSS index 0, WMM set 0.
+ * The access point gets a wireless-table index from the driver; group
+ * traffic uses a second index reserved for it.  Builders follow the common
+ * contract of mt792x-cmdfw.h.  Every builder here answers with the unified
+ * result (MT792X_MCU_ANSWER_UNI_STATUS) unless its comment says otherwise.
+ * Pure.
+ */
+
+#ifndef KERN_DRIVERS_MT792X_CMDBSS_H
+#define KERN_DRIVERS_MT792X_CMDBSS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <kern/net/wlan-link.h>
+
+#include "mt792x-caps.h"
+#include "mt792x-devices.h"
+#include "mt792x-mcu.h"
+
+/*
+ * The wireless-table indexes this driver uses: the chip has 20; the last
+ * one is the station's own group record (group keys and group traffic),
+ * access points get 1..14.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt792x.h
+ * (MT792x_WTBL_SIZE, MT792x_WTBL_RESERVED).
+ */
+#define MT792X_WCID_COUNT 20U
+#define MT792X_WCID_GROUP 19U
+#define MT792X_WCID_AP_FIRST 1U
+#define MT792X_WCID_AP_LAST 14U
+
+/* The station record states. */
+enum mt792x_sta_state {
+	MT792X_STA_STATE_NONE = 0,
+	MT792X_STA_STATE_ASSOC = 2
+};
+
+/* The interface: active or not, and its MAC address. */
+struct mt792x_dev_info {
+	uint8_t active;
+	uint8_t own_mac_index;
+	uint8_t band_index;
+	uint8_t reserved;
+	uint8_t address[6];
+};
+
+/*
+ * The BSS's basic information and its channel.
+ *
+ * connected: 0 before association (BSSID set for the join), 1 after.
+ * primary/center use 802.11 channel numbers; width_code WLAN_LINK_WIDTH_*;
+ * band WLAN_BAND_*.  beacon_interval in TU, dtim_period beacons.
+ * legacy_rates as in struct wlan_link_capabilities.  qos 1 when the access
+ * point sent a WMM element.  he_bss_color 0 when HE is not used.
+ * tx_streams is the radio's transmit stream count and rx_chains its receive
+ * chain mask (3 for two chains), both from the NIC capabilities;
+ * he_tx_mcs_80/he_tx_mcs_160 are the radio's own HE transmit MCS-NSS maps
+ * (0xffff when unsupported).
+ */
+struct mt792x_bss_info {
+	uint8_t active;
+	uint8_t connected;
+	uint8_t bss_index;
+	uint8_t own_mac_index;
+	uint8_t wmm_index;
+	uint8_t band;
+	uint8_t primary;
+	uint8_t center;
+	uint8_t width_code;
+	uint8_t dtim_period;
+	uint8_t qos;
+	uint8_t he;
+	uint8_t he_bss_color;
+	uint8_t reserved[3];
+	uint16_t ap_wcid;
+	uint16_t group_wcid;
+	uint16_t beacon_interval;
+	uint16_t legacy_rates;
+	uint8_t bssid[6];
+	uint8_t tx_streams;
+	uint8_t rx_chains;
+	uint16_t he_tx_mcs_80;
+	uint16_t he_tx_mcs_160;
+};
+
+/*
+ * One station record: the access point's (group = 0, connection type
+ * "infrastructure AP", address = its BSSID) or the station's own group
+ * record (group = 1, connection type "broadcast", wcid
+ * MT792X_WCID_GROUP, address = the BSSID once associated, else broadcast).
+ */
+struct mt792x_sta_info {
+	uint8_t bss_index;
+	uint8_t own_mac_index;
+	uint16_t wcid;
+	uint16_t aid;
+	uint8_t enable;
+	uint8_t state;
+	uint8_t address[6];
+	uint8_t has_caps;
+	uint8_t group;
+	struct mt792x_sta_caps caps;
+	uint8_t rcpi;			/* initial signal, 2 * dBm + 220 */
+	uint8_t reserved;
+	uint16_t basic_rates;		/* the BSS's basic rates, as legacy_rates */
+};
+
+/* One CCMP key for a station record (add = 0 removes the record's key). */
+struct mt792x_key_info {
+	uint8_t bss_index;
+	uint8_t add;
+	uint16_t wcid;
+	uint8_t key_index;
+	uint8_t reserved[3];
+	uint8_t key[16];
+};
+
+/*
+ * One block-ack session of a station record.  A session is set up with two
+ * commands, in this order: one with wtbl nonzero (the station record's WTBL
+ * TLV with the block-ack entry; a recipient session names the peer's
+ * address), then one with wtbl zero (the block-ack TLV).
+ */
+struct mt792x_ba_info {
+	uint8_t bss_index;
+	uint8_t tid;
+	uint16_t wcid;
+	uint8_t enable;
+	uint8_t originator;
+	uint16_t window;
+	uint16_t start_sequence;
+	uint8_t wtbl;
+	uint8_t reserved;
+	uint8_t peer_address[6];
+};
+
+/* The EDCA parameters of the four access categories (order WLAN_LINK_AC_*). */
+struct mt792x_edca_info {
+	uint8_t bss_index;
+	uint8_t reserved[3];
+	struct wlan_link_edca ac[WLAN_LINK_AC_COUNT];
+};
+
+/* The device information command (DEV_INFO, tag active). */
+int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
+	const struct mt792x_dev_info *info, uint8_t *out, size_t capacity,
+	size_t *length, struct mt792x_mcu_command *command);
+
+/*
+ * The BSS information command: the BASIC TLV always; with connected = 1
+ * also RLM (channel and width), QoS, RATE (connac3 only) and, when he,
+ * HE_BASIC and BSS_COLOR.  Connac3 always adds the MLD TLV with "no MLD" values
+ * that the firmware requires even without multi-link operation.
+ */
+int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
+	const struct mt792x_bss_info *info, uint8_t *out, size_t capacity,
+	size_t *length, struct mt792x_mcu_command *command);
+
+/*
+ * The station record command: BASIC (enable, state, connection type as
+ * the record's kind says, AID, address) and STATE; when has_caps and state
+ * is ASSOC also HT, VHT, HE (as phy_modes says), PHY and RA.  A group
+ * record carries BASIC only.  enable = 0 builds the removal (connac3:
+ * REMOVE and MLD_OFF).
+ */
+int drv_mt792x_cmd_sta_rec_build(enum mt792x_gen gen,
+	const struct mt792x_sta_info *info, uint8_t *out, size_t capacity,
+	size_t *length, struct mt792x_mcu_command *command);
+
+/* The key TLV of a station record (connac2 KEY_V2, connac3 KEY_V3). */
+int drv_mt792x_cmd_sta_key_build(enum mt792x_gen gen,
+	const struct mt792x_key_info *info, uint8_t *out, size_t capacity,
+	size_t *length, struct mt792x_mcu_command *command);
+
+/* The block-ack TLV of a station record, or its WTBL entry (info->wtbl). */
+int drv_mt792x_cmd_sta_ba_build(enum mt792x_gen gen,
+	const struct mt792x_ba_info *info, uint8_t *out, size_t capacity,
+	size_t *length, struct mt792x_mcu_command *command);
+
+/*
+ * The EDCA command (connac2: CE SET_EDCA_PARMS; connac3: unified EDCA).
+ * Contention windows are sent as 2^ecw - 1, TXOP in 32 us units.
+ * Payload answer.
+ */
+int drv_mt792x_cmd_edca_build(enum mt792x_gen gen,
+	const struct mt792x_edca_info *info, uint8_t *out, size_t capacity,
+	size_t *length, struct mt792x_mcu_command *command);
+
+#endif

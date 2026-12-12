@@ -278,7 +278,7 @@
  * the NMI) and iwl-io.c (iwl_force_nmi).
  */
 #define IWIFI_TEST_NMI_DELAY_MS 30000U
-#define IWIFI_TEST_NMI_LIMIT 5U
+#define IWIFI_TEST_NMI_LIMIT 12U
 #define IWIFI_FIRMWARE_DOORBELL_NMI (1U << 0)
 #endif
 
@@ -9515,6 +9515,20 @@ iwifi_pci_open_locked(
 		 */
 		if (error == 0) {
 			controller->operation_admission_open = 1U;
+
+			/*
+			 * An interrupt that arrives while the epoch starts is
+			 * only latched, because the handler polls an active
+			 * runtime alone, and the vector stays masked until a
+			 * receive re-arms it.  Gives the active epoch one poll
+			 * to claim the pending cause, read the ring and
+			 * re-arm.  A user open gets this poll from the
+			 * network device after the driver open returns; a
+			 * recovery restart does not pass through it.
+			 */
+			if (controller->net_device != NULL)
+				net_device_schedule_poll(
+					controller->net_device);
 		} else {
 			kern_logf(
 				"intel-wifi: open failed stage=%s error=%d\n",
