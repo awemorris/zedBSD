@@ -17,8 +17,13 @@ Write the published releases of the system that are offered.
 Download the system of the release \fItag\fR and check it.
 .TP
 \fBsession\fR
-Read requests from standard input and carry them out, one at a time, as the installer asks (the plan of the disk, the writing of the system). Each request ends with a line \fBDONE\fR or \fBFAIL\fR.
+Read requests from standard input and carry them out, one at a time, as the installer asks (the plan of the disk, the writing of the system). Each request ends with a line \fBDONE\fR or \fBFAIL\fR. The installation is eleven steps (\fBcheck\fR, \fBclaim\fR, \fBtable\fR, \fBformat\fR, \fBmount\fR, \fBunpack\fR, \fBpackages\fR, \fBsettings\fR, \fBsync\fR, \fBesp\fR, \fBfinish\fR); if \fBpkg\fR fails in \fBpackages\fR, the installation stops there with \fBFAIL packages\fR.
 .SH FILES
+.TP
+/etc/installer\-helper.conf
+Settings of root's, one on each line as \fIkey\fR \fIvalue\fR; blank lines and lines starting with \fB#\fR are passed over, and the file must not be writable by a group or others. Without the file, or without a key, the default holds. The keys are \fBapi\fR (the https address that lists the releases), \fBasset\fR (the name of the file of the system in a release), \fBca\-file\fR (the absolute path of a CA file trusted besides the system's), \fBprereleases\fR (\fByes\fR or \fBno\fR) and \fBpackages\fR.
+.IP
+\fBpackages\fR is the packages installed into the new system after its units, the names separated by blanks; the default is \fBchromium\fR (its dependencies come with it). A \fBpackages\fR line with no names, or \fBpackages\fR alone, means none. A name must be a package name, not an option or a file name. They are installed by \fBpkg\fR(8) of the running system: \fB/usr/sbin/pkg \-r\fR \fIroot\fR \fBinstall\fR \fInames\fR, run with only a search path in its environment, so the packages are downloaded from the package store of \fB/etc/pkg.conf\fR of the new system (the public one by default). The installer's request says whether to install them (\fBpackages yes|no\fR, yes without the word).
 .TP
 /run/installer\-helper/lock
 The lock.
@@ -43,4 +48,5 @@ Refused: not run by root.
 Busy: another helper holds the lock.
 .SH SEE ALSO
 .BR installer (1),
+.BR pkg (8),
 .BR klsudo (1)

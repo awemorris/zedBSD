@@ -580,7 +580,8 @@ inst_swapfile_bytes(
 
 /*
  * Gives the smallest root: the units' size and a tenth, the
- * swap file when one is to be made, and 1 GiB to spare.  base_only counts
+ * swap file when one is to be made, the default packages' allowance when
+ * they are kept, and 1 GiB to spare.  base_only counts
  * the base system alone (S2 and S5, before the units are chosen).
  */
 uint64_t
@@ -604,6 +605,10 @@ inst_root_needed(
 	bytes += bytes / 10U;
 	if (!base_only && app->whole == 0 && !app->has_swap)
 		bytes += inst_swapfile_bytes(app);
+
+	/* The default packages, when the person keeps them (S2 and S5 count the smallest installation, without). */
+	if (!base_only && app->packages[0] != '\0' && app->packages_chosen)
+		bytes += INST_PACKAGES_BYTES;
 	return bytes + INST_ROOT_SPARE;
 }
 

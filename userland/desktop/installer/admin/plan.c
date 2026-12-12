@@ -1157,6 +1157,27 @@ plan_read_people(
 	if (error != 0)
 		return error;
 
+	/* The default packages are installed unless the request says no. */
+	plan->packages = 1;
+	if (reader->ended)
+		return 0;
+
+	/* The packages' word and its answer: yes or no. */
+	error = plan_word(reader, "packages");
+	if (error != 0)
+		return error;
+	error = plan_token(reader, answer, sizeof(answer));
+	if (error != 0)
+		return error;
+	yes_diff = strcmp(answer, "yes");
+	no_diff = strcmp(answer, "no");
+	if (yes_diff == 0)
+		plan->packages = 1;
+	else if (no_diff == 0)
+		plan->packages = 0;
+	else
+		return EINVAL;
+
 	/* Succeeded: the people are read. */
 	return 0;
 }

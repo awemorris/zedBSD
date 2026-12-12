@@ -94,6 +94,16 @@
 #define INST_SWAPFILE_MAX	((2ULL << 30) - 4096ULL)
 #define INST_ROOT_SPARE		INST_GIB
 
+/*
+ * The longest list of default packages, and the room they take on the
+ * root besides the units: Chromium, the default, is about 420 MiB
+ * installed.  The files pkg downloads are removed from the new root's
+ * package cache when the packages are installed, and the allowance keeps a
+ * margin.  The helper keeps the same allowance (SESSION_PACKAGES_BYTES).
+ */
+#define INST_PACKAGES_MAX	256U
+#define INST_PACKAGES_BYTES	(512ULL * INST_MIB)
+
 /* The screens, in the order of the wizard (S1a between S1 and S2, S7a between S7 and S8). */
 enum inst_screen {
 	INST_S1 = 0,
@@ -419,6 +429,14 @@ struct inst_app {
 	unsigned license_depth;
 	int pending_item;
 
+	/*
+	 * S7: the default packages the helper installs after the units (its
+	 * settings name them; empty when there are none to offer), and whether
+	 * the person keeps them.
+	 */
+	char packages[INST_PACKAGES_MAX];
+	int packages_chosen;
+
 	/* S7a: the user, the passwords, the automatic login and the hostname. */
 	struct kl_field user;
 	struct kl_field fullname;
@@ -496,6 +514,9 @@ int inst_catalog_unit_find(const struct inst_catalog *catalog, const char *name)
 int inst_catalog_has(const struct inst_catalog *catalog, const char *unit);
 int inst_license_load(struct inst_app *app, unsigned index);
 void inst_license_close(struct inst_app *app);
+
+/* packages.c */
+void inst_packages_read(struct inst_app *app);
 
 /* disk.c */
 int inst_probe_line(struct inst_probe *probe, char *line);

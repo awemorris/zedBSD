@@ -67,6 +67,7 @@ enum screen_id {
 	SCREEN_ID_ITEM,
 	SCREEN_ID_LICENSES,
 	SCREEN_ID_AGREE,
+	SCREEN_ID_PACKAGES,
 	SCREEN_ID_LICENSE_BEFORE,
 	SCREEN_ID_LICENSE_AFTER,
 	SCREEN_ID_PAGE_BEFORE,
@@ -91,6 +92,7 @@ static const char *const screen_steps[][2] = {
 	{ "format", "Formatting the partitions" },
 	{ "mount", "Mounting the system's partition" },
 	{ "unpack", "Copying the system" },
+	{ "packages", "Installing the default packages" },
 	{ "settings", "Writing the settings" },
 	{ "sync", "Writing everything to the disk" },
 	{ "esp", "Making the disk start" },
@@ -131,6 +133,7 @@ static void screen_disk_line(const struct inst_app *app, const struct inst_disk 
 static void screen_part_line(const struct inst_disk *disk, const struct inst_part *part, char *text, size_t size);
 static int screen_part_rows(struct inst_app *app, uint32_t id, int x, int top, int width, int swap);
 static int screen_field_row(struct inst_app *app, uint32_t index, int x, int top, int width, const char *label, struct kl_field *field, const char *placeholder, const char *name);
+static int screen_packages_row(struct inst_app *app, int x, int top, int width);
 static int screen_item_row(struct inst_app *app, unsigned item, int x, int top, int width, int depth);
 static const char *screen_step_words(const char *name);
 static void screen_summary_row(struct inst_app *app, int x, int *top, int width, const char *label, const char *value);
@@ -1456,6 +1459,9 @@ screen_items(
 		y = screen_item_row(app, i, x, y, width, depth);
 	}
 
+	/* The default packages, which the helper installs after the units. */
+	y = screen_packages_row(app, x, y, width);
+
 	/* The firmware's licences, read and agreed. */
 	firmware = inst_catalog_has(&app->catalog, "firmware");
 	if (firmware && app->catalog.license_count > 0U) {
@@ -1512,6 +1518,49 @@ screen_items(
 
 	/* Reports the edge below. */
 	return y;
+}
+
+/*
+ * Draws the row of the default packages: "Default packages:" and their
+ * names, what they take, and a switch that leaves them out.  Nothing is
+ * drawn when the helper's settings name none.  Returns the edge below.
+ */
+static int
+screen_packages_row(
+	struct inst_app *app,
+	int x,
+	int top,
+	int width)
+{
+	const struct kl_theme *theme;
+	struct kl_rect rect;
+	char label[INST_PACKAGES_MAX + 64U];
+	char size[32];
+	int changed;
+
+	/* No package to offer. */
+	if (app->packages[0] == '\0')
+		return top;
+
+	/* The label with the names, and what the packages take. */
+	theme = app->style.theme;
+	(void)kl_tr_format(label, sizeof(label), kl_tr("Default packages: {1}"), app->packages, (const char *)NULL);
+	inst_bytes_text(INST_PACKAGES_BYTES, size, sizeof(size));
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x, top + 18, label, SCREEN_TEXT, 1, width - 220, theme->text);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, top + 18, size, SCREEN_TEXT_SMALL, 0, 150, theme->text_secondary);
+
+	/* The switch. */
+	rect.x = x + width - theme->switch_width - 4;
+	rect.y = top + (SCREEN_ROW_SMALL - theme->switch_height) / 2;
+	rect.width = theme->switch_width;
+	rect.height = theme->switch_height;
+	changed = kl_switch(app->ui, &app->style, SCREEN_ID_PACKAGES, rect.x, rect.y, &app->packages_chosen, 0U);
+	inst_control(app, "packages", &rect, 1);
+	if (changed)
+		app->dirty = 1;
+
+	/* Reports the edge below. */
+	return top + SCREEN_ROW_SMALL;
 }
 
 /*
@@ -1942,6 +1991,10 @@ screen_confirm(
 
 	/* The items installed. */
 	screen_summary_row(app, x, &y, width, kl_tr("Install"), line);
+
+	/* The default packages, when they are kept. */
+	if (app->packages[0] != '\0' && app->packages_chosen)
+		screen_summary_row(app, x, &y, width, kl_tr("Packages"), app->packages);
 
 	/* The user, and whether the desktop logs in by itself. */
 	separator = "";

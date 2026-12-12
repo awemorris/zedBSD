@@ -43,6 +43,7 @@ msg	Writing the partition table
 msg	Formatting the partitions
 msg	Mounting the system's partition
 msg	Copying the system
+msg	Installing the default packages
 msg	Writing the settings
 msg	Writing everything to the disk
 msg	Making the disk start

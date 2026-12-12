@@ -6,6 +6,8 @@ installer \- install zedBSD on a disk
 .SH DESCRIPTION
 \fBinstaller\fR is the graphical installer: one window in which the person chooses a disk, a release of the system and the settings, and the installer writes it. It writes disks, so it runs as root: the desktop starts it through \fBklsudo\fR (the action \fBinstaller\fR, whose dialog the person answers), and an installer started as another user starts itself that way. The disks are read and written, and the system is downloaded, by the helper \fBinstaller\-helper\fR, which the installer starts as its child.
 .PP
+On the page of what to install the installer also offers the default packages (\fBChromium\fR unless \fB/etc/installer\-helper.conf\fR says otherwise, see \fBinstaller\-helper\fR(8)) as one item that can be switched off. They are downloaded and installed with \fBpkg\fR after the system is copied, and if that fails the installation stops and says so.
+.PP
 The text of the window is in the language of the desktop. The installer writes a log to its standard error (\fBINSTALLER READY\fR, each screen shown), which is the log of the session.
 .SH OPTIONS
 .TP
