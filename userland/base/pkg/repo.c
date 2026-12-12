@@ -81,6 +81,7 @@ static int repo_run_fetch(const struct pkg_conf *conf, const char *url, const ch
 static int repo_find_fetch(const struct pkg_conf *conf, const char **program);
 static int repo_verify_package(const char *path, const struct pkg_index_entry *entry);
 static void repo_unlink_quietly(const char *path);
+static void repo_cache_unlink(const char *path);
 
 /*
  * Loads the repository's INDEX for this machine into a structure.
@@ -290,6 +291,76 @@ repo_fetch_package(
 
 	/* Succeeded: the package file is in the cache and is the one the INDEX describes. */
 	return 0;
+}
+
+/*
+ * Removes one package file from the cache, and the partial download of it.
+ *
+ * The cache keeps a package file only until the package is installed
+ * and no longer needs it again; the commands that remove or replace an
+ * installed package call this for the files of the versions concerned.
+ * Only the one named file (and its ".part") is removed, never the INDEX or
+ * another package's file.  A file that is not there is fine, and one that
+ * cannot be removed is a warning: the command that asked still succeeds.
+ */
+void
+repo_cache_forget(
+	const struct pkg_conf *conf,
+	const char *file)
+{
+	char path[PKG_PATH_MAX];
+	char part[PKG_PATH_MAX];
+	const char *dots;
+	const char *slash;
+	int valid;
+	int length;
+	int error;
+
+	/* The machine's name has to be a plain word, since it is a path component. */
+	valid = repo_arch_valid(conf->arch);
+	if (!valid)
+		return;
+
+	/* The name has to be one plain component, never another place. */
+	slash = strchr(file, '/');
+	dots = strstr(file, "..");
+	if (file[0] == '\0' || slash != NULL || dots != NULL)
+		return;
+
+	/* Names the file in the cache and its download's own name. */
+	error = repo_cache_path(conf, file, path, sizeof(path));
+	if (error != 0)
+		return;
+	length = snprintf(part, sizeof(part), "%s.part", path);
+	if (length < 0 || (size_t)length >= sizeof(part))
+		return;
+
+	/* Removes the file, then the partial download. */
+	repo_cache_unlink(path);
+	repo_cache_unlink(part);
+}
+
+/*
+ * Removes the cached package file of one name and version.
+ *
+ * The file is named NAME-VERSION.tar.gz, as the repository names it.
+ */
+void
+repo_cache_forget_version(
+	const struct pkg_conf *conf,
+	const char *name,
+	const char *version)
+{
+	char file[PKG_FIELD_MAX];
+	int length;
+
+	/* Names the package file. */
+	length = snprintf(file, sizeof(file), "%s-%s.tar.gz", name, version);
+	if (length < 0 || (size_t)length >= sizeof(file))
+		return;
+
+	/* Removes it from the cache. */
+	repo_cache_forget(conf, file);
 }
 
 /*
@@ -715,4 +786,24 @@ repo_unlink_quietly(
 {
 	/* A file that is not there needs no removing. */
 	(void)unlink(path);
+}
+
+/* Removes one file of the cache; a file that is not there is fine, any other failure is a warning. */
+static void
+repo_cache_unlink(
+	const char *path)
+{
+	int error;
+
+	/* Removes the file. */
+	error = unlink(path);
+	if (error == 0)
+		return;
+
+	/* A file that is not there needs no removing. */
+	if (errno == ENOENT)
+		return;
+
+	/* The command goes on; the file stays in the cache. */
+	pkg_warning("%s: %s", path, strerror(errno));
 }

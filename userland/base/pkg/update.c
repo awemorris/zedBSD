@@ -552,10 +552,13 @@ update_run(
 {
 	struct install_request request;
 	char source[PKG_PATH_MAX + 8U];
+	char old_version[PKG_VERSION_MAX];
+	struct pkg_meta meta;
 	const struct pkg_index_entry *entry;
 	size_t length;
 	size_t i;
 	int written;
+	int old_known;
 	int error;
 
 	/* Nothing to do. */
@@ -589,11 +592,36 @@ update_run(
 		request.expect_name = entry->name;
 		request.expect_version = entry->version;
 		request.replace = plan->step[i].replace;
+
+		/* Notes the version a replacement takes the place of, before its record is replaced. */
+		old_known = 0;
+		if (plan->step[i].replace) {
+			error = db_load_meta(plan->conf, entry->name, &meta);
+			if (error == 0) {
+				memcpy(old_version, meta.version, sizeof(old_version));
+				old_known = 1;
+			}
+		}
+
+
+		/* Installs the package, replacing the installed one when the step says so. */
 		error = install_package_as(plan->conf, plan->step[i].path, &request);
 		if (error != 0) {
 			if (i + 1U < plan->count)
 				pkg_error("stopped at %s-%s: %lu more packages were not installed", entry->name, entry->version, (unsigned long)(plan->count - i - 1U));
 			return error;
+		}
+
+		/*
+		 * A package that replaced an installed one needs neither its
+		 * old package file nor its own any longer, so both leave the
+		 * cache.  A package installed new keeps its file, as an
+		 * install of a package does.
+		 */
+		if (plan->step[i].replace) {
+			if (old_known)
+				repo_cache_forget_version(plan->conf, entry->name, old_version);
+			repo_cache_forget(plan->conf, entry->file);
 		}
 	}
 

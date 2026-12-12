@@ -14,7 +14,8 @@
  * kept, with a warning, because it holds the user's work.  Symbolic links
  * are removed when they still point where the manifest says.  The
  * directories the install made (+DIRS) are removed when they are empty,
- * the innermost first, and the record goes last.
+ * the innermost first, and the record goes last.  The package file of
+ * that version that a repository download left in the cache is removed too.
  */
 
 #include "pkg.h"
@@ -45,6 +46,7 @@ uninstall_package(
 	unsigned kept;
 	size_t i;
 	int installed;
+	int meta_read;
 	int error;
 
 	/* The package has to be installed. */
@@ -64,8 +66,10 @@ uninstall_package(
 	 * removal (it may be what is wrong with the record); only the
 	 * version is lost from the last line.
 	 */
+	meta_read = 1;
 	error = db_load_meta(conf, name, &meta);
 	if (error != 0) {
+		meta_read = 0;
 		memset(&meta, 0, sizeof(meta));
 		memcpy(meta.name, name, strlen(name) + 1U);
 		memcpy(meta.version, "?", 2U);
@@ -87,6 +91,14 @@ uninstall_package(
 	error = db_remove(conf, name);
 	if (error != 0)
 		return error;
+
+	/*
+	 * Removes the package file the repository download left in the cache,
+	 * which nothing needs now.  The version is known only when the record
+	 * could be read.
+	 */
+	if (meta_read)
+		repo_cache_forget_version(conf, meta.name, meta.version);
 
 	/* Says what was done. */
 	printf("removed %s-%s\n", meta.name, meta.version);
