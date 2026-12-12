@@ -51,7 +51,7 @@
  *
  * Values referenced: IEEE Std 802.11-2020, clause "Management frame format"
  * and clause "Block Ack Action frame details" (section numbers unverified);
- * Linux 6.12 include/linux/ieee80211.h (struct ieee80211_mgmt, the
+ * Linux 7.2 include/linux/ieee80211.h and ieee80211-ht.h (struct ieee80211_mgmt, the
  * addba_req, addba_resp and delba members of its action union,
  * IEEE80211_FTYPE_MGMT and IEEE80211_STYPE_ACTION) and FreeBSD 15.0
  * sys/net80211/ieee80211.h (struct ieee80211_action_ba_addbarequest,
@@ -97,7 +97,7 @@
  * The bit fields of the Block Ack Parameter Set and the DELBA Parameter Set,
  * and of the starting sequence control.
  *
- * Values referenced: Linux 6.12 include/linux/ieee80211.h
+ * Values referenced: Linux 7.2 include/linux/ieee80211.h and ieee80211-ht.h
  * (IEEE80211_ADDBA_PARAM_AMSDU_MASK, _POLICY_MASK, _TID_MASK and
  * _BUF_SIZE_MASK, IEEE80211_DELBA_PARAM_TID_MASK and _INITIATOR_MASK) and
  * FreeBSD 15.0 sys/net80211/ieee80211.h (IEEE80211_BAPS_AMSDU, _POLICY,
