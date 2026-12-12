@@ -13,9 +13,16 @@
  * the highest address the GPU's DMA reaches, zeroed, seen by the CPU
  * through the direct map and by the GPU through the session's page tables
  * with the cached coherent page attribute, so neither side flushes for
- * the other.  The bus address the GPU is given is the run's physical
- * address: the node is published only on a bus that maps memory one to
- * one (node.c).
+ * the other.  The exception is a blob of the Vulkan memory type the CPU
+ * sees uncached: the GPU does not snoop the CPU's caches for it, the
+ * program maps it uncached, and the kernel's own copies through the
+ * direct map write back and drop their cached lines.  The bus address the
+ * GPU is given is the run's physical address: the node is published only
+ * on a bus that maps memory one to one (node.c).
+ *
+ * A blob that names a Vulkan memory allocation is that allocation's
+ * storage (vk/vk.h): the executor says the allocation's memory type
+ * before the blob is made and learns the blob once it is.
  *
  * Destroy unmaps the object, has the primary GT drop the session's
  * translations of it, and only then gives the memory back; when the GT
@@ -24,6 +31,7 @@
  */
 
 #include "session.h"
+#include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
@@ -31,6 +39,9 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 #include <stdint.h>
+
+/* The bytes of one CPU cache line. */
+#define XE_CPU_LINE_BYTES	64U
 
 static int xe_resource_create(void *opaque, void *private_session, const struct gpu_resource_create *request, void **result);
 static void xe_resource_destroy(void *opaque, void *private_session, void *private_object);
@@ -68,6 +79,7 @@ drv_xe_user_object_create(
 	struct xe_session *session,
 	uint64_t bytes,
 	unsigned low,
+	unsigned write_combine,
 	struct xe_user_object **result)
 {
 	struct xe_device *device;
@@ -123,6 +135,13 @@ drv_xe_user_object_create(
 	object->session = session;
 	object->bytes = rounded;
 	object->pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_user_cached;
+
+	/* Memory the GPU does not snoop holds the zeros in memory, not in the CPU's caches. */
+	if (write_combine != 0U) {
+		object->write_combine = 1U;
+		object->pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_user_uncached;
+		drv_xe_cpu_flush(object->address, (size_t)rounded);
+	}
 
 	/* The GPU's view, at the next address of its part. */
 	error = drv_xe_ppgtt_map(&session->ppgtt, *next, (uint64_t)object->run.paddr, rounded, object->pat_index, 1U);
@@ -221,7 +240,7 @@ xe_resource_create(
 
 	mutex_lock(&session->lock);
 
-	error = drv_xe_user_object_create(session, request->bytes, 0U, &object);
+	error = drv_xe_user_object_create(session, request->bytes, 0U, 0U, &object);
 	if (error == 0)
 		object->handle = request->handle;
 
@@ -255,6 +274,10 @@ xe_resource_destroy(
 	if (object == NULL)
 		return;
 
+	/* An allocation whose storage the blob was has none from here on. */
+	if (session->device->node->vk != NULL)
+		drv_xe_vk_blob_detach(session->device->node->vk, object);
+
 	mutex_lock(&session->lock);
 	drv_xe_user_object_destroy(object);
 	mutex_unlock(&session->lock);
@@ -284,9 +307,16 @@ xe_resource_read(
 	if (error != 0)
 		return error;
 
-	/* The memory is coherent with the GPU, so a plain copy sees what it wrote. */
+	/*
+	 * The memory is coherent with the GPU, so a plain copy sees what it
+	 * wrote; memory it does not snoop is read past the CPU's caches.
+	 */
 	mutex_lock(&session->lock);
+
+	if (object->write_combine != 0U)
+		drv_xe_cpu_flush((const uint8_t *)object->address + offset, bytes);
 	kern_memcpy(buffer, (const uint8_t *)object->address + offset, bytes);
+
 	mutex_unlock(&session->lock);
 
 	/* Succeeded. */
@@ -317,9 +347,16 @@ xe_resource_write(
 	if (error != 0)
 		return error;
 
-	/* The GPU snoops the CPU's caches, so the next job sees the bytes. */
+	/*
+	 * The GPU snoops the CPU's caches, so the next job sees the bytes;
+	 * memory it does not snoop has them written back.
+	 */
 	mutex_lock(&session->lock);
+
 	kern_memcpy((uint8_t *)object->address + offset, buffer, bytes);
+	if (object->write_combine != 0U)
+		drv_xe_cpu_flush((const uint8_t *)object->address + offset, bytes);
+
 	mutex_unlock(&session->lock);
 
 	/* Succeeded. */
@@ -338,10 +375,13 @@ xe_blob_create(
 	struct xe_device *device;
 	struct xe_session *session;
 	struct xe_user_object *object;
+	struct xe_vk_device *vk;
+	unsigned write_combine;
 	int error;
 
 	device = opaque;
 	session = private_session;
+	vk = device->node->vk;
 	*result = NULL;
 	*resource_id = 0U;
 
@@ -355,9 +395,14 @@ xe_blob_create(
 	if (device->recovery.failed != 0U || session->stopping != 0U)
 		return ENODEV;
 
+	/* A blob for a Vulkan allocation is mapped as the allocation's memory type says. */
+	write_combine = 0U;
+	if (request->blob_id != 0U && vk != NULL)
+		drv_xe_vk_blob_write_combine(vk, session, request->blob_id, &write_combine);
+
 	mutex_lock(&session->lock);
 
-	error = drv_xe_user_object_create(session, request->bytes, 0U, &object);
+	error = drv_xe_user_object_create(session, request->bytes, 0U, write_combine, &object);
 	if (error == 0)
 		object->handle = request->handle;
 
@@ -367,9 +412,20 @@ xe_blob_create(
 		return error;
 
 	/*
-	 * A blob that names a Vulkan memory allocation becomes its storage
-	 * once the executor is there; until then the blob stands alone.
+	 * A blob that names a Vulkan memory allocation becomes its storage.
+	 * A blob_id no allocation of the session has leaves the blob standing
+	 * alone, which libvulkan does not do; it is logged.
 	 */
+	if (request->blob_id != 0U && vk != NULL) {
+		error = drv_xe_vk_blob_attach(vk, session, request->blob_id, object);
+		if (error != 0) {
+			kern_logf("xe: session %u: blob %llu is not the storage of any allocation (error %d)\n",
+			    session->identifier,
+			    (unsigned long long)request->blob_id,
+			    error);
+		}
+	}
+
 	*result = object;
 	*resource_id = object->slot;
 
@@ -392,12 +448,17 @@ xe_resource_map(
 
 	object = private_object;
 
-	/* Managed RAM the program sees cached, as the kernel does. */
+	/*
+	 * Managed RAM the program sees cached, as the kernel does, or
+	 * uncached when the GPU does not snoop it.
+	 */
 	kern_memset(mapping, 0, sizeof(*mapping));
 	mapping->physical = (uint64_t)object->run.paddr;
 	mapping->address = object->address;
 	mapping->bytes = object->bytes;
 	mapping->attributes = 0U;
+	if (object->write_combine != 0U)
+		mapping->attributes = DRV_GPU_MAPPING_UNCACHED_RAM;
 
 	/* Succeeded. */
 	return 0;
@@ -431,4 +492,36 @@ xe_object_unlink(
 			break;
 		}
 	}
+}
+
+/*
+ * Writes back and drops the CPU's cached lines of a range of memory.
+ */
+void
+drv_xe_cpu_flush(
+	const volatile void *address,
+	size_t bytes)
+{
+	const volatile uint8_t *line;
+	const volatile uint8_t *end;
+
+	/* An empty range has no line. */
+	if (bytes == 0U)
+		return;
+
+	/* The first 64-byte line the range touches, and the range's end. */
+	line = (const volatile uint8_t *)((uintptr_t)address & ~(uintptr_t)(XE_CPU_LINE_BYTES - 1U));
+	end = (const volatile uint8_t *)address + bytes;
+
+	/* Orders the earlier stores before the flushes. */
+	__asm__ volatile("mfence" : : : "memory");
+
+	/* Writes back and drops every line of the range. */
+	while (line < end) {
+		__asm__ volatile("clflush (%0)" : : "r"(line) : "memory");
+		line += XE_CPU_LINE_BYTES;
+	}
+
+	/* Orders the flushes before what follows. */
+	__asm__ volatile("mfence" : : : "memory");
 }

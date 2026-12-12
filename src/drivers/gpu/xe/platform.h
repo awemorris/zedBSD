@@ -175,8 +175,9 @@ struct xe_graphics_ip {
 	 * The page attribute table both GTs are programmed with, the entry
 	 * for address translation requests, the indices the kernel's own
 	 * objects use (cached and coherent with the CPU, and uncached), and
-	 * the index of the programs' memory the CPU sees cached.  A GGTT
-	 * entry can name only indices 0 to 3.
+	 * the indices of the programs' memory the CPU sees cached (the GPU
+	 * snoops it) and uncached (the GPU does not).  A GGTT entry can name
+	 * only indices 0 to 3.
 	 */
 	const uint32_t *pat_table;
 	unsigned pat_count;
@@ -184,6 +185,7 @@ struct xe_graphics_ip {
 	unsigned pat_kernel_cached;
 	unsigned pat_kernel_uncached;
 	unsigned pat_user_cached;
+	unsigned pat_user_uncached;
 
 	/*
 	 * The global memory object control state table both GTs are

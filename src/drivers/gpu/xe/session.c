@@ -18,6 +18,7 @@
  */
 
 #include "session.h"
+#include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
@@ -165,6 +166,17 @@ xe_open(
 
 	mutex_unlock(&node->lock);
 
+	/* The executor's side of the session, which decodes its streams. */
+	error = drv_xe_vk_open(node->vk, session, &session->vk);
+	if (error != 0) {
+		mutex_lock(&node->lock);
+		xe_session_unlink_locked(node, session);
+		mutex_unlock(&node->lock);
+		drv_xe_ppgtt_destroy(&session->ppgtt);
+		kern_free(session);
+		return error;
+	}
+
 	*result = session;
 
 	/* Succeeded: the framework owns the session until close. */
@@ -188,6 +200,10 @@ xe_close(
 
 	/* A completion a fault cancel left with the driver ends now. */
 	drv_xe_job_release_retained(session, ENODEV);
+
+	/* The executor's side, with the objects it made in the session's memory. */
+	drv_xe_vk_close(session->vk);
+	session->vk = NULL;
 
 	/* The contexts: the GuC lets each go, or a context it no longer answers for keeps its memory. */
 	for (index = 0U; index < XE_SESSION_ENGINES; index++) {

@@ -97,6 +97,8 @@ struct xe_vk_session;
  * One piece of a session's memory: a physically contiguous run of system
  * memory the CPU sees through the direct map, mapped at gpu_address in
  * its session's address space with a page attribute index.
+ * write_combine is nonzero for memory the GPU does not snoop the CPU's
+ * caches for, which the program maps uncached.
  *
  * It lives from its creation to its destroy, linked in its session's list
  * under the session's lock.  retained is nonzero for an object whose
@@ -110,6 +112,7 @@ struct xe_user_object {
 	uint64_t bytes;
 	uint64_t gpu_address;
 	unsigned pat_index;
+	unsigned write_combine;
 	unsigned mapped;
 	unsigned retained;
 
@@ -254,14 +257,27 @@ drv_xe_resource_bind_ops(
 /*
  * Makes an object of a session's memory, zeroed and mapped into its
  * address space: below 4 GiB when low is nonzero, from 4 GiB up
- * otherwise (resource.c).  The caller holds the session's lock.
+ * otherwise; for the GPU not to snoop the CPU's caches for it when
+ * write_combine is nonzero (resource.c).  The caller holds the session's
+ * lock.
  */
 int
 drv_xe_user_object_create(
 	struct xe_session *session,
 	uint64_t bytes,
 	unsigned low,
+	unsigned write_combine,
 	struct xe_user_object **result);
+
+/*
+ * Writes back and drops the CPU's cached lines of a range of memory, so a
+ * device that does not snoop the caches and the CPU see the same bytes
+ * (resource.c).
+ */
+void
+drv_xe_cpu_flush(
+	const volatile void *address,
+	size_t bytes);
 
 /*
  * Unmaps an object of a session's memory, drops the GPU's translations of
