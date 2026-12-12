@@ -84,6 +84,7 @@ struct update_plan {
 
 static enum update_state update_available(const struct update_plan *plan, const char *name, const struct pkg_index_entry **entry, char *installed_version, size_t capacity);
 static int update_visit(struct update_plan *plan, const char *name, int top);
+static int update_base_abi_too_new(const struct pkg_conf *conf, const struct pkg_index_entry *entry, unsigned *system_version);
 static int update_add_step(struct update_plan *plan, const struct pkg_index_entry *entry, int replace);
 static int update_planned(const struct update_plan *plan, const char *name);
 static void update_chain_text(const struct update_plan *plan, const char *name, char *text, size_t capacity);
@@ -253,8 +254,10 @@ upgrade_all(
 	const struct pkg_index_entry *entry;
 	char version[PKG_VERSION_MAX];
 	enum update_state state;
+	unsigned system_base_abi;
 	size_t i;
 	int difference;
+	int too_new;
 	int error;
 
 	/* Lists the installed packages. */
@@ -288,6 +291,13 @@ upgrade_all(
 		difference = strcmp(entry->abi, conf->abi);
 		if (difference != 0 && !conf->force) {
 			pkg_warning("%s-%s is made for %s, this system is %s; not updated (-f updates it anyway)", entry->name, entry->version, entry->abi, conf->abi);
+			continue;
+		}
+
+		/* A package built for a newer base than this system's is not taken, unless -f. */
+		too_new = update_base_abi_too_new(conf, entry, &system_base_abi);
+		if (too_new && !conf->force) {
+			pkg_warning("%s-%s needs base ABI %u, this system has %u; not updated (-f updates it anyway)", entry->name, entry->version, entry->base_abi, system_base_abi);
 			continue;
 		}
 
@@ -384,7 +394,9 @@ update_visit(
 	int replace;
 	int order;
 	int on_chain;
+	unsigned system_base_abi;
 	int difference;
+	int too_new;
 	int planned;
 	int more;
 	int error;
@@ -430,6 +442,13 @@ update_visit(
 	difference = strcmp(entry->abi, plan->conf->abi);
 	if (difference != 0 && !plan->conf->force) {
 		pkg_error("%s-%s is made for %s, this system is %s (-f installs it anyway)", entry->name, entry->version, entry->abi, plan->conf->abi);
+		return EINVAL;
+	}
+
+	/* A package built for a newer base than this system's is not installed, before anything is downloaded, unless -f. */
+	too_new = update_base_abi_too_new(plan->conf, entry, &system_base_abi);
+	if (too_new && !plan->conf->force) {
+		pkg_error("%s-%s needs base ABI %u, this system has %u (use -f to install anyway)", entry->name, entry->version, entry->base_abi, system_base_abi);
 		return EINVAL;
 	}
 
@@ -489,6 +508,31 @@ update_add_step(
 	plan->count++;
 
 	/* Succeeded: the step is in the plan. */
+	return 0;
+}
+
+/*
+ * Tells whether the base ABI version a package needs is newer than the system's.
+ *
+ * The INDEX line gives the need; a line that gives none needs nothing.  The
+ * system's version is stored in system_version when the package needs one.
+ */
+static int
+update_base_abi_too_new(
+	const struct pkg_conf *conf,
+	const struct pkg_index_entry *entry,
+	unsigned *system_version)
+{
+	/* A package that states no need cannot be too new. */
+	if (entry->base_abi == 0U)
+		return 0;
+
+	/* Asks what this system (or the root under -r) has. */
+	*system_version = conf_base_abi(conf);
+	if (entry->base_abi > *system_version)
+		return 1;
+
+	/* The system's base is new enough. */
 	return 0;
 }
 
