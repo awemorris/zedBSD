@@ -144,6 +144,16 @@ drv_xe_pipe_enable(
 	struct xe_de *de,
 	uint32_t ddi_function);
 
+/*
+ * Writes the transcoder's DDI function word with its enable bit clear, so
+ * the transcoder's DisplayPort transport reaches the port for the
+ * training before the transcoder runs.
+ */
+void
+drv_xe_pipe_ddi_select(
+	struct xe_de *de,
+	uint32_t ddi_function);
+
 /* Disables the transcoder, waits for it to stop, and clears its DDI function. */
 void
 drv_xe_pipe_disable(

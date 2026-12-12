@@ -26,6 +26,7 @@
 struct gpu_display_cursor_image;
 struct gpu_display_present;
 struct xe_bootfb_layout;
+struct xe_de;
 struct xe_device;
 struct xe_frame_layout;
 struct xe_user_object;
@@ -86,6 +87,14 @@ drv_xe_native_init(
 int
 drv_xe_native_ready(
 	const struct xe_device *device);
+
+/*
+ * Reports the display engine the native display took over (the external
+ * outputs share it), or NULL without the native display.
+ */
+struct xe_de *
+drv_xe_native_de(
+	struct xe_device *device);
 
 /* Reports the refresh the panel runs at, in millihertz. */
 uint32_t

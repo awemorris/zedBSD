@@ -20,6 +20,7 @@
 #include "session.h"
 #include "display/bootfb.h"
 #include "display/native.h"
+#include "display/outputs.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -134,6 +135,9 @@ drv_xe_node_publish(
 		return error;
 	}
 
+	/* The external outputs' hotplug changes are told through the node from here on. */
+	drv_xe_outputs_publish(device, node->gpu);
+
 	/* Says how the node's display shows frames: flipped natively, copied onto the firmware's framebuffer, or not at all. */
 	display = "no display";
 	if (node->ops.display != NULL) {
@@ -165,10 +169,15 @@ drv_xe_node_unpublish(
 	if (node == NULL)
 		return 0;
 
-	/* Open sessions keep the registration. */
+	/* The external outputs stop telling changes through the handle the unregistration frees. */
+	drv_xe_outputs_publish(device, NULL);
+
+	/* Open sessions keep the registration, and the outputs tell through it again. */
 	error = drv_gpu_unregister(node->gpu);
-	if (error != 0)
+	if (error != 0) {
+		drv_xe_outputs_publish(device, node->gpu);
 		return error;
+	}
 
 	device->node = NULL;
 	drv_xe_vk_detach(node->vk);

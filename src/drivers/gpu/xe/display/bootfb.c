@@ -34,11 +34,20 @@
  * While a lease is held the kernel's text console does not draw (it would
  * draw over the frames); it is given the screen back when the lease ends,
  * also when its holder exits or crashes.
+ *
+ * Where the display is driven natively, the external ports the VBT names
+ * are further displays (outputs.c), from display 2 on, each with a lease
+ * of its own.  The operations here answer for the panel and hand a
+ * request for an external display, or one naming an external display's
+ * lease, to the outputs.  Every lease value of the device, the panel's
+ * and the outputs', comes from one counter, so a value names one display.
+ * The device's display event sequence is the outputs' (1 without them).
  */
 
 #include "bootfb.h"
 #include "native.h"
 #include "backlight.h"
+#include "outputs.h"
 #include "../image-layout.h"
 #include "../session.h"
 #include <kern/kcrt.h>
@@ -59,12 +68,9 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 
-/* The one display of the node and its generation; the topology never changes. */
+/* The panel's display and its generation; the panel stays, so its topology never changes. */
 #define XE_BOOTFB_DISPLAY_ID		1U
 #define XE_BOOTFB_GENERATION		1U
-
-/* The display topology's sequence, which never moves. */
-#define XE_BOOTFB_TOPOLOGY_SEQUENCE	1U
 
 /* The largest frame the display accepts from a session (64 MiB, as i915's). */
 #define XE_BOOTFB_MAX_FRAME_BYTES	(64ULL << 20)
@@ -153,15 +159,18 @@ static int xe_bootfb_constraints(void *opaque, void *private_session, struct gpu
 static int xe_bootfb_cursor_set(void *opaque, void *private_session, void *private_object, const struct gpu_display_cursor_image *request);
 static int xe_bootfb_cursor_move(void *opaque, void *private_session, const struct gpu_display_cursor_move *request);
 static int xe_bootfb_cursor_hide(void *opaque, void *private_session, const struct gpu_display_cursor_hide *request);
+static int xe_bootfb_edid(void *opaque, void *private_session, struct gpu_display_edid *request);
 static int xe_bootfb_cursor_lease(struct xe_bootfb *bootfb, void *private_session, uint64_t lease, uint64_t generation);
 
 /*
- * The display operations of the boot framebuffer display.
+ * The display operations of the boot framebuffer display and the
+ * external outputs.
  *
- * Every request runs under the open's admission (no ungated flag); the
- * display has no overlays and no EDID.  The cursor operations work while
- * the native display offers its cursor plane (the query says so) and
- * answer EOPNOTSUPP otherwise.  The table never changes.
+ * Every request runs under the open's admission (no ungated flag); no
+ * display has overlays, and only the external outputs keep an EDID.  The
+ * cursor operations work on the panel while the native display offers
+ * its cursor plane (the query says so) and answer EOPNOTSUPP otherwise.
+ * The table never changes.
  */
 static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	xe_bootfb_query,
@@ -181,7 +190,7 @@ static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	xe_bootfb_edid
 };
 
 /*
@@ -200,6 +209,7 @@ static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object
 static void xe_bootfb_clear(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
+static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_clock_locked(struct xe_bootfb *bootfb);
 
 /*
@@ -308,6 +318,10 @@ drv_xe_bootfb_init(
 	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
 		(void)drv_xe_backlight_init(device, memory->planes[0].pipe);
 
+	/* The external ports as further displays, where the display engine is driven natively. */
+	if (error == 0)
+		(void)drv_xe_outputs_init(device);
+
 	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
 	    layout.width,
 	    layout.height,
@@ -382,6 +396,9 @@ drv_xe_bootfb_session_close(
 	}
 
 	mutex_unlock(&bootfb->lock);
+
+	/* Ends the session's leases of the external outputs. */
+	drv_xe_outputs_session_close(device, session);
 }
 
 /*
@@ -401,7 +418,8 @@ drv_xe_bootfb_fini(
 	if (bootfb == NULL)
 		return;
 
-	/* The light withdrawn and on, then the firmware's plane back on the framebuffer. */
+	/* The external outputs dark, the light withdrawn and on, then the firmware's plane back on the framebuffer. */
+	drv_xe_outputs_fini(device);
 	drv_xe_backlight_fini(device);
 	drv_xe_native_fini(device);
 
@@ -589,10 +607,11 @@ drv_xe_bootfb_copy_row(
 }
 
 /*
- * Describes the node's one display (the display query operation): the
- * firmware's framebuffer, connected, FIFO presentation of shared (BLOB)
- * or copied frames, one plane, BGRA or RGBA, the firmware's extent, and
- * refresh boundaries from the virtual clock.
+ * Describes one of the node's displays (the display query operation):
+ * ordinal 0 is the panel on the firmware's framebuffer, connected, FIFO
+ * presentation of shared (BLOB) or copied frames, one plane, BGRA or
+ * RGBA, the firmware's extent, and refresh boundaries from the pipe or
+ * the virtual clock; the ordinals after it are the external outputs.
  */
 static int
 xe_bootfb_query(
@@ -614,12 +633,16 @@ xe_bootfb_query(
 	device = opaque;
 	bootfb = device->bootfb;
 
-	/* The one display. */
-	request->count = 1U;
+	/* The panel and the external outputs. */
+	request->count = 1U + drv_xe_outputs_count(device);
 
 	/* Only the count was asked for. */
 	if (request->index == GPU_DISPLAY_COUNT_ONLY)
 		return 0;
+
+	/* An ordinal after the panel's is an external output's. */
+	if (request->index != 0U)
+		return drv_xe_outputs_query(device, request->index - 1U, request);
 
 	/* Samples whether a lease has frames on the screen. */
 	mutex_lock(&bootfb->lock);
@@ -703,9 +726,11 @@ xe_bootfb_mode(
 	device = opaque;
 	bootfb = device->bootfb;
 
-	/* Only the one display of this generation exists. */
+	/* Another display is an external output's. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
-		return ENOENT;
+		return drv_xe_outputs_mode(device, request);
+
+	/* Only the panel's one generation exists. */
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
@@ -774,14 +799,23 @@ xe_bootfb_claim(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	uint32_t external_ids;
 	int native;
 
 	device = opaque;
 	bootfb = device->bootfb;
 
-	/* Only plane 0 of the one display of this generation exists. */
-	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
-		return ENOENT;
+	/* A display that is neither the panel nor an external output is none. */
+	external_ids = drv_xe_outputs_count(device);
+	if (request->display_id != XE_BOOTFB_DISPLAY_ID) {
+		if (request->display_id < XE_OUTPUTS_FIRST_ID || request->display_id - XE_OUTPUTS_FIRST_ID >= external_ids)
+			return ENOENT;
+
+		/* An external output's, leased with a value of the device's counter. */
+		return drv_xe_outputs_claim(device, private_session, request, xe_bootfb_lease_value(bootfb));
+	}
+
+	/* Only plane 0 of the panel's one generation exists. */
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 	if (request->plane_index != 0U)
@@ -831,9 +865,15 @@ xe_bootfb_release(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	int external;
 
 	device = opaque;
 	bootfb = device->bootfb;
+
+	/* An external output's lease is the outputs'. */
+	external = drv_xe_outputs_holds(device, private_session, request->lease);
+	if (external)
+		return drv_xe_outputs_release(device, private_session, request);
 
 	/* Ends the lease under its mutex, only for its holder. */
 	mutex_lock(&bootfb->lock);
@@ -875,12 +915,18 @@ xe_bootfb_present(
 	uint32_t copy_height;
 	uint64_t started;
 	uint64_t shown;
+	int external;
 	int native;
 	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
 	frame = private_object;
+
+	/* An external output's lease is the outputs'. */
+	external = drv_xe_outputs_holds(device, private_session, request->lease);
+	if (external)
+		return drv_xe_outputs_present(device, private_session, frame, request);
 
 	/* Where the frame lies: linear rows as presented, or the Tile4 image its export recorded. */
 	error = drv_xe_frame_layout(frame, request, &layout);
@@ -956,11 +1002,17 @@ xe_bootfb_wait(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	uint64_t latched;
+	int external;
 	int native;
 	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
+
+	/* An external output's lease is the outputs'. */
+	external = drv_xe_outputs_holds(device, private_session, request->lease);
+	if (external)
+		return drv_xe_outputs_wait(device, private_session, request);
 
 	/* Reads the lease under its mutex. */
 	mutex_lock(&bootfb->lock);
@@ -1003,9 +1055,9 @@ xe_bootfb_wait(
 }
 
 /*
- * Reports the display topology's sequence (the display events operation),
- * which never moves: the panel is the one display and stays.  Any
- * context.
+ * Reports the device's display topology sequence (the display events
+ * operation): the external outputs' hotplug moves it; the panel stays.
+ * Any context.
  */
 static int
 xe_bootfb_events(
@@ -1013,11 +1065,10 @@ xe_bootfb_events(
 	void *private_session,
 	uint64_t *sequence)
 {
-	UNUSED_PARAMETER(opaque);
 	UNUSED_PARAMETER(private_session);
 
-	/* The first and only sequence. */
-	*sequence = XE_BOOTFB_TOPOLOGY_SEQUENCE;
+	/* The outputs' sequence, 1 without them. */
+	*sequence = drv_xe_outputs_sequence(opaque);
 
 	/* Succeeded: the sequence is sampled. */
 	return 0;
@@ -1043,9 +1094,11 @@ xe_bootfb_power(
 	device = opaque;
 	bootfb = device->bootfb;
 
-	/* Only the one display of this generation exists. */
+	/* Another display is an external output's. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
-		return ENOENT;
+		return drv_xe_outputs_power(device, private_session, request);
+
+	/* Only the panel's one generation exists. */
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
@@ -1095,9 +1148,9 @@ xe_bootfb_refresh(
 	device = opaque;
 	bootfb = device->bootfb;
 
-	/* Only the one display exists. */
+	/* Another display is an external output's. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
-		return ENOENT;
+		return drv_xe_outputs_refresh(device, request);
 
 	/* The panel's own frame counter while the display is native; the virtual clock after the flips failed. */
 	native = drv_xe_native_ready(device);
@@ -1150,6 +1203,27 @@ xe_bootfb_refresh(
 }
 
 /*
+ * Copies a display's EDID (the display EDID operation): the panel keeps
+ * none (EOPNOTSUPP); an external output's is the one its generation's
+ * probe read.
+ */
+static int
+xe_bootfb_edid(
+	void *opaque,
+	void *private_session,
+	struct gpu_display_edid *request)
+{
+	UNUSED_PARAMETER(private_session);
+
+	/* The panel's EDID is not read. */
+	if (request->display_id == XE_BOOTFB_DISPLAY_ID)
+		return EOPNOTSUPP;
+
+	/* Succeeded or not, the external output's answer. */
+	return drv_xe_outputs_edid(opaque, request);
+}
+
+/*
  * Checks a cursor request's lease and generation under the lease mutex,
  * which the caller holds: EBUSY when the lease is not this session's,
  * ESTALE for another generation.
@@ -1188,10 +1262,16 @@ xe_bootfb_cursor_set(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	int external;
 	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
+
+	/* An external output has no cursor plane. */
+	external = drv_xe_outputs_holds(device, private_session, request->lease);
+	if (external)
+		return EOPNOTSUPP;
 
 	/* The lease, then the image, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
@@ -1223,10 +1303,16 @@ xe_bootfb_cursor_move(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	int external;
 	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
+
+	/* An external output has no cursor plane. */
+	external = drv_xe_outputs_holds(device, private_session, request->lease);
+	if (external)
+		return EOPNOTSUPP;
 
 	/* The lease, then the place, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
@@ -1257,10 +1343,16 @@ xe_bootfb_cursor_hide(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	int external;
 	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
+
+	/* An external output has no cursor plane. */
+	external = drv_xe_outputs_holds(device, private_session, request->lease);
+	if (external)
+		return EOPNOTSUPP;
 
 	/* The lease, then the hide, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
@@ -1316,9 +1408,11 @@ xe_bootfb_constraints(
 
 	device = opaque;
 
-	/* Only the one display of this generation exists. */
+	/* Another display is an external output's. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
-		return ENOENT;
+		return drv_xe_outputs_constraints(device, request);
+
+	/* Only the panel's one generation exists. */
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
@@ -1517,6 +1611,29 @@ xe_bootfb_end_lease(
 
 	/* The text console draws its retained screen again. */
 	kern_text_resume();
+}
+
+/*
+ * Takes the next lease value of the device, which the panel's claims and
+ * the external outputs' share, so a value names one display.  The values
+ * start at 1 and are never reused.
+ */
+static uint64_t
+xe_bootfb_lease_value(
+	struct xe_bootfb *bootfb)
+{
+	uint64_t lease;
+
+	/* The next value, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	lease = bootfb->next_lease;
+	bootfb->next_lease++;
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Succeeded: a value no lease had. */
+	return lease;
 }
 
 /*

@@ -596,6 +596,25 @@ drv_xe_pipe_enable(
 }
 
 /*
+ * Points transcoder B's DDI function at its port and mode without
+ * enabling it, so the transcoder's DisplayPort transport reaches the
+ * port while the link trains.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c
+ * (intel_ddi_config_transcoder_func(): the word without its enable bit,
+ * before mtl_ddi_pre_enable_dp() trains the link).
+ */
+void
+drv_xe_pipe_ddi_select(
+	struct xe_de *de,
+	uint32_t ddi_function)
+{
+	/* The word, its enable bit clear. */
+	drv_xe_de_write(de, xe_pipe_b(XE_TRANS_DDI), ddi_function & ~XE_DDI_FUNCTION_ON);
+}
+
+/*
  * Disables the transcoder and its DDI function.
  *
  * Procedure referenced: Linux 6.18.67

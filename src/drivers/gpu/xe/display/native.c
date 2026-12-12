@@ -360,6 +360,23 @@ drv_xe_native_ready(
 }
 
 /*
+ * Reports the display engine the native display took over, which the
+ * external outputs drive too (its DC states and wake lock are counted
+ * for both), or NULL without the native display.
+ */
+struct xe_de *
+drv_xe_native_de(
+	struct xe_device *device)
+{
+	/* Without the native display, no display engine is driven. */
+	if (device->native == NULL)
+		return NULL;
+
+	/* Succeeded: the native display's engine. */
+	return &device->native->de;
+}
+
+/*
  * Reports the refresh the panel runs at.
  */
 uint32_t
