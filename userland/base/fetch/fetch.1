@@ -2,9 +2,9 @@
 .SH NAME
 fetch \- retrieve a file by HTTP or HTTPS
 .SH SYNOPSIS
-\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-A\fR \fBs3\fR[:\fIregion\fR]] [\fB\-o\fR \fIfile\fR|\fB\-\fR] \fIURL\fR
+\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-A\fR \fBs3\fR[:\fIregion\fR]] [\fB\-H\fR \fIfield\fR]... [\fB\-D\fR \fIfile\fR] [\fB\-o\fR \fIfile\fR|\fB\-\fR] \fIURL\fR
 .br
-\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-A\fR \fBs3\fR[:\fIregion\fR]] \fB\-T\fR \fIfile\fR \fIURL\fR
+\fBfetch\fR [\fB\-qv\fR] [\fB\-C\fR \fIcafile\fR] [\fB\-A\fR \fBs3\fR[:\fIregion\fR]] [\fB\-H\fR \fIfield\fR]... [\fB\-D\fR \fIfile\fR] \fB\-T\fR \fIfile\fR \fIURL\fR
 .SH DESCRIPTION
 Retrieve one file over HTTP/1.1, plain or over TLS (\fBhttps\fR), and follow redirections (at most 5 for one URL). The output goes to \fIfile\fR; if no \fB\-o\fR is given, to a file named by the last part of the URL (\fBindex.html\fR if the URL ends with a slash or has no path).
 .PP
@@ -27,6 +27,12 @@ Send \fIfile\fR, which must be a regular file, to the URL with PUT. The URL name
 \fB\-A\fR \fBs3\fR[:\fIregion\fR]
 Sign the requests with AWS Signature Version 4 for the S3 service. \fIregion\fR names the region of the credential scope; it is \fBauto\fR if omitted, which is what Cloudflare R2 takes. It is made of letters, digits, hyphens, underscores and periods.
 .TP
+\fB\-H\fR \fIfield\fR
+Add a header field to the request, written \fBName: value\fR. It may be given up to 8 times, for a GET and for a PUT. The fields are sent after the ones \fBfetch\fR makes itself and are not part of the signature of \fB\-A\fR, which S3 stores accept. They are sent only to the host of the URL on the command line, not to another host that a redirection leads to. A field is refused, as a usage error, if it has no colon, an empty name, a character in the name that is not allowed in an HTTP field name (letters, digits and the marks \fB! # $ % & ' * + \- . ^ _ ` | ~\fR), a control character other than a tab in the value (in particular CR, LF or NUL), or if the name is, in any case, \fBHost\fR, \fBContent\-Length\fR, \fBAuthorization\fR, \fBTransfer\-Encoding\fR, \fBConnection\fR or begins with \fBx\-amz\-\fR. A field is at most 1024 bytes long.
+.TP
+\fB\-D\fR \fIfile\fR
+Write the head of the response to \fIfile\fR: its status line and header fields, then an empty line, as they were received but with each line ended by a line feed instead of CR LF. This is done for every response, whatever its status. If the server redirects, the file holds the head of the last response that was read, which is the one \fBfetch\fR acted on. The file is created, and emptied, before the request is made, so it is empty if no response was read. A field longer than 16383 bytes is written cut. \fIfile\fR may not be \fB\-\fR, and may not be the file of \fB\-T\fR or \fB\-o\fR. A program reads the status and fields such as \fBETag\fR from it.
+.TP
 \fB\-q\fR
 Do not show the URLs.
 .TP
@@ -46,10 +52,10 @@ The system's root certificates.
 .SH EXIT STATUS
 .TP
 0
-The file was retrieved, or sent.
+The file was retrieved, or sent (the status was 2xx for a GET, 200, 201 or 204 for a PUT).
 .TP
 1
-The retrieval failed.
+The retrieval failed, or the server answered with another status. The head is still written to the file of \fB\-D\fR.
 .TP
 2
 The usage was wrong.
@@ -75,6 +81,17 @@ AWS_ACCESS_KEY_ID=\fIid\fR AWS_SECRET_ACCESS_KEY=\fIsecret\fR \\
     fetch \-A s3 \-T file.tar https://bucket.example.org/file.tar
 .EE
 .RE
+.PP
+Replace an object only if it has not changed since it was read, with the \fBETag\fR taken from the head that \fB\-D\fR wrote (the tag is in the form the store sent it, quotes included):
+.RS
+.EX
+fetch \-A s3 \-D head.txt \-o index.old https://bucket.example.org/index
+etag=$(sed \-n 's/^[Ee][Tt]ag: *//p' head.txt)
+fetch \-A s3 \-H "If\-Match: $etag" \-T index.new https://bucket.example.org/index
+.EE
+.RE
+.PP
+The second command exits with status 1 and shows the status 412 if the object was changed meanwhile. To create an object only if it does not exist, give \fB\-H 'If\-None\-Match: *'\fR.
 .PP
 Read from a private bucket:
 .RS
