@@ -338,6 +338,8 @@ packet_buf_free(
 		packet_unlock(enabled);
 		for (index = 0; index < frag_count; index++)
 			packet_buf_free(frags[index].packet);
+
+		/* Takes the lock again for the next fragment. */
 		enabled = packet_lock();
 	}
 
@@ -648,6 +650,8 @@ packet_buf_tx_done(
 	for (;;) {
 		if (bytes == 0)
 			return;
+
+		/* Claims the bytes by swapping the count to zero, reading it again if another path won. */
 		taken = atomic_compare_exchange(&packet->tx_bytes, &bytes, 0);
 		if (taken)
 			break;

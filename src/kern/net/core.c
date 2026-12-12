@@ -181,13 +181,19 @@ net_input_take_following(
 	following = 0;
 	if (packet != NULL)
 		following = follows(packet, context);
+
+	/* Unlinks the head when it follows. */
 	if (following) {
 		input_head = packet->next;
 		if (input_head == NULL)
 			input_tail = NULL;
+
+		/* Detaches the packet and takes it off the queue's count. */
 		packet->next = NULL;
 		if (input_count != 0)
 			input_count--;
+
+		/* Counts the packet as received. */
 		network_stats.input_packets++;
 	}
 
