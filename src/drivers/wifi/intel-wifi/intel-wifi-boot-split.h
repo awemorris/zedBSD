@@ -18,9 +18,10 @@
  * and the DMA memory of the running image.
  *
  * The coordinator brings the initialization image up as far as its ALIVE
- * notification and the transmit side's start, records what the firmware
- * reported, and stops the device again; the runtime image is not brought up
- * yet, so a run that went that far reports UNSUPPORTED.
+ * notification and the transmit side's start, reads and parses the NVM
+ * through it, records what the firmware reported, and stops the device
+ * again; the runtime image is not brought up yet, so a run that went that
+ * far reports UNSUPPORTED.
  *
  * Ownership: the coordinator holds the firmware file and the boot memory only
  * during a run.  A run whose stop failed keeps the boot memory (the device may
@@ -34,10 +35,12 @@
 #include <drivers/generic/dma.h>
 
 #include "intel-wifi-boot.h"
+#include "intel-wifi-command.h"
 #include "intel-wifi-devices.h"
 #include "intel-wifi-firmware.h"
 #include "intel-wifi-fwapi.h"
 #include "intel-wifi-gen1-dma.h"
+#include "intel-wifi-nvm.h"
 #include "intel-wifi-protocol.h"
 #include "intel-wifi-trans.h"
 
@@ -65,7 +68,8 @@ enum intel_wifi_boot_split_result {
 	INTEL_WIFI_BOOT_SPLIT_TIMEOUT = 6,
 	INTEL_WIFI_BOOT_SPLIT_PROTOCOL = 7,
 	INTEL_WIFI_BOOT_SPLIT_IO = 8,
-	INTEL_WIFI_BOOT_SPLIT_STOP_REQUIRED = 9
+	INTEL_WIFI_BOOT_SPLIT_STOP_REQUIRED = 9,
+	INTEL_WIFI_BOOT_SPLIT_COMMAND = 10
 };
 
 /* Where the coordinator is. */
@@ -88,7 +92,8 @@ enum intel_wifi_boot_split_step {
 	INTEL_WIFI_BOOT_SPLIT_STEP_LOAD = 7,
 	INTEL_WIFI_BOOT_SPLIT_STEP_ALIVE = 8,
 	INTEL_WIFI_BOOT_SPLIT_STEP_TX_START = 9,
-	INTEL_WIFI_BOOT_SPLIT_STEP_STOP = 10
+	INTEL_WIFI_BOOT_SPLIT_STEP_STOP = 10,
+	INTEL_WIFI_BOOT_SPLIT_STEP_NVM = 11
 };
 
 /*
@@ -123,7 +128,17 @@ struct intel_wifi_boot_split_ops {
  * After a run, alive holds the initialization image's ALIVE when alive_valid
  * is set, cpu_status the two secure-boot status words read after the wait
  * for it (when cpu_status_valid is set), failed_step the step that failed
- * and other_events the notifications that arrived before ALIVE.
+ * and other_events the notifications that arrived before ALIVE or while a
+ * command waited for its answer.
+ *
+ * The NVM read leaves the sections in nvm_store, the result of the reader or
+ * the parser in nvm_result (an intel_wifi_nvm_result) and, once parsed, the
+ * parse in nvm with nvm_valid set.  When the NVM sends the address to the
+ * WFMP registers, wfmp_result holds the result of that read (an
+ * intel_wifi_mmio_result), wfmp_raw the words as read, and a usable address
+ * is copied into nvm.address.  commands is the command transaction of the
+ * run's epoch; commands_started says the run sent commands, so the stop
+ * empties the command queue.
  */
 struct intel_wifi_boot_split {
 	const struct intel_wifi_boot_split_ops *ops;
@@ -139,6 +154,15 @@ struct intel_wifi_boot_split {
 	uint32_t cpu_status[2];
 	uint32_t other_events;
 	uint8_t event_bytes[INTEL_WIFI_BOOT_EVENT_CAPACITY];
+	struct intel_wifi_command_transaction commands;
+	struct intel_wifi_nvm_store nvm_store;
+	struct intel_wifi_nvm_parsed nvm;
+	uint8_t nvm_answer[INTEL_WIFI_NVM_ANSWER_MAX];
+	uint32_t wfmp_raw[2];
+	uint8_t nvm_valid;
+	uint8_t nvm_result;
+	uint8_t wfmp_result;
+	uint8_t commands_started;
 	uint8_t files_loaded;
 	uint8_t dma_prepared;
 	uint8_t hardware_touched;
@@ -160,11 +184,12 @@ struct intel_wifi_boot_split {
 int drv_intel_wifi_boot_split_init(struct intel_wifi_boot_split *split, const struct intel_wifi_boot_split_ops *ops, void *argument, struct drv_dma_device *dma_device, struct intel_wifi_trans *trans, const struct intel_wifi_device *device, uint32_t generation_seed);
 
 /*
- * Brings the initialization image up to its ALIVE and stops the device.
+ * Brings the initialization image up to its ALIVE, reads its NVM and stops
+ * the device.
  *
  * Reports INVALID when the coordinator is not prepared, UNSUPPORTED when the
- * image reported a healthy ALIVE and the device was stopped again (the
- * runtime image is not brought up), STOP_REQUIRED when the stop failed, and
+ * image reported a healthy ALIVE, its NVM was parsed and the device was
+ * stopped again (the runtime image is not brought up), STOP_REQUIRED when the stop failed, and
  * otherwise the failure of the step failed_step names, after the stop.
  */
 int drv_intel_wifi_boot_split_run(struct intel_wifi_boot_split *split);

@@ -509,6 +509,7 @@ static int iwifi_pci_firmware_start_unified(struct iwifi_pci_controller *control
 static int iwifi_pci_firmware_start_split(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, const char **stage);
 static void iwifi_pci_split_load_log(struct iwifi_pci_controller *controller, const struct intel_wifi_gen1_load_trace *trace);
 static void iwifi_pci_split_path_log(struct iwifi_pci_controller *controller);
+static void iwifi_pci_split_nvm_log(const struct intel_wifi_boot_split *split);
 static void iwifi_pci_split_path_commands(struct iwifi_pci_controller *controller, uint16_t *commands);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
 static void iwifi_net_close(struct net_device *device);
@@ -6922,6 +6923,85 @@ iwifi_pci_split_path_log(
 }
 
 /*
+ * Logs the NVM read of a two-image run: the reader's progress and the
+ * sections it kept, then the parsed values and the station address.
+ */
+static void
+iwifi_pci_split_nvm_log(
+	const struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_nvm_store *store;
+	const struct intel_wifi_nvm_parsed *nvm;
+	static const uint8_t types[7] = {
+		INTEL_WIFI_NVM_SECTION_SW,
+		INTEL_WIFI_NVM_SECTION_REGULATORY,
+		INTEL_WIFI_NVM_SECTION_CALIBRATION,
+		INTEL_WIFI_NVM_SECTION_PRODUCTION,
+		INTEL_WIFI_NVM_SECTION_HW,
+		INTEL_WIFI_NVM_SECTION_MAC_OVERRIDE,
+		INTEL_WIFI_NVM_SECTION_PHY_SKU
+	};
+	long length[7];
+	size_t index;
+
+	/* A run that sent no NVM request has nothing to log. */
+	store = &split->nvm_store;
+	if (store->requests == 0U)
+		return;
+
+	/* Takes each section's length, -1 for one that is absent. */
+	for (index = 0U; index < 7U; index++) {
+		length[index] = -1L;
+		if (store->section[types[index]].present)
+			length[index] = (long)store->section[types[index]].length;
+	}
+
+	/* Logs the reader's progress and the sections. */
+	kern_logf("intel-wifi: init image nvm result=%u requests=%u used=%u "
+		   "sw=%ld regulatory=%ld calibration=%ld production=%ld "
+		   "hw=%ld mac-override=%ld phy-sku=%ld\n",
+		   (unsigned)split->nvm_result,
+		   (unsigned)store->requests,
+		   (unsigned)store->used,
+		   length[0], length[1], length[2], length[3],
+		   length[4], length[5], length[6]);
+
+	/* Logs the WFMP words of an address read that failed. */
+	if (split->wfmp_result != INTEL_WIFI_MMIO_OK) {
+		kern_logf("intel-wifi: init image nvm wfmp result=%u wfmp=%08x %08x\n",
+			   (unsigned)split->wfmp_result,
+			   (unsigned)split->wfmp_raw[0],
+			   (unsigned)split->wfmp_raw[1]);
+	}
+
+	/* The rest needs a parsed NVM. */
+	if (!split->nvm_valid)
+		return;
+
+	/* Logs the parsed values and the address. */
+	nvm = &split->nvm;
+	kern_logf("intel-wifi: init image nvm version=%08x radio=%08x sku=%08x "
+		   "lar=%u firmware-regulatory=%u tx=%x rx=%x addresses=%u "
+		   "channels-24=%u/%u channels-5=%u/%u "
+		   "address=%02x:%02x:%02x:%02x:%02x:%02x source=%u\n",
+		   (unsigned)nvm->version,
+		   (unsigned)nvm->radio_config,
+		   (unsigned)nvm->sku,
+		   (unsigned)nvm->lar_enabled,
+		   (unsigned)nvm->nvm.firmware_regulatory,
+		   (unsigned)nvm->nvm.tx_chain_mask,
+		   (unsigned)nvm->nvm.rx_chain_mask,
+		   (unsigned)nvm->nvm.hardware_address_count,
+		   (unsigned)nvm->nvm.valid_24ghz_count,
+		   (unsigned)nvm->nvm.channel_24ghz_count,
+		   (unsigned)nvm->nvm.valid_5ghz_count,
+		   (unsigned)nvm->nvm.channel_5ghz_count,
+		   nvm->address[0], nvm->address[1], nvm->address[2],
+		   nvm->address[3], nvm->address[4], nvm->address[5],
+		   (unsigned)nvm->address_source);
+}
+
+/*
  * Brings up a device with separate initialization and runtime images.  The
  * lifecycle mutex is held by the caller.  *stage names the step that failed.
  *
@@ -7016,6 +7096,9 @@ iwifi_pci_firmware_start_split(
 			   (unsigned)split->cpu_status[0],
 			   (unsigned)split->cpu_status[1]);
 	}
+
+	/* Logs the NVM the initialization image handed out. */
+	iwifi_pci_split_nvm_log(split);
 
 	/* Logs where a run that did not reach the runtime image stopped. */
 	kern_logf("intel-wifi: two-image boot result=%d step=%u "
