@@ -46,6 +46,25 @@ extern "C" {
 #define TCP_MAXUNACKTIME	68
 
 /*
+ * TCP_MAXSEG (an int; FreeBSD's and Linux's name and number) caps the
+ * segment size: the MSS this end's SYN offers when set before the
+ * connection opens, and the payload of the segments it sends (less the
+ * timestamps option, when the connection uses it) from then on.  It never
+ * raises them.  The value is from TCP_MAXSEG_MIN to 65535.  Reading gives
+ * the size the connection sends now, or before it has one the cap set, or
+ * else 536 (RFC 9293's default).
+ */
+#define TCP_MAXSEG		2
+#define TCP_MAXSEG_MIN		88
+
+/*
+ * TCP_INFO (FreeBSD's number) reads a connection's struct tcp_info
+ * (<uapi/tcp-info.h>, FreeBSD's layout), cut to the length given.  It
+ * cannot be set.
+ */
+#define TCP_INFO		32
+
+/*
  * TCP_CONGESTION (FreeBSD's name and number) names a connection's
  * congestion control: "reno" (RFC 5681) or "cubic" (RFC 9438), at most
  * TCP_CA_NAME_MAX - 1 bytes, a NUL after it not needed.  Setting a name
