@@ -20,7 +20,8 @@
  * asks each pending bank bit for the identity of its source, and turns the
  * tile master back on; a source still pending then raises a new message.
  * A GuC that wrote to its GuC-to-host ring wakes its GT's receiver thread,
- * once the lock is dropped.  Every other source stays masked.
+ * and an engine's user interrupt retires its finished jobs, once the lock
+ * is dropped.  Every other source stays masked.
  */
 
 #include "xe.h"
@@ -45,10 +46,25 @@
 #define XE_IRQ_GUC_PRIMARY		0x1U
 #define XE_IRQ_GUC_MEDIA		0x2U
 
+/* The engine interrupt bits the driver takes (regs.h). */
+#define XE_IRQ_ENGINE_BITS		(XE_IRQ_ENGINE_USER | XE_IRQ_ENGINE_NOTIFY)
+
+/* The most engines one interrupt retires jobs of. */
+#define XE_IRQ_ENGINES_MAX		64U
+
+/*
+ * The engines one interrupt named, collected while the interrupt lock is
+ * held and served once it is dropped.
+ */
+struct xe_irq_engines {
+	struct xe_engine *engines[XE_IRQ_ENGINES_MAX];
+	unsigned count;
+};
+
 static int xe_irq_handler(void *argument);
-static unsigned xe_irq_bank(struct xe_device *device, const struct xe_mmio *mmio, unsigned bank);
+static unsigned xe_irq_bank(struct xe_device *device, const struct xe_mmio *mmio, unsigned bank, struct xe_irq_engines *engines);
 static uint32_t xe_irq_identity(struct xe_device *device, const struct xe_mmio *mmio, unsigned bank, unsigned bit);
-static unsigned xe_irq_route(struct xe_device *device, uint32_t identity);
+static unsigned xe_irq_route(struct xe_device *device, uint32_t identity, struct xe_irq_engines *engines);
 static void xe_irq_block_reset(const struct xe_mmio *mmio, uint32_t block);
 
 /*
@@ -260,6 +276,63 @@ drv_xe_irq_guc_enable(
 }
 
 /*
+ * Lets each engine of a GT interrupt the host when a job of it is done:
+ * the class registers of the GT's engines enabled, and the GT's engines'
+ * fields unmasked.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_irq.c
+ * (xe_irq_enable_hwe()).
+ */
+void
+drv_xe_irq_engines_enable(
+	struct xe_gt *gt)
+{
+	struct xe_device *device;
+	const struct xe_mmio *mmio;
+	uint32_t both;
+	uint32_t upper;
+	uint64_t copy;
+	uint64_t compute;
+	unsigned long enabled;
+
+	device = gt->device;
+	mmio = &device->gts[XE_GT_PRIMARY].mmio;
+	both = ((uint32_t)XE_IRQ_ENGINE_BITS << 16) | XE_IRQ_ENGINE_BITS;
+	upper = (uint32_t)XE_IRQ_ENGINE_BITS << 16;
+	copy = gt->engine_mask & ((((uint64_t)XE_ENGINE_BIT(XE_ENGINE_COPY8 - XE_ENGINE_COPY0 + 1U)) - 1U) << XE_ENGINE_COPY0);
+	compute = gt->engine_mask & ((((uint64_t)XE_ENGINE_BIT(XE_ENGINE_COMPUTE_COUNT)) - 1U) << XE_ENGINE_COMPUTE0);
+
+	/* Changes the shared registers one writer at a time. */
+	enabled = spin_lock_irqsave(&device->interrupt_lock);
+
+	/* The primary GT's render, copy and compute engines. */
+	if (gt->graphics != NULL) {
+		drv_xe_mmio_write32(mmio, XE_REG_RENDER_COPY_ENABLE, both);
+		if (compute != 0U)
+			drv_xe_mmio_write32(mmio, XE_REG_COMPUTE_ENABLE, upper);
+
+		drv_xe_mmio_write32(mmio, XE_REG_RENDER_MASK, ~upper);
+		drv_xe_mmio_write32(mmio, XE_REG_COPY_MASK, ~upper);
+		if ((copy & (XE_ENGINE_BIT(XE_ENGINE_COPY0 + 7U) | XE_ENGINE_BIT(XE_ENGINE_COPY8))) != 0U)
+			drv_xe_mmio_write32(mmio, XE_REG_COPY_7_8_MASK, ~both);
+		if ((compute & (XE_ENGINE_BIT(XE_ENGINE_COMPUTE0) | XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + 1U))) != 0U)
+			drv_xe_mmio_write32(mmio, XE_REG_COMPUTE_0_1_MASK, ~both);
+		if ((compute & (XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + 2U) | XE_ENGINE_BIT(XE_ENGINE_COMPUTE0 + 3U))) != 0U)
+			drv_xe_mmio_write32(mmio, XE_REG_COMPUTE_2_3_MASK, ~both);
+	}
+
+	/* The media GT's video and enhancement engines. */
+	if (gt->media != NULL) {
+		drv_xe_mmio_write32(mmio, XE_REG_VIDEO_ENHANCE_ENABLE, both);
+		drv_xe_mmio_write32(mmio, XE_REG_VIDEO_0_1_MASK, ~both);
+		drv_xe_mmio_write32(mmio, XE_REG_VIDEO_2_3_MASK, ~both);
+		drv_xe_mmio_write32(mmio, XE_REG_ENHANCE_0_1_MASK, ~both);
+	}
+
+	spin_unlock_irqrestore(&device->interrupt_lock, enabled);
+}
+
+/*
  * Serves the device's message interrupt: returns 1 when the device raised
  * it, 0 when the tile master had nothing.
  *
@@ -271,16 +344,19 @@ static int
 xe_irq_handler(
 	void *argument)
 {
+	struct xe_irq_engines engines;
 	struct xe_device *device;
 	const struct xe_mmio *mmio;
 	uint32_t tile;
 	uint32_t graphics;
 	unsigned gucs;
 	unsigned bank;
+	unsigned index;
 	unsigned long enabled;
 
 	device = argument;
 	mmio = &device->gts[XE_GT_PRIMARY].mmio;
+	engines.count = 0U;
 
 	/* Reads and acknowledges the masters with the tile master off. */
 	enabled = spin_lock_irqsave(&device->interrupt_lock);
@@ -319,7 +395,7 @@ xe_irq_handler(
 		/* Serves each bank the master names. */
 		for (bank = 0U; bank < XE_GT_BANK_COUNT; bank++) {
 			if ((graphics & XE_GRAPHICS_INTERRUPT_BANKS & (1U << bank)) != 0U)
-				gucs |= xe_irq_bank(device, mmio, bank);
+				gucs |= xe_irq_bank(device, mmio, bank, &engines);
 		}
 	}
 
@@ -334,20 +410,25 @@ xe_irq_handler(
 	if ((gucs & XE_IRQ_GUC_MEDIA) != 0U)
 		drv_xe_ct_interrupt(&device->gts[XE_GT_MEDIA]);
 
+	/* Retires the finished jobs of the engines whose user interrupt came. */
+	for (index = 0U; index < engines.count; index++)
+		drv_xe_engine_interrupt(engines.engines[index]);
+
 	/* The device raised the interrupt. */
 	return 1;
 }
 
 /*
  * Serves one GT bank: reads the identity of every pending source, clears
- * the bank, and reports which GuCs wrote to their rings.  The caller holds
- * the interrupt lock.
+ * the bank, collects the engines whose jobs finished, and reports which
+ * GuCs wrote to their rings.  The caller holds the interrupt lock.
  */
 static unsigned
 xe_irq_bank(
 	struct xe_device *device,
 	const struct xe_mmio *mmio,
-	unsigned bank)
+	unsigned bank,
+	struct xe_irq_engines *engines)
 {
 	uint32_t identities[32];
 	uint32_t pending;
@@ -369,7 +450,7 @@ xe_irq_bank(
 	gucs = 0U;
 	for (bit = 0U; bit < 32U; bit++) {
 		if ((pending & (1U << bit)) != 0U)
-			gucs |= xe_irq_route(device, identities[bit]);
+			gucs |= xe_irq_route(device, identities[bit], engines);
 	}
 
 	/* The GuCs that wrote to their rings. */
@@ -420,8 +501,10 @@ xe_irq_identity(
 
 /*
  * Says which GuC, if any, an identity names as having written to its
- * GuC-to-host ring.  Every other source is masked, so another identity is
- * counted as a stray.
+ * GuC-to-host ring, and collects the engine an identity names as having
+ * finished a job (a video or enhancement engine is the media GT's, any
+ * other the primary GT's).  Every other source is masked, so another
+ * identity is counted as a stray.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_irq.c
  * (gt_irq_handler(), pick_engine_gt(), gt_other_irq_handler()) and
@@ -430,8 +513,11 @@ xe_irq_identity(
 static unsigned
 xe_irq_route(
 	struct xe_device *device,
-	uint32_t identity)
+	uint32_t identity,
+	struct xe_irq_engines *engines)
 {
+	struct xe_engine *engine;
+	struct xe_gt *gt;
 	unsigned source_class;
 	unsigned instance;
 	uint32_t bits;
@@ -451,6 +537,19 @@ xe_irq_route(
 			return XE_IRQ_GUC_PRIMARY;
 		if (instance == XE_IDENTITY_GUC_MEDIA)
 			return XE_IRQ_GUC_MEDIA;
+	}
+
+	/* An engine that finished a job, on the GT its class lives in. */
+	if (source_class != XE_IDENTITY_CLASS_OTHER && (bits & XE_IRQ_ENGINE_BITS) != 0U) {
+		gt = &device->gts[XE_GT_PRIMARY];
+		if (source_class == XE_HW_CLASS_VIDEO || source_class == XE_HW_CLASS_ENHANCE)
+			gt = &device->gts[XE_GT_MEDIA];
+
+		engine = drv_xe_engine_find(gt, source_class, instance);
+		if (engine != NULL && engines->count < XE_IRQ_ENGINES_MAX) {
+			engines->engines[engines->count++] = engine;
+			return 0U;
+		}
 	}
 
 	/* Any other source is not one the driver unmasked. */

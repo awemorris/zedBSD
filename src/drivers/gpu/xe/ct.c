@@ -631,7 +631,8 @@ xe_ct_reply(
 
 /*
  * Acts on an event the GuC sent: a crash dump or an exception is
- * reported; nothing else is expected while no context is registered.
+ * reported; the events about contexts, engines and TLB invalidations go
+ * to the submission (context.c).
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ct.c
  * (process_g2h_msg(), guc_crash_process_msg()).
@@ -642,6 +643,7 @@ xe_ct_event(
 	const struct xe_ct_message *message)
 {
 	struct xe_ct *ct;
+	int handled;
 
 	ct = &gt->guc.ct;
 	ct->events++;
@@ -657,6 +659,11 @@ xe_ct_event(
 		kern_logf("xe: %s GT: the GuC took an exception\n", gt->name);
 		break;
 	default:
+		/* The submission's events are acted on there. */
+		handled = drv_xe_submission_event(gt, message->action, message->payload, message->payload_words);
+		if (handled != 0)
+			break;
+
 		/* An event of a kind the driver does not act on yet. */
 		ct->strays++;
 		kern_logf("xe: %s GT: GuC event 0x%04x (%u words) not acted on\n",

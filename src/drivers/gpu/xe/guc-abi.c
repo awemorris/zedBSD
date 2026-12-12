@@ -62,6 +62,8 @@ static const struct xe_guc_class_run xe_guc_class_runs[] = {
 
 static void xe_guc_abi_ads_common(uint8_t *blob, size_t bytes, uint32_t ads_address, uint32_t private_offset, uint32_t doorbells);
 static int xe_guc_abi_ads_workarounds(uint8_t *blob, uint32_t ads_address, const struct xe_ads_layout *layout, const struct xe_ads_config *config);
+static int xe_guc_abi_ads_registers(uint8_t *blob, uint32_t ads_address, const struct xe_ads_layout *layout, const struct xe_ads_config *config);
+static int xe_guc_abi_ads_golden(uint8_t *blob, uint32_t ads_address, const struct xe_ads_layout *layout, const struct xe_ads_config *config);
 static uint64_t xe_guc_abi_page_align(uint64_t bytes);
 static uint32_t xe_guc_abi_read32(const uint8_t *bytes, size_t offset);
 static void xe_guc_abi_write32(uint8_t *bytes, size_t offset, uint32_t value);
@@ -381,6 +383,16 @@ drv_xe_ads_build_full(
 	if (error != 0)
 		return error;
 
+	/* The registers the GuC saves and restores around each engine's reset. */
+	error = xe_guc_abi_ads_registers(blob, ads_address, layout, config);
+	if (error != 0)
+		return error;
+
+	/* Where each class's golden image goes, and how large its engine state is. */
+	error = xe_guc_abi_ads_golden(blob, ads_address, layout, config);
+	if (error != 0)
+		return error;
+
 	/*
 	 * Every capture list, of both owners and every capture class, and the
 	 * global ones, is the list without registers at the start of the
@@ -399,6 +411,171 @@ drv_xe_ads_build_full(
 
 	/* Succeeded: the blob describes the GT's engines. */
 	return 0;
+}
+
+/*
+ * Reports where in the ADS blob a GuC class's golden image goes: the
+ * classes with golden images follow each other in class order, each on
+ * pages of its own.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ads.c
+ * (guc_golden_lrc_init(), guc_golden_lrc_populate()).
+ */
+int
+drv_xe_ads_golden_offset(
+	const struct xe_ads_layout *layout,
+	const struct xe_ads_config *config,
+	unsigned guc_class,
+	uint32_t *offset)
+{
+	uint64_t place;
+	unsigned earlier;
+
+	/* A class without engines or without an image has no place. */
+	if (guc_class >= XE_ADS_CLASSES)
+		return ENOENT;
+	if (config->engine_masks[guc_class] == 0U || config->golden_bytes[guc_class] == 0U)
+		return ENOENT;
+
+	/* The images of the classes before it come first. */
+	place = layout->golden;
+	for (earlier = 0U; earlier < guc_class; earlier++) {
+		if (config->engine_masks[earlier] != 0U && config->golden_bytes[earlier] != 0U)
+			place += xe_guc_abi_page_align(config->golden_bytes[earlier]);
+	}
+
+	*offset = (uint32_t)place;
+
+	/* Succeeded: the image's offset in the blob. */
+	return 0;
+}
+
+/*
+ * Writes a context's registration.  A context that takes one ring has no
+ * work queue.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_submit.c
+ * (register_exec_queue(), __register_exec_queue()).
+ */
+void
+drv_xe_guc_register_message(
+	uint32_t *message,
+	unsigned id,
+	uint32_t guc_class,
+	uint32_t engines,
+	uint64_t descriptor)
+{
+	unsigned index;
+
+	/* Starts with every word zero: no work queue. */
+	for (index = 0U; index < XE_GUC_REGISTER_WORDS; index++)
+		message[index] = 0U;
+
+	/* The action, the kernel's ordinary context, its ID, class and engines, and its descriptor. */
+	message[0] = XE_GUC_ACTION_REGISTER;
+	message[XE_GUC_REGISTER_FLAGS] = XE_GUC_REGISTER_KERNEL;
+	message[XE_GUC_REGISTER_ID] = id;
+	message[XE_GUC_REGISTER_CLASS] = guc_class;
+	message[XE_GUC_REGISTER_ENGINES] = engines;
+	message[XE_GUC_REGISTER_DESCRIPTOR_LOW] = (uint32_t)descriptor;
+	message[XE_GUC_REGISTER_DESCRIPTOR_HIGH] = (uint32_t)(descriptor >> 32);
+}
+
+/*
+ * Writes a context's policies.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_submit.c
+ * (init_policies(), __guc_exec_queue_policy_start_klv(),
+ * __guc_exec_queue_policy_action_size()).
+ */
+void
+drv_xe_guc_policies_message(
+	uint32_t *message,
+	unsigned id,
+	uint32_t quantum_us,
+	uint32_t preempt_timeout_us,
+	uint32_t priority)
+{
+	/* The action and the ID, then each policy's key with a one-word length, and its value. */
+	message[0] = XE_GUC_ACTION_CONTEXT_POLICIES;
+	message[1] = id;
+	message[2] = (XE_GUC_POLICY_PRIORITY << XE_KLV_KEY_SHIFT) | 1U;
+	message[3] = priority;
+	message[4] = (XE_GUC_POLICY_QUANTUM << XE_KLV_KEY_SHIFT) | 1U;
+	message[5] = quantum_us;
+	message[6] = (XE_GUC_POLICY_PREEMPT_TIMEOUT << XE_KLV_KEY_SHIFT) | 1U;
+	message[7] = preempt_timeout_us;
+	message[8] = (XE_GUC_POLICY_FREQUENCY << XE_KLV_KEY_SHIFT) | 1U;
+	message[9] = 0U;
+}
+
+/*
+ * Writes a TLB invalidation.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_tlb_inval.c
+ * (send_tlb_inval_ggtt(), send_tlb_inval_all(), send_tlb_inval_ppgtt(),
+ * MAKE_INVAL_OP()).
+ */
+unsigned
+drv_xe_guc_tlb_message(
+	uint32_t *message,
+	uint32_t seqno,
+	unsigned ggtt,
+	uint32_t address_space,
+	uint64_t start,
+	uint64_t length)
+{
+	uint64_t end;
+	uint64_t span;
+	uint64_t first;
+	unsigned pages_log;
+	unsigned type;
+
+	/* The action and the seqno the answer carries. */
+	message[0] = XE_GUC_ACTION_TLB;
+	message[1] = seqno;
+
+	/* The GuC's GGTT translations, or every translation, take no range. */
+	type = XE_GUC_TLB_EVERYTHING;
+	if (ggtt != 0U)
+		type = XE_GUC_TLB_GGTT;
+	if (ggtt != 0U || length == 0U) {
+		message[2] = type | XE_GUC_TLB_FLUSH_CACHES;
+		return 3U;
+	}
+
+	/* The range grows to a power of two of at least a page, aligned to itself, that holds it. */
+	end = start + length;
+	span = 4096U;
+	while (span < length)
+		span <<= 1;
+
+	first = start & ~(span - 1U);
+	while (first + span < end) {
+		span <<= 1;
+		first = start & ~(span - 1U);
+	}
+
+	/* From 2 MiB on the hardware takes nothing less than 16 MiB. */
+	if (span >= 0x200000U && span < 0x1000000U) {
+		span = 0x1000000U;
+		first = start & ~(span - 1U);
+	}
+
+	/* The span as a power of two of pages. */
+	pages_log = 0U;
+	while ((4096ULL << pages_log) < span)
+		pages_log++;
+
+	/* The range's operation, address space, start and size. */
+	message[2] = XE_GUC_TLB_RANGE | XE_GUC_TLB_FLUSH_CACHES;
+	message[3] = address_space;
+	message[4] = (uint32_t)first;
+	message[5] = (uint32_t)(first >> 32);
+	message[6] = pages_log;
+
+	/* The words written. */
+	return 7U;
 }
 
 /*
@@ -722,6 +899,107 @@ xe_guc_abi_ads_workarounds(
 	xe_guc_abi_write32(blob, XE_ADS_WORKAROUNDS_SIZE, used);
 
 	/* Succeeded: the GuC finds the list. */
+	return 0;
+}
+
+/*
+ * Writes each engine's register list: the list's entries one after the
+ * other after the fixed part, and in the engine's slot the list's address
+ * and count.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ads.c
+ * (guc_mmio_reg_state_init(), guc_mmio_regset_write_one()).
+ */
+static int
+xe_guc_abi_ads_registers(
+	uint8_t *blob,
+	uint32_t ads_address,
+	const struct xe_ads_layout *layout,
+	const struct xe_ads_config *config)
+{
+	const struct xe_ads_engine_registers *engine;
+	uint32_t place;
+	uint32_t slot;
+	unsigned engine_index;
+	unsigned entry;
+
+	/* Lists follow each other from the start of their room. */
+	place = layout->register_lists;
+	for (engine_index = 0U; engine_index < config->engine_register_count; engine_index++) {
+		engine = &config->engine_registers[engine_index];
+
+		/* An engine without registers keeps its empty slot. */
+		if (engine->count == 0U)
+			continue;
+
+		/* The engine must be one the ADS can name, and its list must fit the room. */
+		if (engine->guc_class >= XE_ADS_CLASSES || engine->instance >= XE_ADS_INSTANCES)
+			return E2BIG;
+		if (engine->count > XE_ADS_REGISTERS_PER_ENGINE)
+			return E2BIG;
+		if ((uint64_t)place + (uint64_t)engine->count * XE_ADS_REGISTER_BYTES > layout->golden)
+			return E2BIG;
+
+		/* Each register's offset and flags; the GuC fills in the values. */
+		for (entry = 0U; entry < engine->count; entry++) {
+			xe_guc_abi_write32(blob, place + entry * XE_ADS_REGISTER_BYTES, engine->registers[entry].offset);
+			xe_guc_abi_write32(blob, place + entry * XE_ADS_REGISTER_BYTES + 8U, engine->registers[entry].flags);
+		}
+
+		/* The engine's slot: the list's address and its count in the low half of the second word. */
+		slot = XE_ADS_REGISTER_LISTS + (engine->guc_class * XE_ADS_INSTANCES + engine->instance) * XE_ADS_REGISTER_LIST_BYTES;
+		xe_guc_abi_write32(blob, slot, ads_address + place);
+		xe_guc_abi_write32(blob, slot + 4U, engine->count);
+
+		place += engine->count * XE_ADS_REGISTER_BYTES;
+	}
+
+	/* Succeeded: every list is in place. */
+	return 0;
+}
+
+/*
+ * Writes each class's golden image address and engine state size; the
+ * images themselves are copied in once they are recorded.  The GuC
+ * restores only the engine state after a reset, so the size given is the
+ * image's less what comes before its engine state.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ads.c
+ * (guc_golden_lrc_init()).
+ */
+static int
+xe_guc_abi_ads_golden(
+	uint8_t *blob,
+	uint32_t ads_address,
+	const struct xe_ads_layout *layout,
+	const struct xe_ads_config *config)
+{
+	uint64_t used;
+	uint32_t offset;
+	unsigned guc_class;
+	int error;
+
+	/* Places each class's image and names it in the class's slots. */
+	used = 0U;
+	for (guc_class = 0U; guc_class < XE_ADS_CLASSES; guc_class++) {
+		/* A class without engines or without an image is left zero. */
+		error = drv_xe_ads_golden_offset(layout, config, guc_class, &offset);
+		if (error != 0)
+			continue;
+
+		/* The image must hold more than what comes before its engine state. */
+		if (config->golden_bytes[guc_class] <= config->engine_state_offset)
+			return E2BIG;
+
+		used = (uint64_t)offset - layout->golden + xe_guc_abi_page_align(config->golden_bytes[guc_class]);
+		if (used > XE_ADS_GOLDEN_BYTES)
+			return E2BIG;
+
+		xe_guc_abi_write32(blob, XE_ADS_GOLDEN_CONTEXTS + guc_class * 4U, ads_address + offset);
+		xe_guc_abi_write32(blob, XE_ADS_ENGINE_STATE_SIZES + guc_class * 4U, config->golden_bytes[guc_class] - config->engine_state_offset);
+	}
+
+	/* Succeeded: every image has its place. */
 	return 0;
 }
 

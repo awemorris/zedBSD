@@ -25,10 +25,14 @@
  * GuC's log alone.
  *
  * The load the GT runs with gets the full ADS: the GT's engines and their
- * mapping, the workarounds of its IP, and capture lists without registers;
- * the golden contexts are not recorded yet.  After it the GuC's interrupt
- * is unmasked, the command transport is turned on and checked with one
- * request that is answered through it.
+ * mapping, the workarounds of its IP, capture lists without registers,
+ * each engine's register list and the places of the golden contexts.
+ * Before it the engines are set up for the GuC.  After it the GuC's
+ * interrupt is unmasked, the command transport is turned on and checked
+ * with one request that is answered through it, the engines' interrupts
+ * are unmasked, the GT runs its first job and records its golden contexts
+ * (engine.c), which are copied into the ADS, and the submission is turned
+ * on.
  */
 
 #include "xe.h"
@@ -57,6 +61,7 @@ static int xe_guc_wopcm(struct xe_gt *gt);
 static int xe_guc_objects(struct xe_gt *gt);
 static uint32_t xe_guc_doorbells(struct xe_gt *gt);
 static void xe_guc_build_ads(struct xe_gt *gt);
+static void xe_guc_ads_config(struct xe_gt *gt, struct xe_ads_config *config, struct xe_ads_engine_registers *registers);
 static int xe_guc_build_full_ads(struct xe_gt *gt);
 static int xe_guc_check_transport(struct xe_gt *gt);
 static void xe_guc_params(struct xe_gt *gt, int minimal);
@@ -202,7 +207,11 @@ drv_xe_guc_start(
 	if (error != 0)
 		return error;
 
-	/* Loads the GuC the GT runs with, given the GT's engines. */
+	/* Sets the engines up for the GuC, then loads the GuC the GT runs with, given the GT's engines. */
+	error = drv_xe_engines_start(gt);
+	if (error != 0)
+		return error;
+
 	error = xe_guc_build_full_ads(gt);
 	if (error != 0)
 		return error;
@@ -222,7 +231,18 @@ drv_xe_guc_start(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the GuC runs and answers through its transport. */
+	/* Lets the engines raise their user interrupts, then runs the first job and records the golden contexts. */
+	drv_xe_irq_engines_enable(gt);
+	error = drv_xe_engines_record_golden(gt);
+	if (error != 0)
+		return error;
+
+	/* Turns the submission on. */
+	error = drv_xe_submission_enable(gt);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the GuC runs, answers through its transport and schedules the GT's work. */
 	return 0;
 }
 
@@ -239,7 +259,8 @@ drv_xe_guc_halt(
 	if (gt->guc.loaded == 0U)
 		return;
 
-	/* No sender may write to the transport of a GuC about to stop. */
+	/* No sender may write to the transport of a GuC about to stop; the GGTT invalidations go back to the registers. */
+	gt->submission.enabled = 0U;
 	drv_xe_ct_halt(gt);
 
 	/* Resets the GuC with its GT awake; a GT that does not wake keeps it running. */
@@ -271,11 +292,56 @@ drv_xe_guc_stop(
 		return;
 	}
 
-	/* Stops the receiver and gives the transport and the objects back. */
+	/* Stops the receiver and gives the transport, the engines' pages and the objects back. */
 	drv_xe_ct_fini(gt);
+	drv_xe_engines_fini(gt);
 	drv_xe_object_destroy(device, &gt->guc.hwconfig);
 	drv_xe_object_destroy(device, &gt->guc.log);
 	drv_xe_object_destroy(device, &gt->guc.ads);
+}
+
+/*
+ * Copies the golden contexts a GT recorded into its GuC's ADS, each where
+ * the ADS names it.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ads.c
+ * (xe_guc_ads_populate_post_load(), guc_golden_lrc_populate()).
+ */
+void
+drv_xe_guc_golden_install(
+	struct xe_gt *gt)
+{
+	struct xe_ads_engine_registers registers[XE_ENGINE_COUNT];
+	const struct xe_context_layout *layout;
+	struct xe_ads_config config;
+	struct xe_engine *engine;
+	uint8_t *blob;
+	uint32_t offset;
+	unsigned copied;
+	unsigned index;
+	int error;
+
+	layout = gt->device->gts[XE_GT_PRIMARY].graphics->contexts;
+	blob = gt->guc.ads.buffer.address;
+
+	/* Where the ADS places each class's context. */
+	xe_guc_ads_config(gt, &config, registers);
+
+	/* Copies each recorded class's context, once per class (copied holds the classes done). */
+	copied = 0U;
+	for (index = 0U; index < gt->submission.engine_count; index++) {
+		engine = &gt->submission.engines[index];
+		if (gt->submission.golden[engine->info->hw_class] == NULL || (copied & (1U << engine->info->hw_class)) != 0U)
+			continue;
+
+		copied |= 1U << engine->info->hw_class;
+
+		error = drv_xe_ads_golden_offset(&gt->guc.ads_layout, &config, engine->guc_class, &offset);
+		if (error != 0)
+			continue;
+
+		kern_memcpy(blob + offset, gt->submission.golden[engine->info->hw_class], layout->image_bytes[engine->info->hw_class]);
+	}
 }
 
 /*
@@ -513,6 +579,12 @@ xe_guc_objects(
 	if (guc->ads.allocated != 0U)
 		return 0;
 
+	/* The submission's state, and the engines the GT submits to with their status pages. */
+	drv_xe_submission_init(gt);
+	error = drv_xe_engines_init(gt);
+	if (error != 0)
+		return error;
+
 	/* The engines the ADS describes, and where its parts go for them and the image's private data. */
 	guc->ads_engines = gt->engine_mask & ~XE_ENGINE_BIT(XE_ENGINE_SECURITY0);
 	engines = drv_xe_ads_engine_masks(guc->ads_engines, masks);
@@ -588,8 +660,61 @@ xe_guc_build_ads(
 }
 
 /*
- * Writes the full ADS the GT runs with: its engines, the doorbells, and
- * the workarounds of its IP that the image's release knows.
+ * Works out what the full ADS describes of a GT: its engines, the
+ * doorbells, the release the workarounds are weighed against, the
+ * workarounds of its IP, the size of each class's golden context, and
+ * each engine's register list (in registers, one entry per engine).
+ */
+static void
+xe_guc_ads_config(
+	struct xe_gt *gt,
+	struct xe_ads_config *config,
+	struct xe_ads_engine_registers *registers)
+{
+	const struct xe_guc_image_info *info;
+	const struct xe_context_layout *layout;
+	struct xe_engine *engine;
+	struct xe_guc *guc;
+	unsigned index;
+
+	guc = &gt->guc;
+	info = &gt->device->guc_image.info;
+	layout = gt->device->gts[XE_GT_PRIMARY].graphics->contexts;
+	kern_memset(config, 0, sizeof(*config));
+
+	/* The engines by GuC class, the doorbells, and the release the workarounds are weighed against. */
+	(void)drv_xe_ads_engine_masks(guc->ads_engines, config->engine_masks);
+	config->doorbells = xe_guc_doorbells(gt);
+	config->release = ((uint32_t)info->major << 16) | ((uint32_t)info->minor << 8) | info->patch;
+
+	/* The workarounds of the GT's IP. */
+	if (gt->graphics != NULL) {
+		config->workarounds = gt->graphics->guc_workarounds;
+		config->workaround_count = gt->graphics->guc_workaround_count;
+	} else if (gt->media != NULL) {
+		config->workarounds = gt->media->guc_workarounds;
+		config->workaround_count = gt->media->guc_workaround_count;
+	}
+
+	/* Each engine's class gets a golden context of its image's size; each engine its register list. */
+	config->engine_state_offset = layout->engine_state_offset;
+	for (index = 0U; index < gt->submission.engine_count; index++) {
+		engine = &gt->submission.engines[index];
+		config->golden_bytes[engine->guc_class] = layout->image_bytes[engine->info->hw_class];
+		registers[index].guc_class = engine->guc_class;
+		registers[index].instance = engine->info->instance;
+		registers[index].registers = engine->registers;
+		registers[index].count = engine->register_count;
+	}
+
+	config->engine_registers = registers;
+	config->engine_register_count = gt->submission.engine_count;
+}
+
+/*
+ * Writes the full ADS the GT runs with: its engines, the doorbells, the
+ * workarounds of its IP that the image's release knows, the register
+ * lists and the places of the golden contexts.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc.c
  * (xe_guc_upload(): the full ADS before the load) and
@@ -599,29 +724,15 @@ static int
 xe_guc_build_full_ads(
 	struct xe_gt *gt)
 {
-	const struct xe_guc_image_info *info;
+	struct xe_ads_engine_registers registers[XE_ENGINE_COUNT];
 	struct xe_ads_config config;
 	struct xe_guc *guc;
 	int error;
 
 	guc = &gt->guc;
-	info = &gt->device->guc_image.info;
 
-	/* The engines by GuC class, the doorbells, and the release the workarounds are weighed against. */
-	(void)drv_xe_ads_engine_masks(guc->ads_engines, config.engine_masks);
-	config.doorbells = xe_guc_doorbells(gt);
-	config.release = ((uint32_t)info->major << 16) | ((uint32_t)info->minor << 8) | info->patch;
-
-	/* The workarounds of the GT's IP. */
-	config.workarounds = NULL;
-	config.workaround_count = 0U;
-	if (gt->graphics != NULL) {
-		config.workarounds = gt->graphics->guc_workarounds;
-		config.workaround_count = gt->graphics->guc_workaround_count;
-	} else if (gt->media != NULL) {
-		config.workarounds = gt->media->guc_workarounds;
-		config.workaround_count = gt->media->guc_workaround_count;
-	}
+	/* What the ADS describes. */
+	xe_guc_ads_config(gt, &config, registers);
 
 	/* Writes the blob at the ADS's GGTT address. */
 	error = drv_xe_ads_build_full(guc->ads.buffer.address,
@@ -633,6 +744,9 @@ xe_guc_build_full_ads(
 		kern_logf("xe: %s GT: the full ADS could not be built: %d\n", gt->name, error);
 		return error;
 	}
+
+	/* The golden contexts recorded by an earlier load go in at once. */
+	drv_xe_guc_golden_install(gt);
 
 	/* Succeeded: the ADS describes the GT. */
 	return 0;

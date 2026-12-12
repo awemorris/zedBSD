@@ -106,6 +106,34 @@ gives the devices all of them hold, and writing 1 starts each of them.
 - The firmware licences forbid disassembly, so firmware faults are diagnosed
   only from the GuC log, status registers and the messages the GuC sends.
 
+### 4.1 Contexts and jobs
+
+- A context is one object: its image (a page of per-process status, then
+  the engine state the engine saves and restores) followed by its ring.
+  Each GT gives its contexts GuC IDs from a space of its own; an ID is free
+  again only once the GuC has answered the context's deregistration.
+- A context is registered with the GuC at its first job. A job's commands
+  go into the ring, the ring's new tail into the image, and the GuC is told
+  to schedule the context, the first time by turning its scheduling on.
+  A job ends by writing its sequence number into the status page and
+  raising the engine's user interrupt; the interrupt, or a waiter that
+  reads the number, finishes every job the number has passed.
+- Every message that moves a context is posted. The GuC answers scheduling
+  changes and deregistrations with events, which the GT's receiver thread
+  turns into state changes; the receiver never sends, and a sender waits
+  for an answer without holding the lock other senders take, so the two
+  never wait for each other. An answer that does not come leaves the
+  context lost until the GuC is loaded again.
+- After its load each GT runs a first job (a copy engine stores a word
+  that the driver reads back) and records each engine class's default
+  context: a context made from nothing runs the class's setup, a second
+  context runs so the engine saves the first one's state, and that image is
+  kept. Later contexts of the class start from it, and the GuC restores an
+  engine's state from it after a reset. The images are recorded once and
+  copied into the GuC's data again after every load.
+- TLB invalidations go through the GuC once the GT's submission is on, and
+  through the GuC's registers before.
+
 ---
 
 ## 5. Memory and image layouts

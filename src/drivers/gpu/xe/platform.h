@@ -22,6 +22,7 @@
 #define DRIVERS_GPU_XE_PLATFORM_H
 
 #include "guc-abi.h"
+#include "lrc.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -48,6 +49,17 @@
 
 /* One engine's bit in an engine mask. */
 #define XE_ENGINE_BIT(engine)		(((uint64_t)1) << (engine))
+
+/*
+ * What the hardware calls one engine of the numbering above: its name, its
+ * hardware class (lrc.h) and instance, and the base of its registers.
+ */
+struct xe_engine_info {
+	const char *name;
+	unsigned hw_class;
+	unsigned instance;
+	uint32_t mmio_base;
+};
 
 /* The families of products the driver attaches. */
 enum xe_family {
@@ -120,6 +132,20 @@ struct xe_graphics_ip {
 	/* The workarounds the GuC of a GT with this IP is asked to apply. */
 	const struct xe_guc_workaround *guc_workarounds;
 	unsigned guc_workaround_count;
+
+	/*
+	 * How the device's contexts are laid out (of both GTs: the layout
+	 * follows the graphics version), NULL for a version not driven.
+	 */
+	const struct xe_context_layout *contexts;
+
+	/*
+	 * Nonzero when the primary GT's engines read memory at the command
+	 * streamer's priority, and when the GuC must save and restore each
+	 * engine's idle delay across an engine reset.
+	 */
+	unsigned priority_memory_read;
+	unsigned save_idle_delay;
 };
 
 /*
@@ -150,6 +176,9 @@ struct xe_media_ip {
 	/* The workarounds the GuC of a GT with this IP is asked to apply. */
 	const struct xe_guc_workaround *guc_workarounds;
 	unsigned guc_workaround_count;
+
+	/* Nonzero when the GuC must save and restore each engine's idle delay across an engine reset. */
+	unsigned save_idle_delay;
 };
 
 /*
@@ -243,6 +272,14 @@ drv_xe_platform_media_ip(
 const struct xe_display_ip *
 drv_xe_platform_display_ip(
 	unsigned version_x100);
+
+/*
+ * Reports what the hardware calls an engine of platform.h's numbering, or
+ * NULL for a number past the last engine.
+ */
+const struct xe_engine_info *
+drv_xe_platform_engine(
+	unsigned engine);
 
 /*
  * Reports which steering kind a register needs on a GT, by its adjusted
