@@ -10,6 +10,27 @@
  * of a 32-bit word from a table of forms (the first matching form wins),
  * the aliases resolved to their preferred forms, and the relocations of
  * fields that hold symbols.
+ *
+ * Every instruction is one word.  The table a64_forms has one row for each
+ * written shape of each mnemonic: which kind of operand stands at each
+ * position, which field of the word receives it, and the word with those
+ * fields clear.  An operand that is a symbol (a branch target, an address,
+ * or an immediate or memory offset with a :name: modifier) leaves its field
+ * clear and becomes the one fixup of the instruction; a branch or address
+ * target that is a plain number is the byte offset from the instruction and
+ * is written at once.  The assembler's own part is at the end of the file:
+ * the syntax of the operands, the writing of the word and its fixup, the
+ * patching of a fixup that resolved inside the object, and the directives.
+ *
+ * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
+ * names b, h, s, d, q of the floating-point registers; "#expr" for an
+ * immediate; "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm" and
+ * "[base, xm{, lsl #n}]" for memory; ":lo12:sym" and the other names listed
+ * in a64_modifier_names in front of a symbol, with or without the "#";
+ * "lsl #n", "lsr #n" and "asr #n" after a register; the names of the
+ * condition codes, of the system register tpidr_el0 and of the barrier
+ * options as operands of their own.  A symbol whose name is one of those
+ * words cannot be used bare as a branch target.
  */
 
 #include <string.h>
@@ -24,12 +45,26 @@
 #include "ld/ld.h"
 #include "arm64/a64.h"
 
-ZC_STUB_STATIC static int a64_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
-ZC_STUB_STATIC static int a64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
-ZC_STUB_STATIC static unsigned a64_as_modifier(const char *name);
-ZC_STUB_STATIC static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
-ZC_STUB_STATIC static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
-ZC_STUB_STATIC static int a64_as_fill_code(unsigned char *out, size_t size);
+static int a64_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+static int a64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
+static unsigned a64_as_modifier(const char *name);
+static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
+static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
+static int a64_as_fill_code(unsigned char *out, size_t size);
+
+/* The numbers of the :name: modifiers in as_expr.modifier; 1 is the number every target keeps for PLT, which arm64 does not accept. */
+#define A64_MOD_LO12		2U
+#define A64_MOD_GOT		3U
+#define A64_MOD_GOT_LO12	4U
+#define A64_MOD_TPREL_HI12	5U
+#define A64_MOD_TPREL_LO12_NC	6U
+#define A64_MOD_GOTTPREL	7U
+#define A64_MOD_GOTTPREL_LO12	8U
+#define A64_MOD_TLSGD		9U
+#define A64_MOD_TLSGD_LO12	10U
+
+/* The word of the nop instruction, which pads code. */
+#define A64_NOP_WORD		0xD503201FU
 
 /*
  * What one operand position of a form accepts.
@@ -94,11 +129,6 @@ struct a64_form {
 };
 
 /*
- * The forms, grouped by mnemonic, in the order the matcher tries them; the
- * first match wins (an immediate form before the register form of the same mnemonic).
- */
-
-/*
  * One condition name or alias and its code, for b.cond and cset.
  */
 struct a64_condition_name {
@@ -116,19 +146,786 @@ struct a64_register_name {
 	unsigned char is_fp;
 };
 
-/* The forms; only the terminating row until the table is filled. */
-ZC_STUB_STATIC static const struct a64_form a64_forms[] = {
+/*
+ * One modifier written between colons in front of a symbol, and its number.
+ */
+struct a64_modifier_name {
+	const char *name;
+	unsigned number;
+};
+
+/*
+ * One name of a barrier option and the CRm value it stands for.
+ */
+struct a64_barrier_name {
+	const char *name;
+	unsigned option;
+};
+
+/*
+ * The forms, grouped by mnemonic, in the order the matcher tries them; the
+ * first match wins (an immediate form before the register form of the same mnemonic).
+ *
+ * The mnemonic "b.cond" stands for b.eq, b.ne and the others: the
+ * condition is the suffix the instruction was written with.  The aliases
+ * (cmp, mov of registers, lsl by an immediate and the others) have their own
+ * rows with the fixed bits of the instruction they stand for already set.
+ */
+static const struct a64_form a64_forms[] = {
+	/*
+	 * MOVZ, MOVK and MOVN (wide immediate), 32-bit and 64-bit: hw is the shift of the 16-bit immediate in units of 16 bits.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "movz", 3, { A64F_X, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0xD2800000U },
+	{ "movz", 3, { A64F_W, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0x52800000U },
+	{ "movk", 3, { A64F_X, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0xF2800000U },
+	{ "movk", 3, { A64F_W, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0x72800000U },
+	{ "movn", 3, { A64F_X, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0x92800000U },
+	{ "movn", 3, { A64F_W, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_IMM16_HW, A64FK_NONE, 0, 0 }, 0, 0x12800000U },
+
+	/*
+	 * ADD and SUB: immediate, shifted register, and extended register with option UXTX for the forms that name the stack pointer.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "add", 4, { A64F_XSP, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x91000000U },
+	{ "add", 4, { A64F_WSP, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x11000000U },
+	{ "add", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x8B000000U },
+	{ "add", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x0B000000U },
+	{ "add", 3, { A64F_XSP, A64F_XSP, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x8B206000U },
+	{ "sub", 4, { A64F_XSP, A64F_XSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0xD1000000U },
+	{ "sub", 4, { A64F_WSP, A64F_WSP, A64F_IMM, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_IMM12, A64FK_NONE, 0 }, 0, 0x51000000U },
+	{ "sub", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCB000000U },
+	{ "sub", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4B000000U },
+	{ "sub", 3, { A64F_XSP, A64F_XSP, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0xCB206000U },
+
+	/*
+	 * CMP and CMN: the aliases of SUBS and ADDS with the destination register ZR.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "cmp", 3, { A64F_XSP, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_IMM12, A64FK_NONE, 0, 0 }, 0, 0xF100001FU },
+	{ "cmp", 3, { A64F_WSP, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_IMM12, A64FK_NONE, 0, 0 }, 0, 0x7100001FU },
+	{ "cmp", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xEB00001FU },
+	{ "cmp", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x6B00001FU },
+	{ "cmn", 3, { A64F_XSP, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_IMM12, A64FK_NONE, 0, 0 }, 0, 0xB100001FU },
+	{ "cmn", 3, { A64F_WSP, A64F_IMM, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_IMM12, A64FK_NONE, 0, 0 }, 0, 0x3100001FU },
+	{ "cmn", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xAB00001FU },
+	{ "cmn", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x2B00001FU },
+
+	/*
+	 * AND, ORR and EOR: bitmask immediate (the destination may be the stack pointer) and shifted register.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "and", 3, { A64F_XSP, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x92000000U },
+	{ "and", 3, { A64F_WSP, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x12000000U },
+	{ "and", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x8A000000U },
+	{ "and", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x0A000000U },
+	{ "orr", 3, { A64F_XSP, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0xB2000000U },
+	{ "orr", 3, { A64F_WSP, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x32000000U },
+	{ "orr", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xAA000000U },
+	{ "orr", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x2A000000U },
+	{ "eor", 3, { A64F_XSP, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0xD2000000U },
+	{ "eor", 3, { A64F_WSP, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_BITMASK, 0, 0 }, 0, 0x52000000U },
+	{ "eor", 4, { A64F_X, A64F_X, A64F_X, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0xCA000000U },
+	{ "eor", 4, { A64F_W, A64F_W, A64F_W, A64F_SHIFT, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, A64FK_SHIFT, 0 }, 0, 0x4A000000U },
+
+	/*
+	 * TST: the alias of ANDS with the destination register ZR.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "tst", 2, { A64F_X, A64F_IMM, 0, 0, 0 }, { A64FK_RN, A64FK_BITMASK, 0, 0, 0 }, 0, 0xF200001FU },
+	{ "tst", 2, { A64F_W, A64F_IMM, 0, 0, 0 }, { A64FK_RN, A64FK_BITMASK, 0, 0, 0 }, 0, 0x7200001FU },
+	{ "tst", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xEA00001FU },
+	{ "tst", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RN, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x6A00001FU },
+
+	/*
+	 * MOV between registers: the alias of ORR (shifted register) with Rn = ZR, and between a register and the stack pointer the alias of ADD (immediate) with imm 0.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "mov", 2, { A64F_X, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0xAA0003E0U },
+	{ "mov", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x2A0003E0U },
+	{ "mov", 2, { A64F_XSP, A64F_XSP, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x91000000U },
+	{ "mov", 2, { A64F_WSP, A64F_WSP, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x11000000U },
+
+	/*
+	 * MVN (alias of ORN with Rn = ZR), NEG (alias of SUB shifted with Rn = ZR) and MUL (alias of MADD with Ra = ZR).
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "mvn", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xAA2003E0U },
+	{ "mvn", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x2A2003E0U },
+	{ "neg", 3, { A64F_X, A64F_X, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0xCB0003E0U },
+	{ "neg", 3, { A64F_W, A64F_W, A64F_SHIFT, 0, 0 }, { A64FK_RD, A64FK_RM, A64FK_SHIFT, 0, 0 }, 0, 0x4B0003E0U },
+	{ "mul", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9B007C00U },
+	{ "mul", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1B007C00U },
+
+	/*
+	 * SDIV and UDIV.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "sdiv", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9AC00C00U },
+	{ "sdiv", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1AC00C00U },
+	{ "udiv", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9AC00800U },
+	{ "udiv", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1AC00800U },
+
+	/*
+	 * LSL, LSR and ASR: by immediate the aliases of UBFM and SBFM (immr and imms from the shift amount), by register LSLV, LSRV and ASRV.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "lsl", 3, { A64F_X, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_UBFM_LSL, 0, 0 }, 0, 0xD3400000U },
+	{ "lsl", 3, { A64F_W, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_UBFM_LSL, 0, 0 }, 0, 0x53000000U },
+	{ "lsl", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9AC02000U },
+	{ "lsl", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1AC02000U },
+	{ "lsr", 3, { A64F_X, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_UBFM_LSR, 0, 0 }, 0, 0xD3400000U },
+	{ "lsr", 3, { A64F_W, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_UBFM_LSR, 0, 0 }, 0, 0x53000000U },
+	{ "lsr", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9AC02400U },
+	{ "lsr", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1AC02400U },
+	{ "asr", 3, { A64F_X, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_UBFM_LSR, 0, 0 }, 0, 0x93400000U },
+	{ "asr", 3, { A64F_W, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_UBFM_LSR, 0, 0 }, 0, 0x13000000U },
+	{ "asr", 3, { A64F_X, A64F_X, A64F_X, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x9AC02800U },
+	{ "asr", 3, { A64F_W, A64F_W, A64F_W, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1AC02800U },
+
+	/*
+	 * SXTB, SXTH, SXTW, UXTB and UXTH: the aliases of SBFM and UBFM with immr = 0 and imms = 7, 15 or 31.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "sxtb", 2, { A64F_X, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x93401C00U },
+	{ "sxtb", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x13001C00U },
+	{ "sxth", 2, { A64F_X, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x93403C00U },
+	{ "sxth", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x13003C00U },
+	{ "sxtw", 2, { A64F_X, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x93407C00U },
+	{ "uxtb", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x53001C00U },
+	{ "uxth", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x53003C00U },
+
+	/*
+	 * REV and REV16.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "rev", 2, { A64F_X, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0xDAC00C00U },
+	{ "rev", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x5AC00800U },
+	{ "rev16", 2, { A64F_X, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0xDAC00400U },
+	{ "rev16", 2, { A64F_W, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x5AC00400U },
+
+	/*
+	 * CSET: the alias of CSINC Rd, ZR, ZR with the condition inverted.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "cset", 2, { A64F_X, A64F_COND, 0, 0, 0 }, { A64FK_RD, A64FK_COND, 0, 0, 0 }, 0, 0x9A9F07E0U },
+	{ "cset", 2, { A64F_W, A64F_COND, 0, 0, 0 }, { A64FK_RD, A64FK_COND, 0, 0, 0 }, 0, 0x1A9F07E0U },
+
+	/*
+	 * LDR and STR of a general register: unsigned scaled offset, pre-index, post-index and register offset (option 011, LSL, S = 1 when the index is scaled).
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ldr", 2, { A64F_X, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 3, 0xF9400000U },
+	{ "ldr", 2, { A64F_W, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 2, 0xB9400000U },
+	{ "ldr", 2, { A64F_X, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xF8400C00U },
+	{ "ldr", 2, { A64F_W, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xB8400C00U },
+	{ "ldr", 2, { A64F_X, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xF8400400U },
+	{ "ldr", 2, { A64F_W, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xB8400400U },
+	{ "ldr", 2, { A64F_X, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 3, 0xF8606800U },
+	{ "ldr", 2, { A64F_W, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 2, 0xB8606800U },
+	{ "str", 2, { A64F_X, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 3, 0xF9000000U },
+	{ "str", 2, { A64F_W, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 2, 0xB9000000U },
+	{ "str", 2, { A64F_X, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xF8000C00U },
+	{ "str", 2, { A64F_W, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xB8000C00U },
+	{ "str", 2, { A64F_X, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xF8000400U },
+	{ "str", 2, { A64F_W, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xB8000400U },
+	{ "str", 2, { A64F_X, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 3, 0xF8206800U },
+	{ "str", 2, { A64F_W, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 2, 0xB8206800U },
+
+	/*
+	 * LDR and STR of a scalar floating-point register (S, D, Q): the same four addressing forms.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ldr", 2, { A64F_S, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 2, 0xBD400000U },
+	{ "ldr", 2, { A64F_D, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 3, 0xFD400000U },
+	{ "ldr", 2, { A64F_Q, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 4, 0x3DC00000U },
+	{ "ldr", 2, { A64F_S, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xBC400C00U },
+	{ "ldr", 2, { A64F_D, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xFC400C00U },
+	{ "ldr", 2, { A64F_Q, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 4, 0x3CC00C00U },
+	{ "ldr", 2, { A64F_S, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xBC400400U },
+	{ "ldr", 2, { A64F_D, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xFC400400U },
+	{ "ldr", 2, { A64F_Q, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 4, 0x3CC00400U },
+	{ "ldr", 2, { A64F_S, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 2, 0xBC606800U },
+	{ "ldr", 2, { A64F_D, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 3, 0xFC606800U },
+	{ "ldr", 2, { A64F_Q, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 4, 0x3CE06800U },
+	{ "str", 2, { A64F_S, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 2, 0xBD000000U },
+	{ "str", 2, { A64F_D, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 3, 0xFD000000U },
+	{ "str", 2, { A64F_Q, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 4, 0x3D800000U },
+	{ "str", 2, { A64F_S, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xBC000C00U },
+	{ "str", 2, { A64F_D, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xFC000C00U },
+	{ "str", 2, { A64F_Q, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 4, 0x3C800C00U },
+	{ "str", 2, { A64F_S, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xBC000400U },
+	{ "str", 2, { A64F_D, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 3, 0xFC000400U },
+	{ "str", 2, { A64F_Q, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 4, 0x3C800400U },
+	{ "str", 2, { A64F_S, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 2, 0xBC206800U },
+	{ "str", 2, { A64F_D, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 3, 0xFC206800U },
+	{ "str", 2, { A64F_Q, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 4, 0x3CA06800U },
+
+	/*
+	 * LDRB, LDRH, STRB and STRH: unsigned scaled offset, pre-index, post-index and register offset.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ldrb", 2, { A64F_W, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 0, 0x39400000U },
+	{ "ldrb", 2, { A64F_W, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x38400C00U },
+	{ "ldrb", 2, { A64F_W, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x38400400U },
+	{ "ldrb", 2, { A64F_W, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x38606800U },
+	{ "strb", 2, { A64F_W, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 0, 0x39000000U },
+	{ "strb", 2, { A64F_W, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x38000C00U },
+	{ "strb", 2, { A64F_W, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x38000400U },
+	{ "strb", 2, { A64F_W, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 0, 0x38206800U },
+	{ "ldrh", 2, { A64F_W, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 1, 0x79400000U },
+	{ "ldrh", 2, { A64F_W, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x78400C00U },
+	{ "ldrh", 2, { A64F_W, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x78400400U },
+	{ "ldrh", 2, { A64F_W, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 1, 0x78606800U },
+	{ "strh", 2, { A64F_W, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 1, 0x79000000U },
+	{ "strh", 2, { A64F_W, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x78000C00U },
+	{ "strh", 2, { A64F_W, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 1, 0x78000400U },
+	{ "strh", 2, { A64F_W, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 1, 0x78206800U },
+
+	/*
+	 * LDRSW: unsigned scaled offset, pre-index, post-index and register offset.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ldrsw", 2, { A64F_X, A64F_MEM_UOFF, 0, 0, 0 }, { A64FK_RD, A64FK_IMM12, 0, 0, 0 }, 2, 0xB9800000U },
+	{ "ldrsw", 2, { A64F_X, A64F_MEM_PRE, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xB8800C00U },
+	{ "ldrsw", 2, { A64F_X, A64F_MEM_POST, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 2, 0xB8800400U },
+	{ "ldrsw", 2, { A64F_X, A64F_MEM_REG, 0, 0, 0 }, { A64FK_RD, A64FK_RM, 0, 0, 0 }, 2, 0xB8A06800U },
+
+	/*
+	 * LDUR, STUR, LDURB, STURB, LDURH, STURH and LDURSW: the unscaled signed 9-bit offset.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ldur", 2, { A64F_X, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xF8400000U },
+	{ "ldur", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xB8400000U },
+	{ "stur", 2, { A64F_X, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xF8000000U },
+	{ "stur", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xB8000000U },
+	{ "ldur", 2, { A64F_S, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xBC400000U },
+	{ "ldur", 2, { A64F_D, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xFC400000U },
+	{ "ldur", 2, { A64F_Q, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3CC00000U },
+	{ "stur", 2, { A64F_S, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xBC000000U },
+	{ "stur", 2, { A64F_D, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xFC000000U },
+	{ "stur", 2, { A64F_Q, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x3C800000U },
+	{ "ldurb", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x38400000U },
+	{ "sturb", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x38000000U },
+	{ "ldurh", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x78400000U },
+	{ "sturh", 2, { A64F_W, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0x78000000U },
+	{ "ldursw", 2, { A64F_X, A64F_MEM_SOFF9, 0, 0, 0 }, { A64FK_RD, A64FK_IMM9, 0, 0, 0 }, 0, 0xB8800000U },
+
+	/*
+	 * LDP and STP of general and floating-point registers: signed offset, pre-index and post-index with the 7-bit offset scaled by the register size.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ldp", 3, { A64F_X, A64F_X, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0xA9400000U },
+	{ "ldp", 3, { A64F_W, A64F_W, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x29400000U },
+	{ "ldp", 3, { A64F_X, A64F_X, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0xA9C00000U },
+	{ "ldp", 3, { A64F_W, A64F_W, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x29C00000U },
+	{ "ldp", 3, { A64F_X, A64F_X, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0xA8C00000U },
+	{ "ldp", 3, { A64F_W, A64F_W, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x28C00000U },
+	{ "stp", 3, { A64F_X, A64F_X, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0xA9000000U },
+	{ "stp", 3, { A64F_W, A64F_W, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x29000000U },
+	{ "stp", 3, { A64F_X, A64F_X, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0xA9800000U },
+	{ "stp", 3, { A64F_W, A64F_W, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x29800000U },
+	{ "stp", 3, { A64F_X, A64F_X, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0xA8800000U },
+	{ "stp", 3, { A64F_W, A64F_W, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x28800000U },
+	{ "ldp", 3, { A64F_S, A64F_S, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x2D400000U },
+	{ "ldp", 3, { A64F_D, A64F_D, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0x6D400000U },
+	{ "ldp", 3, { A64F_Q, A64F_Q, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 4, 0xAD400000U },
+	{ "ldp", 3, { A64F_S, A64F_S, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x2DC00000U },
+	{ "ldp", 3, { A64F_D, A64F_D, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0x6DC00000U },
+	{ "ldp", 3, { A64F_Q, A64F_Q, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 4, 0xADC00000U },
+	{ "ldp", 3, { A64F_S, A64F_S, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x2CC00000U },
+	{ "ldp", 3, { A64F_D, A64F_D, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0x6CC00000U },
+	{ "ldp", 3, { A64F_Q, A64F_Q, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 4, 0xACC00000U },
+	{ "stp", 3, { A64F_S, A64F_S, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x2D000000U },
+	{ "stp", 3, { A64F_D, A64F_D, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0x6D000000U },
+	{ "stp", 3, { A64F_Q, A64F_Q, A64F_MEM_PAIR, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 4, 0xAD000000U },
+	{ "stp", 3, { A64F_S, A64F_S, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x2D800000U },
+	{ "stp", 3, { A64F_D, A64F_D, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0x6D800000U },
+	{ "stp", 3, { A64F_Q, A64F_Q, A64F_MEM_PRE, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 4, 0xAD800000U },
+	{ "stp", 3, { A64F_S, A64F_S, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x2C800000U },
+	{ "stp", 3, { A64F_D, A64F_D, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 3, 0x6C800000U },
+	{ "stp", 3, { A64F_Q, A64F_Q, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 4, 0xAC800000U },
+
+	/*
+	 * B, BL, B.cond (the condition is the suffix of the mnemonic), CBZ, CBNZ, BR, BLR and RET.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "b", 1, { A64F_LABEL26, 0, 0, 0, 0 }, { A64FK_LABEL26, 0, 0, 0, 0 }, 0, 0x14000000U },
+	{ "bl", 1, { A64F_LABEL26, 0, 0, 0, 0 }, { A64FK_LABEL26, 0, 0, 0, 0 }, 0, 0x94000000U },
+	{ "b.cond", 1, { A64F_LABEL19, 0, 0, 0, 0 }, { A64FK_LABEL19, 0, 0, 0, 0 }, 0, 0x54000000U },
+	{ "cbz", 2, { A64F_X, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0xB4000000U },
+	{ "cbz", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x34000000U },
+	{ "cbnz", 2, { A64F_X, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0xB5000000U },
+	{ "cbnz", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x35000000U },
+	{ "br", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD61F0000U },
+	{ "blr", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD63F0000U },
+	{ "ret", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD65F03C0U },
+	{ "ret", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD65F0000U },
+
+	/*
+	 * ADR and ADRP: immlo at bits 30:29 and immhi at bits 23:5.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "adr", 2, { A64F_X, A64F_ADR, 0, 0, 0 }, { A64FK_RD, A64FK_ADR, 0, 0, 0 }, 0, 0x10000000U },
+	{ "adrp", 2, { A64F_X, A64F_ADRP, 0, 0, 0 }, { A64FK_RD, A64FK_ADR, 0, 0, 0 }, 0, 0x90000000U },
+
+	/*
+	 * SVC, BRK, NOP, WFE (HINT #2), MRS (the system register fills bits 20:5), DMB and CLREX (CRm = 15 when written without an operand).
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "svc", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_IMM16_SVC, 0, 0, 0, 0 }, 0, 0xD4000001U },
+	{ "brk", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_IMM16_SVC, 0, 0, 0, 0 }, 0, 0xD4200000U },
+	{ "nop", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503201FU },
+	{ "wfe", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503205FU },
+	{ "mrs", 2, { A64F_X, A64F_SYSREG, 0, 0, 0 }, { A64FK_RD, A64FK_SYSREG, 0, 0, 0 }, 0, 0xD5200000U },
+	{ "dmb", 1, { A64F_BARRIER, 0, 0, 0, 0 }, { A64FK_CRM, 0, 0, 0, 0 }, 0, 0xD50330BFU },
+	{ "clrex", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD5033F5FU },
+
+	/*
+	 * Load-acquire, store-release and the exclusive pairs: LDAR, STLR, LDAXR, STLXR and their byte and halfword forms.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "ldar", 2, { A64F_X, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0xC8DFFC00U },
+	{ "ldar", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x88DFFC00U },
+	{ "stlr", 2, { A64F_X, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0xC89FFC00U },
+	{ "stlr", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x889FFC00U },
+	{ "ldaxr", 2, { A64F_X, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0xC85FFC00U },
+	{ "ldaxr", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x885FFC00U },
+	{ "ldarb", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x08DFFC00U },
+	{ "ldarh", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x48DFFC00U },
+	{ "stlrb", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x089FFC00U },
+	{ "stlrh", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x489FFC00U },
+	{ "ldaxrb", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x085FFC00U },
+	{ "ldaxrh", 2, { A64F_W, A64F_MEM_BASE, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x485FFC00U },
+	{ "stlxr", 3, { A64F_W, A64F_X, A64F_MEM_BASE, 0, 0 }, { A64FK_RS, A64FK_RD, A64FK_RN, 0, 0 }, 0, 0xC800FC00U },
+	{ "stlxr", 3, { A64F_W, A64F_W, A64F_MEM_BASE, 0, 0 }, { A64FK_RS, A64FK_RD, A64FK_RN, 0, 0 }, 0, 0x8800FC00U },
+	{ "stlxrb", 3, { A64F_W, A64F_W, A64F_MEM_BASE, 0, 0 }, { A64FK_RS, A64FK_RD, A64FK_RN, 0, 0 }, 0, 0x0800FC00U },
+	{ "stlxrh", 3, { A64F_W, A64F_W, A64F_MEM_BASE, 0, 0 }, { A64FK_RS, A64FK_RD, A64FK_RN, 0, 0 }, 0, 0x4800FC00U },
+
+	/*
+	 * Scalar floating point: FMOV (register, between a general and a floating-point register), FADD, FSUB, FMUL, FDIV, FNEG, FCMP, SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT; the type field selects single or double.
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "fmov", 2, { A64F_S, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E204000U },
+	{ "fmov", 2, { A64F_D, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E604000U },
+	{ "fmov", 2, { A64F_S, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E270000U },
+	{ "fmov", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E260000U },
+	{ "fmov", 2, { A64F_D, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E670000U },
+	{ "fmov", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E660000U },
+	{ "fadd", 3, { A64F_S, A64F_S, A64F_S, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E202800U },
+	{ "fadd", 3, { A64F_D, A64F_D, A64F_D, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E602800U },
+	{ "fsub", 3, { A64F_S, A64F_S, A64F_S, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E203800U },
+	{ "fsub", 3, { A64F_D, A64F_D, A64F_D, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E603800U },
+	{ "fmul", 3, { A64F_S, A64F_S, A64F_S, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E200800U },
+	{ "fmul", 3, { A64F_D, A64F_D, A64F_D, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E600800U },
+	{ "fdiv", 3, { A64F_S, A64F_S, A64F_S, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E201800U },
+	{ "fdiv", 3, { A64F_D, A64F_D, A64F_D, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E601800U },
+	{ "fneg", 2, { A64F_S, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E214000U },
+	{ "fneg", 2, { A64F_D, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E614000U },
+	{ "fcmp", 2, { A64F_S, A64F_S, 0, 0, 0 }, { A64FK_RN, A64FK_RM, 0, 0, 0 }, 0, 0x1E202000U },
+	{ "fcmp", 2, { A64F_D, A64F_D, 0, 0, 0 }, { A64FK_RN, A64FK_RM, 0, 0, 0 }, 0, 0x1E602000U },
+	{ "scvtf", 2, { A64F_S, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E220000U },
+	{ "scvtf", 2, { A64F_S, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E220000U },
+	{ "scvtf", 2, { A64F_D, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E620000U },
+	{ "scvtf", 2, { A64F_D, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E620000U },
+	{ "ucvtf", 2, { A64F_S, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E230000U },
+	{ "ucvtf", 2, { A64F_S, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E230000U },
+	{ "ucvtf", 2, { A64F_D, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E630000U },
+	{ "ucvtf", 2, { A64F_D, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E630000U },
+	{ "fcvtzs", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E380000U },
+	{ "fcvtzs", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E380000U },
+	{ "fcvtzs", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E780000U },
+	{ "fcvtzs", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E780000U },
+	{ "fcvtzu", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E390000U },
+	{ "fcvtzu", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E390000U },
+	{ "fcvtzu", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E790000U },
+	{ "fcvtzu", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E790000U },
+	{ "fcvt", 2, { A64F_D, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E22C000U },
+	{ "fcvt", 2, { A64F_S, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E624000U },
+	/* The end of the table. */
 	{ NULL, 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0 }
 };
 
-/* The condition names and aliases; only the terminating row until filled. */
-ZC_STUB_STATIC static const struct a64_condition_name a64_condition_aliases[] = {
+/*
+ * The condition names and aliases.
+ *
+ * Values referenced: [ARMARM] the table of condition codes (EQ 0000, NE 0001,
+ * CS or HS 0010, CC or LO 0011, MI 0100, PL 0101, VS 0110, VC 0111, HI 1000,
+ * LS 1001, GE 1010, LT 1011, GT 1100, LE 1101, AL 1110).
+ */
+static const struct a64_condition_name a64_condition_aliases[] = {
+	{ "eq", 0 },
+	{ "ne", 1 },
+	{ "cs", 2 },
+	{ "hs", 2 },
+	{ "cc", 3 },
+	{ "lo", 3 },
+	{ "mi", 4 },
+	{ "pl", 5 },
+	{ "vs", 6 },
+	{ "vc", 7 },
+	{ "hi", 8 },
+	{ "ls", 9 },
+	{ "ge", 10 },
+	{ "lt", 11 },
+	{ "gt", 12 },
+	{ "le", 13 },
+	{ "al", 14 },
 	{ NULL, 0 }
 };
 
-/* The register names; only the terminating row until filled. */
-ZC_STUB_STATIC static const struct a64_register_name a64_register_names[] = {
+/*
+ * The register names; the parser looks a written name up here.
+ *
+ * Values referenced: [ARMARM] the register names of the A64 instruction
+ * descriptions: Xn and Wn for the general registers (31 is SP or ZR by the
+ * instruction), Bn, Hn, Sn, Dn and Qn for the scalar views of the SIMD and
+ * floating-point registers; LR is the name of X30 in the procedure call
+ * standard.
+ */
+static const struct a64_register_name a64_register_names[] = {
+	/* General registers, 64-bit names (x0..x30), the link register alias and the stack and zero registers. */
+	{ "x0", A64_X0, 8, 0 },
+	{ "x1", A64_X1, 8, 0 },
+	{ "x2", A64_X2, 8, 0 },
+	{ "x3", A64_X3, 8, 0 },
+	{ "x4", A64_X4, 8, 0 },
+	{ "x5", A64_X5, 8, 0 },
+	{ "x6", A64_X6, 8, 0 },
+	{ "x7", A64_X7, 8, 0 },
+	{ "x8", A64_X8, 8, 0 },
+	{ "x9", A64_X9, 8, 0 },
+	{ "x10", A64_X10, 8, 0 },
+	{ "x11", A64_X11, 8, 0 },
+	{ "x12", A64_X12, 8, 0 },
+	{ "x13", A64_X13, 8, 0 },
+	{ "x14", A64_X14, 8, 0 },
+	{ "x15", A64_X15, 8, 0 },
+	{ "x16", A64_X16, 8, 0 },
+	{ "x17", A64_X17, 8, 0 },
+	{ "x18", A64_X18, 8, 0 },
+	{ "x19", A64_X19, 8, 0 },
+	{ "x20", A64_X20, 8, 0 },
+	{ "x21", A64_X21, 8, 0 },
+	{ "x22", A64_X22, 8, 0 },
+	{ "x23", A64_X23, 8, 0 },
+	{ "x24", A64_X24, 8, 0 },
+	{ "x25", A64_X25, 8, 0 },
+	{ "x26", A64_X26, 8, 0 },
+	{ "x27", A64_X27, 8, 0 },
+	{ "x28", A64_X28, 8, 0 },
+	{ "x29", A64_X29, 8, 0 },
+	{ "x30", A64_X30, 8, 0 },
+	{ "lr", A64_X30, 8, 0 },
+	{ "sp", A64_SP, 8, 0 },
+	{ "xzr", A64_XZR, 8, 0 },
+
+	/* General registers, 32-bit names (w0..w30), the stack and zero registers. */
+	{ "w0", A64_X0, 4, 0 },
+	{ "w1", A64_X1, 4, 0 },
+	{ "w2", A64_X2, 4, 0 },
+	{ "w3", A64_X3, 4, 0 },
+	{ "w4", A64_X4, 4, 0 },
+	{ "w5", A64_X5, 4, 0 },
+	{ "w6", A64_X6, 4, 0 },
+	{ "w7", A64_X7, 4, 0 },
+	{ "w8", A64_X8, 4, 0 },
+	{ "w9", A64_X9, 4, 0 },
+	{ "w10", A64_X10, 4, 0 },
+	{ "w11", A64_X11, 4, 0 },
+	{ "w12", A64_X12, 4, 0 },
+	{ "w13", A64_X13, 4, 0 },
+	{ "w14", A64_X14, 4, 0 },
+	{ "w15", A64_X15, 4, 0 },
+	{ "w16", A64_X16, 4, 0 },
+	{ "w17", A64_X17, 4, 0 },
+	{ "w18", A64_X18, 4, 0 },
+	{ "w19", A64_X19, 4, 0 },
+	{ "w20", A64_X20, 4, 0 },
+	{ "w21", A64_X21, 4, 0 },
+	{ "w22", A64_X22, 4, 0 },
+	{ "w23", A64_X23, 4, 0 },
+	{ "w24", A64_X24, 4, 0 },
+	{ "w25", A64_X25, 4, 0 },
+	{ "w26", A64_X26, 4, 0 },
+	{ "w27", A64_X27, 4, 0 },
+	{ "w28", A64_X28, 4, 0 },
+	{ "w29", A64_X29, 4, 0 },
+	{ "w30", A64_X30, 4, 0 },
+	{ "wsp", A64_SP, 4, 0 },
+	{ "wzr", A64_XZR, 4, 0 },
+
+	/* Floating-point and vector registers named as a scalar of single precision (s0..s31). */
+	{ "s0", A64_V0, 4, 1 },
+	{ "s1", A64_V1, 4, 1 },
+	{ "s2", A64_V2, 4, 1 },
+	{ "s3", A64_V3, 4, 1 },
+	{ "s4", A64_V4, 4, 1 },
+	{ "s5", A64_V5, 4, 1 },
+	{ "s6", A64_V6, 4, 1 },
+	{ "s7", A64_V7, 4, 1 },
+	{ "s8", A64_V8, 4, 1 },
+	{ "s9", A64_V9, 4, 1 },
+	{ "s10", A64_V10, 4, 1 },
+	{ "s11", A64_V11, 4, 1 },
+	{ "s12", A64_V12, 4, 1 },
+	{ "s13", A64_V13, 4, 1 },
+	{ "s14", A64_V14, 4, 1 },
+	{ "s15", A64_V15, 4, 1 },
+	{ "s16", A64_V16, 4, 1 },
+	{ "s17", A64_V17, 4, 1 },
+	{ "s18", A64_V18, 4, 1 },
+	{ "s19", A64_V19, 4, 1 },
+	{ "s20", A64_V20, 4, 1 },
+	{ "s21", A64_V21, 4, 1 },
+	{ "s22", A64_V22, 4, 1 },
+	{ "s23", A64_V23, 4, 1 },
+	{ "s24", A64_V24, 4, 1 },
+	{ "s25", A64_V25, 4, 1 },
+	{ "s26", A64_V26, 4, 1 },
+	{ "s27", A64_V27, 4, 1 },
+	{ "s28", A64_V28, 4, 1 },
+	{ "s29", A64_V29, 4, 1 },
+	{ "s30", A64_V30, 4, 1 },
+	{ "s31", A64_V31, 4, 1 },
+
+	/* Floating-point and vector registers named as a scalar of double precision (d0..d31). */
+	{ "d0", A64_V0, 8, 1 },
+	{ "d1", A64_V1, 8, 1 },
+	{ "d2", A64_V2, 8, 1 },
+	{ "d3", A64_V3, 8, 1 },
+	{ "d4", A64_V4, 8, 1 },
+	{ "d5", A64_V5, 8, 1 },
+	{ "d6", A64_V6, 8, 1 },
+	{ "d7", A64_V7, 8, 1 },
+	{ "d8", A64_V8, 8, 1 },
+	{ "d9", A64_V9, 8, 1 },
+	{ "d10", A64_V10, 8, 1 },
+	{ "d11", A64_V11, 8, 1 },
+	{ "d12", A64_V12, 8, 1 },
+	{ "d13", A64_V13, 8, 1 },
+	{ "d14", A64_V14, 8, 1 },
+	{ "d15", A64_V15, 8, 1 },
+	{ "d16", A64_V16, 8, 1 },
+	{ "d17", A64_V17, 8, 1 },
+	{ "d18", A64_V18, 8, 1 },
+	{ "d19", A64_V19, 8, 1 },
+	{ "d20", A64_V20, 8, 1 },
+	{ "d21", A64_V21, 8, 1 },
+	{ "d22", A64_V22, 8, 1 },
+	{ "d23", A64_V23, 8, 1 },
+	{ "d24", A64_V24, 8, 1 },
+	{ "d25", A64_V25, 8, 1 },
+	{ "d26", A64_V26, 8, 1 },
+	{ "d27", A64_V27, 8, 1 },
+	{ "d28", A64_V28, 8, 1 },
+	{ "d29", A64_V29, 8, 1 },
+	{ "d30", A64_V30, 8, 1 },
+	{ "d31", A64_V31, 8, 1 },
+
+	/* Floating-point and vector registers named as a scalar of quad word (q0..q31). */
+	{ "q0", A64_V0, 16, 1 },
+	{ "q1", A64_V1, 16, 1 },
+	{ "q2", A64_V2, 16, 1 },
+	{ "q3", A64_V3, 16, 1 },
+	{ "q4", A64_V4, 16, 1 },
+	{ "q5", A64_V5, 16, 1 },
+	{ "q6", A64_V6, 16, 1 },
+	{ "q7", A64_V7, 16, 1 },
+	{ "q8", A64_V8, 16, 1 },
+	{ "q9", A64_V9, 16, 1 },
+	{ "q10", A64_V10, 16, 1 },
+	{ "q11", A64_V11, 16, 1 },
+	{ "q12", A64_V12, 16, 1 },
+	{ "q13", A64_V13, 16, 1 },
+	{ "q14", A64_V14, 16, 1 },
+	{ "q15", A64_V15, 16, 1 },
+	{ "q16", A64_V16, 16, 1 },
+	{ "q17", A64_V17, 16, 1 },
+	{ "q18", A64_V18, 16, 1 },
+	{ "q19", A64_V19, 16, 1 },
+	{ "q20", A64_V20, 16, 1 },
+	{ "q21", A64_V21, 16, 1 },
+	{ "q22", A64_V22, 16, 1 },
+	{ "q23", A64_V23, 16, 1 },
+	{ "q24", A64_V24, 16, 1 },
+	{ "q25", A64_V25, 16, 1 },
+	{ "q26", A64_V26, 16, 1 },
+	{ "q27", A64_V27, 16, 1 },
+	{ "q28", A64_V28, 16, 1 },
+	{ "q29", A64_V29, 16, 1 },
+	{ "q30", A64_V30, 16, 1 },
+	{ "q31", A64_V31, 16, 1 },
+
+	/* Floating-point and vector registers named as a scalar of byte (b0..b31). */
+	{ "b0", A64_V0, 1, 1 },
+	{ "b1", A64_V1, 1, 1 },
+	{ "b2", A64_V2, 1, 1 },
+	{ "b3", A64_V3, 1, 1 },
+	{ "b4", A64_V4, 1, 1 },
+	{ "b5", A64_V5, 1, 1 },
+	{ "b6", A64_V6, 1, 1 },
+	{ "b7", A64_V7, 1, 1 },
+	{ "b8", A64_V8, 1, 1 },
+	{ "b9", A64_V9, 1, 1 },
+	{ "b10", A64_V10, 1, 1 },
+	{ "b11", A64_V11, 1, 1 },
+	{ "b12", A64_V12, 1, 1 },
+	{ "b13", A64_V13, 1, 1 },
+	{ "b14", A64_V14, 1, 1 },
+	{ "b15", A64_V15, 1, 1 },
+	{ "b16", A64_V16, 1, 1 },
+	{ "b17", A64_V17, 1, 1 },
+	{ "b18", A64_V18, 1, 1 },
+	{ "b19", A64_V19, 1, 1 },
+	{ "b20", A64_V20, 1, 1 },
+	{ "b21", A64_V21, 1, 1 },
+	{ "b22", A64_V22, 1, 1 },
+	{ "b23", A64_V23, 1, 1 },
+	{ "b24", A64_V24, 1, 1 },
+	{ "b25", A64_V25, 1, 1 },
+	{ "b26", A64_V26, 1, 1 },
+	{ "b27", A64_V27, 1, 1 },
+	{ "b28", A64_V28, 1, 1 },
+	{ "b29", A64_V29, 1, 1 },
+	{ "b30", A64_V30, 1, 1 },
+	{ "b31", A64_V31, 1, 1 },
+
+	/* Floating-point and vector registers named as a scalar of half precision (h0..h31). */
+	{ "h0", A64_V0, 2, 1 },
+	{ "h1", A64_V1, 2, 1 },
+	{ "h2", A64_V2, 2, 1 },
+	{ "h3", A64_V3, 2, 1 },
+	{ "h4", A64_V4, 2, 1 },
+	{ "h5", A64_V5, 2, 1 },
+	{ "h6", A64_V6, 2, 1 },
+	{ "h7", A64_V7, 2, 1 },
+	{ "h8", A64_V8, 2, 1 },
+	{ "h9", A64_V9, 2, 1 },
+	{ "h10", A64_V10, 2, 1 },
+	{ "h11", A64_V11, 2, 1 },
+	{ "h12", A64_V12, 2, 1 },
+	{ "h13", A64_V13, 2, 1 },
+	{ "h14", A64_V14, 2, 1 },
+	{ "h15", A64_V15, 2, 1 },
+	{ "h16", A64_V16, 2, 1 },
+	{ "h17", A64_V17, 2, 1 },
+	{ "h18", A64_V18, 2, 1 },
+	{ "h19", A64_V19, 2, 1 },
+	{ "h20", A64_V20, 2, 1 },
+	{ "h21", A64_V21, 2, 1 },
+	{ "h22", A64_V22, 2, 1 },
+	{ "h23", A64_V23, 2, 1 },
+	{ "h24", A64_V24, 2, 1 },
+	{ "h25", A64_V25, 2, 1 },
+	{ "h26", A64_V26, 2, 1 },
+	{ "h27", A64_V27, 2, 1 },
+	{ "h28", A64_V28, 2, 1 },
+	{ "h29", A64_V29, 2, 1 },
+	{ "h30", A64_V30, 2, 1 },
+	{ "h31", A64_V31, 2, 1 },
+	/* The end of the table. */
 	{ NULL, CG_REG_NONE, 0, 0 }
+};
+
+/*
+ * The modifiers that may be written as :name: in front of a symbol.
+ *
+ * Values referenced: the assembly syntax of the relocation operators of
+ * [AAELF64] (the "Relocation operations" columns of its static relocation
+ * tables: :lo12:, :got:, :got_lo12:, :tprel_hi12:, :tprel_lo12_nc:,
+ * :gottprel:, :gottprel_lo12:, :tlsgd:, :tlsgd_lo12:).
+ */
+static const struct a64_modifier_name a64_modifier_names[] = {
+	{ "lo12", A64_MOD_LO12 },
+	{ "got", A64_MOD_GOT },
+	{ "got_lo12", A64_MOD_GOT_LO12 },
+	{ "tprel_hi12", A64_MOD_TPREL_HI12 },
+	{ "tprel_lo12_nc", A64_MOD_TPREL_LO12_NC },
+	{ "gottprel", A64_MOD_GOTTPREL },
+	{ "gottprel_lo12", A64_MOD_GOTTPREL_LO12 },
+	{ "tlsgd", A64_MOD_TLSGD },
+	{ "tlsgd_lo12", A64_MOD_TLSGD_LO12 },
+	{ NULL, 0 }
+};
+
+/*
+ * The names of the barrier options and their CRm field.
+ *
+ * Values referenced: [ARMARM] DMB, the table of the option names (OSHLD 0001,
+ * OSHST 0010, OSH 0011, NSHLD 0101, NSHST 0110, NSH 0111, ISHLD 1001,
+ * ISHST 1010, ISH 1011, LD 1101, ST 1110, SY 1111).
+ */
+static const struct a64_barrier_name a64_barrier_names[] = {
+	{ "oshld", 1 },
+	{ "oshst", 2 },
+	{ "osh", 3 },
+	{ "nshld", 5 },
+	{ "nshst", 6 },
+	{ "nsh", 7 },
+	{ "ishld", 9 },
+	{ "ishst", 10 },
+	{ "ish", 11 },
+	{ "ld", 13 },
+	{ "st", 14 },
+	{ "sy", 15 },
+	{ NULL, 0 }
+};
+
+/*
+ * The names of the shifts that may follow a register, in the order of the shift field (lsl 00, lsr 01, asr 10).
+ */
+static const char *const a64_shift_names[] = {
+	"lsl",
+	"lsr",
+	"asr",
+	NULL
 };
 
 /*
@@ -145,17 +942,41 @@ const struct as_target_ops a64_as_target_ops = {
 	a64_as_fill_code
 };
 
-ZC_STUB_STATIC static const struct a64_form *a64_find_form(const struct a64_asm_inst *inst, const char *mnemonic, unsigned *condition);
-ZC_STUB_STATIC static int a64_operand_matches(const struct a64_asm_operand *operand, unsigned form_operand, unsigned scale_log2);
-ZC_STUB_STATIC static int a64_put_field(uint32_t *word, unsigned field_kind, const struct a64_asm_operand *operand, unsigned scale_log2, unsigned size, const char **message);
-ZC_STUB_STATIC static int a64_resolve_alias(struct a64_asm_inst *inst, const char **message);
-ZC_STUB_STATIC static uint32_t a64_reloc_for(const struct a64_form *form, const struct a64_asm_operand *operand);
-ZC_STUB_STATIC static unsigned a64_hw_number(cg_reg reg);
-ZC_STUB_STATIC static int a64_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
-ZC_STUB_STATIC static int a64_parse_modifier(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
+static const struct a64_form *a64_find_form(const struct a64_asm_inst *inst, const char *mnemonic, unsigned *condition);
+static int a64_operand_matches(const struct a64_asm_operand *operand, unsigned form_operand, unsigned scale_log2);
+static int a64_put_field(uint32_t *word, unsigned field_kind, const struct a64_asm_operand *operand, unsigned scale_log2, unsigned size, const char **message);
+static int a64_resolve_alias(struct a64_asm_inst *inst, const char **message);
+static uint32_t a64_reloc_for(const struct a64_form *form, const struct a64_asm_operand *operand);
+static unsigned a64_hw_number(cg_reg reg);
+static int a64_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
+static int a64_parse_modifier(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
+static int a64_parse_immediate(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
+static int a64_parse_shift_amount(struct as_ctx *ctx, struct as_lexer *lex, unsigned *amount);
+static int a64_is_general(cg_reg reg);
+static int a64_is_vector(cg_reg reg);
+static int a64_is_constant(const struct as_expr *expr);
+static unsigned a64_form_size(const struct a64_form *form);
+static int a64_mnemonic_known(const char *mnemonic);
+static int a64_condition_lookup(const char *text, size_t length, unsigned *code);
+static const struct a64_register_name *a64_register_lookup(const char *text, size_t length);
+static int a64_reloc_is_pc_relative(uint32_t type);
+static int a64_wants_fixup(unsigned field_kind, const struct a64_asm_operand *operand);
+static int a64_add_fixup_record(struct a64_encoded *out, const struct a64_form *form, const struct a64_asm_operand *operand, const char **message);
+static int a64_put_target(uint32_t *word, const struct a64_form *form, const struct a64_asm_operand *operand, const char **message);
+static int a64_put_immediate12(uint32_t *word, const struct a64_asm_operand *operand, const char **message);
+static int a64_put_memory_offset(uint32_t *word, unsigned field_kind, const struct a64_asm_operand *operand, unsigned scale_log2, const char **message);
+static int a64_fold_shifts(const struct a64_form *form, struct a64_asm_inst *inst, const char **message);
+static int a64_check_overlap(const struct a64_form *form, const struct a64_asm_inst *inst, const char **message);
 
 /*
  * Encodes one parsed instruction: 0 with the word and its fixup, or -1 with message set when no form takes the operands.
+ *
+ * Procedure referenced: [ARMARM] the encoding diagram of each instruction
+ * (the fixed bits are in the table, the fields are written by
+ * a64_put_field), the aliases of the mov, cmp, tst, neg, mvn, mul, lsl, lsr,
+ * asr, sxt, uxt and cset instructions, and the CONSTRAINED UNPREDICTABLE
+ * register overlaps of the load and store pairs, the write-back forms and
+ * the store-exclusive.
  */
 int
 a64_encode(
@@ -163,12 +984,96 @@ a64_encode(
 	struct a64_encoded *out,
 	const char **message)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(message);
+	struct a64_asm_inst work;
+	const struct a64_form *form;
+	const struct a64_asm_operand *operand;
+	uint32_t word;
+	unsigned condition;
+	unsigned size;
+	unsigned index;
+	int known;
+	int wants;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Starts from an instruction that is nothing yet. */
+	memset(out, 0, sizeof(*out));
+	*message = NULL;
+	work = *inst;
+
+	/* Rewrites a mov of an immediate to the movz, movn or orr that stands for it. */
+	status = a64_resolve_alias(&work, message);
+	if (status != 0)
+		return -1;
+
+	/* Finds the first form of the mnemonic that takes these operands. */
+	condition = 0;
+	form = a64_find_form(&work, work.mnemonic, &condition);
+	if (form == NULL) {
+		known = a64_mnemonic_known(work.mnemonic);
+		if (known)
+			*message = "operand combination not supported";
+		else
+			*message = "unknown instruction";
+		return -1;
+	}
+
+	/* Joins an explicit "lsl #n" to the immediate it shifts, which has no field of its own. */
+	status = a64_fold_shifts(form, &work, message);
+	if (status != 0)
+		return -1;
+
+	/* Refuses the register overlaps the architecture leaves unpredictable. */
+	status = a64_check_overlap(form, &work, message);
+	if (status != 0)
+		return -1;
+
+	/* Writes each operand into its field, and keeps the one that holds a symbol as the fixup. */
+	word = form->base;
+	size = a64_form_size(form);
+	for (index = 0;
+	     index < form->operand_count;
+	     index++) {
+		/* A trailing shift the instruction was written without is not there. */
+		if (index >= work.operand_count)
+			break;
+		operand = &work.op[index];
+
+		/* A branch or address target is a symbol (a fixup) or a byte offset (written now). */
+		if (form->fields[index] == A64FK_LABEL26 ||
+		    form->fields[index] == A64FK_LABEL19 ||
+		    form->fields[index] == A64FK_LABEL14 ||
+		    form->fields[index] == A64FK_ADR) {
+			status = a64_put_target(&word, form, operand, message);
+			if (status < 0)
+				return -1;
+			if (status == 1) {
+				status = a64_add_fixup_record(out, form, operand, message);
+				if (status != 0)
+					return -1;
+			}
+			continue;
+		}
+
+		/* Every other field is written from the operand, and a modifier turns the field's value into a fixup. */
+		status = a64_put_field(&word, form->fields[index], operand, form->scale_log2, size, message);
+		if (status != 0)
+			return -1;
+		wants = a64_wants_fixup(form->fields[index], operand);
+		if (wants) {
+			status = a64_add_fixup_record(out, form, operand, message);
+			if (status != 0)
+				return -1;
+		}
+	}
+
+	/* The condition of a conditional branch is part of its mnemonic. */
+	status = strcmp(form->mnemonic, "b.cond");
+	if (status == 0)
+		word |= condition;
+
+	/* Succeeded: the word is complete, and the fixup (if any) is recorded. */
+	out->word = word;
+	return 0;
 }
 
 /*
@@ -180,132 +1085,672 @@ a64_parse_operand(
 	struct as_lexer *lex,
 	struct a64_asm_operand *operand)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(operand);
+	struct as_token token;
+	const struct a64_register_name *entry;
+	char name[32];
+	unsigned code;
+	unsigned amount;
+	unsigned index;
+	int different;
+	int found;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Starts from an operand that is nothing yet. */
+	memset(operand, 0, sizeof(*operand));
+
+	/* Looks at how the operand begins. */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind == AS_TOK_END) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected an operand");
+		return -1;
+	}
+
+	/* A '[' begins a memory operand. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '[') {
+		as_lex_next(lex, &token);
+		status = a64_parse_memory(ctx, lex, operand);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A '#' begins an immediate, which may carry a modifier. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '#') {
+		as_lex_next(lex, &token);
+		operand->kind = A64_OPD_IMM;
+		status = a64_parse_immediate(ctx, lex, &operand->expr);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A modifier without the '#' is the symbol of adrp or the immediate of an add; the form decides which. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == ':') {
+		operand->kind = A64_OPD_TARGET;
+		status = a64_parse_modifier(ctx, lex, &operand->expr);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A name may be a register, a shift, a condition, a system register or a barrier option; anything else is a symbol. */
+	if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
+		memcpy(name, token.text, token.length);
+		name[token.length] = '\0';
+
+		/* A register. */
+		entry = a64_register_lookup(name, token.length);
+		if (entry != NULL) {
+			as_lex_next(lex, &token);
+			operand->kind = A64_OPD_REG;
+			operand->reg = entry->reg;
+			operand->size = entry->size;
+			operand->is_fp = entry->is_fp;
+			return 0;
+		}
+
+		/* A shift, whose amount follows. */
+		for (index = 0;
+		     a64_shift_names[index] != NULL;
+		     index++) {
+			different = strcmp(name, a64_shift_names[index]);
+			if (different == 0) {
+				as_lex_next(lex, &token);
+				status = a64_parse_shift_amount(ctx, lex, &amount);
+				if (status != 0)
+					return -1;
+				operand->kind = A64_OPD_SHIFT;
+				operand->shift_type = index;
+				operand->shift_amount = amount;
+				return 0;
+			}
+		}
+
+		/* A condition. */
+		found = a64_condition_lookup(name, token.length, &code);
+		if (found == 0) {
+			as_lex_next(lex, &token);
+			operand->kind = A64_OPD_COND;
+			operand->value = code;
+			return 0;
+		}
+
+		/* The one system register that can be read. */
+		different = strcmp(name, "tpidr_el0");
+		if (different == 0) {
+			as_lex_next(lex, &token);
+			operand->kind = A64_OPD_SYSREG;
+			operand->value = (3U << 14) | (3U << 11) | (13U << 7) | (0U << 3) | 2U;
+			return 0;
+		}
+
+		/* A barrier option. */
+		for (index = 0;
+		     a64_barrier_names[index].name != NULL;
+		     index++) {
+			different = strcmp(name, a64_barrier_names[index].name);
+			if (different == 0) {
+				as_lex_next(lex, &token);
+				operand->kind = A64_OPD_BARRIER;
+				operand->value = a64_barrier_names[index].option;
+				return 0;
+			}
+		}
+	}
+
+	/* Anything else is an expression: the target of a branch or the symbol of adr and adrp. */
+	operand->kind = A64_OPD_TARGET;
+	status = as_parse_expr(ctx, lex, &operand->expr);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the target is parsed. */
+	return 0;
 }
 
-/* Parses, encodes and emits one instruction line. */
-ZC_STUB_STATIC static int
+/*
+ * Parses, encodes and emits one instruction line.
+ */
+static int
 a64_as_instruction(
 	struct as_ctx *ctx,
 	const char *mnemonic,
 	struct as_lexer *lex)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(mnemonic);
-	ZC_UNUSED_PARAMETER(lex);
+	struct a64_asm_inst inst;
+	struct a64_encoded encoded;
+	struct as_fixup fixup;
+	unsigned char bytes[4];
+	const char *message;
+	uint64_t start;
+	unsigned index;
+	int at_end;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	/* Starts from an instruction with no operands. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = mnemonic;
+
+	/* Reads the operands, separated by commas. */
+	at_end = as_lex_at_end(lex);
+	while (!at_end) {
+		if (inst.operand_count == 5) {
+			zc_error(as_diag(ctx), as_location(ctx), "too many operands for '%s'", mnemonic);
+			return -1;
+		}
+		status = a64_parse_operand(ctx, lex, &inst.op[inst.operand_count]);
+		if (status != 0)
+			return -1;
+		inst.operand_count++;
+		accepted = as_lex_accept(lex, ',');
+		if (!accepted)
+			break;
+	}
+
+	/* A branch or address target that is a plain number has nothing to be relative to in an object file. */
+	for (index = 0;
+	     index < inst.operand_count;
+	     index++) {
+		if (inst.op[index].kind == A64_OPD_TARGET && inst.op[index].expr.modifier == 0 && a64_is_constant(&inst.op[index].expr)) {
+			zc_error(as_diag(ctx), as_location(ctx), "the target of '%s' must be a symbol", mnemonic);
+			return -1;
+		}
+	}
+
+	/* Encodes the instruction. */
+	status = a64_encode(&inst, &encoded, &message);
+	if (status != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "%s: '%s'", message, mnemonic);
+		return -1;
+	}
+
+	/* Appends the word to the current section, least significant byte first. */
+	start = as_offset(ctx);
+	zc_put_le(bytes, encoded.word, 4);
+	as_emit_bytes(ctx, bytes, 4);
+
+	/* Registers the field that holds a symbol. */
+	if (encoded.fixup_count != 0) {
+		memset(&fixup, 0, sizeof(fixup));
+		fixup.offset = start;
+		fixup.reloc_type = encoded.fixup.reloc_type;
+		fixup.expr = encoded.fixup.expr;
+		fixup.pc_relative = encoded.fixup.pc_relative;
+		fixup.size = 4;
+		fixup.flags = encoded.fixup.flags;
+		as_add_fixup(ctx, &fixup);
+	}
+
+	/* Succeeded: the instruction is in the section. */
 	return 0;
 }
 
-/* Patches a fixup resolved inside the object, or keeps page-relative ones as relocations. */
-ZC_STUB_STATIC static int
+/*
+ * Patches a fixup resolved inside the object, or keeps page-relative ones as relocations.
+ *
+ * The data types (the absolute and relative words a jump table or a .word
+ * of a difference leaves) are written here as well, after a check of their
+ * range.  The page and GOT and TLS types are left to the linker.
+ *
+ * Values referenced: [AAELF64] static relocations: the data types
+ * R_AARCH64_ABS16, ABS32, ABS64, PREL16, PREL32 and PREL64 (field size and
+ * overflow check), and the instruction types, each of whose calculation
+ * a64_patch_field carries out.
+ */
+static int
 a64_as_apply_fixup(
 	struct as_ctx *ctx,
 	const struct as_fixup *fixup,
 	unsigned char *place,
 	int64_t value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(fixup);
-	ZC_UNUSED_PARAMETER(place);
-	ZC_UNUSED_PARAMETER(value);
+	const char *message;
+	uint32_t word;
+	int64_t minimum;
+	int64_t maximum;
+	unsigned size;
+	int full_width;
+	int status;
 
-	ZC_STUB();
+	/* Takes the size and the range of values of each data type that can be written here. */
+	full_width = 0;
+	size = 0;
+	minimum = 0;
+	maximum = 0;
+	switch (fixup->reloc_type) {
+	case ZC_R_AARCH64_ABS16:
+		size = 2;
+		minimum = -32768;
+		maximum = 65535;
+		break;
+
+	case ZC_R_AARCH64_ABS32:
+		size = 4;
+		minimum = -2147483647 - 1;
+		maximum = 4294967295;
+		break;
+
+	case ZC_R_AARCH64_ABS64:
+	case ZC_R_AARCH64_PREL64:
+		size = 8;
+		full_width = 1;
+		break;
+
+	case ZC_R_AARCH64_PREL16:
+		size = 2;
+		minimum = -32768;
+		maximum = 32767;
+		break;
+
+	case ZC_R_AARCH64_PREL32:
+		size = 4;
+		minimum = -2147483647 - 1;
+		maximum = 2147483647;
+		break;
+
+	case ZC_R_AARCH64_ADR_PREL_PG_HI21:
+	case ZC_R_AARCH64_ADR_GOT_PAGE:
+	case ZC_R_AARCH64_LD64_GOT_LO12_NC:
+	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSGD_ADD_LO12_NC:
+	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+	case ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+	case ZC_R_AARCH64_TLSLE_ADD_TPREL_HI12:
+	case ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+		/* The page of an address, the GOT and the thread offsets are known only to the linker, so these stay relocations. */
+		return 1;
+
+	default:
+		/* The remaining types are fields of an instruction, written by the shared patcher. */
+		break;
+	}
+
+	/* A data field is the size the type writes. */
+	if (size != 0) {
+		if (fixup->size != size) {
+			zc_error(as_diag(ctx), as_location(ctx), "relocation type %u does not fit a field of %u bytes", (unsigned)fixup->reloc_type, fixup->size);
+			return -1;
+		}
+
+		/* Refuses a value the field cannot hold. */
+		if (!full_width) {
+			if (value < minimum || value > maximum) {
+				zc_error(as_diag(ctx), as_location(ctx), "value %ld does not fit in %u bytes", (long)value, size);
+				return -1;
+			}
+		}
+
+		/* Writes the value, least significant byte first. */
+		zc_put_le(place, (uint64_t)value, size);
+
+		/* Succeeded: the data field is written. */
+		return 0;
+	}
+
+	/* An instruction field is one word. */
+	if (fixup->size != 4) {
+		zc_error(as_diag(ctx), as_location(ctx), "relocation type %u does not fit a field of %u bytes", (unsigned)fixup->reloc_type, fixup->size);
+		return -1;
+	}
+
+	/* Patches the field in the word the encoder wrote. */
+	message = NULL;
+	word = (uint32_t)zc_get_le(place, 4);
+	status = a64_patch_field(fixup->reloc_type, &word, value, &message);
+	if (status != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "%s", message);
+		return -1;
+	}
+	zc_put_le(place, word, 4);
+
+	/* Succeeded: the instruction field is written. */
 	return 0;
 }
 
-/* Maps :lo12:, :got: and the other modifiers to their numbers, 0 when unknown. */
-ZC_STUB_STATIC static unsigned
+/*
+ * Maps :lo12:, :got: and the other modifiers to their numbers, 0 when unknown.
+ */
+static unsigned
 a64_as_modifier(
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(name);
+	unsigned index;
+	int different;
 
-	ZC_STUB();
+	/* Looks the name up; the names are written in lower case. */
+	for (index = 0;
+	     a64_modifier_names[index].name != NULL;
+	     index++) {
+		different = strcmp(name, a64_modifier_names[index].name);
+		if (different == 0)
+			return a64_modifier_names[index].number;
+	}
+
+	/* The target has no such modifier (arm64 has no @plt). */
 	return 0;
 }
 
-/* Handles the arm64 directives (.arch); 0 for others. */
-ZC_STUB_STATIC static int
+/*
+ * Handles the arm64 directives (.arch); 0 for others.
+ *
+ * Only the baseline armv8-a is accepted, with any extension list after it
+ * (+fp+simd and the like) ignored, because the encoder emits no instruction
+ * of a later architecture.
+ */
+static int
 a64_as_directive(
 	struct as_ctx *ctx,
 	const char *name,
 	struct as_lexer *lex)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(lex);
+	struct as_token token;
+	char value[64];
+	size_t length;
+	int different;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* Any directive but .arch is the core's. */
+	different = strcmp(name, "arch");
+	if (different != 0)
+		return 0;
+
+	/* Gathers the text of the architecture name, which the lexer reads as several tokens. */
+	length = 0;
+	value[0] = '\0';
+	for (;;) {
+		status = as_lex_next(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind == AS_TOK_END)
+			break;
+		if (token.kind == AS_TOK_STRING || length + token.length >= sizeof(value)) {
+			zc_error(as_diag(ctx), as_location(ctx), "unsupported architecture");
+			return -1;
+		}
+		memcpy(value + length, token.text, token.length);
+		length += token.length;
+		value[length] = '\0';
+	}
+
+	/* Only the baseline architecture, with or without extensions after it. */
+	if (length < 7 || memcmp(value, "armv8-a", 7) != 0 || (length > 7 && value[7] != '+')) {
+		zc_error(as_diag(ctx), as_location(ctx), "unsupported architecture '%s'", value);
+		return -1;
+	}
+
+	/* Succeeded: the directive is handled. */
+	return 1;
 }
 
-/* Returns the relocation of a data directive of size bytes, 0 when none exists. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Returns the relocation of a data directive of size bytes, 0 when none exists.
+ *
+ * Values referenced: [AAELF64] data relocations: R_AARCH64_ABS16 259, ABS32 258, ABS64 257, PREL16 262, PREL32 261, PREL64 260.
+ */
+static uint32_t
 a64_as_data_reloc(
 	unsigned size,
 	int pc_relative,
 	unsigned modifier)
 {
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(pc_relative);
-	ZC_UNUSED_PARAMETER(modifier);
+	/* A modifier has no meaning in a data word. */
+	if (modifier != 0)
+		return 0;
 
-	ZC_STUB();
+	/* A PC-relative data value. */
+	if (pc_relative) {
+		if (size == 2)
+			return ZC_R_AARCH64_PREL16;
+		if (size == 4)
+			return ZC_R_AARCH64_PREL32;
+		if (size == 8)
+			return ZC_R_AARCH64_PREL64;
+		return 0;
+	}
+
+	/* An absolute data value. */
+	if (size == 2)
+		return ZC_R_AARCH64_ABS16;
+	if (size == 4)
+		return ZC_R_AARCH64_ABS32;
+	if (size == 8)
+		return ZC_R_AARCH64_ABS64;
+
+	/* A byte has no relocation, nor has any other size. */
 	return 0;
 }
 
-/* Fills code padding with nop words. */
-ZC_STUB_STATIC static int
+/*
+ * Fills code padding with nop words.
+ *
+ * Values referenced: [ARMARM] NOP (the hint instruction 0xD503201F).
+ */
+static int
 a64_as_fill_code(
 	unsigned char *out,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(size);
+	size_t offset;
 
-	ZC_STUB();
+	/* An instruction is four bytes, so only a multiple of four can be filled. */
+	if ((size & 3) != 0)
+		return -1;
+
+	/* Writes one nop word after another. */
+	for (offset = 0;
+	     offset < size;
+	     offset += 4)
+		zc_put_le(out + offset, A64_NOP_WORD, 4);
+
+	/* Succeeded: the padding is nops. */
 	return 0;
 }
 
-/* Finds the first form of a mnemonic whose operands match. */
-ZC_STUB_STATIC static const struct a64_form *
+/*
+ * Finds the first form of a mnemonic whose operands match.
+ *
+ * A written mnemonic "b.ne" names the form "b.cond"; the condition it spells is returned in condition.
+ */
+static const struct a64_form *
 a64_find_form(
 	const struct a64_asm_inst *inst,
 	const char *mnemonic,
 	unsigned *condition)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(mnemonic);
-	ZC_UNUSED_PARAMETER(condition);
+	const struct a64_form *form;
+	const char *name;
+	unsigned index;
+	int different;
+	int matches;
+	int status;
 
-	ZC_STUB();
+	/* A branch with a condition spells the condition after a dot. */
+	name = mnemonic;
+	if (mnemonic[0] == 'b' && mnemonic[1] == '.') {
+		status = a64_condition_lookup(mnemonic + 2, strlen(mnemonic + 2), condition);
+		if (status != 0)
+			return NULL;
+		name = "b.cond";
+	}
+
+	/* Tries the forms of the mnemonic in the order of the table. */
+	for (form = a64_forms;
+	     form->mnemonic != NULL;
+	     form++) {
+		different = strcmp(form->mnemonic, name);
+		if (different != 0)
+			continue;
+
+		/* The operand count must be the form's, or one less when the form ends with an optional shift. */
+		if (inst->operand_count != form->operand_count) {
+			if (form->operand_count == 0)
+				continue;
+			if (form->operands[form->operand_count - 1] != A64F_SHIFT)
+				continue;
+			if (inst->operand_count + 1 != form->operand_count)
+				continue;
+		}
+
+		/* Every written operand must be of the kind the form takes at its position. */
+		matches = 1;
+		for (index = 0;
+		     index < inst->operand_count;
+		     index++) {
+			matches = a64_operand_matches(&inst->op[index], form->operands[index], form->scale_log2);
+			if (!matches)
+				break;
+		}
+		if (matches)
+			return form;
+	}
+
+	/* No form takes these operands. */
 	return NULL;
 }
 
-/* Tells whether a parsed operand fits a form's operand position. */
-ZC_STUB_STATIC static int
+/*
+ * Tells whether a parsed operand fits a form's operand position.
+ *
+ * Only the kind and the size of the operand are judged; whether an
+ * immediate or an offset fits its field is judged when the field is
+ * written, so that the message can name the limit.
+ */
+static int
 a64_operand_matches(
 	const struct a64_asm_operand *operand,
 	unsigned form_operand,
 	unsigned scale_log2)
 {
-	ZC_UNUSED_PARAMETER(operand);
-	ZC_UNUSED_PARAMETER(form_operand);
 	ZC_UNUSED_PARAMETER(scale_log2);
 
-	ZC_STUB();
-	return 0;
+	/* Chooses the rule of the position. */
+	switch (form_operand) {
+	case A64F_W:
+		if (operand->kind != A64_OPD_REG || operand->is_fp || operand->size != 4)
+			return 0;
+		if (operand->reg == A64_SP)
+			return 0;
+		return 1;
+
+	case A64F_X:
+		if (operand->kind != A64_OPD_REG || operand->is_fp || operand->size != 8)
+			return 0;
+		if (operand->reg == A64_SP)
+			return 0;
+		return 1;
+
+	case A64F_WSP:
+		if (operand->kind != A64_OPD_REG || operand->is_fp || operand->size != 4)
+			return 0;
+		if (operand->reg == A64_XZR)
+			return 0;
+		return 1;
+
+	case A64F_XSP:
+		if (operand->kind != A64_OPD_REG || operand->is_fp || operand->size != 8)
+			return 0;
+		if (operand->reg == A64_XZR)
+			return 0;
+		return 1;
+
+	case A64F_S:
+		if (operand->kind != A64_OPD_REG || !operand->is_fp)
+			return 0;
+		if (operand->size != 4)
+			return 0;
+		return 1;
+
+	case A64F_D:
+		if (operand->kind != A64_OPD_REG || !operand->is_fp)
+			return 0;
+		if (operand->size != 8)
+			return 0;
+		return 1;
+
+	case A64F_Q:
+		if (operand->kind != A64_OPD_REG || !operand->is_fp)
+			return 0;
+		if (operand->size != 16)
+			return 0;
+		return 1;
+
+	case A64F_IMM:
+		/* A '#' immediate, or an operand written with a modifier and no '#'. */
+		if (operand->kind == A64_OPD_IMM)
+			return 1;
+		if (operand->kind == A64_OPD_TARGET && operand->expr.modifier != 0)
+			return 1;
+		return 0;
+
+	case A64F_SHIFT:
+		if (operand->kind != A64_OPD_SHIFT)
+			return 0;
+		return 1;
+
+	case A64F_MEM_UOFF:
+	case A64F_MEM_SOFF9:
+	case A64F_MEM_PAIR:
+	case A64F_MEM_BASE:
+		if (operand->kind != A64_OPD_MEM || operand->mem_mode != A64_MEM_OFFSET)
+			return 0;
+		return 1;
+
+	case A64F_MEM_PRE:
+		if (operand->kind != A64_OPD_MEM || operand->mem_mode != A64_MEM_PRE_INDEX)
+			return 0;
+		return 1;
+
+	case A64F_MEM_POST:
+		if (operand->kind != A64_OPD_MEM || operand->mem_mode != A64_MEM_POST_INDEX)
+			return 0;
+		return 1;
+
+	case A64F_MEM_REG:
+		if (operand->kind != A64_OPD_MEM || operand->mem_mode != A64_MEM_REGISTER)
+			return 0;
+		return 1;
+
+	case A64F_LABEL26:
+	case A64F_LABEL19:
+	case A64F_LABEL14:
+	case A64F_ADR:
+	case A64F_ADRP:
+		if (operand->kind != A64_OPD_TARGET)
+			return 0;
+		return 1;
+
+	case A64F_COND:
+		if (operand->kind != A64_OPD_COND)
+			return 0;
+		return 1;
+
+	case A64F_SYSREG:
+		if (operand->kind != A64_OPD_SYSREG)
+			return 0;
+		return 1;
+
+	case A64F_BARRIER:
+		if (operand->kind != A64_OPD_BARRIER)
+			return 0;
+		return 1;
+
+	default:
+		/* A position the table never uses matches nothing. */
+		return 0;
+	}
 }
 
-/* Writes an operand's value into a field of the word. */
-ZC_STUB_STATIC static int
+/*
+ * Writes an operand's value into a field of the word.
+ *
+ * A branch or address target is not written here: a64_put_target does it
+ * (or leaves it to a fixup).  An immediate or memory offset that carries a
+ * modifier leaves its offset field clear, for the fixup to describe.
+ */
+static int
 a64_put_field(
 	uint32_t *word,
 	unsigned field_kind,
@@ -314,80 +1759,1251 @@ a64_put_field(
 	unsigned size,
 	const char **message)
 {
-	ZC_UNUSED_PARAMETER(word);
-	ZC_UNUSED_PARAMETER(field_kind);
-	ZC_UNUSED_PARAMETER(operand);
-	ZC_UNUSED_PARAMETER(scale_log2);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(message);
+	int64_t value;
+	unsigned width;
+	unsigned n;
+	unsigned immr;
+	unsigned imms;
+	unsigned amount;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* Chooses the field. */
+	switch (field_kind) {
+	case A64FK_NONE:
+		/* A position that has no field of its own (an optional shift folded into the immediate before it). */
+		return 0;
+
+	case A64FK_RD:
+		*word |= a64_hw_number(operand->reg);
+		return 0;
+
+	case A64FK_RN:
+		/* The base register of a memory operand is Rn as well, and an access that takes no offset refuses one. */
+		if (operand->kind == A64_OPD_MEM) {
+			if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr) || operand->expr.value != 0) {
+				*message = "this access takes only a base register";
+				return -1;
+			}
+		}
+		*word |= a64_hw_number(operand->reg) << 5;
+		return 0;
+
+	case A64FK_RT2:
+		*word |= a64_hw_number(operand->reg) << 10;
+		return 0;
+
+	case A64FK_RS:
+		*word |= a64_hw_number(operand->reg) << 16;
+		return 0;
+
+	case A64FK_RM:
+		/* A register, or the index of a register-offset memory operand together with its base, option and S. */
+		if (operand->kind != A64_OPD_MEM) {
+			*word |= a64_hw_number(operand->reg) << 16;
+			return 0;
+		}
+		return a64_put_memory_offset(word, field_kind, operand, scale_log2, message);
+
+	case A64FK_IMM12:
+		/* The 12-bit field of an add, sub, cmp or cmn immediate, or of an unsigned scaled load or store offset. */
+		if (operand->kind != A64_OPD_MEM)
+			return a64_put_immediate12(word, operand, message);
+		return a64_put_memory_offset(word, field_kind, operand, scale_log2, message);
+
+	case A64FK_IMM9:
+	case A64FK_IMM7:
+		return a64_put_memory_offset(word, field_kind, operand, scale_log2, message);
+
+	case A64FK_IMM16_HW:
+		/* A 16-bit chunk and the position of the chunk (hw) from an explicit "lsl #16n", 0 when none was written. */
+		if (operand->expr.modifier != 0) {
+			*message = "a modifier does not apply to a wide immediate";
+			return -1;
+		}
+		if (!a64_is_constant(&operand->expr)) {
+			*message = "the immediate must be a constant";
+			return -1;
+		}
+		value = operand->expr.value;
+		if (value < 0 || value > 65535) {
+			*message = "the immediate does not fit in 16 bits";
+			return -1;
+		}
+		amount = 0;
+		if (operand->value != 0)
+			amount = operand->shift_amount;
+		if ((amount & 15) != 0 || amount > 16 * (size / 4 * 2 - 1)) {
+			*message = "the shift of a wide immediate is out of range";
+			return -1;
+		}
+		*word |= ((uint32_t)value << 5) | ((amount / 16) << 21);
+		return 0;
+
+	case A64FK_BITMASK:
+		/* The N, immr and imms fields of a logical immediate for the register size. */
+		if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+			*message = "the immediate must be a constant";
+			return -1;
+		}
+		width = size * 8;
+		value = operand->expr.value;
+		if (width == 32 && (value < -2147483647 - 1 || value > 4294967295)) {
+			*message = "the immediate does not fit in 32 bits";
+			return -1;
+		}
+		status = a64_logical_immediate((uint64_t)value, width, &n, &immr, &imms);
+		if (!status) {
+			*message = "the immediate is not a valid bitmask";
+			return -1;
+		}
+		*word |= (n << 22) | (immr << 16) | (imms << 10);
+		return 0;
+
+	case A64FK_SHIFT:
+		/* The type and the amount of the shift of a shifted-register operand. */
+		if (operand->kind != A64_OPD_SHIFT)
+			return -1;
+		if (operand->shift_amount >= size * 8) {
+			*message = "the shift amount is out of range";
+			return -1;
+		}
+		*word |= (operand->shift_type << 22) | (operand->shift_amount << 10);
+		return 0;
+
+	case A64FK_UBFM_LSL:
+	case A64FK_UBFM_LSR:
+		/* The immr and imms of the bitfield move a shift by an immediate stands for. */
+		if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+			*message = "the shift amount must be a constant";
+			return -1;
+		}
+		width = size * 8;
+		value = operand->expr.value;
+		if (value < 0 || value >= (int64_t)width) {
+			*message = "the shift amount is out of range";
+			return -1;
+		}
+		if (field_kind == A64FK_UBFM_LSL) {
+			immr = (unsigned)((width - (unsigned)value) % width);
+			imms = width - 1 - (unsigned)value;
+		} else {
+			immr = (unsigned)value;
+			imms = width - 1;
+		}
+		*word |= (immr << 16) | (imms << 10);
+		return 0;
+
+	case A64FK_COND:
+		/* The condition of cset is inverted, because it stands for csinc with the opposite condition. */
+		if (operand->value == 14) {
+			*message = "the condition al cannot be used here";
+			return -1;
+		}
+		*word |= (operand->value ^ 1U) << 12;
+		return 0;
+
+	case A64FK_SYSREG:
+		*word |= (operand->value & 0xFFFFU) << 5;
+		return 0;
+
+	case A64FK_CRM:
+		*word |= (operand->value & 15U) << 8;
+		return 0;
+
+	case A64FK_IMM16_SVC:
+		/* The 16-bit immediate of svc and brk. */
+		if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+			*message = "the immediate must be a constant";
+			return -1;
+		}
+		value = operand->expr.value;
+		if (value < 0 || value > 65535) {
+			*message = "the immediate does not fit in 16 bits";
+			return -1;
+		}
+		*word |= (uint32_t)value << 5;
+		return 0;
+
+	case A64FK_LABEL26:
+	case A64FK_LABEL19:
+	case A64FK_LABEL14:
+	case A64FK_ADR:
+		/* Targets are written by a64_put_target. */
+		return 0;
+
+	default:
+		/* A field the table names but the encoder does not write is a broken table. */
+		zc_internal_error(__FILE__, __LINE__, "unknown field kind in the table of forms");
+		return -1;
+	}
 }
 
-/* Rewrites an alias (mov, cmp, lsl and others) to its preferred form. */
-ZC_STUB_STATIC static int
+/*
+ * Rewrites a mov of an immediate to the instruction that stands for it, and leaves any other instruction alone.
+ *
+ * Procedure referenced: [ARMARM] MOV (wide immediate), MOV (inverted wide
+ * immediate) and MOV (bitmask immediate): the value is one 16-bit chunk
+ * (movz), or the complement is one chunk (movn), or it is a bitmask
+ * immediate (orr with the zero register), tried in that order.
+ */
+static int
 a64_resolve_alias(
 	struct a64_asm_inst *inst,
 	const char **message)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(message);
+	uint64_t value;
+	uint64_t mask;
+	uint64_t inverted;
+	unsigned width;
+	unsigned chunk;
+	unsigned chunks;
+	unsigned nonzero;
+	unsigned position;
+	unsigned n;
+	unsigned immr;
+	unsigned imms;
+	int different;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* Only mov with a register and an immediate needs rewriting. */
+	different = strcmp(inst->mnemonic, "mov");
+	if (different != 0)
+		return 0;
+	if (inst->operand_count != 2 || inst->op[1].kind != A64_OPD_IMM)
+		return 0;
+	if (inst->op[0].kind != A64_OPD_REG || inst->op[0].is_fp) {
+		*message = "operand combination not supported";
+		return -1;
+	}
+
+	/* The value must be a number. */
+	if (inst->op[1].expr.modifier != 0 || !a64_is_constant(&inst->op[1].expr)) {
+		*message = "the immediate must be a constant";
+		return -1;
+	}
+
+	/* A 32-bit register takes 32 bits, as a signed or an unsigned number. */
+	width = (unsigned)inst->op[0].size * 8;
+	value = (uint64_t)inst->op[1].expr.value;
+	mask = ~(uint64_t)0;
+	if (width == 32) {
+		if (inst->op[1].expr.value < -2147483647 - 1 || inst->op[1].expr.value > 4294967295) {
+			*message = "the immediate does not fit in 32 bits";
+			return -1;
+		}
+		mask = 0xFFFFFFFFUL;
+	}
+	value &= mask;
+	chunks = width / 16;
+
+	/* A value with at most one non-zero chunk is a movz of that chunk. */
+	nonzero = 0;
+	position = 0;
+	for (chunk = 0;
+	     chunk < chunks;
+	     chunk++) {
+		if (((value >> (16 * chunk)) & 0xFFFF) != 0) {
+			nonzero++;
+			position = chunk;
+		}
+	}
+	if (nonzero <= 1) {
+		inst->mnemonic = "movz";
+		inst->op[1].expr.value = (int64_t)((value >> (16 * position)) & 0xFFFF);
+		inst->op[1].value = 1;
+		inst->op[1].shift_type = 0;
+		inst->op[1].shift_amount = 16 * position;
+		return 0;
+	}
+
+	/* A value whose complement has at most one non-zero chunk is a movn of that chunk. */
+	inverted = ~value & mask;
+	nonzero = 0;
+	position = 0;
+	for (chunk = 0;
+	     chunk < chunks;
+	     chunk++) {
+		if (((inverted >> (16 * chunk)) & 0xFFFF) != 0) {
+			nonzero++;
+			position = chunk;
+		}
+	}
+	if (nonzero <= 1) {
+		inst->mnemonic = "movn";
+		inst->op[1].expr.value = (int64_t)((inverted >> (16 * position)) & 0xFFFF);
+		inst->op[1].value = 1;
+		inst->op[1].shift_type = 0;
+		inst->op[1].shift_amount = 16 * position;
+		return 0;
+	}
+
+	/* A bitmask immediate is an orr with the zero register. */
+	status = a64_logical_immediate(value, width, &n, &immr, &imms);
+	if (status) {
+		inst->mnemonic = "orr";
+		inst->op[2] = inst->op[1];
+		inst->op[2].value = 0;
+		memset(&inst->op[1], 0, sizeof(inst->op[1]));
+		inst->op[1].kind = A64_OPD_REG;
+		inst->op[1].reg = A64_XZR;
+		inst->op[1].size = inst->op[0].size;
+		inst->operand_count = 3;
+		return 0;
+	}
+
+	/* The value needs more than one instruction. */
+	*message = "the immediate cannot be moved in one instruction";
+	return -1;
 }
 
-/* Returns the relocation of a form's symbol operand. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Returns the relocation of a form's symbol operand, 0 when the modifier does not apply to the instruction.
+ *
+ * Values referenced: [AAELF64] static relocations and the TLS relocations,
+ * the table of the instruction each type applies to: B JUMP26, BL CALL26,
+ * B.cond and CBZ CONDBR19, ADR ADR_PREL_LO21, ADRP ADR_PREL_PG_HI21,
+ * ADRP :got: ADR_GOT_PAGE, ADD ADD_ABS_LO12_NC, LDR and STR LDST*_ABS_LO12_NC,
+ * LDR :got_lo12: LD64_GOT_LO12_NC, and the TLS general-dynamic, initial-exec
+ * and local-exec types.
+ */
+static uint32_t
 a64_reloc_for(
 	const struct a64_form *form,
 	const struct a64_asm_operand *operand)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(operand);
+	unsigned modifier;
+	unsigned index;
+	int is_memory;
+	int is_adrp;
+	int different;
 
-	ZC_STUB();
+	/* Looks at which field of the form holds the symbol. */
+	modifier = operand->expr.modifier;
+	is_memory = operand->kind == A64_OPD_MEM;
+	for (index = 0;
+	     index < form->operand_count;
+	     index++) {
+		/* A branch has no modifier. */
+		if (form->fields[index] == A64FK_LABEL26) {
+			if (modifier != 0)
+				return 0;
+			different = strcmp(form->mnemonic, "bl");
+			if (different == 0)
+				return ZC_R_AARCH64_CALL26;
+			return ZC_R_AARCH64_JUMP26;
+		}
+
+		/* A conditional branch and the compare-and-branch have no modifier either. */
+		if (form->fields[index] == A64FK_LABEL19) {
+			if (modifier != 0)
+				return 0;
+			return ZC_R_AARCH64_CONDBR19;
+		}
+
+		/* The address of adr is relative to the instruction, that of adrp to its page, possibly through the GOT or the TLS slots. */
+		if (form->fields[index] == A64FK_ADR) {
+			is_adrp = form->operands[index] == A64F_ADRP;
+			if (!is_adrp) {
+				if (modifier != 0)
+					return 0;
+				return ZC_R_AARCH64_ADR_PREL_LO21;
+			}
+			if (modifier == 0)
+				return ZC_R_AARCH64_ADR_PREL_PG_HI21;
+			if (modifier == A64_MOD_GOT)
+				return ZC_R_AARCH64_ADR_GOT_PAGE;
+			if (modifier == A64_MOD_GOTTPREL)
+				return ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21;
+			if (modifier == A64_MOD_TLSGD)
+				return ZC_R_AARCH64_TLSGD_ADR_PAGE21;
+			return 0;
+		}
+	}
+
+	/* The 12-bit offset of an add or of a load or store. */
+	if (!is_memory) {
+		if (modifier == A64_MOD_LO12)
+			return ZC_R_AARCH64_ADD_ABS_LO12_NC;
+		if (modifier == A64_MOD_TPREL_HI12)
+			return ZC_R_AARCH64_TLSLE_ADD_TPREL_HI12;
+		if (modifier == A64_MOD_TPREL_LO12_NC)
+			return ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC;
+		if (modifier == A64_MOD_TLSGD_LO12)
+			return ZC_R_AARCH64_TLSGD_ADD_LO12_NC;
+		return 0;
+	}
+
+	/* A load or store offset by the low 12 bits of the symbol, scaled by the access size. */
+	if (modifier == A64_MOD_LO12) {
+		if (form->scale_log2 == 0)
+			return ZC_R_AARCH64_LDST8_ABS_LO12_NC;
+		if (form->scale_log2 == 1)
+			return ZC_R_AARCH64_LDST16_ABS_LO12_NC;
+		if (form->scale_log2 == 2)
+			return ZC_R_AARCH64_LDST32_ABS_LO12_NC;
+		if (form->scale_log2 == 3)
+			return ZC_R_AARCH64_LDST64_ABS_LO12_NC;
+		return ZC_R_AARCH64_LDST128_ABS_LO12_NC;
+	}
+
+	/* The GOT entry and the initial-exec slot are 64-bit loads of a general register. */
+	if (modifier == A64_MOD_GOT_LO12 || modifier == A64_MOD_GOTTPREL_LO12) {
+		if (form->operands[0] != A64F_X)
+			return 0;
+		if (modifier == A64_MOD_GOT_LO12)
+			return ZC_R_AARCH64_LD64_GOT_LO12_NC;
+		return ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC;
+	}
+
+	/* The local-exec offset of a thread-local variable loaded or stored directly. */
+	if (modifier == A64_MOD_TPREL_LO12_NC) {
+		if (form->scale_log2 == 0)
+			return ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC;
+		if (form->scale_log2 == 1)
+			return ZC_R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC;
+		if (form->scale_log2 == 2)
+			return ZC_R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC;
+		if (form->scale_log2 == 3)
+			return ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC;
+		return 0;
+	}
+
+	/* The other modifiers do not apply to a load or store. */
 	return 0;
 }
 
-/* Returns the hardware number of a register. */
-ZC_STUB_STATIC static unsigned
+/*
+ * Returns the hardware number of a register.
+ */
+static unsigned
 a64_hw_number(
 	cg_reg reg)
 {
-	ZC_UNUSED_PARAMETER(reg);
+	/* The stack pointer and the zero register are both number 31. */
+	if (reg == A64_SP || reg == A64_XZR)
+		return 31;
 
-	ZC_STUB();
+	/* X0..X30 are 1..31 in the code generator's numbering. */
+	if (a64_is_general(reg))
+		return (unsigned)(reg - A64_X0);
+
+	/* V0..V31 follow them. */
+	if (a64_is_vector(reg))
+		return (unsigned)(reg - A64_V0);
+
+	/* No other value is a register. */
+	zc_internal_error(__FILE__, __LINE__, "not an arm64 register");
 	return 0;
 }
 
-/* Parses a memory operand in its five forms. */
-ZC_STUB_STATIC static int
+/*
+ * Parses a memory operand in its five forms, after its opening bracket.
+ *
+ * [base], [base, #imm], [base, #imm]!, [base, :modifier:sym], [base, xm] and
+ * [base, xm, lsl #n] are inside the brackets; [base], #imm (post-index) has the
+ * offset after the closing bracket.  A memory operand is always the last
+ * operand of an instruction, so a comma after the bracket can only start
+ * the post-index offset.
+ */
+static int
 a64_parse_memory(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct a64_asm_operand *operand)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(operand);
+	struct as_token token;
+	const struct a64_register_name *entry;
+	char name[32];
+	unsigned amount;
+	int has_offset;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	/* The displacement is the constant 0 until one is written. */
+	has_offset = 0;
+	operand->kind = A64_OPD_MEM;
+	operand->mem_mode = A64_MEM_OFFSET;
+	operand->expr.is_constant = 1;
+
+	/* Reads the base register: a 64-bit register or the stack pointer. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	entry = NULL;
+	if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
+		memcpy(name, token.text, token.length);
+		name[token.length] = '\0';
+		entry = a64_register_lookup(name, token.length);
+	}
+	if (entry == NULL || entry->is_fp || entry->size != 8 || entry->reg == A64_XZR) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a 64-bit base register in the memory operand");
+		return -1;
+	}
+	operand->reg = entry->reg;
+
+	/* A comma inside the brackets is followed by an offset or an index register. */
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		status = as_lex_peek(lex, &token);
+		if (status != 0)
+			return -1;
+
+		/* An index register, with an optional "lsl #n". */
+		entry = NULL;
+		if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
+			memcpy(name, token.text, token.length);
+			name[token.length] = '\0';
+			entry = a64_register_lookup(name, token.length);
+		}
+		if (entry != NULL) {
+			if (entry->is_fp || entry->size != 8 || entry->reg == A64_SP) {
+				zc_error(as_diag(ctx), as_location(ctx), "the index register must be a 64-bit general register");
+				return -1;
+			}
+			as_lex_next(lex, &token);
+			operand->mem_mode = A64_MEM_REGISTER;
+			operand->index = entry->reg;
+			accepted = as_lex_accept(lex, ',');
+			if (accepted) {
+				status = as_lex_next(lex, &token);
+				if (status != 0)
+					return -1;
+				if (token.kind != AS_TOK_NAME || token.length != 3 || memcmp(token.text, "lsl", 3) != 0) {
+					zc_error(as_diag(ctx), as_location(ctx), "only 'lsl' may scale an index register");
+					return -1;
+				}
+				status = a64_parse_shift_amount(ctx, lex, &amount);
+				if (status != 0)
+					return -1;
+				operand->shift_amount = amount;
+				operand->value = 1;
+			}
+		} else {
+			/* An immediate offset, which may be a symbol with a modifier; the '#' is optional in front of the modifier. */
+			(void)as_lex_accept(lex, '#');
+			status = a64_parse_immediate(ctx, lex, &operand->expr);
+			if (status != 0)
+				return -1;
+			has_offset = 1;
+		}
+	}
+
+	/* The closing bracket. */
+	accepted = as_lex_accept(lex, ']');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected ']' in the memory operand");
+		return -1;
+	}
+
+	/* A '!' after the bracket makes the offset a pre-index with write-back, which needs an offset written. */
+	accepted = as_lex_accept(lex, '!');
+	if (accepted) {
+		if (operand->mem_mode != A64_MEM_OFFSET || !has_offset) {
+			zc_error(as_diag(ctx), as_location(ctx), "write-back needs an immediate offset");
+			return -1;
+		}
+		operand->mem_mode = A64_MEM_PRE_INDEX;
+		return 0;
+	}
+
+	/* An offset after the bracket is a post-index. */
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		if (operand->mem_mode != A64_MEM_OFFSET) {
+			zc_error(as_diag(ctx), as_location(ctx), "a post-index offset follows a bare base register");
+			return -1;
+		}
+		(void)as_lex_accept(lex, '#');
+		status = as_parse_expr(ctx, lex, &operand->expr);
+		if (status != 0)
+			return -1;
+		operand->mem_mode = A64_MEM_POST_INDEX;
+	}
+
+	/* Succeeded: the memory operand is parsed. */
 	return 0;
 }
 
-/* Parses a :name: modifier before an expression. */
-ZC_STUB_STATIC static int
+/*
+ * Parses a :name: modifier before an expression.
+ */
+static int
 a64_parse_modifier(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(expr);
+	struct as_token token;
+	char name[32];
+	unsigned number;
+	int accepted;
+	int status;
 
-	ZC_STUB();
+	/* The opening colon, the name and the closing colon. */
+	accepted = as_lex_accept(lex, ':');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected ':'");
+		return -1;
+	}
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME || token.length >= sizeof(name)) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a modifier name after ':'");
+		return -1;
+	}
+	memcpy(name, token.text, token.length);
+	name[token.length] = '\0';
+	accepted = as_lex_accept(lex, ':');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected ':' after the modifier name");
+		return -1;
+	}
+
+	/* Asks for the number of the modifier. */
+	number = a64_as_modifier(name);
+	if (number == 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "unknown modifier ':%s:'", name);
+		return -1;
+	}
+
+	/* The expression the modifier applies to. */
+	status = as_parse_expr(ctx, lex, expr);
+	if (status != 0)
+		return -1;
+	if (expr->modifier != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "an operand cannot carry two modifiers");
+		return -1;
+	}
+	expr->modifier = number;
+
+	/* Succeeded: the expression carries its modifier. */
+	return 0;
+}
+
+/*
+ * Parses what follows a '#': an expression, or a modifier and its expression.
+ */
+static int
+a64_parse_immediate(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct as_expr *expr)
+{
+	struct as_token token;
+	int status;
+
+	/* A colon starts a modifier. */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind == AS_TOK_PUNCT && token.punct == ':') {
+		status = a64_parse_modifier(ctx, lex, expr);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Anything else is a plain expression. */
+	status = as_parse_expr(ctx, lex, expr);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the immediate is parsed. */
+	return 0;
+}
+
+/*
+ * Parses the amount after a shift name: an optional '#' and a constant.
+ */
+static int
+a64_parse_shift_amount(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	unsigned *amount)
+{
+	struct as_expr expr;
+	int status;
+
+	/* The amount is a constant between 0 and 63, and the '#' in front of it may be left out. */
+	(void)as_lex_accept(lex, '#');
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+	if (!a64_is_constant(&expr) || expr.modifier != 0 || expr.value < 0 || expr.value > 63) {
+		zc_error(as_diag(ctx), as_location(ctx), "the shift amount must be a constant from 0 to 63");
+		return -1;
+	}
+	*amount = (unsigned)expr.value;
+
+	/* Succeeded: the amount is read. */
+	return 0;
+}
+
+/*
+ * Tells whether a register id is one of X0..X30.
+ */
+static int
+a64_is_general(
+	cg_reg reg)
+{
+	/* The general registers are the ids from X0 to X30. */
+	if (reg < A64_X0)
+		return 0;
+	if (reg > A64_X30)
+		return 0;
+
+	/* The id is a general register. */
+	return 1;
+}
+
+/*
+ * Tells whether a register id is one of V0..V31.
+ */
+static int
+a64_is_vector(
+	cg_reg reg)
+{
+	/* The vector registers are the ids from V0 to V31. */
+	if (reg < A64_V0)
+		return 0;
+	if (reg > A64_V31)
+		return 0;
+
+	/* The id is a vector register. */
+	return 1;
+}
+
+/*
+ * Tells whether an expression is a number, with no symbol and no modifier standing in for part of it.
+ */
+static int
+a64_is_constant(
+	const struct as_expr *expr)
+{
+	/* A symbol, or the difference of two, is not a number yet. */
+	if (!expr->is_constant)
+		return 0;
+	if (expr->symbol != 0)
+		return 0;
+	if (expr->minus_symbol != 0)
+		return 0;
+
+	/* The expression is a number. */
+	return 1;
+}
+
+/*
+ * Returns the size in bytes of the register a form's first operand names: the width of the operation.
+ */
+static unsigned
+a64_form_size(
+	const struct a64_form *form)
+{
+	/* The first operand is a register for every form but the ones with no register (the width is then unused). */
+	switch (form->operands[0]) {
+	case A64F_W:
+	case A64F_WSP:
+	case A64F_S:
+		return 4;
+
+	case A64F_X:
+	case A64F_XSP:
+	case A64F_D:
+		return 8;
+
+	case A64F_Q:
+		return 16;
+
+	default:
+		/* The operation has no register width. */
+		return 8;
+	}
+}
+
+/*
+ * Tells whether any form of the table has this mnemonic.
+ */
+static int
+a64_mnemonic_known(
+	const char *mnemonic)
+{
+	const struct a64_form *form;
+	const char *name;
+	unsigned condition;
+	int different;
+	int status;
+
+	/* A conditional branch is known when its suffix is a condition. */
+	name = mnemonic;
+	if (mnemonic[0] == 'b' && mnemonic[1] == '.') {
+		status = a64_condition_lookup(mnemonic + 2, strlen(mnemonic + 2), &condition);
+		if (status != 0)
+			return 0;
+		name = "b.cond";
+	}
+
+	/* Looks for a form of the name. */
+	for (form = a64_forms;
+	     form->mnemonic != NULL;
+	     form++) {
+		different = strcmp(form->mnemonic, name);
+		if (different == 0)
+			return 1;
+	}
+
+	/* The mnemonic is not in the table; mov is known as the alias that becomes another instruction. */
+	different = strcmp(mnemonic, "mov");
+	if (different == 0)
+		return 1;
+	return 0;
+}
+
+/*
+ * Looks a condition name up: 0 with its code, or -1 when the text is not a condition.
+ */
+static int
+a64_condition_lookup(
+	const char *text,
+	size_t length,
+	unsigned *code)
+{
+	const struct a64_condition_name *entry;
+	int different;
+
+	/* Compares the text with each name in turn. */
+	for (entry = a64_condition_aliases;
+	     entry->name != NULL;
+	     entry++) {
+		if (strlen(entry->name) != length)
+			continue;
+		different = memcmp(entry->name, text, length);
+		if (different == 0) {
+			*code = entry->code;
+			return 0;
+		}
+	}
+
+	/* The text is not a condition name. */
+	return -1;
+}
+
+/*
+ * Looks a register name up, or returns NULL when the text is not one.
+ */
+static const struct a64_register_name *
+a64_register_lookup(
+	const char *text,
+	size_t length)
+{
+	const struct a64_register_name *entry;
+	int different;
+
+	/* Compares the text with each name in turn. */
+	for (entry = a64_register_names;
+	     entry->name != NULL;
+	     entry++) {
+		if (strlen(entry->name) != length)
+			continue;
+		different = memcmp(entry->name, text, length);
+		if (different == 0)
+			return entry;
+	}
+
+	/* The text names no register. */
+	return NULL;
+}
+
+/*
+ * Tells whether a relocation type is relative to the place of the instruction.
+ */
+static int
+a64_reloc_is_pc_relative(
+	uint32_t type)
+{
+	/* The branches, the address forms and the page forms count from the instruction. */
+	switch (type) {
+	case ZC_R_AARCH64_JUMP26:
+	case ZC_R_AARCH64_CALL26:
+	case ZC_R_AARCH64_CONDBR19:
+	case ZC_R_AARCH64_ADR_PREL_LO21:
+	case ZC_R_AARCH64_ADR_PREL_PG_HI21:
+	case ZC_R_AARCH64_ADR_GOT_PAGE:
+	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+		return 1;
+
+	default:
+		/* The low 12 bits and the thread offsets are absolute. */
+		return 0;
+	}
+}
+
+/*
+ * Tells whether a field's operand needs a relocation: a modifier in front of its symbol.
+ */
+static int
+a64_wants_fixup(
+	unsigned field_kind,
+	const struct a64_asm_operand *operand)
+{
+	/* Only the 12-bit offset fields take a modifier. */
+	if (field_kind != A64FK_IMM12)
+		return 0;
+
+	/* A plain number needs none. */
+	if (operand->expr.modifier == 0)
+		return 0;
+
+	/* The modifier names the relocation. */
+	return 1;
+}
+
+/*
+ * Records the operand's symbol as the instruction's fixup: 0, or -1 with message set.
+ */
+static int
+a64_add_fixup_record(
+	struct a64_encoded *out,
+	const struct a64_form *form,
+	const struct a64_asm_operand *operand,
+	const char **message)
+{
+	uint32_t type;
+
+	/* An instruction word has room for one field to be finished later. */
+	if (out->fixup_count != 0) {
+		*message = "only one relocation fits in an instruction";
+		return -1;
+	}
+	if (operand->expr.minus_symbol != 0) {
+		*message = "a difference of symbols cannot be used here";
+		return -1;
+	}
+
+	/* The relocation the form and the modifier name. */
+	type = a64_reloc_for(form, operand);
+	if (type == 0) {
+		*message = "the modifier does not apply to this instruction";
+		return -1;
+	}
+
+	/* Records the fixup. */
+	out->fixup_count = 1;
+	out->fixup.reloc_type = type;
+	out->fixup.expr = operand->expr;
+	out->fixup.pc_relative = a64_reloc_is_pc_relative(type);
+	out->fixup.flags = 0;
+
+	/* Succeeded: the fixup is recorded. */
+	return 0;
+}
+
+/*
+ * Writes a branch or address target that is a byte offset; tells the caller to record a fixup when it is a symbol.
+ *
+ * Returns 0 when the offset was written, 1 when the operand is a symbol (a fixup), or -1 with message set.
+ */
+static int
+a64_put_target(
+	uint32_t *word,
+	const struct a64_form *form,
+	const struct a64_asm_operand *operand,
+	const char **message)
+{
+	uint32_t type;
+	int status;
+
+	/* A symbol, or any operand with a modifier, is finished by the linker or the assembler's fixup pass. */
+	if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr))
+		return 1;
+
+	/* A number is the offset from the instruction, written as the relocation of the same type would. */
+	type = a64_reloc_for(form, operand);
+	if (type == 0) {
+		*message = "the operand does not apply to this instruction";
+		return -1;
+	}
+	status = a64_patch_field(type, word, operand->expr.value, message);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the offset is in the word. */
+	return 0;
+}
+
+/*
+ * Writes the 12-bit immediate of an add, sub, cmp or cmn, with its shift flag.
+ */
+static int
+a64_put_immediate12(
+	uint32_t *word,
+	const struct a64_asm_operand *operand,
+	const char **message)
+{
+	int64_t value;
+	unsigned imm12;
+	unsigned shift12;
+	unsigned amount;
+	int explicit_shift;
+	int status;
+
+	/* An "lsl #n" after the immediate was folded into the operand. */
+	explicit_shift = operand->value != 0;
+	amount = operand->shift_amount;
+	if (explicit_shift && amount != 0 && amount != 12) {
+		*message = "an immediate may be shifted by 0 or 12";
+		return -1;
+	}
+
+	/* A modifier leaves the field to the relocation; the shift flag still belongs to the instruction. */
+	if (operand->expr.modifier != 0) {
+		if (operand->expr.modifier == A64_MOD_TPREL_HI12 && !(explicit_shift && amount == 12)) {
+			*message = "the modifier tprel_hi12 needs the shift lsl #12";
+			return -1;
+		}
+		if (operand->expr.modifier != A64_MOD_TPREL_HI12 && explicit_shift && amount == 12) {
+			*message = "this modifier does not take the shift lsl #12";
+			return -1;
+		}
+		if (explicit_shift && amount == 12)
+			*word |= (uint32_t)1 << 22;
+		return 0;
+	}
+
+	/* Without a modifier the immediate is a number. */
+	if (!a64_is_constant(&operand->expr)) {
+		*message = "the immediate must be a constant or carry a modifier";
+		return -1;
+	}
+	value = operand->expr.value;
+
+	/* A shift that was written is taken as written. */
+	if (explicit_shift) {
+		if (value < 0 || value > 4095) {
+			*message = "the immediate does not fit in 12 bits";
+			return -1;
+		}
+		if (amount == 12)
+			*word |= (uint32_t)1 << 22;
+		*word |= (uint32_t)value << 10;
+		return 0;
+	}
+
+	/* Otherwise the immediate is 12 bits, or 12 bits shifted left by 12. */
+	if (value < 0) {
+		*message = "the immediate is negative";
+		return -1;
+	}
+	status = a64_add_immediate((uint64_t)value, &imm12, &shift12);
+	if (!status) {
+		*message = "the immediate does not fit in 12 bits, shifted or not";
+		return -1;
+	}
+	*word |= ((uint32_t)shift12 << 22) | ((uint32_t)imm12 << 10);
+
+	/* Succeeded: the immediate is in the word. */
+	return 0;
+}
+
+/*
+ * Writes the base register and the offset of a memory operand into the fields of a load or store.
+ */
+static int
+a64_put_memory_offset(
+	uint32_t *word,
+	unsigned field_kind,
+	const struct a64_asm_operand *operand,
+	unsigned scale_log2,
+	const char **message)
+{
+	int64_t value;
+	int64_t scale;
+	unsigned amount;
+	unsigned scaled;
+
+	/* The base register is Rn in every form. */
+	*word |= a64_hw_number(operand->reg) << 5;
+
+	/* A register offset: the index register, the option LSL (011), and S for a scaled index. */
+	if (field_kind == A64FK_RM) {
+		amount = operand->shift_amount;
+		if (scale_log2 == 0 && amount != 0) {
+			*message = "the index of a byte access cannot be scaled";
+			return -1;
+		}
+		if (scale_log2 != 0 && amount != 0 && amount != scale_log2) {
+			*message = "the index must be scaled by the size of the access";
+			return -1;
+		}
+		scaled = 0;
+		if (scale_log2 == 0) {
+			if (operand->value != 0)
+				scaled = 1;
+		} else if (amount != 0) {
+			scaled = 1;
+		}
+		*word |= (a64_hw_number(operand->index) << 16) | (3U << 13) | (scaled << 12);
+		return 0;
+	}
+
+	/* A modifier on an unsigned offset leaves the field to the relocation. */
+	if (operand->expr.modifier != 0) {
+		if (field_kind != A64FK_IMM12) {
+			*message = "a modifier cannot be used with this addressing mode";
+			return -1;
+		}
+		return 0;
+	}
+
+	/* Every other offset is a number. */
+	if (!a64_is_constant(&operand->expr)) {
+		*message = "the offset must be a constant or carry a modifier";
+		return -1;
+	}
+	value = operand->expr.value;
+	scale = (int64_t)1 << scale_log2;
+
+	/* The unsigned offset is a multiple of the access size, counted in units of it. */
+	if (field_kind == A64FK_IMM12) {
+		if (value < 0 || (value % scale) != 0 || (value / scale) > 4095) {
+			*message = "the offset must be a multiple of the access size, from 0 to 4095 times it";
+			return -1;
+		}
+		*word |= (uint32_t)(value / scale) << 10;
+		return 0;
+	}
+
+	/* The unscaled, pre-index and post-index offsets are signed 9 bits. */
+	if (field_kind == A64FK_IMM9) {
+		if (value < -256 || value > 255) {
+			*message = "the offset must be from -256 to 255";
+			return -1;
+		}
+		*word |= ((uint32_t)value & 0x1FF) << 12;
+		return 0;
+	}
+
+	/* The offset of a pair is signed 7 bits counted in units of the register size. */
+	if (value % scale != 0 || (value / scale) < -64 || (value / scale) > 63) {
+		*message = "the offset must be a multiple of the register size, from -64 to 63 times it";
+		return -1;
+	}
+	*word |= ((uint32_t)(value / scale) & 0x7F) << 15;
+
+	/* Succeeded: the base and the offset are in the word. */
+	return 0;
+}
+
+/*
+ * Joins the "lsl #n" written after an immediate to the immediate, which is the operand that has the field for it.
+ */
+static int
+a64_fold_shifts(
+	const struct a64_form *form,
+	struct a64_asm_inst *inst,
+	const char **message)
+{
+	unsigned index;
+
+	/* Looks for an immediate position followed by a shift position of the form. */
+	for (index = 0;
+	     index + 1 < form->operand_count;
+	     index++) {
+		if (form->operands[index] != A64F_IMM || form->operands[index + 1] != A64F_SHIFT)
+			continue;
+
+		/* The shift may have been left out. */
+		if (index + 1 >= inst->operand_count)
+			continue;
+
+		/* Only a left shift applies to an immediate. */
+		if (inst->op[index + 1].shift_type != 0) {
+			*message = "only lsl may shift an immediate";
+			return -1;
+		}
+
+		/* Marks the immediate as having a written shift of this amount. */
+		inst->op[index].value = 1;
+		inst->op[index].shift_type = 0;
+		inst->op[index].shift_amount = inst->op[index + 1].shift_amount;
+	}
+
+	/* Succeeded: the shifts are folded. */
+	return 0;
+}
+
+/*
+ * Refuses the register overlaps the architecture leaves unpredictable.
+ *
+ * Values referenced: [ARMARM] STLXR (the status register must differ from the
+ * data register and from the base), LDP (the two registers must differ), and
+ * the load and store forms with write-back (the base must differ from the
+ * transferred registers unless it is the stack pointer).
+ */
+static int
+a64_check_overlap(
+	const struct a64_form *form,
+	const struct a64_asm_inst *inst,
+	const char **message)
+{
+	unsigned first;
+	unsigned second;
+	unsigned base;
+	unsigned index;
+	int is_general;
+	int writes_back;
+	int different;
+
+	/* The store-exclusive writes a status that must not be the register it stores or the base. */
+	if (form->fields[0] == A64FK_RS) {
+		first = a64_hw_number(inst->op[0].reg);
+		second = a64_hw_number(inst->op[1].reg);
+		base = a64_hw_number(inst->op[2].reg);
+		if (first == second || (first == base && base != 31)) {
+			*message = "the status register overlaps the data or the base register";
+			return -1;
+		}
+		return 0;
+	}
+
+	/* A pair with two equal registers: undefined for a load. */
+	is_general = form->operands[0] == A64F_W || form->operands[0] == A64F_X;
+	if (form->fields[1] == A64FK_RT2) {
+		different = strcmp(form->mnemonic, "ldp");
+		first = a64_hw_number(inst->op[0].reg);
+		second = a64_hw_number(inst->op[1].reg);
+		if (different == 0 && first == second) {
+			*message = "the two registers of a load pair must differ";
+			return -1;
+		}
+	}
+
+	/* A write-back form with the transferred register as the base register, unless the base is the stack pointer. */
+	writes_back = 0;
+	for (index = 0;
+	     index < form->operand_count;
+	     index++) {
+		if (form->operands[index] == A64F_MEM_PRE || form->operands[index] == A64F_MEM_POST)
+			writes_back = 1;
+	}
+	if (writes_back && is_general) {
+		index = form->operand_count - 1;
+		base = a64_hw_number(inst->op[index].reg);
+		first = a64_hw_number(inst->op[0].reg);
+		if (base != 31 && first == base) {
+			*message = "the base register is also the transferred register of a write-back access";
+			return -1;
+		}
+		if (form->fields[1] == A64FK_RT2) {
+			second = a64_hw_number(inst->op[1].reg);
+			if (base != 31 && second == base) {
+				*message = "the base register is also the transferred register of a write-back access";
+				return -1;
+			}
+		}
+	}
+
+	/* Succeeded: no overlap the architecture leaves unpredictable. */
 	return 0;
 }

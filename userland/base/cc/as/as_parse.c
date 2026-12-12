@@ -24,6 +24,7 @@
 #include "lib/zc_target.h"
 #include "as/as.h"
 #include "x86_64/x64.h"
+#include "arm64/a64.h"
 
 /* The longest "#line" number a line marker may carry; a larger one is not taken for a marker. */
 #define AS_LINE_MARKER_MAX 999999999UL
@@ -118,8 +119,8 @@ as_assemble_ops(
 /*
  * Returns the assembler part of arch, or NULL when the tools have none.
  *
- * The arm64 and riscv64 parts are added with their encoders; until then the
- * assembler reports that the target has no assembler.
+ * The riscv64 part is added with its encoder; until then the assembler
+ * reports that the target has no assembler.
  */
 const struct as_target_ops *
 as_target_ops_for(
@@ -131,7 +132,7 @@ as_target_ops_for(
 		return &x64_as_target_ops;
 
 	case ZC_ARCH_ARM64:
-		return NULL;
+		return &a64_as_target_ops;
 
 	case ZC_ARCH_RISCV64:
 		return NULL;
