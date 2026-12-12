@@ -71,7 +71,11 @@
 #define T_DEBUG		21
 #define T_JMPREL	23
 #define T_INIT_ARRAY	25
+#define T_FINI_ARRAY	26
 #define T_INIT_ARRAYSZ	27
+#define T_FINI_ARRAYSZ	28
+#define T_PREINIT_ARRAY	32
+#define T_PREINIT_ARRAYSZ	33
 #define T_RUNPATH	29
 #define T_FLAGS		30
 
@@ -1295,6 +1299,8 @@ test_pie_glob_dat(void)
 		CHECK_U64(symbol.shndx, 0);
 		CHECK_U64(symbol.info, 0x11);
 		CHECK_U64(symbol.value, 0);
+		CHECK_U64(symbol.size, 0);
+		CHECK_U64(symbol.other, 0);
 		CHECK_STR(string_at(&result, &dynstr, symbol.name), "stdout");
 
 		/* One GLOB_DAT at the slot against stdout, and the slot holds 0. */
@@ -1416,6 +1422,14 @@ test_plt_jump_slot(void)
 {
 	struct linked result;
 	struct build build;
+	struct section_view text;
+	struct section_view plt;
+	struct section_view got;
+	struct symbol_view symbol;
+	struct rela_view rela;
+	unsigned char entry[16];
+	uint64_t value;
+	unsigned index;
 
 	/* A shared object calls puts, which nothing in it defines. */
 	build = shared_build();
@@ -1432,6 +1446,39 @@ test_plt_jump_slot(void)
 	CHECK_I64(result.status, 0);
 	if (result.status == 0)
 		check_plt_call(&result, 1);
+	release(&result);
+
+	/*
+	 * Two calls: the second name has the second entry (16 bytes on) that jumps through the second slot, and the second relocation of .rela.plt is at the second slot.
+	 */
+	link_text(&result, &build, START_TEXT "call puts@PLT\n\tcall malloc@PLT\n\tret\n", 1);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		text = need_section(&result, ".text");
+		plt = need_section(&result, ".plt");
+		got = need_section(&result, ".got");
+		CHECK_U64(plt.size, 32);
+		CHECK_U64(got.size, 16);
+		entry[0] = 0xff;
+		entry[1] = 0x25;
+		put_le(entry + 2, (uint32_t)(got.address + 8U - (plt.address + 16U + 6U)), 4);
+		memset(entry + 6, 0xcc, 10);
+		check_bytes(&result, plt.address + 16U, entry, 16);
+		CHECK_U64(rela_count(&result, ".rela.plt"), 2);
+		index = dynsym_find(&result, "malloc", &symbol);
+		CHECK(index != 0);
+		rela_entry(&result, ".rela.plt", 1, &rela);
+		CHECK_U64(rela.offset, got.address + 8U);
+		CHECK_U64(rela.type, R_JUMP_SLOT);
+		CHECK_U64(rela.symbol, index);
+		index = dynsym_find(&result, "puts", &symbol);
+		rela_entry(&result, ".rela.plt", 0, &rela);
+		CHECK_U64(rela.offset, got.address);
+		CHECK_U64(rela.symbol, index);
+		CHECK_U64(word_at(&result, text.address + 6U, 4), (uint32_t)(plt.address + 16U - 4U - (text.address + 6U)));
+		CHECK(dynamic_find(&result, T_PLTRELSZ, &value) != 0);
+		CHECK_U64(value, 48);
+	}
 	release(&result);
 }
 
@@ -1476,6 +1523,7 @@ test_abs64_data(void)
 	struct linked result;
 	struct build build;
 	struct section_view data;
+	struct section_view init_array;
 	struct symbol_view symbol;
 	struct rela_view rela;
 	unsigned index;
@@ -1507,6 +1555,50 @@ test_abs64_data(void)
 		CHECK_U64(word_at(&result, data.address, 8), 0);
 		CHECK_U64(word_at(&result, data.address + 8U, 8), data.address + 16U);
 		CHECK_U64(word_at(&result, data.address + 16U, 8), 9);
+	}
+	release(&result);
+
+	/*
+	 * The order of the table depends on addresses, not on the order the words were scanned:
+	 * .init_array is placed before .data, so its word (against malloc) comes before the
+	 * word of .data that was scanned first (against puts), and both symbolic ones follow the relative one.
+	 */
+	link_text(&result, &build, START_TEXT "ret\n\t.data\n\t.p2align 3\n\t.globl x\nx:\t.quad x\n\t.quad puts\n\t.section .init_array,\"aw\",@init_array\n\t.p2align 3\n\t.quad malloc\n", 1);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		data = need_section(&result, ".data");
+		init_array = need_section(&result, ".init_array");
+		CHECK(init_array.address < data.address);
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 3);
+		rela_entry(&result, ".rela.dyn", 0, &rela);
+		CHECK_U64(rela.offset, data.address);
+		CHECK_U64(rela.type, R_RELATIVE);
+		CHECK_I64(rela.addend, (int64_t)data.address);
+		rela_entry(&result, ".rela.dyn", 1, &rela);
+		CHECK_U64(rela.offset, init_array.address);
+		CHECK_U64(rela.type, R_64);
+		CHECK_U64(rela.symbol, dynsym_find(&result, "malloc", &symbol));
+		rela_entry(&result, ".rela.dyn", 2, &rela);
+		CHECK_U64(rela.offset, data.address + 8U);
+		CHECK_U64(rela.type, R_64);
+		CHECK_U64(rela.symbol, dynsym_find(&result, "puts", &symbol));
+	}
+	release(&result);
+
+	/* Ten words alternating relative and symbolic: five relative ones first, then five symbolic ones, each group by address. */
+	link_text(&result, &build, START_TEXT "ret\n\t.data\n\t.p2align 3\n\t.globl x\nx:\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n\t.quad x\n\t.quad puts\n", 1);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		data = need_section(&result, ".data");
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 10);
+		for (index = 0; index < 5; index++) {
+			rela_entry(&result, ".rela.dyn", index, &rela);
+			CHECK_U64(rela.offset, data.address + 16U * index);
+			CHECK_U64(rela.type, R_RELATIVE);
+			rela_entry(&result, ".rela.dyn", 5U + index, &rela);
+			CHECK_U64(rela.offset, data.address + 16U * index + 8U);
+			CHECK_U64(rela.type, R_64);
+		}
 	}
 	release(&result);
 
@@ -1547,18 +1639,20 @@ test_32_in_pie_error(void)
  *
  * .dynstr is the empty name, then each name once in the order of the table: "libc.so" at 1
  * (8 bytes with its terminator), "puts" at 9, 14 bytes in all.  With an executable that has
- * a PLT call, a relative pointer in .data and a relative word in .init_array the tags are
- * NEEDED, HASH, STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, JMPREL, PLTRELSZ,
- * PLTREL, INIT_ARRAY, INIT_ARRAYSZ, FLAGS, DEBUG, NULL: 17 entries, 272 bytes.  A shared
+ * a PLT call, a relative pointer in .data and a relative word in each of .preinit_array,
+ * .init_array and .fini_array the tags are NEEDED, HASH, STRTAB, SYMTAB, STRSZ, SYMENT, RELA,
+ * RELASZ, RELAENT, JMPREL, PLTRELSZ, PLTREL, PREINIT_ARRAY, PREINIT_ARRAYSZ, INIT_ARRAY,
+ * INIT_ARRAYSZ, FINI_ARRAY, FINI_ARRAYSZ, FLAGS, DEBUG, NULL: 21 entries, 336 bytes.  A shared
  * object has SONAME at 1 ("libx.so", 8 bytes) and RUNPATH at 9 ("/opt/lib", 9 bytes), then
  * the symbol name "f" at 18, 20 bytes of strings, and no DEBUG.
  */
 static void
 test_dynamic_tags(void)
 {
-	static const int64_t pie_tags[17] = {
+	static const int64_t pie_tags[21] = {
 		T_NEEDED, T_HASH, T_STRTAB, T_SYMTAB, T_STRSZ, T_SYMENT, T_RELA, T_RELASZ, T_RELAENT,
-		T_JMPREL, T_PLTRELSZ, T_PLTREL, T_INIT_ARRAY, T_INIT_ARRAYSZ, T_FLAGS, T_DEBUG, T_NULL
+		T_JMPREL, T_PLTRELSZ, T_PLTREL, T_PREINIT_ARRAY, T_PREINIT_ARRAYSZ, T_INIT_ARRAY,
+		T_INIT_ARRAYSZ, T_FINI_ARRAY, T_FINI_ARRAYSZ, T_FLAGS, T_DEBUG, T_NULL
 	};
 	static const int64_t shared_tags[9] = {
 		T_SONAME, T_RUNPATH, T_HASH, T_STRTAB, T_SYMTAB, T_STRSZ, T_SYMENT, T_FLAGS, T_NULL
@@ -1572,6 +1666,8 @@ test_dynamic_tags(void)
 	struct section_view rela;
 	struct section_view relaplt;
 	struct section_view init_array;
+	struct section_view preinit_array;
+	struct section_view fini_array;
 	struct symbol_view symbol;
 	int64_t tag;
 	uint64_t value;
@@ -1580,7 +1676,7 @@ test_dynamic_tags(void)
 	/* A position-independent executable with every group of tags. */
 	make_shared("libc.so", libc_symbols, 3);
 	build = pie_build();
-	link_text(&result, &build, START_TEXT "call puts@PLT\n\tret\n\t.data\n\t.p2align 3\nx:\t.quad _start\n\t.section .init_array,\"aw\",@init_array\n\t.p2align 3\n\t.quad _start\n", 1);
+	link_text(&result, &build, START_TEXT "call puts@PLT\n\tret\n\t.data\n\t.p2align 3\nx:\t.quad _start\n\t.section .preinit_array,\"aw\",@preinit_array\n\t.p2align 3\n\t.quad _start\n\t.section .init_array,\"aw\",@init_array\n\t.p2align 3\n\t.quad _start\n\t.section .fini_array,\"aw\",@fini_array\n\t.p2align 3\n\t.quad _start\n", 1);
 	CHECK_I64(result.status, 0);
 	if (result.status == 0) {
 		dynamic = need_section(&result, ".dynamic");
@@ -1590,11 +1686,13 @@ test_dynamic_tags(void)
 		rela = need_section(&result, ".rela.dyn");
 		relaplt = need_section(&result, ".rela.plt");
 		init_array = need_section(&result, ".init_array");
+		preinit_array = need_section(&result, ".preinit_array");
+		fini_array = need_section(&result, ".fini_array");
 		CHECK_U64(dynamic.type, ZC_SHT_DYNAMIC);
 		CHECK_U64(dynamic.flags, ZC_SHF_WRITE | ZC_SHF_ALLOC);
 		CHECK_U64(dynamic.entsize, DYN_SIZE);
-		CHECK_U64(dynamic_count(&result), 17);
-		for (index = 0; index < 17; index++) {
+		CHECK_U64(dynamic_count(&result), 21);
+		for (index = 0; index < 21; index++) {
 			dynamic_entry(&result, index, &tag, &value);
 			CHECK_I64(tag, pie_tags[index]);
 		}
@@ -1620,8 +1718,8 @@ test_dynamic_tags(void)
 		dynamic_entry(&result, 6, &tag, &value);
 		CHECK_U64(value, rela.address);
 		dynamic_entry(&result, 7, &tag, &value);
-		CHECK_U64(value, 48);
-		CHECK_U64(rela.size, 48);
+		CHECK_U64(value, 96);
+		CHECK_U64(rela.size, 96);
 		dynamic_entry(&result, 8, &tag, &value);
 		CHECK_U64(value, 24);
 		dynamic_entry(&result, 9, &tag, &value);
@@ -1631,16 +1729,24 @@ test_dynamic_tags(void)
 		dynamic_entry(&result, 11, &tag, &value);
 		CHECK_U64(value, 7);
 		dynamic_entry(&result, 12, &tag, &value);
-		CHECK_U64(value, init_array.address);
+		CHECK_U64(value, preinit_array.address);
 		dynamic_entry(&result, 13, &tag, &value);
+		CHECK_U64(value, 8);
+		dynamic_entry(&result, 14, &tag, &value);
+		CHECK_U64(value, init_array.address);
+		dynamic_entry(&result, 15, &tag, &value);
+		CHECK_U64(value, 8);
+		dynamic_entry(&result, 16, &tag, &value);
+		CHECK_U64(value, fini_array.address);
+		dynamic_entry(&result, 17, &tag, &value);
 		CHECK_U64(value, 8);
 
 		/* Every name is bound at load time and the debugger's word is 0; the table ends with the null tag. */
-		dynamic_entry(&result, 14, &tag, &value);
+		dynamic_entry(&result, 18, &tag, &value);
 		CHECK_U64(value, 8);
-		dynamic_entry(&result, 15, &tag, &value);
+		dynamic_entry(&result, 19, &tag, &value);
 		CHECK_U64(value, 0);
-		dynamic_entry(&result, 16, &tag, &value);
+		dynamic_entry(&result, 20, &tag, &value);
 		CHECK_U64(value, 0);
 	}
 	release(&result);
@@ -1775,6 +1881,26 @@ test_interp_and_phdrs(void)
 		CHECK_U64(segment.filesz, 0);
 		CHECK_U64(segment.flags, ZC_PF_R | ZC_PF_W);
 		CHECK_U64(segment_count(&result, P_TLS), 0);
+
+		/* The kinds, flags, alignments and entry sizes of the sections the linker builds. */
+		CHECK_U64(interp.type, ZC_SHT_PROGBITS);
+		CHECK_U64(interp.flags, ZC_SHF_ALLOC);
+		CHECK_U64(interp.align, 1);
+		CHECK_U64(interp.entsize, 0);
+		CHECK_U64(dynstr.type, ZC_SHT_STRTAB);
+		CHECK_U64(dynstr.flags, ZC_SHF_ALLOC);
+		CHECK_U64(dynstr.align, 1);
+		CHECK_U64(dynstr.entsize, 0);
+		CHECK_U64(dynsym.flags, ZC_SHF_ALLOC);
+		CHECK_U64(dynsym.align, 8);
+		CHECK_U64(need_section(&result, ".hash").flags, ZC_SHF_ALLOC);
+		CHECK_U64(need_section(&result, ".hash").align, 8);
+		CHECK_U64(need_section(&result, ".hash").entsize, 4);
+		CHECK_U64(relative.flags, ZC_SHF_ALLOC);
+		CHECK_U64(relative.align, 8);
+		CHECK_U64(relative.entsize, RELA_SIZE);
+		CHECK_U64(dynamic.align, 8);
+		CHECK_U64(got.align, 8);
 
 		/* The links between the sections. */
 		CHECK_U64(dynsym.type, ZC_SHT_DYNSYM);
@@ -2005,7 +2131,7 @@ test_exports_for_shared_refs(void)
 
 /*
  * A shared object with a name: its default-visibility global is exported and its hidden one
- * is not; DT_SONAME names it; it has no interpreter.  A call of f to itself goes through the
+ * is not (and a protected one is, as protected); DT_SONAME names it; it has no interpreter.  A call of f to itself goes through the
  * PLT because another module may replace f (at the entry: entry - 4 - (text + 1)), unless
  * the functions are bound to themselves (-Bsymbolic-functions), when it is the plain
  * f - 4 - (text + 1) = -5.
@@ -2013,7 +2139,7 @@ test_exports_for_shared_refs(void)
 static void
 test_shared_output(void)
 {
-	static const char text[] = "\t.text\n\t.globl f\n\t.type f,@function\nf:\tcall f@PLT\n\tret\n\t.globl g\n\t.hidden g\n\t.type g,@function\ng:\tret\n";
+	static const char text[] = "\t.text\n\t.globl f\n\t.type f,@function\nf:\tcall f@PLT\n\tret\n\t.globl g\n\t.hidden g\n\t.type g,@function\ng:\tret\n\t.globl p\n\t.protected p\n\t.type p,@function\np:\tret\n";
 	struct linked result;
 	struct build build;
 	struct section_view code;
@@ -2033,13 +2159,19 @@ test_shared_output(void)
 		dynstr = need_section(&result, ".dynstr");
 		CHECK_U64(file_type(&result), ZC_ET_DYN);
 		CHECK_U64(segment_count(&result, P_INTERP), 0);
-		CHECK_U64(dynsym_count(&result), 2);
+		CHECK_U64(dynsym_count(&result), 3);
 		CHECK(dynsym_find(&result, "f", &symbol) != 0);
 		CHECK_U64(symbol.info, 0x12);
 		CHECK_U64(symbol.other, 0);
 		CHECK_U64(symbol.value, code.address);
 		CHECK_U64(symbol.shndx, code.index);
 		CHECK(dynsym_find(&result, "g", &symbol) == 0);
+
+		/* A protected name is exported too, with its visibility (3) kept; it is at offset 7 (the call and a ret, then g's ret). */
+		CHECK(dynsym_find(&result, "p", &symbol) != 0);
+		CHECK_U64(symbol.info, 0x12);
+		CHECK_U64(symbol.other, 3);
+		CHECK_U64(symbol.value, code.address + 7U);
 		CHECK(dynamic_find(&result, T_SONAME, &value) != 0);
 		CHECK_STR(string_at(&result, &dynstr, value), "libx.so");
 		CHECK(dynamic_find(&result, T_DEBUG, &value) == 0);
@@ -2282,6 +2414,167 @@ test_pie_tls_gd_shared_symbol(void)
 	release(&result);
 }
 
+
+/*
+ * An initial-exec load that cannot be rewritten (movl, not a movq load or an add) keeps its
+ * slot even for a thread-local symbol of the executable itself; the slot then holds the
+ * constant offset from the thread pointer and the loader has nothing to do.  The offset is
+ * the loader's layout for the executable's template (variant II: the template ends at the thread
+ * pointer, its start padded so that its place modulo the alignment is kept): distance = size
+ * + ((0 - start - size) & (align - 1)) and the offset of t is (t's place in the template) -
+ * distance.  movl t@gottpoff(%rip), %eax is 8b 05 d32 (field at 2).
+ */
+static void
+test_pie_tls_ie_constant(void)
+{
+	struct linked result;
+	struct build build;
+	struct section_view text;
+	struct section_view got;
+	struct segment_view tls;
+	uint64_t distance;
+	uint64_t expected;
+
+	/* A program with its own thread-local t at 8 in a 12-byte template. */
+	build = pie_build();
+	link_text(&result, &build, START_TEXT "movl t@gottpoff(%rip), %eax\n\tret\n" TDATA8, 0);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		text = need_section(&result, ".text");
+		got = need_section(&result, ".got");
+		tls = need_segment(&result, P_TLS, 0);
+		CHECK_U64(tls.memsz, 12);
+		CHECK_U64(tls.align, 8);
+		distance = tls.memsz + ((0U - tls.vaddr - tls.memsz) & (tls.align - 1U));
+		expected = 8U - distance;
+		CHECK_U64(got.size, 8);
+		CHECK_U64(word_at(&result, got.address, 8), expected);
+		CHECK_U64(word_at(&result, text.address + 2U, 4), (uint32_t)(got.address - 4U - (text.address + 2U)));
+		CHECK_U64(section_number(&result, ".rela.dyn"), 0);
+	}
+	release(&result);
+}
+
+/*
+ * The local-dynamic model in a shared object asks the loader for the module's own number:
+ * the pair of slots has DTPMOD64 with no symbol at the first and nothing at the second (0,
+ * no relocation); the offset of the block's symbol is fixed here: leaq t@dtpoff(%rax), %rcx
+ * (48 8d 88 d32, the field at 15) holds 8, t's offset in the template.  The code is leaq
+ * t@tlsld(%rip), %rdi (48 8d 3d d32, field at 3), call __tls_get_addr@PLT (e8 d32 at 7, the
+ * field at 8), and the leaq at 12.  The slots are the pair (0, 1) and the PLT slot 2.
+ */
+static void
+test_shared_tls_ld(void)
+{
+	struct linked result;
+	struct build build;
+	struct section_view text;
+	struct section_view got;
+	struct section_view plt;
+	struct rela_view rela;
+
+	/* A hidden t, so that the offset is a link-time constant. */
+	build = shared_build();
+	link_text(&result, &build, "\t.text\n\t.globl f\nf:\tleaq t@tlsld(%rip), %rdi\n\tcall __tls_get_addr@PLT\n\tleaq t@dtpoff(%rax), %rcx\n\tret\n\t.hidden t\n" TDATA8, 0);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		text = need_section(&result, ".text");
+		got = need_section(&result, ".got");
+		plt = need_section(&result, ".plt");
+		CHECK_U64(got.size, 24);
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 1);
+		rela_entry(&result, ".rela.dyn", 0, &rela);
+		CHECK_U64(rela.offset, got.address);
+		CHECK_U64(rela.type, R_DTPMOD64);
+		CHECK_U64(rela.symbol, 0);
+		CHECK_I64(rela.addend, 0);
+		CHECK_U64(word_at(&result, got.address, 8), 0);
+		CHECK_U64(word_at(&result, got.address + 8U, 8), 0);
+		CHECK_U64(word_at(&result, text.address + 3U, 4), (uint32_t)(got.address - 4U - (text.address + 3U)));
+		CHECK_U64(word_at(&result, text.address + 8U, 4), (uint32_t)(plt.address - 4U - (text.address + 8U)));
+		CHECK_U64(word_at(&result, text.address + 15U, 4), 8);
+		CHECK_U64(rela_count(&result, ".rela.plt"), 1);
+	}
+	release(&result);
+}
+
+/*
+ * The section numbers of .dynsym are the header numbers of the output file.  An output section
+ * with nothing in it has no header, so a name defined in one is a plain value (absolute), and
+ * the others are counted without it; an absolute symbol is absolute and keeps its value.  The
+ * empty one here is .rodata, which comes before .data in the layout.
+ */
+static void
+test_dynsym_section_numbers(void)
+{
+	struct linked result;
+	struct build build;
+	struct zc_obj *object;
+	struct symbol_view symbol;
+	struct section_view data;
+
+	/* Everything is exported (-E): a name in the empty .rodata, an absolute one and one in .data. */
+	object = assemble(START_TEXT "ret\n\t.section .rodata\n\t.globl marker\nmarker:\n\t.globl absv\n\t.data\n\t.p2align 3\n\t.globl dat\ndat:\t.quad 1\n");
+	make_absolute(object, "absv", 0x77);
+	build = pie_build();
+	build.export_dynamic = 1;
+	run_link(&result, &build, &object, 1, 0);
+	free_object(object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		data = need_section(&result, ".data");
+		CHECK_U64(section_number(&result, ".rodata"), 0);
+		CHECK(dynsym_find(&result, "marker", &symbol) != 0);
+		CHECK_U64(symbol.shndx, ZC_SHN_ABS);
+		CHECK(dynsym_find(&result, "absv", &symbol) != 0);
+		CHECK_U64(symbol.shndx, ZC_SHN_ABS);
+		CHECK_U64(symbol.value, 0x77);
+		CHECK(dynsym_find(&result, "dat", &symbol) != 0);
+		CHECK_U64(symbol.shndx, data.index);
+		CHECK_U64(symbol.value, data.address);
+	}
+	release(&result);
+}
+
+/*
+ * A symbol the linker defines that has no section of its own, the start of the headers
+ * (__ehdr_start), is where the output is loaded, so a pointer to it or a slot for it is
+ * relocated: RELATIVE with the addend 0 (the output's own start is 0) both for the data
+ * word and for the slot, and the table lists them by address (the slot's, in .got, comes
+ * before .data).  addq __ehdr_start@GOTPCREL(%rip), %rax keeps its slot.
+ */
+static void
+test_pie_headers_symbol(void)
+{
+	struct linked result;
+	struct build build;
+	struct section_view got;
+	struct section_view data;
+	struct rela_view rela;
+
+	/* The slot and the data word. */
+	build = pie_build();
+	link_text(&result, &build, START_TEXT "addq __ehdr_start@GOTPCREL(%rip), %rax\n\t.data\n\t.p2align 3\n\t.quad __ehdr_start\n", 0);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		got = need_section(&result, ".got");
+		data = need_section(&result, ".data");
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 2);
+		rela_entry(&result, ".rela.dyn", 0, &rela);
+		CHECK_U64(rela.offset, got.address);
+		CHECK_U64(rela.type, R_RELATIVE);
+		CHECK_U64(rela.symbol, 0);
+		CHECK_I64(rela.addend, 0);
+		rela_entry(&result, ".rela.dyn", 1, &rela);
+		CHECK_U64(rela.offset, data.address);
+		CHECK_U64(rela.type, R_RELATIVE);
+		CHECK_I64(rela.addend, 0);
+		CHECK_U64(word_at(&result, got.address, 8), 0);
+		CHECK_U64(word_at(&result, data.address, 8), 0);
+	}
+	release(&result);
+}
+
 /* Reads a whole text file into a buffer, for the checker's report. */
 static void
 read_text(
@@ -2343,13 +2636,16 @@ run_checker(
 /*
  * The outputs pass the tree's checker of dynamic ELF files: a position-independent program
  * that needs libc.so (a PLT call, a GOT load, relative and symbolic pointers), and a shared
- * library named libx.so with general-dynamic thread-local access.  The checker allows the
- * relocation types NONE, 64, GLOB_DAT, JUMP_SLOT, RELATIVE, DTPMOD64, DTPOFF64 and TLSDESC for
- * x86_64, so an output with TPOFF64 is not in this test.
+ * library named libx.so with general-dynamic thread-local access, and a program whose
+ * general-dynamic access to a thread-local name of libc.so became initial-exec (TPOFF64).
  */
 static void
 test_check_dynamic_elf(void)
 {
+	static const struct shared_symbol tls_library[2] = {
+		{ "puts", 0x12, 0, 1, 0x1000, 8 },
+		{ "t", 0x16, 0, 1, 0, 4 }
+	};
 	struct linked result;
 	struct build build;
 
@@ -2360,6 +2656,17 @@ test_check_dynamic_elf(void)
 	CHECK_I64(result.status, 0);
 	if (result.status == 0)
 		CHECK_I64(run_checker(result.bytes, result.size, "--role program"), 0);
+	release(&result);
+
+	/* A program that reaches a thread-local symbol of libc.so with the general-dynamic sequence, which is rewritten to initial-exec: its slot has TPOFF64. */
+	make_shared("libc.so", tls_library, 2);
+	build = pie_build();
+	link_text(&result, &build, START_TEXT ".byte 0x66\n\tleaq t@tlsgd(%rip), %rdi\n\t.byte 0x66, 0x66, 0x48\n\tcall __tls_get_addr@PLT\n\tcall puts@PLT\n\tret\n", 1);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 1);
+		CHECK_I64(run_checker(result.bytes, result.size, "--role program"), 0);
+	}
 	release(&result);
 
 	/* The library. */
@@ -2406,6 +2713,10 @@ main(void)
 	test_shared_tls_gd();
 	test_shared_tls_ie_static_flag();
 	test_pie_tls_gd_shared_symbol();
+	test_pie_tls_ie_constant();
+	test_shared_tls_ld();
+	test_pie_headers_symbol();
+	test_dynsym_section_numbers();
 	test_check_dynamic_elf();
 
 	/* The shared object file the tests made is no longer needed. */
