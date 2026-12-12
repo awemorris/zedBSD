@@ -6,18 +6,18 @@
  */
 
 /*
- * The ACPI power devices (ws132-p002): the lid (PNP0C0D), the AC adapter
- * (ACPI0003), the batteries (PNP0C0A) and the control-method power and
- * sleep buttons (PNP0C0C, PNP0C0E), posted as the system's events
+ * The ACPI power devices: the lid (PNP0C0D), the AC adapter
+ * (ACPI0003), the batteries (PNP0C0A) and the control-method power
+ * and sleep buttons (PNP0C0C, PNP0C0E), posted as the system's events
  * (kern/system-event.h) and kept as the power's state for
  * KERN_SYSTEM_GET_POWER.
  *
- * Firmware tells of a change with Notify on the device.  A notify handler
- * runs inside the interpreter and may not evaluate AML, so it only marks
- * the device and wakes this file's thread, which evaluates _LID, _PSR or
- * _BST and _BIX (_BIF) and posts what changed.  A button's notify is a
- * press, posted at once.  The fixed power and sleep buttons of the PM1
- * registers are posted by acpi-kern.c.
+ * Firmware tells of a change with Notify on the device.  A notify
+ * handler runs inside the interpreter and may not evaluate AML, so it
+ * only marks the device and wakes this file's thread, which evaluates
+ * _LID, _PSR or _BST and _BIX (_BIF) and posts what changed.  A
+ * button's notify is a press, posted at once.  The fixed power and
+ * sleep buttons of the PM1 registers are posted by acpi-kern.c.
  */
 
 #include <drivers/acpi/acpi.h>
@@ -67,7 +67,7 @@
 #define BATTERY_RECHECK_SECOND_MS	10000U
 
 /*
- * The note of what woke the system from S0 idle (kern/sleep.c, ws052-p006).
+ * The note of what woke the system from S0 idle (kern/sleep.c).
  * It is weak so that the host test, which builds this file alone, links
  * without the kernel; power_note_wake() tests it first.
  */

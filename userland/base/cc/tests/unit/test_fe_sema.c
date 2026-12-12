@@ -205,7 +205,9 @@ static const struct typing_case pointer_cases[] = {
 	{ "p == 1.0", NULL, 1, 0 },
 	{ "p < q", "int", 0, 0 },
 	{ "p < cp", "int", 0, 0 },
-	{ "p < v", "int", 0, 0 },
+	{ "p < v", "int", 0, 1 },
+	{ "v < p", "int", 0, 1 },
+	{ "v >= cp", "int", 0, 1 },
 	{ "p < c", NULL, 1, 0 },
 	{ "p < 0", NULL, 1, 0 },
 	{ "p + q", NULL, 1, 0 },
@@ -776,9 +778,30 @@ test_sema_pointer_ops(void)
 	struct fe_test_unit unit;
 	const struct fe_expr *root;
 	const struct fe_symbol *symbol;
+	int status;
 
 	/* The type of every pointer operation and the mistakes that are reported. */
 	check_typings("x86_64", "int *p, *q; char *c; void *v; int a[4]; const int *cp;", pointer_cases, ZC_COUNTOF(pointer_cases));
+
+	/*
+	 * Ordering a pointer to void against a pointer to an object breaks the
+	 * constraint of 6.3.8 (compatible object types): a warning, and an error
+	 * under -pedantic-errors; the same text compared for equality is allowed.
+	 */
+	status = fe_test_open(&unit, "x86_64", "void f(void) { void *v; int *p; (void)(p < v); (void)(v <= p); (void)(p == v); }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	unit.options.pedantic_errors = 1;
+	fe_test_parse(&unit);
+	CHECK_U64(unit.diag.error_count, 2);
+	CHECK_U64(unit.diag.warning_count, 0);
+	fe_test_close(&unit);
+
+	status = fe_test_open(&unit, "x86_64", "void f(void) { void *v; int *p; (void)(p < v); (void)(v <= p); (void)(p == v); }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	fe_test_parse(&unit);
+	CHECK_U64(unit.diag.error_count, 0);
+	CHECK_U64(unit.diag.warning_count, 2);
+	fe_test_close(&unit);
 
 	/* A subscript is the dereference of a sum, and the array operand has decayed. */
 	root = open_expression(&unit, "x86_64", "int a[4]; int i;", "a[i]", FE_TEST_NO_CODEGEN);

@@ -77,6 +77,7 @@ struct tmpfs_xattr {
 };
 
 struct tmpfs_state;
+
 struct tmpfs_node {
 	struct tmpfs_state *state;
 	struct inode *inode;

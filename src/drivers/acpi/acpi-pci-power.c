@@ -6,16 +6,16 @@
  */
 
 /*
- * The ACPI side of a PCI function's power (ws052-p004): the platform
- * power operations of pci-power.c.
+ * The ACPI side of a PCI function's power: the platform power
+ * operations of pci-power.c.
  *
- * A PCI function's device in the namespace is the device below a PCI host
- * bridge whose _ADR, _BBN, _SEG and the bridges between them name the
- * function (drv_acpi_pci_location()).  Its D-state goes through
- * drv_acpi_device_power_set() (_PSx and the power resources) and its wake
- * through drv_acpi_device_wake_enable() (_PRW, _DSW).  A function without
- * a device in the namespace is reported with ENOENT, which pci-power.c
- * takes as nothing for the platform to do.
+ * A PCI function's device in the namespace is the device below a PCI
+ * host bridge whose _ADR, _BBN, _SEG and the bridges between them
+ * name the function (drv_acpi_pci_location()).  Its D-state goes
+ * through drv_acpi_device_power_set() (_PSx and the power resources)
+ * and its wake through drv_acpi_device_wake_enable() (_PRW, _DSW).  A
+ * function without a device in the namespace is reported with ENOENT,
+ * which pci-power.c takes as nothing for the platform to do.
  */
 
 #include <kern/kcrt.h>
