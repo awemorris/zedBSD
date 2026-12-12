@@ -175,6 +175,12 @@ CONFIG_DRIVER_PCI_RTL8125         ?= n
 #  - Depends: CONFIG_DRIVER_PCI
 CONFIG_DRIVER_PCI_RTL8168         ?= n
 
+# [Intel e1000 family (82574, I219) PCIe Gigabit Ethernet driver]
+#  - Depends: CONFIG_KERN_NET
+#  - Depends: CONFIG_KERN_NET_ETHERNET
+#  - Depends: CONFIG_DRIVER_PCI
+CONFIG_DRIVER_PCI_INTEL_GBE       ?= n
+
 # [Realtek RTL8156/8157 USB Ethernet vendor mode driver]
 #  - Depends: CONFIG_KERN_NET
 #  - Depends: CONFIG_KERN_NET_ETHERNET
