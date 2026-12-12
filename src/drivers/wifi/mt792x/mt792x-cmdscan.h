@@ -165,19 +165,27 @@ struct mt792x_power_channel {
 	int8_t limit_half_dbm;
 };
 
-/* The transmit power limits of one band (built from the regulatory table). */
+/*
+ * The transmit power limits of one band (built from the regulatory table).
+ * last is nonzero only on the final command of all bands: the firmware
+ * applies the limits after it.
+ */
 struct mt792x_power_limits {
 	uint8_t band;
 	uint8_t count;
-	uint8_t reserved[2];
+	uint8_t last;
+	uint8_t reserved;
 	struct mt792x_power_channel channels[MT792X_POWER_CHANNEL_MAX];
 };
 
 /*
  * The per-channel transmit power limits (connac2: CE SET_RATE_TX_POWER, one
  * command per band, the reference driver's per-rate layout with every rate
- * of a channel set to its limit).  EINVAL for count 0 or above
- * MT792X_POWER_CHANNEL_MAX.  No answer.
+ * of a channel set to its limit).  EINVAL for count 0, above
+ * MT792X_POWER_CHANNEL_MAX, or when the payload would not fit
+ * MT792X_MCU_PAYLOAD_MAX (more than 12 channels).  The caller splits a
+ * band into commands of at most 8 channels and sets last on the final
+ * command of all bands.  No answer.
  */
 int drv_mt792x_cmd_tx_power_build(enum mt792x_gen gen,
 	const struct mt792x_power_limits *limits, uint8_t *out, size_t capacity,

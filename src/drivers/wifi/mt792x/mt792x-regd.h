@@ -101,8 +101,8 @@ int drv_mt792x_regd_link_width(unsigned options, uint8_t band,
 /*
  * Builds the transmit power limits of one band from the same channels as
  * the scan profile (options as there): each channel's max_power_half_dbm.
- * Returns 0; EINVAL for NULL or an unknown band; ENOBUFS above
- * MT792X_POWER_CHANNEL_MAX.
+ * last is set to 0 (the caller sets it on the final command).  Returns 0;
+ * EINVAL for NULL or an unknown band; ENOBUFS above MT792X_POWER_CHANNEL_MAX.
  */
 int drv_mt792x_regd_power(unsigned options, uint8_t band,
 	struct mt792x_power_limits *limits);
