@@ -201,7 +201,7 @@ jobs:
             --tag "nightly-${{ github.run_number }}" \
             --name "Nightly Build ${{ github.run_number }}" \
             --prerelease \
-            artifacts/*.img.gz artifacts/zedbsd-system-*.tar
+            artifacts/zedbsd-system-x86_64.tar
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
