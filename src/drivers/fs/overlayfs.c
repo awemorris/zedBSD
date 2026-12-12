@@ -4840,25 +4840,40 @@ overlay_setattr(
 	if (state->flags != OVERLAY_READ_WRITE)
 		return EROFS;
 
-	/* Materializes the object in the upper layer. */
+	/*
+	 * Materializes the object in the upper layer.  A symbolic link is not
+	 * copied up: it is changed only where it already lies in the upper
+	 * layer, and a link only in the lower one reports EOPNOTSUPP.
+	 */
 	if (inode->i_type == INODE_REG)
 		error = overlay_copy_up_regular(inode);
 	else if (inode->i_type == INODE_DIR)
 		error = overlay_ensure_upper_dir(inode);
+	else if (inode->i_type == INODE_SYMLINK)
+		error = 0;
 	else
 		error = EOPNOTSUPP;
 
-	/* Applies the change and makes it durable. */
-	if (error == 0)
-		error = overlay_path_snapshot(inode, OVERLAY_PATH_UPPER,
-		    &upper);
+	/* Finds the upper object; a lower-only link cannot be changed. */
+	if (error == 0) {
+		error = overlay_path_snapshot(inode,
+					      OVERLAY_PATH_UPPER,
+					      &upper);
+		if (error == ENOENT && inode->i_type == INODE_SYMLINK)
+			error = EOPNOTSUPP;
+	}
+
+	/* Applies the change to the upper object. */
 	if (error == 0)
 		error = inode_setattr(upper.p_inode, status, mask);
+
+	/* Makes the change visible through the overlay and durable. */
 	if (error == 0) {
 		overlay_refresh(inode);
 		error = mount_sync_backend(upper.p_mount);
 	}
 
+	/* Drops the upper path the change went through. */
 	path_release(&upper);
 
 	/* Reports the failure. */

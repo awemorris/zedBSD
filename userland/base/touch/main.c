@@ -10,13 +10,18 @@
 /*
  * Changes file access and modification times (POSIX XCU touch).
  *
- *	touch [-acm] [-r ref_file | -t time | -d date_time] file...
+ *	touch [-achm] [-r ref_file | -t time | -d date_time] file...
  *
  * The times are now, those of ref_file (-r), a local time
  * [[CC]YY]MMDDhhmm[.SS] (-t), or YYYY-MM-DDThh:mm:SS[.frac][Z] (-d, a
  * space may stand for the T, and Z means UTC).  -a changes only the access
  * time and -m only the modification time; neither changes both.  A missing
  * file is made, unless -c is given.
+ *
+ * -h changes a symbolic link's own times rather than those of the file it
+ * names (utimensat's AT_SYMLINK_NOFOLLOW), takes -r's times from the link
+ * itself, and makes no file, as -c.  A filesystem that keeps no times of
+ * its own for a link reports the error the kernel gives (EOPNOTSUPP).
  *
  * GNU's extensions: -d takes the other dates GNU's touch does (@SECONDS,
  * a date without a time, relative items; see command_parse_date), the
@@ -63,13 +68,15 @@ struct options {
 	int access_only;
 	int modification_only;
 	int no_create;
+	int no_dereference;
+	const char *reference;
 	struct timespec times[2];
 };
 
 static int read_options(int argc, char **argv, struct options *options);
 static void apply_time_word(const char *word, struct options *options);
 static void gnu_date(const char *text, struct options *options);
-static void reference_times(const char *path, struct options *options);
+static void reference_times(const char *path, int no_dereference, struct options *options);
 static int parse_time(const char *text, struct options *options);
 static int parse_date_time(const char *text, struct options *options);
 static void invalid_date(void);
@@ -165,22 +172,32 @@ read_options(
 			options->no_create = 1;
 			break;
 		case 'f':
+			/* Nothing to force. */
+			break;
 		case 'h':
-			/* Nothing to force; links are followed. */
+			/* A link's own times; a missing file is not made. */
+			options->no_dereference = 1;
+			options->no_create = 1;
 			break;
 		case 'r':
-			reference_times(scan.value, options);
+			/* Read after the scan, once -h is known; the last time wins. */
+			options->reference = scan.value;
 			break;
 		case 't':
+			/* A local time, in place of any reference file before it. */
+			options->reference = NULL;
 			valid = parse_time(scan.value, options);
 			if (!valid)
 				invalid_date();
+
 			break;
 		case 'd':
-			/* POSIX's form, or one of GNU's. */
+			/* POSIX's form, or one of GNU's, in place of any reference. */
+			options->reference = NULL;
 			valid = parse_date_time(scan.value, options);
 			if (!valid)
 				gnu_date(scan.value, options);
+
 			break;
 		case OPTION_TIME:
 			apply_time_word(scan.value, options);
@@ -193,6 +210,10 @@ read_options(
 			break;
 		}
 	}
+
+	/* The reference file's times, of the link itself under -h. */
+	if (options->reference != NULL)
+		reference_times(options->reference, options->no_dereference, options);
 
 	/* Succeeded: the files follow argv[0]. */
 	return scan.operand_count;
@@ -258,17 +279,24 @@ gnu_date(
 	options->times[1] = moment;
 }
 
-/* Takes both times from a reference file (-r). */
+/* Takes both times from a reference file (-r), not following a link under -h. */
 static void
 reference_times(
 	const char *path,
+	int no_dereference,
 	struct options *options)
 {
 	struct stat status;
+	int stat_flags;
 	int error;
 
-	/* The file's times. */
-	error = stat(path, &status);
+	/* Under -h a reference link is not followed. */
+	stat_flags = 0;
+	if (no_dereference)
+		stat_flags = AT_SYMLINK_NOFOLLOW;
+
+	/* The file's times, or the link's own. */
+	error = fstatat(AT_FDCWD, path, &status, stat_flags);
 	if (error != 0) {
 		fprintf(stderr, "touch: %s: %s\n", path, strerror(errno));
 		exit(1);
@@ -469,17 +497,34 @@ touch_file(
 	const struct options *options,
 	const char *path)
 {
+	struct stat status;
 	int descriptor;
+	int time_flags;
 	int error;
 	int missing;
 
-	/* A missing file is made, or with -c left alone. */
-	error = access(path, F_OK);
+	/*
+	 * Whether the file is there.  Under -h a link counts as present even
+	 * when what it names is missing, so a dangling link gets its own times.
+	 */
+	time_flags = 0;
+	if (options->no_dereference) {
+		time_flags = AT_SYMLINK_NOFOLLOW;
+		error = fstatat(AT_FDCWD, path, &status, time_flags);
+	} else {
+		error = access(path, F_OK);
+	}
+
+	/* Only a missing name is made; any other failure is left to utimensat. */
 	missing = 0;
 	if (error != 0 && errno == ENOENT)
 		missing = 1;
+
+	/* With -c (and -h) a missing file is left alone. */
 	if (missing && options->no_create)
 		return 0;
+
+	/* A missing file is made. */
 	if (missing) {
 		descriptor = open(path, O_WRONLY | O_CREAT, 0666);
 		if (descriptor < 0) {
@@ -492,7 +537,7 @@ touch_file(
 	}
 
 	/* The times. */
-	error = utimensat(AT_FDCWD, path, options->times, 0);
+	error = utimensat(AT_FDCWD, path, options->times, time_flags);
 	if (error != 0) {
 		fprintf(stderr, "touch: %s: %s\n", path, strerror(errno));
 		return -1;
@@ -508,6 +553,6 @@ usage(
 	void)
 {
 	/* The form. */
-	fprintf(stderr, "usage: touch [-acm] [-r ref_file | -t time | -d date_time] file...\n");
+	fprintf(stderr, "usage: touch [-achm] [-r ref_file | -t time | -d date_time] file...\n");
 	exit(1);
 }
