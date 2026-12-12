@@ -26,6 +26,7 @@ DATA := \
 	/etc/keiland/admin.d/sysinst-upgrade=userland/base/sysinst/sysinst-upgrade.action \
 	/usr/share/zedbsd/moved-paths=userland/base/sysinst/moved-paths \
 	/usr/share/zedbsd/moved-configs=userland/base/sysinst/moved-configs \
+	/usr/share/zedbsd/removed-files=userland/base/sysinst/removed-files \
 	/etc/service.d/prune_moved=userland/base/sysinst/prune_moved.service
 
 include ../package.mk
