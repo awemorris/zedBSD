@@ -37,8 +37,8 @@ units is refused.  A boot file is NAME at DESTINATION (esp:PATH on the ESP,
 or a path of the installed root).  setid lists every set-user-ID and
 set-group-ID file.  license lists the licence files under /usr/share/licenses of
 the firmware (WHENCE, linux-firmware's list of origins, is not one: it is the
-same text in every package and holds no terms).  An item is a choice of the installer's page of what to install:
-the fixed ones of ITEMS (ID PARENT DEFAULT LABEL UNITS, DEFAULT required,
+same text in every package and holds no terms).  An item is a choice of the
+installer's page of what to install: the fixed ones of ITEMS (ID PARENT DEFAULT LABEL UNITS, DEFAULT required,
 on or off) and, under the item 'other', one for each package unit no fixed
 item names.  An item that names a unit the root has not is refused.
 """
