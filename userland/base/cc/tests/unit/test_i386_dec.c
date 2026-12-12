@@ -341,6 +341,7 @@ static const struct dec_vector table_vectors[] = {
 	{ "D3 F8", "sarl\t%cl, %eax", "D3 /7" },
 	{ "D3 65 FC", "shll\t%cl, -4(%ebp)", "D3 /4 with memory" },
 	{ "D2 E0", "shlb\t%cl, %al", "D2 /4 SHL r/m8,CL" },
+	{ "D2 E8", "shrb\t%cl, %al", "D2 /5 SHR r/m8,CL" },
 	{ "D2 F8", "sarb\t%cl, %al", "D2 /7" },
 	{ "0F A4 D8 05", "shldl\t$5, %ebx, %eax", "0F A4 /r ib SHLD r/m32,r32,imm8: ModRM 11:011:000: reg ebx, rm eax" },
 	{ "0F AC D8 05", "shrdl\t$5, %ebx, %eax", "0F AC /r ib SHRD" },
@@ -803,14 +804,105 @@ static const struct dec_vector reject_vectors[] = {
 	{ "A6", NULL, "CMPSB" },
 	{ "F5", NULL, "CMC" },
 	{ "FC", NULL, "CLD" },
+	{ "F0 83 38 00", NULL, "LOCK on CMP with an immediate (83 /7)" },
+	{ "F0 80 38 00", NULL, "LOCK on CMP with an immediate (80 /7)" },
+	{ "F0 81 38 00 00 00 00", NULL, "LOCK on CMP with an immediate (81 /7)" },
+	{ "66 9E", NULL, "SAHF with the operand-size prefix" },
+	{ "66 F4", NULL, "HLT with the operand-size prefix" },
+	{ "66 C9", NULL, "LEAVE with the operand-size prefix is a 16-bit leave" },
+	{ "66 0F 0B", NULL, "UD2 with the operand-size prefix" },
+	{ "66 CD 80", NULL, "INT with the operand-size prefix" },
+	{ "66 FF D0", NULL, "CALL r/m with the operand-size prefix is a 16-bit call" },
+	{ "66 FF E0", NULL, "JMP r/m with the operand-size prefix" },
+	{ "66 FF 30", NULL, "PUSH r/m with the operand-size prefix is not in the subset" },
+	{ "66 8F 00", NULL, "POP r/m with the operand-size prefix" },
+	{ "66 68 00 00", NULL, "PUSH imm with the operand-size prefix" },
+	{ "66 6A 01", NULL, "PUSH imm8 with the operand-size prefix" },
+	{ "66 EB 00", NULL, "JMP rel8 with the operand-size prefix" },
+	{ "66 E9 00 00", NULL, "JMP rel with the operand-size prefix is a 16-bit jump" },
+	{ "66 0F 84 00 00", NULL, "Jcc rel with the operand-size prefix" },
+	{ "66 C2 08 00", NULL, "RET imm16 with the operand-size prefix" },
+	{ "66 0F C7 0B", NULL, "CMPXCHG8B with the operand-size prefix" },
+	{ "66 0F 94 C0", NULL, "SETcc with the operand-size prefix" },
+	{ "66 A8 01", NULL, "TEST AL with the operand-size prefix" },
 	{ "", NULL, "no bytes at all" }
 };
+
+/*
+ * One run of opcodes whose low three bits are a register operand, tried for all eight values of the register.
+ */
+struct register_run {
+	const char *prefix;		/* the opcode bytes before the one that carries the register, in hex; "" for none */
+	unsigned char first;		/* the opcode byte with the register 0 */
+	const char *trailer;		/* the bytes after it, in hex (an immediate) */
+	const char *format;		/* the text, with %s for the register name of the run and %s for the second operand where the style asks */
+	int style;			/* RS_* */
+	const char *mnemonic;		/* the text before the tab */
+};
+
+/* The styles of a register run: what the register number names. */
+#define RS_R32		0	/* the 32-bit register is the only operand */
+#define RS_R8_IMM	1	/* the 8-bit register after an immediate */
+#define RS_R32_IMM	2	/* the 32-bit register after an immediate */
+#define RS_XCHG		3	/* eax, then the 32-bit register */
+#define RS_STI		4	/* %st(i) alone */
+#define RS_STI_ST	5	/* %st(i), %st */
+#define RS_ST_STI	6	/* %st, %st(i) */
+
+/*
+ * The runs of opcodes with a register in the low bits.
+ *
+ * Values referenced: [SDM2] Appendix A Tables A-2 (40 to 5F, 91 to 97, B0 to BF), A-4 (0F C8 to CF) and A-7 to A-14 (the x87 register rows).
+ */
+static const struct register_run register_runs[] = {
+	{ "", 0x40, "", "incl", RS_R32, "incl" },
+	{ "", 0x48, "", "decl", RS_R32, "decl" },
+	{ "", 0x50, "", "pushl", RS_R32, "pushl" },
+	{ "", 0x58, "", "popl", RS_R32, "popl" },
+	{ "0F", 0xC8, "", "bswapl", RS_R32, "bswapl" },
+	{ "", 0x91, "", "xchgl", RS_XCHG, "xchgl" },
+	{ "", 0xB0, "05", "movb", RS_R8_IMM, "movb" },
+	{ "", 0xB8, "78 56 34 12", "movl", RS_R32_IMM, "movl" },
+	{ "D8", 0xC0, "", "fadd", RS_STI_ST, "fadd" },
+	{ "D8", 0xC8, "", "fmul", RS_STI_ST, "fmul" },
+	{ "D8", 0xD0, "", "fcom", RS_STI, "fcom" },
+	{ "D8", 0xD8, "", "fcomp", RS_STI, "fcomp" },
+	{ "D8", 0xE0, "", "fsub", RS_STI_ST, "fsub" },
+	{ "D8", 0xE8, "", "fsubr", RS_STI_ST, "fsubr" },
+	{ "D8", 0xF0, "", "fdiv", RS_STI_ST, "fdiv" },
+	{ "D8", 0xF8, "", "fdivr", RS_STI_ST, "fdivr" },
+	{ "D9", 0xC0, "", "fld", RS_STI, "fld" },
+	{ "D9", 0xC8, "", "fxch", RS_STI, "fxch" },
+	{ "DC", 0xC0, "", "fadd", RS_ST_STI, "fadd" },
+	{ "DC", 0xC8, "", "fmul", RS_ST_STI, "fmul" },
+	{ "DC", 0xE0, "", "fsubr", RS_ST_STI, "fsubr" },
+	{ "DC", 0xE8, "", "fsub", RS_ST_STI, "fsub" },
+	{ "DC", 0xF0, "", "fdivr", RS_ST_STI, "fdivr" },
+	{ "DC", 0xF8, "", "fdiv", RS_ST_STI, "fdiv" },
+	{ "DD", 0xD0, "", "fst", RS_STI, "fst" },
+	{ "DD", 0xD8, "", "fstp", RS_STI, "fstp" },
+	{ "DD", 0xE0, "", "fucom", RS_STI, "fucom" },
+	{ "DD", 0xE8, "", "fucomp", RS_STI, "fucomp" },
+	{ "DE", 0xC0, "", "faddp", RS_ST_STI, "faddp" },
+	{ "DE", 0xC8, "", "fmulp", RS_ST_STI, "fmulp" },
+	{ "DE", 0xE0, "", "fsubrp", RS_ST_STI, "fsubrp" },
+	{ "DE", 0xE8, "", "fsubp", RS_ST_STI, "fsubp" },
+	{ "DE", 0xF0, "", "fdivrp", RS_ST_STI, "fdivrp" },
+	{ "DE", 0xF8, "", "fdivp", RS_ST_STI, "fdivp" },
+	{ "DF", 0xE8, "", "fucomip", RS_STI_ST, "fucomip" },
+	{ "DF", 0xF0, "", "fcomip", RS_STI_ST, "fcomip" }
+};
+
+/* The names of the registers of the three sizes, by register number, as the text spells them. */
+static const char *const names32[8] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi" };
+static const char *const names8[8] = { "al", "cl", "dl", "bl", "ah", "ch", "dh", "bh" };
 
 /* Forward declarations of the static functions. */
 static unsigned hex_bytes(const char *text, unsigned char *out);
 static int decode_exact(const unsigned char *bytes, size_t length, char *text, size_t text_size, unsigned *inst_length);
 static void check_vectors(const struct dec_vector *vectors, size_t count, const char *group);
 static void test_dec_table(void);
+static void test_dec_register_runs(void);
 static void test_dec_short_forms(void);
 static void test_dec_truncated(void);
 static void test_dec_text_size(void);
@@ -827,6 +919,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_dec_table();
+	test_dec_register_runs();
 	test_dec_short_forms();
 	test_dec_truncated();
 	test_dec_text_size();
@@ -984,6 +1077,75 @@ test_dec_table(void)
 
 	/* Decodes every vector. */
 	check_vectors(table_vectors, count, "table");
+}
+
+/*
+ * Checks every opcode of the runs that carry a register in their low three bits, for all the registers of each run.
+ */
+static void
+test_dec_register_runs(void)
+{
+	size_t count;
+	size_t index;
+	unsigned number;
+	char hex[64];
+	char expected[TEXT_SIZE];
+	char name[16];
+	unsigned char bytes[INSTRUCTION_SIZE];
+	unsigned byte_count;
+	char text[TEXT_SIZE];
+	unsigned inst_length;
+	int status;
+	const struct register_run *run;
+
+	/* Walks each run and each register of it. */
+	count = sizeof(register_runs) / sizeof(register_runs[0]);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		run = &register_runs[index];
+		for (number = 0;
+		     number < 8;
+		     number++) {
+			/* The bytes: the prefix opcode bytes, the opcode with the register, the trailer. */
+			sprintf(hex, "%s %02X %s", run->prefix, (unsigned)run->first + number, run->trailer);
+			byte_count = hex_bytes(hex, bytes);
+
+			/* The xchg run starts at 91, which is register 1, so it has seven members. */
+			if (run->style == RS_XCHG && number == 7)
+				continue;
+
+			/* The text the style gives. */
+			if (number == 0) {
+				strcpy(name, "%st");
+			} else {
+				sprintf(name, "%%st(%u)", number);
+			}
+			if (run->style == RS_R32)
+				sprintf(expected, "%s\t%%%s", run->mnemonic, names32[number]);
+			if (run->style == RS_R8_IMM)
+				sprintf(expected, "%s\t$5, %%%s", run->mnemonic, names8[number]);
+			if (run->style == RS_R32_IMM)
+				sprintf(expected, "%s\t$305419896, %%%s", run->mnemonic, names32[number]);
+			if (run->style == RS_XCHG)
+				sprintf(expected, "%s\t%%eax, %%%s", run->mnemonic, names32[number + 1]);
+			if (run->style == RS_STI)
+				sprintf(expected, "%s\t%s", run->mnemonic, name);
+			if (run->style == RS_STI_ST)
+				sprintf(expected, "%s\t%s, %%st", run->mnemonic, name);
+			if (run->style == RS_ST_STI)
+				sprintf(expected, "%s\t%%st, %s", run->mnemonic, name);
+
+			/* Decodes and compares. */
+			inst_length = 0;
+			status = decode_exact(bytes, byte_count, text, sizeof(text), &inst_length);
+			if (status != 0 || strcmp(text, expected) != 0)
+				fprintf(stderr, "run: [%s] decodes to \"%s\", expected \"%s\"\n", hex, text, expected);
+			CHECK_I64(status, 0);
+			CHECK_STR(text, expected);
+			CHECK_U64(inst_length, byte_count);
+		}
+	}
 }
 
 /*
