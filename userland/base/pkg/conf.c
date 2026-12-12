@@ -12,7 +12,8 @@
  * the running system, or the directory a new system is being made in (-r
  * or PKG_ROOT, as the installer uses it, like DESTDIR).  The machine and
  * ABI a package must be made for are the running system's (uname), and
- * ROOT/etc/pkg.conf may name the repository and override both:
+ * ROOT/etc/pkg.conf (or the file -c names, which is read as it is, not
+ * under the root) may name the repository and override both:
  *
  *   REPO=URL
  *   ARCH=machine
@@ -56,7 +57,7 @@
 static unsigned conf_abi_from_kernel(void);
 static unsigned conf_abi_from_file(const char *root);
 static int conf_set_defaults(struct pkg_conf *conf);
-static int conf_read_file(struct pkg_conf *conf);
+static int conf_read_file(struct pkg_conf *conf, const char *settings);
 static int conf_apply_line(struct pkg_conf *conf, char *line);
 static int conf_store(char *target, size_t capacity, const char *value, const char *key);
 
@@ -65,12 +66,15 @@ static int conf_store(char *target, size_t capacity, const char *value, const ch
  * settings file.
  *
  * root is the argument of -r, or NULL for none; PKG_ROOT is used when
- * there is none.
+ * there is none.  settings is the argument of -c, the file of settings to
+ * read in place of ROOT/etc/pkg.conf, or NULL for none; a file that is
+ * named has to exist.
  */
 int
 conf_init(
 	struct pkg_conf *conf,
-	const char *root)
+	const char *root,
+	const char *settings)
 {
 	const char *environment;
 	size_t length;
@@ -104,7 +108,7 @@ conf_init(
 		return error;
 
 	/* Reads the settings file, which may be absent. */
-	error = conf_read_file(conf);
+	error = conf_read_file(conf, settings);
 	if (error != 0)
 		return error;
 
@@ -294,10 +298,11 @@ conf_set_defaults(
 	return 0;
 }
 
-/* Reads ROOT/etc/pkg.conf when it exists. */
+/* Reads the file -c names, else ROOT/etc/pkg.conf when it exists. */
 static int
 conf_read_file(
-	struct pkg_conf *conf)
+	struct pkg_conf *conf,
+	const char *settings)
 {
 	char path[PKG_PATH_MAX];
 	struct stat status;
@@ -307,15 +312,25 @@ conf_read_file(
 	size_t length;
 	int error;
 
-	/* Names the file under the root. */
-	error = pkg_join(path, sizeof(path), conf->root, CONF_FILE);
-	if (error != 0)
-		return error;
+	/* A file named by -c is read as it is, and has to be there. */
+	if (settings != NULL) {
+		length = strlen(settings);
+		if (length >= sizeof(path)) {
+			pkg_error("%s: path too long", settings);
+			return ENAMETOOLONG;
+		}
+		memcpy(path, settings, length + 1U);
+	} else {
+		/* Names the file under the root. */
+		error = pkg_join(path, sizeof(path), conf->root, CONF_FILE);
+		if (error != 0)
+			return error;
 
-	/* A system with no settings file keeps the defaults. */
-	error = stat(path, &status);
-	if (error != 0 && errno == ENOENT)
-		return 0;
+		/* A system with no settings file keeps the defaults. */
+		error = stat(path, &status);
+		if (error != 0 && errno == ENOENT)
+			return 0;
+	}
 
 	/* Reads the file. */
 	error = pkg_read_file(path, CONF_FILE_MAX, &text, &length);

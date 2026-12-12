@@ -233,7 +233,7 @@ void pkg_names_free(struct pkg_names *names);
 int pkg_names_has(const struct pkg_names *names, const char *name);
 
 /* conf.c */
-int conf_init(struct pkg_conf *conf, const char *root);
+int conf_init(struct pkg_conf *conf, const char *root, const char *settings);
 int conf_require_writer(const struct pkg_conf *conf);
 unsigned conf_base_abi(const struct pkg_conf *conf);
 

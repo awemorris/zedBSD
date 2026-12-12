@@ -9,7 +9,7 @@
  * The pkg command: installs and removes packages, and tells what is
  * installed.
  *
- *   pkg [-r ROOT] install [-f] FILE.tar.gz
+ *   pkg [-r ROOT] [-c CONF] install [-f] FILE.tar.gz
  *   pkg [-r ROOT] install [-f] NAME...
  *   pkg [-r ROOT] uninstall [-f] NAME
  *   pkg [-r ROOT] list
@@ -23,7 +23,10 @@
  * -r ROOT (or PKG_ROOT) makes every path relative to ROOT, as DESTDIR does
  * for a build, which is how the installer fills a new system.  install of
  * a name, search, update and upgrade use the repository (repo.c).  The
- * commands that write need root unless a ROOT was given.
+ * commands that write need root unless a ROOT was given.  -c CONF reads the
+ * settings from the file CONF in place of ROOT/etc/pkg.conf, so that the
+ * repository, machine and ABI can be those of another system than the one
+ * running (a host making an image for a target).
  */
 
 #include "pkg.h"
@@ -89,13 +92,15 @@ main(
 	struct pkg_conf conf;
 	const struct pkg_command *command;
 	const char *root;
+	const char *settings;
 	size_t index;
 	size_t i;
 	int difference;
 	int error;
 
-	/* Reads the options before the command name: only -r. */
+	/* Reads the options before the command name: -r and -c. */
 	root = NULL;
+	settings = NULL;
 	i = 1;
 	while ((int)i < argc &&
 	       argv[i][0] == '-' &&
@@ -115,6 +120,19 @@ main(
 		}
 		if (argv[i][1] == 'r') {
 			root = argv[i] + 2;
+			i++;
+			continue;
+		}
+		difference = strcmp(argv[i], "-c");
+		if (difference == 0) {
+			if ((int)i + 1 >= argc)
+				return main_usage();
+			settings = argv[i + 1U];
+			i += 2U;
+			continue;
+		}
+		if (argv[i][1] == 'c') {
+			settings = argv[i] + 2;
 			i++;
 			continue;
 		}
@@ -141,7 +159,7 @@ main(
 	umask(022);
 
 	/* Reads the configuration. */
-	error = conf_init(&conf, root);
+	error = conf_init(&conf, root, settings);
 	if (error != 0)
 		return 1;
 
@@ -481,7 +499,7 @@ static int
 main_usage(void)
 {
 	/* Writes the command forms. */
-	fputs("usage: pkg [-r root] command [argument ...]\n"
+	fputs("usage: pkg [-r root] [-c conf] command [argument ...]\n"
 	      "  pkg install [-f] file.tar.gz   install a package file\n"
 	      "  pkg install [-f] name ...      install packages from the repository\n"
 	      "  pkg uninstall [-f] name        remove a package\n"
