@@ -110,7 +110,45 @@
 /* The most spatial streams this driver describes. */
 #define CAPS_STREAMS_MAX 2U
 
+/*
+ * The bits of a 5 GHz channel word of the NVM or of the country answer that
+ * decide the widths a link may run at: the channel may be used at all
+ * (bit 0), active scanning is allowed (bit 3, else the channel is passive),
+ * radar detection is required (bit 4), indoor use only (bit 5), and the
+ * channel may be part of a 40, 80 or 160 MHz channel (bits 9, 10, 11).
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.h (enum
+ * iwl_nvm_channel_flags: the valid, active, radar, indoor-only and
+ * 40, 80 and 160 MHz flags).
+ */
+#define CAPS_CHANNEL_USABLE 0x00000001U
+#define CAPS_CHANNEL_ACTIVE 0x00000008U
+#define CAPS_CHANNEL_RADAR 0x00000010U
+#define CAPS_CHANNEL_INDOOR 0x00000020U
+#define CAPS_CHANNEL_WIDTH_40 0x00000200U
+#define CAPS_CHANNEL_WIDTH_80 0x00000400U
+#define CAPS_CHANNEL_WIDTH_160 0x00000800U
+
+/*
+ * The bits of the country answer's capability word that allow a width in
+ * the whole regulatory domain, in the layout of answer version 6 (the
+ * version this driver accepts): 160 MHz (bit 3), 80 MHz (bit 4) and
+ * 40 MHz (bit 8).
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c (enum
+ * iwl_reg_capa_flags_v2 and iwl_get_reg_capa for versions 6 and 7).
+ */
+#define CAPS_DOMAIN_WIDTH_160 0x0008U
+#define CAPS_DOMAIN_WIDTH_80 0x0010U
+#define CAPS_DOMAIN_WIDTH_40 0x0100U
+
+/* The channel numbers of two neighbouring 20 MHz channels differ by four. */
+#define CAPS_CHANNEL_STEP 4
+
 static unsigned caps_stream_count(uint8_t chain_mask, uint8_t mimo_disabled);
+static int caps_regulatory_block_allowed(const struct intel_wifi_caps_regulatory_input *input, unsigned width_code, int center, uint8_t *limit_channel, uint8_t *limit_reason);
 static void caps_band_ht(struct wlan_radio_band_capabilities *band, unsigned band_index, unsigned rx_streams, unsigned tx_streams);
 static void caps_band_vht(struct wlan_radio_band_capabilities *band, uint16_t max_width_mhz, unsigned rx_streams, unsigned tx_streams);
 static uint16_t caps_vht_map(unsigned streams);
@@ -194,6 +232,127 @@ drv_intel_wifi_caps_build(
 
 	/* Succeeded: publishes the description. */
 	*capabilities = built;
+	return INTEL_WIFI_CAPS_OK;
+}
+
+/*
+ * Decides the widest width a link may run at from the regulatory words.
+ *
+ * Every 20 MHz sub-channel the link covers must be in the table, usable,
+ * carry the bit of the width asked, and the regulatory domain must allow
+ * that width at all.  A width that is not allowed halves the channel to the
+ * half that holds the primary channel, down to 20 MHz, which is always
+ * kept.  Reports INVALID for a missing argument, a width code out of range
+ * or a table without its arrays.
+ */
+int
+drv_intel_wifi_caps_regulatory_width(
+	const struct intel_wifi_caps_regulatory_input *input,
+	struct intel_wifi_caps_regulatory_output *output)
+{
+	struct intel_wifi_caps_regulatory_output decided;
+	unsigned width_code;
+	int center;
+	int allowed;
+	uint8_t limit_channel;
+	uint8_t limit_reason;
+
+	/* Refuses missing arguments and a table without its arrays. */
+	if (input == NULL || output == NULL)
+		return INTEL_WIFI_CAPS_INVALID;
+	if (input->count != 0U && (input->channels == NULL || input->words == NULL))
+		return INTEL_WIFI_CAPS_INVALID;
+
+	/* Refuses a width code that names no width. */
+	if (input->width_code > WLAN_LINK_WIDTH_160)
+		return INTEL_WIFI_CAPS_INVALID;
+
+	/* Starts from the link the association agreed. */
+	kern_memset(&decided, 0, sizeof(decided));
+	width_code = input->width_code;
+	center = (int)input->center_channel;
+	limit_channel = 0U;
+	limit_reason = INTEL_WIFI_CAPS_REGULATORY_NONE;
+
+	/*
+	 * Halves the channel until every sub-channel it covers allows its
+	 * width.  The first block that fails names the sub-channel the log
+	 * reports.
+	 */
+	while (width_code > WLAN_LINK_WIDTH_20) {
+		allowed = caps_regulatory_block_allowed(input, width_code, center,
+							&limit_channel,
+							&limit_reason);
+		if (allowed != 0)
+			break;
+
+		/* Keeps the cause of the first refusal only. */
+		if (decided.limit_reason == INTEL_WIFI_CAPS_REGULATORY_NONE) {
+			decided.limit_channel = limit_channel;
+			decided.limit_reason = limit_reason;
+		}
+
+		/*
+		 * Moves the centre to the half that holds the primary channel:
+		 * by a quarter of the old width, in channel numbers.
+		 */
+		if (width_code == WLAN_LINK_WIDTH_40) {
+			center = (int)input->primary_channel;
+		} else if (input->primary_channel < center) {
+			center -= (int)(2U << (width_code - 1U));
+		} else {
+			center += (int)(2U << (width_code - 1U));
+		}
+		width_code--;
+	}
+
+	/* Publishes the width, its centre and what limited it. */
+	decided.width_code = (uint8_t)width_code;
+	decided.center_channel = (uint8_t)center;
+	*output = decided;
+	return INTEL_WIFI_CAPS_OK;
+}
+
+/*
+ * Counts the usable 5 GHz channels by what the log reports about them.
+ *
+ * Reports INVALID for a missing argument.
+ */
+int
+drv_intel_wifi_caps_regulatory_summarize(
+	const uint32_t *words,
+	size_t count,
+	struct intel_wifi_caps_regulatory_summary *summary)
+{
+	struct intel_wifi_caps_regulatory_summary counted;
+	size_t index;
+	uint32_t word;
+
+	/* Refuses missing arguments. */
+	if (summary == NULL || (count != 0U && words == NULL))
+		return INTEL_WIFI_CAPS_INVALID;
+
+	/* Counts every usable channel by its flags. */
+	kern_memset(&counted, 0, sizeof(counted));
+	for (index = 0U; index < count; index++) {
+		word = words[index];
+		if ((word & CAPS_CHANNEL_USABLE) == 0U)
+			continue;
+
+		counted.usable++;
+		if ((word & CAPS_CHANNEL_ACTIVE) != 0U) {
+			counted.active++;
+		} else {
+			counted.passive++;
+		}
+		if ((word & CAPS_CHANNEL_RADAR) != 0U)
+			counted.radar++;
+		if ((word & CAPS_CHANNEL_INDOOR) != 0U)
+			counted.indoor++;
+	}
+
+	/* Succeeded: publishes the counts. */
+	*summary = counted;
 	return INTEL_WIFI_CAPS_OK;
 }
 
@@ -347,4 +506,91 @@ caps_vht_map(
 
 	/* Reports the map. */
 	return map;
+}
+
+/*
+ * Tells whether every 20 MHz sub-channel of a block allows the block's
+ * width, and when one does not, which one and why.
+ *
+ * The block is width_code wide around center; its sub-channels are four
+ * channel numbers apart.  The regulatory domain must also allow the width.
+ * A channel the table does not list, or one that is not usable, refuses
+ * every width above 20 MHz.
+ */
+static int
+caps_regulatory_block_allowed(
+	const struct intel_wifi_caps_regulatory_input *input,
+	unsigned width_code,
+	int center,
+	uint8_t *limit_channel,
+	uint8_t *limit_reason)
+{
+	unsigned subchannels;
+	unsigned slot;
+	size_t index;
+	int number;
+	int first;
+	uint32_t width_bit;
+	uint16_t domain_bit;
+	int found;
+
+	/* Picks the bit of the width in a channel word and in the domain word. */
+	if (width_code == WLAN_LINK_WIDTH_160) {
+		width_bit = CAPS_CHANNEL_WIDTH_160;
+		domain_bit = CAPS_DOMAIN_WIDTH_160;
+	} else if (width_code == WLAN_LINK_WIDTH_80) {
+		width_bit = CAPS_CHANNEL_WIDTH_80;
+		domain_bit = CAPS_DOMAIN_WIDTH_80;
+	} else {
+		width_bit = CAPS_CHANNEL_WIDTH_40;
+		domain_bit = CAPS_DOMAIN_WIDTH_40;
+	}
+
+	/* The domain may forbid the width for every channel. */
+	if (input->domain_valid != 0U &&
+	    (input->domain_capability & domain_bit) == 0U) {
+		*limit_channel = input->primary_channel;
+		*limit_reason = INTEL_WIFI_CAPS_REGULATORY_DOMAIN;
+		return 0;
+	}
+
+	/* Walks the sub-channels from the lowest, four channel numbers apart. */
+	subchannels = 1U << width_code;
+	first = center - (int)(subchannels - 1U) * (CAPS_CHANNEL_STEP / 2);
+	for (slot = 0U; slot < subchannels; slot++) {
+		number = first + (int)slot * CAPS_CHANNEL_STEP;
+
+		/* Finds the sub-channel in the table. */
+		found = 0;
+		for (index = 0U; index < input->count; index++) {
+			if ((int)input->channels[index].number == number) {
+				found = 1;
+				break;
+			}
+		}
+
+		/* Refuses a sub-channel the table does not list. */
+		if (found == 0) {
+			*limit_channel = (uint8_t)number;
+			*limit_reason = INTEL_WIFI_CAPS_REGULATORY_ABSENT;
+			return 0;
+		}
+
+		/* Refuses a sub-channel that may not be used. */
+		if ((input->words[index] & CAPS_CHANNEL_USABLE) == 0U) {
+			*limit_channel = (uint8_t)number;
+			*limit_reason = INTEL_WIFI_CAPS_REGULATORY_UNUSABLE;
+			return 0;
+		}
+
+		/* Refuses a sub-channel that does not take the width. */
+		if ((input->words[index] & width_bit) == 0U) {
+			*limit_channel = (uint8_t)number;
+			*limit_reason = INTEL_WIFI_CAPS_REGULATORY_WIDTH_BIT;
+			return 0;
+		}
+	}
+
+	/* Succeeded: every sub-channel allows the width. */
+	return 1;
 }

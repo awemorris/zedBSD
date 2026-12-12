@@ -178,19 +178,6 @@
 #define IWIFI_RATE_WORD_ANTENNAS 0x0000c000U
 
 /*
- * The widths a channel may be used at, in a channel word of the NVM or of
- * the country answer: bit 9 for 40 MHz, bit 10 for 80 MHz and bit 11 for
- * 160 MHz.
- *
- * Values referenced: Linux 7.2
- * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.h (NVM_CHANNEL_40MHZ,
- * NVM_CHANNEL_80MHZ, NVM_CHANNEL_160MHZ).
- */
-#define IWIFI_CHANNEL_WIDTH_40 0x00000200U
-#define IWIFI_CHANNEL_WIDTH_80 0x00000400U
-#define IWIFI_CHANNEL_WIDTH_160 0x00000800U
-
-/*
  * The widest channel of the AX210 family's adapters and of the others, in
  * MHz.
  *
@@ -664,6 +651,18 @@ struct iwifi_pci_controller {
 	 */
 	uint32_t regulatory_5ghz[INTEL_WIFI_PROTOCOL_5GHZ_CHANNEL_LIMIT];
 
+	/*
+	 * The country code of the country answer, and its capability word
+	 * with whether the word applies.  The capability word says which
+	 * widths the whole regulatory domain allows; it applies only under the
+	 * firmware's regulatory domain, from an answer of the version this
+	 * driver decodes the word of.  Copied with the channel words; zero and
+	 * not valid until then.
+	 */
+	uint16_t regulatory_country;
+	uint16_t regulatory_capability;
+	unsigned regulatory_capability_valid;
+
 	/* The clock tick before which no dropped block-ack notice is logged. */
 	uint64_t blockack_log_ticks;
 
@@ -809,7 +808,9 @@ static void iwifi_pci_ratefw_widen(struct iwifi_pci_controller *controller);
 static int iwifi_radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline);
 static void iwifi_pci_capabilities_register(struct iwifi_pci_controller *controller);
 static const struct wlan_link_capabilities *iwifi_pci_link(const struct iwifi_pci_controller *controller);
-static void iwifi_pci_link_narrow(const struct iwifi_pci_controller *controller, struct wlan_link_capabilities *link, unsigned *regulatory_code);
+static const struct intel_wifi_protocol_nvm *iwifi_pci_link_nvm(const struct iwifi_pci_controller *controller);
+static void iwifi_pci_link_narrow(const struct iwifi_pci_controller *controller, struct wlan_link_capabilities *link, struct intel_wifi_caps_regulatory_output *limit);
+static void iwifi_pci_regulatory_log(const struct iwifi_pci_controller *controller);
 static int iwifi_pci_link_update(struct iwifi_pci_controller *controller, struct intel_wifi_assoc_link *assoc_link);
 static int iwifi_pci_tx_report(struct iwifi_pci_controller *controller, unsigned ring_index, const struct intel_wifi_tx_ring_retired *retired, int result);
 static int iwifi_pci_ring_retire_before(struct iwifi_pci_controller *controller, unsigned ring_index, uint16_t position, uint32_t hardware_generation, uint64_t connection_generation, unsigned *count);
@@ -3756,6 +3757,24 @@ iwifi_pci_scan_initialize(
 		}
 	}
 
+	/*
+	 * Keeps the country code and, under the firmware's regulatory domain
+	 * of the unified image, the capability word of the answer: the word is
+	 * read in the layout of the version that image answers with, which the
+	 * two-image coordinator's older answer does not share.
+	 */
+	controller->regulatory_country = 0U;
+	controller->regulatory_capability = 0U;
+	controller->regulatory_capability_valid = 0U;
+	if (result == INTEL_WIFI_SCAN_SESSION_OK && country != NULL) {
+		controller->regulatory_country = country->mcc;
+		if (nvm->firmware_regulatory &&
+		    controller->model->boot_flow != INTEL_WIFI_BOOT_SPLIT) {
+			controller->regulatory_capability = country->capabilities;
+			controller->regulatory_capability_valid = 1U;
+		}
+	}
+
 	/* Clears the country answer. */
 	iwifi_pci_scrub(&mcc, sizeof(mcc));
 
@@ -6362,63 +6381,63 @@ iwifi_pci_link(
 }
 
 /*
- * Narrows a 5 GHz link to the widest width its primary channel may be used
- * at, moving the centre to the narrower block that holds the primary
- * channel.  *regulatory_code reports that widest width's code.
+ * Reports the NVM of the image that is running: the two-image
+ * coordinator's, or the operational start's.
+ */
+static const struct intel_wifi_protocol_nvm *
+iwifi_pci_link_nvm(
+	const struct iwifi_pci_controller *controller)
+{
+	/* A two-image device keeps its NVM with the coordinator. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT)
+		return &controller->boot_split.nvm.nvm;
+
+	/* Every other device keeps it with the operational start. */
+	return &controller->runtime_start.nvm;
+}
+
+/*
+ * Narrows a 5 GHz link to the widest width the regulatory words allow for
+ * every 20 MHz channel it covers, moving the centre to the narrower block
+ * that holds the primary channel.  *limit reports the sub-channel that
+ * stopped the width the link agreed, and why.
  */
 static void
 iwifi_pci_link_narrow(
 	const struct iwifi_pci_controller *controller,
 	struct wlan_link_capabilities *link,
-	unsigned *regulatory_code)
+	struct intel_wifi_caps_regulatory_output *limit)
 {
 	const struct intel_wifi_protocol_nvm *nvm;
-	uint32_t word;
-	size_t index;
-	unsigned allowed;
-	int found;
+	struct intel_wifi_caps_regulatory_input input;
+	int result;
 
-	/* Finds the primary channel's word among the 5 GHz channels. */
-	nvm = &controller->runtime_start.nvm;
-	word = 0U;
-	found = 0;
-	for (index = 0U; index < nvm->channel_5ghz_count; index++) {
-		if (nvm->channel_5ghz[index].number == link->primary_channel) {
-			word = controller->regulatory_5ghz[index];
-			found = 1;
-			break;
-		}
+	/* Describes the link and the regulatory words the decision reads. */
+	nvm = iwifi_pci_link_nvm(controller);
+	kern_memset(&input, 0, sizeof(input));
+	input.channels = nvm->channel_5ghz;
+	input.words = controller->regulatory_5ghz;
+	input.count = nvm->channel_5ghz_count;
+	input.domain_capability = controller->regulatory_capability;
+	input.domain_valid = (uint8_t)controller->regulatory_capability_valid;
+	input.primary_channel = link->primary_channel;
+	input.center_channel = link->center_channel;
+	input.width_code = link->width_code;
+
+	/* Decides the widest width the regulatory words allow. */
+	kern_memset(limit, 0, sizeof(*limit));
+	result = drv_intel_wifi_caps_regulatory_width(&input, limit);
+	if (result != INTEL_WIFI_CAPS_OK) {
+		/* Keeps the narrowest link when the decision cannot be made. */
+		limit->width_code = WLAN_LINK_WIDTH_20;
+		limit->center_channel = link->primary_channel;
+		limit->limit_channel = link->primary_channel;
+		limit->limit_reason = INTEL_WIFI_CAPS_REGULATORY_ABSENT;
 	}
 
-	/* Works out the widest width the word allows. */
-	allowed = WLAN_LINK_WIDTH_20;
-	if (found && (word & IWIFI_CHANNEL_WIDTH_40) != 0U) {
-		allowed = WLAN_LINK_WIDTH_40;
-		if ((word & IWIFI_CHANNEL_WIDTH_80) != 0U) {
-			allowed = WLAN_LINK_WIDTH_80;
-			if ((word & IWIFI_CHANNEL_WIDTH_160) != 0U)
-				allowed = WLAN_LINK_WIDTH_160;
-		}
-	}
-	*regulatory_code = allowed;
-
-	/*
-	 * Halves the channel until it is allowed: the centre moves by a
-	 * quarter of the old width, toward the primary channel (channel
-	 * numbers are 5 MHz apart).
-	 */
-	while (link->width_code > allowed) {
-		if (link->width_code == WLAN_LINK_WIDTH_40) {
-			link->center_channel = link->primary_channel;
-		} else if (link->primary_channel < link->center_channel) {
-			link->center_channel = (uint8_t)(link->center_channel -
-				(2U << (link->width_code - 1U)));
-		} else {
-			link->center_channel = (uint8_t)(link->center_channel +
-				(2U << (link->width_code - 1U)));
-		}
-		link->width_code--;
-	}
+	/* Moves the link to the width and the centre decided. */
+	link->width_code = limit->width_code;
+	link->center_channel = limit->center_channel;
 
 	/* The short guard interval of a width no longer used goes with it. */
 	if (link->width_code < WLAN_LINK_WIDTH_160)
@@ -6427,6 +6446,50 @@ iwifi_pci_link_narrow(
 		link->flags &= ~WLAN_LINK_SGI_80;
 	if (link->width_code < WLAN_LINK_WIDTH_40)
 		link->flags &= ~WLAN_LINK_SGI_40;
+}
+
+/*
+ * Logs the regulatory state a 5 GHz connection runs under: the country code
+ * and the domain's capability word of the country answer, and how many of
+ * the channels are usable, allow active scanning (the others are passive),
+ * need radar detection or are for indoor use.
+ */
+static void
+iwifi_pci_regulatory_log(
+	const struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_caps_regulatory_summary summary;
+	const struct intel_wifi_protocol_nvm *nvm;
+	int result;
+
+	/* Counts the channels by their flags. */
+	nvm = iwifi_pci_link_nvm(controller);
+	result = drv_intel_wifi_caps_regulatory_summarize(
+		controller->regulatory_5ghz, nvm->channel_5ghz_count, &summary);
+	if (result != INTEL_WIFI_CAPS_OK)
+		return;
+
+	/* Logs the capability word only when the domain's word applies. */
+	if (controller->regulatory_capability_valid != 0U) {
+		kern_logf("intel-wifi: %s regulatory country=%04x capabilities=%04x "
+			  "5GHz channels usable=%u active=%u passive=%u radar=%u "
+			  "indoor=%u\n",
+			  controller->net_device->name,
+			  (unsigned)controller->regulatory_country,
+			  (unsigned)controller->regulatory_capability,
+			  (unsigned)summary.usable, (unsigned)summary.active,
+			  (unsigned)summary.passive, (unsigned)summary.radar,
+			  (unsigned)summary.indoor);
+	} else {
+		kern_logf("intel-wifi: %s regulatory country=%04x capabilities=none "
+			  "5GHz channels usable=%u active=%u passive=%u radar=%u "
+			  "indoor=%u\n",
+			  controller->net_device->name,
+			  (unsigned)controller->regulatory_country,
+			  (unsigned)summary.usable, (unsigned)summary.active,
+			  (unsigned)summary.passive, (unsigned)summary.radar,
+			  (unsigned)summary.indoor);
+	}
 }
 
 /*
@@ -6445,10 +6508,14 @@ iwifi_radio_link_capabilities_set(
 		"?", "legacy", "HT", "VHT", "HE"
 	};
 	static const unsigned width_mhz[] = { 20U, 40U, 80U, 160U };
+	static const char *const limit_names[] = {
+		"none", "not in the channel list", "not usable",
+		"width not allowed", "regulatory domain"
+	};
 	struct iwifi_pci_controller *controller;
 	struct wlan_link_capabilities narrowed;
+	struct intel_wifi_caps_regulatory_output limit;
 	const char *mode_name;
-	unsigned regulatory_code;
 	int result;
 
 	/* The link is only copied, which needs no deadline. */
@@ -6486,10 +6553,11 @@ iwifi_radio_link_capabilities_set(
 	/* Keeps the link narrowed to the regulatory width. */
 	if (result == 0) {
 		narrowed = *link;
-		regulatory_code = WLAN_LINK_WIDTH_20;
+		kern_memset(&limit, 0, sizeof(limit));
+		limit.width_code = narrowed.width_code;
 		if (controller->selected_metadata.channel > 14U) {
-			iwifi_pci_link_narrow(controller, &narrowed,
-					      &regulatory_code);
+			iwifi_pci_regulatory_log(controller);
+			iwifi_pci_link_narrow(controller, &narrowed, &limit);
 		}
 		controller->link = narrowed;
 		controller->link_generation = generation;
@@ -6509,7 +6577,18 @@ iwifi_radio_link_capabilities_set(
 			  (unsigned)((narrowed.flags >> 4) & 0x0fU),
 			  (unsigned)narrowed.ampdu_exponent,
 			  (unsigned)narrowed.mpdu_density_code,
-			  width_mhz[regulatory_code]);
+			  width_mhz[limit.width_code]);
+
+		/* Logs the sub-channel that lowered the width, when one did. */
+		if (limit.limit_reason != INTEL_WIFI_CAPS_REGULATORY_NONE) {
+			kern_logf("intel-wifi: %s link narrowed from %u MHz to "
+				  "%u MHz by channel %u (%s)\n",
+				  controller->net_device->name,
+				  width_mhz[link->width_code],
+				  width_mhz[narrowed.width_code],
+				  (unsigned)limit.limit_channel,
+				  limit_names[limit.limit_reason]);
+		}
 	}
 
 	mutex_unlock(&controller->lifecycle_lock);
