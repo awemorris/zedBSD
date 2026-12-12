@@ -41,7 +41,7 @@
  *   every doubleword that holds a member that did not fit is passed whole in
  *   the list, even if it holds members that are also in a register.
  *
- * Procedure referenced: [ELFV2] Revision 1.5, 2.2.3.3 "Optional Save Areas"
+ * Values referenced: [ELFV2] Revision 1.5, 2.2.3.3 "Optional Save Areas"
  * (the Parameter Save Area and the parameter mapping rules), 2.2.4
  * "Parameter Passing in Registers" (qualified floating-point arguments and
  * homogeneous aggregates), 2.2.4.1 "Parameter Passing Register Selection
