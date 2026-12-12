@@ -793,6 +793,8 @@ struct memory_stats {
 #define KERN_OSTYPE		14
 #define KERN_OSRELEASE		15
 #define KERN_OSVERSION		16
+/* The base ABI version (int), the value of KERN_ABI_VERSION in <sys/abi.h>. */
+#define KERN_ABIVERSION		17
 
 /* The initial thread's stack bounds reported by KERN_PROC_STACK. */
 struct kern_proc_stack {

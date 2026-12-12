@@ -513,6 +513,14 @@ The release version string of the running kernel.
 The full version string of the running kernel, including build identifier
 when available.
 .TP
+.BR kern.abiversion " (int, read-only)"
+The base ABI version of the running system.
+A package built for a higher version is refused by
+.BR pkg (8)
+unless it is forced.
+The same number is in
+.IR /usr/share/zedbsd/abi-version .
+.TP
 .BR kern.hostname " (string)"
 The name of the host, with its terminating NUL on a read.
 The superuser may write a new name of 1 to 64 bytes, given without a NUL; a

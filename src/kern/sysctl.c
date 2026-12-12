@@ -38,6 +38,7 @@
 #include <hal/hal.h>
 #include <stdint.h>
 #include <uapi/sysctl.h>
+#include <libc/sys/abi.h>
 
 #if defined(__has_include)
 #if __has_include(<kern-build-id.h>)
@@ -87,6 +88,7 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_KERN, KERN_OSTYPE, 0 }, 2, "kern.ostype"},
 	{{ CTL_KERN, KERN_OSRELEASE, 0 }, 2, "kern.osrelease"},
 	{{ CTL_KERN, KERN_OSVERSION, 0 }, 2, "kern.osversion"},
+	{{ CTL_KERN, KERN_ABIVERSION, 0 }, 2, "kern.abiversion"},
 	{{ CTL_KERN, KERN_BOOT_FIRMWARE, 0 }, 2, "kern.boot.firmware_partition"},
 	{{ CTL_KERN, KERN_BOOT_CONFIGURATION, 0 }, 2, "kern.boot.config_partition"},
 	{{ CTL_KERN, KERN_BOOT_CONFIG_MATCHES, 0 }, 2, "kern.boot.config_matches"},
@@ -424,6 +426,7 @@ kern_sysctl(
 	uint64_t value;
 	uint32_t cpus;
 	uint32_t attaching;
+	int abi_version;
 	unsigned long irq;
 	size_t length;
 	size_t i;
@@ -711,6 +714,10 @@ kern_sysctl(
 			return sysctl_output(oldp, oldlenp, kern_osrelease, sizeof(kern_osrelease));
 		if (name[1] == KERN_OSVERSION)
 			return sysctl_output(oldp, oldlenp, kern_osversion, sizeof(kern_osversion));
+		if (name[1] == KERN_ABIVERSION) {
+			abi_version = KERN_ABI_VERSION;
+			return sysctl_output(oldp, oldlenp, &abi_version, sizeof(abi_version));
+		}
 
 		/* Reports the message buffer capacity. */
 		if (name[1] == KERN_MSGBUF_SIZE) {

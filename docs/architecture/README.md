@@ -12,6 +12,10 @@ the target design; the implementation follows ([rules](../style.md)).
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md):
   Ownership, storage paths, display paths, public interfaces and implementation limits.
+- [Base ABI version](base-abi.md):
+  The integer that names the interface between built programs and the base
+  system, the rule for raising it, where it is published and how `pkg` and
+  the ports use it.
 - [HAL and BSP architecture](hal-and-bsp.md):
   Hardware Abstraction Layer (HAL) subsystems, contract with the kernel,
   step-by-step procedures for adding a new CPU architecture and adding a new
