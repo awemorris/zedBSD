@@ -6,7 +6,7 @@
  */
 
 /*
- * The IPv6 routes (in6.h; ws130-p002): a route is its destination prefix
+ * The IPv6 routes (in6.h): a route is its destination prefix
  * on an interface; adding one that is there renews it.  The lookup takes
  * the longest prefix, then the lowest metric, and skips a route whose
  * lifetime ran out.  The table carries each route's device pointer for

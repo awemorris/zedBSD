@@ -13,11 +13,11 @@
  * filters match, and a raw socket sends messages with the checksum
  * filled in.
  *
- * The raw ICMPv6 sockets (AF_INET6, IPPROTO_ICMPV6; ws130-p003) are the
+ * The raw ICMPv6 sockets (AF_INET6, IPPROTO_ICMPV6) are the
  * same sockets of the second family: every ICMPv6 message is copied to
  * them without its IPv6 header (RFC 3542 section 3), and they send
  * messages whose checksum, over the IPv6 pseudo-header, is filled in.
- * One that asks with IPV6_RECVHOPLIMIT (ws177-p044) gets the hop limit
+ * One that asks with IPV6_RECVHOPLIMIT gets the hop limit
  * each message came with through recvmsg.
  */
 
@@ -160,7 +160,7 @@ icmp_socket_create(
 }
 
 /*
- * Creates a raw ICMPv6 socket (ws130-p003); the caller makes it an
+ * Creates a raw ICMPv6 socket; the caller makes it an
  * AF_INET6 one.
  */
 int
@@ -186,7 +186,7 @@ icmp6_socket_create(
 /*
  * Queues a copy of an ICMPv6 message (from its ICMPv6 header, without the
  * IPv6 one) on every raw ICMPv6 socket whose addresses match, named by
- * its sender with the interface of a link-local one (ws130-p003).
+ * its sender with the interface of a link-local one.
  */
 void
 icmp6_raw_deliver(
@@ -251,7 +251,7 @@ icmp6_raw_deliver(
 			continue;
 		}
 
-		/* The hop limit it came with, for a socket that asked (ws177-p044). */
+		/* The hop limit it came with, for a socket that asked. */
 		if (endpoint->receive_hop_limit && packet->l3_offset != PACKET_OFFSET_NONE) {
 			header = (const struct ipv6_wire *)(packet->storage + packet->l3_offset);
 			copy->hop_limit = header->hop_limit;
@@ -379,7 +379,7 @@ icmp_sendto(
 	    length < sizeof(struct icmp_wire))
 		return -EINVAL;
 
-	/* An ICMPv6 socket sends over IPv6 (ws130-p003). */
+	/* An ICMPv6 socket sends over IPv6. */
 	if (endpoint->inet.family == AF_INET6) {
 		sent = icmp6_sendto(endpoint, buffer, length, address, address_length);
 		if (sent < 0)
@@ -1039,7 +1039,7 @@ icmp_register(
 }
 
 /*
- * Sends an ICMPv6 message from a raw ICMPv6 socket (ws130-p003): to the
+ * Sends an ICMPv6 message from a raw ICMPv6 socket: to the
  * address given or the peer, out of the bound interface or the one a
  * link-local or group destination's scope names, from the bound address
  * or the one chosen; the checksum is filled in.

@@ -6,7 +6,7 @@
  */
 
 /*
- * A neighbor's state (in6.h; ws130-p002, RFC 4861 section 7.3): what a
+ * A neighbor's state (in6.h; RFC 4861 section 7.3): what a
  * packet to it, an advertisement, a link address seen in another message,
  * a confirmation from above and the passing of time do to the entry, and
  * what the caller is to send, flush or tell.  The caller has the entry's

@@ -6,7 +6,7 @@
  */
 
 /*
- * Neighbor discovery (ws130-p002; RFC 4861, RFC 4862's detection).
+ * Neighbor discovery (RFC 4861, RFC 4862's detection).
  *
  * The neighbor cache maps an interface and an address to a link address,
  * with the states of in6-neighbor.c; a packet to a neighbor not yet

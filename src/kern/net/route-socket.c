@@ -11,7 +11,7 @@
  * A socket made with protocol 0 hears the interfaces' events
  * (RTM_IFINFO); one made with protocol AF_INET6 hears them and IPv6's:
  * the Router Advertisements, the addresses' changes and the routers that
- * stopped answering (ws130-p002, route.h).  Every record is copied into a
+ * stopped answering (route.h).  Every record is copied into a
  * packet of the endpoint's own pool, reserved when it was made, so a
  * notification never allocates.
  */

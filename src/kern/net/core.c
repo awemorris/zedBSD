@@ -326,9 +326,9 @@ net_init(
  * Input is refused, every device and WLAN station is shut down behind a
  * retried barrier, and the queued packets are dropped.  The barriers are
  * retried for NET_SHUTDOWN_LIMIT_MS at most: a producer that never retires
- * would otherwise hold the shutdown, and the reboot after it, for ever
- * (BUG-288).  ETIMEDOUT tells the caller the producers may still run, so
- * the USB and PCI teardown behind them must not run either.
+ * would otherwise hold the shutdown, and the reboot after it, for ever.
+ * ETIMEDOUT tells the caller the producers may still run, so the USB and
+ * PCI teardown behind them must not run either.
  */
 int
 net_shutdown_for_boot(

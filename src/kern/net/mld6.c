@@ -6,7 +6,7 @@
  */
 
 /*
- * Multicast listener reports (ws130-p002; RFC 3810, MLDv2, as a host).
+ * Multicast listener reports (RFC 3810, MLDv2, as a host).
  *
  * A switch that snoops MLD forwards a group's packets only to the ports
  * that reported it; without a report for the solicited-node groups,

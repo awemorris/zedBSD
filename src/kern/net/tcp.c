@@ -21,12 +21,12 @@
  * round trips after the last send, the last segment goes again, so that
  * its acknowledgement shows a lost tail without waiting for the timeout.
  *
- * A segment the device or the packet pool refuses stays in the ring unsent
- * (ws220-p003), with every segment queued after it, and the writer goes on:
- * the network worker sends them in order on its next pass after the device
- * has room (its transmit completion runs one) or when the pool may have
- * packets again.  A pure acknowledgement refused the same way is counted
- * and sent again with them.
+ * A segment the device or the packet pool refuses stays in the ring unsent,
+ * with every segment queued after it, and the writer goes on: the network
+ * worker sends them in order on its next pass after the device has room (its
+ * transmit completion runs one) or when the pool may have packets again.  A
+ * pure acknowledgement refused the same way is counted and sent again with
+ * them.
  *
  * Whichever thread builds a segment of a connection (the writer, the
  * reader's window update, the network worker's acknowledgements, resends
@@ -65,7 +65,7 @@
  * queue them for accept.  Payload is delivered in order only; anything else
  * is dropped and re-acknowledged.
  *
- * An AF_INET6 socket (ws130-p003) speaks IPv6 to an IPv6 peer, and IPv4 to
+ * An AF_INET6 socket speaks IPv6 to an IPv6 peer, and IPv4 to
  * an IPv4-mapped one; a listener on [::] that is not IPV6_V6ONLY takes the
  * IPv4 connections for its port too, whose children are IPv4-mapped.
  */
@@ -570,13 +570,13 @@
 #define TCP_SEND_RING_POOL_SHARE 2U
 
 /*
- * The largest segment this end takes, which the SYN offers (BUG-222): an
+ * The largest segment this end takes, which the SYN offers: an
  * Ethernet frame's 1500 bytes less the IP and TCP headers.  It fits one
  * packet's storage with its headers.
  */
 #define TCP_RECEIVE_MSS 1460U
 
-/* The same over IPv6, whose header is 20 bytes larger (ws130-p003). */
+/* The same over IPv6, whose header is 20 bytes larger. */
 #define TCP_RECEIVE_MSS6 1440U
 
 /* How a listener matches a segment: not, on the wildcard address, or on the exact one. */
@@ -586,7 +586,7 @@
 
 /*
  * The addresses of a segment that came in: IPv4 ones (family AF_INET), or
- * IPv6 ones with the interface it came in on (ws130-p003).
+ * IPv6 ones with the interface it came in on.
  */
 struct tcp_segment_addresses {
 	int family;
@@ -643,7 +643,7 @@ struct tcp_syn_offer {
 #define TCP_RECEIVE_PACKETS SOCKET_RECEIVE_MESSAGES_MAX
 #endif
 /*
- * How many segments ahead of a gap a connection keeps (BUG-222): the
+ * How many segments ahead of a gap a connection keeps: the
  * larger pool of the 64-bit machines has room for TCP_REORDER_MAX of them,
  * the small pool of the 32-bit boards for a few.
  */
@@ -658,7 +658,7 @@ struct tcp_syn_offer {
 
 /*
  * The least term the round-trip variation adds to the smoothed round-trip
- * time in the retransmission timeout (ws220-p004): the timeout is
+ * time in the retransmission timeout: the timeout is
  * SRTT + max(G, 4 RTTVAR, 200 ms), always 200 ms beyond the round trip,
  * as Linux has it, so a peer that delays its acknowledgement up to 200 ms
  * does not look lost.  RFC 6298 section 2.4 asks for at least a second;
@@ -673,7 +673,7 @@ struct tcp_syn_offer {
 #define TCP_SYN_RETRIED_RTO kern_ms_to_ticks(3000U)
 
 /*
- * The persist timer (ws220-p005, FreeBSD's): the probe interval is the RTO
+ * The persist timer (FreeBSD's): the probe interval is the RTO
  * doubled by the persist backoff and held between 5 and 60 seconds; the
  * backoff stops at its twelfth step; a peer silent through all of them is
  * given up after min(2 hours, RTO x the backoff's total, 2559); one this end
@@ -734,9 +734,9 @@ struct tcp_syn_offer {
 #define TCP_ACK_SEGMENTS ((unsigned)CONFIG_TCP_ACK_SEGMENTS)
 
 /*
- * What an immediate resend (retransmit_immediate) is for (ws220-p005): a
+ * What an immediate resend (retransmit_immediate) is for: a
  * loss (a fast retransmit or a partial acknowledgement's), whose resend
- * stops any timing (review-1 M2), or a probe the reopened window now takes,
+ * stops any timing, or a probe the reopened window now takes,
  * which stops only its own.
  */
 #define TCP_IMMEDIATE_LOSS 1U
@@ -810,7 +810,7 @@ enum tcp_drain {
 
 /*
  * When the output retry runs at the latest after a full device refused a
- * segment (ws220-p003).  The device's transmit completion runs the network
+ * segment.  The device's transmit completion runs the network
  * worker sooner; this is for a device that runs it for nothing.
  */
 #define TCP_OUTPUT_RETRY_DEVICE_MS 1U
@@ -832,14 +832,14 @@ enum tcp_drain {
  * attempt is given up (RFC 1122 section 4.2.3.5, R2), counted from the
  * first timeout after the peer last answered.  R2 is at least 100 seconds
  * for data and at least 3 minutes for a SYN; a time rather than a count of
- * resends, so it holds whatever the timeouts are (ws220-p002).
+ * resends, so it holds whatever the timeouts are.
  */
 #define TCP_GIVE_UP_DATA_MS 100000U
 #define TCP_GIVE_UP_SYN_MS 180000U
 
 /*
  * A test build may start every connection's sequence numbers this many
- * bytes before they wrap (ws220-p002), so that a transfer of a few times
+ * bytes before they wrap, so that a transfer of a few times
  * that many bytes crosses the wrap every time instead of one time in
  * four for a gigabyte.  0, the default, chooses them as usual.
  */
@@ -918,9 +918,9 @@ enum tcp_reset_check {
 };
 
 /*
- * What became of a segment handed to the output, and how it is sent again
- * (ws220-p003).  Only DEVICE and WAIT keep a segment unsent for the output
- * retry; LOST and HARD leave it sent, to the retransmission timer.
+ * What became of a segment handed to the output, and how it is sent again.
+ * Only DEVICE and WAIT keep a segment unsent for the output retry; LOST and
+ * HARD leave it sent, to the retransmission timer.
  */
 enum tcp_refusal {
 	/* The device took it. */
@@ -932,7 +932,7 @@ enum tcp_refusal {
 	/*
 	 * A neighbour still being resolved (IPv4 asked ARP for it): lost as on
 	 * the wire, so the timer's backoff and R2 bound how often ARP is asked
-	 * again and when a peer that never answers is given up (review-1 G1).
+	 * again and when a peer that never answers is given up.
 	 */
 	TCP_REFUSAL_LOST,
 	/* An error that will not pass (no route, a device gone, too large). */
@@ -966,7 +966,7 @@ enum tcp_refusal {
 /*
  * The number of sockets the retransmission timer snapshots on its own
  * stack.  More registered sockets are snapshotted into an allocated array
- * sized to them, so the timer reaches every socket (BUG-107).
+ * sized to them, so the timer reaches every socket.
  */
 #define TCP_TIMER_STACK_SNAPSHOT 32U
 
@@ -1549,7 +1549,7 @@ tcp_socket_create(
 	endpoint->tcp.inet.socket.send_hiwat_bytes = TCP_SEND_BUFFER;
 	endpoint->tcp.send_auto = (uint8_t)TCP_SEND_AUTO;
 
-	/* The system's TCP_MAXUNACKTIME (ws220-p005). */
+	/* The system's TCP_MAXUNACKTIME. */
 	endpoint->tcp.maxunack_seconds = CONFIG_TCP_MAXUNACKTIME_MS / 1000U;
 	endpoint->tcp.maxunack = kern_ms_to_ticks(CONFIG_TCP_MAXUNACKTIME_MS);
 
@@ -1617,7 +1617,7 @@ tcp_init(
 	if (error != 0)
 		return error;
 
-	/* And from IPv6 (ws130-p003). */
+	/* And from IPv6. */
 	error = ipv6_protocol_register(IPPROTO_TCP, tcp6_input);
 	if (error != 0)
 		return error;
@@ -1663,7 +1663,7 @@ tcp_keepalive_expire_locked(
 }
 
 /*
- * Takes an ICMPv6 error about a segment this host sent (ws130-p003): a
+ * Takes an ICMPv6 error about a segment this host sent: a
  * refusal (port unreachable) ends a connect still sending its SYN, as a
  * reset would; the other errors are soft (RFC 1122 section 4.2.3.9) and
  * leave the connection to its timers.
@@ -2170,7 +2170,7 @@ tcp_timer_run(
 
 		/*
 		 * A connection whose data has not moved for its TCP_MAXUNACKTIME
-		 * is dropped with a reset (ws220-p005), whatever its timers.
+		 * is dropped with a reset, whatever its timers.
 		 */
 		irq = spin_lock_irqsave(&socket->lock);
 		reset_peer = tcp_maxunack_expired_locked(endpoint, now);
@@ -2262,7 +2262,7 @@ tcp_timer_run(
 		/*
 		 * A window too small for the oldest segment is probed by the
 		 * persist timer, apart from the retransmission backoff, and
-		 * given up only by its own rules (ws220-p005); otherwise a
+		 * given up only by its own rules; otherwise a
 		 * segment resent for R2 without an answer from the peer abandons
 		 * the attempt (RFC 1122 section 4.2.3.5).  Entering or leaving
 		 * the persist state starts its backoff over.
@@ -2376,7 +2376,7 @@ tcp_timer_run(
 		 * Counts the resend of the oldest segment, and backs the timeout
 		 * off exponentially, up to the longest, when it really expired:
 		 * an immediate resend (recovery, a reopened window) does not
-		 * double it (ws220-p004 review-1 G1).
+		 * double it.
 		 */
 		endpoint->tcp.retransmit_count++;
 		endpoint->tcp.retransmit_serial++;
@@ -2520,7 +2520,7 @@ tcp_timer_run(
 
 		/*
 		 * A resend into a window that cannot take it probes the window
-		 * (RFC 9293 section 3.8.6.1, ws220-p005): it is sent again at
+		 * (RFC 9293 section 3.8.6.1): it is sent again at
 		 * once when the window opens, rather than at the backed-off
 		 * timeout.
 		 */
@@ -2545,9 +2545,9 @@ tcp_timer_run(
 		/*
 		 * A resend the device took is counted for net.tcpstats.  One the
 		 * device or the pool refused did not happen: the backoff is taken
-		 * back and the resend tried again soon (ws220-p003), rather than
+		 * back and the resend tried again soon, rather than
 		 * after the doubled timeout; soon is TCP_SEND_RETRY_MS once it has
-		 * been refused before (review-1 M2), so a device that never
+		 * been refused before, so a device that never
 		 * completes is not tried every tick.  One lost for an unresolved
 		 * neighbour keeps the backoff, as one lost on the wire.
 		 */
@@ -2646,7 +2646,7 @@ tcp_timer_run(
  *
  * A socket's deadline is its oldest sent segment's retransmission, or with
  * nothing queued its idle probe, and its output retry when that comes
- * first (ws220-p003): unsent segments and pending acknowledgements have no
+ * first: unsent segments and pending acknowledgements have no
  * retransmission deadline of their own.
  */
 uint64_t
@@ -2697,7 +2697,7 @@ tcp_timer_next_deadline(
 		if (endpoint->tcp.send_flushing == 0)
 			retry = endpoint->tcp.output_retry_deadline;
 
-		/* The TCP_MAXUNACKTIME limit, when it comes first (ws220-p005). */
+		/* The TCP_MAXUNACKTIME limit, when it comes first. */
 		unacked = 0;
 		if (endpoint->tcp.maxunack != 0 && endpoint->tcp.unack_since != 0)
 			unacked = endpoint->tcp.unack_since + endpoint->tcp.maxunack;
@@ -3051,7 +3051,7 @@ tcp_setsockopt(
 	int error;
 	int wake;
 
-	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's (ws130-p003). */
+	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's. */
 	if (socket != NULL && level == IPPROTO_IPV6) {
 		endpoint = tcp_endpoint(socket);
 		error = inet_socket_setsockopt(&endpoint->tcp.inet, level, option, value, length);
@@ -3180,7 +3180,7 @@ tcp_setsockopt(
 
 	/*
 	 * TCP_MAXUNACKTIME: the seconds a connection's data may go without
-	 * progress before it is dropped with a reset, 0 for never (ws220-p005).
+	 * progress before it is dropped with a reset, 0 for never.
 	 */
 	if (option == TCP_MAXUNACKTIME) {
 		if (enabled < 0)
@@ -3245,7 +3245,7 @@ tcp_getsockopt(
 	int enabled;
 	int error;
 
-	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's (ws130-p003). */
+	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's. */
 	if (socket != NULL && level == IPPROTO_IPV6) {
 		endpoint = tcp_endpoint(socket);
 		error = inet_socket_getsockopt(&endpoint->tcp.inet, level, option, value, length);
@@ -3903,7 +3903,7 @@ tcp_route_remember(
 
 /*
  * Finds the output device (NULL: the route's) and the source address for
- * an IPv6 endpoint's peer (ws130-p003): the bound interface, or the one a
+ * an IPv6 endpoint's peer: the bound interface, or the one a
  * link-local peer is on, and the bound address or the one chosen (RFC 6724),
  * which the endpoint then keeps.
  */
@@ -4231,7 +4231,7 @@ tcp_send_segment_carried(
  *
  * now is the tick of the reading, which the time left of the
  * retransmission deadline is measured from.  The sequence numbers are given
- * to the superuser only (ws220-p002): with them and the addresses, a
+ * to the superuser only: with them and the addresses, a
  * process could put data or a reset into another user's connection.
  */
 static void
@@ -4256,7 +4256,7 @@ tcp_stats_fill_locked(
 	counters = &tcp->counters;
 	kern_memset(entry, 0, sizeof(*entry));
 
-	/* What has been handed to the device, which unsent segments are not part of (ws220-p003). */
+	/* What has been handed to the device, which unsent segments are not part of. */
 	sent_end = tcp_sent_end_locked(endpoint);
 	sent = tcp_sent_count_locked(endpoint);
 
@@ -4339,7 +4339,7 @@ tcp_stats_fill_locked(
 		entry->cwnd_state |= TCP_STATS_CWND_AFTER_TIMEOUT;
 
 	/*
-	 * The round-trip estimate (ws220-p004; srtt_us and rttvar_us mean
+	 * The round-trip estimate (srtt_us and rttvar_us mean
 	 * nothing while rtt_samples is 0), and the retransmission timer: how
 	 * many times its timeout is doubled (timeouts since the last valid
 	 * sample), the timeout it waits now (up to 60 seconds), and what is
@@ -4397,7 +4397,7 @@ tcp_stats_fill_locked(
 	entry->out_of_order_kept = counters->out_of_order_kept;
 	entry->receive_refused = counters->receive_refused;
 
-	/* Fast retransmits (ws220-p005). */
+	/* Fast retransmits. */
 	entry->features |= TCP_STATS_HAVE_FAST_RETRANSMIT;
 	entry->fast_retransmits = counters->fast_retransmits;
 
@@ -5271,7 +5271,7 @@ tcp_output_segment_owned(
 	if (accecn_option)
 		options += TCP_ACCECN_OPTION_BYTES;
 
-	/* Routes the segment: over IPv6 to an IPv6 peer (ws130-p003), else over IPv4. */
+	/* Routes the segment: over IPv6 to an IPv6 peer, else over IPv4. */
 	source = 0;
 	mss = 0;
 	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
@@ -6166,7 +6166,7 @@ tcp_rto_locked(
 /*
  * Takes the round-trip sample of the segment being timed, which an
  * acknowledgement has just covered, under the socket lock (RFC 6298
- * section 2, ws220-p004).
+ * section 2).
  *
  * The sample is the microseconds since the segment was handed to the
  * device, on the TCP clock (tcp_now_us).  The first sets
@@ -6230,7 +6230,7 @@ tcp_rtt_sample_us_locked(
 	/*
 	 * In ticks, rounded up, and one tick more: a deadline counted from
 	 * the tick a segment went in can expire up to a tick before the
-	 * timeout has really passed (ws220-p004 review-1 M4, a peer whose
+	 * timeout has really passed (a peer whose
 	 * delayed acknowledgement comes just at the least term).  No longer
 	 * than the longest timeout.
 	 */
@@ -6267,7 +6267,7 @@ tcp_rtt_forget_locked(
 /*
  * Takes what the handshake measured, under the socket lock, as an
  * acknowledgement of this end's SYN (or SYN-ACK) completes it, before the
- * ring is emptied (ws220-p004).
+ * ring is emptied.
  *
  * The SYN timed and never resent gives the first sample.  One whose timer
  * expired, or whose SYN-ACK was sent again for a repeated SYN, gives none
@@ -6415,7 +6415,7 @@ tcp_send_window_update_allowed_locked(
 /*
  * Tells whether the oldest segment sent went out as a probe of a window
  * that could not take it and now fits the window the peer advertises,
- * under the socket lock (ws220-p005).
+ * under the socket lock.
  */
 static int
 tcp_probe_fits_locked(
@@ -6441,7 +6441,7 @@ tcp_probe_fits_locked(
 /*
  * Tells whether a connection is in the persist state, under the socket
  * lock: a data segment is the oldest sent and the window the peer
- * advertises cannot take it, in a state that sends data (ws220-p005).
+ * advertises cannot take it, in a state that sends data.
  */
 static int
 tcp_persist_applies_locked(
@@ -6548,7 +6548,7 @@ tcp_persist_given_up_locked(
 
 /*
  * Tells whether a connection's data has made no progress for its
- * TCP_MAXUNACKTIME, under the socket lock (ws220-p005).
+ * TCP_MAXUNACKTIME, under the socket lock.
  */
 static int
 tcp_maxunack_expired_locked(
@@ -9279,7 +9279,7 @@ tcp_retire_acknowledged(
 		if (before)
 			break;
 
-		/* A probe answered ends the backoff of the closed window (review-1 M3). */
+		/* A probe answered ends the backoff of the closed window. */
 		if (entry->probe != 0)
 			probe_answered = 1;
 
@@ -9319,7 +9319,7 @@ tcp_retire_acknowledged(
 	 * restarting it would put the resend of the lost segment off for as
 	 * long as duplicates come.  The peer answered, so the attempts start
 	 * over: a connection is not given up while its peer answers.  The
-	 * backoff stays (ws220-p004 review-1 G2): the resends to a closed
+	 * backoff stays: the resends to a closed
 	 * window keep doubling apart, and only a sample ends the backoff.
 	 */
 	if (!progressed) {
@@ -9390,11 +9390,11 @@ tcp_retire_acknowledged(
 
 	/*
 	 * The timer follows whatever is now the oldest segment sent; with
-	 * none, an unsent one starts it when it goes (ws220-p003).  In a
+	 * none, an unsent one starts it when it goes.  In a
 	 * recovery (RFC 6582 section 3.2), an acknowledgement short of recover
 	 * is a partial one: the next hole is resent at once rather than after
 	 * another timeout; one that reaches recover ends the recovery.  The
-	 * duplicates in a row start over (ws220-p005).
+	 * duplicates in a row start over.
 	 */
 	recovering = 0;
 	if (endpoint->tcp.recovery != 0)
@@ -9402,7 +9402,7 @@ tcp_retire_acknowledged(
 
 	/*
 	 * A recovery a timeout started that ends exactly at recover holds back
-	 * the duplicates of recover (review-1 M1); one beyond it lets them go.
+	 * the duplicates of recover; one beyond it lets them go.
 	 */
 	if (endpoint->tcp.dupack_guard != 0) {
 		beyond = tcp_sequence_before(endpoint->tcp.dupack_guard_sequence, acknowledgement);
@@ -9419,7 +9419,7 @@ tcp_retire_acknowledged(
 			endpoint->tcp.dupack_guard_sequence = acknowledgement;
 		}
 
-		/* Out of the recovery: recover means nothing until the next one (review-1 G2). */
+		/* Out of the recovery: recover means nothing until the next one. */
 		endpoint->tcp.recovery = 0;
 		endpoint->tcp.recovery_by_timeout = 0;
 
@@ -9607,7 +9607,7 @@ tcp_connect_cancel_locked(
  * still unsent and no other thread is sending, this thread sends it at
  * once from the caller's data; otherwise it waits its turn, sent by the
  * thread sending the ones before it or by the output retry already set for
- * them (ws220-p003).  One the device or the pool refuses stays in the ring
+ * them.  One the device or the pool refuses stays in the ring
  * for the output retry, and the call succeeds: the ring holds the data.
  * One lost for an unresolved neighbour stays sent, as one lost on the
  * wire, for the retransmission timer.  Only a segment that failed for good
@@ -9774,7 +9774,7 @@ tcp_send_reliable(
 
 	/*
 	 * Data queued with nothing waiting starts the time TCP_MAXUNACKTIME
-	 * measures (ws220-p005), a deadline the worker must learn of.
+	 * measures, a deadline the worker must learn of.
 	 */
 	deadline_new = 0;
 	if (length != 0 && endpoint->tcp.unack_since == 0) {
@@ -9978,7 +9978,7 @@ tcp_send_reliable(
 
 /*
  * Tells how a segment the stack could not hand to the device is sent
- * again, from the error its output reported (ws220-p003).
+ * again, from the error its output reported.
  */
 static enum tcp_refusal
 tcp_refusal_of(
@@ -10148,7 +10148,7 @@ tcp_mark_sent_locked(
 	/*
 	 * A segment that goes beyond the window the peer last advertised (a
 	 * closed or too small window lets one segment go) is a probe of that
-	 * window (ws220-p005): the peer refuses it unless the window has
+	 * window: the peer refuses it unless the window has
 	 * opened, and it is sent again at once when it does.
 	 */
 	entry->probe = 0;
@@ -10158,8 +10158,7 @@ tcp_mark_sent_locked(
 
 	/*
 	 * A probe sent with nothing else in flight starts the persist state:
-	 * its next probe is the persist timer's, not a retransmission
-	 * (ws220-p005).
+	 * its next probe is the persist timer's, not a retransmission.
 	 */
 	persist = 0;
 	if (entry->probe != 0 && sent == 0)
@@ -10229,7 +10228,7 @@ tcp_unmark_sent_locked(
 	endpoint->tcp.send_unsent++;
 
 	/*
-	 * A recovery reaches no further than what was sent (review-1 L3): a
+	 * A recovery reaches no further than what was sent: a
 	 * segment first sent after this is no hole a partial acknowledgement
 	 * should resend.
 	 */
@@ -10274,9 +10273,9 @@ tcp_output_refused_locked(
 	/*
 	 * A full device: the next pass, and the latest after it.  The pool:
 	 * only after the wait.  The retry is one for the socket, so a pass
-	 * already asked for and an earlier deadline already set stand
-	 * (review-1 L1): the retry serves every refused segment and
-	 * acknowledgement at the soonest any of them asked for.
+	 * already asked for and an earlier deadline already set stand: the retry
+	 * serves every refused segment and acknowledgement at the soonest any of
+	 * them asked for.
 	 */
 	if (refusal == TCP_REFUSAL_DEVICE) {
 		delay = tcp_refusal_delay(TCP_REFUSAL_DEVICE);
@@ -10982,7 +10981,7 @@ tcp_send_ack_pending(
 	now = sched_ticks();
 	irq = spin_lock_irqsave(&socket->lock);
 
-	/* A connection closed meanwhile owes the peer nothing (review-1 L4). */
+	/* A connection closed meanwhile owes the peer nothing. */
 	if (endpoint->tcp.state == TCP_CLOSED) {
 		spin_unlock_irqrestore(&socket->lock, irq);
 		return;
@@ -11015,15 +11014,15 @@ tcp_send_ack_pending(
  * Its sequence number is the end of what was sent (RFC 9293's SND.NXT): a
  * peer whose window is closed takes a segment at that number only.  One
  * the device or the pool refuses is kept to be sent again by the output
- * retry (ws220-p003), and the network worker woken to wait for it.
+ * retry, and the network worker woken to wait for it.
  * duplicate is 1 for the acknowledgement of a segment that came ahead of a
  * gap, which a peer's fast retransmit counts: up to TCP_ACK_PENDING_MAX of
  * those are kept for one receive_next.  Any other (a window update, a
  * challenge, an answer to an old segment) is kept as one, since repeating
- * it would look like duplicates to the peer (review-1 M1).  Once
+ * it would look like duplicates to the peer.  Once
  * receive_next has moved, one says all of them; one that goes with a newer
  * receive_next than the pending ones says all of them too, and they are
- * dropped.  A connection closed meanwhile keeps none (review-1 L4).
+ * dropped.  A connection closed meanwhile keeps none.
  */
 static int
 tcp_send_ack(
@@ -11488,7 +11487,7 @@ tcp_connect_start(
 		endpoint->tcp.ecn_mode = (uint8_t)tcp_ecn_mode;
 	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
 
-	/* A new connection measures its own round trip (ws220-p004). */
+	/* A new connection measures its own round trip. */
 	tcp_rtt_forget_locked(endpoint);
 
 	/*
@@ -11930,7 +11929,7 @@ tcp_send_bytes(
 	/*
 	 * A connection sends while it is established, and after the peer's FIN
 	 * too (CLOSE_WAIT): the peer shut only its own writing and still reads
-	 * the answer (RFC 793; BUG-151, a client's request, SHUT_WR, then the
+	 * the answer (RFC 793: a client's request, SHUT_WR, then the
 	 * answer).
 	 */
 	if (endpoint->tcp.state != TCP_ESTABLISHED &&
@@ -12171,7 +12170,7 @@ tcp_recvfrom(
 	/*
 	 * After the peer's FIN was read once (its end-of-file marker taken),
 	 * every later read reports the end again instead of waiting for data
-	 * that cannot come (BUG-151: a client that shut its own side first
+	 * that cannot come (a client that shut its own side first
 	 * reaches TIME_WAIT, and its second read slept for ever).
 	 */
 	if ((endpoint->tcp.state == TCP_LAST_ACK ||
@@ -12252,9 +12251,9 @@ tcp_recvfrom(
 	 * persist timer each time the queue fills.  A window that was not
 	 * nearly closed is left to the next acknowledgement.  This stack's own
 	 * sender sends a segment it put beyond a closed or too small window
-	 * again when an acknowledgement shows the window takes it (ws220-p005);
+	 * again when an acknowledgement shows the window takes it;
 	 * a segment refused for want of room although the window took it is
-	 * resent on duplicate acknowledgements or the timer (p007 keeps the
+	 * resent on duplicate acknowledgements or the timer (that keeps the
 	 * window's promise).
 	 */
 	window = tcp_receive_window(endpoint);
@@ -13462,7 +13461,7 @@ tcp_poll(
 		 * or reset, or a read shutdown) or the socket is closing.  Our own
 		 * SHUT_WR is not a hangup: it only stops POLLOUT above, so a
 		 * client that sent a request and shut its side still sleeps until
-		 * the answer comes (BUG-151, as Linux and FreeBSD do).
+		 * the answer comes (as Linux and FreeBSD do).
 		 */
 		if (socket->read_shutdown ||
 		    endpoint->tcp.state == TCP_CLOSE_WAIT ||
@@ -15148,7 +15147,7 @@ tcp_enqueue_merged(
 	return 0;
 }
 
-/* Takes an IPv6 TCP segment whose checksum holds (ws130-p003). */
+/* Takes an IPv6 TCP segment whose checksum holds. */
 static int
 tcp6_input(
 	struct packet_buf *packet,
@@ -15879,7 +15878,7 @@ tcp_segment_input(
 	/* Its ECN field, fed back to the peer; some ask for an acknowledgement at once. */
 	ecn_ack_now = tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length, segments);
 
-	/* The peer answers: the persist timer does not give it up (ws220-p005). */
+	/* The peer answers: the persist timer does not give it up. */
 	endpoint->tcp.last_receive = sched_ticks();
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 
@@ -15908,7 +15907,7 @@ tcp_segment_input(
 		/*
 		 * Where the acknowledgement lies, modulo 2^32 (RFC 9293
 		 * section 3.4): past what was handed to the device (the
-		 * unsent entries are not; ws220-p003), before what is
+		 * unsent entries are not), before what is
 		 * outstanding, or within it.
 		 */
 		sent_end = tcp_sent_end_locked(endpoint);
@@ -16055,7 +16054,7 @@ tcp_segment_input(
 		/*
 		 * An acknowledgement into the middle of the oldest segment moved
 		 * SND.UNA without taking a segment: it is no duplicate, and the
-		 * duplicates in a row start over (review-1 L1).
+		 * duplicates in a row start over.
 		 */
 		moved = tcp_sequence_before(previous_unacknowledged, acknowledgement);
 		if (moved)
@@ -16077,10 +16076,10 @@ tcp_segment_input(
 
 		/*
 		 * A duplicate counts towards a fast retransmit only while the
-		 * oldest segment fits the window (review-1 G1: the answers to a
+		 * oldest segment fits the window (the answers to a
 		 * closed window are not losses) and outside the duplicates of a
-		 * recover a timeout ended at (review-1 M1).  Duplicates that do
-		 * not count leave the count as it is (review-1 L2).
+		 * recover a timeout ended at.  Duplicates that do
+		 * not count leave the count as it is.
 		 */
 		counted = 0;
 		if (duplicate) {
@@ -16100,7 +16099,7 @@ tcp_segment_input(
 		 * The third duplicate in a row outside a recovery has the oldest
 		 * segment resent at once (RFC 5681 section 3.2, RFC 6582 section
 		 * 3.2) and starts a recovery up to what has been sent.  recover is
-		 * not compared outside a recovery (review-1 G2).
+		 * not compared outside a recovery.
 		 */
 		fast = 0;
 		if (counted && endpoint->tcp.duplicate_acks == TCP_DUPLICATE_ACKS_FAST && endpoint->tcp.recovery == 0)
@@ -16189,12 +16188,12 @@ tcp_segment_input(
 
 		/*
 		 * The oldest segment went out last as a probe of a window that
-		 * could not take it, and the window now takes it (ws220-p005,
-		 * after any acknowledgement, review-1 G1): the peer refused it,
+		 * could not take it, and the window now takes it
+		 * (after any acknowledgement): the peer refused it,
 		 * so it is sent again now, and the backoff of the closed window
-		 * ends (review-1 M3).  Any other reopened window says nothing of
+		 * ends.  Any other reopened window says nothing of
 		 * what the peer took, and the resend it used to bring was a
-		 * spurious one (ws220-p004 §6).
+		 * spurious one.
 		 */
 		reprobe = 0;
 		if (sent != 0 && endpoint->tcp.retransmit_immediate == 0)
@@ -16385,7 +16384,7 @@ tcp_segment_input(
 		 * kept until the gap is filled, and the peer is told of the gap
 		 * at once by a duplicate acknowledgement (RFC 5681 section 4.2),
 		 * so that it resends the one segment missing after three of them
-		 * rather than the whole window after its timer (BUG-222).  A
+		 * rather than the whole window after its timer.  A
 		 * duplicate acknowledgement retires nothing and restarts no
 		 * timer of this end's own sender (tcp_retire_acknowledged).
 		 */
@@ -16645,7 +16644,7 @@ tcp_send_reset(
 	tcp->data_offset = 5U << 4;
 	tcp->flags = flags;
 
-	/* An IPv6 segment is answered over IPv6 (ws130-p003). */
+	/* An IPv6 segment is answered over IPv6. */
 	if (addresses->family == AF_INET6) {
 		tcp_send_reset6(addresses, packet);
 		return;

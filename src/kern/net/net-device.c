@@ -49,7 +49,7 @@ extern void route_socket_notify(unsigned, uint64_t, unsigned, unsigned)
     __attribute__((weak));
 
 /*
- * The system's events (ws132-p002), which hear network devices come and
+ * The system's events, which hear network devices come and
  * go.  Weak: the host fixtures of the network stack link without them.
  */
 extern void kern_system_event_post(uint32_t, uint32_t, int32_t, const char *, const char *) __attribute__((weak));
