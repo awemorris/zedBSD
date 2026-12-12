@@ -164,6 +164,8 @@ static const struct alu_instruction alu_instructions[] = {
 
 /*
  * The x87 arithmetic instructions: the /digit of the memory forms and the second opcode byte of each register form.
+ * The DC and DE columns (a register destination) are the opcodes the GNU assembler's AT&T syntax gives each name:
+ * fsub with a register destination is DC E0+i, the opcode the manual calls FSUBR, and so on.
  *
  * Values referenced: [SDM2] Vol.2 FADD, FMUL, FSUB, FSUBR, FDIV and FDIVR instruction pages, Opcode tables
  * (D8 /d, DC /d; D8 xx+i, DC xx+i, DE xx+i).
@@ -171,10 +173,10 @@ static const struct alu_instruction alu_instructions[] = {
 static const struct x87_arithmetic x87_arithmetics[] = {
 	{ "fadd", 0, 0xC0, 0xC0, 0xC0 },
 	{ "fmul", 1, 0xC8, 0xC8, 0xC8 },
-	{ "fsub", 4, 0xE0, 0xE8, 0xE8 },
-	{ "fsubr", 5, 0xE8, 0xE0, 0xE0 },
-	{ "fdiv", 6, 0xF0, 0xF8, 0xF8 },
-	{ "fdivr", 7, 0xF8, 0xF0, 0xF0 }
+	{ "fsub", 4, 0xE0, 0xE0, 0xE0 },
+	{ "fsubr", 5, 0xE8, 0xE8, 0xE8 },
+	{ "fdiv", 6, 0xF0, 0xF0, 0xF0 },
+	{ "fdivr", 7, 0xF8, 0xF8, 0xF8 }
 };
 
 /*
@@ -700,6 +702,7 @@ static const struct i386_vector atomic_vectors[] = {
 	{ "cmpxchgl %ecx, (%ebx)", "0F B1 0B", "CMPXCHG = 0F B1 /r" },
 	{ "cmpxchg8b (%esi)", "0F C7 0E", "CMPXCHG8B" },
 	{ "lock addl %eax, %gs:(%ebx)", "F0 65 01 03", "LOCK comes first, then the segment override 65" },
+	{ "lock addw %cx, %gs:(%eax)", "F0 65 66 01 08", "LOCK, segment override, operand-size prefix, 01 /r; reg=cx(1) rm=(eax)" },
 };
 
 /*
@@ -714,6 +717,7 @@ static const struct i386_vector gs_vectors[] = {
 	{ "addl %gs:0, %eax", "65 03 05 00 00 00 00", "ADD r32,r/m32 = 03 /r" },
 	{ "movl %gs:0x10(,%eax,4), %ecx", "65 8B 0C 85 10 00 00 00", "ModRM 00 001 100; SIB scale 4 index eax base 101 (none) = 10 000 101; disp32 10" },
 	{ "movl %gs:(%esp), %eax", "65 8B 04 24", "ModRM 00 000 100; SIB 24" },
+	{ "movw %gs:(%eax), %cx", "65 66 8B 08", "the segment override comes before the operand-size prefix: 65 66 8B /r; reg=cx(1) rm=(eax)" },
 };
 
 /*
@@ -790,24 +794,28 @@ static const struct i386_vector x87_vectors[] = {
 	{ "fdivr %st(1), %st", "D8 F9", "FDIVR ST(0),ST(i) = D8 F8+i" },
 	{ "fadd %st, %st(1)", "DC C1", "FADD ST(i),ST(0) = DC C0+i" },
 	{ "fmul %st, %st(1)", "DC C9", "FMUL ST(i),ST(0) = DC C8+i" },
-	{ "fsub %st, %st(1)", "DC E9", "FSUB ST(i),ST(0) = DC E8+i (the Intel names: the GNU assembler's AT&T syntax swaps this with fsubr)" },
-	{ "fsubr %st, %st(1)", "DC E1", "FSUBR ST(i),ST(0) = DC E0+i" },
-	{ "fdiv %st, %st(1)", "DC F9", "FDIV ST(i),ST(0) = DC F8+i" },
-	{ "fdivr %st, %st(1)", "DC F1", "FDIVR ST(i),ST(0) = DC F0+i" },
+	{ "fsub %st, %st(1)", "DC E1", "the GNU AT&T name fsub with a register destination is the opcode the manual lists as FSUBR ST(i),ST(0) = DC E0+i" },
+	{ "fsubr %st, %st(1)", "DC E9", "the GNU name fsubr is the manual's FSUB ST(i),ST(0) = DC E8+i" },
+	{ "fdiv %st, %st(1)", "DC F1", "the GNU name fdiv is the manual's FDIVR ST(i),ST(0) = DC F0+i" },
+	{ "fdivr %st, %st(1)", "DC F9", "the GNU name fdivr is the manual's FDIV ST(i),ST(0) = DC F8+i" },
+	{ "fsubr %st, %st(5)", "DC ED", "DC E8+5" },
+	{ "fdivr %st, %st(2)", "DC FA", "DC F8+2" },
 	{ "faddp %st, %st(1)", "DE C1", "FADDP ST(i),ST(0) = DE C0+i" },
 	{ "faddp %st, %st(3)", "DE C3", "DE C0+3" },
 	{ "fmulp %st, %st(1)", "DE C9", "FMULP = DE C8+i" },
-	{ "fsubp %st, %st(1)", "DE E9", "FSUBP ST(i),ST(0) = DE E8+i" },
-	{ "fsubp %st, %st(2)", "DE EA", "DE E8+2" },
-	{ "fsubrp %st, %st(1)", "DE E1", "FSUBRP = DE E0+i" },
-	{ "fdivp %st, %st(1)", "DE F9", "FDIVP = DE F8+i" },
-	{ "fdivrp %st, %st(1)", "DE F1", "FDIVRP = DE F0+i" },
+	{ "fsubp %st, %st(1)", "DE E1", "the GNU name fsubp is the manual's FSUBRP ST(i),ST(0) = DE E0+i" },
+	{ "fsubp %st, %st(2)", "DE E2", "DE E0+2" },
+	{ "fsubrp %st, %st(1)", "DE E9", "the GNU name fsubrp is the manual's FSUBP ST(i),ST(0) = DE E8+i" },
+	{ "fsubrp %st, %st(7)", "DE EF", "DE E8+7" },
+	{ "fdivp %st, %st(1)", "DE F1", "the GNU name fdivp is the manual's FDIVRP ST(i),ST(0) = DE F0+i" },
+	{ "fdivp %st, %st(3)", "DE F3", "DE F0+3" },
+	{ "fdivrp %st, %st(1)", "DE F9", "the GNU name fdivrp is the manual's FDIVP ST(i),ST(0) = DE F8+i" },
 	{ "faddp", "DE C1", "FADDP = DE C1" },
 	{ "fmulp", "DE C9", "FMULP = DE C9" },
-	{ "fsubp", "DE E9", "FSUBP = DE E9" },
-	{ "fsubrp", "DE E1", "FSUBRP = DE E1" },
-	{ "fdivp", "DE F9", "FDIVP = DE F9" },
-	{ "fdivrp", "DE F1", "FDIVRP = DE F1" },
+	{ "fsubp", "DE E1", "bare fsubp is fsubp %st, %st(1): the manual's FSUBRP = DE E1" },
+	{ "fsubrp", "DE E9", "bare fsubrp: the manual's FSUBP = DE E9" },
+	{ "fdivp", "DE F1", "bare fdivp: the manual's FDIVRP = DE F1" },
+	{ "fdivrp", "DE F9", "bare fdivrp: the manual's FDIVP = DE F9" },
 };
 
 /*
@@ -904,6 +912,7 @@ static const struct i386_reloc_vector reloc_vectors[] = {
 	{ "addl $_GLOBAL_OFFSET_TABLE_+8, %ebx", "81 C3 00 00 00 00", 1, { { 10, 2, 10, "_GLOBAL_OFFSET_TABLE_" }, { 0, 0, 0, NULL } }, "the expression's constant 8 plus the 2 bytes from the start of the instruction to the field" },
 	{ "addl $_GLOBAL_OFFSET_TABLE_-4, %ebx", "81 C3 00 00 00 00", 1, { { 10, 2, -2, "_GLOBAL_OFFSET_TABLE_" }, { 0, 0, 0, NULL } }, "-4 + 2" },
 	{ "nop\naddl $_GLOBAL_OFFSET_TABLE_, %ebx", "90 81 C3 00 00 00 00", 1, { { 10, 3, 2, "_GLOBAL_OFFSET_TABLE_" }, { 0, 0, 0, NULL } }, "the instruction is 1 byte into the section: the field is at 3 but the distance from the start of the instruction is still 2" },
+	{ "foo: movl $_GLOBAL_OFFSET_TABLE_-foo, %eax", "B8 00 00 00 00", 1, { { 2, 1, 1, "_GLOBAL_OFFSET_TABLE_" }, { 0, 0, 0, NULL } }, "a difference with a label of this section is a PC-relative relocation whose addend is the distance from the label to the field (1), not R_386_GOTPC" },
 	{ "addl $foo+(2), %ebx", "81 C3 00 00 00 00", 1, { { 1, 2, 2, "foo" }, { 0, 0, 0, NULL } }, "only the symbol of the global offset table gets R_386_GOTPC: any other symbol stays R_386_32 with the addend as written" },
 	{ "movl %gs:0, %eax\nleal foo@ntpoff(%eax), %eax", "65 8B 05 00 00 00 00 8D 80 00 00 00 00", 1, { { 17, 9, 0, "foo" }, { 0, 0, 0, NULL } }, "the TLS local-exec sequence: LEA = 8D /r, ModRM 10 000 000, R_386_TLS_LE (17) at the disp32" },
 	{ "leal foo@ntpoff(%eax), %eax", "8D 80 00 00 00 00", 1, { { 17, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_TLS_LE" },
@@ -984,7 +993,7 @@ static const struct fixup_case fixup_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* An unknown mnemonic or condition. */
-	"foo %eax", "setfoo %al", "jfoo bar", "cmovfool %eax, %ebx", "lockk addl $1, (%eax)", "cmovl %eax, %ebx", "fild (%eax)", "fldt (%eax)",
+	"foo %eax", "setfoo %al", "jfoo bar", "cmovfool %eax, %ebx", "cmovex %eax, %ebx", "lockk addl $1, (%eax)", "cmovl %eax, %ebx", "fild (%eax)", "fldt (%eax)",
 	"addq %eax, %ebx", "movq %eax, %ebx", "movsbq %al, %eax", "pushw $1", "cwtl",
 
 	/* An operand of the wrong kind or size for every form of the mnemonic. */
@@ -1637,6 +1646,7 @@ name_has_vector(
 	const char *text;
 	unsigned table;
 	unsigned row;
+	int different;
 	int found;
 
 	/* Looks through every table of vectors. */
@@ -1647,7 +1657,8 @@ name_has_vector(
 		     row < counts[table];
 		     row++) {
 			text = tables[table][row].text;
-			if (strncmp(text, "lock ", 5) == 0)
+			different = strncmp(text, "lock ", 5);
+			if (different == 0)
 				text += 5;
 			found = name_is_first_word(text, name);
 			if (found)
@@ -2294,6 +2305,19 @@ test_enc_relocs(void)
 	CHECK_U64(encoded.fixups[1].reloc_type, ZC_R_386_32);
 	CHECK_I64(encoded.fixups[1].pc_bias, 0);
 
+	/* A bare address built by hand with registers set: the registers are ignored, the operand is an absolute address. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "movl";
+	inst.operand_count = 2;
+	inst.op[0] = op_target(0x1000);
+	inst.op[0].base = I386_EAX;
+	inst.op[0].index = I386_ECX;
+	inst.op[1] = op_reg(I386_EAX, 4);
+	status = i386_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.length, 6);
+	CHECK_U64(encoded.bytes[1], 0x05);
+
 	/* The encoder alone leaves a reference to the global offset table as R_386_32: the assembler hook, which knows names, converts it. */
 	memset(&inst, 0, sizeof(inst));
 	inst.mnemonic = "addl";
@@ -2478,6 +2502,32 @@ test_enc_errors(void)
 	inst.op[1] = op_reg(I386_EAX, 4);
 	check_error(&inst, "relocation modifier not allowed in this operand");
 
+	/* A call written with a memory operand but no star is no branch target: only a bare expression is. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "call";
+	inst.operand_count = 1;
+	inst.op[0] = op_mem(I386_EAX, CG_REG_NONE, 1, 8);
+	check_error(&inst, "operand combination not supported");
+
+	/* An expression that is marked constant holds no symbol, and one with only a subtracted symbol holds one. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "movl";
+	inst.operand_count = 2;
+	inst.op[0] = op_imm(7);
+	inst.op[0].expr.symbol = 5;
+	inst.op[1] = op_reg(I386_EAX, 4);
+	status = i386_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.fixup_count, 0);
+	CHECK_U64(encoded.bytes[1], 7);
+	inst.op[0].expr.symbol = 0;
+	inst.op[0].expr.minus_symbol = 5;
+	inst.op[0].expr.is_constant = 0;
+	status = i386_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.fixup_count, 1);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_386_32);
+
 	/* A LOCK prefix on an instruction that cannot take one, by hand. */
 	memset(&inst, 0, sizeof(inst));
 	inst.mnemonic = "movl";
@@ -2565,6 +2615,15 @@ test_enc_fill_and_data_reloc(void)
 	CHECK_U64(diag.error_count, count);
 }
 
+/*
+ * The first spelling of each condition code in the canonical text, from the manual's list of the sixteen codes.
+ *
+ * Values referenced: [SDM2] Vol.2 Appendix B.1.4.7, Table B-10.
+ */
+static const char *const canonical_names[16] = {
+	"o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"
+};
+
 /* Checks the canonical text of instructions against the rules of the text. */
 static void
 test_enc_format(void)
@@ -2572,7 +2631,10 @@ test_enc_format(void)
 	struct i386_asm_inst inst;
 	struct i386_asm_operand none;
 	char text[TEXT_SIZE];
+	char name[32];
+	char expected_text[64];
 	char small[8];
+	unsigned index;
 	int status;
 
 	none = op_none();
@@ -2635,6 +2697,21 @@ test_enc_format(void)
 	check_format("setnbe", 0, 1, op_high(I386_ECX), none, none, "seta\t%ch", 1);
 	check_format("cmovzl", 0, 2, op_reg(I386_EAX, 4), op_reg(I386_EBX, 4), none, "cmovel\t%eax, %ebx", 1);
 	check_format("cmovnll", 0, 2, op_mem(I386_ESI, CG_REG_NONE, 1, 4), op_reg(I386_EBX, 4), none, "cmovgel\t4(%esi), %ebx", 1);
+
+	/* Every condition name, in jumps, sets and moves, is written with the first spelling of its code. */
+	for (index = 0;
+	     index < ZC_COUNTOF(condition_cases);
+	     index++) {
+		sprintf(name, "j%s", condition_cases[index].name);
+		sprintf(expected_text, "j%s\t.+6", canonical_names[condition_cases[index].code]);
+		check_format(name, 0, 1, op_target(6), none, none, expected_text, 0);
+		sprintf(name, "set%s", condition_cases[index].name);
+		sprintf(expected_text, "set%s\t%%al", canonical_names[condition_cases[index].code]);
+		check_format(name, 0, 1, op_reg(I386_EAX, 1), none, none, expected_text, 1);
+		sprintf(name, "cmov%sl", condition_cases[index].name);
+		sprintf(expected_text, "cmov%sl\t%%ecx, %%eax", canonical_names[condition_cases[index].code]);
+		check_format(name, 0, 2, op_reg(I386_ECX, 4), op_reg(I386_EAX, 4), none, expected_text, 1);
+	}
 
 	/* Calls and jumps: a relative target from the start of the instruction, and the star of an indirect one. */
 	check_format("call", 0, 1, op_target(5), none, none, "call\t.+5", 0);

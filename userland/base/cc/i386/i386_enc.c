@@ -39,10 +39,14 @@
  * place (R_386_GOTPC): its addend is the distance from the start of the
  * instruction to the field, added to what the expression says.
  *
- * The x87 arithmetic instructions with a register destination follow the
- * names of the Intel manual: fsub %st, %st(i) is the form that subtracts
- * st(0) from st(i) (DC E8+i).  The GNU assembler's AT&T syntax swaps fsub
- * with fsubr and fdiv with fdivr for these register forms.
+ * The x87 arithmetic instructions with a register destination (fsub, fsubr,
+ * fdiv, fdivr with %st(i) as the destination, and their pop forms) are
+ * spelled as the GNU assembler's AT&T syntax spells them, so that a text
+ * assembles to the same bytes here as with GNU as: fsub %st, %st(i) is DC
+ * E0+i and fsubp %st, %st(i) is DE E0+i, the opcodes the Intel manual calls
+ * FSUBR; fsubr takes DC E8+i and DE E8+i, which the manual calls FSUB; fdiv
+ * and fdivr swap the same way (DC F0+i and DC F8+i).  The forms with %st as
+ * the destination (D8 E0+i and the like) have no such swap.
  */
 
 #include <string.h>
@@ -430,7 +434,7 @@ static const struct i386_form i386_forms[] = {
 	{ "fistpl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDB, 0x00 }, 3, -1, 0, -1 },
 	{ "fistpll", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 7, -1, 0, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FADD instruction page, Opcode table (D8 /0, DC /0, D8 C0+i, DC C0+i, DE C0+i, DE C1). */
+	/* Values referenced: [SDM2] Vol.2 FADD instruction page, Opcode table (D8 /0, DC /0, D8 C0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
 	{ "fadds", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 0, -1, 0, -1 },
 	{ "faddl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 0, -1, 0, -1 },
 	{ "fadd", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xC0 }, I386_PLUS_I, 0, -1, -1 },
@@ -438,7 +442,7 @@ static const struct i386_form i386_forms[] = {
 	{ "faddp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xC0 }, I386_PLUS_I, 1, -1, -1 },
 	{ "faddp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xC1 }, I386_MODRM_NONE, -1, -1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FMUL instruction page, Opcode table (D8 /1, DC /1, D8 C8+i, DC C8+i, DE C8+i, DE C9). */
+	/* Values referenced: [SDM2] Vol.2 FMUL instruction page, Opcode table (D8 /1, DC /1, D8 C8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
 	{ "fmuls", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 1, -1, 0, -1 },
 	{ "fmull", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 1, -1, 0, -1 },
 	{ "fmul", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xC8 }, I386_PLUS_I, 0, -1, -1 },
@@ -446,37 +450,37 @@ static const struct i386_form i386_forms[] = {
 	{ "fmulp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xC8 }, I386_PLUS_I, 1, -1, -1 },
 	{ "fmulp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xC9 }, I386_MODRM_NONE, -1, -1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FSUB instruction page, Opcode table (D8 /4, DC /4, D8 E0+i, DC E8+i, DE E8+i, DE E9). */
+	/* Values referenced: [SDM2] Vol.2 FSUB instruction page, Opcode table (D8 /4, DC /4, D8 E0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
 	{ "fsubs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 4, -1, 0, -1 },
 	{ "fsubl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 4, -1, 0, -1 },
 	{ "fsub", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xE0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fsub", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fsub", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FSUBR instruction page, Opcode table (D8 /5, DC /5, D8 E8+i, DC E0+i, DE E0+i, DE E1). */
+	/* Values referenced: [SDM2] Vol.2 FSUBR instruction page, Opcode table (D8 /5, DC /5, D8 E8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
 	{ "fsubrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 5, -1, 0, -1 },
 	{ "fsubrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 5, -1, 0, -1 },
 	{ "fsubr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fsubr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fsubr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FDIV instruction page, Opcode table (D8 /6, DC /6, D8 F0+i, DC F8+i, DE F8+i, DE F9). */
+	/* Values referenced: [SDM2] Vol.2 FDIV instruction page, Opcode table (D8 /6, DC /6, D8 F0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
 	{ "fdivs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 6, -1, 0, -1 },
 	{ "fdivl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 6, -1, 0, -1 },
 	{ "fdiv", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xF0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fdiv", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fdiv", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF1 }, I386_MODRM_NONE, -1, -1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FDIVR instruction page, Opcode table (D8 /7, DC /7, D8 F8+i, DC F0+i, DE F0+i, DE F1). */
+	/* Values referenced: [SDM2] Vol.2 FDIVR instruction page, Opcode table (D8 /7, DC /7, D8 F8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
 	{ "fdivrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 7, -1, 0, -1 },
 	{ "fdivrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 7, -1, 0, -1 },
 	{ "fdivr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xF8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fdivr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fdivr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF9 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FCHS, FABS, FXCH, FLDZ, FLD1, FCOM/FCOMP/FCOMPP, FUCOM/FUCOMP/FUCOMPP, FCOMI/FCOMIP and FUCOMI/FUCOMIP pages. */
 	{ "fchs", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xE0 }, I386_MODRM_NONE, -1, -1, -1 },
@@ -2436,7 +2440,11 @@ i386_parse_address_registers(
 			status = as_lex_next(lex, &token);
 			if (status != 0)
 				return -1;
-			if (token.kind != AS_TOK_NUMBER || (token.number != 1 && token.number != 2 && token.number != 4 && token.number != 8)) {
+			if (token.kind != AS_TOK_NUMBER) {
+				zc_error(as_diag(ctx), as_location(ctx), "the scale must be 1, 2, 4 or 8");
+				return -1;
+			}
+			if (token.number != 1 && token.number != 2 && token.number != 4 && token.number != 8) {
 				zc_error(as_diag(ctx), as_location(ctx), "the scale must be 1, 2, 4 or 8");
 				return -1;
 			}
@@ -2753,8 +2761,13 @@ i386_format_operand(
 		for (entry = i386_register_names;
 		     entry->name != NULL;
 		     entry++) {
-			if (entry->reg == operand->reg && entry->size == operand->size && entry->high_byte == (operand->high_byte != 0))
-				break;
+			if (entry->reg != operand->reg)
+				continue;
+			if (entry->size != operand->size)
+				continue;
+			if (entry->high_byte != (operand->high_byte != 0))
+				continue;
+			break;
 		}
 		if (entry->name == NULL)
 			return -1;
