@@ -108,6 +108,7 @@ show_all(
 	    "net.tcp.slow_start_after_idle",
 	    "net.tcp.pacing",
 	    "net.tcp.hystart",
+	    "net.tcp.timestamps",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
@@ -391,6 +392,7 @@ tcp_switch_name(
 	    "net.tcp.slow_start_after_idle",
 	    "net.tcp.pacing",
 	    "net.tcp.hystart",
+	    "net.tcp.timestamps",
 	};
 	unsigned i;
 	int compare;

@@ -403,14 +403,37 @@ Each step builds and is checked on its own.
 
 #### 1.3.7 Timestamps and buffers
 
-- **Timestamps (RFC 7323).**  Offered in the SYN and used when both ends
-  offer them: `ts_on`, `ts_recent`, `ts_recent_age`, `ts_offset` (a random
-  per-connection offset, RFC 7323 section 7.1), with a millisecond TSval.
-  PAWS drops a segment whose TSval is older than `ts_recent` (counted as
-  `paws_drops`).  The option takes 12 bytes, so SACK carries 3 blocks.
-  Eifel detection (RFC 3522) joins the undo: an acknowledgement of a resent
-  entry whose echoed timestamp is older than the resend says the resend was
-  needless.
+- **Timestamps (RFC 7323, `net.tcp.timestamps`, on by default).**  Offered
+  in the SYN while the switch is on (a listener answers a SYN that offers
+  them) and used when both ends offer them: `ts_offered`, `ts_on`,
+  `ts_recent`, `ts_recent_ticks`, `ts_offset`.  The TSval is a millisecond
+  clock plus `ts_offset`, a keyed hash of the four-tuple (the initial
+  sequence number's key, RFC 7323 section 7.1), so a later connection of
+  the same four-tuple goes on from where the last one's TSval stood; a
+  stamp is never earlier than the connection's last (`ts_last_sent`, by
+  compare and exchange, as the segments are stamped without the socket
+  lock on more than one processor).  Once
+  on, every segment but a reset carries the option (two NOPs, kind 8): the
+  12 bytes come off `send_mss` (and off the size a Packet Too Big sets), and
+  an acknowledgement carries at most 3 SACK blocks.  PAWS drops a segment
+  whose TSval is older than `ts_recent` by more than a millisecond (Linux's
+  `TCP_PAWS_WINDOW`: a peer stamps its segments on several processors)
+  unless that is 24 days old (counted
+  as `paws_drops`; one with data or a FIN is answered by an
+  acknowledgement); a segment that starts at or before `RCV.NXT` renews
+  `ts_recent`.  RTTM: where Karn's rule leaves an acknowledgement no sample,
+  the echo gives one (whole milliseconds, at least one, as Linux's
+  `tcp_rtt_tsopt_us`) for the timeout estimator only, not for HyStart++.
+- **Eifel detection (RFC 3522).**  With timestamps on, a cut that may be
+  undone arms it (`eifel_state`): the first resend after a fast recovery's
+  cut, or the resend of a timeout F-RTO checks, keeps its TSval (read
+  before it goes) and its end.  The first acknowledgement that covers that
+  segment decides: a TSecr older than the kept TSval answers the earlier
+  sending, so the resend was needless.  Then F-RTO's timeout is spurious at
+  once (`spurious_rtos`), or the fast recovery ends with its loss marks
+  cleared; either way the cut is undone (`undo_events`), as Linux's
+  `tcp_try_undo_loss` and `tcp_try_undo_partial`.  The D-SACK undo stays for
+  peers without timestamps and for the resends after the first.
 - **Send buffer auto-tuning.**  The send buffer starts smaller and grows
   with the window (twice the congestion window, as Linux's `tcp_wmem`),
   up to its maximum; `SO_SNDBUF` turns it off.  Whether the ring and the
