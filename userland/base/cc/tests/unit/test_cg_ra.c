@@ -277,20 +277,92 @@ block_text(
 	return (const char *)text_buffer.data;
 }
 
-/* Computes the control flow and allocates, reporting any message to stderr; returns the status. */
+/* Computes the control flow and allocates with a machine description, reporting any message to stderr; returns the status. */
 static int
-allocate(
+allocate_with(
 	struct cg_func *func,
+	const struct cg_target_ops *ops,
 	int optimize)
 {
 	struct zc_diag diag;
 
 	/* The flow comes first, then the allocation. */
 	zc_diag_init(&diag, "test_cg_ra", stderr);
-	cg_func_compute_cfg(func, &cg_fake_ops);
+	cg_func_compute_cfg(func, ops);
 
 	/* Succeeded or not: the status of the allocation. */
-	return cg_allocate(func, &cg_fake_ops, optimize, &diag);
+	return cg_allocate(func, ops, optimize, &diag);
+}
+
+/* Computes the control flow and allocates for the test machine; returns the status. */
+static int
+allocate(
+	struct cg_func *func,
+	int optimize)
+{
+	int status;
+
+	/* The test machine's own description. */
+	status = allocate_with(func, &cg_fake_ops, optimize);
+
+	/* Succeeded or not: the status of the allocation. */
+	return status;
+}
+
+/*
+ * A machine description like the test machine's whose add defines its
+ * result early, before the instruction reads its operands.
+ */
+static struct cg_target_ops early_ops;
+
+/*
+ * Machine descriptions like the test machine's in one respect each: the
+ * load-immediate also writes register 1, and a call also destroys
+ * register 4.
+ */
+static struct cg_target_ops implicit_def_ops;
+static struct cg_target_ops wide_call_ops;
+
+/* Registers the wide call destroys. */
+static const cg_reg wide_clobbers[] = { 1, 2, 4, CG_REG_NONE };
+
+/* Registers the load-immediate writes besides its result. */
+static const cg_reg immediate_defs[] = { 1, CG_REG_NONE };
+
+/* Makes the load-immediate write register 1 too. */
+static void
+implicit_def_operand_info(
+	const struct cg_inst *inst,
+	struct cg_operand_info *info)
+{
+	/* Takes the test machine's answer and adds the written register. */
+	cg_fake_ops.operand_info(inst, info);
+	if (inst->opcode == FAKE_LI)
+		info->implicit_defs = immediate_defs;
+}
+
+/* Makes the call destroy register 4 too. */
+static void
+wide_call_operand_info(
+	const struct cg_inst *inst,
+	struct cg_operand_info *info)
+{
+	/* Takes the test machine's answer and widens the destroyed set. */
+	cg_fake_ops.operand_info(inst, info);
+	if (inst->opcode == FAKE_CALL)
+		info->clobbers = wide_clobbers;
+}
+
+/* Marks the result of the add as an early definition. */
+static void
+early_operand_info(
+	const struct cg_inst *inst,
+	struct cg_operand_info *info)
+{
+	/* Takes the test machine's answer and makes the add's result early. */
+	cg_fake_ops.operand_info(inst, info);
+	if (inst->opcode == FAKE_ADD)
+		info->flags[0] = CG_DEF | CG_EARLY_DEF;
 }
 
 /* Counts the spill slots of a function. */
@@ -532,6 +604,64 @@ test_ra_pressure_spill(void)
 		  "li r1, 0\n"
 		  "ret\n");
 	drop_function(&arena, &func);
+
+	/* When two active intervals end last at the same place, the one of the higher register number is spilled: here v2 and v3 are both read by the last add. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	first = append_values(&func, block, 5);
+	results[0] = cg_vreg_new(&func, 0);
+	append_out(block, first + 4);
+	append_out(block, first);
+	append_out(block, first + 1);
+	append_op3(block, FAKE_ADD, results[0], first + 2, first + 3);
+	append_out(block, results[0]);
+	append_return(block);
+	CHECK_U64(same_outputs_after_allocation(&func, 0), 1);
+	CHECK_STR(block_text(block),
+		  "li r1, 1\n"
+		  "li r2, 2\n"
+		  "li r3, 3\n"
+		  "li r5, 4\n"
+		  "st [s0], r5\n"
+		  "li r4, 5\n"
+		  "out r4\n"
+		  "out r1\n"
+		  "out r2\n"
+		  "ld r5, [s0]\n"
+		  "add r1, r3, r5\n"
+		  "out r1\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
+
+	/* A current interval that ends where the longest active one ends is itself spilled, since the active one does not outlive it. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	first = append_values(&func, block, 5);
+	results[0] = cg_vreg_new(&func, 0);
+	append_out(block, first);
+	append_out(block, first + 1);
+	append_out(block, first + 2);
+	append_op3(block, FAKE_ADD, results[0], first + 3, first + 4);
+	append_out(block, results[0]);
+	append_return(block);
+	CHECK_U64(same_outputs_after_allocation(&func, 0), 1);
+	CHECK_STR(block_text(block),
+		  "li r1, 1\n"
+		  "li r2, 2\n"
+		  "li r3, 3\n"
+		  "li r4, 4\n"
+		  "li r5, 5\n"
+		  "st [s0], r5\n"
+		  "out r1\n"
+		  "out r2\n"
+		  "out r3\n"
+		  "ld r5, [s0]\n"
+		  "add r1, r4, r5\n"
+		  "out r1\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
 }
 
 /* Checks ra call crossing. */
@@ -597,6 +727,35 @@ test_ra_call_crossing(void)
 		  "li r1, 0\n"
 		  "ret\n");
 	drop_function(&arena, &func);
+
+	/* A register a call destroys without reading it is out of reach of a value that lives across the call: with register 4 destroyed too, only register 3 is left and the second value goes to memory. */
+	wide_call_ops = cg_fake_ops;
+	wide_call_ops.operand_info = wide_call_operand_info;
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	first = append_values(&func, block, 3);
+	append_call(block);
+	append_out(block, first);
+	append_out(block, first + 1);
+	append_out(block, first + 2);
+	append_return(block);
+	CHECK_U64(allocate_with(&func, &wide_call_ops, 0), 0);
+	CHECK_U64(spill_slot_count(&func), 2);
+	CHECK_STR(block_text(block),
+		  "li r3, 1\n"
+		  "li r5, 2\n"
+		  "st [s0], r5\n"
+		  "li r5, 3\n"
+		  "st [s1], r5\n"
+		  "call $1\n"
+		  "out r3\n"
+		  "ld r5, [s0]\n"
+		  "out r5\n"
+		  "ld r5, [s1]\n"
+		  "out r5\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
 }
 
 /* Checks ra fixed conflict. */
@@ -629,6 +788,21 @@ test_ra_fixed_conflict(void)
 		  "li r1, 9\n"
 		  "add r1, r2, r1\n"
 		  "out r1\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
+
+	/* A value that is written and never read, by an instruction that writes register 1 too, may not take register 1: the two writes happen together. */
+	implicit_def_ops = cg_fake_ops;
+	implicit_def_ops.operand_info = implicit_def_operand_info;
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	value = cg_vreg_new(&func, 0);
+	append_li(block, value, 5);
+	append_return(block);
+	CHECK_U64(allocate_with(&func, &implicit_def_ops, 0), 0);
+	CHECK_STR(block_text(block),
+		  "li r2, 5\n"
 		  "li r1, 0\n"
 		  "ret\n");
 	drop_function(&arena, &func);
@@ -888,6 +1062,104 @@ test_ra_scratch_limit(void)
 		  "li r3, 2\n"
 		  "li r1, 9\n"
 		  "st [r2+r3*8], r1\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
+
+	/* An early definition counts with the registers read: three registers of one class in an add whose result is early are refused, two are not. */
+	early_ops = cg_fake_ops;
+	early_ops.operand_info = early_operand_info;
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	first = append_values(&func, block, 2);
+	third = cg_vreg_new(&func, 0);
+	append_op3(block, FAKE_ADD, third, first, first + 1);
+	append_return(block);
+	stream = tmpfile();
+	zc_diag_init(&diag, "scratch", stream);
+	status = cg_verify(&func, &early_ops, 0, &diag);
+	fclose(stream);
+	CHECK_I64(status, -1);
+	stream = tmpfile();
+	zc_diag_init(&diag, "scratch", stream);
+	status = cg_verify(&func, &cg_fake_ops, 0, &diag);
+	fclose(stream);
+	CHECK_I64(status, 0);
+	drop_function(&arena, &func);
+
+	/* An early result may not share a register with an operand that ends at the same instruction: it takes register 3, where an ordinary result would take register 1 that the operand frees. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	first = append_values(&func, block, 2);
+	third = cg_vreg_new(&func, 0);
+	append_op3(block, FAKE_ADD, third, first, first);
+	append_out(block, third);
+	append_out(block, first + 1);
+	append_return(block);
+	CHECK_U64(allocate_with(&func, &early_ops, 0), 0);
+	CHECK_STR(block_text(block),
+		  "li r1, 1\n"
+		  "li r2, 2\n"
+		  "add r3, r1, r1\n"
+		  "out r3\n"
+		  "out r2\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
+
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	first = append_values(&func, block, 2);
+	third = cg_vreg_new(&func, 0);
+	append_op3(block, FAKE_ADD, third, first, first);
+	append_out(block, third);
+	append_out(block, first + 1);
+	append_return(block);
+	CHECK_U64(allocate(&func, 0), 0);
+	CHECK_STR(block_text(block),
+		  "li r1, 1\n"
+		  "li r2, 2\n"
+		  "add r1, r1, r1\n"
+		  "out r1\n"
+		  "out r2\n"
+		  "li r1, 0\n"
+		  "ret\n");
+	drop_function(&arena, &func);
+
+	/* When the operand and the early result both live in memory, the operand is read through scratch register 5 and the result is written through register 6, which the operand's reload does not use. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	first = append_values(&func, block, 4);
+	second = cg_vreg_new(&func, 0);
+	third = cg_vreg_new(&func, 0);
+	append_li(block, second, 5);
+	append_op3(block, FAKE_ADD, third, second, second);
+	append_out(block, first);
+	append_out(block, first + 1);
+	append_out(block, first + 2);
+	append_out(block, first + 3);
+	append_out(block, third);
+	append_out(block, second);
+	append_return(block);
+	CHECK_U64(allocate_with(&func, &early_ops, 0), 0);
+	CHECK_STR(block_text(block),
+		  "li r1, 1\n"
+		  "li r2, 2\n"
+		  "li r3, 3\n"
+		  "li r4, 4\n"
+		  "li r5, 5\n"
+		  "st [s0], r5\n"
+		  "ld r5, [s0]\n"
+		  "add r6, r5, r5\n"
+		  "st [s1], r6\n"
+		  "out r1\n"
+		  "out r2\n"
+		  "out r3\n"
+		  "out r4\n"
+		  "ld r5, [s1]\n"
+		  "out r5\n"
+		  "ld r5, [s0]\n"
+		  "out r5\n"
 		  "li r1, 0\n"
 		  "ret\n");
 	drop_function(&arena, &func);
