@@ -78,6 +78,25 @@
 #define IWIFI_BSS_WMM_VERSION 1U
 
 /*
+ * The rate elements and the legacy rates the cache keeps.
+ *
+ * Supported Rates is element 1 and Extended Supported Rates element 50.  Each
+ * byte gives a rate in units of 500 kbit/s in bits 0-6 and marks a basic rate
+ * in bit 7.  The rates kept are 1, 2, 5.5 and 11 Mbit/s (2, 4, 11 and 22) and
+ * 6, 9, 12, 18, 24, 36, 48 and 54 Mbit/s (12, 18, 24, 36, 48, 72, 96 and 108),
+ * bits 0-11 of the bitmap in that order.  The membership selectors (HT PHY
+ * 127, VHT PHY 126 and the like) share the encoding and are not rates.
+ *
+ * Values referenced: IEEE Std 802.11-2020 9.4.2.3 (Supported Rates and BSS
+ * Membership Selectors element) and 9.4.2.12 (Extended Supported Rates and
+ * BSS Membership Selectors element); section numbers unverified.
+ */
+#define IWIFI_BSS_IE_SUPPORTED_RATES 1U
+#define IWIFI_BSS_IE_EXTENDED_RATES 50U
+#define IWIFI_BSS_RATE_VALUE_MASK 0x7fU
+#define IWIFI_BSS_LEGACY_RATE_COUNT 12U
+
+/*
  * What the element walk of one frame found.
  *
  * It lives on the stack of one decode; the seen flags refuse an element that
@@ -92,6 +111,15 @@ struct iwifi_bss_ie_state {
 	uint8_t ssid_seen;
 	uint8_t tim_seen;
 	uint8_t wmm_present;
+	uint16_t legacy_rates;
+};
+
+/*
+ * The rate values, in units of 500 kbit/s, of the bits of a legacy rate
+ * bitmap, bit 0 first.
+ */
+static const uint8_t iwifi_bss_legacy_rate_units[IWIFI_BSS_LEGACY_RATE_COUNT] = {
+	2U, 4U, 11U, 22U, 12U, 18U, 24U, 36U, 48U, 72U, 96U, 108U
 };
 
 static uint16_t iwifi_bss_get_le16(const uint8_t *bytes);
@@ -99,6 +127,7 @@ static int iwifi_bss_address_valid(const uint8_t address[6]);
 static int iwifi_bss_ies_decode(const uint8_t *bytes, size_t length, struct iwifi_bss_ie_state *state);
 static int iwifi_bss_channel_observe(struct iwifi_bss_ie_state *state, uint8_t channel, int ht);
 static int iwifi_bss_wmm_observe(struct iwifi_bss_ie_state *state, const uint8_t *data, size_t length);
+static void iwifi_bss_rates_observe(struct iwifi_bss_ie_state *state, const uint8_t *data, size_t length);
 static uint64_t iwifi_bss_get_le64(const uint8_t *bytes);
 static int iwifi_bss_entry_valid(const struct intel_wifi_bss_entry *entry);
 static int iwifi_bss_entry_worse(const struct intel_wifi_bss_entry *left, const struct intel_wifi_bss_entry *right);
@@ -194,6 +223,7 @@ drv_intel_wifi_bss_decode(
 	decoded.rssi_dbm = mpdu->rssi_dbm;
 	decoded.beacon_interval_tu = iwifi_bss_get_le16(frame + 32U);
 	decoded.capability = iwifi_bss_get_le16(frame + 34U);
+	decoded.legacy_rates = ies.legacy_rates;
 	decoded.channel = mpdu->channel;
 	decoded.dtim_count = ies.dtim_count;
 	decoded.dtim_period = ies.dtim_period;
@@ -461,6 +491,7 @@ drv_intel_wifi_bss_assoc_metadata(
 	decoded.beacon_arrive_time = entry->air_start_clock;
 	decoded.beacon_interval_tu = entry->beacon_interval_tu;
 	decoded.capability = entry->capability;
+	decoded.legacy_rates = entry->legacy_rates;
 	decoded.channel = entry->channel;
 	decoded.dtim_count = entry->dtim_count;
 	decoded.dtim_period = entry->dtim_period;
@@ -591,6 +622,10 @@ iwifi_bss_ies_decode(
 			state->dtim_count = data[0U];
 			state->dtim_period = data[1U];
 			state->tim_seen = 1U;
+		} else if (identifier == IWIFI_BSS_IE_SUPPORTED_RATES ||
+			   identifier == IWIFI_BSS_IE_EXTENDED_RATES) {
+			/* Adds the legacy rates the element lists. */
+			iwifi_bss_rates_observe(state, data, element_length);
 		} else if (identifier == IWIFI_BSS_IE_VENDOR) {
 			/* Records a WMM element. */
 			result = iwifi_bss_wmm_observe(state, data,
@@ -605,6 +640,31 @@ iwifi_bss_ies_decode(
 
 	/* Succeeded: every element was read. */
 	return INTEL_WIFI_BSS_OK;
+}
+
+/* Adds the legacy rates one rate element lists to the walk's bitmap. */
+static void
+iwifi_bss_rates_observe(
+	struct iwifi_bss_ie_state *state,
+	const uint8_t *data,
+	size_t length)
+{
+	size_t offset;
+	unsigned bit;
+	uint8_t value;
+
+	/* Looks up each listed value among the legacy rates. */
+	for (offset = 0U; offset < length; offset++) {
+		value = data[offset] & IWIFI_BSS_RATE_VALUE_MASK;
+
+		/* Sets the bit of a known rate; any other value is skipped. */
+		for (bit = 0U; bit < IWIFI_BSS_LEGACY_RATE_COUNT; bit++) {
+			if (iwifi_bss_legacy_rate_units[bit] == value) {
+				state->legacy_rates |= (uint16_t)(1U << bit);
+				break;
+			}
+		}
+	}
 }
 
 /* Records the channel a DS parameter set or an HT operation element names. */

@@ -663,6 +663,38 @@ drv_intel_wifi_command_after_device_reset(
 }
 
 /*
+ * Changes how many commands may be pending at once.
+ *
+ * A running transaction that first sent its commands one at a time may let
+ * more stay on the ring once the caller matches the answers itself.  Refuses
+ * a limit out of range and one below the commands already pending.
+ */
+int
+drv_intel_wifi_command_pending_limit_set(
+	struct intel_wifi_command_transaction *transaction,
+	size_t max_pending)
+{
+	int valid;
+
+	/* Refuses an unusable transaction. */
+	valid = iwifi_command_transaction_valid(transaction);
+	if (!valid)
+		return INTEL_WIFI_COMMAND_INVALID;
+
+	/* Refuses a limit out of range. */
+	if (max_pending == 0U || max_pending > INTEL_WIFI_COMMAND_MAX_PENDING)
+		return INTEL_WIFI_COMMAND_INVALID;
+
+	/* Refuses a limit that the commands on the ring already exceed. */
+	if (transaction->pending_count > max_pending)
+		return INTEL_WIFI_COMMAND_INVALID;
+
+	/* Succeeded: later submissions are counted against the new limit. */
+	transaction->max_pending = max_pending;
+	return INTEL_WIFI_COMMAND_OK;
+}
+
+/*
  * Reports how many commands are pending.
  */
 size_t

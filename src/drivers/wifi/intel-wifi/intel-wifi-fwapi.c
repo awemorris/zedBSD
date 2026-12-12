@@ -15,6 +15,8 @@
 #include "intel-wifi-init.h"
 #include "intel-wifi-key.h"
 #include "intel-wifi-protocol.h"
+#include "intel-wifi-ratefw.h"
+#include "intel-wifi-ratetable.h"
 #include "intel-wifi-rx.h"
 #include "intel-wifi-runtime.h"
 #include "intel-wifi-scan.h"
@@ -231,6 +233,8 @@ static int iwifi_fwapi_split_scan(const struct intel_wifi_protocol_command_table
 static int iwifi_fwapi_split_station(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_split_data(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_probe_check(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], const struct iwifi_fwapi_probe *probe);
+static int iwifi_fwapi_rate_control_mld(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
+static int iwifi_fwapi_rate_control_split(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
 
 /*
  * Chooses the layouts of an image from its command-version table, its
@@ -357,6 +361,11 @@ iwifi_fwapi_select_mld(
 	selected->send_dqa_enable = 0U;
 	selected->uses_paging = 0U;
 
+	/* Chooses who picks the transmit rate. */
+	result = iwifi_fwapi_rate_control_mld(table, capabilities, selected);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
 	/* Succeeded. */
 	return INTEL_WIFI_PROTOCOL_OK;
 }
@@ -465,6 +474,12 @@ iwifi_fwapi_select_split(
 	selected->uses_paging = 0U;
 	if (manifest->paging_size != 0U)
 		selected->uses_paging = 1U;
+
+	/* Chooses who picks the transmit rate. */
+	result = iwifi_fwapi_rate_control_split(table, manifest->capabilities,
+						selected);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
 
 	/* Succeeded. */
 	return INTEL_WIFI_PROTOCOL_OK;
@@ -870,5 +885,122 @@ iwifi_fwapi_probe_check(
 	}
 
 	/* The image lists the command at the versions the driver encodes. */
+	return INTEL_WIFI_PROTOCOL_OK;
+}
+
+/*
+ * Chooses the rate control of an image that speaks the MLD command set.
+ *
+ * The firmware picks the rate when the image has the rate control capability
+ * and lists the configuration command and its notification at the layouts
+ * the driver encodes; otherwise the image keeps the fixed basic rate.  Only a
+ * table that cannot be read is refused.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/mvm/mvm.h (iwl_mvm_has_tlc_offload).
+ */
+static int
+iwifi_fwapi_rate_control_mld(
+	const struct intel_wifi_protocol_command_table *table,
+	const uint32_t capabilities[5],
+	struct intel_wifi_fw_api *selected)
+{
+	struct intel_wifi_protocol_command_version config;
+	struct intel_wifi_protocol_command_version notice;
+	int offload;
+	int result;
+
+	/* Starts from no rate control. */
+	selected->rate_control = INTEL_WIFI_RATE_CONTROL_NONE;
+	selected->ratefw_config_layout = 0U;
+	selected->ratefw_notice_layout = 0U;
+	selected->ratetable_layout = 0U;
+
+	/* An image without the capability keeps the fixed rate. */
+	offload = iwifi_fwapi_bit(capabilities, 5U,
+				  INTEL_WIFI_FWAPI_CAPABILITY_RATE_CONTROL);
+	if (!offload)
+		return INTEL_WIFI_PROTOCOL_OK;
+
+	/* Looks up the configuration command. */
+	result = drv_intel_wifi_protocol_command_version_lookup(
+		table, INTEL_WIFI_RATEFW_GROUP, INTEL_WIFI_RATEFW_CONFIG_OPCODE,
+		&config);
+	if (result == INTEL_WIFI_PROTOCOL_MISSING)
+		return INTEL_WIFI_PROTOCOL_OK;
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Looks up the rate-change notification. */
+	result = drv_intel_wifi_protocol_command_version_lookup(
+		table, INTEL_WIFI_RATEFW_GROUP, INTEL_WIFI_RATEFW_NOTICE_OPCODE,
+		&notice);
+	if (result == INTEL_WIFI_PROTOCOL_MISSING)
+		return INTEL_WIFI_PROTOCOL_OK;
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Another layout of either keeps the fixed rate. */
+	if (config.command_version != INTEL_WIFI_RATEFW_CONFIG_LAYOUT)
+		return INTEL_WIFI_PROTOCOL_OK;
+	if (notice.notification_version != INTEL_WIFI_RATEFW_NOTICE_LAYOUT)
+		return INTEL_WIFI_PROTOCOL_OK;
+
+	/* Succeeded: the firmware picks the rate. */
+	selected->rate_control = INTEL_WIFI_RATE_CONTROL_FIRMWARE;
+	selected->ratefw_config_layout = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
+	selected->ratefw_notice_layout = INTEL_WIFI_RATEFW_NOTICE_LAYOUT;
+	return INTEL_WIFI_PROTOCOL_OK;
+}
+
+/*
+ * Chooses the rate control of a split image.
+ *
+ * These images leave the rate to the host, through the rate table command.
+ * The table is read under the classic group, where the 8265 image lists
+ * nothing; a command not found there takes the one layout the driver
+ * encodes.  An image that claims the rate control capability, or lists
+ * another layout, keeps the fixed basic rate.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/rs.h (the rate table command is
+ * sent in one layout whatever the table lists).
+ */
+static int
+iwifi_fwapi_rate_control_split(
+	const struct intel_wifi_protocol_command_table *table,
+	const uint32_t capabilities[5],
+	struct intel_wifi_fw_api *selected)
+{
+	uint8_t version;
+	int offload;
+	int result;
+
+	/* Starts from no rate control. */
+	selected->rate_control = INTEL_WIFI_RATE_CONTROL_NONE;
+	selected->ratefw_config_layout = 0U;
+	selected->ratefw_notice_layout = 0U;
+	selected->ratetable_layout = 0U;
+
+	/* An image whose firmware would pick the rate is not driven here. */
+	offload = iwifi_fwapi_bit(capabilities, 5U,
+				  INTEL_WIFI_FWAPI_CAPABILITY_RATE_CONTROL);
+	if (offload)
+		return INTEL_WIFI_PROTOCOL_OK;
+
+	/* Looks up the rate table command. */
+	result = iwifi_fwapi_command_version(table, INTEL_WIFI_RATETABLE_OPCODE,
+					     INTEL_WIFI_RATETABLE_LAYOUT,
+					     &version);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
+	/* Another layout keeps the fixed rate. */
+	if (version != INTEL_WIFI_RATETABLE_LAYOUT)
+		return INTEL_WIFI_PROTOCOL_OK;
+
+	/* Succeeded: the host picks the rate. */
+	selected->rate_control = INTEL_WIFI_RATE_CONTROL_HOST;
+	selected->ratetable_layout = INTEL_WIFI_RATETABLE_LAYOUT;
 	return INTEL_WIFI_PROTOCOL_OK;
 }

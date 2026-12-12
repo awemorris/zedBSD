@@ -36,6 +36,30 @@ struct intel_wifi_firmware_manifest;
  */
 #define INTEL_WIFI_FWAPI_CAPABILITY_MLD 110U
 
+/*
+ * The capability bit that says the firmware chooses the transmit rate itself
+ * once the driver has told it which rates a station may use.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/file.h (enum iwl_ucode_tlv_capa,
+ * IWL_UCODE_TLV_CAPA_TLC_OFFLOAD).
+ */
+#define INTEL_WIFI_FWAPI_CAPABILITY_RATE_CONTROL 43U
+
+/*
+ * Who chooses the transmit rate of data frames.
+ *
+ * FIRMWARE: the image takes a rate configuration per station and picks the
+ * rate itself.  HOST: the driver keeps a rate table per station up to date.
+ * NONE: the image speaks neither in a layout the driver encodes, and every
+ * frame keeps the fixed basic rate.
+ */
+enum intel_wifi_rate_control {
+	INTEL_WIFI_RATE_CONTROL_NONE = 0,
+	INTEL_WIFI_RATE_CONTROL_FIRMWARE = 1,
+	INTEL_WIFI_RATE_CONTROL_HOST = 2
+};
+
 /* The command set the firmware speaks for stations and links. */
 enum intel_wifi_station_api {
 	INTEL_WIFI_STATION_API_LEGACY = 1,
@@ -64,9 +88,12 @@ enum intel_wifi_station_api {
  * one of the values above, or zero when the image has no such command.  The
  * key and session layouts are read together with the station API: under the
  * legacy API they are the station-key and time-event commands, under the MLD
- * API the security-key and session-protection commands.  An instance is filled
- * by drv_intel_wifi_fwapi_select() and then only read; it lives as long as the
- * image it describes.
+ * API the security-key and session-protection commands.  rate_control is an
+ * enum intel_wifi_rate_control; the firmware rate configuration and its
+ * notification have layouts only under FIRMWARE, the rate table only under
+ * HOST.  An image without a usable rate control is not refused.  An instance
+ * is filled by drv_intel_wifi_fwapi_select() and then only read; it lives as
+ * long as the image it describes.
  */
 struct intel_wifi_fw_api {
 	uint8_t station_api;
@@ -90,6 +117,10 @@ struct intel_wifi_fw_api {
 	uint8_t send_time_quota;
 	uint8_t send_dqa_enable;
 	uint8_t uses_paging;
+	uint8_t rate_control;
+	uint8_t ratefw_config_layout;
+	uint8_t ratefw_notice_layout;
+	uint8_t ratetable_layout;
 	uint16_t scan_channel_slots;
 	uint32_t api_words[4];
 	uint32_t capability_words[5];
