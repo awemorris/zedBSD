@@ -1258,8 +1258,47 @@ test_rv_f128_conversions(void)
 		NULL
 	};
 
+	static const char *const constant_ir[] = {
+		"func $h global () -> void {",
+		"b0:",
+		"  v1 = sitofp.f128.i32 -5",
+		"  v2 = uitofp.f128.i8 255",
+		"  v3 = sitofp.f128.i64 0",
+		"  v4 = uitofp.f128.i32 7",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const constant_expected[] = {
+		"0: J b1",
+		"1: LI v0, $-5",
+		"1: MV %a0, v0",
+		"1: CALL $__floatsitf call, {gp=1 fp=0 stack=0}",
+		"1: SD [slot0+0].8, %a0",
+		"1: SD [slot0+8].8, %a1",
+		"1: LI v1, $255",
+		"1: MV %a0, v1",
+		"1: CALL $__floatunsitf call, {gp=1 fp=0 stack=0}",
+		"1: SD [slot1+0].8, %a0",
+		"1: SD [slot1+8].8, %a1",
+		"1: MV %a0, %zero",
+		"1: CALL $__floatditf call, {gp=1 fp=0 stack=0}",
+		"1: SD [slot2+0].8, %a0",
+		"1: SD [slot2+8].8, %a1",
+		"1: LI v2, $7",
+		"1: MV %a0, v2",
+		"1: CALL $__floatunsitf call, {gp=1 fp=0 stack=0}",
+		"1: SD [slot3+0].8, %a0",
+		"1: SD [slot3+8].8, %a1",
+		"1: RET mask=0",
+		NULL
+	};
+
 	/* The long double registers v7 to v16 are the slots 0 to 9 and have no virtual register, so the six parameters and the results v17 to v24 are v0 to v13 and the temporaries start at v14. */
 	expect_function("f128 conversions", ir, "f", expected);
+
+	/* A constant source is made in a register (zero is the zero register), and the result of the first instruction is the register v1. */
+	expect_function("f128 conversions of constants", constant_ir, "h", constant_expected);
 }
 
 /* Checks rv f128 neg sign bit: a negation copies the lower eight bytes and exclusive-ors bit 63 of the upper eight, which is bit 127 of the format, with no call. */
@@ -1375,8 +1414,75 @@ test_rv_f128_load_store_copy(void)
 		NULL
 	};
 
+	static const char *const narrow_ir[] = {
+		"func $g global (i64 v1) -> void {",
+		"b0:",
+		"  v2 = load.f128 [v1+0] align 4",
+		"  store.f128 [v1+16], v2 align 4",
+		"  v3 = load.f128 [v1+0] align 0",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const narrow_expected[] = {
+		"0: MV v0, %a0",
+		"0: J b1",
+		"1: LW v1, [v0+0].4",
+		"1: SW [slot0+0].4, v1",
+		"1: LW v1, [v0+4].4",
+		"1: SW [slot0+4].4, v1",
+		"1: LW v1, [v0+8].4",
+		"1: SW [slot0+8].4, v1",
+		"1: LW v1, [v0+12].4",
+		"1: SW [slot0+12].4, v1",
+		"1: LW v2, [slot0+0].4",
+		"1: SW [v0+16].4, v2",
+		"1: LW v2, [slot0+4].4",
+		"1: SW [v0+20].4, v2",
+		"1: LW v2, [slot0+8].4",
+		"1: SW [v0+24].4, v2",
+		"1: LW v2, [slot0+12].4",
+		"1: SW [v0+28].4, v2",
+		"1: LD v3, [v0+0].8",
+		"1: SD [slot1+0].8, v3",
+		"1: LD v3, [v0+8].8",
+		"1: SD [slot1+8].8, v3",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const edge_ir[] = {
+		"func $h global (i64 v1) -> void {",
+		"b0:",
+		"  v2 = load.f128 [v1+2032] align 8",
+		"  v3 = load.f128 [v1+2033] align 8",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const edge_expected[] = {
+		"0: MV v0, %a0",
+		"0: J b1",
+		"1: LD v1, [v0+2032].8",
+		"1: SD [slot0+0].8, v1",
+		"1: LD v1, [v0+2040].8",
+		"1: SD [slot0+8].8, v1",
+		"1: ADDI v2, v0, $2033",
+		"1: LD v3, [v2+0].8",
+		"1: SD [slot1+0].8, v3",
+		"1: LD v3, [v2+8].8",
+		"1: SD [slot1+8].8, v3",
+		"1: RET mask=0",
+		NULL
+	};
+
 	/* The parameter v2 follows the integer one, so it comes in a1 and a2. */
 	expect_function("f128 load store copy", ir, "f", expected);
+
+	/* An object that is aligned to four bytes only is accessed a word at a time; an alignment of zero is taken as eight. */
+	expect_function("f128 load store word aligned", narrow_ir, "g", narrow_expected);
+
+	/* The 16 bytes at 2032 end at the last byte a 12-bit displacement reaches (2032 + 8 + 7 = 2047), the 16 bytes at 2033 do not, so that address is made in a register first. */
+	expect_function("f128 load edge", edge_ir, "h", edge_expected);
 }
 
 /*
