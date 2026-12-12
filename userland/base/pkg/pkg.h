@@ -154,8 +154,9 @@ struct pkg_names {
 /*
  * One line of a repository's INDEX: a package the repository has.  The
  * file is the package's file name in the machine's directory, size and
- * digest are what the downloaded file must be, and abi is the ABI the
- * package is made for.
+ * digest are what the downloaded file must be, abi is the ABI the
+ * package is made for, and base_abi is the base ABI version it needs (0 when
+ * the INDEX line states none).
  */
 struct pkg_index_entry {
 	char name[PKG_NAME_MAX];
@@ -166,6 +167,7 @@ struct pkg_index_entry {
 	char file[PKG_FIELD_MAX];
 	char abi[PKG_FIELD_MAX];
 	uint64_t size;
+	unsigned base_abi;
 	uint8_t digest[32];
 };
 
