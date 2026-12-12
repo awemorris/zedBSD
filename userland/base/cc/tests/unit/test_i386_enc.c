@@ -987,8 +987,8 @@ static const struct fixup_case fixup_cases[] = {
 	{ 1, 4, 305419896, 0, "78 56 34 12" }, { 1, 4, -2147483648, 0, "00 00 00 80" },
 	{ 1, 4, 4294967296, -1, NULL }, { 1, 4, -2147483649, -1, NULL },
 	{ 2, 4, -4, 0, "FC FF FF FF" }, { 2, 4, 2147483647, 0, "FF FF FF 7F" }, { 2, 4, -2147483648, 0, "00 00 00 80" },
-	{ 2, 4, 2147483648, -1, NULL }, { 2, 4, -2147483649, -1, NULL },
-	{ 4, 4, -4, 0, "FC FF FF FF" }, { 4, 4, 2147483647, 0, "FF FF FF 7F" }, { 4, 4, 2147483648, -1, NULL },
+	{ 2, 4, 2147483648, 0, "00 00 00 80" }, { 2, 4, -2147483649, 0, "FF FF FF 7F" }, { 2, 4, 4294967296, 0, "00 00 00 00" },
+	{ 4, 4, -4, 0, "FC FF FF FF" }, { 4, 4, 2147483647, 0, "FF FF FF 7F" }, { 4, 4, 2147483648, 0, "00 00 00 80" },
 	{ 20, 2, 65535, 0, "FF FF" }, { 20, 2, -32768, 0, "00 80" }, { 20, 2, 65536, -1, NULL }, { 20, 2, -32769, -1, NULL },
 	{ 21, 2, 32767, 0, "FF 7F" }, { 21, 2, -32768, 0, "00 80" }, { 21, 2, 32768, -1, NULL }, { 21, 2, -32769, -1, NULL },
 	{ 22, 1, 255, 0, "FF" }, { 22, 1, -128, 0, "80" }, { 22, 1, 256, -1, NULL }, { 22, 1, -129, -1, NULL },
@@ -2410,6 +2410,12 @@ test_enc_apply_fixup(void)
 	check_expected_text("foo: call foo@PLT", (const unsigned char *)"\xE8\xFB\xFF\xFF\xFF", 5);
 	check_expected_text("call foo\nfoo:", (const unsigned char *)"\xE8\x00\x00\x00\x00", 5);
 	check_expected_text("jmp 2f\n1: nop\n2: jmp 1b", (const unsigned char *)"\xE9\x01\x00\x00\x00\x90\xE9\xFA\xFF\xFF\xFF", 11);
+
+	/* A 32-bit PC-relative field wraps modulo 2^32: a distance back by 2^31 or more lands where the matching distance forward does. */
+	check_expected_text("jmp .+2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
+	check_expected_text("jmp .-2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
+	check_expected_text("jmp .-2147483644", (const unsigned char *)"\xE9\xFF\xFF\xFF\x7F", 5);
+	check_expected_text("jne .-2147483643", (const unsigned char *)"\x0F\x85\xFF\xFF\xFF\x7F", 6);
 
 	/* Data fields are written through the same hook, with their ranges. */
 	check_expected_text(".long 5\n.long -1\n.short 65535\n.byte 255\n.byte -128",

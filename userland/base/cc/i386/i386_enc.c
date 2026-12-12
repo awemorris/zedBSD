@@ -1128,6 +1128,13 @@ i386_as_apply_fixup(
 		return -1;
 	}
 
+	/* A 32-bit PC-relative field is the distance modulo 2^32, read as a signed number, so a jump backward by 2^31 or more reaches the same place as one forward. */
+	if (fixup->reloc_type == ZC_R_386_PC32 || fixup->reloc_type == ZC_R_386_PLT32) {
+		value = (int64_t)((uint64_t)value & 0xFFFFFFFFU);
+		if (value >= ((int64_t)1 << 31))
+			value -= (int64_t)1 << 32;
+	}
+
 	/* Refuses a value the field cannot hold. */
 	if (value < minimum || value > maximum) {
 		zc_error(as_diag(ctx), as_location(ctx), "value %ld does not fit in %u bytes", (long)value, size);
