@@ -124,7 +124,25 @@ struct xe2_base_addresses {
 	uint64_t bindless_surface;
 	uint32_t bindless_surfaces;
 	uint32_t mocs;
+
+	/*
+	 * The binding table pool: binding table pointers are offsets from its
+	 * base once it is set (0 for none), and its size in bytes (whole 4 KiB
+	 * pages).
+	 */
+	uint64_t binding_table_pool;
+	uint32_t binding_table_pool_bytes;
 };
+
+/*
+ * 3DSTATE_BINDING_TABLE_POOL_ALLOC: four dwords, the pool's base (4 KiB
+ * aligned) with its MOCS, and its size in 4 KiB pages.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml
+ * (3DSTATE_BINDING_TABLE_POOL_ALLOC).
+ */
+#define XE2_BINDING_TABLE_POOL_DWORDS	4U
+#define XE2_BINDING_TABLE_POOL_HEADER	(0x79190000U | (XE2_BINDING_TABLE_POOL_DWORDS - 2U))
 
 /*
  * CFE_STATE: six dwords; the most threads the dispatches may have at once
@@ -370,6 +388,183 @@ xe2_pack_compute_walker(
 		post_sync[1] = 0U;
 		xe2_pack_address(&post_sync[1], dispatch->post_sync_address, 7U);
 	}
+}
+
+/*
+ * RENDER_SURFACE_STATE: sixteen dwords, 64-byte aligned in the surface
+ * heap.  The surface types, tile modes and the horizontal (bytes) and
+ * vertical (rows) alignments the executor names, the cube faces, and the
+ * L1 cache control of every surface (write back).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml
+ * (RENDER_SURFACE_STATE, STATE_SURFACE_TYPE) and gen125.xml
+ * (L1_CACHE_CONTROL).
+ */
+#define XE2_RSS_DWORDS			16U
+#define XE2_SURFTYPE_1D			0U
+#define XE2_SURFTYPE_2D			1U
+#define XE2_SURFTYPE_3D			2U
+#define XE2_SURFTYPE_CUBE		3U
+#define XE2_SURFTYPE_BUFFER		4U
+#define XE2_SURFTYPE_NULL		7U
+#define XE2_TILE_LINEAR			0U
+#define XE2_TILE_TILE4			3U
+#define XE2_HALIGN_16			0U
+#define XE2_HALIGN_32			1U
+#define XE2_HALIGN_64			2U
+#define XE2_HALIGN_128			3U
+#define XE2_VALIGN_4			1U
+#define XE2_VALIGN_8			2U
+#define XE2_CUBE_FACES_ALL		0x3fU
+#define XE2_L1_CACHE_WB			2U
+
+/*
+ * The identity shader channel select (red, green, blue, alpha), as dword 7
+ * holds it.
+ */
+#define XE2_RSS_CHANNELS_IDENTITY	((4U << 25) | (5U << 22) | (6U << 19) | (7U << 16))
+
+/*
+ * The fields of one surface state the executor sets.  width, height and
+ * pitch are the counts themselves (the packer stores them less one);
+ * depth, view_extent and mip_count are the fields' values (counts less
+ * one); qpitch is the rows from slice to slice; channels is dword 7's
+ * channel select (XE2_RSS_CHANNELS_IDENTITY for none).
+ */
+struct xe2_surface_state {
+	uint32_t type;
+	uint32_t array;
+	uint32_t format;
+	uint32_t halign;
+	uint32_t valign;
+	uint32_t tile;
+	uint32_t cube_faces;
+	uint32_t qpitch;
+	uint32_t mocs;
+	uint32_t width;
+	uint32_t height;
+	uint32_t pitch;
+	uint32_t depth;
+	uint32_t min_array_element;
+	uint32_t view_extent;
+	uint32_t mip_count;
+	uint32_t min_lod;
+	uint32_t mip_tail_start;
+	uint32_t channels;
+	uint64_t address;
+};
+
+/*
+ * SAMPLER_STATE: four dwords, 32-byte aligned groups in the dynamic heap;
+ * and SAMPLER_BORDER_COLOR_STATE, 64-byte aligned, which dword 2 points
+ * at.  The fields' encodings are the hardware's: the filters
+ * (MAPFILTER_*), the mip filter (MIPFILTER_*), the shadow function
+ * (PREFILTEROP_*), the address modes (TCM_*); the LOD bias is 13 bits of
+ * two's complement with 8 fraction bits and the LOD limits 12 bits with 8;
+ * rounding is the six address rounding enables (bits 13 to 18 of dword 3).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml
+ * (SAMPLER_STATE).
+ */
+#define XE2_SAMPLER_DWORDS		4U
+#define XE2_SAMPLER_BORDER_BYTES	64U
+#define XE2_MAPFILTER_NEAREST		0U
+#define XE2_MAPFILTER_LINEAR		1U
+#define XE2_MAPFILTER_ANISOTROPIC	2U
+#define XE2_MIPFILTER_NONE		0U
+#define XE2_MIPFILTER_NEAREST		1U
+#define XE2_MIPFILTER_LINEAR		3U
+#define XE2_CLAMP_MODE_OGL		2U
+#define XE2_SAMPLER_ROUNDING_ALL	0x3fU
+
+struct xe2_sampler_state {
+	uint32_t anisotropic_ewa;
+	uint32_t lod_bias;
+	uint32_t min_filter;
+	uint32_t mag_filter;
+	uint32_t mip_filter;
+	uint32_t lod_preclamp;
+	uint32_t cube_control;
+	uint32_t shadow;
+	uint32_t max_lod;
+	uint32_t min_lod;
+	uint32_t border_offset;
+	uint32_t tcx;
+	uint32_t tcy;
+	uint32_t tcz;
+	uint32_t nonnormalized;
+	uint32_t rounding;
+	uint32_t max_anisotropy;
+};
+
+/* Packs a RENDER_SURFACE_STATE. */
+static inline void
+xe2_pack_surface_state(
+	uint32_t words[XE2_RSS_DWORDS],
+	const struct xe2_surface_state *surface)
+{
+	uint32_t index;
+
+	/* Clears the words: the fields not set below stay zero. */
+	for (index = 0U; index < XE2_RSS_DWORDS; index++)
+		words[index] = 0U;
+
+	/* The type, the format, the layout, and the extent of the surface. */
+	words[0] = surface->cube_faces |
+	    (surface->tile << 12) |
+	    (surface->halign << 14) |
+	    (surface->valign << 16) |
+	    (surface->format << 18) |
+	    (surface->array << 28) |
+	    (surface->type << 29);
+	words[1] = (surface->qpitch / 4U) | (surface->mocs << 24);
+	words[2] = (surface->width - 1U) | ((surface->height - 1U) << 16);
+	words[3] = (surface->pitch - 1U) | (surface->depth << 21);
+	words[4] = (surface->view_extent << 7) | (surface->min_array_element << 18);
+	words[5] = surface->mip_count |
+	    (surface->min_lod << 4) |
+	    (surface->mip_tail_start << 8) |
+	    (XE2_L1_CACHE_WB << 16);
+	words[7] = surface->channels;
+	words[8] = (uint32_t)surface->address;
+	words[9] = (uint32_t)(surface->address >> 32);
+}
+
+/* Packs a SAMPLER_STATE. */
+static inline void
+xe2_pack_sampler_state(
+	uint32_t words[XE2_SAMPLER_DWORDS],
+	const struct xe2_sampler_state *sampler)
+{
+	words[0] = sampler->anisotropic_ewa |
+	    ((sampler->lod_bias & 0x1fffU) << 1) |
+	    (sampler->min_filter << 14) |
+	    (sampler->mag_filter << 17) |
+	    (sampler->mip_filter << 20) |
+	    (sampler->lod_preclamp << 27);
+	words[1] = sampler->cube_control |
+	    (sampler->shadow << 1) |
+	    (sampler->max_lod << 8) |
+	    (sampler->min_lod << 20);
+	words[2] = sampler->border_offset & ~63U;
+	words[3] = sampler->tcz |
+	    (sampler->tcy << 3) |
+	    (sampler->tcx << 6) |
+	    (sampler->nonnormalized << 10) |
+	    (sampler->rounding << 13) |
+	    (sampler->max_anisotropy << 19);
+}
+
+/* Packs a 3DSTATE_BINDING_TABLE_POOL_ALLOC of a set's binding table pool. */
+static inline void
+xe2_pack_binding_table_pool(
+	uint32_t words[XE2_BINDING_TABLE_POOL_DWORDS],
+	const struct xe2_base_addresses *bases)
+{
+	words[0] = XE2_BINDING_TABLE_POOL_HEADER;
+	words[1] = bases->mocs;
+	xe2_pack_address(&words[1], bases->binding_table_pool, 0xfffU);
+	words[3] = bases->binding_table_pool_bytes & ~0xfffU;
 }
 
 #endif
