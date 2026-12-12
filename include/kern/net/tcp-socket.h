@@ -625,6 +625,16 @@ struct tcp_socket {
 	 */
 	atomic_uint_t tsq_state;
 	/*
+	 * TCP Small Queues' bound by the device's own room: 0 until a device
+	 * reporting its completions refused a data segment of the connection
+	 * for a full queue, then half of what the devices held of the
+	 * connection at that refusal, set at tsq_ceiling_since (ticks), from
+	 * which it grows by a segment a round trip.  Guarded by the socket
+	 * lock.
+	 */
+	uint32_t tsq_ceiling;
+	uint64_t tsq_ceiling_since;
+	/*
 	 * Pure acknowledgements the device or the pool refused, which the
 	 * output retry sends again, and the receive_next of the last one
 	 * refused: while it stands they are duplicates, each of which the
