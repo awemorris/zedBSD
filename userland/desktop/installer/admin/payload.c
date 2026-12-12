@@ -92,7 +92,6 @@ static int payload_header(const uint8_t *header, char *name, uint64_t *bytes, ui
 static int payload_octal(const uint8_t *field, size_t size, uint64_t *value);
 static int payload_zero(const uint8_t *block);
 static int payload_name_valid(const char *name);
-static int payload_settings(struct release_config *config);
 static int payload_spawn(char *const argument[], int *output, pid_t *child);
 static int payload_finish(pid_t child, int stop);
 static int payload_input(int input);
@@ -815,7 +814,7 @@ payload_name_valid(
  * defaults: a file of root's that no group or other may write.  Without
  * the file the defaults hold.  Returns 0 or an errno value.
  */
-static int
+int
 payload_settings(
 	struct release_config *config)
 {
@@ -955,6 +954,32 @@ payload_input(
 
 	/* The end of the input, or a word on it. */
 	return PAYLOAD_CANCELED;
+}
+
+/*
+ * Asks the API for the releases' description for a caller that keeps it
+ * (lists it, chooses from it, or stores it): the text, which the caller
+ * frees, and its length.  Reports its failure on output as a FAIL line.
+ * The input's end (or any line on it) stops it; a negative input is none.
+ * Returns 0 or the error reported.
+ */
+int
+payload_release_text(
+	FILE *output,
+	int input,
+	const struct release_config *config,
+	char **text,
+	size_t *length)
+{
+	int error;
+
+	/* The description, as the releases' listing asks for it. */
+	error = payload_describe(output, input, config, text, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the text. */
+	return 0;
 }
 
 /*

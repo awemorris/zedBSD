@@ -279,6 +279,7 @@ unsigned remove_entry(const struct pkg_conf *conf, const char *name, const struc
 
 /* repo.c */
 int repo_load_index(const struct pkg_conf *conf, struct pkg_index *index);
+int repo_cached_index(const struct pkg_conf *conf, struct pkg_index *index);
 int repo_fetch_package(const struct pkg_conf *conf, const struct pkg_index_entry *entry, char *path, size_t capacity);
 void repo_cache_forget(const struct pkg_conf *conf, const char *file);
 void repo_cache_forget_version(const struct pkg_conf *conf, const char *name, const char *version);
@@ -289,7 +290,6 @@ int update_package(const struct pkg_conf *conf, const char *name);
 int upgrade_all(const struct pkg_conf *conf);
 
 /* query.c */
-int query_list(const struct pkg_conf *conf);
 int query_info(const struct pkg_conf *conf, const char *name, int files);
 int query_search(const struct pkg_conf *conf, const char *term);
 int query_which(const struct pkg_conf *conf, const char *path);
