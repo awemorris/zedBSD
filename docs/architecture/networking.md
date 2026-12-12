@@ -130,14 +130,24 @@ own tables.  A firmware file would need its licence accepted by the user.
 Both drivers share the same contract with the stack:
 
 - Frames are received and sent back to the free side in the network worker's
-  poll, which the controller's interrupt (frames received or sent) or the
-  driver's link thread (every 20 ms) schedules.  The packets of sent frames go
-  back to the stack through `net_device_tx_done` (`NET_DEVICE_CAP_TX_DONE`),
-  from the poll, from a transmit that reclaims, and at close and reset, so
-  TCP Small Queues (section 1.3.9) bounds what a connection keeps on the ring.
-  The sent-frame interrupt (TxOK on the Realtek controllers, as Linux's
-  `r8169` unmasks it) was added for that; before, sent frames did not
-  interrupt and waited for the next received one.
+  poll, which the controller's interrupt or the driver's link thread (every
+  20 ms) schedules.  `rtl8125.c` interrupts for frames received only, so its
+  sent frames wait for the next received one or the link thread.
+- `rtl8168.c` (not yet `rtl8125.c`) also interrupts for frames sent (TxOK,
+  as Linux's `r8169` unmasks it) and gives the packets of sent frames back to
+  the stack through `net_device_tx_done` (`NET_DEVICE_CAP_TX_DONE`): from
+  the poll, from a transmit that reclaims, and at close and reset, so TCP
+  Small Queues (section 1.3.9) bounds what a connection keeps on its ring.
+  A frame waits on that ring only while there is a link: transmit refuses
+  frames without one (`ENETDOWN`), and when the link goes down the link
+  thread reclaims what the controller finished and, if frames are still on
+  the ring, restarts the controller, which gives their packets back, as
+  Linux's `e1000e` resets at link down with transmit work left (its
+  watchdog's `FLAG_RESTART_NOW`).  Otherwise a connection whose bytes they
+  hold would stay throttled even on another interface.  `intel-gbe` does the
+  same (section 1.2.1), and `usb-rtl815x` drops its queue of waiting frames
+  at link down and takes none without a link, as Linux's `r8152` does
+  (`rtl_drop_queued_tx` at carrier off).
 - A frame the transmit ring has no room for is refused with `ENOBUFS`.  The
   stack counts it as a queue drop (`tx_dropped`, not `tx_errors`), and TCP
   keeps the refused segment and the ones behind it and sends them again on the
@@ -221,12 +231,10 @@ host test runs.
 
 It shares the stack contract above (poll-driven, `ENOBUFS` on a full ring,
 `NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`, received checksums marked,
-`NET_DEVICE_CAP_TX_DONE` with the transmit descriptor write-back interrupt,
-ICR.TXDW, unmasked as Linux's `e1000e` does in `IMS_ENABLE_MASK`).  When the
-link goes down, frames left on the transmit ring stay there until the
-interface is closed or reset (Linux's `e1000e` resets the controller to flush
-them); a connection whose bytes they hold stays throttled by TCP Small Queues
-until then, even on another interface.
+and, as `rtl8168.c`, `NET_DEVICE_CAP_TX_DONE` with the frames left on the
+ring at link down given back by a restart; its sent-frame interrupt is the
+transmit descriptor write-back, ICR.TXDW, unmasked as Linux's `e1000e` does
+in `IMS_ENABLE_MASK`).
 
 ### 1.3 TCP
 
@@ -740,7 +748,7 @@ Each step is checked on its own. The last part of this section lists what each s
 - Holding and waking. Holding sets `TCP_TSQ_THROTTLED` in the same compare-and-exchange that read the count, and the output retry on the worker's next pass, with `TCP_SEND_RETRY_MS` (10 ms) as the latest should no completion come. The completion (`tcp_tsq_done`, in the driver's context) subtracts its bytes and clears the flag in one compare-and-exchange on the same word, then wakes the network worker if the flag was set. Count and flag share one word so neither side can miss the other's change.
 - Lifetime, as Linux's `sk_wmem_alloc`. The completion touches the connection only in that one atomic step. `tcp_close` frees the connection at once when no byte is in a device; otherwise it sets `TCP_TSQ_DEAD`, puts the connection on a list, and the network worker frees it on the first pass after the last byte came back (`tcp_tsq_reap`; the completion that takes the count to 0 under `TCP_TSQ_DEAD` wakes it). Everything else the connection held is released at close as before.
 - No counter or sysctl is added; the effect shows as `send_refused` and the device's `tx_dropped` staying near 0.
-- Limit: a packet a device never gives back (a ring left full when the link goes down, see `intel-gbe` in section 1.2.1) keeps its bytes counted until that device is closed or reset.
+- A packet a device holds when its link goes down would keep its bytes counted, and its connection throttled even on another interface, until that device gave it back. So the drivers that report completions give such packets back at link down: `intel-gbe` and `rtl8168` restart the controller when frames are left on the ring, and `usb-rtl815x` drops the frames waiting for a transfer (section 1.2).
 
 **GRO (software, TCP over IPv4; built); no LRO.**
 - Where. The network worker takes frames one at a time from one input queue shared by all devices. When IPv4 input (`ipv4.c`, `ipv4_gro`) has found a TCP segment valid and for this host, it looks at the frames queued behind it and takes the ones that follow it (`net_input_take_following` in `core.c`, `ethernet_input_take_following` in `ethernet.c`). It merges only frames already in the queue, so it adds no latency. Each frame taken still goes to the packet sockets on its own, as `ethernet_input` would give it, before IP looks at it.

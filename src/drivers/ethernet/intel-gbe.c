@@ -31,12 +31,14 @@
  * resets the controller again, sets the MAC and the PHY up, hands the
  * rings to the controller and turns bus mastering on; closing reverses it.
  *
- * Frames are received and sent in the network worker's poll, which a
- * receive interrupt or the link thread wakes; sent frames do not interrupt.
- * The link thread, which lives as long as the system, reads the MAC's link
- * status twice a second and the PHY when the link changes, follows the link
- * with the carrier, sets what the I219 needs for the link's speed, and
- * restarts a controller whose transmit ring has stopped moving.
+ * Frames are received and sent in the network worker's poll, which an
+ * interrupt (frames received, transmit descriptors written back) or the
+ * link thread wakes; the packets of sent frames go back to the stack
+ * (net_device_tx_done).  The link thread, which lives as long as the
+ * system, reads the MAC's link status twice a second and the PHY when the
+ * link changes, follows the link with the carrier, sets what the I219
+ * needs for the link's speed, and restarts a controller whose transmit
+ * ring has stopped moving or still holds frames when the link went down.
  */
 
 #include <drivers/ethernet/intel-gbe.h>
@@ -940,7 +942,8 @@ static void check_link(struct intel_gbe_device *device);
 static int read_link(struct intel_gbe_device *device, int *link, uint16_t *partner);
 static void tune_pch_link(struct intel_gbe_device *device, uint32_t mbps, int full_duplex);
 static int check_transmit_stall(struct intel_gbe_device *device);
-static void restart_interface(struct intel_gbe_device *device);
+static void restart_interface(struct intel_gbe_device *device, const char *reason);
+static int transmit_held_without_link(struct intel_gbe_device *device);
 
 /*
  * Registers the driver for the Intel gigabit Ethernet controllers.
@@ -3951,6 +3954,7 @@ link_worker(
 	uint64_t deadline;
 	unsigned opened;
 	int stalled;
+	int held;
 
 	/* Checks the link at once, then on its interval. */
 	device = argument;
@@ -3962,10 +3966,19 @@ link_worker(
 			/* Announces a change of the link. */
 			check_link(device);
 
+			/*
+			 * Frames left on the transmit ring of a link that went
+			 * down are sent by no one: the controller restarts and
+			 * gives their packets back to the stack.
+			 */
+			held = transmit_held_without_link(device);
+			if (held)
+				restart_interface(device, "link down with frames on the transmit ring");
+
 			/* Judges whether the transmit ring has stopped, and restarts the controller when it has. */
 			stalled = check_transmit_stall(device);
 			if (stalled)
-				restart_interface(device);
+				restart_interface(device, "transmit ring stalled");
 
 			/* Schedules the next look at the link. */
 			next_link = now + kern_ms_to_ticks(INTEL_GBE_LINK_MS);
@@ -4342,12 +4355,58 @@ check_transmit_stall(
 }
 
 /*
- * Stops and starts the interface again, for a transmit ring that stopped.
- * An interface that was closed meanwhile stays closed.
+ * Reports whether the transmit ring of an open interface whose link is
+ * down still holds frames, after giving back the packets of those the
+ * controller finished: no link will send the rest, so the caller restarts
+ * the controller, which gives theirs back (free_held_packets), so that no
+ * connection stays throttled by what they hold (TCP Small Queues).
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
+ * (e1000_watchdog_task: with the carrier off and descriptors still in use
+ * on the transmit ring, FLAG_RESTART_NOW schedules the reset task, whose
+ * e1000e_reinit_locked brings the interface down, which cleans the
+ * transmit ring, and up again).
+ */
+static int
+transmit_held_without_link(
+	struct intel_gbe_device *device)
+{
+	struct packet_buf *done;
+	unsigned long irq;
+	unsigned errors;
+	int held;
+
+	/* Reclaims what the controller finished, and looks at what is left, under the lock. */
+	errors = 0U;
+	held = 0;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (device->opened && !device->carrier) {
+		errors = reclaim_tx(device);
+		if (device->tx_consumer != device->tx_producer)
+			held = 1;
+	}
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Gives the finished ones back and counts their failures, outside the lock. */
+	free_tx_done(device->net, done);
+	report_tx_errors(device->net, errors);
+
+	/* Reports whether frames are left. */
+	return held;
+}
+
+/*
+ * Stops and starts the interface again, for a transmit ring that stopped
+ * or that a link gone down left frames on; reason says which.  An
+ * interface that was closed meanwhile stays closed.
  */
 static void
 restart_interface(
-	struct intel_gbe_device *device)
+	struct intel_gbe_device *device,
+	const char *reason)
 {
 	unsigned long irq;
 	unsigned opened;
@@ -4369,8 +4428,8 @@ restart_interface(
 		return;
 	}
 
-	/* Tells that the transmit ring stopped. */
-	kern_logf("intel-gbe: %s transmit ring stalled, restarting\n", device->name);
+	/* Tells why. */
+	kern_logf("intel-gbe: %s %s, restarting\n", device->name, reason);
 
 	/* Stops the controller; a failure is logged where it happens and the interface stays closed. */
 	error = stop_interface(device);

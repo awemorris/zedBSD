@@ -544,8 +544,9 @@ struct rtl_adapter {
 	 * The worker thread, which takes the link interrupts and reads the
 	 * link with control transfers.  Under the lock: the work asked of it
 	 * (RTL_WORK_*) and worker_stopping, which ends it at detach.
-	 * link_up is the link the interrupt last told, which the worker
-	 * compares with each interrupt.
+	 * link_up is the link the worker last read, which it compares with
+	 * each interrupt; the worker writes it under the lock, and transmit
+	 * takes no frame while it is 0.
 	 */
 	struct thread *worker;
 	unsigned work;
@@ -2921,14 +2922,31 @@ rtl_link_update(
 		return;
 	mbps = drv_usb_rtl815x_link_mbps((uint16_t)status);
 	carrier = (status & DRV_USB_RTL815X_PHY_STATUS_LINK) != 0;
-	adapter->link_up = (unsigned)carrier;
 
-	/* Whether the interface is open: a closed one keeps its MAC quiet. */
+	/*
+	 * The link, which transmit reads under the lock (it takes no frame
+	 * without one), and whether the interface is open: a closed one
+	 * keeps its MAC quiet.
+	 */
 	irq = spin_lock_irqsave(&adapter->lock);
 
+	adapter->link_up = (unsigned)carrier;
 	opened = adapter->opened;
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/*
+	 * Without a link, the frames waiting for a transmit transfer would
+	 * wait for it: they are given back to the stack now, so that no
+	 * connection stays throttled by what they hold (TCP Small Queues).
+	 *
+	 * Procedure referenced: Linux v7.2 drivers/net/usb/r8152.c
+	 * (set_carrier: at carrier off, rtl_ops.disable, whose rtl_disable
+	 * drops the queued frames, rtl_drop_queued_tx; the stopped queue
+	 * takes no more).
+	 */
+	if (!carrier)
+		rtl_tx_queue_free(adapter);
 
 	/*
 	 * A link that came to an open interface: transmit and receive on,
@@ -4030,11 +4048,11 @@ rtl_transmit(
 	/* Tells a pure acknowledgement, outside the lock. */
 	ack = rtl_tx_is_pure_ack(packet);
 
-	/* Refuses a frame for an adapter that is not up. */
+	/* Refuses a frame for an adapter that is not up or has no link. */
 	irq = spin_lock_irqsave(&adapter->lock);
 
 	if (!adapter->ready || !adapter->opened || adapter->closing ||
-	    adapter->quarantined) {
+	    adapter->quarantined || !adapter->link_up) {
 		spin_unlock_irqrestore(&adapter->lock, irq);
 		packet_buf_free(packet);
 		return ENETDOWN;
