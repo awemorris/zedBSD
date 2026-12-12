@@ -452,11 +452,14 @@ const char *zc_intern_text(struct zc_intern *intern, const char *text, size_t le
 int zc_file_read(const char *path, struct zc_buf *contents);
 
 /*
- * Writes size bytes to path atomically with the given mode.
+ * Writes size bytes to path with the given mode.
  *
- * The bytes go to "<path>.tmp<pid>", which is renamed over path; path "-"
- * writes the standard output.  Returns 0, or an errno value after removing
- * the temporary file.
+ * A regular file, or a path that does not exist yet, is written atomically:
+ * the bytes go to "<path>.tmp<pid>", which is renamed over path.  A path
+ * that exists and is not a regular file (a device such as /dev/null, a pipe,
+ * a terminal) is written in place, with no temporary file and no mode
+ * change.  Path "-" writes the standard output.  Returns 0, or an errno
+ * value after removing the temporary file, if one was made.
  */
 int zc_file_write(const char *path, const void *data, size_t size, unsigned mode);
 
