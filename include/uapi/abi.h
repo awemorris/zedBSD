@@ -27,6 +27,6 @@
 #ifndef KERN_UAPI_ABI_H
 #define KERN_UAPI_ABI_H
 
-#define KERN_ABI_VERSION 2
+#define KERN_ABI_VERSION 3
 
 #endif

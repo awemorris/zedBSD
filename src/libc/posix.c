@@ -8840,11 +8840,11 @@ path_limit(
 		/* Returns the computed result. */
 		return 32767;
 	case _PC_MAX_CANON:
-		/* Returns the computed result. */
-		return 255;
+		/* The longest canonical line a terminal takes, as <limits.h> says. */
+		return MAX_CANON;
 	case _PC_MAX_INPUT:
-		/* Returns the computed result. */
-		return 255;
+		/* The bytes a terminal's input queue holds, as <limits.h> says. */
+		return MAX_INPUT;
 	case _PC_NAME_MAX:
 		/* Returns the computed result. */
 		return NAME_MAX;
