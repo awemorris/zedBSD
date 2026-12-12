@@ -120,6 +120,8 @@ atomic.
 [`<uapi/gpt-type.h>`](../../include/uapi/gpt-type.h)): a partition made for
 zedBSD that is not yet a root or swap. The installer creates partitions with
 this type and changes it when it uses one.
+The UFS and swap types are listed in
+[UFS and swap partitions](ufs-and-swap-partitions.md).
 
 ## 3. Machine-readable output
 

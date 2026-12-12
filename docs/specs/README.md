@@ -25,6 +25,9 @@ rules around it ([rules](../style.md)).
 - [Block administration and storage formats](block-and-storage.md):
   exclusive block administration, machine-readable command output, image
   formatters and atomic publication.
+- [UFS and swap partitions](ufs-and-swap-partitions.md): what they hold, how
+  the system finds them, their GPT partition type GUIDs, making them and
+  keeping Windows from claiming them on a shared disk.
 
 ## GPU
 
