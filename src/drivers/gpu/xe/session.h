@@ -12,7 +12,9 @@
  * Each open of the node is a session with its own GPU address space (a
  * per-process page table with an address space ID of its own) and, once
  * it first runs work, a context on the render engine and one on the copy
- * engine, registered with the primary GT's GuC.  A session's memory (its
+ * engine, registered with the primary GT's GuC, and once it first decodes
+ * video a context on the media GT's first video decoder, registered with
+ * that GT's GuC in the same address space.  A session's memory (its
  * storage resources and blobs) is physically contiguous system memory,
  * mapped into the session's address space and, for blobs, into the
  * program.  A blob may be shared with another open of the node, which
@@ -67,10 +69,14 @@
 #define XE_SESSION_HIGH_END		0x0000800000000000ULL
 #define XE_SESSION_OBJECT_ALIGN		0x0000000000010000ULL
 
-/* The engines a session runs work on: the render engine and the copy engine. */
+/*
+ * The engines a session runs work on: the render engine and the copy
+ * engine of the primary GT, and the first video decoder of the media GT.
+ */
 #define XE_SESSION_RENDER		0U
 #define XE_SESSION_COPY			1U
-#define XE_SESSION_ENGINES		2U
+#define XE_SESSION_VIDEO		2U
+#define XE_SESSION_ENGINES		3U
 
 /*
  * Submission timelines.  Zero is the default; the capset declares the
@@ -213,6 +219,13 @@ struct xe_session {
 
 	/* The contexts work runs in, NULL until first needed. */
 	struct xe_context *contexts[XE_SESSION_ENGINES];
+
+	/*
+	 * Nonzero once a video context was made: the media GT may then hold
+	 * translations of the address space, so every later unmap drops them
+	 * there too, also after the context is gone (the ID is given again).
+	 */
+	unsigned media_translations;
 
 	/* The supervised job reservations. */
 	struct spinlock reservation_lock;

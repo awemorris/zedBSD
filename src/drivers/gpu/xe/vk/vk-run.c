@@ -9,8 +9,8 @@
  * Running the executor's batches (see vk-batch.h).
  *
  * The executor is synchronous: a batch is a job of the session's render
- * context, submitted and waited for before the stream's next command is
- * decoded.  Every job of a context runs in submission order, so the
+ * context (a video decode's, of its video context), submitted and waited
+ * for before the stream's next command is decoded.  Every job of a context runs in submission order, so the
  * markers and supervised jobs the session submits later come after it.
  */
 
@@ -36,6 +36,19 @@ drv_xe_gfx_batch_run(
 	struct xe_vk_session *session,
 	uint64_t batch_address)
 {
+	/* The executor's 3D, compute and copy work runs on the render engine. */
+	return drv_xe_gfx_batch_run_on(session, XE_SESSION_RENDER, batch_address);
+}
+
+/*
+ * Runs a finished batch on one of the session's contexts and waits for it.
+ */
+int
+drv_xe_gfx_batch_run_on(
+	struct xe_vk_session *session,
+	unsigned which,
+	uint64_t batch_address)
+{
 	struct xe_session *gpu;
 	struct xe_context *context;
 	uint32_t seqno;
@@ -50,8 +63,8 @@ drv_xe_gfx_batch_run(
 	if (gpu->device->recovery.failed != 0U)
 		return ENODEV;
 
-	/* The render context, made at the session's first job. */
-	error = drv_xe_session_context(gpu, XE_SESSION_RENDER, &context);
+	/* The context, made at the session's first job on its engine. */
+	error = drv_xe_session_context(gpu, which, &context);
 	if (error != 0)
 		return error;
 

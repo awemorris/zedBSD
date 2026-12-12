@@ -255,6 +255,16 @@ drv_xe_user_object_destroy(
 		error = drv_xe_tlb_invalidate_range(gt, session->address_space, object->gpu_address, object->bytes);
 		if (error != 0 && error != ENODEV)
 			object->retained = 1U;
+
+		/* The media GT may hold translations of the address space once the session had a video context. */
+		if (session->media_translations != 0U) {
+			error = drv_xe_tlb_invalidate_range(&session->device->gts[XE_GT_MEDIA],
+							    session->address_space,
+							    object->gpu_address,
+							    object->bytes);
+			if (error != 0 && error != ENODEV)
+				object->retained = 1U;
+		}
 	}
 
 	/*

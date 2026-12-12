@@ -49,8 +49,8 @@ drv_xe_session_bind_ops(
 
 /*
  * Reports a session's context on one of its engines, making it the first
- * time: on the primary GT's first engine of the class, in the session's
- * address space.
+ * time: on the primary GT's render or first copy engine, or the media GT's
+ * first video decoder, in the session's address space.
  */
 int
 drv_xe_session_context(
@@ -82,12 +82,20 @@ drv_xe_session_context(
 		return session->stop_error != 0 ? session->stop_error : EIO;
 	}
 
-	/* The engine: the render engine, or the first copy engine. */
+	/* The engine: the render engine, the first copy engine, or the media GT's first video decoder. */
 	hw_class = XE_HW_CLASS_RENDER;
+	gt = &session->device->gts[XE_GT_PRIMARY];
 	if (which == XE_SESSION_COPY)
 		hw_class = XE_HW_CLASS_COPY;
+	if (which == XE_SESSION_VIDEO) {
+		hw_class = XE_HW_CLASS_VIDEO;
+		gt = &session->device->gts[XE_GT_MEDIA];
+		if (gt->present == 0U) {
+			mutex_unlock(&session->lock);
+			return ENODEV;
+		}
+	}
 
-	gt = &session->device->gts[XE_GT_PRIMARY];
 	engine = drv_xe_engine_find(gt, hw_class, 0U);
 	if (engine == NULL) {
 		mutex_unlock(&session->lock);
@@ -105,6 +113,8 @@ drv_xe_session_context(
 	}
 
 	*result = session->contexts[which];
+	if (which == XE_SESSION_VIDEO)
+		session->media_translations = 1U;
 
 	mutex_unlock(&session->lock);
 

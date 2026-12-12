@@ -54,4 +54,11 @@ void drv_xe_batch_end(struct xe_gfx_batch *batch);
 struct xe_vk_session;
 int drv_xe_gfx_batch_run(struct xe_vk_session *session, uint64_t batch_address);
 
+/*
+ * Runs a finished batch the same way on one of the session's contexts
+ * (XE_SESSION_RENDER, XE_SESSION_COPY or XE_SESSION_VIDEO, session.h),
+ * made at its first job (vk-run.c).
+ */
+int drv_xe_gfx_batch_run_on(struct xe_vk_session *session, unsigned which, uint64_t batch_address);
+
 #endif
