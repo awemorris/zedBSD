@@ -2415,6 +2415,9 @@ declare(
 			symbol->entity = entity;
 			if (status != 0)
 				return symbol;
+
+			/* The attributes of this declaration belong to the entity the whole unit shares, which is what the module's symbol is made from. */
+			fe_builtin_apply_symbol_attrs(ctx, entity, &symbol->attrs);
 		}
 	}
 
@@ -3168,7 +3171,11 @@ check_flexible_member(
 {
 	unsigned index;
 	unsigned other;
+	int from_system;
 	int failed;
+
+	/* A struct closed in a system header may use the extension without a diagnostic. */
+	from_system = in_system_header(ctx);
 
 	/* Counts the members that make the struct usable besides a flexible one. */
 	other = 0;
@@ -3199,7 +3206,7 @@ check_flexible_member(
 			zc_error(ctx->diag, &members[index].loc, "flexible array member '%s' in a struct with no named members", members[index].name);
 			failed = 1;
 		} else {
-			fe_extension(ctx, &members[index].loc, 0, FE_EXT_FLEXIBLE_MEMBER, "a flexible array member");
+			fe_extension(ctx, &members[index].loc, from_system, FE_EXT_FLEXIBLE_MEMBER, "a flexible array member");
 		}
 	}
 

@@ -69,6 +69,21 @@ static const char *type_text(const struct fe_type *type);
 static void count_hook(void *argument, const struct fe_expr *expr);
 
 /*
+ * The names of the functions after which a program continues twice: the
+ * setjmp family of the C library, the entry points its setjmp macros call and
+ * vfork.  A function that calls one keeps all its locals in memory.
+ */
+static const char *const returns_twice_names[] = {
+	"setjmp", "_setjmp", "sigsetjmp", "__zed_setjmp",
+	"__zed_setjmp_v2", "__zed_sigsetjmp_v2", "vfork"
+};
+
+/*
+ * The targets the <setjmp.h> calls are read on.
+ */
+static const char *const setjmp_targets[] = { "x86_64", "arm64", "riscv64" };
+
+/*
  * The types of the constants.
  */
 static const struct typing_case constant_cases[] = {
@@ -1097,6 +1112,8 @@ test_sema_calls(void)
 	struct fe_test_unit unit;
 	const struct fe_expr *root;
 	const struct fe_symbol *symbol;
+	struct zc_buf source;
+	size_t index;
 	int status;
 
 	/* The type of every call and the mistakes that are reported. */
@@ -1174,6 +1191,47 @@ test_sema_calls(void)
 		CHECK_U64(symbol->function->calls_returns_twice, 0);
 
 	fe_test_close(&unit);
+
+	/* Every name of the setjmp family the library and its headers use is one that returns twice, the versioned entry points included. */
+	for (index = 0; index < sizeof(returns_twice_names) / sizeof(returns_twice_names[0]); index++) {
+		zc_buf_init(&source);
+		zc_buf_printf(&source, "int %s(int *);\nint g(void) { %s(0); return 0; }\n", returns_twice_names[index], returns_twice_names[index]);
+		zc_buf_putc(&source, 0);
+		status = open_source(&unit, "x86_64", (const char *)source.data, FE_TEST_NO_CODEGEN);
+		zc_buf_free(&source);
+		CHECK_I64(status, 0);
+		CHECK_U64(unit.diag.error_count, 0);
+		symbol = fe_scope_lookup(&unit.ctx, "g");
+		CHECK(symbol != NULL && symbol->function != NULL);
+		if (symbol != NULL && symbol->function != NULL)
+			CHECK_U64(symbol->function->calls_returns_twice, 1);
+
+		fe_test_close(&unit);
+	}
+
+	/* The calls of <setjmp.h> as the compiler reads them (it does not define __GNUC__, so the macros name the versioned entry points) mark the function on every target. */
+	for (index = 0; index < 3; index++) {
+		status = open_source(&unit, setjmp_targets[index], "#include <setjmp.h>\njmp_buf b;\nsigjmp_buf sb;\nint g(void) { return setjmp(b); }\nint h(void) { return sigsetjmp(sb, 1); }\nint k(void) { return 0; }\n", FE_TEST_NO_CODEGEN);
+		CHECK_I64(status, 0);
+		CHECK_U64(unit.diag.error_count, 0);
+		CHECK_U64(unit.diag.warning_count, 0);
+		symbol = fe_scope_lookup(&unit.ctx, "g");
+		CHECK(symbol != NULL && symbol->function != NULL);
+		if (symbol != NULL && symbol->function != NULL)
+			CHECK_U64(symbol->function->calls_returns_twice, 1);
+
+		symbol = fe_scope_lookup(&unit.ctx, "h");
+		CHECK(symbol != NULL && symbol->function != NULL);
+		if (symbol != NULL && symbol->function != NULL)
+			CHECK_U64(symbol->function->calls_returns_twice, 1);
+
+		symbol = fe_scope_lookup(&unit.ctx, "k");
+		CHECK(symbol != NULL && symbol->function != NULL);
+		if (symbol != NULL && symbol->function != NULL)
+			CHECK_U64(symbol->function->calls_returns_twice, 0);
+
+		fe_test_close(&unit);
+	}
 }
 
 /* Checks conditional expressions: the common type and the pointer rules. */
