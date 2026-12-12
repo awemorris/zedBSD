@@ -294,7 +294,10 @@ wlan_wpa2_auth_response_parse(
  *
  * The capability must announce an ESS with privacy, the rates are split
  * into the supported and extended rate elements, and the RSN element
- * closes the frame.
+ * follows them.  elements, when elements_length is not zero, are complete
+ * elements the station adds after the RSN element (its high-throughput
+ * capabilities and WMM Information, in the frame body's order); with none
+ * the RSN element closes the frame.
  */
 int
 wlan_wpa2_assoc_request_build(
@@ -309,6 +312,8 @@ wlan_wpa2_assoc_request_build(
 	size_t ssid_length,
 	const uint8_t *rates,
 	size_t rate_count,
+	const uint8_t *elements,
+	size_t elements_length,
 	size_t *result_length)
 {
 	size_t length;
@@ -330,6 +335,12 @@ wlan_wpa2_assoc_request_build(
 	    (capability & IEEE80211_CAPABILITY_IBSS) != 0U)
 		return EINVAL;
 
+	/* Rejects added elements that are missing or larger than any frame. */
+	if (elements_length != 0U && elements == NULL)
+		return EINVAL;
+	if (elements_length > WLAN_WPA2_ASSOC_ELEMENTS_MAX)
+		return EINVAL;
+
 	/* Sizes the frame: at most eight rates fit the supported rates element. */
 	if (rate_count < 8U)
 		first_rates = rate_count;
@@ -339,6 +350,7 @@ wlan_wpa2_assoc_request_build(
 	    2U + first_rates + WLAN_WPA2_RSN_IE_LENGTH;
 	if (rate_count > first_rates)
 		length += 2U + rate_count - first_rates;
+	length += elements_length;
 	if (capacity < length)
 		return ENOSPC;
 
@@ -375,6 +387,13 @@ wlan_wpa2_assoc_request_build(
 	if (error != 0)
 		return error;
 	length += rsn_length;
+
+	/* Appends the station's added elements after the RSN element. */
+	if (elements_length != 0U) {
+		kern_memcpy(output + length, elements, elements_length);
+		length += elements_length;
+	}
+
 	*result_length = length;
 
 	/* Reports the built frame. */

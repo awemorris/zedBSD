@@ -105,8 +105,11 @@ struct wlan_reorder_output {
 /*
  * The reorder buffer of one TID.
  *
- * head is the next sequence number to deliver; slot[n] holds the frame of
- * sequence number head + n (modulo the window) when held[n] is set.
+ * head is the next sequence number to deliver; the frame of sequence
+ * number n is held in slot[n % WLAN_REORDER_WINDOW_MAX] when that held[] is
+ * set.  The slot does not depend on the window: 64 divides 4096, so any 64
+ * consecutive sequence numbers fall in different slots even across the
+ * wrap, which a window that does not divide 4096 would not give.
  * held_count counts the held slots.  head_wait_ms is when the oldest gap
  * began to hold frames back (host way) or when the last release came
  * (firmware way).  An instance belongs to a station's TID; it is open

@@ -329,6 +329,29 @@ as their bring-up is not finished.
   throughput is low on both adapters.  The 6 GHz band is not used.  On the
   8265 a scan can miss a 2.4 GHz network that other systems see: the
   firmware does not pass its beacons up, and the cause is not known.
+- **High-throughput paths of the WLAN layer.**  The common WLAN layer can
+  agree HT, VHT and HE links, send QoS data, run block-ack sessions and
+  reorder aggregates, but only for a SoftMAC driver that opts in: the
+  driver describes its radio with `wlan_station_capabilities_set()` while
+  the station is down (`include/kern/net/wlan-link.h`) and provides the
+  matching optional methods of `struct wlan_radio_ops`.  The station then
+  adds the HT, VHT, HE Capabilities and WMM Information elements to its
+  association request, agrees the link from the association response
+  (`wlan-ht`) and hands it to the driver before `association_set`, numbers
+  the QoS data of each TID itself, keeps one replay counter per TID, runs
+  the ADDBA and DELBA exchanges (`wlan-ba`) with the driver's requests and
+  reports in between, reorders what arrives inside a session with its own
+  timer or the firmware's next sequence number (`wlan-reorder`; the replay
+  check is made when a frame is released), and with
+  `WLAN_RADIO_CAP_TX_DONE` holds each data packet until the driver reports
+  it sent.  That state belongs to one connection generation and is
+  discarded when it ends.  A driver that registers nothing sends exactly
+  the frames it sent before; only the receive path (QoS data of TIDs 0-7,
+  the replay counter per TID) is shared by every SoftMAC driver.  The one
+  exception to the WLAN layer owning every protocol value is a driver whose
+  firmware aggregates on a queue tied to the sequence number (the first
+  generation Intel scheduler): it overwrites that TID's sequence numbers.
+  No driver registers capabilities yet.
 - **Scan trace.**  `INTEL_WIFI_SCAN_TRACE` in `intel-wifi-pci.c` and
   `WLAN_SCAN_TRACE` in `src/kern/net/wifi/wlan.c` are compile-time switches,
   off in the product build.  On, the driver logs each scan's 2.4 GHz dwell and

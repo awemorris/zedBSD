@@ -80,6 +80,13 @@ struct wlan_wpa2_profile {
 	uint16_t capability;
 	uint16_t listen_interval;
 	uint16_t initial_sequence;
+	/*
+	 * Complete elements the association request carries after the RSN
+	 * element (the station's high-throughput capabilities and WMM
+	 * Information); none when the length is zero.
+	 */
+	uint8_t assoc_elements[WLAN_WPA2_ASSOC_ELEMENTS_MAX];
+	size_t assoc_elements_length;
 	const uint8_t *passphrase;
 	size_t passphrase_length;
 	/* Both values use the caller's one monotonic tick domain. */
@@ -99,6 +106,10 @@ struct wlan_wpa2_profile {
  * the monotonic completion time after synchronous radio preparation.  The
  * engine starts its short protocol-transition deadline from that returned
  * time rather than from the stale pre-preparation admission time.
+ *
+ * association_set() also receives the association response frame the access
+ * point accepted the station with, so the owner can read the elements that
+ * describe the link; the frame is valid only during the call.
  *
  * Every mutating callback is a checked barrier.  A nonzero return may leave
  * the requested hardware state uncertain, so the corresponding inverse
@@ -130,7 +141,9 @@ struct wlan_wpa2_ops {
 	int (*association_set)(void *context,
 			       uint64_t generation,
 			       const uint8_t bssid[WLAN_WPA2_MAC_LENGTH],
-			       uint16_t aid);
+			       uint16_t aid,
+			       const uint8_t *response,
+			       size_t response_length);
 
 	int (*association_clear)(void *context,
 				 uint64_t generation);
