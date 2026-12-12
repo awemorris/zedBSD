@@ -209,6 +209,8 @@ static const struct dec_vector known_vectors[] = {
 	{ "4A 8B 04 D5 00 00 00 00", "movq 0(,%r10,8), %rax", "SIB 11 010 101: index r10 (X), no base, disp32" },
 	{ "48 8B 04 5D 10 00 00 00", "movq 16(,%rbx,2), %rax", "SIB 01 011 101: scale 2, index rbx, disp32 10" },
 	{ "4B 8B 4C E5 00", "movq 0(%r13,%r12,8), %rcx", "REX.W X B; ModRM 01 001 100; SIB 11 100 101: index 100 with X is r12; base r13; disp8 0" },
+	{ "49 8B 04 25 78 56 34 12", "movq 305419896, %rax", "SIB 25: base 101 with mod 00 is no base whatever REX.B says (REX.B would make it r13), so absolute" },
+	{ "49 8B 05 08 00 00 00", "movq 8(%rip), %rax", "ModRM 05: mod 00 rm 101 is RIP whatever REX.B says" },
 	{ "4A 8B 44 44 FF", "movq -1(%rsp,%r8,2), %rax", "SIB 01 000 100: index r8 (X, 000), base rsp; disp8 FF" },
 	{ "48 01 D8", "addq %rbx, %rax", "ADD r/m64,r64 = REX.W 01 /r; reg rbx, rm rax" },
 	{ "F6 C1 01", "testb $1, %cl", "F6 /0 ib: ModRM 11 000 001" },
@@ -312,6 +314,11 @@ static const struct dec_vector alternative_vectors[] = {
 	{ "48 D1 E0", "shlq $1, %rax", "SHL r/m64,1 = REX.W D1 /4" },
 	{ "D1 E8", "shrl $1, %eax", "SHR r/m32,1 = D1 /5" },
 	{ "D0 F8", "sarb $1, %al", "SAR r/m8,1 = D0 /7" },
+	{ "66 D1 E0", "shlw $1, %ax", "66 D1 /4: SHL r/m16,1" },
+	{ "66 D1 E8", "shrw $1, %ax", "66 D1 /5" },
+	{ "66 D1 F8", "sarw $1, %ax", "66 D1 /7" },
+	{ "66 C1 E0 05", "shlw $5, %ax", "66 C1 /4 ib" },
+	{ "66 D3 E0", "shlw %cl, %ax", "66 D3 /4" },
 	{ "05 00 01 00 00", "addl $256, %eax", "ADD EAX,imm32 = 05 id" },
 	{ "48 05 00 01 00 00", "addq $256, %rax", "REX.W 05 id" },
 	{ "04 7F", "addb $127, %al", "ADD AL,imm8 = 04 ib" },
@@ -699,6 +706,9 @@ test_dec_prefixes(void)
 	check_refused("48 66 01 D8");
 	check_refused("48 F0 01 03");
 	check_refused("48 48 01 D8");
+	check_refused("F3 F3 90");
+	check_refused("F2 F2 0F 58 C1");
+	check_refused("F3 F3 0F 58 C1");
 
 	/* Lock needs a memory destination and an instruction that takes it. */
 	check_refused("F0 01 D8");
@@ -713,6 +723,17 @@ test_dec_prefixes(void)
 	check_refused("64 90");
 	check_refused("64 C3");
 	check_refused("64 D9 E0");
+
+	/* MFENCE takes the ModRM byte F0 and no prefix; the other members of its group (LFENCE, SFENCE and the memory forms) are outside the subset. */
+	check_refused("0F AE E8");
+	check_refused("0F AE F8");
+	check_refused("0F AE 00");
+	check_refused("0F AE F1");
+	check_refused("66 0F AE F0");
+	check_refused("F3 0F AE F0");
+	check_refused("F0 0F AE F0");
+	check_refused("64 0F AE F0");
+	check_refused("48 0F AE F0");
 
 	/* The other segment prefixes and the address-size prefix are outside the subset. */
 	check_refused("2E 8B 00");
@@ -780,7 +801,7 @@ test_dec_errors(void)
 		"F4", "CC", "C9", "9C", "9D", "98", "A4", "AA", "9B", "C2 08 00", "CA 08 00", "CB",
 		"6A 05", "68 00 01 00 00", "E3 05", "E0 05", "E2 05", "8F 00", "FF 30", "FF 00", "FF 08", "FE C0", "FE C8",
 		"F7 E0", "F7 E9", "F6 F1", "F6 F9", "D1 C0", "D1 C8", "D1 D0", "D1 D8", "11 C0", "19 C0", "15 00 00 00 00",
-		"07", "17", "1F", "27", "37", "3F", "60", "61", "82 C0 01", "9A", "D4 0A", "D6", "EA",
+		"06", "0E", "16", "1E", "26", "2E", "36", "3E", "07", "17", "1F", "27", "2F", "37", "3F", "60", "61", "63 C3", "0F 0A", "0F 0C", "82 C0 01", "9A", "D4 0A", "D6", "EA",
 		"86 C4", "91", "97", "A0 00 00 00 00 00 00 00 00", "CF", "0F 00 00", "0F 01 D0", "0F 06", "0F 07", "0F 08",
 		"0F 0D 00", "0F 18 00", "0F 1F 00", "0F 31", "0F A2", "0F A8", "0F A9", "0F BA 20 01", "0F BC C1", "0F C8", "0F 38 00 C1",
 		"0F 3A 0F C1 01", "0F 40 C1", "0F 4F C1", "0F A3 C1", "0F AB C1", "0F B3 C1", "0F BB C1", "0F A4 C1 01",
@@ -1163,6 +1184,7 @@ check_vector(
 	struct x64dec_inst inst;
 	char text[TEXT_SIZE];
 	unsigned length;
+	int different;
 	int status;
 
 	/* Decodes the bytes from an exact copy. */
@@ -1184,7 +1206,8 @@ check_vector(
 	if (status != 0)
 		return;
 	format_instruction(text, &inst);
-	if (strcmp(text, vector->text) != 0)
+	different = strcmp(text, vector->text);
+	if (different != 0)
 		printf("bytes %s: %s\n", vector->bytes, vector->derivation);
 	CHECK_STR(text, vector->text);
 	CHECK_U64(inst.length, length);
@@ -1223,6 +1246,7 @@ check_built(
 	char decoded[TEXT_SIZE];
 	char hex[64];
 	unsigned index;
+	int different;
 	int status;
 
 	/* Writes the bytes for the message of a failure. */
@@ -1250,7 +1274,8 @@ check_built(
 	if (status != 0)
 		return;
 	format_instruction(decoded, &inst);
-	if (strcmp(decoded, text) != 0)
+	different = strcmp(decoded, text);
+	if (different != 0)
 		printf("bytes %s: %s, expected %s\n", hex, decoded, text);
 	CHECK_STR(decoded, text);
 	CHECK_U64(inst.length, length);
@@ -1437,14 +1462,20 @@ random_memory(
 	}
 
 	/* A symbol in place of the displacement, which the encoder leaves as a 32-bit field. */
-	if (allow_symbol && random_below(6) == 0) {
+	pick = 1;
+	if (allow_symbol)
+		pick = random_below(6);
+	if (pick == 0) {
 		operand->expr.symbol = 1;
 		operand->expr.is_constant = 0;
 		operand->expr.value = 0;
 	}
 
 	/* The FS segment now and then. */
-	if (allow_segment && random_below(8) == 0)
+	pick = 1;
+	if (allow_segment)
+		pick = random_below(8);
+	if (pick == 0)
 		operand->segment = X64_SEGMENT_FS;
 }
 
@@ -1535,7 +1566,8 @@ random_operand(
 		operand->kind = X64_OPD_IMM;
 		operand->expr.is_constant = 1;
 		operand->expr.value = random_immediate(kind);
-		if (random_below(8) == 0) {
+		pick = random_below(8);
+		if (pick == 0) {
 			operand->expr.symbol = 1;
 			operand->expr.is_constant = 0;
 			operand->expr.value = 0;
@@ -1903,6 +1935,8 @@ run_roundtrip_case(
 	int64_t value;
 	int owner;
 	int mismatch;
+	int different;
+	int equal;
 	int status;
 
 	/* Builds the instruction. */
@@ -1974,7 +2008,10 @@ run_roundtrip_case(
 		mismatch = 1;
 
 	/* The mnemonic, the lock prefix, the length and the operand count. */
-	if (!mismatch && strcmp(decoded.mnemonic, form->mnemonic) != 0)
+	different = 0;
+	if (status == 0)
+		different = strcmp(decoded.mnemonic, form->mnemonic);
+	if (!mismatch && different != 0)
 		mismatch = 2;
 	if (!mismatch && decoded.lock != form->lock)
 		mismatch = 3;
@@ -1987,7 +2024,8 @@ run_roundtrip_case(
 	for (operand_index = 0;
 	     !mismatch && operand_index < form->count;
 	     operand_index++) {
-		if (!operands_equal(&expected.op[operand_index], &decoded.op[operand_index], form->kinds[operand_index]))
+		equal = operands_equal(&expected.op[operand_index], &decoded.op[operand_index], form->kinds[operand_index]);
+		if (!equal)
 			mismatch = 6 + (int)operand_index;
 	}
 	if (!mismatch)
@@ -2032,6 +2070,8 @@ run_random_bytes(
 	unsigned fixup_index;
 	uint32_t pick;
 	uint64_t value;
+	int different_name;
+	int equal;
 	int status;
 	int same;
 
@@ -2067,7 +2107,8 @@ run_random_bytes(
 		}
 
 		/* Maybe a REX byte, then an opcode of the one-byte map, the two-byte map or an x87 escape. */
-		if (random_below(2) == 0)
+		pick = random_below(2);
+		if (pick == 0)
 			bytes[length++] = (unsigned char)(0x40 + random_below(16));
 		pick = random_below(20);
 		if (pick < 9) {
@@ -2133,7 +2174,10 @@ run_random_bytes(
 		/* Decodes the bytes of the encoder and compares with the first decode. */
 		status = decode_exact(encoded.bytes, encoded.length, &second);
 		same = (status == 0);
-		if (same && strcmp(first.mnemonic, second.mnemonic) != 0)
+		different_name = 0;
+		if (same)
+			different_name = strcmp(first.mnemonic, second.mnemonic);
+		if (different_name != 0)
 			same = 0;
 		if (same && first.lock != second.lock)
 			same = 0;
@@ -2142,7 +2186,8 @@ run_random_bytes(
 		for (index = 0;
 		     same && index < first.operand_count;
 		     index++) {
-			if (!operands_equal(&first.op[index], &second.op[index], RK_I64))
+			equal = operands_equal(&first.op[index], &second.op[index], RK_I64);
+			if (!equal)
 				same = 0;
 		}
 		if (same)
