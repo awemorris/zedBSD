@@ -368,6 +368,8 @@ struct a64_isel {
 	int32_t vr_save_slot;		/* variadic VR save area, or -1 */
 	uint64_t max_call_stack;	/* largest outgoing argument area */
 	unsigned jump_table_count;
+	int32_t entry_args_slot;	/* zero-size slot standing for the first stack argument of this function (finish_frame places it), or -1 when none was needed */
+	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr that defines it when its one use is the address of a load or store in the same block and is folded into it, else NULL */
 };
 
 /*
@@ -380,5 +382,54 @@ struct a64_isel {
  * instruction, for a comparison fused with its branch.
  */
 void a64_fp_lower(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+
+/*
+ * Helpers of instruction selection that the floating-point part also uses (a64_isel.c): a new
+ * virtual register, instruction appenders, constant and operand makers, memory operands and
+ * copies, the call instruction, register widths, and the test for a comparison fused with its
+ * branch.
+ */
+
+/* Makes a new virtual register of a class. */
+cg_reg a64_new_register(struct a64_isel *isel, unsigned reg_class);
+
+/* Appends an instruction of one, two or three operands to the block being lowered. */
+void a64_emit1(struct a64_isel *isel, uint32_t opcode, struct cg_operand first);
+void a64_emit2(struct a64_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second);
+void a64_emit3(struct a64_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second, struct cg_operand third);
+
+/* Moves a constant into a register by the shortest of the move, bitmask and move-keep forms. */
+void a64_move_constant(struct a64_isel *isel, cg_reg dst, uint64_t value, unsigned size);
+
+/* Returns the register of an IR value: a register as it is, a constant or a symbol address made in a new register. */
+cg_reg a64_value(struct a64_isel *isel, const struct ir_operand *operand, enum ir_type type);
+
+/* Returns the memory operand of base plus offset for an access of access_size bytes. */
+struct cg_operand a64_address(struct a64_isel *isel, const struct ir_operand *base, int64_t offset, unsigned access_size);
+
+/* Returns a memory operand moved by extra bytes and accessing size bytes. */
+struct cg_operand a64_memory_at(struct a64_isel *isel, const struct cg_operand *memory, int64_t extra, unsigned size);
+
+/* Copies size bytes between two memory operands. */
+void a64_copy_memory(struct a64_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size);
+
+/* Appends a call and notes that the function calls; the masks name the registers the call reads. */
+void a64_emit_call(struct a64_isel *isel, struct cg_operand callee, unsigned gpr_mask, unsigned fpr_mask, unsigned uses_x8, uint64_t stack_bytes);
+
+/* Returns the register operand size of an integer type (8 for 64 bits, else 4) and the mask of its bits. */
+unsigned a64_reg_size(enum ir_type type);
+uint64_t a64_type_mask(enum ir_type type);
+
+/* Extends the low byte or halfword of a register into dst as a 32-bit value. */
+void a64_extend_register(struct a64_isel *isel, cg_reg dst, cg_reg src, enum ir_type type, int is_signed);
+
+/* Puts an integer operand into a register that is already chosen. */
+void a64_load_scalar_into(struct a64_isel *isel, cg_reg dst, const struct ir_operand *operand, enum ir_type type);
+
+/* Tells whether a comparison and the conditional branch after it are lowered together. */
+int a64_branch_fused(const struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+
+/* Returns the machine block of an IR block. */
+uint32_t a64_ir_block(const struct a64_isel *isel, uint32_t block);
 
 #endif

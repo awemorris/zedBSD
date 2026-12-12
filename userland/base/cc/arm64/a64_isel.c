@@ -11,6 +11,14 @@
  * around each instruction, narrow integers extended before the operations
  * that read their upper bits, and position-independent addresses (adrp and
  * add for local definitions, a GOT load otherwise).
+ *
+ * Every integer value of a narrow type (I8, I16, I32) lives in the low half
+ * of a general register whose upper bits are not defined; an operation that
+ * reads those bits (a comparison, a division, a right shift, a conversion)
+ * extends the value first.  Register operands are 4 bytes (a w register) or
+ * 8 bytes (an x register); a memory operand carries the size of the access.
+ * A stack slot that stands for the first stacked argument of the function
+ * has size 0 and is placed by the frame layout.
  */
 
 #include <string.h>
@@ -25,73 +33,155 @@
 #include "ld/ld.h"
 #include "arm64/a64.h"
 
+/* Functions larger than this many bytes of inline copy go to the library. */
+#define A64_INLINE_BLOCK_LIMIT	128U
+
+/* A switch needs at least this many cases to become a jump table. */
+#define A64_JUMP_TABLE_MINIMUM	4U
+
+/* The most entries a jump table may have. */
+#define A64_JUMP_TABLE_LIMIT	65536U
+
+/* The size of the va_list object and the offsets of its fields. */
+#define A64_VA_STACK	0
+#define A64_VA_GR_TOP	8
+#define A64_VA_VR_TOP	16
+#define A64_VA_GR_OFFS	24
+#define A64_VA_VR_OFFS	28
+#define A64_VA_LIST_SIZE	32
+
+/* Every byte set to one: multiplying a byte by it repeats the byte through a 64-bit word. */
+#define A64_BYTE_REPEAT	(((uint64_t)0x01010101UL << 32) | (uint64_t)0x01010101UL)
+
+/* The sizes of the variadic register save areas: 8 x registers and 8 q registers. */
+#define A64_GR_SAVE_SIZE	64
+#define A64_VR_SAVE_SIZE	128
+
 /*
- * The general and V registers of the arguments: x0 to x7 and v0 to v7.
+ * The general registers of the arguments: x0 to x7.
  *
  * Values referenced: [AAPCS64] 2026Q3, "General-purpose Registers" and "SIMD and Floating-Point
  * Registers" (the argument registers r0-r7 and v0-v7).
  */
-ZC_STUB_STATIC static const cg_reg a64_gpr_argument_registers[8] = {
+static const cg_reg a64_gpr_argument_registers[8] = {
 	A64_X0, A64_X1, A64_X2, A64_X3, A64_X4, A64_X5, A64_X6, A64_X7
 };
 
 /* The V registers of the floating arguments (see a64_gpr_argument_registers). */
-ZC_STUB_STATIC static const cg_reg a64_fpr_argument_registers[8] = {
+static const cg_reg a64_fpr_argument_registers[8] = {
 	A64_V0, A64_V1, A64_V2, A64_V3, A64_V4, A64_V5, A64_V6, A64_V7
 };
 
 /*
  * The registers every call destroys (caller-saved, x16, x17 and v16 to v31
- * included), CG_REG_NONE-terminated.  The tables marked ZC_STUB_STATIC
- * below hold only their terminator until instruction selection fills them.
+ * included), CG_REG_NONE-terminated.  x18 is the platform register and is
+ * never used; v8 to v15 keep their low 64 bits, so they are callee-saved.
+ *
+ * Values referenced: [AAPCS64] 2026Q3, "General-purpose Registers" (r0-r15 are caller-saved, r16 and
+ * r17 are the intra-procedure-call scratch registers) and "SIMD and Floating-Point Registers"
+ * (v8-v15 are callee-saved in their low 64 bits).
  */
-ZC_STUB_STATIC static const cg_reg a64_call_clobbers[] = {
+static const cg_reg a64_call_clobbers[] = {
+	A64_X0, A64_X1, A64_X2, A64_X3, A64_X4, A64_X5, A64_X6, A64_X7,
+	A64_X8, A64_X9, A64_X10, A64_X11, A64_X12, A64_X13, A64_X14, A64_X15,
+	A64_X16, A64_X17,
+	A64_V0, A64_V1, A64_V2, A64_V3, A64_V4, A64_V5, A64_V6, A64_V7,
+	A64_V16, A64_V17, A64_V18, A64_V19, A64_V20, A64_V21, A64_V22, A64_V23,
+	A64_V24, A64_V25, A64_V26, A64_V27, A64_V28, A64_V29, A64_V30, A64_V31,
 	CG_REG_NONE
 };
 
 /* The registers a call may write as results: x0, x1, v0 to v3. */
-ZC_STUB_STATIC static const cg_reg a64_call_results[] = {
-	CG_REG_NONE
+static const cg_reg a64_call_results[] = {
+	A64_X0, A64_X1, A64_V0, A64_V1, A64_V2, A64_V3, CG_REG_NONE
 };
 
 /*
- * The implicit uses of the call being lowered, built from the register
- * masks in the BL's operand (terminated).  Rewritten for each call.
+ * The implicit uses of the call being described, built from the register
+ * masks in the BL's operand (terminated).  Rewritten each time the target
+ * is asked about a call, so a caller keeps the answer only until its next
+ * question.
  */
-ZC_STUB_STATIC static cg_reg a64_call_uses_buffer[19];
+static cg_reg a64_call_uses_buffer[19];
 
-/* The implicit uses of a return: [x count 0..2][v count 0..4], terminated; filled once. */
-ZC_STUB_STATIC static cg_reg a64_return_uses[3][5][7];
+/*
+ * The implicit uses of a return, by the number of x registers (0..2) and the
+ * number of V registers (0..4) it returns in: x0.. then v0.., terminated.
+ * Filled once by a64_init_call_tables; empty lists until then.
+ */
+static cg_reg a64_return_uses[3][5][7];
 
-/* The general registers allocation may use, in preference order. */
-ZC_STUB_STATIC static const cg_reg a64_gpr_allocatable[] = {
+/*
+ * Whether a64_init_call_tables has filled the return table: 0 until the
+ * first lowering or the first question about an instruction, which fill it
+ * for the rest of the run.  The table depends on nothing else, so whoever
+ * fills it first gets the same result.
+ */
+static int a64_tables_ready;
+
+/*
+ * The general registers allocation may use, in preference order: the
+ * caller-saved ones first so that a leaf function saves nothing.  x15 is
+ * kept for frame addresses, x16 and x17 are the spill scratch registers,
+ * x18 is the platform register, x29 is the frame pointer and x30 the link
+ * register.
+ */
+static const cg_reg a64_gpr_allocatable[] = {
+	A64_X9, A64_X10, A64_X11, A64_X12, A64_X13, A64_X14,
+	A64_X0, A64_X1, A64_X2, A64_X3, A64_X4, A64_X5, A64_X6, A64_X7, A64_X8,
+	A64_X19, A64_X20, A64_X21, A64_X22, A64_X23, A64_X24, A64_X25, A64_X26, A64_X27, A64_X28,
 	CG_REG_NONE
 };
 
 /* The two general registers reserved for spill reloads. */
-ZC_STUB_STATIC static const cg_reg a64_gpr_scratch[] = {
-	CG_REG_NONE
+static const cg_reg a64_gpr_scratch[] = {
+	A64_X16, A64_X17, CG_REG_NONE
 };
 
-/* The V registers allocation may use, in preference order. */
-ZC_STUB_STATIC static const cg_reg a64_fpr_allocatable[] = {
+/* The V registers allocation may use, in preference order: caller-saved first. */
+static const cg_reg a64_fpr_allocatable[] = {
+	A64_V16, A64_V17, A64_V18, A64_V19, A64_V20, A64_V21, A64_V22, A64_V23,
+	A64_V24, A64_V25, A64_V26, A64_V27, A64_V28, A64_V29,
+	A64_V0, A64_V1, A64_V2, A64_V3, A64_V4, A64_V5, A64_V6, A64_V7,
+	A64_V8, A64_V9, A64_V10, A64_V11, A64_V12, A64_V13, A64_V14, A64_V15,
 	CG_REG_NONE
 };
 
 /* The two V registers reserved for spill reloads. */
-ZC_STUB_STATIC static const cg_reg a64_fpr_scratch[] = {
-	CG_REG_NONE
+static const cg_reg a64_fpr_scratch[] = {
+	A64_V30, A64_V31, CG_REG_NONE
 };
 
-/* The register classes: general registers and V registers. */
+/*
+ * The register classes: general registers and V registers.  Only x19 to x28
+ * and the low halves of v8 to v15 survive a call; a spilled V value is one
+ * float or double, so it takes 8 bytes (long double values never live in a
+ * register).
+ *
+ * Values referenced: [AAPCS64] 2026Q3, "General-purpose Registers" (r19-r28 are callee-saved) and
+ * "SIMD and Floating-Point Registers" (v8-v15 are callee-saved).
+ */
 static const struct cg_reg_class a64_classes[2] = {
-	{ "gpr", 8, a64_gpr_allocatable, a64_gpr_scratch, 0 },
-	{ "fpr", 16, a64_fpr_allocatable, a64_fpr_scratch, 0 }
+	{ "gpr", 8, a64_gpr_allocatable, a64_gpr_scratch,
+	  ((uint64_t)1 << A64_X19) | ((uint64_t)1 << A64_X20) | ((uint64_t)1 << A64_X21) |
+	  ((uint64_t)1 << A64_X22) | ((uint64_t)1 << A64_X23) | ((uint64_t)1 << A64_X24) |
+	  ((uint64_t)1 << A64_X25) | ((uint64_t)1 << A64_X26) | ((uint64_t)1 << A64_X27) |
+	  ((uint64_t)1 << A64_X28) },
+	{ "fpr", 8, a64_fpr_allocatable, a64_fpr_scratch,
+	  ((uint64_t)1 << A64_V8) | ((uint64_t)1 << A64_V9) | ((uint64_t)1 << A64_V10) |
+	  ((uint64_t)1 << A64_V11) | ((uint64_t)1 << A64_V12) | ((uint64_t)1 << A64_V13) |
+	  ((uint64_t)1 << A64_V14) | ((uint64_t)1 << A64_V15) }
 };
 
-/* IR integer comparison condition -> arm64 condition code. */
-ZC_STUB_STATIC static const unsigned char a64_icmp_condition[10] = {
-	0
+/*
+ * IR integer comparison condition (enum ir_cond from IR_EQ) -> arm64 condition code.
+ *
+ * Values referenced: [ARMARM] C1.2.4 "Condition code" (EQ, NE, GE, LT, GT, LE for signed order;
+ * HS, LO, HI, LS for unsigned order).
+ */
+static const unsigned char a64_icmp_condition[10] = {
+	A64_CC_EQ, A64_CC_NE, A64_CC_LT, A64_CC_LE, A64_CC_GT, A64_CC_GE,
+	A64_CC_LO, A64_CC_LS, A64_CC_HI, A64_CC_HS
 };
 
 /*
@@ -110,37 +200,33 @@ const struct cg_target_ops a64_cg_target_ops = {
 	a64_register_name
 };
 
-ZC_STUB_STATIC static void a64_count_uses(struct a64_isel *isel);
-ZC_STUB_STATIC static void a64_map_registers(struct a64_isel *isel);
-ZC_STUB_STATIC static void a64_lower_entry(struct a64_isel *isel);
-ZC_STUB_STATIC static void a64_lower_block(struct a64_isel *isel, const struct ir_block *block);
-ZC_STUB_STATIC static void a64_lower_inst(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
-ZC_STUB_STATIC static cg_reg a64_value(struct a64_isel *isel, const struct ir_operand *operand, enum ir_type type);
-ZC_STUB_STATIC static struct cg_operand a64_address(struct a64_isel *isel, const struct ir_operand *base, int64_t offset, unsigned access_size);
-ZC_STUB_STATIC static void a64_lower_global_address(struct a64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
-ZC_STUB_STATIC static int a64_symbol_is_local(const struct ir_module *module, uint32_t symbol);
-ZC_STUB_STATIC static void a64_lower_binary(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_division(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_shift(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_icmp(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
-ZC_STUB_STATIC static void a64_extend_for_compare(struct a64_isel *isel, cg_reg *left, cg_reg *right, enum ir_type type, int is_signed);
-ZC_STUB_STATIC static void a64_lower_int_conversion(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_load(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_store(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_memcpy(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *src, uint64_t size, unsigned align);
-ZC_STUB_STATIC static void a64_lower_memset(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *byte, uint64_t size, unsigned align);
-ZC_STUB_STATIC static void a64_lower_alloca(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_call(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_return(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_branch(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_switch(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_vastart(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_vaarg(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_load_pieces(struct a64_isel *isel, cg_reg dst, const struct cg_operand *address, unsigned size);
-ZC_STUB_STATIC static void a64_store_pieces(struct a64_isel *isel, const struct cg_operand *address, cg_reg src, unsigned size);
-ZC_STUB_STATIC static void a64_move_constant(struct a64_isel *isel, cg_reg dst, uint64_t value, unsigned size);
-ZC_STUB_STATIC static void a64_estimate_size(struct a64_isel *isel);
-ZC_STUB_STATIC static void a64_init_call_tables(void);
+static void a64_init_call_tables(void);
+static void a64_count_uses(struct a64_isel *isel);
+static void a64_map_registers(struct a64_isel *isel);
+static void a64_lower_entry(struct a64_isel *isel);
+static void a64_lower_block(struct a64_isel *isel, const struct ir_block *block);
+static void a64_lower_inst(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+static void a64_lower_global_address(struct a64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
+static int a64_symbol_is_local(const struct ir_module *module, uint32_t symbol);
+static void a64_lower_binary(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_division(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_shift(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_icmp(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
+static void a64_extend_for_compare(struct a64_isel *isel, cg_reg *left, cg_reg *right, enum ir_type type, int is_signed);
+static void a64_lower_int_conversion(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_load(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_store(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_memcpy(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *src, uint64_t size, unsigned align);
+static void a64_lower_memset(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *byte, uint64_t size, unsigned align);
+static void a64_lower_alloca(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_call(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_return(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_branch(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_switch(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_vastart(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_vaarg(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_load_pieces(struct a64_isel *isel, cg_reg dst, const struct cg_operand *address, unsigned size);
+static void a64_store_pieces(struct a64_isel *isel, const struct cg_operand *address, cg_reg src, unsigned size);
 ZC_STUB_STATIC static void a64_lower_stacksave(struct a64_isel *isel, const struct ir_inst *inst);
 ZC_STUB_STATIC static void a64_lower_stackrestore(struct a64_isel *isel, const struct ir_inst *inst);
 ZC_STUB_STATIC static void a64_lower_tls_address(struct a64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
@@ -150,8 +236,37 @@ ZC_STUB_STATIC static void a64_lower_atomic_rmw(struct a64_isel *isel, const str
 ZC_STUB_STATIC static void a64_lower_cmpxchg(struct a64_isel *isel, const struct ir_inst *inst);
 ZC_STUB_STATIC static void a64_lower_fence(struct a64_isel *isel, const struct ir_inst *inst);
 
+/* The helpers of this file that the design does not name. */
+static void a64_note_use(unsigned *use_count, const struct ir_operand *operand);
+static struct cg_inst *a64_append(struct a64_isel *isel, uint32_t opcode, unsigned operand_count);
+static uint32_t a64_new_block(struct a64_isel *isel);
+static int64_t a64_sign_extend(uint64_t value, unsigned bytes);
+static int a64_displacement_fits(int64_t disp, unsigned size);
+static struct cg_operand a64_memory_base(struct a64_isel *isel, cg_reg base, int64_t disp, unsigned size);
+static cg_reg a64_memory_address(struct a64_isel *isel, const struct cg_operand *memory);
+static void a64_add_constant(struct a64_isel *isel, cg_reg dst, cg_reg src, int64_t value);
+static void a64_fill_memory(struct a64_isel *isel, const struct cg_operand *dst, cg_reg pattern, uint64_t size);
+static void a64_call_runtime(struct a64_isel *isel, const char *name, const struct cg_operand *arguments, unsigned count);
+static int64_t a64_pack_call(unsigned gpr_mask, unsigned fpr_mask, unsigned uses_x8, uint64_t stack_bytes);
+static int32_t a64_entry_args_slot(struct a64_isel *isel);
+static int a64_foldable_slot_address(const struct ir_inst *inst);
+static void a64_lower_copy(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_constant(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_unary(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_emit_compare_constant(struct a64_isel *isel, cg_reg reg, int64_t value, unsigned size);
+static cg_reg a64_extended(struct a64_isel *isel, const struct ir_operand *operand, enum ir_type type, int is_signed);
+static void a64_load_part(struct a64_isel *isel, cg_reg dst, const struct a64_part *part, const struct cg_operand *object);
+static void a64_store_part(struct a64_isel *isel, const struct cg_operand *object, const struct a64_part *part, cg_reg src);
+static void a64_store_stack_argument(struct a64_isel *isel, const struct ir_call_arg *argument, const struct a64_arg_loc *loc, cg_reg pointer);
+static void a64_place_register_argument(struct a64_isel *isel, const struct ir_call_arg *argument, const struct a64_arg_loc *loc, cg_reg pointer, unsigned *gpr_mask, unsigned *fpr_mask);
+static void a64_take_call_result(struct a64_isel *isel, const struct ir_inst *inst, const struct a64_arg_loc *ret);
+static void a64_lower_switch_table(struct a64_isel *isel, const struct ir_inst *inst, cg_reg value);
+static void a64_lower_switch_chain(struct a64_isel *isel, const struct ir_inst *inst, cg_reg value);
+static void a64_va_take_value(struct a64_isel *isel, const struct ir_inst *inst, const struct a64_classification *cls, const struct cg_operand *source, const struct cg_operand *dest);
+static void a64_fill_call_uses(uint64_t packed);
+
 /*
- * Lowers one IR function into MIR with virtual registers: 0, or -1 after a diagnostic.
+ * Lowers one IR function into MIR with virtual registers: the calling convention, then each instruction: 0, or -1 after a diagnostic.
  */
 int
 a64_lower_function(
@@ -160,13 +275,98 @@ a64_lower_function(
 	const struct ir_func *func,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(diag);
+	struct a64_isel isel;
+	unsigned long errors_before;
+	uint32_t block_count;
+	uint32_t block_number;
 
-	ZC_STUB();
-	return -1;
+	/* Fills the implicit-use table that the description of a return reads. */
+	a64_init_call_tables();
+
+	/* Starts the state of this function with the output, the module and no maps yet. */
+	memset(&isel, 0, sizeof(isel));
+	isel.out = out;
+	isel.module = module;
+	isel.func = func;
+	isel.diag = diag;
+	isel.arena = out->arena;
+	isel.indirect_result = CG_REG_NONE;
+	isel.gr_save_slot = -1;
+	isel.vr_save_slot = -1;
+	isel.entry_args_slot = -1;
+	errors_before = diag->error_count;
+
+	/* Counts the uses of each register, then gives every register and slot its machine form. */
+	a64_count_uses(&isel);
+	a64_map_registers(&isel);
+
+	/* Creates the entry block and then one block for each IR block, so that IR block n is block n + 1. */
+	cg_block_new(out);
+	isel.block_base = 1;
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++)
+		cg_block_new(out);
+
+	/* Copies the parameters out of the places the calling convention put them. */
+	isel.current = 0;
+	a64_lower_entry(&isel);
+
+	/* Lowers each IR block into its machine block. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++)
+		a64_lower_block(&isel, ir_block_at(func, block_number));
+
+	/* Reports a function that had a form this lowering cannot do. */
+	if (diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the function is in machine form with virtual registers. */
+	return 0;
+}
+
+/*
+ * Builds the list of registers a call reads from the register masks packed into its operand.
+ */
+static void
+a64_fill_call_uses(
+	uint64_t packed)
+{
+	unsigned count;
+	unsigned number;
+
+	count = 0;
+
+	/* The x argument registers named in the low byte. */
+	for (number = 0;
+	     number < 8;
+	     number++) {
+		if ((packed & ((uint64_t)1 << number)) != 0) {
+			a64_call_uses_buffer[count] = a64_gpr_argument_registers[number];
+			count++;
+		}
+	}
+
+	/* The V argument registers named in the second byte. */
+	for (number = 0;
+	     number < 8;
+	     number++) {
+		if ((packed & ((uint64_t)1 << (8 + number))) != 0) {
+			a64_call_uses_buffer[count] = a64_fpr_argument_registers[number];
+			count++;
+		}
+	}
+
+	/* The address of a result in memory goes in x8. */
+	if ((packed & ((uint64_t)1 << 16)) != 0) {
+		a64_call_uses_buffer[count] = A64_X8;
+		count++;
+	}
+
+	/* Ends the list. */
+	a64_call_uses_buffer[count] = CG_REG_NONE;
 }
 
 /*
@@ -177,10 +377,199 @@ a64_operand_info(
 	const struct cg_inst *inst,
 	struct cg_operand_info *info)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(info);
+	unsigned position;
+	uint64_t packed;
+	unsigned x_count;
+	unsigned v_count;
 
-	ZC_STUB();
+	/* Fills the implicit-use table first, so that a return described before any lowering is complete. */
+	a64_init_call_tables();
+
+	/* Starts from an instruction that reads nothing, writes nothing and fixes nothing. */
+	memset(info, 0, sizeof(*info));
+	for (position = 0;
+	     position < CG_MAX_OPERANDS;
+	     position++)
+		info->tied[position] = -1;
+
+	/* Describes the instruction by its opcode. */
+	switch (inst->opcode) {
+	case A64_MOV:
+	case A64_FMOV:
+		info->flags[0] = CG_DEF;
+		info->flags[1] = CG_USE;
+
+		/* Only a full-width move of one register to another may be dropped when both share a register: a w move clears the upper half. */
+		if (inst->op[0].kind == CG_OPD_REG &&
+		    inst->op[1].kind == CG_OPD_REG &&
+		    inst->op[0].size == inst->op[1].size &&
+		    (inst->opcode == A64_FMOV || inst->op[0].size == 8))
+			info->is_copy = 1;
+		break;
+
+	case A64_MOVZ:
+	case A64_MOVN:
+	case A64_ORR_IMM_ZR:
+	case A64_ADRP:
+	case A64_CSET:
+	case A64_ALLOCA_ADDR:
+	case A64_MOV_FROM_SP:
+	case A64_FMOV_ZERO:
+	case A64_MRS_TP:
+	case A64_TLS_IE:
+		info->flags[0] = CG_DEF;
+		break;
+
+	case A64_MOVK:
+		/* Replaces one 16-bit field and keeps the rest, so the register is both read and written. */
+		info->flags[0] = CG_USE | CG_DEF;
+		break;
+
+	case A64_ADD:
+	case A64_SUB:
+	case A64_AND:
+	case A64_ORR:
+	case A64_EOR:
+	case A64_MUL:
+	case A64_SDIV:
+	case A64_UDIV:
+	case A64_LSL:
+	case A64_LSR:
+	case A64_ASR:
+	case A64_ADD_LO12:
+	case A64_LDR_GOT:
+	case A64_FADD:
+	case A64_FSUB:
+	case A64_FMUL:
+	case A64_FDIV:
+	case A64_TLS_LE:
+		info->flags[0] = CG_DEF;
+		info->flags[1] = CG_USE;
+		info->flags[2] = CG_USE;
+		break;
+
+	case A64_MVN:
+	case A64_NEG:
+	case A64_SXTB:
+	case A64_SXTH:
+	case A64_SXTW:
+	case A64_UXTB:
+	case A64_UXTH:
+	case A64_UXTW:
+	case A64_REV16:
+	case A64_REV:
+	case A64_FMOV_TO_GPR:
+	case A64_FMOV_FROM_GPR:
+	case A64_FNEG:
+	case A64_SCVTF:
+	case A64_UCVTF:
+	case A64_FCVTZS:
+	case A64_FCVTZU:
+	case A64_FCVT:
+		info->flags[0] = CG_DEF;
+		info->flags[1] = CG_USE;
+		break;
+
+	case A64_CMP:
+	case A64_FCMP:
+		info->flags[0] = CG_USE;
+		info->flags[1] = CG_USE;
+		break;
+
+	case A64_LDR:
+	case A64_LDR_FP:
+	case A64_LDAR:
+		info->flags[0] = CG_DEF;
+		break;
+
+	case A64_STR:
+	case A64_STR_FP:
+	case A64_STLR:
+	case A64_SUB_SP:
+	case A64_MOV_TO_SP:
+	case A64_CBNZ:
+	case A64_JMP_TABLE:
+		info->flags[0] = CG_USE;
+		break;
+
+	case A64_LDP:
+		info->flags[0] = CG_DEF;
+		info->flags[1] = CG_DEF;
+		break;
+
+	case A64_STP:
+		info->flags[0] = CG_USE;
+		info->flags[1] = CG_USE;
+		break;
+
+	case A64_B:
+	case A64_BCOND:
+	case A64_JT_TARGET:
+	case A64_DMB:
+		break;
+
+	case A64_BL:
+		/* The callee, when it is in a register, is read. */
+		info->flags[0] = CG_USE;
+		info->is_call = 1;
+		info->clobbers = a64_call_clobbers;
+		info->implicit_defs = a64_call_results;
+
+		/* The registers the arguments were placed in are read by the call. */
+		packed = (uint64_t)inst->op[1].u.imm;
+		a64_fill_call_uses(packed);
+		info->implicit_uses = a64_call_uses_buffer;
+		break;
+
+	case A64_RET:
+		/* The registers the result was placed in are read by the return. */
+		packed = (uint64_t)inst->op[0].u.imm;
+		x_count = (unsigned)(packed & 15U);
+		v_count = (unsigned)((packed >> 4) & 15U);
+		if (x_count > 2 || v_count > 4)
+			zc_internal_error(__FILE__, __LINE__, "return of more registers than a result has");
+
+		info->implicit_uses = a64_return_uses[x_count][v_count];
+		break;
+
+	case A64_ATOMIC_RMW_LOOP:
+	case A64_CMPXCHG_LOOP:
+	case A64_TLS_GD:
+		/* The loops and the thread-local call work in fixed registers; their text is fixed by the pseudo-instruction. */
+		info->is_call = (inst->opcode == A64_TLS_GD);
+		if (inst->opcode == A64_TLS_GD) {
+			info->clobbers = a64_call_clobbers;
+			info->implicit_defs = a64_call_results;
+		}
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "operand information of an unknown opcode");
+		break;
+	}
+
+	/* A register flag only means something on a register operand; an immediate, a memory operand or a symbol has none. */
+	for (position = 0;
+	     position < CG_MAX_OPERANDS;
+	     position++) {
+		if (inst->op[position].kind != CG_OPD_REG)
+			info->flags[position] = 0;
+	}
+
+	/* The instructions that end a block. */
+	switch (inst->opcode) {
+	case A64_B:
+	case A64_BCOND:
+	case A64_CBNZ:
+	case A64_RET:
+	case A64_JMP_TABLE:
+	case A64_JT_TARGET:
+		info->is_terminator = 1;
+		break;
+
+	default:
+		break;
+	}
 }
 
 /*
@@ -191,185 +580,1672 @@ a64_successors(
 	const struct cg_inst *terminator,
 	struct zc_vec *succs)
 {
-	ZC_UNUSED_PARAMETER(terminator);
-	ZC_UNUSED_PARAMETER(succs);
+	uint32_t *target;
+	unsigned position;
 
-	ZC_STUB();
+	/* A branch names its block in the first operand, a conditional one in the second. */
+	switch (terminator->opcode) {
+	case A64_B:
+	case A64_JT_TARGET:
+		position = 0;
+		break;
+
+	case A64_BCOND:
+	case A64_CBNZ:
+		position = 1;
+		break;
+
+	case A64_JMP_TABLE:
+	case A64_RET:
+		/* The table's own entries follow it as JT_TARGET instructions, and a return goes nowhere. */
+		return;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "successors of an instruction that is not a terminator");
+		return;
+	}
+
+	/* Adds the block that the branch can go to. */
+	target = zc_vec_push(succs);
+	*target = terminator->op[position].u.block;
 }
 
-/* Counts the uses of every IR register of the function. */
-ZC_STUB_STATIC static void
+/*
+ * Fills the table of implicit uses of a return once.
+ */
+static void
+a64_init_call_tables(void)
+{
+	unsigned x_count;
+	unsigned v_count;
+	unsigned number;
+	unsigned count;
+
+	/* Does nothing the second time. */
+	if (a64_tables_ready)
+		return;
+
+	/* One list for each number of x and V result registers: x0.. first, then v0.., terminated. */
+	for (x_count = 0;
+	     x_count < 3;
+	     x_count++) {
+		for (v_count = 0;
+		     v_count < 5;
+		     v_count++) {
+			count = 0;
+			for (number = 0;
+			     number < x_count;
+			     number++) {
+				a64_return_uses[x_count][v_count][count] = a64_gpr_argument_registers[number];
+				count++;
+			}
+
+			for (number = 0;
+			     number < v_count;
+			     number++) {
+				a64_return_uses[x_count][v_count][count] = a64_fpr_argument_registers[number];
+				count++;
+			}
+
+			a64_return_uses[x_count][v_count][count] = CG_REG_NONE;
+		}
+	}
+
+	/* Marks the table complete. */
+	a64_tables_ready = 1;
+}
+
+/* Adds one operand's register to the use counts. */
+static void
+a64_note_use(
+	unsigned *use_count,
+	const struct ir_operand *operand)
+{
+	/* Only a register operand is a use of a register. */
+	if (operand->kind == IR_OPD_VREG)
+		use_count[operand->u.vreg]++;
+}
+
+/* Tells whether a definition is the address of a frame slot, which can be folded into one load or store. */
+static int
+a64_foldable_slot_address(
+	const struct ir_inst *inst)
+{
+	/* The address of a slot is a constant offset from the frame. */
+	if (inst->op == IR_SLOTADDR)
+		return 1;
+
+	/* Anything else is a value in a register. */
+	return 0;
+}
+
+/* Counts the uses of every IR register of the function and finds the slot addresses that fold into a load or store. */
+static void
 a64_count_uses(
 	struct a64_isel *isel)
 {
-	ZC_UNUSED_PARAMETER(isel);
+	const struct ir_param *param;
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	unsigned *definition_count;
+	const struct ir_inst **definition;
+	uint32_t *definition_block;
+	size_t register_total;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	unsigned number;
+	unsigned operand_number;
+	ir_vreg address;
+	int foldable;
 
-	ZC_STUB();
+	func = isel->func;
+	register_total = (size_t)func->vreg_count + 1;
+
+	/* Makes the tables indexed by IR register. */
+	isel->use_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
+	isel->folded_address = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
+	definition_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
+	definition = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
+	definition_block = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
+	memset(isel->use_count, 0, register_total * sizeof(unsigned));
+	memset(isel->folded_address, 0, register_total * sizeof(const struct ir_inst *));
+	memset(definition_count, 0, register_total * sizeof(unsigned));
+	memset(definition, 0, register_total * sizeof(const struct ir_inst *));
+	memset(definition_block, 0, register_total * sizeof(uint32_t));
+
+	/* A scalar parameter is defined at the entry. */
+	for (number = 0;
+	     number < func->params.count;
+	     number++) {
+		param = ir_param_at(func, number);
+		if (param->type != IR_BLK)
+			definition_count[param->vreg]++;
+	}
+
+	/* Counts every use and every definition. */
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+
+			/* The three operands of the instruction. */
+			for (operand_number = 0;
+			     operand_number < 3;
+			     operand_number++)
+				a64_note_use(isel->use_count, &inst->a[operand_number]);
+
+			/* A call also reads its callee, its arguments and the address its result goes to. */
+			if (inst->op == IR_CALL) {
+				a64_note_use(isel->use_count, &inst->call->callee);
+				a64_note_use(isel->use_count, &inst->call->ret_address);
+				for (number = 0;
+				     number < inst->call->arg_count;
+				     number++)
+					a64_note_use(isel->use_count, &inst->call->args[number].value);
+			}
+
+			/* Remembers where the register is defined. */
+			if (inst->result != 0) {
+				definition_count[inst->result]++;
+				definition[inst->result] = inst;
+				definition_block[inst->result] = block_number;
+			}
+		}
+	}
+
+	/* A register defined once, in the block that uses it once as the address of a load or store, needs no register of its own. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op != IR_LOAD && inst->op != IR_STORE)
+				continue;
+
+			if (inst->a[0].kind != IR_OPD_VREG)
+				continue;
+
+			address = inst->a[0].u.vreg;
+			if (definition[address] == NULL)
+				continue;
+
+			if (definition_count[address] != 1 || isel->use_count[address] != 1)
+				continue;
+
+			if (definition_block[address] != block_number)
+				continue;
+
+			foldable = a64_foldable_slot_address(definition[address]);
+			if (foldable)
+				isel->folded_address[address] = definition[address];
+		}
+	}
 }
 
-/* Gives every IR register a virtual register of its class, or a slot for F80. */
-ZC_STUB_STATIC static void
+/* Gives every IR register a virtual register of its class, or a slot for long double, and every IR slot a machine slot. */
+static void
 a64_map_registers(
 	struct a64_isel *isel)
 {
-	ZC_UNUSED_PARAMETER(isel);
+	const struct ir_func *func;
+	const struct ir_slot *ir_slot;
+	const struct ir_param *param;
+	struct cg_slot *slot;
+	enum ir_type type;
+	size_t register_total;
+	uint32_t slot_count;
+	uint32_t slot_number;
+	uint32_t register_number;
+	unsigned number;
 
-	ZC_STUB();
+	func = isel->func;
+	register_total = (size_t)func->vreg_count + 1;
+	slot_count = (uint32_t)func->slots.count;
+
+	/* Makes the maps. */
+	isel->vreg_map = zc_arena_alloc(isel->arena, register_total * sizeof(cg_reg), sizeof(cg_reg));
+	isel->f128_slot = zc_arena_alloc(isel->arena, register_total * sizeof(int32_t), sizeof(int32_t));
+	memset(isel->vreg_map, 0, register_total * sizeof(cg_reg));
+
+	/* Creates the frame slots first and in order, so that IR slot n is machine slot n. */
+	for (slot_number = 0;
+	     slot_number < slot_count;
+	     slot_number++) {
+		ir_slot = ir_slot_at(func, slot_number);
+		cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
+	}
+
+	/* The registers fill a by-value aggregate parameter's slot eight bytes at a time, so the slot must be a multiple of eight. */
+	for (number = 0;
+	     number < func->params.count;
+	     number++) {
+		param = ir_param_at(func, number);
+		if (param->type != IR_BLK)
+			continue;
+
+		slot = cg_slot_at(isel->out, param->slot);
+		slot->size = cg_align_up(slot->size, 8);
+	}
+
+	/* Gives each register of the function its form. */
+	for (register_number = 1;
+	     register_number <= func->vreg_count;
+	     register_number++) {
+		type = ir_vreg_type(func, register_number);
+		isel->f128_slot[register_number] = -1;
+
+		switch (type) {
+		case IR_I8:
+		case IR_I16:
+		case IR_I32:
+		case IR_I64:
+			isel->vreg_map[register_number] = cg_vreg_new(isel->out, A64_CLASS_GPR);
+			break;
+
+		case IR_F32:
+		case IR_F64:
+			isel->vreg_map[register_number] = cg_vreg_new(isel->out, A64_CLASS_FPR);
+			break;
+
+		case IR_F128:
+			/* A long double never lives in a register: it has 16 bytes of frame. */
+			isel->f128_slot[register_number] = (int32_t)cg_slot_new(isel->out, 16, 16);
+			break;
+
+		default:
+			zc_internal_error(__FILE__, __LINE__, "register of a type arm64 has no register for");
+			break;
+		}
+	}
+}
+
+/* Returns the machine slot that stands for the first stacked argument, making it the first time it is needed. */
+static int32_t
+a64_entry_args_slot(
+	struct a64_isel *isel)
+{
+	/* The slot has no size; the frame layout puts it where the caller's stacked arguments begin. */
+	if (isel->entry_args_slot < 0)
+		isel->entry_args_slot = (int32_t)cg_slot_new(isel->out, 0, 16);
+
+	/* Succeeded: the slot of the first stacked argument. */
+	return isel->entry_args_slot;
 }
 
 /* Lowers the entry: parameters from their ABI locations, the variadic save areas. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_entry(
 	struct a64_isel *isel)
 {
-	ZC_UNUSED_PARAMETER(isel);
+	int is_float;
+	const struct ir_func *func;
+	const struct ir_param *param;
+	const struct a64_arg_loc *loc;
+	struct cg_operand object;
+	struct cg_operand source;
+	struct cg_operand destination;
+	enum ir_type *types;
+	const struct ir_agg **aggs;
+	cg_reg pointer;
+	unsigned count;
+	unsigned number;
+	unsigned part_number;
+	unsigned size;
+	int32_t slot;
 
-	ZC_STUB();
+	func = isel->func;
+	count = (unsigned)func->params.count;
+
+	/* Lays out the parameters as a caller would have placed them. */
+	types = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(enum ir_type), sizeof(enum ir_type));
+	aggs = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(const struct ir_agg *), sizeof(const struct ir_agg *));
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		types[number] = param->type;
+		aggs[number] = param->agg;
+	}
+
+	a64_layout_call(count, types, (const struct ir_agg *const *)aggs, func->ret_type, func->ret_agg, isel->arena, &isel->params);
+
+	/* A result in memory comes with its address in x8; keep it for the return. */
+	if (isel->params.ret.indirect_result) {
+		isel->indirect_result = a64_new_register(isel, A64_CLASS_GPR);
+		a64_emit2(isel, A64_MOV, cg_opd_reg(isel->indirect_result, 8), cg_opd_reg(A64_X8, 8));
+	}
+
+	/* A variadic function saves every argument register in two save areas, so that va_arg finds the unnamed arguments there. */
+	if (func->variadic) {
+		isel->gr_save_slot = (int32_t)cg_slot_new(isel->out, A64_GR_SAVE_SIZE, 16);
+		isel->vr_save_slot = (int32_t)cg_slot_new(isel->out, A64_VR_SAVE_SIZE, 16);
+		for (number = 0;
+		     number < 8;
+		     number++)
+			a64_emit2(isel, A64_STR, cg_opd_reg(a64_gpr_argument_registers[number], 8), cg_opd_slot((uint32_t)isel->gr_save_slot, 8 * (int64_t)number, 8));
+
+		for (number = 0;
+		     number < 8;
+		     number++)
+			a64_emit2(isel, A64_STR_FP, cg_opd_reg(a64_fpr_argument_registers[number], 16), cg_opd_slot((uint32_t)isel->vr_save_slot, 16 * (int64_t)number, 16));
+	}
+
+	/* Copies each parameter from its register or its place on the caller's stack. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		loc = &isel->params.args[number];
+		is_float = ir_type_is_float(param->type);
+
+		/* A parameter that takes no register and no stack (an empty aggregate) has nothing to copy. */
+		if (loc->cls.kind == A64_ARG_NONE)
+			continue;
+
+		/* The stacked arguments of the caller start at the slot that stands for them. */
+		if (loc->on_stack) {
+			slot = a64_entry_args_slot(isel);
+			source = cg_opd_slot((uint32_t)slot, (int64_t)loc->stack_offset, 8);
+		}
+
+		if (param->type == IR_BLK) {
+			/* An aggregate parameter is rebuilt in its slot. */
+			object = cg_opd_slot(param->slot, 0, 8);
+			if (loc->by_reference) {
+				/* A large aggregate arrives as a pointer to the caller's copy. */
+				pointer = a64_new_register(isel, A64_CLASS_GPR);
+				if (loc->on_stack)
+					a64_emit2(isel, A64_LDR, cg_opd_reg(pointer, 8), source);
+				else
+					a64_emit2(isel, A64_MOV, cg_opd_reg(pointer, 8), cg_opd_reg(loc->parts[0].reg, 8));
+
+				source = cg_opd_mem(pointer, CG_REG_NONE, 1, 0, 8);
+				a64_copy_memory(isel, &object, &source, param->agg->size);
+			} else if (loc->on_stack) {
+				a64_copy_memory(isel, &object, &source, param->agg->size);
+			} else {
+				for (part_number = 0;
+				     part_number < loc->part_count;
+				     part_number++)
+					a64_store_part(isel, &object, &loc->parts[part_number], loc->parts[part_number].reg);
+			}
+		} else if (param->type == IR_F128) {
+			/* A long double parameter is kept in its slot. */
+			destination = cg_opd_slot((uint32_t)isel->f128_slot[param->vreg], 0, 16);
+			if (loc->on_stack) {
+				a64_copy_memory(isel, &destination, &source, 16);
+			} else {
+				a64_emit2(isel, A64_STR_FP, cg_opd_reg(loc->parts[0].reg, 16), destination);
+			}
+		} else if (loc->on_stack) {
+			/* A scalar that did not fit in a register is loaded from the stack. */
+			size = ir_type_size(param->type);
+			source.size = size;
+			if (is_float)
+				a64_emit2(isel, A64_LDR_FP, cg_opd_reg(isel->vreg_map[param->vreg], size), source);
+			else
+				a64_emit2(isel, A64_LDR, cg_opd_reg(isel->vreg_map[param->vreg], a64_reg_size(param->type)), source);
+		} else if (is_float) {
+			/* A floating-point scalar in a V register is copied to its virtual register. */
+			size = ir_type_size(param->type);
+			a64_emit2(isel, A64_FMOV, cg_opd_reg(isel->vreg_map[param->vreg], size), cg_opd_reg(loc->parts[0].reg, size));
+		} else {
+			/* An integer in an x register is copied to its virtual register. */
+			size = a64_reg_size(param->type);
+			a64_emit2(isel, A64_MOV, cg_opd_reg(isel->vreg_map[param->vreg], size), cg_opd_reg(loc->parts[0].reg, size));
+		}
+	}
+
+	/* Goes on to the first IR block. */
+	a64_emit1(isel, A64_B, cg_opd_block(isel->block_base));
 }
 
 /* Lowers one IR block. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_block(
 	struct a64_isel *isel,
 	const struct ir_block *block)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(block);
+	const struct ir_inst *inst;
+	const struct ir_inst *next;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	int fused;
 
-	ZC_STUB();
+	/* The instructions of this block go to its machine block. */
+	isel->current = a64_ir_block(isel, block->index);
+	inst_count = ir_inst_count(block);
+
+	/* Lowers the instructions in order; a comparison that fuses with the branch after it takes the branch with it. */
+	for (inst_number = 0;
+	     inst_number < inst_count;
+	     inst_number++) {
+		inst = ir_inst_at(block, inst_number);
+		next = NULL;
+		if (inst_number + 1 < inst_count)
+			next = ir_inst_at(block, inst_number + 1);
+
+		a64_lower_inst(isel, inst, next);
+
+		fused = a64_branch_fused(isel, inst, next);
+		if (fused)
+			inst_number++;
+	}
+}
+
+/*
+ * Tells whether a comparison and the conditional branch after it become one
+ * compare and branch: the comparison's result is read only by that branch.
+ */
+int
+a64_branch_fused(
+	const struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	/* Only a comparison starts a fused pair. */
+	if (inst->op != IR_ICMP && inst->op != IR_FCMP)
+		return 0;
+
+	/* The next instruction must be the conditional branch of this block. */
+	if (next == NULL || next->op != IR_CBR)
+		return 0;
+
+	/* The branch must test the comparison's result, and nothing else may read it. */
+	if (next->a[0].kind != IR_OPD_VREG || next->a[0].u.vreg != inst->result)
+		return 0;
+
+	if (isel->use_count[inst->result] != 1)
+		return 0;
+
+	/* Succeeded: the pair is lowered together. */
+	return 1;
 }
 
 /* Lowers one IR instruction, fusing it with the next one when they combine. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_inst(
 	struct a64_isel *isel,
 	const struct ir_inst *inst,
 	const struct ir_inst *next)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(next);
+	int is_float;
+	const struct ir_inst *branch;
+	struct cg_operand destination_list;
+	struct cg_operand source_list;
+	cg_reg result;
+	int fused;
 
-	ZC_STUB();
+	/* Whether the instruction works on a floating-point value, which another file lowers. */
+	is_float = ir_type_is_float(inst->type);
+
+	/* Lowers the instruction by its operation. */
+	switch (inst->op) {
+	case IR_COPY:
+		if (is_float)
+			a64_fp_lower(isel, inst, next);
+		else
+			a64_lower_copy(isel, inst);
+		break;
+
+	case IR_CONST:
+		if (is_float)
+			a64_fp_lower(isel, inst, next);
+		else
+			a64_lower_constant(isel, inst);
+		break;
+
+	case IR_SLOTADDR:
+		/* A slot address that is folded into its one access needs no instruction. */
+		if (isel->folded_address[inst->result] == inst)
+			break;
+
+		result = isel->vreg_map[inst->result];
+		a64_emit2(isel, A64_ADD, cg_opd_reg(result, 8), cg_opd_slot(inst->slot, 0, 8));
+		break;
+
+	case IR_GLOBALADDR:
+		result = isel->vreg_map[inst->result];
+		a64_lower_global_address(isel, result, inst->a[0].u.global.symbol, inst->a[0].u.global.offset);
+		break;
+
+	case IR_ADD:
+	case IR_SUB:
+	case IR_MUL:
+	case IR_AND:
+	case IR_OR:
+	case IR_XOR:
+		a64_lower_binary(isel, inst);
+		break;
+
+	case IR_SDIV:
+	case IR_UDIV:
+	case IR_SREM:
+	case IR_UREM:
+		a64_lower_division(isel, inst);
+		break;
+
+	case IR_SHL:
+	case IR_LSHR:
+	case IR_ASHR:
+		a64_lower_shift(isel, inst);
+		break;
+
+	case IR_NEG:
+	case IR_NOT:
+		a64_lower_unary(isel, inst);
+		break;
+
+	case IR_FADD:
+	case IR_FSUB:
+	case IR_FMUL:
+	case IR_FDIV:
+	case IR_FNEG:
+	case IR_FCMP:
+	case IR_SITOFP:
+	case IR_UITOFP:
+	case IR_FPTOSI:
+	case IR_FPTOUI:
+	case IR_FPEXT:
+	case IR_FPTRUNC:
+		a64_fp_lower(isel, inst, next);
+		break;
+
+	case IR_ICMP:
+		/* A comparison that feeds the branch after it is lowered with it. */
+		branch = NULL;
+		fused = a64_branch_fused(isel, inst, next);
+		if (fused)
+			branch = next;
+
+		a64_lower_icmp(isel, inst, branch);
+		break;
+
+	case IR_SEXT:
+	case IR_ZEXT:
+	case IR_TRUNC:
+		a64_lower_int_conversion(isel, inst);
+		break;
+
+	case IR_LOAD:
+		if (is_float)
+			a64_fp_lower(isel, inst, next);
+		else
+			a64_lower_load(isel, inst);
+		break;
+
+	case IR_STORE:
+		if (is_float)
+			a64_fp_lower(isel, inst, next);
+		else
+			a64_lower_store(isel, inst);
+		break;
+
+	case IR_MEMCPY:
+		a64_lower_memcpy(isel, &inst->a[0], &inst->a[1], inst->size, inst->align);
+		break;
+
+	case IR_MEMSET:
+		a64_lower_memset(isel, &inst->a[0], &inst->a[1], inst->size, inst->align);
+		break;
+
+	case IR_ALLOCA:
+		a64_lower_alloca(isel, inst);
+		break;
+
+	case IR_STACKSAVE:
+		a64_lower_stacksave(isel, inst);
+		break;
+
+	case IR_STACKRESTORE:
+		a64_lower_stackrestore(isel, inst);
+		break;
+
+	case IR_ATOMIC_LOAD:
+		a64_lower_atomic_load(isel, inst);
+		break;
+
+	case IR_ATOMIC_STORE:
+		a64_lower_atomic_store(isel, inst);
+		break;
+
+	case IR_ATOMIC_RMW:
+		a64_lower_atomic_rmw(isel, inst);
+		break;
+
+	case IR_CMPXCHG:
+		a64_lower_cmpxchg(isel, inst);
+		break;
+
+	case IR_FENCE:
+		a64_lower_fence(isel, inst);
+		break;
+
+	case IR_CALL:
+		a64_lower_call(isel, inst);
+		break;
+
+	case IR_VASTART:
+		a64_lower_vastart(isel, inst);
+		break;
+
+	case IR_VAARG:
+		a64_lower_vaarg(isel, inst);
+		break;
+
+	case IR_VACOPY:
+		/* A va_list is 32 bytes, copied through a general register. */
+		destination_list = a64_address(isel, &inst->a[0], 0, 8);
+		source_list = a64_address(isel, &inst->a[1], 0, 8);
+		a64_copy_memory(isel, &destination_list, &source_list, A64_VA_LIST_SIZE);
+		break;
+
+	case IR_VAEND:
+		/* Ending a va_list needs no code. */
+		break;
+
+	case IR_BR:
+	case IR_CBR:
+		a64_lower_branch(isel, inst);
+		break;
+
+	case IR_SWITCH:
+		a64_lower_switch(isel, inst);
+		break;
+
+	case IR_RET:
+		a64_lower_return(isel, inst);
+		break;
+
+	case IR_UNREACHABLE:
+		/* Nothing can reach here; a branch to itself keeps the block well formed. */
+		a64_emit1(isel, A64_B, cg_opd_block(isel->current));
+		break;
+
+	default:
+		zc_error(isel->diag, &inst->loc, "arm64 cannot lower the operation %s", ir_op_name(inst->op));
+		break;
+	}
 }
 
-/* Returns the MIR operand of an IR value: register or immediate. */
-ZC_STUB_STATIC static cg_reg
+/* Makes a new virtual register of a class. */
+cg_reg
+a64_new_register(
+	struct a64_isel *isel,
+	unsigned reg_class)
+{
+	cg_reg reg;
+
+	/* Asks the function for the register. */
+	reg = cg_vreg_new(isel->out, reg_class);
+
+	/* Succeeded: the new register. */
+	return reg;
+}
+
+/* Appends an instruction to the block being lowered. */
+static struct cg_inst *
+a64_append(
+	struct a64_isel *isel,
+	uint32_t opcode,
+	unsigned operand_count)
+{
+	struct cg_block *block;
+	struct cg_inst *inst;
+
+	/* Finds the machine block and adds the empty instruction to it. */
+	block = cg_block_at(isel->out, isel->current);
+	inst = cg_append(block, opcode, operand_count, NULL);
+
+	/* Succeeded: the instruction, whose operands the caller fills. */
+	return inst;
+}
+
+/* Appends an instruction of one operand. */
+void
+a64_emit1(
+	struct a64_isel *isel,
+	uint32_t opcode,
+	struct cg_operand first)
+{
+	struct cg_inst *inst;
+
+	/* Appends the instruction and sets its operand. */
+	inst = a64_append(isel, opcode, 1);
+	inst->op[0] = first;
+}
+
+/* Appends an instruction of two operands. */
+void
+a64_emit2(
+	struct a64_isel *isel,
+	uint32_t opcode,
+	struct cg_operand first,
+	struct cg_operand second)
+{
+	struct cg_inst *inst;
+
+	/* Appends the instruction and sets its operands. */
+	inst = a64_append(isel, opcode, 2);
+	inst->op[0] = first;
+	inst->op[1] = second;
+}
+
+/* Appends an instruction of three operands. */
+void
+a64_emit3(
+	struct a64_isel *isel,
+	uint32_t opcode,
+	struct cg_operand first,
+	struct cg_operand second,
+	struct cg_operand third)
+{
+	struct cg_inst *inst;
+
+	/* Appends the instruction and sets its operands. */
+	inst = a64_append(isel, opcode, 3);
+	inst->op[0] = first;
+	inst->op[1] = second;
+	inst->op[2] = third;
+}
+
+/* Appends an empty machine block and returns its number. */
+static uint32_t
+a64_new_block(
+	struct a64_isel *isel)
+{
+	struct cg_block *block;
+
+	/* Asks the function for the block. */
+	block = cg_block_new(isel->out);
+
+	/* Succeeded: the number of the new block. */
+	return block->index;
+}
+
+/* Returns the machine block of an IR block. */
+uint32_t
+a64_ir_block(
+	const struct a64_isel *isel,
+	uint32_t block)
+{
+	/* The entry block comes first, so every IR block moves up by the base. */
+	return block + isel->block_base;
+}
+
+/* Returns the size of the register operand that holds a value of an integer type: 8 for 64 bits, 4 for the narrower ones. */
+unsigned
+a64_reg_size(
+	enum ir_type type)
+{
+	/* Only a 64-bit value needs an x register. */
+	if (type == IR_I64)
+		return 8;
+
+	/* Succeeded: a w register holds the narrower ones. */
+	return 4;
+}
+
+/* Returns the mask of the bits a value of an integer type uses. */
+uint64_t
+a64_type_mask(
+	enum ir_type type)
+{
+	unsigned size;
+
+	size = ir_type_size(type);
+
+	/* A full-width value uses every bit. */
+	if (size >= 8)
+		return ~(uint64_t)0;
+
+	/* Succeeded: the low bits the type has. */
+	return ((uint64_t)1 << (size * 8)) - 1;
+}
+
+/* Returns a value of bytes bytes as a signed 64-bit number. */
+static int64_t
+a64_sign_extend(
+	uint64_t value,
+	unsigned bytes)
+{
+	uint64_t sign_bit;
+
+	/* A 64-bit value is its own signed value. */
+	if (bytes >= 8)
+		return (int64_t)value;
+
+	/* Keeps the low bits, and takes the top one as the sign. */
+	value &= ((uint64_t)1 << (bytes * 8)) - 1;
+	sign_bit = (uint64_t)1 << (bytes * 8 - 1);
+	if ((value & sign_bit) != 0)
+		return (int64_t)value - (int64_t)((uint64_t)1 << (bytes * 8));
+
+	/* Succeeded: a nonnegative value. */
+	return (int64_t)value;
+}
+
+/*
+ * Tells whether a load or store of size bytes can take a displacement in its own form.
+ *
+ * Values referenced: [ARMARM] "LDR (immediate)" and "LDUR": an unsigned 12-bit offset scaled by the
+ * access size, or a signed 9-bit unscaled offset.
+ */
+static int
+a64_displacement_fits(
+	int64_t disp,
+	unsigned size)
+{
+	/* A small offset of either sign takes the unscaled form. */
+	if (disp >= -256 && disp <= 255)
+		return 1;
+
+	/* A larger one must be a multiple of the access size within twelve bits of it. */
+	if (disp < 0)
+		return 0;
+
+	if ((disp % (int64_t)size) != 0)
+		return 0;
+
+	if (disp / (int64_t)size > 4095)
+		return 0;
+
+	/* Succeeded: the scaled form holds it. */
+	return 1;
+}
+
+/* Returns a memory operand base + disp that its access can encode, adding the displacement to the base in a register when it cannot. */
+static struct cg_operand
+a64_memory_base(
+	struct a64_isel *isel,
+	cg_reg base,
+	int64_t disp,
+	unsigned size)
+{
+	cg_reg address;
+	int fits;
+
+	/* A displacement the access holds is used as it is. */
+	fits = a64_displacement_fits(disp, size);
+	if (fits)
+		return cg_opd_mem(base, CG_REG_NONE, 1, disp, size);
+
+	/* Any other displacement is added to the base first. */
+	address = a64_new_register(isel, A64_CLASS_GPR);
+	a64_add_constant(isel, address, base, disp);
+
+	/* Succeeded: the access goes through the new address. */
+	return cg_opd_mem(address, CG_REG_NONE, 1, 0, size);
+}
+
+/* Returns a memory operand moved by extra bytes and accessing size bytes; a frame slot is left to the frame layout. */
+struct cg_operand
+a64_memory_at(
+	struct a64_isel *isel,
+	const struct cg_operand *memory,
+	int64_t extra,
+	unsigned size)
+{
+	struct cg_operand moved;
+
+	/* A frame slot's displacement is resolved after the frame is laid out. */
+	if (memory->u.mem.slot >= 0) {
+		moved = *memory;
+		moved.size = size;
+		moved.u.mem.disp += extra;
+		return moved;
+	}
+
+	/* Anything else is a register and a displacement the access must hold. */
+	moved = a64_memory_base(isel, memory->u.mem.base, memory->u.mem.disp + extra, size);
+	return moved;
+}
+
+/* Returns a register holding the address of a memory operand. */
+static cg_reg
+a64_memory_address(
+	struct a64_isel *isel,
+	const struct cg_operand *memory)
+{
+	int is_virtual;
+	cg_reg address;
+
+	/* The address of a frame slot is made by the frame layout. */
+	if (memory->u.mem.slot >= 0) {
+		address = a64_new_register(isel, A64_CLASS_GPR);
+		a64_emit2(isel, A64_ADD, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)memory->u.mem.slot, memory->u.mem.disp, 8));
+		return address;
+	}
+
+	/* A register with no displacement is the address itself. */
+	is_virtual = cg_reg_is_virtual(memory->u.mem.base);
+	if (memory->u.mem.disp == 0 && is_virtual)
+		return memory->u.mem.base;
+
+	/* Anything else is the base plus the displacement. */
+	address = a64_new_register(isel, A64_CLASS_GPR);
+	a64_add_constant(isel, address, memory->u.mem.base, memory->u.mem.disp);
+
+	/* Succeeded: the register holding the address. */
+	return address;
+}
+
+/* Sets dst to src plus a constant, with an immediate when the constant is one. */
+static void
+a64_add_constant(
+	struct a64_isel *isel,
+	cg_reg dst,
+	cg_reg src,
+	int64_t value)
+{
+	cg_reg constant;
+	uint64_t negated;
+	unsigned imm12;
+	unsigned shift12;
+	int encodable;
+
+	/* Adding nothing is a copy. */
+	if (value == 0) {
+		a64_emit2(isel, A64_MOV, cg_opd_reg(dst, 8), cg_opd_reg(src, 8));
+		return;
+	}
+
+	/* A positive constant that an add holds. */
+	if (value > 0) {
+		encodable = a64_add_immediate((uint64_t)value, &imm12, &shift12);
+		if (encodable) {
+			a64_emit3(isel, A64_ADD, cg_opd_reg(dst, 8), cg_opd_reg(src, 8), cg_opd_imm(value, 8));
+			return;
+		}
+	}
+
+	/* A negative constant whose magnitude a subtract holds. */
+	if (value < 0) {
+		negated = (uint64_t)0 - (uint64_t)value;
+		encodable = a64_add_immediate(negated, &imm12, &shift12);
+		if (encodable) {
+			a64_emit3(isel, A64_SUB, cg_opd_reg(dst, 8), cg_opd_reg(src, 8), cg_opd_imm((int64_t)negated, 8));
+			return;
+		}
+	}
+
+	/* Any other constant is made in a register first. */
+	constant = a64_new_register(isel, A64_CLASS_GPR);
+	a64_move_constant(isel, constant, (uint64_t)value, 8);
+	a64_emit3(isel, A64_ADD, cg_opd_reg(dst, 8), cg_opd_reg(src, 8), cg_opd_reg(constant, 8));
+}
+
+/*
+ * Moves a constant into a register: the first rule that holds of one MOVZ, one
+ * MOVN, a logical immediate, then MOVN or MOVZ followed by MOVK for the rest.
+ *
+ * Values referenced: [ARMARM] "MOVZ", "MOVN", "MOVK" (16-bit chunks, lsl 0/16/32/48) and "ORR
+ * (immediate)" with the bitmask immediates.
+ */
+void
+a64_move_constant(
+	struct a64_isel *isel,
+	cg_reg dst,
+	uint64_t value,
+	unsigned size)
+{
+	uint64_t mask;
+	uint64_t inverse;
+	unsigned chunk_count;
+	unsigned width;
+	unsigned chunks[4];
+	unsigned inverse_chunks[4];
+	unsigned zero_count;
+	unsigned ones_count;
+	unsigned nonzero_chunks;
+	unsigned first;
+	unsigned number;
+	unsigned n;
+	unsigned immr;
+	unsigned imms;
+	int encodable;
+
+	/* A 32-bit move sees only the low 32 bits. */
+	width = 64;
+	chunk_count = 4;
+	mask = ~(uint64_t)0;
+	if (size == 4) {
+		width = 32;
+		chunk_count = 2;
+		mask = 0xffffffffU;
+	}
+
+	value &= mask;
+	inverse = ~value & mask;
+
+	/* Splits the value and its inverse into 16-bit chunks, lowest first. */
+	zero_count = 0;
+	ones_count = 0;
+	nonzero_chunks = 0;
+	for (number = 0;
+	     number < chunk_count;
+	     number++) {
+		chunks[number] = (unsigned)((value >> (16 * number)) & 0xffffU);
+		inverse_chunks[number] = (unsigned)((inverse >> (16 * number)) & 0xffffU);
+		if (chunks[number] == 0)
+			zero_count++;
+		else
+			nonzero_chunks++;
+
+		if (chunks[number] == 0xffffU)
+			ones_count++;
+	}
+
+	/* A value with at most one nonzero chunk is one MOVZ. */
+	if (nonzero_chunks <= 1) {
+		first = 0;
+		for (number = 0;
+		     number < chunk_count;
+		     number++) {
+			if (chunks[number] != 0)
+				first = number;
+		}
+
+		a64_emit3(isel, A64_MOVZ, cg_opd_reg(dst, size), cg_opd_imm((int64_t)chunks[first], 4), cg_opd_imm((int64_t)(16 * first), 4));
+		return;
+	}
+
+	/* A value whose inverse has one nonzero chunk is one MOVN. */
+	nonzero_chunks = 0;
+	first = 0;
+	for (number = 0;
+	     number < chunk_count;
+	     number++) {
+		if (inverse_chunks[number] != 0) {
+			nonzero_chunks++;
+			first = number;
+		}
+	}
+
+	if (nonzero_chunks <= 1) {
+		a64_emit3(isel, A64_MOVN, cg_opd_reg(dst, size), cg_opd_imm((int64_t)inverse_chunks[first], 4), cg_opd_imm((int64_t)(16 * first), 4));
+		return;
+	}
+
+	/* A bit pattern that repeats runs of ones is one ORR with the zero register. */
+	encodable = a64_logical_immediate(value, width, &n, &immr, &imms);
+	if (encodable) {
+		a64_emit2(isel, A64_ORR_IMM_ZR, cg_opd_reg(dst, size), cg_opd_imm((int64_t)value, size));
+		return;
+	}
+
+	/* Mostly ones: starts from MOVN of the first chunk that is not all ones, and sets the others with MOVK. */
+	if (ones_count > zero_count) {
+		first = chunk_count;
+		for (number = chunk_count;
+		     number > 0;
+		     number--) {
+			if (chunks[number - 1] != 0xffffU)
+				first = number - 1;
+		}
+
+		a64_emit3(isel, A64_MOVN, cg_opd_reg(dst, size), cg_opd_imm((int64_t)inverse_chunks[first], 4), cg_opd_imm((int64_t)(16 * first), 4));
+		for (number = 0;
+		     number < chunk_count;
+		     number++) {
+			if (number == first || chunks[number] == 0xffffU)
+				continue;
+
+			a64_emit3(isel, A64_MOVK, cg_opd_reg(dst, size), cg_opd_imm((int64_t)chunks[number], 4), cg_opd_imm((int64_t)(16 * number), 4));
+		}
+
+		return;
+	}
+
+	/* Otherwise: MOVZ of the first nonzero chunk, and MOVK for the other nonzero chunks. */
+	first = chunk_count;
+	for (number = chunk_count;
+	     number > 0;
+	     number--) {
+		if (chunks[number - 1] != 0)
+			first = number - 1;
+	}
+
+	a64_emit3(isel, A64_MOVZ, cg_opd_reg(dst, size), cg_opd_imm((int64_t)chunks[first], 4), cg_opd_imm((int64_t)(16 * first), 4));
+	for (number = 0;
+	     number < chunk_count;
+	     number++) {
+		if (number == first || chunks[number] == 0)
+			continue;
+
+		a64_emit3(isel, A64_MOVK, cg_opd_reg(dst, size), cg_opd_imm((int64_t)chunks[number], 4), cg_opd_imm((int64_t)(16 * number), 4));
+	}
+}
+
+/* Returns the register of an IR value: a register as it is, a constant or a symbol address made in a new register. */
+cg_reg
 a64_value(
 	struct a64_isel *isel,
 	const struct ir_operand *operand,
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(operand);
-	ZC_UNUSED_PARAMETER(type);
+	cg_reg reg;
 
-	ZC_STUB();
-	return 0;
+	/* A register operand is already a register. */
+	if (operand->kind == IR_OPD_VREG)
+		return isel->vreg_map[operand->u.vreg];
+
+	/* A constant is made in a new register. */
+	if (operand->kind == IR_OPD_IMM) {
+		reg = a64_new_register(isel, A64_CLASS_GPR);
+		a64_move_constant(isel, reg, operand->u.imm & a64_type_mask(type), a64_reg_size(type));
+		return reg;
+	}
+
+	/* The address of a symbol is made in a new register. */
+	if (operand->kind == IR_OPD_GLOBAL) {
+		reg = a64_new_register(isel, A64_CLASS_GPR);
+		a64_lower_global_address(isel, reg, operand->u.global.symbol, operand->u.global.offset);
+		return reg;
+	}
+
+	/* No other kind of operand is a value. */
+	zc_internal_error(__FILE__, __LINE__, "operand that is not a value");
+	return CG_REG_NONE;
 }
 
-/* Returns the MIR memory operand of base plus offset. */
-ZC_STUB_STATIC static struct cg_operand
+/* Returns the memory operand of base plus offset for an access of access_size bytes. */
+struct cg_operand
 a64_address(
 	struct a64_isel *isel,
 	const struct ir_operand *base,
 	int64_t offset,
 	unsigned access_size)
 {
-	struct cg_operand stub_value;
+	cg_reg reg;
+	const struct ir_inst *folded;
+	struct cg_operand memory;
 
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(base);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(access_size);
+	/* A register is the base; a slot address used only here is folded into the access. */
+	if (base->kind == IR_OPD_VREG) {
+		folded = isel->folded_address[base->u.vreg];
+		if (folded != NULL) {
+			memory = cg_opd_slot(folded->slot, offset, access_size);
+			return memory;
+		}
 
-	memset(&stub_value, 0, sizeof(stub_value));
+		memory = a64_memory_base(isel, isel->vreg_map[base->u.vreg], offset, access_size);
+		return memory;
+	}
 
-	ZC_STUB();
-	return stub_value;
+	/* A constant address is made in a register, with the offset added in. */
+	if (base->kind == IR_OPD_IMM) {
+		reg = a64_new_register(isel, A64_CLASS_GPR);
+		a64_move_constant(isel, reg, base->u.imm + (uint64_t)offset, 8);
+		memory = cg_opd_mem(reg, CG_REG_NONE, 1, 0, access_size);
+		return memory;
+	}
+
+	/* The address of a symbol is made in a register, and the access offset goes in the displacement. */
+	if (base->kind == IR_OPD_GLOBAL) {
+		reg = a64_new_register(isel, A64_CLASS_GPR);
+		a64_lower_global_address(isel, reg, base->u.global.symbol, base->u.global.offset);
+		memory = a64_memory_base(isel, reg, offset, access_size);
+		return memory;
+	}
+
+	/* No other kind of operand is an address. */
+	zc_internal_error(__FILE__, __LINE__, "operand that is not an address");
+	return cg_opd_none();
 }
 
 /* Lowers the address of a symbol: adrp and add for local definitions, a GOT load otherwise. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_global_address(
 	struct a64_isel *isel,
 	cg_reg result,
 	uint32_t symbol,
 	int64_t offset)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(result);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(offset);
+	const struct ir_symbol *definition;
+	int local;
 
-	ZC_STUB();
+	/* A thread-local symbol is reached through the thread pointer. */
+	definition = ir_symbol_at(isel->module, symbol);
+	if (definition->thread_local) {
+		a64_lower_tls_address(isel, result, symbol, offset);
+		return;
+	}
+
+	/* A symbol bound in this module is an adrp and an add of the low twelve bits. */
+	local = a64_symbol_is_local(isel->module, symbol);
+	if (local) {
+		a64_emit2(isel, A64_ADRP, cg_opd_reg(result, 8), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+		a64_emit3(isel, A64_ADD_LO12, cg_opd_reg(result, 8), cg_opd_reg(result, 8), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+		return;
+	}
+
+	/* Any other symbol's address is read from its GOT slot, and the offset is added to it. */
+	a64_emit2(isel, A64_ADRP, cg_opd_reg(result, 8), cg_opd_sym(symbol + 1, 0, CG_REF_GOT));
+	a64_emit3(isel, A64_LDR_GOT, cg_opd_reg(result, 8), cg_opd_reg(result, 8), cg_opd_sym(symbol + 1, 0, CG_REF_GOT));
+	if (offset != 0)
+		a64_add_constant(isel, result, result, offset);
 }
 
-/* Tells whether a symbol is defined in this module and bound here. */
-ZC_STUB_STATIC static int
+/*
+ * Tells whether a symbol is defined in this module and bound here.
+ *
+ * Such a symbol cannot be replaced by another module's definition, so its
+ * address needs no GOT slot and a call to it needs no PLT entry.
+ */
+static int
 a64_symbol_is_local(
 	const struct ir_module *module,
 	uint32_t symbol)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
+	const struct ir_symbol *definition;
 
-	ZC_STUB();
+	definition = ir_symbol_at(module, symbol);
+
+	/* A symbol this module does not define is somebody else's. */
+	if (!definition->defined)
+		return 0;
+
+	/* A static definition and a definition that is not exported cannot be interposed. */
+	if (definition->linkage == IR_LINK_INTERNAL)
+		return 1;
+
+	if (definition->visibility == ZC_STV_HIDDEN)
+		return 1;
+
+	if (definition->visibility == ZC_STV_PROTECTED)
+		return 1;
+
+	if (definition->visibility == ZC_STV_INTERNAL)
+		return 1;
+
+	/* An exported definition may be replaced at run time. */
 	return 0;
 }
 
-/* Lowers a two-address integer operation. */
-ZC_STUB_STATIC static void
+/* Lowers a copy of an integer value. */
+static void
+a64_lower_copy(
+	struct a64_isel *isel,
+	const struct ir_inst *inst)
+{
+	cg_reg result;
+	cg_reg source;
+	unsigned size;
+
+	result = isel->vreg_map[inst->result];
+	size = a64_reg_size(inst->type);
+
+	/* A register is copied; a constant or an address is made in the result directly. */
+	if (inst->a[0].kind == IR_OPD_VREG) {
+		source = isel->vreg_map[inst->a[0].u.vreg];
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, size), cg_opd_reg(source, size));
+	} else if (inst->a[0].kind == IR_OPD_IMM) {
+		a64_move_constant(isel, result, inst->a[0].u.imm & a64_type_mask(inst->type), size);
+	} else {
+		a64_lower_global_address(isel, result, inst->a[0].u.global.symbol, inst->a[0].u.global.offset);
+	}
+}
+
+/* Lowers the constant of an integer type. */
+static void
+a64_lower_constant(
+	struct a64_isel *isel,
+	const struct ir_inst *inst)
+{
+	cg_reg result;
+
+	/* Makes the constant in the result register. */
+	result = isel->vreg_map[inst->result];
+	a64_move_constant(isel, result, inst->imm_low & a64_type_mask(inst->type), a64_reg_size(inst->type));
+}
+
+/*
+ * Lowers an addition, subtraction, product or bitwise operation.
+ *
+ * A constant operand that the instruction can hold is part of it; one that
+ * it cannot is made in a register first.  A narrow operation works in a w
+ * register and leaves the upper bits of its type undefined.
+ */
+static void
 a64_lower_binary(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	const struct ir_operand *first;
+	const struct ir_operand *second;
+	cg_reg result;
+	cg_reg left;
+	cg_reg right;
+	uint64_t bits;
+	uint64_t negated;
+	int64_t signed_value;
+	unsigned size;
+	unsigned width;
+	unsigned imm12;
+	unsigned shift12;
+	unsigned n;
+	unsigned immr;
+	unsigned imms;
+	uint32_t opcode;
+	uint32_t other_opcode;
+	int encodable;
 
-	ZC_STUB();
+	result = isel->vreg_map[inst->result];
+	size = a64_reg_size(inst->type);
+	first = &inst->a[0];
+	second = &inst->a[1];
+
+	/* The operations are commutative for the constant on the left of a sum or a bitwise operation. */
+	if (first->kind == IR_OPD_IMM &&
+	    second->kind == IR_OPD_VREG &&
+	    (inst->op == IR_ADD || inst->op == IR_MUL || inst->op == IR_AND || inst->op == IR_OR || inst->op == IR_XOR)) {
+		first = &inst->a[1];
+		second = &inst->a[0];
+	}
+
+	left = a64_value(isel, first, inst->type);
+
+	/* A product has no immediate form. */
+	if (inst->op == IR_MUL) {
+		right = a64_value(isel, second, inst->type);
+		a64_emit3(isel, A64_MUL, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_reg(right, size));
+		return;
+	}
+
+	/* A sum or a difference with a constant takes an add-immediate of either sign. */
+	if ((inst->op == IR_ADD || inst->op == IR_SUB) && second->kind == IR_OPD_IMM) {
+		opcode = A64_ADD;
+		other_opcode = A64_SUB;
+		if (inst->op == IR_SUB) {
+			opcode = A64_SUB;
+			other_opcode = A64_ADD;
+		}
+
+		signed_value = a64_sign_extend(second->u.imm, ir_type_size(inst->type));
+		negated = (uint64_t)0 - (uint64_t)signed_value;
+		if (signed_value >= 0) {
+			encodable = a64_add_immediate((uint64_t)signed_value, &imm12, &shift12);
+			if (encodable) {
+				a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_imm(signed_value, size));
+				return;
+			}
+		} else {
+			encodable = a64_add_immediate(negated, &imm12, &shift12);
+			if (encodable) {
+				a64_emit3(isel, other_opcode, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_imm((int64_t)negated, size));
+				return;
+			}
+		}
+	}
+
+	/* A bitwise operation with a constant takes a logical immediate when the pattern is one. */
+	if ((inst->op == IR_AND || inst->op == IR_OR || inst->op == IR_XOR) && second->kind == IR_OPD_IMM) {
+		opcode = A64_AND;
+		if (inst->op == IR_OR)
+			opcode = A64_ORR;
+		else if (inst->op == IR_XOR)
+			opcode = A64_EOR;
+
+		/* A w register sees 32 bits and an x register 64. */
+		width = 32;
+		bits = second->u.imm & a64_type_mask(inst->type);
+		if (size == 8)
+			width = 64;
+
+		encodable = a64_logical_immediate(bits, width, &n, &immr, &imms);
+		if (encodable) {
+			a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_imm((int64_t)bits, size));
+			return;
+		}
+	}
+
+	/* Any other second operand is a register. */
+	right = a64_value(isel, second, inst->type);
+	opcode = A64_ADD;
+	if (inst->op == IR_SUB)
+		opcode = A64_SUB;
+	else if (inst->op == IR_AND)
+		opcode = A64_AND;
+	else if (inst->op == IR_OR)
+		opcode = A64_ORR;
+	else if (inst->op == IR_XOR)
+		opcode = A64_EOR;
+
+	a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_reg(right, size));
 }
 
-/* Lowers division and remainder with sdiv, udiv and msub. */
-ZC_STUB_STATIC static void
+/* Lowers a negation or a bitwise complement. */
+static void
+a64_lower_unary(
+	struct a64_isel *isel,
+	const struct ir_inst *inst)
+{
+	cg_reg result;
+	cg_reg source;
+	unsigned size;
+	uint32_t opcode;
+
+	result = isel->vreg_map[inst->result];
+	size = a64_reg_size(inst->type);
+	source = a64_value(isel, &inst->a[0], inst->type);
+
+	/* neg is a subtraction from the zero register; mvn is an or-not with it. */
+	opcode = A64_NEG;
+	if (inst->op == IR_NOT)
+		opcode = A64_MVN;
+
+	a64_emit2(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(source, size));
+}
+
+/*
+ * Extends a narrow value into a new w register, by the sign or by zero.
+ *
+ * An I32 or I64 value needs no extension and is returned as it is; a constant
+ * is made already extended.
+ */
+static cg_reg
+a64_extended(
+	struct a64_isel *isel,
+	const struct ir_operand *operand,
+	enum ir_type type,
+	int is_signed)
+{
+	cg_reg source;
+	cg_reg extended;
+	uint64_t bits;
+
+	/* A constant is made directly in its extended form. */
+	if (operand->kind == IR_OPD_IMM) {
+		extended = a64_new_register(isel, A64_CLASS_GPR);
+		bits = operand->u.imm & a64_type_mask(type);
+		if (is_signed && (type == IR_I8 || type == IR_I16))
+			bits = (uint64_t)a64_sign_extend(bits, ir_type_size(type)) & 0xffffffffU;
+
+		a64_move_constant(isel, extended, bits, a64_reg_size(type));
+		return extended;
+	}
+
+	source = a64_value(isel, operand, type);
+
+	/* A full 32 or 64-bit value is used as it is. */
+	if (type != IR_I8 && type != IR_I16)
+		return source;
+
+	/* A narrow value is extended into a new register. */
+	extended = a64_new_register(isel, A64_CLASS_GPR);
+	a64_extend_register(isel, extended, source, type, is_signed);
+
+	/* Succeeded: the extended value. */
+	return extended;
+}
+
+/* Extends the low byte or halfword of a register into dst, as a 32-bit value. */
+void
+a64_extend_register(
+	struct a64_isel *isel,
+	cg_reg dst,
+	cg_reg src,
+	enum ir_type type,
+	int is_signed)
+{
+	uint32_t opcode;
+
+	/* The extension instruction by width and signedness. */
+	if (type == IR_I8)
+		opcode = is_signed ? A64_SXTB : A64_UXTB;
+	else
+		opcode = is_signed ? A64_SXTH : A64_UXTH;
+
+	a64_emit2(isel, opcode, cg_opd_reg(dst, 4), cg_opd_reg(src, 4));
+}
+
+/* Lowers a division or a remainder. */
+static void
 a64_lower_division(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg result;
+	cg_reg dividend;
+	cg_reg divisor;
+	cg_reg quotient;
+	cg_reg product;
+	unsigned size;
+	int is_signed;
+	int is_remainder;
+	uint32_t opcode;
 
-	ZC_STUB();
+	result = isel->vreg_map[inst->result];
+	size = a64_reg_size(inst->type);
+	is_signed = (inst->op == IR_SDIV || inst->op == IR_SREM);
+	is_remainder = (inst->op == IR_SREM || inst->op == IR_UREM);
+
+	/* A narrow operand is extended to 32 bits first, so that the upper bits do not matter. */
+	dividend = a64_extended(isel, &inst->a[0], inst->type, is_signed);
+	divisor = a64_extended(isel, &inst->a[1], inst->type, is_signed);
+
+	opcode = A64_UDIV;
+	if (is_signed)
+		opcode = A64_SDIV;
+
+	/* A quotient is one divide. */
+	if (!is_remainder) {
+		a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(dividend, size), cg_opd_reg(divisor, size));
+		return;
+	}
+
+	/* A remainder is the dividend less the quotient times the divisor (msub would read three registers). */
+	quotient = a64_new_register(isel, A64_CLASS_GPR);
+	product = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit3(isel, opcode, cg_opd_reg(quotient, size), cg_opd_reg(dividend, size), cg_opd_reg(divisor, size));
+	a64_emit3(isel, A64_MUL, cg_opd_reg(product, size), cg_opd_reg(quotient, size), cg_opd_reg(divisor, size));
+	a64_emit3(isel, A64_SUB, cg_opd_reg(result, size), cg_opd_reg(dividend, size), cg_opd_reg(product, size));
 }
 
-/* Lowers a shift, extending a narrow operand first. */
-ZC_STUB_STATIC static void
+/* Lowers a shift, extending a narrow operand first when the shift brings upper bits down. */
+static void
 a64_lower_shift(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg result;
+	cg_reg value;
+	cg_reg amount;
+	unsigned size;
+	unsigned bits;
+	uint32_t opcode;
+	int64_t count;
 
-	ZC_STUB();
+	result = isel->vreg_map[inst->result];
+	size = a64_reg_size(inst->type);
+	bits = 32;
+	if (size == 8)
+		bits = 64;
+
+	/* A left shift keeps the low bits whatever the upper ones are; a right shift needs them defined. */
+	if (inst->op == IR_SHL)
+		value = a64_value(isel, &inst->a[0], inst->type);
+	else
+		value = a64_extended(isel, &inst->a[0], inst->type, inst->op == IR_ASHR);
+
+	opcode = A64_LSL;
+	if (inst->op == IR_LSHR)
+		opcode = A64_LSR;
+	else if (inst->op == IR_ASHR)
+		opcode = A64_ASR;
+
+	/* A constant amount is part of the instruction. */
+	if (inst->a[1].kind == IR_OPD_IMM) {
+		count = (int64_t)(inst->a[1].u.imm & (uint64_t)(bits - 1));
+		a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(value, size), cg_opd_imm(count, size));
+		return;
+	}
+
+	/* Any other amount is a register; the machine takes it modulo the width. */
+	amount = a64_value(isel, &inst->a[1], inst->type);
+	a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(value, size), cg_opd_reg(amount, size));
 }
 
-/* Lowers an integer comparison, fused with its branch when it is next. */
-ZC_STUB_STATIC static void
-a64_lower_icmp(
+/* Compares a register with a constant, as an immediate when it fits and from a register otherwise. */
+static void
+a64_emit_compare_constant(
 	struct a64_isel *isel,
-	const struct ir_inst *inst,
-	const struct ir_inst *branch)
+	cg_reg reg,
+	int64_t value,
+	unsigned size)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(branch);
+	cg_reg constant;
+	uint64_t negated;
+	uint64_t mask;
+	unsigned imm12;
+	unsigned shift12;
+	int encodable;
 
-	ZC_STUB();
+	/* A nonnegative constant that an add holds is an immediate of cmp. */
+	if (value >= 0) {
+		encodable = a64_add_immediate((uint64_t)value, &imm12, &shift12);
+		if (encodable) {
+			a64_emit2(isel, A64_CMP, cg_opd_reg(reg, size), cg_opd_imm(value, size));
+			return;
+		}
+	}
+
+	/* A negative constant whose magnitude an add holds is an immediate of cmn; the instruction carries the negative value. */
+	if (value < 0) {
+		negated = (uint64_t)0 - (uint64_t)value;
+		encodable = a64_add_immediate(negated, &imm12, &shift12);
+		if (encodable) {
+			a64_emit2(isel, A64_CMP, cg_opd_reg(reg, size), cg_opd_imm(value, size));
+			return;
+		}
+	}
+
+	/* Any other constant is made in a register. */
+	mask = ~(uint64_t)0;
+	if (size == 4)
+		mask = 0xffffffffU;
+
+	constant = a64_new_register(isel, A64_CLASS_GPR);
+	a64_move_constant(isel, constant, (uint64_t)value & mask, size);
+	a64_emit2(isel, A64_CMP, cg_opd_reg(reg, size), cg_opd_reg(constant, size));
 }
 
-/* Extends narrow comparison operands to 32 bits by their signedness. */
-ZC_STUB_STATIC static void
+/* Extends the two operands of a comparison of a narrow type to 32 bits by the signedness of the comparison. */
+static void
 a64_extend_for_compare(
 	struct a64_isel *isel,
 	cg_reg *left,
@@ -377,53 +2253,333 @@ a64_extend_for_compare(
 	enum ir_type type,
 	int is_signed)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(is_signed);
+	cg_reg extended;
 
-	ZC_STUB();
+	/* Only 8 and 16-bit values have upper bits that are not defined. */
+	if (type != IR_I8 && type != IR_I16)
+		return;
+
+	/* The left operand. */
+	extended = a64_new_register(isel, A64_CLASS_GPR);
+	a64_extend_register(isel, extended, *left, type, is_signed);
+	*left = extended;
+
+	/* The right operand, when it is a register. */
+	if (right != NULL) {
+		extended = a64_new_register(isel, A64_CLASS_GPR);
+		a64_extend_register(isel, extended, *right, type, is_signed);
+		*right = extended;
+	}
+}
+
+/* Lowers an integer comparison, fused with its branch when it is next. */
+static void
+a64_lower_icmp(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *branch)
+{
+	cg_reg result;
+	cg_reg left;
+	cg_reg right;
+	unsigned size;
+	unsigned cond;
+	int is_signed;
+	int64_t value;
+
+	size = a64_reg_size(inst->type);
+	cond = a64_icmp_condition[inst->cond - IR_EQ];
+
+	/* An ordered comparison by the signed conditions extends by the sign; the others by zero. */
+	is_signed = (inst->cond == IR_SLT || inst->cond == IR_SLE || inst->cond == IR_SGT || inst->cond == IR_SGE);
+
+	/* The left operand is a register. */
+	left = a64_value(isel, &inst->a[0], inst->type);
+
+	/* A constant right operand is compared as the value it is in the operand's width, extended the way the comparison extends. */
+	if (inst->a[1].kind == IR_OPD_IMM) {
+		a64_extend_for_compare(isel, &left, NULL, inst->type, is_signed);
+		if (inst->type == IR_I8 || inst->type == IR_I16) {
+			if (is_signed)
+				value = a64_sign_extend(inst->a[1].u.imm, ir_type_size(inst->type));
+			else
+				value = (int64_t)(inst->a[1].u.imm & a64_type_mask(inst->type));
+		} else {
+			value = a64_sign_extend(inst->a[1].u.imm, ir_type_size(inst->type));
+		}
+
+		a64_emit_compare_constant(isel, left, value, size);
+	} else {
+		right = a64_value(isel, &inst->a[1], inst->type);
+		a64_extend_for_compare(isel, &left, &right, inst->type, is_signed);
+		a64_emit2(isel, A64_CMP, cg_opd_reg(left, size), cg_opd_reg(right, size));
+	}
+
+	/* The value of the comparison, or the branch that tests it. */
+	if (branch == NULL) {
+		result = isel->vreg_map[inst->result];
+		a64_emit2(isel, A64_CSET, cg_opd_reg(result, 4), cg_opd_imm((int64_t)cond, 4));
+		return;
+	}
+
+	a64_emit2(isel, A64_BCOND, cg_opd_imm((int64_t)cond, 4), cg_opd_block(a64_ir_block(isel, branch->a[1].u.block)));
+	a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, branch->a[2].u.block)));
 }
 
 /* Lowers sign extension, zero extension and truncation. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_int_conversion(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg result;
+	cg_reg source;
+	unsigned size;
+	uint64_t bits;
+	uint32_t opcode;
 
-	ZC_STUB();
+	result = isel->vreg_map[inst->result];
+	size = a64_reg_size(inst->type);
+
+	/* A constant is converted at compile time. */
+	if (inst->a[0].kind == IR_OPD_IMM) {
+		bits = inst->a[0].u.imm & a64_type_mask(inst->from_type);
+		if (inst->op == IR_SEXT)
+			bits = (uint64_t)a64_sign_extend(bits, ir_type_size(inst->from_type));
+
+		a64_move_constant(isel, result, bits & a64_type_mask(inst->type), size);
+		return;
+	}
+
+	source = a64_value(isel, &inst->a[0], inst->from_type);
+
+	/* A truncation is a copy of the low bits. */
+	if (inst->op == IR_TRUNC) {
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, 4), cg_opd_reg(source, 4));
+		return;
+	}
+
+	/* An extension is the instruction for the width of the source. */
+	if (inst->op == IR_SEXT) {
+		if (inst->from_type == IR_I8)
+			opcode = A64_SXTB;
+		else if (inst->from_type == IR_I16)
+			opcode = A64_SXTH;
+		else
+			opcode = A64_SXTW;
+	} else {
+		if (inst->from_type == IR_I8)
+			opcode = A64_UXTB;
+		else if (inst->from_type == IR_I16)
+			opcode = A64_UXTH;
+		else
+			opcode = A64_UXTW;
+	}
+
+	a64_emit2(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(source, 4));
 }
 
 /* Lowers a load of each size. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_load(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg result;
+	struct cg_operand memory;
+	unsigned access;
 
-	ZC_STUB();
+	result = isel->vreg_map[inst->result];
+	access = ir_type_size(inst->type);
+
+	/* The loaded byte, halfword or word fills the low bits of the register and clears the rest. */
+	memory = a64_address(isel, &inst->a[0], inst->offset, access);
+	a64_emit2(isel, A64_LDR, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
 }
 
 /* Lowers a store of each size. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_store(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	uint64_t mask;
+	cg_reg value;
+	struct cg_operand memory;
+	unsigned access;
+	unsigned size;
 
-	ZC_STUB();
+	access = ir_type_size(inst->type);
+	size = a64_reg_size(inst->type);
+	memory = a64_address(isel, &inst->a[0], inst->offset, access);
+
+	/* A zero is stored from the zero register. */
+	mask = a64_type_mask(inst->type);
+	if (inst->a[1].kind == IR_OPD_IMM && (inst->a[1].u.imm & mask) == 0) {
+		a64_emit2(isel, A64_STR, cg_opd_reg(A64_XZR, size), memory);
+		return;
+	}
+
+	/* Any other value is a register. */
+	value = a64_value(isel, &inst->a[1], inst->type);
+	a64_emit2(isel, A64_STR, cg_opd_reg(value, size), memory);
+}
+
+/* Copies size bytes between two memory operands, inline through one register or by the library for a large block. */
+void
+a64_copy_memory(
+	struct a64_isel *isel,
+	const struct cg_operand *dst,
+	const struct cg_operand *src,
+	uint64_t size)
+{
+	cg_reg temporary;
+	cg_reg dst_reg;
+	cg_reg src_reg;
+	struct cg_operand arguments[3];
+	struct cg_operand load_memory;
+	struct cg_operand store_memory;
+	uint64_t offset;
+	unsigned piece;
+	unsigned reg_size;
+
+	/* A large block is copied by the library. */
+	if (size > A64_INLINE_BLOCK_LIMIT) {
+		dst_reg = a64_memory_address(isel, dst);
+		src_reg = a64_memory_address(isel, src);
+		arguments[0] = cg_opd_reg(dst_reg, 8);
+		arguments[1] = cg_opd_reg(src_reg, 8);
+		arguments[2] = cg_opd_imm((int64_t)size, 8);
+		a64_call_runtime(isel, "memcpy", arguments, 3);
+		return;
+	}
+
+	/* Moves the block through one general register, a piece at a time from the low end. */
+	temporary = a64_new_register(isel, A64_CLASS_GPR);
+	offset = 0;
+	while (offset < size) {
+		piece = 1;
+		if (size - offset >= 8)
+			piece = 8;
+		else if (size - offset >= 4)
+			piece = 4;
+		else if (size - offset >= 2)
+			piece = 2;
+
+		reg_size = 4;
+		if (piece == 8)
+			reg_size = 8;
+
+		load_memory = a64_memory_at(isel, src, (int64_t)offset, piece);
+		a64_emit2(isel, A64_LDR, cg_opd_reg(temporary, reg_size), load_memory);
+		store_memory = a64_memory_at(isel, dst, (int64_t)offset, piece);
+		a64_emit2(isel, A64_STR, cg_opd_reg(temporary, reg_size), store_memory);
+		offset += piece;
+	}
+}
+
+/* Fills size bytes inline with the bytes of a register, a piece of 8, 4, 2 or 1 bytes at a time. */
+static void
+a64_fill_memory(
+	struct a64_isel *isel,
+	const struct cg_operand *dst,
+	cg_reg pattern,
+	uint64_t size)
+{
+	struct cg_operand store_memory;
+	uint64_t offset;
+	unsigned piece;
+	unsigned reg_size;
+
+	/* Writes the low bytes of the pattern register; every byte of it is the same. */
+	offset = 0;
+	while (offset < size) {
+		piece = 1;
+		if (size - offset >= 8)
+			piece = 8;
+		else if (size - offset >= 4)
+			piece = 4;
+		else if (size - offset >= 2)
+			piece = 2;
+
+		reg_size = 4;
+		if (piece == 8)
+			reg_size = 8;
+
+		store_memory = a64_memory_at(isel, dst, (int64_t)offset, piece);
+		a64_emit2(isel, A64_STR, cg_opd_reg(pattern, reg_size), store_memory);
+		offset += piece;
+	}
+}
+
+/* Calls a function of the C library with up to eight register or constant arguments and ignores its result. */
+static void
+a64_call_runtime(
+	struct a64_isel *isel,
+	const char *name,
+	const struct cg_operand *arguments,
+	unsigned count)
+{
+	uint32_t symbol;
+	unsigned number;
+	unsigned mask;
+
+	symbol = ir_module_runtime_symbol(isel->module, name);
+
+	/* Puts each argument in its register. */
+	mask = 0;
+	for (number = 0;
+	     number < count;
+	     number++) {
+		if (arguments[number].kind == CG_OPD_REG)
+			a64_emit2(isel, A64_MOV, cg_opd_reg(a64_gpr_argument_registers[number], arguments[number].size), arguments[number]);
+		else
+			a64_move_constant(isel, a64_gpr_argument_registers[number], (uint64_t)arguments[number].u.imm, 8);
+
+		mask |= 1U << number;
+	}
+
+	/* Calls it. */
+	a64_emit_call(isel, cg_opd_sym(symbol + 1, 0, CG_REF_CALL), mask, 0, 0, 0);
+}
+
+/* Packs the registers a call reads and the stack it uses into the immediate of the call instruction. */
+static int64_t
+a64_pack_call(
+	unsigned gpr_mask,
+	unsigned fpr_mask,
+	unsigned uses_x8,
+	uint64_t stack_bytes)
+{
+	uint64_t packed;
+
+	/* x registers in bits 0 to 7, V registers in 8 to 15, the result address in 16 and the stack size from 20. */
+	packed = (uint64_t)gpr_mask | ((uint64_t)fpr_mask << 8) | ((uint64_t)uses_x8 << 16) | (stack_bytes << 20);
+
+	/* Succeeded: the immediate. */
+	return (int64_t)packed;
+}
+
+/* Appends the call instruction and notes that the function calls. */
+void
+a64_emit_call(
+	struct a64_isel *isel,
+	struct cg_operand callee,
+	unsigned gpr_mask,
+	unsigned fpr_mask,
+	unsigned uses_x8,
+	uint64_t stack_bytes)
+{
+	/* The outgoing argument area must hold the largest stack of any call. */
+	if (stack_bytes > isel->max_call_stack)
+		isel->max_call_stack = stack_bytes;
+
+	isel->out->has_calls = 1;
+	a64_emit2(isel, A64_BL, callee, cg_opd_imm(a64_pack_call(gpr_mask, fpr_mask, uses_x8, stack_bytes), 8));
 }
 
 /* Lowers a block copy inline or as a call to memcpy. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_memcpy(
 	struct a64_isel *isel,
 	const struct ir_operand *dst,
@@ -431,17 +2587,19 @@ a64_lower_memcpy(
 	uint64_t size,
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(dst);
-	ZC_UNUSED_PARAMETER(src);
-	ZC_UNUSED_PARAMETER(size);
+	struct cg_operand destination;
+	struct cg_operand source;
+
 	ZC_UNUSED_PARAMETER(align);
 
-	ZC_STUB();
+	/* Both sides are memory; the copy moves bytes whatever the alignment, which the machine allows. */
+	destination = a64_address(isel, dst, 0, 8);
+	source = a64_address(isel, src, 0, 8);
+	a64_copy_memory(isel, &destination, &source, size);
 }
 
 /* Lowers a block fill inline or as a call to memset. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_memset(
 	struct a64_isel *isel,
 	const struct ir_operand *dst,
@@ -449,162 +2607,1101 @@ a64_lower_memset(
 	uint64_t size,
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(dst);
-	ZC_UNUSED_PARAMETER(byte);
-	ZC_UNUSED_PARAMETER(size);
+	struct cg_operand destination;
+	struct cg_operand arguments[3];
+	cg_reg pattern;
+	cg_reg byte_reg;
+	cg_reg repeater;
+	cg_reg address;
+	uint64_t pattern_bits;
+
 	ZC_UNUSED_PARAMETER(align);
 
-	ZC_STUB();
+	destination = a64_address(isel, dst, 0, 8);
+
+	/* A large block is filled by the library. */
+	if (size > A64_INLINE_BLOCK_LIMIT) {
+		address = a64_memory_address(isel, &destination);
+		arguments[0] = cg_opd_reg(address, 8);
+		if (byte->kind == IR_OPD_IMM) {
+			arguments[1] = cg_opd_imm((int64_t)(byte->u.imm & 0xffU), 4);
+		} else {
+			byte_reg = a64_value(isel, byte, IR_I32);
+			arguments[1] = cg_opd_reg(byte_reg, 4);
+		}
+
+		arguments[2] = cg_opd_imm((int64_t)size, 8);
+		a64_call_runtime(isel, "memset", arguments, 3);
+		return;
+	}
+
+	/* A constant byte is repeated into a pattern at compile time, and zero comes from the zero register. */
+	if (byte->kind == IR_OPD_IMM) {
+		pattern_bits = (byte->u.imm & 0xffU) * A64_BYTE_REPEAT;
+		if (pattern_bits == 0) {
+			a64_fill_memory(isel, &destination, A64_XZR, size);
+			return;
+		}
+
+		pattern = a64_new_register(isel, A64_CLASS_GPR);
+		a64_move_constant(isel, pattern, pattern_bits, 8);
+		a64_fill_memory(isel, &destination, pattern, size);
+		return;
+	}
+
+	/* Any other byte is repeated by a multiplication with 0x0101010101010101. */
+	byte_reg = a64_value(isel, byte, IR_I32);
+	pattern = a64_new_register(isel, A64_CLASS_GPR);
+	repeater = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit2(isel, A64_UXTB, cg_opd_reg(pattern, 4), cg_opd_reg(byte_reg, 4));
+	a64_move_constant(isel, repeater, A64_BYTE_REPEAT, 8);
+	a64_emit3(isel, A64_MUL, cg_opd_reg(pattern, 8), cg_opd_reg(pattern, 8), cg_opd_reg(repeater, 8));
+	a64_fill_memory(isel, &destination, pattern, size);
 }
 
-/* Lowers a stack allocation. */
-ZC_STUB_STATIC static void
+/* Lowers a stack allocation: the size rounded up to 16 is taken from sp, and the block starts above the outgoing arguments. */
+static void
 a64_lower_alloca(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg result;
+	cg_reg total;
+	cg_reg size_reg;
+	uint64_t extra;
+	uint64_t bytes;
+	unsigned align;
 
-	ZC_STUB();
-}
+	result = isel->vreg_map[inst->result];
+	total = a64_new_register(isel, A64_CLASS_GPR);
+	align = inst->align;
+	if (align == 0)
+		align = 1;
 
-/* Lowers a call by the calling convention. */
-ZC_STUB_STATIC static void
-a64_lower_call(
-	struct a64_isel *isel,
-	const struct ir_inst *inst)
-{
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	/* A block aligned more than the stack is over-allocated and its address rounded up. */
+	extra = 0;
+	if (align > 16)
+		extra = align;
 
-	ZC_STUB();
-}
+	/* A constant size is rounded up at compile time. */
+	if (inst->a[0].kind == IR_OPD_IMM) {
+		bytes = cg_align_up(inst->a[0].u.imm + extra, 16);
+		a64_move_constant(isel, total, bytes, 8);
+	} else {
+		/* Any other size is rounded up to a multiple of 16 by adding 15 and clearing the low four bits. */
+		size_reg = a64_value(isel, &inst->a[0], IR_I64);
+		a64_add_constant(isel, total, size_reg, (int64_t)(15 + extra));
+		a64_emit3(isel, A64_AND, cg_opd_reg(total, 8), cg_opd_reg(total, 8), cg_opd_imm(-16, 8));
+	}
 
-/* Lowers a return by the calling convention. */
-ZC_STUB_STATIC static void
-a64_lower_return(
-	struct a64_isel *isel,
-	const struct ir_inst *inst)
-{
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	/* Takes the space and takes the address of the block. */
+	a64_emit1(isel, A64_SUB_SP, cg_opd_reg(total, 8));
+	a64_emit1(isel, A64_ALLOCA_ADDR, cg_opd_reg(result, 8));
 
-	ZC_STUB();
+	if (align > 16) {
+		a64_add_constant(isel, result, result, (int64_t)(align - 1));
+		a64_emit3(isel, A64_AND, cg_opd_reg(result, 8), cg_opd_reg(result, 8), cg_opd_imm(-(int64_t)align, 8));
+	}
+
+	/* The frame is addressed from x29 because sp moves. */
+	isel->out->needs_frame_pointer = 1;
 }
 
 /* Lowers an unconditional or conditional branch. */
-ZC_STUB_STATIC static void
+static void
 a64_lower_branch(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg condition;
+	uint32_t target;
 
-	ZC_STUB();
+	/* A jump goes to its block. */
+	if (inst->op == IR_BR) {
+		a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, inst->a[0].u.block)));
+		return;
+	}
+
+	/* A branch on a constant goes to the one block it picks. */
+	if (inst->a[0].kind == IR_OPD_IMM) {
+		target = inst->a[2].u.block;
+		if ((inst->a[0].u.imm & 0xffffffffU) != 0)
+			target = inst->a[1].u.block;
+
+		a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, target)));
+		return;
+	}
+
+	/* A condition in a register branches when it is not zero. */
+	condition = a64_value(isel, &inst->a[0], IR_I32);
+	a64_emit2(isel, A64_CBNZ, cg_opd_reg(condition, 4), cg_opd_block(a64_ir_block(isel, inst->a[1].u.block)));
+	a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, inst->a[2].u.block)));
 }
 
-/* Lowers a switch as a jump table or a compare chain. */
-ZC_STUB_STATIC static void
+/* Lowers a switch as a jump table or a chain of compares. */
+static void
 a64_lower_switch(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	const struct ir_switch *table;
+	cg_reg value;
+	uint64_t wanted;
+	uint64_t mask;
+	uint64_t span;
+	uint32_t target;
+	unsigned number;
 
-	ZC_STUB();
+	table = inst->switch_table;
+	mask = a64_type_mask(inst->type);
+
+	/* A switch on a constant goes to the one block that matches. */
+	if (inst->a[0].kind == IR_OPD_IMM) {
+		wanted = inst->a[0].u.imm & mask;
+		target = table->default_block;
+		for (number = 0;
+		     number < table->case_count;
+		     number++) {
+			if (table->cases[number].value == wanted)
+				target = table->cases[number].block;
+		}
+
+		a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, target)));
+		return;
+	}
+
+	value = a64_value(isel, &inst->a[0], inst->type);
+
+	/* Many cases that are close together are a table indexed by the value. */
+	if (table->case_count >= A64_JUMP_TABLE_MINIMUM) {
+		span = table->cases[table->case_count - 1].value - table->cases[0].value;
+		if (span < A64_JUMP_TABLE_LIMIT && span + 1 <= 3 * (uint64_t)table->case_count) {
+			a64_lower_switch_table(isel, inst, value);
+			return;
+		}
+	}
+
+	a64_lower_switch_chain(isel, inst, value);
 }
 
-/* Lowers va_start over the general and V save areas. */
-ZC_STUB_STATIC static void
-a64_lower_vastart(
+/* Lowers a switch as a jump table: the value is made an index, a range check sends the rest to the default. */
+static void
+a64_lower_switch_table(
 	struct a64_isel *isel,
-	const struct ir_inst *inst)
+	const struct ir_inst *inst,
+	cg_reg value)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	const struct ir_switch *table;
+	cg_reg index;
+	cg_reg limit;
+	cg_reg minimum;
+	uint32_t table_block;
+	uint64_t first;
+	uint64_t span;
+	uint64_t wanted;
+	uint64_t entry;
+	uint32_t target;
+	unsigned size;
+	unsigned table_number;
+	unsigned case_number;
+	unsigned imm12;
+	unsigned shift12;
+	int encodable;
 
-	ZC_STUB();
+	table = inst->switch_table;
+	size = ir_type_size(inst->type);
+	first = table->cases[0].value;
+	span = table->cases[table->case_count - 1].value - first;
+
+	/* The value is zero-extended into a 64-bit index. */
+	index = a64_new_register(isel, A64_CLASS_GPR);
+	if (size == 8)
+		a64_emit2(isel, A64_MOV, cg_opd_reg(index, 8), cg_opd_reg(value, 8));
+	else if (size == 4)
+		a64_emit2(isel, A64_UXTW, cg_opd_reg(index, 8), cg_opd_reg(value, 4));
+	else if (size == 2)
+		a64_emit2(isel, A64_UXTH, cg_opd_reg(index, 4), cg_opd_reg(value, 4));
+	else
+		a64_emit2(isel, A64_UXTB, cg_opd_reg(index, 4), cg_opd_reg(value, 4));
+
+	/* The first case becomes index 0. */
+	if (first != 0) {
+		encodable = a64_add_immediate(first, &imm12, &shift12);
+		if (encodable) {
+			a64_emit3(isel, A64_SUB, cg_opd_reg(index, 8), cg_opd_reg(index, 8), cg_opd_imm((int64_t)first, 8));
+		} else {
+			minimum = a64_new_register(isel, A64_CLASS_GPR);
+			a64_move_constant(isel, minimum, first, 8);
+			a64_emit3(isel, A64_SUB, cg_opd_reg(index, 8), cg_opd_reg(index, 8), cg_opd_reg(minimum, 8));
+		}
+	}
+
+	/* An index above the last case goes to the default; the table is in a block of its own. */
+	table_block = a64_new_block(isel);
+	encodable = a64_add_immediate(span, &imm12, &shift12);
+	if (encodable) {
+		a64_emit2(isel, A64_CMP, cg_opd_reg(index, 8), cg_opd_imm((int64_t)span, 8));
+	} else {
+		limit = a64_new_register(isel, A64_CLASS_GPR);
+		a64_move_constant(isel, limit, span, 8);
+		a64_emit2(isel, A64_CMP, cg_opd_reg(index, 8), cg_opd_reg(limit, 8));
+	}
+
+	a64_emit2(isel, A64_BCOND, cg_opd_imm(A64_CC_HI, 4), cg_opd_block(a64_ir_block(isel, table->default_block)));
+	a64_emit1(isel, A64_B, cg_opd_block(table_block));
+
+	/* The table block jumps through the table, which has one entry for every value from the first to the last case. */
+	isel->current = table_block;
+	table_number = isel->jump_table_count;
+	isel->jump_table_count++;
+	a64_emit2(isel, A64_JMP_TABLE, cg_opd_reg(index, 8), cg_opd_imm((int64_t)table_number, 4));
+
+	case_number = 0;
+	for (entry = 0;
+	     entry <= span;
+	     entry++) {
+		wanted = first + entry;
+		target = table->default_block;
+		if (table->cases[case_number].value == wanted) {
+			target = table->cases[case_number].block;
+			if (case_number + 1 < table->case_count)
+				case_number++;
+		}
+
+		a64_emit1(isel, A64_JT_TARGET, cg_opd_block(a64_ir_block(isel, target)));
+	}
 }
 
-/* Lowers va_arg from the save areas or the stack. */
-ZC_STUB_STATIC static void
-a64_lower_vaarg(
+/* Lowers a switch as a chain of compares, each in a block of its own, ending in a jump to the default. */
+static void
+a64_lower_switch_chain(
 	struct a64_isel *isel,
-	const struct ir_inst *inst)
+	const struct ir_inst *inst,
+	cg_reg value)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	const struct ir_switch *table;
+	cg_reg compared;
+	unsigned size;
+	unsigned number;
+	uint32_t next_block;
+	int64_t constant;
 
-	ZC_STUB();
+	table = inst->switch_table;
+	size = a64_reg_size(inst->type);
+
+	/* A narrow value is zero-extended once, so that the case values (which are zero-extended too) compare equal. */
+	compared = value;
+	if (inst->type == IR_I8 || inst->type == IR_I16)
+		compared = a64_extended(isel, &inst->a[0], inst->type, 0);
+
+	/* Compares the value with each case value in turn, at the width of the value. */
+	for (number = 0;
+	     number < table->case_count;
+	     number++) {
+		if (inst->type == IR_I8 || inst->type == IR_I16)
+			constant = (int64_t)table->cases[number].value;
+		else
+			constant = a64_sign_extend(table->cases[number].value, ir_type_size(inst->type));
+
+		a64_emit_compare_constant(isel, compared, constant, size);
+		a64_emit2(isel, A64_BCOND, cg_opd_imm(A64_CC_EQ, 4), cg_opd_block(a64_ir_block(isel, table->cases[number].block)));
+
+		/* A mismatch goes on to the next compare, which sits in a new block. */
+		if (number + 1 < table->case_count) {
+			next_block = a64_new_block(isel);
+			a64_emit1(isel, A64_B, cg_opd_block(next_block));
+			isel->current = next_block;
+		}
+	}
+
+	/* No case matched. */
+	a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, table->default_block)));
 }
 
 /* Loads a value of size bytes in pieces that do not read past it. */
-ZC_STUB_STATIC static void
+static void
 a64_load_pieces(
 	struct a64_isel *isel,
 	cg_reg dst,
 	const struct cg_operand *address,
 	unsigned size)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(dst);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(size);
+	static const unsigned order[3] = { 4, 2, 1 };
+	struct cg_operand piece_memory;
+	cg_reg piece_reg;
+	uint64_t offset;
+	unsigned piece;
+	unsigned number;
+	unsigned reg_size;
+	int first;
 
-	ZC_STUB();
+	/* A whole register's worth in one instruction. */
+	if (size == 8 || size == 4 || size == 2 || size == 1) {
+		reg_size = 4;
+		if (size == 8)
+			reg_size = 8;
+
+		piece_memory = a64_memory_at(isel, address, 0, size);
+		a64_emit2(isel, A64_LDR, cg_opd_reg(dst, reg_size), piece_memory);
+		return;
+	}
+
+	/* Any other size is read as 4, 2 and 1-byte pieces from the low end, shifted into place and joined with or. */
+	offset = 0;
+	first = 1;
+	reg_size = 4;
+	if (size > 4)
+		reg_size = 8;
+
+	for (number = 0;
+	     number < 3;
+	     number++) {
+		piece = order[number];
+		if (size - offset < piece)
+			continue;
+
+		/* The first piece goes straight to the destination; it clears the rest of the register. */
+		piece_memory = a64_memory_at(isel, address, (int64_t)offset, piece);
+		if (first) {
+			a64_emit2(isel, A64_LDR, cg_opd_reg(dst, 4), piece_memory);
+			first = 0;
+		} else {
+			piece_reg = a64_new_register(isel, A64_CLASS_GPR);
+			a64_emit2(isel, A64_LDR, cg_opd_reg(piece_reg, 4), piece_memory);
+			a64_emit3(isel, A64_LSL, cg_opd_reg(piece_reg, reg_size), cg_opd_reg(piece_reg, reg_size), cg_opd_imm((int64_t)(8 * offset), reg_size));
+			a64_emit3(isel, A64_ORR, cg_opd_reg(dst, reg_size), cg_opd_reg(dst, reg_size), cg_opd_reg(piece_reg, reg_size));
+		}
+
+		offset += piece;
+	}
 }
 
 /* Stores a value of size bytes in pieces that do not write past it. */
-ZC_STUB_STATIC static void
+static void
 a64_store_pieces(
 	struct a64_isel *isel,
 	const struct cg_operand *address,
 	cg_reg src,
 	unsigned size)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(src);
-	ZC_UNUSED_PARAMETER(size);
+	static const unsigned order[3] = { 4, 2, 1 };
+	struct cg_operand piece_memory;
+	cg_reg piece_reg;
+	uint64_t offset;
+	unsigned piece;
+	unsigned number;
+	unsigned reg_size;
+	int first;
 
-	ZC_STUB();
+	/* A whole register's worth in one instruction. */
+	if (size == 8 || size == 4 || size == 2 || size == 1) {
+		reg_size = 4;
+		if (size == 8)
+			reg_size = 8;
+
+		piece_memory = a64_memory_at(isel, address, 0, size);
+		a64_emit2(isel, A64_STR, cg_opd_reg(src, reg_size), piece_memory);
+		return;
+	}
+
+	/* Any other size is written as 4, 2 and 1-byte pieces from the low end, each shifted down out of the register. */
+	offset = 0;
+	first = 1;
+	reg_size = 4;
+	if (size > 4)
+		reg_size = 8;
+
+	for (number = 0;
+	     number < 3;
+	     number++) {
+		piece = order[number];
+		if (size - offset < piece)
+			continue;
+
+		piece_memory = a64_memory_at(isel, address, (int64_t)offset, piece);
+		if (first) {
+			a64_emit2(isel, A64_STR, cg_opd_reg(src, 4), piece_memory);
+			first = 0;
+		} else {
+			piece_reg = a64_new_register(isel, A64_CLASS_GPR);
+			a64_emit3(isel, A64_LSR, cg_opd_reg(piece_reg, reg_size), cg_opd_reg(src, reg_size), cg_opd_imm((int64_t)(8 * offset), reg_size));
+			a64_emit2(isel, A64_STR, cg_opd_reg(piece_reg, 4), piece_memory);
+		}
+
+		offset += piece;
+	}
 }
 
-/* Moves a constant into a register with movz, movn and movk, or a logical immediate. */
-ZC_STUB_STATIC static void
-a64_move_constant(
+/* Loads one register-sized part of an object in memory into the register the part travels in. */
+static void
+a64_load_part(
 	struct a64_isel *isel,
 	cg_reg dst,
-	uint64_t value,
-	unsigned size)
+	const struct a64_part *part,
+	const struct cg_operand *object)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(dst);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(size);
+	struct cg_operand memory;
 
-	ZC_STUB();
+	/* A V register part is one member of a floating-point aggregate. */
+	if (part->reg >= A64_V0 && part->reg <= A64_V31) {
+		memory = a64_memory_at(isel, object, (int64_t)part->value_offset, part->size);
+		a64_emit2(isel, A64_LDR_FP, cg_opd_reg(dst, part->size), memory);
+		return;
+	}
+
+	/* An x register part is up to eight bytes of the object. */
+	memory = a64_memory_at(isel, object, (int64_t)part->value_offset, part->size);
+	a64_load_pieces(isel, dst, &memory, part->size);
 }
 
-/* Estimates the function's code size to decide whether branches may be far. */
-ZC_STUB_STATIC static void
-a64_estimate_size(
-	struct a64_isel *isel)
+/* Stores the register a part travelled in into an object in memory. */
+static void
+a64_store_part(
+	struct a64_isel *isel,
+	const struct cg_operand *object,
+	const struct a64_part *part,
+	cg_reg src)
 {
-	ZC_UNUSED_PARAMETER(isel);
+	struct cg_operand memory;
 
-	ZC_STUB();
+	/* A V register part is one member of a floating-point aggregate. */
+	memory = a64_memory_at(isel, object, (int64_t)part->value_offset, part->size);
+	if (part->reg >= A64_V0 && part->reg <= A64_V31) {
+		a64_emit2(isel, A64_STR_FP, cg_opd_reg(src, part->size), memory);
+		return;
+	}
+
+	/* An x register part is up to eight bytes of the object. */
+	a64_store_pieces(isel, &memory, src, part->size);
 }
 
-/* Fills the implicit-use tables of calls and returns once. */
-ZC_STUB_STATIC static void
-a64_init_call_tables(void)
+/* Puts an integer operand into a register that is already chosen, with the shortest instructions. */
+void
+a64_load_scalar_into(
+	struct a64_isel *isel,
+	cg_reg dst,
+	const struct ir_operand *operand,
+	enum ir_type type)
 {
-	ZC_STUB();
+	unsigned size;
+
+	size = a64_reg_size(type);
+
+	/* A register is copied. */
+	if (operand->kind == IR_OPD_VREG) {
+		a64_emit2(isel, A64_MOV, cg_opd_reg(dst, size), cg_opd_reg(isel->vreg_map[operand->u.vreg], size));
+		return;
+	}
+
+	/* A constant is made in place. */
+	if (operand->kind == IR_OPD_IMM) {
+		a64_move_constant(isel, dst, operand->u.imm & a64_type_mask(type), size);
+		return;
+	}
+
+	/* The address of a symbol is made in place. */
+	a64_lower_global_address(isel, dst, operand->u.global.symbol, operand->u.global.offset);
+}
+
+/* Stores one argument that the calling convention puts on the stack. */
+static void
+a64_store_stack_argument(
+	struct a64_isel *isel,
+	const struct ir_call_arg *argument,
+	const struct a64_arg_loc *loc,
+	cg_reg pointer)
+{
+	uint64_t mask;
+	int is_float;
+	struct cg_operand destination;
+	struct cg_operand source;
+	cg_reg value;
+	unsigned size;
+	unsigned reg_size;
+
+	/* A large aggregate travels as a pointer to a copy. */
+	if (loc->by_reference) {
+		destination = a64_memory_base(isel, A64_SP, (int64_t)loc->stack_offset, 8);
+		a64_emit2(isel, A64_STR, cg_opd_reg(pointer, 8), destination);
+		return;
+	}
+
+	/* An aggregate is copied into the outgoing area. */
+	if (argument->type == IR_BLK) {
+		destination = cg_opd_mem(A64_SP, CG_REG_NONE, 1, (int64_t)loc->stack_offset, 8);
+		source = a64_address(isel, &argument->value, 0, 8);
+		a64_copy_memory(isel, &destination, &source, argument->agg->size);
+		return;
+	}
+
+	/* A long double is copied from its slot. */
+	if (argument->type == IR_F128) {
+		destination = cg_opd_mem(A64_SP, CG_REG_NONE, 1, (int64_t)loc->stack_offset, 16);
+		source = cg_opd_slot((uint32_t)isel->f128_slot[argument->value.u.vreg], 0, 16);
+		a64_copy_memory(isel, &destination, &source, 16);
+		return;
+	}
+
+	size = ir_type_size(argument->type);
+	is_float = ir_type_is_float(argument->type);
+
+	/* A float or double is stored from its V register. */
+	if (is_float) {
+		value = isel->vreg_map[argument->value.u.vreg];
+		destination = a64_memory_base(isel, A64_SP, (int64_t)loc->stack_offset, size);
+		a64_emit2(isel, A64_STR_FP, cg_opd_reg(value, size), destination);
+		return;
+	}
+
+	/* An integer is stored at its own width; a zero comes from the zero register. */
+	reg_size = a64_reg_size(argument->type);
+	destination = a64_memory_base(isel, A64_SP, (int64_t)loc->stack_offset, size);
+	mask = a64_type_mask(argument->type);
+	if (argument->value.kind == IR_OPD_IMM && (argument->value.u.imm & mask) == 0) {
+		a64_emit2(isel, A64_STR, cg_opd_reg(A64_XZR, reg_size), destination);
+		return;
+	}
+
+	value = a64_value(isel, &argument->value, argument->type);
+	a64_emit2(isel, A64_STR, cg_opd_reg(value, reg_size), destination);
+}
+
+/* Puts one argument that the calling convention puts in registers into them, and notes which. */
+static void
+a64_place_register_argument(
+	struct a64_isel *isel,
+	const struct ir_call_arg *argument,
+	const struct a64_arg_loc *loc,
+	cg_reg pointer,
+	unsigned *gpr_mask,
+	unsigned *fpr_mask)
+{
+	int is_float;
+	struct cg_operand source;
+	unsigned number;
+	unsigned size;
+	cg_reg reg;
+
+	/* Notes the registers of the parts as read by the call. */
+	for (number = 0;
+	     number < loc->part_count;
+	     number++) {
+		reg = loc->parts[number].reg;
+		if (reg >= A64_V0 && reg <= A64_V31)
+			*fpr_mask |= 1U << (reg - A64_V0);
+		else
+			*gpr_mask |= 1U << (reg - A64_X0);
+	}
+
+	/* A large aggregate travels as the address of its copy. */
+	if (loc->by_reference) {
+		a64_emit2(isel, A64_MOV, cg_opd_reg(loc->parts[0].reg, 8), cg_opd_reg(pointer, 8));
+		return;
+	}
+
+	/* An aggregate in registers is loaded part by part. */
+	if (argument->type == IR_BLK) {
+		source = a64_address(isel, &argument->value, 0, 8);
+		for (number = 0;
+		     number < loc->part_count;
+		     number++)
+			a64_load_part(isel, loc->parts[number].reg, &loc->parts[number], &source);
+
+		return;
+	}
+
+	/* A long double is loaded whole into a V register. */
+	if (argument->type == IR_F128) {
+		source = cg_opd_slot((uint32_t)isel->f128_slot[argument->value.u.vreg], 0, 16);
+		a64_emit2(isel, A64_LDR_FP, cg_opd_reg(loc->parts[0].reg, 16), source);
+		return;
+	}
+
+	/* A float or double is copied to its V register. */
+	is_float = ir_type_is_float(argument->type);
+	if (is_float) {
+		size = ir_type_size(argument->type);
+		a64_emit2(isel, A64_FMOV, cg_opd_reg(loc->parts[0].reg, size), cg_opd_reg(isel->vreg_map[argument->value.u.vreg], size));
+		return;
+	}
+
+	/* An integer goes to its x register. */
+	a64_load_scalar_into(isel, loc->parts[0].reg, &argument->value, argument->type);
+}
+
+/* Takes the result of a call out of the registers it came back in. */
+static void
+a64_take_call_result(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct a64_arg_loc *ret)
+{
+	int is_float;
+	const struct ir_call *call;
+	struct cg_operand destination;
+	cg_reg result;
+	unsigned number;
+	unsigned size;
+
+	call = inst->call;
+
+	/* A call with no result, or whose result the callee wrote to memory, has nothing to take. */
+	if (call->ret_type == IR_VOID || ret->indirect_result)
+		return;
+
+	/* An aggregate comes back in registers that are stored into the memory the call names. */
+	if (call->ret_type == IR_BLK) {
+		destination = a64_address(isel, &call->ret_address, 0, 8);
+		for (number = 0;
+		     number < ret->part_count;
+		     number++)
+			a64_store_part(isel, &destination, &ret->parts[number], ret->parts[number].reg);
+
+		return;
+	}
+
+	/* An unused scalar result is dropped. */
+	if (inst->result == 0)
+		return;
+
+	/* A long double is stored into the slot of its register. */
+	if (call->ret_type == IR_F128) {
+		destination = cg_opd_slot((uint32_t)isel->f128_slot[inst->result], 0, 16);
+		a64_emit2(isel, A64_STR_FP, cg_opd_reg(A64_V0, 16), destination);
+		return;
+	}
+
+	/* A float, a double or an integer is copied out of v0 or x0. */
+	result = isel->vreg_map[inst->result];
+	is_float = ir_type_is_float(call->ret_type);
+	if (is_float) {
+		size = ir_type_size(call->ret_type);
+		a64_emit2(isel, A64_FMOV, cg_opd_reg(result, size), cg_opd_reg(A64_V0, size));
+	} else {
+		size = a64_reg_size(call->ret_type);
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, size), cg_opd_reg(A64_X0, size));
+	}
+}
+
+/* Lowers a call by the calling convention. */
+static void
+a64_lower_call(
+	struct a64_isel *isel,
+	const struct ir_inst *inst)
+{
+	const struct ir_call *call;
+	struct a64_call_layout layout;
+	struct cg_operand callee;
+	struct cg_operand destination;
+	struct cg_operand source;
+	enum ir_type *types;
+	const struct ir_agg **aggs;
+	cg_reg *pointers;
+	uint32_t copy_slot;
+	unsigned count;
+	unsigned number;
+	unsigned gpr_mask;
+	unsigned fpr_mask;
+	unsigned uses_x8;
+	unsigned align;
+
+	call = inst->call;
+	count = call->arg_count;
+
+	/* Lays out the arguments and the result. */
+	types = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(enum ir_type), sizeof(enum ir_type));
+	aggs = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(const struct ir_agg *), sizeof(const struct ir_agg *));
+	pointers = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(cg_reg), sizeof(cg_reg));
+	for (number = 0;
+	     number < count;
+	     number++) {
+		types[number] = call->args[number].type;
+		aggs[number] = call->args[number].agg;
+		pointers[number] = CG_REG_NONE;
+	}
+
+	a64_layout_call(count, types, (const struct ir_agg *const *)aggs, call->ret_type, call->ret_agg, isel->arena, &layout);
+
+	/* A large aggregate is copied first, before any argument register is set, since the copy may call the library. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		if (!layout.args[number].by_reference)
+			continue;
+
+		align = aggs[number]->align;
+		if (align < 8)
+			align = 8;
+
+		copy_slot = cg_slot_new(isel->out, aggs[number]->size, align);
+		destination = cg_opd_slot(copy_slot, 0, 8);
+		source = a64_address(isel, &call->args[number].value, 0, 8);
+		a64_copy_memory(isel, &destination, &source, aggs[number]->size);
+		pointers[number] = a64_new_register(isel, A64_CLASS_GPR);
+		a64_emit2(isel, A64_ADD, cg_opd_reg(pointers[number], 8), cg_opd_slot(copy_slot, 0, 8));
+	}
+
+	/* The stacked arguments are stored before the register ones for the same reason. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		if (layout.args[number].on_stack)
+			a64_store_stack_argument(isel, &call->args[number], &layout.args[number], pointers[number]);
+	}
+
+	/* The address of a result in memory goes in x8. */
+	uses_x8 = 0;
+	if (layout.ret.indirect_result) {
+		a64_load_scalar_into(isel, A64_X8, &call->ret_address, IR_I64);
+		uses_x8 = 1;
+	}
+
+	/* The register arguments. */
+	gpr_mask = 0;
+	fpr_mask = 0;
+	for (number = 0;
+	     number < count;
+	     number++) {
+		if (layout.args[number].on_stack || layout.args[number].cls.kind == A64_ARG_NONE)
+			continue;
+
+		a64_place_register_argument(isel, &call->args[number], &layout.args[number], pointers[number], &gpr_mask, &fpr_mask);
+	}
+
+	/* The callee is a symbol or a register. */
+	if (call->callee.kind == IR_OPD_GLOBAL)
+		callee = cg_opd_sym(call->callee.u.global.symbol + 1, call->callee.u.global.offset, CG_REF_CALL);
+	else
+		callee = cg_opd_reg(isel->vreg_map[call->callee.u.vreg], 8);
+
+	a64_emit_call(isel, callee, gpr_mask, fpr_mask, uses_x8, layout.stack_bytes);
+
+	/* The result. */
+	a64_take_call_result(isel, inst, &layout.ret);
+}
+
+/* Lowers a return by the calling convention. */
+static void
+a64_lower_return(
+	struct a64_isel *isel,
+	const struct ir_inst *inst)
+{
+	int is_float;
+	const struct ir_func *func;
+	const struct a64_arg_loc *ret;
+	struct cg_operand destination;
+	struct cg_operand source;
+	cg_reg value;
+	unsigned number;
+	unsigned x_count;
+	unsigned v_count;
+	unsigned size;
+
+	func = isel->func;
+	ret = &isel->params.ret;
+	x_count = 0;
+	v_count = 0;
+	is_float = ir_type_is_float(func->ret_type);
+
+	if (func->ret_type == IR_VOID) {
+		/* Nothing is returned. */
+	} else if (func->ret_type == IR_BLK) {
+		/* An aggregate is copied to the caller's memory or loaded into the result registers. */
+		source = a64_address(isel, &inst->a[0], 0, 8);
+		if (ret->indirect_result) {
+			destination = cg_opd_mem(isel->indirect_result, CG_REG_NONE, 1, 0, 8);
+			a64_copy_memory(isel, &destination, &source, func->ret_agg->size);
+		} else {
+			for (number = 0;
+			     number < ret->part_count;
+			     number++) {
+				a64_load_part(isel, ret->parts[number].reg, &ret->parts[number], &source);
+				if (ret->parts[number].reg >= A64_V0)
+					v_count++;
+				else
+					x_count++;
+			}
+		}
+	} else if (func->ret_type == IR_F128) {
+		/* A long double is loaded whole into v0. */
+		source = cg_opd_slot((uint32_t)isel->f128_slot[inst->a[0].u.vreg], 0, 16);
+		a64_emit2(isel, A64_LDR_FP, cg_opd_reg(A64_V0, 16), source);
+		v_count = 1;
+	} else if (is_float) {
+		/* A float or double goes to v0. */
+		size = ir_type_size(func->ret_type);
+		value = isel->vreg_map[inst->a[0].u.vreg];
+		a64_emit2(isel, A64_FMOV, cg_opd_reg(A64_V0, size), cg_opd_reg(value, size));
+		v_count = 1;
+	} else {
+		/* An integer goes to x0. */
+		a64_load_scalar_into(isel, A64_X0, &inst->a[0], func->ret_type);
+		x_count = 1;
+	}
+
+	/* The return reads the registers the result is in. */
+	a64_emit1(isel, A64_RET, cg_opd_imm((int64_t)(x_count | (v_count << 4)), 4));
+}
+
+/* Lowers va_start: fills the five fields of the va_list over the save areas and the first unnamed stacked argument. */
+static void
+a64_lower_vastart(
+	struct a64_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand list;
+	struct cg_operand field;
+	cg_reg address;
+	cg_reg offsets;
+	int32_t entry_slot;
+	int64_t gr_offs;
+	int64_t vr_offs;
+
+	/* Only a variadic function has save areas to start from. */
+	if (isel->gr_save_slot < 0) {
+		zc_error(isel->diag, &inst->loc, "va_start in a function that is not variadic");
+		return;
+	}
+
+	list = a64_address(isel, &inst->a[0], 0, 8);
+
+	/* The next stacked argument follows the named ones that the caller put on the stack. */
+	entry_slot = a64_entry_args_slot(isel);
+	address = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit2(isel, A64_ADD, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)entry_slot, (int64_t)isel->params.nsaa, 8));
+	field = a64_memory_at(isel, &list, A64_VA_STACK, 8);
+	a64_emit2(isel, A64_STR, cg_opd_reg(address, 8), field);
+
+	/* The tops of the two save areas, which the negative offsets count back from. */
+	address = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit2(isel, A64_ADD, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)isel->gr_save_slot, A64_GR_SAVE_SIZE, 8));
+	field = a64_memory_at(isel, &list, A64_VA_GR_TOP, 8);
+	a64_emit2(isel, A64_STR, cg_opd_reg(address, 8), field);
+
+	address = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit2(isel, A64_ADD, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)isel->vr_save_slot, A64_VR_SAVE_SIZE, 8));
+	field = a64_memory_at(isel, &list, A64_VA_VR_TOP, 8);
+	a64_emit2(isel, A64_STR, cg_opd_reg(address, 8), field);
+
+	/* How far below the tops the first unnamed register argument is saved: what the named ones left of each save area, negated. */
+	gr_offs = -(int64_t)(8 - isel->params.gpr_used) * 8;
+	vr_offs = -(int64_t)(8 - isel->params.fpr_used) * 16;
+
+	field = a64_memory_at(isel, &list, A64_VA_GR_OFFS, 4);
+	if (gr_offs == 0) {
+		a64_emit2(isel, A64_STR, cg_opd_reg(A64_XZR, 4), field);
+	} else {
+		offsets = a64_new_register(isel, A64_CLASS_GPR);
+		a64_move_constant(isel, offsets, (uint64_t)gr_offs & 0xffffffffU, 4);
+		a64_emit2(isel, A64_STR, cg_opd_reg(offsets, 4), field);
+	}
+
+	field = a64_memory_at(isel, &list, A64_VA_VR_OFFS, 4);
+	if (vr_offs == 0) {
+		a64_emit2(isel, A64_STR, cg_opd_reg(A64_XZR, 4), field);
+	} else {
+		offsets = a64_new_register(isel, A64_CLASS_GPR);
+		a64_move_constant(isel, offsets, (uint64_t)vr_offs & 0xffffffffU, 4);
+		a64_emit2(isel, A64_STR, cg_opd_reg(offsets, 4), field);
+	}
+}
+
+/*
+ * Reads the value a va_arg names from memory the arguments are in: a scalar into the result, an aggregate into the
+ * object the instruction names, a large aggregate through the pointer that was passed in its place.
+ */
+static void
+a64_va_take_value(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct a64_classification *cls,
+	const struct cg_operand *source,
+	const struct cg_operand *dest)
+{
+	int is_float;
+	struct cg_operand memory;
+	struct cg_operand slot_memory;
+	cg_reg pointer;
+	cg_reg result;
+	unsigned size;
+
+	/* A large aggregate was passed as a pointer to a copy, which is copied to the object. */
+	if (cls->kind == A64_ARG_INDIRECT) {
+		pointer = a64_new_register(isel, A64_CLASS_GPR);
+		memory = a64_memory_at(isel, source, 0, 8);
+		a64_emit2(isel, A64_LDR, cg_opd_reg(pointer, 8), memory);
+		memory = cg_opd_mem(pointer, CG_REG_NONE, 1, 0, 8);
+		a64_copy_memory(isel, dest, &memory, inst->agg->size);
+		return;
+	}
+
+	/* An aggregate in registers or on the stack is copied as it lies in memory. */
+	if (inst->type == IR_BLK) {
+		memory = a64_memory_at(isel, source, 0, 8);
+		a64_copy_memory(isel, dest, &memory, inst->agg->size);
+		return;
+	}
+
+	/* A long double is copied to the slot of its register. */
+	if (inst->type == IR_F128) {
+		slot_memory = cg_opd_slot((uint32_t)isel->f128_slot[inst->result], 0, 16);
+		memory = a64_memory_at(isel, source, 0, 8);
+		a64_copy_memory(isel, &slot_memory, &memory, 16);
+		return;
+	}
+
+	/* A float, a double or an integer is loaded into the result. */
+	size = ir_type_size(inst->type);
+	result = isel->vreg_map[inst->result];
+	memory = a64_memory_at(isel, source, 0, size);
+	is_float = ir_type_is_float(inst->type);
+	if (is_float)
+		a64_emit2(isel, A64_LDR_FP, cg_opd_reg(result, size), memory);
+	else
+		a64_emit2(isel, A64_LDR, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
+}
+
+/* Lowers va_arg: the argument comes from the register save area while it holds one, else from the stack. */
+static void
+a64_lower_vaarg(
+	struct a64_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct a64_classification cls;
+	struct cg_operand list;
+	struct cg_operand dest;
+	struct cg_operand field;
+	struct cg_operand source;
+	struct cg_operand member_source;
+	struct cg_operand member_dest;
+	cg_reg offs;
+	cg_reg start;
+	cg_reg next;
+	cg_reg top;
+	cg_reg wide;
+	cg_reg address;
+	cg_reg stack_pointer;
+	cg_reg advanced;
+	cg_reg rounded;
+	uint32_t reg_block;
+	uint32_t take_block;
+	uint32_t stack_block;
+	uint32_t merge_block;
+	int64_t offs_field;
+	int64_t top_field;
+	int64_t step;
+	int64_t advance;
+	unsigned number;
+	int uses_vr;
+
+	a64_classify(inst->type, inst->agg, &cls);
+
+	/* Only a function with save areas can read the unnamed register arguments. */
+	if (isel->gr_save_slot < 0) {
+		zc_error(isel->diag, &inst->loc, "va_arg in a function that is not variadic");
+		return;
+	}
+
+	/* The va_list, and the object an aggregate goes to, are addressed once for every path. */
+	list = a64_address(isel, &inst->a[0], 0, 8);
+	dest = cg_opd_none();
+	if (inst->type == IR_BLK)
+		dest = a64_address(isel, &inst->a[1], 0, 8);
+
+	/* A floating-point argument comes from the V save area, 16 bytes a register; any other from the x one, 8 bytes. */
+	uses_vr = (cls.kind == A64_ARG_FPR || cls.kind == A64_ARG_HFA);
+	offs_field = A64_VA_GR_OFFS;
+	top_field = A64_VA_GR_TOP;
+	step = 8 * (int64_t)cls.reg_count;
+	if (uses_vr) {
+		offs_field = A64_VA_VR_OFFS;
+		top_field = A64_VA_VR_TOP;
+		step = 16 * (int64_t)cls.reg_count;
+	}
+
+	reg_block = a64_new_block(isel);
+	take_block = a64_new_block(isel);
+	stack_block = a64_new_block(isel);
+	merge_block = a64_new_block(isel);
+
+	/* A negative offset means saved registers are left; zero or more means the arguments are on the stack. */
+	offs = a64_new_register(isel, A64_CLASS_GPR);
+	field = a64_memory_at(isel, &list, offs_field, 4);
+	a64_emit2(isel, A64_LDR, cg_opd_reg(offs, 4), field);
+	a64_emit2(isel, A64_CMP, cg_opd_reg(offs, 4), cg_opd_imm(0, 4));
+	a64_emit2(isel, A64_BCOND, cg_opd_imm(A64_CC_GE, 4), cg_opd_block(stack_block));
+	a64_emit1(isel, A64_B, cg_opd_block(reg_block));
+
+	/* The registers: take the next offset, and fall back to the stack when the argument does not fit in what is left. */
+	isel->current = reg_block;
+	start = offs;
+	if (!uses_vr && cls.align >= 16) {
+		start = a64_new_register(isel, A64_CLASS_GPR);
+		a64_emit3(isel, A64_ADD, cg_opd_reg(start, 4), cg_opd_reg(offs, 4), cg_opd_imm(15, 4));
+		a64_emit3(isel, A64_AND, cg_opd_reg(start, 4), cg_opd_reg(start, 4), cg_opd_imm((int64_t)0xfffffff0UL, 4));
+	}
+
+	next = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit3(isel, A64_ADD, cg_opd_reg(next, 4), cg_opd_reg(start, 4), cg_opd_imm(step, 4));
+	field = a64_memory_at(isel, &list, offs_field, 4);
+	a64_emit2(isel, A64_STR, cg_opd_reg(next, 4), field);
+	a64_emit2(isel, A64_CMP, cg_opd_reg(next, 4), cg_opd_imm(0, 4));
+	a64_emit2(isel, A64_BCOND, cg_opd_imm(A64_CC_GT, 4), cg_opd_block(stack_block));
+	a64_emit1(isel, A64_B, cg_opd_block(take_block));
+
+	/* The argument is in the save area, below its top by the offset. */
+	isel->current = take_block;
+	top = a64_new_register(isel, A64_CLASS_GPR);
+	field = a64_memory_at(isel, &list, top_field, 8);
+	a64_emit2(isel, A64_LDR, cg_opd_reg(top, 8), field);
+	wide = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit2(isel, A64_SXTW, cg_opd_reg(wide, 8), cg_opd_reg(start, 4));
+	address = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit3(isel, A64_ADD, cg_opd_reg(address, 8), cg_opd_reg(top, 8), cg_opd_reg(wide, 8));
+	source = cg_opd_mem(address, CG_REG_NONE, 1, 0, 8);
+	if (cls.kind == A64_ARG_HFA) {
+		/* The members of a floating-point aggregate are 16 bytes apart in the save area and are gathered into the object. */
+		for (number = 0;
+		     number < cls.reg_count;
+		     number++) {
+			member_source = a64_memory_at(isel, &source, 16 * (int64_t)number, cls.member_size);
+			member_dest = a64_memory_at(isel, &dest, (int64_t)number * (int64_t)cls.member_size, cls.member_size);
+			a64_copy_memory(isel, &member_dest, &member_source, cls.member_size);
+		}
+	} else {
+		a64_va_take_value(isel, inst, &cls, &source, &dest);
+	}
+
+	a64_emit1(isel, A64_B, cg_opd_block(merge_block));
+
+	/* The stack: the next argument is where the stack pointer of the list says, rounded up for a 16-byte one. */
+	isel->current = stack_block;
+	stack_pointer = a64_new_register(isel, A64_CLASS_GPR);
+	field = a64_memory_at(isel, &list, A64_VA_STACK, 8);
+	a64_emit2(isel, A64_LDR, cg_opd_reg(stack_pointer, 8), field);
+	if (cls.align > 8) {
+		rounded = a64_new_register(isel, A64_CLASS_GPR);
+		a64_emit3(isel, A64_ADD, cg_opd_reg(rounded, 8), cg_opd_reg(stack_pointer, 8), cg_opd_imm(15, 8));
+		a64_emit3(isel, A64_AND, cg_opd_reg(rounded, 8), cg_opd_reg(rounded, 8), cg_opd_imm(-16, 8));
+		stack_pointer = rounded;
+	}
+
+	source = cg_opd_mem(stack_pointer, CG_REG_NONE, 1, 0, 8);
+	a64_va_take_value(isel, inst, &cls, &source, &dest);
+
+	/* The stack pointer moves past the argument, which takes whole eight-byte words. */
+	advance = (int64_t)cg_align_up(cls.size, 8);
+	if (cls.kind == A64_ARG_INDIRECT)
+		advance = 8;
+
+	advanced = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit3(isel, A64_ADD, cg_opd_reg(advanced, 8), cg_opd_reg(stack_pointer, 8), cg_opd_imm(advance, 8));
+	field = a64_memory_at(isel, &list, A64_VA_STACK, 8);
+	a64_emit2(isel, A64_STR, cg_opd_reg(advanced, 8), field);
+	a64_emit1(isel, A64_B, cg_opd_block(merge_block));
+
+	/* The rest of the function goes on in the block both paths join. */
+	isel->current = merge_block;
 }
 
 /* Lowers the save of the stack position (C99) */

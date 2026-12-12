@@ -10,10 +10,10 @@
   image-packages-fetch.py --repo URL --arch ARCH --cache DIR [--offline] NAME...
 
 The repository's directory for the machine, URL/ARCH/, holds the INDEX (one
-line a package) and the package files the INDEX names, as pkg(8) reads
+line a package) and the package files the INDEX names, as sysinst(8) reads
 them.  This copies the INDEX and the files of the named packages and of the
 packages they need (the depends field, followed to any depth) into
-DIR/ARCH/, in the layout a "file://DIR" repository of pkg has, so that pkg
+DIR/ARCH/, in the layout a "file://DIR" repository of sysinst has, so that sysinst
 can install from DIR without a network.  Each file is accepted only when its
 size and SHA-256 are the INDEX's; a file that is in the cache already and
 matches is not fetched again.  With --offline nothing is fetched: the cache's
@@ -38,7 +38,7 @@ import sys
 import urllib.error
 import urllib.request
 
-# The most an INDEX and a package file may be, as pkg(8) takes them.
+# The most an INDEX and a package file may be, as sysinst(8) takes them.
 INDEX_MAX = 8 * 1024 * 1024
 PACKAGE_MAX = 0xC0000000
 

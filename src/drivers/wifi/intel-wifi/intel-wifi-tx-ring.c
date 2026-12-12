@@ -34,6 +34,28 @@
 #define IWIFI_TX_BC_LENGTH_MASK 0x3fffU
 #define IWIFI_TX_NARROW_HEADER_SIZE 4U
 
+/*
+ * The bytes of the invalid command a free descriptor points at: the command
+ * code of the write-pointer invalidation, its group, and the sequence field
+ * the command carries.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/debug.h (the invalid write
+ * pointer command, 0x6), fw/api/commands.h (the debug group, 0xf) and
+ * pcie/gen1_2/trans.c (iwl_pcie_alloc_invalid_tx_cmd: sequence 0xffff).
+ */
+#define IWIFI_TX_INVALID_COMMAND_CODE 0x06U
+#define IWIFI_TX_INVALID_COMMAND_GROUP 0x0fU
+#define IWIFI_TX_INVALID_COMMAND_SEQUENCE 0xffffU
+
+/*
+ * A position that lies at least this far behind the oldest frame, counted
+ * around the 16-bit position space, is behind it; a smaller distance past
+ * the frames in flight is ahead of the newest.  The frames in flight never
+ * exceed 255, so the two ranges cannot overlap.
+ */
+#define IWIFI_TX_POSITION_BEHIND_MIN 0x8000U
+
 static int iwifi_tx_ring_buffer_allocate(struct intel_wifi_frame_ring *ring, struct drv_dma_buffer *buffer, size_t size, size_t alignment);
 static int iwifi_tx_ring_buffer_valid(const struct drv_dma_buffer *buffer, size_t size, uint64_t alignment);
 static void iwifi_tx_ring_scrub(void *memory, size_t length);
@@ -54,7 +76,9 @@ static void iwifi_tx_ring_put_le16(uint8_t *bytes, uint16_t value);
 static void iwifi_tx_ring_tfd_tb_encode(uint8_t *tfd, unsigned tb, uint16_t length, uint64_t address);
 static void iwifi_tx_ring_slot_scrub(struct intel_wifi_frame_ring *ring, uint8_t index);
 static int iwifi_tx_ring_sync_submission(struct intel_wifi_frame_ring *ring, uint8_t index, size_t command_length, size_t payload_length);
-static int iwifi_tx_ring_active_sequence(const struct intel_wifi_frame_ring *ring, uint16_t next_sequence);
+static int iwifi_tx_ring_counts_consistent(const struct intel_wifi_frame_ring *ring);
+static void iwifi_tx_ring_tfd_invalidate(struct intel_wifi_frame_ring *ring, uint8_t index);
+static int iwifi_tx_ring_retire_oldest(struct intel_wifi_frame_ring *ring, struct intel_wifi_tx_ring_retired *retired);
 
 /*
  * Checks that the selected firmware layouts of the transmit command are the
@@ -88,7 +112,7 @@ drv_intel_wifi_tx_ring_validate(
 
 /*
  * Allocates the DMA memory of one data transmit ring: the TFD ring, the
- * byte-count table and two buffers per slot.
+ * byte-count table, the invalid command and two buffers per slot.
  */
 int
 drv_intel_wifi_tx_ring_allocate(
@@ -97,6 +121,7 @@ drv_intel_wifi_tx_ring_allocate(
 	void *ops_argument,
 	struct intel_wifi_frame_ring *ring)
 {
+	uint8_t *command;
 	size_t index;
 	int coherent;
 	int result;
@@ -129,6 +154,13 @@ drv_intel_wifi_tx_ring_allocate(
 			INTEL_WIFI_TX_RING_BYTE_COUNT_SIZE, 128U);
 	}
 
+	/* Allocates the buffer the free descriptors point at. */
+	if (result == INTEL_WIFI_TX_RING_OK) {
+		result = iwifi_tx_ring_buffer_allocate(
+			ring, &ring->invalid_command,
+			INTEL_WIFI_TX_RING_INVALID_COMMAND_SIZE, 64U);
+	}
+
 	/*
 	 * Allocates the command and payload buffers of every slot; the first
 	 * failure stops.
@@ -158,6 +190,26 @@ drv_intel_wifi_tx_ring_allocate(
 		kern_memset(ring, 0, sizeof(*ring));
 		return result;
 	}
+
+	/*
+	 * Writes the invalid command and points every descriptor at it, so the
+	 * device finds a defined command in a descriptor it reads before the
+	 * driver has filled it.
+	 *
+	 * Procedure referenced: Linux 7.2
+	 * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+	 * (iwl_pcie_txq_alloc: every descriptor is invalidated when the queue
+	 * is allocated).
+	 */
+	command = ring->invalid_command.address;
+	command[0U] = IWIFI_TX_INVALID_COMMAND_CODE;
+	command[1U] = IWIFI_TX_INVALID_COMMAND_GROUP;
+	iwifi_tx_ring_put_le16(command + 2U, IWIFI_TX_INVALID_COMMAND_SEQUENCE);
+	iwifi_tx_ring_put_le16(command + 4U, 0U);
+	command[6U] = 0U;
+	command[7U] = 0U;
+	for (index = 0U; index < INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS; index++)
+		iwifi_tx_ring_tfd_invalidate(ring, (uint8_t)index);
 
 	/* Succeeded: the ring is allocated but not yet a firmware queue. */
 	ring->allocated = 1U;
@@ -306,18 +358,23 @@ drv_intel_wifi_tx_ring_queue_add_complete(
 
 	/*
 	 * Enables the ring on the assigned queue from the firmware's write
-	 * pointer.
+	 * pointer.  The pointer is a 16-bit queue position and stays one: the
+	 * firmware names positions in the same space from here on, so the ring
+	 * counts its frames from it unreduced.
+	 *
+	 * Procedure referenced: Linux 7.2
+	 * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx-gen2.c
+	 * (iwl_pcie_txq_alloc_response: the pointer is masked by the queue size
+	 * minus one, which keeps all 16 bits on the AX210 generation).
 	 */
 	ring->hardware_generation = hardware_generation;
 	ring->connection_generation = connection_generation;
 	ring->queue = queue;
-	ring->read_sequence =
-		write_pointer & (INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS - 1U);
+	ring->read_sequence = write_pointer;
 	ring->write_sequence = ring->read_sequence;
 	ring->station_id = config->station_id;
 	ring->tid = config->tid;
 	ring->enabled = 1U;
-	ring->has_last_completion = 0U;
 
 	/* Succeeded: the ring accepts frames. */
 	return INTEL_WIFI_TX_RING_OK;
@@ -341,6 +398,7 @@ drv_intel_wifi_tx_ring_submit(
 	uint16_t sequence;
 	uint8_t index;
 	int valid;
+	int consistent;
 	int active;
 	int result;
 
@@ -364,6 +422,13 @@ drv_intel_wifi_tx_ring_submit(
 	/* Refuses a ring that a failure left untrusted. */
 	if (ring->poisoned)
 		return INTEL_WIFI_TX_RING_POISONED;
+
+	/* Distrusts a ring whose frame count disagrees with its positions. */
+	consistent = iwifi_tx_ring_counts_consistent(ring);
+	if (!consistent) {
+		ring->poisoned = 1U;
+		return INTEL_WIFI_TX_RING_POISONED;
+	}
 
 	/* Refuses a frame of another connection. */
 	if (request->connection_generation != ring->connection_generation)
@@ -439,10 +504,31 @@ drv_intel_wifi_tx_ring_submit(
 }
 
 /*
- * Takes the completion of the oldest frame in flight and frees its slot.
+ * Takes one TX response, keeps the outcome it reports for the frame it
+ * names, and retires the oldest frame when the response's queue position
+ * has passed it.
  *
- * A completion whose scheduler position lies past the next frame retires
- * the oldest frame too; the frames between are left for the caller.
+ * The firmware says how far it got by a queue position: it is done with
+ * every frame before that position.  Only a position that has passed the
+ * oldest frame retires anything; a frame the response names that the
+ * position does not cover yet stays in flight with its outcome kept in its
+ * slot, because the firmware still owns its descriptor.  OK and TX_FAILED
+ * retire the oldest frame into *retired (the caller retires the further
+ * frames before the position with drv_intel_wifi_tx_ring_retire_before).
+ * OUT_OF_ORDER says the named frame is in flight and its outcome is kept,
+ * PENDING that the position is the oldest frame and the named frame is not
+ * in flight (a repeat), STALE that the position is not one in flight
+ * (behind the oldest frame, or beyond the newest) and MALFORMED that the
+ * response does not fit the frame it names or could not be decoded.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/mld/tx.c
+ * (iwl_mld_handle_tx_resp_notif: frames are reclaimed only up to the
+ * position of the response) and pcie/gen1_2/tx.c (iwl_pcie_reclaim: a
+ * position outside the range in use retires nothing).  Linux attaches the
+ * response's outcome to the first frame it reclaims; the ring attaches it
+ * to the frame the response names, so a failed frame is reported as failed
+ * when a later position retires it.
  */
 int
 drv_intel_wifi_tx_ring_complete(
@@ -451,12 +537,13 @@ drv_intel_wifi_tx_ring_complete(
 	struct intel_wifi_tx_ring_retired *retired)
 {
 	struct intel_wifi_tx_completion completion;
-	struct intel_wifi_tx_ring_retired candidate;
 	struct intel_wifi_tx_ring_slot *slot;
-	uint16_t expected_sequence;
-	uint8_t expected_index;
+	uint16_t position;
+	uint16_t distance;
+	uint8_t offset;
+	int named;
 	int valid;
-	int active;
+	int consistent;
 	int result;
 
 	/* Refuses an unusable ring. */
@@ -476,147 +563,125 @@ drv_intel_wifi_tx_ring_complete(
 	if (ring->poisoned)
 		return INTEL_WIFI_TX_RING_POISONED;
 
+	/* Distrusts a ring whose frame count disagrees with its positions. */
+	consistent = iwifi_tx_ring_counts_consistent(ring);
+	if (!consistent) {
+		ring->poisoned = 1U;
+		return INTEL_WIFI_TX_RING_POISONED;
+	}
+
 	/* Decodes the completion. */
 	result = drv_intel_wifi_tx_completion_decode(
 		message, ring->hardware_generation, ring->queue, message->index,
 		&completion);
 	if (result != INTEL_WIFI_TX_OK) {
+		/*
+		 * A response the decoder calls failed (its failure flag, or a
+		 * position that does not fit 16 bits) retired no frame, so it
+		 * is malformed here; TX_FAILED is only for a frame retired.
+		 */
+		if (result == INTEL_WIFI_TX_FAILED)
+			return INTEL_WIFI_TX_RING_MALFORMED;
+
 		result = iwifi_tx_codec_result(result);
 		return result;
 	}
 
 	/*
-	 * With nothing in flight, the completion is a repeat of the last one or
-	 * stale.
+	 * Measures how far the response's position lies past the oldest frame,
+	 * around the 16-bit position space, and whether the frame the response
+	 * names is one in flight.
 	 */
-	if (ring->pending_count == 0U) {
-		/* The completion of the last retired slot again. */
-		if (ring->has_last_completion &&
-		    completion.scheduler_sequence ==
-			    ring->last_completion_sequence &&
-		    message->index ==
-			    (uint8_t)(ring->last_completion_sequence - 1U)) {
-			return INTEL_WIFI_TX_RING_DUPLICATE;
-		}
+	position = (uint16_t)completion.scheduler_sequence;
+	distance = (uint16_t)(position - ring->read_sequence);
+	offset = (uint8_t)(message->index - (uint8_t)ring->read_sequence);
+	named = 0;
+	if (offset < ring->pending_count)
+		named = 1;
 
-		/* Any other completion is stale. */
+	/* Refuses a position beyond the newest frame; the response is not trusted. */
+	if (distance > ring->pending_count &&
+	    distance < IWIFI_TX_POSITION_BEHIND_MIN) {
 		return INTEL_WIFI_TX_RING_STALE;
 	}
 
 	/*
-	 * A completion of another slot than the oldest is out of order, a
-	 * repeat or stale.
+	 * Keeps the outcome with the frame the response names, so the frame
+	 * is reported as the firmware reported it when a position retires it.
+	 * A frame behind the position keeps its outcome too: a late response
+	 * must not lose a failure.
 	 */
-	expected_index = (uint8_t)ring->read_sequence;
-	if (message->index != expected_index) {
-		/* A younger frame in flight completed first. */
-		if (ring->slot[message->index].active)
+	if (named) {
+		slot = &ring->slot[message->index];
+
+		/* Refuses a response that does not fit the frame it names. */
+		if (!slot->active ||
+		    slot->handle.hardware_generation !=
+			    ring->hardware_generation ||
+		    slot->handle.connection_generation !=
+			    ring->connection_generation ||
+		    completion.byte_count != slot->frame_length) {
+			return INTEL_WIFI_TX_RING_MALFORMED;
+		}
+
+		/* Keeps the outcome. */
+		slot->outcome_sequence_control = completion.sequence_control;
+		slot->outcome_acknowledged = completion.acknowledged;
+		slot->outcome_rts_retries = completion.rts_retries;
+		slot->outcome_frame_retries = completion.frame_retries;
+		slot->outcome_recorded = 1U;
+	}
+
+	/* Retires nothing for a position behind the oldest frame. */
+	if (distance >= IWIFI_TX_POSITION_BEHIND_MIN)
+		return INTEL_WIFI_TX_RING_STALE;
+
+	/* Retires nothing while the position is the oldest frame. */
+	if (distance == 0U) {
+		if (named)
 			return INTEL_WIFI_TX_RING_OUT_OF_ORDER;
 
-		/* The completion of the last retired slot again. */
-		if (ring->has_last_completion &&
-		    completion.scheduler_sequence ==
-			    ring->last_completion_sequence &&
-		    message->index ==
-			    (uint8_t)(ring->last_completion_sequence - 1U)) {
-			return INTEL_WIFI_TX_RING_DUPLICATE;
-		}
-
-		/* Any other completion is stale. */
-		return INTEL_WIFI_TX_RING_STALE;
+		return INTEL_WIFI_TX_RING_PENDING;
 	}
 
-	/*
-	 * Refuses an oldest slot that is idle or belongs to another epoch or
-	 * connection.
-	 */
-	slot = &ring->slot[expected_index];
-	if (!slot->active ||
-	    slot->handle.hardware_generation != ring->hardware_generation ||
-	    slot->handle.connection_generation != ring->connection_generation) {
-		return INTEL_WIFI_TX_RING_MALFORMED;
-	}
+	/* Retires the oldest frame, which the position has passed. */
+	result = iwifi_tx_ring_retire_oldest(ring, retired);
 
-	/*
-	 * A completion with another scheduler sequence names a later position
-	 * in flight, a repeat or a stale one.  A later position says the
-	 * firmware is done with the frames up to it as well (it sent them in
-	 * an aggregate): the oldest frame is retired here, and the caller
-	 * retires the rest up to that position
-	 * (drv_intel_wifi_tx_ring_retire_before).
-	 *
-	 * Procedure referenced: Linux 7.2
-	 * drivers/net/wireless/intel/iwlwifi/mvm/tx.c (iwl_mvm_rx_tx_cmd_single:
-	 * the frames are reclaimed up to the scheduler position of the
-	 * response).
-	 */
-	expected_sequence = (uint16_t)(slot->handle.scheduler_sequence + 1U);
-	active = 0;
-	if (completion.scheduler_sequence != expected_sequence) {
-		active = iwifi_tx_ring_active_sequence(
-			ring, (uint16_t)completion.scheduler_sequence);
-	}
-	if (completion.scheduler_sequence != expected_sequence && !active) {
-		/* It repeats the last retired sequence. */
-		if (ring->has_last_completion &&
-		    completion.scheduler_sequence ==
-			    ring->last_completion_sequence) {
-			return INTEL_WIFI_TX_RING_DUPLICATE;
-		}
-
-		/* Any other sequence is stale. */
-		return INTEL_WIFI_TX_RING_STALE;
-	}
-
-	/* Refuses a completion of another length than the frame sent. */
-	if (completion.byte_count != slot->frame_length)
-		return INTEL_WIFI_TX_RING_MALFORMED;
-
-	/* Records the outcome and retires the slot. */
-	kern_memset(&candidate, 0, sizeof(candidate));
-	candidate.handle = slot->handle;
-	candidate.sequence_control = completion.sequence_control;
-	candidate.byte_count = completion.byte_count;
-	candidate.acknowledged = completion.acknowledged;
-	candidate.rts_retries = completion.rts_retries;
-	candidate.frame_retries = completion.frame_retries;
-	iwifi_tx_ring_slot_scrub(ring, expected_index);
-	ring->pending_count--;
-	ring->read_sequence = expected_sequence;
-	ring->last_completion_sequence = expected_sequence;
-	ring->has_last_completion = 1U;
-	*retired = candidate;
-
-	/* Reports a frame that was not sent. */
-	if (!candidate.acknowledged)
-		return INTEL_WIFI_TX_RING_TX_FAILED;
-
-	/* Succeeded: the frame was sent. */
-	return INTEL_WIFI_TX_RING_OK;
+	/* Reports the oldest frame's outcome. */
+	return result;
 }
 
 /*
- * Retires the oldest frame in flight when it lies before a queue position.
+ * Retires the oldest frame in flight when a queue position has passed it.
  *
  * A firmware that aggregates frames reports them together: it names the
- * position after the last frame it retired, and every frame from the
- * oldest up to that position has been sent.  The caller calls this until
- * it reports PENDING.  OK retires one frame into *retired (acknowledged);
- * PENDING says the oldest frame is at index, so nothing lies before it;
- * STALE says index names no position in flight (a repeat or a position
- * already passed) and nothing was retired.
+ * position before which it is done with every frame, and every frame from
+ * the oldest up to that position has been sent.  The position is the 16-bit
+ * queue position, compared as such: only a position from one to the number
+ * of frames in flight past the oldest frame retires anything.  The caller
+ * calls this until it reports PENDING.  OK and TX_FAILED retire one frame
+ * into *retired (TX_FAILED says the firmware reported that frame as not
+ * sent); PENDING says the oldest frame is at the position, so nothing lies
+ * before it; STALE says the position is not one in flight (behind the
+ * oldest frame, or beyond the newest) and nothing was retired.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c (iwl_pcie_reclaim:
+ * frames are reclaimed up to the position, and a position outside the range
+ * in use reclaims nothing).  Linux compares slot indexes and keeps the
+ * queue from filling so that the comparison is unambiguous; the ring fills
+ * to 255 frames, so it compares the full 16-bit positions.
  */
 int
 drv_intel_wifi_tx_ring_retire_before(
 	struct intel_wifi_frame_ring *ring,
-	uint8_t index,
+	uint16_t position,
 	struct intel_wifi_tx_ring_retired *retired)
 {
-	struct intel_wifi_tx_ring_retired candidate;
-	struct intel_wifi_tx_ring_slot *slot;
-	uint8_t oldest;
-	uint8_t distance;
+	uint16_t distance;
 	int valid;
+	int consistent;
+	int result;
 
 	/* Refuses an unusable ring. */
 	valid = iwifi_tx_ring_valid(ring);
@@ -635,49 +700,30 @@ drv_intel_wifi_tx_ring_retire_before(
 	if (ring->poisoned)
 		return INTEL_WIFI_TX_RING_POISONED;
 
+	/* Distrusts a ring whose frame count disagrees with its positions. */
+	consistent = iwifi_tx_ring_counts_consistent(ring);
+	if (!consistent) {
+		ring->poisoned = 1U;
+		return INTEL_WIFI_TX_RING_POISONED;
+	}
+
 	/*
-	 * Measures how far index lies past the oldest frame, around the ring.
-	 * Zero means the oldest frame is at index; a distance beyond the
-	 * frames in flight names a position that is not in flight.
+	 * Measures how far the position lies past the oldest frame, around
+	 * the 16-bit position space.  Zero means the oldest frame is at the
+	 * position; a distance beyond the frames in flight names a position
+	 * that is not in flight, behind the oldest frame or beyond the newest.
 	 */
-	oldest = (uint8_t)ring->read_sequence;
-	distance = (uint8_t)(index - oldest);
+	distance = (uint16_t)(position - ring->read_sequence);
 	if (distance == 0U)
 		return INTEL_WIFI_TX_RING_PENDING;
 	if (distance > ring->pending_count)
 		return INTEL_WIFI_TX_RING_STALE;
 
-	/*
-	 * Refuses an oldest slot that is idle or belongs to another epoch or
-	 * connection.
-	 */
-	slot = &ring->slot[oldest];
-	if (!slot->active ||
-	    slot->handle.hardware_generation != ring->hardware_generation ||
-	    slot->handle.connection_generation != ring->connection_generation) {
-		return INTEL_WIFI_TX_RING_MALFORMED;
-	}
+	/* Retires the oldest frame, which the position has passed. */
+	result = iwifi_tx_ring_retire_oldest(ring, retired);
 
-	/* Records the frame as sent; the firmware kept its retries itself. */
-	kern_memset(&candidate, 0, sizeof(candidate));
-	candidate.handle = slot->handle;
-	candidate.byte_count = slot->frame_length;
-	candidate.acknowledged = 1U;
-
-	/*
-	 * Retires the slot.  The last completion names the scheduler position
-	 * after it, so a TX response the firmware still sends for this frame
-	 * is recognized as a repeat.
-	 */
-	iwifi_tx_ring_slot_scrub(ring, oldest);
-	ring->pending_count--;
-	ring->read_sequence = (uint16_t)(ring->read_sequence + 1U);
-	ring->last_completion_sequence = ring->read_sequence;
-	ring->has_last_completion = 1U;
-	*retired = candidate;
-
-	/* Succeeded: one frame before index is retired. */
-	return INTEL_WIFI_TX_RING_OK;
+	/* Reports the oldest frame's outcome. */
+	return result;
 }
 
 /*
@@ -761,10 +807,12 @@ drv_intel_wifi_tx_ring_reset(
 		return INTEL_WIFI_TX_RING_BARRIER_REQUIRED;
 	}
 
-	/* Clears every slot, the TFD ring and the byte-count table. */
+	/*
+	 * Clears every slot, which also points every descriptor of the TFD
+	 * ring at the invalid command again, and the byte-count table.
+	 */
 	for (index = 0U; index < INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS; index++)
 		iwifi_tx_ring_slot_scrub(ring, (uint8_t)index);
-	iwifi_tx_ring_scrub(ring->tfd.address, ring->tfd.size);
 	iwifi_tx_ring_scrub(ring->byte_count.address, ring->byte_count.size);
 
 	/* Forgets the queue, the sequences and every failure. */
@@ -772,7 +820,6 @@ drv_intel_wifi_tx_ring_reset(
 	ring->hardware_generation = 0U;
 	ring->read_sequence = 0U;
 	ring->write_sequence = 0U;
-	ring->last_completion_sequence = 0U;
 	ring->pending_count = 0U;
 	ring->queue = 0U;
 	ring->station_id = 0U;
@@ -780,7 +827,6 @@ drv_intel_wifi_tx_ring_reset(
 	ring->enabled = 0U;
 	ring->poisoned = 0U;
 	ring->reset_barrier_required = 0U;
-	ring->has_last_completion = 0U;
 
 	/* Succeeded: the ring can be set up as a queue again. */
 	return INTEL_WIFI_TX_RING_OK;
@@ -926,7 +972,8 @@ iwifi_tx_ring_allocations_release(
 		iwifi_tx_ring_buffer_release(ring, &ring->slot[index].command);
 	}
 
-	/* Frees the byte-count table and the TFD ring. */
+	/* Frees the invalid command, the byte-count table and the TFD ring. */
+	iwifi_tx_ring_buffer_release(ring, &ring->invalid_command);
 	iwifi_tx_ring_buffer_release(ring, &ring->byte_count);
 	iwifi_tx_ring_buffer_release(ring, &ring->tfd);
 }
@@ -978,6 +1025,13 @@ iwifi_tx_ring_valid(
 	valid = iwifi_tx_ring_buffer_valid(&ring->byte_count,
 					   INTEL_WIFI_TX_RING_BYTE_COUNT_SIZE,
 					   128U);
+	if (!valid)
+		return 0;
+
+	/* Rejects an invalid command of another size or alignment. */
+	valid = iwifi_tx_ring_buffer_valid(
+		&ring->invalid_command, INTEL_WIFI_TX_RING_INVALID_COMMAND_SIZE,
+		64U);
 	if (!valid)
 		return 0;
 
@@ -1325,32 +1379,37 @@ iwifi_tx_ring_tfd_tb_encode(
 	iwifi_tx_ring_put_le64(tfd + offset + 2U, address);
 }
 
-/* Clears one slot's buffers and descriptor and frees the slot. */
+/*
+ * Clears one slot's buffers and descriptor and frees the slot.  The
+ * descriptor is left pointing at the invalid command, not empty.
+ */
 static void
 iwifi_tx_ring_slot_scrub(
 	struct intel_wifi_frame_ring *ring,
 	uint8_t index)
 {
 	struct intel_wifi_tx_ring_slot *slot;
-	uint8_t *tfd;
 	uint8_t *byte_count;
 
 	/* Locates every buffer this slot owns. */
 	slot = &ring->slot[index];
-	tfd = (uint8_t *)ring->tfd.address +
-	      (size_t)index * INTEL_WIFI_TX_RING_TFD_SIZE;
 	byte_count = (uint8_t *)ring->byte_count.address +
 		     (size_t)index * sizeof(uint16_t);
 
 	/* Erases them and returns the slot to the free state. */
 	iwifi_tx_ring_scrub(slot->command.address, slot->command.size);
 	iwifi_tx_ring_scrub(slot->payload.address, slot->payload.size);
-	iwifi_tx_ring_scrub(tfd, INTEL_WIFI_TX_RING_TFD_SIZE);
+	iwifi_tx_ring_tfd_invalidate(ring, index);
 	iwifi_tx_ring_scrub(byte_count, sizeof(uint16_t));
 	kern_memset(&slot->handle, 0, sizeof(slot->handle));
 	slot->frame_length = 0U;
 	slot->active = 0U;
 	slot->uncertain = 0U;
+	slot->outcome_sequence_control = 0U;
+	slot->outcome_recorded = 0U;
+	slot->outcome_acknowledged = 0U;
+	slot->outcome_rts_retries = 0U;
+	slot->outcome_frame_retries = 0U;
 }
 
 /* Hands one slot's command, payload, TFD and byte-count entry to the device. */
@@ -1407,39 +1466,133 @@ iwifi_tx_ring_sync_submission(
 }
 
 /*
- * Reports whether a frame in flight completes with a scheduler sequence: 1
- * when one does, 0 when not.
+ * Reports whether the frame count of the ring agrees with its positions: 1
+ * when it does, 0 when not.
+ *
+ * The frames in flight are exactly the positions from the oldest frame to
+ * the write position, and never more than the limit.  A ring that fails
+ * this has lost track of what the device owns and is not trusted again
+ * until it is reset.
  */
 static int
-iwifi_tx_ring_active_sequence(
-	const struct intel_wifi_frame_ring *ring,
-	uint16_t next_sequence)
+iwifi_tx_ring_counts_consistent(
+	const struct intel_wifi_frame_ring *ring)
 {
-	const struct intel_wifi_tx_ring_slot *slot;
-	uint16_t sequence;
-	uint16_t count;
+	uint16_t span;
 
-	/* Walks the frames in flight from the oldest. */
-	sequence = ring->read_sequence;
-	count = 0U;
-	while (count < ring->pending_count) {
-		/*
-		 * A frame in flight whose completion would carry the sequence.
-		 */
-		slot = &ring->slot[(uint8_t)sequence];
-		if (slot->active &&
-		    (uint16_t)(slot->handle.scheduler_sequence + 1U) ==
-			    next_sequence) {
-			return 1;
-		}
+	/* Rejects more frames in flight than the limit. */
+	if (ring->pending_count > INTEL_WIFI_TX_RING_INFLIGHT_LIMIT)
+		return 0;
 
-		/* Moves to the next frame. */
-		sequence = (uint16_t)(sequence + 1U);
-		count++;
+	/* Measures the positions between the oldest frame and the write. */
+	span = (uint16_t)(ring->write_sequence - ring->read_sequence);
+
+	/* Rejects a frame count that differs from that span. */
+	if (span != ring->pending_count)
+		return 0;
+
+	/* The count agrees with the positions. */
+	return 1;
+}
+
+/*
+ * Points one descriptor at the invalid command as its only buffer, so a
+ * descriptor the driver does not own to fill holds a defined command, not
+ * zeros or the bytes of a frame already sent.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/internal.h
+ * (iwl_txq_set_tfd_invalid_gen2: one buffer that holds the invalid command)
+ * and pcie/gen1_2/tx-gen2.c (iwl_txq_gen2_tfd_unmap: a descriptor whose
+ * frame is released is invalidated).
+ */
+static void
+iwifi_tx_ring_tfd_invalidate(
+	struct intel_wifi_frame_ring *ring,
+	uint8_t index)
+{
+	uint8_t *tfd;
+
+	/* Locates the descriptor of the slot. */
+	tfd = (uint8_t *)ring->tfd.address +
+	      (size_t)index * INTEL_WIFI_TX_RING_TFD_SIZE;
+
+	/* Clears the descriptor. */
+	iwifi_tx_ring_scrub(tfd, INTEL_WIFI_TX_RING_TFD_SIZE);
+
+	/* Makes the invalid command the descriptor's one buffer. */
+	iwifi_tx_ring_put_le16(tfd, 1U);
+	iwifi_tx_ring_tfd_tb_encode(tfd, 0U,
+				    INTEL_WIFI_TX_RING_INVALID_COMMAND_SIZE,
+				    ring->invalid_command.device_address);
+}
+
+/*
+ * Retires the oldest frame in flight and reports its outcome: the one a TX
+ * response kept in the slot, or sent when none did.
+ *
+ * Only a caller that has checked the position of the firmware against the
+ * frames in flight may call this: the oldest frame is released to the
+ * driver only because the firmware named a position past it.  OK says the
+ * frame was sent, TX_FAILED that the firmware reported it as not sent, and
+ * MALFORMED that the oldest slot is not a frame of this connection.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/mld/tx.c (iwl_mld_tx_reclaim_txq: a
+ * frame reclaimed because a position passed it was sent).
+ */
+static int
+iwifi_tx_ring_retire_oldest(
+	struct intel_wifi_frame_ring *ring,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	struct intel_wifi_tx_ring_retired candidate;
+	struct intel_wifi_tx_ring_slot *slot;
+	uint8_t index;
+
+	/* Locates the oldest frame. */
+	index = (uint8_t)ring->read_sequence;
+	slot = &ring->slot[index];
+
+	/*
+	 * Refuses an oldest slot that is idle or belongs to another epoch or
+	 * connection.
+	 */
+	if (!slot->active ||
+	    slot->handle.hardware_generation != ring->hardware_generation ||
+	    slot->handle.connection_generation != ring->connection_generation) {
+		return INTEL_WIFI_TX_RING_MALFORMED;
 	}
 
-	/* No frame in flight completes with the sequence. */
-	return 0;
+	/*
+	 * Takes the outcome a TX response kept for the frame.  Without one the
+	 * firmware named a position past the frame without a response, which
+	 * means it sent the frame, retries included.
+	 */
+	kern_memset(&candidate, 0, sizeof(candidate));
+	candidate.handle = slot->handle;
+	candidate.byte_count = slot->frame_length;
+	if (slot->outcome_recorded) {
+		candidate.sequence_control = slot->outcome_sequence_control;
+		candidate.acknowledged = slot->outcome_acknowledged;
+		candidate.rts_retries = slot->outcome_rts_retries;
+		candidate.frame_retries = slot->outcome_frame_retries;
+	} else {
+		candidate.acknowledged = 1U;
+	}
+
+	/* Retires the slot and moves the oldest frame on. */
+	iwifi_tx_ring_slot_scrub(ring, index);
+	ring->pending_count--;
+	ring->read_sequence = (uint16_t)(ring->read_sequence + 1U);
+	*retired = candidate;
+
+	/* Reports a frame the firmware did not send. */
+	if (!candidate.acknowledged)
+		return INTEL_WIFI_TX_RING_TX_FAILED;
+
+	/* Succeeded: the frame was sent. */
+	return INTEL_WIFI_TX_RING_OK;
 }
 
 /*

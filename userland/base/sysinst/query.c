@@ -6,7 +6,7 @@
  */
 
 /*
- * The commands that only read: list, search, info, which and verify.
+ * The commands that only read: search, info, which and verify.
  *
  * Any user may run them (search reads the repository's INDEX).  Their answers go to the standard output; what
  * went wrong goes to the standard error stream.
@@ -20,43 +20,6 @@
 #include <string.h>
 
 static int query_contains(const char *text, const char *term);
-
-/*
- * Lists the installed packages: name, version and comment, a line each.
- */
-int
-query_list(
-	const struct pkg_conf *conf)
-{
-	struct pkg_names names;
-	struct pkg_meta meta;
-	size_t i;
-	int error;
-
-	/* Lists the records. */
-	memset(&names, 0, sizeof(names));
-	error = db_list(conf, &names);
-	if (error != 0) {
-		pkg_names_free(&names);
-		return error;
-	}
-
-	/* Prints each package; one whose record is damaged is said so and the list goes on. */
-	for (i = 0; i < names.count; i++) {
-		error = db_load_meta(conf, names.item[i], &meta);
-		if (error != 0) {
-			printf("%-24s (record damaged)\n", names.item[i]);
-			continue;
-		}
-		printf("%-24s %-16s %s\n", meta.name, meta.version, meta.comment);
-	}
-
-	/* Frees the list. */
-	pkg_names_free(&names);
-
-	/* Succeeded: the list is printed. */
-	return 0;
-}
 
 /*
  * Searches the repository's INDEX for a word.

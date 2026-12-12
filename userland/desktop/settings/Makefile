@@ -55,6 +55,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/sound.c \
 	userland/desktop/settings/system.c \
 	userland/desktop/settings/page-updates.c \
+	userland/desktop/settings/updates-check.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/preview/client.c \
 	userland/desktop/preview/zedbsd/spawn.c

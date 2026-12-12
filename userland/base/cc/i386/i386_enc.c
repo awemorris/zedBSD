@@ -1,0 +1,2886 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The i386 instruction encoder of the assembler: AT&T operands into
+ * prefixes, opcode, ModRM, SIB, displacement and immediate, from a table of
+ * forms grouped by mnemonic, the fixups of fields that hold symbols, and the
+ * canonical text of an instruction.
+ *
+ * Branches and calls are always rel32: the assembler does not relax.  The
+ * encoder takes every instruction of every processor level (486: bswap, xadd,
+ * cmpxchg; 586: cmpxchg8b; 686: cmov, fcomip, fucomip); the compiler keeps
+ * to the level it was asked for.
+ *
+ * An instruction is written in this order: the LOCK prefix, a segment
+ * override, the operand-size prefix, the opcode, the ModRM byte, the SIB
+ * byte, the displacement and the immediate.  A form is chosen by trying the
+ * forms of the mnemonic in table order and taking the first whose operands
+ * accept what was written, so the order of the forms decides the encoding:
+ * an immediate that fits a signed byte takes the 83 /n ib form of the
+ * arithmetic group, a shift count is always written with C0 or C1 (never
+ * the shift-by-one opcodes), a register-to-register move or arithmetic
+ * instruction puts the source in the ModRM reg field, a branch is rel32, and
+ * the one-byte increment and decrement and the accumulator forms are never
+ * written.  An immediate of an operand of n bits is accepted from -2^(n-1)
+ * to 2^n-1 and its low n bits are written; the sign-extended 8-bit form of a
+ * wider operation accepts only -128 to 127.
+ *
+ * A field that holds a symbol is left as zeros with a fixup.  The fixup of a
+ * PC-relative field carries the distance from the field to the end of the
+ * instruction (pc_bias), which the assembler adds to the addend: the
+ * hardware counts the displacement from the next instruction, the
+ * relocation from the field.  An immediate that names _GLOBAL_OFFSET_TABLE_
+ * is the one place a field is not PC-relative and still counts from the
+ * place (R_386_GOTPC): its addend is the distance from the start of the
+ * instruction to the field, added to what the expression says.
+ *
+ * The x87 arithmetic instructions with a register destination (fsub, fsubr,
+ * fdiv, fdivr with %st(i) as the destination, and their pop forms) are
+ * spelled as the GNU assembler's AT&T syntax spells them, so that a text
+ * assembles to the same bytes here as with GNU as: fsub %st, %st(i) is DC
+ * E0+i and fsubp %st, %st(i) is DE E0+i, the opcodes the Intel manual calls
+ * FSUBR; fsubr takes DC E8+i and DE E8+i, which the manual calls FSUB; fdiv
+ * and fdivr swap the same way (DC F0+i and DC F8+i).  The forms with %st as
+ * the destination (D8 E0+i and the like) have no such swap.
+ */
+
+#include <string.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "lib/zc.h"
+#include "lib/zc_elf.h"
+#include "lib/zc_target.h"
+#include "ir/ir.h"
+#include "cg/cg.h"
+#include "as/as.h"
+#include "i386/i386.h"
+
+/* The architecture's limit on the length of one instruction. */
+#define I386_MAX_INSTRUCTION	15
+
+/* The size of the buffer a mnemonic is copied into: the longest mnemonic is "cmpxchg8b". */
+#define I386_MNEMONIC_SIZE	24
+
+/* The prefix bytes the encoder writes before the opcode (SDM Vol. 2, 2.1.1 Instruction Prefixes). */
+#define I386_PREFIX_LOCK		0xF0
+#define I386_PREFIX_SEGMENT_GS		0x65
+#define I386_PREFIX_OPERAND_SIZE	0x66
+
+/* What a failed part of an encoding reports; i386_error_message turns a code into the message. */
+#define I386_ERR_MEMORY		(-1)
+#define I386_ERR_DISPLACEMENT	(-2)
+#define I386_ERR_MODIFIER	(-3)
+
+/* The name of the symbol whose address is the start of the global offset table. */
+#define I386_GOT_SYMBOL		"_GLOBAL_OFFSET_TABLE_"
+
+/*
+ * What one operand position of a form accepts.
+ */
+enum i386_form_operand {
+	I386F_NONE,
+	I386F_R8, I386F_R16, I386F_R32,
+	I386F_RM8, I386F_RM16, I386F_RM32,	/* register or memory of that size */
+	I386F_M,	/* memory of any size (lea, push, the x87 loads and stores) */
+	I386F_IMM8,	/* sign-extended 8-bit: the value fits in -128..127 */
+	I386F_IMM8U,	/* 8-bit (byte operations, int, shift counts): -128..255 */
+	I386F_IMM16,
+	I386F_IMM32,	/* 32-bit or a symbol (R_386_32) */
+	I386F_REL32,
+	I386F_CL,	/* the %cl register */
+	I386F_AX,	/* the %ax register (fnstsw) */
+	I386F_ST0,	/* %st */
+	I386F_STI	/* %st(i) */
+};
+
+/* How the ModRM byte and the opcode's low bits are formed. */
+#define I386_MODRM_NONE	(-1)	/* no ModRM */
+#define I386_MODRM_REG	(-2)	/* reg field from the register operand */
+#define I386_PLUS_R	(-3)	/* register number added to the last opcode byte */
+#define I386_PLUS_I	(-4)	/* st(i) index added to the last opcode byte */
+/* 0..7: the /digit opcode extension in the reg field */
+
+/*
+ * One encodable form of one mnemonic.
+ */
+struct i386_form {
+	const char *mnemonic;		/* full AT&T spelling with suffix */
+	unsigned char operand_count;
+	unsigned char operands[3];	/* enum i386_form_operand, AT&T order */
+	unsigned char operand_size;	/* 2 emits the 0x66 operand-size prefix; 0 otherwise */
+	unsigned char opcode_length;
+	unsigned char opcode[2];
+	signed char modrm;		/* I386_MODRM_* or 0..7 */
+	signed char reg_operand;	/* operand index into the reg field / +r / +i, or -1 */
+	signed char rm_operand;		/* operand index into r/m, or -1 */
+	signed char imm_operand;	/* operand index of the immediate or rel32, or -1 */
+};
+
+/*
+ * Condition names and aliases -> tttn, for j<cc>, set<cc> and cmov<cc>l.
+ */
+struct i386_condition_name {
+	const char *name;		/* "e", "z", "ne", "nz", ... */
+	unsigned char code;
+};
+
+/*
+ * Register names -> (id, size), for the parser.
+ */
+struct i386_register_name {
+	const char *name;		/* without '%' */
+	cg_reg reg;
+	unsigned char size;		/* 1, 2 or 4 */
+	unsigned char high_byte;	/* ah, ch, dh, bh */
+};
+
+/*
+ * One relocation modifier of the operand syntax: the name written after '@' and its number.
+ */
+struct i386_modifier_name {
+	const char *name;		/* lower case; the written name is compared without regard to case */
+	unsigned number;
+};
+
+static const struct i386_register_name *i386_register_lookup(const char *text, size_t length);
+static int i386_condition_lookup(const char *text, unsigned *code);
+static int i386_is_gpr(cg_reg reg);
+static int i386_is_memory(const struct i386_asm_operand *operand);
+static int i386_is_symbolic(const struct as_expr *expr);
+static int i386_mnemonic_known(const char *mnemonic);
+static int i386_lock_allowed(const struct i386_form *form, const struct i386_asm_inst *inst);
+static int i386_form_matches(const struct i386_form *form, const struct i386_asm_inst *inst);
+static unsigned i386_immediate_size(unsigned form_operand);
+static void i386_add_fixup(struct i386_encoded *out, unsigned offset, unsigned size, int pc_relative, uint32_t type, const struct as_expr *expr);
+static int i386_displacement_type(const struct as_expr *expr, uint32_t *type);
+static int i386_immediate_type(const struct as_expr *expr, unsigned form_operand, uint32_t *type);
+static int i386_emit_immediate(struct i386_encoded *body, const struct i386_form *form, const struct i386_asm_inst *inst);
+static const char *i386_error_message(int code);
+static int i386_parse_register(struct as_ctx *ctx, struct as_lexer *lex, const char *name, struct i386_asm_operand *operand);
+static int i386_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct i386_asm_operand *operand);
+static int i386_parse_address_registers(struct as_ctx *ctx, struct as_lexer *lex, struct i386_asm_operand *operand);
+static int i386_read_register_token(struct as_ctx *ctx, struct as_lexer *lex, const struct i386_register_name **entry);
+static int i386_names_equal_folded(const char *written, const char *lower);
+static int i386_name_listed(const char *name, const char *const *list);
+static const struct i386_form *i386_find_form(const struct i386_asm_inst *inst, const char *mnemonic);
+static int i386_operand_matches(const struct i386_asm_operand *operand, unsigned form_operand);
+static int i386_immediate_fits(const struct as_expr *expr, unsigned form_operand);
+static unsigned i386_hw_number(const struct i386_asm_operand *operand);
+static int i386_emit_modrm(struct i386_encoded *out, unsigned reg_field, const struct i386_asm_operand *rm);
+static void i386_put_bytes(struct i386_encoded *out, uint64_t value, unsigned size);
+static int i386_resolve_mnemonic(const char *written, char *base, unsigned *condition);
+static void i386_convert_got_fixup(const struct as_ctx *ctx, struct as_fixup *fixup, unsigned field_offset);
+static int i386_text_append(char *text, size_t size, size_t *used, const char *piece);
+static int i386_format_operand(const struct i386_asm_inst *inst, const struct i386_asm_operand *operand, char *text, size_t size, size_t *used);
+static int i386_format_number(char *text, size_t size, size_t *used, int64_t value);
+static int i386_format_expression(char *text, size_t size, size_t *used, const struct as_expr *expr, int always);
+static int i386_format_mnemonic(const char *mnemonic, char *name, size_t size);
+static int i386_is_branch_mnemonic(const char *mnemonic);
+
+/*
+ * The forms, grouped by mnemonic and in the order they are tried: for a
+ * mnemonic the form that gives the shortest encoding comes first (an imm8
+ * form before the imm32 form).  The mnemonics "j<cc>", "set<cc>" and
+ * "cmov<cc>l" stand for the sixteen condition codes, which are added to the
+ * last opcode byte.
+ */
+static const struct i386_form i386_forms[] = {
+	/* Values referenced: [SDM2] Vol.2 MOV instruction page, Opcode table (88, 89, 8A, 8B, B0+rb, B8+rw/rd, C6 /0, C7 /0). */
+	{ "movb", 2, { I386F_IMM8U, I386F_R8, I386F_NONE }, 0, 1, { 0xB0, 0x00 }, I386_PLUS_R, 1, -1, 0 },
+	{ "movb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x88, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "movb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x8A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC6, 0x00 }, 0, -1, 1, 0 },
+	{ "movw", 2, { I386F_IMM16, I386F_R16, I386F_NONE }, 2, 1, { 0xB8, 0x00 }, I386_PLUS_R, 1, -1, 0 },
+	{ "movw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x89, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "movw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x8B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0xC7, 0x00 }, 0, -1, 1, 0 },
+	{ "movl", 2, { I386F_IMM32, I386F_R32, I386F_NONE }, 0, 1, { 0xB8, 0x00 }, I386_PLUS_R, 1, -1, 0 },
+	{ "movl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x89, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "movl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x8B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0xC7, 0x00 }, 0, -1, 1, 0 },
+
+	/* Values referenced: [SDM2] Vol.2 MOVSX/MOVSXD and MOVZX instruction pages, Opcode tables (0F BE, 0F BF, 0F B6, 0F B7). */
+	{ "movsbw", 2, { I386F_RM8, I386F_R16, I386F_NONE }, 2, 2, { 0x0F, 0xBE }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movsbl", 2, { I386F_RM8, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xBE }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movswl", 2, { I386F_RM16, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xBF }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movzbw", 2, { I386F_RM8, I386F_R16, I386F_NONE }, 2, 2, { 0x0F, 0xB6 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movzbl", 2, { I386F_RM8, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xB6 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movzwl", 2, { I386F_RM16, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xB7 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 58+rd, 6A ib, 68 id, FF /6, 8F /0). */
+	{ "leal", 2, { I386F_M, I386F_R32, I386F_NONE }, 0, 1, { 0x8D, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "pushl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, 0, 1, { 0x50, 0x00 }, I386_PLUS_R, 0, -1, -1 },
+	{ "pushl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 6, -1, 0, -1 },
+	{ "pushl", 1, { I386F_IMM8, I386F_NONE, I386F_NONE }, 0, 1, { 0x6A, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "pushl", 1, { I386F_IMM32, I386F_NONE, I386F_NONE }, 0, 1, { 0x68, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "popl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, 0, 1, { 0x58, 0x00 }, I386_PLUS_R, 0, -1, -1 },
+	{ "popl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0x8F, 0x00 }, 0, -1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 ADD instruction page, Opcode table (80 /0 ib, 81 /0 iw/id, 83 /0 ib, 00, 01, 02, 03). */
+	{ "addb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 0, -1, 1, 0 },
+	{ "addb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x00, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "addb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x02, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "addw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 0, -1, 1, 0 },
+	{ "addw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 0, -1, 1, 0 },
+	{ "addw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x01, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "addw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x03, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "addl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 0, -1, 1, 0 },
+	{ "addl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 0, -1, 1, 0 },
+	{ "addl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x01, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "addl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x03, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 OR instruction page, Opcode table (80 /1 ib, 81 /1 iw/id, 83 /1 ib, 08, 09, 0A, 0B). */
+	{ "orb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 1, -1, 1, 0 },
+	{ "orb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x08, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "orb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x0A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "orw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 1, -1, 1, 0 },
+	{ "orw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 1, -1, 1, 0 },
+	{ "orw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x09, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "orw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x0B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "orl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 1, -1, 1, 0 },
+	{ "orl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 1, -1, 1, 0 },
+	{ "orl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x09, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "orl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x0B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 ADC instruction page, Opcode table (80 /2 ib, 81 /2 iw/id, 83 /2 ib, 10, 11, 12, 13). */
+	{ "adcb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 2, -1, 1, 0 },
+	{ "adcb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x10, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "adcb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x12, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "adcw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 2, -1, 1, 0 },
+	{ "adcw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 2, -1, 1, 0 },
+	{ "adcw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x11, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "adcw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x13, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "adcl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 2, -1, 1, 0 },
+	{ "adcl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 2, -1, 1, 0 },
+	{ "adcl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x11, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "adcl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x13, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 SBB instruction page, Opcode table (80 /3 ib, 81 /3 iw/id, 83 /3 ib, 18, 19, 1A, 1B). */
+	{ "sbbb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x18, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "sbbb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x1A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "sbbw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x19, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "sbbw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x1B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "sbbl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x19, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "sbbl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x1B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 AND instruction page, Opcode table (80 /4 ib, 81 /4 iw/id, 83 /4 ib, 20, 21, 22, 23). */
+	{ "andb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 4, -1, 1, 0 },
+	{ "andb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x20, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "andb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x22, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "andw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 4, -1, 1, 0 },
+	{ "andw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 4, -1, 1, 0 },
+	{ "andw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x21, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "andw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x23, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "andl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 4, -1, 1, 0 },
+	{ "andl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 4, -1, 1, 0 },
+	{ "andl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x21, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "andl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x23, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 SUB instruction page, Opcode table (80 /5 ib, 81 /5 iw/id, 83 /5 ib, 28, 29, 2A, 2B). */
+	{ "subb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 5, -1, 1, 0 },
+	{ "subb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x28, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "subb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x2A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "subw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 5, -1, 1, 0 },
+	{ "subw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 5, -1, 1, 0 },
+	{ "subw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x29, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "subw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x2B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "subl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 5, -1, 1, 0 },
+	{ "subl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 5, -1, 1, 0 },
+	{ "subl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x29, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "subl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x2B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 XOR instruction page, Opcode table (80 /6 ib, 81 /6 iw/id, 83 /6 ib, 30, 31, 32, 33). */
+	{ "xorb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 6, -1, 1, 0 },
+	{ "xorb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x30, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xorb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x32, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xorw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 6, -1, 1, 0 },
+	{ "xorw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 6, -1, 1, 0 },
+	{ "xorw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x31, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xorw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x33, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xorl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 6, -1, 1, 0 },
+	{ "xorl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 6, -1, 1, 0 },
+	{ "xorl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x31, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xorl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x33, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 CMP instruction page, Opcode table (80 /7 ib, 81 /7 iw/id, 83 /7 ib, 38, 39, 3A, 3B). */
+	{ "cmpb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x38, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x3A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "cmpw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x39, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x3B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "cmpl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x39, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x3B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 TEST instruction page, Opcode table (84 /r, 85 /r, F6 /0 ib, F7 /0 iw/id). */
+	{ "testb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xF6, 0x00 }, 0, -1, 1, 0 },
+	{ "testb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x84, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "testw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0xF7, 0x00 }, 0, -1, 1, 0 },
+	{ "testw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x85, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "testl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 0, -1, 1, 0 },
+	{ "testl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x85, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 XCHG instruction page, Opcode table (86 /r, 87 /r). */
+	{ "xchgb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x86, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xchgw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xchgl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xchgb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x86, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xchgw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xchgl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1; the one-byte 40+rd and 48+rd forms are not written). */
+	{ "incb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xFE, 0x00 }, 0, -1, 0, -1 },
+	{ "incw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xFF, 0x00 }, 0, -1, 0, -1 },
+	{ "incl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 0, -1, 0, -1 },
+	{ "decb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xFE, 0x00 }, 1, -1, 0, -1 },
+	{ "decw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xFF, 0x00 }, 1, -1, 0, -1 },
+	{ "decl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 1, -1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 NOT, NEG, MUL, IMUL, DIV and IDIV instruction pages, Opcode tables (F6 /n, F7 /n; 0F AF /r, 6B /r ib, 69 /r iw/id). */
+	{ "notb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xF6, 0x00 }, 2, -1, 0, -1 },
+	{ "notw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xF7, 0x00 }, 2, -1, 0, -1 },
+	{ "notl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 2, -1, 0, -1 },
+	{ "negb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xF6, 0x00 }, 3, -1, 0, -1 },
+	{ "negw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xF7, 0x00 }, 3, -1, 0, -1 },
+	{ "negl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 3, -1, 0, -1 },
+	{ "mull", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 4, -1, 0, -1 },
+	{ "imull", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 5, -1, 0, -1 },
+	{ "divl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 6, -1, 0, -1 },
+	{ "idivl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 7, -1, 0, -1 },
+	{ "imulw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 2, { 0x0F, 0xAF }, I386_MODRM_REG, 1, 0, -1 },
+	{ "imulw", 3, { I386F_IMM8, I386F_RM16, I386F_R16 }, 2, 1, { 0x6B, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+	{ "imulw", 3, { I386F_IMM16, I386F_RM16, I386F_R16 }, 2, 1, { 0x69, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+	{ "imull", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xAF }, I386_MODRM_REG, 1, 0, -1 },
+	{ "imull", 3, { I386F_IMM8, I386F_RM32, I386F_R32 }, 0, 1, { 0x6B, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+	{ "imull", 3, { I386F_IMM32, I386F_RM32, I386F_R32 }, 0, 1, { 0x69, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+
+	/* Values referenced: [SDM2] Vol.2 CWD/CDQ instruction page, Opcode table (99), and the SAHF, LEAVE, NOP, RET, INT, UD, HLT pages (9E, C9, 90, C3, C2 iw, CD ib, 0F 0B, F4). */
+	{ "cltd", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0x99, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "sahf", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0x9E, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "leave", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0xC9, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "nop", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0x90, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "ret", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0xC3, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "ret", 1, { I386F_IMM16, I386F_NONE, I386F_NONE }, 0, 1, { 0xC2, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "int", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, 0, 1, { 0xCD, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "ud2", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0x0B }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "hlt", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0xF4, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 SAL/SAR/SHL/SHR and SHLD, SHRD instruction pages, Opcode tables (C0 /n ib, C1 /n ib, D2 /n, D3 /n; 0F A4 /r ib, 0F AC /r ib; the shift by one D0, D1 forms are not written). */
+	{ "shlb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC0, 0x00 }, 4, -1, 1, 0 },
+	{ "shlb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, 0, 1, { 0xD2, 0x00 }, 4, -1, 1, -1 },
+	{ "shlw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, 2, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
+	{ "shlw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, 2, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
+	{ "shll", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, 0, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
+	{ "shll", 2, { I386F_CL, I386F_RM32, I386F_NONE }, 0, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
+	{ "shrb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC0, 0x00 }, 5, -1, 1, 0 },
+	{ "shrb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, 0, 1, { 0xD2, 0x00 }, 5, -1, 1, -1 },
+	{ "shrw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, 2, 1, { 0xC1, 0x00 }, 5, -1, 1, 0 },
+	{ "shrw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, 2, 1, { 0xD3, 0x00 }, 5, -1, 1, -1 },
+	{ "shrl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, 0, 1, { 0xC1, 0x00 }, 5, -1, 1, 0 },
+	{ "shrl", 2, { I386F_CL, I386F_RM32, I386F_NONE }, 0, 1, { 0xD3, 0x00 }, 5, -1, 1, -1 },
+	{ "sarb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC0, 0x00 }, 7, -1, 1, 0 },
+	{ "sarb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, 0, 1, { 0xD2, 0x00 }, 7, -1, 1, -1 },
+	{ "sarw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, 2, 1, { 0xC1, 0x00 }, 7, -1, 1, 0 },
+	{ "sarw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, 2, 1, { 0xD3, 0x00 }, 7, -1, 1, -1 },
+	{ "sarl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, 0, 1, { 0xC1, 0x00 }, 7, -1, 1, 0 },
+	{ "sarl", 2, { I386F_CL, I386F_RM32, I386F_NONE }, 0, 1, { 0xD3, 0x00 }, 7, -1, 1, -1 },
+	{ "shldl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, 0, 2, { 0x0F, 0xA4 }, I386_MODRM_REG, 1, 2, 0 },
+	{ "shrdl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, 0, 2, { 0x0F, 0xAC }, I386_MODRM_REG, 1, 2, 0 },
+
+	/* Values referenced: [SDM2] Vol.2 Jcc, JMP, CALL and SETcc instruction pages, Opcode tables (0F 80+cc cd, E9 cd, E8 cd, FF /4, FF /2, 0F 90+cc /0); j<cc> and set<cc> and cmov<cc>l stand for the sixteen condition codes added to the last opcode byte. */
+	{ "j<cc>", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0x80 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "jmp", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, 0, 1, { 0xE9, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "jmp", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 4, -1, 0, -1 },
+	{ "call", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, 0, 1, { 0xE8, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "call", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 2, -1, 0, -1 },
+	{ "set<cc>", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0x90 }, 0, -1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 CMOVcc, BSWAP, XADD, CMPXCHG and CMPXCHG8B instruction pages, Opcode tables (0F 40+cc /r, 0F C8+rd, 0F C0 /r, 0F C1 /r, 0F B0 /r, 0F B1 /r, 0F C7 /1). */
+	{ "cmov<cc>l", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0x40 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "bswapl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0xC8 }, I386_PLUS_R, 0, -1, -1 },
+	{ "xaddb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 2, { 0x0F, 0xC0 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xaddw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 2, { 0x0F, 0xC1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xaddl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 2, { 0x0F, 0xC1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchgb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 2, { 0x0F, 0xB0 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchgw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 2, { 0x0F, 0xB1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchgl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 2, { 0x0F, 0xB1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchg8b", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0xC7 }, 1, -1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FLD, FST/FSTP, FILD, FIST/FISTP instruction pages, Opcode tables (D9 /0, DD /0, D9 C0+i; D9 /2, DD /2, DD D0+i; D9 /3, DD /3, DD D8+i; DF /0, DB /0, DF /5; DF /3, DB /3, DF /7). */
+	{ "flds", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 0, -1, 0, -1 },
+	{ "fldl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 0, -1, 0, -1 },
+	{ "fld", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xC0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fsts", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 2, -1, 0, -1 },
+	{ "fstl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 2, -1, 0, -1 },
+	{ "fst", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xD0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fstps", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 3, -1, 0, -1 },
+	{ "fstpl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 3, -1, 0, -1 },
+	{ "fstp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xD8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "filds", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 0, -1, 0, -1 },
+	{ "fildl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDB, 0x00 }, 0, -1, 0, -1 },
+	{ "fildll", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 5, -1, 0, -1 },
+	{ "fistps", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 3, -1, 0, -1 },
+	{ "fistpl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDB, 0x00 }, 3, -1, 0, -1 },
+	{ "fistpll", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 7, -1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FADD instruction page, Opcode table (D8 /0, DC /0, D8 C0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
+	{ "fadds", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 0, -1, 0, -1 },
+	{ "faddl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 0, -1, 0, -1 },
+	{ "fadd", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xC0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fadd", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xC0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "faddp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xC0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "faddp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xC1 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FMUL instruction page, Opcode table (D8 /1, DC /1, D8 C8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
+	{ "fmuls", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 1, -1, 0, -1 },
+	{ "fmull", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 1, -1, 0, -1 },
+	{ "fmul", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xC8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fmul", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xC8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fmulp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xC8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fmulp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xC9 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FSUB instruction page, Opcode table (D8 /4, DC /4, D8 E0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
+	{ "fsubs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 4, -1, 0, -1 },
+	{ "fsubl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 4, -1, 0, -1 },
+	{ "fsub", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xE0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fsub", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FSUBR instruction page, Opcode table (D8 /5, DC /5, D8 E8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
+	{ "fsubrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 5, -1, 0, -1 },
+	{ "fsubrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 5, -1, 0, -1 },
+	{ "fsubr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fsubr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FDIV instruction page, Opcode table (D8 /6, DC /6, D8 F0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
+	{ "fdivs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 6, -1, 0, -1 },
+	{ "fdivl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 6, -1, 0, -1 },
+	{ "fdiv", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xF0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fdiv", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF1 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FDIVR instruction page, Opcode table (D8 /7, DC /7, D8 F8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
+	{ "fdivrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 7, -1, 0, -1 },
+	{ "fdivrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 7, -1, 0, -1 },
+	{ "fdivr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xF8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fdivr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF9 }, I386_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FCHS, FABS, FXCH, FLDZ, FLD1, FCOM/FCOMP/FCOMPP, FUCOM/FUCOMP/FUCOMPP, FCOMI/FCOMIP and FUCOMI/FUCOMIP pages. */
+	{ "fchs", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xE0 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fabs", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fxch", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xC8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fxch", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xC9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fldz", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xEE }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fld1", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xE8 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcom", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fcom", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcomp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fcomp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcompp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xD9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fucom", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fucom", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fucomp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fucomp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fucompp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDA, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcomip", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xDF, 0xF0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fucomip", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xDF, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 FNSTSW, FNSTCW and FLDCW pages, Opcode tables (DF E0, DD /7, D9 /7, D9 /5). */
+	{ "fnstsw", 1, { I386F_AX, I386F_NONE, I386F_NONE }, 0, 2, { 0xDF, 0xE0 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fnstsw", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 7, -1, 0, -1 },
+	{ "fnstcw", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 7, -1, 0, -1 },
+	{ "fldcw", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 5, -1, 0, -1 },
+
+	/* The terminating row. */
+	{ NULL, 0, { 0, 0, 0 }, 0, 0, { 0, 0 }, 0, 0, 0, 0 }
+};
+
+/*
+ * The condition names and aliases of j<cc>, set<cc> and cmov<cc>l, with the tttn field they put in the opcode.
+ *
+ * Values referenced: [SDM2] Vol.2 Appendix B.1.4.7 "Condition Test (tttn) Field Encodings" (Table B-10) and the
+ * Jcc instruction page, which lists each condition under its names (JAE/JNB/JNC, JE/JZ, JP/JPE, ...).
+ */
+static const struct i386_condition_name i386_condition_aliases[] = {
+	{ "o", 0 },
+	{ "no", 1 },
+	{ "b", 2 },
+	{ "c", 2 },
+	{ "nae", 2 },
+	{ "ae", 3 },
+	{ "nb", 3 },
+	{ "nc", 3 },
+	{ "e", 4 },
+	{ "z", 4 },
+	{ "ne", 5 },
+	{ "nz", 5 },
+	{ "be", 6 },
+	{ "na", 6 },
+	{ "a", 7 },
+	{ "nbe", 7 },
+	{ "s", 8 },
+	{ "ns", 9 },
+	{ "p", 10 },
+	{ "pe", 10 },
+	{ "np", 11 },
+	{ "po", 11 },
+	{ "l", 12 },
+	{ "nge", 12 },
+	{ "ge", 13 },
+	{ "nl", 13 },
+	{ "le", 14 },
+	{ "ng", 14 },
+	{ "g", 15 },
+	{ "nle", 15 },
+
+	/* The terminating row. */
+	{ NULL, 0 }
+};
+
+/*
+ * The name the canonical text gives each condition code: the first name of each pair of the manual.
+ *
+ * Values referenced: [SDM2] Vol.2 Appendix B.1.4.7, Table B-10.
+ */
+static const char *const i386_canonical_conditions[16] = {
+	"o", "no", "b", "ae", "e", "ne", "be", "a",
+	"s", "ns", "p", "np", "l", "ge", "le", "g"
+};
+
+/*
+ * The register names the parser knows and the id and size of each.
+ *
+ * Values referenced: [SDM1] Vol.1 3.4.1 "General-Purpose Registers" (Figure 3-4) for the names of the
+ * 8-, 16- and 32-bit forms.
+ */
+static const struct i386_register_name i386_register_names[] = {
+	/* The 32-bit general registers. */
+	{ "eax", I386_EAX, 4, 0 },
+	{ "ecx", I386_ECX, 4, 0 },
+	{ "edx", I386_EDX, 4, 0 },
+	{ "ebx", I386_EBX, 4, 0 },
+	{ "esp", I386_ESP, 4, 0 },
+	{ "ebp", I386_EBP, 4, 0 },
+	{ "esi", I386_ESI, 4, 0 },
+	{ "edi", I386_EDI, 4, 0 },
+
+	/* The 16-bit general registers. */
+	{ "ax", I386_EAX, 2, 0 },
+	{ "cx", I386_ECX, 2, 0 },
+	{ "dx", I386_EDX, 2, 0 },
+	{ "bx", I386_EBX, 2, 0 },
+	{ "sp", I386_ESP, 2, 0 },
+	{ "bp", I386_EBP, 2, 0 },
+	{ "si", I386_ESI, 2, 0 },
+	{ "di", I386_EDI, 2, 0 },
+
+	/* The 8-bit registers: the low bytes of eax to ebx, then their high bytes. */
+	{ "al", I386_EAX, 1, 0 },
+	{ "cl", I386_ECX, 1, 0 },
+	{ "dl", I386_EDX, 1, 0 },
+	{ "bl", I386_EBX, 1, 0 },
+	{ "ah", I386_EAX, 1, 1 },
+	{ "ch", I386_ECX, 1, 1 },
+	{ "dh", I386_EDX, 1, 1 },
+	{ "bh", I386_EBX, 1, 1 },
+
+	/* The terminating row. */
+	{ NULL, CG_REG_NONE, 0, 0 }
+};
+
+/*
+ * The names of the relocation modifiers written after '@'.
+ *
+ * Values referenced: the names of the Intel386 relocation types of [I386ABI] 3.3.1 (PLT32, GOT32, GOTOFF) and
+ * of [TLS] 4.3 and 4.4 (the @ntpoff, @gotntpoff, @tlsgd and @dtpoff expressions).
+ */
+static const struct i386_modifier_name i386_modifier_names[] = {
+	{ "plt", I386_MOD_PLT },
+	{ "got", I386_MOD_GOT },
+	{ "gotoff", I386_MOD_GOTOFF },
+	{ "ntpoff", I386_MOD_NTPOFF },
+	{ "gotntpoff", I386_MOD_GOTNTPOFF },
+	{ "tlsgd", I386_MOD_TLSGD },
+	{ "dtpoff", I386_MOD_DTPOFF },
+
+	/* The terminating row. */
+	{ NULL, 0 }
+};
+
+/*
+ * The registers of 64-bit code and the 64-bit forms of the byte registers, which 32-bit code does not have.
+ */
+static const char *const i386_unsupported_register_names[] = {
+	"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "rip",
+	"r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
+	"r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d",
+	"spl", "bpl", "sil", "dil", NULL
+};
+
+/*
+ * The segment registers other than %gs, which the encoder refuses (user code does not use them).
+ */
+static const char *const i386_unsupported_segment_names[] = {
+	"cs", "ds", "es", "fs", "ss", NULL
+};
+
+/*
+ * Encodes one parsed instruction.
+ *
+ * The bytes are laid out as prefixes, opcode, then the ModRM, SIB,
+ * displacement and immediate built apart in body and appended behind the
+ * opcode.
+ */
+int
+i386_encode(
+	const struct i386_asm_inst *inst,
+	struct i386_encoded *out,
+	const char **message)
+{
+	char base[I386_MNEMONIC_SIZE];
+	struct i386_encoded body;
+	const struct i386_form *form;
+	const struct i386_asm_operand *operand;
+	unsigned condition;
+	unsigned reg_field;
+	unsigned opcode_addend;
+	unsigned operand_index;
+	unsigned opcode_index;
+	unsigned header_length;
+	unsigned fixup_index;
+	unsigned char byte;
+	int has_segment;
+	int is_condition;
+	int known;
+	int status;
+
+	/* Starts with nothing encoded and no complaint. */
+	memset(out, 0, sizeof(*out));
+	memset(&body, 0, sizeof(body));
+	*message = NULL;
+
+	/* Refuses more operands than any instruction of the table takes. */
+	if (inst->operand_count > 3) {
+		*message = "too many operands";
+		return -1;
+	}
+
+	/* Splits a condition mnemonic such as jne into the form name j<cc> and its condition code. */
+	condition = 0;
+	is_condition = i386_resolve_mnemonic(inst->mnemonic, base, &condition);
+	if (is_condition < 0) {
+		*message = "unknown instruction";
+		return -1;
+	}
+
+	/* Finds the first form of the mnemonic that takes these operands. */
+	form = i386_find_form(inst, base);
+	if (form == NULL) {
+		known = i386_mnemonic_known(base);
+		*message = "operand combination not supported";
+		if (!known)
+			*message = "unknown instruction";
+		return -1;
+	}
+
+	/* Refuses a LOCK prefix on an instruction that cannot be locked. */
+	if (inst->lock) {
+		status = i386_lock_allowed(form, inst);
+		if (!status) {
+			*message = "lock prefix needs a read-modify-write instruction with a memory destination";
+			return -1;
+		}
+	}
+
+	/* Notes a segment override. */
+	has_segment = 0;
+	for (operand_index = 0;
+	     operand_index < inst->operand_count;
+	     operand_index++) {
+		operand = &inst->op[operand_index];
+		if (operand->segment == I386_SEGMENT_GS)
+			has_segment = 1;
+	}
+
+	/* Takes the reg field, and the register added to the opcode, from the form. */
+	reg_field = 0;
+	opcode_addend = 0;
+	if (form->modrm == I386_MODRM_REG) {
+		reg_field = i386_hw_number(&inst->op[form->reg_operand]);
+	} else if (form->modrm == I386_PLUS_R) {
+		opcode_addend = i386_hw_number(&inst->op[form->reg_operand]);
+	} else if (form->modrm == I386_PLUS_I) {
+		opcode_addend = inst->op[form->reg_operand].st_index;
+	} else if (form->modrm >= 0) {
+		reg_field = (unsigned)form->modrm;
+	}
+
+	/* The condition code is added to the last opcode byte of j<cc>, set<cc> and cmov<cc>l. */
+	if (is_condition > 0)
+		opcode_addend = condition;
+
+	/* Builds the ModRM, SIB and displacement of the register or memory operand. */
+	if (form->rm_operand >= 0) {
+		status = i386_emit_modrm(&body, reg_field, &inst->op[form->rm_operand]);
+		if (status != 0) {
+			*message = i386_error_message(status);
+			return -1;
+		}
+	}
+
+	/* Builds the immediate or the rel32 field. */
+	if (form->imm_operand >= 0) {
+		status = i386_emit_immediate(&body, form, inst);
+		if (status != 0) {
+			*message = i386_error_message(status);
+			return -1;
+		}
+	}
+
+	/* Writes the prefixes in a fixed order: LOCK, segment, operand size. */
+	if (inst->lock)
+		i386_put_bytes(out, I386_PREFIX_LOCK, 1);
+	if (has_segment)
+		i386_put_bytes(out, I386_PREFIX_SEGMENT_GS, 1);
+	if (form->operand_size == 2)
+		i386_put_bytes(out, I386_PREFIX_OPERAND_SIZE, 1);
+
+	/* Writes the opcode, adding the condition, register or st(i) number to its last byte. */
+	for (opcode_index = 0;
+	     opcode_index < form->opcode_length;
+	     opcode_index++) {
+		byte = form->opcode[opcode_index];
+		if (opcode_index + 1 == form->opcode_length)
+			byte = (unsigned char)(byte + opcode_addend);
+		i386_put_bytes(out, byte, 1);
+	}
+
+	/* Appends the ModRM, SIB, displacement and immediate behind the opcode. */
+	header_length = out->length;
+	if (header_length + body.length > I386_MAX_INSTRUCTION)
+		zc_internal_error(__FILE__, __LINE__, "instruction longer than 15 bytes");
+	memcpy(out->bytes + header_length, body.bytes, body.length);
+	out->length = header_length + body.length;
+
+	/* Moves the fixups behind the header and gives each PC-relative one its distance to the end of the instruction. */
+	out->fixup_count = body.fixup_count;
+	for (fixup_index = 0;
+	     fixup_index < body.fixup_count;
+	     fixup_index++) {
+		out->fixups[fixup_index] = body.fixups[fixup_index];
+		out->fixups[fixup_index].offset += header_length;
+		if (out->fixups[fixup_index].pc_relative)
+			out->fixups[fixup_index].pc_bias = -(int64_t)(out->length - out->fixups[fixup_index].offset);
+	}
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Parses one AT&T operand (register, $immediate, memory, branch target): 0, or -1 after a diagnostic.
+ *
+ * A bare expression (no register, no '$') is a branch target when it stands
+ * alone and an absolute memory address under a segment override.
+ */
+int
+i386_parse_operand(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct i386_asm_operand *operand)
+{
+	struct as_token token;
+	char name[16];
+	int status;
+	int different;
+	int is_other_segment;
+
+	/* Starts from an operand that is nothing yet, with the scale a memory operand has when none is written. */
+	memset(operand, 0, sizeof(*operand));
+	operand->scale = 1;
+
+	/* Looks at how the operand begins. */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+
+	/* A '$' begins an immediate: an expression. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '$') {
+		as_lex_next(lex, &token);
+		status = as_parse_expr(ctx, lex, &operand->expr);
+		if (status != 0)
+			return -1;
+		operand->kind = I386_OPD_IMM;
+		return 0;
+	}
+
+	/* A '*' marks an indirect call or jump; the register or memory operand follows. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '*') {
+		as_lex_next(lex, &token);
+		operand->indirect = 1;
+		status = as_lex_peek(lex, &token);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Anything but '%' begins a memory operand or a branch target. */
+	if (token.kind != AS_TOK_PUNCT || token.punct != '%') {
+		status = i386_parse_memory(ctx, lex, operand);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Reads the name after the '%'. */
+	as_lex_next(lex, &token);
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME || token.length >= sizeof(name)) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a register name after '%%'");
+		return -1;
+	}
+	memcpy(name, token.text, token.length);
+	name[token.length] = '\0';
+
+	/* "%gs:" overrides the segment of the memory operand that follows. */
+	different = strcmp(name, "gs");
+	if (different == 0) {
+		status = as_lex_accept(lex, ':');
+		if (!status) {
+			zc_error(as_diag(ctx), as_location(ctx), "the %%gs register can only override the segment of a memory operand");
+			return -1;
+		}
+		operand->segment = I386_SEGMENT_GS;
+		status = i386_parse_memory(ctx, lex, operand);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* The other segment registers are not used by user code and are not supported. */
+	is_other_segment = i386_name_listed(name, i386_unsupported_segment_names);
+	if (is_other_segment) {
+		zc_error(as_diag(ctx), as_location(ctx), "the segment register %%%s is not supported", name);
+		return -1;
+	}
+
+	/* Anything else is a register. */
+	status = i386_parse_register(ctx, lex, name, operand);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the register operand is parsed. */
+	return 0;
+}
+
+/*
+ * Writes the canonical text of an instruction.
+ *
+ * The text is the mnemonic (condition names in their first spelling), a tab
+ * and the operands separated by ", ", in AT&T order; an instruction with no
+ * operand has no tab, and a LOCK prefix is written "lock " before the
+ * mnemonic.  Registers are written with '%', immediates as '$' and a
+ * decimal number, memory as disp(base,index,scale) with the displacement
+ * left out when it is 0 and a base or an index is present, a branch target
+ * as .+N or .-N, and an indirect operand with a leading '*'.  An expression
+ * that holds a symbol is written sym<id>, then +N or -N when the number is
+ * not 0; the decoder has no symbols, so this form is only for reading.
+ * Returns 0, or -1 when size is too small.
+ */
+int
+i386_format_inst(
+	const struct i386_asm_inst *inst,
+	char *text,
+	size_t size)
+{
+	char name[I386_MNEMONIC_SIZE];
+	size_t used;
+	unsigned operand_index;
+	int status;
+
+	/* Starts with an empty text. */
+	if (size == 0)
+		return -1;
+	text[0] = '\0';
+	used = 0;
+
+	/* A LOCK prefix is a word of its own before the mnemonic. */
+	if (inst->lock) {
+		status = i386_text_append(text, size, &used, "lock ");
+		if (status != 0)
+			return -1;
+	}
+
+	/* Writes the mnemonic with the condition in its canonical spelling. */
+	status = i386_format_mnemonic(inst->mnemonic, name, sizeof(name));
+	if (status != 0)
+		return -1;
+	status = i386_text_append(text, size, &used, name);
+	if (status != 0)
+		return -1;
+
+	/* Writes the tab and the operands, separated by commas. */
+	for (operand_index = 0;
+	     operand_index < inst->operand_count;
+	     operand_index++) {
+		if (operand_index == 0)
+			status = i386_text_append(text, size, &used, "\t");
+		else
+			status = i386_text_append(text, size, &used, ", ");
+		if (status != 0)
+			return -1;
+		status = i386_format_operand(inst, &inst->op[operand_index], text, size, &used);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Succeeded: the text is complete. */
+	return 0;
+}
+
+/*
+ * Parses, encodes and emits one instruction line.
+ *
+ * A leading "lock" is a prefix word: the real mnemonic follows it.
+ */
+int
+i386_as_instruction(
+	struct as_ctx *ctx,
+	const char *mnemonic,
+	struct as_lexer *lex)
+{
+	struct i386_asm_inst inst;
+	struct i386_encoded encoded;
+	struct as_fixup fixup;
+	struct as_token token;
+	char name[I386_MNEMONIC_SIZE];
+	const char *message;
+	uint64_t start;
+	unsigned fixup_index;
+	int different;
+	int at_end;
+	int accepted;
+	int status;
+
+	/* Starts from an instruction with no operands. */
+	memset(&inst, 0, sizeof(inst));
+
+	/* A lock prefix is written as its own word before the mnemonic of the instruction it locks. */
+	different = strcmp(mnemonic, "lock");
+	if (different == 0) {
+		inst.lock = 1;
+		status = as_lex_next(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind != AS_TOK_NAME || token.length >= sizeof(name)) {
+			zc_error(as_diag(ctx), as_location(ctx), "expected an instruction after 'lock'");
+			return -1;
+		}
+		memcpy(name, token.text, token.length);
+		name[token.length] = '\0';
+		mnemonic = name;
+	}
+	inst.mnemonic = mnemonic;
+
+	/* Reads the operands, separated by commas. */
+	at_end = as_lex_at_end(lex);
+	while (!at_end) {
+		if (inst.operand_count == 3) {
+			zc_error(as_diag(ctx), as_location(ctx), "too many operands for '%s'", mnemonic);
+			return -1;
+		}
+		status = i386_parse_operand(ctx, lex, &inst.op[inst.operand_count]);
+		if (status != 0)
+			return -1;
+		inst.operand_count++;
+		accepted = as_lex_accept(lex, ',');
+		if (!accepted)
+			break;
+	}
+
+	/* Encodes the instruction. */
+	status = i386_encode(&inst, &encoded, &message);
+	if (status != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "%s: '%s'", message, mnemonic);
+		return -1;
+	}
+
+	/* Appends the bytes to the current section. */
+	start = as_offset(ctx);
+	as_emit_bytes(ctx, encoded.bytes, encoded.length);
+
+	/* Registers the fields that hold symbols; a PC-relative one counts from the end of the instruction. */
+	for (fixup_index = 0;
+	     fixup_index < encoded.fixup_count;
+	     fixup_index++) {
+		memset(&fixup, 0, sizeof(fixup));
+		fixup.offset = start + encoded.fixups[fixup_index].offset;
+		fixup.reloc_type = encoded.fixups[fixup_index].reloc_type;
+		fixup.expr = encoded.fixups[fixup_index].expr;
+		fixup.expr.value += encoded.fixups[fixup_index].pc_bias;
+		fixup.pc_relative = encoded.fixups[fixup_index].pc_relative;
+		fixup.size = encoded.fixups[fixup_index].size;
+
+		/* A reference to the global offset table counts from the place, not from the symbol. */
+		i386_convert_got_fixup(ctx, &fixup, encoded.fixups[fixup_index].offset);
+		as_add_fixup(ctx, &fixup);
+	}
+
+	/* Succeeded: the instruction is in the section. */
+	return 0;
+}
+
+/*
+ * Patches a fixup resolved inside the object, or keeps GOT and TLS ones as relocations.
+ *
+ * Values referenced: [I386ABI] 3.3.1 Relocation Types, Table 3.6 (the field size and the
+ * calculation of each type), and [TLS] 4 for the TLS types.
+ */
+int
+i386_as_apply_fixup(
+	struct as_ctx *ctx,
+	const struct as_fixup *fixup,
+	unsigned char *place,
+	int64_t value)
+{
+	int64_t minimum;
+	int64_t maximum;
+	unsigned size;
+
+	/* Takes the size and the range of values of each type that can be written here. */
+	switch (fixup->reloc_type) {
+	case ZC_R_386_8:
+		size = 1;
+		minimum = -128;
+		maximum = 255;
+		break;
+
+	case ZC_R_386_16:
+		size = 2;
+		minimum = -32768;
+		maximum = 65535;
+		break;
+
+	case ZC_R_386_32:
+		size = 4;
+		minimum = -2147483647 - 1;
+		maximum = 4294967295;
+		break;
+
+	case ZC_R_386_PC32:
+	case ZC_R_386_PLT32:
+		size = 4;
+		minimum = -2147483647 - 1;
+		maximum = 2147483647;
+		break;
+
+	case ZC_R_386_PC8:
+		size = 1;
+		minimum = -128;
+		maximum = 127;
+		break;
+
+	case ZC_R_386_PC16:
+		size = 2;
+		minimum = -32768;
+		maximum = 32767;
+		break;
+
+	case ZC_R_386_GOT32:
+	case ZC_R_386_GOTOFF:
+	case ZC_R_386_GOTPC:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_GD:
+	case ZC_R_386_TLS_LDO_32:
+		/* The linker computes these (GOT slots and offsets, TLS offsets), so they stay relocations. */
+		return 1;
+
+	default:
+		zc_error(as_diag(ctx), as_location(ctx), "relocation type %u cannot be resolved by the assembler", (unsigned)fixup->reloc_type);
+		return -1;
+	}
+
+	/* The field must be the size the type writes. */
+	if (fixup->size != size) {
+		zc_error(as_diag(ctx), as_location(ctx), "relocation type %u does not fit a field of %u bytes", (unsigned)fixup->reloc_type, fixup->size);
+		return -1;
+	}
+
+	/* A 32-bit PC-relative field is the distance modulo 2^32, read as a signed number, so a jump backward by 2^31 or more reaches the same place as one forward. */
+	if (fixup->reloc_type == ZC_R_386_PC32 || fixup->reloc_type == ZC_R_386_PLT32) {
+		value = (int64_t)((uint64_t)value & 0xFFFFFFFFU);
+		if (value >= ((int64_t)1 << 31))
+			value -= (int64_t)1 << 32;
+	}
+
+	/* Refuses a value the field cannot hold. */
+	if (value < minimum || value > maximum) {
+		zc_error(as_diag(ctx), as_location(ctx), "value %ld does not fit in %u bytes", (long)value, size);
+		return -1;
+	}
+
+	/* Writes the value, least significant byte first. */
+	zc_put_le(place, (uint64_t)value, size);
+
+	/* Succeeded: the field is written. */
+	return 0;
+}
+
+/*
+ * Maps @PLT, @GOT, @GOTOFF and the TLS modifiers to their numbers, 0 when unknown.
+ */
+unsigned
+i386_as_modifier(
+	const char *name)
+{
+	const struct i386_modifier_name *entry;
+	int equal;
+
+	/* Looks the name up without regard to case. */
+	for (entry = i386_modifier_names;
+	     entry->name != NULL;
+	     entry++) {
+		equal = i386_names_equal_folded(name, entry->name);
+		if (equal)
+			return entry->number;
+	}
+
+	/* The target has no such modifier (@tlsldm, @indntpoff and @tpoff are not used). */
+	return 0;
+}
+
+/*
+ * Handles .code32; any other directive is the core's.
+ */
+int
+i386_as_directive(
+	struct as_ctx *ctx,
+	const char *name,
+	struct as_lexer *lex)
+{
+	int different;
+
+	/* The lexer is not read: .code32 takes no operand, and the context reports nothing. */
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(lex);
+
+	/* The only mode the assembler supports. */
+	different = strcmp(name, "code32");
+	if (different == 0)
+		return 1;
+
+	/* Any other directive is the core's. */
+	return 0;
+}
+
+/*
+ * Returns the relocation of a data directive of size bytes, 0 when none exists.
+ *
+ * Values referenced: [I386ABI] 3.3.1 Table 3.6 (R_386_8, 16, 32, PC8, PC16, PC32 and GOTOFF).
+ */
+uint32_t
+i386_as_data_reloc(
+	unsigned size,
+	int pc_relative,
+	unsigned modifier)
+{
+	/* The one modifier a data value may carry is the offset from the global offset table. */
+	if (modifier == I386_MOD_GOTOFF) {
+		if (pc_relative)
+			return 0;
+		if (size == 4)
+			return ZC_R_386_GOTOFF;
+		return 0;
+	}
+	if (modifier != 0)
+		return 0;
+
+	/* A PC-relative data value. */
+	if (pc_relative) {
+		if (size == 1)
+			return ZC_R_386_PC8;
+		if (size == 2)
+			return ZC_R_386_PC16;
+		if (size == 4)
+			return ZC_R_386_PC32;
+		return 0;
+	}
+
+	/* An absolute data value. */
+	if (size == 1)
+		return ZC_R_386_8;
+	if (size == 2)
+		return ZC_R_386_16;
+	if (size == 4)
+		return ZC_R_386_32;
+
+	/* Any other size has no relocation. */
+	return 0;
+}
+
+/*
+ * Fills code padding with nop bytes.
+ *
+ * Values referenced: [SDM2] Vol.2 NOP instruction page (90 is the one-byte no-operation).
+ */
+int
+i386_as_fill_code(
+	unsigned char *out,
+	size_t size)
+{
+	/* Every padding byte is the one-byte no-operation. */
+	memset(out, 0x90, size);
+
+	/* Succeeded: any size can be filled. */
+	return 0;
+}
+
+/*
+ * Turns a 32-bit field that names the global offset table into R_386_GOTPC.
+ * field_offset is the distance from the start of the instruction to the field.
+ *
+ * The relocation is the table's address plus the addend less the place, so
+ * the addend must add the distance from the start of the instruction to the
+ * field to what the expression holds: the expression counts from the start
+ * of the instruction (the value of '.' there), the relocation from the field.
+ *
+ * Values referenced: [I386ABI] 3.3.1 Table 3.6 (R_386_GOTPC: GOT + A - P).
+ */
+static void
+i386_convert_got_fixup(
+	const struct as_ctx *ctx,
+	struct as_fixup *fixup,
+	unsigned field_offset)
+{
+	const struct as_symbol *symbol;
+	int different;
+
+	/* Only an absolute 32-bit field of a plain symbol is a reference to the table. */
+	if (fixup->reloc_type != ZC_R_386_32)
+		return;
+	if (fixup->pc_relative)
+		return;
+	if (fixup->expr.symbol == 0)
+		return;
+	if (fixup->expr.minus_symbol != 0)
+		return;
+	if (fixup->expr.modifier != 0)
+		return;
+
+	/* The symbol must be the table's. */
+	symbol = zc_vec_at(&ctx->symbols, fixup->expr.symbol - 1);
+	different = strcmp(symbol->name, I386_GOT_SYMBOL);
+	if (different != 0)
+		return;
+
+	/* The distance from the start of the instruction to the field is the offset the encoder gave it. */
+	fixup->reloc_type = ZC_R_386_GOTPC;
+	fixup->expr.value += field_offset;
+}
+
+/*
+ * Finds the first form of a mnemonic whose operands match.
+ */
+static const struct i386_form *
+i386_find_form(
+	const struct i386_asm_inst *inst,
+	const char *mnemonic)
+{
+	const struct i386_form *form;
+	int different;
+	int matched;
+
+	/* Tries the forms in table order and takes the first that accepts the operands. */
+	for (form = i386_forms;
+	     form->mnemonic != NULL;
+	     form++) {
+		different = strcmp(form->mnemonic, mnemonic);
+		if (different != 0)
+			continue;
+		matched = i386_form_matches(form, inst);
+		if (matched)
+			return form;
+	}
+
+	/* No form of the mnemonic takes these operands. */
+	return NULL;
+}
+
+/*
+ * Tells whether a parsed operand fits a form's operand position.
+ */
+static int
+i386_operand_matches(
+	const struct i386_asm_operand *operand,
+	unsigned form_operand)
+{
+	int is_general;
+	int is_memory;
+	int fits;
+
+	/* Classifies the operand: a general register, or memory (a bare address counts as memory here). */
+	is_general = 0;
+	if (operand->kind == I386_OPD_REG)
+		is_general = i386_is_gpr(operand->reg);
+	is_memory = i386_is_memory(operand);
+
+	/* Compares by the kind of operand the form wants. */
+	switch (form_operand) {
+	case I386F_R8:
+		if (!is_general)
+			return 0;
+		if (operand->size != 1)
+			return 0;
+		if (operand->reg > I386_EBX)
+			return 0;
+		return 1;
+
+	case I386F_R16:
+		if (!is_general)
+			return 0;
+		if (operand->size != 2)
+			return 0;
+		return 1;
+
+	case I386F_R32:
+		if (!is_general)
+			return 0;
+		if (operand->size != 4)
+			return 0;
+		return 1;
+
+	case I386F_RM8:
+		if (is_memory)
+			return 1;
+		if (!is_general)
+			return 0;
+		if (operand->size != 1)
+			return 0;
+		if (operand->reg > I386_EBX)
+			return 0;
+		return 1;
+
+	case I386F_RM16:
+		if (is_memory)
+			return 1;
+		if (!is_general)
+			return 0;
+		if (operand->size != 2)
+			return 0;
+		return 1;
+
+	case I386F_RM32:
+		if (is_memory)
+			return 1;
+		if (!is_general)
+			return 0;
+		if (operand->size != 4)
+			return 0;
+		return 1;
+
+	case I386F_M:
+		if (is_memory)
+			return 1;
+		return 0;
+
+	case I386F_IMM8:
+	case I386F_IMM8U:
+	case I386F_IMM16:
+	case I386F_IMM32:
+		if (operand->kind != I386_OPD_IMM)
+			return 0;
+		fits = i386_immediate_fits(&operand->expr, form_operand);
+		return fits;
+
+	case I386F_REL32:
+		if (operand->kind == I386_OPD_TARGET)
+			return 1;
+		return 0;
+
+	case I386F_CL:
+		if (!is_general)
+			return 0;
+		if (operand->size != 1)
+			return 0;
+		if (operand->high_byte)
+			return 0;
+		if (operand->reg != I386_ECX)
+			return 0;
+		return 1;
+
+	case I386F_AX:
+		if (!is_general)
+			return 0;
+		if (operand->size != 2)
+			return 0;
+		if (operand->reg != I386_EAX)
+			return 0;
+		return 1;
+
+	case I386F_ST0:
+		if (operand->kind != I386_OPD_ST)
+			return 0;
+		if (operand->st_index != 0)
+			return 0;
+		return 1;
+
+	case I386F_STI:
+		if (operand->kind != I386_OPD_ST)
+			return 0;
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* No other kind of form operand matches anything. */
+	return 0;
+}
+
+/*
+ * Tells whether an immediate fits a form's immediate width.
+ *
+ * A constant is judged by its range; a symbol only fits the 32-bit width,
+ * the one a relocation exists for in the encoder's forms.
+ */
+static int
+i386_immediate_fits(
+	const struct as_expr *expr,
+	unsigned form_operand)
+{
+	int64_t minimum;
+	int64_t maximum;
+	int symbolic;
+
+	/* A value known only to the linker needs a relocation, which the 32-bit field has. */
+	symbolic = i386_is_symbolic(expr);
+	if (symbolic) {
+		if (form_operand == I386F_IMM32)
+			return 1;
+		return 0;
+	}
+
+	/* Judges a constant by the range of the field. */
+	switch (form_operand) {
+	case I386F_IMM8:
+		minimum = -128;
+		maximum = 127;
+		break;
+
+	case I386F_IMM8U:
+		minimum = -128;
+		maximum = 255;
+		break;
+
+	case I386F_IMM16:
+		minimum = -32768;
+		maximum = 65535;
+		break;
+
+	case I386F_IMM32:
+		minimum = -2147483647 - 1;
+		maximum = 4294967295;
+		break;
+
+	default:
+		/* Any other kind of operand has no immediate width. */
+		return 0;
+	}
+
+	/* The constant fits when it lies within the range of the field. */
+	if (expr->value < minimum)
+		return 0;
+	if (expr->value > maximum)
+		return 0;
+
+	/* Succeeded: the constant fits. */
+	return 1;
+}
+
+/*
+ * Returns the hardware number of a register operand: the number the ModRM and +r fields hold.
+ */
+static unsigned
+i386_hw_number(
+	const struct i386_asm_operand *operand)
+{
+	unsigned number;
+	int is_general;
+
+	/* The parser and the matching never let any other register reach the encoder. */
+	is_general = i386_is_gpr(operand->reg);
+	if (operand->kind != I386_OPD_REG || !is_general)
+		zc_internal_error(__FILE__, __LINE__, "register without a hardware number");
+
+	/* A general register's number is its place among the general registers. */
+	number = operand->reg - I386_EAX;
+
+	/* The high byte registers ah, ch, dh and bh are numbers 4 to 7 of the byte registers. */
+	if (operand->size == 1 && operand->high_byte)
+		number += 4;
+
+	/* Succeeded: the number is the one the instruction holds. */
+	return number;
+}
+
+/*
+ * Writes the ModRM, SIB and displacement of a register or memory operand.
+ *
+ * Returns 0, or a negative I386_ERR_* code.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.5, Table 2-2 (the 32-bit ModRM forms) and Table 2-3
+ * (the SIB forms): mod 00 with rm 101 is a bare disp32, rm 100 announces a SIB byte, and a SIB base
+ * of 101 with mod 00 is no base and a disp32.
+ */
+static int
+i386_emit_modrm(
+	struct i386_encoded *out,
+	unsigned reg_field,
+	const struct i386_asm_operand *rm)
+{
+	const struct as_expr *expr;
+	uint64_t displacement;
+	uint32_t type;
+	cg_reg base;
+	cg_reg index;
+	unsigned mod;
+	unsigned rm_field;
+	unsigned scale_bits;
+	unsigned base_low;
+	unsigned index_low;
+	int needs_sib;
+	int symbolic;
+	int base_is_general;
+	int index_is_general;
+	int status;
+
+	/* A register operand is the whole encoding: mod 11 and the register number. */
+	if (rm->kind == I386_OPD_REG) {
+		i386_put_bytes(out, 0xC0U | (reg_field << 3) | i386_hw_number(rm), 1);
+		return 0;
+	}
+
+	/* A bare address (kind TARGET) is an absolute memory operand with no registers. */
+	base = rm->base;
+	index = rm->index;
+	if (rm->kind == I386_OPD_TARGET) {
+		base = CG_REG_NONE;
+		index = CG_REG_NONE;
+	}
+
+	/* The base and the index are 32-bit general registers; the index is not esp. */
+	base_is_general = i386_is_gpr(base);
+	index_is_general = i386_is_gpr(index);
+	if (base != CG_REG_NONE && !base_is_general)
+		return I386_ERR_MEMORY;
+	if (index != CG_REG_NONE && !index_is_general)
+		return I386_ERR_MEMORY;
+	if (index == I386_ESP)
+		return I386_ERR_MEMORY;
+
+	/* Takes the scale field of the SIB byte from the scale written. */
+	scale_bits = 0;
+	if (index != CG_REG_NONE) {
+		if (rm->scale == 1) {
+			scale_bits = 0;
+		} else if (rm->scale == 2) {
+			scale_bits = 1;
+		} else if (rm->scale == 4) {
+			scale_bits = 2;
+		} else if (rm->scale == 8) {
+			scale_bits = 3;
+		} else {
+			return I386_ERR_MEMORY;
+		}
+	}
+
+	/*
+	 * A displacement that holds a symbol is left to a relocation; any other is a number of 32 bits.
+	 * An address wraps at 2^32, so 0xffffffff is -1 and takes the 8-bit form.
+	 */
+	expr = &rm->expr;
+	symbolic = i386_is_symbolic(expr);
+	type = 0;
+	displacement = 0;
+	if (symbolic) {
+		status = i386_displacement_type(expr, &type);
+		if (status != 0)
+			return status;
+	} else if (expr->value < -2147483647 - 1 || expr->value > 4294967295) {
+		return I386_ERR_DISPLACEMENT;
+	} else {
+		displacement = (uint64_t)expr->value & 0xFFFFFFFFU;
+	}
+
+	/* No base and no index: mod 00, rm 101 and a 32-bit absolute address. */
+	if (base == CG_REG_NONE && index == CG_REG_NONE) {
+		i386_put_bytes(out, ((reg_field << 3) | 5), 1);
+		if (symbolic) {
+			i386_add_fixup(out, out->length, 4, 0, type, expr);
+			i386_put_bytes(out, 0, 4);
+		} else {
+			i386_put_bytes(out, displacement, 4);
+		}
+		return 0;
+	}
+
+	/* No base register: mod 00, rm 100, a SIB byte whose base is 101 (none) and a 32-bit displacement. */
+	if (base == CG_REG_NONE) {
+		index_low = index - I386_EAX;
+		i386_put_bytes(out, ((reg_field << 3) | 4), 1);
+		i386_put_bytes(out, (scale_bits << 6) | (index_low << 3) | 5, 1);
+		if (symbolic) {
+			i386_add_fixup(out, out->length, 4, 0, type, expr);
+			i386_put_bytes(out, 0, 4);
+		} else {
+			i386_put_bytes(out, displacement, 4);
+		}
+		return 0;
+	}
+
+	/* A base register: the displacement is omitted for 0, 8 bits for -128 to 127, otherwise 32 bits. */
+	base_low = base - I386_EAX;
+	mod = 2;
+	if (symbolic) {
+		mod = 2;
+	} else if (displacement == 0 && base_low != 5) {
+		mod = 0;
+	} else if (displacement <= 127 || displacement >= 0xFFFFFF80U) {
+		mod = 1;
+	}
+
+	/* An index, or a base of esp, is written through a SIB byte, and rm 100 announces it. */
+	needs_sib = 0;
+	if (index != CG_REG_NONE)
+		needs_sib = 1;
+	if (base_low == 4)
+		needs_sib = 1;
+	rm_field = base_low;
+	if (needs_sib)
+		rm_field = 4;
+	i386_put_bytes(out, (mod << 6) | (reg_field << 3) | rm_field, 1);
+
+	/* The SIB byte: the index field 100 means no index. */
+	if (needs_sib) {
+		index_low = 4;
+		if (index != CG_REG_NONE)
+			index_low = index - I386_EAX;
+		i386_put_bytes(out, (scale_bits << 6) | (index_low << 3) | base_low, 1);
+	}
+
+	/* Writes the displacement. */
+	if (mod == 1) {
+		i386_put_bytes(out, displacement, 1);
+	} else if (mod == 2) {
+		if (symbolic) {
+			i386_add_fixup(out, out->length, 4, 0, type, expr);
+			i386_put_bytes(out, 0, 4);
+		} else {
+			i386_put_bytes(out, displacement, 4);
+		}
+	}
+
+	/* Succeeded: the operand is encoded. */
+	return 0;
+}
+
+/*
+ * Appends a little-endian value of size bytes to an encoded instruction.
+ */
+static void
+i386_put_bytes(
+	struct i386_encoded *out,
+	uint64_t value,
+	unsigned size)
+{
+	unsigned index;
+
+	/* No instruction of the table is longer than the architecture's 15 bytes. */
+	if (out->length + size > I386_MAX_INSTRUCTION)
+		zc_internal_error(__FILE__, __LINE__, "instruction longer than 15 bytes");
+
+	/* Writes the least significant byte first. */
+	for (index = 0;
+	     index < size;
+	     index++) {
+		out->bytes[out->length] = (unsigned char)(value & 0xFF);
+		out->length++;
+		value >>= 8;
+	}
+}
+
+/*
+ * Splits a written mnemonic into its base and a condition code.
+ *
+ * Returns 0 for an ordinary mnemonic (copied to base unchanged), 1 for a
+ * conditional jump, set or move (base becomes "j<cc>", "set<cc>" or
+ * "cmov<cc>l" and *condition the tttn code), or -1 for a mnemonic that is
+ * too long or a condition that does not exist.
+ */
+static int
+i386_resolve_mnemonic(
+	const char *written,
+	char *base,
+	unsigned *condition)
+{
+	char name[I386_MNEMONIC_SIZE];
+	size_t length;
+	int found;
+	int different;
+
+	/* Refuses a name that would not fit the buffer. */
+	length = strlen(written);
+	if (length >= I386_MNEMONIC_SIZE)
+		return -1;
+
+	/* A conditional jump is j followed by a condition name; jmp is not one. */
+	different = strcmp(written, "jmp");
+	if (written[0] == 'j' && different != 0) {
+		found = i386_condition_lookup(written + 1, condition);
+		if (!found)
+			return -1;
+		strcpy(base, "j<cc>");
+		return 1;
+	}
+
+	/* A conditional set is set followed by a condition name. */
+	different = strncmp(written, "set", 3);
+	if (different == 0) {
+		found = i386_condition_lookup(written + 3, condition);
+		if (!found)
+			return -1;
+		strcpy(base, "set<cc>");
+		return 1;
+	}
+
+	/* A conditional move is cmov, a condition name and the size letter l. */
+	different = strncmp(written, "cmov", 4);
+	if (different == 0 && length > 5 && written[length - 1] == 'l') {
+		memcpy(name, written + 4, length - 5);
+		name[length - 5] = '\0';
+		found = i386_condition_lookup(name, condition);
+		if (!found)
+			return -1;
+		strcpy(base, "cmov<cc>l");
+		return 1;
+	}
+
+	/* Any other mnemonic is used as written. */
+	strcpy(base, written);
+	*condition = 0;
+	return 0;
+}
+
+/*
+ * Tells whether a register id is a general register.
+ */
+static int
+i386_is_gpr(
+	cg_reg reg)
+{
+	/* The general registers are numbered from eax to edi. */
+	if (reg >= I386_EAX && reg <= I386_EDI)
+		return 1;
+
+	/* Anything else is not one. */
+	return 0;
+}
+
+/*
+ * Tells whether an operand is memory: written with parentheses or a segment, or a bare address.
+ */
+static int
+i386_is_memory(
+	const struct i386_asm_operand *operand)
+{
+	/* A memory operand with a base, an index or a segment. */
+	if (operand->kind == I386_OPD_MEM)
+		return 1;
+
+	/* A bare address reads as an absolute memory operand when the instruction takes memory. */
+	if (operand->kind == I386_OPD_TARGET)
+		return 1;
+
+	/* Registers and immediates are not memory. */
+	return 0;
+}
+
+/*
+ * Tells whether an expression still holds a symbol, so that its value is left to a relocation.
+ */
+static int
+i386_is_symbolic(
+	const struct as_expr *expr)
+{
+	/* A constant holds no symbol whatever its other fields say. */
+	if (expr->is_constant)
+		return 0;
+
+	/* A symbol, or the symbol subtracted in a difference, leaves the value open. */
+	if (expr->symbol != 0)
+		return 1;
+	if (expr->minus_symbol != 0)
+		return 1;
+
+	/* No symbol: the value alone is the expression. */
+	return 0;
+}
+
+/*
+ * Tells whether the table has a form of this mnemonic at all.
+ */
+static int
+i386_mnemonic_known(
+	const char *mnemonic)
+{
+	const struct i386_form *form;
+	int different;
+
+	/* Looks for any form with the name. */
+	for (form = i386_forms;
+	     form->mnemonic != NULL;
+	     form++) {
+		different = strcmp(form->mnemonic, mnemonic);
+		if (different == 0)
+			return 1;
+	}
+
+	/* No form has this name. */
+	return 0;
+}
+
+/*
+ * Tells whether an instruction may carry the LOCK prefix.
+ *
+ * Values referenced: [SDM2] Vol.2 LOCK instruction page (ADD, ADC, AND, BTC,
+ * BTR, BTS, CMPXCHG, CMPXCHG8B, CMPXCHG16B, DEC, INC, NEG, NOT, OR, SBB, SUB, XOR,
+ * XADD and XCHG with a memory destination operand).  Of these the encoder has
+ * add, adc, and, cmpxchg, cmpxchg8b, dec, inc, neg, not, or, sbb, sub, xor, xadd and xchg.
+ */
+static int
+i386_lock_allowed(
+	const struct i386_form *form,
+	const struct i386_asm_inst *inst)
+{
+	static const char *const lockable[] = {
+		"add", "adc", "sub", "sbb", "and", "or", "xor", "inc", "dec", "neg", "not",
+		"xadd", "cmpxchg", "xchg", NULL
+	};
+	char name[16];
+	size_t length;
+	unsigned index;
+	int different;
+	int is_memory;
+
+	/* cmpxchg8b has no size letter; every other mnemonic is a name and a size letter, and the name decides. */
+	different = strcmp(form->mnemonic, "cmpxchg8b");
+	if (different != 0) {
+		length = strlen(form->mnemonic);
+		if (length < 2 || length >= sizeof(name))
+			return 0;
+		memcpy(name, form->mnemonic, length - 1);
+		name[length - 1] = '\0';
+
+		/* Looks the name up among the instructions that can be locked. */
+		for (index = 0;
+		     lockable[index] != NULL;
+		     index++) {
+			different = strcmp(name, lockable[index]);
+			if (different == 0)
+				break;
+		}
+		if (lockable[index] == NULL)
+			return 0;
+	}
+
+	/* The destination, the last operand, must be memory; xchg takes its memory operand on either side. */
+	if (inst->operand_count == 0)
+		return 0;
+	is_memory = i386_is_memory(&inst->op[inst->operand_count - 1]);
+	if (!is_memory && inst->operand_count == 2 && strncmp(form->mnemonic, "xchg", 4) == 0)
+		is_memory = i386_is_memory(&inst->op[0]);
+	if (!is_memory)
+		return 0;
+
+	/* Succeeded: the instruction can be locked. */
+	return 1;
+}
+
+/*
+ * Tells whether every operand of an instruction is accepted by a form of the right mnemonic.
+ */
+static int
+i386_form_matches(
+	const struct i386_form *form,
+	const struct i386_asm_inst *inst)
+{
+	unsigned index;
+	int is_branch;
+	int wants_indirect;
+	int matched;
+	int different;
+
+	/* The operand count must be the form's. */
+	if (inst->operand_count != form->operand_count)
+		return 0;
+
+	/* Only the indirect forms of call and jmp take an operand written with '*'. */
+	is_branch = 0;
+	different = strcmp(form->mnemonic, "call");
+	if (different == 0)
+		is_branch = 1;
+	different = strcmp(form->mnemonic, "jmp");
+	if (different == 0)
+		is_branch = 1;
+
+	/* Each operand must be of the kind the form wants in that place. */
+	for (index = 0;
+	     index < form->operand_count;
+	     index++) {
+		matched = i386_operand_matches(&inst->op[index], form->operands[index]);
+		if (!matched)
+			return 0;
+
+		/* A star is written exactly when the form is the indirect form of a branch. */
+		wants_indirect = 0;
+		if (index == 0 && is_branch && form->operands[0] == I386F_RM32)
+			wants_indirect = 1;
+		if (inst->op[index].indirect != wants_indirect)
+			return 0;
+	}
+
+	/* Succeeded: the form takes the operands. */
+	return 1;
+}
+
+/*
+ * Returns the number of bytes an immediate or rel32 operand occupies, 0 for any other operand.
+ */
+static unsigned
+i386_immediate_size(
+	unsigned form_operand)
+{
+	/* One byte for the 8-bit immediates. */
+	if (form_operand == I386F_IMM8 || form_operand == I386F_IMM8U)
+		return 1;
+
+	/* Two bytes for the 16-bit immediate. */
+	if (form_operand == I386F_IMM16)
+		return 2;
+
+	/* Four bytes for the 32-bit immediate and the rel32 field. */
+	if (form_operand == I386F_IMM32 || form_operand == I386F_REL32)
+		return 4;
+
+	/* Not an immediate. */
+	return 0;
+}
+
+/*
+ * Records the field of an instruction that a symbol will fill.
+ */
+static void
+i386_add_fixup(
+	struct i386_encoded *out,
+	unsigned offset,
+	unsigned size,
+	int pc_relative,
+	uint32_t type,
+	const struct as_expr *expr)
+{
+	struct i386_enc_fixup *fixup;
+
+	/* An instruction of the table has at most a displacement and an immediate that hold symbols. */
+	if (out->fixup_count >= 2)
+		zc_internal_error(__FILE__, __LINE__, "more than two fixups in one instruction");
+
+	/* Fills the next fixup; the distance to the end of the instruction is known when the whole is built. */
+	fixup = &out->fixups[out->fixup_count];
+	out->fixup_count++;
+	fixup->offset = offset;
+	fixup->size = size;
+	fixup->pc_relative = pc_relative;
+	fixup->reloc_type = type;
+	fixup->expr = *expr;
+	fixup->pc_bias = 0;
+}
+
+/*
+ * Chooses the relocation type of a displacement that holds a symbol: 0, or a negative I386_ERR_* code.
+ *
+ * Values referenced: [I386ABI] 3.3.1 Table 3.6 (32, GOT32, GOTOFF), and [TLS] 4.2 and 4.4 (the
+ * @gotntpoff, @tlsgd, @ntpoff and @dtpoff expressions create TLS_GOTIE, TLS_GD, TLS_LE and TLS_LDO_32).
+ */
+static int
+i386_displacement_type(
+	const struct as_expr *expr,
+	uint32_t *type)
+{
+	/* The relocation follows the modifier written after the symbol. */
+	switch (expr->modifier) {
+	case 0:
+		*type = ZC_R_386_32;
+		return 0;
+
+	case I386_MOD_GOT:
+		*type = ZC_R_386_GOT32;
+		return 0;
+
+	case I386_MOD_GOTOFF:
+		*type = ZC_R_386_GOTOFF;
+		return 0;
+
+	case I386_MOD_NTPOFF:
+		*type = ZC_R_386_TLS_LE;
+		return 0;
+
+	case I386_MOD_GOTNTPOFF:
+		*type = ZC_R_386_TLS_GOTIE;
+		return 0;
+
+	case I386_MOD_TLSGD:
+		*type = ZC_R_386_TLS_GD;
+		return 0;
+
+	case I386_MOD_DTPOFF:
+		*type = ZC_R_386_TLS_LDO_32;
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* @PLT is for branch targets only. */
+	return I386_ERR_MODIFIER;
+}
+
+/*
+ * Chooses the relocation type of an immediate that holds a symbol: 0, or a negative I386_ERR_* code.
+ *
+ * Values referenced: [I386ABI] 3.3.1 Table 3.6 (32, GOTOFF), and [TLS] 4.2 and 4.4 (the @ntpoff and
+ * @dtpoff expressions create TLS_LE and TLS_LDO_32).
+ */
+static int
+i386_immediate_type(
+	const struct as_expr *expr,
+	unsigned form_operand,
+	uint32_t *type)
+{
+	/* Only a 32-bit immediate holds a symbol. */
+	if (form_operand != I386F_IMM32)
+		return I386_ERR_MODIFIER;
+
+	/* The relocation follows the modifier written after the symbol. */
+	switch (expr->modifier) {
+	case 0:
+		*type = ZC_R_386_32;
+		return 0;
+
+	case I386_MOD_GOTOFF:
+		*type = ZC_R_386_GOTOFF;
+		return 0;
+
+	case I386_MOD_NTPOFF:
+		*type = ZC_R_386_TLS_LE;
+		return 0;
+
+	case I386_MOD_DTPOFF:
+		*type = ZC_R_386_TLS_LDO_32;
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* The other modifiers need a memory operand or a branch target. */
+	return I386_ERR_MODIFIER;
+}
+
+/*
+ * Writes the immediate or rel32 field of an instruction, with its fixup when it holds a symbol.
+ *
+ * Returns 0, or a negative I386_ERR_* code.
+ */
+static int
+i386_emit_immediate(
+	struct i386_encoded *body,
+	const struct i386_form *form,
+	const struct i386_asm_inst *inst)
+{
+	const struct i386_asm_operand *operand;
+	unsigned form_operand;
+	unsigned size;
+	uint32_t type;
+	int symbolic;
+	int status;
+
+	/* Takes the operand and the size of the field from the form. */
+	operand = &inst->op[form->imm_operand];
+	form_operand = form->operands[form->imm_operand];
+	size = i386_immediate_size(form_operand);
+	symbolic = i386_is_symbolic(&operand->expr);
+
+	/* A branch target is always a PC-relative field with a fixup: R_386_PC32, or R_386_PLT32 after @PLT. */
+	if (form_operand == I386F_REL32) {
+		type = ZC_R_386_PC32;
+		if (operand->expr.modifier == I386_MOD_PLT)
+			type = ZC_R_386_PLT32;
+		else if (operand->expr.modifier != 0)
+			return I386_ERR_MODIFIER;
+		i386_add_fixup(body, body->length, size, 1, type, &operand->expr);
+		i386_put_bytes(body, 0, size);
+		return 0;
+	}
+
+	/* A constant is written as it is; its low bytes are what an operand of that size holds. */
+	if (!symbolic) {
+		i386_put_bytes(body, (uint64_t)operand->expr.value, size);
+		return 0;
+	}
+
+	/* A symbol leaves the field zero and asks for a relocation by the modifier. */
+	status = i386_immediate_type(&operand->expr, form_operand, &type);
+	if (status != 0)
+		return status;
+	i386_add_fixup(body, body->length, size, 0, type, &operand->expr);
+	i386_put_bytes(body, 0, size);
+
+	/* Succeeded: the immediate is written. */
+	return 0;
+}
+
+/*
+ * Returns the message of a negative I386_ERR_* code.
+ */
+static const char *
+i386_error_message(
+	int code)
+{
+	/* Names what went wrong in the encoding of an operand. */
+	switch (code) {
+	case I386_ERR_MEMORY:
+		return "invalid memory operand";
+
+	case I386_ERR_DISPLACEMENT:
+		return "displacement does not fit in 32 bits";
+
+	case I386_ERR_MODIFIER:
+		return "relocation modifier not allowed in this operand";
+
+	default:
+		break;
+	}
+
+	/* A code this function does not know. */
+	return "cannot encode the operand";
+}
+
+/*
+ * Finds a register by name (written without the '%').
+ */
+static const struct i386_register_name *
+i386_register_lookup(
+	const char *text,
+	size_t length)
+{
+	const struct i386_register_name *entry;
+	size_t entry_length;
+	int different;
+
+	/* Compares the whole name against each row. */
+	for (entry = i386_register_names;
+	     entry->name != NULL;
+	     entry++) {
+		entry_length = strlen(entry->name);
+		if (entry_length != length)
+			continue;
+		different = memcmp(entry->name, text, length);
+		if (different == 0)
+			return entry;
+	}
+
+	/* The name is no register. */
+	return NULL;
+}
+
+/*
+ * Finds a condition name and gives its tttn code: 1 when found, 0 when not.
+ */
+static int
+i386_condition_lookup(
+	const char *text,
+	unsigned *code)
+{
+	const struct i386_condition_name *entry;
+	int different;
+
+	/* Looks the name up among the conditions and their aliases. */
+	for (entry = i386_condition_aliases;
+	     entry->name != NULL;
+	     entry++) {
+		different = strcmp(entry->name, text);
+		if (different == 0) {
+			*code = entry->code;
+			return 1;
+		}
+	}
+
+	/* No such condition. */
+	return 0;
+}
+
+/*
+ * Compares a modifier name as written, in either case, with a lower case name.
+ */
+static int
+i386_names_equal_folded(
+	const char *written,
+	const char *lower)
+{
+	unsigned char letter;
+	size_t index;
+
+	/* Compares letter by letter, folding the written upper case letters. */
+	for (index = 0;
+	     written[index] != '\0';
+	     index++) {
+		letter = (unsigned char)written[index];
+		if (letter >= 'A' && letter <= 'Z')
+			letter = (unsigned char)(letter - 'A' + 'a');
+		if (lower[index] == '\0')
+			return 0;
+		if (letter != (unsigned char)lower[index])
+			return 0;
+	}
+
+	/* Equal only when the lower case name ends here too. */
+	if (lower[index] != '\0')
+		return 0;
+	return 1;
+}
+
+/*
+ * Reads "%name" naming a register of the table: 0, or -1 after a diagnostic.
+ */
+static int
+i386_read_register_token(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct i386_register_name **entry)
+{
+	struct as_token token;
+	char name[16];
+	int unsupported;
+	int status;
+
+	/* The register begins with a '%'. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_PUNCT || token.punct != '%') {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a register");
+		return -1;
+	}
+
+	/* Its name follows. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a register name after '%%'");
+		return -1;
+	}
+
+	/* A register of 64-bit code is named in the message. */
+	if (token.length < sizeof(name)) {
+		memcpy(name, token.text, token.length);
+		name[token.length] = '\0';
+		unsupported = i386_name_listed(name, i386_unsupported_register_names);
+		if (unsupported) {
+			zc_error(as_diag(ctx), as_location(ctx), "the register %%%s is not available in 32-bit code", name);
+			return -1;
+		}
+	}
+
+	/* Finds the register in the table. */
+	*entry = i386_register_lookup(token.text, token.length);
+	if (*entry == NULL) {
+		zc_error(as_diag(ctx), as_location(ctx), "unknown register '%%%.*s'", (int)token.length, token.text);
+		return -1;
+	}
+
+	/* Succeeded: the register is found. */
+	return 0;
+}
+
+/*
+ * Parses a register operand whose name has been read: general or x87.
+ */
+static int
+i386_parse_register(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const char *name,
+	struct i386_asm_operand *operand)
+{
+	const struct i386_register_name *entry;
+	struct as_token token;
+	size_t length;
+	int different;
+	int accepted;
+	int unsupported;
+	int status;
+
+	/* An x87 register is st or st(i). */
+	different = strcmp(name, "st");
+	if (different == 0) {
+		operand->kind = I386_OPD_ST;
+		operand->reg = CG_REG_NONE;
+		operand->st_index = 0;
+		accepted = as_lex_accept(lex, '(');
+		if (!accepted)
+			return 0;
+		status = as_lex_next(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind != AS_TOK_NUMBER || token.number > 7) {
+			zc_error(as_diag(ctx), as_location(ctx), "the x87 register number must be 0 to 7");
+			return -1;
+		}
+		operand->st_index = (unsigned)token.number;
+		accepted = as_lex_accept(lex, ')');
+		if (!accepted) {
+			zc_error(as_diag(ctx), as_location(ctx), "expected ')' after the x87 register number");
+			return -1;
+		}
+		return 0;
+	}
+
+	/* A register of 64-bit code is not available. */
+	unsupported = i386_name_listed(name, i386_unsupported_register_names);
+	if (unsupported) {
+		zc_error(as_diag(ctx), as_location(ctx), "the register %%%s is not available in 32-bit code", name);
+		return -1;
+	}
+
+	/* Finds the name in the table. */
+	length = strlen(name);
+	entry = i386_register_lookup(name, length);
+	if (entry == NULL) {
+		zc_error(as_diag(ctx), as_location(ctx), "unknown register '%%%s'", name);
+		return -1;
+	}
+
+	/* Takes the register, its size and whether it is a high byte. */
+	operand->kind = I386_OPD_REG;
+	operand->reg = entry->reg;
+	operand->size = entry->size;
+	operand->high_byte = entry->high_byte;
+
+	/* Succeeded: the register operand is parsed. */
+	return 0;
+}
+
+/*
+ * Parses the registers inside the parentheses of a memory operand: base, index and scale.
+ *
+ * The opening parenthesis has been read.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_parse_address_registers(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct i386_asm_operand *operand)
+{
+	const struct i386_register_name *entry;
+	struct as_token token;
+	int accepted;
+	int status;
+
+	/* The base register, when one is written before the first comma. */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind == AS_TOK_PUNCT && token.punct == '%') {
+		status = i386_read_register_token(ctx, lex, &entry);
+		if (status != 0)
+			return -1;
+		if (entry->size != 4) {
+			zc_error(as_diag(ctx), as_location(ctx), "the base of a memory operand must be a 32-bit register");
+			return -1;
+		}
+		operand->base = entry->reg;
+	}
+
+	/* The index register and its scale follow a comma. */
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		status = i386_read_register_token(ctx, lex, &entry);
+		if (status != 0)
+			return -1;
+		if (entry->size != 4 || entry->reg == I386_ESP) {
+			zc_error(as_diag(ctx), as_location(ctx), "the index of a memory operand must be a 32-bit register other than %%esp");
+			return -1;
+		}
+		operand->index = entry->reg;
+
+		/* The scale is 1, 2, 4 or 8, and 1 when not written. */
+		accepted = as_lex_accept(lex, ',');
+		if (accepted) {
+			status = as_lex_next(lex, &token);
+			if (status != 0)
+				return -1;
+			if (token.kind != AS_TOK_NUMBER) {
+				zc_error(as_diag(ctx), as_location(ctx), "the scale must be 1, 2, 4 or 8");
+				return -1;
+			}
+			if (token.number != 1 && token.number != 2 && token.number != 4 && token.number != 8) {
+				zc_error(as_diag(ctx), as_location(ctx), "the scale must be 1, 2, 4 or 8");
+				return -1;
+			}
+			operand->scale = (unsigned)token.number;
+		}
+	}
+
+	/* The closing parenthesis. */
+	accepted = as_lex_accept(lex, ')');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected ')' in the memory operand");
+		return -1;
+	}
+
+	/* Succeeded: the registers are read. */
+	return 0;
+}
+
+/*
+ * Parses a memory operand or a bare address: [disp][(base, index, scale)].
+ *
+ * A segment override already read is in operand->segment.  Returns 0, or -1
+ * after a diagnostic.
+ */
+static int
+i386_parse_memory(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct i386_asm_operand *operand)
+{
+	struct as_lexer saved;
+	struct as_token token;
+	int has_parentheses;
+	int has_displacement;
+	int status;
+
+	/* Looks at the first token: '(' opens the registers only when a register or comma follows it. */
+	has_parentheses = 0;
+	has_displacement = 0;
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind == AS_TOK_PUNCT && token.punct == '(') {
+		saved = *lex;
+		as_lex_next(lex, &token);
+		status = as_lex_peek(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind == AS_TOK_PUNCT && (token.punct == '%' || token.punct == ',')) {
+			has_parentheses = 1;
+		} else {
+			*lex = saved;
+		}
+	}
+
+	/* The displacement is an expression, which may be followed by the parentheses. */
+	if (!has_parentheses) {
+		status = as_parse_expr(ctx, lex, &operand->expr);
+		if (status != 0)
+			return -1;
+		has_displacement = 1;
+		has_parentheses = as_lex_accept(lex, '(');
+	}
+
+	/* Reads the registers inside the parentheses. */
+	if (has_parentheses) {
+		status = i386_parse_address_registers(ctx, lex, operand);
+		if (status != 0)
+			return -1;
+	}
+
+	/* No displacement written is the constant 0. */
+	if (!has_displacement) {
+		operand->expr.is_constant = 1;
+		operand->expr.value = 0;
+	}
+
+	/* An expression alone is a branch target, unless a segment override made it an address. */
+	operand->kind = I386_OPD_MEM;
+	if (!has_parentheses && operand->segment == 0)
+		operand->kind = I386_OPD_TARGET;
+
+	/* Succeeded: the memory operand or target is parsed. */
+	return 0;
+}
+
+/*
+ * Tells whether a name is one of the names of a list ended by NULL.
+ */
+static int
+i386_name_listed(
+	const char *name,
+	const char *const *list)
+{
+	unsigned index;
+	int different;
+
+	/* Compares the name with each name of the list. */
+	for (index = 0;
+	     list[index] != NULL;
+	     index++) {
+		different = strcmp(name, list[index]);
+		if (different == 0)
+			return 1;
+	}
+
+	/* The name is not in the list. */
+	return 0;
+}
+
+/*
+ * Appends a piece of text, keeping the text terminated: 0, or -1 when it does not fit.
+ */
+static int
+i386_text_append(
+	char *text,
+	size_t size,
+	size_t *used,
+	const char *piece)
+{
+	size_t length;
+
+	/* The piece and the terminating NUL must fit. */
+	length = strlen(piece);
+	if (*used + length + 1 > size)
+		return -1;
+
+	/* Copies the piece, with its NUL. */
+	memcpy(text + *used, piece, length + 1);
+	*used += length;
+
+	/* Succeeded: the piece is in the text. */
+	return 0;
+}
+
+/*
+ * Appends a decimal number: 0, or -1 when it does not fit.
+ */
+static int
+i386_format_number(
+	char *text,
+	size_t size,
+	size_t *used,
+	int64_t value)
+{
+	char digits[32];
+	int status;
+
+	/* Writes the number, with a minus sign for a negative one. */
+	sprintf(digits, "%ld", (long)value);
+	status = i386_text_append(text, size, used, digits);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the number is in the text. */
+	return 0;
+}
+
+/*
+ * Appends an expression: a number, or sym<id> with +N or -N for one that holds a symbol.
+ *
+ * A constant 0 is left out when always is 0.
+ */
+static int
+i386_format_expression(
+	char *text,
+	size_t size,
+	size_t *used,
+	const struct as_expr *expr,
+	int always)
+{
+	char digits[32];
+	int symbolic;
+	int status;
+
+	/* A constant is its number. */
+	symbolic = i386_is_symbolic(expr);
+	if (!symbolic) {
+		if (expr->value == 0 && !always)
+			return 0;
+		status = i386_format_number(text, size, used, expr->value);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A symbol is written by its number, and so is a symbol subtracted. */
+	if (expr->symbol != 0) {
+		sprintf(digits, "sym%lu", (unsigned long)expr->symbol);
+		status = i386_text_append(text, size, used, digits);
+		if (status != 0)
+			return -1;
+	}
+	if (expr->minus_symbol != 0) {
+		sprintf(digits, "-sym%lu", (unsigned long)expr->minus_symbol);
+		status = i386_text_append(text, size, used, digits);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The constant part follows with its sign. */
+	if (expr->value > 0) {
+		status = i386_text_append(text, size, used, "+");
+		if (status != 0)
+			return -1;
+	}
+	if (expr->value != 0) {
+		status = i386_format_number(text, size, used, expr->value);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Succeeded: the expression is in the text. */
+	return 0;
+}
+
+/*
+ * Tells whether a mnemonic is a call, a jump or a conditional jump.
+ */
+static int
+i386_is_branch_mnemonic(
+	const char *mnemonic)
+{
+	char base[I386_MNEMONIC_SIZE];
+	unsigned condition;
+	int different;
+	int resolved;
+
+	/* The unconditional ones. */
+	different = strcmp(mnemonic, "call");
+	if (different == 0)
+		return 1;
+	different = strcmp(mnemonic, "jmp");
+	if (different == 0)
+		return 1;
+
+	/* A conditional jump is j and a condition name. */
+	if (mnemonic[0] == 'j') {
+		resolved = i386_resolve_mnemonic(mnemonic, base, &condition);
+		if (resolved > 0)
+			return 1;
+	}
+
+	/* Anything else is no branch. */
+	return 0;
+}
+
+/*
+ * Writes a mnemonic with a condition code in its first spelling: 0, or -1 when it does not fit.
+ */
+static int
+i386_format_mnemonic(
+	const char *mnemonic,
+	char *name,
+	size_t size)
+{
+	char base[I386_MNEMONIC_SIZE];
+	const char *condition_name;
+	unsigned condition;
+	size_t length;
+	int resolved;
+
+	/* A mnemonic that is not a condition one, or that is unknown, is written as it is. */
+	length = strlen(mnemonic);
+	if (length >= size)
+		return -1;
+	resolved = i386_resolve_mnemonic(mnemonic, base, &condition);
+	if (resolved <= 0) {
+		strcpy(name, mnemonic);
+		return 0;
+	}
+
+	/* A condition one is written with the first spelling of its condition. */
+	condition_name = i386_canonical_conditions[condition];
+	if (base[0] == 'j')
+		sprintf(name, "j%s", condition_name);
+	else if (base[0] == 's')
+		sprintf(name, "set%s", condition_name);
+	else
+		sprintf(name, "cmov%sl", condition_name);
+
+	/* Succeeded: the name is written. */
+	return 0;
+}
+
+/*
+ * Appends the text of one operand: 0, or -1 when it does not fit.
+ */
+static int
+i386_format_operand(
+	const struct i386_asm_inst *inst,
+	const struct i386_asm_operand *operand,
+	char *text,
+	size_t size,
+	size_t *used)
+{
+	const struct i386_register_name *entry;
+	char piece[16];
+	cg_reg base;
+	cg_reg index;
+	int is_branch;
+	int symbolic;
+	int status;
+
+	/* An indirect operand begins with a star. */
+	if (operand->indirect) {
+		status = i386_text_append(text, size, used, "*");
+		if (status != 0)
+			return -1;
+	}
+
+	/* A register is its name with a '%'. */
+	if (operand->kind == I386_OPD_REG) {
+		for (entry = i386_register_names;
+		     entry->name != NULL;
+		     entry++) {
+			if (entry->reg != operand->reg)
+				continue;
+			if (entry->size != operand->size)
+				continue;
+			if (entry->high_byte != (operand->high_byte != 0))
+				continue;
+			break;
+		}
+		if (entry->name == NULL)
+			return -1;
+		sprintf(piece, "%%%s", entry->name);
+		status = i386_text_append(text, size, used, piece);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* An x87 register is %st, or %st(i) for i above 0. */
+	if (operand->kind == I386_OPD_ST) {
+		if (operand->st_index == 0) {
+			status = i386_text_append(text, size, used, "%st");
+		} else {
+			sprintf(piece, "%%st(%u)", operand->st_index);
+			status = i386_text_append(text, size, used, piece);
+		}
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* An immediate is '$' and its number. */
+	if (operand->kind == I386_OPD_IMM) {
+		status = i386_text_append(text, size, used, "$");
+		if (status != 0)
+			return -1;
+		status = i386_format_expression(text, size, used, &operand->expr, 1);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A target of a call or jump counts from the start of the instruction. */
+	is_branch = i386_is_branch_mnemonic(inst->mnemonic);
+	if (operand->kind == I386_OPD_TARGET && is_branch && !operand->indirect) {
+		struct as_expr target;
+
+		/* A constant distance is taken modulo 2^32 and read as a signed 32-bit number. */
+		target = operand->expr;
+		symbolic = i386_is_symbolic(&target);
+		if (!symbolic) {
+			target.value = (int64_t)((uint64_t)target.value & 0xFFFFFFFFU);
+			if (target.value >= ((int64_t)1 << 31))
+				target.value -= (int64_t)1 << 32;
+			status = i386_text_append(text, size, used, ".");
+			if (status != 0)
+				return -1;
+			if (target.value >= 0) {
+				status = i386_text_append(text, size, used, "+");
+				if (status != 0)
+					return -1;
+			}
+		}
+		status = i386_format_expression(text, size, used, &target, 1);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A segment override is written before the address. */
+	if (operand->kind == I386_OPD_MEM && operand->segment == I386_SEGMENT_GS) {
+		status = i386_text_append(text, size, used, "%gs:");
+		if (status != 0)
+			return -1;
+	}
+
+	/* A bare address, or a memory operand: the displacement, and the registers in parentheses. */
+	base = operand->base;
+	index = operand->index;
+	if (operand->kind == I386_OPD_TARGET) {
+		base = CG_REG_NONE;
+		index = CG_REG_NONE;
+	}
+	status = i386_format_expression(text, size, used, &operand->expr, base == CG_REG_NONE && index == CG_REG_NONE);
+	if (status != 0)
+		return -1;
+	if (base == CG_REG_NONE && index == CG_REG_NONE)
+		return 0;
+
+	/* The registers: the base, then the index with its scale (written even when 1). */
+	status = i386_text_append(text, size, used, "(");
+	if (status != 0)
+		return -1;
+	if (base != CG_REG_NONE) {
+		sprintf(piece, "%%%s", i386_register_names[base - I386_EAX].name);
+		status = i386_text_append(text, size, used, piece);
+		if (status != 0)
+			return -1;
+	}
+	if (index != CG_REG_NONE) {
+		sprintf(piece, ",%%%s,%u", i386_register_names[index - I386_EAX].name, operand->scale);
+		status = i386_text_append(text, size, used, piece);
+		if (status != 0)
+			return -1;
+	}
+	status = i386_text_append(text, size, used, ")");
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the operand is in the text. */
+	return 0;
+}

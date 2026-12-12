@@ -341,10 +341,21 @@ as their bring-up is not finished.
   association's rollback).  Each ring keeps its own completion flags and
   watchdog time.  The firmware aggregates TID 0 on its own (it runs the
   transmit block-ack session), and a frame sent in an aggregate gets no TX
-  response: the block-ack notice names, per queue, the position before
-  which every frame is done, and the driver retires them as sent.  A TX
-  response past the oldest frame retires the frames before it the same
-  way.
+  response.  The firmware tells how far it got as a 16-bit queue position,
+  the position before which it is done with every frame: each block-ack
+  notice names one per queue, and each TX response carries one.  The driver
+  numbers its frames in the same 16-bit space, from the write pointer of the
+  queue setup answer, and retires frames only up to such a position; a
+  position that is not past the oldest frame in flight, or that lies beyond
+  the newest, retires nothing (a refused position is logged at most once a
+  second, `intel-wifi: TX position refused`).  A TX response for a frame the
+  position does not cover yet keeps that frame's outcome in its slot
+  (`intel-wifi: TX response before its position`, at most once a second),
+  and the frame is reported with that outcome when a later position retires
+  it; every other frame a position retires is reported as sent.  A ring
+  holds at most 255 frames, so the driver never writes a descriptor the
+  firmware has not released, and a free descriptor points at a one-buffer
+  invalid command instead of being left empty or stale.
 - **Transmit rate.**  The firmware API selection (`intel-wifi-fwapi`)
   records who picks the rate: the AX211 image chooses it itself
   (`intel-wifi-ratefw`), the 8265, 9260 and 9560 images leave it to the
@@ -1075,6 +1086,9 @@ network configuration without manual user intervention.
   after a failure). After that `networkd` takes the radio down and up, as Wi-Fi off and
   on does. The cycles are 10 seconds apart at first, and the gap doubles up
   to 5 minutes.
+  After a firmware failure the driver's recovery stops the device first, sends
+  no command to the failed firmware, and only then reports the lost link; the
+  association itself is made again by `networkd`.
 - **Diagnostics**:
   The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
   of each client admission stays on the standard error it was started with.

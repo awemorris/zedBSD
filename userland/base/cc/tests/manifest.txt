@@ -54,6 +54,10 @@ fe/fe_sema.c
 fe/fe_stmt.c
 fe/fe_tok.c
 fe/fe_type.c
+i386/i386.h
+i386/i386_abi.c
+i386/i386_enc.c
+i386/i386_reloc.c
 ir/ir.h
 ir/ir_core.c
 ir/ir_interp.c
@@ -90,6 +94,7 @@ lib/zc_str.c
 lib/zc_target.c
 lib/zc_target.h
 lib/zc_vec.c
+ppc/ppc.h
 riscv64/rv.h
 riscv64/rv_abi.c
 riscv64/rv_emit.c
@@ -217,6 +222,8 @@ tests/elfdump.c
 tests/gen-expr.c
 tests/header-sweep-c89-skip.txt
 tests/header-sweep.sh
+tests/i386dec.c
+tests/i386dec.h
 tests/ir/arith.ir
 tests/ir/atomics.ir
 tests/ir/calls.ir
@@ -231,6 +238,8 @@ tests/ir/varargs.ir
 tests/irrun.c
 tests/ld/count-inputs.sh
 tests/manifest.txt
+tests/ppcdec.c
+tests/ppcdec.h
 tests/run-c90.sh
 tests/run-diff.sh
 tests/run-host.sh
@@ -280,6 +289,10 @@ tests/unit/test_fe_sema.c
 tests/unit/test_fe_tok.c
 tests/unit/test_fe_type.c
 tests/unit/test_gen_expr.c
+tests/unit/test_i386_abi.c
+tests/unit/test_i386_dec.c
+tests/unit/test_i386_enc.c
+tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c
 tests/unit/test_ir_opt.c
@@ -297,11 +310,13 @@ tests/unit/test_pp_expr.c
 tests/unit/test_pp_lex.c
 tests/unit/test_pp_macro.c
 tests/unit/test_pp_out.c
+tests/unit/test_ppc_dec.c
 tests/unit/test_rv_abi.c
 tests/unit/test_rv_c17.c
 tests/unit/test_rv_emit.c
 tests/unit/test_rv_enc.c
 tests/unit/test_rv_fp.c
+tests/unit/test_rv_frame.c
 tests/unit/test_rv_isel.c
 tests/unit/test_x64_abi.c
 tests/unit/test_x64_dec.c

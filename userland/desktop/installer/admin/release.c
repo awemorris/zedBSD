@@ -130,7 +130,7 @@ release_config_default(
  * blank lines and lines starting with '#' passed over.  An unknown key, a
  * key given twice, a value with a space or a control character in it (the
  * packages' list has blanks between its names), an address that is not
- * https, a CA file that is not an absolute path or a package name pkg
+ * https, a CA file that is not an absolute path or a package name sysinst
  * would not take as a name is refused with EINVAL.  Only "packages" may
  * have no value: it then means no package.
  */
@@ -518,10 +518,10 @@ release_config_line(
 }
 
 /*
- * Reports whether a package name may be handed to pkg as a name (0, or
+ * Reports whether a package name may be handed to sysinst as a name (0, or
  * EINVAL): a word of the settings' kind that is not an option, is not
  * longer than a name may be, and does not end in ".tar.gz" or ".tgz"
- * (pkg takes such an operand for a file).
+ * (sysinst takes such an operand for a file).
  */
 static int
 release_package_valid(
@@ -541,7 +541,7 @@ release_package_valid(
 	if (word[0] == '-' || length >= RELEASE_PACKAGE_NAME_MAX)
 		return EINVAL;
 
-	/* Not a file's name, which pkg installs from the file. */
+	/* Not a file's name, which sysinst installs from the file. */
 	if (length >= 7U) {
 		differs = strcmp(word + length - 7U, ".tar.gz");
 		if (differs == 0)
@@ -553,14 +553,14 @@ release_package_valid(
 			return EINVAL;
 	}
 
-	/* The name may be given to pkg. */
+	/* The name may be given to sysinst. */
 	return 0;
 }
 
 /*
  * Takes the names of a "packages" line into the settings, one blank
  * between them.  An empty value is no package.  Returns 0, or EINVAL for
- * a name pkg would not take as one, too many names or too long a list.
+ * a name sysinst would not take as one, too many names or too long a list.
  */
 static int
 release_packages_take(

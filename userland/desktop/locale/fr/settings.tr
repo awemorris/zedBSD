@@ -767,7 +767,7 @@ msg	Wired network connection.	Connexion réseau filaire.
 msg	No wired interface.	Aucune interface filaire.
 # userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
 msg	Ethernet ({1})	Ethernet ({1})
-# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:244
+# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:376
 msg	Details	Détails
 # userland/desktop/settings/page-network.c:1003
 msg	DNS	DNS
@@ -1037,45 +1037,63 @@ msg	The files applications opened lately, shown in Files' Recents.	Fichiers ouve
 msg	Keep recent items	Conserver les éléments récents
 # userland/desktop/settings/page-storage.c:382
 msg	Turning this off clears the list.	Désactiver cette option efface la liste.
-# userland/desktop/settings/page-updates.c:57
+# userland/desktop/settings/page-updates.c:70
 msg	Not checked yet.	Pas encore vérifié.
-# userland/desktop/settings/page-updates.c:81
+# userland/desktop/settings/page-updates.c:105
 msg	Could not start update action.	Impossible de démarrer la mise à jour.
-# userland/desktop/settings/page-updates.c:93
+# userland/desktop/settings/page-updates.c:119
 msg	Checking for updates...	Recherche de mises à jour...
-# userland/desktop/settings/page-updates.c:96
+# userland/desktop/settings/page-updates.c:122
 msg	Starting update...	Démarrage de la mise à jour...
-# userland/desktop/settings/page-updates.c:112, userland/desktop/settings/page-updates.c:137, userland/desktop/settings/page-updates.c:188
-msg	System is up to date.	Le système est à jour.
-# userland/desktop/settings/page-updates.c:116
-msg	Update available: {1}	Mise à jour disponible : {1}
-# userland/desktop/settings/page-updates.c:126
+# userland/desktop/settings/page-updates.c:147
 msg	Checking release...	Vérification de la version...
-# userland/desktop/settings/page-updates.c:128
+# userland/desktop/settings/page-updates.c:150
 msg	Downloading {1}...	Téléchargement de {1}...
-# userland/desktop/settings/page-updates.c:130
+# userland/desktop/settings/page-updates.c:153
 msg	Staging update...	Préparation de la mise à jour...
-# userland/desktop/settings/page-updates.c:132
+# userland/desktop/settings/page-updates.c:156
 msg	Applying update...	Application de la mise à jour...
-# userland/desktop/settings/page-updates.c:142, userland/desktop/settings/page-updates.c:193
+# userland/desktop/settings/page-updates.c:159
+msg	Installing kernel...	Installation du noyau...
+# userland/desktop/settings/page-updates.c:162
+msg	Removing old files...	Suppression des anciens fichiers...
+# userland/desktop/settings/page-updates.c:165
+msg	Installing default packages...	Installation des paquets par défaut...
+# userland/desktop/settings/page-updates.c:168
+msg	Updating packages...	Mise à jour des paquets...
+# userland/desktop/settings/page-updates.c:180, userland/desktop/settings/page-updates.c:226
+msg	System is up to date.	Le système est à jour.
+# userland/desktop/settings/page-updates.c:187
+msg	Updated.	Mis à jour.
+# userland/desktop/settings/page-updates.c:193, userland/desktop/settings/page-updates.c:282
 msg	Update installed. Restart to finish.	Mise à jour installée. Redémarrez pour terminer.
-# userland/desktop/settings/page-updates.c:183
-msg	Update action was cancelled or failed.	La mise à jour a été annulée ou a échoué.
-# userland/desktop/settings/page-updates.c:185
-msg	Update action failed.	Échec de la mise à jour.
-# userland/desktop/settings/page-updates.c:238
-msg	System Update	Mise à jour système
+# userland/desktop/settings/page-updates.c:213, userland/desktop/settings/page-updates.c:219
+msg	Could not check for updates.	Impossible de rechercher les mises à jour.
+# userland/desktop/settings/page-updates.c:234
+plural	{1} package	{1} packages	{1} paquet	{1} paquets
 # userland/desktop/settings/page-updates.c:239
-msg	Check for and install base-system updates.	Rechercher et installer les mises à jour du système de base.
-# userland/desktop/settings/page-updates.c:240
+msg	{1} and {2}	{1} et {2}
+# userland/desktop/settings/page-updates.c:248
+msg	Update available: {1}	Mise à jour disponible : {1}
+# userland/desktop/settings/page-updates.c:257
+msg	Update action was cancelled or failed.	La mise à jour a été annulée ou a échoué.
+# userland/desktop/settings/page-updates.c:266
+msg	Update installed with warnings. Restart to finish.	Mise à jour installée avec des avertissements. Redémarrez pour terminer.
+# userland/desktop/settings/page-updates.c:273
+msg	Update action failed.	Échec de la mise à jour.
+# userland/desktop/settings/page-updates.c:370
+msg	System Update	Mise à jour système
+# userland/desktop/settings/page-updates.c:371
+msg	Check for and install system and package updates.	Rechercher et installer les mises à jour du système et des paquets.
+# userland/desktop/settings/page-updates.c:372
 msg	Package	Paquet
-# userland/desktop/settings/page-updates.c:241
+# userland/desktop/settings/page-updates.c:373
 msg	Installed	Installé
-# userland/desktop/settings/page-updates.c:249, userland/desktop/settings/page-updates.c:251
+# userland/desktop/settings/page-updates.c:381, userland/desktop/settings/page-updates.c:383
 msg	Restart Now	Redémarrer maintenant
-# userland/desktop/settings/page-updates.c:253, userland/desktop/settings/page-updates.c:256
+# userland/desktop/settings/page-updates.c:385, userland/desktop/settings/page-updates.c:388
 msg	Install Update	Installer la mise à jour
-# userland/desktop/settings/page-updates.c:254, userland/desktop/settings/page-updates.c:258, userland/desktop/settings/page-updates.c:260
+# userland/desktop/settings/page-updates.c:386, userland/desktop/settings/page-updates.c:390, userland/desktop/settings/page-updates.c:392
 msg	Check for Updates	Rechercher des mises à jour
 # userland/desktop/settings/page-users-admin.c:160
 msg	Manage users	Gérer les utilisateurs
@@ -1215,3 +1233,6 @@ msg	This desktop cannot change the wired settings.	Ce bureau ne peut pas modifie
 msg	Another network change is under way. Try again in a moment.	Une autre modification réseau est en cours. Réessayez dans un instant.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Les paramètres n'ont pas pu être appliqués.
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Check for and install base-system updates.	Rechercher et installer les mises à jour du système de base.

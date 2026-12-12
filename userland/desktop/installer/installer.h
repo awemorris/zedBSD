@@ -97,7 +97,7 @@
 /*
  * The longest list of default packages, and the room they take on the
  * root besides the units: Chromium, the default, is about 420 MiB
- * installed.  The files pkg downloads are removed from the new root's
+ * installed.  The files sysinst downloads are removed from the new root's
  * package cache when the packages are installed, and the allowance keeps a
  * margin.  The helper keeps the same allowance (SESSION_PACKAGES_BYTES).
  */
