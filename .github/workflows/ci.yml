@@ -71,13 +71,24 @@ jobs:
           esac
           version=$(sed -n 's/^EXT_chromium_VERSION := //p' userland/packages/chromium/Makefile | head -n 1)
           patch_level=$(sed -n 's/^EXT_chromium_PATCH_LEVEL := //p' userland/packages/chromium/Makefile | head -n 1)
-          asset="zedbsd-chromium-${version}-${patch_level}-${arch}.tar.gz"
-          url="https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/${asset}"
-          if curl -fsSL "$url" -o "$RUNNER_TEMP/${asset}"; then
+          cache_rev=$(sed -n 's/^EXT_chromium_CACHE_REV := //p' userland/packages/chromium/Makefile | head -n 1)
+          base="https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache"
+          # The versioned name first; the unversioned one only while the
+          # earlier uploads are still in use.
+          asset="zedbsd-chromium-${version}-${patch_level}-${arch}-r${cache_rev}.tar.gz"
+          legacy="zedbsd-chromium-${version}-${patch_level}-${arch}.tar.gz"
+          got=
+          for candidate in "$asset" "$legacy"; do
+            if curl -fsSL "${base}/${candidate}" -o "$RUNNER_TEMP/${candidate}"; then
+              got="$candidate"
+              break
+            fi
+          done
+          if [ -n "$got" ]; then
             work="build/packages-${arch}/chromium"
             mkdir -p "$work/src" "$work/build" "build/distfiles"
-            tar -xzf "$RUNNER_TEMP/${asset}" -C "$work"
-            printf '%s\n' "$asset" > "$work/stage/.zedbsd-cache"
+            tar -xzf "$RUNNER_TEMP/${got}" -C "$work"
+            printf '%s\n' "$got" > "$work/stage/.zedbsd-cache"
             touch "build/distfiles/chromium-${version}.tar.xz"
             touch "build/distfiles/.verified-chromium-${version}.tar.xz"
             touch "$work/src/.zedbsd-source-${version}-${patch_level}"
@@ -86,9 +97,9 @@ jobs:
             touch "$work/build/.zedbsd-built"
             touch "$work/stage/.zedbsd-staged"
           else
-            echo "Chromium cache asset ${asset} not found in R2 cache; skipping."
+            echo "Chromium cache asset ${asset} (or ${legacy}) not found in R2 cache; skipping."
             if grep -Eq '^[[:space:]]*chromium([[:space:]]|$)' "mk/platform-${PLATFORM}/defaults.mk"; then
-              echo "error: chromium is enabled for ${PLATFORM} but ${asset} could not be downloaded" >&2
+              echo "error: chromium is enabled for ${PLATFORM} but ${asset} (or ${legacy}) could not be downloaded" >&2
               exit 1
             fi
           fi

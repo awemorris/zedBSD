@@ -113,6 +113,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	expr \
 	false \
 	fetch \
+	pkg \
 	fgrep \
 	fidoctl \
 	file \
