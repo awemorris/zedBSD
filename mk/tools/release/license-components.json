@@ -332,7 +332,7 @@
    "paths": [],
    "note": "Firmware and CLM: object code only, solely for use with Cypress integrated circuits (selected only by the Raspberry Pi 4 image); the licence forbids modification and reverse engineering. The NVRAM is used as firmware-nonfree distributes it under the Cypress licence; linux-firmware publishes the same values under GPL-2.0+, so the GPL-2 text is installed with it. The NVRAM text is its own source form and no zedBSD code links with any of these files.",
    "status": "decided",
-   "decision": "2026-10-13 user (WS206 E4): put the GPL licence file with the NVRAM"
+   "decision": "project owner: put the GPL licence file with the NVRAM"
   },
   {
    "id": "intelbt-firmware",
@@ -414,7 +414,7 @@
    "paths": [],
    "note": "The image's sectors 1-6538, written to the SD card's sectors 1-6538, not into the root file system. Amlogic's licence forbids redistribution and use without its prior written permission, which Hardkernel holds for its ODROID-C5 images; redistributed unmodified and only for use on the ODROID-C5. U-Boot is GPL-2.0 (the GPL-2 text is installed) and its source is Hardkernel's (github.com/hardkernel/u-boot branch odroidc5-v2023.01, commit c99f3409d5, on git.odroid.com; the notice).",
    "status": "decided",
-   "decision": "2026-10-30 user (WS313): the bootloader of Hardkernel's ODROID-C5 image may be redistributed for use on this board, in the zedBSD firmware repository with Amlogic's licence; the official image itself is kept there unmodified"
+   "decision": "project owner: the bootloader of Hardkernel's ODROID-C5 image may be redistributed for use on this board, in the zedBSD firmware repository with Amlogic's licence; the official image itself is kept there unmodified"
   },
   {
    "id": "powervr-firmware",
@@ -708,7 +708,7 @@
    "paths": [],
    "note": "LGPL 2.1 or later as built (no --enable-gpl, --enable-version3 or --enable-nonfree; configure must report it). Shared libraries, so they can be replaced. In the image together with a simple player; the corresponding source is the upstream tarball with no patches and the configure options in the package Makefile.",
    "status": "decided",
-   "decision": "2026-10-05 user (WS122): libavcodec in the image from beta 1, with a simple player"
+   "decision": "project owner: libavcodec in the image from beta 1, with a simple player"
   }
  ]
 }
