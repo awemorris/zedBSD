@@ -38,7 +38,7 @@
 #include <hal/hal.h>
 #include <stdint.h>
 #include <uapi/sysctl.h>
-#include <libc/sys/abi.h>
+#include <uapi/abi.h>
 
 #if defined(__has_include)
 #if __has_include(<kern-build-id.h>)
