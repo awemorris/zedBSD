@@ -188,7 +188,7 @@ and the output's `generation`. With `GPU_DISPLAY_VIRTUAL_CLOCK` the time is the
 virtual clock's, not a monitor's refresh. A not-yet-adopted sequence gives
 `EAGAIN` with a zero timeout and `ETIMEDOUT` when the time runs out; the lease
 ending during the wait is `EBUSY`. The usual driver-defined differences: a call
-waits at most one second on drivers that wait (ghci, VideoCore, i915, xe while it flips natively); a driver whose
+waits at most one second on drivers that wait (ghci, VideoCore, i915, xe while it flips natively and on its external outputs); a driver whose
 presents return only once adopted answers at once and ignores `timeout_ns`; the
 i915 node answers a number already adopted at once without reading the hardware,
 gives `EAGAIN` for a zero `timeout_ns`, and otherwise waits for the armed flip to
@@ -210,7 +210,7 @@ There is no request that only sets a mode: a program changes an output's mode by
 presenting a frame of the new mode's `width`, `height` and `refresh_millihz` (in
 Vulkan, a swapchain on another `VkDisplayModeKHR`). A driver sets
 `GPU_DISPLAY_ATOMIC_MODE_PRESENT` on an output when it keeps this contract (in
-the tree, the nvrtx and venus drivers set it):
+the tree, the nvrtx and venus drivers set it, and xe on its external outputs):
 
 1. `GPU_DISPLAY_MODE_ENUMERATE` lists only real timings a present on the output
    can switch to; an output that cannot change timing lists its present mode
@@ -318,7 +318,7 @@ On an output that scans out, a boundary is a frame of the display controller. A
 output's refresh rate and says so in the reply's `flags`. An output that does not
 scan out makes no boundary and a wait ends with `ETIMEDOUT`; which outputs those
 are depends on the driver (for example an output powered off makes none on some
-drivers, and i915 counts only on its resident output). The output's flag
+drivers, i915 counts only on its resident output, and an xe external output counts only while it is lit). The output's flag
 `GPU_DISPLAY_REFRESH_COUNTER` says it has boundaries.
 
 Other changes are tied to a boundary: a cursor change shows from the next one and
