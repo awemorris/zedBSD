@@ -267,6 +267,9 @@ Each step builds and is checked on its own.
 | 4. Slow start and sending | HyStart++ (RFC 9406) for Reno and CUBIC; the restart window after idle (RFC 5681 section 4.1); pacing | 1 (HyStart++ needs per-acknowledgement samples) |
 | 5. Timestamps and buffers | RFC 7323 timestamps (RTTM, PAWS) and Eifel detection (RFC 3522) for the undo; send buffer auto-tuning; a ring that grows | 1, 3 |
 | 6. Path and options | IPv4 path MTU discovery (RFC 1191, RFC 5927 checks) with black hole fallback; `TCP_MAXSEG`; `TCP_INFO` | none |
+| 7. Congestion signals | ECN (RFC 3168) and AccECN; BBR as a third congestion control (1.3.9) | 3, 4 |
+| 8. Handshake | listen backlog 128; SYN cookies (RFC 4987); TCP Fast Open (RFC 7413) | 5, 7 |
+| 9. Offloads | serialized output per connection; driver TSO; GRO | 4, 5, 7 |
 
 #### 1.3.3 Foundation
 
@@ -559,10 +562,180 @@ Each step builds and is checked on its own.
   (`last_data_in_ticks`).  The fields with two underscores and the ECN and
   TOE ones stay 0.
 
-#### 1.3.9 Not planned now
+#### 1.3.9 Congestion signals, handshake and offloads (design)
 
-TSO and GSO (driver offload), GRO and LRO, SYN cookies, TCP Fast Open, BBR,
-and ECN and AccECN are outside this plan unless the user decides otherwise.
+None of this is built yet. It comes in three steps, in this order:
+
+- **Step 7:** ECN, AccECN and BBR.
+- **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog.
+- **Step 9:** serialized output for each connection, then TSO and GRO.
+
+Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
+
+**ECN (RFC 3168), `net.tcp.ecn`.**
+- Values of the switch. 0 is off. 1 asks for ECN and accepts it. 2 only accepts it (the default, chosen by the user, as on Linux and FreeBSD). 3 asks for AccECN and falls back to classic ECN. 4 accepts AccECN and otherwise behaves as 2.
+- Negotiation:
+  - An ECN-setup SYN carries ECE and CWR. An agreeing SYN-ACK carries ECE without CWR.
+  - A SYN-ACK with both ECE and CWR comes from a reflecting middlebox; it is not ECN agreement unless AccECN was asked for.
+  - If the ECN-setup SYN times out, the next SYN goes without ECN (RFC 3168 section 6.1.1.1). Once that has happened, `ecn_on` is never set for the connection, even if a late SYN-ACK says yes.
+  - On the passive side, a resent SYN-ACK falls back to plain in the same way.
+- Which segments carry ECT:
+  - Only new data segments carry ECT(0). The choice is made in `tcp_output_segment` at each send, never stored on the ring copy.
+  - SYNs, pure acknowledgements, window probes, rewound entries sent again by `tcp_send_unsent`, timer and SACK resends, and tail loss probes go Not-ECT (RFC 3168 sections 6.1.4, 6.1.5 and 6.1.6).
+  - TCP keeps owning the two ECN bits; `IP_TOS` and `IPV6_TCLASS` still cannot set them.
+- Receiving a mark:
+  - IPv4 and IPv6 input record the received ECN field (2 bits) on every packet, not only for sockets that asked for the traffic class.
+  - IPv6 reassembly combines the field as RFC 3168 section 5.3 says. IPv4 input drops fragments today, so it needs nothing.
+  - The receiver sets ECE on its acknowledgements until a segment with CWR arrives.
+- Reacting to ECE. The sender reacts at most once per round trip (`ecn_recover`). It cuts the window as for a loss: Reno halves it, CUBIC uses its beta, and PRR spreads the reduction as in a recovery. It resends nothing.
+  - It sets CWR on its next new data segment.
+  - ECE ends HyStart++'s slow start.
+  - It turns off every undo for the episode (D-SACK, Eifel, F-RTO), because the cut answers congestion that really happened. It is not a loss for RACK or F-RTO.
+- `TCP_INFO`:
+  - fills `TCPI_OPT_ECN` (and `TCPI_OPT_ACE`);
+  - fills `tcpi_delivered_ce` and `tcpi_received_ce` in packets.
+
+**AccECN** (the IETF's Accurate ECN feedback, draft-ietf-tcpm-accurate-ecn; the RFC number is checked when the step starts).
+- Negotiation uses AE, CWR and ECE in the SYN. AE is the low bit of the data-offset byte, which `tcp_output_segment` now writes whole, so the output keeps that bit.
+- The SYN-ACK echoes the IP ECN field the SYN came with.
+- Feedback:
+  - The three-bit ACE counter counts CE-marked packets. A segment that GRO merged counts as each of its packets.
+  - The AccECN option carries the ECT(0), ECT(1) and CE byte counts when the 40 option bytes have room after timestamps and SACK. The option gives way to SACK blocks; when it does not fit, the ACE counter alone carries the feedback.
+- Fallbacks:
+  - A mangled ACE on the handshake's ACK switches AccECN off.
+  - A timed-out AccECN SYN is resent without ECN flags.
+  - A peer that answers classic ECN gets classic ECN.
+- The AccECN byte fields of `struct tcp_info` are `__tcpi_*` today. Filling them renames them (the layout stays).
+
+**BBR (selectable now; the default later, as the user chose).**
+- zedBSD is mainly a client, so BBR is meant to become the default congestion control. CUBIC stays the default until BBR has passed the checks on real machines. Switching is then one line: `CONFIG_TCP_CC_DEFAULT` in `tcp.c` changes from `TCP_CC_CUBIC` to `TCP_CC_BBR`.
+- So that the switch stays one line, BBR has no other default-dependent setting. It needs no switch of its own to be usable, it paces whatever `net.tcp.pacing` says, and every connection gets the rate-sample fields whatever its congestion control. When the default changes, only the texts that name the default change with it: sysctl(7), ipv4.4 and this section.
+- A third congestion control, `"bbr"`, chosen with `TCP_CONGESTION` or `net.tcp.congestion`.
+- It follows the IETF's BBR draft (draft-ietf-ccwg-bbr, BBRv3), not Linux's in-tree BBRv1; the version is checked when the step starts.
+- The code goes in a file of its own (`tcp-bbr.c`), with `TCP_STATS_CC_BBR` for `net.tcpstats`.
+- Rate samples. Each ring entry keeps what draft-cheng-iccrg-delivery-rate-estimation and BBRv3 take at send time:
+  - `delivered`, `delivered_us`, `first_sent_us` and `app_limited`;
+  - `tx_in_flight` and `lost`, for its inflight_hi and loss-rate checks.
+  Each acknowledgement makes a sample from the newest entry it delivered. The RACK fields cover only part of this.
+- Pacing. BBR always paces at its own rate, whatever `net.tcp.pacing` says. Its window is a cap (`cwnd_gain` times the bandwidth-delay product).
+  - Pacing wakes on the network worker's millisecond tick, so BBR's gain cycle is only as fine as that.
+  - On fast links BBR sends a burst per tick, within its quantum.
+- ECN. BBRv3's ECN response is meant for L4S-style marking. With RFC 3168 ECT(0), this BBR treats ECE as a loss signal only, once per round trip.
+- `net.tcpstats` gives its bandwidth estimate, minimum round trip and state.
+
+**Listen backlog and SYN cookies (RFC 4987), `net.tcp.syncookies`.**
+- The backlog limit is 16 today, and the half-open children count against it (`half_open_count + accept_count`). Step 8 raises `TCP_LISTEN_BACKLOG_MAX` to 128, as the user chose.
+- When cookies are used:
+  - only when the half-open children alone fill the listener's backlog, never because the application accepts slowly;
+  - a valid cookie ACK that finds the accept queue full is dropped (the peer resends it), as Linux does.
+- Switch values: 0 never, 1 under that condition (the default), 2 always (for tests).
+- The cookie is the SYN-ACK's ISN:
+  - a 5-bit count of 64-second steps;
+  - a 3-bit index into a table of MSS values;
+  - a keyed hash of the addresses, ports, the peer's ISN and the count.
+- The hash. It is the ISN's BLAKE2s, keyed with `tcp_isn_key()`, with a new domain byte (`TCP_TUPLE_HASH_COOKIE`). It runs over the segment's addresses, because no endpoint exists yet.
+  - The key is replaced once, when the random generator is seeded. Cookies from before that point fail, and the peer simply retries.
+- Options that survive. Only when the peer offered timestamps do the low six bits of TSval carry them:
+  - window scale (4 bits);
+  - SACK-permitted (1 bit);
+  - ECN (1 bit; AccECN is restored as its draft describes for SYN cookies).
+  Without timestamps, the cookie SYN-ACK offers none of these, so neither end assumes them. The child's first TSval is not below the one in the cookie (`ts_last_sent`).
+- The SYN-ACK. It goes through a stateless output path, like `tcp_send_reset`, because `tcp_output_segment` needs an endpoint.
+- The completing ACK:
+  - It validates if its acknowledgement minus one decodes within two count steps.
+  - It creates the child as `tcp_passive_syn` would, inheriting everything that function copies (`tos`, `tclass`, `user_mss`, the buffers, keepalive and the rest).
+  - The child's receive state starts from SEG.SEQ - 1. Its window and edge cover what the cookie SYN-ACK advertised.
+  - Data in that ACK goes to the child.
+- Each listener counts the cookies it sent, accepted and refused.
+
+**TCP Fast Open (RFC 7413), `net.tcp.fastopen` (bit 1 client, bit 2 server; default 0, as the user chose).**
+- Server side.
+  - Socket option. `TCP_FASTOPEN` uses FreeBSD's number and FreeBSD's argument (an int switch, or `struct tcp_fastopen` with a pre-shared key). The ABI is approved with the step.
+  - Cookie. Option 34, 8 bytes: SipHash of the client's address under a TFO key of its own. The key is changed periodically, and the previous key is accepted for one period (RFC 7413 section 4.1.2).
+  - A SYN with a valid cookie. Its data is queued to a child that goes on the accept queue while still in SYN-RECEIVED (today children go there only at the ACK). The SYN-ACK acknowledges the data.
+  - A handshake that then fails. If a reset or timeout ends the child after `accept` returned it, the application sees the error on its socket, as on an established connection that resets.
+  - Ignoring data. Data in a SYN that is answered with a cookie, or that lacks a valid TFO cookie, is not taken; the client sends it again after the handshake.
+- Client side, as FreeBSD's:
+  - The program sets `TCP_FASTOPEN`, then either `sendto` with the address (an implied connect) or `connect` followed by the first write.
+  - A cache of 16 destinations holds their cookies and MSS.
+  - A retransmitted SYN drops the data and the cookie option.
+- `TCP_INFO` fills `TCPI_OPT_TFO`.
+- Programs opt in either way, because data in a SYN may be replayed.
+
+**Serialized output, TSO and software GSO (step 9).**
+- Serialized output first. `send_flushing` already serializes sends from the ring. Acknowledgements, window updates and resends from the timer, SACK and other paths are not serialized with it; only the `ts_last_sent` compare-and-exchange orders their TSvals.
+  - On a clean link the sender can therefore reorder its own segments. The SV7 counters suggest it: almost every resend drew a D-SACK, but this is unconfirmed.
+  - Step 9 first makes one owner at a time hand a connection's segments to the device, and checks that this ends the needless resends.
+- The super-segment.
+  - It is a newly allocated header packet holding the headers. It owns an array of `{packet reference, offset, length}`: one `packet_buf_ref` on each ring copy, taken under the socket lock and released when the device completes.
+  - The ring copies are never written. Their payload is read at `storage + payload_offset`, which is unaffected by an earlier send's headers.
+  - Only full-size entries (equal to `gso_size`) are chained; the last may be shorter.
+  - At most 64 KB including the headers.
+  - FIN and PSH go only on the last segment, and so does CWR unless the device advertises TSO with ECN.
+  - `packet_buf_free`, `copy`, `copy_region`, `physical` and `checksum_finish` get defined behaviour for such a packet. Only a device that advertises scatter-gather and TSO is given one; loopback, Wi-Fi, ARP and neighbour-discovery holds, and packet sockets never see one.
+- What TCP and IP change for it:
+  - The TCP pseudo-header partial sum leaves the length out under TSO.
+  - `ipv4_output` and the driver accept frames above the MTU only for TSO packets.
+  - Resends, probes and the test loss hook never use TSO; test builds turn it off.
+  - A super-segment is no larger than what the windows allow. When pacing is on, it is also no larger than the pacing rate times 1 ms (Linux's TSO autosizing); with pacing off, the bound is the congestion window over 8.
+- IPv6. TSO6 also needs an IPv6 transmit checksum capability.
+- Drivers. Both Realtek drivers send one descriptor per frame today. TSO there means rewriting the transmit ring for frames of several descriptors:
+  - OWN is written on the first descriptor last;
+  - descriptors are reclaimed per frame;
+  - the packet reference is kept on the last slot.
+  The large-send bits come from the vendors' or other systems' drivers, marked "Value referenced". FreeBSD's `re(4)` keeps TSO off by default, reportedly over corrupt segments, so each driver advertises TSO only after a test on its own hardware.
+- Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
+
+**GRO (software); no LRO.**
+- Where. The network worker takes frames one at a time from one input queue shared by all devices. GRO looks ahead in that loop, after `ethernet_input` has given packet sockets their copies and before IP input. It merges only frames already in the queue, so it adds no latency.
+- What may merge. Consecutive TCP segments of one flow merge when all of these hold:
+  - each carries payload, so duplicate acknowledgements are never merged;
+  - the sequence numbers are contiguous;
+  - the IP headers are byte-identical except for length, identification and checksum, which keeps the ECN field equal; IPv4 options, IPv6 extension headers and fragments are excluded, and the frame length must match the IP length;
+  - the TCP flags are ACK alone, or a final PSH, with AE, CWR and ECE equal;
+  - the acknowledgement and window are the same, and the option bytes are identical;
+  - the checksums were checked by the device or are checked now.
+- The merged head:
+  - carries `PACKET_BUF_RX_CSUM_IPV4` and `PACKET_BUF_RX_CSUM_L4`;
+  - has a corrected IP length, so IP input validates it as one packet;
+  - carries a segment count (`gro_segs`).
+- What TCP input does with it:
+  - It checks the receive queue's room for all N packets under one hold of the socket lock and takes them in order. The ones without room are refused as today.
+  - It splits the chain back into its packets before the reorder queue and `socket_enqueue_stream`, which stay one packet per entry.
+  - It adds N to `ack_owed` (the acknowledgement every `TCP_ACK_SEGMENTS` still holds), to the segment counters and to AccECN's packet count.
+- LRO. Hardware LRO is not used: the Realtek controllers have none, and it merges what these rules refuse.
+
+**Interfaces to decide before each step.**
+- `net.tcpstats` version 4, one bump for all the new counts, each part behind a `TCP_STATS_HAVE_*` bit:
+  - ECN: CE received, ECE received, CWR sent;
+  - SYN cookies: sent, accepted, refused;
+  - Fast Open: cookies sent, data accepted, fallbacks;
+  - offloads: TSO frames, GRO merges;
+  - BBR: bandwidth, minimum round trip, state;
+  - and `TCP_STATS_CC_BBR`.
+- User-visible names:
+  - `net.tcp.ecn`, `net.tcp.syncookies` and `net.tcp.fastopen`: sysctl numbers 11 to 13 (10 is the last today);
+  - `TCP_FASTOPEN` and its argument;
+  - `"bbr"`;
+  - the renamed AccECN fields of `struct tcp_info`;
+  - in the same commit as ECN, the texts that now say this TCP does not negotiate ECN (`netinet.h`, `inet-socket.c`) and the congestion names in `sysctl.h`, sysctl(7) and sysctl(8).
+- `net-device.h`:
+  - TSO4 and TSO6 capability bits with their limits;
+  - an IPv6 transmit checksum capability;
+  - a scatter-gather capability;
+  - a TSO-with-ECN capability.
+- `packet-buf.h`:
+  - the received ECN field (2 bits);
+  - `gro_segs`;
+  - the fragment array, `gso_size` and `PACKET_BUF_TX_TSO`, with the changed meaning of free, copy and physical for such packets.
+- No HAL change is needed: DMA goes through the generic DMA interface, not `hal.h`.
+
+**Tests.**
+- QEMU's user network terminates TCP and marks nothing. ECN is therefore checked between two sockets of the same kernel, with the test hook (`CONFIG_TCP_TEST_LOSS`) given a pattern that marks CE at IP input. That way the IP-layer recording and IPv6 reassembly are exercised, and the hook can drop an ECN SYN to test the fallback.
+- SYN cookies are checked with `net.tcp.syncookies` set to 2: a forged and an expired cookie ACK, and cookies with and without timestamps (options restored or not offered).
+- Fast Open is checked with a wrong cookie and a resent SYN.
+- GRO is checked on virtio-net frames. The negative cases are duplicate acknowledgements, mixed CE, a nearly full receive queue, out-of-order frames and PAWS.
+- TSO, BBR and the speeds are checked on real machines only.
 
 ---
 
