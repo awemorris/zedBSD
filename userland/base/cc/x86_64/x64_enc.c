@@ -117,11 +117,10 @@ ZC_STUB_STATIC static const struct x64_register_name x64_register_names[] = {
 };
 
 /*
- * The assembler part of x86_64.  The target field is set when the table is
- * completed.
+ * The assembler part of x86_64.
  */
 const struct as_target_ops x64_as_target_ops = {
-	NULL,
+	&zc_target_x86_64,
 	"#",
 	x64_as_instruction,
 	x64_as_apply_fixup,

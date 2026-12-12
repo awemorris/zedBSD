@@ -8,10 +8,9 @@
 /*
  * The link's inputs: in-memory objects, object files, archives and shared
  * objects, classified by their first bytes, and archive members read
- * through the tree's shared archive reader.
+ * through the linker's own archive reader.
  *
- * Only members named exactly "/", "//", "/SYM64/", "__.SYMDEF" or
- * "__.SYMDEF SORTED" are skipped as archive bookkeeping.
+ * Archives are read by the linker's own reader (lk_ar_read).
  */
 
 #include <stdlib.h>
@@ -23,7 +22,6 @@
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
-#include "userland/base/common/archive.h"
 
 ZC_STUB_STATIC static int load_path(struct lk_ctx *ctx, const char *path);
 ZC_STUB_STATIC static struct lk_file *add_file(struct lk_ctx *ctx, enum lk_file_kind kind, struct zc_obj *object, const char *name, int owned);

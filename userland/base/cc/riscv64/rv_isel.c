@@ -88,11 +88,10 @@ static const struct cg_reg_class rv_classes[2] = {
 };
 
 /*
- * The code generator of riscv64.  The target field is set when the table
- * is completed.
+ * The code generator of riscv64.
  */
 const struct cg_target_ops rv_cg_target_ops = {
-	NULL,
+	&zc_target_riscv64,
 	2,
 	rv_classes,
 	rv_lower_function,

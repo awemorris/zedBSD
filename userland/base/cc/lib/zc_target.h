@@ -59,6 +59,15 @@ struct zc_target {
 };
 
 /*
+ * The three targets.  Each is an object of its own, so that constant tables
+ * elsewhere (the code generators', assemblers' and linkers' operation
+ * tables) can hold its address.
+ */
+extern const struct zc_target zc_target_x86_64;
+extern const struct zc_target zc_target_arm64;
+extern const struct zc_target zc_target_riscv64;
+
+/*
  * Looks up a target by name: NULL when unknown.
  *
  * Accepts "x86_64", "amd64", "arm64", "aarch64" and "riscv64", case

@@ -132,11 +132,10 @@ ZC_STUB_STATIC static const struct a64_register_name a64_register_names[] = {
 };
 
 /*
- * The assembler part of arm64.  The target field is set when the table is
- * completed.
+ * The assembler part of arm64.
  */
 const struct as_target_ops a64_as_target_ops = {
-	NULL,
+	&zc_target_arm64,
 	"//",
 	a64_as_instruction,
 	a64_as_apply_fixup,

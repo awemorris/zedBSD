@@ -106,11 +106,10 @@ ZC_STUB_STATIC static const struct rv_register_name rv_register_names[] = {
 };
 
 /*
- * The assembler part of riscv64.  The target field is set when the table
- * is completed.
+ * The assembler part of riscv64.
  */
 const struct as_target_ops rv_as_target_ops = {
-	NULL,
+	&zc_target_riscv64,
 	"#",
 	rv_as_instruction,
 	rv_as_apply_fixup,

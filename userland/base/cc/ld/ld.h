@@ -716,4 +716,32 @@ unsigned char *lk_image_at(struct lk_ctx *ctx, uint64_t address);
  */
 int lk_write_output(struct lk_ctx *ctx);
 
+/*
+ * The archive reader (ld_archive.c), written from the archive format of
+ * the System V ABI with the long-name forms the tree's archives use.
+ */
+
+/*
+ * One member of an archive as read: its name and its bytes inside the
+ * archive (borrowed from the bytes given to lk_ar_read).
+ */
+struct lk_ar_member {
+	const char *name;		/* arena; the member's file name without the trailing '/' */
+	const unsigned char *data;	/* inside the archive bytes */
+	size_t size;
+};
+
+/*
+ * Reads the members of an archive from its bytes.
+ *
+ * The bytes are untrusted: every header and size is checked against the
+ * archive's size.  The bookkeeping members (named exactly "/", "//",
+ * "/SYM64/", "__.SYMDEF" or "__.SYMDEF SORTED") are skipped; long names in
+ * the "//" table ("/offset") and in the BSD form ("#1/length") are
+ * resolved.  members gets one struct lk_ar_member per member, in archive
+ * order; names go into arena.  path is used in messages.  Returns 0, or -1
+ * after one diagnostic.
+ */
+int lk_ar_read(const unsigned char *bytes, size_t size, const char *path, struct zc_arena *arena, struct zc_vec *members, struct zc_diag *diag);
+
 #endif

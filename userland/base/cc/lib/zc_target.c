@@ -68,41 +68,61 @@ static const char *const zc_binary128_runtime[] = {
 };
 
 /*
- * The targets: one constant row each, in enum zc_arch order.
+ * The x86_64 target.
  *
  * Values referenced: [X64] 1.0, 3.1.2 "Data Representation", Figure 3.1 (Scalar Types);
- * [AAPCS64] 2026Q3, "Fundamental Data Types" and "Arithmetic Types" (char and wchar_t are
- * unsigned); [RVPSABI] v1.0, "C/C++ type details" (char unsigned, wchar_t int, long double
- * binary128); [GABI] "ELF Header" e_machine; [RVPSABI] "File Header" EF_RISCV_FLOAT_ABI_DOUBLE.
- * The page size is the tree's (src/hal/<arch>/defs.h), the static base the tree's user link
- * address (mk/platform-x86_64/user.ld), the dynamic linker the kernel's interpreter path
- * (include/kern/exec.h).  Marked ZC_STUB_STATIC until the lookups read it.
+ * [GABI] "ELF Header" e_machine EM_X86_64 62.  The page size is the tree's
+ * (src/hal/x86_64/defs.h), the static base the tree's user link address
+ * (mk/platform-x86_64/user.ld), the dynamic linker the kernel's interpreter path
+ * (include/kern/exec.h).
  */
-ZC_STUB_STATIC static const struct zc_target zc_targets[3] = {
-	{
-		ZC_ARCH_X86_64, "x86_64",
-		{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
-		{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
-		1, ZC_CT_INT, 1, ZC_FP_X87_80, 16,
-		ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
-		zc_x86_64_runtime
-	},
-	{
-		ZC_ARCH_ARM64, "arm64",
-		{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
-		{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
-		0, ZC_CT_INT, 0, ZC_FP_BINARY128, 16,
-		ZC_EM_AARCH64, 0, 4096, 0x400000, "/lib/ld.so",
-		zc_binary128_runtime
-	},
-	{
-		ZC_ARCH_RISCV64, "riscv64",
-		{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
-		{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
-		0, ZC_CT_INT, 1, ZC_FP_BINARY128, 16,
-		ZC_EM_RISCV, ZC_EF_RISCV_FLOAT_ABI_DOUBLE, 4096, 0x400000, "/lib/ld.so",
-		zc_binary128_runtime
-	}
+const struct zc_target zc_target_x86_64 = {
+	ZC_ARCH_X86_64, "x86_64",
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	1, ZC_CT_INT, 1, ZC_FP_X87_80, 16,
+	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
+	zc_x86_64_runtime
+};
+
+/*
+ * The arm64 target.
+ *
+ * Values referenced: [AAPCS64] 2026Q3, "Fundamental Data Types" and "Arithmetic Types" (char
+ * and wchar_t unsigned, long double binary128); [GABI] e_machine EM_AARCH64 183.
+ */
+const struct zc_target zc_target_arm64 = {
+	ZC_ARCH_ARM64, "arm64",
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	0, ZC_CT_INT, 0, ZC_FP_BINARY128, 16,
+	ZC_EM_AARCH64, 0, 4096, 0x400000, "/lib/ld.so",
+	zc_binary128_runtime
+};
+
+/*
+ * The riscv64 target.
+ *
+ * Values referenced: [RVPSABI] v1.0, "C/C++ type details" (char unsigned, wchar_t int, long
+ * double binary128) and "File Header" (EF_RISCV_FLOAT_ABI_DOUBLE); [GABI] e_machine EM_RISCV 243.
+ */
+const struct zc_target zc_target_riscv64 = {
+	ZC_ARCH_RISCV64, "riscv64",
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	0, ZC_CT_INT, 1, ZC_FP_BINARY128, 16,
+	ZC_EM_RISCV, ZC_EF_RISCV_FLOAT_ABI_DOUBLE, 4096, 0x400000, "/lib/ld.so",
+	zc_binary128_runtime
+};
+
+/*
+ * The targets in enum zc_arch order, for the lookups.  Marked
+ * ZC_STUB_STATIC until the lookups read it.
+ */
+ZC_STUB_STATIC static const struct zc_target *const zc_targets[3] = {
+	&zc_target_x86_64,
+	&zc_target_arm64,
+	&zc_target_riscv64
 };
 
 /*

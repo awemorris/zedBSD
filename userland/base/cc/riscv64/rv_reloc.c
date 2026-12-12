@@ -30,8 +30,7 @@ ZC_STUB_STATIC static int rv_reloc_apply(struct lk_ctx *ctx, struct lk_reloc_sit
 ZC_STUB_STATIC static void rv_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
 
 /*
- * The relocation part of riscv64 for the linker.  The target field is set
- * when the table is completed.  The psABI has no GLOB_DAT: a GOT slot takes
+ * The relocation part of riscv64 for the linker.  The psABI has no GLOB_DAT: a GOT slot takes
  * R_RISCV_64.
  *
  * Values referenced: [RVPSABI] v1.0, "Relocations": R_RISCV_RELATIVE 3, 64 2, JUMP_SLOT 5,
@@ -39,7 +38,7 @@ ZC_STUB_STATIC static void rv_write_plt_entry(unsigned char *entry, uint64_t ent
  * "Thread Local Storage" section.
  */
 const struct lk_target_ops rv_lk_target_ops = {
-	NULL,
+	&zc_target_riscv64,
 	rv_reloc_scan,
 	rv_reloc_apply,
 	16,

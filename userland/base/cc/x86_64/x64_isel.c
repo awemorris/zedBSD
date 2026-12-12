@@ -106,11 +106,10 @@ ZC_STUB_STATIC static const unsigned char x64_icmp_condition[10] = {
 };
 
 /*
- * The code generator of x86_64.  The target field is set when the table is
- * completed.
+ * The code generator of x86_64.
  */
 const struct cg_target_ops x64_cg_target_ops = {
-	NULL,
+	&zc_target_x86_64,
 	2,
 	x64_classes,
 	x64_lower_function,

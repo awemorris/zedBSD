@@ -26,15 +26,14 @@
 #include "arm64/a64.h"
 
 /*
- * The relocation part of arm64 for the linker.  The target field is set
- * when the table is completed.
+ * The relocation part of arm64 for the linker.
  *
  * Values referenced: [AAELF64] 2026Q3, the dynamic relocations: R_AARCH64_RELATIVE 1027,
  * GLOB_DAT 1025, JUMP_SLOT 1026, ABS64 257, TLS_TPREL 1030; 1028 and 1029 are the
  * platform's module and offset relocations (the tree's src/rtld/elf.h).
  */
 const struct lk_target_ops a64_lk_target_ops = {
-	NULL,
+	&zc_target_arm64,
 	a64_lk_scan,
 	a64_lk_apply,
 	16,

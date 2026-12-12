@@ -26,14 +26,13 @@ ZC_STUB_STATIC static int x64_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site 
 ZC_STUB_STATIC static void x64_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
 
 /*
- * The relocation part of x86_64 for the linker.  The target field is set
- * when the table is completed.
+ * The relocation part of x86_64 for the linker.
  *
  * Values referenced: [X64] 1.0, 4.4.1 Table 4.9: R_X86_64_RELATIVE 8, GLOB_DAT 6, JUMP_SLOT 7,
  * 64 1, TPOFF64 18, DTPMOD64 16, DTPOFF64 17.
  */
 const struct lk_target_ops x64_lk_target_ops = {
-	NULL,
+	&zc_target_x86_64,
 	x64_lk_scan,
 	x64_lk_apply,
 	16,
