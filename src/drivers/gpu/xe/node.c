@@ -18,6 +18,7 @@
  */
 
 #include "session.h"
+#include "display/bootfb.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -109,6 +110,9 @@ drv_xe_node_publish(
 	node->ops.recovery = &xe_recovery_ops;
 	node->ops.service = &xe_service_ops;
 
+	/* The display on the firmware's framebuffer, when the device has it. */
+	drv_xe_bootfb_bind_ops(device, &node->ops);
+
 	/* The operations reach the node through the device from the first open on. */
 	device->node = node;
 
@@ -124,8 +128,9 @@ drv_xe_node_publish(
 		return error;
 	}
 
-	kern_logf("xe: device 8086:%04x: GPU node registered (Vulkan, jobs; no display)\n",
-	    (unsigned)device->product);
+	kern_logf("xe: device 8086:%04x: GPU node registered (Vulkan, jobs; %s)\n",
+	    (unsigned)device->product,
+	    (node->ops.display != NULL) ? "display on the firmware's framebuffer" : "no display");
 
 	/* Succeeded: the node takes opens. */
 	return 0;

@@ -23,8 +23,10 @@
  * write their seqno: since every earlier job of the context finished
  * before them, their completion follows the session's work.
  *
- * The node is published once the device is up and root asks for it
- * (hw.gpu.start) while the driver has no display of its own.
+ * The node is published by the device's start when the device has a
+ * display (the firmware's picture taken over, display/bootfb.h); a device
+ * without one is held until root asks for it (hw.gpu.start), and its node
+ * renders only.
  */
 
 #ifndef DRIVERS_GPU_XE_SESSION_H

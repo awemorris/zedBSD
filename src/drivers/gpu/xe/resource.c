@@ -41,6 +41,7 @@
  */
 
 #include "session.h"
+#include "display/bootfb.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -68,9 +69,9 @@ static void xe_object_hold(struct xe_user_object *owner);
 static void xe_object_let_go(struct xe_user_object *owner);
 
 /*
- * The sharing operations of the node.  The node has no display of its
- * own, so it lends no scanout backing; it shares no allocation without
- * an image (GPU_CAP_ALLOCATION_SHARE is not offered).
+ * The sharing operations of the node.  Its display copies every frame,
+ * so it lends no scanout backing to another device; it shares no
+ * allocation without an image (GPU_CAP_ALLOCATION_SHARE is not offered).
  */
 static const struct drv_gpu_share_ops xe_share_ops = {
 	xe_share_export,
@@ -563,9 +564,9 @@ xe_share_release(
 /*
  * Imports an export into a session as an alias: an object of the session
  * mapped at its own address with the owner's page attribute, holding the
- * owner's pages.  The node has no display, so it cannot give a resource
- * a display of its own scans out (ENOTSUP for GPU_IMPORT_SCANOUT, and the
- * program copies instead).
+ * owner's pages.  A scanout import (GPU_IMPORT_SCANOUT) is the same alias
+ * on a node with a display, which copies any frame it is given; a node
+ * without one refuses it with ENOTSUP, and the program copies instead.
  */
 static int
 xe_share_import(
@@ -581,6 +582,7 @@ xe_share_import(
 	struct xe_user_object *owner;
 	struct xe_user_object *alias;
 	uint64_t start;
+	int display;
 	int error;
 
 	/* A failed import stays invisible to the framework's resource table. */
@@ -590,8 +592,9 @@ xe_share_import(
 	*result = NULL;
 	*resource_id = 0U;
 
-	/* No display of the node's own scans the import out. */
-	if ((flags & GPU_IMPORT_SCANOUT) != 0U)
+	/* Without a display of the node's own nothing scans the import out. */
+	display = drv_xe_bootfb_ready(device);
+	if ((flags & GPU_IMPORT_SCANOUT) != 0U && !display)
 		return ENOTSUP;
 
 	/* A failed device or a stopping session adds nothing the GPU could see. */

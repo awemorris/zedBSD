@@ -62,8 +62,9 @@ enum xe_wake_domain {
  *
  * PENDING: attached, not brought up; HELD_BEFORE: held by xe.start=manual
  * until root's start, hardware untouched; STARTING: the start worker runs;
- * HELD_AFTER: brought up without a display, held for root's start;
- * PUBLISHED: the node is served; STOPPED: the start failed and the device
+ * HELD_AFTER: brought up without a display (or with a node that could
+ * not be published), held for root's start; PUBLISHED: the node is served,
+ * published by the start when the display came up, else by root's start; STOPPED: the start failed and the device
  * is left to the firmware.
  */
 enum xe_device_state {
