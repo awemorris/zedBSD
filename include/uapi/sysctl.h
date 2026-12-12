@@ -377,6 +377,39 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
 #define TCP_ECN_ACCURATE	3U
 #define TCP_ECN_ACCURATE_ACCEPT	4U
 
+/*
+ * net.tcp.syncookies: when a listener answers a SYN with a SYN cookie
+ * (RFC 4987 section 3.6) and keeps no half-open connection for it, a
+ * uint32_t the superuser sets: 0 never; 1 (the default) only while its
+ * half-open connections fill its backlog; 2 always, to test them.
+ * Another value is refused with EINVAL.
+ *
+ * Values referenced: Linux Documentation/networking/ip-sysctl.rst
+ * (tcp_syncookies: the values 0 to 2, their meanings, and the default 1).
+ */
+#define NET_TCP_SYNCOOKIES	12
+
+/* net.tcp.syncookies' values, as above; the names are this system's. */
+#define TCP_SYNCOOKIES_OFF	0U
+#define TCP_SYNCOOKIES_ON	1U
+#define TCP_SYNCOOKIES_ALWAYS	2U
+
+/*
+ * net.tcp.fastopen: TCP Fast Open (RFC 7413), a uint32_t of bits the
+ * superuser sets.  TCP_FASTOPEN_CLIENT lets a socket that set
+ * TCP_FASTOPEN (<uapi/netinet.h>) send data in its SYN;
+ * TCP_FASTOPEN_SERVER lets a listener that set it take data from a SYN
+ * with a valid cookie.  0 by default; other bits are refused with EINVAL.
+ *
+ * Values referenced: Linux Documentation/networking/ip-sysctl.rst
+ * (tcp_fastopen: the bits 0x1, client, and 0x2, server).
+ */
+#define NET_TCP_FASTOPEN	13
+
+/* net.tcp.fastopen's bits. */
+#define TCP_FASTOPEN_CLIENT	0x1U
+#define TCP_FASTOPEN_SERVER	0x2U
+
 /* What a test loss rule drops: nothing, data segments going out, or pure acknowledgements coming in. */
 #define TCP_TEST_LOSS_OFF	0U
 #define TCP_TEST_LOSS_OUT	1U
