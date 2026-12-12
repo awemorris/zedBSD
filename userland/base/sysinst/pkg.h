@@ -287,7 +287,7 @@ void repo_cache_forget_version(const struct pkg_conf *conf, const char *name, co
 /* update.c */
 int repo_install(const struct pkg_conf *conf, char **names, int count);
 int update_package(const struct pkg_conf *conf, const char *name);
-int upgrade_all(const struct pkg_conf *conf);
+int upgrade_all(const struct pkg_conf *conf, int dry_run, unsigned *changed);
 
 /* query.c */
 int query_info(const struct pkg_conf *conf, const char *name, int files);

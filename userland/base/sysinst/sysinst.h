@@ -39,6 +39,7 @@
 #define SYSINST_VERSION_REL	"var/db/sysinst/version"
 #define SYSINST_KERNEL_REL	"var/db/sysinst/kernel"
 #define SYSINST_KERNEL_OLD_REL	"var/db/sysinst/kernel.old"
+#define SYSINST_KERNEL_UNBOOTED_REL	"var/db/sysinst/kernel-unbooted"
 #define SYSINST_RELEASES_REL	"var/db/sysinst/releases.json"
 #define SYSINST_LOCK_REL	"run/sysinst.lock"
 
@@ -136,9 +137,29 @@ void su_records_hex(const uint8_t sha[32], char out[65]);
 int su_records_read_unit_version(int root_fd, const char *unit_name, char *ver_out, size_t cap);
 int su_records_write_unit_version(int root_fd, const char *unit_name, const char *ver);
 
-/* kernel.c */
-int su_kernel_apply(int root_fd, const char *new_kernel_rel);
+/*
+ * kernel.c: the kernel file, its backup, and the mark of a kernel that has not
+ * been started yet.
+ *
+ * The mark holds the kernel's SHA-256 and the build identification the kernel
+ * reports as kern.osversion (empty when it could not be found in the file).
+ */
+#define SU_KERNEL_ID_MAX	256U
+
+struct su_kernel_mark {
+	char sha256[65];
+	char build_id[SU_KERNEL_ID_MAX];
+};
+
+int su_kernel_apply(int root_fd, const char *new_kernel_rel, int keep_previous, int *replaced);
 int su_kernel_swap_previous(int root_fd);
+int su_kernel_build_id(int root_fd, const char *rel, char *id, size_t size);
+int su_kernel_running_id(char *id, size_t size);
+int su_kernel_mark_read(int root_fd, struct su_kernel_mark *mark);
+int su_kernel_mark_write(int root_fd, const char *sha256, const char *build_id);
+void su_kernel_mark_clear(int root_fd);
+int su_kernel_unbooted(int root_fd);
+void su_kernel_check_booted(int root_fd);
 
 /* switch.c */
 int su_switch_write_journal(int root_fd, const char *rel_path, const struct su_op *ops, size_t count);
@@ -148,6 +169,7 @@ int su_switch_resume(int root_fd, const char *journal_rel);
 /* pkgcmd.c: the package commands (install, uninstall, upgrade of a package, search, info, which, verify). */
 int pkgcmd_is_command(const char *name);
 int pkgcmd_run(const char *root, const char *settings, int argc, char **argv);
+int pkgcmd_upgrade_all(int dry_run, unsigned *changed);
 
 /*
  * base.c: the records of the base system, as the commands read them.
@@ -165,6 +187,7 @@ struct su_base_state {
 };
 
 const char *su_root(void);
+const char *su_prune_root(void);
 int su_base_is_part(const char *name);
 void su_base_read(int root_fd, const char *part, struct su_base_state *state);
 int su_base_info(const char *package_root, const char *name, int files);
@@ -189,13 +212,33 @@ struct su_base_target {
 
 int su_base_choose(const char *text, size_t length, const struct release_config *config, const char *part, int nightly,
 		   const char *version, struct su_base_target *target, unsigned *offered);
-int su_base_upgrade_part(const char *part, int nightly, const char *version, int force, int dry_run);
-int su_cmd_upgrade(int prereleases, int force, int dry_run);
+
+/*
+ * What an upgrade of the base system is asked to do: the part ("kernel" or
+ * "rootfs"; NULL for both and then the packages), the release (-p: the newest
+ * nightly build; with a version, the release of that tag), -f, -n, and the
+ * descriptor of the lock the caller holds, which the program that goes on keeps.
+ */
+struct su_upgrade {
+	const char *part;
+	int nightly;
+	const char *version;
+	int force;
+	int dry_run;
+	int lock_fd;
+};
+
+int su_base_upgrade(const struct su_upgrade *request);
+int su_base_after(int prune, int packages, int placed, int failed);
+void su_base_keep_kernel_record(int root_fd);
+int su_kernel_status(void);
+int su_kernel_previous(void);
 
 /* sync.c: update, list and the cache of the releases' description. */
 const char *su_package_root(const char *given);
 int su_root_given(const char *given);
 int su_cmd_update(void);
+int su_sync_releases(int root_fd, char **text, size_t *length, unsigned *count, int *kept);
 int su_cmd_list(const char *root, const char *settings, int sync);
 int su_cmd_clean(const char *root, const char *settings);
 void su_clean_helper(unsigned *removed);

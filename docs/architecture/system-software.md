@@ -118,11 +118,40 @@ those an install on the target makes.
 - The kernel's record `/var/db/sysinst/kernel` is written when the kernel is
   replaced, and the root file system's upgrade first keeps the kernel's record
   that the old system's version file implied, so that the kernel stays known
-  after the version file names the new root file system.
+  after the version file names the new root file system. When the kernel
+  replaces another, that one's record becomes `kernel.old`, the record of the
+  backup; `kernel previous` exchanges the files and the two records.
+- A kernel that was put in place has not started yet. `kernel-unbooted` marks
+  it with the kernel's SHA-256 and the build identification the binary
+  carries (the `kern.osversion` string, found in the file). While the mark is
+  there the kernel being replaced is not kept as `vmunix.old`: the backup stays
+  the last kernel that was known to start, so two upgrades before a restart do
+  not leave only unstarted kernels. The boot service (`prune-moved -b`)
+  removes the mark when `kern.osversion` is the marked identification; a start
+  by `vmunix.old` (the Alt key) leaves it, a mark with no identification
+  stays, and a mark of a kernel that is not in `/boot/vmunix` any more goes.
+  `kernel previous` removes it too.
+- The upgrade with no operand does both parts and then the packages. It asks
+  for the releases (and keeps them for `list`), chooses the release of each
+  part (a part at the release, or a machine no release has the base system for,
+  is left), fetches and stages everything, and only then puts the root file
+  system in place and the kernel after it. A tarball of the whole system that
+  serves both parts is fetched once. A failure before anything is put in place
+  leaves the system as it was (exit 1). When the root file system was put in
+  place, the rest (the removal of what the release moved, then the packages)
+  runs in the sysinst the upgrade brought: the old process starts
+  `sysinst __after-rootfs` with the lock's descriptor in `SYSINST_LOCK_FD`
+  (the lock stays held), waits, and takes its exit status; a program that
+  answers 2 (it does not know the command) or cannot be started is replaced by
+  the old process doing the same steps. A step that fails after the kernel or
+  the root file system was put in place ends the upgrade with `DONE
+  reboot-required` and exit status 3; only the packages failing, with nothing
+  put in place, is exit status 1 and no `DONE`.
+- The base ABI the packages are checked against, for the running system, is the
+  larger of the running kernel's `kern.abiversion` and the file
+  `/usr/share/zedbsd/abi-version`: after an upgrade that has not been
+  restarted the files are the new base's and the kernel the old one.
 
 ## To be written
 
-- How the previous kernel's record and the mark of a kernel that has not
-  started yet are kept.
-- The upgrade with no operand, and `-p` without a part.
 - Default packages after a base upgrade.

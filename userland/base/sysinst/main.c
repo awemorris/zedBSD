@@ -92,34 +92,17 @@ su_cmd_resume(void)
 static int
 su_cmd_kernel(const char *sub)
 {
-	int root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
-	uint8_t sha[32];
-	char hex[65];
+	int status;
 
-	if (root_fd < 0)
-		return 1;
+	/* Going back to the previous kernel. */
 	if (sub != NULL && strcmp(sub, "previous") == 0) {
-		int err = su_kernel_swap_previous(root_fd);
-		close(root_fd);
-		if (err != 0) {
-			fprintf(stderr, "sysinst: kernel swap failed: %s\n", strerror(err));
-			return 1;
-		}
-		printf("Swapped /boot/vmunix with /boot/vmunix.old. Reboot to use it.\n");
-		return 0;
+		status = su_kernel_previous();
+		return status;
 	}
-	if (su_records_sha256_file(root_fd, "boot/vmunix", sha) == 0) {
-		su_records_hex(sha, hex);
-		printf("current: /boot/vmunix sha256=%s\n", hex);
-	}
-	if (su_records_sha256_file(root_fd, "boot/vmunix.old", sha) == 0) {
-		su_records_hex(sha, hex);
-		printf("previous: /boot/vmunix.old sha256=%s\n", hex);
-	} else {
-		printf("previous: none\n");
-	}
-	close(root_fd);
-	return 0;
+
+	/* The kernels are shown. */
+	status = su_kernel_status();
+	return status;
 }
 
 /*
@@ -148,6 +131,8 @@ static int su_main_clean(const struct su_options *options, int argc);
 static int su_main_resume(const struct su_options *options, int argc, char **argv);
 static int su_main_kernel(const struct su_options *options, int argc, char **argv);
 static int su_main_package(const struct su_options *options, int argc, char **argv);
+static int su_main_after(const struct su_options *options, int argc, char **argv);
+static int su_inherit_lock(int *lock_fd);
 
 int
 main(int argc, char **argv)
@@ -191,6 +176,8 @@ main(int argc, char **argv)
 		return su_main_resume(&options, argc - first, argv + first);
 	if (strcmp(command, "kernel") == 0)
 		return su_main_kernel(&options, argc - first, argv + first);
+	if (strcmp(command, "__after-rootfs") == 0)
+		return su_main_after(&options, argc - first, argv + first);
 
 	/* Any other command is a package command, or is not a command. */
 	if (!pkgcmd_is_command(command)) {
@@ -449,6 +436,7 @@ su_main_upgrade(
 	const char *operand;
 	const char *version;
 	char *package_argv[4];
+	struct su_upgrade request;
 	int prereleases;
 	int force;
 	int dry_run;
@@ -512,24 +500,121 @@ su_main_upgrade(
 	if (status != 0)
 		return status;
 
-	/* One part of the base system, from its own tarball. */
-	if (operand != NULL) {
-		status = su_base_upgrade_part(operand, prereleases, version, force, dry_run);
-		close(lock_fd);
-		return status;
-	}
-
-	/* A release named by its version is taken for one part only, for now. */
-	if (version != NULL) {
-		fprintf(stderr, "sysinst: upgrade -p with a version needs kernel or rootfs\n");
-		close(lock_fd);
-		return SU_EXIT_FAIL;
-	}
-
-	/* Both parts, from the one tarball of the whole system. */
-	status = su_cmd_upgrade(prereleases, force, dry_run);
+	/* Upgrades: one part of the base system, or both and then the packages. */
+	request.part = operand;
+	request.nightly = prereleases;
+	request.version = version;
+	request.force = force;
+	request.dry_run = dry_run;
+	request.lock_fd = lock_fd;
+	status = su_base_upgrade(&request);
 	close(lock_fd);
 	return status;
+}
+
+/*
+ * __after-rootfs: the last steps of an upgrade, which the sysinst that put
+ * the root file system in place starts as this one (the one the upgrade
+ * brought), with the lock held across the start.  It is not for people and is
+ * not in the usage.
+ *
+ *   __after-rootfs [-a] [-e]
+ *
+ * -a upgrades the packages too, and -e says that a step after the root file
+ * system failed.  It answers 2 when it cannot take the lock over, so that the
+ * program that started it goes on by itself.
+ */
+static int
+su_main_after(
+	const struct su_options *options,
+	int argc,
+	char **argv)
+{
+	int packages;
+	int failed;
+	int lock_fd;
+	int status;
+	int error;
+	int i;
+
+	/* Reads the options. */
+	packages = 0;
+	failed = 0;
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "-a") == 0) {
+			packages = 1;
+		} else if (strcmp(argv[i], "-e") == 0) {
+			failed = 1;
+		} else {
+			return SU_EXIT_USAGE;
+		}
+	}
+
+	/* The running system alone. */
+	if (su_refuse_options(argv[0], options) != 0 || su_refuse_environment(argv[0]) != 0)
+		return SU_EXIT_USAGE;
+
+	/* The administrator, and the lock that the program that started this one holds. */
+	error = su_become_root();
+	if (error != 0)
+		return SU_EXIT_USAGE;
+	error = su_inherit_lock(&lock_fd);
+	if (error != 0)
+		return SU_EXIT_USAGE;
+
+	/* The end of the upgrade. */
+	status = su_base_after(1, packages, 1, failed);
+	close(lock_fd);
+
+	/* Reports how the upgrade ended. */
+	return status;
+}
+
+/*
+ * Takes over the lock that the program which started this one holds: the
+ * descriptor is named in SYSINST_LOCK_FD, and has to be the lock file of the
+ * base system, locked.  Returns 0 with the descriptor, or EINVAL.
+ */
+static int
+su_inherit_lock(
+	int *lock_fd)
+{
+	struct stat held;
+	struct stat file;
+	const char *text;
+	char *end;
+	long number;
+	int root_fd;
+	int error;
+
+	/* The descriptor's number. */
+	text = getenv("SYSINST_LOCK_FD");
+	if (text == NULL || text[0] == '\0')
+		return EINVAL;
+	number = strtol(text, &end, 10);
+	if (*end != '\0' || number < 3 || number > 1023)
+		return EINVAL;
+
+	/* It is a file, the lock file. */
+	error = fstat((int)number, &held);
+	if (error != 0 || !S_ISREG(held.st_mode))
+		return EINVAL;
+	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
+	if (root_fd < 0)
+		return EINVAL;
+	error = fstatat(root_fd, SYSINST_LOCK_REL, &file, 0);
+	close(root_fd);
+	if (error != 0 || file.st_dev != held.st_dev || file.st_ino != held.st_ino)
+		return EINVAL;
+
+	/* It is locked, by this open file description (the lock is taken again, which a holder may). */
+	error = flock((int)number, LOCK_EX | LOCK_NB);
+	if (error != 0)
+		return EINVAL;
+
+	/* Succeeded: the lock is this process's. */
+	*lock_fd = (int)number;
+	return 0;
 }
 
 /* clean: removes what was downloaded. */

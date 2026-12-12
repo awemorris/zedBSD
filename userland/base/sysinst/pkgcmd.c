@@ -164,6 +164,50 @@ pkgcmd_run(
 }
 
 /*
+ * Updates every installed package of the base system's root that the
+ * repository has a newer version of: the last step of a base upgrade.
+ *
+ * With dry_run only the packages that would be updated are listed.  changed is
+ * set to the number of packages updated or listed.  Returns 0 when the packages
+ * are up to date, 1 when the repository cannot be read or a package could not
+ * be updated.
+ */
+int
+pkgcmd_upgrade_all(
+	int dry_run,
+	unsigned *changed)
+{
+	struct pkg_conf conf;
+	int error;
+
+	/* Nothing is changed yet. */
+	*changed = 0;
+
+	/* Files a package makes are readable by all, as the package says. */
+	umask(022);
+
+	/* The configuration of the system the base commands work on. */
+	error = conf_init(&conf, su_package_root(NULL), NULL);
+	if (error != 0)
+		return 1;
+
+	/* An update writes the system. */
+	if (!dry_run) {
+		error = conf_require_writer(&conf);
+		if (error != 0)
+			return 1;
+	}
+
+	/* Updates, or lists, the packages. */
+	error = upgrade_all(&conf, dry_run, changed);
+	if (error != 0)
+		return 1;
+
+	/* Succeeded: the packages are up to date. */
+	return 0;
+}
+
+/*
  * Installs a package from a file, or packages by name from the repository.
  *
  * One operand that is a package file's name (see pkgcmd_is_local_file) is
