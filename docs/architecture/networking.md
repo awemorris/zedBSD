@@ -136,8 +136,9 @@ Both drivers share the same contract with the stack:
 - `rtl8168.c` (not yet `rtl8125.c`) also interrupts for frames sent (TxOK,
   as Linux's `r8169` unmasks it) and gives the packets of sent frames back to
   the stack through `net_device_tx_done` (`NET_DEVICE_CAP_TX_DONE`): from
-  the poll, from a transmit that reclaims, and at close and reset, so TCP
-  Small Queues (section 1.3.9) bounds what a connection keeps on its ring.
+  the poll, from a transmit that reclaims, and at close and reset, so that,
+  when TCP Small Queues is on (`tcp.tsq=on`, section 1.3.9), it bounds what a
+  connection keeps on its ring.
   A frame waits on that ring only while there is a link: transmit refuses
   frames without one (`ENETDOWN`), and when the link goes down the link
   thread reclaims what the controller finished and, if frames are still on
@@ -339,7 +340,7 @@ Each step builds and is checked on its own.
 | 6. Path and options | IPv4 path MTU discovery (RFC 1191, RFC 5927 checks) with black hole fallback; `TCP_MAXSEG`; `TCP_INFO` | none |
 | 7. Congestion signals | ECN (RFC 3168) and AccECN (RFC 9768); BBR as a third congestion control (1.3.9) | 3, 4 |
 | 8. Handshake | listen backlog 128; SYN cookies (RFC 4987); TCP Fast Open (RFC 7413) | 5, 7 |
-| 9. Offloads | serialized output per connection; driver TSO; GRO | 4, 5, 7 |
+| 9. Offloads | serialized output per connection; driver TSO, GRO and TCP Small Queues (off by default) | 4, 5, 7 |
 
 #### 1.3.3 Foundation
 
@@ -665,7 +666,7 @@ This comes in three steps, in this order:
 
 - **Step 7:** ECN, AccECN and BBR. Built (`tcp.c`, `tcp-bbr.c`).
 - **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Built (`tcp.c`, `tcp-cookie.c`).
-- **Step 9:** serialized output for each connection, TSO of IPv4, GRO of TCP over IPv4 and TCP Small Queues (built).
+- **Step 9:** serialized output for each connection, TSO of IPv4, GRO of TCP over IPv4 and TCP Small Queues (built; TSO, GRO and TCP Small Queues are off by default).
 
 Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
 
@@ -799,7 +800,7 @@ Each step is checked on its own. The last part of this section lists what each s
   - Order (decided 2026-12-12): `rtl8168.c` first, behind the boot parameter `rtl8168.tso=on` until a test on the desktop machine's `re0` (built, section 1.2); the Intel 82574L second, behind `intel-gbe.tso=on` (built, off by default, section 1.2.1, not yet run on a controller); none for the I219 (its errata); the RTL8125 family on hold.
 - Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
 
-**TCP Small Queues (built).** A connection keeps no more than about a millisecond of its data in a device's queue, so a fast sender does not fill the transmit ring (on a 1 Gbit/s Intel controller, a bulk send was refused tens of thousands of times per 256 MiB before), and what it holds back waits in TCP, where it costs nothing, instead of being built, refused and rewound (`tcp_mark_sent_locked`'s effects are not undone by a refusal). Linux 7.2's TSQ is the model.
+**TCP Small Queues (built).** Off by default; the boot token `tcp.tsq=on` turns it on (`kernel-boot-parameters.md`, section 12), and without it a segment is handed to a device uncounted, as through a device without completions. A connection keeps no more than about a millisecond of its data in a device's queue, so a fast sender does not fill the transmit ring (on a 1 Gbit/s Intel controller, a bulk send was refused tens of thousands of times per 256 MiB before), and what it holds back waits in TCP, where it costs nothing, instead of being built, refused and rewound (`tcp_mark_sent_locked`'s effects are not undone by a refusal). Linux 7.2's TSQ is the model.
 - What counts. Only a device that gives back every packet its transmit accepted, through `net_device_tx_done`, once it no longer reads it (`NET_DEVICE_CAP_TX_DONE`): `intel-gbe`, `rtl8168` and `usb-rtl815x` now. Through any other device nothing is counted or held.
   - `tcp_output_segment` counts every segment with payload (first sendings, resends, probes; not pure acknowledgements, as Linux does not) against the connection's `tsq_state` before it hands the segment over: the packet carries `tx_done` = `tcp_tsq_done`, `tx_owner` = the connection and `tx_bytes` (its TCP header and payload, a TSO packet's fragments included).
   - The bytes come back once, at the first of `net_device_tx_done`, `packet_buf_tx_done` and the packet's last free. `tcp_output_segment` keeps a reference across the hand-over, so a refusal anywhere on the way (route, neighbour, device) gives the bytes back at once.
@@ -812,7 +813,7 @@ Each step is checked on its own. The last part of this section lists what each s
 - No counter or sysctl is added; the effect shows as `send_refused` and the device's `tx_dropped` staying near 0.
 - A packet a device holds when its link goes down would keep its bytes counted, and its connection throttled even on another interface, until that device gave it back. So the drivers that report completions give such packets back at link down: `intel-gbe` and `rtl8168` restart the controller when frames are left on the ring, and `usb-rtl815x` drops the frames waiting for a transfer (section 1.2).
 
-**GRO (software, TCP over IPv4; built); no LRO.**
+**GRO (software, TCP over IPv4; built); no LRO.** Off by default; the boot token `ipv4.gro=on` turns it on (`kernel-boot-parameters.md`, section 12), and without it IPv4 input merges nothing and every segment goes to TCP alone.
 - Where. The network worker takes frames one at a time from one input queue shared by all devices. When IPv4 input (`ipv4.c`, `ipv4_gro`) has found a TCP segment valid and for this host, it looks at the frames queued behind it and takes the ones that follow it (`net_input_take_following` in `core.c`, `ethernet_input_take_following` in `ethernet.c`). It merges only frames already in the queue, so it adds no latency. Each frame taken still goes to the packet sockets on its own, as `ethernet_input` would give it, before IP looks at it.
 - What may head a merge: a segment that is not shared and did not come round the loopback, without IPv4 options or frame padding, carrying payload, whose flags are ACK with at most ECE and CWR, whose options are none or NOP, NOP and timestamps, and whose checksum holds.
 - What may follow it. The next queued frame merges when all of these hold:

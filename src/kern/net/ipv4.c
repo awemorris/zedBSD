@@ -15,8 +15,8 @@
  * Input validates the header, keeps only packets for a local or broadcast
  * address, and dispatches by protocol.
  *
- * Before a TCP segment goes to TCP, input merges onto it the segments of
- * the same flow that follow it in the network worker's input queue (GRO):
+ * With the boot token ipv4.gro=on, before a TCP segment goes to TCP, input
+ * merges onto it the segments of the same flow that follow it in the network worker's input queue (GRO):
  * only frames that have already arrived, so nothing waits.  The merged
  * ones hang from the head's gro_next with their payload exposed, the
  * head's IP length counts them all, and TCP takes them as one or apart.
@@ -24,11 +24,14 @@
  * its sequence number, length and a final PSH (ipv4_gro_follows).
  */
 
+#include "kern/boot.h"
+#include "kern/klog.h"
 #include "kern/net/ethernet.h"
 #include "kern/net/inet-socket.h"
 #include "kern/net/net-device.h"
 #include "kern/net/packet-buf.h"
 #include "kern/net/route.h"
+#include "kern/platform.h"
 #include "internal.h"
 #include "wire.h"
 #include <kern/kcrt.h>
@@ -58,6 +61,12 @@
 #define IPV4_GRO_TCP_HEADER_MIN 20U
 #define IPV4_GRO_TCP_HEADER_TIMESTAMPS 32U
 
+/*
+ * The boot token that turns GRO on; without it input merges nothing and
+ * every segment goes to TCP alone.
+ */
+#define IPV4_GRO_TOKEN "ipv4.gro=on"
+
 struct ipv4_protocol_entry {
 	uint8_t protocol;
 	ipv4_input_fn input;
@@ -79,6 +88,15 @@ struct ipv4_gro_flow {
 static struct ipv4_protocol_entry protocols[IPV4_PROTOCOL_MAX];
 static unsigned protocol_count;
 static uint16_t next_identification;
+
+/*
+ * Whether input merges TCP segments (GRO): 1 when the boot command line has
+ * the token IPV4_GRO_TOKEN, 0 otherwise.
+ *
+ * ipv4_init writes it once, before the network worker thread exists, and
+ * input only reads it, so it needs no lock.
+ */
+static int ipv4_gro_on;
 
 static int ipv4_output_common(struct net_device *device, uint32_t destination, uint8_t protocol, uint32_t source, int source_given, int wait_for_neighbor, struct packet_buf *packet);
 static int ipv4_input(struct packet_buf *packet);
@@ -380,11 +398,20 @@ ipv4_init(
 	void)
 {
 	int error;
+	const char *line;
 
 	/* Starts with an empty protocol table. */
 	kern_memset(protocols, 0, sizeof(protocols));
 	protocol_count = 0;
 	next_identification = 0;
+
+	/* GRO only with its boot token. */
+	ipv4_gro_on = 0;
+	line = kern_boot_handoff("boot.command-line");
+	if (line != NULL)
+		ipv4_gro_on = kern_boot_parameters_token_present(line, IPV4_GRO_TOKEN) != 0;
+	if (ipv4_gro_on != 0)
+		kern_logf("ipv4: generic receive offload on\n");
 
 	/* Receives IPv4 frames from Ethernet. */
 
@@ -621,13 +648,15 @@ ipv4_input(
 	}
 
 	/*
-	 * Merges onto a TCP segment the ones of its flow that follow it in the
-	 * input queue.  The IP length the protocol sees counts them; the head
-	 * itself keeps its own datagram's length.
+	 * With the boot token, merges onto a TCP segment the ones of its flow
+	 * that follow it in the input queue.  The IP length the protocol sees
+	 * counts them; the head itself keeps its own datagram's length.
 	 */
 	merged_total = total;
-	if (header->protocol == IPPROTO_TCP)
-		merged_total = ipv4_gro(packet, total);
+	if (ipv4_gro_on != 0) {
+		if (header->protocol == IPPROTO_TCP)
+			merged_total = ipv4_gro(packet, total);
+	}
 	packet->l3_length = (uint16_t)merged_total;
 
 	/* Trims the frame padding off the head's own datagram and strips the header. */
