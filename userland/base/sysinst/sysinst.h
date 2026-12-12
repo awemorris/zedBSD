@@ -112,4 +112,9 @@ int su_switch_write_journal(int root_fd, const char *rel_path, const struct su_o
 int su_switch_run(int root_fd, const struct su_op *ops, size_t count);
 int su_switch_resume(int root_fd, const char *journal_rel);
 
+/* pkgcmd.c: the package commands (install, uninstall, list, search, update, info, which, verify). */
+extern const char pkgcmd_usage_text[];
+int pkgcmd_is_command(const char *name);
+int pkgcmd_run(const char *root, const char *settings, int argc, char **argv);
+
 #endif

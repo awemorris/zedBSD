@@ -64,7 +64,7 @@
 #define SESSION_SWAPON		"/sbin/swapon"
 #define SESSION_SWAPOFF		"/sbin/swapoff"
 #define SESSION_EFIBOOT		"/sbin/efiboot"
-#define SESSION_PKG		"/usr/sbin/pkg"
+#define SESSION_PKG		"/sbin/sysinst"
 
 /* Where the new root and the ESP are mounted while they are written. */
 #define SESSION_TARGET		PAYLOAD_DIRECTORY "/target"
