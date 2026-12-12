@@ -24,14 +24,137 @@
 static void
 test_frame_assign_order(void)
 {
-	CHECK_TODO();
+	struct zc_arena arena;
+	struct cg_func func;
+	unsigned max_align;
+	uint64_t end;
+	uint32_t first;
+	uint32_t second;
+	uint32_t third;
+	uint32_t fourth;
+	uint32_t fifth;
+	uint32_t sixth;
+
+	/* Slots of alignment 1, 8, 4 and 16: the largest alignment goes first, so 16 at 0, 8 at 16, 4 at 24, 1 at 28 and the end is 31. */
+	zc_arena_init(&arena, 0);
+	cg_func_init(&func, &arena, "f");
+	first = cg_slot_new(&func, 3, 1);
+	second = cg_slot_new(&func, 8, 8);
+	third = cg_slot_new(&func, 4, 4);
+	fourth = cg_slot_new(&func, 16, 16);
+	max_align = 0;
+	end = cg_frame_assign(&func, 0, &max_align);
+	CHECK_I64(cg_slot_at(&func, fourth)->offset, 0);
+	CHECK_I64(cg_slot_at(&func, second)->offset, 16);
+	CHECK_I64(cg_slot_at(&func, third)->offset, 24);
+	CHECK_I64(cg_slot_at(&func, first)->offset, 28);
+	CHECK_U64(end, 31);
+	CHECK_U64(max_align, 16);
+
+	/* A start that is not aligned is rounded up for each slot: from 4 the 16-byte slot goes to 16 and the others follow it. */
+	end = cg_frame_assign(&func, 4, &max_align);
+	CHECK_I64(cg_slot_at(&func, fourth)->offset, 16);
+	CHECK_I64(cg_slot_at(&func, second)->offset, 32);
+	CHECK_I64(cg_slot_at(&func, third)->offset, 40);
+	CHECK_I64(cg_slot_at(&func, first)->offset, 44);
+	CHECK_U64(end, 47);
+	cg_func_free(&func);
+
+	/* Slots of one alignment go in slot number order, and a slot of size zero is left where it is. */
+	cg_func_init(&func, &arena, "g");
+	first = cg_slot_new(&func, 8, 8);
+	second = cg_slot_new(&func, 0, 8);
+	third = cg_slot_new(&func, 8, 8);
+	fourth = cg_slot_new(&func, 4, 4);
+	fifth = cg_slot_new(&func, 8, 8);
+	sixth = cg_slot_new(&func, 4, 4);
+	cg_slot_at(&func, second)->offset = 77;
+	end = cg_frame_assign(&func, 0, NULL);
+	CHECK_I64(cg_slot_at(&func, first)->offset, 0);
+	CHECK_I64(cg_slot_at(&func, third)->offset, 8);
+	CHECK_I64(cg_slot_at(&func, fifth)->offset, 16);
+	CHECK_I64(cg_slot_at(&func, fourth)->offset, 24);
+	CHECK_I64(cg_slot_at(&func, sixth)->offset, 28);
+	CHECK_I64(cg_slot_at(&func, second)->offset, 77);
+	CHECK_U64(end, 32);
+	cg_func_free(&func);
+
+	/* A function without slots has an empty frame of alignment 1. */
+	cg_func_init(&func, &arena, "h");
+	max_align = 0;
+	end = cg_frame_assign(&func, 12, &max_align);
+	CHECK_U64(end, 12);
+	CHECK_U64(max_align, 1);
+	cg_func_free(&func);
+	zc_arena_free(&arena);
 }
 
 /* Checks frame resolve. */
 static void
 test_frame_resolve(void)
 {
-	CHECK_TODO();
+	struct zc_arena arena;
+	struct cg_func func;
+	struct cg_block *block;
+	struct cg_inst *load;
+	struct cg_inst *plain;
+	struct cg_inst *store;
+	uint32_t first;
+	uint32_t second;
+
+	/* Two slots with offsets set by the frame layout. */
+	zc_arena_init(&arena, 0);
+	cg_func_init(&func, &arena, "f");
+	first = cg_slot_new(&func, 8, 8);
+	second = cg_slot_new(&func, 16, 8);
+	cg_slot_at(&func, first)->offset = 16;
+	cg_slot_at(&func, second)->offset = 32;
+
+	/* A load of the first slot, a load through a register and a store to the second slot. */
+	block = cg_block_new(&func);
+	load = cg_append(block, FAKE_LD, 2, NULL);
+	load->op[0] = cg_opd_reg(1, 8);
+	load->op[1] = cg_opd_slot(first, 4, 8);
+	plain = cg_append(block, FAKE_LD, 2, NULL);
+	plain->op[0] = cg_opd_reg(2, 8);
+	plain->op[1] = cg_opd_mem(3, CG_REG_NONE, 1, 12, 8);
+	store = cg_append(block, FAKE_ST, 2, NULL);
+	store->op[0] = cg_opd_slot(second, -8, 8);
+	store->op[1] = cg_opd_reg(1, 8);
+
+	/* Resolving against register 7 with a bias of 8 adds the slot's offset, the bias and the displacement. */
+	cg_frame_resolve_slots(&func, 7, 8);
+	load = cg_inst_at(block, 0);
+	plain = cg_inst_at(block, 1);
+	store = cg_inst_at(block, 2);
+	CHECK_U64(load->op[1].u.mem.base, 7);
+	CHECK_I64(load->op[1].u.mem.disp, 28);
+	CHECK_I64(load->op[1].u.mem.slot, -1);
+	CHECK_U64(store->op[0].u.mem.base, 7);
+	CHECK_I64(store->op[0].u.mem.disp, 32);
+	CHECK_I64(store->op[0].u.mem.slot, -1);
+
+	/* A memory operand that names no slot is left alone. */
+	CHECK_U64(plain->op[1].u.mem.base, 3);
+	CHECK_I64(plain->op[1].u.mem.disp, 12);
+	CHECK_I64(plain->op[1].u.mem.slot, -1);
+	CHECK_U64(load->op[0].u.reg, 1);
+	CHECK_U64(store->op[1].u.reg, 1);
+
+	/* A second pass changes nothing, since no slot operand is left. */
+	cg_frame_resolve_slots(&func, 7, 8);
+	CHECK_I64(cg_inst_at(block, 0)->op[1].u.mem.disp, 28);
+	cg_func_free(&func);
+	zc_arena_free(&arena);
+
+	/* Rounding up to a power of two. */
+	CHECK_U64(cg_align_up(0, 8), 0);
+	CHECK_U64(cg_align_up(1, 8), 8);
+	CHECK_U64(cg_align_up(8, 8), 8);
+	CHECK_U64(cg_align_up(9, 16), 16);
+	CHECK_U64(cg_align_up(17, 16), 32);
+	CHECK_U64(cg_align_up(5, 1), 5);
+	CHECK_U64(cg_align_up(4095, 4096), 4096);
 }
 
 /*
