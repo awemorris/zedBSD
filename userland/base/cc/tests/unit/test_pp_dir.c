@@ -7,127 +7,1678 @@
 
 /*
  * Unit tests of the directives, include search and predefined macros.
+ *
+ * Every expectation is worked out by hand from the rules of C90 (the
+ * draft's 3.8): the conditional groups and what a skipped group may
+ * contain, #include and its three forms, #line, #error, #pragma, and the
+ * meaning of the predefined macros of each target's psABI.  The tests run
+ * a text through pp_open_memory and pp_next, as a file whose neighbours
+ * are real files: the include tests write their headers under a directory
+ * of the temporary directory whose name is fixed and whose files have
+ * fixed contents, so that two runs at once write the same bytes.
+ *
+ * A result is compared as its tokens' spellings joined by one space.
  */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
 #include "lib/zc.h"
+#include "lib/zc_num.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
+
+/*
+ * The most tokens one run records, the longest text of their spellings,
+ * and the longest path and message a test keeps.
+ */
+#define RUN_TOKENS_MAX	128
+#define RUN_TEXT_MAX	4096
+#define PATH_MAX_TEST	512
+#define MESSAGE_MAX	4096
+
+/*
+ * The most tokens one run reads before it is judged not to end.
+ */
+#define RUN_GUARD	20000
+
+/*
+ * One token as a test sees it, copied out of the run so that it outlives
+ * the state.
+ */
+struct run_token {
+	enum pp_token_kind kind;
+	unsigned flags;
+	unsigned depth;
+	unsigned long line;
+	unsigned long column;
+	char file[128];
+	char spelling[160];
+};
+
+/*
+ * What running one text produced: its tokens, their spellings joined by
+ * one space, the diagnostics, how many errors and warnings there were, and
+ * how the run ended.
+ */
+struct run_result {
+	struct run_token tokens[RUN_TOKENS_MAX];
+	unsigned count;
+	char text[RUN_TEXT_MAX];
+	char messages[MESSAGE_MAX];
+	unsigned long errors;
+	unsigned long warnings;
+	int stopped;
+	int finished;
+	int saw_failure;
+};
+
+/*
+ * What one run is told: the text and its name, the target, the options of
+ * the command line, and the switches of the preprocessor.
+ */
+struct run_config {
+	const char *name;
+	const char *source;
+	const struct zc_target *target;
+	const char *const *options;
+	unsigned option_count;
+	const char *const *include_dirs;
+	unsigned include_count;
+	const char *const *system_dirs;
+	unsigned system_count;
+	const char *standard_dir;
+	int no_standard_includes;
+	int assembler;
+	int preprocessed;
+	int pedantic;
+	int pedantic_errors;
+	int keep_pragmas;
+	int has_source_epoch;
+	long source_epoch;
+};
+
+/*
+ * One preprocessor state with its options and diagnostic sink, so that a
+ * test can open it, use it, and release everything.
+ */
+struct harness {
+	struct pp_options options;
+	struct zc_diag diag;
+	FILE *stream;
+	struct pp_state *pp;
+};
+
+/*
+ * The directory the include tests write their headers under, as a path
+ * (the system's temporary directory and a fixed name), set up once by main.
+ */
+static char tree_root[PATH_MAX_TEST];
+
+static void run_config_init(struct run_config *config, const char *source);
+static void harness_open(struct harness *harness, const struct run_config *config);
+static void harness_close(struct harness *harness);
+static void run_read(struct harness *harness, struct run_result *result);
+static void run_text(const struct run_config *config, struct run_result *result);
+static void run_default(const char *source, struct run_result *result);
+static void expect_text(const struct run_result *result, const char *expected, unsigned long errors, unsigned long warnings);
+static void expect_default(const char *source, const char *expected, unsigned long errors, unsigned long warnings);
+static void tree_path(char *out, size_t size, const char *relative);
+static void tree_make_dir(const char *relative);
+static void tree_write(const char *relative, const char *contents);
+static void tree_setup(void);
+static void check_open_by_path(const char *path);
+static void check_open_fails(const char *path);
+static void check_stopped_run(const struct run_config *config);
+static void power_of_two(struct zc_fp *value, int32_t exponent);
+static void check_ldbl_macro(const struct zc_target *target, const char *name, const struct zc_fp *expected);
+
+/*
+ * Fills config with the defaults of everything but the text.
+ */
+static void
+run_config_init(
+	struct run_config *config,
+	const char *source)
+{
+	/* Zero is the default of every switch; the file is named t.c. */
+	memset(config, 0, sizeof(*config));
+	config->name = "t.c";
+	config->source = source;
+}
+
+/*
+ * Opens a state over config's text with its options applied.
+ */
+static void
+harness_open(
+	struct harness *harness,
+	const struct run_config *config)
+{
+	struct pp_define *define;
+	const char **slot;
+	char *text;
+	size_t length;
+	unsigned index;
+
+	/* Starts from the target's options, then sets the switches. */
+	pp_options_init(&harness->options, config->target);
+	harness->options.standard_dir = config->standard_dir;
+	harness->options.no_standard_includes = config->no_standard_includes;
+	harness->options.assembler = config->assembler;
+	harness->options.preprocessed = config->preprocessed;
+	harness->options.pedantic = config->pedantic;
+	harness->options.pedantic_errors = config->pedantic_errors;
+	harness->options.has_source_epoch = config->has_source_epoch;
+	harness->options.source_epoch = config->source_epoch;
+
+	/* Adds the directories, in order. */
+	for (index = 0; index < config->include_count; index++) {
+		slot = zc_vec_push(&harness->options.include_dirs);
+		*slot = config->include_dirs[index];
+	}
+
+	for (index = 0; index < config->system_count; index++) {
+		slot = zc_vec_push(&harness->options.system_dirs);
+		*slot = config->system_dirs[index];
+	}
+
+	/* Turns each "-D" or "-U" text into the option that pp_open_memory applies. */
+	for (index = 0; index < config->option_count; index++) {
+		define = zc_vec_push(&harness->options.defines);
+		define->undefine = 0;
+		if (config->options[index][1] == 'U')
+			define->undefine = 1;
+		define->text = config->options[index] + 2;
+	}
+
+	/* Sends the diagnostics to a scratch stream, which is read back afterwards. */
+	harness->stream = tmpfile();
+	CHECK(harness->stream != NULL);
+	zc_diag_init(&harness->diag, "test", harness->stream);
+
+	/* Opens the text, ended by a new-line, as a file. */
+	length = strlen(config->source);
+	text = zc_xmalloc(length + 2);
+	memcpy(text, config->source, length);
+	if (length == 0 || text[length - 1] != '\n') {
+		text[length] = '\n';
+		length++;
+	}
+
+	text[length] = '\0';
+	harness->pp = pp_open_memory(&harness->options, config->name, text, length, &harness->diag);
+	free(text);
+	CHECK(harness->pp != NULL);
+	if (harness->pp != NULL)
+		harness->pp->keep_pragmas = config->keep_pragmas;
+}
+
+/*
+ * Releases the state, the options and the scratch stream.
+ */
+static void
+harness_close(
+	struct harness *harness)
+{
+	/* Frees the state, then what it was made from. */
+	if (harness->pp != NULL)
+		pp_close(harness->pp);
+	pp_options_free(&harness->options);
+	if (harness->stream != NULL)
+		fclose(harness->stream);
+}
+
+/*
+ * Reads the run to its end and records the tokens and the diagnostics.
+ */
+static void
+run_read(
+	struct harness *harness,
+	struct run_result *result)
+{
+	struct pp_token token;
+	struct run_token *saved;
+	size_t used;
+	size_t length;
+	size_t read_count;
+	unsigned guard;
+	int status;
+
+	memset(result, 0, sizeof(*result));
+	if (harness->pp == NULL)
+		return;
+
+	/* Reads tokens until the end, with a bound against a run that does not end. */
+	used = 0;
+	guard = 0;
+	for (;;) {
+		status = pp_next(harness->pp, &token);
+		if (status < 0) {
+			result->saw_failure = 1;
+			break;
+		}
+
+		if (status == 0) {
+			result->finished = 1;
+			break;
+		}
+
+		guard++;
+		if (guard > RUN_GUARD)
+			break;
+
+		/* A returned token is a real one. */
+		CHECK(token.kind != PP_TOKEN_END);
+		CHECK(token.spelling != NULL);
+		CHECK_U64(token.length, strlen(token.spelling));
+
+		/* Copies the token out, since its spelling dies with the state. */
+		if (result->count < RUN_TOKENS_MAX) {
+			saved = &result->tokens[result->count];
+			saved->kind = token.kind;
+			saved->flags = token.flags;
+			saved->depth = token.depth;
+			saved->line = token.loc.line;
+			saved->column = token.loc.column;
+			saved->file[0] = '\0';
+			if (token.loc.file != NULL && strlen(token.loc.file) < sizeof(saved->file))
+				strcpy(saved->file, token.loc.file);
+			saved->spelling[0] = '\0';
+			if (token.length < sizeof(saved->spelling)) {
+				memcpy(saved->spelling, token.spelling, token.length);
+				saved->spelling[token.length] = '\0';
+			}
+		}
+
+		result->count++;
+
+		/* Joins the spelling to the text with one space between tokens. */
+		length = token.length;
+		if (used + length + 2 < sizeof(result->text)) {
+			if (used > 0) {
+				result->text[used] = ' ';
+				used++;
+			}
+
+			memcpy(result->text + used, token.spelling, length);
+			used += length;
+			result->text[used] = '\0';
+		}
+	}
+
+	/* Records the end of the run. */
+	result->errors = harness->diag.error_count;
+	result->warnings = harness->diag.warning_count;
+	result->stopped = harness->pp->stopped;
+	fflush(harness->stream);
+	rewind(harness->stream);
+	read_count = fread(result->messages, 1, sizeof(result->messages) - 1, harness->stream);
+	result->messages[read_count] = '\0';
+}
+
+/*
+ * Runs a configuration's text to its end and releases the state.
+ */
+static void
+run_text(
+	const struct run_config *config,
+	struct run_result *result)
+{
+	struct harness harness;
+
+	/* Opens, reads everything, closes. */
+	harness_open(&harness, config);
+	run_read(&harness, result);
+	harness_close(&harness);
+}
+
+/*
+ * Runs a text with no option at all.
+ */
+static void
+run_default(
+	const char *source,
+	struct run_result *result)
+{
+	struct run_config config;
+
+	/* Fills the configuration and runs. */
+	run_config_init(&config, source);
+	run_text(&config, result);
+}
+
+/*
+ * Checks the text of a run and its counts of errors and warnings; the messages are shown when it does not match.
+ */
+static void
+expect_text(
+	const struct run_result *result,
+	const char *expected,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	/* A mismatch prints what the run said, to tell which expectation it was. */
+	if (strcmp(result->text, expected) != 0 || result->errors != errors || result->warnings != warnings)
+		printf("messages:\n%s", result->messages);
+
+	/* The run must have come to its end, and said what the rules of C90 give. */
+	CHECK_I64(result->finished, 1);
+	CHECK_STR(result->text, expected);
+	CHECK_U64(result->errors, errors);
+	CHECK_U64(result->warnings, warnings);
+}
+
+/*
+ * Runs a text with no option and checks its result.
+ */
+static void
+expect_default(
+	const char *source,
+	const char *expected,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	struct run_result result;
+
+	/* Runs and compares. */
+	run_default(source, &result);
+	expect_text(&result, expected, errors, warnings);
+}
+
+/*
+ * Makes the path of a file or directory of the include tests' tree.
+ */
+static void
+tree_path(
+	char *out,
+	size_t size,
+	const char *relative)
+{
+	size_t root_length;
+	size_t relative_length;
+
+	/* The path is the root, a slash and the relative name; the sizes are fixed by the tests. */
+	root_length = strlen(tree_root);
+	relative_length = strlen(relative);
+	CHECK(root_length + relative_length + 2 < size);
+	memcpy(out, tree_root, root_length);
+	out[root_length] = '/';
+	memcpy(out + root_length + 1, relative, relative_length + 1);
+}
+
+/*
+ * Makes a directory of the tree (one level), which may already exist.
+ */
+static void
+tree_make_dir(
+	const char *relative)
+{
+	char path[PATH_MAX_TEST];
+	int status;
+
+	/* An existing directory is fine: the tree has the same contents in every run. */
+	tree_path(path, sizeof(path), relative);
+	status = mkdir(path, 0777);
+	if (status != 0)
+		CHECK(errno == EEXIST);
+}
+
+/*
+ * Writes a file of the tree with the given contents.
+ */
+static void
+tree_write(
+	const char *relative,
+	const char *contents)
+{
+	char path[PATH_MAX_TEST];
+	int error;
+
+	/* The write is atomic, so two runs writing the same bytes do not disturb each other. */
+	tree_path(path, sizeof(path), relative);
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+}
+
+/*
+ * Makes the tree of headers the include tests use, under the temporary directory.
+ *
+ *   a.h              HERE            (next to main.c)
+ *   work/            has no a.h
+ *   inc1/a.h         INC1            inc1/incmac.h  inctok
+ *   inc2/a.h         INC2
+ *   sys/a.h          SYS             sys/sysmac.h   a macro and a token of a system header
+ *   std/a.h          STD
+ *   sub/b.h          includes "c.h"  sub/c.h        C
+ *   once.h, guard.h and others: see the lines below.
+ */
+static void
+tree_setup(void)
+{
+	const char *temporary;
+	size_t length;
+	int status;
+
+	/* The root is a fixed name in the temporary directory. */
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+	length = strlen(temporary);
+	CHECK(length + 40 < sizeof(tree_root));
+	strcpy(tree_root, temporary);
+	strcpy(tree_root + length, "/zcc-test-pp-dir");
+	status = mkdir(tree_root, 0777);
+	if (status != 0)
+		CHECK(errno == EEXIST);
+
+	/* The directories. */
+	tree_make_dir("work");
+	tree_make_dir("inc1");
+	tree_make_dir("inc2");
+	tree_make_dir("sys");
+	tree_make_dir("std");
+	tree_make_dir("sub");
+
+	/* The files that tell the search order apart. */
+	tree_write("a.h", "HERE\n");
+	tree_write("inc1/a.h", "INC1\n");
+	tree_write("inc2/a.h", "INC2\n");
+	tree_write("sys/a.h", "SYS\n");
+	tree_write("std/a.h", "STD\n");
+	tree_write("sub/b.h", "#include \"c.h\"\nB\n");
+	tree_write("sub/c.h", "C\n");
+
+	/* The files that read once. */
+	tree_write("once.h", "#pragma once\nONCE\n");
+	tree_write("guard.h", "#ifndef GUARD_H\n#define GUARD_H\nGUARD\n#endif\n");
+	tree_write("guard2.h", "junk\n#ifndef G2\n#define G2\nG2TEXT\n#endif\n");
+	tree_write("guard3.h", "#ifndef G3\n#define G3\nA3\n#else\nB3\n#endif\n");
+	tree_write("guard4.h", "#ifndef G4\n#define G4\nX4\n#endif\ntail\n");
+	tree_write("guard5.h", "/* a comment */\n\n#ifndef G5\n#define G5\nG5TEXT\n#endif\n/* the end */\n");
+
+	/* The files of the error and flag tests. */
+	tree_write("self.h", "x\n#include \"self.h\"\n");
+	tree_write("open_if.h", "#if 1\nOPEN\n");
+	tree_write("inc1/incmac.h", "inctok\n");
+	tree_write("sys/sysmac.h", "#define SYSM sysvalue\nsystok\n");
+	tree_write("macro.h", "#define FROM_HEADER 7\n");
+	tree_write("main_file.c", "#define MAINDEF 5\nMAINDEF here\n");
+}
+
+/*
+ * Opens a file of the tree by its path and checks its first token.
+ *
+ * The file's text is "#define MAINDEF 5" and a line that uses it, so the
+ * first token is the 5 the directive gave.
+ */
+static void
+check_open_by_path(
+	const char *path)
+{
+	struct pp_options options;
+	struct zc_diag diag;
+	struct pp_state *pp;
+	struct pp_token token;
+	FILE *stream;
+	int status;
+
+	/* Opens the file as the main file of a run with no target and no standard directory. */
+	pp_options_init(&options, NULL);
+	options.standard_dir = NULL;
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+	pp = pp_open(&options, path, &diag);
+	CHECK(pp != NULL);
+
+	/* Reads the first token. */
+	status = 0;
+	if (pp != NULL)
+		status = pp_next(pp, &token);
+	CHECK_I64(status, 1);
+	if (status == 1)
+		CHECK_STR(token.spelling, "5");
+
+	/* Releases everything. */
+	if (pp != NULL)
+		pp_close(pp);
+	pp_options_free(&options);
+	fclose(stream);
+}
+
+/*
+ * Checks that a main file that cannot be read is an error and gives no state.
+ */
+static void
+check_open_fails(
+	const char *path)
+{
+	struct pp_options options;
+	struct zc_diag diag;
+	struct pp_state *pp;
+	FILE *stream;
+
+	/* Tries to open it. */
+	pp_options_init(&options, NULL);
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+	pp = pp_open(&options, path, &diag);
+	CHECK(pp == NULL);
+	CHECK_U64(diag.error_count, 1);
+
+	/* Releases everything. */
+	if (pp != NULL)
+		pp_close(pp);
+	pp_options_free(&options);
+	fclose(stream);
+}
+
+/*
+ * Checks that a run that includes a file nested past the limit answers -1 once and the end after.
+ */
+static void
+check_stopped_run(
+	const struct run_config *config)
+{
+	struct harness harness;
+	struct pp_token token;
+	int status;
+	int again;
+
+	/* Reads past the tokens before the failure, then once more. */
+	harness_open(&harness, config);
+	status = pp_next(harness.pp, &token);
+	while (status == 1)
+		status = pp_next(harness.pp, &token);
+	again = pp_next(harness.pp, &token);
+	CHECK_I64(status, -1);
+	CHECK_I64(again, 0);
+	CHECK_I64(token.kind, PP_TOKEN_END);
+	harness_close(&harness);
+}
 
 /* Checks define undef directives. */
 static void
 test_define_undef_directives(void)
 {
-	CHECK_TODO();
+	/* #define and #undef lines act on the lines that follow them. */
+	expect_default("#define A 1\n#define F(x) x+1\nA F(2)\n#undef A\nA\n#define A 2\nA\n", "1 2 + 1 A 2", 0, 0);
+
+	/* A macro may be undefined when it is not defined; the line ends the directive. */
+	expect_default("#undef B\nB\n", "B", 0, 0);
+
+	/* Redefinition: the same definition is silent, a different one is a warning. */
+	expect_default("#define A 1\n#define A 1\nA\n", "1", 0, 0);
+	expect_default("#define A 1\n#define A 2\nA\n", "2", 0, 1);
+
+	/* A directive's name may be written with a space after the '#' and with a comment before it. */
+	expect_default("# define A 1\n  #  define B 2\n/* c */ # define C 3\nA B C\n", "1 2 3", 0, 0);
+
+	/* Errors: no name, a name that is not an identifier, defined, and the built-in macros. */
+	expect_default("#define\n", "", 1, 0);
+	expect_default("#define 3 4\n", "", 1, 0);
+	expect_default("#define defined 1\n", "", 1, 0);
+	expect_default("#undef\n", "", 1, 0);
+	expect_default("#undef 3\n", "", 1, 0);
+	expect_default("#undef defined\n", "", 1, 0);
+	expect_default("#undef __FILE__\n__FILE__\n", "\"t.c\"", 1, 0);
+	expect_default("#define __LINE__ 7\n__LINE__\n", "2", 1, 0);
+
+	/* Text after the name of #undef is a warning. */
+	expect_default("#define A 1\n#undef A extra\nA\n", "A", 0, 1);
+
+	/* A directive that is not at the start of a line is not a directive. */
+	expect_default("x #define A 1\nA\n", "x # define A 1 A", 0, 0);
+
+	/* The null directive, a '#' alone, does nothing. */
+	expect_default("#\nx\n# \ny\n", "x y", 0, 0);
+
+	/* A macro defined by a directive is used in the same way as one from the command line, in a function-like call across lines. */
+	expect_default("#define F(a, b) a - b\nF(1,\n2)\n", "1 - 2", 0, 0);
+
+	/* A directive ends at its line, and a backslash-newline continues it. */
+	expect_default("#define LONG 1 \\\n + 2\nLONG\n", "1 + 2", 0, 0);
 }
 
 /* Checks conditionals. */
 static void
 test_conditionals(void)
 {
-	CHECK_TODO();
+	static const char *const options[] = { "-DX=1" };
+	struct run_config config;
+	struct run_result result;
+
+	/* The group of the first true condition is taken, and no later one. */
+	expect_default("#if 0\na\n#elif 1\nb\n#else\nc\n#endif\nd\n", "b d", 0, 0);
+	expect_default("#if 1\na\n#elif 1\nb\n#else\nc\n#endif\n", "a", 0, 0);
+	expect_default("#if 0\na\n#elif 0\nb\n#else\nc\n#endif\n", "c", 0, 0);
+	expect_default("#if 0\na\n#elif 0\nb\n#elif 1\nc\n#elif 1\nd\n#endif\n", "c", 0, 0);
+	expect_default("#if 1\na\n#endif\n#if 0\nb\n#endif\n", "a", 0, 0);
+
+	/* Groups nest; a group inside one that is not taken is not taken whatever its test. */
+	expect_default("#if 1\n#if 0\nx\n#else\ny\n#endif\n#endif\n", "y", 0, 0);
+	expect_default("#if 0\n#if 1\nx\n#else\ny\n#endif\n#else\nz\n#endif\n", "z", 0, 0);
+	expect_default("#if 0\n#if 1\n#elif 1\n#else\n#endif\n#endif\nafter\n", "after", 0, 0);
+
+	/* A skipped group may hold an invalid directive and a stray quote without a diagnostic (C90 3.8.1). */
+	expect_default("#if 0\n#foo bar\n it's here\n#bad 'x\n\"never closed\n#endif\nok\n", "ok", 0, 0);
+	expect_default("#if 0\n/* # if the comment hides this */\n#endif\nok\n", "ok", 0, 0);
+
+	/* A skipped group's tests are not evaluated: no division by zero, no #include of a missing file. */
+	expect_default("#if 0\n#if 1/0\n#endif\n#include \"nowhere.h\"\n#define A 1\n#endif\nA\n", "A", 0, 0);
+
+	/* A test after a taken group is not evaluated either. */
+	expect_default("#if 1\na\n#elif 1/0\nb\n#endif\n", "a", 0, 0);
+
+	/* A test before the taken group that is false is evaluated, and an error in it counts. */
+	expect_default("#if 0\na\n#elif 1/0\nb\n#else\nc\n#endif\n", "c", 1, 0);
+
+	/* A directive written with a comment before the '#' ends a skipped group too. */
+	expect_default("#if 0\nx\n/* c */ #endif\ny\n", "y", 0, 0);
+	expect_default("#if 0\nx\n/* a\nb */ #else\ny\n#endif\n", "y", 0, 0);
+
+	/* Misplaced directives: an #elif or #else after #else, a stray #endif, #else or #elif. */
+	expect_default("#if 0\n#else\n#elif 1\n#endif\n", "", 1, 0);
+	expect_default("#if 0\n#else\n#else\n#endif\n", "", 1, 0);
+	expect_default("#endif\n", "", 1, 0);
+	expect_default("#else\n", "", 1, 0);
+	expect_default("#elif 1\n", "", 1, 0);
+
+	/* A group left open at the end of the file is an error at the line of its #if. */
+	run_default("a\n#if 1\nb\n#if 0\nc\n", &result);
+	expect_text(&result, "a b", 2, 0);
+	CHECK(strstr(result.messages, "t.c:2:") != NULL);
+	CHECK(strstr(result.messages, "t.c:4:") != NULL);
+
+	/* Text after #else and #endif is a warning, not an error. */
+	expect_default("#if 1\na\n#else junk\nb\n#endif junk\n", "a", 0, 2);
+
+	/* An expression with a macro, and an identifier that is not a macro. */
+	run_config_init(&config, "#if X == 1\na\n#endif\n#if Y\nb\n#endif\n#if defined X && !defined Y\nc\n#endif\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "a c", 0, 0);
+
+	/* A test that is an error is false, and the group goes on to its #else. */
+	expect_default("#if 1.5\na\n#else\nb\n#endif\n", "b", 1, 0);
+	expect_default("#if\na\n#else\nb\n#endif\n", "b", 1, 0);
+
+	/* The line numbers of tokens after a skipped group are those of the file. */
+	run_default("#if 0\nx\ny\n#endif\nz\n", &result);
+	expect_text(&result, "z", 0, 0);
+	CHECK_U64(result.tokens[0].line, 5);
 }
 
 /* Checks ifdef ifndef. */
 static void
 test_ifdef_ifndef(void)
 {
-	CHECK_TODO();
+	static const char *const options[] = { "-DX" };
+	struct run_config config;
+	struct run_result result;
+
+	/* The two tests, with a name that is defined and one that is not. */
+	run_config_init(&config, "#ifdef X\na\n#endif\n#ifndef X\nb\n#endif\n#ifdef Y\nc\n#else\nd\n#endif\n#ifndef Y\ne\n#endif\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "a d e", 0, 0);
+
+	/* A name that was undefined is not defined; one defined by a directive is. */
+	expect_default("#define Y 1\n#ifdef Y\na\n#endif\n#undef Y\n#ifdef Y\nb\n#else\nc\n#endif\n", "a c", 0, 0);
+
+	/* The built-in macros are defined, and defined has no meaning to #ifdef. */
+	expect_default("#ifdef __FILE__\na\n#endif\n#ifdef __LINE__\nb\n#endif\n#ifdef defined\nc\n#endif\n", "a b", 0, 0);
+
+	/* A missing or invalid name is an error; the group is not taken and still needs its #endif. */
+	expect_default("#ifdef\na\n#else\nb\n#endif\nc\n", "b c", 1, 0);
+	expect_default("#ifndef\na\n#else\nb\n#endif\nc\n", "b c", 1, 0);
+	expect_default("#ifdef 3\na\n#else\nb\n#endif\n", "b", 1, 0);
+	expect_default("#ifndef 3\na\n#else\nb\n#endif\n", "b", 1, 0);
+
+	/* Text after the name is a warning, and the test still works. */
+	expect_default("#ifdef Y junk\na\n#else\nb\n#endif\n", "b", 0, 1);
+	expect_default("#ifndef Y junk\na\n#else\nb\n#endif\n", "a", 0, 1);
+
+	/* Nested tests in a group that is not taken, and #elif after #ifdef. */
+	expect_default("#ifdef Y\n#ifdef Z\n#endif\n#elif 1\nok\n#endif\n", "ok", 0, 0);
+	expect_default("#ifndef Y\n#ifndef Z\nin\n#endif\n#endif\n", "in", 0, 0);
 }
 
 /* Checks include search. */
 static void
 test_include_search(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+	const struct zc_vec *dependencies;
+	const struct pp_dependency *dependency;
+	struct harness harness;
+	char inc1[PATH_MAX_TEST];
+	char inc2[PATH_MAX_TEST];
+	char sub[PATH_MAX_TEST];
+	char sys[PATH_MAX_TEST];
+	char std[PATH_MAX_TEST];
+	char main_here[PATH_MAX_TEST];
+	char main_work[PATH_MAX_TEST];
+	char absolute[PATH_MAX_TEST];
+	char text[PATH_MAX_TEST + 16];
+	const char *dirs_12[2];
+	const char *dirs_21[2];
+	const char *one_dir[1];
+
+	tree_path(inc1, sizeof(inc1), "inc1");
+	tree_path(inc2, sizeof(inc2), "inc2");
+	tree_path(sub, sizeof(sub), "sub");
+	tree_path(sys, sizeof(sys), "sys");
+	tree_path(std, sizeof(std), "std");
+	tree_path(main_here, sizeof(main_here), "main.c");
+	tree_path(main_work, sizeof(main_work), "work/main.c");
+	dirs_12[0] = inc1;
+	dirs_12[1] = inc2;
+	dirs_21[0] = inc2;
+	dirs_21[1] = inc1;
+
+	/* A "..." name is tried next to the including file first, then -I in order. */
+	run_config_init(&config, "#include \"a.h\"\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 0);
+	config.include_dirs = dirs_21;
+	run_text(&config, &result);
+	expect_text(&result, "INC2", 0, 0);
+
+	/* The directory of the including file wins over -I. */
+	config.name = main_here;
+	config.include_dirs = dirs_12;
+	run_text(&config, &result);
+	expect_text(&result, "HERE", 0, 0);
+
+	/* A <...> name is not tried next to the including file: -I, -isystem, the standard directory, in that order. */
+	run_config_init(&config, "#include <a.h>\n");
+	config.name = main_here;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	one_dir[0] = sys;
+	config.system_dirs = one_dir;
+	config.system_count = 1;
+	config.standard_dir = std;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 0);
+	config.include_count = 0;
+	run_text(&config, &result);
+	expect_text(&result, "SYS", 0, 0);
+	config.system_count = 0;
+	run_text(&config, &result);
+	expect_text(&result, "STD", 0, 0);
+
+	/* With -nostdinc the standard directory is not searched: the file is not found. */
+	config.no_standard_includes = 1;
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
+	config.no_standard_includes = 0;
+
+	/* The same name through "..." falls back to the same lists after the directory of the file. */
+	run_config_init(&config, "#include \"a.h\"\n");
+	config.name = main_work;
+	config.standard_dir = std;
+	run_text(&config, &result);
+	expect_text(&result, "STD", 0, 0);
+
+	/* A header's own #include "..." is found in its directory, though the main file is elsewhere. */
+	run_config_init(&config, "#include <b.h>\nafter\n");
+	config.name = main_work;
+	one_dir[0] = sub;
+	config.include_dirs = one_dir;
+	config.include_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "C B after", 0, 0);
+
+	/* The tokens of an included file carry its name, its lines and the include depth. */
+	CHECK_U64(result.tokens[0].depth, 2);
+	CHECK_U64(result.tokens[1].depth, 1);
+	CHECK_U64(result.tokens[2].depth, 0);
+	CHECK(strstr(result.tokens[0].file, "sub/c.h") != NULL);
+	CHECK_U64(result.tokens[0].line, 1);
+	CHECK(strstr(result.tokens[1].file, "sub/b.h") != NULL);
+	CHECK_U64(result.tokens[1].line, 2);
+	CHECK_STR(result.tokens[2].file, main_work);
+	CHECK_U64(result.tokens[2].line, 2);
+
+	/* An absolute name is not searched for. */
+	tree_path(absolute, sizeof(absolute), "inc2/a.h");
+	CHECK(strlen(absolute) + 16 < sizeof(text));
+	strcpy(text, "#include \"");
+	strcat(text, absolute);
+	strcat(text, "\"\n");
+	run_config_init(&config, text);
+	config.name = main_work;
+	run_text(&config, &result);
+	expect_text(&result, "INC2", 0, 0);
+
+	/* The headers a run opened are listed once each, in the order they were first opened, system or not. */
+	run_config_init(&config, "#include \"a.h\"\n#include <b.h>\n#include \"a.h\"\n#include <a.h>\n");
+	config.name = main_work;
+	config.include_dirs = dirs_12;
+	config.include_count = 2;
+	one_dir[0] = sys;
+	config.system_dirs = one_dir;
+	config.system_count = 1;
+	harness_open(&harness, &config);
+	run_read(&harness, &result);
+	dependencies = pp_dependencies(harness.pp);
+	CHECK_U64(dependencies->count, 1);
+	if (dependencies->count > 0) {
+		dependency = zc_vec_at(dependencies, 0);
+		CHECK(strstr(dependency->path, "inc1/a.h") != NULL);
+		CHECK_I64(dependency->system, 0);
+	}
+
+	CHECK_STR(pp_presumed_file(harness.pp), main_work);
+	harness_close(&harness);
+	expect_text(&result, "INC1 INC1 INC1", 1, 0);
+
+	/* A header found through -isystem is listed as a system header. */
+	run_config_init(&config, "#include <a.h>\n#include <a.h>\n");
+	config.name = main_work;
+	one_dir[0] = sys;
+	config.system_dirs = one_dir;
+	config.system_count = 1;
+	harness_open(&harness, &config);
+	run_read(&harness, &result);
+	dependencies = pp_dependencies(harness.pp);
+	CHECK_U64(dependencies->count, 1);
+	if (dependencies->count > 0) {
+		dependency = zc_vec_at(dependencies, 0);
+		CHECK_I64(dependency->system, 1);
+	}
+
+	harness_close(&harness);
+	expect_text(&result, "SYS SYS", 0, 0);
+
+	/* A file opened by its path reads like the same text in memory. */
+	tree_path(text, sizeof(text), "main_file.c");
+	check_open_by_path(text);
 }
 
 /* Checks include macro form. */
 static void
 test_include_macro_form(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+	char inc1[PATH_MAX_TEST];
+	char main_work[PATH_MAX_TEST];
+	char main_here[PATH_MAX_TEST];
+	const char *dirs[1];
+
+	tree_path(inc1, sizeof(inc1), "inc1");
+	tree_path(main_work, sizeof(main_work), "work/main.c");
+	tree_path(main_here, sizeof(main_here), "main.c");
+	dirs[0] = inc1;
+
+	/* A macro that expands to a <...> sequence names a header searched for like <a.h>. */
+	run_config_init(&config, "#define H <a.h>\n#include H\n");
+	config.name = main_work;
+	config.include_dirs = dirs;
+	config.include_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 0);
+
+	/* A macro that expands to a string literal names a header searched for like "a.h". */
+	run_config_init(&config, "#define Q \"a.h\"\n#include Q\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "HERE", 0, 0);
+
+	/* The tokens between < and > are joined: a function-like macro builds the name. */
+	run_config_init(&config, "#define P(x) <x.h>\n#include P(a)\n");
+	config.name = main_work;
+	config.include_dirs = dirs;
+	config.include_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 0);
+
+	/* A comment inside the name is not part of it, and the macro's own spaces are kept as one space. */
+	run_config_init(&config, "#define H2 <a.h> /* c */\n#include H2\n");
+	config.name = main_work;
+	config.include_dirs = dirs;
+	config.include_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 0);
+
+	/* Text after the name of the expanded form is a warning; a macro that is not a header name is an error. */
+	run_config_init(&config, "#define H <a.h> junk\n#include H\n");
+	config.name = main_work;
+	config.include_dirs = dirs;
+	config.include_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "INC1", 0, 1);
+	expect_default("#define E 5\n#include E\n", "", 1, 0);
+	expect_default("#define E <a.h\n#include E\n", "", 1, 0);
+	expect_default("#include\n", "", 1, 0);
+	expect_default("#include <>\n", "", 1, 0);
+	expect_default("#include \"\"\n", "", 1, 0);
+	expect_default("#include 'a'\n", "", 1, 0);
 }
 
 /* Checks include errors. */
 static void
 test_include_errors(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+	char main_here[PATH_MAX_TEST];
+	char open_path[PATH_MAX_TEST];
+	char missing[PATH_MAX_TEST];
+
+	tree_path(main_here, sizeof(main_here), "main.c");
+
+	/* A file that cannot be found is an error, and reading goes on after the line. */
+	run_config_init(&config, "before\n#include \"nowhere.h\"\nafter\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "before after", 1, 0);
+	CHECK(strstr(result.messages, "nowhere.h") != NULL);
+	CHECK_I64(result.stopped, 0);
+
+	/* A directory is not a file that can be included. */
+	run_config_init(&config, "#include \"sub\"\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
+
+	/* A file that includes itself stops the run at the nesting limit: pp_next answers -1, then 0. */
+	run_config_init(&config, "#include \"self.h\"\nnever\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	CHECK_I64(result.saw_failure, 1);
+	CHECK_I64(result.stopped, 1);
+	CHECK_U64(result.errors, 1);
+	CHECK_U64(result.count, PP_INCLUDE_DEPTH_MAX);
+	CHECK(strstr(result.messages, "nested") != NULL);
+
+	/* After the failure the run keeps answering the end. */
+	check_stopped_run(&config);
+
+	/* A group left open in an included file is an error at its #if, reported when the file ends. */
+	run_config_init(&config, "#include \"open_if.h\"\nafter\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "OPEN after", 1, 0);
+	CHECK(strstr(result.messages, "open_if.h:1:") != NULL);
+
+	/* A main file that cannot be read, or that is a directory, is an error and no state. */
+	tree_path(missing, sizeof(missing), "no-such-file.c");
+	check_open_fails(missing);
+	tree_path(open_path, sizeof(open_path), "sub");
+	check_open_fails(open_path);
 }
 
 /* Checks pragma once and guard. */
 static void
 test_pragma_once_and_guard(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+	struct harness harness;
+	char main_here[PATH_MAX_TEST];
+	char guard_path[PATH_MAX_TEST];
+	const void *registered;
+
+	tree_path(main_here, sizeof(main_here), "main.c");
+
+	/* A file with #pragma once is read once, however many times it is included. */
+	run_config_init(&config, "#include \"once.h\"\n#include \"once.h\"\nend\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "ONCE end", 0, 0);
+
+	/* Without keeping pragmas, the line leaves no token; with them it is a token of its own. */
+	run_config_init(&config, "#pragma once\n#pragma foo bar\nx\n");
+	config.name = main_here;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "#pragma once #pragma foo bar x", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
+	CHECK_U64(result.tokens[2].flags & PP_TOKEN_PRAGMA, 0);
+
+	/* A file that is one #ifndef group is read once, and is remembered as guarded. */
+	run_config_init(&config, "#include \"guard.h\"\n#include \"guard.h\"\nend\n");
+	config.name = main_here;
+	harness_open(&harness, &config);
+	run_read(&harness, &result);
+	tree_path(guard_path, sizeof(guard_path), "guard.h");
+	registered = zc_hash_get(&harness.pp->guard_macros, guard_path, strlen(guard_path));
+	CHECK(registered != NULL);
+	harness_close(&harness);
+	expect_text(&result, "GUARD end", 0, 0);
+
+	/* After the guard macro is undefined, the file is read again. */
+	run_config_init(&config, "#include \"guard.h\"\n#undef GUARD_H\n#include \"guard.h\"\nend\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "GUARD GUARD end", 0, 0);
+
+	/* A comment and blank lines around the one group do not spoil the guard. */
+	run_config_init(&config, "#include \"guard5.h\"\n#include \"guard5.h\"\nend\n");
+	config.name = main_here;
+	harness_open(&harness, &config);
+	run_read(&harness, &result);
+	tree_path(guard_path, sizeof(guard_path), "guard5.h");
+	registered = zc_hash_get(&harness.pp->guard_macros, guard_path, strlen(guard_path));
+	CHECK(registered != NULL);
+	harness_close(&harness);
+	expect_text(&result, "G5TEXT end", 0, 0);
+
+	/* A file that does not look like a guarded file is read in full each time: the result is what the text says. */
+	run_config_init(&config, "#include \"guard2.h\"\n#include \"guard2.h\"\nend\n");
+	config.name = main_here;
+	harness_open(&harness, &config);
+	run_read(&harness, &result);
+	tree_path(guard_path, sizeof(guard_path), "guard2.h");
+	registered = zc_hash_get(&harness.pp->guard_macros, guard_path, strlen(guard_path));
+	CHECK(registered == NULL);
+	harness_close(&harness);
+	expect_text(&result, "junk G2TEXT junk end", 0, 0);
+
+	/* A guard with an #else, or with text after its #endif, is not a guarded file. */
+	run_config_init(&config, "#include \"guard3.h\"\n#include \"guard3.h\"\nend\n");
+	config.name = main_here;
+	harness_open(&harness, &config);
+	run_read(&harness, &result);
+	tree_path(guard_path, sizeof(guard_path), "guard3.h");
+	registered = zc_hash_get(&harness.pp->guard_macros, guard_path, strlen(guard_path));
+	CHECK(registered == NULL);
+	harness_close(&harness);
+	expect_text(&result, "A3 B3 end", 0, 0);
+
+	run_config_init(&config, "#include \"guard4.h\"\n#include \"guard4.h\"\nend\n");
+	config.name = main_here;
+	harness_open(&harness, &config);
+	run_read(&harness, &result);
+	tree_path(guard_path, sizeof(guard_path), "guard4.h");
+	registered = zc_hash_get(&harness.pp->guard_macros, guard_path, strlen(guard_path));
+	CHECK(registered == NULL);
+	harness_close(&harness);
+	expect_text(&result, "X4 tail tail end", 0, 0);
 }
 
 /* Checks line directive. */
 static void
 test_line_directive(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+
+	/* The line after #line has the number; the name changes with it. */
+	run_default("#line 100 \"x.c\"\nfoo\n__LINE__\n", &result);
+	expect_text(&result, "foo 101", 0, 0);
+	CHECK_STR(result.tokens[0].file, "x.c");
+	CHECK_U64(result.tokens[0].line, 100);
+	CHECK_STR(result.tokens[1].file, "x.c");
+	CHECK_U64(result.tokens[1].line, 101);
+
+	/* Without a file name the name stays, and the number applies. */
+	run_default("a\n#line 7\nb\n", &result);
+	expect_text(&result, "a b", 0, 0);
+	CHECK_STR(result.tokens[1].file, "t.c");
+	CHECK_U64(result.tokens[1].line, 7);
+
+	/* The directive's tokens are macro-expanded (C90 3.8.4). */
+	run_default("#define N 70\n#define F \"m.c\"\n#line N F\nz\n", &result);
+	expect_text(&result, "z", 0, 0);
+	CHECK_STR(result.tokens[0].file, "m.c");
+	CHECK_U64(result.tokens[0].line, 70);
+
+	/* Only the backslash and the quote are escapes in the name. */
+	run_default("#line 3 \"a\\\\b\\\"c.c\"\nz\n", &result);
+	expect_text(&result, "z", 0, 0);
+	CHECK_STR(result.tokens[0].file, "a\\b\"c.c");
+
+	/* The numbers a later line is counted from: a physical line after a #line directive adds one each. */
+	run_default("#line 10\na\n\nb\n", &result);
+	expect_text(&result, "a b", 0, 0);
+	CHECK_U64(result.tokens[0].line, 10);
+	CHECK_U64(result.tokens[1].line, 12);
+
+	/* The number must be positive; a malformed directive changes nothing. */
+	run_default("#line 0\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	CHECK_U64(result.tokens[0].line, 2);
+	run_default("#line\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	run_default("#line abc\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	run_default("#line 5x\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	run_default("#line 5 foo\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	run_default("#line -5\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	run_default("#line 99999999999\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+
+	/* A number past C90's 32767 is fine, and is warned about under -pedantic. */
+	run_default("#line 40000\nx\n", &result);
+	expect_text(&result, "x", 0, 0);
+	CHECK_U64(result.tokens[0].line, 40000);
+	run_config_init(&config, "#line 40000\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
+
+	/* Text after the name is a warning. */
+	run_default("#line 5 \"a.c\" extra\nx\n", &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK_U64(result.tokens[0].line, 5);
+
+	/* __FILE__ follows the name. */
+	run_default("#line 1 \"renamed.c\"\n__FILE__\n", &result);
+	expect_text(&result, "\"renamed.c\"", 0, 0);
+
+	/* An error message names the line as #line set it. */
+	run_default("#line 50 \"e.c\"\n#error here\n", &result);
+	expect_text(&result, "", 1, 0);
+	CHECK(strstr(result.messages, "e.c:50:") != NULL);
 }
 
 /* Checks error directive. */
 static void
 test_error_directive(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* #error is an error with the text of the line, single spaces between its tokens; reading goes on. */
+	run_default("#error a  b\nnext\n", &result);
+	expect_text(&result, "next", 1, 0);
+	CHECK(strstr(result.messages, "#error a b") != NULL);
+
+	/* An #error with nothing after it still counts. */
+	run_default("#error\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+
+	/* An #error in a group that is not taken is not carried out. */
+	run_default("#if 0\n#error never\n#endif\nx\n", &result);
+	expect_text(&result, "x", 0, 0);
+
+	/* Quotes in the message are not diagnosed beyond the lexer's own rule: a closed string is text. */
+	run_default("#error \"quoted\" text\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	CHECK(strstr(result.messages, "\"quoted\" text") != NULL);
+
+	/* The message is not macro-expanded. */
+	run_default("#define M 1\n#error M\n", &result);
+	expect_text(&result, "", 1, 0);
+	CHECK(strstr(result.messages, "#error M") != NULL);
 }
 
 /* Checks unknown directive. */
 static void
 test_unknown_directive(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+
+	/* In a C source an unknown directive is an error, and the line is dropped. */
+	run_default("#foo bar\nx\n", &result);
+	expect_text(&result, "x", 1, 0);
+	run_default("# 5 \"x\"\ny\n", &result);
+	expect_text(&result, "y", 1, 0);
+	run_default("#!shebang\ny\n", &result);
+	expect_text(&result, "y", 1, 0);
+
+	/* In assembler input the line is dropped without a diagnostic: it is an assembler comment. */
+	run_config_init(&config, "#foo bar\nx\n# it's a comment\n#! text\ny\n# 12 \"file.S\"\nz\n");
+	config.assembler = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x y z", 0, 0);
+
+	/* A real directive in assembler input is carried out, and __ASSEMBLER__ is defined. */
+	run_config_init(&config, "#define A 3\n#ifdef __ASSEMBLER__\nA\n#endif\n");
+	config.assembler = 1;
+	run_text(&config, &result);
+	expect_text(&result, "3", 0, 0);
+
+	/* A '#' in the middle of an assembler line is just a token. */
+	run_config_init(&config, "ldr x0, [sp, #8]\n");
+	config.assembler = 1;
+	run_text(&config, &result);
+	expect_text(&result, "ldr x0 , [ sp , # 8 ]", 0, 0);
+
+	/* Without assembler input __ASSEMBLER__ is not defined. */
+	expect_default("#ifdef __ASSEMBLER__\nasm\n#else\nc\n#endif\n", "c", 0, 0);
 }
 
 /* Checks preprocessed mode. */
 static void
 test_preprocessed_mode(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+
+	/* A line marker sets the file and the number of the next line, and its flags are ignored. */
+	run_config_init(&config, "# 5 \"h.h\" 1\nx\ny\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x y", 0, 0);
+	CHECK_STR(result.tokens[0].file, "h.h");
+	CHECK_U64(result.tokens[0].line, 5);
+	CHECK_U64(result.tokens[1].line, 6);
+
+	/* Any other directive is an error, #pragma excepted. */
+	run_config_init(&config, "# 7 \"h.h\"\n#define A 1\nA\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "A", 1, 0);
+	CHECK_U64(result.tokens[0].line, 8);
+
+	run_config_init(&config, "#pragma foo\nx\n#include \"a.h\"\n#if 1\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 2, 0);
+
+	/* A marker with no file name changes the number only. */
+	run_config_init(&config, "# 20\nq\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "q", 0, 0);
+	CHECK_STR(result.tokens[0].file, "t.c");
+	CHECK_U64(result.tokens[0].line, 20);
+
+	/* A marker with a bad number or name is an error. */
+	run_config_init(&config, "# x \"h.h\"\nq\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "q", 1, 0);
 }
 
 /* Checks predefines. */
 static void
 test_predefines(void)
 {
-	CHECK_TODO();
+	static const char *const u_then_d[] = { "-Ufoo", "-Dfoo=1" };
+	static const char *const d_then_u[] = { "-Dfoo=1", "-Ufoo" };
+	static const char *const unset_predefined[] = { "-U__x86_64__", "-U__CHAR_BIT__" };
+	static const char *const override_predefined[] = { "-D__ZEDBSD__=2" };
+	struct run_config config;
+	struct run_result result;
+	struct pp_options options;
+
+	/* The x86_64 target: its marks and the type sizes and names. */
+	run_config_init(&config, "__x86_64__ __CHAR_BIT__ __INT64_TYPE__ __STDC__ __SIZEOF_LONG__ __LP64__ __ZEDBSD__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "1 8 long int 1 8 1 1", 0, 0);
+
+	/* x86_64 has a signed char: __CHAR_UNSIGNED__ is not defined; arm64 and riscv64 define it. */
+	run_config_init(&config, "__CHAR_UNSIGNED__ __aarch64__ __riscv __x86_64__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "__CHAR_UNSIGNED__ __aarch64__ __riscv 1", 0, 0);
+	config.target = &zc_target_arm64;
+	run_text(&config, &result);
+	expect_text(&result, "1 1 __riscv __x86_64__", 0, 0);
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "1 __aarch64__ 1 __x86_64__", 0, 0);
+
+	/* The wchar_t of each target: int on x86_64 and riscv64, unsigned int on arm64. */
+	run_config_init(&config, "__WCHAR_TYPE__ __WCHAR_MAX__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "int 2147483647", 0, 0);
+	config.target = &zc_target_arm64;
+	run_text(&config, &result);
+	expect_text(&result, "unsigned int 4294967295U", 0, 0);
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "int 2147483647", 0, 0);
+
+	/* The integer types and limits of the library headers. */
+	run_config_init(&config, "__INT32_TYPE__ __UINT64_MAX__ __INT64_C_SUFFIX__ __UINT32_C_SUFFIX__ __SIZE_TYPE__ __INTPTR_MAX__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "int 18446744073709551615UL L U unsigned long int 9223372036854775807L", 0, 0);
+
+	/* An empty suffix is a macro with no tokens. */
+	run_config_init(&config, "x __INT8_C_SUFFIX__ y\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "x y", 0, 0);
+
+	/* The macros are defined by the C library headers' own conditions: the long double of riscv64 is binary128. */
+	run_config_init(&config, "__LDBL_MANT_DIG__ __riscv_xlen __riscv_flen\n");
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "113 64 64", 0, 0);
+
+	/* A run with no target has only __STDC__. */
+	run_config_init(&config, "__STDC__ __ZEDBSD__ __x86_64__\n");
+	run_text(&config, &result);
+	expect_text(&result, "1 __ZEDBSD__ __x86_64__", 0, 0);
+
+	/* C90 has no __STDC_VERSION__. */
+	run_config_init(&config, "__STDC_VERSION__ __STDC_HOSTED__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "__STDC_VERSION__ __STDC_HOSTED__", 0, 0);
+
+	/* A name given to -U and to -D stays undefined whatever the order (POSIX c99's -D and -U). */
+	run_config_init(&config, "foo\n");
+	config.options = u_then_d;
+	config.option_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "foo", 0, 0);
+	config.options = d_then_u;
+	run_text(&config, &result);
+	expect_text(&result, "foo", 0, 0);
+
+	/* -U removes a predefined macro. */
+	run_config_init(&config, "__x86_64__ __CHAR_BIT__ __amd64__\n");
+	config.target = &zc_target_x86_64;
+	config.options = unset_predefined;
+	config.option_count = 2;
+	run_text(&config, &result);
+	expect_text(&result, "__x86_64__ __CHAR_BIT__ 1", 0, 0);
+
+	/* -D replaces a predefined macro (the change is a redefinition, warned about). */
+	run_config_init(&config, "__ZEDBSD__\n");
+	config.target = &zc_target_x86_64;
+	config.options = override_predefined;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "2", 0, 1);
+
+	/* pp_options_init puts the target's macros in the predefines, as "name=value" entries. */
+	pp_options_init(&options, &zc_target_arm64);
+	CHECK(options.predefines.count > 100);
+	CHECK(options.target == &zc_target_arm64);
+	CHECK_STR(options.standard_dir, "/usr/include");
+	CHECK_U64(options.defines.count, 0);
+	pp_options_free(&options);
+	pp_options_init(&options, NULL);
+	CHECK_U64(options.predefines.count, 1);
+	pp_options_free(&options);
+
+	/* __DATE__ and __TIME__ come from SOURCE_DATE_EPOCH when it is given, in UTC (C90 3.8.8). */
+	run_config_init(&config, "__DATE__ __TIME__\n");
+	config.has_source_epoch = 1;
+	config.source_epoch = 0;
+	run_text(&config, &result);
+	expect_text(&result, "\"Jan  1 1970\" \"00:00:00\"", 0, 0);
+	config.source_epoch = 86400L * 365L;
+	run_text(&config, &result);
+	expect_text(&result, "\"Jan  1 1971\" \"00:00:00\"", 0, 0);
+	config.source_epoch = 86400L * 9L + 13L * 3600L + 61L;
+	run_text(&config, &result);
+	expect_text(&result, "\"Jan 10 1970\" \"13:01:01\"", 0, 0);
+	config.source_epoch = 1000000000L;
+	run_text(&config, &result);
+	expect_text(&result, "\"Sep  9 2001\" \"01:46:40\"", 0, 0);
+	config.source_epoch = 951782400L + 86399L;
+	run_text(&config, &result);
+	expect_text(&result, "\"Feb 29 2000\" \"23:59:59\"", 0, 0);
+
+	/* Without it the clock is used: a real date has the shape of a C string of 11 characters, a time of 8. */
+	run_config_init(&config, "__DATE__ __TIME__\n");
+	run_text(&config, &result);
+	CHECK_U64(result.count, 2);
+	CHECK_U64(strlen(result.tokens[0].spelling), 13);
+	CHECK_U64(strlen(result.tokens[1].spelling), 10);
+	CHECK_I64(result.tokens[0].kind, PP_TOKEN_STRING_LITERAL);
+	CHECK_I64(result.tokens[1].kind, PP_TOKEN_STRING_LITERAL);
+	CHECK_I64(result.errors, 0);
 }
 
 /* Checks directive inside args. */
 static void
 test_directive_inside_args(void)
 {
-	CHECK_TODO();
+	static const char *const options[] = { "-Df(a,b)=a+b" };
+	struct run_config config;
+	struct run_result result;
+
+	/* A directive between the arguments of an invocation is an error, and it has no effect (C90 3.8.3 leaves it undefined). */
+	run_config_init(&config, "f(1,\n#define X 5\n2)\nX\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "1 + 2 X", 1, 0);
+
+	/* A conditional directive there is refused too, and everything after it is read. */
+	run_config_init(&config, "f(1,\n#if 0\n2)\nX\n#endif\n3)\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	CHECK_U64(result.errors, 2);
+
+	/* A directive after the invocation, or before the name, is carried out as usual. */
+	run_config_init(&config, "#define X 5\nf(1, 2)\n#define Y 6\nX Y\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "1 + 2 5 6", 0, 0);
+
+	/* A macro name at the end of a line, with the directive before the parenthesis, still works (the directive is not between arguments). */
+	run_config_init(&config, "f\n#define X 5\n(1, 2)\nX\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "1 + 2 5", 0, 0);
 }
 
 /* Checks pragma order after lookahead. */
 static void
 test_pragma_order_after_lookahead(void)
 {
-	CHECK_TODO();
+	static const char *const options[] = { "-Df(a)=a" };
+	struct run_config config;
+	struct run_result result;
+
+	/* The lookahead for the '(' of a function-like macro reads past a #pragma line; the order of what is returned is unchanged. */
+	run_config_init(&config, "f\n#pragma x\ny\n");
+	config.options = options;
+	config.option_count = 1;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "f #pragma x y", 0, 0);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
+
+	/* When the '(' comes after the #pragma line, the invocation is made and the pragma follows its replacement. */
+	run_config_init(&config, "f\n#pragma x\n(1) y\n");
+	config.options = options;
+	config.option_count = 1;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "1 #pragma x y", 0, 0);
+
+	/* Without keeping pragmas the line is dropped entirely. */
+	run_config_init(&config, "f\n#pragma x\n(1) y\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "1 y", 0, 0);
+}
+
+/*
+ * Builds the value 2^exponent as a floating-point value of the library.
+ */
+static void
+power_of_two(
+	struct zc_fp *value,
+	int32_t exponent)
+{
+	/* The significand is the single leading bit: value = 2^127 * 2^(exponent - 127). */
+	value->kind = ZC_FP_FINITE;
+	value->negative = 0;
+	value->exponent = exponent;
+	value->significand_high = 0x8000000000000000UL;
+	value->significand_low = 0;
+}
+
+/*
+ * Reads the long double macro of a target from a run of its predefines and compares it with the exact value.
+ */
+static void
+check_ldbl_macro(
+	const struct zc_target *target,
+	const char *name,
+	const struct zc_fp *expected)
+{
+	struct run_config config;
+	struct run_result result;
+	struct zc_fp parsed;
+	unsigned status;
+	size_t length;
+	char text[64];
+
+	/* Reads the macro's replacement through the preprocessor. */
+	CHECK(strlen(name) + 2 < sizeof(text));
+	strcpy(text, name);
+	strcat(text, "\n");
+	run_config_init(&config, text);
+	config.target = target;
+	run_text(&config, &result);
+	CHECK_U64(result.errors, 0);
+	CHECK_U64(result.warnings, 0);
+	CHECK_U64(result.count, 1);
+
+	/* Parses the decimal text without its L suffix in the target's long double format, then compares the exact values. */
+	length = strlen(result.tokens[0].spelling);
+	CHECK(length > 1);
+	CHECK_U64(result.tokens[0].spelling[length - 1], 'L');
+	status = zc_fp_parse_decimal(result.tokens[0].spelling, length - 1, target->long_double_format, &parsed);
+	CHECK_U64(status & (ZC_FP_INVALID | ZC_FP_OVERFLOW), 0);
+	CHECK_I64(parsed.kind, ZC_FP_FINITE);
+	CHECK_I64(zc_fp_compare(&parsed, expected), 0);
 }
 
 /* Checks ldbl predefines. */
 static void
 test_ldbl_predefines(void)
 {
-	CHECK_TODO();
+	struct zc_fp expected;
+	struct run_config config;
+	struct run_result result;
+
+	/* The x87 extended format: 64-bit significand, exponents from -16382 to 16383. */
+	CHECK_I64(zc_target_x86_64.long_double_format, ZC_FP_X87_80);
+
+	/* LDBL_MAX is (1 - 2^-64) * 2^16384: sixty-four one bits at the top of the significand, weight 2^16383. */
+	expected.kind = ZC_FP_FINITE;
+	expected.negative = 0;
+	expected.exponent = 16383;
+	expected.significand_high = 0xffffffffffffffffUL;
+	expected.significand_low = 0;
+	check_ldbl_macro(&zc_target_x86_64, "__LDBL_MAX__", &expected);
+
+	/* LDBL_MIN is 2^-16382, LDBL_EPSILON is 2^-63, the smallest denormal is 2^(-16382-63). */
+	power_of_two(&expected, -16382);
+	check_ldbl_macro(&zc_target_x86_64, "__LDBL_MIN__", &expected);
+	power_of_two(&expected, -63);
+	check_ldbl_macro(&zc_target_x86_64, "__LDBL_EPSILON__", &expected);
+	power_of_two(&expected, -16445);
+	check_ldbl_macro(&zc_target_x86_64, "__LDBL_DENORM_MIN__", &expected);
+
+	/* The binary128 format of arm64 and riscv64: 113-bit significand, the same exponent range. */
+	CHECK_I64(zc_target_arm64.long_double_format, ZC_FP_BINARY128);
+	CHECK_I64(zc_target_riscv64.long_double_format, ZC_FP_BINARY128);
+
+	/* LDBL_MAX is (1 - 2^-113) * 2^16384: 113 one bits, so the low word has its top 49 bits set. */
+	expected.kind = ZC_FP_FINITE;
+	expected.negative = 0;
+	expected.exponent = 16383;
+	expected.significand_high = 0xffffffffffffffffUL;
+	expected.significand_low = 0xffffffffffff8000UL;
+	check_ldbl_macro(&zc_target_arm64, "__LDBL_MAX__", &expected);
+	check_ldbl_macro(&zc_target_riscv64, "__LDBL_MAX__", &expected);
+
+	/* LDBL_MIN is 2^-16382, LDBL_EPSILON is 2^-112, the smallest denormal is 2^(-16382-112). */
+	power_of_two(&expected, -16382);
+	check_ldbl_macro(&zc_target_arm64, "__LDBL_MIN__", &expected);
+	check_ldbl_macro(&zc_target_riscv64, "__LDBL_MIN__", &expected);
+	power_of_two(&expected, -112);
+	check_ldbl_macro(&zc_target_arm64, "__LDBL_EPSILON__", &expected);
+	check_ldbl_macro(&zc_target_riscv64, "__LDBL_EPSILON__", &expected);
+	power_of_two(&expected, -16494);
+	check_ldbl_macro(&zc_target_arm64, "__LDBL_DENORM_MIN__", &expected);
+	check_ldbl_macro(&zc_target_riscv64, "__LDBL_DENORM_MIN__", &expected);
+
+	/* The mantissa digits and the decimal digits of the three targets. */
+	run_config_init(&config, "__LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DECIMAL_DIG__ __LDBL_MIN_EXP__ __LDBL_MAX_EXP__ __LDBL_MIN_10_EXP__ __LDBL_MAX_10_EXP__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "64 18 21 ( - 16381 ) 16384 ( - 4931 ) 4932", 0, 0);
+	config.target = &zc_target_arm64;
+	run_text(&config, &result);
+	expect_text(&result, "113 33 36 ( - 16381 ) 16384 ( - 4931 ) 4932", 0, 0);
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "113 33 36 ( - 16381 ) 16384 ( - 4931 ) 4932", 0, 0);
 }
 
 /* Checks system header flag. */
 static void
 test_system_header_flag(void)
 {
-	CHECK_TODO();
+	struct run_config config;
+	struct run_result result;
+	char inc1[PATH_MAX_TEST];
+	char sys[PATH_MAX_TEST];
+	char main_work[PATH_MAX_TEST];
+	const char *inc_dirs[1];
+	const char *sys_dirs[1];
+
+	tree_path(inc1, sizeof(inc1), "inc1");
+	tree_path(sys, sizeof(sys), "sys");
+	tree_path(main_work, sizeof(main_work), "work/main.c");
+	inc_dirs[0] = inc1;
+	sys_dirs[0] = sys;
+
+	/* Tokens spelled in a header found through -isystem, and the replacement of a macro defined there, carry the flag. */
+	run_config_init(&config, "mainone\n#include <sysmac.h>\nSYSM\nmaintwo\n#include <incmac.h>\n");
+	config.name = main_work;
+	config.include_dirs = inc_dirs;
+	config.include_count = 1;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "mainone systok sysvalue maintwo inctok", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[2].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[3].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_U64(result.tokens[4].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+
+	/* A header found through the standard directory is a system header as well. */
+	run_config_init(&config, "#include <sysmac.h>\nSYSM\n");
+	config.name = main_work;
+	config.standard_dir = sys;
+	run_text(&config, &result);
+	expect_text(&result, "systok sysvalue", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+
+	/* A macro defined in the main file keeps its replacement tokens unflagged, even when used in a system header's text. */
+	run_config_init(&config, "#define MAINM mval\nMAINM\n");
+	config.name = main_work;
+	run_text(&config, &result);
+	expect_text(&result, "mval", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
 }
 
 /*
@@ -137,6 +1688,9 @@ int
 main(void)
 {
 	int status;
+
+	/* Makes the headers the include tests read. */
+	tree_setup();
 
 	/* Runs the tests in the order they are written. */
 	test_define_undef_directives();
