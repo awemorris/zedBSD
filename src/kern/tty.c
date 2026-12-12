@@ -162,15 +162,16 @@ struct tty_input_result {
 /*
  * The VMIN and VTIME timer of one read, kept across its sleeps.
  *
- * A read looks at the terminal's mode afresh each time it wakes, so the
- * timer remembers which VMIN and VTIME it was armed for.  When the read
- * finds other settings in force, or comes back to non-canonical mode after
- * a time in canonical mode, it starts the timer of the settings it now
- * sees instead of finishing by the old one.  The timer lives on the stack
- * of the read and dies with it.
+ * A read looks at ICANON afresh each time it wakes.  The first pass that
+ * finds non-canonical mode takes the VMIN and VTIME in force into the
+ * timer, and the read finishes by them however they change later, as long
+ * as it stays in non-canonical mode.  A pass in canonical mode disarms the
+ * timer, so a read that comes back to non-canonical mode takes the
+ * settings then in force.  The timer lives on the stack of the read and
+ * dies with it.
  */
 struct tty_read_timer {
-	/* Whether minimum and deciseconds below are the settings being timed. */
+	/* Whether minimum and deciseconds below hold the settings of the read. */
 	unsigned armed;
 
 	/*
@@ -2830,8 +2831,8 @@ tty_read_timer_start_locked(
 }
 
 /*
- * Decides whether a non-canonical read can finish by the VMIN and VTIME in
- * force, and keeps its timer in step with them.
+ * Decides whether a non-canonical read can finish by its VMIN and VTIME,
+ * arming its timer on the first pass in non-canonical mode.
  *
  * The caller holds the terminal lock.  When the read cannot finish, the
  * timer's deadline is the one to sleep until.
@@ -2853,24 +2854,30 @@ tty_read_raw_ready_locked(
 	*ready = 0;
 
 	/*
-	 * Reads the VMIN and VTIME settings in force.  A read never waits for
-	 * more bytes than it can take, and a non-blocking one waits for none.
+	 * A read that has just found the terminal in non-canonical mode takes
+	 * the VMIN and VTIME in force and keeps them while the mode lasts, as
+	 * the BSD and Linux line disciplines keep them for a read already
+	 * waiting: new values apply to the reads that come after.  A read
+	 * never waits for more bytes than it can take, and a non-blocking one
+	 * waits for none.
 	 */
-	minimum = tty->termios.c_cc[VMIN];
-	deciseconds = tty->termios.c_cc[VTIME];
-	if (minimum > size)
-		minimum = (unsigned)size;
-	if (nonblocking)
-		minimum = 0;
+	if (!timer->armed) {
+		minimum = tty->termios.c_cc[VMIN];
+		deciseconds = tty->termios.c_cc[VTIME];
+		if (minimum > size)
+			minimum = (unsigned)size;
+		if (nonblocking)
+			minimum = 0;
 
-	/* Settings the read has not been timed by yet start their own timer. */
-	if (!timer->armed ||
-	    timer->minimum != minimum ||
-	    timer->deciseconds != deciseconds) {
+		/* Starts the timer of those settings. */
 		error = tty_read_timer_start_locked(tty, timer, minimum, deciseconds);
 		if (error != 0)
 			return error;
 	}
+
+	/* Decides by the settings the timer was armed for. */
+	minimum = timer->minimum;
+	deciseconds = timer->deciseconds;
 
 	/* A timer that ran out ends the read with whatever is queued, even nothing. */
 	if (timer->expired) {
@@ -2914,12 +2921,14 @@ tty_read_raw_ready_locked(
 /*
  * Reads from a terminal by the rules of the mode it is in.
  *
- * The mode is looked at afresh on every pass, under the same hold of the
- * lock that takes the bytes, so a read asleep when ICANON, VMIN or VTIME
- * changes goes on by the new settings: a canonical read stops waiting for a
- * line once ICANON is cleared, and a non-canonical read never takes bytes
- * of a line still being edited once ICANON is set.  Changing the settings
- * wakes the readers so that they look again.
+ * ICANON is looked at afresh on every pass, under the same hold of the
+ * lock that takes the bytes, so a read asleep when ICANON changes goes on
+ * by the new mode: a canonical read stops waiting for a line once ICANON is
+ * cleared, and a non-canonical read never takes bytes of a line still being
+ * edited once ICANON is set.  Changing the settings wakes the readers so
+ * that they look again.  VMIN and VTIME are taken when the read finds
+ * itself in non-canonical mode and kept while it stays there; a canonical
+ * read has no timer, since its zero would read as end of file.
  */
 static ssize_t
 tty_read(
