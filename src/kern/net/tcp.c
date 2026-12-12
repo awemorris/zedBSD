@@ -41,7 +41,8 @@
  * millisecond of pacing (an eighth of the window without it).  A way that
  * cannot take it has the segments unsent again and sent one by one.
  *
- * TCP Small Queues: through a device that gives back each packet it sent
+ * TCP Small Queues, only with the boot token tcp.tsq=on: through a device
+ * that gives back each packet it sent
  * (NET_DEVICE_CAP_TX_DONE), a connection counts the bytes of its data
  * segments the device holds, and new data waits once they pass about a
  * millisecond at its pacing rate (resends of entries made unsent again at
@@ -75,7 +76,10 @@
 #include "kern/net/packet-buf.h"
 #include "kern/net/route.h"
 #include "kern/clock.h"
+#include "kern/boot.h"
+#include "kern/klog.h"
 #include "kern/kmem.h"
+#include "kern/platform.h"
 #include "kern/poll.h"
 #include "kern/sched.h"
 #include "kern/signal.h"
@@ -323,6 +327,13 @@
  * resends as it is, not doubled.
  */
 #define TCP_TSQ_CEILING_SHIFT 1U
+
+/*
+ * The boot token that turns TCP Small Queues on; without it a segment
+ * is handed to a device uncounted, as through a device without
+ * completions.
+ */
+#define TCP_TSQ_TOKEN "tcp.tsq=on"
 
 /* The IPv4 and TCP headers without options, and the IPv6 and TCP headers. */
 #define TCP_HEADERS 40U
@@ -1001,6 +1012,16 @@ static struct spinlock tcp_registry_lock;
 static struct tcp_endpoint *tcp_tsq_dead;
 
 /*
+ * Whether TCP Small Queues is on: 1 when the boot command line has the
+ * token TCP_TSQ_TOKEN, 0 otherwise, where a segment is handed to a device
+ * uncounted.
+ *
+ * tcp_init writes it once, before the network worker thread exists, and
+ * every later access only reads it, so it needs no lock.
+ */
+static int tcp_tsq_on;
+
+/*
  * The congestion control a new socket starts with (TCP_CC_*), which
  * net.tcp.congestion sets: one word, read and written atomically under no
  * lock (a socket made meanwhile takes the old one or the new).
@@ -1199,6 +1220,7 @@ static uint64_t tcp_refusal_delay(enum tcp_refusal refusal);
 static int tcp_refusal_retries(enum tcp_refusal refusal);
 static unsigned tcp_sent_count_locked(const struct tcp_endpoint *endpoint);
 static void tcp_tsq_reap(void);
+static int tcp_tsq_counts(const struct net_device *device, size_t payload);
 static uint32_t tcp_sent_end_locked(const struct tcp_endpoint *endpoint);
 static void tcp_mark_sent_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_unmark_sent_locked(struct tcp_endpoint *endpoint, const struct packet_buf *packet);
@@ -1555,6 +1577,7 @@ tcp_init(
 	void)
 {
 	int error;
+	const char *line;
 
 	tcp_sockets = NULL;
 	next_ephemeral = TCP_EPHEMERAL_FIRST;
@@ -1569,6 +1592,14 @@ tcp_init(
 
 	/* Makes the secret key the initial sequence numbers are hashed with. */
 	tcp_isn_key_init();
+
+	/* TCP Small Queues only with its boot token. */
+	tcp_tsq_on = 0;
+	line = kern_boot_handoff("boot.command-line");
+	if (line != NULL)
+		tcp_tsq_on = kern_boot_parameters_token_present(line, TCP_TSQ_TOKEN) != 0;
+	if (tcp_tsq_on != 0)
+		kern_logf("tcp: TCP small queues on\n");
 
 	/* Reports why the registration failed. */
 	error = ipv4_protocol_register(IPPROTO_TCP, tcp_input);
@@ -4638,11 +4669,40 @@ tcp_tsq_done(
 }
 
 /*
+ * Tells whether a data segment through a device is counted against its
+ * connection (TCP Small Queues): only with the boot token, only through a
+ * device that gives its packets back, and only with payload.
+ */
+static int
+tcp_tsq_counts(
+	const struct net_device *device,
+	size_t payload)
+{
+	/* Off without the boot token. */
+	if (tcp_tsq_on == 0)
+		return 0;
+
+	/* Only through a device that gives its packets back. */
+	if (device == NULL)
+		return 0;
+	if ((device->capabilities & NET_DEVICE_CAP_TX_DONE) == 0)
+		return 0;
+
+	/* Only data. */
+	if (payload == 0)
+		return 0;
+
+	/* Counted. */
+	return 1;
+}
+
+/*
  * Counts a data segment handed to a device that reports its completions
  * against the connection (TCP Small Queues), with a reference the caller
  * keeps across the hand-over and gives to tcp_tsq_settle.  0, nothing
- * counted, for a device without completions, a segment without payload,
- * or a packet counted already (a copy still in a device).
+ * counted, without the boot token, for a device without completions, for a
+ * segment without payload, or for a packet counted already (a copy still in
+ * a device).
  */
 static int
 tcp_tsq_charge(
@@ -4654,8 +4714,8 @@ tcp_tsq_charge(
 	unsigned bytes;
 	unsigned held;
 
-	/* Only data, through a device that gives its packets back. */
-	if (device == NULL || (device->capabilities & NET_DEVICE_CAP_TX_DONE) == 0 || payload == 0)
+	/* Only with the boot token, and only data through a device that gives its packets back. */
+	if (!tcp_tsq_counts(device, payload))
 		return 0;
 	held = atomic_load_acquire(&packet->tx_bytes);
 	if (held != 0)
