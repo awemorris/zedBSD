@@ -149,11 +149,19 @@ fe_test_function_body(
 	struct fe_test_unit *unit,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(unit);
-	ZC_UNUSED_PARAMETER(name);
+	struct fe_symbol *symbol;
 
-	ZC_STUB();
-	return NULL;
+	/* Finds the declaration of the function that is visible by that name. */
+	symbol = fe_scope_lookup(&unit->ctx, name);
+	if (symbol == NULL)
+		return NULL;
+
+	/* A declaration that was not defined has no body. */
+	if (symbol->function == NULL)
+		return NULL;
+
+	/* Succeeded: the body the parser kept with the function. */
+	return symbol->function->body;
 }
 
 /*

@@ -10,8 +10,18 @@
  * their declarations, selection, iteration and jumps, labels and the case
  * list of each switch, with the constraint checks that need the context
  * (break outside a loop, duplicate case values, undefined labels).
+ *
+ * Every parse function returns a statement, never NULL: after a diagnostic
+ * it returns a null statement, and the compound statement that called it goes
+ * on from the next token.  In the syntax-only mode the expressions are not
+ * typed, and a case value is known only when it is an integer literal.
+ *
+ * The tables a function body fills while it is read (its labels and its stack
+ * of switch statements) are freed when the body ends.  The case list of each
+ * switch is copied into the arena then, so the tree is complete without them.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -22,62 +32,348 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-ZC_STUB_STATIC static struct fe_stmt *parse_if(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_stmt *parse_switch(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_stmt *parse_while(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_stmt *parse_do(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_stmt *parse_for(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_stmt *parse_labeled(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
-ZC_STUB_STATIC static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info);
-ZC_STUB_STATIC static void skip_statement(struct fe_ctx *ctx);
-ZC_STUB_STATIC static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
-ZC_STUB_STATIC static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
-ZC_STUB_STATIC static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt);
+/*
+ * The deepest nesting of statements the dump writes before it abbreviates the
+ * rest, so a pathological tree cannot exhaust the stack of a test.
+ */
+#define DUMP_DEPTH_LIMIT	4096U
 
 /*
- * 6.6.
+ * One case value with the place it was written in, for the search for
+ * duplicates.
+ */
+struct case_key {
+	uint64_t value;
+	size_t index;		/* position in the case list, so equal values keep source order */
+};
+
+static struct fe_stmt *parse_if(struct fe_ctx *ctx);
+static struct fe_stmt *parse_switch(struct fe_ctx *ctx);
+static struct fe_stmt *parse_while(struct fe_ctx *ctx);
+static struct fe_stmt *parse_do(struct fe_ctx *ctx);
+static struct fe_stmt *parse_for(struct fe_ctx *ctx);
+static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
+static struct fe_stmt *parse_labeled(struct fe_ctx *ctx);
+static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
+static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
+static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info);
+static void skip_statement(struct fe_ctx *ctx);
+static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
+ZC_STUB_STATIC static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
+ZC_STUB_STATIC static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt);
+static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
+static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
+static struct fe_stmt *null_statement(struct fe_ctx *ctx, const struct zc_loc *loc);
+static struct fe_expr *parse_parenthesized(struct fe_ctx *ctx, const char *context);
+static struct fe_expr *condition_expression(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_stmt *parse_loop_body(struct fe_ctx *ctx);
+static void skip_for_header(struct fe_ctx *ctx);
+static struct fe_stmt *parse_return(struct fe_ctx *ctx, const struct zc_loc *loc);
+static int case_value(struct fe_ctx *ctx, struct fe_switch_info *info, struct fe_expr *expr, uint64_t *value);
+static void add_case(struct fe_switch_info *info, struct fe_stmt *stmt, uint64_t value, int is_default);
+static void freeze_cases(struct fe_ctx *ctx, struct fe_switch_info *info);
+static int compare_case_keys(const void *left, const void *right);
+static void check_labels_defined(struct fe_ctx *ctx, struct fe_function *function);
+static void dump_declarations(const struct fe_stmt *stmt, struct zc_buf *out);
+static void dump_optional(const struct fe_expr *expr, struct zc_buf *out);
+
+/*
+ * Parses one statement (C90 6.6).
+ *
+ * The statement is chosen by its first token: a brace opens a compound
+ * statement, a keyword names a selection, iteration, jump or case statement,
+ * an identifier followed by a colon is a label, and anything else is an
+ * expression statement.  The result is never NULL.
  */
 struct fe_stmt *
 fe_parse_statement(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	enum fe_keyword keyword;
+	int is_colon;
 
-	ZC_STUB();
-	return NULL;
+	/* A statement is only read inside the body of a function. */
+	if (ctx->function == NULL)
+		zc_internal_error(__FILE__, __LINE__, "a statement outside a function");
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+
+	/* The end of the input or of the block leaves nothing to read as a statement. */
+	if (token->kind == FE_T_EOF ||
+	    (token->kind == FE_T_PUNCT && token->punct == FE_P_RBRACE)) {
+		zc_error(ctx->diag, &loc, "expected a statement");
+		stmt = null_statement(ctx, &loc);
+		return stmt;
+	}
+
+	/* A brace opens a compound statement, a semicolon alone is the null statement. */
+	if (token->kind == FE_T_PUNCT) {
+		if (token->punct == FE_P_LBRACE) {
+			stmt = fe_parse_compound(ctx, 1);
+			return stmt;
+		}
+
+		/* A semicolon alone is a statement that does nothing. */
+		if (token->punct == FE_P_SEMICOLON) {
+			fe_advance(&ctx->lexer);
+			stmt = null_statement(ctx, &loc);
+			return stmt;
+		}
+	}
+
+	/* A keyword names the kind of statement. */
+	if (token->kind == FE_T_KEYWORD) {
+		keyword = token->keyword;
+		switch (keyword) {
+		case FE_KW_IF:
+			stmt = parse_if(ctx);
+			return stmt;
+		case FE_KW_SWITCH:
+			stmt = parse_switch(ctx);
+			return stmt;
+		case FE_KW_WHILE:
+			stmt = parse_while(ctx);
+			return stmt;
+		case FE_KW_DO:
+			stmt = parse_do(ctx);
+			return stmt;
+		case FE_KW_FOR:
+			stmt = parse_for(ctx);
+			return stmt;
+		case FE_KW_GOTO:
+		case FE_KW_CONTINUE:
+		case FE_KW_BREAK:
+		case FE_KW_RETURN:
+			stmt = parse_jump(ctx);
+			return stmt;
+		case FE_KW_CASE:
+		case FE_KW_DEFAULT:
+			stmt = parse_labeled(ctx);
+			return stmt;
+		default:
+			break;
+		}
+	}
+
+	/* An identifier and a colon make a label. */
+	if (token->kind == FE_T_IDENT) {
+		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
+		if (is_colon != 0) {
+			stmt = parse_labeled(ctx);
+			return stmt;
+		}
+	}
+
+	/* Everything else is an expression statement. */
+	stmt = parse_expression_statement(ctx);
+
+	/* Succeeded: the statement that was read. */
+	return stmt;
 }
 
 /*
- * 6.6.2; open_scope 0 for a function body (the prototype scope is used).
+ * Parses a compound statement (C90 6.6.2) from its opening brace.
+ *
+ * Its declarations come first and its statements after them; a declaration
+ * after a statement is an error in C90.  When open_scope is 1 the block gets a
+ * scope of its own; a function body passes 0 and is read in the scope that
+ * already holds the parameters.  The objects of the block are kept in the
+ * order they were declared, for the code generator.
+ *
+ * Procedure referenced: [C90] 6.6.2 Compound statement, or block.
  */
 struct fe_stmt *
 fe_parse_compound(
 	struct fe_ctx *ctx,
 	int open_scope)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(open_scope);
+	struct fe_stmt *block;
+	struct fe_stmt *item;
+	struct fe_stmt *decl_stmt;
+	struct fe_stmt **items_copy;
+	struct fe_local_decl *local;
+	struct fe_scope_record *record;
+	struct fe_symbol **symbols;
+	const struct fe_token *token;
+	struct zc_vec items;
+	struct zc_vec locals;
+	struct zc_loc loc;
+	unsigned long start_line;
+	unsigned long start_column;
+	unsigned long errors_before;
+	unsigned before;
+	unsigned added;
+	unsigned count;
+	unsigned index;
+	int seen_statement;
+	int starts_declaration;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	block = fe_stmt_new(ctx, FE_S_COMPOUND, &loc);
+
+	/* A compound statement begins with a brace. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LBRACE, "the start of a block");
+	if (status == 0) {
+		skip_statement(ctx);
+		return block;
+	}
+
+	/* A nested block is its own scope; a function body shares the scope of its parameters. */
+	if (open_scope != 0)
+		fe_scope_push(ctx, FE_SCOPE_BLOCK);
+
+	zc_vec_init(&items, sizeof(struct fe_stmt *));
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	seen_statement = 0;
+
+	/* Reads declarations and statements until the closing brace. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+
+		/* The input may end inside the block. */
+		if (token->kind == FE_T_EOF) {
+			zc_error(ctx->diag, &token->loc, "expected '}' at the end of the input");
+			break;
+		}
+
+		/* The closing brace ends the block. */
+		if (token->kind == FE_T_PUNCT && token->punct == FE_P_RBRACE)
+			break;
+
+		loc = token->loc;
+		start_line = token->loc.line;
+		start_column = token->loc.column;
+		errors_before = ctx->diag->error_count;
+
+		/* The later standards allow a declaration anywhere, which their own routine reads. */
+		if (ctx->options->standard != FE_STD_C89) {
+			parse_block_item_c99(ctx, &items, &locals);
+			seen_statement = 1;
+		} else {
+			starts_declaration = fe_is_declaration_start(ctx);
+
+			/* A declaration is read by the declaration parser; its objects are the locals of the block. */
+			if (starts_declaration != 0) {
+				if (seen_statement != 0)
+					zc_error(ctx->diag, &loc, "a declaration after a statement is not allowed in C90");
+
+				before = (unsigned)locals.count;
+				fe_parse_block_declaration(ctx, &locals);
+				added = (unsigned)locals.count - before;
+
+				/* The objects the declaration made become one declaration item. */
+				if (added != 0) {
+					decl_stmt = fe_stmt_new(ctx, FE_S_DECL, &loc);
+					decl_stmt->decls = zc_arena_alloc(&ctx->arena, (size_t)added * sizeof(struct fe_local_decl), 8);
+					for (index = 0; index < added; index++) {
+						local = zc_vec_at(&locals, before + index);
+						decl_stmt->decls[index] = *local;
+					}
+
+					decl_stmt->decl_count = added;
+					*(struct fe_stmt **)zc_vec_push(&items) = decl_stmt;
+				}
+			} else {
+				item = fe_parse_statement(ctx);
+				*(struct fe_stmt **)zc_vec_push(&items) = item;
+				seen_statement = 1;
+			}
+		}
+
+		/* An item that failed without consuming anything would repeat forever, so one token is dropped. */
+		token = fe_peek(&ctx->lexer, 0);
+		if (ctx->diag->error_count != errors_before &&
+		    token->kind != FE_T_EOF &&
+		    token->loc.line == start_line &&
+		    token->loc.column == start_column)
+			fe_advance(&ctx->lexer);
+	}
+
+	/* The closing brace is taken when it is there. */
+	fe_accept_punct(&ctx->lexer, FE_P_RBRACE);
+
+	/* The items move into the arena, where the tree keeps them. */
+	count = (unsigned)items.count;
+	if (count != 0) {
+		items_copy = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_stmt *), 8);
+		for (index = 0; index < count; index++)
+			items_copy[index] = *(struct fe_stmt **)zc_vec_at(&items, index);
+
+		block->items = items_copy;
+		block->item_count = count;
+	}
+
+	/* The objects the block declared are recorded in declaration order for the slots of the code generator. */
+	record = zc_arena_alloc(&ctx->arena, sizeof(*record), 8);
+	count = (unsigned)locals.count;
+	if (count != 0) {
+		symbols = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_symbol *), 8);
+		for (index = 0; index < count; index++) {
+			local = zc_vec_at(&locals, index);
+			symbols[index] = local->symbol;
+		}
+
+		record->symbols = symbols;
+		record->count = count;
+	}
+
+	block->scope = record;
+	zc_vec_free(&items);
+	zc_vec_free(&locals);
+
+	/* The block's scope ends with the block. */
+	if (open_scope != 0)
+		fe_scope_pop(ctx);
+
+	/* Succeeded: the compound statement. */
+	return block;
 }
 
 /*
- * Body, labels check; 0 / -1.
+ * Reads the body of a function and checks its labels: 0, or -1 when errors were
+ * reported.
+ *
+ * The caller has made the parameters the current scope.  The body is kept in
+ * function->body; a label that was used but never defined is an error.  The
+ * tables the body needed (the labels and the stack of switch statements) are
+ * freed here, and ctx->function is set back to NULL.
+ *
+ * Procedure referenced: [C90] 6.7.1 Function definitions; 6.1.2.1 (the scope
+ * of a label is the function).
  */
 int
 fe_parse_function_body(
 	struct fe_ctx *ctx,
 	struct fe_function *function)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(function);
+	unsigned long errors_before;
 
-	ZC_STUB();
-	return -1;
+	errors_before = ctx->diag->error_count;
+	ctx->function = function;
+
+	/* Reads the block in the scope of the parameters. */
+	function->body = fe_parse_compound(ctx, 0);
+
+	/* Every label that was named by a goto has to be defined somewhere in the function. */
+	check_labels_defined(ctx, function);
+
+	/* The tables that only the parser needed are released; the tree keeps what it needs in the arena. */
+	zc_hash_free(&function->labels);
+	zc_vec_free(&function->switch_stack);
+	ctx->function = NULL;
+
+	/* Reports whether the body had errors. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the body is read. */
+	return 0;
 }
 
 /*
@@ -89,164 +385,774 @@ fe_stmt_new(
 	enum fe_stmt_kind kind,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_stmt *stmt;
 
-	ZC_STUB();
-	return NULL;
+	/* Takes zero-filled storage for the node. */
+	stmt = zc_arena_alloc(&ctx->arena, sizeof(*stmt), 8);
+	stmt->kind = kind;
+
+	/* A node made without a place keeps the zero place. */
+	if (loc != NULL)
+		stmt->loc = *loc;
+
+	/* Succeeded: the new node. */
+	return stmt;
 }
 
 /*
- * S-expression for tests.
+ * Writes a statement as an S-expression on one line.
+ *
+ * A compound statement is (block item...), where a declaration item is
+ * <decl name : type> for each object; the other statements are (if c a b),
+ * (while c s), (do s c), (for init cond step s) with - for an omitted part,
+ * (switch e s), (case e s), (default s), (label L s), (goto L), (break),
+ * (continue), (return e), (expr e) and (null).
  */
 void
 fe_stmt_dump(
 	const struct fe_stmt *stmt,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(stmt);
-	ZC_UNUSED_PARAMETER(out);
-
-	ZC_STUB();
+	/* Writes the tree from its root. */
+	dump_stmt(stmt, 0, out);
 }
 
-/* Parses an if statement. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses an if statement (C90 6.6.4.1) from the keyword.
+ *
+ * An else belongs to the nearest if that has none, which reading the then
+ * statement first gives for free.
+ */
+static struct fe_stmt *
 parse_if(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_expr *condition;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int has_else;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* Reads the condition and the statement it guards. */
+	condition = parse_parenthesized(ctx, "if");
+	condition = condition_expression(ctx, condition);
+
+	stmt = fe_stmt_new(ctx, FE_S_IF, &loc);
+	stmt->expr = condition;
+	stmt->body = fe_parse_statement(ctx);
+
+	/* An else attaches to this if. */
+	has_else = fe_accept_keyword(&ctx->lexer, FE_KW_ELSE);
+	if (has_else != 0)
+		stmt->else_body = fe_parse_statement(ctx);
+
+	/* Succeeded: the if statement. */
+	return stmt;
 }
 
-/* Reads a switch with its case table. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses a switch statement (C90 6.6.4.2) from the keyword and collects its
+ * case list.
+ *
+ * The controlling expression has to be of integer type; its promoted type is
+ * the type every case value is converted to.  The switch is the innermost one
+ * while its body is read, so a case label finds it on the stack; when the body
+ * is done the values are checked for duplicates.
+ */
+static struct fe_stmt *
 parse_switch(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_expr *control;
+	struct fe_switch_info *info;
+	struct fe_function *function;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int is_integer;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+	function = ctx->function;
+
+	/* Reads the controlling expression and, after typing it, requires an integer. */
+	control = parse_parenthesized(ctx, "switch");
+	info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
+	zc_vec_init(&info->cases, sizeof(struct fe_case));
+	if (ctx->options->syntax_only == 0) {
+		control = full_expression(ctx, control);
+		control = fe_sema_rvalue(ctx, control);
+		is_integer = fe_type_is_integer(control->type);
+		if (is_integer == 0) {
+			zc_error(ctx->diag, &control->loc, "the controlling expression of a switch is not an integer");
+			info->control_type = ctx->basic[FE_TY_INT];
+		} else {
+			info->control_type = fe_type_promote(ctx, control->type);
+		}
+	}
+
+	stmt = fe_stmt_new(ctx, FE_S_SWITCH, &loc);
+	stmt->expr = control;
+	stmt->switch_info = info;
+
+	/* The switch is the innermost one, and a break leaves it, while its body is read. */
+	*(struct fe_switch_info **)zc_vec_push(&function->switch_stack) = info;
+	function->breakable_depth++;
+	stmt->body = fe_parse_statement(ctx);
+	function->breakable_depth--;
+	zc_vec_truncate(&function->switch_stack, function->switch_stack.count - 1);
+
+	/* No value may be used by two cases. */
+	check_case_duplicates(ctx, info);
+
+	/* The case list moves into the arena, where the tree keeps it. */
+	freeze_cases(ctx, info);
+
+	/* Succeeded: the switch statement. */
+	return stmt;
 }
 
-/* Parses a while statement. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses a while statement (C90 6.6.5.1) from the keyword.
+ */
+static struct fe_stmt *
 parse_while(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_expr *condition;
+	const struct fe_token *token;
+	struct zc_loc loc;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* Reads the condition, then the body inside the loop. */
+	condition = parse_parenthesized(ctx, "while");
+	condition = condition_expression(ctx, condition);
+
+	stmt = fe_stmt_new(ctx, FE_S_WHILE, &loc);
+	stmt->expr = condition;
+	stmt->body = parse_loop_body(ctx);
+
+	/* Succeeded: the while statement. */
+	return stmt;
 }
 
-/* Parses a do statement. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses a do statement (C90 6.6.5.2) from the keyword.
+ *
+ * The condition follows the body, after the keyword while, and the whole
+ * statement ends with a semicolon.
+ */
+static struct fe_stmt *
 parse_do(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_expr *condition;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int has_while;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	stmt = fe_stmt_new(ctx, FE_S_DO, &loc);
+	stmt->body = parse_loop_body(ctx);
+
+	/* The body is followed by while ( condition ) and a semicolon. */
+	errors_before = ctx->diag->error_count;
+	has_while = fe_accept_keyword(&ctx->lexer, FE_KW_WHILE);
+	if (has_while == 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		zc_error(ctx->diag, &token->loc, "expected 'while' after the body of a do statement");
+		skip_statement(ctx);
+		return stmt;
+	}
+
+	condition = parse_parenthesized(ctx, "while");
+	condition = condition_expression(ctx, condition);
+	stmt->expr = condition;
+	expect_closing(ctx, FE_P_SEMICOLON, "the do statement", errors_before);
+
+	/* Succeeded: the do statement. */
+	return stmt;
 }
 
-/* Parses a for statement. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses a for statement (C90 6.6.5.3) from the keyword.
+ *
+ * The three parts between the parentheses are each an expression that may be
+ * omitted; a missing condition means forever.  A declaration in the first part
+ * is a feature of the later standards, and in C90 it is an error whose header
+ * is skipped so that the body is still read.
+ */
+static struct fe_stmt *
 parse_for(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_expr *expr;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int status;
+	int is_semicolon;
+	int is_close;
+	int is_declaration;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	stmt = fe_stmt_new(ctx, FE_S_FOR, &loc);
+	errors_before = ctx->diag->error_count;
+
+	/* The header is in parentheses. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "for");
+	if (status == 0) {
+		skip_statement(ctx);
+		return stmt;
+	}
+
+	/* A declaration in the first part belongs to the later standards. */
+	is_declaration = fe_is_declaration_start(ctx);
+	if (is_declaration != 0) {
+		if (ctx->options->standard != FE_STD_C89) {
+			stmt = parse_for_declaration(ctx, stmt);
+		} else {
+			token = fe_peek(&ctx->lexer, 0);
+			zc_error(ctx->diag, &token->loc, "a declaration in a for statement is not allowed in C90");
+			skip_for_header(ctx);
+		}
+
+		stmt->body = parse_loop_body(ctx);
+		return stmt;
+	}
+
+	/* The first part is evaluated once before the loop. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (is_semicolon == 0) {
+		expr = fe_parse_expression(ctx);
+		stmt->expr = full_expression(ctx, expr);
+	}
+
+	expect_closing(ctx, FE_P_SEMICOLON, "the first part of for", errors_before);
+
+	/* The second part is the condition, tested before each iteration. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (is_semicolon == 0) {
+		expr = fe_parse_expression(ctx);
+		stmt->cond = condition_expression(ctx, expr);
+	}
+
+	expect_closing(ctx, FE_P_SEMICOLON, "the condition of for", errors_before);
+
+	/* The third part is evaluated after each iteration. */
+	is_close = token_is_punct(ctx, 0, FE_P_RPAREN);
+	if (is_close == 0) {
+		expr = fe_parse_expression(ctx);
+		stmt->step = full_expression(ctx, expr);
+	}
+
+	expect_closing(ctx, FE_P_RPAREN, "the header of for", errors_before);
+	stmt->body = parse_loop_body(ctx);
+
+	/* Succeeded: the for statement. */
+	return stmt;
 }
 
-/* Goto, continue, break, return. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses goto, continue, break and return (C90 6.6.6) from the keyword.
+ *
+ * A continue needs an enclosing loop and a break an enclosing loop or switch,
+ * which the counters of the function say.
+ */
+static struct fe_stmt *
 parse_jump(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_symbol *label;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	enum fe_keyword keyword;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	keyword = token->keyword;
+	errors_before = ctx->diag->error_count;
+
+	fe_advance(&ctx->lexer);
+
+	/* A return has its own rules about the value. */
+	if (keyword == FE_KW_RETURN) {
+		stmt = parse_return(ctx, &loc);
+		return stmt;
+	}
+
+	/* A goto names a label, which may be defined later in the function. */
+	if (keyword == FE_KW_GOTO) {
+		stmt = fe_stmt_new(ctx, FE_S_GOTO, &loc);
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_IDENT) {
+			label = fe_label_lookup(ctx, token->spelling, &token->loc);
+			label->used = 1;
+			stmt->label = label;
+			fe_advance(&ctx->lexer);
+		} else {
+			zc_error(ctx->diag, &token->loc, "expected a label name after goto");
+		}
+
+		expect_closing(ctx, FE_P_SEMICOLON, "the goto statement", errors_before);
+		return stmt;
+	}
+
+	/* A continue repeats the innermost loop. */
+	if (keyword == FE_KW_CONTINUE) {
+		stmt = fe_stmt_new(ctx, FE_S_CONTINUE, &loc);
+		if (ctx->function->loop_depth == 0)
+			zc_error(ctx->diag, &loc, "a continue statement is not inside a loop");
+
+		expect_closing(ctx, FE_P_SEMICOLON, "the continue statement", errors_before);
+		return stmt;
+	}
+
+	/* A break leaves the innermost loop or switch. */
+	stmt = fe_stmt_new(ctx, FE_S_BREAK, &loc);
+	if (ctx->function->breakable_depth == 0)
+		zc_error(ctx->diag, &loc, "a break statement is not inside a loop or a switch");
+
+	expect_closing(ctx, FE_P_SEMICOLON, "the break statement", errors_before);
+
+	/* Succeeded: the break statement. */
+	return stmt;
 }
 
-/* Identifier ':', case, default. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses a labeled statement (C90 6.6.1): an identifier label, a case or a
+ * default, up to and including the statement it labels.
+ *
+ * A case and a default are recorded in the case list of the innermost switch;
+ * outside a switch they are errors, but the statement is still read.
+ */
+static struct fe_stmt *
 parse_labeled(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_expr *expr;
+	struct fe_symbol *label;
+	struct fe_switch_info *info;
+	struct fe_function *function;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	const char *name;
+	uint64_t value;
+	unsigned long errors_before;
+	int is_default;
+	int known;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	errors_before = ctx->diag->error_count;
+
+	function = ctx->function;
+
+	/* An identifier label names a place a goto can jump to. */
+	if (token->kind == FE_T_IDENT) {
+		name = token->spelling;
+		fe_advance(&ctx->lexer);
+		fe_advance(&ctx->lexer);
+
+		label = fe_label_lookup(ctx, name, &loc);
+		if (label->label_defined != 0)
+			zc_error(ctx->diag, &loc, "label '%s' is defined twice", name);
+
+		label->label_defined = 1;
+		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
+		stmt->label = label;
+		stmt->body = fe_parse_statement(ctx);
+		return stmt;
+	}
+
+	/* A case or default names a value of the innermost switch. */
+	is_default = 0;
+	if (token->keyword == FE_KW_DEFAULT)
+		is_default = 1;
+
+	fe_advance(&ctx->lexer);
+	value = 0;
+	known = 0;
+	expr = NULL;
+	if (is_default == 0) {
+		expr = fe_parse_conditional(ctx);
+		stmt = fe_stmt_new(ctx, FE_S_CASE, &loc);
+		stmt->expr = expr;
+	} else {
+		stmt = fe_stmt_new(ctx, FE_S_DEFAULT, &loc);
+	}
+
+	expect_closing(ctx, FE_P_COLON, "the label", errors_before);
+
+	/* Outside a switch the label has no list to join. */
+	if (function->switch_stack.count == 0) {
+		if (is_default != 0)
+			zc_error(ctx->diag, &loc, "a default label is not inside a switch");
+		else
+			zc_error(ctx->diag, &loc, "a case label is not inside a switch");
+
+		stmt->body = fe_parse_statement(ctx);
+		return stmt;
+	}
+
+	/* The innermost switch gets the value, in source order. */
+	info = *(struct fe_switch_info **)zc_vec_at(&function->switch_stack, function->switch_stack.count - 1);
+	if (is_default != 0) {
+		if (info->has_default != 0)
+			zc_error(ctx->diag, &loc, "a switch has more than one default label");
+
+		info->has_default = 1;
+		add_case(info, stmt, 0, 1);
+	} else {
+		known = case_value(ctx, info, expr, &value);
+		if (known != 0)
+			add_case(info, stmt, value, 0);
+	}
+
+	stmt->body = fe_parse_statement(ctx);
+
+	/* Succeeded: the labeled statement. */
+	return stmt;
 }
 
-/* Parses an expression statement or a null statement. */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Parses an expression statement (C90 6.6.3) up to its semicolon.
+ *
+ * When the expression already reported an error, the rest of the statement is
+ * skipped without a second report.
+ */
+static struct fe_stmt *
 parse_expression_statement(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_stmt *stmt;
+	struct fe_expr *expr;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	errors_before = ctx->diag->error_count;
+
+	/* Reads the expression. */
+	expr = fe_parse_expression(ctx);
+	stmt = fe_stmt_new(ctx, FE_S_EXPR, &loc);
+	stmt->expr = expr;
+
+	/* After a mistake in the expression the rest of the statement is dropped. */
+	if (ctx->diag->error_count != errors_before) {
+		skip_statement(ctx);
+		return stmt;
+	}
+
+	/* The statement ends with a semicolon, and its expression is a full expression. */
+	fe_expect_punct(&ctx->lexer, FE_P_SEMICOLON, "the expression");
+	stmt->expr = full_expression(ctx, expr);
+
+	/* Succeeded: the expression statement. */
+	return stmt;
 }
 
-/* Calls fe_sema_full_expr unless syntax_only. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Types a full expression, except in the syntax-only mode, where it is left as
+ * it was parsed.
+ */
+static struct fe_expr *
 full_expression(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	struct fe_expr *typed;
 
-	ZC_STUB();
-	return NULL;
+	/* The syntax-only mode has no typing. */
+	if (ctx->options->syntax_only != 0)
+		return expr;
+
+	/* Types the whole tree and inserts the conversions. */
+	typed = fe_sema_full_expr(ctx, expr);
+
+	/* Succeeded: the typed tree. */
+	return typed;
 }
 
-/* Reports case values that repeat in one switch (C90 6.6.4.2) */
-ZC_STUB_STATIC static int
+/*
+ * Reports the case values that two cases of one switch share (C90 6.6.4.2): 0,
+ * or -1 when there are duplicates.
+ *
+ * The values are sorted, equal values stay in source order, and each case
+ * after the first one with a value is reported at its own place.
+ */
+static int
 check_case_duplicates(
 	struct fe_ctx *ctx,
 	struct fe_switch_info *info)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(info);
+	struct case_key *keys;
+	struct fe_case *entry;
+	struct fe_case *first;
+	size_t count;
+	size_t used;
+	size_t index;
+	int failed;
 
-	ZC_STUB();
+	count = info->cases.count;
+	failed = 0;
+
+	/* One case, or none, cannot repeat. */
+	if (count < 2)
+		return 0;
+
+	/* Collects the values of the case labels; default has no value. */
+	keys = zc_xmalloc(count * sizeof(*keys));
+	used = 0;
+	for (index = 0; index < count; index++) {
+		entry = zc_vec_at(&info->cases, index);
+		if (entry->is_default != 0)
+			continue;
+
+		keys[used].value = entry->value;
+		keys[used].index = index;
+		used++;
+	}
+
+	/* Sorts by value, so equal values are neighbors. */
+	qsort(keys, used, sizeof(*keys), compare_case_keys);
+
+	/* A value equal to its neighbor in the order is a duplicate of the earlier case. */
+	for (index = 1; index < used; index++) {
+		if (keys[index].value != keys[index - 1].value)
+			continue;
+
+		entry = zc_vec_at(&info->cases, keys[index].index);
+		first = zc_vec_at(&info->cases, keys[index - 1].index);
+		zc_error(ctx->diag, &entry->stmt->loc, "duplicate case value");
+		zc_note(ctx->diag, &first->stmt->loc, "the value is first used here");
+		failed = 1;
+	}
+
+	free(keys);
+
+	/* Reports whether any value was used twice. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: every case value is different. */
 	return 0;
 }
 
-/* Error recovery to ';' or '}'. */
-ZC_STUB_STATIC static void
+/*
+ * Skips the rest of a statement after an error.
+ *
+ * A semicolon at the outermost level ends the statement and is consumed; a
+ * closing brace at the outermost level is left for the block that owns it; a
+ * brace that opens at the outermost level is skipped with its contents, and
+ * the statement ends after it.
+ */
+static void
 skip_statement(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct fe_token *token;
+	unsigned depth;
 
-	ZC_STUB();
+	depth = 0;
+
+	/* Drops tokens until the statement is over. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		/* Only punctuators change the nesting or end the statement. */
+		if (token->kind == FE_T_PUNCT) {
+			/* A brace that opens at the outermost level starts a nested block to be skipped whole. */
+			if (token->punct == FE_P_LBRACE) {
+				depth++;
+				fe_advance(&ctx->lexer);
+				continue;
+			}
+
+			/* A closing brace is the end of a nested block, or the end of the enclosing block. */
+			if (token->punct == FE_P_RBRACE) {
+				if (depth == 0)
+					return;
+
+				depth--;
+				fe_advance(&ctx->lexer);
+				if (depth == 0)
+					return;
+
+				continue;
+			}
+
+			/* A semicolon outside a nested block ends the statement. */
+			if (token->punct == FE_P_SEMICOLON && depth == 0) {
+				fe_advance(&ctx->lexer);
+				return;
+			}
+		}
+
+		fe_advance(&ctx->lexer);
+	}
 }
 
-/* Writes one statement as an S-expression. */
-ZC_STUB_STATIC static void
+/*
+ * Writes one statement as an S-expression; depth is how deep the statement is
+ * nested, and a statement deeper than the limit is written as (...).
+ */
+static void
 dump_stmt(
 	const struct fe_stmt *stmt,
 	unsigned depth,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(stmt);
-	ZC_UNUSED_PARAMETER(depth);
-	ZC_UNUSED_PARAMETER(out);
+	unsigned index;
 
-	ZC_STUB();
+	/* A missing statement has no text of its own. */
+	if (stmt == NULL) {
+		zc_buf_puts(out, "(null)");
+		return;
+	}
+
+	/* A tree this deep is abbreviated. */
+	if (depth > DUMP_DEPTH_LIMIT) {
+		zc_buf_puts(out, "(...)");
+		return;
+	}
+
+	/* Writes the form of the kind. */
+	switch (stmt->kind) {
+	case FE_S_NULL:
+		zc_buf_puts(out, "(null)");
+		break;
+	case FE_S_EXPR:
+		zc_buf_puts(out, "(expr ");
+		fe_expr_dump(stmt->expr, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_COMPOUND:
+		zc_buf_puts(out, "(block");
+		for (index = 0; index < stmt->item_count; index++) {
+			zc_buf_putc(out, ' ');
+			dump_stmt(stmt->items[index], depth + 1, out);
+		}
+
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_DECL:
+		dump_declarations(stmt, out);
+		break;
+	case FE_S_IF:
+		zc_buf_puts(out, "(if ");
+		fe_expr_dump(stmt->expr, out);
+		zc_buf_putc(out, ' ');
+		dump_stmt(stmt->body, depth + 1, out);
+		if (stmt->else_body != NULL) {
+			zc_buf_putc(out, ' ');
+			dump_stmt(stmt->else_body, depth + 1, out);
+		}
+
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_SWITCH:
+		zc_buf_puts(out, "(switch ");
+		fe_expr_dump(stmt->expr, out);
+		zc_buf_putc(out, ' ');
+		dump_stmt(stmt->body, depth + 1, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_WHILE:
+		zc_buf_puts(out, "(while ");
+		fe_expr_dump(stmt->expr, out);
+		zc_buf_putc(out, ' ');
+		dump_stmt(stmt->body, depth + 1, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_DO:
+		zc_buf_puts(out, "(do ");
+		dump_stmt(stmt->body, depth + 1, out);
+		zc_buf_putc(out, ' ');
+		fe_expr_dump(stmt->expr, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_FOR:
+		zc_buf_puts(out, "(for ");
+		dump_optional(stmt->expr, out);
+		zc_buf_putc(out, ' ');
+		dump_optional(stmt->cond, out);
+		zc_buf_putc(out, ' ');
+		dump_optional(stmt->step, out);
+		zc_buf_putc(out, ' ');
+		dump_stmt(stmt->body, depth + 1, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_GOTO:
+		zc_buf_puts(out, "(goto ");
+		if (stmt->label != NULL)
+			zc_buf_puts(out, stmt->label->name);
+
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_CONTINUE:
+		zc_buf_puts(out, "(continue)");
+		break;
+	case FE_S_BREAK:
+		zc_buf_puts(out, "(break)");
+		break;
+	case FE_S_RETURN:
+		zc_buf_puts(out, "(return");
+		if (stmt->expr != NULL) {
+			zc_buf_putc(out, ' ');
+			fe_expr_dump(stmt->expr, out);
+		}
+
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_LABEL:
+		zc_buf_puts(out, "(label ");
+		zc_buf_puts(out, stmt->label->name);
+		zc_buf_putc(out, ' ');
+		dump_stmt(stmt->body, depth + 1, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_CASE:
+		zc_buf_puts(out, "(case ");
+		fe_expr_dump(stmt->expr, out);
+		zc_buf_putc(out, ' ');
+		dump_stmt(stmt->body, depth + 1, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_S_DEFAULT:
+		zc_buf_puts(out, "(default ");
+		dump_stmt(stmt->body, depth + 1, out);
+		zc_buf_putc(out, ')');
+		break;
+	default:
+		zc_buf_puts(out, "(unknown)");
+		break;
+	}
 }
 
 /* Parses a block item that may be a declaration after statements (C99 6.8.2) */
@@ -275,4 +1181,439 @@ parse_for_declaration(
 
 	ZC_STUB();
 	return NULL;
+}
+
+/* Tells whether the token at distance is the punctuator. */
+static int
+token_is_punct(
+	struct fe_ctx *ctx,
+	unsigned distance,
+	enum fe_punct punct)
+{
+	const struct fe_token *token;
+
+	/* Looks at the token. */
+	token = fe_peek(&ctx->lexer, distance);
+	if (token->kind != FE_T_PUNCT)
+		return 0;
+
+	/* Only the wanted punctuator matches. */
+	if (token->punct != punct)
+		return 0;
+
+	/* The punctuator is there. */
+	return 1;
+}
+
+/*
+ * Takes the closing punctuator of a construct.
+ *
+ * When the construct already reported an error since errors_before, the
+ * punctuator is taken if it is there and its absence is not reported, so one
+ * mistake is not diagnosed twice.
+ */
+static void
+expect_closing(
+	struct fe_ctx *ctx,
+	enum fe_punct punct,
+	const char *context,
+	unsigned long errors_before)
+{
+	/* After an error the missing token is probably a consequence of it. */
+	if (ctx->diag->error_count != errors_before) {
+		fe_accept_punct(&ctx->lexer, punct);
+		return;
+	}
+
+	/* Otherwise the punctuator has to be there. */
+	fe_expect_punct(&ctx->lexer, punct, context);
+}
+
+/*
+ * Makes the null statement that stands for a statement that was not read.
+ */
+static struct fe_stmt *
+null_statement(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc)
+{
+	struct fe_stmt *stmt;
+
+	/* A null statement at the place of the mistake. */
+	stmt = fe_stmt_new(ctx, FE_S_NULL, loc);
+
+	/* Succeeded: the stand-in statement. */
+	return stmt;
+}
+
+/*
+ * Reads ( expression ) after the keyword of a selection or iteration statement.
+ *
+ * The expression is parsed but not typed; the caller types it as a condition
+ * or as a controlling expression.
+ */
+static struct fe_expr *
+parse_parenthesized(
+	struct fe_ctx *ctx,
+	const char *context)
+{
+	struct fe_expr *expr;
+	unsigned long errors_before;
+
+	errors_before = ctx->diag->error_count;
+
+	/* The expression is in parentheses; a missing opening one is reported once, for both. */
+	fe_expect_punct(&ctx->lexer, FE_P_LPAREN, context);
+	expr = fe_parse_expression(ctx);
+	expect_closing(ctx, FE_P_RPAREN, context, errors_before);
+
+	/* Succeeded: the expression between the parentheses. */
+	return expr;
+}
+
+/*
+ * Types a controlling expression as a full expression and a scalar condition,
+ * except in the syntax-only mode.
+ */
+static struct fe_expr *
+condition_expression(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	struct fe_expr *typed;
+
+	/* The syntax-only mode has no typing. */
+	if (ctx->options->syntax_only != 0)
+		return expr;
+
+	/* Types the tree, then requires a scalar value. */
+	typed = full_expression(ctx, expr);
+	typed = fe_sema_condition(ctx, typed);
+
+	/* Succeeded: the typed condition. */
+	return typed;
+}
+
+/*
+ * Reads the body of a loop, which is the statement a break and a continue
+ * belong to.
+ */
+static struct fe_stmt *
+parse_loop_body(
+	struct fe_ctx *ctx)
+{
+	struct fe_stmt *body;
+
+	/* A break or continue in the body leaves or repeats this loop. */
+	ctx->function->loop_depth++;
+	ctx->function->breakable_depth++;
+	body = fe_parse_statement(ctx);
+	ctx->function->breakable_depth--;
+	ctx->function->loop_depth--;
+
+	/* Succeeded: the body. */
+	return body;
+}
+
+/*
+ * Skips the rest of the header of a for statement, through its closing
+ * parenthesis, after an error in its first part.
+ */
+static void
+skip_for_header(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned depth;
+
+	depth = 0;
+
+	/* Drops tokens through the parenthesis that closes the header. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		/* A brace is where the header cannot continue: the body or the block is next. */
+		if (token->kind == FE_T_PUNCT &&
+		    (token->punct == FE_P_LBRACE || token->punct == FE_P_RBRACE))
+			return;
+
+		/* Only punctuators change the nesting of the header. */
+		if (token->kind == FE_T_PUNCT) {
+			/* A parenthesis opens a nested group. */
+			if (token->punct == FE_P_LPAREN)
+				depth++;
+
+			/* The parenthesis at the outermost level closes the header. */
+			if (token->punct == FE_P_RPAREN) {
+				fe_advance(&ctx->lexer);
+				if (depth == 0)
+					return;
+
+				depth--;
+				continue;
+			}
+		}
+
+		fe_advance(&ctx->lexer);
+	}
+}
+
+/*
+ * Parses a return statement (C90 6.6.6.4) after the keyword.
+ *
+ * A value is an error in a function that returns void; a missing value in
+ * another function is a warning under -Wall.  A returned value is converted to
+ * the return type by the rules of assignment.
+ */
+static struct fe_stmt *
+parse_return(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc)
+{
+	struct fe_stmt *stmt;
+	struct fe_expr *expr;
+	const struct fe_type *result_type;
+	unsigned long errors_before;
+	int is_semicolon;
+	int is_void;
+
+	stmt = fe_stmt_new(ctx, FE_S_RETURN, loc);
+	errors_before = ctx->diag->error_count;
+	result_type = ctx->function->type->base;
+	is_void = 0;
+	if (result_type->kind == FE_TY_VOID)
+		is_void = 1;
+
+	/* A value follows unless the statement ends at once. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (is_semicolon == 0) {
+		expr = fe_parse_expression(ctx);
+
+		/* A function that returns void cannot return a value. */
+		if (is_void != 0)
+			zc_error(ctx->diag, loc, "a return statement with a value in a function that returns void");
+
+		stmt->expr = full_expression(ctx, expr);
+
+		/* The value is converted to the type the function returns. */
+		if (is_void == 0 && ctx->options->syntax_only == 0)
+			stmt->expr = fe_sema_assign_convert(ctx, stmt->expr, result_type, "return");
+	} else if (is_void == 0 && ctx->options->warn_all != 0) {
+		/* A function that returns a value should not return without one. */
+		zc_warning(ctx->diag, loc, "a return statement without a value in a function that returns a value");
+	}
+
+	expect_closing(ctx, FE_P_SEMICOLON, "the return statement", errors_before);
+
+	/* Succeeded: the return statement. */
+	return stmt;
+}
+
+/*
+ * Gets the value of a case label: 1 with the value in *value, or 0 when the
+ * label has no usable value.
+ *
+ * In the syntax-only mode only an integer literal has a value, and it is used
+ * as written; any other expression is left unevaluated and the label joins no
+ * list.  Otherwise the expression is an integral constant expression, which is
+ * converted to the promoted type of the controlling expression (C90 6.6.4.2).
+ */
+static int
+case_value(
+	struct fe_ctx *ctx,
+	struct fe_switch_info *info,
+	struct fe_expr *expr,
+	uint64_t *value)
+{
+	uint64_t constant;
+	uint64_t size;
+	int status;
+	int is_signed;
+
+	/* The syntax-only mode knows the integer literals only. */
+	if (ctx->options->syntax_only != 0) {
+		if (expr->kind != FE_E_INT)
+			return 0;
+
+		/* A character constant takes the type of its prefix, so its value is left to the typing pass. */
+		if (expr->is_char_constant != 0)
+			return 0;
+
+		*value = expr->int_value;
+		return 1;
+	}
+
+	/* The label has to be an integral constant expression. */
+	status = fe_const_int(ctx, expr, "case label", &constant);
+	if (status == 0)
+		return 0;
+
+	/* The value is converted to the type the controlling expression was promoted to. */
+	size = fe_type_size(ctx, info->control_type, &expr->loc);
+	is_signed = fe_type_is_signed(ctx, info->control_type);
+	*value = zc_int_wrap(constant, (unsigned)(size * 8), is_signed);
+
+	/* Succeeded: the converted value. */
+	return 1;
+}
+
+/*
+ * Appends a case or default to the case list of a switch.
+ *
+ * The statement points into the list until the list is moved into the arena.
+ */
+static void
+add_case(
+	struct fe_switch_info *info,
+	struct fe_stmt *stmt,
+	uint64_t value,
+	int is_default)
+{
+	struct fe_case *entry;
+
+	/* The entry remembers its statement, which the code generator turns into a block. */
+	entry = zc_vec_push(&info->cases);
+	entry->value = value;
+	entry->is_default = is_default;
+	entry->stmt = stmt;
+	stmt->case_entry = entry;
+}
+
+/*
+ * Moves the case list of a switch into the arena and points each case
+ * statement at its new entry.
+ *
+ * After this the list is read-only and owned by the arena: it is not pushed to
+ * or freed, which the parse of the function body no longer needs.
+ */
+static void
+freeze_cases(
+	struct fe_ctx *ctx,
+	struct fe_switch_info *info)
+{
+	struct fe_case *entries;
+	struct fe_case *entry;
+	size_t count;
+	size_t index;
+
+	count = info->cases.count;
+
+	/* A switch without cases has nothing to move. */
+	if (count == 0)
+		return;
+
+	/* Copies the entries, and makes each case statement point at its copy. */
+	entries = zc_arena_alloc(&ctx->arena, count * sizeof(*entries), 8);
+	for (index = 0; index < count; index++) {
+		entry = zc_vec_at(&info->cases, index);
+		entries[index] = *entry;
+		entries[index].stmt->case_entry = &entries[index];
+	}
+
+	/* The vector's own memory is released and the list is the arena's copy. */
+	zc_vec_free(&info->cases);
+	info->cases.items = entries;
+	info->cases.count = count;
+}
+
+/*
+ * Orders two case values for qsort: by value, then by position in the list.
+ */
+static int
+compare_case_keys(
+	const void *left,
+	const void *right)
+{
+	const struct case_key *left_key;
+	const struct case_key *right_key;
+
+	left_key = left;
+	right_key = right;
+
+	/* The smaller value comes first. */
+	if (left_key->value < right_key->value)
+		return -1;
+
+	/* The larger value comes last. */
+	if (left_key->value > right_key->value)
+		return 1;
+
+	/* Equal values keep their order in the source. */
+	if (left_key->index < right_key->index)
+		return -1;
+
+	/* The later case comes last. */
+	if (left_key->index > right_key->index)
+		return 1;
+
+	/* Same value at the same place. */
+	return 0;
+}
+
+/*
+ * Reports each label that a goto named but no statement defined.
+ *
+ * The labels are visited in the order they were first mentioned.
+ */
+static void
+check_labels_defined(
+	struct fe_ctx *ctx,
+	struct fe_function *function)
+{
+	struct zc_hash_entry *entry;
+	struct fe_symbol *label;
+	size_t index;
+
+	/* Looks at every label of the function. */
+	for (index = 0; index < function->labels.entries.count; index++) {
+		entry = zc_vec_at(&function->labels.entries, index);
+		label = entry->value;
+		if (label->used != 0 && label->label_defined == 0)
+			zc_error(ctx->diag, &label->loc, "label '%s' is used but not defined", label->name);
+	}
+}
+
+/*
+ * Writes the objects of a declaration item as <decl name : type> each.
+ */
+static void
+dump_declarations(
+	const struct fe_stmt *stmt,
+	struct zc_buf *out)
+{
+	const struct fe_local_decl *local;
+	unsigned index;
+
+	/* Each object has its own form; an initializer is only marked. */
+	for (index = 0; index < stmt->decl_count; index++) {
+		local = &stmt->decls[index];
+		if (index != 0)
+			zc_buf_putc(out, ' ');
+
+		zc_buf_printf(out, "<decl %s : ", local->symbol->name);
+		fe_type_print(local->symbol->type, out);
+		if (local->init != NULL)
+			zc_buf_puts(out, " = init");
+
+		zc_buf_putc(out, '>');
+	}
+}
+
+/*
+ * Writes an expression that may be omitted: the expression, or - for none.
+ */
+static void
+dump_optional(
+	const struct fe_expr *expr,
+	struct zc_buf *out)
+{
+	/* An omitted part is a dash. */
+	if (expr == NULL) {
+		zc_buf_putc(out, '-');
+		return;
+	}
+
+	fe_expr_dump(expr, out);
 }
