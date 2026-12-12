@@ -10,6 +10,13 @@
  * operators, casts, unary and postfix expressions, the va_* and offsetof
  * builtins, and an S-expression dump for tests.  Typing is left to the
  * semantic checks.
+ *
+ * The parser builds the tree exactly as it is written: a name stays a name,
+ * a constant keeps the facts of its token, and the left side of an
+ * assignment is whatever conditional expression was read.  After a
+ * diagnostic a parse function still returns a tree (an int 0), so a caller
+ * never meets NULL, and it does not consume the token it could not use, so
+ * the statement parser can resynchronize on it.
  */
 
 #include <string.h>
@@ -22,62 +29,234 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-ZC_STUB_STATIC static struct fe_expr *parse_binary(struct fe_ctx *ctx, unsigned min_level);
-ZC_STUB_STATIC static unsigned binary_level(enum fe_punct punct);
-ZC_STUB_STATIC static struct fe_expr *parse_cast(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_expr *parse_unary(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_expr *parse_postfix(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_expr *parse_primary(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_expr *parse_arguments(struct fe_ctx *ctx, struct fe_expr *callee);
-ZC_STUB_STATIC static struct fe_expr *parse_va_builtin(struct fe_ctx *ctx, enum fe_keyword keyword);
-ZC_STUB_STATIC static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
-ZC_STUB_STATIC static enum fe_punct compound_operator(enum fe_punct punct);
-ZC_STUB_STATIC static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
+/*
+ * The spelling of one binary or compound-assignment operator, for the
+ * S-expression dump.
+ */
+struct operator_name {
+	enum fe_punct punct;
+	const char *text;
+};
+
+/*
+ * The spellings of the operators that FE_E_BINARY and FE_E_COMPOUND carry in
+ * their op field; a compound assignment is dumped with an '=' added.  The
+ * table is read-only and lives for the whole run.
+ *
+ * Values referenced: [C90] 6.1.5 Operators.
+ */
+static const struct operator_name operator_names[] = {
+	{ FE_P_STAR, "*" },
+	{ FE_P_SLASH, "/" },
+	{ FE_P_PERCENT, "%" },
+	{ FE_P_PLUS, "+" },
+	{ FE_P_MINUS, "-" },
+	{ FE_P_SHL, "<<" },
+	{ FE_P_SHR, ">>" },
+	{ FE_P_LT, "<" },
+	{ FE_P_GT, ">" },
+	{ FE_P_LE, "<=" },
+	{ FE_P_GE, ">=" },
+	{ FE_P_EQ, "==" },
+	{ FE_P_NE, "!=" },
+	{ FE_P_AMP, "&" },
+	{ FE_P_CARET, "^" },
+	{ FE_P_PIPE, "|" }
+};
+
+static struct fe_expr *parse_binary(struct fe_ctx *ctx, unsigned min_level);
+static unsigned binary_level(enum fe_punct punct);
+static struct fe_expr *parse_cast(struct fe_ctx *ctx);
+static struct fe_expr *parse_unary(struct fe_ctx *ctx);
+static struct fe_expr *parse_postfix(struct fe_ctx *ctx);
+static struct fe_expr *parse_primary(struct fe_ctx *ctx);
+static struct fe_expr *parse_arguments(struct fe_ctx *ctx, struct fe_expr *callee);
+static struct fe_expr *parse_va_builtin(struct fe_ctx *ctx, enum fe_keyword keyword);
+static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
+static enum fe_punct compound_operator(enum fe_punct punct);
+static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
 ZC_STUB_STATIC static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
 ZC_STUB_STATIC static struct fe_expr *parse_generic(struct fe_ctx *ctx);
 ZC_STUB_STATIC static struct fe_expr *parse_alignof(struct fe_ctx *ctx);
+static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
+static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
+static struct fe_expr *error_expression(struct fe_ctx *ctx, const struct zc_loc *loc);
+static struct fe_expr *operand_node(struct fe_ctx *ctx, enum fe_expr_kind kind, const struct zc_loc *loc, struct fe_expr *operand);
+static struct fe_expr *unary_expression(struct fe_ctx *ctx, enum fe_expr_kind kind);
+static struct fe_expr *string_literal(struct fe_ctx *ctx);
+static const char *operator_text(enum fe_punct punct);
+static void append_decimal(struct zc_buf *out, uint64_t value, int negative);
+static void dump_integer(const struct fe_expr *expr, struct zc_buf *out);
+static void dump_float(const struct fe_expr *expr, struct zc_buf *out);
+static void dump_string(const struct fe_string *string, struct zc_buf *out);
+static void dump_type(const struct fe_type *type, struct zc_buf *out);
+static void dump_operator(const char *name, const struct fe_expr *left, const struct fe_expr *right, const struct fe_expr *third, struct zc_buf *out);
+static void dump_operator_text(const char *prefix, enum fe_punct punct, const char *suffix, const struct fe_expr *left, const struct fe_expr *right, struct zc_buf *out);
 
 /*
- * 6.3.17 expression (comma).
+ * Parses an expression (C90 6.3.17): assignment-expressions joined by commas.
+ *
+ * A comma expression is a left-leaning chain, so a, b, c is (a, b), c.
  */
 struct fe_expr *
 fe_parse_expression(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *left;
+	struct fe_expr *right;
+	struct fe_expr *node;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int is_comma;
 
-	ZC_STUB();
-	return NULL;
+	/* Reads the first assignment-expression. */
+	left = fe_parse_assignment(ctx);
+
+	/* Joins every following ", assignment-expression" to what was read. */
+	for (;;) {
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma == 0)
+			break;
+
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		fe_advance(&ctx->lexer);
+
+		right = fe_parse_assignment(ctx);
+
+		node = fe_expr_new(ctx, FE_E_COMMA, &loc);
+		node->left = left;
+		node->right = right;
+		left = node;
+	}
+
+	/* Succeeded: the whole comma expression. */
+	return left;
 }
 
 /*
- * 6.3.16 assignment-expression.
+ * Parses an assignment-expression (C90 6.3.16).
+ *
+ * The grammar wants a unary expression on the left of the operator; the
+ * parser reads a conditional expression there and leaves the check that it is
+ * a modifiable lvalue to the semantic pass, so that a mistake is reported with
+ * its type.  The right side is another assignment-expression.
  */
 struct fe_expr *
 fe_parse_assignment(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *left;
+	struct fe_expr *right;
+	struct fe_expr *node;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	enum fe_punct punct;
+	enum fe_punct binary;
 
-	ZC_STUB();
-	return NULL;
+	/* Reads the left side, or the whole expression when no assignment follows. */
+	left = fe_parse_conditional(ctx);
+
+	/* Only an assignment operator continues the expression. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind != FE_T_PUNCT)
+		return left;
+
+	punct = token->punct;
+	loc = token->loc;
+
+	/* A plain assignment. */
+	if (punct == FE_P_ASSIGN) {
+		fe_advance(&ctx->lexer);
+		right = fe_parse_assignment(ctx);
+
+		node = fe_expr_new(ctx, FE_E_ASSIGN, &loc);
+		node->left = left;
+		node->right = right;
+
+		/* Succeeded: the assignment. */
+		return node;
+	}
+
+	/* An operator that is not an assignment operator ends the expression. */
+	binary = compound_operator(punct);
+	if (binary == FE_P_NONE)
+		return left;
+
+	/* A compound assignment keeps the binary operator it applies. */
+	fe_advance(&ctx->lexer);
+	right = fe_parse_assignment(ctx);
+
+	node = fe_expr_new(ctx, FE_E_COMPOUND, &loc);
+	node->op = binary;
+	node->left = left;
+	node->right = right;
+
+	/* Succeeded: the compound assignment. */
+	return node;
 }
 
 /*
- * 6.4 constant-expression syntax.
+ * Parses a conditional-expression, which is also the syntax of a constant
+ * expression (C90 6.3.15, 6.4).
+ *
+ * The result is the right-associative chain a ? b : c ? d : e, with a comma
+ * expression allowed between the ? and the :.
  */
 struct fe_expr *
 fe_parse_conditional(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *condition;
+	struct fe_expr *then_part;
+	struct fe_expr *else_part;
+	struct fe_expr *node;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int is_question;
+	int has_colon;
 
-	ZC_STUB();
-	return NULL;
+	/* Reads the part that is a condition when a ? follows. */
+	condition = parse_binary(ctx, 1);
+
+	/* Without a ? the expression is complete. */
+	is_question = token_is_punct(ctx, 0, FE_P_QUESTION);
+	if (is_question == 0)
+		return condition;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* Reads the first arm, which is a full expression, and the colon after it. */
+	errors_before = ctx->diag->error_count;
+	then_part = fe_parse_expression(ctx);
+	has_colon = fe_accept_punct(&ctx->lexer, FE_P_COLON);
+	if (has_colon == 0 && ctx->diag->error_count == errors_before)
+		fe_expect_punct(&ctx->lexer, FE_P_COLON, "the true arm of '?'");
+
+	/* Without the colon the second arm cannot be told from what follows, so it is not read. */
+	if (has_colon == 0) {
+		else_part = error_expression(ctx, &loc);
+	} else {
+		else_part = fe_parse_conditional(ctx);
+	}
+
+	node = fe_expr_new(ctx, FE_E_COND, &loc);
+	node->left = condition;
+	node->right = then_part;
+	node->third = else_part;
+
+	/* Succeeded: the conditional expression. */
+	return node;
 }
 
 /*
  * Returns a new zero-filled expression node (arena).
+ *
+ * The node is of the given kind at the given place; every other field starts
+ * at zero, which is "not typed yet" for the semantic pass.
  */
 struct fe_expr *
 fe_expr_new(
@@ -85,157 +264,1054 @@ fe_expr_new(
 	enum fe_expr_kind kind,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_expr *expr;
 
-	ZC_STUB();
-	return NULL;
+	/* Takes zero-filled storage for the node. */
+	expr = zc_arena_alloc(&ctx->arena, sizeof(*expr), 8);
+	expr->kind = kind;
+
+	/* A node made without a place keeps the zero place. */
+	if (loc != NULL)
+		expr->loc = *loc;
+
+	/* Succeeded: the new node. */
+	return expr;
 }
 
 /*
- * S-expression for tests and -dump.
+ * Writes an expression as an S-expression.
+ *
+ * Constants are written as numbers, floating constants as the hexadecimal
+ * bits of their format, strings in quotes, an identifier as its name, and
+ * every operator as (operator operands); the exact forms are fixed by what
+ * the tests compare against.
  */
 void
 fe_expr_dump(
 	const struct fe_expr *expr,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(out);
-
-	ZC_STUB();
+	/* Writes the tree. */
+	dump_expr(expr, out);
 }
 
-/* Precedence climbing over levels 1..10. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Reads the binary operators of levels min_level to 10 by precedence climbing.
+ *
+ * The level of an operator is 10 for * / %, 9 for + -, 8 for << >>, 7 for the
+ * relational operators, 6 for == !=, 5 for &, 4 for ^, 3 for |, 2 for && and
+ * 1 for ||; all of them associate to the left.
+ *
+ * Procedure referenced: [C90] 6.3.5 to 6.3.14.
+ */
+static struct fe_expr *
 parse_binary(
 	struct fe_ctx *ctx,
 	unsigned min_level)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(min_level);
+	struct fe_expr *left;
+	struct fe_expr *right;
+	struct fe_expr *node;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	enum fe_punct punct;
+	enum fe_expr_kind kind;
+	unsigned level;
 
-	ZC_STUB();
-	return NULL;
+	/* Reads the left operand, which binds tighter than any binary operator. */
+	left = parse_cast(ctx);
+
+	/* Folds in each operator of at least the wanted level, from left to right. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+
+		/* Only a punctuator can be an operator. */
+		if (token->kind != FE_T_PUNCT)
+			break;
+
+		/* An operator of a lower level belongs to a caller further out. */
+		punct = token->punct;
+		level = binary_level(punct);
+		if (level == 0)
+			break;
+
+		/* An operator that binds more loosely than this call is allowed to read ends the operand. */
+		if (level < min_level)
+			break;
+
+		loc = token->loc;
+		fe_advance(&ctx->lexer);
+
+		/* The right operand binds only operators of a higher level, which makes the operator left-associative. */
+		right = parse_binary(ctx, level + 1);
+
+		/* The logical operators have nodes of their own; the others share one. */
+		kind = FE_E_BINARY;
+		if (punct == FE_P_ANDAND)
+			kind = FE_E_ANDAND;
+		else if (punct == FE_P_OROR)
+			kind = FE_E_OROR;
+
+		node = fe_expr_new(ctx, kind, &loc);
+		node->op = punct;
+		node->left = left;
+		node->right = right;
+		left = node;
+	}
+
+	/* Succeeded: the operand or the chain of operators. */
+	return left;
 }
 
-/* 0 when not a binary operator. */
-ZC_STUB_STATIC static unsigned
+/*
+ * Returns the precedence level of a binary operator, or 0 when it is not one.
+ */
+static unsigned
 binary_level(
 	enum fe_punct punct)
 {
-	ZC_UNUSED_PARAMETER(punct);
+	unsigned level;
 
-	ZC_STUB();
-	return 0;
+	level = 0;
+
+	/* Looks the operator up by its group in the grammar. */
+	switch (punct) {
+	case FE_P_STAR:
+	case FE_P_SLASH:
+	case FE_P_PERCENT:
+		level = 10;
+		break;
+	case FE_P_PLUS:
+	case FE_P_MINUS:
+		level = 9;
+		break;
+	case FE_P_SHL:
+	case FE_P_SHR:
+		level = 8;
+		break;
+	case FE_P_LT:
+	case FE_P_GT:
+	case FE_P_LE:
+	case FE_P_GE:
+		level = 7;
+		break;
+	case FE_P_EQ:
+	case FE_P_NE:
+		level = 6;
+		break;
+	case FE_P_AMP:
+		level = 5;
+		break;
+	case FE_P_CARET:
+		level = 4;
+		break;
+	case FE_P_PIPE:
+		level = 3;
+		break;
+	case FE_P_ANDAND:
+		level = 2;
+		break;
+	case FE_P_OROR:
+		level = 1;
+		break;
+	default:
+		break;
+	}
+
+	/* Reports the level; 0 stands for "not a binary operator". */
+	return level;
 }
 
-/* 6.3.4. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses a cast-expression (C90 6.3.4): a parenthesized type name and its
+ * operand, or a unary expression.
+ *
+ * A '(' starts a cast exactly when a type name follows it, which the
+ * typedef-name rule decides.
+ */
+static struct fe_expr *
 parse_cast(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *node;
+	struct fe_expr *operand;
+	const struct fe_token *token;
+	const struct fe_type *type;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int is_paren;
+	int starts_type;
+	int is_brace;
 
-	ZC_STUB();
-	return NULL;
+	/* Anything that does not start with '(' is not a cast. */
+	is_paren = token_is_punct(ctx, 0, FE_P_LPAREN);
+	if (is_paren == 0) {
+		node = parse_unary(ctx);
+		return node;
+	}
+
+	/* A parenthesized expression is not a cast. */
+	starts_type = fe_is_type_name_start(ctx, 1);
+	if (starts_type == 0) {
+		node = parse_unary(ctx);
+		return node;
+	}
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* Reads the type name and the closing parenthesis. */
+	errors_before = ctx->diag->error_count;
+	type = fe_parse_type_name(ctx);
+	expect_closing(ctx, FE_P_RPAREN, "the type name of a cast", errors_before);
+
+	/* A brace after the type name is a compound literal, which only the later standards have. */
+	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+	if (is_brace != 0 && ctx->options->standard != FE_STD_C89) {
+		node = parse_compound_literal(ctx, type, &loc);
+		return node;
+	}
+
+	/* The operand of the cast is itself a cast-expression. */
+	operand = parse_cast(ctx);
+
+	node = fe_expr_new(ctx, FE_E_CAST, &loc);
+	node->type_operand = type;
+	node->left = operand;
+
+	/* Succeeded: the cast. */
+	return node;
 }
 
-/* 6.3.3. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses a unary-expression (C90 6.3.3).
+ *
+ * The prefix ++ and -- take a unary expression; the other unary operators
+ * take a cast-expression; sizeof takes either a parenthesized type name or a
+ * unary expression.
+ */
+static struct fe_expr *
 parse_unary(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *node;
+	struct fe_expr *operand;
+	const struct fe_token *token;
+	const struct fe_type *type;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	enum fe_expr_kind kind;
+	int starts_type;
+	int is_paren;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+
+	/* A prefix operator is read from its punctuator. */
+	if (token->kind == FE_T_PUNCT) {
+		kind = FE_E_INT;
+		switch (token->punct) {
+		case FE_P_INC:
+			kind = FE_E_PRE_INC;
+			break;
+		case FE_P_DEC:
+			kind = FE_E_PRE_DEC;
+			break;
+		case FE_P_AMP:
+			kind = FE_E_ADDR;
+			break;
+		case FE_P_STAR:
+			kind = FE_E_DEREF;
+			break;
+		case FE_P_PLUS:
+			kind = FE_E_POS;
+			break;
+		case FE_P_MINUS:
+			kind = FE_E_NEG;
+			break;
+		case FE_P_TILDE:
+			kind = FE_E_BITNOT;
+			break;
+		case FE_P_BANG:
+			kind = FE_E_NOT;
+			break;
+		default:
+			break;
+		}
+
+		/* Reads the operand of the operator that was found. */
+		if (kind != FE_E_INT) {
+			node = unary_expression(ctx, kind);
+			return node;
+		}
+	}
+
+	/* Later standards add _Alignof, which has the form of sizeof. */
+	if (token->kind == FE_T_KEYWORD &&
+	    token->keyword == FE_KW_ALIGNOF &&
+	    ctx->options->standard != FE_STD_C89) {
+		node = parse_alignof(ctx);
+		return node;
+	}
+
+	/* Anything but sizeof is a postfix expression. */
+	if (token->kind != FE_T_KEYWORD || token->keyword != FE_KW_SIZEOF) {
+		node = parse_postfix(ctx);
+		return node;
+	}
+
+	fe_advance(&ctx->lexer);
+
+	/* "sizeof ( type-name )" is the size of a type; any other operand is a unary expression. */
+	is_paren = token_is_punct(ctx, 0, FE_P_LPAREN);
+	starts_type = 0;
+	if (is_paren != 0)
+		starts_type = fe_is_type_name_start(ctx, 1);
+
+	/* The size of a type is written with a parenthesized type name. */
+	if (starts_type != 0) {
+		fe_advance(&ctx->lexer);
+
+		errors_before = ctx->diag->error_count;
+		type = fe_parse_type_name(ctx);
+		expect_closing(ctx, FE_P_RPAREN, "the type name of sizeof", errors_before);
+
+		node = fe_expr_new(ctx, FE_E_SIZEOF_TYPE, &loc);
+		node->type_operand = type;
+
+		/* Succeeded: the size of a type. */
+		return node;
+	}
+
+	/* The operand of sizeof is not evaluated, but it is read like any unary expression. */
+	operand = parse_unary(ctx);
+
+	node = fe_expr_new(ctx, FE_E_SIZEOF_EXPR, &loc);
+	node->left = operand;
+
+	/* Succeeded: the size of an expression. */
+	return node;
 }
 
-/* 6.3.2. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses a postfix-expression (C90 6.3.2): a primary expression followed by
+ * any number of subscripts, calls, member selections and postfix ++ and --.
+ */
+static struct fe_expr *
 parse_postfix(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *expr;
+	struct fe_expr *node;
+	struct fe_expr *index;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	enum fe_punct punct;
+	enum fe_expr_kind kind;
 
-	ZC_STUB();
-	return NULL;
+	/* Reads the operand the suffixes apply to. */
+	expr = parse_primary(ctx);
+
+	/* Applies the suffixes one after another, each to the result so far. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind != FE_T_PUNCT)
+			break;
+
+		punct = token->punct;
+		loc = token->loc;
+
+		/* A subscript takes an expression in brackets. */
+		if (punct == FE_P_LBRACKET) {
+			fe_advance(&ctx->lexer);
+
+			errors_before = ctx->diag->error_count;
+			index = fe_parse_expression(ctx);
+			expect_closing(ctx, FE_P_RBRACKET, "the subscript", errors_before);
+
+			node = fe_expr_new(ctx, FE_E_INDEX, &loc);
+			node->left = expr;
+			node->right = index;
+			expr = node;
+			continue;
+		}
+
+		/* A call takes its arguments in parentheses. */
+		if (punct == FE_P_LPAREN) {
+			expr = parse_arguments(ctx, expr);
+			continue;
+		}
+
+		/* A member selection takes the name of a member. */
+		if (punct == FE_P_DOT || punct == FE_P_ARROW) {
+			fe_advance(&ctx->lexer);
+
+			kind = FE_E_MEMBER;
+			if (punct == FE_P_ARROW)
+				kind = FE_E_ARROW;
+
+			node = fe_expr_new(ctx, kind, &loc);
+			node->left = expr;
+
+			/* The member name is an identifier. */
+			token = fe_peek(&ctx->lexer, 0);
+			if (token->kind == FE_T_IDENT) {
+				node->member_name = token->spelling;
+				fe_advance(&ctx->lexer);
+			} else {
+				zc_error(ctx->diag, &token->loc, "expected a member name after the selection operator");
+				node->member_name = "";
+			}
+
+			expr = node;
+			continue;
+		}
+
+		/* A postfix increment or decrement ends the chain of suffixes it can take. */
+		if (punct == FE_P_INC || punct == FE_P_DEC) {
+			fe_advance(&ctx->lexer);
+
+			kind = FE_E_POST_INC;
+			if (punct == FE_P_DEC)
+				kind = FE_E_POST_DEC;
+
+			node = fe_expr_new(ctx, kind, &loc);
+			node->left = expr;
+			expr = node;
+			continue;
+		}
+
+		/* Any other punctuator ends the expression. */
+		break;
+	}
+
+	/* Succeeded: the primary expression with its suffixes. */
+	return expr;
 }
 
-/* 6.3.1. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses a primary-expression (C90 6.3.1): an identifier, a constant, a
+ * string literal, a parenthesized expression, or one of the builtins that
+ * have a syntax of their own.
+ *
+ * An identifier is kept by name; the semantic pass resolves it.  When no
+ * expression starts here the error is reported and an int 0 is returned
+ * without consuming the token, so the caller can resynchronize on it.
+ */
+static struct fe_expr *
 parse_primary(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *expr;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	enum fe_keyword keyword;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+
+	/* Chooses by the kind of the current token. */
+	switch (token->kind) {
+	case FE_T_IDENT:
+		/* A name; the semantic pass finds what it denotes. */
+		expr = fe_expr_new(ctx, FE_E_IDENT, &loc);
+		expr->name = token->spelling;
+		fe_advance(&ctx->lexer);
+		return expr;
+
+	case FE_T_INT_CONST:
+		/* An integer constant keeps the type its suffix and size gave it. */
+		expr = fe_expr_new(ctx, FE_E_INT, &loc);
+		expr->int_value = token->int_value;
+		expr->int_type = token->int_type;
+		fe_advance(&ctx->lexer);
+		return expr;
+
+	case FE_T_CHAR_CONST:
+		/* A character constant is an integer whose type depends on its prefix. */
+		expr = fe_expr_new(ctx, FE_E_INT, &loc);
+		expr->int_value = token->int_value;
+		expr->int_type = token->int_type;
+		expr->is_char_constant = 1;
+		expr->char_kind = token->char_kind;
+		fe_advance(&ctx->lexer);
+		return expr;
+
+	case FE_T_FLOAT_CONST:
+		/* A floating constant keeps its value and the type its suffix gave it. */
+		expr = fe_expr_new(ctx, FE_E_FLOAT, &loc);
+		expr->float_value = token->float_value;
+		expr->float_type = token->float_type;
+		fe_advance(&ctx->lexer);
+		return expr;
+
+	case FE_T_STRING:
+		/* A string literal keeps the element values of the concatenated literals. */
+		expr = string_literal(ctx);
+		return expr;
+
+	case FE_T_PUNCT:
+		/* Only a parenthesis starts a primary expression among the punctuators. */
+		if (token->punct == FE_P_LPAREN) {
+			fe_advance(&ctx->lexer);
+
+			errors_before = ctx->diag->error_count;
+			expr = fe_parse_expression(ctx);
+			expect_closing(ctx, FE_P_RPAREN, "the parenthesized expression", errors_before);
+			expr->parenthesized = 1;
+			return expr;
+		}
+		break;
+
+	case FE_T_KEYWORD:
+		/* The builtins that look like keywords have their own syntax. */
+		keyword = token->keyword;
+		if (keyword == FE_KW_VA_START ||
+		    keyword == FE_KW_VA_ARG ||
+		    keyword == FE_KW_VA_END ||
+		    keyword == FE_KW_VA_COPY) {
+			expr = parse_va_builtin(ctx, keyword);
+			return expr;
+		}
+
+		/* The member offset builtin names a type and a member designator. */
+		if (keyword == FE_KW_OFFSETOF) {
+			expr = parse_offsetof(ctx);
+			return expr;
+		}
+
+		/* A generic selection belongs to the later standards. */
+		if (keyword == FE_KW_GENERIC && ctx->options->standard != FE_STD_C89) {
+			expr = parse_generic(ctx);
+			return expr;
+		}
+		break;
+
+	default:
+		break;
+	}
+
+	/* Nothing that starts an expression is here. */
+	zc_error(ctx->diag, &loc, "expected an expression");
+	expr = error_expression(ctx, &loc);
+
+	/* The token stays where it is; the caller decides how to go on. */
+	return expr;
 }
 
-/* Parses the argument list of a call. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses the argument list of a call, from the opening parenthesis.
+ *
+ * The arguments are assignment-expressions separated by commas, so a comma
+ * expression has to be parenthesized to be one argument.
+ */
+static struct fe_expr *
 parse_arguments(
 	struct fe_ctx *ctx,
 	struct fe_expr *callee)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(callee);
+	struct fe_expr *node;
+	struct fe_expr *argument;
+	struct fe_expr **arguments;
+	const struct fe_token *token;
+	struct zc_vec list;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	unsigned count;
+	unsigned index;
+	int is_close;
+	int is_comma;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* Collects the arguments, if there are any. */
+	zc_vec_init(&list, sizeof(struct fe_expr *));
+	errors_before = ctx->diag->error_count;
+	is_close = token_is_punct(ctx, 0, FE_P_RPAREN);
+	if (is_close == 0) {
+		for (;;) {
+			argument = fe_parse_assignment(ctx);
+			*(struct fe_expr **)zc_vec_push(&list) = argument;
+
+			/* Another argument follows a comma. */
+			is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+			if (is_comma == 0)
+				break;
+
+			fe_advance(&ctx->lexer);
+		}
+	}
+
+	expect_closing(ctx, FE_P_RPAREN, "the arguments of a call", errors_before);
+
+	/* Moves the arguments into the arena, where the tree keeps them. */
+	node = fe_expr_new(ctx, FE_E_CALL, &loc);
+	node->left = callee;
+	count = (unsigned)list.count;
+	if (count != 0) {
+		arguments = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_expr *), 8);
+		for (index = 0; index < count; index++)
+			arguments[index] = *(struct fe_expr **)zc_vec_at(&list, index);
+
+		node->args = arguments;
+		node->arg_count = count;
+	}
+
+	zc_vec_free(&list);
+
+	/* Succeeded: the call. */
+	return node;
 }
 
-/* Parses __builtin_va_start, va_arg, va_end or va_copy. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses __builtin_va_start, __builtin_va_arg, __builtin_va_end or
+ * __builtin_va_copy, from the keyword.
+ *
+ * va_start(ap, last) and va_copy(dest, src) take two assignment-expressions,
+ * va_end(ap) takes one, and va_arg(ap, type) takes an expression and a type
+ * name.
+ */
+static struct fe_expr *
 parse_va_builtin(
 	struct fe_ctx *ctx,
 	enum fe_keyword keyword)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(keyword);
+	struct fe_expr *node;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	enum fe_expr_kind kind;
+	int starts_type;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* The builtin that was named decides the kind of node. */
+	kind = FE_E_VA_END;
+	if (keyword == FE_KW_VA_START)
+		kind = FE_E_VA_START;
+	else if (keyword == FE_KW_VA_ARG)
+		kind = FE_E_VA_ARG;
+	else if (keyword == FE_KW_VA_COPY)
+		kind = FE_E_VA_COPY;
+
+	node = fe_expr_new(ctx, kind, &loc);
+	errors_before = ctx->diag->error_count;
+
+	/* The arguments are in parentheses; a missing one is reported by the closing check. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "the name of the builtin");
+	if (status == 0)
+		return node;
+
+	/* The first operand is the va_list object (the destination of a copy). */
+	node->left = fe_parse_assignment(ctx);
+
+	/* va_start names the last parameter and va_copy the list to copy; both are expressions. */
+	if (kind == FE_E_VA_START || kind == FE_E_VA_COPY) {
+		fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the first argument of the builtin");
+		node->right = fe_parse_assignment(ctx);
+	}
+
+	/* va_arg names the type of the argument it fetches. */
+	if (kind == FE_E_VA_ARG) {
+		fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the first argument of __builtin_va_arg");
+
+		starts_type = fe_is_type_name_start(ctx, 0);
+		if (starts_type != 0) {
+			node->type_operand = fe_parse_type_name(ctx);
+		} else {
+			token = fe_peek(&ctx->lexer, 0);
+			zc_error(ctx->diag, &token->loc, "expected a type name in __builtin_va_arg");
+			node->type_operand = ctx->basic[FE_TY_INT];
+		}
+	}
+
+	expect_closing(ctx, FE_P_RPAREN, "the arguments of the builtin", errors_before);
+
+	/* Succeeded: the builtin. */
+	return node;
 }
 
-/* Parses __builtin_offsetof(type, designator) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses __builtin_offsetof(type-name, member-designator), from the keyword.
+ *
+ * The designator is a member name followed by any number of .member and
+ * [constant-expression] steps; the semantic pass sums their offsets.
+ */
+static struct fe_expr *
 parse_offsetof(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *node;
+	struct fe_designator *designators;
+	struct fe_designator *step;
+	const struct fe_token *token;
+	struct zc_vec list;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	unsigned count;
+	unsigned index;
+	int starts_type;
+	int status;
+	int is_dot;
+	int is_bracket;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	node = fe_expr_new(ctx, FE_E_OFFSETOF, &loc);
+	errors_before = ctx->diag->error_count;
+	node->type_operand = ctx->basic[FE_TY_INT];
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "__builtin_offsetof");
+	if (status == 0)
+		return node;
+
+	/* Reads the type of the structure or union. */
+	starts_type = fe_is_type_name_start(ctx, 0);
+	if (starts_type != 0) {
+		node->type_operand = fe_parse_type_name(ctx);
+	} else {
+		token = fe_peek(&ctx->lexer, 0);
+		zc_error(ctx->diag, &token->loc, "expected a type name in __builtin_offsetof");
+	}
+
+	fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the type of __builtin_offsetof");
+
+	/* Reads the designator: a member name, then any number of .member and [index] steps. */
+	zc_vec_init(&list, sizeof(struct fe_designator));
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind == FE_T_IDENT) {
+		step = zc_vec_push(&list);
+		step->member = token->spelling;
+		fe_advance(&ctx->lexer);
+
+		/* Reads the steps that follow the first member name. */
+		for (;;) {
+			is_dot = token_is_punct(ctx, 0, FE_P_DOT);
+			is_bracket = token_is_punct(ctx, 0, FE_P_LBRACKET);
+
+			/* A dot names a member of the member found so far. */
+			if (is_dot != 0) {
+				fe_advance(&ctx->lexer);
+
+				token = fe_peek(&ctx->lexer, 0);
+				if (token->kind != FE_T_IDENT) {
+					zc_error(ctx->diag, &token->loc, "expected a member name in __builtin_offsetof");
+					break;
+				}
+
+				step = zc_vec_push(&list);
+				step->member = token->spelling;
+				fe_advance(&ctx->lexer);
+				continue;
+			}
+
+			/* A bracket selects an element of the array found so far. */
+			if (is_bracket != 0) {
+				fe_advance(&ctx->lexer);
+
+				step = zc_vec_push(&list);
+				step->index = fe_parse_conditional(ctx);
+				expect_closing(ctx, FE_P_RBRACKET, "the index in __builtin_offsetof", errors_before);
+				continue;
+			}
+
+			/* Anything else ends the designator. */
+			break;
+		}
+	} else {
+		zc_error(ctx->diag, &token->loc, "expected a member name in __builtin_offsetof");
+	}
+
+	expect_closing(ctx, FE_P_RPAREN, "the arguments of __builtin_offsetof", errors_before);
+
+	/* Moves the designator steps into the arena, where the tree keeps them. */
+	count = (unsigned)list.count;
+	if (count != 0) {
+		designators = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_designator), 8);
+		for (index = 0; index < count; index++) {
+			step = zc_vec_at(&list, index);
+			designators[index] = *step;
+		}
+
+		node->designators = designators;
+		node->designator_count = count;
+	}
+
+	zc_vec_free(&list);
+
+	/* Succeeded: the offsetof expression. */
+	return node;
 }
 
-/* FE_P_ADD_ASSIGN -> FE_P_PLUS, ... */
-ZC_STUB_STATIC static enum fe_punct
+/*
+ * Returns the binary operator a compound assignment operator applies, or
+ * FE_P_NONE when punct is not one.
+ */
+static enum fe_punct
 compound_operator(
 	enum fe_punct punct)
 {
-	ZC_UNUSED_PARAMETER(punct);
+	enum fe_punct binary;
 
-	ZC_STUB();
-	return FE_P_NONE;
+	binary = FE_P_NONE;
+
+	/* Pairs each op= with its operator. */
+	switch (punct) {
+	case FE_P_MUL_ASSIGN:
+		binary = FE_P_STAR;
+		break;
+	case FE_P_DIV_ASSIGN:
+		binary = FE_P_SLASH;
+		break;
+	case FE_P_MOD_ASSIGN:
+		binary = FE_P_PERCENT;
+		break;
+	case FE_P_ADD_ASSIGN:
+		binary = FE_P_PLUS;
+		break;
+	case FE_P_SUB_ASSIGN:
+		binary = FE_P_MINUS;
+		break;
+	case FE_P_SHL_ASSIGN:
+		binary = FE_P_SHL;
+		break;
+	case FE_P_SHR_ASSIGN:
+		binary = FE_P_SHR;
+		break;
+	case FE_P_AND_ASSIGN:
+		binary = FE_P_AMP;
+		break;
+	case FE_P_XOR_ASSIGN:
+		binary = FE_P_CARET;
+		break;
+	case FE_P_OR_ASSIGN:
+		binary = FE_P_PIPE;
+		break;
+	default:
+		break;
+	}
+
+	/* Reports the operator, or FE_P_NONE for a punctuator that is no compound assignment. */
+	return binary;
 }
 
-/* Writes one expression as an S-expression. */
-ZC_STUB_STATIC static void
+/*
+ * Writes one expression as an S-expression.
+ *
+ * Every kind has one fixed form; an operand that is missing (a call without
+ * arguments, an expression not read because of an error) is written as
+ * nothing at all.
+ */
+static void
 dump_expr(
 	const struct fe_expr *expr,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(out);
+	const char *name;
+	unsigned index;
 
-	ZC_STUB();
+	/* A missing expression has no text of its own. */
+	if (expr == NULL) {
+		zc_buf_puts(out, "(null)");
+		return;
+	}
+
+	/* Writes the form of the kind. */
+	switch (expr->kind) {
+	case FE_E_INT:
+		dump_integer(expr, out);
+		break;
+	case FE_E_FLOAT:
+		dump_float(expr, out);
+		break;
+	case FE_E_STRING:
+		dump_string(expr->string, out);
+		break;
+	case FE_E_IDENT:
+		zc_buf_puts(out, expr->name);
+		break;
+	case FE_E_CALL:
+		/* The callee, then each argument. */
+		zc_buf_puts(out, "(call ");
+		dump_expr(expr->left, out);
+		for (index = 0; index < expr->arg_count; index++) {
+			zc_buf_putc(out, ' ');
+			dump_expr(expr->args[index], out);
+		}
+
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_INDEX:
+		dump_operator("index", expr->left, expr->right, NULL, out);
+		break;
+	case FE_E_MEMBER:
+		zc_buf_puts(out, "(. ");
+		dump_expr(expr->left, out);
+		zc_buf_printf(out, " %s)", expr->member_name);
+		break;
+	case FE_E_ARROW:
+		zc_buf_puts(out, "(-> ");
+		dump_expr(expr->left, out);
+		zc_buf_printf(out, " %s)", expr->member_name);
+		break;
+	case FE_E_POST_INC:
+		dump_operator("post++", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_POST_DEC:
+		dump_operator("post--", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_PRE_INC:
+		dump_operator("pre++", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_PRE_DEC:
+		dump_operator("pre--", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_ADDR:
+		dump_operator("addr", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_DEREF:
+		dump_operator("deref", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_POS:
+		dump_operator("pos", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_NEG:
+		dump_operator("neg", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_BITNOT:
+		dump_operator("~", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_NOT:
+		dump_operator("!", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_SIZEOF_EXPR:
+		dump_operator("sizeof", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_SIZEOF_TYPE:
+		zc_buf_puts(out, "(sizeof-type ");
+		dump_type(expr->type_operand, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_CAST:
+		zc_buf_puts(out, "(cast ");
+		dump_type(expr->type_operand, out);
+		zc_buf_putc(out, ' ');
+		dump_expr(expr->left, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_BINARY:
+		dump_operator_text("(", expr->op, "", expr->left, expr->right, out);
+		break;
+	case FE_E_ANDAND:
+		dump_operator("&&", expr->left, expr->right, NULL, out);
+		break;
+	case FE_E_OROR:
+		dump_operator("||", expr->left, expr->right, NULL, out);
+		break;
+	case FE_E_COND:
+		dump_operator("?:", expr->left, expr->right, expr->third, out);
+		break;
+	case FE_E_ASSIGN:
+		dump_operator("=", expr->left, expr->right, NULL, out);
+		break;
+	case FE_E_COMPOUND:
+		dump_operator_text("(", expr->op, "=", expr->left, expr->right, out);
+		break;
+	case FE_E_COMMA:
+		dump_operator(",", expr->left, expr->right, NULL, out);
+		break;
+	case FE_E_CONVERT:
+		zc_buf_puts(out, "(convert ");
+		dump_type(expr->type, out);
+		zc_buf_putc(out, ' ');
+		dump_expr(expr->left, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_VA_START:
+		dump_operator("va_start", expr->left, expr->right, NULL, out);
+		break;
+	case FE_E_VA_ARG:
+		zc_buf_puts(out, "(va_arg ");
+		dump_expr(expr->left, out);
+		zc_buf_putc(out, ' ');
+		dump_type(expr->type_operand, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_VA_END:
+		dump_operator("va_end", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_VA_COPY:
+		dump_operator("va_copy", expr->left, expr->right, NULL, out);
+		break;
+	case FE_E_BUILTIN_CALL:
+		/* The builtin's number, then each argument. */
+		zc_buf_printf(out, "(builtin %u", (unsigned)expr->builtin);
+		for (index = 0; index < expr->arg_count; index++) {
+			zc_buf_putc(out, ' ');
+			dump_expr(expr->args[index], out);
+		}
+
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_OFFSETOF:
+		/* The type, then each step of the designator. */
+		zc_buf_puts(out, "(offsetof ");
+		dump_type(expr->type_operand, out);
+		for (index = 0; index < expr->designator_count; index++) {
+			zc_buf_putc(out, ' ');
+			name = expr->designators[index].member;
+			if (name != NULL) {
+				zc_buf_putc(out, '.');
+				zc_buf_puts(out, name);
+			} else {
+				zc_buf_putc(out, '[');
+				dump_expr(expr->designators[index].index, out);
+				zc_buf_putc(out, ']');
+			}
+		}
+
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_COMPOUND_LITERAL:
+		zc_buf_puts(out, "(compound-literal ");
+		dump_type(expr->type_operand, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_GENERIC:
+		dump_operator("generic", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_ALIGNOF:
+		zc_buf_puts(out, "(alignof ");
+		dump_type(expr->type_operand, out);
+		zc_buf_putc(out, ')');
+		break;
+	case FE_E_FUNC_NAME:
+		zc_buf_puts(out, "__func__");
+		break;
+	case FE_E_SIZEOF_VLA:
+		dump_operator("sizeof-vla", expr->left, NULL, NULL, out);
+		break;
+	default:
+		zc_buf_puts(out, "(unknown)");
+		break;
+	}
 }
 
-/* Parses a compound literal's initializer (C99 6.5.2.5) */
+/*
+ * Parses what follows the ) of a compound literal (C99 6.5.2.5).
+ *
+ * Only the later standards reach this; it has no body yet.
+ */
 ZC_STUB_STATIC static struct fe_expr *
 parse_compound_literal(
 	struct fe_ctx *ctx,
@@ -270,4 +1346,384 @@ parse_alignof(
 
 	ZC_STUB();
 	return NULL;
+}
+
+/* Tells whether the token at distance is the punctuator. */
+static int
+token_is_punct(
+	struct fe_ctx *ctx,
+	unsigned distance,
+	enum fe_punct punct)
+{
+	const struct fe_token *token;
+
+	/* Looks at the token. */
+	token = fe_peek(&ctx->lexer, distance);
+	if (token->kind != FE_T_PUNCT)
+		return 0;
+
+	/* Only the wanted punctuator matches. */
+	if (token->punct != punct)
+		return 0;
+
+	/* The punctuator is there. */
+	return 1;
+}
+
+/*
+ * Takes the closing punctuator of a construct.
+ *
+ * When the construct already reported an error since errors_before, the
+ * punctuator is taken if it is there and its absence is not reported, so one
+ * mistake is not diagnosed twice.
+ */
+static void
+expect_closing(
+	struct fe_ctx *ctx,
+	enum fe_punct punct,
+	const char *context,
+	unsigned long errors_before)
+{
+	/* After an error the missing token is probably a consequence of it. */
+	if (ctx->diag->error_count != errors_before) {
+		fe_accept_punct(&ctx->lexer, punct);
+		return;
+	}
+
+	/* Otherwise the punctuator has to be there. */
+	fe_expect_punct(&ctx->lexer, punct, context);
+}
+
+/*
+ * Makes the int 0 that stands for an expression that could not be read.
+ */
+static struct fe_expr *
+error_expression(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc)
+{
+	struct fe_expr *expr;
+
+	/* An int 0 with the place of the mistake. */
+	expr = fe_expr_new(ctx, FE_E_INT, loc);
+	expr->int_type = FE_ICT_INT;
+
+	/* Succeeded: the stand-in node. */
+	return expr;
+}
+
+/*
+ * Makes a node of a unary kind over operand.
+ */
+static struct fe_expr *
+operand_node(
+	struct fe_ctx *ctx,
+	enum fe_expr_kind kind,
+	const struct zc_loc *loc,
+	struct fe_expr *operand)
+{
+	struct fe_expr *node;
+
+	/* The node holds its operand on the left. */
+	node = fe_expr_new(ctx, kind, loc);
+	node->left = operand;
+
+	/* Succeeded: the unary node. */
+	return node;
+}
+
+/*
+ * Reads a prefix operator of kind and its operand.
+ *
+ * ++ and -- take a unary expression; every other prefix operator takes a
+ * cast-expression.
+ */
+static struct fe_expr *
+unary_expression(
+	struct fe_ctx *ctx,
+	enum fe_expr_kind kind)
+{
+	struct fe_expr *node;
+	struct fe_expr *operand;
+	const struct fe_token *token;
+	struct zc_loc loc;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* The operand of an increment or decrement is a unary expression, the others a cast-expression. */
+	if (kind == FE_E_PRE_INC || kind == FE_E_PRE_DEC)
+		operand = parse_unary(ctx);
+	else
+		operand = parse_cast(ctx);
+
+	node = operand_node(ctx, kind, &loc, operand);
+
+	/* Succeeded: the operator applied to its operand. */
+	return node;
+}
+
+/*
+ * Makes the node of the current string literal token.
+ */
+static struct fe_expr *
+string_literal(
+	struct fe_ctx *ctx)
+{
+	struct fe_expr *expr;
+	struct fe_string *string;
+	const struct fe_token *token;
+	struct zc_loc loc;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+
+	/* The node keeps the element bytes the lexer put in the arena. */
+	string = zc_arena_alloc(&ctx->arena, sizeof(*string), 8);
+	string->bytes = token->bytes;
+	string->element_count = token->element_count;
+	string->element_size = token->element_size;
+	string->wide = token->wide;
+	string->char_kind = token->char_kind;
+
+	expr = fe_expr_new(ctx, FE_E_STRING, &loc);
+	expr->string = string;
+	fe_advance(&ctx->lexer);
+
+	/* Succeeded: the string literal. */
+	return expr;
+}
+
+/*
+ * Returns the spelling of a binary operator for the dump.
+ */
+static const char *
+operator_text(
+	enum fe_punct punct)
+{
+	size_t index;
+
+	/* Looks the operator up in the table. */
+	for (index = 0; index < ZC_COUNTOF(operator_names); index++) {
+		if (operator_names[index].punct == punct)
+			return operator_names[index].text;
+	}
+
+	/* An operator the table lacks is shown as a question mark. */
+	return "?";
+}
+
+/*
+ * Appends value in decimal, with a minus sign when negative is set.
+ */
+static void
+append_decimal(
+	struct zc_buf *out,
+	uint64_t value,
+	int negative)
+{
+	char digits[24];
+	unsigned count;
+
+	count = 0;
+
+	/* Peels off the digits, least significant first. */
+	do {
+		digits[count] = (char)('0' + (unsigned)(value % 10U));
+		count++;
+		value = value / 10U;
+	} while (value != 0);
+
+	/* Writes the sign and the digits, most significant first. */
+	if (negative != 0)
+		zc_buf_putc(out, '-');
+
+	while (count > 0) {
+		count--;
+		zc_buf_putc(out, digits[count]);
+	}
+}
+
+/*
+ * Writes an integer constant in decimal.
+ *
+ * A character constant can be negative (a char that is signed holds its
+ * sign-extended value), so it is written as a signed number; the others are
+ * written as unsigned numbers.
+ */
+static void
+dump_integer(
+	const struct fe_expr *expr,
+	struct zc_buf *out)
+{
+	uint64_t value;
+	int negative;
+
+	value = expr->int_value;
+	negative = 0;
+
+	/* A character constant whose top bit is set is a negative number. */
+	if (expr->is_char_constant != 0 && (value & ((uint64_t)1 << 63)) != 0) {
+		value = 0 - value;
+		negative = 1;
+	}
+
+	append_decimal(out, value, negative);
+}
+
+/*
+ * Writes a floating constant as f: and the hexadecimal bits of its format
+ * (binary32 for float, binary64 for double, binary128 for long double).
+ */
+static void
+dump_float(
+	const struct fe_expr *expr,
+	struct zc_buf *out)
+{
+	unsigned char bytes[16];
+	enum zc_fp_format format;
+	unsigned size;
+	unsigned index;
+
+	/* Chooses the format of the constant's type. */
+	format = ZC_FP_BINARY64;
+	size = 8;
+	if (expr->float_type == FE_FCT_FLOAT) {
+		format = ZC_FP_BINARY32;
+		size = 4;
+	} else if (expr->float_type == FE_FCT_LONG_DOUBLE) {
+		format = ZC_FP_BINARY128;
+		size = 16;
+	}
+
+	zc_fp_encode(&expr->float_value, format, bytes);
+
+	/* Writes the bytes from the most significant, which is the last in little-endian order. */
+	zc_buf_puts(out, "f:");
+	for (index = size; index > 0; index--)
+		zc_buf_printf(out, "%02x", (unsigned)bytes[index - 1]);
+}
+
+/*
+ * Writes a string literal in quotes.
+ *
+ * The terminating zero is left out.  A printable ASCII element is written as
+ * itself except for the quote and the backslash, which are escaped; any other
+ * element is written as \x and its hexadecimal value.  A wide string has an L
+ * in front.
+ */
+static void
+dump_string(
+	const struct fe_string *string,
+	struct zc_buf *out)
+{
+	uint64_t value;
+	size_t count;
+	size_t index;
+
+	/* A wide string is marked by its prefix. */
+	if (string->wide != 0)
+		zc_buf_putc(out, 'L');
+
+	zc_buf_putc(out, '"');
+
+	/* The last element is the terminating zero, which is not part of the text. */
+	count = 0;
+	if (string->element_count > 0)
+		count = string->element_count - 1;
+
+	/* Writes each element. */
+	for (index = 0; index < count; index++) {
+		value = zc_get_le(string->bytes + index * string->element_size, string->element_size);
+
+		/* The quote and the backslash need an escape to stay readable. */
+		if (value == '"' || value == '\\') {
+			zc_buf_putc(out, '\\');
+			zc_buf_putc(out, (int)value);
+			continue;
+		}
+
+		/* Printable ASCII stands for itself; everything else is a hexadecimal escape. */
+		if (value >= 0x20 && value < 0x7f)
+			zc_buf_putc(out, (int)value);
+		else
+			zc_buf_printf(out, "\\x%02x", (unsigned)value);
+	}
+
+	zc_buf_putc(out, '"');
+}
+
+/*
+ * Writes a type between angle brackets, as fe_type_print words it.
+ */
+static void
+dump_type(
+	const struct fe_type *type,
+	struct zc_buf *out)
+{
+	/* A type that was never set has no words. */
+	if (type == NULL) {
+		zc_buf_puts(out, "<?>");
+		return;
+	}
+
+	zc_buf_putc(out, '<');
+	fe_type_print(type, out);
+	zc_buf_putc(out, '>');
+}
+
+/*
+ * Writes (name operand...) for one, two or three operands; a NULL operand is
+ * not written.
+ */
+static void
+dump_operator(
+	const char *name,
+	const struct fe_expr *left,
+	const struct fe_expr *right,
+	const struct fe_expr *third,
+	struct zc_buf *out)
+{
+	zc_buf_putc(out, '(');
+	zc_buf_puts(out, name);
+	zc_buf_putc(out, ' ');
+	dump_expr(left, out);
+
+	/* The second operand follows when there is one. */
+	if (right != NULL) {
+		zc_buf_putc(out, ' ');
+		dump_expr(right, out);
+	}
+
+	/* The third operand follows when there is one. */
+	if (third != NULL) {
+		zc_buf_putc(out, ' ');
+		dump_expr(third, out);
+	}
+
+	zc_buf_putc(out, ')');
+}
+
+/*
+ * Writes (operator operands) where the operator is the spelling of punct with
+ * a prefix and a suffix added.
+ */
+static void
+dump_operator_text(
+	const char *prefix,
+	enum fe_punct punct,
+	const char *suffix,
+	const struct fe_expr *left,
+	const struct fe_expr *right,
+	struct zc_buf *out)
+{
+	zc_buf_puts(out, prefix);
+	zc_buf_puts(out, operator_text(punct));
+	zc_buf_puts(out, suffix);
+	zc_buf_putc(out, ' ');
+	dump_expr(left, out);
+	zc_buf_putc(out, ' ');
+	dump_expr(right, out);
+	zc_buf_putc(out, ')');
 }

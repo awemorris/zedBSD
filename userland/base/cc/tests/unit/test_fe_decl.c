@@ -40,7 +40,7 @@
  * statement parser, which comes with the statements.
  */
 #ifndef FE_DECL_TEST_BODIES
-#define FE_DECL_TEST_BODIES	0
+#define FE_DECL_TEST_BODIES	1
 #endif
 
 static unsigned long errors_of(const char *source, unsigned flags);
