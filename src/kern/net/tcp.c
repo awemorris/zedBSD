@@ -4261,6 +4261,9 @@ tcp_output_segment(
 	uint32_t accecn_e0b;
 	uint32_t accecn_e1b;
 	uint32_t accecn_ceb;
+	uint32_t sent_e0b;
+	uint32_t sent_e1b;
+	uint32_t sent_ceb;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -4338,18 +4341,24 @@ tcp_output_segment(
 	accecn_e0b = 0;
 	accecn_e1b = 0;
 	accecn_ceb = 0;
+	sent_e0b = 0;
+	sent_e1b = 0;
+	sent_ceb = 0;
 	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_ACCURATE && (flags & TCP_RST) == 0) {
 		accecn_e0b = atomic_load_acquire(&endpoint->tcp.ecn_r_e0b);
 		accecn_e1b = atomic_load_acquire(&endpoint->tcp.ecn_r_e1b);
 		accecn_ceb = atomic_load_acquire(&endpoint->tcp.ecn_r_ceb);
+		sent_e0b = atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e0b);
+		sent_e1b = atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e1b);
+		sent_ceb = atomic_load_acquire(&endpoint->tcp.ecn_option_sent_ceb);
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)) {
 			if (endpoint->tcp.syn_timed_out == 0)
 				accecn_option = 1;
 		} else if (pure) {
 			if (endpoint->tcp.ecn_handshake_ace != 0 ||
-			    accecn_e0b != atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e0b) ||
-			    accecn_e1b != atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e1b) ||
-			    accecn_ceb != atomic_load_acquire(&endpoint->tcp.ecn_option_sent_ceb))
+			    accecn_e0b != sent_e0b ||
+			    accecn_e1b != sent_e1b ||
+			    accecn_ceb != sent_ceb)
 				accecn_option = 1;
 		}
 	}
@@ -15656,7 +15665,6 @@ tcp_ecn_syn_ack_locked(
 	unsigned field)
 {
 	unsigned ace;
-	int reacted;
 
 	/* None unless this end asked, the first time. */
 	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
@@ -15709,8 +15717,7 @@ tcp_ecn_syn_ack_locked(
 	/* The SYN marked CE on the way is congestion to answer, though s.cep stays (section 3.2.2.2). */
 	if (ace == TCP_ACCECN_ACE_CE) {
 		endpoint->tcp.counters.ce_delivered++;
-		reacted = tcp_ecn_react_locked(endpoint);
-		(void)reacted;
+		(void)tcp_ecn_react_locked(endpoint);
 	}
 
 	/*
@@ -15744,8 +15751,6 @@ tcp_ecn_handshake_ack_locked(
 	struct tcp_endpoint *endpoint,
 	unsigned ace)
 {
-	int reacted;
-
 	/* Only for an Accurate ECN server. */
 	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_ACCURATE)
 		return;
@@ -15760,8 +15765,7 @@ tcp_ecn_handshake_ack_locked(
 		endpoint->tcp.ecn_s_cep = TCP_ACCECN_CEP_CE_SYN;
 		endpoint->tcp.ecn_ect = 0;
 		endpoint->tcp.counters.ce_delivered++;
-		reacted = tcp_ecn_react_locked(endpoint);
-		(void)reacted;
+		(void)tcp_ecn_react_locked(endpoint);
 		break;
 	case TCP_ACCECN_ACE_ECT1:
 	case TCP_ACCECN_ACE_ECT0:
@@ -15866,6 +15870,7 @@ tcp_ecn_ack_locked(
 	uint32_t safe;
 	uint32_t delta;
 	uint32_t mss;
+	int use_safe;
 	int reacted;
 
 	/* RFC 3168: ECE is answered, and an answer counts as the marks it reports. */
@@ -15906,28 +15911,29 @@ tcp_ecn_ack_locked(
 	 * option's CE bytes say the least is right (appendix A.2.2, with
 	 * Linux's reading of no CE bytes).
 	 */
-	if (packets > TCP_ACE_MASK) {
+	safe = delta;
+	if (packets > TCP_ACE_MASK)
 		safe = packets - ((packets - delta) & TCP_ACE_MASK);
-		if (endpoint->tcp.ecn_option_seen == 0 || (have & TCP_ACCECN_HAVE_CEB) == 0) {
-			delta = safe;
-		} else if (delta_ceb == 0) {
+	use_safe = 1;
+	if (endpoint->tcp.ecn_option_seen != 0 && (have & TCP_ACCECN_HAVE_CEB) != 0) {
+		if (delta_ceb == 0) {
 			/* No CE bytes: the least is right. */
-		} else if (delta_ceb > delta * mss) {
-			delta = safe;
-		} else if (delta_ceb >= safe * mss / 2U) {
-			delta = safe;
+			use_safe = 0;
+		} else if (delta_ceb <= delta * mss && delta_ceb < safe * mss / 2U) {
+			/* CE bytes the least count of segments holds, too few for the most. */
+			use_safe = 0;
 		}
 	}
+	if (use_safe)
+		delta = safe;
 
 	/* The marks counted, and answered. */
 	endpoint->tcp.ecn_s_cep += delta;
 	if (delta == 0)
 		return;
 	endpoint->tcp.counters.ce_delivered += delta;
-	if (endpoint->tcp.ecn_respond != 0) {
-		reacted = tcp_ecn_react_locked(endpoint);
-		(void)reacted;
-	}
+	if (endpoint->tcp.ecn_respond != 0)
+		(void)tcp_ecn_react_locked(endpoint);
 }
 
 /*
