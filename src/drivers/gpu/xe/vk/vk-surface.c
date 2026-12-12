@@ -130,6 +130,7 @@ static const uint8_t xe_surface_tile64_shape[3][5][2] = {
 };
 
 static int xe_surface_depth_plane(uint32_t format, int sampled, struct xe_surface_plane *plane);
+static int xe_surface_planar_write(uint32_t *rss, const struct xe_gfx_image *image, uint64_t va, const struct xe_image_range *range, uint32_t mocs);
 static uint32_t xe_surface_slices(const struct xe_gfx_image *image);
 static uint32_t xe_sampler_address_mode(uint32_t mode);
 static int xe_surface_tile64_rows(uint32_t texel_bytes, uint32_t samples, uint32_t height, uint32_t *rows);
@@ -363,6 +364,19 @@ drv_xe_gfx_surface_write(
 		if (surface->tiled == XE_GFX_SURFACE_TILE4) {
 			state.tile = XE2_TILE_TILE4;
 			state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
+
+			/*
+			 * The one-byte and two-byte colours of an NV12 plane take the
+			 * alignment of an uncompressed Tile4 surface: 32 bytes across.
+			 *
+			 * Values referenced: Mesa 25.0.7 src/intel/isl/isl_gfx20.c
+			 * (isl_gfx20_choose_image_alignment_el: the 8 and 16 bits a texel,
+			 * not lossless-compressed, tiled).
+			 */
+			if (surface->format == VK_FORMAT_R8_UNORM || surface->format == VK_FORMAT_R8G8_UNORM) {
+				state.halign = XE2_HALIGN_32;
+				state.valign = XE2_VALIGN_4;
+			}
 		}
 	}
 
@@ -422,9 +436,15 @@ drv_xe_gfx_surface_write(
  * and the stencil plane as R8_UINT, in Tile4.  A multisampled image is in
  * Tile64: a colour one with its samples stored apart (sampled or a render
  * target), a depth or stencil plane with them interleaved (sampled); its
- * QPitch is the image's slice rows, whole tiles.  Returns EINVAL for a
- * format the surface state cannot name, levels or layers the image does
- * not have, or a multisampled depth or stencil plane as a render target.
+ * QPitch is the image's slice rows, whole tiles.  A view of a plane of an
+ * NV12 picture (the range's plane 1 the Y plane, 2 the CbCr plane) is the
+ * plane's own surface: the plane's extent (the CbCr plane half the size,
+ * rounded up), the view's one-byte or two-byte format, and the plane's
+ * start (the CbCr plane after the Y rows), in Tile4 or linear as the
+ * picture is.  Returns EINVAL for a format the surface state cannot name,
+ * levels or layers the image does not have, a multisampled depth or
+ * stencil plane as a render target, or a plane view that is a render
+ * target, names no plane or is of a format of another texel size.
  */
 int
 drv_xe_gfx_image_surface_write(
@@ -458,6 +478,16 @@ drv_xe_gfx_image_surface_write(
 		return EINVAL;
 	if (range->layer_count > slices - range->base_layer)
 		return EINVAL;
+
+	/* A plane of an NV12 picture is a surface of its own: its extent, its format, its place in the picture. */
+	if (image->planar != 0U) {
+		error = xe_surface_planar_write(rss, image, va, range, mocs);
+		if (error != 0)
+			return EINVAL;
+
+		/* Succeeded: the surface state describes the plane. */
+		return 0;
+	}
 
 	/* The common fields: linear colour of the image's extent, pitch and levels. */
 	state.type = XE2_SURFTYPE_2D;
@@ -619,6 +649,9 @@ drv_xe_gfx_view_range(
 	range->swizzle_set = view->swizzle_set;
 	range->render_target = 0;
 	range->stencil = view->stencil;
+
+	/* The plane of an NV12 picture the view shows, if it is a plane's. */
+	range->plane = view->plane;
 }
 
 /*
@@ -890,6 +923,125 @@ xe_surface_depth_plane(
 		/* A colour format. */
 		return ENOENT;
 	}
+}
+
+/*
+ * Writes the RENDER_SURFACE_STATE of a view of one plane of an NV12
+ * picture, sampled.
+ *
+ * The Y plane (range plane 1) is the picture's extent in one-byte texels
+ * from the picture's start; the CbCr plane (range plane 2) is half that
+ * extent, rounded up, in two-byte texels from chroma_offset bytes in.
+ * Both are one level of one layer of a 2D surface at the picture's pitch,
+ * in Tile4 or linear as the picture is, and out of the mip tail.  The
+ * view's format must have the plane's texel size, or a row would run past
+ * the pitch.  Returns EINVAL for a render target, a plane that is neither,
+ * a format of the wrong texel size or one the surface state cannot name,
+ * an empty plane, a pitch shorter than a row or a Tile4 plane that is not
+ * whole tiles across or does not start on a tile.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/isl/isl_gfx20.c
+ * (isl_gfx20_choose_image_alignment_el: a tiled surface of 8 or 16 bits a
+ * texel that is not lossless-compressed is 32 bytes aligned across and 4
+ * rows down, a linear one 128 bytes across and 4 rows down).
+ */
+static int
+xe_surface_planar_write(
+	uint32_t *rss,
+	const struct xe_gfx_image *image,
+	uint64_t va,
+	const struct xe_image_range *range,
+	uint32_t mocs)
+{
+	struct xe2_surface_state state;
+	uint64_t plane_va;
+	uint32_t plane_bytes;
+	uint32_t view_bytes;
+	uint32_t width;
+	uint32_t height;
+	int error;
+
+	/* A plane of a picture is sampled; no render target names one. */
+	if (range->render_target != 0)
+		return EINVAL;
+
+	/* The extent, the start and the texel size of the plane the view names. */
+	if (range->plane == 1U) {
+		plane_va = va;
+		width = image->width;
+		height = image->height;
+		plane_bytes = 1U;
+	} else if (range->plane == 2U) {
+		plane_va = va + image->chroma_offset;
+		width = (image->width + 1U) / 2U;
+		height = (image->height + 1U) / 2U;
+		plane_bytes = 2U;
+	} else {
+		/* Not a plane of the picture. */
+		return EINVAL;
+	}
+
+	/* Refuses an empty plane. */
+	if (width == 0U || height == 0U)
+		return EINVAL;
+
+	/* Refuses a view whose texels are not the plane's size, which would read past the pitch. */
+	view_bytes = drv_xe_gfx_format_bytes(range->format);
+	if (view_bytes != plane_bytes)
+		return EINVAL;
+
+	/* Refuses a view format the surface state cannot name. */
+	error = drv_xe_gfx_surface_format(range->format, &state.format);
+	if (error != 0)
+		return EINVAL;
+
+	/* Refuses a pitch too short for a row of the plane. */
+	if (image->pitch < width * plane_bytes)
+		return EINVAL;
+
+	/* A 2D surface of one level and one layer, out of the mip tail. */
+	state.type = XE2_SURFTYPE_2D;
+	state.array = 0U;
+	state.cube_faces = 0U;
+	state.mocs = mocs;
+	state.width = width;
+	state.height = height;
+	state.pitch = image->pitch;
+	state.depth = 0U;
+	state.min_array_element = 0U;
+	state.view_extent = 0U;
+	state.mip_count = 0U;
+	state.min_lod = 0U;
+	state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
+	state.samples_log2 = 0U;
+	state.msfmt = XE2_MSFMT_MSS;
+	state.address = plane_va;
+	state.qpitch = (height + 3U) & ~3U;
+
+	/* The tiling the picture is in, with the alignment Xe2 asks of it. */
+	if (image->linear != 0U) {
+		state.tile = XE2_TILE_LINEAR;
+		state.halign = XE2_HALIGN_128;
+		state.valign = XE2_VALIGN_4;
+	} else {
+		state.tile = XE2_TILE_TILE4;
+		state.halign = XE2_HALIGN_32;
+		state.valign = XE2_VALIGN_4;
+	}
+
+	/* Refuses a Tile4 plane of partial tiles across, or one that does not start on a tile. */
+	if (state.tile == XE2_TILE_TILE4 && ((image->pitch & 127U) != 0U || (plane_va & 4095U) != 0U))
+		return EINVAL;
+
+	/* The channels the view selects, the ones its format lacks read as 0 (alpha as 1). */
+	state.channels = XE2_RSS_CHANNELS_IDENTITY;
+	if (range->swizzle_set != 0U)
+		state.channels = range->channel_select;
+	state.channels = xe_surface_present_channels(state.channels, range->format);
+
+	/* Succeeded: the surface state describes the plane. */
+	xe2_pack_surface_state(rss, &state);
+	return 0;
 }
 
 /* Reports the slices of an image's level 0: a 3D image's depth, or the array layers (0 reads as one). */
