@@ -3,6 +3,8 @@
 #
 # SPDX-License-Identifier: Zlib
 
+include mk/libc.mk
+
 #
 # zedBSD libc Makefile (64-bit PowerPC Mac, the ELFv2 ABI)
 #

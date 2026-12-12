@@ -20,12 +20,14 @@ include mk/toolchain-llvm/llvm.mk
 toolchain-platform: toolchain-llvm
 toolchain-cached-platform: toolchain-llvm-cached
 
-# The PCI bus of the SoC has functions at every slot and fixed BARs.
-KERN_CPPFLAGS += -DPCI_INTEL_MID_QUIRKS
-
 include mk/platform-x86_64/libc.mk
 include mk/platform-x86_64/sysroot.mk
 include mk/platform-x86_64/vmunix.mk
+
+# The PCI bus of the SoC has functions at every slot and fixed BARs.  After
+# vmunix.mk, which sets KERN_CPPFLAGS afresh.
+KERN_CPPFLAGS += -DPCI_INTEL_MID_QUIRKS
+
 include mk/platform-x86_64/firmware.mk
 include mk/platform-x86_64/bootloader.mk
 include mk/platform-x86_64/programs.mk

@@ -23,7 +23,6 @@ help:
 	@echo "  vmunix     - Build the kernel image."
 	@echo "  userland   - Build the userland."
 	@echo "  disk       - Build the boot disk image."
-	@echo "  clean      - Clean build artifacts."
 
 # Default configuration file.
 CONFIGMK       := config.mk

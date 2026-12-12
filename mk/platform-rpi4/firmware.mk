@@ -67,7 +67,7 @@ firmware-licenses-platform: rpi4-boot-firmware-license
 	$(MAKE) -f mk/userland.mk firmware-licenses PLATFORM=$(PLATFORM) BUILD=$(BUILD) ZEDBSD_CONFIGMK=$(ZEDBSD_CONFIGMK) TOPLEVEL_BUILD=$(TOPLEVEL_BUILD)
 
 .PHONY: firmware-licenses-pending-platform
-firmware-licenses-pending-platform: rpi5-boot-firmware-license-pending
+firmware-licenses-pending-platform: rpi4-boot-firmware-license-pending
 
 .PHONY: rpi4-boot-firmware-license
 rpi4-boot-firmware-license:

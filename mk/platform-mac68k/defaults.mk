@@ -8,7 +8,7 @@
 override ARCHITECTURE             := m68k
 override BOARD                    := mac68k
 
-# The compiler of this platform is GCC (mk/gcc/), not the project's LLVM.
+# The compiler of this platform is GCC (mk/toolchain-gcc/), not the project's LLVM.
 override PLATFORM_TOOLCHAIN       := gcc
 
 CONFIG_ROOTFS_DEVELOPMENT         := y

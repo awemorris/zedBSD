@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 #
-# The 68040 Macintosh kernel, built with GCC (mk/gcc/).
+# The 68040 Macintosh kernel, built with GCC (mk/toolchain-gcc/).
 #
 # The kernel reads the C library's freestanding headers from the tree
 # (include/libc), not from a sysroot: the platform has no C library yet.
