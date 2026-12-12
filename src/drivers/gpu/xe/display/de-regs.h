@@ -1,0 +1,138 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The display engine registers the xe display drives.
+ *
+ * Every offset is absolute in the register block (the primary GT's view,
+ * which moves nothing).  Only what the display's start, its power and
+ * its flips read or write is named here.
+ */
+
+#ifndef DRIVERS_GPU_XE_DISPLAY_DE_REGS_H
+#define DRIVERS_GPU_XE_DISPLAY_DE_REGS_H
+
+/*
+ * The power well requests: the firmware's (BIOS) and the driver's
+ * control, each well a pair of bits (its state below its request) at
+ * twice its index; and the indices of power wells 2 and A to D.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (HSW_PWR_WELL_CTL1,
+ * HSW_PWR_WELL_CTL2, HSW_PWR_WELL_CTL_REQ, HSW_PWR_WELL_CTL_STATE,
+ * ICL_PW_CTL_IDX_PW_2, XELPD_PW_CTL_IDX_PW_A to XELPD_PW_CTL_IDX_PW_D) and
+ * drivers/gpu/drm/i915/display/intel_display_power_map.c
+ * (xelpdp_power_wells_main, the wells of xe2lpd_power_wells).
+ */
+#define XE_DE_WELL_FIRMWARE		0x45400U
+#define XE_DE_WELL_DRIVER		0x45404U
+#define XE_DE_WELL_REQUEST(index)	(2U << ((index) * 2U))
+#define XE_DE_WELL_STATE(index)		(1U << ((index) * 2U))
+#define XE_DE_WELL_2			1U
+#define XE_DE_WELL_PIPE_A		5U
+#define XE_DE_WELL_PIPE_D		8U
+
+/*
+ * The display C state enable: the deepest state up to DC5 or DC6 in the
+ * low bits, DC9 and DC3CO; the bits a display 12 and later display
+ * keeps there; and the debug word whose two masks are set once the DMC
+ * is loaded.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (DC_STATE_EN,
+ * DC_STATE_EN_UPTO_DC5, DC_STATE_EN_UPTO_DC6, DC_STATE_EN_DC9,
+ * DC_STATE_EN_DC3CO, DC_STATE_DEBUG, DC_STATE_DEBUG_MASK_CORES,
+ * DC_STATE_DEBUG_MASK_MEMORY_UP) and
+ * drivers/gpu/drm/i915/display/intel_display_power_well.c (gen9_dc_mask()).
+ */
+#define XE_DE_DC_ENABLE			0x45504U
+#define XE_DE_DC_UPTO_DC5		0x00000001U
+#define XE_DE_DC_UPTO_DC6		0x00000002U
+#define XE_DE_DC_DC9			0x00000008U
+#define XE_DE_DC_DC3CO			0x40000000U
+#define XE_DE_DC_MASK			(XE_DE_DC_UPTO_DC5 | XE_DE_DC_UPTO_DC6 | XE_DE_DC_DC9 | XE_DE_DC_DC3CO)
+#define XE_DE_DC_DEBUG			0x45520U
+#define XE_DE_DC_DEBUG_CORES		0x00000001U
+#define XE_DE_DC_DEBUG_MEMORY_UP	0x00000002U
+
+/*
+ * The DMCs' registers: the main DMC's block and the first pipe DMC's
+ * (the next pipes' 1 KiB apart), and within a block the eight event
+ * handlers' addresses and controls.  A control names its event in bits
+ * 15:8 and its trigger in bits 17:16; a handler that never runs waits for
+ * the always-false event on a rising edge.  The flip queue's selection of
+ * each pipe's second window follows the main DMC's registers.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc_regs.h (__DMC_REG_MMIO_BASE,
+ * _ADLP_PIPEDMC_REG_MMIO_BASE_A, the 0x400 of __PIPEDMC_REG_MMIO_BASE,
+ * _DMC_EVT_HTP_0, _DMC_EVT_CTL_0, DMC_EVENT_HANDLER_COUNT_GEN12,
+ * DMC_EVT_CTL_TYPE_MASK, DMC_EVT_CTL_TYPE_EDGE_0_1,
+ * DMC_EVT_CTL_EVENT_ID_MASK, DMC_EVENT_FALSE, DMC_FQ_W2_PTS_CFG_SEL and
+ * its four fields).
+ */
+#define XE_DE_DMC_MAIN_BASE		0x8f000U
+#define XE_DE_DMC_PIPE_BASE		0x5f000U
+#define XE_DE_DMC_PIPE_STRIDE		0x400U
+#define XE_DE_DMC_HANDLER_ADDRESS	0x004U
+#define XE_DE_DMC_HANDLER_CONTROL	0x034U
+#define XE_DE_DMC_HANDLERS		8U
+#define XE_DE_DMC_EVENT_SHIFT		8U
+#define XE_DE_DMC_EVENT_MASK		0x0000ff00U
+#define XE_DE_DMC_TRIGGER_SHIFT		16U
+#define XE_DE_DMC_TRIGGER_RISING	3U
+#define XE_DE_DMC_EVENT_NEVER		1U
+#define XE_DE_DMC_W2_SELECT		0x8f240U
+#define XE_DE_DMC_W2_PIPES		0x03020100U
+
+/*
+ * Where a DMC's program and the registers its header writes may lie:
+ * the program bases of a version 3 header for the main DMC and pipe DMCs
+ * A to D, the main DMC's register block, the pipe DMCs' block, and a
+ * version 1 header's whole range (its program starting at the bottom).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc_regs.h
+ * (DMC_MAIN_PROGRAM_BASE_START/END, DMC_PIPEA_PROGRAM_BASE_START/END to
+ * DMC_PIPED_PROGRAM_BASE_START/END, TGL_MAIN_MMIO_START/END,
+ * ADLP_PIPE_MMIO_START/END, DMC_MMIO_START_RANGE, DMC_MMIO_END_RANGE,
+ * DMC_V1_MMIO_START_RANGE).
+ */
+#define XE_DE_DMC_MAIN_PROGRAM_FIRST	0x80000U
+#define XE_DE_DMC_MAIN_PROGRAM_LAST	0x86fffU
+#define XE_DE_DMC_PIPE_A_PROGRAM_FIRST	0x90000U
+#define XE_DE_DMC_PIPE_A_PROGRAM_LAST	0x96fffU
+#define XE_DE_DMC_PIPE_B_PROGRAM_FIRST	0x98000U
+#define XE_DE_DMC_PIPE_B_PROGRAM_LAST	0x9efffU
+#define XE_DE_DMC_PIPE_C_PROGRAM_FIRST	0x52000U
+#define XE_DE_DMC_PIPE_C_PROGRAM_LAST	0x53fffU
+#define XE_DE_DMC_PIPE_D_PROGRAM_FIRST	0x59000U
+#define XE_DE_DMC_PIPE_D_PROGRAM_LAST	0x5afffU
+#define XE_DE_DMC_MAIN_MMIO_FIRST	0x8f000U
+#define XE_DE_DMC_MAIN_MMIO_LAST	0x8ffffU
+#define XE_DE_DMC_PIPE_MMIO_FIRST	0x5f000U
+#define XE_DE_DMC_PIPE_MMIO_LAST	0x5ffffU
+#define XE_DE_DMC_V1_FIRST		0x80000U
+#define XE_DE_DMC_V1_LAST		0x8ffffU
+
+/*
+ * The DMC's wake lock: its enable, and the first of its lock controls,
+ * whose request the driver sets and whose acknowledgment the DMC gives
+ * once it has left the DC state.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc_regs.h (DMC_WAKELOCK_CFG,
+ * DMC_WAKELOCK_CFG_ENABLE, DMC_WAKELOCK1_CTL, DMC_WAKELOCK_CTL_REQ,
+ * DMC_WAKELOCK_CTL_ACK).
+ */
+#define XE_DE_WAKE_CONFIG		0x8f1b0U
+#define XE_DE_WAKE_CONFIG_ENABLE	0x80000000U
+#define XE_DE_WAKE_CONTROL		0x8f140U
+#define XE_DE_WAKE_REQUEST		0x80000000U
+#define XE_DE_WAKE_ACK			0x00008000U
+
+#endif /* DRIVERS_GPU_XE_DISPLAY_DE_REGS_H */
