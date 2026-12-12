@@ -225,7 +225,8 @@ KERN_SOURCES += \
 	src/kern/net/udp.c \
 	src/kern/net/tcp.c \
 	src/kern/net/tcp-cubic.c \
-	src/kern/net/tcp-bbr.c
+	src/kern/net/tcp-bbr.c \
+	src/kern/net/tcp-cookie.c
 KERN_MANPAGES += ipv4
 endif
 

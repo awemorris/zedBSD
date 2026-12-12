@@ -265,6 +265,20 @@ struct tcp_counters {
 	uint64_t ce_delivered;
 	uint64_t cwr_out;
 	uint64_t ecn_cuts;
+	/*
+	 * On a listener: SYN cookies sent, cookies that came back valid and
+	 * made a connection, and those refused (forged, too old, or met a
+	 * full accept queue).  On a connection: Fast Open cookies sent (a
+	 * server's SYN-ACK), SYN data taken (a server's child, a client whose
+	 * SYN data the peer acknowledged), and Fast Open attempts that fell
+	 * back to a plain handshake.
+	 */
+	uint64_t syncookies_sent;
+	uint64_t syncookies_accepted;
+	uint64_t syncookies_refused;
+	uint64_t fastopen_cookies_sent;
+	uint64_t fastopen_data_accepted;
+	uint64_t fastopen_fallbacks;
 };
 
 struct tcp_socket {
@@ -418,8 +432,14 @@ struct tcp_socket {
 	uint32_t cwnd_round_flight;
 	uint32_t cwnd_prev_flight;
 	unsigned cwnd_blocked;
-	/* The congestion control that grows and cuts the window (TCP_CC_*). */
+	/*
+	 * The congestion control that grows and cuts the window (TCP_CC_*),
+	 * and whether TCP_CONGESTION chose it (cc_chosen): a listener's
+	 * children take a chosen one, and the system's default otherwise
+	 * (net.tcp.congestion when the SYN came), as Linux's do.
+	 */
 	unsigned cc;
+	unsigned cc_chosen;
 	/*
 	 * CUBIC's state (RFC 9438), in bytes and milliseconds: the window
 	 * before the last loss (W_max) and the window then (cwnd_prior); the
@@ -809,6 +829,38 @@ struct tcp_socket {
 	unsigned keepalive_interval_ms;
 	unsigned keepalive_count;
 	unsigned listen_backlog;
+	/*
+	 * On a listener, the tick its last SYN cookie went (0: none): an
+	 * acknowledgement that matches no connection is checked as a cookie
+	 * only within a cookie's life of it (or always under
+	 * net.tcp.syncookies 2), so a forged one is not tried at every port
+	 * that never sent one.
+	 */
+	uint64_t syncookie_last_ticks;
+	/*
+	 * TCP Fast Open (RFC 7413).  tfo_on says TCP_FASTOPEN is set.  A
+	 * client's SYN carries the option while tfo_option is set: the
+	 * tfo_cookie_length bytes of tfo_cookie (0: a request for one); a
+	 * server's child's SYN-ACK carries tfo_cookie, the client's cookie
+	 * made afresh.  tfo_psk (with tfo_psk_set) is a client's key shared
+	 * with the server.  tfo_syn_data says the SYN carried data
+	 * (a client's, in its SYN entry; a server's child took it), and
+	 * tfo_early that a server's child went to the accept queue still in
+	 * SYN_RECEIVED; tfo_pending that the child counts among the system's
+	 * Fast Open connections not yet established (tcp.c).  tfo_mss is the
+	 * segment size the client's cache gave the SYN data.  Under the socket
+	 * lock.
+	 */
+	uint8_t tfo_on;
+	uint8_t tfo_option;
+	uint8_t tfo_cookie_length;
+	uint8_t tfo_psk_set;
+	uint8_t tfo_syn_data;
+	uint8_t tfo_early;
+	uint8_t tfo_pending;
+	uint8_t tfo_cookie[16];
+	uint8_t tfo_psk[16];
+	uint32_t tfo_mss;
 	unsigned half_open_count;
 	unsigned accept_count;
 	struct tcp_socket *listener;

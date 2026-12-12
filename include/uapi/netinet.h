@@ -114,6 +114,43 @@ extern "C" {
 #define TCP_KEEP_MAX		2147483
 
 /*
+ * TCP_FASTOPEN (FreeBSD's number and argument) turns TCP Fast Open (RFC
+ * 7413) on or off for a socket: an int (0: off), or a struct tcp_fastopen
+ * whose enable says the same.  On a listener, or a socket that will
+ * listen, a SYN with a valid cookie has its data taken at once and its
+ * connection given to accept(2) before the handshake ends.  On a socket
+ * that connects, connect(2) asks the server for a cookie, and sendto(2)
+ * with the address connects and puts its first bytes in the SYN once a
+ * cookie for the server is known.  The struct's psk, given to a socket
+ * that connects, is a key shared with the server: the SYN then carries
+ * SipHash-2-4 of the server's cookie under it.  Setting it fails with
+ * EPERM while net.tcp.fastopen allows neither side (on a listener, while
+ * it does not allow the server), and with EINVAL on a socket past
+ * connecting.  Reading gives 1 when it is on, and on an accepted
+ * connection when its SYN carried the option.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE sys/netinet/tcp.h
+ * (TCP_FASTOPEN, TCP_FASTOPEN_MIN_COOKIE_LEN, TCP_FASTOPEN_MAX_COOKIE_LEN,
+ * TCP_FASTOPEN_PSK_LEN, struct tcp_fastopen).
+ */
+#define TCP_FASTOPEN		1025
+#define TCP_FASTOPEN_MIN_COOKIE_LEN	4
+#define TCP_FASTOPEN_MAX_COOKIE_LEN	16
+#define TCP_FASTOPEN_PSK_LEN	16
+
+/* TCP_FASTOPEN's argument in full: whether it is on, and a key shared with the server. */
+struct tcp_fastopen {
+	int enable;
+	uint8_t psk[TCP_FASTOPEN_PSK_LEN];
+};
+
+/* C++, which includes this header too, spells the assertion otherwise. */
+#ifndef __cplusplus
+_Static_assert(sizeof(struct tcp_fastopen) == 20U,
+    "TCP_FASTOPEN ABI must be identical on ILP32 and LP64");
+#endif
+
+/*
  * Options at IPPROTO_IP, with FreeBSD's names and numbers.  Both are an
  * int, and both are taken by AF_INET and AF_INET6 sockets (the latter for
  * what they send and receive as IPv4).

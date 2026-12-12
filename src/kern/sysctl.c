@@ -107,6 +107,8 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_NET, NET_TCP, NET_TCP_PMTUD }, 3, "net.tcp.pmtud"},
 	{{ CTL_NET, NET_TCP, NET_TCP_PMTUD_BLACKHOLE }, 3, "net.tcp.pmtud_blackhole"},
 	{{ CTL_NET, NET_TCP, NET_TCP_ECN }, 3, "net.tcp.ecn"},
+	{{ CTL_NET, NET_TCP, NET_TCP_SYNCOOKIES }, 3, "net.tcp.syncookies"},
+	{{ CTL_NET, NET_TCP, NET_TCP_FASTOPEN }, 3, "net.tcp.fastopen"},
 #if CONFIG_TCP_TEST_LOSS
 	{{ CTL_NET, NET_TCP, NET_TCP_TEST_LOSS }, 3, "net.tcp.test_loss"},
 #endif

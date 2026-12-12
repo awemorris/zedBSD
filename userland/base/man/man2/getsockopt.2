@@ -96,9 +96,10 @@ accepts
 .BR TCP_KEEPIDLE ,
 .BR TCP_KEEPINTVL ,
 .BR TCP_KEEPCNT ,
-.B TCP_MAXSEG
+.BR TCP_MAXSEG ,
+.B TCP_CONGESTION
 and
-.BR TCP_CONGESTION ;
+.BR TCP_FASTOPEN ;
 .B getsockopt
 returns them and
 .BR TCP_INFO ,
@@ -118,7 +119,15 @@ tells, among the rest, whether the connection agreed ECN or Accurate ECN
 .RB ( TCPI_OPT_ECN ,
 .BR TCPI_OPT_ACE )
 and how many packets came marked Congestion Experienced and were reported
-marked by the peer.
+marked by the peer, and whether Fast Open is on
+.RB ( TCPI_OPT_TFO ).
+.B TCP_FASTOPEN
+(an
+.I int
+or a
+.IR "struct tcp_fastopen" )
+turns TCP Fast Open on for a listener or a socket that will connect; see
+.BR ipv4 (4).
 .PP
 Other options are passed to the protocol of the socket.
 .SH RETURN VALUE

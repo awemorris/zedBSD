@@ -21,7 +21,12 @@ first.
 .PP
 .I backlog
 is the number of connections that may wait to be accepted.
-For TCP it is limited to the range 1 to 16, and 0 is treated as 1.
+For TCP it is limited to the range 1 to 128, and 0 is treated as 1;
+connections still in their handshake count against it, and once they alone
+fill it the listener answers with SYN cookies and keeps no more of them (see
+.B net.tcp.syncookies
+in
+.BR sysctl (7)).
 For
 .B AF_UNIX
 it is limited to the range 1 to 128.
@@ -62,7 +67,7 @@ datagram socket).
 .SH STANDARDS
 POSIX.1-2008.
 .SH NOTES
-The upper limit of 16 for a TCP backlog does not depend on
+The upper limit of 128 for a TCP backlog does not depend on
 .BR SOMAXCONN .
 For an
 .B AF_UNIX

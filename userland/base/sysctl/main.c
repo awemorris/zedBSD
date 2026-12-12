@@ -113,6 +113,8 @@ show_all(
 	    "net.tcp.pmtud",
 	    "net.tcp.pmtud_blackhole",
 	    "net.tcp.ecn",
+	    "net.tcp.syncookies",
+	    "net.tcp.fastopen",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
@@ -392,7 +394,7 @@ show_name(
 	}
 }
 
-/* Tells whether a name is one of TCP's switches, a uint32_t of 0 or 1 (net.tcp.ecn: 0 to 4). */
+/* Tells whether a name is one of TCP's switches, a uint32_t of 0 or 1 (net.tcp.ecn: 0 to 4; net.tcp.syncookies: 0 to 2; net.tcp.fastopen: bits 1 and 2). */
 static int
 tcp_switch_name(
 	const char *name)
@@ -407,6 +409,8 @@ tcp_switch_name(
 	    "net.tcp.pmtud",
 	    "net.tcp.pmtud_blackhole",
 	    "net.tcp.ecn",
+	    "net.tcp.syncookies",
+	    "net.tcp.fastopen",
 	};
 	unsigned i;
 	int compare;
@@ -476,7 +480,7 @@ set_name(
 		return EINVAL;
 	value = (uint64_t)parsed;
 
-	/* TCP's switches take a 32-bit 0 or 1 (net.tcp.ecn 0 to 4), which the kernel checks. */
+	/* TCP's switches take a 32-bit 0 or 1 (net.tcp.ecn 0 to 4, net.tcp.syncookies 0 to 2, net.tcp.fastopen 0 to 3), which the kernel checks. */
 	is_switch = tcp_switch_name(name);
 	if (is_switch) {
 		/* Only a 32-bit value fits a switch. */
@@ -977,6 +981,19 @@ show_tcpstats(
 			printf(" ecn_state=%u ce_in=%llu ce_delivered=%llu cwr_out=%llu ecn_cuts=%llu", entry->ecn_state,
 			       (unsigned long long)entry->ce_in, (unsigned long long)entry->ce_delivered,
 			       (unsigned long long)entry->cwr_out, (unsigned long long)entry->ecn_cuts);
+		}
+
+		/* SYN cookies (a listener's) and Fast Open (a connection's), from a kernel that keeps them (version 4). */
+		if ((entry->features & TCP_STATS_HAVE_SYNCOOKIES) != 0) {
+			printf(" syncookies_sent=%llu syncookies_accepted=%llu syncookies_refused=%llu",
+			       (unsigned long long)entry->syncookies_sent, (unsigned long long)entry->syncookies_accepted,
+			       (unsigned long long)entry->syncookies_refused);
+		}
+		if ((entry->features & TCP_STATS_HAVE_FASTOPEN) != 0) {
+			printf(" fastopen_cookies_sent=%llu fastopen_data_accepted=%llu fastopen_fallbacks=%llu",
+			       (unsigned long long)entry->fastopen_cookies_sent,
+			       (unsigned long long)entry->fastopen_data_accepted,
+			       (unsigned long long)entry->fastopen_fallbacks);
 		}
 
 		/* BBR's state and model, for a connection under BBR (version 4). */

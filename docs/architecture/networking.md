@@ -569,7 +569,7 @@ Each step builds and is checked on its own.
 This comes in three steps, in this order:
 
 - **Step 7:** ECN, AccECN and BBR. Built (`tcp.c`, `tcp-bbr.c`).
-- **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Design.
+- **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Built (`tcp.c`, `tcp-cookie.c`).
 - **Step 9:** serialized output for each connection, then TSO and GRO. Design.
 
 Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
@@ -631,44 +631,49 @@ Each step is checked on its own. The last part of this section lists what each s
 - ECN. BBRv3's ECN response is meant for L4S-style marking. With RFC 3168 ECT(0), this BBR treats a mark as a loss signal of its round only, once per round trip.
 - `net.tcpstats` gives its state, the bandwidth its model uses and its minimum round trip (`TCP_STATS_HAVE_BBR`, `TCP_STATS_CC_BBR`).
 
-**Listen backlog and SYN cookies (RFC 4987), `net.tcp.syncookies`.**
-- The backlog limit is 16 today, and the half-open children count against it (`half_open_count + accept_count`). Step 8 raises `TCP_LISTEN_BACKLOG_MAX` to 128, as the user chose.
+**Listen backlog and SYN cookies (RFC 4987), `net.tcp.syncookies` (12).**
+- The backlog limit (`TCP_LISTEN_BACKLOG_MAX`) is 128, as the user chose; it was 16. The half-open children count against it (`half_open_count + accept_count`).
 - When cookies are used:
   - only when the half-open children alone fill the listener's backlog, never because the application accepts slowly;
   - a valid cookie ACK that finds the accept queue full is dropped (the peer resends it), as Linux does.
-- Switch values: 0 never, 1 under that condition (the default), 2 always (for tests).
-- The cookie is the SYN-ACK's ISN:
-  - a 5-bit count of 64-second steps;
-  - a 3-bit index into a table of MSS values;
-  - a keyed hash of the addresses, ports, the peer's ISN and the count.
-- The hash. It is the ISN's BLAKE2s, keyed with `tcp_isn_key()`, with a new domain byte (`TCP_TUPLE_HASH_COOKIE`). It runs over the segment's addresses, because no endpoint exists yet.
+- Switch values, Linux's `tcp_syncookies`: 0 never, 1 under that condition (the default), 2 always (for tests).
+- The cookie is the SYN-ACK's ISN (`tcp-cookie.c`, apart from TCP's state and checked on the host by `tcp-cookie-host`):
+  - the top 5 bits: a count of 64-second steps;
+  - the next 3 bits: an index into a table of MSS values (FreeBSD's `tcp_sc_msstab`: 216, 536, 1200, 1360, 1400, 1440, 1452, 1460), the largest not above the peer's offer (536, or 1220 over IPv6, without one);
+  - the low 24 bits: a keyed hash of the four-tuple, the peer's ISN, the whole count and the index.
+- The hash is BLAKE2s, keyed with `tcp_isn_key()`, with the domain byte `TCP_TUPLE_HASH_COOKIE`. It runs over the segment's addresses (`tcp_segment_tuple`, laid out as `tcp_tuple_layout` lays out a connection's), because no endpoint exists yet.
   - The key is replaced once, when the random generator is seeded. Cookies from before that point fail, and the peer simply retries.
-- Options that survive. Only when the peer offered timestamps do the low six bits of TSval carry them:
-  - window scale (4 bits);
+- Options that survive. Only when the peer offered timestamps (and `net.tcp.timestamps` is on) do the low six bits of TSval carry them, in Linux's layout:
+  - window scale (4 bits; all four set: none);
   - SACK-permitted (1 bit);
-  - ECN (1 bit; AccECN is restored as its draft describes for SYN cookies).
-  Without timestamps, the cookie SYN-ACK offers none of these, so neither end assumes them. The child's first TSval is not below the one in the cookie (`ts_last_sent`).
-- The SYN-ACK. It goes through a stateless output path, like `tcp_send_reset`, because `tcp_output_segment` needs an endpoint.
-- The completing ACK:
-  - It validates if its acknowledgement minus one decodes within two count steps.
-  - It creates the child as `tcp_passive_syn` would, inheriting everything that function copies (`tos`, `tclass`, `user_mss`, the buffers, keepalive and the rest).
-  - The child's receive state starts from SEG.SEQ - 1. Its window and edge cover what the cookie SYN-ACK advertised.
-  - Data in that ACK goes to the child.
-- Each listener counts the cookies it sent, accepted and refused.
+  - ECN (1 bit). Accurate ECN is restored as RFC 9768 section 5.1 says: when the ACK's ACE is 2 to 7 and `net.tcp.ecn` takes Accurate ECN, classic ECN otherwise.
+  Without timestamps, the cookie SYN-ACK offers none of these, so neither end assumes them. The TSval is never above the clock, so the child's later TSvals are not below it.
+- The SYN-ACK goes through a stateless output path (`tcp_syncookie_send`), like `tcp_send_reset`, because `tcp_output_segment` needs an endpoint. Its segment size comes from the route as a connection's would (`tcp_path_mss_to`, with the listener's `TCP_MAXSEG`), its window is what the listener's buffer gives a child (up to 65535), and it carries no Fast Open or Accurate ECN option.
+- The completing ACK (`tcp_syncookie_ack`):
+  - A listener tries an ACK that matches no connection as a cookie only within two steps (128 s) of the last cookie it sent (always under 2); one that does not check is refused and answered with a reset, as before.
+  - It validates if its acknowledgement minus one checks within two count steps, against SEG.SEQ - 1 as the peer's ISN.
+  - It creates the child as `tcp_passive_syn` would (`tcp_child_inherit_locked`: `tos`, `tclass`, `user_mss`, the buffers, keepalive, the congestion control and the rest), in SYN_RECEIVED with its sequence space starting at the cookie, and its window, edge and segment size those of the cookie SYN-ACK.
+  - The ACK then goes to the child, which completes the handshake. An ACK with data or a FIN that completes a handshake (cookie or not) goes on as a segment of the established connection; before step 8 it was dropped and the peer had to resend it.
+- Each listener counts the cookies it sent, accepted and refused (`net.tcpstats`).
 
-**TCP Fast Open (RFC 7413), `net.tcp.fastopen` (bit 1 client, bit 2 server; default 0, as the user chose).**
+**TCP Fast Open (RFC 7413), `net.tcp.fastopen` (13; bit 1 client, bit 2 server, Linux's values; default 0, as the user chose).**
+- The socket option is FreeBSD's: `TCP_FASTOPEN` (1025), an int or `struct tcp_fastopen` (`enable`, and a 16-byte `psk`). Setting it fails with EPERM while `net.tcp.fastopen` allows neither side, or on a listener while it does not allow the server, and with EINVAL past connecting. Programs opt in for each socket, because data in a SYN may be replayed.
+- The option is kind 34; this end's cookies are 8 bytes. It goes only on a first SYN or SYN-ACK (never a resent one), and only where it fits beside the other options.
 - Server side.
-  - Socket option. `TCP_FASTOPEN` uses FreeBSD's number and FreeBSD's argument (an int switch, or `struct tcp_fastopen` with a pre-shared key). The ABI is approved with the step.
-  - Cookie. Option 34, 8 bytes: SipHash of the client's address under a TFO key of its own. The key is changed periodically, and the previous key is accepted for one period (RFC 7413 section 4.1.2).
-  - A SYN with a valid cookie. Its data is queued to a child that goes on the accept queue while still in SYN-RECEIVED (today children go there only at the ACK). The SYN-ACK acknowledges the data.
-  - A handshake that then fails. If a reset or timeout ends the child after `accept` returned it, the application sees the error on its socket, as on an established connection that resets.
-  - Ignoring data. Data in a SYN that is answered with a cookie, or that lacks a valid TFO cookie, is not taken; the client sends it again after the handshake.
+  - Cookie: SipHash-2-4 of the client's address (4 or 16 bytes) under a key of TFO's own, as FreeBSD makes it. The key is made at the first SYN that asks for Fast Open and replaced every 120 s; the previous key still checks cookies for one period (FreeBSD's autokey and two keys).
+  - Every SYN with the option to a listener with Fast Open gets the client's cookie, made afresh, in the SYN-ACK.
+  - A SYN with a valid cookie and data. Its data is queued to the child, the SYN-ACK acknowledges it, and the child goes on the accept queue while still in SYN-RECEIVED (`tfo_early`). It can be read at once; a write waits until the handshake ends (or fails with EAGAIN when it may not wait).
+  - At most 64 such children wait for their handshake at once, system-wide (RFC 7413's PendingFastOpenRequests; FreeBSD's limit is half the listen queue, per listener). Past it the SYN is a plain handshake.
+  - A handshake that then fails: a reset or timeout ends the child, and an application that accepted it sees the error on its socket.
+  - Ignoring data: data in a SYN answered with a SYN cookie, with an invalid cookie, or past the pending limit is not taken; the client sends it again after the handshake.
 - Client side, as FreeBSD's:
-  - The program sets `TCP_FASTOPEN`, then either `sendto` with the address (an implied connect) or `connect` followed by the first write.
-  - A cache of 16 destinations holds their cookies and MSS.
-  - A retransmitted SYN drops the data and the cookie option.
-- `TCP_INFO` fills `TCPI_OPT_TFO`.
-- Programs opt in either way, because data in a SYN may be replayed.
+  - `connect` on a socket with `TCP_FASTOPEN` sends a cookie request (the option with no cookie) and no data.
+  - `sendto` with the address on such a socket is an implied connect. With a cookie cached for the server, the SYN carries it (or, with a PSK, SipHash-2-4 of it under the PSK) and the first bytes, up to the cached segment size and this end's own, less 40 bytes for the SYN's options. The rest, and all of it without a cookie, go once the handshake is done: a blocking call waits; a non-blocking one returns what the SYN took, or EINPROGRESS. FreeBSD's way; `connect` followed by a write does not put data in the SYN.
+  - A cache of 16 servers (address and port, the least recently used replaced) holds their cookies and segment sizes. A SYN-ACK without the option disables Fast Open to that server for 900 s (FreeBSD's path disable time).
+  - A retransmitted SYN drops the data and the cookie option. A SYN-ACK that acknowledges the SYN but not its data has the data sent again at once as the first segment.
+- `TCP_INFO` fills `TCPI_OPT_TFO` while `TCP_FASTOPEN` is on. `net.tcpstats` counts the cookies sent, the SYN data taken and the fallbacks.
+
+**The congestion control of an accepted connection.** A child takes the listener's congestion control only when the listener chose it with `TCP_CONGESTION` (`cc_chosen`); otherwise it takes `net.tcp.congestion` as it is when the SYN comes, as Linux does. Before, every child took the listener's, which was the default when the listener was made, so a server started before `net.tcp.congestion` changed kept the old control for every connection it accepted.
 
 **Serialized output, TSO and software GSO (step 9).**
 - Serialized output first. `send_flushing` already serializes sends from the ring. Acknowledgements, window updates and resends from the timer, SACK and other paths are not serialized with it; only the `ts_last_sent` compare-and-exchange orders their TSvals.
@@ -716,14 +721,14 @@ Each step is checked on its own. The last part of this section lists what each s
 **Interfaces to decide before each step.**
 - `net.tcpstats` version 4, one bump for all the new counts, each part behind a `TCP_STATS_HAVE_*` bit (approved and in place with step 7):
   - ECN: the state agreed, CE received, marks reported, CWR sent, window cuts;
-  - SYN cookies: sent, accepted, refused;
-  - Fast Open: cookies sent, data accepted, fallbacks;
+  - SYN cookies: sent, accepted, refused (filled with step 8);
+  - Fast Open: cookies sent, data accepted, fallbacks (filled with step 8);
   - offloads: TSO frames, GRO merges;
   - BBR: bandwidth, minimum round trip, state;
   - and `TCP_STATS_CC_BBR`.
 - User-visible names:
-  - `net.tcp.ecn` (11, in place), `net.tcp.syncookies` and `net.tcp.fastopen`: sysctl numbers 11 to 13;
-  - `TCP_FASTOPEN` and its argument;
+  - `net.tcp.ecn` (11), `net.tcp.syncookies` (12) and `net.tcp.fastopen` (13), in place;
+  - `TCP_FASTOPEN` and its argument (in place);
   - `"bbr"`;
   - the AccECN fields of `struct tcp_info`, filled under FreeBSD's names (in place);
   - with ECN, the texts that said this TCP does not negotiate ECN (`netinet.h`, `inet-socket.c`) and the congestion names in `sysctl.h`, sysctl(7) and sysctl(8) (in place).

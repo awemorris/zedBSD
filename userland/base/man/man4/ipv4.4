@@ -131,6 +131,41 @@ The name of the congestion control, "reno", "cubic" or "bbr" (BBR version 3,
 which paces at the rate it measures).
 Another name fails with
 .BR ESRCH .
+A connection that
+.BR accept (2)
+gives takes the listener's when the listener set it, and otherwise the one
+.B net.tcp.congestion
+names when its SYN came.
+.TP
+.B TCP_FASTOPEN
+TCP Fast Open (RFC 7413), FreeBSD's option: an
+.IR int ,
+or a
+.B struct tcp_fastopen
+whose
+.I enable
+says the same and whose
+.I psk
+is a key shared with the server.
+On a listener, a SYN with a valid cookie has its data taken at once, and its
+connection is given to
+.BR accept (2)
+before the handshake ends (it can be read at once; a write waits for the
+handshake).
+On a socket that connects,
+.BR connect (2)
+asks the server for a cookie, and
+.BR sendto (2)
+with the address connects and carries its first bytes in the SYN once a
+cookie for the server is known; without one, they go after the handshake.
+Setting it fails with
+.B EPERM
+while
+.B net.tcp.fastopen
+allows neither side (on a listener, while it does not allow the server), and
+with
+.B EINVAL
+once the socket is past connecting.
 .TP
 .BR TCP_KEEPIDLE ", " TCP_KEEPINTVL ", " TCP_KEEPCNT
 The idle time in seconds before the first keep-alive probe, the seconds
@@ -303,6 +338,15 @@ Only the superuser can set it; another value fails with
 .BR EINVAL .
 See
 .BR sysctl (7).
+.TP
+.B net.tcp.syncookies
+When a listener answers a SYN with a SYN cookie and keeps no half-open
+connection: 0 never, 1 (the default) while its half-open connections fill
+its backlog, 2 always.
+.TP
+.B net.tcp.fastopen
+Which sides may use Fast Open: bit 1 the client, bit 2 the server (0 by
+default).
 .SH BUGS
 The IPv4 route table holds at most 16 routes.
 The kernel has no options to join an IP multicast group.
