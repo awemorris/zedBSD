@@ -321,12 +321,34 @@ as their bring-up is not finished.
   the interface and logs how it ended (`two-image boot result=`).
 - **Interrupts and locking.**  The interrupt handler only latches and asks
   for a poll; firmware, rings and DMA are touched under the controller's
-  lifecycle lock.  Commands are sent one at a time and waited for with a
-  deadline; notifications that arrive meanwhile are queued.
-- **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  Every frame is
-  sent at the lowest basic rate of the band (1 Mbit/s CCK on 2.4 GHz,
-  6 Mbit/s OFDM on 5 GHz) with no rate control and no aggregation, so
-  throughput is low on both adapters.  The 6 GHz band is not used.  On the
+  lifecycle lock.  The connection's commands are sent one at a time and
+  waited for with a deadline; notifications that arrive meanwhile are
+  queued.  Commands of a running connection that must not stop the traffic
+  (the firmware's rate configuration on the AX211) are put on the command
+  ring without waiting and recorded in a table of eight (`intel-wifi-cmdq`);
+  their answers are matched by ring slot as they arrive, in the poll or
+  during a waited command, and an answer missing after one second resets
+  the firmware epoch like a waited command's timeout.
+- **Transmit watchdog.**  On the AX211 a frame's deadline from the WLAN
+  layer only bounds its acceptance; the ring is reset when its head has not
+  been retired for 2.5 s since the ring last advanced (a retired frame, or a
+  frame queued on an empty ring), so a deep queue at a low rate is not
+  taken for a stuck one.  The 8265 keeps a deadline per frame.
+- **Transmit rate.**  The firmware API selection (`intel-wifi-fwapi`)
+  records who picks the rate: the AX211 image chooses it itself
+  (`intel-wifi-ratefw`), the 8265, 9260 and 9560 images leave it to the
+  host (a rate table, not yet driven).  After each association the AX211
+  is told the access point's legacy rates of the band (from the Supported
+  Rates elements of the scan, without CCK on 5 GHz) at 20 MHz, and once the
+  firmware accepts them the connection's data frames go at the firmware's
+  rate; management and EAPOL frames, and data before that answer, keep the
+  basic rate.  The firmware's rate changes are logged (`intel-wifi: firmware
+  rate`, at most once a second).
+- **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
+  data goes at up to 54 Mbit/s (legacy rates, no HT, no aggregation); on
+  the 8265 every frame is sent at the lowest basic rate of the band
+  (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz) with no rate control,
+  so throughput is low on both adapters.  The 6 GHz band is not used.  On the
   8265 a scan can miss a 2.4 GHz network that other systems see: the
   firmware does not pass its beacons up, and the cause is not known.
 - **High-throughput paths of the WLAN layer.**  The common WLAN layer can

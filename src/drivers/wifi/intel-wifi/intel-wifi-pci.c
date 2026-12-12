@@ -22,10 +22,12 @@
 #include "intel-wifi-bss.h"
 #include "intel-wifi-boot.h"
 #include "intel-wifi-boot-split.h"
+#include "intel-wifi-cmdq.h"
 #include "intel-wifi-devices.h"
 #include "intel-wifi-key.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-pci-mmio.h"
+#include "intel-wifi-ratefw.h"
 #include "intel-wifi-rx.h"
 #include "intel-wifi-runtime-start.h"
 #include "intel-wifi-scan-session.h"
@@ -86,6 +88,43 @@
 #define IWIFI_DEFERRED_EVENT_LIMIT 16U
 #define IWIFI_DIRECT_TIMEOUT_US 1000000U
 #define IWIFI_LIFECYCLE_JOIN_TICKS kern_ms_to_ticks(5000U)
+
+/*
+ * How long the head of a transmit ring may stay unretired before the ring is
+ * taken as stuck and the firmware epoch is reset.
+ *
+ * The clock runs from the last time the ring advanced: a frame retired, or a
+ * frame queued on an empty ring.  A deep queue at a low rate therefore does
+ * not count against it, only a head that the firmware does not send.  The
+ * first-generation transport keeps its deadline per frame.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-config.h (IWL_DEF_WD_TIMEOUT).
+ */
+#define IWIFI_TX_QUEUE_WATCHDOG_US 2500000U
+
+/*
+ * zedBSD's own limits of the commands sent without waiting: the answer of
+ * one is due within a second, as that of a waited command; an answer of up
+ * to 16 bytes is accepted (the rate configuration's answer carries at most a
+ * status word) and copied into a buffer of 64; one rate change is logged per
+ * second at most.
+ */
+#define IWIFI_CMDQ_ANSWER_MS 1000U
+#define IWIFI_CMDQ_ANSWER_MAX 16U
+#define IWIFI_CMDQ_ANSWER_CAPACITY 64U
+#define IWIFI_RATEFW_LOG_INTERVAL_MS 1000U
+
+/*
+ * The legacy rate bits of the CCK rates (1, 2, 5.5 and 11 Mbit/s), which a
+ * 5 GHz link does not use, and of the rates every OFDM station supports
+ * (6, 12 and 24 Mbit/s), offered when the access point's rates are unknown.
+ *
+ * Values referenced: IEEE Std 802.11-2020 (the mandatory OFDM rates of the
+ * OFDM PHY; section number unverified).
+ */
+#define IWIFI_LEGACY_RATES_CCK 0x000fU
+#define IWIFI_LEGACY_RATES_OFDM_MANDATORY 0x0150U
 
 /*
  * How many times in a row a recovery may restart the epoch by itself before
@@ -472,6 +511,43 @@ struct iwifi_pci_controller {
 	 *: an open is refused meanwhile.  Under lifecycle_lock.
 	 */
 	unsigned suspended;
+
+	/*
+	 * The commands of the epoch that are on the command ring without a
+	 * caller waiting for them, and the buffer their answers are copied
+	 * into.  Emptied at the start and at the end of every epoch; under
+	 * lifecycle_lock.
+	 */
+	struct intel_wifi_cmdq cmdq;
+	uint8_t cmdq_answer[IWIFI_CMDQ_ANSWER_CAPACITY];
+
+	/*
+	 * The epoch's image chose the firmware's rate control in the layouts
+	 * the driver encodes: set when the epoch starts, cleared when it ends.
+	 */
+	unsigned ratefw_enabled;
+
+	/*
+	 * The connection whose rate configuration the firmware accepted, or 0.
+	 * While it equals connection_generation, that connection's data frames
+	 * go at the firmware's rate.  Cleared with the connection.
+	 */
+	uint64_t ratefw_generation;
+
+	/*
+	 * The last rate word the firmware announced and the clock tick before
+	 * which no further change is logged.  Cleared with the connection.
+	 */
+	uint32_t ratefw_logged_word;
+	uint64_t ratefw_log_ticks;
+
+	/*
+	 * The device time at which the transmit ring last advanced (a frame
+	 * retired, or a frame queued on an empty ring).  The second-generation
+	 * ring is taken as stuck IWIFI_TX_QUEUE_WATCHDOG_US after it while
+	 * frames are pending.  Under lifecycle_lock.
+	 */
+	uint64_t tx_progress_us;
 };
 
 /*
@@ -596,6 +672,13 @@ static int iwifi_pci_key_fail_closed(struct iwifi_pci_controller *controller, in
 static int iwifi_pci_tx_submit(struct iwifi_pci_controller *controller, const struct intel_wifi_tx_request *request, uint64_t deadline_ticks, int report_completion);
 static int iwifi_pci_tx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static int iwifi_pci_tx_timeout_check(struct iwifi_pci_controller *controller, uint64_t now_us);
+static void iwifi_pci_cmdq_epoch_start(struct iwifi_pci_controller *controller);
+static void iwifi_pci_cmdq_epoch_end(struct iwifi_pci_controller *controller);
+static int iwifi_pci_cmdq_submit(struct iwifi_pci_controller *controller, const struct intel_wifi_command_request *request, const struct intel_wifi_cmdq_entry *entry);
+static int iwifi_pci_cmdq_dispatch(struct iwifi_pci_controller *controller, const uint8_t *bytes, size_t length, uint8_t queue, uint8_t index, int *handled);
+static int iwifi_pci_cmdq_expiry_check(struct iwifi_pci_controller *controller);
+static void iwifi_pci_ratefw_configure(struct iwifi_pci_controller *controller);
+static void iwifi_pci_ratefw_notice(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static int iwifi_pci_connection_rx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_rx_delivery *mpdu, uint16_t frame_control);
 static int iwifi_net_open(struct net_device *device);
 static int iwifi_pci_open_locked(struct iwifi_pci_controller *controller, int restarting);
@@ -2321,8 +2404,9 @@ iwifi_pci_session_stop(
 
 	spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
 
-	/* Forgets deferred events and the scan. */
+	/* Forgets deferred events, the commands sent without waiting and the scan. */
 	iwifi_pci_deferred_event_clear(controller);
+	iwifi_pci_cmdq_epoch_end(controller);
 	iwifi_pci_scan_clear(controller);
 	result = 0;
 
@@ -4455,6 +4539,7 @@ iwifi_pci_runtime_event_dispatch(
 	struct intel_wifi_protocol_message message;
 	uint64_t now;
 	int tx_event;
+	int handled;
 	int legacy;
 	int result;
 
@@ -4504,6 +4589,23 @@ iwifi_pci_runtime_event_dispatch(
 
 		/* Succeeded. */
 		return 0;
+	}
+
+	/*
+	 * Matches the answer of a command sent without waiting; a ring the
+	 * answer finds untrusted is a failed dispatch.
+	 */
+	if ((decoded.queue & 0x80U) == 0U) {
+		handled = 0;
+		result = iwifi_pci_cmdq_dispatch(controller, bytes, length,
+						 decoded.queue, decoded.index,
+						 &handled);
+		if (result != 0)
+			return result;
+
+		/* Succeeded: the answer was one of them. */
+		if (handled)
+			return 0;
 	}
 
 	/* Hands a command answer to the scan session. */
@@ -4567,6 +4669,16 @@ iwifi_pci_runtime_event_dispatch(
 		return 0;
 	}
 
+	/* Logs a rate the firmware's rate control announced. */
+	if (!legacy &&
+	    message.group == INTEL_WIFI_RATEFW_GROUP &&
+	    message.opcode == INTEL_WIFI_RATEFW_NOTICE_OPCODE) {
+		iwifi_pci_ratefw_notice(controller, &message);
+
+		/* Succeeded: the notification only informs. */
+		return 0;
+	}
+
 	/*
 	 * Hands a time reservation notice to the association session: the
 	 * newer images' in the MAC configuration family, the older images'
@@ -4621,9 +4733,12 @@ iwifi_pci_deferred_event_enqueue(
 		return EINVAL;
 	}
 
-	/* Refuses an event when the queue is full. */
-	if (controller->deferred_event_count >= IWIFI_DEFERRED_EVENT_LIMIT)
+	/* Refuses an event when the queue is full, which fails the waited command. */
+	if (controller->deferred_event_count >= IWIFI_DEFERRED_EVENT_LIMIT) {
+		kern_logf("intel-wifi: notification queue full during a "
+			  "waited command\n");
 		return ENOBUFS;
+	}
 
 	/* Copies the event to the tail of the queue. */
 	index = (controller->deferred_event_head +
@@ -5101,10 +5216,12 @@ iwifi_pci_direct_command(
 	uint64_t now_us;
 	uint64_t timeout_us;
 	size_t pending_count;
+	size_t unwaited_count;
 	size_t length;
 	unsigned index;
 	int command_submitted;
 	int decode_result;
+	int handled;
 	int tx_event;
 	int lock_result;
 	int result;
@@ -5123,9 +5240,14 @@ iwifi_pci_direct_command(
 	if (commands == NULL || !controller->runtime_active)
 		return EBUSY;
 
-	/* Refuses a second command while one is outstanding. */
+	/*
+	 * Refuses a second waited command while another command is
+	 * outstanding.  Commands sent without waiting may stay on the ring:
+	 * their answers come first and are matched during the wait.
+	 */
 	pending_count = drv_intel_wifi_command_pending_count(commands);
-	if (pending_count != 0U)
+	unwaited_count = drv_intel_wifi_cmdq_count(&controller->cmdq);
+	if (pending_count != unwaited_count)
 		return EBUSY;
 	*response_length = 0U;
 
@@ -5272,6 +5394,31 @@ iwifi_pci_direct_command(
 					received.length);
 			index++;
 			continue;
+		}
+
+		/* Matches the answer of a command sent without waiting. */
+		if (decoded.queue != handle.token.queue ||
+		    decoded.index != handle.token.index) {
+			handled = 0;
+			result = iwifi_pci_cmdq_dispatch(
+				controller, controller->runtime_event,
+				received.length, decoded.queue, decoded.index,
+				&handled);
+
+			/* A ring the answer finds untrusted ends the wait. */
+			if (result != 0) {
+				iwifi_pci_scrub(controller->runtime_event,
+						received.length);
+				break;
+			}
+
+			/* Counts a matched answer and waits on. */
+			if (handled) {
+				iwifi_pci_scrub(controller->runtime_event,
+						received.length);
+				index++;
+				continue;
+			}
 		}
 
 		/* Completes the command with its answer. */
@@ -5429,6 +5576,506 @@ iwifi_pci_direct_command(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Empties the table of commands sent without waiting for a new epoch, and
+ * lets the epoch's image keep such commands on the command ring.
+ *
+ * Only an image whose firmware chooses the transmit rate sends them; its
+ * command transaction then takes one waited command beside every entry of
+ * the table.  Any other image keeps sending one command at a time.
+ */
+static void
+iwifi_pci_cmdq_epoch_start(
+	struct iwifi_pci_controller *controller)
+{
+	const struct intel_wifi_fw_api *api;
+	struct intel_wifi_command_transaction *commands;
+	int result;
+
+	/* Empties the table and stamps it with the epoch. */
+	drv_intel_wifi_cmdq_init(&controller->cmdq, controller->hardware_epoch);
+	controller->ratefw_enabled = 0U;
+	controller->ratefw_generation = 0U;
+	controller->tx_progress_us = 0U;
+
+	/* The older images send every command waited for. */
+	if (controller->model->boot_flow != INTEL_WIFI_BOOT_UNIFIED_GEN3)
+		return;
+
+	/* Keeps the basic rate for an image whose firmware does not choose it. */
+	api = iwifi_pci_running_api(controller);
+	result = drv_intel_wifi_ratefw_validate(api);
+	if (result != INTEL_WIFI_RATEFW_OK) {
+		kern_logf("intel-wifi: the image offers no firmware rate "
+			  "control; data keeps the basic rate\n");
+		return;
+	}
+
+	/* Refuses an epoch without a running command transaction. */
+	commands = iwifi_pci_running_commands(controller);
+	if (commands == NULL)
+		return;
+
+	/* Lets the table's commands stay on the ring beside a waited one. */
+	result = drv_intel_wifi_command_pending_limit_set(
+		commands, 1U + INTEL_WIFI_CMDQ_SLOTS);
+	if (result != INTEL_WIFI_COMMAND_OK) {
+		kern_logf("intel-wifi: commands without waiting refused "
+			  "(%d); data keeps the basic rate\n",
+			  result);
+		return;
+	}
+
+	/*
+	 * From here the firmware's rate control is configured at every
+	 * association, through commands that are not waited for.
+	 */
+	controller->ratefw_enabled = 1U;
+}
+
+/* Forgets the commands sent without waiting when their epoch ends. */
+static void
+iwifi_pci_cmdq_epoch_end(
+	struct iwifi_pci_controller *controller)
+{
+	/* Empties the table; the ring that held the commands is gone. */
+	drv_intel_wifi_cmdq_init(&controller->cmdq, 0U);
+	iwifi_pci_scrub(controller->cmdq_answer,
+			sizeof(controller->cmdq_answer));
+
+	/* Forgets the epoch's rate control and the ring's progress. */
+	controller->ratefw_enabled = 0U;
+	controller->ratefw_generation = 0U;
+	controller->tx_progress_us = 0U;
+}
+
+/*
+ * Puts one command on the command ring without waiting for its answer, and
+ * records it in the table with its connection and followup.
+ *
+ * Reports ENOBUFS when the table or the ring has no room, ENETDOWN when the
+ * epoch's image takes no such command, and EIO when the ring refused the
+ * command.  A command that reached the ring but could not be recorded
+ * latches a recovery: its answer could no longer be told from another.
+ */
+static int
+iwifi_pci_cmdq_submit(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_command_request *request,
+	const struct intel_wifi_cmdq_entry *entry)
+{
+	struct intel_wifi_command_transaction *commands;
+	struct intel_wifi_command_handle handle;
+	struct intel_wifi_cmdq_entry record;
+	uint64_t now_us;
+	unsigned count;
+	int release_result;
+	int result;
+
+	/* Refuses an epoch whose image takes no command without waiting. */
+	commands = iwifi_pci_running_commands(controller);
+	if (commands == NULL ||
+	    !controller->runtime_active ||
+	    !controller->ratefw_enabled) {
+		return ENETDOWN;
+	}
+
+	/* Refuses a command the table has no entry left for. */
+	count = drv_intel_wifi_cmdq_count(&controller->cmdq);
+	if (count >= INTEL_WIFI_CMDQ_SLOTS)
+		return ENOBUFS;
+
+	/* Reads the device clock the transaction's own deadline runs on. */
+	result = iwifi_pci_clock_us(controller, &now_us);
+	if (result != 0)
+		return EIO;
+
+	/* Holds the NIC awake while the doorbell is rung. */
+	result = iwifi_pci_wake_hold(controller);
+	if (result != 0)
+		return EIO;
+
+	/* Puts the command on the ring. */
+	kern_memset(&handle, 0, sizeof(handle));
+	result = drv_intel_wifi_command_submit(commands, request, now_us,
+					       IWIFI_DIRECT_TIMEOUT_US,
+					       &handle);
+
+	/* Releases the NIC. */
+	release_result = iwifi_pci_wake_release(controller);
+
+	/* Reports a full ring as no room. */
+	if (result == INTEL_WIFI_COMMAND_FULL)
+		return ENOBUFS;
+
+	/*
+	 * Reports any other refusal; a ring the refusal left untrusted needs
+	 * the epoch reset.
+	 */
+	if (result != INTEL_WIFI_COMMAND_OK) {
+		/* Starts the recovery of an untrusted ring. */
+		if (result == INTEL_WIFI_COMMAND_DOORBELL_FAILED ||
+		    result == INTEL_WIFI_COMMAND_POISONED ||
+		    result == INTEL_WIFI_COMMAND_TRANSPORT_FAILED) {
+			iwifi_pci_recovery_latch_locked(controller, EIO);
+		}
+
+		/* Reports the refusal. */
+		return EIO;
+	}
+
+	/* Records the command with its ring slot and the time its answer is due. */
+	record = *entry;
+	record.queue = handle.token.queue;
+	record.index = handle.token.index;
+	record.deadline_ticks = clock_ticks() +
+				kern_ms_to_ticks(IWIFI_CMDQ_ANSWER_MS);
+	result = drv_intel_wifi_cmdq_add(&controller->cmdq, &record);
+	if (result != INTEL_WIFI_CMDQ_OK) {
+		kern_logf("intel-wifi: command %02x/%02x on the ring but "
+			  "not recorded (%d)\n",
+			  (unsigned)request->command.group,
+			  (unsigned)request->command.opcode, result);
+		iwifi_pci_recovery_latch_locked(controller, EIO);
+		return EIO;
+	}
+
+	/*
+	 * Reports a failed release as the waited commands do; the command is
+	 * on the ring and its answer is still matched.
+	 */
+	if (release_result != 0)
+		return EIO;
+
+	/* Succeeded: the answer is matched when it arrives. */
+	return 0;
+}
+
+/*
+ * Matches a command answer against the commands sent without waiting, and
+ * runs the followup of the one it answers.
+ *
+ * *handled says whether the answer was one of them.  Reports EIO when the
+ * table and the command ring disagree, which the caller treats as fatal.  A
+ * command the firmware refused only stops the feature it served.
+ */
+static int
+iwifi_pci_cmdq_dispatch(
+	struct iwifi_pci_controller *controller,
+	const uint8_t *bytes,
+	size_t length,
+	uint8_t queue,
+	uint8_t index,
+	int *handled)
+{
+	struct intel_wifi_command_transaction *commands;
+	struct intel_wifi_cmdq_entry answered;
+	size_t answer_length;
+	unsigned count;
+	int completed;
+	int matched;
+
+	/* Nothing is handled until the answer is found in the table. */
+	*handled = 0;
+
+	/* Nothing is awaited while the table is empty. */
+	count = drv_intel_wifi_cmdq_count(&controller->cmdq);
+	if (count == 0U)
+		return 0;
+
+	/* Finds the command the answer names; another answer is not ours. */
+	kern_memset(&answered, 0, sizeof(answered));
+	matched = drv_intel_wifi_cmdq_answer(&controller->cmdq, queue, index,
+					     &answered);
+	if (matched == INTEL_WIFI_CMDQ_NOT_FOUND)
+		return 0;
+
+	/* Refuses a table that cannot be read. */
+	if (matched != INTEL_WIFI_CMDQ_OK && matched != INTEL_WIFI_CMDQ_STALE)
+		return EIO;
+
+	/* The answer is one of ours, whatever happens to it next. */
+	*handled = 1;
+
+	/* Refuses an epoch without a running command transaction. */
+	commands = iwifi_pci_running_commands(controller);
+	if (commands == NULL)
+		return EIO;
+
+	/* Retires the command's slot of the ring with its answer. */
+	answer_length = 0U;
+	completed = drv_intel_wifi_command_complete(
+		commands, bytes, length, controller->hardware_epoch,
+		controller->cmdq_answer, sizeof(controller->cmdq_answer),
+		&answer_length);
+	iwifi_pci_scrub(controller->cmdq_answer,
+			sizeof(controller->cmdq_answer));
+
+	/*
+	 * A refusal by the firmware or an answer of the wrong shape still
+	 * retires the slot; anything else leaves the ring untrusted.
+	 */
+	if (completed != INTEL_WIFI_COMMAND_OK &&
+	    completed != INTEL_WIFI_COMMAND_FIRMWARE_FAILED &&
+	    completed != INTEL_WIFI_COMMAND_MALFORMED &&
+	    completed != INTEL_WIFI_COMMAND_VERSION_MISMATCH) {
+		kern_logf("intel-wifi: answer of command kind=%u not "
+			  "retired (%d)\n",
+			  (unsigned)answered.kind, completed);
+		return EIO;
+	}
+
+	/* The answer of an ended connection's command runs no followup. */
+	if (matched == INTEL_WIFI_CMDQ_STALE)
+		return 0;
+
+	/* Notes the outcome of a rate configuration. */
+	if (answered.followup == INTEL_WIFI_CMDQ_FOLLOWUP_RATEFW_APPLIED) {
+		if (completed != INTEL_WIFI_COMMAND_OK) {
+			/* The firmware refused it: data keeps the basic rate. */
+			kern_logf("intel-wifi: firmware rate configuration "
+				  "refused (%d); data keeps the basic rate\n",
+				  completed);
+		} else if (answered.connection_generation != 0U &&
+			   answered.connection_generation ==
+				   controller->connection_generation) {
+			/*
+			 * The connection's data frames go at the firmware's
+			 * rate from the next one on.
+			 */
+			controller->ratefw_generation =
+				answered.connection_generation;
+			kern_logf("intel-wifi: firmware rate control on for "
+				  "data\n");
+		}
+	}
+
+	/* Succeeded: the answer is consumed. */
+	return 0;
+}
+
+/*
+ * Reports ETIMEDOUT when a command sent without waiting has not been
+ * answered in time; the caller resets the epoch, as for the timeout of a
+ * waited command.
+ */
+static int
+iwifi_pci_cmdq_expiry_check(
+	struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_cmdq_entry expired;
+	uint64_t now_ticks;
+	unsigned count;
+	int result;
+
+	/* Nothing can be overdue while the table is empty. */
+	count = drv_intel_wifi_cmdq_count(&controller->cmdq);
+	if (count == 0U)
+		return 0;
+
+	/* Looks for an answer that is overdue. */
+	now_ticks = clock_ticks();
+	kern_memset(&expired, 0, sizeof(expired));
+	result = drv_intel_wifi_cmdq_expired(&controller->cmdq, now_ticks,
+					     &expired);
+	if (result == INTEL_WIFI_CMDQ_OK)
+		return 0;
+
+	/* Refuses a table that cannot be read. */
+	if (result != INTEL_WIFI_CMDQ_EXPIRED)
+		return EIO;
+
+	/* Reports the overdue command, which resets the epoch. */
+	kern_logf("intel-wifi: command timeout kind=%u queue=%02x index=%02x "
+		  "(sent without waiting)\n",
+		  (unsigned)expired.kind, (unsigned)expired.queue,
+		  (unsigned)expired.index);
+	return ETIMEDOUT;
+}
+
+/*
+ * Tells the firmware which legacy rates the connection's data may use, at
+ * 20 MHz, without waiting for the answer.
+ *
+ * The rates are the access point's rates of the band (no CCK on 5 GHz), or
+ * the rates every station of the band supports when the access point's are
+ * unknown, on the transmit chains the NVM names.  Until the answer arrives,
+ * and when the firmware refuses, data keeps the basic rate.  A failure is
+ * logged and does not fail the association.
+ */
+static void
+iwifi_pci_ratefw_configure(
+	struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_ratefw_config config;
+	struct intel_wifi_command_request request;
+	struct intel_wifi_cmdq_entry entry;
+	uint8_t payload[INTEL_WIFI_RATEFW_CONFIG_SIZE];
+	size_t length;
+	uint16_t rates;
+	uint8_t chains;
+	int band_5ghz;
+	int result;
+
+	/* Nothing to configure for an image whose firmware keeps no rate. */
+	if (!controller->ratefw_enabled ||
+	    controller->connection_generation == 0U ||
+	    !controller->selected_bss_valid) {
+		return;
+	}
+
+	/* Takes the access point's legacy rates of the band. */
+	rates = controller->selected_metadata.legacy_rates;
+	band_5ghz = 0;
+	if (controller->selected_metadata.channel > 14U)
+		band_5ghz = 1;
+	if (band_5ghz)
+		rates &= (uint16_t)~IWIFI_LEGACY_RATES_CCK;
+
+	/* Offers the band's mandatory rates when the access point named none. */
+	if (rates == 0U) {
+		if (band_5ghz) {
+			rates = IWIFI_LEGACY_RATES_OFDM_MANDATORY;
+		} else {
+			rates = IWIFI_LEGACY_RATES_CCK;
+		}
+	}
+
+	/* Takes the transmit chains the NVM names, or the first one. */
+	chains = controller->runtime_start.nvm.tx_chain_mask &
+		 (INTEL_WIFI_RATEFW_CHAIN_A | INTEL_WIFI_RATEFW_CHAIN_B);
+	if (chains == 0U)
+		chains = INTEL_WIFI_RATEFW_CHAIN_A;
+
+	/* Builds the legacy configuration of the access point's station. */
+	result = drv_intel_wifi_ratefw_config_legacy(
+		INTEL_WIFI_ASSOC_PEER_SLOT, rates, chains, &config);
+	if (result == INTEL_WIFI_RATEFW_OK) {
+		result = drv_intel_wifi_ratefw_config_encode(
+			&config, payload, sizeof(payload), &length);
+	}
+	if (result != INTEL_WIFI_RATEFW_OK) {
+		kern_logf("intel-wifi: firmware rate configuration not built "
+			  "(%d)\n",
+			  result);
+		return;
+	}
+
+	/* Describes the command; its answer carries at most a status word. */
+	kern_memset(&request, 0, sizeof(request));
+	request.command.group = INTEL_WIFI_RATEFW_GROUP;
+	request.command.opcode = INTEL_WIFI_RATEFW_CONFIG_OPCODE;
+	request.command.version = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
+	request.payload = payload;
+	request.payload_length = length;
+	request.response_version = 0U;
+	request.minimum_response_length = 0U;
+	request.maximum_response_length = IWIFI_CMDQ_ANSWER_MAX;
+
+	/* Asks for data at the firmware's rate once the answer accepts it. */
+	kern_memset(&entry, 0, sizeof(entry));
+	entry.connection_generation = controller->connection_generation;
+	entry.kind = INTEL_WIFI_CMDQ_RATEFW_CONFIG;
+	entry.followup = INTEL_WIFI_CMDQ_FOLLOWUP_RATEFW_APPLIED;
+
+	/* Sends the command without waiting. */
+	result = iwifi_pci_cmdq_submit(controller, &request, &entry);
+	if (result != 0) {
+		kern_logf("intel-wifi: firmware rate configuration not sent "
+			  "(%d); data keeps the basic rate\n",
+			  result);
+		return;
+	}
+
+	/* Logs what was offered. */
+	kern_logf("intel-wifi: firmware rate configuration sent "
+		  "rates=%03x chains=%x width=20\n",
+		  (unsigned)rates, (unsigned)chains);
+}
+
+/*
+ * Logs a rate the firmware's rate control announced for the access point's
+ * station: a changed rate, at most once a second.
+ */
+static void
+iwifi_pci_ratefw_notice(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_protocol_message *message)
+{
+	static const char *const kind_names[] = {
+		"?", "cck", "ofdm", "ht", "vht", "he"
+	};
+	static const uint16_t legacy_tenths[INTEL_WIFI_RATE_LEGACY_COUNT] = {
+		10U, 20U, 55U, 110U, 60U, 90U, 120U, 180U, 240U, 360U, 480U,
+		540U
+	};
+	struct intel_wifi_ratefw_notice notice;
+	const char *kind;
+	uint64_t now_ticks;
+	unsigned tenths;
+	int result;
+
+	/* Nothing to log for an image whose firmware keeps no rate. */
+	if (!controller->ratefw_enabled)
+		return;
+
+	/* Decodes the notification; one that does not decode is dropped. */
+	kern_memset(&notice, 0, sizeof(notice));
+	result = drv_intel_wifi_ratefw_notice_decode(message, &notice);
+	if (result != INTEL_WIFI_RATEFW_OK)
+		return;
+
+	/* Only a changed rate of the access point's station is logged. */
+	if ((notice.flags & INTEL_WIFI_RATEFW_NOTICE_RATE_CHANGED) == 0U)
+		return;
+	if (notice.station != INTEL_WIFI_ASSOC_PEER_SLOT)
+		return;
+	if (notice.rate_word == controller->ratefw_logged_word)
+		return;
+
+	/* Logs at most one change a second. */
+	now_ticks = clock_ticks();
+	if (now_ticks < controller->ratefw_log_ticks)
+		return;
+	controller->ratefw_log_ticks =
+		now_ticks + kern_ms_to_ticks(IWIFI_RATEFW_LOG_INTERVAL_MS);
+	controller->ratefw_logged_word = notice.rate_word;
+
+	/* A rate word the decoder does not know is logged raw. */
+	if (!notice.rate_valid ||
+	    notice.rate.kind >= sizeof(kind_names) / sizeof(kind_names[0])) {
+		kern_logf("intel-wifi: firmware rate word=%08x\n",
+			  (unsigned)notice.rate_word);
+		return;
+	}
+	kind = kind_names[notice.rate.kind];
+
+	/* Logs a legacy rate in Mbit/s. */
+	if (notice.rate.kind == INTEL_WIFI_RATE_CCK ||
+	    notice.rate.kind == INTEL_WIFI_RATE_OFDM) {
+		/* Takes the rate of the legacy index; an unknown one is 0. */
+		tenths = 0U;
+		if (notice.rate.legacy_index < INTEL_WIFI_RATE_LEGACY_COUNT)
+			tenths = legacy_tenths[notice.rate.legacy_index];
+
+		/* Logs the rate. */
+		kern_logf("intel-wifi: firmware rate %s %u.%u Mbit/s "
+			  "antennas=%x word=%08x\n",
+			  kind, tenths / 10U, tenths % 10U,
+			  (unsigned)notice.rate.antennas,
+			  (unsigned)notice.rate_word);
+		return;
+	}
+
+	/* Logs an MCS rate with its streams, width and guard interval. */
+	kern_logf("intel-wifi: firmware rate %s mcs=%u nss=%u width-code=%u "
+		  "gi=%u antennas=%x word=%08x\n",
+		  kind, (unsigned)notice.rate.mcs, (unsigned)notice.rate.nss,
+		  (unsigned)notice.rate.width, (unsigned)notice.rate.guard_ns,
+		  (unsigned)notice.rate.antennas,
+		  (unsigned)notice.rate_word);
 }
 
 /*
@@ -6022,6 +6669,19 @@ iwifi_pci_connection_clear(
 	/* Nothing to clear without a controller. */
 	if (controller == NULL)
 		return;
+
+	/*
+	 * Marks the connection's commands still on the ring: their answers
+	 * are matched and dropped.  Its data frames stop going at the
+	 * firmware's rate, and the rate log starts over.
+	 */
+	if (controller->connection_generation != 0U) {
+		(void)drv_intel_wifi_cmdq_cancel(&controller->cmdq,
+						 controller->connection_generation);
+	}
+	controller->ratefw_generation = 0U;
+	controller->ratefw_logged_word = 0U;
+	controller->ratefw_log_ticks = 0U;
 
 	/* Clears the connection's state, its session and its keys. */
 	controller->connection_generation = 0U;
@@ -6784,6 +7444,8 @@ iwifi_pci_tx_submit(
 	uint64_t deadline_us;
 	uint64_t now_us;
 	uint64_t timeout_us;
+	size_t pending;
+	int ring_was_empty;
 	int result;
 
 	/* Refuses missing arguments, a flag other than 0 or 1, and no ring. */
@@ -6808,6 +7470,22 @@ iwifi_pci_tx_submit(
 	(void)deadline_us;
 	kern_memset(&handle, 0, sizeof(handle));
 
+	/*
+	 * The caller's deadline only bounds the acceptance of the frame.  The
+	 * second-generation ring is watched from its last progress instead: a
+	 * frame keeps the watchdog time, which runs out only after the ring
+	 * has stood still that long (iwifi_pci_tx_timeout_check), and a frame
+	 * queued on an empty ring is the ring's progress.
+	 */
+	ring_was_empty = 0;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
+		timeout_us = IWIFI_TX_QUEUE_WATCHDOG_US;
+		pending = drv_intel_wifi_tx_path_pending_count(
+			&controller->tx_path);
+		if (pending == 0U)
+			ring_was_empty = 1;
+	}
+
 	/* Queues the frame; a failure that poisons the ring starts recovery. */
 	result = drv_intel_wifi_tx_path_submit(&controller->tx_path, request,
 						now_us, timeout_us, &handle);
@@ -6823,6 +7501,10 @@ iwifi_pci_tx_submit(
 		result = iwifi_pci_tx_ring_result_errno(result);
 		return result;
 	}
+
+	/* Starts the watchdog of a ring that was empty. */
+	if (ring_was_empty)
+		controller->tx_progress_us = now_us;
 
 	/* Succeeded: records whether the completion is reported. */
 	if (report_completion != 0)
@@ -6841,9 +7523,11 @@ iwifi_pci_tx_dispatch(
 	struct intel_wifi_tx_ring_retired retired;
 	struct intel_wifi_protocol_message tx_message;
 	struct wlan_station *station;
+	uint64_t now_us;
 	unsigned report_completion;
 	int acknowledged;
 	int status;
+	int clock_result;
 	int report_result;
 	int result;
 
@@ -6872,6 +7556,14 @@ iwifi_pci_tx_dispatch(
 	    result != INTEL_WIFI_TX_RING_TX_FAILED) {
 		return EIO;
 	}
+
+	/*
+	 * A retired frame is the ring's progress; a clock that cannot be read
+	 * leaves the watchdog where it was.
+	 */
+	clock_result = iwifi_pci_clock_us(controller, &now_us);
+	if (clock_result == 0)
+		controller->tx_progress_us = now_us;
 
 	/* Takes the frame's reporting flag. */
 	report_completion =
@@ -6943,7 +7635,9 @@ iwifi_pci_tx_timeout_check(
 {
 	struct intel_wifi_tx_ring_handle handle;
 	struct wlan_station *station;
+	uint64_t still_us;
 	unsigned report_completion;
+	int watched;
 	int enter_result;
 	int report_result;
 	int result;
@@ -6954,6 +7648,24 @@ iwifi_pci_tx_timeout_check(
 	    !drv_intel_wifi_tx_path_enabled(&controller->tx_path) ||
 	    drv_intel_wifi_tx_path_pending_count(&controller->tx_path) == 0U) {
 		return 0;
+	}
+
+	/*
+	 * A second-generation ring times out only after it has stood still
+	 * for the watchdog time.  Its head was queued no later than the last
+	 * progress and keeps the watchdog time from then, so its deadline has
+	 * passed as well once this time has.
+	 */
+	watched = 0;
+	still_us = 0U;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
+		/* A clock behind the last progress has not run the time out. */
+		if (now_us < controller->tx_progress_us)
+			return 0;
+		still_us = now_us - controller->tx_progress_us;
+		if (still_us < IWIFI_TX_QUEUE_WATCHDOG_US)
+			return 0;
+		watched = 1;
 	}
 
 	/* Takes the oldest frame whose time ran out. */
@@ -6970,6 +7682,12 @@ iwifi_pci_tx_timeout_check(
 	/* Refuses any outcome other than a timeout. */
 	if (result != INTEL_WIFI_TX_RING_TIMEOUT)
 		return EIO;
+
+	/* Logs how long a watched ring stood still. */
+	if (watched) {
+		kern_logf("intel-wifi: TX queue stuck for %u ms\n",
+			  (unsigned)(still_us / 1000U));
+	}
 
 	/* Logs the timeout and takes the frame's reporting flag. */
 	kern_logf(
@@ -7402,6 +8120,10 @@ iwifi_pci_open_locked(
 			stage = "scan-init";
 			error = iwifi_pci_scan_initialize(controller);
 		}
+
+		/* Empties the table of commands sent without waiting. */
+		if (error == 0)
+			iwifi_pci_cmdq_epoch_start(controller);
 
 		/* Marks the runtime active for the interrupt handler. */
 		if (error == 0) {
@@ -8687,6 +9409,8 @@ iwifi_net_poll_receive(
 		result = iwifi_pci_clock_us(controller, &now);
 		if (result == 0)
 			result = iwifi_pci_tx_timeout_check(controller, now);
+		if (result == 0)
+			result = iwifi_pci_cmdq_expiry_check(controller);
 		if (result != 0)
 			fatal_error = result;
 	}
@@ -9609,6 +10333,10 @@ iwifi_radio_association_set(
 				}
 			}
 
+			/* Lets the firmware choose the rate of the data. */
+			if (result == 0 && !legacy)
+				iwifi_pci_ratefw_configure(controller);
+
 			/* A failure fails the keys closed. */
 			if (result != 0) {
 				result = iwifi_pci_key_fail_closed(controller,
@@ -9729,6 +10457,16 @@ iwifi_radio_frame_transmit(
 			tx.band_5ghz = 1U;
 		else
 			tx.band_5ghz = 0U;
+
+		/*
+		 * Leaves the rate of a data frame to the firmware once it has
+		 * accepted the connection's rate configuration.
+		 */
+		tx.firmware_rate = 0U;
+		if (controller->ratefw_generation != 0U &&
+		    controller->ratefw_generation == request->generation) {
+			tx.firmware_rate = 1U;
+		}
 
 		/* Translates the frame class; refuses any other. */
 		if (request->frame_class == WLAN_RADIO_FRAME_MANAGEMENT)
