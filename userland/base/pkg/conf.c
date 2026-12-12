@@ -1,0 +1,304 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The package tool's configuration.
+ *
+ * The root is the directory every path of the system is under: empty for
+ * the running system, or the directory a new system is being made in (-r
+ * or PKG_ROOT, as the installer uses it, like DESTDIR).  The machine and
+ * ABI a package must be made for are the running system's (uname), and
+ * ROOT/etc/pkg.conf may name the repository and override both:
+ *
+ *   REPO=URL
+ *   ARCH=machine
+ *   ABI=zedbsd:MAJOR
+ *
+ * PKG_REPO in the environment overrides the file's REPO.
+ */
+
+#include "pkg.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+/* The file of settings, under the root. */
+#define CONF_FILE		"/etc/pkg.conf"
+
+/* The most the file may hold. */
+#define CONF_FILE_MAX		(64U * 1024U)
+
+static int conf_set_defaults(struct pkg_conf *conf);
+static int conf_read_file(struct pkg_conf *conf);
+static int conf_apply_line(struct pkg_conf *conf, char *line);
+static int conf_store(char *target, size_t capacity, const char *value, const char *key);
+
+/*
+ * Fills the configuration in from the options, the environment and the
+ * settings file.
+ *
+ * root is the argument of -r, or NULL for none; PKG_ROOT is used when
+ * there is none.
+ */
+int
+conf_init(
+	struct pkg_conf *conf,
+	const char *root)
+{
+	const char *environment;
+	size_t length;
+	int error;
+
+	/* Clears the configuration. */
+	memset(conf, 0, sizeof(*conf));
+
+	/* Takes the root from the option, else from the environment. */
+	if (root == NULL || root[0] == '\0')
+		root = getenv("PKG_ROOT");
+	if (root != NULL && root[0] != '\0') {
+		length = strlen(root);
+		if (length >= PKG_PATH_MAX / 2U) {
+			pkg_error("%s: root path too long", root);
+			return ENAMETOOLONG;
+		}
+		memcpy(conf->root, root, length + 1U);
+		conf->root_given = 1;
+
+		/* A root's trailing slashes are not part of it ("/" alone is the empty root). */
+		while (length > 0U && conf->root[length - 1U] == '/') {
+			conf->root[length - 1U] = '\0';
+			length--;
+		}
+	}
+
+	/* Takes the running system's machine and ABI. */
+	error = conf_set_defaults(conf);
+	if (error != 0)
+		return error;
+
+	/* Reads the settings file, which may be absent. */
+	error = conf_read_file(conf);
+	if (error != 0)
+		return error;
+
+	/* The environment's repository overrides the file's. */
+	environment = getenv("PKG_REPO");
+	if (environment != NULL && environment[0] != '\0') {
+		error = conf_store(conf->repo, sizeof(conf->repo), environment, "PKG_REPO");
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the configuration is complete. */
+	return 0;
+}
+
+/*
+ * Refuses a command that writes the system unless the user may.
+ *
+ * Writing the running system is root's.  When a root was asked for, the
+ * directory is the user's own to write and any user may.
+ */
+int
+conf_require_writer(
+	const struct pkg_conf *conf)
+{
+	uid_t user;
+
+	/* A root directory of the user's own needs no privilege. */
+	if (conf->root_given)
+		return 0;
+
+	/* The running system is root's. */
+	user = geteuid();
+	if (user != 0) {
+		pkg_error("this command writes the system: run it as root, or give -r ROOT");
+		return EPERM;
+	}
+
+	/* Succeeded: the user may write. */
+	return 0;
+}
+
+/* Takes the running system's machine and ABI from uname. */
+static int
+conf_set_defaults(
+	struct pkg_conf *conf)
+{
+	struct utsname name;
+	size_t used;
+	size_t length;
+	int error;
+
+	/* Asks the system for its machine and release. */
+	error = uname(&name);
+	if (error != 0) {
+		error = errno;
+		pkg_error("uname: %s", strerror(error));
+		return error;
+	}
+
+	/* The machine is the architecture a package names. */
+	error = conf_store(conf->arch, sizeof(conf->arch), name.machine, "machine");
+	if (error != 0)
+		return error;
+
+	/* The ABI is "zedbsd:" and the release's major number. */
+	memcpy(conf->abi, "zedbsd:", 8U);
+	used = strlen(conf->abi);
+	length = 0;
+	while (name.release[length] >= '0' && name.release[length] <= '9') {
+		if (used + 1U >= sizeof(conf->abi))
+			break;
+		conf->abi[used] = name.release[length];
+		used++;
+		length++;
+	}
+	conf->abi[used] = '\0';
+
+	/* A release with no leading number is the zeroth. */
+	if (length == 0U)
+		memcpy(conf->abi + used, "0", 2U);
+
+	/* Succeeded: the defaults are set. */
+	return 0;
+}
+
+/* Reads ROOT/etc/pkg.conf when it exists. */
+static int
+conf_read_file(
+	struct pkg_conf *conf)
+{
+	char path[PKG_PATH_MAX];
+	struct stat status;
+	char *text;
+	char *line;
+	char *newline;
+	size_t length;
+	int error;
+
+	/* Names the file under the root. */
+	error = pkg_join(path, sizeof(path), conf->root, CONF_FILE);
+	if (error != 0)
+		return error;
+
+	/* A system with no settings file keeps the defaults. */
+	error = stat(path, &status);
+	if (error != 0 && errno == ENOENT)
+		return 0;
+
+	/* Reads the file. */
+	error = pkg_read_file(path, CONF_FILE_MAX, &text, &length);
+	if (error != 0)
+		return error;
+
+	/* Applies each line. */
+	line = text;
+	while (*line != '\0') {
+		newline = strchr(line, '\n');
+		if (newline != NULL)
+			*newline = '\0';
+		error = conf_apply_line(conf, line);
+		if (error != 0) {
+			free(text);
+			return error;
+		}
+		if (newline == NULL)
+			break;
+		line = newline + 1;
+	}
+
+	/* Frees the text. */
+	free(text);
+
+	/* Succeeded: the file's settings are applied. */
+	return 0;
+}
+
+/* Applies one KEY=value line; a comment, a blank line and an unknown key are passed over. */
+static int
+conf_apply_line(
+	struct pkg_conf *conf,
+	char *line)
+{
+	char *value;
+	char *end;
+	int difference;
+	int error;
+
+	/* A blank line or a comment says nothing. */
+	while (*line == ' ' || *line == '\t')
+		line++;
+	if (*line == '\0' || *line == '#')
+		return 0;
+
+	/* Splits the key from its value at the equals sign. */
+	value = strchr(line, '=');
+	if (value == NULL)
+		return 0;
+	*value = '\0';
+	value++;
+
+	/* Trims the spaces and the carriage return that end the value. */
+	end = value + strlen(value);
+	while (end > value &&
+	       (end[-1] == ' ' ||
+		end[-1] == '\t' ||
+		end[-1] == '\r')) {
+		end--;
+		*end = '\0';
+	}
+
+	/* Stores the value of a key the tool knows. */
+	error = 0;
+	difference = strcmp(line, "REPO");
+	if (difference == 0) {
+		error = conf_store(conf->repo, sizeof(conf->repo), value, "REPO");
+	} else {
+		difference = strcmp(line, "ARCH");
+		if (difference == 0) {
+			error = conf_store(conf->arch, sizeof(conf->arch), value, "ARCH");
+		} else {
+			difference = strcmp(line, "ABI");
+			if (difference == 0)
+				error = conf_store(conf->abi, sizeof(conf->abi), value, "ABI");
+		}
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the line is applied. */
+	return 0;
+}
+
+/* Copies a value into a setting, refusing one that does not fit. */
+static int
+conf_store(
+	char *target,
+	size_t capacity,
+	const char *value,
+	const char *key)
+{
+	size_t length;
+
+	/* The value and its NUL must fit. */
+	length = strlen(value);
+	if (length >= capacity) {
+		pkg_error("%s: value too long", key);
+		return ENAMETOOLONG;
+	}
+
+	/* Copies the value. */
+	memcpy(target, value, length + 1U);
+
+	/* Succeeded: the setting is stored. */
+	return 0;
+}
