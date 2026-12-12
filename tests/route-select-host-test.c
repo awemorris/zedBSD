@@ -140,6 +140,23 @@ net_device_release(
 	references--;
 }
 
+/* Tells whether a device is up with carrier: the model's live devices are. */
+int
+net_device_running(
+	const struct net_device *device)
+{
+	/* Whether the model says the device is live. */
+	if (device == &wired)
+		return wired_live;
+	if (device == &wired_second)
+		return wired_second_live;
+	if (device == &wlan)
+		return wlan_live;
+
+	/* A device the model does not know cannot send. */
+	return 0;
+}
+
 /* Finds a live device by its interface index, with a reference. */
 struct net_device *
 net_device_find_by_index_ref(
