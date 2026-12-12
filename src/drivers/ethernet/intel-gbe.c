@@ -2902,8 +2902,8 @@ intel_gbe_close(
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
  * (e1000_xmit_frame, e1000_tx_queue); FreeBSD 15.0-RELEASE-p12
- * sys/dev/e1000/em_txrx.c (em_isc_txd_encap) and if_em.c
- * (em_transmit_checksum_setup).
+ * sys/dev/e1000/em_txrx.c (em_isc_txd_encap and
+ * em_transmit_checksum_setup).
  */
 static int
 intel_gbe_transmit(
@@ -3753,7 +3753,7 @@ reclaim_tx(
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
  * (e1000_clean_rx_irq, e1000_alloc_rx_buffers and the tail write);
- * FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/em_txrx.c (lem_isc_rxd_pkt_get).
+ * FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/em_txrx.c (em_isc_rxd_pkt_get).
  */
 static unsigned
 receive_frames(
