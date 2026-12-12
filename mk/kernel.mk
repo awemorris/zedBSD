@@ -384,6 +384,7 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_INTEL_WIFI=1
 KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-assoc.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-assoc-legacy.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-boot.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-boot-split.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-bss.c \
