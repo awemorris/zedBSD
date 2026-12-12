@@ -728,6 +728,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-sync.c \
 	src/drivers/gpu/xe/vk/vk-texture.c \
 	src/drivers/gpu/xe/vk/vk-transport.c \
+	src/drivers/gpu/xe/vk/vk-video-h265.c \
 	src/drivers/gpu/xe/vk/vk.c
 endif
 
