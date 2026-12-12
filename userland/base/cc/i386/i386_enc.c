@@ -338,6 +338,9 @@ static const struct i386_form i386_forms[] = {
 	{ "xchgb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x86, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
 	{ "xchgw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
 	{ "xchgl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xchgb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x86, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xchgw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xchgl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1; the one-byte 40+rd and 48+rd forms are not written). */
 	{ "incb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xFE, 0x00 }, 0, -1, 0, -1 },
@@ -1125,6 +1128,13 @@ i386_as_apply_fixup(
 		return -1;
 	}
 
+	/* A 32-bit PC-relative field is the distance modulo 2^32, read as a signed number, so a jump backward by 2^31 or more reaches the same place as one forward. */
+	if (fixup->reloc_type == ZC_R_386_PC32 || fixup->reloc_type == ZC_R_386_PLT32) {
+		value = (int64_t)((uint64_t)value & 0xFFFFFFFFU);
+		if (value >= ((int64_t)1 << 31))
+			value -= (int64_t)1 << 32;
+	}
+
 	/* Refuses a value the field cannot hold. */
 	if (value < minimum || value > maximum) {
 		zc_error(as_diag(ctx), as_location(ctx), "value %ld does not fit in %u bytes", (long)value, size);
@@ -1905,10 +1915,12 @@ i386_lock_allowed(
 			return 0;
 	}
 
-	/* The destination, the last operand, must be memory. */
+	/* The destination, the last operand, must be memory; xchg takes its memory operand on either side. */
 	if (inst->operand_count == 0)
 		return 0;
 	is_memory = i386_is_memory(&inst->op[inst->operand_count - 1]);
+	if (!is_memory && inst->operand_count == 2 && strncmp(form->mnemonic, "xchg", 4) == 0)
+		is_memory = i386_is_memory(&inst->op[0]);
 	if (!is_memory)
 		return 0;
 
@@ -2805,18 +2817,25 @@ i386_format_operand(
 	/* A target of a call or jump counts from the start of the instruction. */
 	is_branch = i386_is_branch_mnemonic(inst->mnemonic);
 	if (operand->kind == I386_OPD_TARGET && is_branch && !operand->indirect) {
-		symbolic = i386_is_symbolic(&operand->expr);
+		struct as_expr target;
+
+		/* A constant distance is taken modulo 2^32 and read as a signed 32-bit number. */
+		target = operand->expr;
+		symbolic = i386_is_symbolic(&target);
 		if (!symbolic) {
+			target.value = (int64_t)((uint64_t)target.value & 0xFFFFFFFFU);
+			if (target.value >= ((int64_t)1 << 31))
+				target.value -= (int64_t)1 << 32;
 			status = i386_text_append(text, size, used, ".");
 			if (status != 0)
 				return -1;
-			if (operand->expr.value >= 0) {
+			if (target.value >= 0) {
 				status = i386_text_append(text, size, used, "+");
 				if (status != 0)
 					return -1;
 			}
 		}
-		status = i386_format_expression(text, size, used, &operand->expr, 1);
+		status = i386_format_expression(text, size, used, &target, 1);
 		if (status != 0)
 			return -1;
 		return 0;

@@ -238,6 +238,8 @@ tests/ir/varargs.ir
 tests/irrun.c
 tests/ld/count-inputs.sh
 tests/manifest.txt
+tests/ppcdec.c
+tests/ppcdec.h
 tests/run-c90.sh
 tests/run-diff.sh
 tests/run-host.sh
@@ -308,6 +310,7 @@ tests/unit/test_pp_expr.c
 tests/unit/test_pp_lex.c
 tests/unit/test_pp_macro.c
 tests/unit/test_pp_out.c
+tests/unit/test_ppc_dec.c
 tests/unit/test_rv_abi.c
 tests/unit/test_rv_c17.c
 tests/unit/test_rv_emit.c
