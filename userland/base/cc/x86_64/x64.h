@@ -108,10 +108,10 @@ enum x64_class {
  * The classification of one argument or return value.
  */
 struct x64_classification {
-	unsigned eightbyte_count;	/* 1 or 2 when in registers; 0 for void */
+	unsigned eightbyte_count;	/* 1 or 2 when in registers or st(0); 0 for void and for MEMORY */
 	enum x64_class classes[2];
-	int in_memory;			/* MEMORY, or X87 for an argument */
-	int is_x87;			/* long double: X87 + X87UP */
+	int in_memory;			/* class MEMORY */
+	int is_x87;			/* long double: X87 + X87UP; an argument in memory, a result in st(0) */
 };
 
 /*
