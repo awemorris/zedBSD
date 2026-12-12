@@ -1,6 +1,0 @@
-type=oneshot
-command=/sbin/sysinst
-arguments=prune-moved -b -q
-after=syslogd
-restart=no
-required=NO
