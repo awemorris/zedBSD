@@ -165,8 +165,9 @@
  * Values referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/regs.h
  * (E1000_FEXTNVM6, E1000_FEXTNVM4, E1000_FEXTNVM, E1000_FEXTNVM3,
  * E1000_FEXTNVM7, E1000_TIPG, E1000_PCIEANACFG, E1000_IOSFPC,
- * E1000_EXTCNF_SIZE, E1000_PHY_CTRL, E1000_PBECCSTS, E1000_KABGTXD, E1000_FWSM, E1000_FEXTNVM9,
- * E1000_FEXTNVM11) and ich8lan.h (E1000_H2ME); FreeBSD 15.0-RELEASE-p12
+ * E1000_EXTCNF_SIZE, E1000_PHY_CTRL, E1000_PBECCSTS, E1000_KABGTXD,
+ * E1000_FWSM, E1000_FEXTNVM9, E1000_FEXTNVM11) and ich8lan.h (E1000_H2ME);
+ * FreeBSD 15.0-RELEASE-p12
  * sys/dev/e1000/e1000_regs.h (the same offsets).
  */
 #define INTEL_GBE_REG_PCH_K1_OFF		0x00010U
@@ -187,14 +188,14 @@
 #define INTEL_GBE_REG_PCH_REQUEST_FIX		0x05bbcU
 
 /*
- * The bits of the device control register: full duplex, the master
- * disable that stops new DMA requests, set link up, forced speed and
- * duplex, the software override and value of the PHY's power pin
- * (LANPHYPC), the MAC reset, receive and transmit
- * pause, and the PHY reset; the 82574 also clears its bit 29.
+ * The bits of the device control register: the master disable that stops
+ * new DMA requests, set link up, forced speed and duplex, the software
+ * override and value of the PHY's power pin (LANPHYPC), the MAC reset,
+ * receive and transmit pause, and the PHY reset; the 82574 also clears its
+ * bit 29.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/defines.h
- * (E1000_CTRL_FD, E1000_CTRL_GIO_MASTER_DISABLE, E1000_CTRL_SLU,
+ * (E1000_CTRL_GIO_MASTER_DISABLE, E1000_CTRL_SLU,
  * E1000_CTRL_FRCSPD, E1000_CTRL_FRCDPX, E1000_CTRL_LANPHYPC_OVERRIDE,
  * E1000_CTRL_LANPHYPC_VALUE, E1000_CTRL_RST,
  * E1000_CTRL_RFCE, E1000_CTRL_TFCE, E1000_CTRL_PHY_RST) and 82571.c
@@ -918,6 +919,8 @@ static int start_interface(struct intel_gbe_device *device);
 static int stop_interface(struct intel_gbe_device *device);
 static void free_held_packets(struct intel_gbe_device *device);
 static void set_fixed_bits(struct intel_gbe_device *device);
+static void set_fixed_bits_82574(struct intel_gbe_device *device);
+static void set_fixed_bits_pch(struct intel_gbe_device *device);
 static void set_addresses(struct intel_gbe_device *device);
 static int set_up_link(struct intel_gbe_device *device);
 static void prepare_rings(struct intel_gbe_device *device);
@@ -968,6 +971,7 @@ intel_gbe_attach(
 	const struct drv_pci_id *id)
 {
 	struct intel_gbe_device *device;
+	const char *interrupt_kind;
 	int release_error;
 	int error;
 
@@ -1077,6 +1081,11 @@ intel_gbe_attach(
 		return error;
 	}
 
+	/* Names how the controller's interrupt arrives. */
+	interrupt_kind = "MSI";
+	if (device->irq.type == DRV_PCI_IRQ_INTX)
+		interrupt_kind = "INTx";
+
 	/* Tells which part was found, under which address, and how its interrupt arrives. */
 	kern_logf("intel-gbe: %s: %s, address %02x:%02x:%02x:%02x:%02x:%02x, PHY 0x%08x, %s\n",
 		  device->name,
@@ -1088,7 +1097,7 @@ intel_gbe_attach(
 		  device->mac[4],
 		  device->mac[5],
 		  (unsigned)device->phy_id,
-		  device->irq.type == DRV_PCI_IRQ_INTX ? "INTx" : "MSI");
+		  interrupt_kind);
 
 	/* Keeps the controller with its PCI device. */
 	(void)drv_pci_device_set_driver_data(pci, device);
@@ -1188,6 +1197,7 @@ wait_register(
 	unsigned poll_us)
 {
 	uint64_t deadline;
+	uint64_t now;
 	uint32_t contents;
 
 	/* Looks until the bits are there or the time is up. */
@@ -1199,7 +1209,8 @@ wait_register(
 			return 0;
 
 		/* Gives up once the time has passed. */
-		if (sched_ticks() > deadline)
+		now = sched_ticks();
+		if (now > deadline)
 			return ETIMEDOUT;
 
 		/* Gives the hardware time. */
@@ -1533,13 +1544,15 @@ reset_controller(
 	stop_bus_requests(device);
 	write32(device, INTEL_GBE_REG_INTERRUPT_MASK_CLEAR, INTEL_GBE_INTERRUPTS_ALL);
 
-	/* Stops the receiver and the transmitter and gives the transfers in flight time to end. */
+	/* Stops the receiver and the transmitter. */
 	write32(device, INTEL_GBE_REG_RX_CONTROL, 0U);
 	if (device->chip->kind == INTEL_GBE_KIND_PCH) {
 		write32(device, INTEL_GBE_REG_TX_CONTROL, INTEL_GBE_TX_PAD_SHORT);
 	} else {
 		clear32(device, INTEL_GBE_REG_TX_CONTROL, INTEL_GBE_TX_ENABLE);
 	}
+
+	/* Gives the transfers in flight time to end. */
 	flush_writes(device);
 	pause_us(INTEL_GBE_STOP_SETTLE_US);
 
@@ -2021,6 +2034,7 @@ mdi_access(
 	uint16_t *value)
 {
 	uint64_t deadline;
+	uint64_t now;
 	uint32_t command;
 	uint32_t answer;
 	uint16_t data;
@@ -2041,7 +2055,8 @@ mdi_access(
 			break;
 
 		/* Gives up on an access that never finishes. */
-		if (sched_ticks() > deadline)
+		now = sched_ticks();
+		if (now > deadline)
 			return ETIMEDOUT;
 
 		/* Gives the access time. */
@@ -2052,9 +2067,11 @@ mdi_access(
 	if (verdict != INTEL_GBE_MDI_DONE)
 		return EIO;
 
-	/* Succeeded: a read stores the register's contents. */
+	/* A read hands the register's contents to the caller. */
 	if (!write)
 		*value = data;
+
+	/* Succeeded: the access is done. */
 	return 0;
 }
 
@@ -2071,6 +2088,8 @@ phy_read(
 {
 	uint16_t select;
 	int32_t page_select;
+	uint32_t page;
+	unsigned number;
 	unsigned phy;
 	int error;
 
@@ -2079,7 +2098,8 @@ phy_read(
 
 	/* The I219's page picks its address and, for the upper registers, is selected first. */
 	if (device->chip->kind == INTEL_GBE_KIND_PCH) {
-		phy = intel_gbe_phy_address(intel_gbe_phy_page(name));
+		page = intel_gbe_phy_page(name);
+		phy = intel_gbe_phy_address(page);
 		page_select = intel_gbe_phy_page_select(name);
 		if (page_select >= 0) {
 			select = (uint16_t)page_select;
@@ -2090,8 +2110,9 @@ phy_read(
 	}
 
 	/* Reads the register. */
+	number = intel_gbe_phy_number(name);
 	*value = 0U;
-	error = mdi_access(device, 0, phy, intel_gbe_phy_number(name), value);
+	error = mdi_access(device, 0, phy, number, value);
 	if (error != 0)
 		return error;
 
@@ -2108,6 +2129,8 @@ phy_write(
 {
 	uint16_t select;
 	int32_t page_select;
+	uint32_t page;
+	unsigned number;
 	unsigned phy;
 	int error;
 
@@ -2116,7 +2139,8 @@ phy_write(
 
 	/* The I219's page picks its address and, for the upper registers, is selected first. */
 	if (device->chip->kind == INTEL_GBE_KIND_PCH) {
-		phy = intel_gbe_phy_address(intel_gbe_phy_page(name));
+		page = intel_gbe_phy_page(name);
+		phy = intel_gbe_phy_address(page);
 		page_select = intel_gbe_phy_page_select(name);
 		if (page_select >= 0) {
 			select = (uint16_t)page_select;
@@ -2127,7 +2151,8 @@ phy_write(
 	}
 
 	/* Writes the register. */
-	error = mdi_access(device, 1, phy, intel_gbe_phy_number(name), &value);
+	number = intel_gbe_phy_number(name);
+	error = mdi_access(device, 1, phy, number, &value);
 	if (error != 0)
 		return error;
 
@@ -2279,6 +2304,8 @@ pch_prepare_phy(
 				clear32(device, INTEL_GBE_REG_EXTENDED_CONTROL, INTEL_GBE_EXTENDED_FORCE_SMBUS);
 				reachable = pch_phy_reachable(device);
 			}
+
+			/* A PHY that still does not answer is out of reach. */
 			if (!reachable)
 				error = EIO;
 		}
@@ -2321,6 +2348,7 @@ pch_leave_ulp(
 	struct intel_gbe_device *device)
 {
 	uint64_t slow;
+	uint64_t now;
 	uint32_t state;
 	uint16_t value;
 	int error;
@@ -2344,10 +2372,12 @@ pch_leave_ulp(
 		/* An ME that never finished is reported; one that was slow is noted. */
 		if (error != 0)
 			return error;
-		if (sched_ticks() > slow)
+		now = sched_ticks();
+		if (now > slow) {
 			kern_logf("intel-gbe: %s ULP exit took over %u ms in the management engine\n",
 				  device->chip->name,
 				  INTEL_GBE_ULP_SLOW_MS);
+		}
 
 		/* Succeeded: the ME took the PHY out of ULP. */
 		return 0;
@@ -2368,6 +2398,8 @@ pch_leave_ulp(
 		pause_us(INTEL_GBE_SMBUS_SETTLE_US);
 		error = phy_read(device, INTEL_GBE_PHY_SMBUS_CONTROL, &value);
 	}
+
+	/* Once the PHY answers, unforces SMBus in it and in the MAC. */
 	if (error == 0) {
 		value &= (uint16_t)~INTEL_GBE_PHY_FORCE_SMBUS;
 		(void)phy_write(device, INTEL_GBE_PHY_SMBUS_CONTROL, value);
@@ -2378,8 +2410,9 @@ pch_leave_ulp(
 		/* Enables K1 again, which entering ULP disabled. */
 		error = phy_modify(device, INTEL_GBE_PHY_POWER_CONTROL, 0U, INTEL_GBE_PHY_K1_ENABLE);
 	}
+
+	/* Clears the ULP configuration, then commits the change. */
 	if (error == 0) {
-		/* Clears the ULP configuration, then commits the change. */
 		error = phy_read(device, INTEL_GBE_PHY_ULP_CONFIG, &value);
 		if (error == 0) {
 			value &= (uint16_t)~INTEL_GBE_PHY_ULP_EXIT_CLEAR;
@@ -2639,7 +2672,11 @@ pch_after_phy_reset(
 			error = phy_write(device, INTEL_GBE_PHY_OEM_BITS, oem);
 		}
 	}
+
+	/* Lets the PHY go. */
 	give_phy(device);
+
+	/* Reports a PHY that did not take its settings. */
 	if (error != 0)
 		return error;
 
@@ -2670,6 +2707,7 @@ pch_flush_rings(
 	uint32_t thresholds;
 	uint16_t ring_status;
 	unsigned slot;
+	unsigned tail;
 	int error;
 
 	/* Turns the multiple request fix off, which the flush needs. */
@@ -2679,7 +2717,9 @@ pch_flush_rings(
 	length = read32(device, INTEL_GBE_REG_TX_RING_LENGTH);
 	ring_status = 0U;
 	error = drv_pci_device_config_read16(device->pci, INTEL_GBE_PCI_RING_STATUS, &ring_status);
-	if (error != 0 || (ring_status & INTEL_GBE_PCI_RING_FLUSH) == 0U || length == 0U)
+	if (error != 0 ||
+	    (ring_status & INTEL_GBE_PCI_RING_FLUSH) == 0U ||
+	    length == 0U)
 		return;
 
 	/* Rings the firmware left cannot be written safely; the reset is left to cope. */
@@ -2700,10 +2740,12 @@ pch_flush_rings(
 	descriptor->word3 = 0U;
 	kern_io_write_barrier();
 	device->tx_producer++;
-	write32(device, INTEL_GBE_REG_TX_TAIL, intel_gbe_ring_slot(device->tx_producer, INTEL_GBE_TX_COUNT));
+	tail = intel_gbe_ring_slot(device->tx_producer, INTEL_GBE_TX_COUNT);
+	write32(device, INTEL_GBE_REG_TX_TAIL, tail);
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
+	/* Gives the transmitter time to finish the descriptor. */
 	pause_us(INTEL_GBE_FLUSH_TX_US);
 
 	/* Looks again: the receive ring may be the one in the way. */
@@ -2742,6 +2784,8 @@ report_firmware_state(
 	uint32_t config;
 	uint32_t size;
 	uint32_t pcie;
+	const char *engine;
+	const char *reset;
 
 	/* Reads the firmware state, the configuration source, the extended configuration and the PCI Express control. */
 	state = read32(device, INTEL_GBE_REG_PCH_FIRMWARE_STATE);
@@ -2750,13 +2794,23 @@ report_firmware_state(
 	size = read32(device, INTEL_GBE_REG_PCH_EXTENDED_SIZE);
 	pcie = read32(device, INTEL_GBE_REG_PCIE_CONTROL);
 
+	/* Names whether the ME is present. */
+	engine = "absent";
+	if ((state & INTEL_GBE_FIRMWARE_VALID) != 0U)
+		engine = "present";
+
+	/* Names whether the ME lets the PHY be reset. */
+	reset = "held";
+	if ((state & INTEL_GBE_FIRMWARE_PHY_RESET_ALLOWED) != 0U)
+		reset = "allowed";
+
 	/* Tells them. */
 	kern_logf("intel-gbe: %s firmware state 0x%08x (management engine %s, PHY reset %s), "
 		  "configuration 0x%08x, extended configuration 0x%08x size 0x%08x, PCI Express control 0x%08x\n",
 		  device->chip->name,
 		  (unsigned)state,
-		  (state & INTEL_GBE_FIRMWARE_VALID) != 0U ? "present" : "absent",
-		  (state & INTEL_GBE_FIRMWARE_PHY_RESET_ALLOWED) != 0U ? "allowed" : "held",
+		  engine,
+		  reset,
 		  (unsigned)source,
 		  (unsigned)config,
 		  (unsigned)size,
@@ -2773,7 +2827,7 @@ report_firmware_state(
  * interrupts started.
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
- * (e1000_open, e1000e_up).
+ * (e1000e_open, e1000e_up).
  */
 static int
 intel_gbe_open(
@@ -2821,7 +2875,7 @@ intel_gbe_open(
  * and the packets the transmit ring held freed.  The rings stay.
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
- * (e1000_close, e1000e_down).
+ * (e1000e_close, e1000e_down).
  */
 static void
 intel_gbe_close(
@@ -2848,8 +2902,8 @@ intel_gbe_close(
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
  * (e1000_xmit_frame, e1000_tx_queue); FreeBSD 15.0-RELEASE-p12
- * sys/dev/e1000/em_txrx.c (em_isc_txd_encap) and if_em.c
- * (em_transmit_checksum_setup).
+ * sys/dev/e1000/em_txrx.c (em_isc_txd_encap and
+ * em_transmit_checksum_setup).
  */
 static int
 intel_gbe_transmit(
@@ -2872,6 +2926,7 @@ intel_gbe_transmit(
 	unsigned room;
 	unsigned first;
 	unsigned slot;
+	unsigned tail;
 	size_t frame_offset;
 	size_t length;
 	int with_context;
@@ -2906,6 +2961,8 @@ intel_gbe_transmit(
 			tcp_start = (uint32_t)(packet->l4_offset - frame_offset);
 			error = intel_gbe_tx_context(ipv4_start, tcp_start - ipv4_start, tcp_start, context);
 		}
+
+		/* A context that fits is used; otherwise the checksums are summed here. */
 		if (error == 0) {
 			with_context = 1;
 		} else {
@@ -2983,6 +3040,8 @@ intel_gbe_transmit(
 				kern_memset(buffer + length, 0, INTEL_GBE_TX_SHORTEST - length);
 				length = INTEL_GBE_TX_SHORTEST;
 			}
+
+			/* Names the bounce buffer the controller reads the frame from. */
 			address = device->tx_buffers.device_address + slot * INTEL_GBE_BUFFER_BYTES;
 		}
 
@@ -3008,7 +3067,8 @@ intel_gbe_transmit(
 		 */
 		device->tx_producer += needed;
 		kern_io_write_barrier();
-		write32(device, INTEL_GBE_REG_TX_TAIL, intel_gbe_ring_slot(device->tx_producer, INTEL_GBE_TX_COUNT));
+		tail = intel_gbe_ring_slot(device->tx_producer, INTEL_GBE_TX_COUNT);
+		write32(device, INTEL_GBE_REG_TX_TAIL, tail);
 	}
 
 	/* Takes the finished packets for freeing. */
@@ -3114,6 +3174,8 @@ start_interface(
 			reachable = pch_phy_reachable(device);
 			give_phy(device);
 		}
+
+		/* Prepares the PHY again when it did not answer or could not be held. */
 		if (!reachable) {
 			error = pch_prepare_phy(device);
 			if (error != 0)
@@ -3121,9 +3183,11 @@ start_interface(
 		}
 	}
 
-	/* Empties the I219's rings if the hardware asks, then resets the controller. */
+	/* Empties the I219's rings if the hardware asks. */
 	if (device->chip->kind == INTEL_GBE_KIND_PCH)
 		pch_flush_rings(device);
+
+	/* Resets the controller. */
 	error = reset_controller(device);
 	if (error != 0) {
 		kern_logf("intel-gbe: %s reset at open failed (%d)\n", device->name, error);
@@ -3215,9 +3279,11 @@ stop_interface(
 	flush_writes(device);
 	pause_us(INTEL_GBE_STOP_SETTLE_US);
 
-	/* Empties the I219's rings if the hardware asks, then resets the controller. */
+	/* Empties the I219's rings if the hardware asks. */
 	if (device->chip->kind == INTEL_GBE_KIND_PCH)
 		pch_flush_rings(device);
+
+	/* Resets the controller. */
 	error = reset_controller(device);
 	if (error != 0) {
 		kern_logf("intel-gbe: %s reset at close failed (%d)\n", device->name, error);
@@ -3288,37 +3354,55 @@ static void
 set_fixed_bits(
 	struct intel_gbe_device *device)
 {
-	uint32_t value;
-	uint32_t transmit;
-
 	/* Both kinds set the descriptor count bit of the two transmit ring controls. */
 	set32(device, INTEL_GBE_REG_TX_RING_CONTROL_0, INTEL_GBE_TX_RING_COUNT_DESCRIPTORS);
 	set32(device, INTEL_GBE_REG_TX_RING_CONTROL_1, INTEL_GBE_TX_RING_COUNT_DESCRIPTORS);
 
-	/* The 82574's arbitration, device and extended control, and PCI Express control bits. */
+	/* The rest differs by kind. */
 	if (device->chip->kind == INTEL_GBE_KIND_82574) {
-		value = read32(device, INTEL_GBE_REG_TX_ARBITRATION_0);
-		value &= ~INTEL_GBE_ARBITRATION_82574_CLEAR;
-		value |= INTEL_GBE_ARBITRATION_82574_SET;
-		write32(device, INTEL_GBE_REG_TX_ARBITRATION_0, value);
-		clear32(device, INTEL_GBE_REG_CONTROL, INTEL_GBE_CONTROL_82574_BIT_29);
-		value = read32(device, INTEL_GBE_REG_EXTENDED_CONTROL);
-		value &= ~INTEL_GBE_EXTENDED_BIT_23;
-		value |= INTEL_GBE_EXTENDED_BIT_22;
-		write32(device, INTEL_GBE_REG_EXTENDED_CONTROL, value);
-		set32(device, INTEL_GBE_REG_PCIE_CONTROL, INTEL_GBE_PCIE_BIT_22 | INTEL_GBE_PCIE_L1_WITHOUT_L0S);
-		set32(device, INTEL_GBE_REG_PCIE_CONTROL_2, INTEL_GBE_PCIE_2_BIT_0);
-
-		/* The transmit ring writes each descriptor's status back at once. */
-		value = read32(device, INTEL_GBE_REG_TX_RING_CONTROL_0);
-		value &= ~INTEL_GBE_TX_RING_WRITE_BACK_MASK;
-		value |= INTEL_GBE_TX_RING_WRITE_BACK_ONE | INTEL_GBE_TX_RING_COUNT_DESCRIPTORS;
-		write32(device, INTEL_GBE_REG_TX_RING_CONTROL_0, value);
-
-		/* The second queue's control mirrors the first, an errata of the family. */
-		write32(device, INTEL_GBE_REG_TX_RING_CONTROL_1, value);
-		return;
+		set_fixed_bits_82574(device);
+	} else {
+		set_fixed_bits_pch(device);
 	}
+}
+
+/* Sets the 82574's arbitration, device and extended control, PCI Express control and transmit ring bits. */
+static void
+set_fixed_bits_82574(
+	struct intel_gbe_device *device)
+{
+	uint32_t value;
+
+	/* The arbitration, the device control, the extended control and the PCI Express control bits. */
+	value = read32(device, INTEL_GBE_REG_TX_ARBITRATION_0);
+	value &= ~INTEL_GBE_ARBITRATION_82574_CLEAR;
+	value |= INTEL_GBE_ARBITRATION_82574_SET;
+	write32(device, INTEL_GBE_REG_TX_ARBITRATION_0, value);
+	clear32(device, INTEL_GBE_REG_CONTROL, INTEL_GBE_CONTROL_82574_BIT_29);
+	value = read32(device, INTEL_GBE_REG_EXTENDED_CONTROL);
+	value &= ~INTEL_GBE_EXTENDED_BIT_23;
+	value |= INTEL_GBE_EXTENDED_BIT_22;
+	write32(device, INTEL_GBE_REG_EXTENDED_CONTROL, value);
+	set32(device, INTEL_GBE_REG_PCIE_CONTROL, INTEL_GBE_PCIE_BIT_22 | INTEL_GBE_PCIE_L1_WITHOUT_L0S);
+	set32(device, INTEL_GBE_REG_PCIE_CONTROL_2, INTEL_GBE_PCIE_2_BIT_0);
+
+	/* The transmit ring writes each descriptor's status back at once. */
+	value = read32(device, INTEL_GBE_REG_TX_RING_CONTROL_0);
+	value &= ~INTEL_GBE_TX_RING_WRITE_BACK_MASK;
+	value |= INTEL_GBE_TX_RING_WRITE_BACK_ONE | INTEL_GBE_TX_RING_COUNT_DESCRIPTORS;
+	write32(device, INTEL_GBE_REG_TX_RING_CONTROL_0, value);
+
+	/* The second queue's control mirrors the first, an errata of the family. */
+	write32(device, INTEL_GBE_REG_TX_RING_CONTROL_1, value);
+}
+
+/* Sets the I219's extended control, arbitration, filter, ECC, snoop, beacon and transmit ring bits. */
+static void
+set_fixed_bits_pch(
+	struct intel_gbe_device *device)
+{
+	uint32_t value;
+	uint32_t transmit;
 
 	/* The I219's extended control: bit 22, the PHY's low power at D3, and relaxed ordering off. */
 	set32(device,
@@ -3334,6 +3418,8 @@ set_fixed_bits(
 	} else {
 		value |= INTEL_GBE_ARBITRATION_PCH_1_BIT_28;
 	}
+
+	/* The second's fixed bits, whatever the multiple request bit says. */
 	value |= INTEL_GBE_ARBITRATION_PCH_1;
 	write32(device, INTEL_GBE_REG_TX_ARBITRATION_1, value);
 
@@ -3399,7 +3485,7 @@ set_addresses(
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/ich8lan.c
  * (e1000_setup_copper_link_pch_lpt), phy.c (e1000_copper_link_setup_82577,
- * e1000e_phy_setup_autoneg, e1000e_copper_link_autoneg), mac.c
+ * e1000_phy_setup_autoneg, e1000_copper_link_autoneg), mac.c
  * (e1000e_setup_link_generic), netdev.c (e1000e_reset, the EEE
  * advertisement); FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/e1000_phy.c (the
  * same functions).
@@ -3442,6 +3528,8 @@ set_up_link(
 					   INTEL_GBE_PHY_MDIX_MASK,
 					   INTEL_GBE_PHY_MDIX_AUTO);
 		}
+
+		/* No Energy Efficient Ethernet is advertised. */
 		if (error == 0)
 			error = emi_write(device, INTEL_GBE_EMI_EEE_ADVERTISE, 0U);
 	}
@@ -3619,6 +3707,8 @@ reclaim_tx(
 	unsigned last;
 	unsigned count;
 	unsigned index;
+	int done;
+	int failed;
 
 	/* Walks the ring from the oldest frame on it. */
 	errors = 0U;
@@ -3627,12 +3717,14 @@ reclaim_tx(
 		first = intel_gbe_ring_slot(device->tx_consumer, INTEL_GBE_TX_COUNT);
 		last = device->tx_last[first];
 		status = device->tx_ring[last].word3;
-		if (!intel_gbe_tx_done(status))
+		done = intel_gbe_tx_done(status);
+		if (!done)
 			break;
 
 		/* Counts a frame the MAC reported as failed, reading the status after the write-back. */
 		kern_io_read_barrier();
-		if (intel_gbe_tx_failed(status))
+		failed = intel_gbe_tx_failed(status);
+		if (failed)
 			errors++;
 
 		/* Puts the packet the frame held on the list to free. */
@@ -3661,7 +3753,7 @@ reclaim_tx(
  *
  * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
  * (e1000_clean_rx_irq, e1000_alloc_rx_buffers and the tail write);
- * FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/em_txrx.c (lem_isc_rxd_pkt_get).
+ * FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/em_txrx.c (em_isc_rxd_pkt_get).
  */
 static unsigned
 receive_frames(
@@ -3703,6 +3795,8 @@ receive_frames(
 			info = descriptor->word3;
 			verdict = intel_gbe_rx_frame(status, info, INTEL_GBE_FRAME_MAX, &length);
 		}
+
+		/* A ring with nothing written back is empty. */
 		if (verdict == INTEL_GBE_RX_EMPTY)
 			empty = 1;
 
@@ -3910,6 +4004,9 @@ check_link(
 	unsigned carrier;
 	unsigned full_duplex;
 	unsigned carrier_changed;
+	const char *duplex_name;
+	const char *pause_name;
+	int pause;
 	int link;
 	int error;
 
@@ -3948,7 +4045,9 @@ check_link(
 	carrier_changed = 0U;
 	if (carrier != device->carrier)
 		carrier_changed = 1U;
-	if (!carrier_changed && mbps == device->link_mbps && full_duplex == device->link_full_duplex) {
+	if (!carrier_changed &&
+	    mbps == device->link_mbps &&
+	    full_duplex == device->link_full_duplex) {
 		mutex_unlock(&device->transition);
 		return;
 	}
@@ -3963,12 +4062,16 @@ check_link(
 	}
 
 	/* Sets the receive pause and the speed's settings before frames move. */
+	pause = 0;
 	if (carrier) {
-		if (intel_gbe_rx_pause(partner)) {
+		pause = intel_gbe_rx_pause(partner);
+		if (pause) {
 			set32(device, INTEL_GBE_REG_CONTROL, INTEL_GBE_CONTROL_RX_PAUSE);
 		} else {
 			clear32(device, INTEL_GBE_REG_CONTROL, INTEL_GBE_CONTROL_RX_PAUSE);
 		}
+
+		/* The I219 also takes the settings its speed needs. */
 		if (device->chip->kind == INTEL_GBE_KIND_PCH)
 			tune_pch_link(device, mbps, (int)full_duplex);
 	}
@@ -3998,12 +4101,22 @@ check_link(
 		return;
 	}
 
+	/* Names the duplex of the new link. */
+	duplex_name = "half duplex";
+	if (full_duplex)
+		duplex_name = "full duplex";
+
+	/* Names whether the receiver honours the partner's pause frames. */
+	pause_name = "";
+	if (pause)
+		pause_name = ", pause rx";
+
 	/* Tells the new link state. */
 	kern_logf("intel-gbe: %s link up %u Mbit/s %s%s\n",
 		  device->name,
 		  (unsigned)mbps,
-		  full_duplex ? "full duplex" : "half duplex",
-		  intel_gbe_rx_pause(partner) ? ", pause rx" : "");
+		  duplex_name,
+		  pause_name);
 }
 
 /*
@@ -4071,6 +4184,7 @@ tune_pch_link(
 	uint32_t analog;
 	uint16_t phy_value;
 	uint16_t emi_value;
+	uint16_t new_value;
 	int error;
 
 	/* Sets the inter-packet gap for the speed and duplex. */
@@ -4091,8 +4205,10 @@ tune_pch_link(
 		/* The PLL clock gate for the speed. */
 		if (error == 0)
 			error = phy_read(device, INTEL_GBE_PHY_PLL_GATE, &phy_value);
-		if (error == 0)
-			error = phy_write(device, INTEL_GBE_PHY_PLL_GATE, intel_gbe_pll_gate(phy_value, mbps));
+		if (error == 0) {
+			new_value = intel_gbe_pll_gate(phy_value, mbps);
+			error = phy_write(device, INTEL_GBE_PHY_PLL_GATE, new_value);
+		}
 
 		/* K1 asks for the clock at gigabit. */
 		if (error == 0 && mbps == 1000U)
@@ -4101,8 +4217,10 @@ tune_pch_link(
 		/* The FIFO pointer gap for the speed. */
 		if (error == 0)
 			error = phy_read(device, INTEL_GBE_PHY_FIFO_GAP, &phy_value);
-		if (error == 0)
-			error = phy_write(device, INTEL_GBE_PHY_FIFO_GAP, intel_gbe_fifo_gap(phy_value, mbps));
+		if (error == 0) {
+			new_value = intel_gbe_fifo_gap(phy_value, mbps);
+			error = phy_write(device, INTEL_GBE_PHY_FIFO_GAP, new_value);
+		}
 
 		/* Lets the PHY go. */
 		give_phy(device);
@@ -4126,6 +4244,8 @@ tune_pch_link(
 	} else {
 		value &= ~INTEL_GBE_PCH_K1_OFF;
 	}
+
+	/* Writes the K1-off copy back. */
 	write32(device, INTEL_GBE_REG_PCH_K1_OFF, value);
 }
 
@@ -4149,6 +4269,7 @@ check_transmit_stall(
 	unsigned give_up;
 	unsigned owned;
 	unsigned first;
+	int done;
 
 	/* Looks at the oldest frame on the transmit ring. */
 	restart = 0U;
@@ -4167,7 +4288,8 @@ check_transmit_stall(
 	if (device->opened && device->tx_consumer != device->tx_producer) {
 		first = intel_gbe_ring_slot(device->tx_consumer, INTEL_GBE_TX_COUNT);
 		status = device->tx_ring[device->tx_last[first]].word3;
-		if (!intel_gbe_tx_done(status))
+		done = intel_gbe_tx_done(status);
+		if (!done)
 			owned = 1U;
 	}
 
