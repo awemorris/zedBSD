@@ -3,106 +3,106 @@ POSIX.1-2024 headers
 
 Status: survey (see [the survey overview](README.md) for the columns, status values and depth)
 
-Source tree compared: the zedBSD tree at commit `5770a97f04`, headers in [include/libc](../../include/libc) and [include/uapi](../../include/uapi). Spec: XBD chapter 13 (86 headers).
+Source tree compared: the zedBSD tree at commit `a8a987eb1a`, headers in [include/libc](../../include/libc) and [include/uapi](../../include/uapi). Spec: XBD chapter 13 (86 headers).
 
 ## How the items were checked
 
 Every header page of XBD chapter 13 was parsed into the symbolic constants, macros, types, structures, structure members and function prototypes it requires, with each item's margin code. The header of the tree was preprocessed (GCC, `-nostdinc`, `-I include/libc -I include`, `-DKERN_UAPI_NATIVE`) under three feature selectors: `_XOPEN_SOURCE=800`, `_POSIX_C_SOURCE=202405L` and none. A constant, type, structure or prototype counts as present when the preprocessed text declares or defines it; a structure member counts as present when `__builtin_offsetof` compiles. All results are depth `P`. The parsed lists were reviewed by hand and the parser's noise was removed; items the page layout hides from the parser (variables such as `tzname`, the sized names such as `PRIdLEAST32`) were added by hand. A name that appears in a header page only in prose is not listed.
 
-Items that are not Base (marked `XSI` or an option code) are reported in the last column of the table as a mechanical result and are `not reviewed`.
+Items that are not Base are judged by the same check (depth `P`): the XSI items in the XSI columns, the option group items in the option columns. A header whose own items are all XSI or all of one option group takes its status from them. An item of an option group that zedBSD reports as unsupported (the `_POSIX_*` macro is `-1`) is `n/a` rather than `missing`; the groups are in [options](options.md).
 
 ## Headers
 
-| Header | Code | Status | Depth | Base items found | Evidence and missing Base items | Later stages (XSI and options, not reviewed): found, missing |
-| --- | --- | --- | --- | --- | --- | --- |
-| `<aio.h>` | Base | supported | P | 26/26 | all found | 1 found |
-| `<arpa/inet.h>` | Base | supported | P | 12/12 | all found | 1 found |
-| `<assert.h>` | Base | supported | P | 2/2 | all found | - |
-| `<complex.h>` | Base | missing | P | - | no `include/libc/complex.h` | not reviewed |
-| `<cpio.h>` | Base | supported | P | 20/20 | all found | - |
-| `<ctype.h>` | Base | supported | P | 29/29 | all found | - |
-| `<devctl.h>` | DC | not reviewed | P | 0/0 | no Base item | 2 found |
-| `<dirent.h>` | Base | supported | P | 25/25 | all found | 2 found |
-| `<dlfcn.h>` | Base | supported | P | 14/14 | all found | - |
-| `<endian.h>` | Base | supported | P | 16/16 | all found | - |
-| `<errno.h>` | Base | supported | P | 79/79 | all found | - |
-| `<fcntl.h>` | Base | partial | P | 61/63 | 2 missing: `O_EXEC`, `O_SEARCH` | 8 found |
-| `<fenv.h>` | Base | supported | P | 13/13 | all found | - |
-| `<float.h>` | Base | supported | P | 35/35 | all found | - |
-| `<fmtmsg.h>` | XSI | not reviewed | P | 0/0 | no Base item | 26 found |
-| `<fnmatch.h>` | Base | supported | P | 7/7 | all found | - |
-| `<ftw.h>` | XSI | not reviewed | P | 0/0 | no Base item | 17 found |
-| `<glob.h>` | Base | supported | P | 17/17 | all found | - |
-| `<grp.h>` | Base | supported | P | 9/9 | all found | 3 found |
-| `<iconv.h>` | Base | supported | P | 4/4 | all found | - |
-| `<inttypes.h>` | Base | supported | P | 164/164 | all found | - |
-| `<iso646.h>` | Base | missing | P | - | no `include/libc/iso646.h` | not reviewed |
-| `<langinfo.h>` | Base | supported | P | 88/88 | all found | - |
-| `<libintl.h>` | Base | supported | P | 16/16 | all found | - |
-| `<libgen.h>` | XSI | not reviewed | P | 0/0 | no Base item | 2 found |
-| `<limits.h>` | Base | partial | P | 92/129 | 37 limits are not defined (see Details). POSIX lets an implementation omit a limit only where its value is indeterminate; the kernel has fixed values for several (for example `PIPE_BUF`, `IOV_MAX`, `NGROUPS_MAX`, `LINK_MAX`, `SYMLOOP_MAX`), and `<unistd.h>` also lacks many `_SC_*` and `_PC_*` names that report them (see its row) | - |
-| `<locale.h>` | Base | supported | P | 16/16 | all found | - |
-| `<math.h>` | Base | supported | P | 186/186 | all found | 28 found |
-| `<monetary.h>` | Base | missing | P | - | no `include/libc/monetary.h` | not reviewed |
-| `<mqueue.h>` | MSG | not reviewed | P | 0/0 | no Base item | 15 found |
-| `<ndbm.h>` | XSI | not reviewed | P | 0/0 | no Base item | 16 found |
-| `<net/if.h>` | Base | supported | P | 7/7 | all found | - |
-| `<netdb.h>` | Base | supported | P | 77/77 | all found | - |
-| `<netinet/in.h>` | Base | supported | P | 18/18 | all found | 31 found |
-| `<netinet/tcp.h>` | Base | supported | P | 1/1 | all found | - |
-| `<nl_types.h>` | Base | supported | P | 7/7 | all found | - |
-| `<poll.h>` | Base | supported | P | 19/19 | all found | - |
-| `<pthread.h>` | Base | partial | P | 99/101 | 2 missing: `PTHREAD_MUTEX_DEFAULT`, `PTHREAD_NULL` | 8 found, 25 missing: `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, ... |
-| `<pwd.h>` | Base | supported | P | 6/6 | all found | 3 found |
-| `<regex.h>` | Base | supported | P | 31/31 | all found | - |
-| `<sched.h>` | Base | supported | P | 7/7 | all found | 3 found, 8 missing: `SCHED_SPORADIC(SS)`, `sched_get_priority_max(PS)`, `sched_get_priority_min(PS)`, `sched_getparam(PS)`, `sched_getscheduler(PS)`, `sched_rr_get_interval(PS)`, ... |
-| `<search.h>` | XSI | not reviewed | P | 0/0 | no Base item | 16 found |
-| `<semaphore.h>` | Base | supported | P | 13/13 | all found | - |
-| `<setjmp.h>` | Base | supported | P | 5/5 | all found | - |
-| `<signal.h>` | Base | partial | P | 127/129 | 2 missing: `SI_ASYNCIO`, `ucontext_t.uc_stack` | 26 found, 1 missing: `SI_MESGQ(MSG)` |
-| `<spawn.h>` | SPN | not reviewed | P | 0/0 | no Base item | 28 found, 6 missing: `POSIX_SPAWN_SETSCHEDPARAM(PS)`, `POSIX_SPAWN_SETSCHEDULER(PS)`, `posix_spawnattr_getschedparam(PS)`, `posix_spawnattr_getschedpolicy(PS)`, `posix_spawnattr_setschedparam(PS)`, `posix_spawnattr_setschedpolicy(PS)` |
-| `<stdalign.h>` | Base | supported | P | 2/2 | all found | - |
-| `<stdarg.h>` | Base | supported | P | 5/5 | all found | - |
-| `<stdatomic.h>` | Base | supported | P | 42/42 | all found | - |
-| `<stdbool.h>` | Base | supported | P | 4/4 | all found | - |
-| `<stddef.h>` | Base | supported | P | 7/7 | all found | - |
-| `<stdint.h>` | Base | supported | P | 111/111 | all found | 1 found |
-| `<stdio.h>` | Base | partial | P | 85/87 | 2 missing: `fmemopen`, `open_memstream` | - |
-| `<stdlib.h>` | Base | partial | P | 58/71 | 13 missing: the `<sys/wait.h>` names (`WEXITSTATUS`, `WNOHANG`, ...) and the `<fcntl.h>` names (`O_APPEND`, `O_CLOEXEC`, `O_CLOFORK`, `O_SYNC`) that the page requires `<stdlib.h>` to make visible | 22 found, 4 missing: `O_DSYNC(SIO)`, `O_NOCTTY(XSI)`, `O_RDWR(XSI)`, `O_RSYNC(SIO)` |
-| `<stdnoreturn.h>` | Base | supported | P | 1/1 | all found | - |
-| `<string.h>` | Base | supported | P | 37/37 | all found | 1 found |
-| `<strings.h>` | Base | supported | P | 6/6 | all found | 3 found |
-| `<sys/ipc.h>` | XSI | not reviewed | P | 0/0 | no Base item | 16 found |
-| `<sys/mman.h>` | Base | supported | P | 13/13 | all found | 14 found, 19 missing: `MCL_CURRENT(ML)`, `MCL_FUTURE(ML)`, `POSIX_TYPED_MEM_ALLOCATE(TYM)`, `POSIX_TYPED_MEM_ALLOCATE_CONTIG(TYM)`, `POSIX_TYPED_MEM_MAP_ALLOCATABLE(TYM)`, `posix_typed_mem_info(TYM)`, ... |
-| `<sys/msg.h>` | XSI | not reviewed | P | 0/0 | no Base item | 16 found |
-| `<sys/resource.h>` | Base | supported | P | 17/17 | all found | 14 found |
-| `<sys/select.h>` | Base | supported | P | 15/15 | all found | - |
-| `<sys/sem.h>` | XSI | not reviewed | P | 0/0 | no Base item | 21 found |
-| `<sys/shm.h>` | XSI | not reviewed | P | 0/0 | no Base item | 19 found |
-| `<sys/socket.h>` | Base | supported | P | 93/93 | all found | - |
-| `<sys/stat.h>` | Base | supported | P | 51/51 | all found | 18 found |
-| `<sys/statvfs.h>` | Base | supported | P | 17/17 | all found | - |
-| `<sys/time.h>` | XSI | not reviewed | P | 0/0 | no Base item | 5 found |
-| `<sys/times.h>` | Base | supported | P | 7/7 | all found | - |
-| `<sys/types.h>` | Base | supported | P | 28/28 | all found | 1 found |
-| `<sys/uio.h>` | XSI | not reviewed | P | 0/0 | no Base item | 6 found |
-| `<sys/un.h>` | Base | supported | P | 4/4 | all found | - |
-| `<sys/utsname.h>` | Base | supported | P | 1/1 | all found | - |
-| `<sys/wait.h>` | Base | supported | P | 21/21 | all found | 1 found |
-| `<syslog.h>` | XSI | not reviewed | P | 0/0 | no Base item | 36 found |
-| `<tar.h>` | Base | supported | P | 25/25 | all found | - |
-| `<termios.h>` | Base | supported | P | 109/109 | all found | 16 found |
-| `<tgmath.h>` | Base | missing | P | - | no `include/libc/tgmath.h` | not reviewed |
-| `<threads.h>` | Base | supported | P | 34/34 | all found | - |
-| `<time.h>` | Base | supported | P | 54/54 | all found | 8 found, 3 missing: `CLOCK_PROCESS_CPUTIME_ID(CPT)`, `CLOCK_THREAD_CPUTIME_ID(TCT)`, `clock_getcpuclockid(CPT)` |
-| `<uchar.h>` | Base | supported | P | 7/7 | all found | - |
-| `<unistd.h>` | Base | partial | P | 225/337 | 112 missing: `_POSIX_ASYNC_IO`, `_POSIX_FALLOC`, `_POSIX_PRIO_IO`, `_POSIX_SYNC_IO`, `_POSIX_TIMESTAMP_RESOLUTION`, `_POSIX2_SYMLINKS`, ... (see Details) | 23 found |
-| `<utmpx.h>` | XSI | not reviewed | P | 0/0 | no Base item | 24 found |
-| `<wchar.h>` | Base | partial | P | 81/82 | 1 missing: `open_wmemstream` | 2 found |
-| `<wctype.h>` | Base | supported | P | 40/40 | all found | - |
-| `<wordexp.h>` | Base | missing | P | - | no `include/libc/wordexp.h` | not reviewed |
+| Header | Code | Status | Depth | Base items found | Evidence and missing Base items | XSI items: found, missing | Option group items: found, missing |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `<aio.h>` | Base | supported | P | 26/26 | all found | - | 1 found |
+| `<arpa/inet.h>` | Base | supported | P | 12/12 | all found | - | 1 found |
+| `<assert.h>` | Base | supported | P | 2/2 | all found | - | - |
+| `<complex.h>` | Base | missing | P | - | no `include/libc/complex.h` | - | - |
+| `<cpio.h>` | Base | supported | P | 20/20 | all found | - | - |
+| `<ctype.h>` | Base | supported | P | 29/29 | all found | - | - |
+| `<devctl.h>` | DC | supported | P | 0/0 | all items found | - | 2 found |
+| `<dirent.h>` | Base | supported | P | 25/25 | all found | 2 found | - |
+| `<dlfcn.h>` | Base | supported | P | 14/14 | all found | - | - |
+| `<endian.h>` | Base | supported | P | 16/16 | all found | - | - |
+| `<errno.h>` | Base | supported | P | 79/79 | all found | - | - |
+| `<fcntl.h>` | Base | partial | P | 61/63 | 2 missing: `O_EXEC`, `O_SEARCH` | - | 8 found |
+| `<fenv.h>` | Base | supported | P | 13/13 | all found | - | - |
+| `<float.h>` | Base | supported | P | 35/35 | all found | - | - |
+| `<fmtmsg.h>` | XSI | supported | P | 0/0 | all items found | 26 found | - |
+| `<fnmatch.h>` | Base | supported | P | 7/7 | all found | - | - |
+| `<ftw.h>` | XSI | supported | P | 0/0 | all items found | 17 found | - |
+| `<glob.h>` | Base | supported | P | 17/17 | all found | - | - |
+| `<grp.h>` | Base | supported | P | 9/9 | all found | 3 found | - |
+| `<iconv.h>` | Base | supported | P | 4/4 | all found | - | - |
+| `<inttypes.h>` | Base | supported | P | 164/164 | all found | - | - |
+| `<iso646.h>` | Base | missing | P | - | no `include/libc/iso646.h` | - | - |
+| `<langinfo.h>` | Base | supported | P | 88/88 | all found | - | - |
+| `<libintl.h>` | Base | supported | P | 16/16 | all found | - | - |
+| `<libgen.h>` | XSI | supported | P | 0/0 | all items found | 2 found | - |
+| `<limits.h>` | Base | partial | P | 92/129 | 37 limits are not defined (see Details). POSIX lets an implementation omit a limit only where its value is indeterminate; the kernel has fixed values for several (for example `PIPE_BUF`, `IOV_MAX`, `NGROUPS_MAX`, `LINK_MAX`, `SYMLOOP_MAX`), and `<unistd.h>` also lacks many `_SC_*` and `_PC_*` names that report them (see its row) | - | - |
+| `<locale.h>` | Base | supported | P | 16/16 | all found | - | - |
+| `<math.h>` | Base | supported | P | 186/186 | all found | 28 found | - |
+| `<monetary.h>` | Base | missing | P | - | no `include/libc/monetary.h` | - | - |
+| `<mqueue.h>` | MSG | supported | P | 0/0 | all items found | - | 15 found |
+| `<ndbm.h>` | XSI | supported | P | 0/0 | all items found | 16 found | - |
+| `<net/if.h>` | Base | supported | P | 7/7 | all found | - | - |
+| `<netdb.h>` | Base | supported | P | 77/77 | all found | - | - |
+| `<netinet/in.h>` | Base | supported | P | 18/18 | all found | - | 31 found |
+| `<netinet/tcp.h>` | Base | supported | P | 1/1 | all found | - | - |
+| `<nl_types.h>` | Base | supported | P | 7/7 | all found | - | - |
+| `<poll.h>` | Base | supported | P | 19/19 | all found | - | - |
+| `<pthread.h>` | Base | partial | P | 99/101 | 2 missing: `PTHREAD_MUTEX_DEFAULT`, `PTHREAD_NULL`; 4 XSI or option item(s) missing | - | 8 found, 4 missing: `pthread_barrierattr_getpshared(TSH)`, `pthread_condattr_getpshared(TSH)`, `pthread_mutexattr_getpshared(TSH)`, `pthread_rwlockattr_getpshared(TSH)`, 21 n/a (option reported unsupported): `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, ... |
+| `<pwd.h>` | Base | supported | P | 6/6 | all found | 3 found | - |
+| `<regex.h>` | Base | supported | P | 31/31 | all found | - | - |
+| `<sched.h>` | Base | supported | P | 7/7 | all found | - | 3 found, 8 n/a (option reported unsupported): `SCHED_SPORADIC(SS)`, `sched_get_priority_max(PS)`, `sched_get_priority_min(PS)`, `sched_getparam(PS)`, `sched_getscheduler(PS)`, `sched_rr_get_interval(PS)`, ... |
+| `<search.h>` | XSI | supported | P | 0/0 | all items found | 16 found | - |
+| `<semaphore.h>` | Base | supported | P | 13/13 | all found | - | - |
+| `<setjmp.h>` | Base | supported | P | 5/5 | all found | - | - |
+| `<signal.h>` | Base | partial | P | 127/129 | 2 missing: `SI_ASYNCIO`, `ucontext_t.uc_stack`; 1 XSI or option item(s) missing | 26 found | 0 found, 1 missing: `SI_MESGQ(MSG)` |
+| `<spawn.h>` | SPN | supported | P | 0/0 | all required items found; 6 item(s) of an option reported unsupported are n/a | - | 28 found, 6 n/a (option reported unsupported): `POSIX_SPAWN_SETSCHEDPARAM(PS)`, `POSIX_SPAWN_SETSCHEDULER(PS)`, `posix_spawnattr_getschedparam(PS)`, `posix_spawnattr_getschedpolicy(PS)`, `posix_spawnattr_setschedparam(PS)`, `posix_spawnattr_setschedpolicy(PS)` |
+| `<stdalign.h>` | Base | supported | P | 2/2 | all found | - | - |
+| `<stdarg.h>` | Base | supported | P | 5/5 | all found | - | - |
+| `<stdatomic.h>` | Base | supported | P | 42/42 | all found | - | - |
+| `<stdbool.h>` | Base | supported | P | 4/4 | all found | - | - |
+| `<stddef.h>` | Base | supported | P | 7/7 | all found | - | - |
+| `<stdint.h>` | Base | supported | P | 111/111 | all found | 1 found | - |
+| `<stdio.h>` | Base | partial | P | 85/87 | 2 missing: `fmemopen`, `open_memstream` | - | - |
+| `<stdlib.h>` | Base | partial | P | 58/71 | 13 missing: the `<sys/wait.h>` names (`WEXITSTATUS`, `WNOHANG`, ...) and the `<fcntl.h>` names (`O_APPEND`, `O_CLOEXEC`, `O_CLOFORK`, `O_SYNC`) that the page requires `<stdlib.h>` to make visible; 4 XSI or option item(s) missing | 21 found, 2 missing: `O_NOCTTY(XSI)`, `O_RDWR(XSI)` | 1 found, 2 missing: `O_DSYNC(SIO)`, `O_RSYNC(SIO)` |
+| `<stdnoreturn.h>` | Base | supported | P | 1/1 | all found | - | - |
+| `<string.h>` | Base | supported | P | 37/37 | all found | 1 found | - |
+| `<strings.h>` | Base | supported | P | 6/6 | all found | 3 found | - |
+| `<sys/ipc.h>` | XSI | supported | P | 0/0 | all items found | 16 found | - |
+| `<sys/mman.h>` | Base | partial | P | 13/13 | no Base item is missing; 5 XSI or option item(s) are: `O_RDONLY(SHM)`, `O_RDWR(SHM)`, `O_CREAT(SHM)`, `O_EXCL(SHM)`, `O_TRUNC(SHM)` | 4 found | 10 found, 5 missing: `O_RDONLY(SHM)`, `O_RDWR(SHM)`, `O_CREAT(SHM)`, `O_EXCL(SHM)`, `O_TRUNC(SHM)`, 14 n/a (option reported unsupported): `MCL_CURRENT(ML)`, `MCL_FUTURE(ML)`, `POSIX_TYPED_MEM_ALLOCATE(TYM)`, `POSIX_TYPED_MEM_ALLOCATE_CONTIG(TYM)`, `POSIX_TYPED_MEM_MAP_ALLOCATABLE(TYM)`, `posix_typed_mem_info(TYM)`, ... |
+| `<sys/msg.h>` | XSI | supported | P | 0/0 | all items found | 16 found | - |
+| `<sys/resource.h>` | Base | supported | P | 17/17 | all found | 14 found | - |
+| `<sys/select.h>` | Base | supported | P | 15/15 | all found | - | - |
+| `<sys/sem.h>` | XSI | supported | P | 0/0 | all items found | 21 found | - |
+| `<sys/shm.h>` | XSI | supported | P | 0/0 | all items found | 19 found | - |
+| `<sys/socket.h>` | Base | supported | P | 93/93 | all found | - | - |
+| `<sys/stat.h>` | Base | supported | P | 51/51 | all found | 15 found | 3 found |
+| `<sys/statvfs.h>` | Base | supported | P | 17/17 | all found | - | - |
+| `<sys/time.h>` | XSI | supported | P | 0/0 | all items found | 5 found | - |
+| `<sys/times.h>` | Base | supported | P | 7/7 | all found | - | - |
+| `<sys/types.h>` | Base | supported | P | 28/28 | all found | 1 found | - |
+| `<sys/uio.h>` | XSI | supported | P | 0/0 | all items found | 6 found | - |
+| `<sys/un.h>` | Base | supported | P | 4/4 | all found | - | - |
+| `<sys/utsname.h>` | Base | supported | P | 1/1 | all found | - | - |
+| `<sys/wait.h>` | Base | supported | P | 21/21 | all found | 1 found | - |
+| `<syslog.h>` | XSI | supported | P | 0/0 | all items found | 36 found | - |
+| `<tar.h>` | Base | supported | P | 25/25 | all found | - | - |
+| `<termios.h>` | Base | supported | P | 109/109 | all found | 16 found | - |
+| `<tgmath.h>` | Base | missing | P | - | no `include/libc/tgmath.h` | - | - |
+| `<threads.h>` | Base | supported | P | 34/34 | all found | - | - |
+| `<time.h>` | Base | supported | P | 54/54 | all found | 7 found | 1 found, 3 n/a (option reported unsupported): `CLOCK_PROCESS_CPUTIME_ID(CPT)`, `CLOCK_THREAD_CPUTIME_ID(TCT)`, `clock_getcpuclockid(CPT)` |
+| `<uchar.h>` | Base | supported | P | 7/7 | all found | - | - |
+| `<unistd.h>` | Base | partial | P | 225/337 | 112 missing: `_POSIX_ASYNC_IO`, `_POSIX_FALLOC`, `_POSIX_PRIO_IO`, `_POSIX_SYNC_IO`, `_POSIX_TIMESTAMP_RESOLUTION`, `_POSIX2_SYMLINKS`, ... (see Details) | 21 found | 2 found |
+| `<utmpx.h>` | XSI | supported | P | 0/0 | all items found | 24 found | - |
+| `<wchar.h>` | Base | partial | P | 81/82 | 1 missing: `open_wmemstream` | 2 found | - |
+| `<wctype.h>` | Base | supported | P | 40/40 | all found | - | - |
+| `<wordexp.h>` | Base | missing | P | - | no `include/libc/wordexp.h` | - | - |
 
-Summary of the 86 headers: 5 missing, 16 not reviewed, 8 partial, 57 supported.
+Summary of the 86 headers: 5 missing, 9 partial, 72 supported.
 
 ## Details of the missing Base items
 
@@ -123,18 +123,33 @@ Summary of the 86 headers: 5 missing, 16 not reviewed, 8 partial, 57 supported.
 | `<wchar.h>` | func | `open_wmemstream` |
 | `<wordexp.h>` | header | the header does not exist |
 
-## Details of the missing XSI and option items (not reviewed)
+## Details of the missing XSI items
 
-These are mechanical results only. A later stage judges whether the option is meant to be provided.
+| Header | Missing items |
+| --- | --- |
+| `<stdlib.h>` | `O_NOCTTY(XSI)`, `O_RDWR(XSI)` |
+
+## Details of the missing option group items
+
+Items of an option that zedBSD provides (the `_POSIX_*` macro is not `-1`) and that are absent.
 
 | Header | Missing items (code in parentheses) |
 | --- | --- |
-| `<pthread.h>` | `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, `PTHREAD_SCOPE_SYSTEM(TPS)`, `pthread_attr_getinheritsched(TPS)`, `pthread_attr_getschedpolicy(TPS)`, `pthread_attr_getscope(TPS)`, `pthread_attr_setinheritsched(TPS)`, `pthread_attr_setschedpolicy(TPS)`, `pthread_attr_setscope(TPS)`, `pthread_barrierattr_getpshared(TSH)`, `pthread_condattr_getpshared(TSH)`, `pthread_getcpuclockid(TCT)`, `pthread_mutex_getprioceiling(RPP)`, `pthread_mutex_setprioceiling(RPP)`, `pthread_mutexattr_getprioceiling(RPP)`, `pthread_mutexattr_getprotocol(MC1)`, `pthread_mutexattr_getpshared(TSH)`, `pthread_mutexattr_setprioceiling(RPP)`, `pthread_mutexattr_setprotocol(MC1)`, `pthread_rwlockattr_getpshared(TSH)`, `pthread_setschedprio(TPS)` |
-| `<sched.h>` | `SCHED_SPORADIC(SS)`, `sched_get_priority_max(PS)`, `sched_get_priority_min(PS)`, `sched_getparam(PS)`, `sched_getscheduler(PS)`, `sched_rr_get_interval(PS)`, `sched_setparam(PS)`, `sched_setscheduler(PS)` |
+| `<pthread.h>` | `pthread_barrierattr_getpshared(TSH)`, `pthread_condattr_getpshared(TSH)`, `pthread_mutexattr_getpshared(TSH)`, `pthread_rwlockattr_getpshared(TSH)` |
 | `<signal.h>` | `SI_MESGQ(MSG)` |
+| `<stdlib.h>` | `O_DSYNC(SIO)`, `O_RSYNC(SIO)` |
+| `<sys/mman.h>` | `O_RDONLY(SHM)`, `O_RDWR(SHM)`, `O_CREAT(SHM)`, `O_EXCL(SHM)`, `O_TRUNC(SHM)` |
+
+## Items of options reported as unsupported (`n/a`)
+
+These items belong to an option group that `<unistd.h>` reports as unsupported (the macro is `-1`), so their absence is consistent. The groups are listed in [options](options.md).
+
+| Header | Items (code in parentheses) |
+| --- | --- |
+| `<pthread.h>` | `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, `PTHREAD_SCOPE_SYSTEM(TPS)`, `pthread_attr_getinheritsched(TPS)`, `pthread_attr_getschedpolicy(TPS)`, `pthread_attr_getscope(TPS)`, `pthread_attr_setinheritsched(TPS)`, `pthread_attr_setschedpolicy(TPS)`, `pthread_attr_setscope(TPS)`, `pthread_getcpuclockid(TCT)`, `pthread_mutex_getprioceiling(RPP)`, `pthread_mutex_setprioceiling(RPP)`, `pthread_mutexattr_getprioceiling(RPP)`, `pthread_mutexattr_getprotocol(MC1)`, `pthread_mutexattr_setprioceiling(RPP)`, `pthread_mutexattr_setprotocol(MC1)`, `pthread_setschedprio(TPS)` |
+| `<sched.h>` | `SCHED_SPORADIC(SS)`, `sched_get_priority_max(PS)`, `sched_get_priority_min(PS)`, `sched_getparam(PS)`, `sched_getscheduler(PS)`, `sched_rr_get_interval(PS)`, `sched_setparam(PS)`, `sched_setscheduler(PS)` |
 | `<spawn.h>` | `POSIX_SPAWN_SETSCHEDPARAM(PS)`, `POSIX_SPAWN_SETSCHEDULER(PS)`, `posix_spawnattr_getschedparam(PS)`, `posix_spawnattr_getschedpolicy(PS)`, `posix_spawnattr_setschedparam(PS)`, `posix_spawnattr_setschedpolicy(PS)` |
-| `<stdlib.h>` | `O_DSYNC(SIO)`, `O_NOCTTY(XSI)`, `O_RDWR(XSI)`, `O_RSYNC(SIO)` |
-| `<sys/mman.h>` | `MCL_CURRENT(ML)`, `MCL_FUTURE(ML)`, `POSIX_TYPED_MEM_ALLOCATE(TYM)`, `POSIX_TYPED_MEM_ALLOCATE_CONTIG(TYM)`, `POSIX_TYPED_MEM_MAP_ALLOCATABLE(TYM)`, `posix_typed_mem_info(TYM)`, `O_RDONLY(SHM)`, `O_RDWR(SHM)`, `O_WRONLY(TYM)`, `O_CLOEXEC(TYM)`, `O_CLOFORK(TYM)`, `O_CREAT(SHM)`, `O_EXCL(SHM)`, `O_TRUNC(SHM)`, `mlockall(ML)`, `munlockall(ML)`, `posix_mem_offset(TYM)`, `posix_typed_mem_get_info(TYM)`, `posix_typed_mem_open(TYM)` |
+| `<sys/mman.h>` | `MCL_CURRENT(ML)`, `MCL_FUTURE(ML)`, `POSIX_TYPED_MEM_ALLOCATE(TYM)`, `POSIX_TYPED_MEM_ALLOCATE_CONTIG(TYM)`, `POSIX_TYPED_MEM_MAP_ALLOCATABLE(TYM)`, `posix_typed_mem_info(TYM)`, `O_WRONLY(TYM)`, `O_CLOEXEC(TYM)`, `O_CLOFORK(TYM)`, `mlockall(ML)`, `munlockall(ML)`, `posix_mem_offset(TYM)`, `posix_typed_mem_get_info(TYM)`, `posix_typed_mem_open(TYM)` |
 | `<time.h>` | `CLOCK_PROCESS_CPUTIME_ID(CPT)`, `CLOCK_THREAD_CPUTIME_ID(TCT)`, `clock_getcpuclockid(CPT)` |
 
 ## Feature test and option macros of `<unistd.h>`
@@ -167,5 +182,5 @@ POSIX.1-2024 section 2.1.3 requires these symbols to be defined with a value oth
 | `_POSIX_SHELL` | > 0 | `1` | supported |
 | `_POSIX_VDISABLE` | not -1 | `((unsigned char)0xff)` | supported |
 
-The option symbols (`_POSIX_ADVISORY_INFO`, `_POSIX_CPUTIME`, `_POSIX_MEMLOCK` and the rest of the list in section 2.1.3) are `not reviewed` until stage 3; their values in the tree are in the checked-in header and in [the C interface profile](../specs/c-compatibility-profile.md).
+The option symbols (`_POSIX_ADVISORY_INFO`, `_POSIX_CPUTIME`, `_POSIX_MEMLOCK` and the rest of the list in section 2.1.3) are judged in stage 3; their values and the verdict on each are in [options](options.md).
 

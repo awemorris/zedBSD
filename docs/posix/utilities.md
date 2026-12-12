@@ -3,29 +3,29 @@ POSIX.1-2024 utilities
 
 Status: survey (see [the survey overview](README.md) for the columns, status values and depth)
 
-Source compared: [userland/base](../../userland/base) at commit `5770a97f04` against the 155 utilities of the XCU utility index of Issue 8.
+Source compared: [userland/base](../../userland/base) at commit `a8a987eb1a` against the 155 utilities of the XCU utility index of Issue 8.
 
 ## How the rows were produced
 
-A utility counts as present when `userland/base` has a program of that name or the shell has it as a built-in (checked by running `type` in the shell built for the host). Present is depth `P`. The shell built-ins that the shell cases of [shell.md](shell.md) exercise carry depth `H` and name the case ids. Depth `O` marks a comparison of the option letters in the standard's synopsis with the `getopt` string of the program; it was possible only for the programs that call `getopt` (nm, pax and ps are the only ones whose string differs). Most programs parse their own options, so their options were not compared; that is a limit of this survey, not a finding. The programs `at`, `batch` and `crontab` were read (depth `R`). A utility whose code is `UP`, `XSI`, `FR`, `CD`, `SD` or `UU` is `not reviewed`; the mechanical result is shown.
+A utility counts as present when `userland/base` has a program of that name or the shell has it as a built-in (checked by running `type` in the shell built for the host). Present is depth `P`. The shell built-ins that the shell cases of [shell.md](shell.md) exercise carry depth `H` and name the case ids. Depth `O` marks a comparison of the option letters in the standard's synopsis with the `getopt` string of the program; it was possible only for the programs that call `getopt` (nm, pax and ps are the only ones whose string differs). Most programs parse their own options, so their options were not compared; that is a limit of this survey, not a finding. The programs `at`, `batch` and `crontab` were read (depth `R`). A utility whose code is `XSI`, `UP`, `FR`, `CD`, `SD` or `UU` was judged in the later stages: a utility that is absent and belongs to an option that zedBSD reports as unsupported is `n/a` (see [options](options.md)); the option letters of `ar`, `compress`, `ipcrm`, `ipcs`, `fuser`, `who`, `df`, `nl` were compared with the options of their programs (depth `O`) and the rest is depth `P`.
 
 | Utility | Code | Where | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| `admin` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `admin` | XSI | dir | supported | P | installed |
 | `alias` | Base | builtin | supported | H | shell built-in; shell case(s) b42 as expected |
-| `ar` | SD XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `asa` | FR | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
+| `ar` | SD XSI | dir | partial | R | userland/base/ar/main.c: `-C` and `-T` of the Issue 8 synopsis are not parsed |
+| `asa` | FR | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_FORT_RUN` is -1) |
 | `at` | Base | dir | partial | R | userland/base/at/main.c parses only `-l` (without job identifiers), `-r job...` and `-f file` in the first position; `-m`, `-q queue`, `-t time_arg` and `-l at_job_id` are not accepted |
 | `awk` | Base | dir | supported | P | installed |
 | `basename` | Base | dir | supported | P | installed |
 | `batch` | Base | dir | partial | R | the same program as `at` (userland/base/at/main.c): none of the options of `at` are accepted, only the job from standard input |
 | `bc` | Base | dir | supported | P | installed |
-| `bg` | UP | builtin | not reviewed | H | mechanical: supported; shell built-in; shell case(s) b53 as expected |
-| `c17` | CD | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
-| `cal` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `bg` | UP | builtin | supported | H | shell built-in; shell case(s) b53 as expected |
+| `c17` | CD | none | n/a | P | no program of this name; `_POSIX2_C_DEV` is -1 (the CD option is reported unsupported), but XSI conformance requires `c17` (see [xsi](xsi.md)) |
+| `cal` | XSI | dir | supported | P | installed |
 | `cat` | Base | dir | supported | P | installed |
 | `cd` | Base | builtin | supported | H | shell built-in; shell case(s) b33, b34 as expected |
-| `cflow` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `cflow` | XSI | dir | supported | P | installed |
 | `chgrp` | Base | dir | supported | P | installed |
 | `chmod` | Base | dir | supported | P | installed |
 | `chown` | Base | dir | supported | P | installed |
@@ -33,35 +33,35 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `cmp` | Base | dir | supported | P | installed |
 | `comm` | Base | dir | supported | P | installed |
 | `command` | Base | builtin | supported | H | shell built-in; shell case(s) b31 as expected |
-| `compress` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `compress` | XSI | dir | partial | O | userland/base/compress/main.c: the option string is `b:cfv`; `-d`, `-g` and `-m algo` of the Issue 8 synopsis are missing (`uncompress` and `zcat` exist as the same program under other names) |
 | `cp` | Base | dir | supported | P | installed |
-| `crontab` | UP | dir | not reviewed | R | mechanical: partial; userland/base/crontab/main.c accepts a file operand, `-l` and `-r`; `-e` (edit) is not provided |
+| `crontab` | UP | dir | partial | R | userland/base/crontab/main.c accepts a file operand, `-l` and `-r`; `-e` (edit) is not provided |
 | `csplit` | Base | dir | supported | P | installed |
 | `ctags` | Base | none | missing | P | no program or built-in of this name |
 | `cut` | Base | dir | supported | P | installed |
-| `cxref` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `date` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `cxref` | XSI | dir | supported | P | installed |
+| `date` | XSI | dir | supported | P | installed |
 | `dd` | Base | dir | supported | P | installed |
-| `delta` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `df` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `delta` | XSI | dir | supported | P | installed |
+| `df` | XSI | dir | supported | O | userland/base/df/main.c: `kPt` equals the synopsis |
 | `diff` | Base | dir | supported | P | installed |
 | `dirname` | Base | dir | supported | P | installed |
 | `du` | Base | dir | supported | P | installed |
 | `echo` | Base | dir+builtin | supported | H | installed; shell case(s) b49 as expected |
 | `ed` | Base | dir | supported | P | installed |
 | `env` | Base | dir | supported | P | installed |
-| `ex` | UP | none | not reviewed | P | mechanical: partial; `ex.c` is the line-mode part of `vi` (userland/base/vi); the package defines only `vi`, no `ex` command |
+| `ex` | UP | none | partial | P | `ex.c` is the line-mode part of `vi` (userland/base/vi); the package defines only `vi`, no `ex` command; required by the UP option (`_POSIX2_UPE` is -1) |
 | `expand` | Base | dir | supported | P | installed |
 | `expr` | Base | dir | supported | P | installed |
 | `false` | Base | dir+builtin | supported | H | installed; shell case(s) b47 as expected |
-| `fc` | UP | builtin | not reviewed | H | mechanical: supported; shell built-in; shell case(s) b46 as expected |
-| `fg` | UP | builtin | not reviewed | H | mechanical: supported; shell built-in; shell case(s) b53 as expected |
+| `fc` | UP | builtin | supported | H | shell built-in; shell case(s) b46 as expected |
+| `fg` | UP | builtin | supported | H | shell built-in; shell case(s) b53 as expected |
 | `file` | Base | dir | supported | P | installed |
 | `find` | Base | dir | supported | P | installed |
 | `fold` | Base | dir | supported | P | installed |
-| `fuser` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `fuser` | XSI | dir | supported | O | userland/base/fuser/main.c: `cfu` equals the synopsis |
 | `gencat` | Base | dir | supported | P | installed |
-| `get` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `get` | XSI | dir | supported | P | installed |
 | `getconf` | Base | dir | supported | P | installed |
 | `getopts` | Base | builtin | supported | H | shell built-in; shell case(s) b38, p14 as expected |
 | `gettext` | Base | dir | supported | P | installed |
@@ -70,66 +70,66 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `head` | Base | dir | supported | P | installed |
 | `iconv` | Base | dir | supported | P | installed |
 | `id` | Base | dir | supported | P | installed |
-| `ipcrm` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `ipcs` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `jobs` | UP | builtin | not reviewed | H | mechanical: supported; shell built-in; shell case(s) b53 as expected |
+| `ipcrm` | XSI | dir | supported | O | userland/base/ipcrm/main.c: `q:m:s:Q:M:S:` equals the synopsis |
+| `ipcs` | XSI | dir | supported | O | userland/base/ipcs/main.c: option string `aqmsbcopt` equals the synopsis; it lists the objects of the emulated System V IPC (see msgget, semget, shmget) |
+| `jobs` | UP | builtin | supported | H | shell built-in; shell case(s) b53 as expected |
 | `join` | Base | dir | supported | P | installed |
-| `kill` | XSI | dir+builtin | not reviewed | H | mechanical: supported; installed; shell case(s) b40 as expected |
-| `lex` | CD | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
-| `link` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `kill` | XSI | dir+builtin | supported | H | installed; shell case(s) b40 as expected |
+| `lex` | CD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_C_DEV` is -1) |
+| `link` | XSI | dir | supported | P | installed |
 | `ln` | Base | dir | supported | P | installed |
 | `locale` | Base | dir | supported | P | installed |
 | `localedef` | Base | dir | supported | P | installed |
 | `logger` | Base | dir | supported | P | installed |
 | `logname` | Base | dir | supported | P | installed |
 | `lp` | Base | dir | supported | P | installed |
-| `ls` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `ls` | XSI | dir | supported | P | installed |
 | `m4` | Base | dir | supported | P | installed |
-| `mailx` | UP | dir | not reviewed | P | mechanical: supported; installed |
-| `make` | SD | dir | not reviewed | P | mechanical: supported; installed |
-| `man` | UP | dir | not reviewed | P | mechanical: supported; installed |
+| `mailx` | UP | dir | supported | P | installed |
+| `make` | SD | dir | supported | P | installed |
+| `man` | UP | dir | supported | P | installed |
 | `mesg` | Base | dir | supported | P | installed |
 | `mkdir` | Base | dir | supported | P | installed |
 | `mkfifo` | Base | dir | supported | P | installed |
-| `more` | UP | dir | not reviewed | P | mechanical: supported; installed |
+| `more` | UP | dir | supported | P | installed |
 | `msgfmt` | Base | dir | supported | P | installed |
 | `mv` | Base | dir | supported | P | installed |
 | `newgrp` | Base | dir | supported | P | installed |
 | `ngettext` | Base | dir | supported | P | installed |
 | `nice` | Base | dir | supported | P | installed |
-| `nl` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `nm` | SD XSI | dir | not reviewed | O | mechanical: partial; the `getopt` string lacks `-e`, `-f`, `-x` of the standard's synopsis |
+| `nl` | XSI | dir | supported | O | userland/base/nl/main.c: `b:d:f:h:i:l:n:ps:v:w:` equals the synopsis |
+| `nm` | SD XSI | dir | partial | O | the `getopt` string lacks `-e`, `-f`, `-x` of the standard's synopsis |
 | `nohup` | Base | dir | supported | P | installed |
-| `od` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `od` | XSI | dir | supported | P | installed |
 | `paste` | Base | dir | supported | P | installed |
 | `patch` | Base | dir | supported | P | installed |
 | `pathchk` | Base | dir | supported | P | installed |
 | `pax` | Base | dir | partial | O | the `getopt` string lacks `-H -L -X -b -c -d -i -k -l -n -o -t -u` of the standard's synopsis |
-| `pr` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `pr` | XSI | dir | supported | P | installed |
 | `printf` | Base | dir+builtin | supported | H | installed; shell case(s) b48 as expected |
-| `prs` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `ps` | XSI | dir | not reviewed | O | mechanical: partial; the `getopt` string lacks `-t` and `-w` of the standard's synopsis |
+| `prs` | XSI | dir | supported | P | installed |
+| `ps` | XSI | dir | partial | O | the `getopt` string lacks `-t` and `-w` of the standard's synopsis |
 | `pwd` | Base | dir+builtin | supported | H | installed; shell case(s) b35 as expected |
 | `read` | Base | builtin | supported | H | shell built-in; shell case(s) b36, b37 as expected |
 | `readlink` | Base | dir | supported | P | installed |
 | `realpath` | Base | dir | supported | P | installed |
 | `renice` | Base | dir | supported | P | installed |
 | `rm` | Base | dir | supported | P | installed |
-| `rmdel` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `rmdel` | XSI | dir | supported | P | installed |
 | `rmdir` | Base | dir | supported | P | installed |
-| `sact` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `sccs` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `sact` | XSI | dir | supported | P | installed |
+| `sccs` | XSI | dir | supported | P | installed |
 | `sed` | Base | dir | supported | P | installed |
 | `sh` | Base | dir | supported | P | installed |
 | `sleep` | Base | dir | supported | P | installed |
 | `sort` | Base | dir | supported | P | installed |
 | `split` | Base | dir | supported | P | installed |
 | `strings` | Base | dir | supported | P | installed |
-| `strip` | SD | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
+| `strip` | SD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_SW_DEV` is -1) |
 | `stty` | Base | dir | supported | P | installed |
-| `tabs` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `tabs` | XSI | dir | supported | P | installed |
 | `tail` | Base | dir | supported | P | installed |
-| `talk` | UP | dir | not reviewed | P | mechanical: supported; installed |
+| `talk` | UP | dir | supported | P | installed |
 | `tee` | Base | dir | supported | P | installed |
 | `test` | Base | dir+builtin | supported | H | installed; shell case(s) b50, b51, b52 as expected |
 | `time` | Base | dir | supported | P | installed |
@@ -140,34 +140,34 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `true` | Base | dir+builtin | supported | H | installed; shell case(s) b47 as expected |
 | `tsort` | Base | dir | supported | P | installed |
 | `tty` | Base | dir | supported | P | installed |
-| `type` | XSI | builtin | not reviewed | H | mechanical: supported; shell built-in; shell case(s) b32 as expected |
-| `ulimit` | XSI | builtin | not reviewed | H | mechanical: supported; shell built-in; shell case(s) b45 as expected |
+| `type` | XSI | builtin | supported | H | shell built-in; shell case(s) b32 as expected |
+| `ulimit` | XSI | builtin | supported | H | shell built-in; shell case(s) b45 as expected |
 | `umask` | Base | builtin | supported | H | shell built-in; shell case(s) b41, g9 as expected |
 | `unalias` | Base | builtin | supported | H | shell built-in; shell case(s) b43 as expected |
 | `uname` | Base | dir | supported | P | installed |
-| `uncompress` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `uncompress` | XSI | dir | supported | O | userland/base/compress/main.c: `cfv` as in the synopsis |
 | `unexpand` | Base | dir | supported | P | installed |
-| `unget` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `unget` | XSI | dir | supported | P | installed |
 | `uniq` | Base | dir | supported | P | installed |
-| `unlink` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `uucp` | UU | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
+| `unlink` | XSI | dir | supported | P | installed |
+| `uucp` | UU | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_XOPEN_UUCP` is -1) |
 | `uudecode` | Base | dir | supported | P | installed |
 | `uuencode` | Base | dir | supported | P | installed |
-| `uustat` | UU | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
-| `uux` | UU | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
-| `val` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `vi` | UP | dir | not reviewed | P | mechanical: supported; installed |
+| `uustat` | UU | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_XOPEN_UUCP` is -1) |
+| `uux` | UU | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_XOPEN_UUCP` is -1) |
+| `val` | XSI | dir | supported | P | installed |
+| `vi` | UP | dir | supported | P | installed |
 | `wait` | Base | builtin | supported | H | shell built-in; shell case(s) b39 as expected |
 | `wc` | Base | dir | supported | P | installed |
-| `what` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `who` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `what` | XSI | dir | supported | P | installed |
+| `who` | XSI | dir | supported | O | userland/base/who/main.c: `abdHlmpqrstTu` covers the synopsis |
 | `write` | Base | dir | supported | P | installed |
-| `xargs` | XSI | dir | not reviewed | P | mechanical: supported; installed |
-| `xgettext` | CD | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
-| `yacc` | CD | none | not reviewed | P | mechanical: missing; no program or built-in of this name |
-| `zcat` | XSI | dir | not reviewed | P | mechanical: supported; installed |
+| `xargs` | XSI | dir | supported | P | installed |
+| `xgettext` | CD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_C_DEV` is -1) |
+| `yacc` | CD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_C_DEV` is -1) |
+| `zcat` | XSI | dir | supported | O | userland/base/compress/main.c: no options, as in the synopsis |
 
-Summary of the 155 utilities: 1 missing, 57 not reviewed, 3 partial, 94 supported.
+Summary of the 155 utilities: 1 missing, 9 n/a, 9 partial, 136 supported.
 
 Programs of `userland/base` that the standard does not list (`ifconfig`, `mount`, `top`, ...) are zedBSD's own and are not part of this comparison.
 

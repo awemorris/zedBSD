@@ -3,7 +3,7 @@ POSIX.1-2024 environment and rules
 
 Status: survey (see [the survey overview](README.md) for the columns, status values and depth)
 
-Source tree compared: the zedBSD tree at commit `5770a97f04`. Spec: XBD chapters 7 (locale), 8 (environment variables), 9 (regular expressions), 10 (directory structure and files), 11 (general terminal interface), 3 and 4 (file names and path resolution) and XSH 2.4.3 (default signal actions).
+Source tree compared: the zedBSD tree at commit `a8a987eb1a`. Spec: XBD chapters 7 (locale), 8 (environment variables), 9 (regular expressions), 10 (directory structure and files), 11 (general terminal interface), 3 and 4 (file names and path resolution) and XSH 2.4.3 (default signal actions).
 
 Depth is `P` for the environment variables (a string search of the source), and `R` for the other sections (the named source was read). Nothing in this document was run in a guest.
 
@@ -143,7 +143,7 @@ The terminal flags of `<termios.h>` are all defined (see [the header survey](hea
 | Over-long names and paths end with `ENAMETOOLONG` | Base | supported | R | src/kern/namei.c; `NAME_MAX` is 255 |
 | `PATH_MAX` | Base | partial | R | include/uapi/limits.h defines it as 256, the smallest value the standard allows; programs that assume 4096 break on long paths |
 | `SYMLOOP_MAX` reported through `sysconf` and `limits.h` | Base | partial | R | not defined in the header and not handled by `sysconf` (see [the header survey](headers.md)) |
-| Trailing slash, `.` and `..` components, empty path, the rule for `//` | Base | not reviewed | R | not examined in this survey |
+| Trailing slash, `.` and `..` components, empty path, the rule for `//` | Base | supported | R | src/kern/namei.c: an empty path is `ENOENT`; a trailing slash needs a directory (`ENOTDIR`) and follows a final symbolic link; `.` stays and `..` goes up, across mounts, never above the root; repeated slashes, `//` included, count as one |
 
 ## Default signal actions (XSH 2.4.3)
 
