@@ -266,6 +266,9 @@ KERN_SOURCES += \
 	src/kern/net/wifi/wlan-wpa2.c \
 	src/kern/net/wifi/wlan-fullmac.c \
 	src/kern/net/wifi/wlan-l2.c \
+	src/kern/net/wifi/wlan-ba.c \
+	src/kern/net/wifi/wlan-ht.c \
+	src/kern/net/wifi/wlan-reorder.c \
 	src/kern/net/wifi/wlan.c
 KERN_MANPAGES += wifi
 endif
@@ -387,9 +390,12 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-assoc.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-assoc-legacy.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-blockack.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-boot.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-boot-split.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-bss.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-caps.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-cmdq.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-command.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-devices.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-dma.c \
@@ -406,6 +412,9 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-pci.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-phydb.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-protocol.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-ratectl.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-ratefw.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-ratetable.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-runtime-start.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-runtime.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-rx.c \
