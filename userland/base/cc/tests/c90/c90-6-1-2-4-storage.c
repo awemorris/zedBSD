@@ -192,6 +192,8 @@ check_automatic_duration(void)
 		fresh = fresh + 1;
 		total = total + fresh;
 	}
+
+	/* 6.1.2.4: each entry of the block restarted the object at zero, so each pass added one. */
 	C90_CHECK(total == 3);
 
 	/* 6.1.2.4: a static object in a loop body is initialized once and keeps its updates. */
@@ -202,5 +204,7 @@ check_automatic_duration(void)
 		kept = kept + 1;
 		total = total + kept;
 	}
+
+	/* 6.1.2.4: the static object kept its value between the passes, so the passes added one, two and three. */
 	C90_CHECK(total == 1 + 2 + 3);
 }

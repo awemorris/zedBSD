@@ -178,6 +178,8 @@ check_block_hiding(void)
 		seen_after_deepest = x;
 	}
 	seen_after_inner = x;
+
+	/* 6.1.2.1: the value read in each block is that of the declaration visible there, and the outer one is back after each block. */
 	C90_CHECK(seen_inner == 2);
 	C90_CHECK(seen_deepest == 3);
 	C90_CHECK(seen_after_deepest == 2);
@@ -190,9 +192,12 @@ check_block_hiding(void)
 	{
 		int shared_name = 3;
 
+		/* 6.1.2.1: inside the block the inner object is seen, and other file scope objects stay visible. */
 		C90_CHECK(shared_name == 3);
 		C90_CHECK(outer_total == 7);
 	}
+
+	/* 6.1.2.1: after the block the file scope object is visible again. */
 	C90_CHECK(shared_name == 100);
 
 	/* 6.1.2.1: a parameter hides the file scope object of the same name. */
@@ -218,6 +223,8 @@ check_declarator_scope(void)
 
 		seen = x;
 	}
+
+	/* 6.1.2.1: the inner object is an int, and the outer char is back after the block. */
 	C90_CHECK(seen == sizeof(int));
 	C90_CHECK(sizeof x == 1);
 
@@ -227,6 +234,8 @@ check_declarator_scope(void)
 
 		after = second;
 	}
+
+	/* 6.1.2.1: the second declarator saw the first one at once, so its initializer used the value four. */
 	C90_CHECK(after == 5);
 }
 
@@ -255,6 +264,8 @@ check_other_names(void)
 
 		as_object = scope_type;
 	}
+
+	/* 6.1.2.1: the object of the block held its value, and the type name is a type again after the block. */
 	C90_CHECK(as_object == 8);
 	C90_CHECK(sizeof(scope_type) == sizeof(int));
 	C90_CHECK(as_type == 3);
@@ -271,6 +282,8 @@ check_other_names(void)
 		tag_inner_size = (int)sizeof(struct tagged);
 		as_object = inner_value.first;
 	}
+
+	/* 6.1.2.1: the inner structure had its own members and size, and the outer one kept its size. */
 	C90_CHECK(tag_inner_size == 3);
 	C90_CHECK(as_object == 'a');
 	C90_CHECK(tag_outer_size == (int)sizeof(int));
@@ -285,6 +298,8 @@ check_other_names(void)
 
 		as_object = BLOCK_ONLY;
 	}
+
+	/* 6.1.2.1: the constant was usable in its block, and the value it gave was kept. */
 	C90_CHECK(as_object == 12);
 }
 

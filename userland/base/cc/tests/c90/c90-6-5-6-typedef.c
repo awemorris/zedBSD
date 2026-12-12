@@ -243,11 +243,13 @@ check_hiding(void)
 	int inside;
 	int after;
 
-	/* Reads the type before the block that hides it. */
+	/* Starts the objects and reads the type before the block that hides it. */
 	before = 5;
-	C90_CHECK(sizeof(hidden_type) == sizeof(long));
 	inside = 0;
 	after = 0;
+
+	/* 6.5.6: before any hiding the name is the type it was made a synonym for. */
+	C90_CHECK(sizeof(hidden_type) == sizeof(long));
 
 	/* 6.5.6: a name declared as an object in an inner scope is an ordinary identifier there and hides the synonym. */
 	{
@@ -255,6 +257,8 @@ check_hiding(void)
 
 		inside = hidden_type * 4;
 	}
+
+	/* 6.5.6: the object in the block was used as an ordinary integer, so the product is kept. */
 	C90_CHECK(inside == 12);
 
 	/* 6.5.6: a parameter with the spelling of the type hides the type in the function body. */
@@ -267,6 +271,7 @@ check_hiding(void)
 	{
 		hidden_type inner = 99L;
 
+		/* 6.5.6: the name is usable again to declare an object of the long type. */
 		C90_CHECK(inner == 99L);
 		C90_CHECK(sizeof inner == sizeof(long));
 	}

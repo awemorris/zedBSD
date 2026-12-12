@@ -118,6 +118,8 @@ inner_size(void)
 
 	/* Takes the pointer in the inner scope, whose type has not been completed yet. */
 	pointer = 0;
+
+	/* 6.5.2.3: a pointer to the incomplete inner type can be declared, and holds the null pointer. */
 	C90_CHECK(pointer == 0);
 
 	/* Completes the inner structure with different members, so its size differs from the outer one. */
@@ -220,9 +222,13 @@ check_tag_scope(void)
 
 		complex.real = 1.0;
 		complex.imaginary = 2.0;
+
+		/* 6.5.2.3: inside the block the tag names the new structure of two doubles. */
 		C90_CHECK(sizeof(struct shadowed) == 16);
 		C90_CHECK(complex.real + complex.imaginary == 3.0);
 	}
+
+	/* 6.5.2.3: after the block the tag names the outer structure again. */
 	C90_CHECK(sizeof(struct shadowed) == sizeof(int));
 }
 
