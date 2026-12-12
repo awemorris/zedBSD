@@ -19,6 +19,17 @@
  * replaces a file that is there) and every directory made is kept in a
  * journal, so that a failure at any step puts the system back as it was.
  * The record is written last, whole, by db_write.
+ *
+ * Installing the new version of an installed package (a replacement) is the
+ * same steps with these differences.  The files of the old version are in
+ * the way only as far as they were changed: a file or link the old record
+ * lists, and that is still as it was installed, is replaced by the new
+ * version's; one that was changed since is refused (-f replaces it).  The
+ * old record is kept until the new files are all in place, and then
+ * replaced by db_replace, so a failure before that undoes the whole
+ * replacement.  Only after the new record is written are the files the new
+ * version no longer has removed (with the removal's rule that a changed
+ * file stays), and the directories the old install made that are empty.
  */
 
 #include "pkg.h"
@@ -56,6 +67,11 @@ struct install_placed {
  */
 struct install_state {
 	const struct pkg_conf *conf;
+	const struct install_request *request;
+	struct pkg_meta old_meta;
+	struct pkg_manifest old_manifest;
+	struct pkg_names old_dirs;
+	int old_loaded;
 	uint8_t *archive;
 	size_t archive_length;
 	char *meta_text;
@@ -84,6 +100,12 @@ static struct installer_index install_no_setid;
 
 static int install_read_member(const struct install_state *state, const char *member, char **text, size_t *length);
 static int install_check_platform(const struct install_state *state);
+static int install_check_expected(const struct install_state *state);
+static int install_load_old(struct install_state *state);
+static int install_old_entry_changed(const struct pkg_entry *old, const char *full, const struct stat *status);
+static int install_collect_dirs(const struct install_state *state, struct pkg_names *dirs);
+static void install_remove_stale(struct install_state *state);
+static void install_rewrite_dirs(const struct install_state *state, struct pkg_names *kept);
 static int install_check_depends(const struct install_state *state);
 static int install_check_conflicts(const struct install_state *state);
 static int install_check_owners(const struct install_state *state, unsigned *conflicts);
@@ -109,6 +131,35 @@ install_package(
 	const struct pkg_conf *conf,
 	const char *file)
 {
+	struct install_request request;
+	int error;
+
+	/* A package from a file: no source named, nothing replaced, nothing expected. */
+	memset(&request, 0, sizeof(request));
+
+	/* Installs it. */
+	error = install_package_as(conf, file, &request);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the package is installed. */
+	return 0;
+}
+
+/*
+ * Installs a package from a file on disk as the request says.
+ *
+ * The request names where the package came from (written to +SOURCE),
+ * the name and version the file has to be, and whether it replaces the
+ * installed version of the same package.  The result is as for
+ * install_package: a failure leaves the system as it was.
+ */
+int
+install_package_as(
+	const struct pkg_conf *conf,
+	const char *file,
+	const struct install_request *request)
+{
 	struct install_state state;
 	int installed;
 	int error;
@@ -116,6 +167,7 @@ install_package(
 	/* Starts a fresh install. */
 	memset(&state, 0, sizeof(state));
 	state.conf = conf;
+	state.request = request;
 
 	/* Reads the package whole, as a plain ustar archive. */
 	error = archive_load(file, &state.archive, &state.archive_length);
@@ -141,9 +193,23 @@ install_package(
 	if (error != 0)
 		goto cleanup;
 
-	/* Refuses a package that is installed already. */
+	/* Refuses a file that is not the package the caller asked for. */
+	error = install_check_expected(&state);
+	if (error != 0)
+		goto cleanup;
+
+	/* A new install needs the package to be absent; a replacement needs it to be there. */
 	installed = db_exists(conf, state.meta.name);
-	if (installed) {
+	if (request->replace) {
+		if (!installed) {
+			pkg_error("%s is not installed; use install", state.meta.name);
+			error = ENOENT;
+			goto cleanup;
+		}
+		error = install_load_old(&state);
+		if (error != 0)
+			goto cleanup;
+	} else if (installed) {
 		pkg_error("%s is already installed; use update to change its version", state.meta.name);
 		error = EEXIST;
 		goto cleanup;
@@ -179,8 +245,15 @@ install_package(
 	if (error != 0)
 		goto cleanup;
 
+	/* Removes what the old version had and the new one does not. */
+	if (request->replace)
+		install_remove_stale(&state);
+
 	/* Says what was installed. */
-	printf("installed %s-%s\n", state.meta.name, state.meta.version);
+	if (request->replace)
+		printf("updated %s %s -> %s\n", state.meta.name, state.old_meta.version, state.meta.version);
+	else
+		printf("installed %s-%s\n", state.meta.name, state.meta.version);
 
 cleanup:
 	/* A failure puts back what the install changed. */
@@ -262,6 +335,123 @@ install_check_platform(
 	return 0;
 }
 
+/*
+ * Refuses a file that is not the package the caller asked for.
+ *
+ * The caller that took the file from a repository names the package and
+ * version its INDEX line gave; the file's +META has to say the same.
+ */
+static int
+install_check_expected(
+	const struct install_state *state)
+{
+	int difference;
+
+	/* The name. */
+	if (state->request->expect_name != NULL) {
+		difference = strcmp(state->meta.name, state->request->expect_name);
+		if (difference != 0) {
+			pkg_error("the file for %s is the package %s", state->request->expect_name, state->meta.name);
+			return EINVAL;
+		}
+	}
+
+	/* The version. */
+	if (state->request->expect_version != NULL) {
+		difference = strcmp(state->meta.version, state->request->expect_version);
+		if (difference != 0) {
+			pkg_error("%s: the INDEX says version %s, the file is version %s", state->meta.name, state->request->expect_version, state->meta.version);
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: the file is the package that was asked for. */
+	return 0;
+}
+
+/* Reads the record of the installed version that a replacement takes the place of. */
+static int
+install_load_old(
+	struct install_state *state)
+{
+	char path[PKG_PATH_MAX];
+	struct stat status;
+	int error;
+
+	/* Reads the old +META and +MANIFEST. */
+	error = db_load_meta(state->conf, state->meta.name, &state->old_meta);
+	if (error != 0)
+		return error;
+	error = db_load_manifest(state->conf, state->meta.name, &state->old_manifest);
+	if (error != 0)
+		return error;
+	state->old_loaded = 1;
+
+	/* Reads the directories the old install made, when the record says. */
+	error = db_record_path(state->conf, state->meta.name, "+DIRS", path, sizeof(path));
+	if (error != 0)
+		return error;
+	error = lstat(path, &status);
+	if (error == 0) {
+		error = db_load_dirs(state->conf, state->meta.name, &state->old_dirs);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the old record is read. */
+	return 0;
+}
+
+/*
+ * Tells whether an old version's file or link has changed since it was installed.
+ *
+ * A file has changed when it is no longer a regular file or its SHA-256 is
+ * not the recorded one; a link when it is no longer a link or points
+ * elsewhere.  Returns 1 when it has changed and 0 when it is as it was
+ * left (a file that cannot be read counts as changed).
+ */
+static int
+install_old_entry_changed(
+	const struct pkg_entry *old,
+	const char *full,
+	const struct stat *status)
+{
+	char target[PKG_PATH_MAX];
+	uint8_t digest[32];
+	ssize_t length;
+	int difference;
+	int error;
+
+	/* A link is as it was when it still points where the package put it. */
+	if (old->kind == PKG_ENTRY_LINK) {
+		if (!S_ISLNK(status->st_mode))
+			return 1;
+		length = readlink(full, target, sizeof(target) - 1U);
+		if (length < 0)
+			return 1;
+		target[length] = '\0';
+		difference = strcmp(target, old->target);
+		if (difference != 0)
+			return 1;
+
+		/* The link is as it was left. */
+		return 0;
+	}
+
+	/* A file is as it was when it is regular and still has the recorded contents. */
+	if (!S_ISREG(status->st_mode))
+		return 1;
+	error = pkg_sha256_file(full, digest);
+	if (error != 0)
+		return 1;
+	difference = memcmp(digest, old->digest, sizeof(digest));
+	if (difference != 0)
+		return 1;
+
+	/* The file is as it was left. */
+	return 0;
+}
+
 /* Refuses a package when a package it needs is not installed. */
 static int
 install_check_depends(
@@ -319,7 +509,8 @@ install_check_depends(
  *
  * A path that is there already refuses the install unless -f; a directory
  * where a file goes, and a path that another package's record lists, refuse
- * it always.
+ * it always.  The paths of the old version of the package being replaced
+ * are in the way only when they were changed since they were installed.
  */
 static int
 install_check_conflicts(
@@ -327,9 +518,11 @@ install_check_conflicts(
 {
 	char full[PKG_PATH_MAX];
 	const struct pkg_entry *entry;
+	const struct pkg_entry *owned;
 	struct stat status;
 	unsigned conflicts;
 	size_t i;
+	int changed;
 	int error;
 
 	/* Looks at each path the package would make. */
@@ -348,10 +541,21 @@ install_check_conflicts(
 			return error;
 		}
 
+		/* A path the old version of this package made is its own to replace, if it is as it was left. */
+		owned = NULL;
+		if (state->request->replace)
+			owned = manifest_find(&state->old_manifest, entry->path);
+
 		/* A directory cannot be replaced by a file. */
 		if (S_ISDIR(status.st_mode)) {
 			pkg_error("%s is a directory", entry->path);
 			conflicts++;
+		} else if (owned != NULL) {
+			changed = install_old_entry_changed(owned, full, &status);
+			if (changed && !state->conf->force) {
+				pkg_error("%s was changed since it was installed (-f replaces it)", entry->path);
+				conflicts++;
+			}
 		} else if (!state->conf->force) {
 			pkg_error("%s exists already (-f replaces it)", entry->path);
 			conflicts++;
@@ -384,6 +588,7 @@ install_check_owners(
 	const struct pkg_entry *found;
 	size_t i;
 	size_t j;
+	int difference;
 	int error;
 
 	/* Lists the installed packages. */
@@ -396,6 +601,11 @@ install_check_owners(
 
 	/* Looks at each one's manifest for the paths of this package. */
 	for (i = 0; i < installed.count; i++) {
+		/* The package's own old version is not another package. */
+		difference = strcmp(installed.item[i], state->meta.name);
+		if (difference == 0)
+			continue;
+
 		error = db_load_manifest(state->conf, installed.item[i], &other);
 		if (error != 0) {
 			pkg_warning("%s: its files could not be checked for conflicts", installed.item[i]);
@@ -816,9 +1026,11 @@ install_undo(
  * Writes the package's record.
  *
  * +META and +MANIFEST are the package's own text.  +DIRS lists the
- * directories made, +SOURCE says where the package came from (the port
- * when the package names one, else the file) and +DEPENDS lists the needs
- * one to a line.
+ * directories made (and, for a replacement, the ones the old install
+ * made), +SOURCE says where the package came from (what the request
+ * names, else the port when the package names one, else the file) and
+ * +DEPENDS lists the needs one to a line.  A replacement replaces the old
+ * record; a new install writes a new one.
  */
 static int
 install_write_record(
@@ -826,6 +1038,7 @@ install_write_record(
 	const char *file)
 {
 	struct pkg_record record;
+	struct pkg_names merged;
 	char source[PKG_PATH_MAX + 16U];
 	char depends[PKG_DEPENDS_MAX + 2U];
 	char name[PKG_NAME_MAX];
@@ -838,26 +1051,38 @@ install_write_record(
 	int more;
 	int error;
 
+	/* Gathers the directories to record. */
+	memset(&merged, 0, sizeof(merged));
+	error = install_collect_dirs(state, &merged);
+	if (error != 0) {
+		pkg_names_free(&merged);
+		return error;
+	}
+
 	/* Joins the directories, one to a line. */
 	dirs_length = 0;
-	for (i = 0; i < state->dirs.count; i++)
-		dirs_length += strlen(state->dirs.item[i]) + 1U;
+	for (i = 0; i < merged.count; i++)
+		dirs_length += strlen(merged.item[i]) + 1U;
 	dirs = malloc(dirs_length + 1U);
 	if (dirs == NULL) {
 		pkg_error("out of memory");
+		pkg_names_free(&merged);
 		return ENOMEM;
 	}
 	dirs_length = 0;
-	for (i = 0; i < state->dirs.count; i++) {
-		memcpy(dirs + dirs_length, state->dirs.item[i], strlen(state->dirs.item[i]));
-		dirs_length += strlen(state->dirs.item[i]);
+	for (i = 0; i < merged.count; i++) {
+		memcpy(dirs + dirs_length, merged.item[i], strlen(merged.item[i]));
+		dirs_length += strlen(merged.item[i]);
 		dirs[dirs_length] = '\n';
 		dirs_length++;
 	}
 	dirs[dirs_length] = '\0';
+	pkg_names_free(&merged);
 
 	/* Says where the package came from. */
-	if (state->meta.origin[0] != '\0')
+	if (state->request->source != NULL)
+		source_length = snprintf(source, sizeof(source), "%s\n", state->request->source);
+	else if (state->meta.origin[0] != '\0')
 		source_length = snprintf(source, sizeof(source), "ports:%s\n", state->meta.origin);
 	else
 		source_length = snprintf(source, sizeof(source), "file:%s\n", file);
@@ -894,14 +1119,195 @@ install_write_record(
 	record.depends = depends;
 	record.depends_length = depends_length;
 
-	/* Writes the record. */
-	error = db_write(state->conf, state->meta.name, &record);
+	/* Writes the record, in place of the old one when this is a replacement. */
+	if (state->request->replace)
+		error = db_replace(state->conf, state->meta.name, &record);
+	else
+		error = db_write(state->conf, state->meta.name, &record);
 	free(dirs);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the package is installed. */
 	return 0;
+}
+
+/*
+ * Lists the directories the package's record names: the ones this install
+ * made and, for a replacement, the ones the old install made, once each, in
+ * order (a directory comes before the ones inside it).
+ */
+static int
+install_collect_dirs(
+	const struct install_state *state,
+	struct pkg_names *dirs)
+{
+	size_t i;
+	int present;
+	int error;
+
+	/* The directories this install made. */
+	for (i = 0; i < state->dirs.count; i++) {
+		error = pkg_names_add(dirs, state->dirs.item[i]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The ones the old install made, unless this install made them again. */
+	for (i = 0; i < state->old_dirs.count; i++) {
+		present = pkg_names_has(dirs, state->old_dirs.item[i]);
+		if (present)
+			continue;
+		error = pkg_names_add(dirs, state->old_dirs.item[i]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Puts them in order. */
+	pkg_names_sort(dirs);
+
+	/* Succeeded: the directories are collected. */
+	return 0;
+}
+
+/*
+ * Removes what the old version had and the new one does not.
+ *
+ * Runs after the new record is written, so nothing here can fail the
+ * replacement: each old file or link the new manifest does not list is
+ * removed by the uninstall's rule (a changed one stays, with a warning),
+ * then the directories the old install made that have become empty, and
+ * +DIRS is rewritten without the ones removed.  A problem is reported as a
+ * warning.
+ */
+static void
+install_remove_stale(
+	struct install_state *state)
+{
+	char full[PKG_PATH_MAX];
+	struct pkg_names merged;
+	struct pkg_names kept;
+	const struct pkg_entry *entry;
+	const struct pkg_entry *found;
+	size_t i;
+	unsigned left;
+	unsigned removed;
+	int error;
+	int old_made;
+
+	/* Removes each old path the new version does not have. */
+	left = 0;
+	for (i = 0; i < state->old_manifest.count; i++) {
+		entry = &state->old_manifest.entry[i];
+		found = manifest_find(&state->manifest, entry->path);
+		if (found != NULL)
+			continue;
+		left += remove_entry(state->conf, state->meta.name, entry);
+	}
+	if (left > 0U)
+		pkg_warning("%s: %u changed files of the old version were left in place", state->meta.name, left);
+
+	/* Gathers the directories the record names, to take the empty old ones from. */
+	memset(&merged, 0, sizeof(merged));
+	memset(&kept, 0, sizeof(kept));
+	error = install_collect_dirs(state, &merged);
+	if (error != 0) {
+		pkg_names_free(&merged);
+		return;
+	}
+
+	/* Removes each old directory that is empty now, the innermost first; the others stay recorded. */
+	removed = 0;
+	for (i = merged.count; i > 0U; i--) {
+		old_made = pkg_names_has(&state->old_dirs, merged.item[i - 1U]);
+		if (old_made) {
+			error = pkg_join(full, sizeof(full), state->conf->root, merged.item[i - 1U]);
+			if (error == 0) {
+				error = rmdir(full);
+				if (error == 0) {
+					removed++;
+					continue;
+				}
+			}
+		}
+		error = pkg_names_add(&kept, merged.item[i - 1U]);
+		if (error != 0) {
+			pkg_names_free(&merged);
+			pkg_names_free(&kept);
+			return;
+		}
+	}
+	pkg_names_free(&merged);
+
+	/* Rewrites +DIRS without the removed directories, when any were. */
+	if (removed > 0U)
+		install_rewrite_dirs(state, &kept);
+	pkg_names_free(&kept);
+}
+
+/*
+ * Rewrites the record's +DIRS to list exactly the given directories.
+ *
+ * The new list is written beside the old file and renamed over it.  A
+ * failure is a warning: the old list, which names directories that are
+ * gone, harms nothing.
+ */
+static void
+install_rewrite_dirs(
+	const struct install_state *state,
+	struct pkg_names *kept)
+{
+	char path[PKG_PATH_MAX];
+	char temporary[PKG_PATH_MAX];
+	char *text;
+	size_t length;
+	size_t i;
+	int error;
+
+	/* Puts the directories in order and measures the text. */
+	pkg_names_sort(kept);
+	length = 0;
+	for (i = 0; i < kept->count; i++)
+		length += strlen(kept->item[i]) + 1U;
+	text = malloc(length + 1U);
+	if (text == NULL) {
+		pkg_warning("%s: out of memory; +DIRS was not rewritten", state->meta.name);
+		return;
+	}
+
+	/* Joins the directories, one to a line. */
+	length = 0;
+	for (i = 0; i < kept->count; i++) {
+		memcpy(text + length, kept->item[i], strlen(kept->item[i]));
+		length += strlen(kept->item[i]);
+		text[length] = '\n';
+		length++;
+	}
+	text[length] = '\0';
+
+	/* Names the file and the one it is written as. */
+	error = db_record_path(state->conf, state->meta.name, "+DIRS", path, sizeof(path));
+	if (error != 0) {
+		free(text);
+		return;
+	}
+	error = db_record_path(state->conf, state->meta.name, "+DIRS.new", temporary, sizeof(temporary));
+	if (error != 0) {
+		free(text);
+		return;
+	}
+
+	/* Writes the new list, then renames it over the old. */
+	(void)unlink(temporary);
+	error = pkg_write_file(temporary, text, length, 0644);
+	free(text);
+	if (error != 0)
+		return;
+	error = rename(temporary, path);
+	if (error != 0) {
+		pkg_warning("%s: %s", path, strerror(errno));
+		(void)unlink(temporary);
+	}
 }
 
 /* Frees what the install holds and removes its work directory. */
@@ -920,4 +1326,7 @@ install_release(
 	free(state->manifest_text);
 	manifest_free(&state->manifest);
 	pkg_names_free(&state->dirs);
+	pkg_names_free(&state->old_dirs);
+	if (state->old_loaded)
+		manifest_free(&state->old_manifest);
 }

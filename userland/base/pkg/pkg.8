@@ -4,9 +4,17 @@ pkg \- install, remove and query packages
 .SH SYNOPSIS
 \fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
 .br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBinstall\fR [\fB\-f\fR] \fIname\fR ...
+.br
 \fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBuninstall\fR [\fB\-f\fR] \fIname\fR
 .br
 \fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBlist\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBsearch\fR \fIterm\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBupdate\fR [\fB\-f\fR] \fIname\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBupgrade\fR [\fB\-f\fR]
 .br
 \fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBinfo\fR [\fB\-l\fR] \fIname\fR
 .br
@@ -16,9 +24,15 @@ pkg \- install, remove and query packages
 .SH DESCRIPTION
 \fBpkg\fR manages the software that is added to the base system. A package is a gzip-compressed ustar archive whose first members are \fB+META\fR, the description of the package, and \fB+MANIFEST\fR, the list of its files with their SHA-256; the other members are the files, under the package's prefix (\fB/usr/local\fR for most). The ports framework makes the packages.
 .PP
-Every installed package has a record in \fB/var/pkg/db/\fR\fIname\fR\fB/\fR. The commands that write the system (\fBinstall\fR and \fBuninstall\fR) are for the superuser, unless \fB\-r\fR is given; the others can be run by any user.
+Every installed package has a record in \fB/var/pkg/db/\fR\fIname\fR\fB/\fR. The commands that write the system (\fBinstall\fR, \fBuninstall\fR, \fBupdate\fR and \fBupgrade\fR) are for the superuser, unless \fB\-r\fR is given; the others can be run by any user.
 .PP
-The commands that need a repository (\fBsearch\fR, \fBupdate\fR, \fBupgrade\fR, and \fBinstall\fR of a name) are not written yet and fail with a message saying so.
+A package can also be taken from a repository: a web directory (or, for testing, a directory on a disk) with a subdirectory for each machine, \fBREPO\fR/\fBARCH\fR/, where \fBARCH\fR is \fBuname \-m\fR. That holds the \fBINDEX\fR, one line for each package the repository has, and the package files. A line of the \fBINDEX\fR is nine fields separated by vertical bars:
+.RS
+.PP
+\fIname\fR|\fIversion\fR|\fIorigin\fR|\fIcomment\fR|\fIdepends\fR|\fIfile\fR|\fIsize\fR|\fIsha256\fR|\fIabi\fR
+.RE
+.PP
+\fIdepends\fR is the names of the packages needed, separated by spaces; \fIfile\fR is the package's file name in the directory; \fIsize\fR and \fIsha256\fR are what the file must be; \fIabi\fR is the ABI the package is made for. There is one line for each name. An \fBINDEX\fR that has a line of another shape, a field that cannot be what it is, or a name twice is refused whole. The \fBINDEX\fR is taken over TLS when the repository is an \fBhttps\fR one; a package file is used only if its size and SHA-256 are the \fBINDEX\fR's, so a package cannot be changed without the \fBINDEX\fR being changed. The downloads are made by \fBfetch\fR(1).
 .SH OPTIONS
 .TP
 \fB\-r\fR \fIroot\fR
@@ -26,17 +40,29 @@ Do everything under the directory \fIroot\fR instead of the running system: the 
 .SH COMMANDS
 .TP
 \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
-Install a package from a file. Before anything of the system is touched, \fBpkg\fR checks that the package is for this machine (the \fBarch\fR of its \fB+META\fR is \fBuname \-m\fR) and this ABI (\fBzedbsd:\fR and the major number of \fBuname \-r\fR), that it is not installed already (use \fBupdate\fR to change its version), that the packages named in its \fBdepends\fR are installed, and that none of its files exists in the system or belongs to another package. It then unpacks the package into \fB/var/pkg/tmp\fR, compares each file's SHA-256 with the manifest, and moves the files into place with \fBrename\fR(2), which is why \fB/var/pkg\fR must be on the same file system as the files; the directories that are missing are made and recorded. A failure at any step puts back what was done. The record is written last.
+Install a package from a file. An operand with a slash or ending in \fB.tar.gz\fR or \fB.tgz\fR is a file (write \fB./name\fR for a file with another name); any other is the name of a package of the repository, see below. Before anything of the system is touched, \fBpkg\fR checks that the package is for this machine (the \fBarch\fR of its \fB+META\fR is \fBuname \-m\fR) and this ABI (\fBzedbsd:\fR and the major number of \fBuname \-r\fR), that it is not installed already (use \fBupdate\fR to change its version), that the packages named in its \fBdepends\fR are installed, and that none of its files exists in the system or belongs to another package. It then unpacks the package into \fB/var/pkg/tmp\fR, compares each file's SHA-256 with the manifest, and moves the files into place with \fBrename\fR(2), which is why \fB/var/pkg\fR must be on the same file system as the files; the directories that are missing are made and recorded. A failure at any step puts back what was done. The record is written last.
 .IP
 A path in the manifest that is not absolute, has a \fB.\fR or \fB..\fR component, or is outside the prefix, an archive member outside the prefix, and a file with a set-user-ID or set-group-ID bit, are refused.
 .IP
 With \fB\-f\fR a package for another machine or ABI is installed, and a file that is in the way is replaced (the old one is put back if the install fails). A directory where a file goes, and a file that another package's record lists, are refused even with \fB\-f\fR.
+.TP
+\fBinstall\fR [\fB\-f\fR] \fIname\fR ...
+Install packages from the repository, with the packages they need. \fBpkg\fR reads the \fBINDEX\fR, works out which of the named packages and of the packages they need (named in the \fIdepends\fR field, followed to any depth) are not installed, and installs them, each package after the ones it needs. A package that is installed already is said to be and passed over, even if the repository has a newer version (\fBupdate\fR does that). A package that is not in the repository, a cycle among the needs, and a package made for another ABI than this system's (\fB\-f\fR installs it anyway) refuse the whole command before anything is done. Every package file is then downloaded to \fB/var/pkg/cache/\fR\fIarch\fR and checked against the \fBINDEX\fR before the first is installed, so a file that does not match refuses the whole command and installs nothing; a copy in the cache that matches is used again. The packages are installed one after another as by \fBinstall\fR of a file, with \fB+SOURCE\fR set to \fBrepo:\fR and the repository's URL; if one fails, those before it stay installed and the rest are not tried.
 .TP
 \fBuninstall\fR [\fB\-f\fR] \fIname\fR
 Remove an installed package. It is refused while another installed package needs it (its record's \fB+DEPENDS\fR lists \fIname\fR); \fB\-f\fR removes it anyway. A file is removed only if its SHA-256 is still the recorded one; a file that has changed is left, with a warning. A symbolic link is removed if it still points where the package put it. The directories the install made are removed when they are empty, and the record last.
 .TP
 \fBlist\fR
 Print each installed package's name, version and comment.
+.TP
+\fBsearch\fR \fIterm\fR
+Print the packages of the repository whose name or comment contains \fIterm\fR (capital and small letters alike), as \fIname\fR\-\fIversion\fR, a star if the package is installed, and the comment. The exit status is 1 if none matches. Any user may search; one who may not write the system has the \fBINDEX\fR downloaded to a private directory under \fB/tmp\fR, which is removed again.
+.TP
+\fBupdate\fR [\fB\-f\fR] \fIname\fR
+Replace the installed package \fIname\fR with the repository's version, if that is newer (the versions are compared number by number, so 1.10 is newer than 1.9, and a revision \fB_\fR\fIn\fR is compared last). If it is not newer, \fBpkg\fR says that the package is up to date and exits 0. Packages the new version needs that are not installed are installed first. The new files are put in place while the old record is kept; a file or link of the old version is replaced only if it is as it was installed, and one that was changed since refuses the update (\fB\-f\fR replaces it). The new record then replaces the old one, and afterwards the files the old version had and the new one does not are removed, by the rule of \fBuninstall\fR (a changed one is left, with a warning), and so are the directories the old install made that are empty now. A failure before the new record is written puts the old version back as it was.
+.TP
+\fBupgrade\fR [\fB\-f\fR]
+Do \fBupdate\fR for every installed package that the repository has a newer version of, the packages that others need first (and installing the packages a new version needs that are not installed). A package the repository does not have, as one installed from a file, is left alone; so is one made for another ABI, with a warning (\fB\-f\fR takes it). With nothing to do, \fBpkg\fR says that every package is up to date.
 .TP
 \fBinfo\fR [\fB\-l\fR] \fIname\fR
 Print the package's description, where it came from, the number of its files and their total size. With \fB\-l\fR also its files.
@@ -66,8 +92,11 @@ The names of the packages it needs, one a line.
 \fB/var/pkg/tmp\fR
 The work directory of an install.
 .TP
+\fB/var/pkg/cache/\fR\fIarch\fR
+The repository's \fBINDEX\fR and the package files taken from it. A download is written to a name ending in \fB.tmp\fR or \fB.part\fR and renamed only when it is whole and has passed its checks. \fBpkg\fR keeps the files; they may be removed at any time.
+.TP
 \fB/etc/pkg.conf\fR
-Settings, one \fBKEY=value\fR a line, \fB#\fR for comments: \fBREPO\fR (the repository's URL), \fBARCH\fR and \fBABI\fR (override the running system's). The environment variable \fBPKG_REPO\fR overrides \fBREPO\fR.
+Settings, one \fBKEY=value\fR a line, \fB#\fR for comments: \fBREPO\fR (the repository's URL: \fBhttps://\fR, \fBhttp://\fR or \fBfile:///\fR for a directory on a disk, read in place; the default is the project's public package store), \fBARCH\fR and \fBABI\fR (override the running system's), and \fBFETCH\fR (the program that downloads, run as \fIprogram\fR \fB\-q \-o\fR \fIfile\fR \fIurl\fR with only a search path in its environment; by default \fB/bin/fetch\fR, or \fB/usr/bin/fetch\fR where that is where it is). The environment variable \fBPKG_REPO\fR overrides \fBREPO\fR.
 .SH EXIT STATUS
 0 on success, 1 if the command failed or \fBverify\fR found a difference, 2 for a wrong command line.
 .SH SEE ALSO

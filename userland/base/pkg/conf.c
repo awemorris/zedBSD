@@ -17,8 +17,10 @@
  *   REPO=URL
  *   ARCH=machine
  *   ABI=zedbsd:MAJOR
+ *   FETCH=/path/of/the/download/program
  *
- * PKG_REPO in the environment overrides the file's REPO.
+ * The repository defaults to the project's public package bucket.  PKG_REPO
+ * in the environment overrides the file's REPO.
  */
 
 #include "pkg.h"
@@ -35,6 +37,9 @@
 
 /* The most the file may hold. */
 #define CONF_FILE_MAX		(64U * 1024U)
+
+/* Where the packages are fetched from when nothing says otherwise. */
+#define CONF_DEFAULT_REPO	"https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/packages"
 
 static int conf_set_defaults(struct pkg_conf *conf);
 static int conf_read_file(struct pkg_conf *conf);
@@ -128,7 +133,7 @@ conf_require_writer(
 	return 0;
 }
 
-/* Takes the running system's machine and ABI from uname. */
+/* Takes the running system's machine and ABI from uname, and the default repository. */
 static int
 conf_set_defaults(
 	struct pkg_conf *conf)
@@ -148,6 +153,11 @@ conf_set_defaults(
 
 	/* The machine is the architecture a package names. */
 	error = conf_store(conf->arch, sizeof(conf->arch), name.machine, "machine");
+	if (error != 0)
+		return error;
+
+	/* The repository is the project's, until the settings file or PKG_REPO says another. */
+	error = conf_store(conf->repo, sizeof(conf->repo), CONF_DEFAULT_REPO, "REPO");
 	if (error != 0)
 		return error;
 
@@ -268,8 +278,13 @@ conf_apply_line(
 			error = conf_store(conf->arch, sizeof(conf->arch), value, "ARCH");
 		} else {
 			difference = strcmp(line, "ABI");
-			if (difference == 0)
+			if (difference == 0) {
 				error = conf_store(conf->abi, sizeof(conf->abi), value, "ABI");
+			} else {
+				difference = strcmp(line, "FETCH");
+				if (difference == 0)
+					error = conf_store(conf->fetch, sizeof(conf->fetch), value, "FETCH");
+			}
 		}
 	}
 	if (error != 0)
