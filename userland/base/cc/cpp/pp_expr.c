@@ -655,7 +655,9 @@ integer_constant(
  *
  * A narrow constant of one character has the value of that byte as the
  * target's char (signed or unsigned) widened to int; one of several
- * characters is the bytes taken big endian into 32 bits.  A wide constant
+ * characters is the bytes taken big endian into 32 bits, always warned
+ * about, and warned about again when it has more characters than an int
+ * has bytes (the extra characters shift the first ones out).  A wide constant
  * has the value of its first element as the target's wchar_t, an element
  * being an escape's value or a UTF-8 sequence's code point.
  */
@@ -746,12 +748,6 @@ char_constant(
 		return 0;
 	}
 
-	/* A narrow constant has at most four characters, which fit an int. */
-	if (elements > 4) {
-		zc_error(state->pp->diag, &token->loc, "character constant too long for its type");
-		return -1;
-	}
-
 	value->is_unsigned = 0;
 	if (elements == 1) {
 		/* One character: the byte as a char, widened to int. */
@@ -761,8 +757,11 @@ char_constant(
 		return 0;
 	}
 
-	/* Several characters: the value is implementation-defined, here the bytes big endian as an int. */
+	/* Several characters: the value is implementation-defined, here the bytes big endian packed into an int. */
 	zc_warning(state->pp->diag, &token->loc, "multi-character character constant");
+	if (elements > 4)
+		zc_warning(state->pp->diag, &token->loc, "character constant too long for its type");
+
 	value->bits = accumulated;
 	if ((accumulated & 0x80000000UL) != 0)
 		value->bits = (uint64_t)accumulated | 0xffffffff00000000UL;

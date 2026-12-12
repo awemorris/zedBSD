@@ -556,8 +556,10 @@ fe_convert_char_constant(
 	for (index = 0; index < elements.count; index++)
 		accumulated = ((accumulated << 8) + element_array[index]) & 0xffffffffU;
 
-	if (lexer->options->warn_all != 0)
-		zc_warning(lexer->diag, &pp_token->loc, "multi-character character constant");
+	/* A constant of several characters is always warned about; one longer than an int is warned about again. */
+	zc_warning(lexer->diag, &pp_token->loc, "multi-character character constant");
+	if (elements.count > 4)
+		zc_warning(lexer->diag, &pp_token->loc, "character constant too long for its type");
 
 	token->int_value = zc_int_wrap(accumulated, 32, 1);
 	zc_vec_free(&elements);
