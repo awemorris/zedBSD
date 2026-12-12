@@ -29,6 +29,7 @@ LIBC_SOURCES := \
 	src/libc/stdio-extra.c \
 	src/libc/scan.c \
 	src/libc/setjmp.c \
+	src/libc/setjmp-compat.c \
 	src/libc/err.c \
 	src/libc/libgen.c \
 	src/libc/search.c \
