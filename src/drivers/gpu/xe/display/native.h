@@ -23,9 +23,11 @@
 
 #include <stdint.h>
 
+struct gpu_display_cursor_image;
 struct gpu_display_present;
 struct xe_bootfb_layout;
 struct xe_device;
+struct xe_frame_layout;
 struct xe_user_object;
 
 /* What a firmware's plane must be for the driver to take it over (drv_xe_native_check()). */
@@ -96,16 +98,18 @@ drv_xe_native_lease_start(
 	struct xe_device *device);
 
 /*
- * Shows a frame by flipping the plane (the caller holds the display's
- * lease lock).  Returns 0 once the flip is armed (and, for a frame
- * scanned out where it lies, latched), or EIO when the flips failed and
- * the caller copies instead.
+ * Shows a frame, laid out in its object as layout says (linear rows or
+ * Tile4), by flipping the plane (the caller holds the display's lease
+ * lock).  Returns 0 once the flip is armed (and, for a frame scanned out
+ * where it lies, latched), or EIO when the flips failed and the caller
+ * copies instead.
  */
 int
 drv_xe_native_present(
 	struct xe_device *device,
 	struct xe_user_object *frame,
-	const struct gpu_display_present *request);
+	const struct gpu_display_present *request,
+	const struct xe_frame_layout *layout);
 
 /*
  * Waits until the newest flip has latched, for at most timeout_ns.
@@ -138,6 +142,34 @@ drv_xe_native_refresh(
 	uint64_t cursor,
 	uint64_t timeout_ns,
 	uint64_t *sequence);
+
+/* Reports nonzero while the native display offers its cursor plane. */
+int
+drv_xe_native_cursor_ready(
+	const struct xe_device *device);
+
+/*
+ * Sets the cursor's image from an object of the lease holder's session
+ * (the core bounded the request's rows by it).  Returns 0, EOPNOTSUPP
+ * without the cursor plane, or EBUSY for a moment (cursor.h).
+ */
+int
+drv_xe_native_cursor_set(
+	struct xe_device *device,
+	const struct xe_user_object *object,
+	const struct gpu_display_cursor_image *request);
+
+/* Shows the cursor at (x, y).  Returns 0, EOPNOTSUPP without the cursor plane, or EINVAL without an image. */
+int
+drv_xe_native_cursor_move(
+	struct xe_device *device,
+	int32_t x,
+	int32_t y);
+
+/* Hides the cursor.  Returns 0, or EOPNOTSUPP without the cursor plane. */
+int
+drv_xe_native_cursor_hide(
+	struct xe_device *device);
 
 /* Gives the display back to the firmware's framebuffer and frees everything; nothing may use it any more. */
 void
@@ -180,6 +212,39 @@ drv_xe_native_direct_fits(
 	uint32_t stride,
 	uint32_t width,
 	uint32_t height);
+
+/*
+ * Reports nonzero when a Tile4 frame can be scanned out where it lies
+ * through a display page table: at least the plane's extent, its rows of
+ * tiles whole tiles across that the plane takes, starting on a tile,
+ * every row of tiles inside its object.
+ */
+int
+drv_xe_native_tile4_fits(
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint64_t object_bytes,
+	uint64_t offset,
+	uint32_t stride,
+	uint32_t width,
+	uint32_t height);
+
+/* Reports the bytes of the display page table that maps the pages of an image of the given bytes, whole pages. */
+uint64_t
+drv_xe_native_dpt_bytes(
+	uint64_t image_bytes);
+
+/*
+ * Fills a display page table: one GGTT-format entry per page of the
+ * image's bytes, from the bus address of its first page, with a page
+ * attribute index.  Returns 0, or the encoding's EINVAL.
+ */
+int
+drv_xe_native_dpt_fill(
+	uint64_t *table,
+	uint64_t bus_address,
+	uint64_t image_bytes,
+	unsigned pat_index);
 
 /* Works out the refresh in millihertz from frames counted over a time in microseconds (0 when nothing was counted). */
 uint32_t

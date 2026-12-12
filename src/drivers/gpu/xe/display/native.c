@@ -24,18 +24,25 @@
  * plane's live surface is that flip's surface), and shows the frame one of
  * two ways:
  *
- *   direct  a shared frame the plane can read where it lies (linear, at
- *           least the plane's extent, rows of whole 64-byte units the
- *           plane takes, starting on a page) is bound into the GGTT, with
- *           a hold on its pages, and the plane is pointed at it; the
+ *   direct  a shared frame the plane can read where it lies is bound,
+ *           with a hold on its pages, and the plane is pointed at it: a
+ *           linear one (at least the plane's extent, rows of whole 64-byte
+ *           units the plane takes, starting on a page) straight into the
+ *           GGTT; a Tile4 one (at least the plane's extent, rows of whole
+ *           tiles the plane takes, starting on a tile) through a display
+ *           page table, since the display reads every tiled surface
+ *           through one: a table of GGTT-format entries, one per page of
+ *           the frame, itself bound into the GGTT on a boundary of 512
+ *           pages, the surface address naming the table.  The
  *           presentation waits for that flip to latch, so the frame shown
  *           before is no longer read when the session draws into it
  *           again.  Up to XE_NATIVE_SLOTS frames stay bound; the one used
  *           longest ago that the plane does not show gives its place up.
- *   copied  any other frame: the CPU copies its rows into the buffer the
- *           plane does not show, writes the lines back (the display does
- *           not snoop the CPU's caches), and the plane is pointed at that
- *           buffer.  The presentation returns once the flip is armed.
+ *   copied  any other frame: the CPU copies its rows (gathered from the
+ *           tiles of a Tile4 frame) into the buffer the plane does not
+ *           show, writes the lines back (the display does not snoop the
+ *           CPU's caches), and the plane is pointed at that buffer.  The
+ *           presentation returns once the flip is armed.
  *
  * Either way the plane's byte order follows the frame's (no swap), and the
  * write of the plane's surface arms its double-buffered registers, which
@@ -52,16 +59,23 @@
  * native display for the rest of the boot: the plane goes back to the
  * firmware's framebuffer and the boot framebuffer display copies again.
  *
- * XXX: the panel's DBUF share and watermarks stay the firmware's, made
- * for a linear 32-bit surface of the plane's extent; every flip keeps
- * that kind of surface.
+ * The pipe's cursor plane (cursor.c) shows the lease holder's cursor;
+ * the end of a lease hides it.
+ *
+ * XXX: the panel's DBUF share and watermarks stay the firmware's (less the
+ * cursor's part at its end), made for a linear 32-bit surface of the
+ * plane's extent.  A Tile4 frame
+ * fetches in other bursts and may need more; an underrun shows as a torn
+ * or flickering picture.
  */
 
 #include "native.h"
 #include "bootfb.h"
+#include "cursor.h"
 #include "de-regs.h"
 #include "dmc.h"
 #include "power-well.h"
+#include "../image-layout.h"
 #include "../session.h"
 #include <kern/kcrt.h>
 
@@ -98,19 +112,39 @@
 #define XE_NATIVE_MAX_STRIDE		32768U
 #define XE_NATIVE_PAGE_BYTES		4096U
 
+/*
+ * The display page table: an entry of 8 bytes per 4 KiB page, and the GGTT
+ * alignment of the table, 512 times a tiled surface's (the surface
+ * address the plane is given is the frame's address in the table's space
+ * shifted down by 9, so a frame at the table's start is named by the
+ * table's own GGTT address).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/display/xe_fb_pin.c (__xe_pin_fb_vma_dpt(): one
+ * entry of 8 bytes per page, the uncached attribute) and
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (tgl_plane_min_alignment(): 512 times 4 KiB for a Tile4 surface read
+ * through the table; skl_surf_address(): the offset shifted by 9).
+ */
+#define XE_NATIVE_DPT_ENTRY_BYTES	8U
+#define XE_NATIVE_DPT_ALIGNMENT		(512ULL * XE_NATIVE_PAGE_BYTES)
+
 /* The bytes of one pixel. */
 #define XE_NATIVE_PIXEL_BYTES		4U
 
 /*
  * One frame scanned out where it lies: the pages' owner the slot holds,
- * the frame's place in it, the GGTT range it is bound at, and when it was
- * last flipped to.
+ * the frame's place in it and whether it is in Tile4, the GGTT address the
+ * plane is given (the frame's own range, or a Tile4 frame's display page
+ * table), the table, and when it was last flipped to.
  */
 struct xe_native_slot {
 	struct xe_user_object *owner;
 	uint64_t offset;
 	uint32_t stride;
+	int tile4;
 	uint64_t ggtt_address;
+	struct xe_object dpt;
 	uint64_t used;
 };
 
@@ -153,6 +187,10 @@ struct xe_native {
 	struct xe_native_slot slots[XE_NATIVE_SLOTS];
 	uint64_t use_clock;
 
+	/* The pipe's cursor plane, and whether it is offered. */
+	struct xe_cursor cursor;
+	int cursor_ready;
+
 	/* Nonzero once the flips failed for the boot. */
 	unsigned failed;
 
@@ -170,10 +208,11 @@ static void xe_native_read(struct xe_de *de, unsigned pipe, struct xe_native_fir
 static int xe_native_core_start(struct xe_native *native);
 static int xe_native_measure(struct xe_native *native);
 static int xe_native_buffers(struct xe_native *native);
-static void xe_native_arm(struct xe_native *native, uint32_t surface, uint32_t stride_bytes, uint32_t format);
+static void xe_native_arm(struct xe_native *native, uint32_t surface, uint32_t stride_bytes, uint32_t format, int tile4);
 static int xe_native_wait_latch(struct xe_native *native, uint64_t timeout_ms);
-static int xe_native_direct(struct xe_native *native, struct xe_user_object *frame, const struct gpu_display_present *request, uint32_t *surface);
-static void xe_native_copy(struct xe_native *native, const struct xe_user_object *frame, const struct gpu_display_present *request);
+static int xe_native_direct(struct xe_native *native, struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t *surface);
+static int xe_native_bind(struct xe_native *native, const struct xe_user_object *owner, const struct xe_frame_layout *layout, struct xe_native_slot *slot);
+static void xe_native_copy(struct xe_native *native, const struct xe_user_object *frame, const struct xe_frame_layout *layout);
 static void xe_native_slot_free(struct xe_native *native, struct xe_native_slot *slot);
 static void xe_native_slots_free(struct xe_native *native);
 static void xe_native_restore(struct xe_native *native);
@@ -280,6 +319,11 @@ drv_xe_native_init(
 		return EIO;
 	}
 
+	/* The cursor plane, when the display buffer has a part for it; without it the cursor is drawn into the frames. */
+	error = drv_xe_cursor_init(&native->cursor, device, &native->de, native->plane_offset, native->width, native->height, native->refresh_millihz, firmware.horizontal, firmware.vertical);
+	if (error == 0)
+		native->cursor_ready = 1;
+
 	/* The DC states the version allows may come in now. */
 	drv_xe_de_dc_off_put(&native->de);
 
@@ -353,7 +397,8 @@ int
 drv_xe_native_present(
 	struct xe_device *device,
 	struct xe_user_object *frame,
-	const struct gpu_display_present *request)
+	const struct gpu_display_present *request,
+	const struct xe_frame_layout *layout)
 {
 	struct xe_native *native;
 	uint32_t surface;
@@ -374,9 +419,9 @@ drv_xe_native_present(
 
 	/* A shared frame the plane reads where it lies is scanned out directly. */
 	if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) {
-		error = xe_native_direct(native, frame, request, &surface);
+		error = xe_native_direct(native, frame, layout, &surface);
 		if (error == 0) {
-			xe_native_arm(native, surface, request->stride, request->format);
+			xe_native_arm(native, surface, layout->stride, layout->format, layout->tile4);
 			native->direct_frames++;
 
 			/* The session takes the frame shown before back once this returns: waits for the latch. */
@@ -392,8 +437,8 @@ drv_xe_native_present(
 	}
 
 	/* Any other frame is copied into the buffer the plane does not show and flipped to. */
-	xe_native_copy(native, frame, request);
-	xe_native_arm(native, (uint32_t)native->buffers[native->back].ggtt_address, native->buffer_stride, request->format);
+	xe_native_copy(native, frame, layout);
+	xe_native_arm(native, (uint32_t)native->buffers[native->back].ggtt_address, native->buffer_stride, layout->format, 0);
 	native->back ^= 1U;
 	native->copied_frames++;
 
@@ -467,8 +512,10 @@ drv_xe_native_lease_end(
 		return;
 	}
 
-	/* No frame of the lease is read any more. */
+	/* No frame of the lease is read any more, and its cursor is hidden and forgotten. */
 	xe_native_slots_free(native);
+	if (native->cursor_ready)
+		drv_xe_cursor_hide(&native->cursor, 1);
 
 	kern_logf("xe: display: lease ended after %llu direct and %llu copied frames; the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)native->direct_frames,
@@ -517,6 +564,103 @@ drv_xe_native_refresh(
 }
 
 /*
+ * Reports nonzero while the native display offers its cursor plane: it
+ * flips, and the cursor got its part of the display buffer.
+ */
+int
+drv_xe_native_cursor_ready(
+	const struct xe_device *device)
+{
+	int ready;
+
+	/* The flips must go on. */
+	ready = drv_xe_native_ready(device);
+	if (!ready)
+		return 0;
+
+	/* Succeeded: whether the cursor was made. */
+	return device->native->cursor_ready;
+}
+
+/*
+ * Sets the cursor's image from an object of the lease holder's session:
+ * its lines the GPU wrote without snooping are dropped first.
+ */
+int
+drv_xe_native_cursor_set(
+	struct xe_device *device,
+	const struct xe_user_object *object,
+	const struct gpu_display_cursor_image *request)
+{
+	const uint8_t *rows;
+	int ready;
+	int error;
+
+	/* Without the cursor plane the caller draws the cursor itself. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* The image's rows in the direct map, read as the GPU left them. */
+	rows = (const uint8_t *)object->address + request->offset;
+	if (object->write_combine != 0U)
+		drv_xe_cpu_flush(rows, (size_t)request->stride * request->height);
+
+	/* Into the cursor's spare buffer. */
+	error = drv_xe_cursor_set(&device->native->cursor, rows, request->width, request->height, request->stride, request->format == GPU_PIXEL_RGBA8888);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the image is the cursor's. */
+	return 0;
+}
+
+/*
+ * Shows the cursor at (x, y).
+ */
+int
+drv_xe_native_cursor_move(
+	struct xe_device *device,
+	int32_t x,
+	int32_t y)
+{
+	int ready;
+	int error;
+
+	/* Without the cursor plane there is nothing to move. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* The place from the next vertical blank. */
+	error = drv_xe_cursor_move(&device->native->cursor, x, y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor moves. */
+	return 0;
+}
+
+/*
+ * Hides the cursor; its image is kept.
+ */
+int
+drv_xe_native_cursor_hide(
+	struct xe_device *device)
+{
+	int ready;
+
+	/* Without the cursor plane there is nothing to hide. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* Succeeded: off from the next vertical blank. */
+	drv_xe_cursor_hide(&device->native->cursor, 0);
+	return 0;
+}
+
+/*
  * Gives the display back to the firmware's framebuffer and frees
  * everything.  The DC states are held off again, since nothing tells
  * the DMC any more what the display needs.  Buffers or frames the plane
@@ -534,6 +678,12 @@ drv_xe_native_fini(
 	native = device->native;
 	if (native == NULL)
 		return;
+
+	/* The cursor off, its buffers given back once the plane leaves them. */
+	if (native->cursor_ready) {
+		drv_xe_cursor_fini(&native->cursor);
+		native->cursor_ready = 0;
+	}
 
 	/* The plane back on the firmware's framebuffer, unless a failure put it there already. */
 	error = 0;
@@ -682,6 +832,93 @@ drv_xe_native_direct_fits(
 
 	/* Succeeded: the plane can read the frame where it lies. */
 	return 1;
+}
+
+/*
+ * Reports nonzero when a Tile4 frame can be scanned out where it lies
+ * through a display page table.
+ */
+int
+drv_xe_native_tile4_fits(
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint64_t object_bytes,
+	uint64_t offset,
+	uint32_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	uint64_t span;
+
+	/* The frame must cover the plane, which shows its top-left part. */
+	if (width < plane_width || height < plane_height)
+		return 0;
+
+	/* Its rows of tiles must be whole tiles across that the plane takes, at least a plane's row long. */
+	if ((stride % XE_TILE4_ROW_BYTES) != 0U || stride > XE_NATIVE_MAX_STRIDE || stride < plane_width * XE_NATIVE_PIXEL_BYTES)
+		return 0;
+
+	/* It must start on a tile. */
+	if ((offset % XE_TILE4_BYTES) != 0U)
+		return 0;
+
+	/* Every row of tiles of the frame must lie in the object. */
+	span = (uint64_t)stride * xe_image_align(height, XE_TILE4_ROWS);
+	if (offset > object_bytes || span > object_bytes - offset)
+		return 0;
+
+	/* Succeeded: the plane can read the frame where it lies. */
+	return 1;
+}
+
+/*
+ * Reports the bytes of the display page table that maps an image: an
+ * entry per page the image's bytes span, rounded up to whole pages.
+ */
+uint64_t
+drv_xe_native_dpt_bytes(
+	uint64_t image_bytes)
+{
+	uint64_t pages;
+
+	/* The pages the image spans. */
+	pages = xe_image_align(image_bytes, XE_NATIVE_PAGE_BYTES) / XE_NATIVE_PAGE_BYTES;
+
+	/* Succeeded: their entries in whole pages. */
+	return xe_image_align(pages * XE_NATIVE_DPT_ENTRY_BYTES, XE_NATIVE_PAGE_BYTES);
+}
+
+/*
+ * Fills a display page table with the entries of an image's pages, in
+ * the GGTT's entry format.
+ */
+int
+drv_xe_native_dpt_fill(
+	uint64_t *table,
+	uint64_t bus_address,
+	uint64_t image_bytes,
+	unsigned pat_index)
+{
+	uint64_t pages;
+	uint64_t page;
+	uint64_t entry;
+	int error;
+
+	/* The pages the image spans. */
+	pages = xe_image_align(image_bytes, XE_NATIVE_PAGE_BYTES) / XE_NATIVE_PAGE_BYTES;
+
+	/* One entry per page, in order. */
+	for (page = 0U; page < pages; page++) {
+		/* Encodes the page's entry. */
+		error = drv_xe_ggtt_entry(bus_address + page * XE_NATIVE_PAGE_BYTES, pat_index, 0U, &entry);
+		if (error != 0)
+			return error;
+
+		table[page] = entry;
+	}
+
+	/* Succeeded: the table maps every page of the image. */
+	return 0;
 }
 
 /*
@@ -907,9 +1144,10 @@ xe_native_buffers(
 }
 
 /*
- * Arms a flip of the plane to a surface: the stride and the control (the
- * firmware's, with the frame's byte order) first, then the surface, whose
- * write arms the double-buffered registers for the next vertical blank.
+ * Arms a flip of the plane to a surface: the stride (64-byte units for
+ * linear rows, tiles for Tile4) and the control (the firmware's, with the
+ * frame's byte order and layout) first, then the surface, whose write arms
+ * the double-buffered registers for the next vertical blank.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/skl_universal_plane.c
@@ -921,16 +1159,19 @@ xe_native_arm(
 	struct xe_native *native,
 	uint32_t surface,
 	uint32_t stride_bytes,
-	uint32_t format)
+	uint32_t format,
+	int tile4)
 {
 	uint32_t control;
 	uint32_t stride;
 
-	/* The firmware's control, linear, with R in the low byte for an RGBA frame. */
+	/* The firmware's control, linear or Tile4, with R in the low byte for an RGBA frame. */
 	control = native->firmware.control & ~(XE_DE_PLANE_RGB_ORDER | XE_DE_PLANE_TILING_MASK);
+	if (tile4)
+		control |= XE_DE_PLANE_TILING_4;
 	if (format == GPU_PIXEL_RGBA8888)
 		control |= XE_DE_PLANE_RGB_ORDER;
-	stride = drv_xe_native_stride_field(stride_bytes, 0);
+	stride = drv_xe_native_stride_field(stride_bytes, tile4);
 
 	/* The stride and the control, then the surface that arms them. */
 	drv_xe_de_write(&native->de, XE_DE_PLANE_STRIDE + native->plane_offset, stride);
@@ -995,21 +1236,22 @@ static int
 xe_native_direct(
 	struct xe_native *native,
 	struct xe_user_object *frame,
-	const struct gpu_display_present *request,
+	const struct xe_frame_layout *layout,
 	uint32_t *surface)
 {
 	struct xe_native_slot *slot;
 	struct xe_native_slot *oldest;
 	struct xe_user_object *owner;
-	uint64_t bytes;
-	uint64_t ggtt_address;
-	unsigned pat_index;
 	unsigned index;
 	int fits;
 	int error;
 
-	/* The frame must be one the plane reads as it is. */
-	fits = drv_xe_native_direct_fits(native->width, native->height, frame->bytes, request->offset, request->stride, request->width, request->height);
+	/* The frame must be one the plane reads as it is, in its layout. */
+	if (layout->tile4) {
+		fits = drv_xe_native_tile4_fits(native->width, native->height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
+	} else {
+		fits = drv_xe_native_direct_fits(native->width, native->height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
+	}
 	if (!fits) {
 		xe_native_way(native, 2U, "the frame's layout does not suit the plane");
 		return EINVAL;
@@ -1024,7 +1266,10 @@ xe_native_direct(
 	native->use_clock++;
 	for (index = 0U; index < XE_NATIVE_SLOTS; index++) {
 		slot = &native->slots[index];
-		if (slot->owner == owner && slot->offset == request->offset && slot->stride == request->stride) {
+		if (slot->owner == owner &&
+		    slot->offset == layout->offset &&
+		    slot->stride == layout->stride &&
+		    slot->tile4 == layout->tile4) {
 			slot->used = native->use_clock;
 			*surface = (uint32_t)slot->ggtt_address;
 			xe_native_way(native, 1U, "");
@@ -1052,10 +1297,8 @@ xe_native_direct(
 	if (oldest->owner != NULL)
 		xe_native_slot_free(native, oldest);
 
-	/* Binds the rows the plane reads, with the uncached attribute. */
-	bytes = ((uint64_t)request->stride * native->height + XE_NATIVE_PAGE_BYTES - 1U) & ~(uint64_t)(XE_NATIVE_PAGE_BYTES - 1U);
-	pat_index = native->device->gts[XE_GT_PRIMARY].graphics->pat_kernel_uncached;
-	error = drv_xe_ggtt_bind(native->device, (uint64_t)owner->run.paddr + request->offset, bytes, pat_index, &ggtt_address);
+	/* Binds the frame the way its layout is read. */
+	error = xe_native_bind(native, owner, layout, oldest);
 	if (error != 0) {
 		xe_native_way(native, 2U, "the frame could not be bound");
 		return error;
@@ -1063,11 +1306,11 @@ xe_native_direct(
 
 	/* The slot holds the pages while the plane may read them. */
 	oldest->owner = drv_xe_user_object_hold(frame);
-	oldest->offset = request->offset;
-	oldest->stride = request->stride;
-	oldest->ggtt_address = ggtt_address;
+	oldest->offset = layout->offset;
+	oldest->stride = layout->stride;
+	oldest->tile4 = layout->tile4;
 	oldest->used = native->use_clock;
-	*surface = (uint32_t)ggtt_address;
+	*surface = (uint32_t)oldest->ggtt_address;
 	xe_native_way(native, 1U, "");
 
 	/* Succeeded: the frame can be scanned out. */
@@ -1075,44 +1318,134 @@ xe_native_direct(
 }
 
 /*
+ * Binds a frame of an owner's pages for the plane, with the uncached
+ * attribute the display reads through: the rows of a linear frame the
+ * plane reads straight into the GGTT; for a Tile4 frame a display page
+ * table of its rows of tiles, written back and bound on its alignment.
+ * Records the address the plane is given in the slot.  Returns 0, or the
+ * allocation's, the encoding's or the binding's error with nothing kept.
+ */
+static int
+xe_native_bind(
+	struct xe_native *native,
+	const struct xe_user_object *owner,
+	const struct xe_frame_layout *layout,
+	struct xe_native_slot *slot)
+{
+	struct xe_device *device;
+	uint64_t bytes;
+	uint64_t bus_address;
+	unsigned pat_index;
+	int error;
+
+	device = native->device;
+	pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_kernel_uncached;
+	bus_address = (uint64_t)owner->run.paddr + layout->offset;
+
+	/* A linear frame: the rows the plane reads, whole pages, straight into the GGTT. */
+	if (!layout->tile4) {
+		bytes = xe_image_align((uint64_t)layout->stride * native->height, XE_NATIVE_PAGE_BYTES);
+		error = drv_xe_ggtt_bind(device, bus_address, bytes, pat_index, &slot->ggtt_address);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the plane reads the frame at its own range. */
+		return 0;
+	}
+
+	/* A Tile4 frame: a table of its rows of tiles. */
+	bytes = (uint64_t)layout->stride * xe_image_align(layout->height, XE_TILE4_ROWS);
+	error = drv_xe_object_create(device, drv_xe_native_dpt_bytes(bytes), &slot->dpt);
+	if (error != 0)
+		return error;
+
+	/* The entries of the frame's pages, written back for the display, which does not snoop. */
+	error = drv_xe_native_dpt_fill(slot->dpt.buffer.address, bus_address, bytes, pat_index);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		return error;
+	}
+	drv_xe_cpu_flush(slot->dpt.buffer.address, (size_t)slot->dpt.bytes);
+
+	/* The table into the GGTT on its alignment. */
+	error = drv_xe_object_bind_aligned(device, &slot->dpt, pat_index, XE_NATIVE_DPT_ALIGNMENT);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		return error;
+	}
+
+	/* Succeeded: the plane reads the frame through the table, which starts with it. */
+	slot->ggtt_address = slot->dpt.ggtt_address;
+	return 0;
+}
+
+/*
  * Copies the frame's top-left part the plane shows into the buffer the
  * plane does not show, then writes the copied lines back.  The plane
- * takes the frame's byte order, so the rows go as they are.
+ * takes the frame's byte order, so the pixels go as they are: a linear
+ * frame's rows whole, a Tile4 frame's rows in runs of 16 bytes gathered
+ * from its tiles.
  */
 static void
 xe_native_copy(
 	struct xe_native *native,
 	const struct xe_user_object *frame,
-	const struct gpu_display_present *request)
+	const struct xe_frame_layout *layout)
 {
-	const uint8_t *rows;
+	const uint8_t *start;
 	uint8_t *buffer;
+	uint8_t *row_start;
+	uint64_t span;
 	uint32_t copy_width;
 	uint32_t copy_height;
+	uint32_t row_bytes;
+	uint32_t run;
 	uint32_t row;
+	uint32_t x;
 
 	/* The part both have. */
-	copy_width = request->width;
+	copy_width = layout->width;
 	if (copy_width > native->width)
 		copy_width = native->width;
-	copy_height = request->height;
+	copy_height = layout->height;
 	if (copy_height > native->height)
 		copy_height = native->height;
+	row_bytes = copy_width * XE_NATIVE_PIXEL_BYTES;
+
+	/* The frame's bytes the copy reads: its rows, or its rows of tiles. */
+	start = (const uint8_t *)frame->address + layout->offset;
+	span = (uint64_t)layout->stride * copy_height;
+	if (layout->tile4)
+		span = (uint64_t)layout->stride * xe_image_align(copy_height, XE_TILE4_ROWS);
 
 	/* The frame's lines the GPU wrote without snooping are dropped first. */
-	rows = (const uint8_t *)frame->address + request->offset;
 	if (frame->write_combine != 0U)
-		drv_xe_cpu_flush(rows, (size_t)request->stride * copy_height);
+		drv_xe_cpu_flush(start, (size_t)span);
 
 	/* Every row, then the buffer's lines written back for the display. */
 	buffer = native->buffers[native->back].buffer.address;
-	for (row = 0U; row < copy_height; row++)
-		kern_memcpy(buffer + (size_t)row * native->buffer_stride, rows + (size_t)row * request->stride, (size_t)copy_width * XE_NATIVE_PIXEL_BYTES);
+	for (row = 0U; row < copy_height; row++) {
+		row_start = buffer + (size_t)row * native->buffer_stride;
+
+		/* A linear row goes whole. */
+		if (!layout->tile4) {
+			kern_memcpy(row_start, start + (size_t)row * layout->stride, (size_t)row_bytes);
+			continue;
+		}
+
+		/* A Tile4 row goes in runs of 16 bytes, each from its place in the tiles. */
+		for (x = 0U; x < row_bytes; x += XE_TILE4_RUN_BYTES) {
+			run = row_bytes - x;
+			if (run > XE_TILE4_RUN_BYTES)
+				run = XE_TILE4_RUN_BYTES;
+			kern_memcpy(row_start + x, start + xe_tile4_offset(layout->stride, x, row), (size_t)run);
+		}
+	}
 	drv_xe_cpu_flush(buffer, (size_t)native->buffer_stride * copy_height);
 	xe_native_way(native, 2U, "an ordinary frame");
 }
 
-/* Unbinds a slot's frame and lets its pages go. */
+/* Unbinds a slot's frame (and its display page table) and lets its pages go. */
 static void
 xe_native_slot_free(
 	struct xe_native *native,
@@ -1121,16 +1454,25 @@ xe_native_slot_free(
 	int error;
 
 	/* The binding goes; a binding that does not go keeps the pages for good. */
-	error = drv_xe_ggtt_unbind(native->device, slot->ggtt_address);
+	if (slot->tile4) {
+		drv_xe_object_destroy(native->device, &slot->dpt);
+		error = 0;
+		if (slot->dpt.allocated != 0U)
+			error = EBUSY;
+	} else {
+		error = drv_xe_ggtt_unbind(native->device, slot->ggtt_address);
+	}
 	if (error != 0) {
 		kern_logf("xe: display: XXX a frame's binding could not be removed: %d; its pages are kept\n", error);
 	} else {
 		drv_xe_user_object_let_go(slot->owner);
 	}
 
-	/* The slot is free. */
+	/* The slot is free; a table that could not be removed is kept for good. */
 	slot->owner = NULL;
 	slot->ggtt_address = 0U;
+	slot->tile4 = 0;
+	kern_memset(&slot->dpt, 0, sizeof(slot->dpt));
 }
 
 /* Frees every slot; the plane reads none of them. */
@@ -1180,8 +1522,10 @@ xe_native_fail(
 	armed = native->armed_surface;
 	live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
 
-	/* The plane goes back to the firmware's framebuffer, and no flip follows. */
+	/* The plane goes back to the firmware's framebuffer with the cursor hidden, and no flip follows. */
 	xe_native_restore(native);
+	if (native->cursor_ready)
+		drv_xe_cursor_hide(&native->cursor, 1);
 	native->failed = 1U;
 
 	kern_logf("xe: display: %s (armed 0x%08x, live 0x%08x); presentations are copied from here on\n",

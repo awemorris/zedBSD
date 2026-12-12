@@ -188,7 +188,7 @@ and the output's `generation`. With `GPU_DISPLAY_VIRTUAL_CLOCK` the time is the
 virtual clock's, not a monitor's refresh. A not-yet-adopted sequence gives
 `EAGAIN` with a zero timeout and `ETIMEDOUT` when the time runs out; the lease
 ending during the wait is `EBUSY`. The usual driver-defined differences: a call
-waits at most one second on drivers that wait (ghci, VideoCore, i915); a driver whose
+waits at most one second on drivers that wait (ghci, VideoCore, i915, xe while it flips natively); a driver whose
 presents return only once adopted answers at once and ignores `timeout_ns`; the
 i915 node answers a number already adopted at once without reading the hardware,
 gives `EAGAIN` for a zero `timeout_ns`, and otherwise waits for the armed flip to

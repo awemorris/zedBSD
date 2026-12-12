@@ -24,7 +24,8 @@
  * session's memory, which is one physically contiguous run in the direct
  * map, and writes its rows into the framebuffer through a write-combining
  * view, swapping red and blue when the framebuffer's order is not the
- * frame's.  Memory the GPU writes without snooping the CPU's caches has
+ * frame's; a shared frame whose export recorded a Tile4 image is gathered
+ * from its tiles.  Memory the GPU writes without snooping the CPU's caches has
  * its lines dropped first, so the CPU reads what the GPU wrote.  A frame
  * larger than the framebuffer is clipped to its top-left; a smaller one
  * leaves the rest as the claim cleared it.  The GPU takes no part, so a
@@ -37,6 +38,8 @@
 
 #include "bootfb.h"
 #include "native.h"
+#include "backlight.h"
+#include "../image-layout.h"
 #include "../session.h"
 #include <kern/kcrt.h>
 
@@ -147,13 +150,18 @@ static int xe_bootfb_power(void *opaque, void *private_session, const struct gpu
 static int xe_bootfb_refresh(void *opaque, void *private_session, struct gpu_display_refresh *request);
 static int xe_bootfb_device_query(void *opaque, void *private_session, struct gpu_device_info *request);
 static int xe_bootfb_constraints(void *opaque, void *private_session, struct gpu_scanout_constraints *request);
+static int xe_bootfb_cursor_set(void *opaque, void *private_session, void *private_object, const struct gpu_display_cursor_image *request);
+static int xe_bootfb_cursor_move(void *opaque, void *private_session, const struct gpu_display_cursor_move *request);
+static int xe_bootfb_cursor_hide(void *opaque, void *private_session, const struct gpu_display_cursor_hide *request);
+static int xe_bootfb_cursor_lease(struct xe_bootfb *bootfb, void *private_session, uint64_t lease, uint64_t generation);
 
 /*
  * The display operations of the boot framebuffer display.
  *
  * Every request runs under the open's admission (no ungated flag); the
- * display has no cursor plane, no overlays and no EDID.  The table never
- * changes.
+ * display has no overlays and no EDID.  The cursor operations work while
+ * the native display offers its cursor plane (the query says so) and
+ * answer EOPNOTSUPP otherwise.  The table never changes.
  */
 static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	xe_bootfb_query,
@@ -165,9 +173,9 @@ static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	xe_bootfb_events,
 	xe_bootfb_power,
 	xe_bootfb_refresh,
-	NULL,
-	NULL,
-	NULL,
+	xe_bootfb_cursor_set,
+	xe_bootfb_cursor_move,
+	xe_bootfb_cursor_hide,
 	NULL,
 	0,
 	NULL,
@@ -188,7 +196,7 @@ static const struct drv_gpu_scanout_ops xe_bootfb_scanout_ops = {
 };
 
 static int xe_bootfb_view(struct xe_bootfb *bootfb);
-static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object *frame, const struct gpu_display_present *request, uint32_t copy_width, uint32_t copy_height);
+static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t copy_width, uint32_t copy_height);
 static void xe_bootfb_clear(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
@@ -296,6 +304,10 @@ drv_xe_bootfb_init(
 	if (error == 0)
 		bootfb->refresh_millihz = drv_xe_native_refresh_millihz(device);
 
+	/* The panel's light, where the display version's registers are known: a backlight device and the display's power. */
+	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
+		(void)drv_xe_backlight_init(device, memory->planes[0].pipe);
+
 	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
 	    layout.width,
 	    layout.height,
@@ -389,7 +401,8 @@ drv_xe_bootfb_fini(
 	if (bootfb == NULL)
 		return;
 
-	/* The firmware's plane goes back to the framebuffer first. */
+	/* The light withdrawn and on, then the firmware's plane back on the framebuffer. */
+	drv_xe_backlight_fini(device);
 	drv_xe_native_fini(device);
 
 	/* Removes the view. */
@@ -592,6 +605,9 @@ xe_bootfb_query(
 	struct drv_pci_address address;
 	int active;
 	int native;
+	int cursor;
+	int light;
+	int off;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -619,6 +635,15 @@ xe_bootfb_query(
 	native = drv_xe_native_ready(device);
 	if (!native)
 		request->flags |= GPU_DISPLAY_VIRTUAL_CLOCK;
+	cursor = drv_xe_native_cursor_ready(device);
+	if (cursor)
+		request->flags |= GPU_DISPLAY_HAS_CURSOR;
+	light = drv_xe_backlight_ready(device);
+	if (light)
+		request->flags |= GPU_DISPLAY_POWER_CONTROL;
+	off = drv_xe_backlight_off(device);
+	if (off)
+		request->flags |= GPU_DISPLAY_POWERED_OFF;
 	if (active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 
@@ -845,6 +870,7 @@ xe_bootfb_present(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	struct xe_user_object *frame;
+	struct xe_frame_layout layout;
 	uint32_t copy_width;
 	uint32_t copy_height;
 	uint64_t started;
@@ -855,6 +881,11 @@ xe_bootfb_present(
 	device = opaque;
 	bootfb = device->bootfb;
 	frame = private_object;
+
+	/* Where the frame lies: linear rows as presented, or the Tile4 image its export recorded. */
+	error = drv_xe_frame_layout(frame, request, &layout);
+	if (error != 0)
+		return error;
 
 	/* Checks the lease and the frame, and shows it, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
@@ -883,9 +914,9 @@ xe_bootfb_present(
 	error = EIO;
 	native = drv_xe_native_ready(device);
 	if (native)
-		error = drv_xe_native_present(device, frame, request);
+		error = drv_xe_native_present(device, frame, request, &layout);
 	if (error != 0)
-		xe_bootfb_copy(bootfb, frame, request, copy_width, copy_height);
+		xe_bootfb_copy(bootfb, frame, &layout, copy_width, copy_height);
 	shown = sched_ticks();
 
 	/*
@@ -993,9 +1024,11 @@ xe_bootfb_events(
 }
 
 /*
- * Refuses a power change of the display (the display power operation):
- * the panel stays as the firmware lit it.  Returns ENOENT or ESTALE for
- * another display, else EOPNOTSUPP.
+ * Turns the panel's light off or on for the lease holder (the display
+ * power operation): off and suspend leave the pipe scanning out with the
+ * light off (GPU_DISPLAY_POWERED_OFF); the end of the lease turns it on.
+ * Returns 0, ENOENT or ESTALE for another display, EBUSY for a session
+ * without the lease, EOPNOTSUPP without the light, or EIO.
  */
 static int
 xe_bootfb_power(
@@ -1003,8 +1036,12 @@ xe_bootfb_power(
 	void *private_session,
 	const struct gpu_display_power *request)
 {
-	UNUSED_PARAMETER(opaque);
-	UNUSED_PARAMETER(private_session);
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
 
 	/* Only the one display of this generation exists. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
@@ -1012,8 +1049,23 @@ xe_bootfb_power(
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
-	/* The driver does not drive the panel's power yet. */
-	return EOPNOTSUPP;
+	/* The lease, then the light, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = 0;
+	if (bootfb->owner == NULL || bootfb->owner != private_session)
+		error = EBUSY;
+	if (error == 0)
+		error = drv_xe_backlight_power(device, request->state == GPU_DISPLAY_POWER_ON);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the light is as asked. */
+	return 0;
 }
 
 /*
@@ -1095,6 +1147,136 @@ xe_bootfb_refresh(
 		/* Sleeps a little before looking again. */
 		sched_sleep(now + kern_ms_to_ticks(XE_BOOTFB_REFRESH_POLL_MS));
 	}
+}
+
+/*
+ * Checks a cursor request's lease and generation under the lease mutex,
+ * which the caller holds: EBUSY when the lease is not this session's,
+ * ESTALE for another generation.
+ */
+static int
+xe_bootfb_cursor_lease(
+	struct xe_bootfb *bootfb,
+	void *private_session,
+	uint64_t lease,
+	uint64_t generation)
+{
+	/* Only the lease holder moves the cursor. */
+	if (bootfb->owner == NULL || bootfb->owner != private_session || bootfb->lease != lease)
+		return EBUSY;
+
+	/* Only the one generation of the display exists. */
+	if (generation != XE_BOOTFB_GENERATION)
+		return ESTALE;
+
+	/* Succeeded: the session holds the lease. */
+	return 0;
+}
+
+/*
+ * Sets the cursor's image (the display cursor set operation) from the
+ * session's storage the core resolved and bounded.  Returns 0, the
+ * lease's error, EOPNOTSUPP without the cursor plane, or EBUSY for a
+ * moment.
+ */
+static int
+xe_bootfb_cursor_set(
+	void *opaque,
+	void *private_session,
+	void *private_object,
+	const struct gpu_display_cursor_image *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* The lease, then the image, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
+	if (error == 0)
+		error = drv_xe_native_cursor_set(device, private_object, request);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor has the image. */
+	return 0;
+}
+
+/*
+ * Shows the cursor at a place (the display cursor move operation).
+ * Returns 0, the lease's error, EOPNOTSUPP without the cursor plane, or
+ * EINVAL without an image.
+ */
+static int
+xe_bootfb_cursor_move(
+	void *opaque,
+	void *private_session,
+	const struct gpu_display_cursor_move *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* The lease, then the place, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
+	if (error == 0)
+		error = drv_xe_native_cursor_move(device, request->x, request->y);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor moves at the next vertical blank. */
+	return 0;
+}
+
+/*
+ * Hides the cursor (the display cursor hide operation).  Returns 0, the
+ * lease's error, or EOPNOTSUPP without the cursor plane.
+ */
+static int
+xe_bootfb_cursor_hide(
+	void *opaque,
+	void *private_session,
+	const struct gpu_display_cursor_hide *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* The lease, then the hide, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
+	if (error == 0)
+		error = drv_xe_native_cursor_hide(device);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor is hidden from the next vertical blank. */
+	return 0;
 }
 
 /* Answers the pairing query: the node renders and displays, with no companion. */
@@ -1191,43 +1373,66 @@ xe_bootfb_view(
 }
 
 /*
- * Copies the frame's rows on to the framebuffer, in its order.
+ * Copies the frame's rows on to the framebuffer, in its order: a linear
+ * frame's rows whole, a Tile4 frame's rows in runs of four pixels
+ * gathered from its tiles.
  *
  * The frame is in the session's memory, which the CPU reads through the
  * direct map; when the GPU wrote it without snooping the CPU's caches, the
  * rows' lines are dropped first, so no line read before the GPU wrote
  * hides what it wrote.  The caller holds the lease mutex and has clipped
- * the extent; the core checked that the frame lies in the object.
+ * the extent; the core checked that a linear frame lies in the object, and
+ * the export that recorded a Tile4 image that the image does.
  */
 static void
 xe_bootfb_copy(
 	struct xe_bootfb *bootfb,
 	const struct xe_user_object *frame,
-	const struct gpu_display_present *request,
+	const struct xe_frame_layout *layout,
 	uint32_t copy_width,
 	uint32_t copy_height)
 {
-	const uint8_t *rows;
+	const uint8_t *start;
 	const uint32_t *source;
 	volatile uint32_t *destination;
+	uint64_t span;
+	uint32_t columns;
 	uint32_t row;
+	uint32_t x;
 	int swap;
 
-	/* The frame's first row in the direct map. */
-	rows = (const uint8_t *)frame->address + request->offset;
+	/* The frame's first byte in the direct map, and the bytes the copy reads: its rows, or its rows of tiles. */
+	start = (const uint8_t *)frame->address + layout->offset;
+	span = (uint64_t)layout->stride * copy_height;
+	if (layout->tile4)
+		span = (uint64_t)layout->stride * xe_image_align(copy_height, XE_TILE4_ROWS);
 
 	/* Drops the CPU's lines of the rows the GPU wrote without snooping. */
 	if (frame->write_combine != 0U)
-		drv_xe_cpu_flush(rows, (size_t)request->stride * copy_height);
+		drv_xe_cpu_flush(start, (size_t)span);
 
 	/* Whether the framebuffer's order is the frame's. */
-	swap = drv_xe_bootfb_swap(&bootfb->layout, request->format);
+	swap = drv_xe_bootfb_swap(&bootfb->layout, layout->format);
 
 	/* Every row, top to bottom. */
 	for (row = 0U; row < copy_height; row++) {
-		source = (const uint32_t *)(const void *)(rows + (size_t)row * request->stride);
 		destination = (volatile uint32_t *)(volatile void *)(bootfb->fb_cpu + (size_t)row * bootfb->layout.fb_stride_bytes);
-		drv_xe_bootfb_copy_row(destination, source, copy_width, swap);
+
+		/* A linear row goes whole. */
+		if (!layout->tile4) {
+			source = (const uint32_t *)(const void *)(start + (size_t)row * layout->stride);
+			drv_xe_bootfb_copy_row(destination, source, copy_width, swap);
+			continue;
+		}
+
+		/* A Tile4 row goes in runs of four pixels, each from its place in the tiles. */
+		for (x = 0U; x < copy_width; x += XE_TILE4_RUN_BYTES / XE_IMAGE_PIXEL_BYTES) {
+			columns = copy_width - x;
+			if (columns > XE_TILE4_RUN_BYTES / XE_IMAGE_PIXEL_BYTES)
+				columns = XE_TILE4_RUN_BYTES / XE_IMAGE_PIXEL_BYTES;
+			source = (const uint32_t *)(const void *)(start + xe_tile4_offset(layout->stride, x * XE_IMAGE_PIXEL_BYTES, row));
+			drv_xe_bootfb_copy_row(destination + x, source, columns, swap);
+		}
 	}
 }
 
@@ -1295,9 +1500,10 @@ static void
 xe_bootfb_end_lease(
 	struct xe_bootfb *bootfb)
 {
-	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer. */
+	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer, the light comes on. */
 	bootfb->active = 0;
 	drv_xe_native_lease_end(bootfb->device);
+	(void)drv_xe_backlight_power(bootfb->device, 1);
 
 	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the screen goes back to the text console\n",
 	    (unsigned long long)bootfb->lease,
