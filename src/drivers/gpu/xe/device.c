@@ -303,6 +303,9 @@ drv_xe_device_stop(
 	if (device->irq_allocated != 0U)
 		drv_xe_irq_uninstall(device);
 
+	/* No GT is reset any more: the recovery's thread leaves, after a reset it runs. */
+	drv_xe_recovery_fini(device);
+
 	/* Stops each GT's GuC before the memory it reads goes away, then the image it loaded. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {
 		if (device->gts[index].present != 0U)
@@ -667,10 +670,19 @@ xe_device_start(
 	if (error != 0)
 		return error;
 
+	/* The recovery's thread, which resets a GT whose GuC fails once the start is through. */
+	device->stage = "recovery";
+	error = drv_xe_recovery_init(device);
+	if (error != 0)
+		return error;
+
 	/* Reads the GuC image and starts each GT's GuC. */
 	error = xe_start_guc(device);
 	if (error != 0)
 		return error;
+
+	/* From here on a failing GuC has its GT reset. */
+	drv_xe_recovery_arm(device);
 
 	/* Says what was found. */
 	xe_start_report(device);

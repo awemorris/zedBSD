@@ -545,4 +545,35 @@
 #define XE_ENGINE_IDLE_LONGEST_MASK	0x000fffffU
 #define XE_ENGINE_IDLE_LONGEST_NS	640U
 
+/*
+ * The whole GT's reset (bit 0 of the domain reset register, which the
+ * hardware clears when the reset is through, within 5 ms).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (GDRST, GRDOM_FULL) and drivers/gpu/drm/xe/xe_gt.c (do_gt_reset(): the
+ * wait of 5000 us).
+ */
+#define XE_GT_RESET_FULL		0x00000001U
+#define XE_GT_RESET_FULL_TIMEOUT_US	5000U
+
+/*
+ * The function reset the driver asks of the device (bit 31 of the control
+ * register starts it and reads 1 until the teardown is done; bit 31 of the
+ * debug register reads 1 once the device is set up again, and a write of 1
+ * clears it), the firmware's bit that forbids it (bit 31 of the protected
+ * control register), and the time each step may take (3 s).
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_regs.h
+ * (GU_CNTL_PROTECTED, DRIVERINT_FLR_DIS, GU_CNTL, DRIVERFLR, GU_DEBUG,
+ * DRIVERFLR_STATUS) and drivers/gpu/drm/xe/xe_device.c (__xe_driver_flr():
+ * flr_timeout).
+ */
+#define XE_REG_FLR_PROTECTED		0x10100cU
+#define XE_FLR_FORBIDDEN		0x80000000U
+#define XE_REG_FLR_CONTROL		0x101010U
+#define XE_FLR_START			0x80000000U
+#define XE_REG_FLR_STATUS		0x101018U
+#define XE_FLR_DONE			0x80000000U
+#define XE_FLR_TIMEOUT_US		3000000U
+
 #endif

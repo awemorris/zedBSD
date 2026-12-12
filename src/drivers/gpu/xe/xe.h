@@ -392,6 +392,22 @@ struct xe_context {
 	int error;
 	uint32_t next_seqno;
 	struct xe_job_slot slots[XE_CONTEXT_JOBS];
+
+	/*
+	 * A stop asked of the context (drv_xe_context_stop()): stopping is
+	 * nonzero from the ask on, disable_wanted while the scheduling still
+	 * has to be turned off (an enable awaited its answer when asked), and
+	 * the deadline (in ticks) of the GuC's answer.  Under the state lock.
+	 */
+	unsigned stopping;
+	unsigned disable_wanted;
+	uint64_t stop_deadline;
+
+	/*
+	 * Nonzero once its owner destroyed a context the GuC never took down:
+	 * the GT's next reset, which forgets it, gives its ID and memory back.
+	 */
+	unsigned abandoned;
 };
 
 /* The most words one job of the kernel's own may write into a ring. */
@@ -440,6 +456,13 @@ struct xe_submission {
 	/* What the submission has seen, for its report. */
 	uint64_t events;
 	uint64_t strays;
+
+	/*
+	 * Why new work is refused (drv_xe_submission_admit()): 0 while the GT
+	 * takes work, EAGAIN while it is reset, EIO once the device failed.
+	 * Under the state lock.
+	 */
+	int blocked;
 };
 
 /*
@@ -498,6 +521,51 @@ struct xe_gt {
  * Allocated at attach and freed at detach.  The start fields are protected
  * by the start registry's lock (device.c).
  */
+/* The most GT resets the recovery runs within XE_RECOVERY_BURST_MS before it fails the device instead. */
+#define XE_RECOVERY_BURST		3U
+#define XE_RECOVERY_BURST_MS		10000U
+
+/*
+ * A device's recovery: the thread that resets a GT whose GuC failed, the
+ * device's failure, and what the resets did.
+ *
+ * It lives in its device.  The lock serializes the resets (of a GT, and of
+ * the device at root's request) and keeps the reports' register reads
+ * away from a reset.  The request lock (taken with interrupts off, alone)
+ * guards the requests, the stop and the failure; the queue wakes the
+ * thread and whoever waits for it to leave.
+ */
+struct xe_recovery {
+	unsigned initialized;
+	struct mutex lock;
+	struct spinlock request_lock;
+	struct wait_queue queue;
+
+	/* The GTs whose reset was asked (one bit each), and the first reason asked. */
+	unsigned requested;
+	const char *reason[XE_GT_COUNT];
+
+	/* The thread runs until stop; running is nonzero until it has left. */
+	unsigned stop;
+	unsigned running;
+
+	/* Nonzero once the device's start brought its GuCs up: only then is a reset asked for run. */
+	unsigned armed;
+
+	/* Nonzero once the device failed, and the error it failed with. */
+	unsigned failed;
+	int failure;
+
+	/* The resets each GT went through, those that failed, and when the latest ones started (ticks). */
+	uint64_t resets[XE_GT_COUNT];
+	uint64_t reset_failures;
+	uint64_t burst[XE_RECOVERY_BURST];
+	unsigned burst_next;
+
+	/* Whether the last shutdown reset the function, and how it ended. */
+	int flr_result;
+};
+
 struct xe_device {
 	struct drv_pci_device *pci;
 	uint16_t product;
@@ -553,6 +621,9 @@ struct xe_device {
 	unsigned start_returned;
 	unsigned attach_counted;
 	unsigned debug_gt;
+
+	/* The recovery from a GuC's failure, and the device's failure. */
+	struct xe_recovery recovery;
 };
 
 /*
@@ -1161,5 +1232,211 @@ drv_xe_irq_engines_enable(
 void
 drv_xe_guc_golden_install(
 	struct xe_gt *gt);
+
+/*
+ * The driver's reports (GPU_DIAGNOSE kinds): the device's state (struct
+ * xe_diagnose_status), a GT's GuC log as the GuC wrote it (the argument
+ * names the GT), and a GT's contexts (struct xe_diagnose_context each; the
+ * argument names the GT).
+ */
+#define XE_DIAGNOSE_STATUS		1U
+#define XE_DIAGNOSE_GUC_LOG		2U
+#define XE_DIAGNOSE_CONTEXTS		3U
+
+/* The layout of the reports below. */
+#define XE_DIAGNOSE_VERSION		1U
+
+/*
+ * One GT in the status report: whether the device has it, its GuC's state
+ * (loaded, the status register, the transport on and broken), its
+ * submission (on, why new work is refused), its engines, its resets, the
+ * events and strays the submission saw, and its contexts by state and how
+ * many of them failed.
+ */
+struct xe_diagnose_gt {
+	uint32_t present;
+	uint32_t guc_loaded;
+	uint32_t guc_status;
+	uint32_t transport_enabled;
+	uint32_t transport_broken;
+	uint32_t submission_enabled;
+	int32_t blocked;
+	uint32_t engine_count;
+	uint64_t resets;
+	uint64_t events;
+	uint64_t strays;
+	uint32_t contexts[8];
+	uint32_t contexts_failed;
+	uint32_t reserved;
+};
+
+/*
+ * The status report: its layout's version and size, the PCI product,
+ * whether the device failed and with what, how the last shutdown's
+ * function reset ended, the resets that failed, the interrupts served and
+ * stray, and each GT.
+ */
+struct xe_diagnose_status {
+	uint32_t version;
+	uint32_t size;
+	uint32_t product;
+	uint32_t failed;
+	int32_t failure;
+	int32_t flr_result;
+	uint64_t reset_failures;
+	uint64_t interrupts;
+	uint64_t interrupt_strays;
+	struct xe_diagnose_gt gts[XE_GT_COUNT];
+};
+
+/*
+ * One context in the contexts report: its GuC ID, the engine (platform.h's
+ * numbering), its state (context-state.h), its error, its running jobs,
+ * the next seqno and the last one written, its ring's head and tail, and
+ * its flags (bit 0 stopping, bit 1 abandoned).
+ */
+struct xe_diagnose_context {
+	uint32_t id;
+	uint32_t engine;
+	uint32_t state;
+	int32_t error;
+	uint32_t running;
+	uint32_t next_seqno;
+	uint32_t written_seqno;
+	uint32_t ring_head;
+	uint32_t ring_tail;
+	uint32_t flags;
+};
+
+struct drv_gpu_report;
+
+/*
+ * Prepares a device's recovery and starts its thread (recovery.c).
+ */
+int
+drv_xe_recovery_init(
+	struct xe_device *device);
+
+/*
+ * Lets GT resets be asked for, once the device's start brought its GuCs
+ * up (recovery.c).
+ */
+void
+drv_xe_recovery_arm(
+	struct xe_device *device);
+
+/*
+ * Stops a device's recovery thread, waiting for a reset it runs
+ * (recovery.c).
+ */
+void
+drv_xe_recovery_fini(
+	struct xe_device *device);
+
+/*
+ * Asks the recovery thread to reset a GT, naming why (recovery.c).  Any
+ * thread may ask, the receiver too; a failed device ignores the ask.
+ */
+void
+drv_xe_gt_reset_request(
+	struct xe_gt *gt,
+	const char *reason);
+
+/*
+ * Fails a device (recovery.c): new work is refused, and every context of
+ * both GTs fails with error and finishes its jobs with it.  The hardware
+ * is not touched and no memory a context may still reach is given back.
+ * Idempotent.
+ */
+void
+drv_xe_device_fault(
+	struct xe_device *device,
+	int error);
+
+/*
+ * Resets both GTs of a device and sets them up again, then lets the
+ * device take work (recovery.c).  Returns 0 only once both GTs' GuCs
+ * run again; a failure leaves the device failed.
+ */
+int
+drv_xe_device_reset(
+	struct xe_device *device);
+
+/*
+ * Fills one piece of one of the device's reports (recovery.c).  Returns 0,
+ * ENOTSUP for a kind the driver does not have, or EINVAL for a GT it does
+ * not have.
+ */
+int
+drv_xe_device_diagnose(
+	struct xe_device *device,
+	struct drv_gpu_report *report);
+
+/*
+ * Resets the device's function before the machine restarts, unless the
+ * firmware forbids it (recovery.c).  The device's GuCs must be stopped.
+ */
+void
+drv_xe_device_flr(
+	struct xe_device *device);
+
+/*
+ * Reports whether a GT takes new work (context.c): 0, EAGAIN while it is
+ * reset, or EIO once the device failed.
+ */
+int
+drv_xe_submission_admit(
+	struct xe_gt *gt);
+
+/*
+ * Sets whether a GT takes new work (context.c): 0, EAGAIN or EIO.  A
+ * failed device's EIO stays unless clear_failure is nonzero.
+ */
+void
+drv_xe_submission_block(
+	struct xe_gt *gt,
+	int reason,
+	unsigned clear_failure);
+
+/*
+ * Fails every context of a GT with error and finishes its jobs with it
+ * (context.c).  With forget nonzero (the GT's GuC was reset) every context
+ * is forgotten by the GuC as well, and an abandoned one gives its ID and
+ * memory back.
+ */
+void
+drv_xe_submission_fail(
+	struct xe_gt *gt,
+	int error,
+	unsigned forget);
+
+/*
+ * Asks a context to stop (context.c): it takes no more work, fails with
+ * error, and its scheduling is turned off.  Does not wait.
+ */
+void
+drv_xe_context_stop(
+	struct xe_context *context,
+	int error);
+
+/*
+ * Reports whether a stopping context has stopped (context.c): 0 once its
+ * scheduling is off and every job is finished, EAGAIN before.  A GuC that
+ * does not answer in time has the GT reset, which stops the context.
+ */
+int
+drv_xe_context_stop_poll(
+	struct xe_context *context);
+
+/*
+ * Fills a GT's contexts into a report's records, from the first-th on, at
+ * most capacity of them (context.c).  Returns how many the GT has.
+ */
+unsigned
+drv_xe_submission_contexts(
+	struct xe_gt *gt,
+	unsigned first,
+	struct xe_diagnose_context *records,
+	unsigned capacity);
 
 #endif

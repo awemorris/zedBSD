@@ -361,6 +361,17 @@ drv_xe_platform_steering_kind(
 	uint32_t offset);
 
 /*
+ * Reports the frequency of a GT's crystal clock code (bits 5:3 of its
+ * clock configuration) and the base of the GT's tick-counted delays in
+ * picoseconds: 0, or -1 for a code the driver does not know.
+ */
+int
+drv_xe_platform_crystal(
+	uint32_t code,
+	uint32_t *hz,
+	uint32_t *base_ps);
+
+/*
  * Gathers the register settings of one place from an IP's table, for one
  * engine or, with engine NULL, for the GT's own registers: each register
  * once, with the bits and values of all its settings together, in the

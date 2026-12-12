@@ -183,10 +183,15 @@ xe_detach(
 }
 
 /*
- * Prepares the device for the machine going down: each GT's GuC is reset,
- * so it stops reading memory the next system will reuse.  The WOPCM split
- * stays locked until a cold boot; the next start fits into it.  The
- * firmware's display was never changed.
+ * Prepares the device for the machine going down: no GT is reset any
+ * more, each GT's GuC is reset, so it stops reading memory the next system
+ * will reuse, the interrupts are turned off, and the function is reset,
+ * which stops the microcontrollers and unlocks the WOPCM for the next
+ * system (and wipes the stolen memory, the firmware's framebuffer with
+ * it).
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_device.c
+ * (xe_device_shutdown()).
  */
 static void
 xe_shutdown(
@@ -200,10 +205,19 @@ xe_shutdown(
 	if (device == NULL)
 		return;
 
+	/* No reset runs while the device goes down. */
+	drv_xe_recovery_fini(device);
+
 	/* Resets each present GT's running GuC. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {
 		if (device->gts[index].present != 0U)
 			drv_xe_guc_halt(&device->gts[index]);
+	}
+
+	/* Turns every interrupt off, then resets the function, once the registers are mapped. */
+	if (device->registers_mapped != 0U) {
+		drv_xe_irq_reset(device);
+		drv_xe_device_flr(device);
 	}
 }
 
