@@ -655,7 +655,19 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/session.c \
 	src/drivers/gpu/xe/resource.c \
 	src/drivers/gpu/xe/command.c \
-	src/drivers/gpu/xe/job.c
+	src/drivers/gpu/xe/job.c \
+	src/drivers/gpu/xe/vk/vk-dispatch.c \
+	src/drivers/gpu/xe/vk/vk-fence.c \
+	src/drivers/gpu/xe/vk/vk-forget.c \
+	src/drivers/gpu/xe/vk/vk-format.c \
+	src/drivers/gpu/xe/vk/vk-instance.c \
+	src/drivers/gpu/xe/vk/vk-memory.c \
+	src/drivers/gpu/xe/vk/vk-object.c \
+	src/drivers/gpu/xe/vk/vk-objects.c \
+	src/drivers/gpu/xe/vk/vk-reply.c \
+	src/drivers/gpu/xe/vk/vk-sync.c \
+	src/drivers/gpu/xe/vk/vk-transport.c \
+	src/drivers/gpu/xe/vk/vk.c
 endif
 
 # [NVIDIA RTX GPU Driver]

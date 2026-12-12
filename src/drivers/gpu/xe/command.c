@@ -14,10 +14,11 @@
  * delivered then.  An empty submission is a marker: a job of the
  * session's render context that only writes its seqno, so its completion
  * comes after every earlier job of the context.  There is no stream of
- * the driver's own format.
+ * the driver's own format.  The capset is the executor's.
  */
 
 #include "session.h"
+#include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 
@@ -168,20 +169,25 @@ xe_get_capset(
 	if (capset->capset_id != XE_CAPSET_ID || capset->capset_version != XE_CAPSET_VERSION)
 		return ENOTSUP;
 
-	/* XXX: the executor is not there yet, so the node has no capset. */
-	UNUSED_PARAMETER(device);
-	return ENOTSUP;
+	/* The executor's capset; it must fit the requested capacity. */
+	return drv_xe_vk_get_capset(device->node->vk, capset);
 }
 
-/* Hands a stream to the session's executor. */
+/*
+ * Hands a stream to the session's executor.
+ *
+ * The replies go to the session blob the stream selects up front; a
+ * stream that selects none replies nowhere.
+ */
 static int
 xe_command_render(
 	struct xe_session *session,
 	const void *buffer,
 	uint32_t bytes)
 {
-	UNUSED_PARAMETER(buffer);
-	UNUSED_PARAMETER(bytes);
+	size_t reply_bytes;
+	size_t *reply_capacity;
+	void *reply;
 
 	/* A stopping session or a failed device runs nothing new. */
 	if (session->stopping != 0U)
@@ -189,8 +195,14 @@ xe_command_render(
 	if (session->device->recovery.failed != 0U)
 		return ENODEV;
 
-	/* XXX: the executor is not there yet, so no stream has a meaning. */
-	return ENOTSUP;
+	/* The reply region the stream selects, if any. */
+	reply = drv_xe_vk_transport_reply(session, buffer, bytes, &reply_bytes);
+	reply_capacity = NULL;
+	if (reply != NULL)
+		reply_capacity = &reply_bytes;
+
+	/* Decodes and executes the stream; its work has finished when it returns. */
+	return drv_xe_vk_execute(session->vk, buffer, bytes, reply, reply_capacity);
 }
 
 /* Submits a marker: a job of the render context with no work. */
