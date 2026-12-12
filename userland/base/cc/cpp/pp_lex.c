@@ -14,30 +14,99 @@
  * text; the line map keeps every token's physical line and column for
  * diagnostics.  In assembler mode an unterminated quote is an ordinary
  * character, because assembly comments may hold apostrophes.
+ *
+ * The clean text always ends in a new-line (a missing one is added with a
+ * warning) and then in a NUL, so the scanners may look one character past
+ * the last one they have tested.  A new-line ends a logical line: the
+ * tokenizer returns 0 once per new-line and -1 at the end of the text.
+ *
+ * The scanners take a mode.  A skipped group is read loosely, where an
+ * unterminated quote is no error (C90 6.8.1 only requires the tokens of a
+ * skipped group to be well formed up to the directive names).  A standalone
+ * string is read quietly, so that the caller can try a join of two
+ * spellings without a message.
+ *
+ * Values referenced: trigraph table, C90 5.2.1.1; operators and punctuators,
+ * C90 3.1.5 and 3.1.6 (the draft numbering of 6.1.5 and 6.1.6); pp-number
+ * grammar, C90 3.1.8; header-name grammar, C90 3.1.7.
+ * Procedure referenced: translation phases 1 to 3, C90 5.1.1.2 (draft 2.1.1.2);
+ * longest-match tokenization, C90 3.1 (draft "the longest sequence of
+ * characters that could constitute a preprocessing token").
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
 #include "lib/zc.h"
 #include "cpp/pp.h"
 
-ZC_STUB_STATIC static void map_add(struct pp_source *source, size_t offset, unsigned long line, unsigned long column);
-ZC_STUB_STATIC static int trigraph_replacement(int third);
-ZC_STUB_STATIC static size_t skip_white(struct pp_state *pp, struct pp_source *source, int *saw_space, int loose);
-ZC_STUB_STATIC static size_t scan_identifier(const char *text, size_t position);
-ZC_STUB_STATIC static size_t scan_pp_number(const char *text, size_t position);
-ZC_STUB_STATIC static size_t scan_quoted(struct pp_state *pp, struct pp_source *source, size_t position, int quote, int loose, int *terminated);
-ZC_STUB_STATIC static size_t scan_punctuator(const char *text, size_t position);
-ZC_STUB_STATIC static int is_identifier_start(int character);
-ZC_STUB_STATIC static int is_identifier_char(int character);
+/*
+ * The modes the scanners run in; they travel in the argument named loose.
+ */
+#define LEX_LOOSE	0x01	/* a skipped group: an unterminated quote is not an error */
+#define LEX_QUIET	0x02	/* no diagnostic at all; only the bad indicator reports an error */
+
+/*
+ * What skip_white reports through its saw_space argument.
+ */
+#define LEX_WHITE_SEEN		0x01	/* white space or a comment was skipped */
+#define LEX_WHITE_UNTERMINATED	0x02	/* a comment ran to the end of the text */
+
+/*
+ * The punctuators of three characters.
+ *
+ * Longest match tries these first, then the two-character table, then the
+ * single characters, so that "<<=" is one token and "<<" followed by "="
+ * is not.
+ */
+static const char *const punctuators_3[] = {
+	"...", "<<=", ">>="
+};
+
+/*
+ * The punctuators of two characters (C90 3.1.5 and 3.1.6).
+ */
+static const char *const punctuators_2[] = {
+	"->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&",
+	"||", "*=", "/=", "%=", "+=", "-=", "&=", "^=", "|=", "##"
+};
+
+/*
+ * The punctuators of one character (C90 3.1.5 and 3.1.6).
+ */
+static const char punctuators_1[] = "[](){}.&*+-~!/%<>^|?:;=,#";
+
+static void map_add(struct pp_source *source, size_t offset, unsigned long line, unsigned long column);
+static int trigraph_replacement(int third);
+static size_t skip_white(struct pp_state *pp, struct pp_source *source, int *saw_space, int loose);
+static size_t scan_identifier(const char *text, size_t position);
+static size_t scan_pp_number(const char *text, size_t position);
+static size_t scan_quoted(struct pp_state *pp, struct pp_source *source, size_t position, int quote, int loose, int *terminated);
+static size_t scan_punctuator(const char *text, size_t position);
+static int is_identifier_start(int character);
+static int is_identifier_char(int character);
 ZC_STUB_STATIC static size_t skip_line_comment(const char *text, size_t position);
 ZC_STUB_STATIC static size_t scan_digraph(const char *text, size_t position, const char **spelling);
 ZC_STUB_STATIC static size_t scan_ucn(struct pp_state *pp, struct pp_source *source, size_t position, int in_identifier);
 ZC_STUB_STATIC static size_t scan_encoding_prefix(const char *text, size_t position);
+static size_t newline_length(const char *text, size_t length, size_t position);
+static size_t clean_text(struct pp_state *pp, struct pp_source *source, const char *text, size_t length, int *ends_in_splice);
+static size_t find_comment_end(const char *text, size_t length, size_t from);
+static size_t scan_header_name(const char *text, size_t length, size_t position);
+static int matches_at(const char *text, size_t position, const char *pattern);
+static size_t scan_token(struct pp_state *pp, struct pp_source *source, size_t start, int header_name_allowed, int mode, enum pp_token_kind *kind, int *bad);
+static int lex_next(struct pp_state *pp, struct pp_source *source, int header_name_allowed, int mode, struct pp_token *token, int *bad);
 
 /*
  * Phases 1-2 into a new source; 0 or -1.
+ *
+ * Folds trigraphs, joins the lines a backslash ends, turns CR LF into LF and
+ * records where every clean line came from.  The source gets the path as its
+ * name and presumed name and the include depth; its parent and system flag
+ * are left for the caller.  A NUL byte is warned about once and kept as a
+ * space; a non-empty text that does not end in a new-line gets one, with a
+ * warning.  A source is always produced, so the result is 0.
  */
 int
 pp_source_load(
@@ -48,15 +117,54 @@ pp_source_load(
 	unsigned depth,
 	struct pp_source **source)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(path);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(depth);
-	ZC_UNUSED_PARAMETER(source);
+	struct pp_source *loaded;
+	struct zc_loc loc;
+	size_t clean_length;
+	int ends_in_splice;
+	int needs_newline;
 
-	ZC_STUB();
-	return -1;
+	/* Starts a source that knows its file, its include depth and an empty line map. */
+	loaded = zc_xcalloc(1, sizeof(*loaded));
+	if (path != NULL) {
+		loaded->path = pp_intern(pp, path, strlen(path));
+		loaded->presumed = loaded->path;
+	}
+	loaded->depth = depth;
+	loaded->at_line_start = 1;
+	zc_vec_init(&loaded->line_map, sizeof(struct pp_line_entry));
+	zc_vec_init(&loaded->conditions, sizeof(struct pp_condition));
+
+	/* Runs phases 1 and 2 over the whole text. */
+	clean_length = clean_text(pp, loaded, text, length, &ends_in_splice);
+
+	/* Finds out whether a non-empty text lacks the new-line that must end it. */
+	needs_newline = 0;
+	if (length > 0) {
+		if (clean_length == 0)
+			needs_newline = 1;
+		else if (loaded->text[clean_length - 1] != '\n')
+			needs_newline = 1;
+	}
+
+	/* Adds the missing new-line, naming the cause: a backslash at the end, or nothing at all. */
+	if (needs_newline) {
+		loc = pp_source_loc(loaded, clean_length);
+		if (ends_in_splice)
+			zc_warning(pp->diag, &loc, "backslash-newline at end of file");
+		else
+			zc_warning(pp->diag, &loc, "no newline at end of file");
+		loaded->text[clean_length] = '\n';
+		clean_length++;
+	}
+
+	/* Terminates the clean text so that the scanners may read one character past a test. */
+	loaded->text[clean_length] = '\0';
+	loaded->length = clean_length;
+	loaded->position = 0;
+
+	/* Succeeded: hands the source to the caller. */
+	*source = loaded;
+	return 0;
 }
 
 /*
@@ -66,13 +174,26 @@ void
 pp_source_free(
 	struct pp_source *source)
 {
-	ZC_UNUSED_PARAMETER(source);
+	/* Accepts NULL so that unwinding code need not test. */
+	if (source == NULL)
+		return;
 
-	ZC_STUB();
+	/* Releases what the source owns, then the source. */
+	free(source->text);
+	zc_vec_free(&source->line_map);
+	zc_vec_free(&source->conditions);
+	free(source);
 }
 
 /*
  * Phase 3: next token of the line; 1 token, 0 at end of line (newline consumed), -1 at end of file.
+ *
+ * The token carries LEADING_SPACE when white space or a comment came before
+ * it on its line and LINE_START when it is the first token of its logical
+ * line.  header_name_allowed lets "<x>" and "\"x\"" read as one header-name
+ * token (only an #include line has them).  A lexical error is diagnosed and
+ * the text up to the next new-line or quote is returned as a token, so that
+ * reading goes on.
  */
 int
 pp_lex_token(
@@ -81,13 +202,15 @@ pp_lex_token(
 	int header_name_allowed,
 	struct pp_token *token)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(header_name_allowed);
-	ZC_UNUSED_PARAMETER(token);
+	int bad;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Reads the token in the normal mode; a lexical error was already diagnosed. */
+	bad = 0;
+	status = lex_next(pp, source, header_name_allowed, 0, token, &bad);
+
+	/* Reports the token, the end of the line or the end of the text. */
+	return status;
 }
 
 /*
@@ -98,33 +221,80 @@ pp_lex_skip_line(
 	struct pp_state *pp,
 	struct pp_source *source)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(source);
+	struct pp_token token;
+	int bad;
+	int status;
 
-	ZC_STUB();
+	/* Reads tokens, ignoring them, until the new-line or the end of the text. */
+	do {
+		bad = 0;
+		status = lex_next(pp, source, 0, LEX_LOOSE, &token, &bad);
+	} while (status > 0);
 }
 
 /*
  * Presumed file/line/column of a clean offset.
+ *
+ * The line map holds an entry where each physical line starts, after each
+ * joined line and after each trigraph, so the column inside an entry is the
+ * entry's column plus the distance in clean characters.
  */
 struct zc_loc
 pp_source_loc(
 	const struct pp_source *source,
 	size_t offset)
 {
-	struct zc_loc stub_value;
+	struct zc_loc loc;
+	const struct pp_line_entry *entry;
+	size_t low;
+	size_t high;
+	size_t middle;
+	long presumed_line;
 
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(offset);
+	loc.file = source->presumed;
+	loc.line = 0;
+	loc.column = 0;
 
-	memset(&stub_value, 0, sizeof(stub_value));
+	/* A source without a map (a bare string) has no position to tell. */
+	if (source->line_map.count == 0)
+		return loc;
 
-	ZC_STUB();
-	return stub_value;
+	/* Finds the first entry that starts after the offset by bisection. */
+	low = 0;
+	high = source->line_map.count;
+	while (low < high) {
+		middle = low + (high - low) / 2;
+		entry = zc_vec_at(&source->line_map, middle);
+		if (entry->offset <= offset)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+
+	/* Takes the entry before it; an offset before the first entry belongs to the first. */
+	if (low > 0)
+		low--;
+	entry = zc_vec_at(&source->line_map, low);
+
+	/* Applies the #line adjustment to the physical line, never going below 0. */
+	presumed_line = (long)entry->line + source->line_offset;
+	if (presumed_line < 0)
+		presumed_line = 0;
+	loc.line = (unsigned long)presumed_line;
+	loc.column = entry->column;
+	if (offset > entry->offset)
+		loc.column += (unsigned long)(offset - entry->offset);
+
+	/* Succeeded: the position of the character at the offset. */
+	return loc;
 }
 
 /*
  * Lexes a standalone string (## result, -D value); quiet: no diagnostics, a lexical error only returns -1; 0 or -1.
+ *
+ * At most max_tokens tokens are read; *count tells how many.  A string that
+ * holds more tokens than that is cut there without a verdict on the rest.
+ * The tokens' locations name no file and count columns from 1.
  */
 int
 pp_lex_spelling(
@@ -136,16 +306,62 @@ pp_lex_spelling(
 	unsigned max_tokens,
 	unsigned *count)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(quiet);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(max_tokens);
-	ZC_UNUSED_PARAMETER(count);
+	struct pp_source scratch;
+	struct pp_token token;
+	unsigned stored;
+	int mode;
+	int bad;
+	int failed;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Makes a one-line source from a copy of the string, closed by a new-line. */
+	memset(&scratch, 0, sizeof(scratch));
+	scratch.text = zc_xmalloc(length + 2);
+	if (length > 0)
+		memcpy(scratch.text, text, length);
+	scratch.text[length] = '\n';
+	scratch.text[length + 1] = '\0';
+	scratch.length = length + 1;
+	scratch.at_line_start = 1;
+	zc_vec_init(&scratch.line_map, sizeof(struct pp_line_entry));
+	map_add(&scratch, 0, 1, 1);
+
+	/* Chooses whether errors are diagnosed. */
+	mode = 0;
+	if (quiet)
+		mode = LEX_QUIET;
+
+	/* Reads tokens until the end, the limit or the first lexical error. */
+	stored = 0;
+	failed = 0;
+	while (stored < max_tokens) {
+		bad = 0;
+		status = lex_next(pp, &scratch, 0, mode, &token, &bad);
+		if (bad)
+			failed = 1;
+		if (failed)
+			break;
+		if (status < 0)
+			break;
+		if (status == 0)
+			continue;
+		tokens[stored] = token;
+		stored++;
+	}
+
+	/* Releases the scratch source; the tokens' spellings live in the intern table. */
+	free(scratch.text);
+	zc_vec_free(&scratch.line_map);
+
+	/* Reports how many tokens were read. */
+	*count = stored;
+
+	/* Reports the lexical error, if any. */
+	if (failed)
+		return -1;
+
+	/* Succeeded: every token up to the end or the limit was read. */
+	return 0;
 }
 
 /*
@@ -157,86 +373,214 @@ pp_intern(
 	const char *text,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
+	const char *interned;
 
-	ZC_STUB();
-	return NULL;
+	/* Looks the spelling up, adding it when it is new. */
+	interned = zc_intern_text(&pp->intern, text, length);
+
+	/* Succeeded: the unique copy of the spelling. */
+	return interned;
 }
 
 /* Records the physical line and column of the clean text at offset. */
-ZC_STUB_STATIC static void
+static void
 map_add(
 	struct pp_source *source,
 	size_t offset,
 	unsigned long line,
 	unsigned long column)
 {
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(line);
-	ZC_UNUSED_PARAMETER(column);
+	struct pp_line_entry *last;
+	struct pp_line_entry *entry;
 
-	ZC_STUB();
+	/* A second position for the same offset replaces the first, so offsets stay increasing. */
+	if (source->line_map.count > 0) {
+		last = zc_vec_at(&source->line_map, source->line_map.count - 1);
+		if (last->offset == offset) {
+			last->line = line;
+			last->column = column;
+			return;
+		}
+	}
+
+	/* Appends the new position. */
+	entry = zc_vec_push(&source->line_map);
+	entry->offset = offset;
+	entry->line = line;
+	entry->column = column;
 }
 
 /* The character ??x stands for, or 0. */
-ZC_STUB_STATIC static int
+static int
 trigraph_replacement(
 	int third)
 {
-	ZC_UNUSED_PARAMETER(third);
+	/* Maps the third character of each of the nine trigraphs of C90 5.2.1.1 to what it stands for. */
+	switch (third) {
+	case '=':
+		return '#';
+	case '(':
+		return '[';
+	case '/':
+		return '\\';
+	case ')':
+		return ']';
+	case '\'':
+		return '^';
+	case '<':
+		return '{';
+	case '!':
+		return '|';
+	case '>':
+		return '}';
+	case '-':
+		return '~';
+	default:
+		break;
+	}
 
-	ZC_STUB();
+	/* Reports that ?? followed by this character is not a trigraph. */
 	return 0;
 }
 
-/* Returns new position. */
-ZC_STUB_STATIC static size_t
+/*
+ * Skips white space and comments from the source's position and returns the
+ * position of what follows; saw_space gets the LEX_WHITE_* bits.
+ */
+static size_t
 skip_white(
 	struct pp_state *pp,
 	struct pp_source *source,
 	int *saw_space,
 	int loose)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(saw_space);
-	ZC_UNUSED_PARAMETER(loose);
+	const char *text;
+	size_t length;
+	size_t position;
+	size_t after;
+	struct zc_loc loc;
+	int character;
+	int next;
 
-	ZC_STUB();
-	return 0;
+	text = source->text;
+	length = source->length;
+	position = source->position;
+
+	/* Skips white space and comments until something else turns up. */
+	for (;;) {
+		if (position >= length)
+			break;
+		character = (unsigned char)text[position];
+
+		/* White space is a separator only. */
+		if (character == ' ' || character == '\t' || character == '\v' || character == '\f') {
+			*saw_space |= LEX_WHITE_SEEN;
+			position++;
+			continue;
+		}
+		if (character != '/')
+			break;
+
+		/* A comment is replaced by one space; one that never closes swallows the rest of the text. */
+		next = (unsigned char)text[position + 1];
+		if (next == '*') {
+			*saw_space |= LEX_WHITE_SEEN;
+			after = find_comment_end(text, length, position + 2);
+			if (after != 0) {
+				position = after;
+				continue;
+			}
+
+			*saw_space |= LEX_WHITE_UNTERMINATED;
+			if ((loose & LEX_QUIET) == 0) {
+				loc = pp_source_loc(source, position);
+				zc_error(pp->diag, &loc, "unterminated comment");
+			}
+			position = length;
+			break;
+		}
+
+		/* A line comment exists only in the later standards, and never in assembler input. */
+		if (next == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler) {
+			*saw_space |= LEX_WHITE_SEEN;
+			after = skip_line_comment(text, position);
+			if (after <= position)
+				after = position + 2;
+			position = after;
+			continue;
+		}
+		break;
+	}
+
+	/* Succeeded: the position of the first character that is not white space. */
+	return position;
 }
 
 /* Returns the end of the identifier starting at position. */
-ZC_STUB_STATIC static size_t
+static size_t
 scan_identifier(
 	const char *text,
 	size_t position)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(position);
+	size_t end;
+	int continues;
 
-	ZC_STUB();
-	return 0;
+	/* Takes letters, digits and underscores; the first one was tested by the caller. */
+	end = position;
+	for (;;) {
+		continues = is_identifier_char((unsigned char)text[end]);
+		if (!continues)
+			break;
+		end++;
+	}
+
+	/* Succeeded: the end of the longest identifier. */
+	return end;
 }
 
 /* Returns the end of the pp-number starting at position (C90 6.1.8) */
-ZC_STUB_STATIC static size_t
+static size_t
 scan_pp_number(
 	const char *text,
 	size_t position)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(position);
+	size_t end;
+	int character;
+	int next;
+	int continues;
 
-	ZC_STUB();
-	return 0;
+	/* A number may start with a period, which the caller saw is followed by a digit. */
+	end = position;
+	if (text[end] == '.')
+		end++;
+
+	/* Extends over digits, identifier characters, periods and the signs after e and E. */
+	for (;;) {
+		character = (unsigned char)text[end];
+		if (character == 'e' || character == 'E') {
+			next = (unsigned char)text[end + 1];
+			if (next == '+' || next == '-') {
+				end += 2;
+				continue;
+			}
+		}
+
+		continues = is_identifier_char(character);
+		if (!continues && character != '.')
+			break;
+		end++;
+	}
+
+	/* Succeeded: the end of the longest pp-number. */
+	return end;
 }
 
-/* Returns the end of a character constant or string literal, telling whether its quote was closed. */
-ZC_STUB_STATIC static size_t
+/*
+ * Returns the end of a character constant or string literal, telling whether
+ * its quote was closed.  position is at the opening quote; an unclosed
+ * literal ends before the new-line, which is no part of it.
+ */
+static size_t
 scan_quoted(
 	struct pp_state *pp,
 	struct pp_source *source,
@@ -245,49 +589,128 @@ scan_quoted(
 	int loose,
 	int *terminated)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(position);
-	ZC_UNUSED_PARAMETER(quote);
-	ZC_UNUSED_PARAMETER(loose);
-	ZC_UNUSED_PARAMETER(terminated);
+	const char *text;
+	size_t length;
+	size_t end;
+	struct zc_loc loc;
+	int character;
 
-	ZC_STUB();
-	return 0;
+	text = source->text;
+	length = source->length;
+	*terminated = 0;
+
+	/* Walks to the closing quote, passing over the character after each backslash. */
+	end = position + 1;
+	while (end < length) {
+		character = (unsigned char)text[end];
+
+		/* The matching quote ends the literal. */
+		if (character == quote) {
+			*terminated = 1;
+			end++;
+			break;
+		}
+
+		/* A new-line ends an unclosed literal. */
+		if (character == '\n')
+			break;
+
+		/* A backslash protects the next character, unless that is the new-line. */
+		if (character == '\\' && end + 1 < length && text[end + 1] != '\n') {
+			end += 2;
+			continue;
+		}
+		end++;
+	}
+
+	/* Diagnoses an unclosed literal, except where it is allowed to be one. */
+	if (!*terminated && !pp->options->assembler && (loose & (LEX_LOOSE | LEX_QUIET)) == 0) {
+		loc = pp_source_loc(source, position);
+		if (quote == '\'')
+			zc_error(pp->diag, &loc, "unterminated character constant");
+		else
+			zc_error(pp->diag, &loc, "unterminated string literal");
+	}
+
+	/* Succeeded: the end of the literal. */
+	return end;
 }
 
 /* Length of the longest punctuator at position, 0 if none. */
-ZC_STUB_STATIC static size_t
+static size_t
 scan_punctuator(
 	const char *text,
 	size_t position)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(position);
+	size_t index;
+	int matched;
+	int character;
+	const char *found;
 
-	ZC_STUB();
+	/* Tries the three-character punctuators first, so that the longest match wins. */
+	for (index = 0;
+	     index < ZC_COUNTOF(punctuators_3);
+	     index++) {
+		matched = matches_at(text, position, punctuators_3[index]);
+		if (matched)
+			return 3;
+	}
+
+	/* Then the two-character ones. */
+	for (index = 0;
+	     index < ZC_COUNTOF(punctuators_2);
+	     index++) {
+		matched = matches_at(text, position, punctuators_2[index]);
+		if (matched)
+			return 2;
+	}
+
+	/* Then a single character; the terminating NUL is not one. */
+	character = (unsigned char)text[position];
+	if (character == 0)
+		return 0;
+	found = strchr(punctuators_1, character);
+	if (found != NULL)
+		return 1;
+
+	/* Reports that no punctuator starts here. */
 	return 0;
 }
 
 /* Tells whether a character may start an identifier. */
-ZC_STUB_STATIC static int
+static int
 is_identifier_start(
 	int character)
 {
-	ZC_UNUSED_PARAMETER(character);
+	/* Letters of the basic character set and the underscore start one. */
+	if (character >= 'a' && character <= 'z')
+		return 1;
+	if (character >= 'A' && character <= 'Z')
+		return 1;
+	if (character == '_')
+		return 1;
 
-	ZC_STUB();
+	/* Reports that anything else, including '$' and bytes above 127, does not. */
 	return 0;
 }
 
 /* Tells whether a character may continue an identifier. */
-ZC_STUB_STATIC static int
+static int
 is_identifier_char(
 	int character)
 {
-	ZC_UNUSED_PARAMETER(character);
+	int starts;
 
-	ZC_STUB();
+	/* Anything that starts an identifier continues it. */
+	starts = is_identifier_start(character);
+	if (starts)
+		return 1;
+
+	/* So does a decimal digit. */
+	if (character >= '0' && character <= '9')
+		return 1;
+
+	/* Reports that nothing else does. */
 	return 0;
 }
 
@@ -347,4 +770,400 @@ scan_encoding_prefix(
 
 	ZC_STUB();
 	return 0;
+}
+
+/* Returns 1 for a new-line at position, 2 for a CR LF there, else 0. */
+static size_t
+newline_length(
+	const char *text,
+	size_t length,
+	size_t position)
+{
+	/* Nothing lies at or after the end. */
+	if (position >= length)
+		return 0;
+
+	/* A line feed is a new-line by itself. */
+	if (text[position] == '\n')
+		return 1;
+
+	/* A carriage return is one only in front of a line feed; alone it is an ordinary character. */
+	if (text[position] == '\r' && position + 1 < length && text[position + 1] == '\n')
+		return 2;
+
+	/* Reports that this is no new-line. */
+	return 0;
+}
+
+/*
+ * Runs phases 1 and 2 over length bytes of text into source->text and the
+ * line map, and returns the number of clean characters (the buffer has room
+ * for the new-line and the NUL that the caller adds).  *ends_in_splice tells
+ * whether the last thing read was a backslash-newline.
+ */
+static size_t
+clean_text(
+	struct pp_state *pp,
+	struct pp_source *source,
+	const char *text,
+	size_t length,
+	int *ends_in_splice)
+{
+	char *clean;
+	size_t in;
+	size_t out;
+	size_t skip;
+	size_t consumed;
+	unsigned long line;
+	unsigned long column;
+	struct zc_loc loc;
+	int character;
+	int replacement;
+	int is_trigraph;
+	int nul_reported;
+
+	/* Gets room for the clean text: never longer than the input plus a new-line and a NUL. */
+	clean = zc_xmalloc(length + 2);
+	source->text = clean;
+	in = 0;
+	out = 0;
+	line = 1;
+	column = 1;
+	nul_reported = 0;
+	*ends_in_splice = 0;
+	map_add(source, 0, 1, 1);
+
+	/* Reads the input one source character at a time. */
+	while (in < length) {
+		character = (unsigned char)text[in];
+		consumed = 1;
+		is_trigraph = 0;
+
+		/* Folds a trigraph into the character it stands for. */
+		if (character == '?' && in + 2 < length && text[in + 1] == '?') {
+			replacement = trigraph_replacement((unsigned char)text[in + 2]);
+			if (replacement != 0) {
+				character = replacement;
+				consumed = 3;
+				is_trigraph = 1;
+			}
+		}
+
+		/* Joins a backslash that ends its line (possibly written ??/) with the next line. */
+		if (character == '\\') {
+			skip = newline_length(text, length, in + consumed);
+			if (skip != 0) {
+				in += consumed + skip;
+				line++;
+				column = 1;
+				*ends_in_splice = 1;
+				map_add(source, out, line, column);
+				continue;
+			}
+		}
+		*ends_in_splice = 0;
+
+		/* Ends the line at a new-line; CR LF is turned into the one character LF. */
+		if (!is_trigraph) {
+			skip = newline_length(text, length, in);
+			if (skip != 0) {
+				clean[out] = '\n';
+				out++;
+				in += skip;
+				line++;
+				column = 1;
+				map_add(source, out, line, column);
+				continue;
+			}
+		}
+
+		/* Replaces a NUL byte by a space and warns about the first one. */
+		if (character == 0) {
+			if (!nul_reported) {
+				loc = pp_source_loc(source, out);
+				zc_warning(pp->diag, &loc, "null character treated as a space");
+				nul_reported = 1;
+			}
+			character = ' ';
+		}
+
+		/* Copies the character; a trigraph shifts the physical columns, so it gets its own map entry. */
+		clean[out] = (char)character;
+		out++;
+		in += consumed;
+		column += consumed;
+		if (is_trigraph)
+			map_add(source, out, line, column);
+	}
+
+	/* Succeeded: the clean text has out characters. */
+	return out;
+}
+
+/* Returns the position after the asterisk-slash that closes a comment whose body starts at from, or 0 if it never closes. */
+static size_t
+find_comment_end(
+	const char *text,
+	size_t length,
+	size_t from)
+{
+	size_t index;
+
+	/* Looks for an asterisk followed by a slash, starting after the opening pair so that a slash-asterisk-slash does not close itself. */
+	for (index = from;
+	     index + 1 < length;
+	     index++) {
+		if (text[index] == '*' && text[index + 1] == '/')
+			return index + 2;
+	}
+
+	/* Reports that the comment is not closed. */
+	return 0;
+}
+
+/*
+ * Returns the end of a header-name (C90 3.1.7) at position, or 0 if none: a
+ * non-empty run up to ">" for "<" or up to a second quote for a quote,
+ * without a new-line in it.  Backslashes mean nothing in it.
+ */
+static size_t
+scan_header_name(
+	const char *text,
+	size_t length,
+	size_t position)
+{
+	size_t end;
+	int close;
+
+	/* Chooses the closing character from the opening one. */
+	close = '"';
+	if (text[position] == '<')
+		close = '>';
+
+	/* Looks for the closing character before the end of the line. */
+	end = position + 1;
+	while (end < length && text[end] != '\n' && text[end] != close)
+		end++;
+	if (end >= length || text[end] != close)
+		return 0;
+
+	/* An empty sequence is no header-name. */
+	if (end == position + 1)
+		return 0;
+
+	/* Succeeded: the position after the closing character. */
+	return end + 1;
+}
+
+/* Tells whether the text at position starts with pattern; the NUL ends the text, so no pattern runs past it. */
+static int
+matches_at(
+	const char *text,
+	size_t position,
+	const char *pattern)
+{
+	size_t index;
+
+	/* Compares the characters of the pattern with those of the text. */
+	for (index = 0;
+	     pattern[index] != '\0';
+	     index++) {
+		if (text[position + index] != pattern[index])
+			return 0;
+	}
+
+	/* Succeeded: the whole pattern matched. */
+	return 1;
+}
+
+/*
+ * Scans the token that starts at start and returns its end, with its kind.
+ * *bad is set when the token is a lexical error that was (or in quiet mode
+ * would have been) diagnosed.
+ */
+static size_t
+scan_token(
+	struct pp_state *pp,
+	struct pp_source *source,
+	size_t start,
+	int header_name_allowed,
+	int mode,
+	enum pp_token_kind *kind,
+	int *bad)
+{
+	const char *text;
+	size_t length;
+	size_t end;
+	size_t prefix;
+	size_t after;
+	size_t operator_length;
+	const char *digraph_spelling;
+	int character;
+	int quote;
+	int terminated;
+	int is_start;
+
+	text = source->text;
+	length = source->length;
+	character = (unsigned char)text[start];
+
+	/* Reads a header-name where the directive allows one; otherwise the characters are read as ordinary tokens. */
+	if (header_name_allowed && (character == '<' || character == '"')) {
+		end = scan_header_name(text, length, start);
+		if (end != 0) {
+			*kind = PP_TOKEN_HEADER_NAME;
+			return end;
+		}
+	}
+
+	/* Finds the prefix of a character constant or string literal: L always, u8 u U in the last standard. */
+	prefix = 0;
+	if (character == 'L' && (text[start + 1] == '\'' || text[start + 1] == '"'))
+		prefix = 1;
+	else if (pp->options->standard == PP_STD_C17)
+		prefix = scan_encoding_prefix(text, start);
+
+	/* Reads a character constant or a string literal. */
+	quote = (unsigned char)text[start + prefix];
+	if (quote == '\'' || quote == '"') {
+		end = scan_quoted(pp, source, start + prefix, quote, mode, &terminated);
+		if (quote == '\'')
+			*kind = PP_TOKEN_CHAR_CONSTANT;
+		else
+			*kind = PP_TOKEN_STRING_LITERAL;
+		if (terminated)
+			return end;
+
+		/* An unclosed quote in assembler input is a lone character, as in a comment's apostrophe. */
+		if (pp->options->assembler) {
+			if (prefix == 0) {
+				*kind = PP_TOKEN_OTHER;
+				return start + 1;
+			}
+		} else {
+			if ((mode & LEX_LOOSE) == 0)
+				*bad = 1;
+			return end;
+		}
+	}
+
+	/* Reads an identifier; the later standards may continue it with universal character names. */
+	is_start = is_identifier_start(character);
+	if (is_start) {
+		end = scan_identifier(text, start);
+		if (pp->options->standard != PP_STD_C89) {
+			while (text[end] == '\\' && (text[end + 1] == 'u' || text[end + 1] == 'U')) {
+				after = scan_ucn(pp, source, end, 1);
+				if (after <= end)
+					break;
+				end = scan_identifier(text, after);
+			}
+		}
+		*kind = PP_TOKEN_IDENTIFIER;
+		return end;
+	}
+
+	/* Reads a pp-number: a digit, or a period followed by a digit. */
+	if ((character >= '0' && character <= '9') ||
+	    (character == '.' && text[start + 1] >= '0' && text[start + 1] <= '9')) {
+		*kind = PP_TOKEN_PP_NUMBER;
+		end = scan_pp_number(text, start);
+		return end;
+	}
+
+	/* Reads a digraph in the later standards, where it is a punctuator spelled differently. */
+	if (pp->options->standard != PP_STD_C89) {
+		digraph_spelling = NULL;
+		operator_length = scan_digraph(text, start, &digraph_spelling);
+		if (operator_length > 0) {
+			*kind = PP_TOKEN_PUNCTUATOR;
+			return start + operator_length;
+		}
+	}
+
+	/* Reads the longest punctuator. */
+	operator_length = scan_punctuator(text, start);
+	if (operator_length > 0) {
+		*kind = PP_TOKEN_PUNCTUATOR;
+		return start + operator_length;
+	}
+
+	/* Anything else is one character of its own. */
+	*kind = PP_TOKEN_OTHER;
+	return start + 1;
+}
+
+/*
+ * The reader behind the public functions: skips white space, then scans one
+ * token or consumes the new-line.  *bad is set when a lexical error occurred.
+ */
+static int
+lex_next(
+	struct pp_state *pp,
+	struct pp_source *source,
+	int header_name_allowed,
+	int mode,
+	struct pp_token *token,
+	int *bad)
+{
+	size_t start;
+	size_t end;
+	int white;
+	int character;
+	enum pp_token_kind kind;
+	unsigned flags;
+
+	memset(token, 0, sizeof(*token));
+
+	/* Skips the white space and comments in front of the token. */
+	white = 0;
+	start = skip_white(pp, source, &white, mode);
+	source->position = start;
+	if ((white & LEX_WHITE_UNTERMINATED) != 0)
+		*bad = 1;
+
+	/* Reports the end of the text. */
+	if (start >= source->length)
+		return -1;
+
+	/* Reports the end of the line; the next token starts a new logical line. */
+	character = (unsigned char)source->text[start];
+	if (character == '\n') {
+		source->position = start + 1;
+		source->at_line_start = 1;
+		return 0;
+	}
+
+	/* Scans the token and makes sure that progress is made whatever the scanners said. */
+	kind = PP_TOKEN_OTHER;
+	end = scan_token(pp, source, start, header_name_allowed, mode, &kind, bad);
+	if (end <= start) {
+		end = start + 1;
+		kind = PP_TOKEN_OTHER;
+	}
+
+	/* Works out the token's flags: spacing, first on its logical line, spelled in a system header. */
+	flags = 0;
+	if ((white & LEX_WHITE_SEEN) != 0)
+		flags |= PP_TOKEN_LEADING_SPACE;
+	if (source->at_line_start)
+		flags |= PP_TOKEN_LINE_START;
+	if (source->system)
+		flags |= PP_TOKEN_SYSTEM_HEADER;
+
+	/* Fills the token with its kind, spelling, place and origin. */
+	token->kind = kind;
+	token->spelling = pp_intern(pp, source->text + start, end - start);
+	token->length = end - start;
+	token->loc = pp_source_loc(source, start);
+	token->flags = flags;
+	token->hide_set = 0;
+	token->depth = source->depth;
+
+	/* Moves past the token. */
+	source->position = end;
+	source->at_line_start = 0;
+
+	/* Succeeded: one token was read. */
+	return 1;
 }
