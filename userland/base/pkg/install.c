@@ -315,6 +315,7 @@ static int
 install_check_platform(
 	const struct install_state *state)
 {
+	unsigned base_abi;
 	int difference;
 
 	/* The machine. */
@@ -329,6 +330,15 @@ install_check_platform(
 	if (difference != 0 && !state->conf->force) {
 		pkg_error("%s is made for %s, this system is %s (-f installs it anyway)", state->meta.name, state->meta.abi, state->conf->abi);
 		return EINVAL;
+	}
+
+	/* The base ABI: a package built for a newer base than this one's is refused. */
+	if (state->meta.base_abi != 0U) {
+		base_abi = conf_base_abi(state->conf);
+		if (state->meta.base_abi > base_abi && !state->conf->force) {
+			pkg_error("%s-%s needs base ABI %u, this system has %u (use -f to install anyway)", state->meta.name, state->meta.version, state->meta.base_abi, base_abi);
+			return EINVAL;
+		}
 	}
 
 	/* Succeeded: the package is for this system. */
