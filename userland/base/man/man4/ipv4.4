@@ -83,7 +83,9 @@ At level
 the type of service byte of the packets sent, and the request to receive the
 byte of each received datagram as a control message.
 The low eight bits of the value are used.
-A TCP socket always keeps the ECN bits of the byte clear.
+A TCP socket keeps the ECN bits of the byte clear in what it sets: TCP marks
+its new data ECN-capable itself once the connection agreed ECN (see
+.BR net.tcp.ecn ).
 .TP
 .BR TCP_NODELAY ", " TCP_MAXUNACKTIME
 At level
@@ -110,13 +112,23 @@ Read only: the connection's
 .I "struct tcp_info"
 in FreeBSD's layout, defined in
 .IR <netinet/tcp.h> :
-its state, the options agreed, the round trip and timeout in microseconds,
-the windows, the sequence numbers and counts of resends and tail loss
-probes.
+its state, the options agreed (with
+.B TCPI_OPT_ECN
+for ECN, and
+.B TCPI_OPT_ACE
+too for Accurate ECN), the round trip and timeout in microseconds,
+the windows, the sequence numbers, counts of resends and tail loss
+probes, and the packets received marked Congestion Experienced and those the
+peer reported marked.
+Under Accurate ECN the six byte counts that FreeBSD names
+.I __tcpi_*_bytes
+are filled: the payload bytes received ECT(1), ECT(0) and CE, and those the
+peer reported.
 The fields this TCP does not keep are 0.
 .TP
 .B TCP_CONGESTION
-The name of the congestion control, "reno" or "cubic".
+The name of the congestion control, "reno", "cubic" or "bbr" (BBR version 3,
+which paces at the rate it measures).
 Another name fails with
 .BR ESRCH .
 .TP
@@ -273,13 +285,24 @@ Sockets of both IPv4 and IPv6 are included.
 .TP
 .B net.tcp.congestion
 The congestion control that new TCP sockets start with, as a string:
-.B reno
-or
-.BR cubic .
+.BR reno ,
+.B cubic
+(the default) or
+.BR bbr .
 Only the superuser can set it; an unknown name fails with
 .BR ESRCH ,
 and an empty one with
 .BR EINVAL .
+.TP
+.B net.tcp.ecn
+Explicit Congestion Notification for the connections opened from then on, a
+32-bit integer: 0 none, 1 ask for ECN (RFC 3168) and agree to it, 2 (the
+default) only agree to it, 3 ask for Accurate ECN (RFC 9768) and agree to it
+or to ECN, 4 agree to Accurate ECN or ECN without asking.
+Only the superuser can set it; another value fails with
+.BR EINVAL .
+See
+.BR sysctl (7).
 .SH BUGS
 The IPv4 route table holds at most 16 routes.
 The kernel has no options to join an IP multicast group.

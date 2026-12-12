@@ -99,6 +99,18 @@
 #define PACKET_BUF_RX_CSUM_IPV4		0x00000004U
 #define PACKET_BUF_RX_CSUM_L4		0x00000008U
 
+/*
+ * The values of a received packet's ECN field: not ECN-capable, ECT(1),
+ * ECT(0), and Congestion Experienced.
+ *
+ * Values referenced: RFC 3168 section 5 (the ECN field's codepoints).
+ */
+#define PACKET_BUF_ECN_NOT_ECT	0x0U
+#define PACKET_BUF_ECN_ECT1	0x1U
+#define PACKET_BUF_ECN_ECT0	0x2U
+#define PACKET_BUF_ECN_CE	0x3U
+#define PACKET_BUF_ECN_MASK	0x3U
+
 struct net_device;
 
 /*
@@ -154,6 +166,14 @@ struct packet_buf {
 	 * IP_TOS or IPV6_TCLASS asks for, 0 for every other packet.
 	 */
 	uint8_t traffic_class;
+	/*
+	 * The ECN field (PACKET_BUF_ECN_*) the IP header of a received packet
+	 * came with.  IPv4 and IPv6 input record it on every packet they
+	 * hand to a protocol, an IPv6 datagram's after reassembly has
+	 * combined its fragments' fields (RFC 3168 section 5.3); a packet
+	 * that did not come through IP input has 0, not ECN-capable.
+	 */
+	uint8_t ecn;
 	/*
 	 * What a datagram queued for a socket came with, kept on the packet
 	 * queued for a socket that asked for it: the Type of Service byte or

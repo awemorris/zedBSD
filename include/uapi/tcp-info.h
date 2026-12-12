@@ -53,8 +53,8 @@ extern "C" {
  * One connection, in FreeBSD's layout: its fields, their order and their
  * units, so that software written for FreeBSD's TCP_INFO reads it as it
  * is.  The fields whose names begin with two underscores are kept for the
- * layout and are 0, as on FreeBSD; so are those of what this TCP does not
- * have (TOE, ECN).
+ * layout and are 0, as on FreeBSD, except Accurate ECN's byte counts
+ * (below); so are those of what this TCP does not have (TOE).
  *
  * tcpi_state is TCPS_*, tcpi_options TCPI_OPT_*.  tcpi_snd_wscale is the
  * shift of the windows the peer advertises, tcpi_rcv_wscale this end's;
@@ -76,6 +76,17 @@ extern "C" {
  * loss probes and tcpi_total_tlp_bytes their bytes.  tcpi_rcv_numsacks is
  * the blocks of data held past a gap that this end's SACK option reports,
  * and tcpi_dupacks the duplicate acknowledgements received in a row.
+ *
+ * ECN (RFC 3168) and Accurate ECN (RFC 9768): tcpi_options has
+ * TCPI_OPT_ECN when the ends agreed either, and TCPI_OPT_ACE too when they
+ * agreed Accurate ECN.  tcpi_received_ce counts the packets received
+ * marked Congestion Experienced, and tcpi_delivered_ce those the peer
+ * reported marked (by its Accurate ECN counter, or under RFC 3168 by the
+ * acknowledgements with ECE this end acted on, one a round trip).  Under
+ * Accurate ECN the six __tcpi_*_bytes fields after them, though named as
+ * FreeBSD keeps them, are filled: the payload bytes received with each ECN
+ * codepoint (ECT(1), ECT(0), CE) and those the peer's Accurate ECN option
+ * reported, each wrapping at 2^32 (Linux's tcpi_*_bytes).
  *
  * Values referenced: FreeBSD 15.0-RELEASE sys/netinet/tcp.h (struct tcp_info: the
  * fields' names, order, types and units).

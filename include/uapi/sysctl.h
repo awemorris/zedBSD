@@ -291,7 +291,7 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
 
 /*
  * net.tcp.congestion: the congestion control a new TCP socket starts with,
- * as its name ("reno" or "cubic", TCP_CONGESTION's names).  Reading gives
+ * as its name ("reno", "cubic" or "bbr", TCP_CONGESTION's names).  Reading gives
  * the name and its NUL; the superuser sets another by its name (EINVAL for
  * an empty one, ESRCH for one the kernel does not have).  A socket that
  * already exists keeps its own.
@@ -355,6 +355,27 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  * larger packets with no ICMP message to say so (1 by default).
  */
 #define NET_TCP_PMTUD_BLACKHOLE	10
+/*
+ * net.tcp.ecn: Explicit Congestion Notification, a uint32_t the superuser
+ * sets for the connections opened from then on (FreeBSD's
+ * net.inet.tcp.ecn.enable values).  0: none.  1: a connection asks for
+ * ECN (RFC 3168) and agrees to it when asked.  2 (the default): it only
+ * agrees when asked.  3: it asks for Accurate ECN (RFC 9768) and agrees to
+ * it or to ECN when asked.  4: it agrees to Accurate ECN or ECN when asked
+ * and asks for neither.  Another value is refused with EINVAL.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE sys/netinet/tcp_ecn.c
+ * (net.inet.tcp.ecn.enable, V_tcp_do_ecn: the values 0 to 4, their
+ * meanings, and the default 2).
+ */
+#define NET_TCP_ECN		11
+
+/* net.tcp.ecn's values, as above; the names are this system's. */
+#define TCP_ECN_OFF		0U
+#define TCP_ECN_ON		1U
+#define TCP_ECN_ACCEPT		2U
+#define TCP_ECN_ACCURATE	3U
+#define TCP_ECN_ACCURATE_ACCEPT	4U
 
 /* What a test loss rule drops: nothing, data segments going out, or pure acknowledgements coming in. */
 #define TCP_TEST_LOSS_OFF	0U
@@ -398,9 +419,10 @@ _Static_assert(sizeof(struct tcp_test_loss) == 48U,
 
 /*
  * The version of the net.tcpstats layout (2: the congestion control's
- * fields at the end of an entry; 3: the loss recovery counts after them).
+ * fields at the end of an entry; 3: the loss recovery counts after them;
+ * 4: the ECN, SYN cookie, Fast Open, offload and BBR fields after those).
  */
-#define TCP_STATS_VERSION	3U
+#define TCP_STATS_VERSION	4U
 
 /* The address family of an entry: its addresses are IPv4 (4 bytes) or IPv6 (16). */
 #define TCP_STATS_FAMILY_INET	4U
@@ -430,10 +452,41 @@ _Static_assert(sizeof(struct tcp_test_loss) == 48U,
  * have yet stays 0.
  */
 #define TCP_STATS_HAVE_RECOVERY	0x00000080U
+/* ecn_state and the ECN counts, ce_in to ecn_cuts, are kept (version 4). */
+#define TCP_STATS_HAVE_ECN	0x00000100U
+/* The SYN cookie counts, syncookies_sent to syncookies_refused, are kept (version 4). */
+#define TCP_STATS_HAVE_SYNCOOKIES	0x00000200U
+/* The Fast Open counts, fastopen_cookies_sent to fastopen_fallbacks, are kept (version 4). */
+#define TCP_STATS_HAVE_FASTOPEN	0x00000400U
+/* The offload counts, tso_frames and gro_merges, are kept (version 4). */
+#define TCP_STATS_HAVE_OFFLOAD	0x00000800U
+/* bbr_state, bbr_bandwidth and bbr_min_rtt_us are kept: the entry's congestion control is BBR (version 4). */
+#define TCP_STATS_HAVE_BBR	0x00001000U
 
-/* The congestion control of an entry (cc): RFC 5681's (NewReno) or CUBIC (RFC 9438). */
+/*
+ * The congestion control of an entry (cc): RFC 5681's (NewReno), CUBIC
+ * (RFC 9438), or BBR (version 3, the IETF's draft-ietf-ccwg-bbr).
+ */
 #define TCP_STATS_CC_RENO	0U
 #define TCP_STATS_CC_CUBIC	1U
+#define TCP_STATS_CC_BBR	2U
+
+/*
+ * What a connection's ECN is (ecn_state): none, RFC 3168's, or Accurate
+ * ECN (RFC 9768).
+ */
+#define TCP_STATS_ECN_NONE	0U
+#define TCP_STATS_ECN_CLASSIC	1U
+#define TCP_STATS_ECN_ACCURATE	2U
+
+/* BBR's state (bbr_state), the draft's names. */
+#define TCP_STATS_BBR_STARTUP		0U
+#define TCP_STATS_BBR_DRAIN		1U
+#define TCP_STATS_BBR_PROBE_BW_DOWN	2U
+#define TCP_STATS_BBR_PROBE_BW_CRUISE	3U
+#define TCP_STATS_BBR_PROBE_BW_REFILL	4U
+#define TCP_STATS_BBR_PROBE_BW_UP	5U
+#define TCP_STATS_BBR_PROBE_RTT		6U
 
 /*
  * cwnd_state's bits: the window held back a queued segment in this round
@@ -537,6 +590,29 @@ struct tcp_stats_header {
  * (pacing_waits); segments PAWS dropped (paws_drops); and changes of the
  * segment size for the path MTU (pmtu_changes: an IPv6 Packet Too Big, an
  * IPv4 fragmentation needed, or the black hole fallback).
+ *
+ * With TCP_STATS_HAVE_ECN: what ECN the connection agreed
+ * (ecn_state, TCP_STATS_ECN_*); packets received marked Congestion
+ * Experienced (ce_in); the packets the peer reported marked, by
+ * acknowledgements with ECE under RFC 3168 or by the Accurate ECN counter
+ * (ce_delivered); segments sent with CWR (cwr_out); and window cuts for
+ * those reports, at most one a round trip (ecn_cuts).
+ *
+ * With TCP_STATS_HAVE_SYNCOOKIES, on a listening socket: SYN cookies sent,
+ * cookies that came back valid and made a connection, and those refused
+ * (forged, too old, or met a full accept queue).
+ *
+ * With TCP_STATS_HAVE_FASTOPEN: Fast Open cookies sent, SYNs whose data
+ * was taken, and Fast Open attempts that fell back to a plain handshake.
+ *
+ * With TCP_STATS_HAVE_OFFLOAD: segmentation offload frames handed to the
+ * device (tso_frames) and received segments merged before TCP
+ * (gro_merges).
+ *
+ * With TCP_STATS_HAVE_BBR: BBR's state (bbr_state, TCP_STATS_BBR_*), its
+ * estimate of the path's bandwidth in bytes per second (bbr_bandwidth),
+ * and the shortest round trip it keeps (bbr_min_rtt_us; 0 before the first
+ * sample).
  */
 struct tcp_stats_entry {
 	uint32_t family;
@@ -605,11 +681,28 @@ struct tcp_stats_entry {
 	uint64_t pacing_waits;
 	uint64_t paws_drops;
 	uint64_t pmtu_changes;
+	uint32_t ecn_state;
+	uint32_t bbr_state;
+	uint64_t ce_in;
+	uint64_t ce_delivered;
+	uint64_t cwr_out;
+	uint64_t ecn_cuts;
+	uint64_t syncookies_sent;
+	uint64_t syncookies_accepted;
+	uint64_t syncookies_refused;
+	uint64_t fastopen_cookies_sent;
+	uint64_t fastopen_data_accepted;
+	uint64_t fastopen_fallbacks;
+	uint64_t tso_frames;
+	uint64_t gro_merges;
+	uint64_t bbr_bandwidth;
+	uint32_t bbr_min_rtt_us;
+	uint32_t reserved4;
 };
 
 _Static_assert(sizeof(struct tcp_stats_header) == 72U,
     "net.tcpstats header ABI must be identical on ILP32 and LP64");
-_Static_assert(sizeof(struct tcp_stats_entry) == 416U,
+_Static_assert(sizeof(struct tcp_stats_entry) == 536U,
     "net.tcpstats entry ABI must be identical on ILP32 and LP64");
 
 /* Firmware RAM and actually managed RAM are distinct. */

@@ -106,6 +106,7 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_NET, NET_TCP, NET_TCP_TIMESTAMPS }, 3, "net.tcp.timestamps"},
 	{{ CTL_NET, NET_TCP, NET_TCP_PMTUD }, 3, "net.tcp.pmtud"},
 	{{ CTL_NET, NET_TCP, NET_TCP_PMTUD_BLACKHOLE }, 3, "net.tcp.pmtud_blackhole"},
+	{{ CTL_NET, NET_TCP, NET_TCP_ECN }, 3, "net.tcp.ecn"},
 #if CONFIG_TCP_TEST_LOSS
 	{{ CTL_NET, NET_TCP, NET_TCP_TEST_LOSS }, 3, "net.tcp.test_loss"},
 #endif
@@ -1176,7 +1177,7 @@ sysctl_tcp_congestion(
 
 /*
  * Reports or sets one of TCP's switches (net.tcp.rack and the like): a
- * uint32_t of 0 or 1, set by the superuser.
+ * uint32_t of 0 or 1 (net.tcp.ecn: 0 to 4), set by the superuser.
  */
 static int
 sysctl_tcp_switch(
