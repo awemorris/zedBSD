@@ -644,6 +644,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/resource.c \
 	src/drivers/gpu/xe/command.c \
 	src/drivers/gpu/xe/job.c \
+	src/drivers/gpu/xe/display/bootfb.c \
 	src/drivers/gpu/xe/compiler/compile.c \
 	src/drivers/gpu/xe/compiler/eu.c \
 	src/drivers/gpu/xe/vk/vk-batch.c \

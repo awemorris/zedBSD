@@ -596,6 +596,7 @@ struct xe_recovery {
 
 struct xe_telemetry;
 struct xe_node;
+struct xe_bootfb;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -661,6 +662,9 @@ struct xe_device {
 
 	/* The GPU node once published (session.h), NULL before and after. */
 	struct xe_node *node;
+
+	/* The display on the firmware's framebuffer (display/bootfb.h), NULL when the device has none. */
+	struct xe_bootfb *bootfb;
 };
 
 /*
