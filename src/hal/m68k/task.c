@@ -245,6 +245,16 @@ hal_task_fork_current(
 	hal_memset(stack, 0, M68K_DISPATCH_REG_BYTES);
 	child->resume_sp = stack;
 
+	/*
+	 * Copies the contexts saved by the signal handlers the parent is
+	 * inside.  A fork in a handler leaves the child in the same handler,
+	 * and its return from it restores the context of the copy.
+	 */
+	hal_memcpy(child->signal_frame, running_task->signal_frame, sizeof(child->signal_frame));
+	hal_memcpy(child->signal_frame_size, running_task->signal_frame_size, sizeof(child->signal_frame_size));
+	hal_memcpy(child->signal_token, running_task->signal_token, sizeof(child->signal_token));
+	child->signal_depth = running_task->signal_depth;
+
 	/* Succeeded: the child runs at its first switch. */
 	task_add(child);
 	return child;
@@ -451,6 +461,45 @@ hal_task_signal_return(
 	running_task->signal_depth = depth;
 
 	/* Succeeded: the exception returns into the interrupted frame. */
+	return 0;
+}
+
+/*
+ * Forgets the context the innermost signal handler interrupted, without
+ * restoring it.
+ */
+int
+hal_task_signal_discard(
+	uint32_t token)
+{
+	unsigned depth;
+
+	/* Requires a user frame. */
+	if (running_task == NULL || running_task->active_user_frame == NULL)
+		return -1;
+
+	/* Requires a handler to forget. */
+	if (running_task->signal_depth == 0)
+		return -1;
+
+	/* Refuses the token 0, which no handler is given. */
+	if (token == 0)
+		return -1;
+
+	/* Refuses a token that is not the innermost handler's. */
+	depth = running_task->signal_depth - 1U;
+	if (token != running_task->signal_token[depth])
+		return -1;
+
+	/*
+	 * Drops the saved context and leaves the frame and the live
+	 * floating-point state alone: the program left the handler by
+	 * longjmp(), and what runs now is not what the context would resume.
+	 */
+	running_task->signal_token[depth] = 0;
+	running_task->signal_depth = depth;
+
+	/* Succeeded: the handler below is now the innermost. */
 	return 0;
 }
 
