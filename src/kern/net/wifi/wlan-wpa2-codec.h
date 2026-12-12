@@ -30,6 +30,13 @@
 #define WLAN_WPA2_RATE_MAX 12U
 #define WLAN_WPA2_EAPOL_KEY_DATA_MAX 512U
 
+/*
+ * The most bytes of elements a station adds to its association request
+ * after the RSN element (its high-throughput capabilities and WMM
+ * Information take at most 79).
+ */
+#define WLAN_WPA2_ASSOC_ELEMENTS_MAX 128U
+
 enum wlan_wpa2_eapol_message {
 	WLAN_WPA2_EAPOL_MESSAGE_1 = 1,
 	WLAN_WPA2_EAPOL_MESSAGE_2 = 2,
@@ -115,6 +122,8 @@ wlan_wpa2_assoc_request_build(
 	size_t ssid_length,
 	const uint8_t *rates,
 	size_t rate_count,
+	const uint8_t *elements,
+	size_t elements_length,
 	size_t *result_length);
 
 int

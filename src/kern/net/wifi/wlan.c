@@ -17,6 +17,17 @@
  * station spinlock; control methods that may sleep in a bus driver are
  * serialized by a separate control gate.  Scan results are staged per
  * scan and published as an immutable snapshot for the ioctl interface.
+ *
+ * A SoftMAC radio may also register what it supports beyond the legacy
+ * rates (WMM, HT, VHT, HE, block-ack sessions, transmit completion
+ * tracking).  Only then does the station advertise high-throughput elements,
+ * agree a link with the access point, send QoS data with its own sequence
+ * numbers per TID, run the block-ack sessions (wlan-ba) and reorder what
+ * arrives in them (wlan-reorder), and hold each data packet until the
+ * radio reports it sent.  That state belongs to one connection generation:
+ * it lives under the control gate and is discarded when the generation
+ * ends.  A radio that registers nothing sees exactly the frames it saw
+ * before.
  */
 
 #include "kern/net/wlan.h"
@@ -28,8 +39,11 @@
 #include "kern/random.h"
 #include "kern/net/net-device.h"
 #include "kern/net/packet-buf.h"
+#include "kern/net/wifi/wlan-ba.h"
 #include "kern/net/wifi/wlan-fullmac.h"
+#include "kern/net/wifi/wlan-ht.h"
 #include "kern/net/wifi/wlan-l2.h"
+#include "kern/net/wifi/wlan-reorder.h"
 #include "kern/net/wifi/wlan-wpa2.h"
 
 #include <hal/hal.h>
@@ -45,13 +59,134 @@
 #define WLAN_BEACON_WATCH_MAX_TICKS kern_ms_to_ticks(10000U)
 #define WLAN_PROBE_REQUEST_MAX_SIZE (24U + 2U + WLAN_SSID_MAX + 2U + 8U)
 
+/*
+ * The bit that marks a data cookie.
+ *
+ * The WPA2 engine numbers the cookies of its own frames from 1 upwards and
+ * the station numbers its data and action frames the same way, so the two
+ * spaces are told apart by the top bit, which only the station's cookies
+ * carry: a completion goes to the engine or to the data path by that bit.
+ */
+#define WLAN_DATA_COOKIE_FLAG 0x8000000000000000ULL
+
+/*
+ * How many frames a station that tracks transmit completions may have in
+ * the radio at once.  A frame takes any free slot, and its cookie carries
+ * the slot in its low bits (WLAN_TX_HELD_SLOT_BITS) under the frame's
+ * number, so a completion finds its slot at once; with every slot taken a
+ * new frame is refused.
+ */
+#define WLAN_TX_HELD_MAX 512U
+#define WLAN_TX_HELD_SLOT_BITS 9U
+
+/* How many block-ack reports of a driver may wait for the network worker. */
+#define WLAN_BA_REPORT_MAX 16U
+
+/* Which direction of block-ack session a latched report answers. */
+#define WLAN_BA_REPORT_TX 1U
+#define WLAN_BA_REPORT_RX 2U
+
+/*
+ * The high-throughput elements a beacon or probe response carried, as kept
+ * in the scan cache.  The association request needs to know only which of
+ * them the BSS announced; the link itself is agreed from the association
+ * response.
+ */
+#define WLAN_BSS_ELEMENT_HT_OPERATION 0x01U
+#define WLAN_BSS_ELEMENT_VHT_CAPABILITIES 0x02U
+#define WLAN_BSS_ELEMENT_HE_CAPABILITIES 0x04U
+#define WLAN_BSS_ELEMENT_WMM_PARAMETER 0x08U
+
+/* The offset of the elements of a beacon or probe response, and of an association response. */
+#define WLAN_BEACON_ELEMENTS_OFFSET 36U
+#define WLAN_ASSOC_RESPONSE_ELEMENTS_OFFSET 30U
+
+/* The management subtype of an action frame, with the frame control's type bits. */
+#define WLAN_FC_ACTION 0x00d0U
+
+/* The longest a connection may wait for one block-ack request of the driver. */
+#define WLAN_BA_REQUEST_TICKS kern_ms_to_ticks(WLAN_BA_DRIVER_TIMEOUT_MS)
+
 extern void net_worker_wakeup(void) __attribute__((weak));
 extern void sched_yield(void) __attribute__((weak));
 extern bool hal_entropy_fill(void *, size_t) __attribute__((weak));
 
+/*
+ * One BSS of a scan, as the cache keeps it.
+ *
+ * elements holds WLAN_BSS_ELEMENT_* for the high-throughput elements its
+ * last beacon or probe response carried; zero for a record a driver parsed
+ * itself.
+ */
 struct wlan_cache_entry {
 	struct wlan_bss_record bss;
 	uint64_t last_seen;
+	uint32_t elements;
+	uint32_t reserved;
+};
+
+/*
+ * One block-ack report of a driver, latched for the network worker.
+ *
+ * direction is WLAN_BA_REPORT_TX or _RX; report is an enum wlan_ba_report
+ * for a transmit session and zero for a receive one.
+ */
+struct wlan_ba_report_entry {
+	uint64_t generation;
+	int error;
+	uint16_t start_sequence;
+	uint8_t direction;
+	uint8_t tid;
+	uint8_t report;
+	uint8_t reserved[7];
+};
+
+/*
+ * One frame a station that tracks transmit completions keeps until the
+ * radio reports it.
+ *
+ * packet is the data packet given back to the network device then, and
+ * NULL for an action frame the station built itself.  A cookie of zero
+ * marks a free slot.
+ */
+struct wlan_tx_held {
+	uint64_t cookie;
+	struct packet_buf *packet;
+};
+
+/*
+ * What a station does beyond the legacy rates.
+ *
+ * radio is what the driver registered, once, while the station was down
+ * (registered is then set and stays so).  Everything after it belongs to the
+ * connection generation in generation (zero when none): the link the
+ * association agreed, the sequence numbers of the TIDs the station sends,
+ * the block-ack sessions and reorder buffers of each TID, and the frames
+ * held for their completion (tx_free lists the free slots of tx_held, the
+ * top tx_free_count entries).  reorder_output takes what a buffer releases
+ * on the receive path and the timer; drain_output is apart because the
+ * release before a rekey runs inside a handshake step that a delivery from
+ * reorder_output may have started.  That part lives under the control gate and is
+ * discarded when its generation ends.  The station lock guards only the
+ * report ring and the copies the network worker reads without the gate
+ * (live_generation and deadline, kept in struct wlan_station).
+ */
+struct wlan_station_ht {
+	struct wlan_radio_capabilities radio;
+	int registered;
+	uint64_t generation;
+	struct wlan_link_capabilities link;
+	int link_valid;
+	uint16_t tx_sequence[WLAN_TID_DATA_COUNT];
+	struct wlan_ba_tx_session tx_ba[WLAN_TID_DATA_COUNT];
+	struct wlan_ba_rx_session rx_ba[WLAN_TID_DATA_COUNT];
+	struct wlan_reorder_buffer reorder[WLAN_TID_DATA_COUNT];
+	struct wlan_reorder_output reorder_output;
+	struct wlan_reorder_output drain_output;
+	struct wlan_tx_held tx_held[WLAN_TX_HELD_MAX];
+	unsigned tx_held_count;
+	uint16_t tx_free[WLAN_TX_HELD_MAX];
+	unsigned tx_free_count;
 };
 
 enum wlan_scan_step_state {
@@ -159,6 +294,8 @@ struct wlan_station {
 	 */
 	int fullmac;
 	struct wlan_bss_record selected;
+	/* WLAN_BSS_ELEMENT_* of the selected BSS, from the scan cache. */
+	uint32_t selected_elements;
 	uint8_t credential[WLAN_PASSPHRASE_STORAGE];
 	uint32_t credential_length;
 	struct wlan_wpa2_engine wpa2;
@@ -166,6 +303,19 @@ struct wlan_station {
 	struct wlan_l2_rx_state l2_rx;
 	uint64_t transmit_packet_number;
 	uint64_t transmit_cookie;
+	/*
+	 * The high-throughput state, and the station-lock copies of it the
+	 * network worker reads without the control gate: the generation it
+	 * belongs to (zero when none), its earliest deadline in ticks (zero
+	 * when none), and the ring of block-ack reports the drivers latched
+	 * (ba_report_first is the oldest of ba_report_count).
+	 */
+	struct wlan_station_ht ht;
+	uint64_t ht_live_generation;
+	uint64_t ht_deadline;
+	struct wlan_ba_report_entry ba_report[WLAN_BA_REPORT_MAX];
+	unsigned ba_report_first;
+	unsigned ba_report_count;
 
 	uint64_t scan_generation;
 	uint64_t scan_deadline;
@@ -239,7 +389,7 @@ static void station_sync_wpa_locked(struct wlan_station *station);
 static int station_wpa_entropy_fill(void *context, void *buffer, size_t length);
 static int station_wpa_radio_start(void *context, uint64_t generation, const uint8_t bssid[6], uint32_t channel, uint64_t deadline, uint64_t *completion_ticks);
 static int station_wpa_transmit(void *context, uint64_t generation, uint64_t cookie, enum wlan_wpa2_tx_kind kind, const uint8_t destination[6], const uint8_t *frame, size_t length, uint64_t deadline);
-static int station_wpa_association_set(void *context, uint64_t generation, const uint8_t bssid[6], uint16_t aid);
+static int station_wpa_association_set(void *context, uint64_t generation, const uint8_t bssid[6], uint16_t aid, const uint8_t *response, size_t response_length);
 static int station_wpa_association_clear(void *context, uint64_t generation);
 static int station_wpa_key_install(void *context, uint64_t generation, enum wlan_wpa2_key_kind kind, uint8_t key_index, const uint8_t key[16], uint64_t key_generation, uint64_t receive_packet_number);
 static int station_wpa_keys_activate(void *context, uint64_t generation, uint64_t pairwise_key_generation, uint64_t group_key_generation);
@@ -272,10 +422,10 @@ static int bssid_compare(const uint8_t left[6], const uint8_t right[6]);
 static int bssid_valid(const uint8_t bssid[6]);
 static size_t probe_request_build(const struct wlan_station *station, int directed, uint32_t channel, uint8_t frame[WLAN_PROBE_REQUEST_MAX_SIZE]);
 static int cache_entry_worse(const struct wlan_cache_entry *left, const struct wlan_cache_entry *right);
-static int cache_insert_locked(struct wlan_station *station, const struct wlan_bss_record *bss, uint64_t now);
+static int cache_insert_locked(struct wlan_station *station, const struct wlan_bss_record *bss, uint32_t elements, uint64_t now);
 static void cache_sort_by_bssid(struct wlan_cache_entry *entries, uint32_t count);
 static int bss_security_supported(const struct wlan_bss_record *bss);
-static int station_select_bss_locked(struct wlan_station *station, const uint8_t *ssid, uint32_t ssid_length, struct wlan_bss_record *result);
+static int station_select_bss_locked(struct wlan_station *station, const uint8_t *ssid, uint32_t ssid_length, struct wlan_bss_record *result, uint32_t *elements);
 static void station_ssid_security_locked(const struct wlan_station *station, const uint8_t *ssid, uint32_t ssid_length, uint32_t *matches, uint32_t *security);
 static void station_connect_refusal_log(struct wlan_station *station, const char *reason, int error, uint32_t matches, uint32_t security);
 static int scan_diag_bssid_first_locked(struct wlan_station *station, const uint8_t bssid[6]);
@@ -301,6 +451,38 @@ static void station_connection_start(struct wlan_station *station);
 static void station_connection_timer(struct wlan_station *station, uint64_t now);
 static void station_scan_timer(struct wlan_station *station, uint64_t now);
 static void station_timer_run(struct wlan_station *station, uint64_t now);
+static int station_report_scan_record(struct wlan_station *station, uint64_t generation, const struct wlan_bss_record *bss, uint32_t elements);
+static uint32_t frame_bss_elements(const uint8_t *frame, size_t length);
+static unsigned station_band_of(uint8_t channel);
+static int radio_capabilities_valid(const struct wlan_radio_ops *ops, const struct wlan_radio_capabilities *capabilities);
+static int station_ba_report_latch(struct wlan_station *station, const struct wlan_ba_report_entry *entry);
+static uint64_t station_ht_now_ms(struct wlan_station *station);
+static int station_ht_live_locked(const struct wlan_station *station, uint64_t generation);
+static int station_ht_settle(struct wlan_station *station);
+static void station_ht_begin(struct wlan_station *station, uint64_t generation);
+static void station_ht_end(struct wlan_station *station);
+static void station_ht_publish(struct wlan_station *station);
+static uint64_t ht_earliest_ms(uint64_t earliest, uint64_t candidate);
+static void station_ht_timer(struct wlan_station *station, uint64_t now);
+static int station_ht_assoc_elements(struct wlan_station *station, const struct wlan_bss_record *selected, uint8_t *output, size_t capacity, size_t *length);
+static int station_ht_association(struct wlan_station *station, uint64_t generation, const uint8_t *response, size_t length);
+static int station_ht_transmit_prepare(struct wlan_station *station, uint64_t generation, uint64_t *cookie, uint8_t *tid, uint16_t *sequence, int *held);
+static int station_tx_done_enabled(const struct wlan_station *station);
+static int station_tx_held_reserve(struct wlan_station *station, uint64_t *cookie);
+static void station_tx_held_attach(struct wlan_station *station, uint64_t cookie, struct packet_buf *packet);
+static void station_tx_held_release(struct wlan_station *station, uint64_t cookie);
+static int station_tx_held_complete(struct wlan_station *station, uint64_t generation, uint64_t cookie, int acknowledged, int error);
+static int station_ba_frame_send(struct wlan_station *station, const struct wlan_ba_frame *frame);
+static void station_ba_decline(struct wlan_station *station, const struct wlan_ba_frame *request);
+static void station_ba_run(struct wlan_station *station, uint8_t tid, unsigned direction, const struct wlan_ba_event *event);
+static void station_ba_execute(struct wlan_station *station, uint8_t tid, unsigned direction, const struct wlan_ba_actions *actions, uint64_t now_ms, struct wlan_ba_event *follow, int *follow_pending);
+static void station_ba_data_sent(struct wlan_station *station, uint64_t generation, uint8_t tid);
+static int station_ba_action_frame(struct wlan_station *station, uint64_t generation, const uint8_t *frame, size_t length, uint64_t now);
+static int station_rx_deliver(struct wlan_station *station, struct packet_buf *packet, const uint8_t *ethernet, size_t ethernet_length, const struct wlan_l2_rx_frame_info *info, uint64_t generation, uint64_t now, int allow_engine);
+static void station_reorder_deliver(struct wlan_station *station, struct wlan_reorder_output *output, uint8_t tid, uint64_t generation, uint64_t now, int allow_engine);
+static int station_reorder_receive(struct wlan_station *station, const struct wlan_radio_rx_frame *report, const struct wlan_l2_rx_frame_info *info, const uint8_t *ethernet, size_t ethernet_length, uint64_t now, int *reordered);
+static void station_reorder_limit(struct wlan_station *station, uint64_t now);
+static void station_reorder_release_all(struct wlan_station *station, uint64_t generation);
 
 static const struct wlan_wpa2_ops station_wpa2_ops = {
 	.entropy_fill = station_wpa_entropy_fill,
@@ -611,6 +793,28 @@ wlan_station_report_scan_bss(
 	uint64_t generation,
 	const struct wlan_bss_record *bss)
 {
+	int error;
+
+	/* A record the driver parsed itself says nothing of the high-throughput elements. */
+	error = station_report_scan_record(station, generation, bss, 0U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record is in the scan. */
+	return 0;
+}
+
+/*
+ * Records a BSS of the current scan step with the high-throughput elements
+ * its frame carried (WLAN_BSS_ELEMENT_*).
+ */
+static int
+station_report_scan_record(
+	struct wlan_station *station,
+	uint64_t generation,
+	const struct wlan_bss_record *bss,
+	uint32_t elements)
+{
 	struct wlan_bss_record normalized;
 	unsigned long enabled;
 	uint64_t now;
@@ -720,7 +924,7 @@ wlan_station_report_scan_bss(
 		wake_worker = 1;
 		error = ETIMEDOUT;
 	} else {
-		error = cache_insert_locked(station, &normalized, now);
+		error = cache_insert_locked(station, &normalized, elements, now);
 	}
 
 	if (drop_first && station->device != NULL)
@@ -765,6 +969,7 @@ wlan_station_report_scan_frame(
 {
 	struct wlan_frame_parse_note note;
 	struct wlan_bss_record bss;
+	uint32_t elements;
 	int error;
 
 	/* Refuses a frame longer than a management frame, and logs it. */
@@ -786,10 +991,9 @@ wlan_station_report_scan_frame(
 		return error;
 	}
 
-	/* Reports the record to the scan. */
-
-	/* Reports the failure. */
-	error = wlan_station_report_scan_bss(station, generation, &bss);
+	/* Reports the record to the scan, with the high-throughput elements it announced. */
+	elements = frame_bss_elements(frame, length);
+	error = station_report_scan_record(station, generation, &bss, elements);
 	if (error != 0)
 		return error;
 
@@ -970,17 +1174,18 @@ wlan_station_report_frame(
 {
 	struct wlan_bss_record management_bss;
 	struct wlan_l2_rx_security security;
-	struct packet_buf *packet;
+	struct wlan_l2_rx_frame_info info;
 	uint8_t ethernet[WLAN_L2_ETHERNET_MAX];
 	uint16_t frame_control;
 	size_t ethernet_length;
 	enum wlan_wpa2_state handshake;
 	unsigned long enabled;
 	uint64_t now;
+	uint32_t elements;
 	int loss;
+	int reordered;
 	int result;
 
-	packet = NULL;
 	ethernet_length = 0U;
 
 	/* Rejects a malformed report. */
@@ -995,8 +1200,17 @@ wlan_station_report_frame(
 	    (report->integrity_error != 0U &&
 	    report->integrity_error != 1U) ||
 	    report->key_index > 3U ||
-	    report->packet_number > 0x0000ffffffffffffULL ||
-	    !bytes_zero(report->reserved, sizeof(report->reserved)))
+	    report->packet_number > 0x0000ffffffffffffULL)
+		return EINVAL;
+
+	/* Rejects reorder information that is unknown or set without a session. */
+	if ((report->reorder_flags & (uint8_t)~(WLAN_RADIO_REORDER_VALID |
+	    WLAN_RADIO_REORDER_OLD)) != 0U)
+		return EINVAL;
+	if ((report->reorder_flags & WLAN_RADIO_REORDER_VALID) == 0U &&
+	    (report->reorder_flags != 0U || report->reorder_next != 0U))
+		return EINVAL;
+	if (report->reorder_next >= WLAN_REORDER_SEQUENCE_MODULO)
 		return EINVAL;
 
 	/*
@@ -1039,8 +1253,9 @@ wlan_station_report_frame(
 				return 0;
 		}
 
-		result = wlan_station_report_scan_bss(station,
-		    report->generation, &management_bss);
+		elements = frame_bss_elements(report->frame, report->length);
+		result = station_report_scan_record(station,
+		    report->generation, &management_bss, elements);
 		return result;
 	}
 
@@ -1128,6 +1343,19 @@ wlan_station_report_frame(
 			goto out;
 		}
 
+		/*
+		 * A Block Ack action frame belongs to the block-ack sessions
+		 * of a radio that registered its capabilities; a station
+		 * without them ignores it, as the engine does.
+		 */
+		if ((frame_control & 0x00fcU) == WLAN_FC_ACTION &&
+		    station->ht.registered) {
+			result = station_ba_action_frame(station,
+			    report->generation, report->frame, report->length,
+			    now);
+			goto out;
+		}
+
 		result = wlan_wpa2_engine_receive_management(&station->wpa2,
 		    report->generation, report->frame, report->length, now);
 		goto sync;
@@ -1147,59 +1375,27 @@ wlan_station_report_frame(
 	security.key_index = report->key_index;
 	result = wlan_l2_parse_data(station->device->hwaddr,
 	    station->selected.bssid, report->frame, report->length, &security,
-	    &station->l2_rx, ethernet, sizeof(ethernet), &ethernet_length);
+	    &station->l2_rx, ethernet, sizeof(ethernet), &ethernet_length,
+	    &info);
 	if (result != 0)
 		goto out;
-	if (ethernet_length >= WLAN_L2_ETHERNET_HEADER_SIZE &&
-	    ethernet[12U] == 0x88U && ethernet[13U] == 0x8eU) {
-		/*
-		 * Clear EAPOL is confined to the initial four-way exchange.
-		 * Once a pairwise generation has reached the connected
-		 * lifetime, rekey M1/G1 and every response/retry must arrive
-		 * through the active CCMP domain.  Otherwise an
-		 * unauthenticated clear M1 could close the controlled port.
-		 */
-		if (station->wpa2.connected_lifetime &&
-		    station->wpa2.pairwise_installed &&
-		    ((frame_control & 0x4000U) == 0U ||
-		    report->cipher != WLAN_RADIO_CIPHER_CCMP ||
-		    report->decrypted == 0U || report->key_index != 0U ||
-		    report->key_generation !=
-		    station->l2_rx.pairwise_key_generation)) {
-			result = EACCES;
-			goto out;
-		}
 
-		/* Hands an EAPOL frame to the handshake engine. */
-		result = wlan_wpa2_engine_receive_eapol(&station->wpa2,
-		    report->generation, ethernet + 6U, ethernet,
-		    ethernet + WLAN_L2_ETHERNET_HEADER_SIZE,
-		    ethernet_length - WLAN_L2_ETHERNET_HEADER_SIZE, now);
-		goto sync;
+	/*
+	 * A QoS data frame of a TID whose block-ack session is open waits in
+	 * the reorder buffer; the frames it releases are delivered in order.
+	 */
+	reordered = 0;
+	if (station->ht.registered) {
+		result = station_reorder_receive(station, report, &info,
+		    ethernet, ethernet_length, now, &reordered);
 	}
 
-	/* Only protected data of an authorized station reaches the device. */
-	if (!station->wpa2.authorized ||
-	    (frame_control & 0x4000U) == 0U) {
-		result = EACCES;
-		goto out;
+	/* Every other frame is delivered now. */
+	if (!reordered) {
+		result = station_rx_deliver(station, NULL, ethernet,
+		    ethernet_length, &info, report->generation, now, 1);
 	}
 
-	packet = packet_buf_alloc(0U);
-	if (packet == NULL) {
-		result = ENOBUFS;
-		goto out;
-	}
-
-	if (packet_buf_append(packet, ethernet_length) == NULL) {
-		result = EMSGSIZE;
-		goto out;
-	}
-
-	kern_memcpy(packet->data, ethernet, ethernet_length);
-	net_device_receive(station->device, packet);
-	packet = NULL;
-	result = 0;
 	goto out;
 
 sync:
@@ -1212,8 +1408,6 @@ sync:
 
 /* Releases the frame and everything the report held. */
 out:
-	if (packet != NULL)
-		packet_buf_free(packet);
 	wlan_crypto_erase(ethernet, sizeof(ethernet));
 	station_control_leave(station);
 	station_leave(station);
@@ -1266,14 +1460,25 @@ wlan_station_report_tx_complete(
 
 	spin_unlock_irqrestore(&station->lock, enabled);
 
-	/* An engine frame updates the handshake; a data frame counts errors. */
-	if (cookie == station->wpa2.tx_cookie_active) {
-		result = wlan_wpa2_engine_report_tx(&station->wpa2, generation,
-		    cookie, acknowledged, error, now);
-		enabled = spin_lock_irqsave(&station->lock);
-		station_sync_wpa_locked(station);
-		spin_unlock_irqrestore(&station->lock, enabled);
-	} else if (cookie <= station->transmit_cookie &&
+	/*
+	 * An engine frame updates the handshake.  A data or action frame of
+	 * a station that holds its packets gives the packet back; one of any
+	 * other station only counts errors.
+	 */
+	if ((cookie & WLAN_DATA_COOKIE_FLAG) == 0U) {
+		if (cookie == station->wpa2.tx_cookie_active) {
+			result = wlan_wpa2_engine_report_tx(&station->wpa2,
+			    generation, cookie, acknowledged, error, now);
+			enabled = spin_lock_irqsave(&station->lock);
+			station_sync_wpa_locked(station);
+			spin_unlock_irqrestore(&station->lock, enabled);
+		} else {
+			result = ESTALE;
+		}
+	} else if (station_tx_done_enabled(station)) {
+		result = station_tx_held_complete(station, generation, cookie,
+		    acknowledged, error);
+	} else if ((cookie & ~WLAN_DATA_COOKIE_FLAG) <= station->transmit_cookie &&
 	    station->wpa2.authorized) {
 		if (!acknowledged || error != 0)
 			net_device_tx_error(station->device);
@@ -1305,9 +1510,15 @@ wlan_station_transmit(
 	unsigned long enabled;
 	size_t mpdu_length;
 	uint64_t now;
+	uint16_t sequence;
+	uint8_t tid;
+	int held;
 	int result;
 
 	mpdu_length = 0U;
+	sequence = 0U;
+	tid = WLAN_TID_NONE;
+	held = 0;
 
 	/* Takes the station, discarding the packet if it is gone. */
 	if (packet == NULL)
@@ -1347,11 +1558,15 @@ wlan_station_transmit(
 		goto out;
 	}
 
-	/* Takes the next packet number and describes the frame to send. */
+	/*
+	 * Takes the next packet number and describes the frame to send.  The
+	 * cookie carries the data flag, so its completion is never taken
+	 * for one of the engine's frames.
+	 */
 	station->transmit_packet_number++;
 	station->transmit_cookie++;
 	request.generation = station->connection_generation;
-	request.cookie = station->transmit_cookie;
+	request.cookie = station->transmit_cookie | WLAN_DATA_COOKIE_FLAG;
 	request.key_generation = station->wpa2.key_generation;
 	request.packet_number = station->transmit_packet_number;
 	now = station_now_locked(station);
@@ -1360,24 +1575,277 @@ wlan_station_transmit(
 
 	spin_unlock_irqrestore(&station->lock, enabled);
 
+	/*
+	 * On a QoS link the frame is QoS data of TID 0, numbered by the
+	 * station; a station whose radio tracks completions keeps a slot
+	 * for the packet until the radio reports it, and the cookie names
+	 * the slot.
+	 */
+	if (station->ht.registered) {
+		result = station_ht_transmit_prepare(station,
+		    request.generation, &request.cookie, &tid, &sequence, &held);
+		if (result != 0)
+			goto out;
+	}
+
 	/* Builds the MPDU and hands it to the radio. */
 	result = wlan_l2_build_data(station->device->hwaddr,
 	    station->selected.bssid, packet->data, packet->length, 1, 0U,
-	    request.packet_number, mpdu, sizeof(mpdu), &mpdu_length);
+	    request.packet_number, tid, sequence, mpdu, sizeof(mpdu),
+	    &mpdu_length);
 	if (result != 0)
 		goto out;
 	request.frame_class = WLAN_RADIO_FRAME_DATA;
 	request.encrypted = 1U;
 	request.key_index = 0U;
+	request.tid = tid;
 	request.frame = mpdu;
 	request.length = mpdu_length;
 	result = station->ops->frame_transmit(station->radio_context, &request);
 out:
+	/*
+	 * A frame the radio accepted keeps its packet in the held slot until
+	 * the completion; anything else gives the slot back and frees the
+	 * packet.
+	 */
+	if (held && result == 0) {
+		station_tx_held_attach(station, request.cookie, packet);
+		packet = NULL;
+	} else if (held) {
+		station_tx_held_release(station, request.cookie);
+	}
+
+	/* A QoS data frame sent on an authorized link may start a block-ack session. */
+	if (result == 0 && tid != WLAN_TID_NONE)
+		station_ba_data_sent(station, request.generation, tid);
+
 	wlan_crypto_erase(mpdu, sizeof(mpdu));
-	packet_buf_free(packet);
+	if (packet != NULL)
+		packet_buf_free(packet);
 	station_control_leave(station);
 	station_leave(station);
 	return result;
+}
+
+/*
+ * Registers what a SoftMAC radio supports beyond the legacy rates.
+ *
+ * The station must be administratively down and idle, as for a scan
+ * profile update.  The description is checked against the radio's methods
+ * and copied; it stays until the station is detached.
+ */
+int
+wlan_station_capabilities_set(
+	struct wlan_station *station,
+	const struct wlan_radio_capabilities *capabilities)
+{
+	unsigned long enabled;
+	int error;
+
+	/* Refuses a missing description. */
+	if (capabilities == NULL)
+		return EINVAL;
+
+	/* Takes the station and the control gate. */
+	error = station_enter(station);
+	if (error != 0)
+		return error;
+	station_control_enter(station);
+
+	/* A FullMAC radio's firmware runs all of it; the description is refused. */
+	if (station->fullmac) {
+		error = EOPNOTSUPP;
+		goto out;
+	}
+
+	/* Refuses a description the radio's methods cannot carry out. */
+	error = radio_capabilities_valid(station->ops, capabilities);
+	if (error != 0)
+		goto out;
+
+	/* Only a fully idle, administratively down station takes it. */
+	enabled = spin_lock_irqsave(&station->lock);
+
+	/* Refuses the change while anything runs against the station. */
+	if (!station->used || station->closing || station->lifecycle_inflight) {
+		error = ENODEV;
+	} else if (station->administrative_up ||
+	    station->state != WLAN_STATE_DOWN ||
+	    station->scan_driver_active ||
+	    station->connect_driver_active ||
+	    station->scan_state == WLAN_SCAN_RUNNING) {
+		error = EBUSY;
+	} else {
+		/*
+		 * registered switches every high-throughput path on for the
+		 * life of the station; nothing clears it but the detach.
+		 */
+		station->ht.radio = *capabilities;
+		station->ht.registered = 1;
+	}
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+/* Leaves the station. */
+out:
+	station_control_leave(station);
+	station_leave(station);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the radio's capabilities are used from the next connection on. */
+	return 0;
+}
+
+/*
+ * Latches a driver's answer to a block-ack request of a transmit session.
+ */
+int
+wlan_station_report_tx_ba(
+	struct wlan_station *station,
+	uint64_t generation,
+	uint8_t tid,
+	enum wlan_ba_report report,
+	uint16_t start_sequence,
+	int error)
+{
+	struct wlan_ba_report_entry entry;
+	int latched;
+
+	/* Rejects a report outside the session's vocabulary. */
+	if (generation == 0U ||
+	    tid >= WLAN_TID_DATA_COUNT ||
+	    report < WLAN_BA_PREPARED ||
+	    report > WLAN_BA_FAILED ||
+	    start_sequence >= WLAN_REORDER_SEQUENCE_MODULO ||
+	    error < 0)
+		return EINVAL;
+
+	/* Only a FAILED report carries an error, and only a PREPARED one a sequence. */
+	if (report == WLAN_BA_FAILED && error == 0)
+		return EINVAL;
+	if (report != WLAN_BA_FAILED && error != 0)
+		return EINVAL;
+	if (report != WLAN_BA_PREPARED && start_sequence != 0U)
+		return EINVAL;
+
+	/* Latches the report for the network worker. */
+	kern_memset(&entry, 0, sizeof(entry));
+	entry.generation = generation;
+	entry.error = error;
+	entry.start_sequence = start_sequence;
+	entry.direction = WLAN_BA_REPORT_TX;
+	entry.tid = tid;
+	entry.report = (uint8_t)report;
+	latched = station_ba_report_latch(station, &entry);
+	if (latched != 0)
+		return latched;
+
+	/* Succeeded: the worker continues the session. */
+	return 0;
+}
+
+/*
+ * Latches a driver's answer to the start of a receive session.
+ */
+int
+wlan_station_report_rx_ba(
+	struct wlan_station *station,
+	uint64_t generation,
+	uint8_t tid,
+	int error)
+{
+	struct wlan_ba_report_entry entry;
+	int latched;
+
+	/* Rejects a report of no receive session. */
+	if (generation == 0U || tid >= WLAN_TID_DATA_COUNT || error < 0)
+		return EINVAL;
+
+	/* Latches the report for the network worker. */
+	kern_memset(&entry, 0, sizeof(entry));
+	entry.generation = generation;
+	entry.error = error;
+	entry.direction = WLAN_BA_REPORT_RX;
+	entry.tid = tid;
+	latched = station_ba_report_latch(station, &entry);
+	if (latched != 0)
+		return latched;
+
+	/* Succeeded: the worker answers the access point. */
+	return 0;
+}
+
+/*
+ * Releases the frames a TID's reorder buffer holds before a sequence
+ * number the firmware announced.
+ */
+int
+wlan_station_report_rx_release(
+	struct wlan_station *station,
+	uint64_t generation,
+	uint8_t tid,
+	uint16_t next_sequence)
+{
+	struct wlan_reorder_buffer *buffer;
+	uint64_t now;
+	int live;
+	int result;
+
+	/* Rejects a TID or sequence number no session has. */
+	if (generation == 0U ||
+	    tid >= WLAN_TID_DATA_COUNT ||
+	    next_sequence >= WLAN_REORDER_SEQUENCE_MODULO)
+		return EINVAL;
+
+	/* A FullMAC radio's firmware delivers its frames itself. */
+	if (station != NULL && station->fullmac)
+		return EOPNOTSUPP;
+
+	/* Takes the station and the control gate, as a received frame does. */
+	result = station_enter(station);
+	if (result != 0)
+		return result;
+	station_control_enter(station);
+
+	/* Refuses a station that registered no capabilities. */
+	if (!station->ht.registered) {
+		result = EOPNOTSUPP;
+		goto out;
+	}
+
+	/* Refuses a release of another generation, or of a closed buffer. */
+	live = station_ht_settle(station);
+	buffer = &station->ht.reorder[tid];
+	if (!live || station->ht.generation != generation || !buffer->open) {
+		result = ESTALE;
+		goto out;
+	}
+
+	/* Releases what waits before the sequence number and delivers it in order. */
+	now = station->clock(station->clock_context);
+	result = wlan_reorder_release_to(buffer, next_sequence,
+	    kern_ticks_to_ms(now), &station->ht.reorder_output);
+	if (result == 0) {
+		station_reorder_deliver(station, &station->ht.reorder_output,
+		    tid, generation, now, 1);
+	}
+
+	station_ht_publish(station);
+
+/* Leaves the station. */
+out:
+	station_control_leave(station);
+	station_leave(station);
+
+	/* Reports the failure. */
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the released frames are delivered. */
+	return 0;
 }
 
 /*
@@ -2266,6 +2734,12 @@ wlan_timer_next_deadline(
 		    (candidate == 0U ||
 		    station->beacon_watch_deadline < candidate))
 			candidate = station->beacon_watch_deadline;
+
+		/* Takes the block-ack and reorder deadline too. */
+		if (station->ht_deadline != 0U &&
+		    (candidate == 0U ||
+		    station->ht_deadline < candidate))
+			candidate = station->ht_deadline;
 		spin_unlock_irqrestore(&station->lock, enabled);
 		station_leave(station);
 		if (candidate != 0U && (result == 0U || candidate < result))
@@ -2325,6 +2799,19 @@ wlan_work_pending(
 		    (deadline_expired(now, station->connection_deadline) ||
 		    deadline_expired(now,
 		    station->connection_step_deadline)));
+
+		/*
+		 * The high-throughput state has work when a driver latched a
+		 * block-ack report, a session or reorder deadline passed, or
+		 * the generation it belongs to has ended.
+		 */
+		if (station->ba_report_count != 0U)
+			pending = 1;
+		else if (deadline_expired(now, station->ht_deadline))
+			pending = 1;
+		else if (station->ht_live_generation != 0U &&
+		    !station_ht_live_locked(station, station->ht_live_generation))
+			pending = 1;
 		spin_unlock_irqrestore(&station->lock, enabled);
 		station_leave(station);
 		if (pending)
@@ -2836,7 +3323,7 @@ wlan_station_test_snapshot(
 	snapshot->pending_group_key_generation =
 	    station->wpa2.pending_group_key_generation;
 	snapshot->pairwise_receive_packet_number =
-	    station->l2_rx.pairwise_packet_number;
+	    wlan_l2_replay_highest(&station->l2_rx);
 	kern_memcpy(snapshot->group_receive_packet_number,
 	    station->l2_rx.group_packet_number,
 	    sizeof(snapshot->group_receive_packet_number));
@@ -2918,6 +3405,56 @@ wlan_station_test_transmit_eapol(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Binds an agreed link to a seeded station, as its association would have.
+ */
+int
+wlan_station_test_seed_link(
+	struct wlan_station *station,
+	const struct wlan_link_capabilities *link)
+{
+	unsigned long enabled;
+	uint64_t generation;
+	int error;
+
+	/* Refuses a missing link. */
+	if (station == NULL || link == NULL)
+		return EINVAL;
+
+	/* Takes the station and the control gate. */
+	error = station_enter(station);
+	if (error != 0)
+		return error;
+	station_control_enter(station);
+
+	/* Reads the seeded generation. */
+	enabled = spin_lock_irqsave(&station->lock);
+
+	generation = station->connection_generation;
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* Starts the generation's high-throughput state with the link. */
+	if (!station->ht.registered) {
+		error = EOPNOTSUPP;
+	} else {
+		station_ht_begin(station, generation);
+		station->ht.link = *link;
+		station->ht.link_valid = 1;
+		station_ht_publish(station);
+	}
+
+	station_control_leave(station);
+	station_leave(station);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the station uses the link. */
 	return 0;
 }
 #endif
@@ -3237,6 +3774,7 @@ station_clear_connection_locked(
 	station->beacon_watch_deadline = 0U;
 	station->connect_start_pending = 0;
 	kern_memset(&station->selected, 0, sizeof(station->selected));
+	station->selected_elements = 0U;
 }
 
 /* Completes a connection retirement and settles the station state; the caller holds the station lock. */
@@ -3599,7 +4137,7 @@ station_wpa_transmit(
 		error = wlan_l2_build_data(station->device->hwaddr,
 		    station->selected.bssid, ethernet,
 		    WLAN_L2_ETHERNET_HEADER_SIZE + length, protected_frame, 0U,
-		    packet_number, mpdu,
+		    packet_number, WLAN_TID_NONE, 0U, mpdu,
 		    sizeof(mpdu), &wire_length);
 		if (error != 0)
 			return error;
@@ -3609,9 +4147,14 @@ station_wpa_transmit(
 		return EINVAL;
 	}
 
-	/* Hands the frame to the radio and erases the working copies. */
+	/*
+	 * Hands the frame to the radio and erases the working copies.  EAPOL
+	 * stays non-QoS data even on a QoS link, so it never waits behind an
+	 * aggregate.
+	 */
 	request.generation = generation;
 	request.cookie = cookie;
+	request.tid = WLAN_TID_NONE;
 	request.deadline_ticks = deadline;
 	request.frame = wire_frame;
 	request.length = wire_length;
@@ -3630,13 +4173,21 @@ station_wpa_transmit(
 	return 0;
 }
 
-/* Records the association in the radio for the WPA2 engine. */
+/*
+ * Records the association in the radio for the WPA2 engine.
+ *
+ * A radio that registered its capabilities first gets the link the
+ * association response agreed (link_capabilities_set), so the firmware
+ * commands association_set sends can use it.
+ */
 static int
 station_wpa_association_set(
 	void *context,
 	uint64_t generation,
 	const uint8_t bssid[6],
-	uint16_t aid)
+	uint16_t aid,
+	const uint8_t *response,
+	size_t response_length)
 {
 	struct wlan_station *station;
 	int error;
@@ -3645,6 +4196,14 @@ station_wpa_association_set(
 	station = context;
 	if (station == NULL || station->ops->association_set == NULL)
 		return EOPNOTSUPP;
+
+	/* Agrees the link of a radio with capabilities and hands it over. */
+	if (station->ht.registered) {
+		error = station_ht_association(station, generation, response,
+		    response_length);
+		if (error != 0)
+			return error;
+	}
 
 	/* Asks the radio to record the association. */
 
@@ -3740,8 +4299,8 @@ station_wpa_key_install(
 		if (kind == WLAN_WPA2_KEY_PAIRWISE &&
 		    !station->wpa2.pending_pairwise_installed) {
 			station->l2_rx.pairwise_key_generation = key_generation;
-			station->l2_rx.pairwise_packet_number =
-			    receive_packet_number;
+			wlan_l2_replay_floor(&station->l2_rx,
+			    receive_packet_number, 0);
 		} else if (kind == WLAN_WPA2_KEY_GROUP &&
 		    !station->wpa2.pending_group_installed) {
 			station->l2_rx.group_key_generation[key_index] =
@@ -3783,6 +4342,15 @@ station_wpa_keys_activate(
 	    station->ops->keys_activate == NULL)
 		return EOPNOTSUPP;
 
+	/*
+	 * Releases what the reorder buffers hold before the pairwise key
+	 * changes, so those frames are checked against the key and the
+	 * counters they were received with.
+	 */
+	if (station->ht.registered &&
+	    station->l2_rx.pairwise_key_generation != pairwise_key_generation)
+		station_reorder_release_all(station, generation);
+
 	/* Asks the radio to install both keys at once. */
 	error = station->ops->keys_activate(station->radio_context, generation,
 	    pairwise_key_generation, group_key_generation,
@@ -3801,7 +4369,7 @@ station_wpa_keys_activate(
 		    pairwise_key_generation) {
 			station->l2_rx.pairwise_key_generation =
 			    pairwise_key_generation;
-			station->l2_rx.pairwise_packet_number = 0U;
+			wlan_l2_replay_floor(&station->l2_rx, 0U, 0);
 			station->transmit_packet_number = 0U;
 		}
 
@@ -3870,17 +4438,16 @@ station_wpa_key_receive_pn_advance(
 		error = 0;
 	} else if (current_generation != key_generation) {
 		error = ESTALE;
-	} else {
-		if (kind == WLAN_WPA2_KEY_PAIRWISE)
-			floor = &station->l2_rx.pairwise_packet_number;
-		else
-			floor = &station->l2_rx.group_packet_number[key_index];
-
+	} else if (kind == WLAN_WPA2_KEY_PAIRWISE) {
 		/*
 		 * RX may already have advanced beyond a freshly sampled AP
 		 * RSC.  This barrier is therefore max-assignment, never a
-		 * reset.
+		 * reset, on the counter of every TID.
 		 */
+		wlan_l2_replay_floor(&station->l2_rx, receive_packet_number, 1);
+	} else {
+		/* The group key's counter is raised the same way. */
+		floor = &station->l2_rx.group_packet_number[key_index];
 		if (receive_packet_number > *floor)
 			*floor = receive_packet_number;
 	}
@@ -3938,7 +4505,7 @@ station_wpa_key_delete(
 		if (kind == WLAN_WPA2_KEY_PAIRWISE &&
 		    station->l2_rx.pairwise_key_generation == key_generation) {
 			station->l2_rx.pairwise_key_generation = 0U;
-			station->l2_rx.pairwise_packet_number = 0U;
+			wlan_l2_replay_floor(&station->l2_rx, 0U, 0);
 		} else if (kind == WLAN_WPA2_KEY_GROUP &&
 		    station->l2_rx.group_key_generation[key_index] ==
 		    key_generation) {
@@ -4114,6 +4681,10 @@ station_link_lost_controlled(
 
 	/* Stops the engine: the port closes, then the radio connection goes. */
 	error = station_engine_stop(station);
+
+	/* Gives back what the lost generation still held. */
+	if (station->ht.registered)
+		station_ht_end(station);
 
 	/* Retires now, or leaves a stop pending for the timer. */
 	enabled = spin_lock_irqsave(&station->lock);
@@ -4478,6 +5049,7 @@ static int
 cache_insert_locked(
 	struct wlan_station *station,
 	const struct wlan_bss_record *bss,
+	uint32_t elements,
 	uint64_t now)
 {
 	struct wlan_cache_entry incoming;
@@ -4494,13 +5066,16 @@ cache_insert_locked(
 		station->staging[index].bss = *bss;
 		station->staging[index].bss.age_ms = 0U;
 		station->staging[index].last_seen = now;
+		station->staging[index].elements = elements;
 		return 0;
 	}
 
 	/* Appends the entry while the cache still has room. */
+	kern_memset(&incoming, 0, sizeof(incoming));
 	incoming.bss = *bss;
 	incoming.bss.age_ms = 0U;
 	incoming.last_seen = now;
+	incoming.elements = elements;
 	if (station->staging_count < WLAN_BSS_MAX) {
 		station->staging[station->staging_count] = incoming;
 		station->staging_count++;
@@ -4575,7 +5150,8 @@ station_select_bss_locked(
 	struct wlan_station *station,
 	const uint8_t *ssid,
 	uint32_t ssid_length,
-	struct wlan_bss_record *result)
+	struct wlan_bss_record *result,
+	uint32_t *elements)
 {
 	uint32_t index;
 	int found;
@@ -4594,6 +5170,7 @@ station_select_bss_locked(
 		    (candidate->rssi_dbm == result->rssi_dbm &&
 		    bssid_compare(candidate->bssid, result->bssid) < 0)) {
 			*result = *candidate;
+			*elements = station->snapshot[index].elements;
 			found = 1;
 		}
 	}
@@ -5103,6 +5680,7 @@ ioctl_connect(
 	unsigned long enabled;
 	uint64_t generation;
 	uint64_t deadline;
+	uint32_t selected_elements;
 	uint32_t ssid_matches;
 	uint32_t ssid_security;
 	const char *refusal;
@@ -5114,6 +5692,7 @@ ioctl_connect(
 	generation = 0U;
 	deadline = 0U;
 	control_entered = 0;
+	selected_elements = 0U;
 	ssid_matches = 0U;
 	ssid_security = 0U;
 	refusal = NULL;
@@ -5168,7 +5747,7 @@ ioctl_connect(
 
 	/* Picks the network to join; the SSID's BSSes are counted for the log. */
 	error = station_select_bss_locked(station, request->ssid,
-	    request->ssid_length, &selected);
+	    request->ssid_length, &selected, &selected_elements);
 	if (error != 0) {
 		station_ssid_security_locked(station, request->ssid,
 		    request->ssid_length, &ssid_matches, &ssid_security);
@@ -5205,6 +5784,7 @@ ioctl_connect(
 	/* Records the selection for the timer to start. */
 	station_clear_connection_locked(station);
 	station->selected = selected;
+	station->selected_elements = selected_elements;
 	kern_memcpy(station->credential, credential, sizeof(station->credential));
 	station->credential_length = request->passphrase_length;
 	station->operation_generation = generation;
@@ -5340,6 +5920,11 @@ station_retire_controlled(
 
 	if (engine_stop_needed)
 		connection_error = station_engine_stop(station);
+
+	/* Gives back what the retired generation still held. */
+	if (station->ht.registered)
+		station_ht_end(station);
+
 	enabled = spin_lock_irqsave(&station->lock);
 
 	connection_still_active = station->connect_driver_active;
@@ -5857,6 +6442,16 @@ station_wpa2_start(
 	if (selected->channel > 14U)
 		profile.capability |= WLAN_ASSOC_CAPABILITY_SHORT_SLOT_TIME;
 	profile.listen_interval = 1U;
+
+	/* Adds the high-throughput elements of a radio that registered its capabilities. */
+	if (station->ht.registered) {
+		error = station_ht_assoc_elements(station, selected,
+		    profile.assoc_elements, sizeof(profile.assoc_elements),
+		    &profile.assoc_elements_length);
+		if (error != 0)
+			return error;
+	}
+
 	profile.passphrase = credential;
 	profile.passphrase_length = credential_length;
 	profile.total_deadline_ticks = deadline;
@@ -6241,7 +6836,7 @@ station_scan_timer(
 	}
 }
 
-/* Runs both timers of a station under the control gate. */
+/* Runs the timers of a station under the control gate. */
 static void
 station_timer_run(
 	struct wlan_station *station,
@@ -6250,6 +6845,8 @@ station_timer_run(
 	station_control_enter(station);
 	station_connection_timer(station, now);
 	station_scan_timer(station, now);
+	if (station->ht.registered)
+		station_ht_timer(station, now);
 	station_control_leave(station);
 }
 
@@ -6284,6 +6881,15 @@ radio_ops_mode_valid(
 		    ops->key_install != NULL ||
 		    ops->key_delete != NULL ||
 		    ops->keys_activate != NULL)
+			return EINVAL;
+
+		/* Nor a method of the high-throughput path, which its firmware owns. */
+		if (ops->link_capabilities_set != NULL ||
+		    ops->rx_ba_start != NULL ||
+		    ops->rx_ba_stop != NULL ||
+		    ops->tx_ba_prepare != NULL ||
+		    ops->tx_ba_operational != NULL ||
+		    ops->tx_ba_stop != NULL)
 			return EINVAL;
 
 		/* Reports a complete FullMAC method set. */
@@ -6730,4 +7336,1614 @@ station_fullmac_authorized_set(
 
 	/* Succeeded: the port matches the firmware's authorization. */
 	return 0;
+}
+
+/* Notes which high-throughput elements a beacon or probe response carries. */
+static uint32_t
+frame_bss_elements(
+	const uint8_t *frame,
+	size_t length)
+{
+	struct wlan_ht_elements elements;
+	uint32_t found;
+	int error;
+
+	/* A frame without room for elements announces none. */
+	if (frame == NULL || length <= WLAN_BEACON_ELEMENTS_OFFSET)
+		return 0U;
+
+	/* Finds the elements after the fixed fields. */
+	error = wlan_ht_elements_collect(frame + WLAN_BEACON_ELEMENTS_OFFSET,
+	    length - WLAN_BEACON_ELEMENTS_OFFSET, &elements);
+	if (error != 0)
+		return 0U;
+
+	/* Keeps the four the association request depends on. */
+	found = 0U;
+	if (elements.ht_operation.present)
+		found |= WLAN_BSS_ELEMENT_HT_OPERATION;
+	if (elements.vht_capabilities.present)
+		found |= WLAN_BSS_ELEMENT_VHT_CAPABILITIES;
+	if (elements.he_capabilities.present)
+		found |= WLAN_BSS_ELEMENT_HE_CAPABILITIES;
+	if (elements.wmm_parameter.present)
+		found |= WLAN_BSS_ELEMENT_WMM_PARAMETER;
+
+	/* Reports what the frame announced. */
+	return found;
+}
+
+/* Tells the band a channel number belongs to. */
+static unsigned
+station_band_of(
+	uint8_t channel)
+{
+	/* Channels 1-14 are 2.4 GHz; every other channel this station uses is 5 GHz. */
+	if (channel <= 14U)
+		return WLAN_BAND_2GHZ;
+
+	/* Reports the 5 GHz band. */
+	return WLAN_BAND_5GHZ;
+}
+
+/* Tests that a radio's description names only what its methods can carry out. */
+static int
+radio_capabilities_valid(
+	const struct wlan_radio_ops *ops,
+	const struct wlan_radio_capabilities *capabilities)
+{
+	const struct wlan_radio_band_capabilities *band;
+	const uint32_t known_flags = WLAN_RADIO_CAP_WMM |
+	    WLAN_RADIO_CAP_TX_BA_HOST | WLAN_RADIO_CAP_RX_BA |
+	    WLAN_RADIO_CAP_REORDER_FIRMWARE | WLAN_RADIO_CAP_TX_DONE;
+	const uint32_t known_band_flags = WLAN_BAND_CAP_HT |
+	    WLAN_BAND_CAP_VHT | WLAN_BAND_CAP_HE;
+	unsigned index;
+	int any_band;
+
+	/* Refuses an unknown flag or a reserved field that is not zero. */
+	if ((capabilities->flags & ~known_flags) != 0U)
+		return EINVAL;
+	if (capabilities->reserved != 0U)
+		return EINVAL;
+
+	/* A radio that sends frames is a SoftMAC one. */
+	if (ops->frame_transmit == NULL)
+		return EINVAL;
+
+	/* Checks each band: VHT and HE build on HT, and HT is a QoS feature. */
+	any_band = 0;
+	for (index = 0U; index < WLAN_BAND_COUNT; index++) {
+		band = &capabilities->band[index];
+
+		/* Refuses an unknown amendment or a reserved byte that is not zero. */
+		if ((band->flags & ~known_band_flags) != 0U)
+			return EINVAL;
+		if (band->reserved != 0U)
+			return EINVAL;
+
+		/* Refuses VHT or HE without HT. */
+		if ((band->flags & (WLAN_BAND_CAP_VHT | WLAN_BAND_CAP_HE)) != 0U &&
+		    (band->flags & WLAN_BAND_CAP_HT) == 0U)
+			return EINVAL;
+
+		/* Notes a band with an amendment. */
+		if (band->flags != 0U)
+			any_band = 1;
+	}
+
+	/* A high-throughput band needs WMM, as an HT station is a QoS station. */
+	if (any_band && (capabilities->flags & WLAN_RADIO_CAP_WMM) == 0U)
+		return EINVAL;
+
+	/* A radio that may agree a link takes it through its method. */
+	if ((capabilities->flags & WLAN_RADIO_CAP_WMM) != 0U &&
+	    ops->link_capabilities_set == NULL)
+		return EINVAL;
+
+	/* A receive session needs a window and both of its methods. */
+	if ((capabilities->flags & WLAN_RADIO_CAP_RX_BA) != 0U) {
+		if (capabilities->rx_ba_window_max == 0U ||
+		    capabilities->rx_ba_window_max > WLAN_BA_WINDOW_MAX)
+			return EINVAL;
+		if (ops->rx_ba_start == NULL || ops->rx_ba_stop == NULL)
+			return EINVAL;
+	}
+
+	/* Firmware reordering only exists inside receive sessions. */
+	if ((capabilities->flags & WLAN_RADIO_CAP_REORDER_FIRMWARE) != 0U &&
+	    (capabilities->flags & WLAN_RADIO_CAP_RX_BA) == 0U)
+		return EINVAL;
+
+	/* A transmit session started here needs its three methods. */
+	if ((capabilities->flags & WLAN_RADIO_CAP_TX_BA_HOST) != 0U) {
+		if (ops->tx_ba_prepare == NULL ||
+		    ops->tx_ba_operational == NULL ||
+		    ops->tx_ba_stop == NULL)
+			return EINVAL;
+	}
+
+	/* Reports a description the radio can carry out. */
+	return 0;
+}
+
+/* Latches one block-ack report of a driver for the network worker. */
+static int
+station_ba_report_latch(
+	struct wlan_station *station,
+	const struct wlan_ba_report_entry *entry)
+{
+	unsigned long enabled;
+	unsigned slot;
+	int error;
+
+	/* A FullMAC radio's firmware runs its sessions itself. */
+	if (station != NULL && station->fullmac)
+		return EOPNOTSUPP;
+
+	/* Takes the station without the control gate: this is a latch. */
+	error = station_enter(station);
+	if (error != 0)
+		return error;
+
+	/* Queues the report behind the ones still waiting. */
+	enabled = spin_lock_irqsave(&station->lock);
+
+	/* Refuses a report without capabilities, of another generation, or with no room. */
+	if (!station->ht.registered) {
+		error = EOPNOTSUPP;
+	} else if (entry->generation != station->connection_generation) {
+		error = ESTALE;
+	} else if (station->ba_report_count >= WLAN_BA_REPORT_MAX) {
+		error = ENOBUFS;
+	} else {
+		slot = (station->ba_report_first + station->ba_report_count) %
+		    WLAN_BA_REPORT_MAX;
+		station->ba_report[slot] = *entry;
+
+		/* The worker takes reports while the count is not zero. */
+		station->ba_report_count++;
+		error = 0;
+	}
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* Wakes the worker, which carries the session on. */
+	if (error == 0)
+		wlan_worker_wakeup();
+	station_leave(station);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the report waits for the worker. */
+	return 0;
+}
+
+/* Reads the station clock in milliseconds, the unit of the sessions and buffers. */
+static uint64_t
+station_ht_now_ms(
+	struct wlan_station *station)
+{
+	uint64_t now;
+
+	/* Converts the tick clock. */
+	now = station->clock(station->clock_context);
+
+	/* Reports the time in milliseconds. */
+	return kern_ticks_to_ms(now);
+}
+
+/*
+ * Tests whether a high-throughput generation is still the station's live
+ * connection; the caller holds the station lock.
+ */
+static int
+station_ht_live_locked(
+	const struct wlan_station *station,
+	uint64_t generation)
+{
+	/* A state of no generation, or of another one, is not live. */
+	if (generation == 0U)
+		return 0;
+	if (generation != station->connection_generation)
+		return 0;
+
+	/* Only a connection on its way up or connected keeps its state. */
+	if (station->state == WLAN_STATE_AUTHENTICATING ||
+	    station->state == WLAN_STATE_ASSOCIATING ||
+	    station->state == WLAN_STATE_FOUR_WAY ||
+	    station->state == WLAN_STATE_CONNECTED)
+		return 1;
+
+	/* Reports a generation that has ended. */
+	return 0;
+}
+
+/*
+ * Discards the high-throughput state of a generation that has ended, and
+ * tells whether a live one remains; the caller holds the control gate.
+ */
+static int
+station_ht_settle(
+	struct wlan_station *station)
+{
+	unsigned long enabled;
+	int live;
+
+	/* Nothing belongs to a generation yet. */
+	if (station->ht.generation == 0U)
+		return 0;
+
+	/* Asks whether the state's generation is still the live connection. */
+	enabled = spin_lock_irqsave(&station->lock);
+
+	live = station_ht_live_locked(station, station->ht.generation);
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* Keeps the state of the live connection. */
+	if (live)
+		return 1;
+
+	/* Gives back what the ended generation held. */
+	station_ht_end(station);
+	return 0;
+}
+
+/*
+ * Starts the high-throughput state of a connection generation, after
+ * discarding any older one; the caller holds the control gate.
+ */
+static void
+station_ht_begin(
+	struct wlan_station *station,
+	uint64_t generation)
+{
+	uint16_t window_max;
+	uint8_t tid;
+
+	/* Gives back what an older generation still holds. */
+	station_ht_end(station);
+
+	/* The receive sessions take the radio's window, or decline without one. */
+	window_max = 0U;
+	if ((station->ht.radio.flags & WLAN_RADIO_CAP_RX_BA) != 0U)
+		window_max = station->ht.radio.rx_ba_window_max;
+
+	/* Starts every TID idle, with closed buffers and sequence numbers from 0. */
+	for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+		wlan_ba_tx_init(&station->ht.tx_ba[tid], tid, generation);
+		wlan_ba_rx_init(&station->ht.rx_ba[tid], tid, generation,
+		    window_max);
+		wlan_reorder_init(&station->ht.reorder[tid], tid);
+		station->ht.tx_sequence[tid] = 0U;
+	}
+
+	/* Binds the state to the generation and publishes it to the worker. */
+	station->ht.generation = generation;
+	station_ht_publish(station);
+}
+
+/*
+ * Discards the high-throughput state of the current generation; the caller
+ * holds the control gate.
+ *
+ * What the reorder buffers hold is dropped (the generation's frames are not
+ * delivered any more), every held packet goes back to the network device,
+ * and the sessions return to idle.  The driver tears its own sessions down
+ * at the end of the generation, so no driver method is called.
+ */
+static void
+station_ht_end(
+	struct wlan_station *station)
+{
+	struct wlan_reorder_output *output;
+	struct packet_buf *packet;
+	unsigned long enabled;
+	unsigned index;
+	uint8_t tid;
+	int closed;
+
+	output = &station->ht.reorder_output;
+
+	/* Drops what every open reorder buffer holds. */
+	for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+		if (!station->ht.reorder[tid].open)
+			continue;
+		closed = wlan_reorder_close(&station->ht.reorder[tid], output);
+		if (closed != 0)
+			continue;
+		for (index = 0U; index < output->count; index++)
+			packet_buf_free(output->frame[index].frame);
+		output->count = 0U;
+	}
+
+	/* Gives every held packet back to the network device. */
+	for (index = 0U; index < WLAN_TX_HELD_MAX; index++) {
+		if (station->ht.tx_held[index].cookie == 0U)
+			continue;
+		packet = station->ht.tx_held[index].packet;
+		station->ht.tx_held[index].cookie = 0U;
+		station->ht.tx_held[index].packet = NULL;
+		if (packet != NULL)
+			net_device_tx_done(station->device, packet);
+	}
+
+	/* Lists every slot free again. */
+	for (index = 0U; index < WLAN_TX_HELD_MAX; index++)
+		station->ht.tx_free[index] = (uint16_t)(WLAN_TX_HELD_MAX - 1U - index);
+	station->ht.tx_free_count = WLAN_TX_HELD_MAX;
+
+	/* Returns every session, sequence number and the link to their idle values. */
+	station->ht.tx_held_count = 0U;
+	kern_memset(station->ht.tx_ba, 0, sizeof(station->ht.tx_ba));
+	kern_memset(station->ht.rx_ba, 0, sizeof(station->ht.rx_ba));
+	kern_memset(station->ht.tx_sequence, 0, sizeof(station->ht.tx_sequence));
+	kern_memset(&station->ht.link, 0, sizeof(station->ht.link));
+	station->ht.link_valid = 0;
+	station->ht.generation = 0U;
+
+	/* The worker sees no live state, no deadline and no report any more. */
+	enabled = spin_lock_irqsave(&station->lock);
+
+	station->ht_live_generation = 0U;
+	station->ht_deadline = 0U;
+	station->ba_report_first = 0U;
+	station->ba_report_count = 0U;
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+}
+
+/*
+ * Publishes the generation and the earliest deadline of the high-throughput
+ * state for the network worker; the caller holds the control gate.
+ */
+static void
+station_ht_publish(
+	struct wlan_station *station)
+{
+	unsigned long enabled;
+	uint64_t earliest_ms;
+	uint64_t candidate_ms;
+	uint64_t now;
+	uint64_t now_ms;
+	uint64_t deadline;
+	uint8_t tid;
+
+	/* Finds the earliest wait of any session or buffer of a live state, in milliseconds. */
+	earliest_ms = 0U;
+	if (station->ht.generation != 0U) {
+		for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+			candidate_ms = wlan_ba_tx_deadline(&station->ht.tx_ba[tid]);
+			earliest_ms = ht_earliest_ms(earliest_ms, candidate_ms);
+			candidate_ms = wlan_ba_rx_deadline(&station->ht.rx_ba[tid]);
+			earliest_ms = ht_earliest_ms(earliest_ms, candidate_ms);
+			candidate_ms = wlan_reorder_deadline(&station->ht.reorder[tid]);
+			earliest_ms = ht_earliest_ms(earliest_ms, candidate_ms);
+		}
+	}
+
+	/*
+	 * Turns it into a tick deadline: a wait already over is due now, a
+	 * later one is the rounded-up ticks of what remains.
+	 */
+	deadline = 0U;
+	if (earliest_ms != 0U) {
+		now = station->clock(station->clock_context);
+		now_ms = kern_ticks_to_ms(now);
+		deadline = now;
+		if (earliest_ms > now_ms)
+			deadline = deadline_after(now, kern_ms_to_ticks(earliest_ms - now_ms));
+		if (deadline == 0U)
+			deadline = 1U;
+	}
+
+	/* Publishes the generation and the deadline under the station lock. */
+	enabled = spin_lock_irqsave(&station->lock);
+
+	station->ht_live_generation = station->ht.generation;
+	station->ht_deadline = deadline;
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+}
+
+/* Takes the earlier of two deadlines, where zero means none. */
+static uint64_t
+ht_earliest_ms(
+	uint64_t earliest,
+	uint64_t candidate)
+{
+	/* No candidate leaves the earliest as it is. */
+	if (candidate == 0U)
+		return earliest;
+
+	/* A candidate replaces no deadline or a later one. */
+	if (earliest == 0U)
+		return candidate;
+	if (candidate < earliest)
+		return candidate;
+
+	/* Reports the deadline that stays the earliest. */
+	return earliest;
+}
+
+/*
+ * Runs the latched block-ack reports, the session timeouts and the reorder
+ * timeouts of a station; the caller holds the control gate.
+ */
+static void
+station_ht_timer(
+	struct wlan_station *station,
+	uint64_t now)
+{
+	struct wlan_ba_report_entry entry;
+	struct wlan_ba_event event;
+	struct wlan_reorder_buffer *buffer;
+	unsigned long enabled;
+	uint64_t now_ms;
+	uint64_t deadline_ms;
+	uint64_t generation;
+	uint8_t tid;
+	int taken;
+	int live;
+	int error;
+
+	/* A generation that has ended is discarded; its reports with it. */
+	live = station_ht_settle(station);
+	if (!live) {
+		enabled = spin_lock_irqsave(&station->lock);
+
+		station->ba_report_first = 0U;
+		station->ba_report_count = 0U;
+
+		spin_unlock_irqrestore(&station->lock, enabled);
+		return;
+	}
+
+	generation = station->ht.generation;
+	now_ms = kern_ticks_to_ms(now);
+
+	/* Takes the latched reports one at a time, oldest first. */
+	for (;;) {
+		/* Takes the oldest report out of the ring. */
+		enabled = spin_lock_irqsave(&station->lock);
+
+		taken = 0;
+		if (station->ba_report_count != 0U) {
+			entry = station->ba_report[station->ba_report_first];
+			station->ba_report_first = (station->ba_report_first + 1U) %
+			    WLAN_BA_REPORT_MAX;
+			station->ba_report_count--;
+			taken = 1;
+		}
+
+		spin_unlock_irqrestore(&station->lock, enabled);
+
+		/* Stops when the ring is empty. */
+		if (!taken)
+			break;
+
+		/* A report of an earlier generation answers nothing any more. */
+		if (entry.generation != generation)
+			continue;
+
+		/* Hands the driver's answer to its session. */
+		kern_memset(&event, 0, sizeof(event));
+		event.kind = WLAN_BA_EVENT_REPORT;
+		event.report = entry.report;
+		event.error = entry.error;
+		event.sequence = entry.start_sequence;
+		event.now_ms = now_ms;
+		station_ba_run(station, entry.tid, entry.direction, &event);
+	}
+
+	/* Times out the sessions whose wait is over. */
+	for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+		kern_memset(&event, 0, sizeof(event));
+		event.kind = WLAN_BA_EVENT_TIMER;
+		event.now_ms = now_ms;
+
+		/* A transmit session past its deadline. */
+		deadline_ms = wlan_ba_tx_deadline(&station->ht.tx_ba[tid]);
+		if (deadline_ms != 0U && now_ms >= deadline_ms)
+			station_ba_run(station, tid, WLAN_BA_REPORT_TX, &event);
+
+		/* A receive session past its deadline. */
+		deadline_ms = wlan_ba_rx_deadline(&station->ht.rx_ba[tid]);
+		if (deadline_ms != 0U && now_ms >= deadline_ms)
+			station_ba_run(station, tid, WLAN_BA_REPORT_RX, &event);
+	}
+
+	/* Releases what a reorder buffer held past its timeout, in order. */
+	for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+		buffer = &station->ht.reorder[tid];
+		deadline_ms = wlan_reorder_deadline(buffer);
+		if (deadline_ms == 0U || now_ms < deadline_ms)
+			continue;
+		error = wlan_reorder_timeout(buffer, now_ms,
+		    &station->ht.reorder_output);
+		if (error != 0)
+			continue;
+		station_reorder_deliver(station, &station->ht.reorder_output,
+		    tid, generation, now, 1);
+	}
+
+	/* Publishes the next deadline. */
+	station_ht_publish(station);
+}
+
+/*
+ * Builds the high-throughput elements of the association request to the
+ * selected BSS; the caller holds the control gate.
+ *
+ * The scan cache kept only which of the elements the BSS announced, which
+ * is all the choice of elements depends on, so the elements handed to the
+ * builder carry their presence and no body.
+ */
+static int
+station_ht_assoc_elements(
+	struct wlan_station *station,
+	const struct wlan_bss_record *selected,
+	uint8_t *output,
+	size_t capacity,
+	size_t *length)
+{
+	struct wlan_ht_elements announced;
+	int error;
+
+	/* Marks the elements the selected BSS announced. */
+	kern_memset(&announced, 0, sizeof(announced));
+	if ((station->selected_elements & WLAN_BSS_ELEMENT_HT_OPERATION) != 0U)
+		announced.ht_operation.present = 1U;
+	if ((station->selected_elements & WLAN_BSS_ELEMENT_VHT_CAPABILITIES) != 0U)
+		announced.vht_capabilities.present = 1U;
+	if ((station->selected_elements & WLAN_BSS_ELEMENT_HE_CAPABILITIES) != 0U)
+		announced.he_capabilities.present = 1U;
+	if ((station->selected_elements & WLAN_BSS_ELEMENT_WMM_PARAMETER) != 0U)
+		announced.wmm_parameter.present = 1U;
+
+	/* Builds the radio's elements for the BSS's band. */
+	error = wlan_ht_association_elements_build(&station->ht.radio,
+	    station_band_of(selected->channel), &announced, output, capacity,
+	    length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the elements are ready for the request. */
+	return 0;
+}
+
+/*
+ * Starts the high-throughput state of an association and agrees its link
+ * from the association response; the caller holds the control gate.
+ *
+ * A response the link cannot be agreed from leaves a legacy connection
+ * without a link.  A link is handed to the driver before association_set;
+ * its refusal fails the association.
+ */
+static int
+station_ht_association(
+	struct wlan_station *station,
+	uint64_t generation,
+	const uint8_t *response,
+	size_t length)
+{
+	struct wlan_ht_elements elements;
+	struct wlan_link_capabilities link;
+	int error;
+
+	/* Starts the generation's state: held packets and sessions belong to it. */
+	station_ht_begin(station, generation);
+
+	/* A radio without WMM agrees no link and only tracks its completions. */
+	if ((station->ht.radio.flags & WLAN_RADIO_CAP_WMM) == 0U)
+		return 0;
+
+	/* A response without elements agrees no link. */
+	if (response == NULL || length <= WLAN_ASSOC_RESPONSE_ELEMENTS_OFFSET)
+		return 0;
+
+	/* Finds the access point's elements in the response. */
+	error = wlan_ht_elements_collect(response +
+	    WLAN_ASSOC_RESPONSE_ELEMENTS_OFFSET,
+	    length - WLAN_ASSOC_RESPONSE_ELEMENTS_OFFSET, &elements);
+	if (error != 0)
+		return 0;
+
+	/* Intersects them with the radio's capabilities on the selected channel. */
+	error = wlan_ht_link_negotiate(&station->ht.radio,
+	    station_band_of(station->selected.channel), &elements,
+	    station->selected.channel, &link);
+	if (error != 0) {
+		kern_logf("wlan: %s: no link agreed (error=%d); the connection stays legacy\n",
+		    station->device->name, error);
+		return 0;
+	}
+
+	/* Keeps the link for the generation and names it in the log. */
+	station->ht.link = link;
+	station->ht.link_valid = 1;
+	kern_logf("wlan: %s: link mode=%u width-code=%u primary=%u center=%u nss=%u qos=%u\n",
+	    station->device->name, (unsigned)link.mode,
+	    (unsigned)link.width_code, (unsigned)link.primary_channel,
+	    (unsigned)link.center_channel, (unsigned)link.tx_nss,
+	    (unsigned)((link.flags & WLAN_LINK_QOS) != 0U));
+
+	/* Hands the link to the driver before the association is set up. */
+	error = station->ops->link_capabilities_set(station->radio_context,
+	    generation, &link, station_wpa_deadline(station));
+	if (error != 0) {
+		kern_logf("wlan: %s: radio refused the link (error=%d)\n",
+		    station->device->name, error);
+		return error;
+	}
+
+	/* Succeeded: the driver has the link. */
+	return 0;
+}
+
+/*
+ * Decides how one data frame goes out on the live generation: its TID and
+ * sequence number on a QoS link, and a held slot when the radio tracks
+ * completions (the cookie then names the slot); the caller holds the
+ * control gate.
+ */
+static int
+station_ht_transmit_prepare(
+	struct wlan_station *station,
+	uint64_t generation,
+	uint64_t *cookie,
+	uint8_t *tid,
+	uint16_t *sequence,
+	int *held)
+{
+	int live;
+	int error;
+
+	/* A generation without live state sends legacy data. */
+	live = station_ht_settle(station);
+	if (!live || station->ht.generation != generation)
+		return 0;
+
+	/* A QoS link sends TID 0 with the next sequence number of that TID. */
+	if (station->ht.link_valid &&
+	    (station->ht.link.flags & WLAN_LINK_QOS) != 0U) {
+		*tid = 0U;
+		*sequence = station->ht.tx_sequence[0];
+		station->ht.tx_sequence[0] = (uint16_t)((*sequence + 1U) &
+		    (WLAN_REORDER_SEQUENCE_MODULO - 1U));
+	}
+
+	/* A radio that tracks completions gets the packet held in a slot. */
+	if (station_tx_done_enabled(station)) {
+		error = station_tx_held_reserve(station, cookie);
+		if (error != 0)
+			return error;
+		*held = 1;
+	}
+
+	/* Succeeded: the frame is described. */
+	return 0;
+}
+
+/* Tells whether the station holds its data packets until the radio reports them. */
+static int
+station_tx_done_enabled(
+	const struct wlan_station *station)
+{
+	/* Only a radio that registered completion tracking. */
+	if (station->ht.registered &&
+	    (station->ht.radio.flags & WLAN_RADIO_CAP_TX_DONE) != 0U)
+		return 1;
+
+	/* Reports a station that frees each packet at once. */
+	return 0;
+}
+
+/*
+ * Takes a free held slot for a frame about to be sent and writes it into
+ * the frame's data cookie; the caller holds the control gate.
+ */
+static int
+station_tx_held_reserve(
+	struct wlan_station *station,
+	uint64_t *cookie)
+{
+	struct wlan_tx_held *slot;
+	uint64_t number;
+	uint16_t index;
+
+	/* Refuses a frame while every slot waits for a completion. */
+	if (station->ht.tx_free_count == 0U)
+		return ENOBUFS;
+
+	/* Takes the most recently freed slot. */
+	station->ht.tx_free_count--;
+	index = station->ht.tx_free[station->ht.tx_free_count];
+
+	/* The cookie keeps the frame's number above the slot, and the data flag. */
+	number = *cookie & ~WLAN_DATA_COOKIE_FLAG;
+	*cookie = WLAN_DATA_COOKIE_FLAG | (number << WLAN_TX_HELD_SLOT_BITS) |
+	    (uint64_t)index;
+
+	/* The slot is the frame's until its completion or the end of the generation. */
+	slot = &station->ht.tx_held[index];
+	slot->cookie = *cookie;
+	slot->packet = NULL;
+	station->ht.tx_held_count++;
+
+	/* Succeeded: the slot is taken and named by the cookie. */
+	return 0;
+}
+
+/* Gives a held slot the packet of the frame the radio accepted; the caller holds the control gate. */
+static void
+station_tx_held_attach(
+	struct wlan_station *station,
+	uint64_t cookie,
+	struct packet_buf *packet)
+{
+	struct wlan_tx_held *slot;
+
+	/* Keeps the packet in the frame's slot. */
+	slot = &station->ht.tx_held[cookie & (WLAN_TX_HELD_MAX - 1U)];
+	if (slot->cookie == cookie)
+		slot->packet = packet;
+}
+
+/* Frees the held slot of a frame the radio did not accept; the caller holds the control gate. */
+static void
+station_tx_held_release(
+	struct wlan_station *station,
+	uint64_t cookie)
+{
+	struct wlan_tx_held *slot;
+
+	/* Empties the frame's slot and lists it free again. */
+	slot = &station->ht.tx_held[cookie & (WLAN_TX_HELD_MAX - 1U)];
+	if (slot->cookie != cookie)
+		return;
+	slot->cookie = 0U;
+	slot->packet = NULL;
+	station->ht.tx_held_count--;
+	station->ht.tx_free[station->ht.tx_free_count] =
+	    (uint16_t)(cookie & (WLAN_TX_HELD_MAX - 1U));
+	station->ht.tx_free_count++;
+}
+
+/*
+ * Completes a held frame: its packet goes back to the network device;
+ * the caller holds the control gate.
+ */
+static int
+station_tx_held_complete(
+	struct wlan_station *station,
+	uint64_t generation,
+	uint64_t cookie,
+	int acknowledged,
+	int error)
+{
+	struct wlan_tx_held *slot;
+	struct packet_buf *packet;
+	int live;
+
+	/* A completion of a generation that has ended was already given back. */
+	live = station_ht_settle(station);
+	if (!live || station->ht.generation != generation)
+		return ESTALE;
+
+	/* Refuses a cookie with no frame held, which includes a second completion. */
+	slot = &station->ht.tx_held[cookie & (WLAN_TX_HELD_MAX - 1U)];
+	if (slot->cookie != cookie)
+		return ESTALE;
+
+	/* Takes the packet out of its slot and lists the slot free again. */
+	packet = slot->packet;
+	slot->cookie = 0U;
+	slot->packet = NULL;
+	station->ht.tx_held_count--;
+	station->ht.tx_free[station->ht.tx_free_count] =
+	    (uint16_t)(cookie & (WLAN_TX_HELD_MAX - 1U));
+	station->ht.tx_free_count++;
+
+	/* A data packet is counted when it failed and given back to the device. */
+	if (packet != NULL) {
+		if (!acknowledged || error != 0)
+			net_device_tx_error(station->device);
+		net_device_tx_done(station->device, packet);
+	}
+
+	/* Succeeded: the frame is complete. */
+	return 0;
+}
+
+/*
+ * Sends one Block Ack action frame through the radio; the caller holds the
+ * control gate.
+ *
+ * The frame takes the next sequence number of the management frames the
+ * handshake engine numbers, and a cookie of the data space.
+ */
+static int
+station_ba_frame_send(
+	struct wlan_station *station,
+	const struct wlan_ba_frame *frame)
+{
+	struct wlan_radio_tx_request request;
+	uint8_t bytes[WLAN_BA_FRAME_MAX];
+	unsigned long enabled;
+	size_t length;
+	uint16_t sequence;
+	int held;
+	int error;
+
+	held = 0;
+
+	/* Encodes the frame. */
+	error = wlan_ba_frame_build(frame, bytes, sizeof(bytes), &length);
+	if (error != 0)
+		return error;
+
+	/* Numbers it after the engine's last management frame. */
+	sequence = station->wpa2.next_sequence;
+	station->wpa2.next_sequence = (uint16_t)((sequence + 1U) & 0x0fffU);
+	bytes[22] = (uint8_t)(sequence << 4);
+	bytes[23] = (uint8_t)(sequence >> 4);
+
+	/* Takes a cookie and describes the frame to the radio. */
+	kern_memset(&request, 0, sizeof(request));
+	enabled = spin_lock_irqsave(&station->lock);
+
+	/* Refuses a send once the cookies would wrap. */
+	if (station->transmit_cookie == UINT64_MAX) {
+		spin_unlock_irqrestore(&station->lock, enabled);
+		return EOVERFLOW;
+	}
+
+	station->transmit_cookie++;
+	request.cookie = station->transmit_cookie | WLAN_DATA_COOKIE_FLAG;
+	request.generation = station->connection_generation;
+	request.deadline_ticks = deadline_after(station_now_locked(station),
+	    WLAN_CONNECT_TRANSITION_TICKS);
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* A station that tracks completions holds the frame's slot too, while its state is live. */
+	if (station_tx_done_enabled(station) && station->ht.generation != 0U) {
+		error = station_tx_held_reserve(station, &request.cookie);
+		if (error != 0)
+			return error;
+		held = 1;
+	}
+
+	/* Hands the frame to the radio. */
+	request.frame_class = WLAN_RADIO_FRAME_MANAGEMENT;
+	request.tid = WLAN_TID_NONE;
+	request.frame = bytes;
+	request.length = length;
+	error = station->ops->frame_transmit(station->radio_context, &request);
+	if (error != 0 && held)
+		station_tx_held_release(station, request.cookie);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame is in the radio. */
+	return 0;
+}
+
+/* Declines an ADDBA request no session takes; the caller holds the control gate. */
+static void
+station_ba_decline(
+	struct wlan_station *station,
+	const struct wlan_ba_frame *request)
+{
+	struct wlan_ba_frame response;
+
+	/* Answers with the request's own values and status 37. */
+	kern_memset(&response, 0, sizeof(response));
+	response.kind = WLAN_BA_FRAME_ADDBA_RESPONSE;
+	response.dialog_token = request->dialog_token;
+	response.tid = request->tid;
+	response.immediate = 1U;
+	response.window = request->window;
+	response.timeout_tu = request->timeout_tu;
+	response.status = WLAN_BA_STATUS_REQUEST_DECLINED;
+	kern_memcpy(response.receiver, request->transmitter, 6U);
+	kern_memcpy(response.transmitter, request->receiver, 6U);
+	kern_memcpy(response.bssid, request->bssid, 6U);
+
+	/* Sends it; a lost answer only makes the access point ask again. */
+	(void)station_ba_frame_send(station, &response);
+}
+
+/*
+ * Gives one event to a TID's session and carries out what it asks; the
+ * caller holds the control gate.
+ *
+ * A driver method that refuses a request at once is answered by the
+ * session as if the driver had reported the failure, so the session never
+ * waits for a report that cannot come.
+ */
+static void
+station_ba_run(
+	struct wlan_station *station,
+	uint8_t tid,
+	unsigned direction,
+	const struct wlan_ba_event *event)
+{
+	struct wlan_ba_actions actions;
+	struct wlan_ba_event current;
+	struct wlan_ba_event follow;
+	uint8_t old_state;
+	unsigned round;
+	int follow_pending;
+	int error;
+
+	/* Runs the event, then at most the one refusal it led to. */
+	current = *event;
+	for (round = 0U; round < 2U; round++) {
+		/* Moves the session of the direction. */
+		if (direction == WLAN_BA_REPORT_TX) {
+			old_state = station->ht.tx_ba[tid].state;
+			error = wlan_ba_tx_event(&station->ht.tx_ba[tid], &current,
+			    &actions);
+		} else {
+			old_state = station->ht.rx_ba[tid].state;
+			error = wlan_ba_rx_event(&station->ht.rx_ba[tid], &current,
+			    &actions);
+		}
+
+		/* An event the session cannot take in its state changes nothing. */
+		if (error != 0)
+			return;
+
+		/* Names a transmit session that now aggregates. */
+		if (direction == WLAN_BA_REPORT_TX &&
+		    old_state != WLAN_BA_TX_OPERATIONAL &&
+		    station->ht.tx_ba[tid].state == WLAN_BA_TX_OPERATIONAL) {
+			kern_logf("wlan: %s: ba tx tid=%u window=%u started\n",
+			    station->device->name, (unsigned)tid,
+			    (unsigned)station->ht.tx_ba[tid].window);
+		}
+
+		/* Carries out the actions; a refused request comes back as an event. */
+		follow_pending = 0;
+		station_ba_execute(station, tid, direction, &actions,
+		    current.now_ms, &follow, &follow_pending);
+		if (!follow_pending)
+			break;
+		current = follow;
+	}
+}
+
+/*
+ * Carries out the actions of one session event; the caller holds the
+ * control gate.
+ *
+ * Teardown goes first (stops, flush, discard), then setup (the buffer, the
+ * driver requests), and the frame last: a session restarted by a second
+ * request is stopped and flushed before it starts again, whatever the
+ * order of the action bits.
+ */
+static void
+station_ba_execute(
+	struct wlan_station *station,
+	uint8_t tid,
+	unsigned direction,
+	const struct wlan_ba_actions *actions,
+	uint64_t now_ms,
+	struct wlan_ba_event *follow,
+	int *follow_pending)
+{
+	struct wlan_ba_frame frame;
+	struct wlan_reorder_output *output;
+	enum wlan_reorder_kind kind;
+	uint64_t generation;
+	uint64_t now;
+	uint64_t deadline;
+	unsigned index;
+	int error;
+
+	generation = station->ht.generation;
+	output = &station->ht.reorder_output;
+	now = station->clock(station->clock_context);
+	deadline = deadline_after(now, WLAN_BA_REQUEST_TICKS);
+
+	/* Stops the driver's receive session. */
+	if ((actions->flags & WLAN_BA_DO_RX_STOP) != 0U &&
+	    station->ops->rx_ba_stop != NULL) {
+		(void)station->ops->rx_ba_stop(station->radio_context,
+		    generation, tid);
+		kern_logf("wlan: %s: ba rx tid=%u stopped\n",
+		    station->device->name, (unsigned)tid);
+	}
+
+	/* Stops the driver's transmit session. */
+	if ((actions->flags & WLAN_BA_DO_TX_STOP) != 0U &&
+	    station->ops->tx_ba_stop != NULL) {
+		(void)station->ops->tx_ba_stop(station->radio_context,
+		    generation, tid);
+		kern_logf("wlan: %s: ba tx tid=%u stopped\n",
+		    station->device->name, (unsigned)tid);
+	}
+
+	/* Delivers what the reorder buffer holds, in order, and closes it. */
+	if ((actions->flags & WLAN_BA_DO_REORDER_FLUSH) != 0U) {
+		error = wlan_reorder_flush(&station->ht.reorder[tid], output);
+		if (error == 0) {
+			station_reorder_deliver(station, output, tid,
+			    generation, now, 1);
+		}
+	}
+
+	/* Drops what the reorder buffer holds and closes it. */
+	if ((actions->flags & WLAN_BA_DO_REORDER_DISCARD) != 0U) {
+		error = wlan_reorder_close(&station->ht.reorder[tid], output);
+		if (error == 0) {
+			for (index = 0U; index < output->count; index++)
+				packet_buf_free(output->frame[index].frame);
+			output->count = 0U;
+		}
+	}
+
+	/* Opens the reorder buffer the radio's way: its own timer or the firmware's. */
+	if ((actions->flags & WLAN_BA_DO_REORDER_OPEN) != 0U) {
+		kind = WLAN_REORDER_HOST_TIMER;
+		if ((station->ht.radio.flags & WLAN_RADIO_CAP_REORDER_FIRMWARE) != 0U)
+			kind = WLAN_REORDER_FIRMWARE_NEXT;
+		error = wlan_reorder_open(&station->ht.reorder[tid], kind,
+		    actions->start_sequence, actions->window, now_ms);
+		kern_logf("wlan: %s: ba rx tid=%u window=%u ssn=%u started (error=%d)\n",
+		    station->device->name, (unsigned)tid,
+		    (unsigned)actions->window,
+		    (unsigned)actions->start_sequence, error);
+	}
+
+	/* Asks the driver to open its receive session. */
+	if ((actions->flags & WLAN_BA_DO_RX_START) != 0U) {
+		error = EOPNOTSUPP;
+		if (station->ops->rx_ba_start != NULL) {
+			error = station->ops->rx_ba_start(station->radio_context,
+			    generation, tid, actions->start_sequence,
+			    actions->window, deadline);
+		}
+
+		/* A missing method or a refusal comes back to the session as a failed report. */
+		if (error != 0) {
+			kern_memset(follow, 0, sizeof(*follow));
+			follow->kind = WLAN_BA_EVENT_REPORT;
+			follow->error = error;
+			follow->now_ms = now_ms;
+			*follow_pending = 1;
+		}
+	}
+
+	/* Asks the driver to empty the TID's queue for a transmit session. */
+	if ((actions->flags & WLAN_BA_DO_TX_PREPARE) != 0U) {
+		error = EOPNOTSUPP;
+		if (station->ops->tx_ba_prepare != NULL) {
+			error = station->ops->tx_ba_prepare(station->radio_context,
+			    generation, tid, deadline);
+		}
+
+		/* A missing method or a refusal comes back to the session as a failed report. */
+		if (error != 0) {
+			kern_memset(follow, 0, sizeof(*follow));
+			follow->kind = WLAN_BA_EVENT_REPORT;
+			follow->report = WLAN_BA_FAILED;
+			follow->error = error;
+			follow->now_ms = now_ms;
+			*follow_pending = 1;
+		}
+	}
+
+	/* Asks the driver to aggregate the TID with the agreed window. */
+	if ((actions->flags & WLAN_BA_DO_TX_OPERATIONAL) != 0U) {
+		error = EOPNOTSUPP;
+		if (station->ops->tx_ba_operational != NULL) {
+			error = station->ops->tx_ba_operational(
+			    station->radio_context, generation, tid,
+			    actions->window, deadline);
+		}
+
+		/* A missing method or a refusal comes back to the session as a failed report. */
+		if (error != 0) {
+			kern_memset(follow, 0, sizeof(*follow));
+			follow->kind = WLAN_BA_EVENT_REPORT;
+			follow->report = WLAN_BA_FAILED;
+			follow->error = error;
+			follow->now_ms = now_ms;
+			*follow_pending = 1;
+		}
+	}
+
+	/* Sends the frame; a request of this station is addressed to the access point. */
+	if ((actions->flags & WLAN_BA_DO_SEND_FRAME) != 0U) {
+		frame = actions->frame;
+		if (direction == WLAN_BA_REPORT_TX) {
+			kern_memcpy(frame.receiver, station->selected.bssid, 6U);
+			kern_memcpy(frame.transmitter, station->device->hwaddr, 6U);
+			kern_memcpy(frame.bssid, station->selected.bssid, 6U);
+		}
+		(void)station_ba_frame_send(station, &frame);
+	}
+}
+
+/*
+ * Tells a TID's transmit session that QoS data went out; the caller holds
+ * the control gate.
+ *
+ * Only an idle session of a radio that starts its own sessions, on an
+ * authorized HT link, takes it: that is where a session begins.
+ */
+static void
+station_ba_data_sent(
+	struct wlan_station *station,
+	uint64_t generation,
+	uint8_t tid)
+{
+	struct wlan_ba_event event;
+
+	/* Leaves a generation without live state, or a radio whose firmware starts sessions. */
+	if (!station->ht.registered || station->ht.generation != generation)
+		return;
+	if ((station->ht.radio.flags & WLAN_RADIO_CAP_TX_BA_HOST) == 0U)
+		return;
+
+	/* Leaves a link that is not HT and QoS, or not yet authorized. */
+	if (!station->ht.link_valid || station->ht.link.mode < WLAN_LINK_HT)
+		return;
+	if ((station->ht.link.flags & WLAN_LINK_QOS) == 0U)
+		return;
+	if (!station->wpa2.authorized)
+		return;
+
+	/* Only an idle session starts; the others need nothing from a sent frame. */
+	if (station->ht.tx_ba[tid].state != WLAN_BA_TX_IDLE)
+		return;
+
+	/* Starts the session. */
+	kern_memset(&event, 0, sizeof(event));
+	event.kind = WLAN_BA_EVENT_DATA_SENT;
+	event.now_ms = station_ht_now_ms(station);
+	station_ba_run(station, tid, WLAN_BA_REPORT_TX, &event);
+	station_ht_publish(station);
+}
+
+/*
+ * Takes a received action frame of a station with capabilities; the caller
+ * holds the control gate.
+ *
+ * A Block Ack frame goes to its TID's session; an ADDBA request no session
+ * can take is declined.  Any other action frame is ignored, as before.
+ */
+static int
+station_ba_action_frame(
+	struct wlan_station *station,
+	uint64_t generation,
+	const uint8_t *frame,
+	size_t length,
+	uint64_t now)
+{
+	struct wlan_ba_frame parsed;
+	struct wlan_ba_event event;
+	unsigned direction;
+	int accept;
+	int live;
+	int error;
+
+	/* Reads the frame; any action that is not Block Ack is ignored. */
+	error = wlan_ba_frame_parse(frame, length, &parsed);
+	if (error == EPROTONOSUPPORT)
+		return ESTALE;
+	if (error != 0)
+		return error;
+
+	/* Ignores a frame that is not from the access point to this station. */
+	if (kern_memcmp(parsed.receiver, station->device->hwaddr, 6U) != 0)
+		return ESTALE;
+	if (kern_memcmp(parsed.transmitter, station->selected.bssid, 6U) != 0)
+		return ESTALE;
+	live = station_ht_settle(station);
+	if (live && station->ht.generation != generation)
+		live = 0;
+
+	/*
+	 * An ADDBA request is taken only by an authorized HT QoS link of a
+	 * radio that receives sessions, and only for a user-data TID.
+	 */
+	if (parsed.kind == WLAN_BA_FRAME_ADDBA_REQUEST) {
+		accept = 0;
+		if (live &&
+		    parsed.tid < WLAN_TID_DATA_COUNT &&
+		    (station->ht.radio.flags & WLAN_RADIO_CAP_RX_BA) != 0U &&
+		    station->ht.link_valid &&
+		    station->ht.link.mode >= WLAN_LINK_HT &&
+		    (station->ht.link.flags & WLAN_LINK_QOS) != 0U &&
+		    station->wpa2.authorized)
+			accept = 1;
+
+		/* Declines one no session takes. */
+		if (!accept) {
+			station_ba_decline(station, &parsed);
+			return 0;
+		}
+	}
+
+	/* The other frames need a live session of a user-data TID. */
+	if (!live || parsed.tid >= WLAN_TID_DATA_COUNT)
+		return ESTALE;
+
+	/*
+	 * An ADDBA request, or a DELBA from the originator, belongs to the
+	 * session the access point started; an ADDBA response, or a DELBA
+	 * from the recipient, to the session this station started.
+	 */
+	direction = WLAN_BA_REPORT_TX;
+	if (parsed.kind == WLAN_BA_FRAME_ADDBA_REQUEST)
+		direction = WLAN_BA_REPORT_RX;
+	else if (parsed.kind == WLAN_BA_FRAME_DELBA && parsed.initiator)
+		direction = WLAN_BA_REPORT_RX;
+
+	/* Hands the frame to its session. */
+	kern_memset(&event, 0, sizeof(event));
+	event.kind = WLAN_BA_EVENT_FRAME;
+	event.now_ms = kern_ticks_to_ms(now);
+	event.frame = parsed;
+	station_ba_run(station, parsed.tid, direction, &event);
+	station_ht_publish(station);
+
+	/* Succeeded: the frame reached its session. */
+	return 0;
+}
+
+/*
+ * Delivers one received data frame whose checks passed: the replay check,
+ * then EAPOL to the handshake engine or data to the network device; the
+ * caller holds the control gate.
+ *
+ * packet, when not NULL, holds the Ethernet frame (ethernet points into it)
+ * and is consumed; otherwise ethernet is the caller's buffer and a packet is
+ * allocated for data.  allow_engine is zero while the handshake engine is
+ * itself running (the release before a rekey), when an EAPOL frame is
+ * dropped instead of re-entering it.
+ */
+static int
+station_rx_deliver(
+	struct wlan_station *station,
+	struct packet_buf *packet,
+	const uint8_t *ethernet,
+	size_t ethernet_length,
+	const struct wlan_l2_rx_frame_info *info,
+	uint64_t generation,
+	uint64_t now,
+	int allow_engine)
+{
+	unsigned long enabled;
+	int error;
+
+	/* Refuses a replayed frame, or one of a key that changed while it waited. */
+	error = wlan_l2_replay_accept(&station->l2_rx, info);
+	if (error != 0)
+		goto drop;
+
+	/* An EAPOL frame belongs to the handshake engine. */
+	if (ethernet_length >= WLAN_L2_ETHERNET_HEADER_SIZE &&
+	    ethernet[12U] == 0x88U && ethernet[13U] == 0x8eU) {
+		/* The engine is running already; the frame is dropped. */
+		if (!allow_engine) {
+			error = ECANCELED;
+			goto drop;
+		}
+
+		/*
+		 * Clear EAPOL is confined to the initial four-way exchange.
+		 * Once a pairwise generation has reached the connected
+		 * lifetime, rekey M1/G1 and every response/retry must arrive
+		 * through the active CCMP domain.  Otherwise an
+		 * unauthenticated clear M1 could close the controlled port.
+		 */
+		if (station->wpa2.connected_lifetime &&
+		    station->wpa2.pairwise_installed &&
+		    (!info->protected_frame ||
+		    info->key_index != 0U ||
+		    info->key_generation !=
+		    station->l2_rx.pairwise_key_generation)) {
+			error = EACCES;
+			goto drop;
+		}
+
+		/* Hands the EAPOL frame to the handshake engine. */
+		error = wlan_wpa2_engine_receive_eapol(&station->wpa2,
+		    generation, ethernet + 6U, ethernet,
+		    ethernet + WLAN_L2_ETHERNET_HEADER_SIZE,
+		    ethernet_length - WLAN_L2_ETHERNET_HEADER_SIZE, now);
+
+		/* Publishes the engine state the frame produced. */
+		enabled = spin_lock_irqsave(&station->lock);
+
+		station_sync_wpa_locked(station);
+
+		spin_unlock_irqrestore(&station->lock, enabled);
+
+		goto drop;
+	}
+
+	/* Only protected data of an authorized station reaches the device. */
+	if (!station->wpa2.authorized || !info->protected_frame) {
+		error = EACCES;
+		goto drop;
+	}
+
+	/* Copies data received into the caller's buffer into a packet. */
+	if (packet == NULL) {
+		packet = packet_buf_alloc(0U);
+		if (packet == NULL)
+			return ENOBUFS;
+		if (packet_buf_append(packet, ethernet_length) == NULL) {
+			packet_buf_free(packet);
+			return EMSGSIZE;
+		}
+
+		kern_memcpy(packet->data, ethernet, ethernet_length);
+	}
+
+	/* Hands the packet to the network device, which owns it from here. */
+	net_device_receive(station->device, packet);
+
+	/* Succeeded: the frame is delivered. */
+	return 0;
+
+/* Frees a packet the frame was not delivered in, erasing EAPOL key material. */
+drop:
+	if (packet != NULL) {
+		wlan_crypto_erase(packet->data, packet->length);
+		packet_buf_free(packet);
+	}
+
+	/* Reports why the frame went no further, or the engine's answer. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the engine took the EAPOL frame. */
+	return 0;
+}
+
+/*
+ * Delivers, in order, the frames a reorder buffer released into an output,
+ * or frees them when the output says to discard; the caller holds the
+ * control gate.
+ */
+static void
+station_reorder_deliver(
+	struct wlan_station *station,
+	struct wlan_reorder_output *output,
+	uint8_t tid,
+	uint64_t generation,
+	uint64_t now,
+	int allow_engine)
+{
+	struct wlan_l2_rx_frame_info info;
+	struct packet_buf *packet;
+	uint32_t count;
+	uint32_t index;
+
+	/* Takes the count first, so the output may be reused by a delivery. */
+	count = output->count;
+	output->count = 0U;
+
+	/* Delivers or frees each frame in the buffer's order. */
+	for (index = 0U; index < count; index++) {
+		packet = output->frame[index].frame;
+
+		/* A discarded frame of an ended session is only freed. */
+		if (output->discard) {
+			packet_buf_free(packet);
+			continue;
+		}
+
+		/*
+		 * Rebuilds what the replay check needs: every frame of a
+		 * session is a protected, individually addressed QoS frame.
+		 */
+		kern_memset(&info, 0, sizeof(info));
+		info.key_generation = output->frame[index].key_generation;
+		info.packet_number = output->frame[index].packet_number;
+		info.sequence = output->frame[index].sequence;
+		info.tid = tid;
+		info.protected_frame = 1U;
+		info.key_index = output->frame[index].key_index;
+		(void)station_rx_deliver(station, packet, packet->data,
+		    packet->length, &info, generation, now, allow_engine);
+	}
+}
+
+/*
+ * Places a received QoS data frame in its TID's reorder buffer when its
+ * block-ack session is open, and delivers what that releases; the caller
+ * holds the control gate.
+ *
+ * reordered says whether the frame went to the buffer (the result is then
+ * its own fate); otherwise the caller delivers the frame itself.
+ */
+static int
+station_reorder_receive(
+	struct wlan_station *station,
+	const struct wlan_radio_rx_frame *report,
+	const struct wlan_l2_rx_frame_info *info,
+	const uint8_t *ethernet,
+	size_t ethernet_length,
+	uint64_t now,
+	int *reordered)
+{
+	struct wlan_reorder_buffer *buffer;
+	struct wlan_reorder_frame held;
+	struct packet_buf *packet;
+	enum wlan_reorder_verdict verdict;
+	uint64_t now_ms;
+	int live;
+	int error;
+
+	*reordered = 0;
+
+	/* Only an individually addressed QoS frame has a session. */
+	if (info->group || info->tid == WLAN_TID_NONE)
+		return 0;
+
+	/* Only an open buffer of the live generation reorders. */
+	live = station_ht_settle(station);
+	if (!live || station->ht.generation != report->generation)
+		return 0;
+	buffer = &station->ht.reorder[info->tid];
+	if (!buffer->open)
+		return 0;
+	*reordered = 1;
+
+	/* A session exists only on an authorized link: its frames are protected. */
+	if (!info->protected_frame)
+		return EACCES;
+
+	/* Copies the Ethernet frame into the packet the buffer keeps. */
+	packet = packet_buf_alloc(0U);
+	if (packet == NULL)
+		return ENOBUFS;
+	if (packet_buf_append(packet, ethernet_length) == NULL) {
+		packet_buf_free(packet);
+		return EMSGSIZE;
+	}
+
+	kern_memcpy(packet->data, ethernet, ethernet_length);
+
+	/* Describes the frame with its security report and the firmware's reorder word. */
+	now_ms = kern_ticks_to_ms(now);
+	kern_memset(&held, 0, sizeof(held));
+	held.frame = packet;
+	held.key_generation = info->key_generation;
+	held.packet_number = info->packet_number;
+	held.arrival_ms = now_ms;
+	held.sequence = info->sequence;
+	held.key_index = info->key_index;
+	if ((report->reorder_flags & WLAN_RADIO_REORDER_VALID) != 0U) {
+		held.firmware_valid = 1U;
+		held.firmware_next = report->reorder_next;
+	}
+	if ((report->reorder_flags & WLAN_RADIO_REORDER_OLD) != 0U)
+		held.firmware_old = 1U;
+
+	/* Places the frame; what it releases is in the output. */
+	error = wlan_reorder_insert(buffer, &held, now_ms,
+	    &station->ht.reorder_output, &verdict);
+	if (error != 0) {
+		packet_buf_free(packet);
+		return error;
+	}
+
+	/* Delivers the frame now, delivers what it released, or drops it. */
+	if (verdict == WLAN_REORDER_BYPASS) {
+		error = station_rx_deliver(station, packet, packet->data,
+		    packet->length, info, report->generation, now, 1);
+	} else if (verdict == WLAN_REORDER_DROPPED) {
+		packet_buf_free(packet);
+		error = EALREADY;
+	} else {
+		station_reorder_deliver(station, &station->ht.reorder_output,
+		    info->tid, report->generation, now, 1);
+		error = 0;
+	}
+
+	/* Keeps the station within its limit of held frames, and publishes the deadline. */
+	station_reorder_limit(station, now);
+	station_ht_publish(station);
+
+	/* Reports the frame's fate. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame was delivered or waits in order. */
+	return 0;
+}
+
+/*
+ * Releases frames from the fullest buffers while the station holds more
+ * than its limit; the caller holds the control gate.
+ */
+static void
+station_reorder_limit(
+	struct wlan_station *station,
+	uint64_t now)
+{
+	unsigned total;
+	uint8_t tid;
+	uint8_t fullest;
+	int error;
+
+	/* Advances the fullest buffer until the station is within the limit. */
+	for (;;) {
+		/* Counts what every buffer holds and finds the fullest. */
+		total = 0U;
+		fullest = 0U;
+		for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+			total += station->ht.reorder[tid].held_count;
+			if (station->ht.reorder[tid].held_count >
+			    station->ht.reorder[fullest].held_count)
+				fullest = tid;
+		}
+
+		/* Stops within the limit. */
+		if (total <= WLAN_REORDER_STATION_HELD_MAX)
+			break;
+
+		/* Skips the fullest buffer's gap and delivers what follows it. */
+		error = wlan_reorder_advance(&station->ht.reorder[fullest],
+		    kern_ticks_to_ms(now), &station->ht.reorder_output);
+		if (error != 0)
+			break;
+		station_reorder_deliver(station, &station->ht.reorder_output,
+		    fullest, station->ht.generation, now, 1);
+	}
+}
+
+/*
+ * Releases everything every reorder buffer holds, keeping the buffers
+ * open, before the pairwise key changes; the caller holds the control gate
+ * inside a handshake step, so EAPOL frames among them are dropped.
+ */
+static void
+station_reorder_release_all(
+	struct wlan_station *station,
+	uint64_t generation)
+{
+	struct wlan_reorder_buffer *buffer;
+	uint64_t now;
+	uint8_t tid;
+	int error;
+
+	/*
+	 * Only the generation's own buffers hold anything.  The state is not
+	 * settled here: this runs inside a delivery that may be walking the
+	 * receive output, which discarding the state would overwrite.
+	 */
+	if (station->ht.generation == 0U || station->ht.generation != generation)
+		return;
+	now = station->clock(station->clock_context);
+
+	/* Empties each open buffer, gap by gap, into the drain output. */
+	for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+		buffer = &station->ht.reorder[tid];
+		while (buffer->open && buffer->held_count != 0U) {
+			error = wlan_reorder_advance(buffer, kern_ticks_to_ms(now),
+			    &station->ht.drain_output);
+			if (error != 0)
+				break;
+			station_reorder_deliver(station, &station->ht.drain_output,
+			    tid, generation, now, 0);
+		}
+	}
+
+	/* Publishes the deadlines, which the release removed. */
+	station_ht_publish(station);
 }
