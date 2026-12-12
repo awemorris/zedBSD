@@ -74,6 +74,8 @@ int payload_scan(int fd, uint64_t size, struct payload *payload);
 int payload_find(const struct payload *payload, const char *name, const struct payload_member **member);
 int payload_load(struct payload *payload, struct installer_index *index, char *text, size_t capacity);
 int payload_open(const struct payload *payload, const char *name, uint64_t expected_bytes, int *fd);
+int payload_settings(struct release_config *config);
+int payload_release_text(FILE *output, int input, const struct release_config *config, char **text, size_t *length);
 int payload_releases(FILE *output, int input);
 int payload_release_list(FILE *output, int input, int prereleases, struct release_asset *list, unsigned capacity, unsigned *count);
 int payload_download(FILE *output, int input, const char *tag);

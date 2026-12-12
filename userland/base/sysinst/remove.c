@@ -143,7 +143,7 @@ uninstall_check_dependents(
 	}
 
 	/* Otherwise names them and stops. */
-	fprintf(stderr, "pkg: %s is needed by:", name);
+	fprintf(stderr, "sysinst: %s is needed by:", name);
 	for (i = 0; i < dependents.count; i++)
 		fprintf(stderr, " %s", dependents.item[i]);
 	fprintf(stderr, " (-f removes it anyway)\n");
