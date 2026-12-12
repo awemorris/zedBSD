@@ -59,14 +59,19 @@
  * native display for the rest of the boot: the plane goes back to the
  * firmware's framebuffer and the boot framebuffer display copies again.
  *
- * XXX: the panel's DBUF share and watermarks stay the firmware's, made
- * for a linear 32-bit surface of the plane's extent.  A Tile4 frame
+ * The pipe's cursor plane (cursor.c) shows the lease holder's cursor;
+ * the end of a lease hides it.
+ *
+ * XXX: the panel's DBUF share and watermarks stay the firmware's (less the
+ * cursor's part at its end), made for a linear 32-bit surface of the
+ * plane's extent.  A Tile4 frame
  * fetches in other bursts and may need more; an underrun shows as a torn
  * or flickering picture.
  */
 
 #include "native.h"
 #include "bootfb.h"
+#include "cursor.h"
 #include "de-regs.h"
 #include "dmc.h"
 #include "power-well.h"
@@ -181,6 +186,10 @@ struct xe_native {
 	/* The frames scanned out where they lie, and the clock of their uses. */
 	struct xe_native_slot slots[XE_NATIVE_SLOTS];
 	uint64_t use_clock;
+
+	/* The pipe's cursor plane, and whether it is offered. */
+	struct xe_cursor cursor;
+	int cursor_ready;
 
 	/* Nonzero once the flips failed for the boot. */
 	unsigned failed;
@@ -309,6 +318,11 @@ drv_xe_native_init(
 		kern_free(native);
 		return EIO;
 	}
+
+	/* The cursor plane, when the display buffer has a part for it; without it the cursor is drawn into the frames. */
+	error = drv_xe_cursor_init(&native->cursor, device, &native->de, native->plane_offset, native->width, native->height, native->refresh_millihz, firmware.horizontal, firmware.vertical);
+	if (error == 0)
+		native->cursor_ready = 1;
 
 	/* The DC states the version allows may come in now. */
 	drv_xe_de_dc_off_put(&native->de);
@@ -498,8 +512,10 @@ drv_xe_native_lease_end(
 		return;
 	}
 
-	/* No frame of the lease is read any more. */
+	/* No frame of the lease is read any more, and its cursor is hidden and forgotten. */
 	xe_native_slots_free(native);
+	if (native->cursor_ready)
+		drv_xe_cursor_hide(&native->cursor, 1);
 
 	kern_logf("xe: display: lease ended after %llu direct and %llu copied frames; the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)native->direct_frames,
@@ -548,6 +564,103 @@ drv_xe_native_refresh(
 }
 
 /*
+ * Reports nonzero while the native display offers its cursor plane: it
+ * flips, and the cursor got its part of the display buffer.
+ */
+int
+drv_xe_native_cursor_ready(
+	const struct xe_device *device)
+{
+	int ready;
+
+	/* The flips must go on. */
+	ready = drv_xe_native_ready(device);
+	if (!ready)
+		return 0;
+
+	/* Succeeded: whether the cursor was made. */
+	return device->native->cursor_ready;
+}
+
+/*
+ * Sets the cursor's image from an object of the lease holder's session:
+ * its lines the GPU wrote without snooping are dropped first.
+ */
+int
+drv_xe_native_cursor_set(
+	struct xe_device *device,
+	const struct xe_user_object *object,
+	const struct gpu_display_cursor_image *request)
+{
+	const uint8_t *rows;
+	int ready;
+	int error;
+
+	/* Without the cursor plane the caller draws the cursor itself. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* The image's rows in the direct map, read as the GPU left them. */
+	rows = (const uint8_t *)object->address + request->offset;
+	if (object->write_combine != 0U)
+		drv_xe_cpu_flush(rows, (size_t)request->stride * request->height);
+
+	/* Into the cursor's spare buffer. */
+	error = drv_xe_cursor_set(&device->native->cursor, rows, request->width, request->height, request->stride, request->format == GPU_PIXEL_RGBA8888);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the image is the cursor's. */
+	return 0;
+}
+
+/*
+ * Shows the cursor at (x, y).
+ */
+int
+drv_xe_native_cursor_move(
+	struct xe_device *device,
+	int32_t x,
+	int32_t y)
+{
+	int ready;
+	int error;
+
+	/* Without the cursor plane there is nothing to move. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* The place from the next vertical blank. */
+	error = drv_xe_cursor_move(&device->native->cursor, x, y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor moves. */
+	return 0;
+}
+
+/*
+ * Hides the cursor; its image is kept.
+ */
+int
+drv_xe_native_cursor_hide(
+	struct xe_device *device)
+{
+	int ready;
+
+	/* Without the cursor plane there is nothing to hide. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* Succeeded: off from the next vertical blank. */
+	drv_xe_cursor_hide(&device->native->cursor, 0);
+	return 0;
+}
+
+/*
  * Gives the display back to the firmware's framebuffer and frees
  * everything.  The DC states are held off again, since nothing tells
  * the DMC any more what the display needs.  Buffers or frames the plane
@@ -565,6 +678,12 @@ drv_xe_native_fini(
 	native = device->native;
 	if (native == NULL)
 		return;
+
+	/* The cursor off, its buffers given back once the plane leaves them. */
+	if (native->cursor_ready) {
+		drv_xe_cursor_fini(&native->cursor);
+		native->cursor_ready = 0;
+	}
 
 	/* The plane back on the firmware's framebuffer, unless a failure put it there already. */
 	error = 0;
@@ -1403,8 +1522,10 @@ xe_native_fail(
 	armed = native->armed_surface;
 	live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
 
-	/* The plane goes back to the firmware's framebuffer, and no flip follows. */
+	/* The plane goes back to the firmware's framebuffer with the cursor hidden, and no flip follows. */
 	xe_native_restore(native);
+	if (native->cursor_ready)
+		drv_xe_cursor_hide(&native->cursor, 1);
 	native->failed = 1U;
 
 	kern_logf("xe: display: %s (armed 0x%08x, live 0x%08x); presentations are copied from here on\n",

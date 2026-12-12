@@ -149,13 +149,18 @@ static int xe_bootfb_power(void *opaque, void *private_session, const struct gpu
 static int xe_bootfb_refresh(void *opaque, void *private_session, struct gpu_display_refresh *request);
 static int xe_bootfb_device_query(void *opaque, void *private_session, struct gpu_device_info *request);
 static int xe_bootfb_constraints(void *opaque, void *private_session, struct gpu_scanout_constraints *request);
+static int xe_bootfb_cursor_set(void *opaque, void *private_session, void *private_object, const struct gpu_display_cursor_image *request);
+static int xe_bootfb_cursor_move(void *opaque, void *private_session, const struct gpu_display_cursor_move *request);
+static int xe_bootfb_cursor_hide(void *opaque, void *private_session, const struct gpu_display_cursor_hide *request);
+static int xe_bootfb_cursor_lease(struct xe_bootfb *bootfb, void *private_session, uint64_t lease, uint64_t generation);
 
 /*
  * The display operations of the boot framebuffer display.
  *
  * Every request runs under the open's admission (no ungated flag); the
- * display has no cursor plane, no overlays and no EDID.  The table never
- * changes.
+ * display has no overlays and no EDID.  The cursor operations work while
+ * the native display offers its cursor plane (the query says so) and
+ * answer EOPNOTSUPP otherwise.  The table never changes.
  */
 static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	xe_bootfb_query,
@@ -167,9 +172,9 @@ static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	xe_bootfb_events,
 	xe_bootfb_power,
 	xe_bootfb_refresh,
-	NULL,
-	NULL,
-	NULL,
+	xe_bootfb_cursor_set,
+	xe_bootfb_cursor_move,
+	xe_bootfb_cursor_hide,
 	NULL,
 	0,
 	NULL,
@@ -594,6 +599,7 @@ xe_bootfb_query(
 	struct drv_pci_address address;
 	int active;
 	int native;
+	int cursor;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -621,6 +627,9 @@ xe_bootfb_query(
 	native = drv_xe_native_ready(device);
 	if (!native)
 		request->flags |= GPU_DISPLAY_VIRTUAL_CLOCK;
+	cursor = drv_xe_native_cursor_ready(device);
+	if (cursor)
+		request->flags |= GPU_DISPLAY_HAS_CURSOR;
 	if (active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 
@@ -1103,6 +1112,136 @@ xe_bootfb_refresh(
 		/* Sleeps a little before looking again. */
 		sched_sleep(now + kern_ms_to_ticks(XE_BOOTFB_REFRESH_POLL_MS));
 	}
+}
+
+/*
+ * Checks a cursor request's lease and generation under the lease mutex,
+ * which the caller holds: EBUSY when the lease is not this session's,
+ * ESTALE for another generation.
+ */
+static int
+xe_bootfb_cursor_lease(
+	struct xe_bootfb *bootfb,
+	void *private_session,
+	uint64_t lease,
+	uint64_t generation)
+{
+	/* Only the lease holder moves the cursor. */
+	if (bootfb->owner == NULL || bootfb->owner != private_session || bootfb->lease != lease)
+		return EBUSY;
+
+	/* Only the one generation of the display exists. */
+	if (generation != XE_BOOTFB_GENERATION)
+		return ESTALE;
+
+	/* Succeeded: the session holds the lease. */
+	return 0;
+}
+
+/*
+ * Sets the cursor's image (the display cursor set operation) from the
+ * session's storage the core resolved and bounded.  Returns 0, the
+ * lease's error, EOPNOTSUPP without the cursor plane, or EBUSY for a
+ * moment.
+ */
+static int
+xe_bootfb_cursor_set(
+	void *opaque,
+	void *private_session,
+	void *private_object,
+	const struct gpu_display_cursor_image *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* The lease, then the image, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
+	if (error == 0)
+		error = drv_xe_native_cursor_set(device, private_object, request);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor has the image. */
+	return 0;
+}
+
+/*
+ * Shows the cursor at a place (the display cursor move operation).
+ * Returns 0, the lease's error, EOPNOTSUPP without the cursor plane, or
+ * EINVAL without an image.
+ */
+static int
+xe_bootfb_cursor_move(
+	void *opaque,
+	void *private_session,
+	const struct gpu_display_cursor_move *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* The lease, then the place, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
+	if (error == 0)
+		error = drv_xe_native_cursor_move(device, request->x, request->y);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor moves at the next vertical blank. */
+	return 0;
+}
+
+/*
+ * Hides the cursor (the display cursor hide operation).  Returns 0, the
+ * lease's error, or EOPNOTSUPP without the cursor plane.
+ */
+static int
+xe_bootfb_cursor_hide(
+	void *opaque,
+	void *private_session,
+	const struct gpu_display_cursor_hide *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* The lease, then the hide, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
+	if (error == 0)
+		error = drv_xe_native_cursor_hide(device);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor is hidden from the next vertical blank. */
+	return 0;
 }
 
 /* Answers the pairing query: the node renders and displays, with no companion. */

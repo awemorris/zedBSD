@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 
+struct gpu_display_cursor_image;
 struct gpu_display_present;
 struct xe_bootfb_layout;
 struct xe_device;
@@ -141,6 +142,34 @@ drv_xe_native_refresh(
 	uint64_t cursor,
 	uint64_t timeout_ns,
 	uint64_t *sequence);
+
+/* Reports nonzero while the native display offers its cursor plane. */
+int
+drv_xe_native_cursor_ready(
+	const struct xe_device *device);
+
+/*
+ * Sets the cursor's image from an object of the lease holder's session
+ * (the core bounded the request's rows by it).  Returns 0, EOPNOTSUPP
+ * without the cursor plane, or EBUSY for a moment (cursor.h).
+ */
+int
+drv_xe_native_cursor_set(
+	struct xe_device *device,
+	const struct xe_user_object *object,
+	const struct gpu_display_cursor_image *request);
+
+/* Shows the cursor at (x, y).  Returns 0, EOPNOTSUPP without the cursor plane, or EINVAL without an image. */
+int
+drv_xe_native_cursor_move(
+	struct xe_device *device,
+	int32_t x,
+	int32_t y);
+
+/* Hides the cursor.  Returns 0, or EOPNOTSUPP without the cursor plane. */
+int
+drv_xe_native_cursor_hide(
+	struct xe_device *device);
 
 /* Gives the display back to the firmware's framebuffer and frees everything; nothing may use it any more. */
 void

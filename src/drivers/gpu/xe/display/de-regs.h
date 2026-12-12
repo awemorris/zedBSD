@@ -218,4 +218,77 @@
 #define XE_DE_DP2_CONTROL		0x600a0U
 #define XE_DE_PANEL_REPLAY_ENABLE	0x40000000U
 
+/*
+ * A pipe's cursor plane (the next pipe's 4 KiB further, like the planes):
+ * its control (the 64x64 ARGB mode in bits 5:0), base, position (each
+ * coordinate's magnitude in 15 bits with its sign above), compression
+ * control and the base it shows now.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cursor_regs.h (_CURACNTR,
+ * _CURABASE, _CURAPOS, _CUR_FBC_CTL_A, _CURASURFLIVE,
+ * MCURSOR_MODE_64_ARGB_AX, CURSOR_POS_X_SIGN, CURSOR_POS_X_MASK,
+ * CURSOR_POS_Y_SIGN, CURSOR_POS_Y_MASK).
+ */
+#define XE_DE_CURSOR_CONTROL		0x70080U
+#define XE_DE_CURSOR_BASE		0x70084U
+#define XE_DE_CURSOR_POSITION		0x70088U
+#define XE_DE_CURSOR_COMPRESSION	0x700a0U
+#define XE_DE_CURSOR_LIVE		0x700acU
+#define XE_DE_CURSOR_MODE_64_ARGB	0x00000027U
+#define XE_DE_CURSOR_X_SIGN		0x00008000U
+#define XE_DE_CURSOR_Y_SIGN		0x80000000U
+#define XE_DE_CURSOR_MAGNITUDE		0x00007fffU
+#define XE_DE_CURSOR_Y_SHIFT		16U
+
+/*
+ * The display buffer and the watermarks of a pipe's first plane and its
+ * cursor: each level's word (enable, lines in bits 26:14, blocks in
+ * bits 11:0), the SAGV level and its transition, the transition, and the
+ * buffer range (first block in bits 11:0, last block in bits 27:16).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (_PLANE_WM_1_A_0, _PLANE_WM_SAGV_1_A, _PLANE_WM_SAGV_TRANS_1_A,
+ * _PLANE_WM_TRANS_1_A, _PLANE_BUF_CFG_1_A, PLANE_WM_EN,
+ * PLANE_WM_LINES_MASK, PLANE_WM_BLOCKS_MASK, PLANE_BUF_START_MASK,
+ * PLANE_BUF_END_MASK) and intel_cursor_regs.h (_CUR_WM_A_0,
+ * _CUR_WM_SAGV_A, _CUR_WM_SAGV_TRANS_A, _CUR_WM_TRANS_A,
+ * _CUR_BUF_CFG_A).
+ */
+#define XE_DE_PLANE_WM			0x70240U
+#define XE_DE_PLANE_WM_SAGV		0x70258U
+#define XE_DE_PLANE_WM_SAGV_TRANS	0x7025cU
+#define XE_DE_PLANE_WM_TRANS		0x70268U
+#define XE_DE_PLANE_BUFFER		0x7027cU
+#define XE_DE_CURSOR_WM			0x70140U
+#define XE_DE_CURSOR_WM_SAGV		0x70158U
+#define XE_DE_CURSOR_WM_SAGV_TRANS	0x7015cU
+#define XE_DE_CURSOR_WM_TRANS		0x70168U
+#define XE_DE_CURSOR_BUFFER		0x7017cU
+#define XE_DE_WM_ENABLE			0x80000000U
+#define XE_DE_WM_LINES_SHIFT		14U
+#define XE_DE_WM_LINES_MASK		0x07ffc000U
+#define XE_DE_WM_BLOCKS_MASK		0x00000fffU
+#define XE_DE_BUFFER_START_MASK		0x00000fffU
+#define XE_DE_BUFFER_END_SHIFT		16U
+#define XE_DE_BUFFER_END_MASK		0x0fff0000U
+
+/*
+ * The memory latencies of the watermark levels, two levels a register
+ * (even ones in bits 12:0, odd ones in bits 28:16, in microseconds), and
+ * the SAGV block time in bits 12:0.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark_regs.h (MTL_LATENCY_LP0_LP1,
+ * MTL_LATENCY_LP2_LP3, MTL_LATENCY_LP4_LP5, MTL_LATENCY_LEVEL_EVEN_MASK,
+ * MTL_LATENCY_LEVEL_ODD_MASK, MTL_LATENCY_SAGV, MTL_LATENCY_QCLK_SAGV).
+ */
+#define XE_DE_LATENCY_LP0_LP1		0x45780U
+#define XE_DE_LATENCY_LP2_LP3		0x45784U
+#define XE_DE_LATENCY_LP4_LP5		0x45788U
+#define XE_DE_LATENCY_SAGV		0x4578cU
+#define XE_DE_LATENCY_MASK		0x00001fffU
+#define XE_DE_LATENCY_ODD_SHIFT		16U
+
 #endif /* DRIVERS_GPU_XE_DISPLAY_DE_REGS_H */
