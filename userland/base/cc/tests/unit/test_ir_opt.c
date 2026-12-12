@@ -1077,6 +1077,50 @@ test_simplify_thread_and_merge(void)
 	    "  ret 0\n"
 	    "}\n");
 
+	/* A block that branches back to the entry has the entry as its only way in, and still does not absorb it. */
+	expect_function_text("loop back to entry",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = add.i32 v1, 1\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v1 = sub.i32 v1, 1\n"
+	    "  br b0\n"
+	    "b2:\n"
+	    "  ret v2\n"
+	    "}\n",
+	    PASS_CFG,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = add.i32 v1, 1\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v1 = sub.i32 v1, 1\n"
+	    "  br b0\n"
+	    "b2:\n"
+	    "  ret v2\n"
+	    "}\n");
+
+	/* An entry that only branches is not threaded past (it stays the entry), though the block after it is merged into it. */
+	expect_function_text("branching entry",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v2 = icmp.slt.i32 v1, 5\n"
+	    "  cbr v2, b0, b2\n"
+	    "b2:\n"
+	    "  ret v1\n"
+	    "}\n",
+	    PASS_CFG,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = icmp.slt.i32 v1, 5\n"
+	    "  cbr v2, b0, b1\n"
+	    "b1:\n"
+	    "  ret v1\n"
+	    "}\n");
+
 	/* A program whose control flow is simplified still runs the same: a loop that sums 0..9 through threaded and merged blocks. */
 	CHECK(expect_pass_keeps_meaning("sum loop",
 	    "func $main global () -> i32 {\n"
@@ -2208,6 +2252,31 @@ test_fold_float(void)
 
 	fixture_close(&fixture);
 
+	/* A NaN is never copied, negated or converted at compile time: the operations stay. */
+	opened = fixture_open(&fixture, &zc_target_x86_64,
+	    "func $f global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.f64 0x7ff8000000000000\n"
+	    "  v2 = fneg.f64 v1\n"
+	    "  v3 = copy.f64 v1\n"
+	    "  v4 = fptrunc.f32.f64 v1\n"
+	    "  v5 = fadd.f64 v1, v1\n"
+	    "  ret 0\n"
+	    "}\n", 1);
+	if (opened == 0) {
+		run_pass(&fixture, PASS_FOLD);
+		verify_fixture(&fixture);
+		func = test_func(&fixture, "f");
+		if (func != NULL) {
+			CHECK_U64(count_op(func, IR_FNEG), 1);
+			CHECK_U64(count_op(func, IR_COPY), 1);
+			CHECK_U64(count_op(func, IR_FPTRUNC), 1);
+			CHECK_U64(count_op(func, IR_FADD), 1);
+		}
+	}
+
+	fixture_close(&fixture);
+
 	/* A program of floating constants gives the same exit code folded and unfolded: 1.0 / 3.0 * 3.0 truncated is 1. */
 	expect_pass_keeps_meaning("float program",
 	    "func $main global () -> i32 {\n"
@@ -2651,6 +2720,29 @@ test_dead_code(void)
 	    "func $f global (i32 v1) -> i32 {\n"
 	    "b0:\n"
 	    "  v2 = add.i32 v1, 2\n"
+	    "  ret v2\n"
+	    "}\n");
+
+	/* A register overwritten in the next block before any read: the first assignment is dead, the second is read. */
+	expect_function_text("overwritten across blocks",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = add.i32 v1, 1\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v2 = add.i32 v1, 2\n"
+	    "  br b2\n"
+	    "b2:\n"
+	    "  ret v2\n"
+	    "}\n",
+	    PASS_DCE,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v2 = add.i32 v1, 2\n"
+	    "  br b2\n"
+	    "b2:\n"
 	    "  ret v2\n"
 	    "}\n");
 
