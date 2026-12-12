@@ -302,6 +302,7 @@ tests/unit/test_rv_c17.c
 tests/unit/test_rv_emit.c
 tests/unit/test_rv_enc.c
 tests/unit/test_rv_fp.c
+tests/unit/test_rv_frame.c
 tests/unit/test_rv_isel.c
 tests/unit/test_x64_abi.c
 tests/unit/test_x64_dec.c
