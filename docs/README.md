@@ -14,6 +14,8 @@ follows them; see the [documentation rules](style.md).
 - [Specifications](specs/README.md): the interfaces and formats that
   programs and people rely on: device nodes, protocols, configuration and
   command contracts.
+- [POSIX.1-2024 conformance](posix/README.md): what POSIX.1-2024 requires
+  and how far zedBSD supports it, item by item.
 - [How-to guides](howto/README.md): procedures for a user's goal.
 - [Releases](release/README.md): the user guide and the known issues of
   each release.

@@ -40,6 +40,7 @@ static int fetch_value(const char *name, unsigned char **buffer, size_t *length)
 static int show_writeback(void);
 static int show_readahead(void);
 static int set_writeback(const char *value);
+static int tcp_switch_name(const char *name);
 static int show_all(void);
 static int show_name(const char *name);
 static int set_name(const char *argument, const char *equal);
@@ -102,6 +103,12 @@ show_all(
 	    "hw.gputelemetry",
 	    "net.tcpstats",
 	    "net.tcp.congestion",
+	    "net.tcp.rack",
+	    "net.tcp.frto",
+	    "net.tcp.slow_start_after_idle",
+	    "net.tcp.pacing",
+	    "net.tcp.hystart",
+	    "net.tcp.timestamps",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
@@ -374,6 +381,33 @@ show_name(
 	}
 }
 
+/* Tells whether a name is one of TCP's switches, a uint32_t of 0 or 1. */
+static int
+tcp_switch_name(
+	const char *name)
+{
+	static const char *const switches[] = {
+	    "net.tcp.rack",
+	    "net.tcp.frto",
+	    "net.tcp.slow_start_after_idle",
+	    "net.tcp.pacing",
+	    "net.tcp.hystart",
+	    "net.tcp.timestamps",
+	};
+	unsigned i;
+	int compare;
+
+	/* Compares the name with each switch's. */
+	for (i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
+		compare = strcmp(name, switches[i]);
+		if (compare == 0)
+			return 1;
+	}
+
+	/* Not a switch. */
+	return 0;
+}
+
 /* Supports the set name operation. */
 static int
 set_name(
@@ -387,8 +421,10 @@ set_name(
 	char *end;
 	unsigned long long parsed;
 	uint64_t value;
+	uint32_t switch_value;
 	size_t name_length;
 	size_t text_length;
+	int is_switch;
 
 	name_length = (size_t)(equal - argument);
 
@@ -425,6 +461,26 @@ set_name(
 	if (errno != 0 || *end != '\0')
 		return EINVAL;
 	value = (uint64_t)parsed;
+
+	/* TCP's switches take a 32-bit 0 or 1. */
+	is_switch = tcp_switch_name(name);
+	if (is_switch) {
+		/* Only 0 and 1 fit a switch. */
+		if (parsed > 1ULL)
+			return EINVAL;
+		switch_value = (uint32_t)parsed;
+		error = sysctlbyname(name, NULL, NULL, &switch_value, sizeof(switch_value));
+		if (error != 0)
+			return errno;
+
+		/* Shows the switch now in force. */
+		error = show_name(name);
+		if (error != 0)
+			return errno;
+
+		/* Succeeded: the switch is set and shown. */
+		return 0;
+	}
 
 	/* Validates the current value. */
 	if ((unsigned long long)value != parsed)

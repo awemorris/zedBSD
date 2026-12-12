@@ -413,9 +413,9 @@ returns the 168- or the 176-byte form differs by driver and hardware.
 
 ## Drivers and node kinds
 
-Eight kernel drivers publish nodes, each built when its driver option is
-enabled for the platform. Five publish one node per GPU that renders and
-displays; bcm2711, mali and powervr publish a display node and a render node
+Nine kernel drivers publish nodes, each built when its driver option is
+enabled for the platform. Six publish one node per GPU that renders and
+displays (xe, while it has no display of its own, renders only); bcm2711, mali and powervr publish a display node and a render node
 per GPU. The capability bits decide what a node offers at run time.
 
 | Driver | Hardware | Nodes | Display behaviour |
@@ -428,6 +428,7 @@ per GPU. The capability bits decide what a node offers at run time.
 | nvrtx | NVIDIA RTX | One. | One output, the head the firmware lit; mode changes with EDID. |
 | powervr | Imagination PowerVR (VisionFive 2) | Render; display (DC8200) on the boot framebuffer | One output in the loader's mode. |
 | venus | QEMU's virtual GPU | One per virtual GPU. | One output per virtual output; mode and image change in one step; virtual refresh clock. |
+| xe | Intel Meteor Lake, Arrow Lake and Lunar Lake | One per GPU. | No display yet: the node renders only, and the driver publishes it when root writes `hw.gpu.start` ([Intel xe GPU driver](../architecture/intel-xe-gpu.md)). Built only when its driver option is on. Its reports (`GPU_DIAGNOSE`) are in [`<uapi/xe.h>`](../../include/uapi/xe.h). |
 
 Render/display pairs: a display node has `GPU_CAP_DISPLAY` and none of the
 rendering bits, and `GPU_DEVICE_QUERY` reports only `GPU_DEVICE_DISPLAY`; the
@@ -475,7 +476,8 @@ login. Drivers that count are amdrdna, i915, mali, nvrtx, powervr and xe.
 `hw.gpu.start`: the i915 driver on amd64 holds its devices when booted with
 `i915.start=manual`; the xe driver holds its devices when booted with
 `xe.start=manual`, and holds a device it has brought up without a display
-it can show the desktop on; the Raspberry Pi 5 driver holds the V3D engine
+it can show the desktop on, whose node (rendering only) a write publishes;
+the Raspberry Pi 5 driver holds the V3D engine
 and display when booted with `rpi5gpu.start=hold` (otherwise it starts at
 boot). A write
 must be one 8-byte value equal to 1; it fails with `EPERM` (not superuser),

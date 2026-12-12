@@ -17,6 +17,7 @@
  * A device takes one of these paths (xe.h, enum xe_device_state):
  *
  *   PENDING -> STARTING -> HELD_AFTER    brought up without a display
+ *   HELD_AFTER -> PUBLISHED              root's start publishes the node
  *   PENDING -> HELD_BEFORE -> STARTING   xe.start=manual, then root's start
  *   STARTING -> STOPPED                  the start failed
  *
@@ -24,13 +25,14 @@
  * node: from its registration (or root's start) until its start returns.
  * Held devices do not count, so the graphical login does not wait for
  * them.  hw.gpu.start reports the held devices of both kinds; root's start
- * brings a HELD_BEFORE device up.  Publishing a held device's node needs
- * the driver's executor and display, which the driver does not have yet,
- * so a HELD_AFTER device stays held and its start is refused.
+ * brings a HELD_BEFORE device up and publishes a HELD_AFTER device's node
+ * (HELD_AFTER -> PUBLISHED), which renders only, as the driver has no
+ * display of its own yet.
  */
 
 #include "xe.h"
 #include "regs.h"
+#include "session.h"
 #include <kern/boot.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -43,6 +45,14 @@
 
 /* The most devices the registry lists for the held count; a machine has one integrated GPU. */
 #define XE_START_DEVICES_MAX	4U
+
+/*
+ * How many address bits the GPU's DMA drives.
+ *
+ * Value referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pci.c (mtl_desc,
+ * lnl_desc: dma_mask_size 46).
+ */
+#define XE_DMA_BITS		46U
 
 /*
  * The devices that attached and the kernel's readiness.
@@ -112,6 +122,9 @@ static int xe_device_start(struct xe_device *device);
 static int xe_start_registers(struct xe_device *device);
 static int xe_start_versions(struct xe_device *device);
 static int xe_start_gt(struct xe_gt *gt);
+static int xe_start_memory(struct xe_device *device);
+static int xe_start_memory_awake(struct xe_device *device);
+static int xe_start_guc(struct xe_device *device);
 static void xe_start_report(const struct xe_device *device);
 
 /*
@@ -254,6 +267,12 @@ drv_xe_device_stop(
 	struct xe_device **link;
 	unsigned index;
 	unsigned long enabled;
+	int error;
+
+	/* A published node with open sessions keeps the device; the detach is retried later. */
+	error = drv_xe_node_unpublish(device);
+	if (error != 0)
+		return error;
 
 	/* Takes the device off the registry, unless its start worker still runs. */
 	enabled = spin_lock_irqsave(&xe_start_registry.lock);
@@ -287,6 +306,31 @@ drv_xe_device_stop(
 	xe_attach_settled_locked(device);
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
+
+	/* Turns the device's interrupts off and gives the message back. */
+	if (device->irq_allocated != 0U)
+		drv_xe_irq_uninstall(device);
+
+	/* The telemetry no longer reads the device, and no GT is reset any more: the recovery's thread leaves, after a reset it runs. */
+	drv_xe_telemetry_unregister(device);
+	drv_xe_recovery_fini(device);
+
+	/* Stops each GT's GuC before the memory it reads goes away, then the image it loaded. */
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		if (device->gts[index].present != 0U)
+			drv_xe_guc_stop(&device->gts[index]);
+	}
+
+	drv_xe_guc_image_fini(device);
+
+	/* Stops the GPU's own memory accesses. */
+	if (device->bus_master_set != 0U) {
+		(void)drv_pci_device_set_bus_master(device->pci, false);
+		device->bus_master_set = 0U;
+	}
+
+	/* Unmaps the GGTT table; its entries and the scratch page they name stay as they are. */
+	drv_xe_ggtt_fini(device);
 
 	/* Unmaps the register block the start mapped. */
 	if (device->registers_mapped != 0U) {
@@ -371,30 +415,39 @@ xe_start_held(void)
  * Starts the held devices (hw.gpu.start=1).
  *
  * A device held before its bring-up is brought up now.  A device held
- * after its bring-up would have its node published, which the driver
- * cannot do yet.  Returns 0 once at least one bring-up is launched,
- * EOPNOTSUPP when only devices held after their bring-up are held, or
+ * after its bring-up (it has no display of its own) has its node
+ * published.  Returns 0 once at least one bring-up is launched or one
+ * node published, the first publication's error when none could be, or
  * ENODEV when none is held.
  */
 static int
 xe_start_release(void)
 {
+	struct xe_device *publish[XE_START_DEVICES_MAX];
 	struct xe_device *device;
 	unsigned before;
 	unsigned after;
+	unsigned published;
 	unsigned index;
 	unsigned long enabled;
+	int first_error;
+	int error;
 
-	/* Releases the devices held before their bring-up and counts both kinds. */
+	/* Releases the devices held before their bring-up and takes those held after it. */
 	enabled = spin_lock_irqsave(&xe_start_registry.lock);
 
 	before = 0U;
 	after = 0U;
 	for (index = 0U; index < xe_start_registry.device_count; index++) {
-		/* A device held after its bring-up is only counted. */
 		device = xe_start_registry.devices[index];
-		if (device->state == XE_DEVICE_HELD_AFTER)
+
+		/* A device held after its bring-up is published below; marked now, so no second start takes it. */
+		if (device->state == XE_DEVICE_HELD_AFTER) {
+			device->state = XE_DEVICE_PUBLISHED;
+			publish[after] = device;
 			after++;
+			continue;
+		}
 
 		/* Any device not held before its bring-up is left as it is. */
 		if (device->state != XE_DEVICE_HELD_BEFORE)
@@ -413,27 +466,43 @@ xe_start_release(void)
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
-	/* Notes a device whose node cannot be published yet. */
-	if (after != 0U)
-		kern_logf("xe: hw.gpu.start: %u device(s) brought up without a display; their node cannot be served yet\n", after);
+	/* Publishes the nodes of the devices brought up without a display. */
+	published = 0U;
+	first_error = 0;
+	for (index = 0U; index < after; index++) {
+		device = publish[index];
+		error = drv_xe_node_publish(device);
+		if (error == 0) {
+			published++;
+			continue;
+		}
 
-	/* Refuses a start with nothing it can do. */
-	if (before == 0U) {
-		/* Held devices are there, but their nodes cannot be published yet. */
-		if (after != 0U)
-			return EOPNOTSUPP;
+		/* A node that could not be published leaves its device held. */
+		if (first_error == 0)
+			first_error = error;
+
+		enabled = spin_lock_irqsave(&xe_start_registry.lock);
+		device->state = XE_DEVICE_HELD_AFTER;
+		spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
+	}
+
+	/* Refuses a start with nothing it did. */
+	if (before == 0U && published == 0U) {
+		if (first_error != 0)
+			return first_error;
 
 		kern_logf("xe: hw.gpu.start: no device is held for root's start\n");
 		return ENODEV;
 	}
 
 	/* Notes root's start in the log. */
-	kern_logf("xe: hw.gpu.start: root starts %u held device(s)\n", before);
+	kern_logf("xe: hw.gpu.start: root starts %u held device(s) and publishes %u node(s)\n", before, published);
 
 	/* Launches the start workers of the released devices. */
-	xe_start_launch();
+	if (before != 0U)
+		xe_start_launch();
 
-	/* Succeeded: the held devices are starting. */
+	/* Succeeded: the held devices are starting or served. */
 	return 0;
 }
 
@@ -586,8 +655,9 @@ xe_attach_settled_locked(
 
 /*
  * Brings the device up as far as the driver can: the register block, the
- * IP versions, the interrupts turned off, then each GT's wake domain,
- * fuses and steering.  A step that fails names itself in device->stage;
+ * IP versions, the interrupts turned off, each GT's wake domain, fuses and
+ * steering, the device's memory, the device's interrupt, then each GT's
+ * GuC and its command transport.  A step that fails names itself in device->stage;
  * what the steps before it took is given back by the device stop.
  */
 static int
@@ -622,6 +692,32 @@ xe_device_start(
 		if (error != 0)
 			return error;
 	}
+
+	/* Sets up the stolen memory, the memory attributes and the GGTT, and lets the GPU master the bus. */
+	error = xe_start_memory(device);
+	if (error != 0)
+		return error;
+
+	/* Takes the device's interrupt, with every source still masked. */
+	device->stage = "interrupt_install";
+	error = drv_xe_irq_install(device);
+	if (error != 0)
+		return error;
+
+	/* The recovery's thread, which resets a GT whose GuC fails once the start is through. */
+	device->stage = "recovery";
+	error = drv_xe_recovery_init(device);
+	if (error != 0)
+		return error;
+
+	/* Reads the GuC image and starts each GT's GuC. */
+	error = xe_start_guc(device);
+	if (error != 0)
+		return error;
+
+	/* From here on a failing GuC has its GT reset, and the device is in the GPU telemetry. */
+	drv_xe_recovery_arm(device);
+	drv_xe_telemetry_register(device);
 
 	/* Says what was found. */
 	xe_start_report(device);
@@ -754,7 +850,7 @@ xe_start_versions(
 	return 0;
 }
 
-/* Wakes a GT, reads its fuses and steering targets, and lets it sleep again. */
+/* Wakes a GT, reads its fuses, steering targets and clocks, and lets it sleep again. */
 static int
 xe_start_gt(
 	struct xe_gt *gt)
@@ -771,12 +867,193 @@ xe_start_gt(
 	gt->device->stage = "gt_fuses";
 	error = drv_xe_gt_read_fuses(gt);
 
-	/* Lets the GT sleep again, whether or not the fuses were read. */
+	/* Reads the GT's clocks, which the engines' delays and the timestamps count in. */
+	if (error == 0) {
+		gt->device->stage = "gt_clock";
+		error = drv_xe_gt_read_clock(gt);
+	}
+
+	/* Lets the GT sleep again, whether or not the fuses and the clocks were read. */
 	drv_xe_gt_sleep(gt, XE_WAKE_GT);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the GT's engines are known. */
+	/* Succeeded: the GT's engines and clocks are known. */
+	return 0;
+}
+
+/*
+ * Sets up the device's memory: the DMA owner, then, with both GTs awake,
+ * the stolen memory, each GT's memory attributes and the GGTT.  Bus
+ * mastering is turned on only once every GGTT entry the driver manages
+ * names the scratch page or the firmware's planes.
+ */
+static int
+xe_start_memory(
+	struct xe_device *device)
+{
+	struct xe_gt *gt;
+	unsigned index;
+	unsigned woken;
+	int error;
+
+	/* Declares the GPU's DMA width; a bus that remaps memory keeps the function at 32 bits. */
+	device->stage = "dma_width";
+	error = drv_pci_device_set_dma_bits(device->pci, XE_DMA_BITS);
+	if (error != 0)
+		return error;
+
+	device->memory.dma = drv_pci_device_dma(device->pci);
+	if (device->memory.dma == NULL)
+		return ENODEV;
+
+	device->memory.dma_bits = drv_dma_device_address_bits(device->memory.dma);
+	if (device->memory.dma_bits < XE_DMA_BITS) {
+		kern_logf("xe: device 8086:%04x: the PCI bus grants %u-bit DMA of %u; the GPU's memory stays below that\n",
+		    (unsigned)device->product,
+		    device->memory.dma_bits,
+		    XE_DMA_BITS);
+	}
+
+	/* Keeps every present GT awake while its registers are set. */
+	device->stage = "memory_wake";
+	woken = 0U;
+	error = 0;
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		/* A media GT the device does not have is skipped. */
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		error = drv_xe_gt_wake(gt, XE_WAKE_GT);
+		if (error != 0)
+			break;
+
+		woken |= 1U << index;
+	}
+
+	/* Sets the memory up while the GTs are awake. */
+	if (error == 0)
+		error = xe_start_memory_awake(device);
+
+	/* Lets the GTs sleep again, whether or not the memory was set up. */
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		if ((woken & (1U << index)) != 0U)
+			drv_xe_gt_sleep(&device->gts[index], XE_WAKE_GT);
+	}
+
+	/* A step that failed names itself in the stage. */
+	if (error != 0)
+		return error;
+
+	/* Lets the GPU reach memory now that the GGTT names only kept or scratch pages. */
+	device->stage = "bus_master";
+	error = drv_pci_device_set_bus_master(device->pci, true);
+	if (error != 0)
+		return error;
+
+	device->bus_master_set = 1U;
+
+	/* Succeeded: the GGTT can bind the kernel's objects. */
+	return 0;
+}
+
+/*
+ * Sets up the stolen memory, reads whether the firmware enabled flat
+ * compression, programs each GT's memory attributes and clears the GGTT.
+ * The GTs are awake.
+ */
+static int
+xe_start_memory_awake(
+	struct xe_device *device)
+{
+	struct xe_gt *gt;
+	uint32_t compression;
+	unsigned index;
+	int error;
+
+	/* Finds the stolen memory and the microcontrollers' part of it. */
+	device->stage = "stolen";
+	error = drv_xe_stolen_init(device);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Notes whether the firmware enabled flat compression.  The driver
+	 * never uses a compressing page attribute, so compression metadata is
+	 * never read either way.
+	 */
+	device->stage = "compression";
+	error = drv_xe_gt_steered_read32(&device->gts[XE_GT_PRIMARY], XE_REG_COMPRESSION_RANGE_LOW, &compression);
+	if (error != 0)
+		return error;
+
+	device->memory.compression_enabled = 0U;
+	if ((compression & XE_COMPRESSION_ENABLED) != 0U)
+		device->memory.compression_enabled = 1U;
+
+	/* Programs the page attributes and object control states of each present GT. */
+	device->stage = "memory_attributes";
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		/* A media GT the device does not have is skipped. */
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		error = drv_xe_gt_program_attributes(gt);
+		if (error != 0)
+			return error;
+	}
+
+	/* Maps the GGTT, keeps the firmware's planes and scratches the rest. */
+	device->stage = "ggtt";
+	error = drv_xe_ggtt_init(device);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the memory is set up. */
+	return 0;
+}
+
+/*
+ * Reads the GuC image and starts the GuC of each present GT, with the GT
+ * awake.  A GuC that does not come up stops the start: the driver has no
+ * submission without it.
+ */
+static int
+xe_start_guc(
+	struct xe_device *device)
+{
+	struct xe_gt *gt;
+	unsigned index;
+	int error;
+
+	/* Reads the image both GTs load. */
+	device->stage = "guc_image";
+	error = drv_xe_guc_image_init(device);
+	if (error != 0)
+		return error;
+
+	/* Starts each present GT's GuC. */
+	device->stage = "guc_start";
+	for (index = 0U; index < XE_GT_COUNT; index++) {
+		/* A media GT the device does not have is skipped. */
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		/* Keeps the GT awake while its GuC loads. */
+		error = drv_xe_gt_wake(gt, XE_WAKE_GT);
+		if (error != 0)
+			return error;
+
+		error = drv_xe_guc_start(gt);
+		drv_xe_gt_sleep(gt, XE_WAKE_GT);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every GT's GuC runs. */
 	return 0;
 }
 
@@ -803,6 +1080,13 @@ xe_start_report(
 	    display_name,
 	    device->display_version.version_x100 / 100U,
 	    device->display_version.version_x100 % 100U);
+
+	/* The memory the GPU reaches and whether the firmware enabled flat compression. */
+	kern_logf("xe: device 8086:%04x: %u-bit DMA, %llu MiB stolen for the driver, flat compression %s\n",
+	    (unsigned)device->product,
+	    device->memory.dma_bits,
+	    (unsigned long long)(device->memory.stolen_bytes / (1024U * 1024U)),
+	    device->memory.compression_enabled != 0U ? "enabled by the firmware (unused)" : "off");
 
 	/* Names each present GT's IP, its engines and, under xe.debug=gt, its DSS and steering. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {

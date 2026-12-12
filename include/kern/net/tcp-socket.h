@@ -67,10 +67,24 @@ enum tcp_state {
 #define CONFIG_TCP_TEST_LOSS 0
 #endif
 
+/* Where the Eifel detection of a needless resend stands (tcp_socket.eifel_state). */
+#define TCP_EIFEL_NONE	0U
+#define TCP_EIFEL_ARMED	1U
+#define TCP_EIFEL_SENT	2U
+
 /* The loss detection timers a connection arms one at a time (loss_timer): none, the tail loss probe, RACK's reordering timer. */
 #define TCP_LOSS_TIMER_NONE	0U
 #define TCP_LOSS_TIMER_TLP	1U
 #define TCP_LOSS_TIMER_RACK	2U
+
+/*
+ * HyStart++'s states of the first slow start (RFC 9406): watching the
+ * round trip in slow start, in Conservative Slow Start, or done (a loss,
+ * or the end of Conservative Slow Start, ended the first slow start).
+ */
+#define TCP_HYSTART_SLOW_START	0U
+#define TCP_HYSTART_CSS		1U
+#define TCP_HYSTART_DONE	2U
 
 /* The congestion controls a connection may use: RFC 5681's (NewReno, RFC 6582) and CUBIC (RFC 9438). */
 #define TCP_CC_RENO	0U
@@ -225,6 +239,23 @@ struct tcp_socket {
 	 */
 	uint8_t sack_offered;
 	uint8_t sack_on;
+	/*
+	 * Timestamps (RFC 7323): ts_offered says this end's SYN carries the
+	 * option (an active open while net.tcp.timestamps is on, a passive one
+	 * when the peer's SYN did too), and ts_on that both ends offered it,
+	 * after which every segment but a reset carries it.  The TSval this
+	 * end sends is the millisecond clock plus ts_offset, a value of the
+	 * four-tuple (section 7.1); ts_recent is the peer's TSval to echo,
+	 * taken at ts_recent_ticks (PAWS no longer trusts one 24 days old).
+	 * ts_last_sent is the latest TSval stamped: a segment never carries
+	 * an earlier one (section 5.4), whichever processor's clock stamps it.
+	 */
+	uint8_t ts_offered;
+	uint8_t ts_on;
+	uint32_t ts_offset;
+	atomic_uint_t ts_last_sent;
+	uint32_t ts_recent;
+	uint64_t ts_recent_ticks;
 	/* The order the next resend of a loss takes (tcp_pending.resend_order). */
 	uint16_t resend_serial;
 	/*
@@ -333,6 +364,39 @@ struct tcp_socket {
 	uint64_t cubic_limited_since_ms;
 	unsigned cubic_epoch_started;
 	unsigned cubic_after_timeout;
+	/*
+	 * HyStart++ (RFC 9406) in the slow start before the first loss, for
+	 * Reno and CUBIC alike.  hs_state is TCP_HYSTART_*.  A round runs until
+	 * the acknowledgements reach hs_round_end, the end of what was sent
+	 * when it began (hs_round_set once one has begun); hs_cur_min_us is
+	 * the least round-trip sample of the first hs_samples of this round
+	 * (UINT32_MAX: none), hs_last_min_us that of the round before.  In
+	 * Conservative Slow Start, hs_css_base_us is the round trip that
+	 * started it, hs_css_rounds the rounds it has lasted, and hs_css_rem
+	 * the growth a quarter of the acknowledged bytes leaves over.
+	 */
+	unsigned hs_state;
+	unsigned hs_round_set;
+	unsigned hs_samples;
+	unsigned hs_css_rounds;
+	uint32_t hs_round_end;
+	uint32_t hs_cur_min_us;
+	uint32_t hs_last_min_us;
+	uint32_t hs_css_base_us;
+	uint32_t hs_css_rem;
+	/*
+	 * The tick the last data segment went for the first time (0: none
+	 * yet), from which a connection that sat idle longer than its timeout
+	 * starts again from the initial window (RFC 5681 section 4.1).
+	 */
+	uint64_t last_send_ticks;
+	/*
+	 * Pacing (net.tcp.pacing): with pace_set, pace_next_us is when, on
+	 * the TCP clock modulo 2^32, the sending has caught up with its rate;
+	 * a segment goes while that is no more than a quantum ahead of now.
+	 */
+	unsigned pace_set;
+	uint32_t pace_next_us;
 	/*
 	 * Delayed acknowledgements (RFC 1122 4.2.3.2, RFC 5681 4.2): the
 	 * in-order segments received since this end last sent anything, which
@@ -578,6 +642,17 @@ struct tcp_socket {
 	uint32_t frto_recover;
 	uint32_t frto_resent_end;
 	uint32_t frto_allow;
+	/*
+	 * Eifel detection (RFC 3522) with timestamps: eifel_state 1 waits for
+	 * the first resend of a cut that may be undone, 2 for the
+	 * acknowledgement of that resend (the segment ending at eifel_end),
+	 * which went with a TSval of eifel_ts or later; an acknowledgement
+	 * echoing an earlier one answers the segment sent before it, so the
+	 * resend was needless (TCP_EIFEL_*).
+	 */
+	unsigned eifel_state;
+	uint32_t eifel_ts;
+	uint32_t eifel_end;
 	/*
 	 * NewReno's recovery (RFC 6582, ws220-p005): duplicate_acks counts the
 	 * duplicate acknowledgements in a row; the third starts a fast

@@ -16,16 +16,25 @@
  * (device.c).  The driver publishes a GPU node only for a device whose
  * display it can show the desktop on; any other device it has brought up
  * is held for root's start (hw.gpu.start).  The driver does not drive a
- * display yet, so every device it brings up is held.
+ * display yet, so every device it brings up is held.  The device's memory
+ * (memory.h) is set up in the bring-up, after the GTs' fuses.
  */
 
 #ifndef DRIVERS_GPU_XE_XE_H
 #define DRIVERS_GPU_XE_XE_H
 
+#include "context-state.h"
+#include "guc-abi.h"
+#include "lrc.h"
+#include "memory.h"
 #include "mmio.h"
 #include "platform.h"
+#include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <kern/lock.h>
+#include <kern/waitq.h>
+
+#include <uapi/xe.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -72,7 +81,414 @@ struct xe_steering_target {
 	unsigned instance;
 };
 
+/* The most planes the firmware may have lit, one per pipe. */
+#define XE_FIRMWARE_PLANES_MAX		4U
+
+/* The most levels a per-process page table has. */
+#define XE_PT_LEVELS_MAX		5U
+
 struct xe_device;
+
+/*
+ * One object of the kernel's that the GPU reads or writes: a run of
+ * physically contiguous system memory the CPU sees cached, and, while it is
+ * bound, the GGTT range it is mapped at.
+ *
+ * The owner embeds it; allocated is zero for an object without memory.
+ */
+struct xe_object {
+	struct drv_dma_buffer buffer;
+	uint64_t bytes;
+	unsigned allocated;
+	unsigned bound;
+	uint64_t ggtt_address;
+	unsigned pat_index;
+};
+
+/*
+ * A plane the firmware lit: its pipe and the GGTT range it reads, which
+ * the driver keeps until its own display takes the head over.
+ */
+struct xe_firmware_plane {
+	unsigned pipe;
+	uint64_t ggtt_address;
+	uint64_t bytes;
+};
+
+/*
+ * One table of a per-process page table: its page, and below the lowest
+ * level the tables its entries point at (NULL where an entry holds the
+ * level's empty entry).  The tree owns every table in it.
+ */
+struct xe_page_table {
+	struct xe_object page;
+	unsigned level;
+	struct xe_page_table **children;
+};
+
+/*
+ * A per-process GPU address space: a tree of page tables whose root the
+ * GPU is given.
+ *
+ * Every entry no mapping uses holds its level's empty entry: a null page at
+ * the levels that map pages, and above them a pointer to the scratch table
+ * one level down, whose entries are empty in turn.  Unused addresses
+ * therefore read zeros instead of faulting.  The owner serializes every
+ * call on one address space.
+ */
+struct xe_ppgtt {
+	struct xe_device *device;
+	unsigned levels;
+	struct xe_page_table *root;
+	struct xe_object scratch[XE_PT_LEVELS_MAX];
+	uint64_t empty_entry[XE_PT_LEVELS_MAX];
+};
+
+/*
+ * The device's memory.
+ *
+ * Set up by the bring-up and lives with the device.  The GGTT lock
+ * serializes every change of the GGTT's entries and its range set; the
+ * stolen range set is changed only by the bring-up.  The scratch page, once
+ * the GGTT points at it, is never given back: a detach leaves it, because
+ * the table still names it.
+ */
+struct xe_memory {
+	/* The PCI function's DMA owner, and how many address bits it grants. */
+	struct drv_dma_device *dma;
+	unsigned dma_bits;
+
+	/* The stolen memory: its bus base, its size less the microcontrollers' part, and its used ranges. */
+	uint64_t stolen_bus_base;
+	uint64_t stolen_bytes;
+	uint64_t stolen_reserved_bytes;
+	struct xe_range_set stolen;
+
+	/* The mapped GGTT table, its used ranges and the lock over both. */
+	struct drv_pci_mapping ggtt_table;
+	unsigned ggtt_mapped;
+	struct mutex ggtt_lock;
+	struct xe_range_set ggtt;
+
+	/* Entry writes since the media GT last saw a register write, when it must. */
+	unsigned ggtt_writes;
+
+	/* The page every unused GGTT entry names, and that entry. */
+	struct xe_object scratch;
+	uint64_t scratch_entry;
+
+	/* The planes the firmware lit and the driver keeps. */
+	struct xe_firmware_plane planes[XE_FIRMWARE_PLANES_MAX];
+	unsigned plane_count;
+
+	/* Nonzero when the firmware enabled flat compression; the driver never compresses. */
+	unsigned compression_enabled;
+
+	/* Nonzero once the GGTT is cleared and can bind objects. */
+	unsigned ready;
+};
+
+/*
+ * A firmware file read whole: its bytes, and the buffer the release frees.
+ */
+struct xe_firmware {
+	const uint8_t *data;
+	unsigned size;
+	void *allocation;
+};
+
+/*
+ * The GuC image a device loads into both GTs: what its header says, and a
+ * kernel object holding the whole file, bound into the GGTT, which the
+ * GuC's DMA copies from and whose RSA key the boot ROM may read.  It lives
+ * with the device once read.
+ */
+struct xe_guc_image {
+	struct xe_guc_image_info info;
+	struct xe_object object;
+	unsigned ready;
+};
+
+struct thread;
+
+/*
+ * A sender waiting for the GuC's reply to one request.
+ *
+ * It lives on the sender's stack and is linked into its transport's
+ * waiters only while the sender waits; the transport's lock guards the
+ * link and every field the reply fills in.  answered is set once a final
+ * reply (success, failure or retry) came; busy once the GuC said it needs
+ * longer, which gives the sender a new wait; canceled once the transport
+ * was halted or broken under it.  A waiter that is answered or canceled is
+ * no longer linked.
+ */
+struct xe_ct_waiter {
+	struct xe_ct_waiter *next;
+	unsigned fence;
+	unsigned answered;
+	unsigned busy;
+	unsigned canceled;
+	unsigned type;
+	uint32_t data;
+	uint32_t error;
+	uint32_t hint;
+};
+
+/*
+ * A GT's command transport with its GuC: one object holding the two rings
+ * and their descriptors, the sending side, the waiting senders and the
+ * receiver thread that reads what the GuC writes.
+ *
+ * It lives in its GT's GuC.  The send lock serializes the writers of the
+ * host-to-GuC ring and the fence count; the receive lock serializes the
+ * receiver's reading of the GuC-to-host ring with the ring's reset.  The
+ * lock (taken with interrupts off, also by the interrupt handler) guards
+ * the waiters, the state flags and the receiver's wake-up.  The receiver
+ * never sends and never takes the send lock, so a sender waiting for a
+ * reply cannot block the reply.  Lock order: send lock, then the lock;
+ * receive lock, then the lock.
+ */
+struct xe_ct {
+	struct xe_object object;
+	unsigned initialized;
+
+	/* The sending side: the ring's tail as the driver last wrote it, and the next fence. */
+	struct mutex send_lock;
+	uint32_t send_tail;
+	unsigned next_fence;
+
+	/*
+	 * enabled: the GuC takes messages; set once the transport is on,
+	 * cleared when the GuC is halted.  broken: a ring was found
+	 * overwritten; nothing is sent until the transport is turned on again.
+	 */
+	struct spinlock lock;
+	unsigned enabled;
+	unsigned broken;
+	struct xe_ct_waiter *waiters;
+	struct wait_queue reply_queue;
+
+	/* The receiving side: the ring's head as the driver last read it, and the message read. */
+	struct mutex receive_lock;
+	uint32_t receive_head;
+	uint32_t message[XE_CT_MESSAGE_WORDS];
+
+	/*
+	 * The receiver thread.  receive_pending is set by the interrupt and
+	 * cleared by the receiver before it reads; receiver_stop asks it to
+	 * leave; receiver_running is cleared when it has left.
+	 */
+	struct thread *receiver;
+	struct wait_queue receive_queue;
+	unsigned receive_pending;
+	unsigned receiver_stop;
+	unsigned receiver_running;
+
+	/* What the transport has seen, for its report. */
+	uint64_t interrupts;
+	uint64_t replies;
+	uint64_t events;
+	uint64_t strays;
+};
+
+/*
+ * A GT's GuC: its WOPCM part, the objects it reads (its ADS with the layout
+ * of its parts and the engines it describes, its log, and on the primary
+ * GT the hardware configuration table it wrote), the load parameters of
+ * the last load, the status it ended with, and its command transport.
+ *
+ * It lives in its GT.  loaded is nonzero while the GuC runs an image, which
+ * a stop resets before the objects are given back.
+ */
+struct xe_guc {
+	uint32_t wopcm_base;
+	uint32_t wopcm_bytes;
+	unsigned wopcm_was_locked;
+	struct xe_object ads;
+	struct xe_ads_layout ads_layout;
+	uint64_t ads_engines;
+	struct xe_object log;
+	struct xe_object hwconfig;
+	uint32_t hwconfig_bytes;
+	uint32_t params[XE_GUC_PARAM_COUNT];
+	uint32_t status;
+	unsigned loaded;
+	struct xe_ct ct;
+};
+
+struct xe_context;
+struct drv_gpu_completion;
+
+/*
+ * One engine of a GT the driver submits to: its number in platform.h's
+ * numbering and what the hardware calls it, its GuC class and logical
+ * instance (its place among the GT's engines of its class), the wake
+ * domain its registers live in, its own hardware status page, the
+ * registers the GuC saves and restores around its reset, and the contexts
+ * made on it (linked under the GT's submission state lock, for the user
+ * interrupt to find their finished jobs).
+ */
+struct xe_engine {
+	struct xe_gt *gt;
+	unsigned number;
+	const struct xe_engine_info *info;
+	unsigned guc_class;
+	unsigned logical;
+	enum xe_wake_domain domain;
+	struct xe_object status;
+	struct xe_ads_register registers[XE_ADS_REGISTERS_PER_ENGINE];
+	unsigned register_count;
+	struct xe_context *contexts;
+	uint64_t interrupts;
+};
+
+/* The jobs one context has reserved or in flight at most, and the size of its ring. */
+#define XE_CONTEXT_JOBS			16U
+#define XE_CONTEXT_RING_BYTES		(16U * 1024U)
+
+/*
+ * Where one job slot of a context stands: free, reserved for a job not yet
+ * written, or written into the ring and not yet finished.
+ */
+enum xe_job_slot_state {
+	XE_JOB_FREE = 0,
+	XE_JOB_RESERVED,
+	XE_JOB_RUNNING
+};
+
+/*
+ * One job of a context: its slot's state, the seqno it writes when done,
+ * the ring's tail after its commands (the head once it is done), and the
+ * GPU framework's completion it finishes (NULL for the kernel's own jobs,
+ * which are waited for by seqno).
+ */
+struct xe_job_slot {
+	enum xe_job_slot_state state;
+	uint32_t seqno;
+	uint32_t ring_end;
+	struct drv_gpu_completion *completion;
+};
+
+/*
+ * One context the driver runs work in: on one engine, with its image and
+ * ring in one object, the GuC ID it is registered under, its state with
+ * the GuC (context-state.h) and its job slots.
+ *
+ * The state, the error, the slots and the retired place are guarded by
+ * the GT's submission state lock; the ring's tail and the seqno count by
+ * the GT's submission lock.  error is the first failure: EIO once the GuC
+ * reset the context, ETIMEDOUT once an answer never came; a failed context
+ * takes no more work.
+ */
+struct xe_context {
+	struct xe_engine *engine;
+	struct xe_context *next;
+	struct xe_object object;
+	uint32_t *image;
+	uint32_t *ring;
+	uint32_t ring_tail;
+	uint32_t ring_head;
+	unsigned id;
+	unsigned page_tables;
+	enum xe_context_state state;
+	int error;
+	uint32_t next_seqno;
+	struct xe_job_slot slots[XE_CONTEXT_JOBS];
+
+	/*
+	 * A stop asked of the context (drv_xe_context_stop()): stopping is
+	 * nonzero from the ask on, disable_wanted while the scheduling still
+	 * has to be turned off (an enable awaited its answer when asked), and
+	 * the deadline (in ticks) of the GuC's answer.  Under the state lock.
+	 */
+	unsigned stopping;
+	unsigned disable_wanted;
+	uint64_t stop_deadline;
+
+	/*
+	 * Nonzero once its owner destroyed a context the GuC never took down:
+	 * the GT's next reset, which forgets it, gives its ID and memory back.
+	 */
+	unsigned abandoned;
+};
+
+/* The most words one job of the kernel's own may write into a ring. */
+#define XE_SUBMIT_WORDS_MAX		1024U
+
+/*
+ * A GT's submission through its GuC: its engines, its contexts by GuC ID,
+ * the golden images recorded once per hardware class, and the GuC's TLB
+ * invalidations.
+ *
+ * It lives in its GT.  The lock serializes the senders: every message
+ * that moves a context and every write into a ring, and the words buffer
+ * jobs are built in.  The state lock (taken with interrupts off, by the
+ * receiver thread and the interrupt handler too, and never held while a
+ * message is sent) guards the contexts' states and slots, the IDs and the
+ * TLB seqnos; the state queue wakes whoever waits on any of them.  Lock
+ * order: the lock, then the transport's send lock; the state lock is
+ * taken alone.
+ */
+struct xe_submission {
+	unsigned initialized;
+	unsigned enabled;
+	struct mutex lock;
+	struct spinlock state_lock;
+	struct wait_queue state_queue;
+
+	/* The GT's engines, those of the security engine aside. */
+	struct xe_engine engines[XE_ENGINE_COUNT];
+	unsigned engine_count;
+
+	/* The GuC IDs taken, where the next search starts, and the context of each. */
+	uint32_t id_bitmap[XE_CONTEXT_ID_WORDS];
+	unsigned id_hint;
+	struct xe_context *contexts[XE_CONTEXT_IDS];
+
+	/* The golden image of each hardware class, once recorded (NULL before). */
+	uint32_t *golden[XE_HW_CLASS_COUNT];
+
+	/* The words a job is built in, under the lock. */
+	uint32_t words[XE_SUBMIT_WORDS_MAX + XE_RING_JOB_WORDS_MAX];
+
+	/* The next TLB invalidation's seqno, and the last one the GuC answered. */
+	uint32_t tlb_next;
+	uint32_t tlb_done;
+
+	/* What the submission has seen, for its report. */
+	uint64_t events;
+	uint64_t strays;
+
+	/*
+	 * Why new work is refused (drv_xe_submission_admit()): 0 while the GT
+	 * takes work, EAGAIN while it is reset, EIO once the device failed.
+	 * Under the state lock.
+	 */
+	int blocked;
+};
+
+/*
+ * A GT's frequency and sleep management, which the GuC runs: the data it
+ * shares with the GuC, whether it runs, the fused highest and lowest
+ * frequencies, the efficient and the most efficient ones, and the range
+ * the GuC keeps the GT in (all in MHz).  The sleep lock guards the sleep
+ * time: the last raw count read and the nanoseconds counted so far, which
+ * outlive the count's 32-bit wrap.
+ */
+struct xe_power {
+	struct xe_object data;
+	unsigned running;
+	uint32_t highest_mhz;
+	uint32_t lowest_mhz;
+	uint32_t efficient_mhz;
+	uint32_t most_efficient_mhz;
+	uint32_t min_mhz;
+	uint32_t max_mhz;
+	struct spinlock sleep_lock;
+	unsigned sleep_initialized;
+	uint32_t sleep_raw;
+	uint64_t sleep_ns;
+};
 
 /*
  * One GT of a device.
@@ -105,9 +521,26 @@ struct xe_gt {
 	unsigned steering_ready;
 	struct mutex steering_lock;
 
+	/*
+	 * The frequency the command streamer's timestamp counts at, and the
+	 * base of the GT's tick-counted delays in picoseconds (an engine's
+	 * idle delay counts in eight of them); zero until the clock is read.
+	 */
+	uint32_t timestamp_hz;
+	uint32_t tick_base_ps;
+
 	/* How many holders keep each wake domain awake; wakes run in threads only. */
 	struct mutex wake_lock;
 	unsigned wake_count[XE_WAKE_DOMAIN_COUNT];
+
+	/* The GT's GuC. */
+	struct xe_guc guc;
+
+	/* The GT's submission through its GuC. */
+	struct xe_submission submission;
+
+	/* The GT's frequency and sleep management through its GuC. */
+	struct xe_power power;
 };
 
 /*
@@ -116,6 +549,54 @@ struct xe_gt {
  * Allocated at attach and freed at detach.  The start fields are protected
  * by the start registry's lock (device.c).
  */
+/* The most GT resets the recovery runs within XE_RECOVERY_BURST_MS before it fails the device instead. */
+#define XE_RECOVERY_BURST		3U
+#define XE_RECOVERY_BURST_MS		10000U
+
+/*
+ * A device's recovery: the thread that resets a GT whose GuC failed, the
+ * device's failure, and what the resets did.
+ *
+ * It lives in its device.  The lock serializes the resets (of a GT, and of
+ * the device at root's request) and keeps the reports' register reads
+ * away from a reset.  The request lock (taken with interrupts off, alone)
+ * guards the requests, the stop and the failure; the queue wakes the
+ * thread and whoever waits for it to leave.
+ */
+struct xe_recovery {
+	unsigned initialized;
+	struct mutex lock;
+	struct spinlock request_lock;
+	struct wait_queue queue;
+
+	/* The GTs whose reset was asked (one bit each), and the first reason asked. */
+	unsigned requested;
+	const char *reason[XE_GT_COUNT];
+
+	/* The thread runs until stop; running is nonzero until it has left. */
+	unsigned stop;
+	unsigned running;
+
+	/* Nonzero once the device's start brought its GuCs up: only then is a reset asked for run. */
+	unsigned armed;
+
+	/* Nonzero once the device failed, and the error it failed with. */
+	unsigned failed;
+	int failure;
+
+	/* The resets each GT went through, those that failed, and when the latest ones started (ticks). */
+	uint64_t resets[XE_GT_COUNT];
+	uint64_t reset_failures;
+	uint64_t burst[XE_RECOVERY_BURST];
+	unsigned burst_next;
+
+	/* Whether the last shutdown reset the function, and how it ended. */
+	int flr_result;
+};
+
+struct xe_telemetry;
+struct xe_node;
+
 struct xe_device {
 	struct drv_pci_device *pci;
 	uint16_t product;
@@ -138,8 +619,31 @@ struct xe_device {
 	struct xe_ip_version display_version;
 	const struct xe_display_ip *display;
 
-	/* Serializes the interrupt summary registers both GTs share. */
+	/*
+	 * Serializes the interrupt summary registers both GTs share, and
+	 * interrupts_on: nonzero while the handler may turn the tile master
+	 * back on.
+	 */
 	struct spinlock interrupt_lock;
+	unsigned interrupts_on;
+
+	/* The device's one message interrupt, the handler's cookie, and what is held of them. */
+	struct drv_pci_irq irq;
+	unsigned irq_count;
+	void *irq_cookie;
+	unsigned irq_allocated;
+	unsigned irq_established;
+
+	/* Interrupts the handler served, and identities it found that name no GuC. */
+	uint64_t irq_served;
+	uint64_t irq_strays;
+
+	/* The stolen memory, the GGTT and the kernel's objects. */
+	struct xe_memory memory;
+	unsigned bus_master_set;
+
+	/* The GuC image both GTs load. */
+	struct xe_guc_image guc_image;
 
 	/* The device's place on its way to a node. */
 	enum xe_device_state state;
@@ -148,6 +652,15 @@ struct xe_device {
 	unsigned start_returned;
 	unsigned attach_counted;
 	unsigned debug_gt;
+
+	/* The recovery from a GuC's failure, and the device's failure. */
+	struct xe_recovery recovery;
+
+	/* The device's record in hw.gputelemetry once listed (power.c), NULL before. */
+	struct xe_telemetry *telemetry;
+
+	/* The GPU node once published (session.h), NULL before and after. */
+	struct xe_node *node;
 };
 
 /*
@@ -220,11 +733,723 @@ drv_xe_gt_steered_read32(
 	uint32_t *value);
 
 /*
+ * Writes every instance of a replicated register of a GT at once (gt.c).
+ * Sleeps; the domain the register lives in must be awake.
+ */
+int
+drv_xe_gt_multicast_write32(
+	struct xe_gt *gt,
+	uint32_t offset,
+	uint32_t value);
+
+/*
+ * Reports the steering target of a replicated register of a GT (gt.c):
+ * nonzero with the group and instance when the register is replicated and
+ * the fuses are read, zero otherwise.
+ */
+unsigned
+drv_xe_gt_steering_target(
+	const struct xe_gt *gt,
+	uint32_t offset,
+	unsigned *group,
+	unsigned *instance);
+
+/*
+ * Writes one gathered register setting (platform.h) of a GT (gt.c).
+ * Sleeps; the domain the register lives in must be awake.
+ */
+int
+drv_xe_gt_write_setting(
+	struct xe_gt *gt,
+	const struct xe_register_value *setting);
+
+/*
+ * Reads a GT's clocks into timestamp_hz and tick_base_ps (gt.c).  The GT
+ * domain must be awake.
+ */
+int
+drv_xe_gt_read_clock(
+	struct xe_gt *gt);
+
+/*
+ * Programs a GT's page attribute table and memory object control states
+ * (pat.c).  The GT domain must be awake.
+ */
+int
+drv_xe_gt_program_attributes(
+	struct xe_gt *gt);
+
+/*
+ * Finds the stolen memory and the microcontrollers' part of it (stolen.c).
+ * The GT domains must be awake.
+ */
+int
+drv_xe_stolen_init(
+	struct xe_device *device);
+
+/*
+ * Keeps a range of the stolen memory from any other use (stolen.c).
+ */
+int
+drv_xe_stolen_reserve(
+	struct xe_device *device,
+	uint64_t offset,
+	uint64_t bytes);
+
+/*
+ * Maps the GGTT, keeps what the firmware's planes read, and points every
+ * other entry the driver manages at the scratch page (ggtt.c).
+ */
+int
+drv_xe_ggtt_init(
+	struct xe_device *device);
+
+/*
+ * Unmaps the GGTT table (ggtt.c).
+ */
+void
+drv_xe_ggtt_fini(
+	struct xe_device *device);
+
+/*
+ * Maps a contiguous run of system memory into the GGTT where the GuC can
+ * reach it (ggtt.c).  Returns 0 with the GGTT address, EINVAL, ENOSPC or
+ * ENODEV before the GGTT is ready.
+ */
+int
+drv_xe_ggtt_bind(
+	struct xe_device *device,
+	uint64_t bus_address,
+	uint64_t bytes,
+	unsigned pat_index,
+	uint64_t *ggtt_address);
+
+/*
+ * Points a bound run's entries back at the scratch page and frees its
+ * range (ggtt.c).
+ */
+int
+drv_xe_ggtt_unbind(
+	struct xe_device *device,
+	uint64_t ggtt_address);
+
+/*
+ * Makes both GTs drop their cached GGTT translations (ggtt.c).
+ */
+void
+drv_xe_ggtt_invalidate(
+	struct xe_device *device);
+
+/*
+ * Allocates a zeroed kernel object of at least the given size (object.c).
+ */
+int
+drv_xe_object_create(
+	struct xe_device *device,
+	uint64_t bytes,
+	struct xe_object *object);
+
+/*
+ * Binds a kernel object into the GGTT with a page attribute index
+ * (object.c).
+ */
+int
+drv_xe_object_bind(
+	struct xe_device *device,
+	struct xe_object *object,
+	unsigned pat_index);
+
+/*
+ * Unbinds a kernel object if it is bound and gives its memory back
+ * (object.c).
+ */
+void
+drv_xe_object_destroy(
+	struct xe_device *device,
+	struct xe_object *object);
+
+/*
+ * Creates an empty per-process address space (ppgtt.c).
+ */
+int
+drv_xe_ppgtt_create(
+	struct xe_device *device,
+	struct xe_ppgtt *ppgtt);
+
+/*
+ * Maps a contiguous run of bus addresses at a GPU address, page by page
+ * (ppgtt.c).
+ */
+int
+drv_xe_ppgtt_map(
+	struct xe_ppgtt *ppgtt,
+	uint64_t gpu_address,
+	uint64_t bus_address,
+	uint64_t bytes,
+	unsigned pat_index,
+	unsigned writable);
+
+/*
+ * Returns a range of GPU addresses to the empty entry (ppgtt.c).
+ */
+void
+drv_xe_ppgtt_unmap(
+	struct xe_ppgtt *ppgtt,
+	uint64_t gpu_address,
+	uint64_t bytes);
+
+/*
+ * Frees every table of an address space (ppgtt.c).
+ */
+void
+drv_xe_ppgtt_destroy(
+	struct xe_ppgtt *ppgtt);
+
+/*
+ * Reads a firmware file from /lib/firmware on the root file system, waiting
+ * for the root up to a bound (firmware.c).  Returns 0, ENOENT, or the read's
+ * failure.
+ */
+int
+drv_xe_firmware_request(
+	struct xe_firmware *firmware,
+	const char *name);
+
+/*
+ * Drops a firmware file (firmware.c).
+ */
+void
+drv_xe_firmware_release(
+	struct xe_firmware *firmware);
+
+/*
+ * Reads the family's GuC image, checks its header and version, and places
+ * it in a GGTT-bound object both GTs load from (guc.c).
+ */
+int
+drv_xe_guc_image_init(
+	struct xe_device *device);
+
+/*
+ * Gives the GuC image's object back (guc.c).
+ */
+void
+drv_xe_guc_image_fini(
+	struct xe_device *device);
+
+/*
+ * Starts a GT's GuC: splits the WOPCM, loads a minimal GuC to read the
+ * hardware configuration, resets it and loads it again (guc.c).  The GT
+ * domain must be awake.
+ */
+int
+drv_xe_guc_start(
+	struct xe_gt *gt);
+
+/*
+ * Stops a running GuC by resetting it (guc.c).
+ */
+void
+drv_xe_guc_halt(
+	struct xe_gt *gt);
+
+/*
+ * Stops a GT's GuC and gives its objects back (guc.c).
+ */
+void
+drv_xe_guc_stop(
+	struct xe_gt *gt);
+
+/*
+ * Sends a GT's GuC a request of up to four words through its message
+ * registers and waits for the reply (guc.c).  Returns 0 with the reply's
+ * data, or ETIMEDOUT, ENXIO for a refused request, or EPROTO.
+ */
+int
+drv_xe_guc_message(
+	struct xe_gt *gt,
+	const uint32_t *request,
+	unsigned words,
+	uint32_t *data);
+
+/*
  * Turns off and masks every interrupt source of the device and clears the
  * masters (irq.c).
  */
 void
 drv_xe_irq_reset(
+	struct xe_device *device);
+
+/*
+ * Takes the device's message interrupt, attaches the handler and turns the
+ * tile master on (irq.c).  Every source stays masked until its owner
+ * unmasks it.
+ */
+int
+drv_xe_irq_install(
+	struct xe_device *device);
+
+/*
+ * Turns every source and the masters off and gives the interrupt back
+ * (irq.c).
+ */
+void
+drv_xe_irq_uninstall(
+	struct xe_device *device);
+
+/*
+ * Lets a GT's GuC interrupt the host when it writes to its GuC-to-host
+ * ring (irq.c).
+ */
+void
+drv_xe_irq_guc_enable(
+	struct xe_gt *gt);
+
+/*
+ * Makes a GT's command transport: its object and its receiver thread
+ * (ct.c).  Done once; the transport is turned on by drv_xe_ct_enable().
+ */
+int
+drv_xe_ct_init(
+	struct xe_gt *gt);
+
+/*
+ * Turns a GT's command transport on with its freshly loaded GuC: empty
+ * rings, their addresses given through the message registers (ct.c).  The
+ * GT domain must be awake.
+ */
+int
+drv_xe_ct_enable(
+	struct xe_gt *gt);
+
+/*
+ * Marks a GT's command transport off, as its GuC is about to stop: no
+ * message is sent any more and every waiting sender is failed (ct.c).
+ */
+void
+drv_xe_ct_halt(
+	struct xe_gt *gt);
+
+/*
+ * Turns a GT's command transport off, stops its receiver thread and gives
+ * its object back (ct.c).  The GuC must no longer run.
+ */
+void
+drv_xe_ct_fini(
+	struct xe_gt *gt);
+
+/*
+ * Sends a request to a GT's GuC through the command transport and waits
+ * for its reply (ct.c).  Sleeps.  Returns 0 with the reply's data, ENXIO
+ * for a request the GuC refused, ETIMEDOUT, ENODEV while the transport is
+ * off, or EPIPE once a ring was found overwritten.
+ */
+int
+drv_xe_ct_request(
+	struct xe_gt *gt,
+	unsigned action,
+	const uint32_t *payload,
+	unsigned words,
+	uint32_t *data);
+
+/*
+ * Sends a request to a GT's GuC through the command transport without
+ * waiting for a reply; the GuC answers only a failure, which the receiver
+ * reports (ct.c).  Sleeps while the ring is full.
+ */
+int
+drv_xe_ct_post(
+	struct xe_gt *gt,
+	unsigned action,
+	const uint32_t *payload,
+	unsigned words);
+
+/*
+ * Wakes a GT's receiver thread: its GuC wrote to the GuC-to-host ring
+ * (ct.c).  Called from the interrupt handler.
+ */
+void
+drv_xe_ct_interrupt(
+	struct xe_gt *gt);
+
+/*
+ * Lists a GT's engines (all but the security engine), gives each its
+ * hardware status page and works out the registers the GuC saves and
+ * restores around its reset (engine.c).
+ */
+int
+drv_xe_engines_init(
+	struct xe_gt *gt);
+
+/*
+ * Sets each engine of a GT up for submission through the GuC: its status
+ * page, its mode and the defaults of its registers (engine.c).  Sleeps.
+ */
+int
+drv_xe_engines_start(
+	struct xe_gt *gt);
+
+/*
+ * Gives a GT's engines' status pages and golden images back (engine.c).
+ * The GuC must no longer run.
+ */
+void
+drv_xe_engines_fini(
+	struct xe_gt *gt);
+
+/*
+ * Finds a GT's engine by hardware class and instance, or NULL (engine.c).
+ */
+struct xe_engine *
+drv_xe_engine_find(
+	struct xe_gt *gt,
+	unsigned hw_class,
+	unsigned instance);
+
+/*
+ * Runs a GT's first job and records the golden image of each of its
+ * engine classes, then copies the images into the GuC's ADS (engine.c).
+ * Done after the GuC's load and the transport; the images are recorded
+ * once and copied again after every later load.
+ */
+int
+drv_xe_engines_record_golden(
+	struct xe_gt *gt);
+
+/*
+ * Retires the finished jobs of every context of an engine whose user
+ * interrupt came (context.c).  Called from the interrupt handler.
+ */
+void
+drv_xe_engine_interrupt(
+	struct xe_engine *engine);
+
+/*
+ * Prepares a GT's submission state: its locks and IDs (context.c).
+ */
+void
+drv_xe_submission_init(
+	struct xe_gt *gt);
+
+/*
+ * Turns a GT's submission on once its contexts' golden images are in the
+ * ADS: the global scheduling policies (context.c).
+ */
+int
+drv_xe_submission_enable(
+	struct xe_gt *gt);
+
+/*
+ * Makes a context on an engine, from the class's golden image when there
+ * is one, in the GGTT or, when root is nonzero, in the page tables at root
+ * with an address space ID (context.c).  The context is registered with
+ * the GuC at its first job.
+ */
+int
+drv_xe_context_create(
+	struct xe_engine *engine,
+	uint64_t root,
+	uint32_t address_space,
+	struct xe_context **result);
+
+/*
+ * Takes the context down: scheduling off, deregistered, its ID and memory
+ * given back (context.c).  Sleeps.  A context the GuC no longer answers
+ * for keeps its memory until the GuC is loaded again.
+ */
+void
+drv_xe_context_destroy(
+	struct xe_context *context);
+
+/*
+ * Reserves a job slot of a context.  Returns 0 with the slot, EAGAIN when
+ * every slot is taken, or the context's error (context.c).
+ */
+int
+drv_xe_context_reserve(
+	struct xe_context *context,
+	unsigned *slot);
+
+/*
+ * Gives a reserved slot back unused (context.c).
+ */
+void
+drv_xe_context_unreserve(
+	struct xe_context *context,
+	unsigned slot);
+
+/*
+ * Reports how many job slots of a context are free (context.c).
+ */
+unsigned
+drv_xe_context_capacity(
+	struct xe_context *context);
+
+/*
+ * Writes a job into a reserved slot of a context and has the GuC schedule
+ * it: inline commands and a batch to start (none when batch_address is
+ * 0), finishing completion (NULL for none) when the job's seqno is
+ * written.  Returns 0 with the job's seqno, or ENOSPC when the ring has no
+ * room yet, or the context's or the transport's error, which gives the
+ * slot back (context.c).  Sleeps.
+ */
+int
+drv_xe_context_submit(
+	struct xe_context *context,
+	unsigned slot,
+	const uint32_t *inline_words,
+	unsigned inline_count,
+	uint64_t batch_address,
+	struct drv_gpu_completion *completion,
+	uint32_t *seqno);
+
+/*
+ * Waits up to timeout_ms for a context's job of the given seqno to
+ * finish.  Returns 0, ETIMEDOUT, or the context's error (context.c).
+ */
+int
+drv_xe_context_wait(
+	struct xe_context *context,
+	uint32_t seqno,
+	unsigned timeout_ms);
+
+/*
+ * Waits up to timeout_ms until no job of a context runs, whether its
+ * jobs end by their seqno or by the context's failure.  Returns 0 or
+ * ETIMEDOUT (context.c).
+ */
+int
+drv_xe_context_drain(
+	struct xe_context *context,
+	unsigned timeout_ms);
+
+/*
+ * Acts on an event the GuC sent about contexts, an engine or a TLB
+ * invalidation (context.c).  Returns 1 when the event was one of those,
+ * 0 otherwise.  Called by the receiver thread.
+ */
+int
+drv_xe_submission_event(
+	struct xe_gt *gt,
+	unsigned action,
+	const uint32_t *payload,
+	unsigned words);
+
+/*
+ * Has a GT drop its GGTT translations: through its GuC once the GT's
+ * submission is on, through the registers before (tlb.c).  Sleeps once
+ * the GuC does it.
+ */
+void
+drv_xe_tlb_invalidate_ggtt(
+	struct xe_gt *gt);
+
+/*
+ * Has a GT drop the translations of a range of an address space, or every
+ * translation when length is 0, through its GuC (tlb.c).  Sleeps.
+ * Returns 0, ETIMEDOUT, or ENODEV while the GT's submission is off.
+ */
+int
+drv_xe_tlb_invalidate_range(
+	struct xe_gt *gt,
+	uint32_t address_space,
+	uint64_t start,
+	uint64_t length);
+
+/*
+ * Records the GuC's answer to a TLB invalidation (tlb.c).  Called by the
+ * receiver thread.
+ */
+void
+drv_xe_tlb_done(
+	struct xe_gt *gt,
+	uint32_t seqno);
+
+/*
+ * Lets each engine of a GT interrupt the host when a job of it is done
+ * (irq.c).
+ */
+void
+drv_xe_irq_engines_enable(
+	struct xe_gt *gt);
+
+/*
+ * Copies the golden images a GT recorded into its GuC's ADS (guc.c).
+ */
+void
+drv_xe_guc_golden_install(
+	struct xe_gt *gt);
+
+struct drv_gpu_report;
+
+/*
+ * Prepares a device's recovery and starts its thread (recovery.c).
+ */
+int
+drv_xe_recovery_init(
+	struct xe_device *device);
+
+/*
+ * Lets GT resets be asked for, once the device's start brought its GuCs
+ * up (recovery.c).
+ */
+void
+drv_xe_recovery_arm(
+	struct xe_device *device);
+
+/*
+ * Stops a device's recovery thread, waiting for a reset it runs
+ * (recovery.c).
+ */
+void
+drv_xe_recovery_fini(
+	struct xe_device *device);
+
+/*
+ * Asks the recovery thread to reset a GT, naming why (recovery.c).  Any
+ * thread may ask, the receiver too; a failed device ignores the ask.
+ */
+void
+drv_xe_gt_reset_request(
+	struct xe_gt *gt,
+	const char *reason);
+
+/*
+ * Fails a device (recovery.c): new work is refused, and every context of
+ * both GTs fails with error and finishes its jobs with it.  The hardware
+ * is not touched and no memory a context may still reach is given back.
+ * Idempotent.
+ */
+void
+drv_xe_device_fault(
+	struct xe_device *device,
+	int error);
+
+/*
+ * Resets both GTs of a device and sets them up again, then lets the
+ * device take work (recovery.c).  Returns 0 only once both GTs' GuCs
+ * run again; a failure leaves the device failed.
+ */
+int
+drv_xe_device_reset(
+	struct xe_device *device);
+
+/*
+ * Fills one piece of one of the device's reports (recovery.c).  Returns 0,
+ * ENOTSUP for a kind the driver does not have, or EINVAL for a GT it does
+ * not have.
+ */
+int
+drv_xe_device_diagnose(
+	struct xe_device *device,
+	struct drv_gpu_report *report);
+
+/*
+ * Resets the device's function before the machine restarts, unless the
+ * firmware forbids it (recovery.c).  The device's GuCs must be stopped.
+ */
+void
+drv_xe_device_flr(
+	struct xe_device *device);
+
+/*
+ * Reports whether a GT takes new work (context.c): 0, EAGAIN while it is
+ * reset, or EIO once the device failed.
+ */
+int
+drv_xe_submission_admit(
+	struct xe_gt *gt);
+
+/*
+ * Sets whether a GT takes new work (context.c): 0, EAGAIN or EIO.  A
+ * failed device's EIO stays unless clear_failure is nonzero.
+ */
+void
+drv_xe_submission_block(
+	struct xe_gt *gt,
+	int reason,
+	unsigned clear_failure);
+
+/*
+ * Fails every context of a GT with error and finishes its jobs with it
+ * (context.c).  With forget nonzero (the GT's GuC was reset) every context
+ * is forgotten by the GuC as well, and an abandoned one gives its ID and
+ * memory back.
+ */
+void
+drv_xe_submission_fail(
+	struct xe_gt *gt,
+	int error,
+	unsigned forget);
+
+/*
+ * Asks a context to stop (context.c): it takes no more work, fails with
+ * error, and its scheduling is turned off.  Does not wait.
+ */
+void
+drv_xe_context_stop(
+	struct xe_context *context,
+	int error);
+
+/*
+ * Reports whether a stopping context has stopped (context.c): 0 once its
+ * scheduling is off and every job is finished, EAGAIN before.  A GuC that
+ * does not answer in time has the GT reset, which stops the context.
+ */
+int
+drv_xe_context_stop_poll(
+	struct xe_context *context);
+
+/*
+ * Fills a GT's contexts into a report's records, from the first-th on, at
+ * most capacity of them (context.c).  Returns how many the GT has.
+ */
+unsigned
+drv_xe_submission_contexts(
+	struct xe_gt *gt,
+	unsigned first,
+	struct xe_diagnose_context *records,
+	unsigned capacity);
+
+/*
+ * Starts a GT's frequency and sleep management through its GuC once its
+ * submission is on (power.c): the power gating, the GuC's power
+ * management with its range checked against the fused frequencies, and
+ * the render C-states handed to the GuC.  A GuC whose management does not
+ * start leaves the GT at the firmware's frequency, logged; the start goes
+ * on.
+ */
+void
+drv_xe_power_start(
+	struct xe_gt *gt);
+
+/*
+ * Takes the render C-states back from a GT's GuC and turns them off,
+ * before the GuC stops (power.c).
+ */
+void
+drv_xe_power_stop(
+	struct xe_gt *gt);
+
+/*
+ * Gives a GT's power management data back (power.c).
+ */
+void
+drv_xe_power_fini(
+	struct xe_gt *gt);
+
+/*
+ * Lists a started device in hw.gputelemetry, once (power.c).
+ */
+void
+drv_xe_telemetry_register(
+	struct xe_device *device);
+
+/*
+ * Takes a device out of hw.gputelemetry before it goes away (power.c).
+ */
+void
+drv_xe_telemetry_unregister(
 	struct xe_device *device);
 
 #endif

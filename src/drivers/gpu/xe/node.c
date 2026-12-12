@@ -1,0 +1,280 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The node's registration with the GPU framework, and its recovery and
+ * service operations (see session.h).
+ *
+ * The recovery operations stop a session's contexts through the GuC
+ * (their scheduling turned off, their jobs ended), fail the device, and
+ * reset it at root's request; the service operations reset it and fill
+ * the driver's reports (uapi/xe.h).  A context whose stop the GuC does
+ * not confirm has its GT reset, which ends it; there is no isolation of
+ * one context, so a stop the framework cannot wait out fails the device.
+ */
+
+#include "session.h"
+#include <kern/kcrt.h>
+#include <kern/klog.h>
+#include <kern/kmem.h>
+
+#include <uapi/errno.h>
+#include <stddef.h>
+#include <stdint.h>
+
+static int xe_stop_begin(void *opaque, void *private_session, int error);
+static int xe_stop_poll(void *opaque, void *private_session);
+static void xe_fault(void *opaque, int error);
+static int xe_reset(void *opaque);
+static int xe_diagnose(void *opaque, struct drv_gpu_report *report);
+
+/* The recovery operations; no isolation of one context. */
+static const struct drv_gpu_recovery_ops xe_recovery_ops = {
+	xe_stop_begin,
+	xe_stop_poll,
+	xe_fault,
+	xe_reset,
+	NULL
+};
+
+/* The service operations: root's reset and the driver's reports. */
+static const struct drv_gpu_service_ops xe_service_ops = {
+	xe_reset,
+	xe_diagnose
+};
+
+/*
+ * Publishes a device's node: binds every operation and registers it with
+ * the GPU framework.
+ */
+int
+drv_xe_node_publish(
+	struct xe_device *device)
+{
+	struct xe_node *node;
+	struct xe_object *scratch;
+	int error;
+
+	/* A node already there is the answer. */
+	if (device->node != NULL)
+		return 0;
+
+	/*
+	 * The sessions' memory is given to the GPU at its physical address,
+	 * which needs a bus that maps memory one to one: the GGTT's scratch
+	 * page tells.
+	 */
+	scratch = &device->memory.scratch;
+	if (scratch->allocated == 0U ||
+	    scratch->buffer.device_address != drv_dma_buffer_physical(&scratch->buffer)) {
+		kern_logf("xe: device 8086:%04x: the bus does not map memory one to one; no node\n",
+		    (unsigned)device->product);
+		return ENOTSUP;
+	}
+
+	node = kern_calloc(1U, sizeof(*node));
+	if (node == NULL)
+		return ENOMEM;
+
+	(void)mutex_init(&node->lock, LOCK_RANK_DEVICE, "xe node");
+	node->initialized = 1U;
+	node->next_session = 1U;
+	node->next_address_space = 1U;
+
+	/* Describes the node: its interface, its capabilities and every operation. */
+	node->ops.version = DRV_GPU_INTERFACE_VERSION;
+	node->ops.size = sizeof(struct drv_gpu_ops);
+	node->ops.capabilities = XE_CAPABILITIES;
+	node->ops.reserved = 0U;
+
+	drv_xe_session_bind_ops(&node->ops);
+	drv_xe_resource_bind_ops(&node->ops);
+	drv_xe_command_bind_ops(&node->ops);
+	drv_xe_job_bind_ops(&node->ops);
+	node->ops.recovery = &xe_recovery_ops;
+	node->ops.service = &xe_service_ops;
+
+	/* The operations reach the node through the device from the first open on. */
+	device->node = node;
+
+	/* Registers the node; the framework borrows the table and the device until unregister. */
+	error = drv_gpu_register(&node->ops, device, &node->gpu);
+	if (error != 0) {
+		device->node = NULL;
+		kern_free(node);
+		kern_logf("xe: device 8086:%04x: the GPU node was not registered: %d\n",
+		    (unsigned)device->product,
+		    error);
+		return error;
+	}
+
+	kern_logf("xe: device 8086:%04x: GPU node registered (storage, jobs; no display)\n",
+	    (unsigned)device->product);
+
+	/* Succeeded: the node takes opens. */
+	return 0;
+}
+
+/*
+ * Withdraws a device's node.
+ */
+int
+drv_xe_node_unpublish(
+	struct xe_device *device)
+{
+	struct xe_node *node;
+	int error;
+
+	/* A node never published has nothing to withdraw. */
+	node = device->node;
+	if (node == NULL)
+		return 0;
+
+	/* Open sessions keep the registration. */
+	error = drv_gpu_unregister(node->gpu);
+	if (error != 0)
+		return error;
+
+	device->node = NULL;
+	kern_free(node);
+
+	/* Succeeded: no operation reaches the device any more. */
+	return 0;
+}
+
+/*
+ * Tells the GPU framework that the device failed.
+ */
+void
+drv_xe_node_report_failure(
+	struct xe_device *device,
+	int error)
+{
+	struct xe_node *node;
+
+	/* Before the node, nobody is told. */
+	node = device->node;
+	if (node == NULL || node->gpu == NULL)
+		return;
+
+	/* The device refuses new work and keeps what the GPU may reach, so the loss can be published. */
+	drv_gpu_report_error(node->gpu, error);
+}
+
+/* Asks every context of a session to stop: its scheduling off, its jobs ended with the error. */
+static int
+xe_stop_begin(
+	void *opaque,
+	void *private_session,
+	int error)
+{
+	struct xe_session *session;
+	unsigned index;
+
+	UNUSED_PARAMETER(opaque);
+
+	session = private_session;
+
+	/* The session takes no more work. */
+	mutex_lock(&session->lock);
+
+	if (session->stopping == 0U) {
+		session->stopping = 1U;
+		session->stop_error = error != 0 ? error : EIO;
+	}
+
+	mutex_unlock(&session->lock);
+
+	/* A completion a fault cancel left with the driver never reached the GPU: it ends now. */
+	drv_xe_job_release_retained(session, session->stop_error);
+
+	/* Each context made so far stops; the polls see it through. */
+	for (index = 0U; index < XE_SESSION_ENGINES; index++) {
+		if (session->contexts[index] != NULL)
+			drv_xe_context_stop(session->contexts[index], session->stop_error);
+	}
+
+	/* Succeeded: the stops are asked for. */
+	return 0;
+}
+
+/* Reports whether every context of a stopping session has stopped. */
+static int
+xe_stop_poll(
+	void *opaque,
+	void *private_session)
+{
+	struct xe_session *session;
+	unsigned index;
+	unsigned pending;
+	int error;
+
+	UNUSED_PARAMETER(opaque);
+
+	session = private_session;
+	pending = 0U;
+
+	for (index = 0U; index < XE_SESSION_ENGINES; index++) {
+		if (session->contexts[index] == NULL)
+			continue;
+
+		/* Still waiting for the GuC, or for the context's jobs to end. */
+		error = drv_xe_context_stop_poll(session->contexts[index]);
+		if (error == EAGAIN) {
+			pending++;
+			continue;
+		}
+
+		/* Anything else fails the device. */
+		if (error != 0)
+			return error;
+	}
+
+	if (pending != 0U)
+		return EAGAIN;
+
+	/* Succeeded: nothing of the session runs, and every job of it ended. */
+	return 0;
+}
+
+/* Fails the device: no new work, every context failed, the GPU's memory kept. */
+static void
+xe_fault(
+	void *opaque,
+	int error)
+{
+	struct xe_device *device;
+
+	device = opaque;
+
+	drv_xe_device_fault(device, error != 0 ? error : EIO);
+}
+
+/* Resets the device at root's request, or for the first open of a failed device. */
+static int
+xe_reset(
+	void *opaque)
+{
+	struct xe_device *device;
+
+	device = opaque;
+
+	return drv_xe_device_reset(device);
+}
+
+/* Fills one piece of one of the driver's reports. */
+static int
+xe_diagnose(
+	void *opaque,
+	struct drv_gpu_report *report)
+{
+	struct xe_device *device;
+
+	device = opaque;
+
+	return drv_xe_device_diagnose(device, report);
+}

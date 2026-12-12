@@ -21,6 +21,9 @@
 #ifndef DRIVERS_GPU_XE_PLATFORM_H
 #define DRIVERS_GPU_XE_PLATFORM_H
 
+#include "guc-abi.h"
+#include "lrc.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -46,6 +49,17 @@
 
 /* One engine's bit in an engine mask. */
 #define XE_ENGINE_BIT(engine)		(((uint64_t)1) << (engine))
+
+/*
+ * What the hardware calls one engine of the numbering above: its name, its
+ * hardware class (lrc.h) and instance, and the base of its registers.
+ */
+struct xe_engine_info {
+	const char *name;
+	unsigned hw_class;
+	unsigned instance;
+	uint32_t mmio_base;
+};
 
 /* The families of products the driver attaches. */
 enum xe_family {
@@ -78,6 +92,68 @@ enum xe_steering_kind {
 };
 
 /*
+ * Where one register setting of an IP's workarounds and tunings goes:
+ * written once on the GT at each start (on every engine of its classes
+ * when its offset counts from the engine's base); written on every engine
+ * of its classes and saved by the GuC across the engine's reset; written
+ * on the first render or compute engine only, for a register of the
+ * render reset domain, and saved with that engine's reset; or written
+ * into the golden context image of its classes, so every context starts
+ * with it.
+ */
+enum xe_setting_place {
+	XE_SETTING_GT = 0,
+	XE_SETTING_ENGINE,
+	XE_SETTING_RESET_DOMAIN,
+	XE_SETTING_CONTEXT
+};
+
+/*
+ * The flags of a register setting: the register is masked (the upper half
+ * of a write names the bits it changes, and nothing needs reading), and
+ * the offset counts from the base of the engine's registers.
+ */
+#define XE_SETTING_MASKED		0x1U
+#define XE_SETTING_ENGINE_BASE		0x2U
+
+/* Every hardware class, as the class mask of a register setting. */
+#define XE_SETTING_ALL_CLASSES		0U
+
+/* One hardware class's bit in a register setting's class mask. */
+#define XE_SETTING_CLASS(hw_class)	(1U << (hw_class))
+
+/*
+ * One register setting of a workaround or a tuning: the register, the bits
+ * it changes and the value it gives them, how the register is written,
+ * where the setting goes, and the hardware classes of the engines it
+ * applies to (XE_SETTING_ALL_CLASSES for every engine).  Constant, in the
+ * IP descriptions.
+ */
+struct xe_register_setting {
+	uint32_t offset;
+	uint32_t clear;
+	uint32_t set;
+	unsigned flags;
+	enum xe_setting_place place;
+	unsigned classes;
+};
+
+/*
+ * The settings of one register gathered from an IP's table for one engine
+ * (or for the GT): the offset with the engine's base added, the bits the
+ * settings change together, their value, and the setting flags.
+ */
+struct xe_register_value {
+	uint32_t offset;
+	uint32_t clear;
+	uint32_t set;
+	unsigned flags;
+};
+
+/* The most registers one place of one engine gathers from an IP's settings. */
+#define XE_SETTINGS_PER_ENGINE		16U
+
+/*
  * One graphics IP version: what the primary GT of a device with this
  * version has and how the driver treats it.
  *
@@ -94,6 +170,50 @@ struct xe_graphics_ip {
 	unsigned has_flat_ccs;
 	unsigned dss_per_group;
 	const struct xe_steering_range *steering[XE_STEERING_KIND_COUNT];
+
+	/*
+	 * The page attribute table both GTs are programmed with, the entry
+	 * for address translation requests, the indices the kernel's own
+	 * objects use (cached and coherent with the CPU, and uncached), and
+	 * the index of the programs' memory the CPU sees cached.  A GGTT
+	 * entry can name only indices 0 to 3.
+	 */
+	const uint32_t *pat_table;
+	unsigned pat_count;
+	uint32_t pat_translation;
+	unsigned pat_kernel_cached;
+	unsigned pat_kernel_uncached;
+	unsigned pat_user_cached;
+
+	/*
+	 * The global memory object control state table both GTs are
+	 * programmed with, and its uncached index (which the GuC is told).
+	 */
+	const uint32_t *mocs_table;
+	unsigned mocs_count;
+	unsigned mocs_uncached;
+
+	/* The workarounds the GuC of a GT with this IP is asked to apply. */
+	const struct xe_guc_workaround *guc_workarounds;
+	unsigned guc_workaround_count;
+
+	/*
+	 * How the device's contexts are laid out (of both GTs: the layout
+	 * follows the graphics version), NULL for a version not driven.
+	 */
+	const struct xe_context_layout *contexts;
+
+	/*
+	 * Nonzero when the primary GT's engines read memory at the command
+	 * streamer's priority, and when the GuC must save and restore each
+	 * engine's idle delay across an engine reset.
+	 */
+	unsigned priority_memory_read;
+	unsigned save_idle_delay;
+
+	/* The primary GT's workaround and tuning register settings. */
+	const struct xe_register_setting *settings;
+	unsigned setting_count;
 };
 
 /*
@@ -106,16 +226,45 @@ struct xe_media_ip {
 	unsigned driven;
 	uint64_t engine_mask;
 	const struct xe_steering_range *steering[XE_STEERING_KIND_COUNT];
+
+	/*
+	 * Nonzero when the media GT must see a register write after every
+	 * this many GGTT entry writes, so the GGTT writes before it complete
+	 * first.
+	 */
+	unsigned ggtt_write_flush;
+
+	/*
+	 * Nonzero when the firmware may give the security controller a part
+	 * of the stolen memory just below the microcontrollers' part, which
+	 * the driver must then leave alone.
+	 */
+	unsigned security_memory_in_stolen;
+
+	/* The workarounds the GuC of a GT with this IP is asked to apply. */
+	const struct xe_guc_workaround *guc_workarounds;
+	unsigned guc_workaround_count;
+
+	/* Nonzero when the GuC must save and restore each engine's idle delay across an engine reset. */
+	unsigned save_idle_delay;
+
+	/* The media GT's workaround and tuning register settings. */
+	const struct xe_register_setting *settings;
+	unsigned setting_count;
 };
 
 /*
  * One display IP version the driver knows.  Constant, like the graphics
  * descriptions; the driver does not drive any display yet, so the entry
- * only names the version.
+ * only names the version and the pipes whose planes the firmware may have
+ * lit.
  */
 struct xe_display_ip {
 	unsigned version_x100;
 	const char *name;
+
+	/* How many pipes the display has; the firmware lit at most these. */
+	unsigned pipe_count;
 };
 
 /*
@@ -197,6 +346,14 @@ drv_xe_platform_display_ip(
 	unsigned version_x100);
 
 /*
+ * Reports what the hardware calls an engine of platform.h's numbering, or
+ * NULL for a number past the last engine.
+ */
+const struct xe_engine_info *
+drv_xe_platform_engine(
+	unsigned engine);
+
+/*
  * Reports which steering kind a register needs on a GT, by its adjusted
  * offset, or XE_STEERING_KIND_COUNT when it is not replicated.
  */
@@ -204,5 +361,34 @@ enum xe_steering_kind
 drv_xe_platform_steering_kind(
 	const struct xe_steering_range *const *tables,
 	uint32_t offset);
+
+/*
+ * Reports the frequency of a GT's crystal clock code (bits 5:3 of its
+ * clock configuration) and the base of the GT's tick-counted delays in
+ * picoseconds: 0, or -1 for a code the driver does not know.
+ */
+int
+drv_xe_platform_crystal(
+	uint32_t code,
+	uint32_t *hz,
+	uint32_t *base_ps);
+
+/*
+ * Gathers the register settings of one place from an IP's table, for one
+ * engine or, with engine NULL, for the GT's own registers: each register
+ * once, with the bits and values of all its settings together, in the
+ * table's order.  reset_domain is nonzero for the GT's first render or
+ * compute engine.  Fills in at most capacity values and reports how many
+ * registers the settings name (more than capacity when they do not fit).
+ */
+unsigned
+drv_xe_platform_gather_settings(
+	const struct xe_register_setting *table,
+	unsigned count,
+	enum xe_setting_place place,
+	const struct xe_engine_info *engine,
+	unsigned reset_domain,
+	struct xe_register_value *values,
+	unsigned capacity);
 
 #endif

@@ -310,6 +310,15 @@ KERN_SOURCES += \
 KERN_MANPAGES += rtl8168
 endif
 
+# [Intel e1000 family (82574, I219) PCIe Gigabit Ethernet driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_PCI_INTEL_GBE)),)
+KERN_CPPFLAGS += \
+	-DCONFIG_DRIVER_PCI_INTEL_GBE=1
+KERN_SOURCES += \
+	src/drivers/ethernet/intel-gbe.c
+KERN_MANPAGES += intel-gbe
+endif
+
 # [Realtek RTL8156/8157 USB Ethernet vendor mode driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_USB_RTL815X)),)
 KERN_CPPFLAGS += \
@@ -630,7 +639,30 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/gt.c \
 	src/drivers/gpu/xe/irq.c \
 	src/drivers/gpu/xe/mmio.c \
-	src/drivers/gpu/xe/platform.c
+	src/drivers/gpu/xe/platform.c \
+	src/drivers/gpu/xe/range.c \
+	src/drivers/gpu/xe/pte.c \
+	src/drivers/gpu/xe/pat.c \
+	src/drivers/gpu/xe/stolen.c \
+	src/drivers/gpu/xe/ggtt.c \
+	src/drivers/gpu/xe/object.c \
+	src/drivers/gpu/xe/ppgtt.c \
+	src/drivers/gpu/xe/firmware.c \
+	src/drivers/gpu/xe/guc-abi.c \
+	src/drivers/gpu/xe/guc.c \
+	src/drivers/gpu/xe/ct.c \
+	src/drivers/gpu/xe/lrc.c \
+	src/drivers/gpu/xe/context-state.c \
+	src/drivers/gpu/xe/engine.c \
+	src/drivers/gpu/xe/context.c \
+	src/drivers/gpu/xe/tlb.c \
+	src/drivers/gpu/xe/recovery.c \
+	src/drivers/gpu/xe/power.c \
+	src/drivers/gpu/xe/node.c \
+	src/drivers/gpu/xe/session.c \
+	src/drivers/gpu/xe/resource.c \
+	src/drivers/gpu/xe/command.c \
+	src/drivers/gpu/xe/job.c
 endif
 
 # [NVIDIA RTX GPU Driver]

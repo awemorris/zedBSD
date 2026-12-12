@@ -62,7 +62,7 @@ for `/dev/gpu0` and starts the graphical login there
 by itself only for a device whose display it can drive (the head the firmware
 lit). A device it cannot show the desktop on, because its display could not
 be brought up, is held: it is counted in `hw.gpu.start`, and root starts it by
-writing that variable. The boot word `xe.start=manual` holds every device even
+writing that variable, which publishes a node that renders only. The boot word `xe.start=manual` holds every device even
 when its display works.
 
 While the driver keeps the firmware's picture, the election of an unshown
@@ -88,11 +88,38 @@ gives the devices all of them hold, and writing 1 starts each of them.
   configuration table, then the real load, the command transport, the
   recording of each engine class's default context, and the GuC's frequency
   and power management.
+- The GuC picks each GT's frequency and puts the GT to sleep when it idles.
+  After every load the driver resets the GuC's management on a shared page,
+  keeps its range within the fused highest frequency, asks for the strategy
+  that favors compute and the base power profile, and hands the render
+  sleep states to the GuC; it takes them back before the GuC stops. The
+  power gating of idle units is the driver's own setting. A GuC whose
+  management does not start leaves the GT at the firmware's frequency and
+  the device still starts.
+- `hw.gputelemetry` lists an `xe` entry per started device: the frequency
+  the primary GT runs at (0 asleep) and the one requested, the range, and
+  the time the GT slept.
 - Recovery escalates. A context that runs past its time limit has its
   scheduling disabled through the GuC, and the GuC resets a hung engine; only
   that context's session fails. A GuC that stops answering leads to a GT
   reset and a GuC reload, failing every session of that GT. A reload that
   fails marks the device failed until every open has closed.
+- GT resets run on a recovery thread of the device's own, which anyone may
+  ask (the transport's receiver too, when the transport breaks or the GuC
+  reports an engine it could not reset). The reset refuses new work, stops
+  the GuC, resets the whole GT, fails every context of the GT (the GuC forgot
+  them all, and contexts their owners already gave up on are freed only
+  now), and runs the GT's start again from the memory attributes to the
+  GuC's load; the golden images recorded at the first start are reused.
+  Three asked resets within ten seconds fail the device instead, as does a
+  reset that fails. A failed device refuses new work and fails every
+  context, but keeps every memory the GPU may still reach; only a device
+  reset (root's) brings it back.
+- The driver's reports (`GPU_DIAGNOSE`, laid out in `<uapi/xe.h>`) are the
+  device's state (each GT's GuC, transport, submission, resets and contexts
+  by state), a GT's GuC log as the GuC wrote it (root's only: it holds the
+  firmware's records and the kernel's GPU addresses), and a GT's contexts
+  one by one.
 - The HuC is loaded into the media GT before its GuC and authenticated by the
   GuC, which is what unprotected media work needs. The Vulkan video paths
   (fixed-function decode, constant-QP encode) do not use it. The GSC
@@ -105,6 +132,82 @@ gives the devices all of them hold, and writing 1 starts each of them.
   `xe-firmware`, which carries both licences the files are under.
 - The firmware licences forbid disassembly, so firmware faults are diagnosed
   only from the GuC log, status registers and the messages the GuC sends.
+
+### 4.1 Contexts and jobs
+
+- A context is one object: its image (a page of per-process status, then
+  the engine state the engine saves and restores) followed by its ring.
+  Each GT gives its contexts GuC IDs from a space of its own; an ID is free
+  again only once the GuC has answered the context's deregistration.
+- A context is registered with the GuC at its first job. A job's commands
+  go into the ring, the ring's new tail into the image, and the GuC is told
+  to schedule the context, the first time by turning its scheduling on.
+  A job ends by writing its sequence number into the status page and
+  raising the engine's user interrupt; the interrupt, or a waiter that
+  reads the number, finishes every job the number has passed.
+- Every message that moves a context is posted. The GuC answers scheduling
+  changes and deregistrations with events, which the GT's receiver thread
+  turns into state changes; the receiver never sends, and a sender waits
+  for an answer without holding the lock other senders take, so the two
+  never wait for each other. An answer that does not come leaves the
+  context lost until the GuC is loaded again.
+- After its load each GT runs a first job (a copy engine stores a word
+  that the driver reads back) and records each engine class's default
+  context: a context made from nothing runs the class's setup, a second
+  context runs so the engine saves the first one's state, and that image is
+  kept. Later contexts of the class start from it, and the GuC restores an
+  engine's state from it after a reset. The images are recorded once and
+  copied into the GuC's data again after every load.
+- TLB invalidations go through the GuC once the GT's submission is on, and
+  through the GuC's registers before.
+
+### 4.2 Sessions
+
+- Each open of the node has its own GPU address space, with an address
+  space ID no other live open has (the GPU tags its translations with
+  it). Its contexts on the render and copy engines are made at their
+  first job.
+- A session's memory (storage resources and blobs) is one physically
+  contiguous run of system memory each, seen by the CPU through the direct
+  map and by the GPU with the cached coherent page attribute, so neither
+  side flushes for the other. The GPU gets the run's physical address, so
+  the node is published only on a bus that maps memory one to one.
+- Addresses are never given twice in a session: the executor's own
+  objects take them below 4 GiB, where a compute thread's 32-bit reads
+  reach, and the program's memory from 4 GiB up. Freeing memory drops the
+  GPU's translations of it through the GuC first; memory whose
+  translations could not be proven gone is never given back.
+- A marker or a supervised job is a job of the session's render context
+  that writes only its sequence number, so it completes after every
+  earlier job of the context.
+- Stopping a session turns its contexts' scheduling off through the GuC
+  and ends their jobs; a context the GuC does not answer for has its GT
+  reset. There is no isolation of a single context, so a stop the
+  framework cannot wait out fails the device. A device the recovery
+  failed is reported to the GPU framework as lost.
+
+### 4.3 Workarounds and tunings
+
+- The hardware's workaround and tuning register settings are data in each
+  IP version's description: a register, the bits it changes, their value,
+  and where it goes. Settings that apply only to pre-production steppings
+  are left out.
+- There are four places. GT settings are written at every start of the GT
+  (on each engine of a class when the register belongs to the engine).
+  Engine settings are written on each engine of their classes, and
+  render-reset-domain settings on the first render or compute engine only;
+  both are also in the engine's register list, so the GuC saves and
+  restores them around the engine's reset (replicated registers with the
+  steering target the GuC reads them through). Context settings are
+  written into each class's default context, so every context starts with
+  them.
+- A setting of a register that is not masked keeps the register's other
+  bits: the driver reads the register, through its steering target when it
+  is replicated, and writes every instance. For a context setting the
+  driver reads the value once, before any context of the class has run.
+- Each engine's idle delay is kept below its power context's wait, and the
+  bit that would stop it switching contexts until a preemption is cleared,
+  once the GT's clock is known.
 
 ---
 

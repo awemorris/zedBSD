@@ -33,53 +33,54 @@
 #define T_NEWLINE	1
 #define T_SEMI		2
 #define T_DSEMI		3
-#define T_AMP		4
-#define T_AND		5
-#define T_OR		6
-#define T_PIPE		7
-#define T_PIPEAMP	8	/* |&, a bash extension (a syntax error in POSIX) */
-#define T_LPAREN	9
-#define T_RPAREN	10
-#define T_LESS		11
-#define T_GREAT		12
-#define T_DGREAT	13
-#define T_CLOBBER	14
-#define T_LESSGREAT	15
-#define T_LESSAND	16
-#define T_GREATAND	17
-#define T_DLESS		18
-#define T_DLESSDASH	19
-#define T_TLESS		20	/* <<<, a bash extension (a syntax error in POSIX) */
-#define T_WORD		21
+#define T_SEMIAND	4	/* ;&, which ends a case arm and runs the next */
+#define T_AMP		5
+#define T_AND		6
+#define T_OR		7
+#define T_PIPE		8
+#define T_PIPEAMP	9	/* |&, a bash extension (a syntax error in POSIX) */
+#define T_LPAREN	10
+#define T_RPAREN	11
+#define T_LESS		12
+#define T_GREAT		13
+#define T_DGREAT	14
+#define T_CLOBBER	15
+#define T_LESSGREAT	16
+#define T_LESSAND	17
+#define T_GREATAND	18
+#define T_DLESS		19
+#define T_DLESSDASH	20
+#define T_TLESS		21	/* <<<, a bash extension (a syntax error in POSIX) */
+#define T_WORD		22
 
 /* The first and last tokens that start a redirection. */
 #define T_REDIRECT_FIRST	T_LESS
 #define T_REDIRECT_LAST		T_TLESS
 
 /* The reserved words, recognized from a word where the grammar allows. */
-#define T_IF		22
-#define T_THEN		23
-#define T_ELSE		24
-#define T_ELIF		25
-#define T_FI		26
-#define T_DO		27
-#define T_DONE		28
-#define T_CASE		29
-#define T_ESAC		30
-#define T_WHILE		31
-#define T_UNTIL		32
-#define T_FOR		33
-#define T_IN		34
-#define T_LBRACE	35
-#define T_RBRACE	36
-#define T_BANG		37
+#define T_IF		23
+#define T_THEN		24
+#define T_ELSE		25
+#define T_ELIF		26
+#define T_FI		27
+#define T_DO		28
+#define T_DONE		29
+#define T_CASE		30
+#define T_ESAC		31
+#define T_WHILE		32
+#define T_UNTIL		33
+#define T_FOR		34
+#define T_IN		35
+#define T_LBRACE	36
+#define T_RBRACE	37
+#define T_BANG		38
 
 /*
  * [[ and function, which XCU 2.4 lets a shell reserve with results it
  * leaves unspecified; bash gives them their meaning here.
  */
-#define T_DLBRACKET	38
-#define T_FUNCTION	39
+#define T_DLBRACKET	39
+#define T_FUNCTION	40
 
 /* What an escape of $'...' gives (dollar_single_escape). */
 #define DOLLAR_ESCAPE_NONE	0	/* nothing: the backslash stays */
@@ -170,7 +171,7 @@ static const struct keyword keywords[] = {
 
 /* How each token is named in a syntax error. */
 static const char *const token_names[] = {
-	"end of file", "newline", ";", ";;", "&", "&&", "||", "|", "|&", "(",
+	"end of file", "newline", ";", ";;", ";&", "&", "&&", "||", "|", "|&", "(",
 	")", "<", ">", ">>", ">|", "<>", "<&", ">&", "<<", "<<-", "<<<", "word",
 	"if", "then", "else", "elif", "fi", "do", "done", "case", "esac",
 	"while", "until", "for", "in", "{", "}", "!", "[[", "function"
@@ -402,7 +403,7 @@ parse_list(
 		    token == T_ELSE || token == T_ELIF || token == T_FI ||
 		    token == T_DO || token == T_DONE || token == T_ESAC ||
 		    token == T_RBRACE || token == T_RPAREN ||
-		    token == T_DSEMI)
+		    token == T_DSEMI || token == T_SEMIAND)
 			break;
 
 		/* One and-or list, run in the background by a following &. */
@@ -878,11 +879,17 @@ parse_case(
 		*tail = item;
 		tail = &item->next;
 
-		/* ;; ends the arm; esac may follow the last arm directly. */
+		/*
+		 * ;; ends the arm, and ;& ends it so that the list of the next
+		 * arm runs too (XCU 2.9.4.3); esac may follow the last arm
+		 * directly.
+		 */
 		token = next_token(parser, CHECK_NEWLINE | CHECK_KEYWORD);
 		if (token == T_ESAC)
 			break;
-		if (token != T_DSEMI)
+		if (token == T_SEMIAND)
+			item->fall_through = 1;
+		else if (token != T_DSEMI)
 			syntax_error(parser, token);
 	}
 
@@ -2089,6 +2096,8 @@ lex_operator(
 	case ';':
 		if (next == ';')
 			return T_DSEMI;
+		if (next == '&')
+			return T_SEMIAND;
 		sh_input_ungetc(next);
 		return T_SEMI;
 	case '&':

@@ -88,6 +88,14 @@ static const struct signal_name signal_names[] = {
  */
 static char *trap_actions[TRAP_SIGNALS];
 
+/*
+ * The actions a subshell dropped when it was entered, which trap with no
+ * operands (or trap -p) lists until a trap command changes a condition
+ * there (XCU trap): so $(trap) and trap | cat show the parent's traps.
+ * They never run.  Empty outside a subshell.
+ */
+static char *saved_actions[TRAP_SIGNALS];
+
 /* How each signal is handled at the moment (MODE_*), kept with the system's. */
 static int signal_modes[TRAP_SIGNALS];
 
@@ -124,7 +132,9 @@ static void hangup_handler(int number);
 static void set_disposition(int number, void (*handler)(int));
 static void reset_disposition(int number);
 static int parse_signal(const char *text);
-static void print_traps(void);
+static void saved_actions_free(void);
+static void print_traps(int all);
+static void print_trap(int number);
 static void shell_mode(int number, void (*handler)(int));
 
 /*
@@ -272,13 +282,18 @@ sh_trap_reset_subshell(
 {
 	int number;
 
-	/* Drops each action, and the pending marks with them. */
+	/*
+	 * Drops each action, and the pending marks with them; the listing
+	 * keeps what was dropped.  A subshell of a subshell that changed no
+	 * trap keeps the listing it had.
+	 */
 	for (number = 0; number < TRAP_SIGNALS; number++) {
 		trap_pending[number] = 0;
 		if (trap_actions[number] == NULL ||
 		    trap_actions[number][0] == '\0')
 			continue;
-		free(trap_actions[number]);
+		free(saved_actions[number]);
+		saved_actions[number] = trap_actions[number];
 		trap_actions[number] = NULL;
 		if (number > 0 && signal_modes[number] == MODE_TRAPPED) {
 			set_disposition(number, SIG_DFL);
@@ -428,7 +443,8 @@ sh_exit(
 }
 
 /*
- * Implements the trap builtin.
+ * Implements the trap builtin: trap [action condition...], trap n
+ * [condition...] and trap -p [condition...].
  */
 int
 sh_trap_builtin(
@@ -440,46 +456,72 @@ sh_trap_builtin(
 	int index;
 	int number;
 	int status;
+	int print;
 	int set;
 
-	/* -- ends the options. */
-	index = 1;
-	if (index < argc) {
+	/* The options: -p, up to -- or the first operand ("-" is one). */
+	print = 0;
+	for (index = 1; index < argc; index++) {
 		word = argv[index];
-		if (word[0] == '-' && word[1] == '-' && word[2] == '\0')
+		if (word[0] != '-' || word[1] == '\0')
+			break;
+
+		/* -- ends them, and is not an operand. */
+		if (word[1] == '-' && word[2] == '\0') {
 			index++;
-	}
+			break;
+		}
 
-	/* With no operands, or -p alone, lists the traps. */
-	if (index >= argc) {
-		print_traps();
-		return 0;
-	}
+		/* -p lists instead of setting. */
+		if (word[1] == 'p' && word[2] == '\0') {
+			print = 1;
+			continue;
+		}
 
-	/* -p alone lists them too. */
-	word = argv[index];
-	if (word[0] == '-' && word[1] == 'p' && word[2] == '\0' &&
-	    index + 1 == argc) {
-		print_traps();
-		return 0;
-	}
-
-	/* Any other option is an error. */
-	if (word[0] == '-' && word[1] != '\0')
+		/* Any other option is an error. */
 		sh_error("trap: Illegal option %s", word);
+	}
+
+	/* With no operands, lists the traps set, or with -p every condition. */
+	if (index >= argc) {
+		print_traps(print);
+		return 0;
+	}
+
+	/* -p with operands lists those conditions; a bad one is reported. */
+	status = 0;
+	if (print) {
+		for (; index < argc; index++) {
+			number = parse_signal(argv[index]);
+			if (number < 0) {
+				fprintf(stderr, "trap: %s: bad trap\n", argv[index]);
+				status = 1;
+				continue;
+			}
+
+			/* The command that sets the condition as it is. */
+			print_trap(number);
+		}
+
+		/* Succeeded: 0 unless a condition was bad. */
+		return status;
+	}
 
 	/*
 	 * A lone operand, or a first operand that is a number, makes every
 	 * operand a condition to reset; otherwise the first is the action.
 	 */
+	word = argv[index];
 	action = "-";
 	if (index + 1 < argc && !(word[0] >= '0' && word[0] <= '9')) {
 		action = word;
 		index++;
 	}
 
+	/* A subshell that changes a trap lists its own traps from now on. */
+	saved_actions_free();
+
 	/* Sets each condition; a bad one is reported and skipped. */
-	status = 0;
 	for (; index < argc; index++) {
 		number = parse_signal(argv[index]);
 		if (number < 0) {
@@ -738,26 +780,91 @@ parse_signal(
 	return -1;
 }
 
-/* Prints the traps as trap commands that would set them again. */
+/* Frees the actions a subshell keeps only for listing. */
+static void
+saved_actions_free(
+	void)
+{
+	int number;
+
+	/* Each kept action. */
+	for (number = 0; number < TRAP_SIGNALS; number++) {
+		free(saved_actions[number]);
+		saved_actions[number] = NULL;
+	}
+}
+
+/*
+ * Prints the traps as trap commands that would set them again: those not
+ * at their default (a signal ignored on entry included), or with all every
+ * condition (trap -p), where KILL and STOP, which cannot be trapped, are
+ * left out.
+ */
 static void
 print_traps(
-	void)
+	int all)
 {
 	const char *name;
 	int number;
+	int listed;
 
 	/* EXIT first, then the signals in number order. */
 	for (number = 0; number < TRAP_SIGNALS; number++) {
-		if (trap_actions[number] == NULL)
+		/* A condition at its default is listed only for -p. */
+		listed = all;
+		if (trap_actions[number] != NULL || saved_actions[number] != NULL)
+			listed = 1;
+		if (number > 0 && signal_modes[number] == MODE_INHERITED)
+			listed = 1;
+		if (number == SIGKILL || number == SIGSTOP)
+			listed = 0;
+		if (!listed)
 			continue;
-		if (number == 0)
-			name = "EXIT";
-		else
+
+		/* Only the conditions with a name are written. */
+		name = "EXIT";
+		if (number > 0)
 			name = sh_trap_signal_name(number);
 		if (name == NULL)
 			continue;
-		fputs("trap -- ", stdout);
-		sh_print_quoted_always(trap_actions[number]);
-		printf(" %s\n", name);
+		print_trap(number);
 	}
+}
+
+/*
+ * Prints the trap command that sets a condition as it is: its action, ''
+ * for one ignored (by trap '' or on entry), or - for the default.  In a
+ * subshell that has changed no trap, the action is the one it had before
+ * the subshell was entered.
+ */
+static void
+print_trap(
+	int number)
+{
+	const char *action;
+	const char *name;
+
+	/* The name of the condition; one without a name is written as a number. */
+	name = "EXIT";
+	if (number > 0)
+		name = sh_trap_signal_name(number);
+
+	/* The action the condition has, or had before the subshell. */
+	action = trap_actions[number];
+	if (action == NULL)
+		action = saved_actions[number];
+	if (action == NULL && number > 0 &&
+	    signal_modes[number] == MODE_INHERITED)
+		action = "";
+
+	/* The command; the default is the action -. */
+	fputs("trap -- ", stdout);
+	if (action != NULL)
+		sh_print_quoted_always(action);
+	else
+		fputs("-", stdout);
+	if (name != NULL)
+		printf(" %s\n", name);
+	else
+		printf(" %d\n", number);
 }

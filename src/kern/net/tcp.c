@@ -130,6 +130,38 @@
 /* The largest congestion window, well within 32 bits. */
 #define TCP_CWND_MAX 0x40000000U
 
+/*
+ * Value referenced:
+ * RFC 9406 section 4.2: HyStart++'s constants.  A round's least round
+ * trip is taken from its first N_RTT_SAMPLE samples; RttThresh is the last
+ * round's least over MIN_RTT_DIVISOR, within MIN_RTT_THRESH and
+ * MAX_RTT_THRESH; Conservative Slow Start grows by a CSS_GROWTH_DIVISOR-th
+ * of slow start's and lasts CSS_ROUNDS rounds.
+ */
+#define TCP_HYSTART_N_RTT_SAMPLE 8U
+#define TCP_HYSTART_MIN_RTT_DIVISOR 8U
+#define TCP_HYSTART_MIN_RTT_THRESH_US 4000U
+#define TCP_HYSTART_MAX_RTT_THRESH_US 16000U
+#define TCP_HYSTART_CSS_GROWTH_DIVISOR 4U
+#define TCP_HYSTART_CSS_ROUNDS 5U
+
+/*
+ * How far ahead of now pacing lets the sending run, in microseconds: the
+ * network worker wakes on a millisecond tick, so a pass sends up to a
+ * millisecond's worth (at least two segments, tcp_pace_wait_us_locked).
+ */
+#define TCP_PACE_QUANTUM_US 1000U
+
+/*
+ * Value referenced:
+ * Linux 6.12 net/ipv4/tcp_output.c (tcp_update_pacing_rate, the defaults
+ * of net.ipv4.tcp_pacing_ss_ratio and tcp_pacing_ca_ratio): the pacing
+ * rate is the window over the smoothed round trip times 2 in slow start
+ * and 1.2 after it, here in tenths.
+ */
+#define TCP_PACE_RATIO_SLOW_START 20U
+#define TCP_PACE_RATIO_AVOIDANCE 12U
+
 /* The TCP option kinds this end reads in a SYN (RFC 9293 section 3.2). */
 #define TCP_OPTION_END 0U
 #define TCP_OPTION_NOP 1U
@@ -137,13 +169,49 @@
 #define TCP_OPTION_WSCALE 3U
 #define TCP_OPTION_SACK_PERMITTED 4U
 #define TCP_OPTION_SACK 5U
+#define TCP_OPTION_TIMESTAMP 8U
+
+/*
+ * The timestamps option (RFC 7323 section 3): kind 8 with a length of 10,
+ * TSval and TSecr.  This end sends it after two NOPs (the section's
+ * appendix A layout), twelve bytes that keep the options in words.
+ */
+#define TCP_TIMESTAMP_LENGTH 10U
+#define TCP_TIMESTAMP_BYTES 12U
+
+/*
+ * Value referenced:
+ * RFC 7323 section 5.5: a TS.Recent not renewed for 24 days is no longer
+ * compared against by PAWS: a peer's millisecond clock may have moved more
+ * than half its range since, past what the comparison modulo 2^32 tells.
+ */
+#define TCP_PAWS_IDLE kern_ms_to_ticks(24ULL * 24U * 60U * 60U * 1000U)
+
+/*
+ * Value referenced:
+ * Linux 6.12 include/net/tcp.h (TCP_PAWS_WINDOW): PAWS rejects a TSval
+ * only when it is more than one tick of the peer's clock older than
+ * TS.Recent.  A peer whose segments are made on several processors may
+ * send one stamped just before the millisecond after one stamped just
+ * after it.
+ */
+#define TCP_PAWS_WINDOW 1U
+
+/*
+ * The longest round trip the echo of a timestamp gives a sample of, in
+ * milliseconds: a minute, the longest timeout, so an echo of a sending
+ * long ago (an idle connection's old TS.Recent at the peer) gives none,
+ * and the microseconds stay within 32 bits.
+ */
+#define TCP_ECHO_SAMPLE_MAX_MS 60000U
 
 /*
  * The most SACK blocks an acknowledgement carries: four fill the forty
- * bytes of options with the two NOPs in front (RFC 2018 section 3, no
- * timestamps here).
+ * bytes of options with the two NOPs in front (RFC 2018 section 3), three
+ * beside the twelve bytes of the timestamps option.
  */
 #define TCP_SACK_BLOCKS_MAX 4U
+#define TCP_SACK_BLOCKS_MAX_TIMESTAMPS 3U
 
 /* The most holes the SACK blocks show that one acknowledgement has resent (RFC 6675 NextSeg). */
 #define TCP_SACK_RESENDS_MAX 4U
@@ -499,6 +567,10 @@ enum tcp_drain {
 #define TCP_ISN_CLOCK_US 4U
 #define TCP_ISN_KEY_BYTES 32U
 
+/* The uses of the four-tuple's keyed hash (tcp_tuple_hash): the initial sequence number, the timestamps' offset. */
+#define TCP_TUPLE_HASH_ISN 0U
+#define TCP_TUPLE_HASH_TIMESTAMP 1U
+
 /* How a reset that came in is taken (RFC 5961 section 3.2). */
 enum tcp_reset_check {
 	/* Its sequence number is not within the window: it is ignored. */
@@ -620,6 +692,18 @@ static unsigned tcp_rack_enabled = 1U;
 /* Whether a timeout is checked by F-RTO (RFC 5682) for being spurious (net.tcp.frto, 1 by default); read as tcp_rack_enabled. */
 static unsigned tcp_frto_enabled = 1U;
 
+/* Whether a connection idle for longer than its timeout starts again from the initial window (net.tcp.slow_start_after_idle, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_idle_restart_enabled = 1U;
+
+/* Whether connections pace their segments (net.tcp.pacing, 0 by default); read as tcp_rack_enabled. */
+static unsigned tcp_pacing_enabled = 0U;
+
+/* Whether the first slow start is watched by HyStart++ (net.tcp.hystart, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_hystart_enabled = 1U;
+
+/* Whether new connections offer the timestamps option (net.tcp.timestamps, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_timestamps_enabled = 1U;
+
 #if CONFIG_TCP_TEST_LOSS
 /*
  * The test kernel's loss rule (net.tcp.test_loss) with what it has counted
@@ -712,6 +796,7 @@ static int tcp_send_ack_news(struct tcp_endpoint *endpoint, int duplicate, int n
 static int tcp_sequence_before(uint32_t left, uint32_t right);
 static int tcp_sequence_at_or_before(uint32_t left, uint32_t right);
 static uint32_t tcp_initial_sequence(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_tuple_hash(const struct tcp_endpoint *endpoint, uint8_t use);
 static const uint8_t * tcp_isn_key(void);
 static void tcp_isn_key_init(void);
 static void tcp_connect_source(struct tcp_endpoint *endpoint);
@@ -737,8 +822,14 @@ static uint32_t tcp_syn_offered_mss(const struct tcp_wire *tcp, size_t header_le
 static int tcp_syn_offered_wscale(const struct tcp_wire *tcp, size_t header_length);
 static int tcp_syn_offered_sack(const struct tcp_wire *tcp, size_t header_length);
 static unsigned tcp_sack_block_add(uint32_t blocks[TCP_SACK_BLOCKS_MAX][2], unsigned count, uint32_t start, uint32_t end, uint32_t acknowledgement);
-static unsigned tcp_sack_blocks(struct tcp_endpoint *endpoint, uint32_t blocks[TCP_SACK_BLOCKS_MAX][2], uint32_t *acknowledgement);
+static unsigned tcp_sack_blocks(struct tcp_endpoint *endpoint, uint32_t blocks[TCP_SACK_BLOCKS_MAX][2], unsigned limit, uint32_t *acknowledgement);
+static int tcp_timestamp_option(const struct tcp_wire *tcp, size_t header_length, uint32_t *value, uint32_t *echo);
+static uint32_t tcp_timestamp_offset(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_timestamp_now(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_timestamp_stamp(struct tcp_endpoint *endpoint);
+static int tcp_paws_rejects_locked(struct tcp_endpoint *endpoint, uint32_t sequence, uint32_t value);
 static uint32_t tcp_segment_window_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp);
+static uint32_t tcp_initial_window(uint32_t mss);
 static void tcp_start_sending(struct tcp_endpoint *endpoint, uint32_t offered_mss);
 static uint32_t tcp_device_mss(const struct net_device *device, int ipv6, int local);
 static uint32_t tcp_path_mss(struct tcp_endpoint *endpoint, struct net_device *device, int ipv6);
@@ -757,6 +848,13 @@ static void tcp_cwnd_round_reset_locked(struct tcp_endpoint *endpoint);
 static void tcp_cwnd_note_sent_locked(struct tcp_endpoint *endpoint);
 static int tcp_cwnd_limited_locked(const struct tcp_endpoint *endpoint, uint32_t mss);
 static void tcp_cwnd_round_advance_locked(struct tcp_endpoint *endpoint);
+static void tcp_hystart_reset_locked(struct tcp_endpoint *endpoint);
+static void tcp_hystart_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int sampled, uint32_t sample_us);
+static void tcp_idle_restart_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static uint32_t tcp_pace_interval_us_locked(const struct tcp_endpoint *endpoint, uint32_t bytes);
+static uint32_t tcp_pace_wait_us_locked(const struct tcp_endpoint *endpoint, uint32_t now_us);
+static void tcp_pace_hold_locked(struct tcp_endpoint *endpoint, uint32_t wait_us, uint64_t now);
+static void tcp_pace_note_sent_locked(struct tcp_endpoint *endpoint, uint32_t length, uint32_t now_us);
 static uint64_t tcp_cc_now_ms(void);
 static void tcp_cubic_grow_locked(struct tcp_endpoint *endpoint, uint32_t acked, uint32_t mss);
 static void tcp_cubic_loss_locked(struct tcp_endpoint *endpoint, uint32_t flight, int timeout);
@@ -771,10 +869,11 @@ struct tcp_discard {
 static void tcp_retransmit_reset(struct tcp_endpoint *endpoint, struct tcp_discard *discard);
 static void tcp_discard_free(struct tcp_discard *discard);
 static uint32_t tcp_in_flight(const struct tcp_endpoint *endpoint);
-static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, struct tcp_discard *discard);
+static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo, struct tcp_discard *discard);
 static int tcp_sack_take_locked(struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, size_t header_length);
 static const uint8_t *tcp_sack_option(const struct tcp_wire *tcp, size_t header_length, unsigned *blocks);
 static uint32_t tcp_now_us(void);
+static uint32_t tcp_now_ms(void);
 #if CONFIG_TCP_TEST_LOSS
 static int tcp_test_loss_out(const struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, size_t length);
 static int tcp_test_loss_in(uint16_t source_port, uint8_t flags, size_t payload_length);
@@ -793,6 +892,8 @@ static void tcp_undo_try_locked(struct tcp_endpoint *endpoint);
 static void tcp_undo_locked(struct tcp_endpoint *endpoint);
 static int tcp_frto_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int moved);
 static void tcp_frto_fall_back_locked(struct tcp_endpoint *endpoint);
+static void tcp_eifel_resend_locked(struct tcp_endpoint *endpoint, uint32_t end);
+static int tcp_eifel_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo);
 static int tcp_sack_oldest_lost_locked(const struct tcp_endpoint *endpoint);
 static void tcp_rack_note_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
 static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack);
@@ -857,7 +958,7 @@ static int tcp_keepalive_get(struct tcp_endpoint *endpoint, int option);
 static struct tcp_endpoint * tcp_lookup(const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_connection_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_listener_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t destination_port);
-static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint32_t sequence, uint32_t offered_mss, int offered_wscale, int offered_sack);
+static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint32_t sequence, uint32_t offered_mss, int offered_wscale, int offered_sack, int offered_timestamps, uint32_t timestamp);
 static void tcp_child_addresses(struct tcp_endpoint *child, const struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses);
 static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
@@ -1103,6 +1204,7 @@ tcp6_path_mtu_lowered(
 	unsigned index;
 	unsigned slot;
 	unsigned sent;
+	uint32_t endpoint_mss;
 	uint32_t mss;
 	int ipv6;
 	int same;
@@ -1129,14 +1231,19 @@ tcp6_path_mtu_lowered(
 		/* Holds the connection still while its segments are cut. */
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
+		/* The size less the timestamps option, when the connection's segments carry it. */
+		endpoint_mss = mss;
+		if (endpoint->tcp.ts_on != 0)
+			endpoint_mss -= TCP_TIMESTAMP_BYTES;
+
 		/* Only a connection whose segments are larger. */
-		if (endpoint->tcp.send_mss == 0 || endpoint->tcp.send_mss <= mss) {
+		if (endpoint->tcp.send_mss == 0 || endpoint->tcp.send_mss <= endpoint_mss) {
 			spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 			continue;
 		}
 
 		/* The connection's segments are cut to the new size. */
-		endpoint->tcp.send_mss = mss;
+		endpoint->tcp.send_mss = endpoint_mss;
 
 		/*
 		 * The first entry sent that is larger, and every one after it,
@@ -1147,7 +1254,7 @@ tcp6_path_mtu_lowered(
 		for (index = 0; index < sent; index++) {
 			slot = (endpoint->tcp.send_first + index) % TCP_SEND_QUEUE_MAX;
 			entry = &endpoint->tcp.send_queue[slot];
-			if (entry->length > mss)
+			if (entry->length > endpoint_mss)
 				break;
 		}
 
@@ -1599,6 +1706,7 @@ tcp_timer_run(
 			endpoint->tcp.undo_on = 0;
 			endpoint->tcp.frto_state = 0;
 			endpoint->tcp.frto_allow = 0;
+			endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
 			if (frto) {
 				endpoint->tcp.undo_cwnd = endpoint->tcp.cwnd;
 				endpoint->tcp.undo_ssthresh = endpoint->tcp.ssthresh;
@@ -1615,11 +1723,19 @@ tcp_timer_run(
 			endpoint->tcp.dupack_guard = 0;
 			sent = tcp_sent_count_locked(endpoint);
 			if (frto) {
-				/* F-RTO: only the oldest goes again for now; the first acknowledgements decide. */
+				/*
+				 * F-RTO: only the oldest goes again for now; the first
+				 * acknowledgements decide, or with timestamps the first
+				 * one's echo (RFC 3522).
+				 */
 				endpoint->tcp.recovery = 0;
 				endpoint->tcp.frto_state = 1;
 				endpoint->tcp.frto_recover = endpoint->tcp.recover;
 				endpoint->tcp.frto_resent_end = sequence + oldest->advance;
+				if (endpoint->tcp.ts_on != 0) {
+					endpoint->tcp.eifel_state = TCP_EIFEL_ARMED;
+					tcp_eifel_resend_locked(endpoint, endpoint->tcp.frto_resent_end);
+				}
 			} else if (endpoint->tcp.send_flushing == 0) {
 				endpoint->tcp.recovery_by_timeout = 1;
 				for (rewind = 1; rewind < sent; rewind++)
@@ -1673,10 +1789,11 @@ tcp_timer_run(
 		    sequence + oldest->advance - endpoint->tcp.send_unacknowledged > (uint32_t)endpoint->tcp.peer_window)
 			oldest->probe = 1;
 
-		/* Sent again for a loss within this recovery: the SACK resends pass it by. */
+		/* Sent again for a loss within this recovery: the SACK resends pass it by, and the Eifel detection notes it. */
 		if (immediate == TCP_IMMEDIATE_LOSS) {
 			oldest->resent = 1;
 			oldest->resend_order = endpoint->tcp.resend_serial++;
+			tcp_eifel_resend_locked(endpoint, sequence + oldest->advance);
 		}
 
 		spin_unlock_irqrestore(&socket->lock, irq);
@@ -3432,10 +3549,12 @@ tcp_output_segment(
 	size_t options;
 	uint32_t sack_blocks[TCP_SACK_BLOCKS_MAX][2];
 	uint32_t sack_acknowledgement;
+	unsigned sack_limit;
 	unsigned sack_count;
 	unsigned index;
 	size_t at;
 	void *payload;
+	int timestamps;
 	int ipv6;
 	int error;
 #if CONFIG_TCP_TEST_LOSS
@@ -3443,13 +3562,25 @@ tcp_output_segment(
 #endif
 
 	/*
+	 * The timestamps option (RFC 7323 section 3.2): in a SYN that offers
+	 * it, and once both ends offered it in every segment but a reset.
+	 */
+	timestamps = 0;
+	if ((flags & TCP_SYN) != 0)
+		timestamps = endpoint->tcp.ts_offered != 0;
+	else if ((flags & TCP_RST) == 0)
+		timestamps = endpoint->tcp.ts_on != 0;
+
+	/*
 	 * A SYN carries the maximum segment size this end takes: what the
 	 * route's interface carries (tcp_path_mss), which the receive window
 	 * counts in; without the option a peer assumes its own size.
 	 */
 	options = 0;
+	if (timestamps)
+		options = TCP_TIMESTAMP_BYTES;
 	if ((flags & TCP_SYN) != 0)
-		options = 4U;
+		options += 4U;
 	if ((flags & TCP_SYN) != 0 && endpoint->tcp.sack_offered != 0)
 		options += 4U;
 	if ((flags & TCP_SYN) != 0 && endpoint->tcp.wscale_offered != 0)
@@ -3459,21 +3590,25 @@ tcp_output_segment(
 	 * A segment without data that acknowledges (not a SYN or a reset)
 	 * reports the segments kept ahead of a gap and a duplicate's range
 	 * (RFC 2018, RFC 2883): two NOPs, then kind 5 with a length of 2 and
-	 * eight bytes a block.  One with data carries none: its payload is a
-	 * full segment, which the options would push past the MTU.
+	 * eight bytes a block, three blocks at most beside the timestamps.
+	 * One with data carries none: its payload is a full segment, which
+	 * the options would push past the MTU.
 	 */
 	sack_count = 0;
 	sack_acknowledgement = 0;
+	sack_limit = TCP_SACK_BLOCKS_MAX;
+	if (timestamps)
+		sack_limit = TCP_SACK_BLOCKS_MAX_TIMESTAMPS;
 	if ((flags & (TCP_SYN | TCP_RST)) == 0 &&
 	    (flags & TCP_ACK) != 0 &&
 	    length == 0 &&
 	    carrier == NULL &&
 	    endpoint->tcp.sack_on != 0)
-		sack_count = tcp_sack_blocks(endpoint, sack_blocks, &sack_acknowledgement);
+		sack_count = tcp_sack_blocks(endpoint, sack_blocks, sack_limit, &sack_acknowledgement);
 
 	/* Makes room for the option the blocks make. */
 	if (sack_count != 0)
-		options = 4U + 8U * sack_count;
+		options += 4U + 8U * sack_count;
 
 	/* Routes the segment: over IPv6 to an IPv6 peer (ws130-p003), else over IPv4. */
 	source = 0;
@@ -3576,18 +3711,33 @@ tcp_output_segment(
 	tcp->flags = flags;
 
 	/*
-	 * A SYN's options after the fixed header: the MSS (kind 2, length 4),
-	 * SACK-Permitted (two NOPs, kind 4, length 2) and the window scale (a
-	 * NOP, kind 3, length 3, this end's shift), each offered.
+	 * The timestamps first: this end's clock (TSval) and the peer's
+	 * TS.Recent echoed (TSecr), read without the socket lock as the
+	 * acknowledgement is; a SYN that opens a connection echoes nothing.
 	 */
 	option = (uint8_t *)(tcp + 1);
 	at = 0;
+	if (timestamps) {
+		option[0] = TCP_OPTION_NOP;
+		option[1] = TCP_OPTION_NOP;
+		option[2] = TCP_OPTION_TIMESTAMP;
+		option[3] = TCP_TIMESTAMP_LENGTH;
+		wire_put32(option + 4U, tcp_timestamp_stamp(endpoint));
+		wire_put32(option + 8U, endpoint->tcp.ts_recent);
+		at = TCP_TIMESTAMP_BYTES;
+	}
+
+	/*
+	 * A SYN's options after them: the MSS (kind 2, length 4),
+	 * SACK-Permitted (two NOPs, kind 4, length 2) and the window scale (a
+	 * NOP, kind 3, length 3, this end's shift), each offered.
+	 */
 	if ((flags & TCP_SYN) != 0) {
-		option[0] = TCP_OPTION_MSS;
-		option[1] = 4U;
-		option[2] = (uint8_t)(mss >> 8);
-		option[3] = (uint8_t)(mss & 0xffU);
-		at = 4U;
+		option[at] = TCP_OPTION_MSS;
+		option[at + 1U] = 4U;
+		option[at + 2U] = (uint8_t)(mss >> 8);
+		option[at + 3U] = (uint8_t)(mss & 0xffU);
+		at += 4U;
 
 		/* Then SACK-Permitted when this end offers selective acknowledgements. */
 		if (endpoint->tcp.sack_offered != 0) {
@@ -3607,17 +3757,17 @@ tcp_output_segment(
 		}
 	}
 
-	/* An acknowledgement's SACK blocks, each its left and right edge. */
+	/* An acknowledgement's SACK blocks after the timestamps, each its left and right edge. */
 	if (sack_count != 0) {
-		option[0] = TCP_OPTION_NOP;
-		option[1] = TCP_OPTION_NOP;
-		option[2] = TCP_OPTION_SACK;
-		option[3] = (uint8_t)(2U + 8U * sack_count);
+		option[at] = TCP_OPTION_NOP;
+		option[at + 1U] = TCP_OPTION_NOP;
+		option[at + 2U] = TCP_OPTION_SACK;
+		option[at + 3U] = (uint8_t)(2U + 8U * sack_count);
 
 		/* Writes each block's left edge and the sequence after its right edge. */
 		for (index = 0; index < sack_count; index++) {
-			wire_put32(option + 4U + 8U * index, sack_blocks[index][0]);
-			wire_put32(option + 8U + 8U * index, sack_blocks[index][1]);
+			wire_put32(option + at + 4U + 8U * index, sack_blocks[index][0]);
+			wire_put32(option + at + 8U + 8U * index, sack_blocks[index][1]);
 		}
 	}
 
@@ -3821,6 +3971,7 @@ tcp_retransmit_reset(
 	endpoint->tcp.undo_on = 0;
 	endpoint->tcp.frto_state = 0;
 	endpoint->tcp.frto_allow = 0;
+	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
 	endpoint->tcp.recovery = 0;
 	endpoint->tcp.recovery_by_timeout = 0;
 	endpoint->tcp.dupack_guard = 0;
@@ -3916,21 +4067,45 @@ static uint32_t
 tcp_initial_sequence(
 	const struct tcp_endpoint *endpoint)
 {
-	struct blake2s_state hash;
-	uint8_t digest[BLAKE2S_DIGEST_BYTES];
-	uint8_t tuple[1U + 16U + 2U + 16U + 2U];
-	const uint8_t *key;
 	uint64_t microseconds;
 	uint32_t wrap_before;
 	uint32_t clock;
 	uint32_t offset;
-	size_t length;
-	int ipv6;
 
 	/* A test build starts the sequence numbers just before they wrap. */
 	wrap_before = (uint32_t)CONFIG_TCP_ISN_WRAP_BEFORE;
 	if (wrap_before != 0U)
 		return 0U - wrap_before - 1U;
+
+	/* F of RFC 6528: the four-tuple's place in the sequence space. */
+	offset = tcp_tuple_hash(endpoint, TCP_TUPLE_HASH_ISN);
+
+	/* The clock M of RFC 6528, which wraps about every 4.8 hours. */
+	microseconds = kern_ticks_to_us(clock_ticks());
+	clock = (uint32_t)(microseconds / TCP_ISN_CLOCK_US);
+
+	/* Succeeded: the clock plus the four-tuple's place in the sequence space. */
+	return clock + offset;
+}
+
+/*
+ * Gives a keyed hash of the connection's four-tuple: BLAKE2s-256 of the
+ * secret key, the four-tuple, and for any use but the initial sequence
+ * number a byte that names the use, so the values of the uses tell
+ * nothing of each other.
+ */
+static uint32_t
+tcp_tuple_hash(
+	const struct tcp_endpoint *endpoint,
+	uint8_t use)
+{
+	struct blake2s_state hash;
+	uint8_t digest[BLAKE2S_DIGEST_BYTES];
+	uint8_t tuple[1U + 16U + 2U + 16U + 2U];
+	const uint8_t *key;
+	uint32_t value;
+	size_t length;
+	int ipv6;
 
 	/*
 	 * Lays out the four-tuple: the family, then this end's address and
@@ -3962,24 +4137,22 @@ tcp_initial_sequence(
 		length += 2U;
 	}
 
-	/* Hashes the secret key and then the four-tuple: F of RFC 6528. */
+	/* Hashes the secret key, the four-tuple, and the use when it is not the initial sequence number's. */
 	key = tcp_isn_key();
 	blake2s_init(&hash);
 	blake2s_update(&hash, key, TCP_ISN_KEY_BYTES);
 	blake2s_update(&hash, tuple, length);
+	if (use != TCP_TUPLE_HASH_ISN)
+		blake2s_update(&hash, &use, 1U);
 	blake2s_final(&hash, digest);
-	offset = wire_get32(digest);
+	value = wire_get32(digest);
 
 	/* Clears what the key went through, so the stack does not keep it. */
 	kern_memset_explicit(&hash, 0, sizeof(hash));
 	kern_memset_explicit(digest, 0, sizeof(digest));
 
-	/* The clock M of RFC 6528, which wraps about every 4.8 hours. */
-	microseconds = kern_ticks_to_us(clock_ticks());
-	clock = (uint32_t)(microseconds / TCP_ISN_CLOCK_US);
-
-	/* Succeeded: the clock plus the four-tuple's place in the sequence space. */
-	return clock + offset;
+	/* Succeeded: the hash's first 32 bits. */
+	return value;
 }
 
 /*
@@ -4730,6 +4903,187 @@ tcp_syn_offered_sack(
 }
 
 /*
+ * Reads a segment's timestamps option (RFC 7323 section 3.2): its TSval
+ * and TSecr, reporting whether the segment carries one.  The layout this
+ * end and most others send (two NOPs, then the option) is read at once;
+ * any other is found by walking the options.
+ */
+static int
+tcp_timestamp_option(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	uint32_t *value,
+	uint32_t *echo)
+{
+	const uint8_t *options;
+	size_t length;
+	size_t at;
+	uint8_t kind;
+	uint8_t size;
+
+	/* The options between the fixed header and the data. */
+	options = (const uint8_t *)(tcp + 1);
+	length = header_length - sizeof(*tcp);
+
+	/* The usual layout, first in the options. */
+	if (length >= TCP_TIMESTAMP_BYTES &&
+	    options[0] == TCP_OPTION_NOP &&
+	    options[1] == TCP_OPTION_NOP &&
+	    options[2] == TCP_OPTION_TIMESTAMP &&
+	    options[3] == TCP_TIMESTAMP_LENGTH) {
+		*value = wire_get32(options + 4U);
+		*echo = wire_get32(options + 8U);
+		return 1;
+	}
+
+	/* Each option in turn until the timestamps are found or the options end. */
+	at = 0;
+	while (at < length) {
+		kind = options[at];
+
+		/* The end of the options. */
+		if (kind == TCP_OPTION_END)
+			break;
+
+		/* A padding byte is a single byte long. */
+		if (kind == TCP_OPTION_NOP) {
+			at++;
+			continue;
+		}
+
+		/* An option with a length: one that does not fit ends the list. */
+		if (at + 1U >= length)
+			break;
+
+		/* Reads the option's length. */
+		size = options[at + 1U];
+
+		/* A length too short or running past the options ends the list. */
+		if (size < 2U || at + size > length)
+			break;
+
+		/* Reports the timestamps. */
+		if (kind == TCP_OPTION_TIMESTAMP && size == TCP_TIMESTAMP_LENGTH) {
+			*value = wire_get32(options + at + 2U);
+			*echo = wire_get32(options + at + 6U);
+			return 1;
+		}
+
+		/* Any other option is skipped by its length. */
+		at += size;
+	}
+
+	/* None carried. */
+	return 0;
+}
+
+/*
+ * Gives the offset of a connection's timestamps (RFC 7323 section 7.1): a
+ * keyed hash of its four-tuple, so the TSval tells nothing of the host's
+ * clock, while a later connection of the same four-tuple continues from
+ * where the last one's TSval stood (which a peer in TIME_WAIT checks).
+ */
+static uint32_t
+tcp_timestamp_offset(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t offset;
+
+	/* Succeeded: the four-tuple's hash for the timestamps. */
+	offset = tcp_tuple_hash(endpoint, TCP_TUPLE_HASH_TIMESTAMP);
+	return offset;
+}
+
+/* Gives the TSval the connection sends now: the millisecond clock plus its offset. */
+static uint32_t
+tcp_timestamp_now(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t value;
+
+	/* Succeeded: the clock moved by the offset, modulo 2^32. */
+	value = tcp_now_ms() + endpoint->tcp.ts_offset;
+	return value;
+}
+
+/*
+ * Gives the TSval a segment of the connection carries: the clock, but never
+ * earlier than the last one stamped (RFC 7323 section 5.4 asks the values
+ * sent to be monotonic), which stamps made on processors whose clocks
+ * differ a little would otherwise break.  Taken without the socket lock,
+ * by compare and exchange.  Two segments stamped at once by two senders
+ * may still reach the device the other way round; the peer's PAWS allows
+ * a millisecond for that (TCP_PAWS_WINDOW).
+ */
+static uint32_t
+tcp_timestamp_stamp(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned last;
+	uint32_t value;
+	int later;
+	int swapped;
+
+	/* The clock now, against the last one stamped. */
+	value = tcp_timestamp_now(endpoint);
+	last = atomic_load_acquire(&endpoint->tcp.ts_last_sent);
+	for (;;) {
+		/* Not later than the last: the last again. */
+		later = tcp_sequence_before(last, value);
+		if (!later)
+			return last;
+
+		/* Later: it becomes the last, unless another stamp moved it meanwhile. */
+		swapped = atomic_compare_exchange(&endpoint->tcp.ts_last_sent, &last, value);
+		if (swapped)
+			return value;
+	}
+}
+
+/*
+ * Tells whether PAWS (RFC 7323 section 5.3) rejects a segment that
+ * carries a TSval older than TS.Recent by more than TCP_PAWS_WINDOW
+ * (compared modulo 2^32, as sequence numbers are), unless TS.Recent has
+ * not been renewed for 24 days (section 5.5); net.tcpstats counts a
+ * rejected one.  A segment accepted that starts at or before the next
+ * byte expected renews TS.Recent (section 4.3), never back to an older
+ * TSval, so the echo answers the segment that moved the acknowledgement
+ * and never one held ahead of a gap.  The caller holds the socket lock.
+ */
+static int
+tcp_paws_rejects_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t sequence,
+	uint32_t value)
+{
+	uint64_t now;
+	int too_old;
+	int older;
+	int stale;
+	int renews;
+
+	/* A TSval older by more than the window against a TS.Recent still valid. */
+	now = sched_ticks();
+	too_old = tcp_sequence_before(value + TCP_PAWS_WINDOW, endpoint->tcp.ts_recent);
+	stale = now - endpoint->tcp.ts_recent_ticks > TCP_PAWS_IDLE;
+	if (too_old && !stale) {
+		endpoint->tcp.counters.paws_drops++;
+		return 1;
+	}
+
+	/* TS.Recent from the segment the next acknowledgement answers, not set back. */
+	older = tcp_sequence_before(value, endpoint->tcp.ts_recent);
+	renews = tcp_sequence_at_or_before(sequence, endpoint->tcp.receive_next);
+	if (renews && (!older || stale)) {
+		endpoint->tcp.ts_recent = value;
+		endpoint->tcp.ts_recent_ticks = now;
+	}
+
+	/* Succeeded: the segment goes on. */
+	return 0;
+}
+
+/*
  * Adds a block of kept segments, cut to what lies above the
  * acknowledgement it goes with (a block at or below it would read as a
  * D-SACK, RFC 2883), and returns the count of blocks then.
@@ -4766,15 +5120,17 @@ tcp_sack_block_add(
 /*
  * Fills the SACK blocks an acknowledgement reports (RFC 2018 section 4,
  * RFC 2883), each its left edge and the sequence after its right, and
- * returns how many: first a duplicate's range the last segment in brought
- * (D-SACK, reported once), then the block of the segments kept ahead of a
- * gap that holds the one kept last, then the other kept blocks from the
- * highest down.  Kept segments that touch or overlap make one block.
+ * returns how many, no more than limit (two or more): first a duplicate's
+ * range the last segment in brought (D-SACK, reported once), then the
+ * block of the segments kept ahead of a gap that holds the one kept last,
+ * then the other kept blocks from the highest down.  Kept segments that
+ * touch or overlap make one block.
  */
 static unsigned
 tcp_sack_blocks(
 	struct tcp_endpoint *endpoint,
 	uint32_t blocks[TCP_SACK_BLOCKS_MAX][2],
+	unsigned limit,
 	uint32_t *acknowledgement)
 {
 	struct tcp_socket *tcp = &endpoint->tcp;
@@ -4854,7 +5210,7 @@ tcp_sack_blocks(
 
 	/* The others from the highest down, each from its last segment back to its first. */
 	index = tcp->reorder_count;
-	while (index > 0 && count < TCP_SACK_BLOCKS_MAX) {
+	while (index > 0 && count < limit) {
 		index--;
 		start = tcp->reorder_sequence[index];
 		end = start + tcp->reorder_length[index];
@@ -5154,9 +5510,10 @@ tcp_sack_resend(
 			return;
 		}
 
-		/* Taken for the resend: marked, its copy held, the timing stopped (Karn). */
+		/* Taken for the resend: marked, its copy held, the timing stopped (Karn), noted for the Eifel detection. */
 		chosen->resent = 1;
 		chosen->resend_order = endpoint->tcp.resend_serial++;
+		tcp_eifel_resend_locked(endpoint, chosen->sequence + chosen->advance);
 		copy = chosen->packet;
 		packet_buf_ref(copy);
 		payload = copy->storage + chosen->payload_offset;
@@ -5254,6 +5611,29 @@ tcp_connect_source(
 }
 
 /*
+ * Gives the initial congestion window for a segment size (RFC 6928): ten
+ * segments, but no more than 14600 bytes unless two segments are larger.
+ */
+static uint32_t
+tcp_initial_window(
+	uint32_t mss)
+{
+	uint32_t window;
+
+	/* Ten segments, within 14600 bytes. */
+	window = TCP_INITIAL_WINDOW_SEGMENTS * mss;
+	if (window > TCP_INITIAL_WINDOW_BYTES)
+		window = TCP_INITIAL_WINDOW_BYTES;
+
+	/* At least two segments. */
+	if (window < 2U * mss)
+		window = 2U * mss;
+
+	/* Succeeded: the window. */
+	return window;
+}
+
+/*
  * Sets up what an established connection sends with: the segment size,
  * the smaller of the peer's offer (offered_mss; 0 for none) and what the
  * route's interface carries, and the congestion window it starts with
@@ -5306,15 +5686,19 @@ tcp_start_sending(
 	if (mss > limit)
 		mss = limit;
 
-	/* Ten segments to start, but no more than 14600 bytes unless two segments are larger (RFC 6928). */
-	window = TCP_INITIAL_WINDOW_SEGMENTS * mss;
-	if (window > TCP_INITIAL_WINDOW_BYTES)
-		window = TCP_INITIAL_WINDOW_BYTES;
-	if (window < 2U * mss)
-		window = 2U * mss;
-
 	/* Published under the lock, before the writers send. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+	/*
+	 * The timestamps option every segment then carries takes its twelve
+	 * bytes from the payload (RFC 7323 section 3.2: the MSS counts no
+	 * options), as Linux's tcp_current_mss.
+	 */
+	if (endpoint->tcp.ts_on != 0 && mss > TCP_TIMESTAMP_BYTES + TCP_TIMESTAMP_BYTES)
+		mss -= TCP_TIMESTAMP_BYTES;
+
+	/* The initial window for that segment size (RFC 6928). */
+	window = tcp_initial_window(mss);
 
 	endpoint->tcp.peer_mss = offered_mss;
 	endpoint->tcp.send_mss = mss;
@@ -5324,6 +5708,11 @@ tcp_start_sending(
 
 	/* The window's use is measured from the start of the sending. */
 	tcp_cwnd_round_reset_locked(endpoint);
+
+	/* HyStart++ watches the first slow start; nothing went yet, and the pacing has no rate. */
+	tcp_hystart_reset_locked(endpoint);
+	endpoint->tcp.last_send_ticks = 0;
+	endpoint->tcp.pace_set = 0;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
@@ -5728,10 +6117,11 @@ tcp_send_wake_due_locked(
  * recovery (RFC 5681 section 3.1): in slow start by what was taken, no
  * more than two segments an acknowledgement (RFC 3465's L, for a peer that
  * acknowledges every second segment); past the threshold by one segment a
- * window's worth of acknowledged bytes.  Only a window the sending uses
- * grows (RFC 7661): one the peer's window or the writer keeps from being
- * filled stays as it is, and its acknowledgements count for nothing.  The
- * caller holds the socket lock.
+ * window's worth of acknowledged bytes.  HyStart++'s Conservative Slow
+ * Start takes a quarter of slow start's growth.  Only a window the sending
+ * uses grows (RFC 7661): one the peer's window or the writer keeps from
+ * being filled stays as it is, and its acknowledgements count for nothing.
+ * The caller holds the socket lock.
  */
 static void
 tcp_cwnd_grow_locked(
@@ -5740,6 +6130,7 @@ tcp_cwnd_grow_locked(
 {
 	uint32_t mss;
 	uint32_t step;
+	uint32_t share;
 	int limited;
 
 	/* A connection not yet sending has no window to grow. */
@@ -5767,6 +6158,15 @@ tcp_cwnd_grow_locked(
 		step = acked;
 		if (step > 2U * mss)
 			step = 2U * mss;
+
+		/* Conservative Slow Start grows by a quarter of that, the remainder carried (RFC 9406 section 4.3). */
+		if (endpoint->tcp.hs_state == TCP_HYSTART_CSS) {
+			share = step + endpoint->tcp.hs_css_rem;
+			step = share / TCP_HYSTART_CSS_GROWTH_DIVISOR;
+			endpoint->tcp.hs_css_rem = share % TCP_HYSTART_CSS_GROWTH_DIVISOR;
+		}
+
+		/* The window grows unless it would pass its largest. */
 		if (endpoint->tcp.cwnd <= TCP_CWND_MAX - step)
 			endpoint->tcp.cwnd += step;
 		return;
@@ -5810,6 +6210,9 @@ tcp_cwnd_loss_locked(
 	if (endpoint->tcp.cwnd == 0)
 		return;
 	mss = tcp_segment_size_locked(endpoint);
+
+	/* A loss ends the first slow start, and HyStart++ with it (RFC 9406 section 4.3). */
+	endpoint->tcp.hs_state = TCP_HYSTART_DONE;
 
 	/*
 	 * A repeated timeout: the threshold is held constant (RFC 5681
@@ -5955,6 +6358,309 @@ tcp_cwnd_round_advance_locked(
 	endpoint->tcp.cwnd_round_flight = sent_end - endpoint->tcp.send_unacknowledged;
 	endpoint->tcp.cwnd_round_end = sent_end;
 	endpoint->tcp.cwnd_blocked = 0;
+}
+
+/*
+ * Starts HyStart++ watching the first slow start afresh (RFC 9406): no
+ * round begun, no least round trip yet, not in Conservative Slow Start.
+ * The caller holds the socket lock.
+ */
+static void
+tcp_hystart_reset_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* Slow start, with nothing measured. */
+	endpoint->tcp.hs_state = TCP_HYSTART_SLOW_START;
+	endpoint->tcp.hs_round_set = 0;
+	endpoint->tcp.hs_samples = 0;
+	endpoint->tcp.hs_css_rounds = 0;
+	endpoint->tcp.hs_round_end = 0;
+	endpoint->tcp.hs_cur_min_us = UINT32_MAX;
+	endpoint->tcp.hs_last_min_us = UINT32_MAX;
+	endpoint->tcp.hs_css_base_us = UINT32_MAX;
+	endpoint->tcp.hs_css_rem = 0;
+}
+
+/*
+ * Takes an acknowledgement of the first slow start into HyStart++ (RFC
+ * 9406 section 4.3).  One that reaches the round's end starts the next
+ * round, the least round trip of the one before kept; Conservative Slow
+ * Start ends in congestion avoidance at the window it reached once it has
+ * lasted CSS_ROUNDS rounds.  The sample, when the acknowledgement gave
+ * one, goes into the round's least.  Once the round has N_RTT_SAMPLE
+ * samples, a least RttThresh above the last round's starts Conservative
+ * Slow Start, and in it a least back below the one that started it
+ * returns to slow start.  The caller holds the socket lock; the
+ * acknowledgement moved SND.UNA outside a recovery.
+ */
+static void
+tcp_hystart_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t acknowledgement,
+	int sampled,
+	uint32_t sample_us)
+{
+	uint32_t threshold;
+	int reached;
+
+	/* Only in the first slow start: not once it is done, nor without a window. */
+	if (endpoint->tcp.hs_state == TCP_HYSTART_DONE || endpoint->tcp.cwnd == 0)
+		return;
+
+	/* Switched off: plain slow start, and none of Conservative Slow Start's slower growth. */
+	if (tcp_hystart_enabled == 0) {
+		endpoint->tcp.hs_state = TCP_HYSTART_SLOW_START;
+		return;
+	}
+
+	/* A threshold set (by a loss, even one undone since) means the first slow start is over. */
+	if (endpoint->tcp.ssthresh != UINT32_MAX) {
+		endpoint->tcp.hs_state = TCP_HYSTART_DONE;
+		return;
+	}
+
+	/* The first acknowledgement, or one that reaches the round's end, starts a round to the end of what was sent. */
+	reached = 1;
+	if (endpoint->tcp.hs_round_set != 0)
+		reached = tcp_sequence_at_or_before(endpoint->tcp.hs_round_end, acknowledgement);
+	if (reached) {
+		endpoint->tcp.hs_last_min_us = endpoint->tcp.hs_cur_min_us;
+		endpoint->tcp.hs_cur_min_us = UINT32_MAX;
+		endpoint->tcp.hs_samples = 0;
+		endpoint->tcp.hs_round_end = tcp_sent_end_locked(endpoint);
+		endpoint->tcp.hs_round_set = 1;
+
+		/* A round more of Conservative Slow Start; after the last, congestion avoidance from the window reached. */
+		if (endpoint->tcp.hs_state == TCP_HYSTART_CSS) {
+			endpoint->tcp.hs_css_rounds++;
+			if (endpoint->tcp.hs_css_rounds >= TCP_HYSTART_CSS_ROUNDS) {
+				endpoint->tcp.ssthresh = endpoint->tcp.cwnd;
+				endpoint->tcp.hs_state = TCP_HYSTART_DONE;
+				endpoint->tcp.counters.hystart_exits++;
+				return;
+			}
+		}
+	}
+
+	/* The sample goes into the round's least. */
+	if (sampled) {
+		if (sample_us < endpoint->tcp.hs_cur_min_us)
+			endpoint->tcp.hs_cur_min_us = sample_us;
+		if (endpoint->tcp.hs_samples < TCP_HYSTART_N_RTT_SAMPLE)
+			endpoint->tcp.hs_samples++;
+	}
+
+	/* Nothing is decided before the round has its samples. */
+	if (endpoint->tcp.hs_samples < TCP_HYSTART_N_RTT_SAMPLE)
+		return;
+
+	/* In Conservative Slow Start, a round trip back below the one that started it returns to slow start. */
+	if (endpoint->tcp.hs_state == TCP_HYSTART_CSS) {
+		if (endpoint->tcp.hs_cur_min_us < endpoint->tcp.hs_css_base_us) {
+			endpoint->tcp.hs_state = TCP_HYSTART_SLOW_START;
+			endpoint->tcp.hs_css_base_us = UINT32_MAX;
+			endpoint->tcp.hs_css_rounds = 0;
+		}
+		return;
+	}
+
+	/* Slow start compares with the round before, which needs samples of its own. */
+	if (endpoint->tcp.hs_last_min_us == UINT32_MAX)
+		return;
+
+	/* RttThresh: an eighth of the last round's least, within 4 and 16 ms. */
+	threshold = endpoint->tcp.hs_last_min_us / TCP_HYSTART_MIN_RTT_DIVISOR;
+	if (threshold < TCP_HYSTART_MIN_RTT_THRESH_US)
+		threshold = TCP_HYSTART_MIN_RTT_THRESH_US;
+	if (threshold > TCP_HYSTART_MAX_RTT_THRESH_US)
+		threshold = TCP_HYSTART_MAX_RTT_THRESH_US;
+
+	/* A round trip grown by that much: the queue is building, and Conservative Slow Start begins. */
+	if ((uint64_t)endpoint->tcp.hs_cur_min_us >= (uint64_t)endpoint->tcp.hs_last_min_us + threshold) {
+		endpoint->tcp.hs_css_base_us = endpoint->tcp.hs_cur_min_us;
+		endpoint->tcp.hs_state = TCP_HYSTART_CSS;
+		endpoint->tcp.hs_css_rounds = 0;
+		endpoint->tcp.hs_css_rem = 0;
+	}
+}
+
+/*
+ * Starts a connection that sent no data for longer than its timeout again
+ * from the initial window (RFC 5681 section 4.1,
+ * net.tcp.slow_start_after_idle): the window it had says nothing of the
+ * path any more.  The threshold keeps at least three quarters of the
+ * window it had, as Linux's tcp_cwnd_restart does, so slow start takes it
+ * back there.  The caller holds the socket lock, about to send new data
+ * with nothing in flight.
+ */
+static void
+tcp_idle_restart_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	uint64_t rto;
+	uint32_t mss;
+	uint32_t window;
+	uint32_t threshold;
+
+	/* Switched off, no window yet, or no data sent before. */
+	if (tcp_idle_restart_enabled == 0)
+		return;
+	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.last_send_ticks == 0)
+		return;
+
+	/* Idle for no longer than the timeout (before any backoff): the window stands. */
+	rto = tcp_rto_locked(endpoint);
+	if (now <= endpoint->tcp.last_send_ticks || now - endpoint->tcp.last_send_ticks <= rto)
+		return;
+
+	/* The restart window is the initial one; a smaller window stands. */
+	mss = tcp_segment_size_locked(endpoint);
+	window = tcp_initial_window(mss);
+	if (endpoint->tcp.cwnd <= window)
+		return;
+
+	/* The threshold keeps three quarters of the window the connection had. */
+	threshold = endpoint->tcp.cwnd / 2U + endpoint->tcp.cwnd / 4U;
+	if (endpoint->tcp.ssthresh < threshold)
+		endpoint->tcp.ssthresh = threshold;
+
+	/* The window starts again, its use and CUBIC's epoch measured afresh. */
+	endpoint->tcp.cwnd = window;
+	endpoint->tcp.cwnd_acked = 0;
+	tcp_cwnd_round_reset_locked(endpoint);
+}
+
+/*
+ * Gives the time bytes take at the connection's pacing rate, in
+ * microseconds: the window over the smoothed round trip, times 2 in slow
+ * start and 1.2 after it.  0 when pacing is off or there is no rate yet
+ * (no window or no round-trip sample).  The caller holds the socket lock.
+ */
+static uint32_t
+tcp_pace_interval_us_locked(
+	const struct tcp_endpoint *endpoint,
+	uint32_t bytes)
+{
+	uint64_t ratio;
+	uint64_t interval;
+
+	/* Pacing off, or no rate. */
+	if (tcp_pacing_enabled == 0)
+		return 0;
+	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.rtt_samples == 0 || endpoint->tcp.srtt_us == 0)
+		return 0;
+
+	/* The ratio, in tenths. */
+	ratio = TCP_PACE_RATIO_AVOIDANCE;
+	if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh)
+		ratio = TCP_PACE_RATIO_SLOW_START;
+
+	/* bytes x SRTT / (ratio x cwnd), within 32 bits. */
+	interval = (uint64_t)bytes * endpoint->tcp.srtt_us * 10U / (ratio * endpoint->tcp.cwnd);
+	if (interval > UINT32_MAX / 4U)
+		interval = UINT32_MAX / 4U;
+
+	/* Succeeded: the time at the rate. */
+	return (uint32_t)interval;
+}
+
+/*
+ * Tells how long pacing holds the next segment back, in microseconds (0:
+ * it goes now): the time the sending has caught up to may be no more than
+ * a quantum ahead of now, the quantum being TCP_PACE_QUANTUM_US or two
+ * segments' time at the rate, whichever is longer.  The caller holds the
+ * socket lock.
+ */
+static uint32_t
+tcp_pace_wait_us_locked(
+	const struct tcp_endpoint *endpoint,
+	uint32_t now_us)
+{
+	uint32_t quantum;
+	uint32_t pair;
+	uint32_t mss;
+	int32_t ahead;
+
+	/* Nothing sent at a rate yet. */
+	if (endpoint->tcp.pace_set == 0)
+		return 0;
+
+	/* The quantum; no rate (pacing switched off since) holds nothing. */
+	mss = tcp_segment_size_locked(endpoint);
+	pair = tcp_pace_interval_us_locked(endpoint, 2U * mss);
+	if (pair == 0)
+		return 0;
+	quantum = TCP_PACE_QUANTUM_US;
+	if (pair > quantum)
+		quantum = pair;
+
+	/* Within the quantum of now, it goes. */
+	ahead = (int32_t)(endpoint->tcp.pace_next_us - now_us);
+	if (ahead <= (int32_t)quantum)
+		return 0;
+
+	/* Succeeded: the wait until it is. */
+	return (uint32_t)ahead - quantum;
+}
+
+/*
+ * Holds the unsent entries back for pacing: the output retry sends them
+ * once the wait is over, rounded up to a tick, or sooner when it is due
+ * sooner.  net.tcpstats counts the hold.  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_pace_hold_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t wait_us,
+	uint64_t now)
+{
+	uint64_t deadline;
+
+	/* The hold, counted. */
+	endpoint->tcp.counters.pacing_waits++;
+
+	/* The earlier of the retry set and the end of the wait. */
+	deadline = now + kern_us_to_ticks(wait_us);
+	if (endpoint->tcp.output_retry_deadline == 0 || deadline < endpoint->tcp.output_retry_deadline)
+		endpoint->tcp.output_retry_deadline = deadline;
+}
+
+/*
+ * Moves the paced time on by a data segment's time at the rate, from now
+ * when the sending had fallen behind it: an idle time leaves no credit
+ * for a burst.  With no rate the pacing stops.  The caller holds the
+ * socket lock.
+ */
+static void
+tcp_pace_note_sent_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t length,
+	uint32_t now_us)
+{
+	uint32_t interval;
+	int32_t behind;
+
+	/* No rate: nothing is paced. */
+	interval = tcp_pace_interval_us_locked(endpoint, length);
+	if (interval == 0) {
+		endpoint->tcp.pace_set = 0;
+		return;
+	}
+
+	/* From now when nothing was paced or the sending had fallen behind. */
+	if (endpoint->tcp.pace_set == 0) {
+		endpoint->tcp.pace_next_us = now_us;
+	} else {
+		behind = (int32_t)(now_us - endpoint->tcp.pace_next_us);
+		if (behind > 0)
+			endpoint->tcp.pace_next_us = now_us;
+	}
+
+	/* The segment's time at the rate. */
+	endpoint->tcp.pace_next_us += interval;
+	endpoint->tcp.pace_set = 1;
 }
 
 /* Gives the time CUBIC counts in: the kernel's ticks in milliseconds. */
@@ -6294,7 +7000,8 @@ tcp_ack_flush(
 }
 
 /*
- * Retires every segment the acknowledgement covers.
+ * Retires every segment the acknowledgement covers; timestamped says it
+ * carries the timestamps of a connection that uses them, echo its TSecr.
  *
  * The caller holds the socket lock and frees the returned payloads once it
  * has released it.  The deadline restarts for whatever is still outstanding.
@@ -6303,6 +7010,8 @@ static void
 tcp_retire_acknowledged(
 	struct tcp_endpoint *endpoint,
 	uint32_t acknowledgement,
+	int timestamped,
+	uint32_t echo,
 	struct tcp_discard *discard)
 {
 	struct tcp_pending *entry;
@@ -6324,9 +7033,12 @@ tcp_retire_acknowledged(
 	int oldest_resent;
 	int karn;
 	int sampled;
+	int echo_sampled;
 	int prr_ended;
 	uint32_t oldest_sent_us;
 	uint32_t sample_us;
+	uint32_t echo_us;
+	uint32_t elapsed;
 
 	karn = 0;
 	oldest_sent_us = 0;
@@ -6408,6 +7120,26 @@ tcp_retire_acknowledged(
 	if (!karn) {
 		sample_us = tcp_now_us() - oldest_sent_us;
 		sampled = 1;
+	}
+
+	/*
+	 * Where Karn's rule allows none, the timestamps give one (RFC 7323
+	 * section 4.1, as Linux's tcp_rtt_tsopt_us): the time since the
+	 * sending whose TSval the acknowledgement echoes, in whole
+	 * milliseconds and at least one.  It is coarse, so only the timeout
+	 * takes it, not HyStart++.  An echo from the future or from long ago
+	 * gives none.
+	 */
+	echo_sampled = 0;
+	echo_us = 0;
+	if (!sampled && timestamped) {
+		elapsed = tcp_timestamp_now(endpoint) - echo;
+		if (elapsed < TCP_ECHO_SAMPLE_MAX_MS) {
+			if (elapsed == 0)
+				elapsed = 1;
+			echo_us = elapsed * 1000U;
+			echo_sampled = 1;
+		}
 	}
 
 	/*
@@ -6529,6 +7261,8 @@ tcp_retire_acknowledged(
 		/* The window's use is measured afresh after the recovery. */
 		tcp_cwnd_round_reset_locked(endpoint);
 	} else if (going_back || (!recovering && endpoint->tcp.recovery == 0)) {
+		/* HyStart++ watches the round trip of the first slow start before the window grows. */
+		tcp_hystart_ack_locked(endpoint, acknowledgement, sampled, sample_us);
 		tcp_cwnd_grow_locked(endpoint, acked);
 	}
 
@@ -6549,6 +7283,8 @@ tcp_retire_acknowledged(
 	 */
 	if (sampled)
 		tcp_rtt_sample_us_locked(endpoint, sample_us);
+	else if (echo_sampled)
+		tcp_rtt_sample_us_locked(endpoint, echo_us);
 	rto = tcp_rto_locked(endpoint);
 
 	/*
@@ -6679,7 +7415,10 @@ tcp_send_reliable(
 	int owner;
 	int retries;
 	int deadline_new;
+	int alone;
 	int error;
+	uint32_t now_us;
+	uint32_t pace_wait_us;
 	unsigned copy_flags;
 	struct tcp_discard discard;
 
@@ -6819,7 +7558,25 @@ tcp_send_reliable(
 	now = sched_ticks();
 	owner = 0;
 	nagle = tcp_nagle_holds_locked(endpoint);
-	if (endpoint->tcp.send_unsent == 1U && endpoint->tcp.send_flushing == 0 && !nagle) {
+	alone = 0;
+	if (endpoint->tcp.send_unsent == 1U &&
+	    endpoint->tcp.send_flushing == 0 &&
+	    !nagle)
+		alone = 1;
+
+	/* Pacing may hold it back for a while. */
+	pace_wait_us = 0;
+	if (alone && endpoint->tcp.pace_set != 0) {
+		now_us = tcp_now_us();
+		pace_wait_us = tcp_pace_wait_us_locked(endpoint, now_us);
+	}
+
+	/* Held by pacing, it waits for the output retry, which the worker learns of; else this thread sends it. */
+	wake = 0;
+	if (alone && pace_wait_us != 0) {
+		tcp_pace_hold_locked(endpoint, pace_wait_us, now);
+		wake = 1;
+	} else if (alone) {
 		/* The first segment in flight arms the retransmission timer. */
 		sent = tcp_sent_count_locked(endpoint);
 		if (sent == 0)
@@ -6837,7 +7594,6 @@ tcp_send_reliable(
 	}
 
 	/* Has the output retry send the unsent entries when no thread is sending them. */
-	wake = 0;
 	if (!owner && endpoint->tcp.send_unsent > 1U && endpoint->tcp.send_flushing == 0 &&
 	    endpoint->tcp.output_retry_on_pass == 0 && endpoint->tcp.output_retry_deadline == 0) {
 		endpoint->tcp.output_retry_on_pass = 1;
@@ -7096,12 +7852,24 @@ tcp_mark_sent_locked(
 	int persist;
 	int before;
 	uint32_t segment_size;
+	uint32_t now_us;
 	uint64_t timeout;
 
 	/* What was in flight before it, and the entry itself, the first unsent one. */
 	sent = tcp_sent_count_locked(endpoint);
 	slot = (endpoint->tcp.send_first + sent) % TCP_SEND_QUEUE_MAX;
 	entry = &endpoint->tcp.send_queue[slot];
+
+	/*
+	 * New data with nothing in flight after an idle longer than the
+	 * timeout starts from the initial window again (RFC 5681 section
+	 * 4.1); the tick of its first sending is the last one sent.
+	 */
+	if (entry->fresh != 0 && entry->length != 0) {
+		if (sent == 0)
+			tcp_idle_restart_locked(endpoint, now);
+		endpoint->tcp.last_send_ticks = now;
+	}
 
 	/* It is no longer owed to the device: the end of what was sent moves past it, and takes no more bytes. */
 	endpoint->tcp.send_unsent--;
@@ -7167,10 +7935,15 @@ tcp_mark_sent_locked(
 	}
 
 	/* When it goes, and whether it went before (a resend after a rewind gives no sample: Karn); it is not lost now. */
-	entry->sent_us = tcp_now_us();
+	now_us = tcp_now_us();
+	entry->sent_us = now_us;
 	entry->lost = 0;
 	if (entry->rewound != 0)
 		entry->retransmitted = 1;
+
+	/* A data segment moves the pacing on by its time at the rate. */
+	if (entry->length != 0)
+		tcp_pace_note_sent_locked(endpoint, entry->length, now_us);
 }
 
 /*
@@ -7414,6 +8187,8 @@ tcp_send_unsent(
 	uint8_t flags;
 	uint8_t resend;
 	uint64_t now;
+	uint32_t now_us;
+	uint32_t pace_wait_us;
 	enum tcp_refusal refusal;
 	int progressed;
 	int retries;
@@ -7446,6 +8221,16 @@ tcp_send_unsent(
 		if (!fits) {
 			endpoint->tcp.cwnd_blocked = 1;
 			break;
+		}
+
+		/* Or at one pacing holds back: the output retry sends it when its time comes. */
+		if (endpoint->tcp.pace_set != 0) {
+			now_us = tcp_now_us();
+			pace_wait_us = tcp_pace_wait_us_locked(endpoint, now_us);
+			if (pace_wait_us != 0) {
+				tcp_pace_hold_locked(endpoint, pace_wait_us, sched_ticks());
+				break;
+			}
 		}
 
 		/* The first unsent entry, marked sent and copied out. */
@@ -8073,6 +8858,15 @@ tcp_connect(
 	endpoint->tcp.sack_on = 0;
 	endpoint->tcp.sack_recent_set = 0;
 	endpoint->tcp.dsack_pending = 0;
+
+	/* And timestamps while net.tcp.timestamps is on, at the four-tuple's offset; likewise. */
+	endpoint->tcp.ts_offered = (uint8_t)(tcp_timestamps_enabled != 0);
+	endpoint->tcp.ts_on = 0;
+	endpoint->tcp.ts_recent = 0;
+	endpoint->tcp.ts_recent_ticks = 0;
+	endpoint->tcp.ts_offset = tcp_timestamp_offset(endpoint);
+	atomic_store_release(&endpoint->tcp.ts_last_sent, tcp_timestamp_now(endpoint));
+	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
 
 	/* A new connection measures its own round trip (ws220-p004). */
 	tcp_rtt_forget_locked(endpoint);
@@ -9958,7 +10752,9 @@ tcp_passive_syn(
 	uint32_t sequence,
 	uint32_t offered_mss,
 	int offered_wscale,
-	int offered_sack)
+	int offered_sack,
+	int offered_timestamps,
+	uint32_t timestamp)
 {
 	struct socket *created;
 	struct tcp_endpoint *child;
@@ -10003,6 +10799,19 @@ tcp_passive_syn(
 	/* A SYN that offers selective acknowledgements is answered with SACK-Permitted, and both ends use them. */
 	child->tcp.sack_offered = (uint8_t)(offered_sack != 0);
 	child->tcp.sack_on = (uint8_t)(offered_sack != 0);
+
+	/*
+	 * A SYN that offers timestamps, while net.tcp.timestamps is on, is
+	 * answered with them, echoing its TSval, and both ends use them.
+	 */
+	if (offered_timestamps && tcp_timestamps_enabled != 0) {
+		child->tcp.ts_offered = 1;
+		child->tcp.ts_on = 1;
+		child->tcp.ts_recent = timestamp;
+		child->tcp.ts_recent_ticks = sched_ticks();
+		child->tcp.ts_offset = tcp_timestamp_offset(child);
+		atomic_store_release(&child->tcp.ts_last_sent, tcp_timestamp_now(child));
+	}
 
 	/* The initial sequence number, from the clock and the four-tuple just set. */
 	child->tcp.send_next = tcp_initial_sequence(child);
@@ -10304,6 +11113,11 @@ tcp_segment_input(
 	int oldest_lost;
 	int limited_wake;
 	int frto_output;
+	int eifel_output;
+	int timestamped;
+	int paws;
+	uint32_t timestamp;
+	uint32_t timestamp_echo;
 	uint32_t dsack_end;
 	uint32_t previous_sacked;
 	uint32_t delivered;
@@ -10364,9 +11178,13 @@ tcp_segment_input(
 	acknowledgement = wire_get32(tcp->acknowledgement);
 	flags = tcp->flags;
 	payload_length = packet->length - header_length;
-	socket_irq = spin_lock_irqsave(
 
-	    &endpoint->tcp.inet.socket.lock);
+	/* The timestamps the segment carries (RFC 7323), if any. */
+	timestamp = 0;
+	timestamp_echo = 0;
+	timestamped = tcp_timestamp_option(tcp, header_length, &timestamp, &timestamp_echo);
+
+	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 	state = endpoint->tcp.state;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
@@ -10395,7 +11213,7 @@ tcp_segment_input(
 			offered_wscale = tcp_syn_offered_wscale(tcp, header_length);
 			offered_sack = tcp_syn_offered_sack(tcp, header_length);
 			(void)tcp_passive_syn(endpoint, addresses, source_port, sequence, offered_mss, offered_wscale,
-			    offered_sack);
+			    offered_sack, timestamped, timestamp);
 		} else if ((flags & (TCP_ACK | TCP_RST)) == TCP_ACK) {
 			tcp_send_reset(addresses, tcp, payload_length);
 		}
@@ -10567,6 +11385,23 @@ tcp_segment_input(
 		}
 
 		/*
+		 * Timestamps are on when the SYN-ACK carries them too (RFC 7323
+		 * section 3.2), its TSval the first to echo; before the segment
+		 * size is set, which leaves room for them.
+		 */
+		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) && timestamped) {
+			socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+			if (endpoint->tcp.ts_offered != 0) {
+				endpoint->tcp.ts_on = 1;
+				endpoint->tcp.ts_recent = timestamp;
+				endpoint->tcp.ts_recent_ticks = sched_ticks();
+			}
+
+			spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		}
+
+		/*
 		 * The segment size and the congestion window, from the SYN-ACK's
 		 * offer and the route, are in place before the writers the
 		 * connection's establishment wakes below can send.
@@ -10676,11 +11511,29 @@ tcp_segment_input(
 	}
 
 	/*
+	 * PAWS (RFC 7323 section 5.3): a segment whose TSval is older than
+	 * the one last taken is an old duplicate and is dropped; one with
+	 * data or a FIN is answered by an acknowledgement, as a segment
+	 * outside the window is.  One taken renews TS.Recent.
+	 */
+	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+	paws = 0;
+	if (timestamped && endpoint->tcp.ts_on != 0)
+		paws = tcp_paws_rejects_locked(endpoint, sequence, timestamp);
+	if (paws) {
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		if (payload_length != 0 || (flags & TCP_FIN) != 0)
+			(void)tcp_send_ack(endpoint, 0);
+		packet_buf_free(packet);
+		socket_release(&endpoint->tcp.inet.socket);
+		return 0;
+	}
+
+	/*
 	 * Anything arriving from the peer is proof the connection is alive, so
 	 * the idle period starts over and the unanswered probes are forgotten.
 	 * This includes the peer's answer to a probe of our own.
 	 */
-	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 	if (endpoint->tcp.state == TCP_ESTABLISHED &&
 	    endpoint->tcp.inet.socket.keepalive != 0) {
 		endpoint->tcp.keepalive_probes = 0;
@@ -10769,8 +11622,8 @@ tcp_segment_input(
 		limited_wake = 0;
 		if (!acknowledges_old) {
 			endpoint->tcp.send_unacknowledged = acknowledgement;
-			tcp_retire_acknowledged(endpoint, acknowledgement,
-			    &retransmit);
+			tcp_retire_acknowledged(endpoint, acknowledgement, timestamped && endpoint->tcp.ts_on != 0,
+			    timestamp_echo, &retransmit);
 		} else {
 			endpoint->tcp.counters.acks_outside++;
 		}
@@ -10862,6 +11715,13 @@ tcp_segment_input(
 		moved = tcp_sequence_before(previous_unacknowledged, acknowledgement);
 		if (moved)
 			endpoint->tcp.duplicate_acks = 0;
+
+		/* The timestamps show the first resend since a cut needless, and the cut is undone (RFC 3522). */
+		eifel_output = 0;
+		if (endpoint->tcp.eifel_state == TCP_EIFEL_SENT && !acknowledges_old)
+			eifel_output = tcp_eifel_ack_locked(endpoint, acknowledgement, timestamped, timestamp_echo);
+		if (eifel_output)
+			limited_wake = 1;
 
 		/* F-RTO's decisions on the acknowledgements after a timeout (RFC 5682 section 2). */
 		frto_output = 0;
@@ -12066,6 +12926,30 @@ tcp_now_us(
 }
 
 /*
+ * Reads the clock of the timestamps this end sends (RFC 7323 section 5.4):
+ * the monotonic time in milliseconds, modulo 2^32.
+ */
+static uint32_t
+tcp_now_ms(
+	void)
+{
+	struct timespec now;
+	uint64_t milliseconds;
+	int error;
+
+	/* The monotonic time; without it, the tick in milliseconds. */
+	error = kern_clock_gettime(CLOCK_MONOTONIC, &now);
+	if (error != 0) {
+		milliseconds = kern_ticks_to_us(sched_ticks()) / 1000U;
+		return (uint32_t)milliseconds;
+	}
+
+	/* Succeeded: the time in milliseconds. */
+	milliseconds = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+	return (uint32_t)milliseconds;
+}
+
+/*
  * Tests whether a segment's first SACK block is a D-SACK of the kind that
  * lies at or below the acknowledgement (RFC 2883 section 4): the peer
  * reports data it received twice.
@@ -12316,8 +13200,8 @@ tcp_test_loss_take_locked(void)
 #endif
 
 /*
- * Reports one of TCP's switches (net.tcp.rack): TCP_SWITCH_* by its
- * sysctl number.  Reports ENOENT for a number that names none.
+ * Reports one of TCP's switches (net.tcp.rack and the like) by its sysctl
+ * number (NET_TCP_*).  Reports ENOENT for a number that names none.
  */
 int
 tcp_switch_get(
@@ -12333,6 +13217,30 @@ tcp_switch_get(
 	/* F-RTO. */
 	if (name == NET_TCP_FRTO) {
 		*value = tcp_frto_enabled;
+		return 0;
+	}
+
+	/* The restart after idle. */
+	if (name == NET_TCP_SLOW_START_AFTER_IDLE) {
+		*value = tcp_idle_restart_enabled;
+		return 0;
+	}
+
+	/* Pacing. */
+	if (name == NET_TCP_PACING) {
+		*value = tcp_pacing_enabled;
+		return 0;
+	}
+
+	/* HyStart++. */
+	if (name == NET_TCP_HYSTART) {
+		*value = tcp_hystart_enabled;
+		return 0;
+	}
+
+	/* The timestamps option. */
+	if (name == NET_TCP_TIMESTAMPS) {
+		*value = tcp_timestamps_enabled;
 		return 0;
 	}
 
@@ -12365,6 +13273,30 @@ tcp_switch_set(
 		return 0;
 	}
 
+	/* The restart after idle. */
+	if (name == NET_TCP_SLOW_START_AFTER_IDLE) {
+		tcp_idle_restart_enabled = value;
+		return 0;
+	}
+
+	/* Pacing. */
+	if (name == NET_TCP_PACING) {
+		tcp_pacing_enabled = value;
+		return 0;
+	}
+
+	/* HyStart++. */
+	if (name == NET_TCP_HYSTART) {
+		tcp_hystart_enabled = value;
+		return 0;
+	}
+
+	/* The timestamps option. */
+	if (name == NET_TCP_TIMESTAMPS) {
+		tcp_timestamps_enabled = value;
+		return 0;
+	}
+
 	/* No such switch. */
 	return ENOENT;
 }
@@ -12394,6 +13326,11 @@ tcp_recovery_enter_locked(
 	endpoint->tcp.undo_resent = 0;
 	endpoint->tcp.undo_retrans = 0;
 	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
+
+	/* With timestamps, the first resend's acknowledgement may show the cut needless (RFC 3522). */
+	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
+	if (endpoint->tcp.ts_on != 0)
+		endpoint->tcp.eifel_state = TCP_EIFEL_ARMED;
 
 	/* The window cut, and the recovery up to what was sent. */
 	tcp_sack_clear_locked(endpoint, 0);
@@ -13044,9 +13981,10 @@ tcp_frto_fall_back_locked(
 	unsigned rewind;
 	unsigned sent;
 
-	/* F-RTO ends. */
+	/* F-RTO ends, and the Eifel detection with it. */
 	endpoint->tcp.frto_state = 0;
 	endpoint->tcp.frto_allow = 0;
+	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
 
 	/* Nothing is left in flight: nothing to go back for. */
 	sent = tcp_sent_count_locked(endpoint);
@@ -13072,4 +14010,112 @@ tcp_frto_fall_back_locked(
 	if (endpoint->tcp.output_retry_deadline == 0)
 		endpoint->tcp.output_retry_deadline = sched_ticks();
 	tcp_cwnd_round_reset_locked(endpoint);
+}
+
+/*
+ * Notes a resend for the Eifel detection (RFC 3522 section 3.2): the first
+ * resend of a cut that may be undone keeps the TSval, read before the
+ * resend goes so that it is no later than the one the resend carries, and
+ * the end of the segment.  The caller holds the socket lock.
+ */
+static void
+tcp_eifel_resend_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t end)
+{
+	/* Only the first resend since the cut. */
+	if (endpoint->tcp.eifel_state != TCP_EIFEL_ARMED)
+		return;
+
+	/* Its time (stamped as a segment is, so the resend's is no earlier) and its end. */
+	endpoint->tcp.eifel_ts = tcp_timestamp_stamp(endpoint);
+	endpoint->tcp.eifel_end = end;
+	endpoint->tcp.eifel_state = TCP_EIFEL_SENT;
+}
+
+/*
+ * Takes the acknowledgement of the first resend into the Eifel detection
+ * (RFC 3522 section 3.2): one whose TSecr is older than the resend
+ * answers the segment sent before it, so the resend was needless.  The
+ * cut is then undone (Linux's tcp_try_undo_partial and tcp_try_undo_loss):
+ * a timeout F-RTO checks proves spurious at once, and a fast recovery ends
+ * with its loss marks cleared (the loss detection finds a real loss again).
+ * Only the first acknowledgement that covers the resend counts.  Reports
+ * whether output is to run.  The caller holds the socket lock.
+ */
+static int
+tcp_eifel_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t acknowledgement,
+	int timestamped,
+	uint32_t echo)
+{
+	struct tcp_pending *entry;
+	unsigned position;
+	unsigned sent;
+	uint64_t timeout;
+	int covered;
+	int earlier;
+
+	/* Only the acknowledgement that covers the resend, once. */
+	if (endpoint->tcp.eifel_state != TCP_EIFEL_SENT)
+		return 0;
+	covered = tcp_sequence_at_or_before(endpoint->tcp.eifel_end, acknowledgement);
+	if (!covered)
+		return 0;
+	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
+
+	/* The echo of a sending before the resend. */
+	if (!timestamped)
+		return 0;
+	earlier = tcp_sequence_before(echo, endpoint->tcp.eifel_ts);
+	if (!earlier)
+		return 0;
+
+	/* A timeout F-RTO checks was spurious, as its second acknowledgement would show. */
+	if (endpoint->tcp.frto_state != 0) {
+		endpoint->tcp.frto_state = 0;
+		endpoint->tcp.frto_allow = 0;
+		endpoint->tcp.counters.spurious_rtos++;
+		endpoint->tcp.undo_on = 1;
+		tcp_undo_locked(endpoint);
+		return 1;
+	}
+
+	/* A fast recovery's cut, while it may still be undone. */
+	if (endpoint->tcp.undo_on == 0)
+		return 0;
+
+	/* The recovery ends: no more resends for the losses it found. */
+	if (endpoint->tcp.recovery != 0) {
+		endpoint->tcp.recovery = 0;
+		endpoint->tcp.recovery_by_timeout = 0;
+		endpoint->tcp.prr_on = 0;
+		for (position = 0; position < endpoint->tcp.send_count; position++) {
+			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry->resent = 0;
+			entry->lost = 0;
+		}
+
+		/* The resend of the next hole the acknowledgement asked for waits for the timeout instead. */
+		if (endpoint->tcp.retransmit_immediate == TCP_IMMEDIATE_LOSS) {
+			endpoint->tcp.retransmit_immediate = 0;
+			sent = tcp_sent_count_locked(endpoint);
+			if (sent != 0) {
+				timeout = tcp_backoff_timeout(tcp_rto_locked(endpoint), endpoint->tcp.rto_backoff);
+				endpoint->tcp.retransmit_deadline = sched_ticks() + timeout;
+			}
+		}
+	}
+
+	/* The window and threshold as they were; the output sends what they let go. */
+	tcp_undo_locked(endpoint);
+	if (endpoint->tcp.send_unsent != 0) {
+		endpoint->tcp.output_retry_on_pass = 1;
+		if (endpoint->tcp.output_retry_deadline == 0)
+			endpoint->tcp.output_retry_deadline = sched_ticks();
+	}
+
+	/* Succeeded: the cut is undone. */
+	return 1;
 }

@@ -142,6 +142,66 @@ Both drivers share the same contract with the stack:
   the driver pads in a copy, the driver computes them itself.  Received IPv4,
   TCP and UDP checksums the controller found right are marked on the packet.
 
+### 1.2.1 Intel Gigabit Ethernet Driver
+
+[`intel-gbe.c`](../../src/drivers/ethernet/intel-gbe.c) (`CONFIG_DRIVER_PCI_INTEL_GBE`,
+interfaces `em0`, `em1`, ...) serves two controllers of Intel's e1000 family:
+the 82574L (0x10d3, which QEMU emulates as `e1000e`) and the I219-LM (0x15d7)
+of a Sunrise Point chipset.  The pure parts (descriptor words, the MDI control
+word, the PHY's paged register names, the link-up values) are in
+[`intel-gbe-format.h`](../../src/drivers/ethernet/intel-gbe-format.h), which a
+host test runs.
+
+- **One file, two kinds.**  Unlike the Realtek pair, the two controllers share
+  the hot path: the same 16-byte descriptors, ring registers, interrupt
+  registers and tail doorbells.  They differ in how they are reset, how the PHY
+  is reached and readied, and in fixed register values, so the PCI device
+  number picks a table entry (kind, packet buffer split, PHY address,
+  multicast table size) and only those steps branch on it.  Some offsets mean
+  different registers on the two kinds (0x10, 0x28, 0xe4); each is written only
+  on its own kind.
+- **The I219's PHY and the management engine.**  The PHY is outside the PCH and
+  shared with the management engine (ME) over SMBus.  Every PHY access holds
+  the software flag in the extended configuration register (the 82574 holds
+  its MDIO ownership bit, the same bit).  At attach and resume the driver gates
+  the hardware's own PHY configuration, takes the PHY out of its ultra low
+  power state (through the ME when one is present), brings the MAC-PHY link
+  back from SMBus to PCI Express (forcing SMBus, then power-cycling the PHY
+  through LANPHYPC unless the ME holds it), and resets the PHY.  A full reset
+  resets the PHY with the MAC unless the ME holds the PHY.  Before a reset of
+  rings the driver gave the controller, the I219's descriptor rings are flushed
+  when PCI configuration word 0xe4 asks for it.  The driver does not load the
+  PHY's extended configuration from the NVM; it logs whether the hardware
+  leaves that to software.
+- **Locking.**  A spinlock guards the rings and the registers the hot path
+  writes (interrupt mask and cause, ring tails).  The transition mutex orders
+  open, close, restart, suspend and resume and is also held by the link
+  thread's look at the link; every PHY access, every write of the device
+  control register and every reset run under it, so PHY accesses (which sleep
+  while the MDI access completes) never run under the spinlock.
+- **Rings.**  Receive uses extended descriptors (as both reference drivers do
+  on these controllers) with 2048-byte buffers and the frame check sequence
+  stripped; transmit uses a legacy data descriptor, or,
+  for a frame whose IPv4 header and TCP checksums the controller fills, a
+  context descriptor followed by an extended data descriptor.  Only the last
+  descriptor of a frame asks for its status; the driver keeps, for the slot a
+  frame starts at, the slot it ends at.  Short frames are padded by the
+  controller (from 17 bytes; shorter ones are padded in a copy).
+- **Link.**  The link thread reads the MAC's status (link, speed, duplex)
+  twice a second and reads the PHY only when that changes, to confirm the link
+  and learn the partner's pause, so the PHY the I219 shares with the ME is
+  left alone otherwise.  It also adds the MAC's missed-frame count to the
+  interface's drops.  When the link comes up the
+  driver honours the partner's pause frames if it sends them (it advertises
+  both pause bits but never sends pause frames) and, on the I219, sets the
+  speed-dependent values (inter-packet gap, the PHY's receive configuration,
+  PLL clock gate, K1 clock request, FIFO pointer gap).  Energy Efficient
+  Ethernet is not advertised.  LTR, Wake-on-LAN and jumbo frames are not
+  implemented.
+
+It shares the stack contract above (poll-driven, `ENOBUFS` on a full ring,
+`NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`, received checksums marked).
+
 ### 1.3 TCP
 
 TCP is [`tcp.c`](../../src/kern/net/tcp.c) with the CUBIC arithmetic in
@@ -308,37 +368,72 @@ Each step builds and is checked on its own.
 
 #### 1.3.6 Slow start and sending
 
-- **HyStart++ (RFC 9406).**  In slow start each round (`cwnd_round_end`)
-  keeps the minimum of its first `N_RTT_SAMPLE` (8) samples; a round whose
-  minimum exceeds the last round's by `clamp(lastRoundMinRTT / 8, 4 ms,
-  16 ms)` enters Conservative Slow Start (growth divided by 4) for up to 5
-  rounds, and leaves slow start at its end unless the round trip fell back.
-  State: `hs_last_min_us`, `hs_cur_min_us`, `hs_samples`, `hs_css_base_us`,
-  `hs_css_rounds`, `hs_state`.  For Reno and CUBIC alike (CUBIC's own
-  growth continues after slow start).
-- **Restart after idle (RFC 5681 section 4.1).**  A connection that sent
-  nothing for longer than the timeout starts again from
-  `min(cwnd, initial window)`; `last_send_ticks` is kept per connection.
+- **HyStart++ (RFC 9406, `net.tcp.hystart`, on by default).**  Only in the first slow start (the threshold
+  still at its initial infinity), as the RFC's section 4.3 asks: a round
+  runs to `hs_round_end`, the end of what was sent when it began, and keeps
+  the minimum of its first `N_RTT_SAMPLE` (8) per-acknowledgement samples;
+  a round whose minimum exceeds the last round's by `clamp(lastRoundMinRTT
+  / 8, 4 ms, 16 ms)` enters Conservative Slow Start (growth divided by 4)
+  for up to 5 rounds, then congestion avoidance with the threshold at the
+  window reached (`hystart_exits`); a minimum back below the one that
+  started it returns to slow start.  A loss ends it.  State: `hs_state`
+  (`TCP_HYSTART_*`), `hs_round_end`, `hs_last_min_us`, `hs_cur_min_us`,
+  `hs_samples`, `hs_css_base_us`, `hs_css_rounds`.  For Reno and CUBIC
+  alike (CUBIC's own growth continues after slow start).  Slow start keeps
+  RFC 3465's L of two segments.
+- **Restart after idle (RFC 5681 section 4.1, `net.tcp.slow_start_after_idle`).**
+  New data sent with nothing in flight, after no new data went for longer
+  than the timeout (before backoff), starts again from
+  `min(cwnd, initial window)`; the threshold keeps at least three quarters
+  of the window it had (Linux's `tcp_cwnd_restart`), so slow start takes
+  the connection back there.  `last_send_ticks` is kept per connection.
   RFC 7661's non-validated window stays as it is for application-limited
   sending.
-- **Pacing.**  A pacing rate of `ratio x cwnd / SRTT` (ratio 2 in slow
-  start, 1.2 after, as Linux) and `pace_next_us`: the output sends while the
-  TCP clock has reached it and moves it by the bytes sent over the rate; a
-  connection held by it gives the worker a deadline.  Because the worker
-  wakes on a millisecond tick, a pass sends up to a millisecond's worth,
-  at least two segments.  Resends are paced too, except the immediate ones
-  of recovery.
+- **Pacing (`net.tcp.pacing`, off by default).**  A pacing rate of
+  `ratio x cwnd / SRTT` (ratio 2 in slow start, 1.2 after, as Linux) and
+  `pace_next_us`: each data segment handed to the device for the first
+  time or after a timeout's rewind moves it by its bytes over the rate
+  (from now, when the sending had fallen behind, so an idle time leaves no
+  burst).  A segment goes while `pace_next_us` is no more than a quantum
+  ahead of the TCP clock, the quantum being a millisecond or two segments'
+  time, whichever is longer, because the worker wakes on a millisecond
+  tick; otherwise it stays unsent and the output retry's deadline is set
+  to when it may go (`pacing_waits`).  The immediate resends of recovery,
+  the timer's resends and the tail loss probe are not paced.
 
 #### 1.3.7 Timestamps and buffers
 
-- **Timestamps (RFC 7323).**  Offered in the SYN and used when both ends
-  offer them: `ts_on`, `ts_recent`, `ts_recent_age`, `ts_offset` (a random
-  per-connection offset, RFC 7323 section 7.1), with a millisecond TSval.
-  PAWS drops a segment whose TSval is older than `ts_recent` (counted as
-  `paws_drops`).  The option takes 12 bytes, so SACK carries 3 blocks.
-  Eifel detection (RFC 3522) joins the undo: an acknowledgement of a resent
-  entry whose echoed timestamp is older than the resend says the resend was
-  needless.
+- **Timestamps (RFC 7323, `net.tcp.timestamps`, on by default).**  Offered
+  in the SYN while the switch is on (a listener answers a SYN that offers
+  them) and used when both ends offer them: `ts_offered`, `ts_on`,
+  `ts_recent`, `ts_recent_ticks`, `ts_offset`.  The TSval is a millisecond
+  clock plus `ts_offset`, a keyed hash of the four-tuple (the initial
+  sequence number's key, RFC 7323 section 7.1), so a later connection of
+  the same four-tuple goes on from where the last one's TSval stood; a
+  stamp is never earlier than the connection's last (`ts_last_sent`, by
+  compare and exchange, as the segments are stamped without the socket
+  lock on more than one processor).  Once
+  on, every segment but a reset carries the option (two NOPs, kind 8): the
+  12 bytes come off `send_mss` (and off the size a Packet Too Big sets), and
+  an acknowledgement carries at most 3 SACK blocks.  PAWS drops a segment
+  whose TSval is older than `ts_recent` by more than a millisecond (Linux's
+  `TCP_PAWS_WINDOW`: a peer stamps its segments on several processors)
+  unless that is 24 days old (counted
+  as `paws_drops`; one with data or a FIN is answered by an
+  acknowledgement); a segment that starts at or before `RCV.NXT` renews
+  `ts_recent`.  RTTM: where Karn's rule leaves an acknowledgement no sample,
+  the echo gives one (whole milliseconds, at least one, as Linux's
+  `tcp_rtt_tsopt_us`) for the timeout estimator only, not for HyStart++.
+- **Eifel detection (RFC 3522).**  With timestamps on, a cut that may be
+  undone arms it (`eifel_state`): the first resend after a fast recovery's
+  cut, or the resend of a timeout F-RTO checks, keeps its TSval (read
+  before it goes) and its end.  The first acknowledgement that covers that
+  segment decides: a TSecr older than the kept TSval answers the earlier
+  sending, so the resend was needless.  Then F-RTO's timeout is spurious at
+  once (`spurious_rtos`), or the fast recovery ends with its loss marks
+  cleared; either way the cut is undone (`undo_events`), as Linux's
+  `tcp_try_undo_loss` and `tcp_try_undo_partial`.  The D-SACK undo stays for
+  peers without timestamps and for the resends after the first.
 - **Send buffer auto-tuning.**  The send buffer starts smaller and grows
   with the window (twice the congestion window, as Linux's `tcp_wmem`),
   up to its maximum; `SO_SNDBUF` turns it off.  Whether the ring and the
