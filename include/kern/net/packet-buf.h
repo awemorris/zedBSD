@@ -228,6 +228,21 @@ struct packet_buf {
 	 */
 	uint16_t gro_segs;
 	struct packet_buf *gro_next;
+	/*
+	 * The sender's completion of a packet it hands to a device that
+	 * reports one (net-device.h, NET_DEVICE_CAP_TX_DONE).  The sender sets
+	 * tx_done and tx_owner, then tx_bytes (not 0, with a release store);
+	 * tx_done(tx_owner, tx_bytes) then runs once, at the first of
+	 * net_device_tx_done, packet_buf_tx_done and the packet's last
+	 * packet_buf_free, and tx_bytes is 0 from the moment it is taken.  It
+	 * runs in the caller's context, perhaps an interrupt's, so it may
+	 * take no sleeping lock and must not free what tx_owner names.
+	 * tx_bytes is 0 for every packet not handed over so, and a copy of a
+	 * packet does not take it.
+	 */
+	void (*tx_done)(void *owner, unsigned bytes);
+	void *tx_owner;
+	atomic_uint_t tx_bytes;
 	void *control;
 	void (
 		*control_release)(
@@ -284,6 +299,10 @@ packet_buf_copy_region(
 	const struct packet_buf *packet,
 	size_t offset,
 	size_t length);
+/* Runs a packet's sender completion (tx_done) now, unless it has run. */
+void
+packet_buf_tx_done(
+	struct packet_buf *packet);
 /* The bytes a packet sends, a TSO packet's fragments with its headers. */
 size_t
 packet_buf_total_length(
