@@ -9,7 +9,8 @@
  * The parts of the Intel gigabit Ethernet driver that need no hardware: the
  * table entry that tells the two kinds of controller apart, the 16-byte
  * receive and transmit descriptors and the words the driver builds for them
- * or reads out of the ones the controller wrote back, the MDI control
+ * or reads out of the ones the controller wrote back, including those of a
+ * large frame the controller cuts into frames, the MDI control
  * register's command and result, the PHY's paged register numbers, the
  * reading of the device status, the receive pause resolution, the values
  * the PCH's PHY takes when the link comes up, and the arithmetic of the
@@ -112,6 +113,16 @@
 #define INTEL_GBE_TX_LEGACY_LENGTH_MASK		0x0000ffffU
 
 /*
+ * The command bit that asks the controller to cut the payload of a data
+ * descriptor chain into frames of the context's segment size, in both the
+ * context descriptor and every data descriptor of the large frame.
+ *
+ * Values referenced: Linux 7.2 drivers/net/ethernet/intel/e1000e/defines.h
+ * (the segmentation enable bit of the transmit command word).
+ */
+#define INTEL_GBE_TX_SEGMENT			0x04000000U
+
+/*
  * The bits of a transmit descriptor's fourth word: the status the
  * controller writes back (done, excess collisions, late collision) in the
  * low byte, and in the second byte of an extended data descriptor the
@@ -140,6 +151,18 @@
 #define INTEL_GBE_TCP_CHECKSUM_OFFSET		16U
 
 /*
+ * The shortest IPv4 and TCP headers, and where the IPv4 header carries its
+ * total length.
+ *
+ * Values referenced: RFC 791 section 3.1 (the header of five words, the
+ * total length at byte 2); RFC 9293 section 3.1 (the header of five words
+ * without options).
+ */
+#define INTEL_GBE_IPV4_LENGTH_OFFSET		2U
+#define INTEL_GBE_IPV4_HEADER_MIN		20U
+#define INTEL_GBE_TCP_HEADER_MIN		20U
+
+/*
  * The byte offsets a context descriptor holds in eight bits, and the end
  * of the IPv4 header in sixteen.
  *
@@ -149,6 +172,60 @@
  */
 #define INTEL_GBE_CONTEXT_OFFSET_MAX		0xffU
 #define INTEL_GBE_CONTEXT_END_MAX		0xffffU
+
+/*
+ * Where the fourth word of a context descriptor holds the length of all the
+ * headers and the size of each frame cut from the payload, and the largest
+ * value either field takes.
+ *
+ * Values referenced: Linux 7.2 drivers/net/ethernet/intel/e1000e/hw.h
+ * (the context descriptor: status, header length of eight bits and segment
+ * size of sixteen bits in its upper word).
+ */
+#define INTEL_GBE_CONTEXT_HEADER_SHIFT		8U
+#define INTEL_GBE_CONTEXT_MSS_SHIFT		16U
+#define INTEL_GBE_CONTEXT_HEADER_MAX		0xffU
+#define INTEL_GBE_CONTEXT_MSS_MAX		0xffffU
+
+/*
+ * How many payload bytes the large frame's first data descriptor takes
+ * from the first fragment so that the descriptor of the headers is longer
+ * than the headers alone.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/ethernet/intel/e1000e/netdev.c
+ * (e1000_xmit_frame, which pulls bytes from the first fragment into the
+ * header buffer when that buffer holds exactly the headers).
+ */
+#define INTEL_GBE_TSO_PULL_BYTES		4U
+
+/*
+ * How much of the controller's transmit packet buffer one data descriptor
+ * may use.  The upper half of the packet buffer allocation register is the
+ * share given to transmitting, in kilobytes; a reserve is kept back from it
+ * and a cap applies to what is left.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/ethernet/intel/e1000e/netdev.c
+ * (e1000e_reset, which derives the largest descriptor from the allocation
+ * it read).
+ */
+#define INTEL_GBE_TX_FIFO_SHIFT			16U
+#define INTEL_GBE_TX_FIFO_RESERVE		96U
+#define INTEL_GBE_TX_FIFO_CAP			(24U << 10)
+
+/*
+ * How many fragments one large frame holds.  The controller is given at
+ * most forty buffers for one frame; one goes to the descriptor of the
+ * headers and one is left free where another driver splits the last buffer,
+ * so the payload is lent in at most thirty-eight fragments.  A frame needs a
+ * context descriptor, the descriptor of the headers and one for each
+ * fragment: forty in all.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE sys/dev/e1000/if_em.h
+ * (EM_MAX_SCATTER, the most buffers of one frame).
+ */
+#define INTEL_GBE_TSO_DMA_SEGMENTS_MAX		40U
+#define INTEL_GBE_TSO_MAX_SEGMENTS		(INTEL_GBE_TSO_DMA_SEGMENTS_MAX - 2U)
+#define INTEL_GBE_TSO_DESCRIPTORS_MAX		(2U + INTEL_GBE_TSO_MAX_SEGMENTS)
 
 /*
  * The MDI control register: the data in the low half, the PHY register's
@@ -448,6 +525,223 @@ intel_gbe_tx_context(
 	words[3] = 0U;
 
 	/* Succeeded: the context describes the frame. */
+	return 0;
+}
+
+/*
+ * Builds the four words of the context descriptor of a large IPv4 TCP
+ * frame that the controller cuts into frames of mss payload bytes: where
+ * the IPv4 header starts, its checksum and its end, where the TCP header
+ * starts and its checksum, the command that asks for segmentation, and the
+ * length of all the headers with the segment size.  The offsets count from
+ * the first byte of the frame; header_bytes covers the Ethernet, IPv4 and
+ * TCP headers and payload_bytes everything after them.
+ *
+ * Reports 0, or -1 when a value does not fit its field or the headers
+ * cannot be what they claim; the words are then left alone.
+ */
+static __inline int
+intel_gbe_tx_tso_context(
+	uint32_t ipv4_start,
+	uint32_t tcp_start,
+	uint32_t header_bytes,
+	uint32_t payload_bytes,
+	uint32_t mss,
+	uint32_t *words)
+{
+	/* Refuses headers that are longer than the length field holds. */
+	if (header_bytes > INTEL_GBE_CONTEXT_HEADER_MAX)
+		return -1;
+
+	/* Refuses a TCP header that starts before the IPv4 header could end. */
+	if (tcp_start < ipv4_start)
+		return -1;
+	if (tcp_start - ipv4_start < INTEL_GBE_IPV4_HEADER_MIN)
+		return -1;
+
+	/* Refuses headers that end before the TCP header could. */
+	if (header_bytes < tcp_start)
+		return -1;
+	if (header_bytes - tcp_start < INTEL_GBE_TCP_HEADER_MIN)
+		return -1;
+
+	/* Refuses a checksum that sits beyond a byte field. */
+	if (ipv4_start + INTEL_GBE_IPV4_CHECKSUM_OFFSET > INTEL_GBE_CONTEXT_OFFSET_MAX)
+		return -1;
+	if (tcp_start + INTEL_GBE_TCP_CHECKSUM_OFFSET > INTEL_GBE_CONTEXT_OFFSET_MAX)
+		return -1;
+
+	/* Refuses a segment size the field cannot name. */
+	if (mss == 0U)
+		return -1;
+	if (mss > INTEL_GBE_CONTEXT_MSS_MAX)
+		return -1;
+
+	/* Refuses a payload that is empty or longer than the length field. */
+	if (payload_bytes == 0U)
+		return -1;
+	if (payload_bytes > INTEL_GBE_TX_LENGTH_MASK)
+		return -1;
+
+	/* The IPv4 header: start, checksum and end, which is the byte before the TCP header. */
+	words[0] = ipv4_start |
+		   ((ipv4_start + INTEL_GBE_IPV4_CHECKSUM_OFFSET) << 8) |
+		   ((tcp_start - 1U) << 16);
+
+	/* The TCP header: start and checksum, an end of 0 summing to the frame's end. */
+	words[1] = tcp_start | ((tcp_start + INTEL_GBE_TCP_CHECKSUM_OFFSET) << 8);
+
+	/* A segmenting context of the extended format for an IPv4 TCP frame, with the payload's length. */
+	words[2] = INTEL_GBE_TX_EXTENDED |
+		   INTEL_GBE_TX_SEGMENT |
+		   INTEL_GBE_TX_CONTEXT_TCP |
+		   INTEL_GBE_TX_CONTEXT_IPV4 |
+		   payload_bytes;
+
+	/* The length of all the headers and the size of the frames to cut. */
+	words[3] = (header_bytes << INTEL_GBE_CONTEXT_HEADER_SHIFT) |
+		   (mss << INTEL_GBE_CONTEXT_MSS_SHIFT);
+
+	/* Succeeded: the context describes the large frame. */
+	return 0;
+}
+
+/*
+ * Builds the third word of one extended data descriptor of a large frame:
+ * the descriptor asks for segmentation and the frame check sequence, and
+ * the last one ends the frame and has its status written back.  The
+ * caller has checked that the length fits.
+ */
+static __inline uint32_t
+intel_gbe_tx_tso_data_command(
+	uint32_t length,
+	int last)
+{
+	uint32_t command;
+
+	/* A data descriptor of the extended format that takes part in the segmentation. */
+	command = INTEL_GBE_TX_EXTENDED |
+		  INTEL_GBE_TX_TYPE_DATA |
+		  INTEL_GBE_TX_SEGMENT |
+		  INTEL_GBE_TX_INSERT_FCS;
+
+	/* Adds the length without letting it spill into the type. */
+	command |= length & INTEL_GBE_TX_LENGTH_MASK;
+
+	/* The last descriptor ends the frame and reports its status. */
+	if (last != 0)
+		command |= INTEL_GBE_TX_END_OF_FRAME | INTEL_GBE_TX_REPORT_STATUS;
+
+	/* Reports the word to store. */
+	return command;
+}
+
+/*
+ * Works out the most bytes one data descriptor may carry from what the
+ * packet buffer allocation register reads: the transmit share in
+ * kilobytes, less a reserve, and never more than the cap.
+ *
+ * Reports 0 when the transmit share is too small to carry any frame, and
+ * large frames are not to be sent.
+ */
+static __inline uint32_t
+intel_gbe_tx_fifo_limit(
+	uint32_t packet_buffer)
+{
+	uint32_t kilobytes;
+	uint32_t bytes;
+	uint32_t limit;
+
+	/* The share given to transmitting, in kilobytes, and in bytes. */
+	kilobytes = packet_buffer >> INTEL_GBE_TX_FIFO_SHIFT;
+	bytes = kilobytes << 10;
+
+	/* A share that is empty or no larger than the reserve carries nothing. */
+	if (kilobytes == 0U)
+		return 0U;
+	if (bytes <= INTEL_GBE_TX_FIFO_RESERVE)
+		return 0U;
+
+	/* What is left of the share once the reserve is kept back, up to the cap. */
+	limit = bytes - INTEL_GBE_TX_FIFO_RESERVE;
+	if (limit > INTEL_GBE_TX_FIFO_CAP)
+		limit = INTEL_GBE_TX_FIFO_CAP;
+
+	/* Reports the longest descriptor. */
+	return limit;
+}
+
+/*
+ * Decides the lengths of the data descriptors of one large frame in the
+ * order they go into the ring: the headers with the first bytes of the
+ * first fragment, then what remains of the first fragment, then each
+ * other fragment by itself.  count tells how many lengths were written.
+ *
+ * Reports 0, or -1 when a fragment is missing, empty or too short to give
+ * up its first bytes, there are too many of them, or a descriptor would
+ * be longer than limit; lengths and count are then left alone.
+ */
+static __inline int
+intel_gbe_tx_tso_layout(
+	uint32_t header_bytes,
+	const uint32_t *frag_lengths,
+	uint32_t frag_count,
+	uint32_t fifo_limit,
+	uint32_t *lengths,
+	uint32_t *count)
+{
+	uint32_t i;
+
+	/* Refuses a frame with no fragment, or with more than the controller is given buffers for. */
+	if (frag_count == 0U)
+		return -1;
+	if (frag_count > INTEL_GBE_TSO_MAX_SEGMENTS)
+		return -1;
+
+	/* Refuses a limit that leaves no room for any descriptor. */
+	if (fifo_limit == 0U)
+		return -1;
+
+	/* Refuses a first fragment that would be left empty by the bytes the headers take. */
+	if (frag_lengths[0] <= INTEL_GBE_TSO_PULL_BYTES)
+		return -1;
+
+	/* Refuses headers, with the bytes they take, that exceed a descriptor. */
+	if (header_bytes > fifo_limit)
+		return -1;
+	if (fifo_limit - header_bytes < INTEL_GBE_TSO_PULL_BYTES)
+		return -1;
+
+	/* Refuses a first fragment whose remainder exceeds a descriptor. */
+	if (frag_lengths[0] - INTEL_GBE_TSO_PULL_BYTES > fifo_limit)
+		return -1;
+
+	/* Refuses any other fragment that is empty or exceeds a descriptor. */
+	for (i = 1U;
+	     i < frag_count;
+	     i++) {
+		if (frag_lengths[i] == 0U)
+			return -1;
+		if (frag_lengths[i] > fifo_limit)
+			return -1;
+	}
+
+	/* The descriptor of the headers, which takes the first bytes of the first fragment. */
+	lengths[0] = header_bytes + INTEL_GBE_TSO_PULL_BYTES;
+
+	/* The rest of the first fragment. */
+	lengths[1] = frag_lengths[0] - INTEL_GBE_TSO_PULL_BYTES;
+
+	/* Every other fragment as it is. */
+	for (i = 1U;
+	     i < frag_count;
+	     i++)
+		lengths[1U + i] = frag_lengths[i];
+
+	/* The headers' descriptor and one for each fragment. */
+	*count = 1U + frag_count;
+
+	/* Succeeded: the lengths are in ring order. */
 	return 0;
 }
 
