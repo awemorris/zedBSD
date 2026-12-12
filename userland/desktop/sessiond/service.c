@@ -189,7 +189,7 @@ service_state(
 	if (model == NULL)
 		return;
 	rcconf_model_init(model);
-	error = rcconf_load(RCCONF_PATH, model);
+	error = rcconf_load_system(model);
 	enabled = 0;
 	if (error == 0)
 		error = rcconf_service_enabled(model, name, &enabled);

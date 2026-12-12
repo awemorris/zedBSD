@@ -24,6 +24,7 @@ SRCS := \
 DATA := \
 	/etc/keiland/admin.d/sysinst-list=userland/base/sysinst/sysinst-list.action \
 	/etc/keiland/admin.d/sysinst-upgrade=userland/base/sysinst/sysinst-upgrade.action \
-	/usr/share/zedbsd/moved-paths=userland/base/sysinst/moved-paths
+	/usr/share/zedbsd/moved-paths=userland/base/sysinst/moved-paths \
+	/etc/service.d/prune_moved=userland/base/sysinst/prune_moved.service
 
 include ../package.mk

@@ -142,7 +142,7 @@ servers_configured(
 	}
 
 	/* rc.conf as it is now. */
-	error = rcconf_load(RCCONF_PATH, snapshot);
+	error = rcconf_load_system(snapshot);
 	if (error != 0) {
 		fprintf(stderr, "ntpdate: cannot load %s: %s\n", RCCONF_PATH, strerror(errno));
 		free(snapshot);

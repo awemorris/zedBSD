@@ -48,7 +48,8 @@ su_classify_path(const char *rel_path)
 	static const char *const system_etc_prefixes[] = {
 		"etc/ssl/cert.pem",
 		"etc/keiland/admin.d",
-		"etc/service.d"
+		"etc/service.d",
+		"etc/defaults"
 	};
 	size_t i;
 

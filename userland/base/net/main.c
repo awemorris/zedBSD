@@ -2417,7 +2417,7 @@ wait_requested(
 	wanted = 0;
 
 	/* Handles a configuration that cannot be read, which asks for nothing. */
-	if (rcconf_load(RCCONF_PATH, snapshot) == 0 &&
+	if (rcconf_load_system(snapshot) == 0 &&
 	    rcconf_setting_get(snapshot, "networking", "wait", value,
 			       sizeof(value)) == 0)
 		wanted = strcmp(value, "true") == 0 ||

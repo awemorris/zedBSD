@@ -14,7 +14,9 @@ ZSV1 control protocol.
 
 1. PID 1 creates `/run`, `/var` and `/var/log` and removes the previous boot's
    `/run/desktop-shown` mark.
-2. It loads one complete `rc.conf` snapshot and applies its `hostname`.
+2. It loads one complete `rc.conf` snapshot (the release's
+   `/etc/defaults/rc.conf` under `/etc/rc.conf`, see below) and applies its
+   `hostname`.
 3. It runs `/sbin/mount` and `/sbin/swapon` synchronously. These commands, not
    init, read `/etc/fstab`.
 4. It opens the boot timeline `/var/log/init.log`, loads the service
@@ -63,7 +65,23 @@ services:
   full-line comments are allowed. Plain strings use only letters, digits and
   `. _ - / :`; others need one matching pair of single or double quotes, and
   a quoted string cannot contain its own delimiter.
-- The model holds at most 32 services and 4 settings per service.
+- The model holds at most 32 services and 4 settings per service, counted on
+  the merged result of the two files.
+
+**Defaults.** The release carries `/etc/defaults/rc.conf` in the same format.
+A reader (init, `service`, `net`, `ntpdate`, the session manager) loads it
+first, if it exists, and then lays `/etc/rc.conf` over it one key at a time:
+`hostname`, and for each service `enabled`, `optional` and each setting by
+name. A service that only `/etc/rc.conf` names is added, and a key that
+`/etc/rc.conf` leaves out keeps the defaults' value. The defaults file may
+leave out `hostname` (`/etc/rc.conf` still has it) and may be missing, as on a
+system from before it existed. If `/etc/rc.conf` is missing, the defaults
+alone are used when they make a complete configuration, otherwise the load
+fails as for a missing `rc.conf`. A defaults file that exists but is invalid
+fails the load. The file is replaced by an upgrade (`etc/defaults` is system
+`/etc` content for sysinst); `/etc/rc.conf` is the machine's and is never
+replaced. Today it holds only `prune_moved` (enabled, optional), whose
+service definition comes with sysinst.
 
 Load and reload are all-or-nothing: a failed reload keeps the last valid
 policy in memory and leaves running services alone. The writer emits a
@@ -72,8 +90,11 @@ canonical form (top-level keys first, services and settings in byte order).
 **Persistent updates.** `service enable NAME` and `service disable NAME` take
 an exclusive `fcntl()` lock on `/etc/rc.conf.lock` (mode `0600`), re-read the
 latest policy, write a temporary file in `/etc`, `fsync()` it and rename it
-over `/etc/rc.conf` (root-owned, mode `0644`) while holding the lock. A
-failure before the rename leaves the old file. Readers need no lock.
+over `/etc/rc.conf` (root-owned, mode `0644`) while holding the lock. The
+writer reads and writes `/etc/rc.conf` alone, so the keys of the defaults
+file are never copied into it: enabling a service that only the defaults name
+adds just `enabled: true` for it. A failure before the rename leaves the old
+file. Readers need no lock.
 
 ## `/etc/service.d/NAME`
 

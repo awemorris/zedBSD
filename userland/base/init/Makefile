@@ -6,6 +6,7 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 INIT_DATA := /etc/rc.conf=userland/base/etc/rc.conf \
+	/etc/defaults/rc.conf=userland/base/etc/defaults/rc.conf \
 	/etc/fstab=userland/base/etc/fstab \
 	/etc/net.conf=userland/base/etc/net.conf \
 	/etc/service.d/syslogd=userland/base/init/services/syslogd \
@@ -15,7 +16,6 @@ INIT_DATA := /etc/rc.conf=userland/base/etc/rc.conf \
 	/etc/service.d/cron=userland/base/init/services/cron \
 	/etc/service.d/ntpdate=userland/base/init/services/ntpdate \
 	/etc/service.d/homes=userland/base/init/services/homes \
-	/etc/service.d/prune_moved=userland/base/init/services/prune_moved \
 	/usr/libexec/make-homes=userland/base/init/make-homes
 
 INIT_SOURCES := \

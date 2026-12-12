@@ -440,7 +440,7 @@ load_rcconf_snapshot(
 		return NULL;
 
 	/* Handles a failed rcconf load operation. */
-	if (rcconf_load(RCCONF_PATH, snapshot) == 0)
+	if (rcconf_load_system(snapshot) == 0)
 		return snapshot;
 	error = errno;
 	free(snapshot);
