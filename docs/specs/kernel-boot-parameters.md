@@ -404,6 +404,16 @@ re(4) keeps it off); it is meant for a test on the machine's own controller.
 The driver reads the loader's line when it publishes the interface, and logs
 `rtl8168: re0 TCP segmentation offload on`.
 
+**`intel-gbe.tso=on`.** The Intel gigabit driver (`em0` and on) advertises TCP
+segmentation offload of IPv4 on an 82574L only, as one packet of up to 65536
+bytes (Ethernet header included) and 38 fragments, sent as a frame of several
+descriptors that the controller cuts.  An I219 logs `intel-gbe: em0 TCP
+segmentation offload not offered on the I219-LM` and ignores the token (its
+chipset's erratum).  Off without the token, as the BSD driver keeps it, because
+stalls of the transmit ring with it are not understood; it has not been run on
+a controller yet.  The driver reads the loader's line when it publishes the
+interface, and logs `intel-gbe: em0 TCP segmentation offload on`.
+
 **`fpga.no-pl-wait=1`.** ZYBO in the emulator only. The emulated device
 configuration interface never raises INIT or PCFG_DONE, so with this token,
 and only when the SLCR `PSS_IDCODE` reads 0, the driver skips those waits and

@@ -157,9 +157,10 @@ Both drivers share the same contract with the stack:
   IPv4 header's and the TCP checksum; for a frame shorter than 60 bytes, which
   the driver pads in a copy, the driver computes them itself.  Received IPv4,
   TCP and UDP checksums the controller found right are marked on the packet.
-- TCP segmentation offload (TSO) of IPv4, in `rtl8168.c` only and only with
-  the boot parameter `rtl8168.tso=on` (off by default until it has been tried
-  on the machine's own controller).  The driver then offers
+- TCP segmentation offload (TSO) of IPv4, in `rtl8168.c` (boot parameter
+  `rtl8168.tso=on`) and in `intel-gbe.c` for the 82574L only (boot parameter
+  `intel-gbe.tso=on`, section 1.2.1); off by default until it has been tried
+  on the machine's own controller.  The `rtl8168.c` form is described here.  The driver then offers
   `NET_DEVICE_CAP_SG` and `NET_DEVICE_CAP_TSO4`, up to 64000 bytes and 64
   segments (Linux's values for this descriptor layout), and sends a TSO
   packet as one frame of several descriptors: the headers (in place or in the
@@ -235,6 +236,39 @@ and, as `rtl8168.c`, `NET_DEVICE_CAP_TX_DONE` with the frames left on the
 ring at link down given back by a restart; its sent-frame interrupt is the
 transmit descriptor write-back, ICR.TXDW, unmasked as Linux's `e1000e` does
 in `IMS_ENABLE_MASK`).
+
+- **TCP segmentation offload (82574L only, boot parameter
+  `intel-gbe.tso=on`; off by default, not yet run on a controller).**  A
+  controller that is an 82574 (decided by its table entry's kind, not by the
+  PCI number) offers `NET_DEVICE_CAP_SG` and `NET_DEVICE_CAP_TSO4`, with
+  65536 bytes (Ethernet header included, Linux's default limit for `e1000e`)
+  and at most 38 fragments, when the token is on the boot command line.  It
+  logs `intel-gbe: em0 TCP segmentation offload on`.  An I219 offers neither
+  (the PCH's erratum, as Linux and FreeBSD treat it) and logs that the token
+  was not offered.  A TSO packet is sent as one frame of several descriptors:
+  a context descriptor (the IPv4 and TCP offsets and checksum places, the
+  headers' length, the segment size, and the payload length with the
+  segmentation bit), then a data descriptor of a copy of the headers in the
+  next slot's bounce buffer plus the first four bytes of the first fragment
+  (Linux's `e1000_xmit_frame` pulls those bytes so the first buffer is more
+  than the headers), then one data descriptor per fragment (the first one
+  without those four bytes); each carries the segmentation and checksum-insert
+  bits and only the last asks for its status.  The copy of the headers has the
+  IPv4 total length and header checksum zeroed (the controller fills them in
+  for each segment); the TCP checksum field is the stack's pseudo-header sum
+  without a length.  The packet, which holds the fragments' references, stays
+  on the last slot until the frame is sent.  One data descriptor holds no more
+  than the controller's transmit packet buffer allows
+  (`(PBA >> 16) KB - 96`, at most 24 KB, read once the interface is open); a
+  frame that needs more, or that does not fit (a fragment of four bytes or
+  fewer first, headers with the pulled bytes over a 2048-byte buffer,
+  an offset a context cannot name) is refused with `EOPNOTSUPP`, and TCP sends
+  its segments one by one.  The link's speed is not looked at (Linux's
+  `e1000e` keeps TSO on at 10 and 100 Mbit/s in practice; FreeBSD's `em(4)`
+  masks it there).  The FreeBSD workaround that ends a TSO frame with a
+  four-byte descriptor is not taken, as the Linux driver of this controller
+  does not have it.  FreeBSD's `em(4)` keeps TSO off by default on every
+  controller, and no 82574L has run this code yet.
 
 ### 1.3 TCP
 
@@ -735,7 +769,7 @@ Each step is checked on its own. The last part of this section lists what each s
   - descriptors are reclaimed per frame;
   - the packet reference is kept on the last slot.
   The large-send bits come from the vendors' or other systems' drivers, marked "Value referenced". FreeBSD's `re(4)` keeps TSO off by default, reportedly over corrupt segments, so each driver advertises TSO only after a test on its own hardware.
-  - Order (decided 2026-12-12): `rtl8168.c` first, behind the boot parameter `rtl8168.tso=on` until a test on the desktop machine's `re0` (built, section 1.2); the Intel 82574L second; none for the I219 (its errata); the RTL8125 family on hold.
+  - Order (decided 2026-12-12): `rtl8168.c` first, behind the boot parameter `rtl8168.tso=on` until a test on the desktop machine's `re0` (built, section 1.2); the Intel 82574L second, behind `intel-gbe.tso=on` (built, off by default, section 1.2.1, not yet run on a controller); none for the I219 (its errata); the RTL8125 family on hold.
 - Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
 
 **TCP Small Queues (built).** A connection keeps no more than about a millisecond of its data in a device's queue, so a fast sender does not fill the transmit ring (on a 1 Gbit/s Intel controller, a bulk send was refused tens of thousands of times per 256 MiB before), and what it holds back waits in TCP, where it costs nothing, instead of being built, refused and rewound (`tcp_mark_sent_locked`'s effects are not undone by a refusal). Linux 7.2's TSQ is the model.
