@@ -8,11 +8,11 @@
 /*
  * Nonlocal jumps for 64-bit RISC-V.
  *
- * clang does not implement __builtin_setjmp for RISC-V, so the saved state
- * is written out by hand.  What has to survive is what the calling
- * convention makes the callee's responsibility: s0 to s11, the return
- * address, the stack pointer and, with the double-precision floating-point
- * ABI, fs0 to fs11.
+ * setjmp, _setjmp and sigsetjmp record what the calling convention makes
+ * the callee's responsibility: s0 to s11, the return address, the stack
+ * pointer and, with the double-precision floating-point ABI, fs0 to fs11.
+ * The value of a later jump comes back in a0, so the caller never reads
+ * the buffer again.
  *
  * The buffer is an array of 8-byte slots; the C side sizes it.  Slots 0 to
  * 11 hold s0 to s11, 12 the return address, 13 the stack pointer and 14 to
@@ -22,14 +22,35 @@
 	.text
 
 /*
- * int __zed_setjmp(void *context)
+ * int setjmp(jmp_buf environment)
+ * int _setjmp(jmp_buf environment)
  *
- * Records the caller's resumable state and returns 0.
+ * Records the caller's resumable state without the signal mask and
+ * returns 0.  A later longjmp returns its value from here.
  */
 	.balign 4
-	.global __zed_setjmp
-	.type __zed_setjmp, %function
-__zed_setjmp:
+	.global setjmp
+	.type setjmp, %function
+	.global _setjmp
+	.type _setjmp, %function
+setjmp:
+_setjmp:
+	li	a1, 0
+	j	.Lsave_registers
+	.size setjmp, .-setjmp
+	.size _setjmp, .-_setjmp
+
+/*
+ * int sigsetjmp(sigjmp_buf environment, int save)
+ *
+ * Records the caller's resumable state, and the signal mask when save is
+ * not 0, and returns 0.  A later siglongjmp returns its value from here.
+ */
+	.balign 4
+	.global sigsetjmp
+	.type sigsetjmp, %function
+sigsetjmp:
+.Lsave_registers:
 	sd	s0, 0(a0)
 	sd	s1, 8(a0)
 	sd	s2, 16(a0)
@@ -58,15 +79,19 @@ __zed_setjmp:
 	fsd	fs10, 192(a0)
 	fsd	fs11, 200(a0)
 #endif
-	li	a0, 0
-	ret
-	.size __zed_setjmp, .-__zed_setjmp
+
+	/*
+	 * The mask flag is written in C.  The return address register still holds the
+	 * caller's return address, so its 0 goes straight back to the caller.
+	 */
+	tail	__zed_sigsetjmp_save
+	.size sigsetjmp, .-sigsetjmp
 
 /*
- * void __zed_longjmp(void *context, int value)
+ * void __zed_longjmp(long *state, int value)
  *
  * Restores the recorded state and returns value from the matching
- * __zed_setjmp.  The caller has already forced a zero value to one.
+ * setjmp.  The caller has already forced a zero value to one.
  */
 	.balign 4
 	.global __zed_longjmp
