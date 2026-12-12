@@ -46,6 +46,23 @@
 
 #define GETENTROPY_MAX 256
 
+/*
+ * The input queue of every terminal, in bytes: what may be typed (or written
+ * to a pseudo terminal's master) before a program reads it, in both canonical
+ * and non-canonical mode.  The queue counts bytes, not lines, so a pasted text
+ * of many short lines is kept whole until it reaches this size.  pathconf()
+ * reports the same number for a terminal.
+ */
+#define MAX_INPUT 4096
+
+/*
+ * The longest canonical input line, in bytes, its terminator included.  A
+ * line may have the whole input queue to itself, so the two limits are the
+ * same; once the line being edited holds one byte less than this, only the
+ * newline, VEOL or VEOF that ends it is taken.
+ */
+#define MAX_CANON 4096
+
 #define _POSIX_HOST_NAME_MAX 255
 
 #define _POSIX_RTSIG_MAX 8

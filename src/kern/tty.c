@@ -37,22 +37,28 @@
 
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
+#include <uapi/limits.h>
 #include <hal/hal.h>
 #include "kern/text-display.h"
 #include "tty-csi.h"
 #include <uapi/poll.h>
 #include <uapi/termios.h>
 
-#define TTY_LINE_MAX 256U
-#define TTY_RECORDS 8U
 /*
- * The characters a non-canonical read takes from.  Leaving canonical mode
- * moves every unread line, its end-of-file character, and the line being
- * edited here, so the queue holds at least what the canonical side can:
- * each record's line and the VEOF that may end it, then a full edit line.
- * That is about 2.3 KiB a terminal instead of 512 bytes.
+ * The bytes of a terminal's input queue, {MAX_INPUT}.  Canonical and
+ * non-canonical input share the queue, so the limit is on bytes alone and
+ * not on how many lines they make.  It is a multiple of eight so that the
+ * marks of the queue fill whole bytes.
  */
-#define TTY_INPUT_MAX (TTY_RECORDS * (TTY_LINE_MAX + 1U) + TTY_LINE_MAX)
+#define TTY_INPUT_MAX ((unsigned)MAX_INPUT)
+#define TTY_INPUT_MARK_BYTES (TTY_INPUT_MAX / 8U)
+
+/*
+ * The longest canonical line, {MAX_CANON}, its terminator included.  The
+ * line being edited takes text only while it is shorter than this by one
+ * byte, so the newline, VEOL or VEOF that ends it always fits in the line.
+ */
+#define TTY_CANON_MAX ((unsigned)MAX_CANON)
 #define TTY_VT_COUNT 4U
 /*
  * The bytes each virtual terminal keeps of what it showed.  A kernel for a
@@ -63,7 +69,13 @@
 #else
 #define TTY_VT_HISTORY 8192U
 #endif
-#define TTY_ECHO_MAX (TTY_LINE_MAX * 6U + 4U)
+/*
+ * The echo one input byte can produce.  An ordinary byte echoes at most two
+ * characters; erasing a word or reprinting the line echoes up to six for each
+ * byte of the line, so this covers a line of 256 bytes, and the echo of a
+ * longer one is cut short (the line itself is kept whole).
+ */
+#define TTY_ECHO_MAX (256U * 6U + 4U)
 #define TTY_VDISABLE ((cc_t)0xffU)
 
 /*
@@ -74,22 +86,6 @@
 #define PTY_MAX TTY_PTY_MAX
 #define PTY_OUTPUT_MAX 4096U
 
-/*
- * One completed canonical line waiting to be read.
- *
- * A line ended by VEOF carries no terminator in its data; it is marked as
- * an end of file instead, and the VEOF character it was ended with is kept
- * so that leaving canonical mode can hand that character to a
- * non-canonical reader, as the BSD line discipline does.
- */
-struct tty_record {
-	uint8_t data[TTY_LINE_MAX];
-	size_t length;
-	size_t offset;
-	unsigned eof;
-	uint8_t eof_char;
-};
-
 struct tty {
 	struct spinlock lock;
 	struct wait_queue read_waitq;
@@ -99,16 +95,30 @@ struct tty {
 	pid_t session;
 	pid_t foreground_pgrp;
 	uint64_t association_generation;
-	uint8_t edit[TTY_LINE_MAX];
-	size_t edit_used;
-	struct tty_record records[TTY_RECORDS];
-	unsigned record_head;
-	unsigned record_tail;
-	unsigned record_used;
+
+	/*
+	 * The input queue, a ring of input_used bytes from input_tail.
+	 *
+	 * In canonical mode its first line_used bytes are completed lines
+	 * and the rest is the line being edited.  The last byte of each
+	 * completed line is marked in input_ends_line; a line ended by VEOF
+	 * keeps that VEOF byte as its last byte and is marked in
+	 * input_ends_file as well, so a canonical read returns the bytes
+	 * before it and drops it, while a non-canonical reader, after the
+	 * mode changes, receives it as the BSD line discipline delivers it.
+	 * Outside canonical mode line_used is zero and the marks mean
+	 * nothing; entering canonical mode marks the queue afresh.  Since
+	 * both modes read the same bytes, changing mode moves nothing and
+	 * loses nothing.  A byte keeps its marks only while it is in a
+	 * completed line: a byte added to the queue is unmarked.
+	 */
 	uint8_t input[TTY_INPUT_MAX];
+	uint8_t input_ends_line[TTY_INPUT_MARK_BYTES];
+	uint8_t input_ends_file[TTY_INPUT_MARK_BYTES];
 	unsigned input_head;
 	unsigned input_tail;
 	unsigned input_used;
+	unsigned line_used;
 	unsigned hungup;
 	unsigned output_stopped;
 	unsigned output_stopped_by_ixon;
@@ -119,6 +129,22 @@ enum tty_background_operation {
 	TTY_BACKGROUND_READ,
 	TTY_BACKGROUND_WRITE,
 	TTY_BACKGROUND_CONTROL,
+};
+
+/*
+ * What one byte typed in canonical mode does to the line being edited.
+ *
+ * Only an unquoted byte can be anything but text; VLNEXT makes the next
+ * byte text whatever it is.
+ */
+enum tty_edit_action {
+	TTY_EDIT_TEXT,
+	TTY_EDIT_ERASE,
+	TTY_EDIT_KILL,
+	TTY_EDIT_WORD_ERASE,
+	TTY_EDIT_REPRINT,
+	TTY_EDIT_END_LINE,
+	TTY_EDIT_END_FILE,
 };
 
 struct tty_input_result {
@@ -223,11 +249,22 @@ static void tty_console_text(unsigned vt, const char *bytes, unsigned length);
 static void tty_console_attributed_byte(char byte, uint8_t attribute);
 static void tty_render(unsigned vt, const char *bytes, size_t length);
 static void tty_echo(struct tty *tty, const char *bytes, size_t length);
-static void tty_commit_locked(struct tty *tty, unsigned eof, uint8_t eof_char);
+static unsigned tty_input_index(const struct tty *tty, unsigned offset);
+static unsigned tty_input_mark(const uint8_t *marks, unsigned index);
+static void tty_input_set_mark(uint8_t *marks, unsigned index, unsigned marked);
+static void tty_input_append_locked(struct tty *tty, uint8_t byte);
+static uint8_t tty_input_take_locked(struct tty *tty);
+static uint8_t tty_edit_last(const struct tty *tty);
+static uint8_t tty_edit_remove_last_locked(struct tty *tty);
+static void tty_end_line_locked(struct tty *tty, unsigned ends_file);
 static int tty_cc_matches(const struct tty *tty, unsigned index, uint8_t byte);
 static void tty_echo_append(struct tty_input_result *result, uint8_t byte);
 static void tty_echo_character(const struct tty *tty, struct tty_input_result *result, uint8_t byte);
 static void tty_echo_erase(const struct tty *tty, struct tty_input_result *result, uint8_t byte);
+static void tty_echo_queue_full(const struct tty *tty, struct tty_input_result *result);
+static enum tty_edit_action tty_canonical_action(const struct tty *tty, uint8_t byte);
+static void tty_erase_word_locked(struct tty *tty, struct tty_input_result *result);
+static void tty_canonical_byte_locked(struct tty *tty, uint8_t byte, int quoted, struct tty_input_result *result);
 static void tty_input_byte_locked(struct tty *tty, uint8_t byte, struct tty_input_result *result);
 static void tty_switch_mode_locked(struct tty *tty, unsigned old_lflag);
 static int tty_process_controls(struct tty *tty, struct process *process);
@@ -475,12 +512,10 @@ tty_console_input_event(
 		irq = spin_lock_irqsave(&tty->lock);
 		if ((tty->termios.c_lflag & ICANON) == 0 &&
 		    TTY_INPUT_MAX - tty->input_used >= sequence_length) {
-			for (index = 0; index < sequence_length; index++) {
-				tty->input[tty->input_head] = (uint8_t)sequence[index];
-				tty->input_head = (tty->input_head + 1U) % TTY_INPUT_MAX;
-			}
+			for (index = 0; index < sequence_length; index++)
+				tty_input_append_locked(tty, (uint8_t)sequence[index]);
 
-			tty->input_used += sequence_length;
+			/* The whole sequence is readable at once. */
 			waitq_wake_all(&tty->read_waitq);
 			accepted = 1;
 		}
@@ -1158,11 +1193,11 @@ tty_instance_poll(
 	if (tty == NULL || revents == NULL)
 		return EINVAL;
 
-	/* Readable with a record or input byte; writable unless flow-stopped. */
+	/* Readable with a completed line or an input byte; writable unless flow-stopped. */
 	irq = spin_lock_irqsave(&tty->lock);
 
 	if ((tty->termios.c_lflag & ICANON) != 0)
-		readable = tty->record_used != 0;
+		readable = tty->line_used != 0;
 	else
 		readable = tty->input_used != 0;
 	if (readable)
@@ -1352,7 +1387,7 @@ tty_test_vlnext_ixon(
 	tty_default_termios(&tty.termios);
 	stop = tty.termios.c_cc[VSTOP];
 	tty_input_byte_locked(&tty, tty.termios.c_cc[VLNEXT], &result);
-	if (!tty.literal_next || tty.edit_used != 0)
+	if (!tty.literal_next || tty.input_used != 0)
 		return 0;
 
 	/* The quoted VSTOP is input, not flow control. */
@@ -1361,9 +1396,9 @@ tty_test_vlnext_ixon(
 		return 0;
 	if (tty.output_stopped)
 		return 0;
-	if (tty.edit_used != 1)
+	if (tty.input_used != 1 || tty.line_used != 0)
 		return 0;
-	if (tty.edit[0] != stop)
+	if (tty.input[tty.input_tail] != stop)
 		return 0;
 	return 1;
 }
@@ -1374,13 +1409,10 @@ static void
 tty_flush_input_locked(
 	struct tty *tty)
 {
-	tty->edit_used = 0;
-	tty->record_head = 0;
-	tty->record_tail = 0;
-	tty->record_used = 0;
 	tty->input_head = 0;
 	tty->input_tail = 0;
 	tty->input_used = 0;
+	tty->line_used = 0;
 	tty->literal_next = 0;
 }
 
@@ -1782,36 +1814,153 @@ tty_echo(
 	spin_unlock_irqrestore(&console_output_lock, irq);
 }
 
-/* Completes the edited line as a record for readers. */
-static void
-tty_commit_locked(
-	struct tty *tty,
-	unsigned eof,
-	uint8_t eof_char)
+/* Names the queue slot that lies a number of bytes after the oldest byte. */
+static unsigned
+tty_input_index(
+	const struct tty *tty,
+	unsigned offset)
 {
-	struct tty_record *record;
+	/* Reports the slot, wrapping around the ring. */
+	return (tty->input_tail + offset) % TTY_INPUT_MAX;
+}
+
+/* Tests whether a queue slot is marked in one of the queue's mark maps. */
+static unsigned
+tty_input_mark(
+	const uint8_t *marks,
+	unsigned index)
+{
+	/* Each byte of the map carries the marks of eight slots. */
+	if ((marks[index / 8U] & (1U << (index % 8U))) == 0)
+		return 0;
+
+	/* Reports a marked slot. */
+	return 1;
+}
+
+/* Sets or clears the mark of a queue slot in one of the queue's mark maps. */
+static void
+tty_input_set_mark(
+	uint8_t *marks,
+	unsigned index,
+	unsigned marked)
+{
+	uint8_t bit;
+
+	/* Each byte of the map carries the marks of eight slots. */
+	bit = (uint8_t)(1U << (index % 8U));
+
+	/* Records whether the slot is marked. */
+	if (marked) {
+		marks[index / 8U] |= bit;
+	} else {
+		marks[index / 8U] &= (uint8_t)~bit;
+	}
+}
+
+/*
+ * Adds a byte at the end of the input queue.
+ *
+ * The caller has made sure there is room.  The byte belongs to no completed
+ * line yet, so it is unmarked.  The caller wakes the readers when the byte
+ * makes something readable.
+ */
+static void
+tty_input_append_locked(
+	struct tty *tty,
+	uint8_t byte)
+{
+	/* Stores the byte in the next free slot, without marks. */
+	tty->input[tty->input_head] = byte;
+	tty_input_set_mark(tty->input_ends_line, tty->input_head, 0);
+	tty_input_set_mark(tty->input_ends_file, tty->input_head, 0);
+
+	/* Makes the slot part of the queue. */
+	tty->input_head = (tty->input_head + 1U) % TTY_INPUT_MAX;
+	tty->input_used++;
+}
+
+/*
+ * Takes the oldest byte off the input queue.
+ *
+ * The caller has made sure the queue is not empty.  A byte taken from a
+ * completed line shortens the completed lines with it, so line_used never
+ * counts more bytes than the queue holds, whichever mode the reader is in.
+ */
+static uint8_t
+tty_input_take_locked(
+	struct tty *tty)
+{
+	uint8_t byte;
+
+	/* Reads the byte and frees its slot. */
+	byte = tty->input[tty->input_tail];
+	tty->input_tail = (tty->input_tail + 1U) % TTY_INPUT_MAX;
+	tty->input_used--;
+
+	/* The byte belonged to a completed line while any is left. */
+	if (tty->line_used != 0)
+		tty->line_used--;
+
+	/* Reports the byte taken. */
+	return byte;
+}
+
+/* Reads the last byte of the line being edited, which is not empty. */
+static uint8_t
+tty_edit_last(
+	const struct tty *tty)
+{
+	unsigned index;
+
+	/* The last byte of the line is the newest byte of the queue. */
+	index = (tty->input_head + TTY_INPUT_MAX - 1U) % TTY_INPUT_MAX;
+
+	/* Reports the byte. */
+	return tty->input[index];
+}
+
+/* Takes back the last byte of the line being edited, which is not empty. */
+static uint8_t
+tty_edit_remove_last_locked(
+	struct tty *tty)
+{
+	uint8_t erased;
+
+	/* Frees the newest slot of the queue. */
+	tty->input_head = (tty->input_head + TTY_INPUT_MAX - 1U) % TTY_INPUT_MAX;
+	tty->input_used--;
+	erased = tty->input[tty->input_head];
+
+	/* Reports the byte taken back, for the echo that rubs it out. */
+	return erased;
+}
+
+/*
+ * Completes the line being edited, whose last byte was just added.
+ *
+ * That byte is the newline, VEOL or VEOF that ended the line, or, when the
+ * line is passed on unterminated, its last byte of text.  The line becomes
+ * readable by a canonical reader.
+ */
+static void
+tty_end_line_locked(
+	struct tty *tty,
+	unsigned ends_file)
+{
+	unsigned index;
 
 	/*
-	 * A full line queue cannot take the line.  The callers refuse input
-	 * while every record is in use, so this only guards against one that
-	 * did not: the line is dropped rather than left in the edit buffer to
-	 * run into the next one.
+	 * Marks the end of the line, and whether it is an end of file, on the
+	 * newest byte of the queue: a canonical read stops after a byte that
+	 * ends a line and drops one that ends a file.
 	 */
-	if (tty->record_used == TTY_RECORDS) {
-		tty->edit_used = 0;
-		return;
-	}
+	index = (tty->input_head + TTY_INPUT_MAX - 1U) % TTY_INPUT_MAX;
+	tty_input_set_mark(tty->input_ends_line, index, 1);
+	tty_input_set_mark(tty->input_ends_file, index, ends_file);
 
-	/* Copies the line into the next record and wakes the readers. */
-	record = &tty->records[tty->record_head];
-	kern_memcpy(record->data, tty->edit, tty->edit_used);
-	record->length = tty->edit_used;
-	record->offset = 0;
-	record->eof = eof;
-	record->eof_char = eof_char;
-	tty->edit_used = 0;
-	tty->record_head = (tty->record_head + 1U) % TTY_RECORDS;
-	tty->record_used++;
+	/* The whole queue is now completed lines, so readers can have them. */
+	tty->line_used = tty->input_used;
 	waitq_wake_all(&tty->read_waitq);
 }
 
@@ -1886,105 +2035,285 @@ tty_echo_erase(
 }
 
 /*
+ * Rings the bell for a byte the full input queue cannot take.
+ *
+ * The byte is discarded.  POSIX leaves a full queue ({MAX_INPUT}) and an
+ * overlong line ({MAX_CANON}) to the implementation; BSD and Linux discard
+ * the byte and, under their default IMAXBEL, ring the bell.  This termios has
+ * no IMAXBEL, so the bell is rung when input is echoed.  No line runs into
+ * the next one: the bytes already queued are kept as they are.
+ */
+static void
+tty_echo_queue_full(
+	const struct tty *tty,
+	struct tty_input_result *result)
+{
+	/* Echoes the bell in place of the byte. */
+	if ((tty->termios.c_lflag & ECHO) != 0)
+		tty_echo_append(result, '\a');
+}
+
+/* Names what an unquoted byte typed in canonical mode does to the line. */
+static enum tty_edit_action
+tty_canonical_action(
+	const struct tty *tty,
+	uint8_t byte)
+{
+	int matches;
+
+	/* VERASE takes back the last byte of the line. */
+	matches = tty_cc_matches(tty, VERASE, byte);
+	if (matches)
+		return TTY_EDIT_ERASE;
+
+	/* VKILL takes back the whole line. */
+	matches = tty_cc_matches(tty, VKILL, byte);
+	if (matches)
+		return TTY_EDIT_KILL;
+
+	/* VWERASE and VREPRINT are extensions, honoured under IEXTEN. */
+	if ((tty->termios.c_lflag & IEXTEN) != 0) {
+		matches = tty_cc_matches(tty, VWERASE, byte);
+		if (matches)
+			return TTY_EDIT_WORD_ERASE;
+
+		/* VREPRINT shows the line again. */
+		matches = tty_cc_matches(tty, VREPRINT, byte);
+		if (matches)
+			return TTY_EDIT_REPRINT;
+	}
+
+	/* VEOF ends the line as an end of file. */
+	matches = tty_cc_matches(tty, VEOF, byte);
+	if (matches)
+		return TTY_EDIT_END_FILE;
+
+	/* A newline ends the line. */
+	if (byte == '\n')
+		return TTY_EDIT_END_LINE;
+
+	/* So does VEOL. */
+	matches = tty_cc_matches(tty, VEOL, byte);
+	if (matches)
+		return TTY_EDIT_END_LINE;
+
+	/* Anything else is text of the line. */
+	return TTY_EDIT_TEXT;
+}
+
+/* Takes back the trailing blanks of the line being edited, then the word before them. */
+static void
+tty_erase_word_locked(
+	struct tty *tty,
+	struct tty_input_result *result)
+{
+	unsigned rub_out;
+	uint8_t last;
+	uint8_t erased;
+
+	/* Each byte taken back is rubbed out on the screen under ECHOE. */
+	rub_out = 0;
+	if ((tty->termios.c_lflag & (ECHO | ECHOE)) == (ECHO | ECHOE))
+		rub_out = 1;
+
+	/* Takes back the blanks at the end of the line. */
+	while (tty->input_used != tty->line_used) {
+		last = tty_edit_last(tty);
+		if (last != ' ' && last != '\t')
+			break;
+
+		/* Takes the byte back and rubs it out. */
+		erased = tty_edit_remove_last_locked(tty);
+		if (rub_out)
+			tty_echo_erase(tty, result, erased);
+	}
+
+	/* Takes back the word before them, up to the previous blank. */
+	while (tty->input_used != tty->line_used) {
+		last = tty_edit_last(tty);
+		if (last == ' ' || last == '\t')
+			break;
+
+		/* Takes the byte back and rubs it out. */
+		erased = tty_edit_remove_last_locked(tty);
+		if (rub_out)
+			tty_echo_erase(tty, result, erased);
+	}
+}
+
+/*
+ * Edits the line being typed with one byte in canonical mode.
+ *
+ * The line is the end of the input queue, after the completed lines.  Text
+ * is taken while the queue and the line each keep one byte free, so the
+ * byte that ends the line always fits; a byte that does not fit is
+ * discarded with the bell.
+ */
+static void
+tty_canonical_byte_locked(
+	struct tty *tty,
+	uint8_t byte,
+	int quoted,
+	struct tty_input_result *result)
+{
+	enum tty_edit_action action;
+	unsigned lflag;
+	unsigned edit_length;
+	unsigned ends_file;
+	unsigned index;
+	unsigned i;
+	uint8_t erased;
+
+	/* The line being edited is what follows the completed lines. */
+	lflag = tty->termios.c_lflag;
+	edit_length = tty->input_used - tty->line_used;
+
+	/* Names what the byte does; a quoted byte is only text. */
+	action = TTY_EDIT_TEXT;
+	if (!quoted)
+		action = tty_canonical_action(tty, byte);
+
+	/* Applies the byte to the line. */
+	switch (action) {
+	case TTY_EDIT_ERASE:
+		/* Takes back the last byte typed, when the line has one. */
+		if (edit_length == 0)
+			break;
+
+		/* Rubs the byte out on the screen under ECHOE. */
+		erased = tty_edit_remove_last_locked(tty);
+		if ((lflag & (ECHO | ECHOE)) == (ECHO | ECHOE))
+			tty_echo_erase(tty, result, erased);
+
+		break;
+	case TTY_EDIT_KILL:
+		/* Takes back the whole line: the queue ends with the completed lines. */
+		tty->input_head = tty_input_index(tty, tty->line_used);
+		tty->input_used = tty->line_used;
+		if ((lflag & ECHOK) != 0)
+			tty_echo_append(result, '\n');
+
+		break;
+	case TTY_EDIT_WORD_ERASE:
+		/* Takes back the last word typed. */
+		tty_erase_word_locked(tty, result);
+		break;
+	case TTY_EDIT_REPRINT:
+		/* Shows the line again on a line of its own. */
+		if ((lflag & ECHO) == 0)
+			break;
+
+		/* Starts a new screen line, then echoes each byte of the line. */
+		tty_echo_append(result, '\n');
+		for (i = 0; i < edit_length; i++) {
+			index = tty_input_index(tty, tty->line_used + i);
+			tty_echo_character(tty, result, tty->input[index]);
+		}
+
+		break;
+	case TTY_EDIT_END_LINE:
+	case TTY_EDIT_END_FILE:
+		/* A queue without a free byte has no room even for the end of a line. */
+		if (tty->input_used == TTY_INPUT_MAX) {
+			tty_echo_queue_full(tty, result);
+			break;
+		}
+
+		/*
+		 * Keeps the newline, VEOL or VEOF as the last byte of the line
+		 * and completes the line.  A VEOF is dropped by the canonical
+		 * read and is not echoed.
+		 */
+		ends_file = 0;
+		if (action == TTY_EDIT_END_FILE)
+			ends_file = 1;
+
+		/* Adds the end and hands the completed line to the readers. */
+		tty_input_append_locked(tty, byte);
+		tty_end_line_locked(tty, ends_file);
+		if (!ends_file && (lflag & (ECHO | ECHONL)) != 0)
+			tty_echo_append(result, byte);
+
+		break;
+	case TTY_EDIT_TEXT:
+	default:
+		/* Text may not take the byte kept for the end of the line. */
+		if (tty->input_used >= TTY_INPUT_MAX - 1U ||
+		    edit_length >= TTY_CANON_MAX - 1U) {
+			tty_echo_queue_full(tty, result);
+			break;
+		}
+
+		/* Adds the byte to the line. */
+		tty_input_append_locked(tty, byte);
+		if ((lflag & ECHO) != 0)
+			tty_echo_character(tty, result, byte);
+
+		break;
+	}
+}
+
+/*
  * Carries what was typed across a change between line and character input.
  *
- * Lines being edited or waiting to be read live apart from the characters a
- * non-canonical read takes, so a program that switches modes while input is
- * pending (a shell's line editor does, before every command) would otherwise
- * find nothing, or only part of what was typed.  Leaving canonical mode makes
- * the unread lines, then the line being edited, readable as characters, in
- * the order they were typed; a line ended by VEOF is followed by that VEOF
- * character, so a pending end of file reaches a character reader as the
- * BSD line discipline delivers it (a line editor reads it as end of file).
- * The character queue is sized to take all of it.  Entering canonical mode
- * turns the pending characters into lines, each ending at a newline or VEOL,
- * or at VEOF as an end of file, the rest becoming the line being edited;
- * once every record holds a line, the remaining characters are discarded,
- * as typed input is.  termios already holds the new settings.
+ * Both modes read the one input queue, so a program that switches modes
+ * while input is pending (a shell's line editor does, before every command)
+ * finds every byte it would have found otherwise, in the order typed.
+ * Leaving canonical mode only forgets where the lines end: the completed
+ * lines, each with the VEOF that may have ended it, and the line being
+ * edited become characters, so a pending end of file reaches a character
+ * reader as the BSD line discipline delivers it (a line editor reads it as
+ * end of file).  Entering canonical mode reads the pending characters as
+ * typed lines, each ending at a newline or VEOL, or at VEOF as an end of
+ * file; the rest is the line being edited.  A rest too long to be a
+ * canonical line could never take its end, so it is passed on as a line of
+ * its own and nothing is discarded.  termios already holds the new settings.
  */
 static void
 tty_switch_mode_locked(
 	struct tty *tty,
 	unsigned old_lflag)
 {
-	struct tty_record *record;
 	unsigned new_lflag;
-	uint8_t byte;
-	int ends_file;
+	unsigned index;
+	unsigned offset;
 	int ends_line;
-	size_t i;
+	int ends_file;
+	uint8_t byte;
 
 	new_lflag = tty->termios.c_lflag;
 
-	/* Leaving canonical mode: lines become characters. */
+	/* Leaving canonical mode: every queued byte becomes a character. */
 	if ((old_lflag & ICANON) != 0 && (new_lflag & ICANON) == 0) {
-		while (tty->record_used != 0) {
-			record = &tty->records[tty->record_tail];
-			for (i = record->offset; i < record->length; i++) {
-				if (tty->input_used == TTY_INPUT_MAX)
-					break;
-				tty->input[tty->input_head] = record->data[i];
-				tty->input_head = (tty->input_head + 1U) % TTY_INPUT_MAX;
-				tty->input_used++;
-			}
-
-			/* A line ended by VEOF passes the VEOF on after its bytes. */
-			if (record->eof && tty->input_used < TTY_INPUT_MAX) {
-				tty->input[tty->input_head] = record->eof_char;
-				tty->input_head = (tty->input_head + 1U) % TTY_INPUT_MAX;
-				tty->input_used++;
-			}
-
-			/* Takes the emptied record off the line queue. */
-			tty->record_tail = (tty->record_tail + 1U) % TTY_RECORDS;
-			tty->record_used--;
-		}
-
-		/* The line being edited follows the completed lines. */
-		for (i = 0; i < tty->edit_used; i++) {
-			if (tty->input_used == TTY_INPUT_MAX)
-				break;
-			tty->input[tty->input_head] = tty->edit[i];
-			tty->input_head = (tty->input_head + 1U) % TTY_INPUT_MAX;
-			tty->input_used++;
-		}
-		tty->edit_used = 0;
+		tty->line_used = 0;
 		return;
 	}
 
-	/* Entering canonical mode: characters become lines. */
+	/* Entering canonical mode: the queued characters become lines. */
 	if ((old_lflag & ICANON) == 0 && (new_lflag & ICANON) != 0) {
-		while (tty->input_used != 0) {
-			byte = tty->input[tty->input_tail];
-			tty->input_tail = (tty->input_tail + 1U) % TTY_INPUT_MAX;
-			tty->input_used--;
+		tty->line_used = 0;
+		for (offset = 0; offset < tty->input_used; offset++) {
+			index = tty_input_index(tty, offset);
+			byte = tty->input[index];
 
-			/* A full line queue discards the rest, as typed input is. */
-			if (tty->record_used == TTY_RECORDS)
-				continue;
-
-			/* A VEOF ends the line as an end of file and is not kept in it. */
+			/* A VEOF ends a line as an end of file. */
 			ends_file = tty_cc_matches(tty, VEOF, byte);
-			if (ends_file) {
-				tty_commit_locked(tty, 1, byte);
-				continue;
-			}
 
-			/* Adds the byte to the line being edited while it has room. */
-			if (tty->edit_used < TTY_LINE_MAX) {
-				tty->edit[tty->edit_used] = byte;
-				tty->edit_used++;
-			}
-
-			/* A newline ends the line, and so does VEOL. */
+			/* A newline ends a line, and so do VEOL and VEOF. */
 			ends_line = tty_cc_matches(tty, VEOL, byte);
-			if (byte == '\n')
+			if (byte == '\n' || ends_file)
 				ends_line = 1;
 
-			/* Completes an ended line as a record for readers. */
+			/* Marks the byte afresh; the lines end after the last end. */
+			tty_input_set_mark(tty->input_ends_line, index, (unsigned)ends_line);
+			tty_input_set_mark(tty->input_ends_file, index, (unsigned)ends_file);
 			if (ends_line)
-				tty_commit_locked(tty, 0, 0);
+				tty->line_used = offset + 1U;
 		}
+
+		/* A rest that cannot take its end is a line of its own. */
+		if (tty->input_used - tty->line_used >= TTY_CANON_MAX)
+			tty_end_line_locked(tty, 0);
 	}
 }
 
@@ -1997,8 +2326,6 @@ tty_input_byte_locked(
 {
 	unsigned lflag;
 	int quoted;
-	uint8_t erased;
-	size_t i;
 
 	quoted = 0;
 
@@ -2084,79 +2411,10 @@ tty_input_byte_locked(
 
 	/* Canonical mode edits the line; otherwise the byte is queued as is. */
 	if ((lflag & ICANON) != 0) {
-		if (!quoted && tty_cc_matches(tty, VERASE, byte)) {
-			if (tty->edit_used != 0) {
-				tty->edit_used--;
-				erased = tty->edit[tty->edit_used];
-				if ((lflag & (ECHO | ECHOE)) == (ECHO | ECHOE))
-					tty_echo_erase(tty, result, erased);
-			}
-		} else if (!quoted && tty_cc_matches(tty, VKILL, byte)) {
-			tty->edit_used = 0;
-			if ((lflag & ECHOK) != 0)
-				tty_echo_append(result, '\n');
-		} else if (!quoted && (lflag & IEXTEN) != 0 &&
-		    tty_cc_matches(tty, VWERASE, byte)) {
-			/* Erases the trailing blanks, then the word before them. */
-			while (tty->edit_used != 0 &&
-			    (tty->edit[tty->edit_used - 1U] == ' ' ||
-			     tty->edit[tty->edit_used - 1U] == '\t')) {
-				tty->edit_used--;
-				erased = tty->edit[tty->edit_used];
-				if ((lflag & (ECHO | ECHOE)) == (ECHO | ECHOE))
-					tty_echo_erase(tty, result, erased);
-			}
-			while (tty->edit_used != 0 &&
-			    tty->edit[tty->edit_used - 1U] != ' ' &&
-			    tty->edit[tty->edit_used - 1U] != '\t') {
-				tty->edit_used--;
-				erased = tty->edit[tty->edit_used];
-				if ((lflag & (ECHO | ECHOE)) == (ECHO | ECHOE))
-					tty_echo_erase(tty, result, erased);
-			}
-		} else if (!quoted && (lflag & IEXTEN) != 0 &&
-		    tty_cc_matches(tty, VREPRINT, byte)) {
-			if ((lflag & ECHO) != 0) {
-				tty_echo_append(result, '\n');
-				for (i = 0; i < tty->edit_used; i++)
-					tty_echo_character(tty, result, tty->edit[i]);
-			}
-		} else if (tty->record_used == TTY_RECORDS) {
-			/*
-			 * Every record holds a line nobody has read, so the input
-			 * queue is full ({MAX_INPUT} reached, which POSIX leaves to
-			 * the implementation).  The byte is discarded and, when
-			 * input is echoed, the bell is rung in its place, as BSD
-			 * and Linux do under their default IMAXBEL; no line runs
-			 * into the next one.  The edit buffer is empty here: the
-			 * line whose completion filled the queue emptied it.
-			 */
-			if ((lflag & ECHO) != 0)
-				tty_echo_append(result, '\a');
-		} else if (!quoted && tty_cc_matches(tty, VEOF, byte)) {
-			tty_commit_locked(tty, 1, byte);
-		} else if (!quoted &&
-		    (byte == '\n' || tty_cc_matches(tty, VEOL, byte))) {
-			if (tty->edit_used < TTY_LINE_MAX) {
-				tty->edit[tty->edit_used] = byte;
-				tty->edit_used++;
-			}
-
-			tty_commit_locked(tty, 0, 0);
-			if ((lflag & (ECHO | ECHONL)) != 0)
-				tty_echo_append(result, byte);
-		} else {
-			if (tty->edit_used < TTY_LINE_MAX) {
-				tty->edit[tty->edit_used] = byte;
-				tty->edit_used++;
-				if ((lflag & ECHO) != 0)
-					tty_echo_character(tty, result, byte);
-			}
-		}
+		tty_canonical_byte_locked(tty, byte, quoted, result);
 	} else if (tty->input_used < TTY_INPUT_MAX) {
-		tty->input[tty->input_head] = byte;
-		tty->input_head = (tty->input_head + 1U) % TTY_INPUT_MAX;
-		tty->input_used++;
+		/* A character is readable as soon as it is queued. */
+		tty_input_append_locked(tty, byte);
 		waitq_wake_all(&tty->read_waitq);
 		if ((lflag & ECHO) != 0)
 			tty_echo_character(tty, result, byte);
@@ -2392,7 +2650,7 @@ tty_wait_output_enabled(
 	return 0;
 }
 
-/* Reads from the next complete line record. */
+/* Reads from the next completed line. */
 static ssize_t
 tty_read_canonical(
 	struct tty *tty,
@@ -2402,16 +2660,21 @@ tty_read_canonical(
 {
 	uint8_t *output;
 	unsigned long irq;
-	struct tty_record *record;
+	unsigned line_length;
+	unsigned text_length;
+	unsigned index;
+	unsigned ends_line;
+	unsigned ends_file;
 	size_t count;
+	size_t i;
 	uint64_t sequence;
 	int error;
 
 	output = buffer;
 	irq = spin_lock_irqsave(&tty->lock);
 
-	/* Waits for a record; hangup is end of file. */
-	while (tty->record_used == 0) {
+	/* Waits for a completed line; hangup is end of file. */
+	while (tty->line_used == 0) {
 		if (tty->hungup) {
 			spin_unlock_irqrestore(&tty->lock, irq);
 			return 0;
@@ -2423,7 +2686,7 @@ tty_read_canonical(
 		}
 
 		/*
-		 * Sleeps until a record arrives.  EAGAIN means a wakeup came
+		 * Sleeps until a line arrives.  EAGAIN means a wakeup came
 		 * while the sleep had the lock dropped to look for signals,
 		 * and the loop looks again.
 		 */
@@ -2436,22 +2699,40 @@ tty_read_canonical(
 		}
 	}
 
-	/* Copies from the record, consuming it once fully read. */
-	record = &tty->records[tty->record_tail];
-	if (record->eof && record->length == 0) {
-		count = 0;
-	} else {
-		count = record->length - record->offset;
-		if (count > size)
-			count = size;
-		kern_memcpy(output, record->data + record->offset, count);
-		record->offset += count;
+	/*
+	 * Finds where the oldest line ends: at the first byte marked as the
+	 * end of a line, which the completed lines always contain.
+	 */
+	line_length = 0;
+	ends_line = 0;
+	while (!ends_line && line_length < tty->line_used) {
+		index = tty_input_index(tty, line_length);
+		ends_line = tty_input_mark(tty->input_ends_line, index);
+		line_length++;
 	}
 
-	if (record->offset == record->length) {
-		tty->record_tail = (tty->record_tail + 1U) % TTY_RECORDS;
-		tty->record_used--;
-	}
+	/*
+	 * A line ended by VEOF reads as the bytes before the VEOF; one with
+	 * none reads as end of file.  Any other line keeps its terminator.
+	 */
+	index = tty_input_index(tty, line_length - 1U);
+	ends_file = tty_input_mark(tty->input_ends_file, index);
+	text_length = line_length;
+	if (ends_file)
+		text_length--;
+
+	/* Copies as much of the line as fits; the rest waits for the next read. */
+	count = text_length;
+	if (count > size)
+		count = size;
+
+	/* Takes those bytes off the queue into the reader's buffer. */
+	for (i = 0; i < count; i++)
+		output[i] = tty_input_take_locked(tty);
+
+	/* Drops the VEOF once the bytes before it are read. */
+	if (ends_file && count == text_length)
+		(void)tty_input_take_locked(tty);
 
 	spin_unlock_irqrestore(&tty->lock, irq);
 
@@ -2558,11 +2839,10 @@ tty_read_noncanonical(
 	count = tty->input_used;
 	if (count > size)
 		count = size;
-	for (i = 0; i < count; i++) {
-		output[i] = tty->input[tty->input_tail];
-		tty->input_tail = (tty->input_tail + 1U) % TTY_INPUT_MAX;
-		tty->input_used--;
-	}
+
+	/* Takes those bytes off the queue into the reader's buffer. */
+	for (i = 0; i < count; i++)
+		output[i] = tty_input_take_locked(tty);
 
 	spin_unlock_irqrestore(&tty->lock, irq);
 
@@ -3773,7 +4053,7 @@ pty_slave_poll(
 	irq = spin_lock_irqsave(&tty->lock);
 
 	if ((tty->termios.c_lflag & ICANON) != 0)
-		readable = tty->record_used != 0;
+		readable = tty->line_used != 0;
 	else
 		readable = tty->input_used != 0;
 	if (readable)
