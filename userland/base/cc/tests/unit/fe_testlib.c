@@ -130,10 +130,15 @@ int
 fe_test_parse(
 	struct fe_test_unit *unit)
 {
-	ZC_UNUSED_PARAMETER(unit);
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Reads every external declaration of the unit. */
+	status = fe_parse_translation_unit(&unit->ctx);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the unit was read without an error. */
+	return 0;
 }
 
 /*
@@ -191,11 +196,32 @@ fe_test_type_of(
 	struct fe_test_unit *unit,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(unit);
-	ZC_UNUSED_PARAMETER(name);
+	static char text[1024];
+	struct fe_symbol *symbol;
+	struct zc_buf buffer;
+	size_t length;
 
-	ZC_STUB();
-	return NULL;
+	/* Finds the declaration that is visible by that name. */
+	symbol = fe_scope_lookup(&unit->ctx, name);
+	if (symbol == NULL)
+		return NULL;
+
+	if (symbol->type == NULL)
+		return NULL;
+
+	/* Prints the type, then copies the text into the buffer that outlives the call. */
+	zc_buf_init(&buffer);
+	fe_type_print(symbol->type, &buffer);
+	length = buffer.length;
+	if (length >= sizeof(text))
+		length = sizeof(text) - 1;
+
+	memcpy(text, buffer.data, length);
+	text[length] = '\0';
+	zc_buf_free(&buffer);
+
+	/* Succeeded: the printed type. */
+	return text;
 }
 
 /*

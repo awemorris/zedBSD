@@ -14,6 +14,20 @@
  * A declarator is read as written (pointers, a name or a nested declarator,
  * suffixes) and then turned into a type from the inside out.  The
  * typedef-name rule decides whether an identifier starts a declaration.
+ *
+ * Every declaration creates a symbol in the innermost scope.  An identifier
+ * with linkage also has one translation-unit-wide entity, which the first
+ * declaration of the name creates and every later declaration points to;
+ * the entity carries the type merged from all of them and the facts about
+ * definitions.  The parameters of a function are declared in a prototype
+ * scope while the parameter list is read and again, from the same symbols,
+ * when the function has a body, so the body sees them in its outermost
+ * scope.
+ *
+ * In the syntax-only mode an operand that needs a constant expression (an
+ * array length, a bit-field width, an enumerator value, an assertion) is
+ * read without the expression parser: a single integer literal gives its
+ * value, anything else is skipped and left unevaluated.
  */
 
 #include <string.h>
@@ -25,6 +39,15 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
+
+/* No storage class may be written (members and type names). */
+#define DECL_STORAGE_NONE		0
+
+/* Any storage class may be written (declarations). */
+#define DECL_STORAGE_ANY		1
+
+/* Only register may be written (parameters). */
+#define DECL_STORAGE_REGISTER		2
 
 /*
  * The type-specifier words a declaration-specifiers sequence counts.
@@ -92,305 +115,2169 @@ struct fe_declarator {
 	struct fe_attrs attrs;
 };
 
-ZC_STUB_STATIC static int parse_external_declaration(struct fe_ctx *ctx);
-ZC_STUB_STATIC static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
-ZC_STUB_STATIC static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
-ZC_STUB_STATIC static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind);
-ZC_STUB_STATIC static int parse_member_declarations(struct fe_ctx *ctx, struct fe_record *record);
-ZC_STUB_STATIC static const struct fe_type *parse_enum(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
-ZC_STUB_STATIC static int parse_pointers(struct fe_ctx *ctx, struct fe_declarator *declarator);
-ZC_STUB_STATIC static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
-ZC_STUB_STATIC static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
-ZC_STUB_STATIC static int nested_declarator_follows(struct fe_ctx *ctx, int allow_abstract);
-ZC_STUB_STATIC static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
-ZC_STUB_STATIC static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_derive *derive, const struct fe_type *base);
-ZC_STUB_STATIC static const struct fe_type *adjust_parameter_type(struct fe_ctx *ctx, const struct fe_type *type);
-ZC_STUB_STATIC static struct fe_derive *declarator_function(const struct fe_declarator *declarator);
-ZC_STUB_STATIC static struct fe_symbol *declare(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int is_definition, int has_initializer);
-ZC_STUB_STATIC static enum fe_linkage decide_linkage(struct fe_ctx *ctx, enum fe_storage storage, int is_function, const char *name, struct fe_symbol **prior);
-ZC_STUB_STATIC static int redeclare(struct fe_ctx *ctx, struct fe_symbol *prior, struct fe_symbol *entity, const struct fe_type *type, const struct zc_loc *loc);
-ZC_STUB_STATIC static int parse_init_declarators(struct fe_ctx *ctx, struct fe_declspec *spec, struct fe_declarator *first, struct zc_vec *locals);
-ZC_STUB_STATIC static int parse_function_definition(struct fe_ctx *ctx, struct fe_declspec *spec, struct fe_declarator *declarator);
-ZC_STUB_STATIC static int parse_old_style_declarations(struct fe_ctx *ctx, struct fe_derive *derive);
-ZC_STUB_STATIC static int parse_static_assert(struct fe_ctx *ctx);
-ZC_STUB_STATIC static void skip_declaration(struct fe_ctx *ctx);
+/*
+ * For each word that can start a type-specifier combination, how many times
+ * every word may appear with it (C90 6.5.2: the lists of permitted sets).
+ *
+ * The rows are the head words void, _Bool, char, short, float, double and the
+ * integer words (int, long, signed, unsigned alone), in the order of
+ * enum spec_head; the columns are the words of enum fe_spec_word.  signed and
+ * unsigned together are refused separately.
+ *
+ * Values referenced: [C90] 6.5.2 Type specifiers, the constraint list; long
+ * long and _Bool are the extensions of the dialect, _Complex is C99 6.7.2.
+ */
+static const unsigned spec_allowed[7][FE_SPEC_COUNT] = {
+	/* void */		{ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	/* _Bool */		{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 },
+	/* char */		{ 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0 },
+	/* short */		{ 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0 },
+	/* float */		{ 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
+	/* double */		{ 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1 },
+	/* integers */		{ 0, 0, 0, 1, 2, 0, 0, 1, 1, 0, 0 }
+};
+
+/*
+ * The head word of a type-specifier combination, which picks the row of
+ * spec_allowed.
+ */
+enum spec_head {
+	SPEC_HEAD_VOID, SPEC_HEAD_BOOL, SPEC_HEAD_CHAR, SPEC_HEAD_SHORT,
+	SPEC_HEAD_FLOAT, SPEC_HEAD_DOUBLE, SPEC_HEAD_INTEGER
+};
+
+static int parse_external_declaration(struct fe_ctx *ctx);
+static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
+static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
+static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind);
+static int parse_member_declarations(struct fe_ctx *ctx, struct fe_record *record);
+static const struct fe_type *parse_enum(struct fe_ctx *ctx);
+static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
+static int parse_pointers(struct fe_ctx *ctx, struct fe_declarator *declarator);
+static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
+static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
+static int nested_declarator_follows(struct fe_ctx *ctx, int allow_abstract);
+static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
+static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_derive *derive, const struct fe_type *base);
+static const struct fe_type *adjust_parameter_type(struct fe_ctx *ctx, const struct fe_type *type);
+static struct fe_derive *declarator_function(const struct fe_declarator *declarator);
+static struct fe_symbol *declare(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int is_definition, int has_initializer);
+static enum fe_linkage decide_linkage(struct fe_ctx *ctx, enum fe_storage storage, int is_function, const char *name, struct fe_symbol **prior);
+static int redeclare(struct fe_ctx *ctx, struct fe_symbol *prior, struct fe_symbol *entity, const struct fe_type *type, const struct zc_loc *loc);
+static int parse_init_declarators(struct fe_ctx *ctx, struct fe_declspec *spec, struct fe_declarator *first, struct zc_vec *locals);
+static int parse_function_definition(struct fe_ctx *ctx, struct fe_declspec *spec, struct fe_declarator *declarator);
+static int parse_old_style_declarations(struct fe_ctx *ctx, struct fe_derive *derive);
+static int parse_static_assert(struct fe_ctx *ctx);
+static void skip_declaration(struct fe_ctx *ctx);
 ZC_STUB_STATIC static int parse_alignas(struct fe_ctx *ctx, struct fe_declspec *spec);
 ZC_STUB_STATIC static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx);
 ZC_STUB_STATIC static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
-ZC_STUB_STATIC static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
+static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
 ZC_STUB_STATIC static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
+static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
+static int token_is_keyword(struct fe_ctx *ctx, unsigned distance, enum fe_keyword keyword);
+static int token_is_end(struct fe_ctx *ctx);
+static int specifier_keyword(enum fe_keyword keyword, int with_storage);
+static int token_starts_specifiers(struct fe_ctx *ctx, unsigned distance, int with_storage);
+static int declspec_is_empty(const struct fe_declspec *spec);
+static int declares_nothing(const struct fe_declspec *spec);
+static int in_system_header(struct fe_ctx *ctx);
+static int attrs_present(const struct fe_attrs *attrs);
+static void merge_attrs(struct fe_attrs *into, const struct fe_attrs *from);
+static int parse_attributes_if_present(struct fe_ctx *ctx, struct fe_attrs *attrs);
+static int skip_operand(struct fe_ctx *ctx);
+static int parse_constant_expression(struct fe_ctx *ctx, const char *what, struct fe_expr **expr);
+static int evaluate_constant(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
+static void skip_initializer(struct fe_ctx *ctx);
+static void skip_to_close_paren(struct fe_ctx *ctx);
+static int expect_semicolon(struct fe_ctx *ctx);
+static int parse_identifier_list(struct fe_ctx *ctx, struct fe_derive *derive);
+static int parse_parameter_list(struct fe_ctx *ctx, struct fe_derive *derive);
+static int declarator_is_flexible(const struct fe_declarator *declarator);
+static int record_names_collide(const struct fe_member *members, unsigned count, const char *name);
+static int anonymous_names_collide(struct fe_ctx *ctx, const struct fe_member *members, unsigned count, const struct fe_record *inner);
+static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base);
+static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
+static int declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value);
+static struct fe_function *function_new(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_type *type, struct fe_derive *derive);
+static int enter_parameters(struct fe_ctx *ctx, const struct fe_derive *derive);
+static int check_object_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int has_initializer);
 
 /*
- * External declarations until EOF; 0, or -1 when errors were reported.
+ * Parses external declarations until the end of the input.
+ *
+ * Returns 0, or -1 when errors were reported.  An empty translation unit
+ * is an extension of the dialect.
  */
 int
 fe_parse_translation_unit(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	unsigned long declaration_count;
+	unsigned long start_line;
+	unsigned long start_column;
+	int at_end;
+	int from_system;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	errors_before = ctx->diag->error_count;
+	declaration_count = 0;
+
+	/* Parses one external declaration after another until the input ends. */
+	for (;;) {
+		at_end = token_is_end(ctx);
+		if (at_end != 0)
+			break;
+
+		token = fe_peek(&ctx->lexer, 0);
+		start_line = token->loc.line;
+		start_column = token->loc.column;
+
+		status = parse_external_declaration(ctx);
+		declaration_count++;
+
+		/* A declaration that failed without consuming anything would repeat forever, so one token is dropped. */
+		if (status != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			if (token->kind != FE_T_EOF &&
+			    token->loc.line == start_line &&
+			    token->loc.column == start_column)
+				fe_advance(&ctx->lexer);
+		}
+	}
+
+	/* A translation unit with no declaration is outside C90. */
+	if (declaration_count == 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		from_system = token->from_system_header;
+		fe_extension(ctx, &loc, from_system, FE_EXT_EMPTY_TU, "an empty translation unit");
+	}
+
+	/* Reports whether any error was diagnosed while reading the unit. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the whole unit was read without an error. */
+	return 0;
 }
 
 /*
- * Current token can begin declaration-specifiers.
+ * Tells whether the current token can begin declaration-specifiers.
+ *
+ * A _Static_assert declaration counts, so that a block parser sends it here
+ * rather than to the expression parser.
  */
 int
 fe_is_declaration_start(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	int starts;
+	int is_assert;
 
-	ZC_STUB();
+	/* Storage classes, type words, qualifiers and typedef names begin the specifiers. */
+	starts = token_starts_specifiers(ctx, 0, 1);
+	if (starts != 0)
+		return 1;
+
+	/* An assertion is a declaration too. */
+	is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
+	if (is_assert != 0)
+		return 1;
+
+	/* Anything else begins a statement or an expression. */
 	return 0;
 }
 
 /*
- * Token at distance begins a type-name (6.5.5).
+ * Tells whether the token at distance begins a type-name (C90 6.5.5).
+ *
+ * A type-name has no storage class, so the words that can start one are the
+ * type specifiers, the qualifiers and the typedef names.
  */
 int
 fe_is_type_name_start(
 	struct fe_ctx *ctx,
 	unsigned distance)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(distance);
+	int starts;
 
-	ZC_STUB();
+	/* The same words as a declaration, without the storage classes. */
+	starts = token_starts_specifiers(ctx, distance, 0);
+
+	/* Reports whether the token begins a type name. */
+	if (starts != 0)
+		return 1;
+
 	return 0;
 }
 
 /*
- * One block-scope declaration; appends struct fe_local_decl; 0 / -1.
+ * Parses one block-scope declaration and appends its objects to locals.
+ *
+ * Returns 0, or -1 after a diagnostic.  The locals are struct fe_local_decl
+ * entries for the objects with automatic storage; a function definition is
+ * not allowed here.
  */
 int
 fe_parse_block_declaration(
 	struct fe_ctx *ctx,
 	struct zc_vec *locals)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(locals);
+	struct fe_declspec spec;
+	struct fe_declarator *declarator;
+	struct fe_derive *function;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int is_assert;
+	int has_semicolon;
+	int is_brace;
+	int status;
+	int nothing;
 
-	ZC_STUB();
-	return -1;
+	/* A static assertion has no specifiers. */
+	is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
+	if (is_assert != 0) {
+		status = parse_static_assert(ctx);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* Reads the specifiers; a damaged one is skipped to the end of the declaration. */
+	status = parse_declspec(ctx, &spec, DECL_STORAGE_ANY, 1);
+	if (status != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* A declaration with no declarator declares a tag or an enumeration, or nothing. */
+	has_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (has_semicolon != 0) {
+		/* Checks the combination of specifiers once, then takes the semicolon. */
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		declspec_type(ctx, &spec);
+		fe_advance(&ctx->lexer);
+
+		nothing = declares_nothing(&spec);
+		if (nothing != 0) {
+			zc_error(ctx->diag, &loc, "declaration does not declare anything");
+			return -1;
+		}
+
+		return 0;
+	}
+
+	/* Reads the first declarator. */
+	declarator = parse_declarator(ctx, 0, 1);
+	if (declarator == NULL) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* A function cannot be defined inside a block. */
+	function = declarator_function(declarator);
+	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+	if (function != NULL && is_brace != 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		zc_error(ctx->diag, &loc, "a function definition is not allowed here");
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* Reads the declarators and their initializers. */
+	status = parse_init_declarators(ctx, &spec, declarator, locals);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the declaration is read. */
+	return 0;
 }
 
 /*
- * 6.5.5; returns int after an error.
+ * Parses a type-name (C90 6.5.5) and returns its type.
+ *
+ * The type is int after an error, so a caller can go on.
  */
 const struct fe_type *
 fe_parse_type_name(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_declspec spec;
+	struct fe_declarator *declarator;
+	const struct fe_type *base;
+	const struct fe_type *type;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	/* Reads the specifiers and qualifiers, which must name a type. */
+	status = parse_declspec(ctx, &spec, DECL_STORAGE_NONE, 0);
+	if (status != 0)
+		return ctx->basic[FE_TY_INT];
+
+	base = declspec_type(ctx, &spec);
+
+	/* Reads the abstract declarator, which has no name. */
+	declarator = parse_declarator(ctx, 1, 0);
+	if (declarator == NULL)
+		return ctx->basic[FE_TY_INT];
+
+	/* A name here would be a declaration, not a type name. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind == FE_T_IDENT) {
+		loc = token->loc;
+		zc_error(ctx->diag, &loc, "unexpected identifier '%s' in a type name", token->spelling);
+		return ctx->basic[FE_TY_INT];
+	}
+
+	/* Builds the type the abstract declarator gives to the specifiers. */
+	type = declarator_type(ctx, declarator, base);
+
+	/* Succeeded: the type the name denotes. */
+	return type;
 }
 
 /* Parses one external declaration or function definition. */
-ZC_STUB_STATIC static int
+static int
 parse_external_declaration(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_declspec spec;
+	struct fe_declarator *declarator;
+	struct fe_derive *function;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	enum fe_punct punct;
+	int is_semicolon;
+	int is_assert;
+	int is_brace;
+	int is_open_paren;
+	int is_star;
+	int is_identifier;
+	int has_identifier_list;
+	int status;
+	int nothing;
 
-	ZC_STUB();
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+
+	/* A lone semicolon is not a C90 declaration, but it is harmless. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (is_semicolon != 0) {
+		if (ctx->options->pedantic != 0 && token->from_system_header == 0)
+			zc_warning(ctx->diag, &loc, "ISO C does not allow an extra ';' outside of a function");
+
+		fe_advance(&ctx->lexer);
+		return 0;
+	}
+
+	/* A closing brace with no opening one cannot belong to any declaration. */
+	is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
+	if (is_brace != 0) {
+		zc_error(ctx->diag, &loc, "extraneous '}' at file scope");
+		fe_advance(&ctx->lexer);
+		return -1;
+	}
+
+	/* A static assertion has no specifiers. */
+	is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
+	if (is_assert != 0) {
+		status = parse_static_assert(ctx);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* Reads the specifiers, which may be missing when a function has an implicit int result. */
+	status = parse_declspec(ctx, &spec, DECL_STORAGE_ANY, 1);
+	if (status != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* With no specifier at all a declarator has to follow, so the declaration is a function with an int result. */
+	nothing = declspec_is_empty(&spec);
+	if (nothing != 0) {
+		is_identifier = 0;
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_IDENT)
+			is_identifier = 1;
+
+		is_star = token_is_punct(ctx, 0, FE_P_STAR);
+		is_open_paren = token_is_punct(ctx, 0, FE_P_LPAREN);
+		if (is_identifier == 0 &&
+		    is_star == 0 &&
+		    is_open_paren == 0) {
+			zc_error(ctx->diag, &loc, "expected a declaration");
+			skip_declaration(ctx);
+			return -1;
+		}
+	}
+
+	/* A declaration with no declarator declares a tag or an enumeration, or nothing. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (is_semicolon != 0) {
+		declspec_type(ctx, &spec);
+		fe_advance(&ctx->lexer);
+
+		nothing = declares_nothing(&spec);
+		if (nothing != 0) {
+			zc_error(ctx->diag, &loc, "declaration does not declare anything");
+			return -1;
+		}
+
+		return 0;
+	}
+
+	/* Reads the first declarator. */
+	declarator = parse_declarator(ctx, 0, 1);
+	if (declarator == NULL) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* A function declarator followed by a body, or by the declarations of an identifier list, starts a definition. */
+	function = declarator_function(declarator);
+	if (function != NULL) {
+		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+		has_identifier_list = 0;
+		if (function->identifier_count != 0) {
+			has_identifier_list = 1;
+			token = fe_peek(&ctx->lexer, 0);
+			punct = token->punct;
+			if (token->kind == FE_T_PUNCT &&
+			    (punct == FE_P_SEMICOLON ||
+			     punct == FE_P_COMMA ||
+			     punct == FE_P_ASSIGN))
+				has_identifier_list = 0;
+		}
+
+		/* A function declarator followed by a body, or by the declarations of an identifier list, starts a definition. */
+		if (is_brace != 0 || has_identifier_list != 0) {
+			status = parse_function_definition(ctx, &spec, declarator);
+			if (status != 0)
+				return -1;
+
+			return 0;
+		}
+	}
+
+	/* Everything else is a list of declarators with optional initializers. */
+	status = parse_init_declarators(ctx, &spec, declarator, NULL);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the declaration is read. */
 	return 0;
 }
 
-/* Parses declaration specifiers, with or without storage classes. */
-ZC_STUB_STATIC static int
+/*
+ * Parses declaration specifiers, with or without storage classes.
+ *
+ * allow_storage is DECL_STORAGE_NONE, DECL_STORAGE_ANY or
+ * DECL_STORAGE_REGISTER; allow_implicit says whether the type specifier may
+ * be left out.  Returns 0, or -1 after a diagnostic.
+ */
+static int
 parse_declspec(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec,
 	int allow_storage,
 	int allow_implicit)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(allow_storage);
-	ZC_UNUSED_PARAMETER(allow_implicit);
+	const struct fe_token *token;
+	struct fe_symbol *symbol;
+	const struct fe_type *type;
+	struct zc_loc loc;
+	const char *spelling;
+	enum fe_keyword keyword;
+	enum fe_spec_word word;
+	unsigned qualifier;
+	int from_system;
+	int is_typedef_name;
+	int is_paren;
+	int failed;
+	int finished;
+	int status;
 
-	ZC_STUB();
+	memset(spec, 0, sizeof(*spec));
+	token = fe_peek(&ctx->lexer, 0);
+	spec->loc = token->loc;
+	failed = 0;
+
+	/* Reads specifier words until a token that is not one. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		from_system = token->from_system_header;
+		spelling = token->spelling;
+
+		/* An identifier is a typedef name only while no type word has been seen. */
+		if (token->kind == FE_T_IDENT) {
+			if (spec->has_type_word != 0)
+				break;
+
+			is_typedef_name = fe_is_typedef_name(ctx, spelling);
+			if (is_typedef_name == 0)
+				break;
+
+			symbol = fe_scope_lookup(ctx, spelling);
+			spec->named = symbol->type;
+			spec->has_type_word = 1;
+			fe_advance(&ctx->lexer);
+			continue;
+		}
+
+		/* Only a keyword can be a specifier word from here on. */
+		if (token->kind != FE_T_KEYWORD)
+			break;
+
+		keyword = token->keyword;
+		finished = 0;
+
+		/* Takes the word the keyword stands for. */
+		switch (keyword) {
+		case FE_KW_TYPEDEF:
+		case FE_KW_EXTERN:
+		case FE_KW_STATIC:
+		case FE_KW_AUTO:
+		case FE_KW_REGISTER:
+			/* A storage class that is refused is diagnosed and otherwise ignored, so the declaration is still read. */
+			if (allow_storage == DECL_STORAGE_NONE) {
+				zc_error(ctx->diag, &loc, "a storage class is not allowed here");
+			} else if (allow_storage == DECL_STORAGE_REGISTER && keyword != FE_KW_REGISTER) {
+				zc_error(ctx->diag, &loc, "only 'register' is allowed as a storage class of a parameter");
+			} else {
+				spec->storage_count++;
+				if (spec->storage_count > 1) {
+					zc_error(ctx->diag, &loc, "multiple storage classes in declaration specifiers");
+				} else if (keyword == FE_KW_TYPEDEF) {
+					spec->storage = FE_SC_TYPEDEF;
+				} else if (keyword == FE_KW_EXTERN) {
+					spec->storage = FE_SC_EXTERN;
+				} else if (keyword == FE_KW_STATIC) {
+					spec->storage = FE_SC_STATIC;
+				} else if (keyword == FE_KW_AUTO) {
+					spec->storage = FE_SC_AUTO;
+				} else {
+					spec->storage = FE_SC_REGISTER;
+				}
+			}
+
+			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_VOID:
+		case FE_KW_CHAR:
+		case FE_KW_SHORT:
+		case FE_KW_INT:
+		case FE_KW_LONG:
+		case FE_KW_FLOAT:
+		case FE_KW_DOUBLE:
+		case FE_KW_SIGNED:
+		case FE_KW_SIGNED_ALT:
+		case FE_KW_UNSIGNED:
+		case FE_KW_BOOL:
+		case FE_KW_COMPLEX:
+			/* Counts the word; declspec_type decides whether the combination is allowed. */
+			word = FE_SPEC_VOID;
+			if (keyword == FE_KW_CHAR)
+				word = FE_SPEC_CHAR;
+			else if (keyword == FE_KW_SHORT)
+				word = FE_SPEC_SHORT;
+			else if (keyword == FE_KW_INT)
+				word = FE_SPEC_INT;
+			else if (keyword == FE_KW_LONG)
+				word = FE_SPEC_LONG;
+			else if (keyword == FE_KW_FLOAT)
+				word = FE_SPEC_FLOAT;
+			else if (keyword == FE_KW_DOUBLE)
+				word = FE_SPEC_DOUBLE;
+			else if (keyword == FE_KW_SIGNED || keyword == FE_KW_SIGNED_ALT)
+				word = FE_SPEC_SIGNED;
+			else if (keyword == FE_KW_UNSIGNED)
+				word = FE_SPEC_UNSIGNED;
+			else if (keyword == FE_KW_BOOL)
+				word = FE_SPEC_BOOL;
+			else if (keyword == FE_KW_COMPLEX)
+				word = FE_SPEC_COMPLEX;
+
+			spec->counts[word]++;
+			spec->has_type_word = 1;
+
+			/* _Bool and long long are extensions of the dialect. */
+			if (keyword == FE_KW_BOOL)
+				fe_extension(ctx, &loc, from_system, FE_EXT_BOOL, "_Bool");
+
+			/* long long is an extension of the dialect. */
+			if (keyword == FE_KW_LONG && spec->counts[FE_SPEC_LONG] == 2)
+				fe_extension(ctx, &loc, from_system, FE_EXT_LONG_LONG, "long long");
+
+			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_STRUCT:
+		case FE_KW_UNION:
+		case FE_KW_ENUM:
+			/* A tagged type cannot be combined with another type word. */
+			if (spec->named != NULL) {
+				zc_error(ctx->diag, &loc, "two or more data types in declaration specifiers");
+			}
+
+			/* Reads the specifier, which consumes its own tokens. */
+			if (keyword == FE_KW_STRUCT)
+				type = parse_struct_or_union(ctx, FE_TY_STRUCT);
+			else if (keyword == FE_KW_UNION)
+				type = parse_struct_or_union(ctx, FE_TY_UNION);
+			else
+				type = parse_enum(ctx);
+
+			spec->named = type;
+			spec->has_type_word = 1;
+			break;
+
+		case FE_KW_CONST:
+		case FE_KW_CONST_ALT:
+		case FE_KW_VOLATILE:
+		case FE_KW_VOLATILE_ALT:
+		case FE_KW_RESTRICT:
+			/* Takes the qualifier; writing one twice in the same specifiers is refused. */
+			qualifier = FE_QUAL_CONST;
+			if (keyword == FE_KW_VOLATILE || keyword == FE_KW_VOLATILE_ALT)
+				qualifier = FE_QUAL_VOLATILE;
+			else if (keyword == FE_KW_RESTRICT)
+				qualifier = FE_QUAL_RESTRICT;
+
+			/* restrict is an extension of the dialect. */
+			if (keyword == FE_KW_RESTRICT)
+				fe_extension(ctx, &loc, from_system, FE_EXT_RESTRICT, spelling);
+
+			/* Writing the same qualifier twice in one list is refused outside a system header. */
+			if ((spec->quals & qualifier) != 0 && from_system == 0)
+				zc_error(ctx->diag, &loc, "duplicate '%s'", spelling);
+
+			spec->quals |= qualifier;
+			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_ATOMIC:
+			/* _Atomic(type) names a type; the bare word is a qualifier. */
+			is_paren = token_is_punct(ctx, 1, FE_P_LPAREN);
+			if (is_paren != 0) {
+				type = parse_atomic_specifier(ctx);
+				spec->named = type;
+				spec->has_type_word = 1;
+			} else {
+				spec->quals |= FE_QUAL_ATOMIC;
+				fe_advance(&ctx->lexer);
+			}
+
+			break;
+
+		case FE_KW_INLINE:
+			/* A function specifier; inline is an extension of the dialect. */
+			spec->is_inline = 1;
+			fe_extension(ctx, &loc, from_system, FE_EXT_INLINE, spelling);
+			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_NORETURN:
+			spec->is_noreturn = 1;
+			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_THREAD_LOCAL:
+			spec->is_thread_local = 1;
+			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_ALIGNAS:
+			/* Reads the whole specifier. */
+			status = parse_alignas(ctx, spec);
+			if (status != 0)
+				failed = 1;
+
+			break;
+
+		case FE_KW_ATTRIBUTE:
+			/* Collects the attribute lists into the specifiers. */
+			status = parse_attributes_if_present(ctx, &spec->attrs);
+			if (status != 0)
+				failed = 1;
+
+			break;
+
+		case FE_KW_EXTENSION:
+			/* __extension__ only silences pedantic diagnostics, which the system headers do not get anyway. */
+			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_VA_LIST:
+			/* __builtin_va_list is the target's va_list type. */
+			if (spec->named != NULL)
+				zc_error(ctx->diag, &loc, "two or more data types in declaration specifiers");
+
+			spec->named = ctx->va_list_type;
+			spec->has_type_word = 1;
+			fe_advance(&ctx->lexer);
+			break;
+
+		default:
+			finished = 1;
+			break;
+		}
+
+		/* A token that is not a specifier word ends the sequence. */
+		if (finished != 0)
+			break;
+	}
+
+	/* A type specifier that is required has to be there. */
+	if (spec->has_type_word == 0 && allow_implicit == 0) {
+		zc_error(ctx->diag, &spec->loc, "expected a type specifier");
+		failed = 1;
+	}
+
+	/* Reports whether the specifiers were damaged. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the specifiers are read. */
 	return 0;
 }
 
-/* The combinations of 6.5.2. */
-ZC_STUB_STATIC static const struct fe_type *
+/*
+ * Turns the specifiers into the type they name, with their qualifiers.
+ *
+ * The permitted combinations are those of C90 6.5.2 plus long long and
+ * _Bool; any other combination is an error and gives int.
+ */
+static const struct fe_type *
 declspec_type(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
+	const struct fe_type *type;
+	enum spec_head head;
+	enum fe_type_kind kind;
+	unsigned word;
+	int valid;
+	int has_words;
+	int is_unsigned;
+	int is_signed;
+	unsigned long_count;
 
-	ZC_STUB();
-	return NULL;
+	valid = 1;
+	has_words = 0;
+	for (word = 0; word < (unsigned)FE_SPEC_COUNT; word++) {
+		if (spec->counts[word] != 0)
+			has_words = 1;
+	}
+
+	/* A named type (a tagged type, a typedef name, va_list) stands alone. */
+	if (spec->named != NULL) {
+		if (has_words != 0) {
+			zc_error(ctx->diag, &spec->loc, "invalid combination of type specifiers");
+			type = ctx->basic[FE_TY_INT];
+		} else {
+			type = spec->named;
+		}
+
+		/* The qualifiers written apply to the type that the word names. */
+		if (spec->quals != 0)
+			type = fe_type_qualified(ctx, type, spec->quals);
+
+		/* Succeeded: the named type with its qualifiers. */
+		return type;
+	}
+
+	/* No type word at all is the implicit int, which -Wall mentions. */
+	if (has_words == 0) {
+		if (ctx->options->warn_all != 0)
+			zc_warning(ctx->diag, &spec->loc, "type defaults to 'int' in declaration");
+
+		type = ctx->basic[FE_TY_INT];
+		if (spec->quals != 0)
+			type = fe_type_qualified(ctx, type, spec->quals);
+
+		/* Succeeded: int with its qualifiers. */
+		return type;
+	}
+
+	/* The first of the head words in the order of the rows picks the permitted set. */
+	head = SPEC_HEAD_INTEGER;
+	if (spec->counts[FE_SPEC_VOID] != 0)
+		head = SPEC_HEAD_VOID;
+	else if (spec->counts[FE_SPEC_BOOL] != 0)
+		head = SPEC_HEAD_BOOL;
+	else if (spec->counts[FE_SPEC_CHAR] != 0)
+		head = SPEC_HEAD_CHAR;
+	else if (spec->counts[FE_SPEC_SHORT] != 0)
+		head = SPEC_HEAD_SHORT;
+	else if (spec->counts[FE_SPEC_FLOAT] != 0)
+		head = SPEC_HEAD_FLOAT;
+	else if (spec->counts[FE_SPEC_DOUBLE] != 0)
+		head = SPEC_HEAD_DOUBLE;
+
+	/* Every word must appear no more often than the set allows. */
+	for (word = 0; word < (unsigned)FE_SPEC_COUNT; word++) {
+		if (spec->counts[word] > spec_allowed[head][word])
+			valid = 0;
+	}
+
+	/* The head word itself must be there (a lone _Complex has none). */
+	if (head == SPEC_HEAD_FLOAT && spec->counts[FE_SPEC_FLOAT] == 0)
+		valid = 0;
+
+	/* signed and unsigned exclude each other. */
+	if (spec->counts[FE_SPEC_SIGNED] != 0 && spec->counts[FE_SPEC_UNSIGNED] != 0)
+		valid = 0;
+
+	/* _Complex goes only with a floating type. */
+	if (head == SPEC_HEAD_INTEGER && spec->counts[FE_SPEC_COMPLEX] != 0)
+		valid = 0;
+
+	/* A combination that is not in the list is refused and replaced by int. */
+	if (valid == 0) {
+		zc_error(ctx->diag, &spec->loc, "invalid combination of type specifiers");
+		type = ctx->basic[FE_TY_INT];
+		if (spec->quals != 0)
+			type = fe_type_qualified(ctx, type, spec->quals);
+
+		/* Reports the replacement. */
+		return type;
+	}
+
+	/* Chooses the kind from the head word and the sign. */
+	is_unsigned = 0;
+	if (spec->counts[FE_SPEC_UNSIGNED] != 0)
+		is_unsigned = 1;
+
+	is_signed = 0;
+	if (spec->counts[FE_SPEC_SIGNED] != 0)
+		is_signed = 1;
+
+	long_count = spec->counts[FE_SPEC_LONG];
+	kind = FE_TY_INT;
+	switch (head) {
+	case SPEC_HEAD_VOID:
+		kind = FE_TY_VOID;
+		break;
+
+	case SPEC_HEAD_BOOL:
+		kind = FE_TY_BOOL;
+		break;
+
+	case SPEC_HEAD_CHAR:
+		kind = FE_TY_CHAR;
+		if (is_signed != 0)
+			kind = FE_TY_SCHAR;
+		else if (is_unsigned != 0)
+			kind = FE_TY_UCHAR;
+
+		break;
+
+	case SPEC_HEAD_SHORT:
+		kind = FE_TY_SHORT;
+		if (is_unsigned != 0)
+			kind = FE_TY_USHORT;
+
+		break;
+
+	case SPEC_HEAD_FLOAT:
+		kind = FE_TY_FLOAT;
+		if (spec->counts[FE_SPEC_COMPLEX] != 0)
+			kind = FE_TY_COMPLEX_FLOAT;
+
+		break;
+
+	case SPEC_HEAD_DOUBLE:
+		kind = FE_TY_DOUBLE;
+		if (long_count != 0)
+			kind = FE_TY_LDOUBLE;
+
+		/* A complex type takes the complex kind of the floating type. */
+		if (spec->counts[FE_SPEC_COMPLEX] != 0) {
+			kind = FE_TY_COMPLEX_DOUBLE;
+			if (long_count != 0)
+				kind = FE_TY_COMPLEX_LDOUBLE;
+		}
+
+		break;
+
+	case SPEC_HEAD_INTEGER:
+		kind = FE_TY_INT;
+		if (long_count == 2)
+			kind = FE_TY_LLONG;
+		else if (long_count == 1)
+			kind = FE_TY_LONG;
+
+		/* unsigned selects the unsigned kind of the integer type. */
+		if (is_unsigned != 0) {
+			if (kind == FE_TY_LLONG)
+				kind = FE_TY_ULLONG;
+			else if (kind == FE_TY_LONG)
+				kind = FE_TY_ULONG;
+			else
+				kind = FE_TY_UINT;
+		}
+
+		break;
+
+	default:
+		break;
+	}
+
+	/* Takes the shared basic type and adds the qualifiers. */
+	type = fe_type_basic(ctx, kind);
+	if (spec->quals != 0)
+		type = fe_type_qualified(ctx, type, spec->quals);
+
+	/* Succeeded: the type the words name. */
+	return type;
 }
 
 /* Parses a struct or union specifier and its member list. */
-ZC_STUB_STATIC static const struct fe_type *
+static const struct fe_type *
 parse_struct_or_union(
 	struct fe_ctx *ctx,
 	enum fe_type_kind kind)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
+	const struct fe_token *token;
+	struct fe_record *record;
+	struct fe_attrs attrs;
+	const char *tag;
+	struct zc_loc loc;
+	struct zc_loc tag_loc;
+	const char *kind_name;
+	int has_brace;
+	int has_semicolon;
+	int has_attrs;
+	int declare_here;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	kind_name = "struct";
+	if (kind == FE_TY_UNION)
+		kind_name = "union";
+
+	/* Takes the keyword. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	/* Reads attributes written before the tag. */
+	memset(&attrs, 0, sizeof(attrs));
+	status = parse_attributes_if_present(ctx, &attrs);
+	if (status != 0)
+		return ctx->basic[FE_TY_INT];
+
+	/* Reads the tag, when there is one. */
+	tag = NULL;
+	tag_loc = loc;
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind == FE_T_IDENT) {
+		tag = token->spelling;
+		tag_loc = token->loc;
+		fe_advance(&ctx->lexer);
+	}
+
+	/* A member list defines the type. */
+	has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+	if (has_brace != 0) {
+		record = NULL;
+		if (tag != NULL)
+			record = tag_record(ctx, tag, kind, &tag_loc, 1);
+
+		/* A tag defined twice in one scope, or by another kind, gets a fresh record that is not entered in the scope, so the members still parse. */
+		if (record != NULL && record->complete != 0) {
+			zc_error(ctx->diag, &tag_loc, "redefinition of '%s %s'", kind_name, tag);
+			record = NULL;
+		}
+
+		/* A tag that cannot be used gets a fresh record so the members still parse. */
+		if (record == NULL)
+			record = fe_record_new(ctx, kind, tag, &loc);
+
+		/* Enters the member list; the layout attributes must be set before the record is completed. */
+		fe_advance(&ctx->lexer);
+		has_attrs = attrs_present(&attrs);
+		if (has_attrs != 0)
+			fe_builtin_apply_record_attrs(ctx, record, &attrs);
+
+		parse_member_declarations(ctx, record);
+
+		/* Succeeded: the completed type. */
+		return record->type;
+	}
+
+	/* Without a member list the tag names a type declared elsewhere. */
+	if (tag == NULL) {
+		zc_error(ctx->diag, &loc, "expected a tag or '{' after '%s'", kind_name);
+		return ctx->basic[FE_TY_INT];
+	}
+
+	/* "struct S ;" declares a new type in the current scope, hiding an outer one. */
+	has_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	declare_here = 0;
+	if (has_semicolon != 0)
+		declare_here = 1;
+
+	record = tag_record(ctx, tag, kind, &tag_loc, declare_here);
+	if (record == NULL)
+		return ctx->basic[FE_TY_INT];
+
+	/* Succeeded: the type the tag names, possibly still incomplete. */
+	return record->type;
 }
 
 /* Parses the member declarations of a struct or union. */
-ZC_STUB_STATIC static int
+static int
 parse_member_declarations(
 	struct fe_ctx *ctx,
 	struct fe_record *record)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
+	struct zc_vec members;
+	struct fe_declspec spec;
+	struct fe_member entry;
+	struct fe_member *slot;
+	struct fe_attrs trailing;
+	const struct fe_type *base;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned count;
+	unsigned long errors_before;
+	int is_semicolon;
+	int is_brace;
+	int is_assert;
+	int is_comma;
+	int is_anonymous;
+	int collides;
+	int at_end;
+	int from_system;
+	int has_attrs;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	zc_vec_init(&members, sizeof(struct fe_member));
+	errors_before = ctx->diag->error_count;
+	failed = 0;
+
+	/* Reads declarations until the closing brace. */
+	for (;;) {
+		at_end = token_is_end(ctx);
+		if (at_end != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			loc = token->loc;
+			zc_error(ctx->diag, &loc, "expected '}' at the end of the member list");
+			break;
+		}
+
+		is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
+		if (is_brace != 0)
+			break;
+
+		/* A stray semicolon between members is accepted. */
+		is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+		if (is_semicolon != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			loc = token->loc;
+			if (ctx->options->pedantic != 0 && token->from_system_header == 0)
+				zc_warning(ctx->diag, &loc, "ISO C does not allow an extra ';' in a member list");
+
+			fe_advance(&ctx->lexer);
+			continue;
+		}
+
+		/* A static assertion may stand among the members. */
+		is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
+		if (is_assert != 0) {
+			status = parse_static_assert(ctx);
+			if (status != 0)
+				failed = 1;
+
+			continue;
+		}
+
+		/* Reads the specifier-qualifier list; a bad one is skipped to its semicolon. */
+		status = parse_declspec(ctx, &spec, DECL_STORAGE_NONE, 0);
+		if (status != 0) {
+			failed = 1;
+			skip_declaration(ctx);
+			continue;
+		}
+
+		base = declspec_type(ctx, &spec);
+
+		/* A declaration with no declarator is an unnamed struct or union member, or declares only a tag. */
+		is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+		if (is_semicolon != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			loc = token->loc;
+			from_system = token->from_system_header;
+			fe_advance(&ctx->lexer);
+
+			/* The struct or union is written right here with no tag, so its members become members of this one. */
+			is_anonymous = 0;
+			if (spec.named != NULL &&
+			    (spec.named->kind == FE_TY_STRUCT ||
+			     spec.named->kind == FE_TY_UNION)) {
+				if (spec.named->record->tag == NULL &&
+				    spec.named->record->loc.line == spec.loc.line &&
+				    spec.named->record->loc.column == spec.loc.column)
+					is_anonymous = 1;
+			}
+
+			/* An unnamed struct or union brings its members into the enclosing one. */
+			if (is_anonymous != 0) {
+				count = (unsigned)members.count;
+				collides = anonymous_names_collide(ctx, (const struct fe_member *)members.items, count, spec.named->record);
+				if (collides != 0) {
+					zc_error(ctx->diag, &loc, "duplicate member in an unnamed struct or union member");
+					failed = 1;
+					continue;
+				}
+
+				fe_extension(ctx, &loc, from_system, FE_EXT_ANON_MEMBER, "an unnamed struct or union member");
+
+				memset(&entry, 0, sizeof(entry));
+				entry.name = NULL;
+				entry.type = base;
+				entry.is_anonymous = 1;
+				entry.loc = spec.loc;
+				slot = zc_vec_push(&members);
+				*slot = entry;
+				continue;
+			}
+
+			/* A declaration that names no member is harmless, but it does nothing. */
+			if (from_system == 0)
+				zc_warning(ctx->diag, &loc, "declaration does not declare anything");
+
+			continue;
+		}
+
+		/* Reads the declarators of this declaration. */
+		for (;;) {
+			status = parse_member_declarator(ctx, &members, base);
+			if (status != 0) {
+				failed = 1;
+				skip_declaration(ctx);
+				break;
+			}
+
+			is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+			if (is_comma != 0) {
+				fe_advance(&ctx->lexer);
+				continue;
+			}
+
+			status = expect_semicolon(ctx);
+			if (status != 0) {
+				failed = 1;
+				skip_declaration(ctx);
+			}
+
+			break;
+		}
+	}
+
+	/* Takes the closing brace. */
+	is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
+	if (is_brace != 0)
+		fe_advance(&ctx->lexer);
+
+	/* Attributes after the closing brace change the layout, so they are applied before the record is completed. */
+	memset(&trailing, 0, sizeof(trailing));
+	status = parse_attributes_if_present(ctx, &trailing);
+	if (status != 0)
+		failed = 1;
+
+	has_attrs = attrs_present(&trailing);
+	if (has_attrs != 0)
+		fe_builtin_apply_record_attrs(ctx, record, &trailing);
+
+	/* Checks the flexible array member, then lays the record out. */
+	count = (unsigned)members.count;
+	status = check_flexible_member(ctx, record, (struct fe_member *)members.items, count);
+	if (status != 0)
+		failed = 1;
+
+	status = fe_record_complete(ctx, record, (const struct fe_member *)members.items, count);
+	if (status != 0)
+		failed = 1;
+
+	zc_vec_free(&members);
+
+	/* Reports whether the member list was damaged. */
+	if (failed != 0 || ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the record is complete. */
 	return 0;
 }
 
 /* Parses an enum specifier and its enumerators. */
-ZC_STUB_STATIC static const struct fe_type *
+static const struct fe_type *
 parse_enum(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct fe_token *token;
+	struct fe_record *record;
+	struct fe_symbol *symbol;
+	struct fe_attrs attrs;
+	struct fe_expr *expr;
+	struct zc_loc loc;
+	struct zc_loc tag_loc;
+	struct zc_loc name_loc;
+	const char *tag;
+	const char *name;
+	uint64_t value_bits;
+	uint64_t int_bytes;
+	int64_t next;
+	int64_t value;
+	int64_t maximum;
+	int64_t minimum;
+	unsigned count;
+	int has_brace;
+	int has_equal;
+	int is_comma;
+	int is_brace;
+	int from_system;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	from_system = 0;
+
+	/* Takes the keyword. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	memset(&attrs, 0, sizeof(attrs));
+	status = parse_attributes_if_present(ctx, &attrs);
+	if (status != 0)
+		return ctx->basic[FE_TY_INT];
+
+	/* Reads the tag, when there is one. */
+	tag = NULL;
+	tag_loc = loc;
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind == FE_T_IDENT) {
+		tag = token->spelling;
+		tag_loc = token->loc;
+		fe_advance(&ctx->lexer);
+	}
+
+	/* Without an enumerator list the tag must name an enumeration seen before. */
+	has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+	if (has_brace == 0) {
+		if (tag == NULL) {
+			zc_error(ctx->diag, &loc, "expected a tag or '{' after 'enum'");
+			return ctx->basic[FE_TY_INT];
+		}
+
+		symbol = fe_scope_lookup_tag(ctx, tag, 0);
+		if (symbol == NULL) {
+			zc_error(ctx->diag, &tag_loc, "forward reference to 'enum %s'", tag);
+			return ctx->basic[FE_TY_INT];
+		}
+
+		/* A tag of another kind cannot be used as an enumeration. */
+		if (symbol->record->kind != FE_TY_ENUM) {
+			zc_error(ctx->diag, &tag_loc, "'%s' defined as wrong kind of tag", tag);
+			return ctx->basic[FE_TY_INT];
+		}
+
+		/* Succeeded: the enumeration type. */
+		return symbol->record->type;
+	}
+
+	/* An enumerator list defines the type. */
+	record = NULL;
+	if (tag != NULL)
+		record = tag_record(ctx, tag, FE_TY_ENUM, &tag_loc, 1);
+
+	/* A tag defined a second time in this scope is refused. */
+	if (record != NULL && record->complete != 0) {
+		zc_error(ctx->diag, &tag_loc, "redefinition of 'enum %s'", tag);
+		record = NULL;
+	}
+
+	/* A tag that cannot be used gets a fresh record that is not entered in the scope. */
+	if (record == NULL)
+		record = fe_record_new(ctx, FE_TY_ENUM, tag, &loc);
+
+	fe_advance(&ctx->lexer);
+
+	/* The values must fit in int. */
+	int_bytes = fe_type_size(ctx, ctx->basic[FE_TY_INT], &loc);
+	maximum = ((int64_t)1 << (int_bytes * 8 - 1)) - 1;
+	minimum = -maximum - 1;
+
+	/* Reads enumerators; each is in scope as soon as it is read, so the next one can use it. */
+	next = 0;
+	count = 0;
+	for (;;) {
+		is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
+		if (is_brace != 0)
+			break;
+
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind != FE_T_IDENT) {
+			loc = token->loc;
+			zc_error(ctx->diag, &loc, "expected an enumerator name");
+			skip_declaration(ctx);
+			return record->type;
+		}
+
+		name = token->spelling;
+		name_loc = token->loc;
+		from_system = token->from_system_header;
+		fe_advance(&ctx->lexer);
+
+		/* An explicit value is a constant expression. */
+		value = next;
+		has_equal = token_is_punct(ctx, 0, FE_P_ASSIGN);
+		if (has_equal != 0) {
+			fe_advance(&ctx->lexer);
+			status = parse_constant_expression(ctx, "enumerator value", &expr);
+			if (status != 0) {
+				skip_declaration(ctx);
+				return record->type;
+			}
+
+			status = evaluate_constant(ctx, expr, "enumerator value", &value_bits);
+			if (status == 1)
+				value = (int64_t)value_bits;
+		}
+
+		/* The value of an enumerator has to fit in int. */
+		if (value < minimum || value > maximum) {
+			zc_error(ctx->diag, &name_loc, "value of enumerator '%s' is outside the range of int", name);
+			value = 0;
+		}
+
+		declare_enumerator(ctx, name, &name_loc, (uint64_t)value);
+		count++;
+		next = value + 1;
+
+		/* A comma goes on to the next enumerator; a trailing comma is an extension. */
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma == 0)
+			break;
+
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		fe_advance(&ctx->lexer);
+		is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
+		if (is_brace != 0)
+			fe_extension(ctx, &loc, from_system, FE_EXT_ENUM_COMMA, "a trailing comma in an enumerator list");
+	}
+
+	/* Takes the closing brace. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_RBRACE, "the enumerator list");
+	if (status == 0)
+		skip_declaration(ctx);
+
+	/* An enumeration has at least one enumerator. */
+	if (count == 0)
+		zc_error(ctx->diag, &loc, "an enumeration needs at least one enumerator");
+
+	/* The enumeration is complete once its list is read. */
+	record->complete = 1;
+
+	/* Attributes after the list are read and not applied. */
+	memset(&attrs, 0, sizeof(attrs));
+	parse_attributes_if_present(ctx, &attrs);
+
+	/* Succeeded: the enumeration type. */
+	return record->type;
 }
 
 /* Parses a declarator, abstract or named as allowed. */
-ZC_STUB_STATIC static struct fe_declarator *
+static struct fe_declarator *
 parse_declarator(
 	struct fe_ctx *ctx,
 	int allow_abstract,
 	int allow_named)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(allow_abstract);
-	ZC_UNUSED_PARAMETER(allow_named);
+	struct fe_declarator *declarator;
+	struct fe_declarator *inner;
+	const struct fe_token *token;
+	int status;
+	int is_paren;
+	int nested;
 
-	ZC_STUB();
-	return NULL;
+	declarator = zc_arena_alloc(&ctx->arena, sizeof(*declarator), 8);
+	token = fe_peek(&ctx->lexer, 0);
+	declarator->loc = token->loc;
+
+	/* Reads the pointers and attributes that come before the name. */
+	status = parse_pointers(ctx, declarator);
+	if (status != 0)
+		return NULL;
+
+	status = parse_attributes_if_present(ctx, &declarator->attrs);
+	if (status != 0)
+		return NULL;
+
+	/* Reads the name, or a parenthesized declarator, or nothing for an abstract one. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind == FE_T_IDENT && allow_named != 0) {
+		declarator->name = token->spelling;
+		declarator->loc = token->loc;
+		fe_advance(&ctx->lexer);
+	} else {
+		nested = 0;
+		is_paren = token_is_punct(ctx, 0, FE_P_LPAREN);
+		if (is_paren != 0)
+			nested = nested_declarator_follows(ctx, allow_abstract);
+
+		/* A parenthesized declarator inside the declarator. */
+		if (nested != 0) {
+			fe_advance(&ctx->lexer);
+			inner = parse_declarator(ctx, allow_abstract, allow_named);
+			if (inner == NULL)
+				return NULL;
+
+			status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the declarator");
+			if (status == 0)
+				return NULL;
+
+			/* The declared name and its attributes are those of the declarator inside. */
+			declarator->inner = inner;
+			declarator->name = inner->name;
+			declarator->loc = inner->loc;
+			merge_attrs(&declarator->attrs, &inner->attrs);
+		} else if (allow_abstract == 0) {
+			zc_error(ctx->diag, &token->loc, "expected an identifier or '(' in a declarator");
+			return NULL;
+		}
+	}
+
+	/* Reads the array and function suffixes, then attributes that follow the declarator. */
+	status = parse_suffixes(ctx, declarator);
+	if (status != 0)
+		return NULL;
+
+	status = parse_attributes_if_present(ctx, &declarator->attrs);
+	if (status != 0)
+		return NULL;
+
+	/* Succeeded: the declarator as written. */
+	return declarator;
 }
 
 /* Parses the pointer part of a declarator. */
-ZC_STUB_STATIC static int
+static int
 parse_pointers(
 	struct fe_ctx *ctx,
 	struct fe_declarator *declarator)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(declarator);
+	struct zc_vec derives;
+	struct fe_derive entry;
+	struct fe_derive *slot;
+	const struct fe_token *token;
+	enum fe_keyword keyword;
+	unsigned qualifier;
+	unsigned count;
+	int is_star;
+	int is_paren;
+	int status;
+	int failed;
+	int from_system;
 
-	ZC_STUB();
+	zc_vec_init(&derives, sizeof(struct fe_derive));
+	failed = 0;
+
+	/* Reads one star and its qualifiers at a time. */
+	for (;;) {
+		is_star = token_is_punct(ctx, 0, FE_P_STAR);
+		if (is_star == 0)
+			break;
+
+		token = fe_peek(&ctx->lexer, 0);
+		memset(&entry, 0, sizeof(entry));
+		entry.kind = FE_DERIVE_POINTER;
+		entry.loc = token->loc;
+		fe_advance(&ctx->lexer);
+
+		/* The qualifiers after a star qualify the pointer itself. */
+		for (;;) {
+			token = fe_peek(&ctx->lexer, 0);
+			if (token->kind != FE_T_KEYWORD)
+				break;
+
+			keyword = token->keyword;
+			from_system = token->from_system_header;
+			qualifier = 0;
+			if (keyword == FE_KW_CONST || keyword == FE_KW_CONST_ALT)
+				qualifier = FE_QUAL_CONST;
+			else if (keyword == FE_KW_VOLATILE || keyword == FE_KW_VOLATILE_ALT)
+				qualifier = FE_QUAL_VOLATILE;
+			else if (keyword == FE_KW_RESTRICT)
+				qualifier = FE_QUAL_RESTRICT;
+			else if (keyword == FE_KW_ATOMIC) {
+				is_paren = token_is_punct(ctx, 1, FE_P_LPAREN);
+				if (is_paren == 0)
+					qualifier = FE_QUAL_ATOMIC;
+			}
+
+			/* Attributes between the qualifiers are collected into the declarator. */
+			if (keyword == FE_KW_ATTRIBUTE) {
+				status = parse_attributes_if_present(ctx, &declarator->attrs);
+				if (status != 0)
+					failed = 1;
+
+				continue;
+			}
+
+			/* A word that is not a qualifier ends the list. */
+			if (qualifier == 0)
+				break;
+
+			/* restrict is an extension of the dialect. */
+			if (keyword == FE_KW_RESTRICT)
+				fe_extension(ctx, &token->loc, from_system, FE_EXT_RESTRICT, token->spelling);
+
+			entry.quals |= qualifier;
+			fe_advance(&ctx->lexer);
+		}
+
+		slot = zc_vec_push(&derives);
+		*slot = entry;
+	}
+
+	/* Keeps the derivations in the arena, in the order written. */
+	count = (unsigned)derives.count;
+	if (count != 0) {
+		declarator->pointers = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(*declarator->pointers), 8);
+		memcpy(declarator->pointers, derives.items, (size_t)count * sizeof(*declarator->pointers));
+		declarator->pointer_count = count;
+	}
+
+	zc_vec_free(&derives);
+
+	/* Reports whether an attribute list was damaged. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the pointers are read. */
 	return 0;
 }
 
 /* Parses the array and function suffixes of a declarator. */
-ZC_STUB_STATIC static int
+static int
 parse_suffixes(
 	struct fe_ctx *ctx,
 	struct fe_declarator *declarator)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(declarator);
+	struct zc_vec derives;
+	struct fe_derive entry;
+	struct fe_derive *slot;
+	const struct fe_token *token;
+	unsigned count;
+	int is_close;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	zc_vec_init(&derives, sizeof(struct fe_derive));
+	failed = 0;
+
+	/* Reads suffixes left to right until a token that is not one. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind != FE_T_PUNCT)
+			break;
+
+		memset(&entry, 0, sizeof(entry));
+		entry.loc = token->loc;
+
+		/* An array suffix, with or without a length. */
+		if (token->punct == FE_P_LBRACKET) {
+			entry.kind = FE_DERIVE_ARRAY;
+			fe_advance(&ctx->lexer);
+
+			/* The later standards read the whole bracket, with their own forms. */
+			if (ctx->options->standard != FE_STD_C89) {
+				status = parse_vla_suffix(ctx, &entry);
+				if (status != 0) {
+					failed = 1;
+					break;
+				}
+			} else {
+				is_close = token_is_punct(ctx, 0, FE_P_RBRACKET);
+				if (is_close != 0) {
+					fe_advance(&ctx->lexer);
+				} else {
+					status = parse_constant_expression(ctx, "array size", &entry.length);
+					if (status != 0) {
+						failed = 1;
+						break;
+					}
+
+					status = fe_expect_punct(&ctx->lexer, FE_P_RBRACKET, "the array size");
+					if (status == 0) {
+						failed = 1;
+						break;
+					}
+				}
+			}
+		} else if (token->punct == FE_P_LPAREN) {
+			/* A function suffix with its parameters. */
+			entry.kind = FE_DERIVE_FUNCTION;
+			fe_advance(&ctx->lexer);
+			status = parse_parameters(ctx, &entry);
+			if (status != 0) {
+				failed = 1;
+				break;
+			}
+		} else {
+			break;
+		}
+
+		slot = zc_vec_push(&derives);
+		*slot = entry;
+	}
+
+	/* Keeps the derivations in the arena, in the order written. */
+	count = (unsigned)derives.count;
+	if (count != 0) {
+		declarator->suffixes = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(*declarator->suffixes), 8);
+		memcpy(declarator->suffixes, derives.items, (size_t)count * sizeof(*declarator->suffixes));
+		declarator->suffix_count = count;
+	}
+
+	zc_vec_free(&derives);
+
+	/* Reports whether a suffix was damaged. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the suffixes are read. */
 	return 0;
 }
 
 /* Parses a parameter type list or an identifier list. */
-ZC_STUB_STATIC static int
+static int
 parse_parameters(
 	struct fe_ctx *ctx,
 	struct fe_derive *derive)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(derive);
+	int status;
 
-	ZC_STUB();
+	/* The parameters are in a scope of their own until the declarator ends. */
+	fe_scope_push(ctx, FE_SCOPE_PROTOTYPE);
+	status = parse_parameter_list(ctx, derive);
+	fe_scope_pop(ctx);
+
+	/* Reports whether the list was read. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the parameters are read. */
+	return 0;
+}
+
+/* Reads the parameters after the opening parenthesis, in the prototype scope, through the closing one. */
+static int
+parse_parameter_list(
+	struct fe_ctx *ctx,
+	struct fe_derive *derive)
+{
+	struct zc_vec params;
+	struct zc_vec symbols;
+	struct fe_func_info *info;
+	struct fe_declspec spec;
+	struct fe_declarator *declarator;
+	struct fe_param entry;
+	struct fe_param *param_slot;
+	struct fe_symbol **symbol_slot;
+	struct fe_symbol *symbol;
+	const struct fe_type *base;
+	const struct fe_type *type;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned count;
+	int is_close;
+	int is_void;
+	int is_ellipsis;
+	int is_comma;
+	int is_typedef_name;
+	int is_empty;
+	int failed;
+	int status;
+
+	info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
+	derive->func = info;
+
+	/* An empty list says nothing about the parameters. */
+	is_close = token_is_punct(ctx, 0, FE_P_RPAREN);
+	if (is_close != 0) {
+		fe_advance(&ctx->lexer);
+		return 0;
+	}
+
+	/* "(void)" is a prototype with no parameters. */
+	is_void = token_is_keyword(ctx, 0, FE_KW_VOID);
+	is_close = token_is_punct(ctx, 1, FE_P_RPAREN);
+	if (is_void != 0 && is_close != 0) {
+		fe_advance(&ctx->lexer);
+		fe_advance(&ctx->lexer);
+		info->prototyped = 1;
+		return 0;
+	}
+
+	/* A name that is not a type starts an identifier list of the old style. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind == FE_T_IDENT) {
+		is_typedef_name = fe_is_typedef_name(ctx, token->spelling);
+		if (is_typedef_name == 0) {
+			status = parse_identifier_list(ctx, derive);
+			if (status != 0)
+				return -1;
+
+			return 0;
+		}
+	}
+
+	/* Reads declarations of parameters separated by commas. */
+	info->prototyped = 1;
+	zc_vec_init(&params, sizeof(struct fe_param));
+	zc_vec_init(&symbols, sizeof(struct fe_symbol *));
+	failed = 0;
+	for (;;) {
+		/* A trailing ellipsis makes the function variadic. */
+		is_ellipsis = token_is_punct(ctx, 0, FE_P_ELLIPSIS);
+		if (is_ellipsis != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			loc = token->loc;
+			fe_advance(&ctx->lexer);
+			if (params.count == 0) {
+				zc_error(ctx->diag, &loc, "'...' needs a named parameter before it");
+				failed = 1;
+			}
+
+			info->variadic = 1;
+			status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "'...'");
+			if (status == 0) {
+				failed = 1;
+				skip_to_close_paren(ctx);
+			}
+
+			break;
+		}
+
+		/* Reads the specifiers and the declarator of one parameter. */
+		status = parse_declspec(ctx, &spec, DECL_STORAGE_REGISTER, 1);
+		if (status != 0) {
+			failed = 1;
+			skip_to_close_paren(ctx);
+			break;
+		}
+
+		/* A parameter has to say something: "f(int a,)" has no second parameter. */
+		is_empty = declspec_is_empty(&spec);
+		if (is_empty != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			loc = token->loc;
+			zc_error(ctx->diag, &loc, "expected a parameter declaration");
+			failed = 1;
+			skip_to_close_paren(ctx);
+			break;
+		}
+
+		base = declspec_type(ctx, &spec);
+		declarator = parse_declarator(ctx, 1, 1);
+		if (declarator == NULL) {
+			failed = 1;
+			skip_to_close_paren(ctx);
+			break;
+		}
+
+		type = declarator_type(ctx, declarator, base);
+		type = adjust_parameter_type(ctx, type);
+		loc = declarator->loc;
+
+		/* A parameter of type void is only the single "(void)" form. */
+		if (type->kind == FE_TY_VOID) {
+			zc_error(ctx->diag, &loc, "a parameter cannot have type void");
+			type = ctx->basic[FE_TY_INT];
+			failed = 1;
+		}
+
+		/* A named parameter is declared in the prototype scope, where it hides a typedef of the same name. */
+		symbol = NULL;
+		if (declarator->name != NULL) {
+			symbol = fe_scope_lookup_current(ctx, declarator->name);
+			if (symbol != NULL) {
+				zc_error(ctx->diag, &loc, "redefinition of parameter '%s'", declarator->name);
+				failed = 1;
+				symbol = NULL;
+			} else {
+				symbol = fe_scope_declare(ctx, declarator->name, FE_SYM_OBJECT, &loc);
+				symbol->type = type;
+				symbol->storage = spec.storage;
+				symbol->is_param = 1;
+				symbol->defined = 1;
+			}
+		}
+
+		/* Remembers the parameter in the list, with its symbol in step. */
+		memset(&entry, 0, sizeof(entry));
+		entry.name = declarator->name;
+		entry.type = type;
+		entry.loc = loc;
+		if (spec.storage == FE_SC_REGISTER)
+			entry.storage_register = 1;
+
+		param_slot = zc_vec_push(&params);
+		*param_slot = entry;
+		symbol_slot = zc_vec_push(&symbols);
+		*symbol_slot = symbol;
+
+		/* A comma goes on to the next parameter, the closing parenthesis ends the list. */
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			fe_advance(&ctx->lexer);
+			continue;
+		}
+
+		status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the parameter list");
+		if (status == 0) {
+			failed = 1;
+			skip_to_close_paren(ctx);
+		}
+
+		break;
+	}
+
+	/* Keeps the parameters and their symbols in the arena. */
+	count = (unsigned)params.count;
+	info->param_count = count;
+	if (count != 0) {
+		info->params = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_param), 8);
+		memcpy((void *)info->params, params.items, (size_t)count * sizeof(struct fe_param));
+		derive->param_symbols = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_symbol *), 8);
+		memcpy(derive->param_symbols, symbols.items, (size_t)count * sizeof(struct fe_symbol *));
+	}
+
+	zc_vec_free(&params);
+	zc_vec_free(&symbols);
+
+	/* Reports whether the list was damaged. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the parameter list is read. */
+	return 0;
+}
+
+/* Reads the names of an old-style identifier list and the closing parenthesis. */
+static int
+parse_identifier_list(
+	struct fe_ctx *ctx,
+	struct fe_derive *derive)
+{
+	struct zc_vec names;
+	struct zc_vec locations;
+	const char **name_slot;
+	struct zc_loc *location_slot;
+	const char **existing;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned count;
+	unsigned index;
+	int is_comma;
+	int same;
+	int status;
+	int failed;
+
+	zc_vec_init(&names, sizeof(const char *));
+	zc_vec_init(&locations, sizeof(struct zc_loc));
+	failed = 0;
+
+	/* Reads identifiers separated by commas. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		if (token->kind != FE_T_IDENT) {
+			zc_error(ctx->diag, &loc, "expected a parameter name");
+			failed = 1;
+			skip_to_close_paren(ctx);
+			break;
+		}
+
+		/* The same name twice in one list is an error. */
+		existing = (const char **)names.items;
+		for (index = 0; index < (unsigned)names.count; index++) {
+			same = strcmp(existing[index], token->spelling);
+			if (same == 0) {
+				zc_error(ctx->diag, &loc, "duplicate parameter name '%s'", token->spelling);
+				failed = 1;
+			}
+		}
+
+		name_slot = zc_vec_push(&names);
+		*name_slot = token->spelling;
+		location_slot = zc_vec_push(&locations);
+		*location_slot = loc;
+		fe_advance(&ctx->lexer);
+
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			fe_advance(&ctx->lexer);
+			continue;
+		}
+
+		status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the identifier list");
+		if (status == 0) {
+			failed = 1;
+			skip_to_close_paren(ctx);
+		}
+
+		break;
+	}
+
+	/* Keeps the identifiers in the arena; whether they are allowed here is decided when the type is built. */
+	count = (unsigned)names.count;
+	if (count != 0) {
+		derive->identifiers = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(const char *), 8);
+		memcpy(derive->identifiers, names.items, (size_t)count * sizeof(const char *));
+		derive->identifier_locs = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct zc_loc), 8);
+		memcpy(derive->identifier_locs, locations.items, (size_t)count * sizeof(struct zc_loc));
+		derive->identifier_count = count;
+	}
+
+	zc_vec_free(&names);
+	zc_vec_free(&locations);
+
+	/* Reports whether the list was damaged. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the identifier list is read. */
 	return 0;
 }
 
 /* '(' starts a nested declarator, not parameters. */
-ZC_STUB_STATIC static int
+static int
 nested_declarator_follows(
 	struct fe_ctx *ctx,
 	int allow_abstract)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(allow_abstract);
+	const struct fe_token *token;
+	int is_typedef_name;
 
-	ZC_STUB();
+	/* Where a name is required, a parenthesis can only open a nested declarator. */
+	if (allow_abstract == 0)
+		return 1;
+
+	/* Looks at the token after the parenthesis. */
+	token = fe_peek(&ctx->lexer, 1);
+
+	/* Words that start specifiers begin a parameter list; an attribute begins a nested declarator. */
+	if (token->kind == FE_T_KEYWORD) {
+		if (token->keyword == FE_KW_ATTRIBUTE)
+			return 1;
+
+		return 0;
+	}
+
+	/* A name is a nested declarator unless it is a typedef name (C90 6.5.4.3). */
+	if (token->kind == FE_T_IDENT) {
+		is_typedef_name = fe_is_typedef_name(ctx, token->spelling);
+		if (is_typedef_name != 0)
+			return 0;
+
+		return 1;
+	}
+
+	/* A star, a parenthesis or a bracket begins a nested abstract declarator. */
+	if (token->kind == FE_T_PUNCT) {
+		if (token->punct == FE_P_STAR ||
+		    token->punct == FE_P_LPAREN ||
+		    token->punct == FE_P_LBRACKET)
+			return 1;
+	}
+
+	/* Anything else, such as ')' or '...', belongs to a parameter list. */
 	return 0;
 }
 
 /* Builds the type a declarator gives to base. */
-ZC_STUB_STATIC static const struct fe_type *
+static const struct fe_type *
 declarator_type(
 	struct fe_ctx *ctx,
 	const struct fe_declarator *declarator,
 	const struct fe_type *base)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(declarator);
-	ZC_UNUSED_PARAMETER(base);
+	const struct fe_type *type;
+	unsigned index;
 
-	ZC_STUB();
-	return NULL;
+	/* The pointers apply to the specifiers' type first, left to right. */
+	type = base;
+	for (index = 0; index < declarator->pointer_count; index++)
+		type = apply_derive(ctx, &declarator->pointers[index], type);
+
+	/* The suffixes apply from the right, so "a[2][3]" is an array of 2 arrays of 3. */
+	for (index = declarator->suffix_count; index > 0; index--)
+		type = apply_derive(ctx, &declarator->suffixes[index - 1], type);
+
+	/* A parenthesized declarator then works on the type built so far. */
+	if (declarator->inner != NULL)
+		type = declarator_type(ctx, declarator->inner, type);
+
+	/* Succeeded: the declared type. */
+	return type;
 }
 
 /* Applies one derivation step to a type. */
-ZC_STUB_STATIC static const struct fe_type *
+static const struct fe_type *
 apply_derive(
 	struct fe_ctx *ctx,
 	const struct fe_derive *derive,
 	const struct fe_type *base)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(derive);
-	ZC_UNUSED_PARAMETER(base);
+	const struct fe_type *type;
+	uint64_t value;
+	int status;
+	int complete;
+	int has_flexible;
 
-	ZC_STUB();
-	return NULL;
+	/* A pointer takes its own qualifiers. */
+	if (derive->kind == FE_DERIVE_POINTER) {
+		type = fe_type_pointer(ctx, base);
+		if (derive->quals != 0)
+			type = fe_type_qualified(ctx, type, derive->quals);
+
+		/* Succeeded: the pointer type. */
+		return type;
+	}
+
+	/* An array needs elements that are complete objects. */
+	if (derive->kind == FE_DERIVE_ARRAY) {
+		if (base->kind == FE_TY_FUNCTION) {
+			zc_error(ctx->diag, &derive->loc, "an array cannot have elements of function type");
+			base = ctx->basic[FE_TY_INT];
+		}
+
+		complete = fe_type_is_complete(base);
+		has_flexible = 0;
+		if ((base->kind == FE_TY_STRUCT ||
+		     base->kind == FE_TY_UNION) &&
+		    base->record->has_flexible_member != 0)
+			has_flexible = 1;
+
+		/* Elements of an array have to be complete. */
+		if (complete == 0) {
+			zc_error(ctx->diag, &derive->loc, "an array cannot have elements of incomplete type");
+			base = ctx->basic[FE_TY_INT];
+		} else if (has_flexible != 0) {
+			zc_error(ctx->diag, &derive->loc, "an array cannot have elements of a type with a flexible array member");
+			base = ctx->basic[FE_TY_INT];
+		}
+
+		/* No length written means an array of unknown length. */
+		if (derive->length == NULL) {
+			type = fe_type_array(ctx, base, 0, 0);
+
+			/* Succeeded: the array of unknown length. */
+			return type;
+		}
+
+		/* A written length is a constant greater than zero, or is left unevaluated in the syntax-only mode. */
+		status = evaluate_constant(ctx, derive->length, "array size", &value);
+		if (status < 0) {
+			type = fe_type_array(ctx, base, 1, 1);
+			return type;
+		}
+
+		/* A length that was not evaluated leaves the array incomplete. */
+		if (status == 0) {
+			type = fe_type_array(ctx, base, 0, 0);
+			return type;
+		}
+
+		/* The length of an array has to be greater than zero. */
+		if ((int64_t)value <= 0) {
+			zc_error(ctx->diag, &derive->loc, "the size of an array must be greater than zero");
+			type = fe_type_array(ctx, base, 1, 1);
+			return type;
+		}
+
+		/* Succeeded: the array of the written length. */
+		type = fe_type_array(ctx, base, value, 1);
+		return type;
+	}
+
+	/* A function cannot return a function or an array. */
+	if (base->kind == FE_TY_FUNCTION) {
+		zc_error(ctx->diag, &derive->loc, "a function cannot return a function");
+		base = ctx->basic[FE_TY_INT];
+	} else if (base->kind == FE_TY_ARRAY) {
+		zc_error(ctx->diag, &derive->loc, "a function cannot return an array");
+		base = ctx->basic[FE_TY_INT];
+	}
+
+	/* A list of identifiers only has a meaning in a function definition, which fills in the parameter types first. */
+	if (derive->identifier_count != 0 && derive->func->param_count == 0)
+		zc_error(ctx->diag, &derive->loc, "an identifier list in a declaration that is not a definition");
+
+	type = fe_type_function(ctx, base, derive->func);
+
+	/* Succeeded: the function type. */
+	return type;
 }
 
 /* Array/function to pointer. */
-ZC_STUB_STATIC static const struct fe_type *
+static const struct fe_type *
 adjust_parameter_type(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *adjusted;
 
-	ZC_STUB();
-	return NULL;
+	/* An array parameter is a pointer to its element and a function parameter a pointer to the function (C90 6.7.1, 6.5.4.3). */
+	adjusted = fe_type_decay(ctx, type);
+
+	/* Succeeded: the type the parameter really has. */
+	return adjusted;
 }
 
 /* The derivation that makes the outermost function type, or NULL. */
-ZC_STUB_STATIC static struct fe_derive *
+static struct fe_derive *
 declarator_function(
 	const struct fe_declarator *declarator)
 {
-	ZC_UNUSED_PARAMETER(declarator);
+	const struct fe_declarator *core;
 
-	ZC_STUB();
-	return NULL;
+	/* The name sits in the innermost declarator, and the suffix written first is applied last. */
+	core = declarator;
+	while (core->inner != NULL)
+		core = core->inner;
+
+	/* Only a first suffix that is a function makes the declared name a function. */
+	if (core->suffix_count == 0)
+		return NULL;
+
+	/* A declarator whose first suffix is not a function does not declare one. */
+	if (core->suffixes[0].kind != FE_DERIVE_FUNCTION)
+		return NULL;
+
+	/* Succeeded: the function derivation. */
+	return &core->suffixes[0];
 }
 
 /* Declares the identifier of a declarator in the current scope with its linkage. */
-ZC_STUB_STATIC static struct fe_symbol *
+static struct fe_symbol *
 declare(
 	struct fe_ctx *ctx,
 	const struct fe_declspec *spec,
@@ -399,19 +2286,178 @@ declare(
 	int is_definition,
 	int has_initializer)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(declarator);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(is_definition);
-	ZC_UNUSED_PARAMETER(has_initializer);
+	struct fe_symbol *symbol;
+	struct fe_symbol *existing;
+	struct fe_symbol *entity;
+	struct fe_symbol *visible;
+	struct fe_symbol **slot;
+	struct zc_loc loc;
+	const char *name;
+	enum fe_symbol_kind kind;
+	enum fe_linkage linkage;
+	enum fe_storage storage;
+	int is_function;
+	int at_file_scope;
+	int compatible;
+	int from_system;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	name = declarator->name;
+	loc = declarator->loc;
+	storage = spec->storage;
+	from_system = in_system_header(ctx);
+	at_file_scope = 0;
+	if (ctx->scope == ctx->file_scope)
+		at_file_scope = 1;
+
+	/* What the name denotes follows from the storage class and the type. */
+	kind = FE_SYM_OBJECT;
+	is_function = 0;
+	if (storage == FE_SC_TYPEDEF) {
+		kind = FE_SYM_TYPEDEF;
+	} else if (type->kind == FE_TY_FUNCTION) {
+		kind = FE_SYM_FUNCTION;
+		is_function = 1;
+	}
+
+	/* Storage classes that mean nothing for the kind of declaration are refused. */
+	if (at_file_scope != 0 &&
+	    (storage == FE_SC_AUTO ||
+	     storage == FE_SC_REGISTER)) {
+		zc_error(ctx->diag, &loc, "'%s' has a storage class that is not allowed at file scope", name);
+		storage = FE_SC_NONE;
+	}
+
+	/* A function cannot be auto or register. */
+	if (is_function != 0 &&
+	    (storage == FE_SC_AUTO ||
+	     storage == FE_SC_REGISTER)) {
+		zc_error(ctx->diag, &loc, "function '%s' cannot be declared auto or register", name);
+		storage = FE_SC_NONE;
+	}
+
+	/* A function declared inside a block cannot be static. */
+	if (is_function != 0 &&
+	    at_file_scope == 0 &&
+	    storage == FE_SC_STATIC) {
+		zc_error(ctx->diag, &loc, "function '%s' declared static inside a block", name);
+		storage = FE_SC_NONE;
+	}
+
+	/* inline is a function specifier. */
+	if (spec->is_inline != 0 && is_function == 0) {
+		zc_error(ctx->diag, &loc, "'inline' is only allowed on functions");
+	}
+
+	/* The same scope may not declare a name twice, except for names with linkage. */
+	existing = fe_scope_lookup_current(ctx, name);
+
+	/* A typedef may be repeated only by a system header, which the later standards allow. */
+	if (kind == FE_SYM_TYPEDEF) {
+		if (existing != NULL) {
+			compatible = 0;
+			if (existing->kind == FE_SYM_TYPEDEF)
+				compatible = fe_type_compatible(existing->type, type);
+
+			/* A system header may repeat a typedef that means the same thing. */
+			if (compatible != 0 && from_system != 0)
+				return existing;
+
+			zc_error(ctx->diag, &loc, "redefinition of '%s'", name);
+			return existing;
+		}
+
+		symbol = fe_scope_declare(ctx, name, FE_SYM_TYPEDEF, &loc);
+		symbol->type = type;
+		symbol->storage = FE_SC_TYPEDEF;
+		symbol->attrs = spec->attrs;
+		merge_attrs(&symbol->attrs, &declarator->attrs);
+
+		/* Succeeded: the typedef name. */
+		return symbol;
+	}
+
+	/* Finds what linkage the name has. */
+	visible = NULL;
+	linkage = decide_linkage(ctx, storage, is_function, name, &visible);
+	if (existing != NULL &&
+	    (existing->linkage == FE_LINK_NONE ||
+	     linkage == FE_LINK_NONE)) {
+		zc_error(ctx->diag, &loc, "redeclaration of '%s'", name);
+		zc_note(ctx->diag, &existing->loc, "previous declaration of '%s' was here", name);
+		return existing;
+	}
+
+	/* Makes the symbol that this declaration adds to the scope. */
+	symbol = fe_scope_declare(ctx, name, kind, &loc);
+	symbol->type = type;
+	symbol->storage = storage;
+	symbol->linkage = linkage;
+	symbol->has_initializer = has_initializer;
+	symbol->is_inline = spec->is_inline;
+	symbol->is_noreturn = spec->is_noreturn;
+	symbol->is_thread_local = spec->is_thread_local;
+	symbol->alignas = spec->alignas;
+	symbol->attrs = spec->attrs;
+	merge_attrs(&symbol->attrs, &declarator->attrs);
+	if (symbol->attrs.noreturn != 0)
+		symbol->is_noreturn = 1;
+
+	/* An identifier with linkage is one entity for the whole translation unit. */
+	if (linkage != FE_LINK_NONE) {
+		entity = fe_scope_entity(ctx, name);
+		if (entity == NULL) {
+			fe_scope_set_entity(ctx, symbol);
+			slot = zc_vec_push(&ctx->file_symbols);
+			*slot = symbol;
+		} else {
+			status = redeclare(ctx, entity, symbol, type, &loc);
+			symbol->entity = entity;
+			if (status != 0)
+				return symbol;
+		}
+	}
+
+	/* Records what the declaration defines. */
+	entity = symbol;
+	if (linkage != FE_LINK_NONE)
+		entity = symbol->entity;
+
+	/* A function is defined by its body, an object by its initializer or its storage. */
+	if (is_function != 0) {
+		if (is_definition != 0) {
+			if (entity->defined != 0)
+				zc_error(ctx->diag, &loc, "redefinition of function '%s'", name);
+
+			symbol->defined = 1;
+			entity->defined = 1;
+		}
+	} else if (at_file_scope != 0) {
+		if (has_initializer != 0) {
+			if (entity->defined != 0)
+				zc_error(ctx->diag, &loc, "redefinition of '%s'", name);
+
+			symbol->defined = 1;
+			entity->defined = 1;
+			entity->has_initializer = 1;
+		} else if (storage != FE_SC_EXTERN) {
+			/* A declaration with no initializer and no extern is a tentative definition (C90 6.7.2). */
+			symbol->tentative = 1;
+			entity->tentative = 1;
+		}
+	} else if (storage == FE_SC_EXTERN) {
+		if (has_initializer != 0)
+			zc_error(ctx->diag, &loc, "'%s' has both 'extern' and an initializer", name);
+	} else {
+		symbol->defined = 1;
+	}
+
+	/* Succeeded: the declared symbol. */
+	return symbol;
 }
 
 /* Decides an identifier's linkage from its storage class and prior declarations (C90 6.1.2.2) */
-ZC_STUB_STATIC static enum fe_linkage
+static enum fe_linkage
 decide_linkage(
 	struct fe_ctx *ctx,
 	enum fe_storage storage,
@@ -419,18 +2465,49 @@ decide_linkage(
 	const char *name,
 	struct fe_symbol **prior)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(storage);
-	ZC_UNUSED_PARAMETER(is_function);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(prior);
+	struct fe_symbol *visible;
+	int at_file_scope;
 
-	ZC_STUB();
-	return FE_LINK_NONE;
+	*prior = NULL;
+	at_file_scope = 0;
+	if (ctx->scope == ctx->file_scope)
+		at_file_scope = 1;
+
+	/* static is internal at file scope, and has no linkage inside a block. */
+	if (storage == FE_SC_STATIC) {
+		if (at_file_scope != 0)
+			return FE_LINK_INTERNAL;
+
+		return FE_LINK_NONE;
+	}
+
+	/* auto and register never have linkage. */
+	if (storage == FE_SC_AUTO || storage == FE_SC_REGISTER)
+		return FE_LINK_NONE;
+
+	/* An object inside a block with no storage class is a local object. */
+	if (storage == FE_SC_NONE &&
+	    is_function == 0 &&
+	    at_file_scope == 0)
+		return FE_LINK_NONE;
+
+	/* A declaration that names an earlier one with linkage takes its linkage when it says extern, or declares a function. */
+	visible = fe_scope_lookup(ctx, name);
+	if (visible != NULL &&
+	    visible->kind != FE_SYM_TYPEDEF &&
+	    visible->kind != FE_SYM_ENUM_CONST &&
+	    visible->linkage != FE_LINK_NONE) {
+		*prior = visible;
+		if (storage == FE_SC_EXTERN || is_function != 0)
+			return visible->linkage;
+	}
+
+	/* Everything else is external. */
+	return FE_LINK_EXTERNAL;
 }
 
 /* Checks a redeclaration against the prior one and merges the types. */
-ZC_STUB_STATIC static int
+static int
 redeclare(
 	struct fe_ctx *ctx,
 	struct fe_symbol *prior,
@@ -438,80 +2515,587 @@ redeclare(
 	const struct fe_type *type,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(prior);
-	ZC_UNUSED_PARAMETER(entity);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(loc);
+	const struct fe_type *merged;
+	int compatible;
 
-	ZC_STUB();
+	/* Two declarations of one name must denote the same kind of thing. */
+	if (prior->kind != entity->kind) {
+		zc_error(ctx->diag, loc, "'%s' redeclared as a different kind of symbol", entity->name);
+		zc_note(ctx->diag, &prior->loc, "previous declaration of '%s' was here", entity->name);
+		return -1;
+	}
+
+	/* One identifier cannot have both internal and external linkage. */
+	if (prior->linkage != entity->linkage) {
+		zc_error(ctx->diag, loc, "'%s' declared with both internal and external linkage", entity->name);
+		zc_note(ctx->diag, &prior->loc, "previous declaration of '%s' was here", entity->name);
+		return -1;
+	}
+
+	/* The types must be compatible (C90 6.1.2.6). */
+	compatible = fe_type_compatible(prior->type, type);
+	if (compatible == 0) {
+		zc_error(ctx->diag, loc, "conflicting types for '%s'", entity->name);
+		zc_note(ctx->diag, &prior->loc, "previous declaration of '%s' was here", entity->name);
+		return -1;
+	}
+
+	/* Both declarations see the type that combines what each of them says. */
+	merged = fe_type_composite(ctx, prior->type, type);
+	prior->type = merged;
+	entity->type = merged;
+
+	/* Succeeded: the declarations agree. */
 	return 0;
 }
 
 /* Parses the init-declarator list of a declaration. */
-ZC_STUB_STATIC static int
+static int
 parse_init_declarators(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec,
 	struct fe_declarator *first,
 	struct zc_vec *locals)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(first);
-	ZC_UNUSED_PARAMETER(locals);
+	struct fe_declarator *declarator;
+	struct fe_symbol *symbol;
+	struct fe_symbol *entity;
+	struct fe_init *init;
+	struct fe_local_decl *local;
+	const struct fe_type *base;
+	const struct fe_type *type;
+	struct zc_loc loc;
+	int has_initializer;
+	int is_typedef;
+	int is_function;
+	int is_static;
+	int is_comma;
+	int at_file_scope;
+	int status;
+	int failed;
+	unsigned long errors_before;
 
-	ZC_STUB();
+	/* Works out the type the specifiers name, once for all the declarators. */
+	errors_before = ctx->diag->error_count;
+	base = declspec_type(ctx, spec);
+	declarator = first;
+	failed = 0;
+	at_file_scope = 0;
+	if (ctx->scope == ctx->file_scope)
+		at_file_scope = 1;
+
+	/* Declares each declarator with its initializer, if any. */
+	for (;;) {
+		if (declarator == NULL || declarator->name == NULL) {
+			if (declarator != NULL)
+				zc_error(ctx->diag, &declarator->loc, "expected an identifier in the declaration");
+
+			skip_declaration(ctx);
+			return -1;
+		}
+
+		loc = declarator->loc;
+		type = declarator_type(ctx, declarator, base);
+		is_typedef = 0;
+		if (spec->storage == FE_SC_TYPEDEF)
+			is_typedef = 1;
+
+		is_function = 0;
+		if (type->kind == FE_TY_FUNCTION)
+			is_function = 1;
+
+		has_initializer = token_is_punct(ctx, 0, FE_P_ASSIGN);
+
+		/* Only an object can have an initializer. */
+		if (has_initializer != 0 &&
+		    (is_typedef != 0 ||
+		     is_function != 0)) {
+			zc_error(ctx->diag, &loc, "'%s' cannot have an initializer", declarator->name);
+			failed = 1;
+		}
+
+		status = check_object_type(ctx, spec, declarator, type, has_initializer);
+		if (status != 0)
+			failed = 1;
+
+		/* The name is in scope from the end of its declarator, so its own initializer can refer to it. */
+		symbol = declare(ctx, spec, declarator, type, 0, has_initializer);
+		if (symbol == NULL) {
+			skip_declaration(ctx);
+			return -1;
+		}
+
+		/* The storage of an object is static at file scope and for static and extern in a block. */
+		is_static = 0;
+		if (at_file_scope != 0 ||
+		    spec->storage == FE_SC_STATIC ||
+		    spec->storage == FE_SC_EXTERN)
+			is_static = 1;
+
+		init = NULL;
+		if (has_initializer != 0) {
+			fe_advance(&ctx->lexer);
+
+			/* A typedef or a function cannot have an initializer, so the tokens are only skipped. */
+			if (is_typedef != 0 || is_function != 0) {
+				skip_initializer(ctx);
+			} else if (ctx->options->syntax_only != 0) {
+				skip_initializer(ctx);
+			} else {
+				init = fe_init_parse(ctx, symbol->type, is_static, &loc);
+				if (init == NULL) {
+					failed = 1;
+				} else {
+					/* An array of unknown length takes its length from the initializer. */
+					symbol->type = init->type;
+					if (symbol->entity != NULL)
+						symbol->entity->type = init->type;
+
+					/* An object of static storage gets its image now. */
+					if (is_static != 0 && ctx->options->no_codegen == 0) {
+						entity = symbol;
+						if (symbol->entity != NULL)
+							entity = symbol->entity;
+
+						status = fe_irgen_object(ctx, entity, init);
+						if (status != 0)
+							failed = 1;
+					}
+				}
+			}
+		}
+
+		/* An object with automatic storage in a block is kept for the code generator. */
+		if (locals != NULL &&
+		    at_file_scope == 0 &&
+		    is_typedef == 0 &&
+		    is_function == 0 &&
+		    is_static == 0) {
+			local = zc_vec_push(locals);
+			local->symbol = symbol;
+			local->init = init;
+		}
+
+		/* A comma goes on to the next declarator; anything but a semicolon is an error. */
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			fe_advance(&ctx->lexer);
+			declarator = parse_declarator(ctx, 0, 1);
+			if (declarator == NULL) {
+				skip_declaration(ctx);
+				return -1;
+			}
+
+			continue;
+		}
+
+		status = expect_semicolon(ctx);
+		if (status != 0) {
+			skip_declaration(ctx);
+			return -1;
+		}
+
+		break;
+	}
+
+	/* Reports whether anything in the declaration was diagnosed. */
+	if (failed != 0 || ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the declaration is read. */
 	return 0;
 }
 
 /* Parses a function definition's body and keeps it for code generation. */
-ZC_STUB_STATIC static int
+static int
 parse_function_definition(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec,
 	struct fe_declarator *declarator)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(declarator);
+	struct fe_derive *derive;
+	struct fe_symbol *symbol;
+	struct fe_symbol *entity;
+	struct fe_function *function;
+	const struct fe_type *base;
+	const struct fe_type *type;
+	struct zc_loc loc;
+	unsigned index;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	derive = declarator_function(declarator);
+	loc = declarator->loc;
+	failed = 0;
+
+	/* A definition may only be extern, static or have no storage class. */
+	if (spec->storage != FE_SC_NONE &&
+	    spec->storage != FE_SC_EXTERN &&
+	    spec->storage != FE_SC_STATIC) {
+		zc_error(ctx->diag, &loc, "invalid storage class for the definition of '%s'", declarator->name);
+		failed = 1;
+	}
+
+	base = declspec_type(ctx, spec);
+
+	/* An identifier list is followed by the declarations of the parameters, and a prototype has to name them all. */
+	if (derive->identifier_count != 0) {
+		status = parse_old_style_declarations(ctx, derive);
+		if (status != 0)
+			failed = 1;
+	} else if (derive->func->prototyped != 0 && derive->param_symbols != NULL) {
+		for (index = 0; index < derive->func->param_count; index++) {
+			if (derive->param_symbols[index] == NULL) {
+				zc_error(ctx->diag, &loc, "a parameter of '%s' has no name", declarator->name);
+				failed = 1;
+				break;
+			}
+		}
+	}
+
+	/* A damaged parameter list leaves nothing to define. */
+	if (failed != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* Declares the function itself, as a definition. */
+	type = declarator_type(ctx, declarator, base);
+	symbol = declare(ctx, spec, declarator, type, 1, 0);
+	if (symbol == NULL || symbol->kind != FE_SYM_FUNCTION) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* Keeps the function with its definition for the end of the translation unit. */
+	function = function_new(ctx, symbol, type, derive);
+	symbol->function = function;
+	entity = symbol;
+	if (symbol->entity != NULL)
+		entity = symbol->entity;
+
+	entity->function = function;
+
+	/* The parameters are in the outermost scope of the body. */
+	enter_parameters(ctx, derive);
+	ctx->function = function;
+	status = fe_parse_function_body(ctx, function);
+	ctx->function = NULL;
+	fe_scope_pop(ctx);
+
+	/* The later standards give inline definitions their own rules. */
+	if (symbol->is_inline != 0 && ctx->options->standard != FE_STD_C89)
+		c99_inline_definition(ctx, symbol);
+
+	/* Reports whether the body was read. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the function is defined. */
 	return 0;
 }
 
 /* Parses the parameter declarations of an old-style definition. */
-ZC_STUB_STATIC static int
+static int
 parse_old_style_declarations(
 	struct fe_ctx *ctx,
 	struct fe_derive *derive)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(derive);
+	struct fe_declspec spec;
+	struct fe_declarator *declarator;
+	struct fe_symbol **symbols;
+	struct fe_symbol *symbol;
+	struct fe_func_info *info;
+	struct fe_param *params;
+	const struct fe_type *base;
+	const struct fe_type *type;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned count;
+	unsigned index;
+	unsigned found;
+	int same;
+	int is_brace;
+	int is_semicolon;
+	int is_comma;
+	int has_initializer;
+	int starts;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	count = derive->identifier_count;
+	symbols = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_symbol *), 8);
+	failed = 0;
+
+	/* The declarations are read in a scope of their own, like the parameters of a prototype. */
+	fe_scope_push(ctx, FE_SCOPE_PROTOTYPE);
+
+	/* Reads declarations until the opening brace of the body. */
+	for (;;) {
+		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+		if (is_brace != 0)
+			break;
+
+		starts = token_starts_specifiers(ctx, 0, 1);
+		if (starts == 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			loc = token->loc;
+			zc_error(ctx->diag, &loc, "expected a parameter declaration or '{'");
+			failed = 1;
+			break;
+		}
+
+		status = parse_declspec(ctx, &spec, DECL_STORAGE_REGISTER, 1);
+		if (status != 0) {
+			failed = 1;
+			skip_declaration(ctx);
+			continue;
+		}
+
+		base = declspec_type(ctx, &spec);
+		is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+		if (is_semicolon != 0) {
+			fe_advance(&ctx->lexer);
+			continue;
+		}
+
+		/* Reads the declarators of this declaration. */
+		for (;;) {
+			declarator = parse_declarator(ctx, 0, 1);
+			if (declarator == NULL) {
+				failed = 1;
+				skip_declaration(ctx);
+				break;
+			}
+
+			loc = declarator->loc;
+			type = declarator_type(ctx, declarator, base);
+			type = adjust_parameter_type(ctx, type);
+
+			/* The name has to be in the identifier list, once. */
+			found = count;
+			for (index = 0; index < count; index++) {
+				same = strcmp(derive->identifiers[index], declarator->name);
+				if (same == 0)
+					found = index;
+			}
+
+			/* The name has to be in the identifier list, once. */
+			if (found == count) {
+				zc_error(ctx->diag, &loc, "'%s' is not in the parameter name list", declarator->name);
+				failed = 1;
+			} else if (symbols[found] != NULL) {
+				zc_error(ctx->diag, &loc, "redeclaration of parameter '%s'", declarator->name);
+				failed = 1;
+			} else {
+				symbol = fe_scope_declare(ctx, declarator->name, FE_SYM_OBJECT, &loc);
+				symbol->type = type;
+				symbol->storage = spec.storage;
+				symbol->is_param = 1;
+				symbol->defined = 1;
+				symbols[found] = symbol;
+			}
+
+			/* A parameter has no initializer. */
+			has_initializer = token_is_punct(ctx, 0, FE_P_ASSIGN);
+			if (has_initializer != 0) {
+				zc_error(ctx->diag, &loc, "parameter '%s' is initialized", declarator->name);
+				failed = 1;
+				fe_advance(&ctx->lexer);
+				skip_initializer(ctx);
+			}
+
+			is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+			if (is_comma != 0) {
+				fe_advance(&ctx->lexer);
+				continue;
+			}
+
+			status = expect_semicolon(ctx);
+			if (status != 0) {
+				failed = 1;
+				skip_declaration(ctx);
+			}
+
+			break;
+		}
+
+		/* The declarations of the parameters were damaged. */
+		if (failed != 0)
+			break;
+	}
+
+	/* A name that no declaration mentions is an int. */
+	for (index = 0; index < count; index++) {
+		if (symbols[index] != NULL)
+			continue;
+
+		loc = derive->identifier_locs[index];
+		if (ctx->options->warn_all != 0)
+			zc_warning(ctx->diag, &loc, "type of parameter '%s' defaults to 'int'", derive->identifiers[index]);
+
+		symbol = fe_scope_declare(ctx, derive->identifiers[index], FE_SYM_OBJECT, &loc);
+		symbol->type = ctx->basic[FE_TY_INT];
+		symbol->is_param = 1;
+		symbol->defined = 1;
+		symbols[index] = symbol;
+	}
+
+	fe_scope_pop(ctx);
+
+	/* The function type holds the parameters as a caller passes them, promoted. */
+	info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
+	params = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_param), 8);
+	for (index = 0; index < count; index++) {
+		params[index].name = derive->identifiers[index];
+		params[index].type = fe_type_default_arg(ctx, symbols[index]->type);
+		params[index].loc = derive->identifier_locs[index];
+		if (symbols[index]->storage == FE_SC_REGISTER)
+			params[index].storage_register = 1;
+	}
+
+	info->prototyped = 0;
+	info->old_style = 1;
+	info->param_count = count;
+	info->params = params;
+	derive->func = info;
+	derive->param_symbols = symbols;
+
+	/* Reports whether the declarations were damaged. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the parameters have their types. */
 	return 0;
 }
 
 /* Parses and checks a _Static_assert declaration. */
-ZC_STUB_STATIC static int
+static int
 parse_static_assert(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct fe_token *token;
+	struct fe_expr *expr;
+	struct zc_loc loc;
+	struct zc_loc message_loc;
+	const unsigned char *message;
+	const char *shown;
+	uint64_t value;
+	int from_system;
+	int status;
+	int known;
 
-	ZC_STUB();
+	/* Takes the keyword, which is an extension of the dialect. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	from_system = token->from_system_header;
+	fe_advance(&ctx->lexer);
+	fe_extension(ctx, &loc, from_system, FE_EXT_STATIC_ASSERT, "_Static_assert");
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "_Static_assert");
+	if (status == 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* Reads the condition, which is a constant expression. */
+	status = parse_constant_expression(ctx, "static assertion", &expr);
+	if (status != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	known = evaluate_constant(ctx, expr, "static assertion", &value);
+	if (known < 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the static assertion condition");
+	if (status == 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* Reads the message, a string literal. */
+	token = fe_peek(&ctx->lexer, 0);
+	message_loc = token->loc;
+	message = token->bytes;
+	if (token->kind != FE_T_STRING) {
+		zc_error(ctx->diag, &message_loc, "expected a string literal in the static assertion");
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	shown = "";
+	if (message != NULL && token->element_size == 1)
+		shown = (const char *)message;
+
+	/* A condition that is false stops the translation with the message. */
+	if (known == 1 && value == 0)
+		zc_error(ctx->diag, &loc, "static assertion failed: %s", shown);
+
+	fe_advance(&ctx->lexer);
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the static assertion");
+	if (status == 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	status = expect_semicolon(ctx);
+	if (status != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* Succeeded: the assertion is read. */
 	return 0;
 }
 
 /* Error recovery to ';' or a balanced '}'. */
-ZC_STUB_STATIC static void
+static void
 skip_declaration(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct fe_token *token;
+	unsigned depth;
 
-	ZC_STUB();
+	depth = 0;
+
+	/* Drops tokens through the semicolon that ends the declaration, or through the brace that closes a body. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		/* Only punctuators open or close a body. */
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_SEMICOLON && depth == 0) {
+				fe_advance(&ctx->lexer);
+				return;
+			}
+
+			/* An opening brace starts a nested part of the skipped declaration. */
+			if (token->punct == FE_P_LBRACE)
+				depth++;
+
+			/* A brace that no declaration of ours opened belongs to the enclosing block. */
+			if (token->punct == FE_P_RBRACE) {
+				if (depth == 0)
+					return;
+
+				depth--;
+				fe_advance(&ctx->lexer);
+				if (depth == 0)
+					return;
+
+				continue;
+			}
+		}
+
+		fe_advance(&ctx->lexer);
+	}
 }
 
 /* Parses an _Alignas specifier (C11 6.7.5) */
@@ -552,19 +3136,55 @@ parse_vla_suffix(
 }
 
 /* Checks the placement of a flexible array member. */
-ZC_STUB_STATIC static int
+static int
 check_flexible_member(
 	struct fe_ctx *ctx,
 	struct fe_record *record,
 	struct fe_member *members,
 	unsigned count)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
-	ZC_UNUSED_PARAMETER(members);
-	ZC_UNUSED_PARAMETER(count);
+	unsigned index;
+	unsigned other;
+	int failed;
 
-	ZC_STUB();
+	/* Counts the members that make the struct usable besides a flexible one. */
+	other = 0;
+	for (index = 0; index < count; index++) {
+		if (members[index].is_flexible != 0)
+			continue;
+
+		/* Anything with a name counts as a member the struct can be used for. */
+		if (members[index].name != NULL || members[index].is_anonymous != 0)
+			other++;
+	}
+
+	failed = 0;
+
+	/* Checks each flexible member where it stands. */
+	for (index = 0; index < count; index++) {
+		if (members[index].is_flexible == 0)
+			continue;
+
+		/* A flexible array member is not allowed in a union, not at the end, or alone. */
+		if (record->kind == FE_TY_UNION) {
+			zc_error(ctx->diag, &members[index].loc, "a flexible array member cannot be in a union");
+			failed = 1;
+		} else if (index != count - 1) {
+			zc_error(ctx->diag, &members[index].loc, "flexible array member '%s' is not at the end of the struct", members[index].name);
+			failed = 1;
+		} else if (other == 0) {
+			zc_error(ctx->diag, &members[index].loc, "flexible array member '%s' in a struct with no named members", members[index].name);
+			failed = 1;
+		} else {
+			fe_extension(ctx, &members[index].loc, 0, FE_EXT_FLEXIBLE_MEMBER, "a flexible array member");
+		}
+	}
+
+	/* Reports whether the placement was refused. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the flexible members are where they may be. */
 	return 0;
 }
 
@@ -578,5 +3198,909 @@ c99_inline_definition(
 	ZC_UNUSED_PARAMETER(symbol);
 
 	ZC_STUB();
+	return 0;
+}
+
+/* Reads one member declarator, with its bit-field width if any, and appends the member. */
+static int
+parse_member_declarator(
+	struct fe_ctx *ctx,
+	struct zc_vec *members,
+	const struct fe_type *base)
+{
+	struct fe_declarator *declarator;
+	struct fe_member entry;
+	struct fe_member *slot;
+	struct fe_expr *width_expr;
+	const struct fe_type *type;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	uint64_t width;
+	uint64_t type_bits;
+	uint64_t size;
+	int has_colon;
+	int bad;
+	int collides;
+	int flexible;
+	int status;
+	int from_system;
+
+	memset(&entry, 0, sizeof(entry));
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	from_system = token->from_system_header;
+	declarator = NULL;
+	type = base;
+
+	/* A declarator with a name, unless the member is an unnamed bit-field. */
+	has_colon = token_is_punct(ctx, 0, FE_P_COLON);
+	if (has_colon == 0) {
+		declarator = parse_declarator(ctx, 0, 1);
+		if (declarator == NULL)
+			return -1;
+
+		type = declarator_type(ctx, declarator, base);
+		entry.name = declarator->name;
+		entry.forced_align = declarator->attrs.aligned;
+		loc = declarator->loc;
+	}
+
+	/* A bit-field has a width after a colon. */
+	has_colon = token_is_punct(ctx, 0, FE_P_COLON);
+	if (has_colon != 0) {
+		fe_advance(&ctx->lexer);
+		status = parse_constant_expression(ctx, "bit-field width", &width_expr);
+		if (status != 0)
+			return -1;
+
+		/* Only int, unsigned int and _Bool may be bit-field types (C90 6.5.2.1). */
+		bad = 0;
+		width = 0;
+		if (type->kind != FE_TY_INT &&
+		    type->kind != FE_TY_UINT &&
+		    type->kind != FE_TY_BOOL) {
+			zc_error(ctx->diag, &loc, "a bit-field must have type int, unsigned int or _Bool");
+			bad = 1;
+		}
+
+		/* A bit-field of a valid width is recorded as one. */
+		if (bad == 0) {
+			size = fe_type_size(ctx, type, &loc);
+			type_bits = size * 8;
+			status = evaluate_constant(ctx, width_expr, "bit-field width", &width);
+			if (status < 0) {
+				bad = 1;
+			} else if (status == 0) {
+				width = type_bits;
+			} else if ((int64_t)width < 0) {
+				zc_error(ctx->diag, &loc, "the width of a bit-field cannot be negative");
+				bad = 1;
+			} else if (width > type_bits) {
+				zc_error(ctx->diag, &loc, "the width of a bit-field exceeds its type");
+				bad = 1;
+			} else if (width == 0 && entry.name != NULL) {
+				zc_error(ctx->diag, &loc, "the width of the named bit-field '%s' is zero", entry.name);
+				bad = 1;
+			}
+		}
+
+		/* A bit-field that was refused is kept as an ordinary member so the layout does not diagnose it again. */
+		if (bad == 0) {
+			entry.is_bitfield = 1;
+			entry.bit_width = (unsigned)width;
+		} else if (entry.name == NULL) {
+			return 0;
+		}
+	} else if (declarator != NULL) {
+		/* An array with no length written is a flexible array member; check_flexible_member decides whether it may be. */
+		flexible = declarator_is_flexible(declarator);
+		if (flexible != 0 && type->kind == FE_TY_ARRAY)
+			entry.is_flexible = 1;
+
+		/* A struct that ends in a flexible array member is not allowed as a member by the standard, and is common. */
+		if ((type->kind == FE_TY_STRUCT ||
+		     type->kind == FE_TY_UNION) &&
+		    type->record->has_flexible_member != 0) {
+			if (from_system == 0)
+				zc_warning(ctx->diag, &loc, "'%s' has a type with a flexible array member", entry.name);
+		}
+	}
+
+	/* A name may be used for one member only, counting the members of unnamed struct and union members. */
+	if (entry.name != NULL) {
+		collides = record_names_collide((const struct fe_member *)members->items, (unsigned)members->count, entry.name);
+		if (collides != 0) {
+			zc_error(ctx->diag, &loc, "duplicate member '%s'", entry.name);
+			return 0;
+		}
+	}
+
+	/* Appends the member. */
+	entry.type = type;
+	entry.loc = loc;
+	slot = zc_vec_push(members);
+	*slot = entry;
+
+	/* Succeeded: the member is recorded. */
+	return 0;
+}
+
+/* Tells whether the outermost derivation of a declarator is an array with no length written. */
+static int
+declarator_is_flexible(
+	const struct fe_declarator *declarator)
+{
+	const struct fe_declarator *core;
+
+	/* The derivation written first is applied last, so it decides the declared type. */
+	core = declarator;
+	while (core->inner != NULL)
+		core = core->inner;
+
+	/* A declarator with no suffix does not make an array. */
+	if (core->suffix_count == 0)
+		return 0;
+
+	/* Only an array suffix can be flexible. */
+	if (core->suffixes[0].kind != FE_DERIVE_ARRAY)
+		return 0;
+
+	/* A written length is not a flexible array. */
+	if (core->suffixes[0].length != NULL)
+		return 0;
+
+	/* The array has no length. */
+	return 1;
+}
+
+/* Tells whether a name is already a member, directly or through an unnamed member. */
+static int
+record_names_collide(
+	const struct fe_member *members,
+	unsigned count,
+	const char *name)
+{
+	const struct fe_member *found;
+	uint64_t offset;
+	unsigned index;
+	int same;
+
+	/* Looks at every member written so far. */
+	for (index = 0; index < count; index++) {
+		if (members[index].name != NULL) {
+			same = strcmp(members[index].name, name);
+			if (same == 0)
+				return 1;
+		}
+
+		/* A name inside an unnamed member is a name of this record too. */
+		if (members[index].is_anonymous != 0) {
+			found = fe_record_find_member(members[index].type->record, name, &offset);
+			if (found != NULL)
+				return 1;
+		}
+	}
+
+	/* No member has the name. */
+	return 0;
+}
+
+/* Tells whether any member of an unnamed struct or union member has a name that is already a member. */
+static int
+anonymous_names_collide(
+	struct fe_ctx *ctx,
+	const struct fe_member *members,
+	unsigned count,
+	const struct fe_record *inner)
+{
+	unsigned index;
+	int collides;
+
+	/* Checks every member the unnamed one brings into the enclosing struct, nested ones included. */
+	for (index = 0; index < inner->member_count; index++) {
+		if (inner->members[index].name != NULL) {
+			collides = record_names_collide(members, count, inner->members[index].name);
+			if (collides != 0)
+				return 1;
+		}
+
+		/* The unnamed members nested inside bring their names as well. */
+		if (inner->members[index].is_anonymous != 0) {
+			collides = anonymous_names_collide(ctx, members, count, inner->members[index].type->record);
+			if (collides != 0)
+				return 1;
+		}
+	}
+
+	/* No name is taken. */
+	return 0;
+}
+
+/* Finds or makes the record a tag names, declaring it here when asked. */
+static struct fe_record *
+tag_record(
+	struct fe_ctx *ctx,
+	const char *tag,
+	enum fe_type_kind kind,
+	const struct zc_loc *loc,
+	int declare_here)
+{
+	struct fe_symbol *symbol;
+	struct fe_record *record;
+
+	/* A definition or a lone "struct S;" looks in the current scope only; a reference looks outward. */
+	symbol = fe_scope_lookup_tag(ctx, tag, declare_here);
+	if (symbol != NULL) {
+		if (symbol->record->kind != kind) {
+			zc_error(ctx->diag, loc, "'%s' defined as the wrong kind of tag", tag);
+			return NULL;
+		}
+
+		/* Succeeded: the record the tag already names. */
+		return symbol->record;
+	}
+
+	/* A tag that is new declares an incomplete type in the current scope. */
+	record = fe_record_new(ctx, kind, tag, loc);
+	fe_scope_declare_tag(ctx, record, loc);
+
+	/* Succeeded: the new incomplete record. */
+	return record;
+}
+
+/* Declares one enumeration constant in the current scope. */
+static int
+declare_enumerator(
+	struct fe_ctx *ctx,
+	const char *name,
+	const struct zc_loc *loc,
+	uint64_t value)
+{
+	struct fe_symbol *existing;
+	struct fe_symbol *symbol;
+
+	/* An enumeration constant shares the name space of ordinary identifiers. */
+	existing = fe_scope_lookup_current(ctx, name);
+	if (existing != NULL) {
+		zc_error(ctx->diag, loc, "redeclaration of '%s'", name);
+		return -1;
+	}
+
+	/* The constant has type int and the value written. */
+	symbol = fe_scope_declare(ctx, name, FE_SYM_ENUM_CONST, loc);
+	symbol->type = ctx->basic[FE_TY_INT];
+	symbol->enum_value = value;
+	symbol->defined = 1;
+
+	/* Succeeded: the constant is declared. */
+	return 0;
+}
+
+/* Makes the record that keeps a function body until the end of the translation unit. */
+static struct fe_function *
+function_new(
+	struct fe_ctx *ctx,
+	struct fe_symbol *symbol,
+	const struct fe_type *type,
+	struct fe_derive *derive)
+{
+	struct fe_function *function;
+
+	/* The function remembers its symbol, its type and its parameter objects. */
+	function = zc_arena_alloc(&ctx->arena, sizeof(*function), 8);
+	function->symbol = symbol;
+	function->type = type;
+	function->params = derive->param_symbols;
+	function->param_count = derive->func->param_count;
+
+	/* The tables the body parser fills as it meets labels and switch statements. */
+	zc_hash_init(&function->labels);
+	zc_vec_init(&function->switch_stack, sizeof(struct fe_switch_info *));
+
+	/* Succeeded: the function record. */
+	return function;
+}
+
+/* Opens the scope of a body and puts the parameters in it. */
+static int
+enter_parameters(
+	struct fe_ctx *ctx,
+	const struct fe_derive *derive)
+{
+	struct fe_symbol *symbol;
+	unsigned count;
+	unsigned index;
+
+	count = derive->func->param_count;
+
+	/* Each parameter hides what the same name meant outside the function. */
+	for (index = 0; index < count; index++) {
+		symbol = derive->param_symbols[index];
+		if (symbol == NULL)
+			continue;
+
+		symbol->shadowed = fe_scope_lookup(ctx, symbol->name);
+	}
+
+	/* The parameters are in the outermost scope of the body. */
+	fe_scope_push(ctx, FE_SCOPE_PROTOTYPE);
+	for (index = 0; index < count; index++) {
+		symbol = derive->param_symbols[index];
+		if (symbol == NULL)
+			continue;
+
+		zc_hash_put(&ctx->scope->ordinary, symbol->name, strlen(symbol->name), symbol);
+	}
+
+	/* Succeeded: the scope is open and holds the parameters. */
+	return 0;
+}
+
+/* Refuses an object whose type cannot be the type of an object that is defined. */
+static int
+check_object_type(
+	struct fe_ctx *ctx,
+	const struct fe_declspec *spec,
+	const struct fe_declarator *declarator,
+	const struct fe_type *type,
+	int has_initializer)
+{
+	int at_file_scope;
+	int complete;
+
+	/* A typedef and a function declare no object. */
+	if (spec->storage == FE_SC_TYPEDEF || type->kind == FE_TY_FUNCTION)
+		return 0;
+
+	/* An object cannot be void. */
+	if (type->kind == FE_TY_VOID && spec->storage != FE_SC_EXTERN) {
+		zc_error(ctx->diag, &declarator->loc, "variable '%s' has type void", declarator->name);
+		return -1;
+	}
+
+	/* Inside a block a definition must have a size, though an array may get its length from the initializer. */
+	at_file_scope = 0;
+	if (ctx->scope == ctx->file_scope)
+		at_file_scope = 1;
+
+	complete = fe_type_is_complete(type);
+	if (at_file_scope == 0 &&
+	    spec->storage != FE_SC_EXTERN &&
+	    complete == 0) {
+		if (type->kind == FE_TY_ARRAY && has_initializer != 0)
+			return 0;
+
+		/* A void object has no size to report. */
+		if (type->kind == FE_TY_VOID)
+			return 0;
+
+		zc_error(ctx->diag, &declarator->loc, "the size of '%s' is not known", declarator->name);
+		return -1;
+	}
+
+	/* Succeeded: the type may be the type of an object. */
+	return 0;
+}
+
+/* Tells whether the token at distance is the punctuator. */
+static int
+token_is_punct(
+	struct fe_ctx *ctx,
+	unsigned distance,
+	enum fe_punct punct)
+{
+	const struct fe_token *token;
+
+	/* Looks at the token. */
+	token = fe_peek(&ctx->lexer, distance);
+	if (token->kind != FE_T_PUNCT)
+		return 0;
+
+	/* Only the wanted punctuator matches. */
+	if (token->punct != punct)
+		return 0;
+
+	/* The punctuator is there. */
+	return 1;
+}
+
+/* Tells whether the token at distance is the keyword. */
+static int
+token_is_keyword(
+	struct fe_ctx *ctx,
+	unsigned distance,
+	enum fe_keyword keyword)
+{
+	const struct fe_token *token;
+
+	/* Looks at the token. */
+	token = fe_peek(&ctx->lexer, distance);
+	if (token->kind != FE_T_KEYWORD)
+		return 0;
+
+	/* Only the wanted keyword matches. */
+	if (token->keyword != keyword)
+		return 0;
+
+	/* The keyword is there. */
+	return 1;
+}
+
+/* Tells whether the input has ended. */
+static int
+token_is_end(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+
+	/* Looks at the current token. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind == FE_T_EOF)
+		return 1;
+
+	/* There is more input. */
+	return 0;
+}
+
+/* Tells whether a keyword can start declaration specifiers, with or without the storage classes. */
+static int
+specifier_keyword(
+	enum fe_keyword keyword,
+	int with_storage)
+{
+	/* Words that name a type or qualify one start the specifiers of a type name too. */
+	switch (keyword) {
+	case FE_KW_VOID:
+	case FE_KW_CHAR:
+	case FE_KW_SHORT:
+	case FE_KW_INT:
+	case FE_KW_LONG:
+	case FE_KW_FLOAT:
+	case FE_KW_DOUBLE:
+	case FE_KW_SIGNED:
+	case FE_KW_SIGNED_ALT:
+	case FE_KW_UNSIGNED:
+	case FE_KW_BOOL:
+	case FE_KW_COMPLEX:
+	case FE_KW_STRUCT:
+	case FE_KW_UNION:
+	case FE_KW_ENUM:
+	case FE_KW_CONST:
+	case FE_KW_CONST_ALT:
+	case FE_KW_VOLATILE:
+	case FE_KW_VOLATILE_ALT:
+	case FE_KW_RESTRICT:
+	case FE_KW_ATOMIC:
+	case FE_KW_VA_LIST:
+		return 1;
+
+	case FE_KW_TYPEDEF:
+	case FE_KW_EXTERN:
+	case FE_KW_STATIC:
+	case FE_KW_AUTO:
+	case FE_KW_REGISTER:
+	case FE_KW_INLINE:
+	case FE_KW_NORETURN:
+	case FE_KW_THREAD_LOCAL:
+	case FE_KW_ALIGNAS:
+	case FE_KW_ATTRIBUTE:
+	case FE_KW_EXTENSION:
+		return with_storage;
+
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether the token at distance can start declaration specifiers. */
+static int
+token_starts_specifiers(
+	struct fe_ctx *ctx,
+	unsigned distance,
+	int with_storage)
+{
+	const struct fe_token *token;
+	int is_typedef_name;
+	int starts;
+
+	token = fe_peek(&ctx->lexer, distance);
+
+	/* A keyword starts them when it is one of the specifier words. */
+	if (token->kind == FE_T_KEYWORD) {
+		starts = specifier_keyword(token->keyword, with_storage);
+		return starts;
+	}
+
+	/* A name starts them when it is a typedef name. */
+	if (token->kind == FE_T_IDENT) {
+		is_typedef_name = fe_is_typedef_name(ctx, token->spelling);
+		return is_typedef_name;
+	}
+
+	/* Nothing else does. */
+	return 0;
+}
+
+/* Tells whether no specifier at all was written. */
+static int
+declspec_is_empty(
+	const struct fe_declspec *spec)
+{
+	/* Every kind of specifier counts. */
+	if (spec->has_type_word != 0 ||
+	    spec->storage_count != 0 ||
+	    spec->quals != 0)
+		return 0;
+
+	/* Function specifiers count as written specifiers. */
+	if (spec->is_inline != 0 ||
+	    spec->is_noreturn != 0 ||
+	    spec->is_thread_local != 0 ||
+	    spec->alignas != 0)
+		return 0;
+
+	/* Nothing was written. */
+	return 1;
+}
+
+/* Tells whether a declaration with no declarator declares nothing (C90 6.5). */
+static int
+declares_nothing(
+	const struct fe_declspec *spec)
+{
+	/* A tag, or an enumeration with its constants, is something. */
+	if (spec->named == NULL)
+		return 1;
+
+	/* An enumeration declares its constants. */
+	if (spec->named->kind == FE_TY_ENUM)
+		return 0;
+
+	/* A struct or union with a tag declares the tag. */
+	if (spec->named->kind == FE_TY_STRUCT || spec->named->kind == FE_TY_UNION) {
+		if (spec->named->record->tag != NULL)
+			return 0;
+	}
+
+	/* An unnamed struct or union, or a typedef name of another kind, declares nothing. */
+	return 1;
+}
+
+/* Tells whether the current token comes from a system header. */
+static int
+in_system_header(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+
+	/* The token after a declarator is in the same file as the declarator. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->from_system_header != 0)
+		return 1;
+
+	/* The source is the program's own. */
+	return 0;
+}
+
+/* Tells whether any attribute was collected. */
+static int
+attrs_present(
+	const struct fe_attrs *attrs)
+{
+	/* Every field is zero when none was written. */
+	if (attrs->packed != 0 ||
+	    attrs->aligned != 0 ||
+	    attrs->weak != 0)
+		return 1;
+
+	/* A visibility or a section was asked for. */
+	if (attrs->has_visibility != 0 || attrs->section != NULL)
+		return 1;
+
+	/* used or noreturn was asked for. */
+	if (attrs->used != 0 || attrs->noreturn != 0)
+		return 1;
+
+	/* No attribute. */
+	return 0;
+}
+
+/* Adds the attributes of from to into. */
+static void
+merge_attrs(
+	struct fe_attrs *into,
+	const struct fe_attrs *from)
+{
+	/* Flags add up, the larger alignment wins, and the later visibility and section replace the earlier. */
+	if (from->packed != 0)
+		into->packed = 1;
+
+	/* The larger alignment wins. */
+	if (from->aligned > into->aligned)
+		into->aligned = from->aligned;
+
+	/* A weak symbol stays weak. */
+	if (from->weak != 0)
+		into->weak = 1;
+
+	/* The later visibility replaces the earlier. */
+	if (from->has_visibility != 0) {
+		into->has_visibility = 1;
+		into->visibility = from->visibility;
+	}
+
+	/* The later section replaces the earlier. */
+	if (from->section != NULL)
+		into->section = from->section;
+
+	/* A used symbol stays used. */
+	if (from->used != 0)
+		into->used = 1;
+
+	/* A noreturn function stays noreturn. */
+	if (from->noreturn != 0)
+		into->noreturn = 1;
+}
+
+/* Reads attribute lists into attrs when the current token starts one: 0, or -1. */
+static int
+parse_attributes_if_present(
+	struct fe_ctx *ctx,
+	struct fe_attrs *attrs)
+{
+	int is_attribute;
+	int status;
+
+	/* Only an attribute keyword starts a list. */
+	is_attribute = token_is_keyword(ctx, 0, FE_KW_ATTRIBUTE);
+	if (is_attribute == 0)
+		return 0;
+
+	/* The attribute reader consumes every list that follows. */
+	status = fe_builtin_parse_attributes(ctx, attrs);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the attributes are collected. */
+	return 0;
+}
+
+/* Skips the tokens of one operand, up to an unmatched closing bracket, comma, colon or semicolon: how many were skipped. */
+static int
+skip_operand(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	enum fe_punct punct;
+	unsigned depth;
+	unsigned questions;
+	int skipped;
+
+	depth = 0;
+	questions = 0;
+	skipped = 0;
+
+	/* Walks over tokens, keeping track of nesting so that a comma inside parentheses does not end the operand. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			break;
+
+		/* Only punctuators change the nesting or end the operand. */
+		if (token->kind == FE_T_PUNCT) {
+			punct = token->punct;
+			if (punct == FE_P_LPAREN ||
+			    punct == FE_P_LBRACKET ||
+			    punct == FE_P_LBRACE) {
+				depth++;
+			} else if (punct == FE_P_RPAREN ||
+			           punct == FE_P_RBRACKET ||
+			           punct == FE_P_RBRACE) {
+				if (depth == 0)
+					break;
+
+				depth--;
+			} else if (depth == 0) {
+				if (punct == FE_P_QUESTION) {
+					questions++;
+				} else if (punct == FE_P_COLON) {
+					if (questions == 0)
+						break;
+
+					questions--;
+				} else if (punct == FE_P_COMMA || punct == FE_P_SEMICOLON) {
+					break;
+				}
+			}
+		}
+
+		fe_advance(&ctx->lexer);
+		skipped++;
+	}
+
+	/* Reports how many tokens were skipped. */
+	return skipped;
+}
+
+/*
+ * Reads the operand of a place that needs a constant expression.
+ *
+ * With the expression parser, the expression is parsed and typed later by
+ * evaluate_constant.  In the syntax-only mode the expression parser is not
+ * used: an operand that is a single integer literal gives a node of kind
+ * FE_E_INT holding its value, and any other operand is skipped and answered
+ * by a node of kind FE_E_COMMA, which marks an operand that was not
+ * evaluated.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+parse_constant_expression(
+	struct fe_ctx *ctx,
+	const char *what,
+	struct fe_expr **expr)
+{
+	struct fe_expr *node;
+	const struct fe_token *token;
+	const struct fe_token *next;
+	struct zc_loc loc;
+	uint64_t value;
+	enum fe_int_const_type int_type;
+	enum fe_punct punct;
+	int skipped;
+
+	/* The expression parser reads the operand when the front end is running in full. */
+	if (ctx->options->syntax_only == 0) {
+		*expr = fe_parse_conditional(ctx);
+		if (*expr == NULL)
+			return -1;
+
+		return 0;
+	}
+
+	/* The node that stands for the operand. */
+	node = zc_arena_alloc(&ctx->arena, sizeof(*node), 8);
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	node->loc = loc;
+	node->kind = FE_E_COMMA;
+
+	/* An integer literal that is the whole operand has a value. */
+	if (token->kind == FE_T_INT_CONST) {
+		value = token->int_value;
+		int_type = token->int_type;
+		next = fe_peek(&ctx->lexer, 1);
+		punct = next->punct;
+		if (next->kind == FE_T_PUNCT &&
+		    (punct == FE_P_RBRACKET ||
+		     punct == FE_P_COMMA ||
+		     punct == FE_P_RPAREN ||
+		     punct == FE_P_RBRACE ||
+		     punct == FE_P_SEMICOLON ||
+		     punct == FE_P_COLON)) {
+			node->kind = FE_E_INT;
+			node->int_value = value;
+			node->int_type = int_type;
+			fe_advance(&ctx->lexer);
+			*expr = node;
+			return 0;
+		}
+	}
+
+	/* Anything else is skipped without being evaluated, but it must be there. */
+	skipped = skip_operand(ctx);
+	if (skipped == 0) {
+		zc_error(ctx->diag, &loc, "expected a constant expression for the %s", what);
+		return -1;
+	}
+
+	/* Succeeded: the operand is read and left unevaluated. */
+	*expr = node;
+	return 0;
+}
+
+/* Gets the value of an operand read by parse_constant_expression: 1 with the value, 0 unevaluated, -1 after a diagnostic. */
+static int
+evaluate_constant(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const char *what,
+	uint64_t *value)
+{
+	int status;
+
+	/* The syntax-only mode knows only the literals. */
+	if (ctx->options->syntax_only != 0) {
+		if (expr->kind == FE_E_INT) {
+			*value = expr->int_value;
+			return 1;
+		}
+
+		return 0;
+	}
+
+	/* Otherwise the expression is typed and evaluated as an integral constant expression. */
+	status = fe_const_int(ctx, expr, what, value);
+	if (status == 0)
+		return -1;
+
+	/* Succeeded: the value is known. */
+	return 1;
+}
+
+/* Skips an initializer in the syntax-only mode; at least one token must be there. */
+static void
+skip_initializer(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int skipped;
+
+	/* The initializer is not evaluated, only passed over. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	skipped = skip_operand(ctx);
+	if (skipped == 0)
+		zc_error(ctx->diag, &loc, "expected an initializer");
+}
+
+/* Skips to and through the parenthesis that closes a list, stopping before a semicolon or a brace outside it. */
+static void
+skip_to_close_paren(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned depth;
+
+	depth = 0;
+
+	/* Drops tokens, keeping track of nested brackets. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		/* Only punctuators change the nesting or end the skip. */
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_LPAREN || token->punct == FE_P_LBRACKET)
+				depth++;
+
+			/* A closing parenthesis at the outermost level ends the list. */
+			if (token->punct == FE_P_RPAREN) {
+				if (depth == 0) {
+					fe_advance(&ctx->lexer);
+					return;
+				}
+
+				depth--;
+			}
+
+			/* A closing bracket closes a nested one. */
+			if (token->punct == FE_P_RBRACKET && depth > 0)
+				depth--;
+
+			/* A semicolon or a brace at the outermost level ends the skip. */
+			if (depth == 0 &&
+			    (token->punct == FE_P_SEMICOLON ||
+			     token->punct == FE_P_LBRACE))
+				return;
+		}
+
+		fe_advance(&ctx->lexer);
+	}
+}
+
+/* Takes the semicolon that ends a declaration: 0, or -1 after a diagnostic. */
+static int
+expect_semicolon(
+	struct fe_ctx *ctx)
+{
+	int status;
+
+	/* The semicolon must be there. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_SEMICOLON, "the declaration");
+	if (status == 0)
+		return -1;
+
+	/* Succeeded: the semicolon is taken. */
 	return 0;
 }

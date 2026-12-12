@@ -7,10 +7,24 @@
 
 /*
  * Unit tests of declarations.
+ *
+ * The cases read declarations in the syntax-only mode, where an array
+ * length, a bit-field width and an enumerator value are known only when they
+ * are integer literals.  Declarations inside a block are read by pushing a
+ * block scope and calling fe_parse_block_declaration, which needs no
+ * statement parser.  The cases that define a function need the statement
+ * parser to read the body, so they run only when FE_DECL_TEST_BODIES is 1.
+ *
+ * Values referenced: [C90] 6.5 (declarations), 6.5.2 (type specifiers),
+ * 6.5.2.1 (structure and union specifiers), 6.5.2.2 (enumeration specifiers),
+ * 6.5.4 (declarators), 6.5.4.3 (function declarators), 6.7 (external
+ * definitions), 6.1.2.2 (linkage); every expected text is derived by hand
+ * from those rules.
  */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -21,67 +35,856 @@
 #include "fe/fe.h"
 #include "tests/unit/fe_testlib.h"
 
+/*
+ * Whether the cases that define a function run: reading a body needs the
+ * statement parser, which comes with the statements.
+ */
+#ifndef FE_DECL_TEST_BODIES
+#define FE_DECL_TEST_BODIES	0
+#endif
+
+static unsigned long errors_of(const char *source, unsigned flags);
+static unsigned long warnings_of(const char *source, unsigned flags);
+static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
+static void print_type(const struct fe_type *type, char *text, size_t size);
+static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
+static int open_unit(struct fe_test_unit *unit, const char *source, unsigned flags);
+
 /* Checks decl declarators. */
 static void
 test_decl_declarators(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	int status;
+
+	/* The declarators of 6.5.4, each read left to right and built from the inside out. */
+	status = open_unit(&unit, "int *a[3];\nint (*b)[3];\nint (*f(int))(double);\nchar **const *p;\nint (*fp)(void);\nint c[2][3];\nint d[];\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "a", "array[3] of pointer to int");
+	check_type(&unit, "b", "pointer to array[3] of int");
+	check_type(&unit, "f", "function(int) returning pointer to function(double) returning int");
+	check_type(&unit, "p", "pointer to const pointer to pointer to char");
+	check_type(&unit, "fp", "pointer to function(void) returning int");
+	check_type(&unit, "c", "array[2] of array[3] of int");
+	check_type(&unit, "d", "array[] of int");
+	fe_test_close(&unit);
+
+	/* Qualifiers belong to the thing they follow. */
+	status = open_unit(&unit, "const int *a;\nint *const b;\nvolatile char *const *c;\nconst int d[2];\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	check_type(&unit, "a", "pointer to const int");
+	check_type(&unit, "b", "const pointer to int");
+	check_type(&unit, "c", "pointer to const pointer to volatile char");
+	check_type(&unit, "d", "array[2] of const int");
+	fe_test_close(&unit);
+
+	/* Types that cannot be built are errors: an array of functions, a function returning a function or an array, a zero length. */
+	CHECK_U64(errors_of("int f(void)[3];\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f2[3](void);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int g(void)(void);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int (a[2])(void);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int z[0];\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int h[3][];\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* A length that is not a literal is left unevaluated in this mode, so the array is incomplete. */
+	status = open_unit(&unit, "int u[2 + 3];\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	check_type(&unit, "u", "array[] of int");
+	fe_test_close(&unit);
+
+	/* Several declarators share their specifiers. */
+	status = open_unit(&unit, "int a, *b, c[4], (*d)(void);\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	check_type(&unit, "a", "int");
+	check_type(&unit, "b", "pointer to int");
+	check_type(&unit, "c", "array[4] of int");
+	check_type(&unit, "d", "pointer to function(void) returning int");
+	fe_test_close(&unit);
 }
 
 /* Checks decl typedef ambiguity. */
 static void
 test_decl_typedef_ambiguity(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	struct zc_vec locals;
+	struct fe_symbol *symbol;
+	int status;
+
+	/* A typedef name used as a type specifier. */
+	status = open_unit(&unit, "typedef int T;\nT x;\nint f(T);\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	check_type(&unit, "x", "int");
+	check_type(&unit, "f", "function(int) returning int");
+	fe_test_close(&unit);
+
+	/* In a parameter, "int (T)" is a function taking T (6.5.4.3), adjusted to a pointer to function. */
+	status = open_unit(&unit, "typedef int T;\nint g(int (T));\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "g", "function(pointer to function(int) returning int) returning int");
+	fe_test_close(&unit);
+
+	/* After a type word an identifier is the name being declared, even if it is a typedef name. */
+	status = open_unit(&unit, "typedef int T;\nvoid h(unsigned T);\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "h", "function(unsigned int) returning void");
+	fe_test_close(&unit);
+
+	/* An inner declaration hides the typedef name, so the name is an object there and a type again outside. */
+	status = open_unit(&unit, "typedef int T;\nlong T;\nT after;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	fe_scope_push(&unit.ctx, FE_SCOPE_BLOCK);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_is_typedef_name(&unit.ctx, "T"), 1);
+	fe_scope_push(&unit.ctx, FE_SCOPE_BLOCK);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	symbol = fe_scope_lookup(&unit.ctx, "T");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->kind, FE_SYM_OBJECT);
+		CHECK_U64(fe_is_typedef_name(&unit.ctx, "T"), 0);
+	}
+
+	fe_scope_pop(&unit.ctx);
+	CHECK_U64(fe_is_typedef_name(&unit.ctx, "T"), 1);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	CHECK_U64(locals.count, 2);
+	check_type(&unit, "after", "int");
+	zc_vec_free(&locals);
+	fe_test_close(&unit);
+
+#if FE_DECL_TEST_BODIES
+	/* The same through a function body. */
+	status = open_unit(&unit, "typedef int T;\nvoid f(void) { long T; }\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+#endif
 }
 
 /* Checks decl specifiers. */
 static void
 test_decl_specifiers(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	int status;
+
+	/* Combinations C90 6.5.2 does not list are one error each. */
+	CHECK_U64(errors_of("long short x;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("unsigned float y;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int int z;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("static extern int w;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("const const int v;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("signed unsigned a;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("short long b;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("long long long c;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("void int d;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("char double e;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct S { int a; } int f;\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* No type word is the implicit int, and -Wall mentions it. */
+	status = open_unit(&unit, "static x;\n", FE_TEST_SYNTAX_ONLY | FE_TEST_WALL);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	check_type(&unit, "x", "int");
+	CHECK_U64(unit.diag.warning_count, 1);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+	CHECK_U64(warnings_of("static x;\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* The permitted combinations, each in every order that is legal. */
+	status = open_unit(&unit,
+	    "long long q;\n"
+	    "unsigned u;\n"
+	    "unsigned long int ul;\n"
+	    "int long unsigned ul2;\n"
+	    "signed char sc;\n"
+	    "unsigned char uc;\n"
+	    "char c;\n"
+	    "short int s;\n"
+	    "unsigned short us;\n"
+	    "long double ld;\n"
+	    "double d;\n"
+	    "float fl;\n"
+	    "long int li;\n"
+	    "signed sg;\n"
+	    "unsigned long long ull;\n"
+	    "long unsigned int long ull2;\n"
+	    "_Bool b;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "q", "long long");
+	check_type(&unit, "u", "unsigned int");
+	check_type(&unit, "ul", "unsigned long");
+	check_type(&unit, "ul2", "unsigned long");
+	check_type(&unit, "sc", "signed char");
+	check_type(&unit, "uc", "unsigned char");
+	check_type(&unit, "c", "char");
+	check_type(&unit, "s", "short");
+	check_type(&unit, "us", "unsigned short");
+	check_type(&unit, "ld", "long double");
+	check_type(&unit, "d", "double");
+	check_type(&unit, "fl", "float");
+	check_type(&unit, "li", "long");
+	check_type(&unit, "sg", "int");
+	check_type(&unit, "ull", "unsigned long long");
+	check_type(&unit, "ull2", "unsigned long long");
+	check_type(&unit, "b", "_Bool");
+	fe_test_close(&unit);
+
+	/* Qualifiers and storage classes in any order with the type word. */
+	status = open_unit(&unit, "int const volatile a;\nconst volatile unsigned b;\nvolatile int *const c;\nstatic const int d;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "a", "const volatile int");
+	check_type(&unit, "b", "const volatile unsigned int");
+	check_type(&unit, "c", "const pointer to volatile int");
+	check_type(&unit, "d", "const int");
+	fe_test_close(&unit);
+
+	/* A qualified typedef adds its qualifiers to those written. */
+	status = open_unit(&unit, "typedef volatile int V;\nconst V x;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	check_type(&unit, "x", "const volatile int");
+	fe_test_close(&unit);
+
+	/* A storage class is not allowed where there is no declaration of an object. */
+	CHECK_U64(errors_of("struct S { static int a; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(static int a);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("auto int g;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("inline int h;\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* A declaration that declares nothing is an error. */
+	CHECK_U64(errors_of("int;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("const;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct { int a; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct S { int a; };\nenum { A, B };\nunion U { int a; };\nstruct S;\n", FE_TEST_SYNTAX_ONLY), 0);
+
+#if FE_DECL_TEST_BODIES
+	/* A function with no specifier has an int result. */
+	status = open_unit(&unit, "f() { }\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	check_type(&unit, "f", "function() returning int");
+	fe_test_close(&unit);
+#endif
 }
 
 /* Checks decl struct union. */
 static void
 test_decl_struct_union(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	const struct fe_record *record;
+	const struct fe_member *member;
+	uint64_t offset;
+	char text[256];
+	int status;
+
+	/* A struct that has a pointer to itself, declared with a variable. */
+	status = open_unit(&unit, "struct S { int a; struct S *n; } s;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "s", "struct S");
+	record = tag_record_of(&unit, "S");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->complete, 1);
+		CHECK_U64(record->member_count, 2);
+		member = fe_record_find_member(record, "n", &offset);
+		CHECK(member != NULL);
+		if (member != NULL) {
+			print_type(member->type, text, sizeof(text));
+			CHECK_STR(text, "pointer to struct S");
+			CHECK_U64(offset, 8);
+		}
+	}
+
+	fe_test_close(&unit);
+
+	/* A struct with no tag, a union and an enumeration. */
+	status = open_unit(&unit,
+	    "struct { int x; } *p;\n"
+	    "union U { int a; float b; } u;\n"
+	    "enum Color { RED, GREEN = 5, BLUE } c;\n"
+	    "enum { A = 3, B, C = 1, D } e;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "p", "pointer to struct <anonymous>");
+	check_type(&unit, "u", "union U");
+	check_type(&unit, "c", "enum Color");
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "RED")->enum_value, 0);
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "GREEN")->enum_value, 5);
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "BLUE")->enum_value, 6);
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "A")->enum_value, 3);
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "B")->enum_value, 4);
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "C")->enum_value, 1);
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "D")->enum_value, 2);
+	CHECK_U64(fe_scope_lookup(&unit.ctx, "RED")->kind, FE_SYM_ENUM_CONST);
+	record = tag_record_of(&unit, "U");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->size, 4);
+		CHECK_U64(record->kind, FE_TY_UNION);
+	}
+
+	fe_test_close(&unit);
+
+	/* Errors in member lists: one each. */
+	CHECK_U64(errors_of("struct S { int a; int a; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct E { };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct B { float f : 3; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct S2 { int a; } ; struct S2 { int b; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct W { int a : 0; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct W2 { int a : 40; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct F { int f(void); };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct I { struct Later l; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct K { void v; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("union V { int a; } ; struct V { int a; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct { int a; } ; \n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* Bit-fields: widths, an unnamed one and a zero-width one. */
+	status = open_unit(&unit, "struct F { unsigned a : 3; int : 0; int b : 5; int c; unsigned : 2; } f;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	record = tag_record_of(&unit, "F");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->member_count, 5);
+		CHECK_U64(record->members[0].is_bitfield, 1);
+		CHECK_U64(record->members[0].bit_width, 3);
+		CHECK_U64(record->members[1].is_bitfield, 1);
+		CHECK_U64(record->members[1].bit_width, 0);
+		CHECK(record->members[1].name == NULL);
+		CHECK_U64(record->members[2].bit_width, 5);
+		CHECK_U64(record->members[3].is_bitfield, 0);
+		CHECK_U64(record->members[4].bit_width, 2);
+	}
+
+	fe_test_close(&unit);
+
+	/* A nested struct and an array of structs. */
+	status = open_unit(&unit, "struct P { char c; struct { int a; int b; } in; } p[3];\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "p", "array[3] of struct P");
+	fe_test_close(&unit);
+
+	/* A trailing comma in an enumerator list is an extension; only -pedantic mentions it. */
+	CHECK_U64(warnings_of("enum { X, Y, } z;\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(warnings_of("enum { X, Y, } z;\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC), 1);
+	CHECK_U64(errors_of("enum { };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("enum E { A, A };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("enum E { A }; enum E { B };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("enum E { A = 3000000000 };\n", FE_TEST_SYNTAX_ONLY), 1);
 }
 
 /* Checks decl params. */
 static void
 test_decl_params(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	struct fe_symbol *symbol;
+	int status;
+
+	/* The forms of a parameter list: void, empty, ellipsis, adjusted types and qualifiers. */
+	status = open_unit(&unit,
+	    "int f1(void);\n"
+	    "int f2();\n"
+	    "int f3(int, ...);\n"
+	    "int f4(int a[]);\n"
+	    "int f5(int g(void));\n"
+	    "int f6(const char *s, register int r);\n"
+	    "int f7(int a[3][4]);\n"
+	    "int f8(char *argv[], int (*cmp)(const void *, const void *));\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "f1", "function(void) returning int");
+	check_type(&unit, "f2", "function() returning int");
+	check_type(&unit, "f3", "function(int, ...) returning int");
+	check_type(&unit, "f4", "function(pointer to int) returning int");
+	check_type(&unit, "f5", "function(pointer to function(void) returning int) returning int");
+	check_type(&unit, "f6", "function(pointer to const char, int) returning int");
+	check_type(&unit, "f7", "function(pointer to array[4] of int) returning int");
+	check_type(&unit, "f8", "function(pointer to pointer to char, pointer to function(pointer to const void, pointer to const void) returning int) returning int");
+
+	/* Whether the list is a prototype, its length and its ellipsis. */
+	symbol = fe_scope_lookup(&unit.ctx, "f1");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->type->func->prototyped, 1);
+		CHECK_U64(symbol->type->func->param_count, 0);
+		CHECK_U64(symbol->type->func->variadic, 0);
+	}
+
+	symbol = fe_scope_lookup(&unit.ctx, "f2");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->type->func->prototyped, 0);
+
+	symbol = fe_scope_lookup(&unit.ctx, "f3");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->type->func->prototyped, 1);
+		CHECK_U64(symbol->type->func->param_count, 1);
+		CHECK_U64(symbol->type->func->variadic, 1);
+	}
+
+	symbol = fe_scope_lookup(&unit.ctx, "f6");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_STR(symbol->type->func->params[0].name, "s");
+		CHECK_U64(symbol->type->func->params[1].storage_register, 1);
+	}
+
+	fe_test_close(&unit);
+
+	/* Parameter names do not leak out of the list. */
+	status = open_unit(&unit, "int f(int visible);\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK(fe_scope_lookup(&unit.ctx, "visible") == NULL);
+	fe_test_close(&unit);
+
+	/* Mistakes in parameter lists are one error each. */
+	CHECK_U64(errors_of("int f(void, int);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(int, void);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(void x);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(...);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(a, b);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(int a, int a);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(int, ...;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(a, a);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(int a,);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(int a, b);\n", FE_TEST_SYNTAX_ONLY), 1);
 }
 
 /* Checks decl old style. */
 static void
 test_decl_old_style(void)
 {
-	CHECK_TODO();
+#if FE_DECL_TEST_BODIES
+	struct fe_test_unit unit;
+	struct fe_symbol *symbol;
+	char text[256];
+	int status;
+
+	/* The types of an old-style definition: the function type holds the promoted types. */
+	status = open_unit(&unit, "int f(a, b) int a; char *b; { return 0; }\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	symbol = fe_scope_lookup(&unit.ctx, "f");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->type->func->old_style, 1);
+		CHECK_U64(symbol->type->func->prototyped, 0);
+		CHECK_U64(symbol->type->func->param_count, 2);
+		print_type(symbol->type->func->params[0].type, text, sizeof(text));
+		CHECK_STR(text, "int");
+		print_type(symbol->type->func->params[1].type, text, sizeof(text));
+		CHECK_STR(text, "pointer to char");
+	}
+
+	fe_test_close(&unit);
+
+	/* A float parameter is promoted in the type and stays a float in the body. */
+	status = open_unit(&unit, "int g(x) float x; { }\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	symbol = fe_scope_lookup(&unit.ctx, "g");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		print_type(symbol->type->func->params[0].type, text, sizeof(text));
+		CHECK_STR(text, "double");
+		CHECK(symbol->function != NULL);
+		if (symbol->function != NULL) {
+			print_type(symbol->function->params[0]->type, text, sizeof(text));
+			CHECK_STR(text, "float");
+		}
+	}
+
+	fe_test_close(&unit);
+
+	/* A declaration of a name that is not in the list is an error. */
+	CHECK_U64(errors_of("int h(a) int b; { }\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* A name with no declaration is an int. */
+	status = open_unit(&unit, "int k(a) { }\n", FE_TEST_SYNTAX_ONLY | FE_TEST_WALL);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 1);
+	symbol = fe_scope_lookup(&unit.ctx, "k");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		print_type(symbol->type->func->params[0].type, text, sizeof(text));
+		CHECK_STR(text, "int");
+	}
+
+	fe_test_close(&unit);
+#else
+	/* Without function bodies only the declaration of an identifier list can be checked. */
+	CHECK_U64(errors_of("int f(a, b);\n", FE_TEST_SYNTAX_ONLY), 1);
+#endif
 }
 
 /* Checks decl linkage. */
 static void
 test_decl_linkage(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	struct zc_vec locals;
+	struct fe_symbol *symbol;
+	struct fe_symbol *file_symbol;
+	struct fe_symbol *entity;
+	int status;
+
+	/* A later extern takes the internal linkage of the earlier static. */
+	status = open_unit(&unit, "static int x;\nextern int x;\nint f(void);\nstatic int g(void);\nint g(void);\nint ext;\nconst int c = 1;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	symbol = fe_scope_lookup(&unit.ctx, "x");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->linkage, FE_LINK_INTERNAL);
+
+	entity = fe_scope_entity(&unit.ctx, "x");
+	CHECK(entity != NULL);
+	if (entity != NULL)
+		CHECK_U64(entity->linkage, FE_LINK_INTERNAL);
+
+	symbol = fe_scope_lookup(&unit.ctx, "f");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->linkage, FE_LINK_EXTERNAL);
+
+	symbol = fe_scope_lookup(&unit.ctx, "g");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->linkage, FE_LINK_INTERNAL);
+
+	symbol = fe_scope_lookup(&unit.ctx, "ext");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->linkage, FE_LINK_EXTERNAL);
+		CHECK_U64(symbol->tentative, 1);
+		CHECK_U64(symbol->defined, 0);
+	}
+
+	symbol = fe_scope_lookup(&unit.ctx, "c");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->defined, 1);
+		CHECK_U64(symbol->has_initializer, 1);
+		CHECK_U64(symbol->tentative, 0);
+	}
+
+	fe_test_close(&unit);
+
+	/* One name cannot be both internal and external. */
+	CHECK_U64(errors_of("extern int y;\nstatic int y;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("static int w;\nint w;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("register int r;\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* A declaration inside a block with extern is the same entity as the file's. */
+	status = open_unit(&unit, "int z;\nextern int z;\nint plain;\nstatic int fixed;\nint f2(void);\nextern int z2;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	file_symbol = fe_scope_lookup(&unit.ctx, "z");
+	CHECK(file_symbol != NULL);
+	fe_scope_push(&unit.ctx, FE_SCOPE_BLOCK);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	symbol = fe_scope_lookup(&unit.ctx, "z");
+	CHECK(symbol != NULL);
+	if (symbol != NULL && file_symbol != NULL) {
+		CHECK(symbol != file_symbol);
+		CHECK(symbol->entity == file_symbol->entity);
+		CHECK_U64(symbol->linkage, FE_LINK_EXTERNAL);
+	}
+
+	/* Without extern a block's object has no linkage and is an automatic object; static has none either. */
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	symbol = fe_scope_lookup(&unit.ctx, "plain");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->linkage, FE_LINK_NONE);
+		CHECK_U64(symbol->defined, 1);
+	}
+
+	CHECK_U64(locals.count, 1);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	symbol = fe_scope_lookup(&unit.ctx, "fixed");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->linkage, FE_LINK_NONE);
+		CHECK_U64(symbol->storage, FE_SC_STATIC);
+	}
+
+	CHECK_U64(locals.count, 1);
+
+	/* A function declared in a block has external linkage. */
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	symbol = fe_scope_lookup(&unit.ctx, "f2");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->kind, FE_SYM_FUNCTION);
+		CHECK_U64(symbol->linkage, FE_LINK_EXTERNAL);
+	}
+
+	/* The entity of a name first declared in a block is known after the block. */
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	fe_scope_pop(&unit.ctx);
+	CHECK(fe_scope_entity(&unit.ctx, "z2") != NULL);
+	CHECK(fe_scope_lookup(&unit.ctx, "z2") == NULL);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	zc_vec_free(&locals);
+	fe_test_close(&unit);
+
+	/* A declaration in a block that disagrees with a later one in the file is an error. */
+	status = open_unit(&unit, "extern int z2;\ndouble z2;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	fe_scope_push(&unit.ctx, FE_SCOPE_BLOCK);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	fe_scope_pop(&unit.ctx);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	zc_vec_free(&locals);
+	fe_test_close(&unit);
+
+	/* A static function cannot be declared in a block, and an extern object there cannot have an initializer. */
+	status = open_unit(&unit, "static int f(void);\nextern int e = 1;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	fe_scope_push(&unit.ctx, FE_SCOPE_BLOCK);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 2);
+	zc_vec_free(&locals);
+	fe_test_close(&unit);
 }
 
 /* Checks decl redeclaration. */
 static void
 test_decl_redeclaration(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	int status;
+
+	/* Two tentative definitions are fine, and a definition after one is fine. */
+	CHECK_U64(errors_of("int a;\nint a;\nint a = 3;\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* Two definitions, a repeated typedef and a conflicting type are one error each. */
+	CHECK_U64(errors_of("int b = 1;\nint b = 2;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("typedef int T;\ntypedef int T;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int c;\nchar c;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int f(int);\nint f(long);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int d;\nint d(void);\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("typedef int e;\nint e;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("enum { k };\nint k;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("int const m;\nint m;\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* A prototype and a declaration without one agree, and the composite type has the prototype. */
+	status = open_unit(&unit, "int f(int);\nint f();\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "f", "function(int) returning int");
+	fe_test_close(&unit);
+
+	/* An array of unknown length is completed by a later declaration. */
+	status = open_unit(&unit, "extern int arr[];\nextern int arr[3];\nint (*fn)();\nint (*fn)(int);\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "arr", "array[3] of int");
+	check_type(&unit, "fn", "pointer to function(int) returning int");
+	fe_test_close(&unit);
+
+	/* Several initialized declarators in a row are read through their initializers. */
+	status = open_unit(&unit, "int p = 1, q = (2, 3), *r = &p, s[2] = { 1, 2 }, t = sizeof(int);\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "r", "pointer to int");
+	check_type(&unit, "s", "array[2] of int");
+	check_type(&unit, "t", "int");
+	fe_test_close(&unit);
 }
 
 /* Checks decl tags scope. */
 static void
 test_decl_tags_scope(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	struct zc_vec locals;
+	const struct fe_record *outer;
+	const struct fe_record *inner;
+	int status;
+
+	/* A struct defined in an inner block is a different type from the incomplete one outside. */
+	status = open_unit(&unit, "struct S;\nstruct S { int a; } t;\nstruct S *p;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	outer = tag_record_of(&unit, "S");
+	CHECK(outer != NULL);
+	if (outer != NULL)
+		CHECK_U64(outer->complete, 0);
+
+	fe_scope_push(&unit.ctx, FE_SCOPE_BLOCK);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	inner = tag_record_of(&unit, "S");
+	CHECK(inner != NULL);
+	if (inner != NULL && outer != NULL) {
+		CHECK(inner != outer);
+		CHECK_U64(inner->complete, 1);
+	}
+
+	fe_scope_pop(&unit.ctx);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK(tag_record_of(&unit, "S") == outer);
+	if (outer != NULL)
+		CHECK_U64(outer->complete, 0);
+
+	zc_vec_free(&locals);
+	fe_test_close(&unit);
+
+	/* "struct S;" in an inner scope declares a new incomplete type that hides the complete one outside. */
+	status = open_unit(&unit, "struct S { int a; };\nstruct S;\nstruct S *q;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	outer = tag_record_of(&unit, "S");
+	CHECK(outer != NULL);
+	fe_scope_push(&unit.ctx, FE_SCOPE_BLOCK);
+	status = fe_parse_block_declaration(&unit.ctx, &locals);
+	CHECK_I64(status, 0);
+	inner = tag_record_of(&unit, "S");
+	CHECK(inner != NULL);
+	if (inner != NULL && outer != NULL) {
+		CHECK(inner != outer);
+		CHECK_U64(inner->complete, 0);
+		CHECK_U64(outer->complete, 1);
+	}
+
+	fe_scope_pop(&unit.ctx);
+	CHECK(tag_record_of(&unit, "S") == outer);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	zc_vec_free(&locals);
+	fe_test_close(&unit);
+
+	/* A struct and its later completion are the same type. */
+	status = open_unit(&unit, "struct N *head;\nstruct N { struct N *next; };\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	outer = tag_record_of(&unit, "N");
+	CHECK(outer != NULL);
+	if (outer != NULL)
+		CHECK_U64(outer->complete, 1);
+
+	check_type(&unit, "head", "pointer to struct N");
+	fe_test_close(&unit);
+
+	/* A reference to an enumeration before its definition, and the wrong kind of tag, are errors. */
+	CHECK_U64(errors_of("enum E x;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct T { int a; };\nunion T u;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("enum E { A };\nstruct E s;\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct T { int a; };\nstruct T { int b; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("enum E { A };\nenum E v;\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* A struct declared in a parameter list does not leave it. */
+	status = open_unit(&unit, "void f(struct Q *p);\nstruct Q *later;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+
+#if FE_DECL_TEST_BODIES
+	/* The same through a function body. */
+	status = open_unit(&unit, "struct S;\nvoid g(void) { struct S { int a; } t; }\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	outer = tag_record_of(&unit, "S");
+	CHECK(outer != NULL);
+	if (outer != NULL)
+		CHECK_U64(outer->complete, 0);
+
+	fe_test_close(&unit);
+#endif
 }
 
 /* Checks decl attributes syntax. */
@@ -95,14 +898,166 @@ test_decl_attributes_syntax(void)
 static void
 test_decl_recovery(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	int status;
+
+	/* After a declaration that declares nothing and one with an empty initializer the later ones are still read. */
+	status = open_unit(&unit, "int ; int x; int y = ; int z;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 2);
+	check_type(&unit, "x", "int");
+	check_type(&unit, "z", "int");
+	fe_test_close(&unit);
+
+	/* A missing semicolon is one error, and the next declaration is read. */
+	status = open_unit(&unit, "int a b; int c;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	check_type(&unit, "c", "int");
+	fe_test_close(&unit);
+
+	/* The semicolon of a damaged declaration is dropped with it, so it is not read as a declaration of its own. */
+	CHECK_U64(warnings_of("int a b; int c;\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC), 0);
+
+	/* A closing brace with nothing open is one error and does not stop the reading. */
+	status = open_unit(&unit, "int a;\n}\nint b;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, -1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	check_type(&unit, "b", "int");
+	fe_test_close(&unit);
+
+	/* A damaged declarator list is skipped to its semicolon. */
+	status = open_unit(&unit, "int *, ;\nint k;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, -1);
+	check_type(&unit, "k", "int");
+	fe_test_close(&unit);
+
+	/* A damaged struct member is skipped, the rest of the declaration is read. */
+	status = open_unit(&unit, "struct S { int a; float : 3 : ; int b; } s; int after;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, -1);
+	check_type(&unit, "after", "int");
+	fe_test_close(&unit);
+
+	/* A source with no declaration is an extension, which only -pedantic mentions. */
+	CHECK_U64(errors_of("", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(warnings_of("", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC), 1);
+	CHECK_U64(warnings_of("", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* A stray semicolon at file scope is harmless. */
+	CHECK_U64(errors_of(";\nint a;\n;\n", FE_TEST_SYNTAX_ONLY), 0);
 }
 
 /* Checks decl anonymous flexible. */
 static void
 test_decl_anonymous_flexible(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	const struct fe_record *record;
+	const struct fe_member *member;
+	uint64_t offset;
+	int status;
+
+	/* An unnamed union member: the enclosing struct has three members and finds the inner names. */
+	status = open_unit(&unit, "struct S { int a; union { int b; float c; }; int d; };\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	record = tag_record_of(&unit, "S");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->member_count, 3);
+		CHECK_STR(record->members[0].name, "a");
+		CHECK(record->members[1].name == NULL);
+		CHECK_U64(record->members[1].is_anonymous, 1);
+		CHECK_STR(record->members[2].name, "d");
+		member = fe_record_find_member(record, "c", &offset);
+		CHECK(member != NULL);
+		CHECK_U64(offset, 4);
+		member = fe_record_find_member(record, "d", &offset);
+		CHECK(member != NULL);
+		CHECK_U64(offset, 8);
+	}
+
+	fe_test_close(&unit);
+
+	/* A struct with a tag in a member position declares only the tag, with a warning. */
+	status = open_unit(&unit, "struct T { int a; struct U { int x; }; };\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, 1);
+	record = tag_record_of(&unit, "T");
+	CHECK(record != NULL);
+	if (record != NULL)
+		CHECK_U64(record->member_count, 1);
+
+	CHECK(tag_record_of(&unit, "U") != NULL);
+	fe_test_close(&unit);
+
+	/* A flexible array member at the end of a struct that has another member. */
+	status = open_unit(&unit, "struct D { int n; char name[]; };\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	record = tag_record_of(&unit, "D");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->member_count, 2);
+		CHECK_U64(record->members[1].is_flexible, 1);
+		CHECK_U64(record->members[0].is_flexible, 0);
+		CHECK_U64(record->has_flexible_member, 1);
+		CHECK_U64(record->size, 4);
+	}
+
+	fe_test_close(&unit);
+
+	/* A flexible member that is not last, alone, in a union, or whose struct is an array element: one error each. */
+	CHECK_U64(errors_of("struct E { char name[]; int n; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct F { char name[]; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("union G { int n; char name[]; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct D { int n; char name[]; };\nstruct D a[2];\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct S2 { int b; union { int b; }; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct S3 { union { int b; }; int b; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct S4 { union { int b; }; struct { int b; }; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct H { int n; int tail[3]; };\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* A struct that has a flexible member as a member of another struct is common and only warned about. */
+	status = open_unit(&unit, "struct D { int n; char name[]; };\nstruct W { int k; struct D d; };\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, 1);
+	fe_test_close(&unit);
+
+	/* The unnamed member's names are found through two levels. */
+	status = open_unit(&unit, "struct N { int a; struct { int b; union { int c; char d; }; }; };\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	record = tag_record_of(&unit, "N");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		member = fe_record_find_member(record, "d", &offset);
+		CHECK(member != NULL);
+		CHECK_U64(offset, 8);
+	}
+
+	fe_test_close(&unit);
 }
 
 /*
@@ -132,4 +1087,127 @@ main(void)
 
 	/* Reports PASS, FAIL or TODO as the exit status. */
 	return status;
+}
+
+/* Opens source for the x86_64 target with the flags: 0, or -1 (and a failed check). */
+static int
+open_unit(
+	struct fe_test_unit *unit,
+	const char *source,
+	unsigned flags)
+{
+	int status;
+
+	/* Opens the source with an initialized front end context. */
+	status = fe_test_open(unit, "x86_64", source, flags);
+	if (status != 0) {
+		CHECK(status == 0);
+		return -1;
+	}
+
+	/* Succeeded: the unit is open. */
+	return 0;
+}
+
+/* Parses source in a fresh unit and returns how many errors were reported. */
+static unsigned long
+errors_of(
+	const char *source,
+	unsigned flags)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Opens and parses the source. */
+	status = open_unit(&unit, source, flags);
+	if (status != 0)
+		return 999;
+
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+
+	/* Reports the number of errors. */
+	return errors;
+}
+
+/* Parses source in a fresh unit and returns how many warnings were reported. */
+static unsigned long
+warnings_of(
+	const char *source,
+	unsigned flags)
+{
+	struct fe_test_unit unit;
+	unsigned long warnings;
+	int status;
+
+	/* Opens and parses the source. */
+	status = open_unit(&unit, source, flags);
+	if (status != 0)
+		return 999;
+
+	fe_test_parse(&unit);
+	warnings = unit.diag.warning_count;
+	fe_test_close(&unit);
+
+	/* Reports the number of warnings. */
+	return warnings;
+}
+
+/* Checks the printed type of a visible name. */
+static void
+check_type(
+	struct fe_test_unit *unit,
+	const char *name,
+	const char *expected)
+{
+	const char *text;
+
+	/* Prints the type the name has. */
+	text = fe_test_type_of(unit, name);
+	CHECK(text != NULL);
+	if (text == NULL)
+		return;
+
+	CHECK_STR(text, expected);
+}
+
+/* Prints a type into text, truncated to size. */
+static void
+print_type(
+	const struct fe_type *type,
+	char *text,
+	size_t size)
+{
+	struct zc_buf buffer;
+	size_t length;
+
+	/* Prints, then copies what fits. */
+	zc_buf_init(&buffer);
+	fe_type_print(type, &buffer);
+	length = buffer.length;
+	if (length >= size)
+		length = size - 1;
+
+	memcpy(text, buffer.data, length);
+	text[length] = '\0';
+	zc_buf_free(&buffer);
+}
+
+/* Finds the record a tag names from the current scope outward, or NULL. */
+static const struct fe_record *
+tag_record_of(
+	struct fe_test_unit *unit,
+	const char *tag)
+{
+	struct fe_symbol *symbol;
+
+	/* Looks the tag up. */
+	symbol = fe_scope_lookup_tag(&unit->ctx, tag, 0);
+	if (symbol == NULL)
+		return NULL;
+
+	/* Succeeded: the record the tag names. */
+	return symbol->record;
 }
