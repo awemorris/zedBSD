@@ -1,3 +1,5 @@
+# Generated from the install records of the clang, libcxx and emacs packages, as the x86_64, aarch64 and riscv64 builds made them
+# before those packages left the base system.
 # Files that an earlier release put in the root and the release no longer has.
 # Each line is a path, a space and the SHA-256 of one stock version of the
 # file, so `sysinst prune-moved` removes only a file that is still the one that
@@ -7,24 +9,49 @@
 # lines are ignored.
 /usr/bin/c++ link:clang++
 /usr/bin/cc link:clang
+/usr/bin/clang 99fd990681e74f74f9e3dae374108c33360e19032c732249e5c13b7b73d40dfa
+/usr/bin/clang a4d488df05822f20ef4695e706cfad78ae97dc049a3d4702a0543dab560a7ab0
 /usr/bin/clang c5a39e0c2d63d003527b7c5dd5040ae3844a4c627c9d1c5a47d3361f5e121952
 /usr/bin/clang++ link:clang
 /usr/bin/clang++.cfg 9e55940f57b7ce7a794115be5d149e92b2a074f94e926faf1f4098f7a86e6d9a
 /usr/bin/emacs 1f453e7caf52a15bfbfedd234de494137855e6edb26da987688c40b52cde0684
+/usr/bin/emacs 3ef3ebebd393dff9bffc78a5bd011dcd70b8f0b4628f634cdf03a176f1edbb82
 /usr/bin/emacs 60c378f143b26c128bc39700ae5baa84d870c2c65147887ea828af703e0e4f81
 /usr/bin/emacs 6cfad5f98afd277d649bbb7d3a050777ead0c1309859d671c515b8581e1fa1a6
+/usr/bin/emacs 7c5314aebbf6cda8c94885d41353674858f2c3519e068aba2bc598667fd35f1a
 /usr/bin/emacs d79dbec6fe87ae547211eb851591df602d16493b296d4004b86d5d6ae761b5de
+/usr/bin/emacs f218833b27fe69e045f6dd59261e2188c55fb3049e6f699d1e23699d49d081f4
 /usr/bin/emacs fa87ad8d4b17898eb1907524944221893bf7428a0222f9bcc4c159863ddce4f1
 /usr/bin/ld link:ld.lld
+/usr/bin/ld.lld 7680cf04f3006f3c2d77cbc0e99cd3f5e3a761ec984bc64a96855d92ab7d4c6c
 /usr/bin/ld.lld 82521537081343600c70002d7845eb18e17fad8a9575ce36d7b9f479d24f85e7
+/usr/bin/ld.lld e5c3042c9ad308d173649100a8a7a3c7738c075330f296d0209e0a21e88d0778
+/usr/bin/lldb 22731bc81e94e08ba826b03cd9959ebdaf810aaacdfb3d96f53b6961350de660
 /usr/bin/lldb 57e62126b4c892907fb566584bb06447544ef49e5a6ad27ca88e13f0ceb6e280
+/usr/bin/lldb b59c0f153452226e7e065d8e2ff6121345ad621db1388ff5489a75b9fcd20929
 /usr/bin/lldb-server 2b055697ec4b0b9406cb6d7f25e9edd8b3f9c12777fec6d92c4acf3ec0cf4180
+/usr/bin/lldb-server 79b7fc23ba3cc064acd7590622758d593c17a62078b574d10f7be4fd5d1e93ba
+/usr/bin/lldb-server 81160b6912bd529c167e148a4a46e21f5702fc86afe507f1d8e760f693d6087a
+/usr/bin/llvm-ar 1afae489baaf0d6391e36ee64760e566734d7c3dcd7cd274ac0420db6dadd856
+/usr/bin/llvm-ar cf01e0bdaab8874e4bc77d8fa1e8212c25ec18602ca005f3d32583d443bae66a
 /usr/bin/llvm-ar e1d86c27bff1785e5cf1b032e74a4e028e8dc4b1a8832851719e31915ebbe1ac
+/usr/bin/llvm-nm 67443a02f450d8a6adb22ea700e3bc43198c8d0e26d42ddc1c8883ce3a63ee1f
 /usr/bin/llvm-nm 6ac902fc3bb3b68f3c4c1c275349d23d7c1296df60bfeb0aa7119b70e30cb713
+/usr/bin/llvm-nm 98813e31410dc0e05296dcbadf44c91977db84df6b2f8d4809d4d4ce8edca2c6
+/usr/bin/llvm-objcopy 324dad5123730aea21c540b8c28c254a4b1765b9c956a18f27130de4183c86a9
+/usr/bin/llvm-objcopy 9a466ab972e92c4e2c0798246447d9833add5d274aa584537a3261bd482bfadf
 /usr/bin/llvm-objcopy b720844ed08d1b85546e58f378b521a7b57dc5f6665766d11c29238f2ade4196
 /usr/bin/llvm-objdump 26dafa3bd7b56969432900727410ce02c9ce08c4b8c806dbf40c6857d5354bcb
+/usr/bin/llvm-objdump 7894cf1c6225c5960af6b10303b58e7feccc2bc83e6a342a931283daa1ee5c00
+/usr/bin/llvm-objdump 85f3a0f557d0e5998795d4176370592b03ae6b94fa8fb1b40042a5d24837a599
+/usr/bin/llvm-ranlib 1afae489baaf0d6391e36ee64760e566734d7c3dcd7cd274ac0420db6dadd856
+/usr/bin/llvm-ranlib cf01e0bdaab8874e4bc77d8fa1e8212c25ec18602ca005f3d32583d443bae66a
 /usr/bin/llvm-ranlib e1d86c27bff1785e5cf1b032e74a4e028e8dc4b1a8832851719e31915ebbe1ac
 /usr/bin/llvm-readelf 30e8a74ed5ba7a90515d7522de759a327ce9a2d39bab7f2660a02b7014ca39e1
+/usr/bin/llvm-readelf 9bb5f85b58cafbf709026787877e948ead474aee61dbdb307998826c2954eb5b
+/usr/bin/llvm-readelf c0b4338f3607a2d1c0f9f2a120f685678b939157321c7e06a742a7e82a5fc712
+/usr/bin/llvm-strip 324dad5123730aea21c540b8c28c254a4b1765b9c956a18f27130de4183c86a9
+/usr/bin/llvm-strip 9a466ab972e92c4e2c0798246447d9833add5d274aa584537a3261bd482bfadf
 /usr/bin/llvm-strip b720844ed08d1b85546e58f378b521a7b57dc5f6665766d11c29238f2ade4196
 /usr/include/__libunwind_config.h 0bb004911d967d5cc2d87d07f81e03668d1cf42c6b9347a95285d9e18f82954c
 /usr/include/c++ dir
@@ -1875,8 +1902,16 @@
 /usr/lib/clang/23/include/arm64_neon.h df88962834c55cb31f517792668c1c3e398893a31dea37a4a548865f990e7345
 /usr/lib/clang/23/include/arm64intr.h ade7608e22a5787062808540eb72470f2ce5bcd0533a60f9008b8ba384924ea1
 /usr/lib/clang/23/include/arm_acle.h 457519d23996fc9daaed25e22341f7a3e8163162931645ce4e42e6437b767201
+/usr/lib/clang/23/include/arm_bf16.h 87f7bc1cb7aa53a85347bd4e1855cccd45599408bb106e66515519c1033a6a3d
+/usr/lib/clang/23/include/arm_cde.h 486e75376c1cd42b4579d342fe776591520a50b1a8ae4b9ed005d7a895fdf490
 /usr/lib/clang/23/include/arm_cmse.h 75b8a5a66726f8c4e8fc329b7b98b21977e2033ce2c95f362d624d0cc6d8a773
+/usr/lib/clang/23/include/arm_fp16.h 83ff2433cb9301bbd9ed1e72272ac1931d51df21da67babdefb3b61f287640b8
+/usr/lib/clang/23/include/arm_mve.h 8e6fa1bb91c0e5403e6f6152380b4ff318833028b0d4e9c91911e4dd107bd762
+/usr/lib/clang/23/include/arm_neon.h 4a2ea7589accb7524eef74e9991c692d5c15059239781076b26ae230a358f20e
 /usr/lib/clang/23/include/arm_neon_sve_bridge.h 9a0e636549d26df39bec2dfcb9eb1110744972ede03bab2a52187e1b7d87bfee
+/usr/lib/clang/23/include/arm_sme.h 0f81e716fb6f3a15566c100b5ab92853d8f45c5a061634ec743156c2afcea53e
+/usr/lib/clang/23/include/arm_sve.h fa3563bb88e2e500b5542fec8d46f790bd16c85b29769e684aff5ea79f7ad411
+/usr/lib/clang/23/include/arm_vector_types.h 6fe5730cbf5b4760620d643e5b44c9abbb13969b168dd7733252158503003034
 /usr/lib/clang/23/include/armintr.h 6bc077ccfe4c9f230f37a1b7803ca1706850d288a18d505323a520eebab57311
 /usr/lib/clang/23/include/avx10_2_512bf16intrin.h c3bfbf68f84861b2ef67cb4a154b7882bc1b968ea17bb055b4908d11d64355aa
 /usr/lib/clang/23/include/avx10_2_512convertintrin.h 910acdec723fe34139460488db629e61899b9e3396ce44bb4c45522ca081dd8c
@@ -2000,6 +2035,7 @@
 /usr/lib/clang/23/include/riscv_nds.h 4472b7ca5dc3dffa12ac027527e5c0765decd0945b72c2b46f9be05046d7a8e2
 /usr/lib/clang/23/include/riscv_ntlh.h d326e34e0101efa35ca790a740bbae8a1b4d02cd95f79cf25fec6628e84b0c52
 /usr/lib/clang/23/include/riscv_packed_simd.h ba154fabf144385e0e9dbf0e14292a7e7b4bda3cbe381cec4df0c430027d67b6
+/usr/lib/clang/23/include/riscv_vector.h 0b2935200cbc025adf58f0931e0b9ec9e4f27aa08938c893b71755f8c0a318d5
 /usr/lib/clang/23/include/rtmintrin.h 18fe263a76ad5970e47d2e8b9b5c99a4370f1a4f7258e2e197c4c8fab0cb2123
 /usr/lib/clang/23/include/s390intrin.h 2c8bfec677cd371893070d06f06e2ed9a6657c8e7d1dbafb2d8e3054dd8fe7c5
 /usr/lib/clang/23/include/serializeintrin.h dd29ae159d83161dd61d6bfcd6a7a37aa3f5930f814e8d12bf15ae131a0c6ac6
@@ -2051,17 +2087,33 @@
 /usr/lib/clang/23/include/xsavesintrin.h cf3692a69c4c96e0b4c0d291c6aa09cba851dff1d82f8b266d08fee7bdeaa5ea
 /usr/lib/clang/23/include/xtestintrin.h 05e7c974641109d1214f9016c3939787e2912e6990fd20bf5886fcca4c40e699
 /usr/lib/clang/23/include/yvals_core.h 8f1033d2fc8cb786d7a6d3ff174aa819495c1c7d8948b5a94a9daca24d5ee3c2
+/usr/lib/libLLVM.so.23.1 356e78a359a2f33b6f3c4b53a54442f0fce3fb40c146eba4ef48a41a73664297
 /usr/lib/libLLVM.so.23.1 61d57872aae1e202fd17969ba24d2c06625a1bf493104185d72b192bae4682c8
+/usr/lib/libLLVM.so.23.1 92ecc85879797c22a95692dc85c83c21c55d16e94bdc3ed57085d3c478ab25af
 /usr/lib/libc++.so link:libc++.so.1
+/usr/lib/libc++.so.1 349b7a196707bfb76b67597adbc0faa9b166c8fa2c2c896c4c7dc8f95ee8f013
+/usr/lib/libc++.so.1 c92d105a644d94077ee29ccea912ac01ff46577a307f698f7acec021f0ccf79e
 /usr/lib/libc++.so.1 ec7311c19d35c90edcf42cc76a1504a07605756c9af200c3b4d4afdf81e67012
 /usr/lib/libc++abi.so link:libc++abi.so.1
+/usr/lib/libc++abi.so.1 7728a21c5517b53b4e7424da33224b9555177e76df60c072caddd6f70f6aa483
 /usr/lib/libc++abi.so.1 a90522e94e394b29e71cf6ac5e57eaf9038bc44964f96e2151a46d436f60d04b
+/usr/lib/libc++abi.so.1 c03c399198b4b0b5a45702d7c028e6ce189df0ae698023f3cad72f0ca0b6b529
 /usr/lib/libclang-cpp.so.23.1 25061111bd6409e97259ac6ceafd08674723e7c1bfe2a1fb31feb09aeb488295
+/usr/lib/libclang-cpp.so.23.1 3380d861d4eb924eafa7693cd754c11d02bbfe7f72898c54203ae05324d6ebae
+/usr/lib/libclang-cpp.so.23.1 45f0cb576ea45ef3b7802a1eeb767d3edbc72531502edb219fff9d4a5992d2ee
+/usr/lib/liblldb.so.23.1 29d2f5d2c61c447f93d85f3a182fb67e6f63c6113253913a047b6b81ac0ed65a
+/usr/lib/liblldb.so.23.1 c887180504000796e35f821a91e252e1a40b2b5b9cb8de02461bebe6a4a87c5e
 /usr/lib/liblldb.so.23.1 c8c72d329612f1909971e2044c72c388f5c70b9bf77630689efd97aaf7b37e92
 /usr/lib/libunwind.so link:libunwind.so.1
+/usr/lib/libunwind.so.1 b3aa8cb40672b00619b53a1bfe320554132f5756f9ba2ec40b97958756c4a4e6
+/usr/lib/libunwind.so.1 c1676967643432ff29c6eb299400e4ad7e87de0358d66e3d00817cd52071d966
 /usr/lib/libunwind.so.1 ff63b474e3e729229af7c049b94e3727ba2a34e2c05b1e424948c8cc66f366f3
 /usr/libexec/emacs dir
 /usr/libexec/emacs/30.2 dir
+/usr/libexec/emacs/30.2/aarch64-unknown-zedbsd dir
+/usr/libexec/emacs/30.2/aarch64-unknown-zedbsd/hexl a2ec2a5a1bfe9a2caac2f9c2b9e6f48ddba28fa3f51d2de2921666058bddcef7
+/usr/libexec/emacs/30.2/aarch64-unknown-zedbsd/movemail 896e82c2ca03a5f3baf146b1bd7eec0ee496c95c9abab2d4ffe3288ee8cf6934
+/usr/libexec/emacs/30.2/aarch64-unknown-zedbsd/rcs2log 128580176777b8b1c58e5cfd0b84d1e5d710cf131fd4ebd0328561895f5d5f31
 /usr/libexec/emacs/30.2/riscv64-unknown-zedbsd dir
 /usr/libexec/emacs/30.2/riscv64-unknown-zedbsd/hexl 13cbcb53fb7dac55bd30853fe45d39cec39b361cd0744dbdb981037f04d672c1
 /usr/libexec/emacs/30.2/riscv64-unknown-zedbsd/movemail f437974603c8ac61cd349db9e3396865f6c137c023dbeab8b88d755ad1779bdd
