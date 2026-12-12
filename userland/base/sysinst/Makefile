@@ -12,6 +12,7 @@ SRCS := \
 	usage.c \
 	sync.c \
 	base.c \
+	defaults.c \
 	pkgcmd.c \
 	conf.c \
 	db.c \
@@ -49,6 +50,7 @@ DATA := \
 	/usr/share/zedbsd/moved-paths=userland/base/sysinst/moved-paths \
 	/usr/share/zedbsd/moved-configs=userland/base/sysinst/moved-configs \
 	/usr/share/zedbsd/removed-files=userland/base/sysinst/removed-files \
+	/usr/share/zedbsd/obsolete-files=userland/base/sysinst/obsolete-files \
 	/etc/service.d/prune_moved=userland/base/sysinst/prune_moved.service
 
 endif

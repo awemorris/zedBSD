@@ -167,7 +167,5 @@ Settings, one \fBKEY=value\fR a line, \fB#\fR for comments: \fBREPO\fR (the repo
 The commands that change the running system, and \fBsearch\fR and \fBlist \-u\fR when run by the superuser (they keep the \fBINDEX\fR), take the lock \fB/run/sysinst.lock\fR, and exit with status 4 if another \fBsysinst\fR holds it. With \fB\-r\fR nothing is locked: the caller is the only writer of the tree. \fBlist\fR, \fBinfo\fR, \fBwhich\fR, \fBverify\fR and \fBkernel status\fR do not take it.
 .SH EXIT STATUS
 0 on success; 1 if the command failed, \fBverify\fR found a difference, \fBsearch\fR found nothing, or \fBlist \-u\fR could not fetch what it asked for; 2 for a wrong command line; 3 when the kernel or the root file system was replaced but a later step failed; 4 when another \fBsysinst\fR is running.
-.SH BUGS
-The upgrade does not yet put in the packages that the system's image has by default and a root file system upgrade left out.
 .SH SEE ALSO
 \fBfetch\fR(1)

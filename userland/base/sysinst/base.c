@@ -713,6 +713,8 @@ su_base_after(
 {
 	struct su_prune_options options;
 	unsigned changed;
+	unsigned defaulted;
+	unsigned upgraded;
 	int packages_failed;
 	int status;
 
@@ -727,13 +729,27 @@ su_base_after(
 		sync();
 	}
 
-	/* Upgrades the packages; a failure is told, and the upgrade goes on to its end. */
+	/* Installs the default packages the image has and the system lacks; a failure is told, and the upgrade goes on. */
 	changed = 0;
 	packages_failed = 0;
+	if (prune || packages) {
+		printf("STEP defaults\n");
+		fflush(stdout);
+		status = su_defaults_run(0, &defaulted);
+		changed += defaulted;
+		if (status != 0)
+			packages_failed = 1;
+		memset(&options, 0, sizeof(options));
+		options.root = su_prune_root();
+		(void)su_prune_obsolete(&options);
+	}
+
+	/* Upgrades the packages; a failure is told, and the upgrade goes on to its end. */
 	if (packages) {
 		printf("STEP packages\n");
 		fflush(stdout);
-		status = pkgcmd_upgrade_all(0, &changed);
+		status = pkgcmd_upgrade_all(0, &upgraded);
+		changed += upgraded;
 		if (status != 0) {
 			printf("WARN the packages were not all upgraded\n");
 			packages_failed = 1;
@@ -1646,7 +1662,15 @@ base_plan(
 			printf("PLAN %s %s %s\n", jobs[i].part, jobs[i].target.asset.tag, jobs[i].target.asset.name);
 	}
 
-	/* The packages. */
+	/* The default packages the system lacks, and the packages. */
+	if (packages || jobs[BASE_JOB_ROOTFS].wanted) {
+		status = su_defaults_run(1, &changed);
+		if (status != 0) {
+			printf("WARN the default packages could not be listed\n");
+			fflush(stdout);
+			return 1;
+		}
+	}
 	if (packages) {
 		status = pkgcmd_upgrade_all(1, &changed);
 		if (status != 0) {

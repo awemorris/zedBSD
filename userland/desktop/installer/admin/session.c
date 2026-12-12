@@ -3106,6 +3106,11 @@ session_install_settings(
 	if (error != 0)
 		return error;
 
+	/* The packages the image has by default are recorded as handled; a failure only means a later upgrade may put one back. */
+	error = target_image_packages_done(installation->root_fd);
+	if (error != 0)
+		syslog(LOG_WARNING, "the default packages are not recorded: %s", strerror(error));
+
 	/* The swap file. */
 	if (!installation->has_swap_partition) {
 		error = session_install_swapfile(installation);

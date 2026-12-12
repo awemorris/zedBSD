@@ -29,14 +29,24 @@
 #      a record's source, which names the cache, is then set to the repository.
 #
 # The cache is not in the root.  ARCH is the target machine's name as uname -m
-# gives it.  An empty list does nothing.
+# gives it.  An empty list installs nothing.
+#
+# The list is also written to the root as /usr/share/zedbsd/image-packages, a
+# name a line in the order of CONFIG_IMAGE_PACKAGES (an empty file for an empty
+# list), so that sysinst can put back a default package that an upgrade of the
+# root file system leaves out.
 #
 
 IMAGE_PACKAGES_REPO ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/packages
 IMAGE_PACKAGES_OFFLINE ?= no
 
-# The list once each: defaults.mk may be read twice and append again.
+# The list once each: defaults.mk may be read twice and append again.  The
+# sorted one is what is installed; the one in the order given is what the root
+# is told.
 IMAGE_PACKAGES_LIST = $(sort $(CONFIG_IMAGE_PACKAGES))
+image_packages_unique = $(if $(1),$(firstword $(1)) $(call image_packages_unique,$(filter-out $(firstword $(1)),$(1))))
+IMAGE_PACKAGES_ORDERED = $(strip $(call image_packages_unique,$(CONFIG_IMAGE_PACKAGES)))
+IMAGE_PACKAGES_LISTFILE = $(abspath $(BUILD)/rootfs)/usr/share/zedbsd/image-packages
 IMAGE_PACKAGES_DIR := $(BUILD)/image-packages
 IMAGE_PACKAGES_STAMP := $(IMAGE_PACKAGES_DIR)/.stamp
 IMAGE_PACKAGES_CONFIG := $(IMAGE_PACKAGES_DIR)/.config
@@ -94,12 +104,16 @@ $(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_CONFIG) \
 		sed 's|^repo:file://$(abspath $(IMAGE_PACKAGES_CACHE))$$|repo:$(IMAGE_PACKAGES_REPO)|' "$$source" > "$$source.new" && \
 		mv -f "$$source.new" "$$source"; \
 	done
+	@mkdir -p $(dir $(IMAGE_PACKAGES_LISTFILE))
+	@: > $(IMAGE_PACKAGES_LISTFILE)
+	@for name in $(IMAGE_PACKAGES_ORDERED); do printf '%s\n' "$$name" >> $(IMAGE_PACKAGES_LISTFILE); done
 	@touch $@
 
 else
 
 $(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp
-	@mkdir -p $(dir $@)
+	@mkdir -p $(dir $@) $(dir $(IMAGE_PACKAGES_LISTFILE))
+	@: > $(IMAGE_PACKAGES_LISTFILE)
 	@touch $@
 
 endif
