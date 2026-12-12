@@ -268,6 +268,20 @@
 #define IWIFI_PRPH_FIRMWARE_DOORBELL 0xa05c04U
 #define IWIFI_FIRMWARE_DOORBELL_PNVM_READY (1U << 20)
 
+#if CONFIG_INTEL_WIFI_TEST_NMI
+/*
+ * The test kernel forces a firmware NMI this long after the keys become
+ * active, at most this many times per boot, to exercise the recovery.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-prph.h
+ * (the upper-CPU doorbell to the interrupt-service register; bit 0 raises
+ * the NMI) and iwl-io.c (iwl_force_nmi).
+ */
+#define IWIFI_TEST_NMI_DELAY_MS 30000U
+#define IWIFI_TEST_NMI_LIMIT 5U
+#define IWIFI_FIRMWARE_DOORBELL_NMI (1U << 0)
+#endif
+
 /*
  * The PCI Express latency tolerance (LTR) enable of the root port side.
  *
@@ -557,6 +571,19 @@ struct iwifi_pci_controller {
 
 	/* True only after every runtime/DMA owner passed the checked stop. */
 	unsigned session_stopped;
+
+	/*
+	 * The epoch's firmware takes no more commands: a device reset follows.
+	 * Set when a recovery is taken; cleared when a stop succeeds or a new
+	 * epoch starts.
+	 */
+	unsigned firmware_halted;
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+	/* When the forced NMI is due (0: none armed) and how many fired. */
+	uint64_t test_nmi_deadline;
+	unsigned test_nmi_count;
+#endif
 	unsigned close_pending;
 	uint64_t reject_log_deadline;
 	unsigned net_live;
@@ -2294,7 +2321,24 @@ iwifi_pci_recovery_latch_locked(
 		net_device_schedule_poll(controller->net_device);
 }
 
-/* Retires common link truth before globally stopping an uncertain epoch. */
+/*
+ * Stops the device of an uncertain epoch, then hands the lost link to the
+ * common layer.
+ *
+ * The firmware of the epoch may be dead, so no command is sent to it: the
+ * device is reset first, and the key and association inverses that the link
+ * loss then runs only forget host state.  Sending them first would wait out
+ * a command timeout on a firmware that cannot answer and fail the stop that
+ * follows.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/mac80211.c
+ * (iwl_mvm_restart_cleanup): stops the device first and forgets the
+ * interface, context and key state without sending a command.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-trans.c
+ * (iwl_trans_send_cmd): refuses every host command at once while the
+ * firmware is in error.
+ */
 static int
 iwifi_pci_recovery_run_locked(
 	struct iwifi_pci_controller *controller)
@@ -2360,11 +2404,32 @@ iwifi_pci_recovery_run_locked(
 		return join_error;
 	}
 
-	/* Takes the recovery and pins the station of a connection. */
+	/* Takes the recovery; no command goes to this epoch's firmware now. */
 	controller->recovery_pending = 0U;
 	controller->recovery_error = 0;
 	controller->recovery_generation = 0U;
 	controller->recovery_running = 1U;
+	controller->firmware_halted = 1U;
+
+	/* Stops the device before anything is reported. */
+	stop_error = iwifi_pci_session_stop(controller);
+	if (stop_error != 0)
+		controller->quarantined = 1U;
+	else
+		controller->quarantined = 0U;
+
+	/* Defers a failed stop to the retirement owner. */
+	if (stop_error != 0) {
+		/*
+		 * An inactive, quarantined runtime cannot drive another poll
+		 * retry.
+		 */
+		iwifi_pci_stop_defer_locked(controller, stop_error);
+		kern_logf("intel-wifi: fatal poll cleanup failed (%d)\n",
+			   stop_error);
+	}
+
+	/* Pins the station of a connection. */
 	station = NULL;
 	pin_error = 0;
 	if (generation != 0U)
@@ -2385,15 +2450,10 @@ iwifi_pci_recovery_run_locked(
 	/* Retakes the lifecycle lock. */
 	mutex_lock(&controller->lifecycle_lock);
 
-	/* Unpins the station and stops the session. */
+	/* Unpins the station. */
 	if (station != NULL)
 		iwifi_pci_operation_leave_locked(controller);
-	stop_error = iwifi_pci_session_stop(controller);
 	controller->recovery_running = 0U;
-	if (stop_error != 0)
-		controller->quarantined = 1U;
-	else
-		controller->quarantined = 0U;
 
 	/* Logs a failed pin. */
 	if (pin_error != 0 && pin_error != ENODEV) {
@@ -2416,17 +2476,6 @@ iwifi_pci_recovery_run_locked(
 		kern_logf(
 			"intel-wifi: recovery link retirement failed (%d)\n",
 			link_error);
-	}
-
-	/* Defers a failed stop to the retirement owner. */
-	if (stop_error != 0) {
-		/*
-		 * An inactive, quarantined runtime cannot drive another poll
-		 * retry.
-		 */
-		iwifi_pci_stop_defer_locked(controller, stop_error);
-		kern_logf("intel-wifi: fatal poll cleanup failed (%d)\n",
-			   stop_error);
 	}
 
 	/*
@@ -2531,7 +2580,9 @@ iwifi_pci_session_stop(
 	hardware_quiesced = 0;
 
 	/* Rolls back the association of a running runtime. */
-	if (controller->association_initialized && controller->runtime_active) {
+	if (controller->association_initialized &&
+	    controller->runtime_active &&
+	    !controller->firmware_halted) {
 		controller->control_deadline_ticks =
 			iwifi_pci_lifecycle_deadline();
 		association_result = iwifi_pci_assoc_rollback(
@@ -2656,6 +2707,7 @@ iwifi_pci_session_stop(
 	if (result == 0) {
 		iwifi_pci_connection_clear(controller);
 		controller->session_stopped = 1U;
+		controller->firmware_halted = 0U;
 
 		/*
 		 * A global reset is stronger than a failed per-resource
@@ -5465,6 +5517,10 @@ iwifi_pci_direct_command(
 	if (commands == NULL || !controller->runtime_active)
 		return EBUSY;
 
+	/* Refuses a firmware that a recovery has given up on, without waiting. */
+	if (controller->firmware_halted)
+		return EIO;
+
 	/*
 	 * Refuses a second waited command while another command is
 	 * outstanding.  Commands sent without waiting may stay on the ring:
@@ -5906,6 +5962,10 @@ iwifi_pci_cmdq_submit(
 	    !controller->ratefw_enabled) {
 		return ENETDOWN;
 	}
+
+	/* Refuses a firmware that a recovery has given up on. */
+	if (controller->firmware_halted)
+		return EIO;
 
 	/* Refuses a command the table has no entry left for. */
 	count = drv_intel_wifi_cmdq_count(&controller->cmdq);
@@ -9320,6 +9380,7 @@ iwifi_pci_open_locked(
 		/* Starts from a closed admission and a fresh session. */
 		controller->operation_admission_open = 0U;
 		controller->session_stopped = 0U;
+		controller->firmware_halted = 0U;
 		dma_device = drv_pci_device_dma(controller->device);
 		kern_memset(&table, 0, sizeof(table));
 		kern_memset(&nvm, 0, sizeof(nvm));
@@ -10567,6 +10628,44 @@ iwifi_net_transmit(
 	return 0;
 }
 
+#if CONFIG_INTEL_WIFI_TEST_NMI
+/*
+ * Forces a firmware NMI once the armed time has come: rings the NMI bit of
+ * the upper-CPU doorbell while the device is held awake.
+ */
+static void
+iwifi_pci_test_nmi_check(
+	struct iwifi_pci_controller *controller)
+{
+	int result;
+	int release_result;
+
+	/* Nothing to do while none is armed or the time has not come. */
+	if (controller->test_nmi_deadline == 0U ||
+	    clock_ticks() < controller->test_nmi_deadline) {
+		return;
+	}
+
+	/* Fires only once per arming. */
+	controller->test_nmi_deadline = 0U;
+	controller->test_nmi_count++;
+	result = drv_intel_wifi_mmio_wake_hold(&controller->mmio);
+	if (result == INTEL_WIFI_MMIO_OK) {
+		result = drv_intel_wifi_mmio_prph_write32(
+			&controller->mmio,
+			controller->mmio.profile.upper_cpu_prph_base +
+				IWIFI_PRPH_FIRMWARE_DOORBELL,
+			IWIFI_FIRMWARE_DOORBELL_NMI);
+		release_result =
+			drv_intel_wifi_mmio_wake_release(&controller->mmio);
+		if (result == INTEL_WIFI_MMIO_OK)
+			result = release_result;
+	}
+	kern_logf("intel-wifi: test NMI fired count=%u result=%d\n",
+		   controller->test_nmi_count, result);
+}
+#endif
+
 /*
  * Drains up to budget runtime events, checks transmit timeouts, starts a
  * recovery on a fatal error, and reports the number of events handled.
@@ -10718,6 +10817,15 @@ iwifi_net_poll_receive(
 		if (result != 0)
 			fatal_error = result;
 	}
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+	/* Forces the test NMI of a healthy controller when it is due. */
+	if (fatal_error == 0 &&
+	    controller->runtime_active &&
+	    !controller->quarantined) {
+		iwifi_pci_test_nmi_check(controller);
+	}
+#endif
 
 	/* Runs the recovery of a fatal error. */
 	if (fatal_error != 0) {
@@ -12432,6 +12540,16 @@ iwifi_radio_keys_activate(
 		/* Lets the rate control use the link's width once keys are set. */
 		if (result == 0)
 			iwifi_pci_ratefw_widen(controller);
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+		/* Arms the forced NMI while the budget lasts. */
+		if (result == 0 &&
+		    controller->test_nmi_count < IWIFI_TEST_NMI_LIMIT) {
+			controller->test_nmi_deadline =
+				clock_ticks() +
+				kern_ms_to_ticks(IWIFI_TEST_NMI_DELAY_MS);
+		}
+#endif
 	}
 
 	mutex_unlock(&controller->lifecycle_lock);
