@@ -3,17 +3,17 @@ POSIX.1-2024 shell command language
 
 Status: survey (see [the survey overview](README.md) for the columns, status values and depth)
 
-Source compared: the shell of [userland/base/sh](../../userland/base/sh) at commit `a8a987eb1a`, against XCU chapter 2 (Shell Command Language) of Issue 8.
+Source compared: the shell of [userland/base/sh](../../userland/base/sh) at commit `a8a987eb1a`, against XCU chapter 2 (Shell Command Language) of Issue 8. The six cases that failed there (`;&`, the existence of a literal last component in pathname expansion, `[[.a.]]`, `[[=a=]]`, the `trap` listing in a subshell, and `trap -p` with operands) were fixed and run again at commit `95fc7da147`, where all 211 cases give the expected output or are checked.
 
 ## How the rows were produced
 
-The shell sources were built with GCC against the host C library (`-D_GNU_SOURCE`, GNU readline for the line editor) and run with 211 short scripts, one or more per feature of chapter 2, each with an exact expected output derived from the reference page. The depth of these rows is `H`: the behavior was observed by running the shell built for the host. It was not run in a guest, so a difference that comes from zedBSD's C library is not covered; the pathname-expansion and `trap` failures below were also confirmed by reading the source. Cases that have no expected output (they only check that the shell does not misbehave) are listed as `checked`.
+The shell sources were built with GCC against the host C library (`-D_GNU_SOURCE`, GNU readline for the line editor) and run with 211 short scripts, one or more per feature of chapter 2, each with an exact expected output derived from the reference page. The depth of these rows is `H`: the behavior was observed by running the shell built for the host. It was not run in a guest, so a difference that comes from zedBSD's C library is not covered. Cases that have no expected output (they only check that the shell does not misbehave) are listed as `checked`.
 
 The `Code` column is `Base` unless the reference page marks the feature; `Base-optional` marks a feature that Issue 8 lists as optional or unspecified, which is reported but does not count as a gap. Every `Base` feature that was run and gave the expected output is `supported`.
 
 ## Result
 
-211 cases: 193 match the expected output, 6 fail, 12 have no expected output (checked).
+211 cases: 199 match the expected output, none fail, 12 have no expected output (checked).
 
 | Case | Feature | Clause | Code | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -120,7 +120,7 @@ The `Code` column is `Base` unless the reference page marks the feature; `Base-o
 | c9 | subshell does not leak cd | XCU 2.9.4 | Base | supported | H | output as expected |
 | c10 | for without in uses positional parameters | XCU 2.9.4 | Base | supported | H | output as expected |
 | c11 | case with / patterns | XCU 2.9.4 | Base | supported | H | output as expected |
-| c12 | case ;& fallthrough (Issue 8) | XCU 2.9.4 | Base | missing | H | `;&` (case fallthrough, new in Issue 8) is a syntax error: userland/base/sh/parser.c accepts only `;;` |
+| c12 | case ;& fallthrough (Issue 8) | XCU 2.9.4 | Base | supported | H | output as expected: an arm ended by `;&` runs the list of the next arm too |
 | c13 | case with optional leading ( | XCU 2.9.4 | Base | supported | H | output as expected |
 | c14 | while with break | XCU 2.9.4 | Base | supported | H | output as expected |
 | c15 | continue in for | XCU 2.9.4 | Base | supported | H | output as expected |
@@ -150,9 +150,9 @@ The `Code` column is `Base` unless the reference page marks the feature; `Base-o
 | m5 | bracket ] first | XCU 2.13.1 | Base | supported | H | output as expected |
 | m6 | backslash in pattern | XCU 2.13.1 | Base | supported | H | output as expected |
 | m7 | quoted pattern is literal | XCU 2.13.1 | Base | supported | H | output as expected |
-| m8 | slash not matched by * | XCU 2.13.2 | Base | partial | H | a pattern whose last component has no pattern character is not checked for existence: `*/f` expands to every directory entry with `/f` appended, even where `a1/f` does not exist (`match_end` in glob.c appends the path without `stat`) |
-| m9 | collating symbol [[.a.]] | XCU 2.13.1 | Base | missing | H | collating symbols `[[.a.]]` in a bracket expression are not recognised |
-| m10 | equivalence class [[=a=]] | XCU 2.13.1 | Base | missing | H | equivalence classes `[[=a=]]` in a bracket expression are not recognised |
+| m8 | slash not matched by * | XCU 2.13.2 | Base | supported | H | output as expected: a last component with no pattern character is looked up, so `*/f` gives only the paths that exist |
+| m9 | collating symbol [[.a.]] | XCU 2.13.1 | Base | supported | H | output as expected; the shell collates by byte, so a collating symbol names one character (also as a range end point) |
+| m10 | equivalence class [[=a=]] | XCU 2.13.1 | Base | supported | H | output as expected; an equivalence class holds only the character that names it |
 | b1 | break outside loop is not fatal | XCU 2.14.1 | Base | supported | H | output as expected |
 | b2 | : colon | XCU 2.14.2 | Base | supported | H | output as expected |
 | b3 | continue | XCU 2.14.3 | Base | supported | H | output as expected |
@@ -179,8 +179,8 @@ The `Code` column is `Base` unless the reference page marks the feature; `Base-o
 | b24 | shift | XCU 2.14.12 | Base | supported | H | output as expected |
 | b25 | shift n | XCU 2.14.12 | Base | supported | H | output as expected |
 | b26 | times prints two lines | XCU 2.14.13 | Base | supported | H | output as expected |
-| b27 | trap with no args lists | XCU 2.14.14 | Base | partial | H | `trap` with no operands prints nothing inside a command substitution or a pipeline, so `save=$(trap)` cannot save the traps (the standard requires the parent's traps to be reported) |
-| b28 | trap -p (Issue 8) | XCU 2.14.14 | Base | partial | H | `trap -p` is accepted only without operands; `trap -p INT` fails with `Illegal option -p` |
+| b27 | trap with no args lists | XCU 2.14.14 | Base | supported | H | output as expected: in a subshell that has set no trap, `trap` lists the traps of the parent, so `save=$(trap)` and `trap \| cat` work |
+| b28 | trap -p (Issue 8) | XCU 2.14.14 | Base | supported | H | output as expected: `trap -p` lists every condition (a default one as `-`), and `trap -p INT` the named ones |
 | b29 | unset variable | XCU 2.14.15 | Base | supported | H | output as expected |
 | b30 | unset -v | XCU 2.14.15 | Base | supported | H | output as expected |
 | b31 | command -v finds built-in | XCU 2.14 | Base | supported | H | output as expected |
