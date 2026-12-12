@@ -34,6 +34,9 @@
 /* How many vector registers the arguments of a call can take. */
 #define X64_ARG_SSE_COUNT	8U
 
+/* The most registers a function can save in its prologue: rbx and r12 to r15. */
+#define X64_CALLEE_SAVED_MAX	5U
+
 /* The general registers that carry arguments, in the order the psABI hands them out. */
 static const cg_reg x64_argument_gp_registers[X64_ARG_GP_COUNT] = {
 	X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9
@@ -63,12 +66,12 @@ static enum x64_class x64_leaf_class(enum ir_type type, uint64_t eightbyte_in_le
 static void x64_count_classes(const struct x64_classification *classification, unsigned *gp_needed, unsigned *sse_needed);
 static void x64_place_in_registers(struct x64_arg_loc *loc, const struct x64_classification *classification, uint64_t size, const cg_reg *gp_registers, unsigned *gp_next, const cg_reg *sse_registers, unsigned *sse_next);
 ZC_STUB_STATIC static void x64_classify_complex(const struct ir_agg *agg, struct x64_classification *out);
-ZC_STUB_STATIC static unsigned x64_callee_saved_list(const struct cg_func *func, cg_reg *list);
-ZC_STUB_STATIC static uint64_t x64_layout_slots(struct cg_func *func, uint64_t save_bytes);
-ZC_STUB_STATIC static uint64_t x64_outgoing_area(const struct cg_func *func);
-ZC_STUB_STATIC static void x64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size);
-ZC_STUB_STATIC static void x64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count);
-ZC_STUB_STATIC static void x64_resolve_slots(struct cg_func *func, uint64_t outgoing);
+static unsigned x64_callee_saved_list(const struct cg_func *func, cg_reg *list);
+static uint64_t x64_layout_slots(struct cg_func *func, uint64_t save_bytes);
+static uint64_t x64_outgoing_area(const struct cg_func *func);
+static void x64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size);
+static void x64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count);
+static void x64_resolve_slots(struct cg_func *func, uint64_t outgoing);
 
 /*
  * Classifies a scalar of type: INTEGER for I8 to I64, SSE for F32 and F64, X87 and X87UP for F80, no eightbyte for VOID.
@@ -316,18 +319,50 @@ x64_layout_call(
 
 /*
  * Lays out the frame of an allocated function: slot offsets from rbp, callee-saved saves, the outgoing argument area, prologue and epilogues.
+ *
+ * rbp is the frame pointer of every function.  Below the saved rbp come the
+ * saves of the preserved registers the allocation used, then the slots, then
+ * the arguments of the calls at rsp; the whole is a multiple of 16 bytes so
+ * that rsp stays aligned for the calls.
  */
 void
 x64_finish_frame(
 	struct cg_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	cg_reg saved[X64_CALLEE_SAVED_MAX];
+	unsigned saved_count;
+	uint64_t save_bytes;
+	uint64_t slots_depth;
+	uint64_t outgoing;
+	uint64_t frame_size;
 
-	ZC_STUB();
+	/* Finds the preserved registers the allocation used, which the prologue has to save. */
+	saved_count = x64_callee_saved_list(func, saved);
+	save_bytes = (uint64_t)saved_count * 8;
+
+	/* Places the slots below the saves and measures the arguments of the calls. */
+	slots_depth = x64_layout_slots(func, save_bytes);
+	outgoing = x64_outgoing_area(func);
+
+	/* After the return address and the pushed rbp, rsp is a multiple of 16, so the rest of the frame has to be one too. */
+	frame_size = cg_align_up(slots_depth + outgoing, 16);
+	if (frame_size > 0x7fffffffUL)
+		zc_internal_error(__FILE__, __LINE__, "frame larger than 2 GiB");
+
+	/* Opens the entry block and closes every return. */
+	x64_insert_prologue(func, saved, saved_count, frame_size);
+	x64_insert_epilogues(func, saved, saved_count);
+
+	/* Turns the slot operands into rbp offsets and points stack allocations above the arguments. */
+	x64_resolve_slots(func, outgoing);
 }
 
 /*
  * Appends the load or store of a physical register from or to a spill slot.
+ *
+ * A general register moves as eight bytes and a vector register as the low
+ * eight bytes, which hold a float or a double whole.  Neither changes the flags
+ * a compare in front of a branch has set.
  */
 void
 x64_spill_code(
@@ -338,14 +373,29 @@ x64_spill_code(
 	int32_t slot,
 	int is_load)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(insts);
-	ZC_UNUSED_PARAMETER(reg);
-	ZC_UNUSED_PARAMETER(reg_class);
-	ZC_UNUSED_PARAMETER(slot);
-	ZC_UNUSED_PARAMETER(is_load);
+	struct cg_inst *inst;
+	uint32_t opcode;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(func);
+
+	/* A vector register is moved with the scalar double move, a general register with the plain move. */
+	opcode = X64_MOV;
+	if (reg_class == X64_CLASS_XMM)
+		opcode = X64_MOVSD;
+
+	/* The instruction goes at the end; the allocator puts the list where it belongs. */
+	inst = zc_vec_push(insts);
+	inst->opcode = opcode;
+	inst->operand_count = 2;
+
+	/* A load reads the slot into the register and a store writes the register into the slot. */
+	if (is_load) {
+		inst->op[0] = cg_opd_reg(reg, 8);
+		inst->op[1] = cg_opd_slot((uint32_t)slot, 0, 8);
+	} else {
+		inst->op[0] = cg_opd_slot((uint32_t)slot, 0, 8);
+		inst->op[1] = cg_opd_reg(reg, 8);
+	}
 }
 
 /*
@@ -654,80 +704,251 @@ x64_classify_complex(
 }
 
 /* Lists the callee-saved registers the function uses, in register order. */
-ZC_STUB_STATIC static unsigned
+static unsigned
 x64_callee_saved_list(
 	const struct cg_func *func,
 	cg_reg *list)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(list);
+	uint64_t callee_saved;
+	uint64_t bit;
+	unsigned count;
+	cg_reg reg;
 
-	ZC_STUB();
-	return 0;
+	/* The registers a call preserves are the ones the general class names, so the list and the allocator agree. */
+	callee_saved = x64_cg_target_ops.classes[X64_CLASS_GPR].callee_saved;
+
+	/* Takes each preserved register the allocation used, from the lowest number up. */
+	count = 0;
+	for (reg = X64_RAX;
+	     reg <= X64_R15;
+	     reg++) {
+		bit = (uint64_t)1 << reg;
+		if ((callee_saved & bit) == 0)
+			continue;
+
+		if ((func->used_callee_saved & bit) == 0)
+			continue;
+
+		list[count] = reg;
+		count++;
+	}
+
+	/* Succeeded: how many registers the prologue saves. */
+	return count;
 }
 
-/* Assigns slot offsets below the callee-saved saves; returns the frame size. */
-ZC_STUB_STATIC static uint64_t
+/*
+ * Assigns slot offsets from rbp below the callee-saved saves and returns how far the lowest slot byte is below rbp.
+ *
+ * The slots are placed as cg_frame_assign orders them, from the lowest address up, and the whole area is lowered
+ * until its start is a multiple of the largest alignment, which is then also the alignment of every slot because
+ * rbp is a multiple of 16.
+ */
+static uint64_t
 x64_layout_slots(
 	struct cg_func *func,
 	uint64_t save_bytes)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(save_bytes);
+	struct cg_slot *slot;
+	uint64_t area_end;
+	uint64_t depth;
+	uint32_t slot_number;
+	unsigned max_align;
 
-	ZC_STUB();
-	return 0;
+	/* Places the slots upward from the lowest address of the area. */
+	area_end = cg_frame_assign(func, 0, &max_align);
+
+	/* rbp is only known to be a multiple of 16, so a larger alignment cannot be kept. */
+	if (max_align > 16)
+		zc_internal_error(__FILE__, __LINE__, "frame slot aligned to more than 16 bytes");
+
+	/* The area ends where the saves begin, so its start is that far below rbp, rounded so that every offset keeps its alignment. */
+	depth = cg_align_up(save_bytes + area_end, max_align);
+
+	/* Turns each offset from the start of the area into an offset from rbp. */
+	for (slot_number = 0;
+	     slot_number < cg_slot_count(func);
+	     slot_number++) {
+		slot = cg_slot_at(func, slot_number);
+
+		/* A slot of size zero has no place in the frame. */
+		if (slot->size == 0)
+			continue;
+
+		slot->offset = slot->offset - (int64_t)depth;
+	}
+
+	/* Succeeded: the distance from rbp to the lowest slot byte. */
+	return depth;
 }
 
 /* Returns the size of the outgoing argument area of the function's calls. */
-ZC_STUB_STATIC static uint64_t
+static uint64_t
 x64_outgoing_area(
 	const struct cg_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint64_t largest;
+	uint64_t stack_bytes;
+	uint32_t block_number;
+	uint32_t inst_number;
 
-	ZC_STUB();
-	return 0;
+	/* Looks at every call, since each one builds its stack arguments at rsp. */
+	largest = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode != X64_CALL)
+				continue;
+
+			/* The second operand packs the registers used and, above bit 16, the bytes of stack arguments. */
+			stack_bytes = (uint64_t)inst->op[1].u.imm >> 16;
+			if (stack_bytes > largest)
+				largest = stack_bytes;
+		}
+	}
+
+	/* Succeeded: the largest argument area of any call. */
+	return largest;
 }
 
 /* Inserts the prologue: push rbp, set rbp, save registers, reserve the frame. */
-ZC_STUB_STATIC static void
+static void
 x64_insert_prologue(
 	struct cg_func *func,
 	const cg_reg *saved,
 	unsigned saved_count,
 	uint64_t frame_size)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(saved);
-	ZC_UNUSED_PARAMETER(saved_count);
-	ZC_UNUSED_PARAMETER(frame_size);
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint32_t position;
+	unsigned saved_number;
 
-	ZC_STUB();
+	/* The entry block opens with the frame pointer chain. */
+	block = cg_block_at(func, 0);
+	position = 0;
+
+	inst = cg_insert(block, position, X64_PUSH, 1, NULL);
+	inst->op[0] = cg_opd_reg(X64_RBP, 8);
+	position++;
+
+	inst = cg_insert(block, position, X64_MOV, 2, NULL);
+	inst->op[0] = cg_opd_reg(X64_RBP, 8);
+	inst->op[1] = cg_opd_reg(X64_RSP, 8);
+	position++;
+
+	/* Reserves the saves, the slots and the outgoing arguments below rbp; a frame of nothing needs no subtraction. */
+	if (frame_size != 0) {
+		inst = cg_insert(block, position, X64_SUB, 2, NULL);
+		inst->op[0] = cg_opd_reg(X64_RSP, 8);
+		inst->op[1] = cg_opd_imm((int64_t)frame_size, 8);
+		position++;
+	}
+
+	/* Saves each preserved register the function uses just below the saved rbp, eight bytes each. */
+	for (saved_number = 0;
+	     saved_number < saved_count;
+	     saved_number++) {
+		inst = cg_insert(block, position, X64_MOV, 2, NULL);
+		inst->op[0] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -8 * (int64_t)(saved_number + 1), 8);
+		inst->op[1] = cg_opd_reg(saved[saved_number], 8);
+		position++;
+	}
 }
 
 /* Inserts an epilogue before every return. */
-ZC_STUB_STATIC static void
+static void
 x64_insert_epilogues(
 	struct cg_func *func,
 	const cg_reg *saved,
 	unsigned saved_count)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(saved);
-	ZC_UNUSED_PARAMETER(saved_count);
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	uint32_t position;
+	unsigned saved_number;
 
-	ZC_STUB();
+	/* Visits every block, since any of them may return. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode != X64_RET)
+				continue;
+
+			/* Restores the preserved registers from their saves. */
+			position = inst_number;
+			for (saved_number = 0;
+			     saved_number < saved_count;
+			     saved_number++) {
+				inst = cg_insert(block, position, X64_MOV, 2, NULL);
+				inst->op[0] = cg_opd_reg(saved[saved_number], 8);
+				inst->op[1] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -8 * (int64_t)(saved_number + 1), 8);
+				position++;
+			}
+
+			/* Drops the frame: rsp returns to the saved rbp, which is then restored. */
+			inst = cg_insert(block, position, X64_MOV, 2, NULL);
+			inst->op[0] = cg_opd_reg(X64_RSP, 8);
+			inst->op[1] = cg_opd_reg(X64_RBP, 8);
+			position++;
+
+			inst = cg_insert(block, position, X64_POP, 1, NULL);
+			inst->op[0] = cg_opd_reg(X64_RBP, 8);
+			position++;
+
+			/* The return itself is now at position; the loop moves on past it. */
+			inst_number = position;
+		}
+	}
 }
 
 /* Rewrites slot operands to rbp-relative addresses and fixes alloca addresses. */
-ZC_STUB_STATIC static void
+static void
 x64_resolve_slots(
 	struct cg_func *func,
 	uint64_t outgoing)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(outgoing);
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
 
-	ZC_STUB();
+	/* Every slot is reached from rbp, whose distance to the slots does not change when rsp moves. */
+	cg_frame_resolve_slots(func, X64_RBP, 0);
+
+	/* Visits every instruction for the stack allocations. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode != X64_ALLOCA_ADDR)
+				continue;
+
+			/* The allocated block starts at rsp above the outgoing arguments, which are built at rsp itself. */
+			inst->opcode = X64_LEA;
+			inst->operand_count = 2;
+			inst->op[1] = cg_opd_mem(X64_RSP, CG_REG_NONE, 1, (int64_t)outgoing, 8);
+		}
+	}
 }
