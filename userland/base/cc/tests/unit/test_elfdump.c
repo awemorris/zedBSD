@@ -348,6 +348,7 @@ run_command(
 
 	/* In the child: sends both output streams into the pipe and runs the tool. */
 	if (child == 0) {
+		check_child_no_core();
 		close(pipe_ends[0]);
 		dup2(pipe_ends[1], 1);
 		dup2(pipe_ends[1], 2);

@@ -661,6 +661,7 @@ call_aborts(
 	child = fork();
 	if (child == 0) {
 		/* The child makes the call with its error output thrown away, and ends normally if nothing aborts. */
+		check_child_no_core();
 		freopen("/dev/null", "w", stderr);
 		make_abort_call(which);
 		_exit(0);
