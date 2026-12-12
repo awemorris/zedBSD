@@ -54,4 +54,13 @@ void drv_xe_vk_blob_write_combine(struct xe_vk_device *vk, struct xe_session *gp
 int drv_xe_vk_blob_attach(struct xe_vk_device *vk, struct xe_session *gpu, uint64_t blob_id, struct xe_user_object *object);
 void drv_xe_vk_blob_detach(struct xe_vk_device *vk, struct xe_user_object *object);
 
+/*
+ * Describes an exported NV12 picture by the picture the executor bound to
+ * the allocation whose storage the blob is: Tile4 or linear rows, its
+ * pitch, offset and CbCr offset (vk-memory.c).  ENOENT without such a
+ * picture, EINVAL when it is not the one described or there are several.
+ */
+struct gpu_image_descriptor;
+int drv_xe_render_describe_nv12(struct xe_vk_device *vk, struct xe_user_object *object, struct gpu_image_descriptor *image);
+
 #endif

@@ -110,6 +110,14 @@ struct xe_vk_device {
 	 */
 	uint32_t urb_kb;
 
+	/*
+	 * Nonzero when the device offers Vulkan video decode: the media GT
+	 * has its first video decoder.  Set once when the executor attaches;
+	 * it gates the NV12 pictures, the second queue family and every
+	 * video command.
+	 */
+	int video;
+
 	/* The capset libvulkan reads before it opens the node, and its length in bytes. */
 	uint32_t capset[XE_VK_CAPSET_WORDS];
 	uint32_t capset_bytes;

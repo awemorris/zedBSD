@@ -76,6 +76,7 @@ static void xe_object_let_go(struct xe_user_object *owner);
 static int xe_image_same(const struct gpu_image_descriptor *kept, const struct gpu_image_descriptor *image);
 static int xe_image_layout(void *opaque, const struct gpu_image_descriptor *image, uint64_t *bytes);
 static int xe_image_layouts(void *opaque, void *private_session, struct gpu_image_layouts *request);
+static int xe_share_describe(void *opaque, void *private_session, void *private_object, struct gpu_image_descriptor *image);
 
 /*
  * The sharing operations of the node.  Its display copies every frame,
@@ -92,14 +93,14 @@ static const struct drv_gpu_share_ops xe_share_ops = {
 
 /*
  * The image layouts of the node besides linear rows: Tile4 for the RGB
- * images it shares and its display scans out.  An NV12 picture that names
- * no layout is not described (the executor binds no picture to a blob),
- * so such an export fails.
+ * images it shares and its display scans out, and for the decoder's NV12
+ * pictures.  An exported NV12 picture that names no layout is described by
+ * the picture the executor bound to the allocation.
  */
 const struct drv_gpu_layout_ops drv_xe_layout_ops = {
 	xe_image_layout,
 	xe_image_layouts,
-	NULL
+	xe_share_describe
 };
 
 /*
@@ -255,6 +256,16 @@ drv_xe_user_object_destroy(
 		error = drv_xe_tlb_invalidate_range(gt, session->address_space, object->gpu_address, object->bytes);
 		if (error != 0 && error != ENODEV)
 			object->retained = 1U;
+
+		/* The media GT may hold translations of the address space once the session had a video context. */
+		if (session->media_translations != 0U) {
+			error = drv_xe_tlb_invalidate_range(&session->device->gts[XE_GT_MEDIA],
+							    session->address_space,
+							    object->gpu_address,
+							    object->bytes);
+			if (error != 0 && error != ENODEV)
+				object->retained = 1U;
+		}
 	}
 
 	/*
@@ -838,9 +849,9 @@ xe_image_same(
 
 /*
  * Checks a description of an image in a layout other than linear rows
- * and reports the bytes it takes from its offset: Tile4 for 32-bit RGB
- * only (image-layout.h); EOPNOTSUPP for anything else.  Touches no
- * hardware and takes no lock.
+ * and reports the bytes it takes from its offset: Tile4 for 32-bit RGB and
+ * for the decoder's NV12 pictures (image-layout.h); EOPNOTSUPP for
+ * anything else.  Touches no hardware and takes no lock.
  */
 static int
 xe_image_layout(
@@ -852,8 +863,11 @@ xe_image_layout(
 
 	UNUSED_PARAMETER(opaque);
 
-	/* The bytes of Tile4's whole rows of tiles. */
-	error = xe_image_tile4_bytes(image, bytes);
+	/* The bytes of Tile4's whole rows of tiles: an NV12 picture's two halves, or an RGB image's rows. */
+	if (image->format == GPU_PIXEL_NV12)
+		error = xe_image_nv12_tile4_bytes(image, bytes);
+	else
+		error = xe_image_tile4_bytes(image, bytes);
 	if (error != 0)
 		return error;
 
@@ -864,8 +878,8 @@ xe_image_layout(
 /*
  * Answers the layouts of an image: Tile4 first for sharing and the
  * display's scanout while the plane is flipped natively (the copies take
- * Tile4 too, but slowly), then linear rows; linear rows alone for drawing,
- * sampling and NV12.
+ * Tile4 too, but slowly), then linear rows; linear rows alone for drawing
+ * and sampling RGB; NV12 in Tile4 then linear rows, sampled and shared.
  */
 static int
 xe_image_layouts(
@@ -885,6 +899,37 @@ xe_image_layouts(
 
 	/* Succeeded: the node's layouts, fastest first. */
 	xe_image_layouts_answer(device->node->ops.capabilities, native, request);
+	return 0;
+}
+
+/*
+ * Describes an exported NV12 picture by the picture the executor bound to
+ * the object's allocation: its layout (Tile4 for an optimal picture,
+ * linear rows for a linear one), pitch, offset and CbCr offset.  ENOENT
+ * without such a picture or an executor, EINVAL when it is not the one
+ * described.
+ */
+static int
+xe_share_describe(
+	void *opaque,
+	void *private_session,
+	void *private_object,
+	struct gpu_image_descriptor *image)
+{
+	struct xe_device *device;
+	int error;
+
+	UNUSED_PARAMETER(private_session);
+
+	/* The executor knows the pictures bound to the object's allocation. */
+	device = opaque;
+	if (device->node->vk == NULL)
+		return ENOENT;
+	error = drv_xe_render_describe_nv12(device->node->vk, private_object, image);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the description names the picture. */
 	return 0;
 }
 

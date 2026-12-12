@@ -210,6 +210,29 @@ struct xe_guc_image {
 	unsigned ready;
 };
 
+/*
+ * The HuC image the media GT loads (huc.c): what its headers say, and a
+ * kernel object holding the whole file, bound into the GGTT, which the DMA
+ * copies from and whose RSA key the GuC authenticates it with.  ready is
+ * zero on a device without a media GT or without a usable file.
+ */
+struct xe_huc_image {
+	struct xe_huc_image_info info;
+	struct xe_object object;
+	unsigned ready;
+};
+
+/*
+ * A GT's HuC at its last GuC start: whether the WOPCM split left the HuC
+ * room, whether its image was copied in and whether the GuC authenticated
+ * it.  All zero on the primary GT.
+ */
+struct xe_huc {
+	unsigned room;
+	unsigned transferred;
+	unsigned authenticated;
+};
+
 struct thread;
 
 /*
@@ -534,8 +557,9 @@ struct xe_gt {
 	struct mutex wake_lock;
 	unsigned wake_count[XE_WAKE_DOMAIN_COUNT];
 
-	/* The GT's GuC. */
+	/* The GT's GuC, and the HuC it loads on the media GT. */
 	struct xe_guc guc;
+	struct xe_huc huc;
 
 	/* The GT's submission through its GuC. */
 	struct xe_submission submission;
@@ -647,8 +671,9 @@ struct xe_device {
 	struct xe_memory memory;
 	unsigned bus_master_set;
 
-	/* The GuC image both GTs load. */
+	/* The GuC image both GTs load, and the HuC image the media GT loads. */
 	struct xe_guc_image guc_image;
+	struct xe_huc_image huc_image;
 
 	/* The device's place on its way to a node. */
 	enum xe_device_state state;
@@ -978,6 +1003,59 @@ drv_xe_guc_image_init(
 void
 drv_xe_guc_image_fini(
 	struct xe_device *device);
+
+/*
+ * Has a GT's DMA engine copy bytes from a GGTT address into the WOPCM,
+ * with the given control bits besides the start bit (guc.c).  Returns 0,
+ * or ETIMEDOUT when the copy did not finish.
+ */
+int
+drv_xe_guc_dma(
+	struct xe_gt *gt,
+	uint64_t source,
+	uint32_t target,
+	uint32_t bytes,
+	uint32_t flags);
+
+/*
+ * Reads the family's HuC image into a GGTT-bound object on a device with
+ * a media GT; a missing or unusable file leaves the device without a HuC
+ * (huc.c).
+ */
+void
+drv_xe_huc_image_init(
+	struct xe_device *device);
+
+/*
+ * Gives the HuC image's object back (huc.c).
+ */
+void
+drv_xe_huc_image_fini(
+	struct xe_device *device);
+
+/*
+ * Reports the bytes a GT's WOPCM split must leave the HuC: its header and
+ * code on the media GT of a device with a HuC image, else 0 (huc.c).
+ */
+uint32_t
+drv_xe_huc_upload_bytes(
+	const struct xe_gt *gt);
+
+/*
+ * Copies the HuC into the WOPCM before the GuC's load, when the split
+ * left it room (huc.c).  The GT domain must be awake.
+ */
+void
+drv_xe_huc_transfer(
+	struct xe_gt *gt);
+
+/*
+ * Has the GuC authenticate the HuC copied in, once its transport answers
+ * (huc.c).  A failure is logged; the GT runs without the HuC.  Sleeps.
+ */
+void
+drv_xe_huc_authenticate(
+	struct xe_gt *gt);
 
 /*
  * Starts a GT's GuC: splits the WOPCM, loads a minimal GuC to read the
