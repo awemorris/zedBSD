@@ -26,6 +26,7 @@
 #include "arrange.h"
 #include "rotate.h"
 #include "resolution.h"
+#include "updates-check.h"
 
 #include <keiland/keiland.h>
 
@@ -1346,6 +1347,12 @@ struct se_updates {
 	char line_buf[512];
 	size_t line_len;
 	int reboot_required;
+
+	/* What the lines of the check in progress told. */
+	struct se_check check;
+
+	/* Whether a warning of the update in progress is kept as the details (the command's error output does not replace it). */
+	int warned;
 };
 
 /*

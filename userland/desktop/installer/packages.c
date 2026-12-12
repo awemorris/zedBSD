@@ -7,7 +7,7 @@
 
 /*
  * The default packages the installer offers on its page of what to
- * install.  The helper installs them (pkg, after the units) and takes
+ * install.  The helper installs them (sysinst, after the units) and takes
  * their names from its settings file; the installer reads the same file
  * only to say which they are, and sends the helper a yes or a no.  The
  * helper reads the file again and is the one that decides.
