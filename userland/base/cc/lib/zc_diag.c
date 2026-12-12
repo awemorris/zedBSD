@@ -27,7 +27,7 @@
  */
 static const char *zc_diag_last_program;
 
-ZC_STUB_STATIC static void diag_emit(struct zc_diag *diag, const struct zc_loc *loc, const char *kind, const char *format, va_list arguments);
+static void diag_emit(struct zc_diag *diag, const struct zc_loc *loc, const char *kind, const char *format, va_list arguments);
 
 /*
  * Initializes a diagnostic sink.
@@ -38,11 +38,24 @@ zc_diag_init(
 	const char *program,
 	FILE *stream)
 {
-	ZC_UNUSED_PARAMETER(diag);
-	ZC_UNUSED_PARAMETER(program);
-	ZC_UNUSED_PARAMETER(stream);
+	/* The program name is printed when no location is known, so it must exist. */
+	if (program == NULL)
+		zc_internal_error(__FILE__, __LINE__, "diagnostic program name is NULL");
 
-	ZC_STUB();
+	/* Sends the messages to stderr unless the caller chose another stream. */
+	diag->program = program;
+	diag->stream = stream;
+	if (stream == NULL)
+		diag->stream = stderr;
+
+	/* Starts with nothing counted and no switch set. */
+	diag->error_count = 0;
+	diag->warning_count = 0;
+	diag->warnings_are_errors = 0;
+	diag->warnings_suppressed = 0;
+
+	/* Remembers the name for messages written where no sink is at hand. */
+	zc_diag_last_program = program;
 }
 
 /*
@@ -55,11 +68,15 @@ zc_error(
 	const char *format,
 	...)
 {
-	ZC_UNUSED_PARAMETER(diag);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(format);
+	va_list arguments;
 
-	ZC_STUB();
+	/* Writes the line, reading the caller's arguments once. */
+	va_start(arguments, format);
+	diag_emit(diag, loc, "error", format, arguments);
+	va_end(arguments);
+
+	/* The driver turns this count into the exit status. */
+	diag->error_count++;
 }
 
 /*
@@ -72,11 +89,28 @@ zc_warning(
 	const char *format,
 	...)
 {
-	ZC_UNUSED_PARAMETER(diag);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(format);
+	va_list arguments;
+	const char *kind;
 
-	ZC_STUB();
+	/* A suppressed warning is neither written nor counted. */
+	if (diag->warnings_suppressed)
+		return;
+
+	/* Under -Werror a warning is written and counted as an error. */
+	kind = "warning";
+	if (diag->warnings_are_errors)
+		kind = "error";
+
+	/* Writes the line, reading the caller's arguments once. */
+	va_start(arguments, format);
+	diag_emit(diag, loc, kind, format, arguments);
+	va_end(arguments);
+
+	/* Counts it as what it was written as. */
+	if (diag->warnings_are_errors)
+		diag->error_count++;
+	else
+		diag->warning_count++;
 }
 
 /*
@@ -89,11 +123,12 @@ zc_note(
 	const char *format,
 	...)
 {
-	ZC_UNUSED_PARAMETER(diag);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(format);
+	va_list arguments;
 
-	ZC_STUB();
+	/* Writes the line, reading the caller's arguments once; a note is not counted. */
+	va_start(arguments, format);
+	diag_emit(diag, loc, "note", format, arguments);
+	va_end(arguments);
 }
 
 /*
@@ -126,12 +161,16 @@ zc_internal_error(
 const char *
 zc_diag_program(void)
 {
-	ZC_STUB();
-	return NULL;
+	/* Falls back to "cc" before any sink was initialized. */
+	if (zc_diag_last_program == NULL)
+		return "cc";
+
+	/* Succeeded: the name the last sink was initialized with. */
+	return zc_diag_last_program;
 }
 
 /* Writes one message line. */
-ZC_STUB_STATIC static void
+static void
 diag_emit(
 	struct zc_diag *diag,
 	const struct zc_loc *loc,
@@ -139,11 +178,25 @@ diag_emit(
 	const char *format,
 	va_list arguments)
 {
-	ZC_UNUSED_PARAMETER(diag);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(format);
-	ZC_UNUSED_PARAMETER(arguments);
+	FILE *stream;
 
-	ZC_STUB();
+	/* Writes the part of the line that names where the message points. */
+	stream = diag->stream;
+	if (loc == NULL || loc->file == NULL) {
+		/* No position is known: the program name stands in for it. */
+		fprintf(stream, "%s: %s: ", diag->program, kind);
+	} else if (loc->line == 0) {
+		/* Only the file is known. */
+		fprintf(stream, "%s: %s: ", loc->file, kind);
+	} else if (loc->column == 0) {
+		/* The file and line are known. */
+		fprintf(stream, "%s:%lu: %s: ", loc->file, loc->line, kind);
+	} else {
+		/* The whole position is known. */
+		fprintf(stream, "%s:%lu:%lu: %s: ", loc->file, loc->line, loc->column, kind);
+	}
+
+	/* Writes the message itself, whatever its length, and ends the line. */
+	vfprintf(stream, format, arguments);
+	fputc('\n', stream);
 }

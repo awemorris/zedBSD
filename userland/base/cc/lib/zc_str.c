@@ -22,7 +22,8 @@
 
 #include "lib/zc.h"
 
-ZC_STUB_STATIC static void buf_reserve(struct zc_buf *buf, size_t extra);
+static void buf_reserve(struct zc_buf *buf, size_t extra);
+static void check_le_size(unsigned size);
 
 /*
  * Initializes an empty buffer.
@@ -31,9 +32,10 @@ void
 zc_buf_init(
 	struct zc_buf *buf)
 {
-	ZC_UNUSED_PARAMETER(buf);
-
-	ZC_STUB();
+	/* Starts with no storage; the first append allocates it. */
+	buf->data = NULL;
+	buf->length = 0;
+	buf->capacity = 0;
 }
 
 /*
@@ -43,9 +45,11 @@ void
 zc_buf_free(
 	struct zc_buf *buf)
 {
-	ZC_UNUSED_PARAMETER(buf);
-
-	ZC_STUB();
+	/* Releases the storage and returns to the freshly initialized state. */
+	free(buf->data);
+	buf->data = NULL;
+	buf->length = 0;
+	buf->capacity = 0;
 }
 
 /*
@@ -55,9 +59,8 @@ void
 zc_buf_reset(
 	struct zc_buf *buf)
 {
-	ZC_UNUSED_PARAMETER(buf);
-
-	ZC_STUB();
+	/* Forgets the contents; the storage stays for the next use. */
+	buf->length = 0;
 }
 
 /*
@@ -69,11 +72,14 @@ zc_buf_append(
 	const void *data,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(data);
-	ZC_UNUSED_PARAMETER(size);
+	/* An empty append has nothing to copy; data may be NULL then. */
+	if (size == 0)
+		return;
 
-	ZC_STUB();
+	/* Makes room, then copies the bytes behind the current contents. */
+	buf_reserve(buf, size);
+	memcpy(buf->data + buf->length, data, size);
+	buf->length += size;
 }
 
 /*
@@ -84,10 +90,10 @@ zc_buf_putc(
 	struct zc_buf *buf,
 	int byte)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(byte);
-
-	ZC_STUB();
+	/* Makes room for one byte, then stores the low eight bits of byte. */
+	buf_reserve(buf, 1);
+	buf->data[buf->length] = (unsigned char)(byte & 0xff);
+	buf->length++;
 }
 
 /*
@@ -98,10 +104,11 @@ zc_buf_puts(
 	struct zc_buf *buf,
 	const char *text)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(text);
+	size_t length;
 
-	ZC_STUB();
+	/* Measures the text, then appends it without its terminator. */
+	length = strlen(text);
+	zc_buf_append(buf, text, length);
 }
 
 /*
@@ -113,10 +120,28 @@ zc_buf_printf(
 	const char *format,
 	...)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(format);
+	va_list arguments;
+	int needed;
 
-	ZC_STUB();
+	/* Measures the formatted text first, without writing it anywhere. */
+	va_start(arguments, format);
+	needed = vsnprintf(NULL, 0, format, arguments);
+	va_end(arguments);
+	if (needed < 0)
+		zc_internal_error(__FILE__, __LINE__, "vsnprintf failed");
+
+	/* Makes room for the text and the NUL vsnprintf always writes. */
+	buf_reserve(buf, (size_t)needed + 1);
+
+	/* Formats again, now into the buffer; the arguments are read a second time. */
+	va_start(arguments, format);
+	needed = vsnprintf((char *)buf->data + buf->length, (size_t)needed + 1, format, arguments);
+	va_end(arguments);
+	if (needed < 0)
+		zc_internal_error(__FILE__, __LINE__, "vsnprintf failed");
+
+	/* Counts the text but not the NUL after it. */
+	buf->length += (size_t)needed;
 }
 
 /*
@@ -127,10 +152,14 @@ zc_buf_zero(
 	struct zc_buf *buf,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(size);
+	/* An empty append has nothing to write. */
+	if (size == 0)
+		return;
 
-	ZC_STUB();
+	/* Makes room, then writes the zero bytes behind the current contents. */
+	buf_reserve(buf, size);
+	memset(buf->data + buf->length, 0, size);
+	buf->length += size;
 }
 
 /*
@@ -142,11 +171,13 @@ zc_buf_align(
 	size_t align,
 	int fill)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(align);
-	ZC_UNUSED_PARAMETER(fill);
+	/* The test below only works for a power of two. */
+	if (align == 0 || (align & (align - 1)) != 0)
+		zc_internal_error(__FILE__, __LINE__, "buffer alignment is not a power of two");
 
-	ZC_STUB();
+	/* Pads with the fill byte up to the next multiple of align. */
+	while ((buf->length & (align - 1)) != 0)
+		zc_buf_putc(buf, fill);
 }
 
 /*
@@ -158,11 +189,13 @@ zc_buf_put_le(
 	uint64_t value,
 	unsigned size)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(size);
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
 
-	ZC_STUB();
+	/* Makes room, then stores the bytes in little-endian order. */
+	buf_reserve(buf, size);
+	zc_put_le(buf->data + buf->length, value, size);
+	buf->length += size;
 }
 
 /*
@@ -175,12 +208,15 @@ zc_buf_patch_le(
 	uint64_t value,
 	unsigned size)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(size);
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
 
-	ZC_STUB();
+	/* Refuses a patch that reaches past the bytes written so far. */
+	if (offset > buf->length || size > buf->length - offset)
+		zc_internal_error(__FILE__, __LINE__, "patch is outside the buffer");
+
+	/* Rewrites the existing bytes in little-endian order. */
+	zc_put_le(buf->data + offset, value, size);
 }
 
 /*
@@ -191,11 +227,21 @@ zc_get_le(
 	const unsigned char *bytes,
 	unsigned size)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
+	uint64_t value;
+	unsigned index;
 
-	ZC_STUB();
-	return 0;
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
+
+	/* Assembles the value from the most significant byte down. */
+	value = 0;
+	for (index = size; index > 0; index--) {
+		value = value << 8;
+		value = value | bytes[index - 1];
+	}
+
+	/* Succeeded: the value, whatever the host's byte order. */
+	return value;
 }
 
 /*
@@ -207,11 +253,16 @@ zc_put_le(
 	uint64_t value,
 	unsigned size)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(size);
+	unsigned index;
 
-	ZC_STUB();
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
+
+	/* Stores the least significant byte first. */
+	for (index = 0; index < size; index++) {
+		bytes[index] = (unsigned char)(value & 0xff);
+		value = value >> 8;
+	}
 }
 
 /*
@@ -223,12 +274,23 @@ zc_buf_equal(
 	const void *data,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(data);
-	ZC_UNUSED_PARAMETER(size);
+	int difference;
 
-	ZC_STUB();
-	return 0;
+	/* Buffers of different lengths cannot hold the same bytes. */
+	if (buf->length != size)
+		return 0;
+
+	/* Two empty runs are equal, and data may be NULL then. */
+	if (size == 0)
+		return 1;
+
+	/* Compares the bytes themselves. */
+	difference = memcmp(buf->data, data, size);
+	if (difference != 0)
+		return 0;
+
+	/* Succeeded: same length and same bytes. */
+	return 1;
 }
 
 /*
@@ -238,9 +300,11 @@ void
 zc_intern_init(
 	struct zc_intern *intern)
 {
-	ZC_UNUSED_PARAMETER(intern);
+	/* The table maps each spelling to its one stored copy. */
+	zc_hash_init(&intern->table);
 
-	ZC_STUB();
+	/* The copies themselves live in the arena, freed all at once. */
+	zc_arena_init(&intern->arena, 65536);
 }
 
 /*
@@ -250,9 +314,9 @@ void
 zc_intern_free(
 	struct zc_intern *intern)
 {
-	ZC_UNUSED_PARAMETER(intern);
-
-	ZC_STUB();
+	/* Releases the table and the copies it points at. */
+	zc_hash_free(&intern->table);
+	zc_arena_free(&intern->arena);
 }
 
 /*
@@ -264,22 +328,66 @@ zc_intern_text(
 	const char *text,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(intern);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
+	void *found;
+	char *copy;
 
-	ZC_STUB();
-	return NULL;
+	/* Returns the copy made earlier when this spelling was seen before. */
+	found = zc_hash_get(&intern->table, text, length);
+	if (found != NULL)
+		return (const char *)found;
+
+	/* Makes the one stored copy of a new spelling. */
+	copy = zc_arena_strndup(&intern->arena, text, length);
+
+	/* Remembers it; the copy is its own key, so the key stays alive. */
+	zc_hash_put(&intern->table, copy, length, copy);
+
+	/* Succeeded: the unique copy of this spelling. */
+	return copy;
 }
 
 /* Grows capacity to hold length + extra. */
-ZC_STUB_STATIC static void
+static void
 buf_reserve(
 	struct zc_buf *buf,
 	size_t extra)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(extra);
+	size_t needed;
+	size_t capacity;
 
-	ZC_STUB();
+	/* A length beyond what the size type can count is exhaustion. */
+	if (extra > SIZE_MAX - buf->length) {
+		fprintf(stderr, "%s: out of memory\n", zc_diag_program());
+		fflush(stderr);
+		exit(2);
+	}
+
+	/* Does nothing while the contents still fit. */
+	needed = buf->length + extra;
+	if (needed <= buf->capacity)
+		return;
+
+	/* Doubles the capacity, starting from 16, and never less than needed. */
+	capacity = 16;
+	if (buf->capacity > SIZE_MAX / 2)
+		capacity = needed;
+	else if (buf->capacity * 2 > capacity)
+		capacity = buf->capacity * 2;
+	if (capacity < needed)
+		capacity = needed;
+
+	/* Moves the contents to the larger storage. */
+	buf->data = zc_xrealloc(buf->data, capacity, 1);
+	buf->capacity = capacity;
+}
+
+/* Refuses a little-endian width other than 1, 2, 4 or 8. */
+static void
+check_le_size(
+	unsigned size)
+{
+	/* Only the widths of the object formats are allowed. */
+	if (size == 1 || size == 2 || size == 4 || size == 8)
+		return;
+	zc_internal_error(__FILE__, __LINE__, "bad little-endian size");
 }
