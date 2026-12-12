@@ -2569,6 +2569,7 @@ parse_init_declarators(
 	int is_typedef;
 	int is_function;
 	int is_static;
+	int is_block_static;
 	int is_comma;
 	int at_file_scope;
 	int status;
@@ -2663,6 +2664,28 @@ parse_init_declarators(
 					}
 				}
 			}
+		}
+
+		/*
+		 * A static object of a block that has no initializer is defined here, as zeros:
+		 * nothing else defines it, since only a tentative definition at file scope is
+		 * completed at the end of the unit.
+		 */
+		is_block_static = 0;
+		if (at_file_scope == 0 &&
+		    spec->storage == FE_SC_STATIC &&
+		    has_initializer == 0 &&
+		    is_typedef == 0 &&
+		    is_function == 0 &&
+		    failed == 0)
+			is_block_static = 1;
+
+		if (is_block_static != 0 &&
+		    ctx->options->syntax_only == 0 &&
+		    ctx->options->no_codegen == 0) {
+			status = fe_irgen_object(ctx, symbol, NULL);
+			if (status != 0)
+				failed = 1;
 		}
 
 		/* An object with automatic storage in a block is kept for the code generator. */

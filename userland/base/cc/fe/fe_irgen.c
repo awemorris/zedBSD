@@ -27,6 +27,8 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
+static int is_const_object(const struct fe_type *type);
+static int image_is_zero(const struct zc_buf *image);
 ZC_STUB_STATIC static struct ir_block *current_block(struct fe_irgen *gen);
 ZC_STUB_STATIC static ir_vreg new_vreg(struct fe_irgen *gen, enum ir_type type);
 ZC_STUB_STATIC static struct ir_inst *emit(struct fe_irgen *gen, enum ir_op op, enum ir_type type);
@@ -87,37 +89,130 @@ ZC_STUB_STATIC static int gen_func_name(struct fe_irgen *gen, const struct fe_ex
 ZC_STUB_STATIC static int gen_for_decl(struct fe_irgen *gen, const struct fe_stmt *stmt);
 
 /*
- * Module symbol index of an object/function entity (creates it).
+ * Returns the module symbol of an object or function, creating it on first use.
+ *
+ * Every declaration of an identifier with linkage names one entity, so they
+ * share one module symbol, named as the identifier is.  A static object of a
+ * block has no linkage and a name that may repeat in other blocks, so it gets
+ * a name with a number (name.N) that no identifier can have.  The attributes
+ * the declarations gave, such as weak, visibility and section, are copied to
+ * the module symbol each time, because a later declaration may add one.
  */
 uint32_t
 fe_irgen_symbol(
 	struct fe_ctx *ctx,
 	struct fe_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	struct fe_symbol *entity;
+	struct ir_symbol *target;
+	struct zc_buf name;
+	enum ir_symbol_kind kind;
+	uint32_t number;
 
-	ZC_STUB();
-	return 0;
+	/* The entity of the identifier owns the module symbol. */
+	entity = symbol->entity;
+	if (entity == NULL)
+		entity = symbol;
+
+	/* An entity that was met before keeps its module symbol. */
+	if (entity->ir_symbol != 0) {
+		number = entity->ir_symbol - 1;
+		symbol->ir_symbol = entity->ir_symbol;
+	} else {
+		/* A function and an object are different kinds of symbol. */
+		kind = IR_SYM_OBJECT;
+		if (entity->kind == FE_SYM_FUNCTION)
+			kind = IR_SYM_FUNCTION;
+
+		/* A static object of a block gets a name of its own; every other name is the identifier. */
+		zc_buf_init(&name);
+		if (entity->linkage == FE_LINK_NONE) {
+			zc_buf_printf(&name, "%s.%lu", entity->name, ctx->static_count);
+			ctx->static_count++;
+		} else {
+			zc_buf_puts(&name, entity->name);
+			zc_buf_putc(&name, 0);
+		}
+
+		/* Makes the symbol and remembers its number in the entity and in the declaration that asked. */
+		number = ir_symbol_get(ctx->module, (const char *)name.data, kind);
+		zc_buf_free(&name);
+		entity->ir_symbol = number + 1;
+		symbol->ir_symbol = number + 1;
+	}
+
+	/* Copies what the declarations say about linkage and placement. */
+	target = ir_symbol_at(ctx->module, number);
+	target->linkage = IR_LINK_INTERNAL;
+	if (entity->linkage == FE_LINK_EXTERNAL)
+		target->linkage = IR_LINK_EXTERNAL;
+
+	target->weak = entity->attrs.weak;
+	target->keep = entity->attrs.used;
+	target->thread_local = entity->is_thread_local;
+	target->section = entity->attrs.section;
+	if (entity->attrs.has_visibility != 0)
+		target->visibility = entity->attrs.visibility;
+
+	/* Succeeded: the number of the module symbol. */
+	return number;
 }
 
 /*
- * Module symbol of a string literal (".str.N", internal).
+ * Returns the module symbol of a string literal, creating its object on first use.
+ *
+ * The object is internal, read only, named .str.N in the order the literals
+ * are first needed, and holds the elements the literal has, with the
+ * terminating zero.  A literal is not shared with another of the same text
+ * (C90 6.1.4 allows it either way).
  */
 uint32_t
 fe_irgen_string(
 	struct fe_ctx *ctx,
 	struct fe_string *string)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(string);
+	struct ir_symbol *target;
+	struct ir_data *data;
+	struct zc_buf name;
+	uint64_t size;
+	uint32_t number;
 
-	ZC_STUB();
-	return 0;
+	/* A literal that was met before keeps its object. */
+	if (string->ir_symbol != 0)
+		return string->ir_symbol - 1;
+
+	/* Makes the next name of the series. */
+	zc_buf_init(&name);
+	zc_buf_printf(&name, ".str.%lu", ctx->string_count);
+	ctx->string_count++;
+	number = ir_symbol_get(ctx->module, (const char *)name.data, IR_SYM_OBJECT);
+	zc_buf_free(&name);
+
+	/* Defines the object with the bytes of the elements. */
+	size = (uint64_t)string->element_count * string->element_size;
+	data = ir_data_new(ctx->module, number, size, string->element_size);
+	zc_buf_append(&data->bytes, string->bytes, (size_t)size);
+
+	/* Nothing outside this unit can name it, and nothing may write it. */
+	target = ir_symbol_at(ctx->module, number);
+	target->linkage = IR_LINK_INTERNAL;
+	target->read_only = 1;
+	target->string_literal = 1;
+	target->discardable = 0;
+	string->ir_symbol = number + 1;
+
+	/* Succeeded: the number of the module symbol. */
+	return number;
 }
 
 /*
- * Defines a static-storage object's data.
+ * Defines a static object: its module symbol, size, alignment and initial bytes.
+ *
+ * With no initializer the object is zero, which the data records as an empty
+ * image.  The alignment is the type's, raised by an alignment attribute and,
+ * on x86_64, to 16 for an array of 16 bytes or more, as the psABI asks of an
+ * array variable.  The object is read only when its type is const and no
+ * pointer in it needs a relocation.  Returns 0, or -1 after a diagnostic.
  */
 int
 fe_irgen_object(
@@ -125,11 +220,82 @@ fe_irgen_object(
 	struct fe_symbol *symbol,
 	const struct fe_init *init)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(init);
+	struct fe_symbol *entity;
+	struct ir_symbol *target;
+	struct ir_data *data;
+	const struct fe_type *type;
+	uint64_t size;
+	unsigned long errors_before;
+	unsigned align;
+	uint32_t number;
+	int is_const;
+	int is_read_only;
+	int is_zero;
+	int status;
 
-	ZC_STUB();
+	entity = symbol->entity;
+	if (entity == NULL)
+		entity = symbol;
+
+	/* The type is the declared one, or the one the initializer completed. */
+	type = entity->type;
+	if (init != NULL)
+		type = init->type;
+
+	/* The size must be known, which reports an incomplete type. */
+	errors_before = ctx->diag->error_count;
+	size = fe_type_size(ctx, type, &entity->loc);
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* The strictest alignment any rule asks for. */
+	align = fe_type_align(ctx, type);
+	if (entity->alignas > align)
+		align = entity->alignas;
+
+	if (entity->attrs.aligned > align)
+		align = entity->attrs.aligned;
+
+	if (ctx->target->arch == ZC_ARCH_X86_64 &&
+	    type->kind == FE_TY_ARRAY &&
+	    size >= 16 &&
+	    align < 16)
+		align = 16;
+
+	/* Makes the module symbol and defines it as an object; a second definition was reported by the declaration. */
+	number = fe_irgen_symbol(ctx, symbol);
+	target = ir_symbol_at(ctx->module, number);
+	if (target->defined != 0) {
+		/* The declaration has already said so; there is nothing more to define. */
+		return -1;
+	}
+
+	data = ir_data_new(ctx->module, number, size, align);
+
+	/* Writes the initial bytes and the pointers in them; no initializer leaves the object zero. */
+	if (init != NULL) {
+		status = fe_init_static(ctx, init, data);
+		if (status != 0)
+			return -1;
+	}
+
+	/* A const object with no pointer to relocate lives in read-only data. */
+	is_const = is_const_object(type);
+	is_read_only = 0;
+	if (data->relocs.count == 0 && is_const != 0)
+		is_read_only = 1;
+
+	target->read_only = is_read_only;
+
+	/* A writable object whose image is all zeros is stored as no image, which is what zero-filled data is. */
+	is_zero = image_is_zero(&data->bytes);
+	if (is_zero != 0 && data->relocs.count == 0 && is_const == 0)
+		zc_buf_reset(&data->bytes);
+
+	/* A definition is always emitted, even if the runtime list named the symbol as discardable. */
+	target->discardable = 0;
+
+	/* Succeeded: the object is defined. */
 	return 0;
 }
 
@@ -1046,4 +1212,38 @@ gen_for_decl(
 
 	ZC_STUB();
 	return 0;
+}
+
+/* Tells whether an object of type may not be written: it is const, or an array of const elements. */
+static int
+is_const_object(
+	const struct fe_type *type)
+{
+	/* An array is as const as its element. */
+	if (type->kind == FE_TY_ARRAY)
+		return is_const_object(type->base);
+
+	/* Any other type says it itself. */
+	if ((type->quals & FE_QUAL_CONST) != 0)
+		return 1;
+
+	/* Nothing makes it const. */
+	return 0;
+}
+
+/* Tells whether every byte of an object's image is zero: 1 or 0. */
+static int
+image_is_zero(
+	const struct zc_buf *image)
+{
+	size_t index;
+
+	/* One byte that is not zero decides. */
+	for (index = 0; index < image->length; index++) {
+		if (image->data[index] != 0)
+			return 0;
+	}
+
+	/* Every byte is zero. */
+	return 1;
 }

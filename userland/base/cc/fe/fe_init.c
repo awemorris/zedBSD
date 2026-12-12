@@ -24,20 +24,44 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-ZC_STUB_STATIC static int init_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int braced, int is_static, int depth);
-ZC_STUB_STATIC static int init_aggregate_list(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static, int depth, int elided);
-ZC_STUB_STATIC static int init_scalar(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_member *bitfield, int is_static);
-ZC_STUB_STATIC static int init_char_array(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, struct fe_expr *string);
-ZC_STUB_STATIC static int is_char_array(struct fe_ctx *ctx, const struct fe_type *type);
-ZC_STUB_STATIC static void add_item(struct fe_ctx *ctx, struct fe_init *init, uint64_t offset, const struct fe_type *type, struct fe_expr *value, const struct fe_member *bitfield);
-ZC_STUB_STATIC static void sort_items(struct fe_init *init);
-ZC_STUB_STATIC static int write_item(struct fe_ctx *ctx, const struct fe_init_item *item, struct ir_data *data);
-ZC_STUB_STATIC static int write_address(struct fe_ctx *ctx, const struct fe_const *value, uint64_t offset, struct ir_data *data);
+/* How deep initializer lists may nest before the initializer is refused. */
+#define INIT_DEPTH_LIMIT 64
+
+static int init_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int braced, int is_static, int depth);
+static int init_aggregate_list(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static, int depth, int elided);
+static int init_scalar(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_member *bitfield, int is_static);
+static int init_char_array(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, struct fe_expr *string);
+static int is_char_array(struct fe_ctx *ctx, const struct fe_type *type);
+static void add_item(struct fe_ctx *ctx, struct fe_init *init, uint64_t offset, const struct fe_type *type, struct fe_expr *value, const struct fe_member *bitfield);
+static void sort_items(struct fe_init *init);
+static int write_item(struct fe_ctx *ctx, const struct fe_init_item *item, struct ir_data *data);
+static int write_address(struct fe_ctx *ctx, const struct fe_const *value, uint64_t offset, struct ir_data *data);
+static int init_string(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset);
+static int init_whole_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, int is_static);
+static int store_value(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_member *bitfield, int is_static, struct fe_expr *expr, const struct zc_loc *loc, int from_system);
+static int constant_fits(struct fe_ctx *ctx, const struct fe_type *type, const struct fe_member *bitfield, const struct fe_const *constant);
+static enum zc_fp_format float_format_of(struct fe_ctx *ctx, const struct fe_type *type);
+static int is_aggregate_type(const struct fe_type *type);
+static unsigned next_member(const struct fe_record *record, unsigned from);
+static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
+static int close_braces(struct fe_ctx *ctx);
+static int unbraced_error(struct fe_ctx *ctx, const struct zc_loc *loc, const char *message);
+static void skip_to_list_end(struct fe_ctx *ctx);
+static void skip_initializer_tail(struct fe_ctx *ctx);
+static void freeze_strings(struct fe_ctx *ctx, struct fe_init *init);
 ZC_STUB_STATIC static int parse_designation(struct fe_ctx *ctx, struct fe_init_designator *steps, unsigned capacity, unsigned *count);
 ZC_STUB_STATIC static int init_flexible(struct fe_ctx *ctx, struct fe_init *init, const struct fe_member *member, uint64_t offset, int is_static);
 
 /*
  * Parses an initializer for an object of type and flattens it into scalar stores (C90 6.5.7).
+ *
+ * An initializer is a braced list, or one expression: a string literal for a
+ * character array, an expression of the same structure or union type, or an
+ * expression for a scalar.  An array of unknown length is completed from the
+ * list (the largest index plus one) or from the string.  On a failure the
+ * tokens up to the end of the declarator are skipped, so the caller goes on
+ * with the next declarator.  Returns the initializer, or NULL after a
+ * diagnostic.
  */
 struct fe_init *
 fe_init_parse(
@@ -46,17 +70,74 @@ fe_init_parse(
 	int is_static,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(is_static);
+	struct fe_init *init;
+	const struct fe_token *token;
+	unsigned long errors_before;
+	int is_aggregate;
+	int is_brace;
+	int is_char;
+	int status;
+
 	ZC_UNUSED_PARAMETER(loc);
 
-	ZC_STUB();
-	return NULL;
+	errors_before = ctx->diag->error_count;
+
+	/* Starts an empty initializer for the object. */
+	init = zc_arena_alloc(&ctx->arena, sizeof(*init), 8);
+	memset(init, 0, sizeof(*init));
+	init->type = type;
+	zc_vec_init(&init->strings, sizeof(struct fe_init_string));
+
+	/* The forms of the initializer depend on the type of the object. */
+	is_aggregate = is_aggregate_type(type);
+	if (is_aggregate != 0)
+		init->is_aggregate = 1;
+
+	/* Reads the initializer. */
+	token = fe_peek(&ctx->lexer, 0);
+	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+	status = 0;
+	if (is_brace != 0) {
+		status = init_object(ctx, init, type, 0, 1, is_static, 0);
+	} else if (is_aggregate == 0) {
+		status = init_scalar(ctx, init, type, 0, NULL, is_static);
+	} else {
+		/* An aggregate without braces is a string for a character array or an expression of the structure's own type. */
+		is_char = is_char_array(ctx, type);
+		if (is_char != 0 && token->kind == FE_T_STRING)
+			status = init_string(ctx, init, type, 0);
+		else if (type->kind == FE_TY_ARRAY && token->kind == FE_T_STRING)
+			status = unbraced_error(ctx, &token->loc, "a string literal initializes only an array of char or of wchar_t");
+		else if (type->kind == FE_TY_ARRAY)
+			status = unbraced_error(ctx, &token->loc, "an array is initialized by a list in braces");
+		else
+			status = init_whole_object(ctx, init, type, is_static);
+	}
+
+	/* An error leaves the rest of the initializer unread; skips to where the declarator goes on. */
+	if (status != 0 || ctx->diag->error_count != errors_before)
+		skip_initializer_tail(ctx);
+
+	/* Orders the stores by offset and moves the strings into the arena, where the caller can read them for as long as the tree lives. */
+	sort_items(init);
+	freeze_strings(ctx, init);
+
+	/* Reports a failure. */
+	if (status != 0 || ctx->diag->error_count != errors_before)
+		return NULL;
+
+	/* Succeeded: the flattened initializer. */
+	return init;
 }
 
 /*
- * Writes a static object's initial image and pointer relocations into data: 0, or -1 after a diagnostic.
+ * Writes a static object's initial image and pointer relocations into data (C90 6.5.7).
+ *
+ * The image is the size of the object and starts as zeros, which is what the
+ * parts the initializer leaves out hold.  Strings are copied, then every
+ * store is written in offset order, a later store winning where two overlap.
+ * A pointer is written as a relocation on its 8 bytes of zeros.  Returns 0,
+ * or -1 after a diagnostic.
  */
 int
 fe_init_static(
@@ -64,16 +145,61 @@ fe_init_static(
 	const struct fe_init *init,
 	struct ir_data *data)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(init);
-	ZC_UNUSED_PARAMETER(data);
+	const struct fe_init_string *strings;
+	struct zc_loc loc;
+	uint64_t size;
+	size_t index;
+	unsigned long errors_before;
+	int failed;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	memset(&loc, 0, sizeof(loc));
+	errors_before = ctx->diag->error_count;
+
+	/* The image is as long as the object. */
+	size = fe_type_size(ctx, init->type, &loc);
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	zc_buf_reset(&data->bytes);
+	zc_buf_zero(&data->bytes, (size_t)size);
+
+	/* Copies the strings into their character arrays. */
+	strings = init->strings.items;
+	for (index = 0; index < init->strings.count; index++) {
+		if (strings[index].offset + strings[index].length > size)
+			zc_internal_error(__FILE__, __LINE__, "a string initializer outside its object");
+
+		memcpy(data->bytes.data + strings[index].offset, strings[index].string->bytes, (size_t)strings[index].length);
+	}
+
+	/* Writes each store; a failed one has been reported, and the others are still checked. */
+	failed = 0;
+	for (index = 0; index < init->item_count; index++) {
+		status = write_item(ctx, &init->items[index], data);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Reports a failure. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the image and its relocations. */
+	return 0;
 }
 
-/* Initializes one object or sub-object, braced or not. */
-ZC_STUB_STATIC static int
+/*
+ * Initializes one object or sub-object of type at offset.
+ *
+ * braced is 1 when the next token is the opening brace of its own list.  A
+ * scalar takes one expression with or without braces; a character array
+ * takes a string literal; any other aggregate takes the members that follow,
+ * the braces of a sub-aggregate being left out when its list is not braced
+ * (C90 6.5.7), in which case it takes as many initializers as it has
+ * members and leaves the rest to the aggregate around it.
+ */
+static int
 init_object(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
@@ -83,20 +209,75 @@ init_object(
 	int is_static,
 	int depth)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(init);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(braced);
-	ZC_UNUSED_PARAMETER(is_static);
-	ZC_UNUSED_PARAMETER(depth);
+	const struct fe_token *token;
+	const struct fe_token *second;
+	int is_aggregate;
+	int is_char;
+	int is_scalar;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	token = fe_peek(&ctx->lexer, 0);
+
+	/* A list that nests deeper than any real initializer is refused before it can exhaust the stack. */
+	if (depth > INIT_DEPTH_LIMIT) {
+		zc_error(ctx->diag, &token->loc, "initializer is nested too deeply");
+		return -1;
+	}
+
+	/* A scalar takes one expression, with or without braces. */
+	is_aggregate = is_aggregate_type(type);
+	if (is_aggregate == 0) {
+		is_scalar = fe_type_is_scalar(type);
+		if (is_scalar == 0) {
+			zc_error(ctx->diag, &token->loc, "an object of this type cannot be initialized");
+			return -1;
+		}
+
+		status = init_scalar(ctx, init, type, offset, NULL, is_static);
+		return status;
+	}
+
+	/* A character array can be initialized by a string literal, which may be in braces. */
+	is_char = is_char_array(ctx, type);
+	if (is_char != 0 && braced == 0 && token->kind == FE_T_STRING) {
+		status = init_string(ctx, init, type, offset);
+		return status;
+	}
+
+	second = fe_peek(&ctx->lexer, 1);
+	if (is_char != 0 && braced != 0 && second->kind == FE_T_STRING) {
+		fe_advance(&ctx->lexer);
+		status = init_string(ctx, init, type, offset);
+		if (status != 0)
+			return status;
+
+		status = close_braces(ctx);
+		return status;
+	}
+
+	/* A list in braces, or the members of a sub-aggregate whose braces are left out. */
+	if (braced != 0) {
+		fe_advance(&ctx->lexer);
+		status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 0);
+		return status;
+	}
+
+	status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 1);
+	return status;
 }
 
-/* Initializes an aggregate from an initializer list, with brace elision. */
-ZC_STUB_STATIC static int
+/*
+ * Initializes the members of an array, a structure or a union from a list.
+ *
+ * The list is the tokens up to the closing brace of its own braces, which
+ * are already read (elided 0) and which this function reads, or the members'
+ * share of the enclosing list when the braces were left out (elided 1), where
+ * it stops after the last member without reading the comma that follows.
+ * A structure takes its members in order, skipping unnamed bit-fields and a
+ * flexible array member; a union takes its first named member only; an
+ * array of unknown length takes as many elements as there are.
+ */
+static int
 init_aggregate_list(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
@@ -106,20 +287,186 @@ init_aggregate_list(
 	int depth,
 	int elided)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(init);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(is_static);
-	ZC_UNUSED_PARAMETER(depth);
-	ZC_UNUSED_PARAMETER(elided);
+	const struct fe_token *token;
+	const struct fe_record *record;
+	const struct fe_member *member;
+	const struct fe_member *bitfield;
+	const struct fe_type *member_type;
+	const struct fe_type *completed;
+	struct zc_loc loc;
+	uint64_t element_size;
+	uint64_t member_offset;
+	uint64_t index;
+	unsigned position;
+	unsigned long line;
+	unsigned long column;
+	int is_array;
+	int is_union;
+	int has_bound;
+	int has_member;
+	int is_brace;
+	int is_close;
+	int is_comma;
+	int failed;
+	int status;
 
-	ZC_STUB();
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	is_array = 0;
+	is_union = 0;
+	has_bound = 0;
+	element_size = 0;
+	record = NULL;
+	position = 0;
+	index = 0;
+	failed = 0;
+
+	/* Sets up the walk over the elements or the members. */
+	if (type->kind == FE_TY_ARRAY) {
+		is_array = 1;
+		element_size = fe_type_size(ctx, type->base, &loc);
+		has_bound = type->array_complete;
+	} else {
+		record = type->record;
+		if (type->kind == FE_TY_UNION)
+			is_union = 1;
+
+		position = next_member(record, 0);
+	}
+
+	/* Reads the initializers of the members in order. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			break;
+
+		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+		if (is_close != 0)
+			break;
+
+		/* Another initializer needs another member. */
+		has_member = 1;
+		if (is_array != 0 && has_bound != 0 && index >= type->array_length)
+			has_member = 0;
+
+		if (is_array == 0 && position >= record->member_count)
+			has_member = 0;
+
+		if (has_member == 0) {
+			zc_error(ctx->diag, &token->loc, "excess elements in initializer");
+			failed = 1;
+			skip_to_list_end(ctx);
+			break;
+		}
+
+		/* The member this initializer is for. */
+		bitfield = NULL;
+		if (is_array != 0) {
+			member_type = type->base;
+			member_offset = offset + index * element_size;
+		} else {
+			member = &record->members[position];
+			member_type = member->type;
+			member_offset = offset + member->offset;
+			if (member->is_bitfield != 0)
+				bitfield = member;
+		}
+
+		/* A bit-field is a scalar with a position in its unit; anything else may have braces of its own. */
+		line = token->loc.line;
+		column = token->loc.column;
+		if (bitfield != NULL) {
+			status = init_scalar(ctx, init, member_type, member_offset, bitfield, is_static);
+		} else {
+			is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+			status = init_object(ctx, init, member_type, member_offset, is_brace, is_static, depth + 1);
+		}
+
+		if (status != 0)
+			failed = 1;
+
+		/* An initializer that was refused without reading a token would be read again forever. */
+		token = fe_peek(&ctx->lexer, 0);
+		if (status != 0 && token->loc.line == line && token->loc.column == column) {
+			skip_to_list_end(ctx);
+			break;
+		}
+
+		/* Moves on to the next member. */
+		if (is_array != 0) {
+			index++;
+		} else if (is_union != 0) {
+			position = record->member_count;
+		} else {
+			position = next_member(record, position + 1);
+		}
+
+		/* A list of the sub-aggregate's own members ends where its members do. */
+		if (elided != 0) {
+			if (is_array != 0 && has_bound != 0 && index >= type->array_length)
+				break;
+
+			if (is_array == 0 && position >= record->member_count)
+				break;
+		}
+
+		/* A comma separates the initializers; a comma before the closing brace is only a trailer. */
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			is_close = token_is_punct(ctx, 1, FE_P_RBRACE);
+			if (elided != 0 && is_close != 0)
+				break;
+
+			fe_advance(&ctx->lexer);
+			continue;
+		}
+
+		/* Anything else ends the list; an unbraced list leaves its end to the list around it. */
+		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+		if (elided == 0 && is_close == 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			zc_error(ctx->diag, &token->loc, "expected ',' or '}' in the initializer list");
+			failed = 1;
+			skip_to_list_end(ctx);
+		}
+
+		break;
+	}
+
+	/* An array of unknown length is as long as its list. */
+	if (is_array != 0 && has_bound == 0 && failed == 0) {
+		if (index == 0) {
+			zc_error(ctx->diag, &loc, "an array with no elements in its initializer");
+			failed = 1;
+		} else if (type == init->type) {
+			completed = fe_type_array(ctx, type->base, index, 1);
+			init->type = completed;
+		}
+	}
+
+	/* The braces of a list are closed by the list itself. */
+	if (elided == 0) {
+		status = close_braces(ctx);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Reports a failure. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the members are initialized. */
 	return 0;
 }
 
-/* Initializes a scalar from one expression. */
-ZC_STUB_STATIC static int
+/*
+ * Initializes a scalar (or a bit-field) from one expression, which may be in braces.
+ *
+ * The expression is typed and converted as an assignment to the type is
+ * (6.3.16.1).  A static object needs a constant: an arithmetic constant, an
+ * address constant, or a null pointer.
+ */
+static int
 init_scalar(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
@@ -128,19 +475,90 @@ init_scalar(
 	const struct fe_member *bitfield,
 	int is_static)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(init);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(bitfield);
-	ZC_UNUSED_PARAMETER(is_static);
+	const struct fe_token *token;
+	struct fe_expr *expr;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	unsigned braces;
+	unsigned closed;
+	int from_system;
+	int is_brace;
+	int is_close;
+	int is_comma;
+	int failed;
+	int status;
 
-	ZC_STUB();
+	/* Any braces around the expression are read; a second pair around the same value is questionable. */
+	braces = 0;
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+		if (is_brace == 0)
+			break;
+
+		if (braces == 1)
+			zc_warning(ctx->diag, &token->loc, "braces around scalar initializer");
+
+		fe_advance(&ctx->lexer);
+		braces++;
+	}
+
+	/* Reads the expression and types it. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	from_system = token->from_system_header;
+	errors_before = ctx->diag->error_count;
+	expr = fe_parse_assignment(ctx);
+	expr = fe_sema_full_expr(ctx, expr);
+
+	/* Converts it to the type of the object and keeps it as a store. */
+	failed = 0;
+	if (ctx->diag->error_count != errors_before) {
+		failed = 1;
+	} else {
+		status = store_value(ctx, init, type, offset, bitfield, is_static, expr, &loc, from_system);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* The closing braces, and a comma that may come before each. */
+	for (closed = 0; closed < braces; closed++) {
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			is_close = token_is_punct(ctx, 1, FE_P_RBRACE);
+			if (is_close != 0) {
+				fe_advance(&ctx->lexer);
+			} else {
+				token = fe_peek(&ctx->lexer, 0);
+				zc_error(ctx->diag, &token->loc, "excess elements in scalar initializer");
+				failed = 1;
+				skip_to_list_end(ctx);
+			}
+		}
+
+		status = close_braces(ctx);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Reports a failure. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the store is recorded. */
 	return 0;
 }
 
-/* Initializes a character array from a string literal. */
-ZC_STUB_STATIC static int
+/*
+ * Initializes a character array from a string literal.
+ *
+ * The literal's elements go into the array from its start; the terminating
+ * zero is dropped when it would not fit, and a literal longer than the array
+ * is an error (C90 6.5.7).  An array of unknown length takes its length from
+ * the literal, the zero included.  The literal must be of the array's
+ * element kind: narrow for the character types, wide for wchar_t.
+ */
+static int
 init_char_array(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
@@ -148,31 +566,106 @@ init_char_array(
 	uint64_t offset,
 	struct fe_expr *string)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(init);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(string);
+	struct fe_init_string *entry;
+	const struct fe_type *element;
+	const struct fe_type *completed;
+	struct fe_string *literal;
+	struct zc_loc loc;
+	uint64_t element_size;
+	uint64_t copied;
+	int is_narrow_element;
+	int is_whole;
 
-	ZC_STUB();
+	literal = string->string;
+	is_whole = 0;
+	if (type == init->type)
+		is_whole = 1;
+
+	element = type->base;
+	loc = string->loc;
+
+	/* The literal must be narrow for a character array and wide for an array of wchar_t. */
+	is_narrow_element = 0;
+	if (element->kind == FE_TY_CHAR || element->kind == FE_TY_SCHAR || element->kind == FE_TY_UCHAR)
+		is_narrow_element = 1;
+
+	if (literal->char_kind != FE_CHAR_PLAIN && literal->char_kind != FE_CHAR_WIDE) {
+		zc_error(ctx->diag, &loc, "this kind of string literal is not supported in this language version");
+		return -1;
+	}
+
+	if (is_narrow_element != 0 && literal->wide != 0) {
+		zc_error(ctx->diag, &loc, "a wide string literal cannot initialize an array of char");
+		return -1;
+	}
+
+	if (is_narrow_element == 0 && literal->wide == 0) {
+		zc_error(ctx->diag, &loc, "a narrow string literal cannot initialize an array of wide characters");
+		return -1;
+	}
+
+	/* How many elements of the literal the array takes. */
+	element_size = literal->element_size;
+	copied = literal->element_count;
+	if (type->array_complete != 0) {
+		if (copied - 1 > type->array_length) {
+			zc_error(ctx->diag, &loc, "initializer-string for array is too long");
+			return -1;
+		}
+
+		if (copied > type->array_length)
+			copied = type->array_length;
+	} else if (is_whole != 0) {
+		/* An array of unknown length is as long as the literal. */
+		completed = fe_type_array(ctx, element, literal->element_count, 1);
+		init->type = completed;
+	}
+
+	/* Records the literal and how many bytes of it are copied. */
+	entry = zc_vec_push(&init->strings);
+	entry->offset = offset;
+	entry->length = copied * element_size;
+	entry->string = literal;
+
+	/* The first string of a whole object that is itself the array is also named in the initializer. */
+	if (is_whole != 0 && init->string == NULL) {
+		init->string = literal;
+		init->string_offset = offset;
+	}
+
+	/* Succeeded: the string is recorded. */
 	return 0;
 }
 
-/* Array of char kinds, or of wchar_t. */
-ZC_STUB_STATIC static int
+/* Tells whether type is an array of a character type or of wchar_t, which a string literal can initialize: 1 or 0. */
+static int
 is_char_array(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *element;
+	int is_wide;
 
-	ZC_STUB();
+	/* Only an array has elements. */
+	if (type->kind != FE_TY_ARRAY)
+		return 0;
+
+	/* The character types take narrow literals. */
+	element = type->base;
+	if (element->kind == FE_TY_CHAR || element->kind == FE_TY_SCHAR || element->kind == FE_TY_UCHAR)
+		return 1;
+
+	/* The type of wchar_t takes wide ones. */
+	is_wide = fe_type_compatible_unqualified(element, ctx->wchar_type);
+	if (is_wide != 0)
+		return 1;
+
+	/* Any other element type takes no literal. */
 	return 0;
 }
 
 /* Appends one scalar store to an initializer. */
-ZC_STUB_STATIC static void
+static void
 add_item(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
@@ -181,56 +674,605 @@ add_item(
 	struct fe_expr *value,
 	const struct fe_member *bitfield)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(init);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(bitfield);
+	struct fe_init_item *grown;
+	struct fe_init_item *item;
+	unsigned capacity;
 
-	ZC_STUB();
+	/* The array of stores doubles when it is full; its capacity is derived from the count, which starts at 8. */
+	capacity = 8;
+	while (capacity < init->item_count)
+		capacity *= 2;
+
+	if (init->items == NULL || init->item_count == capacity) {
+		if (init->items != NULL)
+			capacity *= 2;
+
+		grown = zc_arena_alloc(&ctx->arena, capacity * sizeof(*grown), 8);
+		if (init->item_count != 0)
+			memcpy(grown, init->items, init->item_count * sizeof(*grown));
+
+		init->items = grown;
+	}
+
+	/* Fills the new store. */
+	item = &init->items[init->item_count];
+	memset(item, 0, sizeof(*item));
+	item->offset = offset;
+	item->type = type;
+	item->value = value;
+	if (bitfield != NULL) {
+		item->bit_offset = bitfield->bit_offset;
+		item->bit_width = bitfield->bit_width;
+	}
+
+	init->item_count++;
 }
 
-/* Sorts an initializer's stores by offset, stably. */
-ZC_STUB_STATIC static void
+/* Sorts an initializer's stores by offset, stably, so that of two stores at one offset the later wins. */
+static void
 sort_items(
 	struct fe_init *init)
 {
-	ZC_UNUSED_PARAMETER(init);
+	struct fe_init_item moving;
+	unsigned index;
+	unsigned place;
 
-	ZC_STUB();
+	/* Insertion sort: the stores come nearly in order, so it moves almost nothing. */
+	for (index = 1; index < init->item_count; index++) {
+		moving = init->items[index];
+		place = index;
+		while (place > 0 && init->items[place - 1].offset > moving.offset) {
+			init->items[place] = init->items[place - 1];
+			place--;
+		}
+
+		init->items[place] = moving;
+	}
 }
 
-/* Writes one scalar store into a static image. */
-ZC_STUB_STATIC static int
+/*
+ * Writes one scalar store into a static image.
+ *
+ * The value is folded once more, now that it is known to be constant: an
+ * integer is written in the object's byte order at its size (a bit-field
+ * into the bits of its unit that it owns), a floating value in its format,
+ * and an address as a relocation.
+ */
+static int
 write_item(
 	struct fe_ctx *ctx,
 	const struct fe_init_item *item,
 	struct ir_data *data)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(item);
-	ZC_UNUSED_PARAMETER(data);
+	struct fe_const constant;
+	struct zc_loc loc;
+	unsigned char encoded[16];
+	enum zc_fp_format format;
+	uint64_t size;
+	uint64_t unit;
+	uint64_t mask;
+	unsigned pointer_size;
+	int status;
 
-	ZC_STUB();
+	loc = item->value->loc;
+
+	/* Folds the value. */
+	status = fe_const_eval(ctx, item->value, FE_CONST_INITIALIZER, &constant);
+	if (status != 1) {
+		if (status == 0)
+			zc_error(ctx->diag, &loc, "initializer element is not constant");
+
+		return -1;
+	}
+
+	/* The store lies inside the object. */
+	size = fe_type_size(ctx, item->type, &loc);
+	if (item->offset + size > data->bytes.length)
+		zc_internal_error(__FILE__, __LINE__, "an initializer store outside its object");
+
+	/* Writes the value by what it is. */
+	pointer_size = ctx->target->size[ZC_CT_POINTER];
+	switch (constant.kind) {
+	case FE_CONST_INT:
+		if (item->bit_width != 0) {
+			/* A bit-field changes only its own bits of the unit that holds it. */
+			unit = zc_get_le(data->bytes.data + item->offset, (unsigned)size);
+			mask = ~(uint64_t)0;
+			if (item->bit_width < 64)
+				mask = ((uint64_t)1 << item->bit_width) - 1;
+
+			unit &= ~(mask << item->bit_offset);
+			unit |= (constant.bits & mask) << item->bit_offset;
+			zc_put_le(data->bytes.data + item->offset, unit, (unsigned)size);
+		} else {
+			zc_put_le(data->bytes.data + item->offset, constant.bits, (unsigned)size);
+		}
+
+		break;
+
+	case FE_CONST_FLOAT:
+		/* The bytes of the format, which the object's size covers. */
+		format = float_format_of(ctx, item->type);
+		zc_fp_encode(&constant.fp, format, encoded);
+		memcpy(data->bytes.data + item->offset, encoded, (size_t)size);
+		break;
+
+	case FE_CONST_ADDRESS:
+		/* An address needs a whole pointer to live in, and a bit-field cannot hold one. */
+		if (size != pointer_size || item->bit_width != 0) {
+			zc_error(ctx->diag, &loc, "an address constant does not fit in an object of this type");
+			return -1;
+		}
+
+		status = write_address(ctx, &constant, item->offset, data);
+		if (status != 0)
+			return -1;
+
+		break;
+
+	default:
+		zc_error(ctx->diag, &loc, "initializer element is not constant");
+		return -1;
+	}
+
+	/* Succeeded: the store is in the image. */
 	return 0;
 }
 
-/* Writes an address constant as a pointer relocation. */
-ZC_STUB_STATIC static int
+/*
+ * Writes an address constant as a pointer relocation.
+ *
+ * The 8 bytes of the pointer stay zero in the image; the relocation names the
+ * object or function, or the string literal's object, and the offset to add.
+ * An address with no object is a fixed address, which is written as bytes.
+ */
+static int
 write_address(
 	struct fe_ctx *ctx,
 	const struct fe_const *value,
 	uint64_t offset,
 	struct ir_data *data)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(data);
+	uint32_t number;
 
-	ZC_STUB();
+	/* The object the address is in, found or made in the module. */
+	if (value->symbol != NULL) {
+		number = fe_irgen_symbol(ctx, value->symbol);
+	} else if (value->string != NULL) {
+		number = fe_irgen_string(ctx, value->string);
+	} else {
+		/* No object: the offset is the address. */
+		zc_put_le(data->bytes.data + offset, (uint64_t)value->offset, 8);
+		return 0;
+	}
+
+	/* The linker adds the object's address and the offset. */
+	ir_data_add_reloc(ctx->module, data, offset, number, value->offset);
+
+	/* Succeeded: the pointer is recorded. */
 	return 0;
+}
+
+/* Reads a string literal for an array of characters and records it at offset. */
+static int
+init_string(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	const struct fe_type *type,
+	uint64_t offset)
+{
+	struct fe_expr *expr;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int status;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+
+	/* Reads the expression and types it. */
+	errors_before = ctx->diag->error_count;
+	expr = fe_parse_assignment(ctx);
+	expr = fe_sema_full_expr(ctx, expr);
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Only a plain string literal initializes an array; a longer expression that starts with one does not. */
+	if (expr->kind != FE_E_STRING) {
+		zc_error(ctx->diag, &loc, "an array of characters is initialized by a string literal or by a list in braces");
+		return -1;
+	}
+
+	/* Copies the literal into the array. */
+	status = init_char_array(ctx, init, type, offset, expr);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the string is recorded. */
+	return 0;
+}
+
+/* Initializes a whole structure or union from one expression of its own type (C90 6.5.7). */
+static int
+init_whole_object(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	const struct fe_type *type,
+	int is_static)
+{
+	struct fe_expr *expr;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int from_system;
+	int status;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	from_system = token->from_system_header;
+
+	/* Reads the expression and types it. */
+	errors_before = ctx->diag->error_count;
+	expr = fe_parse_assignment(ctx);
+	expr = fe_sema_full_expr(ctx, expr);
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* The expression has to be of the same structure or union type, which the assignment rules check. */
+	status = store_value(ctx, init, type, 0, NULL, is_static, expr, &loc, from_system);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the object is initialized by one store. */
+	return 0;
+}
+
+/*
+ * Converts expr as an assignment to type does and records it as a store at offset.
+ *
+ * A static object needs a constant that fits the type; an automatic
+ * aggregate's initializer should be constant too, and one that is not is
+ * accepted as an extension.
+ */
+static int
+store_value(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	const struct fe_type *type,
+	uint64_t offset,
+	const struct fe_member *bitfield,
+	int is_static,
+	struct fe_expr *expr,
+	const struct zc_loc *loc,
+	int from_system)
+{
+	struct fe_expr *converted;
+	struct fe_const constant;
+	unsigned long errors_before;
+	int is_whole;
+	int is_aggregate_object;
+	int fits;
+	int status;
+
+	/* Converts the value to the type of what it initializes (6.3.16.1). */
+	errors_before = ctx->diag->error_count;
+	converted = fe_sema_assign_convert(ctx, expr, type->unqualified, "initialization");
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	is_whole = is_aggregate_type(type);
+	is_aggregate_object = is_aggregate_type(init->type);
+
+	/* A static object's value must be a constant that fits. */
+	if (is_static != 0) {
+		status = fe_const_eval(ctx, converted, FE_CONST_INITIALIZER, &constant);
+		if (status < 0)
+			return -1;
+
+		if (status == 0) {
+			zc_error(ctx->diag, loc, "initializer element is not constant");
+			return -1;
+		}
+
+		fits = constant_fits(ctx, type, bitfield, &constant);
+		if (fits == 0) {
+			zc_error(ctx->diag, loc, "initializer element is not a constant that fits the object");
+			return -1;
+		}
+	} else if (is_whole == 0 && is_aggregate_object != 0) {
+		/* An automatic aggregate is initialized by constants in C90, and zedBSD's headers need more. */
+		status = fe_const_eval(ctx, converted, FE_CONST_INITIALIZER, &constant);
+		if (status < 0)
+			return -1;
+
+		if (status == 0)
+			fe_extension(ctx, loc, from_system, FE_EXT_NONCONST_AGG_INIT, "an initializer of an automatic aggregate that is not constant");
+	}
+
+	/* Records the store. */
+	add_item(ctx, init, offset, type, converted, bitfield);
+
+	/* Succeeded: the store is recorded. */
+	return 0;
+}
+
+/* Tells whether a constant can be the initial value of an object of type: 1 or 0. */
+static int
+constant_fits(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	const struct fe_member *bitfield,
+	const struct fe_const *constant)
+{
+	struct zc_loc loc;
+	uint64_t size;
+	int is_integer;
+	int is_arithmetic;
+	int is_floating;
+
+	is_integer = fe_type_is_integer(type);
+	is_arithmetic = fe_type_is_arithmetic(type);
+	is_floating = 0;
+	if (is_arithmetic != 0 && is_integer == 0)
+		is_floating = 1;
+
+	/* Folds by what the constant is. */
+	switch (constant->kind) {
+	case FE_CONST_INT:
+		/* An integer, or a fixed address in a pointer. */
+		if (is_integer != 0 || type->kind == FE_TY_POINTER)
+			return 1;
+
+		return 0;
+
+	case FE_CONST_FLOAT:
+		/* A floating value in a floating object. */
+		return is_floating;
+
+	case FE_CONST_ADDRESS:
+		/* An address in a pointer, or in an integer as wide as a pointer that is not a bit-field or a _Bool. */
+		if (type->kind == FE_TY_POINTER)
+			return 1;
+
+		if (is_integer == 0 || bitfield != NULL || type->kind == FE_TY_BOOL)
+			return 0;
+
+		memset(&loc, 0, sizeof(loc));
+		size = fe_type_size(ctx, type, &loc);
+		if (size != ctx->target->size[ZC_CT_POINTER])
+			return 0;
+
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Nothing else is the value of an object. */
+	return 0;
+}
+
+/* Returns the floating format of a floating type. */
+static enum zc_fp_format
+float_format_of(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	/* float and double have one format on every target; long double is the target's. */
+	switch (type->kind) {
+	case FE_TY_FLOAT:
+		return ZC_FP_BINARY32;
+
+	case FE_TY_DOUBLE:
+		return ZC_FP_BINARY64;
+
+	case FE_TY_LDOUBLE:
+		return ctx->target->long_double_format;
+
+	default:
+		break;
+	}
+
+	/* Only a floating type has a format. */
+	zc_internal_error(__FILE__, __LINE__, "the floating format of a type that is not floating");
+	return ZC_FP_BINARY32;
+}
+
+/* Tells whether type is an array, a structure or a union: 1 or 0. */
+static int
+is_aggregate_type(
+	const struct fe_type *type)
+{
+	/* The kinds that hold members or elements. */
+	if (type->kind == FE_TY_ARRAY || type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION)
+		return 1;
+
+	/* Everything else is one value. */
+	return 0;
+}
+
+/* Returns the index of the first member of record at or after from that an initializer may name, or the member count. */
+static unsigned
+next_member(
+	const struct fe_record *record,
+	unsigned from)
+{
+	const struct fe_member *member;
+	unsigned index;
+
+	/* A flexible array member and an unnamed bit-field take no initializer. */
+	for (index = from; index < record->member_count; index++) {
+		member = &record->members[index];
+		if (member->is_flexible != 0)
+			continue;
+
+		if (member->is_bitfield != 0 && member->name == NULL)
+			continue;
+
+		return index;
+	}
+
+	/* Succeeded: no member is left. */
+	return record->member_count;
+}
+
+/* Tells whether the token at distance is the punctuator: 1 or 0. */
+static int
+token_is_punct(
+	struct fe_ctx *ctx,
+	unsigned distance,
+	enum fe_punct punct)
+{
+	const struct fe_token *token;
+
+	/* Looks at the token. */
+	token = fe_peek(&ctx->lexer, distance);
+	if (token->kind != FE_T_PUNCT)
+		return 0;
+
+	/* Only the wanted punctuator matches. */
+	if (token->punct != punct)
+		return 0;
+
+	/* The punctuator is there. */
+	return 1;
+}
+
+/* Reads the closing brace of a list: 0, or -1 after a diagnostic. */
+static int
+close_braces(
+	struct fe_ctx *ctx)
+{
+	int status;
+
+	/* The brace must be there. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_RBRACE, "the initializer");
+	if (status == 0)
+		return -1;
+
+	/* Succeeded: the brace is read. */
+	return 0;
+}
+
+/* Reports that an aggregate was not initialized by a list; returns -1. */
+static int
+unbraced_error(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *message)
+{
+	/* Says what the aggregate needs. */
+	zc_error(ctx->diag, loc, "%s", message);
+
+	/* The initializer is refused. */
+	return -1;
+}
+
+/* Skips tokens up to the closing brace of the list being read, which it leaves unread. */
+static void
+skip_to_list_end(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned depth;
+
+	depth = 0;
+
+	/* Drops tokens, keeping track of nested brackets. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_LPAREN ||
+			    token->punct == FE_P_LBRACKET ||
+			    token->punct == FE_P_LBRACE)
+				depth++;
+
+			if ((token->punct == FE_P_RPAREN || token->punct == FE_P_RBRACKET) && depth > 0)
+				depth--;
+
+			/* A closing brace at the outermost level ends the list. */
+			if (token->punct == FE_P_RBRACE) {
+				if (depth == 0)
+					return;
+
+				depth--;
+			}
+
+			/* A semicolon at the outermost level ends the declaration, so the list is over. */
+			if (token->punct == FE_P_SEMICOLON && depth == 0)
+				return;
+		}
+
+		fe_advance(&ctx->lexer);
+	}
+}
+
+/* Skips the rest of an initializer that failed, up to the comma or semicolon that ends its declarator. */
+static void
+skip_initializer_tail(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned depth;
+
+	depth = 0;
+
+	/* Drops tokens, keeping track of nested brackets. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_LPAREN ||
+			    token->punct == FE_P_LBRACKET ||
+			    token->punct == FE_P_LBRACE)
+				depth++;
+
+			if (token->punct == FE_P_RPAREN || token->punct == FE_P_RBRACKET || token->punct == FE_P_RBRACE) {
+				if (depth == 0)
+					return;
+
+				depth--;
+			}
+
+			/* A comma or a semicolon outside every bracket ends the declarator. */
+			if (depth == 0 &&
+			    (token->punct == FE_P_COMMA ||
+			     token->punct == FE_P_SEMICOLON))
+				return;
+		}
+
+		fe_advance(&ctx->lexer);
+	}
+}
+
+/* Moves the strings of an initializer from a vector that has to be freed into the arena, so the tree owns them. */
+static void
+freeze_strings(
+	struct fe_ctx *ctx,
+	struct fe_init *init)
+{
+	struct fe_init_string *copy;
+	size_t count;
+
+	/* Nothing to move for an initializer with no string. */
+	count = init->strings.count;
+	if (count == 0) {
+		zc_vec_free(&init->strings);
+		return;
+	}
+
+	/* Copies the entries into the arena and releases the vector's own storage. */
+	copy = zc_arena_alloc(&ctx->arena, count * sizeof(*copy), 8);
+	memcpy(copy, init->strings.items, count * sizeof(*copy));
+	zc_vec_free(&init->strings);
+	init->strings.items = copy;
+	init->strings.count = count;
+	init->strings.capacity = count;
 }
 
 /* Parses a designation of a C99 initializer (6.7.8) */

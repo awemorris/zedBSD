@@ -52,13 +52,27 @@ static int eval_logical(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_
 static int eval_compare(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int is_error_value(const struct fe_ctx *ctx, const struct fe_expr *expr);
 static int set_int(struct fe_const *value, const struct fe_type *type, uint64_t bits);
-ZC_STUB_STATIC static int eval_float(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static int set_float(struct fe_const *value, const struct fe_type *type, const struct zc_fp *fp);
+static int set_address(struct fe_const *value, const struct fe_type *type, struct fe_symbol *symbol, struct fe_string *string, int64_t offset);
+static int eval_truth(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, int *truth);
+static int eval_float_operand(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static int eval_compare_float(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static int eval_float_conversion(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static int eval_float_conditional(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static int eval_lvalue(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int eval_pointee(struct fe_ctx *ctx, const struct fe_expr *pointer, struct fe_const *value);
+static int eval_pointer_conversion(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int eval_pointer_arithmetic(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int eval_pointer_conditional(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int eval_address_cast(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int has_static_storage(const struct fe_symbol *symbol);
+static int eval_float(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_cast(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_binary(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_unary(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
-ZC_STUB_STATIC static int eval_address(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int eval_address(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
 static int int_operation(struct fe_ctx *ctx, enum zc_int_op op, const struct fe_type *type, uint64_t left, uint64_t right, uint64_t *result, const struct zc_loc *loc);
-ZC_STUB_STATIC static int float_operation(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *type, const struct zc_fp *left, const struct zc_fp *right, struct zc_fp *result, const struct zc_loc *loc);
+static int float_operation(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *type, const struct zc_fp *left, const struct zc_fp *right, struct zc_fp *result, const struct zc_loc *loc);
 static enum zc_fp_format float_format(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned type_width(struct fe_ctx *ctx, const struct fe_type *type);
 ZC_STUB_STATIC static int eval_complex(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
@@ -339,21 +353,21 @@ eval_conditional(
 	enum fe_const_context context,
 	struct fe_const *value)
 {
-	struct fe_const condition;
 	struct fe_const other;
 	const struct fe_expr *chosen;
 	const struct fe_expr *skipped;
+	int truth;
 	int status;
 
-	/* Folds the condition. */
-	status = eval_operand(ctx, expr->left, context, &condition);
+	/* Folds the condition, which may be of any scalar type. */
+	status = eval_truth(ctx, expr->left, context, &truth);
 	if (status != 1)
 		return status;
 
 	/* Picks the operand the condition selects. */
 	chosen = expr->right;
 	skipped = expr->third;
-	if (condition.bits == 0) {
+	if (truth == 0) {
 		chosen = expr->third;
 		skipped = expr->right;
 	}
@@ -385,15 +399,16 @@ eval_logical(
 	enum fe_const_context context,
 	struct fe_const *value)
 {
-	struct fe_const left;
 	struct fe_const right;
 	uint64_t bits;
+	int left_truth;
+	int right_truth;
 	int is_and;
 	int is_decided;
 	int status;
 
-	/* Folds the left operand. */
-	status = eval_operand(ctx, expr->left, context, &left);
+	/* Folds the left operand, which may be of any scalar type. */
+	status = eval_truth(ctx, expr->left, context, &left_truth);
 	if (status != 1)
 		return status;
 
@@ -404,10 +419,10 @@ eval_logical(
 
 	is_decided = 0;
 	bits = 0;
-	if (is_and != 0 && left.bits == 0) {
+	if (is_and != 0 && left_truth == 0) {
 		is_decided = 1;
 		bits = 0;
-	} else if (is_and == 0 && left.bits != 0) {
+	} else if (is_and == 0 && left_truth != 0) {
 		is_decided = 1;
 		bits = 1;
 	}
@@ -423,12 +438,12 @@ eval_logical(
 	}
 
 	/* Otherwise the right operand gives the result. */
-	status = eval_operand(ctx, expr->right, context, &right);
+	status = eval_truth(ctx, expr->right, context, &right_truth);
 	if (status != 1)
 		return status;
 
 	bits = 0;
-	if (right.bits != 0)
+	if (right_truth != 0)
 		bits = 1;
 
 	/* Succeeded: the truth value of the right operand. */
@@ -453,8 +468,18 @@ eval_compare(
 	struct fe_const right;
 	uint64_t bits;
 	int is_signed;
+	int is_integer;
+	int is_arithmetic;
 	int order;
 	int status;
+
+	/* Floating operands are ordered by value, not by bits. */
+	is_integer = fe_type_is_integer(expr->left->type);
+	is_arithmetic = fe_type_is_arithmetic(expr->left->type);
+	if (is_arithmetic != 0 && is_integer == 0) {
+		status = eval_compare_float(ctx, expr, context, value);
+		return status;
+	}
 
 	/* Folds both operands. */
 	status = eval_operand(ctx, expr->left, context, &left);
@@ -543,21 +568,387 @@ set_int(
 	return 1;
 }
 
-/* Operands and results of floating type. */
-ZC_STUB_STATIC static int
+/* Fills value with a floating constant of type; returns 1. */
+static int
+set_float(
+	struct fe_const *value,
+	const struct fe_type *type,
+	const struct zc_fp *fp)
+{
+	/* The constant is the value rounded to the format of its type. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_CONST_FLOAT;
+	value->type = type;
+	value->fp = *fp;
+
+	/* Succeeded: the constant is filled. */
+	return 1;
+}
+
+/* Fills value with the address of a symbol or a string literal plus offset; returns 1. */
+static int
+set_address(
+	struct fe_const *value,
+	const struct fe_type *type,
+	struct fe_symbol *symbol,
+	struct fe_string *string,
+	int64_t offset)
+{
+	/* The constant names its object and how far into it the address lies; neither names a null base. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_CONST_ADDRESS;
+	value->type = type;
+	value->symbol = symbol;
+	value->string = string;
+	value->offset = offset;
+
+	/* Succeeded: the constant is filled. */
+	return 1;
+}
+
+/*
+ * Evaluates an operand that is only asked whether it is zero: 1 with truth
+ * set, 0 when it is not a constant, or -1 after an error.
+ *
+ * A number is true unless it is zero (a NaN is true).  An address is not
+ * folded, since a weak symbol may turn out to be null.
+ */
+static int
+eval_truth(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	enum fe_const_context context,
+	int *truth)
+{
+	struct fe_const operand;
+	int status;
+
+	/* Folds the operand. */
+	status = eval(ctx, expr, context, &operand);
+	if (status != 1)
+		return status;
+
+	/* An integer is true when its bits are not zero. */
+	if (operand.kind == FE_CONST_INT) {
+		*truth = 0;
+		if (operand.bits != 0)
+			*truth = 1;
+
+		return 1;
+	}
+
+	/* A floating value is true unless it is a zero of either sign. */
+	if (operand.kind == FE_CONST_FLOAT) {
+		*truth = 1;
+		if (operand.fp.kind == ZC_FP_ZERO)
+			*truth = 0;
+
+		return 1;
+	}
+
+	/* An address has no value to ask about. */
+	return 0;
+}
+
+/* Evaluates an operand that has to be a floating constant: 1, 0 when it is not constant, or -1 after an error. */
+static int
+eval_float_operand(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	enum fe_const_context context,
+	struct fe_const *value)
+{
+	int status;
+
+	/* Folds the operand. */
+	status = eval(ctx, expr, context, value);
+	if (status != 1)
+		return status;
+
+	/* Only a floating value takes part in floating arithmetic. */
+	if (value->kind != FE_CONST_FLOAT)
+		return 0;
+
+	/* Succeeded: the operand is a floating constant. */
+	return 1;
+}
+
+/*
+ * Evaluates < > <= >= == != on floating operands (C90 6.3.8, 6.3.9).
+ *
+ * The operands were converted to one floating type.  Plus and minus zero are
+ * equal, and a NaN is unordered: it is unequal to everything and below,
+ * above and equal to nothing.  The result is 0 or 1 of type int.
+ */
+static int
+eval_compare_float(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	enum fe_const_context context,
+	struct fe_const *value)
+{
+	struct fe_const left;
+	struct fe_const right;
+	uint64_t bits;
+	int order;
+	int status;
+
+	/* Folds both operands. */
+	status = eval_float_operand(ctx, expr->left, context, &left);
+	if (status != 1)
+		return status;
+
+	status = eval_float_operand(ctx, expr->right, context, &right);
+	if (status != 1)
+		return status;
+
+	/* Orders them: -1, 0, 1, or 2 when one of them is a NaN. */
+	order = zc_fp_compare(&left.fp, &right.fp);
+
+	/* Turns the order into the truth of the operator. */
+	bits = 0;
+	switch (expr->op) {
+	case FE_P_LT:
+		if (order == -1)
+			bits = 1;
+		break;
+
+	case FE_P_GT:
+		if (order == 1)
+			bits = 1;
+		break;
+
+	case FE_P_LE:
+		if (order == -1 || order == 0)
+			bits = 1;
+		break;
+
+	case FE_P_GE:
+		if (order == 1 || order == 0)
+			bits = 1;
+		break;
+
+	case FE_P_EQ:
+		if (order == 0)
+			bits = 1;
+		break;
+
+	default:
+		if (order != 0)
+			bits = 1;
+		break;
+	}
+
+	/* Succeeded: 1 when the comparison holds. */
+	status = set_int(value, expr->type, bits);
+	return status;
+}
+
+/*
+ * Evaluates an operand of floating type in an arithmetic constant
+ * expression (C90 6.4).
+ *
+ * A floating constant, a conversion of an arithmetic constant, + - * / and
+ * unary + - of constants, and ?: are folded in the format of the type, so the
+ * result has the rounding the program would get at run time.
+ */
+static int
 eval_float(
 	struct fe_ctx *ctx,
 	const struct fe_expr *expr,
 	enum fe_const_context context,
 	struct fe_const *value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(context);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_const left;
+	struct fe_const right;
+	struct zc_fp fp;
+	enum zc_fp_format format;
+	int status;
 
-	ZC_STUB();
+	format = float_format(ctx, expr->type);
+
+	/* Folds the node by its kind. */
+	status = 0;
+	switch (expr->kind) {
+	case FE_E_FLOAT:
+		/* A floating constant is rounded to its type, as the token already did. */
+		fp = expr->float_value;
+		zc_fp_round(&fp, format);
+		status = set_float(value, expr->type, &fp);
+		break;
+
+	case FE_E_CAST:
+	case FE_E_CONVERT:
+		status = eval_float_conversion(ctx, expr, context, value);
+		break;
+
+	case FE_E_POS:
+		status = eval_float_operand(ctx, expr->left, context, &left);
+		if (status != 1)
+			break;
+
+		status = set_float(value, expr->type, &left.fp);
+		break;
+
+	case FE_E_NEG:
+		/* Negation flips the sign, so a zero becomes a negative zero. */
+		status = eval_float_operand(ctx, expr->left, context, &left);
+		if (status != 1)
+			break;
+
+		fp = left.fp;
+		if (fp.negative == 0)
+			fp.negative = 1;
+		else
+			fp.negative = 0;
+
+		status = set_float(value, expr->type, &fp);
+		break;
+
+	case FE_E_BINARY:
+		status = eval_float_operand(ctx, expr->left, context, &left);
+		if (status != 1)
+			break;
+
+		status = eval_float_operand(ctx, expr->right, context, &right);
+		if (status != 1)
+			break;
+
+		/* Only the four arithmetic operators give a floating result. */
+		if (expr->op != FE_P_PLUS &&
+		    expr->op != FE_P_MINUS &&
+		    expr->op != FE_P_STAR &&
+		    expr->op != FE_P_SLASH) {
+			status = 0;
+			break;
+		}
+
+		status = float_operation(ctx, expr->op, expr->type, &left.fp, &right.fp, &fp, &expr->loc);
+		if (status != 1)
+			break;
+
+		status = set_float(value, expr->type, &fp);
+		break;
+
+	case FE_E_COND:
+		status = eval_float_conditional(ctx, expr, context, value);
+		break;
+
+	default:
+		/* A name, a call, an assignment and the rest are not constants. */
+		status = 0;
+		break;
+	}
+
+	/* Reports what the node folded to. */
+	return status;
+}
+
+/*
+ * Evaluates a conversion to a floating type (C90 6.2.1.3, 6.3.4).
+ *
+ * An integer constant becomes the nearest value of the type; a floating
+ * constant is rounded to the format of the new type, which is exact when the
+ * type is wider.
+ */
+static int
+eval_float_conversion(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	enum fe_const_context context,
+	struct fe_const *value)
+{
+	const struct fe_expr *operand;
+	const struct fe_type *source;
+	struct fe_const inner;
+	struct zc_fp fp;
+	enum zc_fp_format format;
+	int is_signed;
+	int is_integer;
+	int is_arithmetic;
+	int status;
+
+	operand = expr->left;
+	source = operand->type;
+	if (source == NULL)
+		return 0;
+
+	format = float_format(ctx, expr->type);
+
+	/* An integer constant is converted by its value and its signedness. */
+	is_integer = fe_type_is_integer(source);
+	if (is_integer != 0) {
+		status = eval_operand(ctx, operand, context, &inner);
+		if (status != 1)
+			return status;
+
+		is_signed = fe_type_is_signed(ctx, source);
+		zc_fp_from_int(inner.bits, is_signed, format, &fp);
+		status = set_float(value, expr->type, &fp);
+		return status;
+	}
+
+	/* A floating constant is rounded to the new format. */
+	is_arithmetic = fe_type_is_arithmetic(source);
+	if (is_arithmetic != 0) {
+		status = eval_float_operand(ctx, operand, context, &inner);
+		if (status != 1)
+			return status;
+
+		fp = inner.fp;
+		zc_fp_round(&fp, format);
+		status = set_float(value, expr->type, &fp);
+		return status;
+	}
+
+	/* A pointer is not converted to a floating type. */
 	return 0;
+}
+
+/*
+ * Evaluates ?: of floating type.
+ *
+ * The condition picks the operand, which has to be a constant; the other
+ * operand has to be one too, but its errors are not reported.
+ */
+static int
+eval_float_conditional(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	enum fe_const_context context,
+	struct fe_const *value)
+{
+	struct fe_const other;
+	const struct fe_expr *chosen;
+	const struct fe_expr *skipped;
+	int truth;
+	int status;
+
+	/* Folds the condition, which may be of any scalar type. */
+	status = eval_truth(ctx, expr->left, context, &truth);
+	if (status != 1)
+		return status;
+
+	/* Picks the operand the condition selects. */
+	chosen = expr->right;
+	skipped = expr->third;
+	if (truth == 0) {
+		chosen = expr->third;
+		skipped = expr->right;
+	}
+
+	/* Folds the operand that gives the value. */
+	status = eval_float_operand(ctx, chosen, context, value);
+	if (status != 1)
+		return status;
+
+	/* The other operand must be constant too, but its errors do not count. */
+	status = eval_quiet(ctx, skipped, context, &other);
+	if (status == 0)
+		return 0;
+
+	/* Succeeded: the value of the chosen operand. */
+	return 1;
 }
 
 /*
@@ -624,6 +1015,15 @@ eval_cast(
 		}
 
 		status = set_int(value, target, bits);
+		return status;
+	}
+
+	/* A pointer cast to an integral type folds only in an initializer, where an address may be one. */
+	if (source->kind == FE_TY_POINTER) {
+		if (context != FE_CONST_INITIALIZER)
+			return 0;
+
+		status = eval_address_cast(ctx, expr, value);
 		return status;
 	}
 
@@ -830,7 +1230,22 @@ eval_unary(
 	uint64_t bits;
 	unsigned width;
 	int is_signed;
+	int truth;
 	int status;
+
+	/* The logical negation asks only whether the operand is zero, whatever its type. */
+	if (expr->kind == FE_E_NOT) {
+		status = eval_truth(ctx, expr->left, context, &truth);
+		if (status != 1)
+			return status;
+
+		bits = 0;
+		if (truth == 0)
+			bits = 1;
+
+		status = set_int(value, expr->type, bits);
+		return status;
+	}
 
 	/* Folds the operand. */
 	status = eval_operand(ctx, expr->left, context, &operand);
@@ -863,10 +1278,7 @@ eval_unary(
 		break;
 
 	default:
-		/* The logical negation is 1 for a zero operand. */
-		if (operand.bits == 0)
-			bits = 1;
-
+		/* Nothing else reaches here; the logical negation was folded above. */
 		break;
 	}
 
@@ -875,18 +1287,454 @@ eval_unary(
 	return status;
 }
 
-/* & operand, array decay, member/index on address constants. */
-ZC_STUB_STATIC static int
+/*
+ * Evaluates an address constant (C90 6.4).
+ *
+ * The value is the address of an object with static storage, of a function
+ * or of a string literal, plus a byte offset; or an integer constant of
+ * pointer type, which is a null pointer or a fixed address.  The forms that
+ * make one are &object, an array or a function designator, a member or an
+ * element of such an object, those plus or minus an integer constant, casts
+ * between pointer types, and ?: choosing between them.  Reading the value of
+ * an object is not constant.
+ */
+static int
 eval_address(
 	struct fe_ctx *ctx,
 	const struct fe_expr *expr,
 	struct fe_const *value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	const struct fe_type *type;
+	unsigned width;
+	uint64_t bits;
+	int status;
 
-	ZC_STUB();
+	type = expr->type;
+
+	/* An array or a function designator stands for its own address. */
+	if (type->kind == FE_TY_ARRAY || type->kind == FE_TY_FUNCTION) {
+		status = eval_lvalue(ctx, expr, value);
+		return status;
+	}
+
+	/* Beyond that only a pointer value is folded here. */
+	if (type->kind != FE_TY_POINTER)
+		return 0;
+
+	/* Folds the pointer by the kind of the node. */
+	status = 0;
+	switch (expr->kind) {
+	case FE_E_INT:
+		/* An integer constant of pointer type is a fixed address, as wide as a pointer. */
+		width = type_width(ctx, type);
+		bits = zc_int_wrap(expr->int_value, width, 0);
+		status = set_int(value, type, bits);
+		break;
+
+	case FE_E_ADDR:
+		/* The address of an object with static storage. */
+		status = eval_lvalue(ctx, expr->left, value);
+		if (status == 1)
+			value->type = type;
+
+		break;
+
+	case FE_E_CAST:
+	case FE_E_CONVERT:
+		status = eval_pointer_conversion(ctx, expr, value);
+		break;
+
+	case FE_E_BINARY:
+		status = eval_pointer_arithmetic(ctx, expr, value);
+		break;
+
+	case FE_E_COND:
+		status = eval_pointer_conditional(ctx, expr, value);
+		break;
+
+	default:
+		/* A pointer that is read from an object, returned by a call and the rest are not constants. */
+		status = 0;
+		break;
+	}
+
+	/* Reports what the node folded to. */
+	return status;
+}
+
+/*
+ * Evaluates the address of an lvalue that has static storage.
+ *
+ * An object or a function named by its identifier, a string literal, what a
+ * pointer constant points to, and a member of such an lvalue.  An element of
+ * an array is a dereference of a sum, so it comes here as a dereference.
+ */
+static int
+eval_lvalue(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	struct fe_const *value)
+{
+	struct fe_symbol *symbol;
+	int is_static;
+	int status;
+
+	/* Folds the lvalue by the kind of the node. */
+	status = 0;
+	switch (expr->kind) {
+	case FE_E_IDENT:
+		/* Only an object or function that exists for the whole run has a constant address. */
+		symbol = expr->symbol;
+		if (symbol == NULL)
+			break;
+
+		is_static = has_static_storage(symbol);
+		if (is_static == 0)
+			break;
+
+		status = set_address(value, expr->type, symbol, NULL, 0);
+		break;
+
+	case FE_E_STRING:
+		/* A string literal is an array of static storage. */
+		status = set_address(value, expr->type, NULL, expr->string, 0);
+		break;
+
+	case FE_E_DEREF:
+		/* The object a constant pointer points to. */
+		status = eval_pointee(ctx, expr->left, value);
+		if (status == 1)
+			value->type = expr->type;
+
+		break;
+
+	case FE_E_MEMBER:
+		/* A member lies at its offset from the start of the structure; a bit-field has no address. */
+		if (expr->is_bitfield != 0)
+			break;
+
+		status = eval_lvalue(ctx, expr->left, value);
+		if (status == 1) {
+			value->offset += (int64_t)expr->member_offset;
+			value->type = expr->type;
+		}
+
+		break;
+
+	case FE_E_ARROW:
+		/* The same through a pointer, which is how the old offsetof idiom reaches a null base. */
+		if (expr->is_bitfield != 0)
+			break;
+
+		status = eval_pointee(ctx, expr->left, value);
+		if (status == 1) {
+			value->offset += (int64_t)expr->member_offset;
+			value->type = expr->type;
+		}
+
+		break;
+
+	default:
+		/* Anything else has no address that is known before the program runs. */
+		status = 0;
+		break;
+	}
+
+	/* Reports what the lvalue folded to. */
+	return status;
+}
+
+/*
+ * Evaluates what a constant pointer points to as an address.
+ *
+ * A pointer constant that is an address points to that address.  One that is
+ * an integer constant points to the object at that integer: it has no
+ * symbol, and its offset is the integer.
+ */
+static int
+eval_pointee(
+	struct fe_ctx *ctx,
+	const struct fe_expr *pointer,
+	struct fe_const *value)
+{
+	int64_t offset;
+	int status;
+
+	/* Folds the pointer. */
+	status = eval(ctx, pointer, FE_CONST_INITIALIZER, value);
+	if (status != 1)
+		return status;
+
+	/* A fixed address becomes an address with no symbol. */
+	if (value->kind == FE_CONST_INT) {
+		offset = (int64_t)value->bits;
+		status = set_address(value, pointer->type, NULL, NULL, offset);
+		return status;
+	}
+
+	/* Only an address or an integer is a pointer constant. */
+	if (value->kind != FE_CONST_ADDRESS)
+		return 0;
+
+	/* Succeeded: the address the pointer holds. */
+	return 1;
+}
+
+/*
+ * Evaluates a cast or conversion whose result is a pointer.
+ *
+ * An array or a function becomes the address of itself, a pointer keeps its
+ * address, and an integer constant becomes a fixed address (a 64-bit integer
+ * that came from an address keeps the address).
+ */
+static int
+eval_pointer_conversion(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	struct fe_const *value)
+{
+	const struct fe_expr *operand;
+	const struct fe_type *source;
+	struct fe_const inner;
+	int is_integer;
+	int status;
+
+	operand = expr->left;
+	source = operand->type;
+	if (source == NULL)
+		return 0;
+
+	/* Folds the operand by its type. */
+	is_integer = fe_type_is_integer(source);
+	status = 0;
+	if (source->kind == FE_TY_ARRAY || source->kind == FE_TY_FUNCTION) {
+		status = eval_lvalue(ctx, operand, value);
+	} else if (source->kind == FE_TY_POINTER) {
+		status = eval_address(ctx, operand, value);
+	} else if (is_integer != 0) {
+		status = eval(ctx, operand, FE_CONST_INITIALIZER, &inner);
+		if (status == 1 && inner.kind != FE_CONST_INT && inner.kind != FE_CONST_ADDRESS)
+			status = 0;
+
+		if (status == 1)
+			*value = inner;
+	}
+
+	/* The result has the pointer type of the node. */
+	if (status == 1)
+		value->type = expr->type;
+
+	/* Reports what the conversion folded to. */
+	return status;
+}
+
+/*
+ * Evaluates a pointer plus or minus an integer constant (C90 6.3.6).
+ *
+ * The integer counts elements, so it is multiplied by the size of what the
+ * pointer points to.
+ */
+static int
+eval_pointer_arithmetic(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	struct fe_const *value)
+{
+	const struct fe_expr *pointer;
+	const struct fe_expr *count;
+	struct fe_const index;
+	struct zc_loc loc;
+	uint64_t size;
+	uint64_t delta;
+	int status;
+
+	/* Only a sum or a difference moves a pointer. */
+	if (expr->op != FE_P_PLUS && expr->op != FE_P_MINUS)
+		return 0;
+
+	/* The pointer is one operand; a sum may have it on either side. */
+	pointer = expr->left;
+	count = expr->right;
+	if (pointer->type->kind != FE_TY_POINTER) {
+		pointer = expr->right;
+		count = expr->left;
+	}
+
+	if (pointer->type->kind != FE_TY_POINTER)
+		return 0;
+
+	if (expr->op == FE_P_MINUS && pointer != expr->left)
+		return 0;
+
+	/* Folds both operands. */
+	status = eval_address(ctx, pointer, value);
+	if (status != 1)
+		return status;
+
+	status = eval_operand(ctx, count, FE_CONST_INITIALIZER, &index);
+	if (status != 1)
+		return status;
+
+	/* Scales the count by the size of the element. */
+	memset(&loc, 0, sizeof(loc));
+	size = fe_type_size(ctx, pointer->type->base, &loc);
+	delta = index.bits * size;
+	if (expr->op == FE_P_MINUS)
+		delta = 0 - delta;
+
+	/* Moves the address, or the integer that stands for one. */
+	if (value->kind == FE_CONST_INT)
+		value->bits += delta;
+	else
+		value->offset += (int64_t)delta;
+
+	/* The result has the pointer type of the node. */
+	value->type = expr->type;
+
+	/* Succeeded: the moved address. */
+	return 1;
+}
+
+/*
+ * Evaluates ?: of pointer type.
+ *
+ * The condition picks the operand, which has to be an address constant; the
+ * other operand has to be one too, but its errors are not reported.
+ */
+static int
+eval_pointer_conditional(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	struct fe_const *value)
+{
+	struct fe_const other;
+	const struct fe_expr *chosen;
+	const struct fe_expr *skipped;
+	int truth;
+	int status;
+
+	/* Folds the condition, which is an integral constant expression for this purpose. */
+	status = eval_truth(ctx, expr->left, FE_CONST_INITIALIZER, &truth);
+	if (status != 1)
+		return status;
+
+	/* Picks the operand the condition selects. */
+	chosen = expr->right;
+	skipped = expr->third;
+	if (truth == 0) {
+		chosen = expr->third;
+		skipped = expr->right;
+	}
+
+	/* Folds the operand that gives the value. */
+	status = eval(ctx, chosen, FE_CONST_INITIALIZER, value);
+	if (status != 1)
+		return status;
+
+	/* The other operand must be constant too, but its errors do not count. */
+	status = eval_quiet(ctx, skipped, FE_CONST_INITIALIZER, &other);
+	if (status == 0)
+		return 0;
+
+	/* The result has the pointer type of the node. */
+	value->type = expr->type;
+
+	/* Succeeded: the value of the chosen operand. */
+	return 1;
+}
+
+/*
+ * Evaluates a pointer cast to an integral type in an initializer.
+ *
+ * A fixed address converts like any integer, and so does an offset from a
+ * null base, which is how &((struct S *)0)->m gives the offset of m.  The
+ * address of an object is a constant only when the integer is as wide as a
+ * pointer, and then it stays an address, which the linker fills in; a
+ * narrower integer cannot hold it.
+ */
+static int
+eval_address_cast(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	struct fe_const *value)
+{
+	const struct fe_type *target;
+	struct fe_const inner;
+	uint64_t bits;
+	unsigned width;
+	int is_signed;
+	int status;
+
+	target = expr->type;
+	width = type_width(ctx, target);
+	is_signed = fe_type_is_signed(ctx, target);
+
+	/* Folds the pointer. */
+	status = eval_address(ctx, expr->left, &inner);
+	if (status != 1)
+		return status;
+
+	/* An address that is an offset from a null base is the integer that offset (the old offsetof idiom). */
+	if (inner.kind == FE_CONST_ADDRESS && inner.symbol == NULL && inner.string == NULL) {
+		inner.kind = FE_CONST_INT;
+		inner.bits = (uint64_t)inner.offset;
+	}
+
+	/* A fixed address is an integer, cut to the width of the target. */
+	if (inner.kind == FE_CONST_INT) {
+		bits = zc_int_wrap(inner.bits, width, is_signed);
+		if (target->kind == FE_TY_BOOL) {
+			bits = 0;
+			if (inner.bits != 0)
+				bits = 1;
+		}
+
+		status = set_int(value, target, bits);
+		return status;
+	}
+
+	/* The address of an object is not known until it is linked, so it needs a target that is as wide as a pointer. */
+	if (target->kind == FE_TY_BOOL)
+		return 0;
+
+	if (width != ctx->target->size[ZC_CT_POINTER] * 8)
+		return 0;
+
+	/* Succeeded: the address, now of an integral type. */
+	*value = inner;
+	value->type = target;
+	return 1;
+}
+
+/* Tells whether a symbol is an object or function that exists for the whole run, so its address is constant. */
+static int
+has_static_storage(
+	const struct fe_symbol *symbol)
+{
+	/* A function always has an address. */
+	if (symbol->kind == FE_SYM_FUNCTION)
+		return 1;
+
+	if (symbol->kind != FE_SYM_OBJECT)
+		return 0;
+
+	/* A thread-local object has a different address in every thread. */
+	if (symbol->is_thread_local != 0)
+		return 0;
+
+	/* A parameter lives in the frame of its call. */
+	if (symbol->is_param != 0)
+		return 0;
+
+	/* An object with linkage is defined for the whole program. */
+	if (symbol->linkage != FE_LINK_NONE)
+		return 1;
+
+	/* A static object of a block is too. */
+	if (symbol->storage == FE_SC_STATIC)
+		return 1;
+
+	/* Anything else is automatic. */
 	return 0;
 }
 
@@ -934,8 +1782,15 @@ int_operation(
 	return -1;
 }
 
-/* Folds one floating operation in the type's format. */
-ZC_STUB_STATIC static int
+/*
+ * Folds one floating operation in the type's format.
+ *
+ * The exact result is rounded to nearest, ties to even, as an IEEE 754
+ * machine would at run time.  An overflow or an invalid operation (a
+ * division of zero by zero, say) is undefined in C90 (6.3), and the IEEE
+ * result, an infinity or a NaN, is what the constant becomes.  Returns 1.
+ */
+static int
 float_operation(
 	struct fe_ctx *ctx,
 	enum fe_punct op,
@@ -945,16 +1800,37 @@ float_operation(
 	struct zc_fp *result,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
-	ZC_UNUSED_PARAMETER(result);
+	enum zc_fp_format format;
+
 	ZC_UNUSED_PARAMETER(loc);
 
-	ZC_STUB();
-	return 0;
+	format = float_format(ctx, type);
+
+	/* Folds the operator. */
+	switch (op) {
+	case FE_P_PLUS:
+		zc_fp_add(left, right, format, result);
+		break;
+
+	case FE_P_MINUS:
+		zc_fp_sub(left, right, format, result);
+		break;
+
+	case FE_P_STAR:
+		zc_fp_mul(left, right, format, result);
+		break;
+
+	case FE_P_SLASH:
+		zc_fp_div(left, right, format, result);
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "a floating operation that is not + - * /");
+		break;
+	}
+
+	/* Succeeded: the rounded result. */
+	return 1;
 }
 
 /* Returns the floating format of a floating type. */
