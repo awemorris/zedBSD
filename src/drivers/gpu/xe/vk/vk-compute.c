@@ -112,7 +112,8 @@ drv_xe_compute_indirect_data(
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_buffer.c
  * (genX(flush_pipeline_select): the flush and the invalidation around
- * PIPELINE_SELECT; the state cache invalidation after STATE_BASE_ADDRESS)
+ * PIPELINE_SELECT; the state cache invalidation after STATE_BASE_ADDRESS
+ * and the binding table pool after it)
  * and src/intel/vulkan/genX_cmd_compute.c (CFE_STATE before the walker;
  * the dispatch dimension registers of an indirect dispatch loaded from
  * the counts' buffer; the end-of-dispatch flush of the data port).
@@ -150,6 +151,12 @@ drv_xe_compute_emit(
 	/* The state bases, then the state cache invalidated so no state of the old bases is used. */
 	xe2_pack_state_base_address(words, &job->bases);
 	drv_xe_batch_words(batch, words, XE2_STATE_BASE_ADDRESS_DWORDS);
+
+	/* The binding table pool, when the binding tables are named from one. */
+	if (job->bases.binding_table_pool != 0U) {
+		xe2_pack_binding_table_pool(words, &job->bases);
+		drv_xe_batch_words(batch, words, XE2_BINDING_TABLE_POOL_DWORDS);
+	}
 	drv_xe_batch_pipe_control(batch, 0U, XE2_PIPE_CONTROL_CS_STALL | XE2_PIPE_CONTROL_STATE_CACHE_INVALIDATE);
 
 	/* The most threads at once, and no scratch space: the compiler spills nothing. */

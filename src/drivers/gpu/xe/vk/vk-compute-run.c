@@ -29,6 +29,7 @@
 #include "vk-internal.h"
 #include "vk-push.h"
 #include "vk-session.h"
+#include "vk-texture.h"
 #include "../compiler/compiler.h"
 #include "../xe.h"
 
@@ -59,8 +60,8 @@ static uint32_t xe_compute_threads(const struct xe_vk_session *session);
  * that direct counts are nonzero and within the device's limit or that the
  * indirect counts lie in a bound buffer.  Returns ENOSPC when the session's
  * objects cannot be made or the dispatch does not fit a batch, EINVAL when
- * the bound sets do not give the kernel its buffers, ENOTSUP for a kernel
- * that samples images, or the error of a GPU run.
+ * the bound sets do not give the kernel its buffers or its textures, or the
+ * error of a GPU run.
  */
 int
 drv_xe_gfx_dispatch(
@@ -81,12 +82,6 @@ drv_xe_gfx_dispatch(
 	/* The kernel the dispatch runs. */
 	pipeline = state->compute_pipeline;
 	binary = pipeline->cs_binary;
-
-	/* XXX: a kernel that samples images needs surface and sampler states, which the dispatch does not write yet. */
-	if (binary->sampler_count != 0U) {
-		kern_logf("xe: vk: XXX dispatch refused: the kernel samples %u images\n", binary->sampler_count);
-		return ENOTSUP;
-	}
 
 	/* Takes the session's objects, making them on the first operation. */
 	work = drv_xe_gfx_session_get(session);
@@ -139,6 +134,13 @@ drv_xe_gfx_dispatch(
 		job.bases.dynamic_bytes = XE_GFX_DYNAMIC_BYTES;
 		job.bases.instruction_bytes = XE_GFX_KERNEL_BYTES;
 		job.bases.mocs = XE2_MOCS_CACHED;
+		job.bases.binding_table_pool = space.slot_va + XE_GFX_SURFACE_HEAP;
+		job.bases.binding_table_pool_bytes = XE_GFX_SLOT_BYTES;
+		job.binding_table = XE_GFX_BINDING_TABLE;
+		job.binding_entries = 0U;
+		job.sampler_state = XE_GFX_DYN_SAMPLER;
+		if (binary->sampler_count != 0U)
+			job.binding_entries = 1U + binary->sampler_count;
 		job.indirect_data = (uint32_t)(space.slot_va + XE_GFX_COMPUTE_DATA);
 		job.indirect_bytes = data_bytes;
 		job.groups[0] = grid->groups[0];
@@ -175,9 +177,9 @@ drv_xe_gfx_dispatch(
 
 /*
  * Writes a dispatch's slot: the three group counts and the first group,
- * the kernel's push data from the compute bind point's sets, and the
- * indirect data the walker names (the push data, then each thread's local
- * IDs).
+ * the kernel's textures and push data from the compute bind point's sets,
+ * and the indirect data the walker names (the push data, then each
+ * thread's local IDs).
  *
  * The system storage buffer (DRV_GPU_IR_SYSTEM_SET) points at the group
  * counts: the slot's, or an indirect dispatch's in its buffer.  Returns
@@ -196,6 +198,7 @@ xe_compute_write_slot(
 	const struct xe_shader_block *block;
 	struct xe_gfx_draw_state view;
 	struct xe_gfx_push_layout layout;
+	struct xe_gfx_textures textures;
 	uint32_t address[3];
 	uint8_t *counts;
 	uint8_t *push;
@@ -228,6 +231,20 @@ xe_compute_write_slot(
 	kern_memcpy(view.dynamic_count, state->compute_dynamic_count, sizeof(view.dynamic_count));
 	kern_memcpy(view.dynamic_bindings, state->compute_dynamic_bindings, sizeof(view.dynamic_bindings));
 	kern_memcpy(view.dynamic_offsets, state->compute_dynamic_offsets, sizeof(view.dynamic_offsets));
+
+	/* Writes the textures the kernel samples: binding table entry 1 + n and sampler n. */
+	textures.count = binary->sampler_count;
+	textures.sets = binary->sampler_set;
+	textures.bindings = binary->sampler_binding;
+	textures.elements = binary->sampler_element;
+	textures.binding_table = XE_GFX_BINDING_TABLE;
+	textures.rss = XE_GFX_RSS_TEXTURE;
+	textures.sampler = XE_GFX_DYN_SAMPLER;
+	textures.border = XE_GFX_DYN_BORDER;
+	textures.stage = "compute";
+	error = drv_xe_gfx_write_textures(space->slot, state->compute_dset, &textures, XE2_MOCS_CACHED);
+	if (error != 0)
+		return error;
 
 	/* Fills the cross-thread push data in the slot's push buffer. */
 	push = space->slot + XE_GFX_PS_PUSH_BUFFER;
