@@ -118,7 +118,12 @@ struct mt792x_key_info {
 	uint8_t key[16];
 };
 
-/* One block-ack session of a station record. */
+/*
+ * One block-ack session of a station record.  A session is set up with two
+ * commands, in this order: one with wtbl nonzero (the station record's WTBL
+ * TLV with the block-ack entry; a recipient session names the peer's
+ * address), then one with wtbl zero (the block-ack TLV).
+ */
 struct mt792x_ba_info {
 	uint8_t bss_index;
 	uint8_t tid;
@@ -127,7 +132,9 @@ struct mt792x_ba_info {
 	uint8_t originator;
 	uint16_t window;
 	uint16_t start_sequence;
-	uint8_t reserved[2];
+	uint8_t wtbl;
+	uint8_t reserved;
+	uint8_t peer_address[6];
 };
 
 /* The EDCA parameters of the four access categories (order WLAN_LINK_AC_*). */
@@ -168,7 +175,7 @@ int drv_mt792x_cmd_sta_key_build(enum mt792x_gen gen,
 	const struct mt792x_key_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
 
-/* The block-ack TLV of a station record. */
+/* The block-ack TLV of a station record, or its WTBL entry (info->wtbl). */
 int drv_mt792x_cmd_sta_ba_build(enum mt792x_gen gen,
 	const struct mt792x_ba_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
