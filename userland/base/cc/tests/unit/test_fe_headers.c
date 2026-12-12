@@ -56,7 +56,7 @@ static const char *const tier_b_headers[] = {
 	"strings.h", "sys/ipc.h", "sys/mman.h", "sys/msg.h", "sys/resource.h",
 	"sys/select.h", "sys/sem.h", "sys/shm.h", "sys/socket.h",
 	"sys/statvfs.h", "sys/time.h", "sys/times.h", "sys/uio.h", "sys/un.h",
-	"sys/utsname.h", "sysexits.h", "syslog.h", "tar.h", "termios.h",
+	"sys/utsname.h", "sys/abi.h", "sysexits.h", "syslog.h", "tar.h", "termios.h",
 	"ulimit.h", "utime.h", "utmpx.h", "wchar.h", "wctype.h", "stdbool.h"
 };
 
