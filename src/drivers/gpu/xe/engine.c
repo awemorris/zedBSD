@@ -417,6 +417,7 @@ xe_engine_list_settings(
 	unsigned index;
 	unsigned group;
 	unsigned instance;
+	unsigned steered;
 	uint32_t flags;
 
 	/* Gathers the place's registers for the engine; the tables fit the room (the host test checks). */
@@ -431,7 +432,9 @@ xe_engine_list_settings(
 		if ((values[index].flags & XE_SETTING_MASKED) != 0U)
 			flags |= XE_ADS_REGISTER_MASKED;
 
-		if (drv_xe_gt_steering_target(engine->gt, values[index].offset, &group, &instance) != 0U) {
+		/* A replicated register is read through its steering target. */
+		steered = drv_xe_gt_steering_target(engine->gt, values[index].offset, &group, &instance);
+		if (steered != 0U) {
 			flags |= XE_ADS_REGISTER_STEERED;
 			flags |= (group & XE_ADS_REGISTER_GROUP_MASK) << XE_ADS_REGISTER_GROUP_SHIFT;
 			flags |= (instance & XE_ADS_REGISTER_INSTANCE_MASK) << XE_ADS_REGISTER_INSTANCE_SHIFT;

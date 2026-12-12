@@ -976,3 +976,50 @@ drv_xe_platform_gather_settings(
 	/* The number of registers the settings name. */
 	return gathered;
 }
+
+/*
+ * Reports the frequency of a crystal clock code and the base of the GT's
+ * tick-counted delays it gives.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_clock.c
+ * (f19_2_mhz, f24_mhz, f25_mhz, f38_4_mhz, ts_base_83, ts_base_52,
+ * ts_base_80, read_crystal_clock()) and
+ * drivers/gpu/drm/xe/regs/xe_gt_regs.h
+ * (RPM_CONFIG0_CRYSTAL_CLOCK_FREQ_24_MHZ and the other codes).
+ */
+int
+drv_xe_platform_crystal(
+	uint32_t code,
+	uint32_t *hz,
+	uint32_t *base_ps)
+{
+	/* Each code the hardware reports. */
+	switch (code) {
+	case 0U:
+		/* 24 MHz. */
+		*hz = 24000000U;
+		*base_ps = 83333U;
+		break;
+	case 1U:
+		/* 19.2 MHz. */
+		*hz = 19200000U;
+		*base_ps = 52083U;
+		break;
+	case 2U:
+		/* 38.4 MHz. */
+		*hz = 38400000U;
+		*base_ps = 52083U;
+		break;
+	case 3U:
+		/* 25 MHz. */
+		*hz = 25000000U;
+		*base_ps = 80000U;
+		break;
+	default:
+		/* A code the driver does not know. */
+		return -1;
+	}
+
+	/* Succeeded: the crystal is known. */
+	return 0;
+}

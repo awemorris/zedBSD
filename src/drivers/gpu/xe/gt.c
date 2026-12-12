@@ -432,6 +432,7 @@ drv_xe_gt_write_setting(
 	uint32_t value;
 	unsigned group;
 	unsigned instance;
+	unsigned replicated;
 	int error;
 
 	/* A masked register needs no read: the upper half names the bits that change. */
@@ -452,7 +453,8 @@ drv_xe_gt_write_setting(
 	value = (value & ~setting->clear) | setting->set;
 
 	/* A register that is not replicated is written directly. */
-	if (drv_xe_gt_steering_target(gt, setting->offset, &group, &instance) == 0U) {
+	replicated = drv_xe_gt_steering_target(gt, setting->offset, &group, &instance);
+	if (replicated == 0U) {
 		drv_xe_mmio_write32(&gt->mmio, setting->offset, value);
 		return 0;
 	}
@@ -478,12 +480,15 @@ int
 drv_xe_gt_read_clock(
 	struct xe_gt *gt)
 {
+	uint32_t mode;
 	uint32_t config;
 	uint32_t crystal;
 	uint32_t shift;
+	int known;
 
 	/* The timestamp's divider is not documented for Xe2; the driver goes on as if it were off. */
-	if ((drv_xe_mmio_read32(&gt->mmio, XE_REG_TIMESTAMP_MODE) & XE_TIMESTAMP_MODE_DIVIDER) != 0U)
+	mode = drv_xe_mmio_read32(&gt->mmio, XE_REG_TIMESTAMP_MODE);
+	if ((mode & XE_TIMESTAMP_MODE_DIVIDER) != 0U)
 		kern_logf("xe: %s GT: the timestamp divider is on, which is not expected\n", gt->name);
 
 	/* The crystal's frequency, and the shift the timestamp counts at. */
@@ -491,38 +496,9 @@ drv_xe_gt_read_clock(
 	crystal = (config >> XE_CLOCK_CRYSTAL_SHIFT) & XE_CLOCK_CRYSTAL_MASK;
 	shift = (config >> XE_CLOCK_TIMESTAMP_SHIFT) & XE_CLOCK_TIMESTAMP_MASK;
 
-	/*
-	 * The crystal's frequency and the tick base it gives.
-	 *
-	 * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_gt_clock.c
-	 * (f19_2_mhz, f24_mhz, f25_mhz, f38_4_mhz, ts_base_83, ts_base_52,
-	 * ts_base_80, read_crystal_clock()) and
-	 * drivers/gpu/drm/xe/regs/xe_gt_regs.h
-	 * (RPM_CONFIG0_CRYSTAL_CLOCK_FREQ_24_MHZ and the others).
-	 */
-	switch (crystal) {
-	case 0U:
-		/* 24 MHz. */
-		gt->timestamp_hz = 24000000U;
-		gt->tick_base_ps = 83333U;
-		break;
-	case 1U:
-		/* 19.2 MHz. */
-		gt->timestamp_hz = 19200000U;
-		gt->tick_base_ps = 52083U;
-		break;
-	case 2U:
-		/* 38.4 MHz. */
-		gt->timestamp_hz = 38400000U;
-		gt->tick_base_ps = 52083U;
-		break;
-	case 3U:
-		/* 25 MHz. */
-		gt->timestamp_hz = 25000000U;
-		gt->tick_base_ps = 80000U;
-		break;
-	default:
-		/* A frequency the driver does not know: the clock stays unknown, and what needs it is left alone. */
+	/* The crystal's frequency and the tick base it gives; an unknown crystal leaves the clock unknown. */
+	known = drv_xe_platform_crystal(crystal, &gt->timestamp_hz, &gt->tick_base_ps);
+	if (known != 0) {
 		gt->timestamp_hz = 0U;
 		gt->tick_base_ps = 0U;
 		kern_logf("xe: %s GT: unknown crystal clock %u\n", gt->name, (unsigned)crystal);

@@ -93,6 +93,20 @@ gives the devices all of them hold, and writing 1 starts each of them.
   that context's session fails. A GuC that stops answering leads to a GT
   reset and a GuC reload, failing every session of that GT. A reload that
   fails marks the device failed until every open has closed.
+- GT resets run on a recovery thread of the device's own, which anyone may
+  ask (the transport's receiver too, when the transport breaks or the GuC
+  reports an engine it could not reset). The reset refuses new work, stops
+  the GuC, resets the whole GT, fails every context of the GT (the GuC forgot
+  them all, and contexts their owners already gave up on are freed only
+  now), and runs the GT's start again from the memory attributes to the
+  GuC's load; the golden images recorded at the first start are reused.
+  Three asked resets within ten seconds fail the device instead, as does a
+  reset that fails. A failed device refuses new work and fails every
+  context, but keeps every memory the GPU may still reach; only a device
+  reset (root's) brings it back.
+- The driver's reports are the device's state (each GT's GuC, transport,
+  submission, resets and contexts by state), a GT's GuC log as the GuC
+  wrote it, and a GT's contexts one by one.
 - The HuC is loaded into the media GT before its GuC and authenticated by the
   GuC, which is what unprotected media work needs. The Vulkan video paths
   (fixed-function decode, constant-QP encode) do not use it. The GSC

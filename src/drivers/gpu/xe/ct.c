@@ -327,6 +327,10 @@ drv_xe_ct_request(
 			    action,
 			    waiter.fence,
 			    error);
+
+			/* A GuC that stops answering is mended only by a GT reset. */
+			if (error == ETIMEDOUT)
+				drv_xe_gt_reset_request(gt, "the GuC did not answer a request");
 			return error;
 		}
 
@@ -1057,6 +1061,9 @@ xe_ct_break(
 	spin_unlock_irqrestore(&ct->lock, enabled);
 
 	kern_logf("xe: %s GT: command transport broken: %s (0x%08x)\n", gt->name, reason, (unsigned)detail);
+
+	/* Only a new load mends the transport: the GT is reset. */
+	drv_xe_gt_reset_request(gt, "the command transport broke");
 }
 
 /* Fails and unlinks every waiting sender and wakes them; the caller holds the lock. */
