@@ -3236,6 +3236,9 @@ iwifi_pci_receive_event(
 				   causes.rx, causes.event, causes.raw[0],
 				   causes.raw[1]);
 
+			/* Logs the firmware's error tables, which name the cause. */
+			iwifi_pci_firmware_error_dump(controller);
+
 			/* Reports the failure. */
 			return INTEL_WIFI_BOOT_RECEIVE_IO;
 		}
