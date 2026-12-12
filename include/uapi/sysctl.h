@@ -522,9 +522,10 @@ _Static_assert(sizeof(struct tcp_test_loss) == 48U,
 #define TCP_STATS_BBR_PROBE_RTT		6U
 
 /*
- * cwnd_state's bits: the window held back a queued segment in this round
- * (it is in use); a CUBIC epoch runs; the next CUBIC epoch starts after a
- * timeout (K = 0).
+ * cwnd_state's bits: a sending in the current window of data ended with
+ * the congestion window full (it limits the sending, as Linux's
+ * is_cwnd_limited); a CUBIC epoch runs; the next CUBIC epoch starts after
+ * a timeout (K = 0).
  */
 #define TCP_STATS_CWND_BLOCKED		0x00000001U
 #define TCP_STATS_CWND_EPOCH		0x00000002U

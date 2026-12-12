@@ -279,7 +279,7 @@ and FreeBSD are to be added.
   (`net.tcp.congestion`); ECN and Accurate ECN by `net.tcp.ecn` (1.3.9).  For
   Reno and CUBIC, slow start grows
   by at most two segments an acknowledgement (RFC 3465), and a window that
-  the sending does not fill does not grow (RFC 7661).
+  the sending does not fill does not grow (RFC 7661, 1.3.6).
 - **Windows.**  Window scaling (this end's shift is 5), receive buffer
   auto-tuning on the 64-bit machines, receiver silly window avoidance, the
   persist timer, Nagle and `TCP_NODELAY`.  The send buffer is fixed at
@@ -439,6 +439,33 @@ Each step builds and is checked on its own.
   the connection back there.  `last_send_ticks` is kept per connection.
   RFC 7661's non-validated window stays as it is for application-limited
   sending.
+- **Congestion window validation (RFC 7661, as Linux 7.2's
+  `tcp_cwnd_validate` and `tcp_is_cwnd_limited`).**  Each sending that
+  handed the device a segment, or ended with the window full, is measured
+  at its end (`tcp_cwnd_validate_locked`): the window is full when it has
+  no room for another segment by the measure the sending is held to (what
+  was sent and not acknowledged; PRR's pipe in a recovery), or when it held
+  a queued segment back.  The measure runs over a window of data, to
+  `cwnd_usage_end`, the end of what was sent when it began: within it a
+  full window is kept (`cwnd_limited`), and while it is not full the most
+  sent and not acknowledged (`cwnd_max_flight`, SACKed bytes too, as
+  Linux's `packets_out`); the first sending after the acknowledgements pass
+  its end starts the next one.  Reno and CUBIC grow only while
+  `cwnd_limited`, or in slow start while the window is less than twice
+  `cwnd_max_flight`, so a sending that uses half the window still doubles
+  it in slow start and no more; CUBIC notes the unused time so that its
+  epoch does not count it.  The writer keeps the ring full to the window,
+  so what is sent, not what is queued, is measured: a window the device's
+  queue (TCP Small Queues), the peer's window or the application keeps
+  from being filled stops at about twice the flight.  Where the window is
+  set apart from its growth (the start of the sending, the end of a
+  recovery, an undo, a timeout, a smaller segment size, another congestion
+  control), the measure starts afresh, not full, with the flight then;
+  Linux carries it over.  The resends of recovery and of the timer are not
+  measured, as Linux's `tcp_xmit_retransmit_queue` does not.  Linux's slow
+  decay of a window unused for a timeout (`tcp_cwnd_application_limited`,
+  RFC 2861) is not done.  `net.tcpstats` shows `cwnd_limited` as
+  `TCP_STATS_CWND_BLOCKED`.
 - **Pacing (`net.tcp.pacing`, off by default).**  A pacing rate of
   `ratio x cwnd / SRTT` (ratio 2 in slow start, 1.2 after, as Linux) and
   `pace_next_us`: each data segment handed to the device for the first
@@ -658,7 +685,7 @@ Each step is checked on its own. The last part of this section lists what each s
 - It follows the IETF's BBR draft, draft-ietf-ccwg-bbr-07 (BBRv3), not Linux's in-tree BBRv1.
 - The model is in a file of its own (`tcp-bbr.c`), apart from TCP's state, and is checked on the host with a simulated path (`tcp-bbr-host`). `tcp.c` feeds it and takes its window and pacing rate.
 - Rate samples (draft section 4.1.2). Each ring entry keeps, at each sending: `rs_delivered`, `rs_delivered_us`, `rs_first_sent_us`, `rs_app_limited`, `rs_in_flight` and `rs_lost`. The connection keeps C.delivered, C.delivered_time, C.first_send_time, C.lost and C.app_limited. Each acknowledgement makes its sample from the newest entry it delivered, cumulatively or by SACK. The sending is marked application-limited at a write and at each acknowledgement when nothing is unsent, the flight is below the window and no recovery runs.
-- The hooks. Under BBR, `tcp_bbr_ack` runs at the end of each acknowledgement that delivered or lost data and sets the window; Reno's and CUBIC's growth, HyStart++, PRR and the restart after idle are not used. A RACK loss is `tcp_bbr_lost`; the start of a recovery or a timeout is `tcp_bbr_recovery_enter` (a timeout counts nothing in flight, so one segment goes), its end `tcp_bbr_recovery_exit`, and an undo (D-SACK, Eifel, F-RTO) `tcp_bbr_spurious`. Each sending is `tcp_bbr_transmit`, which restarts from idle.
+- The hooks. Under BBR, `tcp_bbr_ack` runs at the end of each acknowledgement that delivered or lost data and sets the window; Reno's and CUBIC's growth, HyStart++, PRR and the restart after idle are not used. Its sample's `cwnd_limited` is the draft's C.is_cwnd_limited, the window full in the current window of data (`cwnd_limited` of the window's validation, 1.3.6), which lets ProbeBW_UP raise `inflight_longterm` and resets the bandwidth estimate's plateau while the bound limits the sending. A RACK loss is `tcp_bbr_lost`; the start of a recovery or a timeout is `tcp_bbr_recovery_enter` (a timeout counts nothing in flight, so one segment goes), its end `tcp_bbr_recovery_exit`, and an undo (D-SACK, Eifel, F-RTO) `tcp_bbr_spurious`. Each sending is `tcp_bbr_transmit`, which restarts from idle.
 - Pacing. BBR always paces at its own rate, whatever `net.tcp.pacing` says. Its window is a cap (`cwnd_gain` times the bandwidth-delay product).
   - Pacing wakes on the network worker's millisecond tick, so BBR's gain cycle is only as fine as that.
   - On fast links BBR sends a burst per tick, within its quantum.
@@ -810,6 +837,7 @@ Each step is checked on its own. The last part of this section lists what each s
 - GRO's merge rules are checked on the host (ethernet and IPv4 input built as the kernel builds them, fed frames from a queue of the test's own): the merged layout and lengths, a final PSH, each refusal (a gap, a repeat, a pure acknowledgement, mixed CE, another acknowledgement, window, timestamp, device, flow, FIN, SACK, padding, the loopback), corrupt checksums and both limits. TCP's handling of a merged packet is checked on a machine receiving bulk data (`gro_merges` above 0, the data intact).
 - The completion's run-once rule (`packet_buf_tx_done`, the last free, a reference held, copies) is checked on the host (`tsq-host`).
 - TCP Small Queues' limit, the bound by the device (set, grown, grown out, the floor, not doubled for resends) and holding are checked on the host with the functions taken from `tcp.c` (`tsq-limit-host`). The test also runs a model of a 255-frame ring at 1 Gbit/s, with and without the bound.
+- The congestion window's validation (full, the window of data, the growth rule, Reno and CUBIC, BBR left alone) is checked on the host with the functions taken from `tcp.c` (`cwnd-validate-host`). A model of a writer that keeps the ring full while the device holds 250 segments stops slow start at 500 segments; one the window alone limits grows two segments an acknowledgement.
 - TSO, BBR, TCP Small Queues and the speeds are checked on real machines only.
 
 ---

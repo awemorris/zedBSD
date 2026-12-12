@@ -1273,10 +1273,10 @@ static int tcp_unsent_fits_cwnd_locked(const struct tcp_endpoint *endpoint);
 static size_t tcp_tail_room_locked(const struct tcp_endpoint *endpoint);
 static void tcp_cwnd_grow_locked(struct tcp_endpoint *endpoint, uint32_t acked);
 static void tcp_cwnd_loss_locked(struct tcp_endpoint *endpoint, int timeout, int repeated);
-static void tcp_cwnd_round_reset_locked(struct tcp_endpoint *endpoint);
-static void tcp_cwnd_note_sent_locked(struct tcp_endpoint *endpoint);
-static int tcp_cwnd_limited_locked(const struct tcp_endpoint *endpoint, uint32_t mss);
-static void tcp_cwnd_round_advance_locked(struct tcp_endpoint *endpoint);
+static void tcp_cwnd_usage_reset_locked(struct tcp_endpoint *endpoint);
+static int tcp_cwnd_full_locked(const struct tcp_endpoint *endpoint, uint32_t mss);
+static void tcp_cwnd_validate_locked(struct tcp_endpoint *endpoint, int sent, int blocked);
+static int tcp_cwnd_limited_locked(const struct tcp_endpoint *endpoint);
 static void tcp_hystart_reset_locked(struct tcp_endpoint *endpoint);
 static void tcp_hystart_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int sampled, uint32_t sample_us);
 static void tcp_idle_restart_locked(struct tcp_endpoint *endpoint, uint64_t now);
@@ -1797,7 +1797,7 @@ tcp_path_mss_lower_locked(
 	}
 
 	/* The window's use is measured afresh in the smaller segments. */
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 
 	/* Reports whether the worker has work. */
 	return wake;
@@ -2437,7 +2437,7 @@ tcp_timer_run(
 			}
 
 			/* The window's use is measured afresh from the one segment it now lets go. */
-			tcp_cwnd_round_reset_locked(endpoint);
+			tcp_cwnd_usage_reset_locked(endpoint);
 		}
 
 		/*
@@ -3126,7 +3126,7 @@ tcp_setsockopt(
 			mss -= TCP_TIMESTAMP_BYTES;
 		if (endpoint->tcp.send_mss != 0 && mss < endpoint->tcp.send_mss) {
 			endpoint->tcp.send_mss = mss;
-			tcp_cwnd_round_reset_locked(endpoint);
+			tcp_cwnd_usage_reset_locked(endpoint);
 		}
 
 		spin_unlock_irqrestore(&socket->lock, irq);
@@ -4281,8 +4281,8 @@ tcp_stats_fill_locked(
 			entry->bbr_min_rtt_us = tcp->bbr.min_rtt_us;
 	}
 
-	/* A queued segment the window held back in this round. */
-	if (tcp->cwnd_blocked != 0)
+	/* The window was full in this window of data: it limits the sending. */
+	if (tcp->cwnd_limited != 0)
 		entry->cwnd_state |= TCP_STATS_CWND_BLOCKED;
 
 	/* A CUBIC epoch runs. */
@@ -7500,7 +7500,7 @@ tcp_start_sending(
 	endpoint->tcp.cwnd_acked = 0;
 
 	/* The window's use is measured from the start of the sending. */
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 
 	/* HyStart++ watches the first slow start; nothing went yet, and the pacing has no rate. */
 	tcp_hystart_reset_locked(endpoint);
@@ -8138,9 +8138,10 @@ tcp_send_wake_due_locked(
  * acknowledges every second segment); past the threshold by one segment a
  * window's worth of acknowledged bytes.  HyStart++'s Conservative Slow
  * Start takes a quarter of slow start's growth.  Only a window the sending
- * uses grows (RFC 7661): one the peer's window or the writer keeps from
- * being filled stays as it is, and its acknowledgements count for nothing.
- * The caller holds the socket lock.
+ * uses grows (RFC 7661): one the peer's window, the writer or the device
+ * (TCP Small Queues) keeps from being filled stays as it is, but in slow
+ * start up to twice the most in flight, and its acknowledgements count
+ * for nothing.  The caller holds the socket lock.
  */
 static void
 tcp_cwnd_grow_locked(
@@ -8161,8 +8162,13 @@ tcp_cwnd_grow_locked(
 	 * A window the sending leaves unused does not grow.  CUBIC's epoch
 	 * notes from when, so that the time does not count in it (RFC 9438
 	 * section 4.2).
+	 *
+	 * Procedure referenced:
+	 * Linux 7.2 net/ipv4/tcp_cong.c (tcp_reno_cong_avoid) and
+	 * net/ipv4/tcp_cubic.c (cubictcp_cong_avoid): neither grows the
+	 * window unless tcp_is_cwnd_limited.
 	 */
-	limited = tcp_cwnd_limited_locked(endpoint, mss);
+	limited = tcp_cwnd_limited_locked(endpoint);
 	if (!limited) {
 		/* Notes the start of the unused time once, in a running CUBIC epoch. */
 		if (endpoint->tcp.cc == TCP_CC_CUBIC &&
@@ -8280,25 +8286,24 @@ tcp_cwnd_loss_locked(
 }
 
 /*
- * Starts the measure of whether the congestion window is in use afresh,
- * where the window is set apart from its growth (the start of the
- * sending, the end of a recovery, a timeout's go-back-N, a smaller
- * segment size, another congestion control): a round to the end of what
- * was sent, with what is in flight now and nothing before it, and no
- * CUBIC epoch.  The caller holds the socket lock.
+ * Starts the measure of whether the congestion window limits the sending
+ * afresh, where the window is set apart from its growth (the start of the
+ * sending, the end of a recovery, an undo, a timeout's go-back-N, a
+ * smaller segment size, another congestion control): a window of data to
+ * the end of what was sent, holding what is in flight now and not full,
+ * and no CUBIC epoch.  The caller holds the socket lock.
  */
 static void
-tcp_cwnd_round_reset_locked(
+tcp_cwnd_usage_reset_locked(
 	struct tcp_endpoint *endpoint)
 {
 	uint32_t sent_end;
 
-	/* A round to the end of what was sent, holding what is in flight. */
+	/* A window of data to the end of what was sent, holding what is in flight, not yet full. */
 	sent_end = tcp_sent_end_locked(endpoint);
-	endpoint->tcp.cwnd_round_end = sent_end;
-	endpoint->tcp.cwnd_round_flight = sent_end - endpoint->tcp.send_unacknowledged;
-	endpoint->tcp.cwnd_prev_flight = 0;
-	endpoint->tcp.cwnd_blocked = 0;
+	endpoint->tcp.cwnd_usage_end = sent_end;
+	endpoint->tcp.cwnd_max_flight = sent_end - endpoint->tcp.send_unacknowledged;
+	endpoint->tcp.cwnd_limited = 0;
 
 	/* CUBIC's epoch starts again at the next acknowledgement of congestion avoidance. */
 	endpoint->tcp.cubic_epoch_started = 0;
@@ -8306,92 +8311,137 @@ tcp_cwnd_round_reset_locked(
 }
 
 /*
- * Takes a segment just handed to the device into the round's measure:
- * the most sent and not acknowledged so far in the round.  The caller
+ * Tells whether the congestion window has no room for another segment of
+ * mss bytes, by the measure the sending is held to
+ * (tcp_unsent_fits_cwnd_locked): in a recovery with PRR what is in the
+ * network, otherwise what was sent and not acknowledged.  The caller
  * holds the socket lock.
- */
-static void
-tcp_cwnd_note_sent_locked(
-	struct tcp_endpoint *endpoint)
-{
-	uint32_t flight;
-
-	/* What was sent and not acknowledged, with this segment. */
-	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
-	if (flight > endpoint->tcp.cwnd_round_flight)
-		endpoint->tcp.cwnd_round_flight = flight;
-}
-
-/*
- * Tells whether the congestion window is in use, so that it may grow: it
- * held back a queued segment in this round; or, with the most sent and
- * not acknowledged in this round or the one before, in slow start it is
- * less than twice that, and past the threshold within a segment of it.
- * The caller holds the socket lock.
  *
  * Procedure referenced:
- * RFC 7661 section 4.2 and RFC 9438 section 5.8 (no growth while the
- * window is not used), and Linux 6.12 include/net/tcp.h
- * (tcp_is_cwnd_limited: in slow start, twice the most in flight).
+ * Linux 7.2 net/ipv4/tcp_output.c (tcp_write_xmit: the window is full
+ * once what is in flight reaches it; counted there in segments, here in
+ * bytes, so a window less than a segment from full is full).
  */
 static int
-tcp_cwnd_limited_locked(
+tcp_cwnd_full_locked(
 	const struct tcp_endpoint *endpoint,
 	uint32_t mss)
 {
 	uint32_t flight;
 
-	/* A queued segment the window held back. */
-	if (endpoint->tcp.cwnd_blocked != 0)
-		return 1;
-
-	/* The most in flight in this round or the one before. */
-	flight = endpoint->tcp.cwnd_round_flight;
-	if (endpoint->tcp.cwnd_prev_flight > flight)
-		flight = endpoint->tcp.cwnd_prev_flight;
-
-	/* Slow start: less than twice that. */
-	if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh) {
-		/* The window is less than twice the most in flight: it is in use. */
-		if ((uint64_t)endpoint->tcp.cwnd < 2ULL * flight)
-			return 1;
-
-		/* The window is twice that or more: it is not in use. */
-		return 0;
+	/* What the window is measured against. */
+	if (endpoint->tcp.prr_on != 0) {
+		/* In a recovery with PRR, the bytes in the network (RFC 6937). */
+		flight = endpoint->tcp.prr_pipe;
+	} else {
+		/* Otherwise what was sent and not acknowledged. */
+		flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
 	}
 
-	/* Congestion avoidance: within a segment of it. */
-	if ((uint64_t)flight + mss >= endpoint->tcp.cwnd)
+	/* No room for another segment: the window is full. */
+	if ((uint64_t)flight + mss > endpoint->tcp.cwnd)
 		return 1;
 
-	/* Not in use. */
+	/* Room for one more. */
 	return 0;
 }
 
 /*
- * Ends the round once the acknowledgements reach its end: its most in
- * flight becomes the round before's, and a new round runs to the end of
- * what is sent now, holding what is in flight now.  The caller holds the
+ * Takes the end of a sending into the measure of whether the congestion
+ * window limits it: a sending that handed the device a segment (sent),
+ * or that ended with the window full or holding a queued segment back
+ * (blocked).  A window of data ends once the acknowledgements reach its
+ * end, and the first such sending after that starts the next one with
+ * its own fullness and flight.  Within a window of data, a full window
+ * is kept to its end, and while it is not full the most in flight is
+ * kept; either moves the end to what is sent now.  The caller holds the
  * socket lock.
+ *
+ * Procedure referenced:
+ * Linux 7.2 net/ipv4/tcp_output.c (tcp_write_xmit: is_cwnd_limited once
+ * what is in flight reaches the window, and the call only after a
+ * sending that sent or found the window full; tcp_cwnd_validate: the
+ * tracking of is_cwnd_limited, max_packets_out and cwnd_usage_seq).
  */
 static void
-tcp_cwnd_round_advance_locked(
-	struct tcp_endpoint *endpoint)
+tcp_cwnd_validate_locked(
+	struct tcp_endpoint *endpoint,
+	int sent,
+	int blocked)
 {
 	uint32_t sent_end;
-	int reached;
+	uint32_t flight;
+	uint32_t mss;
+	int limited;
+	int ended;
 
-	/* Not before the acknowledgements reach the round's end. */
-	reached = tcp_sequence_at_or_before(endpoint->tcp.cwnd_round_end, endpoint->tcp.send_unacknowledged);
-	if (!reached)
+	/* A connection not yet sending has no window to measure. */
+	if (endpoint->tcp.cwnd == 0)
 		return;
 
-	/* The round's measure moves back one, and the next round starts. */
+	/* Whether the window is full: one that held a queued segment back is. */
+	limited = blocked;
+	if (!limited) {
+		mss = tcp_segment_size_locked(endpoint);
+		limited = tcp_cwnd_full_locked(endpoint, mss);
+	}
+
+	/* A sending that sent nothing into a window with room tells nothing. */
+	if (!sent && !limited)
+		return;
+
+	/* What is in flight now, and whether the acknowledgements reached the window of data's end. */
 	sent_end = tcp_sent_end_locked(endpoint);
-	endpoint->tcp.cwnd_prev_flight = endpoint->tcp.cwnd_round_flight;
-	endpoint->tcp.cwnd_round_flight = sent_end - endpoint->tcp.send_unacknowledged;
-	endpoint->tcp.cwnd_round_end = sent_end;
-	endpoint->tcp.cwnd_blocked = 0;
+	flight = sent_end - endpoint->tcp.send_unacknowledged;
+	ended = tcp_sequence_at_or_before(endpoint->tcp.cwnd_usage_end, endpoint->tcp.send_unacknowledged);
+
+	/*
+	 * A new window of data, a full window, or more in flight than a
+	 * window of data not yet full has seen, is measured from this
+	 * sending, to the end of what is sent now.
+	 */
+	if (ended ||
+	    limited ||
+	    (endpoint->tcp.cwnd_limited == 0 &&
+	     flight > endpoint->tcp.cwnd_max_flight)) {
+		endpoint->tcp.cwnd_limited = (unsigned)limited;
+		endpoint->tcp.cwnd_max_flight = flight;
+		endpoint->tcp.cwnd_usage_end = sent_end;
+	}
+}
+
+/*
+ * Tells whether the congestion window may grow because the sending uses
+ * it: it was full in this window of data; or, in slow start, it is less
+ * than twice the most in flight, so a sending that uses half of it still
+ * lets slow start double it, and no more.  The caller holds the socket
+ * lock.
+ *
+ * Procedure referenced:
+ * Linux 7.2 include/net/tcp.h (tcp_is_cwnd_limited), and RFC 7661
+ * section 4.2 and RFC 9438 section 5.8 (no growth while the window is
+ * not used).
+ */
+static int
+tcp_cwnd_limited_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	/* A window of data in which the window was full. */
+	if (endpoint->tcp.cwnd_limited != 0)
+		return 1;
+
+	/* Slow start: in use while less than twice the most in flight. */
+	if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh) {
+		/* Less than twice: the sending uses it. */
+		if ((uint64_t)endpoint->tcp.cwnd < 2ULL * endpoint->tcp.cwnd_max_flight)
+			return 1;
+
+		/* Twice that or more: not in use. */
+		return 0;
+	}
+
+	/* Congestion avoidance, the window never full: not in use. */
+	return 0;
 }
 
 /*
@@ -8564,7 +8614,7 @@ tcp_idle_restart_locked(
 	/* The window starts again, its use and CUBIC's epoch measured afresh. */
 	endpoint->tcp.cwnd = window;
 	endpoint->tcp.cwnd_acked = 0;
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 }
 
 /*
@@ -8934,7 +8984,7 @@ tcp_cc_set_locked(
 	endpoint->tcp.cubic_after_timeout = 0;
 
 	/* The window's use is measured afresh for it. */
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 
 	/* BBR starts its model from the window there is. */
 	if (cc == TCP_CC_BBR)
@@ -9330,7 +9380,7 @@ tcp_retire_acknowledged(
 		tcp_undo_try_locked(endpoint);
 
 		/* The window's use is measured afresh after the recovery. */
-		tcp_cwnd_round_reset_locked(endpoint);
+		tcp_cwnd_usage_reset_locked(endpoint);
 	} else if (going_back || (!recovering && endpoint->tcp.recovery == 0 && endpoint->tcp.prr_on == 0)) {
 		/* HyStart++ watches the round trip of the first slow start before the window grows. */
 		tcp_hystart_ack_locked(endpoint, acknowledgement, sampled, sample_us);
@@ -9339,9 +9389,6 @@ tcp_retire_acknowledged(
 		/* The send buffer follows the window grown. */
 		tcp_send_auto_locked(endpoint);
 	}
-
-	/* The round of the window's use ends once this acknowledgement reaches its end. */
-	tcp_cwnd_round_advance_locked(endpoint);
 
 	/* The duplicates and the resends of the oldest start over, and the peer has answered. */
 	endpoint->tcp.duplicate_acks = 0;
@@ -9720,10 +9767,7 @@ tcp_send_reliable(
 	tcp_discard_init(&discard);
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	/* One the device took is in flight, for the measure of the congestion window's use. */
-	if (!retries)
-		tcp_cwnd_note_sent_locked(endpoint);
-
+	/* The segment refused, lost for a neighbour, or failed for good. */
 	if (retries) {
 		/*
 		 * A segment the device or the pool had no room for is unsent
@@ -9776,6 +9820,9 @@ tcp_send_reliable(
 			error = 0;
 		}
 	}
+
+	/* The sending ends, for the measure of whether the congestion window limits it: one the device took went. */
+	tcp_cwnd_validate_locked(endpoint, retries == 0, 0);
 
 	/*
 	 * Entries other threads queued while this one was sending are left to
@@ -10293,12 +10340,16 @@ tcp_send_unsent(
 	int holds;
 	int held;
 	int fits;
+	int went;
+	int blocked;
 	int error;
 
-	/* The socket whose lock guards the ring and the retry. */
+	/* The socket whose lock guards the ring and the retry, and nothing sent or held back by the window yet. */
 	socket = &endpoint->tcp.inet.socket;
 	progressed = 0;
 	tso_refused = 0;
+	went = 0;
+	blocked = 0;
 
 	/* Sends each unsent entry in turn, the lock held between them. */
 	irq = spin_lock_irqsave(&socket->lock);
@@ -10319,7 +10370,7 @@ tcp_send_unsent(
 		 */
 		fits = tcp_unsent_fits_cwnd_locked(endpoint);
 		if (!fits) {
-			endpoint->tcp.cwnd_blocked = 1;
+			blocked = 1;
 			break;
 		}
 
@@ -10403,7 +10454,7 @@ tcp_send_unsent(
 			}
 
 			/* In flight, and counted as the segments the device makes of it. */
-			tcp_cwnd_note_sent_locked(endpoint);
+			went = 1;
 			if (error != 0) {
 				endpoint->tcp.counters.segment_send_failures++;
 			} else {
@@ -10457,7 +10508,7 @@ tcp_send_unsent(
 		}
 
 		/* One the device took is in flight, for the measure of the congestion window's use. */
-		tcp_cwnd_note_sent_locked(endpoint);
+		went = 1;
 
 		/* A resend of what a timeout or a Packet Too Big made unsent again is counted so for net.tcpstats. */
 		if (error == 0 && resend != 0 && length != 0) {
@@ -10473,6 +10524,9 @@ tcp_send_unsent(
 		 */
 		progressed = 1;
 	}
+
+	/* The sending ends, for the measure of whether the congestion window limits it. */
+	tcp_cwnd_validate_locked(endpoint, went, blocked);
 
 	/* Gives the sending up with nothing more to do now. */
 	endpoint->tcp.send_flushing = 0;
@@ -17045,7 +17099,7 @@ tcp_tlp_reduce_locked(
 	/* CUBIC cuts its own way. */
 	if (endpoint->tcp.cc == TCP_CC_CUBIC) {
 		tcp_cubic_loss_locked(endpoint, endpoint->tcp.cwnd, 0);
-		tcp_cwnd_round_reset_locked(endpoint);
+		tcp_cwnd_usage_reset_locked(endpoint);
 		return;
 	}
 
@@ -17056,7 +17110,7 @@ tcp_tlp_reduce_locked(
 	endpoint->tcp.ssthresh = threshold;
 	endpoint->tcp.cwnd = threshold;
 	endpoint->tcp.cwnd_acked = 0;
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 }
 
 /*
@@ -18155,7 +18209,7 @@ tcp_undo_locked(
 	if (endpoint->tcp.cc == TCP_CC_BBR) {
 		tcp_bbr_spurious(&endpoint->tcp.bbr, endpoint->tcp.cwnd);
 		endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
-		tcp_cwnd_round_reset_locked(endpoint);
+		tcp_cwnd_usage_reset_locked(endpoint);
 		endpoint->tcp.undo_on = 0;
 		endpoint->tcp.counters.undo_events++;
 		return;
@@ -18168,7 +18222,7 @@ tcp_undo_locked(
 		endpoint->tcp.ssthresh = endpoint->tcp.undo_ssthresh;
 	endpoint->tcp.cwnd_acked = 0;
 	endpoint->tcp.cubic_epoch_started = 0;
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 
 	/* Counted, and nothing more to undo. */
 	endpoint->tcp.undo_on = 0;
@@ -18271,7 +18325,7 @@ tcp_frto_fall_back_locked(
 	endpoint->tcp.output_retry_on_pass = 1;
 	if (endpoint->tcp.output_retry_deadline == 0)
 		endpoint->tcp.output_retry_deadline = sched_ticks();
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 }
 
 /*
@@ -19264,7 +19318,7 @@ tcp_rate_ack_locked(
 	sample.cwnd = endpoint->tcp.cwnd;
 	sample.mss = tcp_segment_size_locked(endpoint);
 	sample.random = (uint32_t)((now_us ^ (endpoint->tcp.rs_delivered << 7)) * 0x9e3779b1U);
-	sample.cwnd_limited = (uint8_t)(endpoint->tcp.cwnd_blocked != 0);
+	sample.cwnd_limited = (uint8_t)(endpoint->tcp.cwnd_limited != 0);
 	sample.in_recovery = (uint8_t)(endpoint->tcp.recovery != 0);
 	sample.sack = (uint8_t)(endpoint->tcp.sack_on != 0);
 

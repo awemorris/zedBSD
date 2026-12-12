@@ -425,19 +425,19 @@ struct tcp_socket {
 	uint32_t cwnd_acked;
 	/*
 	 * Whether the congestion window is what limits the sending (RFC 7661),
-	 * measured over rounds: a round ends when the acknowledgements reach
-	 * cwnd_round_end, the end of what was sent when it began.
-	 * cwnd_round_flight is the most sent and not acknowledged (the bytes
-	 * handed to the device, not those queued behind them) within the
-	 * round, cwnd_prev_flight that of the round before; cwnd_blocked says
-	 * the window held back a queued segment within the round (a write it
-	 * refuses has the flight within a segment of it already).  The window
-	 * grows only while a round uses it.
+	 * over a window of data: one ends when the acknowledgements reach
+	 * cwnd_usage_end, the end of what was sent when it began.
+	 * cwnd_limited says a sending in it ended with the window full (no
+	 * room for another segment, or a queued one held back);
+	 * cwnd_max_flight is the most sent and not acknowledged (the bytes
+	 * handed to the device, SACKed ones too, not those queued behind
+	 * them) at the end of a sending in it.  Reno and CUBIC grow the window
+	 * only while it is limited, or in slow start while it is less than
+	 * twice cwnd_max_flight; BBR takes cwnd_limited into its model.
 	 */
-	uint32_t cwnd_round_end;
-	uint32_t cwnd_round_flight;
-	uint32_t cwnd_prev_flight;
-	unsigned cwnd_blocked;
+	uint32_t cwnd_usage_end;
+	uint32_t cwnd_max_flight;
+	unsigned cwnd_limited;
 	/*
 	 * The congestion control that grows and cuts the window (TCP_CC_*),
 	 * and whether TCP_CONGESTION chose it (cc_chosen): a listener's
