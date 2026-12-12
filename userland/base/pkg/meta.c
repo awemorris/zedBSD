@@ -28,13 +28,19 @@
  * A repository's INDEX is read here too.  It is a text of lines, one a
  * package, fields separated by a vertical bar:
  *
- *   name|version|origin|comment|depends|file|size|sha256|abi
+ *   name|version|origin|comment|depends|file|size|sha256|abi[|base-abi]
  *
  * origin and comment may be empty.  depends is package names separated by
  * spaces.  file is the package's file name, size and sha256 are what that
- * file must be, abi is the ABI the package is made for.  A line of another
- * shape, a field that cannot be what it is, or a name given twice makes the
- * whole INDEX unusable: it is not read in part.
+ * file must be, abi is the ABI the package is made for.  base-abi, when
+ * present and not empty, is the base ABI version the package needs, a
+ * positive integer; empty or absent means the package states no need.
+ *
+ * A line has nine fields or more.  A field after the ones this tool knows
+ * is ignored, so that a later repository can add a field without making
+ * this tool refuse the whole INDEX (the rule that lets the format grow).
+ * A line with fewer fields, a field that cannot be what it is, or a name
+ * given twice makes the whole INDEX unusable: it is not read in part.
  */
 
 #include "pkg.h"
@@ -56,8 +62,13 @@
 /* The bit of the set of keys seen that base-abi has (the one past flatsize). */
 #define META_BASE_ABI_BIT	(META_KEY_COUNT + 1U)
 
-/* The fields of an INDEX line, and the longest decimal number its size may be. */
+/*
+ * The fields of an INDEX line: the fewest a line has, the most this tool
+ * reads (fields past these are ignored), and the longest decimal number its
+ * size may be.
+ */
 #define META_INDEX_FIELDS	9U
+#define META_INDEX_KNOWN	10U
 #define META_INDEX_SIZE_DIGITS	12U
 
 /* What kind of piece a version is cut into. */
@@ -301,7 +312,7 @@ meta_next_depend(
  * Reads a repository's INDEX into a structure.
  *
  * The index is empty when the text has no lines.  Returns EINVAL, after
- * saying which line was wrong, for a line that is not nine fields, a field
+ * saying which line was wrong, for a line of fewer than nine fields, a field
  * that is not what it should be, or a package name given twice, and
  * EFBIG for more packages than the tool holds.  The caller frees the index
  * with meta_index_free, also after a failure.
@@ -859,7 +870,7 @@ meta_index_line(
 	unsigned number)
 {
 	char buffer[PKG_INDEX_LINE_MAX + 1U];
-	char *field[META_INDEX_FIELDS + 1U];
+	char *field[META_INDEX_KNOWN];
 	struct pkg_index_entry *entry;
 	const struct pkg_index_entry *twin;
 	unsigned count;
@@ -872,9 +883,14 @@ meta_index_line(
 		return EINVAL;
 	}
 
-	/* Copies the line, cutting it into fields at each bar. */
+	/*
+	 * Copies the line, cutting it into fields at each bar.  A field the
+	 * line lacks points at the end of the line and so reads as empty.
+	 */
 	memcpy(buffer, line, length);
 	buffer[length] = '\0';
+	for (i = 0; i < META_INDEX_KNOWN; i++)
+		field[i] = buffer + length;
 	field[0] = buffer;
 	count = 1;
 	for (i = 0; i < length; i++) {
@@ -888,18 +904,17 @@ meta_index_line(
 		/* A bar ends a field and starts the next. */
 		if (buffer[i] == '|') {
 			buffer[i] = '\0';
-			if (count > META_INDEX_FIELDS) {
-				pkg_error("INDEX line %u: more than %u fields", number, META_INDEX_FIELDS);
-				return EINVAL;
-			}
-			field[count] = buffer + i + 1U;
+
+			/* A field past the ones this tool knows is counted and left unread. */
+			if (count < META_INDEX_KNOWN)
+				field[count] = buffer + i + 1U;
 			count++;
 		}
 	}
 
-	/* Exactly nine fields make a package. */
-	if (count != META_INDEX_FIELDS) {
-		pkg_error("INDEX line %u: %u fields, not %u", number, count, META_INDEX_FIELDS);
+	/* Nine fields make a package; more are allowed and the extra ones are ignored. */
+	if (count < META_INDEX_FIELDS) {
+		pkg_error("INDEX line %u: %u fields, not %u or more", number, count, META_INDEX_FIELDS);
 		return EINVAL;
 	}
 
@@ -929,7 +944,7 @@ meta_index_line(
 	return 0;
 }
 
-/* Checks and stores the nine fields of an INDEX line. */
+/* Checks and stores the fields of an INDEX line that this tool knows. */
 static int
 meta_index_fill(
 	struct pkg_index_entry *entry,
@@ -1032,6 +1047,20 @@ meta_index_fill(
 	if (entry->abi[0] == '\0') {
 		pkg_error("INDEX line %u: %s: no abi", number, entry->name);
 		return EINVAL;
+	}
+
+	/*
+	 * The base ABI is a positive integer, or empty for no need.  An unused
+	 * field points at the end of the line, which is empty.
+	 */
+	entry->base_abi = 0U;
+	length = strlen(field[9]);
+	if (length != 0U) {
+		error = pkg_parse_positive(field[9], length, &entry->base_abi);
+		if (error != 0) {
+			pkg_error("INDEX line %u: %s: bad base-abi", number, entry->name);
+			return EINVAL;
+		}
 	}
 
 	/* Succeeded: the entry is filled in. */
