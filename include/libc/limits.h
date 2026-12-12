@@ -8,6 +8,7 @@
 #ifndef LIBC_LIMITS_H
 #define LIBC_LIMITS_H
 
+#include <features.h>
 #include <uapi/limits.h>
 
 #define TEXTDOMAIN_MAX 255
@@ -57,9 +58,12 @@
 #define ULONG_MAX 4294967295UL
 #endif
 
+/* long long is C99, so a strict C90 compilation does not see its limits. */
+#if __LIBC_C99_VISIBLE
 #define LLONG_MIN (-9223372036854775807LL - 1)
 #define LLONG_MAX 9223372036854775807LL
 #define ULLONG_MAX 18446744073709551615ULL
+#endif
 
 /*
  * The widths of long and int in bits (XSI): long is as wide as a
