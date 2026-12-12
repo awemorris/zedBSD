@@ -13,6 +13,7 @@
 #define KERN_KERN_NET_TCP_SOCKET_H
 
 #include "kern/net/inet-socket.h"
+#include "kern/net/tcp-bbr.h"
 
 enum tcp_state {
 	TCP_CLOSED,
@@ -36,26 +37,40 @@ enum tcp_state {
 /*
  * How many segments may be outstanding at once, and one of them.
  *
- * The window this opens is TCP_SEND_QUEUE_MAX segments; the congestion
- * window and the peer's advertised window narrow it further whenever they
- * are smaller.  Each queued segment keeps a copy of its payload in a
- * packet of the shared pool, so the 64-bit machines, whose pool is large,
- * keep more than the largest window their receive side grows to (768
- * segments of 1460 bytes, 1.1 MB, against 1 MB), and the 32-bit boards a
- * few.  When a link carries a transfer each way at once, each direction's
+ * A connection's ring of queued segments starts with TCP_SEND_QUEUE_START
+ * entries and may grow, doubling, up to TCP_SEND_QUEUE_MAX; the congestion
+ * window and the peer's advertised window narrow what it opens further
+ * whenever they are smaller.  Each queued segment keeps a copy of its
+ * payload in a packet of the shared pool, so the 64-bit machines, whose
+ * pool is large, start with 768 (1.1 MB in segments of 1460 bytes) and
+ * grow while the send buffer (grown with the congestion window) holds more
+ * than the ring does in full segments and the pool has the room (tcp.c's
+ * tcp_send_ring_grow), up to more than the largest window their receive
+ * side grows to (4096 segments, 6 MB, against 4 MB); the 32-bit boards
+ * keep a few and do not grow.
+ * When a link carries a transfer each way at once, each direction's
  * acknowledgements wait behind the other's data, so the two share one
  * round trip and divide the link as their windows stand to each other: a
  * ring smaller than the window this end offers the peer would leave this
  * end's sending that share of the link.
  */
-#ifndef CONFIG_TCP_SEND_QUEUE_MAX
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_ARM64) || \
     defined(HAL_ARCH_RISCV64)
-#define CONFIG_TCP_SEND_QUEUE_MAX 768
+#ifndef CONFIG_TCP_SEND_QUEUE_START
+#define CONFIG_TCP_SEND_QUEUE_START 768
+#endif
+#ifndef CONFIG_TCP_SEND_QUEUE_MAX
+#define CONFIG_TCP_SEND_QUEUE_MAX 4096
+#endif
 #else
+#ifndef CONFIG_TCP_SEND_QUEUE_START
+#define CONFIG_TCP_SEND_QUEUE_START 8
+#endif
+#ifndef CONFIG_TCP_SEND_QUEUE_MAX
 #define CONFIG_TCP_SEND_QUEUE_MAX 8
 #endif
 #endif
+#define TCP_SEND_QUEUE_START ((unsigned)CONFIG_TCP_SEND_QUEUE_START)
 #define TCP_SEND_QUEUE_MAX ((unsigned)CONFIG_TCP_SEND_QUEUE_MAX)
 
 /*
@@ -86,9 +101,22 @@ enum tcp_state {
 #define TCP_HYSTART_CSS		1U
 #define TCP_HYSTART_DONE	2U
 
-/* The congestion controls a connection may use: RFC 5681's (NewReno, RFC 6582) and CUBIC (RFC 9438). */
+/*
+ * The congestion controls a connection may use: RFC 5681's (NewReno, RFC
+ * 6582), CUBIC (RFC 9438), and BBR (version 3, tcp-bbr.c).
+ */
 #define TCP_CC_RENO	0U
 #define TCP_CC_CUBIC	1U
+#define TCP_CC_BBR	2U
+
+/*
+ * What ECN a connection's ends agreed (ecn_on): none, RFC 3168's, or
+ * Accurate ECN (RFC 9768); the values net.tcpstats gives
+ * (TCP_STATS_ECN_*).
+ */
+#define TCP_ECN_STATE_NONE	0U
+#define TCP_ECN_STATE_CLASSIC	1U
+#define TCP_ECN_STATE_ACCURATE	2U
 
 /*
  * How many segments that came ahead of a gap a connection keeps until the
@@ -164,6 +192,22 @@ struct tcp_pending {
 	 */
 	uint8_t lost;
 	uint32_t sent_us;
+	/*
+	 * What the delivery rate estimation takes when the segment last went
+	 * (draft-ietf-ccwg-bbr section 4.1.2, P.*): the data delivered then
+	 * (rs_delivered, C.delivered), when the last delivery before it came
+	 * (rs_delivered_us) and when the first segment of the flight it
+	 * belongs to went (rs_first_sent_us), both on the TCP clock in
+	 * microseconds; the data in flight with it (rs_in_flight) and marked
+	 * lost (rs_lost, C.lost modulo 2^32) then; and whether the sending was
+	 * application-limited (rs_app_limited).
+	 */
+	uint64_t rs_delivered;
+	uint32_t rs_delivered_us;
+	uint32_t rs_first_sent_us;
+	uint32_t rs_in_flight;
+	uint32_t rs_lost;
+	uint8_t rs_app_limited;
 };
 
 /*
@@ -208,6 +252,39 @@ struct tcp_counters {
 	uint64_t pacing_waits;
 	uint64_t paws_drops;
 	uint64_t pmtu_changes;
+	/* The bytes of the tail loss probes sent (TCP_INFO's tcpi_total_tlp_bytes; not in net.tcpstats). */
+	uint64_t tlp_bytes;
+	/*
+	 * ECN: packets received marked Congestion Experienced (ce_in); the
+	 * packets the peer reported marked (ce_delivered: by the Accurate ECN
+	 * counter, or one for each acknowledgement with ECE this end reacted
+	 * to under RFC 3168); segments sent with CWR (cwr_out); and window
+	 * cuts for those reports (ecn_cuts).
+	 */
+	uint64_t ce_in;
+	uint64_t ce_delivered;
+	uint64_t cwr_out;
+	uint64_t ecn_cuts;
+	/*
+	 * On a listener: SYN cookies sent, cookies that came back valid and
+	 * made a connection, and those refused (forged, too old, or met a
+	 * full accept queue).  On a connection: Fast Open cookies sent (a
+	 * server's SYN-ACK), SYN data taken (a server's child, a client whose
+	 * SYN data the peer acknowledged), and Fast Open attempts that fell
+	 * back to a plain handshake.
+	 */
+	uint64_t syncookies_sent;
+	uint64_t syncookies_accepted;
+	uint64_t syncookies_refused;
+	uint64_t fastopen_cookies_sent;
+	uint64_t fastopen_data_accepted;
+	uint64_t fastopen_fallbacks;
+	/*
+	 * TSO packets handed to the device (each several segments), and the
+	 * received segments that GRO merged onto the one before them.
+	 */
+	uint64_t tso_frames;
+	uint64_t gro_merges;
 };
 
 struct tcp_socket {
@@ -295,6 +372,18 @@ struct tcp_socket {
 	 */
 	uint32_t receive_mss;
 	/*
+	 * TCP_MAXSEG's cap on both (0: none set), which tcp_path_mss applies
+	 * as it applies the path's.  Written under the socket lock with a
+	 * release store, read with an acquire load by tcp_path_mss, which
+	 * runs without the lock (the route lookups must not be taken under it).
+	 */
+	atomic_uint_t user_mss;
+	/*
+	 * When payload last arrived in order (sched_ticks; 0 before any), for
+	 * TCP_INFO's tcpi_last_data_recv.
+	 */
+	uint64_t last_data_in_ticks;
+	/*
 	 * The receive buffer's automatic sizing (dynamic right-sizing).
 	 * receive_auto says the buffer grows by itself as the transfer asks
 	 * (cleared for good once SO_RCVBUF sets one), and receive_extra_packets
@@ -315,6 +404,16 @@ struct tcp_socket {
 	uint64_t receive_tune_start_us;
 	uint32_t receive_rtt_us;
 	/*
+	 * The send buffer's automatic sizing: while send_auto is set (cleared
+	 * for good once SO_SNDBUF sets a buffer), the buffer grows with the
+	 * congestion window to twice it, as Linux's tcp_wmem, up to what the
+	 * largest ring holds.  send_auto_bytes is what it grew to (0 before),
+	 * in force where it is more than the socket's send_hiwat_bytes.  Moved
+	 * under the socket lock.
+	 */
+	uint8_t send_auto;
+	size_t send_auto_bytes;
+	/*
 	 * The congestion control of RFC 5681 in bytes: the congestion window
 	 * (RFC 6928's ten segments to start), the slow start threshold, and
 	 * the bytes acknowledged towards the next segment of growth in
@@ -326,21 +425,27 @@ struct tcp_socket {
 	uint32_t cwnd_acked;
 	/*
 	 * Whether the congestion window is what limits the sending (RFC 7661),
-	 * measured over rounds: a round ends when the acknowledgements reach
-	 * cwnd_round_end, the end of what was sent when it began.
-	 * cwnd_round_flight is the most sent and not acknowledged (the bytes
-	 * handed to the device, not those queued behind them) within the
-	 * round, cwnd_prev_flight that of the round before; cwnd_blocked says
-	 * the window held back a queued segment within the round (a write it
-	 * refuses has the flight within a segment of it already).  The window
-	 * grows only while a round uses it.
+	 * over a window of data: one ends when the acknowledgements reach
+	 * cwnd_usage_end, the end of what was sent when it began.
+	 * cwnd_limited says a sending in it ended with the window full (no
+	 * room for another segment, or a queued one held back);
+	 * cwnd_max_flight is the most sent and not acknowledged (the bytes
+	 * handed to the device, SACKed ones too, not those queued behind
+	 * them) at the end of a sending in it.  Reno and CUBIC grow the window
+	 * only while it is limited, or in slow start while it is less than
+	 * twice cwnd_max_flight; BBR takes cwnd_limited into its model.
 	 */
-	uint32_t cwnd_round_end;
-	uint32_t cwnd_round_flight;
-	uint32_t cwnd_prev_flight;
-	unsigned cwnd_blocked;
-	/* The congestion control that grows and cuts the window (TCP_CC_*). */
+	uint32_t cwnd_usage_end;
+	uint32_t cwnd_max_flight;
+	unsigned cwnd_limited;
+	/*
+	 * The congestion control that grows and cuts the window (TCP_CC_*),
+	 * and whether TCP_CONGESTION chose it (cc_chosen): a listener's
+	 * children take a chosen one, and the system's default otherwise
+	 * (net.tcp.congestion when the SYN came), as Linux's do.
+	 */
 	unsigned cc;
+	unsigned cc_chosen;
 	/*
 	 * CUBIC's state (RFC 9438), in bytes and milliseconds: the window
 	 * before the last loss (W_max) and the window then (cwnd_prior); the
@@ -421,6 +526,16 @@ struct tcp_socket {
 	uint32_t route_source;
 	uint32_t route_next_hop;
 	/*
+	 * What the interface of that way takes of TSO, kept with it (valid
+	 * under route_cached and route_generation_seen too): the largest TSO
+	 * packet, headers included, and the most segments in one (0: no TSO,
+	 * as for an IPv6 way), and whether it keeps CWR on the first segment
+	 * (NET_DEVICE_CAP_TSO_ECN).
+	 */
+	uint32_t route_tso_bytes;
+	uint32_t route_tso_segments;
+	unsigned route_tso_ecn;
+	/*
 	 * The same for IPv6 segments, under route_cached and
 	 * route_generation_seen too: the interface the route goes out of
 	 * (route_ifindex), its next hop, the interface's hop limit and the
@@ -448,8 +563,14 @@ struct tcp_socket {
 	 * SND.NXT); and send_next, the end of what was queued, which the next
 	 * segment takes.  Unlike BSD's snd_max, send_next is never behind
 	 * what was sent.
+	 *
+	 * The ring is send_capacity entries allocated apart from the socket
+	 * (TCP_SEND_QUEUE_START when it is made); a growth replaces it, under
+	 * the socket lock, by a larger one holding the same entries from its
+	 * first, so a pointer to an entry is good only while the lock is held.
 	 */
-	struct tcp_pending send_queue[CONFIG_TCP_SEND_QUEUE_MAX];
+	struct tcp_pending *send_queue;
+	unsigned send_capacity;
 	unsigned send_first;
 	unsigned send_count;
 	unsigned send_unsent;
@@ -483,6 +604,36 @@ struct tcp_socket {
 	 * Only the thread that set it moves the end of what was sent.
 	 */
 	unsigned send_flushing;
+	/*
+	 * Held by whichever thread builds a segment of the connection and
+	 * hands it to the device (tcp_output_segment), so that segments reach
+	 * the device in the order their headers were written: the writer's
+	 * new data, the network worker's acknowledgements and resends, and
+	 * the reader's window updates never pass one another, and no TSval
+	 * or acknowledgement goes out ahead of an earlier one.  Taken with no
+	 * socket lock held; the socket lock nests inside it.
+	 */
+	struct mutex output_lock;
+	/*
+	 * TCP Small Queues: the bytes of this connection's segments that a
+	 * device reporting its completions (NET_DEVICE_CAP_TX_DONE) holds
+	 * and has not given back (TCP_TSQ_BYTES), with TCP_TSQ_THROTTLED
+	 * while new data waits for one to come back and TCP_TSQ_DEAD once the
+	 * socket is closed and waits for the last.  One word, so that the
+	 * completion takes its bytes and the throttle in one atomic step, and
+	 * the connection's memory is freed only when no byte is left.
+	 */
+	atomic_uint_t tsq_state;
+	/*
+	 * TCP Small Queues' bound by the device's own room: 0 until a device
+	 * reporting its completions refused a data segment of the connection
+	 * for a full queue, then half of what the devices held of the
+	 * connection at that refusal, set at tsq_ceiling_since (ticks), from
+	 * which it grows by a segment a round trip.  Guarded by the socket
+	 * lock.
+	 */
+	uint32_t tsq_ceiling;
+	uint64_t tsq_ceiling_since;
 	/*
 	 * Pure acknowledgements the device or the pool refused, which the
 	 * output retry sends again, and the receive_next of the last one
@@ -724,6 +875,38 @@ struct tcp_socket {
 	unsigned keepalive_interval_ms;
 	unsigned keepalive_count;
 	unsigned listen_backlog;
+	/*
+	 * On a listener, the tick its last SYN cookie went (0: none): an
+	 * acknowledgement that matches no connection is checked as a cookie
+	 * only within a cookie's life of it (or always under
+	 * net.tcp.syncookies 2), so a forged one is not tried at every port
+	 * that never sent one.
+	 */
+	uint64_t syncookie_last_ticks;
+	/*
+	 * TCP Fast Open (RFC 7413).  tfo_on says TCP_FASTOPEN is set.  A
+	 * client's SYN carries the option while tfo_option is set: the
+	 * tfo_cookie_length bytes of tfo_cookie (0: a request for one); a
+	 * server's child's SYN-ACK carries tfo_cookie, the client's cookie
+	 * made afresh.  tfo_psk (with tfo_psk_set) is a client's key shared
+	 * with the server.  tfo_syn_data says the SYN carried data
+	 * (a client's, in its SYN entry; a server's child took it), and
+	 * tfo_early that a server's child went to the accept queue still in
+	 * SYN_RECEIVED; tfo_pending that the child counts among the system's
+	 * Fast Open connections not yet established (tcp.c).  tfo_mss is the
+	 * segment size the client's cache gave the SYN data.  Under the socket
+	 * lock.
+	 */
+	uint8_t tfo_on;
+	uint8_t tfo_option;
+	uint8_t tfo_cookie_length;
+	uint8_t tfo_psk_set;
+	uint8_t tfo_syn_data;
+	uint8_t tfo_early;
+	uint8_t tfo_pending;
+	uint8_t tfo_cookie[16];
+	uint8_t tfo_psk[16];
+	uint32_t tfo_mss;
 	unsigned half_open_count;
 	unsigned accept_count;
 	struct tcp_socket *listener;
@@ -753,6 +936,112 @@ struct tcp_socket {
 	uint32_t dsack_start;
 	uint32_t dsack_end;
 	unsigned dsack_pending;
+	/*
+	 * ECN (RFC 3168) and Accurate ECN (RFC 9768).  ecn_mode is what this
+	 * end's SYN asks for, net.tcp.ecn when the connection opened
+	 * (TCP_ECN_ON or TCP_ECN_ACCURATE; else nothing), ecn_on what the
+	 * handshake agreed (TCP_ECN_STATE_*).  ecn_ect says this end's new
+	 * data goes ECT(0): not after a handshake segment went or came without
+	 * ECN (a resent SYN-ACK), nor after the handshake showed the ECN
+	 * field mangled on the path.  ecn_respond says the reports of marks
+	 * are acted on (an Accurate ECN server that met a zeroed counter on
+	 * the handshake's ACK does not).  The SYN-ACK echoes ecn_syn_field,
+	 * the ECN field of the SYN (Accurate ECN).
+	 *
+	 * Under RFC 3168, ecn_ece says this end's segments carry ECE: from a
+	 * packet marked CE until one with CWR comes (read without the socket
+	 * lock by the output, which carries it); ecn_cwr says the next new
+	 * data segment carries CWR, after a reaction.  ecn_recover is the
+	 * end of what was sent at the last window cut, before which marks
+	 * bring no other (one a round trip), while ecn_recover_set.
+	 * ecn_no_undo says the cut of the recovery under way answered a
+	 * mark, and no undo restores it.
+	 *
+	 * Under Accurate ECN: ecn_r_cep, ecn_r_e0b, ecn_r_e1b and ecn_r_ceb
+	 * are the receiver's counters (r.cep, r.e0b, r.e1b, r.ceb: CE
+	 * packets, and payload bytes received ECT(0), ECT(1) and CE), which
+	 * every segment but a SYN reports, the low 3 bits of r.cep in ACE
+	 * and the low 24 bits of the others in the option; the output reads
+	 * them without the socket lock.  ecn_option_sent_e0b and the two
+	 * after it are what the last option sent said, so that one goes when
+	 * they move.  ecn_handshake_ace is ACE's encoding of the SYN-ACK's
+	 * ECN field (RFC 9768 table 3), which the client's pure
+	 * acknowledgements carry until data comes (0: none).  ecn_last_ce
+	 * says the last packet received was marked CE, and ecn_ce_unacked
+	 * counts the marks since this end last acknowledged, which bring an
+	 * acknowledgement at once (RFC 9768 section 3.2.2.5.1).  ecn_s_cep,
+	 * ecn_s_e0b, ecn_s_e1b and ecn_s_ceb are the sender's (s.cep, s.e0b,
+	 * s.e1b, s.ceb), from the peer's reports; ecn_option_seen says an
+	 * option came, without which ACE is read the cautious way (RFC 9768
+	 * section 3.2.2.5.2).  ecn_bytes_e0 and the two after it are the
+	 * payload bytes this end received with each codepoint, for TCP_INFO.
+	 * All moved under the socket lock but where said.
+	 */
+	uint8_t ecn_mode;
+	uint8_t ecn_on;
+	uint8_t ecn_ect;
+	uint8_t ecn_respond;
+	uint8_t ecn_syn_field;
+	uint8_t ecn_cwr;
+	uint8_t ecn_recover_set;
+	uint8_t ecn_no_undo;
+	uint8_t ecn_handshake_ace;
+	uint8_t ecn_last_ce;
+	uint8_t ecn_option_seen;
+	atomic_uint_t ecn_ece;
+	uint32_t ecn_recover;
+	unsigned ecn_ce_unacked;
+	atomic_uint_t ecn_r_cep;
+	atomic_uint_t ecn_r_e0b;
+	atomic_uint_t ecn_r_e1b;
+	atomic_uint_t ecn_r_ceb;
+	atomic_uint_t ecn_option_sent_e0b;
+	atomic_uint_t ecn_option_sent_e1b;
+	atomic_uint_t ecn_option_sent_ceb;
+	uint32_t ecn_s_cep;
+	uint32_t ecn_s_e0b;
+	uint32_t ecn_s_e1b;
+	uint32_t ecn_s_ceb;
+	uint32_t ecn_bytes_e0;
+	uint32_t ecn_bytes_e1;
+	uint32_t ecn_bytes_ce;
+	/*
+	 * The delivery rate estimation (draft-ietf-ccwg-bbr section 4.1.2),
+	 * for every connection whatever its congestion control: the data
+	 * delivered so far (rs_delivered, C.delivered) and when the last of it
+	 * was (rs_delivered_us); when the first segment of the current flight
+	 * went (rs_first_sent_us); the data marked lost so far, modulo 2^32
+	 * (rs_lost, C.lost); and the delivered count past which the sending
+	 * stops being application-limited (rs_app_limited, C.app_limited; 0:
+	 * it is not).  An acknowledgement builds its sample from the newest
+	 * segment it delivered (rs_have_sample): the delivered count and
+	 * time when that segment went (rs_prior_delivered, rs_prior_us), the
+	 * sending and acknowledging intervals (rs_send_elapsed_us,
+	 * rs_ack_elapsed_us), what was in flight and lost then
+	 * (rs_tx_in_flight, rs_lost_at_send), whether it was
+	 * application-limited (rs_sample_app_limited), and when it went
+	 * (rs_newest_sent_us).  ack_rtt_us is the acknowledgement's round
+	 * trip (0: none), ack_newly_lost what it marked lost.  On the TCP
+	 * clock in microseconds; under the socket lock.
+	 */
+	uint64_t rs_delivered;
+	uint32_t rs_delivered_us;
+	uint32_t rs_first_sent_us;
+	uint32_t rs_lost;
+	uint64_t rs_app_limited;
+	uint64_t rs_prior_delivered;
+	uint32_t rs_prior_us;
+	uint32_t rs_send_elapsed_us;
+	uint32_t rs_ack_elapsed_us;
+	uint32_t rs_tx_in_flight;
+	uint32_t rs_lost_at_send;
+	uint32_t rs_newest_sent_us;
+	uint8_t rs_have_sample;
+	uint8_t rs_sample_app_limited;
+	uint32_t ack_rtt_us;
+	uint32_t ack_newly_lost;
+	/* BBR's model and state while cc is TCP_CC_BBR (tcp-bbr.c); under the socket lock. */
+	struct tcp_bbr bbr;
 	struct tcp_counters counters;
 };
 

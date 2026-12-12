@@ -6,7 +6,7 @@
  */
 
 /*
- * IPv6's ioctls (ws130-p002; netif.h and route.h): an interface's
+ * IPv6's ioctls (netif.h and route.h): an interface's
  * addresses (add or renew, remove, list), IPv6 on or off on an
  * interface, and the routes (add, delete, read one by its ordinal).
  * They are taken on AF_INET sockets (inet-socket.c); the listing and the

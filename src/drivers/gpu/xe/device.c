@@ -16,23 +16,28 @@
  *
  * A device takes one of these paths (xe.h, enum xe_device_state):
  *
+ *   PENDING -> STARTING -> PUBLISHED     brought up with a display
  *   PENDING -> STARTING -> HELD_AFTER    brought up without a display
  *   HELD_AFTER -> PUBLISHED              root's start publishes the node
  *   PENDING -> HELD_BEFORE -> STARTING   xe.start=manual, then root's start
  *   STARTING -> STOPPED                  the start failed
  *
- * A device counts on hw.gpu.attaching while it may still become a GPU
- * node: from its registration (or root's start) until its start returns.
- * Held devices do not count, so the graphical login does not wait for
- * them.  hw.gpu.start reports the held devices of both kinds; root's start
- * brings a HELD_BEFORE device up and publishes a HELD_AFTER device's node
- * (HELD_AFTER -> PUBLISHED), which renders only, as the driver has no
- * display of its own yet.
+ * A node is a promise that the desktop can appear on it, so the start
+ * worker publishes the node by itself only for a device whose display came
+ * up (the firmware's picture taken over, display/bootfb.h).  A device
+ * counts on hw.gpu.attaching while it may still become a GPU node: from
+ * its registration (or root's start) until its start returns, after the
+ * node is published, so the graphical login finds it.  Held devices do not
+ * count, so the graphical login does not wait for them.  hw.gpu.start
+ * reports the held devices of both kinds; root's start brings a
+ * HELD_BEFORE device up (publishing its node when its display comes up)
+ * and publishes a HELD_AFTER device's node, which renders only.
  */
 
 #include "xe.h"
 #include "regs.h"
 #include "session.h"
+#include "display/bootfb.h"
 #include <kern/boot.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -306,6 +311,9 @@ drv_xe_device_stop(
 	xe_attach_settled_locked(device);
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
+
+	/* Without a node nothing shows on the display any more: its view goes; the firmware's picture stays. */
+	drv_xe_bootfb_fini(device);
 
 	/* Turns the device's interrupts off and gives the message back. */
 	if (device->irq_allocated != 0U)
@@ -600,6 +608,8 @@ xe_start_worker(
 	void *argument)
 {
 	struct xe_device *device;
+	int display;
+	int publish_error;
 	int error;
 	unsigned long enabled;
 
@@ -609,18 +619,37 @@ xe_start_worker(
 	/* Brings the device up; a failure names the step it stopped at. */
 	error = xe_device_start(device);
 
+	/* Only a device that came up with its display publishes its node by itself. */
+	display = 0;
+	if (error == 0)
+		display = drv_xe_bootfb_ready(device);
+
+	/* Publishes the node while the device still counts as a node on its way, so the login waits for it. */
+	publish_error = 0;
+	if (display) {
+		device->stage = "publish";
+		publish_error = drv_xe_node_publish(device);
+	}
+
 	/*
-	 * Records where the device ended: held for root without a display, or
+	 * Records where the device ended: published, held for root, or
 	 * stopped.  Either way it is no longer a node on its way.
 	 */
 	enabled = spin_lock_irqsave(&xe_start_registry.lock);
 
 	device->start_returned = 1U;
 
-	/* A bring-up that succeeded holds the device; one that failed stops it. */
-	device->state = XE_DEVICE_STOPPED;
-	if (error == 0)
+	/* Where the device ended. */
+	if (error != 0) {
+		/* A failed bring-up stops the device. */
+		device->state = XE_DEVICE_STOPPED;
+	} else if (display && publish_error == 0) {
+		/* The published node serves it. */
+		device->state = XE_DEVICE_PUBLISHED;
+	} else {
+		/* Without a display, or with a node that could not be published, it waits for root. */
 		device->state = XE_DEVICE_HELD_AFTER;
+	}
 
 	xe_attach_settled_locked(device);
 
@@ -635,7 +664,23 @@ xe_start_worker(
 		return;
 	}
 
-	kern_logf("xe: device 8086:%04x brought up without a display; held for root's start (sysctl hw.gpu.start=1)\n",
+	/* Reports a node that could not be published; root may try again. */
+	if (display && publish_error != 0) {
+		kern_logf("xe: device 8086:%04x: the node was not published (%d); held for root's start (sysctl hw.gpu.start=1)\n",
+		    (unsigned)device->product,
+		    publish_error);
+		return;
+	}
+
+	/* Reports a device without a display, which renders only once root starts it. */
+	if (!display) {
+		kern_logf("xe: device 8086:%04x brought up without a display; held for root's start (sysctl hw.gpu.start=1)\n",
+		    (unsigned)device->product);
+		return;
+	}
+
+	/* Succeeded: the node shows the desktop on the firmware's picture. */
+	kern_logf("xe: device 8086:%04x brought up with its display; node published\n",
 	    (unsigned)device->product);
 }
 
@@ -657,7 +702,8 @@ xe_attach_settled_locked(
  * Brings the device up as far as the driver can: the register block, the
  * IP versions, the interrupts turned off, each GT's wake domain, fuses and
  * steering, the device's memory, the device's interrupt, then each GT's
- * GuC and its command transport.  A step that fails names itself in device->stage;
+ * GuC and its command transport, and last the display on the firmware's
+ * framebuffer.  A step that fails names itself in device->stage;
  * what the steps before it took is given back by the device stop.
  */
 static int
@@ -722,8 +768,15 @@ xe_device_start(
 	/* Says what was found. */
 	xe_start_report(device);
 
-	/* Succeeded: the device is up as far as the driver goes; it has no display to publish. */
-	device->stage = "held_without_display";
+	/*
+	 * Takes the firmware's picture over as the node's display.  A device
+	 * whose framebuffer cannot be used still renders; it is held for root.
+	 */
+	device->stage = "display";
+	(void)drv_xe_bootfb_init(device);
+
+	/* Succeeded: the device is up as far as the driver goes. */
+	device->stage = "up";
 	return 0;
 }
 

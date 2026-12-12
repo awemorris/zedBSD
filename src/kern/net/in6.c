@@ -6,7 +6,7 @@
  */
 
 /*
- * IPv6 address tests (in6.h; ws130-p002): the kinds and scopes of an
+ * IPv6 address tests (in6.h): the kinds and scopes of an
  * address, prefixes, the solicited-node group and its link address, and
  * RFC 6724's default policy table.  Byte loops only, so the file builds
  * the same in the kernel and on the host.

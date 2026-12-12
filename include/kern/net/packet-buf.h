@@ -24,9 +24,11 @@
  * for each kilobyte of it, which grows by itself to a megabyte while the
  * receive queues together take no more than a quarter of the pool, and
  * keeps a copy of each segment it sends until the peer has it (768 of them
- * a connection): 4096 packets, about 9 MB, leave the rest to the senders'
- * copies and the frames that arrive while one connection has the largest
- * window and another sends.  The 32-bit boards keep the small pool their
+ * a connection to start with, growing to 4096 with the window as long as
+ * the pool has free packets for them): 16384 packets, about 38 MB, let one
+ * connection keep 4096 segments in flight (a 6 MB window, a 10 Gbit/s path
+ * of 5 ms) and leave as many again to a second sender, the receive queues
+ * and the frames that arrive.  The 32-bit boards keep the small pool their
  * memory map was laid out for and have no jumbo packets.
  *
  * PACKET_BUF_JUMBO_RESERVE jumbo packets are kept for the drivers'
@@ -49,7 +51,7 @@
 #if defined(CONFIG_PACKET_BUF_POOL_COUNT)
 #define PACKET_BUF_POOL_COUNT		CONFIG_PACKET_BUF_POOL_COUNT
 #else
-#define PACKET_BUF_POOL_COUNT		4096U
+#define PACKET_BUF_POOL_COUNT		16384U
 #endif
 #define PACKET_BUF_JUMBO_STORAGE_SIZE	9216U
 #define PACKET_BUF_JUMBO_COUNT		32U
@@ -97,6 +99,36 @@
 #define PACKET_BUF_RX_CSUM_IPV4		0x00000004U
 #define PACKET_BUF_RX_CSUM_L4		0x00000008U
 
+/*
+ * A TSO packet (in a packet's flags), given only to a device whose
+ * capabilities take one (net-device.h, NET_DEVICE_CAP_TSO4 and
+ * NET_DEVICE_CAP_TSO6).  Its own bytes (data, length) are the headers; the
+ * payload is its fragments (frags, frag_count), each a reference on a
+ * packet that lends length bytes of its storage from offset, which nothing
+ * writes while lent.  The device cuts the payload into segments of
+ * gso_size bytes, the last one shorter or not.  packet_buf_free releases
+ * the fragments' references with the packet; packet_buf_copy,
+ * packet_buf_copy_region and packet_buf_checksum_finish refuse one (NULL,
+ * or the packet left as it is); packet_buf_physical names the headers
+ * only; packet_buf_total_length counts the fragments too.  frags lies in
+ * the packet's own storage, after the headers, at most
+ * PACKET_BUF_FRAGS_MAX of them.
+ */
+#define PACKET_BUF_TX_TSO		0x00000010U
+#define PACKET_BUF_FRAGS_MAX		64U
+
+/*
+ * The values of a received packet's ECN field: not ECN-capable, ECT(1),
+ * ECT(0), and Congestion Experienced.
+ *
+ * Values referenced: RFC 3168 section 5 (the ECN field's codepoints).
+ */
+#define PACKET_BUF_ECN_NOT_ECT	0x0U
+#define PACKET_BUF_ECN_ECT1	0x1U
+#define PACKET_BUF_ECN_ECT0	0x2U
+#define PACKET_BUF_ECN_CE	0x3U
+#define PACKET_BUF_ECN_MASK	0x3U
+
 struct net_device;
 
 /*
@@ -116,6 +148,13 @@ struct packet_buf_pool_usage {
 	unsigned jumbo_used_max;
 	unsigned jumbo_reserve;
 	uint64_t jumbo_alloc_failures;
+};
+
+/* One fragment of a TSO packet: the packet that lends the bytes (a reference), and where in its storage they lie. */
+struct packet_buf_frag {
+	struct packet_buf *packet;
+	uint16_t offset;
+	uint16_t length;
 };
 
 struct packet_buf {
@@ -153,6 +192,14 @@ struct packet_buf {
 	 */
 	uint8_t traffic_class;
 	/*
+	 * The ECN field (PACKET_BUF_ECN_*) the IP header of a received packet
+	 * came with.  IPv4 and IPv6 input record it on every packet they
+	 * hand to a protocol, an IPv6 datagram's after reassembly has
+	 * combined its fragments' fields (RFC 3168 section 5.3); a packet
+	 * that did not come through IP input has 0, not ECN-capable.
+	 */
+	uint8_t ecn;
+	/*
 	 * What a datagram queued for a socket came with, kept on the packet
 	 * queued for a socket that asked for it: the Type of Service byte or
 	 * traffic class (receive_class_version says of which IP version, 4 or
@@ -164,6 +211,38 @@ struct packet_buf {
 	uint8_t receive_time_known;
 	int64_t receive_seconds;
 	int32_t receive_nanoseconds;
+	/*
+	 * A TSO packet's segment size and fragments (PACKET_BUF_TX_TSO);
+	 * gso_size and frag_count are 0, and frags NULL, for every other
+	 * packet.
+	 */
+	uint16_t gso_size;
+	uint16_t frag_count;
+	struct packet_buf_frag *frags;
+	/*
+	 * The TCP segments a received packet stands for after GRO merged the
+	 * ones that followed it in the input queue onto it: they hang from
+	 * gro_next in order, the IP length of its header counts all of them,
+	 * and TCP input takes them apart again.  0 or 1 for a packet not
+	 * merged, whose gro_next is NULL.
+	 */
+	uint16_t gro_segs;
+	struct packet_buf *gro_next;
+	/*
+	 * The sender's completion of a packet it hands to a device that
+	 * reports one (net-device.h, NET_DEVICE_CAP_TX_DONE).  The sender sets
+	 * tx_done and tx_owner, then tx_bytes (not 0, with a release store);
+	 * tx_done(tx_owner, tx_bytes) then runs once, at the first of
+	 * net_device_tx_done, packet_buf_tx_done and the packet's last
+	 * packet_buf_free, and tx_bytes is 0 from the moment it is taken.  It
+	 * runs in the caller's context, perhaps an interrupt's, so it may
+	 * take no sleeping lock and must not free what tx_owner names.
+	 * tx_bytes is 0 for every packet not handed over so, and a copy of a
+	 * packet does not take it.
+	 */
+	void (*tx_done)(void *owner, unsigned bytes);
+	void *tx_owner;
+	atomic_uint_t tx_bytes;
 	void *control;
 	void (
 		*control_release)(
@@ -220,6 +299,14 @@ packet_buf_copy_region(
 	const struct packet_buf *packet,
 	size_t offset,
 	size_t length);
+/* Runs a packet's sender completion (tx_done) now, unless it has run. */
+void
+packet_buf_tx_done(
+	struct packet_buf *packet);
+/* The bytes a packet sends, a TSO packet's fragments with its headers. */
+size_t
+packet_buf_total_length(
+	const struct packet_buf *packet);
 unsigned
 packet_buf_in_use(void);
 void

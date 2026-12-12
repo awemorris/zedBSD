@@ -13,11 +13,11 @@
  * filters match, and a raw socket sends messages with the checksum
  * filled in.
  *
- * The raw ICMPv6 sockets (AF_INET6, IPPROTO_ICMPV6; ws130-p003) are the
+ * The raw ICMPv6 sockets (AF_INET6, IPPROTO_ICMPV6) are the
  * same sockets of the second family: every ICMPv6 message is copied to
  * them without its IPv6 header (RFC 3542 section 3), and they send
  * messages whose checksum, over the IPv6 pseudo-header, is filled in.
- * One that asks with IPV6_RECVHOPLIMIT (ws177-p044) gets the hop limit
+ * One that asks with IPV6_RECVHOPLIMIT gets the hop limit
  * each message came with through recvmsg.
  */
 
@@ -25,6 +25,7 @@
 #include "kern/net/byteorder.h"
 #include "kern/net/net-device.h"
 #include "kern/net/packet-buf.h"
+#include "kern/clock.h"
 #include "kern/kmem.h"
 #include "internal.h"
 #include "ipv6.h"
@@ -36,6 +37,42 @@
 
 #define ICMP_ECHO_REPLY   0U
 #define ICMP_ECHO_REQUEST 8U
+
+/* Destination unreachable, and its code for a packet too big for a hop with DF set (RFC 792, RFC 1191). */
+#define ICMP_UNREACHABLE		3U
+#define ICMP_UNREACHABLE_NEEDS_FRAGMENT	4U
+
+/* The ICMP header and the word after it (unused, and the next hop's MTU) before the quoted packet. */
+#define ICMP_ERROR_HEADER	8U
+
+/* The bytes of a quoted TCP segment that name it: the ports and the sequence number. */
+#define ICMP_QUOTED_TCP		8U
+
+/* The destinations whose IPv4 path MTU is remembered. */
+#define ICMP_PATHS_MAX		16U
+
+/*
+ * How long a path MTU is kept before the link's is tried again (RFC 1191
+ * section 6.3 suggests 10 minutes).
+ */
+#define ICMP_PATH_MTU_MS	600000U
+
+/*
+ * The least path MTU taken: a smaller one reported is taken as this, as
+ * Linux takes no less than its net.ipv4.route.min_pmtu, so that a forged
+ * message cannot make a connection send tiny segments.
+ *
+ * Value referenced: Linux 6.12 net/ipv4/route.c (the default of
+ * ip_rt_min_pmtu, 512 + 20 + 20).
+ */
+#define ICMP_PATH_MTU_MIN	552U
+
+/* A destination's path MTU and when it is forgotten (0: a free entry). */
+struct icmp_path {
+	uint32_t destination;
+	unsigned mtu;
+	uint64_t expires_ms;
+};
 
 /*
  * A raw ICMP or ICMPv6 socket: its inet part, the next in the registry,
@@ -51,6 +88,21 @@ struct icmp_endpoint {
 static struct icmp_endpoint *icmp_sockets;
 static struct spinlock icmp_registry_lock;
 
+/* The IPv4 path MTUs, under their own lock. */
+static struct spinlock icmp_path_lock;
+static struct icmp_path icmp_paths[ICMP_PATHS_MAX];
+
+/*
+ * The MTUs a router that does not say the next hop's (an MTU of 0, before
+ * RFC 1191) is taken to have met: the next of them below the packet it
+ * refused.
+ *
+ * Values referenced: RFC 1191 section 7 (table 7-1, the plateaus).
+ */
+static const unsigned icmp_mtu_plateaus[] = {
+	32000U, 17914U, 8166U, 4352U, 2002U, 1492U, 1006U, 508U, 296U, 68U
+};
+
 static struct icmp_endpoint *icmp_endpoint(struct socket *socket);
 static int icmp_bind(struct socket *socket, const struct sockaddr *address, socklen_t length);
 static int icmp_connect(struct socket *socket, const struct sockaddr *address, socklen_t length, unsigned io_flags);
@@ -63,6 +115,8 @@ static int icmp_getsockname(struct socket *socket, struct sockaddr *address, soc
 static int icmp_getpeername(struct socket *socket, struct sockaddr *address, socklen_t *length);
 static void icmp_close(struct socket *socket);
 static void icmp_deliver(struct packet_buf *packet, uint32_t source, uint32_t destination);
+static void icmp_needs_fragment(const struct packet_buf *packet);
+static int icmp_path_mtu_note(uint32_t destination, unsigned mtu);
 static int icmp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int icmp_register(int protocol, struct socket **result);
 static ssize_t icmp6_sendto(struct icmp_endpoint *endpoint, const void *buffer, size_t length, const struct sockaddr *address, socklen_t address_length);
@@ -106,7 +160,7 @@ icmp_socket_create(
 }
 
 /*
- * Creates a raw ICMPv6 socket (ws130-p003); the caller makes it an
+ * Creates a raw ICMPv6 socket; the caller makes it an
  * AF_INET6 one.
  */
 int
@@ -132,7 +186,7 @@ icmp6_socket_create(
 /*
  * Queues a copy of an ICMPv6 message (from its ICMPv6 header, without the
  * IPv6 one) on every raw ICMPv6 socket whose addresses match, named by
- * its sender with the interface of a link-local one (ws130-p003).
+ * its sender with the interface of a link-local one.
  */
 void
 icmp6_raw_deliver(
@@ -197,7 +251,7 @@ icmp6_raw_deliver(
 			continue;
 		}
 
-		/* The hop limit it came with, for a socket that asked (ws177-p044). */
+		/* The hop limit it came with, for a socket that asked. */
 		if (endpoint->receive_hop_limit && packet->l3_offset != PACKET_OFFSET_NONE) {
 			header = (const struct ipv6_wire *)(packet->storage + packet->l3_offset);
 			copy->hop_limit = header->hop_limit;
@@ -227,6 +281,10 @@ icmp_init(
 	icmp_sockets = NULL;
 	spin_init(&icmp_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "ICMP socket registry");
+
+	/* And no path MTU learnt. */
+	spin_init(&icmp_path_lock, LOCK_RANK_NETWORK, "ICMP paths");
+	kern_memset(icmp_paths, 0, sizeof(icmp_paths));
 
 	/* Receives ICMP packets from IPv4. */
 
@@ -321,7 +379,7 @@ icmp_sendto(
 	    length < sizeof(struct icmp_wire))
 		return -EINVAL;
 
-	/* An ICMPv6 socket sends over IPv6 (ws130-p003). */
+	/* An ICMPv6 socket sends over IPv6. */
 	if (endpoint->inet.family == AF_INET6) {
 		sent = icmp6_sendto(endpoint, buffer, length, address, address_length);
 		if (sent < 0)
@@ -754,11 +812,182 @@ icmp_input(
 		return 0;
 	}
 
-	/* Drops every other message. */
+	/* A fragmentation needed may lower a TCP connection's path MTU. */
+	if (icmp->type == ICMP_UNREACHABLE && icmp->code == ICMP_UNREACHABLE_NEEDS_FRAGMENT)
+		icmp_needs_fragment(packet);
+
+	/* Drops every other message once read. */
 	packet_buf_free(packet);
 
 	/* Reports the consumed message. */
 	return 0;
+}
+
+/*
+ * Reads a fragmentation needed (RFC 1191 section 4): the next hop's MTU
+ * and the start of the packet it refused, which has to be a TCP segment
+ * this host sent that one of its connections has not seen acknowledged
+ * (RFC 5927 section 4.1; tcp4_path_mtu_quotes_segment).  Then the
+ * destination's path MTU is kept, and its connections cut their segments
+ * to it.  A message that says nothing it can check, or an MTU no smaller
+ * than the packet refused, is ignored.  The caller frees the packet.
+ */
+static void
+icmp_needs_fragment(
+	const struct packet_buf *packet)
+{
+	const struct ipv4_wire *inner;
+	const uint8_t *quoted;
+	uint32_t source;
+	uint32_t destination;
+	uint32_t sequence;
+	uint16_t source_port;
+	uint16_t destination_port;
+	unsigned header_length;
+	unsigned total_length;
+	unsigned mtu;
+	unsigned index;
+	int own;
+	int answers;
+	int lowered;
+
+	/* The ICMP header, the next hop's MTU, and an IPv4 header after them. */
+	if (packet->length < ICMP_ERROR_HEADER + sizeof(*inner))
+		return;
+	inner = (const struct ipv4_wire *)(packet->data + ICMP_ERROR_HEADER);
+	header_length = (unsigned)(inner->version_ihl & 0x0fU) * 4U;
+	if ((inner->version_ihl >> 4) != 4U || header_length < sizeof(*inner))
+		return;
+
+	/* A TCP segment, of which the ports and sequence number are quoted. */
+	if (inner->protocol != IPPROTO_TCP ||
+	    packet->length < ICMP_ERROR_HEADER + header_length + ICMP_QUOTED_TCP)
+		return;
+	quoted = packet->data + ICMP_ERROR_HEADER + header_length;
+	source = wire_get32(inner->source);
+	destination = wire_get32(inner->destination);
+	source_port = wire_get16(quoted);
+	destination_port = wire_get16(quoted + 2);
+	sequence = wire_get32(quoted + 4);
+
+	/* Only a packet this host sent is its path to learn. */
+	own = inet_address_is_local(source);
+	if (!own)
+		return;
+
+	/*
+	 * The next hop's MTU, or with none given the plateau below the size
+	 * of the packet refused; never under the least taken.
+	 */
+	total_length = wire_get16(inner->total_length);
+	mtu = wire_get16(packet->data + 6);
+	if (mtu == 0) {
+		for (index = 0; index < sizeof(icmp_mtu_plateaus) / sizeof(icmp_mtu_plateaus[0]); index++) {
+			if (icmp_mtu_plateaus[index] < total_length) {
+				mtu = icmp_mtu_plateaus[index];
+				break;
+			}
+		}
+	}
+
+	/* A plateau below the floor is raised to the floor. */
+	if (mtu < ICMP_PATH_MTU_MIN)
+		mtu = ICMP_PATH_MTU_MIN;
+
+	/* An MTU that would have carried the packet refused says nothing. */
+	if (mtu >= total_length)
+		return;
+
+	/* Only for a segment one of the connections still waits on. */
+	answers = tcp4_path_mtu_quotes_segment(source, destination, source_port, destination_port, sequence);
+	if (!answers)
+		return;
+
+	/* Kept for the destination, and its connections cut their segments to it. */
+	lowered = icmp_path_mtu_note(destination, mtu);
+	if (lowered)
+		tcp4_path_mtu_lowered(destination, mtu);
+}
+
+/*
+ * Keeps a destination's path MTU for ICMP_PATH_MTU_MS, in its entry, a
+ * free one, or the one that runs out first.  Reports whether it is lower
+ * than what was kept (an estimate still kept and no larger stays).
+ */
+static int
+icmp_path_mtu_note(
+	uint32_t destination,
+	unsigned mtu)
+{
+	unsigned long irq;
+	unsigned index;
+	unsigned slot;
+	uint64_t now;
+	int lowered;
+
+	/* The destination's entry, a free one, or the one that runs out first. */
+	now = kern_ticks_to_ms(clock_ticks());
+	irq = spin_lock_irqsave(&icmp_path_lock);
+
+	slot = 0U;
+	for (index = 0U; index < ICMP_PATHS_MAX; index++) {
+		if (icmp_paths[index].destination == destination && icmp_paths[index].expires_ms != 0U) {
+			slot = index;
+			break;
+		}
+
+		/* An entry that runs out sooner is the one to reuse. */
+		if (icmp_paths[index].expires_ms < icmp_paths[slot].expires_ms)
+			slot = index;
+	}
+
+	/* An estimate that is still held and no larger stays as it is. */
+	lowered = 1;
+	if (icmp_paths[slot].destination == destination &&
+	    now < icmp_paths[slot].expires_ms &&
+	    icmp_paths[slot].mtu <= mtu)
+		lowered = 0;
+
+	/* The path's MTU, for a while. */
+	if (lowered) {
+		icmp_paths[slot].destination = destination;
+		icmp_paths[slot].mtu = mtu;
+		icmp_paths[slot].expires_ms = now + ICMP_PATH_MTU_MS;
+	}
+
+	spin_unlock_irqrestore(&icmp_path_lock, irq);
+
+	/* Reports whether it was learnt. */
+	return lowered;
+}
+
+/* Gives the MTU of the IPv4 path to a destination: the link's, or less while a fragmentation needed said so. */
+unsigned
+icmp_path_mtu(
+	uint32_t destination,
+	unsigned link_mtu)
+{
+	unsigned long irq;
+	unsigned index;
+	unsigned mtu;
+	uint64_t now;
+
+	/* A remembered path. */
+	now = kern_ticks_to_ms(clock_ticks());
+	mtu = link_mtu;
+	irq = spin_lock_irqsave(&icmp_path_lock);
+
+	for (index = 0U; index < ICMP_PATHS_MAX; index++) {
+		if (icmp_paths[index].expires_ms == 0U || now >= icmp_paths[index].expires_ms)
+			continue;
+		if (icmp_paths[index].destination == destination && icmp_paths[index].mtu < mtu)
+			mtu = icmp_paths[index].mtu;
+	}
+
+	spin_unlock_irqrestore(&icmp_path_lock, irq);
+
+	/* Succeeded: the MTU. */
+	return mtu;
 }
 
 /*
@@ -810,7 +1039,7 @@ icmp_register(
 }
 
 /*
- * Sends an ICMPv6 message from a raw ICMPv6 socket (ws130-p003): to the
+ * Sends an ICMPv6 message from a raw ICMPv6 socket: to the
  * address given or the peer, out of the bound interface or the one a
  * link-local or group destination's scope names, from the bound address
  * or the one chosen; the checksum is filled in.

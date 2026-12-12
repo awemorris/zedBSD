@@ -29,9 +29,12 @@
  * window.
  *
  * Frames are received and sent in the network worker's poll, which an
- * interrupt or the link thread wakes.  The link thread, which lives as long
- * as the system, reads the PHY's state twice a second, follows it with the
- * carrier, and restarts a controller whose transmit ring has stopped moving.
+ * interrupt (a frame received or sent) or the link thread wakes; the
+ * packets of sent frames go back to the stack (net_device_tx_done).  The
+ * link thread, which lives as long as the system, reads the PHY's state
+ * twice a second, follows it with the carrier, and restarts a controller
+ * whose transmit ring has stopped moving or still holds frames when the
+ * link went down.
  * Suspending the system closes an open interface and resuming opens it
  * again.
  */
@@ -43,10 +46,12 @@
 #include <kern/clock.h>
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
+#include <kern/boot.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
+#include <kern/platform.h>
 #include <kern/sched.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
@@ -117,23 +122,25 @@
 /*
  * The interrupt sources, as the 16-bit status register has them, and the
  * ones the driver unmasks while the interface is open.  Frames sent are
- * not among them: the transmit ring is reclaimed by the poll.  A system
- * error is recorded when the status shows it but is never unmasked, as
- * some parts raise it for no reason.
+ * among them, so the poll reclaims the transmit ring and gives the packets
+ * back to the stack without waiting for a frame to arrive.  A system error
+ * is recorded when the status shows it but is never unmasked, as some
+ * parts raise it for no reason.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (enum rtl_register_content: SYSErr, LinkChg, TxErr, RxErr, RxOK; the
- * interrupt mask set up in rtl_init_one); OpenBSD sys/dev/ic/rtl81x9reg.h
- * 1.105 (RL_ISR_SYSTEM_ERR, RL_ISR_LINKCHG, RL_ISR_TX_ERR, RL_ISR_RX_ERR,
- * RL_ISR_RX_OK).
+ * (enum rtl_register_content: SYSErr, LinkChg, TxErr, TxOK, RxErr, RxOK;
+ * the interrupt mask set up in rtl_set_irq_mask); OpenBSD
+ * sys/dev/ic/rtl81x9reg.h 1.105 (RL_ISR_SYSTEM_ERR, RL_ISR_LINKCHG,
+ * RL_ISR_TX_ERR, RL_ISR_RX_ERR, RL_ISR_RX_OK).
  */
 #define RTL8168_INTERRUPT_RX_OK			0x0001U
 #define RTL8168_INTERRUPT_RX_ERROR		0x0002U
+#define RTL8168_INTERRUPT_TX_OK			0x0004U
 #define RTL8168_INTERRUPT_TX_ERROR		0x0008U
 #define RTL8168_INTERRUPT_LINK_CHANGE		0x0020U
 #define RTL8168_INTERRUPT_SYSTEM_ERROR		0x8000U
 #define RTL8168_INTERRUPTS_RUNNING		(RTL8168_INTERRUPT_RX_OK | RTL8168_INTERRUPT_RX_ERROR | \
-						 RTL8168_INTERRUPT_TX_ERROR | \
+						 RTL8168_INTERRUPT_TX_OK | RTL8168_INTERRUPT_TX_ERROR | \
 						 RTL8168_INTERRUPT_LINK_CHANGE)
 
 /*
@@ -608,6 +615,15 @@ struct rtl8168_ext_mac_step {
 #define RTL8168_FRAME_MAX		(RTL8168_DEFAULT_MTU + RTL8168_HEADER_BYTES)
 #define RTL8168_MAX_DEVICES		4U
 
+/*
+ * The boot parameter that has the interfaces advertise TCP segmentation
+ * offload (a frame of several descriptors, cut by the controller).  It is
+ * off without it: other systems' drivers disagree on whether the large
+ * send of these controllers is sound, so it is turned on only where it was
+ * tried on the machine's own controller.
+ */
+#define RTL8168_TSO_TOKEN		"rtl8168.tso=on"
+
 /* Marks a parameter that an interface passes but the callee does not need. */
 #define UNUSED_PARAMETER(parameter)	((void)(parameter))
 
@@ -863,6 +879,9 @@ static struct rtl8168_device rtl8168_devices[RTL8168_MAX_DEVICES];
 static int rtl8168_open(struct net_device *net);
 static void rtl8168_close(struct net_device *net);
 static int rtl8168_transmit(struct net_device *net, struct packet_buf *packet);
+static int transmit_large(struct rtl8168_device *device, struct net_device *net, struct packet_buf *packet);
+static int frag_bus_address(struct rtl8168_device *device, const struct packet_buf_frag *frag, uint64_t *address);
+static int tso_wanted(void);
 static unsigned rtl8168_poll(struct net_device *net, unsigned budget);
 
 /*
@@ -908,7 +927,7 @@ static int setup_interrupt(struct rtl8168_device *device);
 static int rtl8168_interrupt(void *argument);
 static int publish_interface(struct rtl8168_device *device);
 static struct packet_buf *take_tx_done_locked(struct rtl8168_device *device);
-static void free_tx_done(struct packet_buf *list);
+static void free_tx_done(struct net_device *net, struct packet_buf *list);
 static int phy_space_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
 static int phy_space_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
 static int mii_read(struct rtl8168_device *device, unsigned reg, uint16_t *value);
@@ -931,7 +950,8 @@ static void start_link_thread(struct rtl8168_device *device);
 static void link_worker(void *argument);
 static void check_link(struct rtl8168_device *device);
 static int check_transmit_stall(struct rtl8168_device *device);
-static void restart_interface(struct rtl8168_device *device);
+static void restart_interface(struct rtl8168_device *device, const char *reason);
+static int transmit_held_without_link(struct rtl8168_device *device);
 static void leave_firmware(struct rtl8168_device *device);
 static int wait_link_list(struct rtl8168_device *device);
 static void drain_controller(struct rtl8168_device *device);
@@ -1946,6 +1966,7 @@ publish_interface(
 {
 	unsigned index;
 	int error;
+	int tso;
 
 	/* Names it after its slot. */
 	index = (unsigned)(device - rtl8168_devices);
@@ -1966,7 +1987,18 @@ publish_interface(
 	device->net->hwaddr_len = 6U;
 	kern_memcpy(device->net->hwaddr, device->mac, 6U);
 	device->net->flags = NET_DEVICE_BROADCAST | NET_DEVICE_MULTICAST;
-	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
+
+	/* TCP segmentation offload of IPv4, only when the boot parameter asks for it. */
+	tso = tso_wanted();
+	if (tso) {
+		device->net->capabilities |= NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4;
+		device->net->tso_max_bytes = RTL8168_TSO_MAX_BYTES;
+		device->net->tso_max_segments = RTL8168_TSO_MAX_SEGMENTS;
+		kern_logf("rtl8168: %s TCP segmentation offload on\n", device->name);
+	}
+
+	/* Connects the interface to the controller's operations. */
 	device->net->ops = &rtl8168_operations;
 	device->net->driver_data = device;
 
@@ -2089,8 +2121,14 @@ rtl8168_transmit(
 	if (packet == NULL)
 		return EINVAL;
 
-	/* Drops a frame too short for a header or too long for the interface. */
+	/* A TSO packet goes as a frame of several descriptors. */
 	device = net->driver_data;
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0) {
+		error = transmit_large(device, net, packet);
+		return error;
+	}
+
+	/* Drops a frame too short for a header or too long for the interface. */
 	length = packet->length;
 	if (length < RTL8168_HEADER_BYTES || length > RTL8168_FRAME_MAX) {
 		packet_buf_free(packet);
@@ -2204,12 +2242,18 @@ rtl8168_transmit(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Releases the packet unless a descriptor holds it, outside the lock. */
-	if (!in_place || error != 0)
+	/*
+	 * Releases the packet unless a descriptor holds it, outside the lock:
+	 * a refused one is freed, and one copied to a bounce buffer goes back
+	 * to the stack as sent.
+	 */
+	if (error != 0)
 		packet_buf_free(packet);
+	else if (!in_place)
+		net_device_tx_done(net, packet);
 
-	/* Frees the packets of the frames the controller finished, outside the lock. */
-	free_tx_done(done);
+	/* Gives back the packets of the frames the controller finished, outside the lock. */
+	free_tx_done(net, done);
 
 	/* Counts the frames that failed on the wire. */
 	report_tx_errors(net, errors);
@@ -2219,6 +2263,217 @@ rtl8168_transmit(
 		return error;
 
 	/* Succeeded: the frame is on the ring. */
+	return 0;
+}
+
+/*
+ * Hands a TSO packet to the transmit ring as one frame of several
+ * descriptors, which the controller cuts into segments: the headers
+ * (in place, or copied into the first slot's bounce buffer), then each
+ * fragment in place.  Every descriptor carries the large-send request and
+ * the segment size; the first one is given to the controller last, and the
+ * packet, which holds the fragments, is kept on the last slot until the
+ * controller has sent the frame.  EOPNOTSUPP for a packet the descriptors
+ * cannot carry, which its sender then sends segment by segment.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
+ * (rtl8169_start_xmit, rtl8169_xmit_frags: the first descriptor owned
+ * last, the last descriptor marked, the packet kept on the last slot).
+ */
+static int
+transmit_large(
+	struct rtl8168_device *device,
+	struct net_device *net,
+	struct packet_buf *packet)
+{
+	struct rtl8168_descriptor *descriptor;
+	struct packet_buf *done;
+	uint8_t *buffer;
+	uint64_t address;
+	uint64_t header_address;
+	uint64_t physical;
+	unsigned long irq;
+	uint32_t large;
+	uint32_t extended;
+	uint32_t command;
+	unsigned descriptors;
+	unsigned errors;
+	unsigned first_slot;
+	unsigned room;
+	unsigned slot;
+	unsigned index;
+	size_t frame_offset;
+	size_t headers;
+	int header_in_place;
+	int fits;
+	int error;
+
+	/* The headers, and where the TCP header lies in them, which the descriptor names. */
+	headers = packet->length;
+	frame_offset = (size_t)(packet->data - packet->storage);
+	fits = 0;
+	large = 0U;
+	extended = 0U;
+	if (packet->frags != NULL && packet->frag_count != 0 && headers >= RTL8168_HEADER_BYTES &&
+	    headers <= RTL8168_BUFFER_BYTES && packet->l4_offset >= frame_offset &&
+	    packet->frag_count <= RTL8168_TSO_MAX_SEGMENTS)
+		fits = rtl8168_tx_large_send((uint32_t)(packet->l4_offset - frame_offset), packet->gso_size, &large,
+		    &extended);
+
+	/* Every fragment must be reachable in place. */
+	for (index = 0; fits && index < packet->frag_count; index++) {
+		error = frag_bus_address(device, &packet->frags[index], &address);
+		if (error != 0)
+			fits = 0;
+	}
+
+	/* A fragment the controller cannot reach refuses the packet as not supported. */
+	if (!fits) {
+		packet_buf_free(packet);
+		return EOPNOTSUPP;
+	}
+
+	/* The headers in place when the controller reaches them. */
+	header_in_place = 0;
+	header_address = 0U;
+	error = packet_buf_physical(packet, &physical);
+	if (error == 0) {
+		error = drv_dma_physical_address(device->dma, physical, headers, RTL8168_DMA_BITS, &header_address);
+		if (error == 0)
+			header_in_place = 1;
+	}
+
+	/* Takes the descriptors, if the interface runs and has a link. */
+	descriptors = 1U + packet->frag_count;
+	error = 0;
+	errors = 0U;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (!device->opened || !device->carrier) {
+		error = ENETDOWN;
+	} else {
+		/* Frees what the controller finished, then checks the frame and one descriptor more fit. */
+		errors = reclaim_tx(device);
+		room = rtl8168_ring_free(device->tx_producer, device->tx_consumer, RTL8168_TX_COUNT);
+		if (room <= descriptors)
+			error = ENOBUFS;
+	}
+
+	/* The frame is written into the ring when it has room. */
+	if (error == 0) {
+		/* The headers' descriptor, filled but not yet given: in place, or copied into its slot's bounce buffer. */
+		first_slot = rtl8168_ring_slot(device->tx_producer, RTL8168_TX_COUNT);
+		if (!header_in_place) {
+			buffer = (uint8_t *)device->tx_buffers.address + first_slot * RTL8168_BUFFER_BYTES;
+			kern_memcpy(buffer, packet->data, headers);
+			header_address = device->tx_buffers.device_address + first_slot * RTL8168_BUFFER_BYTES;
+		}
+
+		/* Fills the headers' descriptor. */
+		descriptor = &device->tx_ring[first_slot];
+		descriptor->address_low = (uint32_t)header_address;
+		descriptor->address_high = (uint32_t)(header_address >> 32);
+		descriptor->extended = extended;
+
+		/* Each fragment's descriptor, given at once: the controller stops at the first one until it is given. */
+		slot = first_slot;
+		for (index = 0; index < packet->frag_count; index++) {
+			slot = rtl8168_ring_slot(device->tx_producer + 1U + index, RTL8168_TX_COUNT);
+			(void)frag_bus_address(device, &packet->frags[index], &address);
+			descriptor = &device->tx_ring[slot];
+			descriptor->address_low = (uint32_t)address;
+			descriptor->address_high = (uint32_t)(address >> 32);
+			descriptor->extended = extended;
+			kern_io_write_barrier();
+			descriptor->command = rtl8168_tx_command_part(slot, RTL8168_TX_COUNT, packet->frags[index].length, 0,
+			    index + 1U == packet->frag_count, large);
+		}
+
+		/* The packet, holding the fragments, stays with the last slot until the frame is sent. */
+		device->tx_packets[slot] = packet;
+
+		/* Gives the frame away with its first descriptor, written after all the others. */
+		kern_io_write_barrier();
+		command = rtl8168_tx_command_part(first_slot, RTL8168_TX_COUNT, (uint32_t)headers, 1, 0, large);
+		device->tx_ring[first_slot].command = command;
+
+		/* Counts the descriptors as handed over, then rings the doorbell. */
+		device->tx_producer += descriptors;
+		kern_io_write_barrier();
+		write8(device, RTL8168_REG_TX_POLL, RTL8168_TX_POLL_NORMAL);
+	}
+
+	/* Takes the finished packets for freeing. */
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* The packet goes back unless the ring holds it; the finished ones are given back; failures counted. */
+	if (error != 0)
+		packet_buf_free(packet);
+	free_tx_done(net, done);
+	report_tx_errors(net, errors);
+
+	/* Reports a closed interface, no link or a full ring. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame is on the ring. */
+	return 0;
+}
+
+/*
+ * Gives the bus address of a TSO packet's fragment: the lending packet's
+ * storage is physically contiguous, so the fragment lies at its offset
+ * from the address of the packet's data.  ENOENT when the controller
+ * cannot reach it in place.
+ */
+static int
+frag_bus_address(
+	struct rtl8168_device *device,
+	const struct packet_buf_frag *frag,
+	uint64_t *address)
+{
+	uint64_t physical;
+	int error;
+
+	/* The lending packet's data, then the fragment's place from the storage's start. */
+	if (frag->packet == NULL || frag->length == 0U)
+		return ENOENT;
+	error = packet_buf_physical(frag->packet, &physical);
+	if (error != 0)
+		return ENOENT;
+	physical -= (uint64_t)(frag->packet->data - frag->packet->storage);
+	physical += frag->offset;
+
+	/* What the controller reaches it at. */
+	error = drv_dma_physical_address(device->dma, physical, frag->length, RTL8168_DMA_BITS, address);
+	if (error != 0)
+		return ENOENT;
+
+	/* Succeeded: the bus address. */
+	return 0;
+}
+
+/* Reports whether the boot parameters turn TCP segmentation offload on. */
+static int
+tso_wanted(
+	void)
+{
+	const char *line;
+	int present;
+
+	/* The boot command line, which an early boot may not have. */
+	present = 0;
+	line = kern_boot_handoff("boot.command-line");
+	if (line != NULL)
+		present = kern_boot_parameters_token_present(line, RTL8168_TSO_TOKEN);
+
+	/* The boot parameter asks for it when the token is there. */
+	if (present != 0)
+		return 1;
+
+	/* The token is not there. */
 	return 0;
 }
 
@@ -2268,7 +2523,7 @@ rtl8168_poll(
 	spin_unlock_irqrestore(&device->lock, irq);
 
 	/* The packets of the sent frames, outside the lock. */
-	free_tx_done(done);
+	free_tx_done(net, done);
 
 	/* Counts sent frames that failed. */
 	report_tx_errors(net, errors);
@@ -2439,8 +2694,8 @@ free_held_packets(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Frees them outside the lock. */
-	free_tx_done(done);
+	/* Gives them back outside the lock. */
+	free_tx_done(device->net, done);
 }
 
 /*
@@ -3251,6 +3506,7 @@ link_worker(
 	uint64_t deadline;
 	unsigned opened;
 	int stalled;
+	int held;
 
 	/* Checks the link at once, then on its interval. */
 	device = argument;
@@ -3262,10 +3518,19 @@ link_worker(
 			/* Announces a change of the link. */
 			check_link(device);
 
+			/*
+			 * Frames left on the transmit ring of a link that went
+			 * down are sent by no one: the controller restarts and
+			 * gives their packets back to the stack.
+			 */
+			held = transmit_held_without_link(device);
+			if (held)
+				restart_interface(device, "link down with frames on the transmit ring");
+
 			/* Judges whether the transmit ring has stopped, and restarts the controller when it has. */
 			stalled = check_transmit_stall(device);
 			if (stalled)
-				restart_interface(device);
+				restart_interface(device, "transmit ring stalled");
 
 			/* Schedules the next look at the link. */
 			next_link = now + kern_ms_to_ticks(RTL8168_LINK_MS);
@@ -3458,12 +3723,62 @@ check_transmit_stall(
 }
 
 /*
- * Stops and starts the interface again, for a transmit ring that stopped.
- * An interface that was closed meanwhile stays closed.
+ * Reports whether the transmit ring of an open interface whose link is
+ * down still holds frames, after giving back the packets of those the
+ * controller finished: no link will send the rest, so the caller restarts
+ * the controller, which gives theirs back (free_held_packets), so that no
+ * connection stays throttled by what they hold (TCP Small Queues).
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
+ * (e1000_watchdog_task: with the carrier off and descriptors still in use
+ * on the transmit ring, the controller is reset to flush them), as the
+ * Intel driver here does.  Linux v7.2's r8169 gets there through runtime
+ * power management instead (r8169_phylink_handler: pm_runtime_idle at
+ * link down; rtl8169_runtime_suspend, rtl8169_net_suspend and
+ * rtl8169_down, whose rtl8169_cleanup clears the transmit ring).
+ */
+static int
+transmit_held_without_link(
+	struct rtl8168_device *device)
+{
+	struct packet_buf *done;
+	unsigned long irq;
+	unsigned errors;
+	int held;
+
+	/* Reclaims what the controller finished, and looks at what is left, under the lock. */
+	errors = 0U;
+	held = 0;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (device->opened && !device->carrier) {
+		errors = reclaim_tx(device);
+		if (device->tx_consumer != device->tx_producer)
+			held = 1;
+	}
+
+	/* Takes the packets the device finished, to give back outside the lock. */
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Gives the finished ones back and counts their failures, outside the lock. */
+	free_tx_done(device->net, done);
+	report_tx_errors(device->net, errors);
+
+	/* Reports whether frames are left. */
+	return held;
+}
+
+/*
+ * Stops and starts the interface again, for a transmit ring that stopped
+ * or that a link gone down left frames on; reason says which.  An
+ * interface that was closed meanwhile stays closed.
  */
 static void
 restart_interface(
-	struct rtl8168_device *device)
+	struct rtl8168_device *device,
+	const char *reason)
 {
 	unsigned long irq;
 	unsigned opened;
@@ -3485,8 +3800,8 @@ restart_interface(
 		return;
 	}
 
-	/* Tells that the transmit ring stopped. */
-	kern_logf("rtl8168: %s transmit ring stalled, restarting\n", device->name);
+	/* Tells why. */
+	kern_logf("rtl8168: %s %s, restarting\n", device->name, reason);
 
 	/* Stops the controller; a failure is logged where it happens and the interface stays closed. */
 	error = stop_interface(device);
@@ -3754,18 +4069,22 @@ take_tx_done_locked(
 	return list;
 }
 
-/* Frees a list of packets linked by next. */
+/*
+ * Gives a list of packets linked by next, which the controller no longer
+ * reads (sent, or held at a stop), back to the stack.
+ */
 static void
 free_tx_done(
+	struct net_device *net,
 	struct packet_buf *list)
 {
 	struct packet_buf *next;
 
-	/* Frees each packet in turn. */
+	/* Gives each packet back in turn. */
 	while (list != NULL) {
 		next = list->next;
 		list->next = NULL;
-		packet_buf_free(list);
+		net_device_tx_done(net, list);
 		list = next;
 	}
 }

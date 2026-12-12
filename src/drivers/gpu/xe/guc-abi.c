@@ -225,6 +225,51 @@ drv_xe_wopcm_check(
 }
 
 /*
+ * Finds one key of the GuC's hardware configuration table and reads its
+ * first value.
+ *
+ * The table is a run of entries, each a key, the number of value words
+ * that follow, and the values.  An entry that runs past the table's end
+ * ends the walk.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/dev/intel_hwconfig.c
+ * (process_hwconfig_table(): the key, the length in words, the values).
+ */
+int
+drv_xe_hwconfig_find(
+	const uint32_t *table,
+	size_t bytes,
+	uint32_t key,
+	uint32_t *value)
+{
+	size_t words;
+	size_t index;
+	uint32_t length;
+
+	/* Walks the entries while a whole key and length remain. */
+	words = bytes / sizeof(uint32_t);
+	index = 0U;
+	while (words - index >= 2U) {
+		/* An entry whose values run past the end is a table cut short: nothing after it is read. */
+		length = table[index + 1U];
+		if (length > words - index - 2U)
+			return EINVAL;
+
+		/* The key, with at least one value, is found. */
+		if (table[index] == key && length != 0U) {
+			*value = table[index + 2U];
+			return 0;
+		}
+
+		/* Steps over the entry's key, length and values. */
+		index += 2U + length;
+	}
+
+	/* The table does not hold the key. */
+	return ENOENT;
+}
+
+/*
  * Writes a minimal ADS blob, without engines.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_ads.c

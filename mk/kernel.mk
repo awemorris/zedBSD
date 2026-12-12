@@ -224,7 +224,9 @@ KERN_SOURCES += \
 	src/kern/net/route.c \
 	src/kern/net/udp.c \
 	src/kern/net/tcp.c \
-	src/kern/net/tcp-cubic.c
+	src/kern/net/tcp-cubic.c \
+	src/kern/net/tcp-bbr.c \
+	src/kern/net/tcp-cookie.c
 KERN_MANPAGES += ipv4
 endif
 
@@ -665,7 +667,57 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/session.c \
 	src/drivers/gpu/xe/resource.c \
 	src/drivers/gpu/xe/command.c \
-	src/drivers/gpu/xe/job.c
+	src/drivers/gpu/xe/job.c \
+	src/drivers/gpu/xe/display/bootfb.c \
+	src/drivers/gpu/xe/display/dmc.c \
+	src/drivers/gpu/xe/display/power-well.c \
+	src/drivers/gpu/xe/display/native.c \
+	src/drivers/gpu/xe/display/cursor.c \
+	src/drivers/gpu/xe/display/backlight.c \
+	src/drivers/gpu/xe/display/vbt.c \
+	src/drivers/gpu/xe/display/ports.c \
+	src/drivers/gpu/xe/display/aux.c \
+	src/drivers/gpu/xe/display/dp.c \
+	src/drivers/gpu/xe/display/cx0.c \
+	src/drivers/gpu/xe/display/tc.c \
+	src/drivers/gpu/xe/display/gmbus.c \
+	src/drivers/gpu/xe/display/hdmi.c \
+	src/drivers/gpu/xe/display/connector.c \
+	src/drivers/gpu/xe/display/pipe.c \
+	src/drivers/gpu/xe/compiler/compile.c \
+	src/drivers/gpu/xe/compiler/eu.c \
+	src/drivers/gpu/xe/vk/vk-batch.c \
+	src/drivers/gpu/xe/vk/vk-blit.c \
+	src/drivers/gpu/xe/vk/vk-command-gfx.c \
+	src/drivers/gpu/xe/vk/vk-command.c \
+	src/drivers/gpu/xe/vk/vk-compute-run.c \
+	src/drivers/gpu/xe/vk/vk-compute.c \
+	src/drivers/gpu/xe/vk/vk-descriptor.c \
+	src/drivers/gpu/xe/vk/vk-dispatch.c \
+	src/drivers/gpu/xe/vk/vk-draw.c \
+	src/drivers/gpu/xe/vk/vk-fence.c \
+	src/drivers/gpu/xe/vk/vk-forget.c \
+	src/drivers/gpu/xe/vk/vk-format.c \
+	src/drivers/gpu/xe/vk/vk-image.c \
+	src/drivers/gpu/xe/vk/vk-instance.c \
+	src/drivers/gpu/xe/vk/vk-math.c \
+	src/drivers/gpu/xe/vk/vk-memory.c \
+	src/drivers/gpu/xe/vk/vk-object.c \
+	src/drivers/gpu/xe/vk/vk-objects.c \
+	src/drivers/gpu/xe/vk/vk-pipeline-prepare.c \
+	src/drivers/gpu/xe/vk/vk-pipeline.c \
+	src/drivers/gpu/xe/vk/vk-push.c \
+	src/drivers/gpu/xe/vk/vk-query.c \
+	src/drivers/gpu/xe/vk/vk-render-pass.c \
+	src/drivers/gpu/xe/vk/vk-reply.c \
+	src/drivers/gpu/xe/vk/vk-run.c \
+	src/drivers/gpu/xe/vk/vk-session.c \
+	src/drivers/gpu/xe/vk/vk-state.c \
+	src/drivers/gpu/xe/vk/vk-surface.c \
+	src/drivers/gpu/xe/vk/vk-sync.c \
+	src/drivers/gpu/xe/vk/vk-texture.c \
+	src/drivers/gpu/xe/vk/vk-transport.c \
+	src/drivers/gpu/xe/vk/vk.c
 endif
 
 # [NVIDIA RTX GPU Driver]

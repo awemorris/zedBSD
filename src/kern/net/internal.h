@@ -26,6 +26,33 @@ struct socket;
 
 void net_worker_wakeup(void);
 
+/*
+ * GRO's look ahead into the input queue (core.c): the oldest queued frame,
+ * taken off the queue only when follows says it follows the packet being
+ * received.  follows runs under the input queue's spinlock with
+ * interrupts off, so it only reads the frame's headers.
+ */
+typedef int (*net_input_follows_fn)(const struct packet_buf *candidate, void *context);
+
+struct packet_buf *
+net_input_take_following(
+	net_input_follows_fn follows,
+	void *context);
+
+/*
+ * The same at the link layer (ethernet.c): the next frame when it came
+ * from head's device to this host with head's Ethernet header and follows
+ * accepts its network-layer bytes, offered to the packet sockets and
+ * stripped of its Ethernet header as ethernet_input does.
+ */
+typedef int (*ethernet_follows_fn)(const uint8_t *network, size_t length, uint32_t packet_flags, void *context);
+
+struct packet_buf *
+ethernet_input_take_following(
+	const struct packet_buf *head,
+	ethernet_follows_fn follows,
+	void *context);
+
 struct net_device *
 net_loopback_ref(void);
 
@@ -156,6 +183,15 @@ ipv4_output_from(
 int
 icmp_init(void);
 
+/*
+ * Gives the MTU of the IPv4 path to a destination: link_mtu, or less while
+ * a fragmentation needed that TCP took for it is remembered.
+ */
+unsigned
+icmp_path_mtu(
+	uint32_t destination,
+	unsigned link_mtu);
+
 int
 icmp_socket_create(
 	int protocol,
@@ -195,5 +231,25 @@ tcp_ack_flush(void);
 
 uint64_t
 tcp_timer_next_deadline(void);
+
+/*
+ * Tells whether a fragmentation needed quoting a TCP segment this host
+ * sent (its IPv4 source and destination, ports and sequence number)
+ * answers one of a connection's unacknowledged segments (RFC 5927 section
+ * 4.1), and so may lower the path's MTU.
+ */
+int
+tcp4_path_mtu_quotes_segment(
+	uint32_t source,
+	uint32_t destination,
+	uint16_t source_port,
+	uint16_t destination_port,
+	uint32_t sequence);
+
+/* Cuts the segments of the connections to an IPv4 destination to its new path MTU. */
+void
+tcp4_path_mtu_lowered(
+	uint32_t destination,
+	unsigned mtu);
 
 #endif

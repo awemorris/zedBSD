@@ -44,7 +44,7 @@
 /*
  * The largest listen backlog a unix stream listener keeps: the SOMAXCONN
  * of the BSDs and Linux, and what libwayland-server asks for.  A desktop
- * that starts many clients at once fills a smaller one (BUG-108).
+ * that starts many clients at once fills a smaller one.
  */
 #define UNIX_LISTEN_BACKLOG_MAX 128
 
@@ -524,7 +524,7 @@ unix_socket_receive_begin(
 		 * A datagram socket with nothing queued whose read side is shut
 		 * (its own SHUT_RD, or the other end of its pair closed or shut
 		 * its writing) is at its end too: poll already says POLLIN and
-		 * POLLHUP, so the receive must not wait (BUG-263).
+		 * POLLHUP, so the receive must not wait.
 		 */
 		if (datagram && packet == NULL && socket->read_shutdown) {
 			spin_unlock_irqrestore(&socket->lock, irq);
@@ -839,8 +839,7 @@ unix_socket_receive_commit(
 	 * A datagram sender sleeps on this socket's space queue when the queue
 	 * is full, and nothing else wakes it once the receiver drains it: a
 	 * syslog() blocked on a full /run/log then slept until a signal, and
-	 * sshd's listener, logging with SIGCHLD blocked, slept for good
-	 * (BUG-346).
+	 * sshd's listener, logging with SIGCHLD blocked, slept for good.
 	 */
 	waitq_wake_all(&socket->receive_space_waitq);
 	waitq_wake_all(&socket->receive_waitq);
@@ -1591,8 +1590,7 @@ unix_stream_wait_space(
 		 * EAGAIN from the sleep is a wakeup that came before it (the
 		 * receiver made room while the lock was dropped to look for
 		 * signals): the space is looked at again.  Returning it would
-		 * fail a blocking send and cut a stream's message short
-		 * (BUG-057).
+		 * fail a blocking send and cut a stream's message short.
 		 */
 		if (error == EAGAIN) {
 			error = 0;
@@ -2570,7 +2568,7 @@ unix_poll(
 	 * A socket being closed reports an error.  This end's own write
 	 * shutdown is not one: it only withholds POLLOUT below, so a client
 	 * that sent its request and shut its writing down still waits in poll
-	 * for the answer (BUG-149).
+	 * for the answer.
 	 */
 	if (socket->lifecycle != SOCKET_OPEN)
 		result |= POLLERR;

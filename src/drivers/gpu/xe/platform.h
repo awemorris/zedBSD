@@ -175,8 +175,9 @@ struct xe_graphics_ip {
 	 * The page attribute table both GTs are programmed with, the entry
 	 * for address translation requests, the indices the kernel's own
 	 * objects use (cached and coherent with the CPU, and uncached), and
-	 * the index of the programs' memory the CPU sees cached.  A GGTT
-	 * entry can name only indices 0 to 3.
+	 * the indices of the programs' memory the CPU sees cached (the GPU
+	 * snoops it) and uncached (the GPU does not).  A GGTT entry can name
+	 * only indices 0 to 3.
 	 */
 	const uint32_t *pat_table;
 	unsigned pat_count;
@@ -184,6 +185,7 @@ struct xe_graphics_ip {
 	unsigned pat_kernel_cached;
 	unsigned pat_kernel_uncached;
 	unsigned pat_user_cached;
+	unsigned pat_user_uncached;
 
 	/*
 	 * The global memory object control state table both GTs are
@@ -255,9 +257,9 @@ struct xe_media_ip {
 
 /*
  * One display IP version the driver knows.  Constant, like the graphics
- * descriptions; the driver does not drive any display yet, so the entry
- * only names the version and the pipes whose planes the firmware may have
- * lit.
+ * descriptions: the version, the pipes whose planes the firmware may have
+ * lit, and, for a version whose display engine the driver drives itself,
+ * what that takes.
  */
 struct xe_display_ip {
 	unsigned version_x100;
@@ -265,6 +267,18 @@ struct xe_display_ip {
 
 	/* How many pipes the display has; the firmware lit at most these. */
 	unsigned pipe_count;
+
+	/* Nonzero when the driver takes the firmware's display over and flips its plane (display/native.c); zero keeps the copies to the firmware's framebuffer. */
+	unsigned native;
+
+	/* The largest DMC program the version takes, in bytes. */
+	uint32_t dmc_max_bytes;
+
+	/* The DC states enabled once the DMC is loaded and nothing holds them off (display/de-regs.h). */
+	uint32_t dc_allowed;
+
+	/* Nonzero when the DMC runs in wake lock mode while DC states are enabled. */
+	unsigned wake_lock;
 };
 
 /*

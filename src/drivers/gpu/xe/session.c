@@ -10,7 +10,7 @@
  *
  * Open gives the session its address space and an address space ID no
  * live session has; its contexts are made at their first job.  Close
- * takes the contexts down (which waits for the GuC to let them go), then
+ * ends the session's display lease, then takes the contexts down (which waits for the GuC to let them go), then
  * the memory, then the address space.  The framework drained the
  * session's callbacks before close, so no job of it still runs unless
  * the GPU stopped answering, and then the context keeps its memory and a
@@ -18,6 +18,8 @@
  */
 
 #include "session.h"
+#include "display/bootfb.h"
+#include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
@@ -165,6 +167,17 @@ xe_open(
 
 	mutex_unlock(&node->lock);
 
+	/* The executor's side of the session, which decodes its streams. */
+	error = drv_xe_vk_open(node->vk, session, &session->vk);
+	if (error != 0) {
+		mutex_lock(&node->lock);
+		xe_session_unlink_locked(node, session);
+		mutex_unlock(&node->lock);
+		drv_xe_ppgtt_destroy(&session->ppgtt);
+		kern_free(session);
+		return error;
+	}
+
 	*result = session;
 
 	/* Succeeded: the framework owns the session until close. */
@@ -186,8 +199,15 @@ xe_close(
 	node = device->node;
 	session = private_session;
 
+	/* A display lease the session still holds ends, and the text console gets the screen back. */
+	drv_xe_bootfb_session_close(device, session);
+
 	/* A completion a fault cancel left with the driver ends now. */
 	drv_xe_job_release_retained(session, ENODEV);
+
+	/* The executor's side, with the objects it made in the session's memory. */
+	drv_xe_vk_close(session->vk);
+	session->vk = NULL;
 
 	/* The contexts: the GuC lets each go, or a context it no longer answers for keeps its memory. */
 	for (index = 0U; index < XE_SESSION_ENGINES; index++) {

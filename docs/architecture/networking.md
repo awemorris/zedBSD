@@ -130,8 +130,25 @@ own tables.  A firmware file would need its licence accepted by the user.
 Both drivers share the same contract with the stack:
 
 - Frames are received and sent back to the free side in the network worker's
-  poll, which the controller's interrupt (frames received) or the driver's
-  link thread (every 20 ms) schedules; sent frames do not interrupt.
+  poll, which the controller's interrupt or the driver's link thread (every
+  20 ms) schedules.  `rtl8125.c` interrupts for frames received only, so its
+  sent frames wait for the next received one or the link thread.
+- `rtl8168.c` (not yet `rtl8125.c`) also interrupts for frames sent (TxOK,
+  as Linux's `r8169` unmasks it) and gives the packets of sent frames back to
+  the stack through `net_device_tx_done` (`NET_DEVICE_CAP_TX_DONE`): from
+  the poll, from a transmit that reclaims, and at close and reset, so that,
+  when TCP Small Queues is on (`tcp.tsq=on`, section 1.3.9), it bounds what a
+  connection keeps on its ring.
+  A frame waits on that ring only while there is a link: transmit refuses
+  frames without one (`ENETDOWN`), and when the link goes down the link
+  thread reclaims what the controller finished and, if frames are still on
+  the ring, restarts the controller, which gives their packets back, as
+  Linux's `e1000e` resets at link down with transmit work left (its
+  watchdog's `FLAG_RESTART_NOW`).  Otherwise a connection whose bytes they
+  hold would stay throttled even on another interface.  `intel-gbe` does the
+  same (section 1.2.1), and `usb-rtl815x` drops its queue of waiting frames
+  at link down and takes none without a link, as Linux's `r8152` does
+  (`rtl_drop_queued_tx` at carrier off).
 - A frame the transmit ring has no room for is refused with `ENOBUFS`.  The
   stack counts it as a queue drop (`tx_dropped`, not `tx_errors`), and TCP
   keeps the refused segment and the ones behind it and sends them again on the
@@ -141,6 +158,21 @@ Both drivers share the same contract with the stack:
   IPv4 header's and the TCP checksum; for a frame shorter than 60 bytes, which
   the driver pads in a copy, the driver computes them itself.  Received IPv4,
   TCP and UDP checksums the controller found right are marked on the packet.
+- TCP segmentation offload (TSO) of IPv4, in `rtl8168.c` (boot parameter
+  `rtl8168.tso=on`) and in `intel-gbe.c` for the 82574L only (boot parameter
+  `intel-gbe.tso=on`, section 1.2.1); off by default until it has been tried
+  on the machine's own controller.  The `rtl8168.c` form is described here.  The driver then offers
+  `NET_DEVICE_CAP_SG` and `NET_DEVICE_CAP_TSO4`, up to 64000 bytes and 64
+  segments (Linux's values for this descriptor layout), and sends a TSO
+  packet as one frame of several descriptors: the headers (in place or in the
+  first slot's bounce buffer), then each lent fragment in place.  Every
+  descriptor carries the large-send request, the TCP header's offset and the
+  segment size; the first descriptor is given to the controller last, and the
+  packet, which holds the fragments' references, stays on the last slot until
+  the frame is sent.  Descriptors are reclaimed one by one, as the controller
+  gives each back.  A packet the descriptors cannot carry is refused with
+  `EOPNOTSUPP`, and TCP sends its segments one by one.  `rtl8125.c` has no TSO
+  (its 32-byte descriptors have no public source for the large-send bits).
 
 ### 1.2.1 Intel Gigabit Ethernet Driver
 
@@ -200,7 +232,44 @@ host test runs.
   implemented.
 
 It shares the stack contract above (poll-driven, `ENOBUFS` on a full ring,
-`NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`, received checksums marked).
+`NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`, received checksums marked,
+and, as `rtl8168.c`, `NET_DEVICE_CAP_TX_DONE` with the frames left on the
+ring at link down given back by a restart; its sent-frame interrupt is the
+transmit descriptor write-back, ICR.TXDW, unmasked as Linux's `e1000e` does
+in `IMS_ENABLE_MASK`).
+
+- **TCP segmentation offload (82574L only, boot parameter
+  `intel-gbe.tso=on`; off by default, not yet run on a controller).**  A
+  controller that is an 82574 (decided by its table entry's kind, not by the
+  PCI number) offers `NET_DEVICE_CAP_SG` and `NET_DEVICE_CAP_TSO4`, with
+  65536 bytes (Ethernet header included, Linux's default limit for `e1000e`)
+  and at most 38 fragments, when the token is on the boot command line.  It
+  logs `intel-gbe: em0 TCP segmentation offload on`.  An I219 offers neither
+  (the PCH's erratum, as Linux and FreeBSD treat it) and logs that the token
+  was not offered.  A TSO packet is sent as one frame of several descriptors:
+  a context descriptor (the IPv4 and TCP offsets and checksum places, the
+  headers' length, the segment size, and the payload length with the
+  segmentation bit), then a data descriptor of a copy of the headers in the
+  next slot's bounce buffer plus the first four bytes of the first fragment
+  (Linux's `e1000_xmit_frame` pulls those bytes so the first buffer is more
+  than the headers), then one data descriptor per fragment (the first one
+  without those four bytes); each carries the segmentation and checksum-insert
+  bits and only the last asks for its status.  The copy of the headers has the
+  IPv4 total length and header checksum zeroed (the controller fills them in
+  for each segment); the TCP checksum field is the stack's pseudo-header sum
+  without a length.  The packet, which holds the fragments' references, stays
+  on the last slot until the frame is sent.  One data descriptor holds no more
+  than the controller's transmit packet buffer allows
+  (`(PBA >> 16) KB - 96`, at most 24 KB, read once the interface is open); a
+  frame that needs more, or that does not fit (a fragment of four bytes or
+  fewer first, headers with the pulled bytes over a 2048-byte buffer,
+  an offset a context cannot name) is refused with `EOPNOTSUPP`, and TCP sends
+  its segments one by one.  The link's speed is not looked at (Linux's
+  `e1000e` keeps TSO on at 10 and 100 Mbit/s in practice; FreeBSD's `em(4)`
+  masks it there).  The FreeBSD workaround that ends a TSO frame with a
+  four-byte descriptor is not taken, as the Linux driver of this controller
+  does not have it.  FreeBSD's `em(4)` keeps TSO off by default on every
+  controller, and no 82574L has run this code yet.
 
 ### 1.3 TCP
 
@@ -208,56 +277,94 @@ TCP is [`tcp.c`](../../src/kern/net/tcp.c) with the CUBIC arithmetic in
 [`tcp-cubic.c`](../../src/kern/net/tcp-cubic.c); a connection's state is
 `struct tcp_socket` in
 [`tcp-socket.h`](../../include/kern/net/tcp-socket.h).  This section states
-how the implementation is organised today and how the loss recovery,
-congestion control and window features that it still lacks against Linux
-and FreeBSD are to be added.
+how the implementation is organised and why each part is built the way it is
+(1.3.1), what is not built (1.3.2), and each part in turn (1.3.3 to 1.3.9).
+What a program or an administrator sees (the socket options, `TCP_INFO`, the
+system variables, `net.tcpstats`, the offloads and the limits) is in
+[`tcp.md`](../specs/tcp.md) and [`sysctl.md`](../specs/sysctl.md).
 
-#### 1.3.1 How it works today
+#### 1.3.1 How it works
 
-- **Send ring.**  Every segment sent is a copy in a fixed ring of
-  `CONFIG_TCP_SEND_QUEUE_MAX` (768) `struct tcp_pending` entries, oldest
-  first.  An entry is *sent* (handed to the device), *unsent* (refused by the
-  device or the packet pool, or rewound by a timeout), and carries its SACK
-  mark (`sacked`) and whether it was resent in the current recovery
-  (`resent`).  An acknowledgement retires the entries it covers.
+- **Send ring.**  Every segment sent is a copy in a ring of `struct
+  tcp_pending` entries, oldest first (`send_capacity` entries).  On the
+  64-bit machines the ring starts at `TCP_SEND_QUEUE_START` (768) and grows,
+  doubling, up to `TCP_SEND_QUEUE_MAX` (4096) as the send buffer does
+  (1.3.7); the 32-bit boards keep 8.  An entry is *sent* (handed to the
+  device), *unsent* (refused by the device or the packet pool, or rewound by
+  a timeout, or held back by pacing or TCP small queues), and carries its
+  SACK mark (`sacked`), its loss mark (`lost`) and whether it was resent in
+  the current recovery (`resent`).  An acknowledgement retires the entries it
+  covers.
 - **One worker, deadlines.**  All timers run in the network worker
   ([`core.c`](../../src/kern/net/core.c)): each pass runs `tcp_timer_run()`,
   polls the devices, takes input, and flushes the delayed acknowledgements;
   the worker then sleeps until the earliest deadline that
   `tcp_timer_next_deadline()` reports.  A connection's deadlines are the
-  retransmission timeout (`retransmit_deadline`), the tail loss probe
-  (`tlp_deadline`), the output retry of refused segments, keepalive, and the
-  closing states' waits.  The clock is `sched_ticks()` in milliseconds.
-- **Round trip.**  One segment per round trip is timed (`rtt_timing`), in
-  ticks, so a LAN's round trip shorter than a millisecond gives a smoothed
-  round trip of 0.  The timeout is RFC 6298's with a 200 ms floor on the
-  variation term, Karn's rule and exponential backoff.
-- **Loss recovery.**  Three duplicate acknowledgements start NewReno's fast
-  recovery (RFC 6582).  With SACK the duplicates count only when they report
-  a segment newly held, and the holes are resent by RFC 6675's NextSeg (its
-  first rule) with SetPipe.  A timeout rewinds every segment after the oldest
-  (go-back-N) and restarts in slow start.  The tail loss probe (RFC 8985
-  section 7) resends the last segment two round trips after the last send;
-  an acknowledgement beyond it without a D-SACK is a repaired loss and cuts
-  the window once.
-- **Congestion control.**  Reno and CUBIC (RFC 9438), chosen per socket
-  (`TCP_CONGESTION`) or by default (`net.tcp.congestion`).  Slow start grows
-  by at most two segments an acknowledgement (RFC 3465), and a window that
-  the sending does not fill does not grow (RFC 7661).
-- **Windows.**  Window scaling (this end's shift is 5), receive buffer
-  auto-tuning on the 64-bit machines, receiver silly window avoidance, the
-  persist timer, Nagle and `TCP_NODELAY`.  The send buffer is fixed at
-  1152 KiB, about the ring.
-- **Counters.**  `net.tcpstats` (`struct tcp_stats_entry`,
-  [`<uapi/sysctl.h>`](../../include/uapi/sysctl.h), version 2) gives each
-  socket's state and counts.
+  retransmission timeout (`retransmit_deadline`), the loss timer (the tail
+  loss probe or RACK's reordering timer, `loss_deadline`), the output retry
+  of refused, paced or held segments, keepalive, and the closing states'
+  waits.  The scheduler's clock, `sched_ticks()`, is in milliseconds; TCP's
+  own clock, `tcp_now_us()`, is in microseconds.
+- **Round trip.**  Every acknowledgement that retires or newly SACKs an
+  entry never resent gives a sample in microseconds (1.3.3), and with
+  timestamps an echo gives one where Karn's rule leaves none (1.3.7).  The
+  timeout is RFC 6298's with a 200 ms floor on the variation term, Karn's
+  rule and exponential backoff.
+- **Loss recovery.**  A loss is found by the SACK scoreboard (RFC 6675's
+  IsLost), by three duplicate acknowledgements, by RACK (RFC 8985) and, for a
+  tail, by the probe timeout (1.3.4).  Recovery spreads the window's
+  reduction (PRR) and undoes it when the resends were needless (D-SACK,
+  Eifel, F-RTO; 1.3.5).  A timeout is checked for being spurious (F-RTO) and
+  otherwise rewinds every segment after the oldest (go-back-N) and restarts
+  in slow start.
+- **Congestion control.**  Reno, CUBIC (RFC 9438, the default) and BBR
+  (version 3, 1.3.9), chosen per socket (`TCP_CONGESTION`) or by default
+  (`net.tcp.congestion`).  For Reno and CUBIC, slow start grows by at most
+  two segments an acknowledgement (RFC 3465), ends early on a growing round
+  trip (HyStart++), a window that the sending does not fill does not grow
+  (RFC 7661), an idle connection restarts from the initial window, and
+  pacing is available (1.3.6).  ECN and Accurate ECN follow `net.tcp.ecn`
+  (1.3.9).
+- **Windows and buffers.**  Window scaling (this end's shift is 7 on the
+  64-bit machines, 5 on the 32-bit boards), receive and send buffer
+  auto-tuning on the 64-bit machines (1.3.7), receiver silly window
+  avoidance, the persist timer, Nagle and `TCP_NODELAY`.
+- **Path and handshake.**  IPv4 path MTU discovery with a black hole
+  fallback, `TCP_MAXSEG` (1.3.8); a listen backlog of 128, SYN cookies and
+  TCP Fast Open (1.3.9).
+- **Output.**  Every segment of a connection goes to the device under the
+  connection's output lock, so the device takes them in the order their
+  headers were written.  TCP segmentation offload, GRO and TCP small queues
+  are built and off by default; a boot token turns each on (1.3.9).
+- **Counters and switches.**  `net.tcpstats` (`struct tcp_stats_entry`,
+  [`<uapi/sysctl.h>`](../../include/uapi/sysctl.h), version 4) gives each
+  socket's state and counts; `TCP_INFO` gives a connection's own (1.3.8);
+  each feature that changes behaviour has a switch under `net.tcp`
+  (1.3.3).
 
-#### 1.3.2 What is missing, and in what order it is added
+#### 1.3.2 What is not built, and the order the parts were added in
 
-The order puts first what can stop a flow for a timeout (the 0.2 to 1 s
-pauses seen on 2.5 and 10 Gbit/s links), then what makes recovery and slow
-start less abrupt, then what improves the speed and the reach of the path.
-Each step builds and is checked on its own.
+Not built:
+
+- TSO of IPv6 (`TSO6`), which would also need an IPv6 transmit checksum
+  capability that no driver offers; TCP makes TSO packets for IPv4 only.
+- TSO on the RTL8125 family (its 32-byte descriptors have no public source
+  for the large-send bits) and on an I219 (its chipset's erratum).
+- LRO (hardware receive offload), which the Realtek controllers do not have
+  and which merges what the GRO rules refuse; software GSO, which saves
+  nothing here (1.3.9).
+- BBR as the default congestion control (it is selectable; CUBIC stays the
+  default until BBR has passed the checks on real machines).
+- Packetization-layer path MTU discovery (RFC 4821) and any upward probing
+  after the black hole fallback; the slow decay of a window the application
+  leaves unused (RFC 2861); `TCP_CORK` and `TCP_NOPUSH`.
+- A congestion control per route (a socket's choice or `net.tcp.congestion`
+  is all there is).
+
+The parts were added in an order that put first what can stop a flow for a
+timeout (the 0.2 to 1 s pauses seen on 2.5 and 10 Gbit/s links), then what
+makes recovery and slow start less abrupt, then what improves the speed and
+the reach of the path.  Each step builds and is checked on its own.
 
 | Step | Adds | Needs |
 | --- | --- | --- |
@@ -267,6 +374,9 @@ Each step builds and is checked on its own.
 | 4. Slow start and sending | HyStart++ (RFC 9406) for Reno and CUBIC; the restart window after idle (RFC 5681 section 4.1); pacing | 1 (HyStart++ needs per-acknowledgement samples) |
 | 5. Timestamps and buffers | RFC 7323 timestamps (RTTM, PAWS) and Eifel detection (RFC 3522) for the undo; send buffer auto-tuning; a ring that grows | 1, 3 |
 | 6. Path and options | IPv4 path MTU discovery (RFC 1191, RFC 5927 checks) with black hole fallback; `TCP_MAXSEG`; `TCP_INFO` | none |
+| 7. Congestion signals | ECN (RFC 3168) and AccECN (RFC 9768); BBR as a third congestion control (1.3.9) | 3, 4 |
+| 8. Handshake | listen backlog 128; SYN cookies (RFC 4987); TCP Fast Open (RFC 7413) | 5, 7 |
+| 9. Offloads | serialized output per connection; driver TSO, GRO and TCP Small Queues (off by default) | 4, 5, 7 |
 
 #### 1.3.3 Foundation
 
@@ -298,6 +408,19 @@ Each step builds and is checked on its own.
   `struct tcp_stats_entry` with `TCP_STATS_VERSION` 3 and a
   `TCP_STATS_HAVE_RECOVERY` bit; `sysctl` prints them.  This changes the
   `net.tcpstats` ABI, which only the in-tree `sysctl` reads.
+- **Switches.**  Each feature that changes how a connection behaves has a
+  `uint32_t` switch of 0 or 1 under `net.tcp` (`<uapi/sysctl.h>`,
+  `tcp_switch_get()` and `tcp_switch_set()`), which the superuser sets for
+  every connection from its next decision on: `net.tcp.rack` (3, on),
+  `net.tcp.frto` (4, on), `net.tcp.slow_start_after_idle` (5, on),
+  `net.tcp.pacing` (6, off), `net.tcp.hystart` (7, on),
+  `net.tcp.timestamps` (8, on; new connections only),
+  `net.tcp.pmtud` (9, on) and `net.tcp.pmtud_blackhole` (10, on).  The
+  other names under `net.tcp` are `net.tcp.congestion` (1, the congestion
+  control new sockets start with), `net.tcp.ecn` (11), `net.tcp.syncookies`
+  (12) and `net.tcp.fastopen` (13), which take more than 0 and 1 (1.3.9), and,
+  in a test build only, `net.tcp.test_loss` (2).  [`sysctl.md`](../specs/sysctl.md),
+  `sysctl(7)` and `sysctl(8)` list the same.
 - **Test loss hook.**  `CONFIG_TCP_TEST_LOSS` (0 by default, set only by a
   test image's configuration) compiles a drop point into TCP's output and
   input.  In such a build only, `net.tcp.test_loss` takes a rule: the
@@ -389,6 +512,33 @@ Each step builds and is checked on its own.
   the connection back there.  `last_send_ticks` is kept per connection.
   RFC 7661's non-validated window stays as it is for application-limited
   sending.
+- **Congestion window validation (RFC 7661, as Linux 7.2's
+  `tcp_cwnd_validate` and `tcp_is_cwnd_limited`).**  Each sending that
+  handed the device a segment, or ended with the window full, is measured
+  at its end (`tcp_cwnd_validate_locked`): the window is full when it has
+  no room for another segment by the measure the sending is held to (what
+  was sent and not acknowledged; PRR's pipe in a recovery), or when it held
+  a queued segment back.  The measure runs over a window of data, to
+  `cwnd_usage_end`, the end of what was sent when it began: within it a
+  full window is kept (`cwnd_limited`), and while it is not full the most
+  sent and not acknowledged (`cwnd_max_flight`, SACKed bytes too, as
+  Linux's `packets_out`); the first sending after the acknowledgements pass
+  its end starts the next one.  Reno and CUBIC grow only while
+  `cwnd_limited`, or in slow start while the window is less than twice
+  `cwnd_max_flight`, so a sending that uses half the window still doubles
+  it in slow start and no more; CUBIC notes the unused time so that its
+  epoch does not count it.  The writer keeps the ring full to the window,
+  so what is sent, not what is queued, is measured: a window the device's
+  queue (TCP Small Queues), the peer's window or the application keeps
+  from being filled stops at about twice the flight.  Where the window is
+  set apart from its growth (the start of the sending, the end of a
+  recovery, an undo, a timeout, a smaller segment size, another congestion
+  control), the measure starts afresh, not full, with the flight then;
+  Linux carries it over.  The resends of recovery and of the timer are not
+  measured, as Linux's `tcp_xmit_retransmit_queue` does not.  Linux's slow
+  decay of a window unused for a timeout (`tcp_cwnd_application_limited`,
+  RFC 2861) is not done.  `net.tcpstats` shows `cwnd_limited` as
+  `TCP_STATS_CWND_BLOCKED`.
 - **Pacing (`net.tcp.pacing`, off by default).**  A pacing rate of
   `ratio x cwnd / SRTT` (ratio 2 in slow start, 1.2 after, as Linux) and
   `pace_next_us`: each data segment handed to the device for the first
@@ -434,34 +584,331 @@ Each step builds and is checked on its own.
   cleared; either way the cut is undone (`undo_events`), as Linux's
   `tcp_try_undo_loss` and `tcp_try_undo_partial`.  The D-SACK undo stays for
   peers without timestamps and for the resends after the first.
-- **Send buffer auto-tuning.**  The send buffer starts smaller and grows
-  with the window (twice the congestion window, as Linux's `tcp_wmem`),
-  up to its maximum; `SO_SNDBUF` turns it off.  Whether the ring and the
-  window scale grow past today's 768 segments and 1 MB (for paths whose
-  bandwidth-delay product is larger) is a decision for the user.
+- **Send buffer auto-tuning (`send_auto`, 64-bit machines).**  The send
+  buffer starts at 1152 KiB and grows with the congestion
+  window to twice it (as Linux's `tcp_wmem`) on each acknowledgement that
+  grows the window, up to what the largest ring holds in full segments
+  (4096 × `send_mss`); it never shrinks.  The size grown to is kept apart
+  (`send_auto_bytes`) from the socket's `send_hiwat_bytes`, and the larger
+  of the two is in force while `send_auto` is set, so an `SO_SNDBUF` set
+  meanwhile is not overwritten.  `SO_SNDBUF` clears `send_auto` for good,
+  and a child of a listener that had it set takes the listener's buffer
+  fixed (as with `SO_RCVBUF`).
+- **A ring that grows.**  The ring is `send_capacity` entries allocated
+  apart from the socket: `TCP_SEND_QUEUE_START` (768) when the socket is
+  made, doubling up to `TCP_SEND_QUEUE_MAX` (4096); the 32-bit boards keep
+  8.  A writer that finds the ring full grows it when the ring alone holds
+  the segment back (the windows and the buffer have room) and the buffer
+  is larger than the ring holds in full segments, so the ring follows the
+  buffer, and the buffer the window.  A growth adds no more entries than
+  half of the standard packets the pool has free for held copies at that
+  moment (the pool's free packets less `PACKET_BUF_HOLD_RESERVE`), so a
+  second large sender finds as many and the receive queues and the frames
+  passing through keep the rest.  The larger ring is allocated with no lock
+  held; under the socket lock the entries move into it oldest first
+  (`send_first` becomes 0) unless another writer grew it meanwhile, and the
+  old ring is freed after.  A pointer to an entry is therefore good only
+  while the socket lock is held.  Positions in the ring go through
+  `tcp_send_slot()` (one subtraction at the end instead of a remainder).
+  `net.tcpstats` reports the ring's size as `send_ring`.
+- **The copies taken off the ring.**  `struct tcp_discard`, which carries
+  the copies an acknowledgement or a reset takes off the ring to be freed
+  after the lock, is a chain through the packets' `next` rather than an
+  array the size of the ring (4096 pointers would not fit a kernel stack).
+  A copy another holder still has (the device sending it, whose queue may
+  chain it through `next`, or a resend in progress) only loses the ring's
+  reference there; the last holder's free returns it to the pool.
+- **The pool.**  A 64-bit machine's pool is 16384 standard packets (about
+  38 MB, `include/kern/net/packet-buf.h`), so one connection can keep
+  4096 segments in flight and leave as many to the others.  What follows
+  the pool's size grows with it: the network input queue's limit (the
+  pool), a datagram socket's largest queue (an eighth of the pool), and
+  the receive queues' shared budget (a quarter of the pool).
+- **The receive buffer's limit.**  A TCP socket on a 64-bit machine takes
+  `SO_SNDBUF` and `SO_RCVBUF` up to 4 MB (`TCP_BUFFER_MAX`, set in the
+  socket's `buffer_max_bytes`), and its receive buffer grows by itself to
+  that much (`TCP_RECEIVE_AUTO_MAX`), as Linux's `tcp_rmem` and FreeBSD's
+  `recvbuf_max` let it reach a few MB: 2.5 Gbit/s over a 10 ms round trip
+  takes 3 MB.  Its window scale is 7 (65535 << 7 is just under 8 MB, << 6
+  just under 4 MB), so the window goes in steps of 128 bytes.  Every other
+  socket (UDP, raw, local, route, packet) and the 32-bit boards' TCP keep
+  the common limit of 1 MB (`SOCKET_BUFFER_MAX`, and TCP's scale 5 there).
+  A 4 MB buffer counts 4096 packets of the receive queues' shared budget
+  (a quarter of the pool, 4096 beyond each queue's own 128), so one
+  connection at a time grows to it in full; the next ones grow as far as
+  the budget has left.  Between two zedBSD machines the window (4 MB) now
+  reaches past the starting ring, so the ring grows.
 
 #### 1.3.8 Path and options
 
-- **IPv4 path MTU discovery (RFC 1191).**  TCP sets DF already.  ICMP
-  destination unreachable, fragmentation needed (type 3, code 4), is read
-  in [`icmp.c`](../../src/kern/net/icmp.c), checked against the quoted TCP
-  header (a sequence number between `SND.UNA` and `SND.NXT`, RFC 5927
-  section 4.1) and handed to a `tcp4_path_mtu_lowered()` that shares the
-  IPv6 path's code (`tcp6_path_mtu_lowered()`); the route keeps the MTU.
-  Not below 552 bytes.  The 1460-byte segment cap towards gateways stays as
-  the starting point.
-- **Black hole fallback (Linux's `tcp_mtu_probing` = 1).**  When the
-  timeout fires twice on a full-sized segment, the segment size falls to
-  1024 bytes for the connection.
-- **`TCP_MAXSEG`.**  Lowers this end's segment size (and the MSS a SYN
-  offers when set before connect); reading gives `send_mss`.
-- **`TCP_INFO`.**  A `struct tcp_info` filled from the same fields as
-  `net.tcpstats`; its layout is a decision for the user.
+- **IPv4 path MTU discovery (RFC 1191, `net.tcp.pmtud`, on by default).**
+  TCP sets DF on every IPv4 packet already (the stack does not fragment).
+  [`icmp.c`](../../src/kern/net/icmp.c) reads a destination unreachable,
+  fragmentation needed (type 3, code 4): the quoted IPv4 header must be a
+  TCP segment from one of this host's addresses, and the MTU must be
+  smaller than the packet refused (an MTU of 0, from a router before RFC
+  1191, takes the next plateau of RFC 1191's table below it; less than 552
+  is taken as 552, Linux's `min_pmtu`, so a forged message cannot make the
+  segments tiny).  `tcp4_path_mtu_quotes_segment()` then finds the
+  connection by the quoted addresses and ports and takes the message only
+  past the handshake and when the quoted sequence number lies in
+  `SND.UNA <= SEG.SEQ < SND.NXT` (RFC 5927 section 4.1; `send_max`, the
+  most ever sent, stands for `SND.NXT` as BSD's `snd_max` does).  The MTU
+  is kept in a table of 16 destinations in `icmp.c` for ten minutes (RFC 1191
+  section 6.3), as ICMPv6 keeps its own, and `tcp_path_mss()` takes it for
+  later connections; `tcp4_path_mtu_lowered()` cuts the connections to the
+  destination at once.  The cut is shared with IPv6's Packet Too Big
+  (`tcp_path_mss_lower_locked()`): the segment size less the timestamps
+  option, the entries already sent that are larger unsent again from the
+  first of them and sent cut, not counted as a loss, and `pmtu_changes`
+  counted.  The 1460-byte cap towards a
+  gateway stays as the starting point.  With the switch off, the messages
+  are ignored.
+- **Black hole fallback (`net.tcp.pmtud_blackhole`, on by default;
+  Linux's `tcp_mtu_probing` = 1).**  When the retransmission timeout of a
+  full-sized segment fires the second time in a row (`rto_backoff` 2) past
+  the handshake, the connection's segment size falls to 1024 bytes
+  (`TCP_BLACKHOLE_MSS`, less the timestamps option, Linux's `tcp_base_mss`)
+  and the resend and the segments after it are cut to it.  It stays for the
+  connection (no upward probing; PLPMTUD, RFC 4821, is not done) and counts
+  in `pmtu_changes`.
+- **A floor under the peer's MSS.**  However small the MSS a peer's SYN
+  offers, a connection sends segments of at least 48 bytes
+  (`TCP_SEND_MSS_MIN`, Linux's `tcp_min_snd_mss`, which it added for
+  CVE-2019-11479), less the timestamps option: an offer of a few bytes
+  would otherwise cut every write into as many packets of the shared pool.
+- **`TCP_MAXSEG` (Linux's and FreeBSD's number 2).**  An int from 88 to
+  65535 kept as `user_mss`: `tcp_path_mss()` caps both the MSS a SYN offers
+  and the size the connection starts with by it; on an open connection a
+  smaller value cuts `send_mss` at once (less the timestamps option); it
+  never raises them.  A child of a listener takes the listener's.  Reading
+  gives `send_mss`, before the connection has one the cap, or else 536, as
+  Linux gives it.
+- **`TCP_INFO` (FreeBSD's number 32 and `struct tcp_info`,
+  `include/uapi/tcp-info.h`).**  Read only, cut to the length given (the
+  socket option buffer of the system calls is 256 bytes for it).  The
+  fields FreeBSD fills are filled from the same fields as `net.tcpstats`:
+  the state in FreeBSD's `TCPS_*` numbers (this stack's enum differs, so
+  the header defines them), `TCPI_OPT_*`, the window scales, the timeout
+  and the round trip in microseconds (`tcpi_rttmin` from RACK's five-minute
+  minimum), the sizes, windows and sequence numbers, the resends, segments
+  out of order, zero windows sent and tail loss probes (with their bytes,
+  a count kept for it), the SACK blocks held, the duplicate
+  acknowledgements in a row, and the time since payload last arrived
+  (`last_data_in_ticks`).  The fields with two underscores stay 0, except Accurate
+  ECN's byte counts (1.3.9), and so do the TOE ones.  The fields are
+  tabulated in [`tcp.md`](../specs/tcp.md).
 
-#### 1.3.9 Not planned now
+#### 1.3.9 Congestion signals, handshake and offloads
 
-TSO and GSO (driver offload), GRO and LRO, SYN cookies, TCP Fast Open, BBR,
-and ECN and AccECN are outside this plan unless the user decides otherwise.
+This comes in three steps, in this order:
+
+- **Step 7:** ECN, AccECN and BBR. Built (`tcp.c`, `tcp-bbr.c`).
+- **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Built (`tcp.c`, `tcp-cookie.c`).
+- **Step 9:** serialized output for each connection, TSO of IPv4, GRO of TCP over IPv4 and TCP Small Queues (built; TSO, GRO and TCP Small Queues are off by default).
+
+Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
+
+**ECN (RFC 3168), `net.tcp.ecn`.**
+- Values of the switch, as FreeBSD 15.0's `net.inet.tcp.ecn.enable`. 0 is off. 1 asks for ECN and accepts it. 2 only accepts it (the default). 3 asks for AccECN and accepts AccECN or classic ECN. 4 accepts AccECN or classic ECN and asks for neither. A connection takes the value when it opens (`ecn_mode` on the active side); one already open keeps what its handshake agreed (`ecn_on`).
+- Negotiation:
+  - An ECN-setup SYN carries ECE and CWR. An agreeing SYN-ACK carries ECE without CWR.
+  - A SYN-ACK with both ECE and CWR comes from a reflecting middlebox; it is not ECN agreement unless AccECN was asked for.
+  - If the ECN-setup SYN times out, the next SYN goes without ECN (RFC 3168 section 6.1.1.1). Once that has happened, `ecn_on` is never set for the connection, even if a late SYN-ACK says yes.
+  - On the passive side, a resent SYN-ACK goes without ECN flags (or the AccECN option). The server keeps its feedback mode but marks none of its own data from then on (`ecn_ect` cleared), because the client may have taken the plain SYN-ACK.
+- Which segments carry ECT:
+  - Only new data segments carry ECT(0). `tcp_output_segment` decides at each send from its `output` argument (`TCP_OUTPUT_NEW_DATA`: the first sending of an entry, by `tcp_send_segment_carried` or by `tcp_send_unsent` for an entry not rewound). Nothing is stored on the ring copy.
+  - SYNs, pure acknowledgements, window probes, rewound entries sent again by `tcp_send_unsent`, timer and SACK resends, and tail loss probes go Not-ECT (RFC 3168 sections 6.1.4, 6.1.5 and 6.1.6).
+  - TCP keeps owning the two ECN bits; `IP_TOS` and `IPV6_TCLASS` still cannot set them.
+- Receiving a mark:
+  - IPv4 and IPv6 input record the received ECN field (2 bits, `packet->ecn`) on every packet, not only for sockets that asked for the traffic class; packet copies keep it.
+  - IPv6 reassembly combines the field as RFC 3168 section 5.3 says, and IPv6 input reads it from the reassembled header. IPv4 input drops fragments today, so it needs nothing.
+  - The receiver sets ECE on everything it sends from a CE packet until a segment with CWR arrives (`ecn_ece`, read by the output without the socket lock).
+- Reacting to ECE. The sender reacts at most once per round trip: not again before what was sent at the last cut (`ecn_recover`) is acknowledged. It cuts the window as for a loss: Reno halves the flight, CUBIC uses its beta, and with SACK, PRR spreads the reduction until `ecn_recover` is acknowledged (the window does not grow meanwhile). It resends nothing.
+  - It sets CWR on the first sending of its next new data segment (`ecn_cwr`).
+  - ECE ends HyStart++'s slow start.
+  - A mark during a loss recovery or F-RTO's check cuts nothing more but turns off every undo for the episode (D-SACK, Eifel, F-RTO; `ecn_no_undo`), because the cut answers congestion that really happened. It is not a loss for RACK or F-RTO.
+- `TCP_INFO`:
+  - fills `TCPI_OPT_ECN` (and `TCPI_OPT_ACE`);
+  - fills `tcpi_received_ce` (CE packets received) and `tcpi_delivered_ce` (the marks the peer reported: under RFC 3168 one for each ECE the sender reacted to).
+- `net.tcpstats` (version 4, `TCP_STATS_HAVE_ECN`): `ecn_state`, `ce_in`, `ce_delivered`, `cwr_out` and `ecn_cuts`.
+
+**AccECN** (Accurate ECN feedback, RFC 9768).
+- Negotiation uses AE, CWR and ECE in the SYN (table 2 of the RFC). AE is the low bit of the data-offset byte, which `tcp_output_segment` now writes whole, so the output sets that bit itself.
+  - The server agrees to AccECN for a SYN with all three flags, or any combination but none and CWR with ECE (section 3.1.3), when `net.tcp.ecn` is 3 or 4; with 1 or 2 it answers an AccECN SYN with classic ECN.
+  - The SYN-ACK echoes the IP ECN field the SYN came with.
+  - The client takes classic ECN from (0,0,1), no ECN from (0,0,0) and the reflection (1,1,1), and AccECN from the rest, (1,0,1) counting as the field unchanged.
+- Feedback:
+  - The receiver keeps r.cep (from 5), r.e0b and r.e1b (from 1) and r.ceb, counting every acceptable non-SYN packet and its payload by codepoint. Every non-SYN segment carries r.cep's low three bits in ACE.
+  - The client's pure acknowledgements carry the handshake encoding of the SYN-ACK's IP ECN field (table 3) until data arrives; a CE on the SYN-ACK raises r.cep to 6 once.
+  - The server reads the ACE of the pure acknowledgement without SACK that completes its handshake by table 4: 0 means it marks nothing and does not respond; a CE is congestion (s.cep becomes 6).
+  - An acknowledgement is sent at once for a data segment marked CE after one that was not (Change-Triggered ACK), and when two CE marks (three without data owed) arrived since the last acknowledgement (Increment-Triggered ACK). A segment that GRO merged counts as each of its packets (when GRO is on).
+  - The sender reads ACE only from an acknowledgement that delivered data (newly acknowledged or SACKed bytes), so one overtaken on the way cannot wind the count. Over more than seven delivered packets ACE may have wrapped: the sender takes the safe reading of appendix A.2.1 unless the AccECN option's CE bytes show the small count right (A.2.2, with Linux's reading of no CE bytes).
+  - The AccECN option (kind 172, order 0, all three 24-bit fields, after a NOP) goes on the first SYN-ACK and on pure acknowledgements without SACK blocks when a byte counter moved since the last option, or on the client's acknowledgement of the SYN-ACK. It gives way to SACK blocks and is never on data segments; when it does not go, the ACE counter alone carries the feedback. The receiver of the option reads both orders and any length.
+- Fallbacks:
+  - A mangled field on the handshake (the SYN or SYN-ACK, both sent Not-ECT, reported as arriving otherwise) stops that end marking its data; it still feeds back and still responds (section 3.2.2.3).
+  - A timed-out AccECN SYN is resent without ECN flags; a resent SYN-ACK goes without flags or option.
+  - A peer that answers classic ECN gets classic ECN.
+  - Without an option from the peer, ACE is read the safe way (section 3.2.3.2.3).
+- The AccECN byte fields of `struct tcp_info` keep FreeBSD 15.0's names (`__tcpi_*_bytes`) and are filled under AccECN: the payload bytes received with each codepoint, and those the peer's option reported.
+
+**BBR (selectable; meant to become the default).**
+- zedBSD is mainly a client, so BBR is meant to become the default congestion control. CUBIC stays the default until BBR has passed the checks on real machines. Switching is then one line: `CONFIG_TCP_CC_DEFAULT` in `tcp.c` changes from `TCP_CC_CUBIC` to `TCP_CC_BBR`.
+- So that the switch stays one line, BBR has no other default-dependent setting. It needs no switch of its own to be usable, it paces whatever `net.tcp.pacing` says, and every connection gets the rate-sample fields whatever its congestion control. When the default changes, only the texts that name the default change with it: sysctl(7), ipv4.4 and this section.
+- A third congestion control, `"bbr"` (`TCP_CC_BBR`, 2), chosen with `TCP_CONGESTION` or `net.tcp.congestion`.
+- It follows the IETF's BBR draft, draft-ietf-ccwg-bbr-07 (BBRv3), not Linux's in-tree BBRv1.
+- The model is in a file of its own (`tcp-bbr.c`), apart from TCP's state, and is checked on the host with a simulated path (`tcp-bbr-host`). `tcp.c` feeds it and takes its window and pacing rate.
+- Rate samples (draft section 4.1.2). Each ring entry keeps, at each sending: `rs_delivered`, `rs_delivered_us`, `rs_first_sent_us`, `rs_app_limited`, `rs_in_flight` and `rs_lost`. The connection keeps C.delivered, C.delivered_time, C.first_send_time, C.lost and C.app_limited. Each acknowledgement makes its sample from the newest entry it delivered, cumulatively or by SACK. The sending is marked application-limited at a write and at each acknowledgement when nothing is unsent, the flight is below the window and no recovery runs.
+- The hooks. Under BBR, `tcp_bbr_ack` runs at the end of each acknowledgement that delivered or lost data and sets the window; Reno's and CUBIC's growth, HyStart++, PRR and the restart after idle are not used. Its sample's `cwnd_limited` is the draft's C.is_cwnd_limited, the window full in the current window of data (`cwnd_limited` of the window's validation, 1.3.6), which lets ProbeBW_UP raise `inflight_longterm` and resets the bandwidth estimate's plateau while the bound limits the sending. A RACK loss is `tcp_bbr_lost`; the start of a recovery or a timeout is `tcp_bbr_recovery_enter` (a timeout counts nothing in flight, so one segment goes), its end `tcp_bbr_recovery_exit`, and an undo (D-SACK, Eifel, F-RTO) `tcp_bbr_spurious`. Each sending is `tcp_bbr_transmit`, which restarts from idle.
+- Pacing. BBR always paces at its own rate, whatever `net.tcp.pacing` says. Its window is a cap (`cwnd_gain` times the bandwidth-delay product).
+  - Pacing wakes on the network worker's millisecond tick, so BBR's gain cycle is only as fine as that.
+  - On fast links BBR sends a burst per tick, within its quantum.
+- ECN. BBRv3's ECN response is meant for L4S-style marking. With RFC 3168 ECT(0), this BBR treats a mark as a loss signal of its round only, once per round trip.
+- `net.tcpstats` gives its state, the bandwidth its model uses and its minimum round trip (`TCP_STATS_HAVE_BBR`, `TCP_STATS_CC_BBR`).
+
+**Listen backlog and SYN cookies (RFC 4987), `net.tcp.syncookies` (12).**
+- The backlog limit (`TCP_LISTEN_BACKLOG_MAX`) is 128. The half-open children count against it (`half_open_count + accept_count`).
+- When cookies are used:
+  - only when the half-open children alone fill the listener's backlog, never because the application accepts slowly;
+  - a valid cookie ACK that finds the accept queue full is dropped (the peer resends it), as Linux does.
+- Switch values, Linux's `tcp_syncookies`: 0 never, 1 under that condition (the default), 2 always (for tests).
+- The cookie is the SYN-ACK's ISN (`tcp-cookie.c`, apart from TCP's state and checked on the host by `tcp-cookie-host`):
+  - the top 5 bits: a count of 64-second steps;
+  - the next 3 bits: an index into a table of MSS values (FreeBSD's `tcp_sc_msstab`: 216, 536, 1200, 1360, 1400, 1440, 1452, 1460), the largest not above the peer's offer (536, or 1220 over IPv6, without one);
+  - the low 24 bits: a keyed hash of the four-tuple, the peer's ISN, the whole count and the index.
+- The hash is BLAKE2s, keyed with `tcp_isn_key()`, with the domain byte `TCP_TUPLE_HASH_COOKIE`. It runs over the segment's addresses (`tcp_segment_tuple`, laid out as `tcp_tuple_layout` lays out a connection's), because no endpoint exists yet.
+  - The key is replaced once, when the random generator is seeded. Cookies from before that point fail, and the peer simply retries.
+- Options that survive. Only when the peer offered timestamps (and `net.tcp.timestamps` is on) do the low six bits of TSval carry them, in Linux's layout:
+  - window scale (4 bits; all four set: none);
+  - SACK-permitted (1 bit);
+  - ECN (1 bit). Accurate ECN is restored as RFC 9768 section 5.1 says: when the ACK's ACE is 2 to 7 and `net.tcp.ecn` takes Accurate ECN, classic ECN otherwise.
+  Without timestamps, the cookie SYN-ACK offers none of these, so neither end assumes them. The TSval is never above the clock, so the child's later TSvals are not below it.
+- The SYN-ACK goes through a stateless output path (`tcp_syncookie_send`), like `tcp_send_reset`, because `tcp_output_segment` needs an endpoint. Its segment size comes from the route as a connection's would (`tcp_path_mss_to`, with the listener's `TCP_MAXSEG`), its window is what the listener's buffer gives a child (up to 65535), and it carries no Fast Open or Accurate ECN option.
+- The completing ACK (`tcp_syncookie_ack`):
+  - A listener tries an ACK that matches no connection as a cookie only within two steps (128 s) of the last cookie it sent (always under 2); one that does not check is refused and answered with a reset, as before.
+  - It validates if its acknowledgement minus one checks within two count steps, against SEG.SEQ - 1 as the peer's ISN.
+  - It creates the child as `tcp_passive_syn` would (`tcp_child_inherit_locked`: `tos`, `tclass`, `user_mss`, the buffers, keepalive, the congestion control and the rest), in SYN_RECEIVED with its sequence space starting at the cookie, and its window, edge and segment size those of the cookie SYN-ACK.
+  - The ACK then goes to the child, which completes the handshake. An ACK with data or a FIN that completes a handshake (cookie or not) goes on as a segment of the established connection, not dropped for the peer to resend.
+- Each listener counts the cookies it sent, accepted and refused (`net.tcpstats`).
+
+**TCP Fast Open (RFC 7413), `net.tcp.fastopen` (13; bit 1 client, bit 2 server, Linux's values; default 0).**
+- The socket option is FreeBSD's: `TCP_FASTOPEN` (1025), an int or `struct tcp_fastopen` (`enable`, and a 16-byte `psk`). Setting it fails with EPERM while `net.tcp.fastopen` allows neither side, or on a listener while it does not allow the server, and with EINVAL past connecting. Programs opt in for each socket, because data in a SYN may be replayed.
+- The option is kind 34; this end's cookies are 8 bytes. It goes only on a first SYN or SYN-ACK (never a resent one), and only where it fits beside the other options.
+- Server side.
+  - Cookie: SipHash-2-4 of the client's address (4 or 16 bytes) under a key of TFO's own, as FreeBSD makes it. The key is made at the first SYN that asks for Fast Open and replaced every 120 s; the previous key still checks cookies for one period (FreeBSD's autokey and two keys).
+  - Every SYN with the option to a listener with Fast Open gets the client's cookie, made afresh, in the SYN-ACK.
+  - A SYN with a valid cookie and data. Its data is queued to the child, the SYN-ACK acknowledges it, and the child goes on the accept queue while still in SYN-RECEIVED (`tfo_early`). It can be read at once; a write waits until the handshake ends (or fails with EAGAIN when it may not wait).
+  - At most 64 such children wait for their handshake at once, system-wide (RFC 7413's PendingFastOpenRequests; FreeBSD's limit is half the listen queue, per listener). Past it the SYN is a plain handshake.
+  - A handshake that then fails: a reset or timeout ends the child, and an application that accepted it sees the error on its socket.
+  - Ignoring data: data in a SYN answered with a SYN cookie, with an invalid cookie, or past the pending limit is not taken; the client sends it again after the handshake.
+- Client side, as FreeBSD's:
+  - `connect` on a socket with `TCP_FASTOPEN` sends a cookie request (the option with no cookie) and no data.
+  - `sendto` with the address on such a socket is an implied connect. With a cookie cached for the server, the SYN carries it (or, with a PSK, SipHash-2-4 of it under the PSK) and the first bytes, up to the cached segment size and this end's own, less 40 bytes for the SYN's options. The rest, and all of it without a cookie, go once the handshake is done: a blocking call waits; a non-blocking one returns what the SYN took, or EINPROGRESS. FreeBSD's way; `connect` followed by a write does not put data in the SYN.
+  - A cache of 16 servers (address and port, the least recently used replaced) holds their cookies and segment sizes. A SYN-ACK without the option disables Fast Open to that server for 900 s (FreeBSD's path disable time).
+  - A retransmitted SYN drops the data and the cookie option. A SYN-ACK that acknowledges the SYN but not its data has the data sent again at once as the first segment.
+- `TCP_INFO` fills `TCPI_OPT_TFO` while `TCP_FASTOPEN` is on. `net.tcpstats` counts the cookies sent, the SYN data taken and the fallbacks.
+
+**The congestion control of an accepted connection.** A child takes the listener's congestion control only when the listener chose it with `TCP_CONGESTION` (`cc_chosen`); otherwise it takes `net.tcp.congestion` as it is when the SYN comes, as Linux does. A listener that never chose one therefore follows a later change of `net.tcp.congestion` for the connections it accepts afterwards.
+
+**Serialized output, TSO and software GSO (step 9; TSO is built for IPv4 and off by default).**
+- Serialized output first (built). Every segment of a connection is built and handed to the device under the connection's output lock (`output_lock`, a mutex taken by `tcp_output_segment` with no socket lock held), so the device takes them in the order their headers were written.
+  - Before it, `send_flushing` already kept new data in order: only the writer's own send and the network worker's `tcp_send_unsent` hand new data to the device, one at a time. TCP input, the timers and the output retry all run in the one network worker, so resends were in order with one another. What could pass one another were the writer's or the reader's segments and the worker's (acknowledgements, window updates, resends), whose TSvals only the `ts_last_sent` compare-and-exchange kept in order.
+  - The lock is a mutex because a driver's transmit may sleep (USB and Wi-Fi). It adds no new wait to the worker: the holder waits only on what the worker would wait on if it sent the segment itself (the route, the pool, the driver).
+  - The lock orders what could pass one another: the writer's or the reader's segments and the worker's. Whether it removes the needless resends seen on one real path (each drew a D-SACK, which needs data that arrived out of order) has not been measured.
+- The super-segment (a TSO packet, `PACKET_BUF_TX_TSO`).
+  - It is a newly allocated header packet holding the headers. It owns an array of `{packet reference, offset, length}` (`frags`, at the end of its own storage, at most `PACKET_BUF_FRAGS_MAX`): one `packet_buf_ref` on each ring copy, taken under the socket lock and released when the device frees the packet (`packet_buf_free` releases the fragments with it).
+  - The ring copies are never written. Their payload is read at `storage + payload_offset`, which is unaffected by an earlier send's headers. A copy is lent only at its first sending by the network worker, when no write can append to it any more.
+  - Where: `tcp_send_unsent`, after it marked the first unsent entry sent, extends it (`tcp_tso_take_locked`) with the entries after it that may go now, marking each sent. The writer's own send of a lone entry stays one segment.
+  - Only full-size entries (equal to `gso_size`, the segment size) are chained, sent for the first time; the last may be shorter, and one that is shorter or carries FIN ends the packet.
+  - At most 64 KB including the headers, and within the device's `tso_max_bytes` (the frame, Ethernet header included) and `tso_max_segments`.
+  - FIN and PSH go only on the last segment (the header carries them; the device keeps them there only). CWR, and any segment under Accurate ECN (whose ACE counter lies in the flags), go only through a device that advertises TSO with ECN; otherwise those segments go one by one.
+  - `packet_buf_free`, `copy`, `copy_region`, `physical` and `checksum_finish` get defined behaviour for such a packet (released, refused, refused, the headers only, left alone); `packet_buf_total_length` counts the fragments. Only a device that advertises scatter-gather and TSO4 is given one (`net_device_transmit` refuses it otherwise with `EOPNOTSUPP`); loopback and Wi-Fi never advertise them, ARP and neighbour discovery never hold one (`EOPNOTSUPP` while the next hop is unresolved), and packet sockets only see received frames.
+- What TCP and IP change for it:
+  - The connection keeps what the device of its cached IPv4 way takes of TSO (`route_tso_bytes`, `route_tso_segments`, `route_tso_ecn`), recorded with the way and valid while it is.
+  - The TCP pseudo-header partial sum leaves the length out under TSO.
+  - `ipv4_output_routed` accepts a payload above the MTU only for TSO packets, writes the total length with the fragments, and moves the IPv4 identification past the segments the device numbers.
+  - Resends, probes and the test loss hook never use TSO; test builds turn it off.
+  - A super-segment is no larger than what the windows allow. When pacing is on, it is also no larger than the pacing rate times 1 ms (Linux's TSO autosizing); with pacing off, the bound is the congestion window over 8. Never fewer than 2 segments (Linux's `tcp_min_tso_segs`).
+  - Refusals. `EOPNOTSUPP` (another device, an unresolved next hop) makes every entry of the packet unsent again, the last first, and the rest of that pass sends one segment at a time. A device or pool without room makes them unsent again for the output retry, as for one segment. Otherwise the entries are in flight as the segments the device makes, and `net.tcpstats` counts the packet in `tso_frames`.
+- IPv6. Not built: TCP makes TSO packets for IPv4 only. TSO6 would also need an IPv6 transmit checksum capability (`NET_DEVICE_CAP_TX_CSUM_IPV6_TCP`), which no driver offers yet.
+- Drivers. A frame of a TSO packet is several descriptors on the transmit ring, so the drivers that offer TSO write OWN on the first descriptor last, reclaim descriptors one at a time as the controller gives each back, and keep the packet reference on the last slot (sections 1.2 and 1.2.1). The large-send bits come from the vendors' or other systems' drivers, marked "Value referenced". FreeBSD's `re(4)` keeps TSO off by default, reportedly over corrupt segments, so each driver advertises TSO only when its boot parameter is given, to be tried on the machine's own controller.
+  - Order: `rtl8168.c` (`rtl8168.tso=on`, section 1.2) and the Intel 82574L (`intel-gbe.tso=on`, section 1.2.1; not yet run on a controller), both off by default; none for the I219 (its errata); the RTL8125 family has none.
+- Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
+
+**TCP Small Queues (built).** Off by default; the boot token `tcp.tsq=on` turns it on (`kernel-boot-parameters.md`, section 12), and without it a segment is handed to a device uncounted, as through a device without completions. A connection keeps no more than about a millisecond of its data in a device's queue, so a fast sender does not fill the transmit ring (on a 1 Gbit/s Intel controller, a bulk send was refused tens of thousands of times per 256 MiB before), and what it holds back waits in TCP, where it costs nothing, instead of being built, refused and rewound (`tcp_mark_sent_locked`'s effects are not undone by a refusal). Linux 7.2's TSQ is the model.
+- What counts. Only a device that gives back every packet its transmit accepted, through `net_device_tx_done`, once it no longer reads it (`NET_DEVICE_CAP_TX_DONE`): `intel-gbe`, `rtl8168` and `usb-rtl815x` now. Through any other device nothing is counted or held.
+  - `tcp_output_segment` counts every segment with payload (first sendings, resends, probes; not pure acknowledgements, as Linux does not) against the connection's `tsq_state` before it hands the segment over: the packet carries `tx_done` = `tcp_tsq_done`, `tx_owner` = the connection and `tx_bytes` (its TCP header and payload, a TSO packet's fragments included).
+  - The bytes come back once, at the first of `net_device_tx_done`, `packet_buf_tx_done` and the packet's last free. `tcp_output_segment` keeps a reference across the hand-over, so a refusal anywhere on the way (route, neighbour, device) gives the bytes back at once.
+  - `usb-rtl815x` gives a packet back once it is copied into a transfer's block, as Linux's `r8152` frees each buffer in `r8152_tx_agg_fill`; the four transfers are the device's own queue.
+- The limit. `max(2 segments, rate >> 10)` bytes (about a millisecond), at most 4 MiB (`tcp_limit_output_bytes`'s default in Linux 7.2), and 4 MiB until a round-trip sample gives a rate (Linux's `sk_pacing_rate` starts at ~0). The rate is Linux's pacing rate, kept for every connection whatever `net.tcp.pacing` says: the window, or the flight when larger, over the smoothed round trip, times 2 while the window is under half the slow start threshold and 1.2 after (`tcp_update_pacing_rate`). BBR uses its own pacing rate. Linux's floor is twice the buffer's size; here it is two segments. A resend of an entry made unsent again may keep twice the limit, as Linux's `tcp_xmit_retransmit_queue` passes `tcp_small_queue_check` a factor of 1.
+- The bound by the device. Linux's limit leaves any excess to the qdisc in front of the driver, and byte queue limits keep the ring itself short. Here the device's own queue is all there is, and the limit can be more than that queue holds: the round trip that divides the rate includes the wait on the ring, so with Q bytes queued the limit settles near sqrt(window × ratio × line rate / 1024). On a 1 Gbit/s Intel controller (255 frames, about 377 KB counted) that passes the ring once window × ratio passes about 1.24 MB, for example a window of 620 KB at ratio 2 after an undo restored an infinite slow start threshold. The ring then stays full, and every worker pass was refused again (up to 170000 refusals for a 1 GiB send). So when a device refuses a counted segment because its queue is full (`ENOBUFS` or `EBUSY`, seen in `tcp_tsq_settle`), the connection takes half of what the devices hold of it at that moment as a bound (`tsq_ceiling`, under the socket lock). The bound grows by one segment per smoothed round trip, as a window grows after it was halved, so it finds again the room that other connections or another route give back, and it stops binding past 4 MiB. The limit is the smaller of Linux's limit and the bound, never under two segments; resends are not doubled past the bound. A refusal while the devices hold nothing of the connection (the queue full of other frames) sets no bound. After a refusal, the next pass is held by TSQ and waits for a completion instead of being refused again. A host model of the controller (`tsq-limit-host`) gives about one refusal per growth cycle (5 in 2 s against 120000 without the bound) at the same rate, and the queue's delay falls from 3.3 ms to 2.6 ms.
+- What it holds. New data, and the resend of entries made unsent again (RACK's losses, a timeout's rewind) at twice the limit: `tcp_send_unsent` before each entry or TSO packet, and the writer's own send of a lone entry. The timer's resend of the oldest segment, the SACK resends of a recovery (at most four for each acknowledgement) and the probes always go. With at most one entry in flight nothing is held, as Linux's `tcp_rtx_queue_empty_or_single_skb` says, since no acknowledgement may come to send it.
+- Holding and waking. Holding sets `TCP_TSQ_THROTTLED` in the same compare-and-exchange that read the count, and the output retry on the worker's next pass, with `TCP_SEND_RETRY_MS` (10 ms) as the latest should no completion come. The completion (`tcp_tsq_done`, in the driver's context) subtracts its bytes and clears the flag in one compare-and-exchange on the same word, then wakes the network worker if the flag was set. Count and flag share one word so neither side can miss the other's change.
+- Lifetime, as Linux's `sk_wmem_alloc`. The completion touches the connection only in that one atomic step. `tcp_close` frees the connection at once when no byte is in a device; otherwise it sets `TCP_TSQ_DEAD`, puts the connection on a list, and the network worker frees it on the first pass after the last byte came back (`tcp_tsq_reap`; the completion that takes the count to 0 under `TCP_TSQ_DEAD` wakes it). Everything else the connection held is released at close as before.
+- No counter or sysctl is added; the effect shows as `send_refused` and the device's `tx_dropped` staying near 0.
+- A packet a device holds when its link goes down would keep its bytes counted, and its connection throttled even on another interface, until that device gave it back. So the drivers that report completions give such packets back at link down: `intel-gbe` and `rtl8168` restart the controller when frames are left on the ring, and `usb-rtl815x` drops the frames waiting for a transfer (section 1.2).
+
+**GRO (software, TCP over IPv4; built); no LRO.** Off by default; the boot token `ipv4.gro=on` turns it on (`kernel-boot-parameters.md`, section 12), and without it IPv4 input merges nothing and every segment goes to TCP alone.
+- Where. The network worker takes frames one at a time from one input queue shared by all devices. When IPv4 input (`ipv4.c`, `ipv4_gro`) has found a TCP segment valid and for this host, it looks at the frames queued behind it and takes the ones that follow it (`net_input_take_following` in `core.c`, `ethernet_input_take_following` in `ethernet.c`). It merges only frames already in the queue, so it adds no latency. Each frame taken still goes to the packet sockets on its own, as `ethernet_input` would give it, before IP looks at it.
+- What may head a merge: a segment that is not shared and did not come round the loopback, without IPv4 options or frame padding, carrying payload, whose flags are ACK with at most ECE and CWR, whose options are none or NOP, NOP and timestamps, and whose checksum holds.
+- What may follow it. The next queued frame merges when all of these hold:
+  - it came from the same device with a byte-identical Ethernet header;
+  - it carries payload, so duplicate acknowledgements are never merged;
+  - its sequence number is where the merged payload ends;
+  - its IPv4 header is byte-identical except for length, identification and checksum, which keeps the ECN field equal; the frame length matches the IP length, and the header checksum holds;
+  - its TCP header has the same ports, acknowledgement, data offset byte (header length and AE), window and option bytes (so the same timestamps), and the head's flags, with PSH allowed on the last;
+  - its TCP checksum holds, checked by the device or now (a corrupt one is dropped, as TCP would, and ends the merge);
+  - the merged IP length stays within 65535 and the packet within 64 segments.
+  Anything else ends the merge, and so does a PSH. SACK blocks, the AccECN option, SYN, FIN, RST and URG never merge.
+- The merged packet:
+  - the head keeps its own segment; each merged one hangs from `gro_next`, at its payload, its own headers left in front of it;
+  - the head's IP length is rewritten to count them all (with a new header checksum), and IP input records it in `l3_length`, while trimming the head to its own datagram;
+  - head and merged segments carry `PACKET_BUF_RX_CSUM_IPV4` and `PACKET_BUF_RX_CSUM_L4`; the head carries the segment count (`gro_segs`);
+  - `packet_buf_free` of the head frees the merged segments too.
+- What TCP input does with it:
+  - An established connection takes it whole when it starts at `receive_next` (which only the network worker moves): one lookup, one pass over the acknowledgement, the timestamps (they are the same in each segment) and the window, with the last segment's sequence number for the window update, as the segments one by one would have left it.
+  - The payloads go into the receive queue in order, one packet each, as before (each through `socket_enqueue_stream_advance`, which takes the socket lock for each). One the queue refuses ends it: those after it are refused too, as they would leave a gap, and the acknowledgement goes at once.
+  - It adds N to `ack_owed` (so the acknowledgement every `TCP_ACK_SEGMENTS` goes at the end of the packet that reaches the count), to `segments_in` and `acks_in`, and to Accurate ECN's packet count and CE count; `gro_merges` counts the N - 1 segments merged onto a head.
+  - Anything else (a listener, a handshake, a closing connection, data out of order, repeated or overlapping, and every segment in a kernel built with `CONFIG_TCP_TEST_LOSS`) is taken apart and goes segment by segment, its headers put back, so reordering, trimming, D-SACK, the duplicate acknowledgements and PAWS see each segment as it came.
+  - Fewer acknowledgements go than one by one would send: one for a merged packet that reaches `TCP_ACK_SEGMENTS` or two CE marks, where one by one would have sent one for every such count within it. Linux's GRO acknowledges the same way.
+- LRO. Hardware LRO is not used: the Realtek controllers have none, and it merges what these rules refuse.
+
+**Interfaces the steps added.**
+- `net.tcpstats` version 4, one bump for all the new counts, each part behind a `TCP_STATS_HAVE_*` bit:
+  - ECN: the state agreed, CE received, marks reported, CWR sent, window cuts;
+  - SYN cookies: sent, accepted, refused;
+  - Fast Open: cookies sent, data accepted, fallbacks;
+  - offloads: TSO frames, GRO merges;
+  - BBR: bandwidth, minimum round trip, state;
+  - and `TCP_STATS_CC_BBR`.
+- User-visible names:
+  - `net.tcp.ecn` (11), `net.tcp.syncookies` (12) and `net.tcp.fastopen` (13);
+  - `TCP_FASTOPEN` and its argument;
+  - `"bbr"`;
+  - the AccECN fields of `struct tcp_info`, filled under FreeBSD's names;
+  - the congestion names in `sysctl.h`, sysctl(7) and sysctl(8).
+- `net-device.h` (step 9):
+  - TSO4 and TSO6 capability bits with their limits;
+  - an IPv6 transmit checksum capability;
+  - a scatter-gather capability;
+  - a TSO-with-ECN capability.
+- `packet-buf.h` (step 9):
+  - the received ECN field (2 bits);
+  - `gro_segs`;
+  - the fragment array, `gso_size` and `PACKET_BUF_TX_TSO`, with the changed meaning of free, copy and physical for such packets;
+  - the sender's completion `tx_done`, `tx_owner` and `tx_bytes`, and `packet_buf_tx_done` (TCP Small Queues).
+- `net-device.h`, for TCP Small Queues (step 9): `NET_DEVICE_CAP_TX_DONE` and `net_device_tx_done`.
+- No HAL change is needed: DMA goes through the generic DMA interface, not `hal.h`.
+
+**Tests.**
+- QEMU's user network terminates TCP and marks nothing. ECN is therefore checked between two sockets of the same kernel, with the test hook (`CONFIG_TCP_TEST_LOSS`) given a pattern that marks CE at IP input. That way the IP-layer recording and IPv6 reassembly are exercised, and the hook can drop an ECN SYN to test the fallback.
+- SYN cookies are checked with `net.tcp.syncookies` set to 2: a forged and an expired cookie ACK, and cookies with and without timestamps (options restored or not offered).
+- Fast Open is checked with a wrong cookie and a resent SYN.
+- GRO's merge rules are checked on the host (ethernet and IPv4 input built as the kernel builds them, fed frames from a queue of the test's own): the merged layout and lengths, a final PSH, each refusal (a gap, a repeat, a pure acknowledgement, mixed CE, another acknowledgement, window, timestamp, device, flow, FIN, SACK, padding, the loopback), corrupt checksums and both limits. TCP's handling of a merged packet is checked on a machine receiving bulk data (`gro_merges` above 0, the data intact).
+- The completion's run-once rule (`packet_buf_tx_done`, the last free, a reference held, copies) is checked on the host (`tsq-host`).
+- TCP Small Queues' limit, the bound by the device (set, grown, grown out, the floor, not doubled for resends) and holding are checked on the host with the functions taken from `tcp.c` (`tsq-limit-host`). The test also runs a model of a 255-frame ring at 1 Gbit/s, with and without the bound.
+- The congestion window's validation (full, the window of data, the growth rule, Reno and CUBIC, BBR left alone) is checked on the host with the functions taken from `tcp.c` (`cwnd-validate-host`). A model of a writer that keeps the ring full while the device holds 250 segments stops slow start at 500 segments; one the window alone limits grows two segments an acknowledgement.
+- TSO, BBR, TCP Small Queues and the speeds are checked on real machines only.
 
 ---
 

@@ -130,7 +130,7 @@ the session continues, because a refused create leaves no object behind.
 
 | Node | Who decodes | Unknown command |
 | --- | --- | --- |
-| amdrdna, bcm2711 (VideoCore), ghci, i915, mali, nvrtx, powervr | The driver's own executor in the kernel, one command at a time. | Refused with `ENOTSUP`; the stream stops there. |
+| amdrdna, bcm2711 (VideoCore), ghci, i915, mali, nvrtx, powervr, xe | The driver's own executor in the kernel, one command at a time. | Refused with `ENOTSUP`; the stream stops there. |
 | venus | The Venus renderer on the VM host. The driver only checks that the length is a multiple of 4 and forwards the bytes (virtio-gpu `SUBMIT_3D`). | The host decides. |
 
 Each executor reads commands in order and the first refused command ends the

@@ -1,0 +1,1617 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The native display of an xe node (see native.h).
+ *
+ * The driver keeps the mode the firmware set: nothing here enables a
+ * pipe, a port, a clock or a PLL.  At the binding of the boot framebuffer
+ * display the firmware's display registers are read before any is
+ * written.  When exactly one pipe is lit, its transcoder runs, and its
+ * first plane scans the loader's framebuffer out in linear 32-bit XRGB
+ * with no rotation, offset, asynchronous flip or panel self refresh in
+ * the way, the display engine's power is taken over (power-well.c), the
+ * DMC is loaded (dmc.c), the pipe's refresh is measured from its frame
+ * counter, and two buffers of the plane's extent are made in system
+ * memory and bound into the GGTT with the uncached page attribute the
+ * display reads through.
+ *
+ * A presentation then waits until the flip before it has latched (the
+ * plane's live surface is that flip's surface), and shows the frame one of
+ * two ways:
+ *
+ *   direct  a shared frame the plane can read where it lies is bound,
+ *           with a hold on its pages, and the plane is pointed at it: a
+ *           linear one (at least the plane's extent, rows of whole 64-byte
+ *           units the plane takes, starting on a page) straight into the
+ *           GGTT; a Tile4 one (at least the plane's extent, rows of whole
+ *           tiles the plane takes, starting on a tile) through a display
+ *           page table, since the display reads every tiled surface
+ *           through one: a table of GGTT-format entries, one per page of
+ *           the frame, itself bound into the GGTT on a boundary of 512
+ *           pages, the surface address naming the table.  The
+ *           presentation waits for that flip to latch, so the frame shown
+ *           before is no longer read when the session draws into it
+ *           again.  Up to XE_NATIVE_SLOTS frames stay bound; the one used
+ *           longest ago that the plane does not show gives its place up.
+ *   copied  any other frame: the CPU copies its rows (gathered from the
+ *           tiles of a Tile4 frame) into the buffer the plane does not
+ *           show, writes the lines back (the display does not snoop the
+ *           CPU's caches), and the plane is pointed at that buffer.  The
+ *           presentation returns once the flip is armed.
+ *
+ * Either way the plane's byte order follows the frame's (no swap), and the
+ * write of the plane's surface arms its double-buffered registers, which
+ * take effect at the next vertical blank: a frame is never shown while
+ * it is drawn, and every frame is shown for at least one refresh.  The
+ * latch is seen by reading the live surface every millisecond.
+ *
+ * Frames the GPU drew must have completed when presented, and the GPU's
+ * writes reach memory with its cached coherent page attribute, so a
+ * direct frame needs no flush.  The end of a lease points the plane back
+ * at the firmware's framebuffer, so the text console is on the screen
+ * again, and gives every direct frame back.  A flip that does not latch
+ * within XE_NATIVE_LATCH_MS, or buffers that cannot be made, fail the
+ * native display for the rest of the boot: the plane goes back to the
+ * firmware's framebuffer and the boot framebuffer display copies again.
+ *
+ * The pipe's cursor plane (cursor.c) shows the lease holder's cursor;
+ * the end of a lease hides it.
+ *
+ * XXX: the panel's DBUF share and watermarks stay the firmware's (less the
+ * cursor's part at its end), made for a linear 32-bit surface of the
+ * plane's extent.  A Tile4 frame
+ * fetches in other bursts and may need more; an underrun shows as a torn
+ * or flickering picture.
+ */
+
+#include "native.h"
+#include "bootfb.h"
+#include "cursor.h"
+#include "de-regs.h"
+#include "dmc.h"
+#include "power-well.h"
+#include "../image-layout.h"
+#include "../session.h"
+#include <kern/kcrt.h>
+
+#include <drivers/gpu/gpu-display.h>
+#include <kern/clock.h>
+#include <kern/klog.h>
+#include <kern/kmem.h>
+#include <kern/lock.h>
+#include <kern/sched.h>
+
+#include <uapi/errno.h>
+#include <uapi/gpu-display.h>
+#include <stddef.h>
+
+/* How many frames scanned out where they lie stay bound. */
+#define XE_NATIVE_SLOTS			4U
+
+/* How long a flip may take to latch, and how often the live surface is read, in milliseconds. */
+#define XE_NATIVE_LATCH_MS		1000U
+#define XE_NATIVE_POLL_MS		1U
+
+/* How long the frame counter is watched to measure the refresh, in milliseconds. */
+#define XE_NATIVE_MEASURE_MS		100U
+
+/*
+ * The largest row the driver flips to, in bytes (a 64-byte unit count the
+ * stride field holds with room to spare), and the GGTT alignment of a
+ * linear surface on display 12 and later.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (tgl_plane_min_alignment(): 4 KiB for a linear surface).
+ */
+#define XE_NATIVE_MAX_STRIDE		32768U
+#define XE_NATIVE_PAGE_BYTES		4096U
+
+/*
+ * The display page table: an entry of 8 bytes per 4 KiB page, and the GGTT
+ * alignment of the table, 512 times a tiled surface's (the surface
+ * address the plane is given is the frame's address in the table's space
+ * shifted down by 9, so a frame at the table's start is named by the
+ * table's own GGTT address).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/display/xe_fb_pin.c (__xe_pin_fb_vma_dpt(): one
+ * entry of 8 bytes per page, the uncached attribute) and
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (tgl_plane_min_alignment(): 512 times 4 KiB for a Tile4 surface read
+ * through the table; skl_surf_address(): the offset shifted by 9).
+ */
+#define XE_NATIVE_DPT_ENTRY_BYTES	8U
+#define XE_NATIVE_DPT_ALIGNMENT		(512ULL * XE_NATIVE_PAGE_BYTES)
+
+/* The bytes of one pixel. */
+#define XE_NATIVE_PIXEL_BYTES		4U
+
+/*
+ * One frame scanned out where it lies: the pages' owner the slot holds,
+ * the frame's place in it and whether it is in Tile4, the GGTT address the
+ * plane is given (the frame's own range, or a Tile4 frame's display page
+ * table), the table, and when it was last flipped to.
+ */
+struct xe_native_slot {
+	struct xe_user_object *owner;
+	uint64_t offset;
+	uint32_t stride;
+	int tile4;
+	uint64_t ggtt_address;
+	struct xe_object dpt;
+	uint64_t used;
+};
+
+/*
+ * The native display of one device.
+ *
+ * Made by drv_xe_native_init() and kept until the device stops.  The
+ * flip fields change only under the boot framebuffer display's lease
+ * mutex (every presentation, wait and lease change takes it); the frame
+ * count only under the count lock.
+ */
+struct xe_native {
+	struct xe_device *device;
+
+	/* The display engine's registers and power, and the DMC's programs with their storage. */
+	struct xe_de de;
+	struct xe_dmc dmc;
+	struct xe_dmc_store store;
+
+	/* The firmware's pipe and plane as read, which the end of a lease restores, and the plane's register offset. */
+	struct xe_native_firmware firmware;
+	uint32_t plane_offset;
+
+	/* The plane's extent and the measured refresh. */
+	uint32_t width;
+	uint32_t height;
+	uint32_t refresh_millihz;
+
+	/* The two buffers, their stride, and the one the plane does not show. */
+	struct xe_object buffers[2];
+	uint32_t buffer_stride;
+	unsigned back;
+
+	/* The surface last armed, whether its latch was seen, and the tick it was seen at. */
+	uint32_t armed_surface;
+	unsigned armed_latched;
+	uint64_t latched_tick;
+
+	/* The frames scanned out where they lie, and the clock of their uses. */
+	struct xe_native_slot slots[XE_NATIVE_SLOTS];
+	uint64_t use_clock;
+
+	/* The pipe's cursor plane, and whether it is offered. */
+	struct xe_cursor cursor;
+	int cursor_ready;
+
+	/* Nonzero once the flips failed for the boot. */
+	unsigned failed;
+
+	/* The frame count extended to 64 bits, under its lock. */
+	struct spinlock count_lock;
+	uint64_t frame_count;
+
+	/* Frames shown each way, and whether the log said which way the last went (1 direct, 2 copied). */
+	uint64_t direct_frames;
+	uint64_t copied_frames;
+	unsigned last_way;
+};
+
+static void xe_native_read(struct xe_de *de, unsigned pipe, struct xe_native_firmware *firmware);
+static int xe_native_core_start(struct xe_native *native);
+static int xe_native_measure(struct xe_native *native);
+static int xe_native_buffers(struct xe_native *native);
+static void xe_native_arm(struct xe_native *native, uint32_t surface, uint32_t stride_bytes, uint32_t format, int tile4);
+static int xe_native_wait_latch(struct xe_native *native, uint64_t timeout_ms);
+static int xe_native_direct(struct xe_native *native, struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t *surface);
+static int xe_native_bind(struct xe_native *native, const struct xe_user_object *owner, const struct xe_frame_layout *layout, struct xe_native_slot *slot);
+static void xe_native_copy(struct xe_native *native, const struct xe_user_object *frame, const struct xe_frame_layout *layout);
+static void xe_native_slot_free(struct xe_native *native, struct xe_native_slot *slot);
+static void xe_native_slots_free(struct xe_native *native);
+static void xe_native_restore(struct xe_native *native);
+static void xe_native_fail(struct xe_native *native, const char *why);
+static void xe_native_way(struct xe_native *native, unsigned way, const char *why);
+static uint64_t xe_native_count(struct xe_native *native);
+static const char *xe_native_reason(int reason);
+
+/*
+ * Takes the firmware's display over when the display version is driven
+ * natively.
+ *
+ * The firmware's registers are read and checked first; only then is
+ * anything written: the DC states are held off, the lit power wells taken
+ * over, the DMC loaded, the refresh measured and the buffers made; the DC
+ * states the version allows are let in at the end.  Returns 0 with the
+ * native display ready, ENOTSUP for a display version driven by copies,
+ * ENOENT without exactly one lit plane, EBUSY for a firmware's display
+ * that cannot be taken over, EIO when the power, the refresh or the
+ * buffers fail, or ENOMEM.
+ */
+int
+drv_xe_native_init(
+	struct xe_device *device,
+	const struct xe_bootfb_layout *layout)
+{
+	struct xe_native_firmware firmware;
+	struct xe_native *native;
+	struct xe_memory *memory;
+	struct xe_de probe;
+	int reason;
+	int error;
+
+	memory = &device->memory;
+
+	/* A native display made already is the answer. */
+	if (device->native != NULL)
+		return 0;
+
+	/* A display version the driver does not drive keeps the copies. */
+	if (device->display == NULL || device->display->native == 0U)
+		return ENOTSUP;
+
+	/* Exactly one lit plane is the panel the firmware lit. */
+	if (memory->plane_count != 1U) {
+		kern_logf("xe: display: %u lit planes; the copies stay\n", memory->plane_count);
+		return ENOENT;
+	}
+
+	/* Reads the firmware's pipe and plane, writing nothing. */
+	drv_xe_de_init(&probe, &device->gts[XE_GT_PRIMARY].mmio, 0U);
+	xe_native_read(&probe, memory->planes[0].pipe, &firmware);
+
+	/* Decides whether they can be taken over. */
+	reason = drv_xe_native_check(&firmware, layout->width, layout->height, memory->planes[0].ggtt_address);
+	if (reason != XE_NATIVE_TAKEN) {
+		kern_logf("xe: display: the firmware's pipe %c cannot be taken over (%s: control 0x%08x stride 0x%x size 0x%08x source 0x%08x offset 0x%08x psr 0x%08x/0x%08x/0x%08x); the copies stay\n",
+		    'A' + (int)firmware.pipe,
+		    xe_native_reason(reason),
+		    (unsigned)firmware.control,
+		    (unsigned)firmware.stride,
+		    (unsigned)firmware.size,
+		    (unsigned)firmware.source,
+		    (unsigned)firmware.offset,
+		    (unsigned)firmware.psr1,
+		    (unsigned)firmware.psr2,
+		    (unsigned)firmware.dp2);
+		return EBUSY;
+	}
+
+	/* Allocates the native display. */
+	native = kern_calloc(1U, sizeof(*native));
+	if (native == NULL)
+		return ENOMEM;
+
+	/* The firmware's plane, its extent, and the counts. */
+	native->device = device;
+	native->firmware = firmware;
+	native->plane_offset = firmware.pipe * XE_DE_PLANE_PIPE_STRIDE;
+	native->width = layout->width;
+	native->height = layout->height;
+	native->armed_surface = firmware.surface & XE_DE_PLANE_SURFACE_MASK;
+	native->armed_latched = 1U;
+	spin_init(&native->count_lock, LOCK_RANK_DEVICE, "xe native frame count");
+
+	/* The display engine's power and the DMC. */
+	error = xe_native_core_start(native);
+	if (error != 0) {
+		kern_free(native->store.bytes);
+		kern_free(native);
+		return EIO;
+	}
+
+	/* The refresh from the pipe's frame counter, then the two buffers. */
+	error = xe_native_measure(native);
+	if (error == 0)
+		error = xe_native_buffers(native);
+	if (error != 0) {
+		drv_xe_de_dc_off_put(&native->de);
+		drv_xe_object_destroy(device, &native->buffers[0]);
+		drv_xe_object_destroy(device, &native->buffers[1]);
+		kern_free(native->store.bytes);
+		kern_free(native);
+		return EIO;
+	}
+
+	/* The cursor plane, when the display buffer has a part for it; without it the cursor is drawn into the frames. */
+	error = drv_xe_cursor_init(&native->cursor, device, &native->de, native->plane_offset, native->width, native->height, native->refresh_millihz, firmware.horizontal, firmware.vertical);
+	if (error == 0)
+		native->cursor_ready = 1;
+
+	/* The DC states the version allows may come in now. */
+	drv_xe_de_dc_off_put(&native->de);
+
+	/* The device has the native display from here on. */
+	device->native = native;
+
+	kern_logf("xe: display: pipe %c taken over natively: %ux%u at %u mHz, DMC %s (version 0x%08x), power wells 0x%x, DC 0x%x; presentations are flipped\n",
+	    'A' + (int)firmware.pipe,
+	    native->width,
+	    native->height,
+	    native->refresh_millihz,
+	    (native->dmc.loaded != 0) ? "loaded" : "not loaded",
+	    (unsigned)native->dmc.version,
+	    (unsigned)native->de.wells_taken,
+	    (unsigned)native->de.dc_enabled);
+
+	/* Succeeded: presentations flip from here on. */
+	return 0;
+}
+
+/*
+ * Reports nonzero while the native display flips the presentations.
+ */
+int
+drv_xe_native_ready(
+	const struct xe_device *device)
+{
+	/* Without the native display, or after its flips failed, no. */
+	if (device->native == NULL || device->native->failed != 0U)
+		return 0;
+
+	/* Succeeded: the flips go on. */
+	return 1;
+}
+
+/*
+ * Reports the refresh the panel runs at.
+ */
+uint32_t
+drv_xe_native_refresh_millihz(
+	const struct xe_device *device)
+{
+	/* Succeeded: the measured refresh. */
+	return device->native->refresh_millihz;
+}
+
+/*
+ * Starts a lease: both buffers are cleared to black and written back, so
+ * a frame smaller than the plane leaves black around it.
+ */
+void
+drv_xe_native_lease_start(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+	unsigned index;
+
+	native = device->native;
+
+	/* Clears each buffer and writes its lines back. */
+	for (index = 0U; index < 2U; index++) {
+		kern_memset(native->buffers[index].buffer.address, 0, (size_t)native->buffers[index].bytes);
+		drv_xe_cpu_flush(native->buffers[index].buffer.address, (size_t)native->buffers[index].bytes);
+	}
+}
+
+/*
+ * Shows a frame by flipping the plane (see the head of the file).
+ */
+int
+drv_xe_native_present(
+	struct xe_device *device,
+	struct xe_user_object *frame,
+	const struct gpu_display_present *request,
+	const struct xe_frame_layout *layout)
+{
+	struct xe_native *native;
+	uint32_t surface;
+	int error;
+
+	native = device->native;
+
+	/* After a failure the caller copies. */
+	if (native->failed != 0U)
+		return EIO;
+
+	/* The flip before has latched, so the buffer it left is free. */
+	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	if (error != 0) {
+		xe_native_fail(native, "a flip did not latch");
+		return EIO;
+	}
+
+	/* A shared frame the plane reads where it lies is scanned out directly. */
+	if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) {
+		error = xe_native_direct(native, frame, layout, &surface);
+		if (error == 0) {
+			xe_native_arm(native, surface, layout->stride, layout->format, layout->tile4);
+			native->direct_frames++;
+
+			/* The session takes the frame shown before back once this returns: waits for the latch. */
+			error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+			if (error != 0) {
+				xe_native_fail(native, "a direct flip did not latch");
+				return EIO;
+			}
+
+			/* Succeeded: the frame is on the screen. */
+			return 0;
+		}
+	}
+
+	/* Any other frame is copied into the buffer the plane does not show and flipped to. */
+	xe_native_copy(native, frame, layout);
+	xe_native_arm(native, (uint32_t)native->buffers[native->back].ggtt_address, native->buffer_stride, layout->format, 0);
+	native->back ^= 1U;
+	native->copied_frames++;
+
+	/* Succeeded: the flip is armed for the next vertical blank. */
+	return 0;
+}
+
+/*
+ * Waits until the newest flip has latched.
+ */
+int
+drv_xe_native_wait(
+	struct xe_device *device,
+	uint64_t timeout_ns,
+	uint64_t *latched_tick)
+{
+	struct xe_native *native;
+	uint64_t timeout_ms;
+	int error;
+
+	native = device->native;
+
+	/* After a failure the caller answers by itself. */
+	if (native->failed != 0U)
+		return EIO;
+
+	/* Waits at most the caller's time, cut to the latch limit. */
+	timeout_ms = timeout_ns / 1000000U;
+	if (timeout_ms > XE_NATIVE_LATCH_MS)
+		timeout_ms = XE_NATIVE_LATCH_MS;
+	error = xe_native_wait_latch(native, timeout_ms);
+	if (error != 0) {
+		/* A flip that never latches fails the flips; a shorter wait only times out. */
+		if (timeout_ms >= XE_NATIVE_LATCH_MS) {
+			xe_native_fail(native, "a flip did not latch");
+			return EIO;
+		}
+
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the newest flip is on the screen. */
+	*latched_tick = native->latched_tick;
+	return 0;
+}
+
+/*
+ * Ends a lease: the plane goes back to the firmware's framebuffer and,
+ * once that flip has latched, every direct frame is given back.  A flip
+ * back that does not latch keeps them and fails the flips.
+ */
+void
+drv_xe_native_lease_end(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+	int error;
+
+	native = device->native;
+
+	/* After a failure the plane is the firmware's already. */
+	if (native == NULL || native->failed != 0U)
+		return;
+
+	/* Points the plane back at the firmware's framebuffer and waits for it. */
+	(void)xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	xe_native_restore(native);
+	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	if (error != 0) {
+		xe_native_fail(native, "the flip back to the firmware's framebuffer did not latch");
+		return;
+	}
+
+	/* No frame of the lease is read any more, and its cursor is hidden and forgotten. */
+	xe_native_slots_free(native);
+	if (native->cursor_ready)
+		drv_xe_cursor_hide(&native->cursor, 1);
+
+	kern_logf("xe: display: lease ended after %llu direct and %llu copied frames; the plane shows the firmware's framebuffer\n",
+	    (unsigned long long)native->direct_frames,
+	    (unsigned long long)native->copied_frames);
+}
+
+/*
+ * Reports the panel's refresh boundaries from the pipe's frame counter.
+ */
+int
+drv_xe_native_refresh(
+	struct xe_device *device,
+	uint64_t cursor,
+	uint64_t timeout_ns,
+	uint64_t *sequence)
+{
+	struct xe_native *native;
+	uint64_t deadline;
+	uint64_t now;
+	uint64_t count;
+
+	native = device->native;
+
+	/* After a failure the caller counts by itself. */
+	if (native->failed != 0U)
+		return EIO;
+
+	/* Reads the count until it passes the cursor or the time runs out. */
+	deadline = sched_ticks() + kern_ns_to_ticks(timeout_ns);
+	for (;;) {
+		/* A count above the cursor (or any count for a zero cursor) is the answer. */
+		count = xe_native_count(native);
+		if (cursor == 0U || count > cursor) {
+			*sequence = count;
+			return 0;
+		}
+
+		/* The time ran out before the next boundary. */
+		now = sched_ticks();
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* Sleeps a millisecond before looking again. */
+		sched_sleep(now + kern_ms_to_ticks(XE_NATIVE_POLL_MS));
+	}
+}
+
+/*
+ * Reports nonzero while the native display offers its cursor plane: it
+ * flips, and the cursor got its part of the display buffer.
+ */
+int
+drv_xe_native_cursor_ready(
+	const struct xe_device *device)
+{
+	int ready;
+
+	/* The flips must go on. */
+	ready = drv_xe_native_ready(device);
+	if (!ready)
+		return 0;
+
+	/* Succeeded: whether the cursor was made. */
+	return device->native->cursor_ready;
+}
+
+/*
+ * Sets the cursor's image from an object of the lease holder's session:
+ * its lines the GPU wrote without snooping are dropped first.
+ */
+int
+drv_xe_native_cursor_set(
+	struct xe_device *device,
+	const struct xe_user_object *object,
+	const struct gpu_display_cursor_image *request)
+{
+	const uint8_t *rows;
+	int ready;
+	int error;
+
+	/* Without the cursor plane the caller draws the cursor itself. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* The image's rows in the direct map, read as the GPU left them. */
+	rows = (const uint8_t *)object->address + request->offset;
+	if (object->write_combine != 0U)
+		drv_xe_cpu_flush(rows, (size_t)request->stride * request->height);
+
+	/* Into the cursor's spare buffer. */
+	error = drv_xe_cursor_set(&device->native->cursor, rows, request->width, request->height, request->stride, request->format == GPU_PIXEL_RGBA8888);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the image is the cursor's. */
+	return 0;
+}
+
+/*
+ * Shows the cursor at (x, y).
+ */
+int
+drv_xe_native_cursor_move(
+	struct xe_device *device,
+	int32_t x,
+	int32_t y)
+{
+	int ready;
+	int error;
+
+	/* Without the cursor plane there is nothing to move. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* The place from the next vertical blank. */
+	error = drv_xe_cursor_move(&device->native->cursor, x, y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cursor moves. */
+	return 0;
+}
+
+/*
+ * Hides the cursor; its image is kept.
+ */
+int
+drv_xe_native_cursor_hide(
+	struct xe_device *device)
+{
+	int ready;
+
+	/* Without the cursor plane there is nothing to hide. */
+	ready = drv_xe_native_cursor_ready(device);
+	if (!ready)
+		return EOPNOTSUPP;
+
+	/* Succeeded: off from the next vertical blank. */
+	drv_xe_cursor_hide(&device->native->cursor, 0);
+	return 0;
+}
+
+/*
+ * Gives the display back to the firmware's framebuffer and frees
+ * everything.  The DC states are held off again, since nothing tells
+ * the DMC any more what the display needs.  Buffers or frames the plane
+ * may still read (the flip back did not latch) are kept for good.
+ */
+void
+drv_xe_native_fini(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+	int error;
+	unsigned index;
+
+	/* A device without the native display has nothing to give back. */
+	native = device->native;
+	if (native == NULL)
+		return;
+
+	/* The cursor off, its buffers given back once the plane leaves them. */
+	if (native->cursor_ready) {
+		drv_xe_cursor_fini(&native->cursor);
+		native->cursor_ready = 0;
+	}
+
+	/* The plane back on the firmware's framebuffer, unless a failure put it there already. */
+	error = 0;
+	if (native->failed == 0U) {
+		(void)xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+		xe_native_restore(native);
+		error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	}
+
+	/* What the plane may still read stays; the rest goes. */
+	if (error == 0) {
+		xe_native_slots_free(native);
+		for (index = 0U; index < 2U; index++)
+			drv_xe_object_destroy(device, &native->buffers[index]);
+	} else {
+		kern_logf("xe: display: XXX the plane did not go back to the firmware's framebuffer; its buffers are kept\n");
+	}
+
+	/* The DC states stay off from here on. */
+	drv_xe_de_dc_off_get(&native->de);
+
+	/* Forgets the native display. */
+	device->native = NULL;
+	kern_free(native->store.bytes);
+	kern_free(native);
+}
+
+/*
+ * Decides whether the firmware's pipe and plane can be taken over (see
+ * the head of the file for what is needed).
+ */
+int
+drv_xe_native_check(
+	const struct xe_native_firmware *firmware,
+	uint32_t width,
+	uint32_t height,
+	uint64_t ggtt_address)
+{
+	uint32_t source_width;
+	uint32_t source_height;
+	uint32_t size;
+	uint32_t stride;
+	uint32_t field;
+
+	/* The transcoder must run and drive its port. */
+	if ((firmware->transcoder & XE_DE_TRANSCODER_ENABLE) == 0U || (firmware->ddi & XE_DE_DDI_FUNCTION_ENABLE) == 0U)
+		return XE_NATIVE_PIPE_OFF;
+
+	/* The plane must be on, 32-bit XRGB, linear, unrotated, without asynchronous flips or decompression. */
+	if ((firmware->control & XE_DE_PLANE_ENABLE) == 0U)
+		return XE_NATIVE_PLANE_OFF;
+	if ((firmware->control & XE_DE_PLANE_FORMAT_MASK) != XE_DE_PLANE_FORMAT_XRGB)
+		return XE_NATIVE_PLANE_FORMAT;
+	if ((firmware->control & XE_DE_PLANE_TILING_MASK) != XE_DE_PLANE_TILING_LINEAR || (firmware->control & XE_DE_PLANE_DECOMPRESS) != 0U)
+		return XE_NATIVE_PLANE_TILED;
+	if ((firmware->control & XE_DE_PLANE_ROTATION_MASK) != 0U)
+		return XE_NATIVE_PLANE_ROTATED;
+	if ((firmware->control & XE_DE_PLANE_ASYNC) != 0U)
+		return XE_NATIVE_PLANE_ASYNC;
+
+	/* The plane must show its surface from the top-left at the pipe's top-left. */
+	if (firmware->offset != 0U || firmware->position != 0U)
+		return XE_NATIVE_PLANE_OFFSET;
+
+	/* The plane must cover the pipe's source exactly, at the framebuffer's extent. */
+	source_width = (firmware->source >> 16) + 1U;
+	source_height = (firmware->source & 0xffffU) + 1U;
+	size = ((height - 1U) << 16) | (width - 1U);
+	if (source_width != width || source_height != height || firmware->size != size)
+		return XE_NATIVE_PLANE_SIZE;
+
+	/* The plane must scan the loader's framebuffer out. */
+	if ((uint64_t)(firmware->surface & XE_DE_PLANE_SURFACE_MASK) != ggtt_address)
+		return XE_NATIVE_FRAMEBUFFER;
+
+	/* No panel self refresh may hold the panel's own copy. */
+	if ((firmware->psr1 & XE_DE_PSR1_ENABLE) != 0U || (firmware->psr2 & XE_DE_PSR2_ENABLE) != 0U || (firmware->dp2 & XE_DE_PANEL_REPLAY_ENABLE) != 0U)
+		return XE_NATIVE_SELF_REFRESH;
+
+	/* The driver's buffers must have a stride the plane takes. */
+	stride = (width * XE_NATIVE_PIXEL_BYTES + XE_DE_PLANE_LINEAR_UNIT - 1U) & ~(XE_DE_PLANE_LINEAR_UNIT - 1U);
+	field = drv_xe_native_stride_field(stride, 0);
+	if (field == 0U)
+		return XE_NATIVE_STRIDE;
+
+	/* Succeeded: the pipe and plane can be taken over. */
+	return XE_NATIVE_TAKEN;
+}
+
+/*
+ * Reports the plane's stride field for a stride in bytes: 64-byte units
+ * for a linear surface, 128-byte tiles for Tile4, rounded up; 0 for an
+ * empty stride or one past the largest the driver flips to.
+ */
+uint32_t
+drv_xe_native_stride_field(
+	uint32_t stride_bytes,
+	int tile4)
+{
+	uint32_t unit;
+
+	/* An empty or overlong stride is not taken. */
+	if (stride_bytes == 0U || stride_bytes > XE_NATIVE_MAX_STRIDE)
+		return 0U;
+
+	/* The unit of the layout. */
+	unit = XE_DE_PLANE_LINEAR_UNIT;
+	if (tile4)
+		unit = XE_DE_PLANE_TILE_UNIT;
+
+	/* Succeeded: whole units, rounded up. */
+	return (stride_bytes + unit - 1U) / unit;
+}
+
+/*
+ * Reports nonzero when a frame can be scanned out where it lies.
+ */
+int
+drv_xe_native_direct_fits(
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint64_t object_bytes,
+	uint64_t offset,
+	uint32_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	uint64_t span;
+
+	/* The frame must cover the plane, which shows its top-left part. */
+	if (width < plane_width || height < plane_height)
+		return 0;
+
+	/* Its rows must be whole 64-byte units the plane takes, at least a plane's row long. */
+	if ((stride % XE_DE_PLANE_LINEAR_UNIT) != 0U || stride > XE_NATIVE_MAX_STRIDE || stride < plane_width * XE_NATIVE_PIXEL_BYTES)
+		return 0;
+
+	/* It must start on a page. */
+	if ((offset % XE_NATIVE_PAGE_BYTES) != 0U)
+		return 0;
+
+	/* Every row the plane reads must lie in the object. */
+	span = (uint64_t)stride * plane_height;
+	if (offset > object_bytes || span > object_bytes - offset)
+		return 0;
+
+	/* Succeeded: the plane can read the frame where it lies. */
+	return 1;
+}
+
+/*
+ * Reports nonzero when a Tile4 frame can be scanned out where it lies
+ * through a display page table.
+ */
+int
+drv_xe_native_tile4_fits(
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint64_t object_bytes,
+	uint64_t offset,
+	uint32_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	uint64_t span;
+
+	/* The frame must cover the plane, which shows its top-left part. */
+	if (width < plane_width || height < plane_height)
+		return 0;
+
+	/* Its rows of tiles must be whole tiles across that the plane takes, at least a plane's row long. */
+	if ((stride % XE_TILE4_ROW_BYTES) != 0U || stride > XE_NATIVE_MAX_STRIDE || stride < plane_width * XE_NATIVE_PIXEL_BYTES)
+		return 0;
+
+	/* It must start on a tile. */
+	if ((offset % XE_TILE4_BYTES) != 0U)
+		return 0;
+
+	/* Every row of tiles of the frame must lie in the object. */
+	span = (uint64_t)stride * xe_image_align(height, XE_TILE4_ROWS);
+	if (offset > object_bytes || span > object_bytes - offset)
+		return 0;
+
+	/* Succeeded: the plane can read the frame where it lies. */
+	return 1;
+}
+
+/*
+ * Reports the bytes of the display page table that maps an image: an
+ * entry per page the image's bytes span, rounded up to whole pages.
+ */
+uint64_t
+drv_xe_native_dpt_bytes(
+	uint64_t image_bytes)
+{
+	uint64_t pages;
+
+	/* The pages the image spans. */
+	pages = xe_image_align(image_bytes, XE_NATIVE_PAGE_BYTES) / XE_NATIVE_PAGE_BYTES;
+
+	/* Succeeded: their entries in whole pages. */
+	return xe_image_align(pages * XE_NATIVE_DPT_ENTRY_BYTES, XE_NATIVE_PAGE_BYTES);
+}
+
+/*
+ * Fills a display page table with the entries of an image's pages, in
+ * the GGTT's entry format.
+ */
+int
+drv_xe_native_dpt_fill(
+	uint64_t *table,
+	uint64_t bus_address,
+	uint64_t image_bytes,
+	unsigned pat_index)
+{
+	uint64_t pages;
+	uint64_t page;
+	uint64_t entry;
+	int error;
+
+	/* The pages the image spans. */
+	pages = xe_image_align(image_bytes, XE_NATIVE_PAGE_BYTES) / XE_NATIVE_PAGE_BYTES;
+
+	/* One entry per page, in order. */
+	for (page = 0U; page < pages; page++) {
+		/* Encodes the page's entry. */
+		error = drv_xe_ggtt_entry(bus_address + page * XE_NATIVE_PAGE_BYTES, pat_index, 0U, &entry);
+		if (error != 0)
+			return error;
+
+		table[page] = entry;
+	}
+
+	/* Succeeded: the table maps every page of the image. */
+	return 0;
+}
+
+/*
+ * Works out the refresh in millihertz from frames counted over a time in
+ * microseconds.
+ */
+uint32_t
+drv_xe_native_refresh_from(
+	uint32_t frames,
+	uint64_t elapsed_us)
+{
+	uint64_t millihz;
+
+	/* Nothing counted, or no time, tells nothing. */
+	if (frames == 0U || elapsed_us == 0U)
+		return 0U;
+
+	/* Frames per second times 1000, rounded to the nearest. */
+	millihz = ((uint64_t)frames * 1000000000ULL + elapsed_us / 2U) / elapsed_us;
+
+	/* Succeeded: the refresh. */
+	return (uint32_t)millihz;
+}
+
+/*
+ * Extends the 32-bit frame counter to 64 bits: the counter's distance
+ * from the low half of the last value, added to it, so a wrap of the
+ * counter carries into the high half.
+ */
+uint64_t
+drv_xe_native_count_extend(
+	uint64_t last,
+	uint32_t counter)
+{
+	uint32_t moved;
+
+	/* How far the counter moved since the last value, modulo 2^32. */
+	moved = counter - (uint32_t)last;
+
+	/* Succeeded: the last value moved on as far. */
+	return last + moved;
+}
+
+/* Reads the firmware's pipe and plane registers, writing nothing. */
+static void
+xe_native_read(
+	struct xe_de *de,
+	unsigned pipe,
+	struct xe_native_firmware *firmware)
+{
+	uint32_t at;
+
+	/* The pipe's and its transcoder's registers sit at the same distance from pipe A's. */
+	at = pipe * XE_DE_PLANE_PIPE_STRIDE;
+	firmware->pipe = pipe;
+	firmware->transcoder = drv_xe_de_read(de, XE_DE_TRANSCODER_CONFIG + at);
+	firmware->ddi = drv_xe_de_read(de, XE_DE_DDI_FUNCTION + at);
+	firmware->source = drv_xe_de_read(de, XE_DE_PIPE_SOURCE + at);
+	firmware->horizontal = drv_xe_de_read(de, XE_DE_HORIZONTAL_TOTAL + at);
+	firmware->vertical = drv_xe_de_read(de, XE_DE_VERTICAL_TOTAL + at);
+	firmware->psr1 = drv_xe_de_read(de, XE_DE_PSR1_CONTROL + at);
+	firmware->psr2 = drv_xe_de_read(de, XE_DE_PSR2_CONTROL + at);
+	firmware->dp2 = drv_xe_de_read(de, XE_DE_DP2_CONTROL + at);
+
+	/* The first plane's registers. */
+	firmware->control = drv_xe_de_read(de, XE_DE_PLANE_CONTROL + at);
+	firmware->stride = drv_xe_de_read(de, XE_DE_PLANE_STRIDE + at);
+	firmware->position = drv_xe_de_read(de, XE_DE_PLANE_POSITION + at);
+	firmware->size = drv_xe_de_read(de, XE_DE_PLANE_SIZE + at);
+	firmware->surface = drv_xe_de_read(de, XE_DE_PLANE_SURFACE + at);
+	firmware->offset = drv_xe_de_read(de, XE_DE_PLANE_OFFSET + at);
+}
+
+/*
+ * Starts the display engine's power and the DMC: the DC states held off,
+ * the lit wells taken over, the DMC's file read, parsed and loaded, and
+ * the version's DC states allowed once it is.  A missing or refused DMC
+ * leaves the DC states off and the display running.  Returns 0 (the DC
+ * states still held off, which the caller lets go), or EIO when a lit
+ * well does not stay on.
+ */
+static int
+xe_native_core_start(
+	struct xe_native *native)
+{
+	struct xe_device *device;
+	struct xe_firmware file;
+	uint32_t taken;
+	int error;
+
+	device = native->device;
+
+	/* The display engine, with the wake lock where the version uses it, and its DC states off. */
+	drv_xe_de_init(&native->de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	drv_xe_de_dc_off_get(&native->de);
+
+	/* The wells the firmware lit become the driver's. */
+	error = drv_xe_de_wells_take(&native->de, &taken);
+	if (error != 0) {
+		drv_xe_de_dc_off_put(&native->de);
+		return EIO;
+	}
+
+	/* Without a DMC file the DC states stay off. */
+	drv_xe_dmc_init(&native->dmc);
+	error = drv_xe_firmware_request(&file, device->family_info->dmc_file);
+	if (error != 0) {
+		kern_logf("xe: display: no DMC (%s: %d); the DC states stay off\n", device->family_info->dmc_file, error);
+		return 0;
+	}
+
+	/* The programs are copied into storage the size of the file. */
+	native->store.bytes = kern_calloc(1U, file.size);
+	native->store.room = file.size;
+	native->store.used = 0U;
+	if (native->store.bytes == NULL) {
+		native->store.room = 0U;
+		drv_xe_firmware_release(&file);
+		kern_logf("xe: display: no memory for the DMC; the DC states stay off\n");
+		return 0;
+	}
+
+	/* Parses the file for the display's revision. */
+	error = drv_xe_dmc_parse(&native->dmc, device->display_version.revision, device->display->dmc_max_bytes, file.data, file.size, &native->store);
+	drv_xe_firmware_release(&file);
+	if (error != 0) {
+		kern_logf("xe: display: the DMC file was refused (%d, file %d/0x%x, main %d); the DC states stay off\n",
+		    error,
+		    native->dmc.file_refused,
+		    (unsigned)native->dmc.file_found,
+		    native->dmc.program[XE_DMC_MAIN].refused);
+		return 0;
+	}
+
+	/* Loads the programs; the version's DC states are allowed once the main program reads back. */
+	drv_xe_dmc_load(&native->dmc, &native->de);
+	if (native->dmc.loaded == 0) {
+		kern_logf("xe: display: the DMC did not load (read back 0x%08x); the DC states stay off\n", (unsigned)native->dmc.main_readback);
+		return 0;
+	}
+	drv_xe_de_dc_allow(&native->de, device->display->dc_allowed);
+
+	/* Succeeded: the power is the driver's and the DMC runs. */
+	return 0;
+}
+
+/*
+ * Measures the refresh: the pipe's frame counter is read, the driver
+ * sleeps a while, and the frames counted over the time slept give the
+ * rate.  Returns 0, or EIO when the counter does not move (the pipe does
+ * not scan out).
+ */
+static int
+xe_native_measure(
+	struct xe_native *native)
+{
+	uint32_t first;
+	uint32_t last;
+	uint64_t started;
+	uint64_t ended;
+
+	/* The counter, the time slept, the counter again. */
+	first = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	started = sched_ticks();
+	sched_sleep(started + kern_ms_to_ticks(XE_NATIVE_MEASURE_MS));
+	ended = sched_ticks();
+	last = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+
+	/* The rate of the frames counted. */
+	native->refresh_millihz = drv_xe_native_refresh_from(last - first, kern_ticks_to_us(ended - started));
+	if (native->refresh_millihz == 0U) {
+		kern_logf("xe: display: the pipe's frame counter did not move (0x%08x); the copies stay\n", (unsigned)first);
+		return EIO;
+	}
+
+	/* The count starts from the counter. */
+	native->frame_count = last;
+
+	/* Succeeded: the refresh is known. */
+	return 0;
+}
+
+/*
+ * Makes the two buffers: the plane's extent with rows of whole 64-byte
+ * units, zeroed and written back, bound into the GGTT with the uncached
+ * page attribute.  Returns 0, or the allocation's or the binding's error.
+ */
+static int
+xe_native_buffers(
+	struct xe_native *native)
+{
+	struct xe_device *device;
+	unsigned pat_index;
+	unsigned index;
+	int error;
+
+	device = native->device;
+
+	/* Rows of whole 64-byte units, and the attribute the display reads through. */
+	native->buffer_stride = (native->width * XE_NATIVE_PIXEL_BYTES + XE_DE_PLANE_LINEAR_UNIT - 1U) & ~(XE_DE_PLANE_LINEAR_UNIT - 1U);
+	pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_kernel_uncached;
+
+	/* Each buffer: made, written back, bound. */
+	for (index = 0U; index < 2U; index++) {
+		error = drv_xe_object_create(device, (uint64_t)native->buffer_stride * native->height, &native->buffers[index]);
+		if (error != 0) {
+			kern_logf("xe: display: no memory for a %ux%u buffer: %d; the copies stay\n", native->width, native->height, error);
+			return error;
+		}
+		drv_xe_cpu_flush(native->buffers[index].buffer.address, (size_t)native->buffers[index].bytes);
+		error = drv_xe_object_bind(device, &native->buffers[index], pat_index);
+		if (error != 0) {
+			kern_logf("xe: display: a buffer could not be bound: %d; the copies stay\n", error);
+			return error;
+		}
+	}
+
+	/* The first buffer is the first the plane is flipped to. */
+	native->back = 0U;
+
+	/* Succeeded: the buffers are ready. */
+	return 0;
+}
+
+/*
+ * Arms a flip of the plane to a surface: the stride (64-byte units for
+ * linear rows, tiles for Tile4) and the control (the firmware's, with the
+ * frame's byte order and layout) first, then the surface, whose write arms
+ * the double-buffered registers for the next vertical blank.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_plane_update_noarm(), icl_plane_update_arm(): PLANE_SURF written
+ * last).
+ */
+static void
+xe_native_arm(
+	struct xe_native *native,
+	uint32_t surface,
+	uint32_t stride_bytes,
+	uint32_t format,
+	int tile4)
+{
+	uint32_t control;
+	uint32_t stride;
+
+	/* The firmware's control, linear or Tile4, with R in the low byte for an RGBA frame. */
+	control = native->firmware.control & ~(XE_DE_PLANE_RGB_ORDER | XE_DE_PLANE_TILING_MASK);
+	if (tile4)
+		control |= XE_DE_PLANE_TILING_4;
+	if (format == GPU_PIXEL_RGBA8888)
+		control |= XE_DE_PLANE_RGB_ORDER;
+	stride = drv_xe_native_stride_field(stride_bytes, tile4);
+
+	/* The stride and the control, then the surface that arms them. */
+	drv_xe_de_write(&native->de, XE_DE_PLANE_STRIDE + native->plane_offset, stride);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_CONTROL + native->plane_offset, control);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_SURFACE + native->plane_offset, surface & XE_DE_PLANE_SURFACE_MASK);
+
+	/* The flip is armed and not yet seen latched. */
+	native->armed_surface = surface & XE_DE_PLANE_SURFACE_MASK;
+	native->armed_latched = 0U;
+}
+
+/*
+ * Waits until the armed surface is the live one, reading it every
+ * millisecond for at most timeout_ms.  Returns 0 (the tick of the latch
+ * recorded), or ETIMEDOUT.
+ */
+static int
+xe_native_wait_latch(
+	struct xe_native *native,
+	uint64_t timeout_ms)
+{
+	uint64_t deadline;
+	uint64_t now;
+	uint32_t live;
+
+	/* A latch already seen needs no read. */
+	if (native->armed_latched != 0U)
+		return 0;
+
+	/* Reads the live surface until it is the armed one or the time runs out. */
+	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+	for (;;) {
+		/* The armed surface is scanned out. */
+		live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset) & XE_DE_PLANE_SURFACE_MASK;
+		if (live == native->armed_surface)
+			break;
+
+		/* The time ran out. */
+		now = sched_ticks();
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* Sleeps a millisecond before looking again. */
+		sched_sleep(now + kern_ms_to_ticks(XE_NATIVE_POLL_MS));
+	}
+
+	/* The flip latched now. */
+	native->armed_latched = 1U;
+	native->latched_tick = sched_ticks();
+
+	/* Succeeded: the armed surface is on the screen. */
+	return 0;
+}
+
+/*
+ * Finds or makes the binding of a shared frame the plane reads where it
+ * lies.  Returns 0 with the surface's GGTT address, or the reason the
+ * frame is copied instead (EINVAL for a frame that does not fit, ENOSPC
+ * or the binding's error).
+ */
+static int
+xe_native_direct(
+	struct xe_native *native,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout,
+	uint32_t *surface)
+{
+	struct xe_native_slot *slot;
+	struct xe_native_slot *oldest;
+	struct xe_user_object *owner;
+	unsigned index;
+	int fits;
+	int error;
+
+	/* The frame must be one the plane reads as it is, in its layout. */
+	if (layout->tile4) {
+		fits = drv_xe_native_tile4_fits(native->width, native->height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
+	} else {
+		fits = drv_xe_native_direct_fits(native->width, native->height, frame->bytes, layout->offset, layout->stride, layout->width, layout->height);
+	}
+	if (!fits) {
+		xe_native_way(native, 2U, "the frame's layout does not suit the plane");
+		return EINVAL;
+	}
+
+	/* The pages' owner; an alias and its owner share one binding. */
+	owner = frame;
+	if (frame->alias_of != NULL)
+		owner = frame->alias_of;
+
+	/* A frame bound already is flipped to again. */
+	native->use_clock++;
+	for (index = 0U; index < XE_NATIVE_SLOTS; index++) {
+		slot = &native->slots[index];
+		if (slot->owner == owner &&
+		    slot->offset == layout->offset &&
+		    slot->stride == layout->stride &&
+		    slot->tile4 == layout->tile4) {
+			slot->used = native->use_clock;
+			*surface = (uint32_t)slot->ggtt_address;
+			xe_native_way(native, 1U, "");
+			return 0;
+		}
+	}
+
+	/* A free slot, or the one used longest ago that the plane does not show. */
+	oldest = NULL;
+	for (index = 0U; index < XE_NATIVE_SLOTS; index++) {
+		slot = &native->slots[index];
+		if (slot->owner == NULL) {
+			oldest = slot;
+			break;
+		}
+		if ((uint32_t)slot->ggtt_address == native->armed_surface)
+			continue;
+		if (oldest == NULL || slot->used < oldest->used)
+			oldest = slot;
+	}
+	if (oldest == NULL) {
+		xe_native_way(native, 2U, "no slot for the frame");
+		return ENOSPC;
+	}
+	if (oldest->owner != NULL)
+		xe_native_slot_free(native, oldest);
+
+	/* Binds the frame the way its layout is read. */
+	error = xe_native_bind(native, owner, layout, oldest);
+	if (error != 0) {
+		xe_native_way(native, 2U, "the frame could not be bound");
+		return error;
+	}
+
+	/* The slot holds the pages while the plane may read them. */
+	oldest->owner = drv_xe_user_object_hold(frame);
+	oldest->offset = layout->offset;
+	oldest->stride = layout->stride;
+	oldest->tile4 = layout->tile4;
+	oldest->used = native->use_clock;
+	*surface = (uint32_t)oldest->ggtt_address;
+	xe_native_way(native, 1U, "");
+
+	/* Succeeded: the frame can be scanned out. */
+	return 0;
+}
+
+/*
+ * Binds a frame of an owner's pages for the plane, with the uncached
+ * attribute the display reads through: the rows of a linear frame the
+ * plane reads straight into the GGTT; for a Tile4 frame a display page
+ * table of its rows of tiles, written back and bound on its alignment.
+ * Records the address the plane is given in the slot.  Returns 0, or the
+ * allocation's, the encoding's or the binding's error with nothing kept.
+ */
+static int
+xe_native_bind(
+	struct xe_native *native,
+	const struct xe_user_object *owner,
+	const struct xe_frame_layout *layout,
+	struct xe_native_slot *slot)
+{
+	struct xe_device *device;
+	uint64_t bytes;
+	uint64_t bus_address;
+	unsigned pat_index;
+	int error;
+
+	device = native->device;
+	pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_kernel_uncached;
+	bus_address = (uint64_t)owner->run.paddr + layout->offset;
+
+	/* A linear frame: the rows the plane reads, whole pages, straight into the GGTT. */
+	if (!layout->tile4) {
+		bytes = xe_image_align((uint64_t)layout->stride * native->height, XE_NATIVE_PAGE_BYTES);
+		error = drv_xe_ggtt_bind(device, bus_address, bytes, pat_index, &slot->ggtt_address);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the plane reads the frame at its own range. */
+		return 0;
+	}
+
+	/* A Tile4 frame: a table of its rows of tiles. */
+	bytes = (uint64_t)layout->stride * xe_image_align(layout->height, XE_TILE4_ROWS);
+	error = drv_xe_object_create(device, drv_xe_native_dpt_bytes(bytes), &slot->dpt);
+	if (error != 0)
+		return error;
+
+	/* The entries of the frame's pages, written back for the display, which does not snoop. */
+	error = drv_xe_native_dpt_fill(slot->dpt.buffer.address, bus_address, bytes, pat_index);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		return error;
+	}
+	drv_xe_cpu_flush(slot->dpt.buffer.address, (size_t)slot->dpt.bytes);
+
+	/* The table into the GGTT on its alignment. */
+	error = drv_xe_object_bind_aligned(device, &slot->dpt, pat_index, XE_NATIVE_DPT_ALIGNMENT);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		return error;
+	}
+
+	/* Succeeded: the plane reads the frame through the table, which starts with it. */
+	slot->ggtt_address = slot->dpt.ggtt_address;
+	return 0;
+}
+
+/*
+ * Copies the frame's top-left part the plane shows into the buffer the
+ * plane does not show, then writes the copied lines back.  The plane
+ * takes the frame's byte order, so the pixels go as they are: a linear
+ * frame's rows whole, a Tile4 frame's rows in runs of 16 bytes gathered
+ * from its tiles.
+ */
+static void
+xe_native_copy(
+	struct xe_native *native,
+	const struct xe_user_object *frame,
+	const struct xe_frame_layout *layout)
+{
+	const uint8_t *start;
+	uint8_t *buffer;
+	uint8_t *row_start;
+	uint64_t span;
+	uint32_t copy_width;
+	uint32_t copy_height;
+	uint32_t row_bytes;
+	uint32_t run;
+	uint32_t row;
+	uint32_t x;
+
+	/* The part both have. */
+	copy_width = layout->width;
+	if (copy_width > native->width)
+		copy_width = native->width;
+	copy_height = layout->height;
+	if (copy_height > native->height)
+		copy_height = native->height;
+	row_bytes = copy_width * XE_NATIVE_PIXEL_BYTES;
+
+	/* The frame's bytes the copy reads: its rows, or its rows of tiles. */
+	start = (const uint8_t *)frame->address + layout->offset;
+	span = (uint64_t)layout->stride * copy_height;
+	if (layout->tile4)
+		span = (uint64_t)layout->stride * xe_image_align(copy_height, XE_TILE4_ROWS);
+
+	/* The frame's lines the GPU wrote without snooping are dropped first. */
+	if (frame->write_combine != 0U)
+		drv_xe_cpu_flush(start, (size_t)span);
+
+	/* Every row, then the buffer's lines written back for the display. */
+	buffer = native->buffers[native->back].buffer.address;
+	for (row = 0U; row < copy_height; row++) {
+		row_start = buffer + (size_t)row * native->buffer_stride;
+
+		/* A linear row goes whole. */
+		if (!layout->tile4) {
+			kern_memcpy(row_start, start + (size_t)row * layout->stride, (size_t)row_bytes);
+			continue;
+		}
+
+		/* A Tile4 row goes in runs of 16 bytes, each from its place in the tiles. */
+		for (x = 0U; x < row_bytes; x += XE_TILE4_RUN_BYTES) {
+			run = row_bytes - x;
+			if (run > XE_TILE4_RUN_BYTES)
+				run = XE_TILE4_RUN_BYTES;
+			kern_memcpy(row_start + x, start + xe_tile4_offset(layout->stride, x, row), (size_t)run);
+		}
+	}
+	drv_xe_cpu_flush(buffer, (size_t)native->buffer_stride * copy_height);
+	xe_native_way(native, 2U, "an ordinary frame");
+}
+
+/* Unbinds a slot's frame (and its display page table) and lets its pages go. */
+static void
+xe_native_slot_free(
+	struct xe_native *native,
+	struct xe_native_slot *slot)
+{
+	int error;
+
+	/* The binding goes; a binding that does not go keeps the pages for good. */
+	if (slot->tile4) {
+		drv_xe_object_destroy(native->device, &slot->dpt);
+		error = 0;
+		if (slot->dpt.allocated != 0U)
+			error = EBUSY;
+	} else {
+		error = drv_xe_ggtt_unbind(native->device, slot->ggtt_address);
+	}
+	if (error != 0) {
+		kern_logf("xe: display: XXX a frame's binding could not be removed: %d; its pages are kept\n", error);
+	} else {
+		drv_xe_user_object_let_go(slot->owner);
+	}
+
+	/* The slot is free; a table that could not be removed is kept for good. */
+	slot->owner = NULL;
+	slot->ggtt_address = 0U;
+	slot->tile4 = 0;
+	kern_memset(&slot->dpt, 0, sizeof(slot->dpt));
+}
+
+/* Frees every slot; the plane reads none of them. */
+static void
+xe_native_slots_free(
+	struct xe_native *native)
+{
+	unsigned index;
+
+	/* Each slot in use. */
+	for (index = 0U; index < XE_NATIVE_SLOTS; index++) {
+		if (native->slots[index].owner != NULL)
+			xe_native_slot_free(native, &native->slots[index]);
+	}
+}
+
+/* Arms the flip back to the firmware's framebuffer, with the firmware's stride and control. */
+static void
+xe_native_restore(
+	struct xe_native *native)
+{
+	/* The firmware's registers, the surface last. */
+	drv_xe_de_write(&native->de, XE_DE_PLANE_STRIDE + native->plane_offset, native->firmware.stride);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_CONTROL + native->plane_offset, native->firmware.control);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_SURFACE + native->plane_offset, native->firmware.surface);
+
+	/* The firmware's surface is armed. */
+	native->armed_surface = native->firmware.surface & XE_DE_PLANE_SURFACE_MASK;
+	native->armed_latched = 0U;
+}
+
+/*
+ * Fails the flips for the rest of the boot: the plane goes back to the
+ * firmware's framebuffer, which the copies draw on again.  The buffers
+ * and the direct frames stay bound until the device stops, since the
+ * plane may still read them.
+ */
+static void
+xe_native_fail(
+	struct xe_native *native,
+	const char *why)
+{
+	uint32_t armed;
+	uint32_t live;
+
+	/* The surface armed and the live one, for the log. */
+	armed = native->armed_surface;
+	live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
+
+	/* The plane goes back to the firmware's framebuffer with the cursor hidden, and no flip follows. */
+	xe_native_restore(native);
+	if (native->cursor_ready)
+		drv_xe_cursor_hide(&native->cursor, 1);
+	native->failed = 1U;
+
+	kern_logf("xe: display: %s (armed 0x%08x, live 0x%08x); presentations are copied from here on\n",
+	    why,
+	    (unsigned)armed,
+	    (unsigned)live);
+}
+
+/* Logs the way frames go whenever it changes, with the reason a frame was copied. */
+static void
+xe_native_way(
+	struct xe_native *native,
+	unsigned way,
+	const char *why)
+{
+	/* The same way as before says nothing. */
+	if (way == native->last_way)
+		return;
+	native->last_way = way;
+
+	/* Says which way the frames go now. */
+	if (way == 1U) {
+		kern_logf("xe: display: frames are scanned out where they lie\n");
+	} else {
+		kern_logf("xe: display: frames are copied (%s)\n", why);
+	}
+}
+
+/* Reads the frame counter and extends it past the last count, which never goes back. */
+static uint64_t
+xe_native_count(
+	struct xe_native *native)
+{
+	unsigned long enabled;
+	uint32_t counter;
+	uint64_t count;
+
+	/* The counter now. */
+	counter = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+
+	/* Moves the count on under its lock. */
+	enabled = spin_lock_irqsave(&native->count_lock);
+
+	count = drv_xe_native_count_extend(native->frame_count, counter);
+	if (count > native->frame_count)
+		native->frame_count = count;
+	count = native->frame_count;
+
+	spin_unlock_irqrestore(&native->count_lock, enabled);
+
+	/* Succeeded: the count. */
+	return count;
+}
+
+/* Names a reason the firmware's display is not taken over. */
+static const char *
+xe_native_reason(
+	int reason)
+{
+	/* The reason's name. */
+	switch (reason) {
+	case XE_NATIVE_NO_PIPE:
+		return "no lit pipe";
+	case XE_NATIVE_PIPE_OFF:
+		return "the transcoder does not run";
+	case XE_NATIVE_PLANE_OFF:
+		return "the plane is off";
+	case XE_NATIVE_PLANE_FORMAT:
+		return "the plane is not 32-bit XRGB";
+	case XE_NATIVE_PLANE_TILED:
+		return "the plane is tiled or compressed";
+	case XE_NATIVE_PLANE_ROTATED:
+		return "the plane is rotated";
+	case XE_NATIVE_PLANE_ASYNC:
+		return "the plane flips asynchronously";
+	case XE_NATIVE_PLANE_OFFSET:
+		return "the plane is offset";
+	case XE_NATIVE_PLANE_SIZE:
+		return "the plane does not cover the pipe";
+	case XE_NATIVE_FRAMEBUFFER:
+		return "the plane does not show the loader's framebuffer";
+	case XE_NATIVE_SELF_REFRESH:
+		return "panel self refresh is on";
+	case XE_NATIVE_STRIDE:
+		return "the plane is too wide";
+	default:
+		return "unknown";
+	}
+}

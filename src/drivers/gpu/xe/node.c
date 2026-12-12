@@ -18,6 +18,9 @@
  */
 
 #include "session.h"
+#include "display/bootfb.h"
+#include "display/native.h"
+#include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
@@ -57,6 +60,8 @@ drv_xe_node_publish(
 {
 	struct xe_node *node;
 	struct xe_object *scratch;
+	const char *display;
+	int native;
 	int error;
 
 	/* A node already there is the answer. */
@@ -85,6 +90,16 @@ drv_xe_node_publish(
 	node->next_session = 1U;
 	node->next_address_space = 1U;
 
+	/* The Vulkan executor the sessions' streams go to; without it the node has no use. */
+	error = drv_xe_vk_attach(device, &node->vk);
+	if (error != 0) {
+		kern_free(node);
+		kern_logf("xe: device 8086:%04x: the Vulkan executor did not attach: %d\n",
+		    (unsigned)device->product,
+		    error);
+		return error;
+	}
+
 	/* Describes the node: its interface, its capabilities and every operation. */
 	node->ops.version = DRV_GPU_INTERFACE_VERSION;
 	node->ops.size = sizeof(struct drv_gpu_ops);
@@ -98,6 +113,12 @@ drv_xe_node_publish(
 	node->ops.recovery = &xe_recovery_ops;
 	node->ops.service = &xe_service_ops;
 
+	/* The image layouts besides linear rows: Tile4 for what the node shares and its display scans out. */
+	node->ops.layouts = &drv_xe_layout_ops;
+
+	/* The display on the firmware's framebuffer, when the device has it. */
+	drv_xe_bootfb_bind_ops(device, &node->ops);
+
 	/* The operations reach the node through the device from the first open on. */
 	device->node = node;
 
@@ -105,6 +126,7 @@ drv_xe_node_publish(
 	error = drv_gpu_register(&node->ops, device, &node->gpu);
 	if (error != 0) {
 		device->node = NULL;
+		drv_xe_vk_detach(node->vk);
 		kern_free(node);
 		kern_logf("xe: device 8086:%04x: the GPU node was not registered: %d\n",
 		    (unsigned)device->product,
@@ -112,8 +134,17 @@ drv_xe_node_publish(
 		return error;
 	}
 
-	kern_logf("xe: device 8086:%04x: GPU node registered (storage, jobs; no display)\n",
-	    (unsigned)device->product);
+	/* Says how the node's display shows frames: flipped natively, copied onto the firmware's framebuffer, or not at all. */
+	display = "no display";
+	if (node->ops.display != NULL) {
+		display = "display copied onto the firmware's framebuffer";
+		native = drv_xe_native_ready(device);
+		if (native)
+			display = "display flipped natively, Tile4 scanout";
+	}
+	kern_logf("xe: device 8086:%04x: GPU node registered (Vulkan, jobs, Tile4 sharing; %s)\n",
+	    (unsigned)device->product,
+	    display);
 
 	/* Succeeded: the node takes opens. */
 	return 0;
@@ -140,6 +171,7 @@ drv_xe_node_unpublish(
 		return error;
 
 	device->node = NULL;
+	drv_xe_vk_detach(node->vk);
 	kern_free(node);
 
 	/* Succeeded: no operation reaches the device any more. */

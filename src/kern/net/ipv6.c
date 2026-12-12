@@ -1415,6 +1415,14 @@ ipv6_input(
 	/* Where the message is. */
 	packet->l4_offset = (uint16_t)(packet->data - packet->storage);
 
+	/*
+	 * Records the ECN field for the protocol, from the header the packet
+	 * now has: a reassembled datagram's carries its fragments' combined
+	 * field (RFC 3168 section 5.3).
+	 */
+	header = (const struct ipv6_wire *)(packet->storage + packet->l3_offset);
+	packet->ecn = (uint8_t)((header->version_class_flow[1] >> 4) & PACKET_BUF_ECN_MASK);
+
 	/* Succeeded: handed on. */
 	error = ipv6_deliver(packet, next_header, field, &source, &destination);
 	return error;

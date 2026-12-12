@@ -117,6 +117,7 @@ socket_init_object(
 	socket->receive_packet_limit = SOCKET_RECEIVE_MESSAGES_MAX;
 	socket->receive_hiwat_bytes = SOCKET_BUFFER_DEFAULT;
 	socket->send_hiwat_bytes = SOCKET_BUFFER_DEFAULT;
+	socket->buffer_max_bytes = SOCKET_BUFFER_MAX;
 
 	/* An internet datagram socket queues as many datagrams as its buffer takes. */
 	socket->receive_packet_limit = socket_datagram_packet_limit(socket);
@@ -255,13 +256,13 @@ socket_setsockopt_common(
 		return 0;
 	}
 
-	/* The buffer sizes are bounded and wake the waiters they affect. */
+	/* The buffer sizes are bounded (by the protocol's limit) and wake the waiters they affect. */
 	if (option == SO_SNDBUF || option == SO_RCVBUF) {
 		if (value == NULL || length != sizeof(requested))
 			return EINVAL;
 		kern_memcpy(&requested, value, sizeof(requested));
 		if (requested < (int)SOCKET_BUFFER_MIN ||
-		    requested > (int)SOCKET_BUFFER_MAX)
+		    (size_t)requested > socket->buffer_max_bytes)
 			return EINVAL;
 		irq = spin_lock_irqsave(&socket->lock);
 		if (option == SO_SNDBUF) {
@@ -1000,7 +1001,7 @@ socket_enqueue_packet_wait(
 		error = waitq_sleep(&socket->receive_space_waitq,
 		    &socket->lock, sequence, deadline, WAITQ_INTERRUPTIBLE);
 
-		/* EAGAIN from the sleep is a wakeup that came before it: the room is looked at again (BUG-057). */
+		/* EAGAIN from the sleep is a wakeup that came before it: the room is looked at again. */
 		if (error == EAGAIN) {
 			error = 0;
 			continue;
@@ -1249,7 +1250,7 @@ socket_poll_common(
 
 	/*
 	 * A socket being closed reports an error.  This end's own write
-	 * shutdown only withholds POLLOUT; it is not an error (BUG-149).
+	 * shutdown only withholds POLLOUT; it is not an error.
 	 */
 	if (socket->lifecycle != SOCKET_OPEN)
 		result |= POLLERR;

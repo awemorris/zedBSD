@@ -107,7 +107,7 @@ static void inet6_mapped(struct in6_addr *out, uint32_t address);
 
 static const struct socket_family_ops inet_family = {.create = inet_create};
 
-/* The family of AF_INET6 (ws130-p003): the same sockets, made IPv6 ones. */
+/* The family of AF_INET6: the same sockets, made IPv6 ones. */
 static const struct socket_family_ops inet6_family = {.create = inet6_create};
 
 /*
@@ -311,7 +311,7 @@ inet_socket_bind(
 	input = (const struct sockaddr_in *)address;
 	ifindex = 0;
 
-	/* An IPv6 socket takes an IPv6 address (ws130-p003). */
+	/* An IPv6 socket takes an IPv6 address. */
 	if (inet != NULL && inet->family == AF_INET6) {
 		error = inet6_socket_bind(inet, address, length);
 		if (error != 0)
@@ -363,7 +363,7 @@ inet_socket_connect(
 	const struct sockaddr_in *input;
 	int error;
 
-	/* An IPv6 socket takes an IPv6 address (ws130-p003). */
+	/* An IPv6 socket takes an IPv6 address. */
 	if (inet != NULL && inet->family == AF_INET6) {
 		error = inet6_socket_connect(inet, address, length);
 		if (error != 0)
@@ -416,7 +416,7 @@ inet_socket_local_conflict(
 	    existing->local_port != candidate->local_port)
 		return 0;
 
-	/* How the addresses both take overlap: the IPv4 ones, and the IPv6 ones (ws130-p003). */
+	/* How the addresses both take overlap: the IPv4 ones, and the IPv6 ones. */
 	overlap = inet_overlap_ipv4(existing, candidate);
 	overlap6 = inet_overlap_ipv6(existing, candidate);
 	if (overlap6 > overlap)
@@ -514,7 +514,7 @@ inet_socket_setsockopt(
 		return 0;
 	}
 
-	/* IPV6_V6ONLY of an IPv6 socket (ws130-p003), only before it is bound. */
+	/* IPV6_V6ONLY of an IPv6 socket, only before it is bound. */
 	if (inet != NULL && level == IPPROTO_IPV6 && option == IPV6_V6ONLY) {
 		if (inet->family != AF_INET6)
 			return ENOPROTOOPT;
@@ -587,7 +587,7 @@ inet_socket_getsockopt(
 		return 0;
 	}
 
-	/* IPV6_V6ONLY of an IPv6 socket (ws130-p003). */
+	/* IPV6_V6ONLY of an IPv6 socket. */
 	if (inet != NULL && level == IPPROTO_IPV6 && option == IPV6_V6ONLY) {
 		if (inet->family != AF_INET6)
 			return ENOPROTOOPT;
@@ -737,7 +737,7 @@ inet_socket_ioctl(
 		return error;
 	}
 
-	/* IPv6's ioctls (ws130-p002): reading is open to everyone, a change needs the superuser. */
+	/* IPv6's ioctls: reading is open to everyone, a change needs the superuser. */
 	ipv6_command = ipv6_ioctl_handles(command);
 	if (ipv6_command) {
 		query = ipv6_ioctl_is_query(command);
@@ -983,7 +983,7 @@ inet_socket_init(
 	if (error != 0)
 		return error;
 
-	/* And IPv6's (ws130-p003). */
+	/* And IPv6's. */
 	error = socket_family_register(AF_INET6, &inet6_family);
 	if (error != 0)
 		return error;
@@ -1031,7 +1031,7 @@ inet_interface_purge_device(
 /*
  * Tells whether a socket takes IPv4.
  *
- * An AF_INET socket does; an AF_INET6 one (ws130-p003) does when it is
+ * An AF_INET socket does; an AF_INET6 one does when it is
  * not IPV6_V6ONLY and is IPv4-mapped, or still on [::] with no IPv6 peer.
  */
 int
@@ -1339,7 +1339,7 @@ inet_socket_name(
 	if (peer && !(inet->inet_flags & INET_SOCKET_CONNECTED))
 		return ENOTCONN;
 
-	/* An IPv6 socket names itself with an IPv6 address (ws130-p003). */
+	/* An IPv6 socket names itself with an IPv6 address. */
 	if (inet->family == AF_INET6) {
 		error = inet6_socket_name(inet, address, length, peer);
 		if (error != 0)
@@ -1797,7 +1797,7 @@ inet_create(
 
 
 /*
- * Creates an AF_INET6 socket (ws130-p003): a raw ICMPv6, a UDP or a TCP
+ * Creates an AF_INET6 socket: a raw ICMPv6, a UDP or a TCP
  * one, made IPv6.
  */
 static int
@@ -2272,8 +2272,8 @@ inet_socket_set_class(
 	}
 
 	/*
-	 * A TCP socket keeps the ECN field clear: this TCP does not negotiate
-	 * ECN, and a sender that has not may not mark its packets ECN-capable
+	 * A TCP socket keeps the ECN field clear in what it sets: TCP marks
+	 * its own packets, only new data and only once the ends agreed ECN
 	 * (RFC 3168 section 6.1.1).  Linux clears it the same way.
 	 */
 	if (inet->socket.type == SOCK_STREAM)

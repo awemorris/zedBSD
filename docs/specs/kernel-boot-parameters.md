@@ -47,8 +47,9 @@ and leaves the token in the line it hands over. The parser knows the name so
 that it is not counted as unknown, and passes it over without checking it,
 keeping it or refusing a second one.
 
-A driver may also read further tokens from the loader's raw line when it
-attaches (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`); the parser does not
+A driver, or the network stack when it starts, may also read further tokens
+from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,
+and the tokens of [section 12](#12-network-and-tcp)); the parser does not
 know them, does not check them, and counts them as unknown. The old names
 `boot=`, `root=` and a singular `swap=` do not exist.
 
@@ -404,7 +405,50 @@ board the token is ignored with a log line.
 **`usbhid.dump=1`.** The USB HID driver logs each HID interface's report
 descriptor and its first 300 reports in hex, to find out what a device sends.
 
-## 12. Examples
+## 12. Network and TCP
+
+These are all the boot tokens of the network stack and of the Ethernet
+drivers' offloads. Every one is off without its token, and the token turns it
+on. The loader's line is read by the part named in the token, which the
+parser does not know and counts as unknown (section 1). The run-time
+parameters of TCP are in [the list of system variables](sysctl.md#net), and
+what TCP, IPv4 and the offloads do is described in
+[TCP and IPv4 interfaces, section 5](tcp.md#5-offloads).
+
+**`tcp.tsq=on`.** TCP small queues: a connection keeps no more than about a
+millisecond of its data in the transmit queue of a device that reports its
+completions (`intel-gbe`, `rtl8168`, `usb-rtl815x`), and holds the rest in
+TCP. Off without the token: segments are handed to the device uncounted, and a
+full transmit ring refuses them, which TCP takes as a failed send and tries
+again. TCP reads the loader's line when the network stack starts, and logs
+`tcp: TCP small queues on`.
+
+**`ipv4.gro=on`.** Generic receive offload of TCP over IPv4: IPv4 input merges
+the in-order segments of one connection that are already queued behind a
+segment into one packet for TCP. Off without the token: every segment goes to
+TCP alone. IPv4 reads the loader's line when the network stack starts, and
+logs `ipv4: generic receive offload on`.
+
+**`rtl8168.tso=on`.** The RTL8168 driver (`re0` and on) advertises TCP
+segmentation offload of IPv4: TCP hands it one packet of up to 64000 bytes and
+64 segments, sent as a frame of several descriptors that the controller cuts.
+Off without the token, because other systems disagree on whether these
+controllers' large send is sound (Linux turns it on for the RTL8168H, FreeBSD's
+re(4) keeps it off); it is meant for a test on the machine's own controller.
+The driver reads the loader's line when it publishes the interface, and logs
+`rtl8168: re0 TCP segmentation offload on`.
+
+**`intel-gbe.tso=on`.** The Intel gigabit driver (`em0` and on) advertises TCP
+segmentation offload of IPv4 on an 82574L only, as one packet of up to 65536
+bytes (Ethernet header included) and 38 fragments, sent as a frame of several
+descriptors that the controller cuts.  An I219 logs `intel-gbe: em0 TCP
+segmentation offload not offered on the I219-LM` and ignores the token (its
+chipset's erratum).  Off without the token, as the BSD driver keeps it, because
+stalls of the transmit ring with it are not understood; it has not been run on
+a controller yet.  The driver reads the loader's line when it publishes the
+interface, and logs `intel-gbe: em0 TCP segmentation offload on`.
+
+## 13. Examples
 
 ```text
 overlay-root=boot0:rootfs.img overlay-data=boot0:data.img swap0=boot0:swapfile

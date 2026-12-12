@@ -278,19 +278,25 @@ packet_buf_ref(
  * Drops a reference on a packet and returns the last one to the pool.
  *
  * The device reference and the control block are released outside the
- * pool lock.
+ * pool lock, and so are a TSO packet's fragments and the segments GRO
+ * merged onto a received packet (gro_next).
  */
 void
 packet_buf_free(
 	struct packet_buf *packet)
 {
 	struct net_device *device;
+	struct packet_buf_frag *frags;
+	struct packet_buf *merged;
+	struct packet_buf *following;
 	void *control;
 	void (*control_release)(void *);
 	uintptr_t address;
 	uintptr_t first;
 	uintptr_t end;
+	size_t frag_count;
 	size_t index;
+	unsigned held;
 	bool enabled;
 
 	device = NULL;
@@ -306,6 +312,54 @@ packet_buf_free(
 	if (!refcount_put(&packet->refcount)) {
 		packet_unlock(enabled);
 		return;
+	}
+
+	/*
+	 * A sender's completion nothing ran yet runs now, outside the lock: no
+	 * one else holds the packet, so it is the only one to run.
+	 */
+	held = atomic_load_acquire(&packet->tx_bytes);
+	if (held != 0) {
+		packet_unlock(enabled);
+		packet_buf_tx_done(packet);
+		enabled = packet_lock();
+	}
+
+	/*
+	 * Releases a TSO packet's fragments first, outside the lock (their own
+	 * frees take it).  No one else holds the packet now, and a fragment's
+	 * packet is never a TSO packet, so this goes one level deep.
+	 */
+	if (packet->frag_count != 0 && packet->frags != NULL) {
+		frags = packet->frags;
+		frag_count = packet->frag_count;
+		packet->frags = NULL;
+		packet->frag_count = 0;
+		packet_unlock(enabled);
+		for (index = 0; index < frag_count; index++)
+			packet_buf_free(frags[index].packet);
+		enabled = packet_lock();
+	}
+
+	/*
+	 * Releases the segments GRO merged onto a received packet with it,
+	 * outside the lock, one after another: a merged segment never has
+	 * segments of its own.
+	 */
+	if (packet->gro_next != NULL) {
+		merged = packet->gro_next;
+		packet->gro_next = NULL;
+		packet->gro_segs = 0;
+		packet_unlock(enabled);
+		while (merged != NULL) {
+			following = merged->gro_next;
+			merged->gro_next = NULL;
+			packet_buf_free(merged);
+			merged = following;
+		}
+
+		/* Takes the packet lock again now that the merged packets are freed. */
+		enabled = packet_lock();
 	}
 
 	/* Detaches the device and the control block, which are released outside the lock. */
@@ -491,8 +545,8 @@ packet_buf_copy(
 	void *data;
 	int error;
 
-	/* There is nothing to copy without a source. */
-	if (source == NULL)
+	/* There is nothing to copy without a source, and a TSO packet's payload is lent, not its own. */
+	if (source == NULL || (source->flags & PACKET_BUF_TX_TSO) != 0)
 		return NULL;
 
 	/* Allocates a packet of the class the data needs, with the same headroom, and copies the data. */
@@ -508,13 +562,14 @@ packet_buf_copy(
 
 	kern_memcpy(data, source->data, source->length);
 
-	/* Copies the layer offsets, protocol, flags, device, and source. */
+	/* Copies the layer offsets, protocol, flags, ECN field, device, and source. */
 	copy->l2_offset = source->l2_offset;
 	copy->l3_offset = source->l3_offset;
 	copy->l4_offset = source->l4_offset;
 	copy->l3_length = source->l3_length;
 	copy->protocol = source->protocol;
 	copy->flags = source->flags;
+	copy->ecn = source->ecn;
 	copy->device = source->device;
 	if (copy->device != NULL && net_device_ref != NULL)
 		net_device_ref(copy->device);
@@ -539,8 +594,9 @@ packet_buf_copy_region(
 	void *data;
 	int error;
 
-	/* Rejects a missing source or a region outside its storage. */
+	/* Rejects a missing source, a TSO packet (its payload is lent), or a region outside its storage. */
 	if (source == NULL ||
+	    (source->flags & PACKET_BUF_TX_TSO) != 0 ||
 	    offset > source->capacity ||
 	    length > source->capacity - offset)
 		return NULL;
@@ -557,9 +613,10 @@ packet_buf_copy_region(
 
 	kern_memcpy(data, source->storage + offset, length);
 
-	/* Copies the protocol, flags, device, and source. */
+	/* Copies the protocol, flags, ECN field, device, and source. */
 	copy->protocol = source->protocol;
 	copy->flags = source->flags;
+	copy->ecn = source->ecn;
 	copy->device = source->device;
 	if (copy->device != NULL && net_device_ref != NULL)
 		net_device_ref(copy->device);
@@ -569,6 +626,61 @@ packet_buf_copy_region(
 
 	/* Reports the copy. */
 	return copy;
+}
+
+/*
+ * Runs a packet's sender completion (tx_done) unless it has run: whoever
+ * takes tx_bytes from its value to 0 runs it, once, with that value.
+ */
+void
+packet_buf_tx_done(
+	struct packet_buf *packet)
+{
+	unsigned bytes;
+	int taken;
+
+	/* A missing packet has none. */
+	if (packet == NULL)
+		return;
+
+	/* Takes the bytes, or finds them taken (or never set). */
+	bytes = atomic_load_acquire(&packet->tx_bytes);
+	for (;;) {
+		if (bytes == 0)
+			return;
+		taken = atomic_compare_exchange(&packet->tx_bytes, &bytes, 0);
+		if (taken)
+			break;
+	}
+
+	/* Runs the completion with the bytes taken. */
+	if (packet->tx_done != NULL)
+		packet->tx_done(packet->tx_owner, bytes);
+}
+
+/*
+ * Reports the bytes a packet sends: its own, and a TSO packet's fragments.
+ */
+size_t
+packet_buf_total_length(
+	const struct packet_buf *packet)
+{
+	size_t total;
+	size_t index;
+
+	/* A missing packet sends nothing. */
+	if (packet == NULL)
+		return 0;
+
+	/* The headers or the whole packet, then each fragment lent to it. */
+	total = packet->length;
+	if (packet->frags != NULL) {
+		for (index = 0; index < packet->frag_count; index++)
+			total += packet->frags[index].length;
+	}
+
+	/* Reports the sum. */
+	return total;
 }
 
 /*
@@ -833,7 +945,9 @@ packet_pool_block(
 /*
  * Reports the physical address of a packet's data, for a driver that
  * hands the bytes to its device in place.  ENOENT for a packet whose
- * pool's physical address is not known or that is not the pool's.
+ * pool's physical address is not known or that is not the pool's.  A TSO
+ * packet's data is its headers only; a driver finds a fragment's bytes
+ * from its packet's data address, the slot's storage being contiguous.
  */
 int
 packet_buf_physical(

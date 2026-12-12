@@ -15,21 +15,27 @@
  * engine, registered with the primary GT's GuC.  A session's memory (its
  * storage resources and blobs) is physically contiguous system memory,
  * mapped into the session's address space and, for blobs, into the
- * program.  The Vulkan executor decodes the command streams the session
- * submits and runs their work in the session's contexts.
+ * program.  A blob may be shared with another open of the node, which
+ * maps the same pages into its own address space.  The Vulkan executor decodes the command streams the session
+ * submits and runs their work in the session's contexts.  Besides linear
+ * rows the node names Intel's Tile4 for the RGB images it shares and its
+ * display scans out (image-layout.h).
  *
  * Markers and supervised jobs are jobs of the render context that only
  * write their seqno: since every earlier job of the context finished
  * before them, their completion follows the session's work.
  *
- * The node is published once the device is up and root asks for it
- * (hw.gpu.start) while the driver has no display of its own.
+ * The node is published by the device's start when the device has a
+ * display (the firmware's picture taken over, display/bootfb.h); a device
+ * without one is held until root asks for it (hw.gpu.start), and its node
+ * renders only.
  */
 
 #ifndef DRIVERS_GPU_XE_SESSION_H
 #define DRIVERS_GPU_XE_SESSION_H
 
 #include "xe.h"
+#include "image-layout.h"
 #include <drivers/gpu/gpu.h>
 #include <kern/lock.h>
 #include <kern/pmem.h>
@@ -52,12 +58,14 @@
  * compute thread reads its indirect data through a 32-bit address), the
  * program's memory from 4 GiB up to 2^47.  Each part is handed out by a
  * bump allocator that never gives an address twice, so a translation the
- * GPU may still hold never names a later object.
+ * GPU may still hold never names a later object.  Every object starts on a
+ * 64 KiB boundary, where a Tile64 surface at its start must begin.
  */
 #define XE_SESSION_LOW_FIRST		0x0000000000100000ULL
 #define XE_SESSION_LOW_END		0x0000000100000000ULL
 #define XE_SESSION_HIGH_FIRST		0x0000000100000000ULL
 #define XE_SESSION_HIGH_END		0x0000800000000000ULL
+#define XE_SESSION_OBJECT_ALIGN		0x0000000000010000ULL
 
 /* The engines a session runs work on: the render engine and the copy engine. */
 #define XE_SESSION_RENDER		0U
@@ -78,7 +86,11 @@
 /* The most address space IDs; 0 is never given. */
 #define XE_ADDRESS_SPACE_LIMIT		(1U << 20)
 
-/* The node's capabilities: storage, CPU copies, streams with completions, jobs, the capset, blobs and their mappings. */
+/*
+ * The node's capabilities: storage, CPU copies, streams with completions,
+ * jobs, the capset, blobs, their mappings, and sharing blobs between the
+ * node's opens.
+ */
 #define XE_CAPABILITIES		(GPU_CAP_RESOURCE | \
 				 GPU_CAP_TRANSFER | \
 				 GPU_CAP_COMMAND | \
@@ -87,8 +99,10 @@
 				 GPU_CAP_JOB_CAPACITY | \
 				 GPU_CAP_CAPSET | \
 				 GPU_CAP_BLOB | \
-				 GPU_CAP_MAPPING)
+				 GPU_CAP_MAPPING | \
+				 GPU_CAP_SHARE)
 
+struct gpu_display_present;
 struct xe_session;
 struct xe_vk_device;
 struct xe_vk_session;
@@ -97,10 +111,31 @@ struct xe_vk_session;
  * One piece of a session's memory: a physically contiguous run of system
  * memory the CPU sees through the direct map, mapped at gpu_address in
  * its session's address space with a page attribute index.
+ * write_combine is nonzero for memory the GPU does not snoop the CPU's
+ * caches for, which the program maps uncached.
  *
- * It lives from its creation to its destroy, linked in its session's list
- * under the session's lock.  retained is nonzero for an object whose
- * translations could not be proven gone: its memory is kept for good.
+ * It is linked in its session's list under the session's lock from its
+ * creation to its destroy.  retained is nonzero for an object whose
+ * translations could not be proven gone.
+ *
+ * Sharing: an import is an alias, an object of the importing session
+ * whose pages are another object's (alias_of, its owner; NULL for an
+ * object with pages of its own).  An owner's pages are held by itself
+ * until its destroy, by each export of it and by each alias of it;
+ * holders counts them, changed only by atomic operations since the
+ * holders are in different sessions.  The last holder to let go gives
+ * the pages back and frees the owner, which may outlive its destroy and
+ * its session; its session pointer is not used after the destroy.
+ * pages_retained is set on the owner, before its holder lets go, by any
+ * holder whose translations could not be proven gone: the pages are then
+ * kept for good.
+ *
+ * The image an owner's pages hold, as the first export with a description
+ * gave it (image, valid once described is nonzero), is the same for every
+ * export, alias and re-export of them: a later export with another
+ * description is refused.  It is written once, under the node's lock,
+ * before described is set with release ordering, and never changes; a
+ * reader that sees described set reads it without the lock.
  */
 struct xe_user_object {
 	struct xe_session *session;
@@ -110,12 +145,21 @@ struct xe_user_object {
 	uint64_t bytes;
 	uint64_t gpu_address;
 	unsigned pat_index;
+	unsigned write_combine;
 	unsigned mapped;
 	unsigned retained;
 
 	/* The resource handle the program gave it, and its number in the session. */
 	uint64_t handle;
 	uint32_t slot;
+
+	/* The owner of an alias's pages, and an owner's holders and whether its pages are kept for good. */
+	struct xe_user_object *alias_of;
+	uint32_t holders;
+	uint32_t pages_retained;
+	/* The image the pages hold, as the first export with a description recorded it. */
+	struct gpu_image_descriptor image;
+	uint32_t described;
 };
 
 /*
@@ -244,8 +288,8 @@ drv_xe_session_context(
 	struct xe_context **result);
 
 /*
- * Binds the resource, blob and mapping operations into the node's table
- * (resource.c).
+ * Binds the resource, blob, mapping and sharing operations into the
+ * node's table (resource.c).
  */
 void
 drv_xe_resource_bind_ops(
@@ -254,14 +298,65 @@ drv_xe_resource_bind_ops(
 /*
  * Makes an object of a session's memory, zeroed and mapped into its
  * address space: below 4 GiB when low is nonzero, from 4 GiB up
- * otherwise (resource.c).  The caller holds the session's lock.
+ * otherwise; for the GPU not to snoop the CPU's caches for it when
+ * write_combine is nonzero (resource.c).  The caller holds the session's
+ * lock.
  */
 int
 drv_xe_user_object_create(
 	struct xe_session *session,
 	uint64_t bytes,
 	unsigned low,
+	unsigned write_combine,
 	struct xe_user_object **result);
+
+/*
+ * Adds a holder of the pages an object stores: the object's own, or its
+ * owner's when it is an alias.  Reports the owner, whose pages stay until
+ * drv_xe_user_object_let_go() (resource.c).  The caller holds the object
+ * (a framework reference to it) while it calls.
+ */
+struct xe_user_object *
+drv_xe_user_object_hold(
+	struct xe_user_object *object);
+
+/*
+ * Lets one holder of an owner's pages go; the last gives them back
+ * (resource.c).
+ */
+void
+drv_xe_user_object_let_go(
+	struct xe_user_object *owner);
+
+/*
+ * The image layouts the node names besides linear rows: Tile4 for the RGB
+ * images it shares and its display scans out (resource.c, image-layout.h).
+ */
+extern const struct drv_gpu_layout_ops drv_xe_layout_ops;
+
+/*
+ * Lays out a frame a display presents from an object: where its blob's
+ * export recorded it when the record names Tile4 (the presentation must
+ * then name the record's offset, stride and format and no more than its
+ * extent), else linear rows as the presentation says (resource.c).
+ * Returns 0, or EINVAL for a presentation of a Tile4 image that is not
+ * the image recorded.
+ */
+int
+drv_xe_frame_layout(
+	const struct xe_user_object *frame,
+	const struct gpu_display_present *request,
+	struct xe_frame_layout *layout);
+
+/*
+ * Writes back and drops the CPU's cached lines of a range of memory, so a
+ * device that does not snoop the caches and the CPU see the same bytes
+ * (resource.c).
+ */
+void
+drv_xe_cpu_flush(
+	const volatile void *address,
+	size_t bytes);
 
 /*
  * Unmaps an object of a session's memory, drops the GPU's translations of

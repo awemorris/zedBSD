@@ -158,6 +158,50 @@ net_worker_wakeup(
 }
 
 /*
+ * Takes the oldest queued frame when it follows the one being received.
+ *
+ * GRO calls it from the worker, inside the input of the frame it merges
+ * onto, so only frames that have already arrived are taken and none waits
+ * for one.  The frame taken counts as input handled, as one the worker
+ * dequeues does; NULL when the queue is empty or follows refuses it.
+ */
+struct packet_buf *
+net_input_take_following(
+	net_input_follows_fn follows,
+	void *context)
+{
+	struct packet_buf *packet;
+	unsigned long irq;
+	int following;
+
+	/* Asks about the head of the queue and unlinks it under the lock. */
+	irq = spin_lock_irqsave(&input_lock);
+
+	packet = input_head;
+	following = 0;
+	if (packet != NULL)
+		following = follows(packet, context);
+	if (following) {
+		input_head = packet->next;
+		if (input_head == NULL)
+			input_tail = NULL;
+		packet->next = NULL;
+		if (input_count != 0)
+			input_count--;
+		network_stats.input_packets++;
+	}
+
+	spin_unlock_irqrestore(&input_lock, irq);
+
+	/* The head of the queue does not follow, or there is none. */
+	if (!following)
+		return NULL;
+
+	/* Succeeded: the frame, off the queue. */
+	return packet;
+}
+
+/*
  * Initializes the network stack and starts the worker thread.
  *
  * The device registry, loopback device, socket families, and protocols
@@ -282,9 +326,9 @@ net_init(
  * Input is refused, every device and WLAN station is shut down behind a
  * retried barrier, and the queued packets are dropped.  The barriers are
  * retried for NET_SHUTDOWN_LIMIT_MS at most: a producer that never retires
- * would otherwise hold the shutdown, and the reboot after it, for ever
- * (BUG-288).  ETIMEDOUT tells the caller the producers may still run, so
- * the USB and PCI teardown behind them must not run either.
+ * would otherwise hold the shutdown, and the reboot after it, for ever.
+ * ETIMEDOUT tells the caller the producers may still run, so the USB and
+ * PCI teardown behind them must not run either.
  */
 int
 net_shutdown_for_boot(

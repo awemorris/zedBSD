@@ -6,7 +6,7 @@
  */
 
 /*
- * Neighbor discovery (ws130-p002; RFC 4861, RFC 4862's detection).
+ * Neighbor discovery (RFC 4861, RFC 4862's detection).
  *
  * The neighbor cache maps an interface and an address to a link address,
  * with the states of in6-neighbor.c; a packet to a neighbor not yet
@@ -135,6 +135,15 @@ nd6_output(
 	if (known) {
 		error = ethernet_output(device, address, ETHERNET_TYPE_IPV6, packet);
 		return error;
+	}
+
+	/*
+	 * A TSO packet is never held: EOPNOTSUPP has its sender send the
+	 * segments one by one, the first of which solicits the neighbor.
+	 */
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0) {
+		packet_buf_free(packet);
+		return EOPNOTSUPP;
 	}
 
 	/* The device's retransmission timer, for a neighbor to solicit. */

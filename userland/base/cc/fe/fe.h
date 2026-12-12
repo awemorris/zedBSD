@@ -1,0 +1,1287 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The C front end: tokens, types, scopes, the syntax tree, semantic
+ * checks, constant expressions, initializers and the translation to IR.
+ *
+ * A translation unit is parsed declaration by declaration; every full
+ * expression is typed as soon as it is parsed (fe_sema_full_expr), and
+ * function bodies are kept as trees until the end of the unit, when IR is
+ * generated for the functions that are referenced or have external
+ * linkage.  The language is C90 with the extensions zedBSD's headers need,
+ * accepted silently in system headers; the C99 and C17 parts are declared
+ * here and filled in later.  Everything except fe_options_init and
+ * fe_translate is internal to the front end and its tests.
+ */
+
+#ifndef ZCC_FE_FE_H
+#define ZCC_FE_FE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lib/zc.h"
+#include "lib/zc_num.h"
+#include "lib/zc_target.h"
+#include "cpp/pp.h"
+#include "ir/ir.h"
+
+struct fe_ctx;
+struct fe_expr;
+struct fe_function;
+struct fe_init;
+struct fe_irgen;
+struct fe_record;
+struct fe_stmt;
+struct fe_type;
+struct fe_value;
+
+/*
+ * The E1 extensions, by bit number, for fe_extension: each is diagnosed at
+ * most once per kind under -pedantic, and never for a token from a system
+ * header.
+ */
+#define FE_EXT_LONG_LONG		0U
+#define FE_EXT_RESTRICT			1U
+#define FE_EXT_INLINE			2U
+#define FE_EXT_STATIC_ASSERT		3U
+#define FE_EXT_ATTRIBUTE		4U
+#define FE_EXT_BUILTIN			5U
+#define FE_EXT_BOOL			6U
+#define FE_EXT_NONCONST_AGG_INIT	7U
+#define FE_EXT_EXTENSION		8U
+#define FE_EXT_EMPTY_TU			9U
+#define FE_EXT_ANON_MEMBER		10U
+#define FE_EXT_FLEXIBLE_MEMBER		11U
+#define FE_EXT_ENUM_COMMA		12U
+
+
+/*
+ * The language the source is read as (-std=).
+ */
+enum fe_standard {
+	FE_STD_C89,		/* ISO C90 with the E1 extensions */
+	FE_STD_C99,		/* ISO/IEC 9899:1999 */
+	FE_STD_C17		/* ISO/IEC 9899:2018 */
+};
+
+/*
+ * What a translation is told: the standard, the extension diagnostics, and the
+ * switches the tests use.
+ */
+struct fe_options {
+	enum fe_standard standard;	/* FE_STD_C89 for cc and c89 */
+	int pedantic;		/* -pedantic: every extension of the selected standard warns once per kind */
+	int pedantic_errors;	/* -pedantic-errors: every E1 extension is an error */
+	int allow_bool;		/* accept _Bool in C89 (an E1 extension); 1 by default */
+	int warn_all;		/* -Wall: implicit int, implicit function declaration, unused, etc. */
+	int syntax_only;	/* tests: parse and scope only (no sema, no constants, no IR) */
+	int no_codegen;		/* tests: parse, sema, constants and initializers, but no IR */
+	void (*test_hook)(void *argument, const struct fe_expr *expr);	/* tests: called with every typed full expression */
+	void *test_hook_argument;
+};
+
+
+/*
+ * Sets the default options: C89 with the E1 extensions accepted silently, _Bool accepted, no -Wall, everything else 0.
+ */
+void fe_options_init(struct fe_options *options);
+
+/*
+ * Translates one translation unit from pp into module.
+ *
+ * Pulls every token of pp, adds the functions and objects to module and
+ * checks the result with ir_verify.  A standard other than C89 is refused
+ * with an error until the later standards are supported.  Returns 0, or -1
+ * when errors were reported.
+ */
+int fe_translate(const struct fe_options *options, struct pp_state *pp, struct ir_module *module, struct zc_diag *diag);
+
+/*
+ * The kinds of tokens the parser sees.
+ */
+enum fe_token_kind {
+	FE_T_EOF,
+	FE_T_IDENT,		/* identifier that is not a keyword */
+	FE_T_KEYWORD,
+	FE_T_INT_CONST,
+	FE_T_FLOAT_CONST,
+	FE_T_CHAR_CONST,	/* integer character constant, or wide L'x' */
+	FE_T_STRING,		/* after adjacent-literal concatenation */
+	FE_T_PUNCT
+};
+
+/*
+ * Keywords of C90 6.1.1, then the reserved-name keywords of the extensions,
+ * then the C99 and C11 keywords.
+ */
+enum fe_keyword {
+	FE_KW_NONE,
+	FE_KW_AUTO, FE_KW_BREAK, FE_KW_CASE, FE_KW_CHAR, FE_KW_CONST, FE_KW_CONTINUE,
+	FE_KW_DEFAULT, FE_KW_DO, FE_KW_DOUBLE, FE_KW_ELSE, FE_KW_ENUM, FE_KW_EXTERN,
+	FE_KW_FLOAT, FE_KW_FOR, FE_KW_GOTO, FE_KW_IF, FE_KW_INT, FE_KW_LONG,
+	FE_KW_REGISTER, FE_KW_RETURN, FE_KW_SHORT, FE_KW_SIGNED, FE_KW_SIZEOF,
+	FE_KW_STATIC, FE_KW_STRUCT, FE_KW_SWITCH, FE_KW_TYPEDEF, FE_KW_UNION,
+	FE_KW_UNSIGNED, FE_KW_VOID, FE_KW_VOLATILE, FE_KW_WHILE,
+	/* E1 */
+	FE_KW_RESTRICT,		/* __restrict, __restrict__ */
+	FE_KW_INLINE,		/* __inline, __inline__, and inline when not strict */
+	FE_KW_STATIC_ASSERT,	/* _Static_assert */
+	FE_KW_ATTRIBUTE,	/* __attribute__, __attribute */
+	FE_KW_EXTENSION,	/* __extension__ */
+	FE_KW_BOOL,		/* _Bool: C89 only when options->allow_bool; always in C99/C17 */
+	FE_KW_SIGNED_ALT,	/* __signed, __signed__ (same as signed) */
+	FE_KW_CONST_ALT,	/* __const, __const__ */
+	FE_KW_VOLATILE_ALT,	/* __volatile, __volatile__ */
+	FE_KW_VA_LIST,		/* __builtin_va_list */
+	FE_KW_VA_START, FE_KW_VA_ARG, FE_KW_VA_END, FE_KW_VA_COPY,
+	FE_KW_OFFSETOF,		/* __builtin_offsetof */
+	/* C99 and C11 keywords: recognized only when options->standard selects them */
+	FE_KW_COMPLEX,		/* _Complex (C99) */
+	FE_KW_ALIGNAS,		/* _Alignas (C11) */
+	FE_KW_ALIGNOF,		/* _Alignof (C11) */
+	FE_KW_ATOMIC,		/* _Atomic (C11) */
+	FE_KW_GENERIC,		/* _Generic (C11) */
+	FE_KW_NORETURN,		/* _Noreturn (C11) */
+	FE_KW_THREAD_LOCAL,	/* _Thread_local (C11) */
+	FE_KW_COUNT
+};
+
+/*
+ * Punctuators of C90 6.1.5 and 6.1.6 that reach the parser.
+ */
+enum fe_punct {
+	FE_P_NONE,
+	FE_P_LBRACKET, FE_P_RBRACKET, FE_P_LPAREN, FE_P_RPAREN, FE_P_LBRACE, FE_P_RBRACE,
+	FE_P_DOT, FE_P_ARROW, FE_P_INC, FE_P_DEC, FE_P_AMP, FE_P_STAR, FE_P_PLUS,
+	FE_P_MINUS, FE_P_TILDE, FE_P_BANG, FE_P_SLASH, FE_P_PERCENT, FE_P_SHL, FE_P_SHR,
+	FE_P_LT, FE_P_GT, FE_P_LE, FE_P_GE, FE_P_EQ, FE_P_NE, FE_P_CARET, FE_P_PIPE,
+	FE_P_ANDAND, FE_P_OROR, FE_P_QUESTION, FE_P_COLON, FE_P_ASSIGN,
+	FE_P_MUL_ASSIGN, FE_P_DIV_ASSIGN, FE_P_MOD_ASSIGN, FE_P_ADD_ASSIGN,
+	FE_P_SUB_ASSIGN, FE_P_SHL_ASSIGN, FE_P_SHR_ASSIGN, FE_P_AND_ASSIGN,
+	FE_P_XOR_ASSIGN, FE_P_OR_ASSIGN, FE_P_COMMA, FE_P_SEMICOLON, FE_P_ELLIPSIS
+};
+
+/*
+ * Which type an integer constant received by the list of C90 6.1.3.2.
+ */
+enum fe_int_const_type {
+	FE_ICT_INT, FE_ICT_UINT, FE_ICT_LONG, FE_ICT_ULONG, FE_ICT_LLONG, FE_ICT_ULLONG
+};
+
+/*
+ * Which type a floating constant received by its suffix.
+ */
+enum fe_float_const_type {
+	FE_FCT_FLOAT, FE_FCT_DOUBLE, FE_FCT_LONG_DOUBLE
+};
+
+/*
+ * The prefix of a character constant or string literal.
+ */
+enum fe_char_kind {
+	FE_CHAR_PLAIN,		/* '' "" */
+	FE_CHAR_WIDE,		/* L */
+	FE_CHAR_UTF8,		/* u8 (C11 strings) */
+	FE_CHAR_UTF16,		/* u (C11) */
+	FE_CHAR_UTF32		/* U (C11) */
+};
+
+/*
+ * One token as the parser sees it.
+ */
+struct fe_token {
+	enum fe_token_kind kind;
+	struct zc_loc loc;
+	const char *spelling;		/* interned (cpp's table); for STRING the first literal's spelling */
+	size_t length;
+	enum fe_keyword keyword;	/* FE_T_KEYWORD */
+	enum fe_punct punct;		/* FE_T_PUNCT */
+	uint64_t int_value;		/* FE_T_INT_CONST (bits), FE_T_CHAR_CONST (value as int, sign-extended) */
+	enum fe_int_const_type int_type;	/* FE_T_INT_CONST; FE_ICT_INT for a narrow char constant */
+	int wide;			/* FE_T_CHAR_CONST, FE_T_STRING: L prefix */
+	enum fe_char_kind char_kind;	/* FE_T_CHAR_CONST, FE_T_STRING: prefix (u, U, u8 are C11) */
+	int hex_float;			/* FE_T_FLOAT_CONST written in hexadecimal (C99) */
+	struct zc_fp float_value;	/* FE_T_FLOAT_CONST, rounded to its type's format */
+	enum fe_float_const_type float_type;
+	const unsigned char *bytes;	/* FE_T_STRING: element values in target order, with the terminating zero; arena */
+	size_t element_count;		/* FE_T_STRING: elements including the terminating zero */
+	unsigned element_size;		/* FE_T_STRING: 1, or the wchar_t size */
+	int from_system_header;		/* the pp token carried PP_TOKEN_SYSTEM_HEADER */
+};
+
+/*
+ * The token source with lookahead, owned by struct fe_ctx.
+ */
+struct fe_lexer {
+	struct pp_state *pp;
+	struct zc_arena *arena;		/* string bytes */
+	struct zc_diag *diag;
+	const struct zc_target *target;
+	const struct fe_options *options;
+	struct fe_token ahead[4];	/* ring of lookahead tokens */
+	unsigned ahead_start;
+	unsigned ahead_count;
+	struct pp_token pending;	/* a pp token read past a string literal run */
+	int has_pending;
+	int at_end;
+	const char *kw_spelling[FE_KW_COUNT * 2];	/* interned keyword spellings (two per keyword at most) */
+	enum fe_keyword kw_value[FE_KW_COUNT * 2];
+	unsigned kw_count;
+};
+
+
+/*
+ * Initializes a token source over pp and interns the keyword spellings of the selected standard in the preprocessor's table.
+ */
+void fe_lexer_init(struct fe_lexer *lexer, struct pp_state *pp, struct zc_arena *arena, const struct zc_target *target, const struct fe_options *options, struct zc_diag *diag);
+
+/*
+ * Distance 0..3.
+ */
+const struct fe_token *fe_peek(struct fe_lexer *lexer, unsigned distance);
+
+/*
+ * Consumes the current token.
+ */
+void fe_advance(struct fe_lexer *lexer);
+
+/*
+ * Consumes and returns 1 when it matches.
+ */
+int fe_accept_punct(struct fe_lexer *lexer, enum fe_punct punct);
+
+/*
+ * Diagnoses when missing; 1/0.
+ */
+int fe_expect_punct(struct fe_lexer *lexer, enum fe_punct punct, const char *context);
+
+/*
+ * Consumes the current token when it is keyword: 1, else 0.
+ */
+int fe_accept_keyword(struct fe_lexer *lexer, enum fe_keyword keyword);
+
+/*
+ * Converts a pp-number to an integer or floating constant token (C90 6.1.3.1, 6.1.3.2): 1, or 0 after a diagnostic.
+ */
+int fe_convert_pp_number(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
+
+/*
+ * Converts a character constant to its value (C90 6.1.3.4): 1, or 0 after a diagnostic.
+ */
+int fe_convert_char_constant(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
+
+/*
+ * Concatenates adjacent string literals into one token with its element bytes in target order (C90 6.1.4): 1, or 0 after a diagnostic.
+ */
+int fe_convert_string(struct fe_lexer *lexer, const struct pp_token *literals, unsigned literal_count, struct fe_token *token);
+
+/*
+ * The kinds of C types.
+ */
+enum fe_type_kind {
+	FE_TY_VOID,
+	FE_TY_BOOL,		/* E1 _Bool */
+	FE_TY_CHAR, FE_TY_SCHAR, FE_TY_UCHAR,
+	FE_TY_SHORT, FE_TY_USHORT, FE_TY_INT, FE_TY_UINT,
+	FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG,
+	FE_TY_FLOAT, FE_TY_DOUBLE, FE_TY_LDOUBLE,
+	FE_TY_ENUM,
+	FE_TY_POINTER, FE_TY_ARRAY, FE_TY_FUNCTION,
+	FE_TY_STRUCT, FE_TY_UNION,
+	FE_TY_COMPLEX_FLOAT, FE_TY_COMPLEX_DOUBLE, FE_TY_COMPLEX_LDOUBLE,	/* C99 _Complex */
+	FE_TY_COUNT
+};
+
+#define FE_QUAL_CONST		1U
+#define FE_QUAL_VOLATILE	2U
+#define FE_QUAL_RESTRICT	4U	/* E1 in C89, a qualifier in C99: no code generation meaning */
+#define FE_QUAL_ATOMIC		8U	/* C11 _Atomic qualifier (and _Atomic(type)) */
+
+
+/*
+ * One parameter of a function type.
+ */
+struct fe_param {
+	const char *name;		/* interned; NULL in an abstract declarator */
+	const struct fe_type *type;	/* after the array/function adjustment of 6.7.1 */
+	struct zc_loc loc;
+	unsigned storage_register;	/* declared register */
+};
+
+/*
+ * The parameter part of a function type.
+ */
+struct fe_func_info {
+	int prototyped;			/* has a parameter type list (6.5.4.3) */
+	int variadic;			/* ends in ", ..." */
+	unsigned param_count;
+	const struct fe_param *params;	/* arena */
+	int old_style;			/* identifier-list definition: params hold the promoted types */
+};
+
+/*
+ * A C type.  Types are built once and shared; a qualified version is a separate node
+ * whose `unqualified` points to the plain one.  Types live in the translation unit's arena.
+ */
+/*
+ * A C type. Types are built once and shared; a qualified version is a separate
+ * node whose unqualified field points to the plain one. Types live in the
+ * translation unit's arena.
+ */
+struct fe_type {
+	enum fe_type_kind kind;
+	unsigned quals;			/* FE_QUAL_* */
+	const struct fe_type *unqualified;	/* this node when quals == 0 */
+	const struct fe_type *base;	/* POINTER: pointee; ARRAY: element; FUNCTION: return type */
+	uint64_t array_length;		/* ARRAY */
+	int array_complete;		/* ARRAY: length known (a VLA is complete with is_vla set) */
+	int is_vla;			/* ARRAY: C99 variable length array */
+	struct fe_expr *vla_length;	/* ARRAY with is_vla: the size expression ([*] in a prototype: NULL) */
+	uint32_t vla_size_vreg;		/* ARRAY with is_vla: IR register holding the byte size, set by irgen (0 none) */
+	unsigned param_array_quals;	/* C99 [const 3] in a parameter: qualifiers of the adjusted pointer */
+	int param_array_static;		/* C99 [static 3] in a parameter */
+	const struct fe_func_info *func;	/* FUNCTION */
+	struct fe_record *record;	/* STRUCT, UNION, ENUM: shared tag information */
+	unsigned forced_align;		/* __attribute__((aligned)) on a typedef or declaration; 0 none */
+};
+
+/*
+ * One member of a struct or union.
+ */
+struct fe_member {
+	const char *name;		/* interned; NULL for an unnamed bit-field */
+	const struct fe_type *type;
+	uint64_t offset;		/* byte offset of the member, or of the bit-field's storage unit */
+	unsigned bit_offset;		/* bit-field: first bit within the storage unit, from the least significant */
+	unsigned bit_width;		/* bit-field width; 0 for an ordinary member */
+	int is_bitfield;
+	int is_anonymous;		/* unnamed member of struct/union type (C11; accepted as an extension in C89): its members are found through it */
+	int is_flexible;		/* flexible array member (C99; accepted as an extension in C89): last member, array of unknown length */
+	unsigned forced_align;		/* C11 _Alignas or __attribute__((aligned)) on the member */
+	struct zc_loc loc;
+};
+
+/*
+ * Tag information: what a struct, union or enum declares, shared by every type
+ * that names the tag.
+ */
+struct fe_record {
+	enum fe_type_kind kind;		/* FE_TY_STRUCT, FE_TY_UNION, FE_TY_ENUM */
+	const char *tag;		/* interned; NULL for an anonymous one */
+	int complete;			/* member list (or enumerator list) seen */
+	uint64_t size;
+	unsigned align;
+	unsigned member_count;
+	const struct fe_member *members;	/* arena, declaration order */
+	int packed;			/* __attribute__((packed)) */
+	unsigned forced_align;		/* __attribute__((aligned(n))) on the tag */
+	int has_const_member;		/* any member (recursively) const: not a modifiable lvalue (6.2.2.1) */
+	int has_flexible_member;	/* the last member is a flexible array */
+	const struct ir_agg *agg;	/* built on first need by fe_type_agg */
+	const struct fe_type *type;	/* the unqualified type of this tag */
+	struct zc_loc loc;
+};
+
+
+/*
+ * Returns the shared unqualified basic type of kind.
+ */
+const struct fe_type *fe_type_basic(struct fe_ctx *ctx, enum fe_type_kind kind);
+
+/*
+ * Returns type with the qualifiers quals added.
+ */
+const struct fe_type *fe_type_qualified(struct fe_ctx *ctx, const struct fe_type *type, unsigned quals);
+
+/*
+ * Returns the type pointer to pointee.
+ */
+const struct fe_type *fe_type_pointer(struct fe_ctx *ctx, const struct fe_type *pointee);
+
+/*
+ * Returns the type array of length element (complete 0: unknown length).
+ */
+const struct fe_type *fe_type_array(struct fe_ctx *ctx, const struct fe_type *element, uint64_t length, int complete);
+
+/*
+ * Returns the type function returning ret with the parameter part info.
+ */
+const struct fe_type *fe_type_function(struct fe_ctx *ctx, const struct fe_type *ret, const struct fe_func_info *info);
+
+/*
+ * Creates the incomplete tag information of a new struct, union or enum, with its type.
+ */
+struct fe_record *fe_record_new(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
+
+/*
+ * Completes a struct or union with its members and lays it out by the target's psABI rules: 0, or -1 after a diagnostic.
+ */
+int fe_record_complete(struct fe_ctx *ctx, struct fe_record *record, const struct fe_member *members, unsigned member_count);
+
+/*
+ * Char..ullong, bool, enum (C90 6.1.2.5 "integral types").
+ */
+int fe_type_is_integer(const struct fe_type *type);
+
+/*
+ * Tells whether type is an integral or floating type: 1 or 0.
+ */
+int fe_type_is_arithmetic(const struct fe_type *type);
+
+/*
+ * Tells whether type is arithmetic or a pointer: 1 or 0.
+ */
+int fe_type_is_scalar(const struct fe_type *type);
+
+/*
+ * Plain char by target.
+ */
+int fe_type_is_signed(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Tells whether the size of type is known: 1 or 0.
+ */
+int fe_type_is_complete(const struct fe_type *type);
+
+/*
+ * Not function.
+ */
+int fe_type_is_object(const struct fe_type *type);
+
+/*
+ * Diagnoses incomplete/function; returns 1 then.
+ */
+uint64_t fe_type_size(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
+
+/*
+ * Returns the alignment of type in bytes.
+ */
+unsigned fe_type_align(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Integer conversion order: bool 0, char 1, short 2, int 3, long 4, llong 5.
+ */
+unsigned fe_type_rank(const struct fe_type *type);
+
+/*
+ * C90 6.1.2.6, qualifiers included.
+ */
+int fe_type_compatible(const struct fe_type *left, const struct fe_type *right);
+
+/*
+ * Tells whether the unqualified versions of two types are compatible: 1 or 0.
+ */
+int fe_type_compatible_unqualified(const struct fe_type *left, const struct fe_type *right);
+
+/*
+ * Precondition: compatible.
+ */
+const struct fe_type *fe_type_composite(struct fe_ctx *ctx, const struct fe_type *left, const struct fe_type *right);
+
+/*
+ * Integral promotion, 6.2.1.1.
+ */
+const struct fe_type *fe_type_promote(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Promotions + float->double, 6.3.2.2.
+ */
+const struct fe_type *fe_type_default_arg(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * 6.2.1.5.
+ */
+const struct fe_type *fe_type_usual_arith(struct fe_ctx *ctx, const struct fe_type *left, const struct fe_type *right);
+
+/*
+ * Array -> pointer, function -> pointer, 6.2.2.1.
+ */
+const struct fe_type *fe_type_decay(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Scalar IR type, or IR_BLK, or IR_VOID.
+ */
+enum ir_type fe_type_ir(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Struct/union/array layout leaves.
+ */
+const struct ir_agg *fe_type_agg(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Direct members, then through unnamed struct/union members (depth first, declaration order); *offset gets the total byte offset.
+ */
+const struct fe_member *fe_record_find_member(const struct fe_record *record, const char *name, uint64_t *offset);
+
+/*
+ * "pointer to const int" for diagnostics and tests.
+ */
+int fe_type_print(const struct fe_type *type, struct zc_buf *out);
+
+/*
+ * Any VLA in the derivation chain (C99 6.7.5), found by walking base and is_vla.
+ */
+int fe_type_is_variably_modified(const struct fe_type *type);
+
+/*
+ * FE_TY_COMPLEX_*.
+ */
+int fe_type_is_complex(const struct fe_type *type);
+
+/*
+ * C99; ZC_STUB until then.
+ */
+const struct fe_type *fe_type_vla(struct fe_ctx *ctx, const struct fe_type *element, struct fe_expr *length);
+
+/*
+ * C99: float for float _Complex; ZC_STUB until then.
+ */
+const struct fe_type *fe_type_complex_part(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * C11 _Atomic(T); ZC_STUB until then.
+ */
+const struct fe_type *fe_type_atomic(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * What a declared identifier denotes.
+ */
+enum fe_symbol_kind {
+	FE_SYM_OBJECT, FE_SYM_FUNCTION, FE_SYM_TYPEDEF, FE_SYM_ENUM_CONST, FE_SYM_TAG, FE_SYM_LABEL
+};
+
+/*
+ * The storage-class specifier of a declaration. _Thread_local (C11) is not a
+ * storage class here: it is a declaration-specifier flag combined with extern
+ * or static.
+ */
+enum fe_storage {
+	FE_SC_NONE, FE_SC_TYPEDEF, FE_SC_EXTERN, FE_SC_STATIC, FE_SC_AUTO, FE_SC_REGISTER
+};
+/* _Thread_local (C11) is not a storage class here: it is fe_declspec.is_thread_local, combined with extern or static. */
+
+/*
+ * The linkage of an identifier (C90 6.1.2.2).
+ */
+enum fe_linkage {
+	FE_LINK_NONE, FE_LINK_INTERNAL, FE_LINK_EXTERNAL
+};
+
+/*
+ * The kinds of scope (C90 6.1.2.1).
+ */
+enum fe_scope_kind {
+	FE_SCOPE_FILE, FE_SCOPE_BLOCK, FE_SCOPE_PROTOTYPE
+};
+
+/*
+ * Attributes collected from __attribute__ lists.
+ */
+struct fe_attrs {
+	int packed;
+	unsigned aligned;		/* 0 none; else power of two */
+	int weak;
+	int has_visibility;
+	unsigned visibility;		/* ZC_STV_* */
+	const char *section;		/* interned, or NULL */
+	int used;
+	int noreturn;
+};
+
+/*
+ * What one declared identifier denotes in one scope (arena).
+ */
+struct fe_symbol {
+	const char *name;		/* interned */
+	enum fe_symbol_kind kind;
+	const struct fe_type *type;	/* OBJECT, FUNCTION, TYPEDEF, ENUM_CONST (int) */
+	enum fe_storage storage;
+	enum fe_linkage linkage;
+	struct zc_loc loc;
+	struct fe_symbol *entity;	/* external/internal linkage: the TU-wide entity (may be self) */
+	int defined;			/* function body or object definition seen */
+	int tentative;			/* file-scope tentative definition seen (6.7.2) */
+	int has_initializer;
+	int is_param;
+	int is_inline;			/* E1 inline function (C99 inline semantics in C99/C17) */
+	int is_noreturn;		/* C11 _Noreturn or __attribute__((noreturn)) */
+	int is_thread_local;		/* C11 _Thread_local */
+	unsigned alignas;		/* C11 _Alignas: required alignment, 0 none */
+	int used;			/* referenced */
+	int address_taken;		/* & applied, or array/aggregate escaping (sets the slot flag) */
+	int implicit;			/* implicitly declared function (6.3.2.2) */
+	uint64_t enum_value;		/* ENUM_CONST: value as int, sign-extended */
+	struct fe_record *record;	/* TAG */
+	struct fe_function *function;	/* FUNCTION entity with a definition: the parsed body, kept until the end of the translation unit */
+	struct fe_attrs attrs;
+	/* code generation */
+	uint32_t ir_symbol;		/* module symbol index + 1; 0 none yet */
+	uint32_t slot;			/* local auto object: frame slot index + 1; 0 none yet */
+	uint32_t label_block;		/* LABEL: IR block index + 1 */
+	int label_defined;		/* LABEL */
+	struct fe_symbol *shadowed;	/* same name in the enclosing scope (lookup chain) */
+};
+
+/*
+ * One scope: the ordinary and tag name spaces declared in it.
+ */
+struct fe_scope {
+	enum fe_scope_kind kind;
+	struct fe_scope *parent;
+	unsigned depth;			/* file scope 0 */
+	struct zc_hash ordinary;	/* name -> struct fe_symbol * (objects, functions, typedefs, enum constants) */
+	struct zc_hash tags;		/* name -> struct fe_symbol * (FE_SYM_TAG) */
+};
+
+
+/*
+ * Opens a new innermost scope.
+ */
+void fe_scope_push(struct fe_ctx *ctx, enum fe_scope_kind kind);
+
+/*
+ * Closes the innermost scope; its symbols stay in the arena.
+ */
+void fe_scope_pop(struct fe_ctx *ctx);
+
+/*
+ * Ordinary name space, innermost first.
+ */
+struct fe_symbol *fe_scope_lookup(struct fe_ctx *ctx, const char *name);
+
+/*
+ * Only the innermost scope.
+ */
+struct fe_symbol *fe_scope_lookup_current(struct fe_ctx *ctx, const char *name);
+
+/*
+ * Looks a tag up, innermost first, or in the innermost scope only: the tag symbol or NULL.
+ */
+struct fe_symbol *fe_scope_lookup_tag(struct fe_ctx *ctx, const char *tag, int current_only);
+
+/*
+ * New symbol in the innermost scope; does not check redeclaration.
+ */
+struct fe_symbol *fe_scope_declare(struct fe_ctx *ctx, const char *name, enum fe_symbol_kind kind, const struct zc_loc *loc);
+
+/*
+ * Declares the tag of record in the innermost scope.
+ */
+struct fe_symbol *fe_scope_declare_tag(struct fe_ctx *ctx, struct fe_record *record, const struct zc_loc *loc);
+
+/*
+ * TU-wide entity with linkage, or NULL.
+ */
+struct fe_symbol *fe_scope_entity(struct fe_ctx *ctx, const char *name);
+
+/*
+ * Records entity as the translation unit's entity of its name (C90 6.1.2.2).
+ */
+void fe_scope_set_entity(struct fe_ctx *ctx, struct fe_symbol *entity);
+
+/*
+ * Function-wide label, created on first mention.
+ */
+struct fe_symbol *fe_label_lookup(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc);
+
+/*
+ * The typedef-name rule of 6.5.6.
+ */
+int fe_is_typedef_name(struct fe_ctx *ctx, const char *name);
+
+/*
+ * The kinds of expression nodes.
+ */
+enum fe_expr_kind {
+	FE_E_INT,		/* integer constant: int_value */
+	FE_E_FLOAT,		/* floating constant: float_value */
+	FE_E_STRING,		/* string literal: string */
+	FE_E_IDENT,		/* identifier: name, then symbol after sema */
+	FE_E_CALL,		/* left(args) */
+	FE_E_INDEX,		/* left[right]; sema rewrites to DEREF(ADD) */
+	FE_E_MEMBER,		/* left.member_name */
+	FE_E_ARROW,		/* left->member_name */
+	FE_E_POST_INC, FE_E_POST_DEC, FE_E_PRE_INC, FE_E_PRE_DEC,
+	FE_E_ADDR, FE_E_DEREF, FE_E_POS, FE_E_NEG, FE_E_BITNOT, FE_E_NOT,
+	FE_E_SIZEOF_EXPR, FE_E_SIZEOF_TYPE,
+	FE_E_CAST,		/* (type_operand) left */
+	FE_E_BINARY,		/* left op right: op is FE_P_STAR .. FE_P_PIPE */
+	FE_E_ANDAND, FE_E_OROR,
+	FE_E_COND,		/* left ? right : third */
+	FE_E_ASSIGN,		/* left = right */
+	FE_E_COMPOUND,		/* left op= right: op is the binary operator */
+	FE_E_COMMA,
+	FE_E_CONVERT,		/* implicit conversion inserted by sema: left to type */
+	FE_E_VA_START, FE_E_VA_ARG, FE_E_VA_END, FE_E_VA_COPY,
+	FE_E_BUILTIN_CALL,	/* E1 function-like builtins: builtin */
+	FE_E_OFFSETOF,		/* folded to FE_E_INT by sema */
+	/* C99 and C11 */
+	FE_E_COMPOUND_LITERAL,	/* (type_operand){ init } */
+	FE_E_GENERIC,		/* _Generic(left, associations) */
+	FE_E_ALIGNOF,		/* _Alignof(type_operand): folded to FE_E_INT */
+	FE_E_FUNC_NAME,		/* __func__: the function's name as a static const char array */
+	FE_E_SIZEOF_VLA		/* sizeof of a variable length array: evaluated at run time */
+};
+
+/*
+ * One association of a _Generic selection (C11 6.5.1.1).
+ */
+struct fe_generic_assoc {
+	const struct fe_type *type;	/* NULL for default */
+	struct fe_expr *expr;
+};
+
+/*
+ * The function-like builtins of the extensions and of <stdatomic.h>.
+ */
+enum fe_builtin {
+	FE_BUILTIN_NONE,
+	FE_BUILTIN_BSWAP16, FE_BUILTIN_BSWAP32, FE_BUILTIN_BSWAP64,
+	FE_BUILTIN_INFF, FE_BUILTIN_INF, FE_BUILTIN_INFL,
+	FE_BUILTIN_HUGE_VALF, FE_BUILTIN_HUGE_VAL, FE_BUILTIN_HUGE_VALL,
+	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
+	FE_BUILTIN_ALLOCA,
+	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
+	/* C11 atomics for <stdatomic.h> */
+	FE_BUILTIN_ATOMIC_LOAD, FE_BUILTIN_ATOMIC_STORE, FE_BUILTIN_ATOMIC_EXCHANGE,
+	FE_BUILTIN_ATOMIC_CMPXCHG_STRONG, FE_BUILTIN_ATOMIC_CMPXCHG_WEAK,
+	FE_BUILTIN_ATOMIC_FETCH_ADD, FE_BUILTIN_ATOMIC_FETCH_SUB, FE_BUILTIN_ATOMIC_FETCH_AND,
+	FE_BUILTIN_ATOMIC_FETCH_OR, FE_BUILTIN_ATOMIC_FETCH_XOR,
+	FE_BUILTIN_ATOMIC_THREAD_FENCE, FE_BUILTIN_ATOMIC_SIGNAL_FENCE, FE_BUILTIN_ATOMIC_IS_LOCK_FREE,
+	FE_BUILTIN_COUNT
+};
+
+/*
+ * A string literal's element values in target order (arena).
+ */
+struct fe_string {
+	const unsigned char *bytes;	/* element bytes in target order incl. the terminating zero */
+	size_t element_count;
+	unsigned element_size;		/* 1, or the size of wchar_t, char16_t or char32_t */
+	int wide;			/* L prefix */
+	enum fe_char_kind char_kind;	/* prefix; decides the element type (char, wchar_t, char16_t, char32_t) */
+	uint32_t ir_symbol;		/* module symbol index + 1 once emitted; 0 before */
+};
+
+/*
+ * One designator step of __builtin_offsetof: .member or [constant].
+ */
+struct fe_designator {
+	const char *member;		/* NULL for an index step */
+	struct fe_expr *index;
+};
+
+/*
+ * One expression node (arena). Sema fills in the type and the lvalue flag and
+ * inserts conversion nodes.
+ */
+struct fe_expr {
+	enum fe_expr_kind kind;
+	enum fe_punct op;		/* BINARY, COMPOUND */
+	struct zc_loc loc;
+	const struct fe_type *type;	/* after sema; NULL before */
+	int is_lvalue;			/* after sema */
+	int is_bitfield;		/* MEMBER/ARROW naming a bit-field */
+	int parenthesized;		/* for warnings only */
+	struct fe_expr *left;
+	struct fe_expr *right;
+	struct fe_expr *third;
+	struct fe_expr **args;		/* CALL, BUILTIN_CALL: arena array */
+	unsigned arg_count;
+	const char *name;		/* IDENT */
+	struct fe_symbol *symbol;	/* IDENT after sema */
+	const char *member_name;	/* MEMBER, ARROW */
+	const struct fe_member *member;	/* after sema */
+	uint64_t member_offset;		/* after sema: total offset of member from the start of the record (through anonymous members) */
+	const struct fe_type *type_operand;	/* CAST, SIZEOF_TYPE, VA_ARG, OFFSETOF */
+	uint64_t int_value;		/* INT (bits of the type) */
+	enum fe_int_const_type int_type;	/* INT from an integer constant: its type by the suffix rules */
+	int is_char_constant;		/* INT from a character constant: type int, or the prefix's type */
+	enum fe_char_kind char_kind;	/* INT from a character constant: its prefix */
+	struct zc_fp float_value;	/* FLOAT */
+	enum fe_float_const_type float_type;	/* FLOAT */
+	struct fe_string *string;	/* STRING */
+	enum fe_builtin builtin;
+	struct fe_designator *designators;	/* OFFSETOF */
+	unsigned designator_count;
+	struct fe_init *init;		/* COMPOUND_LITERAL (C99) */
+	struct fe_symbol *literal_object;	/* COMPOUND_LITERAL: the unnamed object (C99 6.5.2.5) */
+	struct fe_generic_assoc *assocs;	/* GENERIC (C11) */
+	unsigned assoc_count;
+};
+
+/*
+ * The kinds of statement nodes.
+ */
+enum fe_stmt_kind {
+	FE_S_NULL, FE_S_EXPR, FE_S_COMPOUND, FE_S_DECL,
+	FE_S_IF, FE_S_SWITCH, FE_S_WHILE, FE_S_DO, FE_S_FOR,
+	FE_S_GOTO, FE_S_CONTINUE, FE_S_BREAK, FE_S_RETURN,
+	FE_S_LABEL, FE_S_CASE, FE_S_DEFAULT
+};
+
+/*
+ * One case or default of a switch, recorded while parsing the body.
+ */
+struct fe_case {
+	uint64_t value;			/* converted to the promoted controlling type (6.6.4.2), wrapped to 64 bits */
+	int is_default;
+	struct fe_stmt *stmt;		/* the FE_S_CASE / FE_S_DEFAULT statement */
+	uint32_t block;			/* IR block + 1, set by irgen */
+};
+
+/*
+ * The cases of one switch statement.
+ */
+struct fe_switch_info {
+	const struct fe_type *control_type;	/* promoted type of the controlling expression */
+	struct zc_vec cases;		/* struct fe_case, source order */
+	int has_default;
+};
+
+/*
+ * One local declaration with its initializer.
+ */
+struct fe_local_decl {
+	struct fe_symbol *symbol;
+	struct fe_init *init;		/* NULL without an initializer */
+};
+
+/*
+ * One statement node (arena).
+ */
+struct fe_stmt {
+	enum fe_stmt_kind kind;
+	struct zc_loc loc;
+	struct fe_expr *expr;		/* EXPR, IF/SWITCH/WHILE/DO condition, RETURN value, FOR init expression */
+	struct fe_expr *cond;		/* FOR condition (NULL = forever) */
+	struct fe_expr *step;		/* FOR step */
+	struct fe_stmt *init_decl;	/* FOR with a declaration (C99 6.8.5): an FE_S_DECL, else NULL */
+	struct fe_stmt *body;		/* IF then, loops, SWITCH, LABEL/CASE/DEFAULT sub-statement */
+	struct fe_stmt *else_body;
+	struct fe_stmt **items;		/* COMPOUND: arena array */
+	unsigned item_count;
+	struct fe_local_decl *decls;	/* DECL: arena array */
+	unsigned decl_count;
+	struct fe_symbol *label;	/* LABEL, GOTO */
+	struct fe_case *case_entry;	/* CASE, DEFAULT: points into the switch's case list */
+	struct fe_switch_info *switch_info;	/* SWITCH */
+	struct fe_scope_record *scope;	/* COMPOUND, FOR (C99): the symbols the block declared (for irgen slot creation) */
+	int has_vla;			/* COMPOUND, FOR: a VLA is declared inside (irgen saves and restores the stack) */
+};
+
+/*
+ * The symbols declared by one block, in declaration order.
+ */
+struct fe_scope_record {
+	struct fe_symbol **symbols;
+	unsigned count;
+};
+
+/*
+ * One function being parsed, kept with its symbol until the end of the
+ * translation unit.
+ */
+struct fe_function {
+	struct fe_symbol *symbol;
+	const struct fe_type *type;
+	struct fe_symbol **params;	/* the parameter objects, in order */
+	unsigned param_count;
+	struct zc_hash labels;		/* name -> struct fe_symbol * (FE_SYM_LABEL) */
+	struct fe_stmt *body;
+	struct zc_vec switch_stack;	/* struct fe_switch_info *: innermost last */
+	unsigned loop_depth;		/* break/continue checks */
+	unsigned breakable_depth;	/* loops + switches */
+	int calls_alloca;
+	int calls_returns_twice;	/* calls setjmp, _setjmp, sigsetjmp, __zed_setjmp or vfork: every local stays in memory */
+};
+
+/*
+ * One scalar store an initializer performs: value converted to type at offset.
+ */
+struct fe_init_item {
+	uint64_t offset;		/* byte offset in the object */
+	const struct fe_type *type;	/* scalar type of the sub-object */
+	struct fe_expr *value;		/* sema'd and converted to `type` */
+	unsigned bit_offset;		/* bit-field sub-object */
+	unsigned bit_width;		/* 0 when not a bit-field */
+};
+
+/*
+ * A whole initializer, flattened into scalar stores.
+ */
+struct fe_init {
+	const struct fe_type *type;	/* the object's type; an incomplete array becomes complete here */
+	int is_aggregate;		/* the rest of the object is zero (6.5.7) */
+	struct fe_init_item *items;	/* arena, in offset order */
+	unsigned item_count;
+	struct fe_string *string;	/* char/wchar_t array initialized by a string literal */
+	uint64_t string_offset;		/* where the string's bytes go (for nested arrays) */
+	struct zc_vec strings;		/* more (offset, string) pairs for nested char arrays: struct fe_init_string */
+};
+
+/*
+ * One step of a C99 designation ([index] or .member, 6.7.8).
+ */
+struct fe_init_designator {
+	const char *member;		/* NULL for an index */
+	uint64_t index;
+	struct zc_loc loc;
+};
+
+/*
+ * One string literal that initializes a nested char array.
+ */
+struct fe_init_string {
+	uint64_t offset;
+	uint64_t length;		/* bytes to copy (array size, may cut the terminating zero, 6.5.7) */
+	struct fe_string *string;
+};
+
+
+/*
+ * Parses an initializer for an object of type and flattens it into scalar stores (C90 6.5.7).
+ *
+ * Starts at the token after '='.  A static object needs constant
+ * values.  An incomplete array type is completed from the initializer.
+ * Returns the initializer (arena), or NULL after a diagnostic.
+ */
+struct fe_init *fe_init_parse(struct fe_ctx *ctx, const struct fe_type *type, int is_static, const struct zc_loc *loc);
+
+/*
+ * Writes a static object's initial image and pointer relocations into data: 0, or -1 after a diagnostic.
+ */
+int fe_init_static(struct fe_ctx *ctx, const struct fe_init *init, struct ir_data *data);
+
+/*
+ * What kind of constant an expression evaluated to.
+ */
+enum fe_const_kind {
+	FE_CONST_NONE,		/* not a constant expression */
+	FE_CONST_INT,		/* bits, of an integral or pointer type */
+	FE_CONST_FLOAT,
+	FE_CONST_ADDRESS	/* symbol (object, function or string) + offset; or a null pointer when symbol == NULL */
+};
+
+/*
+ * The value of a constant expression.
+ */
+struct fe_const {
+	enum fe_const_kind kind;
+	const struct fe_type *type;
+	uint64_t bits;			/* INT: value wrapped to the type */
+	struct zc_fp fp;		/* FLOAT: rounded to the type's format */
+	struct fe_symbol *symbol;	/* ADDRESS: object or function */
+	struct fe_string *string;	/* ADDRESS: string literal */
+	int64_t offset;			/* ADDRESS: byte offset */
+};
+
+/*
+ * The kind of constant expression a place requires (C90 6.4).
+ */
+enum fe_const_context {
+	FE_CONST_INTEGRAL,	/* integral constant expression: array size, case, enum, bit-field width, #if-free (6.4) */
+	FE_CONST_ARITHMETIC,	/* arithmetic constant expression (static initializer of arithmetic type) */
+	FE_CONST_INITIALIZER	/* any constant allowed in a static initializer (adds address constants) */
+};
+
+
+/*
+ * Evaluates a typed expression as a constant of context (C90 6.4).
+ *
+ * Returns 1 with value filled; 0 when it is not a constant expression (no
+ * diagnostic: the caller decides); -1 after diagnosing an error during the
+ * evaluation (division by zero, overflow).
+ */
+int fe_const_eval(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+
+/*
+ * Evaluates an integral constant expression, typing it first if needed.
+ *
+ * Returns 1 with the value sign- or zero-extended from its type's width;
+ * 0 after the error "<what> is not an integer constant expression".
+ */
+int fe_const_int(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
+
+/*
+ * The context of one translation: options, diagnostics, the arena of types,
+ * AST and symbols, the lexer, the basic types and the scopes. Lives for one
+ * fe_translate call.
+ */
+struct fe_ctx {
+	const struct fe_options *options;
+	struct zc_diag *diag;
+	const struct zc_target *target;
+	struct pp_state *pp;
+	struct ir_module *module;
+	struct zc_arena arena;		/* types, AST, symbols: freed at the end of fe_translate */
+	struct fe_lexer lexer;
+	const struct fe_type *basic[FE_TY_COUNT];	/* unqualified basic types; POINTER..UNION unused */
+	const struct fe_type *size_type;	/* unsigned long */
+	const struct fe_type *ptrdiff_type;	/* long */
+	const struct fe_type *wchar_type;	/* per target (the psABI type tables) */
+	const struct fe_type *va_list_type;	/* per target (the psABI va_list definitions) */
+	struct fe_scope *scope;		/* innermost */
+	struct fe_scope *file_scope;
+	struct zc_hash entities;	/* name -> struct fe_symbol *: every identifier with linkage in the TU (6.1.2.2) */
+	struct zc_vec file_symbols;	/* struct fe_symbol *: file-scope objects and functions in first-declaration order */
+	struct fe_function *function;	/* the function whose body is being parsed; NULL outside a body (set back to NULL when the body ends) */
+	unsigned long string_count;	/* names of string literal symbols */
+	unsigned long static_count;	/* names of block-scope statics */
+	unsigned long extension_warned;	/* bit per E1 extension already warned under pedantic */
+	unsigned long compound_literal_count;	/* names of file-scope compound literal objects (C99) */
+};
+
+
+/*
+ * Initializes a translation context: arena, lexer, basic types, va_list type and file scope: 0, or -1 after a diagnostic.
+ */
+int fe_ctx_init(struct fe_ctx *ctx, const struct fe_options *options, struct pp_state *pp, struct ir_module *module, struct zc_diag *diag);
+
+/*
+ * Frees a translation context and everything in its arena.
+ */
+void fe_ctx_free(struct fe_ctx *ctx);
+
+/*
+ * Extension use: nothing, warning, or error per options; never diagnosed in a system header.
+ */
+void fe_extension(struct fe_ctx *ctx, const struct zc_loc *loc, int from_system_header, unsigned extension, const char *name);
+
+/*
+ * External declarations until EOF; 0, or -1 when errors were reported.
+ */
+int fe_parse_translation_unit(struct fe_ctx *ctx);
+
+/*
+ * Current token can begin declaration-specifiers.
+ */
+int fe_is_declaration_start(struct fe_ctx *ctx);
+
+/*
+ * Token at distance begins a type-name (6.5.5).
+ */
+int fe_is_type_name_start(struct fe_ctx *ctx, unsigned distance);
+
+/*
+ * One block-scope declaration; appends struct fe_local_decl; 0 / -1.
+ */
+int fe_parse_block_declaration(struct fe_ctx *ctx, struct zc_vec *locals);
+
+/*
+ * 6.5.5; returns int after an error.
+ */
+const struct fe_type *fe_parse_type_name(struct fe_ctx *ctx);
+
+/*
+ * 6.3.17 expression (comma).
+ */
+struct fe_expr *fe_parse_expression(struct fe_ctx *ctx);
+
+/*
+ * 6.3.16 assignment-expression.
+ */
+struct fe_expr *fe_parse_assignment(struct fe_ctx *ctx);
+
+/*
+ * 6.4 constant-expression syntax.
+ */
+struct fe_expr *fe_parse_conditional(struct fe_ctx *ctx);
+
+/*
+ * Returns a new zero-filled expression node (arena).
+ */
+struct fe_expr *fe_expr_new(struct fe_ctx *ctx, enum fe_expr_kind kind, const struct zc_loc *loc);
+
+/*
+ * S-expression for tests and -dump.
+ */
+void fe_expr_dump(const struct fe_expr *expr, struct zc_buf *out);
+
+/*
+ * 6.6.
+ */
+struct fe_stmt *fe_parse_statement(struct fe_ctx *ctx);
+
+/*
+ * 6.6.2; open_scope 0 for a function body (the prototype scope is used).
+ */
+struct fe_stmt *fe_parse_compound(struct fe_ctx *ctx, int open_scope);
+
+/*
+ * Body, labels check; 0 / -1.
+ */
+int fe_parse_function_body(struct fe_ctx *ctx, struct fe_function *function);
+
+/*
+ * Returns a new zero-filled statement node (arena).
+ */
+struct fe_stmt *fe_stmt_new(struct fe_ctx *ctx, enum fe_stmt_kind kind, const struct zc_loc *loc);
+
+/*
+ * S-expression for tests.
+ */
+void fe_stmt_dump(const struct fe_stmt *stmt, struct zc_buf *out);
+
+/*
+ * Types a whole tree; calls options->test_hook.
+ */
+struct fe_expr *fe_sema_full_expr(struct fe_ctx *ctx, struct fe_expr *expr);
+
+/*
+ * Types one node after its operands.
+ */
+struct fe_expr *fe_sema_expr(struct fe_ctx *ctx, struct fe_expr *expr);
+
+/*
+ * Lvalue conversion, array/function decay (6.2.2.1).
+ */
+struct fe_expr *fe_sema_rvalue(struct fe_ctx *ctx, struct fe_expr *expr);
+
+/*
+ * CONVERT node when the unqualified types differ.
+ */
+struct fe_expr *fe_sema_convert(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *type);
+
+/*
+ * 6.3.16.1 constraints.
+ */
+struct fe_expr *fe_sema_assign_convert(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *type, const char *context);
+
+/*
+ * Scalar controlling expression (6.6.4.1, 6.6.5).
+ */
+struct fe_expr *fe_sema_condition(struct fe_ctx *ctx, struct fe_expr *expr);
+
+/*
+ * 6.2.2.3.
+ */
+int fe_is_null_pointer_constant(struct fe_ctx *ctx, const struct fe_expr *expr);
+
+/*
+ * 6.2.2.1.
+ */
+int fe_is_modifiable_lvalue(const struct fe_expr *expr);
+
+/*
+ * An int 0 node to continue after an error.
+ */
+struct fe_expr *fe_sema_error(struct fe_ctx *ctx, const struct zc_loc *loc);
+
+/*
+ * Zero or more __attribute__((...)); 0 / -1.
+ */
+int fe_builtin_parse_attributes(struct fe_ctx *ctx, struct fe_attrs *attrs);
+
+/*
+ * Applies packed and aligned attributes to a tag.
+ */
+void fe_builtin_apply_record_attrs(struct fe_ctx *ctx, struct fe_record *record, const struct fe_attrs *attrs);
+
+/*
+ * Applies weak, visibility, section, used, aligned and noreturn attributes to a symbol.
+ */
+void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_attrs *attrs);
+
+/*
+ * FE_BUILTIN_NONE for an ordinary name.
+ */
+enum fe_builtin fe_builtin_lookup(struct fe_ctx *ctx, const char *name);
+
+/*
+ * Types a FE_E_BUILTIN_CALL.
+ */
+struct fe_expr *fe_builtin_sema(struct fe_ctx *ctx, struct fe_expr *call);
+
+/*
+ * IR for a typed FE_E_BUILTIN_CALL.
+ */
+int fe_builtin_irgen(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+
+/*
+ * An expression's result while generating IR.
+ */
+enum fe_value_kind {
+	FE_VALUE_NONE,		/* void */
+	FE_VALUE_SCALAR,	/* operand holds the value; type is its IR type */
+	FE_VALUE_ADDRESS,	/* an lvalue or an aggregate: operand is the address (I64), plus offset */
+	FE_VALUE_BITFIELD	/* address of the storage unit, plus bit position */
+};
+
+/*
+ * One expression's result while generating IR.
+ */
+struct fe_value {
+	enum fe_value_kind kind;
+	struct ir_operand operand;
+	enum ir_type type;		/* SCALAR: value type; ADDRESS: type of the object (IR_BLK for aggregates); BITFIELD: unit type */
+	int64_t offset;			/* ADDRESS, BITFIELD: added to the address */
+	unsigned bit_offset;		/* BITFIELD */
+	unsigned bit_width;		/* BITFIELD */
+	int bit_signed;			/* BITFIELD: sign-extend on read */
+	int is_volatile;
+	unsigned align;			/* ADDRESS: known alignment of the object */
+};
+
+/*
+ * The state of the function being generated.
+ */
+struct fe_irgen {
+	struct fe_ctx *ctx;
+	struct ir_module *module;
+	struct ir_func *func;
+	struct fe_function *function;
+	struct ir_builder builder;	/* builder.block is the current block; NULL after a terminator */
+	struct zc_vec break_blocks;	/* struct ir_block *, innermost last */
+	struct zc_vec continue_blocks;	/* struct ir_block *, innermost last */
+	struct fe_switch_info *current_switch;
+};
+
+/*
+ * Module symbol index of an object/function entity (creates it).
+ */
+uint32_t fe_irgen_symbol(struct fe_ctx *ctx, struct fe_symbol *symbol);
+
+/*
+ * Module symbol of a string literal (".str.N", internal).
+ */
+uint32_t fe_irgen_string(struct fe_ctx *ctx, struct fe_string *string);
+
+/*
+ * Defines a static-storage object's data.
+ */
+int fe_irgen_object(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_init *init);
+
+/*
+ * Whole function; 0 / -1.
+ */
+int fe_irgen_function(struct fe_ctx *ctx, struct fe_symbol *symbol, struct fe_function *function);
+
+/*
+ * Value as written (lvalue stays ADDRESS).
+ */
+int fe_irgen_expr(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+
+/*
+ * Loads lvalues: SCALAR, or ADDRESS for aggregates.
+ */
+int fe_irgen_rvalue(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+
+/*
+ * Branches on a scalar.
+ */
+int fe_irgen_condition(struct fe_irgen *gen, const struct fe_expr *expr, struct ir_block *true_block, struct ir_block *false_block);
+
+/*
+ * Generates the IR of one statement: 0, or -1 after a diagnostic.
+ */
+int fe_irgen_stmt(struct fe_irgen *gen, const struct fe_stmt *stmt);
+
+
+#endif

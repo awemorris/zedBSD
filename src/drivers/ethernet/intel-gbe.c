@@ -31,18 +31,29 @@
  * resets the controller again, sets the MAC and the PHY up, hands the
  * rings to the controller and turns bus mastering on; closing reverses it.
  *
- * Frames are received and sent in the network worker's poll, which a
- * receive interrupt or the link thread wakes; sent frames do not interrupt.
- * The link thread, which lives as long as the system, reads the MAC's link
- * status twice a second and the PHY when the link changes, follows the link
- * with the carrier, sets what the I219 needs for the link's speed, and
- * restarts a controller whose transmit ring has stopped moving.
+ * Frames are received and sent in the network worker's poll, which an
+ * interrupt (frames received, transmit descriptors written back) or the
+ * link thread wakes; the packets of sent frames go back to the stack
+ * (net_device_tx_done).  The link thread, which lives as long as the
+ * system, reads the MAC's link status twice a second and the PHY when the
+ * link changes, follows the link with the carrier, sets what the I219
+ * needs for the link's speed, and restarts a controller whose transmit
+ * ring has stopped moving or still holds frames when the link went down.
+ *
+ * With the boot parameter intel-gbe.tso=on the 82574 takes a TCP segment
+ * of up to 38 fragments as one frame (TCP segmentation offload): a context
+ * descriptor that names the headers and the segment size, a descriptor of
+ * a copy of the headers, and a descriptor for each fragment, and the
+ * controller cuts the frame into segments.  The I219 does not offer it, as
+ * its chipset's erratum asks.  It is off by default, as the BSD driver
+ * keeps it, because stalls of the ring with it are not understood.
  */
 
 #include <drivers/ethernet/intel-gbe.h>
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
+#include <kern/boot.h>
 #include <kern/clock.h>
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
@@ -50,6 +61,7 @@
 #include <kern/lock.h>
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
+#include <kern/platform.h>
 #include <kern/sched.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
@@ -260,20 +272,23 @@
 #define INTEL_GBE_CONFIG_GATE_PHY		0x00000080U
 
 /*
- * The interrupt causes the driver unmasks: receive descriptors below their
+ * The interrupt causes the driver unmasks: a transmit descriptor written
+ * back (so the packets of sent frames go back to the stack without
+ * waiting for a frame to arrive), receive descriptors below their
  * threshold, receiver overrun and receive timer; and the bit that tells
  * an interrupt this controller asserted.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/defines.h
- * (E1000_ICR_RXDMT0, E1000_ICR_RXO, E1000_ICR_RXT0, and
+ * (E1000_ICR_TXDW, E1000_ICR_RXDMT0, E1000_ICR_RXO, E1000_ICR_RXT0, and
  * E1000_ICR_INT_ASSERTED, the bit that says this controller raised its
- * pin).
+ * pin; IMS_ENABLE_MASK, which unmasks TXDW with the receive causes).
  */
+#define INTEL_GBE_INTERRUPT_TX_WRITTEN		0x00000001U
 #define INTEL_GBE_INTERRUPT_RX_LOW		0x00000010U
 #define INTEL_GBE_INTERRUPT_RX_OVERRUN		0x00000040U
 #define INTEL_GBE_INTERRUPT_RX_TIMER		0x00000080U
-#define INTEL_GBE_INTERRUPTS_RUNNING		(INTEL_GBE_INTERRUPT_RX_LOW | INTEL_GBE_INTERRUPT_RX_OVERRUN | \
-						 INTEL_GBE_INTERRUPT_RX_TIMER)
+#define INTEL_GBE_INTERRUPTS_RUNNING		(INTEL_GBE_INTERRUPT_TX_WRITTEN | INTEL_GBE_INTERRUPT_RX_LOW | \
+						 INTEL_GBE_INTERRUPT_RX_OVERRUN | INTEL_GBE_INTERRUPT_RX_TIMER)
 #define INTEL_GBE_INTERRUPTS_ALL		0xffffffffU
 #define INTEL_GBE_INTERRUPT_ASSERTED		0x80000000U
 #define INTEL_GBE_REGISTER_GONE			0xffffffffU
@@ -597,6 +612,30 @@
 #define INTEL_GBE_DMA_BITS			64U
 
 /*
+ * The boot parameter that has the 82574's interface advertise TCP
+ * segmentation offload (a frame of several descriptors, cut by the
+ * controller).  It is off without it: other systems' drivers keep it off
+ * or disagree on whether the offload of these controllers is sound, so it
+ * is turned on only where it works on the machine's own controller.
+ */
+#define INTEL_GBE_TSO_TOKEN			"intel-gbe.tso=on"
+
+/*
+ * The most bytes of a frame, Ethernet header included, the interface
+ * accepts as one TSO packet.
+ *
+ * Values referenced: Linux v7.2 include/linux/netdevice.h
+ * (TSO_LEGACY_MAX_SIZE of 65536, which the e1000e driver leaves unchanged).
+ */
+#define INTEL_GBE_TSO_MAX_BYTES			65536U
+
+/* A TSO frame leaves room on the ring for others, and fits the stack's fragment list. */
+_Static_assert(INTEL_GBE_TSO_DESCRIPTORS_MAX < INTEL_GBE_TX_COUNT / 2U,
+	       "a TSO frame fits half the transmit ring");
+_Static_assert(INTEL_GBE_TSO_MAX_SEGMENTS <= PACKET_BUF_FRAGS_MAX,
+	       "the TSO fragments fit the packet's fragment list");
+
+/*
  * The bounded waits, as the longest time and the pause between two looks
  * (the pauses sleep at least one tick, so every wait is bounded by its
  * time, not by a count of looks): the master's DMA requests, the 82574's
@@ -747,6 +786,17 @@ struct intel_gbe_device {
 	unsigned tx_producer;
 	unsigned tx_consumer;
 	unsigned rx_consumer;
+	/*
+	 * The most bytes one data descriptor of a TSO frame may carry, from
+	 * the transmit packet buffer the controller holds after its reset; 0
+	 * until the interface is opened and always 0 on the I219, which does
+	 * not offer TSO.  Read after the reset, whereas the Linux driver reads
+	 * it after writing the allocation and before resetting; the value read
+	 * after the reset is the allocation in force, which is the safe side
+	 * if a reset restored another.  Written with the open flag, guarded by
+	 * the lock.
+	 */
+	uint32_t tx_fifo_limit;
 	/*
 	 * Whether the interface is open and whether it has a carrier (guarded
 	 * by the lock; the carrier is changed under the transition mutex too),
@@ -930,14 +980,18 @@ static unsigned reclaim_tx(struct intel_gbe_device *device);
 static unsigned receive_frames(struct net_device *net, unsigned budget);
 static void report_tx_errors(struct net_device *net, unsigned errors);
 static struct packet_buf *take_tx_done_locked(struct intel_gbe_device *device);
-static void free_tx_done(struct packet_buf *list);
+static int transmit_large(struct intel_gbe_device *device, struct net_device *net, struct packet_buf *packet);
+static int frag_bus_address(struct intel_gbe_device *device, const struct packet_buf_frag *frag, uint64_t *address);
+static int tso_wanted(void);
+static void free_tx_done(struct net_device *net, struct packet_buf *list);
 static void start_link_thread(struct intel_gbe_device *device);
 static void link_worker(void *argument);
 static void check_link(struct intel_gbe_device *device);
 static int read_link(struct intel_gbe_device *device, int *link, uint16_t *partner);
 static void tune_pch_link(struct intel_gbe_device *device, uint32_t mbps, int full_duplex);
 static int check_transmit_stall(struct intel_gbe_device *device);
-static void restart_interface(struct intel_gbe_device *device);
+static void restart_interface(struct intel_gbe_device *device, const char *reason);
+static int transmit_held_without_link(struct intel_gbe_device *device);
 
 /*
  * Registers the driver for the Intel gigabit Ethernet controllers.
@@ -1902,6 +1956,7 @@ publish_interface(
 {
 	unsigned index;
 	int error;
+	int tso;
 
 	/* Names it after its slot. */
 	index = (unsigned)(device - intel_gbe_devices);
@@ -1922,7 +1977,23 @@ publish_interface(
 	device->net->hwaddr_len = 6U;
 	kern_memcpy(device->net->hwaddr, device->mac, 6U);
 	device->net->flags = NET_DEVICE_BROADCAST | NET_DEVICE_MULTICAST;
-	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
+
+	/* TCP segmentation offload of IPv4, only on the 82574 and only when the boot parameter asks for it. */
+	tso = tso_wanted();
+	if (tso) {
+		if (device->chip->kind == INTEL_GBE_KIND_82574) {
+			device->net->capabilities |= NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4;
+			device->net->tso_max_bytes = INTEL_GBE_TSO_MAX_BYTES;
+			device->net->tso_max_segments = INTEL_GBE_TSO_MAX_SEGMENTS;
+			kern_logf("intel-gbe: %s TCP segmentation offload on\n", device->name);
+		} else {
+			kern_logf("intel-gbe: %s TCP segmentation offload not offered on the %s\n", device->name,
+			    device->chip->name);
+		}
+	}
+
+	/* Connects the interface to the controller's operations. */
 	device->net->ops = &intel_gbe_operations;
 	device->net->driver_data = device;
 
@@ -2937,8 +3008,14 @@ intel_gbe_transmit(
 	if (packet == NULL)
 		return EINVAL;
 
-	/* Drops a frame too short for a header or too long for the interface. */
+	/* A TSO packet goes as a frame of several descriptors. */
 	device = net->driver_data;
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0U) {
+		error = transmit_large(device, net, packet);
+		return error;
+	}
+
+	/* Drops a frame too short for a header or too long for the interface. */
 	length = packet->length;
 	if (length < INTEL_GBE_HEADER_BYTES || length > INTEL_GBE_FRAME_MAX) {
 		packet_buf_free(packet);
@@ -3076,12 +3153,18 @@ intel_gbe_transmit(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Releases the packet unless a descriptor holds it, outside the lock. */
-	if (!in_place || error != 0)
+	/*
+	 * Releases the packet unless a descriptor holds it, outside the lock:
+	 * a refused one is freed, and one copied to a bounce buffer goes back
+	 * to the stack as sent.
+	 */
+	if (error != 0)
 		packet_buf_free(packet);
+	else if (!in_place)
+		net_device_tx_done(net, packet);
 
-	/* Frees the packets of the frames the controller finished, outside the lock. */
-	free_tx_done(done);
+	/* Gives back the packets of the frames the controller finished, outside the lock. */
+	free_tx_done(net, done);
 
 	/* Counts the frames that failed on the wire. */
 	report_tx_errors(net, errors);
@@ -3091,6 +3174,277 @@ intel_gbe_transmit(
 		return error;
 
 	/* Succeeded: the frame is on the ring. */
+	return 0;
+}
+
+/*
+ * Hands a TSO packet to the transmit ring as one frame of several
+ * descriptors: a context that names the headers and the segment size, a
+ * descriptor of a copy of the headers with the first four bytes of the
+ * first fragment, and a descriptor for each fragment (the first one's
+ * remainder, then the others whole), the last marked as the frame's end.
+ * The controller cuts the frame into segments of the segment size.  The
+ * packet, which holds the fragments, is kept on the last slot until the
+ * controller has sent the frame.  EOPNOTSUPP for a packet the descriptors
+ * cannot carry, which its sender then sends segment by segment.  The
+ * packet is consumed whether or not it is sent.
+ *
+ * The copy of the headers has the IPv4 total length and header checksum
+ * set to 0, as the controller fills them in for each segment; the TCP
+ * checksum field holds the sum of the pseudo header without a length, as
+ * the stack left it.  The first four bytes of the payload go with the
+ * headers because the controller may not take a header-only first buffer
+ * of a large send.  Writing the descriptors in order and then the tail
+ * suffices on this controller, which takes the descriptors up to the tail.
+ * The link's speed is not looked at.
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
+ * (e1000_tso, e1000_xmit_frame, e1000_tx_queue: the context descriptor,
+ * the headers' length pulled from the first fragment, the data
+ * descriptors of a segmentation frame, the status requested on the last).
+ * Not taken: the FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/em_txrx.c
+ * workaround that ends the frame with a four-byte descriptor, which the
+ * Linux driver of this controller does not have either.
+ */
+static int
+transmit_large(
+	struct intel_gbe_device *device,
+	struct net_device *net,
+	struct packet_buf *packet)
+{
+	struct intel_gbe_descriptor *descriptor;
+	struct packet_buf *done;
+	uint8_t *buffer;
+	uint64_t address;
+	unsigned long irq;
+	uint32_t context[4];
+	uint32_t frag_lengths[INTEL_GBE_TSO_MAX_SEGMENTS];
+	uint32_t lengths[INTEL_GBE_TSO_DESCRIPTORS_MAX - 1U];
+	uint32_t layout_count;
+	uint32_t ipv4_start;
+	uint32_t tcp_start;
+	uint32_t payload;
+	unsigned errors;
+	unsigned needed;
+	unsigned used;
+	unsigned room;
+	unsigned first;
+	unsigned header_slot;
+	unsigned slot;
+	unsigned index;
+	unsigned tail;
+	size_t frame_offset;
+	size_t headers;
+	int fits;
+	int error;
+
+	/* The headers, and where the IPv4 and the TCP header lie in them, which the context names. */
+	headers = packet->length;
+	frame_offset = (size_t)(packet->data - packet->storage);
+	fits = 0;
+	payload = 0U;
+	ipv4_start = 0U;
+	tcp_start = 0U;
+	if (packet->frags != NULL && packet->frag_count != 0 && packet->frag_count <= INTEL_GBE_TSO_MAX_SEGMENTS &&
+	    packet->gso_size != 0 && packet->l3_offset >= frame_offset && packet->l4_offset > packet->l3_offset)
+		fits = 1;
+
+	/* The fragments' lengths, which must leave the first one more than the bytes pulled to the headers. */
+	for (index = 0; fits && index < packet->frag_count; index++) {
+		frag_lengths[index] = packet->frags[index].length;
+		payload += packet->frags[index].length;
+	}
+
+	/* The first fragment must hold more than the bytes pulled up to the headers. */
+	if (fits && packet->frags[0].length <= INTEL_GBE_TSO_PULL_BYTES)
+		fits = 0;
+
+	/* The headers and the pulled bytes fit a bounce buffer, and a context can name the frame. */
+	if (fits && headers + INTEL_GBE_TSO_PULL_BYTES > INTEL_GBE_BUFFER_BYTES)
+		fits = 0;
+	if (fits) {
+		ipv4_start = (uint32_t)(packet->l3_offset - frame_offset);
+		tcp_start = (uint32_t)(packet->l4_offset - frame_offset);
+		error = intel_gbe_tx_tso_context(ipv4_start, tcp_start, (uint32_t)headers, payload, packet->gso_size,
+		    context);
+		if (error != 0)
+			fits = 0;
+	}
+
+	/* Every fragment must be reachable in place. */
+	for (index = 0; fits && index < packet->frag_count; index++) {
+		error = frag_bus_address(device, &packet->frags[index], &address);
+		if (error != 0)
+			fits = 0;
+	}
+
+	/* A fragment the controller cannot reach refuses the packet as not supported. */
+	if (!fits) {
+		packet_buf_free(packet);
+		return EOPNOTSUPP;
+	}
+
+	/* Takes the descriptors, if the interface runs and has a link. */
+	error = 0;
+	errors = 0U;
+	needed = 0U;
+	layout_count = 0U;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (!device->opened || !device->carrier) {
+		error = ENETDOWN;
+	} else {
+		/* Names the lengths of the data descriptors, none longer than the controller's buffer allows. */
+		error = intel_gbe_tx_tso_layout((uint32_t)headers, frag_lengths, packet->frag_count,
+		    device->tx_fifo_limit, lengths, &layout_count);
+		if (error != 0)
+			error = EOPNOTSUPP;
+	}
+
+	/* The ring is made ready for the frame when the layout was accepted. */
+	if (error == 0) {
+		/* Frees what the controller finished only when the ring looks half full, as a single frame does. */
+		used = intel_gbe_ring_used(device->tx_producer, device->tx_consumer);
+		if (used >= INTEL_GBE_TX_COUNT / 2U)
+			errors = reclaim_tx(device);
+
+		/* Refuses the frame when the ring has no room for the context and the data descriptors and one more. */
+		needed = 1U + layout_count;
+		room = intel_gbe_ring_free(device->tx_producer, device->tx_consumer, INTEL_GBE_TX_COUNT);
+		if (room <= needed)
+			error = ENOBUFS;
+	}
+
+	/* The frame is written into the ring when it has room. */
+	if (error == 0) {
+		/* The context, in the first slot. */
+		first = intel_gbe_ring_slot(device->tx_producer, INTEL_GBE_TX_COUNT);
+		descriptor = &device->tx_ring[first];
+		descriptor->word0 = context[0];
+		descriptor->word1 = context[1];
+		descriptor->word2 = context[2];
+		descriptor->word3 = context[3];
+
+		/* The copy of the headers and the first four bytes of the payload, in the next slot's bounce buffer. */
+		header_slot = intel_gbe_ring_slot(device->tx_producer + 1U, INTEL_GBE_TX_COUNT);
+		buffer = (uint8_t *)device->tx_buffers.address + header_slot * INTEL_GBE_BUFFER_BYTES;
+		kern_memcpy(buffer, packet->data, headers);
+		kern_memcpy(buffer + headers, packet->frags[0].packet->storage + packet->frags[0].offset,
+		    INTEL_GBE_TSO_PULL_BYTES);
+
+		/* The IPv4 total length and header checksum the controller fills in for each segment, in the copy only. */
+		buffer[ipv4_start + INTEL_GBE_IPV4_LENGTH_OFFSET] = 0U;
+		buffer[ipv4_start + INTEL_GBE_IPV4_LENGTH_OFFSET + 1U] = 0U;
+		buffer[ipv4_start + INTEL_GBE_IPV4_CHECKSUM_OFFSET] = 0U;
+		buffer[ipv4_start + INTEL_GBE_IPV4_CHECKSUM_OFFSET + 1U] = 0U;
+
+		/* The headers' data descriptor, pointing at the bounce copy. */
+		address = device->tx_buffers.device_address + header_slot * INTEL_GBE_BUFFER_BYTES;
+		descriptor = &device->tx_ring[header_slot];
+		descriptor->word0 = (uint32_t)address;
+		descriptor->word1 = (uint32_t)(address >> 32);
+		descriptor->word2 = intel_gbe_tx_tso_data_command(lengths[0], 0);
+		descriptor->word3 = intel_gbe_tx_data_options();
+
+		/* Each fragment's data descriptor, the first one past the bytes pulled to the headers, the last the frame's end. */
+		slot = header_slot;
+		for (index = 0; index < packet->frag_count; index++) {
+			slot = intel_gbe_ring_slot(device->tx_producer + 2U + index, INTEL_GBE_TX_COUNT);
+			(void)frag_bus_address(device, &packet->frags[index], &address);
+			if (index == 0U)
+				address += INTEL_GBE_TSO_PULL_BYTES;
+			descriptor = &device->tx_ring[slot];
+			descriptor->word0 = (uint32_t)address;
+			descriptor->word1 = (uint32_t)(address >> 32);
+			descriptor->word2 = intel_gbe_tx_tso_data_command(lengths[1U + index],
+			    index + 1U == packet->frag_count);
+			descriptor->word3 = intel_gbe_tx_data_options();
+		}
+
+		/* The packet, holding the fragments, stays with the last slot until the frame is sent; the frame ends there. */
+		device->tx_packets[first] = NULL;
+		device->tx_packets[header_slot] = NULL;
+		device->tx_packets[slot] = packet;
+		device->tx_last[first] = (uint16_t)slot;
+
+		/* Counts the descriptors as handed to the controller, then moves the tail, after they are written. */
+		device->tx_producer += needed;
+		kern_io_write_barrier();
+		tail = intel_gbe_ring_slot(device->tx_producer, INTEL_GBE_TX_COUNT);
+		write32(device, INTEL_GBE_REG_TX_TAIL, tail);
+	}
+
+	/* Takes the finished packets for freeing. */
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* The packet goes back unless the ring holds it; the finished ones are given back; failures counted. */
+	if (error != 0)
+		packet_buf_free(packet);
+	free_tx_done(net, done);
+	report_tx_errors(net, errors);
+
+	/* Reports a closed interface, no link, a full ring or a frame the descriptors cannot carry. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame is on the ring. */
+	return 0;
+}
+
+/*
+ * Gives the bus address of a TSO packet's fragment: the lending packet's
+ * storage is physically contiguous, so the fragment lies at its offset
+ * from the address of the packet's data.  ENOENT when the controller
+ * cannot reach it in place.
+ */
+static int
+frag_bus_address(
+	struct intel_gbe_device *device,
+	const struct packet_buf_frag *frag,
+	uint64_t *address)
+{
+	uint64_t physical;
+	int error;
+
+	/* The lending packet's data, then the fragment's place from the storage's start. */
+	if (frag->packet == NULL || frag->length == 0U)
+		return ENOENT;
+	error = packet_buf_physical(frag->packet, &physical);
+	if (error != 0)
+		return ENOENT;
+	physical -= (uint64_t)(frag->packet->data - frag->packet->storage);
+	physical += frag->offset;
+
+	/* What the controller reaches it at. */
+	error = drv_dma_physical_address(device->dma, physical, frag->length, INTEL_GBE_DMA_BITS, address);
+	if (error != 0)
+		return ENOENT;
+
+	/* Succeeded: the bus address. */
+	return 0;
+}
+
+/* Reports whether the boot parameters turn TCP segmentation offload on. */
+static int
+tso_wanted(
+	void)
+{
+	const char *line;
+	int present;
+
+	/* The boot command line, which an early boot may not have. */
+	present = 0;
+	line = kern_boot_handoff("boot.command-line");
+	if (line != NULL)
+		present = kern_boot_parameters_token_present(line, INTEL_GBE_TSO_TOKEN);
+
+	/* The boot parameter asks for it when the token is there. */
+	if (present != 0)
+		return 1;
+
+	/* The token is not there. */
 	return 0;
 }
 
@@ -3124,7 +3478,7 @@ intel_gbe_poll(
 	spin_unlock_irqrestore(&device->lock, irq);
 
 	/* The packets of the sent frames, outside the lock. */
-	free_tx_done(done);
+	free_tx_done(net, done);
 
 	/* Counts sent frames that failed. */
 	report_tx_errors(net, errors);
@@ -3233,6 +3587,11 @@ start_interface(
 	(void)read32(device, INTEL_GBE_REG_INTERRUPT_CAUSE);
 	write32(device, INTEL_GBE_REG_INTERRUPT_MASK_SET, INTEL_GBE_INTERRUPTS_RUNNING);
 
+	/* The transmit packet buffer the reset left, which bounds a TSO frame's data descriptors; the I219 has none. */
+	device->tx_fifo_limit = 0U;
+	if (device->chip->kind == INTEL_GBE_KIND_82574)
+		device->tx_fifo_limit = intel_gbe_tx_fifo_limit(read32(device, INTEL_GBE_REG_PACKET_BUFFER));
+
 	/* Marks the interface open: from here the transmit path, the interrupt handler and the poll work on the rings. */
 	device->opened = 1U;
 	device->rings_given = 1U;
@@ -3333,8 +3692,8 @@ free_held_packets(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Frees them outside the lock. */
-	free_tx_done(done);
+	/* Gives them back outside the lock. */
+	free_tx_done(device->net, done);
 }
 
 /*
@@ -3884,18 +4243,22 @@ take_tx_done_locked(
 	return done;
 }
 
-/* Frees a list of finished packets, outside the lock. */
+/*
+ * Gives a list of packets the controller no longer reads (sent, or held at
+ * a stop) back to the stack, outside the lock.
+ */
 static void
 free_tx_done(
+	struct net_device *net,
 	struct packet_buf *list)
 {
 	struct packet_buf *next;
 
-	/* Frees each packet in turn. */
+	/* Gives each packet back in turn. */
 	while (list != NULL) {
 		next = list->next;
 		list->next = NULL;
-		packet_buf_free(list);
+		net_device_tx_done(net, list);
 		list = next;
 	}
 }
@@ -3938,6 +4301,7 @@ link_worker(
 	uint64_t deadline;
 	unsigned opened;
 	int stalled;
+	int held;
 
 	/* Checks the link at once, then on its interval. */
 	device = argument;
@@ -3949,10 +4313,19 @@ link_worker(
 			/* Announces a change of the link. */
 			check_link(device);
 
+			/*
+			 * Frames left on the transmit ring of a link that went
+			 * down are sent by no one: the controller restarts and
+			 * gives their packets back to the stack.
+			 */
+			held = transmit_held_without_link(device);
+			if (held)
+				restart_interface(device, "link down with frames on the transmit ring");
+
 			/* Judges whether the transmit ring has stopped, and restarts the controller when it has. */
 			stalled = check_transmit_stall(device);
 			if (stalled)
-				restart_interface(device);
+				restart_interface(device, "transmit ring stalled");
 
 			/* Schedules the next look at the link. */
 			next_link = now + kern_ms_to_ticks(INTEL_GBE_LINK_MS);
@@ -4329,12 +4702,60 @@ check_transmit_stall(
 }
 
 /*
- * Stops and starts the interface again, for a transmit ring that stopped.
- * An interface that was closed meanwhile stays closed.
+ * Reports whether the transmit ring of an open interface whose link is
+ * down still holds frames, after giving back the packets of those the
+ * controller finished: no link will send the rest, so the caller restarts
+ * the controller, which gives theirs back (free_held_packets), so that no
+ * connection stays throttled by what they hold (TCP Small Queues).
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
+ * (e1000_watchdog_task: with the carrier off and descriptors still in use
+ * on the transmit ring, FLAG_RESTART_NOW schedules the reset task, whose
+ * e1000e_reinit_locked brings the interface down, which cleans the
+ * transmit ring, and up again).
+ */
+static int
+transmit_held_without_link(
+	struct intel_gbe_device *device)
+{
+	struct packet_buf *done;
+	unsigned long irq;
+	unsigned errors;
+	int held;
+
+	/* Reclaims what the controller finished, and looks at what is left, under the lock. */
+	errors = 0U;
+	held = 0;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (device->opened && !device->carrier) {
+		errors = reclaim_tx(device);
+		if (device->tx_consumer != device->tx_producer)
+			held = 1;
+	}
+
+	/* Takes the packets the device finished, to give back outside the lock. */
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Gives the finished ones back and counts their failures, outside the lock. */
+	free_tx_done(device->net, done);
+	report_tx_errors(device->net, errors);
+
+	/* Reports whether frames are left. */
+	return held;
+}
+
+/*
+ * Stops and starts the interface again, for a transmit ring that stopped
+ * or that a link gone down left frames on; reason says which.  An
+ * interface that was closed meanwhile stays closed.
  */
 static void
 restart_interface(
-	struct intel_gbe_device *device)
+	struct intel_gbe_device *device,
+	const char *reason)
 {
 	unsigned long irq;
 	unsigned opened;
@@ -4356,8 +4777,8 @@ restart_interface(
 		return;
 	}
 
-	/* Tells that the transmit ring stopped. */
-	kern_logf("intel-gbe: %s transmit ring stalled, restarting\n", device->name);
+	/* Tells why. */
+	kern_logf("intel-gbe: %s %s, restarting\n", device->name, reason);
 
 	/* Stops the controller; a failure is logged where it happens and the interface stays closed. */
 	error = stop_interface(device);

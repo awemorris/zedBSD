@@ -748,10 +748,14 @@ on a board without a trial boot, or before its firmware interface is ready.
 .SS The network
 .TP
 .BR net.tcp.congestion " (string)"
-The name of the congestion control with which a new TCP socket starts,
-.B reno
-or
-.BR cubic .
+The name of the congestion control with which a new TCP socket starts:
+.BR reno ,
+.B cubic
+(the default) or
+.B bbr
+(BBR version 3, which paces its segments at the rate it measures whatever
+.B net.tcp.pacing
+says).
 A read gives the name with its NUL.
 The superuser sets another by writing its name (the NUL is not needed);
 an empty name fails with
@@ -760,7 +764,7 @@ and a name the kernel does not have with
 .BR ESRCH .
 A socket that already exists keeps its own.
 .TP
-.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart ", " net.tcp.timestamps " (32-bit integer)"
+.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart ", " net.tcp.timestamps ", " net.tcp.pmtud ", " net.tcp.pmtud_blackhole " (32-bit integer)"
 TCP's switches, each 0 (off) or 1 (on), which every connection follows from
 its next decision on.
 .B net.tcp.rack
@@ -789,39 +793,205 @@ segments (PAWS),
 and shows a resend needless when the acknowledgement echoes the time of the
 segment sent before it (Eifel, RFC 3522), whose window cut is then undone.
 A connection already open keeps what its handshake chose.
+.B net.tcp.pmtud
+(1 by default) has a connection over IPv4 take the path MTU an ICMP
+fragmentation needed reports (RFC 1191), when the message quotes one of its
+segments not yet acknowledged (RFC 5927), and cut its segments to it; off,
+the messages are ignored (the segments still go with DF set).
+.B net.tcp.pmtud_blackhole
+(1 by default) has a connection whose full-sized segment times out twice in
+a row cut its segments to 1024 bytes, for a path that drops larger packets
+with no ICMP message to say so.
+Both count the change in
+.BR pmtu_changes .
 The superuser sets one by writing 0 or 1 as 4 bytes; another value fails with
 .BR EINVAL .
 .TP
+.BR net.tcp.ecn " (32-bit integer)"
+What new connections do about Explicit Congestion Notification, by which a
+router marks a packet rather than drop it, with the values FreeBSD's
+.B net.inet.tcp.ecn.enable
+has.
+0: none.
+1: a connection asks for ECN (RFC 3168) and agrees to it when asked.
+2 (the default): it agrees to ECN when asked and does not ask.
+3: it asks for Accurate ECN (RFC 9768), which reports every mark, and agrees
+to Accurate ECN or ECN when asked.
+4: it agrees to Accurate ECN or ECN when asked and asks for neither.
+Under ECN a connection sends its new data ECN-capable and cuts its window
+once a round trip when the peer reports marks, as for a loss but resending
+nothing; a connection already open keeps what its handshake agreed.
+The superuser sets it by writing the value as 4 bytes; another value fails
+with
+.BR EINVAL .
+.TP
+.BR net.tcp.syncookies " (32-bit integer)"
+When a listener answers a SYN with a SYN cookie (RFC 4987), keeping nothing
+for the connection until its handshake's last acknowledgement comes back,
+with the values Linux's
+.B tcp_syncookies
+has.
+0: never.
+1 (the default): only while its half-open connections fill its backlog, as
+in a SYN flood (never because the program accepts slowly).
+2: always, to test them.
+A cookie keeps the peer's segment size (rounded down to one of eight common
+sizes) and, when the peer offered timestamps, its window scale, SACK and
+ECN; without timestamps the connection goes without these.
+The superuser sets it by writing the value as 4 bytes; another value fails
+with
+.BR EINVAL .
+.TP
+.BR net.tcp.fastopen " (32-bit integer)"
+Which sides may use TCP Fast Open (RFC 7413), which carries data in the SYN,
+as bits with Linux's
+.B tcp_fastopen
+values: 1, a socket that set
+.B TCP_FASTOPEN
+sends data in its SYN once the server gave it a cookie; 2, a listener that
+set it takes data from a SYN with a valid cookie.
+0 (the default): neither, and
+.B TCP_FASTOPEN
+fails with
+.BR EPERM .
+Data in a SYN may arrive twice, so a program opts in for each socket.
+The superuser sets it by writing the value as 4 bytes; other bits fail with
+.BR EINVAL .
+.TP
+.BR net.tcp.test_loss " (structure)"
+Only a kernel built with the option
+.B CONFIG_TCP_TEST_LOSS
+(a test configuration) has this name.
+It holds the rule by which TCP drops its own segments, to test loss recovery, as a
+.I struct tcp_test_loss
+(version 1) of 48 bytes.
+A read gives the rule with
+.I seen
+and
+.IR dropped ,
+what the rule has counted and dropped since it was set; the superuser sets a
+rule by writing the structure.
+.I direction
+is 0 (nothing), 1 (data segments going out) or 2 (pure acknowledgements coming
+in).
+.I pattern
+is 0 (every
+.IR every th
+segment), 1 (the last data segment of a flight, sent with nothing queued
+behind it, the first time it goes; every
+.IR every th
+of them) or 2 (a run of
+.I count
+segments from the
+.IR start th
+of the rule).
+.I port
+limits the rule to the connections whose peer has that port, and
+.I count
+bounds the drops (0 for no bound).
+A kernel built without the option answers
+.B ENOENT
+for the name.
+.TP
 .BR net.tcpstats " (structure, read-only)"
-The state of every TCP socket and what it has done since it was created, to
-follow a transfer over time.
-The value is a header (version 3) followed by one entry for each socket.
-The header has the usual four fields, and also the packets of the network
-stack's pool (the standard packets: the number of them, how many are taken,
-the most that were ever taken and the allocations that found none), the time
-of the reading in milliseconds since the boot, and the same counts for the
-pool's jumbo packets together with how many are reserved for the receive of
-the drivers.
-An entry holds the address family (4 or 6), the state of the connection (0
-closed, 1 listen, 2 SYN sent, 3 SYN received, 4 established, 5 FIN wait 1,
-6 FIN wait 2, 7 close wait, 8 last ACK, 9 time wait, 10 closing), the local
-and remote address (16 bytes each; an IPv4 address is in the first 4, in
-network order) and port, the windows, the sizes of the segments and the
-queues, the congestion window and threshold, the round-trip time and the
-retransmission timeout, and a large set of 64-bit counts of segments and bytes
-sent, resent and received, of acknowledgements, windows and out-of-order
-segments.
-Version 3 adds, at the end of an entry, the counts of loss recovery (with the
-bit
-.BR TCP_STATS_HAVE_RECOVERY ):
-tail loss probes sent and those that repaired a loss, segments RACK marked
-lost, recoveries started by the SACK scoreboard or RACK, window cuts undone,
-spurious timeouts, D-SACK blocks received, slow starts HyStart++ ended, sends
-pacing held back, segments PAWS dropped and path MTU changes.
-A count of a part of TCP the kernel does not have yet stays 0.
+The state of every TCP socket, IPv4 and IPv6, and what it has done since it was
+created, to follow a transfer over time.
+The value is a header (version 4) followed by one entry for each socket.
+The tables of each field and of the values below are in
+.IR docs/specs/tcp.md .
+.IP \(bu 3
+The header has four fields about its own layout,
+.IR version ,
+.IR struct_size ,
+.I element_size
+(the size of an entry) and
+.I count
+(the entries that follow).
+It also gives the standard packets of the network stack's pool:
+.IR packets_total ,
+.IR packets_used ,
+.I packets_used_max
+and
+.IR packet_alloc_failures ;
+the time of the reading in milliseconds since the boot,
+.IR time_ms ;
+and the same counts for the pool's jumbo packets,
+.IR jumbo_total ,
+.IR jumbo_used ,
+.IR jumbo_used_max ,
+.I jumbo_reserve
+(how many are kept for the receive of the drivers) and
+.IR jumbo_alloc_failures .
+.IP \(bu 3
+An entry holds the address
+.I family
+(4 or 6), the
+.I state
+of the connection (0 closed, 1 listen, 2 SYN sent, 3 SYN received, 4
+established, 5 FIN wait 1, 6 FIN wait 2, 7 close wait, 8 last ACK, 9 time wait,
+10 closing),
 .I features
-says which of the fields that depend on a part of TCP are kept; a field whose
-bit is clear is 0 and means that it is not kept.
+(which fields are kept, below),
+.IR local_address ,
+.IR local_port ,
+.I remote_address
+and
+.I remote_port
+(an address is 16 bytes; an IPv4 address is in the first 4, in network order).
+.IP \(bu 3
+The windows, the sizes of the segments and the queues:
+.IR send_window ,
+.IR receive_window ,
+.IR in_flight_bytes ,
+.IR send_segments ,
+.IR send_ring ,
+.IR send_mss ,
+.IR receive_mss ,
+.IR reorder_segments ,
+.IR receive_packets ,
+.I receive_bytes
+and
+.IR receive_limit_bytes .
+.IP \(bu 3
+The congestion window and threshold
+.I cwnd
+and
+.IR ssthresh ;
+the round trip and the timeout:
+.IR rtt_samples
+(how many samples the next two come from; while it is 0 they mean nothing),
+.IR srtt_us ,
+.IR rttvar_us ,
+.IR backoff ,
+.I rto_ms
+and
+.IR retransmit_in_ms .
+.IP \(bu 3
+The 64-bit counts of segments and bytes:
+.IR segments_out ,
+.IR segments_in ,
+.IR data_segments_out ,
+.IR data_bytes_out ,
+.IR data_bytes_in ,
+.IR retransmit_segments ,
+.IR retransmit_bytes ,
+.IR immediate_resends ,
+.IR send_refused ,
+.IR send_buffer_sleeps ,
+.IR segment_send_failures ,
+.IR acks_in ,
+.IR duplicate_acks_in ,
+.IR acks_outside ,
+.IR zero_windows_in ,
+.IR zero_windows_out ,
+.IR window_updates_out ,
+.IR old_segments_in ,
+.IR out_of_order_in ,
+.IR out_of_order_kept ,
+.I receive_refused
+and
+.IR fast_retransmits .
+.IP \(bu 3
 The three sequence numbers
 .IR send_unacknowledged ,
 .I send_next
@@ -832,6 +1002,99 @@ are given only to the superuser (the bit
 is then set in
 .IR features )
 and are 0 for another caller.
+.IP \(bu 3
+Version 2 added, at the end of an entry, the congestion control
+.I cc
+(0 Reno, 1 CUBIC, 2 BBR), CUBIC's window before the last loss in KiB,
+.IR cubic_w_max_kb ,
+its K in milliseconds,
+.IR cubic_k_ms ,
+and
+.IR cwnd_state ,
+whose bits are 1 (the congestion window is what limits the sending), 2 (a CUBIC
+epoch runs) and 4 (the next epoch starts after a timeout).
+.IP \(bu 3
+Version 3 added the counts of loss recovery (with the bit
+.BR TCP_STATS_HAVE_RECOVERY ):
+tail loss probes sent,
+.IR tlp_probes ,
+and those that repaired a loss,
+.IR tlp_repairs ;
+segments RACK marked lost,
+.IR rack_lost ;
+recoveries started by the SACK scoreboard or RACK,
+.IR sack_recoveries ;
+window cuts undone,
+.IR undo_events ;
+spurious timeouts,
+.IR spurious_rtos ;
+D-SACK blocks received,
+.IR dsacks_in ;
+slow starts HyStart++ ended,
+.IR hystart_exits ;
+sends pacing held back,
+.IR pacing_waits ;
+segments PAWS dropped,
+.IR paws_drops ;
+and changes of the segment size for the path (an IPv6 Packet Too Big, an IPv4
+fragmentation needed, or the black hole fallback),
+.IR pmtu_changes .
+.IP \(bu 3
+Version 4 added what ECN the connection agreed,
+.I ecn_state
+(0 none, 1 ECN, 2 Accurate ECN), the packets received marked Congestion
+Experienced,
+.IR ce_in ,
+the marked packets the peer reported,
+.IR ce_delivered ,
+the segments sent with CWR,
+.IR cwr_out ,
+and the window cuts for marks,
+.I ecn_cuts
+(with the bit
+.BR TCP_STATS_HAVE_ECN );
+on a listener, the SYN cookies sent,
+.IR syncookies_sent ,
+those that came back valid and made a connection,
+.IR syncookies_accepted ,
+and those refused (forged, too old, or met a full accept queue),
+.I syncookies_refused
+(with the bit
+.BR TCP_STATS_HAVE_SYNCOOKIES );
+on a connection, the Fast Open cookies sent,
+.IR fastopen_cookies_sent ,
+the SYNs whose data was taken,
+.IR fastopen_data_accepted ,
+and the Fast Open attempts that fell back to a plain handshake,
+.I fastopen_fallbacks
+(with the bit
+.BR TCP_STATS_HAVE_FASTOPEN );
+the counts of segmentation offload,
+.I tso_frames
+(the frames handed to a device that cuts them) and
+.I gro_merges
+(the received segments merged before TCP; both 0 while the offload is off, which
+is the default; with the bit
+.BR TCP_STATS_HAVE_OFFLOAD );
+and, for a connection under BBR (the bit
+.BR TCP_STATS_HAVE_BBR ),
+BBR's state
+.I bbr_state
+(0 Startup, 1 Drain, 2 to 5 the four phases of ProbeBW: down, cruise, refill and
+up, 6 ProbeRTT), the bandwidth its model uses in bytes a second,
+.IR bbr_bandwidth ,
+and the least round trip it keeps in microseconds,
+.IR bbr_min_rtt_us .
+.PP
+A count of a part of TCP the kernel does not have stays 0.
+.I features
+says which of the fields that depend on a part of TCP are kept; a field whose
+bit is clear is 0 and means that it is not kept.
+A reader of another version takes the sizes from
+.I struct_size
+and
+.IR element_size :
+a later version only adds fields at the end of an entry.
 .SH EXAMPLES
 Read the number of CPUs:
 .PP

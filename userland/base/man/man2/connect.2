@@ -24,6 +24,16 @@ If the descriptor is non-blocking, the call returns at once with
 .B EINPROGRESS
 and the connection completes later.
 .PP
+On a TCP socket that has set
+.B TCP_FASTOPEN
+(see
+.BR getsockopt (2)),
+.B connect
+only asks the server for a Fast Open cookie and sends no data in the SYN.
+To carry data in the SYN, use
+.BR sendto (2)
+with the address.
+.PP
 For
 .BR AF_UNIX ,
 .I address

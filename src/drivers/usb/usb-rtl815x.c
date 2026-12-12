@@ -544,8 +544,9 @@ struct rtl_adapter {
 	 * The worker thread, which takes the link interrupts and reads the
 	 * link with control transfers.  Under the lock: the work asked of it
 	 * (RTL_WORK_*) and worker_stopping, which ends it at detach.
-	 * link_up is the link the interrupt last told, which the worker
-	 * compares with each interrupt.
+	 * link_up is the link the worker last read, which it compares with
+	 * each interrupt; the worker writes it under the lock, and transmit
+	 * takes no frame while it is 0.
 	 */
 	struct thread *worker;
 	unsigned work;
@@ -2921,14 +2922,31 @@ rtl_link_update(
 		return;
 	mbps = drv_usb_rtl815x_link_mbps((uint16_t)status);
 	carrier = (status & DRV_USB_RTL815X_PHY_STATUS_LINK) != 0;
-	adapter->link_up = (unsigned)carrier;
 
-	/* Whether the interface is open: a closed one keeps its MAC quiet. */
+	/*
+	 * The link, which transmit reads under the lock (it takes no frame
+	 * without one), and whether the interface is open: a closed one
+	 * keeps its MAC quiet.
+	 */
 	irq = spin_lock_irqsave(&adapter->lock);
 
+	adapter->link_up = (unsigned)carrier;
 	opened = adapter->opened;
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
+
+	/*
+	 * Without a link, the frames waiting for a transmit transfer would
+	 * wait for it: they are given back to the stack now, so that no
+	 * connection stays throttled by what they hold (TCP Small Queues).
+	 *
+	 * Procedure referenced: Linux v7.2 drivers/net/usb/r8152.c
+	 * (set_carrier: at carrier off, rtl_ops.disable, whose rtl_disable
+	 * drops the queued frames, rtl_drop_queued_tx; the stopped queue
+	 * takes no more).
+	 */
+	if (!carrier)
+		rtl_tx_queue_free(adapter);
 
 	/*
 	 * A link that came to an open interface: transmit and receive on,
@@ -4030,11 +4048,11 @@ rtl_transmit(
 	/* Tells a pure acknowledgement, outside the lock. */
 	ack = rtl_tx_is_pure_ack(packet);
 
-	/* Refuses a frame for an adapter that is not up. */
+	/* Refuses a frame for an adapter that is not up or has no link. */
 	irq = spin_lock_irqsave(&adapter->lock);
 
 	if (!adapter->ready || !adapter->opened || adapter->closing ||
-	    adapter->quarantined) {
+	    adapter->quarantined || !adapter->link_up) {
 		spin_unlock_irqrestore(&adapter->lock, irq);
 		packet_buf_free(packet);
 		return ENETDOWN;
@@ -4381,10 +4399,15 @@ rtl_tx_submit(
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Frees the frames carried (or, on a failure, those that would have been); the core counted them. */
+	/*
+	 * Gives back the frames carried, now in the block (or, on a failure,
+	 * those that would have been); the core counted them.  The block's
+	 * buffer is the device's queue from here, as Linux 7.2's r8152 frees each
+	 * buffer once it is copied into its aggregate (r8152_tx_agg_fill).
+	 */
 	for (frame = 0; frame < taken; frame++) {
 		list[frame]->next = NULL;
-		packet_buf_free(list[frame]);
+		net_device_tx_done(adapter->net_device, list[frame]);
 	}
 
 	/* Submits the block; a block of a whole number of packets ends with a zero-length one. */
@@ -4406,7 +4429,7 @@ rtl_tx_submit(
 	return 0;
 }
 
-/* Frees every frame still waiting for a transmit transfer. */
+/* Gives back every frame still waiting for a transmit transfer, which transmit accepted. */
 static void
 rtl_tx_queue_free(
 	struct rtl_adapter *adapter)
@@ -4426,13 +4449,14 @@ rtl_tx_queue_free(
 
 	spin_unlock_irqrestore(&adapter->lock, irq);
 
-	/* Frees it outside the lock. */
+	/* Gives it back outside the lock. */
 	for (;;) {
 		packet = packets;
 		if (packet == NULL)
 			break;
 		packets = packet->next;
-		packet_buf_free(packet);
+		packet->next = NULL;
+		net_device_tx_done(adapter->net_device, packet);
 	}
 }
 
@@ -5281,7 +5305,7 @@ rtl_net_device_create(
 	device->mtu_max = NET_MTU_MAX;
 	kern_memcpy(device->hwaddr, adapter->mac, 6U);
 	device->hwaddr_len = 6U;
-	device->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	device->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
 	device->ops = &rtl_net_ops;
 	device->driver_data = adapter;
 

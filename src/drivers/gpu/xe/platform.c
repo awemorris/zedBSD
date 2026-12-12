@@ -147,9 +147,10 @@ static const struct xe_steering_range xe_steering_xe2_media_slice[] = {
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pat.c
  * (xe2_pat_table, xe2_pat_ats, the XE2_PAT() field positions, and
  * xe_pat_init_early(): index 2 for cached kernel memory, index 3 for
- * uncached).  Value referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c
- * (the Xe2 features' cached_coherent entry: index 1 for the programs'
- * memory the CPU sees cached).
+ * uncached).  Values referenced: Mesa 25.0.7 src/intel/dev/intel_device_info.c
+ * (the Xe2 features' cached_coherent and writecombining entries: index 1
+ * for the programs' memory the CPU sees cached, index 0 for the memory the
+ * CPU sees uncached).
  */
 static const uint32_t xe_pat_xe2[32] = {
 	0x00cU, 0x00eU, 0x00fU, 0x03cU, 0x032U, 0x03eU, 0x41cU, 0x033U,
@@ -586,7 +587,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 			xe_steering_xe2_graphics_node,
 			NULL
 		},
-		xe_pat_xe2, 32U, 0x00fU, 2U, 3U, 1U,
+		xe_pat_xe2, 32U, 0x00fU, 2U, 3U, 1U, 0U,
 		xe_mocs_xe2, 16U, 3U,
 		xe_guc_workarounds_xe2_graphics,
 		sizeof(xe_guc_workarounds_xe2_graphics) / sizeof(xe_guc_workarounds_xe2_graphics[0]),
@@ -602,7 +603,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
-		NULL, 0U, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
 		NULL, 0U,
 		NULL,
@@ -616,7 +617,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
-		NULL, 0U, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
 		NULL, 0U,
 		NULL,
@@ -630,7 +631,7 @@ static const struct xe_graphics_ip xe_graphics_ips[] = {
 		XE_ENGINE_BIT(XE_ENGINE_COMPUTE0),
 		4U, 0U, 4U,
 		{ NULL, NULL, NULL, NULL },
-		NULL, 0U, 0U, 0U, 0U, 0U,
+		NULL, 0U, 0U, 0U, 0U, 0U, 0U,
 		NULL, 0U, 0U,
 		NULL, 0U,
 		NULL,
@@ -693,16 +694,24 @@ static const struct xe_media_ip xe_media_ips[] = {
 };
 
 /*
- * The display IP versions.
+ * The display IP versions.  Display 20's engine is driven natively: its
+ * largest DMC program, DC6 as the deepest state (the DC6 enable bit), and
+ * no wake lock, which the hardware has but Linux leaves off before
+ * display 30.  Display 14 keeps the firmware's framebuffer for now.
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_device.c (gmdid_display_map[],
  * and the four pipes of the pipe mask in XE_LPDP_FEATURES, which both
- * versions use).
+ * versions use), drivers/gpu/drm/i915/display/intel_dmc.c
+ * (XE2LPD_DMC_MAX_FW_SIZE, XELPDP_DMC_MAX_FW_SIZE),
+ * drivers/gpu/drm/i915/display/intel_display_power.c
+ * (get_allowed_dc_mask(): max_dc 2 for display 20) and
+ * drivers/gpu/drm/i915/display/intel_dmc_wl.c
+ * (intel_dmc_wl_sanitize_param()).
  */
 static const struct xe_display_ip xe_display_ips[] = {
-	{ 2000U, "Xe2_LPD", 4U },
-	{ 1400U, "Xe_LPD+", 4U }
+	{ 2000U, "Xe2_LPD", 4U, 1U, 0x8000U, 0x00000002U, 0U },
+	{ 1400U, "Xe_LPD+", 4U, 0U, 0x7000U, 0U, 0U }
 };
 
 /*

@@ -72,6 +72,24 @@ fails with
 A non-blocking descriptor is treated like
 .BR MSG_DONTWAIT .
 .PP
+On an unconnected TCP socket that has set
+.B TCP_FASTOPEN
+(see
+.BR getsockopt (2)),
+.B sendto
+with an
+.I address
+connects, and, once the system holds a Fast Open cookie for that server, puts
+the first bytes in the SYN (up to the segment size less the SYN's options);
+the rest, and all of it without a cookie, go after the handshake.
+A blocking call waits for it; a non-blocking one returns the bytes the SYN took,
+or
+.BR EINPROGRESS .
+This needs
+.B net.tcp.fastopen
+to allow the client (see
+.BR sysctl (7)).
+.PP
 A stream socket sends at most 64 KiB in one call and the return value says
 how many bytes were sent.
 A datagram that is larger than the datagram limit of the socket fails with

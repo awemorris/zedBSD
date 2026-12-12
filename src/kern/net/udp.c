@@ -14,7 +14,7 @@
  * matching socket, preferring a connected one.  The DHCP client is
  * allowed to broadcast from an unconfigured interface.
  *
- * An AF_INET6 socket (ws130-p003) sends and receives IPv6 datagrams, whose
+ * An AF_INET6 socket sends and receives IPv6 datagrams, whose
  * checksum is mandatory; one that takes IPv4 too (IPV6_V6ONLY 0) gets the
  * IPv4 datagrams for its port, named by their IPv4-mapped sources, and
  * sends to an IPv4-mapped destination over IPv4.
@@ -142,7 +142,7 @@ udp_init(
 	if (error != 0)
 		return error;
 
-	/* And from IPv6 (ws130-p003). */
+	/* And from IPv6. */
 	error = ipv6_protocol_register(IPPROTO_UDP, udp6_input);
 	if (error != 0)
 		return error;
@@ -152,7 +152,7 @@ udp_init(
 }
 
 /*
- * Takes an ICMPv6 error about a datagram this host sent (ws130-p003): the
+ * Takes an ICMPv6 error about a datagram this host sent: the
  * socket connected from its source port to its destination has it as its
  * error, which the next receive or send reports.  An unconnected socket
  * is not told, as on the other systems.
@@ -563,7 +563,7 @@ udp_sendto(
 	    (buffer == NULL && length != 0))
 		return -EINVAL;
 
-	/* An IPv6 socket takes an IPv6 destination (ws130-p003). */
+	/* An IPv6 socket takes an IPv6 destination. */
 	if (endpoint->inet.family == AF_INET6) {
 		sent = udp6_sendto(endpoint, buffer, length, flags, address, address_length);
 		if (sent < 0)

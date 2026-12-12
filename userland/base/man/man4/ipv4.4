@@ -34,11 +34,30 @@ for IPv6 sockets and Wi-Fi interfaces as well.
 TCP.
 The protocol argument is 0 or
 .BR IPPROTO_TCP .
-The listen backlog is at most 16.
+The listen backlog is at most 128; when connections still in their handshake
+alone fill it, the listener answers with SYN cookies and keeps none of them
+(see
+.BR net.tcp.syncookies ).
 TCP uses selective acknowledgements and window scaling.
-Congestion control is Reno or CUBIC; a new connection starts with CUBIC unless
+On a 64-bit machine a TCP socket's send and receive buffers grow by
+themselves with the transfer, the receive buffer up to 4 MiB, and
+.BR SO_SNDBUF " and " SO_RCVBUF
+take up to 4 MiB; either option fixes that buffer at its size.
+Congestion control is Reno, CUBIC or BBR; a new connection starts with CUBIC unless
 .B net.tcp.congestion
 has set another.
+TCP sends segments of at least 48 bytes, however small the maximum segment
+size the peer offers.
+TCP sets DF on its IPv4 packets and lowers its segments to the path MTU an
+ICMP fragmentation needed reports (RFC 1191), when the message quotes a
+segment the connection has not seen acknowledged (no lower than an MTU of
+552; kept for ten minutes), and to 1024 bytes when a full-sized segment
+times out twice in a row (see
+.B net.tcp.pmtud
+and
+.B net.tcp.pmtud_blackhole
+in
+.BR sysctl (7)).
 .TP
 .B SOCK_DGRAM
 UDP.
@@ -50,6 +69,78 @@ The protocol argument is 0 or
 any other fails with
 .BR EPROTONOSUPPORT .
 Raw sockets can be made only by the superuser.
+.SS TCP
+This is how TCP behaves; its socket options follow, and every variable,
+structure and limit is described in
+.IR docs/specs/tcp.md .
+.TP
+Loss recovery
+TCP finds losses by the selective acknowledgements, by three duplicate
+acknowledgements and by the time each segment was sent (RACK, RFC 8985); it
+probes a tail loss before the retransmission timeout (RFC 8985), spreads the
+window's reduction over a recovery (PRR, RFC 6937), checks a timeout for being
+spurious (F-RTO, RFC 5682) and undoes the window cut of a resend that proved
+needless, by a D-SACK (RFC 3708) or by the timestamps (Eifel, RFC 3522).
+.TP
+Congestion control
+Reno (RFC 5681), CUBIC (RFC 9438) and BBR version 3.
+The first slow start ends early when the round trip grows (HyStart++,
+RFC 9406).
+A connection idle for longer than its retransmission timeout restarts from the
+initial window (RFC 5681), and a window that the sending does not fill does not
+grow (RFC 7661).
+TCP can pace its segments over the round trip (off unless
+.B net.tcp.pacing
+is set; BBR always paces).
+.TP
+Timestamps
+TCP offers the timestamps option (RFC 7323) in the SYN: it times the round
+trip of every acknowledgement and drops old duplicates (PAWS).
+.TP
+Path MTU
+See the description of
+.B SOCK_STREAM
+above: DF is set, a fragmentation needed message lowers the segments, and a
+black hole falls back to 1024 bytes.
+.TP
+ECN
+Explicit Congestion Notification (RFC 3168) and Accurate ECN (RFC 9768), by
+.BR net.tcp.ecn .
+.TP
+SYN cookies and Fast Open
+A listener under a SYN flood answers with SYN cookies (RFC 4987), and
+a program may carry data in the SYN with TCP Fast Open (RFC 7413); see
+.B net.tcp.syncookies
+and
+.B net.tcp.fastopen
+and the option
+.BR TCP_FASTOPEN .
+.TP
+Offloads
+Three features are built and off by default, and a token on the boot
+command line turns each on (see
+.BR boot (7)):
+.B rtl8168.tso=on
+and
+.B intel-gbe.tso=on
+let those drivers send one large packet for several TCP segments of IPv4 and
+have the controller cut it (see
+.BR rtl8168 (4)
+and
+.BR intel-gbe (4));
+.B ipv4.gro=on
+merges the in-order segments of one connection that are already queued into one
+packet for TCP;
+.B tcp.tsq=on
+keeps a connection from filling the transmit queue of a device that reports its
+completions, by holding what is more than about a millisecond of its data in
+TCP.
+The counts of the first two are
+.I tso_frames
+and
+.I gro_merges
+of
+.BR net.tcpstats .
 .SS Socket options
 .TP
 .B SO_BINDTODEVICE
@@ -67,7 +158,9 @@ At level
 the type of service byte of the packets sent, and the request to receive the
 byte of each received datagram as a control message.
 The low eight bits of the value are used.
-A TCP socket always keeps the ECN bits of the byte clear.
+A TCP socket keeps the ECN bits of the byte clear in what it sets: TCP marks
+its new data ECN-capable itself once the connection agreed ECN (see
+.BR net.tcp.ecn ).
 .TP
 .BR TCP_NODELAY ", " TCP_MAXUNACKTIME
 At level
@@ -77,10 +170,77 @@ is a number of seconds; when sent data makes no progress for that time the
 connection is reset.
 0, the default, turns it off.
 .TP
+.B TCP_MAXSEG
+A cap on the segment size, from 88 to 65535: set before the connection
+opens, the maximum segment size its SYN offers is no larger; the segments it
+sends are no larger (less the 12 bytes of the timestamps option when the
+connection uses it), at once on an open connection.
+It never raises them.
+Reading gives the size the connection sends now, or before it opens the cap
+set, or else 536.
+A socket that
+.BR accept (2)
+gives takes its listener's.
+.TP
+.B TCP_INFO
+Read only: the connection's
+.I "struct tcp_info"
+in FreeBSD's layout, defined in
+.IR <netinet/tcp.h> :
+its state, the options agreed (with
+.B TCPI_OPT_ECN
+for ECN, and
+.B TCPI_OPT_ACE
+too for Accurate ECN), the round trip and timeout in microseconds,
+the windows, the sequence numbers, counts of resends and tail loss
+probes, and the packets received marked Congestion Experienced and those the
+peer reported marked.
+Under Accurate ECN the six byte counts that FreeBSD names
+.I __tcpi_*_bytes
+are filled: the payload bytes received ECT(1), ECT(0) and CE, and those the
+peer reported.
+The fields this TCP does not keep are 0.
+.TP
 .B TCP_CONGESTION
-The name of the congestion control, "reno" or "cubic".
+The name of the congestion control, "reno", "cubic" or "bbr" (BBR version 3,
+which paces at the rate it measures).
 Another name fails with
 .BR ESRCH .
+A connection that
+.BR accept (2)
+gives takes the listener's when the listener set it, and otherwise the one
+.B net.tcp.congestion
+names when its SYN came.
+.TP
+.B TCP_FASTOPEN
+TCP Fast Open (RFC 7413), FreeBSD's option: an
+.IR int ,
+or a
+.B struct tcp_fastopen
+whose
+.I enable
+says the same and whose
+.I psk
+is a key shared with the server.
+On a listener, a SYN with a valid cookie has its data taken at once, and its
+connection is given to
+.BR accept (2)
+before the handshake ends (it can be read at once; a write waits for the
+handshake).
+On a socket that connects,
+.BR connect (2)
+asks the server for a cookie, and
+.BR sendto (2)
+with the address connects and carries its first bytes in the SYN once a
+cookie for the server is known; without one, they go after the handshake.
+Setting it fails with
+.B EPERM
+while
+.B net.tcp.fastopen
+allows neither side (on a listener, while it does not allow the server), and
+with
+.B EINVAL
+once the socket is past connecting.
 .TP
 .BR TCP_KEEPIDLE ", " TCP_KEEPINTVL ", " TCP_KEEPCNT
 The idle time in seconds before the first keep-alive probe, the seconds
@@ -233,15 +393,42 @@ in
 .IR <uapi/sysctl.h> .
 Sockets of both IPv4 and IPv6 are included.
 .TP
+.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart ", " net.tcp.timestamps ", " net.tcp.pmtud ", " net.tcp.pmtud_blackhole
+TCP's switches, each 0 or 1 (all 1 by default except
+.BR net.tcp.pacing ,
+which is 0).
+They are described in
+.BR sysctl (7).
+.TP
 .B net.tcp.congestion
 The congestion control that new TCP sockets start with, as a string:
-.B reno
-or
-.BR cubic .
+.BR reno ,
+.B cubic
+(the default) or
+.BR bbr .
 Only the superuser can set it; an unknown name fails with
 .BR ESRCH ,
 and an empty one with
 .BR EINVAL .
+.TP
+.B net.tcp.ecn
+Explicit Congestion Notification for the connections opened from then on, a
+32-bit integer: 0 none, 1 ask for ECN (RFC 3168) and agree to it, 2 (the
+default) only agree to it, 3 ask for Accurate ECN (RFC 9768) and agree to it
+or to ECN, 4 agree to Accurate ECN or ECN without asking.
+Only the superuser can set it; another value fails with
+.BR EINVAL .
+See
+.BR sysctl (7).
+.TP
+.B net.tcp.syncookies
+When a listener answers a SYN with a SYN cookie and keeps no half-open
+connection: 0 never, 1 (the default) while its half-open connections fill
+its backlog, 2 always.
+.TP
+.B net.tcp.fastopen
+Which sides may use Fast Open: bit 1 the client, bit 2 the server (0 by
+default).
 .SH BUGS
 The IPv4 route table holds at most 16 routes.
 The kernel has no options to join an IP multicast group.
@@ -249,7 +436,10 @@ The kernel has no options to join an IP multicast group.
 .BR net (4),
 .BR ipv6 (4),
 .BR ethernet (4),
+.BR rtl8168 (4),
+.BR intel-gbe (4),
 .BR wifi (4),
+.BR sysctl (7),
 .BR ifconfig (8),
 .BR route (8),
 .BR networkd (8),

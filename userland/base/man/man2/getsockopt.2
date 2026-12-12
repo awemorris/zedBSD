@@ -62,8 +62,8 @@ accept
 .B SO_RCVTIMEO
 and
 .BR SO_SNDTIMEO .
-The buffer sizes must lie between 2048 bytes and 1 MiB; a value outside of
-this range fails with
+The buffer sizes must lie between 2048 bytes and 1 MiB (4 MiB for a TCP
+socket on a 64-bit machine); a value outside of this range fails with
 .B EINVAL
 and is not rounded.
 The default is 64 KiB.
@@ -95,9 +95,39 @@ accepts
 .BR TCP_MAXUNACKTIME ,
 .BR TCP_KEEPIDLE ,
 .BR TCP_KEEPINTVL ,
-.B TCP_KEEPCNT
+.BR TCP_KEEPCNT ,
+.BR TCP_MAXSEG ,
+.B TCP_CONGESTION
 and
-.BR TCP_CONGESTION .
+.BR TCP_FASTOPEN ;
+.B getsockopt
+returns them and
+.BR TCP_INFO ,
+a
+.I "struct tcp_info"
+(FreeBSD's layout, in
+.IR <netinet/tcp.h> ),
+cut to the length given.
+.B TCP_CONGESTION
+takes the name of a congestion control:
+.BR reno ,
+.B cubic
+or
+.BR bbr .
+.B TCP_INFO
+tells, among the rest, whether the connection agreed ECN or Accurate ECN
+.RB ( TCPI_OPT_ECN ,
+.BR TCPI_OPT_ACE )
+and how many packets came marked Congestion Experienced and were reported
+marked by the peer, and whether Fast Open is on
+.RB ( TCPI_OPT_TFO ).
+.B TCP_FASTOPEN
+(an
+.I int
+or a
+.IR "struct tcp_fastopen" )
+turns TCP Fast Open on for a listener or a socket that will connect; see
+.BR ipv4 (4).
 .PP
 Other options are passed to the protocol of the socket.
 .SH RETURN VALUE

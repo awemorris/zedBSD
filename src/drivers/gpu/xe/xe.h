@@ -62,8 +62,9 @@ enum xe_wake_domain {
  *
  * PENDING: attached, not brought up; HELD_BEFORE: held by xe.start=manual
  * until root's start, hardware untouched; STARTING: the start worker runs;
- * HELD_AFTER: brought up without a display, held for root's start;
- * PUBLISHED: the node is served; STOPPED: the start failed and the device
+ * HELD_AFTER: brought up without a display (or with a node that could
+ * not be published), held for root's start; PUBLISHED: the node is served,
+ * published by the start when the display came up, else by root's start; STOPPED: the start failed and the device
  * is left to the firmware.
  */
 enum xe_device_state {
@@ -596,6 +597,9 @@ struct xe_recovery {
 
 struct xe_telemetry;
 struct xe_node;
+struct xe_backlight;
+struct xe_bootfb;
+struct xe_native;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -661,6 +665,15 @@ struct xe_device {
 
 	/* The GPU node once published (session.h), NULL before and after. */
 	struct xe_node *node;
+
+	/* The display on the firmware's framebuffer (display/bootfb.h), NULL when the device has none. */
+	struct xe_bootfb *bootfb;
+
+	/* The firmware's panel taken over and flipped (display/native.h), NULL while the copies show the frames. */
+	struct xe_native *native;
+
+	/* The light of the firmware's panel (display/backlight.h), NULL when it is not offered. */
+	struct xe_backlight *backlight;
 };
 
 /*
@@ -825,6 +838,20 @@ drv_xe_ggtt_bind(
 	uint64_t *ggtt_address);
 
 /*
+ * Maps a contiguous run of system memory into the GGTT at an address that
+ * is a multiple of alignment (a power of two, at least a page), as
+ * drv_xe_ggtt_bind() does otherwise (ggtt.c).
+ */
+int
+drv_xe_ggtt_bind_aligned(
+	struct xe_device *device,
+	uint64_t bus_address,
+	uint64_t bytes,
+	unsigned pat_index,
+	uint64_t alignment,
+	uint64_t *ggtt_address);
+
+/*
  * Points a bound run's entries back at the scratch page and frees its
  * range (ggtt.c).
  */
@@ -858,6 +885,17 @@ drv_xe_object_bind(
 	struct xe_device *device,
 	struct xe_object *object,
 	unsigned pat_index);
+
+/*
+ * Binds a kernel object into the GGTT with a page attribute index at an
+ * address that is a multiple of alignment (object.c).
+ */
+int
+drv_xe_object_bind_aligned(
+	struct xe_device *device,
+	struct xe_object *object,
+	unsigned pat_index,
+	uint64_t alignment);
 
 /*
  * Unbinds a kernel object if it is bound and gives its memory back
@@ -971,6 +1009,16 @@ drv_xe_guc_message(
 	const uint32_t *request,
 	unsigned words,
 	uint32_t *data);
+
+/*
+ * Reads one value of the primary GT's GuC hardware configuration table
+ * (guc.c).  Returns 0 with the value, or ENOENT when there is none.
+ */
+int
+drv_xe_guc_hwconfig_value(
+	const struct xe_device *device,
+	uint32_t key,
+	uint32_t *value);
 
 /*
  * Turns off and masks every interrupt source of the device and clears the

@@ -9,9 +9,11 @@
  * The TCP socket implementation.
  *
  * A socket may have several segments outstanding at once, held oldest first
- * in a fixed ring.  How many is bounded by that ring and by the window the
- * peer advertises, so a sender does not have to wait a round trip for each
- * segment.  An acknowledgement retires every segment it covers.  The network
+ * in a ring.  How many is bounded by that ring, the send buffer and the
+ * windows, so a sender does not have to wait a round trip for each segment;
+ * the send buffer grows with the congestion window, and a full ring with
+ * the buffer, as far as the packet pool has room for the copies.  An
+ * acknowledgement retires every segment it covers.  The network
  * worker's timer resends the oldest outstanding segment with exponential
  * backoff until it is acknowledged or the attempt is abandoned; the ones
  * behind it follow once it is taken.  Before that timeout, a flight whose
@@ -19,18 +21,51 @@
  * round trips after the last send, the last segment goes again, so that
  * its acknowledgement shows a lost tail without waiting for the timeout.
  *
- * A segment the device or the packet pool refuses stays in the ring unsent
- * (ws220-p003), with every segment queued after it, and the writer goes on:
- * the network worker sends them in order on its next pass after the device
- * has room (its transmit completion runs one) or when the pool may have
- * packets again.  A pure acknowledgement refused the same way is counted
- * and sent again with them.
+ * A segment the device or the packet pool refuses stays in the ring unsent,
+ * with every segment queued after it, and the writer goes on: the network
+ * worker sends them in order on its next pass after the device has room (its
+ * transmit completion runs one) or when the pool may have packets again.  A
+ * pure acknowledgement refused the same way is counted and sent again with
+ * them.
+ *
+ * Whichever thread builds a segment of a connection (the writer, the
+ * reader's window update, the network worker's acknowledgements, resends
+ * and output retry), it builds it and hands it to the device under the
+ * connection's output lock, so the device takes the connection's segments
+ * in the order their headers were written.
+ *
+ * When the device of a connection's IPv4 way cuts TSO packets, the network
+ * worker sends full new segments queued in a row as one: a packet of the
+ * headers that lends the ring copies' payloads (a reference on each, the
+ * copies never written), within the device's limits, the windows and a
+ * millisecond of pacing (an eighth of the window without it).  A way that
+ * cannot take it has the segments unsent again and sent one by one.
+ *
+ * TCP Small Queues, only with the boot token tcp.tsq=on: through a device
+ * that gives back each packet it sent
+ * (NET_DEVICE_CAP_TX_DONE), a connection counts the bytes of its data
+ * segments the device holds, and new data waits once they pass about a
+ * millisecond at its pacing rate (resends of entries made unsent again at
+ * twice that); the completion gives them back and wakes the network
+ * worker.  With no queue in front of the device, a full-queue refusal also
+ * bounds the connection to half of what the device held of it then,
+ * growing by a segment a round trip, so that the device's refusal is not
+ * what holds a fast sender back.  A closed connection is freed only when
+ * no device holds a byte of it.
+ *
+ * A packet GRO merged from segments that followed one another in the input
+ * queue (ipv4.c) is taken whole by an established connection when it
+ * starts at receive_next: one lookup, one pass over its acknowledgement,
+ * timestamps and window, its payloads queued in order one packet each,
+ * and the counters, Accurate ECN's packet count and the delayed
+ * acknowledgement moved by its segment count.  Any other is taken apart
+ * and goes segment by segment, as they came.
  *
  * Listeners hold half-open children until their handshake completes and then
  * queue them for accept.  Payload is delivered in order only; anything else
  * is dropped and re-acknowledged.
  *
- * An AF_INET6 socket (ws130-p003) speaks IPv6 to an IPv6 peer, and IPv4 to
+ * An AF_INET6 socket speaks IPv6 to an IPv6 peer, and IPv4 to
  * an IPv4-mapped one; a listener on [::] that is not IPV6_V6ONLY takes the
  * IPv4 connections for its port too, whose children are IPv4-mapped.
  */
@@ -41,7 +76,10 @@
 #include "kern/net/packet-buf.h"
 #include "kern/net/route.h"
 #include "kern/clock.h"
+#include "kern/boot.h"
+#include "kern/klog.h"
 #include "kern/kmem.h"
+#include "kern/platform.h"
 #include "kern/poll.h"
 #include "kern/sched.h"
 #include "kern/signal.h"
@@ -52,6 +90,7 @@
 #include "kern/uaccess.h"
 #include "internal.h"
 #include "ipv6.h"
+#include "tcp-cookie.h"
 #include "tcp-cubic.h"
 #include "wire.h"
 #include <kern/kcrt.h>
@@ -59,12 +98,84 @@
 #include <uapi/netinet.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
+#include <uapi/tcp-info.h>
 
 #define TCP_FIN 0x01U
 #define TCP_SYN 0x02U
 #define TCP_RST 0x04U
 #define TCP_PSH 0x08U
 #define TCP_ACK 0x10U
+
+/*
+ * ECN's header bits: ECE and CWR in the flags byte, and AE, the low bit of
+ * the data offset byte; once Accurate ECN is agreed the three make the ACE
+ * counter (AE its high bit, ECE its low one) on every segment but a SYN.
+ *
+ * Values referenced: RFC 3168 section 6.1 (ECE, CWR); RFC 9768 sections
+ * 3.1.1 and 3.2.2 (AE at bit offset 7, the ACE field).
+ */
+#define TCP_ECE 0x40U
+#define TCP_CWR 0x80U
+#define TCP_AE_BIT 0x01U
+#define TCP_ACE_AE 0x4U
+#define TCP_ACE_CWR 0x2U
+#define TCP_ACE_ECE 0x1U
+#define TCP_ACE_MASK 0x7U
+
+/*
+ * What a SYN asks of ECN, as tcp_passive_syn takes it: its AE, CWR and
+ * ECE as ACE's bits, and the ECN field of its IP header above them.
+ */
+#define TCP_ECN_OFFER_FIELD_SHIFT 4U
+
+/*
+ * Accurate ECN's counters at the start (r.cep, r.e0b, r.e1b, r.ceb and the
+ * sender's copies) and ACE's encoding of the IP ECN field of a SYN-ACK on
+ * the acknowledgement of it (the same as the SYN-ACK's of a SYN's): Not-ECT,
+ * ECT(1), ECT(0), CE.  An acknowledgement goes at once when this many CE
+ * marks came since the last one, with data not yet acknowledged and
+ * without (the Increment-Triggered ACKs).
+ *
+ * Values referenced: RFC 9768 section 3.2.1 (the initial values), tables 2
+ * to 4 (the handshake encodings), section 3.2.2.5.1 (n = 2 and n = 3).
+ */
+#define TCP_ACCECN_CEP_START 5U
+#define TCP_ACCECN_CEP_CE_SYN 6U
+#define TCP_ACCECN_E0B_START 1U
+#define TCP_ACCECN_E1B_START 1U
+#define TCP_ACCECN_ACE_NOT_ECT 0x2U
+#define TCP_ACCECN_ACE_ECT1 0x3U
+#define TCP_ACCECN_ACE_ECT0 0x4U
+#define TCP_ACCECN_ACE_CE 0x6U
+#define TCP_ACCECN_ACK_MARKS_DATA 2U
+#define TCP_ACCECN_ACK_MARKS 3U
+
+/*
+ * The Accurate ECN option: kind 172 (order 0: EE0B, ECEB, EE1B) or 174
+ * (order 1: EE1B, ECEB, EE0B), each field the low 24 bits of a byte
+ * counter; 11 bytes with the three.  This end sends order 0 whole, after a
+ * NOP.
+ *
+ * Values referenced: RFC 9768 section 3.2.3 (figure 4 and table 5).
+ */
+#define TCP_OPTION_ACCECN0 172U
+#define TCP_OPTION_ACCECN1 174U
+#define TCP_ACCECN_OPTION_LENGTH 11U
+#define TCP_ACCECN_OPTION_BYTES 12U
+#define TCP_ACCECN_FIELD_MASK 0xffffffU
+
+/* The fields of an Accurate ECN option, as tcp_accecn_option reports them. */
+#define TCP_ACCECN_HAVE_E0B 0x1U
+#define TCP_ACCECN_HAVE_CEB 0x2U
+#define TCP_ACCECN_HAVE_E1B 0x4U
+
+/*
+ * What tcp_output_segment is asked (output): a pure acknowledgement that
+ * would tell nothing new is not sent (NEWS_ONLY), and the segment carries
+ * new data, sent for the first time, which may go ECN-capable (NEW_DATA).
+ */
+#define TCP_OUTPUT_NEWS_ONLY 0x1U
+#define TCP_OUTPUT_NEW_DATA 0x2U
 
 /*
  * The largest payload a segment of this end carries: one standard packet
@@ -82,12 +193,25 @@
 #define TCP_SEGMENT_MAX_JUMBO (PACKET_BUF_MAX_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM - 64U)
 
 /*
- * The segment size towards an IPv4 peer behind a gateway: Ethernet's.
- * Nothing here learns an IPv4 path's MTU (ICMP's fragmentation needed is
- * not read), and a router between two jumbo networks may well carry only
- * 1500-byte frames, which would drop every larger segment unseen.
+ * The segment size towards an IPv4 peer behind a gateway: Ethernet's.  A
+ * router between two jumbo networks may well carry only 1500-byte frames,
+ * and one that sends no fragmentation needed (or a firewall that drops it)
+ * would leave every larger segment lost unseen; the path MTU an ICMP
+ * message reports (icmp_path_mtu) lowers the size from here.
  */
 #define TCP_GATEWAY_MSS 1460U
+
+/*
+ * The segment size a connection falls to when its full-sized segments
+ * time out twice in a row (net.tcp.pmtud_blackhole): a path that drops
+ * larger packets with no ICMP message carries this much in all but the
+ * most unusual tunnels.  Less the timestamps option when the connection
+ * uses it, as the size a path MTU gives.
+ *
+ * Value referenced: Linux 6.12 net/ipv4/tcp_ipv4.c (the default of
+ * net.ipv4.tcp_base_mss, which net.ipv4.tcp_mtu_probing = 1 falls back to).
+ */
+#define TCP_BLACKHOLE_MSS 1024U
 
 /*
  * The jumbo packets one connection holds at most: as copies in its send
@@ -107,6 +231,19 @@
 #define TCP_DEFAULT_MSS6 1220U
 
 /*
+ * The least segment size a connection sends with, however small the MSS
+ * the peer's SYN offered: an offer of a few bytes would have each write
+ * cut into as many packets, which take the shared packet pool and the
+ * CPU, and multiply the SACK work a peer can ask for (Linux added the
+ * same floor for CVE-2019-11479).  Less the timestamps option when the
+ * connection uses it, as any other size.
+ *
+ * Value referenced: Linux 6.12 include/net/tcp.h (TCP_MIN_SND_MSS, the
+ * default of net.ipv4.tcp_min_snd_mss).
+ */
+#define TCP_SEND_MSS_MIN 48U
+
+/*
  * The headroom of a segment's copy in the send ring: the default headroom
  * for the link and IP headers and a TCP header with the longest options,
  * which its first transmission pushes in front of the payload.  Two bytes
@@ -115,6 +252,88 @@
  * fastest.
  */
 #define TCP_COPY_HEADROOM (PACKET_BUF_DEFAULT_HEADROOM + 62U)
+
+/*
+ * The most bytes of headers in front of a TSO packet's payload, which its
+ * size limits count: the Ethernet header, an IPv4 header without options
+ * and a TCP header with the longest options.
+ */
+#define TCP_TSO_HEADER_BOUND (14U + 20U + 20U + TCP_OPTIONS_MAX)
+
+/* The most bytes an IPv4 datagram's total length counts. */
+#define TCP_TSO_IPV4_TOTAL_MAX 65535U
+
+/*
+ * Without pacing, a TSO packet holds no more than this fraction of the
+ * congestion window, and never fewer than TCP_TSO_SEGMENTS_MIN segments.
+ *
+ * Value referenced: Linux 7.2 net/ipv4/tcp_ipv4.c (the default of
+ * net.ipv4.tcp_min_tso_segs, 2).
+ */
+#define TCP_TSO_CWND_DIVISOR 8U
+#define TCP_TSO_SEGMENTS_MIN 2U
+
+/*
+ * TCP Small Queues: the layout of tsq_state (tcp-socket.h), the bytes a
+ * device holds in its low bits.
+ */
+#define TCP_TSQ_BYTES 0x3fffffffU
+#define TCP_TSQ_DEAD 0x40000000U
+#define TCP_TSQ_THROTTLED 0x80000000U
+
+/*
+ * What a connection may keep queued in a device that reports its
+ * completions: about a millisecond at its pacing rate (the rate shifted
+ * right by TCP_TSQ_RATE_SHIFT), never under TCP_TSQ_SEGMENTS_MIN segments
+ * nor over TCP_TSQ_LIMIT_MAX bytes, the cap until the first round-trip
+ * sample gives a rate.  The rate is the window over the smoothed round
+ * trip, times TCP_TSQ_RATIO_SLOW_START (in hundredths) while the window
+ * is under half the slow start threshold and TCP_TSQ_RATIO_AVOIDANCE after
+ * that, kept for every connection whatever net.tcp.pacing says; BBR uses
+ * its own.  A resend of an entry made unsent again may keep twice the
+ * limit (shifted left by TCP_TSQ_RESEND_SHIFT).
+ *
+ * Value referenced: Linux 7.2 net/ipv4/tcp_output.c
+ * (tcp_small_queue_check: the pacing rate shifted by sk_pacing_shift,
+ * at least twice the buffer's size, here two segments, and capped by
+ * tcp_limit_output_bytes, then shifted left by its factor, which
+ * tcp_xmit_retransmit_queue passes as 1; the check skipped while at most
+ * one buffer is in flight, tcp_rtx_queue_empty_or_single_skb);
+ * net/core/sock.c (sock_init_data_uid: sk_pacing_shift 10, sk_pacing_rate ~0
+ * before a rate); net/ipv4/tcp_ipv4.c (tcp_sk_init:
+ * net.ipv4.tcp_limit_output_bytes 4 << 20); net/ipv4/tcp_input.c
+ * (tcp_update_pacing_rate: 200 % below half of ssthresh, 120 % after, of
+ * the larger of the window and the packets out, over srtt);
+ * net/ipv4/tcp_ipv4.c (net.ipv4.tcp_pacing_ss_ratio 200,
+ * tcp_pacing_ca_ratio 120).
+ */
+#define TCP_TSQ_RATE_SHIFT 10U
+#define TCP_TSQ_SEGMENTS_MIN 2U
+#define TCP_TSQ_LIMIT_MAX (4U << 20)
+#define TCP_TSQ_RATIO_SLOW_START 200U
+#define TCP_TSQ_RATIO_AVOIDANCE 120U
+#define TCP_TSQ_RESEND_SHIFT 1U
+
+/*
+ * The limit above leaves the excess to a queue in front of the device
+ * (Linux's qdisc, under byte queue limits); here the device's own queue
+ * is all there is, and a millisecond at a rate that counts the queue's
+ * own delay in its round trip can be more than that queue holds.  So a
+ * full-queue refusal of a counted segment bounds the connection by the
+ * device as well: to what the devices held of it then, shifted right by
+ * TCP_TSQ_CEILING_SHIFT, growing by one segment a smoothed round trip, as
+ * a congestion window grows after it was halved, so that the bound finds
+ * the room again that other connections gave back.  The bound applies to
+ * resends as it is, not doubled.
+ */
+#define TCP_TSQ_CEILING_SHIFT 1U
+
+/*
+ * The boot token that turns TCP Small Queues on; without it a segment
+ * is handed to a device uncounted, as through a device without
+ * completions.
+ */
+#define TCP_TSQ_TOKEN "tcp.tsq=on"
 
 /* The IPv4 and TCP headers without options, and the IPv6 and TCP headers. */
 #define TCP_HEADERS 40U
@@ -171,6 +390,9 @@
 #define TCP_OPTION_SACK 5U
 #define TCP_OPTION_TIMESTAMP 8U
 
+/* The most bytes of options a header holds (its data offset of 15 words less the fixed 5; RFC 9293 section 3.1). */
+#define TCP_OPTIONS_MAX 40U
+
 /*
  * The timestamps option (RFC 7323 section 3): kind 8 with a length of 10,
  * TSval and TSecr.  This end sends it after two NOPs (the section's
@@ -220,12 +442,33 @@
 #define TCP_WSCALE_MAX 14U
 
 /*
- * This end's window scale shift: the smallest that lets the window cover
- * the largest receive buffer a socket may ask for (SOCKET_BUFFER_MAX, 1 MB:
- * 65535 << 5 is just over 2 MB, << 4 just under 1 MB).  The windows it
- * advertises then go in steps of 32 bytes, always rounded down.
+ * The largest SO_SNDBUF or SO_RCVBUF a TCP socket takes, and the largest
+ * receive buffer it grows to by itself (TCP_RECEIVE_AUTO_MAX): 4 MB where
+ * the pool is large (the 64-bit machines), so that a window covers a fast
+ * link over a longer round trip (2.5 Gbit/s over 10 ms takes 3 MB), as
+ * Linux's tcp_rmem and FreeBSD's net.inet.tcp.recvbuf_max let it grow to a
+ * few MB.  Elsewhere the common limit (SOCKET_BUFFER_MAX).  A buffer this
+ * large takes 4096 packets of the receive queues' shared budget (a quarter
+ * of the pool), so one connection at a time grows to it in full.
  */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_BUFFER_MAX (4096U * 1024U)
+#else
+#define TCP_BUFFER_MAX SOCKET_BUFFER_MAX
+#endif
+
+/*
+ * This end's window scale shift: the smallest that lets the window cover
+ * the largest receive buffer a socket may ask for (TCP_BUFFER_MAX: for 4 MB,
+ * 65535 << 7 is just under 8 MB and << 6 just under 4 MB; for 1 MB, << 5 is
+ * just over 2 MB and << 4 just under 1 MB).  The windows it advertises then
+ * go in steps of 128 (or 32) bytes, always rounded down.
+ */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_RECEIVE_WSCALE 7U
+#else
 #define TCP_RECEIVE_WSCALE 5U
+#endif
 
 /*
  * The receive buffer a connection starts with: twice the common default
@@ -268,7 +511,7 @@
  * SO_RCVBUF takes, which this end's window scale (TCP_RECEIVE_WSCALE)
  * still covers.
  */
-#define TCP_RECEIVE_AUTO_MAX SOCKET_BUFFER_MAX
+#define TCP_RECEIVE_AUTO_MAX TCP_BUFFER_MAX
 
 /*
  * The share of the packet pool the receive queues may take together
@@ -293,10 +536,10 @@
 
 /*
  * The send buffer a connection starts with: on the 64-bit machines more
- * than their ring holds in segments of an Ethernet MTU (768 of 1460
- * bytes), so the ring bounds a transfer unless SO_SNDBUF sets a smaller
- * buffer; elsewhere the common default, which is more than their ring of
- * 8 holds.
+ * than their starting ring holds in segments of an Ethernet MTU (768 of
+ * 1460 bytes), so a full ring grows (TCP_SEND_AUTO) unless SO_SNDBUF sets
+ * a smaller buffer; elsewhere the common default, which is more than their
+ * ring of 8 holds.
  */
 #if PACKET_BUF_POOL_COUNT >= 1024U
 #define TCP_SEND_BUFFER (1152U * 1024U)
@@ -305,13 +548,35 @@
 #endif
 
 /*
- * The largest segment this end takes, which the SYN offers (BUG-222): an
+ * Whether a connection's send buffer grows by itself with its congestion
+ * window (tcp_send_auto_locked), and its ring with the buffer
+ * (tcp_send_ring_grow): on the machines whose pool has room for it (the
+ * 64-bit ones, whose ring may grow to TCP_SEND_QUEUE_MAX).  SO_SNDBUF turns
+ * it off for its socket.  A path whose bandwidth-delay product is more than
+ * the starting buffer (1 MB lasts 0.8 ms at 10 Gbit/s) would otherwise send
+ * a buffer a round trip.
+ */
+#if PACKET_BUF_POOL_COUNT >= 1024U
+#define TCP_SEND_AUTO 1U
+#else
+#define TCP_SEND_AUTO 0U
+#endif
+
+/*
+ * The share of the pool's free packets one growth of a ring may promise to
+ * its copies: half, so that a second large sender finds as much, and the
+ * receive queues and the frames that only pass through the rest.
+ */
+#define TCP_SEND_RING_POOL_SHARE 2U
+
+/*
+ * The largest segment this end takes, which the SYN offers: an
  * Ethernet frame's 1500 bytes less the IP and TCP headers.  It fits one
  * packet's storage with its headers.
  */
 #define TCP_RECEIVE_MSS 1460U
 
-/* The same over IPv6, whose header is 20 bytes larger (ws130-p003). */
+/* The same over IPv6, whose header is 20 bytes larger. */
 #define TCP_RECEIVE_MSS6 1440U
 
 /* How a listener matches a segment: not, on the wildcard address, or on the exact one. */
@@ -321,7 +586,7 @@
 
 /*
  * The addresses of a segment that came in: IPv4 ones (family AF_INET), or
- * IPv6 ones with the interface it came in on (ws130-p003).
+ * IPv6 ones with the interface it came in on.
  */
 struct tcp_segment_addresses {
 	int family;
@@ -330,6 +595,30 @@ struct tcp_segment_addresses {
 	struct in6_addr source6;
 	struct in6_addr destination6;
 	unsigned ifindex;
+};
+
+/*
+ * What a SYN that came to a listener offers, as tcp_segment_input reads
+ * it for tcp_passive_syn: the peer's initial sequence number, its maximum
+ * segment size (0: none offered), its window scale (-1: none), whether it
+ * offers SACK and timestamps (and its TSval), what it asks of ECN
+ * (TCP_ECN_OFFER_FIELD_SHIFT), whether it carries the Fast Open option
+ * (fastopen) with a cookie of cookie_length bytes (0: a request for one),
+ * and the bytes of data after its header_length bytes of header.
+ */
+struct tcp_syn_offer {
+	uint32_t sequence;
+	uint32_t mss;
+	int wscale;
+	int sack;
+	int timestamps;
+	uint32_t timestamp;
+	unsigned ecn;
+	int fastopen;
+	uint8_t cookie_length;
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	size_t header_length;
+	size_t data_length;
 };
 
 /*
@@ -354,7 +643,7 @@ struct tcp_segment_addresses {
 #define TCP_RECEIVE_PACKETS SOCKET_RECEIVE_MESSAGES_MAX
 #endif
 /*
- * How many segments ahead of a gap a connection keeps (BUG-222): the
+ * How many segments ahead of a gap a connection keeps: the
  * larger pool of the 64-bit machines has room for TCP_REORDER_MAX of them,
  * the small pool of the 32-bit boards for a few.
  */
@@ -369,7 +658,7 @@ struct tcp_segment_addresses {
 
 /*
  * The least term the round-trip variation adds to the smoothed round-trip
- * time in the retransmission timeout (ws220-p004): the timeout is
+ * time in the retransmission timeout: the timeout is
  * SRTT + max(G, 4 RTTVAR, 200 ms), always 200 ms beyond the round trip,
  * as Linux has it, so a peer that delays its acknowledgement up to 200 ms
  * does not look lost.  RFC 6298 section 2.4 asks for at least a second;
@@ -384,7 +673,7 @@ struct tcp_segment_addresses {
 #define TCP_SYN_RETRIED_RTO kern_ms_to_ticks(3000U)
 
 /*
- * The persist timer (ws220-p005, FreeBSD's): the probe interval is the RTO
+ * The persist timer (FreeBSD's): the probe interval is the RTO
  * doubled by the persist backoff and held between 5 and 60 seconds; the
  * backoff stops at its twelfth step; a peer silent through all of them is
  * given up after min(2 hours, RTO x the backoff's total, 2559); one this end
@@ -407,16 +696,18 @@ struct tcp_segment_addresses {
 
 /*
  * The congestion control a new socket starts with until net.tcp.congestion
- * sets another (TCP_CC_RENO or TCP_CC_CUBIC): CUBIC, as Linux, Windows and
- * FreeBSD have it, which keeps a long round trip's link busier after a
- * loss and is no slower on a LAN.
+ * sets another (TCP_CC_RENO, TCP_CC_CUBIC or TCP_CC_BBR): CUBIC, as Linux,
+ * Windows and FreeBSD have it, which keeps a long round trip's link busier
+ * after a loss and is no slower on a LAN.  BBR is meant to take its place
+ * once it has proved itself on real machines; this line is then the only
+ * one that changes.
  */
 #ifndef CONFIG_TCP_CC_DEFAULT
 #define CONFIG_TCP_CC_DEFAULT TCP_CC_CUBIC
 #endif
 
 /* The congestion controls by number (TCP_CC_*), with the names TCP_CONGESTION and net.tcp.congestion give them. */
-#define TCP_CC_COUNT 2U
+#define TCP_CC_COUNT 3U
 
 /* The duplicate acknowledgements in a row that start a fast retransmit (RFC 5681 section 3.2). */
 #define TCP_DUPLICATE_ACKS_FAST 3U
@@ -443,9 +734,9 @@ struct tcp_segment_addresses {
 #define TCP_ACK_SEGMENTS ((unsigned)CONFIG_TCP_ACK_SEGMENTS)
 
 /*
- * What an immediate resend (retransmit_immediate) is for (ws220-p005): a
+ * What an immediate resend (retransmit_immediate) is for: a
  * loss (a fast retransmit or a partial acknowledgement's), whose resend
- * stops any timing (review-1 M2), or a probe the reopened window now takes,
+ * stops any timing, or a probe the reopened window now takes,
  * which stops only its own.
  */
 #define TCP_IMMEDIATE_LOSS 1U
@@ -519,7 +810,7 @@ enum tcp_drain {
 
 /*
  * When the output retry runs at the latest after a full device refused a
- * segment (ws220-p003).  The device's transmit completion runs the network
+ * segment.  The device's transmit completion runs the network
  * worker sooner; this is for a device that runs it for nothing.
  */
 #define TCP_OUTPUT_RETRY_DEVICE_MS 1U
@@ -541,14 +832,14 @@ enum tcp_drain {
  * attempt is given up (RFC 1122 section 4.2.3.5, R2), counted from the
  * first timeout after the peer last answered.  R2 is at least 100 seconds
  * for data and at least 3 minutes for a SYN; a time rather than a count of
- * resends, so it holds whatever the timeouts are (ws220-p002).
+ * resends, so it holds whatever the timeouts are.
  */
 #define TCP_GIVE_UP_DATA_MS 100000U
 #define TCP_GIVE_UP_SYN_MS 180000U
 
 /*
  * A test build may start every connection's sequence numbers this many
- * bytes before they wrap (ws220-p002), so that a transfer of a few times
+ * bytes before they wrap, so that a transfer of a few times
  * that many bytes crosses the wrap every time instead of one time in
  * four for a gigabyte.  0, the default, chooses them as usual.
  */
@@ -567,9 +858,54 @@ enum tcp_drain {
 #define TCP_ISN_CLOCK_US 4U
 #define TCP_ISN_KEY_BYTES 32U
 
-/* The uses of the four-tuple's keyed hash (tcp_tuple_hash): the initial sequence number, the timestamps' offset. */
+/*
+ * The uses of the four-tuple's keyed hash (tcp_tuple_hash): the initial
+ * sequence number, the timestamps' offset, and a SYN cookie's hash
+ * (tcp-cookie.c), which follows the same key and four-tuple.
+ */
 #define TCP_TUPLE_HASH_ISN 0U
 #define TCP_TUPLE_HASH_TIMESTAMP 1U
+#define TCP_TUPLE_HASH_COOKIE 2U
+
+/* The most bytes of a four-tuple as tcp_tuple_layout lays it out: the family, two IPv6 addresses and two ports. */
+#define TCP_TUPLE_BYTES (1U + 16U + 2U + 16U + 2U)
+
+/*
+ * The Fast Open option (RFC 7413 section 4.1.1): kind 34, its length 2 for
+ * a request and 6 to 18 (even) with a cookie of 4 to 16 bytes.  This end's
+ * cookies are 8 bytes, SipHash-2-4's output; the option goes after two
+ * NOPs, 12 bytes with a cookie of 8 and 4 for a request.
+ *
+ * Values referenced: RFC 7413 section 4.1.1 (kind 34, the lengths);
+ * FreeBSD 15.0-RELEASE sys/netinet/tcp_fastopen.h
+ * (TCP_FASTOPEN_COOKIE_LEN 8).
+ */
+#define TCP_OPTION_FASTOPEN 34U
+#define TCP_FASTOPEN_COOKIE_BYTES 8U
+
+/*
+ * Fast Open's keeping of keys and paths: a server's key is replaced every
+ * TCP_FASTOPEN_KEY_PERIOD_MS, the one before still checking cookies for a
+ * period; a client's cache holds TCP_FASTOPEN_CACHE_SIZE servers, and a
+ * path whose Fast Open failed goes without it for
+ * TCP_FASTOPEN_DISABLE_MS.  At most TCP_FASTOPEN_PENDING_MAX connections
+ * opened with SYN data wait for their handshake at once (RFC 7413 section
+ * 4.2's PendingFastOpenRequests, here for the whole system); more go as
+ * plain handshakes.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE sys/netinet/tcp_fastopen.c
+ * (net.inet.tcp.fastopen.autokey 120 seconds, TCP_FASTOPEN_MAX_KEYS 2,
+ * TCP_FASTOPEN_PATH_DISABLE_TIME_DEFAULT 900 seconds, the pending limit of
+ * half the listen queue).
+ */
+#define TCP_FASTOPEN_KEY_PERIOD_MS 120000U
+#define TCP_FASTOPEN_CACHE_SIZE 16U
+#define TCP_FASTOPEN_DISABLE_MS 900000U
+#define TCP_FASTOPEN_PENDING_MAX (TCP_LISTEN_BACKLOG_MAX / 2U)
+
+/* The data a client's SYN carries without a segment size from its cache (RFC 7413 section 4.1.3: IPv4's and IPv6's defaults). */
+#define TCP_FASTOPEN_MSS_DEFAULT 536U
+#define TCP_FASTOPEN_MSS_DEFAULT6 1220U
 
 /* How a reset that came in is taken (RFC 5961 section 3.2). */
 enum tcp_reset_check {
@@ -582,9 +918,9 @@ enum tcp_reset_check {
 };
 
 /*
- * What became of a segment handed to the output, and how it is sent again
- * (ws220-p003).  Only DEVICE and WAIT keep a segment unsent for the output
- * retry; LOST and HARD leave it sent, to the retransmission timer.
+ * What became of a segment handed to the output, and how it is sent again.
+ * Only DEVICE and WAIT keep a segment unsent for the output retry; LOST and
+ * HARD leave it sent, to the retransmission timer.
  */
 enum tcp_refusal {
 	/* The device took it. */
@@ -596,7 +932,7 @@ enum tcp_refusal {
 	/*
 	 * A neighbour still being resolved (IPv4 asked ARP for it): lost as on
 	 * the wire, so the timer's backoff and R2 bound how often ARP is asked
-	 * again and when a peer that never answers is given up (review-1 G1).
+	 * again and when a peer that never answers is given up.
 	 */
 	TCP_REFUSAL_LOST,
 	/* An error that will not pass (no route, a device gone, too large). */
@@ -621,12 +957,16 @@ enum tcp_refusal {
 #define CONFIG_TCP_KEEPALIVE_COUNT 9U
 #endif
 
-#define TCP_LISTEN_BACKLOG_MAX 16U
+/*
+ * The most connections a listener holds for accept(2), half-open and
+ * established together (listen(2)'s backlog is cut to it).
+ */
+#define TCP_LISTEN_BACKLOG_MAX 128U
 
 /*
  * The number of sockets the retransmission timer snapshots on its own
  * stack.  More registered sockets are snapshotted into an allocated array
- * sized to them, so the timer reaches every socket (BUG-107).
+ * sized to them, so the timer reaches every socket.
  */
 #define TCP_TIMER_STACK_SNAPSHOT 32U
 
@@ -665,6 +1005,23 @@ static uint16_t next_ephemeral;
 static struct spinlock tcp_registry_lock;
 
 /*
+ * Closed connections whose segments a device still holds, linked through
+ * next under tcp_registry_lock: the network worker frees each once its
+ * devices gave every byte back (tcp_tsq_reap).
+ */
+static struct tcp_endpoint *tcp_tsq_dead;
+
+/*
+ * Whether TCP Small Queues is on: 1 when the boot command line has the
+ * token TCP_TSQ_TOKEN, 0 otherwise, where a segment is handed to a device
+ * uncounted.
+ *
+ * tcp_init writes it once, before the network worker thread exists, and
+ * every later access only reads it, so it needs no lock.
+ */
+static int tcp_tsq_on;
+
+/*
  * The congestion control a new socket starts with (TCP_CC_*), which
  * net.tcp.congestion sets: one word, read and written atomically under no
  * lock (a socket made meanwhile takes the old one or the new).
@@ -672,7 +1029,7 @@ static struct spinlock tcp_registry_lock;
 static unsigned tcp_cc_default_value = CONFIG_TCP_CC_DEFAULT;
 
 /* The names of the congestion controls by number (TCP_CC_*), which TCP_CONGESTION and net.tcp.congestion use. */
-static const char *const tcp_cc_names[TCP_CC_COUNT] = { "reno", "cubic" };
+static const char *const tcp_cc_names[TCP_CC_COUNT] = { "reno", "cubic", "bbr" };
 
 /*
  * The connections owing a delayed acknowledgement, linked by ack_next,
@@ -703,6 +1060,79 @@ static unsigned tcp_hystart_enabled = 1U;
 
 /* Whether new connections offer the timestamps option (net.tcp.timestamps, 1 by default); read as tcp_rack_enabled. */
 static unsigned tcp_timestamps_enabled = 1U;
+
+/* Whether IPv4's fragmentation needed lowers the segment size (net.tcp.pmtud, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_pmtud_enabled = 1U;
+
+/* Whether two timeouts of a full-sized segment cut it to TCP_BLACKHOLE_MSS (net.tcp.pmtud_blackhole, 1 by default); read as tcp_rack_enabled. */
+static unsigned tcp_pmtud_blackhole_enabled = 1U;
+
+/*
+ * What new connections do about ECN (net.tcp.ecn, TCP_ECN_*: by default
+ * they agree when asked and do not ask); read as tcp_rack_enabled.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE sys/netinet/tcp_ecn.c
+ * (V_tcp_do_ecn: the default 2).
+ */
+static unsigned tcp_ecn_mode = TCP_ECN_ACCEPT;
+
+/*
+ * When a listener answers a SYN with a SYN cookie (net.tcp.syncookies,
+ * TCP_SYNCOOKIES_*: by default once its half-open connections fill its
+ * backlog); read as tcp_rack_enabled.
+ */
+static unsigned tcp_syncookies_mode = TCP_SYNCOOKIES_ON;
+
+/*
+ * Which sides may use Fast Open (net.tcp.fastopen, TCP_FASTOPEN_CLIENT and
+ * TCP_FASTOPEN_SERVER; neither by default); read as tcp_rack_enabled.
+ */
+static unsigned tcp_fastopen_mode = 0U;
+
+/*
+ * A server's Fast Open keys (RFC 7413 section 4.1.2): tcp_fastopen_keys[0]
+ * makes the cookies given now, tcp_fastopen_keys[1], the one it replaced,
+ * still checks them, tcp_fastopen_key_count says how many of the two are
+ * made (0 until the first SYN that asks for Fast Open), and
+ * tcp_fastopen_key_ticks is when the current one was made.  Under
+ * tcp_fastopen_lock.
+ */
+static uint8_t tcp_fastopen_keys[2][TCP_SIPHASH_KEY_BYTES];
+static unsigned tcp_fastopen_key_count;
+static uint64_t tcp_fastopen_key_ticks;
+
+/*
+ * One server a client knows for Fast Open: its address and port (family 0:
+ * the entry is free), the cookie it gave (cookie_length 0: none) and its
+ * segment size, when the entry was last used, and until when Fast Open to
+ * it is not tried (0: it is), after a SYN with data went unanswered or
+ * unacknowledged (RFC 7413 section 4.1.3.1).
+ */
+struct tcp_fastopen_server {
+	unsigned family;
+	uint32_t address;
+	struct in6_addr address6;
+	uint16_t port;
+	uint8_t cookie_length;
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	uint32_t mss;
+	uint64_t used_ticks;
+	uint64_t disabled_until;
+};
+
+/* The client's cache of servers, the least recently used replaced first; under tcp_fastopen_lock. */
+static struct tcp_fastopen_server tcp_fastopen_cache[TCP_FASTOPEN_CACHE_SIZE];
+
+/* The lock of Fast Open's keys and cache, a leaf lock never taken under a socket lock. */
+static struct spinlock tcp_fastopen_lock;
+
+/*
+ * The connections opened with SYN data whose handshake is not complete
+ * (each with tfo_pending set), within TCP_FASTOPEN_PENDING_MAX.  A child
+ * takes a place by compare and exchange and gives it back when the
+ * handshake ends or the socket is freed.  No lock guards it.
+ */
+static atomic_uint_t tcp_fastopen_pending;
 
 #if CONFIG_TCP_TEST_LOSS
 /*
@@ -772,9 +1202,16 @@ static int tcp_route(struct tcp_endpoint *endpoint, struct net_device **device, 
 static int tcp_route_cached(struct tcp_endpoint *endpoint, struct net_device **device, uint32_t *source, uint32_t *next_hop);
 static void tcp_route_remember(struct tcp_endpoint *endpoint, struct net_device *device, uint32_t source, unsigned long generation);
 static int tcp_send_segment_at(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length);
-static int tcp_send_segment_news(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, int news_only);
-static int tcp_send_segment_cut(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length);
-static int tcp_output_segment(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, int news_only);
+static int tcp_send_segment_news(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, unsigned output);
+static int tcp_send_segment_cut(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, unsigned output);
+static void tcp_blackhole_check_locked(struct tcp_endpoint *endpoint, size_t length);
+static int tcp_path_mss_lower_locked(struct tcp_endpoint *endpoint, uint32_t mss);
+static void tcp_info_fill_locked(struct tcp_endpoint *endpoint, uint64_t now, struct tcp_info *info);
+static uint8_t tcp_info_state(enum tcp_state state);
+static uint32_t tcp_info_sack_blocks_locked(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_info_us(uint64_t ticks);
+static int tcp_output_segment(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, unsigned output);
+static int tcp_output_segment_owned(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, unsigned output);
 static int tcp_send_segment_carried(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, struct packet_buf *carrier);
 static void tcp_stats_fill_locked(const struct tcp_endpoint *endpoint, uint64_t now, int superuser, struct tcp_stats_entry *entry);
 static int tcp_allocate_port(struct tcp_endpoint *endpoint);
@@ -782,6 +1219,17 @@ static enum tcp_refusal tcp_refusal_of(int error);
 static uint64_t tcp_refusal_delay(enum tcp_refusal refusal);
 static int tcp_refusal_retries(enum tcp_refusal refusal);
 static unsigned tcp_sent_count_locked(const struct tcp_endpoint *endpoint);
+static void tcp_tsq_reap(void);
+static int tcp_tsq_counts(const struct net_device *device, size_t payload);
+static void tcp_tsq_done(void *owner, unsigned bytes);
+static int tcp_tsq_charge(struct tcp_endpoint *endpoint, const struct net_device *device, struct packet_buf *packet, size_t payload);
+static void tcp_tsq_device_full(struct tcp_endpoint *endpoint);
+static void tcp_tsq_settle(struct tcp_endpoint *endpoint, struct packet_buf *packet, int error);
+static uint32_t tcp_tsq_ceiling_locked(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_tsq_limit_locked(const struct tcp_endpoint *endpoint, int resend);
+static int tcp_tsq_holds_locked(struct tcp_endpoint *endpoint, int resend);
+static void tcp_tsq_hold_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static void tcp_tsq_free(struct tcp_endpoint *endpoint);
 static uint32_t tcp_sent_end_locked(const struct tcp_endpoint *endpoint);
 static void tcp_mark_sent_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_unmark_sent_locked(struct tcp_endpoint *endpoint, const struct packet_buf *packet);
@@ -790,6 +1238,9 @@ static void tcp_output_retry_settle_locked(struct tcp_endpoint *endpoint);
 static int tcp_output_retry_due_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_output_retry(struct tcp_endpoint *endpoint, uint8_t *payload, uint64_t now);
 static void tcp_send_unsent(struct tcp_endpoint *endpoint, uint8_t *payload);
+static struct packet_buf *tcp_tso_take_locked(struct tcp_endpoint *endpoint, uint8_t flags, unsigned *count, uint8_t *tso_flags);
+static int tcp_tso_entry_fits_locked(const struct tcp_endpoint *endpoint, const struct tcp_pending *entry, uint32_t mss, uint32_t bytes, uint32_t limit);
+static void tcp_tso_unmark_locked(struct tcp_endpoint *endpoint, uint32_t sequence, unsigned count);
 static void tcp_send_ack_pending(struct tcp_endpoint *endpoint);
 static int tcp_send_ack(struct tcp_endpoint *endpoint, int duplicate);
 static int tcp_send_ack_news(struct tcp_endpoint *endpoint, int duplicate, int news_only);
@@ -798,6 +1249,9 @@ static int tcp_sequence_at_or_before(uint32_t left, uint32_t right);
 static uint32_t tcp_initial_sequence(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_tuple_hash(const struct tcp_endpoint *endpoint, uint8_t use);
 static const uint8_t * tcp_isn_key(void);
+static size_t tcp_tuple_layout(const struct tcp_endpoint *endpoint, uint8_t tuple[TCP_TUPLE_BYTES]);
+static size_t tcp_segment_tuple(const struct tcp_segment_addresses *addresses, uint16_t local_port, uint16_t remote_port, uint8_t tuple[TCP_TUPLE_BYTES]);
+static uint32_t tcp_tuple_bytes_hash(const uint8_t *tuple, size_t length, uint8_t use);
 static void tcp_isn_key_init(void);
 static void tcp_connect_source(struct tcp_endpoint *endpoint);
 static int tcp_abort_resets(enum tcp_state state);
@@ -833,21 +1287,27 @@ static uint32_t tcp_initial_window(uint32_t mss);
 static void tcp_start_sending(struct tcp_endpoint *endpoint, uint32_t offered_mss);
 static uint32_t tcp_device_mss(const struct net_device *device, int ipv6, int local);
 static uint32_t tcp_path_mss(struct tcp_endpoint *endpoint, struct net_device *device, int ipv6);
+static uint32_t tcp_path_mss_to(struct net_device *device, int ipv6, uint32_t remote, const struct in6_addr *remote6, unsigned user_mss);
 static int tcp_copy_is_jumbo(const struct packet_buf *packet);
 static uint32_t tcp_receive_mss(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_segment_size_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_send_limit_locked(const struct tcp_endpoint *endpoint);
 static int tcp_send_room_locked(const struct tcp_endpoint *endpoint, size_t length);
 static int tcp_send_buffer_room_locked(const struct tcp_endpoint *endpoint, size_t length);
+static unsigned tcp_send_slot(const struct tcp_endpoint *endpoint, unsigned position);
+static int tcp_send_ring_wants_locked(const struct tcp_endpoint *endpoint, size_t length);
+static int tcp_send_ring_grow(struct tcp_endpoint *endpoint);
+static void tcp_send_auto_locked(struct tcp_endpoint *endpoint);
+static size_t tcp_send_buffer_locked(const struct tcp_endpoint *endpoint);
 static int tcp_nagle_holds_locked(const struct tcp_endpoint *endpoint);
 static int tcp_unsent_fits_cwnd_locked(const struct tcp_endpoint *endpoint);
 static size_t tcp_tail_room_locked(const struct tcp_endpoint *endpoint);
 static void tcp_cwnd_grow_locked(struct tcp_endpoint *endpoint, uint32_t acked);
 static void tcp_cwnd_loss_locked(struct tcp_endpoint *endpoint, int timeout, int repeated);
-static void tcp_cwnd_round_reset_locked(struct tcp_endpoint *endpoint);
-static void tcp_cwnd_note_sent_locked(struct tcp_endpoint *endpoint);
-static int tcp_cwnd_limited_locked(const struct tcp_endpoint *endpoint, uint32_t mss);
-static void tcp_cwnd_round_advance_locked(struct tcp_endpoint *endpoint);
+static void tcp_cwnd_usage_reset_locked(struct tcp_endpoint *endpoint);
+static int tcp_cwnd_full_locked(const struct tcp_endpoint *endpoint, uint32_t mss);
+static void tcp_cwnd_validate_locked(struct tcp_endpoint *endpoint, int sent, int blocked);
+static int tcp_cwnd_limited_locked(const struct tcp_endpoint *endpoint);
 static void tcp_hystart_reset_locked(struct tcp_endpoint *endpoint);
 static void tcp_hystart_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int sampled, uint32_t sample_us);
 static void tcp_idle_restart_locked(struct tcp_endpoint *endpoint, uint64_t now);
@@ -859,20 +1319,30 @@ static uint64_t tcp_cc_now_ms(void);
 static void tcp_cubic_grow_locked(struct tcp_endpoint *endpoint, uint32_t acked, uint32_t mss);
 static void tcp_cubic_loss_locked(struct tcp_endpoint *endpoint, uint32_t flight, int timeout);
 static void tcp_cc_set_locked(struct tcp_endpoint *endpoint, unsigned cc);
-static void tcp_ack_delay(struct tcp_endpoint *endpoint);
+static void tcp_ack_delay(struct tcp_endpoint *endpoint, unsigned segments);
 static int tcp_send_wake_due_locked(const struct tcp_endpoint *endpoint);
+
+/*
+ * The ring's copies a caller took off the ring under the socket lock, to
+ * free once the lock is released: those it holds the last reference to,
+ * chained through their next fields (head), and how many entries it took
+ * in all (count), those another holder still had included.
+ */
 struct tcp_discard {
-	struct packet_buf *packets[CONFIG_TCP_SEND_QUEUE_MAX];
+	struct packet_buf *head;
 	unsigned count;
 };
 
 static void tcp_retransmit_reset(struct tcp_endpoint *endpoint, struct tcp_discard *discard);
+static void tcp_discard_init(struct tcp_discard *discard);
+static void tcp_discard_add(struct tcp_discard *discard, struct packet_buf *packet);
 static void tcp_discard_free(struct tcp_discard *discard);
 static uint32_t tcp_in_flight(const struct tcp_endpoint *endpoint);
 static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo, struct tcp_discard *discard);
 static int tcp_sack_take_locked(struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, size_t header_length);
 static const uint8_t *tcp_sack_option(const struct tcp_wire *tcp, size_t header_length, unsigned *blocks);
 static uint32_t tcp_now_us(void);
+static uint64_t tcp_now_us64(void);
 static uint32_t tcp_now_ms(void);
 #if CONFIG_TCP_TEST_LOSS
 static int tcp_test_loss_out(const struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, size_t length);
@@ -894,6 +1364,24 @@ static int tcp_frto_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowled
 static void tcp_frto_fall_back_locked(struct tcp_endpoint *endpoint);
 static void tcp_eifel_resend_locked(struct tcp_endpoint *endpoint, uint32_t end);
 static int tcp_eifel_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo);
+static uint8_t tcp_ecn_output_flags(struct tcp_endpoint *endpoint, uint8_t flags, int pure, int *ae);
+static uint8_t tcp_ecn_cwr_take_locked(struct tcp_endpoint *endpoint, uint8_t flags, size_t length, int resend);
+static void tcp_ecn_accurate_start_locked(struct tcp_endpoint *endpoint);
+static void tcp_ecn_passive_syn(struct tcp_endpoint *child, unsigned offer);
+static void tcp_ecn_syn_ack_locked(struct tcp_endpoint *endpoint, uint8_t flags, int ae, unsigned field);
+static void tcp_ecn_handshake_ack_locked(struct tcp_endpoint *endpoint, unsigned ace);
+static int tcp_ecn_receive_locked(struct tcp_endpoint *endpoint, unsigned field, uint8_t flags, size_t payload, unsigned segments);
+static void tcp_ecn_ack_locked(struct tcp_endpoint *endpoint, uint8_t flags, unsigned ace, uint32_t delivered, unsigned have, const uint32_t *fields);
+static int tcp_ecn_react_locked(struct tcp_endpoint *endpoint);
+static uint8_t tcp_ace_flags(unsigned ace, int *ae);
+static uint32_t tcp_rate_in_flight_locked(const struct tcp_endpoint *endpoint);
+static void tcp_rate_sent_locked(struct tcp_endpoint *endpoint, struct tcp_pending *entry);
+static void tcp_rate_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry, uint32_t now_us);
+static void tcp_rate_lost_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
+static void tcp_rate_check_app_limited_locked(struct tcp_endpoint *endpoint);
+static void tcp_rate_ack_locked(struct tcp_endpoint *endpoint, uint64_t prior_delivered);
+static void tcp_bbr_start_locked(struct tcp_endpoint *endpoint);
+static unsigned tcp_accecn_option(const struct tcp_wire *tcp, size_t header_length, uint32_t *fields, int *sack);
 static int tcp_sack_oldest_lost_locked(const struct tcp_endpoint *endpoint);
 static void tcp_rack_note_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
 static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack);
@@ -958,11 +1446,33 @@ static int tcp_keepalive_get(struct tcp_endpoint *endpoint, int option);
 static struct tcp_endpoint * tcp_lookup(const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_connection_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_listener_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t destination_port);
-static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint32_t sequence, uint32_t offered_mss, int offered_wscale, int offered_sack, int offered_timestamps, uint32_t timestamp);
+static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, const struct tcp_syn_offer *offer, struct packet_buf **packet);
+static void tcp_child_inherit_locked(struct tcp_endpoint *child, struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, const struct tcp_syn_offer *offer);
+static int tcp_fastopen_option(const struct tcp_wire *tcp, size_t header_length, uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN], uint8_t *cookie_length);
+static int tcp_fastopen_set(struct tcp_endpoint *endpoint, const void *value, socklen_t length);
+static int tcp_fastopen_cache_lookup(struct tcp_endpoint *endpoint, uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN], uint8_t *cookie_length, uint32_t *mss);
+static void tcp_fastopen_cache_update(struct tcp_endpoint *endpoint, const uint8_t *cookie, uint8_t cookie_length, uint32_t mss, int disable);
+static struct tcp_fastopen_server * tcp_fastopen_cache_find_locked(struct tcp_endpoint *endpoint);
+static ssize_t tcp_fastopen_sendto(struct tcp_endpoint *endpoint, const void *buffer, size_t length, int flags, const struct sockaddr *address, socklen_t address_length);
+static int tcp_connect_start(struct tcp_endpoint *endpoint, const struct sockaddr *address, socklen_t length, const void *data, size_t data_length, uint32_t *started);
+static uint32_t tcp_fastopen_own_mss(struct tcp_endpoint *endpoint);
+static void tcp_fastopen_unsend_locked(struct tcp_endpoint *endpoint);
+static int tcp_fastopen_server_cookie(const struct tcp_segment_addresses *addresses, const struct tcp_syn_offer *offer, uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES]);
+static void tcp_fastopen_address_cookie(const uint8_t key[TCP_SIPHASH_KEY_BYTES], const struct tcp_segment_addresses *addresses, uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES]);
+static int tcp_fastopen_pending_take(void);
+static void tcp_fastopen_pending_give_locked(struct tcp_endpoint *endpoint);
+static uint32_t tcp_syncookie_count_now(void);
+static uint32_t tcp_syncookie_window(struct tcp_endpoint *listener);
+static int tcp_syncookie_route(const struct tcp_segment_addresses *addresses, struct tcp_endpoint *listener, struct net_device **device, uint32_t *mss);
+static void tcp_syncookie_send(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, const struct tcp_syn_offer *offer);
+static unsigned tcp_syncookie_ecn(const struct tcp_syn_offer *offer, uint8_t *flags, int *ae);
+static int tcp_syncookie_ack(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, const struct tcp_wire *segment, size_t header_length, struct packet_buf **packet, unsigned ace);
 static void tcp_child_addresses(struct tcp_endpoint *child, const struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses);
 static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 static int tcp_segment_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
+static int tcp_gro_split_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
+static int tcp_enqueue_merged(struct tcp_endpoint *endpoint, struct packet_buf *packet, size_t *bytes, unsigned *refused);
 static int tcp6_route(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source);
 static int tcp6_route_cached(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source, struct ipv6_way *way);
 static void tcp6_route_remember(struct tcp_endpoint *endpoint, struct net_device *device, unsigned long generation);
@@ -1007,6 +1517,20 @@ tcp_socket_create(
 	endpoint = kern_calloc(1, sizeof(*endpoint));
 	if (endpoint == NULL)
 		return ENOMEM;
+
+	/* Its ring of queued segments, at the starting size. */
+	endpoint->tcp.send_queue = kern_calloc(TCP_SEND_QUEUE_START, sizeof(*endpoint->tcp.send_queue));
+	if (endpoint->tcp.send_queue == NULL) {
+		kern_free(endpoint);
+		return ENOMEM;
+	}
+
+	/* The ring holds this many segments until a full ring grows it. */
+	endpoint->tcp.send_capacity = TCP_SEND_QUEUE_START;
+
+	/* The lock that keeps its segments in order on their way to the device. */
+	(void)mutex_init(&endpoint->tcp.output_lock, LOCK_RANK_SOCKET, "tcp output");
+
 	inet_socket_object_init(&endpoint->tcp.inet, SOCK_STREAM, IPPROTO_TCP,
 	    &tcp_ops);
 	endpoint->tcp.state = TCP_CLOSED;
@@ -1018,10 +1542,14 @@ tcp_socket_create(
 	 */
 	endpoint->tcp.inet.socket.receive_packet_limit = TCP_RECEIVE_PACKETS;
 	endpoint->tcp.inet.socket.receive_hiwat_bytes = TCP_RECEIVE_BUFFER;
+	endpoint->tcp.inet.socket.buffer_max_bytes = TCP_BUFFER_MAX;
 	endpoint->tcp.receive_auto = (uint8_t)TCP_RECEIVE_AUTO;
-	endpoint->tcp.inet.socket.send_hiwat_bytes = TCP_SEND_BUFFER;
 
-	/* The system's TCP_MAXUNACKTIME (ws220-p005). */
+	/* Its send buffer, which grows with the congestion window until SO_SNDBUF sets one. */
+	endpoint->tcp.inet.socket.send_hiwat_bytes = TCP_SEND_BUFFER;
+	endpoint->tcp.send_auto = (uint8_t)TCP_SEND_AUTO;
+
+	/* The system's TCP_MAXUNACKTIME. */
 	endpoint->tcp.maxunack_seconds = CONFIG_TCP_MAXUNACKTIME_MS / 1000U;
 	endpoint->tcp.maxunack = kern_ms_to_ticks(CONFIG_TCP_MAXUNACKTIME_MS);
 
@@ -1060,12 +1588,14 @@ tcp_init(
 	void)
 {
 	int error;
+	const char *line;
 
 	tcp_sockets = NULL;
 	next_ephemeral = TCP_EPHEMERAL_FIRST;
 	spin_init(&tcp_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "TCP socket registry");
 	spin_init(&tcp_ack_lock, LOCK_RANK_NETWORK, "TCP delayed acknowledgements");
+	spin_init(&tcp_fastopen_lock, LOCK_RANK_NETWORK, "TCP Fast Open");
 	tcp_ack_head = NULL;
 #if CONFIG_TCP_TEST_LOSS
 	spin_init(&tcp_test_loss_lock, LOCK_RANK_NETWORK, "TCP test loss");
@@ -1074,12 +1604,20 @@ tcp_init(
 	/* Makes the secret key the initial sequence numbers are hashed with. */
 	tcp_isn_key_init();
 
+	/* TCP Small Queues only with its boot token. */
+	tcp_tsq_on = 0;
+	line = kern_boot_handoff("boot.command-line");
+	if (line != NULL)
+		tcp_tsq_on = kern_boot_parameters_token_present(line, TCP_TSQ_TOKEN) != 0;
+	if (tcp_tsq_on != 0)
+		kern_logf("tcp: TCP small queues on\n");
+
 	/* Reports why the registration failed. */
 	error = ipv4_protocol_register(IPPROTO_TCP, tcp_input);
 	if (error != 0)
 		return error;
 
-	/* And from IPv6 (ws130-p003). */
+	/* And from IPv6. */
 	error = ipv6_protocol_register(IPPROTO_TCP, tcp6_input);
 	if (error != 0)
 		return error;
@@ -1125,7 +1663,7 @@ tcp_keepalive_expire_locked(
 }
 
 /*
- * Takes an ICMPv6 error about a segment this host sent (ws130-p003): a
+ * Takes an ICMPv6 error about a segment this host sent: a
  * refusal (port unreachable) ends a connect still sending its SYN, as a
  * reset would; the other errors are soft (RFC 1122 section 4.2.3.9) and
  * leave the connection to its timers.
@@ -1158,7 +1696,7 @@ tcp6_error(
 		return;
 
 	/* A connect still sending its SYN is refused. */
-	retransmit.count = 0;
+	tcp_discard_init(&retransmit);
 	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
 	refused = 0;
@@ -1183,14 +1721,135 @@ tcp6_error(
 }
 
 /*
+ * Falls back to TCP_BLACKHOLE_MSS when the oldest segment, of length
+ * bytes, timed out the second time in a row (net.tcp.pmtud_blackhole):
+ * a path that drops packets larger than its MTU and sends no ICMP message
+ * to say so (a firewall that drops them, a tunnel) would otherwise lose
+ * every full-sized segment until the connection gives up.  Only a segment
+ * the connection's size filled, past the handshake, and a size larger
+ * than the fallback; the timeout's resend that follows is cut to it
+ * (tcp_send_segment_cut), as are the segments sent after.  It stays for
+ * the connection (Linux's net.ipv4.tcp_mtu_probing = 1 also stays, until
+ * it probes upward).  Counted as a path MTU change.  The caller holds the
+ * socket lock.
+ */
+static void
+tcp_blackhole_check_locked(
+	struct tcp_endpoint *endpoint,
+	size_t length)
+{
+	uint32_t mss;
+
+	/* Switched off, or not the second timeout in a row. */
+	if (tcp_pmtud_blackhole_enabled == 0 || endpoint->tcp.rto_backoff != 2U)
+		return;
+
+	/* A SYN carries no full-sized segment. */
+	if (endpoint->tcp.state == TCP_SYN_SENT || endpoint->tcp.state == TCP_SYN_RECEIVED)
+		return;
+
+	/* The fallback, less the timestamps option the segments carry. */
+	mss = TCP_BLACKHOLE_MSS;
+	if (endpoint->tcp.ts_on != 0)
+		mss -= TCP_TIMESTAMP_BYTES;
+
+	/* Only a connection whose segments are larger, and a segment that filled one. */
+	if (endpoint->tcp.send_mss <= mss || length < endpoint->tcp.send_mss)
+		return;
+
+	/* The connection's segments fall to the fallback. */
+	endpoint->tcp.send_mss = mss;
+	endpoint->tcp.counters.pmtu_changes++;
+}
+
+/*
+ * Cuts one connection's segments to a path's new segment size, mss (less
+ * the timestamps option when the connection uses it), when they are
+ * larger, and counts the change (pmtu_changes).  The entries already sent
+ * that are larger, which the path dropped, go again at once, cut, as
+ * Linux's simple retransmit has them: they are unsent again from the first
+ * of them, so the output retry sends them in order, and they are not a
+ * loss the congestion window answers.  Entries queued larger than the new
+ * size are cut when they are sent (tcp_send_segment_cut).  Reports whether
+ * the network worker has segments to send.  The caller holds the socket
+ * lock.
+ */
+static int
+tcp_path_mss_lower_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t mss)
+{
+	struct tcp_pending *entry;
+	unsigned index;
+	unsigned slot;
+	unsigned sent;
+	uint32_t endpoint_mss;
+	int wake;
+
+	/* The size less the timestamps option, when the connection's segments carry it. */
+	endpoint_mss = mss;
+	if (endpoint->tcp.ts_on != 0)
+		endpoint_mss -= TCP_TIMESTAMP_BYTES;
+
+	/* Only a connection whose segments are larger. */
+	if (endpoint->tcp.send_mss == 0 || endpoint->tcp.send_mss <= endpoint_mss)
+		return 0;
+
+	/* The connection's segments are cut to the new size. */
+	endpoint->tcp.send_mss = endpoint_mss;
+	endpoint->tcp.counters.pmtu_changes++;
+
+	/*
+	 * The first entry sent that is larger, and every one after it,
+	 * unsent again, unless a thread is sending them now (it cuts the
+	 * rest; the timer resends the oldest).
+	 */
+	sent = tcp_sent_count_locked(endpoint);
+	for (index = 0; index < sent; index++) {
+		slot = tcp_send_slot(endpoint, index);
+		entry = &endpoint->tcp.send_queue[slot];
+		if (entry->length > endpoint_mss)
+			break;
+	}
+
+	/* Unsends the entries from the first larger one, or has the timer probe with it. */
+	wake = 0;
+	if (index < sent && endpoint->tcp.send_flushing == 0) {
+		for (slot = index; slot < sent; slot++)
+			endpoint->tcp.send_queue[tcp_send_slot(endpoint, slot)].rewound = 1;
+		endpoint->tcp.send_unsent = endpoint->tcp.send_count - index;
+		if (index == 0) {
+			endpoint->tcp.retransmit_deadline = 0;
+			endpoint->tcp.retransmit_count = 0;
+			endpoint->tcp.retransmit_since = 0;
+			endpoint->tcp.retransmit_refused = 0;
+			endpoint->tcp.retransmit_immediate = 0;
+			endpoint->tcp.persist = 0;
+			endpoint->tcp.persist_shift = 0;
+		}
+
+		/* The output retry runs at once, on the next pass. */
+		endpoint->tcp.output_retry_on_pass = 1;
+		endpoint->tcp.output_retry_deadline = sched_ticks();
+		wake = 1;
+	} else if (index < sent && index == 0) {
+		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
+		endpoint->tcp.retransmit_deadline = sched_ticks();
+		wake = 1;
+	}
+
+	/* The window's use is measured afresh in the smaller segments. */
+	tcp_cwnd_usage_reset_locked(endpoint);
+
+	/* Reports whether the worker has work. */
+	return wake;
+}
+
+/*
  * Takes a Packet Too Big for a destination (RFC 8201 section 4): each
- * connection to it whose segments the new path MTU no longer carries
- * cuts them to it (never under IPv6's minimum), and the entries already
- * sent that are larger, which the path dropped, go again at once, cut, as
- * Linux's simple retransmit has them: they are unsent again from the
- * first of them, so the output retry sends them in order, and they are
- * not a loss the congestion window answers.  Entries queued larger than
- * the new size are cut when they are sent (tcp_send_segment_cut).
+ * connection to it whose segments the new path MTU no longer carries cuts
+ * them to it (never under IPv6's minimum), as tcp_path_mss_lower_locked
+ * does.
  */
 void
 tcp6_path_mtu_lowered(
@@ -1198,17 +1857,13 @@ tcp6_path_mtu_lowered(
 	unsigned mtu)
 {
 	struct tcp_endpoint *endpoint;
-	struct tcp_pending *entry;
 	unsigned long irq;
 	unsigned long socket_irq;
-	unsigned index;
-	unsigned slot;
-	unsigned sent;
-	uint32_t endpoint_mss;
 	uint32_t mss;
 	int ipv6;
 	int same;
 	int wake;
+	int work;
 
 	/* The segment size the path carries. */
 	if (mtu < IPV6_MINIMUM_MTU)
@@ -1228,63 +1883,12 @@ tcp6_path_mtu_lowered(
 		if (!same)
 			continue;
 
-		/* Holds the connection still while its segments are cut. */
+		/* Cuts its segments, holding the connection still meanwhile. */
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-		/* The size less the timestamps option, when the connection's segments carry it. */
-		endpoint_mss = mss;
-		if (endpoint->tcp.ts_on != 0)
-			endpoint_mss -= TCP_TIMESTAMP_BYTES;
-
-		/* Only a connection whose segments are larger. */
-		if (endpoint->tcp.send_mss == 0 || endpoint->tcp.send_mss <= endpoint_mss) {
-			spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
-			continue;
-		}
-
-		/* The connection's segments are cut to the new size. */
-		endpoint->tcp.send_mss = endpoint_mss;
-
-		/*
-		 * The first entry sent that is larger, and every one after it,
-		 * unsent again, unless a thread is sending them now (it cuts the
-		 * rest; the timer resends the oldest).
-		 */
-		sent = tcp_sent_count_locked(endpoint);
-		for (index = 0; index < sent; index++) {
-			slot = (endpoint->tcp.send_first + index) % TCP_SEND_QUEUE_MAX;
-			entry = &endpoint->tcp.send_queue[slot];
-			if (entry->length > endpoint_mss)
-				break;
-		}
-
-		/* Unsends the entries from the first larger one, or has the timer probe with it. */
-		if (index < sent && endpoint->tcp.send_flushing == 0) {
-			for (slot = index; slot < sent; slot++)
-				endpoint->tcp.send_queue[(endpoint->tcp.send_first + slot) % TCP_SEND_QUEUE_MAX].rewound = 1;
-			endpoint->tcp.send_unsent = endpoint->tcp.send_count - index;
-			if (index == 0) {
-				endpoint->tcp.retransmit_deadline = 0;
-				endpoint->tcp.retransmit_count = 0;
-				endpoint->tcp.retransmit_since = 0;
-				endpoint->tcp.retransmit_refused = 0;
-				endpoint->tcp.retransmit_immediate = 0;
-				endpoint->tcp.persist = 0;
-				endpoint->tcp.persist_shift = 0;
-			}
-
-			/* The output retry runs at once, on the next pass. */
-			endpoint->tcp.output_retry_on_pass = 1;
-			endpoint->tcp.output_retry_deadline = sched_ticks();
+		work = tcp_path_mss_lower_locked(endpoint, mss);
+		if (work)
 			wake = 1;
-		} else if (index < sent && index == 0) {
-			endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
-			endpoint->tcp.retransmit_deadline = sched_ticks();
-			wake = 1;
-		}
-
-		/* The window's use is measured afresh in the smaller segments. */
-		tcp_cwnd_round_reset_locked(endpoint);
 
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 	}
@@ -1297,12 +1901,118 @@ tcp6_path_mtu_lowered(
 }
 
 /*
- * Retransmits expired segments, abandoning attempts that failed too often.
- *
- * Each pass also sends what the device or the packet pool refused before,
- * once its retry is due (ws220-p003); the network worker runs a pass after
- * each device's transmit completion as well as at its deadlines.
+ * Tells whether an ICMP fragmentation needed that quotes a segment this
+ * host sent (its addresses, ports and sequence number) answers one of a
+ * connection's: one whose peer and ports it names, that is past its
+ * handshake, and whose unacknowledged data the sequence number falls in
+ * (SND.UNA <= SEG.SEQ < SND.NXT, RFC 5927 section 4.1; SND.NXT here the
+ * most ever sent, send_max, as BSD checks against snd_max, since a
+ * timeout's go-back-N sets the next to send back), so that a forged
+ * message, which cannot know it, does not shrink the connection's
+ * segments.  Also no when net.tcp.pmtud is off.
  */
+int
+tcp4_path_mtu_quotes_segment(
+	uint32_t source,
+	uint32_t destination,
+	uint16_t source_port,
+	uint16_t destination_port,
+	uint32_t sequence)
+{
+	struct tcp_segment_addresses addresses;
+	struct tcp_endpoint *endpoint;
+	unsigned long irq;
+	int quoted;
+
+	/* Ignored altogether when switched off. */
+	if (tcp_pmtud_enabled == 0)
+		return 0;
+
+	/*
+	 * The connection the quoted segment left, found as a segment from its
+	 * peer would find it: the addresses and ports the other way round.
+	 */
+	kern_memset(&addresses, 0, sizeof(addresses));
+	addresses.family = AF_INET;
+	addresses.source = destination;
+	addresses.destination = source;
+	endpoint = tcp_lookup(&addresses, destination_port, source_port);
+	if (endpoint == NULL)
+		return 0;
+
+	/* A synchronized connection whose unacknowledged data holds the sequence number. */
+	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+	quoted = 0;
+	if (endpoint->tcp.state != TCP_LISTEN &&
+	    endpoint->tcp.state != TCP_CLOSED &&
+	    endpoint->tcp.state != TCP_SYN_SENT &&
+	    endpoint->tcp.state != TCP_SYN_RECEIVED &&
+	    sequence - endpoint->tcp.send_unacknowledged < endpoint->tcp.send_max - endpoint->tcp.send_unacknowledged)
+		quoted = 1;
+
+	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
+	socket_release(&endpoint->tcp.inet.socket);
+
+	/* Reports whether the message is the connection's. */
+	return quoted;
+}
+
+/*
+ * Takes a fragmentation needed for an IPv4 destination (RFC 1191 section
+ * 6.1), which icmp.c has checked (tcp4_path_mtu_quotes_segment) and kept:
+ * each connection to the destination whose segments the new path MTU no
+ * longer carries cuts them to it, as tcp_path_mss_lower_locked does.
+ */
+void
+tcp4_path_mtu_lowered(
+	uint32_t destination,
+	unsigned mtu)
+{
+	struct tcp_endpoint *endpoint;
+	unsigned long irq;
+	unsigned long socket_irq;
+	uint32_t mss;
+	int accepts;
+	int wake;
+	int work;
+
+	/* The segment size the path carries (icmp.c keeps the MTU above the headers). */
+	if (mtu <= TCP_HEADERS + TCP_TIMESTAMP_BYTES)
+		return;
+	mss = mtu - TCP_HEADERS;
+
+	/* Every connection to the destination over IPv4. */
+	wake = 0;
+	irq = spin_lock_irqsave(&tcp_registry_lock);
+
+	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		/* Only a connection that speaks IPv4 to the destination. */
+		accepts = inet_socket_accepts_ipv4(&endpoint->tcp.inet);
+		if (!accepts)
+			continue;
+		if (endpoint->tcp.inet.remote_address != destination)
+			continue;
+
+		/* Cuts its segments, holding the connection still meanwhile. */
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+		work = 0;
+		if (endpoint->tcp.state != TCP_LISTEN && endpoint->tcp.state != TCP_CLOSED)
+			work = tcp_path_mss_lower_locked(endpoint, mss);
+		if (work)
+			wake = 1;
+
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+	}
+
+	spin_unlock_irqrestore(&tcp_registry_lock, irq);
+
+	/* The worker sends them. */
+	if (wake)
+		net_worker_wakeup();
+}
+
 /*
  * The payload of a segment the timer pass resends or sends late, copied
  * out of the ring so that it is sent with the socket lock released.  The
@@ -1311,6 +2021,13 @@ tcp6_path_mtu_lowered(
  */
 static uint8_t tcp_timer_payload[TCP_SEGMENT_MAX_JUMBO];
 
+/*
+ * Retransmits expired segments, abandoning attempts that failed too often.
+ *
+ * Each pass also sends what the device or the packet pool refused before,
+ * once its retry is due; the network worker runs a pass after
+ * each device's transmit completion as well as at its deadlines.
+ */
 void
 tcp_timer_run(
 	void)
@@ -1367,6 +2084,9 @@ tcp_timer_run(
 	/* The acknowledgements delayed since the last pass go first. */
 	tcp_ack_flush();
 
+	/* Closed connections whose devices gave every byte back are freed. */
+	tcp_tsq_reap();
+
 	/* Holds the registry still while its sockets are counted. */
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
@@ -1419,7 +2139,7 @@ tcp_timer_run(
 
 	/* Handles each socket whose retransmission deadline passed. */
 	for (index = 0; index < count; index++) {
-		discard.count = 0;
+		tcp_discard_init(&discard);
 		endpoint = snapshot[index];
 		socket = &endpoint->tcp.inet.socket;
 
@@ -1450,7 +2170,7 @@ tcp_timer_run(
 
 		/*
 		 * A connection whose data has not moved for its TCP_MAXUNACKTIME
-		 * is dropped with a reset (ws220-p005), whatever its timers.
+		 * is dropped with a reset, whatever its timers.
 		 */
 		irq = spin_lock_irqsave(&socket->lock);
 		reset_peer = tcp_maxunack_expired_locked(endpoint, now);
@@ -1479,13 +2199,15 @@ tcp_timer_run(
 		if (probe) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 
-			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length);
+			/* Sends the probe with the socket lock released. */
+			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0);
 
 			irq = spin_lock_irqsave(&socket->lock);
 			if (error == 0) {
 				endpoint->tcp.counters.retransmit_segments++;
 				endpoint->tcp.counters.retransmit_bytes += length;
 				endpoint->tcp.counters.tlp_probes++;
+				endpoint->tcp.counters.tlp_bytes += length;
 			} else {
 				endpoint->tcp.tlp_out = 0;
 			}
@@ -1540,7 +2262,7 @@ tcp_timer_run(
 		/*
 		 * A window too small for the oldest segment is probed by the
 		 * persist timer, apart from the retransmission backoff, and
-		 * given up only by its own rules (ws220-p005); otherwise a
+		 * given up only by its own rules; otherwise a
 		 * segment resent for R2 without an answer from the peer abandons
 		 * the attempt (RFC 1122 section 4.2.3.5).  Entering or leaving
 		 * the persist state starts its backoff over.
@@ -1614,6 +2336,14 @@ tcp_timer_run(
 		sequence = oldest->sequence;
 		flags = oldest->flags;
 		length = oldest->length;
+
+		/*
+		 * A SYN with Fast Open's data goes again without it, and without
+		 * the option (RFC 7413 section 4.2.2): the data follows the
+		 * handshake, which acknowledges the SYN alone.
+		 */
+		if ((flags & TCP_SYN) != 0)
+			length = 0;
 		if (length > sizeof(tcp_timer_payload)) {
 			tcp_retransmit_reset(endpoint, &discard);
 			endpoint->tcp.state = TCP_CLOSED;
@@ -1646,7 +2376,7 @@ tcp_timer_run(
 		 * Counts the resend of the oldest segment, and backs the timeout
 		 * off exponentially, up to the longest, when it really expired:
 		 * an immediate resend (recovery, a reopened window) does not
-		 * double it (ws220-p004 review-1 G1).
+		 * double it.
 		 */
 		endpoint->tcp.retransmit_count++;
 		endpoint->tcp.retransmit_serial++;
@@ -1673,6 +2403,9 @@ tcp_timer_run(
 		 * acknowledgements as before.
 		 */
 		if (!immediate && !persist) {
+			/* A full-sized segment lost twice in a row may be one a path drops unseen. */
+			tcp_blackhole_check_locked(endpoint, length - skip);
+
 			/*
 			 * The SACK marks go (RFC 6675 section 5.1): after a
 			 * timeout what the peer holds is learnt again.
@@ -1704,6 +2437,7 @@ tcp_timer_run(
 				frto = 1;
 			endpoint->tcp.prr_on = 0;
 			endpoint->tcp.undo_on = 0;
+			endpoint->tcp.ecn_no_undo = 0;
 			endpoint->tcp.frto_state = 0;
 			endpoint->tcp.frto_allow = 0;
 			endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
@@ -1739,14 +2473,14 @@ tcp_timer_run(
 			} else if (endpoint->tcp.send_flushing == 0) {
 				endpoint->tcp.recovery_by_timeout = 1;
 				for (rewind = 1; rewind < sent; rewind++)
-					endpoint->tcp.send_queue[(endpoint->tcp.send_first + rewind) % TCP_SEND_QUEUE_MAX].rewound = 1;
+					endpoint->tcp.send_queue[tcp_send_slot(endpoint, rewind)].rewound = 1;
 				endpoint->tcp.send_unsent = endpoint->tcp.send_count - 1U;
 			} else {
 				endpoint->tcp.recovery_by_timeout = 2;
 			}
 
 			/* The window's use is measured afresh from the one segment it now lets go. */
-			tcp_cwnd_round_reset_locked(endpoint);
+			tcp_cwnd_usage_reset_locked(endpoint);
 		}
 
 		/*
@@ -1773,14 +2507,20 @@ tcp_timer_run(
 		 */
 		oldest->retransmitted = 1;
 		oldest->sent_us = tcp_now_us();
+		tcp_rate_sent_locked(endpoint, oldest);
 
-		/* A SYN (or SYN-ACK) resent. */
+		/*
+		 * A SYN (or SYN-ACK) resent, which goes without ECN: a server
+		 * that sent one marks none of its data (RFC 9768 section 3.1.5).
+		 */
 		if (endpoint->tcp.state == TCP_SYN_SENT || endpoint->tcp.state == TCP_SYN_RECEIVED)
 			endpoint->tcp.syn_timed_out = 1;
+		if (endpoint->tcp.state == TCP_SYN_RECEIVED)
+			endpoint->tcp.ecn_ect = 0;
 
 		/*
 		 * A resend into a window that cannot take it probes the window
-		 * (RFC 9293 section 3.8.6.1, ws220-p005): it is sent again at
+		 * (RFC 9293 section 3.8.6.1): it is sent again at
 		 * once when the window opens, rather than at the backed-off
 		 * timeout.
 		 */
@@ -1799,15 +2539,15 @@ tcp_timer_run(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends the oldest segment, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip);
+		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip, 0);
 		refusal = tcp_refusal_of(error);
 
 		/*
 		 * A resend the device took is counted for net.tcpstats.  One the
 		 * device or the pool refused did not happen: the backoff is taken
-		 * back and the resend tried again soon (ws220-p003), rather than
+		 * back and the resend tried again soon, rather than
 		 * after the doubled timeout; soon is TCP_SEND_RETRY_MS once it has
-		 * been refused before (review-1 M2), so a device that never
+		 * been refused before, so a device that never
 		 * completes is not tried every tick.  One lost for an unresolved
 		 * neighbour keeps the backoff, as one lost on the wire.
 		 */
@@ -1906,7 +2646,7 @@ tcp_timer_run(
  *
  * A socket's deadline is its oldest sent segment's retransmission, or with
  * nothing queued its idle probe, and its output retry when that comes
- * first (ws220-p003): unsent segments and pending acknowledgements have no
+ * first: unsent segments and pending acknowledgements have no
  * retransmission deadline of their own.
  */
 uint64_t
@@ -1957,7 +2697,7 @@ tcp_timer_next_deadline(
 		if (endpoint->tcp.send_flushing == 0)
 			retry = endpoint->tcp.output_retry_deadline;
 
-		/* The TCP_MAXUNACKTIME limit, when it comes first (ws220-p005). */
+		/* The TCP_MAXUNACKTIME limit, when it comes first. */
 		unacked = 0;
 		if (endpoint->tcp.maxunack != 0 && endpoint->tcp.unack_since != 0)
 			unacked = endpoint->tcp.unack_since + endpoint->tcp.maxunack;
@@ -2306,11 +3046,12 @@ tcp_setsockopt(
 	struct tcp_endpoint *endpoint;
 	unsigned long irq;
 	unsigned cc;
+	uint32_t mss;
 	int enabled;
 	int error;
 	int wake;
 
-	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's (ws130-p003). */
+	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's. */
 	if (socket != NULL && level == IPPROTO_IPV6) {
 		endpoint = tcp_endpoint(socket);
 		error = inet_socket_setsockopt(&endpoint->tcp.inet, level, option, value, length);
@@ -2374,6 +3115,7 @@ tcp_setsockopt(
 		irq = spin_lock_irqsave(&socket->lock);
 
 		tcp_cc_set_locked(endpoint, cc);
+		endpoint->tcp.cc_chosen = 1;
 
 		spin_unlock_irqrestore(&socket->lock, irq);
 
@@ -2381,8 +3123,23 @@ tcp_setsockopt(
 		return 0;
 	}
 
+	/* TCP_FASTOPEN: an int, or a struct tcp_fastopen with a key shared with the server. */
+	if (option == TCP_FASTOPEN) {
+		endpoint = tcp_endpoint(socket);
+		error = tcp_fastopen_set(endpoint, value, length);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: Fast Open is on or off for the socket. */
+		return 0;
+	}
+
+	/* TCP_INFO is read only (FreeBSD refuses it the same way). */
+	if (option == TCP_INFO)
+		return EINVAL;
+
 	/* The other options are an int. */
-	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME)
+	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME && option != TCP_MAXSEG)
 		return ENOPROTOOPT;
 	if (value == NULL || length != sizeof(enabled))
 		return EINVAL;
@@ -2395,8 +3152,35 @@ tcp_setsockopt(
 		return ENOPROTOOPT;
 
 	/*
+	 * TCP_MAXSEG: a cap on the segment size, which the SYN's offer and the
+	 * size the connection starts with take (tcp_path_mss), and which an
+	 * established connection's segments take at once when they are
+	 * larger; the entries queued larger are cut as they go
+	 * (tcp_send_segment_cut).  It never raises them.
+	 */
+	if (option == TCP_MAXSEG) {
+		if (enabled < (int)TCP_MAXSEG_MIN || enabled > 65535)
+			return EINVAL;
+		irq = spin_lock_irqsave(&socket->lock);
+
+		atomic_store_release(&endpoint->tcp.user_mss, (unsigned)enabled);
+		mss = (uint32_t)enabled;
+		if (endpoint->tcp.ts_on != 0)
+			mss -= TCP_TIMESTAMP_BYTES;
+		if (endpoint->tcp.send_mss != 0 && mss < endpoint->tcp.send_mss) {
+			endpoint->tcp.send_mss = mss;
+			tcp_cwnd_usage_reset_locked(endpoint);
+		}
+
+		spin_unlock_irqrestore(&socket->lock, irq);
+
+		/* Succeeded: the cap is in force. */
+		return 0;
+	}
+
+	/*
 	 * TCP_MAXUNACKTIME: the seconds a connection's data may go without
-	 * progress before it is dropped with a reset, 0 for never (ws220-p005).
+	 * progress before it is dropped with a reset, 0 for never.
 	 */
 	if (option == TCP_MAXUNACKTIME) {
 		if (enabled < 0)
@@ -2450,14 +3234,18 @@ tcp_getsockopt(
 	socklen_t *length)
 {
 	struct tcp_endpoint *endpoint;
+	struct tcp_info info;
 	const char *name;
 	unsigned long irq;
 	unsigned cc;
+	unsigned user_mss;
 	size_t name_length;
+	size_t copied;
+	uint64_t now;
 	int enabled;
 	int error;
 
-	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's (ws130-p003). */
+	/* IPv6's options (IPV6_V6ONLY, IPV6_TCLASS) are the internet socket layer's. */
 	if (socket != NULL && level == IPPROTO_IPV6) {
 		endpoint = tcp_endpoint(socket);
 		error = inet_socket_getsockopt(&endpoint->tcp.inet, level, option, value, length);
@@ -2496,6 +3284,27 @@ tcp_getsockopt(
 		return 0;
 	}
 
+	/* TCP_FASTOPEN: an int, 1 while it is on (and on an accepted connection whose SYN carried the option). */
+	if (option == TCP_FASTOPEN) {
+		endpoint = tcp_endpoint(socket);
+		if (value == NULL || length == NULL || *length < sizeof(int))
+			return EINVAL;
+
+		/* Samples the socket's switch. */
+		irq = spin_lock_irqsave(&socket->lock);
+
+		enabled = endpoint->tcp.tfo_on != 0;
+
+		spin_unlock_irqrestore(&socket->lock, irq);
+
+		/* Gives it as an int. */
+		kern_memcpy(value, &enabled, sizeof(enabled));
+		*length = (socklen_t)sizeof(enabled);
+
+		/* Succeeded: the switch is given. */
+		return 0;
+	}
+
 	/* TCP_CONGESTION: the name and its NUL, cut to the length given (as FreeBSD gives it). */
 	if (option == TCP_CONGESTION) {
 		/* Only a TCP socket has a congestion control. */
@@ -2526,8 +3335,33 @@ tcp_getsockopt(
 		return 0;
 	}
 
+	/* TCP_INFO: the connection's struct tcp_info, cut to the length given (as FreeBSD gives it). */
+	if (option == TCP_INFO) {
+		if (value == NULL || length == NULL)
+			return EINVAL;
+		endpoint = tcp_endpoint(socket);
+
+		/* Samples the connection at one moment. */
+		now = sched_ticks();
+		irq = spin_lock_irqsave(&socket->lock);
+
+		tcp_info_fill_locked(endpoint, now, &info);
+
+		spin_unlock_irqrestore(&socket->lock, irq);
+
+		/* Copies no more of it than the length given. */
+		copied = sizeof(info);
+		if (copied > *length)
+			copied = *length;
+		kern_memcpy(value, &info, copied);
+		*length = (socklen_t)copied;
+
+		/* Succeeded: the information is given. */
+		return 0;
+	}
+
 	/* The other options are an int. */
-	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME)
+	if (option != TCP_NODELAY && option != TCP_MAXUNACKTIME && option != TCP_MAXSEG)
 		return ENOPROTOOPT;
 	if (value == NULL || length == NULL || *length < sizeof(enabled))
 		return EINVAL;
@@ -2538,11 +3372,23 @@ tcp_getsockopt(
 	if (endpoint == NULL)
 		return ENOPROTOOPT;
 
-	/* The option's value: TCP_NODELAY as set, or TCP_MAXUNACKTIME in seconds. */
+	/*
+	 * The option's value: TCP_NODELAY as set, TCP_MAXUNACKTIME in seconds,
+	 * or TCP_MAXSEG as the size the connection sends now (before it has
+	 * one, the cap set, or RFC 9293's default; Linux gives the same).
+	 */
 	irq = spin_lock_irqsave(&socket->lock);
 
 	if (option == TCP_MAXUNACKTIME) {
 		enabled = (int)endpoint->tcp.maxunack_seconds;
+	} else if (option == TCP_MAXSEG) {
+		user_mss = atomic_load_acquire(&endpoint->tcp.user_mss);
+		enabled = (int)TCP_DEFAULT_MSS;
+		if (endpoint->tcp.send_mss != 0) {
+			enabled = (int)endpoint->tcp.send_mss;
+		} else if (user_mss != 0) {
+			enabled = (int)user_mss;
+		}
 	} else {
 		enabled = endpoint->tcp.nodelay != 0;
 	}
@@ -2628,7 +3474,12 @@ tcp_listener_remove(
 	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 }
 
-/* Moves a child whose handshake completed to its listener's accept queue. */
+/*
+ * Moves a child from its listener's half-open queue to its accept queue:
+ * when its handshake completed, or, for a Fast Open child that took its
+ * SYN's data, at once.  A child no longer half-open (that Fast Open child
+ * at its handshake's end) stays where it is.
+ */
 static void
 tcp_listener_established(
 	struct tcp_endpoint *child)
@@ -2636,6 +3487,7 @@ tcp_listener_established(
 	struct tcp_endpoint *listener;
 	struct tcp_socket **link;
 	unsigned long irq;
+	int found;
 
 	/* Ignores a child without a listener. */
 	if (child == NULL || child->tcp.listener == NULL)
@@ -2644,14 +3496,22 @@ tcp_listener_established(
 	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
 
 	/* Unlinks the child from the half-open queue. */
+	found = 0;
 	for (link = &listener->tcp.half_open_head; *link != NULL;
 	     link = &(*link)->queue_next) {
 		if (*link == &child->tcp) {
 			*link = child->tcp.queue_next;
 			if (listener->tcp.half_open_count != 0)
 				listener->tcp.half_open_count--;
+			found = 1;
 			break;
 		}
+	}
+
+	/* One already on the accept queue, or accepted, stays. */
+	if (!found) {
+		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+		return;
 	}
 
 	/* Appends it to the accept queue and wakes the acceptors. */
@@ -2994,6 +3854,9 @@ tcp_route_remember(
 	unsigned long irq;
 	uint32_t destination;
 	uint32_t next_hop;
+	uint32_t tso_bytes;
+	uint32_t tso_segments;
+	unsigned tso;
 	int local;
 	int error;
 
@@ -3012,6 +3875,18 @@ tcp_route_remember(
 		next_hop = route.gateway;
 	route_release(&route);
 
+	/*
+	 * What the device takes of TSO: a TSO packet of IPv4 needs it to send
+	 * scattered pieces, cut them and fill both checksums.
+	 */
+	tso_bytes = 0;
+	tso_segments = 0;
+	tso = NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4 | NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	if ((device->capabilities & tso) == tso && device->tso_max_segments > 1U) {
+		tso_bytes = device->tso_max_bytes;
+		tso_segments = device->tso_max_segments;
+	}
+
 	/* Kept for the segments after, with the count it holds for. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
@@ -3019,13 +3894,16 @@ tcp_route_remember(
 	endpoint->tcp.route_generation_seen = generation;
 	endpoint->tcp.route_source = source;
 	endpoint->tcp.route_next_hop = next_hop;
+	endpoint->tcp.route_tso_bytes = tso_bytes;
+	endpoint->tcp.route_tso_segments = tso_segments;
+	endpoint->tcp.route_tso_ecn = (device->capabilities & NET_DEVICE_CAP_TSO_ECN) != 0;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
 
 /*
  * Finds the output device (NULL: the route's) and the source address for
- * an IPv6 endpoint's peer (ws130-p003): the bound interface, or the one a
+ * an IPv6 endpoint's peer: the bound interface, or the one a
  * link-local peer is on, and the bound address or the one chosen (RFC 6724),
  * which the endpoint then keeps.
  */
@@ -3156,6 +4034,9 @@ tcp6_route_remember(
 	endpoint->tcp.route_next_hop6 = way.next_hop;
 	endpoint->tcp.route_hop_limit = way.hop_limit;
 	endpoint->tcp.route_mtu = way.mtu;
+	endpoint->tcp.route_tso_bytes = 0;
+	endpoint->tcp.route_tso_segments = 0;
+	endpoint->tcp.route_tso_ecn = 0;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
@@ -3188,9 +4069,10 @@ tcp_send_segment_at(
 }
 
 /*
- * Transmits one segment as tcp_send_segment_at does; with news_only, a pure
- * acknowledgement that would repeat the last segment's acknowledgement and
- * window is not sent (EALREADY) and not counted.
+ * Transmits one segment as tcp_send_segment_at does, as output asks
+ * (TCP_OUTPUT_*): with TCP_OUTPUT_NEWS_ONLY, a pure acknowledgement that
+ * would repeat the last segment's acknowledgement and window is not sent
+ * (EALREADY) and not counted.
  */
 static int
 tcp_send_segment_news(
@@ -3199,13 +4081,13 @@ tcp_send_segment_news(
 	uint8_t flags,
 	const void *data,
 	size_t length,
-	int news_only)
+	unsigned output)
 {
 	unsigned long irq;
 	int error;
 
 	/* Builds and hands the segment to the device. */
-	error = tcp_output_segment(endpoint, sequence, flags, data, length, NULL, news_only);
+	error = tcp_output_segment(endpoint, sequence, flags, data, length, NULL, output);
 
 	/* One that would have told nothing new did not go. */
 	if (error == EALREADY)
@@ -3221,8 +4103,9 @@ tcp_send_segment_news(
 		if (endpoint->tcp.advertised_window == 0)
 			endpoint->tcp.counters.zero_windows_out++;
 
-		/* Every segment acknowledges what was received: no acknowledgement is owed any more. */
+		/* Every segment acknowledges what was received: no acknowledgement is owed any more, nor one for CE marks. */
 		endpoint->tcp.ack_owed = 0;
+		endpoint->tcp.ecn_ce_unacked = 0;
 	}
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
@@ -3238,10 +4121,11 @@ tcp_send_segment_news(
 /*
  * Transmits an entry's payload as segments of the connection's size: one,
  * or several when the size was lowered after it was queued (a Packet Too
- * Big).  Only the last carries the entry's FIN and PSH.  It reports the
- * first segment's error; a later one refused is lost as on the wire, for
- * the acknowledgements and the timer to recover.  The caller holds no
- * socket lock.
+ * Big).  Only the last carries the entry's FIN and PSH, and only the first
+ * its CWR.  It reports the first segment's error; a later one refused is
+ * lost as on the wire, for the acknowledgements and the timer to recover.
+ * output is tcp_output_segment's (TCP_OUTPUT_NEW_DATA for an entry's first
+ * sending).  The caller holds no socket lock.
  */
 static int
 tcp_send_segment_cut(
@@ -3249,7 +4133,8 @@ tcp_send_segment_cut(
 	uint32_t sequence,
 	uint8_t flags,
 	const void *data,
-	size_t length)
+	size_t length,
+	unsigned output)
 {
 	const uint8_t *bytes;
 	unsigned long irq;
@@ -3267,8 +4152,10 @@ tcp_send_segment_cut(
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 
 	/* One segment holds it. */
-	if (length <= mss)
-		return tcp_send_segment_at(endpoint, sequence, flags, data, length);
+	if (length <= mss) {
+		error = tcp_send_segment_news(endpoint, sequence, flags, data, length, output);
+		return error;
+	}
 
 	/* Several: the first reports, the others go as they can. */
 	bytes = data;
@@ -3283,10 +4170,11 @@ tcp_send_segment_cut(
 		}
 
 		/* Sends the piece; only the first one's failure is the call's. */
-		error = tcp_send_segment_at(endpoint, sequence + (uint32_t)offset, piece_flags, bytes + offset, piece);
+		error = tcp_send_segment_news(endpoint, sequence + (uint32_t)offset, piece_flags, bytes + offset, piece, output);
 		if (error != 0 && offset == 0)
 			return error;
 		offset += piece;
+		flags = (uint8_t)(flags & ~TCP_CWR);
 	}
 
 	/* Succeeded: the first went. */
@@ -3310,8 +4198,8 @@ tcp_send_segment_carried(
 	unsigned long irq;
 	int error;
 
-	/* Builds the segment around the payload and hands it to the device. */
-	error = tcp_output_segment(endpoint, sequence, flags, NULL, 0, carrier, 0);
+	/* Builds the segment around the payload, its first sending, and hands it to the device. */
+	error = tcp_output_segment(endpoint, sequence, flags, NULL, 0, carrier, TCP_OUTPUT_NEW_DATA);
 
 	/* Counts the segment as tcp_send_segment_at does. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
@@ -3323,8 +4211,9 @@ tcp_send_segment_carried(
 		if (endpoint->tcp.advertised_window == 0)
 			endpoint->tcp.counters.zero_windows_out++;
 
-		/* Every segment acknowledges what was received: no acknowledgement is owed any more. */
+		/* Every segment acknowledges what was received: no acknowledgement is owed any more, nor one for CE marks. */
 		endpoint->tcp.ack_owed = 0;
+		endpoint->tcp.ecn_ce_unacked = 0;
 	}
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
@@ -3342,7 +4231,7 @@ tcp_send_segment_carried(
  *
  * now is the tick of the reading, which the time left of the
  * retransmission deadline is measured from.  The sequence numbers are given
- * to the superuser only (ws220-p002): with them and the addresses, a
+ * to the superuser only: with them and the addresses, a
  * process could put data or a reset into another user's connection.
  */
 static void
@@ -3367,7 +4256,7 @@ tcp_stats_fill_locked(
 	counters = &tcp->counters;
 	kern_memset(entry, 0, sizeof(*entry));
 
-	/* What has been handed to the device, which unsent segments are not part of (ws220-p003). */
+	/* What has been handed to the device, which unsent segments are not part of. */
 	sent_end = tcp_sent_end_locked(endpoint);
 	sent = tcp_sent_count_locked(endpoint);
 
@@ -3408,7 +4297,7 @@ tcp_stats_fill_locked(
 		entry->features |= TCP_STATS_HAVE_WSCALE;
 	entry->in_flight_bytes = sent_end - tcp->send_unacknowledged;
 	entry->send_segments = tcp->send_count;
-	entry->send_ring = TCP_SEND_QUEUE_MAX;
+	entry->send_ring = tcp->send_capacity;
 	entry->send_mss = tcp_segment_size_locked(endpoint);
 
 	/* The congestion window and the slow start threshold (RFC 5681), once the connection has them. */
@@ -3427,8 +4316,18 @@ tcp_stats_fill_locked(
 		entry->cubic_k_ms = tcp->cubic_k_ms;
 	}
 
-	/* A queued segment the window held back in this round. */
-	if (tcp->cwnd_blocked != 0)
+	/* BBR's state, the bandwidth its model uses, and its least round trip (version 4). */
+	if (tcp->cc == TCP_CC_BBR) {
+		entry->cc = TCP_STATS_CC_BBR;
+		entry->features |= TCP_STATS_HAVE_BBR;
+		entry->bbr_state = tcp->bbr.state;
+		entry->bbr_bandwidth = tcp->bbr.bw;
+		if (tcp->bbr.min_rtt_us != UINT32_MAX)
+			entry->bbr_min_rtt_us = tcp->bbr.min_rtt_us;
+	}
+
+	/* The window was full in this window of data: it limits the sending. */
+	if (tcp->cwnd_limited != 0)
 		entry->cwnd_state |= TCP_STATS_CWND_BLOCKED;
 
 	/* A CUBIC epoch runs. */
@@ -3440,7 +4339,7 @@ tcp_stats_fill_locked(
 		entry->cwnd_state |= TCP_STATS_CWND_AFTER_TIMEOUT;
 
 	/*
-	 * The round-trip estimate (ws220-p004; srtt_us and rttvar_us mean
+	 * The round-trip estimate (srtt_us and rttvar_us mean
 	 * nothing while rtt_samples is 0), and the retransmission timer: how
 	 * many times its timeout is doubled (timeouts since the last valid
 	 * sample), the timeout it waits now (up to 60 seconds), and what is
@@ -3498,7 +4397,7 @@ tcp_stats_fill_locked(
 	entry->out_of_order_kept = counters->out_of_order_kept;
 	entry->receive_refused = counters->receive_refused;
 
-	/* Fast retransmits (ws220-p005). */
+	/* Fast retransmits. */
 	entry->features |= TCP_STATS_HAVE_FAST_RETRANSMIT;
 	entry->fast_retransmits = counters->fast_retransmits;
 
@@ -3515,9 +4414,664 @@ tcp_stats_fill_locked(
 	entry->pacing_waits = counters->pacing_waits;
 	entry->paws_drops = counters->paws_drops;
 	entry->pmtu_changes = counters->pmtu_changes;
+
+	/* What ECN the ends agreed, and its counts (version 4). */
+	entry->features |= TCP_STATS_HAVE_ECN;
+	entry->ecn_state = tcp->ecn_on;
+	entry->ce_in = counters->ce_in;
+	entry->ce_delivered = counters->ce_delivered;
+	entry->cwr_out = counters->cwr_out;
+	entry->ecn_cuts = counters->ecn_cuts;
+
+	/* SYN cookies (a listener's) and Fast Open (a connection's) (version 4). */
+	entry->features |= TCP_STATS_HAVE_SYNCOOKIES | TCP_STATS_HAVE_FASTOPEN;
+	entry->syncookies_sent = counters->syncookies_sent;
+	entry->syncookies_accepted = counters->syncookies_accepted;
+	entry->syncookies_refused = counters->syncookies_refused;
+	entry->fastopen_cookies_sent = counters->fastopen_cookies_sent;
+	entry->fastopen_data_accepted = counters->fastopen_data_accepted;
+	entry->fastopen_fallbacks = counters->fastopen_fallbacks;
+
+	/* The offloads: TSO packets sent, segments GRO merged (version 4). */
+	entry->features |= TCP_STATS_HAVE_OFFLOAD;
+	entry->tso_frames = counters->tso_frames;
+	entry->gro_merges = counters->gro_merges;
 }
 
-/* Builds and transmits one segment with an explicit sequence number. */
+/*
+ * Gives the state the connection is in as FreeBSD numbers it (TCPS_*),
+ * for TCP_INFO.
+ */
+static uint8_t
+tcp_info_state(
+	enum tcp_state state)
+{
+	/* Each of this stack's states, by its FreeBSD number. */
+	switch (state) {
+	case TCP_LISTEN:
+		return TCPS_LISTEN;
+	case TCP_SYN_SENT:
+		return TCPS_SYN_SENT;
+	case TCP_SYN_RECEIVED:
+		return TCPS_SYN_RECEIVED;
+	case TCP_ESTABLISHED:
+		return TCPS_ESTABLISHED;
+	case TCP_FIN_WAIT_1:
+		return TCPS_FIN_WAIT_1;
+	case TCP_FIN_WAIT_2:
+		return TCPS_FIN_WAIT_2;
+	case TCP_CLOSE_WAIT:
+		return TCPS_CLOSE_WAIT;
+	case TCP_LAST_ACK:
+		return TCPS_LAST_ACK;
+	case TCP_TIME_WAIT:
+		return TCPS_TIME_WAIT;
+	case TCP_CLOSING:
+		return TCPS_CLOSING;
+	default:
+		break;
+	}
+
+	/* Closed. */
+	return TCPS_CLOSED;
+}
+
+/*
+ * Counts the blocks the segments kept ahead of a gap make, which this
+ * end's SACK option reports: segments that touch or overlap make one.
+ * The caller holds the socket lock.
+ */
+static uint32_t
+tcp_info_sack_blocks_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct tcp_socket *tcp = &endpoint->tcp;
+	unsigned index;
+	uint32_t blocks;
+	uint32_t end;
+	uint32_t entry_end;
+	int joins;
+	int longer;
+
+	/* The kept segments, lowest first; a gap before one starts a block. */
+	blocks = 0;
+	end = 0;
+	for (index = 0; index < tcp->reorder_count; index++) {
+		joins = 0;
+		if (index != 0)
+			joins = tcp_sequence_at_or_before(tcp->reorder_sequence[index], end);
+		if (!joins) {
+			blocks++;
+			end = tcp->reorder_sequence[index];
+		}
+
+		/* The block reaches the further end. */
+		entry_end = tcp->reorder_sequence[index] + tcp->reorder_length[index];
+		longer = tcp_sequence_before(end, entry_end);
+		if (longer)
+			end = entry_end;
+	}
+
+	/* Reports the count. */
+	return blocks;
+}
+
+/*
+ * Converts ticks to the microseconds TCP_INFO gives, at most what its
+ * fields hold.
+ */
+static uint32_t
+tcp_info_us(
+	uint64_t ticks)
+{
+	uint64_t microseconds;
+
+	/* The time, held to the field. */
+	microseconds = kern_ticks_to_us(ticks);
+	if (microseconds > UINT32_MAX)
+		microseconds = UINT32_MAX;
+	return (uint32_t)microseconds;
+}
+
+/*
+ * Fills TCP_INFO's struct tcp_info (FreeBSD's layout, <uapi/tcp-info.h>)
+ * from the fields net.tcpstats reads too; the ones this TCP does not keep
+ * stay 0.  The caller holds the socket lock.
+ */
+static void
+tcp_info_fill_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now,
+	struct tcp_info *info)
+{
+	const struct tcp_socket *tcp = &endpoint->tcp;
+	const struct tcp_counters *counters = &endpoint->tcp.counters;
+	uint64_t rto;
+	uint64_t timeout;
+	int ipv6;
+
+	/* Nothing is kept but what is filled below. */
+	kern_memset(info, 0, sizeof(*info));
+
+	/* The state and the options both ends agreed on. */
+	info->tcpi_state = tcp_info_state(tcp->state);
+	if (tcp->ts_on != 0)
+		info->tcpi_options |= TCPI_OPT_TIMESTAMPS;
+	if (tcp->sack_on != 0)
+		info->tcpi_options |= TCPI_OPT_SACK;
+	if (tcp->wscale_on != 0) {
+		info->tcpi_options |= TCPI_OPT_WSCALE;
+		info->tcpi_snd_wscale = (uint8_t)(tcp->peer_wscale & 0x0fU);
+		info->tcpi_rcv_wscale = (uint8_t)(tcp->receive_wscale & 0x0fU);
+	}
+
+	/*
+	 * ECN: the option bits, the CE packets received and reported, and
+	 * under Accurate ECN the payload bytes by codepoint, received and as
+	 * the peer's option reported them (less the counters' first values).
+	 */
+	if (tcp->ecn_on != TCP_ECN_STATE_NONE)
+		info->tcpi_options |= TCPI_OPT_ECN;
+
+	/* Fast Open, while TCP_FASTOPEN is on (as FreeBSD reports TF_FASTOPEN). */
+	if (tcp->tfo_on != 0)
+		info->tcpi_options |= TCPI_OPT_TFO;
+	info->tcpi_received_ce = (uint32_t)tcp->counters.ce_in;
+	info->tcpi_delivered_ce = (uint32_t)tcp->counters.ce_delivered;
+	if (tcp->ecn_on == TCP_ECN_STATE_ACCURATE) {
+		info->tcpi_options |= TCPI_OPT_ACE;
+		info->__tcpi_delivered_e1_bytes = tcp->ecn_s_e1b - TCP_ACCECN_E1B_START;
+		info->__tcpi_delivered_e0_bytes = tcp->ecn_s_e0b - TCP_ACCECN_E0B_START;
+		info->__tcpi_delivered_ce_bytes = tcp->ecn_s_ceb;
+		info->__tcpi_received_e1_bytes = tcp->ecn_bytes_e1;
+		info->__tcpi_received_e0_bytes = tcp->ecn_bytes_e0;
+		info->__tcpi_received_ce_bytes = tcp->ecn_bytes_ce;
+	}
+
+	/* The timeout as it stands, doubled by the timeouts since the last sample. */
+	rto = tcp_rto_locked(endpoint);
+	timeout = tcp_backoff_timeout(rto, tcp->rto_backoff);
+	info->tcpi_rto = tcp_info_us(timeout);
+
+	/* The segment sizes: what goes now, and what this end's SYN offered. */
+	info->tcpi_snd_mss = tcp_segment_size_locked(endpoint);
+	info->tcpi_rcv_mss = tcp->receive_mss;
+	if (info->tcpi_rcv_mss == 0) {
+		ipv6 = inet_socket_speaks_ipv6(&tcp->inet);
+		info->tcpi_rcv_mss = TCP_RECEIVE_MSS;
+		if (ipv6)
+			info->tcpi_rcv_mss = TCP_RECEIVE_MSS6;
+	}
+
+	/* The time since payload last came. */
+	if (tcp->last_data_in_ticks != 0 && now > tcp->last_data_in_ticks)
+		info->tcpi_last_data_recv = tcp_info_us(now - tcp->last_data_in_ticks);
+
+	/* The round trip (nothing before a sample). */
+	if (tcp->rtt_samples != 0) {
+		info->tcpi_rtt = tcp->srtt_us;
+		info->tcpi_rttvar = tcp->rttvar_us;
+	}
+
+	/* The least round trip of the last five minutes. */
+	info->tcpi_rttmin = tcp->rack_min_rtt_us;
+
+	/* The windows. */
+	info->tcpi_snd_ssthresh = tcp->ssthresh;
+	info->tcpi_snd_cwnd = tcp->cwnd;
+	info->tcpi_rcv_space = tcp->advertised_window;
+	info->tcpi_snd_wnd = tcp->peer_window;
+
+	/* The sequence numbers. */
+	info->tcpi_snd_una = tcp->send_unacknowledged;
+	info->tcpi_snd_nxt = tcp_sent_end_locked(endpoint);
+	info->tcpi_snd_max = tcp->send_max;
+	info->tcpi_rcv_nxt = tcp->receive_next;
+	if (tcp->receive_edge_set != 0)
+		info->tcpi_rcv_adv = tcp->receive_edge;
+
+	/* The counts, held to their fields as FreeBSD's are. */
+	info->tcpi_snd_rexmitpack = (uint32_t)counters->retransmit_segments;
+	info->tcpi_rcv_ooopack = (uint32_t)counters->out_of_order_in;
+	info->tcpi_snd_zerowin = (uint32_t)counters->zero_windows_out;
+	info->tcpi_total_tlp = (uint32_t)counters->tlp_probes;
+	info->tcpi_total_tlp_bytes = counters->tlp_bytes;
+
+	/* What the receive side holds past a gap, and the duplicates in a row. */
+	info->tcpi_rcv_numsacks = tcp_info_sack_blocks_locked(endpoint);
+	info->tcpi_dupacks = tcp->duplicate_acks;
+}
+
+/*
+ * The completion of a segment a device held (packet-buf.h, tx_done): gives
+ * its bytes back to the connection and wakes the network worker when new
+ * data waited for them, or when the last byte of a closed connection came
+ * back.  It runs in the driver's context, perhaps an interrupt's, and does
+ * not touch the connection after its one atomic step, from which the
+ * worker may free it.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c (tcp_wfree: the
+ * bytes given back, then the socket queued for its sending once it was
+ * throttled; the socket freed only with the last of them).
+ */
+static void
+tcp_tsq_done(
+	void *owner,
+	unsigned bytes)
+{
+	struct tcp_endpoint *endpoint;
+	unsigned state;
+	unsigned next;
+	unsigned taken;
+	int exchanged;
+
+	/* Takes the bytes and the throttle in one step. */
+	endpoint = owner;
+	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+	for (;;) {
+		taken = bytes;
+		if (taken > (state & TCP_TSQ_BYTES))
+			taken = state & TCP_TSQ_BYTES;
+		next = (state - taken) & ~TCP_TSQ_THROTTLED;
+		exchanged = atomic_compare_exchange(&endpoint->tcp.tsq_state, &state, next);
+		if (exchanged)
+			break;
+	}
+
+	/* The worker sends what waited, or frees the closed connection. */
+	if ((state & TCP_TSQ_THROTTLED) != 0 ||
+	    ((state & TCP_TSQ_DEAD) != 0 && (next & TCP_TSQ_BYTES) == 0))
+		net_worker_wakeup();
+}
+
+/*
+ * Tells whether a data segment through a device is counted against its
+ * connection (TCP Small Queues): only with the boot token, only through a
+ * device that gives its packets back, and only with payload.
+ */
+static int
+tcp_tsq_counts(
+	const struct net_device *device,
+	size_t payload)
+{
+	/* Off without the boot token. */
+	if (tcp_tsq_on == 0)
+		return 0;
+
+	/* Only through a device that gives its packets back. */
+	if (device == NULL)
+		return 0;
+	if ((device->capabilities & NET_DEVICE_CAP_TX_DONE) == 0)
+		return 0;
+
+	/* Only data. */
+	if (payload == 0)
+		return 0;
+
+	/* Counted. */
+	return 1;
+}
+
+/*
+ * Counts a data segment handed to a device that reports its completions
+ * against the connection (TCP Small Queues), with a reference the caller
+ * keeps across the hand-over and gives to tcp_tsq_settle.  0, nothing
+ * counted, without the boot token, for a device without completions, for a
+ * segment without payload, or for a packet counted already (a copy still in
+ * a device).
+ */
+static int
+tcp_tsq_charge(
+	struct tcp_endpoint *endpoint,
+	const struct net_device *device,
+	struct packet_buf *packet,
+	size_t payload)
+{
+	unsigned bytes;
+	unsigned held;
+	int counts;
+
+	/* Only with the boot token, and only data through a device that gives its packets back. */
+	counts = tcp_tsq_counts(device, payload);
+	if (!counts)
+		return 0;
+
+	/* A packet counted already is not counted twice. */
+	held = atomic_load_acquire(&packet->tx_bytes);
+	if (held != 0)
+		return 0;
+
+	/* The connection's count first, then the packet's completion, published by its bytes. */
+	bytes = (unsigned)packet_buf_total_length(packet);
+	(void)atomic_fetch_add_relaxed(&endpoint->tcp.tsq_state, bytes);
+	packet->tx_done = tcp_tsq_done;
+	packet->tx_owner = endpoint;
+	atomic_store_release(&packet->tx_bytes, bytes);
+
+	/* Keeps the packet, so that a refusal can still give its bytes back. */
+	packet_buf_ref(packet);
+
+	/* Succeeded: counted. */
+	return 1;
+}
+
+/*
+ * Bounds the connection by the device after a device that reports its
+ * completions refused one of its data segments for a full queue
+ * (TCP_TSQ_CEILING_SHIFT), taking the socket lock.  What the devices hold
+ * of the connection then is about the share of the queue it can have;
+ * with nothing held, the queue was full of others' frames, and the bound
+ * stays as it was.
+ */
+static void
+tcp_tsq_device_full(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned long irq;
+	unsigned state;
+	uint32_t held;
+
+	/* The bound is read under the socket lock, which nests inside the output lock the caller holds. */
+	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+	/* Half of what the devices hold of it, from now. */
+	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+	held = state & TCP_TSQ_BYTES;
+	if (held != 0) {
+		endpoint->tcp.tsq_ceiling = held - (held >> TCP_TSQ_CEILING_SHIFT);
+		endpoint->tcp.tsq_ceiling_since = sched_ticks();
+	}
+
+	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
+}
+
+/*
+ * Ends the hand-over of a counted segment: one the way refused (the
+ * device, the neighbour, the route) gives its bytes back now, as nothing
+ * holds it any more or soon will not, and a device's full queue bounds
+ * the connection by the device; then the reference goes.  The caller
+ * holds no socket lock.
+ */
+static void
+tcp_tsq_settle(
+	struct tcp_endpoint *endpoint,
+	struct packet_buf *packet,
+	int error)
+{
+	enum tcp_refusal refusal;
+
+	/* A refused segment's bytes come back now. */
+	if (error != 0)
+		packet_buf_tx_done(packet);
+
+	/* A full device queue: what the device holds of the connection now bounds it. */
+	refusal = tcp_refusal_of(error);
+	if (refusal == TCP_REFUSAL_DEVICE)
+		tcp_tsq_device_full(endpoint);
+
+	/* The reference tcp_tsq_charge took. */
+	packet_buf_free(packet);
+}
+
+/*
+ * Gives the connection's bound by the device (tcp_tsq_device_full) as it
+ * has grown since it was set, a segment for each smoothed round trip,
+ * under the socket lock; 0 while there is none or it has grown past
+ * TCP_TSQ_LIMIT_MAX, where it bounds nothing.
+ */
+static uint32_t
+tcp_tsq_ceiling_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	uint64_t elapsed;
+	uint64_t grown;
+	uint64_t ceiling;
+
+	/* No device has refused the connection. */
+	if (endpoint->tcp.tsq_ceiling == 0)
+		return 0;
+
+	/* A segment for each round trip since, once a round trip was measured. */
+	grown = 0;
+	if (endpoint->tcp.srtt_us != 0) {
+		elapsed = kern_ticks_to_us(sched_ticks() - endpoint->tcp.tsq_ceiling_since);
+		grown = elapsed / endpoint->tcp.srtt_us;
+		if (grown >= TCP_TSQ_LIMIT_MAX)
+			return 0;
+		grown *= tcp_segment_size_locked(endpoint);
+	}
+
+	/* Grown past the cap, it bounds nothing any more. */
+	ceiling = endpoint->tcp.tsq_ceiling + grown;
+	if (ceiling >= TCP_TSQ_LIMIT_MAX)
+		return 0;
+
+	/* Succeeded: the bound. */
+	return (uint32_t)ceiling;
+}
+
+/*
+ * Gives the most bytes the connection may keep in its devices now, under
+ * the socket lock: TCP_TSQ_RATE_SHIFT's share of a second at its pacing
+ * rate, between TCP_TSQ_SEGMENTS_MIN segments and TCP_TSQ_LIMIT_MAX, the
+ * cap while there is no rate yet, and twice that for a resend.  The rate
+ * is BBR's own, or the window (or the flight, when larger) over the
+ * smoothed round trip at the ratio of slow start or after it, whether
+ * pacing is on or not.  The connection's bound by the device, when a
+ * device refused it, is the most, though never under the floor.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c
+ * (tcp_small_queue_check) and net/ipv4/tcp_input.c
+ * (tcp_update_pacing_rate).
+ */
+static uint32_t
+tcp_tsq_limit_locked(
+	const struct tcp_endpoint *endpoint,
+	int resend)
+{
+	uint64_t rate;
+	uint64_t window;
+	uint64_t flight;
+	uint64_t limit;
+	uint32_t floor;
+	uint32_t ceiling;
+	unsigned ratio;
+
+	/* The rate: BBR's, or the window's over the round trip once one was measured. */
+	rate = 0;
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		rate = endpoint->tcp.bbr.pacing_rate;
+	} else if (endpoint->tcp.rtt_samples != 0 && endpoint->tcp.srtt_us != 0) {
+		window = endpoint->tcp.cwnd;
+		flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
+		if (flight > window)
+			window = flight;
+		ratio = TCP_TSQ_RATIO_AVOIDANCE;
+		if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh / 2U)
+			ratio = TCP_TSQ_RATIO_SLOW_START;
+		rate = window * ratio * 10000U / endpoint->tcp.srtt_us;
+	}
+
+	/* About a millisecond at the rate, within the floor and the cap; without a rate, the cap. */
+	floor = TCP_TSQ_SEGMENTS_MIN * tcp_segment_size_locked(endpoint);
+	limit = TCP_TSQ_LIMIT_MAX;
+	if (rate != 0) {
+		limit = rate >> TCP_TSQ_RATE_SHIFT;
+		if (limit < floor)
+			limit = floor;
+		if (limit > TCP_TSQ_LIMIT_MAX)
+			limit = TCP_TSQ_LIMIT_MAX;
+	}
+
+	/* A resend may keep twice as much. */
+	if (resend)
+		limit <<= TCP_TSQ_RESEND_SHIFT;
+
+	/* The device's own room, as it is, though never under the floor. */
+	ceiling = tcp_tsq_ceiling_locked(endpoint);
+	if (ceiling != 0 && limit > ceiling) {
+		limit = ceiling;
+		if (limit < floor)
+			limit = floor;
+	}
+
+	/* Succeeded: the limit. */
+	return (uint32_t)limit;
+}
+
+/*
+ * Tells whether TCP Small Queues holds the next new data, or the resend
+ * of an entry made unsent again, back, under the socket lock: the devices
+ * hold more of the connection than its limit, and more than one entry is
+ * in flight (with one at most, no acknowledgement may come to send it,
+ * so it goes).  Holding it marks the connection throttled in the same
+ * atomic step that reads the count, so a completion that gives bytes back
+ * after it wakes the worker.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c
+ * (tcp_small_queue_check, TSQ_THROTTLED; tcp_xmit_retransmit_queue for
+ * resends).
+ */
+static int
+tcp_tsq_holds_locked(
+	struct tcp_endpoint *endpoint,
+	int resend)
+{
+	unsigned state;
+	unsigned sent;
+	uint32_t limit;
+	int exchanged;
+
+	/* At most one entry in flight: it goes. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent <= 1U)
+		return 0;
+
+	/* Nothing in a device: it goes. */
+	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+	if ((state & TCP_TSQ_BYTES) == 0)
+		return 0;
+
+	/* Within the limit it goes; past it the connection is marked throttled. */
+	limit = tcp_tsq_limit_locked(endpoint, resend);
+	for (;;) {
+		if ((state & TCP_TSQ_BYTES) <= limit)
+			return 0;
+		if ((state & TCP_TSQ_THROTTLED) != 0)
+			return 1;
+		exchanged = atomic_compare_exchange(&endpoint->tcp.tsq_state, &state, state | TCP_TSQ_THROTTLED);
+		if (exchanged)
+			return 1;
+	}
+}
+
+/*
+ * Has the output retry send the new data TCP Small Queues held back, under
+ * the socket lock: on the network worker's pass a completion wakes, and
+ * after TCP_SEND_RETRY_MS at the latest, should no completion come.
+ */
+static void
+tcp_tsq_hold_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	uint64_t deadline;
+
+	/* The next pass, and the latest. */
+	endpoint->tcp.output_retry_on_pass = 1;
+	deadline = now + kern_ms_to_ticks(TCP_SEND_RETRY_MS);
+	if (endpoint->tcp.output_retry_deadline == 0 || deadline < endpoint->tcp.output_retry_deadline)
+		endpoint->tcp.output_retry_deadline = deadline;
+}
+
+/*
+ * Frees a closed connection's memory, or, while a device still holds some
+ * of its segments, leaves it to the network worker, which frees it once
+ * the last byte came back (tcp_tsq_reap).  The caller has released
+ * everything else the connection held.
+ */
+static void
+tcp_tsq_free(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned long irq;
+	unsigned state;
+
+	/* No byte in a device: freed now.  Nothing adds bytes to a closed connection. */
+	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+	if ((state & TCP_TSQ_BYTES) == 0) {
+		kern_free(endpoint);
+		return;
+	}
+
+	/*
+	 * Left to the worker, which the completion of the last byte wakes:
+	 * marked first, as once it is on the list the worker may free it.
+	 */
+	(void)atomic_raw_fetch_or_release(&endpoint->tcp.tsq_state.value, TCP_TSQ_DEAD);
+	irq = spin_lock_irqsave(&tcp_registry_lock);
+
+	endpoint->next = tcp_tsq_dead;
+	tcp_tsq_dead = endpoint;
+
+	spin_unlock_irqrestore(&tcp_registry_lock, irq);
+
+	/* The last byte may have come back before it was on the list: the worker looks once anyway. */
+	net_worker_wakeup();
+}
+
+/*
+ * Frees the closed connections whose devices gave every byte back; the
+ * network worker calls it on each pass.
+ */
+static void
+tcp_tsq_reap(
+	void)
+{
+	struct tcp_endpoint *endpoint;
+	struct tcp_endpoint **link;
+	struct tcp_endpoint *freed;
+	unsigned long irq;
+	unsigned state;
+
+	/* Unlinks those with nothing left, under the registry lock. */
+	freed = NULL;
+	irq = spin_lock_irqsave(&tcp_registry_lock);
+
+	link = &tcp_tsq_dead;
+	while (*link != NULL) {
+		endpoint = *link;
+		state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+		if ((state & TCP_TSQ_BYTES) != 0) {
+			link = &endpoint->next;
+			continue;
+		}
+
+		/* Moves an endpoint with nothing left onto the list to free. */
+		*link = endpoint->next;
+		endpoint->next = freed;
+		freed = endpoint;
+	}
+
+	spin_unlock_irqrestore(&tcp_registry_lock, irq);
+
+	/* Frees them outside the lock. */
+	while (freed != NULL) {
+		endpoint = freed;
+		freed = endpoint->next;
+		kern_free(endpoint);
+	}
+}
+
+/*
+ * Builds and transmits one segment with an explicit sequence number, in
+ * turn with the connection's other segments.
+ *
+ * The connection's output lock is held from the header's first byte to
+ * the device's acceptance, so the device takes the segments in the order
+ * they were built, whichever thread builds each.  The caller holds no
+ * socket lock.
+ */
 static int
 tcp_output_segment(
 	struct tcp_endpoint *endpoint,
@@ -3526,7 +5080,35 @@ tcp_output_segment(
 	const void *data,
 	size_t length,
 	struct packet_buf *carrier,
-	int news_only)
+	unsigned output)
+{
+	int error;
+
+	/* Builds the segment and hands it to the device while no other segment of the connection can pass it. */
+	mutex_lock(&endpoint->tcp.output_lock);
+
+	error = tcp_output_segment_owned(endpoint, sequence, flags, data, length, carrier, output);
+
+	mutex_unlock(&endpoint->tcp.output_lock);
+
+	/* Reports why the segment did not go. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the device has the segment. */
+	return 0;
+}
+
+/* Builds and transmits one segment, the caller holding the connection's output lock. */
+static int
+tcp_output_segment_owned(
+	struct tcp_endpoint *endpoint,
+	uint32_t sequence,
+	uint8_t flags,
+	const void *data,
+	size_t length,
+	struct packet_buf *carrier,
+	unsigned output)
 {
 	struct net_device *device;
 	struct packet_buf *packet;
@@ -3557,6 +5139,21 @@ tcp_output_segment(
 	int timestamps;
 	int ipv6;
 	int error;
+	int pure;
+	int ae;
+	int accecn_option;
+	uint8_t ecn_flags;
+	uint32_t accecn_e0b;
+	uint32_t accecn_e1b;
+	uint32_t accecn_ceb;
+	uint32_t sent_e0b;
+	uint32_t sent_e1b;
+	uint32_t sent_ceb;
+	size_t fastopen;
+	size_t pad;
+	unsigned needed;
+	int tso;
+	int charged;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -3587,6 +5184,20 @@ tcp_output_segment(
 		options += 4U;
 
 	/*
+	 * Fast Open's option (RFC 7413 section 4.1.1) on a first SYN or
+	 * SYN-ACK, never a resent one (section 4.2.1): a client's cookie or
+	 * request, a server's child's cookie for the client, after NOPs that
+	 * bring it to a word.  It goes only where it fits beside the others.
+	 */
+	fastopen = 0;
+	if ((flags & TCP_SYN) != 0 && endpoint->tcp.tfo_option != 0 && endpoint->tcp.syn_timed_out == 0) {
+		fastopen = (2U + endpoint->tcp.tfo_cookie_length + 3U) & ~(size_t)3U;
+		if (options + fastopen > TCP_OPTIONS_MAX)
+			fastopen = 0;
+		options += fastopen;
+	}
+
+	/*
 	 * A segment without data that acknowledges (not a SYN or a reset)
 	 * reports the segments kept ahead of a gap and a duplicate's range
 	 * (RFC 2018, RFC 2883): two NOPs, then kind 5 with a length of 2 and
@@ -3610,7 +5221,57 @@ tcp_output_segment(
 	if (sack_count != 0)
 		options += 4U + 8U * sack_count;
 
-	/* Routes the segment: over IPv6 to an IPv6 peer (ws130-p003), else over IPv4. */
+	/*
+	 * ECN's flags (RFC 3168 section 6.1, RFC 9768 sections 3.1 and 3.2):
+	 * a SYN's request or a SYN-ACK's answer, ECE, or the ACE counter, read
+	 * without the socket lock as the acknowledgement is.  A pure
+	 * acknowledgement has no data and no SACK blocks.
+	 */
+	pure = 0;
+	if ((flags & (TCP_SYN | TCP_RST)) == 0 && length == 0 && carrier == NULL && sack_count == 0)
+		pure = 1;
+	ae = 0;
+	ecn_flags = tcp_ecn_output_flags(endpoint, flags, pure, &ae);
+	flags = (uint8_t)((flags & ~(TCP_ECE | TCP_CWR)) | ecn_flags);
+
+	/*
+	 * The Accurate ECN option (RFC 9768 section 3.2.3.3), whole, when it
+	 * fits beside the others: on a first SYN-ACK of Accurate ECN, which
+	 * tests the path, and on a pure acknowledgement when a byte counter
+	 * moved since the last one went, or on the client's acknowledgement
+	 * of the SYN-ACK.  It gives way to SACK blocks.
+	 */
+	accecn_option = 0;
+	accecn_e0b = 0;
+	accecn_e1b = 0;
+	accecn_ceb = 0;
+	sent_e0b = 0;
+	sent_e1b = 0;
+	sent_ceb = 0;
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_ACCURATE && (flags & TCP_RST) == 0) {
+		accecn_e0b = atomic_load_acquire(&endpoint->tcp.ecn_r_e0b);
+		accecn_e1b = atomic_load_acquire(&endpoint->tcp.ecn_r_e1b);
+		accecn_ceb = atomic_load_acquire(&endpoint->tcp.ecn_r_ceb);
+		sent_e0b = atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e0b);
+		sent_e1b = atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e1b);
+		sent_ceb = atomic_load_acquire(&endpoint->tcp.ecn_option_sent_ceb);
+		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)) {
+			if (endpoint->tcp.syn_timed_out == 0)
+				accecn_option = 1;
+		} else if (pure) {
+			if (endpoint->tcp.ecn_handshake_ace != 0 ||
+			    accecn_e0b != sent_e0b ||
+			    accecn_e1b != sent_e1b ||
+			    accecn_ceb != sent_ceb)
+				accecn_option = 1;
+		}
+	}
+
+	/* Makes room for it. */
+	if (accecn_option)
+		options += TCP_ACCECN_OPTION_BYTES;
+
+	/* Routes the segment: over IPv6 to an IPv6 peer, else over IPv4. */
 	source = 0;
 	mss = 0;
 	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
@@ -3648,6 +5309,23 @@ tcp_output_segment(
 	if (error != 0) {
 		packet_buf_free(carrier);
 		return error;
+	}
+
+	/*
+	 * A TSO packet goes only by the way kept for IPv4 segments, through a
+	 * device that cuts it into no more segments than it takes; otherwise
+	 * EOPNOTSUPP has the caller send its entries one by one.
+	 */
+	tso = carrier != NULL && (carrier->flags & PACKET_BUF_TX_TSO) != 0;
+	if (tso) {
+		needed = NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4 | NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+		if (ipv6 || !routed || device == NULL || (device->capabilities & needed) != needed ||
+		    carrier->frag_count > device->tso_max_segments) {
+			packet_buf_free(carrier);
+			if (device != NULL)
+				net_device_release(device);
+			return EOPNOTSUPP;
+		}
 	}
 
 	/* The size a SYN offers, which the connection's receive window then counts in. */
@@ -3708,6 +5386,8 @@ tcp_output_segment(
 	wire_put16(tcp->destination, endpoint->tcp.inet.remote_port);
 	wire_put32(tcp->sequence, sequence);
 	tcp->data_offset = (uint8_t)((5U + options / 4U) << 4);
+	if (ae)
+		tcp->data_offset |= TCP_AE_BIT;
 	tcp->flags = flags;
 
 	/*
@@ -3754,7 +5434,41 @@ tcp_output_segment(
 			option[at + 1U] = TCP_OPTION_WSCALE;
 			option[at + 2U] = 3U;
 			option[at + 3U] = endpoint->tcp.receive_wscale;
+			at += 4U;
 		}
+
+		/* Then Fast Open's: the NOPs in front, kind 34, its length, and the cookie (none in a request). */
+		if (fastopen != 0) {
+			pad = fastopen - (2U + endpoint->tcp.tfo_cookie_length);
+			for (index = 0; index < pad; index++)
+				option[at + index] = TCP_OPTION_NOP;
+			option[at + pad] = TCP_OPTION_FASTOPEN;
+			option[at + pad + 1U] = (uint8_t)(2U + endpoint->tcp.tfo_cookie_length);
+			kern_memcpy(&option[at + pad + 2U], endpoint->tcp.tfo_cookie, endpoint->tcp.tfo_cookie_length);
+			at += fastopen;
+		}
+	}
+
+	/* The Accurate ECN option, order 0, after a NOP: EE0B, ECEB and EE1B, the counters' low 24 bits. */
+	if (accecn_option) {
+		option[at] = TCP_OPTION_NOP;
+		option[at + 1U] = TCP_OPTION_ACCECN0;
+		option[at + 2U] = TCP_ACCECN_OPTION_LENGTH;
+		option[at + 3U] = (uint8_t)((accecn_e0b >> 16) & 0xffU);
+		option[at + 4U] = (uint8_t)((accecn_e0b >> 8) & 0xffU);
+		option[at + 5U] = (uint8_t)(accecn_e0b & 0xffU);
+		option[at + 6U] = (uint8_t)((accecn_ceb >> 16) & 0xffU);
+		option[at + 7U] = (uint8_t)((accecn_ceb >> 8) & 0xffU);
+		option[at + 8U] = (uint8_t)(accecn_ceb & 0xffU);
+		option[at + 9U] = (uint8_t)((accecn_e1b >> 16) & 0xffU);
+		option[at + 10U] = (uint8_t)((accecn_e1b >> 8) & 0xffU);
+		option[at + 11U] = (uint8_t)(accecn_e1b & 0xffU);
+		at += TCP_ACCECN_OPTION_BYTES;
+
+		/* What it said, which the next pure acknowledgement compares with. */
+		atomic_store_release(&endpoint->tcp.ecn_option_sent_e0b, accecn_e0b);
+		atomic_store_release(&endpoint->tcp.ecn_option_sent_e1b, accecn_e1b);
+		atomic_store_release(&endpoint->tcp.ecn_option_sent_ceb, accecn_ceb);
 	}
 
 	/* An acknowledgement's SACK blocks after the timestamps, each its left and right edge. */
@@ -3819,7 +5533,7 @@ tcp_output_segment(
 	 * peer of the room already, and the same one again is a duplicate
 	 * acknowledgement to it, which its fast retransmit counts.
 	 */
-	if (news_only && sack_count == 0 && endpoint->tcp.receive_edge_set != 0 &&
+	if ((output & TCP_OUTPUT_NEWS_ONLY) != 0 && sack_count == 0 && endpoint->tcp.receive_edge_set != 0 &&
 	    acknowledgement + endpoint->tcp.advertised_window == endpoint->tcp.receive_edge &&
 	    ((uint32_t)field << shift) == endpoint->tcp.advertised_window) {
 		packet_buf_free(packet);
@@ -3854,6 +5568,23 @@ tcp_output_segment(
 	/* The Type of Service byte or traffic class the socket's packets go with (IP_TOS, IPV6_TCLASS). */
 	packet->traffic_class = inet_socket_send_class(&endpoint->tcp.inet, ipv6);
 
+	/*
+	 * New data goes ECT(0) once the ends agreed ECN, unless the handshake
+	 * said not to (RFC 3168 sections 6.1.1 and 6.1.5, RFC 9768 section
+	 * 3.1.5); everything else goes Not-ECT.
+	 */
+	if ((output & TCP_OUTPUT_NEW_DATA) != 0 &&
+	    endpoint->tcp.ecn_on != TCP_ECN_STATE_NONE &&
+	    endpoint->tcp.ecn_ect != 0)
+		packet->traffic_class |= PACKET_BUF_ECN_ECT0;
+
+	/*
+	 * A data segment through a device that gives its packets back counts
+	 * against the connection's TCP Small Queues limit until it does.
+	 */
+	charged = tcp_tsq_charge(endpoint, device, packet,
+	    packet_buf_total_length(packet) - (sizeof(*tcp) + options));
+
 	/* Hands the segment to IPv6, with the checksum over its pseudo-header. */
 	if (ipv6) {
 		checksum = net_checksum_pseudo6(source6.s6_addr, endpoint->tcp.inet.remote6.s6_addr, IPPROTO_TCP,
@@ -3865,6 +5596,10 @@ tcp_output_segment(
 		} else {
 			error = ipv6_output(device, &source6, &endpoint->tcp.inet.remote6, IPPROTO_TCP, 0U, packet);
 		}
+
+		/* Settles the charge now that IPv6 has taken or refused the segment. */
+		if (charged)
+			tcp_tsq_settle(endpoint, packet, error);
 		if (device != NULL)
 			net_device_release(device);
 		if (error != 0)
@@ -3876,7 +5611,12 @@ tcp_output_segment(
 	 * Hands the segment to IPv4: with its checksum, or with the
 	 * pseudo-header's partial sum for a device that completes it.
 	 */
-	if (device != NULL && (device->capabilities & NET_DEVICE_CAP_TX_CSUM_IPV4_TCP) != 0) {
+	if (tso) {
+		/* A TSO packet's partial sum leaves the length out: the device adds each segment's. */
+		checksum = net_checksum_pseudo_partial(source, endpoint->tcp.inet.remote_address, IPPROTO_TCP, 0);
+		packet->flags |= PACKET_BUF_TX_CSUM_TCP;
+		packet->l4_offset = (uint16_t)(packet->data - packet->storage);
+	} else if (device != NULL && (device->capabilities & NET_DEVICE_CAP_TX_CSUM_IPV4_TCP) != 0) {
 		checksum = net_checksum_pseudo_partial(source, endpoint->tcp.inet.remote_address,
 		    IPPROTO_TCP, packet->length);
 		packet->flags |= PACKET_BUF_TX_CSUM_TCP;
@@ -3895,6 +5635,10 @@ tcp_output_segment(
 		error = ipv4_output_sourced(device, endpoint->tcp.inet.remote_address,
 		    IPPROTO_TCP, source, packet);
 	}
+
+	/* Settles the charge now that IPv4 has taken or refused the segment. */
+	if (charged)
+		tcp_tsq_settle(endpoint, packet, error);
 	net_device_release(device);
 
 	/* Reports the failure. */
@@ -3944,11 +5688,10 @@ tcp_retransmit_reset(
 	unsigned slot;
 
 	/* Hands every outstanding payload to the caller to free unlocked. */
-	discard->count = 0;
+	tcp_discard_init(discard);
 	for (index = 0; index < endpoint->tcp.send_count; index++) {
-		slot = (endpoint->tcp.send_first + index) % TCP_SEND_QUEUE_MAX;
-		discard->packets[discard->count++] =
-		    endpoint->tcp.send_queue[slot].packet;
+		slot = tcp_send_slot(endpoint, index);
+		tcp_discard_add(discard, endpoint->tcp.send_queue[slot].packet);
 		endpoint->tcp.send_queue[slot].packet = NULL;
 	}
 	endpoint->tcp.send_first = 0;
@@ -3985,16 +5728,64 @@ tcp_retransmit_reset(
 	tcp_output_retry_settle_locked(endpoint);
 }
 
-/* Frees the payloads a reset handed over, outside any lock. */
+/* Empties a discard before the ring's copies are handed to it. */
+static void
+tcp_discard_init(
+	struct tcp_discard *discard)
+{
+	discard->head = NULL;
+	discard->count = 0;
+}
+
+/*
+ * Hands a copy taken off the ring to a discard; the caller holds the
+ * socket lock.
+ *
+ * Only threads that found the entry on the ring under the lock take a
+ * reference to its copy (a send, a resend), so once it is off the ring the
+ * count only falls.  While another holder has it (the device sending it,
+ * whose queue may chain it through next), the ring's reference is dropped
+ * here and that holder's free returns it to the pool.  Otherwise the
+ * reference is the last, next is no one else's, and the copy is chained
+ * for tcp_discard_free.
+ */
+static void
+tcp_discard_add(
+	struct tcp_discard *discard,
+	struct packet_buf *packet)
+{
+	unsigned count;
+
+	/* An entry without a copy counts, with nothing to free. */
+	discard->count++;
+	if (packet == NULL)
+		return;
+
+	/* Drops the ring's reference while another holder still has the copy. */
+	count = refcount_put_not_last(&packet->refcount);
+	if (count != 0)
+		return;
+
+	/* The last reference: what the other holders wrote before they let go is seen (acquire), and the copy is chained. */
+	(void)refcount_load(&packet->refcount);
+	packet->next = discard->head;
+	discard->head = packet;
+}
+
+/* Frees the payloads a discard took, outside any lock. */
 static void
 tcp_discard_free(
 	struct tcp_discard *discard)
 {
-	unsigned index;
+	struct packet_buf *packet;
 
-	/* Process each remaining element. */
-	for (index = 0; index < discard->count; index++)
-		packet_buf_free(discard->packets[index]);
+	/* Returns each chained copy to the pool, its next field cleared for the pool's next user. */
+	while (discard->head != NULL) {
+		packet = discard->head;
+		discard->head = packet->next;
+		packet->next = NULL;
+		packet_buf_free(packet);
+	}
 	discard->count = 0;
 }
 
@@ -4099,18 +5890,32 @@ tcp_tuple_hash(
 	const struct tcp_endpoint *endpoint,
 	uint8_t use)
 {
-	struct blake2s_state hash;
-	uint8_t digest[BLAKE2S_DIGEST_BYTES];
-	uint8_t tuple[1U + 16U + 2U + 16U + 2U];
-	const uint8_t *key;
+	uint8_t tuple[TCP_TUPLE_BYTES];
 	uint32_t value;
+	size_t length;
+
+	/* Lays out the four-tuple, then hashes it. */
+	length = tcp_tuple_layout(endpoint, tuple);
+	value = tcp_tuple_bytes_hash(tuple, length, use);
+
+	/* Succeeded: the hash. */
+	return value;
+}
+
+/*
+ * Lays out a connection's four-tuple for its keyed hashes: the family,
+ * then this end's address and port, then the peer's, each in network
+ * byte order.  Gives its length.
+ */
+static size_t
+tcp_tuple_layout(
+	const struct tcp_endpoint *endpoint,
+	uint8_t tuple[TCP_TUPLE_BYTES])
+{
 	size_t length;
 	int ipv6;
 
-	/*
-	 * Lays out the four-tuple: the family, then this end's address and
-	 * port, then the peer's, each in network byte order.
-	 */
+	/* IPv6's addresses, or IPv4's (an IPv4-mapped connection's too). */
 	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
 	length = 0;
 	if (ipv6) {
@@ -4136,6 +5941,71 @@ tcp_tuple_hash(
 		wire_put16(&tuple[length], endpoint->tcp.inet.remote_port);
 		length += 2U;
 	}
+
+	/* Succeeded: the length laid out. */
+	return length;
+}
+
+/*
+ * Lays out the four-tuple of a segment that came to a listener, as
+ * tcp_tuple_layout lays out that of the connection it would make: the
+ * address the segment came to is this end's.  Gives its length.
+ */
+static size_t
+tcp_segment_tuple(
+	const struct tcp_segment_addresses *addresses,
+	uint16_t local_port,
+	uint16_t remote_port,
+	uint8_t tuple[TCP_TUPLE_BYTES])
+{
+	size_t length;
+
+	/* IPv6's addresses, or IPv4's (one to an IPv6 listener makes an IPv4-mapped child, laid out as IPv4). */
+	length = 0;
+	if (addresses->family == AF_INET6) {
+		tuple[length] = 6U;
+		length++;
+		kern_memcpy(&tuple[length], addresses->destination6.s6_addr, 16U);
+		length += 16U;
+		wire_put16(&tuple[length], local_port);
+		length += 2U;
+		kern_memcpy(&tuple[length], addresses->source6.s6_addr, 16U);
+		length += 16U;
+		wire_put16(&tuple[length], remote_port);
+		length += 2U;
+	} else {
+		tuple[length] = 4U;
+		length++;
+		wire_put32(&tuple[length], addresses->destination);
+		length += 4U;
+		wire_put16(&tuple[length], local_port);
+		length += 2U;
+		wire_put32(&tuple[length], addresses->source);
+		length += 4U;
+		wire_put16(&tuple[length], remote_port);
+		length += 2U;
+	}
+
+	/* Succeeded: the length laid out. */
+	return length;
+}
+
+/*
+ * Hashes a four-tuple laid out: BLAKE2s-256 of the secret key, the
+ * four-tuple, and the use when it is not the initial sequence number's;
+ * BLAKE2s has no length extension, so the hash of a secret prefix serves
+ * as a keyed function.  Gives its first 32 bits.
+ */
+static uint32_t
+tcp_tuple_bytes_hash(
+	const uint8_t *tuple,
+	size_t length,
+	uint8_t use)
+{
+	struct blake2s_state hash;
+	uint8_t digest[BLAKE2S_DIGEST_BYTES];
+	const uint8_t *key;
+	uint32_t value;
 
 	/* Hashes the secret key, the four-tuple, and the use when it is not the initial sequence number's. */
 	key = tcp_isn_key();
@@ -4296,7 +6166,7 @@ tcp_rto_locked(
 /*
  * Takes the round-trip sample of the segment being timed, which an
  * acknowledgement has just covered, under the socket lock (RFC 6298
- * section 2, ws220-p004).
+ * section 2).
  *
  * The sample is the microseconds since the segment was handed to the
  * device, on the TCP clock (tcp_now_us).  The first sets
@@ -4360,7 +6230,7 @@ tcp_rtt_sample_us_locked(
 	/*
 	 * In ticks, rounded up, and one tick more: a deadline counted from
 	 * the tick a segment went in can expire up to a tick before the
-	 * timeout has really passed (ws220-p004 review-1 M4, a peer whose
+	 * timeout has really passed (a peer whose
 	 * delayed acknowledgement comes just at the least term).  No longer
 	 * than the longest timeout.
 	 */
@@ -4397,7 +6267,7 @@ tcp_rtt_forget_locked(
 /*
  * Takes what the handshake measured, under the socket lock, as an
  * acknowledgement of this end's SYN (or SYN-ACK) completes it, before the
- * ring is emptied (ws220-p004).
+ * ring is emptied.
  *
  * The SYN timed and never resent gives the first sample.  One whose timer
  * expired, or whose SYN-ACK was sent again for a repeated SYN, gives none
@@ -4424,6 +6294,8 @@ tcp_rtt_handshake_locked(
 		syn = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
 		covered = tcp_sequence_at_or_before(syn->sequence + syn->advance, acknowledgement);
 	}
+
+	/* A SYN sent once gives an unambiguous round trip. */
 	if (covered && syn->retransmitted == 0) {
 		sample_us = tcp_now_us() - syn->sent_us;
 		tcp_rtt_sample_us_locked(endpoint, sample_us);
@@ -4543,7 +6415,7 @@ tcp_send_window_update_allowed_locked(
 /*
  * Tells whether the oldest segment sent went out as a probe of a window
  * that could not take it and now fits the window the peer advertises,
- * under the socket lock (ws220-p005).
+ * under the socket lock.
  */
 static int
 tcp_probe_fits_locked(
@@ -4569,7 +6441,7 @@ tcp_probe_fits_locked(
 /*
  * Tells whether a connection is in the persist state, under the socket
  * lock: a data segment is the oldest sent and the window the peer
- * advertises cannot take it, in a state that sends data (ws220-p005).
+ * advertises cannot take it, in a state that sends data.
  */
 static int
 tcp_persist_applies_locked(
@@ -4676,7 +6548,7 @@ tcp_persist_given_up_locked(
 
 /*
  * Tells whether a connection's data has made no progress for its
- * TCP_MAXUNACKTIME, under the socket lock (ws220-p005).
+ * TCP_MAXUNACKTIME, under the socket lock.
  */
 static int
 tcp_maxunack_expired_locked(
@@ -5324,7 +7196,7 @@ tcp_sack_take_locked(
 
 		/* The segments within it. */
 		for (position = 0; position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 
 			/* A segment already marked, or one that carries no data, is passed by. */
 			if (entry->sacked != 0 || entry->length == 0)
@@ -5340,11 +7212,12 @@ tcp_sack_take_locked(
 			if (!ends_inside)
 				continue;
 
-			/* Marks the segment as held by the peer, delivered for RACK. */
+			/* Marks the segment as held by the peer, delivered for RACK and the rate estimation. */
 			entry->sacked = 1;
 			endpoint->tcp.sacked_bytes += entry->length;
 			newly++;
 			tcp_rack_note_delivered_locked(endpoint, entry);
+			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
 
 			/* The latest resend the peer now reports held. */
 			if (entry->resent != 0 &&
@@ -5361,7 +7234,7 @@ tcp_sack_take_locked(
 	 * finds lost retransmissions): it may go again, the oldest at once.
 	 */
 	for (position = 0; resend_held && position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 
 		/* Only a resend that is not held while a later one is was lost. */
 		if (entry->sacked != 0 ||
@@ -5398,7 +7271,7 @@ tcp_sack_clear_locked(
 
 	/* Each entry in the ring. */
 	for (position = 0; position < endpoint->tcp.send_count; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		entry->resent = 0;
 
 		/* The SACK mark and the loss mark go too when asked. */
@@ -5477,7 +7350,7 @@ tcp_sack_resend(
 		position = sent;
 		while (position > 0) {
 			position--;
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			if (entry->sacked != 0) {
 				held_above += entry->length;
 				continue;
@@ -5522,11 +7395,12 @@ tcp_sack_resend(
 		flags = chosen->flags;
 		chosen->retransmitted = 1;
 		chosen->sent_us = tcp_now_us();
+		tcp_rate_sent_locked(endpoint, chosen);
 
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends it, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0);
 		refusal = tcp_refusal_of(error);
 		retries = tcp_refusal_retries(refusal);
 
@@ -5544,7 +7418,7 @@ tcp_sack_resend(
 		/* A refused one is marked to go again. */
 		sent = tcp_sent_count_locked(endpoint);
 		for (position = 0; retries && position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			if (entry->sequence == sequence)
 				entry->resent = 0;
 		}
@@ -5686,6 +7560,13 @@ tcp_start_sending(
 	if (mss > limit)
 		mss = limit;
 
+	/*
+	 * No smaller than TCP_SEND_MSS_MIN, whatever the peer offered: a tiny
+	 * offer would have every write cut into a packet a few bytes long.
+	 */
+	if (mss < TCP_SEND_MSS_MIN)
+		mss = TCP_SEND_MSS_MIN;
+
 	/* Published under the lock, before the writers send. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
@@ -5707,12 +7588,16 @@ tcp_start_sending(
 	endpoint->tcp.cwnd_acked = 0;
 
 	/* The window's use is measured from the start of the sending. */
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 
 	/* HyStart++ watches the first slow start; nothing went yet, and the pacing has no rate. */
 	tcp_hystart_reset_locked(endpoint);
 	endpoint->tcp.last_send_ticks = 0;
 	endpoint->tcp.pace_set = 0;
+
+	/* BBR starts its model from the initial window. */
+	if (endpoint->tcp.cc == TCP_CC_BBR)
+		tcp_bbr_start_locked(endpoint);
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 }
@@ -5759,15 +7644,43 @@ tcp_device_mss(
 /*
  * Reports the segment size of the way to the connection's peer through
  * device (over IPv6 NULL is the route's): tcp_device_mss, over IPv6 no
- * more than the path MTU less the headers (Packet Too Big lowers it),
- * and over IPv4 TCP_GATEWAY_MSS at most through a gateway.  Called without
- * the socket lock, which the route lookups must not be taken under.
+ * more than the path MTU less the headers (Packet Too Big lowers it), and
+ * over IPv4 TCP_GATEWAY_MSS at most through a gateway and no more than the
+ * path MTU a fragmentation needed reported; and never more than
+ * TCP_MAXSEG's cap.  Called without the socket lock, which the route
+ * lookups must not be taken under.
  */
 static uint32_t
 tcp_path_mss(
 	struct tcp_endpoint *endpoint,
 	struct net_device *device,
 	int ipv6)
+{
+	unsigned user_mss;
+	uint32_t limit;
+
+	/* The path to the peer, within TCP_MAXSEG. */
+	user_mss = atomic_load_acquire(&endpoint->tcp.user_mss);
+	limit = tcp_path_mss_to(device, ipv6, endpoint->tcp.inet.remote_address, &endpoint->tcp.inet.remote6, user_mss);
+
+	/* Succeeded: the path's segment size. */
+	return limit;
+}
+
+/*
+ * Gives the largest payload a segment to a peer carries, through the
+ * device that reaches it: the device's, Ethernet's through an IPv4
+ * gateway, the path's MTU, and no more than user_mss (TCP_MAXSEG; 0:
+ * none).  A listener's SYN cookie, which has no connection yet, takes it
+ * from the segment's addresses.
+ */
+static uint32_t
+tcp_path_mss_to(
+	struct net_device *device,
+	int ipv6,
+	uint32_t remote,
+	const struct in6_addr *remote6,
+	unsigned user_mss)
 {
 	struct net_route route;
 	struct in6_addr chosen;
@@ -5779,33 +7692,42 @@ tcp_path_mss(
 
 	/* Over IPv6: the device's, and the path's. */
 	if (ipv6) {
-		local = in6_is_loopback(&endpoint->tcp.inet.remote6) ||
-		    ipv6_address_is_local(&endpoint->tcp.inet.remote6);
+		local = in6_is_loopback(remote6) || ipv6_address_is_local(remote6);
 		limit = tcp_device_mss(device, 1, local);
 		if (device == NULL && !local)
 			limit = TCP_SEGMENT_MAX_JUMBO;
 		path_mtu = 0;
-		error = ipv6_route_source(device, &endpoint->tcp.inet.remote6, &chosen, &path_mtu);
+		error = ipv6_route_source(device, remote6, &chosen, &path_mtu);
 		if (error == 0 && path_mtu > TCP_HEADERS6 && path_mtu - TCP_HEADERS6 < limit)
 			limit = path_mtu - TCP_HEADERS6;
-		return limit;
+	} else {
+		/* Over IPv4: the device's, Ethernet's through a gateway, and the path's. */
+		local = inet_address_is_local(remote);
+		limit = tcp_device_mss(device, 0, local);
+		if (!local && limit > TCP_GATEWAY_MSS) {
+			gateway = 0;
+			error = route_lookup_ref(remote, &route);
+			if (error == 0) {
+				gateway = route.gateway != 0;
+				route_release(&route);
+			}
+
+			/* A peer through a gateway gets the size every router passes. */
+			if (gateway)
+				limit = TCP_GATEWAY_MSS;
+		}
+
+		/* A peer off this machine may be behind a smaller path MTU, which ICMP reports. */
+		if (!local) {
+			path_mtu = icmp_path_mtu(remote, limit + TCP_HEADERS);
+			if (path_mtu > TCP_HEADERS && path_mtu - TCP_HEADERS < limit)
+				limit = path_mtu - TCP_HEADERS;
+		}
 	}
 
-	/* Over IPv4: the device's, and Ethernet's through a gateway. */
-	local = inet_address_is_local(endpoint->tcp.inet.remote_address);
-	limit = tcp_device_mss(device, 0, local);
-	if (local || limit <= TCP_GATEWAY_MSS)
-		return limit;
-	gateway = 0;
-	error = route_lookup_ref(endpoint->tcp.inet.remote_address, &route);
-	if (error == 0) {
-		gateway = route.gateway != 0;
-		route_release(&route);
-	}
-
-	/* A peer through a gateway gets the size every router passes. */
-	if (gateway)
-		limit = TCP_GATEWAY_MSS;
+	/* No more than TCP_MAXSEG lets it be. */
+	if (user_mss != 0 && user_mss < limit)
+		limit = user_mss;
 
 	/* Succeeded: the path's segment size. */
 	return limit;
@@ -5928,12 +7850,212 @@ tcp_send_buffer_room_locked(
 		return 1;
 
 	/* Others while they stay within the buffer. */
-	limit = endpoint->tcp.inet.socket.send_hiwat_bytes;
+	limit = tcp_send_buffer_locked(endpoint);
 	if (endpoint->tcp.send_bytes + length > limit)
 		return 0;
 
 	/* Succeeded: it fits. */
 	return 1;
+}
+
+/*
+ * Reports the ring's slot of the entry at position from the oldest (no
+ * further than one past the last).  The caller holds the socket lock.
+ */
+static unsigned
+tcp_send_slot(
+	const struct tcp_endpoint *endpoint,
+	unsigned position)
+{
+	unsigned slot;
+
+	/* Counts from the oldest entry, wrapping once at the ring's end. */
+	slot = endpoint->tcp.send_first + position;
+	if (slot >= endpoint->tcp.send_capacity)
+		slot -= endpoint->tcp.send_capacity;
+
+	/* The slot. */
+	return slot;
+}
+
+/*
+ * Tells whether a full ring should grow for a data segment of length
+ * bytes: it is below the largest, the segment is held back by the ring
+ * alone (the windows and the send buffer have room for it), and the send
+ * buffer holds more than the ring does in full segments.  So the ring
+ * grows only as far as the buffer asks, which SO_SNDBUF fixes and the
+ * automatic sizing grows with the congestion window.  The caller holds the
+ * socket lock.
+ */
+static int
+tcp_send_ring_wants_locked(
+	const struct tcp_endpoint *endpoint,
+	size_t length)
+{
+	size_t holds;
+	size_t buffer;
+	int room;
+
+	/* Only a full ring below the largest grows. */
+	if (endpoint->tcp.send_count < endpoint->tcp.send_capacity ||
+	    endpoint->tcp.send_capacity >= TCP_SEND_QUEUE_MAX)
+		return 0;
+
+	/* Not while the windows would hold the segment back anyway. */
+	room = tcp_send_room_locked(endpoint, length);
+	if (!room)
+		return 0;
+
+	/* Not while the send buffer would hold the segment back anyway. */
+	room = tcp_send_buffer_room_locked(endpoint, length);
+	if (!room)
+		return 0;
+
+	/* Only while the buffer is larger than what the ring holds in full segments. */
+	holds = (size_t)endpoint->tcp.send_capacity * tcp_segment_size_locked(endpoint);
+	buffer = tcp_send_buffer_locked(endpoint);
+	if (holds >= buffer)
+		return 0;
+
+	/* Succeeded: the full ring grows for the segment. */
+	return 1;
+}
+
+/*
+ * Grows a connection's ring of queued segments, and reports whether it
+ * grew (by this call or by another thread meanwhile).
+ *
+ * The ring doubles, up to TCP_SEND_QUEUE_MAX, but adds no more entries
+ * than a share (1 / TCP_SEND_RING_POOL_SHARE) of the standard packets the
+ * pool has free for held copies now: each new entry's copy is such a
+ * packet, and the share leaves the rest to a second large sender, to the
+ * receive queues and to what only passes through.  The larger ring is
+ * allocated with no lock held; the entries move into it, oldest first,
+ * under the socket lock, and the old ring is freed after.  A failed
+ * allocation leaves the ring as it is.  The caller holds no lock.
+ */
+static int
+tcp_send_ring_grow(
+	struct tcp_endpoint *endpoint)
+{
+	struct packet_buf_pool_usage usage;
+	struct tcp_pending *ring;
+	struct tcp_pending *old;
+	struct socket *socket;
+	unsigned long irq;
+	unsigned capacity;
+	unsigned count;
+	unsigned grown;
+	unsigned spare;
+	unsigned position;
+	int replaced;
+
+	/* The ring's size and use now. */
+	socket = &endpoint->tcp.inet.socket;
+	irq = spin_lock_irqsave(&socket->lock);
+
+	capacity = endpoint->tcp.send_capacity;
+	count = endpoint->tcp.send_count;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Twice the size, within the largest. */
+	grown = capacity * 2U;
+	if (grown > TCP_SEND_QUEUE_MAX)
+		grown = TCP_SEND_QUEUE_MAX;
+
+	/* The standard packets the pool has free for held copies (the reserve kept from them is not). */
+	packet_buf_pool_usage(&usage);
+	spare = 0;
+	if (usage.total > usage.used + PACKET_BUF_HOLD_RESERVE)
+		spare = usage.total - usage.used - PACKET_BUF_HOLD_RESERVE;
+
+	/* No more new entries than the share of them; too few for any leaves the ring as it is. */
+	if (grown > count + spare / TCP_SEND_RING_POOL_SHARE)
+		grown = count + spare / TCP_SEND_RING_POOL_SHARE;
+	if (grown <= capacity)
+		return 0;
+
+	/* The larger ring. */
+	ring = kern_calloc(grown, sizeof(*ring));
+	if (ring == NULL)
+		return 0;
+
+	/* Moves the entries into it from its first, unless another thread grew the ring meanwhile. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	old = NULL;
+	replaced = endpoint->tcp.send_capacity == capacity;
+	if (replaced) {
+		for (position = 0; position < endpoint->tcp.send_count; position++)
+			ring[position] = endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+		old = endpoint->tcp.send_queue;
+		endpoint->tcp.send_queue = ring;
+		endpoint->tcp.send_first = 0;
+		endpoint->tcp.send_capacity = grown;
+	}
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Frees the ring no longer used: the old one, or the new one another growth made needless. */
+	if (replaced)
+		kern_free(old);
+	else
+		kern_free(ring);
+
+	/* The ring is larger than the caller saw. */
+	return 1;
+}
+
+/*
+ * Grows the send buffer with the congestion window, while its automatic
+ * sizing is on: to twice the window (Linux's tcp_wmem does the same), so
+ * the buffer keeps a window in flight and the next one written, up to what
+ * the largest ring holds in full segments.  It never shrinks.  The size
+ * grown to is kept apart from the socket's buffer (send_auto_bytes), so an
+ * SO_SNDBUF set meanwhile is not overwritten.  The caller holds the socket
+ * lock.
+ */
+static void
+tcp_send_auto_locked(
+	struct tcp_endpoint *endpoint)
+{
+	size_t wanted;
+	size_t largest;
+
+	/* Only a buffer that sizes itself, once the connection has a window. */
+	if (endpoint->tcp.send_auto == 0 || endpoint->tcp.cwnd == 0)
+		return;
+
+	/* Twice the window, within what the largest ring holds. */
+	wanted = (size_t)endpoint->tcp.cwnd * 2U;
+	largest = (size_t)TCP_SEND_QUEUE_MAX * tcp_segment_size_locked(endpoint);
+	if (wanted > largest)
+		wanted = largest;
+
+	/* Only ever larger. */
+	if (wanted > endpoint->tcp.send_auto_bytes)
+		endpoint->tcp.send_auto_bytes = wanted;
+}
+
+/*
+ * Reports the send buffer in force: the one the socket has (the starting
+ * one, or what SO_SNDBUF set), or what the automatic sizing grew it to
+ * while that is on and larger.  The caller holds the socket lock.
+ */
+static size_t
+tcp_send_buffer_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	size_t buffer;
+
+	/* The socket's buffer, unless the automatic sizing grew past it. */
+	buffer = endpoint->tcp.inet.socket.send_hiwat_bytes;
+	if (endpoint->tcp.send_auto != 0 && endpoint->tcp.send_auto_bytes > buffer)
+		buffer = endpoint->tcp.send_auto_bytes;
+
+	/* The buffer. */
+	return buffer;
 }
 
 /*
@@ -5975,7 +8097,7 @@ tcp_nagle_holds_locked(
 		return 0;
 
 	/* The last entry: a data segment shorter than a full one. */
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - 1U) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 	entry = &endpoint->tcp.send_queue[slot];
 	if (entry->length == 0 || (entry->flags & (TCP_SYN | TCP_FIN)) != 0)
 		return 0;
@@ -6008,7 +8130,7 @@ tcp_unsent_fits_cwnd_locked(
 		return 1;
 
 	/* The first unsent entry: a data segment. */
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 	entry = &endpoint->tcp.send_queue[slot];
 	if (entry->length == 0)
 		return 1;
@@ -6053,7 +8175,7 @@ tcp_tail_room_locked(
 	/* An unsent last entry. */
 	if (endpoint->tcp.send_unsent == 0)
 		return 0;
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - 1U) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 	entry = &endpoint->tcp.send_queue[slot];
 
 	/* Never sent, and a data segment. */
@@ -6089,17 +8211,21 @@ tcp_send_wake_due_locked(
 {
 	uint32_t in_flight;
 	uint32_t limit;
+	size_t buffer;
 	unsigned ring_free;
 
 	/* An empty ring always wakes. */
 	if (endpoint->tcp.send_count == 0)
 		return 1;
 
-	/* Too few free entries, or too little of the send buffer free. */
-	ring_free = TCP_SEND_QUEUE_MAX - endpoint->tcp.send_count;
-	if (ring_free < (TCP_SEND_QUEUE_MAX + 1U) / 2U)
+	/* Too few free entries. */
+	ring_free = endpoint->tcp.send_capacity - endpoint->tcp.send_count;
+	if (ring_free < (endpoint->tcp.send_capacity + 1U) / 2U)
 		return 0;
-	if (endpoint->tcp.send_bytes > endpoint->tcp.inet.socket.send_hiwat_bytes / 2U)
+
+	/* Too little of the send buffer free. */
+	buffer = tcp_send_buffer_locked(endpoint);
+	if (endpoint->tcp.send_bytes > buffer / 2U)
 		return 0;
 
 	/* Too little of the limit free. */
@@ -6119,9 +8245,10 @@ tcp_send_wake_due_locked(
  * acknowledges every second segment); past the threshold by one segment a
  * window's worth of acknowledged bytes.  HyStart++'s Conservative Slow
  * Start takes a quarter of slow start's growth.  Only a window the sending
- * uses grows (RFC 7661): one the peer's window or the writer keeps from
- * being filled stays as it is, and its acknowledgements count for nothing.
- * The caller holds the socket lock.
+ * uses grows (RFC 7661): one the peer's window, the writer or the device
+ * (TCP Small Queues) keeps from being filled stays as it is, but in slow
+ * start up to twice the most in flight, and its acknowledgements count
+ * for nothing.  The caller holds the socket lock.
  */
 static void
 tcp_cwnd_grow_locked(
@@ -6133,8 +8260,8 @@ tcp_cwnd_grow_locked(
 	uint32_t share;
 	int limited;
 
-	/* A connection not yet sending has no window to grow. */
-	if (endpoint->tcp.cwnd == 0)
+	/* A connection not yet sending has no window to grow; BBR sets its own at each acknowledgement. */
+	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.cc == TCP_CC_BBR)
 		return;
 	mss = tcp_segment_size_locked(endpoint);
 
@@ -6142,8 +8269,13 @@ tcp_cwnd_grow_locked(
 	 * A window the sending leaves unused does not grow.  CUBIC's epoch
 	 * notes from when, so that the time does not count in it (RFC 9438
 	 * section 4.2).
+	 *
+	 * Procedure referenced:
+	 * Linux 7.2 net/ipv4/tcp_cong.c (tcp_reno_cong_avoid) and
+	 * net/ipv4/tcp_cubic.c (cubictcp_cong_avoid): neither grows the
+	 * window unless tcp_is_cwnd_limited.
 	 */
-	limited = tcp_cwnd_limited_locked(endpoint, mss);
+	limited = tcp_cwnd_limited_locked(endpoint);
 	if (!limited) {
 		/* Notes the start of the unused time once, in a running CUBIC epoch. */
 		if (endpoint->tcp.cc == TCP_CC_CUBIC &&
@@ -6215,6 +8347,21 @@ tcp_cwnd_loss_locked(
 	endpoint->tcp.hs_state = TCP_HYSTART_DONE;
 
 	/*
+	 * BBR saves its window and model; after a timeout, every segment out
+	 * presumed lost, it lets one segment go (draft-ietf-ccwg-bbr section
+	 * 5.6.2, OnEnterRTO and OnEnterFastRecovery).
+	 */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		flight = 0;
+		if (!timeout)
+			flight = tcp_rate_in_flight_locked(endpoint);
+		tcp_bbr_recovery_enter(&endpoint->tcp.bbr, endpoint->tcp.cwnd, timeout, flight, endpoint->tcp.recovery != 0);
+		endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+		endpoint->tcp.cwnd_acked = 0;
+		return;
+	}
+
+	/*
 	 * A repeated timeout: the threshold is held constant (RFC 5681
 	 * section 3.1, the segment having been resent by way of the timer).
 	 */
@@ -6246,25 +8393,24 @@ tcp_cwnd_loss_locked(
 }
 
 /*
- * Starts the measure of whether the congestion window is in use afresh,
- * where the window is set apart from its growth (the start of the
- * sending, the end of a recovery, a timeout's go-back-N, a smaller
- * segment size, another congestion control): a round to the end of what
- * was sent, with what is in flight now and nothing before it, and no
- * CUBIC epoch.  The caller holds the socket lock.
+ * Starts the measure of whether the congestion window limits the sending
+ * afresh, where the window is set apart from its growth (the start of the
+ * sending, the end of a recovery, an undo, a timeout's go-back-N, a
+ * smaller segment size, another congestion control): a window of data to
+ * the end of what was sent, holding what is in flight now and not full,
+ * and no CUBIC epoch.  The caller holds the socket lock.
  */
 static void
-tcp_cwnd_round_reset_locked(
+tcp_cwnd_usage_reset_locked(
 	struct tcp_endpoint *endpoint)
 {
 	uint32_t sent_end;
 
-	/* A round to the end of what was sent, holding what is in flight. */
+	/* A window of data to the end of what was sent, holding what is in flight, not yet full. */
 	sent_end = tcp_sent_end_locked(endpoint);
-	endpoint->tcp.cwnd_round_end = sent_end;
-	endpoint->tcp.cwnd_round_flight = sent_end - endpoint->tcp.send_unacknowledged;
-	endpoint->tcp.cwnd_prev_flight = 0;
-	endpoint->tcp.cwnd_blocked = 0;
+	endpoint->tcp.cwnd_usage_end = sent_end;
+	endpoint->tcp.cwnd_max_flight = sent_end - endpoint->tcp.send_unacknowledged;
+	endpoint->tcp.cwnd_limited = 0;
 
 	/* CUBIC's epoch starts again at the next acknowledgement of congestion avoidance. */
 	endpoint->tcp.cubic_epoch_started = 0;
@@ -6272,92 +8418,137 @@ tcp_cwnd_round_reset_locked(
 }
 
 /*
- * Takes a segment just handed to the device into the round's measure:
- * the most sent and not acknowledged so far in the round.  The caller
+ * Tells whether the congestion window has no room for another segment of
+ * mss bytes, by the measure the sending is held to
+ * (tcp_unsent_fits_cwnd_locked): in a recovery with PRR what is in the
+ * network, otherwise what was sent and not acknowledged.  The caller
  * holds the socket lock.
- */
-static void
-tcp_cwnd_note_sent_locked(
-	struct tcp_endpoint *endpoint)
-{
-	uint32_t flight;
-
-	/* What was sent and not acknowledged, with this segment. */
-	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
-	if (flight > endpoint->tcp.cwnd_round_flight)
-		endpoint->tcp.cwnd_round_flight = flight;
-}
-
-/*
- * Tells whether the congestion window is in use, so that it may grow: it
- * held back a queued segment in this round; or, with the most sent and
- * not acknowledged in this round or the one before, in slow start it is
- * less than twice that, and past the threshold within a segment of it.
- * The caller holds the socket lock.
  *
  * Procedure referenced:
- * RFC 7661 section 4.2 and RFC 9438 section 5.8 (no growth while the
- * window is not used), and Linux 6.12 include/net/tcp.h
- * (tcp_is_cwnd_limited: in slow start, twice the most in flight).
+ * Linux 7.2 net/ipv4/tcp_output.c (tcp_write_xmit: the window is full
+ * once what is in flight reaches it; counted there in segments, here in
+ * bytes, so a window less than a segment from full is full).
  */
 static int
-tcp_cwnd_limited_locked(
+tcp_cwnd_full_locked(
 	const struct tcp_endpoint *endpoint,
 	uint32_t mss)
 {
 	uint32_t flight;
 
-	/* A queued segment the window held back. */
-	if (endpoint->tcp.cwnd_blocked != 0)
-		return 1;
-
-	/* The most in flight in this round or the one before. */
-	flight = endpoint->tcp.cwnd_round_flight;
-	if (endpoint->tcp.cwnd_prev_flight > flight)
-		flight = endpoint->tcp.cwnd_prev_flight;
-
-	/* Slow start: less than twice that. */
-	if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh) {
-		/* The window is less than twice the most in flight: it is in use. */
-		if ((uint64_t)endpoint->tcp.cwnd < 2ULL * flight)
-			return 1;
-
-		/* The window is twice that or more: it is not in use. */
-		return 0;
+	/* What the window is measured against. */
+	if (endpoint->tcp.prr_on != 0) {
+		/* In a recovery with PRR, the bytes in the network (RFC 6937). */
+		flight = endpoint->tcp.prr_pipe;
+	} else {
+		/* Otherwise what was sent and not acknowledged. */
+		flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
 	}
 
-	/* Congestion avoidance: within a segment of it. */
-	if ((uint64_t)flight + mss >= endpoint->tcp.cwnd)
+	/* No room for another segment: the window is full. */
+	if ((uint64_t)flight + mss > endpoint->tcp.cwnd)
 		return 1;
 
-	/* Not in use. */
+	/* Room for one more. */
 	return 0;
 }
 
 /*
- * Ends the round once the acknowledgements reach its end: its most in
- * flight becomes the round before's, and a new round runs to the end of
- * what is sent now, holding what is in flight now.  The caller holds the
+ * Takes the end of a sending into the measure of whether the congestion
+ * window limits it: a sending that handed the device a segment (sent),
+ * or that ended with the window full or holding a queued segment back
+ * (blocked).  A window of data ends once the acknowledgements reach its
+ * end, and the first such sending after that starts the next one with
+ * its own fullness and flight.  Within a window of data, a full window
+ * is kept to its end, and while it is not full the most in flight is
+ * kept; either moves the end to what is sent now.  The caller holds the
  * socket lock.
+ *
+ * Procedure referenced:
+ * Linux 7.2 net/ipv4/tcp_output.c (tcp_write_xmit: is_cwnd_limited once
+ * what is in flight reaches the window, and the call only after a
+ * sending that sent or found the window full; tcp_cwnd_validate: the
+ * tracking of is_cwnd_limited, max_packets_out and cwnd_usage_seq).
  */
 static void
-tcp_cwnd_round_advance_locked(
-	struct tcp_endpoint *endpoint)
+tcp_cwnd_validate_locked(
+	struct tcp_endpoint *endpoint,
+	int sent,
+	int blocked)
 {
 	uint32_t sent_end;
-	int reached;
+	uint32_t flight;
+	uint32_t mss;
+	int limited;
+	int ended;
 
-	/* Not before the acknowledgements reach the round's end. */
-	reached = tcp_sequence_at_or_before(endpoint->tcp.cwnd_round_end, endpoint->tcp.send_unacknowledged);
-	if (!reached)
+	/* A connection not yet sending has no window to measure. */
+	if (endpoint->tcp.cwnd == 0)
 		return;
 
-	/* The round's measure moves back one, and the next round starts. */
+	/* Whether the window is full: one that held a queued segment back is. */
+	limited = blocked;
+	if (!limited) {
+		mss = tcp_segment_size_locked(endpoint);
+		limited = tcp_cwnd_full_locked(endpoint, mss);
+	}
+
+	/* A sending that sent nothing into a window with room tells nothing. */
+	if (!sent && !limited)
+		return;
+
+	/* What is in flight now, and whether the acknowledgements reached the window of data's end. */
 	sent_end = tcp_sent_end_locked(endpoint);
-	endpoint->tcp.cwnd_prev_flight = endpoint->tcp.cwnd_round_flight;
-	endpoint->tcp.cwnd_round_flight = sent_end - endpoint->tcp.send_unacknowledged;
-	endpoint->tcp.cwnd_round_end = sent_end;
-	endpoint->tcp.cwnd_blocked = 0;
+	flight = sent_end - endpoint->tcp.send_unacknowledged;
+	ended = tcp_sequence_at_or_before(endpoint->tcp.cwnd_usage_end, endpoint->tcp.send_unacknowledged);
+
+	/*
+	 * A new window of data, a full window, or more in flight than a
+	 * window of data not yet full has seen, is measured from this
+	 * sending, to the end of what is sent now.
+	 */
+	if (ended ||
+	    limited ||
+	    (endpoint->tcp.cwnd_limited == 0 &&
+	     flight > endpoint->tcp.cwnd_max_flight)) {
+		endpoint->tcp.cwnd_limited = (unsigned)limited;
+		endpoint->tcp.cwnd_max_flight = flight;
+		endpoint->tcp.cwnd_usage_end = sent_end;
+	}
+}
+
+/*
+ * Tells whether the congestion window may grow because the sending uses
+ * it: it was full in this window of data; or, in slow start, it is less
+ * than twice the most in flight, so a sending that uses half of it still
+ * lets slow start double it, and no more.  The caller holds the socket
+ * lock.
+ *
+ * Procedure referenced:
+ * Linux 7.2 include/net/tcp.h (tcp_is_cwnd_limited), and RFC 7661
+ * section 4.2 and RFC 9438 section 5.8 (no growth while the window is
+ * not used).
+ */
+static int
+tcp_cwnd_limited_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	/* A window of data in which the window was full. */
+	if (endpoint->tcp.cwnd_limited != 0)
+		return 1;
+
+	/* Slow start: in use while less than twice the most in flight. */
+	if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh) {
+		/* Less than twice: the sending uses it. */
+		if ((uint64_t)endpoint->tcp.cwnd < 2ULL * endpoint->tcp.cwnd_max_flight)
+			return 1;
+
+		/* Twice that or more: not in use. */
+		return 0;
+	}
+
+	/* Congestion avoidance, the window never full: not in use. */
+	return 0;
 }
 
 /*
@@ -6403,8 +8594,8 @@ tcp_hystart_ack_locked(
 	uint32_t threshold;
 	int reached;
 
-	/* Only in the first slow start: not once it is done, nor without a window. */
-	if (endpoint->tcp.hs_state == TCP_HYSTART_DONE || endpoint->tcp.cwnd == 0)
+	/* Only in the first slow start: not once it is done, nor without a window, nor under BBR, which has its own. */
+	if (endpoint->tcp.hs_state == TCP_HYSTART_DONE || endpoint->tcp.cwnd == 0 || endpoint->tcp.cc == TCP_CC_BBR)
 		return;
 
 	/* Switched off: plain slow start, and none of Conservative Slow Start's slower growth. */
@@ -6461,6 +8652,8 @@ tcp_hystart_ack_locked(
 			endpoint->tcp.hs_css_base_us = UINT32_MAX;
 			endpoint->tcp.hs_css_rounds = 0;
 		}
+
+		/* Conservative Slow Start has nothing more to decide in this round. */
 		return;
 	}
 
@@ -6503,9 +8696,11 @@ tcp_idle_restart_locked(
 	uint32_t window;
 	uint32_t threshold;
 
-	/* Switched off, no window yet, or no data sent before. */
-	if (tcp_idle_restart_enabled == 0)
+	/* Switched off, or BBR, which restarts from idle its own way (tcp_bbr_transmit). */
+	if (tcp_idle_restart_enabled == 0 || endpoint->tcp.cc == TCP_CC_BBR)
 		return;
+
+	/* No window yet, or no data sent before. */
 	if (endpoint->tcp.cwnd == 0 || endpoint->tcp.last_send_ticks == 0)
 		return;
 
@@ -6528,7 +8723,7 @@ tcp_idle_restart_locked(
 	/* The window starts again, its use and CUBIC's epoch measured afresh. */
 	endpoint->tcp.cwnd = window;
 	endpoint->tcp.cwnd_acked = 0;
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 }
 
 /*
@@ -6544,6 +8739,16 @@ tcp_pace_interval_us_locked(
 {
 	uint64_t ratio;
 	uint64_t interval;
+
+	/* BBR paces at its own rate, whatever net.tcp.pacing says (0: none yet). */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		if (endpoint->tcp.bbr.pacing_rate == 0)
+			return 0;
+		interval = (uint64_t)bytes * 1000000U / endpoint->tcp.bbr.pacing_rate;
+		if (interval > UINT32_MAX / 4U)
+			interval = UINT32_MAX / 4U;
+		return (uint32_t)interval;
+	}
 
 	/* Pacing off, or no rate. */
 	if (tcp_pacing_enabled == 0)
@@ -6888,18 +9093,24 @@ tcp_cc_set_locked(
 	endpoint->tcp.cubic_after_timeout = 0;
 
 	/* The window's use is measured afresh for it. */
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
+
+	/* BBR starts its model from the window there is. */
+	if (cc == TCP_CC_BBR)
+		tcp_bbr_start_locked(endpoint);
 }
 
 /*
- * Owes the peer an acknowledgement of one more in-order segment: the
- * second sends it at once (RFC 5681 section 4.2); a first one waits on the
- * list of delayed acknowledgements, which the network worker flushes when
- * it has taken the input that had arrived.
+ * Owes the peer an acknowledgement of more in-order segments (segments:
+ * one, or as many as a packet GRO merged stands for): the second sends it
+ * at once (RFC 5681 section 4.2); a first one waits on the list of delayed
+ * acknowledgements, which the network worker flushes when it has taken the
+ * input that had arrived.
  */
 static void
 tcp_ack_delay(
-	struct tcp_endpoint *endpoint)
+	struct tcp_endpoint *endpoint,
+	unsigned segments)
 {
 	struct socket *socket;
 	unsigned long irq;
@@ -6911,7 +9122,7 @@ tcp_ack_delay(
 	socket = &endpoint->tcp.inet.socket;
 	irq = spin_lock_irqsave(&socket->lock);
 
-	endpoint->tcp.ack_owed++;
+	endpoint->tcp.ack_owed += segments;
 	owed = endpoint->tcp.ack_owed;
 	listing = 0;
 	if (owed < TCP_ACK_SEGMENTS && endpoint->tcp.ack_listed == 0) {
@@ -7035,11 +9246,13 @@ tcp_retire_acknowledged(
 	int sampled;
 	int echo_sampled;
 	int prr_ended;
+	int cwr_ended;
 	uint32_t oldest_sent_us;
 	uint32_t sample_us;
 	uint32_t echo_us;
 	uint32_t elapsed;
 
+	/* Starts with no resent segment among those retired and no send time for the round trip. */
 	karn = 0;
 	oldest_sent_us = 0;
 
@@ -7066,7 +9279,7 @@ tcp_retire_acknowledged(
 		if (before)
 			break;
 
-		/* A probe answered ends the backoff of the closed window (review-1 M3). */
+		/* A probe answered ends the backoff of the closed window. */
 		if (entry->probe != 0)
 			probe_answered = 1;
 
@@ -7077,8 +9290,10 @@ tcp_retire_acknowledged(
 		if (entry->retransmitted != 0)
 			karn = 1;
 
-		/* What RACK learns from a segment delivered; a SACKed one leaves the SACKed bytes. */
+		/* What RACK and the rate estimation learn from a segment delivered; a SACKed one was, and leaves the SACKed bytes. */
 		tcp_rack_note_delivered_locked(endpoint, entry);
+		if (entry->sacked == 0)
+			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
 		if (entry->sacked != 0 && endpoint->tcp.sacked_bytes >= entry->length)
 			endpoint->tcp.sacked_bytes -= entry->length;
 		if (!progressed)
@@ -7089,10 +9304,10 @@ tcp_retire_acknowledged(
 		if (copy_jumbo && endpoint->tcp.send_jumbo != 0)
 			endpoint->tcp.send_jumbo--;
 		endpoint->tcp.send_bytes -= entry->length;
-		discard->packets[discard->count++] = entry->packet;
+		tcp_discard_add(discard, entry->packet);
 		entry->packet = NULL;
 		endpoint->tcp.send_first =
-		    (endpoint->tcp.send_first + 1U) % TCP_SEND_QUEUE_MAX;
+		    tcp_send_slot(endpoint, 1U);
 		endpoint->tcp.send_count--;
 		progressed = 1;
 	}
@@ -7104,7 +9319,7 @@ tcp_retire_acknowledged(
 	 * restarting it would put the resend of the lost segment off for as
 	 * long as duplicates come.  The peer answered, so the attempts start
 	 * over: a connection is not given up while its peer answers.  The
-	 * backoff stays (ws220-p004 review-1 G2): the resends to a closed
+	 * backoff stays: the resends to a closed
 	 * window keep doubling apart, and only a sample ends the backoff.
 	 */
 	if (!progressed) {
@@ -7175,11 +9390,11 @@ tcp_retire_acknowledged(
 
 	/*
 	 * The timer follows whatever is now the oldest segment sent; with
-	 * none, an unsent one starts it when it goes (ws220-p003).  In a
+	 * none, an unsent one starts it when it goes.  In a
 	 * recovery (RFC 6582 section 3.2), an acknowledgement short of recover
 	 * is a partial one: the next hole is resent at once rather than after
 	 * another timeout; one that reaches recover ends the recovery.  The
-	 * duplicates in a row start over (ws220-p005).
+	 * duplicates in a row start over.
 	 */
 	recovering = 0;
 	if (endpoint->tcp.recovery != 0)
@@ -7187,7 +9402,7 @@ tcp_retire_acknowledged(
 
 	/*
 	 * A recovery a timeout started that ends exactly at recover holds back
-	 * the duplicates of recover (review-1 M1); one beyond it lets them go.
+	 * the duplicates of recover; one beyond it lets them go.
 	 */
 	if (endpoint->tcp.dupack_guard != 0) {
 		beyond = tcp_sequence_before(endpoint->tcp.dupack_guard_sequence, acknowledgement);
@@ -7204,7 +9419,7 @@ tcp_retire_acknowledged(
 			endpoint->tcp.dupack_guard_sequence = acknowledgement;
 		}
 
-		/* Out of the recovery: recover means nothing until the next one (review-1 G2). */
+		/* Out of the recovery: recover means nothing until the next one. */
 		endpoint->tcp.recovery = 0;
 		endpoint->tcp.recovery_by_timeout = 0;
 
@@ -7224,6 +9439,16 @@ tcp_retire_acknowledged(
 	if (ended && endpoint->tcp.prr_on != 0) {
 		endpoint->tcp.prr_on = 0;
 		prr_ended = 1;
+	}
+
+	/* So does a cut for ECN marks outside a recovery, once what was sent at the cut is acknowledged. */
+	if (!ended && endpoint->tcp.prr_on != 0 && endpoint->tcp.recovery == 0 && endpoint->tcp.ecn_recover_set != 0) {
+		cwr_ended = tcp_sequence_at_or_before(endpoint->tcp.ecn_recover, acknowledgement);
+		if (cwr_ended) {
+			endpoint->tcp.prr_on = 0;
+			prr_ended = 1;
+			ended = 1;
+		}
 	}
 
 	/* The backoff of a closed window ends when its probe is answered, and the persist state with it. */
@@ -7255,19 +9480,25 @@ tcp_retire_acknowledged(
 			endpoint->tcp.cwnd = endpoint->tcp.ssthresh;
 		endpoint->tcp.cwnd_acked = 0;
 
+		/* BBR's window returns to at least what it saved (draft-ietf-ccwg-bbr section 5.6.2). */
+		if (endpoint->tcp.cc == TCP_CC_BBR) {
+			tcp_bbr_recovery_exit(&endpoint->tcp.bbr, endpoint->tcp.cwnd);
+			endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+		}
+
 		/* A cut whose resends all proved needless is undone (RFC 3708). */
 		tcp_undo_try_locked(endpoint);
 
 		/* The window's use is measured afresh after the recovery. */
-		tcp_cwnd_round_reset_locked(endpoint);
-	} else if (going_back || (!recovering && endpoint->tcp.recovery == 0)) {
+		tcp_cwnd_usage_reset_locked(endpoint);
+	} else if (going_back || (!recovering && endpoint->tcp.recovery == 0 && endpoint->tcp.prr_on == 0)) {
 		/* HyStart++ watches the round trip of the first slow start before the window grows. */
 		tcp_hystart_ack_locked(endpoint, acknowledgement, sampled, sample_us);
 		tcp_cwnd_grow_locked(endpoint, acked);
-	}
 
-	/* The round of the window's use ends once this acknowledgement reaches its end. */
-	tcp_cwnd_round_advance_locked(endpoint);
+		/* The send buffer follows the window grown. */
+		tcp_send_auto_locked(endpoint);
+	}
 
 	/* The duplicates and the resends of the oldest start over, and the peer has answered. */
 	endpoint->tcp.duplicate_acks = 0;
@@ -7348,7 +9579,7 @@ tcp_connect_cancel_locked(
 	struct socket *socket;
 
 	socket = &endpoint->tcp.inet.socket;
-	discard->count = 0;
+	tcp_discard_init(discard);
 
 	/*
 	 * The generation check prevents a waiter from cancelling a later
@@ -7376,7 +9607,7 @@ tcp_connect_cancel_locked(
  * still unsent and no other thread is sending, this thread sends it at
  * once from the caller's data; otherwise it waits its turn, sent by the
  * thread sending the ones before it or by the output retry already set for
- * them (ws220-p003).  One the device or the pool refuses stays in the ring
+ * them.  One the device or the pool refuses stays in the ring
  * for the output retry, and the call succeeds: the ring holds the data.
  * One lost for an unresolved neighbour stays sent, as one lost on the
  * wire, for the retransmission timer.  Only a segment that failed for good
@@ -7416,6 +9647,7 @@ tcp_send_reliable(
 	int retries;
 	int deadline_new;
 	int alone;
+	int held;
 	int error;
 	uint32_t now_us;
 	uint32_t pace_wait_us;
@@ -7473,7 +9705,7 @@ tcp_send_reliable(
 	control = (flags & (TCP_SYN | TCP_FIN)) != 0;
 	jumbo = tcp_copy_is_jumbo(copy);
 	append = !control && length != 0 && length <= tcp_tail_room_locked(endpoint);
-	if (!append && (endpoint->tcp.send_count >= TCP_SEND_QUEUE_MAX ||
+	if (!append && (endpoint->tcp.send_count >= endpoint->tcp.send_capacity ||
 	    (jumbo && endpoint->tcp.send_jumbo >= TCP_SEND_JUMBO_MAX))) {
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
 		packet_buf_free(copy);
@@ -7489,6 +9721,10 @@ tcp_send_reliable(
 		}
 	}
 
+	/* A write that finds the sending run out of data starts an application-limited time (draft-ietf-ccwg-bbr section 4.1.2.4). */
+	if (length != 0)
+		tcp_rate_check_app_limited_locked(endpoint);
+
 	/*
 	 * The bytes join the short last entry, which takes them whole (its
 	 * copy is put back), or a new entry goes at the end of the ring,
@@ -7496,7 +9732,7 @@ tcp_send_reliable(
 	 */
 	spare = NULL;
 	if (append) {
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count - 1U) % TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 		entry = &endpoint->tcp.send_queue[slot];
 		tail = packet_buf_append(entry->packet, length);
 		kern_memcpy(tail, payload, length);
@@ -7510,8 +9746,7 @@ tcp_send_reliable(
 		flags = entry->flags;
 	} else {
 		sequence = endpoint->tcp.send_next;
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count) %
-		    TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count);
 		entry = &endpoint->tcp.send_queue[slot];
 		entry->packet = copy;
 		entry->sequence = sequence;
@@ -7539,7 +9774,7 @@ tcp_send_reliable(
 
 	/*
 	 * Data queued with nothing waiting starts the time TCP_MAXUNACKTIME
-	 * measures (ws220-p005), a deadline the worker must learn of.
+	 * measures, a deadline the worker must learn of.
 	 */
 	deadline_new = 0;
 	if (length != 0 && endpoint->tcp.unack_since == 0) {
@@ -7571,10 +9806,21 @@ tcp_send_reliable(
 		pace_wait_us = tcp_pace_wait_us_locked(endpoint, now_us);
 	}
 
-	/* Held by pacing, it waits for the output retry, which the worker learns of; else this thread sends it. */
+	/* TCP Small Queues may hold it back until a device gives some of the connection back. */
+	held = 0;
+	if (alone && pace_wait_us == 0)
+		held = tcp_tsq_holds_locked(endpoint, 0);
+
+	/*
+	 * Held by pacing or TCP Small Queues, it waits for the output retry,
+	 * which the worker learns of; else this thread sends it.
+	 */
 	wake = 0;
 	if (alone && pace_wait_us != 0) {
 		tcp_pace_hold_locked(endpoint, pace_wait_us, now);
+		wake = 1;
+	} else if (held) {
+		tcp_tsq_hold_locked(endpoint, now);
 		wake = 1;
 	} else if (alone) {
 		/* The first segment in flight arms the retransmission timer. */
@@ -7584,6 +9830,9 @@ tcp_send_reliable(
 		endpoint->tcp.send_flushing = 1;
 		tcp_mark_sent_locked(endpoint, now);
 		owner = 1;
+
+		/* Its first sending carries CWR after a reaction to ECN marks. */
+		flags |= tcp_ecn_cwr_take_locked(endpoint, flags, length, 0);
 
 		/*
 		 * The copy carries the first transmission itself; the reference
@@ -7625,13 +9874,10 @@ tcp_send_reliable(
 	retries = tcp_refusal_retries(refusal);
 
 	/* Settles what became of the entry, and gives the sending up. */
-	discard.count = 0;
+	tcp_discard_init(&discard);
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	/* One the device took is in flight, for the measure of the congestion window's use. */
-	if (!retries)
-		tcp_cwnd_note_sent_locked(endpoint);
-
+	/* The segment refused, lost for a neighbour, or failed for good. */
 	if (retries) {
 		/*
 		 * A segment the device or the pool had no room for is unsent
@@ -7653,12 +9899,11 @@ tcp_send_reliable(
 		 * last in the ring (a connect's SYN without a route reports the
 		 * error); with others queued after it, it stays.
 		 */
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-		    1U) % TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - 1U);
 		if (!append && endpoint->tcp.send_unsent == 0 &&
 		    endpoint->tcp.send_count != 0 &&
 		    endpoint->tcp.send_queue[slot].packet == copy) {
-			discard.packets[discard.count++] = copy;
+			tcp_discard_add(&discard, copy);
 			endpoint->tcp.send_queue[slot].packet = NULL;
 			endpoint->tcp.send_count--;
 			if (jumbo && endpoint->tcp.send_jumbo != 0)
@@ -7685,6 +9930,9 @@ tcp_send_reliable(
 			error = 0;
 		}
 	}
+
+	/* The sending ends, for the measure of whether the congestion window limits it: one the device took went. */
+	tcp_cwnd_validate_locked(endpoint, retries == 0, 0);
 
 	/*
 	 * Entries other threads queued while this one was sending are left to
@@ -7730,7 +9978,7 @@ tcp_send_reliable(
 
 /*
  * Tells how a segment the stack could not hand to the device is sent
- * again, from the error its output reported (ws220-p003).
+ * again, from the error its output reported.
  */
 static enum tcp_refusal
 tcp_refusal_of(
@@ -7824,8 +10072,7 @@ tcp_sent_end_locked(
 		return endpoint->tcp.send_next;
 
 	/* The first unsent entry, after the ones sent. */
-	slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-	    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 
 	/* Succeeded: what was sent ends where it starts. */
 	return endpoint->tcp.send_queue[slot].sequence;
@@ -7857,7 +10104,7 @@ tcp_mark_sent_locked(
 
 	/* What was in flight before it, and the entry itself, the first unsent one. */
 	sent = tcp_sent_count_locked(endpoint);
-	slot = (endpoint->tcp.send_first + sent) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, sent);
 	entry = &endpoint->tcp.send_queue[slot];
 
 	/*
@@ -7901,7 +10148,7 @@ tcp_mark_sent_locked(
 	/*
 	 * A segment that goes beyond the window the peer last advertised (a
 	 * closed or too small window lets one segment go) is a probe of that
-	 * window (ws220-p005): the peer refuses it unless the window has
+	 * window: the peer refuses it unless the window has
 	 * opened, and it is sent again at once when it does.
 	 */
 	entry->probe = 0;
@@ -7911,8 +10158,7 @@ tcp_mark_sent_locked(
 
 	/*
 	 * A probe sent with nothing else in flight starts the persist state:
-	 * its next probe is the persist timer's, not a retransmission
-	 * (ws220-p005).
+	 * its next probe is the persist timer's, not a retransmission.
 	 */
 	persist = 0;
 	if (entry->probe != 0 && sent == 0)
@@ -7940,6 +10186,9 @@ tcp_mark_sent_locked(
 	entry->lost = 0;
 	if (entry->rewound != 0)
 		entry->retransmitted = 1;
+
+	/* What the delivery rate estimation takes from the sending. */
+	tcp_rate_sent_locked(endpoint, entry);
 
 	/* A data segment moves the pacing on by its time at the rate. */
 	if (entry->length != 0)
@@ -7971,7 +10220,7 @@ tcp_unmark_sent_locked(
 		return;
 
 	/* The last entry sent, which another packet shows is not the caller's. */
-	slot = (endpoint->tcp.send_first + sent - 1U) % TCP_SEND_QUEUE_MAX;
+	slot = tcp_send_slot(endpoint, sent - 1U);
 	if (endpoint->tcp.send_queue[slot].packet != packet)
 		return;
 
@@ -7979,7 +10228,7 @@ tcp_unmark_sent_locked(
 	endpoint->tcp.send_unsent++;
 
 	/*
-	 * A recovery reaches no further than what was sent (review-1 L3): a
+	 * A recovery reaches no further than what was sent: a
 	 * segment first sent after this is no hole a partial acknowledgement
 	 * should resend.
 	 */
@@ -8024,9 +10273,9 @@ tcp_output_refused_locked(
 	/*
 	 * A full device: the next pass, and the latest after it.  The pool:
 	 * only after the wait.  The retry is one for the socket, so a pass
-	 * already asked for and an earlier deadline already set stand
-	 * (review-1 L1): the retry serves every refused segment and
-	 * acknowledgement at the soonest any of them asked for.
+	 * already asked for and an earlier deadline already set stand: the retry
+	 * serves every refused segment and acknowledgement at the soonest any of
+	 * them asked for.
 	 */
 	if (refusal == TCP_REFUSAL_DEVICE) {
 		delay = tcp_refusal_delay(TCP_REFUSAL_DEVICE);
@@ -8189,16 +10438,27 @@ tcp_send_unsent(
 	uint64_t now;
 	uint32_t now_us;
 	uint32_t pace_wait_us;
+	unsigned output;
 	enum tcp_refusal refusal;
+	struct packet_buf *tso;
+	unsigned count;
+	uint8_t tso_flags;
+	int tso_refused;
 	int progressed;
 	int retries;
 	int holds;
+	int held;
 	int fits;
+	int went;
+	int blocked;
 	int error;
 
-	/* The socket whose lock guards the ring and the retry. */
+	/* The socket whose lock guards the ring and the retry, and nothing sent or held back by the window yet. */
 	socket = &endpoint->tcp.inet.socket;
 	progressed = 0;
+	tso_refused = 0;
+	went = 0;
+	blocked = 0;
 
 	/* Sends each unsent entry in turn, the lock held between them. */
 	irq = spin_lock_irqsave(&socket->lock);
@@ -8219,7 +10479,7 @@ tcp_send_unsent(
 		 */
 		fits = tcp_unsent_fits_cwnd_locked(endpoint);
 		if (!fits) {
-			endpoint->tcp.cwnd_blocked = 1;
+			blocked = 1;
 			break;
 		}
 
@@ -8233,9 +10493,21 @@ tcp_send_unsent(
 			}
 		}
 
+		/*
+		 * Or while the devices hold as much of the connection as TCP
+		 * Small Queues lets them: a completion sends it.  A resend of an
+		 * entry made unsent again may keep twice as much there.
+		 */
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
+		resend = endpoint->tcp.send_queue[slot].rewound;
+		held = tcp_tsq_holds_locked(endpoint, resend);
+		if (held) {
+			tcp_tsq_hold_locked(endpoint, sched_ticks());
+			break;
+		}
+
 		/* The first unsent entry, marked sent and copied out. */
-		slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-		    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 		entry = &endpoint->tcp.send_queue[slot];
 		packet = entry->packet;
 		sequence = entry->sequence;
@@ -8245,6 +10517,71 @@ tcp_send_unsent(
 		now = sched_ticks();
 		tcp_mark_sent_locked(endpoint, now);
 		entry->rewound = 0;
+
+		/* A first sending of data may go ECN-capable, and carries CWR after a reaction to ECN marks. */
+		output = 0;
+		if (!resend && length != 0)
+			output = TCP_OUTPUT_NEW_DATA;
+		flags |= tcp_ecn_cwr_take_locked(endpoint, flags, length, resend);
+
+		/*
+		 * Full entries sent for the first time, with more after them,
+		 * go as one TSO packet when the way's device cuts one: the
+		 * entries after this one are marked sent too, each lending its
+		 * copy (a reference) to the packet.
+		 */
+		tso = NULL;
+		count = 0;
+		if (!resend && !tso_refused)
+			tso = tcp_tso_take_locked(endpoint, flags, &count, &tso_flags);
+		if (tso != NULL) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+
+			/* Hands the packet to the device, which cuts it. */
+			error = tcp_output_segment(endpoint, sequence, tso_flags, NULL, 0, tso, TCP_OUTPUT_NEW_DATA);
+			refusal = tcp_refusal_of(error);
+			retries = tcp_refusal_retries(refusal);
+
+			/* Takes the socket lock again to account for what the device did. */
+			irq = spin_lock_irqsave(&socket->lock);
+
+			/*
+			 * A way that takes no TSO packet now (another device, a
+			 * next hop being resolved) has every entry unsent again,
+			 * the last first, and sent one by one for the rest of
+			 * this call.  A device or pool without room has them
+			 * unsent again for the output retry.
+			 */
+			if (error == EOPNOTSUPP || retries) {
+				tcp_tso_unmark_locked(endpoint, sequence, count);
+				if (error == EOPNOTSUPP) {
+					tso_refused = 1;
+					continue;
+				}
+
+				/* Counts the segments the device refused and backs the output off. */
+				endpoint->tcp.counters.send_refused += count;
+				tcp_output_refused_locked(endpoint, refusal, progressed, now);
+				break;
+			}
+
+			/* In flight, and counted as the segments the device makes of it. */
+			went = 1;
+			if (error != 0) {
+				endpoint->tcp.counters.segment_send_failures++;
+			} else {
+				endpoint->tcp.counters.segments_out += count;
+				endpoint->tcp.counters.tso_frames++;
+				if (endpoint->tcp.advertised_window == 0)
+					endpoint->tcp.counters.zero_windows_out++;
+				endpoint->tcp.ack_owed = 0;
+				endpoint->tcp.ecn_ce_unacked = 0;
+			}
+
+			/* The packet went out, so this pass made progress. */
+			progressed = 1;
+			continue;
+		}
 
 		/*
 		 * A payload larger than a segment is never queued (a write
@@ -8264,7 +10601,7 @@ tcp_send_unsent(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Hands it to the device, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, output);
 		refusal = tcp_refusal_of(error);
 
 		/*
@@ -8275,8 +10612,7 @@ tcp_send_unsent(
 		irq = spin_lock_irqsave(&socket->lock);
 		if (retries) {
 			tcp_unmark_sent_locked(endpoint, packet);
-			slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-			    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+			slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 			if (endpoint->tcp.send_unsent != 0 && endpoint->tcp.send_queue[slot].packet == packet)
 				endpoint->tcp.send_queue[slot].rewound = resend;
 			if (length != 0)
@@ -8286,7 +10622,7 @@ tcp_send_unsent(
 		}
 
 		/* One the device took is in flight, for the measure of the congestion window's use. */
-		tcp_cwnd_note_sent_locked(endpoint);
+		went = 1;
 
 		/* A resend of what a timeout or a Packet Too Big made unsent again is counted so for net.tcpstats. */
 		if (error == 0 && resend != 0 && length != 0) {
@@ -8303,11 +10639,274 @@ tcp_send_unsent(
 		progressed = 1;
 	}
 
+	/* The sending ends, for the measure of whether the congestion window limits it. */
+	tcp_cwnd_validate_locked(endpoint, went, blocked);
+
 	/* Gives the sending up with nothing more to do now. */
 	endpoint->tcp.send_flushing = 0;
 	tcp_output_retry_settle_locked(endpoint);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
+}
+
+/*
+ * Extends the sending of the entry just marked sent (the caller's, its
+ * flags with any CWR taken) to a TSO packet, under the socket lock: when
+ * the way's device cuts one, the entry is full-size and sent for the
+ * first time, and at least the entry after it may go now, those entries
+ * are marked sent too and lent to a new packet (a reference on each
+ * copy), which is returned with the count of entries and the flags of its
+ * header.  NULL when they go one by one, nothing more marked.
+ *
+ * Each entry after the first is new data no larger than a segment, within
+ * the peer's window, the congestion window and the device's limits; one
+ * that is shorter or carries FIN ends the packet.  FIN and PSH go on the
+ * header for its last segment (the device keeps them there only), CWR
+ * only with a device that keeps it on the first segment
+ * (NET_DEVICE_CAP_TSO_ECN), and none under Accurate ECN without one,
+ * whose ACE counter lies in the flags.  The packet is at most what pacing
+ * sends in TCP_PACE_QUANTUM_US, or without pacing the congestion window
+ * over TCP_TSO_CWND_DIVISOR, and never under TCP_TSO_SEGMENTS_MIN
+ * segments.  A test kernel never builds one.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c (tcp_tso_autosize:
+ * the size from the pacing rate, with a floor of segments).
+ */
+static struct packet_buf *
+tcp_tso_take_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	unsigned *count,
+	uint8_t *tso_flags)
+{
+	struct tcp_pending *entry;
+	struct packet_buf *packet;
+	struct packet_buf_frag *frags;
+	uintptr_t area;
+	uint64_t paced;
+	uint64_t now;
+	uint32_t interval;
+	uint32_t bytes;
+	uint32_t limit;
+	uint32_t floor;
+	uint32_t mss;
+	unsigned segments;
+	unsigned sent;
+	unsigned slot;
+	unsigned taken;
+	uint8_t push;
+	int fits;
+	int error;
+	int ipv6;
+	unsigned long generation;
+
+	/* Starts with no segment taken and no TSO flags. */
+	*count = 0;
+	*tso_flags = 0;
+
+	/* A test kernel sends every segment on its own, for its loss rules. */
+	if (CONFIG_TCP_TEST_LOSS)
+		return NULL;
+
+	/* Only an IPv4 connection with a way kept for its segments. */
+	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
+	if (ipv6)
+		return NULL;
+	if (endpoint->tcp.route_cached == 0)
+		return NULL;
+
+	/* The kept way is still current. */
+	generation = route_generation();
+	if (endpoint->tcp.route_generation_seen != generation)
+		return NULL;
+
+	/* The device on it cuts TSO packets. */
+	if (endpoint->tcp.route_tso_bytes <= TCP_TSO_HEADER_BOUND || endpoint->tcp.route_tso_segments < 2U)
+		return NULL;
+
+	/* Another entry waits, and the flags allow one: no CWR or Accurate ECN unless the device keeps CWR first. */
+	if (endpoint->tcp.send_unsent == 0)
+		return NULL;
+	if (endpoint->tcp.route_tso_ecn == 0 &&
+	    ((flags & TCP_CWR) != 0 || endpoint->tcp.ecn_on == TCP_ECN_STATE_ACCURATE))
+		return NULL;
+	if ((flags & (TCP_SYN | TCP_FIN | TCP_RST)) != 0)
+		return NULL;
+
+	/* The entry just marked: a full one, not a probe. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent == 0)
+		return NULL;
+	slot = tcp_send_slot(endpoint, sent - 1U);
+	entry = &endpoint->tcp.send_queue[slot];
+	mss = tcp_segment_size_locked(endpoint);
+	if (entry->length != mss || entry->probe != 0)
+		return NULL;
+
+	/* The payload the device and an IPv4 length take beside the headers. */
+	limit = endpoint->tcp.route_tso_bytes - TCP_TSO_HEADER_BOUND;
+	if (limit > TCP_TSO_IPV4_TOTAL_MAX - (TCP_TSO_HEADER_BOUND - 14U))
+		limit = TCP_TSO_IPV4_TOTAL_MAX - (TCP_TSO_HEADER_BOUND - 14U);
+
+	/* What pacing sends in its quantum, or a share of the window without it, never under the floor. */
+	floor = TCP_TSO_SEGMENTS_MIN * mss;
+	interval = tcp_pace_interval_us_locked(endpoint, mss);
+	if (interval != 0) {
+		paced = (uint64_t)mss * TCP_PACE_QUANTUM_US / interval;
+		if (paced < floor)
+			paced = floor;
+		if (paced < limit)
+			limit = (uint32_t)paced;
+	} else if (endpoint->tcp.cwnd != 0) {
+		bytes = endpoint->tcp.cwnd / TCP_TSO_CWND_DIVISOR;
+		if (bytes < floor)
+			bytes = floor;
+		if (bytes < limit)
+			limit = bytes;
+	}
+
+	/* The most segments, which the device and a packet's fragments bound. */
+	segments = endpoint->tcp.route_tso_segments;
+	if (segments > PACKET_BUF_FRAGS_MAX)
+		segments = PACKET_BUF_FRAGS_MAX;
+
+	/* The next entry may go with it, or nothing is taken. */
+	slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
+	fits = tcp_tso_entry_fits_locked(endpoint, &endpoint->tcp.send_queue[slot], mss, mss, limit);
+	if (!fits)
+		return NULL;
+
+	/* The packet of the headers, whose storage ends with the fragments' array. */
+	packet = packet_buf_alloc_for(TCP_COPY_HEADROOM, 0, 0, &error);
+	if (packet == NULL)
+		return NULL;
+	area = (uintptr_t)(packet->storage + packet->capacity - PACKET_BUF_FRAGS_MAX * sizeof(*frags));
+	area &= ~(uintptr_t)(sizeof(void *) - 1U);
+	frags = (struct packet_buf_frag *)area;
+
+	/* The entry marked by the caller lends its payload first. */
+	frags[0].packet = entry->packet;
+	frags[0].offset = entry->payload_offset;
+	frags[0].length = entry->length;
+	packet_buf_ref(entry->packet);
+	taken = 1;
+	bytes = entry->length;
+	push = (uint8_t)(flags & TCP_PSH);
+
+	/* Then each entry after it that may go, marked sent in turn, until a short one or a FIN. */
+	now = sched_ticks();
+	while (taken < segments && endpoint->tcp.send_unsent != 0) {
+		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
+		entry = &endpoint->tcp.send_queue[slot];
+		fits = tcp_tso_entry_fits_locked(endpoint, entry, mss, bytes, limit);
+		if (!fits)
+			break;
+
+		/* Takes the entry into the packet's fragments. */
+		tcp_mark_sent_locked(endpoint, now);
+		entry->rewound = 0;
+		frags[taken].packet = entry->packet;
+		frags[taken].offset = entry->payload_offset;
+		frags[taken].length = entry->length;
+		packet_buf_ref(entry->packet);
+		taken++;
+		bytes += entry->length;
+		push |= (uint8_t)(entry->flags & TCP_PSH);
+
+		/* A short entry or a FIN is the last segment. */
+		if (entry->length < mss || (entry->flags & TCP_FIN) != 0) {
+			flags |= (uint8_t)(entry->flags & TCP_FIN);
+			break;
+		}
+	}
+
+	/* Succeeded: the packet with its fragments, the header's flags with FIN and PSH for the last segment. */
+	packet->flags |= PACKET_BUF_TX_TSO;
+	packet->gso_size = (uint16_t)mss;
+	packet->frag_count = (uint16_t)taken;
+	packet->frags = frags;
+	*count = taken;
+	*tso_flags = (uint8_t)((flags & ~TCP_PSH) | push);
+	return packet;
+}
+
+/*
+ * Tells whether the first unsent entry may join a TSO packet of bytes
+ * payload bytes so far, under the socket lock: new data no larger than a
+ * segment (mss) and no SYN, within limit, the peer's window (it would be
+ * no probe), the congestion window, and not held by Nagle's algorithm.
+ */
+static int
+tcp_tso_entry_fits_locked(
+	const struct tcp_endpoint *endpoint,
+	const struct tcp_pending *entry,
+	uint32_t mss,
+	uint32_t bytes,
+	uint32_t limit)
+{
+	uint32_t edge;
+	int holds;
+	int fits;
+
+	/* New data of at most a segment, within the packet's limit. */
+	if (entry->rewound != 0 || entry->length == 0 || entry->length > mss ||
+	    (entry->flags & (TCP_SYN | TCP_RST)) != 0)
+		return 0;
+	if (bytes + entry->length > limit)
+		return 0;
+
+	/* Within the window the peer advertised, so not a probe of it. */
+	edge = entry->sequence + entry->advance - endpoint->tcp.send_unacknowledged;
+	if (edge > (uint32_t)endpoint->tcp.peer_window)
+		return 0;
+
+	/* Not the last entry, short, that Nagle's algorithm holds. */
+	if (endpoint->tcp.send_unsent == 1U) {
+		holds = tcp_nagle_holds_locked(endpoint);
+		if (holds)
+			return 0;
+	}
+
+	/* Within the congestion window with what is in flight. */
+	fits = tcp_unsent_fits_cwnd_locked(endpoint);
+	if (!fits)
+		return 0;
+
+	/* Succeeded: it may join. */
+	return 1;
+}
+
+/*
+ * Makes the entries of a TSO packet the device or the way refused unsent
+ * again, the last first, under the socket lock: count entries from
+ * sequence, as far as they are still the last ones sent (an
+ * acknowledgement cannot have taken them, a reset may have emptied the
+ * ring).
+ */
+static void
+tcp_tso_unmark_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t sequence,
+	unsigned count)
+{
+	const struct tcp_pending *entry;
+	unsigned index;
+	unsigned sent;
+	unsigned slot;
+	int before;
+
+	/* Each in turn from the last one sent, while it is one of the packet's. */
+	for (index = 0; index < count; index++) {
+		sent = tcp_sent_count_locked(endpoint);
+		if (sent == 0)
+			return;
+		slot = tcp_send_slot(endpoint, sent - 1U);
+		entry = &endpoint->tcp.send_queue[slot];
+		before = tcp_sequence_before(entry->sequence, sequence);
+		if (before)
+			return;
+		tcp_unmark_sent_locked(endpoint, entry->packet);
+	}
 }
 
 /*
@@ -8382,7 +10981,7 @@ tcp_send_ack_pending(
 	now = sched_ticks();
 	irq = spin_lock_irqsave(&socket->lock);
 
-	/* A connection closed meanwhile owes the peer nothing (review-1 L4). */
+	/* A connection closed meanwhile owes the peer nothing. */
 	if (endpoint->tcp.state == TCP_CLOSED) {
 		spin_unlock_irqrestore(&socket->lock, irq);
 		return;
@@ -8415,15 +11014,15 @@ tcp_send_ack_pending(
  * Its sequence number is the end of what was sent (RFC 9293's SND.NXT): a
  * peer whose window is closed takes a segment at that number only.  One
  * the device or the pool refuses is kept to be sent again by the output
- * retry (ws220-p003), and the network worker woken to wait for it.
+ * retry, and the network worker woken to wait for it.
  * duplicate is 1 for the acknowledgement of a segment that came ahead of a
  * gap, which a peer's fast retransmit counts: up to TCP_ACK_PENDING_MAX of
  * those are kept for one receive_next.  Any other (a window update, a
  * challenge, an answer to an old segment) is kept as one, since repeating
- * it would look like duplicates to the peer (review-1 M1).  Once
+ * it would look like duplicates to the peer.  Once
  * receive_next has moved, one says all of them; one that goes with a newer
  * receive_next than the pending ones says all of them too, and they are
- * dropped.  A connection closed meanwhile keeps none (review-1 L4).
+ * dropped.  A connection closed meanwhile keeps none.
  */
 static int
 tcp_send_ack(
@@ -8456,6 +11055,7 @@ tcp_send_ack_news(
 	unsigned long irq;
 	uint32_t sequence;
 	uint64_t now;
+	unsigned output;
 	enum tcp_refusal refusal;
 	int retries;
 	int error;
@@ -8471,7 +11071,10 @@ tcp_send_ack_news(
 	spin_unlock_irqrestore(&socket->lock, irq);
 
 	/* Hands it to the device, unless it would tell nothing new. */
-	error = tcp_send_segment_news(endpoint, sequence, TCP_ACK, NULL, 0, news_only);
+	output = 0;
+	if (news_only)
+		output = TCP_OUTPUT_NEWS_ONLY;
+	error = tcp_send_segment_news(endpoint, sequence, TCP_ACK, NULL, 0, output);
 	if (error == EALREADY)
 		return error;
 	refusal = tcp_refusal_of(error);
@@ -8717,63 +11320,43 @@ tcp_accept(
 	return 0;
 }
 
-/* Starts or resumes an active connection to a peer. */
+/*
+ * Starts an active open: records the peer, takes a local port, sets the
+ * connection's options and sends the SYN, with Fast Open's request or
+ * cookie when the socket set TCP_FASTOPEN, and up to data_length bytes of
+ * data in it when a cookie lets them go (tcp_fastopen_sendto).  Gives the
+ * attempt's generation in *started.
+ */
 static int
-tcp_connect(
-	struct socket *socket,
+tcp_connect_start(
+	struct tcp_endpoint *endpoint,
 	const struct sockaddr *address,
 	socklen_t length,
-	unsigned io_flags)
+	const void *data,
+	size_t data_length,
+	uint32_t *started)
 {
-	struct tcp_endpoint *endpoint;
+	struct socket *socket;
 	struct thread *thread;
 	struct tcp_discard cancelled;
-	uint64_t deadline;
-	uint64_t timeout;
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	uint8_t cookie_length;
 	uint32_t generation;
+	uint32_t server_mss;
+	uint32_t own_mss;
 	unsigned long irq;
 	unsigned attempt;
+	size_t syn_length;
+	int fastopen;
+	int usable;
 	int duplicate;
 	int error;
-	uint64_t sequence;
 
-	endpoint = tcp_endpoint(socket);
+	/* Starts with the socket, the calling thread, an empty discard list and no server size. */
+	socket = &endpoint->tcp.inet.socket;
 	thread = thread_current();
-	cancelled.count = 0;
-	deadline = 0;
-
-	/*
-	 * STOP/CONT is transparent at the syscall layer.  A redispatched connect
-	 * resumes the existing attempt; an ordinary second connect still
-	 * observes EALREADY/EISCONN as required by the socket API.
-	 */
-	if (thread != NULL && thread->syscall_stop_redispatch) {
-		irq = spin_lock_irqsave(&socket->lock);
-		if (endpoint->tcp.state == TCP_ESTABLISHED) {
-			endpoint->tcp.connect_wait_deadline = 0;
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return 0;
-		}
-
-		if (socket->error != 0) {
-			error = socket->error;
-			socket->error = 0;
-			endpoint->tcp.connect_wait_deadline = 0;
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return error;
-		}
-
-		if (endpoint->tcp.state != TCP_SYN_SENT ||
-		    endpoint->tcp.active_connect_generation == 0) {
-			endpoint->tcp.connect_wait_deadline = 0;
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return ECONNABORTED;
-		}
-
-		generation = endpoint->tcp.active_connect_generation;
-		deadline = endpoint->tcp.connect_wait_deadline;
-		goto wait_for_connect;
-	}
+	tcp_discard_init(&cancelled);
+	server_mss = 0;
 
 	/* Only a closed socket can start connecting. */
 	irq = spin_lock_irqsave(&socket->lock);
@@ -8825,6 +11408,36 @@ tcp_connect(
 	 */
 	tcp_connect_source(endpoint);
 
+	/*
+	 * Fast Open (RFC 7413 section 4.2): a socket that set TCP_FASTOPEN,
+	 * while net.tcp.fastopen allows the client, asks for a cookie; with
+	 * data to send and a cookie known for the server, the SYN carries the
+	 * cookie and as much of the data as the server's segment size, less
+	 * the SYN's options, and this end's route let it.
+	 */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	fastopen = endpoint->tcp.tfo_on != 0 && (tcp_fastopen_mode & TCP_FASTOPEN_CLIENT) != 0;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Looks up the cookie and the size the server gave before, when the SYN may carry data. */
+	cookie_length = 0;
+	syn_length = 0;
+	usable = 0;
+	if (fastopen && data_length != 0)
+		usable = tcp_fastopen_cache_lookup(endpoint, cookie, &cookie_length, &server_mss);
+	if (usable) {
+		own_mss = tcp_fastopen_own_mss(endpoint);
+		if (server_mss == 0 || server_mss > own_mss)
+			server_mss = own_mss;
+		syn_length = data_length;
+		if (server_mss <= TCP_OPTIONS_MAX)
+			syn_length = 0;
+		else if (syn_length > server_mss - TCP_OPTIONS_MAX)
+			syn_length = server_mss - TCP_OPTIONS_MAX;
+	}
+
 	/* Starts a new attempt with a fresh generation and sequence space. */
 	irq = spin_lock_irqsave(&socket->lock);
 
@@ -8868,14 +11481,36 @@ tcp_connect(
 	atomic_store_release(&endpoint->tcp.ts_last_sent, tcp_timestamp_now(endpoint));
 	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
 
-	/* A new connection measures its own round trip (ws220-p004). */
+	/* And ECN as net.tcp.ecn asks: RFC 3168's or Accurate ECN; the SYN-ACK says what the peer agrees. */
+	endpoint->tcp.ecn_mode = TCP_ECN_OFF;
+	if (tcp_ecn_mode == TCP_ECN_ON || tcp_ecn_mode == TCP_ECN_ACCURATE)
+		endpoint->tcp.ecn_mode = (uint8_t)tcp_ecn_mode;
+	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
+
+	/* A new connection measures its own round trip. */
 	tcp_rtt_forget_locked(endpoint);
+
+	/*
+	 * Fast Open's option: the cookie (under the shared key, SipHash-2-4 of
+	 * it, as FreeBSD sends it) when the SYN carries data, else a request.
+	 */
+	endpoint->tcp.tfo_option = (uint8_t)fastopen;
+	endpoint->tcp.tfo_cookie_length = 0;
+	endpoint->tcp.tfo_syn_data = (uint8_t)(syn_length != 0);
+	endpoint->tcp.tfo_mss = server_mss;
+	if (syn_length != 0 && endpoint->tcp.tfo_psk_set != 0) {
+		tcp_siphash24(endpoint->tcp.tfo_psk, cookie, cookie_length, endpoint->tcp.tfo_cookie);
+		endpoint->tcp.tfo_cookie_length = (uint8_t)TCP_FASTOPEN_COOKIE_BYTES;
+	} else if (syn_length != 0) {
+		kern_memcpy(endpoint->tcp.tfo_cookie, cookie, cookie_length);
+		endpoint->tcp.tfo_cookie_length = cookie_length;
+	}
 
 	spin_unlock_irqrestore(&socket->lock, irq);
 
 	/* Sends the SYN, retrying a few times when buffers are short. */
 	for (attempt = 0; attempt < 4U; attempt++) {
-		error = tcp_send_reliable(endpoint, TCP_SYN, NULL, NULL, 0, 0);
+		error = tcp_send_reliable(endpoint, TCP_SYN, data, NULL, 0, syn_length);
 		if (error == 0)
 			break;
 		if (error != EAGAIN && error != EBUSY && error != ENOBUFS) {
@@ -8899,6 +11534,186 @@ tcp_connect(
 		return error;
 	}
 
+	/* Succeeded: the SYN went. */
+	*started = generation;
+	return 0;
+}
+
+/*
+ * Gives the segment size this end's route to a connection's peer carries,
+ * which bounds the data a Fast Open SYN takes.
+ */
+static uint32_t
+tcp_fastopen_own_mss(
+	struct tcp_endpoint *endpoint)
+{
+	struct net_device *device;
+	struct in6_addr source6;
+	uint32_t source;
+	uint32_t mss;
+	int ipv6;
+	int error;
+
+	/* The route the SYN will take, and the size over it; RFC 9293's default without one. */
+	ipv6 = inet_socket_speaks_ipv6(&endpoint->tcp.inet);
+	mss = ipv6 ? TCP_FASTOPEN_MSS_DEFAULT6 : TCP_FASTOPEN_MSS_DEFAULT;
+	device = NULL;
+	if (ipv6)
+		error = tcp6_route(endpoint, &device, &source6);
+	else
+		error = tcp_route(endpoint, &device, &source);
+	if (error == 0)
+		mss = tcp_path_mss(endpoint, device, ipv6);
+	if (device != NULL)
+		net_device_release(device);
+
+	/* Succeeded: the size. */
+	return mss;
+}
+
+/*
+ * Sends with an address: on a socket that set TCP_FASTOPEN and has not
+ * connected, an implied connect whose SYN carries the first bytes when a
+ * cookie for the server is known (FreeBSD's way; RFC 7413 section 4.2.2).
+ * The rest, and all of it without a cookie, go once the handshake is done:
+ * a blocking call waits for that, a non-blocking one gives what the SYN
+ * took, or EINPROGRESS when it took nothing.  An address on a socket
+ * already connected is not looked at, as a connected stream has one peer;
+ * one on a socket without Fast Open is refused with EINVAL.
+ */
+static ssize_t
+tcp_fastopen_sendto(
+	struct tcp_endpoint *endpoint,
+	const void *buffer,
+	size_t length,
+	int flags,
+	const struct sockaddr *address,
+	socklen_t address_length)
+{
+	struct socket *socket;
+	unsigned long irq;
+	uint32_t generation;
+	size_t taken;
+	ssize_t result;
+	int fastopen;
+	int closed;
+	int error;
+
+	/* The socket's switch and whether it has begun connecting. */
+	socket = &endpoint->tcp.inet.socket;
+	irq = spin_lock_irqsave(&socket->lock);
+
+	fastopen = endpoint->tcp.tfo_on != 0;
+	closed = endpoint->tcp.state == TCP_CLOSED;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* A connected socket sends as without the address; one without Fast Open does not take one. */
+	if (!closed) {
+		result = tcp_send_bytes(socket, buffer, NULL, 0, length, flags);
+		return result;
+	}
+
+	/* A socket without Fast Open has no way to send before it is connected. */
+	if (!fastopen)
+		return -EINVAL;
+
+	/* The implied connect, with what the SYN may take. */
+	error = tcp_connect_start(endpoint, address, address_length, buffer, length, &generation);
+	if (error != 0)
+		return -(ssize_t)error;
+
+	/* What the SYN took. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	taken = 0;
+	if (endpoint->tcp.tfo_syn_data != 0 && endpoint->tcp.send_count != 0)
+		taken = endpoint->tcp.send_queue[endpoint->tcp.send_first].length;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* All of it went in the SYN. */
+	if (taken == length)
+		return (ssize_t)taken;
+
+	/* The rest after the handshake, which tcp_send_bytes waits for while the call may wait. */
+	result = tcp_send_bytes(socket, (const uint8_t *)buffer + taken, NULL, 0, length - taken, flags);
+	if (result >= 0)
+		return (ssize_t)taken + result;
+	if (taken != 0)
+		return (ssize_t)taken;
+	if (result == -EAGAIN)
+		return -EINPROGRESS;
+
+	/* Nothing went. */
+	return result;
+}
+
+/* Starts or resumes an active connection to a peer. */
+static int
+tcp_connect(
+	struct socket *socket,
+	const struct sockaddr *address,
+	socklen_t length,
+	unsigned io_flags)
+{
+	struct tcp_endpoint *endpoint;
+	struct thread *thread;
+	struct tcp_discard cancelled;
+	uint64_t deadline;
+	uint64_t timeout;
+	uint32_t generation;
+	unsigned long irq;
+	int error;
+	uint64_t sequence;
+
+	/* Starts with the endpoint, the calling thread, an empty discard list and no deadline. */
+	endpoint = tcp_endpoint(socket);
+	thread = thread_current();
+	tcp_discard_init(&cancelled);
+	deadline = 0;
+
+	/*
+	 * STOP/CONT is transparent at the syscall layer.  A redispatched connect
+	 * resumes the existing attempt; an ordinary second connect still
+	 * observes EALREADY/EISCONN as required by the socket API.
+	 */
+	if (thread != NULL && thread->syscall_stop_redispatch) {
+		irq = spin_lock_irqsave(&socket->lock);
+		if (endpoint->tcp.state == TCP_ESTABLISHED) {
+			endpoint->tcp.connect_wait_deadline = 0;
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return 0;
+		}
+
+		/* An error the attempt reported ends the wait with that error. */
+		if (socket->error != 0) {
+			error = socket->error;
+			socket->error = 0;
+			endpoint->tcp.connect_wait_deadline = 0;
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return error;
+		}
+
+		/* An attempt that is gone cannot be resumed. */
+		if (endpoint->tcp.state != TCP_SYN_SENT ||
+		    endpoint->tcp.active_connect_generation == 0) {
+			endpoint->tcp.connect_wait_deadline = 0;
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return ECONNABORTED;
+		}
+
+		/* Resumes the wait for the attempt in progress. */
+		generation = endpoint->tcp.active_connect_generation;
+		deadline = endpoint->tcp.connect_wait_deadline;
+		goto wait_for_connect;
+	}
+
+	/* Starts the attempt: the peer recorded, the SYN sent (with Fast Open's request when the socket set it). */
+	error = tcp_connect_start(endpoint, address, length, NULL, 0, &generation);
+	if (error != 0)
+		return error;
+
 	/* A non-blocking connect completes through the timer and poll. */
 	if ((io_flags & SOCKET_IO_NONBLOCK) != 0)
 		return EINPROGRESS;
@@ -8919,6 +11734,7 @@ tcp_connect(
 		}
 	}
 
+	/* Records the deadline, so a redispatched connect waits for the same one. */
 	endpoint->tcp.connect_wait_deadline = deadline;
 wait_for_connect:
 	/* Waits for the handshake, a failure, or the deadline. */
@@ -8984,11 +11800,15 @@ tcp_sendto(
 {
 	ssize_t result;
 
-	(void)address_length;
-
-	/* Rejects an address, or a missing buffer. */
-	if (address != NULL || (buffer == NULL && length != 0))
+	/* Rejects a missing buffer. */
+	if (buffer == NULL && length != 0)
 		return -EINVAL;
+
+	/* An address: Fast Open's implied connect (tcp_fastopen_sendto). */
+	if (address != NULL) {
+		result = tcp_fastopen_sendto(tcp_endpoint(socket), buffer, length, flags, address, address_length);
+		return result;
+	}
 
 	/* Sends from the kernel buffer. */
 	result = tcp_send_bytes(socket, buffer, NULL, 0, length, flags);
@@ -9043,6 +11863,9 @@ tcp_send_bytes(
 	int standard_only;
 	int resize;
 	int room;
+	int grow;
+	int grow_tried;
+	int early;
 	int error;
 	uint64_t sequence;
 
@@ -9058,6 +11881,32 @@ tcp_send_bytes(
 	 * connection (a reset: ECONNRESET) is told once, first.
 	 */
 	irq = spin_lock_irqsave(&socket->lock);
+
+	/*
+	 * A Fast Open child that accept(2) gave before its handshake ended,
+	 * and a Fast Open client whose SYN went, send once established: a
+	 * write waits for that, as one on a connecting socket would, or fails
+	 * with EAGAIN when it may not wait.
+	 */
+	for (;;) {
+		early = endpoint->tcp.state == TCP_SYN_RECEIVED && endpoint->tcp.tfo_early != 0;
+		if (endpoint->tcp.state == TCP_SYN_SENT && endpoint->tcp.tfo_on != 0)
+			early = 1;
+		if (!early || socket->error != 0)
+			break;
+		if ((flags & MSG_DONTWAIT) != 0 || thread == NULL) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return -EAGAIN;
+		}
+
+		/* Sleeps on the send queue until the handshake lets data go early, or a signal comes. */
+		sequence = waitq_sequence(&socket->send_waitq);
+		error = waitq_sleep(&socket->send_waitq, &socket->lock, sequence, 0, WAITQ_INTERRUPTIBLE);
+		if (error == EINTR) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return -EINTR;
+		}
+	}
 
 	error = 0;
 	if (endpoint->tcp.state != TCP_ESTABLISHED && endpoint->tcp.state != TCP_CLOSE_WAIT) {
@@ -9080,7 +11929,7 @@ tcp_send_bytes(
 	/*
 	 * A connection sends while it is established, and after the peer's FIN
 	 * too (CLOSE_WAIT): the peer shut only its own writing and still reads
-	 * the answer (RFC 793; BUG-151, a client's request, SHUT_WR, then the
+	 * the answer (RFC 793: a client's request, SHUT_WR, then the
 	 * answer).
 	 */
 	if (endpoint->tcp.state != TCP_ESTABLISHED &&
@@ -9137,11 +11986,14 @@ tcp_send_bytes(
 		 * Waits for room rather than for silence: several segments may
 		 * be queued, so the send proceeds as long as the ring has a
 		 * free entry and the windows have space for this many more
-		 * bytes.  Past the first segment the call returns instead.
+		 * bytes.  A full ring the buffer asks to be larger grows first,
+		 * once for each look at the room.  Past the first segment the
+		 * call returns instead.
 		 */
+		grow_tried = 0;
 		for (;;) {
 			irq = spin_lock_irqsave(&socket->lock);
-			room = endpoint->tcp.send_count < TCP_SEND_QUEUE_MAX &&
+			room = endpoint->tcp.send_count < endpoint->tcp.send_capacity &&
 			    tcp_send_room_locked(endpoint, chunk) &&
 			    tcp_send_buffer_room_locked(endpoint, chunk) &&
 			    (chunk <= TCP_SEGMENT_MAX ||
@@ -9149,6 +12001,15 @@ tcp_send_bytes(
 			if (room) {
 				spin_unlock_irqrestore(&socket->lock, irq);
 				break;
+			}
+
+			/* A ring that alone holds the segment back grows, and the room is looked at again. */
+			grow = !grow_tried && tcp_send_ring_wants_locked(endpoint, chunk);
+			if (grow) {
+				spin_unlock_irqrestore(&socket->lock, irq);
+				grow_tried = 1;
+				(void)tcp_send_ring_grow(endpoint);
+				continue;
 			}
 
 			/* What was queued already is the call's result. */
@@ -9175,6 +12036,9 @@ tcp_send_bytes(
 			spin_unlock_irqrestore(&socket->lock, irq);
 			if (error == EINTR)
 				return -EINTR;
+
+			/* Woken: a ring still full may grow again. */
+			grow_tried = 0;
 		}
 
 		/* Our own traffic also restarts the idle period. */
@@ -9306,7 +12170,7 @@ tcp_recvfrom(
 	/*
 	 * After the peer's FIN was read once (its end-of-file marker taken),
 	 * every later read reports the end again instead of waiting for data
-	 * that cannot come (BUG-151: a client that shut its own side first
+	 * that cannot come (a client that shut its own side first
 	 * reaches TIME_WAIT, and its second read slept for ever).
 	 */
 	if ((endpoint->tcp.state == TCP_LAST_ACK ||
@@ -9387,9 +12251,9 @@ tcp_recvfrom(
 	 * persist timer each time the queue fills.  A window that was not
 	 * nearly closed is left to the next acknowledgement.  This stack's own
 	 * sender sends a segment it put beyond a closed or too small window
-	 * again when an acknowledgement shows the window takes it (ws220-p005);
+	 * again when an acknowledgement shows the window takes it;
 	 * a segment refused for want of room although the window took it is
-	 * resent on duplicate acknowledgements or the timer (p007 keeps the
+	 * resent on duplicate acknowledgements or the timer (that keeps the
 	 * window's promise).
 	 */
 	window = tcp_receive_window(endpoint);
@@ -9765,11 +12629,11 @@ tcp_receive_tune_locked(
 }
 
 /*
- * Takes a receive buffer SO_RCVBUF set (the socket layer has stored its
- * bytes): the buffer no longer grows by itself, and the queue's packet
- * limit follows the bytes as far as the shared budget lets it (no fewer
- * than the default), so that a buffer larger than the default is a larger
- * window too.
+ * Takes a buffer SO_SNDBUF or SO_RCVBUF set (the socket layer has stored
+ * its bytes): the buffer no longer grows by itself.  For the receive
+ * buffer, the queue's packet limit follows the bytes as far as the shared
+ * budget lets it (no fewer than the default), so that a buffer larger than
+ * the default is a larger window too.
  */
 static void
 tcp_buffer_changed(
@@ -9780,12 +12644,20 @@ tcp_buffer_changed(
 	unsigned long irq;
 	unsigned packets;
 
-	/* Only the receive buffer concerns the window. */
+	/* A send buffer SO_SNDBUF set stays as set: its automatic sizing ends. */
+	endpoint = tcp_endpoint(socket);
+	if (option == SO_SNDBUF) {
+		irq = spin_lock_irqsave(&socket->lock);
+		endpoint->tcp.send_auto = 0;
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return;
+	}
+
+	/* Otherwise only the receive buffer concerns the window. */
 	if (option != SO_RCVBUF)
 		return;
 
 	/* Fixes the buffer and sets the packets it takes. */
-	endpoint = tcp_endpoint(socket);
 	irq = spin_lock_irqsave(&socket->lock);
 
 	endpoint->tcp.receive_auto = 0;
@@ -9936,8 +12808,13 @@ tcp_close(
 	struct tcp_socket *queued;
 	unsigned long irq;
 
-	/* A connection sends its FIN; a child leaves its listener. */
+	/* A connection sends its FIN; a child leaves its listener, and the pending Fast Open connections. */
 	endpoint = tcp_endpoint(socket);
+	irq = spin_lock_irqsave(&socket->lock);
+
+	tcp_fastopen_pending_give_locked(endpoint);
+
+	spin_unlock_irqrestore(&socket->lock, irq);
 	if (endpoint->tcp.state == TCP_ESTABLISHED ||
 	    endpoint->tcp.state == TCP_CLOSE_WAIT)
 		(void)tcp_shutdown(socket, SHUT_RDWR);
@@ -9995,7 +12872,11 @@ tcp_close(
 
 	tcp_retransmit_clear(endpoint);
 	tcp_reorder_free(endpoint);
-	kern_free(endpoint);
+	kern_free(endpoint->tcp.send_queue);
+	endpoint->tcp.send_queue = NULL;
+
+	/* The endpoint itself, once no device holds a segment of it. */
+	tcp_tsq_free(endpoint);
 }
 
 /* Reports whether the wait a closing connection is making is over. */
@@ -10005,17 +12886,26 @@ tcp_drain_done(
 	enum tcp_drain until)
 {
 	unsigned index;
+	unsigned slot;
 
 	/* Room for one more segment. */
-	if (until == TCP_DRAIN_ROOM)
-		return endpoint->tcp.send_count < TCP_SEND_QUEUE_MAX;
+	if (until == TCP_DRAIN_ROOM) {
+		/* The ring has room while it is not full. */
+		if (endpoint->tcp.send_count < endpoint->tcp.send_capacity)
+			return 1;
+
+		/* The ring is full. */
+		return 0;
+	}
 
 	/* No outstanding segment carries data; a FIN alone does not count. */
 	for (index = 0; index < endpoint->tcp.send_count; index++) {
-		if (endpoint->tcp.send_queue[(endpoint->tcp.send_first + index) %
-		    TCP_SEND_QUEUE_MAX].length != 0)
+		slot = tcp_send_slot(endpoint, index);
+		if (endpoint->tcp.send_queue[slot].length != 0)
 			return 0;
 	}
+
+	/* Succeeded: nothing outstanding carries data. */
 	return 1;
 }
 
@@ -10562,7 +13452,7 @@ tcp_poll(
 		if (!socket->write_shutdown &&
 		    (endpoint->tcp.state == TCP_ESTABLISHED ||
 		     endpoint->tcp.state == TCP_CLOSE_WAIT) &&
-		    endpoint->tcp.send_count < TCP_SEND_QUEUE_MAX)
+		    endpoint->tcp.send_count < endpoint->tcp.send_capacity)
 			result |= events & (POLLOUT | POLLWRNORM);
 		if (endpoint->tcp.state == TCP_SYN_SENT && socket->error != 0)
 			result |= events & (POLLOUT | POLLWRNORM);
@@ -10571,7 +13461,7 @@ tcp_poll(
 		 * or reset, or a read shutdown) or the socket is closing.  Our own
 		 * SHUT_WR is not a hangup: it only stops POLLOUT above, so a
 		 * client that sent a request and shut its side still sleeps until
-		 * the answer comes (BUG-151, as Linux and FreeBSD do).
+		 * the answer comes (as Linux and FreeBSD do).
 		 */
 		if (socket->read_shutdown ||
 		    endpoint->tcp.state == TCP_CLOSE_WAIT ||
@@ -10743,29 +13633,101 @@ tcp_listener_matches(
 	return TCP_MATCH_NONE;
 }
 
-/* Creates a half-open child for a SYN that reached a listener. */
+/*
+ * Answers a SYN that reached a listener: with a half-open child, or with a
+ * SYN cookie and no child at all.  A SYN with a valid Fast Open cookie and
+ * data has its data taken by the child (*packet is then NULL), which goes
+ * to the accept queue at once, still in SYN_RECEIVED.
+ */
 static struct tcp_endpoint *
 tcp_passive_syn(
 	struct tcp_endpoint *listener,
 	const struct tcp_segment_addresses *addresses,
 	uint16_t source_port,
-	uint32_t sequence,
-	uint32_t offered_mss,
-	int offered_wscale,
-	int offered_sack,
-	int offered_timestamps,
-	uint32_t timestamp)
+	const struct tcp_syn_offer *offer,
+	struct packet_buf **packet)
 {
 	struct socket *created;
 	struct tcp_endpoint *child;
+	struct packet_buf *data;
+	uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES];
 	unsigned long irq;
-	unsigned packets;
+	unsigned cookies;
+	unsigned fastopen;
+	void *pulled;
+	int listening;
+	int half_full;
+	int full;
+	int use_cookie;
+	int tfo_listener;
+	int tfo_cookie;
+	int tfo_valid;
+	int tfo_data;
 	int error;
+
+	/* Where the listener's backlog stands, and whether it takes Fast Open. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	listening = listener->tcp.state == TCP_LISTEN;
+	half_full = listener->tcp.half_open_count >= listener->tcp.listen_backlog;
+	full = listener->tcp.half_open_count + listener->tcp.accept_count >= listener->tcp.listen_backlog;
+	tfo_listener = listener->tcp.tfo_on != 0;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* A socket no longer listening takes nothing. */
+	if (!listening)
+		return NULL;
+
+	/*
+	 * A SYN cookie under net.tcp.syncookies: when the half-open
+	 * connections alone fill the backlog, never because the application
+	 * accepts slowly (or always, to test them).
+	 */
+	cookies = tcp_syncookies_mode;
+	use_cookie = 0;
+	if (cookies == TCP_SYNCOOKIES_ALWAYS)
+		use_cookie = 1;
+	else if (cookies == TCP_SYNCOOKIES_ON && half_full)
+		use_cookie = 1;
+	if (use_cookie) {
+		tcp_syncookie_send(listener, addresses, source_port, offer);
+		return NULL;
+	}
+
+	/* A backlog that the connections waiting for accept(2) fill drops the SYN; the peer sends it again. */
+	if (full)
+		return NULL;
+
+	/*
+	 * Fast Open (RFC 7413 section 4.2.2), for a listener that set
+	 * TCP_FASTOPEN while net.tcp.fastopen allows the server, and a SYN
+	 * with the option: the SYN-ACK gives the client's cookie made afresh,
+	 * and the SYN's data is taken when its cookie checks and the system's
+	 * Fast Open connections still waiting for their handshake leave room.
+	 */
+	fastopen = tcp_fastopen_mode;
+	tfo_cookie = 0;
+	tfo_valid = 0;
+	if (tfo_listener && (fastopen & TCP_FASTOPEN_SERVER) != 0 && offer->fastopen) {
+		tfo_valid = tcp_fastopen_server_cookie(addresses, offer, cookie);
+		tfo_cookie = 1;
+	}
+
+	/* Data on the SYN counts against the limit of pending Fast Open connections. */
+	tfo_data = 0;
+	if (tfo_valid && offer->data_length != 0)
+		tfo_data = tcp_fastopen_pending_take();
 
 	/* Creates the child socket, of the listener's family. */
 	error = socket_create(listener->tcp.inet.family, SOCK_STREAM, IPPROTO_TCP, &created);
-	if (error != 0)
+	if (error != 0) {
+		if (tfo_data)
+			atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
 		return NULL;
+	}
+
+	/* The new socket's endpoint is the child connection. */
 	child = tcp_endpoint(created);
 
 	/* The listener must still listen and have backlog room. */
@@ -10776,8 +13738,108 @@ tcp_passive_syn(
 	    listener->tcp.listen_backlog) {
 		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 		socket_release(created);
+		if (tfo_data)
+			atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
 		return NULL;
 	}
+
+	/* The child takes what the SYN offers and what the listener passes on. */
+	tcp_child_inherit_locked(child, listener, addresses, source_port, offer);
+
+	/* Its Fast Open: the cookie its SYN-ACK gives, and whether it took the SYN's data. */
+	if (tfo_cookie) {
+		child->tcp.tfo_on = 1;
+		child->tcp.tfo_option = 1;
+		child->tcp.tfo_cookie_length = (uint8_t)TCP_FASTOPEN_COOKIE_BYTES;
+		kern_memcpy(child->tcp.tfo_cookie, cookie, TCP_FASTOPEN_COOKIE_BYTES);
+		child->tcp.counters.fastopen_cookies_sent++;
+	}
+
+	/* Counts a SYN that offered a cookie but whose data was not accepted early. */
+	if (offer->fastopen && offer->cookie_length != 0 && !tfo_data)
+		child->tcp.counters.fastopen_fallbacks++;
+	if (tfo_data) {
+		child->tcp.tfo_syn_data = 1;
+		child->tcp.tfo_early = 1;
+		child->tcp.tfo_pending = 1;
+	}
+
+	/* Queues the child as half open on the listener. */
+	child->tcp.queue_next = listener->tcp.half_open_head;
+	listener->tcp.half_open_head = &child->tcp;
+	listener->tcp.half_open_count++;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/*
+	 * The SYN's data, taken: the child's receive queue holds it and
+	 * receive_next moves past it, so the SYN-ACK acknowledges it (RFC
+	 * 7413 section 4.2.2, step 4).  No one else sees the child yet.
+	 */
+	if (tfo_data) {
+		data = *packet;
+		*packet = NULL;
+		pulled = packet_buf_pull(data, offer->header_length);
+		if (pulled == NULL)
+			packet_buf_free(data);
+		else
+			(void)socket_enqueue_stream_advance(&child->tcp.inet.socket, data, &child->tcp.receive_next);
+
+		/* Counted as data that came, and as Fast Open's. */
+		irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
+
+		child->tcp.counters.data_bytes_in += offer->data_length;
+		child->tcp.counters.fastopen_data_accepted++;
+		child->tcp.last_data_in_ticks = sched_ticks();
+
+		spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
+	}
+
+	/* Answers with a SYN-ACK, dropping the child when that fails. */
+	irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
+
+	child->tcp.state = TCP_SYN_RECEIVED;
+
+	spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
+
+	/* Sends the SYN-ACK. */
+	error = tcp_send_reliable(child, TCP_SYN | TCP_ACK, NULL, NULL, 0, 0);
+	if (error != 0) {
+		tcp_listener_remove(child);
+		irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
+
+		tcp_fastopen_pending_give_locked(child);
+
+		spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
+		socket_release(created);
+		return NULL;
+	}
+
+	/* A child that took the SYN's data goes to accept(2) now, before its handshake ends. */
+	if (tfo_data)
+		tcp_listener_established(child);
+
+	/* Reports the half-open child. */
+	return child;
+}
+
+/*
+ * Gives a new child of a listener what a SYN offers and what the listener
+ * passes on: its addresses and ports, the peer's options, ECN, its initial
+ * sequence number, and the listener's timeouts, options and buffers.  The
+ * caller holds the listener's lock; the child is not yet where a segment
+ * finds it.
+ */
+static void
+tcp_child_inherit_locked(
+	struct tcp_endpoint *child,
+	struct tcp_endpoint *listener,
+	const struct tcp_segment_addresses *addresses,
+	uint16_t source_port,
+	const struct tcp_syn_offer *offer)
+{
+	unsigned packets;
+	unsigned user_mss;
 
 	/* The child inherits the listener's address, options, and timeouts. */
 	tcp_child_addresses(child, listener, addresses);
@@ -10785,33 +13847,36 @@ tcp_passive_syn(
 	child->tcp.inet.remote_port = source_port;
 	child->tcp.inet.ifindex = listener->tcp.inet.ifindex;
 	child->tcp.inet.inet_flags = INET_SOCKET_BOUND | INET_SOCKET_CONNECTED;
-	child->tcp.receive_next = sequence + 1U;
-	child->tcp.peer_mss = offered_mss;
+	child->tcp.receive_next = offer->sequence + 1U;
+	child->tcp.peer_mss = offer->mss;
 
 	/* A SYN that offers window scaling is answered with the option, and both ends then scale (RFC 7323). */
-	if (offered_wscale >= 0) {
+	if (offer->wscale >= 0) {
 		child->tcp.wscale_offered = 1;
 		child->tcp.wscale_on = 1;
-		child->tcp.peer_wscale = (uint8_t)offered_wscale;
+		child->tcp.peer_wscale = (uint8_t)offer->wscale;
 		child->tcp.receive_wscale = TCP_RECEIVE_WSCALE;
 	}
 
 	/* A SYN that offers selective acknowledgements is answered with SACK-Permitted, and both ends use them. */
-	child->tcp.sack_offered = (uint8_t)(offered_sack != 0);
-	child->tcp.sack_on = (uint8_t)(offered_sack != 0);
+	child->tcp.sack_offered = (uint8_t)(offer->sack != 0);
+	child->tcp.sack_on = (uint8_t)(offer->sack != 0);
 
 	/*
 	 * A SYN that offers timestamps, while net.tcp.timestamps is on, is
 	 * answered with them, echoing its TSval, and both ends use them.
 	 */
-	if (offered_timestamps && tcp_timestamps_enabled != 0) {
+	if (offer->timestamps && tcp_timestamps_enabled != 0) {
 		child->tcp.ts_offered = 1;
 		child->tcp.ts_on = 1;
-		child->tcp.ts_recent = timestamp;
+		child->tcp.ts_recent = offer->timestamp;
 		child->tcp.ts_recent_ticks = sched_ticks();
 		child->tcp.ts_offset = tcp_timestamp_offset(child);
 		atomic_store_release(&child->tcp.ts_last_sent, tcp_timestamp_now(child));
 	}
+
+	/* ECN as the SYN asks and net.tcp.ecn allows. */
+	tcp_ecn_passive_syn(child, offer->ecn);
 
 	/* The initial sequence number, from the clock and the four-tuple just set. */
 	child->tcp.send_next = tcp_initial_sequence(child);
@@ -10823,7 +13888,17 @@ tcp_passive_syn(
 	    listener->tcp.inet.socket.send_timeout_ticks;
 	child->tcp.maxunack = listener->tcp.maxunack;
 	child->tcp.maxunack_seconds = listener->tcp.maxunack_seconds;
-	child->tcp.cc = listener->tcp.cc;
+
+	/*
+	 * The congestion control the listener chose with TCP_CONGESTION, or
+	 * else the system's default now (net.tcp.congestion), as Linux gives
+	 * an accepted connection: the listener's own was the default when it
+	 * was made, which may since have changed.
+	 */
+	child->tcp.cc = tcp_cc_default();
+	child->tcp.cc_chosen = listener->tcp.cc_chosen;
+	if (listener->tcp.cc_chosen != 0)
+		child->tcp.cc = listener->tcp.cc;
 	child->tcp.keepalive_idle = listener->tcp.keepalive_idle;
 	child->tcp.keepalive_idle_ms = listener->tcp.keepalive_idle_ms;
 	child->tcp.keepalive_interval = listener->tcp.keepalive_interval;
@@ -10831,6 +13906,8 @@ tcp_passive_syn(
 	child->tcp.keepalive_count = listener->tcp.keepalive_count;
 	child->tcp.inet.tos = listener->tcp.inet.tos;
 	child->tcp.inet.tclass = listener->tcp.inet.tclass;
+	user_mss = atomic_load_acquire(&listener->tcp.user_mss);
+	atomic_store_release(&child->tcp.user_mss, user_mss);
 	child->tcp.inet.socket.reuse_address =
 	    listener->tcp.inet.socket.reuse_address;
 	child->tcp.inet.bind_reuse_address =
@@ -10849,29 +13926,965 @@ tcp_passive_syn(
 		(void)tcp_receive_packets_set_locked(child, packets);
 	}
 
-	child->tcp.queue_next = listener->tcp.half_open_head;
-	listener->tcp.half_open_head = &child->tcp;
-	listener->tcp.half_open_count++;
+	/* A send buffer SO_SNDBUF set on the listener is the child's too, fixed in the same way. */
+	if (TCP_SEND_AUTO != 0U && listener->tcp.send_auto == 0) {
+		child->tcp.send_auto = 0;
+		child->tcp.inet.socket.send_hiwat_bytes = listener->tcp.inet.socket.send_hiwat_bytes;
+	}
+}
+
+/*
+ * Sets TCP_FASTOPEN on a socket, by FreeBSD's rules: EPERM while
+ * net.tcp.fastopen allows neither side, or on a listener while it does
+ * not allow the server; EINVAL on a socket past connecting.  The struct's
+ * key, given to a socket that will connect, is kept for its SYN.
+ */
+static int
+tcp_fastopen_set(
+	struct tcp_endpoint *endpoint,
+	const void *value,
+	socklen_t length)
+{
+	struct tcp_fastopen argument;
+	unsigned long irq;
+	unsigned mode;
+	int full;
+	int error;
+
+	/* An int at least, or the whole struct. */
+	if (value == NULL || length < sizeof(int))
+		return EINVAL;
+	kern_memset(&argument, 0, sizeof(argument));
+	full = length >= sizeof(argument);
+	if (full)
+		kern_memcpy(&argument, value, sizeof(argument));
+	else
+		kern_memcpy(&argument.enable, value, sizeof(int));
+
+	/* Nothing while net.tcp.fastopen allows neither side. */
+	mode = tcp_fastopen_mode;
+	if ((mode & (TCP_FASTOPEN_CLIENT | TCP_FASTOPEN_SERVER)) == 0)
+		return EPERM;
+
+	/* Only a socket that has not begun connecting, or a listener while the server is allowed. */
+	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+	error = 0;
+	if (endpoint->tcp.state != TCP_CLOSED && endpoint->tcp.state != TCP_LISTEN)
+		error = EINVAL;
+	else if (argument.enable != 0 && endpoint->tcp.state == TCP_LISTEN && (mode & TCP_FASTOPEN_SERVER) == 0)
+		error = EPERM;
+	if (error == 0) {
+		endpoint->tcp.tfo_on = (uint8_t)(argument.enable != 0);
+		endpoint->tcp.tfo_psk_set = 0;
+		if (argument.enable != 0 && full && endpoint->tcp.state == TCP_CLOSED) {
+			kern_memcpy(endpoint->tcp.tfo_psk, argument.psk, TCP_FASTOPEN_PSK_LEN);
+			endpoint->tcp.tfo_psk_set = 1;
+		}
+	}
+
+	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
+
+	/* Refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the switch is set. */
+	return 0;
+}
+
+/*
+ * Looks a server up in the client's Fast Open cache: its cookie and
+ * segment size.  Reports whether it has a cookie Fast Open may use now
+ * (none, or a path that failed recently, is a plain handshake that asks
+ * for one).
+ */
+static int
+tcp_fastopen_cache_lookup(
+	struct tcp_endpoint *endpoint,
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN],
+	uint8_t *cookie_length,
+	uint32_t *mss)
+{
+	struct tcp_fastopen_server *server;
+	unsigned long irq;
+	uint64_t now;
+	int usable;
+
+	/* The server's entry, if the cache has it, and whether its cookie may go now. */
+	usable = 0;
+	*cookie_length = 0;
+	*mss = 0;
+	now = sched_ticks();
+	irq = spin_lock_irqsave(&tcp_fastopen_lock);
+
+	server = tcp_fastopen_cache_find_locked(endpoint);
+	if (server != NULL) {
+		server->used_ticks = now;
+		if (server->disabled_until != 0 && now >= server->disabled_until)
+			server->disabled_until = 0;
+		if (server->disabled_until == 0 && server->cookie_length != 0) {
+			kern_memcpy(cookie, server->cookie, server->cookie_length);
+			*cookie_length = server->cookie_length;
+			*mss = server->mss;
+			usable = 1;
+		}
+	}
+
+	spin_unlock_irqrestore(&tcp_fastopen_lock, irq);
+
+	/* Succeeded: whether a cookie was found. */
+	return usable;
+}
+
+/*
+ * Notes what a server's SYN-ACK said in the client's Fast Open cache: the
+ * cookie and segment size it gave, or (cookie_length 0 with disable) that
+ * Fast Open to it failed, which it goes without for
+ * TCP_FASTOPEN_DISABLE_MS (RFC 7413 section 4.1.3.1).  A server not yet
+ * cached takes the least recently used entry.
+ */
+static void
+tcp_fastopen_cache_update(
+	struct tcp_endpoint *endpoint,
+	const uint8_t *cookie,
+	uint8_t cookie_length,
+	uint32_t mss,
+	int disable)
+{
+	struct tcp_fastopen_server *server;
+	unsigned long irq;
+	unsigned index;
+	uint64_t now;
+
+	/* The server's entry, or the free or least recently used one for it. */
+	now = sched_ticks();
+	irq = spin_lock_irqsave(&tcp_fastopen_lock);
+
+	server = tcp_fastopen_cache_find_locked(endpoint);
+	if (server == NULL) {
+		server = &tcp_fastopen_cache[0];
+		for (index = 1; index < TCP_FASTOPEN_CACHE_SIZE; index++) {
+			if (server->family != 0 && (tcp_fastopen_cache[index].family == 0 ||
+			    tcp_fastopen_cache[index].used_ticks < server->used_ticks))
+				server = &tcp_fastopen_cache[index];
+		}
+
+		/* Starts the entry over for this server. */
+		kern_memset(server, 0, sizeof(*server));
+		server->family = inet_socket_speaks_ipv6(&endpoint->tcp.inet) ? AF_INET6 : AF_INET;
+		server->address = endpoint->tcp.inet.remote_address;
+		server->address6 = endpoint->tcp.inet.remote6;
+		server->port = endpoint->tcp.inet.remote_port;
+	}
+
+	/* What the SYN-ACK said. */
+	server->used_ticks = now;
+	if (disable) {
+		server->cookie_length = 0;
+		server->mss = 0;
+		if (server->disabled_until == 0)
+			server->disabled_until = now + kern_ms_to_ticks(TCP_FASTOPEN_DISABLE_MS);
+	} else if (cookie_length != 0) {
+		kern_memcpy(server->cookie, cookie, cookie_length);
+		server->cookie_length = cookie_length;
+		server->mss = mss;
+		server->disabled_until = 0;
+	}
+
+	spin_unlock_irqrestore(&tcp_fastopen_lock, irq);
+}
+
+/* Finds a connection's server in the client's Fast Open cache (NULL: not cached); under tcp_fastopen_lock. */
+static struct tcp_fastopen_server *
+tcp_fastopen_cache_find_locked(
+	struct tcp_endpoint *endpoint)
+{
+	struct tcp_fastopen_server *server;
+	unsigned family;
+	unsigned index;
+	int same;
+
+	/* The family, then each entry of it with the same address and port. */
+	family = inet_socket_speaks_ipv6(&endpoint->tcp.inet) ? AF_INET6 : AF_INET;
+	for (index = 0; index < TCP_FASTOPEN_CACHE_SIZE; index++) {
+		server = &tcp_fastopen_cache[index];
+		if (server->family != family || server->port != endpoint->tcp.inet.remote_port)
+			continue;
+		if (family == AF_INET6)
+			same = in6_equal(&server->address6, &endpoint->tcp.inet.remote6);
+		else
+			same = server->address == endpoint->tcp.inet.remote_address;
+		if (same)
+			return server;
+	}
+
+	/* Not cached. */
+	return NULL;
+}
+
+/*
+ * Makes the data of a client's Fast Open SYN, which the SYN-ACK did not
+ * acknowledge, the connection's first segment, unsent for the output retry
+ * to send at once: the SYN's entry, the only one, loses its SYN and the
+ * sequence number it took.  Its next sending is a resend, never timed.
+ * Under the socket lock.
+ */
+static void
+tcp_fastopen_unsend_locked(
+	struct tcp_endpoint *endpoint)
+{
+	struct tcp_pending *entry;
+
+	/* The SYN's entry becomes a data segment after the SYN. */
+	entry = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+	entry->sequence++;
+	entry->advance--;
+	entry->flags = TCP_ACK | TCP_PSH;
+	entry->rewound = 1;
+	entry->retransmitted = 1;
+	entry->sacked = 0;
+	entry->lost = 0;
+
+	/* While a thread is sending, the timer resends it at once instead (as a Packet Too Big's rewind does). */
+	if (endpoint->tcp.send_flushing != 0) {
+		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_PROBE;
+		endpoint->tcp.retransmit_deadline = sched_ticks();
+		return;
+	}
+
+	/* Marks every queued segment as not yet sent. */
+	endpoint->tcp.send_unsent = endpoint->tcp.send_count;
+
+	/* No timer runs for it until it goes; the output retry sends it on the network worker's next pass. */
+	endpoint->tcp.retransmit_deadline = 0;
+	endpoint->tcp.retransmit_count = 0;
+	endpoint->tcp.retransmit_since = 0;
+	endpoint->tcp.retransmit_refused = 0;
+	endpoint->tcp.retransmit_immediate = 0;
+	endpoint->tcp.output_retry_on_pass = 1;
+	endpoint->tcp.output_retry_deadline = sched_ticks();
+}
+
+/*
+ * Reads a SYN's Fast Open option (RFC 7413 section 4.1.1: kind 34, length
+ * 2 for a request or 6 to 18, even, with a cookie).  Reports whether the
+ * segment carries a valid one, and its cookie (cookie_length 0: a
+ * request); one with an invalid length is ignored, as the RFC says.
+ */
+static int
+tcp_fastopen_option(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	uint8_t cookie[TCP_FASTOPEN_MAX_COOKIE_LEN],
+	uint8_t *cookie_length)
+{
+	const uint8_t *options;
+	size_t length;
+	size_t at;
+	uint8_t kind;
+	uint8_t size;
+
+	/* The options between the fixed header and the data. */
+	options = (const uint8_t *)(tcp + 1);
+	length = header_length - sizeof(*tcp);
+	*cookie_length = 0;
+
+	/* Each option in turn until the Fast Open option is found or the options end. */
+	at = 0;
+	while (at < length) {
+		kind = options[at];
+
+		/* The end of the options. */
+		if (kind == TCP_OPTION_END)
+			break;
+
+		/* A padding byte is a single byte long. */
+		if (kind == TCP_OPTION_NOP) {
+			at++;
+			continue;
+		}
+
+		/* An option with a length: one that does not fit ends the list. */
+		if (at + 1U >= length)
+			break;
+
+		/* Reads the option's length; one too short or running past the options ends the list. */
+		size = options[at + 1U];
+		if (size < 2U || at + size > length)
+			break;
+
+		/* The Fast Open option, a request or a cookie of a valid length. */
+		if (kind == TCP_OPTION_FASTOPEN) {
+			if (size == 2U)
+				return 1;
+			if (size < 2U + TCP_FASTOPEN_MIN_COOKIE_LEN || size > 2U + TCP_FASTOPEN_MAX_COOKIE_LEN ||
+			    (size & 1U) != 0)
+				return 0;
+			*cookie_length = (uint8_t)(size - 2U);
+			kern_memcpy(cookie, &options[at + 2U], *cookie_length);
+			return 1;
+		}
+
+		/* Any other option is skipped by its length. */
+		at += size;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Makes a client's Fast Open cookie under the server's current key, and
+ * tells whether the cookie the SYN carries checks under that key or the
+ * one before it (RFC 7413 section 4.1.2).  The key is made at the first
+ * call and replaced every TCP_FASTOPEN_KEY_PERIOD_MS.
+ */
+static int
+tcp_fastopen_server_cookie(
+	const struct tcp_segment_addresses *addresses,
+	const struct tcp_syn_offer *offer,
+	uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES])
+{
+	uint8_t key[TCP_SIPHASH_KEY_BYTES];
+	uint8_t fresh[TCP_SIPHASH_KEY_BYTES];
+	uint8_t previous[TCP_SIPHASH_KEY_BYTES];
+	uint8_t old_cookie[TCP_FASTOPEN_COOKIE_BYTES];
+	unsigned long irq;
+	unsigned count;
+	uint64_t now;
+	uint64_t period;
+	int stale;
+	int made;
+	int same;
+	int valid;
+	int error;
+
+	/* A key made beforehand, in case the current one is missing or old (the generator is not called under the lock). */
+	error = kern_random_read(fresh, sizeof(fresh), 0);
+	made = error == 0;
+
+	/* The current key and the one before it, replaced when old. */
+	now = sched_ticks();
+	period = kern_ms_to_ticks(TCP_FASTOPEN_KEY_PERIOD_MS);
+	irq = spin_lock_irqsave(&tcp_fastopen_lock);
+
+	stale = tcp_fastopen_key_count == 0 || now - tcp_fastopen_key_ticks >= period;
+	if (stale && made) {
+		kern_memcpy(tcp_fastopen_keys[1], tcp_fastopen_keys[0], TCP_SIPHASH_KEY_BYTES);
+		kern_memcpy(tcp_fastopen_keys[0], fresh, TCP_SIPHASH_KEY_BYTES);
+		if (tcp_fastopen_key_count < 2U)
+			tcp_fastopen_key_count++;
+		tcp_fastopen_key_ticks = now;
+	}
+
+	/* Takes copies of both keys to use after the lock is released. */
+	count = tcp_fastopen_key_count;
+	kern_memcpy(key, tcp_fastopen_keys[0], TCP_SIPHASH_KEY_BYTES);
+	kern_memcpy(previous, tcp_fastopen_keys[1], TCP_SIPHASH_KEY_BYTES);
+
+	spin_unlock_irqrestore(&tcp_fastopen_lock, irq);
+
+	/* No key yet (the generator failed): no cookie, and none checks. */
+	valid = 0;
+	if (count == 0) {
+		kern_memset(cookie, 0, TCP_FASTOPEN_COOKIE_BYTES);
+		kern_memset_explicit(fresh, 0, sizeof(fresh));
+		return 0;
+	}
+
+	/* The cookie under the current key, and whether the SYN's is it or the one under the key before. */
+	tcp_fastopen_address_cookie(key, addresses, cookie);
+	if (offer->cookie_length == TCP_FASTOPEN_COOKIE_BYTES) {
+		same = kern_memcmp(offer->cookie, cookie, TCP_FASTOPEN_COOKIE_BYTES) == 0;
+		if (same)
+			valid = 1;
+		if (!same && count > 1U) {
+			tcp_fastopen_address_cookie(previous, addresses, old_cookie);
+			same = kern_memcmp(offer->cookie, old_cookie, TCP_FASTOPEN_COOKIE_BYTES) == 0;
+			if (same)
+				valid = 1;
+		}
+	}
+
+	/* Clears the keys off the stack. */
+	kern_memset_explicit(key, 0, sizeof(key));
+	kern_memset_explicit(previous, 0, sizeof(previous));
+	kern_memset_explicit(fresh, 0, sizeof(fresh));
+
+	/* Succeeded: whether the SYN's cookie checks. */
+	return valid;
+}
+
+/* Makes the Fast Open cookie of a SYN's sender: SipHash-2-4 of its address (4 or 16 bytes) under a key, as FreeBSD makes it. */
+static void
+tcp_fastopen_address_cookie(
+	const uint8_t key[TCP_SIPHASH_KEY_BYTES],
+	const struct tcp_segment_addresses *addresses,
+	uint8_t cookie[TCP_FASTOPEN_COOKIE_BYTES])
+{
+	uint8_t address[4];
+
+	/* The peer's IPv6 address, or its IPv4 address in network byte order. */
+	if (addresses->family == AF_INET6) {
+		tcp_siphash24(key, addresses->source6.s6_addr, 16U, cookie);
+		return;
+	}
+
+	/* An IPv4 peer is hashed as its four address bytes. */
+	wire_put32(address, addresses->source);
+	tcp_siphash24(key, address, sizeof(address), cookie);
+}
+
+/*
+ * Takes a place among the Fast Open connections waiting for their
+ * handshake.  Reports whether there was one (within
+ * TCP_FASTOPEN_PENDING_MAX); without one, the SYN's data is not taken.
+ */
+static int
+tcp_fastopen_pending_take(
+	void)
+{
+	unsigned count;
+	int exchanged;
+
+	/* Adds one while the count stays within the limit, by compare and exchange. */
+	count = atomic_load_acquire(&tcp_fastopen_pending);
+	for (;;) {
+		if (count >= TCP_FASTOPEN_PENDING_MAX)
+			return 0;
+		exchanged = atomic_compare_exchange(&tcp_fastopen_pending, &count, count + 1U);
+		if (exchanged)
+			break;
+	}
+
+	/* Succeeded: a place is taken. */
+	return 1;
+}
+
+/* Gives back a connection's place among the Fast Open connections waiting for their handshake, if it holds one; under its socket lock. */
+static void
+tcp_fastopen_pending_give_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* Only a connection that took one. */
+	if (endpoint->tcp.tfo_pending == 0)
+		return;
+	endpoint->tcp.tfo_pending = 0;
+	(void)atomic_fetch_add_relaxed(&tcp_fastopen_pending, 0U - 1U);
+}
+
+/* Gives the clock in SYN cookie steps (TCP_SYNCOOKIE_STEP_US). */
+static uint32_t
+tcp_syncookie_count_now(
+	void)
+{
+	uint32_t count;
+
+	/* The TCP clock divided into steps, modulo 2^32. */
+	count = (uint32_t)(tcp_now_us64() / TCP_SYNCOOKIE_STEP_US);
+
+	/* Succeeded: the count. */
+	return count;
+}
+
+/*
+ * Gives the window a SYN cookie's SYN-ACK offers, and its child then
+ * keeps to: what the listener's buffer would give a child, within the
+ * unscaled field of a SYN.  The caller holds the listener's lock.
+ */
+static uint32_t
+tcp_syncookie_window(
+	struct tcp_endpoint *listener)
+{
+	uint32_t window;
+
+	/* The listener's room, which a child starts with, cut to the field. */
+	window = tcp_receive_window(listener);
+	if (window > 0xffffU)
+		window = 0xffffU;
+
+	/* Succeeded: the window. */
+	return window;
+}
+
+/*
+ * Finds how a SYN cookie's SYN-ACK goes back to a SYN's sender: the
+ * device (held, or NULL for IPv6 to a peer not on a link-local address)
+ * and the segment size this end offers, as tcp_path_mss gives a
+ * connection's within the listener's TCP_MAXSEG.
+ */
+static int
+tcp_syncookie_route(
+	const struct tcp_segment_addresses *addresses,
+	struct tcp_endpoint *listener,
+	struct net_device **device,
+	uint32_t *mss)
+{
+	struct net_route route;
+	unsigned user_mss;
+	int linklocal;
+	int error;
+
+	/* Over IPv6: the interface of a link-local peer, else the routing's. */
+	*device = NULL;
+	user_mss = atomic_load_acquire(&listener->tcp.user_mss);
+	if (addresses->family == AF_INET6) {
+		linklocal = in6_is_linklocal(&addresses->source6);
+		if (linklocal) {
+			*device = net_device_find_by_index_ref(addresses->ifindex);
+			if (*device == NULL)
+				return ENETUNREACH;
+		}
+
+		/* The segment size over the route to the peer. */
+		*mss = tcp_path_mss_to(*device, 1, 0, &addresses->source6, user_mss);
+		return 0;
+	}
+
+	/* Over IPv4: the interface the peer is reached through, from the address the SYN came to. */
+	error = route_lookup_source_ref(addresses->source, addresses->destination, &route);
+	if (error != 0)
+		return error;
+	*device = route.device;
+	route.device = NULL;
+	route_release(&route);
+	if (*device == NULL)
+		return ENETUNREACH;
+	*mss = tcp_path_mss_to(*device, 0, addresses->source, &addresses->source6, user_mss);
+
+	/* Succeeded: the way and the size. */
+	return 0;
+}
+
+/*
+ * Tells what ECN a SYN cookie's SYN-ACK agrees to, as tcp_ecn_passive_syn
+ * would for a child, and adds its flags: ECE for RFC 3168's, or Accurate
+ * ECN's echo of the SYN's ECN field (RFC 9768 table 2).  Gives 1 when it
+ * agrees to either.
+ */
+static unsigned
+tcp_syncookie_ecn(
+	const struct tcp_syn_offer *offer,
+	uint8_t *flags,
+	int *ae)
+{
+	unsigned mode;
+	unsigned bits;
+	unsigned field;
+	unsigned ace;
+	int accurate;
+
+	/* None when net.tcp.ecn says so. */
+	mode = tcp_ecn_mode;
+	if (mode == TCP_ECN_OFF)
+		return 0;
+	bits = offer->ecn & TCP_ACE_MASK;
+
+	/* Accurate ECN where net.tcp.ecn takes it and the SYN asks for it: the SYN's field fed back. */
+	accurate = 0;
+	if (mode == TCP_ECN_ACCURATE || mode == TCP_ECN_ACCURATE_ACCEPT) {
+		if (bits != 0 && bits != (TCP_ACE_CWR | TCP_ACE_ECE))
+			accurate = 1;
+	}
+
+	/* Accurate ECN answers with the field the SYN carried. */
+	if (accurate) {
+		field = (offer->ecn >> TCP_ECN_OFFER_FIELD_SHIFT) & PACKET_BUF_ECN_MASK;
+		ace = TCP_ACCECN_ACE_NOT_ECT;
+		if (field == PACKET_BUF_ECN_ECT1)
+			ace = TCP_ACCECN_ACE_ECT1;
+		else if (field == PACKET_BUF_ECN_ECT0)
+			ace = TCP_ACCECN_ACE_ECT0;
+		else if (field == PACKET_BUF_ECN_CE)
+			ace = TCP_ACCECN_ACE_CE;
+		*flags |= tcp_ace_flags(ace, ae);
+		return 1;
+	}
+
+	/* RFC 3168's for an ECN-setup SYN. */
+	if ((bits & (TCP_ACE_CWR | TCP_ACE_ECE)) == (TCP_ACE_CWR | TCP_ACE_ECE)) {
+		*flags |= TCP_ECE;
+		return 1;
+	}
+
+	/* None asked for. */
+	return 0;
+}
+
+/*
+ * Answers a SYN with a SYN cookie (RFC 4987 section 3.6): a SYN-ACK built
+ * and sent here, as tcp_send_reset sends a reset, with no connection kept.
+ * Its initial sequence number is the cookie; with timestamps, its TSval
+ * carries the window scale, SACK-Permitted and ECN the SYN offered, and
+ * without them it offers none of these, so neither end assumes them.
+ */
+static void
+tcp_syncookie_send(
+	struct tcp_endpoint *listener,
+	const struct tcp_segment_addresses *addresses,
+	uint16_t source_port,
+	const struct tcp_syn_offer *offer)
+{
+	struct net_device *device;
+	struct packet_buf *packet;
+	struct tcp_wire *tcp;
+	struct tcp_syncookie_options cookie_options;
+	uint8_t tuple[TCP_TUPLE_BYTES];
+	const uint8_t *key;
+	uint8_t *option;
+	size_t tuple_length;
+	size_t options;
+	size_t at;
+	unsigned long irq;
+	unsigned index;
+	unsigned bits;
+	uint32_t peer_mss;
+	uint32_t mss;
+	uint32_t window;
+	uint32_t sequence;
+	uint32_t offset;
+	uint32_t tsval;
+	uint16_t local_port;
+	uint16_t checksum;
+	uint8_t flags;
+	int timestamps;
+	int ecn;
+	int ae;
+	int ipv6;
+	int error;
+
+	/* The listener's port and the window a child would offer. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	local_port = listener->tcp.inet.local_port;
+	window = tcp_syncookie_window(listener);
 
 	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
 
-	/* Answers with a SYN-ACK, dropping the child when that fails. */
+	/* The way back and the segment size this end offers. */
+	error = tcp_syncookie_route(addresses, listener, &device, &mss);
+	if (error != 0)
+		return;
+
+	/* The cookie: the size the SYN offered (RFC 9293's default without one), the clock and the four-tuple. */
+	ipv6 = addresses->family == AF_INET6;
+	peer_mss = offer->mss;
+	if (peer_mss == 0)
+		peer_mss = ipv6 ? TCP_FASTOPEN_MSS_DEFAULT6 : TCP_FASTOPEN_MSS_DEFAULT;
+	index = tcp_syncookie_mss_index(peer_mss);
+	tuple_length = tcp_segment_tuple(addresses, local_port, source_port, tuple);
+	key = tcp_isn_key();
+	sequence = tcp_syncookie_make(key, TCP_ISN_KEY_BYTES, tuple, tuple_length, TCP_TUPLE_HASH_COOKIE,
+	    offer->sequence, tcp_syncookie_count_now(), index);
+
+	/* The options it offers: the MSS always; timestamps, SACK-Permitted, the window scale and ECN only with timestamps. */
+	timestamps = offer->timestamps && tcp_timestamps_enabled != 0;
+	flags = TCP_SYN | TCP_ACK;
+	ae = 0;
+	ecn = 0;
+	options = 4U;
+	if (timestamps) {
+		ecn = (int)tcp_syncookie_ecn(offer, &flags, &ae);
+		options += TCP_TIMESTAMP_BYTES;
+		if (offer->sack)
+			options += 4U;
+		if (offer->wscale >= 0)
+			options += 4U;
+	}
+
+	/* Builds the segment. */
+	packet = packet_buf_alloc(PACKET_BUF_DEFAULT_HEADROOM);
+	if (packet == NULL) {
+		if (device != NULL)
+			net_device_release(device);
+		return;
+	}
+
+	/* Appends the TCP header with its options. */
+	tcp = packet_buf_append(packet, sizeof(*tcp) + options);
+	if (tcp == NULL) {
+		packet_buf_free(packet);
+		if (device != NULL)
+			net_device_release(device);
+		return;
+	}
+
+	/* The header: the cookie, the SYN acknowledged, the window unscaled as in any SYN. */
+	kern_memset(tcp, 0, sizeof(*tcp) + options);
+	wire_put16(tcp->source, local_port);
+	wire_put16(tcp->destination, source_port);
+	wire_put32(tcp->sequence, sequence);
+	wire_put32(tcp->acknowledgement, offer->sequence + 1U);
+	tcp->data_offset = (uint8_t)((5U + options / 4U) << 4);
+	if (ae)
+		tcp->data_offset |= TCP_AE_BIT;
+	tcp->flags = flags;
+	wire_put16(tcp->window, (uint16_t)window);
+
+	/* The timestamps first, the options in TSval's low bits, the SYN's TSval echoed. */
+	option = (uint8_t *)(tcp + 1);
+	at = 0;
+	if (timestamps) {
+		cookie_options.wscale = offer->wscale;
+		cookie_options.sack = offer->sack;
+		cookie_options.ecn = ecn;
+		bits = tcp_syncookie_ts_options(&cookie_options);
+		offset = tcp_tuple_bytes_hash(tuple, tuple_length, TCP_TUPLE_HASH_TIMESTAMP);
+		tsval = tcp_syncookie_tsval(tcp_now_ms() + offset, bits);
+		option[0] = TCP_OPTION_NOP;
+		option[1] = TCP_OPTION_NOP;
+		option[2] = TCP_OPTION_TIMESTAMP;
+		option[3] = TCP_TIMESTAMP_LENGTH;
+		wire_put32(option + 4U, tsval);
+		wire_put32(option + 8U, offer->timestamp);
+		at = TCP_TIMESTAMP_BYTES;
+	}
+
+	/* The MSS, then SACK-Permitted and the window scale as tcp_output_segment lays them out. */
+	option[at] = TCP_OPTION_MSS;
+	option[at + 1U] = 4U;
+	option[at + 2U] = (uint8_t)(mss >> 8);
+	option[at + 3U] = (uint8_t)(mss & 0xffU);
+	at += 4U;
+	if (timestamps && offer->sack) {
+		option[at] = TCP_OPTION_NOP;
+		option[at + 1U] = TCP_OPTION_NOP;
+		option[at + 2U] = TCP_OPTION_SACK_PERMITTED;
+		option[at + 3U] = 2U;
+		at += 4U;
+	}
+
+	/* The window scale follows, behind the padding that aligns it, when timestamps lead the options. */
+	if (timestamps && offer->wscale >= 0) {
+		option[at] = TCP_OPTION_NOP;
+		option[at + 1U] = TCP_OPTION_WSCALE;
+		option[at + 2U] = 3U;
+		option[at + 3U] = TCP_RECEIVE_WSCALE;
+	}
+
+	/* The class the listener's packets go with; the SYN-ACK itself is Not-ECT. */
+	packet->traffic_class = inet_socket_send_class(&listener->tcp.inet, ipv6);
+
+	/* Counted on the listener, which checks the acknowledgements that match no connection as cookies from now. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	listener->tcp.counters.syncookies_sent++;
+	listener->tcp.syncookie_last_ticks = sched_ticks();
+	if (listener->tcp.syncookie_last_ticks == 0)
+		listener->tcp.syncookie_last_ticks = 1;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* Over IPv6, from the address the SYN came to; a SYN-ACK lost is answered again at the next SYN. */
+	if (ipv6) {
+		checksum = net_checksum_pseudo6(addresses->destination6.s6_addr, addresses->source6.s6_addr, IPPROTO_TCP,
+		    packet->data, packet->length);
+		wire_put16(tcp->checksum, checksum);
+		(void)ipv6_output(device, &addresses->destination6, &addresses->source6, IPPROTO_TCP, 0U, packet);
+		if (device != NULL)
+			net_device_release(device);
+		return;
+	}
+
+	/* Over IPv4 likewise. */
+	checksum = net_checksum_pseudo(addresses->destination, addresses->source, IPPROTO_TCP,
+	    packet->data, packet->length);
+	wire_put16(tcp->checksum, checksum);
+	(void)ipv4_output_from(device, addresses->source, IPPROTO_TCP, addresses->destination, packet);
+	net_device_release(device);
+}
+
+/*
+ * Takes an acknowledgement that matched no connection at a listener as
+ * the answer to a SYN cookie.  One that checks makes the child as
+ * tcp_passive_syn would, in SYN_RECEIVED with the cookie's SYN-ACK as
+ * sent, and goes to it to complete the handshake (*packet is then NULL);
+ * one whose accept queue is full is dropped, the peer sending it again.
+ * Reports whether the segment was taken; one that was not is answered
+ * with a reset.
+ */
+static int
+tcp_syncookie_ack(
+	struct tcp_endpoint *listener,
+	const struct tcp_segment_addresses *addresses,
+	const struct tcp_wire *segment,
+	size_t header_length,
+	struct packet_buf **packet,
+	unsigned ace)
+{
+	struct socket *created;
+	struct tcp_endpoint *child;
+	struct net_device *device;
+	struct tcp_syn_offer offer;
+	struct tcp_syncookie_options cookie_options;
+	uint8_t tuple[TCP_TUPLE_BYTES];
+	const uint8_t *key;
+	size_t tuple_length;
+	unsigned long irq;
+	unsigned mode;
+	unsigned ecn_mode;
+	unsigned index;
+	uint64_t now;
+	uint64_t last;
+	uint64_t life;
+	uint32_t sequence;
+	uint32_t acknowledgement;
+	uint32_t timestamp;
+	uint32_t echo;
+	uint32_t mss;
+	uint32_t window;
+	uint16_t local_port;
+	uint16_t source_port;
+	int timestamped;
+	int listening;
+	int full;
+	int valid;
+	int error;
+
+	/* Only under net.tcp.syncookies, and never a SYN or a reset. */
+	mode = tcp_syncookies_mode;
+	if (mode == TCP_SYNCOOKIES_OFF || (segment->flags & (TCP_SYN | TCP_RST)) != 0)
+		return 0;
+
+	/* Whether the listener still listens, its port, and when its last cookie went. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	listening = listener->tcp.state == TCP_LISTEN;
+	local_port = listener->tcp.inet.local_port;
+	last = listener->tcp.syncookie_last_ticks;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* A listener that sent no cookie within a cookie's life takes none (but always under 2). */
+	if (!listening)
+		return 0;
+	now = sched_ticks();
+	life = kern_ms_to_ticks(TCP_SYNCOOKIE_STEP_US * TCP_SYNCOOKIE_AGE / 1000U);
+	if (mode != TCP_SYNCOOKIES_ALWAYS && (last == 0 || now - last > life))
+		return 0;
+
+	/* The cookie is the acknowledgement less one, made for the peer's initial number, the sequence less one. */
+	sequence = wire_get32(segment->sequence);
+	acknowledgement = wire_get32(segment->acknowledgement);
+	source_port = wire_get16(segment->source);
+	tuple_length = tcp_segment_tuple(addresses, local_port, source_port, tuple);
+	key = tcp_isn_key();
+	index = 0;
+	valid = tcp_syncookie_check(key, TCP_ISN_KEY_BYTES, tuple, tuple_length, TCP_TUPLE_HASH_COOKIE,
+	    sequence - 1U, tcp_syncookie_count_now(), acknowledgement - 1U, &index);
+	if (!valid) {
+		irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+		listener->tcp.counters.syncookies_refused++;
+
+		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+		return 0;
+	}
+
+	/* The options the cookie's TSval kept, when the acknowledgement echoes it. */
+	timestamp = 0;
+	echo = 0;
+	timestamped = tcp_timestamp_option(segment, header_length, &timestamp, &echo);
+	cookie_options.wscale = -1;
+	cookie_options.sack = 0;
+	cookie_options.ecn = 0;
+	if (timestamped && tcp_timestamps_enabled != 0)
+		tcp_syncookie_ts_decode(echo, &cookie_options);
+
+	/* What the SYN offered, as far as the cookie kept it. */
+	kern_memset(&offer, 0, sizeof(offer));
+	offer.sequence = sequence - 1U;
+	offer.mss = tcp_syncookie_mss(index);
+	offer.wscale = cookie_options.wscale;
+	offer.sack = cookie_options.sack;
+	offer.timestamps = timestamped && tcp_timestamps_enabled != 0;
+	offer.timestamp = timestamp;
+
+	/* The segment size the SYN-ACK offered, found again the same way. */
+	error = tcp_syncookie_route(addresses, listener, &device, &mss);
+	if (device != NULL)
+		net_device_release(device);
+	if (error != 0)
+		return 0;
+
+	/* Creates the child socket, of the listener's family. */
+	error = socket_create(listener->tcp.inet.family, SOCK_STREAM, IPPROTO_TCP, &created);
+	if (error != 0) {
+		packet_buf_free(*packet);
+		*packet = NULL;
+		return 1;
+	}
+
+	/* The new socket's endpoint is the child connection. */
+	child = tcp_endpoint(created);
+
+	/* A full accept queue drops it (as Linux does), and a listener gone takes nothing. */
+	irq = spin_lock_irqsave(&listener->tcp.inet.socket.lock);
+
+	full = listener->tcp.accept_count >= listener->tcp.listen_backlog;
+	if (listener->tcp.state != TCP_LISTEN || full) {
+		if (full)
+			listener->tcp.counters.syncookies_refused++;
+		spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+		socket_release(created);
+		packet_buf_free(*packet);
+		*packet = NULL;
+		return 1;
+	}
+
+	/* The child takes what the SYN offered and what the listener passes on. */
+	tcp_child_inherit_locked(child, listener, addresses, source_port, &offer);
+
+	/* Its sequence space starts at the cookie, the SYN-ACK sent and nothing kept of it. */
+	child->tcp.send_unacknowledged = acknowledgement - 1U;
+	child->tcp.send_next = acknowledgement;
+	child->tcp.send_max = acknowledgement;
+
+	/*
+	 * ECN as the SYN-ACK agreed (RFC 9768 section 5.1): Accurate ECN when
+	 * the acknowledgement's ACE is 2 to 7 and net.tcp.ecn takes it, which
+	 * only an Accurate ECN client sends; RFC 3168's otherwise.
+	 */
+	ecn_mode = tcp_ecn_mode;
+	if (cookie_options.ecn && ace >= TCP_ACCECN_ACE_NOT_ECT &&
+	    (ecn_mode == TCP_ECN_ACCURATE || ecn_mode == TCP_ECN_ACCURATE_ACCEPT)) {
+		tcp_ecn_accurate_start_locked(child);
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+	} else if (cookie_options.ecn && ecn_mode != TCP_ECN_OFF) {
+		child->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+	}
+
+	/* The segment size and the window the SYN-ACK offered, which the child keeps to. */
+	window = tcp_syncookie_window(listener);
+	child->tcp.receive_mss = mss;
+	child->tcp.advertised_window = window;
+	child->tcp.receive_edge = child->tcp.receive_next + window;
+	child->tcp.receive_edge_set = 1;
+
+	child->tcp.queue_next = listener->tcp.half_open_head;
+	listener->tcp.half_open_head = &child->tcp;
+	listener->tcp.half_open_count++;
+	listener->tcp.counters.syncookies_accepted++;
+
+	spin_unlock_irqrestore(&listener->tcp.inet.socket.lock, irq);
+
+	/* Half-open, its SYN-ACK acknowledged by the segment now taken. */
 	irq = spin_lock_irqsave(&child->tcp.inet.socket.lock);
 
 	child->tcp.state = TCP_SYN_RECEIVED;
 
 	spin_unlock_irqrestore(&child->tcp.inet.socket.lock, irq);
 
-	/* Sends the SYN-ACK. */
-	error = tcp_send_reliable(child, TCP_SYN | TCP_ACK, NULL, NULL, 0, 0);
-	if (error != 0) {
-		tcp_listener_remove(child);
-		socket_release(created);
-		return NULL;
-	}
+	/* The segment goes to the child, which the lookup now finds, and completes its handshake. */
+	(void)tcp_segment_input(*packet, addresses);
+	*packet = NULL;
 
-	/* Reports the half-open child. */
-	return child;
+	/* Succeeded: the segment was taken. */
+	return 1;
 }
 
 /*
@@ -11019,7 +15032,122 @@ tcp_input(
 	return 0;
 }
 
-/* Takes an IPv6 TCP segment whose checksum holds (ws130-p003). */
+/*
+ * Takes a packet GRO merged apart and hands each segment on in order, as
+ * they came: the head with its own payload, then each merged one with its
+ * own TCP header put back in front of its payload (GRO left it in place,
+ * and it is as long as the head's).  Reports the first segment's failure.
+ */
+static int
+tcp_gro_split_input(
+	struct packet_buf *packet,
+	const struct tcp_segment_addresses *addresses)
+{
+	const struct tcp_wire *tcp;
+	struct packet_buf *segment;
+	struct packet_buf *following;
+	size_t header_length;
+	void *pushed;
+	int first_error;
+	int error;
+
+	/* The head goes first, alone. */
+	tcp = (const struct tcp_wire *)packet->data;
+	header_length = (size_t)(tcp->data_offset >> 4) * 4U;
+	following = packet->gro_next;
+	packet->gro_next = NULL;
+	packet->gro_segs = 0;
+	first_error = tcp_segment_input(packet, addresses);
+
+	/* Then each merged segment, its header back on. */
+	while (following != NULL) {
+		segment = following;
+		following = segment->gro_next;
+		segment->gro_next = NULL;
+		pushed = packet_buf_push(segment, header_length);
+		if (pushed == NULL) {
+			packet_buf_free(segment);
+			continue;
+		}
+
+		/* Delivers the segment as if it came alone, and keeps the first error. */
+		error = tcp_segment_input(segment, addresses);
+		if (first_error == 0)
+			first_error = error;
+	}
+
+	/* Reports what the first failing segment met. */
+	if (first_error != 0)
+		return first_error;
+
+	/* Succeeded: every segment taken. */
+	return 0;
+}
+
+/*
+ * Queues a merged packet's payloads for the reader in order, each as its
+ * own packet (the head already at its payload, the others left there by
+ * GRO), each moving receive_next as it is queued.  Those after a payload
+ * the queue refused are refused too, since queued they would leave a gap
+ * in the stream, and freed.  bytes says how many bytes were queued and
+ * refused how many segments were not; the head's result is reported.
+ */
+static int
+tcp_enqueue_merged(
+	struct tcp_endpoint *endpoint,
+	struct packet_buf *packet,
+	size_t *bytes,
+	unsigned *refused)
+{
+	struct packet_buf *segment;
+	struct packet_buf *following;
+	size_t length;
+	int head_error;
+	int error;
+
+	/* The head first, detached from the others. */
+	following = packet->gro_next;
+	packet->gro_next = NULL;
+	packet->gro_segs = 0;
+	length = packet->length;
+	*bytes = 0;
+	*refused = 0;
+	head_error = socket_enqueue_stream_advance(&endpoint->tcp.inet.socket, packet, &endpoint->tcp.receive_next);
+	error = head_error;
+	if (error == 0)
+		*bytes += length;
+	else
+		*refused += 1U;
+
+	/* Then each one after it while the queue takes them. */
+	while (following != NULL) {
+		segment = following;
+		following = segment->gro_next;
+		segment->gro_next = NULL;
+		if (error != 0) {
+			packet_buf_free(segment);
+			*refused += 1U;
+			continue;
+		}
+
+		/* Queues the payload on the receive stream and counts the bytes taken. */
+		length = segment->length;
+		error = socket_enqueue_stream_advance(&endpoint->tcp.inet.socket, segment, &endpoint->tcp.receive_next);
+		if (error == 0)
+			*bytes += length;
+		else
+			*refused += 1U;
+	}
+
+	/* The head refused: nothing was queued. */
+	if (head_error != 0)
+		return head_error;
+
+	/* Succeeded: the head queued, and the others as bytes and refused say. */
+	return 0;
+}
+
+/* Takes an IPv6 TCP segment whose checksum holds. */
 static int
 tcp6_input(
 	struct packet_buf *packet,
@@ -11135,7 +15263,6 @@ tcp_segment_input(
 	uint32_t previous_window;
 	int offered_wscale;
 	int offered_sack;
-	uint32_t offered_mss;
 	int within_max;
 	int before;
 	int retired;
@@ -11152,6 +15279,30 @@ tcp_segment_input(
 	uint64_t now;
 	struct packet_buf *eof;
 	void *pulled;
+	unsigned ace;
+	struct tcp_syn_offer offer;
+	int taken;
+	int repeated;
+	int carries;
+	int syn_only;
+	int tfo_sent;
+	int tfo_data_sent;
+	int tfo_present;
+	uint8_t tfo_cookie[TCP_FASTOPEN_MAX_COOKIE_LEN];
+	uint8_t tfo_cookie_length;
+	unsigned accecn_have;
+	uint32_t accecn_fields[3];
+	uint32_t ecn_delivered;
+	uint64_t prior_delivered_total;
+	int has_sack;
+	int ecn_ack_now;
+	struct packet_buf *merged;
+	unsigned segments;
+	unsigned refused_segments;
+	uint32_t window_sequence;
+	size_t last_payload;
+	size_t queued_bytes;
+	int whole;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -11168,6 +15319,16 @@ tcp_segment_input(
 	source_port = wire_get16(tcp->source);
 	destination_port = wire_get16(tcp->destination);
 	endpoint = tcp_lookup(addresses, source_port, destination_port);
+	if (endpoint == NULL && packet->gro_next != NULL) {
+		/* A merged packet is answered segment by segment, as they came. */
+		error = tcp_gro_split_input(packet, addresses);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: each segment answered. */
+		return 0;
+	}
+
 	if (endpoint == NULL) {
 		tcp_send_reset(addresses, tcp, packet->length - header_length);
 		packet_buf_free(packet);
@@ -11179,15 +15340,87 @@ tcp_segment_input(
 	flags = tcp->flags;
 	payload_length = packet->length - header_length;
 
+	/*
+	 * A packet GRO merged (ipv4.c) stands for its segments: one sequence
+	 * range of all their payloads under the head's header, which the
+	 * others repeat but for the sequence number and a PSH on the last
+	 * (which this input does not read).  window_sequence is the last
+	 * segment's, the one the window update of each segment in turn would
+	 * have recorded last.
+	 */
+	segments = 1;
+	window_sequence = sequence;
+	last_payload = payload_length;
+	merged = packet->gro_next;
+	while (merged != NULL) {
+		segments++;
+		window_sequence += (uint32_t)last_payload;
+		last_payload = merged->length;
+		payload_length += merged->length;
+		merged = merged->gro_next;
+	}
+
 	/* The timestamps the segment carries (RFC 7323), if any. */
 	timestamp = 0;
 	timestamp_echo = 0;
 	timestamped = tcp_timestamp_option(tcp, header_length, &timestamp, &timestamp_echo);
 
+	/*
+	 * Its ECN flags as ACE's three bits (AE, CWR, ECE: RFC 9768 section
+	 * 3.2.2), and its Accurate ECN option and whether it has SACK blocks.
+	 */
+	ace = 0;
+	if ((tcp->data_offset & TCP_AE_BIT) != 0)
+		ace |= TCP_ACE_AE;
+	if ((flags & TCP_CWR) != 0)
+		ace |= TCP_ACE_CWR;
+	if ((flags & TCP_ECE) != 0)
+		ace |= TCP_ACE_ECE;
+	accecn_fields[0] = 0;
+	accecn_fields[1] = 0;
+	accecn_fields[2] = 0;
+	has_sack = 0;
+	accecn_have = tcp_accecn_option(tcp, header_length, accecn_fields, &has_sack);
+	ecn_ack_now = 0;
+
+	/*
+	 * The state, and whether a merged packet is taken whole: only by an
+	 * established connection, and only when it starts at receive_next
+	 * (which nothing but this worker moves), so that it is all new data
+	 * in order.  Anything else (a handshake, a closing connection, a
+	 * segment out of order, repeated or overlapping) goes segment by
+	 * segment, which reorders, trims, reports duplicates and acknowledges
+	 * each as it came.  net.tcpstats counts the segments merged onto
+	 * another either way.
+	 */
 	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
 	state = endpoint->tcp.state;
+	whole = 0;
+	if (segments > 1 &&
+	    state == TCP_ESTABLISHED &&
+	    sequence == endpoint->tcp.receive_next)
+		whole = 1;
+	if (segments > 1)
+		endpoint->tcp.counters.gro_merges += segments - 1U;
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+
+#if CONFIG_TCP_TEST_LOSS
+	/* A test kernel's loss rule sees each segment. */
+	whole = 0;
+#endif
+
+	/* A merged packet not taken whole goes as its segments, each looked up again. */
+	if (segments > 1 && !whole) {
+		socket_release(&endpoint->tcp.inet.socket);
+		error = tcp_gro_split_input(packet, addresses);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: each segment taken as it came. */
+		return 0;
+	}
 
 #if CONFIG_TCP_TEST_LOSS
 	/* A test kernel loses the acknowledgements its loss rule names before TCP sees them. */
@@ -11209,13 +15442,24 @@ tcp_segment_input(
 	 */
 	if (state == TCP_LISTEN) {
 		if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN) {
-			offered_mss = tcp_syn_offered_mss(tcp, header_length);
-			offered_wscale = tcp_syn_offered_wscale(tcp, header_length);
-			offered_sack = tcp_syn_offered_sack(tcp, header_length);
-			(void)tcp_passive_syn(endpoint, addresses, source_port, sequence, offered_mss, offered_wscale,
-			    offered_sack, timestamped, timestamp);
+			/* What the SYN offers, its Fast Open cookie and data among it. */
+			kern_memset(&offer, 0, sizeof(offer));
+			offer.sequence = sequence;
+			offer.mss = tcp_syn_offered_mss(tcp, header_length);
+			offer.wscale = tcp_syn_offered_wscale(tcp, header_length);
+			offer.sack = tcp_syn_offered_sack(tcp, header_length);
+			offer.timestamps = timestamped;
+			offer.timestamp = timestamp;
+			offer.ecn = ace | ((unsigned)packet->ecn << TCP_ECN_OFFER_FIELD_SHIFT);
+			offer.fastopen = tcp_fastopen_option(tcp, header_length, offer.cookie, &offer.cookie_length);
+			offer.header_length = header_length;
+			offer.data_length = payload_length;
+			(void)tcp_passive_syn(endpoint, addresses, source_port, &offer, &packet);
 		} else if ((flags & (TCP_ACK | TCP_RST)) == TCP_ACK) {
-			tcp_send_reset(addresses, tcp, payload_length);
+			/* An acknowledgement may answer a SYN cookie, which makes its connection now; else a reset. */
+			taken = tcp_syncookie_ack(endpoint, addresses, tcp, header_length, &packet, ace);
+			if (!taken)
+				tcp_send_reset(addresses, tcp, payload_length);
 		}
 
 		packet_buf_free(packet);
@@ -11225,7 +15469,7 @@ tcp_segment_input(
 
 	/* A reset closes the connection and fails any pending connect. */
 	if (flags & TCP_RST) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 
@@ -11297,13 +15541,21 @@ tcp_segment_input(
 
 	/* A half-open child completes on the handshake ACK, or repeats its SYN-ACK. */
 	if (state == TCP_SYN_RECEIVED) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		resend_sequence = 0;
 		resend = 0;
 		established = 0;
+		carries = 0;
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
-		if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN &&
-		    sequence + 1U == endpoint->tcp.receive_next) {
+		repeated = (flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN && sequence + 1U == endpoint->tcp.receive_next;
+		if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN && endpoint->tcp.tfo_syn_data != 0) {
+			before = tcp_sequence_before(sequence, endpoint->tcp.receive_next);
+			if (before)
+				repeated = 1;
+		}
+
+		/* A SYN seen before is a resend of the peer's, and is answered again. */
+		if (repeated) {
 			resend = 1;
 
 			/*
@@ -11318,10 +15570,12 @@ tcp_segment_input(
 
 			/*
 			 * The SYN-ACK sent again is a resend: no sample from
-			 * its handshake, and the data starts with three seconds
-			 * (ws220-p004 review-1 M3).
+			 * its handshake, and the data starts with three seconds.
+			 * It goes without ECN, so this end marks none of its data
+			 * (RFC 9768 section 3.1.5).
 			 */
 			endpoint->tcp.syn_timed_out = 1;
+			endpoint->tcp.ecn_ect = 0;
 		}
 
 		/*
@@ -11331,6 +15585,20 @@ tcp_segment_input(
 		 */
 		if ((flags & TCP_ACK) != 0 &&
 		    acknowledgement == endpoint->tcp.send_next) {
+			/*
+			 * ECN: the ACK's own field, and under Accurate ECN a pure
+			 * one's ACE says how the SYN-ACK came (RFC 9768 section
+			 * 3.2.2.1).  One with data or a FIN goes on below as any
+			 * segment of the connection, which takes its field there.
+			 */
+			carries = payload_length != 0 || (flags & TCP_FIN) != 0;
+			if (!carries) {
+				(void)tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length, 1);
+				if (!has_sack)
+					tcp_ecn_handshake_ack_locked(endpoint, ace);
+			}
+
+			/* The handshake completes: takes its round trip, the peer's acknowledgement and window. */
 			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retransmit_reset(endpoint, &retransmit);
@@ -11341,6 +15609,9 @@ tcp_segment_input(
 			endpoint->tcp.last_receive = sched_ticks();
 			tcp_keepalive_arm_locked(endpoint);
 			established = 1;
+
+			/* A Fast Open child's handshake ends: its place among the pending ones goes back. */
+			tcp_fastopen_pending_give_locked(endpoint);
 		}
 
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
@@ -11354,14 +15625,25 @@ tcp_segment_input(
 			tcp_listener_established(endpoint);
 		}
 
-		packet_buf_free(packet);
-		socket_release(&endpoint->tcp.inet.socket);
-		return 0;
+		/*
+		 * The handshake's ACK with data or a FIN (a client's first
+		 * write, or a SYN cookie's acknowledgement carrying it) goes on
+		 * as a segment of the connection now established, rather than
+		 * being dropped for the peer to send again.
+		 */
+		if (!established || !carries) {
+			packet_buf_free(packet);
+			socket_release(&endpoint->tcp.inet.socket);
+			return 0;
+		}
+
+		/* The acknowledgement completes the handshake, so the connection is established. */
+		state = TCP_ESTABLISHED;
 	}
 
 	/* An active connect completes on the SYN-ACK for its sequence. */
 	if (state == TCP_SYN_SENT) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		established = 0;
 
 		/*
@@ -11409,12 +15691,40 @@ tcp_segment_input(
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK))
 			tcp_start_sending(endpoint, tcp_syn_offered_mss(tcp, header_length));
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+		/*
+		 * Fast Open: a SYN-ACK may acknowledge the SYN without the data
+		 * it carried (the server took none), which then goes again at
+		 * once as the connection's first segment (RFC 7413 section
+		 * 4.2.2, FreeBSD's tfo_partial_ack).
+		 */
+		syn_only = endpoint->tcp.tfo_syn_data != 0 && endpoint->tcp.send_count != 0 &&
+		    acknowledgement == endpoint->tcp.send_unacknowledged + 1U;
+		tfo_sent = endpoint->tcp.tfo_option != 0;
+		tfo_data_sent = endpoint->tcp.tfo_syn_data != 0;
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
 		    endpoint->tcp.active_connect_generation != 0 &&
-		    acknowledgement == endpoint->tcp.send_next) {
+		    (acknowledgement == endpoint->tcp.send_next || syn_only)) {
+			/* ECN as the SYN-ACK answers, before the handshake forgets that the SYN was resent. */
+			tcp_ecn_syn_ack_locked(endpoint, flags, (ace & TCP_ACE_AE) != 0, packet->ecn);
+			if (accecn_have != 0)
+				endpoint->tcp.ecn_option_seen = 1;
+
+			/* The SYN-ACK completes the handshake: takes its round trip and the peer's acknowledgement. */
 			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
-			tcp_retransmit_reset(endpoint, &retransmit);
+			if (syn_only) {
+				tcp_fastopen_unsend_locked(endpoint);
+				endpoint->tcp.counters.fastopen_fallbacks++;
+			} else {
+				tcp_retransmit_reset(endpoint, &retransmit);
+				if (tfo_data_sent)
+					endpoint->tcp.counters.fastopen_data_accepted++;
+			}
+
+			/* The SYN's data and its Fast Open option are settled, and the peer's SYN takes a sequence number. */
+			endpoint->tcp.tfo_syn_data = 0;
+			endpoint->tcp.tfo_option = 0;
 			endpoint->tcp.receive_next = sequence + 1U;
 
 			/* Scaling is on when the SYN-ACK offers it too; the SYN-ACK's own window is never scaled. */
@@ -11445,6 +15755,27 @@ tcp_segment_input(
 
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 		tcp_discard_free(&retransmit);
+
+		/*
+		 * The client's Fast Open cache learns what the SYN-ACK said: a
+		 * cookie and the segment size, or, without the option, that Fast
+		 * Open to this server failed for now (FreeBSD's
+		 * tcp_fastopen_disable_path).
+		 */
+		if (established && tfo_sent) {
+			tfo_cookie_length = 0;
+			tfo_present = tcp_fastopen_option(tcp, header_length, tfo_cookie, &tfo_cookie_length);
+			if (tfo_present && tfo_cookie_length != 0) {
+				tcp_fastopen_cache_update(endpoint, tfo_cookie, tfo_cookie_length,
+				    tcp_syn_offered_mss(tcp, header_length), 0);
+			} else if (!tfo_present) {
+				tcp_fastopen_cache_update(endpoint, NULL, 0, 0, 1);
+			}
+		}
+
+		/* The data the SYN carried and the server did not take goes now. */
+		if (established && syn_only)
+			net_worker_wakeup();
 		if (established)
 			(void)tcp_send_ack(endpoint, 0);
 		packet_buf_free(packet);
@@ -11541,10 +15872,13 @@ tcp_segment_input(
 		    sched_ticks() + endpoint->tcp.keepalive_idle;
 	}
 
-	/* The segment of a connection past its handshake is counted for net.tcpstats. */
-	endpoint->tcp.counters.segments_in++;
+	/* The segment of a connection past its handshake is counted for net.tcpstats (a merged packet as its segments). */
+	endpoint->tcp.counters.segments_in += segments;
 
-	/* The peer answers: the persist timer does not give it up (ws220-p005). */
+	/* Its ECN field, fed back to the peer; some ask for an acknowledgement at once. */
+	ecn_ack_now = tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length, segments);
+
+	/* The peer answers: the persist timer does not give it up. */
 	endpoint->tcp.last_receive = sched_ticks();
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 
@@ -11554,15 +15888,26 @@ tcp_segment_input(
 	 * knows how much it may put in flight.
 	 */
 	if ((flags & TCP_ACK) != 0) {
-		retransmit.count = 0;
+		tcp_discard_init(&retransmit);
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
-		endpoint->tcp.counters.acks_in++;
+		endpoint->tcp.counters.acks_in += segments;
+
+		/*
+		 * The rate sample starts empty (draft-ietf-ccwg-bbr section
+		 * 4.1.2.3), after a check of whether the sending ran out of data
+		 * (section 4.1.2.4).
+		 */
+		tcp_rate_check_app_limited_locked(endpoint);
+		endpoint->tcp.rs_have_sample = 0;
+		endpoint->tcp.ack_rtt_us = 0;
+		endpoint->tcp.ack_newly_lost = 0;
+		prior_delivered_total = endpoint->tcp.rs_delivered;
 
 		/*
 		 * Where the acknowledgement lies, modulo 2^32 (RFC 9293
 		 * section 3.4): past what was handed to the device (the
-		 * unsent entries are not; ws220-p003), before what is
+		 * unsent entries are not), before what is
 		 * outstanding, or within it.
 		 */
 		sent_end = tcp_sent_end_locked(endpoint);
@@ -11577,8 +15922,7 @@ tcp_segment_input(
 		within_max = tcp_sequence_at_or_before(acknowledgement, endpoint->tcp.send_max);
 		if (acknowledges_unsent && endpoint->tcp.send_flushing == 0 && within_max) {
 			while (endpoint->tcp.send_unsent != 0) {
-				slot = (endpoint->tcp.send_first + endpoint->tcp.send_count -
-				    endpoint->tcp.send_unsent) % TCP_SEND_QUEUE_MAX;
+				slot = tcp_send_slot(endpoint, endpoint->tcp.send_count - endpoint->tcp.send_unsent);
 				before = tcp_sequence_before(endpoint->tcp.send_queue[slot].sequence, acknowledgement);
 				if (!before)
 					break;
@@ -11638,12 +15982,12 @@ tcp_segment_input(
 		window_opened = 0;
 		window_update = 0;
 		if (!acknowledges_old)
-			window_update = tcp_send_window_update_allowed_locked(endpoint, sequence, acknowledgement);
+			window_update = tcp_send_window_update_allowed_locked(endpoint, window_sequence, acknowledgement);
 		if (window_update) {
 			if (segment_window > endpoint->tcp.peer_window)
 				window_opened = 1;
 			endpoint->tcp.peer_window = segment_window;
-			endpoint->tcp.send_window_sequence = sequence;
+			endpoint->tcp.send_window_sequence = window_sequence;
 			endpoint->tcp.send_window_acknowledgement = acknowledgement;
 
 			/* A closed window is counted for net.tcpstats. */
@@ -11710,7 +16054,7 @@ tcp_segment_input(
 		/*
 		 * An acknowledgement into the middle of the oldest segment moved
 		 * SND.UNA without taking a segment: it is no duplicate, and the
-		 * duplicates in a row start over (review-1 L1).
+		 * duplicates in a row start over.
 		 */
 		moved = tcp_sequence_before(previous_unacknowledged, acknowledgement);
 		if (moved)
@@ -11732,10 +16076,10 @@ tcp_segment_input(
 
 		/*
 		 * A duplicate counts towards a fast retransmit only while the
-		 * oldest segment fits the window (review-1 G1: the answers to a
+		 * oldest segment fits the window (the answers to a
 		 * closed window are not losses) and outside the duplicates of a
-		 * recover a timeout ended at (review-1 M1).  Duplicates that do
-		 * not count leave the count as it is (review-1 L2).
+		 * recover a timeout ended at.  Duplicates that do
+		 * not count leave the count as it is.
 		 */
 		counted = 0;
 		if (duplicate) {
@@ -11755,7 +16099,7 @@ tcp_segment_input(
 		 * The third duplicate in a row outside a recovery has the oldest
 		 * segment resent at once (RFC 5681 section 3.2, RFC 6582 section
 		 * 3.2) and starts a recovery up to what has been sent.  recover is
-		 * not compared outside a recovery (review-1 G2).
+		 * not compared outside a recovery.
 		 */
 		fast = 0;
 		if (counted && endpoint->tcp.duplicate_acks == TCP_DUPLICATE_ACKS_FAST && endpoint->tcp.recovery == 0)
@@ -11779,8 +16123,26 @@ tcp_segment_input(
 			if (oldest_lost)
 				sack_lost = 1;
 		}
+
+		/* Enough SACKed data below the oldest segment starts a recovery. */
 		if (sack_lost && endpoint->tcp.recovery == 0)
 			tcp_recovery_enter_locked(endpoint, 0);
+
+		/*
+		 * ECN's feedback (RFC 3168, RFC 9768), from an acknowledgement
+		 * not overtaken: what it delivered, cumulatively and by SACK,
+		 * tells one that says something new.
+		 */
+		if (endpoint->tcp.ecn_on != TCP_ECN_STATE_NONE && !acknowledges_old) {
+			ecn_delivered = 0;
+			if (moved)
+				ecn_delivered = acknowledgement - previous_unacknowledged;
+			if (endpoint->tcp.sacked_bytes >= previous_sacked)
+				ecn_delivered += endpoint->tcp.sacked_bytes - previous_sacked;
+			else if (ecn_delivered >= previous_sacked - endpoint->tcp.sacked_bytes)
+				ecn_delivered -= previous_sacked - endpoint->tcp.sacked_bytes;
+			tcp_ecn_ack_locked(endpoint, flags, ace, ecn_delivered, accecn_have, accecn_fields);
+		}
 
 		/* PRR's share of the window for this acknowledgement: what it delivered, cumulatively and by SACK. */
 		if (endpoint->tcp.prr_on != 0) {
@@ -11799,6 +16161,10 @@ tcp_segment_input(
 				limited_wake = 1;
 			}
 		}
+
+		/* The rate sample made, and BBR's model and window and rate from it. */
+		if (!acknowledges_old)
+			tcp_rate_ack_locked(endpoint, prior_delivered_total);
 
 		/*
 		 * Limited Transmit (RFC 3042): the first and second duplicates in
@@ -11822,12 +16188,12 @@ tcp_segment_input(
 
 		/*
 		 * The oldest segment went out last as a probe of a window that
-		 * could not take it, and the window now takes it (ws220-p005,
-		 * after any acknowledgement, review-1 G1): the peer refused it,
+		 * could not take it, and the window now takes it
+		 * (after any acknowledgement): the peer refused it,
 		 * so it is sent again now, and the backoff of the closed window
-		 * ends (review-1 M3).  Any other reopened window says nothing of
+		 * ends.  Any other reopened window says nothing of
 		 * what the peer took, and the resend it used to bring was a
-		 * spurious one (ws220-p004 §6).
+		 * spurious one.
 		 */
 		reprobe = 0;
 		if (sent != 0 && endpoint->tcp.retransmit_immediate == 0)
@@ -11875,6 +16241,10 @@ tcp_segment_input(
 			tcp_sack_resend(endpoint);
 	}
 
+	/* A segment without data whose CE marks call for an acknowledgement gets one at once (RFC 9768 section 3.2.2.5.1). */
+	if (ecn_ack_now && payload_length == 0)
+		(void)tcp_send_ack(endpoint, 0);
+
 	/*
 	 * In-order payload is queued and then acknowledged; a read shutdown
 	 * discards it.  Only payload that was actually queued moves
@@ -11911,7 +16281,7 @@ tcp_segment_input(
 
 		/* The connection is dropped; the reset goes once the lock is released. */
 		if (abort_payload) {
-			retransmit.count = 0;
+			tcp_discard_init(&retransmit);
 			tcp_retransmit_reset(endpoint, &retransmit);
 			endpoint->tcp.state = TCP_CLOSED;
 			tcp_forget_peer(endpoint);
@@ -11922,6 +16292,18 @@ tcp_segment_input(
 			packet_buf_free(packet);
 			socket_release(&endpoint->tcp.inet.socket);
 			return 0;
+		}
+
+		/*
+		 * A merged packet was taken whole only at receive_next, which
+		 * nothing but this worker moves; should it not start there now,
+		 * its segments are refused and left for the peer to send again.
+		 */
+		if (segments > 1 && !accept_payload) {
+			endpoint->tcp.counters.receive_refused += segments;
+			spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+			(void)tcp_send_ack(endpoint, 0);
+			goto payload_done;
 		}
 
 		/*
@@ -12002,7 +16384,7 @@ tcp_segment_input(
 		 * kept until the gap is filled, and the peer is told of the gap
 		 * at once by a duplicate acknowledgement (RFC 5681 section 4.2),
 		 * so that it resends the one segment missing after three of them
-		 * rather than the whole window after its timer (BUG-222).  A
+		 * rather than the whole window after its timer.  A
 		 * duplicate acknowledgement retires nothing and restarts no
 		 * timer of this end's own sender (tcp_retire_acknowledged).
 		 */
@@ -12032,7 +16414,20 @@ tcp_segment_input(
 		 */
 		queued = 1;
 		advanced = 0;
-		if (!discard_payload) {
+		queued_bytes = payload_length;
+		refused_segments = 0;
+		if (!discard_payload && segments > 1) {
+			/* A merged packet's payloads, each its own packet in the queue. */
+			enqueue_error = tcp_enqueue_merged(endpoint, packet, &queued_bytes, &refused_segments);
+			packet = NULL;
+			queued = 0;
+
+			/* The head's payload queued has moved receive_next, and those after it that were. */
+			if (enqueue_error == 0) {
+				queued = 1;
+				advanced = 1;
+			}
+		} else if (!discard_payload) {
 			enqueue_error = socket_enqueue_stream_advance(&endpoint->tcp.inet.socket, packet,
 			    &endpoint->tcp.receive_next);
 			packet = NULL;
@@ -12053,9 +16448,12 @@ tcp_segment_input(
 		if (queued && !advanced && endpoint->tcp.receive_next == sequence)
 			endpoint->tcp.receive_next += (uint32_t)payload_length;
 
-		/* A payload taken is counted. */
-		if (queued)
-			endpoint->tcp.counters.data_bytes_in += payload_length;
+		/* A payload taken is counted; data has come, so ACE carries the counter from now on. */
+		if (queued) {
+			endpoint->tcp.counters.data_bytes_in += queued_bytes;
+			endpoint->tcp.last_data_in_ticks = sched_ticks();
+			endpoint->tcp.ecn_handshake_ace = 0;
+		}
 
 		/* A payload queued in order may end a measurement of the receive buffer's sizing. */
 		if (advanced)
@@ -12063,7 +16461,9 @@ tcp_segment_input(
 
 		/* A segment the receive queue had no room for is counted for net.tcpstats. */
 		if (!queued)
-			endpoint->tcp.counters.receive_refused++;
+			endpoint->tcp.counters.receive_refused += segments;
+		else
+			endpoint->tcp.counters.receive_refused += refused_segments;
 
 		/* Segments kept ahead of a gap mean this one filled it, or part of it. */
 		gap_filled = endpoint->tcp.reorder_count != 0;
@@ -12072,15 +16472,16 @@ tcp_segment_input(
 		/*
 		 * The segments kept ahead that now follow on, then one
 		 * acknowledgement for all: at once for a segment that filled a gap
-		 * (RFC 5681 section 4.2) or that the queue refused, else delayed
-		 * to the second segment or the end of the batch of input.
+		 * (RFC 5681 section 4.2) or that the queue refused, wholly or in
+		 * part, else delayed to the second segment (a merged packet counts
+		 * as its segments) or the end of the batch of input.
 		 */
 		if (queued)
 			tcp_reorder_drain(endpoint, discard_payload);
-		if (!queued || gap_filled)
+		if (!queued || gap_filled || ecn_ack_now || refused_segments != 0)
 			(void)tcp_send_ack(endpoint, 0);
 		else
-			tcp_ack_delay(endpoint);
+			tcp_ack_delay(endpoint, segments);
 		if (!queued)
 			goto fin_done;
 	}
@@ -12243,7 +16644,7 @@ tcp_send_reset(
 	tcp->data_offset = 5U << 4;
 	tcp->flags = flags;
 
-	/* An IPv6 segment is answered over IPv6 (ws130-p003). */
+	/* An IPv6 segment is answered over IPv6. */
 	if (addresses->family == AF_INET6) {
 		tcp_send_reset6(addresses, packet);
 		return;
@@ -12518,6 +16919,7 @@ tcp_reorder_drain(
 		irq = spin_lock_irqsave(&tcp->inet.socket.lock);
 
 		tcp->counters.data_bytes_in += length - taken;
+		tcp->last_data_in_ticks = sched_ticks();
 
 		spin_unlock_irqrestore(&tcp->inet.socket.lock, irq);
 	}
@@ -12785,7 +17187,7 @@ tcp_tlp_take_locked(
 
 	/* The last segment sent. */
 	sent = tcp_sent_count_locked(endpoint);
-	last = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + sent - 1U) % TCP_SEND_QUEUE_MAX];
+	last = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, sent - 1U)];
 	if (last->length > TCP_SEGMENT_MAX_JUMBO || last->packet == NULL)
 		return 0;
 
@@ -12808,6 +17210,7 @@ tcp_tlp_take_locked(
 	/* A segment sent again gives no round-trip sample (Karn); this is its latest sending. */
 	last->retransmitted = 1;
 	last->sent_us = tcp_now_us();
+	tcp_rate_sent_locked(endpoint, last);
 
 	/* The probe is out until an acknowledgement tells what became of it. */
 	endpoint->tcp.tlp_out = 1;
@@ -12885,7 +17288,7 @@ tcp_tlp_reduce_locked(
 	/* CUBIC cuts its own way. */
 	if (endpoint->tcp.cc == TCP_CC_CUBIC) {
 		tcp_cubic_loss_locked(endpoint, endpoint->tcp.cwnd, 0);
-		tcp_cwnd_round_reset_locked(endpoint);
+		tcp_cwnd_usage_reset_locked(endpoint);
 		return;
 	}
 
@@ -12896,7 +17299,7 @@ tcp_tlp_reduce_locked(
 	endpoint->tcp.ssthresh = threshold;
 	endpoint->tcp.cwnd = threshold;
 	endpoint->tcp.cwnd_acked = 0;
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 }
 
 /*
@@ -12909,6 +17312,21 @@ static uint32_t
 tcp_now_us(
 	void)
 {
+	uint64_t microseconds;
+
+	/* The whole clock, cut to its low 32 bits. */
+	microseconds = tcp_now_us64();
+	return (uint32_t)microseconds;
+}
+
+/*
+ * Reads the TCP clock whole: the monotonic time in microseconds, which
+ * BBR's model counts in.
+ */
+static uint64_t
+tcp_now_us64(
+	void)
+{
 	struct timespec now;
 	uint64_t microseconds;
 	int error;
@@ -12917,12 +17335,12 @@ tcp_now_us(
 	error = kern_clock_gettime(CLOCK_MONOTONIC, &now);
 	if (error != 0) {
 		microseconds = kern_ticks_to_us(sched_ticks());
-		return (uint32_t)microseconds;
+		return microseconds;
 	}
 
 	/* Succeeded: the time in microseconds. */
 	microseconds = (uint64_t)now.tv_sec * 1000000ULL + (uint64_t)now.tv_nsec / 1000U;
-	return (uint32_t)microseconds;
+	return microseconds;
 }
 
 /*
@@ -13066,6 +17484,7 @@ tcp_test_loss_out(
 	if (length == 0)
 		return 0;
 
+	/* Decides under the rule's lock whether the segment is lost. */
 	irq = spin_lock_irqsave(&tcp_test_loss_lock);
 
 	/* Only going out, and for a connection the rule names. */
@@ -13121,6 +17540,7 @@ tcp_test_loss_in(
 	if ((flags & TCP_ACK) == 0)
 		return 0;
 
+	/* Decides under the rule's lock whether the segment is lost. */
 	irq = spin_lock_irqsave(&tcp_test_loss_lock);
 
 	/* Only coming in, from the port the rule names. */
@@ -13244,20 +17664,77 @@ tcp_switch_get(
 		return 0;
 	}
 
+	/* IPv4's path MTU discovery. */
+	if (name == NET_TCP_PMTUD) {
+		*value = tcp_pmtud_enabled;
+		return 0;
+	}
+
+	/* The black hole fallback. */
+	if (name == NET_TCP_PMTUD_BLACKHOLE) {
+		*value = tcp_pmtud_blackhole_enabled;
+		return 0;
+	}
+
+	/* ECN. */
+	if (name == NET_TCP_ECN) {
+		*value = tcp_ecn_mode;
+		return 0;
+	}
+
+	/* SYN cookies. */
+	if (name == NET_TCP_SYNCOOKIES) {
+		*value = tcp_syncookies_mode;
+		return 0;
+	}
+
+	/* Fast Open's sides. */
+	if (name == NET_TCP_FASTOPEN) {
+		*value = tcp_fastopen_mode;
+		return 0;
+	}
+
 	/* No such switch. */
 	return ENOENT;
 }
 
 /*
  * Sets one of TCP's switches; a value other than 0 or 1 is refused with
- * EINVAL.  Connections take it from their next decision on.
+ * EINVAL, and for net.tcp.ecn one past TCP_ECN_ACCURATE_ACCEPT, for
+ * net.tcp.syncookies one past TCP_SYNCOOKIES_ALWAYS, for net.tcp.fastopen
+ * a bit other than the two sides'.  Connections take it from their next
+ * decision on (net.tcp.ecn from the next that opens).
  */
 int
 tcp_switch_set(
 	unsigned name,
 	unsigned value)
 {
-	/* Only off or on. */
+	/* ECN, of its five values. */
+	if (name == NET_TCP_ECN) {
+		if (value > TCP_ECN_ACCURATE_ACCEPT)
+			return EINVAL;
+		tcp_ecn_mode = value;
+		return 0;
+	}
+
+	/* SYN cookies, of their three values. */
+	if (name == NET_TCP_SYNCOOKIES) {
+		if (value > TCP_SYNCOOKIES_ALWAYS)
+			return EINVAL;
+		tcp_syncookies_mode = value;
+		return 0;
+	}
+
+	/* Fast Open, of its two bits. */
+	if (name == NET_TCP_FASTOPEN) {
+		if ((value & ~(TCP_FASTOPEN_CLIENT | TCP_FASTOPEN_SERVER)) != 0)
+			return EINVAL;
+		tcp_fastopen_mode = value;
+		return 0;
+	}
+
+	/* The others: only off or on. */
 	if (value > 1U)
 		return EINVAL;
 
@@ -13297,6 +17774,18 @@ tcp_switch_set(
 		return 0;
 	}
 
+	/* IPv4's path MTU discovery. */
+	if (name == NET_TCP_PMTUD) {
+		tcp_pmtud_enabled = value;
+		return 0;
+	}
+
+	/* The black hole fallback. */
+	if (name == NET_TCP_PMTUD_BLACKHOLE) {
+		tcp_pmtud_blackhole_enabled = value;
+		return 0;
+	}
+
 	/* No such switch. */
 	return ENOENT;
 }
@@ -13318,8 +17807,9 @@ tcp_recovery_enter_locked(
 	unsigned sent;
 	int resend_oldest;
 
-	/* What the cut may be undone to (RFC 3708), and the flight PRR reduces from (RecoverFS). */
+	/* What the cut may be undone to (RFC 3708), and the flight PRR reduces from (RecoverFS); no ECN mark yet. */
 	endpoint->tcp.undo_on = 1;
+	endpoint->tcp.ecn_no_undo = 0;
 	endpoint->tcp.undo_cwnd = endpoint->tcp.cwnd;
 	endpoint->tcp.undo_ssthresh = endpoint->tcp.ssthresh;
 	endpoint->tcp.undo_marker = endpoint->tcp.send_unacknowledged;
@@ -13336,15 +17826,17 @@ tcp_recovery_enter_locked(
 	tcp_sack_clear_locked(endpoint, 0);
 	tcp_cwnd_loss_locked(endpoint, 0, 0);
 
-	/* With SACK, PRR spreads the cut over the recovery (RFC 6937). */
+	/* With SACK, PRR spreads the cut over the recovery (RFC 6937); BBR sets its window itself. */
 	endpoint->tcp.prr_on = 0;
-	if (endpoint->tcp.sack_on != 0) {
+	if (endpoint->tcp.sack_on != 0 && endpoint->tcp.cc != TCP_CC_BBR) {
 		endpoint->tcp.prr_on = 1;
 		endpoint->tcp.prr_recover_fs = flight;
 		endpoint->tcp.prr_delivered = 0;
 		endpoint->tcp.prr_out = 0;
 		endpoint->tcp.prr_pipe = tcp_sack_pipe_locked(endpoint);
 	}
+
+	/* The recovery ends when everything sent so far is acknowledged. */
 	endpoint->tcp.recover = tcp_sent_end_locked(endpoint);
 	endpoint->tcp.recovery = 1;
 	endpoint->tcp.recovery_by_timeout = 0;
@@ -13359,6 +17851,8 @@ tcp_recovery_enter_locked(
 		if (oldest->lost != 0)
 			resend_oldest = 1;
 	}
+
+	/* A lost oldest segment is resent at once rather than at the timer. */
 	if (resend_oldest) {
 		endpoint->tcp.retransmit_deadline = sched_ticks();
 		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
@@ -13401,7 +17895,7 @@ tcp_sack_oldest_lost_locked(
 	held_bytes = 0;
 	held_segments = 0;
 	for (position = 1; position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked == 0)
 			continue;
 		held_bytes += entry->length;
@@ -13435,6 +17929,7 @@ tcp_rack_note_delivered_locked(
 	int below;
 	int newer;
 
+	/* The sequence number after the segment. */
 	end = entry->sequence + entry->advance;
 
 	/* A segment never resent that comes below the highest delivered was reordered. */
@@ -13461,6 +17956,8 @@ tcp_rack_note_delivered_locked(
 	} else if (later == 0) {
 		newer = tcp_sequence_before(endpoint->tcp.delivered_end, end);
 	}
+
+	/* A segment newer than the last delivered moves the delivered mark forward. */
 	if (newer) {
 		endpoint->tcp.delivered_xmit_us = entry->sent_us;
 		endpoint->tcp.delivered_end = end;
@@ -13485,6 +17982,7 @@ tcp_rack_detect_locked(
 	struct tcp_pending *entry;
 	uint64_t now_tick;
 	uint64_t timeout;
+	uint64_t window_ticks;
 	uint32_t now_us;
 	uint32_t rtt;
 	uint32_t reo_wnd;
@@ -13503,6 +18001,7 @@ tcp_rack_detect_locked(
 	if (tcp_rack_enabled == 0)
 		return 0;
 
+	/* Reads the clock in microseconds and in ticks. */
 	now_us = tcp_now_us();
 	now_tick = sched_ticks();
 
@@ -13535,11 +18034,14 @@ tcp_rack_detect_locked(
 				endpoint->tcp.rack_xmit_us = endpoint->tcp.delivered_xmit_us;
 				endpoint->tcp.rack_end = endpoint->tcp.delivered_end;
 			}
+
+			/* RACK now has a delivered segment to measure against. */
 			endpoint->tcp.rack_valid = 1;
 
 			/* The least round trip of the window, started over when the window has passed. */
 			expired = 0;
-			if (now_tick - endpoint->tcp.rack_min_rtt_tick >= kern_ms_to_ticks(TCP_RACK_MIN_RTT_WINDOW_MS))
+			window_ticks = kern_ms_to_ticks(TCP_RACK_MIN_RTT_WINDOW_MS);
+			if (now_tick - endpoint->tcp.rack_min_rtt_tick >= window_ticks)
 				expired = 1;
 			if (endpoint->tcp.rack_min_rtt_us == 0 || rtt < endpoint->tcp.rack_min_rtt_us || expired) {
 				endpoint->tcp.rack_min_rtt_us = rtt;
@@ -13566,7 +18068,7 @@ tcp_rack_detect_locked(
 	wait = 0;
 	sent = tcp_sent_count_locked(endpoint);
 	for (position = 0; position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked != 0 || entry->length == 0)
 			continue;
 		if (entry->lost != 0 && entry->resent == 0)
@@ -13583,6 +18085,8 @@ tcp_rack_detect_locked(
 				break;
 			continue;
 		}
+
+		/* Segments sent at the same moment compare by sequence. */
 		if (later == 0) {
 			newer = tcp_sequence_before(endpoint->tcp.rack_end, entry->sequence + entry->advance);
 			if (newer || entry->sequence + entry->advance == endpoint->tcp.rack_end)
@@ -13601,6 +18105,7 @@ tcp_rack_detect_locked(
 			entry->lost = 1;
 			entry->resent = 0;
 			endpoint->tcp.counters.rack_lost++;
+			tcp_rate_lost_locked(endpoint, entry);
 			marked = 1;
 		} else if ((uint32_t)remaining > wait) {
 			wait = (uint32_t)remaining;
@@ -13652,6 +18157,8 @@ tcp_rack_dsack_locked(
 			endpoint->tcp.rack_reo_wnd_mult++;
 		endpoint->tcp.rack_reo_wnd_persist = TCP_RACK_REO_WND_PERSIST;
 	}
+
+	/* The reordering window is at least one step. */
 	if (endpoint->tcp.rack_reo_wnd_mult == 0)
 		endpoint->tcp.rack_reo_wnd_mult = 1;
 }
@@ -13680,10 +18187,12 @@ tcp_rack_reo_wnd_locked(
 		held = 0;
 		sent = tcp_sent_count_locked(endpoint);
 		for (position = 0; position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			if (entry->sacked != 0)
 				held++;
 		}
+
+		/* Enough SACKed segments make the loss certain without waiting for a reordering timer. */
 		if (held >= TCP_DUPLICATE_ACKS_FAST)
 			return 0;
 	}
@@ -13777,7 +18286,7 @@ tcp_sack_pipe_locked(
 	pipe = 0;
 	sent = tcp_sent_count_locked(endpoint);
 	for (position = 0; position < sent; position++) {
-		entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 		if (entry->sacked != 0)
 			continue;
 
@@ -13820,9 +18329,12 @@ tcp_prr_ack_locked(
 	/* Above the threshold: the cut's share of what was delivered, less what went. */
 	if (pipe > ssthresh) {
 		share = 0;
-		if (endpoint->tcp.prr_recover_fs != 0)
+		if (endpoint->tcp.prr_recover_fs != 0) {
 			share = ((uint64_t)endpoint->tcp.prr_delivered * ssthresh + endpoint->tcp.prr_recover_fs - 1U) /
 			    endpoint->tcp.prr_recover_fs;
+		}
+
+		/* What may go is the share, less what already went. */
 		sndcnt = (int64_t)share - (int64_t)endpoint->tcp.prr_out;
 	} else {
 		/* At or below it: slow start up to it, no faster than the deliveries (SSRB). */
@@ -13899,6 +18411,22 @@ static void
 tcp_undo_locked(
 	struct tcp_endpoint *endpoint)
 {
+	/* A cut ECN marks answered too stays: they showed the congestion real. */
+	if (endpoint->tcp.ecn_no_undo != 0) {
+		endpoint->tcp.undo_on = 0;
+		return;
+	}
+
+	/* BBR restores its window and bounds itself (draft-ietf-ccwg-bbr section 5.6.3). */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		tcp_bbr_spurious(&endpoint->tcp.bbr, endpoint->tcp.cwnd);
+		endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+		tcp_cwnd_usage_reset_locked(endpoint);
+		endpoint->tcp.undo_on = 0;
+		endpoint->tcp.counters.undo_events++;
+		return;
+	}
+
 	/* The window and the threshold as they were, or larger. */
 	if (endpoint->tcp.cwnd < endpoint->tcp.undo_cwnd)
 		endpoint->tcp.cwnd = endpoint->tcp.undo_cwnd;
@@ -13906,7 +18434,7 @@ tcp_undo_locked(
 		endpoint->tcp.ssthresh = endpoint->tcp.undo_ssthresh;
 	endpoint->tcp.cwnd_acked = 0;
 	endpoint->tcp.cubic_epoch_started = 0;
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 
 	/* Counted, and nothing more to undo. */
 	endpoint->tcp.undo_on = 0;
@@ -13939,6 +18467,8 @@ tcp_frto_ack_locked(
 			tcp_frto_fall_back_locked(endpoint);
 			return 1;
 		}
+
+		/* An acknowledgement of everything up to the recovery point ends F-RTO. */
 		if (all) {
 			endpoint->tcp.frto_state = 0;
 			return 0;
@@ -13999,7 +18529,7 @@ tcp_frto_fall_back_locked(
 	if (endpoint->tcp.send_flushing == 0) {
 		endpoint->tcp.recovery_by_timeout = 1;
 		for (rewind = 0; rewind < sent; rewind++)
-			endpoint->tcp.send_queue[(endpoint->tcp.send_first + rewind) % TCP_SEND_QUEUE_MAX].rewound = 1;
+			endpoint->tcp.send_queue[tcp_send_slot(endpoint, rewind)].rewound = 1;
 		endpoint->tcp.send_unsent = endpoint->tcp.send_count;
 	} else {
 		endpoint->tcp.recovery_by_timeout = 2;
@@ -14009,7 +18539,7 @@ tcp_frto_fall_back_locked(
 	endpoint->tcp.output_retry_on_pass = 1;
 	if (endpoint->tcp.output_retry_deadline == 0)
 		endpoint->tcp.output_retry_deadline = sched_ticks();
-	tcp_cwnd_round_reset_locked(endpoint);
+	tcp_cwnd_usage_reset_locked(endpoint);
 }
 
 /*
@@ -14092,7 +18622,7 @@ tcp_eifel_ack_locked(
 		endpoint->tcp.recovery_by_timeout = 0;
 		endpoint->tcp.prr_on = 0;
 		for (position = 0; position < endpoint->tcp.send_count; position++) {
-			entry = &endpoint->tcp.send_queue[(endpoint->tcp.send_first + position) % TCP_SEND_QUEUE_MAX];
+			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 			entry->resent = 0;
 			entry->lost = 0;
 		}
@@ -14118,4 +18648,945 @@ tcp_eifel_ack_locked(
 
 	/* Succeeded: the cut is undone. */
 	return 1;
+}
+
+/* Gives the flags ACE's three bits make, with *ae set for AE (RFC 9768 section 3.2.2). */
+static uint8_t
+tcp_ace_flags(
+	unsigned ace,
+	int *ae)
+{
+	uint8_t flags;
+
+	/* AE apart, CWR and ECE in the flags byte. */
+	flags = 0;
+	if ((ace & TCP_ACE_AE) != 0)
+		*ae = 1;
+	if ((ace & TCP_ACE_CWR) != 0)
+		flags |= TCP_CWR;
+	if ((ace & TCP_ACE_ECE) != 0)
+		flags |= TCP_ECE;
+
+	/* Succeeded: the flags. */
+	return flags;
+}
+
+/*
+ * Gives the ECN flags a segment carries, with *ae set for AE: a first
+ * SYN's request for what net.tcp.ecn asked (RFC 3168 section 6.1.1, RFC
+ * 9768 section 3.1.1), a first SYN-ACK's answer (table 2 of RFC 9768 for
+ * Accurate ECN: the ECN field the SYN came with), and later ECE under RFC
+ * 3168, with the CWR the caller put in flags, or the ACE counter under
+ * Accurate ECN.  A resent SYN or SYN-ACK, a reset, and a connection
+ * without ECN carry none.  pure says the segment is a pure
+ * acknowledgement, which on the client carries ACE's handshake encoding
+ * until data comes (RFC 9768 section 3.2.2.1).  Read without the socket
+ * lock, as the output reads the acknowledgement.
+ */
+static uint8_t
+tcp_ecn_output_flags(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	int pure,
+	int *ae)
+{
+	unsigned field;
+	unsigned ace;
+	unsigned ece;
+	unsigned on;
+	uint8_t ecn;
+
+	/* A reset carries none. */
+	if ((flags & TCP_RST) != 0)
+		return 0;
+
+	/* A first SYN asks for what the connection asks for; a resent one goes without ECN (RFC 3168 section 6.1.1.1). */
+	if ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) {
+		if (endpoint->tcp.syn_timed_out != 0)
+			return 0;
+		if (endpoint->tcp.ecn_mode == TCP_ECN_ACCURATE) {
+			*ae = 1;
+			return TCP_CWR | TCP_ECE;
+		}
+
+		/* Classic ECN answers with both flags. */
+		if (endpoint->tcp.ecn_mode == TCP_ECN_ON)
+			return TCP_CWR | TCP_ECE;
+		return 0;
+	}
+
+	/* A first SYN-ACK answers what the handshake agreed; a resent one goes without ECN. */
+	on = endpoint->tcp.ecn_on;
+	if ((flags & TCP_SYN) != 0) {
+		if (endpoint->tcp.syn_timed_out != 0)
+			return 0;
+		if (on == TCP_ECN_STATE_CLASSIC)
+			return TCP_ECE;
+		if (on != TCP_ECN_STATE_ACCURATE)
+			return 0;
+
+		/* Accurate ECN feeds the SYN's ECN field back. */
+		field = endpoint->tcp.ecn_syn_field;
+		ace = TCP_ACCECN_ACE_NOT_ECT;
+		if (field == PACKET_BUF_ECN_ECT1)
+			ace = TCP_ACCECN_ACE_ECT1;
+		else if (field == PACKET_BUF_ECN_ECT0)
+			ace = TCP_ACCECN_ACE_ECT0;
+		else if (field == PACKET_BUF_ECN_CE)
+			ace = TCP_ACCECN_ACE_CE;
+		ecn = tcp_ace_flags(ace, ae);
+		return ecn;
+	}
+
+	/* RFC 3168: ECE while the receiver owes it, and the caller's CWR. */
+	if (on == TCP_ECN_STATE_CLASSIC) {
+		ecn = (uint8_t)(flags & TCP_CWR);
+		ece = atomic_load_acquire(&endpoint->tcp.ecn_ece);
+		if (ece != 0)
+			ecn |= TCP_ECE;
+		return ecn;
+	}
+
+	/* No ECN: no CWR either. */
+	if (on != TCP_ECN_STATE_ACCURATE)
+		return 0;
+
+	/* Accurate ECN: r.cep's low bits, or on the client's pure acknowledgements the SYN-ACK's field. */
+	ace = atomic_load_acquire(&endpoint->tcp.ecn_r_cep) & TCP_ACE_MASK;
+	if (pure && endpoint->tcp.ecn_handshake_ace != 0)
+		ace = endpoint->tcp.ecn_handshake_ace;
+	ecn = tcp_ace_flags(ace, ae);
+
+	/* Succeeded: the counter's flags. */
+	return ecn;
+}
+
+/*
+ * Takes the CWR a reaction to ECE owes (RFC 3168 section 6.1.2): the first
+ * sending of the next data segment carries it (TCP_CWR, else 0), and
+ * net.tcpstats counts it.  The caller holds the socket lock.
+ */
+static uint8_t
+tcp_ecn_cwr_take_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	size_t length,
+	int resend)
+{
+	/* Only under RFC 3168, owed, on new data. */
+	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_CLASSIC || endpoint->tcp.ecn_cwr == 0)
+		return 0;
+	if (length == 0 || resend || (flags & TCP_SYN) != 0)
+		return 0;
+
+	/* Taken, and counted. */
+	endpoint->tcp.ecn_cwr = 0;
+	endpoint->tcp.counters.cwr_out++;
+
+	/* Succeeded: the segment carries CWR. */
+	return TCP_CWR;
+}
+
+/*
+ * Starts Accurate ECN on a connection (RFC 9768 section 3.2.1): both
+ * halves' counters at their first values, the option as if it had said
+ * them.  The caller holds the socket lock, or owns a child not yet found.
+ */
+static void
+tcp_ecn_accurate_start_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* The mode and the receiver's counters. */
+	endpoint->tcp.ecn_on = TCP_ECN_STATE_ACCURATE;
+	atomic_store_release(&endpoint->tcp.ecn_r_cep, TCP_ACCECN_CEP_START);
+	atomic_store_release(&endpoint->tcp.ecn_r_e0b, TCP_ACCECN_E0B_START);
+	atomic_store_release(&endpoint->tcp.ecn_r_e1b, TCP_ACCECN_E1B_START);
+	atomic_store_release(&endpoint->tcp.ecn_r_ceb, 0);
+	atomic_store_release(&endpoint->tcp.ecn_option_sent_e0b, TCP_ACCECN_E0B_START);
+	atomic_store_release(&endpoint->tcp.ecn_option_sent_e1b, TCP_ACCECN_E1B_START);
+	atomic_store_release(&endpoint->tcp.ecn_option_sent_ceb, 0);
+
+	/* The sender's. */
+	endpoint->tcp.ecn_s_cep = TCP_ACCECN_CEP_START;
+	endpoint->tcp.ecn_s_e0b = TCP_ACCECN_E0B_START;
+	endpoint->tcp.ecn_s_e1b = TCP_ACCECN_E1B_START;
+	endpoint->tcp.ecn_s_ceb = 0;
+}
+
+/*
+ * Agrees the ECN of a half-open child from its SYN (offer: ACE's bits of
+ * the SYN's AE, CWR and ECE, and the IP ECN field above them), as
+ * net.tcp.ecn allows: Accurate ECN for a SYN with all three or any
+ * combination but none and CWR with ECE (RFC 9768 sections 3.1.1 and
+ * 3.1.3), where net.tcp.ecn takes it; else RFC 3168's for a SYN with CWR
+ * and ECE (RFC 3168 section 6.1.1).  The child is not yet found by a
+ * segment.
+ */
+static void
+tcp_ecn_passive_syn(
+	struct tcp_endpoint *child,
+	unsigned offer)
+{
+	unsigned bits;
+	unsigned mode;
+	int accurate;
+
+	/* None when net.tcp.ecn says so; a passive open asks for nothing itself. */
+	mode = tcp_ecn_mode;
+	child->tcp.ecn_mode = TCP_ECN_OFF;
+	child->tcp.ecn_on = TCP_ECN_STATE_NONE;
+	if (mode == TCP_ECN_OFF)
+		return;
+	bits = offer & TCP_ACE_MASK;
+
+	/* Accurate ECN where net.tcp.ecn takes it and the SYN asks for it. */
+	accurate = 0;
+	if (mode == TCP_ECN_ACCURATE || mode == TCP_ECN_ACCURATE_ACCEPT) {
+		if (bits != 0 && bits != (TCP_ACE_CWR | TCP_ACE_ECE))
+			accurate = 1;
+	}
+
+	/* Accurate ECN starts on the field the SYN carried. */
+	if (accurate) {
+		tcp_ecn_accurate_start_locked(child);
+		child->tcp.ecn_syn_field = (uint8_t)((offer >> TCP_ECN_OFFER_FIELD_SHIFT) & PACKET_BUF_ECN_MASK);
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+		return;
+	}
+
+	/* RFC 3168's for an ECN-setup SYN. */
+	if ((bits & (TCP_ACE_CWR | TCP_ACE_ECE)) == (TCP_ACE_CWR | TCP_ACE_ECE)) {
+		child->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+	}
+}
+
+/*
+ * Takes a SYN-ACK's answer to this end's SYN into the connection's ECN
+ * (RFC 3168 section 6.1.1, RFC 9768 table 2): flags and ae are its ECN
+ * flags, field the ECN field its IP header came with.  Nothing after a
+ * resent SYN, which went without ECN.  The caller holds the socket lock.
+ */
+static void
+tcp_ecn_syn_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	int ae,
+	unsigned field)
+{
+	unsigned ace;
+
+	/* None unless this end asked, the first time. */
+	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
+	if (endpoint->tcp.syn_timed_out != 0)
+		return;
+	if (endpoint->tcp.ecn_mode != TCP_ECN_ON && endpoint->tcp.ecn_mode != TCP_ECN_ACCURATE)
+		return;
+
+	/* The answer as ACE's bits. */
+	ace = 0;
+	if (ae)
+		ace |= TCP_ACE_AE;
+	if ((flags & TCP_CWR) != 0)
+		ace |= TCP_ACE_CWR;
+	if ((flags & TCP_ECE) != 0)
+		ace |= TCP_ACE_ECE;
+
+	/* RFC 3168's request: ECE without CWR agrees. */
+	if (endpoint->tcp.ecn_mode == TCP_ECN_ON) {
+		if ((ace & (TCP_ACE_CWR | TCP_ACE_ECE)) == TCP_ACE_ECE) {
+			endpoint->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+			endpoint->tcp.ecn_ect = 1;
+			endpoint->tcp.ecn_respond = 1;
+		}
+
+		/* Classic ECN is decided by this answer alone. */
+		return;
+	}
+
+	/* Accurate ECN's: RFC 3168's answer falls back to it; none and the reflection of the SYN are no ECN. */
+	if (ace == TCP_ACE_ECE) {
+		endpoint->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+		endpoint->tcp.ecn_ect = 1;
+		endpoint->tcp.ecn_respond = 1;
+		return;
+	}
+
+	/* No answer, and the reflection of the SYN's flags, leave ECN off. */
+	if (ace == 0 || ace == TCP_ACE_MASK)
+		return;
+
+	/*
+	 * Any other answer agrees Accurate ECN; the SYN went Not-ECT, so an
+	 * answer that it came otherwise shows the path mangling the field, and
+	 * this end's data goes Not-ECT (RFC 9768 section 3.2.2.3).  The
+	 * reserved answer counts as the field unchanged (section 3.1.3).
+	 */
+	tcp_ecn_accurate_start_locked(endpoint);
+	endpoint->tcp.ecn_respond = 1;
+	endpoint->tcp.ecn_ect = 0;
+	if (ace == TCP_ACCECN_ACE_NOT_ECT || ace == (TCP_ACE_AE | TCP_ACE_ECE))
+		endpoint->tcp.ecn_ect = 1;
+
+	/* The SYN marked CE on the way is congestion to answer, though s.cep stays (section 3.2.2.2). */
+	if (ace == TCP_ACCECN_ACE_CE) {
+		endpoint->tcp.counters.ce_delivered++;
+		(void)tcp_ecn_react_locked(endpoint);
+	}
+
+	/*
+	 * The SYN-ACK's own field: fed back by the pure acknowledgements
+	 * until data comes (table 3), and a CE counted once in r.cep.
+	 */
+	endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_NOT_ECT;
+	if (field == PACKET_BUF_ECN_ECT1)
+		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_ECT1;
+	else if (field == PACKET_BUF_ECN_ECT0)
+		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_ECT0;
+	else if (field == PACKET_BUF_ECN_CE)
+		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_CE;
+	if (field == PACKET_BUF_ECN_CE) {
+		atomic_store_release(&endpoint->tcp.ecn_r_cep, TCP_ACCECN_CEP_CE_SYN);
+		endpoint->tcp.counters.ce_in++;
+	}
+}
+
+/*
+ * Takes the ACE of the pure acknowledgement without SACK blocks that
+ * completes the handshake of an Accurate ECN server (RFC 9768 table 4):
+ * how the SYN-ACK came, which went Not-ECT.  A zero says the client does
+ * not feed back, and this end neither marks nor answers marks; a field
+ * that came otherwise shows the path mangling it, and this end's data goes
+ * Not-ECT (section 3.2.2.3); a CE is congestion to answer.  The caller
+ * holds the socket lock.
+ */
+static void
+tcp_ecn_handshake_ack_locked(
+	struct tcp_endpoint *endpoint,
+	unsigned ace)
+{
+	/* Only for an Accurate ECN server. */
+	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_ACCURATE)
+		return;
+
+	/* What each value says. */
+	switch (ace) {
+	case 0:
+		endpoint->tcp.ecn_ect = 0;
+		endpoint->tcp.ecn_respond = 0;
+		break;
+	case TCP_ACCECN_ACE_CE:
+		endpoint->tcp.ecn_s_cep = TCP_ACCECN_CEP_CE_SYN;
+		endpoint->tcp.ecn_ect = 0;
+		endpoint->tcp.counters.ce_delivered++;
+		(void)tcp_ecn_react_locked(endpoint);
+		break;
+	case TCP_ACCECN_ACE_ECT1:
+	case TCP_ACCECN_ACE_ECT0:
+		endpoint->tcp.ecn_ect = 0;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes the ECN field of an acceptable segment into what the receiver
+ * feeds back (RFC 3168 section 6.1.3, RFC 9768 section 3.2): under RFC
+ * 3168, a CE has ECE set on what this end sends until a segment with CWR
+ * comes; under Accurate ECN, the counters move by the packet and its
+ * payload.  Reports whether an acknowledgement is to go at once: a data
+ * segment marked CE after one that was not (Change-Triggered), or enough
+ * marks since the last acknowledgement (Increment-Triggered, section
+ * 3.2.2.5.1).  net.tcpstats counts the CE.  A packet GRO merged comes as
+ * its segments (segments, all with one ECN field) and payload bytes
+ * together.  The caller holds the socket lock.
+ */
+static int
+tcp_ecn_receive_locked(
+	struct tcp_endpoint *endpoint,
+	unsigned field,
+	uint8_t flags,
+	size_t payload,
+	unsigned segments)
+{
+	unsigned marks;
+	int ce;
+	int now;
+
+	/* Nothing without ECN. */
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_NONE)
+		return 0;
+	ce = field == PACKET_BUF_ECN_CE;
+	if (ce)
+		endpoint->tcp.counters.ce_in += segments;
+
+	/* RFC 3168: CWR ends ECE, a CE starts it again. */
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC) {
+		if ((flags & TCP_CWR) != 0)
+			atomic_store_release(&endpoint->tcp.ecn_ece, 0);
+		if (ce)
+			atomic_store_release(&endpoint->tcp.ecn_ece, 1);
+		return 0;
+	}
+
+	/* Accurate ECN: the packet and its payload counted by their codepoint. */
+	if (ce) {
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_cep, segments);
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_ceb, (unsigned)payload);
+		endpoint->tcp.ecn_bytes_ce += (uint32_t)payload;
+		endpoint->tcp.ecn_ce_unacked += segments;
+	} else if (field == PACKET_BUF_ECN_ECT0) {
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_e0b, (unsigned)payload);
+		endpoint->tcp.ecn_bytes_e0 += (uint32_t)payload;
+	} else if (field == PACKET_BUF_ECN_ECT1) {
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_e1b, (unsigned)payload);
+		endpoint->tcp.ecn_bytes_e1 += (uint32_t)payload;
+	}
+
+	/* A data segment marked CE after one that was not. */
+	now = 0;
+	if (ce && payload != 0 && endpoint->tcp.ecn_last_ce == 0)
+		now = 1;
+	endpoint->tcp.ecn_last_ce = (uint8_t)ce;
+
+	/* Two marks with data not yet acknowledged, three without. */
+	marks = TCP_ACCECN_ACK_MARKS;
+	if (payload != 0 || endpoint->tcp.ack_owed != 0)
+		marks = TCP_ACCECN_ACK_MARKS_DATA;
+	if (endpoint->tcp.ecn_ce_unacked >= marks)
+		now = 1;
+
+	/* Succeeded: whether to acknowledge at once. */
+	return now;
+}
+
+/*
+ * Takes an acknowledgement's ECN feedback into the sender: ECE under RFC
+ * 3168 (section 6.1.2), or under Accurate ECN the ACE counter and the
+ * option's fields (have, TCP_ACCECN_HAVE_*, in fields: EE0B, ECEB,
+ * EE1B), for an acknowledgement that delivered data (delivered bytes):
+ * one that delivered none may be one overtaken on the way (RFC 9768
+ * appendix A.1).  ACE that may have wrapped over the packets delivered is
+ * read the safe way unless the option's CE bytes show the small count
+ * right (section 3.2.2.5.2, appendix A.2).  Marks are answered, once a
+ * round trip.  The caller holds the socket lock.
+ */
+static void
+tcp_ecn_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	unsigned ace,
+	uint32_t delivered,
+	unsigned have,
+	const uint32_t *fields)
+{
+	uint32_t delta_ceb;
+	uint32_t packets;
+	uint32_t safe;
+	uint32_t delta;
+	uint32_t mss;
+	int use_safe;
+	int reacted;
+
+	/* RFC 3168: ECE is answered, and an answer counts as the marks it reports. */
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC) {
+		if ((flags & TCP_ECE) == 0)
+			return;
+		reacted = tcp_ecn_react_locked(endpoint);
+		if (reacted)
+			endpoint->tcp.counters.ce_delivered++;
+		return;
+	}
+
+	/* Accurate ECN, from an acknowledgement that delivered data. */
+	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_ACCURATE || delivered == 0)
+		return;
+
+	/* The option's byte counters, each by its least step forward modulo 2^24 (appendix A.1). */
+	delta_ceb = 0;
+	if (have != 0)
+		endpoint->tcp.ecn_option_seen = 1;
+	if ((have & TCP_ACCECN_HAVE_E0B) != 0)
+		endpoint->tcp.ecn_s_e0b += (fields[0] - endpoint->tcp.ecn_s_e0b) & TCP_ACCECN_FIELD_MASK;
+	if ((have & TCP_ACCECN_HAVE_CEB) != 0) {
+		delta_ceb = (fields[1] - endpoint->tcp.ecn_s_ceb) & TCP_ACCECN_FIELD_MASK;
+		endpoint->tcp.ecn_s_ceb += delta_ceb;
+	}
+
+	/* The ECT(1) byte count moves by the same wrapped step. */
+	if ((have & TCP_ACCECN_HAVE_E1B) != 0)
+		endpoint->tcp.ecn_s_e1b += (fields[2] - endpoint->tcp.ecn_s_e1b) & TCP_ACCECN_FIELD_MASK;
+
+	/* The least step of ACE, and the packets the acknowledgement delivered. */
+	delta = (ace - endpoint->tcp.ecn_s_cep) & TCP_ACE_MASK;
+	mss = tcp_segment_size_locked(endpoint);
+	packets = (delivered + mss - 1U) / mss;
+
+	/*
+	 * Over more packets than ACE counts, it may have wrapped: the safe
+	 * reading assumes the most marks the packets allow, unless the
+	 * option's CE bytes say the least is right (appendix A.2.2, with
+	 * Linux's reading of no CE bytes).
+	 */
+	safe = delta;
+	if (packets > TCP_ACE_MASK)
+		safe = packets - ((packets - delta) & TCP_ACE_MASK);
+	use_safe = 1;
+	if (endpoint->tcp.ecn_option_seen != 0 && (have & TCP_ACCECN_HAVE_CEB) != 0) {
+		if (delta_ceb == 0) {
+			/* No CE bytes: the least is right. */
+			use_safe = 0;
+		} else if (delta_ceb <= delta * mss && delta_ceb < safe * mss / 2U) {
+			/* CE bytes the least count of segments holds, too few for the most. */
+			use_safe = 0;
+		}
+	}
+
+	/* The safe reading replaces the step when the counts do not decide otherwise. */
+	if (use_safe)
+		delta = safe;
+
+	/* The marks counted, and answered. */
+	endpoint->tcp.ecn_s_cep += delta;
+	if (delta == 0)
+		return;
+	endpoint->tcp.counters.ce_delivered += delta;
+	if (endpoint->tcp.ecn_respond != 0)
+		(void)tcp_ecn_react_locked(endpoint);
+}
+
+/*
+ * Answers ECN marks the peer reported (RFC 3168 section 6.1.2, RFC 9768
+ * section 3.1.5): at most once a round trip, the window cut as for a loss
+ * (Reno halves it, CUBIC by its beta, PRR spreading the cut with SACK),
+ * nothing resent, HyStart++ ended, and under RFC 3168 CWR owed on the
+ * next new data.  BBR takes it as a loss in its round only.  Marks within
+ * a loss recovery, whose cut is made, keep that cut from being undone:
+ * they show the congestion real.  net.tcpstats counts the cut.  Reports
+ * whether the window was cut.  The caller holds the socket lock.
+ */
+static int
+tcp_ecn_react_locked(
+	struct tcp_endpoint *endpoint)
+{
+	uint32_t sent_end;
+	uint32_t flight;
+	uint32_t mss;
+	int before;
+
+	/* Within a loss recovery, or F-RTO's check: no undo. */
+	if (endpoint->tcp.recovery != 0 || endpoint->tcp.frto_state != 0) {
+		endpoint->tcp.ecn_no_undo = 1;
+		endpoint->tcp.undo_on = 0;
+		endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
+		return 0;
+	}
+
+	/* Once a round trip: not before what was sent at the last cut is acknowledged. */
+	if (endpoint->tcp.ecn_recover_set != 0) {
+		before = tcp_sequence_before(endpoint->tcp.send_unacknowledged, endpoint->tcp.ecn_recover);
+		if (before)
+			return 0;
+	}
+
+	/* A connection not yet sending has no window to cut. */
+	if (endpoint->tcp.cwnd == 0)
+		return 0;
+
+	/* The cut's round trip, counted. */
+	sent_end = tcp_sent_end_locked(endpoint);
+	flight = sent_end - endpoint->tcp.send_unacknowledged;
+	endpoint->tcp.ecn_recover = sent_end;
+	endpoint->tcp.ecn_recover_set = 1;
+	endpoint->tcp.counters.ecn_cuts++;
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC)
+		endpoint->tcp.ecn_cwr = 1;
+
+	/* BBR: a loss signal of the round, judged by nothing in particular. */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		mss = tcp_segment_size_locked(endpoint);
+		tcp_bbr_lost(&endpoint->tcp.bbr, mss, flight, 0, 0, endpoint->tcp.sack_on != 0, endpoint->tcp.rs_delivered,
+			     0, tcp_now_us64());
+		return 1;
+	}
+
+	/* The window cut as for a loss, which ends HyStart++. */
+	tcp_cwnd_loss_locked(endpoint, 0, 0);
+	endpoint->tcp.undo_on = 0;
+	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
+
+	/* With SACK, PRR spreads the cut over the round trip (RFC 6937), which ends at ecn_recover. */
+	if (endpoint->tcp.sack_on != 0) {
+		endpoint->tcp.prr_on = 1;
+		endpoint->tcp.prr_recover_fs = flight;
+		endpoint->tcp.prr_delivered = 0;
+		endpoint->tcp.prr_out = 0;
+		endpoint->tcp.prr_pipe = tcp_sack_pipe_locked(endpoint);
+	}
+
+	/* Succeeded: the window is cut. */
+	return 1;
+}
+
+/*
+ * Reads a segment's Accurate ECN option (RFC 9768 section 3.2.3): its
+ * fields into fields[0] (EE0B), fields[1] (ECEB) and fields[2] (EE1B),
+ * reporting those it carries (TCP_ACCECN_HAVE_*, 0 for no option), whole
+ * 3-byte fields only; *sack says the segment carries SACK blocks.
+ */
+static unsigned
+tcp_accecn_option(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	uint32_t *fields,
+	int *sack)
+{
+	const uint8_t *options;
+	const uint8_t *field;
+	size_t length;
+	size_t count;
+	size_t index;
+	size_t at;
+	unsigned have;
+	unsigned slot;
+	uint8_t kind;
+	uint8_t size;
+
+	/* The options between the fixed header and the data. */
+	options = (const uint8_t *)(tcp + 1);
+	length = header_length - sizeof(*tcp);
+	have = 0;
+	*sack = 0;
+
+	/* Each option in turn until the options end. */
+	at = 0;
+	while (at < length) {
+		kind = options[at];
+
+		/* The end of the options. */
+		if (kind == TCP_OPTION_END)
+			break;
+
+		/* A padding byte is a single byte long. */
+		if (kind == TCP_OPTION_NOP) {
+			at++;
+			continue;
+		}
+
+		/* An option with a length: one that does not fit ends the list. */
+		if (at + 1U >= length)
+			break;
+
+		/* Reads the option's length. */
+		size = options[at + 1U];
+
+		/* A length too short or running past the options ends the list. */
+		if (size < 2U || at + size > length)
+			break;
+
+		/* SACK blocks. */
+		if (kind == TCP_OPTION_SACK && size > 2U)
+			*sack = 1;
+
+		/* The Accurate ECN option: its whole fields in their order (order 1 has EE1B first). */
+		if (kind == TCP_OPTION_ACCECN0 || kind == TCP_OPTION_ACCECN1) {
+			count = ((size_t)size - 2U) / 3U;
+			if (count > 3U)
+				count = 3U;
+			for (index = 0; index < count; index++) {
+				field = options + at + 2U + 3U * index;
+				slot = (unsigned)index;
+				if (kind == TCP_OPTION_ACCECN1 && index != 1U)
+					slot = 2U - (unsigned)index;
+				fields[slot] = ((uint32_t)field[0] << 16) | ((uint32_t)field[1] << 8) | field[2];
+				have |= 1U << slot;
+			}
+		}
+
+		/* Any other option is skipped by its length. */
+		at += size;
+	}
+
+	/* Succeeded: the fields carried. */
+	return have;
+}
+
+/*
+ * Gives the data in flight as the rate estimation and BBR count it: what
+ * was sent and not acknowledged, less what the peer reported held.  The
+ * caller holds the socket lock.
+ */
+static uint32_t
+tcp_rate_in_flight_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t flight;
+
+	/* The sequence space sent and not acknowledged, less the SACKed bytes. */
+	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
+	if (flight > endpoint->tcp.sacked_bytes)
+		flight -= endpoint->tcp.sacked_bytes;
+	else
+		flight = 0;
+
+	/* Succeeded: what is in flight. */
+	return flight;
+}
+
+/*
+ * Takes a sending (the first, or any resend) into the delivery rate
+ * estimation (draft-ietf-ccwg-bbr section 4.1.2.2, OnPacketSent): a
+ * flight that starts with nothing before it starts the intervals, and
+ * the entry keeps what was delivered, in flight and lost then.  Under BBR
+ * the sending is BBR's too (OnTransmit).  entry->sent_us is the time it
+ * went.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_sent_locked(
+	struct tcp_endpoint *endpoint,
+	struct tcp_pending *entry)
+{
+	uint32_t in_flight;
+	uint32_t before;
+
+	/* What is in flight with the entry, and before it. */
+	in_flight = tcp_rate_in_flight_locked(endpoint);
+	before = 0;
+	if (in_flight > entry->length)
+		before = in_flight - entry->length;
+
+	/* Nothing in flight before it: the intervals start now. */
+	if (before == 0) {
+		endpoint->tcp.rs_first_sent_us = entry->sent_us;
+		endpoint->tcp.rs_delivered_us = entry->sent_us;
+	}
+
+	/* What the entry keeps. */
+	entry->rs_first_sent_us = endpoint->tcp.rs_first_sent_us;
+	entry->rs_delivered_us = endpoint->tcp.rs_delivered_us;
+	entry->rs_delivered = endpoint->tcp.rs_delivered;
+	entry->rs_app_limited = (uint8_t)(endpoint->tcp.rs_app_limited != 0);
+	entry->rs_in_flight = in_flight;
+	entry->rs_lost = endpoint->tcp.rs_lost;
+
+	/* BBR's restart from idle. */
+	if (endpoint->tcp.cc == TCP_CC_BBR)
+		tcp_bbr_transmit(&endpoint->tcp.bbr, before, endpoint->tcp.rs_app_limited != 0, tcp_now_us64());
+}
+
+/*
+ * Takes a segment newly delivered, cumulatively or by SACK, into the
+ * delivery rate estimation (draft-ietf-ccwg-bbr section 4.1.2.3,
+ * UpdateRateSample): the delivered count and time move on, and the
+ * newest segment the acknowledgement delivered makes its sample, whose
+ * round trip it also gives unless it was resent (Karn).  now_us is the
+ * TCP clock.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_delivered_locked(
+	struct tcp_endpoint *endpoint,
+	const struct tcp_pending *entry,
+	uint32_t now_us)
+{
+	int32_t later;
+	int newest;
+
+	/* The delivered count and time. */
+	endpoint->tcp.rs_delivered += entry->length;
+	endpoint->tcp.rs_delivered_us = now_us;
+
+	/* The newest segment delivered by this acknowledgement (IsNewestPacket, ties to the later one). */
+	newest = 1;
+	if (endpoint->tcp.rs_have_sample != 0) {
+		later = (int32_t)(entry->sent_us - endpoint->tcp.rs_first_sent_us);
+		if (later < 0)
+			newest = 0;
+	}
+
+	/* A segment sent before the sample's first one is not newer, and leaves the sample as it is. */
+	if (!newest)
+		return;
+
+	/* The sample from it. */
+	endpoint->tcp.rs_have_sample = 1;
+	endpoint->tcp.rs_prior_delivered = entry->rs_delivered;
+	endpoint->tcp.rs_prior_us = entry->rs_delivered_us;
+	endpoint->tcp.rs_sample_app_limited = entry->rs_app_limited;
+	endpoint->tcp.rs_send_elapsed_us = entry->sent_us - entry->rs_first_sent_us;
+	endpoint->tcp.rs_ack_elapsed_us = now_us - entry->rs_delivered_us;
+	endpoint->tcp.rs_tx_in_flight = entry->rs_in_flight;
+	endpoint->tcp.rs_lost_at_send = entry->rs_lost;
+	endpoint->tcp.rs_newest_sent_us = entry->sent_us;
+	endpoint->tcp.rs_first_sent_us = entry->sent_us;
+
+	/* Its round trip, at least a microsecond, when it went once. */
+	endpoint->tcp.ack_rtt_us = 0;
+	if (entry->retransmitted == 0) {
+		endpoint->tcp.ack_rtt_us = now_us - entry->sent_us;
+		if (endpoint->tcp.ack_rtt_us == 0)
+			endpoint->tcp.ack_rtt_us = 1;
+	}
+}
+
+/*
+ * Takes a segment the loss detection has just marked lost into the rate
+ * estimation (C.lost) and, under BBR, into its model
+ * (draft-ietf-ccwg-bbr section 5.5.10.2, HandleLostPacket).  The caller
+ * holds the socket lock.
+ */
+static void
+tcp_rate_lost_locked(
+	struct tcp_endpoint *endpoint,
+	const struct tcp_pending *entry)
+{
+	/* The data lost so far, and by this acknowledgement. */
+	endpoint->tcp.rs_lost += entry->length;
+	endpoint->tcp.ack_newly_lost += entry->length;
+
+	/* BBR judges it against what was in flight and lost when it went. */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		tcp_bbr_lost(&endpoint->tcp.bbr,
+			     entry->length,
+			     entry->rs_in_flight,
+			     endpoint->tcp.rs_lost - entry->rs_lost,
+			     entry->rs_app_limited,
+			     endpoint->tcp.sack_on != 0,
+			     endpoint->tcp.rs_delivered,
+			     endpoint->tcp.recovery != 0,
+			     tcp_now_us64());
+	}
+}
+
+/*
+ * Marks the sending application-limited when it has run out of data
+ * (draft-ietf-ccwg-bbr section 4.1.2.4, CheckIfApplicationLimited):
+ * nothing unsent, less in flight than the window, and no loss being
+ * repaired.  The samples of the data sent until then is delivered say
+ * so.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_check_app_limited_locked(
+	struct tcp_endpoint *endpoint)
+{
+	uint32_t in_flight;
+
+	/* Data waits, or a loss is repaired. */
+	if (endpoint->tcp.send_unsent != 0 || endpoint->tcp.recovery != 0)
+		return;
+
+	/* The window is full. */
+	in_flight = tcp_rate_in_flight_locked(endpoint);
+	if (in_flight >= endpoint->tcp.cwnd)
+		return;
+
+	/* Limited until what is in flight is delivered (MarkConnectionAppLimited). */
+	endpoint->tcp.rs_app_limited = endpoint->tcp.rs_delivered + in_flight;
+	if (endpoint->tcp.rs_app_limited == 0)
+		endpoint->tcp.rs_app_limited = 1;
+}
+
+/*
+ * Finishes an acknowledgement's rate sample (draft-ietf-ccwg-bbr section
+ * 4.1.2.3, GenerateRateSample) and, under BBR, hands it to the model,
+ * whose window and pacing rate the connection then takes (UpdateOnACK).
+ * prior_delivered is the delivered count before the acknowledgement.  The
+ * rate is 0 when the interval was shorter than the least round trip.  The
+ * random value BBR draws its probing times from is a hash of the clock and
+ * the counts, which needs no secrecy.  The caller holds the socket lock.
+ */
+static void
+tcp_rate_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t prior_delivered)
+{
+	struct tcp_bbr_sample sample;
+	uint64_t now_us;
+	uint32_t interval;
+	uint32_t in_flight;
+	uint32_t newly_acked;
+
+	/* The application-limited time ends once its data is delivered. */
+	if (endpoint->tcp.rs_app_limited != 0 && endpoint->tcp.rs_delivered > endpoint->tcp.rs_app_limited)
+		endpoint->tcp.rs_app_limited = 0;
+
+	/* Only BBR takes the sample, from an acknowledgement that delivered or lost data. */
+	if (endpoint->tcp.cc != TCP_CC_BBR)
+		return;
+	newly_acked = (uint32_t)(endpoint->tcp.rs_delivered - prior_delivered);
+	if (endpoint->tcp.rs_have_sample == 0 && endpoint->tcp.ack_newly_lost == 0 && newly_acked == 0)
+		return;
+
+	/* The rate over the longer of the sending and acknowledging intervals. */
+	kern_memset(&sample, 0, sizeof(sample));
+	if (endpoint->tcp.rs_have_sample != 0) {
+		interval = endpoint->tcp.rs_send_elapsed_us;
+		if (endpoint->tcp.rs_ack_elapsed_us > interval)
+			interval = endpoint->tcp.rs_ack_elapsed_us;
+		sample.has_rate = 1;
+		sample.prior_delivered = endpoint->tcp.rs_prior_delivered;
+		sample.delivered = endpoint->tcp.rs_delivered - endpoint->tcp.rs_prior_delivered;
+		sample.tx_in_flight = endpoint->tcp.rs_tx_in_flight;
+		sample.lost = endpoint->tcp.rs_lost - endpoint->tcp.rs_lost_at_send;
+		sample.app_limited = endpoint->tcp.rs_sample_app_limited;
+		if (interval != 0 && interval >= endpoint->tcp.rack_min_rtt_us)
+			sample.rate = sample.delivered * 1000000U / interval;
+	}
+
+	/* The rest of the acknowledgement and the connection. */
+	now_us = tcp_now_us64();
+	in_flight = tcp_rate_in_flight_locked(endpoint);
+	sample.rtt_us = endpoint->tcp.ack_rtt_us;
+	sample.delivered_total = endpoint->tcp.rs_delivered;
+	sample.newly_acked = newly_acked;
+	sample.newly_lost = endpoint->tcp.ack_newly_lost;
+	sample.inflight = in_flight;
+	sample.cwnd = endpoint->tcp.cwnd;
+	sample.mss = tcp_segment_size_locked(endpoint);
+	sample.random = (uint32_t)((now_us ^ (endpoint->tcp.rs_delivered << 7)) * 0x9e3779b1U);
+	sample.cwnd_limited = (uint8_t)(endpoint->tcp.cwnd_limited != 0);
+	sample.in_recovery = (uint8_t)(endpoint->tcp.recovery != 0);
+	sample.sack = (uint8_t)(endpoint->tcp.sack_on != 0);
+
+	/* The model, then the window and rate it gives. */
+	tcp_bbr_ack(&endpoint->tcp.bbr, &sample, now_us);
+	endpoint->tcp.cwnd = endpoint->tcp.bbr.cwnd;
+	if (endpoint->tcp.cwnd > TCP_CWND_MAX)
+		endpoint->tcp.cwnd = TCP_CWND_MAX;
+
+	/* ProbeRTT asks the sending to count as application-limited. */
+	if (endpoint->tcp.bbr.mark_app_limited != 0) {
+		endpoint->tcp.rs_app_limited = endpoint->tcp.rs_delivered + in_flight;
+		if (endpoint->tcp.rs_app_limited == 0)
+			endpoint->tcp.rs_app_limited = 1;
+	}
+
+	/* The send buffer follows the window. */
+	tcp_send_auto_locked(endpoint);
+}
+
+/*
+ * Starts BBR on a connection that is sending (draft-ietf-ccwg-bbr section
+ * 5.2.1, OnInit), from its window and smoothed round trip; one that is not
+ * yet sending starts when it does.  The caller holds the socket lock.
+ */
+static void
+tcp_bbr_start_locked(
+	struct tcp_endpoint *endpoint)
+{
+	uint32_t srtt_us;
+
+	/* Not yet sending. */
+	if (endpoint->tcp.cwnd == 0)
+		return;
+
+	/* The model from the window, and the round trip if there is one. */
+	srtt_us = 0;
+	if (endpoint->tcp.rtt_samples != 0)
+		srtt_us = endpoint->tcp.srtt_us;
+	tcp_bbr_init(&endpoint->tcp.bbr, endpoint->tcp.cwnd, srtt_us, tcp_now_us64());
+	endpoint->tcp.bbr.mss = tcp_segment_size_locked(endpoint);
+	endpoint->tcp.pace_set = 0;
 }

@@ -13950,11 +13950,13 @@ drv_gpu_spirv_lower_gather(
  * lower_sampler_logical_send()); a constant offset is added to the
  * coordinate, as Mesa lowers it for ld (nir_lower_tex's lower_txf_offset).
  * A 1D image gets v = 0, its layer r; a texel buffer (a buffer surface)
- * is read the same way at level 0, as Mesa's ld of a buffer is.  A sample
- * of a multisampled 2D image is read as layer r of a 2D array, as the
- * executor describes such an image to a shader that samples it (its
- * samples are slices QPitch apart, MSFMT_MSS without a control surface);
- * the ld2dms_w message is not used.
+ * is read the same way at level 0, as Mesa's ld of a buffer is.  The
+ * sample of a multisampled 2D image follows as the last parameter, where a
+ * layer r would be: a backend whose executor describes the image as an
+ * array of its samples (slices QPitch apart, MSFMT_MSS without a control
+ * surface) reads it as that layer, and one whose image keeps its samples
+ * within its tiles sends it as the sample of the multisample fetch
+ * (ld2dms_w).
  */
 static int
 drv_gpu_spirv_lower_fetch(
@@ -14279,8 +14281,8 @@ drv_gpu_spirv_lower_fetch(
 	}
 
 	/*
-	 * A sample of a multisampled image is its layer r: the executor reads
-	 * its samples as an array (state.c).
+	 * The sample of a multisampled image, last, where its layer r would
+	 * be (the image's shape tells the backend it is a sample).
 	 */
 	if (sample != NO_VALUE)
 		drv_gpu_spirv_texture_param(params, &param_count, sample);

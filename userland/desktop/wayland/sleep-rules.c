@@ -506,6 +506,9 @@ kwl_sleep_reason_of(
 	same = strcmp(name, "i915");
 	if (same == 0)
 		return KWL_SLEEP_REASON_DISPLAY;
+	same = strcmp(name, "xe");
+	if (same == 0)
+		return KWL_SLEEP_REASON_DISPLAY;
 
 	/* Succeeded: another driver was busy. */
 	return KWL_SLEEP_REASON_DRIVER_BUSY;

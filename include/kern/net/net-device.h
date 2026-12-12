@@ -34,6 +34,45 @@
  * its MTU.
  */
 #define NET_DEVICE_CAP_TX_CSUM_IPV4_TCP 0x00000002U
+/*
+ * The device computes the TCP checksum of an IPv6 frame it sends
+ * (PACKET_BUF_TX_CSUM_TCP without PACKET_BUF_TX_CSUM_IPV4), for frames up
+ * to its MTU.
+ */
+#define NET_DEVICE_CAP_TX_CSUM_IPV6_TCP 0x00000004U
+/*
+ * The device sends a frame made of several pieces of memory: a TSO
+ * packet's headers and the fragments it lends (packet-buf.h), as one
+ * frame of several descriptors.
+ */
+#define NET_DEVICE_CAP_SG 0x00000008U
+/*
+ * The device cuts a TSO packet (PACKET_BUF_TX_TSO) of IPv4 (TSO4) or
+ * IPv6 (TSO6) TCP into segments of gso_size payload bytes: each with the
+ * headers, its IP length (and IPv4 identification) and TCP sequence number
+ * advanced, the checksums filled, and FIN and PSH only on the last.  The
+ * TCP checksum field holds the pseudo-header's partial sum without the
+ * length.  Only a device that also has NET_DEVICE_CAP_SG and the transmit
+ * checksum of that IP version advertises it; tso_max_bytes and
+ * tso_max_segments bound what it is given.
+ */
+#define NET_DEVICE_CAP_TSO4 0x00000010U
+#define NET_DEVICE_CAP_TSO6 0x00000020U
+/*
+ * The device keeps a TSO packet's CWR on its first segment only (RFC 3168
+ * section 6.1.2 asks for CWR on one segment); without it, TCP sends CWR in
+ * a segment of its own size.
+ */
+#define NET_DEVICE_CAP_TSO_ECN 0x00000040U
+/*
+ * The driver gives back every packet its transmit accepted through
+ * net_device_tx_done, as soon as the device no longer reads it: from its
+ * transmit completion or reclaim (which a completion interrupt runs, so a
+ * packet is not kept until the next frame arrives), and at its close and
+ * reset.  TCP bounds what one connection keeps queued in such a device
+ * (TCP Small Queues); through a device without it, nothing is bounded.
+ */
+#define NET_DEVICE_CAP_TX_DONE 0x00000080U
 
 /*
  * The smallest MTU an interface may be set to, the IPv6 minimum link MTU
@@ -99,6 +138,13 @@ struct net_device {
 	 * is not known.  The driver writes it, SIOCGIFSTATS reads it.
 	 */
 	uint32_t link_mbps;
+	/*
+	 * The largest TSO packet the device takes, headers included, and the
+	 * most segments it cuts one into; 0 for a device without TSO.  The
+	 * driver sets them before create, with the capabilities.
+	 */
+	uint32_t tso_max_bytes;
+	uint32_t tso_max_segments;
 	uint8_t hwaddr[NET_DEVICE_HWADDR_MAX];
 	uint8_t hwaddr_len;
 	unsigned capabilities;
@@ -192,6 +238,15 @@ size_t net_device_frame_max(const struct net_device *device);
  * packet. Accepted packet/byte counters remain unchanged and this does not
  * classify the packet as dropped. The driver owns exactly-once publication. */
 void net_device_tx_error(struct net_device *device);
+/*
+ * Gives back a packet the driver's transmit accepted, once the device no
+ * longer reads it (sent, failed, or dropped at close or reset), and drops
+ * the driver's reference on it.  It runs the sender's completion of the
+ * packet (packet-buf.h, tx_done) if that has not run.  Any context; the
+ * driver calls it with none of its own locks held, as it frees packets.
+ * A packet transmit refused is freed with packet_buf_free, as before.
+ */
+void net_device_tx_done(struct net_device *device, struct packet_buf *packet);
 void net_device_receive(struct net_device *device, struct packet_buf *packet);
 void net_device_schedule_poll(struct net_device *device);
 unsigned net_device_poll(struct net_device *device, unsigned budget);

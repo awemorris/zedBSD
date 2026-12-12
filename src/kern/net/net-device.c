@@ -18,6 +18,7 @@
  */
 
 #include "kern/net/net-device.h"
+#include "kern/net/ethernet.h"
 #include "kern/net/packet-buf.h"
 #include "kern/net/socket.h"
 #include <kern/kcrt.h>
@@ -48,7 +49,7 @@ extern void route_socket_notify(unsigned, uint64_t, unsigned, unsigned)
     __attribute__((weak));
 
 /*
- * The system's events (ws132-p002), which hear network devices come and
+ * The system's events, which hear network devices come and
  * go.  Weak: the host fixtures of the network stack link without them.
  */
 extern void kern_system_event_post(uint32_t, uint32_t, int32_t, const char *, const char *) __attribute__((weak));
@@ -1010,15 +1011,31 @@ net_device_transmit(
 {
 	bool enabled;
 	size_t length;
+	unsigned tso;
 	int error;
 
 	/* Rejects a missing packet or device. */
 	if (packet == NULL)
 		return EINVAL;
-	length = packet->length;
+	length = packet_buf_total_length(packet);
 	if (device == NULL) {
 		packet_buf_free(packet);
 		return ENODEV;
+	}
+
+	/*
+	 * A TSO packet goes only to a device that cuts one, of IPv4 TCP (the
+	 * only kind TCP builds), within its limit: the loopback, Wi-Fi and
+	 * every other device never see one.  EOPNOTSUPP has the sender send
+	 * the segments one by one.
+	 */
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0) {
+		tso = NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4;
+		if ((device->capabilities & tso) != tso || packet->protocol != ETHERNET_TYPE_IPV4 ||
+		    length > device->tso_max_bytes) {
+			packet_buf_free(packet);
+			return EOPNOTSUPP;
+		}
 	}
 
 	/* Only a live, up, and running device transmits. */
@@ -1289,6 +1306,28 @@ net_device_tx_error(
 	enabled = device_lock();
 	device->tx_errors++;
 	device_unlock(enabled);
+}
+
+/*
+ * Gives back a packet the driver's transmit accepted, once the device no
+ * longer reads it: runs its sender's completion, if that has not run, and
+ * drops the driver's reference.
+ */
+void
+net_device_tx_done(
+	struct net_device *device,
+	struct packet_buf *packet)
+{
+	/* The device is the driver's for its own bookkeeping; the packet is all this needs. */
+	(void)device;
+
+	/* Ignores a missing packet. */
+	if (packet == NULL)
+		return;
+
+	/* The completion first, then the reference, which may be the last. */
+	packet_buf_tx_done(packet);
+	packet_buf_free(packet);
 }
 
 /*
