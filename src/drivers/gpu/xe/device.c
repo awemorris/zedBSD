@@ -17,6 +17,7 @@
  * A device takes one of these paths (xe.h, enum xe_device_state):
  *
  *   PENDING -> STARTING -> HELD_AFTER    brought up without a display
+ *   HELD_AFTER -> PUBLISHED              root's start publishes the node
  *   PENDING -> HELD_BEFORE -> STARTING   xe.start=manual, then root's start
  *   STARTING -> STOPPED                  the start failed
  *
@@ -24,13 +25,14 @@
  * node: from its registration (or root's start) until its start returns.
  * Held devices do not count, so the graphical login does not wait for
  * them.  hw.gpu.start reports the held devices of both kinds; root's start
- * brings a HELD_BEFORE device up.  Publishing a held device's node needs
- * the driver's executor and display, which the driver does not have yet,
- * so a HELD_AFTER device stays held and its start is refused.
+ * brings a HELD_BEFORE device up and publishes a HELD_AFTER device's node
+ * (HELD_AFTER -> PUBLISHED), which renders only, as the driver has no
+ * display of its own yet.
  */
 
 #include "xe.h"
 #include "regs.h"
+#include "session.h"
 #include <kern/boot.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -265,6 +267,12 @@ drv_xe_device_stop(
 	struct xe_device **link;
 	unsigned index;
 	unsigned long enabled;
+	int error;
+
+	/* A published node with open sessions keeps the device; the detach is retried later. */
+	error = drv_xe_node_unpublish(device);
+	if (error != 0)
+		return error;
 
 	/* Takes the device off the registry, unless its start worker still runs. */
 	enabled = spin_lock_irqsave(&xe_start_registry.lock);
@@ -407,30 +415,39 @@ xe_start_held(void)
  * Starts the held devices (hw.gpu.start=1).
  *
  * A device held before its bring-up is brought up now.  A device held
- * after its bring-up would have its node published, which the driver
- * cannot do yet.  Returns 0 once at least one bring-up is launched,
- * EOPNOTSUPP when only devices held after their bring-up are held, or
+ * after its bring-up (it has no display of its own) has its node
+ * published.  Returns 0 once at least one bring-up is launched or one
+ * node published, the first publication's error when none could be, or
  * ENODEV when none is held.
  */
 static int
 xe_start_release(void)
 {
+	struct xe_device *publish[XE_START_DEVICES_MAX];
 	struct xe_device *device;
 	unsigned before;
 	unsigned after;
+	unsigned published;
 	unsigned index;
 	unsigned long enabled;
+	int first_error;
+	int error;
 
-	/* Releases the devices held before their bring-up and counts both kinds. */
+	/* Releases the devices held before their bring-up and takes those held after it. */
 	enabled = spin_lock_irqsave(&xe_start_registry.lock);
 
 	before = 0U;
 	after = 0U;
 	for (index = 0U; index < xe_start_registry.device_count; index++) {
-		/* A device held after its bring-up is only counted. */
 		device = xe_start_registry.devices[index];
-		if (device->state == XE_DEVICE_HELD_AFTER)
+
+		/* A device held after its bring-up is published below; marked now, so no second start takes it. */
+		if (device->state == XE_DEVICE_HELD_AFTER) {
+			device->state = XE_DEVICE_PUBLISHED;
+			publish[after] = device;
 			after++;
+			continue;
+		}
 
 		/* Any device not held before its bring-up is left as it is. */
 		if (device->state != XE_DEVICE_HELD_BEFORE)
@@ -449,27 +466,43 @@ xe_start_release(void)
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
-	/* Notes a device whose node cannot be published yet. */
-	if (after != 0U)
-		kern_logf("xe: hw.gpu.start: %u device(s) brought up without a display; their node cannot be served yet\n", after);
+	/* Publishes the nodes of the devices brought up without a display. */
+	published = 0U;
+	first_error = 0;
+	for (index = 0U; index < after; index++) {
+		device = publish[index];
+		error = drv_xe_node_publish(device);
+		if (error == 0) {
+			published++;
+			continue;
+		}
 
-	/* Refuses a start with nothing it can do. */
-	if (before == 0U) {
-		/* Held devices are there, but their nodes cannot be published yet. */
-		if (after != 0U)
-			return EOPNOTSUPP;
+		/* A node that could not be published leaves its device held. */
+		if (first_error == 0)
+			first_error = error;
+
+		enabled = spin_lock_irqsave(&xe_start_registry.lock);
+		device->state = XE_DEVICE_HELD_AFTER;
+		spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
+	}
+
+	/* Refuses a start with nothing it did. */
+	if (before == 0U && published == 0U) {
+		if (first_error != 0)
+			return first_error;
 
 		kern_logf("xe: hw.gpu.start: no device is held for root's start\n");
 		return ENODEV;
 	}
 
 	/* Notes root's start in the log. */
-	kern_logf("xe: hw.gpu.start: root starts %u held device(s)\n", before);
+	kern_logf("xe: hw.gpu.start: root starts %u held device(s) and publishes %u node(s)\n", before, published);
 
 	/* Launches the start workers of the released devices. */
-	xe_start_launch();
+	if (before != 0U)
+		xe_start_launch();
 
-	/* Succeeded: the held devices are starting. */
+	/* Succeeded: the held devices are starting or served. */
 	return 0;
 }
 

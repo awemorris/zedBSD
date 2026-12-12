@@ -34,6 +34,8 @@
 #include <kern/lock.h>
 #include <kern/waitq.h>
 
+#include <uapi/xe.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -593,6 +595,7 @@ struct xe_recovery {
 };
 
 struct xe_telemetry;
+struct xe_node;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -655,6 +658,9 @@ struct xe_device {
 
 	/* The device's record in hw.gputelemetry once listed (power.c), NULL before. */
 	struct xe_telemetry *telemetry;
+
+	/* The GPU node once published (session.h), NULL before and after. */
+	struct xe_node *node;
 };
 
 /*
@@ -1208,6 +1214,16 @@ drv_xe_context_wait(
 	unsigned timeout_ms);
 
 /*
+ * Waits up to timeout_ms until no job of a context runs, whether its
+ * jobs end by their seqno or by the context's failure.  Returns 0 or
+ * ETIMEDOUT (context.c).
+ */
+int
+drv_xe_context_drain(
+	struct xe_context *context,
+	unsigned timeout_ms);
+
+/*
  * Acts on an event the GuC sent about contexts, an engine or a TLB
  * invalidation (context.c).  Returns 1 when the event was one of those,
  * 0 otherwise.  Called by the receiver thread.
@@ -1263,81 +1279,6 @@ drv_xe_irq_engines_enable(
 void
 drv_xe_guc_golden_install(
 	struct xe_gt *gt);
-
-/*
- * The driver's reports (GPU_DIAGNOSE kinds): the device's state (struct
- * xe_diagnose_status), a GT's GuC log as the GuC wrote it (the argument
- * names the GT), and a GT's contexts (struct xe_diagnose_context each; the
- * argument names the GT).
- */
-#define XE_DIAGNOSE_STATUS		1U
-#define XE_DIAGNOSE_GUC_LOG		2U
-#define XE_DIAGNOSE_CONTEXTS		3U
-
-/* The layout of the reports below. */
-#define XE_DIAGNOSE_VERSION		1U
-
-/*
- * One GT in the status report: whether the device has it, its GuC's state
- * (loaded, the status register, the transport on and broken), its
- * submission (on, why new work is refused), its engines, its resets, the
- * events and strays the submission saw, and its contexts by state and how
- * many of them failed.
- */
-struct xe_diagnose_gt {
-	uint32_t present;
-	uint32_t guc_loaded;
-	uint32_t guc_status;
-	uint32_t transport_enabled;
-	uint32_t transport_broken;
-	uint32_t submission_enabled;
-	int32_t blocked;
-	uint32_t engine_count;
-	uint64_t resets;
-	uint64_t events;
-	uint64_t strays;
-	uint32_t contexts[8];
-	uint32_t contexts_failed;
-	uint32_t reserved;
-};
-
-/*
- * The status report: its layout's version and size, the PCI product,
- * whether the device failed and with what, how the last shutdown's
- * function reset ended, the resets that failed, the interrupts served and
- * stray, and each GT.
- */
-struct xe_diagnose_status {
-	uint32_t version;
-	uint32_t size;
-	uint32_t product;
-	uint32_t failed;
-	int32_t failure;
-	int32_t flr_result;
-	uint64_t reset_failures;
-	uint64_t interrupts;
-	uint64_t interrupt_strays;
-	struct xe_diagnose_gt gts[XE_GT_COUNT];
-};
-
-/*
- * One context in the contexts report: its GuC ID, the engine (platform.h's
- * numbering), its state (context-state.h), its error, its running jobs,
- * the next seqno and the last one written, its ring's head and tail, and
- * its flags (bit 0 stopping, bit 1 abandoned).
- */
-struct xe_diagnose_context {
-	uint32_t id;
-	uint32_t engine;
-	uint32_t state;
-	int32_t error;
-	uint32_t running;
-	uint32_t next_seqno;
-	uint32_t written_seqno;
-	uint32_t ring_head;
-	uint32_t ring_tail;
-	uint32_t flags;
-};
 
 struct drv_gpu_report;
 

@@ -62,7 +62,7 @@ for `/dev/gpu0` and starts the graphical login there
 by itself only for a device whose display it can drive (the head the firmware
 lit). A device it cannot show the desktop on, because its display could not
 be brought up, is held: it is counted in `hw.gpu.start`, and root starts it by
-writing that variable. The boot word `xe.start=manual` holds every device even
+writing that variable, which publishes a node that renders only. The boot word `xe.start=manual` holds every device even
 when its display works.
 
 While the driver keeps the firmware's picture, the election of an unshown
@@ -115,9 +115,11 @@ gives the devices all of them hold, and writing 1 starts each of them.
   reset that fails. A failed device refuses new work and fails every
   context, but keeps every memory the GPU may still reach; only a device
   reset (root's) brings it back.
-- The driver's reports are the device's state (each GT's GuC, transport,
-  submission, resets and contexts by state), a GT's GuC log as the GuC
-  wrote it, and a GT's contexts one by one.
+- The driver's reports (`GPU_DIAGNOSE`, laid out in `<uapi/xe.h>`) are the
+  device's state (each GT's GuC, transport, submission, resets and contexts
+  by state), a GT's GuC log as the GuC wrote it (root's only: it holds the
+  firmware's records and the kernel's GPU addresses), and a GT's contexts
+  one by one.
 - The HuC is loaded into the media GT before its GuC and authenticated by the
   GuC, which is what unprotected media work needs. The Vulkan video paths
   (fixed-function decode, constant-QP encode) do not use it. The GSC
@@ -159,7 +161,32 @@ gives the devices all of them hold, and writing 1 starts each of them.
 - TLB invalidations go through the GuC once the GT's submission is on, and
   through the GuC's registers before.
 
-### 4.2 Workarounds and tunings
+### 4.2 Sessions
+
+- Each open of the node has its own GPU address space, with an address
+  space ID no other live open has (the GPU tags its translations with
+  it). Its contexts on the render and copy engines are made at their
+  first job.
+- A session's memory (storage resources and blobs) is one physically
+  contiguous run of system memory each, seen by the CPU through the direct
+  map and by the GPU with the cached coherent page attribute, so neither
+  side flushes for the other. The GPU gets the run's physical address, so
+  the node is published only on a bus that maps memory one to one.
+- Addresses are never given twice in a session: the executor's own
+  objects take them below 4 GiB, where a compute thread's 32-bit reads
+  reach, and the program's memory from 4 GiB up. Freeing memory drops the
+  GPU's translations of it through the GuC first; memory whose
+  translations could not be proven gone is never given back.
+- A marker or a supervised job is a job of the session's render context
+  that writes only its sequence number, so it completes after every
+  earlier job of the context.
+- Stopping a session turns its contexts' scheduling off through the GuC
+  and ends their jobs; a context the GuC does not answer for has its GT
+  reset. There is no isolation of a single context, so a stop the
+  framework cannot wait out fails the device. A device the recovery
+  failed is reported to the GPU framework as lost.
+
+### 4.3 Workarounds and tunings
 
 - The hardware's workaround and tuning register settings are data in each
   IP version's description: a register, the bits it changes, their value,

@@ -1,0 +1,291 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The node's sessions (see session.h).
+ *
+ * Open gives the session its address space and an address space ID no
+ * live session has; its contexts are made at their first job.  Close
+ * takes the contexts down (which waits for the GuC to let them go), then
+ * the memory, then the address space.  The framework drained the
+ * session's callbacks before close, so no job of it still runs unless
+ * the GPU stopped answering, and then the context keeps its memory and a
+ * memory whose translations could not be proven gone is kept for good.
+ */
+
+#include "session.h"
+#include <kern/kcrt.h>
+#include <kern/klog.h>
+#include <kern/kmem.h>
+
+#include <uapi/errno.h>
+#include <stddef.h>
+#include <stdint.h>
+
+static int xe_open(void *opaque, void **result);
+static void xe_close(void *opaque, void *private_session);
+static int xe_get_info(void *opaque, void *private_session, struct gpu_info *info);
+static uint32_t xe_address_space_take_locked(struct xe_node *node);
+static void xe_session_unlink_locked(struct xe_node *node, struct xe_session *session);
+
+/*
+ * Binds the session operations into the node's table.
+ */
+void
+drv_xe_session_bind_ops(
+	struct drv_gpu_ops *ops)
+{
+	/* Opening, closing and describing the node. */
+	ops->open = xe_open;
+	ops->close = xe_close;
+	ops->get_info = xe_get_info;
+}
+
+/*
+ * Reports a session's context on one of its engines, making it the first
+ * time: on the primary GT's first engine of the class, in the session's
+ * address space.
+ */
+int
+drv_xe_session_context(
+	struct xe_session *session,
+	unsigned which,
+	struct xe_context **result)
+{
+	struct xe_engine *engine;
+	struct xe_gt *gt;
+	unsigned hw_class;
+	int error;
+
+	*result = NULL;
+	if (which >= XE_SESSION_ENGINES)
+		return EINVAL;
+
+	mutex_lock(&session->lock);
+
+	/* A context already made is the answer. */
+	if (session->contexts[which] != NULL) {
+		*result = session->contexts[which];
+		mutex_unlock(&session->lock);
+		return 0;
+	}
+
+	/* A stopping session makes no new context. */
+	if (session->stopping != 0U) {
+		mutex_unlock(&session->lock);
+		return session->stop_error != 0 ? session->stop_error : EIO;
+	}
+
+	/* The engine: the render engine, or the first copy engine. */
+	hw_class = XE_HW_CLASS_RENDER;
+	if (which == XE_SESSION_COPY)
+		hw_class = XE_HW_CLASS_COPY;
+
+	gt = &session->device->gts[XE_GT_PRIMARY];
+	engine = drv_xe_engine_find(gt, hw_class, 0U);
+	if (engine == NULL) {
+		mutex_unlock(&session->lock);
+		return ENODEV;
+	}
+
+	/* The context runs in the session's page tables, under its address space ID. */
+	error = drv_xe_context_create(engine,
+				      session->ppgtt.root->page.buffer.device_address,
+				      session->address_space,
+				      &session->contexts[which]);
+	if (error != 0) {
+		mutex_unlock(&session->lock);
+		return error;
+	}
+
+	*result = session->contexts[which];
+
+	mutex_unlock(&session->lock);
+
+	/* Succeeded: the context takes the session's first job on the engine. */
+	return 0;
+}
+
+/* Opens one session with its own address space. */
+static int
+xe_open(
+	void *opaque,
+	void **result)
+{
+	struct xe_device *device;
+	struct xe_session *session;
+	struct xe_node *node;
+	int error;
+
+	device = opaque;
+	node = device->node;
+	*result = NULL;
+
+	/* A failed device opens nothing until it is reset. */
+	if (device->recovery.failed != 0U)
+		return EIO;
+
+	session = kern_calloc(1U, sizeof(*session));
+	if (session == NULL)
+		return ENOMEM;
+
+	session->device = device;
+	session->next_low = XE_SESSION_LOW_FIRST;
+	session->next_high = XE_SESSION_HIGH_FIRST;
+	session->next_slot = 1U;
+	(void)mutex_init(&session->lock, LOCK_RANK_DEVICE, "xe session");
+	spin_init(&session->reservation_lock, LOCK_RANK_DEVICE, "xe session jobs");
+
+	/* The empty address space every object of the session is mapped into. */
+	error = drv_xe_ppgtt_create(device, &session->ppgtt);
+	if (error != 0) {
+		kern_free(session);
+		return error;
+	}
+
+	/* Numbers the session and gives it an address space ID no live session has. */
+	mutex_lock(&node->lock);
+
+	if (node->next_session == 0U) {
+		mutex_unlock(&node->lock);
+		drv_xe_ppgtt_destroy(&session->ppgtt);
+		kern_free(session);
+		return EOVERFLOW;
+	}
+
+	session->identifier = node->next_session;
+	node->next_session++;
+	session->address_space = xe_address_space_take_locked(node);
+	session->next = node->sessions;
+	node->sessions = session;
+
+	mutex_unlock(&node->lock);
+
+	*result = session;
+
+	/* Succeeded: the framework owns the session until close. */
+	return 0;
+}
+
+/* Closes a session after the framework drained its callbacks and destroyed its resources. */
+static void
+xe_close(
+	void *opaque,
+	void *private_session)
+{
+	struct xe_device *device;
+	struct xe_session *session;
+	struct xe_node *node;
+	unsigned index;
+
+	device = opaque;
+	node = device->node;
+	session = private_session;
+
+	/* A completion a fault cancel left with the driver ends now. */
+	drv_xe_job_release_retained(session, ENODEV);
+
+	/* The contexts: the GuC lets each go, or a context it no longer answers for keeps its memory. */
+	for (index = 0U; index < XE_SESSION_ENGINES; index++) {
+		if (session->contexts[index] != NULL) {
+			drv_xe_context_destroy(session->contexts[index]);
+			session->contexts[index] = NULL;
+		}
+	}
+
+	/* The memory the framework did not destroy (the executor's own was destroyed by its close). */
+	mutex_lock(&session->lock);
+
+	while (session->objects != NULL)
+		drv_xe_user_object_destroy(session->objects);
+
+	mutex_unlock(&session->lock);
+
+	/* The address space; its ID is free again once the session leaves the list. */
+	drv_xe_ppgtt_destroy(&session->ppgtt);
+
+	mutex_lock(&node->lock);
+	xe_session_unlink_locked(node, session);
+	mutex_unlock(&node->lock);
+
+	kern_free(session);
+}
+
+/* Describes the node to the program. */
+static int
+xe_get_info(
+	void *opaque,
+	void *private_session,
+	struct gpu_info *info)
+{
+	struct xe_device *device;
+
+	UNUSED_PARAMETER(private_session);
+
+	device = opaque;
+
+	/* The capabilities the node registered with, and the memory it gives. */
+	info->capabilities = device->node->ops.capabilities;
+	info->max_resources = UINT32_MAX;
+	info->max_resource_bytes = XE_MAX_RESOURCE_BYTES;
+
+	/* The driver's name, with its terminating NUL. */
+	kern_memset(info->driver_name, 0, sizeof(info->driver_name));
+	kern_memcpy(info->driver_name, "xe", 3U);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Takes the next address space ID no live session has; the caller holds the node's lock. */
+static uint32_t
+xe_address_space_take_locked(
+	struct xe_node *node)
+{
+	struct xe_session *other;
+	uint32_t candidate;
+	unsigned taken;
+
+	/*
+	 * Two live address spaces never share an ID, as the GPU's
+	 * translations are tagged by it.  The sessions are few, so the list
+	 * is searched for each candidate.
+	 */
+	for (;;) {
+		candidate = node->next_address_space;
+		node->next_address_space++;
+		if (node->next_address_space >= XE_ADDRESS_SPACE_LIMIT)
+			node->next_address_space = 1U;
+
+		taken = 0U;
+		for (other = node->sessions; other != NULL; other = other->next) {
+			if (other->address_space == candidate) {
+				taken = 1U;
+				break;
+			}
+		}
+
+		if (taken == 0U)
+			return candidate;
+	}
+}
+
+/* Takes a session off the node's list; the caller holds the node's lock. */
+static void
+xe_session_unlink_locked(
+	struct xe_node *node,
+	struct xe_session *session)
+{
+	struct xe_session **link;
+
+	for (link = &node->sessions; *link != NULL; link = &(*link)->next) {
+		if (*link == session) {
+			*link = session->next;
+			break;
+		}
+	}
+}
