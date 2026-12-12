@@ -848,9 +848,9 @@ xe_image_same(
 
 /*
  * Checks a description of an image in a layout other than linear rows
- * and reports the bytes it takes from its offset: Tile4 for 32-bit RGB
- * only (image-layout.h); EOPNOTSUPP for anything else.  Touches no
- * hardware and takes no lock.
+ * and reports the bytes it takes from its offset: Tile4 for 32-bit RGB and
+ * for the decoder's NV12 pictures (image-layout.h); EOPNOTSUPP for
+ * anything else.  Touches no hardware and takes no lock.
  */
 static int
 xe_image_layout(
@@ -862,8 +862,11 @@ xe_image_layout(
 
 	UNUSED_PARAMETER(opaque);
 
-	/* The bytes of Tile4's whole rows of tiles. */
-	error = xe_image_tile4_bytes(image, bytes);
+	/* The bytes of Tile4's whole rows of tiles: an NV12 picture's two halves, or an RGB image's rows. */
+	if (image->format == GPU_PIXEL_NV12)
+		error = xe_image_nv12_tile4_bytes(image, bytes);
+	else
+		error = xe_image_tile4_bytes(image, bytes);
 	if (error != 0)
 		return error;
 
@@ -874,8 +877,8 @@ xe_image_layout(
 /*
  * Answers the layouts of an image: Tile4 first for sharing and the
  * display's scanout while the plane is flipped natively (the copies take
- * Tile4 too, but slowly), then linear rows; linear rows alone for drawing,
- * sampling and NV12.
+ * Tile4 too, but slowly), then linear rows; linear rows alone for drawing
+ * and sampling RGB; NV12 in Tile4 then linear rows, sampled and shared.
  */
 static int
 xe_image_layouts(
