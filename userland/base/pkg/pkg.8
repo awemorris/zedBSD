@@ -1,0 +1,74 @@
+.TH PKG 8
+.SH NAME
+pkg \- install, remove and query packages
+.SH SYNOPSIS
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBuninstall\fR [\fB\-f\fR] \fIname\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBlist\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBinfo\fR [\fB\-l\fR] \fIname\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBwhich\fR \fIpath\fR
+.br
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBverify\fR [\fIname\fR]
+.SH DESCRIPTION
+\fBpkg\fR manages the software that is added to the base system. A package is a gzip-compressed ustar archive whose first members are \fB+META\fR, the description of the package, and \fB+MANIFEST\fR, the list of its files with their SHA-256; the other members are the files, under the package's prefix (\fB/usr/local\fR for most). The ports framework makes the packages.
+.PP
+Every installed package has a record in \fB/var/pkg/db/\fR\fIname\fR\fB/\fR. The commands that write the system (\fBinstall\fR and \fBuninstall\fR) are for the superuser, unless \fB\-r\fR is given; the others can be run by any user.
+.PP
+The commands that need a repository (\fBsearch\fR, \fBupdate\fR, \fBupgrade\fR, and \fBinstall\fR of a name) are not written yet and fail with a message saying so.
+.SH OPTIONS
+.TP
+\fB\-r\fR \fIroot\fR
+Do everything under the directory \fIroot\fR instead of the running system: the packages' files, the records and \fB/etc/pkg.conf\fR are all taken relative to it, as DESTDIR does for a build. The installer uses it to fill a new system. \fIroot\fR is made if it is not there. The environment variable \fBPKG_ROOT\fR does the same. With a \fIroot\fR given a user other than the superuser may write, to a directory of that user's own.
+.SH COMMANDS
+.TP
+\fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
+Install a package from a file. Before anything of the system is touched, \fBpkg\fR checks that the package is for this machine (the \fBarch\fR of its \fB+META\fR is \fBuname \-m\fR) and this ABI (\fBzedbsd:\fR and the major number of \fBuname \-r\fR), that it is not installed already (use \fBupdate\fR to change its version), that the packages named in its \fBdepends\fR are installed, and that none of its files exists in the system or belongs to another package. It then unpacks the package into \fB/var/pkg/tmp\fR, compares each file's SHA-256 with the manifest, and moves the files into place with \fBrename\fR(2), which is why \fB/var/pkg\fR must be on the same file system as the files; the directories that are missing are made and recorded. A failure at any step puts back what was done. The record is written last.
+.IP
+A path in the manifest that is not absolute, has a \fB.\fR or \fB..\fR component, or is outside the prefix, an archive member outside the prefix, and a file with a set-user-ID or set-group-ID bit, are refused.
+.IP
+With \fB\-f\fR a package for another machine or ABI is installed, and a file that is in the way is replaced (the old one is put back if the install fails). A directory where a file goes, and a file that another package's record lists, are refused even with \fB\-f\fR.
+.TP
+\fBuninstall\fR [\fB\-f\fR] \fIname\fR
+Remove an installed package. It is refused while another installed package needs it (its record's \fB+DEPENDS\fR lists \fIname\fR); \fB\-f\fR removes it anyway. A file is removed only if its SHA-256 is still the recorded one; a file that has changed is left, with a warning. A symbolic link is removed if it still points where the package put it. The directories the install made are removed when they are empty, and the record last.
+.TP
+\fBlist\fR
+Print each installed package's name, version and comment.
+.TP
+\fBinfo\fR [\fB\-l\fR] \fIname\fR
+Print the package's description, where it came from, the number of its files and their total size. With \fB\-l\fR also its files.
+.TP
+\fBwhich\fR \fIpath\fR
+Print the installed package that lists the absolute \fIpath\fR. The exit status is 1 if none does.
+.TP
+\fBverify\fR [\fIname\fR]
+Compare the files of the package \fIname\fR, or of every installed package, with their records: the kind, the permission bits and the SHA-256 of a file, and the target of a link. Each difference is printed. The exit status is 1 if there is one.
+.SH FILES
+.TP
+\fB/var/pkg/db/\fR\fIname\fR\fB/+META\fR
+The package's description, as the package gave it.
+.TP
+\fB/var/pkg/db/\fR\fIname\fR\fB/+MANIFEST\fR
+The files and links installed. A line is \fBf\fR, the path, the mode and the SHA-256 of a regular file, or \fBl\fR, the path and the target of a symbolic link, separated by tabs.
+.TP
+\fB/var/pkg/db/\fR\fIname\fR\fB/+DIRS\fR
+The directories the install made, one a line.
+.TP
+\fB/var/pkg/db/\fR\fIname\fR\fB/+SOURCE\fR
+Where the package came from: \fBports:\fR\fIorigin\fR, or \fBfile:\fR\fIpath\fR for a package with no origin.
+.TP
+\fB/var/pkg/db/\fR\fIname\fR\fB/+DEPENDS\fR
+The names of the packages it needs, one a line.
+.TP
+\fB/var/pkg/tmp\fR
+The work directory of an install.
+.TP
+\fB/etc/pkg.conf\fR
+Settings, one \fBKEY=value\fR a line, \fB#\fR for comments: \fBREPO\fR (the repository's URL), \fBARCH\fR and \fBABI\fR (override the running system's). The environment variable \fBPKG_REPO\fR overrides \fBREPO\fR.
+.SH EXIT STATUS
+0 on success, 1 if the command failed or \fBverify\fR found a difference, 2 for a wrong command line.
+.SH SEE ALSO
+\fBfetch\fR(1), \fBsysinst\fR(8)
