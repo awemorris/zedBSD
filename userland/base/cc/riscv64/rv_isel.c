@@ -214,32 +214,11 @@ const struct cg_target_ops rv_cg_target_ops = {
 	rv_register_name
 };
 
-/*
- * What the common call lowering needs of one call site, whether it came from
- * an IR call or from the runtime call of a large block copy: the callee, the
- * evaluated arguments, and where the result goes.
- */
-struct rv_call_request {
-	struct cg_operand callee;		/* a symbol or a register operand */
-	const unsigned *fixed_count;		/* the count of named arguments of a variadic call, or NULL */
-	unsigned arg_count;
-	const enum ir_type *types;
-	const struct ir_agg *const *aggs;
-	const struct cg_operand *values;	/* scalars: a register; long double and aggregates: the memory they are in */
-	enum ir_type ret_type;
-	const struct ir_agg *ret_agg;
-	cg_reg result;				/* scalar result register, or CG_REG_NONE */
-	int32_t result_slot;			/* long double result slot, or -1 when the value is dropped */
-	struct cg_operand result_memory;	/* aggregate result: the memory the result is stored in, or CG_OPD_NONE */
-};
-
 static void rv_count_uses(struct rv_isel *isel);
 static void rv_map_registers(struct rv_isel *isel);
 static void rv_lower_entry(struct rv_isel *isel);
 static void rv_lower_block(struct rv_isel *isel, const struct ir_block *block);
 static void rv_lower_inst(struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
-static cg_reg rv_value(struct rv_isel *isel, const struct ir_operand *operand, enum ir_type type);
-static void rv_address(struct rv_isel *isel, const struct ir_operand *base, int64_t offset, cg_reg *base_reg, int64_t *disp, int32_t *slot);
 static void rv_lower_global_address(struct rv_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
 static int rv_symbol_is_local(const struct ir_module *module, uint32_t symbol);
 static void rv_lower_binary(struct rv_isel *isel, const struct ir_inst *inst);
@@ -247,7 +226,6 @@ static void rv_lower_division(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_shift(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_icmp(struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
 static void rv_lower_int_conversion(struct rv_isel *isel, const struct ir_inst *inst);
-static void rv_canonicalize(struct rv_isel *isel, cg_reg reg, enum ir_type type);
 static void rv_lower_load(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_store(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_memcpy(struct rv_isel *isel, const struct ir_operand *dst, const struct ir_operand *src, uint64_t size, unsigned align);
@@ -261,7 +239,6 @@ static void rv_lower_vastart(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_vaarg(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_load_pieces(struct rv_isel *isel, cg_reg dst, cg_reg base, int64_t disp, int32_t slot, unsigned size);
 static void rv_store_pieces(struct rv_isel *isel, cg_reg base, int64_t disp, int32_t slot, cg_reg src, unsigned size);
-static void rv_move_constant(struct rv_isel *isel, cg_reg dst, int64_t value);
 static void rv_init_call_tables(void);
 ZC_STUB_STATIC static void rv_lower_stacksave(struct rv_isel *isel, const struct ir_inst *inst);
 ZC_STUB_STATIC static void rv_lower_stackrestore(struct rv_isel *isel, const struct ir_inst *inst);
@@ -276,36 +253,19 @@ ZC_STUB_STATIC static void rv_lower_fence(struct rv_isel *isel, const struct ir_
 static void rv_note_use(unsigned *use_count, const struct ir_operand *operand);
 static int64_t rv_sign_extend(uint64_t value, unsigned size);
 static int rv_fits_imm12(int64_t value);
-static cg_reg rv_new_register(struct rv_isel *isel, unsigned reg_class);
-static struct cg_inst *rv_append(struct rv_isel *isel, uint32_t opcode, unsigned operand_count);
-static struct cg_operand rv_reg_operand(cg_reg reg);
-static struct cg_operand rv_imm_operand(int64_t value);
-static void rv_emit1(struct rv_isel *isel, uint32_t opcode, struct cg_operand first);
-static void rv_emit2(struct rv_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second);
-static void rv_emit3(struct rv_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second, struct cg_operand third);
-static void rv_emit_rr(struct rv_isel *isel, uint32_t opcode, cg_reg dest, cg_reg source);
-static void rv_emit_rrr(struct rv_isel *isel, uint32_t opcode, cg_reg dest, cg_reg left, cg_reg right);
-static void rv_emit_rri(struct rv_isel *isel, uint32_t opcode, cg_reg dest, cg_reg source, int64_t immediate);
 static uint32_t rv_new_block(struct rv_isel *isel);
-static uint32_t rv_ir_block(const struct rv_isel *isel, uint32_t block);
 static void rv_add_immediate(struct rv_isel *isel, cg_reg dest, cg_reg base, int64_t immediate);
 static void rv_canonicalize_from(struct rv_isel *isel, cg_reg dest, cg_reg source, enum ir_type type);
-static cg_reg rv_zero_extended(struct rv_isel *isel, const struct ir_operand *operand, enum ir_type type);
-static struct cg_operand rv_memory(cg_reg base, int64_t disp, int32_t slot, unsigned size);
 static struct cg_operand rv_memory_at(const struct cg_operand *memory, int64_t extra, unsigned size);
 static void rv_settle_memory(struct rv_isel *isel, struct cg_operand *memory, uint64_t size);
 static cg_reg rv_memory_address(struct rv_isel *isel, const struct cg_operand *memory);
-static struct cg_operand rv_object_address(struct rv_isel *isel, const struct ir_operand *base, int64_t offset, uint64_t size);
 static uint32_t rv_load_opcode(unsigned size);
 static uint32_t rv_store_opcode(unsigned size);
-static void rv_copy_memory(struct rv_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size, unsigned align);
 static void rv_fill_memory(struct rv_isel *isel, const struct cg_operand *dst, cg_reg pattern, uint64_t size, unsigned align);
-static int rv_branch_fused(const struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void rv_lower_constant(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_copy(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_unary(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_runtime_call(struct rv_isel *isel, const char *name, cg_reg first, cg_reg second, cg_reg third, enum ir_type second_type);
-static void rv_emit_call(struct rv_isel *isel, const struct rv_call_request *request);
 static void rv_place_stack_part(struct rv_isel *isel, const struct rv_call_request *request, unsigned number, const struct rv_arg_loc *loc, unsigned part_number, cg_reg pointer);
 static void rv_place_register_part(struct rv_isel *isel, const struct rv_call_request *request, unsigned number, const struct rv_arg_loc *loc, unsigned part_number, cg_reg pointer);
 static void rv_take_call_result(struct rv_isel *isel, const struct rv_call_request *request, const struct rv_call_layout *layout);
@@ -1343,7 +1303,7 @@ rv_fits_imm12(
 }
 
 /* Returns a new virtual register of a class. */
-static cg_reg
+cg_reg
 rv_new_register(
 	struct rv_isel *isel,
 	unsigned reg_class)
@@ -1358,7 +1318,7 @@ rv_new_register(
 }
 
 /* Appends an instruction to the block being lowered. */
-static struct cg_inst *
+struct cg_inst *
 rv_append(
 	struct rv_isel *isel,
 	uint32_t opcode,
@@ -1376,7 +1336,7 @@ rv_append(
 }
 
 /* Returns a register operand of the full register width. */
-static struct cg_operand
+struct cg_operand
 rv_reg_operand(
 	cg_reg reg)
 {
@@ -1389,7 +1349,7 @@ rv_reg_operand(
 }
 
 /* Returns an immediate operand of the full register width. */
-static struct cg_operand
+struct cg_operand
 rv_imm_operand(
 	int64_t value)
 {
@@ -1402,7 +1362,7 @@ rv_imm_operand(
 }
 
 /* Appends an instruction of one operand. */
-static void
+void
 rv_emit1(
 	struct rv_isel *isel,
 	uint32_t opcode,
@@ -1416,7 +1376,7 @@ rv_emit1(
 }
 
 /* Appends an instruction of two operands. */
-static void
+void
 rv_emit2(
 	struct rv_isel *isel,
 	uint32_t opcode,
@@ -1432,7 +1392,7 @@ rv_emit2(
 }
 
 /* Appends an instruction of three operands. */
-static void
+void
 rv_emit3(
 	struct rv_isel *isel,
 	uint32_t opcode,
@@ -1450,7 +1410,7 @@ rv_emit3(
 }
 
 /* Appends an instruction of two registers. */
-static void
+void
 rv_emit_rr(
 	struct rv_isel *isel,
 	uint32_t opcode,
@@ -1461,7 +1421,7 @@ rv_emit_rr(
 }
 
 /* Appends an instruction of three registers. */
-static void
+void
 rv_emit_rrr(
 	struct rv_isel *isel,
 	uint32_t opcode,
@@ -1473,7 +1433,7 @@ rv_emit_rrr(
 }
 
 /* Appends an instruction of two registers and an immediate. */
-static void
+void
 rv_emit_rri(
 	struct rv_isel *isel,
 	uint32_t opcode,
@@ -1499,7 +1459,7 @@ rv_new_block(
 }
 
 /* Returns the machine block of an IR block. */
-static uint32_t
+uint32_t
 rv_ir_block(
 	const struct rv_isel *isel,
 	uint32_t block)
@@ -1509,7 +1469,7 @@ rv_ir_block(
 }
 
 /* Moves a constant into a register: the constant steps are chosen when the instruction is written out. */
-static void
+void
 rv_move_constant(
 	struct rv_isel *isel,
 	cg_reg dst,
@@ -1571,7 +1531,7 @@ rv_canonicalize_from(
 }
 
 /* Puts a register back into the canonical extended form of its type. */
-static void
+void
 rv_canonicalize(
 	struct rv_isel *isel,
 	cg_reg reg,
@@ -1581,7 +1541,7 @@ rv_canonicalize(
 }
 
 /* Returns a register that holds a value of a narrow type zero-extended to 64 bits. */
-static cg_reg
+cg_reg
 rv_zero_extended(
 	struct rv_isel *isel,
 	const struct ir_operand *operand,
@@ -1630,7 +1590,7 @@ rv_zero_extended(
 }
 
 /* Returns the MIR operand of an IR value in a register: a constant is made in one, and a zero is the zero register. */
-static cg_reg
+cg_reg
 rv_value(
 	struct rv_isel *isel,
 	const struct ir_operand *operand,
@@ -1679,7 +1639,7 @@ rv_value(
 }
 
 /* Returns the base register, displacement and frame slot of base plus offset, so that the displacement fits the 12-bit field of a load or store unless the address is a slot. */
-static void
+void
 rv_address(
 	struct rv_isel *isel,
 	const struct ir_operand *base,
@@ -1738,7 +1698,7 @@ rv_address(
 }
 
 /* Returns the memory operand at a base register, a slot or both with a displacement. */
-static struct cg_operand
+struct cg_operand
 rv_memory(
 	cg_reg base,
 	int64_t disp,
@@ -1830,7 +1790,7 @@ rv_memory_address(
 }
 
 /* Returns the memory operand of an object of size bytes at base plus offset, reachable by 12-bit displacements. */
-static struct cg_operand
+struct cg_operand
 rv_object_address(
 	struct rv_isel *isel,
 	const struct ir_operand *base,
@@ -1926,7 +1886,7 @@ rv_piece_size(
 }
 
 /* Copies a block of memory inline in pieces of 8, 4, 2 and 1 bytes, or by a call to memcpy when it is large. */
-static void
+void
 rv_copy_memory(
 	struct rv_isel *isel,
 	const struct cg_operand *dst,
@@ -2001,7 +1961,7 @@ rv_fill_memory(
  * conditional branch: the branch tests nothing but the comparison's result,
  * and that result has no other use.
  */
-static int
+int
 rv_branch_fused(
 	const struct rv_isel *isel,
 	const struct ir_inst *inst,
@@ -3051,7 +3011,7 @@ rv_take_call_result(
 }
 
 /* Lowers one call: arguments, the call instruction and the result. */
-static void
+void
 rv_emit_call(
 	struct rv_isel *isel,
 	const struct rv_call_request *request)
