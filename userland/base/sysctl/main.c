@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -126,20 +127,27 @@ show_all(
 	    "vm.commit",
 	};
 	unsigned i;
+	int failed;
 
-	/* Process each remaining element. */
+	/*
+	 * Shows every name; one that cannot be shown (a kernel without it, or
+	 * a value this command cannot read) is reported and the rest still
+	 * shown, as the BSDs' sysctl -a goes on.
+	 */
+	failed = 0;
 	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-		/* Handles a failed show name operation. */
 		if (show_name(names[i]) != 0) {
 			fprintf(stderr, "sysctl: %s: %s\n", names[i],
 				strerror(errno));
-
-			/* Reports operation failure. */
-			return 1;
+			failed = 1;
 		}
 	}
 
-	/* Reports successful completion. */
+	/* Fails when any name failed. */
+	if (failed)
+		return 1;
+
+	/* Succeeded: every name is shown. */
 	return 0;
 }
 
@@ -818,6 +826,8 @@ static int
 show_tcpstats(
 	void)
 {
+	struct tcp_stats_header header_copy;
+	struct tcp_stats_entry entry_copy;
 	const struct tcp_stats_header *header;
 	const struct tcp_stats_entry *entry;
 	const char *cc_name;
@@ -825,6 +835,8 @@ show_tcpstats(
 	char local[64];
 	char remote[64];
 	size_t length;
+	size_t entries;
+	size_t copied;
 	uint32_t index;
 	int status;
 	int valid;
@@ -834,23 +846,47 @@ show_tcpstats(
 	if (status != 0)
 		return -1;
 
-	/* A value of a layout this command does not know. */
-	header = (const struct tcp_stats_header *)(void *)buffer;
+	/*
+	 * Each version only appends fields, to the header and to an entry,
+	 * and says which of the later ones it keeps in an entry's features:
+	 * a value of another version is read in the sizes it gives, the
+	 * fields this command knows of and the kernel did not write left 0
+	 * (and not shown), the ones it does not know of passed over.  An
+	 * entry has at least the first version's fields (up to cc).
+	 */
 	valid = 1;
-	if (length < sizeof(*header)) {
+	header = NULL;
+	if (length < offsetof(struct tcp_stats_header, packets_total)) {
 		valid = 0;
-	} else if (header->version != TCP_STATS_VERSION) {
-		valid = 0;
-	} else if (header->struct_size != sizeof(*header)) {
-		valid = 0;
-	} else if (header->element_size != sizeof(*entry)) {
-		valid = 0;
-	} else if (header->struct_size + (size_t)header->count * header->element_size != length) {
+	} else {
+		memset(&header_copy, 0, sizeof(header_copy));
+		header = (const struct tcp_stats_header *)(void *)buffer;
+		copied = header->struct_size;
+		if (copied > sizeof(header_copy))
+			copied = sizeof(header_copy);
+		if (copied > length)
+			copied = length;
+		memcpy(&header_copy, buffer, copied);
+		header = &header_copy;
+	}
+	if (valid &&
+	    (header->struct_size < offsetof(struct tcp_stats_header, packets_total) ||
+	     header->struct_size > length ||
+	     header->element_size < offsetof(struct tcp_stats_entry, cc))) {
 		valid = 0;
 	}
+	if (valid) {
+		entries = (length - header->struct_size) / header->element_size;
+		if (header->count > entries)
+			valid = 0;
+	}
 
-	/* Refuses what it cannot read. */
+	/* Refuses what it cannot read, saying what it was. */
 	if (!valid) {
+		if (header != NULL)
+			fprintf(stderr, "sysctl: net.tcpstats: a layout this command cannot read "
+				"(version %u, header %u bytes, entry %u bytes; this command reads version %u)\n",
+				header->version, header->struct_size, header->element_size, TCP_STATS_VERSION);
 		free(buffer);
 		errno = EINVAL;
 		return -1;
@@ -865,9 +901,14 @@ show_tcpstats(
 	       header->jumbo_used, header->jumbo_used_max, header->jumbo_reserve,
 	       (unsigned long long)header->jumbo_alloc_failures);
 
-	/* A line a socket. */
+	/* A line a socket, each entry read in the size the kernel gave. */
+	entry = &entry_copy;
+	copied = header->element_size;
+	if (copied > sizeof(entry_copy))
+		copied = sizeof(entry_copy);
 	for (index = 0; index < header->count; index++) {
-		entry = (const struct tcp_stats_entry *)(void *)(buffer + header->struct_size + (size_t)index * header->element_size);
+		memset(&entry_copy, 0, sizeof(entry_copy));
+		memcpy(&entry_copy, buffer + header->struct_size + (size_t)index * header->element_size, copied);
 		format_tcp_address(local, sizeof(local), entry->family, entry->local_address, entry->local_port);
 		format_tcp_address(remote, sizeof(remote), entry->family, entry->remote_address, entry->remote_port);
 		printf("net.tcpstats: time_ms=%llu local=%s remote=%s state=%u features=0x%x "
@@ -903,10 +944,16 @@ show_tcpstats(
 		cc_name = "reno";
 		if (entry->cc == TCP_STATS_CC_CUBIC)
 			cc_name = "cubic";
-		printf(" cc=%s cubic_w_max_kb=%u cubic_k_ms=%u cwnd_state=0x%x", cc_name, entry->cubic_w_max_kb,
-		       entry->cubic_k_ms, entry->cwnd_state);
+		if ((entry->features & TCP_STATS_HAVE_CC) != 0) {
+			printf(" cc=%s cubic_w_max_kb=%u cubic_k_ms=%u cwnd_state=0x%x", cc_name, entry->cubic_w_max_kb,
+			       entry->cubic_k_ms, entry->cwnd_state);
+		}
 
-		/* The loss recovery counts, on the same line. */
+		/* The loss recovery counts, on the same line, from a kernel that keeps them. */
+		if ((entry->features & TCP_STATS_HAVE_RECOVERY) == 0) {
+			printf("\n");
+			continue;
+		}
 		printf(" tlp_probes=%llu tlp_repairs=%llu rack_lost=%llu sack_recoveries=%llu undo_events=%llu "
 		       "spurious_rtos=%llu dsacks_in=%llu hystart_exits=%llu pacing_waits=%llu paws_drops=%llu "
 		       "pmtu_changes=%llu\n",

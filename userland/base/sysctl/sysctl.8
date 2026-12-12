@@ -13,10 +13,12 @@ Write the value of the kernel variable \fIname\fR, set it with \fIname\fR\fB=\fR
 \fBvm.commit\fR is read from \fI/dev/system\fR, not from a kernel variable: the commit limit (the private memory the kernel can promise to processes: the physical memory free at boot and the swap), the bytes committed and the bytes still available, with the total and free physical memory and the swap in bytes beside them. A mapping that cannot be committed fails with ENOMEM even while physical memory is free.
 .PP
 Of these, \fBvfs.writeback.control\fR is set with a value specific to it, \fBnet.tcp.congestion\fR with the name of the congestion control that new sockets start with (the value in force is then shown), TCP's switches (\fBnet.tcp.rack\fR and the others above) with 0 or 1 (the value in force is then shown), and other names with a decimal number.
+.PP
+\fBnet.tcpstats\fR is read in the sizes the kernel gives for its header and entries, so a command of another version reads the fields both versions have; the fields of an entry that the kernel does not keep (its \fBfeatures\fR say which) are not written.
 .SH OPTIONS
 .TP
 \fB\-a\fR
-Write every variable.
+Write every variable. One that cannot be read is reported on the standard error and the others are still written; the exit status is then 1.
 .SH EXIT STATUS
 .TP
 0
