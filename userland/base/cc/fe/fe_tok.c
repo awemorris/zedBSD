@@ -26,25 +26,202 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-ZC_STUB_STATIC static int lexer_read_pp(struct fe_lexer *lexer, struct pp_token *token);
-ZC_STUB_STATIC static int lexer_produce(struct fe_lexer *lexer, struct fe_token *token);
-ZC_STUB_STATIC static void keyword_add(struct fe_lexer *lexer, const char *text, enum fe_keyword keyword);
-ZC_STUB_STATIC static enum fe_keyword keyword_lookup(const struct fe_lexer *lexer, const char *spelling, int from_system_header);
-ZC_STUB_STATIC static enum fe_punct punct_lookup(const char *spelling, size_t length);
-ZC_STUB_STATIC static int integer_suffix(const char *text, size_t length, int *is_unsigned, unsigned *long_count);
-ZC_STUB_STATIC static enum fe_int_const_type integer_type(const struct zc_target *target, enum fe_standard standard, uint64_t value, int is_decimal, int is_unsigned, unsigned long_count, int *fits);
-ZC_STUB_STATIC static int float_syntax(const char *text, size_t length, size_t *mantissa_length, enum fe_float_const_type *type);
-ZC_STUB_STATIC static int decode_escape(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t limit, uint64_t *value, const struct zc_loc *loc);
-ZC_STUB_STATIC static int decode_literal(struct fe_lexer *lexer, const struct pp_token *pp_token, int wide, struct zc_vec *elements);
-ZC_STUB_STATIC static int decode_utf8(const char **cursor, const char *end, uint64_t *code_point);
-ZC_STUB_STATIC static uint64_t signed_limit(const struct zc_target *target, enum zc_ctype ctype);
-ZC_STUB_STATIC static uint64_t unsigned_limit(const struct zc_target *target, enum zc_ctype ctype);
+/*
+ * The largest value of one element of a narrow character constant or
+ * string literal: an unsigned char.
+ */
+#define NARROW_ELEMENT_MAX	255U
+
+/*
+ * The most spellings the keyword table can hold: the entries of
+ * keyword_table at their most (all keywords of the widest standard).
+ */
+#define KEYWORD_SPELLING_MAX	(FE_KW_COUNT * 2)
+
+/*
+ * Which standards accept a keyword spelling.
+ */
+enum keyword_level {
+	KW_LEVEL_ALL,		/* every standard (the extensions of C89 included) */
+	KW_LEVEL_C99,		/* C99 and later */
+	KW_LEVEL_C17,		/* C17 only */
+	KW_LEVEL_BOOL		/* C99 and later, and C89 when options->allow_bool */
+};
+
+/*
+ * One spelling of a keyword with the standards that accept it.
+ */
+struct keyword_entry {
+	const char *text;
+	enum fe_keyword keyword;
+	enum keyword_level level;
+};
+
+/*
+ * One punctuator with its spelling.
+ */
+struct punct_entry {
+	const char *text;
+	enum fe_punct punct;
+};
+
+/*
+ * Every keyword spelling of C90 6.1.1, the extensions that zedBSD's headers
+ * use, and the keywords of the later standards.  Constant for the life of
+ * the program; fe_lexer_init interns the entries a standard accepts.
+ */
+static const struct keyword_entry keyword_table[] = {
+	{ "auto", FE_KW_AUTO, KW_LEVEL_ALL },
+	{ "break", FE_KW_BREAK, KW_LEVEL_ALL },
+	{ "case", FE_KW_CASE, KW_LEVEL_ALL },
+	{ "char", FE_KW_CHAR, KW_LEVEL_ALL },
+	{ "const", FE_KW_CONST, KW_LEVEL_ALL },
+	{ "continue", FE_KW_CONTINUE, KW_LEVEL_ALL },
+	{ "default", FE_KW_DEFAULT, KW_LEVEL_ALL },
+	{ "do", FE_KW_DO, KW_LEVEL_ALL },
+	{ "double", FE_KW_DOUBLE, KW_LEVEL_ALL },
+	{ "else", FE_KW_ELSE, KW_LEVEL_ALL },
+	{ "enum", FE_KW_ENUM, KW_LEVEL_ALL },
+	{ "extern", FE_KW_EXTERN, KW_LEVEL_ALL },
+	{ "float", FE_KW_FLOAT, KW_LEVEL_ALL },
+	{ "for", FE_KW_FOR, KW_LEVEL_ALL },
+	{ "goto", FE_KW_GOTO, KW_LEVEL_ALL },
+	{ "if", FE_KW_IF, KW_LEVEL_ALL },
+	{ "int", FE_KW_INT, KW_LEVEL_ALL },
+	{ "long", FE_KW_LONG, KW_LEVEL_ALL },
+	{ "register", FE_KW_REGISTER, KW_LEVEL_ALL },
+	{ "return", FE_KW_RETURN, KW_LEVEL_ALL },
+	{ "short", FE_KW_SHORT, KW_LEVEL_ALL },
+	{ "signed", FE_KW_SIGNED, KW_LEVEL_ALL },
+	{ "sizeof", FE_KW_SIZEOF, KW_LEVEL_ALL },
+	{ "static", FE_KW_STATIC, KW_LEVEL_ALL },
+	{ "struct", FE_KW_STRUCT, KW_LEVEL_ALL },
+	{ "switch", FE_KW_SWITCH, KW_LEVEL_ALL },
+	{ "typedef", FE_KW_TYPEDEF, KW_LEVEL_ALL },
+	{ "union", FE_KW_UNION, KW_LEVEL_ALL },
+	{ "unsigned", FE_KW_UNSIGNED, KW_LEVEL_ALL },
+	{ "void", FE_KW_VOID, KW_LEVEL_ALL },
+	{ "volatile", FE_KW_VOLATILE, KW_LEVEL_ALL },
+	{ "while", FE_KW_WHILE, KW_LEVEL_ALL },
+	{ "restrict", FE_KW_RESTRICT, KW_LEVEL_C99 },
+	{ "__restrict", FE_KW_RESTRICT, KW_LEVEL_ALL },
+	{ "__restrict__", FE_KW_RESTRICT, KW_LEVEL_ALL },
+	{ "inline", FE_KW_INLINE, KW_LEVEL_ALL },
+	{ "__inline", FE_KW_INLINE, KW_LEVEL_ALL },
+	{ "__inline__", FE_KW_INLINE, KW_LEVEL_ALL },
+	{ "_Static_assert", FE_KW_STATIC_ASSERT, KW_LEVEL_ALL },
+	{ "__attribute__", FE_KW_ATTRIBUTE, KW_LEVEL_ALL },
+	{ "__attribute", FE_KW_ATTRIBUTE, KW_LEVEL_ALL },
+	{ "__extension__", FE_KW_EXTENSION, KW_LEVEL_ALL },
+	{ "_Bool", FE_KW_BOOL, KW_LEVEL_BOOL },
+	{ "__signed", FE_KW_SIGNED_ALT, KW_LEVEL_ALL },
+	{ "__signed__", FE_KW_SIGNED_ALT, KW_LEVEL_ALL },
+	{ "__const", FE_KW_CONST_ALT, KW_LEVEL_ALL },
+	{ "__const__", FE_KW_CONST_ALT, KW_LEVEL_ALL },
+	{ "__volatile", FE_KW_VOLATILE_ALT, KW_LEVEL_ALL },
+	{ "__volatile__", FE_KW_VOLATILE_ALT, KW_LEVEL_ALL },
+	{ "__builtin_va_list", FE_KW_VA_LIST, KW_LEVEL_ALL },
+	{ "__builtin_va_start", FE_KW_VA_START, KW_LEVEL_ALL },
+	{ "__builtin_va_arg", FE_KW_VA_ARG, KW_LEVEL_ALL },
+	{ "__builtin_va_end", FE_KW_VA_END, KW_LEVEL_ALL },
+	{ "__builtin_va_copy", FE_KW_VA_COPY, KW_LEVEL_ALL },
+	{ "__builtin_offsetof", FE_KW_OFFSETOF, KW_LEVEL_ALL },
+	{ "_Complex", FE_KW_COMPLEX, KW_LEVEL_C99 },
+	{ "_Alignas", FE_KW_ALIGNAS, KW_LEVEL_C17 },
+	{ "_Alignof", FE_KW_ALIGNOF, KW_LEVEL_C17 },
+	{ "_Atomic", FE_KW_ATOMIC, KW_LEVEL_C17 },
+	{ "_Generic", FE_KW_GENERIC, KW_LEVEL_C17 },
+	{ "_Noreturn", FE_KW_NORETURN, KW_LEVEL_C17 },
+	{ "_Thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C17 }
+};
+
+/*
+ * Every punctuator of C90 6.1.5 and 6.1.6 that reaches the parser, with
+ * its spelling.  Constant for the life of the program.
+ */
+static const struct punct_entry punct_table[] = {
+	{ "[", FE_P_LBRACKET },
+	{ "]", FE_P_RBRACKET },
+	{ "(", FE_P_LPAREN },
+	{ ")", FE_P_RPAREN },
+	{ "{", FE_P_LBRACE },
+	{ "}", FE_P_RBRACE },
+	{ ".", FE_P_DOT },
+	{ "->", FE_P_ARROW },
+	{ "++", FE_P_INC },
+	{ "--", FE_P_DEC },
+	{ "&", FE_P_AMP },
+	{ "*", FE_P_STAR },
+	{ "+", FE_P_PLUS },
+	{ "-", FE_P_MINUS },
+	{ "~", FE_P_TILDE },
+	{ "!", FE_P_BANG },
+	{ "/", FE_P_SLASH },
+	{ "%", FE_P_PERCENT },
+	{ "<<", FE_P_SHL },
+	{ ">>", FE_P_SHR },
+	{ "<", FE_P_LT },
+	{ ">", FE_P_GT },
+	{ "<=", FE_P_LE },
+	{ ">=", FE_P_GE },
+	{ "==", FE_P_EQ },
+	{ "!=", FE_P_NE },
+	{ "^", FE_P_CARET },
+	{ "|", FE_P_PIPE },
+	{ "&&", FE_P_ANDAND },
+	{ "||", FE_P_OROR },
+	{ "?", FE_P_QUESTION },
+	{ ":", FE_P_COLON },
+	{ "=", FE_P_ASSIGN },
+	{ "*=", FE_P_MUL_ASSIGN },
+	{ "/=", FE_P_DIV_ASSIGN },
+	{ "%=", FE_P_MOD_ASSIGN },
+	{ "+=", FE_P_ADD_ASSIGN },
+	{ "-=", FE_P_SUB_ASSIGN },
+	{ "<<=", FE_P_SHL_ASSIGN },
+	{ ">>=", FE_P_SHR_ASSIGN },
+	{ "&=", FE_P_AND_ASSIGN },
+	{ "^=", FE_P_XOR_ASSIGN },
+	{ "|=", FE_P_OR_ASSIGN },
+	{ ",", FE_P_COMMA },
+	{ ";", FE_P_SEMICOLON },
+	{ "...", FE_P_ELLIPSIS }
+};
+
+static int lexer_read_pp(struct fe_lexer *lexer, struct pp_token *token);
+static int lexer_produce(struct fe_lexer *lexer, struct fe_token *token);
+static void keyword_add(struct fe_lexer *lexer, const char *text, enum fe_keyword keyword);
+static enum fe_keyword keyword_lookup(const struct fe_lexer *lexer, const char *spelling, int from_system_header);
+static enum fe_punct punct_lookup(const char *spelling, size_t length);
+static int integer_suffix(const char *text, size_t length, int *is_unsigned, unsigned *long_count);
+static enum fe_int_const_type integer_type(const struct zc_target *target, enum fe_standard standard, uint64_t value, int is_decimal, int is_unsigned, unsigned long_count, int *fits);
+static int float_syntax(const char *text, size_t length, size_t *mantissa_length, enum fe_float_const_type *type);
+static int decode_escape(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t limit, uint64_t *value, const struct zc_loc *loc);
+static int decode_literal(struct fe_lexer *lexer, const struct pp_token *pp_token, int wide, struct zc_vec *elements);
+static int decode_utf8(const char **cursor, const char *end, uint64_t *code_point);
+static uint64_t signed_limit(const struct zc_target *target, enum zc_ctype ctype);
+static uint64_t unsigned_limit(const struct zc_target *target, enum zc_ctype ctype);
 ZC_STUB_STATIC static int parse_hex_float(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
 ZC_STUB_STATIC static int decode_ucn(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t *code_point, const struct zc_loc *loc);
 ZC_STUB_STATIC static int encode_utf16(uint64_t code_point, struct zc_vec *elements);
+static int keyword_accepted(const struct fe_options *options, enum keyword_level level);
+static void token_begin(struct fe_token *token, const struct pp_token *pp_token, enum fe_token_kind kind);
+static void token_set_zero_int(struct fe_token *token);
+static int convert_integer(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
+static int convert_float(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
+static int hex_digit_value(int character);
+static int int_const_type_is_signed(enum fe_int_const_type type);
+static enum zc_ctype int_const_type_ctype(enum fe_int_const_type type);
+static const char *punct_text(enum fe_punct punct);
+static void diagnose_stray_character(struct fe_lexer *lexer, const struct pp_token *pp_token);
+static void write_elements(const struct zc_vec *elements, unsigned element_size, unsigned char *bytes);
 
 /*
  * Initializes a token source over pp and interns the keyword spellings of the selected standard in the preprocessor's table.
+ *
+ * A name is a keyword exactly when its interned spelling is in the table
+ * built here, so the parser tells keywords from names by comparing
+ * pointers.
  */
 void
 fe_lexer_init(
@@ -55,29 +232,60 @@ fe_lexer_init(
 	const struct fe_options *options,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(arena);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(diag);
+	unsigned entry_count;
+	unsigned index;
+	int accepted;
 
-	ZC_STUB();
+	/* Starts from an empty lookahead and an empty keyword table. */
+	memset(lexer, 0, sizeof(*lexer));
+	lexer->pp = pp;
+	lexer->arena = arena;
+	lexer->diag = diag;
+	lexer->target = target;
+	lexer->options = options;
+
+	/* Interns the spellings the selected standard accepts. */
+	entry_count = (unsigned)(sizeof(keyword_table) / sizeof(keyword_table[0]));
+	for (index = 0; index < entry_count; index++) {
+		accepted = keyword_accepted(options, keyword_table[index].level);
+		if (accepted == 0)
+			continue;
+
+		keyword_add(lexer, keyword_table[index].text, keyword_table[index].keyword);
+	}
 }
 
 /*
- * Distance 0..3.
+ * Returns the token at distance (0 is the current token), reading more of the preprocessor's output as needed.
+ *
+ * Distance 0..3.  After the end of the input every distance gives a token
+ * of kind FE_T_EOF.  The pointer stays valid until the next fe_advance.
  */
 const struct fe_token *
 fe_peek(
 	struct fe_lexer *lexer,
 	unsigned distance)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(distance);
+	unsigned slot;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	/* Refuses a distance the four-token ring cannot hold. */
+	if (distance > 3)
+		zc_internal_error(__FILE__, __LINE__, "lookahead distance is more than 3");
+
+	/* Reads tokens until the ring holds the one asked for. */
+	while (lexer->ahead_count <= distance) {
+		slot = (lexer->ahead_start + lexer->ahead_count) % 4;
+		status = lexer_produce(lexer, &lexer->ahead[slot]);
+		if (status == 0)
+			zc_internal_error(__FILE__, __LINE__, "no token was produced");
+
+		lexer->ahead_count++;
+	}
+
+	/* Succeeded: the token is in the ring. */
+	slot = (lexer->ahead_start + distance) % 4;
+	return &lexer->ahead[slot];
 }
 
 /*
@@ -87,28 +295,45 @@ void
 fe_advance(
 	struct fe_lexer *lexer)
 {
-	ZC_UNUSED_PARAMETER(lexer);
+	const struct fe_token *token;
 
-	ZC_STUB();
+	/* Makes sure there is a current token to drop. */
+	token = fe_peek(lexer, 0);
+	ZC_UNUSED_PARAMETER(token);
+
+	/* Moves the ring past it. */
+	lexer->ahead_start = (lexer->ahead_start + 1) % 4;
+	lexer->ahead_count--;
 }
 
 /*
- * Consumes and returns 1 when it matches.
+ * Consumes the current token when it is the punctuator, returning 1; otherwise leaves it and returns 0.
  */
 int
 fe_accept_punct(
 	struct fe_lexer *lexer,
 	enum fe_punct punct)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(punct);
+	const struct fe_token *token;
 
-	ZC_STUB();
-	return 0;
+	/* Looks at the current token. */
+	token = fe_peek(lexer, 0);
+
+	/* Anything but the wanted punctuator stays where it is. */
+	if (token->kind != FE_T_PUNCT)
+		return 0;
+	if (token->punct != punct)
+		return 0;
+
+	/* Consumes the match. */
+	fe_advance(lexer);
+
+	/* Succeeded: the punctuator was there and is consumed. */
+	return 1;
 }
 
 /*
- * Diagnoses when missing; 1/0.
+ * Consumes the punctuator, or diagnoses that it is missing and returns 0 without consuming anything.
  */
 int
 fe_expect_punct(
@@ -116,31 +341,55 @@ fe_expect_punct(
 	enum fe_punct punct,
 	const char *context)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(punct);
-	ZC_UNUSED_PARAMETER(context);
+	const struct fe_token *token;
+	int accepted;
 
-	ZC_STUB();
+	/* Takes the punctuator when it is the current token. */
+	accepted = fe_accept_punct(lexer, punct);
+	if (accepted != 0)
+		return 1;
+
+	/* Reports what was wanted, at the token that is there instead. */
+	token = fe_peek(lexer, 0);
+	zc_error(lexer->diag, &token->loc, "expected '%s' after %s", punct_text(punct), context);
+
+	/* Reports the punctuator as missing. */
 	return 0;
 }
 
 /*
- * Consumes the current token when it is keyword: 1, else 0.
+ * Consumes the current token when it is the keyword, returning 1; otherwise leaves it and returns 0.
  */
 int
 fe_accept_keyword(
 	struct fe_lexer *lexer,
 	enum fe_keyword keyword)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(keyword);
+	const struct fe_token *token;
 
-	ZC_STUB();
-	return 0;
+	/* Looks at the current token. */
+	token = fe_peek(lexer, 0);
+
+	/* Anything but the wanted keyword stays where it is. */
+	if (token->kind != FE_T_KEYWORD)
+		return 0;
+	if (token->keyword != keyword)
+		return 0;
+
+	/* Consumes the match. */
+	fe_advance(lexer);
+
+	/* Succeeded: the keyword was there and is consumed. */
+	return 1;
 }
 
 /*
  * Converts a pp-number to an integer or floating constant token (C90 6.1.3.1, 6.1.3.2): 1, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C90] 6.1.3.1 (floating constants), 6.1.3.2 (integer constants).
+ *
+ * A failed conversion leaves an int constant of value 0, so the parser can
+ * go on.
  */
 int
 fe_convert_pp_number(
@@ -148,16 +397,87 @@ fe_convert_pp_number(
 	const struct pp_token *pp_token,
 	struct fe_token *token)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(pp_token);
-	ZC_UNUSED_PARAMETER(token);
+	const char *text;
+	size_t length;
+	size_t index;
+	int is_hex;
+	int is_float;
+	int status;
+	int character;
 
-	ZC_STUB();
-	return 0;
+	/* Starts the token as an int constant; the conversion changes it when the number is a float. */
+	token_begin(token, pp_token, FE_T_INT_CONST);
+
+	text = pp_token->spelling;
+	length = pp_token->length;
+
+	/* A hexadecimal number starts with 0x or 0X. */
+	is_hex = 0;
+	if (length >= 2 && text[0] == '0') {
+		if (text[1] == 'x' || text[1] == 'X')
+			is_hex = 1;
+	}
+
+	/*
+	 * A number is a floating constant when it has a decimal point, a
+	 * decimal exponent, or a hexadecimal binary exponent.  The letter e is
+	 * a digit in a hexadecimal number, so it does not count there.
+	 */
+	is_float = 0;
+	for (index = 0; index < length; index++) {
+		character = (unsigned char)text[index];
+		if (character == '.')
+			is_float = 1;
+		else if (is_hex == 0 && (character == 'e' || character == 'E'))
+			is_float = 1;
+		else if (is_hex != 0 && (character == 'p' || character == 'P'))
+			is_float = 1;
+	}
+
+	/* A hexadecimal floating constant is a C99 feature. */
+	if (is_float != 0 && is_hex != 0) {
+		if (lexer->options->standard == FE_STD_C89) {
+			zc_error(lexer->diag, &pp_token->loc, "hexadecimal floating constant \"%s\" requires C99", text);
+			token_set_zero_int(token);
+			return 0;
+		}
+
+		status = parse_hex_float(lexer, pp_token, token);
+		if (status == 0)
+			return 0;
+
+		/* Succeeded: the hexadecimal floating constant is converted. */
+		return 1;
+	}
+
+	/* Converts a decimal floating constant. */
+	if (is_float != 0) {
+		status = convert_float(lexer, pp_token, token);
+		if (status == 0)
+			return 0;
+
+		/* Succeeded: the floating constant is converted. */
+		return 1;
+	}
+
+	/* Converts an integer constant. */
+	status = convert_integer(lexer, pp_token, token);
+	if (status == 0)
+		return 0;
+
+	/* Succeeded: the integer constant is converted. */
+	return 1;
 }
 
 /*
  * Converts a character constant to its value (C90 6.1.3.4): 1, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C90] 6.1.3.4 (character constants).
+ *
+ * A narrow constant of one character has the value of its byte as the
+ * target's char widened to int; one of several characters has the bytes
+ * taken big endian into 32 bits.  A wide constant has the value of its
+ * first element as the target's wchar_t.
  */
 int
 fe_convert_char_constant(
@@ -165,16 +485,93 @@ fe_convert_char_constant(
 	const struct pp_token *pp_token,
 	struct fe_token *token)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(pp_token);
-	ZC_UNUSED_PARAMETER(token);
+	const struct zc_target *target;
+	struct zc_vec elements;
+	const uint64_t *element_array;
+	uint64_t first;
+	uint64_t accumulated;
+	size_t index;
+	unsigned width;
+	int is_wide;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	target = lexer->target;
+
+	/* Starts the token as an int constant of value 0, which is what a diagnosed constant stays. */
+	token_begin(token, pp_token, FE_T_CHAR_CONST);
+	token->int_type = FE_ICT_INT;
+
+	/* An L prefix makes the constant wide. */
+	is_wide = 0;
+	if (pp_token->spelling[0] == 'L')
+		is_wide = 1;
+
+	token->wide = is_wide;
+	token->char_kind = FE_CHAR_PLAIN;
+	if (is_wide != 0)
+		token->char_kind = FE_CHAR_WIDE;
+
+	/* Decodes the characters between the quotes. */
+	zc_vec_init(&elements, sizeof(uint64_t));
+	status = decode_literal(lexer, pp_token, is_wide, &elements);
+	if (status == 0) {
+		zc_vec_free(&elements);
+		return 0;
+	}
+
+	/* An empty constant has no value. */
+	if (elements.count == 0) {
+		zc_error(lexer->diag, &pp_token->loc, "empty character constant");
+		zc_vec_free(&elements);
+		return 0;
+	}
+
+	element_array = elements.items;
+	first = element_array[0];
+
+	/* A wide constant is its first element converted to wchar_t. */
+	if (is_wide != 0) {
+		if (elements.count > 1)
+			zc_warning(lexer->diag, &pp_token->loc, "wide character constant has more than one character");
+
+		width = target->size[target->wchar_type] * 8;
+		token->int_value = zc_int_wrap(first, width, target->wchar_is_signed);
+		zc_vec_free(&elements);
+
+		/* Succeeded: the wide character constant has its value. */
+		return 1;
+	}
+
+	/* One character is its byte as the target's char, widened to int. */
+	if (elements.count == 1) {
+		token->int_value = zc_int_wrap(first, 8, target->char_is_signed);
+		zc_vec_free(&elements);
+
+		/* Succeeded: the character constant has its value. */
+		return 1;
+	}
+
+	/* Several characters: the value is implementation-defined, here the bytes big endian in 32 bits. */
+	accumulated = 0;
+	for (index = 0; index < elements.count; index++)
+		accumulated = ((accumulated << 8) + element_array[index]) & 0xffffffffU;
+
+	if (lexer->options->warn_all != 0)
+		zc_warning(lexer->diag, &pp_token->loc, "multi-character character constant");
+
+	token->int_value = zc_int_wrap(accumulated, 32, 1);
+	zc_vec_free(&elements);
+
+	/* Succeeded: the multi-character constant has its value. */
+	return 1;
 }
 
 /*
  * Concatenates adjacent string literals into one token with its element bytes in target order (C90 6.1.4): 1, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C90] 6.1.4 (string literals), 5.1.1.2 (translation phase 6).
+ *
+ * A failed conversion leaves an empty string, so the parser can go on.
  */
 int
 fe_convert_string(
@@ -183,102 +580,386 @@ fe_convert_string(
 	unsigned literal_count,
 	struct fe_token *token)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(literals);
-	ZC_UNUSED_PARAMETER(literal_count);
-	ZC_UNUSED_PARAMETER(token);
+	const struct zc_target *target;
+	struct zc_vec elements;
+	uint64_t *terminator;
+	unsigned char *bytes;
+	unsigned index;
+	unsigned element_size;
+	int is_wide;
+	int literal_wide;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	target = lexer->target;
+
+	/* Starts the token from the first literal. */
+	token_begin(token, &literals[0], FE_T_STRING);
+	is_wide = 0;
+	if (literals[0].spelling[0] == 'L')
+		is_wide = 1;
+
+	token->wide = is_wide;
+	token->char_kind = FE_CHAR_PLAIN;
+	element_size = 1;
+	if (is_wide != 0) {
+		token->char_kind = FE_CHAR_WIDE;
+		element_size = target->size[target->wchar_type];
+	}
+
+	token->element_size = element_size;
+
+	/* Decodes every literal into the one run of elements. */
+	zc_vec_init(&elements, sizeof(uint64_t));
+	status = 1;
+	for (index = 0; index < literal_count; index++) {
+		literal_wide = 0;
+		if (literals[index].spelling[0] == 'L')
+			literal_wide = 1;
+
+		if (literal_wide != is_wide) {
+			zc_error(lexer->diag, &literals[index].loc, "cannot concatenate a narrow and a wide string literal");
+			zc_vec_truncate(&elements, 0);
+			status = 0;
+			break;
+		}
+
+		status = decode_literal(lexer, &literals[index], is_wide, &elements);
+		if (status == 0) {
+			zc_vec_truncate(&elements, 0);
+			break;
+		}
+	}
+
+	/* Ends the string with the terminating zero. */
+	terminator = zc_vec_push(&elements);
+	*terminator = 0;
+
+	/* Writes the elements, in the target's byte order, into the arena. */
+	token->element_count = elements.count;
+	bytes = zc_arena_alloc(lexer->arena, elements.count * element_size, 1);
+	write_elements(&elements, element_size, bytes);
+	token->bytes = bytes;
+	zc_vec_free(&elements);
+
+	/* Reports a failed literal after leaving the empty string. */
+	if (status == 0)
+		return 0;
+
+	/* Succeeded: the literals are one string. */
+	return 1;
 }
 
-/* Pending token first, else pp_next. */
-ZC_STUB_STATIC static int
+/*
+ * Reads the next preprocessing token: the one held back first, otherwise the preprocessor's.
+ *
+ * Returns 1 with a token, or 0 with a PP_TOKEN_END token.  The end is kept
+ * as the held-back token for good, so the preprocessor is not called
+ * again after it ended or stopped.
+ */
+static int
 lexer_read_pp(
 	struct fe_lexer *lexer,
 	struct pp_token *token)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(token);
+	int status;
 
-	ZC_STUB();
+	/* Gives back the token that was read past a string literal run. */
+	if (lexer->has_pending != 0) {
+		*token = lexer->pending;
+		if (token->kind == PP_TOKEN_END)
+			return 0;
+
+		lexer->has_pending = 0;
+		return 1;
+	}
+
+	/* Reads from the preprocessor. */
+	status = pp_next(lexer->pp, token);
+	if (status > 0)
+		return 1;
+
+	/* The preprocessor stopped on an error it diagnosed: the input ends here. */
+	if (status < 0) {
+		memset(token, 0, sizeof(*token));
+		token->kind = PP_TOKEN_END;
+		token->spelling = "";
+	}
+
+	/* Remembers the end, so every later read gives it again without asking the preprocessor. */
+	lexer->pending = *token;
+	lexer->has_pending = 1;
+	lexer->at_end = 1;
+
+	/* Reports the end of the input. */
 	return 0;
 }
 
-/* One parser token from one or more pp tokens. */
-ZC_STUB_STATIC static int
+/*
+ * Makes one parser token from one or more preprocessing tokens.
+ *
+ * Diagnosed tokens that cannot be parsed (stray characters) are dropped
+ * and the next one is read.  Returns 1 with the token; at the end of the
+ * input the token is of kind FE_T_EOF.
+ */
+static int
 lexer_produce(
 	struct fe_lexer *lexer,
 	struct fe_token *token)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(token);
+	struct pp_token pp_token;
+	struct pp_token next;
+	struct zc_vec literals;
+	const struct pp_token *literal_array;
+	enum fe_punct punct;
+	enum fe_keyword keyword;
+	int from_system_header;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* Reads preprocessing tokens until one makes a parser token. */
+	for (;;) {
+		status = lexer_read_pp(lexer, &pp_token);
+		if (status == 0) {
+			/* The end of the input. */
+			token_begin(token, &pp_token, FE_T_EOF);
+			return 1;
+		}
+
+		switch (pp_token.kind) {
+		case PP_TOKEN_IDENTIFIER:
+			/* A name is a keyword when its spelling is in the keyword table. */
+			from_system_header = 0;
+			if ((pp_token.flags & PP_TOKEN_SYSTEM_HEADER) != 0)
+				from_system_header = 1;
+
+			keyword = keyword_lookup(lexer, pp_token.spelling, from_system_header);
+			if (keyword != FE_KW_NONE) {
+				token_begin(token, &pp_token, FE_T_KEYWORD);
+				token->keyword = keyword;
+			} else {
+				token_begin(token, &pp_token, FE_T_IDENT);
+			}
+
+			return 1;
+
+		case PP_TOKEN_PP_NUMBER:
+			/* A diagnosed number is an int constant of value 0, which the parser takes as it is. */
+			status = fe_convert_pp_number(lexer, &pp_token, token);
+			ZC_UNUSED_PARAMETER(status);
+			return 1;
+
+		case PP_TOKEN_CHAR_CONSTANT:
+			/* A diagnosed constant has the value 0, which the parser takes as it is. */
+			status = fe_convert_char_constant(lexer, &pp_token, token);
+			ZC_UNUSED_PARAMETER(status);
+			return 1;
+
+		case PP_TOKEN_STRING_LITERAL:
+			/* Collects the run of adjacent string literals. */
+			zc_vec_init(&literals, sizeof(struct pp_token));
+			*(struct pp_token *)zc_vec_push(&literals) = pp_token;
+			for (;;) {
+				status = lexer_read_pp(lexer, &next);
+				if (status == 0)
+					break;
+
+				if (next.kind != PP_TOKEN_STRING_LITERAL) {
+					/* This token starts the next parser token: holds it back. */
+					lexer->pending = next;
+					lexer->has_pending = 1;
+					break;
+				}
+
+				*(struct pp_token *)zc_vec_push(&literals) = next;
+			}
+
+			/* Concatenates them; a diagnosed run is an empty string. */
+			literal_array = literals.items;
+			status = fe_convert_string(lexer, literal_array, (unsigned)literals.count, token);
+			ZC_UNUSED_PARAMETER(status);
+			zc_vec_free(&literals);
+			return 1;
+
+		case PP_TOKEN_PUNCTUATOR:
+			/* A spelling the parser has no punctuator for cannot be parsed. */
+			punct = punct_lookup(pp_token.spelling, pp_token.length);
+			if (punct == FE_P_NONE) {
+				diagnose_stray_character(lexer, &pp_token);
+				break;
+			}
+
+			token_begin(token, &pp_token, FE_T_PUNCT);
+			token->punct = punct;
+			return 1;
+
+		default:
+			/* Any other character has no place in a C program. */
+			diagnose_stray_character(lexer, &pp_token);
+			break;
+		}
+	}
 }
 
-/* Intern and record. */
-ZC_STUB_STATIC static void
+/*
+ * Interns text and records it as a spelling of keyword.
+ */
+static void
 keyword_add(
 	struct fe_lexer *lexer,
 	const char *text,
 	enum fe_keyword keyword)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(keyword);
+	struct zc_intern *table;
+	const char *spelling;
 
-	ZC_STUB();
+	/* Refuses a table that is full: the keyword table is a fixed size. */
+	if (lexer->kw_count >= KEYWORD_SPELLING_MAX)
+		zc_internal_error(__FILE__, __LINE__, "keyword table is full");
+
+	/* Interns the spelling in the preprocessor's table, where every identifier's spelling is interned. */
+	table = pp_intern_table(lexer->pp);
+	spelling = zc_intern_text(table, text, strlen(text));
+
+	/* Records the pointer with its keyword. */
+	lexer->kw_spelling[lexer->kw_count] = spelling;
+	lexer->kw_value[lexer->kw_count] = keyword;
+	lexer->kw_count++;
 }
 
-/* Pointer comparison; inline under C89 pedantic only inside system headers. */
-ZC_STUB_STATIC static enum fe_keyword
+/*
+ * Returns the keyword a spelling names, or FE_KW_NONE.
+ *
+ * Under C89 with -pedantic, plain inline is not a keyword outside system
+ * headers, since it is an extension there (the spellings __inline and
+ * __inline__ always are).
+ */
+static enum fe_keyword
 keyword_lookup(
 	const struct fe_lexer *lexer,
 	const char *spelling,
 	int from_system_header)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(spelling);
-	ZC_UNUSED_PARAMETER(from_system_header);
+	unsigned index;
+	int is_pedantic;
+	int same;
 
-	ZC_STUB();
+	/* Compares the interned spelling with each recorded one by pointer. */
+	for (index = 0; index < lexer->kw_count; index++) {
+		if (lexer->kw_spelling[index] != spelling)
+			continue;
+
+		/* Plain inline is an extension that -pedantic hides from user code. */
+		if (lexer->kw_value[index] == FE_KW_INLINE && lexer->options->standard == FE_STD_C89) {
+			is_pedantic = 0;
+			if (lexer->options->pedantic != 0 || lexer->options->pedantic_errors != 0)
+				is_pedantic = 1;
+
+			same = strcmp(spelling, "inline");
+			if (is_pedantic != 0 && same == 0 && from_system_header == 0)
+				return FE_KW_NONE;
+		}
+
+		/* Succeeded: the spelling is a keyword. */
+		return lexer->kw_value[index];
+	}
+
+	/* The spelling is an ordinary name. */
 	return FE_KW_NONE;
 }
 
-/* Returns the punctuator a spelling names, or FE_P_NONE. */
-ZC_STUB_STATIC static enum fe_punct
+/*
+ * Returns the punctuator a spelling names, or FE_P_NONE.
+ */
+static enum fe_punct
 punct_lookup(
 	const char *spelling,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(spelling);
-	ZC_UNUSED_PARAMETER(length);
+	unsigned entry_count;
+	unsigned index;
+	size_t entry_length;
+	int different;
 
-	ZC_STUB();
+	/* Compares the spelling with each punctuator's. */
+	entry_count = (unsigned)(sizeof(punct_table) / sizeof(punct_table[0]));
+	for (index = 0; index < entry_count; index++) {
+		entry_length = strlen(punct_table[index].text);
+		if (entry_length != length)
+			continue;
+
+		different = memcmp(punct_table[index].text, spelling, length);
+		if (different != 0)
+			continue;
+
+		/* Succeeded: the spelling is this punctuator. */
+		return punct_table[index].punct;
+	}
+
+	/* No punctuator has that spelling. */
 	return FE_P_NONE;
 }
 
-/* 1 valid, 0 invalid. */
-ZC_STUB_STATIC static int
+/*
+ * Reads the suffix of an integer constant: 1 valid, 0 invalid.
+ *
+ * Procedure referenced: [C90] 6.1.3.2 (integer constants: u, l, ul, lu),
+ * with the long long extension (ll, ull, llu).  The two l of ll have the
+ * same case and are adjacent.
+ */
+static int
 integer_suffix(
 	const char *text,
 	size_t length,
 	int *is_unsigned,
 	unsigned *long_count)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(is_unsigned);
-	ZC_UNUSED_PARAMETER(long_count);
+	size_t index;
+	int character;
+	int previous;
 
-	ZC_STUB();
-	return 0;
+	*is_unsigned = 0;
+	*long_count = 0;
+	previous = 0;
+
+	/* Reads each letter of the suffix. */
+	for (index = 0; index < length; index++) {
+		character = (unsigned char)text[index];
+		if (character == 'u' || character == 'U') {
+			/* Only one u. */
+			if (*is_unsigned != 0)
+				return 0;
+
+			*is_unsigned = 1;
+		} else if (character == 'l' || character == 'L') {
+			if (*long_count == 0) {
+				*long_count = 1;
+			} else if (*long_count == 1 && previous == character) {
+				/* The second l follows the first at once, in the same case. */
+				*long_count = 2;
+			} else {
+				return 0;
+			}
+		} else {
+			return 0;
+		}
+
+		previous = character;
+	}
+
+	/* Succeeded: the suffix is one of the allowed forms. */
+	return 1;
 }
 
-/* The type lists of the selected standard. */
-ZC_STUB_STATIC static enum fe_int_const_type
+/*
+ * Returns the type of the first one in the standard's list that holds value; *fits is 0 when none does.
+ *
+ * Procedure referenced: [C90] 6.1.3.2 (the list int, long int, unsigned long int
+ * for an unsuffixed decimal constant; int, unsigned int, long int, unsigned
+ * long int for an octal or hexadecimal one; unsigned int, unsigned long int
+ * for u; long int, unsigned long int for l; unsigned long int for ul), and
+ * for ll and ull the long long extension of the same shape.  C99 6.4.4.1
+ * has its own table of lists, which the later standards use.
+ */
+static enum fe_int_const_type
 integer_type(
 	const struct zc_target *target,
 	enum fe_standard standard,
@@ -288,37 +969,236 @@ integer_type(
 	unsigned long_count,
 	int *fits)
 {
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(standard);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(is_decimal);
-	ZC_UNUSED_PARAMETER(is_unsigned);
-	ZC_UNUSED_PARAMETER(long_count);
-	ZC_UNUSED_PARAMETER(fits);
+	enum fe_int_const_type candidates[6];
+	enum fe_int_const_type candidate;
+	enum zc_ctype ctype;
+	uint64_t limit;
+	unsigned count;
+	unsigned index;
 
-	ZC_STUB();
-	return FE_ICT_INT;
+	count = 0;
+
+	if (standard == FE_STD_C89) {
+		/* The list of C90 6.1.3.2, with long long for the ll suffixes. */
+		if (long_count == 2) {
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_LLONG;
+				count++;
+			}
+
+			candidates[count] = FE_ICT_ULLONG;
+			count++;
+		} else if (long_count == 1) {
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_LONG;
+				count++;
+			}
+
+			candidates[count] = FE_ICT_ULONG;
+			count++;
+		} else if (is_unsigned != 0) {
+			candidates[count] = FE_ICT_UINT;
+			count++;
+			candidates[count] = FE_ICT_ULONG;
+			count++;
+		} else {
+			candidates[count] = FE_ICT_INT;
+			count++;
+			if (is_decimal == 0) {
+				candidates[count] = FE_ICT_UINT;
+				count++;
+			}
+
+			candidates[count] = FE_ICT_LONG;
+			count++;
+			candidates[count] = FE_ICT_ULONG;
+			count++;
+		}
+	} else {
+		/* The table of C99 6.4.4.1: an unsuffixed decimal constant never becomes unsigned. */
+		if (long_count == 2) {
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_LLONG;
+				count++;
+			}
+
+			if (is_unsigned != 0 || is_decimal == 0) {
+				candidates[count] = FE_ICT_ULLONG;
+				count++;
+			}
+		} else if (long_count == 1) {
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_LONG;
+				count++;
+			}
+
+			if (is_unsigned != 0 || is_decimal == 0) {
+				candidates[count] = FE_ICT_ULONG;
+				count++;
+			}
+
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_LLONG;
+				count++;
+			}
+
+			if (is_unsigned != 0 || is_decimal == 0) {
+				candidates[count] = FE_ICT_ULLONG;
+				count++;
+			}
+		} else {
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_INT;
+				count++;
+			}
+
+			if (is_unsigned != 0 || is_decimal == 0) {
+				candidates[count] = FE_ICT_UINT;
+				count++;
+			}
+
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_LONG;
+				count++;
+			}
+
+			if (is_unsigned != 0 || is_decimal == 0) {
+				candidates[count] = FE_ICT_ULONG;
+				count++;
+			}
+
+			if (is_unsigned == 0) {
+				candidates[count] = FE_ICT_LLONG;
+				count++;
+			}
+
+			if (is_unsigned != 0 || is_decimal == 0) {
+				candidates[count] = FE_ICT_ULLONG;
+				count++;
+			}
+		}
+	}
+
+	/* Takes the first type of the list that holds the value. */
+	for (index = 0; index < count; index++) {
+		candidate = candidates[index];
+		ctype = int_const_type_ctype(candidate);
+		if (int_const_type_is_signed(candidate) != 0)
+			limit = signed_limit(target, ctype);
+		else
+			limit = unsigned_limit(target, ctype);
+
+		if (value <= limit) {
+			*fits = 1;
+			return candidate;
+		}
+	}
+
+	/* No type of the list holds the value. */
+	*fits = 0;
+	return candidates[count - 1];
 }
 
-/* Checks a floating constant's form and splits off its suffix: 1 valid, 0 invalid. */
-ZC_STUB_STATIC static int
+/*
+ * Checks a floating constant's form and splits off its suffix: 1 valid, 0 invalid.
+ *
+ * Procedure referenced: [C90] 6.1.3.1 (floating constants: digits with a
+ * point or an exponent, then f, F, l or L).
+ *
+ * *mantissa_length is the length of the text without the suffix.
+ */
+static int
 float_syntax(
 	const char *text,
 	size_t length,
 	size_t *mantissa_length,
 	enum fe_float_const_type *type)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(mantissa_length);
-	ZC_UNUSED_PARAMETER(type);
+	size_t index;
+	unsigned digit_count;
+	unsigned exponent_digits;
+	int has_point;
+	int has_exponent;
+	int character;
 
-	ZC_STUB();
-	return 0;
+	index = 0;
+	digit_count = 0;
+	has_point = 0;
+	has_exponent = 0;
+
+	/* Reads the digits before the point. */
+	while (index < length && text[index] >= '0' && text[index] <= '9') {
+		index++;
+		digit_count++;
+	}
+
+	/* Reads the point and the digits after it. */
+	if (index < length && text[index] == '.') {
+		has_point = 1;
+		index++;
+		while (index < length && text[index] >= '0' && text[index] <= '9') {
+			index++;
+			digit_count++;
+		}
+	}
+
+	/* A number with no digit at all is not a constant. */
+	if (digit_count == 0)
+		return 0;
+
+	/* Reads the exponent: e or E, an optional sign, and at least one digit. */
+	if (index < length && (text[index] == 'e' || text[index] == 'E')) {
+		has_exponent = 1;
+		index++;
+		if (index < length && (text[index] == '+' || text[index] == '-'))
+			index++;
+
+		exponent_digits = 0;
+		while (index < length && text[index] >= '0' && text[index] <= '9') {
+			index++;
+			exponent_digits++;
+		}
+
+		if (exponent_digits == 0)
+			return 0;
+	}
+
+	/* A floating constant has a point or an exponent. */
+	if (has_point == 0 && has_exponent == 0)
+		return 0;
+
+	/* Reads the optional suffix, which must be the last character. */
+	*mantissa_length = index;
+	*type = FE_FCT_DOUBLE;
+	if (index < length) {
+		character = (unsigned char)text[index];
+		if (character == 'f' || character == 'F')
+			*type = FE_FCT_FLOAT;
+		else if (character == 'l' || character == 'L')
+			*type = FE_FCT_LONG_DOUBLE;
+		else
+			return 0;
+
+		index++;
+		if (index != length)
+			return 0;
+	}
+
+	/* Succeeded: the text is a floating constant. */
+	return 1;
 }
 
-/* Decodes one escape sequence of a character constant or string literal (C90 6.1.3.4) */
-ZC_STUB_STATIC static int
+/*
+ * Decodes one escape sequence of a character constant or string literal: 1, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C90] 6.1.3.4 (character constants: simple, octal and
+ * hexadecimal escapes; an escape the standard does not define is
+ * undefined, and here warns and stands for the character itself).
+ *
+ * *cursor is just past the backslash and is moved past the escape.  A value
+ * above limit is an error.
+ */
+static int
 decode_escape(
 	struct fe_lexer *lexer,
 	const char **cursor,
@@ -327,73 +1207,682 @@ decode_escape(
 	uint64_t *value,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(cursor);
-	ZC_UNUSED_PARAMETER(end);
-	ZC_UNUSED_PARAMETER(limit);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(loc);
+	const char *text;
+	uint64_t result;
+	unsigned digits;
+	int character;
+	int digit;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	text = *cursor;
+
+	/* A backslash must be followed by the escape. */
+	if (text >= end) {
+		zc_error(lexer->diag, loc, "incomplete escape sequence");
+		return 0;
+	}
+
+	character = (unsigned char)*text;
+	text++;
+
+	/* The simple escapes. */
+	switch (character) {
+	case '\'':
+	case '"':
+	case '?':
+	case '\\':
+		*value = (uint64_t)character;
+		*cursor = text;
+		return 1;
+	case 'a':
+		*value = 7;
+		*cursor = text;
+		return 1;
+	case 'b':
+		*value = 8;
+		*cursor = text;
+		return 1;
+	case 'f':
+		*value = 12;
+		*cursor = text;
+		return 1;
+	case 'n':
+		*value = 10;
+		*cursor = text;
+		return 1;
+	case 'r':
+		*value = 13;
+		*cursor = text;
+		return 1;
+	case 't':
+		*value = 9;
+		*cursor = text;
+		return 1;
+	case 'v':
+		*value = 11;
+		*cursor = text;
+		return 1;
+	default:
+		break;
+	}
+
+	/* An octal escape has one to three octal digits. */
+	if (character >= '0' && character <= '7') {
+		result = (uint64_t)(character - '0');
+		digits = 1;
+		while (digits < 3 && text < end && *text >= '0' && *text <= '7') {
+			result = result * 8 + (uint64_t)(*text - '0');
+			text++;
+			digits++;
+		}
+
+		if (result > limit) {
+			zc_error(lexer->diag, loc, "octal escape sequence out of range");
+			return 0;
+		}
+
+		*value = result;
+		*cursor = text;
+		return 1;
+	}
+
+	/* A hexadecimal escape has any number of digits, and its value must fit. */
+	if (character == 'x') {
+		result = 0;
+		digits = 0;
+		while (text < end) {
+			digit = hex_digit_value((unsigned char)*text);
+			if (digit < 0)
+				break;
+
+			result = result * 16 + (uint64_t)digit;
+			if (result > limit) {
+				zc_error(lexer->diag, loc, "hexadecimal escape sequence out of range");
+				return 0;
+			}
+
+			text++;
+			digits++;
+		}
+
+		if (digits == 0) {
+			zc_error(lexer->diag, loc, "\\x used with no following hexadecimal digits");
+			return 0;
+		}
+
+		*value = result;
+		*cursor = text;
+		return 1;
+	}
+
+	/* A universal character name is a C99 feature; C90 has no such escape. */
+	if ((character == 'u' || character == 'U') && lexer->options->standard != FE_STD_C89) {
+		*cursor = text;
+		status = decode_ucn(lexer, cursor, end, value, loc);
+		if (status == 0)
+			return 0;
+
+		/* Succeeded: the universal character name is decoded. */
+		return 1;
+	}
+
+	/* Any other escape is undefined in C90: warns and stands for the character. */
+	zc_warning(lexer->diag, loc, "unknown escape sequence '\\%c'", character);
+	*value = (uint64_t)character;
+	*cursor = text;
+
+	/* Succeeded: the unknown escape stands for its character. */
+	return 1;
 }
 
-/* Uint64_t element values, no terminator. */
-ZC_STUB_STATIC static int
+/*
+ * Decodes the characters between the quotes of a character constant or string literal into element values.
+ *
+ * Procedure referenced: [C90] 6.1.3.4 and 6.1.4 (the characters and escape
+ * sequences of constants and literals), 5.2.1.2 (multibyte characters).
+ *
+ * Each element is pushed as a uint64_t.  An escape's value must fit an
+ * unsigned char, or in a wide literal a wchar_t.  A source byte of a wide
+ * literal is decoded as UTF-8.  Returns 1, or 0 after a diagnostic.
+ */
+static int
 decode_literal(
 	struct fe_lexer *lexer,
 	const struct pp_token *pp_token,
 	int wide,
 	struct zc_vec *elements)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(pp_token);
-	ZC_UNUSED_PARAMETER(wide);
-	ZC_UNUSED_PARAMETER(elements);
+	const struct zc_target *target;
+	const char *cursor;
+	const char *end;
+	uint64_t *slot;
+	uint64_t element;
+	uint64_t limit;
+	char quote;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	target = lexer->target;
+	cursor = pp_token->spelling;
+	end = cursor + pp_token->length;
+
+	/* Skips the prefix, if any, up to the opening quote. */
+	while (cursor < end && *cursor != '\'' && *cursor != '"')
+		cursor++;
+
+	/* The spelling must be a prefix, an opening quote, the body and a closing quote. */
+	if (end - cursor < 2) {
+		zc_error(lexer->diag, &pp_token->loc, "malformed literal");
+		return 0;
+	}
+
+	quote = *cursor;
+	if (end[-1] != quote) {
+		zc_error(lexer->diag, &pp_token->loc, "unterminated literal");
+		return 0;
+	}
+
+	cursor++;
+	end--;
+
+	/* An escape's value is limited by the element type. */
+	limit = NARROW_ELEMENT_MAX;
+	if (wide != 0)
+		limit = unsigned_limit(target, target->wchar_type);
+
+	/* Decodes the body one element at a time. */
+	while (cursor < end) {
+		if (*cursor == '\\') {
+			cursor++;
+			status = decode_escape(lexer, &cursor, end, limit, &element, &pp_token->loc);
+			if (status == 0)
+				return 0;
+		} else if (wide != 0) {
+			status = decode_utf8(&cursor, end, &element);
+			ZC_UNUSED_PARAMETER(status);
+		} else {
+			element = (unsigned char)*cursor;
+			cursor++;
+		}
+
+		slot = zc_vec_push(elements);
+		*slot = element;
+	}
+
+	/* Succeeded: every element is decoded. */
+	return 1;
 }
 
-/* Wide literals only. */
-ZC_STUB_STATIC static int
+/*
+ * Decodes one source character of a wide literal and moves past it: 1 for a well-formed UTF-8 sequence, 0 for a lone byte.
+ *
+ * Procedure referenced: the UTF-8 form of Unicode: one to four bytes, shortest
+ * form only, no surrogates, nothing above U+10FFFF.
+ *
+ * A byte that does not start a well-formed sequence is its own value, so no
+ * byte string is an error.
+ */
+static int
 decode_utf8(
 	const char **cursor,
 	const char *end,
 	uint64_t *code_point)
 {
-	ZC_UNUSED_PARAMETER(cursor);
-	ZC_UNUSED_PARAMETER(end);
-	ZC_UNUSED_PARAMETER(code_point);
+	const char *text;
+	uint64_t code;
+	uint64_t minimum;
+	unsigned lead;
+	unsigned length;
+	unsigned position;
+	unsigned next;
 
-	ZC_STUB();
-	return 0;
+	text = *cursor;
+	lead = (unsigned char)*text;
+
+	/* An ASCII byte, or a byte that cannot start a sequence, is its own value. */
+	if (lead < 0xc2 || lead > 0xf4) {
+		*code_point = lead;
+		*cursor = text + 1;
+		return 0;
+	}
+
+	/* The lead byte gives the length of the sequence and its first bits. */
+	if (lead < 0xe0) {
+		length = 2;
+		code = lead & 0x1f;
+		minimum = 0x80;
+	} else if (lead < 0xf0) {
+		length = 3;
+		code = lead & 0x0f;
+		minimum = 0x800;
+	} else {
+		length = 4;
+		code = lead & 0x07;
+		minimum = 0x10000;
+	}
+
+	/* The sequence must fit in what is left of the literal. */
+	if ((size_t)(end - text) < length) {
+		*code_point = lead;
+		*cursor = text + 1;
+		return 0;
+	}
+
+	/* Each following byte is 10xxxxxx and adds six bits. */
+	for (position = 1; position < length; position++) {
+		next = (unsigned char)text[position];
+		if ((next & 0xc0) != 0x80) {
+			*code_point = lead;
+			*cursor = text + 1;
+			return 0;
+		}
+
+		code = (code << 6) | (uint64_t)(next & 0x3f);
+	}
+
+	/* An overlong form, a surrogate and a value past U+10FFFF are not code points. */
+	if (code < minimum || (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) {
+		*code_point = lead;
+		*cursor = text + 1;
+		return 0;
+	}
+
+	*code_point = code;
+	*cursor = text + length;
+
+	/* Succeeded: the sequence is one code point. */
+	return 1;
 }
 
-/* Maximum of the signed type. */
-ZC_STUB_STATIC static uint64_t
+/*
+ * Returns the largest value of the signed integer type of the target.
+ */
+static uint64_t
 signed_limit(
 	const struct zc_target *target,
 	enum zc_ctype ctype)
 {
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(ctype);
+	unsigned bits;
 
-	ZC_STUB();
-	return 0;
+	/* A 64-bit type has the largest 64-bit signed value; a narrower one has 2^(bits-1) - 1. */
+	bits = target->size[ctype] * 8;
+	if (bits >= 64)
+		return ~(uint64_t)0 >> 1;
+
+	return ((uint64_t)1 << (bits - 1)) - 1;
 }
 
-/* Returns the maximum of an unsigned type of the target. */
-ZC_STUB_STATIC static uint64_t
+/*
+ * Returns the largest value of the unsigned integer type of the target.
+ */
+static uint64_t
 unsigned_limit(
 	const struct zc_target *target,
 	enum zc_ctype ctype)
 {
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(ctype);
+	unsigned bits;
 
-	ZC_STUB();
+	/* A 64-bit type has all 64 bits; a narrower one has 2^bits - 1. */
+	bits = target->size[ctype] * 8;
+	if (bits >= 64)
+		return ~(uint64_t)0;
+
+	return ((uint64_t)1 << bits) - 1;
+}
+
+/*
+ * Tells whether a keyword level is accepted by the options' standard.
+ */
+static int
+keyword_accepted(
+	const struct fe_options *options,
+	enum keyword_level level)
+{
+	/* The keywords of C90 and its extensions are accepted everywhere. */
+	if (level == KW_LEVEL_ALL)
+		return 1;
+
+	/* C99's keywords need C99 or C17. */
+	if (level == KW_LEVEL_C99) {
+		if (options->standard != FE_STD_C89)
+			return 1;
+
+		return 0;
+	}
+
+	/* C11's keywords need C17. */
+	if (level == KW_LEVEL_C17) {
+		if (options->standard == FE_STD_C17)
+			return 1;
+
+		return 0;
+	}
+
+	/* _Bool is a keyword of C99 and later, and of C89 when the extension is on. */
+	if (options->standard != FE_STD_C89)
+		return 1;
+	if (options->allow_bool != 0)
+		return 1;
+
 	return 0;
+}
+
+/*
+ * Clears token and fills in what every token of a preprocessing token has: its place, spelling and system header mark.
+ */
+static void
+token_begin(
+	struct fe_token *token,
+	const struct pp_token *pp_token,
+	enum fe_token_kind kind)
+{
+	/* Clears the token so no field keeps a value from an earlier use. */
+	memset(token, 0, sizeof(*token));
+
+	/* Copies what the preprocessing token says. */
+	token->kind = kind;
+	token->loc = pp_token->loc;
+	token->spelling = pp_token->spelling;
+	token->length = pp_token->length;
+	token->int_type = FE_ICT_INT;
+	if ((pp_token->flags & PP_TOKEN_SYSTEM_HEADER) != 0)
+		token->from_system_header = 1;
+}
+
+/*
+ * Makes the token an int constant of value 0, the shape a diagnosed constant stays in.
+ */
+static void
+token_set_zero_int(
+	struct fe_token *token)
+{
+	token->kind = FE_T_INT_CONST;
+	token->int_value = 0;
+	token->int_type = FE_ICT_INT;
+}
+
+/*
+ * Converts a pp-number that is an integer constant: 1, or 0 after a diagnostic.
+ */
+static int
+convert_integer(
+	struct fe_lexer *lexer,
+	const struct pp_token *pp_token,
+	struct fe_token *token)
+{
+	const char *text;
+	size_t length;
+	size_t start;
+	size_t end;
+	size_t index;
+	unsigned base;
+	unsigned long_count;
+	uint64_t value;
+	int is_unsigned;
+	int is_decimal;
+	int digit;
+	int status;
+	int fits;
+	enum fe_int_const_type type;
+
+	text = pp_token->spelling;
+	length = pp_token->length;
+	token_begin(token, pp_token, FE_T_INT_CONST);
+
+	/* The prefix gives the base: 0x or 0X is hexadecimal, a leading 0 octal, anything else decimal. */
+	base = 10;
+	start = 0;
+	if (length >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+		base = 16;
+		start = 2;
+	} else if (text[0] == '0') {
+		base = 8;
+	}
+
+	/* Finds where the digits end. */
+	end = start;
+	while (end < length) {
+		if (base == 16)
+			digit = hex_digit_value((unsigned char)text[end]);
+		else if (text[end] >= '0' && text[end] <= '9')
+			digit = text[end] - '0';
+		else
+			digit = -1;
+
+		if (digit < 0)
+			break;
+
+		end++;
+	}
+
+	/* A hexadecimal constant needs at least one digit after 0x. */
+	if (end == start) {
+		zc_error(lexer->diag, &pp_token->loc, "invalid integer constant \"%s\"", text);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	/* An octal constant has only the digits 0 to 7. */
+	if (base == 8) {
+		for (index = start; index < end; index++) {
+			if (text[index] > '7') {
+				zc_error(lexer->diag, &pp_token->loc, "invalid digit '%c' in octal constant", text[index]);
+				token_set_zero_int(token);
+				return 0;
+			}
+		}
+	}
+
+	/* What follows the digits must be a valid suffix. */
+	status = integer_suffix(text + end, length - end, &is_unsigned, &long_count);
+	if (status == 0) {
+		zc_error(lexer->diag, &pp_token->loc, "invalid suffix \"%s\" on integer constant", text + end);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	/* Reads the value; one past 64 bits is too large for any type. */
+	status = zc_int_parse(text + start, end - start, base, &value);
+	if (status != 0) {
+		zc_error(lexer->diag, &pp_token->loc, "integer constant \"%s\" is too large", text);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	/* Gives the constant the first type of the standard's list that holds it. */
+	is_decimal = 0;
+	if (base == 10)
+		is_decimal = 1;
+
+	type = integer_type(lexer->target, lexer->options->standard, value, is_decimal, is_unsigned, long_count, &fits);
+	if (fits == 0) {
+		zc_error(lexer->diag, &pp_token->loc, "integer constant \"%s\" is too large for its type", text);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	token->int_value = value;
+	token->int_type = type;
+
+	/* Succeeded: the integer constant has its value and type. */
+	return 1;
+}
+
+/*
+ * Converts a pp-number that is a decimal floating constant: 1, or 0 after a diagnostic.
+ */
+static int
+convert_float(
+	struct fe_lexer *lexer,
+	const struct pp_token *pp_token,
+	struct fe_token *token)
+{
+	size_t mantissa_length;
+	enum fe_float_const_type type;
+	enum zc_fp_format format;
+	unsigned status;
+	int valid;
+
+	token_begin(token, pp_token, FE_T_FLOAT_CONST);
+
+	/* Checks the form and splits off the suffix. */
+	valid = float_syntax(pp_token->spelling, pp_token->length, &mantissa_length, &type);
+	if (valid == 0) {
+		zc_error(lexer->diag, &pp_token->loc, "invalid floating constant \"%s\"", pp_token->spelling);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	/* The suffix picks the type, and the type the format the value is rounded to. */
+	format = ZC_FP_BINARY64;
+	if (type == FE_FCT_FLOAT)
+		format = ZC_FP_BINARY32;
+	else if (type == FE_FCT_LONG_DOUBLE)
+		format = lexer->target->long_double_format;
+
+	/* Converts with exact arithmetic, rounding to nearest. */
+	status = zc_fp_parse_decimal(pp_token->spelling, mantissa_length, format, &token->float_value);
+	if ((status & ZC_FP_INVALID) != 0) {
+		zc_error(lexer->diag, &pp_token->loc, "invalid floating constant \"%s\"", pp_token->spelling);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	/* A value past the type's range is an error; one below it is zero or subnormal and is not. */
+	if ((status & ZC_FP_OVERFLOW) != 0) {
+		zc_error(lexer->diag, &pp_token->loc, "floating constant \"%s\" is out of range", pp_token->spelling);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	token->float_type = type;
+
+	/* Succeeded: the floating constant has its value and type. */
+	return 1;
+}
+
+/*
+ * Returns the value of a hexadecimal digit, or -1 when the character is not one.
+ */
+static int
+hex_digit_value(
+	int character)
+{
+	/* The digits 0 to 9, a to f and A to F. */
+	if (character >= '0' && character <= '9')
+		return character - '0';
+	if (character >= 'a' && character <= 'f')
+		return character - 'a' + 10;
+	if (character >= 'A' && character <= 'F')
+		return character - 'A' + 10;
+
+	/* Any other character is not a digit. */
+	return -1;
+}
+
+/*
+ * Tells whether an integer constant type is signed: 1 or 0.
+ */
+static int
+int_const_type_is_signed(
+	enum fe_int_const_type type)
+{
+	/* int, long and long long are signed; their unsigned forms are not. */
+	if (type == FE_ICT_INT)
+		return 1;
+	if (type == FE_ICT_LONG)
+		return 1;
+	if (type == FE_ICT_LLONG)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Returns the target type an integer constant type is sized by.
+ */
+static enum zc_ctype
+int_const_type_ctype(
+	enum fe_int_const_type type)
+{
+	/* The unsigned and signed forms of a type have the same size. */
+	switch (type) {
+	case FE_ICT_INT:
+	case FE_ICT_UINT:
+		return ZC_CT_INT;
+	case FE_ICT_LONG:
+	case FE_ICT_ULONG:
+		return ZC_CT_LONG;
+	default:
+		break;
+	}
+
+	return ZC_CT_LONG_LONG;
+}
+
+/*
+ * Returns the spelling of a punctuator, for messages.
+ */
+static const char *
+punct_text(
+	enum fe_punct punct)
+{
+	unsigned entry_count;
+	unsigned index;
+
+	/* Searches the table for the punctuator. */
+	entry_count = (unsigned)(sizeof(punct_table) / sizeof(punct_table[0]));
+	for (index = 0; index < entry_count; index++) {
+		if (punct_table[index].punct == punct)
+			return punct_table[index].text;
+	}
+
+	/* A value that is not a punctuator has no spelling. */
+	return "?";
+}
+
+/*
+ * Diagnoses a preprocessing token the parser cannot take: # and ## outside a directive, and any character that is not part of a C token.
+ */
+static void
+diagnose_stray_character(
+	struct fe_lexer *lexer,
+	const struct pp_token *pp_token)
+{
+	int character;
+
+	/* A # or ## that reaches the parser has no meaning outside macro definitions. */
+	if (pp_token->kind == PP_TOKEN_PUNCTUATOR) {
+		zc_error(lexer->diag, &pp_token->loc, "stray '%s' in program", pp_token->spelling);
+		return;
+	}
+
+	/* Shows a printable character as it is and anything else by its code. */
+	character = (unsigned char)pp_token->spelling[0];
+	if (character >= 0x20 && character < 0x7f)
+		zc_error(lexer->diag, &pp_token->loc, "stray '%c' in program", character);
+	else
+		zc_error(lexer->diag, &pp_token->loc, "stray '\\%o' in program", (unsigned)character);
+}
+
+/*
+ * Writes elements into bytes, element_size bytes each in the target's byte order (little endian for all three targets).
+ */
+static void
+write_elements(
+	const struct zc_vec *elements,
+	unsigned element_size,
+	unsigned char *bytes)
+{
+	const uint64_t *values;
+	size_t index;
+	unsigned position;
+
+	/* Stores each element's bytes, least significant first. */
+	values = elements->items;
+	for (index = 0; index < elements->count; index++) {
+		for (position = 0; position < element_size; position++)
+			bytes[index * element_size + position] = (unsigned char)((values[index] >> (8 * position)) & 0xff);
+	}
 }
 
 /* Converts a hexadecimal floating constant (C99 6.4.4.2) */

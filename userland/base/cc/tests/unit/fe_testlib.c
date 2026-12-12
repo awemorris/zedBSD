@@ -24,6 +24,10 @@
 
 /*
  * Opens source with the preprocessor and a lexer only (unit->ctx.lexer): 0, or -1.
+ *
+ * The unit's options are the defaults of C89 (E1 extensions accepted, _Bool
+ * accepted, no -Wall).  A test that changes them calls fe_lexer_init on
+ * unit->ctx.lexer again before reading any token.
  */
 int
 fe_test_lexer_open(
@@ -31,12 +35,61 @@ fe_test_lexer_open(
 	const char *target,
 	const char *source)
 {
-	ZC_UNUSED_PARAMETER(unit);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(source);
+	FILE *stream;
+	char *text;
+	size_t length;
 
-	ZC_STUB();
-	return -1;
+	/* Starts from a unit with nothing in it. */
+	memset(unit, 0, sizeof(*unit));
+	zc_buf_init(&unit->diag_text);
+
+	/* Finds the target by name. */
+	unit->target = zc_target_find(target);
+	if (unit->target == NULL)
+		return -1;
+
+	/* Collects the diagnostics in a temporary file, which fe_test_diag_contains reads back. */
+	stream = tmpfile();
+	if (stream == NULL)
+		return -1;
+
+	zc_diag_init(&unit->diag, "cc", stream);
+
+	/* Ends the text with a new-line, so the preprocessor does not warn about a file without one. */
+	length = strlen(source);
+	text = zc_xmalloc(length + 2);
+	memcpy(text, source, length);
+	if (length == 0 || text[length - 1] != '\n') {
+		text[length] = '\n';
+		length++;
+	}
+
+	text[length] = '\0';
+
+	/* Opens the source for preprocessing without searching the host's headers. */
+	pp_options_init(&unit->pp_options, unit->target);
+	unit->pp_options.no_standard_includes = 1;
+	unit->pp = pp_open_memory(&unit->pp_options, "test.c", text, length, &unit->diag);
+	free(text);
+	if (unit->pp == NULL) {
+		fe_test_close(unit);
+		return -1;
+	}
+
+	/* Sets the default options of C89. */
+	unit->options.standard = FE_STD_C89;
+	unit->options.allow_bool = 1;
+
+	/* Starts the token source over the preprocessor. */
+	unit->ctx.options = &unit->options;
+	unit->ctx.diag = &unit->diag;
+	unit->ctx.target = unit->target;
+	unit->ctx.pp = unit->pp;
+	zc_arena_init(&unit->ctx.arena, 4096);
+	fe_lexer_init(&unit->ctx.lexer, unit->pp, &unit->ctx.arena, unit->target, &unit->options, &unit->diag);
+
+	/* Succeeded: the lexer is ready to read tokens. */
+	return 0;
 }
 
 /*
@@ -161,10 +214,7 @@ unsigned long
 fe_test_error_count(
 	const struct fe_test_unit *unit)
 {
-	ZC_UNUSED_PARAMETER(unit);
-
-	ZC_STUB();
-	return 0;
+	return unit->diag.error_count;
 }
 
 /*
@@ -175,11 +225,51 @@ fe_test_diag_contains(
 	const struct fe_test_unit *unit,
 	const char *text)
 {
-	ZC_UNUSED_PARAMETER(unit);
-	ZC_UNUSED_PARAMETER(text);
+	struct zc_buf contents;
+	unsigned char chunk[512];
+	const char *found;
+	size_t count;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	zc_buf_init(&contents);
+
+	/* Reads back everything written to the diagnostics file so far. */
+	status = fflush(unit->diag.stream);
+	if (status != 0) {
+		zc_buf_free(&contents);
+		return 0;
+	}
+
+	status = fseek(unit->diag.stream, 0, SEEK_SET);
+	if (status != 0) {
+		zc_buf_free(&contents);
+		return 0;
+	}
+
+	for (;;) {
+		count = fread(chunk, 1, sizeof(chunk), unit->diag.stream);
+		if (count == 0)
+			break;
+
+		zc_buf_append(&contents, chunk, count);
+	}
+
+	/* Puts the write position back at the end, where the next message goes. */
+	status = fseek(unit->diag.stream, 0, SEEK_END);
+	if (status != 0) {
+		zc_buf_free(&contents);
+		return 0;
+	}
+
+	/* Looks for the text in what was read. */
+	zc_buf_putc(&contents, 0);
+	found = strstr((const char *)contents.data, text);
+	zc_buf_free(&contents);
+	if (found == NULL)
+		return 0;
+
+	/* Succeeded: the text is in the diagnostics. */
+	return 1;
 }
 
 /*
@@ -189,7 +279,21 @@ void
 fe_test_close(
 	struct fe_test_unit *unit)
 {
-	ZC_UNUSED_PARAMETER(unit);
+	/* Closes the preprocessor and what it read from. */
+	if (unit->pp != NULL)
+		pp_close(unit->pp);
 
-	ZC_STUB();
+	pp_options_free(&unit->pp_options);
+
+	/* Frees the arena the lexer's strings were in. */
+	zc_arena_free(&unit->ctx.arena);
+
+	/* Closes the diagnostics file and frees the buffer. */
+	if (unit->diag.stream != NULL)
+		fclose(unit->diag.stream);
+
+	zc_buf_free(&unit->diag_text);
+
+	/* Leaves the unit empty, so a second close does nothing. */
+	memset(unit, 0, sizeof(*unit));
 }
