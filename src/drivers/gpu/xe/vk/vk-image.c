@@ -66,6 +66,13 @@
 #define XE_GFX_TILE4_BYTES		128U
 #define XE_GFX_TILE4_ROWS		32U
 
+/*
+ * The video decoder's NV12 pictures: at most 4096 a side, their extent
+ * rounded to the 16-pixel macroblock, whole 4 KiB pages.
+ */
+#define XE_GFX_VIDEO_MAX_EXTENT	4096U
+#define XE_GFX_PAGE_BYTES		4096U
+
 static uint32_t xe_gfx_row_pitch(uint32_t width, uint32_t texel_bytes);
 static void xe_gfx_stencil_layout(struct xe_gfx_image *image, uint32_t slices);
 static uint32_t xe_gfx_channel(uint32_t swizzle, uint32_t identity);
@@ -81,6 +88,9 @@ static uint32_t xe_gfx_tile4_pitch(uint32_t row_bytes);
 static uint32_t xe_gfx_tile4_rows(uint32_t rows);
 static void xe_gfx_level_origin(const struct xe_gfx_image *image, uint32_t level, uint32_t *x, uint32_t *y);
 static void xe_gfx_float_bits(uint32_t *destination, const float *source);
+static int xe_gfx_video_image_supported(const struct xe_vk_session *session, const VkImageCreateInfo *info);
+static void xe_gfx_nv12_layout(struct xe_gfx_image *image);
+static void xe_gfx_plane_layout(const struct xe_gfx_image *image, const VkImageSubresource *subresource, VkSubresourceLayout *layout);
 
 /*
  * Creates a VkImage: vkCreateImage, a generic create.
@@ -115,14 +125,23 @@ drv_xe_gfx_create_image(
 		return EINVAL;
 
 	/*
-	 * Decides whether the image has a layout the executor supports.  A
-	 * layout record (an import of a shared tiled picture) is refused:
-	 * every colour image here is linear rows, which is what an export
+	 * Decides whether the image has a layout the executor supports: an NV12
+	 * picture is the video decoder's.  A layout record (an import of a
+	 * shared tiled picture) names only the decoder's Tile4 of an optimal
+	 * NV12 picture, checked against its CbCr offset once it is laid out;
+	 * every colour image here is linear rows, which is what its export
 	 * describes.
 	 */
-	supported = xe_gfx_image_supported(&info);
-	if (reader->layout_tiling != 0U)
-		supported = 0;
+	if (info.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
+		supported = xe_gfx_video_image_supported(session, &info);
+	else
+		supported = xe_gfx_image_supported(&info);
+	if (reader->layout_tiling != 0U) {
+		if (info.format != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
+		    info.tiling != VK_IMAGE_TILING_OPTIMAL ||
+		    reader->layout_tiling != GPU_IMAGE_INTEL_TILE_4)
+			supported = 0;
+	}
 
 	/* Refuses any other image by name, and allocates a supported one. */
 	image = NULL;
@@ -154,9 +173,21 @@ drv_xe_gfx_create_image(
 		image->layers = info.arrayLayers;
 		image->samples = (uint32_t)info.samples;
 		image->cube = 0U;
+		image->linear = (info.tiling == VK_IMAGE_TILING_LINEAR) ? 1U : 0U;
 		if ((info.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0U)
 			image->cube = 1U;
 		(void)drv_xe_gfx_image_layout(image);
+
+		/* A layout record names the CbCr offset the picture has here, or the image is refused. */
+		if (reader->layout_tiling != 0U &&
+		    (reader->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) != (uint32_t)(image->chroma_offset >> GPU_IMAGE_NV12_UV_OFFSET_SHIFT)) {
+			kern_logf("xe: vk: XXX vkCreateImage refused: a layout record's CbCr offset %u x 64 is not the picture's %llu\n",
+				  reader->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK,
+				  (unsigned long long)image->chroma_offset);
+			kern_free(image);
+			image = NULL;
+			error = ENOTSUP;
+		}
 	}
 
 	/* Publishes the image and answers; a refused or failed image is reported there. */
@@ -270,6 +301,10 @@ drv_xe_gfx_create_image_view(
 		    (xe_gfx_channel(info.components.b, 6U) << 19) |
 		    (xe_gfx_channel(info.components.a, 7U) << 16);
 		view->swizzle_set = 1U;
+		if (image->planar != 0U && info.subresourceRange.aspectMask == VK_IMAGE_ASPECT_PLANE_0_BIT)
+			view->plane = 1U;
+		else if (image->planar != 0U && info.subresourceRange.aspectMask == VK_IMAGE_ASPECT_PLANE_1_BIT)
+			view->plane = 2U;
 		if (image->stencil != 0U && info.subresourceRange.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT)
 			view->stencil = 1U;
 	}
@@ -382,13 +417,16 @@ drv_xe_gfx_subresource_layout(
 	 * Describes the level: its first texel in the mip layout, its rows at
 	 * the image's pitch up to its last texel, and the whole image as the
 	 * array and depth pitch.  A single-level image is its whole allocation,
-	 * padding rows of a depth image included.
+	 * padding rows of a depth image included.  An NV12 picture describes
+	 * the plane its aspect names.
 	 */
 	kern_memset(&layout, 0, sizeof(layout));
 	layers = 0U;
 	if (image != NULL)
 		layers = xe_gfx_one(image->layers);
-	if (image != NULL && subresource.mipLevel < image->levels && subresource.arrayLayer < layers) {
+	if (image != NULL && image->planar != 0U) {
+		xe_gfx_plane_layout(image, &subresource, &layout);
+	} else if (image != NULL && subresource.mipLevel < image->levels && subresource.arrayLayer < layers) {
 		xe_gfx_level_origin(image, subresource.mipLevel, &level_x, &level_y);
 		level_width = xe_gfx_minify(image->width, subresource.mipLevel);
 		level_height = xe_gfx_minify(image->height, subresource.mipLevel);
@@ -468,6 +506,12 @@ drv_xe_gfx_image_layout(
 	/* Refuses an empty image. */
 	if (image->width == 0U || image->height == 0U)
 		return EINVAL;
+
+	/* An NV12 picture of the video decoder has its own layout. */
+	if (image->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM && image->levels == 1U) {
+		xe_gfx_nv12_layout(image);
+		return 0;
+	}
 
 	/* Refuses a format the executor does not lay out. */
 	texel_bytes = drv_xe_gfx_format_bytes(image->format);
@@ -638,6 +682,10 @@ drv_xe_gfx_image_slice(
 	uint32_t level_y;
 	uint32_t slices;
 	uint64_t offset;
+
+	/* Refuses NV12 in generic image operations; the copies describe its planes themselves. */
+	if (image->planar != 0U)
+		return EINVAL;
 
 	/* Refuses a level or a slice the image does not have. */
 	if (level >= image->levels)
@@ -927,6 +975,10 @@ drv_xe_gfx_view_format(
 	uint32_t image_bytes;
 	uint32_t view_bytes;
 	int depth;
+
+	/* A plane of an NV12 image is viewed in the view's own format. */
+	if (view->plane != 0U)
+		return view->format;
 
 	/* The image's own format, or no other given. */
 	if (view->format == view->image->format || view->format == VK_FORMAT_UNDEFINED)
@@ -1301,4 +1353,134 @@ xe_gfx_float_bits(
 {
 	/* The bytes of the float are its bit pattern. */
 	kern_memcpy(destination, source, sizeof(*destination));
+}
+
+/*
+ * Decides whether an NV12 image is a picture the video decoder takes: only
+ * on a device that offers video decode, 2D, one level, one layer, one
+ * sample, optimal (Tile4) or linear, no create flags but the ones that let
+ * the planes be viewed in their own formats, at most 4096 a side; an
+ * optimal one used as decode output, reference pictures, a transfer's
+ * source or destination or sampled, a linear one for staging, storage or
+ * sampling.
+ */
+static int
+xe_gfx_video_image_supported(
+	const struct xe_vk_session *session,
+	const VkImageCreateInfo *info)
+{
+	uint32_t video_usage;
+
+	/* Only a device that offers video has NV12 images. */
+	if (!session->vk->video)
+		return 0;
+
+	/* One 2D picture of one sample in Tile4 or linear, whose planes may be viewed in their own formats. */
+	if (info->imageType != VK_IMAGE_TYPE_2D ||
+	    (info->tiling != VK_IMAGE_TILING_OPTIMAL && info->tiling != VK_IMAGE_TILING_LINEAR))
+		return 0;
+	if (info->mipLevels != 1U || info->arrayLayers != 1U || info->samples != VK_SAMPLE_COUNT_1_BIT)
+		return 0;
+	if ((info->flags & ~(uint32_t)(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT)) != 0U)
+		return 0;
+
+	/* Not empty, and not larger than the decoder takes. */
+	if (info->extent.width == 0U || info->extent.height == 0U || info->extent.depth != 1U)
+		return 0;
+	if (info->extent.width > XE_GFX_VIDEO_MAX_EXTENT || info->extent.height > XE_GFX_VIDEO_MAX_EXTENT)
+		return 0;
+
+	/* The uses each tiling has. */
+	if (info->tiling == VK_IMAGE_TILING_LINEAR) {
+		video_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+			      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+			      VK_IMAGE_USAGE_STORAGE_BIT |
+			      VK_IMAGE_USAGE_SAMPLED_BIT;
+	} else {
+		video_usage = VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
+			      VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR |
+			      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+			      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+			      VK_IMAGE_USAGE_SAMPLED_BIT;
+	}
+	if (info->usage == 0U || (info->usage & ~video_usage) != 0U)
+		return 0;
+
+	/* Succeeded: the decoder takes the picture. */
+	return 1;
+}
+
+/*
+ * Lays an NV12 picture out as the decoder and the node's layouts name it
+ * (image-layout.h): its extent in whole macroblocks; linear rows of a
+ * 64-byte pitch with the CbCr plane right after the Y rows, or Tile4 with
+ * a pitch of whole tiles and both planes in whole tile rows; whole pages.
+ */
+static void
+xe_gfx_nv12_layout(
+	struct xe_gfx_image *image)
+{
+	uint32_t width;
+	uint32_t height;
+	uint32_t chroma_height;
+	uint64_t bytes;
+
+	/* The extent in whole macroblocks. */
+	width = (uint32_t)xe_image_align(image->width, XE_IMAGE_VIDEO_MB);
+	height = (uint32_t)xe_image_align(image->height, XE_IMAGE_VIDEO_MB);
+
+	if (image->linear != 0U) {
+		/* Rows of a 64-byte pitch, the CbCr rows right after the Y rows. */
+		image->pitch = (uint32_t)xe_image_align(width, 64U);
+		image->chroma_rows = height;
+		image->chroma_offset = (uint64_t)image->pitch * image->chroma_rows;
+		chroma_height = height / 2U;
+	} else {
+		/* The Y plane: whole tiles across, whole tile rows down; the CbCr plane below it in whole tile rows. */
+		image->pitch = (uint32_t)xe_image_align(width, XE_GFX_TILE4_BYTES);
+		image->chroma_rows = (uint32_t)xe_image_align(height, XE_GFX_TILE4_ROWS);
+		image->chroma_offset = (uint64_t)image->pitch * image->chroma_rows;
+		chroma_height = (uint32_t)xe_image_align(height / 2U, XE_GFX_TILE4_ROWS);
+	}
+	bytes = image->chroma_offset + (uint64_t)image->pitch * chroma_height;
+	image->bytes = xe_image_align(bytes, XE_GFX_PAGE_BYTES);
+	image->planar = 1U;
+	image->slice_rows = 0U;
+	image->stencil = 0U;
+	image->sample_width = image->width;
+	image->sample_height = image->height;
+}
+
+/*
+ * Describes one plane of an NV12 picture (a private promise of zedBSD):
+ * VK_IMAGE_ASPECT_PLANE_0_BIT the Y plane, VK_IMAGE_ASPECT_PLANE_1_BIT
+ * the CbCr plane, each at the image's pitch (in Tile4 for an optimal
+ * picture); the whole image is the array and depth pitch.  Another aspect,
+ * level or layer is an empty layout.
+ */
+static void
+xe_gfx_plane_layout(
+	const struct xe_gfx_image *image,
+	const VkImageSubresource *subresource,
+	VkSubresourceLayout *layout)
+{
+	/* Only the one level and layer. */
+	if (subresource->mipLevel != 0U || subresource->arrayLayer != 0U)
+		return;
+
+	/* The plane the aspect names. */
+	if (subresource->aspectMask == VK_IMAGE_ASPECT_PLANE_0_BIT) {
+		layout->offset = 0U;
+		layout->size = image->chroma_offset;
+	} else if (subresource->aspectMask == VK_IMAGE_ASPECT_PLANE_1_BIT) {
+		layout->offset = image->chroma_offset;
+		layout->size = image->bytes - image->chroma_offset;
+	} else {
+		return;
+	}
+
+	/* Both planes have the image's pitch; the image is one slice. */
+	layout->rowPitch = image->pitch;
+	layout->arrayPitch = image->bytes;
+	layout->depthPitch = image->bytes;
 }

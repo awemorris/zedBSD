@@ -34,6 +34,8 @@
 #ifndef DRIVERS_GPU_XE_VK_VK_GFX_H
 #define DRIVERS_GPU_XE_VK_VK_GFX_H
 
+#include "../image-layout.h"
+
 #include <libc/vulkan/vulkan_core.h>
 
 #include <stdint.h>
@@ -179,6 +181,16 @@ struct xe_gfx_memory {
 
 	/* Nonzero for the uncached memory type (XE_GFX_MEMORY_WRITE_COMBINE). */
 	unsigned write_combine;
+
+	/*
+	 * The NV12 pictures bound to the allocation, and where the first one
+	 * lies: an export of the blob describes it when it is the only one
+	 * (drv_xe_render_describe_nv12).  The record outlives the image, as
+	 * the picture outlives it in the memory.  vk->memories_lock protects
+	 * both.
+	 */
+	uint32_t nv12_count;
+	struct xe_nv12_layout nv12;
 };
 
 /*
@@ -262,6 +274,17 @@ struct xe_gfx_image {
 	uint32_t stencil_pitch;
 	uint32_t stencil_slice_rows;
 
+	/*
+	 * A two-plane NV12 picture of the video decoder: planar is nonzero,
+	 * linear nonzero for a picture in linear rows (else Tile4), and the
+	 * interleaved CbCr plane lies chroma_offset bytes in, below
+	 * chroma_rows rows of the Y plane, both at the image's pitch.
+	 */
+	uint32_t planar;
+	uint32_t linear;
+	uint64_t chroma_offset;
+	uint32_t chroma_rows;
+
 	/* The allocation and the offset the image is bound at; NULL until bound. */
 	struct xe_gfx_memory *memory;
 	uint64_t offset;
@@ -293,6 +316,13 @@ struct xe_gfx_view {
 	 */
 	uint32_t channel_select;
 	uint32_t swizzle_set;
+
+	/*
+	 * The plane of an NV12 image the view shows in its own format: 1 the
+	 * Y plane (VK_IMAGE_ASPECT_PLANE_0_BIT), 2 the CbCr plane
+	 * (VK_IMAGE_ASPECT_PLANE_1_BIT), 0 for any other view.
+	 */
+	uint32_t plane;
 
 	/* Nonzero for a view of the stencil plane of an image with stencil (VK_IMAGE_ASPECT_STENCIL_BIT alone). */
 	uint32_t stencil;
