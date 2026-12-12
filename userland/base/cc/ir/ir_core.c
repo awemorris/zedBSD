@@ -374,7 +374,7 @@ ir_data_add_reloc(
 		zc_internal_error(__FILE__, __LINE__, "relocation against a missing symbol");
 
 	/* The pointer slot must be representable; the object's size is checked by verification. */
-	if (offset > UINT64_MAX - 8)
+	if (offset > UINT64_MAX - module->target->size[ZC_CT_POINTER])
 		zc_internal_error(__FILE__, __LINE__, "relocation offset out of range");
 
 	/* Appends the relocation in the order given. */

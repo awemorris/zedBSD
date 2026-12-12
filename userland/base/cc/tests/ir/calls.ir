@@ -1,1 +1,28 @@
-; to be written
+agg A0 size 16 align 8 leaves 0:i64 8:f64
+agg A1 size 24 align 8
+declare func $puts
+declare func $take
+declare func $make
+declare func $printf
+func $caller global (i32 v1, i64 v2) -> i32 {
+  slot s0 size 16 align 8 taken
+  slot s1 size 24 align 8 taken
+b0:
+  v3 = slotaddr s0
+  v4 = slotaddr s1
+  v5 = call.i32 $puts(i64 v2)
+  call.void $take(blk A0 v3, i32 v1)
+  call.blk $make(i32 5) ret A1 [v4]
+  v6 = call.i64 v2(i32 v1)
+  v7 = call.i32 $puts(i64 v2) unprototyped
+  v8 = call.i32 $printf(i64 v2, i32 v1, i64 v6) fixed 1 variadic
+  call.void $take()
+  ret v8
+}
+func $agg global (blk A0 s0, i32 v1) -> blk A1 {
+  slot s0 size 16 align 8 taken
+  slot s1 size 24 align 8 taken
+b0:
+  v2 = slotaddr s1
+  ret v2
+}

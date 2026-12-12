@@ -220,12 +220,20 @@ verify_data(
 	const struct ir_symbol *target;
 	uint64_t *offsets;
 	uint64_t moving;
+	uint64_t width;
 	size_t index;
 	size_t position;
 	int problems;
 
 	data = symbol->data;
 	problems = 0;
+
+	/*
+	 * The only data relocation the IR has is a pointer slot (struct
+	 * ir_data_reloc), so its width is the target's pointer size, not a
+	 * literal; a narrower relocation kind would carry its own width here.
+	 */
+	width = module->target->size[ZC_CT_POINTER];
 
 	/* V3: the image is empty (zero-filled) or exactly as long as the object. */
 	if (data->bytes.length != 0 && (uint64_t)data->bytes.length != symbol->size) {
@@ -238,7 +246,7 @@ verify_data(
 	     index < data->relocs.count;
 	     index++) {
 		reloc = zc_vec_at(&data->relocs, index);
-		if (reloc->offset > symbol->size || symbol->size - reloc->offset < 8) {
+		if (reloc->offset > symbol->size || symbol->size - reloc->offset < width) {
 			report_format(diag, NULL, "V3", "relocation at offset %lu of '%s' does not fit in size %lu", (unsigned long)reloc->offset, symbol->name, (unsigned long)symbol->size);
 			problems++;
 		}
@@ -277,7 +285,7 @@ verify_data(
 		for (index = 1;
 		     index < data->relocs.count;
 		     index++) {
-			if (offsets[index] - offsets[index - 1] < 8) {
+			if (offsets[index] - offsets[index - 1] < width) {
 				report_format(diag, NULL, "V3", "relocations at offsets %lu and %lu of '%s' overlap", (unsigned long)offsets[index - 1], (unsigned long)offsets[index], symbol->name);
 				problems++;
 			}

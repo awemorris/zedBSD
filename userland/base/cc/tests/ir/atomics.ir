@@ -1,1 +1,32 @@
-; to be written
+agg A0 size 16 align 8 complex leaves 0:f64 8:f64
+agg A1 size 8 align 8 union leaves 0:i64 0:f64
+object $tlsvar size 4 align 4 global tls zero
+object $flag size 4 align 4 global zero
+declare func $cplx
+func $helper local discardable () -> void {
+b0:
+  ret
+}
+func $atomics global (i64 v1) -> i32 {
+  slot s0 size 16 align 8 taken
+b0:
+  v2 = stacksave
+  v3 = alloca 32 align 16
+  stackrestore v2
+  v4 = atomic.load.i32 [v1] seq_cst
+  atomic.store.i64 [v1], 5 release
+  v5 = atomic.rmw.add.i32 [v1], 1 acq_rel
+  v6 = atomic.rmw.sub.i64 [v1], 1 relaxed
+  v7 = atomic.rmw.and.i16 [v1], 255 acquire
+  v8 = atomic.rmw.or.i8 [v1], 1 release
+  v9 = atomic.rmw.xor.i32 [v1], v5 seq_cst
+  v10 = atomic.rmw.xchg.i64 [v1], v6 seq_cst
+  v11 = cmpxchg.i64 [v1], [v3], 9 seq_cst acquire
+  fence seq_cst
+  fence.signal acquire
+  v12 = globaladdr $tlsvar
+  v13 = atomic.load.i16 [$flag] consume
+  v14 = slotaddr s0
+  call.void $cplx(blk A0 v14, blk A1 v14)
+  ret v4
+}

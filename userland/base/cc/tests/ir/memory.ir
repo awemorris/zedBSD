@@ -1,1 +1,24 @@
-; to be written
+object $buf size 16 align 8 local {
+  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10
+}
+func $memory global (i64 v1) -> i32 {
+  slot s0 size 16 align 8 taken "tmp"
+  slot s1 size 4 align 4 local
+b0:
+  v2 = slotaddr s0
+  v3 = globaladdr $buf+8
+  memcpy [v2], [v3] size 8 align 8
+  memset [v2], 0 size 16 align 8
+  v4 = load.i32 [v2+4] align 4
+  store.i32 [v2-4], v4 align 4 !volatile
+  v5 = load.i64 [$buf+4+8] align 8
+  v6 = load.i8 [$buf+3] align 1
+  store.i16 [v1+2], 7 align 2
+  v7 = alloca 64 align 16
+  v8 = slotaddr s1
+  store.i32 [v8+0], 5 align 4
+  v9 = load.i32 [v8+0] align 4
+  v10 = load.i32 [0+16] align 0 !volatile @"mem.c":3:9
+  store.i8 [$buf+0], v6 align 1 @"mem.c":4:2
+  ret v9
+}
