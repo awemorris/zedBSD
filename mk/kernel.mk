@@ -669,6 +669,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/display/aux.c \
 	src/drivers/gpu/xe/display/dp.c \
 	src/drivers/gpu/xe/display/cx0.c \
+	src/drivers/gpu/xe/display/tc.c \
 	src/drivers/gpu/xe/compiler/compile.c \
 	src/drivers/gpu/xe/compiler/eu.c \
 	src/drivers/gpu/xe/vk/vk-batch.c \
