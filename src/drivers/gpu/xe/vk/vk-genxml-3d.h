@@ -558,7 +558,9 @@ struct xe2_pixel_stage {
  * A depth or stencil buffer: its surface type and format (stencil: none),
  * whether it is written, the pitch in bytes, the address, the extent, the
  * first layer and the layers less one, the rows from one layer to the
- * next, and the MOCS.  Both are in Tile4 with no mip tail.
+ * next, the MOCS, and nonzero for a multisampled buffer, which is in
+ * Tile64 (its samples interleaved, as 3DSTATE_MULTISAMPLE counts them).
+ * Any other buffer is in Tile4.  No level is in a mip tail.
  */
 struct xe2_depth_surface {
 	uint32_t type;
@@ -572,18 +574,23 @@ struct xe2_depth_surface {
 	uint32_t depth;
 	uint32_t qpitch;
 	uint32_t mocs;
+	uint32_t tile64;
 };
 
 /*
- * The tile mode and the mip tail start of the depth and stencil buffers:
- * Tile4 (3), and 15, which starts no mip tail.
+ * The tile modes and the mip tail starts of the depth and stencil buffers:
+ * Tile4 (3) with 15, which starts no mip tail, or Tile64 (1) with 1, the
+ * level after the one level of a multisampled buffer (as isl chooses).
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen200.xml
- * (3DSTATE_DEPTH_BUFFER and 3DSTATE_STENCIL_BUFFER: Tiled Mode TILE4 3 in
- * bits 31:30 of dword 6, Mip Tail Start LOD in bits 29:26).
+ * (3DSTATE_DEPTH_BUFFER and 3DSTATE_STENCIL_BUFFER: Tiled Mode TILE4 3 and
+ * TILE64 1 in bits 31:30 of dword 6, Mip Tail Start LOD in bits 29:26) and
+ * src/intel/isl/isl.c (isl_choose_miptail_start_level).
  */
 #define XE2_DEPTH_TILE4				(3U << 30)
+#define XE2_DEPTH_TILE64			(1U << 30)
 #define XE2_DEPTH_NO_MIP_TAIL			(15U << 26)
+#define XE2_DEPTH_TILE64_MIP_TAIL		(1U << 26)
 
 /*
  * The pixel kernel's SIMD width and polygon packing: kernel 0 SIMD16
@@ -674,8 +681,8 @@ xe2_pack_depth_surface(
 
 	/*
 	 * The write enable and the pitch; the address; the extent; the MOCS,
-	 * the first layer and the layers; Tile4 without a mip tail; the QPitch
-	 * and the render target view extent (the layers again).
+	 * the first layer and the layers; Tile4 or Tile64, no level in the mip tail;
+	 * the QPitch and the render target view extent (the layers again).
 	 */
 	words[1] |= (surface->write << 28) | (surface->pitch - 1U);
 	words[2] = (uint32_t)surface->address;
@@ -683,6 +690,8 @@ xe2_pack_depth_surface(
 	words[4] = ((surface->width - 1U) << 1) | ((surface->height - 1U) << 17);
 	words[5] = surface->mocs | ((surface->min_array_element & 0x7ffU) << 8) | ((surface->depth & 0x7ffU) << 20);
 	words[6] = XE2_DEPTH_TILE4 | XE2_DEPTH_NO_MIP_TAIL;
+	if (surface->tile64 != 0U)
+		words[6] = XE2_DEPTH_TILE64 | XE2_DEPTH_TILE64_MIP_TAIL;
 	words[7] = (surface->qpitch / 4U) | ((surface->depth & 0x7ffU) << 21);
 }
 

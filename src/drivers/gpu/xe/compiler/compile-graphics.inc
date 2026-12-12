@@ -181,12 +181,14 @@
 /*
  * The sampler's descriptor on Xe2: the sampler (bits 11:8), the low five
  * bits of the message type (16:12) and its sixth (31), the SIMD16 mode
- * (bits 18:17 and 29: mode 1), and 32-bit replies (bit 30 clear).  The header
+ * (bits 18:17 and 29: mode 1, or with bit 29 mode 5, SIMD16H, whose
+ * parameters are 16-bit), and 32-bit replies (bit 30 clear).  The header
  * takes the texel offsets and a gather's channel in dword 2, and the
  * sampler state pointer of r0.3 without its low five bits in dword 3.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
- * (brw_sampler_desc), brw_eu_defines.h (XE2_SAMPLER_SIMD_MODE_SIMD16),
+ * (brw_sampler_desc), brw_eu_defines.h (XE2_SAMPLER_SIMD_MODE_SIMD16 and
+ * XE2_SAMPLER_SIMD_MODE_SIMD16H),
  * brw_lower_logical_sends.cpp (lower_sampler_logical_send).
  */
 #define COMPILE_SAMPLER_INDEX_SHIFT	8
@@ -194,6 +196,7 @@
 #define COMPILE_SAMPLER_TYPE_LOW	0x1FU
 #define COMPILE_SAMPLER_TYPE_HIGH_SHIFT	31
 #define COMPILE_SAMPLER_SIMD16		(1U << 17)
+#define COMPILE_SAMPLER_HALF		(1U << 29)
 #define COMPILE_SAMPLER_REPLY_REGS	4U
 #define COMPILE_SAMPLER_OFFSET_BYTE	8U
 #define COMPILE_SAMPLER_STATE_BYTE	12U
@@ -202,6 +205,22 @@
 
 /* The highest sampler a descriptor names. */
 #define COMPILE_MAX_SAMPLER		15U
+
+/*
+ * The sampler's fetch of one sample of a multisampled surface (ld2dms_w),
+ * and its parameters: the sample, the four words of the multisample control
+ * surface (zero: no surface here is compressed), then the integer u and v
+ * and, for an array, r -- each a 16-bit value per channel, the sixteen of
+ * a parameter packed into the low half of a register of its own (SIMD16H,
+ * the only mode the message has from Gfx12.5 on).
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu_defines.h
+ * (GFX9_SAMPLER_MESSAGE_SAMPLE_LD2DMS_W, XE2_SAMPLER_SIMD_MODE_SIMD16H) and
+ * brw_lower_logical_sends.cpp (lower_sampler_logical_send: the ld2dms_w
+ * parameters, the 16-bit payload from Gfx12.5 on, a register to each).
+ */
+#define COMPILE_SAMPLER_LD2DMS_W	28U
+#define COMPILE_MULTISAMPLE_CONTROL	4U
 
 /* The IR sampler messages a sample with a bias, a level of detail or neither sends. */
 #define COMPILE_SAMPLE			0U
@@ -968,7 +987,7 @@ xe_compile_sample(
 	drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(next + 1U), drv_xe_eu_grf_ud(v_grf));
 
 	/* Sends the message, and frees its registers. */
-	xe_compile_sampler_send(state, dst, payload, length, header, message, sampler);
+	xe_compile_sampler_send(state, dst, payload, length, header, message, sampler, 0);
 	xe_compile_free(state, payload, length);
 }
 
@@ -977,7 +996,9 @@ xe_compile_sample(
  * texel offset or the message is a gather, whose channel the header names,
  * then the parameters in the order the IR gives them, each copied bit for
  * bit into consecutive temporaries.  Xe2's sample_d takes the derivatives
- * of a 1D or 2D coordinate only; one of a 3D or cube image is refused.
+ * of a 1D or 2D coordinate only; one of a 3D or cube image is refused.  A
+ * fetch from a multisampled image is the multisample fetch
+ * (xe_compile_multisample_fetch()).
  *
  * Procedure referenced: Mesa 25.0.7
  * src/intel/compiler/brw_lower_logical_sends.cpp (lower_sampler_logical_send,
@@ -1016,8 +1037,14 @@ xe_compile_texture(
 		return;
 	}
 
-	/* Refuses the derivatives of a 3D or cube coordinate. */
+	/* A fetch from a multisampled image reads one sample through a message of its own. */
 	message = inst->component & DRV_GPU_IR_TEXTURE_MESSAGE_MASK;
+	if (message == DRV_GPU_IR_TEXTURE_LD && (inst->image_shape & DRV_GPU_IR_IMAGE_MULTISAMPLED) != 0U) {
+		xe_compile_multisample_fetch(state, inst, sampler);
+		return;
+	}
+
+	/* Refuses the derivatives of a 3D or cube coordinate. */
 	kind = inst->image_shape & DRV_GPU_IR_IMAGE_KIND_MASK;
 	if ((message == DRV_GPU_IR_TEXTURE_SAMPLE_DERIVS || message == DRV_GPU_IR_TEXTURE_SAMPLE_DERIV_COMPARE) &&
 	    (kind == DRV_GPU_IR_IMAGE_3D || kind == DRV_GPU_IR_IMAGE_CUBE)) {
@@ -1069,7 +1096,84 @@ xe_compile_texture(
 	}
 
 	/* Sends the message, and frees its registers. */
-	xe_compile_sampler_send(state, dst, payload, length, header, message, sampler);
+	xe_compile_sampler_send(state, dst, payload, length, header, message, sampler, 0);
+	xe_compile_free(state, payload, length);
+}
+
+/*
+ * Lowers a fetch from a multisampled image (DRV_GPU_IR_TEXTURE_LD of a
+ * DRV_GPU_IR_IMAGE_MULTISAMPLED shape) to ld2dms_w: the IR's parameters
+ * are u, v, the level (a multisampled image has one), for an array the
+ * layer, and last the sample.  The message takes the sample, the four
+ * control words (zero), u, v and the layer, each the low halves of its
+ * value's channels packed into a register of its own, and replies with
+ * the sample's four 32-bit values as any fetch does.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/intel/compiler/brw_lower_logical_sends.cpp (lower_sampler_logical_send
+ * of SHADER_OPCODE_TXF_CMS_W_GFX12_LOGICAL with no control surface).
+ */
+static void
+xe_compile_multisample_fetch(
+	struct xe_compile_state *state,
+	const struct drv_gpu_shader_ir_inst *inst,
+	uint32_t sampler)
+{
+	uint32_t sources[3];
+	uint32_t source_count;
+	uint32_t sample_grf;
+	uint32_t payload;
+	uint32_t length;
+	uint32_t next;
+	uint32_t dst;
+	uint32_t index;
+
+	/* Refuses parameters that are not u, v, the level, perhaps the layer, and the sample. */
+	if (inst->src[1] != 4U && inst->src[1] != 5U) {
+		state->error = 1;
+		return;
+	}
+
+	/* The sample is the last parameter; u, v and an array's layer the coordinate. */
+	sample_grf = xe_compile_grf(state, xe_compile_source(inst, inst->src[1] - 1U));
+	sources[0] = xe_compile_grf(state, xe_compile_source(inst, 0U));
+	sources[1] = xe_compile_grf(state, xe_compile_source(inst, 1U));
+	source_count = 2U;
+	if (inst->src[1] == 5U) {
+		sources[2] = xe_compile_grf(state, xe_compile_source(inst, 3U));
+		source_count = 3U;
+	}
+
+	/* Gives the four reply values four consecutive registers. */
+	dst = xe_compile_reply(state, inst);
+	if (state->out_of_registers != 0 || state->error != 0)
+		return;
+
+	/* The message: the sample, the control words, the coordinate, a register to each. */
+	length = 1U + COMPILE_MULTISAMPLE_CONTROL + source_count;
+	payload = xe_compile_temporaries(state, length);
+	if (state->out_of_registers != 0)
+		return;
+
+	/* Packs the sample's low halves into the first register (each channel's sample fits 16 bits). */
+	drv_xe_eu_mov(&state->code,
+		      drv_xe_eu_grf_region(payload, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1),
+		      drv_xe_eu_grf_uw_half(sample_grf, 0));
+
+	/* Zeroes the control words: no surface here is compressed. */
+	for (index = 0U; index < COMPILE_MULTISAMPLE_CONTROL; index++)
+		drv_xe_eu_mov(&state->code, drv_xe_eu_grf_ud(payload + 1U + index), drv_xe_eu_imm_ud(0U));
+
+	/* Packs u, v and the layer the same way after them. */
+	next = payload + 1U + COMPILE_MULTISAMPLE_CONTROL;
+	for (index = 0U; index < source_count; index++) {
+		drv_xe_eu_mov(&state->code,
+			      drv_xe_eu_grf_region(next + index, 0U, XE_EU_TYPE_UW, XE_EU_VSTRIDE_16, XE_EU_WIDTH_16, XE_EU_HSTRIDE_1),
+			      drv_xe_eu_grf_uw_half(sources[index], 0));
+	}
+
+	/* Sends the 16-bit message, and frees its registers. */
+	xe_compile_sampler_send(state, dst, payload, length, 0U, COMPILE_SAMPLER_LD2DMS_W, sampler, 1);
 	xe_compile_free(state, payload, length);
 }
 
@@ -1109,7 +1213,8 @@ xe_compile_reply(
  * Sends a SIMD16 sampler message of `length` registers from `payload`
  * (`header` nonzero when the first is a header) to the n-th sampled image,
  * binding table entry 1 + n and sampler n, with a four-register reply of
- * 32-bit values into `dst`.
+ * 32-bit values into `dst`.  With `half` the parameters are 16-bit
+ * (SIMD16H), each in the low half of its register.
  */
 static void
 xe_compile_sampler_send(
@@ -1119,7 +1224,8 @@ xe_compile_sampler_send(
 	uint32_t length,
 	uint32_t header,
 	uint32_t message,
-	uint32_t sampler)
+	uint32_t sampler,
+	int half)
 {
 	uint32_t descriptor;
 
@@ -1139,6 +1245,8 @@ xe_compile_sampler_send(
 		     (1U + sampler);
 	if (header != 0U)
 		descriptor |= COMPILE_DESC_HEADER;
+	if (half != 0)
+		descriptor |= COMPILE_SAMPLER_HALF;
 
 	/* Emits the message. */
 	drv_xe_eu_send(&state->code,

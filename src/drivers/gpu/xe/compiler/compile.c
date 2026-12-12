@@ -320,8 +320,9 @@ static void xe_compile_kill(struct xe_compile_state *state, const struct drv_gpu
 static int xe_compile_sampler_index(const struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t *sampler);
 static void xe_compile_sample(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_texture(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_multisample_fetch(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t sampler);
 static uint32_t xe_compile_reply(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
-static void xe_compile_sampler_send(struct xe_compile_state *state, uint32_t dst, uint32_t payload, uint32_t length, uint32_t header, uint32_t message, uint32_t sampler);
+static void xe_compile_sampler_send(struct xe_compile_state *state, uint32_t dst, uint32_t payload, uint32_t length, uint32_t header, uint32_t message, uint32_t sampler, int half);
 static void xe_compile_sampler_header(struct xe_compile_state *state, uint32_t header_grf, uint32_t bits);
 static void xe_compile_derivative(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_terminate_vertex(struct xe_compile_state *state);

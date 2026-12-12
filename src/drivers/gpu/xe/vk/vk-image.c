@@ -21,6 +21,7 @@
 #include "vk-math.h"
 #include "vk-object.h"
 #include "vk-reply.h"
+#include "vk-surface.h"
 #include <kern/kcrt.h>
 
 #include <kern/klog.h>
@@ -87,9 +88,10 @@ static void xe_gfx_float_bits(uint32_t *destination, const float *source);
  * A linear 1D, 2D or 3D image of one sample, with any number of mip levels
  * down to one texel and any number of array layers (a 2D one may be cube
  * compatible), or a 2D image of two or four samples, one level and one
- * layer, laid out by drv_xe_gfx_image_layout().  Anything else is
- * refused here, by name, rather than laid out wrongly.  A depth image is
- * 2D with one level, laid out in whole Tile4 tiles.
+ * layer, laid out in Tile64 by drv_xe_gfx_image_layout().  Anything else
+ * is refused here, by name, rather than laid out wrongly.  A depth image
+ * is 2D with one level, laid out in whole Tile4 tiles (Tile64 when it is
+ * multisampled).
  */
 int
 drv_xe_gfx_create_image(
@@ -432,11 +434,12 @@ drv_xe_gfx_subresource_layout(
  *
  * A depth or stencil image is laid out in Tile4: rows of whole 128-byte
  * tiles, every slice whole 32-row tile rows; nothing reads a depth plane
- * texel by texel on the CPU except through the tile's address formula.
+ * texel by texel on the CPU.
  *
- * XXX: a multisampled image is refused: Xe2 takes multisampled surfaces
- * only in Tile64, which is not laid out yet.  Returns EINVAL for an image
- * the executor does not lay out.
+ * A multisampled image (2D, one level, one layer) is laid out in Tile64,
+ * the only layout Xe2 multisamples (drv_xe_gfx_multisample_layout(),
+ * vk-surface.c).
+ * Returns EINVAL for an image the executor does not lay out.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl.c
  * (isl_calc_phys_slice0_extent_sa_gfx4_2d,
@@ -460,6 +463,7 @@ drv_xe_gfx_image_layout(
 	uint32_t layout_height;
 	uint32_t slices;
 	int depth;
+	int error;
 
 	/* Refuses an empty image. */
 	if (image->width == 0U || image->height == 0U)
@@ -477,9 +481,15 @@ drv_xe_gfx_image_layout(
 	if (image->levels == 0U || image->levels > max_levels)
 		return EINVAL;
 
-	/* Refuses a multisampled image (Tile64 only on Xe2). */
-	if (image->samples > 1U)
-		return EINVAL;
+	/* A multisampled image has a Tile64 layout of its own. */
+	if (image->samples > 1U) {
+		error = drv_xe_gfx_multisample_layout(image, texel_bytes);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the planes are whole Tile64 tiles. */
+		return 0;
+	}
 
 	/* Counts the slices. */
 	slices = drv_xe_gfx_image_slices(image, 0U);
@@ -610,7 +620,9 @@ drv_xe_gfx_image_slices(
 /*
  * Describes one mip level of one slice (an array layer, or a depth of a 3D
  * image) as the linear surface it is: its first texel, its extent and the
- * image's pitch, in the image's format.
+ * image's pitch, in the image's format.  A multisampled image's one level
+ * and layer is its Tile64 surface of its samples (its depth or stencil
+ * samples interleaved).
  *
  * Returns EINVAL for a level or a slice the image does not have, or an
  * image that is not bound to storage.
@@ -645,7 +657,12 @@ drv_xe_gfx_image_slice(
 	surface->height = xe_gfx_minify(image->height, level);
 	surface->pitch = image->pitch;
 	surface->format = image->format;
-	surface->tiled = 0U;
+	surface->tiled = XE_GFX_SURFACE_LINEAR;
+	surface->samples = 1U;
+	if (image->samples > 1U) {
+		surface->tiled = XE_GFX_SURFACE_TILE64;
+		surface->samples = image->samples;
+	}
 
 	/* Refuses an image that is not bound to storage. */
 	if (surface->va == 0U)
@@ -961,8 +978,18 @@ xe_gfx_image_supported(
 	if (info->imageType != VK_IMAGE_TYPE_1D && info->imageType != VK_IMAGE_TYPE_2D && info->imageType != VK_IMAGE_TYPE_3D)
 		return 0;
 
-	/* XXX: one sample only; Xe2 multisamples only Tile64 surfaces, which are not laid out yet. */
-	if (info->samples != VK_SAMPLE_COUNT_1_BIT)
+	/*
+	 * One sample; or two or four for a 2D image of one level and one
+	 * layer that is not stored to, nor cube compatible (Tile64 holds the
+	 * samples).
+	 */
+	if (info->samples != VK_SAMPLE_COUNT_1_BIT &&
+	    info->samples != VK_SAMPLE_COUNT_2_BIT &&
+	    info->samples != VK_SAMPLE_COUNT_4_BIT)
+		return 0;
+	if (info->samples != VK_SAMPLE_COUNT_1_BIT &&
+	    (info->imageType != VK_IMAGE_TYPE_2D || info->mipLevels != 1U || info->arrayLayers != 1U ||
+	     (info->usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0U || (info->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0U))
 		return 0;
 
 	/* Refuses an empty image. */
@@ -990,9 +1017,11 @@ xe_gfx_image_supported(
 	if (info->extent.width > XE_GFX_IMAGE_MAX_EXTENT || info->extent.height > XE_GFX_IMAGE_MAX_EXTENT)
 		return 0;
 
-	/* Only a format the executor lays out. */
+	/* Only a format the executor lays out; a multisampled one in Tile64, whose texels are 1 to 16 bytes, a power of two. */
 	texel_bytes = drv_xe_gfx_format_bytes(info->format);
 	if (texel_bytes == 0U)
+		return 0;
+	if (info->samples != VK_SAMPLE_COUNT_1_BIT && (texel_bytes > 16U || (texel_bytes & (texel_bytes - 1U)) != 0U))
 		return 0;
 
 	/* Only levels down to one texel. */

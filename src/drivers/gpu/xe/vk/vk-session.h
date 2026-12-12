@@ -86,13 +86,15 @@ struct xe_gfx_session {
 	 */
 	uint32_t window_generation;
 
-	/* The windows of the fill, copy and resolve kernels of the rectangles, and their generations. */
+	/* The windows of the fill, copy, resolve and sample fetch kernels of the rectangles, and their generations. */
 	uint32_t fill_window;
 	uint32_t fill_generation;
 	uint32_t copy_window;
 	uint32_t copy_generation;
 	uint32_t resolve_window;
 	uint32_t resolve_generation;
+	uint32_t fetch_window;
+	uint32_t fetch_generation;
 
 	/* The draws since the session opened: the first is logged with its layout. */
 	uint32_t draws;

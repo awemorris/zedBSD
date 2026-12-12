@@ -1822,6 +1822,10 @@ xe_state_depth_surface(
 	surface->depth = layers - 1U;
 	surface->mocs = mocs;
 
+	/* A multisampled plane is in Tile64, its samples interleaved. */
+	if (image->samples > 1U)
+		surface->tile64 = 1U;
+
 	/* Succeeded: the plane is described. */
 	return 0;
 }

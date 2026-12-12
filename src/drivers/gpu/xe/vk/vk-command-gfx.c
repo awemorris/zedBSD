@@ -13,11 +13,18 @@
  * -- a copy between a buffer and an image, between two images, a scaled
  * blit, a clear -- is made of GPU rectangles (vk-blit.c) over the surfaces
  * of the levels and slices it names: a colour image is linear, a depth or
- * stencil plane is in Tile4, and the surface state says which, so no
- * operation here walks a tiled layout on the CPU.  A draw goes to
- * vk-draw.c, once for each view of a multiview subpass; a query command to
- * vk-query.c.  XXX: multisampled images are not laid out yet, so nothing
- * here resolves samples.
+ * stencil plane is in Tile4, a multisampled image in Tile64, and the
+ * surface state says which, so no operation here walks a tiled layout on
+ * the CPU.
+ *
+ * A multisampled colour image is filled on every sample at once, copied
+ * sample by sample, and resolved (vkCmdResolveImage, a subpass's resolve
+ * attachments) by the mean of each pixel's samples, or an integer format's
+ * sample 0; the sampler reads the samples.  A multisampled depth or
+ * stencil plane interleaves its samples in a Tile64 plane of one sample,
+ * so a fill or a copy draws into that larger plane, and its resolve reads
+ * sample 0 through the sampler.  A draw goes to vk-draw.c, once for each
+ * view of a multiview subpass; a query command to vk-query.c.
  */
 
 #include "vk-command.h"
@@ -25,6 +32,7 @@
 #include "vk-internal.h"
 #include "vk-query.h"
 #include "vk-session.h"
+#include "vk-surface.h"
 
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -36,6 +44,15 @@
 /* The planes of an image an aspect mask names: the colour or depth texels, and the separate stencil plane. */
 #define XE_VK_IMAGE_PLANE_MAIN		1U
 #define XE_VK_IMAGE_PLANE_STENCIL	2U
+
+/*
+ * The widest and tallest window of an interleaved plane a rectangle draws
+ * through: what a surface state names, a whole number of tiles either way.
+ */
+#define XE_VK_PLANE_WINDOW		16384U
+
+/* The bytes of one Tile64 tile, from one tile of a row to the next. */
+#define XE_VK_TILE64_BYTES		65536U
 
 static int xe_image_surface(const struct xe_gfx_image *image, uint32_t level, uint32_t slice, struct xe_gfx_surface *surface);
 static uint32_t xe_image_planes(const struct xe_gfx_image *image, uint32_t aspects);
@@ -57,7 +74,14 @@ static int xe_execute_image_blit(struct xe_vk_session *session, const struct xe_
 static int xe_image_blit_plane(struct xe_vk_session *session, const struct xe_gfx_op *op, uint32_t plane, const struct xe_gfx_rect *src_rect, const struct xe_gfx_rect *dst_rect, int linear);
 static int xe_image_blit_depth(struct xe_vk_session *session, const struct xe_gfx_op *op, uint32_t plane, const struct xe_gfx_rect *src_rect, const struct xe_gfx_rect *dst_rect, int linear);
 static int xe_draw_refusal_skipped(const struct xe_vk_session *session, uint64_t sends, int error);
+static int xe_execute_image_resolve(struct xe_vk_session *session, const struct xe_gfx_op *op);
+static int xe_resolve_samples(struct xe_vk_session *session, const struct xe_gfx_image *src, const struct xe_gfx_surface *src_surface, const struct xe_gfx_surface *dst_surface, const struct xe_gfx_rect *src_rect, const struct xe_gfx_rect *dst_rect);
+static int xe_execute_color_resolve(struct xe_vk_session *session, const struct xe_gfx_draw_state *state);
+static int xe_execute_depth_resolve(struct xe_vk_session *session, const struct xe_gfx_draw_state *state);
+static int xe_format_integer(uint32_t format);
 static int xe_fill_samples(struct xe_vk_session *session, const struct xe_gfx_image *image, const struct xe_gfx_surface *surface, const struct xe_gfx_rect *rect, const uint32_t words[4]);
+static int xe_plane_interleaved(const struct xe_gfx_surface *surface);
+static void xe_interleaved_surface(const struct xe_gfx_image *image, struct xe_gfx_surface *surface, struct xe_gfx_rect *rect);
 static int xe_execute_draw(struct xe_vk_session *session, const struct xe_gfx_draw_state *state, const struct xe_gfx_op *op);
 static int xe_execute_draw_indirect(struct xe_vk_session *session, const struct xe_gfx_draw_state *state, const struct xe_gfx_op *op);
 static int xe_execute_clear_depth_image(struct xe_vk_session *session, const struct xe_gfx_op *op);
@@ -66,6 +90,8 @@ static int xe_execute_view_op(struct xe_vk_session *session, struct xe_gfx_draw_
 static void xe_view_framebuffer(const struct xe_gfx_framebuffer *framebuffer, uint32_t view, struct xe_gfx_framebuffer *copy, struct xe_gfx_view *views);
 static int xe_execute_query_views(struct xe_vk_session *session, const struct xe_gfx_draw_state *state, const struct xe_gfx_op *op);
 static uint32_t xe_view_count(uint32_t view_mask);
+static int xe_interleaved_rect(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *src, const struct xe_gfx_rect *src_rect, const uint32_t words[4]);
+static int xe_plane_window(const struct xe_gfx_surface *plane, uint32_t x, uint32_t y, struct xe_gfx_surface *window, uint32_t *left, uint32_t *top);
 
 /*
  * Runs one recorded operation of an image, a render pass, a draw or a
@@ -105,20 +131,20 @@ drv_xe_gfx_command_graphics(
 		error = xe_execute_image_blit(session, op);
 		break;
 	case XE_GFX_OP_RESOLVE_IMAGE:
-		/* XXX: a resolve needs a multisampled image, which is not laid out yet. */
-		kern_logf("xe: vk: XXX vkCmdResolveImage refused: no multisampled image exists\n");
-		error = ENOTSUP;
+		error = xe_execute_image_resolve(session, op);
 		break;
 	case XE_GFX_OP_CLEAR_IMAGE:
 		error = xe_execute_clear_image(session, op);
 		break;
 	case XE_GFX_OP_END_PASS:
-		/* Ends the pass: what it wrote is flushed before anything reads it. */
-		if (session->gfx != NULL)
+		/* Ends the pass: resolves its attachments, and flushes what it wrote before anything reads it. */
+		error = xe_execute_color_resolve(session, state);
+		if (error == 0)
+			error = xe_execute_depth_resolve(session, state);
+		if (error == 0 && session->gfx != NULL)
 			drv_xe_gfx_pass_barrier(session->gfx);
 		state->pass = NULL;
 		state->framebuffer = NULL;
-		error = 0;
 		break;
 	case XE_GFX_OP_CLEAR_ATTACHMENT:
 		error = xe_execute_views(session, state, op);
@@ -234,8 +260,9 @@ xe_image_planes(
  * Describes one slice of one plane of an image as a surface: the main
  * plane as xe_image_surface() does, the stencil plane as its Tile4
  * bytes (VK_FORMAT_S8_UINT, which the surface state names a Tile4
- * R8_UNORM).  The stencil plane has one level; EINVAL for another level, a
- * slice the image does not have or an image with no storage.
+ * R8_UNORM), or the Tile64 bytes of a multisampled image's samples.  The
+ * stencil plane has one level; EINVAL for another level, a slice the image
+ * does not have or an image with no storage.
  */
 static int
 xe_image_plane_surface(
@@ -271,7 +298,12 @@ xe_image_plane_surface(
 	surface->height = image->height;
 	surface->pitch = image->stencil_pitch;
 	surface->format = VK_FORMAT_S8_UINT;
-	surface->tiled = 1U;
+	surface->tiled = XE_GFX_SURFACE_TILE4;
+	surface->samples = 1U;
+	if (image->samples > 1U) {
+		surface->tiled = XE_GFX_SURFACE_TILE64;
+		surface->samples = image->samples;
+	}
 
 	/* Refuses an image that is not bound to storage. */
 	if (surface->va == 0U)
@@ -354,8 +386,8 @@ xe_clear_stencil(
 	kern_memset(words, 0, sizeof(words));
 	words[0] = xe_unorm8_float_bits(value & 0xffU);
 
-	/* Fills the rectangle. */
-	error = drv_xe_gfx_rect(session, &surface, &rect, NULL, NULL, words, 0);
+	/* Fills the rectangle, on every sample. */
+	error = xe_fill_samples(session, image, &surface, &rect, words);
 	return error;
 }
 
@@ -392,7 +424,9 @@ xe_unorm8_float_bits(
  * image's slice rows, or all its rows for an image of one slice.  A D16
  * image is not cleared this way: its word of two values (1.0 is
  * 0xffffffff) is a NaN as a float, which the fill does not carry as it is;
- * it is drawn into as the Tile4 R16_UNORM target instead.
+ * it is drawn into as the Tile4 R16_UNORM target instead.  Nor is a
+ * multisampled image, whose slice may be wider than a surface state names
+ * (its interleaved plane is filled instead).
  */
 static void
 xe_depth_words_surface(
@@ -401,6 +435,8 @@ xe_depth_words_surface(
 {
 	/* Every word of the slice (of the depth plane, before a stencil plane), the surface's address kept. */
 	surface->format = VK_FORMAT_R32_SFLOAT;
+	surface->tiled = XE_GFX_SURFACE_LINEAR;
+	surface->samples = 1U;
 	surface->width = image->pitch / 4U;
 	surface->height = image->slice_rows;
 	if (surface->height == 0U && image->stencil != 0U)
@@ -413,12 +449,13 @@ xe_depth_words_surface(
  * Runs the clears of a render pass's begin (loadOp CLEAR), one GPU fill for
  * each attachment.
  *
- * A D32 clear writes the depth value through an R32_FLOAT view of the
- * attachment's slice (xe_depth_words_surface()): every word gets the same
- * value, so the depth buffer's tiling does not matter.  A D16 clear draws
- * the depth into the Tile4 R16_UNORM surface of the attachment.
- * XXX: the stencil value is not written, and the whole attachment is
- * cleared, not the render area.
+ * A D32 clear of one sample writes the depth value through an R32_FLOAT
+ * view of the attachment's slice (xe_depth_words_surface()): every word
+ * gets the same value, so the depth buffer's tiling does not matter.  A
+ * D16 clear draws the depth into the Tile4 R16_UNORM surface of the
+ * attachment, and a multisampled depth clear into its interleaved plane.
+ * A stencil plane that loads with a clear is filled with the value.
+ * XXX: the whole attachment is cleared, not the render area.
  */
 static int
 xe_execute_clear(
@@ -519,9 +556,12 @@ xe_execute_clear_layer(
 	if (error != 0)
 		return error;
 
-	/* Takes the value: D32 through the R32_FLOAT view, D16 as the target's colour, or the four colour words. */
+	/*
+	 * Takes the value: D32 of one sample through the R32_FLOAT view, any
+	 * other depth as the target's colour, or the four colour words.
+	 */
 	kern_memset(words, 0, sizeof(words));
-	if (op->u.begin.clear_is_depth[index] != 0U &&
+	if (op->u.begin.clear_is_depth[index] != 0U && image->samples <= 1U &&
 	    (image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_D32_SFLOAT_S8_UINT)) {
 		xe_depth_words_surface(image, &surface);
 		words[0] = drv_xe_gfx_depth_clear_word(image->format, op->u.begin.clear_words[index][0]);
@@ -636,12 +676,13 @@ xe_execute_clear_rect(
 	kern_memcpy(words, op->u.clear_attachment.words, sizeof(words));
 
 	/*
-	 * A D32 rectangle covering the attachment fills the words of its whole
-	 * slice, padding included, as the pass begin does; a smaller one, and
-	 * any D16 one, is drawn into the Tile4 R32_FLOAT or R16_UNORM
-	 * surface of the depth buffer with the depth as the colour.
+	 * A D32 rectangle covering an attachment of one sample fills the words
+	 * of its whole slice, padding included, as the pass begin does; a
+	 * smaller one, any D16 one and a multisampled one are drawn into the
+	 * R32_FLOAT or R16_UNORM surface of the depth buffer (Tile4, or the
+	 * interleaved Tile64 plane) with the depth as the colour.
 	 */
-	if (op->u.clear_attachment.is_depth != 0U &&
+	if (op->u.clear_attachment.is_depth != 0U && image->samples <= 1U &&
 	    (image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_D32_SFLOAT_S8_UINT) &&
 	    rect.x <= 0 && rect.y <= 0 &&
 	    (int64_t)rect.x + rect.w >= (int64_t)surface.width &&
@@ -792,7 +833,8 @@ xe_execute_buffer_image_copy(
 	buffer_surface.height = region->imageExtent.height;
 	buffer_surface.pitch = (uint32_t)(row_pixels * texel_bytes);
 	buffer_surface.format = buffer_format;
-	buffer_surface.tiled = 0U;
+	buffer_surface.tiled = XE_GFX_SURFACE_LINEAR;
+	buffer_surface.samples = 1U;
 	if (buffer_surface.va == 0U)
 		return EINVAL;
 
@@ -964,7 +1006,12 @@ xe_execute_image_copy(
 	return 0;
 }
 
-/* Copies one plane of a vkCmdCopyImage region, slice by slice. */
+/*
+ * Copies one plane of a vkCmdCopyImage region, slice by slice.  Between
+ * multisampled images (which have as many samples), a colour plane is
+ * copied sample by sample, and a depth or stencil plane, whose samples are
+ * interleaved, as the plane of one sample it is.
+ */
 static int
 xe_image_copy_plane(
 	struct xe_vk_session *session,
@@ -976,11 +1023,18 @@ xe_image_copy_plane(
 	struct xe_gfx_surface dst_surface;
 	struct xe_gfx_rect src_rect;
 	struct xe_gfx_rect dst_rect;
+	struct xe_gfx_rect copy_src_rect;
+	struct xe_gfx_rect copy_dst_rect;
 	uint32_t src_slice;
 	uint32_t dst_slice;
 	uint32_t slice_count;
 	uint32_t slice;
+	uint32_t sample;
 	int error;
+
+	/* Refuses a copy between images of different samples. */
+	if (op->u.image_copy.src->samples != op->u.image_copy.dst->samples)
+		return EINVAL;
 
 	/* The slices on each side: the layers, or a 3D image's depths from its z offset. */
 	region = &op->u.image_copy.region;
@@ -1022,7 +1076,29 @@ xe_image_copy_plane(
 		src_surface.format = drv_xe_gfx_copy_format(src_surface.format);
 		dst_surface.format = drv_xe_gfx_copy_format(dst_surface.format);
 
-		/* Copies the slice. */
+		/* Copies the slice: a plane of one sample at once, a multisampled colour plane sample by sample. */
+		if (src_surface.samples > 1U && xe_plane_interleaved(&src_surface) == 0) {
+			for (sample = 0U; sample < src_surface.samples; sample++) {
+				error = drv_xe_gfx_rect_sample(session, &dst_surface, &dst_rect, &src_surface, &src_rect, sample);
+				if (error != 0)
+					return error;
+			}
+			continue;
+		}
+
+		/* An interleaved plane is copied as the larger plane of one sample it is. */
+		if (src_surface.samples > 1U) {
+			copy_src_rect = src_rect;
+			copy_dst_rect = dst_rect;
+			xe_interleaved_surface(op->u.image_copy.src, &src_surface, &copy_src_rect);
+			xe_interleaved_surface(op->u.image_copy.dst, &dst_surface, &copy_dst_rect);
+			error = xe_interleaved_rect(session, &dst_surface, &copy_dst_rect, &src_surface, &copy_src_rect, NULL);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* A plane of one sample is copied at once. */
 		error = drv_xe_gfx_rect(session, &dst_surface, &dst_rect, &src_surface, &src_rect, NULL, 0);
 		if (error != 0)
 			return error;
@@ -1293,10 +1369,321 @@ xe_draw_refusal_skipped(
 }
 
 /*
- * Fills a rectangle of an image's surface with four words.
+ * Runs a vkCmdResolveImage region: the rectangle of the multisampled
+ * colour image's level 0 and layer 0 resolved into the same-sized
+ * rectangle of the destination's level and layer (one sample).
  *
- * Every image the executor lays out has one sample, so the surface is the
- * whole of what the rectangle covers.
+ * Procedure referenced: Khronos Vulkan 1.3 specification, vkCmdResolveImage
+ * (an integer format's resolve selects a single sample's value) and Mesa
+ * 25.0.7 src/intel/vulkan/anv_blorp.c (anv_image_msaa_resolve:
+ * BLORP_FILTER_SAMPLE_0 for a format with an integer channel).
+ */
+static int
+xe_execute_image_resolve(
+	struct xe_vk_session *session,
+	const struct xe_gfx_op *op)
+{
+	const VkImageCopy *region;
+	const struct xe_gfx_image *src;
+	struct xe_gfx_surface src_surface;
+	struct xe_gfx_surface dst_surface;
+	struct xe_gfx_rect src_rect;
+	struct xe_gfx_rect dst_rect;
+	int error;
+
+	/* Refuses a resolve whose images do not exist. */
+	region = &op->u.image_copy.region;
+	src = op->u.image_copy.src;
+	if (src == NULL || op->u.image_copy.dst == NULL)
+		return EINVAL;
+
+	/* Refuses a source of one sample, and a destination of several. */
+	if (src->samples <= 1U || op->u.image_copy.dst->samples > 1U)
+		return EINVAL;
+
+	/* An empty region resolves nothing. */
+	if (region->extent.width == 0U || region->extent.height == 0U)
+		return 0;
+
+	/* Describes the source's one level and layer, and the destination's level and layer. */
+	error = xe_image_surface(src, 0U, 0U, &src_surface);
+	if (error != 0)
+		return EINVAL;
+	error = xe_image_surface(op->u.image_copy.dst, region->dstSubresource.mipLevel, region->dstSubresource.baseArrayLayer, &dst_surface);
+	if (error != 0)
+		return EINVAL;
+
+	/* The two rectangles are the extent at each side's offset. */
+	src_rect.x = region->srcOffset.x;
+	src_rect.y = region->srcOffset.y;
+	src_rect.w = region->extent.width;
+	src_rect.h = region->extent.height;
+	dst_rect.x = region->dstOffset.x;
+	dst_rect.y = region->dstOffset.y;
+	dst_rect.w = region->extent.width;
+	dst_rect.h = region->extent.height;
+
+	/* Resolves the rectangle. */
+	error = xe_resolve_samples(session, src, &src_surface, &dst_surface, &src_rect, &dst_rect);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the region is resolved. */
+	return 0;
+}
+
+/*
+ * Resolves a rectangle of a multisampled colour surface into a rectangle
+ * of the same size of a surface of one sample: the mean of the samples, or
+ * an integer format's sample 0 copied (a mean of integers read as floats
+ * is no value of theirs).
+ */
+static int
+xe_resolve_samples(
+	struct xe_vk_session *session,
+	const struct xe_gfx_image *src,
+	const struct xe_gfx_surface *src_surface,
+	const struct xe_gfx_surface *dst_surface,
+	const struct xe_gfx_rect *src_rect,
+	const struct xe_gfx_rect *dst_rect)
+{
+	int error;
+
+	/* An integer format's sample 0, copied. */
+	if (xe_format_integer(src->format) != 0) {
+		error = drv_xe_gfx_rect_sample(session, dst_surface, dst_rect, src_surface, src_rect, 0U);
+		return error;
+	}
+
+	/* The mean of the samples. */
+	error = drv_xe_gfx_resolve(session, dst_surface, dst_rect, src_surface, src_rect);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rectangle is resolved. */
+	return 0;
+}
+
+/*
+ * Resolves each colour attachment of the pass that names a resolve
+ * attachment into it over the render area (the framebuffer's extent clips
+ * it), at the end of the subpass, after the pass's draws in the batch.
+ * A multisampled view has one layer: a multiview pass resolves view 0.
+ */
+static int
+xe_execute_color_resolve(
+	struct xe_vk_session *session,
+	const struct xe_gfx_draw_state *state)
+{
+	const struct xe_gfx_pass *pass;
+	const struct xe_gfx_framebuffer *framebuffer;
+	const struct xe_gfx_view *source;
+	const struct xe_gfx_view *target;
+	struct xe_gfx_surface src_surface;
+	struct xe_gfx_surface dst_surface;
+	struct xe_gfx_rect rect;
+	uint32_t index;
+	uint32_t right;
+	uint32_t bottom;
+	int error;
+
+	/* A pass without resolve attachments has nothing to do. */
+	pass = state->pass;
+	framebuffer = state->framebuffer;
+	if (pass == NULL || framebuffer == NULL)
+		return 0;
+
+	/* The render area within the framebuffer; an empty one resolves nothing. */
+	rect = state->area;
+	if (rect.x < 0)
+		rect.x = 0;
+	if (rect.y < 0)
+		rect.y = 0;
+	right = (uint32_t)state->area.x + state->area.w;
+	bottom = (uint32_t)state->area.y + state->area.h;
+	if (right > framebuffer->width)
+		right = framebuffer->width;
+	if (bottom > framebuffer->height)
+		bottom = framebuffer->height;
+	if ((uint32_t)rect.x >= right || (uint32_t)rect.y >= bottom)
+		return 0;
+	rect.w = right - (uint32_t)rect.x;
+	rect.h = bottom - (uint32_t)rect.y;
+
+	/* Resolves each colour attachment that names a resolve attachment. */
+	for (index = 0U; index < pass->color_count && index < XE_GFX_MAX_COLOR_ATTACHMENTS; index++) {
+		/* An attachment without a resolve is skipped. */
+		if (pass->color_attachments[index] == VK_ATTACHMENT_UNUSED || pass->color_resolves[index] == VK_ATTACHMENT_UNUSED)
+			continue;
+
+		/* Refuses views the framebuffer does not have, and a resolve that is not from several samples to one. */
+		if (pass->color_attachments[index] >= framebuffer->view_count || pass->color_resolves[index] >= framebuffer->view_count)
+			return EINVAL;
+		source = framebuffer->views[pass->color_attachments[index]];
+		target = framebuffer->views[pass->color_resolves[index]];
+		if (source == NULL || target == NULL || source->image == NULL || target->image == NULL)
+			return EINVAL;
+		if (source->image->samples <= 1U || target->image->samples > 1U)
+			return EINVAL;
+
+		/* Describes both attachments, and resolves the area. */
+		error = xe_attachment_surface(source, &src_surface);
+		if (error != 0)
+			return EINVAL;
+		error = xe_attachment_surface(target, &dst_surface);
+		if (error != 0)
+			return EINVAL;
+		error = xe_resolve_samples(session, source->image, &src_surface, &dst_surface, &rect, &rect);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every resolve attachment holds its colour attachment's resolve. */
+	return 0;
+}
+
+/*
+ * Resolves sample 0 of the pass's depth/stencil attachment into its
+ * attachment of one sample over the render area (the framebuffer's and
+ * both images' extents clip it), when the pass names a resolve: for each
+ * plane the resolve names (the depth, the stencil), the fetch kernel reads
+ * sample 0 of the interleaved Tile64 plane through the sampler and writes
+ * it into the plane of one sample as the colour it holds.
+ *
+ * XXX: the views' first layer only (the multisampled image has one layer;
+ * a multiview pass resolves view 0).
+ */
+static int
+xe_execute_depth_resolve(
+	struct xe_vk_session *session,
+	const struct xe_gfx_draw_state *state)
+{
+	const struct xe_gfx_pass *pass;
+	const struct xe_gfx_framebuffer *framebuffer;
+	const struct xe_gfx_view *source;
+	const struct xe_gfx_view *target;
+	struct xe_gfx_surface src_surface;
+	struct xe_gfx_surface dst_surface;
+	struct xe_gfx_rect rect;
+	uint32_t right;
+	uint32_t bottom;
+	uint32_t left;
+	uint32_t top;
+	uint32_t plane;
+	int error;
+
+	/* A pass without a resolve of its depth/stencil attachment has nothing to do. */
+	pass = state->pass;
+	framebuffer = state->framebuffer;
+	if (pass == NULL || framebuffer == NULL || pass->depth_resolve == VK_ATTACHMENT_UNUSED)
+		return 0;
+
+	/* Refuses views the framebuffer does not have, and a resolve that is not from several samples. */
+	if (pass->depth_attachment >= framebuffer->view_count || pass->depth_resolve >= framebuffer->view_count)
+		return EINVAL;
+	source = framebuffer->views[pass->depth_attachment];
+	target = framebuffer->views[pass->depth_resolve];
+	if (source == NULL || target == NULL || source->image == NULL || target->image == NULL)
+		return EINVAL;
+	if (source->image->samples <= 1U || target->image->samples > 1U)
+		return EINVAL;
+
+	/* The render area within the framebuffer and both images; an empty one resolves nothing. */
+	left = 0U;
+	if (state->area.x > 0)
+		left = (uint32_t)state->area.x;
+	top = 0U;
+	if (state->area.y > 0)
+		top = (uint32_t)state->area.y;
+	right = left + state->area.w;
+	bottom = top + state->area.h;
+	if (right > framebuffer->width)
+		right = framebuffer->width;
+	if (bottom > framebuffer->height)
+		bottom = framebuffer->height;
+	if (right > source->image->width)
+		right = source->image->width;
+	if (bottom > source->image->height)
+		bottom = source->image->height;
+	if (right > target->image->width)
+		right = target->image->width;
+	if (bottom > target->image->height)
+		bottom = target->image->height;
+	if (left >= right || top >= bottom)
+		return 0;
+	rect.x = (int32_t)left;
+	rect.y = (int32_t)top;
+	rect.w = right - left;
+	rect.h = bottom - top;
+
+	/* Resolves each plane the resolve names that both images have. */
+	for (plane = XE_VK_IMAGE_PLANE_MAIN; plane <= XE_VK_IMAGE_PLANE_STENCIL; plane <<= 1) {
+		/* A plane the resolve does not name, or an image does not have, is skipped. */
+		if ((plane == XE_VK_IMAGE_PLANE_MAIN && pass->depth_resolve_depth == 0U) ||
+		    (plane == XE_VK_IMAGE_PLANE_STENCIL && pass->depth_resolve_stencil == 0U))
+			continue;
+		if (plane == XE_VK_IMAGE_PLANE_MAIN && source->image->format == VK_FORMAT_S8_UINT)
+			continue;
+		if (plane == XE_VK_IMAGE_PLANE_STENCIL && (source->image->stencil == 0U || target->image->stencil == 0U))
+			continue;
+
+		/* Describes both planes of the views' first layer. */
+		error = xe_image_plane_surface(source->image, plane, 0U, source->base_layer, &src_surface);
+		if (error != 0)
+			return EINVAL;
+		error = xe_image_plane_surface(target->image, plane, target->base_level, target->base_layer, &dst_surface);
+		if (error != 0)
+			return EINVAL;
+
+		/* Writes sample 0 of each pixel. */
+		error = drv_xe_gfx_rect_sample(session, &dst_surface, &rect, &src_surface, &rect, 0U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: sample 0 is in the attachment of one sample. */
+	return 0;
+}
+
+/* Reports 1 for a VkFormat of integer texels (UINT or SINT), 0 for any other. */
+static int
+xe_format_integer(
+	uint32_t format)
+{
+	/* The integer formats the executor lays out. */
+	switch (format) {
+	case VK_FORMAT_R8_UINT:
+	case VK_FORMAT_R8_SINT:
+	case VK_FORMAT_R8G8_UINT:
+	case VK_FORMAT_R8G8_SINT:
+	case VK_FORMAT_R8G8B8A8_UINT:
+	case VK_FORMAT_R8G8B8A8_SINT:
+	case VK_FORMAT_R16_UINT:
+	case VK_FORMAT_R16_SINT:
+	case VK_FORMAT_R16G16_UINT:
+	case VK_FORMAT_R16G16_SINT:
+	case VK_FORMAT_R16G16B16A16_UINT:
+	case VK_FORMAT_R16G16B16A16_SINT:
+	case VK_FORMAT_R32_UINT:
+	case VK_FORMAT_R32_SINT:
+	case VK_FORMAT_R32G32_UINT:
+	case VK_FORMAT_R32G32_SINT:
+	case VK_FORMAT_R32G32B32A32_UINT:
+	case VK_FORMAT_R32G32B32A32_SINT:
+	case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+		return 1;
+	default:
+		/* Succeeded: not an integer format. */
+		return 0;
+	}
+}
+
+/*
+ * Fills a rectangle of an image's surface with four words: every sample of
+ * a multisampled colour surface at once (the fill writes each sample its
+ * pixel covers); a multisampled depth or stencil plane as the plane of one
+ * sample its interleaved samples make, over the rectangle of samples that
+ * holds the pixels.
  */
 static int
 xe_fill_samples(
@@ -1306,11 +1693,20 @@ xe_fill_samples(
 	const struct xe_gfx_rect *rect,
 	const uint32_t words[4])
 {
+	struct xe_gfx_surface plane;
+	struct xe_gfx_rect samples;
 	int error;
 
-	UNUSED_PARAMETER(image);
+	/* A depth or stencil plane of interleaved samples is filled as the plane of one sample it is. */
+	if (xe_plane_interleaved(surface) != 0) {
+		plane = *surface;
+		samples = *rect;
+		xe_interleaved_surface(image, &plane, &samples);
+		error = xe_interleaved_rect(session, &plane, &samples, NULL, NULL, words);
+		return error;
+	}
 
-	/* Fills the surface. */
+	/* Fills the surface, every sample of each pixel. */
 	error = drv_xe_gfx_rect(session, surface, rect, NULL, NULL, words, 0);
 	if (error != 0)
 		return error;
@@ -1318,6 +1714,64 @@ xe_fill_samples(
 	/* Succeeded: the rectangle is filled. */
 	return 0;
 }
+
+/* Reports 1 for a surface of a multisampled depth or stencil plane, whose samples are interleaved, 0 for any other. */
+static int
+xe_plane_interleaved(
+	const struct xe_gfx_surface *surface)
+{
+	/* A surface of one sample is its pixels. */
+	if (surface->samples <= 1U)
+		return 0;
+
+	/* The depth and stencil formats interleave their samples. */
+	switch (surface->format) {
+	case VK_FORMAT_D16_UNORM:
+	case VK_FORMAT_D32_SFLOAT:
+	case VK_FORMAT_D32_SFLOAT_S8_UINT:
+	case VK_FORMAT_S8_UINT:
+		return 1;
+	default:
+		/* Succeeded: a colour surface keeps its samples apart. */
+		return 0;
+	}
+}
+
+/*
+ * Turns the surface of a multisampled depth or stencil plane into the
+ * Tile64 plane of one sample that its interleaved samples make (the
+ * image's extent in samples), and a rectangle of its pixels into the
+ * rectangle of samples that holds them: two samples side by side double
+ * its width, four in a square double both sides.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl.c
+ * (isl_msaa_interleaved_scale_px_to_sa) and the Tile64 format of an
+ * interleaved surface, which takes the equations of one sample
+ * (isl_tiling_get_info, ISL_TILING_64).
+ */
+static void
+xe_interleaved_surface(
+	const struct xe_gfx_image *image,
+	struct xe_gfx_surface *surface,
+	struct xe_gfx_rect *rect)
+{
+	/* The plane of one sample, the image's extent in samples. */
+	surface->width = image->sample_width;
+	surface->height = image->sample_height;
+	surface->samples = 1U;
+	surface->tiled = XE_GFX_SURFACE_TILE64;
+
+	/* Two or four samples: two side by side. */
+	rect->x *= 2;
+	rect->w *= 2U;
+
+	/* Four samples: two rows of two. */
+	if (image->samples == 4U) {
+		rect->y *= 2;
+		rect->h *= 2U;
+	}
+}
+
 
 /*
  * Runs a recorded vkCmdDraw or vkCmdDrawIndexed with what is bound.
@@ -1664,4 +2118,154 @@ xe_view_count(
 
 	/* Succeeded: the number of views. */
 	return count;
+}
+
+/*
+ * Draws a rectangle of an interleaved plane of one sample
+ * (xe_interleaved_surface()): a fill of dst_rect of `dst` with `words`
+ * when src is NULL, or a copy of the same-sized src_rect of the plane
+ * `src`.  A plane may be up to twice as wide and as tall as a surface
+ * state names, so the rectangle is drawn in pieces, each inside one window
+ * of both planes (xe_plane_window()).
+ */
+static int
+xe_interleaved_rect(
+	struct xe_vk_session *session,
+	const struct xe_gfx_surface *dst,
+	const struct xe_gfx_rect *dst_rect,
+	const struct xe_gfx_surface *src,
+	const struct xe_gfx_rect *src_rect,
+	const uint32_t words[4])
+{
+	struct xe_gfx_surface dst_window;
+	struct xe_gfx_surface src_window;
+	struct xe_gfx_rect dst_piece;
+	struct xe_gfx_rect src_piece;
+	uint32_t dst_left;
+	uint32_t dst_top;
+	uint32_t src_left;
+	uint32_t src_top;
+	uint32_t across;
+	uint32_t down;
+	uint32_t width;
+	uint32_t height;
+	int error;
+
+	/* An empty rectangle draws nothing. */
+	if (dst_rect->w == 0U || dst_rect->h == 0U)
+		return 0;
+
+	/*
+	 * Draws band after band down the rectangle, each as tall as both
+	 * planes' windows let it be (the same for every piece of the band).
+	 */
+	src_left = 0U;
+	src_top = 0U;
+	height = 0U;
+	for (down = 0U; down < dst_rect->h; down += height) {
+		/* Draws piece after piece across the band, each inside one window of each plane. */
+		for (across = 0U; across < dst_rect->w; across += width) {
+			/* The destination's window of the piece, and how much of the rectangle it holds. */
+			error = xe_plane_window(dst, (uint32_t)dst_rect->x + across, (uint32_t)dst_rect->y + down, &dst_window, &dst_left, &dst_top);
+			if (error != 0)
+				return error;
+			width = dst_left + dst_window.width - ((uint32_t)dst_rect->x + across);
+			height = dst_top + dst_window.height - ((uint32_t)dst_rect->y + down);
+
+			/* The source's window of a copy, which may hold less. */
+			if (src != NULL) {
+				error = xe_plane_window(src, (uint32_t)src_rect->x + across, (uint32_t)src_rect->y + down, &src_window, &src_left, &src_top);
+				if (error != 0)
+					return error;
+				if (src_left + src_window.width - ((uint32_t)src_rect->x + across) < width)
+					width = src_left + src_window.width - ((uint32_t)src_rect->x + across);
+				if (src_top + src_window.height - ((uint32_t)src_rect->y + down) < height)
+					height = src_top + src_window.height - ((uint32_t)src_rect->y + down);
+			}
+
+			/* No more than the rest of the rectangle. */
+			if (width > dst_rect->w - across)
+				width = dst_rect->w - across;
+			if (height > dst_rect->h - down)
+				height = dst_rect->h - down;
+
+			/* The piece in the destination's window. */
+			dst_piece.x = (int32_t)((uint32_t)dst_rect->x + across - dst_left);
+			dst_piece.y = (int32_t)((uint32_t)dst_rect->y + down - dst_top);
+			dst_piece.w = width;
+			dst_piece.h = height;
+
+			/* Fills the piece. */
+			if (src == NULL) {
+				error = drv_xe_gfx_rect(session, &dst_window, &dst_piece, NULL, NULL, words, 0);
+				if (error != 0)
+					return error;
+				continue;
+			}
+
+			/* Copies the piece from the source's window. */
+			src_piece.x = (int32_t)((uint32_t)src_rect->x + across - src_left);
+			src_piece.y = (int32_t)((uint32_t)src_rect->y + down - src_top);
+			src_piece.w = width;
+			src_piece.h = height;
+			error = drv_xe_gfx_rect(session, &dst_window, &dst_piece, &src_window, &src_piece, NULL, 0);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the rectangle is drawn. */
+	return 0;
+}
+
+/*
+ * Narrows an interleaved plane of one sample to the window that holds
+ * sample (x, y): the windows are XE_VK_PLANE_WINDOW samples each way,
+ * whole tiles, from the plane's first.  The window's surface starts at its
+ * first tile, which is 64 KiB further for each tile across and the pitch
+ * times a tile's rows further for each tile down; *left and *top are where
+ * the window starts in the plane.  Returns EINVAL for a sample outside the
+ * plane, or a texel size Tile64 does not lay out.
+ */
+static int
+xe_plane_window(
+	const struct xe_gfx_surface *plane,
+	uint32_t x,
+	uint32_t y,
+	struct xe_gfx_surface *window,
+	uint32_t *left,
+	uint32_t *top)
+{
+	struct xe_tile64_layout tile;
+	uint32_t texel_bytes;
+	uint32_t tile_width;
+	int error;
+
+	/* Refuses a sample outside the plane. */
+	if (x >= plane->width || y >= plane->height)
+		return EINVAL;
+
+	/* The tile of the plane's texel: the pitch of a plane one texel wide is one row of a tile. */
+	texel_bytes = drv_xe_gfx_format_bytes(plane->format);
+	error = drv_xe_gfx_tile64_layout(texel_bytes, 1U, 0, 1U, 1U, &tile);
+	if (error != 0)
+		return EINVAL;
+	tile_width = tile.pitch / texel_bytes;
+
+	/* The window's corner in the plane, and its first tile. */
+	*left = x - x % XE_VK_PLANE_WINDOW;
+	*top = y - y % XE_VK_PLANE_WINDOW;
+	*window = *plane;
+	window->va += (uint64_t)(*left / tile_width) * XE_VK_TILE64_BYTES + (uint64_t)*top * plane->pitch;
+
+	/* The window's extent: the window, or the rest of the plane. */
+	window->width = plane->width - *left;
+	if (window->width > XE_VK_PLANE_WINDOW)
+		window->width = XE_VK_PLANE_WINDOW;
+	window->height = plane->height - *top;
+	if (window->height > XE_VK_PLANE_WINDOW)
+		window->height = XE_VK_PLANE_WINDOW;
+
+	/* Succeeded: the window holds the sample. */
+	return 0;
 }
