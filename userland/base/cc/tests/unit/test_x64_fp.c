@@ -1434,6 +1434,8 @@ test_fp_f80_constant_store(void)
 		"  v3 = const.f80 0x8000:0x80000000",
 		"  v4 = const.f80 0x0:0x7fffffff",
 		"  v5 = const.f80 0x3fff:0xc000000000000000",
+		"  v6 = const.f80 0x1:0xffffffff80000000",
+		"  v7 = const.f80 0x1:0xffffffff7fffffff",
 		"  ret",
 		"}",
 		NULL
@@ -1452,6 +1454,11 @@ test_fp_f80_constant_store(void)
 		"1: MOVABS v1.8, $-4611686018427387904",
 		"1: MOV [s4+0].8, v1.8",
 		"1: MOV [s4+8].2, $16383",
+		"1: MOV [s5+0].8, $-2147483648",
+		"1: MOV [s5+8].2, $1",
+		"1: MOVABS v2.8, $-2147483649",
+		"1: MOV [s6+0].8, v2.8",
+		"1: MOV [s6+8].2, $1",
 		"1: RET mask=0",
 		NULL
 	};
