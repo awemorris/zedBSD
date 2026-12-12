@@ -41,9 +41,18 @@ CLANG_CONFIGURED := $(CLANG_BUILD)/.zedbsd-configured
 CLANG_STAGED := $(CLANG_STAGE)/.zedbsd-staged
 CLANG_CACHE_TAG ?= rev-0
 CLANG_CACHE_REPO ?= awemorris/zedBSD
-CLANG_CACHE_ASSET := zedbsd-clang-$(ZEDBSD_LLVM_VERSION)-$(ZEDBSD_LLVM_PATCH_LEVEL)-$(CLANG_PATCH_LEVEL)-$(ARCHITECTURE).tar.gz
-CLANG_CACHE_URL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/$(CLANG_CACHE_ASSET)
+# The cache object's name carries CLANG_CACHE_REV; an object is never written
+# twice under one name.  Raise the revision before uploading a new archive
+# for the same LLVM and clang patch levels.  The unversioned name is the one
+# earlier uploads used; clang-cached falls back to it until it is retired.
+CLANG_CACHE_REV := 1
+CLANG_CACHE_BASEURL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache
+CLANG_CACHE_ASSET := zedbsd-clang-$(ZEDBSD_LLVM_VERSION)-$(ZEDBSD_LLVM_PATCH_LEVEL)-$(CLANG_PATCH_LEVEL)-$(ARCHITECTURE)-r$(CLANG_CACHE_REV).tar.gz
+CLANG_CACHE_URL ?= $(CLANG_CACHE_BASEURL)/$(CLANG_CACHE_ASSET)
 CLANG_CACHE_ARCHIVE := $(EXTERNAL_ROOT)/build/releases/$(CLANG_CACHE_ASSET)
+CLANG_CACHE_LEGACY_ASSET := zedbsd-clang-$(ZEDBSD_LLVM_VERSION)-$(ZEDBSD_LLVM_PATCH_LEVEL)-$(CLANG_PATCH_LEVEL)-$(ARCHITECTURE).tar.gz
+CLANG_CACHE_LEGACY_URL ?= $(CLANG_CACHE_BASEURL)/$(CLANG_CACHE_LEGACY_ASSET)
+CLANG_CACHE_LEGACY_ARCHIVE := $(EXTERNAL_ROOT)/build/releases/$(CLANG_CACHE_LEGACY_ASSET)
 CLANG_CACHE_STAMP := $(CLANG_STAGE)/.zedbsd-cache
 
 # The C++ runtime the compiler is linked against.  It is a package like this
@@ -211,29 +220,44 @@ $(CLANG_LICENSE): $(CLANG_SOURCE_STAMP)
 .PHONY: clang clang-cached clang-upload-cache
 clang-cached:
 	@set -e; \
+	stamp="$$(cat '$(CLANG_CACHE_STAMP)' 2>/dev/null || true)"; \
 	if [ -f '$(CLANG_STAGED)' ] && [ -f '$(CLANG_LICENSE)' ] && \
-	   [ "$$(cat '$(CLANG_CACHE_STAMP)' 2>/dev/null)" = '$(CLANG_CACHE_ASSET)' ]; then \
-		echo "Clang cache $(CLANG_CACHE_ASSET) already installed."; \
+	   { [ "$$stamp" = '$(CLANG_CACHE_ASSET)' ] || \
+	     [ "$$stamp" = '$(CLANG_CACHE_LEGACY_ASSET)' ]; }; then \
+		echo "Clang cache $$stamp already installed."; \
 		exit 0; \
 	fi; \
 	mkdir -p '$(dir $(CLANG_CACHE_ARCHIVE))' '$(CLANG_WORK)'; \
-	if [ ! -f '$(CLANG_CACHE_ARCHIVE)' ]; then \
+	if [ -f '$(CLANG_CACHE_ARCHIVE)' ]; then \
+		asset='$(CLANG_CACHE_ASSET)'; archive='$(CLANG_CACHE_ARCHIVE)'; \
+	elif [ -f '$(CLANG_CACHE_LEGACY_ARCHIVE)' ]; then \
+		asset='$(CLANG_CACHE_LEGACY_ASSET)'; archive='$(CLANG_CACHE_LEGACY_ARCHIVE)'; \
+	else \
 		echo "Downloading Clang cache $(CLANG_CACHE_ASSET)..."; \
-		curl --fail --location --output '$(CLANG_CACHE_ARCHIVE).tmp' '$(CLANG_CACHE_URL)'; \
-		mv -f '$(CLANG_CACHE_ARCHIVE).tmp' '$(CLANG_CACHE_ARCHIVE)'; \
+		if curl --fail --location --output '$(CLANG_CACHE_ARCHIVE).tmp' '$(CLANG_CACHE_URL)'; then \
+			asset='$(CLANG_CACHE_ASSET)'; archive='$(CLANG_CACHE_ARCHIVE)'; \
+		else \
+			rm -f '$(CLANG_CACHE_ARCHIVE).tmp'; \
+			echo "Downloading Clang cache $(CLANG_CACHE_LEGACY_ASSET) (unversioned name)..."; \
+			curl --fail --location --output '$(CLANG_CACHE_LEGACY_ARCHIVE).tmp' '$(CLANG_CACHE_LEGACY_URL)'; \
+			asset='$(CLANG_CACHE_LEGACY_ASSET)'; archive='$(CLANG_CACHE_LEGACY_ARCHIVE)'; \
+		fi; \
+		mv -f "$$archive.tmp" "$$archive"; \
 	fi; \
-	echo "Extracting Clang cache $(CLANG_CACHE_ASSET)..."; \
+	echo "Extracting Clang cache $$asset..."; \
 	rm -rf '$(CLANG_STAGE)' '$(CLANG_LICENSE)'; \
-	tar -xzf '$(CLANG_CACHE_ARCHIVE)' -C '$(CLANG_WORK)'; \
-	printf '%s\n' '$(CLANG_CACHE_ASSET)' > '$(CLANG_CACHE_STAMP)'
+	tar -xzf "$$archive" -C '$(CLANG_WORK)'; \
+	printf '%s\n' "$$asset" > '$(CLANG_CACHE_STAMP)'
 
 clang-upload-cache:
 	@$(abspath $(CLANG_DIR))/upload-cache.sh '$(ARCHITECTURE)'
 
 clang:
 	@set -e; \
+	stamp="$$(cat '$(CLANG_CACHE_STAMP)' 2>/dev/null || true)"; \
 	if [ -f '$(CLANG_STAGED)' ] && [ -f '$(CLANG_LICENSE)' ] && \
-	   [ "$$(cat '$(CLANG_CACHE_STAMP)' 2>/dev/null)" = '$(CLANG_CACHE_ASSET)' ]; then \
+	   { [ "$$stamp" = '$(CLANG_CACHE_ASSET)' ] || \
+	     [ "$$stamp" = '$(CLANG_CACHE_LEGACY_ASSET)' ]; }; then \
 		exit 0; \
 	fi; \
 	if [ -z "$${ZEDBSD_CLANG_NO_CACHE:-}" ] && \
@@ -241,7 +265,7 @@ clang:
 		if $(MAKE) -f '$(CLANG_MAKEFILE)' clang-cached; then \
 			exit 0; \
 		fi; \
-		rm -f '$(CLANG_CACHE_ARCHIVE).tmp'; \
+		rm -f '$(CLANG_CACHE_ARCHIVE).tmp' '$(CLANG_CACHE_LEGACY_ARCHIVE).tmp'; \
 		echo "Clang cache $(CLANG_CACHE_ASSET) unavailable; falling back to full build."; \
 	fi; \
 	$(MAKE) -f '$(CLANG_MAKEFILE)' '$(CLANG_STAGED)' '$(CLANG_LICENSE)'
