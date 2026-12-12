@@ -124,7 +124,9 @@ static int iwifi_rx_security(struct intel_wifi_rx_delivery *mpdu, const uint8_t 
 
 /*
  * Checks that the selected firmware layout of the received-frame notification
- * is the one decoded here.
+ * is one decoded here: the 64-byte descriptor of the newer images, or one of
+ * the older images' two (the PHY notification and frame pair, or the 48-byte
+ * descriptor).
  */
 int
 drv_intel_wifi_rx_validate(
@@ -133,6 +135,15 @@ drv_intel_wifi_rx_validate(
 	/* Refuses a missing selection. */
 	if (api == NULL)
 		return INTEL_WIFI_RX_INVALID;
+
+	/* The older images: the pair or the 48-byte descriptor. */
+	if (api->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		if (api->rx_layout != INTEL_WIFI_FWAPI_RX_PHY_PAIR &&
+		    api->rx_layout != INTEL_WIFI_FWAPI_RX_DESCRIPTOR_48) {
+			return INTEL_WIFI_RX_UNSUPPORTED;
+		}
+		return INTEL_WIFI_RX_OK;
+	}
 
 	/* Refuses another notification layout. */
 	if (api->rx_layout != INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION)

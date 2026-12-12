@@ -478,6 +478,9 @@ static int iwifi_pci_tx_sync_for_device(void *argument, const struct drv_dma_buf
 static int iwifi_pci_tx_write32(void *argument, uint32_t offset, uint32_t value);
 static uint64_t iwifi_pci_assoc_clock_us(void *argument);
 static int iwifi_pci_assoc_exchange(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
+static const struct intel_wifi_fw_api *iwifi_pci_running_api(const struct iwifi_pci_controller *controller);
+static struct intel_wifi_command_transaction *iwifi_pci_running_commands(struct iwifi_pci_controller *controller);
+static const struct intel_wifi_protocol_alive *iwifi_pci_running_alive(const struct iwifi_pci_controller *controller);
 static int iwifi_pci_direct_command( struct iwifi_pci_controller *controller, const struct intel_wifi_command_request *request, uint64_t deadline_ticks, uint8_t *response, size_t response_capacity, size_t *response_length, struct intel_wifi_protocol_message *completed_message, struct intel_wifi_protocol_pending_command *completed_pending);
 static int iwifi_pci_command_timeout(struct iwifi_pci_controller *controller, uint64_t deadline_ticks, uint64_t now_us, uint64_t *timeout_us, uint64_t *deadline_us);
 static int iwifi_pci_sram_read_locked(struct iwifi_pci_controller *controller, uint32_t address, uint32_t *words, size_t count);
@@ -3335,6 +3338,10 @@ static int
 iwifi_pci_scan_initialize(
 	struct iwifi_pci_controller *controller)
 {
+	struct intel_wifi_command_transaction *commands;
+	const struct intel_wifi_protocol_nvm *nvm;
+	const struct intel_wifi_runtime_mcc *country;
+	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_runtime_mcc mcc;
 	struct wlan_scan_profile profile;
 	int validate_result;
@@ -3342,24 +3349,39 @@ iwifi_pci_scan_initialize(
 
 	/* Refuses a controller whose operational firmware is not running. */
 	if (controller == NULL ||
-	    !controller->runtime_initialized ||
-	    controller->runtime_start.state !=
-		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING ||
 	    controller->hardware_epoch == 0U ||
 	    controller->net_device == NULL) {
 		return EINVAL;
 	}
+	commands = iwifi_pci_running_commands(controller);
+	api = iwifi_pci_running_api(controller);
+	if (commands == NULL || api == NULL)
+		return EINVAL;
 
 	/* Clears the country answer. */
 	kern_memset(&mcc, 0, sizeof(mcc));
 
-	/* Takes the country answer and requires the receive versions. */
-	result = drv_intel_wifi_runtime_start_mcc(&controller->runtime_start,
-						   &mcc);
+	/*
+	 * Takes the NVM and the country answer of the running image: the
+	 * two-image coordinator's (no answer when the image decides no country)
+	 * or the operational start's.
+	 */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		nvm = &controller->boot_split.nvm.nvm;
+		country = NULL;
+		if (controller->boot_split.mcc_valid)
+			country = &controller->boot_split.mcc;
+		result = INTEL_WIFI_RUNTIME_START_OK;
+	} else {
+		nvm = &controller->runtime_start.nvm;
+		country = &mcc;
+		result = drv_intel_wifi_runtime_start_mcc(
+			&controller->runtime_start, &mcc);
+	}
+
+	/* Requires the receive command versions. */
 	if (result == INTEL_WIFI_RUNTIME_START_OK) {
-		/* Requires the receive command versions. */
-		validate_result = drv_intel_wifi_rx_validate(
-			&controller->runtime_start.api);
+		validate_result = drv_intel_wifi_rx_validate(api);
 		if (validate_result == INTEL_WIFI_RX_OK)
 			result = INTEL_WIFI_SCAN_SESSION_OK;
 		else
@@ -3371,11 +3393,8 @@ iwifi_pci_scan_initialize(
 	/* Initializes the scan session. */
 	if (result == INTEL_WIFI_SCAN_SESSION_OK) {
 		result = drv_intel_wifi_scan_session_init(
-			&controller->scan_session,
-			&controller->runtime_start.commands,
-			&controller->runtime_start.api,
-			&controller->runtime_start.nvm, &mcc,
-			controller->net_device->hwaddr,
+			&controller->scan_session, commands, api, nvm,
+			country, controller->net_device->hwaddr,
 			controller->hardware_epoch);
 	}
 
@@ -4407,6 +4426,7 @@ static void
 iwifi_pci_firmware_error_dump(
 	struct iwifi_pci_controller *controller)
 {
+	const struct intel_wifi_protocol_alive *alive;
 	uint32_t lmac[IWIFI_LMAC_ERROR_WORD_COUNT];
 	uint32_t umac[IWIFI_UMAC_ERROR_WORD_COUNT];
 	uint32_t lmac_address;
@@ -4419,13 +4439,13 @@ iwifi_pci_firmware_error_dump(
 		return;
 
 	/* The tables are known only from a healthy ALIVE. */
-	if (!controller->runtime_start.alive_accepted ||
-	    controller->runtime_start.alive.status !=
-		    INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY) {
+	alive = iwifi_pci_running_alive(controller);
+	if (alive == NULL ||
+	    alive->status != INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY) {
 		kern_logf("intel-wifi: firmware error table unavailable "
 			   "alive=%u status=%04x\n",
-			   (unsigned)controller->runtime_start.alive_accepted,
-			   controller->runtime_start.alive.status);
+			   (unsigned)(alive != NULL),
+			   alive != NULL ? alive->status : 0U);
 
 		/* Nothing can be read. */
 		return;
@@ -4434,9 +4454,8 @@ iwifi_pci_firmware_error_dump(
 	/* Reads both tables. */
 	kern_memset(lmac, 0, sizeof(lmac));
 	kern_memset(umac, 0, sizeof(umac));
-	lmac_address =
-		controller->runtime_start.alive.lmac[0].error_log_address;
-	umac_address = controller->runtime_start.alive.umac.upper_error_log_address &
+	lmac_address = alive->lmac[0].error_log_address;
+	umac_address = alive->umac.upper_error_log_address &
 		       ~IWIFI_SRAM_POINTER_TAG_BITS;
 	lmac_result = iwifi_pci_sram_read_locked(controller, lmac_address, lmac,
 						 IWIFI_LMAC_ERROR_WORD_COUNT);
@@ -4473,6 +4492,82 @@ iwifi_pci_firmware_error_dump(
 }
 
 /*
+ * The firmware layouts of the running operational image: the two-image
+ * coordinator's while its runtime image runs, the operational start's while
+ * its image runs; NULL when no operational image runs.
+ */
+static const struct intel_wifi_fw_api *
+iwifi_pci_running_api(
+	const struct iwifi_pci_controller *controller)
+{
+	/* A two-image device runs on the coordinator's image. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		if (controller->boot_split.state !=
+		    INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING) {
+			return NULL;
+		}
+		return &controller->boot_split.api;
+	}
+
+	/* A unified device runs on the operational start's image. */
+	if (!controller->runtime_initialized ||
+	    controller->runtime_start.state !=
+		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING) {
+		return NULL;
+	}
+	return &controller->runtime_start.api;
+}
+
+/*
+ * The command transaction of the running operational image, or NULL when no
+ * operational image runs or its transaction is not set up.
+ */
+static struct intel_wifi_command_transaction *
+iwifi_pci_running_commands(
+	struct iwifi_pci_controller *controller)
+{
+	/* A two-image device sends through the coordinator's transaction. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		if (controller->boot_split.state !=
+			    INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING ||
+		    !controller->boot_split.commands.initialized) {
+			return NULL;
+		}
+		return &controller->boot_split.commands;
+	}
+
+	/* A unified device sends through the operational start's. */
+	if (!controller->runtime_initialized ||
+	    controller->runtime_start.state !=
+		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING ||
+	    !controller->runtime_start.commands_initialized) {
+		return NULL;
+	}
+	return &controller->runtime_start.commands;
+}
+
+/*
+ * The ALIVE of the running operational image, which names its error tables,
+ * or NULL when none was accepted.
+ */
+static const struct intel_wifi_protocol_alive *
+iwifi_pci_running_alive(
+	const struct iwifi_pci_controller *controller)
+{
+	/* A two-image device: the runtime image's ALIVE. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		if (!controller->boot_split.runtime_alive_valid)
+			return NULL;
+		return &controller->boot_split.runtime_alive;
+	}
+
+	/* A unified device: the operational start's ALIVE. */
+	if (!controller->runtime_start.alive_accepted)
+		return NULL;
+	return &controller->runtime_start.alive;
+}
+
+/*
  * Performs one exact synchronous command while lifecycle_lock owns the
  * transport.  Asynchronous notifications are copied to a bounded queue and
  * dispatched only after the outer common callback has unwound; only the
@@ -4497,6 +4592,8 @@ iwifi_pci_direct_command(
 	uint8_t event_group;
 	uint64_t slot_address;
 	struct intel_wifi_boot_received_event received;
+	struct intel_wifi_command_transaction *commands;
+	struct intel_wifi_trans_gen1 *gen1;
 	struct intel_wifi_command_handle handle;
 	struct intel_wifi_command_entry *entry;
 	struct intel_wifi_event decoded;
@@ -4514,25 +4611,21 @@ iwifi_pci_direct_command(
 	int result;
 	int unlock_result;
 
-	/*
-	 * Refuses missing arguments and a controller whose operational
-	 * firmware is not running.
-	 */
+	/* Refuses missing arguments. */
 	if (controller == NULL ||
 	    request == NULL ||
 	    response_length == NULL ||
-	    (response_capacity != 0U && response == NULL) ||
-	    !controller->runtime_initialized ||
-	    !controller->runtime_active ||
-	    controller->runtime_start.state !=
-		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING ||
-	    !controller->runtime_start.commands_initialized) {
+	    (response_capacity != 0U && response == NULL)) {
 		return EBUSY;
 	}
 
+	/* Refuses a controller whose operational firmware is not running. */
+	commands = iwifi_pci_running_commands(controller);
+	if (commands == NULL || !controller->runtime_active)
+		return EBUSY;
+
 	/* Refuses a second command while one is outstanding. */
-	pending_count = drv_intel_wifi_command_pending_count(
-		&controller->runtime_start.commands);
+	pending_count = drv_intel_wifi_command_pending_count(commands);
 	if (pending_count != 0U)
 		return EBUSY;
 	*response_length = 0U;
@@ -4570,13 +4663,11 @@ iwifi_pci_direct_command(
 	command_submitted = 0;
 
 	/* Submits the command and keeps its pending record. */
-	result = drv_intel_wifi_command_submit(
-		&controller->runtime_start.commands, request, now_us,
-		timeout_us, &handle);
+	result = drv_intel_wifi_command_submit(commands, request, now_us,
+						timeout_us, &handle);
 	if (result == INTEL_WIFI_COMMAND_OK) {
 		command_submitted = 1;
-		entry = &controller->runtime_start.commands
-				 .entry[handle.token.index];
+		entry = &commands->entry[handle.token.index];
 		pending = entry->pending;
 		result = 0;
 	} else {
@@ -4687,7 +4778,7 @@ iwifi_pci_direct_command(
 		/* Completes the command with its answer. */
 		length = 0U;
 		result = drv_intel_wifi_command_complete(
-			&controller->runtime_start.commands,
+			commands,
 			controller->runtime_event, received.length,
 			controller->hardware_epoch, response,
 			response_capacity, &length);
@@ -4770,17 +4861,37 @@ iwifi_pci_direct_command(
 		iwifi_pci_firmware_error_dump(controller);
 	}
 
+	/* Names the bound a timed-out command ran out of. */
+	if (index == IWIFI_DIRECT_EVENT_LIMIT)
+		reason = "event-limit";
+	else
+		reason = "deadline";
+
+	/* Logs a first-generation timeout with its queues' state. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (result == ETIMEDOUT && command_submitted && gen1 != NULL) {
+		kern_logf("intel-wifi: command timeout opcode=%02x group=%02x "
+			   "token=%u events=%u reason=%s "
+			   "int=%08x fh-int=%08x rx-read=%u rx-write=%u "
+			   "cmd-read=%u cmd-write=%u cmd-used=%u\n",
+			   (unsigned)request->command.opcode,
+			   (unsigned)request->command.group,
+			   (unsigned)handle.token.index, index, reason,
+			   controller->command_raw_fh_causes,
+			   controller->command_raw_hw_causes,
+			   (unsigned)gen1->rx_read, (unsigned)gen1->rx_write,
+			   (unsigned)gen1->command.read_ptr,
+			   (unsigned)gen1->command.write_ptr,
+			   (unsigned)gen1->command.used);
+	}
+
 	/* Logs a timed-out command with the transport's state. */
-	if (result == ETIMEDOUT && command_submitted) {
-		/* Names the bound that ran out. */
+	if (result == ETIMEDOUT && command_submitted && gen1 == NULL) {
+		/* Names the ring slot of the command. */
 		slot_address = controller->transport.memory
 				       .command_slots_device_address +
 			       (uint64_t)handle.token.index *
 				       INTEL_WIFI_TRANSPORT_COMMAND_SLOT_SIZE;
-		if (index == IWIFI_DIRECT_EVENT_LIMIT)
-			reason = "event-limit";
-		else
-			reason = "deadline";
 		kern_logf(
 			"intel-wifi: command timeout opcode=%02x group=%02x "
 			"token=%u events=%u reason=%s slot-page=%03x "
@@ -4805,8 +4916,7 @@ iwifi_pci_direct_command(
 
 	/* Cancels a command that did not complete. */
 	if (result != 0 && command_submitted) {
-		(void)drv_intel_wifi_command_cancel(
-			&controller->runtime_start.commands, &handle);
+		(void)drv_intel_wifi_command_cancel(commands, &handle);
 	}
 
 	/* Releases the NIC; a failed release fails a successful command. */
@@ -6390,6 +6500,7 @@ iwifi_pci_open_locked(
 {
 	struct intel_wifi_protocol_command_table table;
 	struct intel_wifi_protocol_nvm nvm;
+	const struct intel_wifi_fw_api *api;
 	struct drv_dma_device *dma_device;
 	struct wlan_station *station;
 	const char *stage;
@@ -6469,19 +6580,25 @@ iwifi_pci_open_locked(
 			}
 		}
 
+		/* Takes the layouts of the running image. */
+		api = NULL;
+		if (error == 0) {
+			stage = "api-validation";
+			api = iwifi_pci_running_api(controller);
+			if (api == NULL)
+				error = ENOTSUP;
+		}
+
 		/* Requires the association command versions. */
 		if (error == 0) {
-			stage = "api89-validation";
-			step_result = drv_intel_wifi_assoc_validate(
-				&controller->runtime_start.api);
+			step_result = drv_intel_wifi_assoc_validate(api);
 			if (step_result != INTEL_WIFI_ASSOC_OK)
 				error = ENOTSUP;
 		}
 
 		/* Requires the key command versions. */
 		if (error == 0) {
-			step_result = drv_intel_wifi_key_validate(
-				&controller->runtime_start.api);
+			step_result = drv_intel_wifi_key_validate(api);
 			if (step_result != INTEL_WIFI_KEY_OK)
 				error = ENOTSUP;
 		}
@@ -6489,8 +6606,7 @@ iwifi_pci_open_locked(
 		/* Requires the transmit command versions. */
 		if (error == 0) {
 			step_result = drv_intel_wifi_tx_path_validate(
-				&controller->tx_path,
-				&controller->runtime_start.api);
+				&controller->tx_path, api);
 			if (step_result != INTEL_WIFI_TX_RING_OK)
 				error = ENOTSUP;
 		}
@@ -7666,6 +7782,7 @@ iwifi_net_poll_receive(
 {
 	struct iwifi_pci_controller *controller;
 	struct intel_wifi_boot_received_event event;
+	struct intel_wifi_command_transaction *commands;
 	uint64_t now;
 	unsigned count;
 	unsigned reschedule;
@@ -7748,8 +7865,13 @@ iwifi_net_poll_receive(
 		if (result == INTEL_WIFI_BOOT_RECEIVE_TIMEOUT)
 			break;
 		if (result != INTEL_WIFI_BOOT_RECEIVE_OK) {
-			pending = (unsigned)drv_intel_wifi_command_pending_count(
-				&controller->runtime_start.commands);
+			commands = iwifi_pci_running_commands(controller);
+			pending = 0U;
+			if (commands != NULL) {
+				pending = (unsigned)
+					drv_intel_wifi_command_pending_count(
+						commands);
+			}
 			kern_logf(
 				"intel-wifi: runtime receive failed result=%d "
 				"scan-phase=%u pending=%u\n",
@@ -8347,7 +8469,8 @@ iwifi_radio_connect_start(
 	if (result == 0) {
 		/* Begins the session and drives it. */
 		result = drv_intel_wifi_assoc_begin(
-			&controller->association, &controller->runtime_start.api,
+			&controller->association,
+			iwifi_pci_running_api(controller),
 			&profile, generation,
 			controller->hardware_epoch, now);
 		if (result == INTEL_WIFI_ASSOC_OK) {
