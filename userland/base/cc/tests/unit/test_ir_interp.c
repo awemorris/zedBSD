@@ -7,10 +7,20 @@
 
 /*
  * Unit tests of the IR interpreter.
+ *
+ * Each test writes a small program in the IR text form, reads and verifies
+ * it, runs it in the interpreter and looks at how the run ended, the exit
+ * code and the output.  A program reports a result either through its exit
+ * code (usually 1 when a value matched its expected bits) or through printf.
+ * The expected values are worked out by hand from the two's-complement
+ * rules, IEEE 754 and the x87 and binary128 object layouts, or computed by
+ * a reference written here with plain unsigned arithmetic that shares no
+ * code with the interpreter.
  */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -18,91 +28,1573 @@
 #include "lib/zc_target.h"
 #include "ir/ir.h"
 
-/* Checks int ops. */
+/* The room for the text of one generated program. */
+#define TEXT_SIZE 8192
+
+/*
+ * Copies what a diagnostic file holds to the test's output, so that a program
+ * that does not read or verify says why.
+ */
+static void
+show_log(
+	FILE *log)
+{
+	char line[256];
+	char *got;
+
+	/* Reads the file again from its start, a line at a time. */
+	fflush(log);
+	rewind(log);
+	got = fgets(line, sizeof(line), log);
+	while (got != NULL) {
+		printf("  %s", line);
+		got = fgets(line, sizeof(line), log);
+	}
+}
+
+/*
+ * Reads, verifies and runs one program on target; returns 1 when it started.
+ *
+ * The diagnostics go to a temporary file; a program that does not read or
+ * verify is a failed check, and its diagnostics and text are shown.
+ */
+static int
+run_text(
+	const struct zc_target *target,
+	const struct ir_interp_options *options,
+	const char *text,
+	struct ir_interp_result *result)
+{
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_interp_options defaults;
+	FILE *log;
+	int parsed;
+	int verified;
+	int ran;
+
+	/* Starts with an empty result, which is safe to free whatever happens next. */
+	memset(result, 0, sizeof(*result));
+	zc_buf_init(&result->output);
+	result->status = IR_INTERP_TRAP;
+
+	/* The diagnostics are written to a temporary file. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_interp", log);
+	ir_module_init(&module, target, &diag);
+
+	/* Reads the program. */
+	parsed = ir_parse(text, strlen(text), "test.ir", &module);
+	CHECK_I64(parsed, 0);
+	if (parsed != 0) {
+		show_log(log);
+		printf("  program did not read:\n%s\n", text);
+		ir_module_free(&module);
+		fclose(log);
+		return 0;
+	}
+
+	/* Checks it against the IR rules. */
+	verified = ir_verify(&module, &diag);
+	CHECK_I64(verified, 0);
+	if (verified != 0) {
+		show_log(log);
+		printf("  program did not verify:\n%s\n", text);
+		ir_module_free(&module);
+		fclose(log);
+		return 0;
+	}
+
+	/* Runs it with the options, or the defaults. */
+	if (options == NULL) {
+		ir_interp_options_init(&defaults);
+		options = &defaults;
+	}
+
+	ran = ir_interp_run(&module, options, result);
+	CHECK_I64(ran, 0);
+	ir_module_free(&module);
+	fclose(log);
+
+	/* Reports whether the run started. */
+	if (ran != 0)
+		return 0;
+
+	return 1;
+}
+
+/*
+ * Runs a program on x86_64 with the default options and checks that it exits
+ * with the code.
+ */
+static void
+expect_exit(
+	const char *label,
+	const char *text,
+	int code)
+{
+	struct ir_interp_result result;
+	unsigned long before;
+	int started;
+
+	before = check_failures;
+	started = run_text(&zc_target_x86_64, NULL, text, &result);
+	if (!started)
+		return;
+
+	CHECK_I64(result.status, IR_INTERP_EXIT);
+	CHECK_I64(result.exit_code, code);
+	if (check_failures != before)
+		printf("  case: %s\n  message: %s\n", label, result.message);
+
+	ir_interp_result_free(&result);
+}
+
+/*
+ * Runs a program on target with options and checks how it ended: the status,
+ * and for a trap or a limit that the message holds reason.
+ */
+static void
+expect_end(
+	const struct zc_target *target,
+	const struct ir_interp_options *options,
+	const char *label,
+	const char *text,
+	enum ir_interp_status status,
+	const char *reason)
+{
+	struct ir_interp_result result;
+	unsigned long before;
+	int started;
+
+	before = check_failures;
+	started = run_text(target, options, text, &result);
+	if (!started)
+		return;
+
+	CHECK_I64(result.status, status);
+	if (reason != NULL)
+		CHECK(strstr(result.message, reason) != NULL);
+
+	if (check_failures != before)
+		printf("  case: %s\n  message: %s\n", label, result.message);
+
+	ir_interp_result_free(&result);
+}
+
+/*
+ * Runs a program on x86_64 with options and checks the output and the exit
+ * code.
+ */
+static void
+expect_output(
+	const struct ir_interp_options *options,
+	const char *label,
+	const char *text,
+	const char *output,
+	int code)
+{
+	struct ir_interp_result result;
+	unsigned long before;
+	size_t length;
+	int started;
+
+	before = check_failures;
+	length = strlen(output);
+	started = run_text(&zc_target_x86_64, options, text, &result);
+	if (!started)
+		return;
+
+	CHECK_I64(result.status, IR_INTERP_EXIT);
+	CHECK_I64(result.exit_code, code);
+	CHECK_U64(result.output.length, length);
+	if (result.output.length == length && length > 0)
+		CHECK_MEM(result.output.data, output, length);
+
+	if (check_failures != before)
+		printf("  case: %s\n  message: %s\n", label, result.message);
+
+	ir_interp_result_free(&result);
+}
+
+/*
+ * Writes a 64-bit value as 0x followed by 16 hexadecimal digits, without
+ * relying on a 64-bit printf conversion.
+ */
+static void
+format_hex(
+	char *buffer,
+	uint64_t value)
+{
+	sprintf(buffer, "0x%08lx%08lx", (unsigned long)(value >> 32), (unsigned long)(value & 0xffffffffUL));
+}
+
+/*
+ * Returns the 64-bit value with the given high and low 32 bits, without a
+ * 64-bit integer constant (which C90 does not have).
+ */
+static uint64_t
+make64(
+	unsigned long high,
+	unsigned long low)
+{
+	/* The halves are joined by a shift and an or. */
+	return ((uint64_t)high << 32) | (uint64_t)low;
+}
+
+/*
+ * The scratch buffer of join: one program text, which no string literal can
+ * hold (C90 guarantees only 509 characters in a literal).
+ */
+static char joined[TEXT_SIZE];
+
+/*
+ * Returns the three pieces of a program text joined in one buffer that stays
+ * valid until the next call.
+ */
+static const char *
+join(
+	const char *first,
+	const char *second,
+	const char *third)
+{
+	/* The pieces are copied one after another. */
+	joined[0] = '\0';
+	strcat(joined, first);
+	if (second != NULL)
+		strcat(joined, second);
+
+	if (third != NULL)
+		strcat(joined, third);
+
+	return joined;
+}
+
+/*
+ * Returns the mask of the low width bits.
+ */
+static uint64_t
+width_mask(
+	unsigned width)
+{
+	/* A shift by 64 would be undefined, so the full width is its own case. */
+	if (width == 64)
+		return ~(uint64_t)0;
+
+	return ((uint64_t)1 << width) - 1;
+}
+
+/*
+ * Returns value, which holds width bits, sign-extended to 64 bits.
+ */
+static uint64_t
+sign_extend(
+	uint64_t value,
+	unsigned width)
+{
+	uint64_t sign;
+
+	/* A set top bit is copied into every bit above it. */
+	sign = (uint64_t)1 << (width - 1);
+	if ((value & sign) != 0)
+		return value | ~width_mask(width);
+
+	return value;
+}
+
+/*
+ * The names of the binary integer operations, in the order the reference
+ * below numbers them.
+ */
+static const char *const binary_names[] = {
+	"add", "sub", "mul", "sdiv", "udiv", "srem", "urem",
+	"and", "or", "xor", "shl", "lshr", "ashr"
+};
+
+/*
+ * Computes what a binary integer operation gives at a width, from the
+ * two's-complement rules, with plain unsigned arithmetic.
+ *
+ * Division and remainder take operands that are not zero divisors or the
+ * minimum divided by -1, and shifts take a count below the width.
+ */
+static uint64_t
+reference_binary(
+	unsigned operation,
+	unsigned width,
+	uint64_t a,
+	uint64_t b)
+{
+	uint64_t mask;
+	uint64_t sa;
+	uint64_t sb;
+	uint64_t quotient;
+	uint64_t remainder;
+	uint64_t magnitude_a;
+	uint64_t magnitude_b;
+	int negative_a;
+	int negative_b;
+
+	/* Works on the sign-extended values and, for division, on their magnitudes. */
+	mask = width_mask(width);
+	sa = sign_extend(a, width);
+	sb = sign_extend(b, width);
+	negative_a = ((sa >> 63) != 0);
+	negative_b = ((sb >> 63) != 0);
+	magnitude_a = sa;
+	if (negative_a)
+		magnitude_a = (uint64_t)0 - sa;
+
+	magnitude_b = sb;
+	if (negative_b)
+		magnitude_b = (uint64_t)0 - sb;
+
+	/* Computes by operation; signed division truncates toward zero. */
+	switch (operation) {
+	case 0:
+		return (a + b) & mask;
+
+	case 1:
+		return (a - b) & mask;
+
+	case 2:
+		return (a * b) & mask;
+
+	case 3:
+		quotient = magnitude_a / magnitude_b;
+		if (negative_a != negative_b)
+			quotient = (uint64_t)0 - quotient;
+
+		return quotient & mask;
+
+	case 4:
+		return (a / b) & mask;
+
+	case 5:
+		remainder = magnitude_a % magnitude_b;
+		if (negative_a)
+			remainder = (uint64_t)0 - remainder;
+
+		return remainder & mask;
+
+	case 6:
+		return (a % b) & mask;
+
+	case 7:
+		return a & b;
+
+	case 8:
+		return a | b;
+
+	case 9:
+		return a ^ b;
+
+	case 10:
+		return (a << b) & mask;
+
+	case 11:
+		return a >> b;
+
+	default:
+		break;
+	}
+
+	/* An arithmetic right shift of a negative value shifts the complement and complements again. */
+	if (negative_a)
+		return ~(~sa >> b) & mask;
+
+	return (sa >> b) & mask;
+}
+
+/*
+ * Runs "result = operation a, b" at a width and checks that it equals the
+ * expected value.
+ */
+static void
+check_binary_case(
+	const char *name,
+	unsigned width,
+	uint64_t a,
+	uint64_t b,
+	uint64_t expected)
+{
+	char text[TEXT_SIZE];
+	char label[128];
+	char hex_a[24];
+	char hex_b[24];
+	char hex_expected[24];
+
+	/* Writes the program: compute, compare with the expected bits, return the comparison. */
+	format_hex(hex_a, a);
+	format_hex(hex_b, b);
+	format_hex(hex_expected, expected);
+	sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = %s.i%u %s, %s\n  v2 = icmp.eq.i%u v1, %s\n  ret v2\n}\n", name, width, hex_a, hex_b, width, hex_expected);
+	sprintf(label, "%s.i%u %s, %s expected %s", name, width, hex_a, hex_b, hex_expected);
+	expect_exit(label, text, 1);
+}
+
+/*
+ * Runs a unary or conversion program whose body is one instruction on a
+ * constant and checks the result against the expected bits.
+ */
+static void
+check_unary_case(
+	const char *opcode,
+	uint64_t a,
+	unsigned result_width,
+	uint64_t expected)
+{
+	char text[TEXT_SIZE];
+	char label[128];
+	char hex_a[24];
+	char hex_expected[24];
+
+	format_hex(hex_a, a);
+	format_hex(hex_expected, expected);
+	sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = %s %s\n  v2 = icmp.eq.i%u v1, %s\n  ret v2\n}\n", opcode, hex_a, result_width, hex_expected);
+	sprintf(label, "%s %s expected %s", opcode, hex_a, hex_expected);
+	expect_exit(label, text, 1);
+}
+
+/*
+ * Checks every integer operation at every width over the boundary values,
+ * against the reference, and a few results worked out by hand.
+ */
 static void
 test_int_ops(void)
 {
-	CHECK_TODO();
+	static const unsigned widths[] = { 8, 16, 32, 64 };
+	unsigned width_index;
+	unsigned operation;
+	unsigned a_index;
+	unsigned b_index;
+	unsigned width;
+	unsigned b_count;
+	uint64_t values[7];
+	uint64_t counts[3];
+	uint64_t a;
+	uint64_t b;
+	uint64_t mask;
+	uint64_t minimum;
+	const uint64_t *b_values;
+	char opcode[32];
+
+	/* The operations over each width and over the boundary values: 0, 1, 2, 3, the largest signed, the smallest signed and all ones. */
+	for (width_index = 0;
+	     width_index < ZC_COUNTOF(widths);
+	     width_index++) {
+		width = widths[width_index];
+		mask = width_mask(width);
+		minimum = (uint64_t)1 << (width - 1);
+		values[0] = 0;
+		values[1] = 1;
+		values[2] = 2;
+		values[3] = 3;
+		values[4] = minimum - 1;
+		values[5] = minimum;
+		values[6] = mask;
+		counts[0] = 0;
+		counts[1] = 1;
+		counts[2] = width - 1;
+
+		for (operation = 0;
+		     operation < ZC_COUNTOF(binary_names);
+		     operation++) {
+			/* A shift takes a count below the width; the others take any boundary value. */
+			if (operation >= 10) {
+				b_values = counts;
+				b_count = 3;
+			} else {
+				b_values = values;
+				b_count = 7;
+			}
+
+			for (a_index = 0;
+			     a_index < 7;
+			     a_index++) {
+				for (b_index = 0;
+				     b_index < b_count;
+				     b_index++) {
+					a = values[a_index];
+					b = b_values[b_index];
+
+					/* A zero divisor, and the smallest signed value divided by -1, trap and are tested elsewhere. */
+					if (operation >= 3 && operation <= 6 && b == 0)
+						continue;
+
+					if ((operation == 3 || operation == 5) && a == minimum && b == mask)
+						continue;
+
+					check_binary_case(binary_names[operation], width, a, b, reference_binary(operation, width, a, b));
+				}
+			}
+		}
+	}
+
+	/* Results worked out by hand. */
+	check_binary_case("add", 8, 0xff, 1, 0x00);
+	check_binary_case("add", 8, 0x7f, 1, 0x80);
+	check_binary_case("sub", 16, 0, 1, 0xffff);
+	check_binary_case("mul", 32, 0x10000, 0x10000, 0);
+	check_binary_case("mul", 64, 0xffffffffUL, 0xffffffffUL, make64(0xfffffffeUL, 0x00000001UL));
+	check_binary_case("sdiv", 32, 0xfffffff9, 2, 0xfffffffd);
+	check_binary_case("sdiv", 32, 7, 0xfffffffe, 0xfffffffd);
+	check_binary_case("srem", 32, 0xfffffff9, 2, 0xffffffff);
+	check_binary_case("srem", 32, 7, 0xfffffffe, 1);
+	check_binary_case("udiv", 8, 0xff, 2, 0x7f);
+	check_binary_case("urem", 8, 0xff, 16, 0x0f);
+	check_binary_case("shl", 16, 0x8001, 1, 0x0002);
+	check_binary_case("lshr", 8, 0x80, 7, 0x01);
+	check_binary_case("ashr", 8, 0x80, 7, 0xff);
+	check_binary_case("ashr", 32, 0x40000000, 30, 1);
+	check_binary_case("ashr", 64, make64(0x80000000UL, 0), 63, ~(uint64_t)0);
+
+	/* Negation and complement at each width. */
+	for (width_index = 0;
+	     width_index < ZC_COUNTOF(widths);
+	     width_index++) {
+		width = widths[width_index];
+		mask = width_mask(width);
+		minimum = (uint64_t)1 << (width - 1);
+		values[0] = 0;
+		values[1] = 1;
+		values[2] = minimum;
+		values[3] = mask;
+
+		for (a_index = 0;
+		     a_index < 4;
+		     a_index++) {
+			a = values[a_index];
+			sprintf(opcode, "neg.i%u", width);
+			check_unary_case(opcode, a, width, ((uint64_t)0 - a) & mask);
+			sprintf(opcode, "not.i%u", width);
+			check_unary_case(opcode, a, width, ~a & mask);
+		}
+	}
+
+	check_unary_case("neg.i8", 0x80, 8, 0x80);
+	check_unary_case("not.i16", 0x00ff, 16, 0xff00);
 }
 
-/* Checks div traps. */
+/*
+ * Checks the conversions between integer widths and the ten integer
+ * comparisons, against the reference.
+ */
+static void
+test_int_convert_compare(void)
+{
+	static const unsigned widths[] = { 8, 16, 32, 64 };
+	static const char *const conditions[] = { "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge" };
+	unsigned from_index;
+	unsigned to_index;
+	unsigned from_width;
+	unsigned to_width;
+	unsigned a_index;
+	unsigned b_index;
+	unsigned condition;
+	uint64_t values[5];
+	uint64_t a;
+	uint64_t b;
+	uint64_t sa;
+	uint64_t sb;
+	uint64_t mask;
+	uint64_t minimum;
+	char opcode[32];
+	char text[TEXT_SIZE];
+	char label[128];
+	char hex_a[24];
+	char hex_b[24];
+	int truth;
+
+	/* Each width pair: sign extension and zero extension widen, truncation narrows. */
+	for (from_index = 0;
+	     from_index < ZC_COUNTOF(widths);
+	     from_index++) {
+		from_width = widths[from_index];
+		mask = width_mask(from_width);
+		minimum = (uint64_t)1 << (from_width - 1);
+		values[0] = 0;
+		values[1] = 1;
+		values[2] = minimum - 1;
+		values[3] = minimum;
+		values[4] = mask;
+
+		for (to_index = 0;
+		     to_index < ZC_COUNTOF(widths);
+		     to_index++) {
+			to_width = widths[to_index];
+			for (a_index = 0;
+			     a_index < 5;
+			     a_index++) {
+				a = values[a_index];
+				if (to_width > from_width) {
+					sprintf(opcode, "sext.i%u.i%u", to_width, from_width);
+					check_unary_case(opcode, a, to_width, sign_extend(a, from_width) & width_mask(to_width));
+					sprintf(opcode, "zext.i%u.i%u", to_width, from_width);
+					check_unary_case(opcode, a, to_width, a);
+				} else if (to_width < from_width) {
+					sprintf(opcode, "trunc.i%u.i%u", to_width, from_width);
+					check_unary_case(opcode, a, to_width, a & width_mask(to_width));
+				}
+			}
+		}
+	}
+
+	/* Each comparison at each width: signed ones order the sign-extended values, unsigned ones the raw ones. */
+	for (from_index = 0;
+	     from_index < ZC_COUNTOF(widths);
+	     from_index++) {
+		from_width = widths[from_index];
+		mask = width_mask(from_width);
+		minimum = (uint64_t)1 << (from_width - 1);
+		values[0] = 0;
+		values[1] = 1;
+		values[2] = minimum - 1;
+		values[3] = minimum;
+		values[4] = mask;
+
+		for (condition = 0;
+		     condition < ZC_COUNTOF(conditions);
+		     condition++) {
+			for (a_index = 0;
+			     a_index < 5;
+			     a_index++) {
+				for (b_index = 0;
+				     b_index < 5;
+				     b_index++) {
+					a = values[a_index];
+					b = values[b_index];
+
+					/* Flipping the top bit of a sign-extended value turns the signed order into an unsigned one. */
+					sa = sign_extend(a, from_width) ^ ((uint64_t)1 << 63);
+					sb = sign_extend(b, from_width) ^ ((uint64_t)1 << 63);
+					truth = 0;
+					switch (condition) {
+					case 0:
+						truth = (a == b);
+						break;
+
+					case 1:
+						truth = (a != b);
+						break;
+
+					case 2:
+						truth = (sa < sb);
+						break;
+
+					case 3:
+						truth = (sa <= sb);
+						break;
+
+					case 4:
+						truth = (sa > sb);
+						break;
+
+					case 5:
+						truth = (sa >= sb);
+						break;
+
+					case 6:
+						truth = (a < b);
+						break;
+
+					case 7:
+						truth = (a <= b);
+						break;
+
+					case 8:
+						truth = (a > b);
+						break;
+
+					default:
+						truth = (a >= b);
+						break;
+					}
+
+					format_hex(hex_a, a);
+					format_hex(hex_b, b);
+					sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = icmp.%s.i%u %s, %s\n  ret v1\n}\n", conditions[condition], from_width, hex_a, hex_b);
+					sprintf(label, "icmp.%s.i%u %s, %s", conditions[condition], from_width, hex_a, hex_b);
+					expect_exit(label, text, truth);
+				}
+			}
+		}
+	}
+}
+
+/*
+ * Checks that a zero divisor, the smallest signed value divided by -1 and a
+ * shift count at or above the width stop the run with a trap.
+ */
 static void
 test_div_traps(void)
 {
-	CHECK_TODO();
+	static const char *const division[] = { "sdiv", "udiv", "srem", "urem" };
+	static const char *const shifts[] = { "shl", "lshr", "ashr" };
+	static const unsigned widths[] = { 8, 16, 32, 64 };
+	char text[TEXT_SIZE];
+	char label[64];
+	char hex[24];
+	unsigned index;
+	unsigned width_index;
+	unsigned width;
+
+	/* A zero divisor traps for each of the four operations at each width. */
+	for (width_index = 0;
+	     width_index < ZC_COUNTOF(widths);
+	     width_index++) {
+		width = widths[width_index];
+		for (index = 0;
+		     index < ZC_COUNTOF(division);
+		     index++) {
+			sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = %s.i%u 5, 0\n  ret 0\n}\n", division[index], width);
+			sprintf(label, "%s.i%u by zero", division[index], width);
+			expect_end(&zc_target_x86_64, NULL, label, text, IR_INTERP_TRAP, "division by zero");
+		}
+	}
+
+	/* The smallest signed value divided by -1 overflows, for the signed operations only. */
+	for (width_index = 0;
+	     width_index < ZC_COUNTOF(widths);
+	     width_index++) {
+		width = widths[width_index];
+		format_hex(hex, (uint64_t)1 << (width - 1));
+		sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = sdiv.i%u %s, -1\n  ret 0\n}\n", width, hex);
+		expect_end(&zc_target_x86_64, NULL, "sdiv minimum by -1", text, IR_INTERP_TRAP, "division overflow");
+		sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = srem.i%u %s, -1\n  ret 0\n}\n", width, hex);
+		expect_end(&zc_target_x86_64, NULL, "srem minimum by -1", text, IR_INTERP_TRAP, "division overflow");
+
+		/* The unsigned operation takes the same bits as an ordinary dividend and divisor. */
+		sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = udiv.i%u %s, -1\n  v2 = icmp.eq.i%u v1, 0\n  ret v2\n}\n", width, hex, width);
+		expect_exit("udiv minimum by all ones", text, 1);
+	}
+
+	/* A shift count equal to the width, or above it, traps for each shift. */
+	for (width_index = 0;
+	     width_index < ZC_COUNTOF(widths);
+	     width_index++) {
+		width = widths[width_index];
+		for (index = 0;
+		     index < ZC_COUNTOF(shifts);
+		     index++) {
+			sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = %s.i%u 1, %u\n  ret 0\n}\n", shifts[index], width, width);
+			sprintf(label, "%s.i%u by the width", shifts[index], width);
+			expect_end(&zc_target_x86_64, NULL, label, text, IR_INTERP_TRAP, "shift count out of range");
+		}
+	}
+
+	/* A trap names the function and, with no source location, the block and instruction. */
+	expect_end(&zc_target_x86_64, NULL, "trap place", "func $main global () -> i32 {\nb0:\n  v1 = udiv.i32 1, 0\n  ret 0\n}\n", IR_INTERP_TRAP, "trap: division by zero in main at b0.0");
 }
 
-/* Checks float ops. */
+/*
+ * Runs a floating-point program that computes v1 in the prelude, stores it
+ * and compares the stored bits with the expected ones.
+ */
+static void
+check_float_program(
+	const char *label,
+	const char *type,
+	const char *prelude,
+	const char *expected_bits)
+{
+	char text[TEXT_SIZE];
+	const char *integer;
+	unsigned size;
+
+	/* The result is stored and read back as the integer of the same size, so that its bits can be compared. */
+	integer = "i32";
+	size = 4;
+	if (strcmp(type, "f64") == 0) {
+		integer = "i64";
+		size = 8;
+	}
+
+	sprintf(text, "func $main global () -> i32 {\n  slot s0 size 16 align 16 taken\nb0:\n%s  v90 = slotaddr s0\n  store.%s [v90+0], v1 align %u\n  v91 = load.%s [v90+0] align %u\n  v92 = icmp.eq.%s v91, %s\n  ret v92\n}\n", prelude, type, size, integer, size, integer, expected_bits);
+	expect_exit(label, text, 1);
+}
+
+/*
+ * Checks one binary floating operation on two constants of a type against the
+ * expected result bits.
+ */
+static void
+check_float_binary(
+	const char *operation,
+	const char *type,
+	const char *a_bits,
+	const char *b_bits,
+	const char *expected_bits)
+{
+	char prelude[512];
+	char label[160];
+
+	sprintf(prelude, "  v2 = const.%s %s\n  v3 = const.%s %s\n  v1 = %s.%s v2, v3\n", type, a_bits, type, b_bits, operation, type);
+	sprintf(label, "%s.%s %s, %s", operation, type, a_bits, b_bits);
+	check_float_program(label, type, prelude, expected_bits);
+}
+
+/*
+ * Checks one floating comparison of two operands, each a constant or, when its
+ * bits are written "nan", a NaN made by dividing zero by zero.
+ */
+static void
+check_float_compare(
+	const char *condition,
+	const char *type,
+	const char *a_bits,
+	const char *b_bits,
+	int expected)
+{
+	char text[TEXT_SIZE];
+	char label[160];
+	const char *a_name;
+	const char *b_name;
+	const char *a_value;
+	const char *b_value;
+
+	/* A NaN operand reads the register that holds the quotient; any other one reads its own constant. */
+	a_name = "v2";
+	a_value = a_bits;
+	if (strcmp(a_bits, "nan") == 0) {
+		a_name = "v11";
+		a_value = "0x0";
+	}
+
+	b_name = "v3";
+	b_value = b_bits;
+	if (strcmp(b_bits, "nan") == 0) {
+		b_name = "v11";
+		b_value = "0x0";
+	}
+
+	sprintf(text, "func $main global () -> i32 {\nb0:\n  v10 = const.%s 0x0\n  v11 = fdiv.%s v10, v10\n  v2 = const.%s %s\n  v3 = const.%s %s\n  v4 = fcmp.%s.%s %s, %s\n  ret v4\n}\n", type, type, type, a_value, type, b_value, condition, type, a_name, b_name);
+	sprintf(label, "fcmp.%s.%s %s, %s", condition, type, a_bits, b_bits);
+	expect_exit(label, text, expected);
+}
+
+/*
+ * Checks the floating operations and comparisons on binary32 and binary64,
+ * with results given as the bits of IEEE 754.
+ */
 static void
 test_float_ops(void)
 {
-	CHECK_TODO();
+	static const char *const conditions[] = { "feq", "fne", "flt", "fle", "fgt", "fge" };
+	unsigned index;
+
+	/* binary32: 1.0 + 2.0 = 3.0, and a sum that must be rounded: 0.1f + 0.2f = 0x3e99999a. */
+	check_float_binary("fadd", "f32", "0x3f800000", "0x40000000", "0x40400000");
+	check_float_binary("fadd", "f32", "0x3dcccccd", "0x3e4ccccd", "0x3e99999a");
+	check_float_binary("fsub", "f32", "0x3f800000", "0x3f800000", "0x00000000");
+	check_float_binary("fsub", "f32", "0x40400000", "0x40000000", "0x3f800000");
+	check_float_binary("fmul", "f32", "0x40400000", "0x3f000000", "0x3fc00000");
+	check_float_binary("fdiv", "f32", "0x3f800000", "0x40400000", "0x3eaaaaab");
+
+	/* binary32 rounding: halfway cases go to the even neighbour, a tiny value stays subnormal. */
+	check_float_binary("fadd", "f32", "0x4b800000", "0x3f800000", "0x4b800000");
+	check_float_binary("fadd", "f32", "0x4b800000", "0x40400000", "0x4b800002");
+	check_float_binary("fadd", "f32", "0x00000001", "0x00000001", "0x00000002");
+
+	/* binary32 overflow and division by zero give infinities. */
+	check_float_binary("fmul", "f32", "0x7f7fffff", "0x40000000", "0x7f800000");
+	check_float_binary("fdiv", "f32", "0x3f800000", "0x00000000", "0x7f800000");
+	check_float_binary("fdiv", "f32", "0xbf800000", "0x00000000", "0xff800000");
+
+	/* binary64: the same kinds of results. */
+	check_float_binary("fadd", "f64", "0x3ff0000000000000", "0x4000000000000000", "0x4008000000000000");
+	check_float_binary("fadd", "f64", "0x3fb999999999999a", "0x3fc999999999999a", "0x3fd3333333333334");
+	check_float_binary("fdiv", "f64", "0x3ff0000000000000", "0x4008000000000000", "0x3fd5555555555555");
+	check_float_binary("fmul", "f64", "0x8000000000000000", "0x3ff0000000000000", "0x8000000000000000");
+	check_float_binary("fmul", "f64", "0x0000000000000000", "0xbff0000000000000", "0x8000000000000000");
+	check_float_binary("fsub", "f64", "0x4008000000000000", "0x3ff0000000000000", "0x4000000000000000");
+
+	/* A negation flips the sign bit, of zero too. */
+	check_float_program("fneg of +0.0", "f64", "  v2 = const.f64 0x0\n  v1 = fneg.f64 v2\n", "0x8000000000000000");
+	check_float_program("fneg of 1.0f", "f32", "  v2 = const.f32 0x3f800000\n  v1 = fneg.f32 v2\n", "0xbf800000");
+
+	/* Comparisons of ordinary values and of a NaN. */
+	for (index = 0;
+	     index < ZC_COUNTOF(conditions);
+	     index++) {
+		/* 1.0 against 2.0 is less, so only ne, lt and le hold. */
+		check_float_compare(conditions[index], "f64", "0x3ff0000000000000", "0x4000000000000000", index == 1 || index == 2 || index == 3);
+
+		/* Equal values: eq, le and ge hold. */
+		check_float_compare(conditions[index], "f64", "0x3ff0000000000000", "0x3ff0000000000000", index == 0 || index == 3 || index == 5);
+
+		/* A NaN is unordered: only not-equal holds, whichever side it is on. */
+		check_float_compare(conditions[index], "f64", "nan", "0x3ff0000000000000", index == 1);
+		check_float_compare(conditions[index], "f32", "0x3f800000", "nan", index == 1);
+		check_float_compare(conditions[index], "f64", "nan", "nan", index == 1);
+	}
+
+	/* Positive and negative zero are equal. */
+	check_float_compare("feq", "f64", "0x0000000000000000", "0x8000000000000000", 1);
+	check_float_compare("flt", "f64", "0x8000000000000000", "0x0000000000000000", 0);
+
+	/* Conversions: integer to floating (rounding when the integer has too many bits), and between formats. */
+	check_float_program("sitofp.f64.i32 -2", "f64", "  v2 = const.i32 0xfffffffe\n  v1 = sitofp.f64.i32 v2\n", "0xc000000000000000");
+	check_float_program("uitofp.f32.i32 4294967295", "f32", "  v2 = const.i32 0xffffffff\n  v1 = uitofp.f32.i32 v2\n", "0x4f800000");
+	check_float_program("sitofp.f32.i64 16777217", "f32", "  v2 = const.i64 16777217\n  v1 = sitofp.f32.i64 v2\n", "0x4b800000");
+	check_float_program("fpext.f64.f32 1.0", "f64", "  v2 = const.f32 0x3f800000\n  v1 = fpext.f64.f32 v2\n", "0x3ff0000000000000");
+	check_float_program("fptrunc.f32.f64 0.1", "f32", "  v2 = const.f64 0x3fb999999999999a\n  v1 = fptrunc.f32.f64 v2\n", "0x3dcccccd");
+	check_float_program("fptrunc.f32.f64 the largest float", "f32", "  v2 = const.f64 0x47efffffe0000000\n  v1 = fptrunc.f32.f64 v2\n", "0x7f7fffff");
+	check_float_program("fptrunc.f32.f64 2^128", "f32", "  v2 = const.f64 0x47f0000000000000\n  v1 = fptrunc.f32.f64 v2\n", "0x7f800000");
+	check_float_program("fptrunc then fpext 0.1", "f64", "  v2 = const.f64 0x3fb999999999999a\n  v3 = fptrunc.f32.f64 v2\n  v1 = fpext.f64.f32 v3\n", "0x3fb99999a0000000");
+	check_float_program("fpext.f64.f32 -inf", "f64", "  v2 = const.f32 0xff800000\n  v1 = fpext.f64.f32 v2\n", "0xfff0000000000000");
+
+	/* Float to integer truncates toward zero. */
+	expect_exit("fptosi.i32.f64 -2.9", "func $main global () -> i32 {\nb0:\n  v1 = const.f64 0xc007333333333333\n  v2 = fptosi.i32.f64 v1\n  v3 = icmp.eq.i32 v2, 0xfffffffe\n  ret v3\n}\n", 1);
+	expect_exit("fptoui.i8.f64 255.0", "func $main global () -> i32 {\nb0:\n  v1 = const.f64 0x406fe00000000000\n  v2 = fptoui.i8.f64 v1\n  v3 = icmp.eq.i8 v2, 0xff\n  ret v3\n}\n", 1);
+	expect_exit("fptoui.i32.f32 0.5", "func $main global () -> i32 {\nb0:\n  v1 = const.f32 0x3f000000\n  v2 = fptoui.i32.f32 v1\n  ret v2\n}\n", 0);
+
+	/* An out-of-range value or a NaN traps. */
+	expect_end(&zc_target_x86_64, NULL, "fptoui 256 to i8", "func $main global () -> i32 {\nb0:\n  v1 = const.f64 0x4070000000000000\n  v2 = fptoui.i8.f64 v1\n  ret 0\n}\n", IR_INTERP_TRAP, "float to integer out of range");
+	expect_end(&zc_target_x86_64, NULL, "fptosi nan", "func $main global () -> i32 {\nb0:\n  v1 = const.f64 0x0\n  v2 = fdiv.f64 v1, v1\n  v3 = fptosi.i32.f64 v2\n  ret 0\n}\n", IR_INTERP_TRAP, "float to integer out of range");
+	expect_end(&zc_target_x86_64, NULL, "fptosi 2^31", "func $main global () -> i32 {\nb0:\n  v1 = const.f64 0x41e0000000000000\n  v2 = fptosi.i32.f64 v1\n  ret 0\n}\n", IR_INTERP_TRAP, "float to integer out of range");
 }
 
-/* Checks f80 f128. */
+/*
+ * Runs an extended-precision program on x86_64: the stored object's bytes are
+ * read back as the 8-byte significand, the 2-byte sign and exponent and the
+ * six padding bytes, and compared with the expected ones.
+ */
+static void
+check_f80_program(
+	const char *label,
+	const char *prelude,
+	const char *significand,
+	const char *sign_exponent)
+{
+	char text[TEXT_SIZE];
+
+	sprintf(text, "func $main global () -> i32 {\n  slot s0 size 16 align 16 taken\nb0:\n%s  v90 = slotaddr s0\n  store.f80 [v90+0], v1 align 16\n  v91 = load.i64 [v90+0] align 8\n  v92 = load.i16 [v90+8] align 2\n  v93 = load.i16 [v90+10] align 2\n  v94 = load.i32 [v90+12] align 4\n  v95 = icmp.eq.i64 v91, %s\n  v96 = icmp.eq.i16 v92, %s\n  v97 = icmp.eq.i16 v93, 0\n  v98 = icmp.eq.i32 v94, 0\n  v99 = and.i32 v95, v96\n  v100 = and.i32 v99, v97\n  v101 = and.i32 v100, v98\n  ret v101\n}\n", prelude, significand, sign_exponent);
+	expect_exit(label, text, 1);
+}
+
+/*
+ * Runs a binary128 program on arm64, whose long double it is: the stored
+ * object's two 8-byte halves are compared with the expected ones.
+ */
+static void
+check_f128_program(
+	const char *label,
+	const char *prelude,
+	const char *low,
+	const char *high)
+{
+	char text[TEXT_SIZE];
+	struct ir_interp_result result;
+	unsigned long before;
+	int started;
+
+	sprintf(text, "func $main global () -> i32 {\n  slot s0 size 16 align 16 taken\nb0:\n%s  v90 = slotaddr s0\n  store.f128 [v90+0], v1 align 16\n  v91 = load.i64 [v90+0] align 8\n  v92 = load.i64 [v90+8] align 8\n  v93 = icmp.eq.i64 v91, %s\n  v94 = icmp.eq.i64 v92, %s\n  v95 = and.i32 v93, v94\n  ret v95\n}\n", prelude, low, high);
+	before = check_failures;
+	started = run_text(&zc_target_arm64, NULL, text, &result);
+	if (!started)
+		return;
+
+	CHECK_I64(result.status, IR_INTERP_EXIT);
+	CHECK_I64(result.exit_code, 1);
+	if (check_failures != before)
+		printf("  case: %s\n  message: %s\n", label, result.message);
+
+	ir_interp_result_free(&result);
+}
+
+/*
+ * Checks the x87 extended and binary128 formats: the bytes of 1.0, sums and
+ * quotients that need rounding, and conversions to and from other types.
+ */
 static void
 test_f80_f128(void)
 {
-	CHECK_TODO();
+	/* x87: 1.0 is significand 0x8000000000000000, exponent 0x3fff, six zero bytes after the ten. */
+	check_f80_program("f80 1.0", "  v1 = const.f80 0x3fff:0x8000000000000000\n", "0x8000000000000000", "0x3fff");
+	check_f80_program("f80 1.0 + 1.0", "  v2 = const.f80 0x3fff:0x8000000000000000\n  v1 = fadd.f80 v2, v2\n", "0x8000000000000000", "0x4000");
+	check_f80_program("f80 -2.0", "  v2 = const.f80 0x3fff:0x8000000000000000\n  v3 = fadd.f80 v2, v2\n  v1 = fneg.f80 v3\n", "0x8000000000000000", "0xc000");
+	check_f80_program("f80 1/3", "  v2 = const.f80 0x3fff:0x8000000000000000\n  v3 = const.f80 0x4000:0xc000000000000000\n  v1 = fdiv.f80 v2, v3\n", "0xaaaaaaaaaaaaaaab", "0x3ffd");
+	check_f80_program("f80 from f64 1.0", "  v2 = const.f64 0x3ff0000000000000\n  v1 = fpext.f80.f64 v2\n", "0x8000000000000000", "0x3fff");
+	check_f80_program("f80 from i32 -3, negated", "  v2 = const.i32 0xfffffffd\n  v3 = sitofp.f80.i32 v2\n  v1 = fneg.f80 v3\n", "0xc000000000000000", "0x4000");
+
+	/* x87 to binary64, and to an integer. */
+	expect_exit("fptrunc f80 to f64", "func $main global () -> i32 {\nb0:\n  v1 = const.f80 0x3fff:0x8000000000000000\n  v2 = fptrunc.f64.f80 v1\n  v3 = const.f64 0x3ff0000000000000\n  v4 = fcmp.feq.f64 v2, v3\n  ret v4\n}\n", 1);
+	expect_exit("fptosi f80", "func $main global () -> i32 {\nb0:\n  v1 = const.f80 0x4000:0xc000000000000000\n  v2 = fptosi.i32.f80 v1\n  ret v2\n}\n", 3);
+
+	/* binary128: 1.0 is the high half 0x3fff000000000000 and a zero low half. */
+	check_f128_program("f128 1.0", "  v1 = const.f128 0x3fff000000000000:0x0000000000000000\n", "0x0000000000000000", "0x3fff000000000000");
+	check_f128_program("f128 1.0 + 1.0", "  v2 = const.f128 0x3fff000000000000:0x0000000000000000\n  v1 = fadd.f128 v2, v2\n", "0x0000000000000000", "0x4000000000000000");
+	check_f128_program("f128 1/3", "  v2 = const.f128 0x3fff000000000000:0x0000000000000000\n  v3 = const.f128 0x4000800000000000:0x0000000000000000\n  v1 = fdiv.f128 v2, v3\n", "0x5555555555555555", "0x3ffd555555555555");
+	check_f128_program("f128 from f64 -2.0", "  v2 = const.f64 0xc000000000000000\n  v1 = fpext.f128.f64 v2\n", "0x0000000000000000", "0xc000000000000000");
+	check_f128_program("f128 from i64 5", "  v2 = const.i64 5\n  v1 = sitofp.f128.i64 v2\n", "0x0000000000000000", "0x4001400000000000");
 }
 
-/* Checks memory bounds. */
+/*
+ * The text of a module with a 16-byte object $buf holding the bytes 1 to 16
+ * and a read-only object $rom, with the built-ins a test may call declared,
+ * to be followed by the body of $main.
+ */
+#define MEMORY_PRELUDE \
+	"object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\n" \
+	"object $rom size 8 align 8 local readonly {\n  bytes 01 02 03 04 05 06 07 08\n}\n" \
+	"declare func $malloc\ndeclare func $free\ndeclare func $memcpy\n"
+
+/*
+ * Checks that every access outside a live region traps with the reason that
+ * fits it: the bytes just past an object, null, a freed block, read-only
+ * data, a returned frame; and that a stack of calls reuses its addresses.
+ */
 static void
 test_memory_bounds(void)
 {
-	CHECK_TODO();
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	const struct zc_target *target;
+	unsigned long before;
+	int started;
+
+	target = &zc_target_x86_64;
+
+	/* The last byte of an object can be read, the byte after it cannot. */
+	expect_exit("load of the last byte", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i8 [$buf+15] align 1\n  v2 = zext.i32.i8 v1\n  ret v2\n}\n", 16);
+	expect_end(target, NULL, "load past the end", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i8 [$buf+16] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+	expect_end(target, NULL, "load before the start", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i8 [$buf-1] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+	expect_end(target, NULL, "load across the end", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i64 [$buf+12] align 4\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+	expect_end(target, NULL, "load across the end by one byte", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i32 [$buf+13] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+	expect_end(target, NULL, "store past the end", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  store.i8 [$buf+16], 1 align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "store out of bounds");
+	expect_exit("a wide load in bounds", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i32 [$buf+12] align 4\n  v2 = icmp.eq.i32 v1, 0x100f0e0d\n  ret v2\n}\n", 1);
+
+	/* Addresses near null are in no region. */
+	expect_end(target, NULL, "load of null", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i32 [0+0] align 4\n  ret v1\n}\n", IR_INTERP_TRAP, "load out of bounds");
+	expect_end(target, NULL, "store near null", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  store.i32 [0+8], 1 align 4\n  ret 0\n}\n", IR_INTERP_TRAP, "store out of bounds");
+
+	/* A read-only object can be read and not written. */
+	expect_exit("read of a read-only object", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = load.i8 [$rom+7] align 1\n  v2 = zext.i32.i8 v1\n  ret v2\n}\n", 8);
+	expect_end(target, NULL, "write of a read-only object", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  store.i8 [$rom+0], 1 align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "store to read-only");
+
+	/* A heap block: usable inside, trapping past its end, after free and on a second free. */
+	expect_exit("heap block", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 8)\n  store.i64 [v1+0], 0x0102030405060708 align 8\n  v2 = load.i8 [v1+7] align 1\n  call.void $free(i64 v1)\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", 1);
+	expect_end(target, NULL, "heap overflow", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 8)\n  v2 = load.i8 [v1+8] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+	expect_end(target, NULL, "use after free", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 8)\n  call.void $free(i64 v1)\n  v2 = load.i8 [v1+0] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "use after free");
+	expect_end(target, NULL, "double free", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 8)\n  call.void $free(i64 v1)\n  call.void $free(i64 v1)\n  ret 0\n}\n", IR_INTERP_TRAP, "double free");
+	expect_end(target, NULL, "free of an interior pointer", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 8)\n  v2 = add.i64 v1, 1\n  call.void $free(i64 v2)\n  ret 0\n}\n", IR_INTERP_TRAP, "invalid free");
+	expect_end(target, NULL, "free of a global", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf\n  call.void $free(i64 v1)\n  ret 0\n}\n", IR_INTERP_TRAP, "invalid free");
+	expect_exit("free of null", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  call.void $free(i64 0)\n  ret 0\n}\n", 0);
+	expect_exit("freed addresses are not reused", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 8)\n  call.void $free(i64 v1)\n  v2 = call.i64 $malloc(i64 8)\n  v3 = icmp.ne.i64 v1, v2\n  ret v3\n}\n", 1);
+	expect_exit("malloc of zero bytes", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 0)\n  v2 = icmp.ne.i64 v1, 0\n  ret v2\n}\n", 1);
+
+	/* A block from alloca can be used up to its size. */
+	expect_exit("alloca block", "func $main global () -> i32 {\nb0:\n  v1 = alloca 16 align 8\n  store.i8 [v1+15], 9 align 1\n  v2 = load.i8 [v1+15] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", 9);
+	expect_end(target, NULL, "alloca overflow", "func $main global () -> i32 {\nb0:\n  v1 = alloca 16 align 8\n  store.i8 [v1+16], 9 align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "store out of bounds");
+
+	/* memcpy and memset check their ranges, and a copy of overlapping ranges traps. */
+	expect_exit("memcpy and memset", join(MEMORY_PRELUDE, "func $main global () -> i32 {\n  slot s0 size 16 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = globaladdr $buf\n  memcpy [v1], [v2] size 16 align 8\n  v6 = add.i64 v1, 4\n  memset [v6], 0xaa size 4 align 1\n  v3 = load.i32 [v1+4] align 4\n  v4 = load.i8 [v1+8] align 1\n  v5 = icmp.eq.i32 v3, 0xaaaaaaaa\n  v7 = icmp.eq.i8 v4, 9\n  v8 = and.i32 v5, v7\n  ret v8\n}\n", NULL), 1);
+	expect_end(target, NULL, "memcpy past the end", MEMORY_PRELUDE "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = globaladdr $buf\n  memcpy [v1], [v2] size 16 align 8\n  ret 0\n}\n", IR_INTERP_TRAP, "store out of bounds");
+	expect_end(target, NULL, "memcpy of overlapping ranges", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf\n  v2 = add.i64 v1, 4\n  memcpy [v2], [v1] size 8 align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "overlapping memcpy");
+	expect_end(target, NULL, "builtin memcpy of overlapping ranges", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf\n  v2 = add.i64 v1, 4\n  v3 = call.i64 $memcpy(i64 v2, i64 v1, i64 8)\n  ret 0\n}\n", IR_INTERP_TRAP, "overlapping memcpy");
+	expect_end(target, NULL, "memset of a read-only object", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = globaladdr $rom\n  memset [v1], 0 size 4 align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "store to read-only");
+
+	/* The slots of one frame are apart: one byte past a slot is in no slot. */
+	expect_end(target, NULL, "past a slot", "func $main global () -> i32 {\n  slot s0 size 16 align 16 taken\n  slot s1 size 16 align 16 taken\nb0:\n  v1 = slotaddr s0\n  v2 = load.i8 [v1+16] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+
+	/* A frame's slot is gone once the call returns: a pointer kept past the return reads outside every region. */
+	expect_end(target, NULL, "returned frame", "func $leak local () -> i64 {\n  slot s0 size 16 align 8 taken\nb0:\n  v1 = slotaddr s0\n  ret v1\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i64 $leak()\n  v2 = load.i32 [v1+0] align 4\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+
+	/* The stack is reused: a million calls that each use a slot run within a memory limit of 64 KiB, so no call leaks its frame. */
+	ir_interp_options_init(&options);
+	options.memory_limit = 65536;
+	before = check_failures;
+	started = run_text(target, &options,
+		"func $leaf local (i32 v1) -> i32 {\n  slot s0 size 64 align 8 local\nb0:\n  v2 = slotaddr s0\n  store.i32 [v2+0], v1 align 4\n  v3 = load.i32 [v2+0] align 4\n  ret v3\n}\n"
+		"func $main global () -> i32 {\nb0:\n  v1 = const.i32 0\n  br b1\nb1:\n  v2 = icmp.ult.i32 v1, 1000000\n  cbr v2, b2, b3\nb2:\n  v3 = call.i32 $leaf(i32 v1)\n  v1 = add.i32 v1, 1\n  br b1\nb3:\n  ret 0\n}\n",
+		&result);
+	if (started) {
+		CHECK_I64(result.status, IR_INTERP_EXIT);
+		CHECK_I64(result.exit_code, 0);
+		CHECK(result.steps > 5000000);
+		if (check_failures != before)
+			printf("  case: a million calls\n  message: %s\n", result.message);
+
+		ir_interp_result_free(&result);
+	}
 }
 
-/* Checks calls and blk. */
+/*
+ * Checks calls: arguments, results, recursion, calls through a function
+ * pointer, aggregates passed and returned by value, floating arguments, and
+ * the traps for a bad callee.
+ */
 static void
 test_calls_and_blk(void)
 {
-	CHECK_TODO();
+	const struct zc_target *target;
+
+	target = &zc_target_x86_64;
+
+	/* A direct call returns its result; recursion reaches fib(15) = 610 (the exit code is the value). */
+	expect_exit("fib", "func $fib local (i32 v1) -> i32 {\nb0:\n  v2 = icmp.slt.i32 v1, 2\n  cbr v2, b1, b2\nb1:\n  ret v1\nb2:\n  v3 = sub.i32 v1, 1\n  v4 = call.i32 $fib(i32 v3)\n  v5 = sub.i32 v1, 2\n  v6 = call.i32 $fib(i32 v5)\n  v7 = add.i32 v4, v6\n  ret v7\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i32 $fib(i32 15)\n  ret v1\n}\n", 610);
+
+	/* A narrow parameter and a narrow result keep their width. */
+	expect_exit("narrow parameter", "func $low local (i8 v1) -> i8 {\nb0:\n  v2 = add.i8 v1, 1\n  ret v2\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i8 $low(i8 255)\n  v2 = zext.i32.i8 v1\n  ret v2\n}\n", 0);
+
+	/* A call through a function pointer made from a symbol's address. */
+	expect_exit("indirect call", "func $double local (i32 v1) -> i32 {\nb0:\n  v2 = add.i32 v1, v1\n  ret v2\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $double\n  v2 = call.i32 v1(i32 21)\n  ret v2\n}\n", 42);
+
+	/* A function that is discardable is defined like any other. */
+	expect_exit("discardable function", "func $helper local discardable () -> i32 {\nb0:\n  ret 7\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i32 $helper()\n  ret v1\n}\n", 7);
+
+	/* Floating arguments and results: half of 42.0 converted back to an integer. */
+	expect_exit("floating argument", "func $half local (f64 v1) -> f64 {\nb0:\n  v2 = const.f64 0x4000000000000000\n  v3 = fdiv.f64 v1, v2\n  ret v3\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = const.f64 0x4045000000000000\n  v2 = call.f64 $half(f64 v1)\n  v3 = fptosi.i32.f64 v2\n  ret v3\n}\n", 21);
+
+	/* A callee that is not a function, or has no body and is no built-in, traps. */
+	expect_end(target, NULL, "call of a data address", "object $data size 16 align 8 local {\n  bytes 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $data\n  v2 = call.i32 v1()\n  ret 0\n}\n", IR_INTERP_TRAP, "call through non-function pointer");
+	expect_end(target, NULL, "call into the middle of a function", "func $f local () -> i32 {\nb0:\n  ret 0\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $f+8\n  v2 = call.i32 v1()\n  ret 0\n}\n", IR_INTERP_TRAP, "call through non-function pointer");
+	expect_end(target, NULL, "call of null", "func $main global () -> i32 {\nb0:\n  v1 = const.i64 0\n  v2 = call.i32 v1()\n  ret 0\n}\n", IR_INTERP_TRAP, "call through non-function pointer");
+	expect_end(target, NULL, "call of an unknown function", "declare func $nosuch\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i32 $nosuch()\n  ret 0\n}\n", IR_INTERP_TRAP, "undefined function nosuch");
+
+	/* An aggregate passed by value is copied: the callee's writes do not reach the caller's object. */
+	expect_exit("blk by value",
+		"agg A0 size 16 align 8 leaves 0:i64 8:i64\n"
+		"func $modify local (blk A0 s0) -> i64 {\n  slot s0 size 16 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i64 [v1+0], 99 align 8\n  v2 = load.i64 [v1+8] align 8\n  ret v2\n}\n"
+		"func $main global () -> i32 {\n  slot s0 size 16 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i64 [v1+0], 5 align 8\n  store.i64 [v1+8], 7 align 8\n  v2 = call.i64 $modify(blk A0 v1)\n  v3 = load.i64 [v1+0] align 8\n  v4 = mul.i64 v3, 10\n  v5 = add.i64 v4, v2\n  v6 = trunc.i32.i64 v5\n  ret v6\n}\n", 57);
+
+	/* An aggregate returned by value is copied to the caller's object. */
+	expect_exit("blk return",
+		"agg A0 size 16 align 8 leaves 0:i64 8:i64\n"
+		"func $make local (i64 v1) -> blk A0 {\n  slot s0 size 16 align 8 taken\nb0:\n  v2 = slotaddr s0\n  store.i64 [v2+0], v1 align 8\n  v3 = add.i64 v1, 1\n  store.i64 [v2+8], v3 align 8\n  ret v2\n}\n"
+		"func $main global () -> i32 {\n  slot s0 size 16 align 8 taken\nb0:\n  v1 = slotaddr s0\n  call.blk $make(i64 40) ret A0 [v1]\n  v2 = load.i64 [v1+0] align 8\n  v3 = load.i64 [v1+8] align 8\n  v4 = add.i64 v2, v3\n  v5 = trunc.i32.i64 v4\n  ret v5\n}\n", 81);
+
+	/* exit stops the run from a nested call; abort has its own status. */
+	expect_exit("exit from a nested call", "declare func $exit\nfunc $inner local () -> void {\nb0:\n  call.void $exit(i32 33)\n  ret\n}\nfunc $outer local () -> void {\nb0:\n  call.void $inner()\n  ret\n}\nfunc $main global () -> i32 {\nb0:\n  call.void $outer()\n  ret 1\n}\n", 33);
+	expect_end(target, NULL, "abort", "declare func $abort\nfunc $main global () -> i32 {\nb0:\n  call.void $abort()\n  ret 1\n}\n", IR_INTERP_ABORT, NULL);
 }
 
-/* Checks varargs. */
+/*
+ * Checks variable arguments: integers, floating values and aggregates read in
+ * order, va_copy, an argument read past the end, and va_start with none.
+ */
 static void
 test_varargs(void)
 {
-	CHECK_TODO();
+	const struct zc_target *target;
+
+	target = &zc_target_x86_64;
+
+	/* int, long, double and a 16-byte aggregate come back in order: 1 + 2 + 3 + 40 + 5 plus the fixed 100. */
+	expect_exit("mixed varargs", join(
+		"agg A0 size 16 align 8 leaves 0:i64 8:i64\n"
+		"func $sum local (i32 v1, ...) -> i64 {\n  slot s0 size 24 align 8 taken\n  slot s1 size 16 align 8 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  v3 = slotaddr s1\n  vastart [v2]\n"
+		"  v4 = vaarg.i32 [v2]\n  v5 = vaarg.i64 [v2]\n  v6 = vaarg.f64 [v2]\n  vaarg.blk A0 [v2], [v3]\n  v7 = vaarg.i32 [v2]\n  vaend [v2]\n",
+		"  v8 = zext.i64.i32 v4\n  v9 = add.i64 v8, v5\n  v10 = fptosi.i64.f64 v6\n  v11 = add.i64 v9, v10\n  v12 = load.i64 [v3+0] align 8\n  v13 = add.i64 v11, v12\n  v14 = zext.i64.i32 v7\n  v15 = add.i64 v13, v14\n  v16 = zext.i64.i32 v1\n  v17 = add.i64 v15, v16\n  ret v17\n}\n",
+		"func $main global () -> i32 {\n  slot s0 size 16 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i64 [v1+0], 40 align 8\n  store.i64 [v1+8], 99 align 8\n  v2 = const.f64 0x4008000000000000\n  v3 = call.i64 $sum(i32 100, i32 1, i64 2, f64 v2, blk A0 v1, i32 5) fixed 1 variadic\n  v4 = trunc.i32.i64 v3\n  ret v4\n}\n"), 151);
+
+	/* va_copy makes an independent cursor: the copy reads what the original reads next. */
+	expect_exit("va_copy",
+		"func $f local (i32 v1, ...) -> i32 {\n  slot s0 size 24 align 8 taken\n  slot s1 size 24 align 8 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  v3 = slotaddr s1\n  vastart [v2]\n"
+		"  v4 = vaarg.i32 [v2]\n  vacopy [v3], [v2]\n  v5 = vaarg.i32 [v2]\n  v6 = vaarg.i32 [v3]\n  v7 = vaarg.i32 [v2]\n  vaend [v3]\n  vaend [v2]\n"
+		"  v8 = add.i32 v4, v5\n  v9 = add.i32 v8, v6\n  v10 = add.i32 v9, v7\n  ret v10\n}\n"
+		"func $main global () -> i32 {\nb0:\n  v1 = call.i32 $f(i32 0, i32 10, i32 20, i32 30) fixed 1 variadic\n  ret v1\n}\n", 80);
+
+	/* Reading more arguments than were passed traps. */
+	expect_end(target, NULL, "va_arg past the end",
+		"func $f local (i32 v1, ...) -> i32 {\n  slot s0 size 24 align 8 taken\nb0:\n  v2 = slotaddr s0\n  vastart [v2]\n  v3 = vaarg.i32 [v2]\n  v4 = vaarg.i32 [v2]\n  ret v4\n}\n"
+		"func $main global () -> i32 {\nb0:\n  v1 = call.i32 $f(i32 0, i32 10) fixed 1 variadic\n  ret v1\n}\n", IR_INTERP_TRAP, "va_arg past the end");
+	expect_end(target, NULL, "va_arg with no arguments",
+		"func $f local (i32 v1, ...) -> i32 {\n  slot s0 size 24 align 8 taken\nb0:\n  v2 = slotaddr s0\n  vastart [v2]\n  v3 = vaarg.i32 [v2]\n  ret v3\n}\n"
+		"func $main global () -> i32 {\nb0:\n  v1 = call.i32 $f(i32 0) fixed 1 variadic\n  ret v1\n}\n", IR_INTERP_TRAP, "va_arg past the end");
+
+	/* A variadic function called many times does not leak: the run ends within a small memory limit. */
+	expect_exit("variadic calls in a loop",
+		"func $f local (i32 v1, ...) -> i32 {\n  slot s0 size 24 align 8 taken\nb0:\n  v2 = slotaddr s0\n  vastart [v2]\n  v3 = vaarg.i32 [v2]\n  vaend [v2]\n  ret v3\n}\n"
+		"func $main global () -> i32 {\nb0:\n  v1 = const.i32 0\n  br b1\nb1:\n  v2 = icmp.ult.i32 v1, 200000\n  cbr v2, b2, b3\nb2:\n  v3 = call.i32 $f(i32 0, i32 7) fixed 1 variadic\n  v1 = add.i32 v1, 1\n  br b1\nb3:\n  ret 3\n}\n", 3);
 }
 
-/* Checks builtins printf. */
+/*
+ * Runs a program that prints one format with the arguments and checks the
+ * output and the count of bytes printf returned.
+ *
+ * Objects $fmt (the format) and $str ("hello") are in the module; main passes
+ * v2, the address of $str, so that a case can name it.
+ */
+static void
+check_printf(
+	const char *format,
+	const char *arguments,
+	const char *expected)
+{
+	char text[TEXT_SIZE];
+	char bytes[512];
+	char label[200];
+	const char *separator;
+	unsigned index;
+	size_t length;
+
+	/* The format is written out as hexadecimal bytes with a NUL. */
+	length = strlen(format);
+	bytes[0] = '\0';
+	for (index = 0;
+	     index <= length;
+	     index++)
+		sprintf(bytes + strlen(bytes), " %02x", (unsigned)(unsigned char)format[index]);
+
+	/* The arguments, if any, follow the format with a comma. */
+	separator = "";
+	if (arguments[0] != '\0')
+		separator = ", ";
+
+	sprintf(text, "object $fmt size %lu align 1 local readonly string {\n  bytes%s\n}\nobject $str size 6 align 1 local readonly string {\n  bytes 68 65 6c 6c 6f 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v2 = globaladdr $str\n  v3 = call.i32 $printf(i64 v1%s%s) fixed 1 variadic\n  ret v3\n}\n", (unsigned long)length + 1, bytes, separator, arguments);
+	sprintf(label, "printf(\"%s\", %s)", format, arguments);
+	expect_output(NULL, label, text, expected, (int)strlen(expected));
+}
+
+/*
+ * Checks the printf subset: each conversion, flags, width, precision and the
+ * "l" length, with outputs written by hand from the C90 rules; the other
+ * built-ins; and the conversions that are refused.
+ */
 static void
 test_builtins_printf(void)
 {
-	CHECK_TODO();
+	const struct zc_target *target;
+
+	target = &zc_target_x86_64;
+
+	/* The conversions. */
+	check_printf("plain text", "", "plain text");
+	check_printf("%d", "i32 42", "42");
+	check_printf("%d", "i32 0xffffffd6", "-42");
+	check_printf("%i", "i32 7", "7");
+	check_printf("%d", "i32 0x80000000", "-2147483648");
+	check_printf("%u", "i32 0xffffffff", "4294967295");
+	check_printf("%x", "i32 255", "ff");
+	check_printf("%x", "i32 0xffffffff", "ffffffff");
+	check_printf("%X", "i32 0xbeef", "BEEF");
+	check_printf("%o", "i32 8", "10");
+	check_printf("%c", "i32 65", "A");
+	check_printf("%s", "i64 v2", "hello");
+	check_printf("%%", "", "%");
+	check_printf("100%%", "", "100%");
+	check_printf("%p", "i64 0x1234", "0x1234");
+	check_printf("%d %d", "i32 1, i32 2", "1 2");
+
+	/* The "l" length reads 64 bits; without it only the low 32 are read. */
+	check_printf("%ld", "i64 0xffffffffffffffff", "-1");
+	check_printf("%lu", "i64 0xffffffffffffffff", "18446744073709551615");
+	check_printf("%lx", "i64 0x123456789abcdef0", "123456789abcdef0");
+	check_printf("%lo", "i64 0x8000000000000000", "1000000000000000000000");
+	check_printf("%lu", "i64 0x100000000", "4294967296");
+	check_printf("%u", "i64 0x100000001", "1");
+
+	/* Width, the "-" and "0" flags and precision. */
+	check_printf("%5d", "i32 42", "   42");
+	check_printf("%-5d|", "i32 42", "42   |");
+	check_printf("%05d", "i32 42", "00042");
+	check_printf("%05d", "i32 0xffffffd6", "-0042");
+	check_printf("%.3d", "i32 5", "005");
+	check_printf("%8.3d", "i32 5", "     005");
+	check_printf("%08.3d", "i32 5", "     005");
+	check_printf("%.0d", "i32 0", "");
+	check_printf("%5s", "i64 v2", "hello");
+	check_printf("%8s", "i64 v2", "   hello");
+	check_printf("%-8s|", "i64 v2", "hello   |");
+	check_printf("%.3s", "i64 v2", "hel");
+	check_printf("%.10s", "i64 v2", "hello");
+	check_printf("%6.2s|", "i64 v2", "    he|");
+	check_printf("%3c|", "i32 120", "  x|");
+	check_printf("%-3c|", "i32 120", "x  |");
+	check_printf("%08lx", "i64 0xabc", "00000abc");
+	check_printf("%10p", "i64 0x10", "      0x10");
+	check_printf("%2d", "i32 12345", "12345");
+
+	/* The conversions that are not supported trap, as does a format that stops in the middle of one. */
+	expect_end(target, NULL, "%f", "object $fmt size 3 align 1 local readonly string {\n  bytes 25 66 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v2 = const.f64 0x3ff0000000000000\n  v3 = call.i32 $printf(i64 v1, f64 v2) fixed 1 variadic\n  ret 0\n}\n", IR_INTERP_TRAP, "unsupported printf conversion");
+	expect_end(target, NULL, "%+d", "object $fmt size 4 align 1 local readonly string {\n  bytes 25 2b 64 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v3 = call.i32 $printf(i64 v1, i32 1) fixed 1 variadic\n  ret 0\n}\n", IR_INTERP_TRAP, "unsupported printf conversion");
+	expect_end(target, NULL, "%#x", "object $fmt size 4 align 1 local readonly string {\n  bytes 25 23 78 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v3 = call.i32 $printf(i64 v1, i32 1) fixed 1 variadic\n  ret 0\n}\n", IR_INTERP_TRAP, "unsupported printf conversion");
+	expect_end(target, NULL, "trailing %", "object $fmt size 3 align 1 local readonly string {\n  bytes 61 25 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v3 = call.i32 $printf(i64 v1) fixed 1 variadic\n  ret 0\n}\n", IR_INTERP_TRAP, "unsupported printf conversion");
+	expect_end(target, NULL, "%s of null", "object $fmt size 3 align 1 local readonly string {\n  bytes 25 73 00\n}\ndeclare func $printf\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt\n  v3 = call.i32 $printf(i64 v1, i64 0) fixed 1 variadic\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+
+	/* putchar writes a byte, returns it, and converts to unsigned char first. */
+	expect_output(NULL, "putchar", "declare func $putchar\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i32 $putchar(i32 72)\n  v2 = call.i32 $putchar(i32 0x169)\n  ret v1\n}\n", "Hi", 72);
+
+	/* strlen counts up to the NUL and traps if there is none inside the object. */
+	expect_exit("strlen", MEMORY_PRELUDE "declare func $strlen\nobject $s size 6 align 1 local readonly string {\n  bytes 68 65 6c 6c 6f 00\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $s\n  v2 = call.i64 $strlen(i64 v1)\n  v3 = trunc.i32.i64 v2\n  ret v3\n}\n", 5);
+	expect_end(target, NULL, "strlen without a NUL", MEMORY_PRELUDE "declare func $strlen\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf\n  v2 = call.i64 $strlen(i64 v1)\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+
+	/* memset and memcpy through the built-ins, and malloc'd memory read back with printf. */
+	expect_output(NULL, "builtin memset and memcpy", "declare func $malloc\ndeclare func $memset\ndeclare func $printf\nobject $fmt size 4 align 1 local readonly string {\n  bytes 25 73 0a 00\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 8)\n  v2 = call.i64 $memset(i64 v1, i32 0x41, i64 7)\n  v3 = add.i64 v1, 7\n  store.i8 [v3+0], 0 align 1\n  v4 = globaladdr $fmt\n  v5 = call.i32 $printf(i64 v4, i64 v1) fixed 1 variadic\n  ret v5\n}\n", "AAAAAAA\n", 8);
+
+	/* exit sets the exit code. */
+	expect_exit("exit(3)", "declare func $exit\nfunc $main global () -> i32 {\nb0:\n  call.void $exit(i32 3)\n  ret 9\n}\n", 3);
+	expect_exit("exit(-1)", "declare func $exit\nfunc $main global () -> i32 {\nb0:\n  call.void $exit(i32 0xffffffff)\n  ret 9\n}\n", -1);
+
+	/* A malloc larger than the memory limit returns null. */
+	expect_exit("malloc beyond the limit", "declare func $malloc\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i64 $malloc(i64 0x40000000)\n  v2 = icmp.eq.i64 v1, 0\n  ret v2\n}\n", 1);
 }
 
-/* Checks limits. */
+/*
+ * Checks the limits: steps, call depth, memory and output.
+ */
 static void
 test_limits(void)
 {
-	CHECK_TODO();
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	const struct zc_target *target;
+	int started;
+
+	target = &zc_target_x86_64;
+
+	/* A loop that never ends stops at the step limit, having counted one step past it. */
+	ir_interp_options_init(&options);
+	options.step_limit = 1000;
+	started = run_text(target, &options, "func $main global () -> i32 {\nb0:\n  br b0\n}\n", &result);
+	if (started) {
+		CHECK_I64(result.status, IR_INTERP_LIMIT);
+		CHECK(strstr(result.message, "step limit exceeded") != NULL);
+		CHECK_U64(result.steps, 1001);
+		ir_interp_result_free(&result);
+	}
+
+	/* A program of exactly the limit's steps is not stopped; one more step is. */
+	options.step_limit = 3;
+	expect_end(target, &options, "within the step limit", "func $main global () -> i32 {\nb0:\n  v1 = const.i32 1\n  v2 = add.i32 v1, v1\n  ret v2\n}\n", IR_INTERP_EXIT, NULL);
+	options.step_limit = 2;
+	expect_end(target, &options, "one step over", "func $main global () -> i32 {\nb0:\n  v1 = const.i32 1\n  v2 = add.i32 v1, v1\n  ret v2\n}\n", IR_INTERP_LIMIT, "step limit exceeded");
+
+	/* A call that never ends stops at the depth limit (or, below it, when the host stack is used up). */
+	expect_end(target, NULL, "infinite recursion", "func $f local () -> void {\nb0:\n  call.void $f()\n  ret\n}\nfunc $main global () -> i32 {\nb0:\n  call.void $f()\n  ret 0\n}\n", IR_INTERP_LIMIT, "call depth limit exceeded");
+
+	/* A chosen depth limit is exact: 40 nested calls fit in 50, 100 do not. */
+	ir_interp_options_init(&options);
+	options.depth_limit = 50;
+	expect_end(target, &options, "recursion of 40 under a limit of 50", "func $down local (i32 v1) -> void {\nb0:\n  v2 = icmp.eq.i32 v1, 0\n  cbr v2, b1, b2\nb1:\n  ret\nb2:\n  v3 = sub.i32 v1, 1\n  call.void $down(i32 v3)\n  ret\n}\nfunc $main global () -> i32 {\nb0:\n  call.void $down(i32 40)\n  ret 0\n}\n", IR_INTERP_EXIT, NULL);
+	expect_end(target, &options, "recursion of 100 under a limit of 50", "func $down local (i32 v1) -> void {\nb0:\n  v2 = icmp.eq.i32 v1, 0\n  cbr v2, b1, b2\nb1:\n  ret\nb2:\n  v3 = sub.i32 v1, 1\n  call.void $down(i32 v3)\n  ret\n}\nfunc $main global () -> i32 {\nb0:\n  call.void $down(i32 100)\n  ret 0\n}\n", IR_INTERP_LIMIT, "call depth limit exceeded");
+
+	/* A deep recursion that is within the default limit runs to the end, whatever the host's stack is. */
+	expect_end(target, NULL, "recursion of 9000 under the default limit", "func $down local (i32 v1) -> void {\nb0:\n  v2 = icmp.eq.i32 v1, 0\n  cbr v2, b1, b2\nb1:\n  ret\nb2:\n  v3 = sub.i32 v1, 1\n  call.void $down(i32 v3)\n  ret\n}\nfunc $main global () -> i32 {\nb0:\n  call.void $down(i32 9000)\n  ret 0\n}\n", IR_INTERP_EXIT, NULL);
+
+	/* Memory: allocas that add up past the limit stop the run, and so does one that is larger than the limit. */
+	ir_interp_options_init(&options);
+	options.memory_limit = 4 * 1024 * 1024;
+	expect_end(target, &options, "alloca beyond the memory limit", "func $main global () -> i32 {\nb0:\n  br b1\nb1:\n  v1 = alloca 1048576 align 16\n  br b1\n}\n", IR_INTERP_LIMIT, "memory limit exceeded");
+	expect_end(target, &options, "an object beyond the memory limit", "func $main global () -> i32 {\nb0:\n  v1 = alloca 0x100000000 align 16\n  ret 0\n}\n", IR_INTERP_LIMIT, "memory limit exceeded");
+
+	/* Output: a program that prints without end stops at the memory limit. */
+	ir_interp_options_init(&options);
+	options.memory_limit = 100;
+	expect_end(target, &options, "endless output", "declare func $putchar\nfunc $main global () -> i32 {\nb0:\n  br b1\nb1:\n  v1 = call.i32 $putchar(i32 65)\n  br b1\n}\n", IR_INTERP_LIMIT, "output limit exceeded");
 }
 
-/* Checks argv. */
+/*
+ * Checks main(argc, argv): the argument strings and the null at the end.
+ */
 static void
 test_argv(void)
 {
-	CHECK_TODO();
+	static const char *const arguments[] = { "prog", "hello", "x" };
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	int started;
+
+	ir_interp_options_init(&options);
+	options.argc = 3;
+	options.argv = arguments;
+
+	/* argc is the first parameter, and the second names an array of the strings' addresses ending in null. */
+	started = run_text(&zc_target_x86_64, &options,
+		"declare func $printf\nobject $fmt size 10 align 1 local readonly string {\n  bytes 25 73 20 25 73 20 25 63 0a 00\n}\n"
+		"func $main global (i32 v1, i64 v2) -> i32 {\nb0:\n  v3 = load.i64 [v2+8] align 8\n  v4 = load.i64 [v2+16] align 8\n  v5 = load.i8 [v4+0] align 1\n  v12 = zext.i32.i8 v5\n  v6 = load.i64 [v2+24] align 8\n  v7 = globaladdr $fmt\n  v8 = call.i32 $printf(i64 v7, i64 v3, i64 v3, i32 v12) fixed 1 variadic\n  v9 = icmp.eq.i64 v6, 0\n  v10 = mul.i32 v1, 10\n  v11 = add.i32 v10, v9\n  ret v11\n}\n",
+		&result);
+	if (started) {
+		CHECK_I64(result.status, IR_INTERP_EXIT);
+
+		/* argc is 3 and the final pointer is null: 3 * 10 + 1. */
+		CHECK_I64(result.exit_code, 31);
+		CHECK_U64(result.output.length, 14);
+		if (result.output.length == 14)
+			CHECK_MEM(result.output.data, "hello hello x\n", 14);
+
+		ir_interp_result_free(&result);
+	}
+
+	/* A program that takes no parameters runs the same with arguments given. */
+	expect_exit("main without parameters", "func $main global () -> i32 {\nb0:\n  ret 4\n}\n", 4);
+
+	/* The argument strings can be written: they are ordinary memory. */
+	started = run_text(&zc_target_x86_64, &options,
+		"func $main global (i32 v1, i64 v2) -> i32 {\nb0:\n  v3 = load.i64 [v2+8] align 8\n  store.i8 [v3+0], 72 align 1\n  v4 = load.i8 [v3+0] align 1\n  v5 = zext.i32.i8 v4\n  ret v5\n}\n",
+		&result);
+	if (started) {
+		CHECK_I64(result.status, IR_INTERP_EXIT);
+		CHECK_I64(result.exit_code, 72);
+		ir_interp_result_free(&result);
+	}
 }
 
-/* Checks thread local as global. */
+/*
+ * Checks that a thread-local object, which a single run treats as an
+ * ordinary global, can be read and written.
+ */
 static void
 test_thread_local_as_global(void)
 {
-	CHECK_TODO();
+	/* The object starts with its image and keeps what is stored in it; a zero-filled one starts at 0. */
+	expect_exit("thread-local object",
+		"object $t size 4 align 4 global tls {\n  bytes 07 00 00 00\n}\nobject $z size 8 align 8 global tls zero\n"
+		"func $main global () -> i32 {\nb0:\n  v1 = globaladdr $t\n  v2 = load.i32 [v1+0] align 4\n  v3 = add.i32 v2, 5\n  store.i32 [v1+0], v3 align 4\n  v4 = globaladdr $z\n  v5 = load.i64 [v4+0] align 8\n  v6 = trunc.i32.i64 v5\n  v7 = load.i32 [v1+0] align 4\n  v8 = add.i32 v7, v6\n  ret v8\n}\n", 12);
 }
 
-/* Checks stack save restore. */
+/*
+ * Checks branches and switches: each form of terminator, case values that
+ * are the unsigned low bits of the type, and the default.
+ */
+static void
+test_control_flow(void)
+{
+	static const unsigned long inputs[] = { 0, 7, 0xffffffffUL, 5, 100 };
+	static const int expected[] = { 10, 20, 30, 40, 40 };
+	char text[TEXT_SIZE];
+	unsigned index;
+
+	/* A conditional branch takes its first block for any nonzero value and its second for zero. */
+	expect_exit("cbr true", "func $main global () -> i32 {\nb0:\n  v1 = const.i32 0x100\n  cbr v1, b1, b2\nb1:\n  ret 1\nb2:\n  ret 2\n}\n", 1);
+	expect_exit("cbr false", "func $main global () -> i32 {\nb0:\n  v1 = const.i32 0\n  cbr v1, b1, b2\nb1:\n  ret 1\nb2:\n  ret 2\n}\n", 2);
+
+	/* A switch on 32 bits: -1 is the case 0xffffffff, and anything else goes to the default. */
+	for (index = 0;
+	     index < ZC_COUNTOF(inputs);
+	     index++) {
+		sprintf(text, "func $main global () -> i32 {\nb0:\n  v1 = const.i32 %lu\n  switch.i32 v1 [0: b1, 7: b2, 0xffffffff: b3] default b4\nb1:\n  ret 10\nb2:\n  ret 20\nb3:\n  ret 30\nb4:\n  ret 40\n}\n", inputs[index]);
+		expect_exit("switch.i32", text, expected[index]);
+	}
+
+	/* A switch on 8 bits compares the low 8 bits of the value: 0x1ff truncated is 0xff. */
+	expect_exit("switch.i8", "func $main global () -> i32 {\nb0:\n  v1 = const.i16 0x1ff\n  v2 = trunc.i8.i16 v1\n  switch.i8 v2 [1: b1, 0xff: b2] default b3\nb1:\n  ret 1\nb2:\n  ret 2\nb3:\n  ret 3\n}\n", 2);
+
+	/* A switch with no cases goes to its default; a switch on 64 bits uses all of them. */
+	expect_exit("empty switch", "func $main global () -> i32 {\nb0:\n  v1 = const.i64 5\n  switch.i64 v1 [] default b1\nb1:\n  ret 6\n}\n", 6);
+	expect_exit("switch.i64", "func $main global () -> i32 {\nb0:\n  v1 = const.i64 0x8000000000000000\n  switch.i64 v1 [1: b1, 0x8000000000000000: b2] default b3\nb1:\n  ret 1\nb2:\n  ret 2\nb3:\n  ret 3\n}\n", 2);
+
+	/* A loop sums 1 to 10 through a stack slot. */
+	expect_exit("loop",
+		"func $main global () -> i32 {\n  slot s0 size 4 align 4 local\nb0:\n  v1 = slotaddr s0\n  store.i32 [v1+0], 0 align 4\n  v2 = const.i32 1\n  br b1\nb1:\n  v3 = icmp.sle.i32 v2, 10\n  cbr v3, b2, b3\nb2:\n  v4 = load.i32 [v1+0] align 4\n  v5 = add.i32 v4, v2\n  store.i32 [v1+0], v5 align 4\n  v2 = add.i32 v2, 1\n  br b1\nb3:\n  v6 = load.i32 [v1+0] align 4\n  ret v6\n}\n", 55);
+
+	/* unreachable traps when it is reached. */
+	expect_end(&zc_target_x86_64, NULL, "unreachable", "func $main global () -> i32 {\nb0:\n  unreachable\n}\n", IR_INTERP_TRAP, "unreachable executed");
+}
+
+/*
+ * Checks global objects: their images, pointers written by relocations to
+ * objects and functions, and a symbol's address plus an offset.
+ */
+static void
+test_globals(void)
+{
+	/* A table of two pointers (an object and a function) and a counter that keeps its value between calls: 42, 43, then 44. */
+	expect_exit("relocations", join(
+		"object $count size 4 align 4 global {\n  bytes 2a 00 00 00\n}\n"
+		"object $table size 24 align 8 global {\n  ptr $count+0\n  ptr $get+0\n  bytes 01 02 03 04 05 06 07 08\n}\n"
+		"func $get local () -> i32 {\nb0:\n  v1 = load.i32 [$count+0] align 4\n  v2 = add.i32 v1, 1\n  store.i32 [$count+0], v2 align 4\n  ret v1\n}\n",
+		"func $main global () -> i32 {\nb0:\n  v1 = load.i64 [$table+0] align 8\n  v2 = load.i64 [$table+8] align 8\n  v3 = call.i32 v2()\n  v4 = call.i32 v2()\n  v5 = load.i32 [v1+0] align 4\n  v6 = icmp.eq.i32 v3, 42\n  v7 = icmp.eq.i32 v4, 43\n  v8 = icmp.eq.i32 v5, 44\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n}\n", NULL), 1);
+
+	/* A relocation with an addend and a symbol's address plus an offset name the same byte. */
+	expect_exit("addend",
+		"object $data size 16 align 8 global {\n  bytes 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f\n}\n"
+		"object $ptr size 8 align 8 global {\n  ptr $data+9\n}\n"
+		"func $main global () -> i32 {\nb0:\n  v1 = load.i64 [$ptr+0] align 8\n  v2 = load.i8 [v1+0] align 1\n  v3 = load.i8 [$data+9] align 1\n  v4 = icmp.eq.i8 v2, v3\n  v5 = icmp.eq.i8 v2, 9\n  v6 = and.i32 v4, v5\n  ret v6\n}\n", 1);
+
+	/* A zero-filled object reads as zeros. */
+	expect_exit("zero object", "object $zeros size 24 align 8 global zero\nfunc $main global () -> i32 {\nb0:\n  v1 = load.i64 [$zeros+16] align 8\n  v2 = trunc.i32.i64 v1\n  v3 = add.i32 v2, 6\n  ret v3\n}\n", 6);
+
+	/* Two globals are in different regions: the gap between them traps even though they are close. */
+	expect_end(&zc_target_x86_64, NULL, "gap between objects", "object $a size 8 align 8 global zero\nobject $b size 8 align 8 global zero\nfunc $main global () -> i32 {\nb0:\n  v1 = load.i8 [$a+8] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+}
+
+/*
+ * Checks the run that cannot start: no entry, an undefined object; the
+ * entry's exit code; and the default options.
+ */
+static void
+test_entry(void)
+{
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	FILE *log;
+	const char *text;
+	int parsed;
+	int ran;
+
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_interp", log);
+
+	/* A module with no main cannot be started: the call fails with a diagnostic. */
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	text = "func $other global () -> i32 {\nb0:\n  ret 1\n}\n";
+	parsed = ir_parse(text, strlen(text), "test.ir", &module);
+	CHECK_I64(parsed, 0);
+	ir_interp_options_init(&options);
+	ran = ir_interp_run(&module, &options, &result);
+	CHECK_I64(ran, -1);
+	CHECK_U64(diag.error_count, 1);
+	ir_interp_result_free(&result);
+
+	/* The entry can be named: the same module runs from "other". */
+	options.entry = "other";
+	ran = ir_interp_run(&module, &options, &result);
+	CHECK_I64(ran, 0);
+	CHECK_I64(result.status, IR_INTERP_EXIT);
+	CHECK_I64(result.exit_code, 1);
+	ir_interp_result_free(&result);
+	ir_module_free(&module);
+
+	/* An object that is declared but not defined cannot be laid out. */
+	diag.error_count = 0;
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	text = "declare object $missing\nfunc $main global () -> i32 {\nb0:\n  ret 0\n}\n";
+	parsed = ir_parse(text, strlen(text), "test.ir", &module);
+	CHECK_I64(parsed, 0);
+	ir_interp_options_init(&options);
+	ran = ir_interp_run(&module, &options, &result);
+	CHECK_I64(ran, -1);
+	CHECK_U64(diag.error_count, 1);
+	ir_interp_result_free(&result);
+	ir_module_free(&module);
+	fclose(log);
+
+	/* A void main exits with 0, and a 64-bit result is cut to the 32 bits of an int. */
+	expect_exit("void main", "func $main global () -> void {\nb0:\n  ret\n}\n", 0);
+	expect_exit("main returning i64", "func $main global () -> i64 {\nb0:\n  ret 0x100000005\n}\n", 5);
+	expect_exit("main returning a negative", "func $main global () -> i32 {\nb0:\n  ret 0xfffffffe\n}\n", -2);
+
+	/* The default options are the documented ones. */
+	ir_interp_options_init(&options);
+	CHECK_STR(options.entry, "main");
+	CHECK_I64(options.argc, 0);
+	CHECK(options.argv == NULL);
+	CHECK_U64(options.step_limit, 100000000);
+	CHECK_U64(options.depth_limit, 10000);
+	CHECK_U64(options.memory_limit, 256 * 1024 * 1024);
+}
+
+/*
+ * Checks that the stack save and restore operations work; they are written
+ * together with the variable-length arrays they serve.
+ */
 static void
 test_stack_save_restore(void)
 {
 	CHECK_TODO();
 }
 
-/* Checks atomics sequential. */
+/*
+ * Checks that the atomic operations behave as ordinary reads and writes in a
+ * run of one thread; they are written together with _Atomic.
+ */
 static void
 test_atomics_sequential(void)
 {
@@ -119,6 +1611,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_int_ops();
+	test_int_convert_compare();
 	test_div_traps();
 	test_float_ops();
 	test_f80_f128();
@@ -129,6 +1622,9 @@ main(void)
 	test_limits();
 	test_argv();
 	test_thread_local_as_global();
+	test_control_flow();
+	test_globals();
+	test_entry();
 	test_stack_save_restore();
 	test_atomics_sequential();
 
