@@ -306,6 +306,8 @@ static intptr_t sys_thread_cancel_call(const uintptr_t args[6]);
 static intptr_t sys_usync_call(const uintptr_t args[6]);
 static intptr_t sys_sigsuspend_call(const uintptr_t args[6]);
 static intptr_t sys_sigreturn_call(const uintptr_t args[6]);
+static int sigreturn_find_level(uint32_t token, uintptr_t user_context, unsigned *index);
+static void sigreturn_unwind_above(unsigned index);
 static intptr_t sys_dup_call(const uintptr_t args[6]);
 static intptr_t sys_dup2_call(const uintptr_t args[6], int is_dup3);
 static intptr_t sys_fcntl_call(const uintptr_t args[6]);
@@ -8548,20 +8550,28 @@ sys_sigreturn_call(
 	uint32_t restart_number;
 	uintptr_t restart_args[HAL_SYSCALL_ARGS];
 	unsigned long irq;
+	unsigned index;
 	int restart;
 	int error;
 
-	/* The token and context must match the innermost signal level. */
+	/* Refuses a return without a token, a context or a handler to leave. */
 	if (curthread == NULL ||
 	    args[0] == 0 ||
 	    args[1] == 0 ||
-	    curthread->signal_depth == 0 ||
-	    (uint32_t)args[0] != curthread->signal_token)
+	    curthread->signal_depth == 0)
 		return -EINVAL;
-	level = &curthread->signal_levels[curthread->signal_depth - 1U];
-	if (level->token != (uint32_t)args[0] ||
-	    level->user_ucontext != args[1])
-		return -EINVAL;
+
+	/*
+	 * Finds the handler level the token and the context name.  It is the
+	 * innermost one unless handlers entered above it were left by
+	 * longjmp(), which no sigreturn ever retires.
+	 */
+	error = sigreturn_find_level((uint32_t)args[0], args[1], &index);
+	if (error != 0)
+		return -error;
+
+	/* Reads the context the handler hands back. */
+	level = &curthread->signal_levels[index];
 	error = copyin(args[1], &context, sizeof(context));
 	if (error != 0)
 		return -error;
@@ -8576,6 +8586,9 @@ sys_sigreturn_call(
 	context.uc_sigmask = level->saved_ucontext.uc_sigmask;
 	if (kern_memcmp(&context, &level->saved_ucontext, sizeof(context)) != 0)
 		return -EINVAL;
+
+	/* Retires the levels of the handlers that were left without a return. */
+	sigreturn_unwind_above(index);
 
 	/* Restores the machine state and pops the signal level. */
 	restart = level->restart_on_return != 0;
@@ -8610,6 +8623,83 @@ sys_sigreturn_call(
 	}
 
 	return restored;
+}
+
+/* Finds the live handler level that a sigreturn's token and context name. */
+static int
+sigreturn_find_level(
+	uint32_t token,
+	uintptr_t user_context,
+	unsigned *index)
+{
+	const struct thread_signal_level *level;
+	unsigned candidate;
+
+	/* Searches the levels from the innermost one outward. */
+	candidate = curthread->signal_depth;
+	while (candidate > 0) {
+		candidate--;
+		level = &curthread->signal_levels[candidate];
+
+		/* Every live level holds a token of its own, so the token names one. */
+		if (level->token != token)
+			continue;
+
+		/* Refuses a context other than the one written for that level. */
+		if (level->user_ucontext != user_context)
+			return EINVAL;
+
+		/* Succeeded: reports the level the return leaves. */
+		*index = candidate;
+		return 0;
+	}
+
+	/* No live level holds the token. */
+	return EINVAL;
+}
+
+/*
+ * Retires the handler levels above the one a sigreturn leaves.
+ *
+ * Their handlers were left by longjmp() into the handler below them, so
+ * nothing they saved is ever resumed.  The HAL keeps its saved contexts
+ * as a stack, so they are popped in order; each pop writes a stale
+ * context into the frame, and the return of the named level replaces it
+ * right after.
+ */
+static void
+sigreturn_unwind_above(
+	unsigned index)
+{
+	struct thread_signal_level *level;
+	intptr_t discarded;
+	unsigned top;
+	int error;
+
+	/* Pops every level above the named one, the innermost first. */
+	while (curthread->signal_depth > index + 1U) {
+		top = curthread->signal_depth - 1U;
+		level = &curthread->signal_levels[top];
+
+		/*
+		 * Drops the context the HAL saved for the level.  The HAL and
+		 * the thread push and pop their levels together, so a refusal
+		 * means they disagree, and the frame may already hold a stale
+		 * context the thread must not resume.
+		 */
+		error = hal_task_signal_return(level->token, &discarded);
+		if (error != 0)
+			exit1_signal(SIGSEGV);
+
+		/* A level that moved onto the alternate stack gives it up. */
+		if (level->used_altstack && curthread->signal_on_altstack_depth != 0)
+			curthread->signal_on_altstack_depth--;
+
+		/* Retires the level and exposes the token of the one below. */
+		kern_memset(level, 0, sizeof(*level));
+		curthread->signal_depth = top;
+		curthread->signal_token = curthread->signal_levels[top - 1U].token;
+	}
 }
 
 /*

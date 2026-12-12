@@ -252,6 +252,7 @@ hal_task_fork_current(
 	uintptr_t *resume;
 	void *running_fpregs;
 	void *child_fpregs;
+	unsigned depth;
 
 	/* Requires an active user frame and a user child address space. */
 	if (current_task == NULL ||
@@ -296,6 +297,22 @@ hal_task_fork_current(
 	child_fpregs = task_fpregs(child);
 	running_fpregs = task_fpregs(current_task);
 	hal_memcpy(child_fpregs, running_fpregs, 512U);
+
+	/*
+	 * Copies the contexts saved by the signal handlers the parent is
+	 * inside.  A fork in a handler leaves the child in the same handler,
+	 * and its return from it restores the context of the copy.
+	 */
+	for (depth = 0; depth < current_task->signal_depth; depth++) {
+		child->signal_frame[depth] = current_task->signal_frame[depth];
+		child_fpregs = task_signal_fpregs(child, depth);
+		running_fpregs = task_signal_fpregs(current_task, depth);
+		hal_memcpy(child_fpregs, running_fpregs, 512U);
+		child->signal_token[depth] = current_task->signal_token[depth];
+	}
+
+	/* The child is as many handlers deep as the parent. */
+	child->signal_depth = current_task->signal_depth;
 
 	/* Returns the complete child context. */
 	return child;

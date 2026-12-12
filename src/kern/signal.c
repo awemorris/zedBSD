@@ -707,7 +707,9 @@ signal_kill(
  * Copies the signal state of a parent into a forked child.
  *
  * The actions, mask, and alternate stack are inherited; nothing pending
- * is.
+ * is.  A fork inside a signal handler leaves the child inside the same
+ * handlers, so the handler levels are inherited too, and the child's
+ * return from a handler is accepted as the parent's would be.
  */
 void
 signal_fork(
@@ -734,17 +736,27 @@ signal_fork(
 	child_thread->signal_mask = parent_thread->signal_mask;
 	child_thread->signal_pending = 0;
 	kern_memset(child_thread->signal_info, 0, sizeof(child_thread->signal_info));
-	child_thread->signal_token = 0;
-	child_thread->signal_token_counter = 0;
-	child_thread->signal_depth = 0;
 	child_thread->signal_altstack_base = parent_thread->signal_altstack_base;
 	child_thread->signal_altstack_size = parent_thread->signal_altstack_size;
 	child_thread->signal_altstack_flags = parent_thread->signal_altstack_flags;
-	child_thread->signal_on_altstack_depth = 0;
 	child_thread->signal_wait_set = 0;
 	child_thread->signal_waiting = 0;
-	kern_memset(child_thread->signal_levels, 0,
+
+	/*
+	 * The thread inherits the handler levels it forked inside, matching
+	 * the saved contexts the HAL copied into the child's task.  The token
+	 * counter goes with them so that a handler the child enters later
+	 * never reuses a token one of those levels holds.
+	 */
+	child_thread->signal_token = parent_thread->signal_token;
+	child_thread->signal_token_counter = parent_thread->signal_token_counter;
+	child_thread->signal_depth = parent_thread->signal_depth;
+	kern_memcpy(child_thread->signal_levels, parent_thread->signal_levels,
 	    sizeof(child_thread->signal_levels));
+	child_thread->signal_on_altstack_depth =
+	    parent_thread->signal_on_altstack_depth;
+
+	/* The child's fork returns normally, with no system call to restart. */
 	child_thread->syscall_restart_valid = 0;
 	child_thread->syscall_redispatch_valid = 0;
 }

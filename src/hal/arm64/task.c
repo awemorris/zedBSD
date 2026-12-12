@@ -240,6 +240,7 @@ hal_task_fork_current(
 	struct arm64_task *parent;
 	struct arm64_task *child;
 	uint64_t *resume;
+	unsigned depth;
 
 	/* Only a user task inside a system call has a frame to duplicate. */
 	parent = running_task();
@@ -277,6 +278,22 @@ hal_task_fork_current(
 	child->tls = parent->tls;
 	arm64_fp_save(parent->fpregs);
 	hal_memcpy(child->fpregs, parent->fpregs, sizeof(child->fpregs));
+
+	/*
+	 * Copies the contexts saved by the signal handlers the parent is
+	 * inside.  A fork in a handler leaves the child in the same handler,
+	 * and its return from it restores the context of the copy.
+	 */
+	for (depth = 0; depth < parent->signal_depth; depth++) {
+		child->signal_frame[depth] = parent->signal_frame[depth];
+		hal_memcpy(child->signal_fpregs[depth],
+			   parent->signal_fpregs[depth],
+			   sizeof(child->signal_fpregs[depth]));
+		child->signal_token[depth] = parent->signal_token[depth];
+	}
+
+	/* The child is as many handlers deep as the parent. */
+	child->signal_depth = parent->signal_depth;
 
 	/* Succeeded: the child is ready to be switched to. */
 	return child;
