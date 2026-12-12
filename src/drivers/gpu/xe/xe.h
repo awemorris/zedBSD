@@ -834,6 +834,20 @@ drv_xe_ggtt_bind(
 	uint64_t *ggtt_address);
 
 /*
+ * Maps a contiguous run of system memory into the GGTT at an address that
+ * is a multiple of alignment (a power of two, at least a page), as
+ * drv_xe_ggtt_bind() does otherwise (ggtt.c).
+ */
+int
+drv_xe_ggtt_bind_aligned(
+	struct xe_device *device,
+	uint64_t bus_address,
+	uint64_t bytes,
+	unsigned pat_index,
+	uint64_t alignment,
+	uint64_t *ggtt_address);
+
+/*
  * Points a bound run's entries back at the scratch page and frees its
  * range (ggtt.c).
  */
@@ -867,6 +881,17 @@ drv_xe_object_bind(
 	struct xe_device *device,
 	struct xe_object *object,
 	unsigned pat_index);
+
+/*
+ * Binds a kernel object into the GGTT with a page attribute index at an
+ * address that is a multiple of alignment (object.c).
+ */
+int
+drv_xe_object_bind_aligned(
+	struct xe_device *device,
+	struct xe_object *object,
+	unsigned pat_index,
+	uint64_t alignment);
 
 /*
  * Unbinds a kernel object if it is bound and gives its memory back

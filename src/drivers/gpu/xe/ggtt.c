@@ -161,7 +161,7 @@ drv_xe_ggtt_fini(
 
 /*
  * Maps a contiguous run of system memory into the GGTT where the GuC can
- * reach it.
+ * reach it, on a page.
  */
 int
 drv_xe_ggtt_bind(
@@ -169,6 +169,30 @@ drv_xe_ggtt_bind(
 	uint64_t bus_address,
 	uint64_t bytes,
 	unsigned pat_index,
+	uint64_t *ggtt_address)
+{
+	int error;
+
+	/* Any page will do. */
+	error = drv_xe_ggtt_bind_aligned(device, bus_address, bytes, pat_index, XE_GGTT_ALIGNMENT, ggtt_address);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run is reachable at its GGTT address. */
+	return 0;
+}
+
+/*
+ * Maps a contiguous run of system memory into the GGTT at an address that
+ * is a multiple of alignment.
+ */
+int
+drv_xe_ggtt_bind_aligned(
+	struct xe_device *device,
+	uint64_t bus_address,
+	uint64_t bytes,
+	unsigned pat_index,
+	uint64_t alignment,
 	uint64_t *ggtt_address)
 {
 	struct xe_memory *memory;
@@ -179,8 +203,10 @@ drv_xe_ggtt_bind(
 
 	memory = &device->memory;
 
-	/* A run must be whole pages. */
+	/* A run must be whole pages, at an alignment of whole pages. */
 	if (bytes == 0U || (bytes % XE_PAGE_BYTES) != 0U)
+		return EINVAL;
+	if (alignment < XE_GGTT_ALIGNMENT || (alignment & (alignment - 1U)) != 0U)
 		return EINVAL;
 
 	/* Its first page's entry must encode: the address is a page and the index one a GGTT entry names. */
@@ -202,8 +228,8 @@ drv_xe_ggtt_bind(
 		return ENODEV;
 	}
 
-	/* Takes the lowest free range that fits. */
-	error = drv_xe_range_allocate(&memory->ggtt, bytes, XE_GGTT_ALIGNMENT, XE_RANGE_OBJECT, &first);
+	/* Takes the lowest free range that fits at the alignment. */
+	error = drv_xe_range_allocate(&memory->ggtt, bytes, alignment, XE_RANGE_OBJECT, &first);
 	if (error != 0) {
 		mutex_unlock(&memory->ggtt_lock);
 

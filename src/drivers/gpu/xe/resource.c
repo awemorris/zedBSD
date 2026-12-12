@@ -35,13 +35,19 @@
  * owner's page attribute, that holds the owner's pages and frees only
  * itself.  The pages go back when the last holder (the owner until its
  * destroy, an export until its release, an alias until its destroy) lets
- * go, unless a holder's translations could not be proven gone.  The node
- * names no image layouts of its own (the executor draws every colour
- * image in linear rows), so what it shares is linear rows.
+ * go, unless a holder's translations could not be proven gone.
+ *
+ * The first export of a blob with an image's description records it with
+ * the owner's pages, and every later export of them must give the same
+ * one: an alias and its owner hold one image, which a display presenting
+ * either lays out as recorded.  Besides linear rows the node names Intel's
+ * Tile4 for the RGB images it shares and its display scans out
+ * (image-layout.h); the executor draws and samples linear rows only.
  */
 
 #include "session.h"
 #include "display/bootfb.h"
+#include "display/native.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -67,6 +73,9 @@ static void xe_share_release(void *opaque, void *shared);
 static int xe_share_import(void *opaque, void *private_session, void *shared, uint32_t flags, void **result, uint32_t *resource_id);
 static void xe_object_hold(struct xe_user_object *owner);
 static void xe_object_let_go(struct xe_user_object *owner);
+static int xe_image_same(const struct gpu_image_descriptor *kept, const struct gpu_image_descriptor *image);
+static int xe_image_layout(void *opaque, const struct gpu_image_descriptor *image, uint64_t *bytes);
+static int xe_image_layouts(void *opaque, void *private_session, struct gpu_image_layouts *request);
 
 /*
  * The sharing operations of the node.  Its display copies every frame,
@@ -78,6 +87,18 @@ static const struct drv_gpu_share_ops xe_share_ops = {
 	xe_share_release,
 	xe_share_import,
 	NULL,
+	NULL
+};
+
+/*
+ * The image layouts of the node besides linear rows: Tile4 for the RGB
+ * images it shares and its display scans out.  An NV12 picture that names
+ * no layout is not described (the executor binds no picture to a blob),
+ * so such an export fails.
+ */
+const struct drv_gpu_layout_ops drv_xe_layout_ops = {
+	xe_image_layout,
+	xe_image_layouts,
 	NULL
 };
 
@@ -517,7 +538,9 @@ xe_resource_map(
 /*
  * Exports a blob to the other opens of the node: one more holder of its
  * pages, which outlive the blob's destroy until the export is released.
- * An alias exports its owner's pages.
+ * An alias exports its owner's pages.  An image's description (the core
+ * checked it) is recorded with the pages the first time and must be the
+ * same every later time; EINVAL otherwise.
  */
 static int
 xe_share_export(
@@ -527,18 +550,39 @@ xe_share_export(
 	const struct gpu_image_descriptor *image,
 	void **result)
 {
+	struct xe_device *device;
 	struct xe_user_object *object;
 	struct xe_user_object *owner;
+	int same;
 
-	UNUSED_PARAMETER(opaque);
 	UNUSED_PARAMETER(private_session);
-	UNUSED_PARAMETER(image);
+
+	device = opaque;
 
 	/* The pages' owner: the object, or the owner of the alias it is. */
 	object = private_object;
 	owner = object;
 	if (object->alias_of != NULL)
 		owner = object->alias_of;
+
+	/* The image the pages hold: recorded the first time, the same every later time, under the node's lock. */
+	if (image != NULL) {
+		mutex_lock(&device->node->lock);
+
+		same = 1;
+		if (owner->described != 0U)
+			same = xe_image_same(&owner->image, image);
+		if (!same) {
+			mutex_unlock(&device->node->lock);
+			return EINVAL;
+		}
+		if (owner->described == 0U) {
+			owner->image = *image;
+			__atomic_store_n(&owner->described, 1U, __ATOMIC_RELEASE);
+		}
+
+		mutex_unlock(&device->node->lock);
+	}
 
 	/* The export holds the owner's pages until its release. */
 	xe_object_hold(owner);
@@ -722,6 +766,126 @@ xe_object_let_go(
 		(void)kern_pmem_free(&owner->run);
 
 	kern_free(owner);
+}
+
+/*
+ * Lays out a frame a display presents from an object (see session.h).
+ */
+int
+drv_xe_frame_layout(
+	const struct xe_user_object *frame,
+	const struct gpu_display_present *request,
+	struct xe_frame_layout *layout)
+{
+	const struct xe_user_object *owner;
+	const struct gpu_image_descriptor *image;
+	uint32_t described;
+
+	/* The pages' owner holds the image recorded at their export. */
+	owner = frame;
+	if (frame->alias_of != NULL)
+		owner = frame->alias_of;
+	described = __atomic_load_n(&owner->described, __ATOMIC_ACQUIRE);
+
+	/* Linear rows as the presentation says, unless the record names Tile4. */
+	layout->offset = request->offset;
+	layout->stride = request->stride;
+	layout->width = request->width;
+	layout->height = request->height;
+	layout->format = request->format;
+	layout->tile4 = 0;
+	if (described == 0U || owner->image.tiling != GPU_IMAGE_INTEL_TILE_4)
+		return 0;
+
+	/* A Tile4 image is presented where it was recorded, in its format, within its extent. */
+	image = &owner->image;
+	if (request->offset != image->offset ||
+	    request->stride != image->stride ||
+	    request->format != image->format ||
+	    request->width > image->width ||
+	    request->height > image->height)
+		return EINVAL;
+
+	/* Succeeded: the frame is the recorded image's top-left part, in Tile4. */
+	layout->tile4 = 1;
+	return 0;
+}
+
+/*
+ * Tells whether a description names the image recorded: every field a
+ * reader lays the image out by.
+ */
+static int
+xe_image_same(
+	const struct gpu_image_descriptor *kept,
+	const struct gpu_image_descriptor *image)
+{
+	/* The extent and the format. */
+	if (kept->width != image->width || kept->height != image->height || kept->format != image->format)
+		return 0;
+
+	/* Where the rows lie. */
+	if (kept->stride != image->stride || kept->offset != image->offset)
+		return 0;
+
+	/* The layout and its variant. */
+	if (kept->tiling != image->tiling || kept->layout_parameter != image->layout_parameter)
+		return 0;
+
+	/* Succeeded: the same image. */
+	return 1;
+}
+
+/*
+ * Checks a description of an image in a layout other than linear rows
+ * and reports the bytes it takes from its offset: Tile4 for 32-bit RGB
+ * only (image-layout.h); EOPNOTSUPP for anything else.  Touches no
+ * hardware and takes no lock.
+ */
+static int
+xe_image_layout(
+	void *opaque,
+	const struct gpu_image_descriptor *image,
+	uint64_t *bytes)
+{
+	int error;
+
+	UNUSED_PARAMETER(opaque);
+
+	/* The bytes of Tile4's whole rows of tiles. */
+	error = xe_image_tile4_bytes(image, bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the image's bytes. */
+	return 0;
+}
+
+/*
+ * Answers the layouts of an image: Tile4 first for sharing and the
+ * display's scanout while the plane is flipped natively (the copies take
+ * Tile4 too, but slowly), then linear rows; linear rows alone for drawing,
+ * sampling and NV12.
+ */
+static int
+xe_image_layouts(
+	void *opaque,
+	void *private_session,
+	struct gpu_image_layouts *request)
+{
+	struct xe_device *device;
+	int native;
+
+	UNUSED_PARAMETER(private_session);
+
+	device = opaque;
+
+	/* Whether the display scans Tile4 frames out where they lie. */
+	native = drv_xe_native_ready(device);
+
+	/* Succeeded: the node's layouts, fastest first. */
+	xe_image_layouts_answer(device->node->ops.capabilities, native, request);
+	return 0;
 }
 
 /* Checks that a byte range lies inside an object: 0 or EINVAL. */

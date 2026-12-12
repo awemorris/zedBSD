@@ -82,18 +82,41 @@ drv_xe_object_bind(
 {
 	int error;
 
+	/* Any page will do. */
+	error = drv_xe_object_bind_aligned(device, object, pat_index, XE_PAGE_BYTES);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the GPU reaches the object at its GGTT address. */
+	return 0;
+}
+
+/*
+ * Binds a kernel object into the GGTT with a page attribute index at an
+ * address that is a multiple of alignment.
+ */
+int
+drv_xe_object_bind_aligned(
+	struct xe_device *device,
+	struct xe_object *object,
+	unsigned pat_index,
+	uint64_t alignment)
+{
+	int error;
+
 	/* An object without memory, or already bound, is refused. */
 	if (object->allocated == 0U)
 		return EINVAL;
 	if (object->bound != 0U)
 		return EBUSY;
 
-	/* Maps the object's run into the GGTT. */
-	error = drv_xe_ggtt_bind(device,
-				 object->buffer.device_address,
-				 object->bytes,
-				 pat_index,
-				 &object->ggtt_address);
+	/* Maps the object's run into the GGTT at the alignment. */
+	error = drv_xe_ggtt_bind_aligned(device,
+					 object->buffer.device_address,
+					 object->bytes,
+					 pat_index,
+					 alignment,
+					 &object->ggtt_address);
 	if (error != 0)
 		return error;
 

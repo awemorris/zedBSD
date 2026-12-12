@@ -33,6 +33,7 @@
 #define DRIVERS_GPU_XE_SESSION_H
 
 #include "xe.h"
+#include "image-layout.h"
 #include <drivers/gpu/gpu.h>
 #include <kern/lock.h>
 #include <kern/pmem.h>
@@ -99,6 +100,7 @@
 				 GPU_CAP_MAPPING | \
 				 GPU_CAP_SHARE)
 
+struct gpu_display_present;
 struct xe_session;
 struct xe_vk_device;
 struct xe_vk_session;
@@ -125,6 +127,13 @@ struct xe_vk_session;
  * pages_retained is set on the owner, before its holder lets go, by any
  * holder whose translations could not be proven gone: the pages are then
  * kept for good.
+ *
+ * The image an owner's pages hold, as the first export with a description
+ * gave it (image, valid once described is nonzero), is the same for every
+ * export, alias and re-export of them: a later export with another
+ * description is refused.  It is written once, under the node's lock,
+ * before described is set with release ordering, and never changes; a
+ * reader that sees described set reads it without the lock.
  */
 struct xe_user_object {
 	struct xe_session *session;
@@ -146,6 +155,9 @@ struct xe_user_object {
 	struct xe_user_object *alias_of;
 	uint32_t holders;
 	uint32_t pages_retained;
+	/* The image the pages hold, as the first export with a description recorded it. */
+	struct gpu_image_descriptor image;
+	uint32_t described;
 };
 
 /*
@@ -313,6 +325,26 @@ drv_xe_user_object_hold(
 void
 drv_xe_user_object_let_go(
 	struct xe_user_object *owner);
+
+/*
+ * The image layouts the node names besides linear rows: Tile4 for the RGB
+ * images it shares and its display scans out (resource.c, image-layout.h).
+ */
+extern const struct drv_gpu_layout_ops drv_xe_layout_ops;
+
+/*
+ * Lays out a frame a display presents from an object: where its blob's
+ * export recorded it when the record names Tile4 (the presentation must
+ * then name the record's offset, stride and format and no more than its
+ * extent), else linear rows as the presentation says (resource.c).
+ * Returns 0, or EINVAL for a presentation of a Tile4 image that is not
+ * the image recorded.
+ */
+int
+drv_xe_frame_layout(
+	const struct xe_user_object *frame,
+	const struct gpu_display_present *request,
+	struct xe_frame_layout *layout);
 
 /*
  * Writes back and drops the CPU's cached lines of a range of memory, so a

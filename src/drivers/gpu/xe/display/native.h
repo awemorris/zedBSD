@@ -26,6 +26,7 @@
 struct gpu_display_present;
 struct xe_bootfb_layout;
 struct xe_device;
+struct xe_frame_layout;
 struct xe_user_object;
 
 /* What a firmware's plane must be for the driver to take it over (drv_xe_native_check()). */
@@ -96,16 +97,18 @@ drv_xe_native_lease_start(
 	struct xe_device *device);
 
 /*
- * Shows a frame by flipping the plane (the caller holds the display's
- * lease lock).  Returns 0 once the flip is armed (and, for a frame
- * scanned out where it lies, latched), or EIO when the flips failed and
- * the caller copies instead.
+ * Shows a frame, laid out in its object as layout says (linear rows or
+ * Tile4), by flipping the plane (the caller holds the display's lease
+ * lock).  Returns 0 once the flip is armed (and, for a frame scanned out
+ * where it lies, latched), or EIO when the flips failed and the caller
+ * copies instead.
  */
 int
 drv_xe_native_present(
 	struct xe_device *device,
 	struct xe_user_object *frame,
-	const struct gpu_display_present *request);
+	const struct gpu_display_present *request,
+	const struct xe_frame_layout *layout);
 
 /*
  * Waits until the newest flip has latched, for at most timeout_ns.
@@ -180,6 +183,39 @@ drv_xe_native_direct_fits(
 	uint32_t stride,
 	uint32_t width,
 	uint32_t height);
+
+/*
+ * Reports nonzero when a Tile4 frame can be scanned out where it lies
+ * through a display page table: at least the plane's extent, its rows of
+ * tiles whole tiles across that the plane takes, starting on a tile,
+ * every row of tiles inside its object.
+ */
+int
+drv_xe_native_tile4_fits(
+	uint32_t plane_width,
+	uint32_t plane_height,
+	uint64_t object_bytes,
+	uint64_t offset,
+	uint32_t stride,
+	uint32_t width,
+	uint32_t height);
+
+/* Reports the bytes of the display page table that maps the pages of an image of the given bytes, whole pages. */
+uint64_t
+drv_xe_native_dpt_bytes(
+	uint64_t image_bytes);
+
+/*
+ * Fills a display page table: one GGTT-format entry per page of the
+ * image's bytes, from the bus address of its first page, with a page
+ * attribute index.  Returns 0, or the encoding's EINVAL.
+ */
+int
+drv_xe_native_dpt_fill(
+	uint64_t *table,
+	uint64_t bus_address,
+	uint64_t image_bytes,
+	unsigned pat_index);
 
 /* Works out the refresh in millihertz from frames counted over a time in microseconds (0 when nothing was counted). */
 uint32_t

@@ -24,7 +24,8 @@
  * session's memory, which is one physically contiguous run in the direct
  * map, and writes its rows into the framebuffer through a write-combining
  * view, swapping red and blue when the framebuffer's order is not the
- * frame's.  Memory the GPU writes without snooping the CPU's caches has
+ * frame's; a shared frame whose export recorded a Tile4 image is gathered
+ * from its tiles.  Memory the GPU writes without snooping the CPU's caches has
  * its lines dropped first, so the CPU reads what the GPU wrote.  A frame
  * larger than the framebuffer is clipped to its top-left; a smaller one
  * leaves the rest as the claim cleared it.  The GPU takes no part, so a
@@ -37,6 +38,7 @@
 
 #include "bootfb.h"
 #include "native.h"
+#include "../image-layout.h"
 #include "../session.h"
 #include <kern/kcrt.h>
 
@@ -188,7 +190,7 @@ static const struct drv_gpu_scanout_ops xe_bootfb_scanout_ops = {
 };
 
 static int xe_bootfb_view(struct xe_bootfb *bootfb);
-static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object *frame, const struct gpu_display_present *request, uint32_t copy_width, uint32_t copy_height);
+static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t copy_width, uint32_t copy_height);
 static void xe_bootfb_clear(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
@@ -845,6 +847,7 @@ xe_bootfb_present(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	struct xe_user_object *frame;
+	struct xe_frame_layout layout;
 	uint32_t copy_width;
 	uint32_t copy_height;
 	uint64_t started;
@@ -855,6 +858,11 @@ xe_bootfb_present(
 	device = opaque;
 	bootfb = device->bootfb;
 	frame = private_object;
+
+	/* Where the frame lies: linear rows as presented, or the Tile4 image its export recorded. */
+	error = drv_xe_frame_layout(frame, request, &layout);
+	if (error != 0)
+		return error;
 
 	/* Checks the lease and the frame, and shows it, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
@@ -883,9 +891,9 @@ xe_bootfb_present(
 	error = EIO;
 	native = drv_xe_native_ready(device);
 	if (native)
-		error = drv_xe_native_present(device, frame, request);
+		error = drv_xe_native_present(device, frame, request, &layout);
 	if (error != 0)
-		xe_bootfb_copy(bootfb, frame, request, copy_width, copy_height);
+		xe_bootfb_copy(bootfb, frame, &layout, copy_width, copy_height);
 	shown = sched_ticks();
 
 	/*
@@ -1191,43 +1199,66 @@ xe_bootfb_view(
 }
 
 /*
- * Copies the frame's rows on to the framebuffer, in its order.
+ * Copies the frame's rows on to the framebuffer, in its order: a linear
+ * frame's rows whole, a Tile4 frame's rows in runs of four pixels
+ * gathered from its tiles.
  *
  * The frame is in the session's memory, which the CPU reads through the
  * direct map; when the GPU wrote it without snooping the CPU's caches, the
  * rows' lines are dropped first, so no line read before the GPU wrote
  * hides what it wrote.  The caller holds the lease mutex and has clipped
- * the extent; the core checked that the frame lies in the object.
+ * the extent; the core checked that a linear frame lies in the object, and
+ * the export that recorded a Tile4 image that the image does.
  */
 static void
 xe_bootfb_copy(
 	struct xe_bootfb *bootfb,
 	const struct xe_user_object *frame,
-	const struct gpu_display_present *request,
+	const struct xe_frame_layout *layout,
 	uint32_t copy_width,
 	uint32_t copy_height)
 {
-	const uint8_t *rows;
+	const uint8_t *start;
 	const uint32_t *source;
 	volatile uint32_t *destination;
+	uint64_t span;
+	uint32_t columns;
 	uint32_t row;
+	uint32_t x;
 	int swap;
 
-	/* The frame's first row in the direct map. */
-	rows = (const uint8_t *)frame->address + request->offset;
+	/* The frame's first byte in the direct map, and the bytes the copy reads: its rows, or its rows of tiles. */
+	start = (const uint8_t *)frame->address + layout->offset;
+	span = (uint64_t)layout->stride * copy_height;
+	if (layout->tile4)
+		span = (uint64_t)layout->stride * xe_image_align(copy_height, XE_TILE4_ROWS);
 
 	/* Drops the CPU's lines of the rows the GPU wrote without snooping. */
 	if (frame->write_combine != 0U)
-		drv_xe_cpu_flush(rows, (size_t)request->stride * copy_height);
+		drv_xe_cpu_flush(start, (size_t)span);
 
 	/* Whether the framebuffer's order is the frame's. */
-	swap = drv_xe_bootfb_swap(&bootfb->layout, request->format);
+	swap = drv_xe_bootfb_swap(&bootfb->layout, layout->format);
 
 	/* Every row, top to bottom. */
 	for (row = 0U; row < copy_height; row++) {
-		source = (const uint32_t *)(const void *)(rows + (size_t)row * request->stride);
 		destination = (volatile uint32_t *)(volatile void *)(bootfb->fb_cpu + (size_t)row * bootfb->layout.fb_stride_bytes);
-		drv_xe_bootfb_copy_row(destination, source, copy_width, swap);
+
+		/* A linear row goes whole. */
+		if (!layout->tile4) {
+			source = (const uint32_t *)(const void *)(start + (size_t)row * layout->stride);
+			drv_xe_bootfb_copy_row(destination, source, copy_width, swap);
+			continue;
+		}
+
+		/* A Tile4 row goes in runs of four pixels, each from its place in the tiles. */
+		for (x = 0U; x < copy_width; x += XE_TILE4_RUN_BYTES / XE_IMAGE_PIXEL_BYTES) {
+			columns = copy_width - x;
+			if (columns > XE_TILE4_RUN_BYTES / XE_IMAGE_PIXEL_BYTES)
+				columns = XE_TILE4_RUN_BYTES / XE_IMAGE_PIXEL_BYTES;
+			source = (const uint32_t *)(const void *)(start + xe_tile4_offset(layout->stride, x * XE_IMAGE_PIXEL_BYTES, row));
+			drv_xe_bootfb_copy_row(destination + x, source, columns, swap);
+		}
 	}
 }
 
