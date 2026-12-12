@@ -758,16 +758,15 @@ ppc_format_inst(
 	if (status != 0)
 		return -1;
 
-	/* A word without a fixup has one canonical text, found from the word. */
+	/* A word without a fixup has one canonical text, found from the word; every word an encodable instruction makes is read by a row. */
 	if (encoded.fixup_count == 0) {
 		status = ppc_format_word(encoded.word, mode, text, size);
-		if (status < 0)
+		if (status != 0)
 			return -1;
-		if (status == 0)
-			return 0;
+		return 0;
 	}
 
-	/* A word that holds a symbol, or that no row reads back, is written as given. */
+	/* A word that holds a symbol is written as given, with the symbol as sym<id>. */
 	status = ppc_format_written(inst, form_index, text, size);
 	if (status != 0)
 		return -1;

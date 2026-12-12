@@ -483,6 +483,26 @@ static const struct ppc_vector ppc_vectors[] = {
 	{ "fadd. %f1, %f2, %f3", 0xFC22182BU, 0, "fadd. = fadd with Rc 1" },
 	{ "extsw. %r3, %r4", 0x7C8307B5U, 1, "extsw. = extsw with Rc 1" },
 	{ "rldicl. %r3, %r4, 0, 32", 0x78830021U, 1, "rldicl. = rldicl with Rc 1" },
+	{ "mulli %r3, %r4, 100", 0x1C640064U, 0, "mulli: opcode 7<<26, rD 3<<21, rA 4<<16, SI 100 (an even immediate)" },
+	{ "andi. %r3, %r4, 100", 0x70830064U, 0, "andi.: opcode 28<<26, rS 4<<21, rA 3<<16, UI 100" },
+	{ "cmplwi %r3, 100", 0x28030064U, 0, "cmplwi = cmpli crf 0, L 0: opcode 10<<26, rA 3<<16, UI 100" },
+	{ "cmpldi %r3, 100", 0x28230064U, 1, "cmpldi = cmpli crf 0, L 1" },
+	{ "blt %cr1, 1f\n1:", 0x41840004U, 0, "blt cr1: bc 12, BI 4*1+0 = 4, BD 4" },
+	{ "ble %cr1, 1f\n1:", 0x40850004U, 0, "ble cr1: bc 4, BI 4*1+1 = 5, BD 4" },
+	{ "bge %cr1, 1f\n1:", 0x40840004U, 0, "bge cr1: bc 4, BI 4, BD 4" },
+	{ "bun %cr1, 1f\n1:", 0x41870004U, 0, "bun cr1: bc 12, BI 7, BD 4" },
+	{ "bnu %cr1, 1f\n1:", 0x40870004U, 0, "bnu cr1: bc 4, BI 7, BD 4" },
+	{ "lwz %r3, 0(%r31)", 0x807F0000U, 0, "lwz: rA 31 is the largest base register" },
+	{ "ld %r3, 0(%r31)", 0xE87F0000U, 1, "ld: rA 31" },
+	{ "bso %cr1, 1f\n1:", 0x41870004U, 0, "bso cr1 is bun cr1: bc 12, BI 7" },
+	{ "bns %cr1, 1f\n1:", 0x40870004U, 0, "bns cr1 is bnu cr1: bc 4, BI 7" },
+	{ "bsolr %cr1", 0x4D870020U, 0, "bsolr cr1 is bunlr cr1: bclr 12, BI 7" },
+	{ "bnslr %cr1", 0x4C870020U, 0, "bnslr cr1 is bnulr cr1: bclr 4, BI 7" },
+	{ "lwz %r3, 0(31)", 0x807F0000U, 0, "the base register written as a number: 31" },
+	{ "cmplwi %cr2, %r3, 100", 0x29030064U, 0, "cmplwi crf 2: crfD 2<<23 = 0x1000000" },
+	{ "cmpldi %cr2, %r3, 100", 0x29230064U, 1, "cmpldi crf 2, L 1" },
+	{ "lwa %r3, 8(%r4)", 0xE864000AU, 1, "lwa: opcode 58<<26, rD 3<<21, rA 4<<16, ds 8, xo 2" },
+	{ "ldu %r3, 8(%r4)", 0xE8640009U, 1, "ldu: opcode 58<<26, ds 8, xo 1" },
 };
 
 /*
@@ -527,6 +547,10 @@ static const struct ppc_text_vector ppc_text_vectors[] = {
 	{ "std %r0, 16(%r1)\nstdu %r1, -32(%r1)\nld %r0, 16(%r1)", "F8010010 F821FFE1 E8010010", 1, "std 62 xo 0, stdu 62 xo 1 (disp -32 = 0xFFE0 | 1), ld 58 xo 0" },
 	{ "lis %r3, 4660\nori %r3, %r3, 22136", "3C601234 60635678", 0, "lis = addis rD,0,0x1234; ori 24<<26 rS=3 rA=3 UI=0x5678" },
 	{ "li %r0, 1\nsc", "38000001 44000002", 0, "li = addi rD,0,1; sc" },
+	{ "ba -33554432", "4A000002", 0, "ba at the lowest address: LI = 0x2000000" },
+	{ "ba 33554428", "49FFFFFE", 0, "ba at the highest address: LI = 0x1FFFFFC" },
+	{ "bca 12, 2, -32768", "41828002", 0, "bca at BD -32768 = 0x8000" },
+	{ "bca 12, 2, 32764", "41827FFE", 0, "bca at BD 32764 = 0x7FFC" },
 };
 
 /*
@@ -623,6 +647,8 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_PPC_REL14, 4, 1, 32768, "40820000", -1, "" },
 	{ ZC_R_PPC_REL14, 4, 1, -32768, "40820000", 0, "40828000" },
 	{ ZC_R_PPC_REL14, 4, 1, -32772, "40820000", -1, "" },
+	{ ZC_R_PPC_ADDR14, 4, 0, -32768, "4182000A", 0, "41828002" },
+	{ ZC_R_PPC_ADDR14, 4, 0, 32764, "4182000A", 0, "41827FFE" },
 	{ ZC_R_PPC_REL14, 4, 1, 2, "40820000", -1, "" },
 	{ ZC_R_PPC_REL14, 4, 1, -4, "41860001", 0, "4186FFFD" },
 	{ ZC_R_PPC_ADDR14, 4, 0, 8, "4182000A", 0, "4182000A" },
@@ -645,6 +671,9 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_PPC_ADDR16_HA, 2, 0, 0x7FFFFFFF, "AAAA", 0, "8000" },
 	{ ZC_R_PPC_REL16, 2, 1, -2, "AAAA", 0, "FFFE" },
 	{ ZC_R_PPC_REL16, 2, 1, 32768, "AAAA", -1, "" },
+	{ ZC_R_PPC_REL16, 2, 1, 32767, "AAAA", 0, "7FFF" },
+	{ ZC_R_PPC_REL16, 2, 1, -32768, "AAAA", 0, "8000" },
+	{ ZC_R_PPC_REL16, 2, 1, -32769, "AAAA", -1, "" },
 	{ ZC_R_PPC64_ADDR16_HIGHER, 2, 0, 0x000123456789ABCD, "AAAA", 0, "2345" },
 	{ ZC_R_PPC64_ADDR16_HIGHERA, 2, 0, 0x00002345FFFF8000, "AAAA", 0, "2346" },
 	{ ZC_R_PPC64_ADDR16_HIGHERA, 2, 0, 0x000023457FFF7FFF, "AAAA", 0, "2345" },
@@ -655,6 +684,10 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_PPC64_ADDR16_DS, 2, 0, 8, "0003", 0, "000B" },
 	{ ZC_R_PPC64_ADDR16_DS, 2, 0, 6, "0003", -1, "" },
 	{ ZC_R_PPC64_ADDR16_DS, 2, 0, -8, "0001", 0, "FFF9" },
+	{ ZC_R_PPC64_ADDR16_DS, 2, 0, -32768, "0002", 0, "8002" },
+	{ ZC_R_PPC64_ADDR16_DS, 2, 0, 65532, "0000", 0, "FFFC" },
+	{ ZC_R_PPC64_ADDR16_DS, 2, 0, -32772, "0000", -1, "" },
+	{ ZC_R_PPC64_ADDR16_DS, 2, 0, 65536, "0000", -1, "" },
 	{ ZC_R_PPC64_ADDR16_LO_DS, 2, 0, 0x12345678, "0001", 0, "5679" },
 	{ ZC_R_PPC64_ADDR16_LO_DS, 2, 0, 0x12345679, "0001", -1, "" },
 	/* Data words. */
@@ -665,6 +698,8 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_PPC_REL32, 4, 1, -4, "AAAAAAAA", 0, "FFFFFFFC" },
 	{ ZC_R_PPC_REL32, 4, 1, 2147483647, "AAAAAAAA", 0, "7FFFFFFF" },
 	{ ZC_R_PPC_REL32, 4, 1, 2147483648, "AAAAAAAA", -1, "" },
+	{ ZC_R_PPC_REL32, 4, 1, -2147483647 - 1, "AAAAAAAA", 0, "80000000" },
+	{ ZC_R_PPC_REL32, 4, 1, -2147483649, "AAAAAAAA", -1, "" },
 	{ ZC_R_PPC64_ADDR64, 8, 0, -1, "AAAAAAAAAAAAAAAA", 0, "FFFFFFFFFFFFFFFF" },
 	{ ZC_R_PPC64_ADDR64, 8, 0, 0x123456789ABCDEF0, "AAAAAAAAAAAAAAAA", 0, "123456789ABCDEF0" },
 	{ ZC_R_PPC64_REL64, 8, 1, -8, "AAAAAAAAAAAAAAAA", 0, "FFFFFFFFFFFFFFF8" },
@@ -699,10 +734,16 @@ static const struct data_reloc_case data_reloc_cases[] = {
 	{ 2, 0, PPC_MOD_H, ZC_R_PPC_ADDR16_HI, ZC_R_PPC64_ADDR16_HI },
 	{ 2, 0, PPC_MOD_HA, ZC_R_PPC_ADDR16_HA, ZC_R_PPC64_ADDR16_HA },
 	{ 2, 0, PPC_MOD_HIGHER, 0, ZC_R_PPC64_ADDR16_HIGHER },
+	{ 2, 0, PPC_MOD_HIGHERA, 0, ZC_R_PPC64_ADDR16_HIGHERA },
+	{ 2, 0, PPC_MOD_HIGHEST, 0, ZC_R_PPC64_ADDR16_HIGHEST },
+	{ 2, 0, PPC_MOD_GOT, 0, 0 },
 	{ 2, 0, PPC_MOD_HIGHESTA, 0, ZC_R_PPC64_ADDR16_HIGHESTA },
 	{ 4, 0, PPC_MOD_L, 0, 0 },
 	{ 4, 1, PPC_MOD_HA, 0, 0 },
 	{ 3, 0, 0, 0, 0 },
+	{ 1, 1, 0, 0, 0 },
+	{ 3, 1, 0, 0, 0 },
+	{ 16, 1, 0, 0, 0 },
 };
 
 /*
@@ -728,6 +769,8 @@ static const char *const refused_texts[] = {
 	"addi %r3, %r4, foo@bogus", "addi %r3, %r4, foo@l@l", "addi %r3, %r4, foo@got@plt", "addi %r3, %r4, foo@toc@higher",
 	"addi %r3, %r4, foo@", "addi %r3, %r4, foo@@l", "lwz %r3, foo@h(%r4)@l",
 	/* A symbol where only a number can be. */
+	"slwi %r3, %r4, %r5", "cmpwi %r3, %r4, 0", "addi 3@l, %r4, 1", "slwi %r3, %r4, 2@l", "lwz %r3, 8(%r4)@l",
+	"addi %r3, %r4, (foo)@abcdefghijklmnopqrstuvwx", "addi %r3, %r4, (foo)@abcdefghijklmnopqrstuvw", "bc %r12, 2, 1f\n1:", "tw %r3, %r4, %r5", "mtcrf %r3, %r4",
 	"slwi %r3, %r4, foo", "bc foo, 0, 1f\n1:", "mtcrf foo, %r3", "cmpwi foo, %r3, 0", "twi foo, %r3, 0",
 	/* A malformed operand. */
 	"addi %r3, %r4,", "addi %r3 %r4, 1", "lwz %r3, 8(%r4", "lwz %r3, 8()", "lwz %r3, 8(%r4)(%r5)", "lwz %r3, 8(foo)", "addi %r3, %r4, 1 2",
@@ -863,6 +906,55 @@ static const struct format_row format_rows[] = {
 	{ 0, "lwz r3,ds7@m1:r4", "lwz\t%r3, sym7@l(%r4)", "a memory operand with a symbol" },
 	{ 0, "bl s7", "bl\tsym7", "a branch to a symbol" },
 	{ 0, "bne s7+8", "bne\tsym7+8", "a conditional branch to a symbol" },
+	{ 0, "slwi r3,r4,i1", "slwi\t%r3, %r4, 1", "the smallest n of slwi" },
+	{ 0, "srwi r3,r4,i1", "srwi\t%r3, %r4, 1", "the smallest n of srwi: sh 31, mb 1" },
+	{ 0, "clrlwi r3,r4,i1", "clrlwi\t%r3, %r4, 1", "the smallest n of clrlwi" },
+	{ 0, "clrrwi r3,r4,i1", "clrrwi\t%r3, %r4, 1", "the smallest n of clrrwi: me 30" },
+	{ 0, "rotlwi r3,r4,i1", "rotlwi\t%r3, %r4, 1", "the smallest n of rotlwi" },
+	{ 0, "slwi r3,r4,i20", "slwi\t%r3, %r4, 20", "an n above 15" },
+	{ 0, "srwi r3,r4,i31", "srwi\t%r3, %r4, 31", "the largest n of srwi" },
+	{ 0, "rlwinm r3,r4,i20,i17,i25", "rlwinm\t%r3, %r4, 20, 17, 25", "every field above 15" },
+	{ 1, "sldi r3,r4,i1", "sldi\t%r3, %r4, 1", "the smallest n of sldi" },
+	{ 1, "srdi r3,r4,i1", "srdi\t%r3, %r4, 1", "the smallest n of srdi: sh 63, mb 1" },
+	{ 1, "clrldi r3,r4,i1", "clrldi\t%r3, %r4, 1", "the smallest n of clrldi" },
+	{ 1, "clrrdi r3,r4,i1", "clrrdi\t%r3, %r4, 1", "the smallest n of clrrdi: me 62" },
+	{ 1, "clrldi r3,r4,i63", "clrldi\t%r3, %r4, 63", "the largest n of clrldi" },
+	{ 0, "add r31,r30,r29", "add\t%r31, %r30, %r29", "registers above 15 in every field" },
+	{ 0, "fmul f31,f30,f29", "fmul\t%f31, %f30, %f29", "frC above 15" },
+	{ 0, "fmadd f31,f30,f29,f28", "fmadd\t%f31, %f30, %f29, %f28", "four registers above 15" },
+	{ 0, "b t0", "b\t.+0", "a distance of 0 has a plus sign" },
+	{ 0, "b t100000", "b\t.+100000", "a long distance" },
+	{ 0, "b t33554428", "b\t.+33554428", "the farthest forward" },
+	{ 0, "b t-33554432", "b\t.-33554432", "the farthest backward" },
+	{ 0, "bc i16,i0,t20000", "bc\t16, 0, .+20000", "a BD above 0x3FFF" },
+	{ 0, "bc i16,i0,t32764", "bc\t16, 0, .+32764", "the farthest forward" },
+	{ 0, "bc i16,i0,t-32768", "bc\t16, 0, .-32768", "the farthest backward" },
+	{ 0, "ba i33554428", "ba\t33554428", "the highest absolute address" },
+	{ 0, "ba i-33554432", "ba\t-33554432", "the lowest absolute address" },
+	{ 0, "addi r3,r4,i20000", "addi\t%r3, %r4, 20000", "an immediate above 0x3FFF" },
+	{ 0, "addi r3,r4,i32767", "addi\t%r3, %r4, 32767", "the largest SI" },
+	{ 0, "addi r3,r4,i-32768", "addi\t%r3, %r4, -32768", "the smallest SI" },
+	{ 0, "addis r3,i0,i-32768", "lis\t%r3, -32768", "the smallest SI of lis" },
+	{ 0, "ori r3,r4,i65535", "ori\t%r3, %r4, 65535", "the largest UI" },
+	{ 0, "ori r3,r4,i40000", "ori\t%r3, %r4, 40000", "a UI above 0x7FFF is not negative" },
+	{ 0, "lwz r3,d20000:r4", "lwz\t%r3, 20000(%r4)", "a displacement above 0x3FFF" },
+	{ 0, "lwz r3,d-32768:r4", "lwz\t%r3, -32768(%r4)", "the smallest displacement" },
+	{ 0, "lwz r3,d32767:r31", "lwz\t%r3, 32767(%r31)", "the largest displacement, the largest base" },
+	{ 1, "ld r3,d20000:r4", "ld\t%r3, 20000(%r4)", "a DS displacement above 0x3FFF" },
+	{ 1, "ld r3,d-32768:r4", "ld\t%r3, -32768(%r4)", "the smallest DS displacement" },
+	{ 1, "ld r3,d32764:r4", "ld\t%r3, 32764(%r4)", "the largest DS displacement" },
+	{ 0, "mfspr r3,i1000", "mfspr\t%r3, 1000", "an SPR with both halves" },
+	{ 0, "mtcrf i255,r3", "mtcrf\t255, %r3", "the field mask" },
+	{ 0, "mtfsf i255,f1", "mtfsf\t255, %f1", "the field mask of mtfsf" },
+	{ 0, "twi i31,r3,i-1", "twi\t31, %r3, -1", "twi with a negative SI" },
+	{ 0, "creqv i1,i2,i31", "creqv\t1, 2, 31", "CR bits above 15 in the B field" },
+	{ 0, "crxor i20,i21,i22", "crxor\t20, 21, 22", "CR bits above 15 in every field" },
+	{ 0, "bc i16,i20,t8", "bc\t16, 20, .+8", "BI above 15, with a BO that has no extended form" },
+	{ 0, "bc i12,i20,t8", "blt\t%cr5, .+8", "BI 20 is the LT bit of cr5" },
+	{ 1, "lwa r3,d8:r4", "lwa\t%r3, 8(%r4)", "lwa has xo 2 in the low bits" },
+	{ 1, "ldu r3,d8:r4", "ldu\t%r3, 8(%r4)", "ldu has xo 1" },
+	{ 0, "addis r2,r2,s7~8@m3", "addis\t%r2, %r2, sym7-sym8@ha", "a difference of two symbols with its modifier" },
+	{ 0, "addi r3,r4,s7+4~8", "addi\t%r3, %r4, sym7-sym8+4", "a difference with a constant" },
 };
 static void open_diagnostic_stream(void);
 static void make_test_ops(void);
@@ -1386,7 +1478,9 @@ build_instruction(
 	char *colon;
 	char *at;
 	char *plus;
+	char *tilde;
 	unsigned long symbol;
+	unsigned long minus_symbol;
 	long value;
 	unsigned modifier;
 	size_t length;
@@ -1440,13 +1534,19 @@ build_instruction(
 				*at = '\0';
 				modifier = (unsigned)atoi(at + 2);
 			}
+			tilde = strchr(piece, '~');
+			minus_symbol = 0;
+			if (tilde != NULL) {
+				*tilde = '\0';
+				minus_symbol = (unsigned long)atol(tilde + 1);
+			}
 			plus = strchr(piece, '+');
 			if (plus != NULL) {
 				*plus = '\0';
 				value = atol(plus + 1);
 			}
 			symbol = (unsigned long)atol(piece + 1);
-			inst->op[inst->operand_count] = op_symbol((uint32_t)symbol, 0, (int64_t)value, modifier);
+			inst->op[inst->operand_count] = op_symbol((uint32_t)symbol, (uint32_t)minus_symbol, (int64_t)value, modifier);
 		} else if (piece[0] == 'd') {
 			/* dV:rB or dsN[+V][@mK]:rB */
 			colon = strchr(piece, ':');
@@ -1654,6 +1754,12 @@ test_enc_vectors_64(void)
 	check_expected_words(1, "lwz %r3, 0x12345678@l(%r4)", "80645678");
 	check_rejected(1, "addis %r3, %r4, 0x123456789@ha");
 	check_rejected(1, "addis %r3, %r4, 0x123456789@h");
+	check_rejected(1, "addis %r3, %r4, 0xFFFF8000@ha");
+	check_rejected(1, "addis %r3, %r4, 0x100000000@h");
+	check_expected_words(1, "addis %r3, %r4, 0xFFFF7FFF@ha", "3C64FFFF");
+	check_expected_words(1, "lis %r3, -2147483648@h", "3C608000");
+	check_rejected(1, "lis %r3, -2147549184@h");
+	check_expected_words(1, "addis %r3, %r4, 0xFFFFFFFF@h", "3C64FFFF");
 
 	/* Registers in every operand position: the largest numbers. */
 	check_expected_words(1, "add %r31, %r30, %r29", "7FFEEA14");
@@ -1818,6 +1924,35 @@ test_enc_half16_place(void)
 	inst.op[1] = op_mem(&displacement, 3);
 	check_encode_fixup("std r3,foo+8@got@l(r3)", PPC_MODE_64, &inst, 0xF8630000U, 1, 2, PPC_FIELD_HALF16DS, ZC_R_PPC64_GOT16_LO_DS, 0);
 
+	/* A difference of labels has no DS-form type, and a constant branch target takes no modifier. */
+	inst.mnemonic = "ld";
+	inst.operand_count = 2;
+	inst.op[0] = op_gpr(3);
+	displacement = op_symbol(SYM_FOO, SYM_BAR, 0, 0);
+	inst.op[1] = op_mem(&displacement, 4);
+	message = NULL;
+	status = ppc_encode(&inst, PPC_MODE_64, &encoded, &message);
+	check_count++;
+	if (status == 0 || message == NULL)
+		check_fail(__FILE__, __LINE__, "ld with a difference of labels was accepted");
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "bl";
+	inst.operand_count = 1;
+	inst.op[0] = op_number(8);
+	inst.op[0].expr.modifier = PPC_MOD_PLT;
+	message = NULL;
+	status = ppc_encode(&inst, PPC_MODE_64, &encoded, &message);
+	check_count++;
+	if (status == 0 || message == NULL)
+		check_fail(__FILE__, __LINE__, "bl 8@plt was accepted");
+	inst.op[0] = op_symbol(SYM_FOO, SYM_BAR, 0, 0);
+	message = NULL;
+	status = ppc_encode(&inst, PPC_MODE_64, &encoded, &message);
+	check_count++;
+	if (status == 0 || message == NULL)
+		check_fail(__FILE__, __LINE__, "bl with a difference of labels was accepted");
+	CHECK_U64(inst.op[0].expr.minus_symbol, SYM_BAR);
+
 	/* The table-relative types are 64-bit only. */
 	inst.mnemonic = "addis";
 	inst.operand_count = 3;
@@ -1964,6 +2099,25 @@ test_enc_apply_fixup(void)
 	CHECK_I64(ppc_field_put(place, PPC_FIELD_NONE, 0, &message), -1);
 	CHECK(message != NULL);
 
+	/* The edges of each shape: the lowest and highest value that fits, and one past. */
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_WORD32, (uint64_t)(int64_t)-2147483647, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_WORD32, (uint64_t)(-(int64_t)2147483648), &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_WORD32, (uint64_t)(-(int64_t)2147483648 - 1), &message), -1);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_WORD32, 4294967295U, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_WORD32, (uint64_t)4294967295U + 1, &message), -1);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_HALF16DS, 0xFFFCU, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_HALF16DS, 0x10000U, &message), -1);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_HALF16DS, (uint64_t)(int64_t)-32768, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_HALF16DS, (uint64_t)(int64_t)-32772, &message), -1);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW24, 33554428U, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW24, 33554432U, &message), -1);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW24, (uint64_t)(int64_t)-33554432, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW24, (uint64_t)(int64_t)-33554436, &message), -1);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW14, 32764U, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW14, 32768U, &message), -1);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW14, (uint64_t)(int64_t)-32768, &message), 0);
+	CHECK_I64(ppc_field_put(place, PPC_FIELD_LOW14, (uint64_t)(int64_t)-32772, &message), -1);
+
 	/* The DS field keeps its two low bits and wants a multiple of 4. */
 	place[0] = 0x00;
 	place[1] = 0x03;
@@ -2098,6 +2252,9 @@ test_enc_format(void)
 	struct ppc_asm_inst inst;
 	char storage[TEXT_SIZE];
 	char text[TEXT_SIZE];
+	enum ppc_mode mode;
+	size_t length;
+	size_t size;
 	unsigned index;
 	int status;
 
@@ -2106,6 +2263,33 @@ test_enc_format(void)
 	     index < ZC_COUNTOF(format_rows);
 	     index++)
 		check_format_row(&format_rows[index]);
+
+	/* Every row: any size that cannot hold the text and its NUL is refused, and the exact size is enough. */
+	for (index = 0;
+	     index < ZC_COUNTOF(format_rows);
+	     index++) {
+		build_instruction(format_rows[index].instruction, &inst, storage, sizeof(storage));
+		mode = PPC_MODE_32;
+		if (format_rows[index].mode64)
+			mode = PPC_MODE_64;
+		length = strlen(format_rows[index].expected);
+		for (size = 0;
+		     size <= length;
+		     size++) {
+			status = ppc_format_inst(&inst, mode, text, size);
+			check_count++;
+			if (status != -1) {
+				sprintf(check_message, "[%s] formatted into %lu bytes, which cannot hold {%s}", format_rows[index].instruction, (unsigned long)size, format_rows[index].expected);
+				check_fail(__FILE__, __LINE__, check_message);
+			}
+		}
+		status = ppc_format_inst(&inst, mode, text, length + 1);
+		check_count++;
+		if (status != 0) {
+			sprintf(check_message, "[%s] was refused with the exact size %lu", format_rows[index].instruction, (unsigned long)(length + 1));
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
 
 	/* A text that does not fit is refused, whatever the size. */
 	build_instruction("addi r3,r4,i5", &inst, storage, sizeof(storage));
