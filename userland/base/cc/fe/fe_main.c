@@ -26,10 +26,10 @@ static void build_basic_types(struct fe_ctx *ctx);
 static void build_va_list_type(struct fe_ctx *ctx);
 static struct fe_type *basic_node(struct fe_ctx *ctx, enum fe_type_kind kind);
 static void va_list_member(struct fe_member *members, unsigned index, const char *name, const struct fe_type *type);
-ZC_STUB_STATIC static int finish_translation_unit(struct fe_ctx *ctx);
-ZC_STUB_STATIC static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
-ZC_STUB_STATIC static int emit_functions(struct fe_ctx *ctx);
-ZC_STUB_STATIC static void warn_unused(struct fe_ctx *ctx);
+static int finish_translation_unit(struct fe_ctx *ctx);
+static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
+static int emit_functions(struct fe_ctx *ctx);
+static void warn_unused(struct fe_ctx *ctx);
 
 /*
  * Sets the default options: C89 with the E1 extensions accepted silently, _Bool accepted, no -Wall, everything else 0.
@@ -48,6 +48,11 @@ fe_options_init(
 
 /*
  * Translates one translation unit from pp into module.
+ *
+ * The unit is read and checked first.  Only a unit that read without an
+ * error goes on to its tentative definitions and the IR of its functions,
+ * and the finished module is checked against the IR rules, which a front end
+ * that works never breaks.
  */
 int
 fe_translate(
@@ -56,13 +61,57 @@ fe_translate(
 	struct ir_module *module,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(diag);
+	struct fe_ctx ctx;
+	unsigned long errors_before;
+	int failed;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	errors_before = diag->error_count;
+
+	/* The later standards are not supported yet, and are refused rather than read as C90. */
+	if (options->standard != FE_STD_C89) {
+		zc_error(diag, NULL, "only ISO C90 can be translated");
+		return -1;
+	}
+
+	/* Makes the context the translation works in. */
+	status = fe_ctx_init(&ctx, options, pp, module, diag);
+	if (status != 0)
+		return -1;
+
+	/* Reads and checks the external declarations. */
+	failed = 0;
+	status = fe_parse_translation_unit(&ctx);
+	if (status != 0)
+		failed = 1;
+
+	/* The syntax-only mode stops after the reading; the other modes finish the unit when it read cleanly. */
+	if (failed == 0 &&
+	    options->syntax_only == 0 &&
+	    diag->error_count == errors_before) {
+		status = finish_translation_unit(&ctx);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* A module the front end made must satisfy the IR rules; a violation is the front end's own mistake. */
+	if (failed == 0 &&
+	    options->syntax_only == 0 &&
+	    diag->error_count == errors_before) {
+		status = ir_verify(module, diag);
+		if (status != 0)
+			zc_internal_error(__FILE__, __LINE__, "the front end made IR that does not verify");
+	}
+
+	/* The types, the tree and the symbols end with the translation; the module keeps what it made. */
+	fe_ctx_free(&ctx);
+
+	/* Reports whether any error was diagnosed. */
+	if (failed != 0 || diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the unit is in the module. */
+	return 0;
 }
 
 /*
@@ -320,47 +369,226 @@ va_list_member(
 	member->type = type;
 }
 
-/* Completes tentative definitions and generates the IR of the kept functions. */
-ZC_STUB_STATIC static int
+/*
+ * Completes the unit: the tentative definitions, the unused-name warnings and the IR of the kept functions.
+ *
+ * The no_codegen mode makes no IR at all, neither the data of the objects nor
+ * the functions, but still checks what the unit leaves open.
+ */
+static int
 finish_translation_unit(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_symbol *entity;
+	size_t index;
+	int failed;
+	int status;
 
-	ZC_STUB();
+	/* A tentative definition that nothing else defined becomes a definition with zero contents (C90 6.7.2). */
+	failed = 0;
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_OBJECT)
+			continue;
+
+		status = finish_object(ctx, entity);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* The unused names are only worth a warning, and only when -Wall asks. */
+	warn_unused(ctx);
+
+	/* A mode without code generation stops here. */
+	if (ctx->options->no_codegen != 0) {
+		if (failed != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* Generates the IR of the functions the unit defines and keeps. */
+	status = emit_functions(ctx);
+	if (status != 0)
+		failed = 1;
+
+	/* Reports whether the unit was completed. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the unit is complete. */
 	return 0;
 }
 
-/* Tentative definitions (6.7.2) */
-ZC_STUB_STATIC static int
+/*
+ * Defines an object that only a tentative definition defines (C90 6.7.2).
+ *
+ * Its type is the one the declarations agreed on.  An array whose length no
+ * declaration gave has one element, with a warning; an incomplete type with
+ * internal linkage is an error, because no later declaration of that
+ * identifier can complete a name nothing else can see.  Returns 0, or -1 after
+ * a diagnostic.
+ */
+static int
 finish_object(
 	struct fe_ctx *ctx,
 	struct fe_symbol *entity)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(entity);
+	const struct fe_type *type;
+	unsigned long errors_before;
+	int complete;
+	int status;
 
-	ZC_STUB();
+	/* An object with a definition, or with only extern declarations, is not tentative. */
+	if (entity->tentative == 0 || entity->defined != 0)
+		return 0;
+
+	/* An incomplete type needs a decision before the object has a size. */
+	type = entity->type;
+	complete = fe_type_is_complete(type);
+	if (complete == 0) {
+		if (entity->linkage == FE_LINK_INTERNAL) {
+			zc_error(ctx->diag, &entity->loc, "tentative definition of '%s' has internal linkage and an incomplete type", entity->name);
+			return -1;
+		}
+
+		/* An array of unknown length has the one element the end of the unit gives it. */
+		if (type->kind == FE_TY_ARRAY) {
+			zc_warning(ctx->diag, &entity->loc, "array '%s' assumed to have one element", entity->name);
+			entity->type = fe_type_array(ctx, type->base, 1, 1);
+		}
+	}
+
+	/* A mode without code generation checks the size and stops. */
+	if (ctx->options->no_codegen != 0) {
+		errors_before = ctx->diag->error_count;
+		fe_type_size(ctx, entity->type, &entity->loc);
+		if (ctx->diag->error_count != errors_before)
+			return -1;
+
+		return 0;
+	}
+
+	/* The object is zero filled; an incomplete type that is left is reported by its size. */
+	status = fe_irgen_object(ctx, entity, NULL);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the tentative definition is a definition. */
 	return 0;
 }
 
-/* IR for the kept function bodies. */
-ZC_STUB_STATIC static int
+/*
+ * Generates the IR of the functions the unit defines and keeps.
+ *
+ * A function with internal linkage that nothing refers to is left out, which
+ * keeps unused static and static inline functions from costing code.  A
+ * function that is inline in the sense of the later standards and has
+ * external linkage means different things to different compilers, so it is
+ * refused.  A static inline function is marked discardable, so the linker
+ * drops it when no other part of the program refers to it.
+ */
+static int
 emit_functions(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_symbol *entity;
+	struct ir_symbol *target;
+	size_t index;
+	int is_inline;
+	int failed;
+	int status;
 
-	ZC_STUB();
+	/* Visits the functions in the order the unit declared them. */
+	failed = 0;
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION || entity->function == NULL)
+			continue;
+
+		/* The definition may be the one that said inline. */
+		is_inline = entity->is_inline;
+		if (entity->function->symbol != NULL && entity->function->symbol->is_inline != 0)
+			is_inline = 1;
+
+		/* An inline definition with external linkage has no meaning shared by every compiler. */
+		if (is_inline != 0 && entity->linkage == FE_LINK_EXTERNAL) {
+			zc_error(ctx->diag, &entity->loc, "non-static inline function '%s' is not supported", entity->name);
+			failed = 1;
+			continue;
+		}
+
+		/* A function that only this unit can call and nothing calls is not generated. */
+		if (entity->linkage == FE_LINK_INTERNAL &&
+		    entity->used == 0 &&
+		    entity->attrs.used == 0)
+			continue;
+
+		/* Generates the whole function. */
+		status = fe_irgen_function(ctx, entity, entity->function);
+		if (status != 0) {
+			failed = 1;
+			continue;
+		}
+
+		/* The module put the names of the runtime's functions in as discardable; a function the unit defines is not, unless it is static inline. */
+		target = ir_symbol_at(ctx->module, entity->ir_symbol - 1);
+		target->discardable = 0;
+		if (is_inline != 0 && entity->linkage == FE_LINK_INTERNAL)
+			target->discardable = 1;
+	}
+
+	/* Reports whether every function was generated. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the functions are in the module. */
 	return 0;
 }
 
 /* Warns about unused static functions and objects under -Wall. */
-ZC_STUB_STATIC static void
+static void
 warn_unused(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_symbol *entity;
+	size_t index;
+	int is_defined;
 
-	ZC_STUB();
+	/* Only -Wall asks for these warnings. */
+	if (ctx->options->warn_all == 0)
+		return;
+
+	/* A name only this unit can use, and that nothing uses, is dead. */
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->linkage != FE_LINK_INTERNAL)
+			continue;
+
+		if (entity->used != 0 || entity->attrs.used != 0)
+			continue;
+
+		/* A function is dead when it has a body; a static inline one is meant to be dropped, so it is not warned about. */
+		if (entity->kind == FE_SYM_FUNCTION) {
+			if (entity->function == NULL || entity->is_inline != 0)
+				continue;
+
+			zc_warning(ctx->diag, &entity->loc, "'%s' defined but not used", entity->name);
+			continue;
+		}
+
+		/* An object is dead when it is defined here. */
+		is_defined = 0;
+		if (entity->defined != 0 || entity->tentative != 0)
+			is_defined = 1;
+
+		if (entity->kind == FE_SYM_OBJECT && is_defined != 0)
+			zc_warning(ctx->diag, &entity->loc, "'%s' defined but not used", entity->name);
+	}
 }
