@@ -38,14 +38,14 @@
 #include <stdint.h>
 
 /* Reads a little-endian 16-bit value. */
-static inline uint16_t
+static __inline uint16_t
 mt792x_le16_load(const uint8_t *bytes)
 {
 	return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
 }
 
 /* Reads a little-endian 32-bit value. */
-static inline uint32_t
+static __inline uint32_t
 mt792x_le32_load(const uint8_t *bytes)
 {
 	return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
@@ -53,7 +53,7 @@ mt792x_le32_load(const uint8_t *bytes)
 }
 
 /* Reads a big-endian 32-bit value (the patch file header only). */
-static inline uint32_t
+static __inline uint32_t
 mt792x_be32_load(const uint8_t *bytes)
 {
 	return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
@@ -61,7 +61,7 @@ mt792x_be32_load(const uint8_t *bytes)
 }
 
 /* Writes a little-endian 16-bit value. */
-static inline void
+static __inline void
 mt792x_le16_store(uint8_t *bytes, uint16_t value)
 {
 	bytes[0] = (uint8_t)(value & 0xffU);
@@ -69,7 +69,7 @@ mt792x_le16_store(uint8_t *bytes, uint16_t value)
 }
 
 /* Writes a little-endian 32-bit value. */
-static inline void
+static __inline void
 mt792x_le32_store(uint8_t *bytes, uint32_t value)
 {
 	bytes[0] = (uint8_t)(value & 0xffU);
