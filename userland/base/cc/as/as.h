@@ -50,10 +50,14 @@ struct as_fixup {
 	struct as_expr expr;
 	int pc_relative;
 	unsigned size;
-	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL: a temporary target stays a local symbol (riscv64 %pcrel_lo) */
+	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL, AS_FIXUP_DATA */
 };
 
+/* A temporary target stays a local symbol (riscv64 %pcrel_lo). */
 #define AS_FIXUP_KEEP_SYMBOL	1U
+
+/* The fixup is the value of a data directive; a value known at the end of assembly is written as a data constant, whatever type the target chose for the relocation. */
+#define AS_FIXUP_DATA		2U
 
 struct as_ctx;				/* assembler state: object, current section, symbols, diag */
 struct as_lexer;			/* line tokenizer */

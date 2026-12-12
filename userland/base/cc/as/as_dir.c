@@ -1008,6 +1008,7 @@ as_emit_data_value(
 	fixup.expr = *expr;
 	fixup.pc_relative = 0;
 	fixup.size = size;
+	fixup.flags = AS_FIXUP_DATA;
 	as_emit_bytes(ctx, bytes, size);
 	as_add_fixup(ctx, &fixup);
 }
