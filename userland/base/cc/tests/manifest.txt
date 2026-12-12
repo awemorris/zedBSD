@@ -91,6 +91,7 @@ lib/zc_str.c
 lib/zc_target.c
 lib/zc_target.h
 lib/zc_vec.c
+ppc/ppc.h
 riscv64/rv.h
 riscv64/rv_abi.c
 riscv64/rv_emit.c
