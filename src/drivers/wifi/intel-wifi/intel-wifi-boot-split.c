@@ -21,12 +21,13 @@
  * smart-FIFO state, the valid antennas, the kept PHY database, its PHY
  * configuration, coexistence, the platform, dynamic queue allocation, the
  * auxiliary station, the thermal, latency and power settings, the country
- * and the scan setup.  One passive scan then checks the configured image:
- * its pass reports and the frames received during it are counted until it
- * completes.  Last, the device is stopped again in the
- * order the newer families' first boot uses: the interrupt drained, the
- * device stopped and reset, bus mastering off, and only then the boot memory
- * released.
+ * and the scan setup.  The configured image is then handed to the
+ * controller running.  A check may run one passive scan on it: its pass
+ * reports and the frames received during it are counted until it completes.
+ * The stop, after a failed step or when the controller ends the image, runs
+ * in the order the newer families' first boot uses: the interrupt drained,
+ * the device stopped and reset, bus mastering off, and only then the boot
+ * memory released.
  */
 
 #include "intel-wifi-boot-split.h"
@@ -137,9 +138,11 @@ drv_intel_wifi_boot_split_init(
 		return INTEL_WIFI_BOOT_SPLIT_INVALID;
 	}
 
-	/* Keeps a coordinator that still owes a stop, with its memory. */
-	if (split->state == INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED)
+	/* Keeps a running coordinator and one that still owes a stop. */
+	if (split->state == INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING ||
+	    split->state == INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED) {
 		return INTEL_WIFI_BOOT_SPLIT_INVALID;
+	}
 
 	/* Succeeded: a coordinator ready to run. */
 	kern_memset(split, 0, sizeof(*split));
@@ -155,11 +158,12 @@ drv_intel_wifi_boot_split_init(
 
 /*
  * Brings the initialization image up, reads its NVM, runs its calibration,
- * brings the runtime image up to its ALIVE and stops the device.
+ * brings the runtime image up to its ALIVE, configures it and leaves it
+ * running.
  *
  * The run takes the next epoch, so a later run never shares an epoch with an
- * earlier one.  Every step after the power-up is followed by the stop, also
- * after a failure; a failed stop replaces the step's result.
+ * earlier one.  A failed step after the power-up is followed by the stop; a
+ * failed stop replaces the step's result.
  */
 int
 drv_intel_wifi_boot_split_run(
@@ -248,11 +252,19 @@ drv_intel_wifi_boot_split_run(
 	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
 		result = iwifi_split_configure_runtime(split, gen1);
 
-	/* Checks the configured image with one passive scan. */
-	if (result == INTEL_WIFI_BOOT_SPLIT_OK)
-		result = iwifi_split_check_scan(split);
+	/*
+	 * Hands the configured runtime image over running.  Both images are in
+	 * the device and the paged part in the paging memory, so the file is
+	 * released; the boot memory stays until the stop.
+	 */
+	if (result == INTEL_WIFI_BOOT_SPLIT_OK) {
+		iwifi_split_files_release(split);
+		split->state = INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING;
+		split->last_error = INTEL_WIFI_BOOT_SPLIT_OK;
+		return INTEL_WIFI_BOOT_SPLIT_OK;
+	}
 
-	/* Stops the device and releases what the run held. */
+	/* Stops the device and releases what the failed run held. */
 	stop_result = iwifi_split_stop(split);
 	if (stop_result != INTEL_WIFI_BOOT_SPLIT_OK) {
 		split->state = INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED;
@@ -260,16 +272,64 @@ drv_intel_wifi_boot_split_run(
 		return stop_result;
 	}
 
-	/* Reports the failure of a step. */
+	/* Reports the failure of the step. */
 	split->state = INTEL_WIFI_BOOT_SPLIT_STATE_DONE;
+	split->last_error = (uint8_t)result;
+	return result;
+}
+
+/*
+ * Runs one passive scan on the running runtime image and counts what it
+ * reports.
+ */
+int
+drv_intel_wifi_boot_split_check_scan(
+	struct intel_wifi_boot_split *split)
+{
+	int result;
+
+	/* Refuses a coordinator whose runtime image does not run. */
+	if (split == NULL || split->state != INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING)
+		return INTEL_WIFI_BOOT_SPLIT_INVALID;
+
+	/* Scans; a failure leaves the image running for the stop. */
+	result = iwifi_split_check_scan(split);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		split->last_error = (uint8_t)result;
+	return result;
+}
+
+/*
+ * Stops the running runtime image, or retries the stop a failed run or an
+ * earlier stop owes.
+ */
+int
+drv_intel_wifi_boot_split_stop(
+	struct intel_wifi_boot_split *split)
+{
+	int result;
+
+	/* Refuses a missing coordinator. */
+	if (split == NULL)
+		return INTEL_WIFI_BOOT_SPLIT_INVALID;
+
+	/* Nothing runs and nothing is owed. */
+	if (split->state != INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING &&
+	    split->state != INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED) {
+		return INTEL_WIFI_BOOT_SPLIT_OK;
+	}
+
+	/* Stops the device; a failure keeps the memory and owes the stop. */
+	result = iwifi_split_stop(split);
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		split->state = INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED;
 		split->last_error = (uint8_t)result;
 		return result;
 	}
 
-	/* Succeeded as far as the runtime image's first configuration. */
-	split->last_error = INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED;
-	return INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED;
+	/* Succeeded: the device is stopped and the memory released. */
+	split->state = INTEL_WIFI_BOOT_SPLIT_STATE_DONE;
+	return INTEL_WIFI_BOOT_SPLIT_OK;
 }
 
 /*
@@ -2050,16 +2110,17 @@ static int
 iwifi_split_check_scan(
 	struct intel_wifi_boot_split *split)
 {
-	const struct intel_wifi_firmware_manifest *manifest;
 	const struct intel_wifi_runtime_mcc *mcc;
 	struct intel_wifi_scan_profile profile;
 	uint64_t start;
 	size_t length;
 	int result;
 
-	/* An image that does not scan on its upper CPU is not checked. */
-	manifest = &split->files.ucode_manifest;
-	if (!iwifi_split_has_bit(manifest->capabilities, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_UMAC_SCAN))
+	/*
+	 * An image that does not scan on its upper CPU is not checked; the file
+	 * is released by now, so the capabilities are the kept copy's.
+	 */
+	if (!iwifi_split_has_bit(split->api.capability_words, 5U, INTEL_WIFI_BOOT_SPLIT_CAPA_UMAC_SCAN))
 		return INTEL_WIFI_BOOT_SPLIT_OK;
 
 	/* Lists the usable channels: the country answer's, or the NVM's. */

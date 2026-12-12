@@ -29,20 +29,24 @@
  * platform settings, switched to dynamic queue allocation, given the
  * auxiliary station that scanning uses and told the thermal, latency and
  * power settings, asked for the current country and given its scan setup.
- * As a check of the configured image, the coordinator then runs one passive
- * scan over the usable channels and counts what the image reports (its pass
- * reports and the received frames) until the scan completes.  The
- * coordinator records what the firmware reported and stops the device
- * again; the runtime image is not brought into operation yet, so a run that
- * went that far reports UNSUPPORTED.
+ * The coordinator records what the firmware reported and hands the
+ * configured runtime image over running: the controller sends its commands
+ * through the coordinator's command transaction, takes its notifications
+ * and stops it with drv_intel_wifi_boot_split_stop().  As a check of a
+ * running image, drv_intel_wifi_boot_split_check_scan() runs one passive scan
+ * over the usable channels and counts what the image reports (its pass
+ * reports and the received frames) until the scan completes.
  *
  * While the initialization image runs, every PHY database notification the
  * coordinator receives, whatever it waits for, goes straight into the PHY
  * database and is not counted as another notification.
  *
- * Ownership: the coordinator holds the firmware file and the boot memory only
- * during a run.  A run whose stop failed keeps the boot memory (the device may
- * still reach it) and leaves the coordinator in STOP_REQUIRED until a cleanup
+ * Ownership: the coordinator holds the firmware file during a run, and the
+ * boot memory (the rings, the queues and the paging memory) while the device
+ * runs.  A run that succeeded leaves the coordinator in RUNNING with the
+ * file released.  A failed run stops the device and releases everything; a
+ * stop that failed keeps the boot memory (the device may still reach it) and
+ * leaves the coordinator in STOP_REQUIRED until a later stop or cleanup
  * stops the device and releases it.
  */
 
@@ -276,7 +280,8 @@ enum intel_wifi_boot_split_state {
 	INTEL_WIFI_BOOT_SPLIT_STATE_IDLE = 0,
 	INTEL_WIFI_BOOT_SPLIT_STATE_READY = 1,
 	INTEL_WIFI_BOOT_SPLIT_STATE_DONE = 2,
-	INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED = 3
+	INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED = 3,
+	INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING = 4
 };
 
 /* The step of a run, for the log of a failure. */
@@ -500,23 +505,40 @@ struct intel_wifi_boot_split {
  * Prepares the coordinator for one bring-up of a two-image device.
  *
  * Reports INVALID for a missing object or operation, for a row of another
- * bring-up, and for a coordinator whose earlier stop is still owed (it keeps
- * its memory and its state).
+ * bring-up, and for a coordinator whose device runs or whose earlier stop is
+ * still owed (it keeps its memory and its state).
  */
 int drv_intel_wifi_boot_split_init(struct intel_wifi_boot_split *split, const struct intel_wifi_boot_split_ops *ops, void *argument, struct drv_dma_device *dma_device, struct intel_wifi_trans *trans, const struct intel_wifi_device *device, uint32_t generation_seed);
 
 /*
  * Brings the initialization image up, reads its NVM, runs its calibration,
- * brings the runtime image up to its ALIVE, gives it its paging memory, the
- * calibration results and its first configuration, and stops the device.
+ * brings the runtime image up to its ALIVE, and gives it its paging memory,
+ * the calibration results and its first configuration.
  *
- * Reports INVALID when the coordinator is not prepared, UNSUPPORTED when the
- * runtime image took its first configuration and the device was stopped
- * again (the runtime image is not brought into operation yet), STOP_REQUIRED when the stop
- * failed, and otherwise the failure of the step failed_step names, after the
- * stop.
+ * Reports OK when the runtime image took its first configuration: the
+ * device runs (state RUNNING), commands go through commands, and the
+ * firmware file is released.  Reports INVALID when the coordinator is not
+ * prepared, STOP_REQUIRED when a failed run's stop failed, and otherwise the
+ * failure of the step failed_step names, after the stop.
  */
 int drv_intel_wifi_boot_split_run(struct intel_wifi_boot_split *split);
+
+/*
+ * Runs one passive scan on the running runtime image, as a check of its
+ * configuration, and counts what it reports (the scan_* fields).  Reports
+ * INVALID when the image does not run, OK when the scan completed, and
+ * otherwise the failure, with failed_step set; the image runs on either
+ * way, for the stop.
+ */
+int drv_intel_wifi_boot_split_check_scan(struct intel_wifi_boot_split *split);
+
+/*
+ * Stops the running runtime image and releases the boot memory, or retries
+ * the stop a failed run or an earlier stop owes.  Reports OK once the device
+ * is stopped (state DONE), and also when nothing runs and nothing is owed;
+ * a failed stop keeps the memory and leaves STOP_REQUIRED.
+ */
+int drv_intel_wifi_boot_split_stop(struct intel_wifi_boot_split *split);
 
 /*
  * Retries the stop a failed run owes.  Reports OK once the device is stopped

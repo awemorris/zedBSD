@@ -2269,16 +2269,20 @@ iwifi_pci_session_stop(
 			result = EIO;
 	}
 
-	/* Retries a two-image stop that was owed. */
+	/* Stops a running two-image firmware, or retries a stop that was owed. */
 	if (result == 0 &&
-	    controller->boot_split.state ==
-		    INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED) {
+	    (controller->boot_split.state ==
+		     INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING ||
+	     controller->boot_split.state ==
+		     INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED)) {
 		coordinator_result =
-			drv_intel_wifi_boot_split_cleanup(&controller->boot_split);
+			drv_intel_wifi_boot_split_stop(&controller->boot_split);
 
-		/* A failed stop is an I/O failure. */
+		/* A failed stop is an I/O failure; a stopped one quiesced. */
 		if (coordinator_result != INTEL_WIFI_BOOT_SPLIT_OK)
 			result = EIO;
+		else
+			hardware_quiesced = 1;
 	}
 
 	/*
@@ -7215,9 +7219,8 @@ iwifi_pci_split_smem_word(
  *
  * The two-image coordinator runs the initialization image through its NVM
  * read and calibration, brings the runtime image up to its ALIVE, gives it
- * its first configuration and stops the device again; the runtime image is
- * not brought into operation yet, so the open fails as unsupported after the
- * values of the run are logged.
+ * its first configuration and leaves it running; the values of the run are
+ * logged either way.  The session stop ends the running image.
  */
 static int
 iwifi_pci_firmware_start_split(
@@ -7350,15 +7353,11 @@ iwifi_pci_firmware_start_split(
 		   (unsigned)controller->command_raw_fh_causes,
 		   (unsigned)controller->command_raw_hw_causes);
 
-	/* The runtime image is not brought up. */
-	if (result == INTEL_WIFI_BOOT_SPLIT_UNSUPPORTED)
-		return ENOTSUP;
-
-	/* Reports any other failure as an I/O failure. */
+	/* Reports a failure as an I/O failure. */
 	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
 		return EIO;
 
-	/* Succeeded: the runtime image runs. */
+	/* Succeeded: the runtime image runs; the session stop ends it. */
 	return 0;
 }
 
