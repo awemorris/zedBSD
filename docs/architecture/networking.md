@@ -584,7 +584,7 @@ This comes in three steps, in this order:
 
 - **Step 7:** ECN, AccECN and BBR. Built (`tcp.c`, `tcp-bbr.c`).
 - **Step 8:** SYN cookies, TCP Fast Open, and a larger listen backlog. Built (`tcp.c`, `tcp-cookie.c`).
-- **Step 9:** serialized output for each connection and TSO of IPv4 (built), then GRO (design).
+- **Step 9:** serialized output for each connection, TSO of IPv4 and GRO of TCP over IPv4 (built).
 
 Each step is checked on its own. The last part of this section lists what each step needs from an interface that drivers or user programs share; each item is approved before the step that adds it.
 
@@ -718,23 +718,29 @@ Each step is checked on its own. The last part of this section lists what each s
   - Order (decided 2026-12-12): `rtl8168.c` first, behind the boot parameter `rtl8168.tso=on` until a test on the desktop machine's `re0` (built, section 1.2); the Intel 82574L second; none for the I219 (its errata); the RTL8125 family on hold.
 - Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
 
-**GRO (software); no LRO.**
-- Where. The network worker takes frames one at a time from one input queue shared by all devices. GRO looks ahead in that loop, after `ethernet_input` has given packet sockets their copies and before IP input. It merges only frames already in the queue, so it adds no latency.
-- What may merge. Consecutive TCP segments of one flow merge when all of these hold:
-  - each carries payload, so duplicate acknowledgements are never merged;
-  - the sequence numbers are contiguous;
-  - the IP headers are byte-identical except for length, identification and checksum, which keeps the ECN field equal; IPv4 options, IPv6 extension headers and fragments are excluded, and the frame length must match the IP length;
-  - the TCP flags are ACK alone, or a final PSH, with AE, CWR and ECE equal;
-  - the acknowledgement and window are the same, and the option bytes are identical;
-  - the checksums were checked by the device or are checked now.
-- The merged head:
-  - carries `PACKET_BUF_RX_CSUM_IPV4` and `PACKET_BUF_RX_CSUM_L4`;
-  - has a corrected IP length, so IP input validates it as one packet;
-  - carries a segment count (`gro_segs`).
+**GRO (software, TCP over IPv4; built); no LRO.**
+- Where. The network worker takes frames one at a time from one input queue shared by all devices. When IPv4 input (`ipv4.c`, `ipv4_gro`) has found a TCP segment valid and for this host, it looks at the frames queued behind it and takes the ones that follow it (`net_input_take_following` in `core.c`, `ethernet_input_take_following` in `ethernet.c`). It merges only frames already in the queue, so it adds no latency. Each frame taken still goes to the packet sockets on its own, as `ethernet_input` would give it, before IP looks at it.
+- What may head a merge: a segment that is not shared and did not come round the loopback, without IPv4 options or frame padding, carrying payload, whose flags are ACK with at most ECE and CWR, whose options are none or NOP, NOP and timestamps, and whose checksum holds.
+- What may follow it. The next queued frame merges when all of these hold:
+  - it came from the same device with a byte-identical Ethernet header;
+  - it carries payload, so duplicate acknowledgements are never merged;
+  - its sequence number is where the merged payload ends;
+  - its IPv4 header is byte-identical except for length, identification and checksum, which keeps the ECN field equal; the frame length matches the IP length, and the header checksum holds;
+  - its TCP header has the same ports, acknowledgement, data offset byte (header length and AE), window and option bytes (so the same timestamps), and the head's flags, with PSH allowed on the last;
+  - its TCP checksum holds, checked by the device or now (a corrupt one is dropped, as TCP would, and ends the merge);
+  - the merged IP length stays within 65535 and the packet within 64 segments.
+  Anything else ends the merge, and so does a PSH. SACK blocks, the AccECN option, SYN, FIN, RST and URG never merge.
+- The merged packet:
+  - the head keeps its own segment; each merged one hangs from `gro_next`, at its payload, its own headers left in front of it;
+  - the head's IP length is rewritten to count them all (with a new header checksum), and IP input records it in `l3_length`, while trimming the head to its own datagram;
+  - head and merged segments carry `PACKET_BUF_RX_CSUM_IPV4` and `PACKET_BUF_RX_CSUM_L4`; the head carries the segment count (`gro_segs`);
+  - `packet_buf_free` of the head frees the merged segments too.
 - What TCP input does with it:
-  - It checks the receive queue's room for all N packets under one hold of the socket lock and takes them in order. The ones without room are refused as today.
-  - It splits the chain back into its packets before the reorder queue and `socket_enqueue_stream`, which stay one packet per entry.
-  - It adds N to `ack_owed` (the acknowledgement every `TCP_ACK_SEGMENTS` still holds), to the segment counters and to AccECN's packet count.
+  - An established connection takes it whole when it starts at `receive_next` (which only the network worker moves): one lookup, one pass over the acknowledgement, the timestamps (they are the same in each segment) and the window, with the last segment's sequence number for the window update, as the segments one by one would have left it.
+  - The payloads go into the receive queue in order, one packet each, as before (each through `socket_enqueue_stream_advance`, which takes the socket lock for each). One the queue refuses ends it: those after it are refused too, as they would leave a gap, and the acknowledgement goes at once.
+  - It adds N to `ack_owed` (so the acknowledgement every `TCP_ACK_SEGMENTS` goes at the end of the packet that reaches the count), to `segments_in` and `acks_in`, and to Accurate ECN's packet count and CE count; `gro_merges` counts the N - 1 segments merged onto a head.
+  - Anything else (a listener, a handshake, a closing connection, data out of order, repeated or overlapping, and every segment in a kernel built with `CONFIG_TCP_TEST_LOSS`) is taken apart and goes segment by segment, its headers put back, so reordering, trimming, D-SACK, the duplicate acknowledgements and PAWS see each segment as it came.
+  - Fewer acknowledgements go than one by one would send: one for a merged packet that reaches `TCP_ACK_SEGMENTS` or two CE marks, where one by one would have sent one for every such count within it. Linux's GRO acknowledges the same way.
 - LRO. Hardware LRO is not used: the Realtek controllers have none, and it merges what these rules refuse.
 
 **Interfaces to decide before each step.**
@@ -766,7 +772,7 @@ Each step is checked on its own. The last part of this section lists what each s
 - QEMU's user network terminates TCP and marks nothing. ECN is therefore checked between two sockets of the same kernel, with the test hook (`CONFIG_TCP_TEST_LOSS`) given a pattern that marks CE at IP input. That way the IP-layer recording and IPv6 reassembly are exercised, and the hook can drop an ECN SYN to test the fallback.
 - SYN cookies are checked with `net.tcp.syncookies` set to 2: a forged and an expired cookie ACK, and cookies with and without timestamps (options restored or not offered).
 - Fast Open is checked with a wrong cookie and a resent SYN.
-- GRO is checked on virtio-net frames. The negative cases are duplicate acknowledgements, mixed CE, a nearly full receive queue, out-of-order frames and PAWS.
+- GRO's merge rules are checked on the host (ethernet and IPv4 input built as the kernel builds them, fed frames from a queue of the test's own): the merged layout and lengths, a final PSH, each refusal (a gap, a repeat, a pure acknowledgement, mixed CE, another acknowledgement, window, timestamp, device, flow, FIN, SACK, padding, the loopback), corrupt checksums and both limits. TCP's handling of a merged packet is checked on a machine receiving bulk data (`gro_merges` above 0, the data intact).
 - TSO, BBR and the speeds are checked on real machines only.
 
 ---
