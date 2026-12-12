@@ -74,6 +74,9 @@ enum intel_wifi_tx_frame_class {
  * One frame to send, with the connection and key it belongs to.
  *
  * The frame bytes stay owned by the caller until the completion arrives.
+ * key is the 16-byte temporal key of an encrypted frame for a firmware whose
+ * transmit command carries the key (the first-generation command); it is
+ * read while the command is built and may be NULL otherwise.
  */
 struct intel_wifi_tx_request {
 	uint64_t connection_generation;
@@ -81,6 +84,7 @@ struct intel_wifi_tx_request {
 	uint64_t key_generation;
 	uint64_t packet_number;
 	const uint8_t *frame;
+	const uint8_t *key;
 	size_t length;
 	enum intel_wifi_tx_frame_class frame_class;
 	uint8_t encrypted;
@@ -127,9 +131,104 @@ struct intel_wifi_tx_completion {
 	uint8_t frame_retries;
 };
 
+/*
+ * The first-generation transmit command (classic opcode 0x1c, layout 6) and
+ * its response (layout 3).
+ *
+ * The command a data queue's TFD carries is the 4-byte command header, the
+ * 56-byte transmit command, the MAC header and up to 2 bytes that align the
+ * header to four bytes; the rest of the frame, the CCMP header included,
+ * follows from the caller's buffer.  The key is 16 bytes.  The response for
+ * one frame is 36 bytes, one 4-byte frame status and the 4-byte scheduler
+ * sequence number.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/tx.h
+ * (struct iwl_tx_cmd_v6_params, struct iwl_tx_resp_v3, struct
+ * agg_tx_status) and drivers/net/wireless/intel/iwlwifi/fw/api/cmdhdr.h
+ * (struct iwl_cmd_header).
+ */
+#define INTEL_WIFI_TX_LEGACY_OPCODE 0x1cU
+#define INTEL_WIFI_TX_LEGACY_COMMAND_VERSION 6U
+#define INTEL_WIFI_TX_LEGACY_RESPONSE_VERSION 3U
+#define INTEL_WIFI_TX_LEGACY_HEADER_SIZE 4U
+#define INTEL_WIFI_TX_LEGACY_COMMAND_SIZE 56U
+#define INTEL_WIFI_TX_LEGACY_BUFFER_SIZE                                      \
+	(INTEL_WIFI_TX_LEGACY_HEADER_SIZE + INTEL_WIFI_TX_LEGACY_COMMAND_SIZE + \
+	 INTEL_WIFI_TX_MAC_HEADER_MAX + 2U)
+#define INTEL_WIFI_TX_LEGACY_KEY_BYTES 16U
+#define INTEL_WIFI_TX_LEGACY_RESPONSE_SIZE 44U
+
+/*
+ * The data queues of the first-generation connection: frames of the key
+ * handshake and data go on the data queue, management frames on the
+ * management queue.
+ */
+#define INTEL_WIFI_TX_LEGACY_DATA_QUEUE 4U
+#define INTEL_WIFI_TX_LEGACY_MANAGEMENT_QUEUE 5U
+
+/*
+ * The first-generation transmit command built for one frame.
+ *
+ * command holds the command header, the transmit command, the MAC header and
+ * its alignment; the queue's slot fills in the command's sequence and the
+ * device address of its scratch field (drv_intel_wifi_tx_legacy_place).
+ * payload_offset/payload_length select the frame bytes after the MAC header,
+ * which the next TFD buffer carries.  frame_length is the whole frame the
+ * command names (the CCMP header included, the MIC not); queue is the data
+ * queue the frame belongs on.
+ */
+struct intel_wifi_tx_legacy_prepared {
+	uint8_t command[INTEL_WIFI_TX_LEGACY_BUFFER_SIZE];
+	size_t command_length;
+	size_t payload_offset;
+	size_t payload_length;
+	uint16_t frame_length;
+	uint8_t queue;
+	uint8_t ccmp;
+};
+
+/* The decoded first-generation response for one sent frame. */
+struct intel_wifi_tx_legacy_response {
+	uint16_t scheduler_sequence;
+	uint16_t sequence_control;
+	uint16_t byte_count;
+	uint16_t status;
+	uint8_t queue;
+	uint8_t index;
+	uint8_t acknowledged;
+	uint8_t rts_retries;
+	uint8_t frame_retries;
+};
+
 int
 drv_intel_wifi_tx_validate(
 	const struct intel_wifi_fw_api *api);
+
+int
+drv_intel_wifi_tx_legacy_validate(
+	const struct intel_wifi_fw_api *api);
+
+int
+drv_intel_wifi_tx_legacy_prepare(
+	const struct intel_wifi_tx_request *request,
+	uint8_t station,
+	struct intel_wifi_tx_legacy_prepared *prepared);
+
+int
+drv_intel_wifi_tx_legacy_place(
+	struct intel_wifi_tx_legacy_prepared *prepared,
+	unsigned queue,
+	uint8_t index,
+	uint64_t scratch_address);
+
+uint64_t
+drv_intel_wifi_tx_legacy_scratch_offset(
+	void);
+
+int
+drv_intel_wifi_tx_legacy_response_decode(
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_tx_legacy_response *response);
 
 int
 drv_intel_wifi_tx_prepare(

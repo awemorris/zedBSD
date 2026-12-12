@@ -122,10 +122,16 @@ struct intel_wifi_gen1_txq {
 /*
  * The data frame in one slot of a data queue: the caller's cookie and the
  * station whose byte-count entry the frame wrote.  active is set while the
- * device may read the frame.
+ * device may read the frame.  The data transmit path also records the
+ * frame's connection, key, packet number, deadline and length there.
  */
 struct intel_wifi_gen1_tx_slot {
 	uint64_t cookie;
+	uint64_t connection_generation;
+	uint64_t key_generation;
+	uint64_t packet_number;
+	uint64_t deadline;
+	uint16_t frame_length;
 	uint8_t station;
 	uint8_t active;
 };
@@ -194,7 +200,11 @@ struct intel_wifi_gen1_image {
  * command_reset_completed when such a reset emptied the queue.  The data
  * queues 1, 4 and 5 keep theirs in data[n - 1] and data_slot[n - 1] (n the
  * queue's index in the boot memory); data_reset_required is set when one of
- * their doorbell writes failed.  interrupt_mask is the interrupt mask the
+ * their doorbell writes failed.  tx_hardware_generation and
+ * tx_connection_generation name the firmware epoch and connection whose frames
+ * the data transmit path takes; tx_poisoned is set once a frame's fate became
+ * unknown (a failed doorbell, a timeout) and holds until the queues are
+ * emptied.  interrupt_mask is the interrupt mask the
  * transport enabled (0 while interrupts are off).  quiesced is set once the
  * transport stopped taking work.  scheduler_base is the scheduler's SRAM base
  * the device reported when the firmware came alive, and
@@ -233,6 +243,9 @@ struct intel_wifi_trans_gen1 {
 	struct intel_wifi_gen1_txq data[INTEL_WIFI_GEN1_DATA_QUEUES];
 	struct intel_wifi_gen1_tx_slot data_slot[INTEL_WIFI_GEN1_DATA_QUEUES][INTEL_WIFI_GEN1_DATA_SLOTS];
 	uint8_t data_reset_required[INTEL_WIFI_GEN1_DATA_QUEUES];
+	uint64_t tx_connection_generation;
+	uint32_t tx_hardware_generation;
+	uint8_t tx_poisoned;
 	uint32_t interrupt_mask;
 	uint32_t scheduler_base;
 	uint32_t scheduler_base_alive;
@@ -370,6 +383,18 @@ int drv_intel_wifi_trans_gen1_txq_disable(struct intel_wifi_trans_gen1 *gen1, un
 int drv_intel_wifi_trans_gen1_tx_submit(struct intel_wifi_trans_gen1 *gen1, unsigned queue, const struct intel_wifi_gen1_tx_frame *frame, uint8_t *index);
 int drv_intel_wifi_trans_gen1_tx_reclaim(struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint16_t ssn, uint64_t *cookies, size_t capacity, size_t *count);
 size_t drv_intel_wifi_trans_gen1_tx_pending_count(const struct intel_wifi_trans_gen1 *gen1, unsigned queue);
+
+/*
+ * Tells the next TFD index of a running data queue and the device address of
+ * its slot, where the command the next frame carries starts.
+ */
+int drv_intel_wifi_trans_gen1_tx_next(const struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint8_t *index, uint64_t *address);
+
+/*
+ * Names the firmware epoch and the connection whose frames the data transmit
+ * path takes (both nonzero), or clears them (both zero).
+ */
+int drv_intel_wifi_trans_gen1_tx_bind(struct intel_wifi_trans_gen1 *gen1, uint32_t hardware_generation, uint64_t connection_generation);
 
 /* Reads or writes one CSR through the MMIO layer's backend. */
 int drv_intel_wifi_trans_gen1_csr_read(struct intel_wifi_trans_gen1 *gen1, uint32_t offset, uint32_t *value);

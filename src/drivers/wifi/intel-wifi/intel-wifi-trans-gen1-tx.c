@@ -62,6 +62,9 @@
  */
 #define IWIFI_GEN1_SCHEDULER_STALL_MASK	0x3fU
 
+/* The station the connection adds for its AP, which every frame goes to. */
+#define IWIFI_GEN1_AP_STATION		0U
+
 static int iwifi_gen1_command_usable(const struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_data_queue(unsigned queue);
 static int iwifi_gen1_path_validate(const struct intel_wifi_fw_api *api);
@@ -75,6 +78,10 @@ static int iwifi_gen1_path_reset(void *state, int dma_quiesced);
 static int iwifi_gen1_path_release(void *state, int dma_quiesced);
 static int iwifi_gen1_path_enabled(const void *state);
 static size_t iwifi_gen1_path_pending_count(const void *state);
+static int iwifi_gen1_path_cookie_active(const struct intel_wifi_trans_gen1 *gen1, uint64_t cookie);
+static void iwifi_gen1_path_handle(const struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index, struct intel_wifi_tx_ring_handle *handle);
+static int iwifi_gen1_path_codec_result(int result);
+static int iwifi_gen1_path_trans_result(int result);
 
 /*
  * The data queues as the controller's data transmit path.
@@ -539,6 +546,7 @@ drv_intel_wifi_trans_gen1_tx_init(
 	kern_memset(gen1->data, 0, sizeof(gen1->data));
 	kern_memset(gen1->data_slot, 0, sizeof(gen1->data_slot));
 	kern_memset(gen1->data_reset_required, 0, sizeof(gen1->data_reset_required));
+	gen1->tx_poisoned = 0U;
 	return INTEL_WIFI_TRANS_OK;
 }
 
@@ -860,6 +868,59 @@ drv_intel_wifi_trans_gen1_tx_pending_count(
 }
 
 /*
+ * Tells the next TFD index of a running data queue and its slot's address.
+ */
+int
+drv_intel_wifi_trans_gen1_tx_next(
+	const struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint8_t *index,
+	uint64_t *address)
+{
+	const struct intel_wifi_gen1_txq *txq;
+	int data;
+
+	/* Refuses missing arguments and a queue that carries no data. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || index == NULL || address == NULL || data < 0)
+		return INTEL_WIFI_TRANS_INVALID;
+
+	/* Requires the memory of a boot and a running queue. */
+	txq = &gen1->data[data];
+	if (gen1->dma == NULL || !gen1->dma->prepared || !txq->active)
+		return INTEL_WIFI_TRANS_ORDER;
+
+	/* The write index and the slot it uses. */
+	*index = (uint8_t)txq->write_ptr;
+	*address = gen1->dma->data_slots[data].device_address +
+		   (uint64_t)(txq->write_ptr & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)) *
+		   INTEL_WIFI_GEN1_DATA_SLOT_SIZE;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Names the firmware epoch and connection whose frames the data transmit path
+ * takes, or clears them.
+ */
+int
+drv_intel_wifi_trans_gen1_tx_bind(
+	struct intel_wifi_trans_gen1 *gen1,
+	uint32_t hardware_generation,
+	uint64_t connection_generation)
+{
+	/* Refuses a missing transport and one name set without the other. */
+	if (gen1 == NULL ||
+	    (hardware_generation == 0U) != (connection_generation == 0U)) {
+		return INTEL_WIFI_TRANS_INVALID;
+	}
+
+	/* Succeeded. */
+	gen1->tx_hardware_generation = hardware_generation;
+	gen1->tx_connection_generation = connection_generation;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
  * Gives the data queues as the controller's data transmit path.
  */
 const struct intel_wifi_tx_path_ops *
@@ -1042,15 +1103,22 @@ iwifi_gen1_frame_valid(
 	return 1;
 }
 
-/* Accepts no firmware API: the transmit command is not built. */
+/* Accepts a firmware API that speaks the first-generation transmit command. */
 static int
 iwifi_gen1_path_validate(
 	const struct intel_wifi_fw_api *api)
 {
+	int result;
+
 	/* Refuses a missing API. */
 	if (api == NULL)
 		return INTEL_WIFI_TX_RING_INVALID;
-	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+
+	/* Requires the command and response layouts built here. */
+	result = drv_intel_wifi_tx_legacy_validate(api);
+	if (result != INTEL_WIFI_TX_OK)
+		return INTEL_WIFI_TX_RING_UNSUPPORTED;
+	return INTEL_WIFI_TX_RING_OK;
 }
 
 /* Checks that the boot memory the data queues live in is there. */
@@ -1081,7 +1149,10 @@ iwifi_gen1_path_allocate(
 	return INTEL_WIFI_TX_RING_OK;
 }
 
-/* Refuses a queue setup: its command is not built. */
+/*
+ * Refuses a queue setup: the connection's steps start the first-generation
+ * queues themselves.
+ */
 static int
 iwifi_gen1_path_queue_add_build(
 	const void *state,
@@ -1098,7 +1169,7 @@ iwifi_gen1_path_queue_add_build(
 	return INTEL_WIFI_TX_RING_UNSUPPORTED;
 }
 
-/* Refuses the answer to a queue setup that was never sent. */
+/* Refuses the answer to a queue setup this path never sends. */
 static int
 iwifi_gen1_path_queue_add_complete(
 	void *state,
@@ -1119,7 +1190,9 @@ iwifi_gen1_path_queue_add_complete(
 	return INTEL_WIFI_TX_RING_UNSUPPORTED;
 }
 
-/* Refuses a frame: its transmit command is not built. */
+/*
+ * Builds the transmit command of a frame and queues it on its data queue.
+ */
 static int
 iwifi_gen1_path_submit(
 	void *state,
@@ -1128,45 +1201,311 @@ iwifi_gen1_path_submit(
 	uint64_t timeout,
 	struct intel_wifi_tx_ring_handle *handle)
 {
-	(void)now;
-	(void)timeout;
+	struct intel_wifi_tx_legacy_prepared prepared;
+	struct intel_wifi_gen1_tx_frame frame;
+	struct intel_wifi_gen1_tx_slot *slot;
+	struct intel_wifi_trans_gen1 *gen1;
+	uint64_t address;
+	uint8_t index;
+	uint8_t written;
+	int data;
+	int result;
 
-	/* Refuses missing objects. */
-	if (state == NULL || request == NULL || handle == NULL)
+	/* Refuses missing objects and a timeout that is zero or overflows. */
+	gen1 = state;
+	if (gen1 == NULL || request == NULL || handle == NULL || timeout == 0U ||
+	    now > UINT64_MAX - timeout) {
 		return INTEL_WIFI_TX_RING_INVALID;
-	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+	}
+
+	/* Refuses a path that lost track of a frame. */
+	if (gen1->tx_poisoned)
+		return INTEL_WIFI_TX_RING_POISONED;
+
+	/* Requires a bound connection, and refuses a frame of another. */
+	if (gen1->tx_hardware_generation == 0U)
+		return INTEL_WIFI_TX_RING_NOT_READY;
+	if (request->connection_generation != gen1->tx_connection_generation)
+		return INTEL_WIFI_TX_RING_STALE;
+
+	/* Refuses a cookie already in flight. */
+	if (iwifi_gen1_path_cookie_active(gen1, request->cookie))
+		return INTEL_WIFI_TX_RING_DUPLICATE;
+
+	/* Builds the transmit command for the AP's station. */
+	result = drv_intel_wifi_tx_legacy_prepare(request,
+						  IWIFI_GEN1_AP_STATION,
+						  &prepared);
+	if (result != INTEL_WIFI_TX_OK)
+		return iwifi_gen1_path_codec_result(result);
+
+	/* Takes the queue's next TFD and points the command at its slot. */
+	data = iwifi_gen1_data_queue(prepared.queue);
+	result = drv_intel_wifi_trans_gen1_tx_next(gen1, prepared.queue, &index,
+						   &address);
+	if (result == INTEL_WIFI_TRANS_OK) {
+		result = drv_intel_wifi_tx_legacy_place(
+			&prepared, prepared.queue, index,
+			address + drv_intel_wifi_tx_legacy_scratch_offset());
+		if (result != INTEL_WIFI_TX_OK)
+			result = INTEL_WIFI_TRANS_INVALID;
+		else
+			result = INTEL_WIFI_TRANS_OK;
+	}
+
+	/* Queues the command and the rest of the frame. */
+	if (result == INTEL_WIFI_TRANS_OK) {
+		kern_memset(&frame, 0, sizeof(frame));
+		frame.command = prepared.command;
+		frame.command_length = prepared.command_length;
+		frame.body = request->frame + prepared.payload_offset;
+		frame.body_length = prepared.payload_length;
+		frame.frame_length = prepared.frame_length;
+		frame.cookie = request->cookie;
+		frame.station = IWIFI_GEN1_AP_STATION;
+		frame.ccmp = prepared.ccmp;
+		result = drv_intel_wifi_trans_gen1_tx_submit(gen1, prepared.queue,
+							     &frame, &written);
+	}
+	kern_memset(&prepared, 0, sizeof(prepared));
+
+	/* A failed doorbell leaves the frame's fate unknown. */
+	if (result == INTEL_WIFI_TRANS_AMBIGUOUS)
+		gen1->tx_poisoned = 1U;
+	if (result != INTEL_WIFI_TRANS_OK && result != INTEL_WIFI_TRANS_AMBIGUOUS)
+		return iwifi_gen1_path_trans_result(result);
+
+	/* Records the frame in its slot and reports its handle. */
+	slot = &gen1->data_slot[data][index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+	slot->connection_generation = request->connection_generation;
+	slot->key_generation = request->key_generation;
+	slot->packet_number = request->packet_number;
+	slot->deadline = now + timeout;
+	slot->frame_length = (uint16_t)request->length;
+	iwifi_gen1_path_handle(gen1, data, index, handle);
+	if (result == INTEL_WIFI_TRANS_AMBIGUOUS)
+		return INTEL_WIFI_TX_RING_KICK_FAILED;
+	return INTEL_WIFI_TX_RING_OK;
 }
 
-/* Refuses a transmit response: no frame was sent. */
+/*
+ * Retires the frame a transmit response names, which must be the oldest of
+ * its queue, and reports its outcome.
+ */
 static int
 iwifi_gen1_path_complete(
 	void *state,
 	const struct intel_wifi_protocol_message *message,
 	struct intel_wifi_tx_ring_retired *retired)
 {
+	struct intel_wifi_tx_legacy_response response;
+	struct intel_wifi_trans_gen1 *gen1;
+	struct intel_wifi_gen1_txq *txq;
+	struct intel_wifi_tx_ring_retired outcome;
+	uint64_t cookie;
+	size_t count;
+	int decoded;
+	int data;
+	int result;
+
 	/* Refuses missing objects. */
-	if (state == NULL || message == NULL || retired == NULL)
+	gen1 = state;
+	if (gen1 == NULL || message == NULL || retired == NULL)
 		return INTEL_WIFI_TX_RING_INVALID;
-	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+
+	/* Ignores a response before a bound connection or of an older epoch. */
+	if (gen1->tx_hardware_generation == 0U)
+		return INTEL_WIFI_TX_RING_NOT_READY;
+	if (message->generation != gen1->tx_hardware_generation)
+		return INTEL_WIFI_TX_RING_STALE;
+
+	/* Refuses a path that lost track of a frame. */
+	if (gen1->tx_poisoned)
+		return INTEL_WIFI_TX_RING_POISONED;
+
+	/* Decodes the response; a failed frame is retired all the same. */
+	decoded = drv_intel_wifi_tx_legacy_response_decode(message, &response);
+	if (decoded != INTEL_WIFI_TX_OK && decoded != INTEL_WIFI_TX_FAILED)
+		return iwifi_gen1_path_codec_result(decoded);
+
+	/* Refuses a queue that carries no data, or one not running. */
+	data = iwifi_gen1_data_queue(response.queue);
+	if (data < 0)
+		return INTEL_WIFI_TX_RING_MALFORMED;
+	txq = &gen1->data[data];
+	if (!txq->active)
+		return INTEL_WIFI_TX_RING_STALE;
+
+	/* With nothing in flight, or another oldest frame, it is stale. */
+	if (txq->used == 0U || response.index != (uint8_t)txq->read_ptr) {
+		if (txq->used != 0U &&
+		    (uint8_t)(response.index - (uint8_t)txq->read_ptr) < txq->used)
+			return INTEL_WIFI_TX_RING_OUT_OF_ORDER;
+		return INTEL_WIFI_TX_RING_STALE;
+	}
+
+	/* The scheduler must have moved past exactly this frame. */
+	if ((uint8_t)response.scheduler_sequence != (uint8_t)(response.index + 1U))
+		return INTEL_WIFI_TX_RING_MALFORMED;
+
+	/* Takes the outcome before the slot is cleared. */
+	kern_memset(&outcome, 0, sizeof(outcome));
+	iwifi_gen1_path_handle(gen1, data, response.index, &outcome.handle);
+	outcome.sequence_control = response.sequence_control;
+	outcome.byte_count = response.byte_count;
+	outcome.acknowledged = response.acknowledged;
+	outcome.rts_retries = response.rts_retries;
+	outcome.frame_retries = response.frame_retries;
+
+	/* Retires the frame. */
+	result = drv_intel_wifi_trans_gen1_tx_reclaim(gen1, response.queue,
+						      response.scheduler_sequence,
+						      &cookie, 1U, &count);
+	if (result != INTEL_WIFI_TRANS_OK || count != 1U)
+		return INTEL_WIFI_TX_RING_MALFORMED;
+
+	/* Succeeded: reports the frame and whether it was delivered. */
+	*retired = outcome;
+	if (decoded == INTEL_WIFI_TX_FAILED)
+		return INTEL_WIFI_TX_RING_TX_FAILED;
+	return INTEL_WIFI_TX_RING_OK;
 }
 
-/* Reports that no frame is waiting, or refuses to name one. */
+/*
+ * Reports the oldest frame in flight on any data queue, and whether its
+ * deadline passed; a frame past its deadline poisons the path.
+ */
 static int
 iwifi_gen1_path_timeout_oldest(
 	void *state,
 	uint64_t now,
 	struct intel_wifi_tx_ring_handle *handle)
 {
-	(void)now;
+	struct intel_wifi_trans_gen1 *gen1;
+	struct intel_wifi_gen1_tx_slot *slot;
+	struct intel_wifi_gen1_tx_slot *oldest;
+	size_t data;
+	int oldest_data;
+	uint16_t oldest_index;
 
 	/* Refuses missing objects. */
-	if (state == NULL || handle == NULL)
+	gen1 = state;
+	if (gen1 == NULL || handle == NULL)
 		return INTEL_WIFI_TX_RING_INVALID;
 
-	/* An empty path has no frame to time out. */
-	if (iwifi_gen1_path_pending_count(state) == 0U)
+	/* Refuses a path that lost track of a frame. */
+	if (gen1->tx_poisoned)
+		return INTEL_WIFI_TX_RING_POISONED;
+
+	/* Finds the frame with the earliest deadline among the queues' oldest. */
+	oldest = NULL;
+	oldest_data = 0;
+	oldest_index = 0U;
+	for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++) {
+		if (!gen1->data[data].active || gen1->data[data].used == 0U)
+			continue;
+		slot = &gen1->data_slot[data][gen1->data[data].read_ptr &
+					     (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+		if (!slot->active)
+			return INTEL_WIFI_TX_RING_MALFORMED;
+		if (oldest == NULL || slot->deadline < oldest->deadline) {
+			oldest = slot;
+			oldest_data = (int)data;
+			oldest_index = gen1->data[data].read_ptr;
+		}
+	}
+
+	/* Nothing is in flight. */
+	if (oldest == NULL)
+		return INTEL_WIFI_TX_RING_NOT_READY;
+
+	/* Reports the frame; it still has time until its deadline. */
+	iwifi_gen1_path_handle(gen1, oldest_data, oldest_index, handle);
+	if (now < oldest->deadline)
+		return INTEL_WIFI_TX_RING_PENDING;
+
+	/* The device may still own the frame: the queues need a reset. */
+	gen1->tx_poisoned = 1U;
+	return INTEL_WIFI_TX_RING_TIMEOUT;
+}
+
+/* Tells whether a cookie is in flight on any data queue. */
+static int
+iwifi_gen1_path_cookie_active(
+	const struct intel_wifi_trans_gen1 *gen1,
+	uint64_t cookie)
+{
+	size_t data;
+	size_t slot;
+
+	/* Looks at every active slot. */
+	for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++) {
+		for (slot = 0U; slot < INTEL_WIFI_GEN1_DATA_SLOTS; slot++) {
+			if (gen1->data_slot[data][slot].active &&
+			    gen1->data_slot[data][slot].cookie == cookie)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Describes the frame at a TFD index of a data queue as a handle.
+ *
+ * The handle's index is unique over the data queues: 32 slots per queue in
+ * data[] order.  Its scheduler sequence is the TFD index.
+ */
+static void
+iwifi_gen1_path_handle(
+	const struct intel_wifi_trans_gen1 *gen1,
+	int data,
+	uint16_t index,
+	struct intel_wifi_tx_ring_handle *handle)
+{
+	const struct intel_wifi_gen1_tx_slot *slot;
+	unsigned position;
+
+	position = index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U);
+	slot = &gen1->data_slot[data][position];
+	kern_memset(handle, 0, sizeof(*handle));
+	handle->connection_generation = slot->connection_generation;
+	handle->cookie = slot->cookie;
+	handle->key_generation = slot->key_generation;
+	handle->packet_number = slot->packet_number;
+	handle->deadline = slot->deadline;
+	handle->hardware_generation = gen1->tx_hardware_generation;
+	handle->scheduler_sequence = (uint16_t)(index & IWIFI_GEN1_TFD_INDEX_MASK);
+	handle->index = (uint8_t)((unsigned)data * INTEL_WIFI_GEN1_DATA_SLOTS + position);
+}
+
+/* Maps a result of the transmit codecs to the path's. */
+static int
+iwifi_gen1_path_codec_result(
+	int result)
+{
+	if (result == INTEL_WIFI_TX_INVALID)
+		return INTEL_WIFI_TX_RING_INVALID;
+	if (result == INTEL_WIFI_TX_UNSUPPORTED)
+		return INTEL_WIFI_TX_RING_UNSUPPORTED;
+	if (result == INTEL_WIFI_TX_STALE)
 		return INTEL_WIFI_TX_RING_STALE;
-	return INTEL_WIFI_TX_RING_UNSUPPORTED;
+	if (result == INTEL_WIFI_TX_FAILED)
+		return INTEL_WIFI_TX_RING_TX_FAILED;
+	return INTEL_WIFI_TX_RING_MALFORMED;
+}
+
+/* Maps a result of the transport to the path's. */
+static int
+iwifi_gen1_path_trans_result(
+	int result)
+{
+	if (result == INTEL_WIFI_TRANS_INVALID)
+		return INTEL_WIFI_TX_RING_INVALID;
+	if (result == INTEL_WIFI_TRANS_FULL)
+		return INTEL_WIFI_TX_RING_FULL;
+	if (result == INTEL_WIFI_TRANS_ORDER)
+		return INTEL_WIFI_TX_RING_NOT_READY;
+	return INTEL_WIFI_TX_RING_IO_ERROR;
 }
 
 /*
