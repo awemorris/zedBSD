@@ -2272,8 +2272,8 @@ inet_socket_set_class(
 	}
 
 	/*
-	 * A TCP socket keeps the ECN field clear: this TCP does not negotiate
-	 * ECN, and a sender that has not may not mark its packets ECN-capable
+	 * A TCP socket keeps the ECN field clear in what it sets: TCP marks
+	 * its own packets, only new data and only once the ends agreed ECN
 	 * (RFC 3168 section 6.1.1).  Linux clears it the same way.
 	 */
 	if (inet->socket.type == SOCK_STREAM)

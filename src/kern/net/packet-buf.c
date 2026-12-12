@@ -508,13 +508,14 @@ packet_buf_copy(
 
 	kern_memcpy(data, source->data, source->length);
 
-	/* Copies the layer offsets, protocol, flags, device, and source. */
+	/* Copies the layer offsets, protocol, flags, ECN field, device, and source. */
 	copy->l2_offset = source->l2_offset;
 	copy->l3_offset = source->l3_offset;
 	copy->l4_offset = source->l4_offset;
 	copy->l3_length = source->l3_length;
 	copy->protocol = source->protocol;
 	copy->flags = source->flags;
+	copy->ecn = source->ecn;
 	copy->device = source->device;
 	if (copy->device != NULL && net_device_ref != NULL)
 		net_device_ref(copy->device);
@@ -557,9 +558,10 @@ packet_buf_copy_region(
 
 	kern_memcpy(data, source->storage + offset, length);
 
-	/* Copies the protocol, flags, device, and source. */
+	/* Copies the protocol, flags, ECN field, device, and source. */
 	copy->protocol = source->protocol;
 	copy->flags = source->flags;
+	copy->ecn = source->ecn;
 	copy->device = source->device;
 	if (copy->device != NULL && net_device_ref != NULL)
 		net_device_ref(copy->device);

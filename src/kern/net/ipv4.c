@@ -565,6 +565,9 @@ ipv4_input(
 
 	packet->l4_offset = (uint16_t)(packet->data - packet->storage);
 
+	/* Records the ECN field for the protocol (TCP's congestion feedback). */
+	packet->ecn = (uint8_t)(header->tos & PACKET_BUF_ECN_MASK);
+
 	/* Hands the payload to its protocol. */
 	for (index = 0; index < protocol_count; index++) {
 		if (protocols[index].protocol == header->protocol) {

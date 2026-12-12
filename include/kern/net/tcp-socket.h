@@ -13,6 +13,7 @@
 #define KERN_KERN_NET_TCP_SOCKET_H
 
 #include "kern/net/inet-socket.h"
+#include "kern/net/tcp-bbr.h"
 
 enum tcp_state {
 	TCP_CLOSED,
@@ -100,9 +101,22 @@ enum tcp_state {
 #define TCP_HYSTART_CSS		1U
 #define TCP_HYSTART_DONE	2U
 
-/* The congestion controls a connection may use: RFC 5681's (NewReno, RFC 6582) and CUBIC (RFC 9438). */
+/*
+ * The congestion controls a connection may use: RFC 5681's (NewReno, RFC
+ * 6582), CUBIC (RFC 9438), and BBR (version 3, tcp-bbr.c).
+ */
 #define TCP_CC_RENO	0U
 #define TCP_CC_CUBIC	1U
+#define TCP_CC_BBR	2U
+
+/*
+ * What ECN a connection's ends agreed (ecn_on): none, RFC 3168's, or
+ * Accurate ECN (RFC 9768); the values net.tcpstats gives
+ * (TCP_STATS_ECN_*).
+ */
+#define TCP_ECN_STATE_NONE	0U
+#define TCP_ECN_STATE_CLASSIC	1U
+#define TCP_ECN_STATE_ACCURATE	2U
 
 /*
  * How many segments that came ahead of a gap a connection keeps until the
@@ -178,6 +192,22 @@ struct tcp_pending {
 	 */
 	uint8_t lost;
 	uint32_t sent_us;
+	/*
+	 * What the delivery rate estimation takes when the segment last went
+	 * (draft-ietf-ccwg-bbr section 4.1.2, P.*): the data delivered then
+	 * (rs_delivered, C.delivered), when the last delivery before it came
+	 * (rs_delivered_us) and when the first segment of the flight it
+	 * belongs to went (rs_first_sent_us), both on the TCP clock in
+	 * microseconds; the data in flight with it (rs_in_flight) and marked
+	 * lost (rs_lost, C.lost modulo 2^32) then; and whether the sending was
+	 * application-limited (rs_app_limited).
+	 */
+	uint64_t rs_delivered;
+	uint32_t rs_delivered_us;
+	uint32_t rs_first_sent_us;
+	uint32_t rs_in_flight;
+	uint32_t rs_lost;
+	uint8_t rs_app_limited;
 };
 
 /*
@@ -224,6 +254,17 @@ struct tcp_counters {
 	uint64_t pmtu_changes;
 	/* The bytes of the tail loss probes sent (TCP_INFO's tcpi_total_tlp_bytes; not in net.tcpstats). */
 	uint64_t tlp_bytes;
+	/*
+	 * ECN: packets received marked Congestion Experienced (ce_in); the
+	 * packets the peer reported marked (ce_delivered: by the Accurate ECN
+	 * counter, or one for each acknowledgement with ECE this end reacted
+	 * to under RFC 3168); segments sent with CWR (cwr_out); and window
+	 * cuts for those reports (ecn_cuts).
+	 */
+	uint64_t ce_in;
+	uint64_t ce_delivered;
+	uint64_t cwr_out;
+	uint64_t ecn_cuts;
 };
 
 struct tcp_socket {
@@ -797,6 +838,112 @@ struct tcp_socket {
 	uint32_t dsack_start;
 	uint32_t dsack_end;
 	unsigned dsack_pending;
+	/*
+	 * ECN (RFC 3168) and Accurate ECN (RFC 9768).  ecn_mode is what this
+	 * end's SYN asks for, net.tcp.ecn when the connection opened
+	 * (TCP_ECN_ON or TCP_ECN_ACCURATE; else nothing), ecn_on what the
+	 * handshake agreed (TCP_ECN_STATE_*).  ecn_ect says this end's new
+	 * data goes ECT(0): not after a handshake segment went or came without
+	 * ECN (a resent SYN-ACK), nor after the handshake showed the ECN
+	 * field mangled on the path.  ecn_respond says the reports of marks
+	 * are acted on (an Accurate ECN server that met a zeroed counter on
+	 * the handshake's ACK does not).  The SYN-ACK echoes ecn_syn_field,
+	 * the ECN field of the SYN (Accurate ECN).
+	 *
+	 * Under RFC 3168, ecn_ece says this end's segments carry ECE: from a
+	 * packet marked CE until one with CWR comes (read without the socket
+	 * lock by the output, which carries it); ecn_cwr says the next new
+	 * data segment carries CWR, after a reaction.  ecn_recover is the
+	 * end of what was sent at the last window cut, before which marks
+	 * bring no other (one a round trip), while ecn_recover_set.
+	 * ecn_no_undo says the cut of the recovery under way answered a
+	 * mark, and no undo restores it.
+	 *
+	 * Under Accurate ECN: ecn_r_cep, ecn_r_e0b, ecn_r_e1b and ecn_r_ceb
+	 * are the receiver's counters (r.cep, r.e0b, r.e1b, r.ceb: CE
+	 * packets, and payload bytes received ECT(0), ECT(1) and CE), which
+	 * every segment but a SYN reports, the low 3 bits of r.cep in ACE
+	 * and the low 24 bits of the others in the option; the output reads
+	 * them without the socket lock.  ecn_option_sent_e0b and the two
+	 * after it are what the last option sent said, so that one goes when
+	 * they move.  ecn_handshake_ace is ACE's encoding of the SYN-ACK's
+	 * ECN field (RFC 9768 table 3), which the client's pure
+	 * acknowledgements carry until data comes (0: none).  ecn_last_ce
+	 * says the last packet received was marked CE, and ecn_ce_unacked
+	 * counts the marks since this end last acknowledged, which bring an
+	 * acknowledgement at once (RFC 9768 section 3.2.2.5.1).  ecn_s_cep,
+	 * ecn_s_e0b, ecn_s_e1b and ecn_s_ceb are the sender's (s.cep, s.e0b,
+	 * s.e1b, s.ceb), from the peer's reports; ecn_option_seen says an
+	 * option came, without which ACE is read the cautious way (RFC 9768
+	 * section 3.2.2.5.2).  ecn_bytes_e0 and the two after it are the
+	 * payload bytes this end received with each codepoint, for TCP_INFO.
+	 * All moved under the socket lock but where said.
+	 */
+	uint8_t ecn_mode;
+	uint8_t ecn_on;
+	uint8_t ecn_ect;
+	uint8_t ecn_respond;
+	uint8_t ecn_syn_field;
+	uint8_t ecn_cwr;
+	uint8_t ecn_recover_set;
+	uint8_t ecn_no_undo;
+	uint8_t ecn_handshake_ace;
+	uint8_t ecn_last_ce;
+	uint8_t ecn_option_seen;
+	atomic_uint_t ecn_ece;
+	uint32_t ecn_recover;
+	unsigned ecn_ce_unacked;
+	atomic_uint_t ecn_r_cep;
+	atomic_uint_t ecn_r_e0b;
+	atomic_uint_t ecn_r_e1b;
+	atomic_uint_t ecn_r_ceb;
+	atomic_uint_t ecn_option_sent_e0b;
+	atomic_uint_t ecn_option_sent_e1b;
+	atomic_uint_t ecn_option_sent_ceb;
+	uint32_t ecn_s_cep;
+	uint32_t ecn_s_e0b;
+	uint32_t ecn_s_e1b;
+	uint32_t ecn_s_ceb;
+	uint32_t ecn_bytes_e0;
+	uint32_t ecn_bytes_e1;
+	uint32_t ecn_bytes_ce;
+	/*
+	 * The delivery rate estimation (draft-ietf-ccwg-bbr section 4.1.2),
+	 * for every connection whatever its congestion control: the data
+	 * delivered so far (rs_delivered, C.delivered) and when the last of it
+	 * was (rs_delivered_us); when the first segment of the current flight
+	 * went (rs_first_sent_us); the data marked lost so far, modulo 2^32
+	 * (rs_lost, C.lost); and the delivered count past which the sending
+	 * stops being application-limited (rs_app_limited, C.app_limited; 0:
+	 * it is not).  An acknowledgement builds its sample from the newest
+	 * segment it delivered (rs_have_sample): the delivered count and
+	 * time when that segment went (rs_prior_delivered, rs_prior_us), the
+	 * sending and acknowledging intervals (rs_send_elapsed_us,
+	 * rs_ack_elapsed_us), what was in flight and lost then
+	 * (rs_tx_in_flight, rs_lost_at_send), whether it was
+	 * application-limited (rs_sample_app_limited), and when it went
+	 * (rs_newest_sent_us).  ack_rtt_us is the acknowledgement's round
+	 * trip (0: none), ack_newly_lost what it marked lost.  On the TCP
+	 * clock in microseconds; under the socket lock.
+	 */
+	uint64_t rs_delivered;
+	uint32_t rs_delivered_us;
+	uint32_t rs_first_sent_us;
+	uint32_t rs_lost;
+	uint64_t rs_app_limited;
+	uint64_t rs_prior_delivered;
+	uint32_t rs_prior_us;
+	uint32_t rs_send_elapsed_us;
+	uint32_t rs_ack_elapsed_us;
+	uint32_t rs_tx_in_flight;
+	uint32_t rs_lost_at_send;
+	uint32_t rs_newest_sent_us;
+	uint8_t rs_have_sample;
+	uint8_t rs_sample_app_limited;
+	uint32_t ack_rtt_us;
+	uint32_t ack_newly_lost;
+	/* BBR's model and state while cc is TCP_CC_BBR (tcp-bbr.c); under the socket lock. */
+	struct tcp_bbr bbr;
 	struct tcp_counters counters;
 };
 

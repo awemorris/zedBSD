@@ -70,6 +70,77 @@
 #define TCP_ACK 0x10U
 
 /*
+ * ECN's header bits: ECE and CWR in the flags byte, and AE, the low bit of
+ * the data offset byte; once Accurate ECN is agreed the three make the ACE
+ * counter (AE its high bit, ECE its low one) on every segment but a SYN.
+ *
+ * Values referenced: RFC 3168 section 6.1 (ECE, CWR); RFC 9768 sections
+ * 3.1.1 and 3.2.2 (AE at bit offset 7, the ACE field).
+ */
+#define TCP_ECE 0x40U
+#define TCP_CWR 0x80U
+#define TCP_AE_BIT 0x01U
+#define TCP_ACE_AE 0x4U
+#define TCP_ACE_CWR 0x2U
+#define TCP_ACE_ECE 0x1U
+#define TCP_ACE_MASK 0x7U
+
+/*
+ * What a SYN asks of ECN, as tcp_passive_syn takes it: its AE, CWR and
+ * ECE as ACE's bits, and the ECN field of its IP header above them.
+ */
+#define TCP_ECN_OFFER_FIELD_SHIFT 4U
+
+/*
+ * Accurate ECN's counters at the start (r.cep, r.e0b, r.e1b, r.ceb and the
+ * sender's copies) and ACE's encoding of the IP ECN field of a SYN-ACK on
+ * the acknowledgement of it (the same as the SYN-ACK's of a SYN's): Not-ECT,
+ * ECT(1), ECT(0), CE.  An acknowledgement goes at once when this many CE
+ * marks came since the last one, with data not yet acknowledged and
+ * without (the Increment-Triggered ACKs).
+ *
+ * Values referenced: RFC 9768 section 3.2.1 (the initial values), tables 2
+ * to 4 (the handshake encodings), section 3.2.2.5.1 (n = 2 and n = 3).
+ */
+#define TCP_ACCECN_CEP_START 5U
+#define TCP_ACCECN_CEP_CE_SYN 6U
+#define TCP_ACCECN_E0B_START 1U
+#define TCP_ACCECN_E1B_START 1U
+#define TCP_ACCECN_ACE_NOT_ECT 0x2U
+#define TCP_ACCECN_ACE_ECT1 0x3U
+#define TCP_ACCECN_ACE_ECT0 0x4U
+#define TCP_ACCECN_ACE_CE 0x6U
+#define TCP_ACCECN_ACK_MARKS_DATA 2U
+#define TCP_ACCECN_ACK_MARKS 3U
+
+/*
+ * The Accurate ECN option: kind 172 (order 0: EE0B, ECEB, EE1B) or 174
+ * (order 1: EE1B, ECEB, EE0B), each field the low 24 bits of a byte
+ * counter; 11 bytes with the three.  This end sends order 0 whole, after a
+ * NOP.
+ *
+ * Values referenced: RFC 9768 section 3.2.3 (figure 4 and table 5).
+ */
+#define TCP_OPTION_ACCECN0 172U
+#define TCP_OPTION_ACCECN1 174U
+#define TCP_ACCECN_OPTION_LENGTH 11U
+#define TCP_ACCECN_OPTION_BYTES 12U
+#define TCP_ACCECN_FIELD_MASK 0xffffffU
+
+/* The fields of an Accurate ECN option, as tcp_accecn_option reports them. */
+#define TCP_ACCECN_HAVE_E0B 0x1U
+#define TCP_ACCECN_HAVE_CEB 0x2U
+#define TCP_ACCECN_HAVE_E1B 0x4U
+
+/*
+ * What tcp_output_segment is asked (output): a pure acknowledgement that
+ * would tell nothing new is not sent (NEWS_ONLY), and the segment carries
+ * new data, sent for the first time, which may go ECN-capable (NEW_DATA).
+ */
+#define TCP_OUTPUT_NEWS_ONLY 0x1U
+#define TCP_OUTPUT_NEW_DATA 0x2U
+
+/*
  * The largest payload a segment of this end carries: one standard packet
  * holds it after the default headroom (the link and IP headers) with a TCP
  * header of the longest options.  A connection's segments are its
@@ -782,6 +853,15 @@ static unsigned tcp_pmtud_enabled = 1U;
 /* Whether two timeouts of a full-sized segment cut it to TCP_BLACKHOLE_MSS (net.tcp.pmtud_blackhole, 1 by default); read as tcp_rack_enabled. */
 static unsigned tcp_pmtud_blackhole_enabled = 1U;
 
+/*
+ * What new connections do about ECN (net.tcp.ecn, TCP_ECN_*: by default
+ * they agree when asked and do not ask); read as tcp_rack_enabled.
+ *
+ * Values referenced: FreeBSD 15.0-RELEASE sys/netinet/tcp_ecn.c
+ * (V_tcp_do_ecn: the default 2).
+ */
+static unsigned tcp_ecn_mode = TCP_ECN_ACCEPT;
+
 #if CONFIG_TCP_TEST_LOSS
 /*
  * The test kernel's loss rule (net.tcp.test_loss) with what it has counted
@@ -850,15 +930,15 @@ static int tcp_route(struct tcp_endpoint *endpoint, struct net_device **device, 
 static int tcp_route_cached(struct tcp_endpoint *endpoint, struct net_device **device, uint32_t *source, uint32_t *next_hop);
 static void tcp_route_remember(struct tcp_endpoint *endpoint, struct net_device *device, uint32_t source, unsigned long generation);
 static int tcp_send_segment_at(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length);
-static int tcp_send_segment_news(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, int news_only);
-static int tcp_send_segment_cut(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length);
+static int tcp_send_segment_news(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, unsigned output);
+static int tcp_send_segment_cut(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, unsigned output);
 static void tcp_blackhole_check_locked(struct tcp_endpoint *endpoint, size_t length);
 static int tcp_path_mss_lower_locked(struct tcp_endpoint *endpoint, uint32_t mss);
 static void tcp_info_fill_locked(struct tcp_endpoint *endpoint, uint64_t now, struct tcp_info *info);
 static uint8_t tcp_info_state(enum tcp_state state);
 static uint32_t tcp_info_sack_blocks_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_info_us(uint64_t ticks);
-static int tcp_output_segment(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, int news_only);
+static int tcp_output_segment(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, const void *data, size_t length, struct packet_buf *carrier, unsigned output);
 static int tcp_send_segment_carried(struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, struct packet_buf *carrier);
 static void tcp_stats_fill_locked(const struct tcp_endpoint *endpoint, uint64_t now, int superuser, struct tcp_stats_entry *entry);
 static int tcp_allocate_port(struct tcp_endpoint *endpoint);
@@ -971,6 +1051,7 @@ static void tcp_retire_acknowledged(struct tcp_endpoint *endpoint, uint32_t ackn
 static int tcp_sack_take_locked(struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, size_t header_length);
 static const uint8_t *tcp_sack_option(const struct tcp_wire *tcp, size_t header_length, unsigned *blocks);
 static uint32_t tcp_now_us(void);
+static uint64_t tcp_now_us64(void);
 static uint32_t tcp_now_ms(void);
 #if CONFIG_TCP_TEST_LOSS
 static int tcp_test_loss_out(const struct tcp_endpoint *endpoint, uint32_t sequence, uint8_t flags, size_t length);
@@ -992,6 +1073,17 @@ static int tcp_frto_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowled
 static void tcp_frto_fall_back_locked(struct tcp_endpoint *endpoint);
 static void tcp_eifel_resend_locked(struct tcp_endpoint *endpoint, uint32_t end);
 static int tcp_eifel_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, int timestamped, uint32_t echo);
+static uint8_t tcp_ecn_output_flags(struct tcp_endpoint *endpoint, uint8_t flags, int pure, int *ae);
+static uint8_t tcp_ecn_cwr_take_locked(struct tcp_endpoint *endpoint, uint8_t flags, size_t length, int resend);
+static void tcp_ecn_accurate_start_locked(struct tcp_endpoint *endpoint);
+static void tcp_ecn_passive_syn(struct tcp_endpoint *child, unsigned offer);
+static void tcp_ecn_syn_ack_locked(struct tcp_endpoint *endpoint, uint8_t flags, int ae, unsigned field);
+static void tcp_ecn_handshake_ack_locked(struct tcp_endpoint *endpoint, unsigned ace);
+static int tcp_ecn_receive_locked(struct tcp_endpoint *endpoint, unsigned field, uint8_t flags, size_t payload);
+static void tcp_ecn_ack_locked(struct tcp_endpoint *endpoint, uint8_t flags, unsigned ace, uint32_t delivered, unsigned have, const uint32_t *fields);
+static int tcp_ecn_react_locked(struct tcp_endpoint *endpoint);
+static uint8_t tcp_ace_flags(unsigned ace, int *ae);
+static unsigned tcp_accecn_option(const struct tcp_wire *tcp, size_t header_length, uint32_t *fields, int *sack);
 static int tcp_sack_oldest_lost_locked(const struct tcp_endpoint *endpoint);
 static void tcp_rack_note_delivered_locked(struct tcp_endpoint *endpoint, const struct tcp_pending *entry);
 static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack);
@@ -1056,7 +1148,7 @@ static int tcp_keepalive_get(struct tcp_endpoint *endpoint, int option);
 static struct tcp_endpoint * tcp_lookup(const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_connection_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint16_t destination_port);
 static int tcp_listener_matches(const struct tcp_endpoint *endpoint, const struct tcp_segment_addresses *addresses, uint16_t destination_port);
-static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint32_t sequence, uint32_t offered_mss, int offered_wscale, int offered_sack, int offered_timestamps, uint32_t timestamp);
+static struct tcp_endpoint * tcp_passive_syn(struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses, uint16_t source_port, uint32_t sequence, uint32_t offered_mss, int offered_wscale, int offered_sack, int offered_timestamps, uint32_t timestamp, unsigned ecn_offer);
 static void tcp_child_addresses(struct tcp_endpoint *child, const struct tcp_endpoint *listener, const struct tcp_segment_addresses *addresses);
 static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
@@ -1769,7 +1861,7 @@ tcp_timer_run(
 		if (probe) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 
-			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length);
+			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0);
 
 			irq = spin_lock_irqsave(&socket->lock);
 			if (error == 0) {
@@ -1998,6 +2090,7 @@ tcp_timer_run(
 				frto = 1;
 			endpoint->tcp.prr_on = 0;
 			endpoint->tcp.undo_on = 0;
+			endpoint->tcp.ecn_no_undo = 0;
 			endpoint->tcp.frto_state = 0;
 			endpoint->tcp.frto_allow = 0;
 			endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
@@ -2068,9 +2161,14 @@ tcp_timer_run(
 		oldest->retransmitted = 1;
 		oldest->sent_us = tcp_now_us();
 
-		/* A SYN (or SYN-ACK) resent. */
+		/*
+		 * A SYN (or SYN-ACK) resent, which goes without ECN: a server
+		 * that sent one marks none of its data (RFC 9768 section 3.1.5).
+		 */
 		if (endpoint->tcp.state == TCP_SYN_SENT || endpoint->tcp.state == TCP_SYN_RECEIVED)
 			endpoint->tcp.syn_timed_out = 1;
+		if (endpoint->tcp.state == TCP_SYN_RECEIVED)
+			endpoint->tcp.ecn_ect = 0;
 
 		/*
 		 * A resend into a window that cannot take it probes the window
@@ -2093,7 +2191,7 @@ tcp_timer_run(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends the oldest segment, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip);
+		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip, 0);
 		refusal = tcp_refusal_of(error);
 
 		/*
@@ -3555,9 +3653,10 @@ tcp_send_segment_at(
 }
 
 /*
- * Transmits one segment as tcp_send_segment_at does; with news_only, a pure
- * acknowledgement that would repeat the last segment's acknowledgement and
- * window is not sent (EALREADY) and not counted.
+ * Transmits one segment as tcp_send_segment_at does, as output asks
+ * (TCP_OUTPUT_*): with TCP_OUTPUT_NEWS_ONLY, a pure acknowledgement that
+ * would repeat the last segment's acknowledgement and window is not sent
+ * (EALREADY) and not counted.
  */
 static int
 tcp_send_segment_news(
@@ -3566,13 +3665,13 @@ tcp_send_segment_news(
 	uint8_t flags,
 	const void *data,
 	size_t length,
-	int news_only)
+	unsigned output)
 {
 	unsigned long irq;
 	int error;
 
 	/* Builds and hands the segment to the device. */
-	error = tcp_output_segment(endpoint, sequence, flags, data, length, NULL, news_only);
+	error = tcp_output_segment(endpoint, sequence, flags, data, length, NULL, output);
 
 	/* One that would have told nothing new did not go. */
 	if (error == EALREADY)
@@ -3588,8 +3687,9 @@ tcp_send_segment_news(
 		if (endpoint->tcp.advertised_window == 0)
 			endpoint->tcp.counters.zero_windows_out++;
 
-		/* Every segment acknowledges what was received: no acknowledgement is owed any more. */
+		/* Every segment acknowledges what was received: no acknowledgement is owed any more, nor one for CE marks. */
 		endpoint->tcp.ack_owed = 0;
+		endpoint->tcp.ecn_ce_unacked = 0;
 	}
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
@@ -3605,10 +3705,11 @@ tcp_send_segment_news(
 /*
  * Transmits an entry's payload as segments of the connection's size: one,
  * or several when the size was lowered after it was queued (a Packet Too
- * Big).  Only the last carries the entry's FIN and PSH.  It reports the
- * first segment's error; a later one refused is lost as on the wire, for
- * the acknowledgements and the timer to recover.  The caller holds no
- * socket lock.
+ * Big).  Only the last carries the entry's FIN and PSH, and only the first
+ * its CWR.  It reports the first segment's error; a later one refused is
+ * lost as on the wire, for the acknowledgements and the timer to recover.
+ * output is tcp_output_segment's (TCP_OUTPUT_NEW_DATA for an entry's first
+ * sending).  The caller holds no socket lock.
  */
 static int
 tcp_send_segment_cut(
@@ -3616,7 +3717,8 @@ tcp_send_segment_cut(
 	uint32_t sequence,
 	uint8_t flags,
 	const void *data,
-	size_t length)
+	size_t length,
+	unsigned output)
 {
 	const uint8_t *bytes;
 	unsigned long irq;
@@ -3635,7 +3737,7 @@ tcp_send_segment_cut(
 
 	/* One segment holds it. */
 	if (length <= mss)
-		return tcp_send_segment_at(endpoint, sequence, flags, data, length);
+		return tcp_send_segment_news(endpoint, sequence, flags, data, length, output);
 
 	/* Several: the first reports, the others go as they can. */
 	bytes = data;
@@ -3650,10 +3752,11 @@ tcp_send_segment_cut(
 		}
 
 		/* Sends the piece; only the first one's failure is the call's. */
-		error = tcp_send_segment_at(endpoint, sequence + (uint32_t)offset, piece_flags, bytes + offset, piece);
+		error = tcp_send_segment_news(endpoint, sequence + (uint32_t)offset, piece_flags, bytes + offset, piece, output);
 		if (error != 0 && offset == 0)
 			return error;
 		offset += piece;
+		flags = (uint8_t)(flags & ~TCP_CWR);
 	}
 
 	/* Succeeded: the first went. */
@@ -3677,8 +3780,8 @@ tcp_send_segment_carried(
 	unsigned long irq;
 	int error;
 
-	/* Builds the segment around the payload and hands it to the device. */
-	error = tcp_output_segment(endpoint, sequence, flags, NULL, 0, carrier, 0);
+	/* Builds the segment around the payload, its first sending, and hands it to the device. */
+	error = tcp_output_segment(endpoint, sequence, flags, NULL, 0, carrier, TCP_OUTPUT_NEW_DATA);
 
 	/* Counts the segment as tcp_send_segment_at does. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
@@ -3690,8 +3793,9 @@ tcp_send_segment_carried(
 		if (endpoint->tcp.advertised_window == 0)
 			endpoint->tcp.counters.zero_windows_out++;
 
-		/* Every segment acknowledges what was received: no acknowledgement is owed any more. */
+		/* Every segment acknowledges what was received: no acknowledgement is owed any more, nor one for CE marks. */
 		endpoint->tcp.ack_owed = 0;
+		endpoint->tcp.ecn_ce_unacked = 0;
 	}
 
 	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
@@ -4072,7 +4176,7 @@ tcp_output_segment(
 	const void *data,
 	size_t length,
 	struct packet_buf *carrier,
-	int news_only)
+	unsigned output)
 {
 	struct net_device *device;
 	struct packet_buf *packet;
@@ -4103,6 +4207,13 @@ tcp_output_segment(
 	int timestamps;
 	int ipv6;
 	int error;
+	int pure;
+	int ae;
+	int accecn_option;
+	uint8_t ecn_flags;
+	uint32_t accecn_e0b;
+	uint32_t accecn_e1b;
+	uint32_t accecn_ceb;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -4155,6 +4266,50 @@ tcp_output_segment(
 	/* Makes room for the option the blocks make. */
 	if (sack_count != 0)
 		options += 4U + 8U * sack_count;
+
+	/*
+	 * ECN's flags (RFC 3168 section 6.1, RFC 9768 sections 3.1 and 3.2):
+	 * a SYN's request or a SYN-ACK's answer, ECE, or the ACE counter, read
+	 * without the socket lock as the acknowledgement is.  A pure
+	 * acknowledgement has no data and no SACK blocks.
+	 */
+	pure = 0;
+	if ((flags & (TCP_SYN | TCP_RST)) == 0 && length == 0 && carrier == NULL && sack_count == 0)
+		pure = 1;
+	ae = 0;
+	ecn_flags = tcp_ecn_output_flags(endpoint, flags, pure, &ae);
+	flags = (uint8_t)((flags & ~(TCP_ECE | TCP_CWR)) | ecn_flags);
+
+	/*
+	 * The Accurate ECN option (RFC 9768 section 3.2.3.3), whole, when it
+	 * fits beside the others: on a first SYN-ACK of Accurate ECN, which
+	 * tests the path, and on a pure acknowledgement when a byte counter
+	 * moved since the last one went, or on the client's acknowledgement
+	 * of the SYN-ACK.  It gives way to SACK blocks.
+	 */
+	accecn_option = 0;
+	accecn_e0b = 0;
+	accecn_e1b = 0;
+	accecn_ceb = 0;
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_ACCURATE && (flags & TCP_RST) == 0) {
+		accecn_e0b = atomic_load_acquire(&endpoint->tcp.ecn_r_e0b);
+		accecn_e1b = atomic_load_acquire(&endpoint->tcp.ecn_r_e1b);
+		accecn_ceb = atomic_load_acquire(&endpoint->tcp.ecn_r_ceb);
+		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)) {
+			if (endpoint->tcp.syn_timed_out == 0)
+				accecn_option = 1;
+		} else if (pure) {
+			if (endpoint->tcp.ecn_handshake_ace != 0 ||
+			    accecn_e0b != atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e0b) ||
+			    accecn_e1b != atomic_load_acquire(&endpoint->tcp.ecn_option_sent_e1b) ||
+			    accecn_ceb != atomic_load_acquire(&endpoint->tcp.ecn_option_sent_ceb))
+				accecn_option = 1;
+		}
+	}
+
+	/* Makes room for it. */
+	if (accecn_option)
+		options += TCP_ACCECN_OPTION_BYTES;
 
 	/* Routes the segment: over IPv6 to an IPv6 peer (ws130-p003), else over IPv4. */
 	source = 0;
@@ -4254,6 +4409,8 @@ tcp_output_segment(
 	wire_put16(tcp->destination, endpoint->tcp.inet.remote_port);
 	wire_put32(tcp->sequence, sequence);
 	tcp->data_offset = (uint8_t)((5U + options / 4U) << 4);
+	if (ae)
+		tcp->data_offset |= TCP_AE_BIT;
 	tcp->flags = flags;
 
 	/*
@@ -4300,7 +4457,30 @@ tcp_output_segment(
 			option[at + 1U] = TCP_OPTION_WSCALE;
 			option[at + 2U] = 3U;
 			option[at + 3U] = endpoint->tcp.receive_wscale;
+			at += 4U;
 		}
+	}
+
+	/* The Accurate ECN option, order 0, after a NOP: EE0B, ECEB and EE1B, the counters' low 24 bits. */
+	if (accecn_option) {
+		option[at] = TCP_OPTION_NOP;
+		option[at + 1U] = TCP_OPTION_ACCECN0;
+		option[at + 2U] = TCP_ACCECN_OPTION_LENGTH;
+		option[at + 3U] = (uint8_t)((accecn_e0b >> 16) & 0xffU);
+		option[at + 4U] = (uint8_t)((accecn_e0b >> 8) & 0xffU);
+		option[at + 5U] = (uint8_t)(accecn_e0b & 0xffU);
+		option[at + 6U] = (uint8_t)((accecn_ceb >> 16) & 0xffU);
+		option[at + 7U] = (uint8_t)((accecn_ceb >> 8) & 0xffU);
+		option[at + 8U] = (uint8_t)(accecn_ceb & 0xffU);
+		option[at + 9U] = (uint8_t)((accecn_e1b >> 16) & 0xffU);
+		option[at + 10U] = (uint8_t)((accecn_e1b >> 8) & 0xffU);
+		option[at + 11U] = (uint8_t)(accecn_e1b & 0xffU);
+		at += TCP_ACCECN_OPTION_BYTES;
+
+		/* What it said, which the next pure acknowledgement compares with. */
+		atomic_store_release(&endpoint->tcp.ecn_option_sent_e0b, accecn_e0b);
+		atomic_store_release(&endpoint->tcp.ecn_option_sent_e1b, accecn_e1b);
+		atomic_store_release(&endpoint->tcp.ecn_option_sent_ceb, accecn_ceb);
 	}
 
 	/* An acknowledgement's SACK blocks after the timestamps, each its left and right edge. */
@@ -4365,7 +4545,7 @@ tcp_output_segment(
 	 * peer of the room already, and the same one again is a duplicate
 	 * acknowledgement to it, which its fast retransmit counts.
 	 */
-	if (news_only && sack_count == 0 && endpoint->tcp.receive_edge_set != 0 &&
+	if ((output & TCP_OUTPUT_NEWS_ONLY) != 0 && sack_count == 0 && endpoint->tcp.receive_edge_set != 0 &&
 	    acknowledgement + endpoint->tcp.advertised_window == endpoint->tcp.receive_edge &&
 	    ((uint32_t)field << shift) == endpoint->tcp.advertised_window) {
 		packet_buf_free(packet);
@@ -4399,6 +4579,16 @@ tcp_output_segment(
 
 	/* The Type of Service byte or traffic class the socket's packets go with (IP_TOS, IPV6_TCLASS). */
 	packet->traffic_class = inet_socket_send_class(&endpoint->tcp.inet, ipv6);
+
+	/*
+	 * New data goes ECT(0) once the ends agreed ECN, unless the handshake
+	 * said not to (RFC 3168 sections 6.1.1 and 6.1.5, RFC 9768 section
+	 * 3.1.5); everything else goes Not-ECT.
+	 */
+	if ((output & TCP_OUTPUT_NEW_DATA) != 0 &&
+	    endpoint->tcp.ecn_on != TCP_ECN_STATE_NONE &&
+	    endpoint->tcp.ecn_ect != 0)
+		packet->traffic_class |= PACKET_BUF_ECN_ECT0;
 
 	/* Hands the segment to IPv6, with the checksum over its pseudo-header. */
 	if (ipv6) {
@@ -6119,7 +6309,7 @@ tcp_sack_resend(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends it, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0);
 		refusal = tcp_refusal_of(error);
 		retries = tcp_refusal_retries(refusal);
 
@@ -7834,6 +8024,7 @@ tcp_retire_acknowledged(
 	int sampled;
 	int echo_sampled;
 	int prr_ended;
+	int cwr_ended;
 	uint32_t oldest_sent_us;
 	uint32_t sample_us;
 	uint32_t echo_us;
@@ -8025,6 +8216,16 @@ tcp_retire_acknowledged(
 		prr_ended = 1;
 	}
 
+	/* So does a cut for ECN marks outside a recovery, once what was sent at the cut is acknowledged. */
+	if (!ended && endpoint->tcp.prr_on != 0 && endpoint->tcp.recovery == 0 && endpoint->tcp.ecn_recover_set != 0) {
+		cwr_ended = tcp_sequence_at_or_before(endpoint->tcp.ecn_recover, acknowledgement);
+		if (cwr_ended) {
+			endpoint->tcp.prr_on = 0;
+			prr_ended = 1;
+			ended = 1;
+		}
+	}
+
 	/* The backoff of a closed window ends when its probe is answered, and the persist state with it. */
 	if (probe_answered) {
 		endpoint->tcp.rto_backoff = 0;
@@ -8059,7 +8260,7 @@ tcp_retire_acknowledged(
 
 		/* The window's use is measured afresh after the recovery. */
 		tcp_cwnd_round_reset_locked(endpoint);
-	} else if (going_back || (!recovering && endpoint->tcp.recovery == 0)) {
+	} else if (going_back || (!recovering && endpoint->tcp.recovery == 0 && endpoint->tcp.prr_on == 0)) {
 		/* HyStart++ watches the round trip of the first slow start before the window grows. */
 		tcp_hystart_ack_locked(endpoint, acknowledgement, sampled, sample_us);
 		tcp_cwnd_grow_locked(endpoint, acked);
@@ -8385,6 +8586,9 @@ tcp_send_reliable(
 		endpoint->tcp.send_flushing = 1;
 		tcp_mark_sent_locked(endpoint, now);
 		owner = 1;
+
+		/* Its first sending carries CWR after a reaction to ECN marks. */
+		flags |= tcp_ecn_cwr_take_locked(endpoint, flags, length, 0);
 
 		/*
 		 * The copy carries the first transmission itself; the reference
@@ -8988,6 +9192,7 @@ tcp_send_unsent(
 	uint64_t now;
 	uint32_t now_us;
 	uint32_t pace_wait_us;
+	unsigned output;
 	enum tcp_refusal refusal;
 	int progressed;
 	int retries;
@@ -9044,6 +9249,12 @@ tcp_send_unsent(
 		tcp_mark_sent_locked(endpoint, now);
 		entry->rewound = 0;
 
+		/* A first sending of data may go ECN-capable, and carries CWR after a reaction to ECN marks. */
+		output = 0;
+		if (!resend && length != 0)
+			output = TCP_OUTPUT_NEW_DATA;
+		flags |= tcp_ecn_cwr_take_locked(endpoint, flags, length, resend);
+
 		/*
 		 * A payload larger than a segment is never queued (a write
 		 * queues at most send_mss bytes a segment); one that were would
@@ -9062,7 +9273,7 @@ tcp_send_unsent(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Hands it to the device, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, output);
 		refusal = tcp_refusal_of(error);
 
 		/*
@@ -9253,6 +9464,7 @@ tcp_send_ack_news(
 	unsigned long irq;
 	uint32_t sequence;
 	uint64_t now;
+	unsigned output;
 	enum tcp_refusal refusal;
 	int retries;
 	int error;
@@ -9268,7 +9480,10 @@ tcp_send_ack_news(
 	spin_unlock_irqrestore(&socket->lock, irq);
 
 	/* Hands it to the device, unless it would tell nothing new. */
-	error = tcp_send_segment_news(endpoint, sequence, TCP_ACK, NULL, 0, news_only);
+	output = 0;
+	if (news_only)
+		output = TCP_OUTPUT_NEWS_ONLY;
+	error = tcp_send_segment_news(endpoint, sequence, TCP_ACK, NULL, 0, output);
 	if (error == EALREADY)
 		return error;
 	refusal = tcp_refusal_of(error);
@@ -9664,6 +9879,12 @@ tcp_connect(
 	endpoint->tcp.ts_offset = tcp_timestamp_offset(endpoint);
 	atomic_store_release(&endpoint->tcp.ts_last_sent, tcp_timestamp_now(endpoint));
 	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
+
+	/* And ECN as net.tcp.ecn asks: RFC 3168's or Accurate ECN; the SYN-ACK says what the peer agrees. */
+	endpoint->tcp.ecn_mode = TCP_ECN_OFF;
+	if (tcp_ecn_mode == TCP_ECN_ON || tcp_ecn_mode == TCP_ECN_ACCURATE)
+		endpoint->tcp.ecn_mode = (uint8_t)tcp_ecn_mode;
+	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
 
 	/* A new connection measures its own round trip (ws220-p004). */
 	tcp_rtt_forget_locked(endpoint);
@@ -11576,7 +11797,8 @@ tcp_passive_syn(
 	int offered_wscale,
 	int offered_sack,
 	int offered_timestamps,
-	uint32_t timestamp)
+	uint32_t timestamp,
+	unsigned ecn_offer)
 {
 	struct socket *created;
 	struct tcp_endpoint *child;
@@ -11635,6 +11857,9 @@ tcp_passive_syn(
 		child->tcp.ts_offset = tcp_timestamp_offset(child);
 		atomic_store_release(&child->tcp.ts_last_sent, tcp_timestamp_now(child));
 	}
+
+	/* ECN as the SYN asks and net.tcp.ecn allows. */
+	tcp_ecn_passive_syn(child, ecn_offer);
 
 	/* The initial sequence number, from the clock and the four-tuple just set. */
 	child->tcp.send_next = tcp_initial_sequence(child);
@@ -11983,6 +12208,13 @@ tcp_segment_input(
 	uint64_t now;
 	struct packet_buf *eof;
 	void *pulled;
+	unsigned ace;
+	unsigned ecn_offer;
+	unsigned accecn_have;
+	uint32_t accecn_fields[3];
+	uint32_t ecn_delivered;
+	int has_sack;
+	int ecn_ack_now;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -12015,6 +12247,24 @@ tcp_segment_input(
 	timestamp_echo = 0;
 	timestamped = tcp_timestamp_option(tcp, header_length, &timestamp, &timestamp_echo);
 
+	/*
+	 * Its ECN flags as ACE's three bits (AE, CWR, ECE: RFC 9768 section
+	 * 3.2.2), and its Accurate ECN option and whether it has SACK blocks.
+	 */
+	ace = 0;
+	if ((tcp->data_offset & TCP_AE_BIT) != 0)
+		ace |= TCP_ACE_AE;
+	if ((flags & TCP_CWR) != 0)
+		ace |= TCP_ACE_CWR;
+	if ((flags & TCP_ECE) != 0)
+		ace |= TCP_ACE_ECE;
+	accecn_fields[0] = 0;
+	accecn_fields[1] = 0;
+	accecn_fields[2] = 0;
+	has_sack = 0;
+	accecn_have = tcp_accecn_option(tcp, header_length, accecn_fields, &has_sack);
+	ecn_ack_now = 0;
+
 	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 	state = endpoint->tcp.state;
 
@@ -12043,8 +12293,9 @@ tcp_segment_input(
 			offered_mss = tcp_syn_offered_mss(tcp, header_length);
 			offered_wscale = tcp_syn_offered_wscale(tcp, header_length);
 			offered_sack = tcp_syn_offered_sack(tcp, header_length);
+			ecn_offer = ace | ((unsigned)packet->ecn << TCP_ECN_OFFER_FIELD_SHIFT);
 			(void)tcp_passive_syn(endpoint, addresses, source_port, sequence, offered_mss, offered_wscale,
-			    offered_sack, timestamped, timestamp);
+			    offered_sack, timestamped, timestamp, ecn_offer);
 		} else if ((flags & (TCP_ACK | TCP_RST)) == TCP_ACK) {
 			tcp_send_reset(addresses, tcp, payload_length);
 		}
@@ -12150,9 +12401,11 @@ tcp_segment_input(
 			/*
 			 * The SYN-ACK sent again is a resend: no sample from
 			 * its handshake, and the data starts with three seconds
-			 * (ws220-p004 review-1 M3).
+			 * (ws220-p004 review-1 M3).  It goes without ECN, so this
+			 * end marks none of its data (RFC 9768 section 3.1.5).
 			 */
 			endpoint->tcp.syn_timed_out = 1;
+			endpoint->tcp.ecn_ect = 0;
 		}
 
 		/*
@@ -12162,6 +12415,15 @@ tcp_segment_input(
 		 */
 		if ((flags & TCP_ACK) != 0 &&
 		    acknowledgement == endpoint->tcp.send_next) {
+			/*
+			 * ECN: the ACK's own field, and under Accurate ECN a pure
+			 * one's ACE says how the SYN-ACK came (RFC 9768 section
+			 * 3.2.2.1).
+			 */
+			(void)tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length);
+			if (payload_length == 0 && !has_sack)
+				tcp_ecn_handshake_ack_locked(endpoint, ace);
+
 			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retransmit_reset(endpoint, &retransmit);
@@ -12243,6 +12505,11 @@ tcp_segment_input(
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
 		    endpoint->tcp.active_connect_generation != 0 &&
 		    acknowledgement == endpoint->tcp.send_next) {
+			/* ECN as the SYN-ACK answers, before the handshake forgets that the SYN was resent. */
+			tcp_ecn_syn_ack_locked(endpoint, flags, (ace & TCP_ACE_AE) != 0, packet->ecn);
+			if (accecn_have != 0)
+				endpoint->tcp.ecn_option_seen = 1;
+
 			tcp_rtt_handshake_locked(endpoint, acknowledgement);
 			endpoint->tcp.send_unacknowledged = acknowledgement;
 			tcp_retransmit_reset(endpoint, &retransmit);
@@ -12374,6 +12641,9 @@ tcp_segment_input(
 
 	/* The segment of a connection past its handshake is counted for net.tcpstats. */
 	endpoint->tcp.counters.segments_in++;
+
+	/* Its ECN field, fed back to the peer; some ask for an acknowledgement at once. */
+	ecn_ack_now = tcp_ecn_receive_locked(endpoint, packet->ecn, flags, payload_length);
 
 	/* The peer answers: the persist timer does not give it up (ws220-p005). */
 	endpoint->tcp.last_receive = sched_ticks();
@@ -12612,6 +12882,22 @@ tcp_segment_input(
 		if (sack_lost && endpoint->tcp.recovery == 0)
 			tcp_recovery_enter_locked(endpoint, 0);
 
+		/*
+		 * ECN's feedback (RFC 3168, RFC 9768), from an acknowledgement
+		 * not overtaken: what it delivered, cumulatively and by SACK,
+		 * tells one that says something new.
+		 */
+		if (endpoint->tcp.ecn_on != TCP_ECN_STATE_NONE && !acknowledges_old) {
+			ecn_delivered = 0;
+			if (moved)
+				ecn_delivered = acknowledgement - previous_unacknowledged;
+			if (endpoint->tcp.sacked_bytes >= previous_sacked)
+				ecn_delivered += endpoint->tcp.sacked_bytes - previous_sacked;
+			else if (ecn_delivered >= previous_sacked - endpoint->tcp.sacked_bytes)
+				ecn_delivered -= previous_sacked - endpoint->tcp.sacked_bytes;
+			tcp_ecn_ack_locked(endpoint, flags, ace, ecn_delivered, accecn_have, accecn_fields);
+		}
+
 		/* PRR's share of the window for this acknowledgement: what it delivered, cumulatively and by SACK. */
 		if (endpoint->tcp.prr_on != 0) {
 			delivered = acknowledgement - previous_unacknowledged;
@@ -12704,6 +12990,10 @@ tcp_segment_input(
 		if (sack_resend)
 			tcp_sack_resend(endpoint);
 	}
+
+	/* A segment without data whose CE marks call for an acknowledgement gets one at once (RFC 9768 section 3.2.2.5.1). */
+	if (ecn_ack_now && payload_length == 0)
+		(void)tcp_send_ack(endpoint, 0);
 
 	/*
 	 * In-order payload is queued and then acknowledged; a read shutdown
@@ -12883,10 +13173,11 @@ tcp_segment_input(
 		if (queued && !advanced && endpoint->tcp.receive_next == sequence)
 			endpoint->tcp.receive_next += (uint32_t)payload_length;
 
-		/* A payload taken is counted. */
+		/* A payload taken is counted; data has come, so ACE carries the counter from now on. */
 		if (queued) {
 			endpoint->tcp.counters.data_bytes_in += payload_length;
 			endpoint->tcp.last_data_in_ticks = sched_ticks();
+			endpoint->tcp.ecn_handshake_ace = 0;
 		}
 
 		/* A payload queued in order may end a measurement of the receive buffer's sizing. */
@@ -12909,7 +13200,7 @@ tcp_segment_input(
 		 */
 		if (queued)
 			tcp_reorder_drain(endpoint, discard_payload);
-		if (!queued || gap_filled)
+		if (!queued || gap_filled || ecn_ack_now)
 			(void)tcp_send_ack(endpoint, 0);
 		else
 			tcp_ack_delay(endpoint);
@@ -13742,6 +14033,21 @@ static uint32_t
 tcp_now_us(
 	void)
 {
+	uint64_t microseconds;
+
+	/* The whole clock, cut to its low 32 bits. */
+	microseconds = tcp_now_us64();
+	return (uint32_t)microseconds;
+}
+
+/*
+ * Reads the TCP clock whole: the monotonic time in microseconds, which
+ * BBR's model counts in.
+ */
+static uint64_t
+tcp_now_us64(
+	void)
+{
 	struct timespec now;
 	uint64_t microseconds;
 	int error;
@@ -13750,12 +14056,12 @@ tcp_now_us(
 	error = kern_clock_gettime(CLOCK_MONOTONIC, &now);
 	if (error != 0) {
 		microseconds = kern_ticks_to_us(sched_ticks());
-		return (uint32_t)microseconds;
+		return microseconds;
 	}
 
 	/* Succeeded: the time in microseconds. */
 	microseconds = (uint64_t)now.tv_sec * 1000000ULL + (uint64_t)now.tv_nsec / 1000U;
-	return (uint32_t)microseconds;
+	return microseconds;
 }
 
 /*
@@ -14175,8 +14481,9 @@ tcp_recovery_enter_locked(
 	unsigned sent;
 	int resend_oldest;
 
-	/* What the cut may be undone to (RFC 3708), and the flight PRR reduces from (RecoverFS). */
+	/* What the cut may be undone to (RFC 3708), and the flight PRR reduces from (RecoverFS); no ECN mark yet. */
 	endpoint->tcp.undo_on = 1;
+	endpoint->tcp.ecn_no_undo = 0;
 	endpoint->tcp.undo_cwnd = endpoint->tcp.cwnd;
 	endpoint->tcp.undo_ssthresh = endpoint->tcp.ssthresh;
 	endpoint->tcp.undo_marker = endpoint->tcp.send_unacknowledged;
@@ -14756,6 +15063,12 @@ static void
 tcp_undo_locked(
 	struct tcp_endpoint *endpoint)
 {
+	/* A cut ECN marks answered too stays: they showed the congestion real. */
+	if (endpoint->tcp.ecn_no_undo != 0) {
+		endpoint->tcp.undo_on = 0;
+		return;
+	}
+
 	/* The window and the threshold as they were, or larger. */
 	if (endpoint->tcp.cwnd < endpoint->tcp.undo_cwnd)
 		endpoint->tcp.cwnd = endpoint->tcp.undo_cwnd;
@@ -14975,4 +15288,657 @@ tcp_eifel_ack_locked(
 
 	/* Succeeded: the cut is undone. */
 	return 1;
+}
+
+/* Gives the flags ACE's three bits make, with *ae set for AE (RFC 9768 section 3.2.2). */
+static uint8_t
+tcp_ace_flags(
+	unsigned ace,
+	int *ae)
+{
+	uint8_t flags;
+
+	/* AE apart, CWR and ECE in the flags byte. */
+	flags = 0;
+	if ((ace & TCP_ACE_AE) != 0)
+		*ae = 1;
+	if ((ace & TCP_ACE_CWR) != 0)
+		flags |= TCP_CWR;
+	if ((ace & TCP_ACE_ECE) != 0)
+		flags |= TCP_ECE;
+
+	/* Succeeded: the flags. */
+	return flags;
+}
+
+/*
+ * Gives the ECN flags a segment carries, with *ae set for AE: a first
+ * SYN's request for what net.tcp.ecn asked (RFC 3168 section 6.1.1, RFC
+ * 9768 section 3.1.1), a first SYN-ACK's answer (table 2 of RFC 9768 for
+ * Accurate ECN: the ECN field the SYN came with), and later ECE under RFC
+ * 3168, with the CWR the caller put in flags, or the ACE counter under
+ * Accurate ECN.  A resent SYN or SYN-ACK, a reset, and a connection
+ * without ECN carry none.  pure says the segment is a pure
+ * acknowledgement, which on the client carries ACE's handshake encoding
+ * until data comes (RFC 9768 section 3.2.2.1).  Read without the socket
+ * lock, as the output reads the acknowledgement.
+ */
+static uint8_t
+tcp_ecn_output_flags(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	int pure,
+	int *ae)
+{
+	unsigned field;
+	unsigned ace;
+	unsigned ece;
+	unsigned on;
+	uint8_t ecn;
+
+	/* A reset carries none. */
+	if ((flags & TCP_RST) != 0)
+		return 0;
+
+	/* A first SYN asks for what the connection asks for; a resent one goes without ECN (RFC 3168 section 6.1.1.1). */
+	if ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) {
+		if (endpoint->tcp.syn_timed_out != 0)
+			return 0;
+		if (endpoint->tcp.ecn_mode == TCP_ECN_ACCURATE) {
+			*ae = 1;
+			return TCP_CWR | TCP_ECE;
+		}
+		if (endpoint->tcp.ecn_mode == TCP_ECN_ON)
+			return TCP_CWR | TCP_ECE;
+		return 0;
+	}
+
+	/* A first SYN-ACK answers what the handshake agreed; a resent one goes without ECN. */
+	on = endpoint->tcp.ecn_on;
+	if ((flags & TCP_SYN) != 0) {
+		if (endpoint->tcp.syn_timed_out != 0)
+			return 0;
+		if (on == TCP_ECN_STATE_CLASSIC)
+			return TCP_ECE;
+		if (on != TCP_ECN_STATE_ACCURATE)
+			return 0;
+
+		/* Accurate ECN feeds the SYN's ECN field back. */
+		field = endpoint->tcp.ecn_syn_field;
+		ace = TCP_ACCECN_ACE_NOT_ECT;
+		if (field == PACKET_BUF_ECN_ECT1)
+			ace = TCP_ACCECN_ACE_ECT1;
+		else if (field == PACKET_BUF_ECN_ECT0)
+			ace = TCP_ACCECN_ACE_ECT0;
+		else if (field == PACKET_BUF_ECN_CE)
+			ace = TCP_ACCECN_ACE_CE;
+		ecn = tcp_ace_flags(ace, ae);
+		return ecn;
+	}
+
+	/* RFC 3168: ECE while the receiver owes it, and the caller's CWR. */
+	if (on == TCP_ECN_STATE_CLASSIC) {
+		ecn = (uint8_t)(flags & TCP_CWR);
+		ece = atomic_load_acquire(&endpoint->tcp.ecn_ece);
+		if (ece != 0)
+			ecn |= TCP_ECE;
+		return ecn;
+	}
+
+	/* No ECN: no CWR either. */
+	if (on != TCP_ECN_STATE_ACCURATE)
+		return 0;
+
+	/* Accurate ECN: r.cep's low bits, or on the client's pure acknowledgements the SYN-ACK's field. */
+	ace = atomic_load_acquire(&endpoint->tcp.ecn_r_cep) & TCP_ACE_MASK;
+	if (pure && endpoint->tcp.ecn_handshake_ace != 0)
+		ace = endpoint->tcp.ecn_handshake_ace;
+	ecn = tcp_ace_flags(ace, ae);
+
+	/* Succeeded: the counter's flags. */
+	return ecn;
+}
+
+/*
+ * Takes the CWR a reaction to ECE owes (RFC 3168 section 6.1.2): the first
+ * sending of the next data segment carries it (TCP_CWR, else 0), and
+ * net.tcpstats counts it.  The caller holds the socket lock.
+ */
+static uint8_t
+tcp_ecn_cwr_take_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	size_t length,
+	int resend)
+{
+	/* Only under RFC 3168, owed, on new data. */
+	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_CLASSIC || endpoint->tcp.ecn_cwr == 0)
+		return 0;
+	if (length == 0 || resend || (flags & TCP_SYN) != 0)
+		return 0;
+
+	/* Taken, and counted. */
+	endpoint->tcp.ecn_cwr = 0;
+	endpoint->tcp.counters.cwr_out++;
+
+	/* Succeeded: the segment carries CWR. */
+	return TCP_CWR;
+}
+
+/*
+ * Starts Accurate ECN on a connection (RFC 9768 section 3.2.1): both
+ * halves' counters at their first values, the option as if it had said
+ * them.  The caller holds the socket lock, or owns a child not yet found.
+ */
+static void
+tcp_ecn_accurate_start_locked(
+	struct tcp_endpoint *endpoint)
+{
+	/* The mode and the receiver's counters. */
+	endpoint->tcp.ecn_on = TCP_ECN_STATE_ACCURATE;
+	atomic_store_release(&endpoint->tcp.ecn_r_cep, TCP_ACCECN_CEP_START);
+	atomic_store_release(&endpoint->tcp.ecn_r_e0b, TCP_ACCECN_E0B_START);
+	atomic_store_release(&endpoint->tcp.ecn_r_e1b, TCP_ACCECN_E1B_START);
+	atomic_store_release(&endpoint->tcp.ecn_r_ceb, 0);
+	atomic_store_release(&endpoint->tcp.ecn_option_sent_e0b, TCP_ACCECN_E0B_START);
+	atomic_store_release(&endpoint->tcp.ecn_option_sent_e1b, TCP_ACCECN_E1B_START);
+	atomic_store_release(&endpoint->tcp.ecn_option_sent_ceb, 0);
+
+	/* The sender's. */
+	endpoint->tcp.ecn_s_cep = TCP_ACCECN_CEP_START;
+	endpoint->tcp.ecn_s_e0b = TCP_ACCECN_E0B_START;
+	endpoint->tcp.ecn_s_e1b = TCP_ACCECN_E1B_START;
+	endpoint->tcp.ecn_s_ceb = 0;
+}
+
+/*
+ * Agrees the ECN of a half-open child from its SYN (offer: ACE's bits of
+ * the SYN's AE, CWR and ECE, and the IP ECN field above them), as
+ * net.tcp.ecn allows: Accurate ECN for a SYN with all three or any
+ * combination but none and CWR with ECE (RFC 9768 sections 3.1.1 and
+ * 3.1.3), where net.tcp.ecn takes it; else RFC 3168's for a SYN with CWR
+ * and ECE (RFC 3168 section 6.1.1).  The child is not yet found by a
+ * segment.
+ */
+static void
+tcp_ecn_passive_syn(
+	struct tcp_endpoint *child,
+	unsigned offer)
+{
+	unsigned bits;
+	unsigned mode;
+	int accurate;
+
+	/* None when net.tcp.ecn says so; a passive open asks for nothing itself. */
+	mode = tcp_ecn_mode;
+	child->tcp.ecn_mode = TCP_ECN_OFF;
+	child->tcp.ecn_on = TCP_ECN_STATE_NONE;
+	if (mode == TCP_ECN_OFF)
+		return;
+	bits = offer & TCP_ACE_MASK;
+
+	/* Accurate ECN where net.tcp.ecn takes it and the SYN asks for it. */
+	accurate = 0;
+	if (mode == TCP_ECN_ACCURATE || mode == TCP_ECN_ACCURATE_ACCEPT) {
+		if (bits != 0 && bits != (TCP_ACE_CWR | TCP_ACE_ECE))
+			accurate = 1;
+	}
+	if (accurate) {
+		tcp_ecn_accurate_start_locked(child);
+		child->tcp.ecn_syn_field = (uint8_t)((offer >> TCP_ECN_OFFER_FIELD_SHIFT) & PACKET_BUF_ECN_MASK);
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+		return;
+	}
+
+	/* RFC 3168's for an ECN-setup SYN. */
+	if ((bits & (TCP_ACE_CWR | TCP_ACE_ECE)) == (TCP_ACE_CWR | TCP_ACE_ECE)) {
+		child->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+		child->tcp.ecn_ect = 1;
+		child->tcp.ecn_respond = 1;
+	}
+}
+
+/*
+ * Takes a SYN-ACK's answer to this end's SYN into the connection's ECN
+ * (RFC 3168 section 6.1.1, RFC 9768 table 2): flags and ae are its ECN
+ * flags, field the ECN field its IP header came with.  Nothing after a
+ * resent SYN, which went without ECN.  The caller holds the socket lock.
+ */
+static void
+tcp_ecn_syn_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	int ae,
+	unsigned field)
+{
+	unsigned ace;
+	int reacted;
+
+	/* None unless this end asked, the first time. */
+	endpoint->tcp.ecn_on = TCP_ECN_STATE_NONE;
+	if (endpoint->tcp.syn_timed_out != 0)
+		return;
+	if (endpoint->tcp.ecn_mode != TCP_ECN_ON && endpoint->tcp.ecn_mode != TCP_ECN_ACCURATE)
+		return;
+
+	/* The answer as ACE's bits. */
+	ace = 0;
+	if (ae)
+		ace |= TCP_ACE_AE;
+	if ((flags & TCP_CWR) != 0)
+		ace |= TCP_ACE_CWR;
+	if ((flags & TCP_ECE) != 0)
+		ace |= TCP_ACE_ECE;
+
+	/* RFC 3168's request: ECE without CWR agrees. */
+	if (endpoint->tcp.ecn_mode == TCP_ECN_ON) {
+		if ((ace & (TCP_ACE_CWR | TCP_ACE_ECE)) == TCP_ACE_ECE) {
+			endpoint->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+			endpoint->tcp.ecn_ect = 1;
+			endpoint->tcp.ecn_respond = 1;
+		}
+		return;
+	}
+
+	/* Accurate ECN's: RFC 3168's answer falls back to it; none and the reflection of the SYN are no ECN. */
+	if (ace == TCP_ACE_ECE) {
+		endpoint->tcp.ecn_on = TCP_ECN_STATE_CLASSIC;
+		endpoint->tcp.ecn_ect = 1;
+		endpoint->tcp.ecn_respond = 1;
+		return;
+	}
+	if (ace == 0 || ace == TCP_ACE_MASK)
+		return;
+
+	/*
+	 * Any other answer agrees Accurate ECN; the SYN went Not-ECT, so an
+	 * answer that it came otherwise shows the path mangling the field, and
+	 * this end's data goes Not-ECT (RFC 9768 section 3.2.2.3).  The
+	 * reserved answer counts as the field unchanged (section 3.1.3).
+	 */
+	tcp_ecn_accurate_start_locked(endpoint);
+	endpoint->tcp.ecn_respond = 1;
+	endpoint->tcp.ecn_ect = 0;
+	if (ace == TCP_ACCECN_ACE_NOT_ECT || ace == (TCP_ACE_AE | TCP_ACE_ECE))
+		endpoint->tcp.ecn_ect = 1;
+
+	/* The SYN marked CE on the way is congestion to answer, though s.cep stays (section 3.2.2.2). */
+	if (ace == TCP_ACCECN_ACE_CE) {
+		endpoint->tcp.counters.ce_delivered++;
+		reacted = tcp_ecn_react_locked(endpoint);
+		(void)reacted;
+	}
+
+	/*
+	 * The SYN-ACK's own field: fed back by the pure acknowledgements
+	 * until data comes (table 3), and a CE counted once in r.cep.
+	 */
+	endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_NOT_ECT;
+	if (field == PACKET_BUF_ECN_ECT1)
+		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_ECT1;
+	else if (field == PACKET_BUF_ECN_ECT0)
+		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_ECT0;
+	else if (field == PACKET_BUF_ECN_CE)
+		endpoint->tcp.ecn_handshake_ace = TCP_ACCECN_ACE_CE;
+	if (field == PACKET_BUF_ECN_CE) {
+		atomic_store_release(&endpoint->tcp.ecn_r_cep, TCP_ACCECN_CEP_CE_SYN);
+		endpoint->tcp.counters.ce_in++;
+	}
+}
+
+/*
+ * Takes the ACE of the pure acknowledgement without SACK blocks that
+ * completes the handshake of an Accurate ECN server (RFC 9768 table 4):
+ * how the SYN-ACK came, which went Not-ECT.  A zero says the client does
+ * not feed back, and this end neither marks nor answers marks; a field
+ * that came otherwise shows the path mangling it, and this end's data goes
+ * Not-ECT (section 3.2.2.3); a CE is congestion to answer.  The caller
+ * holds the socket lock.
+ */
+static void
+tcp_ecn_handshake_ack_locked(
+	struct tcp_endpoint *endpoint,
+	unsigned ace)
+{
+	int reacted;
+
+	/* Only for an Accurate ECN server. */
+	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_ACCURATE)
+		return;
+
+	/* What each value says. */
+	switch (ace) {
+	case 0:
+		endpoint->tcp.ecn_ect = 0;
+		endpoint->tcp.ecn_respond = 0;
+		break;
+	case TCP_ACCECN_ACE_CE:
+		endpoint->tcp.ecn_s_cep = TCP_ACCECN_CEP_CE_SYN;
+		endpoint->tcp.ecn_ect = 0;
+		endpoint->tcp.counters.ce_delivered++;
+		reacted = tcp_ecn_react_locked(endpoint);
+		(void)reacted;
+		break;
+	case TCP_ACCECN_ACE_ECT1:
+	case TCP_ACCECN_ACE_ECT0:
+		endpoint->tcp.ecn_ect = 0;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes the ECN field of an acceptable segment into what the receiver
+ * feeds back (RFC 3168 section 6.1.3, RFC 9768 section 3.2): under RFC
+ * 3168, a CE has ECE set on what this end sends until a segment with CWR
+ * comes; under Accurate ECN, the counters move by the packet and its
+ * payload.  Reports whether an acknowledgement is to go at once: a data
+ * segment marked CE after one that was not (Change-Triggered), or enough
+ * marks since the last acknowledgement (Increment-Triggered, section
+ * 3.2.2.5.1).  net.tcpstats counts the CE.  The caller holds the socket
+ * lock.
+ */
+static int
+tcp_ecn_receive_locked(
+	struct tcp_endpoint *endpoint,
+	unsigned field,
+	uint8_t flags,
+	size_t payload)
+{
+	unsigned marks;
+	int ce;
+	int now;
+
+	/* Nothing without ECN. */
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_NONE)
+		return 0;
+	ce = field == PACKET_BUF_ECN_CE;
+	if (ce)
+		endpoint->tcp.counters.ce_in++;
+
+	/* RFC 3168: CWR ends ECE, a CE starts it again. */
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC) {
+		if ((flags & TCP_CWR) != 0)
+			atomic_store_release(&endpoint->tcp.ecn_ece, 0);
+		if (ce)
+			atomic_store_release(&endpoint->tcp.ecn_ece, 1);
+		return 0;
+	}
+
+	/* Accurate ECN: the packet and its payload counted by their codepoint. */
+	if (ce) {
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_cep, 1U);
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_ceb, (unsigned)payload);
+		endpoint->tcp.ecn_bytes_ce += (uint32_t)payload;
+		endpoint->tcp.ecn_ce_unacked++;
+	} else if (field == PACKET_BUF_ECN_ECT0) {
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_e0b, (unsigned)payload);
+		endpoint->tcp.ecn_bytes_e0 += (uint32_t)payload;
+	} else if (field == PACKET_BUF_ECN_ECT1) {
+		(void)atomic_fetch_add_relaxed(&endpoint->tcp.ecn_r_e1b, (unsigned)payload);
+		endpoint->tcp.ecn_bytes_e1 += (uint32_t)payload;
+	}
+
+	/* A data segment marked CE after one that was not. */
+	now = 0;
+	if (ce && payload != 0 && endpoint->tcp.ecn_last_ce == 0)
+		now = 1;
+	endpoint->tcp.ecn_last_ce = (uint8_t)ce;
+
+	/* Two marks with data not yet acknowledged, three without. */
+	marks = TCP_ACCECN_ACK_MARKS;
+	if (payload != 0 || endpoint->tcp.ack_owed != 0)
+		marks = TCP_ACCECN_ACK_MARKS_DATA;
+	if (endpoint->tcp.ecn_ce_unacked >= marks)
+		now = 1;
+
+	/* Succeeded: whether to acknowledge at once. */
+	return now;
+}
+
+/*
+ * Takes an acknowledgement's ECN feedback into the sender: ECE under RFC
+ * 3168 (section 6.1.2), or under Accurate ECN the ACE counter and the
+ * option's fields (have, TCP_ACCECN_HAVE_*, in fields: EE0B, ECEB,
+ * EE1B), for an acknowledgement that delivered data (delivered bytes):
+ * one that delivered none may be one overtaken on the way (RFC 9768
+ * appendix A.1).  ACE that may have wrapped over the packets delivered is
+ * read the safe way unless the option's CE bytes show the small count
+ * right (section 3.2.2.5.2, appendix A.2).  Marks are answered, once a
+ * round trip.  The caller holds the socket lock.
+ */
+static void
+tcp_ecn_ack_locked(
+	struct tcp_endpoint *endpoint,
+	uint8_t flags,
+	unsigned ace,
+	uint32_t delivered,
+	unsigned have,
+	const uint32_t *fields)
+{
+	uint32_t delta_ceb;
+	uint32_t packets;
+	uint32_t safe;
+	uint32_t delta;
+	uint32_t mss;
+	int reacted;
+
+	/* RFC 3168: ECE is answered, and an answer counts as the marks it reports. */
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC) {
+		if ((flags & TCP_ECE) == 0)
+			return;
+		reacted = tcp_ecn_react_locked(endpoint);
+		if (reacted)
+			endpoint->tcp.counters.ce_delivered++;
+		return;
+	}
+
+	/* Accurate ECN, from an acknowledgement that delivered data. */
+	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_ACCURATE || delivered == 0)
+		return;
+
+	/* The option's byte counters, each by its least step forward modulo 2^24 (appendix A.1). */
+	delta_ceb = 0;
+	if (have != 0)
+		endpoint->tcp.ecn_option_seen = 1;
+	if ((have & TCP_ACCECN_HAVE_E0B) != 0)
+		endpoint->tcp.ecn_s_e0b += (fields[0] - endpoint->tcp.ecn_s_e0b) & TCP_ACCECN_FIELD_MASK;
+	if ((have & TCP_ACCECN_HAVE_CEB) != 0) {
+		delta_ceb = (fields[1] - endpoint->tcp.ecn_s_ceb) & TCP_ACCECN_FIELD_MASK;
+		endpoint->tcp.ecn_s_ceb += delta_ceb;
+	}
+	if ((have & TCP_ACCECN_HAVE_E1B) != 0)
+		endpoint->tcp.ecn_s_e1b += (fields[2] - endpoint->tcp.ecn_s_e1b) & TCP_ACCECN_FIELD_MASK;
+
+	/* The least step of ACE, and the packets the acknowledgement delivered. */
+	delta = (ace - endpoint->tcp.ecn_s_cep) & TCP_ACE_MASK;
+	mss = tcp_segment_size_locked(endpoint);
+	packets = (delivered + mss - 1U) / mss;
+
+	/*
+	 * Over more packets than ACE counts, it may have wrapped: the safe
+	 * reading assumes the most marks the packets allow, unless the
+	 * option's CE bytes say the least is right (appendix A.2.2, with
+	 * Linux's reading of no CE bytes).
+	 */
+	if (packets > TCP_ACE_MASK) {
+		safe = packets - ((packets - delta) & TCP_ACE_MASK);
+		if (endpoint->tcp.ecn_option_seen == 0 || (have & TCP_ACCECN_HAVE_CEB) == 0) {
+			delta = safe;
+		} else if (delta_ceb == 0) {
+			/* No CE bytes: the least is right. */
+		} else if (delta_ceb > delta * mss) {
+			delta = safe;
+		} else if (delta_ceb >= safe * mss / 2U) {
+			delta = safe;
+		}
+	}
+
+	/* The marks counted, and answered. */
+	endpoint->tcp.ecn_s_cep += delta;
+	if (delta == 0)
+		return;
+	endpoint->tcp.counters.ce_delivered += delta;
+	if (endpoint->tcp.ecn_respond != 0) {
+		reacted = tcp_ecn_react_locked(endpoint);
+		(void)reacted;
+	}
+}
+
+/*
+ * Answers ECN marks the peer reported (RFC 3168 section 6.1.2, RFC 9768
+ * section 3.1.5): at most once a round trip, the window cut as for a loss
+ * (Reno halves it, CUBIC by its beta, PRR spreading the cut with SACK),
+ * nothing resent, HyStart++ ended, and under RFC 3168 CWR owed on the
+ * next new data.  BBR takes it as a loss in its round only.  Marks within
+ * a loss recovery, whose cut is made, keep that cut from being undone:
+ * they show the congestion real.  net.tcpstats counts the cut.  Reports
+ * whether the window was cut.  The caller holds the socket lock.
+ */
+static int
+tcp_ecn_react_locked(
+	struct tcp_endpoint *endpoint)
+{
+	uint32_t sent_end;
+	uint32_t flight;
+	uint32_t mss;
+	int before;
+
+	/* Within a loss recovery, or F-RTO's check: no undo. */
+	if (endpoint->tcp.recovery != 0 || endpoint->tcp.frto_state != 0) {
+		endpoint->tcp.ecn_no_undo = 1;
+		endpoint->tcp.undo_on = 0;
+		endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
+		return 0;
+	}
+
+	/* Once a round trip: not before what was sent at the last cut is acknowledged. */
+	if (endpoint->tcp.ecn_recover_set != 0) {
+		before = tcp_sequence_before(endpoint->tcp.send_unacknowledged, endpoint->tcp.ecn_recover);
+		if (before)
+			return 0;
+	}
+
+	/* A connection not yet sending has no window to cut. */
+	if (endpoint->tcp.cwnd == 0)
+		return 0;
+
+	/* The cut's round trip, counted. */
+	sent_end = tcp_sent_end_locked(endpoint);
+	flight = sent_end - endpoint->tcp.send_unacknowledged;
+	endpoint->tcp.ecn_recover = sent_end;
+	endpoint->tcp.ecn_recover_set = 1;
+	endpoint->tcp.counters.ecn_cuts++;
+	if (endpoint->tcp.ecn_on == TCP_ECN_STATE_CLASSIC)
+		endpoint->tcp.ecn_cwr = 1;
+
+	/* BBR: a loss signal of the round, judged by nothing in particular. */
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		mss = tcp_segment_size_locked(endpoint);
+		tcp_bbr_lost(&endpoint->tcp.bbr, mss, flight, 0, 0, endpoint->tcp.sack_on != 0, endpoint->tcp.rs_delivered,
+			     0, tcp_now_us64());
+		return 1;
+	}
+
+	/* The window cut as for a loss, which ends HyStart++. */
+	tcp_cwnd_loss_locked(endpoint, 0, 0);
+	endpoint->tcp.undo_on = 0;
+	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
+
+	/* With SACK, PRR spreads the cut over the round trip (RFC 6937), which ends at ecn_recover. */
+	if (endpoint->tcp.sack_on != 0) {
+		endpoint->tcp.prr_on = 1;
+		endpoint->tcp.prr_recover_fs = flight;
+		endpoint->tcp.prr_delivered = 0;
+		endpoint->tcp.prr_out = 0;
+		endpoint->tcp.prr_pipe = tcp_sack_pipe_locked(endpoint);
+	}
+
+	/* Succeeded: the window is cut. */
+	return 1;
+}
+
+/*
+ * Reads a segment's Accurate ECN option (RFC 9768 section 3.2.3): its
+ * fields into fields[0] (EE0B), fields[1] (ECEB) and fields[2] (EE1B),
+ * reporting those it carries (TCP_ACCECN_HAVE_*, 0 for no option), whole
+ * 3-byte fields only; *sack says the segment carries SACK blocks.
+ */
+static unsigned
+tcp_accecn_option(
+	const struct tcp_wire *tcp,
+	size_t header_length,
+	uint32_t *fields,
+	int *sack)
+{
+	const uint8_t *options;
+	const uint8_t *field;
+	size_t length;
+	size_t count;
+	size_t index;
+	size_t at;
+	unsigned have;
+	unsigned slot;
+	uint8_t kind;
+	uint8_t size;
+
+	/* The options between the fixed header and the data. */
+	options = (const uint8_t *)(tcp + 1);
+	length = header_length - sizeof(*tcp);
+	have = 0;
+	*sack = 0;
+
+	/* Each option in turn until the options end. */
+	at = 0;
+	while (at < length) {
+		kind = options[at];
+
+		/* The end of the options. */
+		if (kind == TCP_OPTION_END)
+			break;
+
+		/* A padding byte is a single byte long. */
+		if (kind == TCP_OPTION_NOP) {
+			at++;
+			continue;
+		}
+
+		/* An option with a length: one that does not fit ends the list. */
+		if (at + 1U >= length)
+			break;
+
+		/* Reads the option's length. */
+		size = options[at + 1U];
+
+		/* A length too short or running past the options ends the list. */
+		if (size < 2U || at + size > length)
+			break;
+
+		/* SACK blocks. */
+		if (kind == TCP_OPTION_SACK && size > 2U)
+			*sack = 1;
+
+		/* The Accurate ECN option: its whole fields in their order (order 1 has EE1B first). */
+		if (kind == TCP_OPTION_ACCECN0 || kind == TCP_OPTION_ACCECN1) {
+			count = ((size_t)size - 2U) / 3U;
+			if (count > 3U)
+				count = 3U;
+			for (index = 0; index < count; index++) {
+				field = options + at + 2U + 3U * index;
+				slot = (unsigned)index;
+				if (kind == TCP_OPTION_ACCECN1 && index != 1U)
+					slot = 2U - (unsigned)index;
+				fields[slot] = ((uint32_t)field[0] << 16) | ((uint32_t)field[1] << 8) | field[2];
+				have |= 1U << slot;
+			}
+		}
+
+		/* Any other option is skipped by its length. */
+		at += size;
+	}
+
+	/* Succeeded: the fields carried. */
+	return have;
 }
