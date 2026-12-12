@@ -12,6 +12,7 @@
  * range checks and errors that name the file, section and offset.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -23,15 +24,32 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
-ZC_STUB_STATIC static void make_site(struct lk_ctx *ctx, struct lk_input_section *input, uint32_t index, int with_addresses, struct lk_reloc_site *site);
-ZC_STUB_STATIC static uint64_t site_symbol_value(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
-ZC_STUB_STATIC static int is_consumed(const struct lk_input_section *input, uint32_t index);
-ZC_STUB_STATIC static int check_discarded_target(struct lk_ctx *ctx, const struct lk_reloc_site *site);
+/*
+ * The limit of one diagnostic line the relocation errors build before they are written.
+ */
+#define LK_MESSAGE_MAX	512
+
+/*
+ * The size of one GOT slot, an address.
+ */
+#define LK_GOT_SLOT_SIZE	8U
+
+/*
+ * The relocation tables of the three targets, defined by their relocation parts.
+ */
+extern const struct lk_target_ops x64_lk_target_ops;
+extern const struct lk_target_ops a64_lk_target_ops;
+extern const struct lk_target_ops rv_lk_target_ops;
+
+static void make_site(struct lk_ctx *ctx, struct lk_input_section *input, uint32_t index, int with_addresses, struct lk_reloc_site *site);
+static uint64_t site_symbol_value(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
+static int is_consumed(const struct lk_input_section *input, uint32_t index);
+static int check_discarded_target(struct lk_ctx *ctx, const struct lk_reloc_site *site);
+static int walk_relocations(struct lk_ctx *ctx, int apply_pass);
+static uint32_t got_entry_add(struct lk_ctx *ctx, enum lk_got_kind kind, struct lk_symbol *symbol);
 
 /*
  * Returns the relocation part of arch, or NULL when the tools have none.
- *
- * Each case is filled in by its target.
  */
 const struct lk_target_ops *
 lk_target_ops_for(
@@ -40,16 +58,13 @@ lk_target_ops_for(
 	/* Picks the relocation part of the CPU. */
 	switch (arch) {
 	case ZC_ARCH_X86_64:
-		ZC_STUB();
-		return NULL;
+		return &x64_lk_target_ops;
 
 	case ZC_ARCH_ARM64:
-		ZC_STUB();
-		return NULL;
+		return &a64_lk_target_ops;
 
 	case ZC_ARCH_RISCV64:
-		ZC_STUB();
-		return NULL;
+		return &rv_lk_target_ops;
 	}
 
 	/* An architecture without a relocation part. */
@@ -63,10 +78,13 @@ int
 lk_scan_relocations(
 	struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* The first pass runs before layout: no addresses yet, the bytes are the input's own. */
+	status = walk_relocations(ctx, 0);
+
+	/* 0 when every relocation was accepted, else -1 after the diagnostics. */
+	return status;
 }
 
 /*
@@ -76,9 +94,18 @@ int
 lk_apply_relocations(
 	struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	int status;
 
-	ZC_STUB();
+	/* The second pass runs on the image, after layout. */
+	status = walk_relocations(ctx, 1);
+	if (status != 0)
+		return -1;
+
+	/* Every relocation the scan reserved room for was written; a difference is a bug of the target's scan or apply. */
+	if (ctx->dyn_relocs.count != ctx->dyn_reserved)
+		zc_internal_error(__FILE__, __LINE__, "the dynamic relocations made differ from the ones reserved");
+
+	/* Succeeded: every field is written. */
 	return 0;
 }
 
@@ -91,12 +118,22 @@ lk_reloc_site_at(
 	struct lk_input_section *section,
 	uint32_t reloc_index)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(section);
-	ZC_UNUSED_PARAMETER(reloc_index);
+	struct lk_reloc_site *site;
 
-	ZC_STUB();
-	return NULL;
+	/* A number past the section's relocations names nothing. */
+	if (reloc_index >= section->section->relocs.count)
+		return NULL;
+
+	/* A relocation of a section that is not in the output has no place. */
+	if (section->output == NULL)
+		return NULL;
+
+	/* The site lives as long as the link, in its arena. */
+	site = zc_arena_alloc(&ctx->arena, sizeof(*site), 8);
+	make_site(ctx, section, reloc_index, 1, site);
+
+	/* Succeeded: the site with its place, value and image bytes. */
+	return site;
 }
 
 /*
@@ -106,10 +143,8 @@ uint32_t
 lk_input_elf_flags(
 	const struct lk_input_section *section)
 {
-	ZC_UNUSED_PARAMETER(section);
-
-	ZC_STUB();
-	return 0;
+	/* The flags the object's ELF header carried. */
+	return section->file->object->elf_flags;
 }
 
 /*
@@ -119,10 +154,12 @@ int
 lk_output_is_pic(
 	const struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	/* A static executable sits at the address it was linked for. */
+	if (ctx->options->kind == LK_OUTPUT_EXEC)
+		return 0;
 
-	ZC_STUB();
-	return 0;
+	/* A PIE and a shared object are placed by the run-time loader. */
+	return 1;
 }
 
 /*
@@ -132,9 +169,11 @@ int
 lk_output_is_shared(
 	const struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	/* Only a shared object. */
+	if (ctx->options->kind == LK_OUTPUT_SHARED)
+		return 1;
 
-	ZC_STUB();
+	/* A static executable or a PIE. */
 	return 0;
 }
 
@@ -145,10 +184,12 @@ const char *
 lk_symbol_name(
 	const struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
+	/* A relocation without a symbol has no name to show. */
+	if (symbol == NULL)
+		return "";
 
-	ZC_STUB();
-	return NULL;
+	/* The name as the inputs spell it. */
+	return symbol->name;
 }
 
 /*
@@ -159,11 +200,24 @@ lk_got_slot(
 	struct lk_ctx *ctx,
 	struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	int dynamic;
 
-	ZC_STUB();
-	return 0;
+	/* The first request makes the slot; later ones share it. */
+	if (symbol->got_index == LK_NONE) {
+		symbol->got_index = got_entry_add(ctx, LK_GOT_ADDRESS, symbol);
+		symbol->needs |= LK_NEED_GOT;
+	}
+
+	/* A name found at run time must be in the dynamic symbol table. */
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	if (dynamic != 0)
+		symbol->needs |= LK_NEED_DYNSYM;
+
+	/* The table exists as soon as one slot does. */
+	ctx->got_referenced = 1;
+
+	/* The slot's number. */
+	return symbol->got_index;
 }
 
 /*
@@ -174,11 +228,21 @@ lk_plt_entry(
 	struct lk_ctx *ctx,
 	struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	struct lk_plt_entry *entry;
+	uint32_t got_index;
 
-	ZC_STUB();
-	return 0;
+	/* The first request makes the entry and the slot it jumps through. */
+	if (symbol->plt_index == LK_NONE) {
+		got_index = got_entry_add(ctx, LK_GOT_PLT, symbol);
+		entry = zc_vec_push(&ctx->plt);
+		entry->symbol = symbol;
+		entry->got_index = got_index;
+		symbol->plt_index = (uint32_t)(ctx->plt.count - 1);
+		symbol->needs |= LK_NEED_PLT | LK_NEED_DYNSYM;
+	}
+
+	/* The entry's number. */
+	return symbol->plt_index;
 }
 
 /*
@@ -189,11 +253,22 @@ lk_tls_gd_slots(
 	struct lk_ctx *ctx,
 	struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	int dynamic;
 
-	ZC_STUB();
-	return 0;
+	/* The first request makes the pair: the module's number, then the offset in its block. */
+	if (symbol->tls_gd_index == LK_NONE) {
+		symbol->tls_gd_index = got_entry_add(ctx, LK_GOT_TLS_MODULE, symbol);
+		got_entry_add(ctx, LK_GOT_TLS_DTPOFF, symbol);
+		symbol->needs |= LK_NEED_TLS_GD;
+	}
+
+	/* A name found at run time must be in the dynamic symbol table. */
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	if (dynamic != 0)
+		symbol->needs |= LK_NEED_DYNSYM;
+
+	/* The first slot's number. */
+	return symbol->tls_gd_index;
 }
 
 /*
@@ -204,11 +279,21 @@ lk_tls_ie_slot(
 	struct lk_ctx *ctx,
 	struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	int dynamic;
 
-	ZC_STUB();
-	return 0;
+	/* The first request makes the slot. */
+	if (symbol->tls_ie_index == LK_NONE) {
+		symbol->tls_ie_index = got_entry_add(ctx, LK_GOT_TLS_TPOFF, symbol);
+		symbol->needs |= LK_NEED_TLS_IE;
+	}
+
+	/* A name found at run time must be in the dynamic symbol table. */
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	if (dynamic != 0)
+		symbol->needs |= LK_NEED_DYNSYM;
+
+	/* The slot's number. */
+	return symbol->tls_ie_index;
 }
 
 /*
@@ -218,10 +303,14 @@ uint32_t
 lk_tls_ld_slots(
 	struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	/* The first request makes the pair; the module's own number, then a zero. */
+	if (ctx->tls_ld_index == LK_NONE) {
+		ctx->tls_ld_index = got_entry_add(ctx, LK_GOT_TLS_LD_MODULE, NULL);
+		got_entry_add(ctx, LK_GOT_ZERO, NULL);
+	}
 
-	ZC_STUB();
-	return 0;
+	/* The first slot's number. */
+	return ctx->tls_ld_index;
 }
 
 /*
@@ -231,9 +320,11 @@ int
 lk_has_plt_entry(
 	const struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
+	/* A symbol that was given an entry has its number. */
+	if (symbol->plt_index != LK_NONE)
+		return 1;
 
-	ZC_STUB();
+	/* No entry. */
 	return 0;
 }
 
@@ -245,11 +336,12 @@ lk_got_slot_address(
 	const struct lk_ctx *ctx,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(index);
+	/* The slots live in .got; asking before it exists is a bug of the caller. */
+	if (ctx->s_got == NULL)
+		zc_internal_error(__FILE__, __LINE__, "a GOT slot address was asked for without a .got");
 
-	ZC_STUB();
-	return 0;
+	/* The table's start plus the slot's offset in it. */
+	return ctx->s_got->address + (uint64_t)index * LK_GOT_SLOT_SIZE;
 }
 
 /*
@@ -260,11 +352,12 @@ lk_plt_entry_address(
 	const struct lk_ctx *ctx,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(index);
+	/* The entries live in .plt; asking before it exists is a bug of the caller. */
+	if (ctx->s_plt == NULL)
+		zc_internal_error(__FILE__, __LINE__, "a PLT entry address was asked for without a .plt");
 
-	ZC_STUB();
-	return 0;
+	/* The section's start plus the entry's offset in it. */
+	return ctx->s_plt->address + (uint64_t)index * ctx->ops->plt_entry_size;
 }
 
 /*
@@ -274,10 +367,8 @@ uint32_t
 lk_symbol_got_index(
 	const struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
-
-	ZC_STUB();
-	return 0;
+	/* The symbol keeps its own slot number. */
+	return symbol->got_index;
 }
 
 /*
@@ -287,10 +378,8 @@ uint32_t
 lk_symbol_plt_index(
 	const struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
-
-	ZC_STUB();
-	return 0;
+	/* The symbol keeps its own entry number. */
+	return symbol->plt_index;
 }
 
 /*
@@ -300,10 +389,8 @@ uint32_t
 lk_symbol_tls_gd_index(
 	const struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
-
-	ZC_STUB();
-	return 0;
+	/* The symbol keeps the number of its first slot. */
+	return symbol->tls_gd_index;
 }
 
 /*
@@ -313,23 +400,26 @@ uint32_t
 lk_symbol_tls_ie_index(
 	const struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
-
-	ZC_STUB();
-	return 0;
+	/* The symbol keeps its own slot number. */
+	return symbol->tls_ie_index;
 }
 
 /*
  * _GLOBAL_OFFSET_TABLE_: start of .got; reserves .got in scan.
+ *
+ * The scan marks the table as referenced (ctx->got_referenced), which makes
+ * the GOT-sizing stage create .got even when no slot is needed.
  */
 uint64_t
 lk_got_address(
 	const struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	/* The table's start is where .got was placed; asking before it exists is a bug of the caller. */
+	if (ctx->s_got == NULL)
+		zc_internal_error(__FILE__, __LINE__, "the GOT address was asked for without a .got");
 
-	ZC_STUB();
-	return 0;
+	/* The first slot's address. */
+	return ctx->s_got->address;
 }
 
 /*
@@ -340,10 +430,8 @@ lk_reserve_dynamic(
 	struct lk_ctx *ctx,
 	size_t count)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(count);
-
-	ZC_STUB();
+	/* The tables of the dynamic relocations are sized from this total. */
+	ctx->dyn_reserved += count;
 }
 
 /*
@@ -357,13 +445,20 @@ lk_emit_dynamic(
 	struct lk_symbol *symbol,
 	int64_t addend)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(addend);
+	struct lk_dyn_reloc *reloc;
 
-	ZC_STUB();
+	/* The dynamic symbol table must hold a symbol the relocation names; the scan arranged it. */
+	if (symbol != NULL && (symbol->needs & LK_NEED_DYNSYM) == 0)
+		zc_internal_error(__FILE__, __LINE__, "a dynamic relocation names a symbol that is not in the dynamic symbol table");
+
+	/* Records the relocation; the table is written when the sections are filled. */
+	reloc = zc_vec_push(&ctx->dyn_relocs);
+	reloc->address = address;
+	reloc->type = type;
+	reloc->symbol = symbol;
+	reloc->addend = addend;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -374,9 +469,8 @@ void
 lk_mark_static_tls(
 	struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-
-	ZC_STUB();
+	/* The loader must place this object's TLS block at load time. */
+	ctx->dt_flags |= ZC_DF_STATIC_TLS;
 }
 
 /*
@@ -388,11 +482,24 @@ lk_reloc_at(
 	uint64_t offset,
 	uint32_t *index)
 {
-	ZC_UNUSED_PARAMETER(section);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(index);
+	const struct zc_obj_reloc *reloc;
+	size_t position;
 
-	ZC_STUB();
+	/* Looks at each relocation of the section for one at the offset. */
+	for (position = 0;
+	     position < section->section->relocs.count;
+	     position++) {
+		reloc = zc_vec_at(&section->section->relocs, position);
+		if (reloc->offset != offset)
+			continue;
+
+		/* Succeeded: the first one there. */
+		if (index != NULL)
+			*index = (uint32_t)position;
+		return reloc;
+	}
+
+	/* No relocation at the offset. */
 	return NULL;
 }
 
@@ -405,11 +512,17 @@ lk_reloc_consume(
 	struct lk_input_section *section,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(section);
-	ZC_UNUSED_PARAMETER(index);
+	size_t count;
 
-	ZC_STUB();
+	/* The marks are made when the first relocation of the section is consumed. */
+	count = section->section->relocs.count;
+	if (index >= count)
+		zc_internal_error(__FILE__, __LINE__, "a relocation that does not exist was consumed");
+	if (section->consumed == NULL)
+		section->consumed = zc_arena_alloc(&ctx->arena, count, 1);
+
+	/* Both passes skip the relocation from now on. */
+	section->consumed[index] = 1;
 }
 
 /*
@@ -419,9 +532,11 @@ int
 lk_section_is_writable(
 	const struct lk_input_section *section)
 {
-	ZC_UNUSED_PARAMETER(section);
+	/* The section's own flag decides whether the loader may write it. */
+	if ((section->section->flags & ZC_SHF_WRITE) != 0)
+		return 1;
 
-	ZC_STUB();
+	/* Read-only or executable. */
 	return 0;
 }
 
@@ -432,10 +547,8 @@ uint64_t
 lk_section_size(
 	const struct lk_input_section *section)
 {
-	ZC_UNUSED_PARAMETER(section);
-
-	ZC_STUB();
-	return 0;
+	/* The size of the contents, or of the NOBITS space. */
+	return section->section->size;
 }
 
 /*
@@ -448,12 +561,19 @@ lk_reloc_error(
 	const char *format,
 	...)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(site);
-	ZC_UNUSED_PARAMETER(format);
+	char text[LK_MESSAGE_MAX];
+	va_list arguments;
 
-	ZC_STUB();
-	return 0;
+	/* Formats the message; a message longer than the buffer is cut. */
+	va_start(arguments, format);
+	vsnprintf(text, sizeof(text), format, arguments);
+	va_end(arguments);
+
+	/* Names the place the relocation applies to. */
+	zc_error(ctx->diag, NULL, "%s(%s+0x%lx): %s", site->section->file->name, site->section->section->name, (unsigned long)site->reloc->offset, text);
+
+	/* The caller stops its own work. */
+	return -1;
 }
 
 /*
@@ -466,12 +586,21 @@ lk_check_signed(
 	int64_t value,
 	unsigned bits)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(site);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(bits);
+	int64_t limit;
 
-	ZC_STUB();
+	/* A value of 64 bits or more fits any 64-bit signed value. */
+	if (bits >= 64U)
+		return 0;
+
+	/* The field holds -(2^(bits-1)) up to 2^(bits-1) - 1. */
+	limit = (int64_t)1 << (bits - 1U);
+	if (value >= -limit && value < limit)
+		return 0;
+
+	/* Reports what did not fit. */
+	lk_reloc_error(ctx, site, "relocation of type %lu against `%s' out of range: 0x%lx does not fit in %u bits", (unsigned long)site->reloc->type, lk_symbol_name(site->symbol), (unsigned long)value, bits);
+
+	/* The caller stops its own work. */
 	return -1;
 }
 
@@ -485,17 +614,23 @@ lk_check_unsigned(
 	uint64_t value,
 	unsigned bits)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(site);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(bits);
+	/* A value of 64 bits or more fits any 64-bit unsigned value. */
+	if (bits >= 64U)
+		return 0;
 
-	ZC_STUB();
+	/* The field holds 0 up to 2^bits - 1. */
+	if (value < ((uint64_t)1 << bits))
+		return 0;
+
+	/* Reports what did not fit. */
+	lk_reloc_error(ctx, site, "relocation of type %lu against `%s' out of range: 0x%lx does not fit in %u bits", (unsigned long)site->reloc->type, lk_symbol_name(site->symbol), (unsigned long)value, bits);
+
+	/* The caller stops its own work. */
 	return -1;
 }
 
 /* Builds the site of one relocation, with addresses in the apply pass. */
-ZC_STUB_STATIC static void
+static void
 make_site(
 	struct lk_ctx *ctx,
 	struct lk_input_section *input,
@@ -503,50 +638,200 @@ make_site(
 	int with_addresses,
 	struct lk_reloc_site *site)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(input);
-	ZC_UNUSED_PARAMETER(index);
-	ZC_UNUSED_PARAMETER(with_addresses);
-	ZC_UNUSED_PARAMETER(site);
+	const struct zc_obj_reloc *reloc;
+	struct zc_obj_section *section;
 
-	ZC_STUB();
+	/* The relocation as the object holds it. */
+	section = input->section;
+	reloc = zc_vec_at(&section->relocs, index);
+	memset(site, 0, sizeof(*site));
+	site->section = input;
+	site->reloc = reloc;
+	site->reloc_index = index;
+
+	/* The symbol it names; number 0 names none. */
+	site->symbol = NULL;
+	if (reloc->symbol != 0)
+		site->symbol = input->file->symbols[reloc->symbol];
+
+	/* Before layout the bytes are the input's own, read only; NOBITS has none. */
+	if (with_addresses == 0) {
+		site->bytes = NULL;
+		if (section->type != ZC_SHT_NOBITS && reloc->offset < section->data.length)
+			site->bytes = section->data.data + reloc->offset;
+		return;
+	}
+
+	/* After layout the place is where the section's member sits in the output, and S is the symbol's address. */
+	site->place = input->output->address + input->offset + reloc->offset;
+	site->value = site_symbol_value(ctx, site->symbol);
+	site->bytes = lk_image_at(ctx, site->place);
 }
 
 /* S. */
-ZC_STUB_STATIC static uint64_t
+static uint64_t
 site_symbol_value(
 	const struct lk_ctx *ctx,
 	const struct lk_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	/* A relocation without a symbol is relative to nothing. */
+	if (symbol == NULL)
+		return 0;
 
-	ZC_STUB();
-	return 0;
+	/* The address layout gave it: 0 for an undefined weak symbol, a symbol of a shared object and a name nothing defines. */
+	return lk_symbol_address(ctx, symbol);
 }
 
 /* Tells whether a relocation was consumed by a sequence rewrite. */
-ZC_STUB_STATIC static int
+static int
 is_consumed(
 	const struct lk_input_section *input,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(input);
-	ZC_UNUSED_PARAMETER(index);
+	/* No relocation of the section was consumed. */
+	if (input->consumed == NULL)
+		return 0;
 
-	ZC_STUB();
+	/* The mark of this one. */
+	if (input->consumed[index] != 0)
+		return 1;
+
+	/* Not consumed. */
 	return 0;
 }
 
 /* Reports a relocation that refers to a discarded section. */
-ZC_STUB_STATIC static int
+static int
 check_discarded_target(
 	struct lk_ctx *ctx,
 	const struct lk_reloc_site *site)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(site);
+	const struct lk_symbol *symbol;
 
-	ZC_STUB();
+	/* A relocation without a symbol points at nothing discarded. */
+	symbol = site->symbol;
+	if (symbol == NULL)
+		return 0;
+
+	/* Only a symbol defined in an input section of some object can be in a discarded section. */
+	if (symbol->state != LK_SYM_DEFINED)
+		return 0;
+	if (symbol->section == NULL)
+		return 0;
+
+	/* A section that is in the output is a fine target. */
+	if (symbol->section->output != NULL && symbol->section->discarded == 0)
+		return 0;
+
+	/* The section is gone, so the symbol has no place. */
+	lk_reloc_error(ctx, site, "reference to discarded section: `%s' is in a section the output does not keep", symbol->name);
+
+	/* The caller stops after the pass. */
+	return -1;
+}
+
+/* Runs the target's scan (apply_pass 0) or apply (1) over every relocation of every kept section. */
+static int
+walk_relocations(
+	struct lk_ctx *ctx,
+	int apply_pass)
+{
+	struct lk_reloc_site site;
+	struct lk_file *file;
+	struct lk_input_section *input;
+	const struct zc_obj_reloc *reloc;
+	size_t file_index;
+	size_t section_index;
+	uint32_t reloc_index;
+	size_t size;
+	int consumed;
+	int status;
+	int failed;
+
+	/* Visits the files in link order, their sections in order and each section's relocations in order. */
+	failed = 0;
+	for (file_index = 0;
+	     file_index < ctx->files.count;
+	     file_index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
+		if (file->kind != LK_FILE_OBJECT)
+			continue;
+		for (section_index = 1;
+		     section_index < file->object->sections.count;
+		     section_index++) {
+			input = &file->sections[section_index];
+
+			/* A section the output does not keep has no relocations to make. */
+			if (input->output == NULL || input->discarded != 0)
+				continue;
+			for (reloc_index = 0;
+			     reloc_index < input->section->relocs.count;
+			     reloc_index++) {
+				/* A relocation a sequence rewrite already covered is skipped by both passes. */
+				consumed = is_consumed(input, reloc_index);
+				if (consumed != 0)
+					continue;
+
+				/* The place must be inside the section's contents; a NOBITS section has none. */
+				reloc = zc_vec_at(&input->section->relocs, reloc_index);
+				size = (size_t)input->section->size;
+				if (input->section->type == ZC_SHT_NOBITS || reloc->offset >= size) {
+					make_site(ctx, input, reloc_index, 0, &site);
+					lk_reloc_error(ctx, &site, "relocation offset is outside the section");
+					failed = 1;
+					continue;
+				}
+
+				/* The target sees the relocation as a site. */
+				make_site(ctx, input, reloc_index, apply_pass, &site);
+
+				/* The first pass refuses a target in a discarded section. */
+				if (apply_pass == 0) {
+					status = check_discarded_target(ctx, &site);
+					if (status != 0) {
+						failed = 1;
+						continue;
+					}
+				}
+
+				/* The target reserves (scan) or writes (apply). */
+				if (apply_pass == 0)
+					status = ctx->ops->scan(ctx, &site);
+				else
+					status = ctx->ops->apply(ctx, &site);
+				if (status != 0)
+					failed = 1;
+
+				/* The first pass also counts the references that stay: a relocation the target consumed while scanning it (one that does nothing) is not a use of its symbol. */
+				consumed = is_consumed(input, reloc_index);
+				if (apply_pass == 0 && site.symbol != NULL && consumed == 0)
+					site.symbol->live_references++;
+			}
+		}
+	}
+
+	/* Reports whether any relocation was refused. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: every relocation was accepted. */
 	return 0;
+}
+
+/* Appends one GOT slot of a kind and returns its index. */
+static uint32_t
+got_entry_add(
+	struct lk_ctx *ctx,
+	enum lk_got_kind kind,
+	struct lk_symbol *symbol)
+{
+	struct lk_got_entry *entry;
+
+	/* The entry is recorded; its place in .got is fixed by its number. */
+	entry = zc_vec_push(&ctx->got);
+	entry->kind = kind;
+	entry->symbol = symbol;
+
+	/* The new slot's number. */
+	return (uint32_t)(ctx->got.count - 1);
 }

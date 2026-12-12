@@ -60,67 +60,6 @@ static const char *test_default_directory = "/nonexistent-zcc-directory";
 #define IMAGE_MAX 0x20000U
 
 /*
- * The relocation part of x86_64 as the linker's context sees it.
- *
- * lk_ctx_init asks for the target's relocation part, which is written by
- * another part of the linker; the layout never calls its scan or apply, so
- * the tests give a table of the right shape with none, and define
- * lk_target_ops_for themselves.
- */
-static const struct lk_target_ops test_ops = {
-	&zc_target_x86_64,
-	NULL,
-	NULL,
-	16,
-	NULL,
-	8,
-	6,
-	7,
-	1,
-	18,
-	16,
-	17,
-	0,
-	0xcc
-};
-
-/* The same table for arm64, with the padding byte of its code (zero). */
-static const struct lk_target_ops test_ops_arm64 = {
-	&zc_target_arm64,
-	NULL,
-	NULL,
-	16,
-	NULL,
-	1027,
-	1025,
-	1026,
-	257,
-	1030,
-	1028,
-	1029,
-	0,
-	0
-};
-
-/* The same table for riscv64. */
-static const struct lk_target_ops test_ops_riscv64 = {
-	&zc_target_riscv64,
-	NULL,
-	NULL,
-	16,
-	NULL,
-	3,
-	0,
-	5,
-	2,
-	11,
-	7,
-	9,
-	0x800,
-	0
-};
-
-/*
  * One link under test: the diagnostics captured in a temporary file, the
  * options and the link's context.  It must not move after start.
  */
@@ -155,83 +94,6 @@ enum stage {
 	STAGE_LAYOUT,
 	STAGE_OUTPUT
 };
-
-/* The relocation part the context asks for: x86_64 only. */
-const struct lk_target_ops *
-lk_target_ops_for(
-	enum zc_arch arch)
-{
-	/* The three targets have a table of the right shape and no scan or apply. */
-	if (arch == ZC_ARCH_X86_64)
-		return &test_ops;
-	if (arch == ZC_ARCH_ARM64)
-		return &test_ops_arm64;
-	if (arch == ZC_ARCH_RISCV64)
-		return &test_ops_riscv64;
-
-	/* No other target. */
-	return NULL;
-}
-
-/* Stands in for the relocation scan, which another part of the linker provides. */
-int
-lk_scan_relocations(
-	struct lk_ctx *ctx)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-
-	/* Nothing to scan: the inputs of these tests have no relocations. */
-	return 0;
-}
-
-/* Stands in for the relocation application. */
-int
-lk_apply_relocations(
-	struct lk_ctx *ctx)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-
-	/* Nothing to apply. */
-	return 0;
-}
-
-/* Stands in for the sizing of the GOT and PLT. */
-void
-lk_got_prepare(
-	struct lk_ctx *ctx)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-}
-
-/* Stands in for the filling of a static GOT. */
-void
-lk_got_fill_static(
-	struct lk_ctx *ctx)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-}
-
-/* Stands in for the sizing of the dynamic sections. */
-int
-lk_dynamic_prepare(
-	struct lk_ctx *ctx)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-
-	/* Nothing to size. */
-	return 0;
-}
-
-/* Stands in for the filling of the dynamic sections. */
-int
-lk_dynamic_finish(
-	struct lk_ctx *ctx)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-
-	/* Nothing to fill. */
-	return 0;
-}
 
 /* Starts a link of the given kind with the diagnostics captured; the entry is "_start" and the output goes nowhere. */
 static void
@@ -2742,9 +2604,12 @@ test_ld_program_main(void)
 	char message[TEXT_MAX];
 	char library_directory[256];
 	char library_path[300];
+	char undefined_path[256];
+	char command[600];
 	char *words[12];
 	const char *directory;
 	struct zc_obj *member;
+	uint32_t symbol;
 	struct zc_buf bytes;
 	unsigned type;
 	unsigned machine;
@@ -2850,25 +2715,8 @@ test_ld_program_main(void)
 	CHECK_U64(machine, ZC_EM_RISCV);
 	remove(output);
 
-	/* The default output is a position-independent executable, and -shared a shared object: both are of type DYN. */
+	/* The default output is a position-independent executable and -shared a shared object; their files are made with the dynamic sections, which the tests of the dynamic outputs check, so here only the kind each word selects is looked at (test_ld_program_arguments). */
 	words[1] = "--target=x86_64";
-	words[2] = "-o";
-	words[3] = output;
-	words[4] = object_paths[0];
-	status = ld_program_main(5, words);
-	CHECK_I64(status, 0);
-	read_output_kind(output, &type, &machine);
-	CHECK_U64(type, ZC_ET_DYN);
-	remove(output);
-	words[2] = "-shared";
-	words[3] = "-o";
-	words[4] = output;
-	words[5] = object_paths[0];
-	status = ld_program_main(6, words);
-	CHECK_I64(status, 0);
-	read_output_kind(output, &type, &machine);
-	CHECK_U64(type, ZC_ET_DYN);
-	remove(output);
 
 	/* An unknown target or emulation, in each of the forms, is a usage error and writes nothing. */
 	words[1] = "--target=bogus";
@@ -2948,6 +2796,29 @@ test_ld_program_main(void)
 	CHECK_I64(ld_program_main(6, words), 1);
 	read_output_kind(output, &type, &machine);
 	CHECK_U64(type, 0);
+
+	/* A link that fails midway, after the inputs are read and the relocations scanned (a call to a name nothing defines), also ends with status 1, says which name, and writes nothing. */
+	member = new_object();
+	code = add_section(member, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+	add_global(member, "_start", ZC_STT_FUNC, code, 0);
+	symbol = add_reference(member, "no_such_function");
+	zc_obj_add_reloc(member, code, 4, ZC_R_X86_64_PLT32, symbol, -4);
+	write_object_file("u.o", member, undefined_path);
+	free_object(member);
+	words[1] = "--target=x86_64";
+	words[2] = "-static";
+	words[3] = "-o";
+	words[4] = output;
+	words[5] = undefined_path;
+	CHECK_I64(ld_program_main(6, words), 1);
+	read_output_kind(output, &type, &machine);
+	CHECK_U64(type, 0);
+	sprintf(command, "-static --target=x86_64 -o %s %s", output, undefined_path);
+	CHECK_I64(run_ld_text(command, message, sizeof(message)), 1);
+	CHECK(contains(message, "undefined reference to `no_such_function'"));
+	read_output_kind(output, &type, &machine);
+	CHECK_U64(type, 0);
+	remove(undefined_path);
 
 	/* Cleans up the object files. */
 	for (index = 0; index < 3; index++) {
