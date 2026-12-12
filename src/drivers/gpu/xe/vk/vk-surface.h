@@ -33,7 +33,8 @@ struct xe_gfx_view;
  * The part of an image one surface state shows: the view type, the levels
  * and the layers, the format (0 for the image's own), the channel select
  * (taken when swizzle_set is nonzero), whether it is written as a render
- * target, and whether it is the stencil plane.
+ * target, whether it is the stencil plane, and which plane of a two-plane
+ * NV12 picture it shows (0 none, 1 the Y plane, 2 the CbCr plane).
  */
 struct xe_image_range {
 	uint32_t view_type;
@@ -46,6 +47,7 @@ struct xe_image_range {
 	uint32_t swizzle_set;
 	int render_target;
 	uint32_t stencil;
+	uint32_t plane;
 };
 
 /*

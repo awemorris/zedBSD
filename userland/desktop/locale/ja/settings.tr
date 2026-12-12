@@ -767,7 +767,7 @@ msg	Wired network connection.	有線ネットワーク接続。
 msg	No wired interface.	有線インターフェイスがありません。
 # userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
 msg	Ethernet ({1})	Ethernet ({1})
-# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:244
+# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:376
 msg	Details	詳細
 # userland/desktop/settings/page-network.c:1003
 msg	DNS	DNS
@@ -1037,45 +1037,63 @@ msg	The files applications opened lately, shown in Files' Recents.	最近アプ�
 msg	Keep recent items	最近の項目を記録する
 # userland/desktop/settings/page-storage.c:382
 msg	Turning this off clears the list.	オフにすると一覧が消去されます。
-# userland/desktop/settings/page-updates.c:57
+# userland/desktop/settings/page-updates.c:70
 msg	Not checked yet.	まだ確認していません。
-# userland/desktop/settings/page-updates.c:81
+# userland/desktop/settings/page-updates.c:105
 msg	Could not start update action.	アップデート処理を開始できませんでした。
-# userland/desktop/settings/page-updates.c:93
+# userland/desktop/settings/page-updates.c:119
 msg	Checking for updates...	アップデートを確認中...
-# userland/desktop/settings/page-updates.c:96
+# userland/desktop/settings/page-updates.c:122
 msg	Starting update...	アップデートを開始中...
-# userland/desktop/settings/page-updates.c:112, userland/desktop/settings/page-updates.c:137, userland/desktop/settings/page-updates.c:188
-msg	System is up to date.	システムは最新です。
-# userland/desktop/settings/page-updates.c:116
-msg	Update available: {1}	アップデートあり: {1}
-# userland/desktop/settings/page-updates.c:126
+# userland/desktop/settings/page-updates.c:147
 msg	Checking release...	リリースを確認中...
-# userland/desktop/settings/page-updates.c:128
+# userland/desktop/settings/page-updates.c:150
 msg	Downloading {1}...	{1} をダウンロード中...
-# userland/desktop/settings/page-updates.c:130
+# userland/desktop/settings/page-updates.c:153
 msg	Staging update...	アップデートを準備中...
-# userland/desktop/settings/page-updates.c:132
+# userland/desktop/settings/page-updates.c:156
 msg	Applying update...	アップデートを適用中...
-# userland/desktop/settings/page-updates.c:142, userland/desktop/settings/page-updates.c:193
+# userland/desktop/settings/page-updates.c:159
+msg	Installing kernel...	カーネルをインストール中...
+# userland/desktop/settings/page-updates.c:162
+msg	Removing old files...	古いファイルを削除中...
+# userland/desktop/settings/page-updates.c:165
+msg	Installing default packages...	既定のパッケージをインストール中...
+# userland/desktop/settings/page-updates.c:168
+msg	Updating packages...	パッケージを更新中...
+# userland/desktop/settings/page-updates.c:180, userland/desktop/settings/page-updates.c:226
+msg	System is up to date.	システムは最新です。
+# userland/desktop/settings/page-updates.c:187
+msg	Updated.	アップデートしました。
+# userland/desktop/settings/page-updates.c:193, userland/desktop/settings/page-updates.c:282
 msg	Update installed. Restart to finish.	アップデートをインストールしました。完了するには再起動してください。
-# userland/desktop/settings/page-updates.c:183
-msg	Update action was cancelled or failed.	アップデート処理がキャンセルされたか失敗しました。
-# userland/desktop/settings/page-updates.c:185
-msg	Update action failed.	アップデート処理に失敗しました。
-# userland/desktop/settings/page-updates.c:238
-msg	System Update	システムアップデート
+# userland/desktop/settings/page-updates.c:213, userland/desktop/settings/page-updates.c:219
+msg	Could not check for updates.	アップデートを確認できませんでした。
+# userland/desktop/settings/page-updates.c:234
+plural	{1} package	{1} packages	{1} 個のパッケージ
 # userland/desktop/settings/page-updates.c:239
-msg	Check for and install base-system updates.	ベースシステムのアップデートを確認してインストールします。
-# userland/desktop/settings/page-updates.c:240
+msg	{1} and {2}	{1} と {2}
+# userland/desktop/settings/page-updates.c:248
+msg	Update available: {1}	アップデートあり: {1}
+# userland/desktop/settings/page-updates.c:257
+msg	Update action was cancelled or failed.	アップデート処理がキャンセルされたか失敗しました。
+# userland/desktop/settings/page-updates.c:266
+msg	Update installed with warnings. Restart to finish.	警告付きでアップデートをインストールしました。完了するには再起動してください。
+# userland/desktop/settings/page-updates.c:273
+msg	Update action failed.	アップデート処理に失敗しました。
+# userland/desktop/settings/page-updates.c:370
+msg	System Update	システムアップデート
+# userland/desktop/settings/page-updates.c:371
+msg	Check for and install system and package updates.	システムとパッケージのアップデートを確認してインストールします。
+# userland/desktop/settings/page-updates.c:372
 msg	Package	パッケージ
-# userland/desktop/settings/page-updates.c:241
+# userland/desktop/settings/page-updates.c:373
 msg	Installed	インストール済み
-# userland/desktop/settings/page-updates.c:249, userland/desktop/settings/page-updates.c:251
+# userland/desktop/settings/page-updates.c:381, userland/desktop/settings/page-updates.c:383
 msg	Restart Now	今すぐ再起動
-# userland/desktop/settings/page-updates.c:253, userland/desktop/settings/page-updates.c:256
+# userland/desktop/settings/page-updates.c:385, userland/desktop/settings/page-updates.c:388
 msg	Install Update	アップデートをインストール
-# userland/desktop/settings/page-updates.c:254, userland/desktop/settings/page-updates.c:258, userland/desktop/settings/page-updates.c:260
+# userland/desktop/settings/page-updates.c:386, userland/desktop/settings/page-updates.c:390, userland/desktop/settings/page-updates.c:392
 msg	Check for Updates	アップデートを確認
 # userland/desktop/settings/page-users-admin.c:160
 msg	Manage users	ユーザーの管理
@@ -1215,3 +1233,6 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	設定を適用できませんでした。
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Check for and install base-system updates.	ベースシステムのアップデートを確認してインストールします。
