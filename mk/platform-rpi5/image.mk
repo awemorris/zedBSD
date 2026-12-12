@@ -21,7 +21,7 @@ ROOT_MIB ?= 4096
 ROOT_INODES ?= 131072
 
 ROOT_IMAGE := $(BUILD)/ufs-root.img
-$(ROOT_IMAGE): $(BUILD)/rootfs/.stamp $(IMAGE_HOST)
+$(ROOT_IMAGE): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP) $(IMAGE_HOST)
 	@mkdir -p $(dir $@)
 	$(PYTHON) mk/tools/make-rootfs.py --backend $(abspath $(IMAGE_HOST)) --force --profile aarch64 --output $@ --tree $(BUILD)/rootfs --size-mib $(ROOT_MIB) --min-inodes $(ROOT_INODES)
 

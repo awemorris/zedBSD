@@ -58,7 +58,7 @@ $(ZEDBSD_CONFIG): $(ZEDBSD_CONFIG_SRC) $(BOOT_CONFIG_STAMP) $(PLATFORM_PC9821_DI
 	mv -f $@.tmp $@
 
 ROOT_IMAGE := $(BUILD)/pc9821-root-$(ROOT_MIB)m.ufs
-$(ROOT_IMAGE): $(BUILD)/rootfs/.stamp $(IMAGE_HOST)
+$(ROOT_IMAGE): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP) $(IMAGE_HOST)
 	@mkdir -p $(dir $@)
 	$(PYTHON) mk/tools/make-rootfs.py --backend $(abspath $(IMAGE_HOST)) --force --profile i386 --output $@ --tree $(BUILD)/rootfs --size-mib $(ROOT_MIB) --min-inodes $(ROOT_INODES)
 

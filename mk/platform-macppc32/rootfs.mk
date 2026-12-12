@@ -31,4 +31,4 @@ endif
 $(eval $(call ROOTFS_TREE_RULE,ppc32,$(MACPPC32_ARCH_INPUTS),$(MACPPC32_ARCH_FILES)))
 
 .PHONY:rootfs-platform
-rootfs-platform: $(BUILD)/rootfs/.stamp
+rootfs-platform: $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP)

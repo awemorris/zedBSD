@@ -629,3 +629,10 @@ CONFIG_USERLAND_STATIC            ?= n
 #    share one text in memory and one file on the disk.  The packages are
 #    selected as well; a set-user-ID program stays a program of its own.
 CONFIG_USERLAND_SINGLEBINARY      ?=
+
+# [Image Packages]
+#  - Description: The packages the image is made with (for example chromium):
+#    taken from the package repository (IMAGE_PACKAGES_REPO), with the
+#    packages they need, and installed into the root's tree by "make rootfs",
+#    so that the root and the disk image hold them.  Empty: none.
+CONFIG_IMAGE_PACKAGES             ?=

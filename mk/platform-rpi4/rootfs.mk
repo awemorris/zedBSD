@@ -13,4 +13,4 @@ AARCH64_ARCH_FILES  ?= $(RPI4_ARCH_FILES)
 $(eval $(call ROOTFS_TREE_RULE,arm64,$(RPI4_ARCH_INPUTS),$(RPI4_ARCH_FILES)))
 
 .PHONY: rootfs-platform
-rootfs-platform: $(BUILD)/rootfs/.stamp
+rootfs-platform: $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP)

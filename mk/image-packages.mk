@@ -1,0 +1,102 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+#
+# image-packages: the packages the image is made with (CONFIG_IMAGE_PACKAGES),
+# installed from the package repository into the root's tree.
+#
+# The step runs after the root's tree is made ($(BUILD)/rootfs/.stamp) and
+# before the tree is packed into the root's image, so that the tree, and the
+# image made from it, hold the packages:
+#
+#   rootfs-platform -> $(IMAGE_PACKAGES_STAMP) -> $(BUILD)/rootfs/.stamp
+#   $(ROOT_IMAGE)   -> $(IMAGE_PACKAGES_STAMP)
+#
+# What it does, for a list that is not empty:
+#
+#   1. builds pkg for the build machine ($(BUILD)/host/pkg) from its own
+#      sources, the program that installs on the running system;
+#   2. copies the packages' files and what they need from
+#      $(IMAGE_PACKAGES_REPO)/ARCH/ into $(BUILD)/image-packages/cache/ARCH/
+#      (mk/tools/image-packages-fetch.py), each file checked against the
+#      repository's INDEX; a file already there that matches is not fetched
+#      again, and IMAGE_PACKAGES_OFFLINE=yes fetches nothing;
+#   3. runs pkg -r $(BUILD)/rootfs install on the copy, as a repository of
+#      files, with the machine and ABI of the target, so the root gets the
+#      files and the records of /var/pkg/db as an install on the target does;
+#      a record's source, which names the cache, is then set to the repository.
+#
+# The cache is not in the root.  ARCH is the target machine's name as uname -m
+# gives it.  An empty list does nothing.
+#
+
+IMAGE_PACKAGES_REPO ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/packages
+IMAGE_PACKAGES_OFFLINE ?= no
+
+IMAGE_PACKAGES_DIR := $(BUILD)/image-packages
+IMAGE_PACKAGES_STAMP := $(IMAGE_PACKAGES_DIR)/.stamp
+IMAGE_PACKAGES_CONFIG := $(IMAGE_PACKAGES_DIR)/.config
+IMAGE_PACKAGES_CACHE := $(IMAGE_PACKAGES_DIR)/cache
+IMAGE_PACKAGES_CONF := $(IMAGE_PACKAGES_DIR)/pkg.conf
+IMAGE_PACKAGES_HOST_PKG := $(BUILD)/host/pkg
+IMAGE_PACKAGES_HOST_INCLUDE := $(BUILD)/host/pkg-include
+
+# The machine the packages are for, and the ABI of the system they go in: the
+# major number of the version, as uname gives them on the target.
+IMAGE_PACKAGES_ARCH := $(strip $(if $(filter arm64,$(ARCHITECTURE)),aarch64,$(ARCHITECTURE)))
+IMAGE_PACKAGES_ABI := zedbsd:$(firstword $(subst ., ,$(VERSION)))
+
+IMAGE_PACKAGES_HOST_SOURCES := \
+	$(wildcard userland/base/pkg/*.c userland/base/pkg/*.h) \
+	$(wildcard userland/desktop/installer/admin/*.c userland/desktop/installer/admin/*.h) \
+	$(wildcard userland/base/libz-compat/*.c userland/base/libz-compat/*.h)
+
+# What decides the root's content apart from the files: the list, the machine
+# and the ABI.  The file is rewritten only when it changes, and the root's
+# tree is made again then, so that a package taken off the list goes.
+.PHONY: FORCE_IMAGE_PACKAGES_CONFIG
+$(IMAGE_PACKAGES_CONFIG): FORCE_IMAGE_PACKAGES_CONFIG
+	@mkdir -p $(dir $@)
+	@printf '%s\n' 'arch=$(IMAGE_PACKAGES_ARCH) abi=$(IMAGE_PACKAGES_ABI) packages=$(strip $(CONFIG_IMAGE_PACKAGES))' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv -f $@.new $@; fi
+
+ROOTFS_EXTRA_INPUTS += $(IMAGE_PACKAGES_CONFIG)
+
+ifneq ($(strip $(CONFIG_IMAGE_PACKAGES)),)
+
+# pkg for the machine the build runs on.  The C library's own headers that the
+# sources name as compat/... are reached by a link in a directory of their own,
+# since that library's other headers must not shadow the host's.
+$(IMAGE_PACKAGES_HOST_PKG): $(IMAGE_PACKAGES_HOST_SOURCES) mk/image-packages.mk
+	@mkdir -p $(dir $@) $(IMAGE_PACKAGES_HOST_INCLUDE)
+	@ln -sfn $(abspath include/libc/compat) $(IMAGE_PACKAGES_HOST_INCLUDE)/compat
+	$(HOST_CC) -std=gnu99 -Wall -I. -I$(IMAGE_PACKAGES_HOST_INCLUDE) userland/base/pkg/*.c -o $@
+
+$(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_CONFIG) \
+		$(IMAGE_PACKAGES_HOST_PKG) mk/image-packages.mk mk/tools/image-packages-fetch.py
+	@mkdir -p $(IMAGE_PACKAGES_CACHE)
+	$(PYTHON) -I mk/tools/image-packages-fetch.py \
+		--repo $(IMAGE_PACKAGES_REPO) --arch $(IMAGE_PACKAGES_ARCH) \
+		--cache $(IMAGE_PACKAGES_CACHE) \
+		$(if $(filter yes,$(IMAGE_PACKAGES_OFFLINE)),--offline) \
+		$(CONFIG_IMAGE_PACKAGES)
+	@printf 'REPO=file://%s\nARCH=%s\nABI=%s\n' \
+		'$(abspath $(IMAGE_PACKAGES_CACHE))' '$(IMAGE_PACKAGES_ARCH)' '$(IMAGE_PACKAGES_ABI)' \
+		> $(IMAGE_PACKAGES_CONF)
+	$(IMAGE_PACKAGES_HOST_PKG) -c $(IMAGE_PACKAGES_CONF) -r $(abspath $(BUILD)/rootfs) \
+		install $(CONFIG_IMAGE_PACKAGES)
+	@for source in $(abspath $(BUILD)/rootfs)/var/pkg/db/*/+SOURCE; do \
+		sed 's|^repo:file://$(abspath $(IMAGE_PACKAGES_CACHE))$$|repo:$(IMAGE_PACKAGES_REPO)|' "$$source" > "$$source.new" && \
+		mv -f "$$source.new" "$$source"; \
+	done
+	@touch $@
+
+else
+
+$(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp
+	@mkdir -p $(dir $@)
+	@touch $@
+
+endif
