@@ -50,6 +50,14 @@ aarch64-*)
 	cpu_family=aarch64
 	cpu=aarch64
 	;;
+riscv64-*)
+	cpu_family=riscv64
+	cpu=riscv64
+	;;
+armv7-*)
+	cpu_family=arm
+	cpu=armv7
+	;;
 *)
 	echo "${0##*/}: unsupported triple: $triple" >&2
 	exit 1
