@@ -158,7 +158,7 @@ tty_controlling_poll(
 /*
  * The most pseudo terminals at once.  A desktop with many Terminal windows
  * and tabs, each with an SSH session, needs more than 8, or a new Terminal
- * fails with ENOSPC.  Each pair is about 7 KiB of the
+ * fails with ENOSPC.  Each pair is about 9 KiB of the
  * kernel's static memory, so the 32-bit boards with little memory (PC-98,
  * X68000, i386) keep fewer, and a machine of a few MiB fewer still.
  */

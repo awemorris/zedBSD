@@ -891,7 +891,191 @@ test_decl_tags_scope(void)
 static void
 test_decl_attributes_syntax(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	const struct fe_record *record;
+	int status;
+
+	/* An attribute may stand among the declaration specifiers, before or after the type, and after the declarator. */
+	status = open_unit(&unit,
+	                   "int __attribute__((unused)) a;\n"
+	                   "int b __attribute__((unused));\n"
+	                   "__attribute__((unused)) int c;\n"
+	                   "static __attribute__((unused)) int d;\n"
+	                   "const int __attribute__((unused)) e;\n"
+	                   "int *__attribute__((unused)) f;\n"
+	                   "int g[3] __attribute__((unused));\n"
+	                   "int h __attribute__((unused)), i __attribute__((unused));\n",
+	                   FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	check_type(&unit, "a", "int");
+	check_type(&unit, "b", "int");
+	check_type(&unit, "c", "int");
+	check_type(&unit, "d", "int");
+	check_type(&unit, "e", "const int");
+	check_type(&unit, "f", "pointer to int");
+	check_type(&unit, "g", "array[3] of int");
+	check_type(&unit, "h", "int");
+	check_type(&unit, "i", "int");
+	fe_test_close(&unit);
+
+	/* On a tag the attribute stands right after the keyword or after the closing brace and reaches the record. */
+	status = open_unit(&unit,
+	                   "struct __attribute__((packed)) P { char c; int i; };\n"
+	                   "struct Q { char c; } __attribute__((aligned(8)));\n"
+	                   "union __attribute__((__aligned__(16))) U { char c; };\n"
+	                   "struct __attribute__((packed)) N;\n"
+	                   "struct R { int i; } __attribute__((packed)) r;\n"
+	                   "enum E { A } __attribute__((unused)) e;\n",
+	                   FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	record = tag_record_of(&unit, "P");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_I64(record->packed, 1);
+		CHECK_U64(record->size, 5);
+	}
+
+	record = tag_record_of(&unit, "Q");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->forced_align, 8);
+		CHECK_U64(record->size, 8);
+	}
+
+	record = tag_record_of(&unit, "U");
+	CHECK(record != NULL);
+	if (record != NULL)
+		CHECK_U64(record->forced_align, 16);
+
+	record = tag_record_of(&unit, "R");
+	CHECK(record != NULL);
+	if (record != NULL)
+		CHECK_I64(record->packed, 1);
+
+	fe_test_close(&unit);
+
+	/* A function declarator takes the attribute after its parameter list and before the semicolon, and before the declarator. */
+	status = open_unit(&unit,
+	                   "void f(void) __attribute__((noreturn));\n"
+	                   "__attribute__((noreturn)) void g(void);\n"
+	                   "void __attribute__((__noreturn__)) h(void);\n"
+	                   "void (*__attribute__((unused)) fp)(void);\n"
+	                   "int k(int a __attribute__((unused)), int b);\n"
+	                   "void m(void) __attribute__((weak)), n(void) __attribute__((used));\n",
+	                   FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	check_type(&unit, "f", "function(void) returning void");
+	check_type(&unit, "g", "function(void) returning void");
+	check_type(&unit, "h", "function(void) returning void");
+	check_type(&unit, "fp", "pointer to function(void) returning void");
+	check_type(&unit, "k", "function(int, int) returning int");
+	symbol = fe_scope_lookup(&unit.ctx, "f");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_I64(symbol->is_noreturn, 1);
+
+	symbol = fe_scope_lookup(&unit.ctx, "g");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_I64(symbol->is_noreturn, 1);
+
+	symbol = fe_scope_lookup(&unit.ctx, "h");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_I64(symbol->is_noreturn, 1);
+
+	symbol = fe_scope_lookup(&unit.ctx, "m");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->attrs.weak, 1);
+		CHECK_I64(symbol->attrs.used, 0);
+	}
+
+	symbol = fe_scope_lookup(&unit.ctx, "n");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->attrs.weak, 0);
+		CHECK_I64(symbol->attrs.used, 1);
+	}
+
+	fe_test_close(&unit);
+
+	/* An attribute list may be given more than once and with more than one attribute; the spellings with underscores are the same. */
+	status = open_unit(&unit,
+	                   "int a __attribute__((weak)) __attribute__((used));\n"
+	                   "int b __attribute__((weak, used, aligned(8)));\n"
+	                   "int c __attribute((weak));\n"
+	                   "int d __attribute__((__weak__, __used__));\n",
+	                   FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	symbol = fe_scope_lookup(&unit.ctx, "a");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->attrs.weak, 1);
+		CHECK_I64(symbol->attrs.used, 1);
+	}
+
+	symbol = fe_scope_lookup(&unit.ctx, "b");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->attrs.weak, 1);
+		CHECK_I64(symbol->attrs.used, 1);
+		CHECK_U64(symbol->attrs.aligned, 8);
+	}
+
+	symbol = fe_scope_lookup(&unit.ctx, "c");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_I64(symbol->attrs.weak, 1);
+
+	symbol = fe_scope_lookup(&unit.ctx, "d");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->attrs.weak, 1);
+		CHECK_I64(symbol->attrs.used, 1);
+	}
+
+	fe_test_close(&unit);
+
+	/* An attribute on a typedef reaches the typedef's symbol and the type is the same. */
+	status = open_unit(&unit, "typedef int __attribute__((aligned(8))) t8;\nt8 x;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	check_type(&unit, "x", "int");
+	fe_test_close(&unit);
+
+	/* A block-scope declaration takes attributes in the same places. */
+	CHECK_U64(errors_of("void f(void) { int a __attribute__((unused)); __attribute__((unused)) int b; static int c __attribute__((weak)); }\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* An attribute is allowed on the members of a tag, and on a declaration after the members. */
+	CHECK_U64(errors_of("struct S { int a __attribute__((aligned(8))); char b __attribute__((unused)); };\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* A list that is not closed or that has no name is an error, and the declaration after it is still read. */
+	status = open_unit(&unit, "int a __attribute__((unused;\nint after;\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	fe_test_parse(&unit);
+	CHECK(fe_test_error_count(&unit) >= 1);
+	check_type(&unit, "after", "int");
+	fe_test_close(&unit);
+	CHECK(errors_of("int a __attribute__(unused);\n", FE_TEST_SYNTAX_ONLY) >= 1);
 }
 
 /* Checks decl recovery. */

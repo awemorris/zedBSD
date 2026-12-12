@@ -58,7 +58,8 @@ static const enum fe_type_kind int_constant_kinds[] = {
 
 /*
  * The names of the functions after which a program continues twice (the
- * setjmp family and vfork).  A function that calls one of them keeps every
+ * setjmp family, including the library's own entry points the setjmp macros
+ * call, and vfork).  A function that calls one of them keeps every
  * local object in memory.  The table is read-only and lives for the whole
  * run.
  *
@@ -69,6 +70,8 @@ static const char *const returns_twice_names[] = {
 	"_setjmp",
 	"sigsetjmp",
 	"__zed_setjmp",
+	"__zed_setjmp_v2",
+	"__zed_sigsetjmp_v2",
 	"vfork"
 };
 
