@@ -159,6 +159,44 @@ struct tty_input_result {
 	unsigned output_stopped;
 };
 
+/*
+ * The VMIN and VTIME timer of one read, kept across its sleeps.
+ *
+ * A read looks at ICANON afresh each time it wakes.  The first pass that
+ * finds non-canonical mode takes the VMIN and VTIME in force into the
+ * timer, and the read finishes by them however they change later, as long
+ * as it stays in non-canonical mode.  A pass in canonical mode disarms the
+ * timer, so a read that comes back to non-canonical mode takes the
+ * settings then in force.  The timer lives on the stack of the read and
+ * dies with it.
+ */
+struct tty_read_timer {
+	/* Whether minimum and deciseconds below hold the settings of the read. */
+	unsigned armed;
+
+	/*
+	 * Whether the next timer may take over the deadline a stop of this
+	 * same system call left behind.  Only the first timer of a call may:
+	 * a timer started later belongs to settings the stopped call never saw.
+	 */
+	unsigned deadline_reusable;
+
+	/* The VMIN, clamped to the read's size, that the timer is armed for. */
+	unsigned minimum;
+
+	/* The VTIME, in tenths of a second, that the timer is armed for. */
+	unsigned deciseconds;
+
+	/* How many bytes were queued when the inter-byte timer last restarted. */
+	unsigned timed_input_used;
+
+	/* Whether the deadline passed, which ends the read with what is queued. */
+	unsigned expired;
+
+	/* When the timer runs out, or zero when the read waits without one. */
+	uint64_t deadline;
+};
+
 struct pty_pair {
 	struct spinlock lock;
 	struct wait_queue output_waitq;
@@ -272,8 +310,11 @@ static void tty_advance_association_locked(struct tty *tty);
 static int tty_assign_controlling(struct tty *tty, struct process *process);
 static int tty_background(struct tty *tty, struct process *process, enum tty_background_operation operation);
 static int tty_wait_output_enabled(struct tty *tty, struct file *file);
-static ssize_t tty_read_canonical(struct tty *tty, void *buffer, size_t size, int nonblocking);
-static ssize_t tty_read_noncanonical(struct tty *tty, void *buffer, size_t size, int nonblocking);
+static size_t tty_read_line_locked(struct tty *tty, uint8_t *output, size_t size);
+static size_t tty_read_queued_locked(struct tty *tty, uint8_t *output, size_t size);
+static int tty_read_timer_start_locked(struct tty *tty, struct tty_read_timer *timer, unsigned minimum, unsigned deciseconds);
+static int tty_read_raw_ready_locked(struct tty *tty, struct tty_read_timer *timer, size_t size, int nonblocking, int *ready);
+static ssize_t tty_read(struct tty *tty, void *buffer, size_t size, int nonblocking);
 static int tty_speed_named(speed_t speed);
 static int tty_termios_valid(const struct termios *value);
 static int tty_ioctl_instance(struct tty *tty, struct file *file, unsigned long request, uintptr_t argument);
@@ -614,8 +655,6 @@ tty_instance_read(
 	size_t size)
 {
 	struct process *process;
-	unsigned canonical;
-	unsigned long irq;
 	int error;
 	int nonblocking;
 	ssize_t result;
@@ -636,18 +675,9 @@ tty_instance_read(
 	if (error != 0)
 		return -error;
 
-	/* Reads in the mode the terminal is in. */
-	irq = spin_lock_irqsave(&tty->lock);
-
-	canonical = tty->termios.c_lflag & ICANON;
-
-	spin_unlock_irqrestore(&tty->lock, irq);
-
+	/* Reads by the rules of the mode the terminal is in while the read lasts. */
 	nonblocking = (file_status_flags_get(file) & O_NONBLOCK) != 0;
-	if (canonical)
-		result = tty_read_canonical(tty, buffer, size, nonblocking);
-	else
-		result = tty_read_noncanonical(tty, buffer, size, nonblocking);
+	result = tty_read(tty, buffer, size, nonblocking);
 
 	/* Reports the read result. */
 	return result;
@@ -2650,16 +2680,17 @@ tty_wait_output_enabled(
 	return 0;
 }
 
-/* Reads from the next completed line. */
-static ssize_t
-tty_read_canonical(
+/*
+ * Takes the oldest completed line, or as much of it as fits, off the queue.
+ *
+ * The caller holds the terminal lock and has seen a completed line.
+ */
+static size_t
+tty_read_line_locked(
 	struct tty *tty,
-	void *buffer,
-	size_t size,
-	int nonblocking)
+	uint8_t *output,
+	size_t size)
 {
-	uint8_t *output;
-	unsigned long irq;
 	unsigned line_length;
 	unsigned text_length;
 	unsigned index;
@@ -2667,37 +2698,6 @@ tty_read_canonical(
 	unsigned ends_file;
 	size_t count;
 	size_t i;
-	uint64_t sequence;
-	int error;
-
-	output = buffer;
-	irq = spin_lock_irqsave(&tty->lock);
-
-	/* Waits for a completed line; hangup is end of file. */
-	while (tty->line_used == 0) {
-		if (tty->hungup) {
-			spin_unlock_irqrestore(&tty->lock, irq);
-			return 0;
-		}
-
-		if (nonblocking) {
-			spin_unlock_irqrestore(&tty->lock, irq);
-			return -EAGAIN;
-		}
-
-		/*
-		 * Sleeps until a line arrives.  EAGAIN means a wakeup came
-		 * while the sleep had the lock dropped to look for signals,
-		 * and the loop looks again.
-		 */
-		sequence = waitq_sequence(&tty->read_waitq);
-		error = waitq_sleep(&tty->read_waitq, &tty->lock, sequence, 0,
-		    WAITQ_INTERRUPTIBLE);
-		if (error != 0 && error != EAGAIN) {
-			spin_unlock_irqrestore(&tty->lock, irq);
-			return -error;
-		}
-	}
 
 	/*
 	 * Finds where the oldest line ends: at the first byte marked as the
@@ -2734,106 +2734,24 @@ tty_read_canonical(
 	if (ends_file && count == text_length)
 		(void)tty_input_take_locked(tty);
 
-	spin_unlock_irqrestore(&tty->lock, irq);
-
-	poll_notify();
-
-	/* Reports the bytes read. */
-	return (ssize_t)count;
+	/* Reports the bytes taken. */
+	return count;
 }
 
-/* Reads raw input honoring the VMIN and VTIME rules. */
-static ssize_t
-tty_read_noncanonical(
+/*
+ * Takes as many queued bytes as fit off the queue, as non-canonical input.
+ *
+ * The caller holds the terminal lock and is in non-canonical mode, so no
+ * byte of the queue belongs to a line still being edited.
+ */
+static size_t
+tty_read_queued_locked(
 	struct tty *tty,
-	void *buffer,
-	size_t size,
-	int nonblocking)
+	uint8_t *output,
+	size_t size)
 {
-	uint8_t *output;
-	unsigned long irq;
-	unsigned minimum;
-	unsigned deciseconds;
-	uint64_t deadline;
-	uint64_t interval;
-	unsigned timed_input_used;
 	size_t count;
-	int error;
-	uint64_t sequence;
 	size_t i;
-
-	/* Reads the VMIN and VTIME settings this read has to honour. */
-	output = buffer;
-	irq = spin_lock_irqsave(&tty->lock);
-
-	minimum = tty->termios.c_cc[VMIN];
-	deciseconds = tty->termios.c_cc[VTIME];
-	deadline = 0;
-	interval = kern_ms_to_ticks((uint64_t)deciseconds * 100U);
-	timed_input_used = 0;
-
-	/* A pure timer read arms its deadline; a resumed timed read keeps its own. */
-	if (minimum > size)
-		minimum = (unsigned)size;
-	if (nonblocking)
-		minimum = 0;
-	if (deciseconds != 0 && minimum == 0) {
-		error = syscall_restart_deadline_after(interval, &deadline);
-		if (error != 0) {
-			spin_unlock_irqrestore(&tty->lock, irq);
-			return -error;
-		}
-	} else if (minimum != 0 &&
-	    deciseconds != 0 &&
-	    tty->input_used != 0 &&
-	    curthread != NULL &&
-	    curthread->syscall_stop_redispatch &&
-	    curthread->syscall_wait_deadline_valid) {
-		deadline = curthread->syscall_wait_deadline;
-		timed_input_used = tty->input_used;
-	}
-
-	/* Waits for the minimum, or for any byte within the timer. */
-	while (tty->input_used < minimum ||
-	    (minimum == 0 && tty->input_used == 0 && deciseconds != 0)) {
-		sequence = waitq_sequence(&tty->read_waitq);
-		if (tty->hungup) {
-			spin_unlock_irqrestore(&tty->lock, irq);
-			return 0;
-		}
-
-		if (nonblocking) {
-			spin_unlock_irqrestore(&tty->lock, irq);
-			return -EAGAIN;
-		}
-
-		/*
-		 * For MIN>0/TIME>0, TIME is an inter-byte timer.  Re-arm it
-		 * whenever newly arrived input is observed, rather than
-		 * measuring once from the first byte.
-		 */
-		if (minimum != 0 &&
-		    deciseconds != 0 &&
-		    tty->input_used != 0 &&
-		    tty->input_used != timed_input_used) {
-			error = syscall_restart_deadline_rearm(interval, &deadline);
-			if (error != 0) {
-				spin_unlock_irqrestore(&tty->lock, irq);
-				return -error;
-			}
-
-			timed_input_used = tty->input_used;
-		}
-
-		error = waitq_sleep(&tty->read_waitq, &tty->lock, sequence,
-		    deadline, WAITQ_INTERRUPTIBLE);
-		if (error == ETIMEDOUT)
-			break;
-		if (error != 0 && error != EAGAIN) {
-			spin_unlock_irqrestore(&tty->lock, irq);
-			return -error;
-		}
-	}
 
 	/* Copies what fits out of the ring. */
 	count = tty->input_used;
@@ -2844,8 +2762,276 @@ tty_read_noncanonical(
 	for (i = 0; i < count; i++)
 		output[i] = tty_input_take_locked(tty);
 
+	/* Reports the bytes taken. */
+	return count;
+}
+
+/* Starts the timer of the VMIN and VTIME a read now waits by. */
+static int
+tty_read_timer_start_locked(
+	struct tty *tty,
+	struct tty_read_timer *timer,
+	unsigned minimum,
+	unsigned deciseconds)
+{
+	uint64_t interval;
+	int reusable;
+	int error;
+
+	/* Records the settings being timed; nothing has been timed under them yet. */
+	reusable = (int)timer->deadline_reusable;
+	timer->deadline_reusable = 0;
+	timer->armed = 1;
+	timer->minimum = minimum;
+	timer->deciseconds = deciseconds;
+	timer->timed_input_used = 0;
+	timer->expired = 0;
+	timer->deadline = 0;
+	interval = kern_ms_to_ticks((uint64_t)deciseconds * 100U);
+
+	/*
+	 * A pure timer read (VMIN 0, VTIME above 0) runs its timer from now.
+	 * The first timer of a call takes over the deadline a stop left
+	 * behind, so a stopped and resumed read does not wait longer; a timer
+	 * of settings that came in later starts afresh.
+	 */
+	if (deciseconds != 0 && minimum == 0) {
+		if (reusable) {
+			error = syscall_restart_deadline_after(interval, &timer->deadline);
+		} else {
+			error = syscall_restart_deadline_rearm(interval, &timer->deadline);
+		}
+
+		/* Reports a deadline that could not be computed. */
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the timer runs from now. */
+		return 0;
+	}
+
+	/*
+	 * An inter-byte timer (VMIN and VTIME both above 0) starts when input
+	 * is seen.  A read resumed after a stop keeps the deadline it had for
+	 * the bytes already queued.
+	 */
+	if (reusable &&
+	    minimum != 0 &&
+	    deciseconds != 0 &&
+	    tty->input_used != 0 &&
+	    curthread != NULL &&
+	    curthread->syscall_stop_redispatch &&
+	    curthread->syscall_wait_deadline_valid) {
+		timer->deadline = curthread->syscall_wait_deadline;
+		timer->timed_input_used = tty->input_used;
+	}
+
+	/* Succeeded: the timer is armed for the settings in force. */
+	return 0;
+}
+
+/*
+ * Decides whether a non-canonical read can finish by its VMIN and VTIME,
+ * arming its timer on the first pass in non-canonical mode.
+ *
+ * The caller holds the terminal lock.  When the read cannot finish, the
+ * timer's deadline is the one to sleep until.
+ */
+static int
+tty_read_raw_ready_locked(
+	struct tty *tty,
+	struct tty_read_timer *timer,
+	size_t size,
+	int nonblocking,
+	int *ready)
+{
+	unsigned minimum;
+	unsigned deciseconds;
+	uint64_t interval;
+	int error;
+
+	/* The read waits unless a rule below lets it finish. */
+	*ready = 0;
+
+	/*
+	 * A read that has just found the terminal in non-canonical mode takes
+	 * the VMIN and VTIME in force and keeps them while the mode lasts, as
+	 * the BSD and Linux line disciplines keep them for a read already
+	 * waiting: new values apply to the reads that come after.  A read
+	 * never waits for more bytes than it can take, and a non-blocking one
+	 * waits for none.
+	 */
+	if (!timer->armed) {
+		minimum = tty->termios.c_cc[VMIN];
+		deciseconds = tty->termios.c_cc[VTIME];
+		if (minimum > size)
+			minimum = (unsigned)size;
+		if (nonblocking)
+			minimum = 0;
+
+		/* Starts the timer of those settings. */
+		error = tty_read_timer_start_locked(tty, timer, minimum, deciseconds);
+		if (error != 0)
+			return error;
+	}
+
+	/* Decides by the settings the timer was armed for. */
+	minimum = timer->minimum;
+	deciseconds = timer->deciseconds;
+
+	/* A timer that ran out ends the read with whatever is queued, even nothing. */
+	if (timer->expired) {
+		*ready = 1;
+		return 0;
+	}
+
+	/*
+	 * The minimum ends the read.  With no minimum, a read without VTIME
+	 * ends at once, and one with VTIME waits for the first byte.
+	 */
+	if (tty->input_used >= minimum) {
+		if (tty->input_used != 0 || deciseconds == 0) {
+			*ready = 1;
+			return 0;
+		}
+	}
+
+	/*
+	 * For MIN>0/TIME>0, TIME is an inter-byte timer.  Re-arm it
+	 * whenever newly arrived input is observed, rather than
+	 * measuring once from the first byte.
+	 */
+	interval = kern_ms_to_ticks((uint64_t)deciseconds * 100U);
+	if (minimum != 0 &&
+	    deciseconds != 0 &&
+	    tty->input_used != 0 &&
+	    tty->input_used != timer->timed_input_used) {
+		error = syscall_restart_deadline_rearm(interval, &timer->deadline);
+		if (error != 0)
+			return error;
+
+		/* Bytes up to here have restarted the timer; only later ones do again. */
+		timer->timed_input_used = tty->input_used;
+	}
+
+	/* Succeeded: the read has to wait, until the timer's deadline if it has one. */
+	return 0;
+}
+
+/*
+ * Reads from a terminal by the rules of the mode it is in.
+ *
+ * ICANON is looked at afresh on every pass, under the same hold of the
+ * lock that takes the bytes, so a read asleep when ICANON changes goes on
+ * by the new mode: a canonical read stops waiting for a line once ICANON is
+ * cleared, and a non-canonical read never takes bytes of a line still being
+ * edited once ICANON is set.  Changing the settings wakes the readers so
+ * that they look again.  VMIN and VTIME are taken when the read finds
+ * itself in non-canonical mode and kept while it stays there; a canonical
+ * read has no timer, since its zero would read as end of file.
+ */
+static ssize_t
+tty_read(
+	struct tty *tty,
+	void *buffer,
+	size_t size,
+	int nonblocking)
+{
+	struct tty_read_timer timer;
+	uint8_t *output;
+	unsigned long irq;
+	uint64_t deadline;
+	uint64_t sequence;
+	size_t count;
+	int canonical;
+	int ready;
+	int error;
+
+	/* Starts with no timer; the first non-canonical pass arms one. */
+	output = buffer;
+	timer.armed = 0;
+	timer.deadline_reusable = 1;
+	timer.minimum = 0;
+	timer.deciseconds = 0;
+	timer.timed_input_used = 0;
+	timer.expired = 0;
+	timer.deadline = 0;
+	count = 0;
+
+	/* Waits until the mode in force lets the read finish, then reads. */
+	irq = spin_lock_irqsave(&tty->lock);
+
+	for (;;) {
+		/* Samples the mode once; this pass decides and takes by it. */
+		canonical = 0;
+		if ((tty->termios.c_lflag & ICANON) != 0)
+			canonical = 1;
+
+		/*
+		 * Canonical mode finishes on a completed line and waits without
+		 * a timer; a later return to non-canonical mode times afresh.
+		 * Non-canonical mode finishes by VMIN and VTIME.
+		 */
+		if (canonical) {
+			timer.armed = 0;
+			deadline = 0;
+			ready = 0;
+			if (tty->line_used != 0)
+				ready = 1;
+		} else {
+			error = tty_read_raw_ready_locked(tty, &timer, size, nonblocking, &ready);
+			if (error != 0) {
+				spin_unlock_irqrestore(&tty->lock, irq);
+				return -error;
+			}
+
+			/* Sleeps no later than the timer of the settings in force. */
+			deadline = timer.deadline;
+		}
+
+		/* Takes the line or the bytes the mode in force hands over. */
+		if (ready) {
+			if (canonical) {
+				count = tty_read_line_locked(tty, output, size);
+			} else {
+				count = tty_read_queued_locked(tty, output, size);
+			}
+
+			break;
+		}
+
+		/* Hangup is end of file for a read that would wait. */
+		if (tty->hungup) {
+			spin_unlock_irqrestore(&tty->lock, irq);
+			return 0;
+		}
+
+		/* A non-blocking read does not wait. */
+		if (nonblocking) {
+			spin_unlock_irqrestore(&tty->lock, irq);
+			return -EAGAIN;
+		}
+
+		/*
+		 * Sleeps until input arrives, the settings change or the timer
+		 * runs out.  EAGAIN means a wakeup came while the sleep had the
+		 * lock dropped to look for signals, and the loop looks again.
+		 */
+		sequence = waitq_sequence(&tty->read_waitq);
+		error = waitq_sleep(&tty->read_waitq, &tty->lock, sequence,
+		    deadline, WAITQ_INTERRUPTIBLE);
+		if (error == ETIMEDOUT) {
+			/* The next pass ends the read if the timer still applies. */
+			timer.expired = 1;
+		} else if (error != 0 && error != EAGAIN) {
+			spin_unlock_irqrestore(&tty->lock, irq);
+			return -error;
+		}
+	}
+
 	spin_unlock_irqrestore(&tty->lock, irq);
 
+	/* Tells pollers that the queue has room again. */
 	poll_notify();
 
 	/* Reports the bytes read. */
@@ -3916,8 +4102,6 @@ pty_slave_read(
 	struct pty_handle *handle;
 	struct tty *tty;
 	struct process *process;
-	unsigned canonical;
-	unsigned long irq;
 	int error;
 	int nonblocking;
 	ssize_t result;
@@ -3938,18 +4122,9 @@ pty_slave_read(
 	if (error != 0)
 		return -error;
 
-	/* Reads in the mode the terminal is in. */
-	irq = spin_lock_irqsave(&tty->lock);
-
-	canonical = tty->termios.c_lflag & ICANON;
-
-	spin_unlock_irqrestore(&tty->lock, irq);
-
+	/* Reads by the rules of the mode the terminal is in while the read lasts. */
 	nonblocking = (file_status_flags_get(file) & O_NONBLOCK) != 0;
-	if (canonical)
-		result = tty_read_canonical(tty, buffer, size, nonblocking);
-	else
-		result = tty_read_noncanonical(tty, buffer, size, nonblocking);
+	result = tty_read(tty, buffer, size, nonblocking);
 	return result;
 }
 
