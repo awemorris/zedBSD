@@ -400,6 +400,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-nvm.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-pci-mmio.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-pci.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-phydb.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-protocol.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-runtime-start.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-runtime.c \
