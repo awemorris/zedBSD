@@ -457,6 +457,8 @@ static unsigned ht_width_narrower(unsigned width);
 static uint8_t ht_width_code(unsigned width);
 static void ht_link_width_fill(const struct wlan_radio_band_capabilities *caps, unsigned band, const struct ht_negotiation *peers, unsigned mode, uint8_t channel, struct wlan_link_capabilities *link);
 static void ht_link_coding_fill(const struct wlan_radio_band_capabilities *caps, const struct ht_negotiation *peers, unsigned mode, struct wlan_link_capabilities *link);
+static void ht_link_ht_coding_fill(const struct wlan_radio_band_capabilities *caps, const struct ht_negotiation *peers, struct wlan_link_capabilities *link);
+static void ht_link_vht_coding_fill(const struct wlan_radio_band_capabilities *caps, const struct ht_negotiation *peers, struct wlan_link_capabilities *link);
 static void ht_link_mcs_fill(const struct wlan_radio_band_capabilities *caps, const struct ht_negotiation *peers, unsigned mode, struct wlan_link_capabilities *link);
 static void ht_link_aggregation_fill(const struct ht_negotiation *peers, unsigned mode, struct wlan_link_capabilities *link);
 
@@ -1964,6 +1966,7 @@ ht_width_center(
 	unsigned segment_1;
 	unsigned offset;
 
+	/* Takes the centre segments and the secondary channel offset the access point announced. */
 	segment_0 = peers->vht_operation.center_segment_0;
 	segment_1 = peers->vht_operation.center_segment_1;
 	offset = peers->ht_operation.secondary_offset;
@@ -2102,59 +2105,108 @@ ht_link_coding_fill(
 	unsigned use_vht;
 	unsigned our_info;
 	unsigned their_info;
-	unsigned our_rx_stbc;
-	unsigned their_rx_stbc;
 
+	/* Decides which capability fields this link reads. */
 	use_vht = ht_link_uses_vht(peers, mode);
 
-	/* Takes LDPC and STBC from the VHT fields when the link has them. */
-	if (use_vht != 0U) {
-		if ((caps->vht_capability_info & VHT_CAP_INFO_LDPC) != 0U &&
-		    (peers->vht.capability_info & VHT_CAP_INFO_LDPC) != 0U) {
-			link->flags |= WLAN_LINK_LDPC;
-		}
-		our_rx_stbc = (caps->vht_capability_info & VHT_CAP_INFO_RX_STBC_MASK) >> VHT_CAP_INFO_RX_STBC_SHIFT;
-		their_rx_stbc = (peers->vht.capability_info & VHT_CAP_INFO_RX_STBC_MASK) >> VHT_CAP_INFO_RX_STBC_SHIFT;
-		if ((caps->vht_capability_info & VHT_CAP_INFO_TX_STBC) != 0U && their_rx_stbc != 0U)
-			link->flags |= WLAN_LINK_TX_STBC;
-		if ((peers->vht.capability_info & VHT_CAP_INFO_TX_STBC) != 0U && our_rx_stbc != 0U)
-			link->flags |= WLAN_LINK_RX_STBC;
-	} else {
-		/* Takes them from the HT fields otherwise. */
-		our_info = caps->ht_capability_info;
-		their_info = peers->ht.capability_info;
-		if ((our_info & HT_CAP_INFO_LDPC) != 0U && (their_info & HT_CAP_INFO_LDPC) != 0U)
-			link->flags |= WLAN_LINK_LDPC;
-		our_rx_stbc = (our_info & HT_CAP_INFO_RX_STBC_MASK) >> HT_CAP_INFO_RX_STBC_SHIFT;
-		their_rx_stbc = (their_info & HT_CAP_INFO_RX_STBC_MASK) >> HT_CAP_INFO_RX_STBC_SHIFT;
-		if ((our_info & HT_CAP_INFO_TX_STBC) != 0U && their_rx_stbc != 0U)
-			link->flags |= WLAN_LINK_TX_STBC;
-		if ((their_info & HT_CAP_INFO_TX_STBC) != 0U && our_rx_stbc != 0U)
-			link->flags |= WLAN_LINK_RX_STBC;
-	}
+	/* Takes LDPC and STBC from the VHT fields when the link has them, from the HT fields otherwise. */
+	if (use_vht != 0U)
+		ht_link_vht_coding_fill(caps, peers, link);
+	else
+		ht_link_ht_coding_fill(caps, peers, link);
 
-	/* Takes the short guard interval at 20 and 40 MHz from the HT fields. */
+	/* Reads both ends' HT capabilities, which give the guard intervals up to 40 MHz. */
 	our_info = caps->ht_capability_info;
 	their_info = peers->ht.capability_info;
+
+	/* The short guard interval at 20 MHz needs both ends. */
 	if ((our_info & HT_CAP_INFO_SGI_20) != 0U && (their_info & HT_CAP_INFO_SGI_20) != 0U)
 		link->flags |= WLAN_LINK_SGI_20;
+
+	/* The short guard interval at 40 MHz needs both ends and a link that is 40 MHz wide. */
 	if (link->width_code >= WLAN_LINK_WIDTH_40 &&
 	    (our_info & HT_CAP_INFO_SGI_40) != 0U &&
 	    (their_info & HT_CAP_INFO_SGI_40) != 0U) {
 		link->flags |= WLAN_LINK_SGI_40;
 	}
 
-	/* Takes the short guard interval at 80 and 160 MHz from the VHT fields. */
-	if (use_vht != 0U && link->width_code >= WLAN_LINK_WIDTH_80 &&
+	/* The short guard interval at 80 MHz comes from the VHT fields of a link that has them. */
+	if (use_vht != 0U &&
+	    link->width_code >= WLAN_LINK_WIDTH_80 &&
 	    (caps->vht_capability_info & VHT_CAP_INFO_SGI_80) != 0U &&
 	    (peers->vht.capability_info & VHT_CAP_INFO_SGI_80) != 0U) {
 		link->flags |= WLAN_LINK_SGI_80;
 	}
-	if (use_vht != 0U && link->width_code >= WLAN_LINK_WIDTH_160 &&
+
+	/* The short guard interval at 160 MHz likewise. */
+	if (use_vht != 0U &&
+	    link->width_code >= WLAN_LINK_WIDTH_160 &&
 	    (caps->vht_capability_info & VHT_CAP_INFO_SGI_160) != 0U &&
 	    (peers->vht.capability_info & VHT_CAP_INFO_SGI_160) != 0U) {
 		link->flags |= WLAN_LINK_SGI_160;
 	}
+}
+
+/* Sets the LDPC and STBC flags of a link from the HT capability fields of both ends. */
+static void
+ht_link_ht_coding_fill(
+	const struct wlan_radio_band_capabilities *caps,
+	const struct ht_negotiation *peers,
+	struct wlan_link_capabilities *link)
+{
+	unsigned our_info;
+	unsigned their_info;
+	unsigned our_rx_stbc;
+	unsigned their_rx_stbc;
+
+	/* Reads both ends' HT capabilities and how many STBC streams each end receives. */
+	our_info = caps->ht_capability_info;
+	their_info = peers->ht.capability_info;
+	our_rx_stbc = (our_info & HT_CAP_INFO_RX_STBC_MASK) >> HT_CAP_INFO_RX_STBC_SHIFT;
+	their_rx_stbc = (their_info & HT_CAP_INFO_RX_STBC_MASK) >> HT_CAP_INFO_RX_STBC_SHIFT;
+
+	/* LDPC needs both ends to support it. */
+	if ((our_info & HT_CAP_INFO_LDPC) != 0U && (their_info & HT_CAP_INFO_LDPC) != 0U)
+		link->flags |= WLAN_LINK_LDPC;
+
+	/* This station sends STBC when it can transmit it and the access point receives it. */
+	if ((our_info & HT_CAP_INFO_TX_STBC) != 0U && their_rx_stbc != 0U)
+		link->flags |= WLAN_LINK_TX_STBC;
+
+	/* This station receives STBC when it can receive it and the access point transmits it. */
+	if ((their_info & HT_CAP_INFO_TX_STBC) != 0U && our_rx_stbc != 0U)
+		link->flags |= WLAN_LINK_RX_STBC;
+}
+
+/* Sets the LDPC and STBC flags of a link from the VHT capability fields of both ends. */
+static void
+ht_link_vht_coding_fill(
+	const struct wlan_radio_band_capabilities *caps,
+	const struct ht_negotiation *peers,
+	struct wlan_link_capabilities *link)
+{
+	unsigned long our_info;
+	unsigned long their_info;
+	unsigned our_rx_stbc;
+	unsigned their_rx_stbc;
+
+	/* Reads both ends' VHT capabilities and how many STBC streams each end receives. */
+	our_info = caps->vht_capability_info;
+	their_info = peers->vht.capability_info;
+	our_rx_stbc = (unsigned)((our_info & VHT_CAP_INFO_RX_STBC_MASK) >> VHT_CAP_INFO_RX_STBC_SHIFT);
+	their_rx_stbc = (unsigned)((their_info & VHT_CAP_INFO_RX_STBC_MASK) >> VHT_CAP_INFO_RX_STBC_SHIFT);
+
+	/* LDPC needs both ends to support it. */
+	if ((our_info & VHT_CAP_INFO_LDPC) != 0U && (their_info & VHT_CAP_INFO_LDPC) != 0U)
+		link->flags |= WLAN_LINK_LDPC;
+
+	/* This station sends STBC when it can transmit it and the access point receives it. */
+	if ((our_info & VHT_CAP_INFO_TX_STBC) != 0U && their_rx_stbc != 0U)
+		link->flags |= WLAN_LINK_TX_STBC;
+
+	/* This station receives STBC when it can receive it and the access point transmits it. */
+	if ((their_info & VHT_CAP_INFO_TX_STBC) != 0U && our_rx_stbc != 0U)
+		link->flags |= WLAN_LINK_RX_STBC;
 }
 
 /*
@@ -2230,6 +2282,7 @@ ht_link_aggregation_fill(
 	unsigned code;
 	unsigned exponent;
 
+	/* Decides which capability fields this link reads. */
 	use_vht = ht_link_uses_vht(peers, mode);
 
 	/* Takes the minimum MPDU start spacing and the HT protection from the HT elements. */
