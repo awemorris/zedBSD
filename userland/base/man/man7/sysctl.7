@@ -825,6 +825,39 @@ The superuser sets it by writing the value as 4 bytes; another value fails
 with
 .BR EINVAL .
 .TP
+.BR net.tcp.syncookies " (32-bit integer)"
+When a listener answers a SYN with a SYN cookie (RFC 4987), keeping nothing
+for the connection until its handshake's last acknowledgement comes back,
+with the values Linux's
+.B tcp_syncookies
+has.
+0: never.
+1 (the default): only while its half-open connections fill its backlog, as
+in a SYN flood (never because the program accepts slowly).
+2: always, to test them.
+A cookie keeps the peer's segment size (rounded down to one of eight common
+sizes) and, when the peer offered timestamps, its window scale, SACK and
+ECN; without timestamps the connection goes without these.
+The superuser sets it by writing the value as 4 bytes; another value fails
+with
+.BR EINVAL .
+.TP
+.BR net.tcp.fastopen " (32-bit integer)"
+Which sides may use TCP Fast Open (RFC 7413), which carries data in the SYN,
+as bits with Linux's
+.B tcp_fastopen
+values: 1, a socket that set
+.B TCP_FASTOPEN
+sends data in its SYN once the server gave it a cookie; 2, a listener that
+set it takes data from a SYN with a valid cookie.
+0 (the default): neither, and
+.B TCP_FASTOPEN
+fails with
+.BR EPERM .
+Data in a SYN may arrive twice, so a program opts in for each socket.
+The superuser sets it by writing the value as 4 bytes; other bits fail with
+.BR EINVAL .
+.TP
 .BR net.tcpstats " (structure, read-only)"
 The state of every TCP socket and what it has done since it was created, to
 follow a transfer over time.
@@ -858,8 +891,16 @@ Version 4 adds, after them, what ECN the connection agreed (0 none, 1 ECN,
 marked packets the peer reported, the segments sent with CWR and the window
 cuts for marks (with the bit
 .BR TCP_STATS_HAVE_ECN );
-the counts of SYN cookies, Fast Open and segmentation offload (each with its
-bit, 0 while the kernel does not have them); and for a connection under BBR
+on a listener, the SYN cookies sent, those that came back valid and made a
+connection, and those refused (forged, too old, or met a full accept queue)
+(with the bit
+.BR TCP_STATS_HAVE_SYNCOOKIES );
+on a connection, the Fast Open cookies sent, whether the SYN's data was
+taken, and the Fast Open attempts that fell back to a plain handshake (with
+the bit
+.BR TCP_STATS_HAVE_FASTOPEN );
+the counts of segmentation offload (with its bit, 0 while the kernel does
+not have them); and for a connection under BBR
 (the bit
 .BR TCP_STATS_HAVE_BBR )
 BBR's state (0 Startup, 1 Drain, 2 to 5 the four phases of ProbeBW: down,
