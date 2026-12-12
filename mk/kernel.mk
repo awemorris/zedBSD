@@ -656,6 +656,10 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/resource.c \
 	src/drivers/gpu/xe/command.c \
 	src/drivers/gpu/xe/job.c \
+	src/drivers/gpu/xe/compiler/compile.c \
+	src/drivers/gpu/xe/compiler/eu.c \
+	src/drivers/gpu/xe/vk/vk-batch.c \
+	src/drivers/gpu/xe/vk/vk-compute.c \
 	src/drivers/gpu/xe/vk/vk-dispatch.c \
 	src/drivers/gpu/xe/vk/vk-fence.c \
 	src/drivers/gpu/xe/vk/vk-forget.c \
@@ -665,6 +669,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-object.c \
 	src/drivers/gpu/xe/vk/vk-objects.c \
 	src/drivers/gpu/xe/vk/vk-reply.c \
+	src/drivers/gpu/xe/vk/vk-run.c \
 	src/drivers/gpu/xe/vk/vk-sync.c \
 	src/drivers/gpu/xe/vk/vk-transport.c \
 	src/drivers/gpu/xe/vk/vk.c
