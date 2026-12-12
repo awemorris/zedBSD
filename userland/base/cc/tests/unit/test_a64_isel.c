@@ -2990,6 +2990,55 @@ test_a64_lower_vaarg_shapes(void)
 		"5: RET mask=0",
 		NULL
 	};
+	static const char *const double_ir[] = {
+		"func $d global (i64 v1, ...) -> void {",
+		"b0:",
+		"  v2 = vaarg.f64 [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const double_expected[] = {
+		"0: STR %x0.8, [s0+0].8",
+		"0: STR %x1.8, [s0+8].8",
+		"0: STR %x2.8, [s0+16].8",
+		"0: STR %x3.8, [s0+24].8",
+		"0: STR %x4.8, [s0+32].8",
+		"0: STR %x5.8, [s0+40].8",
+		"0: STR %x6.8, [s0+48].8",
+		"0: STR %x7.8, [s0+56].8",
+		"0: STR_FP %v0.16, [s1+0].16",
+		"0: STR_FP %v1.16, [s1+16].16",
+		"0: STR_FP %v2.16, [s1+32].16",
+		"0: STR_FP %v3.16, [s1+48].16",
+		"0: STR_FP %v4.16, [s1+64].16",
+		"0: STR_FP %v5.16, [s1+80].16",
+		"0: STR_FP %v6.16, [s1+96].16",
+		"0: STR_FP %v7.16, [s1+112].16",
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v2.4, [v0+28].4",
+		"1: CMP v2.4, $0",
+		"1: BCOND ge, b4",
+		"1: B b2",
+		"2: ADD v3.4, v2.4, $16",
+		"2: STR v3.4, [v0+28].4",
+		"2: CMP v3.4, $0",
+		"2: BCOND gt, b4",
+		"2: B b3",
+		"3: LDR v4.8, [v0+16].8",
+		"3: SXTW v5.8, v2.4",
+		"3: ADD v6.8, v4.8, v5.8",
+		"3: LDR_FP v1.8, [v6+0].8",
+		"3: B b5",
+		"4: LDR v7.8, [v0+0].8",
+		"4: LDR_FP v1.8, [v7+0].8",
+		"4: ADD v8.8, v7.8, $8",
+		"4: STR v8.8, [v0+0].8",
+		"4: B b5",
+		"5: RET mask=0",
+		NULL
+	};
 	struct fixture fx;
 
 	/* A 24-byte aggregate is passed as a pointer, so one 8-byte step is taken and the object is copied through the pointer. */
@@ -3000,6 +3049,9 @@ test_a64_lower_vaarg_shapes(void)
 
 	/* A long double is 16 bytes in the V save area and 16-aligned on the stack. */
 	expect_function("long double", quad_ir, "h", quad_expected);
+
+	/* A double is 8 bytes of a 16-byte entry of the V save area, and 8 on the stack. */
+	expect_function("double", double_ir, "d", double_expected);
 
 	/* The variadic save areas are 64 and 128 bytes, 16-aligned, and the marker of the stacked arguments has no size. */
 	fixture_parse(&fx, indirect_ir);
@@ -3377,6 +3429,8 @@ test_a64_lower_switch_limits(void)
 	lower_big_switch(&fx, 1400, 4200);
 	if (fx.lowered) {
 		CHECK_U64(count_opcode(&fx.func, A64_JMP_TABLE), 1);
+		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 1)->opcode, A64_MOVZ);
+		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 1)->op[0].size, 8);
 		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 2)->op[1].kind, CG_OPD_REG);
 		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 2)->op[1].size, 8);
 		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 2)->op[0].size, 8);
