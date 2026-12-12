@@ -4115,6 +4115,55 @@ test_rv_constant_steps(void)
 	}
 }
 
+/* Checks rv lower floating operations: every floating operation of IR is handed on and comes back as the one instruction of its own (the details are the tests of test_rv_fp). */
+static void
+test_rv_lower_floating_operations(void)
+{
+	static const char *const ir[] = {
+		"func $f global (f64 v1, f32 v2, i32 v3) -> f64 {",
+		"b0:",
+		"  v4 = fadd.f64 v1, v1",
+		"  v5 = fsub.f64 v4, v1",
+		"  v6 = fmul.f64 v5, v4",
+		"  v7 = fdiv.f64 v6, v5",
+		"  v8 = fneg.f64 v7",
+		"  v9 = fcmp.flt.f64 v8, v1",
+		"  v10 = sitofp.f64.i32 v3",
+		"  v11 = uitofp.f64.i32 v3",
+		"  v12 = fptosi.i32.f64 v10",
+		"  v13 = fptoui.i32.f64 v11",
+		"  v14 = fpext.f64.f32 v2",
+		"  v15 = fptrunc.f32.f64 v14",
+		"  ret v8",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: FMV_D v0, %fa0",
+		"0: FMV_S v1, %fa1",
+		"0: MV v2, %a0",
+		"0: J b1",
+		"1: FADD_D v3, v0, v0",
+		"1: FSUB_D v4, v3, v0",
+		"1: FMUL_D v5, v4, v3",
+		"1: FDIV_D v6, v5, v4",
+		"1: FNEG_D v7, v6",
+		"1: FLT_D v8, v7, v0",
+		"1: FCVT_D_W v9, v2",
+		"1: FCVT_D_WU v10, v2",
+		"1: FCVT_W_D v11, v9",
+		"1: FCVT_WU_D v12, v10",
+		"1: FCVT_D_S v13, v1",
+		"1: FCVT_S_D v14, v13",
+		"1: FMV_D %fa0, v7",
+		"1: RET mask=4",
+		NULL
+	};
+
+	/* The double and the float come in fa0 and fa1 and the integer in a0; a less-than is flt; the result is returned in fa0. */
+	expect_function("floating", ir, "f", expected);
+}
+
 /* Checks rv every ir opcode covered: every IR operation that has a lowering was lowered by a test of this file. */
 static void
 test_rv_every_ir_opcode_covered(void)
@@ -4125,20 +4174,8 @@ test_rv_every_ir_opcode_covered(void)
 	unsigned char skipped[IR_UNREACHABLE + 1];
 	unsigned op;
 
-	/* Floating point, the stack save and restore, and the atomics are lowered by later work; they are the only operations left out. */
+	/* The stack save and restore and the atomics are lowered by later work; they are the only operations left out. */
 	memcpy(skipped, excluded, sizeof(skipped));
-	skipped[IR_FADD] = 1;
-	skipped[IR_FSUB] = 1;
-	skipped[IR_FMUL] = 1;
-	skipped[IR_FDIV] = 1;
-	skipped[IR_FNEG] = 1;
-	skipped[IR_FCMP] = 1;
-	skipped[IR_SITOFP] = 1;
-	skipped[IR_UITOFP] = 1;
-	skipped[IR_FPTOSI] = 1;
-	skipped[IR_FPTOUI] = 1;
-	skipped[IR_FPEXT] = 1;
-	skipped[IR_FPTRUNC] = 1;
 	skipped[IR_STACKSAVE] = 1;
 	skipped[IR_STACKRESTORE] = 1;
 	skipped[IR_ATOMIC_LOAD] = 1;
@@ -4411,6 +4448,7 @@ main(void)
 	test_rv_constant_steps();
 	test_rv_register_classes();
 	test_rv_lower_allocates_with_target_tables();
+	test_rv_lower_floating_operations();
 	test_rv_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

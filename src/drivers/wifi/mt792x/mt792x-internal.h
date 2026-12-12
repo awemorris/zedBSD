@@ -1,0 +1,291 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The MT792x controller: the state of one adapter shared by the driver's
+ * hardware-facing files (pci, mmio, dma, mcuq, fwload, txrx, radio,
+ * recover).
+ *
+ * One controller exists per attached PCI function, from attach to detach.
+ * Its lifecycle lock serializes the firmware, the rings, the MCU transport
+ * and the connection copy; the interrupt lock covers only the interrupt
+ * latch; the MMIO lock covers only the remap window.  Lock order:
+ * lifecycle, then MMIO.  The interrupt lock is taken with no other lock.
+ * Reports to the WLAN layer are made with the lifecycle lock dropped.
+ *
+ * Fields are grouped by the file that writes them.  A later stage adds the
+ * fields it needs to its own group only.
+ */
+
+#ifndef KERN_DRIVERS_MT792X_INTERNAL_H
+#define KERN_DRIVERS_MT792X_INTERNAL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <drivers/generic/dma.h>
+#include <drivers/pci/pci.h>
+#include <kern/lock.h>
+#include <kern/net/wlan.h>
+#include <kern/net/wlan-link.h>
+
+#include "mt792x-caps.h"
+#include "mt792x-devices.h"
+#include "mt792x-fwfile.h"
+#include "mt792x-mcu.h"
+#include "mt792x-report.h"
+#include "mt792x-ring.h"
+#include "mt792x-token.h"
+
+/*
+ * The buffer sizes of the rings and the number of transmit tokens.
+ *
+ * A token buffer holds the frame's TXD and TXP (MT792X_TXWI_SIZE) and then
+ * the frame; the data ring's descriptors point into token buffers, so a
+ * TXD and TXP live as long as their token.  An MCU slot holds one command's
+ * headers and payload; an FWDL slot one firmware piece.
+ */
+#define MT792X_RX_BUFFER_SIZE 4096U
+#define MT792X_TX_TOKEN_BUFFER_SIZE 2560U
+#define MT792X_TX_TOKEN_COUNT 256U
+#define MT792X_MCU_SLOT_SIZE 2112U
+#define MT792X_FWDL_SLOT_SIZE 4096U
+
+/* The lost-token watchdog: a token out this long is a stalled transmitter. */
+#define MT792X_TOKEN_STALL_MS 5000U
+
+/*
+ * The MCU transport limits: async slots, queued unsolicited events, the
+ * firmware's answer limit (only its expiry is fatal), and how long a
+ * sequence number of a command without an answer stays unused.
+ */
+#define MT792X_MCU_ASYNC_MAX 8U
+#define MT792X_MCU_EVENT_QUEUE_MAX 16U
+#define MT792X_MCU_TIMEOUT_MS 3000U
+#define MT792X_MCU_SEQ_QUIET_MS 500U
+
+/* Whom an async command's answer is for (struct mt792x_mcu_async). */
+#define MT792X_MCU_PURPOSE_IGNORE 0U
+#define MT792X_MCU_PURPOSE_ORPHAN 1U
+#define MT792X_MCU_PURPOSE_RX_BA 2U
+#define MT792X_MCU_PURPOSE_TX_BA_ON 3U
+#define MT792X_MCU_PURPOSE_TX_BA_OFF 4U
+
+/* The controller's lifecycle. */
+enum mt792x_state {
+	MT792X_STATE_ATTACHED = 1,
+	MT792X_STATE_PUBLISHED = 2,
+	MT792X_STATE_STARTING = 3,
+	MT792X_STATE_RUNNING = 4,
+	MT792X_STATE_STOPPING = 5,
+	MT792X_STATE_RECOVERING = 6,
+	MT792X_STATE_STOPPED_FOR_RESTART = 7,
+	MT792X_STATE_QUARANTINED = 8
+};
+
+/* What made the firmware epoch fatal; the first cause wins. */
+enum mt792x_fatal {
+	MT792X_FATAL_NONE = 0,
+	MT792X_FATAL_MCU_ERROR = 1,
+	MT792X_FATAL_COREDUMP = 2,
+	MT792X_FATAL_COMMAND_TIMEOUT = 3,
+	MT792X_FATAL_TX_STALL = 4,
+	MT792X_FATAL_RING_INDEX = 5,
+	MT792X_FATAL_DMA_BUSY = 6,
+	MT792X_FATAL_TEST = 7
+};
+
+/* The ring roles, the index into the controller's ring arrays. */
+enum mt792x_ring_role {
+	MT792X_RING_TX_DATA = 0,
+	MT792X_RING_TX_MCU = 1,
+	MT792X_RING_TX_FWDL = 2,
+	MT792X_RING_TX_COUNT = 3
+};
+enum mt792x_rx_role {
+	MT792X_RING_RX_EVENT = 0,
+	MT792X_RING_RX_EVENT2 = 1,
+	MT792X_RING_RX_DATA = 2,
+	MT792X_RING_RX_DATA2 = 3,
+	MT792X_RING_RX_COUNT = 4
+};
+
+/*
+ * The MMIO access state (written by mt792x-mmio): the BAR mapping, the
+ * remap layout and the remap register's cached value.
+ */
+struct mt792x_mmio {
+	volatile uint8_t *base;
+	size_t size;
+	const struct mt792x_remap_layout *remap;
+	struct spinlock lock;
+	uint32_t l1_cached;
+	uint32_t l2_cached;
+	uint8_t l1_valid;
+	uint8_t l2_valid;
+};
+
+/*
+ * One transmit ring's memory and indexes (written by mt792x-dma, txrx).
+ * slots and slot_size are the per-slot buffers of the MCU and FWDL rings
+ * (slot_size 0 for the data ring); slot_token records the token of each
+ * data slot (0 for none).
+ */
+struct mt792x_tx_ring {
+	uint8_t hw_index;
+	uint8_t present;
+	uint16_t reserved;
+	struct mt792x_tx_ring_state state;
+	struct drv_dma_buffer descriptors;
+	struct drv_dma_buffer slots;
+	uint32_t slot_size;
+	uint16_t slot_token[MT792X_RING_COUNT_MAX];
+	uint64_t last_progress_ticks;
+	uint8_t index_refusals;
+	uint8_t reserved2[7];
+};
+
+/* One receive ring's memory and indexes. */
+struct mt792x_rx_ring {
+	uint8_t hw_index;
+	uint8_t present;
+	uint16_t reserved;
+	struct mt792x_rx_ring_state state;
+	struct drv_dma_buffer descriptors;
+	struct drv_dma_buffer buffers;
+};
+
+/*
+ * One command whose answer is outstanding outside the waited path: an async
+ * command, or a waited command whose caller gave up before the firmware's
+ * limit (purpose MT792X_MCU_PURPOSE_ORPHAN; its answer is dropped).
+ */
+struct mt792x_mcu_async {
+	uint8_t in_use;
+	uint8_t seq;
+	uint8_t tid;
+	uint8_t purpose;
+	uint64_t deadline_ticks;
+	uint64_t generation;
+	struct mt792x_mcu_command command;
+};
+
+/* The MCU transport (written by mt792x-mcuq). */
+struct mt792x_mcuq {
+	uint8_t seq_counter;
+	uint8_t waiting;
+	uint8_t waited_seq;
+	uint8_t halted;
+	uint8_t answer_ready;
+	uint8_t reserved[3];
+	struct mt792x_mcu_command waited_command;
+	int32_t waited_status;
+	uint8_t answer[MT792X_MCU_PAYLOAD_MAX];
+	size_t answer_length;
+	struct mt792x_mcu_async async[MT792X_MCU_ASYNC_MAX];
+	uint8_t event_queue[MT792X_MCU_EVENT_QUEUE_MAX][MT792X_RX_BUFFER_SIZE / 8];
+	size_t event_length[MT792X_MCU_EVENT_QUEUE_MAX];
+	unsigned event_head;
+	unsigned event_count;
+	uint64_t seq_quiet_until[16];
+	unsigned events_dropped;
+};
+
+/* The connection copy of one WLAN generation (written by mt792x-radio). */
+struct mt792x_connection {
+	uint64_t generation;
+	uint8_t active;
+	uint8_t associated;
+	uint8_t keyed;
+	uint8_t roc_granted;
+	uint8_t roc_token;
+	uint8_t has_link;
+	uint8_t band;
+	uint8_t channel;
+	uint16_t ap_wcid;
+	uint16_t aid;
+	uint8_t bssid[6];
+	uint64_t pairwise_key_generation;
+	uint64_t group_key_generation;
+	uint64_t pending_pairwise_key_generation;
+	uint64_t pending_group_key_generation;
+	struct wlan_link_capabilities link;
+	uint8_t tx_ba_state[WLAN_TID_DATA_COUNT];
+	uint8_t rx_ba_state[WLAN_TID_DATA_COUNT];
+	uint8_t tx_ba_draining[WLAN_TID_DATA_COUNT];
+	uint64_t tx_ba_deadline[WLAN_TID_DATA_COUNT];
+	uint16_t tx_next_sequence[WLAN_TID_DATA_COUNT];
+	uint8_t group_record;
+	uint8_t reserved[7];
+};
+
+/* One adapter. */
+struct mt792x_controller {
+	/* Written by mt792x-pci. */
+	struct drv_pci_device *pci;
+	const struct mt792x_device *row;
+	const struct mt792x_device *pci_row;
+	struct mt792x_identity identity;
+	struct drv_pci_mapping bar;
+	struct drv_pci_irq irq;
+	void *irq_cookie;
+	struct drv_dma_device *dma;
+	struct net_device *net_device;
+	struct wlan_station *station;
+	struct mutex lifecycle_lock;
+	struct spinlock interrupt_lock;
+	enum mt792x_state state;
+	uint8_t irq_latched;
+	uint8_t irq_enabled;
+	uint8_t session_stopped;
+	uint8_t restart_attempts;
+	uint8_t poll_reschedule;
+	uint8_t reporting;
+	uint8_t reserved_pci[2];
+	uint32_t irq_mask;
+	uint64_t epoch;
+	struct mt792x_report_queue *reports;
+
+	/* Written by mt792x-mmio. */
+	struct mt792x_mmio mmio;
+
+	/* Written by mt792x-dma and mt792x-txrx. */
+	struct mt792x_tx_ring tx[MT792X_RING_TX_COUNT];
+	struct mt792x_rx_ring rx[MT792X_RING_RX_COUNT];
+	struct mt792x_token_table tokens;
+	struct drv_dma_buffer token_buffers;
+
+	/* Written by mt792x-mcuq. */
+	struct mt792x_mcuq mcuq;
+
+	/* Written by mt792x-fwload. */
+	struct mt792x_ram_info ram_info;
+	struct mt792x_patch_info patch_info;
+	struct mt792x_nic_caps nic;
+	uint8_t firmware_cnm;
+	uint8_t scan_seq;
+	uint8_t hw_type;
+	uint8_t reserved_fw;
+
+	/* Written by mt792x-radio. */
+	struct mt792x_connection connection;
+	uint64_t scan_generation;
+	uint32_t scan_step;
+	uint8_t scan_active;
+	uint8_t scan_hw_seq;
+	uint8_t reserved_radio[2];
+
+	/* Written by mt792x-recover. */
+	enum mt792x_fatal fatal;
+	int fatal_detail;
+	uint8_t recovering;
+	uint8_t quarantined;
+	uint8_t restart_pending;
+	uint8_t reserved_recover;
+};
+
+#endif

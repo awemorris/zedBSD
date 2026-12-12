@@ -1346,11 +1346,7 @@ x64_is_absolute_symbol(
 	if (symbol->state == LK_SYM_DEFINED && symbol->section == NULL)
 		return 1;
 
-	/* A symbol the linker defines as a plain number. */
-	if (symbol->state == LK_SYM_SYNTHETIC && symbol->synthetic_section == NULL)
-		return 1;
-
-	/* It lies in a section. */
+	/* The linker's own symbols (even one with no section, the start of the headers) are places in the image, so they move with the load address. */
 	return 0;
 }
 

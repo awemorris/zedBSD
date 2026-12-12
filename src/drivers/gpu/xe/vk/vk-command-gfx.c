@@ -57,6 +57,8 @@
 static int xe_image_surface(const struct xe_gfx_image *image, uint32_t level, uint32_t slice, struct xe_gfx_surface *surface);
 static uint32_t xe_image_planes(const struct xe_gfx_image *image, uint32_t aspects);
 static int xe_image_plane_surface(const struct xe_gfx_image *image, uint32_t plane, uint32_t level, uint32_t slice, struct xe_gfx_surface *surface);
+static int xe_nv12_plane_surface(const struct xe_gfx_image *image, const VkImageSubresourceLayers *subresource, struct xe_gfx_surface *surface);
+static int xe_execute_nv12_copy(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_attachment_surface(const struct xe_gfx_view *view, struct xe_gfx_surface *surface);
 static int xe_clear_stencil(struct xe_vk_session *session, const struct xe_gfx_view *view, const struct xe_gfx_rect *area, uint32_t value);
 static uint32_t xe_unorm8_float_bits(uint32_t value);
@@ -310,6 +312,62 @@ xe_image_plane_surface(
 		return EINVAL;
 
 	/* Succeeded: the surface describes the stencil plane's slice. */
+	return 0;
+}
+
+/*
+ * Describes one plane of an NV12 picture as a surface: the Y plane
+ * (VK_IMAGE_ASPECT_PLANE_0_BIT) as one-byte R8_UNORM texels from the
+ * picture's start, the CbCr plane (VK_IMAGE_ASPECT_PLANE_1_BIT) as two-byte
+ * R8G8_UNORM texels chroma_offset bytes in, half the extent rounded up.
+ * Both lie at the picture's pitch, in Tile4 for an optimal picture and in
+ * linear rows for a linear one.  EINVAL for another aspect, a level or
+ * layer the picture does not have, or a picture that is not bound to
+ * storage.
+ */
+static int
+xe_nv12_plane_surface(
+	const struct xe_gfx_image *image,
+	const VkImageSubresourceLayers *subresource,
+	struct xe_gfx_surface *surface)
+{
+	uint64_t offset;
+
+	/* A picture has one level and one layer. */
+	if (subresource->mipLevel != 0U || subresource->baseArrayLayer != 0U)
+		return EINVAL;
+	if (subresource->layerCount != 1U)
+		return EINVAL;
+
+	/* The plane the aspect names: its start, extent and texel format. */
+	if (subresource->aspectMask == VK_IMAGE_ASPECT_PLANE_0_BIT) {
+		offset = image->offset;
+		surface->width = image->width;
+		surface->height = image->height;
+		surface->format = VK_FORMAT_R8_UNORM;
+	} else if (subresource->aspectMask == VK_IMAGE_ASPECT_PLANE_1_BIT) {
+		offset = image->offset + image->chroma_offset;
+		surface->width = (image->width + 1U) / 2U;
+		surface->height = (image->height + 1U) / 2U;
+		surface->format = VK_FORMAT_R8G8_UNORM;
+	} else {
+		/* The colour aspect and any other are not a plane. */
+		return EINVAL;
+	}
+
+	/* The plane lies at the picture's pitch, in the picture's layout. */
+	surface->va = drv_xe_gfx_memory_va(image->memory, offset);
+	surface->pitch = image->pitch;
+	surface->tiled = XE_GFX_SURFACE_TILE4;
+	if (image->linear != 0U)
+		surface->tiled = XE_GFX_SURFACE_LINEAR;
+	surface->samples = 1U;
+
+	/* Refuses a picture that is not bound to storage. */
+	if (surface->va == 0U)
+		return EINVAL;
+
+	/* Succeeded: the surface describes the plane. */
 	return 0;
 }
 
@@ -775,9 +833,22 @@ xe_execute_buffer_image_copy(
 
 	/* Describes the level of the plane the region names, in its first slice. */
 	texel_bytes = drv_xe_gfx_format_bytes(image->format);
-	error = xe_image_plane_surface(image, plane, region->imageSubresource.mipLevel, first_slice, &image_surface);
-	if (error != 0)
-		return EINVAL;
+	if (image->planar != 0U) {
+		/* A plane of an NV12 picture, in the texels of the plane's own format. */
+		error = xe_nv12_plane_surface(image, &region->imageSubresource, &image_surface);
+		if (error != 0)
+			return EINVAL;
+
+		/* The plane's texel size is the buffer's, and the buffer starts on a whole texel of it. */
+		texel_bytes = drv_xe_gfx_format_bytes(image_surface.format);
+		if ((region->bufferOffset % texel_bytes) != 0U)
+			return EINVAL;
+	} else {
+		/* The plane the region's aspect names, of an image that is not a picture. */
+		error = xe_image_plane_surface(image, plane, region->imageSubresource.mipLevel, first_slice, &image_surface);
+		if (error != 0)
+			return EINVAL;
+	}
 
 	/*
 	 * The buffer holds the image's texels in the image's format, a depth
@@ -984,6 +1055,16 @@ xe_execute_image_copy(
 	if (op->u.image_copy.src == NULL || op->u.image_copy.dst == NULL)
 		return EINVAL;
 
+	/* An NV12 picture is copied a plane at a time. */
+	if (op->u.image_copy.src->planar != 0U || op->u.image_copy.dst->planar != 0U) {
+		error = xe_execute_nv12_copy(session, op);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the plane of the region is copied. */
+		return 0;
+	}
+
 	/* The planes each side's aspects name. */
 	src_planes = xe_image_planes(op->u.image_copy.src, op->u.image_copy.region.srcSubresource.aspectMask);
 	dst_planes = xe_image_planes(op->u.image_copy.dst, op->u.image_copy.region.dstSubresource.aspectMask);
@@ -1003,6 +1084,71 @@ xe_execute_image_copy(
 	}
 
 	/* Succeeded: the region is copied. */
+	return 0;
+}
+
+/*
+ * Copies a plane of an NV12 picture to the same plane of another picture,
+ * as the one GPU copy of the two planes' texels (R8 for the Y plane, R8G8
+ * for the CbCr plane) its region names.  EINVAL when the two images are
+ * not both pictures, the aspects are not the same plane, or the region
+ * has depth.
+ */
+static int
+xe_execute_nv12_copy(
+	struct xe_vk_session *session,
+	const struct xe_gfx_op *op)
+{
+	const VkImageCopy *region;
+	struct xe_gfx_surface src_surface;
+	struct xe_gfx_surface dst_surface;
+	struct xe_gfx_rect src_rect;
+	struct xe_gfx_rect dst_rect;
+	int error;
+
+	/* Refuses a copy between a picture and an image that is not one, and two different planes. */
+	region = &op->u.image_copy.region;
+	if (op->u.image_copy.src->planar == 0U || op->u.image_copy.dst->planar == 0U)
+		return EINVAL;
+	if (region->srcSubresource.aspectMask != region->dstSubresource.aspectMask)
+		return EINVAL;
+
+	/* Refuses a region that has depth. */
+	if (region->extent.depth != 1U || region->srcOffset.z != 0 || region->dstOffset.z != 0)
+		return EINVAL;
+
+	/* Describes the plane of the source picture. */
+	error = xe_nv12_plane_surface(op->u.image_copy.src, &region->srcSubresource, &src_surface);
+	if (error != 0)
+		return EINVAL;
+
+	/* Describes the plane of the destination picture. */
+	error = xe_nv12_plane_surface(op->u.image_copy.dst, &region->dstSubresource, &dst_surface);
+	if (error != 0)
+		return EINVAL;
+
+	/* The source rectangle is the extent at the source offset. */
+	src_rect.x = region->srcOffset.x;
+	src_rect.y = region->srcOffset.y;
+	src_rect.w = region->extent.width;
+	src_rect.h = region->extent.height;
+
+	/* The destination rectangle is the same extent at the destination offset. */
+	dst_rect.x = region->dstOffset.x;
+	dst_rect.y = region->dstOffset.y;
+	dst_rect.w = region->extent.width;
+	dst_rect.h = region->extent.height;
+
+	/* Both sides' texels as the format that moves their bits unchanged. */
+	src_surface.format = drv_xe_gfx_copy_format(src_surface.format);
+	dst_surface.format = drv_xe_gfx_copy_format(dst_surface.format);
+
+	/* Copies the plane's rectangle. */
+	error = drv_xe_gfx_rect(session, &dst_surface, &dst_rect, &src_surface, &src_rect, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the plane of the region is copied. */
 	return 0;
 }
 
