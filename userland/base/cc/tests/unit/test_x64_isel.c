@@ -3662,17 +3662,59 @@ test_register_classes(void)
 	check_register_list("clobbers", info.clobbers, caller_saved, 25);
 }
 
-/* The IR operations the integer instruction selection leaves to a later lowering, and the lowering that does them. */
+/* Checks lower floating operations: one function that uses every floating operation lowers and passes the machine rules; its machine code is checked by the floating-point tests. */
+static void
+test_lower_floating_operations(void)
+{
+	static const char *const floats_ir[] = {
+		"func $floats global () -> f64 {",
+		"b0:",
+		"  v1 = const.f32 0x3f800000",
+		"  v2 = const.f64 0x3ff0000000000000",
+		"  v3 = const.f80 0x3fff:0x8000000000000000",
+		"  v4 = fadd.f64 v2, v2",
+		"  v5 = fsub.f64 v4, v2",
+		"  v6 = fmul.f64 v5, v2",
+		"  v7 = fdiv.f64 v6, v2",
+		"  v8 = fneg.f64 v7",
+		"  v9 = fcmp.feq.f64 v8, v2",
+		"  v10 = fcmp.fne.f64 v8, v2",
+		"  v11 = fcmp.flt.f64 v8, v2",
+		"  v12 = fcmp.fle.f64 v8, v2",
+		"  v13 = fcmp.fgt.f64 v8, v2",
+		"  v14 = fcmp.fge.f64 v8, v2",
+		"  v15 = sitofp.f64.i32 v9",
+		"  v16 = uitofp.f64.i32 v10",
+		"  v17 = fptosi.i32.f64 v15",
+		"  v18 = fptoui.i32.f64 v16",
+		"  v19 = fpext.f64.f32 v1",
+		"  v20 = fptrunc.f32.f64 v19",
+		"  v21 = fadd.f32 v1, v20",
+		"  v22 = fpext.f80.f64 v2",
+		"  v23 = fptrunc.f64.f80 v22",
+		"  v24 = fneg.f80 v3",
+		"  v25 = fadd.f80 v3, v24",
+		"  ret v23",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+
+	/* Lowers the function; the fixture checks that it succeeds and satisfies the machine rules. */
+	fixture_parse(&fx, floats_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "floats");
+
+	fixture_close(&fx);
+}
+
+/* The IR operations the instruction selection leaves to a later lowering, and the lowering that does them. */
 struct excluded_operation {
 	enum ir_op op;
 	const char *owner;
 };
 
 static const struct excluded_operation excluded_operations[] = {
-	{ IR_FADD, "floating point" }, { IR_FSUB, "floating point" }, { IR_FMUL, "floating point" }, { IR_FDIV, "floating point" }, { IR_FNEG, "floating point" },
-	{ IR_FCMP, "floating point" },
-	{ IR_SITOFP, "floating point" }, { IR_UITOFP, "floating point" }, { IR_FPTOSI, "floating point" }, { IR_FPTOUI, "floating point" },
-	{ IR_FPEXT, "floating point" }, { IR_FPTRUNC, "floating point" },
 	{ IR_ATOMIC_LOAD, "atomics" }, { IR_ATOMIC_STORE, "atomics" }, { IR_ATOMIC_RMW, "atomics" },
 	{ IR_CMPXCHG, "atomics" }, { IR_FENCE, "atomics" },
 	{ IR_STACKSAVE, "variable-length arrays" }, { IR_STACKRESTORE, "variable-length arrays" }
@@ -3762,6 +3804,7 @@ main(void)
 	test_successors();
 	test_register_classes();
 	test_lower_allocates_with_target_tables();
+	test_lower_floating_operations();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
