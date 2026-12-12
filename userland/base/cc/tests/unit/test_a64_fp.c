@@ -504,6 +504,80 @@ note_register_reads(
 	}
 }
 
+/* Returns the register class a virtual register must have at an operand of an instruction: 0 for general, 1 for V, or -1 when the instruction does not fix it. */
+static int
+expected_class(
+	const struct cg_inst *inst,
+	unsigned position)
+{
+	switch (inst->opcode) {
+	case A64_FMOV:
+	case A64_FMOV_ZERO:
+	case A64_FADD:
+	case A64_FSUB:
+	case A64_FMUL:
+	case A64_FDIV:
+	case A64_FNEG:
+	case A64_FCMP:
+	case A64_FCVT:
+		return 1;
+
+	case A64_FMOV_FROM_GPR:
+	case A64_SCVTF:
+	case A64_UCVTF:
+		return position == 0 ? 1 : 0;
+
+	case A64_FMOV_TO_GPR:
+	case A64_FCVTZS:
+	case A64_FCVTZU:
+		return position == 0 ? 0 : 1;
+
+	case A64_LDR_FP:
+	case A64_STR_FP:
+		return position == 0 ? 1 : 0;
+
+	default:
+		return 0;
+	}
+}
+
+/* Checks that every virtual register is of the class its instruction needs: a V register for a floating value and a general register for an integer, a status, a bit pattern or an address. */
+static void
+check_register_classes(
+	const struct cg_func *func)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned position;
+	int wanted;
+
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				/* A register operand is of the class the opcode fixes. */
+				if (inst->op[position].kind == CG_OPD_REG && inst->op[position].u.reg >= CG_VREG_BASE) {
+					wanted = expected_class(inst, position);
+					CHECK_I64((int)cg_vreg_class(func, inst->op[position].u.reg), wanted);
+				}
+
+				/* The base of a memory operand is always a general register. */
+				if (inst->op[position].kind == CG_OPD_MEM && inst->op[position].u.mem.slot < 0 && inst->op[position].u.mem.base >= CG_VREG_BASE)
+					CHECK_I64((int)cg_vreg_class(func, inst->op[position].u.mem.base), 0);
+			}
+		}
+	}
+}
+
 /* Lowers the named function, builds its flow graph and checks the machine rules of the result. */
 static void
 fixture_lower(
@@ -533,6 +607,7 @@ fixture_lower(
 	cg_func_compute_cfg(&fx->func, &a64_cg_target_ops);
 	status = cg_verify(&fx->func, &a64_cg_target_ops, 0, &fx->diag);
 	CHECK_I64(status, 0);
+	check_register_classes(&fx->func);
 
 	/* Remembers which operations were lowered. */
 	for (block_number = 0;
@@ -1288,6 +1363,12 @@ test_a64_f128_conversions(void)
 		"  v24 = sitofp.f128.i32 -5",
 		"  v25 = sitofp.f128.i8 -56",
 		"  v26 = uitofp.f128.i8 -56",
+		"  v27 = sitofp.f128.i64 0x100000000",
+		"  v28 = uitofp.f128.i32 7",
+		"  v29 = sitofp.f128.i16 -2",
+		"  v30 = sitofp.f128.i8 5",
+		"  v31 = sitofp.f128.i16 5",
+		"  v32 = uitofp.f128.i64 -1",
 		"  ret",
 		"}",
 		NULL
@@ -1360,11 +1441,29 @@ test_a64_f128_conversions(void)
 		"1: MOVZ %x0.4, $200, $0",
 		"1: BL $__floatunsitf call, {gpr=1 fpr=0 x8=0 stack=0}",
 		"1: STR_FP %v0.16, [s12+0].16",
+		"1: MOVZ %x0.8, $1, $32",
+		"1: BL $__floatditf call, {gpr=1 fpr=0 x8=0 stack=0}",
+		"1: STR_FP %v0.16, [s13+0].16",
+		"1: MOVZ %x0.4, $7, $0",
+		"1: BL $__floatunsitf call, {gpr=1 fpr=0 x8=0 stack=0}",
+		"1: STR_FP %v0.16, [s14+0].16",
+		"1: MOVN %x0.4, $1, $0",
+		"1: BL $__floatsitf call, {gpr=1 fpr=0 x8=0 stack=0}",
+		"1: STR_FP %v0.16, [s15+0].16",
+		"1: MOVZ %x0.4, $5, $0",
+		"1: BL $__floatsitf call, {gpr=1 fpr=0 x8=0 stack=0}",
+		"1: STR_FP %v0.16, [s16+0].16",
+		"1: MOVZ %x0.4, $5, $0",
+		"1: BL $__floatsitf call, {gpr=1 fpr=0 x8=0 stack=0}",
+		"1: STR_FP %v0.16, [s17+0].16",
+		"1: MOVN %x0.8, $0, $0",
+		"1: BL $__floatunditf call, {gpr=1 fpr=0 x8=0 stack=0}",
+		"1: STR_FP %v0.16, [s18+0].16",
 		"1: RET mask=0",
 		NULL
 	};
 
-	/* -5 is 0xfffffffb, the inverse of 4; the byte -56 is 0xc8 (200) and sign-extended to 32 bits is 0xffffffc8, the inverse of 0x37 (55). The twelve long double registers hold slots s0 to s12 in the order of their registers (s0 is v7, s2 is v9). */
+	/* -5 is 0xfffffffb, the inverse of 4; the byte -56 is 0xc8 (200) and sign-extended to 32 bits is 0xffffffc8, the inverse of 0x37 (55); the halfword -2 is 0xfffe and sign-extended 0xfffffffe, the inverse of 1; a positive byte or halfword keeps its value; a 64-bit constant keeps all its bits (0x100000000 is the halfword 1 at bit 32, and -1 is the inverse of 0). The nineteen long double registers hold slots s0 to s18 in the order of their registers (s0 is v7, s2 is v9). */
 	expect_function("f128 conversions", ir, "f", expected);
 }
 
@@ -1417,6 +1516,8 @@ test_a64_f128_copy_load_store(void)
 		"  v4 = load.f128 [v1+16] align 16",
 		"  store.f128 [v1+0], v4 align 16",
 		"  store.f128 [v1+32], v3 align 16",
+		"  v5 = load.f128 [v1+260] align 16",
+		"  store.f128 [v1+260], v5 align 16",
 		"  ret",
 		"}",
 		NULL
@@ -1441,10 +1542,21 @@ test_a64_f128_copy_load_store(void)
 		"1: STR v4.8, [v0+32].8",
 		"1: LDR v4.8, [s1+8].8",
 		"1: STR v4.8, [v0+40].8",
+		"1: ADD v5.8, v0.8, $260",
+		"1: LDR v6.8, [v5+0].8",
+		"1: STR v6.8, [s3+0].8",
+		"1: LDR v6.8, [v5+8].8",
+		"1: STR v6.8, [s3+8].8",
+		"1: ADD v7.8, v0.8, $260",
+		"1: LDR v8.8, [s3+0].8",
+		"1: STR v8.8, [v7+0].8",
+		"1: LDR v8.8, [s3+8].8",
+		"1: STR v8.8, [v7+8].8",
 		"1: RET mask=0",
 		NULL
 	};
 
+	/* 260 is not a multiple of eight and is past the unscaled reach, so the address is made in a register first and the two eight-byte moves are at 0 and 8 from it. */
 	expect_function("f128 copy load store", ir, "f", expected);
 }
 
