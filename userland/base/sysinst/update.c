@@ -242,11 +242,16 @@ cleanup:
  *
  * A package the repository does not have (one installed from a file, say)
  * is left alone, and so is one made for another ABI, with a warning.  A
- * package comes after the packages it needs that are updated too.
+ * package comes after the packages it needs that are updated too.  With
+ * dry_run the packages that would be updated are only listed, a line each
+ * ("PLAN package NAME-VERSION"); changed is the number of packages updated (or
+ * listed).
  */
 int
 upgrade_all(
-	const struct pkg_conf *conf)
+	const struct pkg_conf *conf,
+	int dry_run,
+	unsigned *changed)
 {
 	struct pkg_index index;
 	struct pkg_names names;
@@ -261,6 +266,7 @@ upgrade_all(
 	int error;
 
 	/* Lists the installed packages. */
+	*changed = 0;
 	memset(&names, 0, sizeof(names));
 	error = db_list(conf, &names);
 	if (error != 0) {
@@ -313,8 +319,17 @@ upgrade_all(
 		goto cleanup;
 	}
 
-	/* Downloads and installs the plan. */
+	/* Lists the plan, or downloads and installs it. */
+	if (dry_run) {
+		for (i = 0; i < plan.count; i++)
+			printf("PLAN package %s-%s\n", plan.step[i].entry->name, plan.step[i].entry->version);
+		*changed = (unsigned)plan.count;
+		error = 0;
+		goto cleanup;
+	}
 	error = update_run(&plan);
+	if (error == 0)
+		*changed = (unsigned)plan.count;
 
 cleanup:
 	/* Releases the plan, the list and the index. */
