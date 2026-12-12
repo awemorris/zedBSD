@@ -8,8 +8,10 @@
 /*
  * Whole-file reading, atomic writing, and path text operations.
  *
- * A file is written to "<path>.tmp<pid>" and renamed over the target, so a
- * failed write never leaves a half-written output.  Path operations work on
+ * A regular file is written to "<path>.tmp<pid>" and renamed over the target,
+ * so a failed write never leaves a half-written output; an output that exists
+ * and is not a regular file (a device, a pipe, a terminal) is written
+ * directly, because a rename would replace it.  Path operations work on
  * the text only and never touch the file system, so they behave the same on
  * the host and on zedBSD.
  */
@@ -78,7 +80,8 @@ zc_file_read(
 }
 
 /*
- * Writes size bytes to path atomically with the given mode.
+ * Writes size bytes to path atomically with the given mode; an existing
+ * output that is not a regular file is written in place instead.
  */
 int
 zc_file_write(
@@ -89,6 +92,7 @@ zc_file_write(
 {
 	FILE *stream;
 	char *temporary;
+	struct stat info;
 	size_t written;
 	int error;
 	int status;
@@ -109,6 +113,31 @@ zc_file_write(
 			return error;
 		}
 		return 0;
+	}
+
+	/*
+	 * A device, a pipe or a terminal cannot be replaced by a rename and must
+	 * keep its identity, so the bytes go straight into it.  The mode is not
+	 * applied: the file already exists.
+	 */
+	status = stat(path, &info);
+	if (status == 0 && !S_ISREG(info.st_mode)) {
+		errno = 0;
+		stream = fopen(path, "wb");
+		if (stream == NULL) {
+			error = last_error();
+			return error;
+		}
+		written = 0;
+		if (size != 0)
+			written = fwrite(data, 1, size, stream);
+		error = 0;
+		if (written != size)
+			error = last_error();
+		status = fclose(stream);
+		if (status != 0 && error == 0)
+			error = last_error();
+		return error;
 	}
 
 	/* Writes beside the target, so the final rename stays on one file system. */

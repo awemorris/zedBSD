@@ -805,7 +805,9 @@ test_file_roundtrip(void)
 	struct stat info;
 	const char *directory;
 	char name[64];
+	char link_name[64];
 	char *path;
+	char *link_path;
 	char *temporary;
 	char *missing;
 	size_t index;
@@ -817,6 +819,7 @@ test_file_roundtrip(void)
 	if (directory == NULL || directory[0] == '\0')
 		directory = "/tmp";
 	sprintf(name, "zcc-core-test-%lu", (unsigned long)getpid());
+	sprintf(link_name, "zcc-core-link-%lu", (unsigned long)getpid());
 	path = zc_path_join(directory, name);
 
 	/* Writes 5 bytes with mode 0644. */
@@ -884,6 +887,34 @@ test_file_roundtrip(void)
 	error = zc_file_write(missing, "x", 1, 0644);
 	CHECK(error != 0);
 	CHECK(zc_file_exists(missing) == 0);
+
+	/* A device is written in place: it stays a device and no temporary file appears. */
+	error = zc_file_write("/dev/null", "discard", 7, 0644);
+	CHECK_U64(error, 0);
+	status = stat("/dev/null", &info);
+	CHECK(status == 0);
+	CHECK(S_ISCHR(info.st_mode));
+	temporary = zc_xmalloc(strlen("/dev/null") + 40);
+	sprintf(temporary, "/dev/null.tmp%lu", (unsigned long)getpid());
+	CHECK(zc_file_exists(temporary) == 0);
+	free(temporary);
+	error = zc_file_write("/dev/null", NULL, 0, 0644);
+	CHECK_U64(error, 0);
+
+	/* A symbolic link to a device is followed and stays a link. */
+	link_path = zc_path_join(directory, link_name);
+	status = symlink("/dev/null", link_path);
+	CHECK(status == 0);
+	if (status == 0) {
+		error = zc_file_write(link_path, "discard", 7, 0644);
+		CHECK_U64(error, 0);
+		status = lstat(link_path, &info);
+		CHECK(status == 0);
+		CHECK(S_ISLNK(info.st_mode));
+		status = remove(link_path);
+		CHECK(status == 0);
+	}
+	free(link_path);
 
 	/* A directory cannot be read as a file; the buffer is restored. */
 	error = zc_file_read(directory, &contents);
