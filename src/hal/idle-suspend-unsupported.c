@@ -6,10 +6,10 @@
  */
 
 /*
- * Suspend-to-idle on a platform without it (ws052-p006, HAL v2 H1v2 and
- * H4v2): i386, arm64, sparcv9 and m68k have no state like S0ix, so the
- * kernel is told before it touches a device, and the IRQ suspension that
- * only a system sleep uses is refused the same way.
+ * Suspend-to-idle on a platform without it: i386, arm64, sparcv9 and
+ * m68k have no state like S0ix, so the kernel is told before it
+ * touches a device, and the IRQ suspension that only a system sleep
+ * uses is refused the same way.
  */
 
 #include <hal/hal.h>

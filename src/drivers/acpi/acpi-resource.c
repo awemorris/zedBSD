@@ -6,19 +6,20 @@
  */
 
 /*
- * Resource templates (ACPI 6.5 section 6.4): the buffer a device's _CRS
- * returns, decoded into the I/O ranges, memory ranges and interrupts the
- * device uses, for the drivers that would otherwise each decode it.
+ * Resource templates (ACPI 6.5 section 6.4): the buffer a device's
+ * _CRS returns, decoded into the I/O ranges, memory ranges and
+ * interrupts the device uses, for the drivers that would otherwise
+ * each decode it.
  *
- * Small descriptors carry their length in their tag byte; large ones carry
- * a 16-bit length after it.  Descriptors that hold no I/O, memory,
- * interrupt or connection (DMA, vendor, start and end of dependent
- * functions, a GPIO I/O connection, a serial bus other than I2C) are
- * stepped over.  An address space descriptor of the bus number type is
- * decoded as the range of bus numbers a PCI host bridge gives its buses.
- * An I2C serial bus connection and a GPIO interrupt connection (ws159-p002,
- * an I2C-HID touchpad's) are decoded with the path of the controller they
- * name.
+ * Small descriptors carry their length in their tag byte; large ones
+ * carry a 16-bit length after it.  Descriptors that hold no I/O,
+ * memory, interrupt or connection (DMA, vendor, start and end of
+ * dependent functions, a GPIO I/O connection, a serial bus other than
+ * I2C) are stepped over.  An address space descriptor of the bus
+ * number type is decoded as the range of bus numbers a PCI host
+ * bridge gives its buses.  An I2C serial bus connection and a GPIO
+ * interrupt connection (an I2C-HID touchpad's) are decoded with the
+ * path of the controller they name.
  */
 
 #include <kern/kcrt.h>
