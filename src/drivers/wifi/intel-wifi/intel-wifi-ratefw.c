@@ -34,6 +34,136 @@
 #define UNUSED_PARAMETER(parameter) ((void)(parameter))
 
 /*
+ * The layout of the configuration command (28 bytes).
+ *
+ * Byte 0 is the station, 1-3 are reserved (0), 4 is the largest channel
+ * width code, 5 the mode, 6 the transmit chains, 7 the bitmap of widths
+ * that allow the short guard interval (bit n for width code n), 8-9 the
+ * flags, 10-11 the allowed legacy rates (bit 0-11), 12-23 the MCS sets as
+ * six 16-bit values (stream 1 for the three width groups, then stream 2),
+ * 24-25 the largest MPDU length for A-MSDU and 26-27 the TXOP limit.  Every
+ * multi-byte field is little endian.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * rs.h (struct iwl_tlc_config_cmd_v4, enum iwl_tlc_mng_cfg_flags).
+ */
+#define RATEFW_CONFIG_STATION_OFFSET 0U
+#define RATEFW_CONFIG_WIDTH_OFFSET 4U
+#define RATEFW_CONFIG_MODE_OFFSET 5U
+#define RATEFW_CONFIG_CHAINS_OFFSET 6U
+#define RATEFW_CONFIG_SHORT_GI_OFFSET 7U
+#define RATEFW_CONFIG_FLAGS_OFFSET 8U
+#define RATEFW_CONFIG_LEGACY_OFFSET 10U
+#define RATEFW_CONFIG_MCS_OFFSET 12U
+#define RATEFW_CONFIG_MPDU_OFFSET 24U
+#define RATEFW_CONFIG_TXOP_OFFSET 26U
+#define RATEFW_CONFIG_FLAGS_MASK 0x001fU
+#define RATEFW_CONFIG_LEGACY_MASK 0x0fffU
+#define RATEFW_CONFIG_CHAINS_MASK 0x03U
+
+/*
+ * The layout of the rate-change notification (20 bytes).
+ *
+ * Byte 0 is the station, 1-3 are reserved, 4-7 the flags, 8-11 the rate
+ * word, 12-15 the largest A-MSDU size and 16-19 the bitmap of TIDs that
+ * allow A-MSDU.  Every field is little endian.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * rs.h (struct iwl_tlc_update_notif).
+ */
+#define RATEFW_NOTICE_STATION_OFFSET 0U
+#define RATEFW_NOTICE_FLAGS_OFFSET 4U
+#define RATEFW_NOTICE_RATE_OFFSET 8U
+#define RATEFW_NOTICE_AMSDU_SIZE_OFFSET 12U
+#define RATEFW_NOTICE_AMSDU_ENABLED_OFFSET 16U
+
+/*
+ * The MCS bitmaps the link's maps allow.
+ *
+ * A VHT map gives two bits per stream (0: MCS 0-7, 1: MCS 0-8, 2: MCS 0-9,
+ * 3: none) and an HE map two bits per stream (0: MCS 0-7, 1: MCS 0-9,
+ * 2: MCS 0-11, 3: none).  The sets here are those MCS ranges as bitmaps with
+ * every bit up to the highest MCS set.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * rs-fw.c (rs_fw_vht_highest_rx_mcs_index, rs_fw_he_ieee80211_mcs_to_rs_mcs)
+ * give the same ranges for the map codes; IEEE Std 802.11-2020 (VHT-MCS Map
+ * and HE-MCS Map subfields; section number unverified).
+ */
+#define RATEFW_MCS_0_TO_7 0x00ffU
+#define RATEFW_MCS_0_TO_8 0x01ffU
+#define RATEFW_MCS_0_TO_9 0x03ffU
+#define RATEFW_MCS_0_TO_11 0x0fffU
+#define RATEFW_MAP_NONE 3U
+
+/*
+ * The layout of the rate word of the newer format, version 2.
+ *
+ * Bits 8-10 name the modulation (0 CCK, 1 OFDM, 2 HT, 3 VHT, 4 HE).  For
+ * CCK and OFDM bits 0-2 are the rate index; for HT bits 0-2 are the MCS,
+ * for VHT and HE bits 0-3, and bit 4 says two streams.  Bits 11-13 are the
+ * channel width, 14-15 the antennas, bit 16 LDPC, bit 17 STBC, bits 20-22
+ * the guard interval (and, for HE, the LTF size) and bits 23-24 the HE
+ * frame type.
+ *
+ * For HT and VHT bit 20 alone selects the guard interval (0: 800 ns,
+ * 1: 400 ns).  For HE the code in bits 20-22 depends on the frame type:
+ * single-user (type 0) and extended single-user (type 1) use 0: 1xLTF+0.8,
+ * 1: 2xLTF+0.8, 2: 2xLTF+1.6, 3: 4xLTF+3.2, 4: 4xLTF+0.8 (microseconds);
+ * multi-user (type 2) 0: 4xLTF+0.8, 1: 2xLTF+0.8, 2: 2xLTF+1.6,
+ * 3: 4xLTF+3.2; trigger-based (type 3) 0: 1xLTF+1.6, 1: 2xLTF+1.6,
+ * 2: 4xLTF+3.2.  The two single-user codes 3 and 4 are separate codes of
+ * this format version: the short guard interval of the single-user 4xLTF
+ * is code 4, not a flag in bit 13 as in the older format.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * rs.h (RATE_MCS_MOD_TYPE_*, RATE_LEGACY_RATE_MSK, RATE_HT_MCS_CODE_MSK,
+ * RATE_MCS_NSS_MSK_V2, RATE_MCS_CHAN_WIDTH_*, RATE_MCS_ANT_*,
+ * RATE_MCS_LDPC_*, RATE_MCS_STBC_*, RATE_MCS_HE_GI_LTF_MSK,
+ * RATE_MCS_SGI_*, RATE_MCS_HE_TYPE_*, RATE_MCS_HE_SU_4_LTF,
+ * RATE_MCS_HE_SU_4_LTF_08_GI).
+ */
+#define RATEWORD_MODULATION_SHIFT 8U
+#define RATEWORD_MODULATION_MASK 0x7U
+#define RATEWORD_MODULATION_CCK 0U
+#define RATEWORD_MODULATION_OFDM 1U
+#define RATEWORD_MODULATION_HT 2U
+#define RATEWORD_MODULATION_VHT 3U
+#define RATEWORD_MODULATION_HE 4U
+#define RATEWORD_LEGACY_MASK 0x07UL
+#define RATEWORD_HT_MCS_MASK 0x07UL
+#define RATEWORD_MCS_MASK 0x0fUL
+#define RATEWORD_TWO_STREAMS 0x10UL
+#define RATEWORD_WIDTH_SHIFT 11U
+#define RATEWORD_WIDTH_MASK 0x7U
+#define RATEWORD_WIDTH_MAX 3U
+#define RATEWORD_ANTENNA_SHIFT 14U
+#define RATEWORD_ANTENNA_MASK 0x3U
+#define RATEWORD_LDPC 0x00010000UL
+#define RATEWORD_STBC 0x00020000UL
+#define RATEWORD_GUARD_SHIFT 20U
+#define RATEWORD_GUARD_MASK 0x7U
+#define RATEWORD_HE_TYPE_SHIFT 23U
+#define RATEWORD_HE_TYPE_MASK 0x3U
+#define RATEWORD_VHT_MCS_MAX 9U
+#define RATEWORD_HE_MCS_MAX 11U
+
+/* Takes the MCS bitmap of one stream from a two-bit-per-stream map. */
+static uint16_t ratefw_map_vht(uint16_t map, unsigned stream);
+
+/* Takes the HE MCS bitmap of one stream from a two-bit-per-stream map. */
+static uint16_t ratefw_map_he(uint16_t map, unsigned stream);
+
+/* Reads the guard interval and LTF size of an HE rate word; reports a result. */
+static int ratefw_decode_he_guard(uint32_t word, struct intel_wifi_rate *rate);
+
+/* Stores a 16-bit little endian value. */
+static void ratefw_put_le16(uint8_t *bytes, uint16_t value);
+
+/* Reads a 32-bit little endian value. */
+static uint32_t ratefw_get_le32(const uint8_t *bytes);
+
+/*
  * Checks that an image speaks the firmware rate control this module
  * encodes.
  *
@@ -62,13 +192,30 @@ drv_intel_wifi_ratefw_config_legacy(
 	uint8_t chains,
 	struct intel_wifi_ratefw_config *config)
 {
-	UNUSED_PARAMETER(station);
-	UNUSED_PARAMETER(legacy_rates);
-	UNUSED_PARAMETER(chains);
-	UNUSED_PARAMETER(config);
+	/* Refuses a missing destination. */
+	if (config == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
 
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	/* Refuses a rate set that is empty or names a rate beyond the twelve. */
+	if ((legacy_rates & RATEFW_CONFIG_LEGACY_MASK) == 0U)
+		return INTEL_WIFI_RATEFW_INVALID;
+	if ((legacy_rates & ~RATEFW_CONFIG_LEGACY_MASK) != 0U)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Refuses transmit chains that are empty or name a third chain. */
+	if (chains == 0U || (chains & ~RATEFW_CONFIG_CHAINS_MASK) != 0U)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Fills the configuration: legacy mode at 20 MHz and nothing else. */
+	kern_memset(config, 0, sizeof(*config));
+	config->station = station;
+	config->max_width = INTEL_WIFI_RATEFW_WIDTH_20;
+	config->mode = INTEL_WIFI_RATEFW_MODE_LEGACY;
+	config->chains = chains;
+	config->legacy_rates = legacy_rates;
+
+	/* Succeeded: the configuration offers the legacy rates only. */
+	return INTEL_WIFI_RATEFW_OK;
 }
 
 /*
@@ -86,14 +233,129 @@ drv_intel_wifi_ratefw_config_from_link(
 	uint8_t authorized,
 	struct intel_wifi_ratefw_config *config)
 {
-	UNUSED_PARAMETER(link);
-	UNUSED_PARAMETER(station);
-	UNUSED_PARAMETER(chains);
-	UNUSED_PARAMETER(authorized);
-	UNUSED_PARAMETER(config);
+	struct intel_wifi_ratefw_config built;
+	unsigned chain_count;
+	unsigned streams;
+	unsigned stream;
+	unsigned width;
+	unsigned wide_groups;
+	uint16_t mask;
+	int result;
 
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	/* Refuses missing arguments. */
+	if (link == NULL || config == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* A link without HT is configured as legacy rates only. */
+	if (link->mode == WLAN_LINK_LEGACY) {
+		result = drv_intel_wifi_ratefw_config_legacy(station,
+							     link->legacy_rates,
+							     chains,
+							     config);
+		if (result != INTEL_WIFI_RATEFW_OK)
+			return result;
+
+		/* Succeeded: the legacy configuration. */
+		return INTEL_WIFI_RATEFW_OK;
+	}
+
+	/* Refuses a mode no amendment has and a width code beyond 160 MHz. */
+	if (link->mode != WLAN_LINK_HT &&
+	    link->mode != WLAN_LINK_VHT &&
+	    link->mode != WLAN_LINK_HE) {
+		return INTEL_WIFI_RATEFW_INVALID;
+	}
+	if (link->width_code > INTEL_WIFI_RATEFW_WIDTH_160)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Refuses transmit chains that are empty or name a third chain. */
+	if (chains == 0U || (chains & ~RATEFW_CONFIG_CHAINS_MASK) != 0U)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/*
+	 * Works out the number of streams: the most the link sends, the most
+	 * the chains can carry, and the two the command has room for.
+	 */
+	chain_count = 0U;
+	if ((chains & INTEL_WIFI_RATEFW_CHAIN_A) != 0U)
+		chain_count++;
+	if ((chains & INTEL_WIFI_RATEFW_CHAIN_B) != 0U)
+		chain_count++;
+	streams = link->tx_nss;
+	if (streams > chain_count)
+		streams = chain_count;
+	if (streams > INTEL_WIFI_RATEFW_STREAMS)
+		streams = INTEL_WIFI_RATEFW_STREAMS;
+
+	/* Refuses a link that sends no stream, which would offer no MCS. */
+	if (streams == 0U)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Starts from an empty configuration and fills the fixed fields. */
+	kern_memset(&built, 0, sizeof(built));
+	built.station = station;
+	built.chains = chains;
+	built.legacy_rates = link->legacy_rates;
+
+	/* Chooses the width: 20 MHz until the link is authorized. */
+	width = INTEL_WIFI_RATEFW_WIDTH_20;
+	if (authorized != 0U)
+		width = link->width_code;
+	built.max_width = (uint8_t)width;
+
+	/* Names the amendment. */
+	if (link->mode == WLAN_LINK_HT)
+		built.mode = INTEL_WIFI_RATEFW_MODE_HT;
+	else if (link->mode == WLAN_LINK_VHT)
+		built.mode = INTEL_WIFI_RATEFW_MODE_VHT;
+	else
+		built.mode = INTEL_WIFI_RATEFW_MODE_HE;
+
+	/* Offers the coding both ends support. */
+	if ((link->flags & WLAN_LINK_TX_STBC) != 0U)
+		built.flags |= INTEL_WIFI_RATEFW_FLAG_STBC;
+	if ((link->flags & WLAN_LINK_LDPC) != 0U)
+		built.flags |= INTEL_WIFI_RATEFW_FLAG_LDPC;
+
+	/*
+	 * Offers the short guard interval at the widths the link allows,
+	 * never at a width above the configured one.
+	 */
+	if ((link->flags & WLAN_LINK_SGI_20) != 0U)
+		built.short_gi_widths |= 0x01U;
+	if ((link->flags & WLAN_LINK_SGI_40) != 0U)
+		built.short_gi_widths |= 0x02U;
+	if ((link->flags & WLAN_LINK_SGI_80) != 0U)
+		built.short_gi_widths |= 0x04U;
+	if ((link->flags & WLAN_LINK_SGI_160) != 0U)
+		built.short_gi_widths |= 0x08U;
+	mask = (uint16_t)((1U << (width + 1U)) - 1U);
+	built.short_gi_widths = (uint8_t)(built.short_gi_widths & mask);
+
+	/*
+	 * Fills the MCS sets of the streams in use.  The 160 MHz group is
+	 * only offered when the configured width is 160 MHz.
+	 */
+	wide_groups = 0U;
+	if (width == INTEL_WIFI_RATEFW_WIDTH_160)
+		wide_groups = 1U;
+	for (stream = 0U; stream < streams; stream++) {
+		if (link->mode == WLAN_LINK_HT) {
+			built.mcs_rates[stream][0] = link->ht_tx_mcs[stream];
+		} else if (link->mode == WLAN_LINK_VHT) {
+			built.mcs_rates[stream][0] = ratefw_map_vht(link->vht_tx_mcs_map, stream);
+			if (wide_groups != 0U)
+				built.mcs_rates[stream][1] = built.mcs_rates[stream][0];
+		} else {
+			built.mcs_rates[stream][0] = ratefw_map_he(link->he_tx_mcs_map_80, stream);
+			if (wide_groups != 0U)
+				built.mcs_rates[stream][1] = ratefw_map_he(link->he_tx_mcs_map_160, stream);
+		}
+	}
+
+	/* Succeeded: the configuration of the link. */
+	*config = built;
+	return INTEL_WIFI_RATEFW_OK;
 }
 
 /*
@@ -109,13 +371,60 @@ drv_intel_wifi_ratefw_config_encode(
 	size_t capacity,
 	size_t *length)
 {
-	UNUSED_PARAMETER(config);
-	UNUSED_PARAMETER(payload);
-	UNUSED_PARAMETER(capacity);
-	UNUSED_PARAMETER(length);
+	unsigned stream;
+	unsigned group;
+	unsigned offset;
 
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	/* Refuses missing arguments. */
+	if (config == NULL || payload == NULL || length == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Refuses a buffer too small, writing nothing. */
+	if (capacity < INTEL_WIFI_RATEFW_CONFIG_SIZE)
+		return INTEL_WIFI_RATEFW_TRUNCATED;
+
+	/* Refuses codes the command does not define. */
+	if (config->max_width > INTEL_WIFI_RATEFW_WIDTH_160)
+		return INTEL_WIFI_RATEFW_INVALID;
+	if (config->mode > INTEL_WIFI_RATEFW_MODE_HE)
+		return INTEL_WIFI_RATEFW_INVALID;
+	if (config->chains == 0U || config->chains > 3U)
+		return INTEL_WIFI_RATEFW_INVALID;
+	if ((config->flags & ~RATEFW_CONFIG_FLAGS_MASK) != 0U)
+		return INTEL_WIFI_RATEFW_INVALID;
+	if ((config->legacy_rates & ~RATEFW_CONFIG_LEGACY_MASK) != 0U)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Clears the payload so the reserved bytes are zero. */
+	kern_memset(payload, 0, INTEL_WIFI_RATEFW_CONFIG_SIZE);
+
+	/* Writes the single-byte fields. */
+	payload[RATEFW_CONFIG_STATION_OFFSET] = config->station;
+	payload[RATEFW_CONFIG_WIDTH_OFFSET] = config->max_width;
+	payload[RATEFW_CONFIG_MODE_OFFSET] = config->mode;
+	payload[RATEFW_CONFIG_CHAINS_OFFSET] = config->chains;
+	payload[RATEFW_CONFIG_SHORT_GI_OFFSET] = config->short_gi_widths;
+
+	/* Writes the flags and the legacy rates. */
+	ratefw_put_le16(payload + RATEFW_CONFIG_FLAGS_OFFSET, config->flags);
+	ratefw_put_le16(payload + RATEFW_CONFIG_LEGACY_OFFSET, config->legacy_rates);
+
+	/* Writes the MCS sets, stream by stream and width group by width group. */
+	offset = RATEFW_CONFIG_MCS_OFFSET;
+	for (stream = 0U; stream < INTEL_WIFI_RATEFW_STREAMS; stream++) {
+		for (group = 0U; group < INTEL_WIFI_RATEFW_WIDTH_GROUPS; group++) {
+			ratefw_put_le16(payload + offset, config->mcs_rates[stream][group]);
+			offset += 2U;
+		}
+	}
+
+	/* Writes the A-MSDU and TXOP limits. */
+	ratefw_put_le16(payload + RATEFW_CONFIG_MPDU_OFFSET, config->max_mpdu_length);
+	ratefw_put_le16(payload + RATEFW_CONFIG_TXOP_OFFSET, config->max_txop);
+
+	/* Succeeded: the command is 28 bytes long. */
+	*length = INTEL_WIFI_RATEFW_CONFIG_SIZE;
+	return INTEL_WIFI_RATEFW_OK;
 }
 
 /*
@@ -130,11 +439,48 @@ drv_intel_wifi_ratefw_notice_decode(
 	const struct intel_wifi_protocol_message *message,
 	struct intel_wifi_ratefw_notice *notice)
 {
-	UNUSED_PARAMETER(message);
-	UNUSED_PARAMETER(notice);
+	struct intel_wifi_ratefw_notice decoded;
+	int result;
 
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	/* Refuses missing arguments. */
+	if (message == NULL || notice == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Refuses a message that is not the rate-change notification. */
+	if (message->group != INTEL_WIFI_RATEFW_GROUP)
+		return INTEL_WIFI_RATEFW_INVALID;
+	if (message->opcode != INTEL_WIFI_RATEFW_NOTICE_OPCODE)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Refuses a missing or short payload. */
+	if (message->payload == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
+	if (message->payload_length < INTEL_WIFI_RATEFW_NOTICE_SIZE)
+		return INTEL_WIFI_RATEFW_TRUNCATED;
+
+	/* Reads the fields of the notification. */
+	kern_memset(&decoded, 0, sizeof(decoded));
+	decoded.station = message->payload[RATEFW_NOTICE_STATION_OFFSET];
+	decoded.flags = ratefw_get_le32(message->payload + RATEFW_NOTICE_FLAGS_OFFSET);
+	decoded.rate_word = ratefw_get_le32(message->payload + RATEFW_NOTICE_RATE_OFFSET);
+	decoded.amsdu_size = ratefw_get_le32(message->payload + RATEFW_NOTICE_AMSDU_SIZE_OFFSET);
+	decoded.amsdu_enabled = ratefw_get_le32(message->payload + RATEFW_NOTICE_AMSDU_ENABLED_OFFSET);
+
+	/*
+	 * Decodes the rate.  A word the decoder does not know is not a failure
+	 * of the notification: the raw word stays for the log.
+	 */
+	result = drv_intel_wifi_ratefw_rate_decode(decoded.rate_word, &decoded.rate);
+	if (result == INTEL_WIFI_RATEFW_OK) {
+		decoded.rate_valid = 1U;
+	} else {
+		kern_memset(&decoded.rate, 0, sizeof(decoded.rate));
+		decoded.rate_valid = 0U;
+	}
+
+	/* Succeeded: the notification. */
+	*notice = decoded;
+	return INTEL_WIFI_RATEFW_OK;
 }
 
 /*
@@ -147,9 +493,230 @@ drv_intel_wifi_ratefw_rate_decode(
 	uint32_t word,
 	struct intel_wifi_rate *rate)
 {
-	UNUSED_PARAMETER(word);
-	UNUSED_PARAMETER(rate);
+	struct intel_wifi_rate decoded;
+	unsigned modulation;
+	unsigned index;
+	unsigned width;
+	int result;
 
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	/* Refuses a missing destination. */
+	if (rate == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Takes the modulation and refuses one this module does not know. */
+	modulation = (unsigned)((word >> RATEWORD_MODULATION_SHIFT) & RATEWORD_MODULATION_MASK);
+	if (modulation > RATEWORD_MODULATION_HE)
+		return INTEL_WIFI_RATEFW_MALFORMED;
+
+	/* Starts with the fields every modulation has. */
+	kern_memset(&decoded, 0, sizeof(decoded));
+	decoded.antennas = (uint8_t)((word >> RATEWORD_ANTENNA_SHIFT) & RATEWORD_ANTENNA_MASK);
+	decoded.guard_ns = 800U;
+
+	/* Decodes a CCK or OFDM rate by its index. */
+	if (modulation == RATEWORD_MODULATION_CCK) {
+		index = (unsigned)(word & RATEWORD_LEGACY_MASK);
+		if (index >= INTEL_WIFI_RATE_LEGACY_FIRST_OFDM)
+			return INTEL_WIFI_RATEFW_MALFORMED;
+		decoded.kind = INTEL_WIFI_RATE_CCK;
+		decoded.legacy_index = (uint8_t)index;
+
+		/* Succeeded: a CCK rate. */
+		*rate = decoded;
+		return INTEL_WIFI_RATEFW_OK;
+	}
+	if (modulation == RATEWORD_MODULATION_OFDM) {
+		index = (unsigned)(word & RATEWORD_LEGACY_MASK);
+		decoded.kind = INTEL_WIFI_RATE_OFDM;
+		decoded.legacy_index = (uint8_t)(INTEL_WIFI_RATE_LEGACY_FIRST_OFDM + index);
+
+		/* Succeeded: an OFDM rate. */
+		*rate = decoded;
+		return INTEL_WIFI_RATEFW_OK;
+	}
+
+	/* Takes the channel width and refuses 320 MHz and the codes above it. */
+	width = (unsigned)((word >> RATEWORD_WIDTH_SHIFT) & RATEWORD_WIDTH_MASK);
+	if (width > RATEWORD_WIDTH_MAX)
+		return INTEL_WIFI_RATEFW_MALFORMED;
+	decoded.width = (uint8_t)width;
+
+	/* Takes the stream count and the coding. */
+	decoded.nss = 1U;
+	if ((word & RATEWORD_TWO_STREAMS) != 0U)
+		decoded.nss = 2U;
+	if ((word & RATEWORD_LDPC) != 0U)
+		decoded.ldpc = 1U;
+	if ((word & RATEWORD_STBC) != 0U)
+		decoded.stbc = 1U;
+
+	/* Takes the MCS and the guard interval of the modulation. */
+	if (modulation == RATEWORD_MODULATION_HT) {
+		decoded.kind = INTEL_WIFI_RATE_HT;
+		decoded.mcs = (uint8_t)(word & RATEWORD_HT_MCS_MASK);
+		if (((word >> RATEWORD_GUARD_SHIFT) & 1U) != 0U)
+			decoded.guard_ns = 400U;
+	} else if (modulation == RATEWORD_MODULATION_VHT) {
+		decoded.kind = INTEL_WIFI_RATE_VHT;
+		decoded.mcs = (uint8_t)(word & RATEWORD_MCS_MASK);
+		if (decoded.mcs > RATEWORD_VHT_MCS_MAX)
+			return INTEL_WIFI_RATEFW_MALFORMED;
+		if (((word >> RATEWORD_GUARD_SHIFT) & 1U) != 0U)
+			decoded.guard_ns = 400U;
+	} else {
+		decoded.kind = INTEL_WIFI_RATE_HE;
+		decoded.mcs = (uint8_t)(word & RATEWORD_MCS_MASK);
+		if (decoded.mcs > RATEWORD_HE_MCS_MAX)
+			return INTEL_WIFI_RATEFW_MALFORMED;
+		result = ratefw_decode_he_guard(word, &decoded);
+		if (result != INTEL_WIFI_RATEFW_OK)
+			return result;
+	}
+
+	/* Succeeded: an HT, VHT or HE rate. */
+	*rate = decoded;
+	return INTEL_WIFI_RATEFW_OK;
+}
+
+/* Takes the MCS bitmap of one stream from a two-bit-per-stream map. */
+static uint16_t
+ratefw_map_vht(
+	uint16_t map,
+	unsigned stream)
+{
+	unsigned code;
+
+	/* Reads the stream's two bits and names the MCS range they allow. */
+	code = (unsigned)((map >> (2U * stream)) & 3U);
+	if (code == 0U)
+		return RATEFW_MCS_0_TO_7;
+	if (code == 1U)
+		return RATEFW_MCS_0_TO_8;
+	if (code == 2U)
+		return RATEFW_MCS_0_TO_9;
+
+	/* Reports that the stream carries no VHT rate. */
+	return 0U;
+}
+
+/* Takes the HE MCS bitmap of one stream from a two-bit-per-stream map. */
+static uint16_t
+ratefw_map_he(
+	uint16_t map,
+	unsigned stream)
+{
+	unsigned code;
+
+	/* Reads the stream's two bits and names the MCS range they allow. */
+	code = (unsigned)((map >> (2U * stream)) & 3U);
+	if (code == 0U)
+		return RATEFW_MCS_0_TO_7;
+	if (code == 1U)
+		return RATEFW_MCS_0_TO_9;
+	if (code == 2U)
+		return RATEFW_MCS_0_TO_11;
+
+	/* Reports that the stream carries no HE rate. */
+	return 0U;
+}
+
+/* Reads the guard interval and LTF size of an HE rate word; reports a result. */
+static int
+ratefw_decode_he_guard(
+	uint32_t word,
+	struct intel_wifi_rate *rate)
+{
+	unsigned code;
+	unsigned type;
+	unsigned ltf;
+	unsigned guard;
+
+	/* Takes the guard and LTF code and the frame type that gives it meaning. */
+	code = (unsigned)((word >> RATEWORD_GUARD_SHIFT) & RATEWORD_GUARD_MASK);
+	type = (unsigned)((word >> RATEWORD_HE_TYPE_SHIFT) & RATEWORD_HE_TYPE_MASK);
+
+	/* Looks the code up for the frame type. */
+	ltf = 0U;
+	guard = 0U;
+	if (type == 0U || type == 1U) {
+		/* Single-user and extended single-user frames. */
+		if (code == 0U) {
+			ltf = 1U;
+			guard = 800U;
+		} else if (code == 1U) {
+			ltf = 2U;
+			guard = 800U;
+		} else if (code == 2U) {
+			ltf = 2U;
+			guard = 1600U;
+		} else if (code == 3U) {
+			ltf = 4U;
+			guard = 3200U;
+		} else if (code == 4U) {
+			ltf = 4U;
+			guard = 800U;
+		}
+	} else if (type == 2U) {
+		/* Multi-user frames. */
+		if (code == 0U) {
+			ltf = 4U;
+			guard = 800U;
+		} else if (code == 1U) {
+			ltf = 2U;
+			guard = 800U;
+		} else if (code == 2U) {
+			ltf = 2U;
+			guard = 1600U;
+		} else if (code == 3U) {
+			ltf = 4U;
+			guard = 3200U;
+		}
+	} else {
+		/* Trigger-based frames. */
+		if (code == 0U) {
+			ltf = 1U;
+			guard = 1600U;
+		} else if (code == 1U) {
+			ltf = 2U;
+			guard = 1600U;
+		} else if (code == 2U) {
+			ltf = 4U;
+			guard = 3200U;
+		}
+	}
+
+	/* Refuses a code the frame type does not define. */
+	if (guard == 0U)
+		return INTEL_WIFI_RATEFW_MALFORMED;
+
+	/* Succeeded: the guard interval and the LTF size. */
+	rate->guard_ns = (uint16_t)guard;
+	rate->he_ltf = (uint8_t)ltf;
+	return INTEL_WIFI_RATEFW_OK;
+}
+
+/* Stores a 16-bit little endian value. */
+static void
+ratefw_put_le16(
+	uint8_t *bytes,
+	uint16_t value)
+{
+	bytes[0] = (uint8_t)(value & 0xffU);
+	bytes[1] = (uint8_t)((value >> 8) & 0xffU);
+}
+
+/* Reads a 32-bit little endian value. */
+static uint32_t
+ratefw_get_le32(
+	const uint8_t *bytes)
+{
+	uint32_t value;
+
+	value = (uint32_t)bytes[0];
+	value |= (uint32_t)bytes[1] << 8;
+	value |= (uint32_t)bytes[2] << 16;
+	value |= (uint32_t)bytes[3] << 24;
+
+	/* Reports the assembled value. */
+	return value;
 }
