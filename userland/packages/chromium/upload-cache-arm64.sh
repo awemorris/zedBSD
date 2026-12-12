@@ -1,5 +1,5 @@
 #!/bin/sh
-# Package and upload the local arm64 Chromium build cache to the rev-0 release.
+# Package and upload the local arm64 Chromium build cache to R2 under a versioned name.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 set -eu
@@ -16,6 +16,20 @@ VERSION="$(sed -n 's/^EXT_chromium_VERSION := //p' "$MAKEFILE" | head -n 1)"
 PATCH_LEVEL="$(sed -n 's/^EXT_chromium_PATCH_LEVEL := //p' "$MAKEFILE" | head -n 1)"
 if [ -z "$VERSION" ] || [ -z "$PATCH_LEVEL" ]; then
 	echo "error: failed to read Chromium version/patch level from $MAKEFILE" >&2
+	exit 1
+fi
+
+# The cache name carries a revision; an object is never written twice under
+# one name, so a changed archive needs a higher EXT_chromium_CACHE_REV.
+CACHE_REV="$(sed -n 's/^EXT_chromium_CACHE_REV := //p' "$MAKEFILE" | head -n 1)"
+if [ -z "$CACHE_REV" ]; then
+	echo "error: failed to read EXT_chromium_CACHE_REV from $MAKEFILE" >&2
+	exit 1
+fi
+ASSET="zedbsd-chromium-${VERSION}-${PATCH_LEVEL}-${ARCH}-r${CACHE_REV}.tar.gz"
+PUBLIC_URL="${R2_PUBLIC_URL:-https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev}"
+if curl -sfI "$PUBLIC_URL/cache/$ASSET" >/dev/null; then
+	echo "error: cache/$ASSET already exists; raise EXT_chromium_CACHE_REV" >&2
 	exit 1
 fi
 
@@ -52,7 +66,6 @@ if [ ! -f "$LICENSE_FILE" ]; then
 	exit 1
 fi
 
-ASSET="zedbsd-chromium-${VERSION}-${PATCH_LEVEL}-${ARCH}.tar.gz"
 OUT_DIR="$REPO_ROOT/build/releases"
 ARCHIVE="$OUT_DIR/$ASSET"
 mkdir -p "$OUT_DIR"
@@ -61,6 +74,16 @@ echo "Creating $ARCHIVE..."
 tar -czf "$ARCHIVE.tmp" -C "$CHROMIUM_WORK" stage src/LICENSE
 mv -f "$ARCHIVE.tmp" "$ARCHIVE"
 
+SIZE="$(wc -c < "$ARCHIVE" | tr -d ' ')"
+SHA256="$(sha256sum "$ARCHIVE" | cut -d ' ' -f 1)"
+echo "size:   $SIZE"
+echo "sha256: $SHA256"
+printf '%s  %s\n' "$SHA256" "$ASSET" > "$ARCHIVE.sha256"
+
 echo "Uploading $ASSET to R2 cache..."
 python3 "$REPO_ROOT/mk/tools/release/r2.py" upload "$ARCHIVE" "cache/$ASSET"
+python3 "$REPO_ROOT/mk/tools/release/r2.py" upload "$ARCHIVE.sha256" "cache/$ASSET.sha256"
 echo "Done: $ASSET"
+echo "distinfo lines for the port:"
+echo "SHA256 ($ASSET) = $SHA256"
+echo "SIZE ($ASSET) = $SIZE"
