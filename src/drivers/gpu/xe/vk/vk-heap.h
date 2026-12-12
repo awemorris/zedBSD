@@ -50,8 +50,10 @@
  * The dynamic heap (the dynamic state base), and where in it each state
  * lies: the colour calculator, blend, the viewports and the scissor; the
  * pixel (or compute) kernel's samplers and their border colours, then the
- * vertex kernel's; and the group counts (then the base group) a compute
- * kernel reads as its system buffer.
+ * vertex kernel's; the group counts (then the base group) a compute
+ * kernel reads as its system buffer; the coarse pixel state of a draw (all
+ * zeros: no coarse shading); and a quadword a draw's post-sync writes go
+ * to.
  */
 #define XE_GFX_DYNAMIC_HEAP		0x1000U
 #define XE_GFX_DYNAMIC_BYTES		0x1000U
@@ -67,6 +69,8 @@
 #define XE_GFX_BORDER_BYTES		64U
 #define XE_GFX_DYN_VS_BORDER		0x0800U
 #define XE_GFX_DYN_GROUP_COUNTS	0x0c00U
+#define XE_GFX_DYN_CPS			0x0c40U
+#define XE_GFX_DYN_SCRATCH		0x0c80U
 
 /* The push data of the vertex and the pixel kernel, and the vertices of a rectangle. */
 #define XE_GFX_PUSH_BUFFER		0x2000U

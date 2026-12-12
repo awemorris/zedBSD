@@ -40,6 +40,8 @@ struct xe_gfx_batch {
 
 void drv_xe_batch_emit(struct xe_gfx_batch *batch, uint32_t dword);
 void drv_xe_batch_words(struct xe_gfx_batch *batch, const uint32_t *words, unsigned count);
+void drv_xe_batch_zero(struct xe_gfx_batch *batch, uint32_t opcode, uint32_t dwords);
+void drv_xe_batch_pointer(struct xe_gfx_batch *batch, uint32_t opcode, uint32_t value);
 void drv_xe_batch_pipe_control(struct xe_gfx_batch *batch, uint32_t header_flags, uint32_t flags);
 void drv_xe_batch_end(struct xe_gfx_batch *batch);
 
