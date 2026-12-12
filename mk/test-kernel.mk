@@ -56,7 +56,7 @@ ifneq ($(filter y,$(CONFIG_TCP_TEST_LOSS)),)
 KERN_CPPFLAGS += -DCONFIG_TCP_TEST_LOSS=1
 endif
 
-# [Kernel Test] Intel Wi-Fi test NMI (the driver forces a firmware NMI 30 s after the keys are active, at most 5 times per boot, to test recovery)
+# [Kernel Test] Intel Wi-Fi test NMI (the driver forces a firmware NMI 30 s after the keys are active, at most 12 times per boot, to test recovery)
 ifneq ($(filter y,$(CONFIG_INTEL_WIFI_TEST_NMI)),)
 KERN_CPPFLAGS += -DCONFIG_INTEL_WIFI_TEST_NMI=1
 endif
