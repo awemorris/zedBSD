@@ -449,6 +449,10 @@ drv_xe_gfx_allocate_memory(
 		memory->size = size;
 		memory->write_combine = type == XE_GFX_MEMORY_WRITE_COMBINE ? 1U : 0U;
 		memory->object = imported;
+
+		/* An import's storage is seen as its owner made it, which the executor's CPU accesses follow. */
+		if (imported != NULL)
+			memory->write_combine = imported->write_combine;
 	}
 
 	/* Publishes the allocation and answers; a record that is not published is freed. */
