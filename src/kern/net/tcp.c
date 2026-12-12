@@ -41,6 +41,13 @@
  * millisecond of pacing (an eighth of the window without it).  A way that
  * cannot take it has the segments unsent again and sent one by one.
  *
+ * TCP Small Queues: through a device that gives back each packet it sent
+ * (NET_DEVICE_CAP_TX_DONE), a connection counts the bytes of its data
+ * segments the device holds, and new data waits once they pass about a
+ * millisecond at its pacing rate; the completion gives them back and wakes
+ * the network worker.  A closed connection is freed only when no device
+ * holds a byte of it.
+ *
  * A packet GRO merged from segments that followed one another in the input
  * queue (ipv4.c) is taken whole by an established connection when it
  * starts at receive_next: one lookup, one pass over its acknowledgement,
@@ -257,6 +264,44 @@
  */
 #define TCP_TSO_CWND_DIVISOR 8U
 #define TCP_TSO_SEGMENTS_MIN 2U
+
+/*
+ * TCP Small Queues: the layout of tsq_state (tcp-socket.h), the bytes a
+ * device holds in its low bits.
+ */
+#define TCP_TSQ_BYTES 0x3fffffffU
+#define TCP_TSQ_DEAD 0x40000000U
+#define TCP_TSQ_THROTTLED 0x80000000U
+
+/*
+ * What a connection may keep queued in a device that reports its
+ * completions: about a millisecond at its pacing rate (the rate shifted
+ * right by TCP_TSQ_RATE_SHIFT), never under TCP_TSQ_SEGMENTS_MIN segments
+ * nor over TCP_TSQ_LIMIT_MAX bytes, the cap until the first round-trip
+ * sample gives a rate.  The rate is the window over the smoothed round
+ * trip, times TCP_TSQ_RATIO_SLOW_START (in hundredths) while the window
+ * is under half the slow start threshold and TCP_TSQ_RATIO_AVOIDANCE after
+ * that, kept for every connection whatever net.tcp.pacing says; BBR uses
+ * its own.
+ *
+ * Value referenced: Linux 7.2 net/ipv4/tcp_output.c
+ * (tcp_small_queue_check: the pacing rate shifted by sk_pacing_shift,
+ * at least twice the buffer's size, here two segments, and capped by
+ * tcp_limit_output_bytes; the check skipped while at most one buffer is
+ * in flight, tcp_rtx_queue_empty_or_single_skb);
+ * net/core/sock.c (sock_init_data_uid: sk_pacing_shift 10, sk_pacing_rate ~0
+ * before a rate); net/ipv4/tcp_ipv4.c (tcp_sk_init:
+ * net.ipv4.tcp_limit_output_bytes 4 << 20); net/ipv4/tcp_input.c
+ * (tcp_update_pacing_rate: 200 % below half of ssthresh, 120 % after, of
+ * the larger of the window and the packets out, over srtt);
+ * net/ipv4/tcp_ipv4.c (net.ipv4.tcp_pacing_ss_ratio 200,
+ * tcp_pacing_ca_ratio 120).
+ */
+#define TCP_TSQ_RATE_SHIFT 10U
+#define TCP_TSQ_SEGMENTS_MIN 2U
+#define TCP_TSQ_LIMIT_MAX (4U << 20)
+#define TCP_TSQ_RATIO_SLOW_START 200U
+#define TCP_TSQ_RATIO_AVOIDANCE 120U
 
 /* The IPv4 and TCP headers without options, and the IPv6 and TCP headers. */
 #define TCP_HEADERS 40U
@@ -928,6 +973,13 @@ static uint16_t next_ephemeral;
 static struct spinlock tcp_registry_lock;
 
 /*
+ * Closed connections whose segments a device still holds, linked through
+ * next under tcp_registry_lock: the network worker frees each once its
+ * devices gave every byte back (tcp_tsq_reap).
+ */
+static struct tcp_endpoint *tcp_tsq_dead;
+
+/*
  * The congestion control a new socket starts with (TCP_CC_*), which
  * net.tcp.congestion sets: one word, read and written atomically under no
  * lock (a socket made meanwhile takes the old one or the new).
@@ -1125,6 +1177,7 @@ static enum tcp_refusal tcp_refusal_of(int error);
 static uint64_t tcp_refusal_delay(enum tcp_refusal refusal);
 static int tcp_refusal_retries(enum tcp_refusal refusal);
 static unsigned tcp_sent_count_locked(const struct tcp_endpoint *endpoint);
+static void tcp_tsq_reap(void);
 static uint32_t tcp_sent_end_locked(const struct tcp_endpoint *endpoint);
 static void tcp_mark_sent_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_unmark_sent_locked(struct tcp_endpoint *endpoint, const struct packet_buf *packet);
@@ -1967,6 +2020,9 @@ tcp_timer_run(
 
 	/* The acknowledgements delayed since the last pass go first. */
 	tcp_ack_flush();
+
+	/* Closed connections whose devices gave every byte back are freed. */
+	tcp_tsq_reap();
 
 	/* Holds the registry still while its sockets are counted. */
 	irq = spin_lock_irqsave(&tcp_registry_lock);
@@ -4519,6 +4575,297 @@ tcp_info_fill_locked(
 }
 
 /*
+ * The completion of a segment a device held (packet-buf.h, tx_done): gives
+ * its bytes back to the connection and wakes the network worker when new
+ * data waited for them, or when the last byte of a closed connection came
+ * back.  It runs in the driver's context, perhaps an interrupt's, and does
+ * not touch the connection after its one atomic step, from which the
+ * worker may free it.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c (tcp_wfree: the
+ * bytes given back, then the socket queued for its sending once it was
+ * throttled; the socket freed only with the last of them).
+ */
+static void
+tcp_tsq_done(
+	void *owner,
+	unsigned bytes)
+{
+	struct tcp_endpoint *endpoint;
+	unsigned state;
+	unsigned next;
+	unsigned taken;
+	int exchanged;
+
+	/* Takes the bytes and the throttle in one step. */
+	endpoint = owner;
+	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+	for (;;) {
+		taken = bytes;
+		if (taken > (state & TCP_TSQ_BYTES))
+			taken = state & TCP_TSQ_BYTES;
+		next = (state - taken) & ~TCP_TSQ_THROTTLED;
+		exchanged = atomic_compare_exchange(&endpoint->tcp.tsq_state, &state, next);
+		if (exchanged)
+			break;
+	}
+
+	/* The worker sends what waited, or frees the closed connection. */
+	if ((state & TCP_TSQ_THROTTLED) != 0 ||
+	    ((state & TCP_TSQ_DEAD) != 0 && (next & TCP_TSQ_BYTES) == 0))
+		net_worker_wakeup();
+}
+
+/*
+ * Counts a data segment handed to a device that reports its completions
+ * against the connection (TCP Small Queues), with a reference the caller
+ * keeps across the hand-over and gives to tcp_tsq_settle.  0, nothing
+ * counted, for a device without completions, a segment without payload,
+ * or a packet counted already (a copy still in a device).
+ */
+static int
+tcp_tsq_charge(
+	struct tcp_endpoint *endpoint,
+	const struct net_device *device,
+	struct packet_buf *packet,
+	size_t payload)
+{
+	unsigned bytes;
+	unsigned held;
+
+	/* Only data, through a device that gives its packets back. */
+	if (device == NULL || (device->capabilities & NET_DEVICE_CAP_TX_DONE) == 0 || payload == 0)
+		return 0;
+	held = atomic_load_acquire(&packet->tx_bytes);
+	if (held != 0)
+		return 0;
+
+	/* The connection's count first, then the packet's completion, published by its bytes. */
+	bytes = (unsigned)packet_buf_total_length(packet);
+	(void)atomic_fetch_add_relaxed(&endpoint->tcp.tsq_state, bytes);
+	packet->tx_done = tcp_tsq_done;
+	packet->tx_owner = endpoint;
+	atomic_store_release(&packet->tx_bytes, bytes);
+
+	/* Keeps the packet, so that a refusal can still give its bytes back. */
+	packet_buf_ref(packet);
+
+	/* Succeeded: counted. */
+	return 1;
+}
+
+/*
+ * Ends the hand-over of a counted segment: one the way refused (the
+ * device, the neighbour, the route) gives its bytes back now, as nothing
+ * holds it any more or soon will not; then the reference goes.
+ */
+static void
+tcp_tsq_settle(
+	struct packet_buf *packet,
+	int error)
+{
+	/* A refused segment's bytes come back now. */
+	if (error != 0)
+		packet_buf_tx_done(packet);
+
+	/* The reference tcp_tsq_charge took. */
+	packet_buf_free(packet);
+}
+
+/*
+ * Gives the most bytes the connection may keep in its devices now, under
+ * the socket lock: TCP_TSQ_RATE_SHIFT's share of a second at its pacing
+ * rate, between TCP_TSQ_SEGMENTS_MIN segments and TCP_TSQ_LIMIT_MAX, the
+ * cap while there is no rate yet.  The rate is BBR's own, or the window
+ * (or the flight, when larger) over the smoothed round trip at the ratio
+ * of slow start or after it, whether pacing is on or not.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c
+ * (tcp_small_queue_check) and net/ipv4/tcp_input.c
+ * (tcp_update_pacing_rate).
+ */
+static uint32_t
+tcp_tsq_limit_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	uint64_t rate;
+	uint64_t window;
+	uint64_t flight;
+	uint64_t limit;
+	uint32_t floor;
+	unsigned ratio;
+
+	/* The rate: BBR's, or the window's over the round trip once one was measured. */
+	rate = 0;
+	if (endpoint->tcp.cc == TCP_CC_BBR) {
+		rate = endpoint->tcp.bbr.pacing_rate;
+	} else if (endpoint->tcp.rtt_samples != 0 && endpoint->tcp.srtt_us != 0) {
+		window = endpoint->tcp.cwnd;
+		flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
+		if (flight > window)
+			window = flight;
+		ratio = TCP_TSQ_RATIO_AVOIDANCE;
+		if (endpoint->tcp.cwnd < endpoint->tcp.ssthresh / 2U)
+			ratio = TCP_TSQ_RATIO_SLOW_START;
+		rate = window * ratio * 10000U / endpoint->tcp.srtt_us;
+	}
+
+	/* No rate yet: the cap. */
+	if (rate == 0)
+		return TCP_TSQ_LIMIT_MAX;
+
+	/* About a millisecond at the rate, within the floor and the cap. */
+	floor = TCP_TSQ_SEGMENTS_MIN * tcp_segment_size_locked(endpoint);
+	limit = rate >> TCP_TSQ_RATE_SHIFT;
+	if (limit < floor)
+		limit = floor;
+	if (limit > TCP_TSQ_LIMIT_MAX)
+		limit = TCP_TSQ_LIMIT_MAX;
+
+	/* Succeeded: the limit. */
+	return (uint32_t)limit;
+}
+
+/*
+ * Tells whether TCP Small Queues holds the next new data back, under the
+ * socket lock: the devices hold more of the connection than its limit,
+ * and more than one entry is in flight (with one at most, no
+ * acknowledgement may come to send it, so it goes).  Holding it marks the
+ * connection throttled in the same atomic step that reads the count, so a
+ * completion that gives bytes back after it wakes the worker.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c
+ * (tcp_small_queue_check, TSQ_THROTTLED).
+ */
+static int
+tcp_tsq_holds_locked(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned state;
+	unsigned sent;
+	uint32_t limit;
+	int exchanged;
+
+	/* At most one entry in flight: it goes. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent <= 1U)
+		return 0;
+
+	/* Nothing in a device: it goes. */
+	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+	if ((state & TCP_TSQ_BYTES) == 0)
+		return 0;
+
+	/* Within the limit it goes; past it the connection is marked throttled. */
+	limit = tcp_tsq_limit_locked(endpoint);
+	for (;;) {
+		if ((state & TCP_TSQ_BYTES) <= limit)
+			return 0;
+		if ((state & TCP_TSQ_THROTTLED) != 0)
+			return 1;
+		exchanged = atomic_compare_exchange(&endpoint->tcp.tsq_state, &state, state | TCP_TSQ_THROTTLED);
+		if (exchanged)
+			return 1;
+	}
+}
+
+/*
+ * Has the output retry send the new data TCP Small Queues held back, under
+ * the socket lock: on the network worker's pass a completion wakes, and
+ * after TCP_SEND_RETRY_MS at the latest, should no completion come.
+ */
+static void
+tcp_tsq_hold_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	uint64_t deadline;
+
+	/* The next pass, and the latest. */
+	endpoint->tcp.output_retry_on_pass = 1;
+	deadline = now + kern_ms_to_ticks(TCP_SEND_RETRY_MS);
+	if (endpoint->tcp.output_retry_deadline == 0 || deadline < endpoint->tcp.output_retry_deadline)
+		endpoint->tcp.output_retry_deadline = deadline;
+}
+
+/*
+ * Frees a closed connection's memory, or, while a device still holds some
+ * of its segments, leaves it to the network worker, which frees it once
+ * the last byte came back (tcp_tsq_reap).  The caller has released
+ * everything else the connection held.
+ */
+static void
+tcp_tsq_free(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned long irq;
+	unsigned state;
+
+	/* No byte in a device: freed now.  Nothing adds bytes to a closed connection. */
+	state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+	if ((state & TCP_TSQ_BYTES) == 0) {
+		kern_free(endpoint);
+		return;
+	}
+
+	/*
+	 * Left to the worker, which the completion of the last byte wakes:
+	 * marked first, as once it is on the list the worker may free it.
+	 */
+	(void)atomic_raw_fetch_or_release(&endpoint->tcp.tsq_state.value, TCP_TSQ_DEAD);
+	irq = spin_lock_irqsave(&tcp_registry_lock);
+
+	endpoint->next = tcp_tsq_dead;
+	tcp_tsq_dead = endpoint;
+
+	spin_unlock_irqrestore(&tcp_registry_lock, irq);
+
+	/* The last byte may have come back before it was on the list: the worker looks once anyway. */
+	net_worker_wakeup();
+}
+
+/*
+ * Frees the closed connections whose devices gave every byte back; the
+ * network worker calls it on each pass.
+ */
+static void
+tcp_tsq_reap(
+	void)
+{
+	struct tcp_endpoint *endpoint;
+	struct tcp_endpoint **link;
+	struct tcp_endpoint *freed;
+	unsigned long irq;
+	unsigned state;
+
+	/* Unlinks those with nothing left, under the registry lock. */
+	freed = NULL;
+	irq = spin_lock_irqsave(&tcp_registry_lock);
+
+	link = &tcp_tsq_dead;
+	while (*link != NULL) {
+		endpoint = *link;
+		state = atomic_load_acquire(&endpoint->tcp.tsq_state);
+		if ((state & TCP_TSQ_BYTES) != 0) {
+			link = &endpoint->next;
+			continue;
+		}
+		*link = endpoint->next;
+		endpoint->next = freed;
+		freed = endpoint;
+	}
+
+	spin_unlock_irqrestore(&tcp_registry_lock, irq);
+
+	/* Frees them outside the lock. */
+	while (freed != NULL) {
+		endpoint = freed;
+		freed = endpoint->next;
+		kern_free(endpoint);
+	}
+}
+
+/*
  * Builds and transmits one segment with an explicit sequence number, in
  * turn with the connection's other segments.
  *
@@ -4608,6 +4955,7 @@ tcp_output_segment_owned(
 	size_t pad;
 	unsigned needed;
 	int tso;
+	int charged;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -5032,6 +5380,13 @@ tcp_output_segment_owned(
 	    endpoint->tcp.ecn_ect != 0)
 		packet->traffic_class |= PACKET_BUF_ECN_ECT0;
 
+	/*
+	 * A data segment through a device that gives its packets back counts
+	 * against the connection's TCP Small Queues limit until it does.
+	 */
+	charged = tcp_tsq_charge(endpoint, device, packet,
+	    packet_buf_total_length(packet) - (sizeof(*tcp) + options));
+
 	/* Hands the segment to IPv6, with the checksum over its pseudo-header. */
 	if (ipv6) {
 		checksum = net_checksum_pseudo6(source6.s6_addr, endpoint->tcp.inet.remote6.s6_addr, IPPROTO_TCP,
@@ -5043,6 +5398,8 @@ tcp_output_segment_owned(
 		} else {
 			error = ipv6_output(device, &source6, &endpoint->tcp.inet.remote6, IPPROTO_TCP, 0U, packet);
 		}
+		if (charged)
+			tcp_tsq_settle(packet, error);
 		if (device != NULL)
 			net_device_release(device);
 		if (error != 0)
@@ -5078,6 +5435,8 @@ tcp_output_segment_owned(
 		error = ipv4_output_sourced(device, endpoint->tcp.inet.remote_address,
 		    IPPROTO_TCP, source, packet);
 	}
+	if (charged)
+		tcp_tsq_settle(packet, error);
 	net_device_release(device);
 
 	/* Reports the failure. */
@@ -9015,6 +9374,7 @@ tcp_send_reliable(
 	int retries;
 	int deadline_new;
 	int alone;
+	int held;
 	int error;
 	uint32_t now_us;
 	uint32_t pace_wait_us;
@@ -9173,10 +9533,21 @@ tcp_send_reliable(
 		pace_wait_us = tcp_pace_wait_us_locked(endpoint, now_us);
 	}
 
-	/* Held by pacing, it waits for the output retry, which the worker learns of; else this thread sends it. */
+	/* TCP Small Queues may hold it back until a device gives some of the connection back. */
+	held = 0;
+	if (alone && pace_wait_us == 0)
+		held = tcp_tsq_holds_locked(endpoint);
+
+	/*
+	 * Held by pacing or TCP Small Queues, it waits for the output retry,
+	 * which the worker learns of; else this thread sends it.
+	 */
 	wake = 0;
 	if (alone && pace_wait_us != 0) {
 		tcp_pace_hold_locked(endpoint, pace_wait_us, now);
+		wake = 1;
+	} else if (held) {
+		tcp_tsq_hold_locked(endpoint, now);
 		wake = 1;
 	} else if (alone) {
 		/* The first segment in flight arms the retransmission timer. */
@@ -9804,6 +10175,7 @@ tcp_send_unsent(
 	int progressed;
 	int retries;
 	int holds;
+	int held;
 	int fits;
 	int error;
 
@@ -9841,6 +10213,20 @@ tcp_send_unsent(
 			pace_wait_us = tcp_pace_wait_us_locked(endpoint, now_us);
 			if (pace_wait_us != 0) {
 				tcp_pace_hold_locked(endpoint, pace_wait_us, sched_ticks());
+				break;
+			}
+		}
+
+		/*
+		 * Or while the devices hold as much of the connection as TCP
+		 * Small Queues lets them: a completion sends it.  A resend of an
+		 * entry made unsent again goes, as the timer's resends do.
+		 */
+		if (!endpoint->tcp.send_queue[tcp_send_slot(endpoint,
+		    endpoint->tcp.send_count - endpoint->tcp.send_unsent)].rewound) {
+			held = tcp_tsq_holds_locked(endpoint);
+			if (held) {
+				tcp_tsq_hold_locked(endpoint, sched_ticks());
 				break;
 			}
 		}
@@ -12179,7 +12565,10 @@ tcp_close(
 	tcp_retransmit_clear(endpoint);
 	tcp_reorder_free(endpoint);
 	kern_free(endpoint->tcp.send_queue);
-	kern_free(endpoint);
+	endpoint->tcp.send_queue = NULL;
+
+	/* The endpoint itself, once no device holds a segment of it. */
+	tcp_tsq_free(endpoint);
 }
 
 /* Reports whether the wait a closing connection is making is over. */

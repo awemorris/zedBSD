@@ -29,9 +29,12 @@
  * window.
  *
  * Frames are received and sent in the network worker's poll, which an
- * interrupt or the link thread wakes.  The link thread, which lives as long
- * as the system, reads the PHY's state twice a second, follows it with the
- * carrier, and restarts a controller whose transmit ring has stopped moving.
+ * interrupt (a frame received or sent) or the link thread wakes; the
+ * packets of sent frames go back to the stack (net_device_tx_done).  The
+ * link thread, which lives as long as the system, reads the PHY's state
+ * twice a second, follows it with the carrier, and restarts a controller
+ * whose transmit ring has stopped moving or still holds frames when the
+ * link went down.
  * Suspending the system closes an open interface and resuming opens it
  * again.
  */
@@ -119,23 +122,25 @@
 /*
  * The interrupt sources, as the 16-bit status register has them, and the
  * ones the driver unmasks while the interface is open.  Frames sent are
- * not among them: the transmit ring is reclaimed by the poll.  A system
- * error is recorded when the status shows it but is never unmasked, as
- * some parts raise it for no reason.
+ * among them, so the poll reclaims the transmit ring and gives the packets
+ * back to the stack without waiting for a frame to arrive.  A system error
+ * is recorded when the status shows it but is never unmasked, as some
+ * parts raise it for no reason.
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/realtek/r8169_main.c
- * (enum rtl_register_content: SYSErr, LinkChg, TxErr, RxErr, RxOK; the
- * interrupt mask set up in rtl_init_one); OpenBSD sys/dev/ic/rtl81x9reg.h
- * 1.105 (RL_ISR_SYSTEM_ERR, RL_ISR_LINKCHG, RL_ISR_TX_ERR, RL_ISR_RX_ERR,
- * RL_ISR_RX_OK).
+ * (enum rtl_register_content: SYSErr, LinkChg, TxErr, TxOK, RxErr, RxOK;
+ * the interrupt mask set up in rtl_set_irq_mask); OpenBSD
+ * sys/dev/ic/rtl81x9reg.h 1.105 (RL_ISR_SYSTEM_ERR, RL_ISR_LINKCHG,
+ * RL_ISR_TX_ERR, RL_ISR_RX_ERR, RL_ISR_RX_OK).
  */
 #define RTL8168_INTERRUPT_RX_OK			0x0001U
 #define RTL8168_INTERRUPT_RX_ERROR		0x0002U
+#define RTL8168_INTERRUPT_TX_OK			0x0004U
 #define RTL8168_INTERRUPT_TX_ERROR		0x0008U
 #define RTL8168_INTERRUPT_LINK_CHANGE		0x0020U
 #define RTL8168_INTERRUPT_SYSTEM_ERROR		0x8000U
 #define RTL8168_INTERRUPTS_RUNNING		(RTL8168_INTERRUPT_RX_OK | RTL8168_INTERRUPT_RX_ERROR | \
-						 RTL8168_INTERRUPT_TX_ERROR | \
+						 RTL8168_INTERRUPT_TX_OK | RTL8168_INTERRUPT_TX_ERROR | \
 						 RTL8168_INTERRUPT_LINK_CHANGE)
 
 /*
@@ -922,7 +927,7 @@ static int setup_interrupt(struct rtl8168_device *device);
 static int rtl8168_interrupt(void *argument);
 static int publish_interface(struct rtl8168_device *device);
 static struct packet_buf *take_tx_done_locked(struct rtl8168_device *device);
-static void free_tx_done(struct packet_buf *list);
+static void free_tx_done(struct net_device *net, struct packet_buf *list);
 static int phy_space_read(struct rtl8168_device *device, uint16_t reg, uint16_t *value);
 static int phy_space_write(struct rtl8168_device *device, uint16_t reg, uint16_t value);
 static int mii_read(struct rtl8168_device *device, unsigned reg, uint16_t *value);
@@ -945,7 +950,8 @@ static void start_link_thread(struct rtl8168_device *device);
 static void link_worker(void *argument);
 static void check_link(struct rtl8168_device *device);
 static int check_transmit_stall(struct rtl8168_device *device);
-static void restart_interface(struct rtl8168_device *device);
+static void restart_interface(struct rtl8168_device *device, const char *reason);
+static int transmit_held_without_link(struct rtl8168_device *device);
 static void leave_firmware(struct rtl8168_device *device);
 static int wait_link_list(struct rtl8168_device *device);
 static void drain_controller(struct rtl8168_device *device);
@@ -1980,7 +1986,7 @@ publish_interface(
 	device->net->hwaddr_len = 6U;
 	kern_memcpy(device->net->hwaddr, device->mac, 6U);
 	device->net->flags = NET_DEVICE_BROADCAST | NET_DEVICE_MULTICAST;
-	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
+	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
 
 	/* TCP segmentation offload of IPv4, only when the boot parameter asks for it. */
 	if (tso_wanted()) {
@@ -2232,12 +2238,18 @@ rtl8168_transmit(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Releases the packet unless a descriptor holds it, outside the lock. */
-	if (!in_place || error != 0)
+	/*
+	 * Releases the packet unless a descriptor holds it, outside the lock:
+	 * a refused one is freed, and one copied to a bounce buffer goes back
+	 * to the stack as sent.
+	 */
+	if (error != 0)
 		packet_buf_free(packet);
+	else if (!in_place)
+		net_device_tx_done(net, packet);
 
-	/* Frees the packets of the frames the controller finished, outside the lock. */
-	free_tx_done(done);
+	/* Gives back the packets of the frames the controller finished, outside the lock. */
+	free_tx_done(net, done);
 
 	/* Counts the frames that failed on the wire. */
 	report_tx_errors(net, errors);
@@ -2387,10 +2399,10 @@ transmit_large(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* The packet goes back unless the ring holds it; the finished ones are freed; failures counted. */
+	/* The packet goes back unless the ring holds it; the finished ones are given back; failures counted. */
 	if (error != 0)
 		packet_buf_free(packet);
-	free_tx_done(done);
+	free_tx_done(net, done);
 	report_tx_errors(net, errors);
 
 	/* Reports a closed interface, no link or a full ring. */
@@ -2498,7 +2510,7 @@ rtl8168_poll(
 	spin_unlock_irqrestore(&device->lock, irq);
 
 	/* The packets of the sent frames, outside the lock. */
-	free_tx_done(done);
+	free_tx_done(net, done);
 
 	/* Counts sent frames that failed. */
 	report_tx_errors(net, errors);
@@ -2669,8 +2681,8 @@ free_held_packets(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Frees them outside the lock. */
-	free_tx_done(done);
+	/* Gives them back outside the lock. */
+	free_tx_done(device->net, done);
 }
 
 /*
@@ -3481,6 +3493,7 @@ link_worker(
 	uint64_t deadline;
 	unsigned opened;
 	int stalled;
+	int held;
 
 	/* Checks the link at once, then on its interval. */
 	device = argument;
@@ -3492,10 +3505,19 @@ link_worker(
 			/* Announces a change of the link. */
 			check_link(device);
 
+			/*
+			 * Frames left on the transmit ring of a link that went
+			 * down are sent by no one: the controller restarts and
+			 * gives their packets back to the stack.
+			 */
+			held = transmit_held_without_link(device);
+			if (held)
+				restart_interface(device, "link down with frames on the transmit ring");
+
 			/* Judges whether the transmit ring has stopped, and restarts the controller when it has. */
 			stalled = check_transmit_stall(device);
 			if (stalled)
-				restart_interface(device);
+				restart_interface(device, "transmit ring stalled");
 
 			/* Schedules the next look at the link. */
 			next_link = now + kern_ms_to_ticks(RTL8168_LINK_MS);
@@ -3688,12 +3710,60 @@ check_transmit_stall(
 }
 
 /*
- * Stops and starts the interface again, for a transmit ring that stopped.
- * An interface that was closed meanwhile stays closed.
+ * Reports whether the transmit ring of an open interface whose link is
+ * down still holds frames, after giving back the packets of those the
+ * controller finished: no link will send the rest, so the caller restarts
+ * the controller, which gives theirs back (free_held_packets), so that no
+ * connection stays throttled by what they hold (TCP Small Queues).
+ *
+ * Procedure referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/netdev.c
+ * (e1000_watchdog_task: with the carrier off and descriptors still in use
+ * on the transmit ring, the controller is reset to flush them), as the
+ * Intel driver here does.  Linux v7.2's r8169 gets there through runtime
+ * power management instead (r8169_phylink_handler: pm_runtime_idle at
+ * link down; rtl8169_runtime_suspend, rtl8169_net_suspend and
+ * rtl8169_down, whose rtl8169_cleanup clears the transmit ring).
+ */
+static int
+transmit_held_without_link(
+	struct rtl8168_device *device)
+{
+	struct packet_buf *done;
+	unsigned long irq;
+	unsigned errors;
+	int held;
+
+	/* Reclaims what the controller finished, and looks at what is left, under the lock. */
+	errors = 0U;
+	held = 0;
+	irq = spin_lock_irqsave(&device->lock);
+
+	if (device->opened && !device->carrier) {
+		errors = reclaim_tx(device);
+		if (device->tx_consumer != device->tx_producer)
+			held = 1;
+	}
+	done = take_tx_done_locked(device);
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Gives the finished ones back and counts their failures, outside the lock. */
+	free_tx_done(device->net, done);
+	report_tx_errors(device->net, errors);
+
+	/* Reports whether frames are left. */
+	return held;
+}
+
+/*
+ * Stops and starts the interface again, for a transmit ring that stopped
+ * or that a link gone down left frames on; reason says which.  An
+ * interface that was closed meanwhile stays closed.
  */
 static void
 restart_interface(
-	struct rtl8168_device *device)
+	struct rtl8168_device *device,
+	const char *reason)
 {
 	unsigned long irq;
 	unsigned opened;
@@ -3715,8 +3785,8 @@ restart_interface(
 		return;
 	}
 
-	/* Tells that the transmit ring stopped. */
-	kern_logf("rtl8168: %s transmit ring stalled, restarting\n", device->name);
+	/* Tells why. */
+	kern_logf("rtl8168: %s %s, restarting\n", device->name, reason);
 
 	/* Stops the controller; a failure is logged where it happens and the interface stays closed. */
 	error = stop_interface(device);
@@ -3984,18 +4054,22 @@ take_tx_done_locked(
 	return list;
 }
 
-/* Frees a list of packets linked by next. */
+/*
+ * Gives a list of packets linked by next, which the controller no longer
+ * reads (sent, or held at a stop), back to the stack.
+ */
 static void
 free_tx_done(
+	struct net_device *net,
 	struct packet_buf *list)
 {
 	struct packet_buf *next;
 
-	/* Frees each packet in turn. */
+	/* Gives each packet back in turn. */
 	while (list != NULL) {
 		next = list->next;
 		list->next = NULL;
-		packet_buf_free(list);
+		net_device_tx_done(net, list);
 		list = next;
 	}
 }

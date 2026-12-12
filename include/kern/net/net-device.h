@@ -64,6 +64,15 @@
  * a segment of its own size.
  */
 #define NET_DEVICE_CAP_TSO_ECN 0x00000040U
+/*
+ * The driver gives back every packet its transmit accepted through
+ * net_device_tx_done, as soon as the device no longer reads it: from its
+ * transmit completion or reclaim (which a completion interrupt runs, so a
+ * packet is not kept until the next frame arrives), and at its close and
+ * reset.  TCP bounds what one connection keeps queued in such a device
+ * (TCP Small Queues); through a device without it, nothing is bounded.
+ */
+#define NET_DEVICE_CAP_TX_DONE 0x00000080U
 
 /*
  * The smallest MTU an interface may be set to, the IPv6 minimum link MTU
@@ -229,6 +238,15 @@ size_t net_device_frame_max(const struct net_device *device);
  * packet. Accepted packet/byte counters remain unchanged and this does not
  * classify the packet as dropped. The driver owns exactly-once publication. */
 void net_device_tx_error(struct net_device *device);
+/*
+ * Gives back a packet the driver's transmit accepted, once the device no
+ * longer reads it (sent, failed, or dropped at close or reset), and drops
+ * the driver's reference on it.  It runs the sender's completion of the
+ * packet (packet-buf.h, tx_done) if that has not run.  Any context; the
+ * driver calls it with none of its own locks held, as it frees packets.
+ * A packet transmit refused is freed with packet_buf_free, as before.
+ */
+void net_device_tx_done(struct net_device *device, struct packet_buf *packet);
 void net_device_receive(struct net_device *device, struct packet_buf *packet);
 void net_device_schedule_poll(struct net_device *device);
 unsigned net_device_poll(struct net_device *device, unsigned budget);
