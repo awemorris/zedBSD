@@ -23,6 +23,22 @@
 #include "tests/unit/fe_testlib.h"
 
 /*
+ * The directory of the tree's libc headers, found once from the path of this source file.
+ *
+ * It lives to the end of the test program: the preprocessor options of every
+ * unit point to it.
+ */
+static char *libc_directory;
+
+/*
+ * The directory of the tree's other headers, found once like libc_directory.
+ */
+static char *include_directory;
+
+static const char *tree_directory(char **cache, const char *relative);
+static int unit_open(struct fe_test_unit *unit, const char *target, const char *source, int with_headers);
+
+/*
  * Opens source with the preprocessor and a lexer only (unit->ctx.lexer): 0, or -1.
  *
  * The unit's options are the defaults of C89 (E1 extensions accepted, _Bool
@@ -35,46 +51,12 @@ fe_test_lexer_open(
 	const char *target,
 	const char *source)
 {
-	FILE *stream;
-	char *text;
-	size_t length;
+	int status;
 
-	/* Starts from a unit with nothing in it. */
-	memset(unit, 0, sizeof(*unit));
-	zc_buf_init(&unit->diag_text);
-
-	/* Finds the target by name. */
-	unit->target = zc_target_find(target);
-	if (unit->target == NULL)
+	/* Opens the source; headers are not searched. */
+	status = unit_open(unit, target, source, 0);
+	if (status != 0)
 		return -1;
-
-	/* Collects the diagnostics in a temporary file, which fe_test_diag_contains reads back. */
-	stream = tmpfile();
-	if (stream == NULL)
-		return -1;
-
-	zc_diag_init(&unit->diag, "cc", stream);
-
-	/* Ends the text with a new-line, so the preprocessor does not warn about a file without one. */
-	length = strlen(source);
-	text = zc_xmalloc(length + 2);
-	memcpy(text, source, length);
-	if (length == 0 || text[length - 1] != '\n') {
-		text[length] = '\n';
-		length++;
-	}
-
-	text[length] = '\0';
-
-	/* Opens the source for preprocessing without searching the host's headers. */
-	pp_options_init(&unit->pp_options, unit->target);
-	unit->pp_options.no_standard_includes = 1;
-	unit->pp = pp_open_memory(&unit->pp_options, "test.c", text, length, &unit->diag);
-	free(text);
-	if (unit->pp == NULL) {
-		fe_test_close(unit);
-		return -1;
-	}
 
 	/* Sets the default options of C89. */
 	unit->options.standard = FE_STD_C89;
@@ -94,6 +76,9 @@ fe_test_lexer_open(
 
 /*
  * Opens source with the preprocessor and an initialized context, with fe_test flags: 0, or -1.
+ *
+ * The tree's libc headers and its other headers are searched as system
+ * headers; the host's headers are not.
  */
 int
 fe_test_open(
@@ -102,13 +87,40 @@ fe_test_open(
 	const char *source,
 	unsigned flags)
 {
-	ZC_UNUSED_PARAMETER(unit);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(flags);
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Opens the source with the tree's headers. */
+	status = unit_open(unit, target, source, 1);
+	if (status != 0)
+		return -1;
+
+	/* The options the flags ask for, over the defaults of C89. */
+	fe_options_init(&unit->options);
+	if ((flags & FE_TEST_SYNTAX_ONLY) != 0)
+		unit->options.syntax_only = 1;
+
+	if ((flags & FE_TEST_NO_CODEGEN) != 0)
+		unit->options.no_codegen = 1;
+
+	if ((flags & FE_TEST_PEDANTIC) != 0)
+		unit->options.pedantic = 1;
+
+	if ((flags & FE_TEST_NO_BOOL) != 0)
+		unit->options.allow_bool = 0;
+
+	if ((flags & FE_TEST_WALL) != 0)
+		unit->options.warn_all = 1;
+
+	/* The module the types and the IR layouts are made in, then the context over it. */
+	ir_module_init(&unit->module, unit->target, &unit->diag);
+	status = fe_ctx_init(&unit->ctx, &unit->options, unit->pp, &unit->module, &unit->diag);
+	if (status != 0) {
+		fe_test_close(unit);
+		return -1;
+	}
+
+	/* Succeeded: the context is ready. */
+	return 0;
 }
 
 /*
@@ -285,8 +297,15 @@ fe_test_close(
 
 	pp_options_free(&unit->pp_options);
 
-	/* Frees the arena the lexer's strings were in. */
-	zc_arena_free(&unit->ctx.arena);
+	/* Frees the context with its tables and arena, or just the arena a lexer-only unit has. */
+	if (unit->ctx.file_scope != NULL)
+		fe_ctx_free(&unit->ctx);
+	else
+		zc_arena_free(&unit->ctx.arena);
+
+	/* Frees the module when the unit made one. */
+	if (unit->module.target != NULL)
+		ir_module_free(&unit->module);
 
 	/* Closes the diagnostics file and frees the buffer. */
 	if (unit->diag.stream != NULL)
@@ -296,4 +315,85 @@ fe_test_close(
 
 	/* Leaves the unit empty, so a second close does nothing. */
 	memset(unit, 0, sizeof(*unit));
+}
+
+/* Returns the directory of a tree path relative to this source file, made once and kept in *cache. */
+static const char *
+tree_directory(
+	char **cache,
+	const char *relative)
+{
+	char *directory;
+
+	/* Finds the directory from the path of this source file the first time. */
+	if (*cache == NULL) {
+		directory = zc_path_dirname(__FILE__);
+		*cache = zc_path_join(directory, relative);
+		free(directory);
+	}
+
+	/* Succeeded: the directory. */
+	return *cache;
+}
+
+/* Opens source for preprocessing in a fresh unit with the diagnostics collected in a file: 0, or -1. */
+static int
+unit_open(
+	struct fe_test_unit *unit,
+	const char *target,
+	const char *source,
+	int with_headers)
+{
+	FILE *stream;
+	char *text;
+	size_t length;
+	const char **directory;
+
+	/* Starts from a unit with nothing in it. */
+	memset(unit, 0, sizeof(*unit));
+	zc_buf_init(&unit->diag_text);
+
+	/* Finds the target by name. */
+	unit->target = zc_target_find(target);
+	if (unit->target == NULL)
+		return -1;
+
+	/* Collects the diagnostics in a temporary file, which fe_test_diag_contains reads back. */
+	stream = tmpfile();
+	if (stream == NULL)
+		return -1;
+
+	zc_diag_init(&unit->diag, "cc", stream);
+
+	/* Ends the text with a new-line, so the preprocessor does not warn about a file without one. */
+	length = strlen(source);
+	text = zc_xmalloc(length + 2);
+	memcpy(text, source, length);
+	if (length == 0 || text[length - 1] != '\n') {
+		text[length] = '\n';
+		length++;
+	}
+
+	text[length] = '\0';
+
+	/* Never searches the host's headers; the tree's own come in as system headers when asked for. */
+	pp_options_init(&unit->pp_options, unit->target);
+	unit->pp_options.no_standard_includes = 1;
+	if (with_headers != 0) {
+		directory = zc_vec_push(&unit->pp_options.system_dirs);
+		*directory = tree_directory(&libc_directory, "../../../../../include/libc");
+		directory = zc_vec_push(&unit->pp_options.system_dirs);
+		*directory = tree_directory(&include_directory, "../../../../../include");
+	}
+
+	/* Opens the source for preprocessing. */
+	unit->pp = pp_open_memory(&unit->pp_options, "test.c", text, length, &unit->diag);
+	free(text);
+	if (unit->pp == NULL) {
+		fe_test_close(unit);
+		return -1;
+	}
+
+	/* Succeeded: the unit has its preprocessor. */
+	return 0;
 }
