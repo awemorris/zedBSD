@@ -15,6 +15,7 @@ INIT_DATA := /etc/rc.conf=userland/base/etc/rc.conf \
 	/etc/service.d/cron=userland/base/init/services/cron \
 	/etc/service.d/ntpdate=userland/base/init/services/ntpdate \
 	/etc/service.d/homes=userland/base/init/services/homes \
+	/etc/service.d/prune_moved=userland/base/init/services/prune_moved \
 	/usr/libexec/make-homes=userland/base/init/make-homes
 
 INIT_SOURCES := \
