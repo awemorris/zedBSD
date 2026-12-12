@@ -2,7 +2,7 @@
 .SH NAME
 pkg \- install, remove and query packages
 .SH SYNOPSIS
-\fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
+\fBpkg\fR [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
 .br
 \fBpkg\fR [\fB\-r\fR \fIroot\fR] \fBinstall\fR [\fB\-f\fR] \fIname\fR ...
 .br
@@ -37,10 +37,13 @@ A package can also be taken from a repository: a web directory (or, for testing,
 .TP
 \fB\-r\fR \fIroot\fR
 Do everything under the directory \fIroot\fR instead of the running system: the packages' files, the records and \fB/etc/pkg.conf\fR are all taken relative to it, as DESTDIR does for a build. The installer uses it to fill a new system. \fIroot\fR is made if it is not there. The environment variable \fBPKG_ROOT\fR does the same. With a \fIroot\fR given a user other than the superuser may write, to a directory of that user's own.
+.TP
+\fB\-c\fR \fIconf\fR
+Read the settings from the file \fIconf\fR (as \fB/etc/pkg.conf\fR is read, see \fBFILES\fR) in place of \fB/etc/pkg.conf\fR under the root. The file is named as it is, not relative to \fIroot\fR, and has to exist. Its \fBARCH\fR and \fBABI\fR are the machine and ABI the packages must be made for, whatever the running system is, so that a package for another machine can be installed into a \fIroot\fR that is being made for it. Like \fB\-r\fR it is given before the command name.
 .SH COMMANDS
 .TP
 \fBinstall\fR [\fB\-f\fR] \fIfile.tar.gz\fR
-Install a package from a file. An operand with a slash or ending in \fB.tar.gz\fR or \fB.tgz\fR is a file (write \fB./name\fR for a file with another name); any other is the name of a package of the repository, see below. Before anything of the system is touched, \fBpkg\fR checks that the package is for this machine (the \fBarch\fR of its \fB+META\fR is \fBuname \-m\fR) and this ABI (\fBzedbsd:\fR and the major number of \fBuname \-r\fR), that the base ABI version it was built for (the \fBbase\-abi\fR key of its \fB+META\fR, see below) is not newer than the system's, that it is not installed already (use \fBupdate\fR to change its version), that the packages named in its \fBdepends\fR are installed, and that none of its files exists in the system or belongs to another package. It then unpacks the package into \fB/var/pkg/tmp\fR, compares each file's SHA-256 with the manifest, and moves the files into place with \fBrename\fR(2), which is why \fB/var/pkg\fR must be on the same file system as the files; the directories that are missing are made and recorded. A failure at any step puts back what was done. The record is written last.
+Install a package from a file. An operand with a slash or ending in \fB.tar.gz\fR or \fB.tgz\fR is a file (write \fB./name\fR for a file with another name); any other is the name of a package of the repository, see below. Before anything of the system is touched, \fBpkg\fR checks that the package is for this machine (the \fBarch\fR of its \fB+META\fR is \fBuname \-m\fR) and this ABI (\fBzedbsd:\fR and the major number of \fBuname \-r\fR), that the base ABI version it was built for (the \fBbase\-abi\fR key of its \fB+META\fR, see below) is not newer than the system's, that it is not installed already in another version (use \fBupdate\fR to change its version; a file of the version that is installed is said to be installed already and the command succeeds), that the packages named in its \fBdepends\fR are installed, and that none of its files exists in the system or belongs to another package. It then unpacks the package into \fB/var/pkg/tmp\fR, compares each file's SHA-256 with the manifest, and moves the files into place with \fBrename\fR(2), which is why \fB/var/pkg\fR must be on the same file system as the files; the directories that are missing are made and recorded. A failure at any step puts back what was done. The record is written last.
 .IP
 A path in the manifest that is not absolute, has a \fB.\fR or \fB..\fR component, or is outside the prefix, an archive member outside the prefix, and a file with a set-user-ID or set-group-ID bit, are refused.
 .IP

@@ -161,7 +161,9 @@ install_package_as(
 	const struct install_request *request)
 {
 	struct install_state state;
+	struct pkg_meta old;
 	int installed;
+	int difference;
 	int error;
 
 	/* Starts a fresh install. */
@@ -210,7 +212,16 @@ install_package_as(
 		if (error != 0)
 			goto cleanup;
 	} else if (installed) {
-		pkg_error("%s is already installed; use update to change its version", state.meta.name);
+		/* The same version is as good as installed now: nothing to do. */
+		error = db_load_meta(conf, state.meta.name, &old);
+		if (error != 0)
+			goto cleanup;
+		difference = strcmp(old.version, state.meta.version);
+		if (difference == 0) {
+			printf("%s-%s is already installed\n", state.meta.name, state.meta.version);
+			goto cleanup;
+		}
+		pkg_error("%s-%s is installed; use update to change its version", state.meta.name, old.version);
 		error = EEXIST;
 		goto cleanup;
 	}
