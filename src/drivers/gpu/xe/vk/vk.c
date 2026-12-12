@@ -170,9 +170,11 @@ drv_xe_vk_close(
 		return;
 
 	/*
-	 * Releases the objects the session left, forgets the tokens it
+	 * Releases the objects the session's operations shared (every batch
+	 * has run to its end) and the objects it left, forgets the tokens it
 	 * recorded, then releases the scratch and the session.
 	 */
+	drv_xe_gfx_session_close(session);
 	drv_xe_gfx_objects_release(session);
 	drv_xe_vk_object_forget(session);
 	kern_free(session->arena.base);

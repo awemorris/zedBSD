@@ -66,8 +66,10 @@ drv_xe_vk_dispatch(
 	if (reply_requested != 0U)
 		drv_i915_wire_reply_u32(reply, opcode);
 
-	/* Offers the command to the graphics objects. */
+	/* Offers the command to the graphics objects, then to the command recording. */
 	error = drv_xe_gfx_obj_dispatch(session, opcode, reader, reply, &handled);
+	if (handled == 0)
+		error = drv_xe_gfx_rec_dispatch(session, opcode, reader, reply, &handled);
 
 	/* A command the graphics path owned is finished, whatever it reported. */
 	if (handled != 0) {
