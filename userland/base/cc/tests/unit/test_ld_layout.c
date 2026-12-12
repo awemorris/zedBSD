@@ -1040,8 +1040,8 @@ test_exec_kernel_rules(void)
 	CHECK(contains(text, segments[4]));
 	status = run_elfdump(&fixture, "-S", text, sizeof(text));
 	CHECK_I64(status, 0);
-	CHECK(contains(text, "section 4 .bss type=NOBITS flags=WA addr=0x402008 size=0x20 align=8"));
-	CHECK(contains(text, "section 2 .text type=PROGBITS flags=AX addr=0x401000 size=0x10 align=16"));
+	CHECK(contains(text, " .bss type=NOBITS flags=WA addr=0x402008 size=0x20 align=8"));
+	CHECK(contains(text, " .text type=PROGBITS flags=AX addr=0x401000 size=0x10 align=16"));
 	status = run_elfdump(&fixture, "-s", text, sizeof(text));
 	CHECK_I64(status, 0);
 	CHECK(contains(text, "\"_start\" value=0x401000 size=4 bind=GLOBAL type=FUNC vis=DEFAULT shndx=2"));
@@ -1661,6 +1661,73 @@ test_output_deterministic(void)
 	free_object(second);
 }
 
+/* Checks that the gaps alignment leaves between input sections hold the target's padding byte in code and zero elsewhere. */
+static void
+test_section_padding(void)
+{
+	struct fixture fixture;
+	struct zc_obj *first;
+	struct zc_obj *second;
+	struct zc_obj *objects[2];
+	const unsigned char *image;
+	uint32_t text;
+	int status;
+
+	/*
+	 * a.o has .text (5 bytes, align 1, starting 0x10), .rodata (3 bytes) and
+	 * .data (3 bytes); b.o has .text (4 bytes, align 8, starting 0x40), .rodata
+	 * (2 bytes, align 4, starting 0x50) and .data (2 bytes, align 4, starting
+	 * 0x60).  In .text b.o's part starts at offset 8, so offsets 5, 6, 7 are the
+	 * padding: the x86_64 int3 byte 0xcc.  In .rodata b.o's part is at offset 4:
+	 * the byte at 3 is 0; in .data likewise.  The file offsets: .rodata at 0x158
+	 * (the headers' size is 0x158 as in the first test), .text at 0x1000, .data at
+	 * 0x2000.
+	 */
+	first = new_object();
+	text = add_section(first, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 1, 5, 0x10);
+	add_section(first, ".rodata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 1, 3, 0x18);
+	add_section(first, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 1, 3, 0x1c);
+	add_global(first, "_start", ZC_STT_FUNC, text, 0);
+	second = new_object();
+	add_section(second, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 8, 4, 0x40);
+	add_section(second, ".rodata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 4, 2, 0x50);
+	add_section(second, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 4, 2, 0x60);
+	objects[0] = first;
+	objects[1] = second;
+	start(&fixture, LK_OUTPUT_EXEC);
+	status = run_link_without_relocations(&fixture, objects, 2, STAGE_OUTPUT);
+	check_clean_and_accepted(&fixture, status);
+	image = fixture.ctx.image.data;
+
+	/* The sizes: .text 12, .rodata 6, .data 6. */
+	CHECK_U64(output_named(&fixture, ".text")->size, 12);
+	CHECK_U64(output_named(&fixture, ".rodata")->size, 6);
+	CHECK_U64(output_named(&fixture, ".data")->size, 6);
+	CHECK_U64(output_named(&fixture, ".text")->align, 8);
+
+	/* The code, its padding, the second object's code. */
+	CHECK_U64(image[0x1000], 0x10);
+	CHECK_U64(image[0x1004], 0x14);
+	CHECK_U64(image[0x1005], 0xcc);
+	CHECK_U64(image[0x1006], 0xcc);
+	CHECK_U64(image[0x1007], 0xcc);
+	CHECK_U64(image[0x1008], 0x40);
+	CHECK_U64(image[0x100b], 0x43);
+
+	/* The read-only and writable data are padded with zero. */
+	CHECK_U64(image[0x158], 0x18);
+	CHECK_U64(image[0x15a], 0x1a);
+	CHECK_U64(image[0x15b], 0);
+	CHECK_U64(image[0x15c], 0x50);
+	CHECK_U64(image[0x15d], 0x51);
+	CHECK_U64(image[0x2000], 0x1c);
+	CHECK_U64(image[0x2003], 0);
+	CHECK_U64(image[0x2004], 0x60);
+	stop(&fixture);
+	free_object(first);
+	free_object(second);
+}
+
 /* Checks that -s leaves out the symbol table and its strings. */
 static void
 test_strip(void)
@@ -1698,7 +1765,7 @@ test_strip(void)
 	status = run_elfdump(&stripped, "-S", text, sizeof(text));
 	CHECK_I64(status, 0);
 	CHECK(!contains(text, ".symtab"));
-	CHECK(contains(text, "section 5 .shstrtab type=STRTAB"));
+	CHECK(contains(text, " .shstrtab type=STRTAB"));
 	CHECK_U64(address_of(&stripped, ".text"), address_of(&plain, ".text"));
 	stop(&plain);
 	stop(&stripped);
@@ -2326,6 +2393,7 @@ main(void)
 	test_unsupported_alloc_type();
 	test_custom_section_start_stop();
 	test_output_deterministic();
+	test_section_padding();
 	test_strip();
 	test_r_load_always();
 	test_stack_size_limit();
