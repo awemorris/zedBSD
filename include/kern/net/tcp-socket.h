@@ -67,6 +67,11 @@ enum tcp_state {
 #define CONFIG_TCP_TEST_LOSS 0
 #endif
 
+/* Where the Eifel detection of a needless resend stands (tcp_socket.eifel_state). */
+#define TCP_EIFEL_NONE	0U
+#define TCP_EIFEL_ARMED	1U
+#define TCP_EIFEL_SENT	2U
+
 /* The loss detection timers a connection arms one at a time (loss_timer): none, the tail loss probe, RACK's reordering timer. */
 #define TCP_LOSS_TIMER_NONE	0U
 #define TCP_LOSS_TIMER_TLP	1U
@@ -234,6 +239,20 @@ struct tcp_socket {
 	 */
 	uint8_t sack_offered;
 	uint8_t sack_on;
+	/*
+	 * Timestamps (RFC 7323): ts_offered says this end's SYN carries the
+	 * option (an active open while net.tcp.timestamps is on, a passive one
+	 * when the peer's SYN did too), and ts_on that both ends offered it,
+	 * after which every segment but a reset carries it.  The TSval this
+	 * end sends is the millisecond clock plus ts_offset, a value of the
+	 * four-tuple (section 7.1); ts_recent is the peer's TSval to echo,
+	 * taken at ts_recent_ticks (PAWS no longer trusts one 24 days old).
+	 */
+	uint8_t ts_offered;
+	uint8_t ts_on;
+	uint32_t ts_offset;
+	uint32_t ts_recent;
+	uint64_t ts_recent_ticks;
 	/* The order the next resend of a loss takes (tcp_pending.resend_order). */
 	uint16_t resend_serial;
 	/*
@@ -620,6 +639,17 @@ struct tcp_socket {
 	uint32_t frto_recover;
 	uint32_t frto_resent_end;
 	uint32_t frto_allow;
+	/*
+	 * Eifel detection (RFC 3522) with timestamps: eifel_state 1 waits for
+	 * the first resend of a cut that may be undone, 2 for the
+	 * acknowledgement of that resend (the segment ending at eifel_end),
+	 * which went with a TSval of eifel_ts or later; an acknowledgement
+	 * echoing an earlier one answers the segment sent before it, so the
+	 * resend was needless (TCP_EIFEL_*).
+	 */
+	unsigned eifel_state;
+	uint32_t eifel_ts;
+	uint32_t eifel_end;
 	/*
 	 * NewReno's recovery (RFC 6582, ws220-p005): duplicate_acks counts the
 	 * duplicate acknowledgements in a row; the third starts a fast

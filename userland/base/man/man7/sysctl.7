@@ -760,7 +760,7 @@ and a name the kernel does not have with
 .BR ESRCH .
 A socket that already exists keeps its own.
 .TP
-.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart " (32-bit integer)"
+.BR net.tcp.rack ", " net.tcp.frto ", " net.tcp.slow_start_after_idle ", " net.tcp.pacing ", " net.tcp.hystart ", " net.tcp.timestamps " (32-bit integer)"
 TCP's switches, each 0 (off) or 1 (on), which every connection follows from
 its next decision on.
 .B net.tcp.rack
@@ -781,6 +781,14 @@ than send them in bursts.
 (1 by default) has the first slow start of a connection end early, through a
 slower Conservative Slow Start, when the round trip grows as a queue builds
 (HyStart++, RFC 9406), rather than only at the first loss.
+.B net.tcp.timestamps
+(1 by default) has a new connection offer the timestamps option and use it
+when the peer offers it too (RFC 7323): it times the round trip where a
+resend leaves no other sample, drops old duplicates of a fast connection's
+segments (PAWS),
+and shows a resend needless when the acknowledgement echoes the time of the
+segment sent before it (Eifel, RFC 3522), whose window cut is then undone.
+A connection already open keeps what its handshake chose.
 The superuser sets one by writing 0 or 1 as 4 bytes; another value fails with
 .BR EINVAL .
 .TP
