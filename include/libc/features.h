@@ -37,6 +37,37 @@
 #endif
 
 /*
+ * Whether the names a later ISO C revision added to the C90 headers are
+ * shown.  A strict compilation (-std=c89 or -ansi, which define
+ * __STRICT_ANSI__) sees only the names of the revision it asks for, so a
+ * C90 program may use the later names itself.  A POSIX feature-test macro
+ * asks for the revision that POSIX version is built on: C99 for
+ * POSIX.1-2001 and later, C17 for POSIX.1-2024.  C++ and the compilers'
+ * default modes see every name.
+ */
+#if defined(__cplusplus) || !defined(__STRICT_ANSI__)
+#define __LIBC_C99_VISIBLE	1
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
+#define __LIBC_C99_VISIBLE	1
+#elif defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
+#define __LIBC_C99_VISIBLE	1
+#elif defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 600
+#define __LIBC_C99_VISIBLE	1
+#else
+#define __LIBC_C99_VISIBLE	0
+#endif
+
+#if defined(__cplusplus) || !defined(__STRICT_ANSI__)
+#define __LIBC_C11_VISIBLE	1
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define __LIBC_C11_VISIBLE	1
+#elif __KERN_POSIX_2024_VISIBLE
+#define __LIBC_C11_VISIBLE	1
+#else
+#define __LIBC_C11_VISIBLE	0
+#endif
+
+/*
  * POSIX.1-2024 system interfaces,
  */
 #define _POSIX_VERSION			202405L
