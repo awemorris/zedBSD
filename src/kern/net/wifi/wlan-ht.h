@@ -214,6 +214,67 @@ struct wlan_ht_wmm_parameter {
 	struct wlan_link_edca edca[WLAN_LINK_AC_COUNT];
 };
 
+/*
+ * A channel switch the access point announced.
+ *
+ * mode is the Channel Switch Mode (1 asks the stations to stop sending until
+ * the switch), new_channel the channel it moves to and count the number of
+ * beacon intervals until it does (0 meaning at any time).  An Extended
+ * Channel Switch Announcement also names the operating class of the new
+ * channel, which has_operating_class says is valid.  An instance is a value
+ * the parser fills and the station copies.
+ */
+struct wlan_channel_switch {
+	uint8_t mode;
+	uint8_t new_channel;
+	uint8_t count;
+	uint8_t operating_class;
+	uint8_t has_operating_class;
+	uint8_t reserved[3];
+};
+
+/*
+ * The width a Notify Channel Width or Operating Mode Notification frame
+ * leaves the link.
+ *
+ * kind says which of the two frames it was, width_code the widest channel
+ * the frame allows in the encoding of the link's width code, and rx_nss the
+ * number of streams the access point receives when has_nss says the frame
+ * names it (an Operating Mode Notification that does not describe
+ * beamformed streams).
+ */
+struct wlan_ht_width_notice {
+	uint8_t kind;
+	uint8_t width_code;
+	uint8_t rx_nss;
+	uint8_t has_nss;
+};
+
+/* The frames a width notice can come from. */
+#define WLAN_HT_NOTICE_NOTIFY_CHANNEL_WIDTH 1U
+#define WLAN_HT_NOTICE_OPERATING_MODE 2U
+
+/*
+ * What the access point's present operation changes of a link: nothing, a
+ * channel narrower than the link, or a different centre channel at the
+ * link's width.
+ */
+#define WLAN_HT_CHANGE_NONE 0U
+#define WLAN_HT_CHANGE_NARROWED 1U
+#define WLAN_HT_CHANGE_CENTER 2U
+
+/*
+ * The verdict of comparing the access point's operation with a link: the
+ * change, and the width code and centre channel the access point's
+ * elements give at the link's width (the centre is 0 when they give none).
+ */
+struct wlan_ht_operation_change {
+	uint8_t reason;
+	uint8_t ap_width_code;
+	uint8_t ap_center_channel;
+	uint8_t reserved;
+};
+
 int
 wlan_ht_elements_collect(
 	const uint8_t *body,
@@ -298,5 +359,35 @@ wlan_ht_link_negotiate(
 	const struct wlan_ht_elements *access_point,
 	uint8_t channel,
 	struct wlan_link_capabilities *link);
+
+int
+wlan_ht_channel_switch_find(
+	const uint8_t *elements,
+	size_t length,
+	struct wlan_channel_switch *result);
+
+int
+wlan_ht_channel_switch_action_parse(
+	const uint8_t *frame,
+	size_t length,
+	struct wlan_channel_switch *result);
+
+int
+wlan_ht_operating_class_band(
+	uint8_t operating_class,
+	unsigned *band);
+
+int
+wlan_ht_width_notice_parse(
+	const uint8_t *frame,
+	size_t length,
+	struct wlan_ht_width_notice *notice);
+
+int
+wlan_ht_operation_compare(
+	const struct wlan_link_capabilities *link,
+	const struct wlan_ht_operation *ht_operation,
+	const struct wlan_ht_vht_operation *vht_operation,
+	struct wlan_ht_operation_change *change);
 
 #endif
