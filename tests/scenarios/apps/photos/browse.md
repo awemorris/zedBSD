@@ -29,7 +29,7 @@ Photos は library が変わる度（自分の取り込み・保存も）に読�
 助けは読み直しが止むのを待ってから操作する。
 
 ## 操作と確認
-1. 操作: user として `/bin/photos --import=/home/user/AATPhotos`。
+1. 操作: user として `/usr/bin/photos --import=/home/user/AATPhotos`。
    確認事項: 取り込みと一覧。正解: `PHOTOS MEDIA done imported=1 error=0 snapshot=0`。metadata.db に 9 枚が 1 つずつ、`path` が
    `Files/2026/09/20/lake.jpg`・`Files/2026/09/12/hill.jpg`・`Files/2026/08/30/sea.jpg`・`Files/2026/08/03/cake.jpg`・`Files/2026/08/01/park.jpg`・
    `Files/2026/07/05/garden.jpg`、PNG・GIF・壊れた JPEG は `Files/<取り込んだ日>/`。`Files` の下に 9 つ、`~/AATPhotos` に 9 つ。
@@ -47,7 +47,7 @@ Photos は library が変わる度（自分の取り込み・保存も）に読�
 5. 操作: Esc、Space、待つ、Space、Esc。
    確認事項: slideshow。正解: `PHOTOS BACK photo=<sea>`、`PHOTOS SLIDESHOW on=1 photo=<sea>`、3 秒ごとに `PHOTOS SLIDE photo=<sea+1>`・
    `PHOTOS SLIDE photo=<sea+2>`、`PHOTOS SLIDESHOW on=0`。確認方法: log、撮影。
-6. 操作: grid を最後まで scroll し（view は見せた写真の縮小画像だけを作るので、7 月の行を見せて全部を cache に入れる）、Photos を閉じ、もう一度 `/bin/photos --import=/home/user/AATPhotos`、読み直しが止んでから左の album（Sea）を click。
+6. 操作: grid を最後まで scroll し（view は見せた写真の縮小画像だけを作るので、7 月の行を見せて全部を cache に入れる）、Photos を閉じ、もう一度 `/usr/bin/photos --import=/home/user/AATPhotos`、読み直しが止んでから左の album（Sea）を click。
    確認事項: 重複・読み戻し・cache。正解: `PHOTOS MEDIA done imported=1 error=0 snapshot=0`、metadata.db の sha256 が閉じた時と同じ、
    `Files` の下は 9 つのまま、`PHOTOS LIST list=2 album=0`、`~/.cache/keiland/photos` に `<id>.ppm` が 8 つ（壊れた file の他）。確認方法: log、cksum -a sha256（zedBSD に sha256sum は無い）、ls、撮影。
 
