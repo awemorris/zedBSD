@@ -1,0 +1,345 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The assembler: statements, directives, expressions, symbols and fixups
+ * over an ELF relocatable object, with each CPU's instruction syntax and
+ * encoding behind struct as_target_ops.
+ *
+ * The syntax is the one the compiler writes and the tree's .S files use
+ * (AT&T for x86_64).  Branches are never relaxed: x86_64 branches and
+ * calls are always rel32, the other CPUs have fixed-size instructions.
+ * The part after "Internal to the assembler" is shared by the as_*.c files
+ * and the CPU encoders.
+ */
+
+#ifndef ZCC_AS_AS_H
+#define ZCC_AS_AS_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "lib/zc.h"
+#include "lib/zc_obj.h"
+#include "lib/zc_target.h"
+
+/*
+ * One operand expression after parsing: symbol plus constant, a constant, or a
+ * symbol difference.
+ */
+struct as_expr {
+	uint32_t symbol;		/* the assembler's symbol id (1-based, as_symbol_lookup), or 0; temporaries never reach zc_obj */
+	uint32_t minus_symbol;		/* symbol subtracted (A - B), or 0 */
+	int64_t value;
+	int is_constant;		/* no symbols remain */
+	unsigned modifier;		/* target modifier such as @PLT, @GOTPCREL, :lo12:, %pcrel_hi; 0 none */
+};
+
+/*
+ * A fixup the encoder asks for: patch size bytes at offset of the current
+ * section, or emit a relocation.
+ */
+struct as_fixup {
+	uint64_t offset;		/* within the section */
+	uint32_t reloc_type;		/* the machine's R_* number to emit if unresolved */
+	struct as_expr expr;
+	int pc_relative;
+	unsigned size;
+	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL: a temporary target stays a local symbol (riscv64 %pcrel_lo) */
+};
+
+#define AS_FIXUP_KEEP_SYMBOL	1U
+
+struct as_ctx;				/* assembler state: object, current section, symbols, diag */
+struct as_lexer;			/* line tokenizer */
+
+/*
+ * The interface each CPU's assembler part implements: instructions, fixup
+ * application, modifiers, directives, data relocations and code padding.
+ */
+struct as_target_ops {
+	const struct zc_target *target;
+	const char *comment_chars;	/* "#" for x86_64 and riscv64, "//" also accepted for arm64 */
+	/* Parses and encodes one instruction line (mnemonic already read). Appends bytes and fixups. 0, or -1 after a diagnostic. */
+	int (*instruction)(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+	/* Patches a fixup that resolved inside the object (same section, PC-relative), or checks range. 0 patched, 1 keep it as a relocation anyway (arm64 ADR_PREL_PG_HI21, riscv64 %pcrel_hi), or -1 after a diagnostic. */
+	int (*apply_fixup)(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
+	/* Parses a target modifier after '@' or around an expression; 0 when the name is unknown. */
+	unsigned (*modifier)(const char *name);
+	/* Handles a target directive; 1 handled, 0 not a directive of this target, -1 error (diagnosed). */
+	int (*directive)(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
+	/* The relocation for a data directive of `size` bytes, absolute or PC-relative, with an optional modifier; 0 when none exists. */
+	uint32_t (*data_reloc)(unsigned size, int pc_relative, unsigned modifier);
+	/* Fills `size` bytes of padding in an executable section with no-ops; -1 when size cannot be filled. */
+	int (*fill_code)(unsigned char *out, size_t size);
+};
+
+/*
+ * Returns the assembler part of arch, or NULL when the tools have none.
+ */
+const struct as_target_ops *as_target_ops_for(enum zc_arch arch);
+
+/*
+ * Assembles a source text for target into obj.
+ *
+ * Line markers "# line "file"" set the positions of later messages.  The
+ * text is untrusted: every error is diagnosed and assembly goes on to the
+ * end.  Returns 0, or -1 when errors were reported.
+ */
+int as_assemble(const char *source_name, const char *text, size_t length, const struct zc_target *target, struct zc_obj *obj, struct zc_diag *diag);
+
+/*
+ * Token kinds of a statement's text.
+ */
+enum as_token_kind {
+	AS_TOK_END,		/* end of the statement */
+	AS_TOK_NAME,
+	AS_TOK_NUMBER,
+	AS_TOK_LOCAL_REF,	/* "1b", "2f" */
+	AS_TOK_STRING,
+	AS_TOK_PUNCT
+};
+
+/* Two-character punctuators, as values of as_token.punct beyond single characters. */
+#define AS_PUNCT_SHL	256	/* << */
+#define AS_PUNCT_SHR	257	/* >> */
+
+/*
+ * One token of a statement.
+ */
+struct as_token {
+	enum as_token_kind kind;
+	const char *text;		/* points into the statement text; not terminated */
+	size_t length;
+	uint64_t number;		/* NUMBER, and the label number of LOCAL_REF */
+	int forward;			/* LOCAL_REF: 1 for 'f', 0 for 'b' */
+	int punct;			/* PUNCT: the character, or AS_PUNCT_* */
+	char *string;			/* STRING: decoded bytes, malloc'd by the lexer, freed at the next token */
+	size_t string_length;
+};
+
+/*
+ * A cursor over one statement.
+ */
+struct as_lexer {
+	const char *text;
+	size_t length;
+	size_t position;
+	struct zc_loc loc;		/* line of the statement; column is updated per token */
+	struct as_token peeked;
+	int has_peeked;
+	struct zc_diag *diag;
+	char *string_buffer;		/* the last decoded string */
+};
+
+
+/*
+ * Starts a cursor over one statement of length bytes at text.
+ */
+void as_lex_init(struct as_lexer *lex, const char *text, size_t length, const struct zc_loc *loc, struct zc_diag *diag);
+
+/*
+ * Frees the string a cursor decoded last.
+ */
+void as_lex_free(struct as_lexer *lex);
+
+/*
+ * 0, or -1 after a diagnostic (bad number, bad escape).
+ */
+int as_lex_next(struct as_lexer *lex, struct as_token *token);
+
+/*
+ * Reads the next token without consuming it: 0, or -1 after a diagnostic.
+ */
+int as_lex_peek(struct as_lexer *lex, struct as_token *token);
+
+/*
+ * 1 and consumes when the next token is that punctuator.
+ */
+int as_lex_accept(struct as_lexer *lex, int punct);
+
+/*
+ * 1 when only AS_TOK_END remains.
+ */
+int as_lex_at_end(struct as_lexer *lex);
+
+/*
+ * Services the core gives to the CPU's instruction and directive callbacks.
+ */
+
+/*
+ * Returns the diagnostic sink of the assembly.
+ */
+struct zc_diag *as_diag(struct as_ctx *ctx);
+
+/*
+ * Returns the location of the current statement.
+ */
+const struct zc_loc *as_location(const struct as_ctx *ctx);
+
+/*
+ * Returns the target being assembled for.
+ */
+const struct zc_target *as_target(const struct as_ctx *ctx);
+
+/*
+ * 0, or -1 after a diagnostic.
+ */
+int as_parse_expr(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
+
+/*
+ * Appends size bytes to the current section.
+ */
+void as_emit_bytes(struct as_ctx *ctx, const unsigned char *bytes, size_t size);
+
+/*
+ * Current section offset.
+ */
+uint64_t as_offset(const struct as_ctx *ctx);
+
+/*
+ * Fixup->offset is a section offset.
+ */
+void as_add_fixup(struct as_ctx *ctx, const struct as_fixup *fixup);
+
+/*
+ * Zc_obj section index.
+ */
+uint32_t as_current_section(const struct as_ctx *ctx);
+
+/*
+ * Assembler symbol id (>= 1), created undefined when new.
+ */
+uint32_t as_symbol_lookup(struct as_ctx *ctx, const char *name, size_t length);
+
+/*
+ * Defines at the current location; -1 when already defined.
+ */
+int as_symbol_define_here(struct as_ctx *ctx, uint32_t symbol);
+
+/*
+ * Target state such as riscv64 rvc/relax.
+ */
+void as_set_flag(struct as_ctx *ctx, unsigned flag, int value);
+
+/*
+ * Returns a target flag set with as_set_flag: 1 or 0.
+ */
+int as_get_flag(const struct as_ctx *ctx, unsigned flag);
+
+/*
+ * Target integer state, slot < AS_TARGET_STATE_SLOTS; 0 initially.
+ */
+int64_t as_get_state(const struct as_ctx *ctx, unsigned slot);
+
+/*
+ * Sets a target integer state slot (slot < AS_TARGET_STATE_SLOTS).
+ */
+void as_set_state(struct as_ctx *ctx, unsigned slot, int64_t value);
+
+/* Assembles with an explicit operation table (tests use a toy table). */
+int as_assemble_ops(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, struct zc_obj *obj, struct zc_diag *diag);
+
+/*
+ * Carries out one core directive (name without the leading '.').
+ *
+ * Returns 1 when handled, or -1 after a diagnostic; an unknown directive
+ * is the error "unknown directive".
+ */
+int as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
+
+/*
+ * Finishes an assembly: resolves every fixup, .size and .set, and writes
+ * the symbols and relocations into the object: 0, or -1 after diagnostics.
+ */
+int as_finish(struct as_ctx *ctx);
+
+/*
+ * Runs the as program: the command line as main receives it, the exit
+ * status as main returns it (0, 1 for an assembly or I/O error, 2 for a
+ * usage error).
+ */
+int as_main(int argc, char **argv);
+
+/*
+ * Internal to the assembler.
+ */
+
+/*
+ * The assembler's view of one symbol.
+ */
+struct as_symbol {
+	const char *name;		/* interned; the internal name for numeric-label instances */
+	int defined;
+	uint32_t section;		/* zc_obj section, ZC_OBJ_ABS, ZC_OBJ_UNDEF, ZC_OBJ_COMMON */
+	uint64_t value;			/* section offset, absolute value, or COMMON alignment */
+	uint64_t size;
+	unsigned char binding;		/* ZC_STB_LOCAL until .globl / .weak */
+	unsigned char type;		/* ZC_STT_NOTYPE until .type */
+	unsigned char visibility;	/* ZC_STV_DEFAULT until .hidden etc. */
+	int binding_explicit;		/* .globl, .weak or .local seen */
+	int temporary;			/* .L names, numeric labels, '.': never in .symtab */
+	int referenced;			/* used by an expression */
+	int keep;			/* a relocation needs this temporary as a symbol (AS_FIXUP_KEEP_SYMBOL) */
+	int has_size_expr;
+	struct as_expr size_expr;	/* .size, evaluated at the end */
+	int equated;			/* .set / = to a non-constant expression */
+	struct as_expr equ_expr;
+	uint32_t obj_index;		/* zc_obj symbol index once written, else 0 */
+	struct zc_loc defined_at;
+};
+
+/*
+ * A fixup with the section and the place it was written.
+ */
+struct as_pending_fixup {
+	uint32_t section;
+	struct as_fixup fixup;
+	struct zc_loc loc;
+};
+
+/*
+ * A numeric local label's definitions so far.
+ */
+struct as_numeric_label {
+	uint64_t number;
+	uint32_t count;			/* definitions seen */
+	struct zc_vec instances;	/* uint32_t symbol ids, index k = instance k (reserved forward ones too) */
+};
+
+#define AS_SECTION_STACK_MAX 16
+
+/* Integer state slots a target may keep across statements (riscv64: .option push depth, label counters). */
+#define AS_TARGET_STATE_SLOTS 8
+
+/*
+ * The whole assembler state for one source: object, sections, symbols, fixups
+ * and target state. It lives for one assembly.
+ */
+struct as_ctx {
+	const struct zc_target *target;
+	const struct as_target_ops *ops;
+	struct zc_obj *obj;
+	struct zc_diag *diag;
+	struct zc_intern names;
+	struct zc_vec symbols;		/* struct as_symbol; id = index + 1 */
+	struct zc_hash symbol_index;	/* name -> id cast to void * */
+	struct zc_vec numeric_labels;	/* struct as_numeric_label */
+	struct zc_vec fixups;		/* struct as_pending_fixup, in the order written */
+	uint32_t current;		/* zc_obj section */
+	uint32_t previous;		/* for .previous */
+	uint32_t section_stack[AS_SECTION_STACK_MAX];
+	unsigned section_depth;
+	uint32_t *section_symbols;	/* zc_obj section -> its STT_SECTION symbol, filled at the end */
+	struct zc_loc loc;		/* current statement */
+	const char *file_symbol;	/* .file name, or NULL */
+	unsigned flags;			/* as_set_flag bits */
+	int64_t target_state[AS_TARGET_STATE_SLOTS];	/* as_set_state values, all 0 at the start */
+};
+
+#endif
