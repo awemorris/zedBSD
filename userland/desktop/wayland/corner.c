@@ -106,7 +106,7 @@ static const struct corner_target corner_targets[2] = {
 	},
 	[CORNER_LEFT] = {
 		"chromium", "org.chromium.Chromium", "chromium",
-		"/usr/bin/chromium", "/usr/bin/chromium",
+		"/usr/local/bin/chromium", "/usr/local/bin/chromium",
 		"Chromium", 0
 	}
 };

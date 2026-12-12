@@ -318,5 +318,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	noto-color-emoji \
 	ca-certificates \
 	mview \
-	zgears \
-	chromium
+	zgears
+
+# Taken from the package repository into the root's tree (mk/image-packages.mk).
+CONFIG_IMAGE_PACKAGES             += chromium
