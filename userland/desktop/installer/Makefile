@@ -10,6 +10,8 @@ INSTALLER_SOURCES := \
 	userland/desktop/installer/main.c \
 	userland/desktop/installer/helper.c \
 	userland/desktop/installer/catalog.c \
+	userland/desktop/installer/packages.c \
+	userland/desktop/installer/admin/release.c \
 	userland/desktop/installer/disk.c \
 	userland/desktop/installer/flow.c \
 	userland/desktop/installer/screens.c \

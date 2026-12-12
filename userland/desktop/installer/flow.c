@@ -1231,6 +1231,8 @@ flow_download_ended(
 
 	/* The catalog of the system downloaded. */
 	error = inst_catalog_read(&app->catalog);
+	inst_packages_read(app);
+	inst_log("PACKAGES list=[%s]", app->packages);
 	inst_log("CATALOG error=%d units=%u items=%u licenses=%u", error, app->catalog.unit_count, app->catalog.item_count,
 		 app->catalog.license_count);
 	if (error != 0 || !app->catalog.read) {
@@ -1764,16 +1766,20 @@ flow_install(
 			error = flow_append(request, INST_REQUEST_MAX, &used, " autologin no");
 	}
 
-	/* The hostname, and the end of the request. */
+	/* The hostname, whether the helper installs its default packages, and the end of the request. */
 	if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "hostname", app->hostname.text);
+	if (error == 0 && app->packages[0] != '\0' && app->packages_chosen)
+		error = flow_append(request, INST_REQUEST_MAX, &used, " packages yes");
+	else if (error == 0)
+		error = flow_append(request, INST_REQUEST_MAX, &used, " packages no");
 	if (error == 0)
 		error = flow_append(request, INST_REQUEST_MAX, &used, "\n");
 
 	/* The progress, and the request (the passwords forgotten once sent). */
 	(void)snprintf(app->installed_user, sizeof(app->installed_user), "%s", app->user.text);
 	app->step = 0;
-	app->steps = 10;
+	app->steps = 11;
 	app->step_name[0] = '\0';
 	app->bytes_done = 0;
 	app->bytes_total = 0;

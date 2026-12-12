@@ -24,6 +24,7 @@
 
 #include "payload.h"
 #include "probe.h"
+#include "release.h"
 #include "target.h"
 #include "unpack.h"
 
@@ -39,6 +40,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +63,7 @@
 #define SESSION_SWAPON		"/sbin/swapon"
 #define SESSION_SWAPOFF		"/sbin/swapoff"
 #define SESSION_EFIBOOT		"/sbin/efiboot"
+#define SESSION_PKG		"/usr/sbin/pkg"
 
 /* Where the new root and the ESP are mounted while they are written. */
 #define SESSION_TARGET		PAYLOAD_DIRECTORY "/target"
@@ -97,6 +100,24 @@
 /* The room the root keeps besides what is installed on it. */
 #define SESSION_ROOT_SPARE	(1ULL << 30)
 
+/*
+ * The room the default packages take besides the units.  The index does
+ * not carry the size of a package; Chromium, the default, is about 420 MiB
+ * installed, and its package file stays in /var/pkg/cache of the new root
+ * (about 200 MiB) with the packages it needs.
+ */
+#define SESSION_PACKAGES_BYTES	(768ULL << 20)
+
+/* The seconds the packages' installation may take (it downloads them), and the longest line of pkg's output kept. */
+#define SESSION_PACKAGES_SECONDS	7200U
+#define SESSION_PACKAGES_LINE	1024U
+
+/* The longest text of a failure the step describes itself. */
+#define SESSION_FAIL_TEXT	192U
+
+/* The environment pkg runs with: only a search path. */
+#define SESSION_PKG_PATH	"PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+
 /* The seconds a trial swapon or swapoff of the new swap file may take. */
 #define SESSION_SWAP_SECONDS	30U
 
@@ -111,7 +132,7 @@
 #define SESSION_TRIES		3U
 
 /* The steps of an installation. */
-#define SESSION_STEPS		10U
+#define SESSION_STEPS		11U
 
 /* The most arguments a program is run with, and the longest output read from one. */
 #define SESSION_ARGUMENTS_MAX	32U
@@ -157,6 +178,9 @@ struct session_installation {
 	FILE *files;
 	int loader_own;
 	char loader_place[SESSION_PATH_MAX];
+	char packages[RELEASE_PACKAGES_MAX];
+	char output_line[SESSION_FAIL_TEXT];
+	char fail_text[SESSION_FAIL_TEXT];
 };
 
 static void session_say(struct admin_session *session, const char *format, ...);
@@ -198,6 +222,10 @@ static int session_install_mount(struct session_installation *installation);
 static int session_install_unpack(struct session_installation *installation);
 static int session_entry_done(void *context, const char *path, enum unpack_kind kind, uint64_t bytes);
 static int session_unpack_unit(struct session_installation *installation, unsigned unit);
+static int session_install_packages(struct session_installation *installation);
+static int session_packages_spawn(char *const argument[], int *output, pid_t *child);
+static int session_packages_watch(struct session_installation *installation, int output, pid_t child, int *status);
+static void session_packages_line(struct session_installation *installation, const char *line);
 static int session_install_records(struct session_installation *installation);
 static int session_install_boot_files(struct session_installation *installation);
 static int session_install_settings(struct session_installation *installation);
@@ -353,36 +381,46 @@ session_install(
 
 	/* Runs the unpack step once the new root is mounted. */
 	if (error == 0) {
-		step = "settings";
+		step = "packages";
 		session_step(session, 7, step);
+		error = session_install_packages(installation);
+	}
+
+	/* Runs the packages step once the units are unpacked; a failure of it stops the installation. */
+	if (error == 0) {
+		step = "settings";
+		session_step(session, 8, step);
 		error = session_install_settings(installation);
 	}
 
-	/* Runs the settings step once the units are unpacked. */
+	/* Runs the settings step once the packages are installed. */
 	if (error == 0) {
 		step = "sync";
-		session_step(session, 8, step);
+		session_step(session, 9, step);
 		error = session_install_release_root(installation);
 	}
 
 	/* Runs the sync step once the settings are written. */
 	if (error == 0) {
 		step = "esp";
-		session_step(session, 9, step);
+		session_step(session, 10, step);
 		error = session_install_esp(installation);
 	}
 
 	/* Runs the ESP step once the root has been released. */
 	if (error == 0) {
 		step = "finish";
-		session_step(session, 10, step);
+		session_step(session, 11, step);
 		error = session_install_release_esp(installation);
 	}
 
 	/* A failure: nothing is left mounted, and the installer is told where it stopped. */
 	if (error != 0) {
 		session_install_cleanup(installation);
-		session_fail(session, step, error, strerror(error));
+		if (installation->fail_text[0] != '\0')
+			session_fail(session, step, error, installation->fail_text);
+		else
+			session_fail(session, step, error, strerror(error));
 		free(installation);
 		return error;
 	}
@@ -2049,6 +2087,14 @@ session_install_check(
 		installation->total_entries += index->unit[slot].entries;
 	}
 
+	/* The default packages from the helper's settings, unless the person left them out; a bad settings file stops before any write. */
+	installation->packages[0] = '\0';
+	if (request->install.packages) {
+		error = payload_packages(installation->packages, sizeof(installation->packages));
+		if (error != 0)
+			return error;
+	}
+
 	/* The disk as the final page showed it. */
 	error = session_disk_load(&request->disk, &found);
 	if (error != 0) {
@@ -2209,7 +2255,7 @@ session_install_chosen_layout(
 
 /*
  * Checks the root's size: what is installed and a tenth more,
- * the swap file, and 1 GiB; the inodes for the entries and a fifth more.
+ * the swap file, 1 GiB, and the allowance of the default packages; the inodes for the entries and a fifth more.
  */
 static int
 session_install_size(
@@ -2238,6 +2284,8 @@ session_install_size(
 	root_bytes = installation->root.sectors * disk->sector_bytes;
 	needed = installation->total_bytes + installation->total_bytes / 10U;
 	needed += installation->swapfile_bytes + SESSION_ROOT_SPARE;
+	if (installation->packages[0] != '\0')
+		needed += SESSION_PACKAGES_BYTES;
 	if (root_bytes < needed) {
 		syslog(LOG_NOTICE, "root of %llu bytes, %llu needed", (unsigned long long)root_bytes, (unsigned long long)needed);
 		return ENOSPC;
@@ -2729,7 +2777,301 @@ session_install_boot_files(
 }
 
 /*
- * Step 7: the installed system's settings: its user and both
+ * Step 7: the default packages, installed into the new root by the live
+ * system's pkg (pkg -r ROOT install NAMES).  pkg downloads them with
+ * fetch, so this needs the network the installer already uses.  Its
+ * output goes to the log.  A failure, or a pkg that cannot run, stops the
+ * installation.
+ */
+static int
+session_install_packages(
+	struct session_installation *installation)
+{
+	char *argument[SESSION_ARGUMENTS_MAX];
+	char names[RELEASE_PACKAGES_MAX];
+	pid_t child;
+	int output;
+	int status;
+	int canceled;
+	int error;
+
+	/* No fail text of its own until a failure makes one. */
+	installation->fail_text[0] = '\0';
+	installation->output_line[0] = '\0';
+
+	/* Nothing to install: the person left the packages out, or the settings name none. */
+	if (installation->packages[0] == '\0') {
+		canceled = session_look_for_cancel(installation->session);
+		if (canceled)
+			return ECANCELED;
+
+		/* Succeeded: no package was asked for. */
+		return 0;
+	}
+
+	/* The command: pkg -r the new root install each name. */
+	error = release_packages_argument(SESSION_PKG, SESSION_TARGET, installation->packages, names, sizeof(names), argument, SESSION_ARGUMENTS_MAX);
+	if (error != 0)
+		return error;
+
+	/* Starts pkg with its output into a pipe. */
+	error = session_packages_spawn(argument, &output, &child);
+	if (error != 0) {
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "cannot run %s: %s", SESSION_PKG, strerror(error));
+		return error;
+	}
+
+	/* Reads its output to the end, and waits for it. */
+	error = session_packages_watch(installation, output, child, &status);
+	if (error == ETIMEDOUT) {
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "installing the packages took too long");
+		return error;
+	}
+	if (error != 0)
+		return error;
+
+	/* Only an ordinary exit with status 0 is an installation. */
+	if (status != 0) {
+		if (status < 0)
+			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "pkg was ended by a signal: %s", installation->output_line);
+		else
+			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "pkg failed (status %d): %s", status, installation->output_line);
+		return EIO;
+	}
+
+	/* Cancelled: taken at the end of the step. */
+	canceled = session_look_for_cancel(installation->session);
+	if (canceled)
+		return ECANCELED;
+
+	/* Succeeded: the default packages are in the new root. */
+	return 0;
+}
+
+/*
+ * Starts pkg with a search path alone as its environment, no input, and
+ * its output and errors into a pipe whose reading end is given back.  The
+ * signals the helper ignores are restored to their defaults for it.
+ * Returns 0 or an errno value.
+ */
+static int
+session_packages_spawn(
+	char *const argument[],
+	int *output,
+	pid_t *child)
+{
+	static char *const environment[2] = { SESSION_PKG_PATH, NULL };
+	posix_spawn_file_actions_t actions;
+	posix_spawnattr_t attributes;
+	sigset_t defaults;
+	int pipe_ends[2];
+	int error;
+
+	/* The pipe of the output. */
+	error = pipe2(pipe_ends, O_CLOEXEC);
+	if (error != 0)
+		return errno;
+
+	/* No input, and the pipe as both outputs; the pipe's ends close in the child on their own (close-on-exec). */
+	posix_spawn_file_actions_init(&actions);
+	error = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+	if (error == 0)
+		error = posix_spawn_file_actions_adddup2(&actions, pipe_ends[1], 1);
+	if (error == 0)
+		error = posix_spawn_file_actions_adddup2(&actions, pipe_ends[1], 2);
+
+	/* The signals the helper ignores are ignored by nobody else. */
+	posix_spawnattr_init(&attributes);
+	sigemptyset(&defaults);
+	sigaddset(&defaults, SIGPIPE);
+	sigaddset(&defaults, SIGHUP);
+	sigaddset(&defaults, SIGINT);
+	sigaddset(&defaults, SIGTERM);
+	if (error == 0)
+		error = posix_spawnattr_setsigdefault(&attributes, &defaults);
+	if (error == 0)
+		error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
+
+	/* Starts the program, then lets go of what the call needed; the writing end belongs to the child now. */
+	if (error == 0)
+		error = posix_spawn(child, argument[0], &actions, &attributes, argument, environment);
+	posix_spawn_file_actions_destroy(&actions);
+	posix_spawnattr_destroy(&attributes);
+	close(pipe_ends[1]);
+	if (error != 0) {
+		close(pipe_ends[0]);
+		return error;
+	}
+
+	/* The helper keeps the reading end. */
+	*output = pipe_ends[0];
+
+	/* Succeeded: pkg runs. */
+	return 0;
+}
+
+/*
+ * Reads pkg's output line by line into the log until it ends, looking
+ * for a cancellation and for the time limit every tenth of a second; pkg
+ * is killed on either.  Returns 0 with its exit status (-1 when a signal
+ * ended it), ECANCELED, ETIMEDOUT or an errno value.
+ */
+static int
+session_packages_watch(
+	struct session_installation *installation,
+	int output,
+	pid_t child,
+	int *status)
+{
+	struct pollfd ready;
+	struct timespec now;
+	char buffer[512];
+	char line[SESSION_PACKAGES_LINE];
+	uint64_t started;
+	size_t used;
+	size_t i;
+	ssize_t count;
+	pid_t ended;
+	int raw;
+	int reaped;
+	int exited;
+	int canceled;
+	int polled;
+	int stopped;
+
+	/* The clock the time limit counts from; no line yet; pkg not yet gone. */
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	started = (uint64_t)now.tv_sec;
+	used = 0;
+	reaped = 0;
+	raw = 0;
+	stopped = 0;
+
+	/* Each piece of output, until the end of it. */
+	for (;;) {
+		/* The installer's cancellation ends pkg at once; what it put down stays (nothing is rolled back). */
+		canceled = session_look_for_cancel(installation->session);
+		if (canceled) {
+			stopped = ECANCELED;
+			break;
+		}
+
+		/* The time limit. */
+		(void)clock_gettime(CLOCK_MONOTONIC, &now);
+		if ((uint64_t)now.tv_sec - started >= SESSION_PACKAGES_SECONDS) {
+			stopped = ETIMEDOUT;
+			break;
+		}
+
+		/* Waits a tenth of a second for output. */
+		ready.fd = output;
+		ready.events = POLLIN;
+		ready.revents = 0;
+		polled = poll(&ready, 1, 100);
+		if (polled < 0 && errno == EINTR)
+			continue;
+		if (polled < 0) {
+			stopped = errno;
+			break;
+		}
+
+		/* Nothing came: has pkg ended (a program it started may still hold the pipe)? */
+		if (polled == 0) {
+			ended = waitpid(child, &raw, WNOHANG);
+			if (ended == child) {
+				reaped = 1;
+				break;
+			}
+			continue;
+		}
+
+		/* What came, cut into lines. */
+		count = read(output, buffer, sizeof(buffer));
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			break;
+		for (i = 0; i < (size_t)count; i++) {
+			if (buffer[i] == '\n') {
+				line[used] = '\0';
+				session_packages_line(installation, line);
+				used = 0;
+				continue;
+			}
+			if (used + 1U < sizeof(line)) {
+				line[used] = buffer[i];
+				used++;
+			}
+		}
+	}
+
+	/* A last line the newline did not end. */
+	if (used > 0U) {
+		line[used] = '\0';
+		session_packages_line(installation, line);
+	}
+	close(output);
+
+	/* pkg stopped before its end when the installation was cancelled or too slow. */
+	if (stopped != 0)
+		(void)kill(child, SIGKILL);
+
+	/* Its end. */
+	while (!reaped) {
+		ended = waitpid(child, &raw, 0);
+		if (ended < 0 && errno == EINTR)
+			continue;
+		if (ended < 0 && stopped == 0)
+			return errno;
+		reaped = 1;
+	}
+	if (stopped != 0)
+		return stopped;
+
+	/* How it ended. */
+	*status = -1;
+	exited = WIFEXITED(raw);
+	if (exited)
+		*status = WEXITSTATUS(raw);
+
+	/* Succeeded: pkg ended. */
+	return 0;
+}
+
+/*
+ * Logs one line of pkg's output, and keeps the last line that has text,
+ * with anything unprintable made a '?', for the failure screen.
+ */
+static void
+session_packages_line(
+	struct session_installation *installation,
+	const char *line)
+{
+	size_t i;
+	size_t used;
+	unsigned char byte;
+
+	/* The log. */
+	syslog(LOG_INFO, "pkg: %s", line);
+
+	/* A line without text is not kept. */
+	if (line[0] == '\0')
+		return;
+
+	/* The text of the last line, as far as it fits. */
+	used = 0;
+	for (i = 0; line[i] != '\0' && used + 1U < sizeof(installation->output_line); i++) {
+		byte = (unsigned char)line[i];
+		if (byte < 0x20U || byte > 0x7eU)
+			byte = '?';
+		installation->output_line[used] = (char)byte;
+		used++;
+	}
+	installation->output_line[used] = '\0';
+}
+
+/*
+ * Step 8: the installed system's settings: its user and both
  * passwords, the automatic login, the hostname, sshd kept from root
  * logins, and the swap file when there is no swap partition.
  */
@@ -2880,7 +3222,7 @@ session_install_swapfile(
 	return 0;
 }
 
-/* Step 8: the root written out and unmounted (an unmount ends the journal clean). */
+/* Step 9: the root written out and unmounted (an unmount ends the journal clean). */
 static int
 session_install_release_root(
 	struct session_installation *installation)
@@ -2908,7 +3250,7 @@ session_install_release_root(
 }
 
 /*
- * Step 9: the ESP published: the loader at the firmware's
+ * Step 10: the ESP published: the loader at the firmware's
  * default place unless another system's loader is there (then
  * EFI/ZEDBSD), and zedbsd.cfg last, written under another name and
  * renamed.
@@ -3021,7 +3363,7 @@ session_install_esp(
 	return 0;
 }
 
-/* Step 10: the ESP written out and unmounted. */
+/* Step 11: the ESP written out and unmounted. */
 static int
 session_install_release_esp(
 	struct session_installation *installation)

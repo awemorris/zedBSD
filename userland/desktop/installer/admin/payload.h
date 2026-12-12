@@ -78,5 +78,6 @@ int payload_releases(FILE *output, int input);
 int payload_release_list(FILE *output, int input, int prereleases, struct release_asset *list, unsigned capacity, unsigned *count);
 int payload_download(FILE *output, int input, const char *tag);
 int payload_download_with(FILE *output, int input, const char *tag, int prereleases);
+int payload_packages(char *packages, size_t capacity);
 
 #endif

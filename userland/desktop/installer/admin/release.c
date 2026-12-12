@@ -94,6 +94,8 @@ static int release_collect_one(void *context, struct release_seen *seen);
 static int release_find_one(void *context, struct release_seen *seen);
 static int release_config_line(char *line, struct release_config *config, unsigned *seen);
 static int release_word_valid(const char *word, int path);
+static int release_package_valid(const char *word);
+static int release_packages_take(const char *value, struct release_config *config);
 static void release_space(struct release_json *json);
 static int release_peek(struct release_json *json, char *character);
 static int release_expect(struct release_json *json, char character);
@@ -120,14 +122,17 @@ release_config_default(
 	memset(config, 0, sizeof(*config));
 	(void)strncpy(config->api, RELEASE_DEFAULT_API, sizeof(config->api) - 1U);
 	(void)strncpy(config->asset, RELEASE_DEFAULT_ASSET, sizeof(config->asset) - 1U);
+	(void)strncpy(config->packages, RELEASE_PACKAGES_DEFAULT, sizeof(config->packages) - 1U);
 }
 
 /*
  * Reads the settings' text over the defaults.  A line is "KEY VALUE",
  * blank lines and lines starting with '#' passed over.  An unknown key, a
- * key given twice, a value with a space or a control character in it, an
- * address that is not https or a CA file that is not an absolute path is
- * refused with EINVAL.
+ * key given twice, a value with a space or a control character in it (the
+ * packages' list has blanks between its names), an address that is not
+ * https, a CA file that is not an absolute path or a package name pkg
+ * would not take as a name is refused with EINVAL.  Only "packages" may
+ * have no value: it then means no package.
  */
 int
 release_config_parse(
@@ -452,12 +457,15 @@ release_config_line(
 
 	/* The key, then one value after the blanks. */
 	end = key + strcspn(key, " \t");
-	if (*end == '\0')
-		return EINVAL;
-	*end = '\0';
-	value = end + 1;
-	while (*value == ' ' || *value == '\t')
-		value++;
+	if (*end == '\0') {
+		/* A key alone has an empty value; the keys that need one refuse it below. */
+		value = end;
+	} else {
+		*end = '\0';
+		value = end + 1;
+		while (*value == ' ' || *value == '\t')
+			value++;
+	}
 	length = strlen(value);
 
 	/* Compares the key with each one the settings know. */
@@ -482,6 +490,11 @@ release_config_line(
 		if (error != 0 || length >= sizeof(config->ca_file))
 			return EINVAL;
 		(void)memcpy(config->ca_file, value, length + 1U);
+	} else if (strcmp(key, "packages") == 0) {
+		bit = 0x20U;
+		error = release_packages_take(value, config);
+		if (error != 0)
+			return EINVAL;
 	} else if (strcmp(key, "prereleases") == 0) {
 		bit = 0x10U;
 		if (strcmp(value, "yes") == 0)
@@ -501,6 +514,170 @@ release_config_line(
 	*seen |= bit;
 
 	/* Succeeded: the value is taken. */
+	return 0;
+}
+
+/*
+ * Reports whether a package name may be handed to pkg as a name (0, or
+ * EINVAL): a word of the settings' kind that is not an option, is not
+ * longer than a name may be, and does not end in ".tar.gz" or ".tgz"
+ * (pkg takes such an operand for a file).
+ */
+static int
+release_package_valid(
+	const char *word)
+{
+	size_t length;
+	int differs;
+	int error;
+
+	/* A word of letters, digits and '.', '_', '-', '+', not starting with '.'. */
+	error = release_word_valid(word, 0);
+	if (error != 0)
+		return error;
+
+	/* Not an option, and not too long. */
+	length = strlen(word);
+	if (word[0] == '-' || length >= RELEASE_PACKAGE_NAME_MAX)
+		return EINVAL;
+
+	/* Not a file's name, which pkg installs from the file. */
+	if (length >= 7U) {
+		differs = strcmp(word + length - 7U, ".tar.gz");
+		if (differs == 0)
+			return EINVAL;
+	}
+	if (length >= 4U) {
+		differs = strcmp(word + length - 4U, ".tgz");
+		if (differs == 0)
+			return EINVAL;
+	}
+
+	/* The name may be given to pkg. */
+	return 0;
+}
+
+/*
+ * Takes the names of a "packages" line into the settings, one blank
+ * between them.  An empty value is no package.  Returns 0, or EINVAL for
+ * a name pkg would not take as one, too many names or too long a list.
+ */
+static int
+release_packages_take(
+	const char *value,
+	struct release_config *config)
+{
+	char word[RELEASE_PACKAGE_NAME_MAX];
+	size_t length;
+	size_t used;
+	unsigned count;
+	int error;
+
+	/* The list starts empty, and each name is added to it. */
+	config->packages[0] = '\0';
+	used = 0;
+	count = 0;
+	while (*value != '\0') {
+		/* Passes over the blanks between the names. */
+		if (*value == ' ' || *value == '\t') {
+			value++;
+			continue;
+		}
+
+		/* The name, up to the next blank. */
+		length = strcspn(value, " \t");
+		if (length >= sizeof(word))
+			return EINVAL;
+		memcpy(word, value, length);
+		word[length] = '\0';
+		error = release_package_valid(word);
+		if (error != 0)
+			return EINVAL;
+
+		/* The list has room for it and a blank before it. */
+		if (count >= RELEASE_PACKAGES_COUNT_MAX)
+			return EINVAL;
+		if (used + length + 2U > sizeof(config->packages))
+			return EINVAL;
+		if (used > 0U) {
+			config->packages[used] = ' ';
+			used++;
+		}
+		memcpy(config->packages + used, word, length + 1U);
+		used += length;
+		count++;
+		value += length;
+	}
+
+	/* Succeeded: the list holds the names. */
+	return 0;
+}
+
+/*
+ * Builds the argument list that installs the packages of a settings'
+ * list into a new root: program, "-r", root, "install", and each name.
+ * The names are copied into copy, cut at their blanks, and the list ends
+ * with a null.  Returns 0, or EINVAL for no name, ENOSPC when copy or
+ * argument is too small.
+ */
+int
+release_packages_argument(
+	const char *program,
+	const char *root,
+	const char *packages,
+	char *copy,
+	size_t copy_size,
+	char **argument,
+	unsigned capacity)
+{
+	size_t length;
+	size_t start;
+	unsigned count;
+	unsigned names;
+
+	/* The copy to cut up. */
+	length = strlen(packages);
+	if (length + 1U > copy_size)
+		return ENOSPC;
+	memcpy(copy, packages, length + 1U);
+
+	/* The fixed words of the command. */
+	if (capacity < 5U)
+		return ENOSPC;
+	argument[0] = (char *)program;
+	argument[1] = "-r";
+	argument[2] = (char *)root;
+	argument[3] = "install";
+	count = 4;
+
+	/* Each name of the list, cut where its blank was. */
+	names = 0;
+	start = 0;
+	while (copy[start] != '\0') {
+		/* Passes over the blanks. */
+		if (copy[start] == ' ') {
+			copy[start] = '\0';
+			start++;
+			continue;
+		}
+
+		/* The name starts here; its end is cut at the next blank. */
+		if (count + 1U >= capacity)
+			return ENOSPC;
+		argument[count] = copy + start;
+		count++;
+		names++;
+		start += strcspn(copy + start, " ");
+	}
+
+	/* No name is nothing to install. */
+	if (names == 0U)
+		return EINVAL;
+
+	/* Ends the list. */
+	argument[count] = NULL;
+
+	/* Succeeded: the command is whole. */
 	return 0;
 }
 

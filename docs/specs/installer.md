@@ -49,8 +49,8 @@ of it is read before that. No digest is built into a program.
 
 `/etc/installer-helper.conf` (owner root, not group- or world-writable)
 replaces defaults, one setting per line: `api` (the https address), `asset`
-(the asset name) and `ca-file` (a CA file trusted in addition to
-`/etc/ssl/cert.pem`).
+(the asset name), `ca-file` (a CA file trusted in addition to
+`/etc/ssl/cert.pem`), `prereleases` (`yes` or `no`) and `packages` (2.5).
 
 ### 2.2 The system tarball
 
@@ -109,6 +109,23 @@ and CA certificates, and Fonts (on), and Clang, GTK4, libavcodec, curl,
 Python and every other package, one item each (off). A package installs its
 headers, `.pc` files and development links with its libraries.
 
+### 2.5 Default packages
+
+Besides the units, the helper installs packages into the new system with
+`pkg` (see the pkg design) after the units are unpacked. The names come from
+the `packages` setting of `/etc/installer-helper.conf`: names separated by
+blanks, `chromium` when the setting is absent (its dependencies come with it
+through the package index), none for `packages` with no names. A name must be
+a package name: not an option, not containing `/`, not ending in `.tar.gz` or
+`.tgz`; at most 16 names and 255 bytes; the file is refused otherwise, as for
+any other bad setting. The packages go under `/usr/local` of the new system
+and are recorded by `pkg` itself in its `/var/pkg/db`, not in the installer's
+records (4.4).
+
+The packages are downloaded from the package store named by `/etc/pkg.conf` of
+the new system (the public store when it names none). The installer
+therefore needs the network for this, as it does for the release.
+
 ## 3. The installer screens
 
 The installer reads and writes nothing on a disk itself; everything goes
@@ -123,7 +140,7 @@ through the helper. Each screen's Next is refused as follows.
 | Edit | delete and create, written at once | the disk has no sufficient ESP |
 | Root | the UFS root partition | none chosen, or too small |
 | Swap | a swap partition, or none (a swap file) | the partition is under 64 MiB |
-| Install | items and firmware licences | the root is too small, or Firmware is on without accepting its licences |
+| Install | items, the default packages and firmware licences | the root is too small, or Firmware is on without accepting its licences |
 | User | name, display name, passwords, automatic login, hostname | a field breaks its rule |
 | Confirm | the whole plan | with the whole disk, the erase box is not ticked |
 | Progress, Failure, Finished | steps and bytes; the failing step and what the target now holds (Start over or Close); how to start the installed system | |
@@ -151,8 +168,20 @@ Rules the screens apply (the helper checks them again, section 4.3):
   reload the table. After any write the screens show the table read back, and
   earlier Root, Swap and Confirm choices are cleared.
 - **Root size.** At least 1.1 times the unpacked size of the chosen units,
-  plus the swap file, plus 1 GiB, and enough inodes for 1.2 times their file
-  count, as `mkfs -t ufs --profile=native --check-size` reports.
+  plus the swap file, plus 1 GiB, plus 768 MiB when the default packages are
+  installed, and enough inodes for 1.2 times the units' file count, as
+  `mkfs -t ufs --profile=native --check-size` reports. The 768 MiB is a fixed
+  allowance, because the package index carries no installed size: Chromium is
+  about 420 MiB installed, and its package file (about 200 MiB) stays in the
+  new root's `/var/pkg/cache` with the packages it needs. The Disk and Root
+  screens count the smallest installation, without the packages; the Install
+  screen counts them while their switch is on, so a root too small for them is
+  refused there and the switch can be turned off.
+- **Default packages.** The Install screen shows one row, "Default packages:"
+  and the names (read from the helper's settings, which the helper reads again
+  and decides by), with the allowance above and a switch, on by default. The
+  row is absent when the settings name none. The Confirm screen lists the
+  packages when the switch is on.
 - **Whole disk.** A 512 MiB ESP, a swap partition of 16 GiB whatever
   the memory size (the kernel does not overcommit memory), the UFS root on the
   rest.
@@ -233,6 +262,7 @@ edit create DISK new START COUNT
 edit create-with-esp DISK esp START COUNT new START COUNT
 install DISK LAYOUT units N NAME... user FIELD fullname FIELD
         password FIELD root-password FIELD autologin yes|no hostname FIELD
+        [packages yes|no]
 ```
 
 - DISK is `disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST`, the disk as
@@ -242,6 +272,8 @@ install DISK LAYOUT units N NAME... user FIELD fullname FIELD
 - TUPLE is `REGISTRATION:START:SECTORS:PARTUUID`. A slot number or device
   name is never enough, because a delete and an add can reuse them for another
   range.
+- `packages no` leaves the default packages out; `packages yes`, or no word,
+  installs those of the settings (2.5). The installer always sends the word.
 - FIELD, any text a person typed, is `LENGTH:BYTES`: a decimal byte count, a
   colon, then exactly that many bytes.
 
@@ -279,12 +311,21 @@ are built from the identity just read, not from a child's output.
 | 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` a new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
 | 5 | `mount` | mount the root on `/run/installer-helper/target`, `nosuid`, `nodev` |
 | 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel and logo into `/boot`, checked against the index |
-| 7 | `settings` | accounts, hostname, swap file, sshd, records |
-| 8 | `sync` | unmount and synchronize the root |
-| 9 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
-| 10 | `finish` | unmount the ESP; write the boot entry (section 6) |
+| 7 | `packages` | the default packages (2.5): `/usr/sbin/pkg -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log; nothing to do when there are none or the person switched them off |
+| 8 | `settings` | accounts, hostname, swap file, sshd, records |
+| 9 | `sync` | unmount and synchronize the root |
+| 10 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
+| 11 | `finish` | unmount the ESP; write the boot entry (section 6) |
 
 A failure stops at its step with nothing left mounted and nothing rolled back.
+That includes the `packages` step: if `pkg` exits with a non-zero status (no
+network, a package missing from the index, a checksum that does not match, no
+room), cannot run, or takes longer than two hours, the installation stops with
+`FAIL packages` and `pkg`'s last line of output, and the Failure screen names
+the step; the packages are not retried and the installation is not completed
+without them. A cancellation ends `pkg` at once. The settings file is read in
+the `check` step, so a bad one stops the installation before anything is
+written.
 Because `zedbsd.cfg` is written last, a target whose `esp` step did not finish
 has no configuration and does not boot.
 

@@ -18,7 +18,7 @@
  *   edit create-with-esp DISK esp START COUNT new START COUNT
  *   install DISK LAYOUT units N NAME... user FIELD fullname FIELD
  *           password FIELD root-password FIELD autologin yes|no
- *           hostname FIELD
+ *           hostname FIELD [packages yes|no]
  *
  * where DISK is "disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST" (the
  * disk's registration number, its device name, its logical sector size,
@@ -31,6 +31,8 @@
  * the text a person typed, is LENGTH:BYTES -- the byte count in decimal,
  * a colon and exactly that many bytes -- so no space or newline in it can
  * break the request.  Other tokens are printable ASCII without a space.
+ * "packages no" asks for the default packages (the helper's settings name
+ * them) to be left out; without the word they are installed.
  */
 
 #ifndef USERLAND_DESKTOP_INSTALLER_ADMIN_PLAN_H
@@ -125,6 +127,7 @@ struct install_plan {
 	char root_password[PLAN_PASSWORD_MAX + 1U];
 	int autologin;
 	char hostname[PLAN_HOSTNAME_MAX + 1U];
+	int packages;
 };
 
 /* One request, as it was read. */

@@ -555,6 +555,37 @@ payload_download_with(
 }
 
 /*
+ * Gives the packages the installed system gets by default (the settings'
+ * "packages", single blanks between the names; empty for none), from the
+ * settings file of root's.  Returns 0, or the errno value of a file that
+ * cannot be taken (EPERM for one others may write) or read, EINVAL for
+ * one whose text is not the settings', ENOSPC when capacity is too small.
+ */
+int
+payload_packages(
+	char *packages,
+	size_t capacity)
+{
+	struct release_config config;
+	size_t length;
+	int error;
+
+	/* The settings over the defaults. */
+	error = payload_settings(&config);
+	if (error != 0)
+		return error;
+
+	/* The list, whole. */
+	length = strlen(config.packages);
+	if (length + 1U > capacity)
+		return ENOSPC;
+	memcpy(packages, config.packages, length + 1U);
+
+	/* Succeeded: the default packages are given. */
+	return 0;
+}
+
+/*
  * Opens a file of the helper's: a regular file of root's that no group or
  * other may write, never through a link.  Returns 0 with its descriptor
  * and size, or an errno value (EPERM for another kind of file).
