@@ -879,12 +879,16 @@ show_tcpstats(
 		memcpy(&header_copy, buffer, copied);
 		header = &header_copy;
 	}
+
+	/* The header must be the size this command reads, fit the buffer, and have entries of at least the first version. */
 	if (valid &&
 	    (header->struct_size < offsetof(struct tcp_stats_header, packets_total) ||
 	     header->struct_size > length ||
 	     header->element_size < offsetof(struct tcp_stats_entry, cc))) {
 		valid = 0;
 	}
+
+	/* The entries the header counts must fit in the rest of the buffer. */
 	if (valid) {
 		entries = (length - header->struct_size) / header->element_size;
 		if (header->count > entries)
@@ -893,10 +897,11 @@ show_tcpstats(
 
 	/* Refuses what it cannot read, saying what it was. */
 	if (!valid) {
-		if (header != NULL)
+		if (header != NULL) {
 			fprintf(stderr, "sysctl: net.tcpstats: a layout this command cannot read "
 				"(version %u, header %u bytes, entry %u bytes; this command reads version %u)\n",
 				header->version, header->struct_size, header->element_size, TCP_STATS_VERSION);
+		}
 		free(buffer);
 		errno = EINVAL;
 		return -1;
@@ -966,6 +971,8 @@ show_tcpstats(
 			printf("\n");
 			continue;
 		}
+
+		/* Prints the loss recovery counts. */
 		printf(" tlp_probes=%llu tlp_repairs=%llu rack_lost=%llu sack_recoveries=%llu undo_events=%llu "
 		       "spurious_rtos=%llu dsacks_in=%llu hystart_exits=%llu pacing_waits=%llu paws_drops=%llu "
 		       "pmtu_changes=%llu",
@@ -983,12 +990,14 @@ show_tcpstats(
 			       (unsigned long long)entry->cwr_out, (unsigned long long)entry->ecn_cuts);
 		}
 
-		/* SYN cookies (a listener's) and Fast Open (a connection's), from a kernel that keeps them (version 4). */
+		/* SYN cookies (a listener's), from a kernel that keeps them (version 4). */
 		if ((entry->features & TCP_STATS_HAVE_SYNCOOKIES) != 0) {
 			printf(" syncookies_sent=%llu syncookies_accepted=%llu syncookies_refused=%llu",
 			       (unsigned long long)entry->syncookies_sent, (unsigned long long)entry->syncookies_accepted,
 			       (unsigned long long)entry->syncookies_refused);
 		}
+
+		/* Fast Open (a connection's), from a kernel that keeps it (version 4). */
 		if ((entry->features & TCP_STATS_HAVE_FASTOPEN) != 0) {
 			printf(" fastopen_cookies_sent=%llu fastopen_data_accepted=%llu fastopen_fallbacks=%llu",
 			       (unsigned long long)entry->fastopen_cookies_sent,

@@ -160,6 +160,7 @@ struct tcp_info {
 	uint32_t __tcpi_pad[14];
 };
 
+/* The size is part of the ABI, so a change that moves a field fails to compile. */
 _Static_assert(sizeof(struct tcp_info) == 256U,
     "struct tcp_info ABI must be identical on ILP32 and LP64");
 
