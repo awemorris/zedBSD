@@ -16,6 +16,9 @@ the target design; the implementation follows ([rules](../style.md)).
   The integer that names the interface between built programs and the base
   system, the rule for raising it, where it is published and how `pkg` and
   the ports use it.
+- [System software: sysinst](system-software.md):
+  The single command that installs and updates the base system and the
+  packages, and the records it keeps.
 - [HAL and BSP architecture](hal-and-bsp.md):
   Hardware Abstraction Layer (HAL) subsystems, contract with the kernel,
   step-by-step procedures for adding a new CPU architecture and adding a new

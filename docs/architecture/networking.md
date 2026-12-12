@@ -1086,6 +1086,9 @@ network configuration without manual user intervention.
   after a failure). After that `networkd` takes the radio down and up, as Wi-Fi off and
   on does. The cycles are 10 seconds apart at first, and the gap doubles up
   to 5 minutes.
+  After a firmware failure the driver's recovery stops the device first, sends
+  no command to the failed firmware, and only then reports the lost link; the
+  association itself is made again by `networkd`.
 - **Diagnostics**:
   The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
   of each client admission stays on the standard error it was started with.

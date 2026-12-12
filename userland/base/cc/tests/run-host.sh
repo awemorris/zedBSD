@@ -116,7 +116,7 @@ build_tools() {
 		$compiler $flags -o "$outdir/bin/$tool" "$script_dir/$tool.c" "$outdir/libzcc.a" || return 1
 	done
 	$compiler $flags -o "$outdir/bin/elfdump" "$script_dir/elfdump.c" || return 1
-	for decoder in x64dec a64dec rvdec x64run ppcdec; do
+	for decoder in x64dec a64dec rvdec x64run i386dec ppcdec; do
 		$compiler $flags -c "$script_dir/$decoder.c" -o "$outdir/obj/tests_$decoder.o" || return 1
 	done
 	return 0
@@ -130,7 +130,7 @@ test_extras() {
 	as_*) extras="$extras $script_dir/unit/as_toy.c" ;;
 	fe_*) extras="$extras $script_dir/unit/fe_testlib.c" ;;
 	esac
-	for decoder in x64dec a64dec rvdec x64run ppcdec; do
+	for decoder in x64dec a64dec rvdec x64run i386dec ppcdec; do
 		if grep -q "\"tests/$decoder.h\"" "$script_dir/unit/test_$1.c"; then
 			extras="$extras $script_dir/$decoder.c"
 		fi
