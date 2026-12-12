@@ -770,6 +770,17 @@ static const struct dec_vector reject_vectors[] = {
 	{ "64 8B 00", NULL, "the FS override is not in the subset (GS is)" },
 	{ "0F A2", NULL, "CPUID is not in the subset" },
 	{ "0F A5 D8", NULL, "SHLD by CL is not in the subset" },
+	{ "0F AD D8", NULL, "SHRD by CL is not in the subset" },
+	{ "0F A5 D8 05", NULL, "0F A5 is not SHLD with an immediate" },
+	{ "0F AD D8 05", NULL, "0F AD is not SHRD with an immediate" },
+	{ "0F 0C", NULL, "0F 0C is not UD2 (0F 0B is)" },
+	{ "0F 0A", NULL, "0F 0A is not UD2" },
+	{ "F8 38", NULL, "F8 is CLC, not a Group 3 instruction with /7" },
+	{ "F9 38", NULL, "F9 is STC" },
+	{ "D9 E9", NULL, "D9 E9 is FLDL2T, not FLD1 (D9 E8)" },
+	{ "D9 EF", NULL, "D9 EF is not FLDZ (D9 EE)" },
+	{ "D9 E2", NULL, "D9 E2 is not an instruction" },
+	{ "D9 E3", NULL, "D9 E3 is not an instruction" },
 	{ "C1 C0 05", NULL, "C1 /0 is ROL, not in the subset" },
 	{ "C1 D0 05", NULL, "C1 /2 is RCL" },
 	{ "C1 F0 05", NULL, "C1 /6 is not an instruction" },
@@ -816,7 +827,7 @@ static const struct dec_vector reject_vectors[] = {
 	{ "66 FF E0", NULL, "JMP r/m with the operand-size prefix" },
 	{ "66 FF 30", NULL, "PUSH r/m with the operand-size prefix is not in the subset" },
 	{ "66 8F 00", NULL, "POP r/m with the operand-size prefix" },
-	{ "66 68 00 00", NULL, "PUSH imm with the operand-size prefix" },
+	{ "66 68 00 00 00 00", NULL, "PUSH imm32 with the operand-size prefix" },
 	{ "66 6A 01", NULL, "PUSH imm8 with the operand-size prefix" },
 	{ "66 EB 00", NULL, "JMP rel8 with the operand-size prefix" },
 	{ "66 E9 00 00", NULL, "JMP rel with the operand-size prefix is a 16-bit jump" },
@@ -1219,6 +1230,7 @@ test_dec_text_size(void)
 {
 	static const unsigned char instruction[] = { 0x8B, 0x84, 0x88, 0x00, 0x01, 0x00, 0x00 };
 	const char *expected;
+	char *exact;
 	char text[TEXT_SIZE];
 	size_t size;
 	unsigned inst_length;
@@ -1237,12 +1249,18 @@ test_dec_text_size(void)
 		CHECK_U64(inst_length, 99);
 	}
 
-	/* A buffer that holds the text and its end gets it. */
+	/* A buffer that holds the text and its end gets it; the buffer is exactly that long, so a write past it is a fault the sanitizer reports. */
+	exact = (char *)malloc(strlen(expected) + 1);
+	if (exact == NULL) {
+		fprintf(stderr, "out of memory\n");
+		exit(2);
+	}
 	inst_length = 0;
-	status = decode_exact(instruction, sizeof(instruction), text, strlen(expected) + 1, &inst_length);
+	status = decode_exact(instruction, sizeof(instruction), exact, strlen(expected) + 1, &inst_length);
 	CHECK_I64(status, 0);
-	CHECK_STR(text, expected);
+	CHECK_STR(exact, expected);
 	CHECK_U64(inst_length, sizeof(instruction));
+	free(exact);
 }
 
 /*
