@@ -247,6 +247,10 @@ test_irgen_loops(void)
 		{"int main(void) { int i, j; for (i = 0, j = 10; i < j; i++, j--) ; return i * 10 + j; }", 55},
 		/* 6.5.7: a declaration in a block is initialized at each entry of the block. */
 		{"int main(void) { int i, t = 0; for (i = 0; i < 3; i++) { int k = 5; k += i; t += k; } return t; }", 18},
+		/* 6.6.6.2: continue goes to the test of a while, which then ends the loop; the pass that continues at i == 5 must not run another. */
+		{"int main(void) { int i = 0; while (i < 5) { i++; continue; } return i; }", 5},
+		{"int main(void) { int i = 0; do { i++; continue; } while (i < 5); return i; }", 5},
+		{"int main(void) { int i, n = 0; for (i = 0; i < 5; i++) { n++; continue; } return n * 10 + i; }", 55},
 		/* 6.6.5: loops nest, and a while inside a do keeps its own continue target. */
 		{"int main(void) { int n = 0, i, t = 0; do { i = 0; while (i < 3) { i++; if (i == 2) continue; t++; } n++; } while (n < 2); return t; }", 4},
 		/* 6.3.2.2, 6.6.5: a loop condition that is a call or a comparison of pointers. */
@@ -646,10 +650,10 @@ test_irgen_unused_static(void)
 	fe_test_close(&unit);
 
 	/* IR: the name of a runtime function that the unit defines is no longer discardable. */
-	status = compile_status("x86_64", "int putchar(int c) { return c; } int main(void) { return putchar(1); }", 0, &unit);
+	status = compile_status("x86_64", "void *memcpy(void *d, const void *s, unsigned long n) { return d; } int main(void) { char a[1]; return memcpy(a, a, 1) == (void *)a; }", 0, &unit);
 	CHECK_I64(status, 0);
 	if (status == 0) {
-		number = ir_symbol_find(&unit.module, "putchar");
+		number = ir_symbol_find(&unit.module, "memcpy");
 		CHECK(number != IR_NONE);
 		if (number != IR_NONE) {
 			symbol = ir_symbol_at(&unit.module, number);
@@ -719,7 +723,27 @@ test_irgen_old_style(void)
 		{"static int v = 8; static int *(getp)(void) { return &v; } int main(void) { return *getp(); }", 8}
 	};
 
+	struct fe_test_unit unit;
+	int status;
+
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+
+	/* 6.5.4: the name of a pointer to a function in parentheses does not make a function, so a body after it is an error. */
+	status = compile_status("x86_64", "int (*f)(void) { return 0; } int main(void) { return 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	fe_test_close(&unit);
+
+	/* The later standards are refused until they are supported, not read as C90. */
+	status = fe_test_open(&unit, "x86_64", "int main(void) { return 0; }", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		unit.options.standard = FE_STD_C99;
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, -1);
+		CHECK_I64(fe_test_diag_contains(&unit, "only ISO C90"), 1);
+	}
+
+	fe_test_close(&unit);
 }
 
 /*
