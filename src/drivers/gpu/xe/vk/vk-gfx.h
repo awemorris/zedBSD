@@ -203,12 +203,12 @@ struct xe_gfx_buffer {
 };
 
 /*
- * One VkImage: a linear image in an allocation, with one or more mip
- * levels and one or more slices (array layers, or a 3D image's depth).
+ * One VkImage: an image in an allocation, with one or more mip levels and
+ * one or more slices (array layers, or a 3D image's depth).
  *
- * A depth image is laid out in whole Y tiles, so its pitch and height are
- * rounded up; a colour image of one level and one slice is linear rows of
- * width * 4 bytes.  The levels of a mipmapped colour image share one pitch
+ * A depth or stencil image is laid out in whole Tile4 tiles, so its pitch
+ * and height are rounded up; a colour image is linear, and one of one
+ * level and one slice is unpadded rows of whole words.  The levels of a mipmapped colour image share one pitch
  * and lie in the hardware's 2D mip layout, and every slice is a whole mip
  * layout `slice_rows` rows after the one before (vk-image.c,
  * drv_xe_gfx_image_layout()).  A 1D image is a 2D image one texel high.
@@ -240,12 +240,9 @@ struct xe_gfx_image {
 	uint32_t slice_rows;
 
 	/*
-	 * The samples per pixel (1, 2 or 4).  A multisampled colour image is
-	 * Y-tiled and keeps each sample as a slice of its own, slice_rows
-	 * apart (MSFMT_MSS); a multisampled depth or stencil image interleaves
-	 * the samples of a pixel in its planes (MSFMT_DEPTH_STENCIL), whose
-	 * extent in samples is sample_width by sample_height.  An image of one
-	 * sample has its own extent there.
+	 * The samples per pixel, and the extent of the planes in samples.
+	 * Only images of one sample are laid out yet (Xe2 multisamples only
+	 * Tile64 surfaces), whose extent is their own.
 	 */
 	uint32_t samples;
 	uint32_t sample_width;
@@ -254,7 +251,7 @@ struct xe_gfx_image {
 	/*
 	 * A format with stencil (D32_SFLOAT_S8_UINT, S8_UINT): nonzero, and the
 	 * separate stencil plane's offset from the image's start, its pitch and
-	 * its rows from slice to slice (Y-tiled bytes, as Gen12 wants them).
+	 * its rows from slice to slice (bytes in Tile4).
 	 */
 	uint32_t stencil;
 	uint64_t stencil_offset;
@@ -292,13 +289,6 @@ struct xe_gfx_view {
 	 */
 	uint32_t channel_select;
 	uint32_t swizzle_set;
-
-	/*
-	 * The plane of an NV12 image the view shows in its own format: 1 the
-	 * Y plane (VK_IMAGE_ASPECT_PLANE_0_BIT), 2 the CbCr plane
-	 * (VK_IMAGE_ASPECT_PLANE_1_BIT), 0 for any other view.
-	 */
-	uint32_t plane;
 
 	/* Nonzero for a view of the stencil plane of an image with stencil (VK_IMAGE_ASPECT_STENCIL_BIT alone). */
 	uint32_t stencil;
@@ -554,12 +544,8 @@ struct xe_gfx_pipeline {
 	/* The bind point the pipeline is bound at: VK_PIPELINE_BIND_POINT_GRAPHICS (zero) or _COMPUTE. */
 	uint32_t bind_point;
 
-	/*
-	 * The vertex, geometry and fragment shader modules; NULL when a stage
-	 * is absent (the geometry stage is optional).
-	 */
+	/* The vertex and fragment shader modules; NULL when a stage is absent. */
 	struct xe_gfx_shader *vertex;
-	struct xe_gfx_shader *geometry;
 	struct xe_gfx_shader *fragment;
 
 	/* The vertex buffer bindings: the binding number, the stride and the VkVertexInputRate. */
@@ -736,28 +722,17 @@ struct xe_gfx_pipeline {
 	uint32_t kernel_window;
 	uint32_t kernel_generation;
 
-	/*
-	 * The kernels the executor's compiler made; NULL in a reference-kernel
-	 * build, and gs_binary NULL for a pipeline without a geometry stage.
-	 */
+	/* The kernels the executor's compiler made; NULL until the pipeline is prepared. */
 	struct xe_shader_binary *vs_binary;
-	struct xe_shader_binary *gs_binary;
 	struct xe_shader_binary *fs_binary;
 
 	/*
-	 * Compute: the compute stage's module and kernel, and the
-	 * per-thread push data of one workgroup -- for each of its `threads`
-	 * SIMD8 threads, XE_VK_SHADER_PER_THREAD_REGS registers of eight dwords
-	 * (the local IDs x, y, z and the linear index of each channel) -- which
-	 * every dispatch copies behind the cross-thread data.  `right_mask` is
-	 * the channels the last thread runs.  The table is made with the kernel
-	 * and freed with it.
+	 * Compute: the compute stage's module and kernel.  Every dispatch
+	 * writes the kernel's push data and its threads' local IDs into its
+	 * indirect data (vk-compute.h).
 	 */
 	struct xe_gfx_shader *compute;
 	struct xe_shader_binary *cs_binary;
-	uint32_t *thread_ids;
-	uint32_t threads;
-	uint32_t right_mask;
 
 	/*
 	 * A compute pipeline created with VK_PIPELINE_CREATE_DISPATCH_BASE_BIT:
@@ -780,8 +755,8 @@ struct xe_gfx_pipeline {
 };
 
 /*
- * A linear 2D surface in the session's address space: an image, a buffer
- * region or a scanout buffer that a GPU rectangle reads or writes.
+ * A 2D surface in the session's address space: an image, a buffer region
+ * or a scanout buffer that a GPU rectangle reads or writes.
  */
 struct xe_gfx_surface {
 	/* The GPU address of the first texel. */
@@ -796,9 +771,8 @@ struct xe_gfx_surface {
 	uint32_t format;
 
 	/*
-	 * Nonzero for a colour surface laid out in Y tiles (one sample of a
-	 * multisampled image); zero for a linear one.  A depth or stencil
-	 * format is Y-tiled whatever this says.
+	 * Nonzero for a surface laid out in Tile4; zero for a linear one.  A
+	 * depth or stencil format is in Tile4 whatever this says.
 	 */
 	uint32_t tiled;
 };
@@ -1231,7 +1205,7 @@ const struct xe_gfx_view *drv_xe_gfx_draw_extent_view(const struct xe_gfx_draw_s
 uint32_t drv_xe_gfx_image_slices(const struct xe_gfx_image *image, uint32_t level);
 uint32_t drv_xe_gfx_depth_clear_word(uint32_t format, uint32_t depth);
 
-/* Releases what the session's draws kept: the state, batch and kernel objects (vk-draw.c). */
+/* Releases what the session's operations kept: the state, batch and kernel objects (vk-session.c). */
 void drv_xe_gfx_session_close(struct xe_vk_session *session);
 
 /* Frees every object a closing session did not destroy (vk-objects.c). */
@@ -1250,7 +1224,7 @@ int drv_xe_gfx_draw(struct xe_vk_session *session, const struct xe_gfx_draw_stat
 
 /*
  * Opens the batch of a submission, and runs what it recorded and closes it
- * (vk-draw.c).
+ * (vk-session.c).
  */
 int drv_xe_gfx_submit_begin(struct xe_vk_session *session);
 int drv_xe_gfx_submit_end(struct xe_vk_session *session);

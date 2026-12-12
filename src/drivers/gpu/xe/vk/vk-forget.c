@@ -95,6 +95,7 @@ drv_xe_gfx_forget(
 		(void)forget_kind(session, XE_VK_OBJ_BUFFER_VIEW, forget_buffer_view_buffer, object);
 		if (set_names != 0U)
 			(void)forget_kind(session, XE_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		(void)drv_xe_gfx_command_forget(session, object);
 		break;
 	case XE_VK_OBJ_IMAGE:
 		/* Its views keep no image; the sets (when they name such a view) and framebuffers that name one let go of it. */
@@ -102,6 +103,7 @@ drv_xe_gfx_forget(
 		if (views_named != 0U)
 			(void)forget_kind(session, XE_VK_OBJ_DESCRIPTOR_SET, forget_set_orphans, NULL);
 		(void)forget_kind(session, XE_VK_OBJ_FRAMEBUFFER, forget_framebuffer_orphans, NULL);
+		(void)drv_xe_gfx_command_forget(session, object);
 		break;
 	case XE_VK_OBJ_IMAGE_VIEW:
 		if (set_names != 0U)
@@ -112,6 +114,13 @@ drv_xe_gfx_forget(
 	case XE_VK_OBJ_SAMPLER:
 		if (set_names != 0U)
 			(void)forget_kind(session, XE_VK_OBJ_DESCRIPTOR_SET, forget_set, object);
+		break;
+	case XE_VK_OBJ_DESCRIPTOR_SET:
+	case XE_VK_OBJ_PIPELINE:
+	case XE_VK_OBJ_RENDER_PASS:
+	case XE_VK_OBJ_FRAMEBUFFER:
+	case XE_VK_OBJ_QUERY_POOL:
+		(void)drv_xe_gfx_command_forget(session, object);
 		break;
 	default:
 		/* Named by nothing (a set copies its layout when it is allocated). */

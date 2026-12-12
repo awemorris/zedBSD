@@ -53,7 +53,28 @@ struct xe_compute_job {
 	uint32_t threads;
 };
 
+/*
+ * The groups of one recorded dispatch: the counts along x, y and z and the
+ * first group (vkCmdDispatchBase), or, when indirect_va is not zero, the
+ * GPU address of the three counts a vkCmdDispatchIndirect reads when it
+ * runs (groups and base unused).
+ */
+struct xe_gfx_grid {
+	uint32_t groups[3];
+	uint32_t base[3];
+	uint64_t indirect_va;
+};
+
+struct xe_vk_session;
+struct xe_gfx_draw_state;
+
 int drv_xe_compute_indirect_data(const struct xe_shader_binary *binary, const uint8_t *push, uint32_t push_bytes, uint8_t *data, uint32_t capacity, uint32_t *bytes);
 int drv_xe_compute_emit(struct xe_gfx_batch *batch, const struct xe_compute_job *job);
+
+/*
+ * Records one dispatch of the bound compute pipeline into the submission's
+ * batch, or runs it outside a submission (vk-compute-run.c).
+ */
+int drv_xe_gfx_dispatch(struct xe_vk_session *session, const struct xe_gfx_draw_state *state, const struct xe_gfx_grid *grid);
 
 #endif
