@@ -3348,7 +3348,7 @@ test_x64_decisions(void)
 	CHECK(contains(message, "the 4-byte field of R_X86_64_PC32 extends past the end of the section"));
 	world_stop(&world);
 
-	/* Absolute symbols: defined with no section, or the linker's with no section. */
+	/* Absolute symbols: defined with no section.  The linker's own symbol with no section (the start of the headers) is a place in the image, so it moves with the load address and is not absolute. */
 	world_start(&world, 16);
 	world.symbols[0].state = LK_SYM_DEFINED;
 	world.symbols[0].section = NULL;
@@ -3357,7 +3357,7 @@ test_x64_decisions(void)
 	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 0);
 	world.symbols[0].state = LK_SYM_SYNTHETIC;
 	world.symbols[0].synthetic_section = NULL;
-	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 1);
+	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 0);
 	world.symbols[0].synthetic_section = (struct lk_output_section *)&world;
 	CHECK_I64(x64_is_absolute_symbol(&world.symbols[0]), 0);
 	world.symbols[0].state = LK_SYM_UNDEFINED;
