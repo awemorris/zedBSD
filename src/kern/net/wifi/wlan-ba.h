@@ -150,7 +150,10 @@ enum wlan_ba_event_kind {
  * driver's error and sequence the starting sequence of a PREPARED report.
  * FRAME: an action frame of the session's TID arrived.  TIMER: the clock
  * passed the session's deadline.  END: the connection generation ended.
- * now_ms is the station's clock in milliseconds for every kind.
+ * now_ms is the station's clock in milliseconds for every kind.  The event
+ * carries no generation: the station gives a session only the reports and
+ * frames of the generation the session belongs to, so a session never sees
+ * a report of another one.
  */
 struct wlan_ba_event {
 	uint8_t kind;
@@ -168,10 +171,14 @@ struct wlan_ba_event {
  * where they take one, window.  REORDER_OPEN opens the TID's reorder buffer
  * at start_sequence with window; REORDER_FLUSH releases everything it holds
  * in order and closes it; REORDER_DISCARD drops everything it holds and
- * closes it.  Several actions may come from one event; the station carries
- * them out in the order of the bits.  Stopping the TID's traffic while a
- * session starts is the driver's part of the prepare request, not an action
- * here.
+ * closes it.  Several actions may come from one event.  The station carries
+ * out the teardown first (RX_STOP, TX_STOP, REORDER_FLUSH, REORDER_DISCARD),
+ * then the setup (REORDER_OPEN, RX_START, TX_PREPARE, TX_OPERATIONAL), and
+ * SEND_FRAME last: a second request for a TID with a session sets RX_STOP,
+ * REORDER_FLUSH and RX_START together, and the old session must be gone
+ * before the new one starts, which the order of the bits alone would not
+ * give.  Stopping the TID's traffic while a session starts is the driver's
+ * part of the prepare request, not an action here.
  */
 #define WLAN_BA_DO_SEND_FRAME 0x00000001U
 #define WLAN_BA_DO_TX_PREPARE 0x00000002U
