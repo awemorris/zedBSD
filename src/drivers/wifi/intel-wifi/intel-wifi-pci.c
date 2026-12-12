@@ -782,6 +782,7 @@ static int iwifi_pci_cmdq_submit(struct iwifi_pci_controller *controller, const 
 static int iwifi_pci_cmdq_dispatch(struct iwifi_pci_controller *controller, const uint8_t *bytes, size_t length, uint8_t queue, uint8_t index, int *handled);
 static int iwifi_pci_cmdq_expiry_check(struct iwifi_pci_controller *controller);
 static void iwifi_pci_ratefw_configure(struct iwifi_pci_controller *controller, int authorized);
+static void iwifi_pci_ratefw_widen(struct iwifi_pci_controller *controller);
 static int iwifi_radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline);
 static void iwifi_pci_capabilities_register(struct iwifi_pci_controller *controller);
 static const struct wlan_link_capabilities *iwifi_pci_link(const struct iwifi_pci_controller *controller);
@@ -6188,6 +6189,33 @@ iwifi_pci_ratefw_configure(
 		  "rates=%03x chains=%x width-code=%u\n",
 		  mode_name, (unsigned)config.legacy_rates,
 		  (unsigned)config.chains, (unsigned)config.max_width);
+}
+
+/*
+ * Tells the firmware's rate control the link's full width once the
+ * connection's keys are active: once per connection, after the initial
+ * pair (activated by the key installation) or a later activation.
+ */
+static void
+iwifi_pci_ratefw_widen(
+	struct iwifi_pci_controller *controller)
+{
+	const struct wlan_link_capabilities *link;
+	int active;
+
+	/* A connection without a link, or already widened, has nothing to do. */
+	link = iwifi_pci_link(controller);
+	if (link == NULL || controller->ratefw_widened)
+		return;
+
+	/* Waits for an active pair of keys. */
+	active = iwifi_pci_keys_have_active(controller);
+	if (!active)
+		return;
+
+	/* Sends the configuration at the link's width, once. */
+	controller->ratefw_widened = 1U;
+	iwifi_pci_ratefw_configure(controller, 1);
 }
 
 /*
@@ -11803,6 +11831,13 @@ iwifi_radio_key_install(
 		/* A failure after programming fails the keys closed. */
 		if (result != 0 && staged != NULL && staged->programmed)
 			result = iwifi_pci_key_fail_closed(controller, result);
+
+		/*
+		 * Lets the rate control use the link's width once the initial
+		 * pair is active.
+		 */
+		if (result == 0)
+			iwifi_pci_ratefw_widen(controller);
 	}
 
 	/* Clears the private copy of the key. */
@@ -12019,7 +12054,6 @@ iwifi_radio_keys_activate(
 	uint64_t group_key_generation,
 	uint64_t deadline)
 {
-	const struct wlan_link_capabilities *link;
 	struct iwifi_pci_controller *controller;
 	struct iwifi_pci_staged_key *group;
 	uint64_t old_group[INTEL_WIFI_KEY_INDEX_LIMIT];
@@ -12160,15 +12194,9 @@ iwifi_radio_keys_activate(
 		/* Clears the copy of the replaced keys. */
 		iwifi_pci_scrub(old_group, sizeof(old_group));
 
-		/*
-		 * Once the keys are set, the firmware's rate control may use
-		 * the link's full width; it is told once per connection.
-		 */
-		link = iwifi_pci_link(controller);
-		if (result == 0 && link != NULL && !controller->ratefw_widened) {
-			controller->ratefw_widened = 1U;
-			iwifi_pci_ratefw_configure(controller, 1);
-		}
+		/* Lets the rate control use the link's width once keys are set. */
+		if (result == 0)
+			iwifi_pci_ratefw_widen(controller);
 	}
 
 	mutex_unlock(&controller->lifecycle_lock);
