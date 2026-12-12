@@ -16,14 +16,14 @@
 #
 # What it does, for a list that is not empty:
 #
-#   1. builds pkg for the build machine ($(BUILD)/host/pkg) from its own
-#      sources, the program that installs on the running system;
+#   1. builds sysinst for the build machine ($(BUILD)/host/sysinst) from its
+#      own sources, the program that installs on the running system;
 #   2. copies the packages' files and what they need from
 #      $(IMAGE_PACKAGES_REPO)/ARCH/ into $(BUILD)/image-packages/cache/ARCH/
 #      (mk/tools/image-packages-fetch.py), each file checked against the
 #      repository's INDEX; a file already there that matches is not fetched
 #      again, and IMAGE_PACKAGES_OFFLINE=yes fetches nothing;
-#   3. runs pkg -r $(BUILD)/rootfs install on the copy, as a repository of
+#   3. runs sysinst -r $(BUILD)/rootfs install on the copy, as a repository of
 #      files, with the machine and ABI of the target, so the root gets the
 #      files and the records of /var/pkg/db as an install on the target does;
 #      a record's source, which names the cache, is then set to the repository.
@@ -42,8 +42,8 @@ IMAGE_PACKAGES_STAMP := $(IMAGE_PACKAGES_DIR)/.stamp
 IMAGE_PACKAGES_CONFIG := $(IMAGE_PACKAGES_DIR)/.config
 IMAGE_PACKAGES_CACHE := $(IMAGE_PACKAGES_DIR)/cache
 IMAGE_PACKAGES_CONF := $(IMAGE_PACKAGES_DIR)/pkg.conf
-IMAGE_PACKAGES_HOST_PKG := $(BUILD)/host/pkg
-IMAGE_PACKAGES_HOST_INCLUDE := $(BUILD)/host/pkg-include
+IMAGE_PACKAGES_HOST_SYSINST := $(BUILD)/host/sysinst
+IMAGE_PACKAGES_HOST_INCLUDE := $(BUILD)/host/sysinst-include
 
 # The machine the packages are for, and the ABI of the system they go in: the
 # major number of the version, as uname gives them on the target.
@@ -51,7 +51,8 @@ IMAGE_PACKAGES_ARCH := $(strip $(if $(filter arm64,$(ARCHITECTURE)),aarch64,$(AR
 IMAGE_PACKAGES_ABI := zedbsd:$(firstword $(subst ., ,$(VERSION)))
 
 IMAGE_PACKAGES_HOST_SOURCES := \
-	$(wildcard userland/base/pkg/*.c userland/base/pkg/*.h) \
+	$(wildcard userland/base/sysinst/*.c userland/base/sysinst/*.h) \
+	$(wildcard userland/base/common/sha256.c userland/base/common/sha256.h) \
 	$(wildcard userland/desktop/installer/admin/*.c userland/desktop/installer/admin/*.h) \
 	$(wildcard userland/base/libz-compat/*.c userland/base/libz-compat/*.h)
 
@@ -68,16 +69,16 @@ ROOTFS_EXTRA_INPUTS += $(IMAGE_PACKAGES_CONFIG)
 
 ifneq ($(strip $(CONFIG_IMAGE_PACKAGES)),)
 
-# pkg for the machine the build runs on.  The C library's own headers that the
-# sources name as compat/... are reached by a link in a directory of their own,
-# since that library's other headers must not shadow the host's.
-$(IMAGE_PACKAGES_HOST_PKG): $(IMAGE_PACKAGES_HOST_SOURCES) mk/image-packages.mk
+# sysinst for the machine the build runs on.  The C library's own headers that
+# the sources name as compat/... are reached by a link in a directory of their
+# own, since that library's other headers must not shadow the host's.
+$(IMAGE_PACKAGES_HOST_SYSINST): $(IMAGE_PACKAGES_HOST_SOURCES) mk/image-packages.mk
 	@mkdir -p $(dir $@) $(IMAGE_PACKAGES_HOST_INCLUDE)
 	@ln -sfn $(abspath include/libc/compat) $(IMAGE_PACKAGES_HOST_INCLUDE)/compat
-	$(HOST_CC) -std=gnu99 -Wall -I. -I$(IMAGE_PACKAGES_HOST_INCLUDE) userland/base/pkg/*.c -o $@
+	$(HOST_CC) -std=gnu99 -Wall -D_GNU_SOURCE -I. -I$(IMAGE_PACKAGES_HOST_INCLUDE) userland/base/sysinst/*.c -o $@
 
 $(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_CONFIG) \
-		$(IMAGE_PACKAGES_HOST_PKG) mk/image-packages.mk mk/tools/image-packages-fetch.py
+		$(IMAGE_PACKAGES_HOST_SYSINST) mk/image-packages.mk mk/tools/image-packages-fetch.py
 	@mkdir -p $(IMAGE_PACKAGES_CACHE)
 	$(PYTHON) -I mk/tools/image-packages-fetch.py \
 		--repo $(IMAGE_PACKAGES_REPO) --arch $(IMAGE_PACKAGES_ARCH) \
@@ -87,7 +88,7 @@ $(IMAGE_PACKAGES_STAMP): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_CONFIG) \
 	@printf 'REPO=file://%s\nARCH=%s\nABI=%s\n' \
 		'$(abspath $(IMAGE_PACKAGES_CACHE))' '$(IMAGE_PACKAGES_ARCH)' '$(IMAGE_PACKAGES_ABI)' \
 		> $(IMAGE_PACKAGES_CONF)
-	$(IMAGE_PACKAGES_HOST_PKG) -c $(IMAGE_PACKAGES_CONF) -r $(abspath $(BUILD)/rootfs) \
+	$(IMAGE_PACKAGES_HOST_SYSINST) -c $(IMAGE_PACKAGES_CONF) -r $(abspath $(BUILD)/rootfs) \
 		install $(IMAGE_PACKAGES_LIST)
 	@for source in $(abspath $(BUILD)/rootfs)/var/pkg/db/*/+SOURCE; do \
 		sed 's|^repo:file://$(abspath $(IMAGE_PACKAGES_CACHE))$$|repo:$(IMAGE_PACKAGES_REPO)|' "$$source" > "$$source.new" && \

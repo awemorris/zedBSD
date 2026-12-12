@@ -18,7 +18,7 @@
  * separate checksum of the INDEX.
  *
  * Downloads are made by the fetch program, run as a child process with
- * posix_spawn and the arguments "-q -o FILE URL"; pkg does not speak
+ * posix_spawn and the arguments "-q -o FILE URL"; sysinst does not speak
  * HTTP or TLS itself.  A download goes to a ".part" or ".tmp" name in the
  * cache, ROOT/var/pkg/cache/ARCH/, and is renamed to its name only when it
  * is whole and checked, so the cache never holds a half-made file under a
@@ -70,6 +70,7 @@ enum repo_kind {
 	REPO_LOCAL
 };
 
+static void repo_drop_reserved(struct pkg_index *index);
 static int repo_kind_of(const struct pkg_conf *conf, enum repo_kind *kind);
 static int repo_arch_valid(const char *arch);
 static int repo_build_url(const struct pkg_conf *conf, const char *file, char *url, size_t capacity);
@@ -129,6 +130,7 @@ repo_load_index(
 			meta_index_free(index);
 			return error;
 		}
+		repo_drop_reserved(index);
 
 		/* Succeeded: the index of the local repository is read. */
 		return 0;
@@ -176,6 +178,9 @@ repo_load_index(
 		return error;
 	}
 
+	/* The names of the base system are not packages. */
+	repo_drop_reserved(index);
+
 	/* Keeps the good index in the cache; a scratch directory is only for this run. */
 	if (scratch) {
 		(void)pkg_remove_tree(directory);
@@ -188,6 +193,65 @@ repo_load_index(
 	}
 
 	/* Succeeded: the repository's index is read. */
+	return 0;
+}
+
+/*
+ * Loads the INDEX that an earlier load kept, without going to the network.
+ *
+ * A repository on a local disk is read where it is.  For a remote one the
+ * file is ROOT/var/pkg/cache/ARCH/INDEX; a system that never loaded one has
+ * none, and then nothing is said and ENOENT is returned.  The caller frees
+ * the index with meta_index_free.
+ */
+int
+repo_cached_index(
+	const struct pkg_conf *conf,
+	struct pkg_index *index)
+{
+	char path[PKG_PATH_MAX];
+	struct stat status;
+	char *text;
+	size_t length;
+	enum repo_kind kind;
+	int error;
+
+	/* Starts with no packages. */
+	memset(index, 0, sizeof(*index));
+
+	/* Checks the repository's URL and the machine's name, and sees what kind of place it is. */
+	error = repo_kind_of(conf, &kind);
+	if (error != 0)
+		return error;
+
+	/* Names the file: where the local repository is, or where the cache keeps it. */
+	if (kind == REPO_LOCAL)
+		error = repo_local_path(conf, "INDEX", path, sizeof(path));
+	else
+		error = repo_cache_path(conf, "INDEX", path, sizeof(path));
+	if (error != 0)
+		return error;
+
+	/* A cache that was never filled is not a failure to report. */
+	error = stat(path, &status);
+	if (error != 0 && errno == ENOENT)
+		return ENOENT;
+
+	/* Reads and parses it. */
+	error = pkg_read_file(path, PKG_INDEX_FILE_MAX, &text, &length);
+	if (error != 0)
+		return error;
+	error = meta_index_parse(text, length, index);
+	free(text);
+	if (error != 0) {
+		meta_index_free(index);
+		return error;
+	}
+
+	/* The names of the base system are not packages. */
+	repo_drop_reserved(index);
+
+	/* Succeeded: the index is read. */
 	return 0;
 }
 
@@ -361,6 +425,38 @@ repo_cache_forget_version(
 
 	/* Removes it from the cache. */
 	repo_cache_forget(conf, file);
+}
+
+/*
+ * Drops the lines of an INDEX that name the base system.
+ *
+ * "kernel" and "rootfs" are the names of the two parts of the base system, and
+ * a package of either name would be mistaken for them, so a line that has one
+ * is warned of and left out.
+ */
+static void
+repo_drop_reserved(
+	struct pkg_index *index)
+{
+	size_t kept;
+	size_t i;
+	int kernel;
+	int rootfs;
+
+	/* Keeps each entry whose name is a package's. */
+	kept = 0;
+	for (i = 0; i < index->count; i++) {
+		kernel = strcmp(index->entry[i].name, "kernel");
+		rootfs = strcmp(index->entry[i].name, "rootfs");
+		if (kernel == 0 || rootfs == 0) {
+			pkg_warning("INDEX: '%s' is a name of the base system; the line is ignored", index->entry[i].name);
+			continue;
+		}
+		if (kept != i)
+			index->entry[kept] = index->entry[i];
+		kept++;
+	}
+	index->count = kept;
 }
 
 /*

@@ -92,12 +92,11 @@ static int payload_header(const uint8_t *header, char *name, uint64_t *bytes, ui
 static int payload_octal(const uint8_t *field, size_t size, uint64_t *value);
 static int payload_zero(const uint8_t *block);
 static int payload_name_valid(const char *name);
-static int payload_settings(struct release_config *config);
 static int payload_spawn(char *const argument[], int *output, pid_t *child);
 static int payload_finish(pid_t child, int stop);
 static int payload_input(int input);
 static int payload_describe(FILE *output, int input, const struct release_config *config, char **text, size_t *length);
-static int payload_fetch(FILE *output, int input, const struct release_config *config, const struct release_asset *asset);
+static int payload_fetch(FILE *output, int input, const struct release_config *config, const struct release_asset *asset, const char *partial);
 static int payload_keep(void);
 static int payload_licenses(const struct payload *payload, const struct installer_index *index, const char *text);
 static int payload_license_records(const struct installer_index *index, const char *text, struct payload_license *license, unsigned *count);
@@ -221,6 +220,30 @@ payload_load(
 	char *text,
 	size_t capacity)
 {
+	int error;
+
+	/* The system's own tarball. */
+	error = payload_load_from(PAYLOAD_TARBALL, payload, index, text, capacity);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tarball and its index are read. */
+	return 0;
+}
+
+/*
+ * Reads the members of the tarball at a path and its index as
+ * payload_load() does for the system's own tarball: for a caller that
+ * keeps more than one download (a kernel's and a root file system's).
+ */
+int
+payload_load_from(
+	const char *tarball,
+	struct payload *payload,
+	struct installer_index *index,
+	char *text,
+	size_t capacity)
+{
 	const struct payload_member *member;
 	uint64_t size;
 	ssize_t count;
@@ -229,7 +252,7 @@ payload_load(
 	int error;
 
 	/* The tarball, root's alone. */
-	error = payload_file(PAYLOAD_TARBALL, &fd, &size);
+	error = payload_file(tarball, &fd, &size);
 	if (error != 0)
 		return error;
 
@@ -274,6 +297,29 @@ payload_open(
 	uint64_t expected_bytes,
 	int *fd)
 {
+	int error;
+
+	/* The system's own tarball. */
+	error = payload_open_from(PAYLOAD_TARBALL, payload, name, expected_bytes, fd);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller reads the member's bytes. */
+	return 0;
+}
+
+/*
+ * Opens the tarball at a path at a member as payload_open() does for the
+ * system's own tarball.
+ */
+int
+payload_open_from(
+	const char *tarball,
+	const struct payload *payload,
+	const char *name,
+	uint64_t expected_bytes,
+	int *fd)
+{
 	const struct payload_member *member;
 	uint64_t size;
 	off_t placed;
@@ -288,7 +334,7 @@ payload_open(
 		return EIO;
 
 	/* The tarball, root's alone and of the size it was read at. */
-	error = payload_file(PAYLOAD_TARBALL, &descriptor, &size);
+	error = payload_file(tarball, &descriptor, &size);
 	if (error != 0)
 		return error;
 	if (size != payload->size) {
@@ -529,7 +575,7 @@ payload_download_with(
 	/* The asset, checked. */
 	fprintf(output, "STEP 2 3 download\n");
 	fflush(output);
-	error = payload_fetch(output, input, &config, &asset);
+	error = payload_fetch(output, input, &config, &asset, PAYLOAD_PARTIAL);
 	if (error != 0) {
 		(void)unlink(PAYLOAD_PARTIAL);
 		return error;
@@ -551,6 +597,60 @@ payload_download_with(
 	syslog(LOG_NOTICE, "downloaded and checked %s of %s", asset.name, asset.tag);
 	fprintf(output, "DONE\n");
 	fflush(output);
+	return 0;
+}
+
+/*
+ * Downloads one asset of a release the caller has chosen, to a path of its
+ * own: fetches it to the partial file while taking its SHA-256, checks the
+ * size and the SHA-256 against the release's, and only then renames it to
+ * the tarball.  Unlike payload_download_with() it keeps no copy of the
+ * index or the licences for the installer and reads nothing of the
+ * tarball; the caller does that with payload_load_from().  The helper's
+ * directory is made if it is not there.  Reports as payload_download()
+ * does (BYTES lines and a FAIL line), and leaves neither file behind on a
+ * failure.  Returns 0 or the error reported.
+ */
+int
+payload_fetch_asset(
+	FILE *output,
+	int input,
+	const struct release_config *config,
+	const struct release_asset *asset,
+	const char *partial,
+	const char *tarball)
+{
+	int error;
+
+	/* Nothing of an earlier download of these names is kept. */
+	(void)unlink(tarball);
+	(void)unlink(partial);
+
+	/* The directory the files are in is the helper's. */
+	error = payload_directory();
+	if (error != 0) {
+		payload_fail(output, "download", error, "the download directory cannot be prepared");
+		return error;
+	}
+
+	/* The asset, checked. */
+	syslog(LOG_NOTICE, "download %s of %s, %llu bytes", asset->name, asset->tag, (unsigned long long)asset->size);
+	error = payload_fetch(output, input, config, asset, partial);
+	if (error != 0) {
+		(void)unlink(partial);
+		return error;
+	}
+
+	/* The checked download is the tarball. */
+	error = rename(partial, tarball);
+	if (error != 0) {
+		error = errno;
+		(void)unlink(partial);
+		payload_fail(output, "download", error, "the download cannot be kept");
+		return error;
+	}
+
+	/* Succeeded: the tarball is the release's asset. */
 	return 0;
 }
 
@@ -815,7 +915,7 @@ payload_name_valid(
  * defaults: a file of root's that no group or other may write.  Without
  * the file the defaults hold.  Returns 0 or an errno value.
  */
-static int
+int
 payload_settings(
 	struct release_config *config)
 {
@@ -958,6 +1058,32 @@ payload_input(
 }
 
 /*
+ * Asks the API for the releases' description for a caller that keeps it
+ * (lists it, chooses from it, or stores it): the text, which the caller
+ * frees, and its length.  Reports its failure on output as a FAIL line.
+ * The input's end (or any line on it) stops it; a negative input is none.
+ * Returns 0 or the error reported.
+ */
+int
+payload_release_text(
+	FILE *output,
+	int input,
+	const struct release_config *config,
+	char **text,
+	size_t *length)
+{
+	int error;
+
+	/* The description, as the releases' listing asks for it. */
+	error = payload_describe(output, input, config, text, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the text. */
+	return 0;
+}
+
+/*
  * Asks the API for the releases' description: its text (which the caller
  * frees) and length.  Reports its own failure.
  */
@@ -1084,15 +1210,16 @@ payload_describe(
 }
 
 /*
- * Downloads the asset to PAYLOAD_PARTIAL while taking its SHA-256, and
- * checks its size and SHA-256.  Reports its own failure.
+ * Downloads the asset to a new file (the partial) while taking its SHA-256,
+ * and checks its size and SHA-256.  Reports its own failure.
  */
 static int
 payload_fetch(
 	FILE *output,
 	int input,
 	const struct release_config *config,
-	const struct release_asset *asset)
+	const struct release_asset *asset,
+	const char *partial)
 {
 	struct command_sha256_context context;
 	struct pollfd watched[2];
@@ -1119,7 +1246,7 @@ payload_fetch(
 		payload_fail(output, "download", ENOMEM, "no memory to download with");
 		return ENOMEM;
 	}
-	file = open(PAYLOAD_PARTIAL, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	file = open(partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (file < 0) {
 		error = errno;
 		free(buffer);

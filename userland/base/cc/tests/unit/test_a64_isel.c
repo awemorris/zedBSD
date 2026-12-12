@@ -4145,6 +4145,56 @@ test_a64_successors(void)
 	zc_vec_free(&succs);
 }
 
+/* Checks lower floating operations: every floating operation of IR is handed on and comes back as the one instruction of its own (the details are the tests of test_a64_fp). */
+static void
+test_a64_lower_floating_operations(void)
+{
+	static const char *const ir[] = {
+		"func $f global (f64 v1, f32 v2, i32 v3) -> f64 {",
+		"b0:",
+		"  v4 = fadd.f64 v1, v1",
+		"  v5 = fsub.f64 v4, v1",
+		"  v6 = fmul.f64 v5, v4",
+		"  v7 = fdiv.f64 v6, v5",
+		"  v8 = fneg.f64 v7",
+		"  v9 = fcmp.flt.f64 v8, v1",
+		"  v10 = sitofp.f64.i32 v3",
+		"  v11 = uitofp.f64.i32 v3",
+		"  v12 = fptosi.i32.f64 v10",
+		"  v13 = fptoui.i32.f64 v11",
+		"  v14 = fpext.f64.f32 v2",
+		"  v15 = fptrunc.f32.f64 v14",
+		"  ret v8",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: FMOV v0.8, %v0.8",
+		"0: FMOV v1.4, %v1.4",
+		"0: MOV v2.4, %x0.4",
+		"0: B b1",
+		"1: FADD v3.8, v0.8, v0.8",
+		"1: FSUB v4.8, v3.8, v0.8",
+		"1: FMUL v5.8, v4.8, v3.8",
+		"1: FDIV v6.8, v5.8, v4.8",
+		"1: FNEG v7.8, v6.8",
+		"1: FCMP v7.8, v0.8",
+		"1: CSET v8.4, mi",
+		"1: SCVTF v9.8, v2.4",
+		"1: UCVTF v10.8, v2.4",
+		"1: FCVTZS v11.4, v9.8",
+		"1: FCVTZU v12.4, v10.8",
+		"1: FCVT v13.8, v1.4",
+		"1: FCVT v14.4, v13.8",
+		"1: FMOV %v0.8, v7.8",
+		"1: RET mask=16",
+		NULL
+	};
+
+	/* The float and double come in v0 and v1 and the integer in x0; a less-than reads the minus flag; the result is returned in v0. */
+	expect_function("floating", ir, "f", expected);
+}
+
 /* Checks every ir opcode covered: every operation that is lowered here has been seen by a test, so that none is left unlowered unnoticed. */
 static void
 test_a64_every_ir_opcode_covered(void)
@@ -4152,20 +4202,11 @@ test_a64_every_ir_opcode_covered(void)
 	unsigned op;
 	int exempt;
 
-	/* Every operation but the floating-point ones (lowered by a64_fp_lower), the stack save and restore and the atomics (later language standards). */
+	/* Every operation but the stack save and restore and the atomics (later language standards). */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
 		exempt = 0;
-		if (op >= IR_FADD && op <= IR_FNEG)
-			exempt = 1;
-
-		if (op == IR_FCMP)
-			exempt = 1;
-
-		if (op >= IR_SITOFP && op <= IR_FPTRUNC)
-			exempt = 1;
-
 		if (op == IR_STACKSAVE || op == IR_STACKRESTORE)
 			exempt = 1;
 
@@ -4239,6 +4280,7 @@ main(void)
 	test_a64_class_tables();
 	test_a64_operand_info_every_opcode();
 	test_a64_successors();
+	test_a64_lower_floating_operations();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

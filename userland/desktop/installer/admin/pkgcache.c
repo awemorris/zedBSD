@@ -6,7 +6,7 @@
  */
 
 /*
- * The package cache of the new root (pkgcache.h): the files pkg downloaded
+ * The package cache of the new root (pkgcache.h): the files sysinst downloaded
  * are unlinked once the packages are installed.  The walk is bounded (a
  * cache has a directory an architecture and a few files in each), looks at
  * each name without following a symbolic link, and unlinks a regular file
@@ -104,7 +104,7 @@ pkgcache_clean(
 			continue;
 		}
 
-		/* Cleans a directory; a file or a link directly in the cache is not pkg's download. */
+		/* Cleans a directory; a file or a link directly in the cache is not sysinst's download. */
 		if (S_ISDIR(status.st_mode)) {
 			error = pkgcache_clean_directory(path, removed);
 			if (error != 0 && first_error == 0)
@@ -212,7 +212,7 @@ pkgcache_clean_pass(
 			continue;
 		}
 
-		/* Keeps what is not a regular file: a directory, a link or a device is not pkg's download. */
+		/* Keeps what is not a regular file: a directory, a link or a device is not sysinst's download. */
 		if (!S_ISREG(status.st_mode))
 			continue;
 

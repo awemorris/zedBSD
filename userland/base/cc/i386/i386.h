@@ -1,0 +1,288 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The i386 target: the System V Intel386 calling convention, the AT&T
+ * assembly text, the instruction encoder of the assembler and the relocation
+ * arithmetic of the linker.
+ *
+ * This header declares the pure parts: nothing here depends on the code
+ * generator's instruction selection or on the linker's core, so the encoder,
+ * the calling convention and the relocation arithmetic can be built and
+ * tested alone.  The tables that connect them to the driver come with the
+ * instruction selection.
+ *
+ * Only the 32-bit general registers are allocated.  Floating point is x87
+ * (or software helpers when soft_float is set), and x87 values live in frame
+ * slots.  long double is binary64 on this target, so it never reaches the IR
+ * as a separate type.
+ */
+
+#ifndef ZCC_I386_I386_H
+#define ZCC_I386_I386_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lib/zc.h"
+#include "ir/ir.h"
+#include "cg/cg.h"
+#include "as/as.h"
+
+/*
+ * Physical registers in the code generator's numbering.
+ *
+ * The hardware register number (the ModRM and +r encoding) is the id less
+ * I386_EAX.
+ */
+enum i386_reg {
+	I386_EAX = 1, I386_ECX, I386_EDX, I386_EBX, I386_ESP, I386_EBP, I386_ESI, I386_EDI,
+	I386_REG_LIMIT
+};
+
+/* Register classes (index into the cg_reg_class table). */
+#define I386_CLASS_GPR	0U	/* the only allocatable class; x87 values live in frame slots */
+
+/*
+ * Condition codes, numbered as the tttn field of Jcc and SETcc.
+ */
+enum i386_cond {
+	I386_CC_O = 0, I386_CC_NO, I386_CC_B, I386_CC_AE, I386_CC_E, I386_CC_NE, I386_CC_BE, I386_CC_A,
+	I386_CC_S, I386_CC_NS, I386_CC_P, I386_CC_NP, I386_CC_L, I386_CC_GE, I386_CC_LE, I386_CC_G
+};
+
+/*
+ * The MIR opcodes of i386 (cg_inst.opcode).
+ */
+enum i386_op {
+	I386_MOV = 1, I386_MOVSX, I386_MOVZX, I386_LEA,
+	I386_ADD, I386_ADC, I386_SUB, I386_SBB, I386_AND, I386_OR, I386_XOR, I386_CMP, I386_TEST,
+	I386_IMUL2, I386_IMUL3, I386_MUL1, I386_NEG, I386_NOT, I386_SHL, I386_SHR, I386_SAR, I386_SHLD, I386_SHRD,
+	I386_CLTD, I386_IDIV, I386_DIV, I386_SETCC,
+	I386_JCC, I386_JMP, I386_JMP_TABLE, I386_JT_TARGET, I386_CALL, I386_RET, I386_RET_POP,
+	I386_PUSH, I386_POP, I386_ALLOCA_ADDR, I386_SP_ADJUST,
+	/* x87 (hard float only) */
+	I386_FLD, I386_FSTP, I386_FILD, I386_FISTP, I386_FARITH, I386_FCHS,
+	I386_FUCOMPP, I386_FNSTSW_AX, I386_SAHF, I386_FUCOMIP, I386_FPOP, I386_FNSTCW, I386_FLDCW,
+	/* PIC */
+	I386_GOT_BASE,
+	/* C11 atomics */
+	I386_XCHG, I386_LOCK_XADD, I386_LOCK_CMPXCHG, I386_LOCK_CMPXCHG8B, I386_LOCK_ARITH,
+	I386_OP_LIMIT
+};
+
+/*
+ * Where one argument or the return value travels.
+ */
+struct i386_arg_loc {
+	uint64_t stack_offset;		/* from the first argument word (esp at the call, ebp + 8 in the callee) */
+	uint64_t stack_size;		/* bytes reserved, a multiple of 4 */
+	unsigned reg_count;		/* return value only: 0, 1 (eax) or 2 (edx:eax) */
+	int in_x87;			/* return value only: st(0) */
+	int by_hidden_pointer;		/* return value only: aggregate */
+};
+
+/*
+ * The whole layout of one call or of one function's parameters.
+ */
+struct i386_call_layout {
+	unsigned arg_count;
+	struct i386_arg_loc *args;	/* arena */
+	struct i386_arg_loc ret;
+	uint64_t stack_bytes;		/* argument area, a multiple of 16 */
+	int callee_pops;		/* 4 when the callee pops the hidden pointer, else 0 */
+};
+
+/*
+ * Assembler: parsed operands and the instruction encoder, callable without an
+ * assembler (tests).
+ */
+
+/*
+ * What one parsed assembly operand is.
+ */
+enum i386_operand_kind {
+	I386_OPD_NONE,
+	I386_OPD_REG,		/* reg, size: 1, 2 or 4 */
+	I386_OPD_ST,		/* x87 register st(st_index) */
+	I386_OPD_IMM,		/* expr */
+	I386_OPD_MEM,		/* base, index, scale, expr (displacement) */
+	I386_OPD_TARGET		/* branch or call target expression (rel32) */
+};
+
+/*
+ * One parsed assembly operand.
+ */
+struct i386_asm_operand {
+	enum i386_operand_kind kind;
+	cg_reg reg;			/* REG: I386_EAX..I386_EDI */
+	unsigned size;			/* REG: 1, 2 or 4; others 0 (taken from the mnemonic) */
+	int high_byte;			/* REG of size 1: %ah %ch %dh %bh (hardware numbers 4..7) */
+	unsigned st_index;		/* ST: st(i) */
+	cg_reg base;			/* MEM: CG_REG_NONE or a GPR */
+	cg_reg index;			/* MEM: CG_REG_NONE or a GPR other than esp */
+	unsigned scale;			/* MEM: 1, 2, 4, 8 */
+	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
+	int indirect;			/* '*' before a register or memory operand of call/jmp */
+	unsigned segment;		/* MEM: 0, or I386_SEGMENT_GS for "%gs:" (thread-local access, later) */
+};
+
+#define I386_SEGMENT_GS	1U
+
+/*
+ * One parsed instruction, operands in AT&T order (source first, destination
+ * last).
+ */
+struct i386_asm_inst {
+	const char *mnemonic;		/* exactly as written, e.g. "movl", "jae" */
+	int lock;			/* "lock" written before the mnemonic */
+	unsigned operand_count;
+	struct i386_asm_operand op[3];
+};
+
+/*
+ * One field the encoder could not finish: a symbol or a value known only
+ * later.  The fields and their meaning are those of struct x64_enc_fixup.
+ */
+struct i386_enc_fixup {
+	unsigned offset;		/* from the first byte of the instruction */
+	unsigned size;			/* 1, 2 or 4 */
+	int pc_relative;
+	uint32_t reloc_type;		/* ZC_R_386_* to emit when it stays unresolved */
+	struct as_expr expr;		/* the operand's expression as written */
+	int64_t pc_bias;		/* added for PC-relative fields: -(bytes from the field to the end of the instruction) */
+};
+
+/*
+ * The bytes and fixups of one encoded instruction.
+ */
+struct i386_encoded {
+	unsigned char bytes[15];
+	unsigned length;
+	unsigned fixup_count;
+	struct i386_enc_fixup fixups[2];
+};
+
+/* Modifiers after '@' (i386_as_modifier). */
+#define I386_MOD_PLT		1U
+#define I386_MOD_GOT		2U
+#define I386_MOD_GOTOFF		3U
+#define I386_MOD_NTPOFF		4U
+#define I386_MOD_GOTNTPOFF	5U
+#define I386_MOD_TLSGD		6U
+#define I386_MOD_DTPOFF		7U
+
+/*
+ * Encodes one parsed instruction.
+ *
+ * Returns 0 with the bytes and the fields left to fix up, or -1 with
+ * message set when no form of the mnemonic takes the operands.
+ */
+int i386_encode(const struct i386_asm_inst *inst, struct i386_encoded *out, const char **message);
+
+/*
+ * Parses one AT&T operand (register, $immediate, memory, branch target):
+ * 0, or -1 after a diagnostic.
+ */
+int i386_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct i386_asm_operand *operand);
+
+/*
+ * Writes the canonical text of an instruction: the mnemonic, a tab, then the
+ * operands separated by ", ".  Returns 0, or -1 when size is too small.
+ */
+int i386_format_inst(const struct i386_asm_inst *inst, char *text, size_t size);
+
+/*
+ * The hooks the assembler's core calls through struct as_target_ops.
+ */
+
+/*
+ * Assembles one instruction: reads the operands from lex, encodes them and
+ * hands the bytes and fixups to the assembler: 0, or -1 after a diagnostic.
+ */
+int i386_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+
+/*
+ * Patches a fixup that resolved inside the object, or checks its range: 0
+ * when patched, 1 to keep it as a relocation anyway, or -1 after a
+ * diagnostic.
+ */
+int i386_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
+
+/*
+ * Returns the I386_MOD_* value of a name written after '@', or 0 when unknown.
+ */
+unsigned i386_as_modifier(const char *name);
+
+/*
+ * Handles a target directive: 1 when handled, 0 when the name is not a
+ * directive of this target, -1 after a diagnostic.
+ */
+int i386_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
+
+/*
+ * Returns the ZC_R_386_* type of a data relocation of size bytes (with a
+ * modifier, or PC-relative), or 0 when there is none.
+ */
+uint32_t i386_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
+
+/*
+ * Fills size bytes of padding in an executable section with no-operation
+ * instructions: 0, or -1 when size cannot be filled.
+ */
+int i386_as_fill_code(unsigned char *out, size_t size);
+
+/*
+ * Calling convention (i386_abi.c)
+ */
+
+/*
+ * Places the arguments and the return value of a call or of a function's
+ * parameters on the stack.
+ *
+ * Every argument takes whole 4-byte words; an aggregate return value takes a
+ * hidden pointer that the callee pops.  A floating-point result is in st(0),
+ * or in eax (edx:eax) when soft_float is set.  The argument area is a
+ * multiple of 16 bytes.  The argument array is allocated in arena.
+ */
+void i386_layout_call(unsigned count, const enum ir_type *types, const struct ir_agg *const *aggs,
+	enum ir_type ret_type, const struct ir_agg *ret_agg, int soft_float,
+	struct zc_arena *arena, struct i386_call_layout *layout);
+
+/*
+ * Returns the offset from ebp of the first variadic argument.
+ */
+uint64_t i386_va_start_offset(const struct i386_call_layout *layout);
+
+/*
+ * Returns the bytes one variadic argument of type takes, rounded up to a
+ * multiple of 4.
+ */
+uint64_t i386_va_arg_size(enum ir_type type, const struct ir_agg *agg);
+
+/*
+ * Relocation arithmetic (i386_reloc.c)
+ */
+
+/*
+ * The inputs of one relocation.
+ */
+struct i386_reloc_input {
+	uint32_t type;			/* ZC_R_386_* */
+	uint64_t S, P, GOT, G;		/* symbol, place, GOT start, the symbol's GOT slot address */
+	int64_t A;			/* addend (already sign-extended by the ELF reader) */
+	int is_static;			/* 1 for ET_EXEC: PLT32 resolves to the symbol */
+};
+
+/*
+ * Computes the value of one relocation: 0 with the value and the size of the
+ * field it is written to (1, 2 or 4 bytes), or -1 with message set for a type
+ * that is not handled.
+ */
+int i386_reloc_compute(const struct i386_reloc_input *in, uint64_t *value, unsigned *field_size, const char **message);
+
+#endif
