@@ -385,12 +385,20 @@
 /*
  * A register the GuC saves before and restores after an engine reset, in
  * an engine's register list: flag bit 0 marks a masked register (the bits
- * to change in 31:16).
+ * to change in 31:16), and bit 1 a replicated register the GuC reads
+ * through the steering target in bits 16:12 (the group) and 23:20 (the
+ * instance).
  *
  * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/abi/guc_capture_abi.h
- * (GUC_REGSET_MASKED).
+ * (GUC_REGSET_MASKED, GUC_REGSET_STEERING_NEEDED,
+ * GUC_REGSET_STEERING_GROUP, GUC_REGSET_STEERING_INSTANCE).
  */
 #define XE_ADS_REGISTER_MASKED		0x00000001U
+#define XE_ADS_REGISTER_STEERED		0x00000002U
+#define XE_ADS_REGISTER_GROUP_SHIFT	12U
+#define XE_ADS_REGISTER_GROUP_MASK	0x1fU
+#define XE_ADS_REGISTER_INSTANCE_SHIFT	20U
+#define XE_ADS_REGISTER_INSTANCE_MASK	0xfU
 
 /*
  * The command transport's object: the host-to-GuC ring's descriptor at its

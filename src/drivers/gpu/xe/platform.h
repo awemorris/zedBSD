@@ -92,6 +92,68 @@ enum xe_steering_kind {
 };
 
 /*
+ * Where one register setting of an IP's workarounds and tunings goes:
+ * written once on the GT at each start (on every engine of its classes
+ * when its offset counts from the engine's base); written on every engine
+ * of its classes and saved by the GuC across the engine's reset; written
+ * on the first render or compute engine only, for a register of the
+ * render reset domain, and saved with that engine's reset; or written
+ * into the golden context image of its classes, so every context starts
+ * with it.
+ */
+enum xe_setting_place {
+	XE_SETTING_GT = 0,
+	XE_SETTING_ENGINE,
+	XE_SETTING_RESET_DOMAIN,
+	XE_SETTING_CONTEXT
+};
+
+/*
+ * The flags of a register setting: the register is masked (the upper half
+ * of a write names the bits it changes, and nothing needs reading), and
+ * the offset counts from the base of the engine's registers.
+ */
+#define XE_SETTING_MASKED		0x1U
+#define XE_SETTING_ENGINE_BASE		0x2U
+
+/* Every hardware class, as the class mask of a register setting. */
+#define XE_SETTING_ALL_CLASSES		0U
+
+/* One hardware class's bit in a register setting's class mask. */
+#define XE_SETTING_CLASS(hw_class)	(1U << (hw_class))
+
+/*
+ * One register setting of a workaround or a tuning: the register, the bits
+ * it changes and the value it gives them, how the register is written,
+ * where the setting goes, and the hardware classes of the engines it
+ * applies to (XE_SETTING_ALL_CLASSES for every engine).  Constant, in the
+ * IP descriptions.
+ */
+struct xe_register_setting {
+	uint32_t offset;
+	uint32_t clear;
+	uint32_t set;
+	unsigned flags;
+	enum xe_setting_place place;
+	unsigned classes;
+};
+
+/*
+ * The settings of one register gathered from an IP's table for one engine
+ * (or for the GT): the offset with the engine's base added, the bits the
+ * settings change together, their value, and the setting flags.
+ */
+struct xe_register_value {
+	uint32_t offset;
+	uint32_t clear;
+	uint32_t set;
+	unsigned flags;
+};
+
+/* The most registers one place of one engine gathers from an IP's settings. */
+#define XE_SETTINGS_PER_ENGINE		16U
+
+/*
  * One graphics IP version: what the primary GT of a device with this
  * version has and how the driver treats it.
  *
@@ -146,6 +208,10 @@ struct xe_graphics_ip {
 	 */
 	unsigned priority_memory_read;
 	unsigned save_idle_delay;
+
+	/* The primary GT's workaround and tuning register settings. */
+	const struct xe_register_setting *settings;
+	unsigned setting_count;
 };
 
 /*
@@ -179,6 +245,10 @@ struct xe_media_ip {
 
 	/* Nonzero when the GuC must save and restore each engine's idle delay across an engine reset. */
 	unsigned save_idle_delay;
+
+	/* The media GT's workaround and tuning register settings. */
+	const struct xe_register_setting *settings;
+	unsigned setting_count;
 };
 
 /*
@@ -289,5 +359,23 @@ enum xe_steering_kind
 drv_xe_platform_steering_kind(
 	const struct xe_steering_range *const *tables,
 	uint32_t offset);
+
+/*
+ * Gathers the register settings of one place from an IP's table, for one
+ * engine or, with engine NULL, for the GT's own registers: each register
+ * once, with the bits and values of all its settings together, in the
+ * table's order.  reset_domain is nonzero for the GT's first render or
+ * compute engine.  Fills in at most capacity values and reports how many
+ * registers the settings name (more than capacity when they do not fit).
+ */
+unsigned
+drv_xe_platform_gather_settings(
+	const struct xe_register_setting *table,
+	unsigned count,
+	enum xe_setting_place place,
+	const struct xe_engine_info *engine,
+	unsigned reset_domain,
+	struct xe_register_value *values,
+	unsigned capacity);
 
 #endif

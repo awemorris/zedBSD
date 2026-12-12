@@ -473,6 +473,14 @@ struct xe_gt {
 	unsigned steering_ready;
 	struct mutex steering_lock;
 
+	/*
+	 * The frequency the command streamer's timestamp counts at, and the
+	 * base of the GT's tick-counted delays in picoseconds (an engine's
+	 * idle delay counts in eight of them); zero until the clock is read.
+	 */
+	uint32_t timestamp_hz;
+	uint32_t tick_base_ps;
+
 	/* How many holders keep each wake domain awake; wakes run in threads only. */
 	struct mutex wake_lock;
 	unsigned wake_count[XE_WAKE_DOMAIN_COUNT];
@@ -625,6 +633,35 @@ drv_xe_gt_multicast_write32(
 	struct xe_gt *gt,
 	uint32_t offset,
 	uint32_t value);
+
+/*
+ * Reports the steering target of a replicated register of a GT (gt.c):
+ * nonzero with the group and instance when the register is replicated and
+ * the fuses are read, zero otherwise.
+ */
+unsigned
+drv_xe_gt_steering_target(
+	const struct xe_gt *gt,
+	uint32_t offset,
+	unsigned *group,
+	unsigned *instance);
+
+/*
+ * Writes one gathered register setting (platform.h) of a GT (gt.c).
+ * Sleeps; the domain the register lives in must be awake.
+ */
+int
+drv_xe_gt_write_setting(
+	struct xe_gt *gt,
+	const struct xe_register_value *setting);
+
+/*
+ * Reads a GT's clocks into timestamp_hz and tick_base_ps (gt.c).  The GT
+ * domain must be awake.
+ */
+int
+drv_xe_gt_read_clock(
+	struct xe_gt *gt);
 
 /*
  * Programs a GT's page attribute table and memory object control states

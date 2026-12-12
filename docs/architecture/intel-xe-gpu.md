@@ -134,6 +134,29 @@ gives the devices all of them hold, and writing 1 starts each of them.
 - TLB invalidations go through the GuC once the GT's submission is on, and
   through the GuC's registers before.
 
+### 4.2 Workarounds and tunings
+
+- The hardware's workaround and tuning register settings are data in each
+  IP version's description: a register, the bits it changes, their value,
+  and where it goes. Settings that apply only to pre-production steppings
+  are left out.
+- There are four places. GT settings are written at every start of the GT
+  (on each engine of a class when the register belongs to the engine).
+  Engine settings are written on each engine of their classes, and
+  render-reset-domain settings on the first render or compute engine only;
+  both are also in the engine's register list, so the GuC saves and
+  restores them around the engine's reset (replicated registers with the
+  steering target the GuC reads them through). Context settings are
+  written into each class's default context, so every context starts with
+  them.
+- A setting of a register that is not masked keeps the register's other
+  bits: the driver reads the register, through its steering target when it
+  is replicated, and writes every instance. For a context setting the
+  driver reads the value once, before any context of the class has run.
+- Each engine's idle delay is kept below its power context's wait, and the
+  bit that would stop it switching contexts until a preemption is cleared,
+  once the GT's clock is known.
+
 ---
 
 ## 5. Memory and image layouts
