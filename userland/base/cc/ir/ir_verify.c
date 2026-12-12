@@ -129,10 +129,12 @@ verify_symbol(
 {
 	const struct ir_symbol *symbol;
 	int problems;
+	int aligned;
 	uint32_t found;
 
 	symbol = ir_symbol_at(module, index);
 	problems = 0;
+	aligned = is_power_of_two(symbol->align);
 
 	/* V1: a symbol has a name, and the name leads back to this very symbol. */
 	if (symbol->name == NULL || symbol->name[0] == '\0') {
@@ -186,7 +188,7 @@ verify_symbol(
 			problems++;
 		}
 
-		if (symbol->defined && !is_power_of_two(symbol->align)) {
+		if (symbol->defined && !aligned) {
 			report_format(diag, NULL, "V4", "object '%s' has alignment %lu", symbol->name, (unsigned long)symbol->align);
 			problems++;
 		}
@@ -221,12 +223,14 @@ verify_data(
 	uint64_t *offsets;
 	uint64_t moving;
 	uint64_t width;
+	uint32_t symbol_count;
 	size_t index;
 	size_t position;
 	int problems;
 
 	data = symbol->data;
 	problems = 0;
+	symbol_count = ir_symbol_count(module);
 
 	/*
 	 * The only data relocation the IR has is a pointer slot (struct
@@ -251,7 +255,7 @@ verify_data(
 			problems++;
 		}
 
-		if (reloc->symbol >= ir_symbol_count(module)) {
+		if (reloc->symbol >= symbol_count) {
 			report_format(diag, NULL, "V3", "relocation at offset %lu of '%s' names a missing symbol", (unsigned long)reloc->offset, symbol->name);
 			problems++;
 			continue;
@@ -723,8 +727,10 @@ verify_operand_type(
 {
 	const struct ir_operand *operand;
 	enum ir_type actual;
+	int integer_expected;
 
 	operand = &inst->a[position];
+	integer_expected = ir_type_is_int(expected);
 
 	/* Checks the operand by what kind of operand it is. */
 	switch (operand->kind) {
@@ -751,7 +757,7 @@ verify_operand_type(
 
 	case IR_OPD_IMM:
 		/* V9: an immediate is an integer, so only an integer context takes it. */
-		if (!ir_type_is_int(expected)) {
+		if (!integer_expected) {
 			report_format(diag, &inst->loc, "V9", "%s: operand %u is an immediate where %s is needed", ir_op_name(inst->op), position, ir_type_name(expected));
 			return 1;
 		}
@@ -791,9 +797,11 @@ verify_call(
 	struct ir_inst probe;
 	unsigned index;
 	int problems;
+	uint32_t symbol_count;
 
 	call = inst->call;
 	problems = 0;
+	symbol_count = ir_symbol_count(module);
 
 	/* V11: a call instruction carries a description. */
 	if (call == NULL) {
@@ -815,7 +823,7 @@ verify_call(
 
 	/* V11: the callee is a function symbol at offset 0, or an I64 register. */
 	if (call->callee.kind == IR_OPD_GLOBAL) {
-		if (call->callee.u.global.symbol >= ir_symbol_count(module)) {
+		if (call->callee.u.global.symbol >= symbol_count) {
 			report_format(diag, &inst->loc, "V6", "call names a missing symbol");
 			problems++;
 		} else {
@@ -1154,6 +1162,7 @@ verify_func_body(
 	uint32_t inst_number;
 	int uses_stack;
 	int problems;
+	int aligned;
 
 	problems = 0;
 
@@ -1179,7 +1188,8 @@ verify_func_body(
 	     index < func->slots.count;
 	     index++) {
 		slot = ir_slot_at(func, (uint32_t)index);
-		if (!is_power_of_two(slot->align)) {
+		aligned = is_power_of_two(slot->align);
+		if (!aligned) {
 			report_format(diag, NULL, "V4", "%s: slot %lu has alignment %lu", func_name(module, func), (unsigned long)index, (unsigned long)slot->align);
 			problems++;
 		}
@@ -1234,13 +1244,16 @@ verify_agg(
 	struct zc_diag *diag)
 {
 	int problems;
+	int aligned;
+	int is_float;
 
 	ZC_UNUSED_PARAMETER(func);
 
 	problems = 0;
 
 	/* V4: the alignment is a power of two. */
-	if (!is_power_of_two(agg->align)) {
+	aligned = is_power_of_two(agg->align);
+	if (!aligned) {
 		report_format(diag, NULL, "V4", "aggregate of size %lu has alignment %lu", (unsigned long)agg->size, (unsigned long)agg->align);
 		problems++;
 	}
@@ -1250,9 +1263,12 @@ verify_agg(
 		if (agg->leaf_count != 2) {
 			report_format(diag, NULL, "V24", "complex aggregate has %u leaves", agg->leaf_count);
 			problems++;
-		} else if (agg->leaves[0].type != agg->leaves[1].type || !ir_type_is_float(agg->leaves[0].type)) {
-			report_format(diag, NULL, "V24", "complex aggregate leaves are not one floating type");
-			problems++;
+		} else {
+			is_float = ir_type_is_float(agg->leaves[0].type);
+			if (agg->leaves[0].type != agg->leaves[1].type || !is_float) {
+				report_format(diag, NULL, "V24", "complex aggregate leaves are not one floating type");
+				problems++;
+			}
 		}
 	}
 
@@ -1365,43 +1381,57 @@ verify_conversion(
 	enum ir_type to;
 	enum ir_type from;
 	int fits;
+	int to_int;
+	int from_int;
+	int to_float;
+	int from_float;
+	unsigned to_size;
+	unsigned from_size;
 
 	to = inst->type;
 	from = inst->from_type;
 	fits = 1;
 
+	/* The classes and sizes the rules below compare. */
+	to_int = ir_type_is_int(to);
+	from_int = ir_type_is_int(from);
+	to_float = ir_type_is_float(to);
+	from_float = ir_type_is_float(from);
+	to_size = ir_type_size(to);
+	from_size = ir_type_size(from);
+
 	/* Each conversion needs types of certain classes and a direction of change. */
 	switch (inst->op) {
 	case IR_SEXT:
 	case IR_ZEXT:
-		if (!ir_type_is_int(to) || !ir_type_is_int(from) || ir_type_size(from) >= ir_type_size(to))
+		if (!to_int || !from_int || from_size >= to_size)
 			fits = 0;
 
 		break;
 	case IR_TRUNC:
-		if (!ir_type_is_int(to) || !ir_type_is_int(from) || ir_type_size(from) <= ir_type_size(to))
+		if (!to_int || !from_int || from_size <= to_size)
 			fits = 0;
 
 		break;
 	case IR_SITOFP:
 	case IR_UITOFP:
-		if (!ir_type_is_float(to) || !ir_type_is_int(from))
+		if (!to_float || !from_int)
 			fits = 0;
 
 		break;
 	case IR_FPTOSI:
 	case IR_FPTOUI:
-		if (!ir_type_is_int(to) || !ir_type_is_float(from))
+		if (!to_int || !from_float)
 			fits = 0;
 
 		break;
 	case IR_FPEXT:
-		if (!ir_type_is_float(to) || !ir_type_is_float(from) || (int)from >= (int)to)
+		if (!to_float || !from_float || (int)from >= (int)to)
 			fits = 0;
 
 		break;
 	case IR_FPTRUNC:
-		if (!ir_type_is_float(to) || !ir_type_is_float(from) || (int)from <= (int)to)
+		if (!to_float || !from_float || (int)from <= (int)to)
 			fits = 0;
 
 		break;
@@ -1431,12 +1461,14 @@ verify_switch(
 	unsigned width;
 	uint32_t blocks;
 	int problems;
+	int is_integer;
 
 	problems = 0;
 	table = inst->switch_table;
 
 	/* V14: the switched value is an integer of the instruction's type. */
-	if (!ir_type_is_int(inst->type)) {
+	is_integer = ir_type_is_int(inst->type);
+	if (!is_integer) {
 		report_format(diag, &inst->loc, "V14", "switch on type %s", ir_type_name(inst->type));
 		return 1;
 	}
@@ -1514,6 +1546,8 @@ verify_orders(
 	struct zc_diag *diag)
 {
 	int problems;
+	unsigned failure_rank;
+	unsigned success_rank;
 
 	problems = 0;
 
@@ -1539,13 +1573,15 @@ verify_orders(
 
 	/* The failure order of a compare-exchange does not release and is no stronger than the success order. */
 	if (inst->op == IR_CMPXCHG) {
+		failure_rank = order_rank(inst->failure_order);
+		success_rank = order_rank(inst->order);
 		if ((unsigned)inst->failure_order > (unsigned)IR_ORDER_SEQ_CST) {
 			report_format(diag, &inst->loc, "V21", "cmpxchg has an unknown failure order");
 			problems++;
 		} else if (inst->failure_order == IR_ORDER_RELEASE || inst->failure_order == IR_ORDER_ACQ_REL) {
 			report_format(diag, &inst->loc, "V21", "cmpxchg failure order %s", ir_order_name(inst->failure_order));
 			problems++;
-		} else if (order_rank(inst->failure_order) > order_rank(inst->order)) {
+		} else if (failure_rank > success_rank) {
 			report_format(diag, &inst->loc, "V21", "cmpxchg failure order %s is stronger than %s", ir_order_name(inst->failure_order), ir_order_name(inst->order));
 			problems++;
 		}
@@ -1604,12 +1640,15 @@ verify_alignment(
 	int zero_allowed,
 	struct zc_diag *diag)
 {
+	int aligned;
+
 	/* A zero alignment on a load or store stands for the type's natural alignment. */
 	if (inst->align == 0 && zero_allowed)
 		return 0;
 
 	/* Any other alignment is a power of two. */
-	if (!is_power_of_two(inst->align)) {
+	aligned = is_power_of_two(inst->align);
+	if (!aligned) {
 		report_format(diag, &inst->loc, "V4", "%s with alignment %u", ir_op_name(inst->op), inst->align);
 		return 1;
 	}
@@ -1626,7 +1665,9 @@ verify_return(
 	struct zc_diag *diag)
 {
 	enum ir_type expected;
+	enum ir_type actual;
 	const struct ir_operand *operand;
+	int integer_expected;
 
 	operand = &inst->a[0];
 
@@ -1645,6 +1686,8 @@ verify_return(
 	if (func->ret_type == IR_BLK)
 		expected = IR_I64;
 
+	integer_expected = ir_type_is_int(expected);
+
 	/* Checks the operand's kind and type against what the function returns. */
 	switch (operand->kind) {
 	case IR_OPD_NONE:
@@ -1653,7 +1696,7 @@ verify_return(
 		return 1;
 
 	case IR_OPD_IMM:
-		if (!ir_type_is_int(expected)) {
+		if (!integer_expected) {
 			report_format(diag, &inst->loc, "V12", "return of an immediate from a function that returns %s", ir_type_name(func->ret_type));
 			return 1;
 		}
@@ -1670,9 +1713,12 @@ verify_return(
 
 	case IR_OPD_VREG:
 		/* A register in range must have the type; one out of range is reported as a range error. */
-		if (operand->u.vreg != 0 && operand->u.vreg <= func->vreg_count && vreg_type_of(func, operand->u.vreg) != expected) {
-			report_format(diag, &inst->loc, "V12", "return of %s from a function that returns %s", ir_type_name(vreg_type_of(func, operand->u.vreg)), ir_type_name(func->ret_type));
-			return 1;
+		if (operand->u.vreg != 0 && operand->u.vreg <= func->vreg_count) {
+			actual = vreg_type_of(func, operand->u.vreg);
+			if (actual != expected) {
+				report_format(diag, &inst->loc, "V12", "return of %s from a function that returns %s", ir_type_name(actual), ir_type_name(func->ret_type));
+				return 1;
+			}
 		}
 
 		break;
@@ -1690,6 +1736,7 @@ verify_params(
 {
 	size_t index;
 	const struct ir_param *param;
+	enum ir_type register_type;
 	int problems;
 
 	problems = 0;
@@ -1709,9 +1756,12 @@ verify_params(
 		} else if (param->type == IR_VOID || param->vreg == 0 || param->vreg > func->vreg_count) {
 			report_format(diag, NULL, "V6", "parameter %lu has no valid register", (unsigned long)index);
 			problems++;
-		} else if (vreg_type_of(func, param->vreg) != param->type) {
-			report_format(diag, NULL, "V7", "parameter %lu register has a type other than the parameter's", (unsigned long)index);
-			problems++;
+		} else {
+			register_type = vreg_type_of(func, param->vreg);
+			if (register_type != param->type) {
+				report_format(diag, NULL, "V7", "parameter %lu register has a type other than the parameter's", (unsigned long)index);
+				problems++;
+			}
 		}
 	}
 
@@ -1742,8 +1792,11 @@ func_name(
 	const struct ir_module *module,
 	const struct ir_func *func)
 {
+	uint32_t symbol_count;
+
 	/* A body that names a missing symbol still gets a printable name. */
-	if (func->symbol >= ir_symbol_count(module))
+	symbol_count = ir_symbol_count(module);
+	if (func->symbol >= symbol_count)
 		return "?";
 
 	/* Succeeded: the symbol's name. */

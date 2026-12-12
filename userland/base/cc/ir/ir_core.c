@@ -296,11 +296,13 @@ ir_module_runtime_symbol(
 {
 	const char *const *runtime;
 	uint32_t number;
+	int difference;
 
 	/* Looks for the name among the functions the target lists. */
 	runtime = module->target->runtime_functions;
 	while (runtime != NULL && *runtime != NULL) {
-		if (strcmp(*runtime, name) == 0) {
+		difference = strcmp(*runtime, name);
+		if (difference == 0) {
 			/* The module put every listed function in when it was initialized. */
 			number = ir_symbol_find(module, name);
 			if (number == IR_NONE)
@@ -1777,6 +1779,7 @@ leaves_sort(
 	unsigned index;
 	unsigned position;
 	struct ir_agg_leaf moving;
+	int order;
 
 	/* Inserts each leaf behind the ones before it that are not greater. */
 	for (index = 1;
@@ -1784,7 +1787,11 @@ leaves_sort(
 	     index++) {
 		moving = leaves[index];
 		position = index;
-		while (position > 0 && leaf_compare(&leaves[position - 1], &moving) > 0) {
+		while (position > 0) {
+			order = leaf_compare(&leaves[position - 1], &moving);
+			if (order <= 0)
+				break;
+
 			leaves[position] = leaves[position - 1];
 			position--;
 		}
@@ -1826,6 +1833,7 @@ builder_append(
 	enum ir_type type)
 {
 	struct ir_inst *inst;
+	struct ir_inst *closing;
 	int terminator;
 
 	/* Emitting with no current block is a front end bug. */
@@ -1833,7 +1841,8 @@ builder_append(
 		zc_internal_error(__FILE__, __LINE__, "emit with no current block");
 
 	/* A closed block takes no more instructions. */
-	if (ir_block_terminator(builder->block) != NULL)
+	closing = ir_block_terminator(builder->block);
+	if (closing != NULL)
 		zc_internal_error(__FILE__, __LINE__, "emit into a closed block");
 
 	/* Appends the instruction with the builder's location. */

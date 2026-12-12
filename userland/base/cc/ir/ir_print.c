@@ -156,12 +156,14 @@ agg_number(
 {
 	unsigned index;
 	const struct ir_agg **slot;
+	const struct ir_agg *seen;
 
 	/* A layout seen before keeps its number; layouts are compared by identity. */
 	for (index = 0;
 	     index < aggs->count;
 	     index++) {
-		if (*(const struct ir_agg **)zc_vec_at(aggs, index) == agg)
+		seen = *(const struct ir_agg **)zc_vec_at(aggs, index);
+		if (seen == agg)
 			return index;
 	}
 
@@ -181,8 +183,11 @@ print_symbol(
 	struct zc_vec *aggs,
 	struct zc_buf *out)
 {
+	int runtime;
+
 	/* The runtime functions are not part of the text; the reader supplies them. */
-	if (is_runtime_declaration(module, symbol))
+	runtime = is_runtime_declaration(module, symbol);
+	if (runtime)
 		return;
 
 	/* A defined object has its image printed. */
@@ -1128,6 +1133,7 @@ is_runtime_declaration(
 	const struct ir_symbol *symbol)
 {
 	const char *const *runtime;
+	int difference;
 
 	/* Only an undefined discardable function can be one. */
 	if (symbol->kind != IR_SYM_FUNCTION || symbol->defined || !symbol->discardable)
@@ -1136,7 +1142,8 @@ is_runtime_declaration(
 	/* It must be in the target's list of runtime functions. */
 	runtime = module->target->runtime_functions;
 	while (runtime != NULL && *runtime != NULL) {
-		if (strcmp(*runtime, symbol->name) == 0)
+		difference = strcmp(*runtime, symbol->name);
+		if (difference == 0)
 			return 1;
 
 		runtime++;

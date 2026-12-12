@@ -414,6 +414,7 @@ test_parse_errors(void)
 		{ "bad escape", "func $f global () -> void {\n  slot s0 size 4 align 4 taken \"a\\q\"\nb0:\n  ret\n}\n", 0, "unknown escape" },
 		{ "huge register", "func $f global () -> i32 {\nb0:\n  v999999 = const.i32 1\n  ret v999999\n}\n", 0, "too large" },
 		{ "trailing junk", "func $f global () -> i32 {\nb0:\n  ret 0 garbage\n}\n", 0, "unexpected text at the end" },
+		{ "equal cases", "func $f global (i32 v1) -> void {\nb0:\n  switch.i32 v1 [3: b0, 3: b0] default b0\n}\n", 0, "rise strictly" },
 		{ "unsorted cases", "func $f global (i32 v1) -> void {\nb0:\n  switch.i32 v1 [5: b0, 3: b0] default b0\n}\n", 0, "rise strictly" },
 		{ "undefined layout", "declare func $g\nfunc $f global (i64 v1) -> void {\nb0:\n  call.void $g(blk A3 v1)\n  ret\n}\n", 0, "layout A3 is not defined" },
 		{ "bad byte", "object $o size 1 align 1 global {\n  bytes zz\n}\n", 0, "two hexadecimal digits" },
