@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 scan-session coordinator.
+ * Intel Wi-Fi scan-session coordinator: the API 89 image's scan commands and
+ * the older (8000 and 9000) images'.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_SCAN_SESSION_H
@@ -72,6 +73,7 @@ struct intel_wifi_scan_session {
 	struct intel_wifi_scan_state scan;
 	struct intel_wifi_command_handle command_handle;
 	uint8_t request[INTEL_WIFI_SCAN_REQUEST_SIZE];
+	size_t request_length;
 	uint64_t common_generation;
 	uint64_t command_deadline;
 	uint32_t hardware_epoch;

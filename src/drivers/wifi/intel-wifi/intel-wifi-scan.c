@@ -307,7 +307,8 @@ drv_intel_wifi_scan_config_legacy_encode(
 
 /*
  * Checks that the selected firmware layouts are the scan layouts encoded
- * here.
+ * here: those of the API 89 image, or the older images' setup 1 with request
+ * 7 or 8 over the image's channel slots.
  */
 int
 drv_intel_wifi_scan_validate(
@@ -316,6 +317,18 @@ drv_intel_wifi_scan_validate(
 	/* Refuses a missing selection. */
 	if (api == NULL)
 		return INTEL_WIFI_SCAN_INVALID;
+
+	/* The older images: their setup, request and channel slots. */
+	if (api->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		if (api->scan_config_layout != INTEL_WIFI_SCAN_CONFIG_LEGACY_VERSION ||
+		    (api->scan_request_layout != INTEL_WIFI_SCAN_REQUEST_LEGACY_V7 &&
+		     api->scan_request_layout != INTEL_WIFI_SCAN_REQUEST_LEGACY_V8) ||
+		    api->scan_channel_slots == 0U ||
+		    api->scan_channel_slots > INTEL_WIFI_SCAN_REQUEST_LEGACY_SLOT_LIMIT) {
+			return INTEL_WIFI_SCAN_UNSUPPORTED;
+		}
+		return INTEL_WIFI_SCAN_OK;
+	}
 
 	/* Refuses another scan setup layout. */
 	if (api->scan_config_layout != INTEL_WIFI_SCAN_CONFIG_VERSION)
@@ -708,6 +721,60 @@ drv_intel_wifi_scan_event_accept(
 	    result == INTEL_WIFI_SCAN_ABORTED ||
 	    result == INTEL_WIFI_SCAN_FAILED)
 		state->phase = INTEL_WIFI_SCAN_PHASE_TERMINAL;
+
+	/* Reports what the event was. */
+	return result;
+}
+
+/*
+ * Takes one scan notification of an older image: a pass report or the
+ * completion, in family 0 or 1 and without a version.
+ */
+int
+drv_intel_wifi_scan_legacy_event_accept(
+	struct intel_wifi_scan_state *state,
+	const struct intel_wifi_protocol_message *message,
+	uint64_t now_us,
+	struct intel_wifi_scan_event *event)
+{
+	int result;
+
+	/* Refuses missing arguments and an unset epoch. */
+	if (state == NULL ||
+	    event == NULL ||
+	    message == NULL ||
+	    message->generation == 0U) {
+		return INTEL_WIFI_SCAN_INVALID;
+	}
+
+	/* Refuses a notification of an earlier firmware epoch. */
+	if (message->generation != state->generation)
+		return INTEL_WIFI_SCAN_STALE;
+
+	/* A notification after the scan ended is a repeat. */
+	if (state->phase == INTEL_WIFI_SCAN_PHASE_TERMINAL)
+		return INTEL_WIFI_SCAN_DUPLICATE;
+
+	/* Refuses a notification before the request was acknowledged. */
+	if (state->phase != INTEL_WIFI_SCAN_PHASE_RUNNING)
+		return INTEL_WIFI_SCAN_OUT_OF_ORDER;
+
+	/* Ends the scan, and asks for a cancel, when the watchdog ran out. */
+	if (now_us >= state->scan_deadline) {
+		state->phase = INTEL_WIFI_SCAN_PHASE_TERMINAL;
+		state->abort_required = 1U;
+		return INTEL_WIFI_SCAN_TIMED_OUT;
+	}
+
+	/* Decodes the completion or the pass report. */
+	result = drv_intel_wifi_scan_legacy_event_decode(message, event);
+
+	/* A completion, a cancel or a failure ends the scan. */
+	if (result == INTEL_WIFI_SCAN_COMPLETE ||
+	    result == INTEL_WIFI_SCAN_ABORTED ||
+	    result == INTEL_WIFI_SCAN_FAILED) {
+		state->phase = INTEL_WIFI_SCAN_PHASE_TERMINAL;
+	}
 
 	/* Reports what the event was. */
 	return result;

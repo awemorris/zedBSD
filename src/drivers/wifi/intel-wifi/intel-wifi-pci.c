@@ -14,6 +14,7 @@
 
 #include "intel-wifi-internal.h"
 #include "intel-wifi-assoc.h"
+#include "intel-wifi-assoc-legacy.h"
 #include "intel-wifi-bss.h"
 #include "intel-wifi-boot.h"
 #include "intel-wifi-boot-split.h"
@@ -304,6 +305,7 @@ struct iwifi_pci_controller {
 	uint32_t hardware_epoch;
 	uint8_t runtime_event[INTEL_WIFI_BOOT_EVENT_CAPACITY];
 	uint8_t runtime_frame[INTEL_WIFI_RX_FRAME_BODY_MAX];
+	struct intel_wifi_rx_phy rx_phy;
 	uint8_t last_receive_header[INTEL_WIFI_EVENT_HEADER_SIZE];
 	size_t last_receive_length;
 	uint8_t last_receive_version;
@@ -3551,6 +3553,7 @@ iwifi_pci_scan_clear(
 			sizeof(controller->bss_published_cache));
 	iwifi_pci_scrub(controller->runtime_frame,
 			sizeof(controller->runtime_frame));
+	iwifi_pci_scrub(&controller->rx_phy, sizeof(controller->rx_phy));
 }
 
 /* Drops an unpublished scan generation without touching the last snapshot. */
@@ -3827,6 +3830,7 @@ iwifi_pci_rx_dispatch(
 	struct iwifi_pci_controller *controller,
 	const struct intel_wifi_protocol_message *message)
 {
+	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_bss_entry bss_entry;
 	struct intel_wifi_rx_delivery mpdu;
 	uint16_t frame_control;
@@ -3840,9 +3844,27 @@ iwifi_pci_rx_dispatch(
 	kern_memset(&mpdu, 0, sizeof(mpdu));
 	iwifi_pci_scrub(controller->runtime_frame,
 			sizeof(controller->runtime_frame));
-	result = drv_intel_wifi_rx_mpdu_decode(
-		message, controller->hardware_epoch, controller->runtime_frame,
-		sizeof(controller->runtime_frame), &mpdu);
+	api = iwifi_pci_running_api(controller);
+	if (api != NULL && api->rx_layout == INTEL_WIFI_FWAPI_RX_PHY_PAIR) {
+		/* The 8000 family: the frame of the last PHY notification. */
+		result = drv_intel_wifi_rx_mpdu_decode_pair(
+			message, controller->hardware_epoch,
+			&controller->rx_phy, controller->runtime_frame,
+			sizeof(controller->runtime_frame), &mpdu);
+	} else if (api != NULL &&
+		   api->rx_layout == INTEL_WIFI_FWAPI_RX_DESCRIPTOR_48) {
+		/* The 9000 family: the 48-byte descriptor. */
+		result = drv_intel_wifi_rx_mpdu_decode_48(
+			message, controller->hardware_epoch,
+			controller->runtime_frame,
+			sizeof(controller->runtime_frame), &mpdu);
+	} else {
+		/* The 64-byte descriptor of the newer images. */
+		result = drv_intel_wifi_rx_mpdu_decode(
+			message, controller->hardware_epoch,
+			controller->runtime_frame,
+			sizeof(controller->runtime_frame), &mpdu);
+	}
 	if (result != INTEL_WIFI_RX_OK) {
 		/*
 		 * A malformed or unsupported over-the-air frame is local to
@@ -4000,6 +4022,7 @@ iwifi_pci_runtime_event_dispatch(
 	struct intel_wifi_protocol_message message;
 	uint64_t now;
 	int tx_event;
+	int legacy;
 	int result;
 
 	/* Refuses missing arguments and an event of another epoch or length. */
@@ -4027,9 +4050,20 @@ iwifi_pci_runtime_event_dispatch(
 	if (result != 0)
 		return EIO;
 
+	/* Notes whether the device runs the older images' commands. */
+	legacy = 0;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT)
+		legacy = 1;
+
 	/* Hands a transmit event to the transmit ring. */
 	tx_event = iwifi_pci_tx_event(&decoded);
 	if (tx_event) {
+		/* An older image's response keeps its wire family. */
+		if (legacy) {
+			message.group = decoded.flags &
+				(uint8_t)~INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK;
+		}
+
 		/* Reports a failed dispatch. */
 		result = iwifi_pci_tx_dispatch(controller, &message);
 		if (result != 0)
@@ -4051,8 +4085,13 @@ iwifi_pci_runtime_event_dispatch(
 		return 0;
 	}
 
-	/* Hands a scan notification to the scan session. */
-	if (message.group == INTEL_WIFI_SCAN_FAMILY_CLASSIC &&
+	/*
+	 * Hands a scan notification to the scan session; an older image may
+	 * send it in either classic family.
+	 */
+	if ((message.group == INTEL_WIFI_SCAN_FAMILY_CLASSIC ||
+	     (legacy &&
+	      message.group == INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE)) &&
 	    (message.opcode == INTEL_WIFI_SCAN_FINISHED_OPCODE ||
 	     message.opcode == INTEL_WIFI_SCAN_PASS_FINISHED_OPCODE)) {
 		/* Reports a failed dispatch. */
@@ -4062,6 +4101,24 @@ iwifi_pci_runtime_event_dispatch(
 			return result;
 
 		/* Succeeded. */
+		return 0;
+	}
+
+	/*
+	 * Keeps an 8000-family PHY notification for the frame after it; one
+	 * that does not decode leaves the frame without radio information,
+	 * which drops it.
+	 */
+	if (legacy &&
+	    message.group == INTEL_WIFI_RX_FRAME_FAMILY &&
+	    message.opcode == INTEL_WIFI_RX_PHY_OPCODE) {
+		result = drv_intel_wifi_rx_phy_decode(
+			&message, controller->hardware_epoch,
+			&controller->rx_phy);
+		if (result != INTEL_WIFI_RX_OK)
+			controller->rx_phy.valid = 0U;
+
+		/* Succeeded: an over-the-air notification is local to it. */
 		return 0;
 	}
 
@@ -4077,9 +4134,18 @@ iwifi_pci_runtime_event_dispatch(
 		return 0;
 	}
 
-	/* Hands a time reservation notice to the association session. */
-	if (message.group == INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP &&
-	    message.opcode == INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_OPCODE &&
+	/*
+	 * Hands a time reservation notice to the association session: the
+	 * newer images' in the MAC configuration family, the older images'
+	 * time event notice in the classic family.
+	 */
+	if (((!legacy &&
+	      message.group == INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP &&
+	      message.opcode ==
+		      INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_OPCODE) ||
+	     (legacy &&
+	      message.group == INTEL_WIFI_ASSOC_FAMILY_CLASSIC &&
+	      message.opcode == INTEL_WIFI_ASSOC_LEGACY_TIME_NOTICE_OPCODE)) &&
 	    controller->association_initialized) {
 		/* An expired, ignored, repeated or stale notice is accepted. */
 		result = drv_intel_wifi_assoc_session_event_accept(

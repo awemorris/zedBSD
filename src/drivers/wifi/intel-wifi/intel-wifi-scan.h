@@ -335,6 +335,21 @@ drv_intel_wifi_scan_event_accept(
 	uint64_t now_us,
 	struct intel_wifi_scan_event *event);
 
+/*
+ * Takes one scan notification of a two-image device for a running scan:
+ * checks its epoch, the scan's phase and watchdog as
+ * drv_intel_wifi_scan_event_accept() does, then decodes it as
+ * drv_intel_wifi_scan_legacy_event_decode() does.  A completion, a cancel or
+ * a failure ends the scan; a watchdog that ran out ends it and asks for a
+ * cancel (TIMED_OUT).
+ */
+int
+drv_intel_wifi_scan_legacy_event_accept(
+	struct intel_wifi_scan_state *state,
+	const struct intel_wifi_protocol_message *message,
+	uint64_t now_us,
+	struct intel_wifi_scan_event *event);
+
 int
 drv_intel_wifi_scan_expire(
 	struct intel_wifi_scan_state *state,
