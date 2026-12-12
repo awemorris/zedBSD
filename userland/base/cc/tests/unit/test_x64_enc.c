@@ -7,130 +7,2338 @@
 
 /*
  * Unit tests of the x86_64 encoder against bytes worked out by hand from the instruction set reference.
+ *
+ * The expected bytes follow the Intel SDM Vol. 2: the opcode tables of each
+ * instruction's page, Chapter 2 (the REX prefix, Table 2-4; the ModRM and SIB
+ * bytes, Tables 2-2 and 2-3) and the relocation table of the System V
+ * x86_64 ABI.  Each row of a table of vectors says how its bytes follow.  The
+ * host assembler was used afterwards only to compare: where it chooses another
+ * valid encoding (the accumulator short forms, the 83 /n form for a 16-bit or
+ * 32-bit operand whose immediate sign-extends from a byte, D0/D1 for a shift by
+ * one, a short jump) the table keeps the form this encoder is designed to
+ * write.
+ *
+ * Most tests assemble a line of text and compare the bytes and relocations of
+ * the resulting object, which tests the operand parser, the encoder and the
+ * fixup hooks together.  The fixup tests also call the encoder with parsed
+ * operands built by hand.
  */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "ir/ir.h"
 #include "cg/cg.h"
 #include "as/as.h"
 #include "x86_64/x64.h"
 
-/* Checks enc crt instructions. */
+/* The longest instruction text or byte string any test builds. */
+#define TEXT_SIZE	256
+
+/* The most bytes any test assembles. */
+#define BYTES_SIZE	64
+
+/*
+ * One text of assembly and the bytes it assembles to, with how the manual gives them.
+ */
+struct x64_vector {
+	const char *text;		/* AT&T text of one statement or more, separated by newlines */
+	const char *bytes;		/* the expected contents of .text, as hex bytes */
+	const char *derivation;		/* how the bytes follow from the manual */
+};
+
+/*
+ * One relocation an assembly is expected to leave in .text.
+ */
+struct x64_expected_reloc {
+	uint32_t type;			/* the R_X86_64_* number */
+	uint64_t offset;		/* within .text */
+	int64_t addend;
+	const char *symbol;		/* the name of the symbol, or NULL when it is not checked */
+};
+
+/*
+ * One text of assembly with its bytes and the relocations it leaves.
+ */
+struct x64_reloc_vector {
+	const char *text;
+	const char *bytes;
+	unsigned reloc_count;
+	struct x64_expected_reloc relocs[2];
+	const char *derivation;
+};
+
+/*
+ * One case of the fixup writer: a relocation type, the size of its field, a value and what is expected.
+ */
+struct fixup_case {
+	uint32_t type;
+	unsigned size;
+	int64_t value;
+	int status;			/* 0 written, 1 left as a relocation, -1 refused */
+	const char *bytes;		/* the field after a write; ignored otherwise */
+};
+
+/*
+ * Where the assembler's messages go in the tests: a scratch file nobody reads.
+ */
+static FILE *diagnostic_stream;
+
+/* The names of the general registers by size, in hardware number order. */
+static const char *const names64[16] = {
+	"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+	"r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"
+};
+static const char *const names32[16] = {
+	"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+	"r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"
+};
+static const char *const names16[16] = {
+	"ax", "cx", "dx", "bx", "sp", "bp", "si", "di",
+	"r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"
+};
+static const char *const names8[16] = {
+	"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil",
+	"r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"
+};
+
+/*
+ * The instructions of the C runtime start files and the system call stubs, and the other forms they use.
+ */
+static const struct x64_vector crt_vectors[] = {
+	{ "xorq %rbp, %rbp", "48 31 ED", "XOR r/m64,r64 = REX.W 31 /r; reg=rbp(5) rm=rbp(5) mod 11 -> ModRM 11 101 101" },
+	{ "movq %rsp, %r12", "49 89 E4", "MOV r/m64,r64 = REX.W 89 /r; reg=rsp(4), rm=r12 (B=1, 100) -> REX 0100 1001, ModRM 11 100 100" },
+	{ "movq (%r12), %rdi", "49 8B 3C 24", "8B /r; reg=rdi(7); base r12 has low bits 100 so SIB; disp 0 -> mod 00: ModRM 00 111 100, SIB 00 100 100, REX.W+B" },
+	{ "leaq 8(%r12), %rsi", "49 8D 74 24 08", "LEA = REX.W 8D /r; reg=rsi(6); mod 01 rm 100 -> 74; SIB 24; disp8 08" },
+	{ "leaq 16(%r12,%rdi,8), %rdx", "49 8D 54 FC 10", "reg=rdx(2); mod 01 rm 100 -> 54; SIB scale 8=11 index rdi=111 base r12=100 -> FC; disp8 10" },
+	{ "movq %rax, %rdi", "48 89 C7", "89 /r; reg=rax(0) rm=rdi(7): ModRM 11 000 111" },
+	{ "movq %rdi, %rax", "48 89 F8", "reg=rdi(7) rm=rax(0): ModRM 11 111 000" },
+	{ "pushq %rbx", "53", "PUSH r64 = 50+rd; rbx=3" },
+	{ "pushq %rbp", "55", "50+5" },
+	{ "popq %rbp", "5D", "POP r64 = 58+rd; 58+5" },
+	{ "popq %rbx", "5B", "58+3" },
+	{ "movq %rsi, %rbx", "48 89 F3", "reg=rsi(6) rm=rbx(3): ModRM 11 110 011" },
+	{ "movq %rdx, %r10", "49 89 D2", "reg=rdx(2) rm=r10 (B, 010): ModRM 11 010 010, REX.W+B" },
+	{ "movq %rcx, %rdx", "48 89 CA", "reg=rcx(1) rm=rdx(2): ModRM 11 001 010" },
+	{ "movq %r8, %rsi", "4C 89 C6", "reg=r8 (R, 000) rm=rsi(6): ModRM 11 000 110, REX.W+R = 0100 1100" },
+	{ "movq %r9, %rdi", "4C 89 CF", "reg=r9 (R, 001) rm=rdi(7): ModRM 11 001 111" },
+	{ "movq 24(%rsp), %rbp", "48 8B 6C 24 18", "8B /r; reg=rbp(5); mod 01 rm 100 -> 6C; SIB 24; disp8 18" },
+	{ "syscall", "0F 05", "SYSCALL = 0F 05" },
+	{ "ret", "C3", "RET = C3" },
+	{ "ud2", "0F 0B", "UD2 = 0F 0B" },
+	{ "pause", "F3 90", "PAUSE = F3 90" },
+	{ "nop", "90", "NOP = 90" },
+	{ "int $0xc2", "CD C2", "INT imm8 = CD ib" },
+	{ "cmpq $-4095, %rax", "48 81 F8 01 F0 FF FF", "CMP r/m64,imm32 = REX.W 81 /7 id (-4095 is not an imm8): ModRM 11 111 000; imm32 0xFFFFF001 little endian" },
+	{ "movq $169, %rax", "48 C7 C0 A9 00 00 00", "MOV r/m64,imm32 = REX.W C7 /0 id: ModRM 11 000 000" },
+	{ "movq $1, %rax", "48 C7 C0 01 00 00 00", "same" },
+	{ "movq $127, %rbx", "48 C7 C3 7F 00 00 00", "ModRM 11 000 011" },
+	{ "movq $80, %rax", "48 C7 C0 50 00 00 00", "same" },
+	{ "testq %rax, %rax", "48 85 C0", "TEST r/m64,r64 = REX.W 85 /r; ModRM 11 000 000" },
+	{ "andq $-16, %rsp", "48 83 E4 F0", "AND r/m64,imm8 = REX.W 83 /4 ib; ModRM 11 100 100; imm8 F0" },
+	{ "call *%r12", "41 FF D4", "CALL r/m64 = FF /2; ModRM 11 010 100; REX.B = 41" },
+	{ "call *%rax", "FF D0", "FF /2; ModRM 11 010 000" },
+	{ "jmp *%rax", "FF E0", "JMP r/m64 = FF /4; ModRM 11 100 000" },
+	{ "pushq %r12", "41 54", "50+rd with r12 = 8+4: REX.B, 54" },
+	{ "pushq %r13", "41 55", "50+5 with REX.B" },
+	{ "pushq %r14", "41 56", "50+6 with REX.B" },
+	{ "popq %r14", "41 5E", "58+6 with REX.B" },
+	{ "popq %r13", "41 5D", "58+5 with REX.B" },
+	{ "popq %r12", "41 5C", "58+4 with REX.B" },
+	{ "popq %rdx", "5A", "58+2" },
+	{ "pushq %rdx", "52", "50+2" },
+	{ "movq %rdi, %r12", "49 89 FC", "reg=rdi(7) rm=r12 (B, 100): ModRM 11 111 100" },
+	{ "movq %rsi, %r13", "49 89 F5", "reg=rsi(6) rm=r13 (B, 101): ModRM 11 110 101" },
+	{ "movq %rdx, %r14", "49 89 D6", "reg=rdx(2) rm=r14 (B, 110): ModRM 11 010 110" },
+	{ "movq %r14, %rsp", "4C 89 F4", "reg=r14 (R, 110) rm=rsp(4): ModRM 11 110 100" },
+	{ "movq %r13, %rdi", "4C 89 EF", "reg=r13 (R, 101) rm=rdi(7): ModRM 11 101 111" },
+	{ "movq %r12, %rdi", "4C 89 E7", "reg=r12 (R, 100) rm=rdi(7): ModRM 11 100 111" },
+	{ "movq %r12, %rsp", "4C 89 E4", "reg=r12 (R, 100) rm=rsp(4): ModRM 11 100 100, REX.W+R = 0100 1100" },
+	{ "movq 0(%rsp), %rbx", "48 8B 1C 24", "8B /r; reg=rbx(3); rsp base needs SIB, disp 0 -> mod 00: ModRM 00 011 100 = 1C, SIB 24" },
+	{ "movq $0, %rax", "48 C7 C0 00 00 00 00", "C7 /0 id" },
+	{ "movq (%r12), %rsi", "49 8B 34 24", "reg=rsi(6): ModRM 00 110 100 = 34, SIB 24" },
+	{ "movq %rbx, %rsi", "48 89 DE", "reg=rbx(3) rm=rsi(6): ModRM 11 011 110" },
+	{ "movq 16(%rsp), %rax", "48 8B 44 24 10", "mod 01 reg 000 rm 100 = 44, SIB 24, disp8 10" },
+};
+
+/*
+ * Each bit of the REX prefix, the byte registers that need an empty REX, and the order of REX after the other prefixes.
+ */
+static const struct x64_vector rex_vectors[] = {
+	{ "movq %rax, %rbx", "48 89 C3", "W only: REX.W 89 /r, reg=rax rm=rbx" },
+	{ "movq %r8, %rax", "4C 89 C0", "R: reg=r8 (bit 3 of the number is REX.R), ModRM 11 000 000" },
+	{ "movq %rax, %r8", "49 89 C0", "B: rm=r8 (bit 3 is REX.B)" },
+	{ "movq %r15, %r15", "4D 89 FF", "R and B both: REX.W+R+B = 0100 1101, ModRM 11 111 111" },
+	{ "movq (%rax,%r9), %rbx", "4A 8B 1C 08", "X: index r9 bit 3 -> REX.W+X = 0100 1010; ModRM 00 011 100; SIB 00 001 000" },
+	{ "movq (%r9,%rax), %rbx", "49 8B 1C 01", "B from base r9: SIB 00 000 001" },
+	{ "movq (%r9,%r10,4), %r11", "4F 8B 1C 91", "W+R+X+B = 0100 1111; ModRM 00 011 100; SIB 10 010 001" },
+	{ "movl %eax, %ebx", "89 C3", "no W: no REX; reg=eax(0) rm=ebx(3): ModRM 11 000 011" },
+	{ "movl %r8d, %ebx", "44 89 C3", "R only: REX 0100 0100" },
+	{ "movl %eax, %r8d", "41 89 C0", "B only: REX 0100 0001" },
+	{ "movl (%rax,%r9), %ebx", "42 8B 1C 08", "X only: REX 0100 0010" },
+	{ "movb %sil, %al", "40 88 F0", "spl/bpl/sil/dil need a REX prefix even with no bit set: reg=sil(6) rm=al(0): ModRM 11 110 000" },
+	{ "movb %al, %dil", "40 88 C7", "reg=al(0) rm=dil(7)" },
+	{ "movb %bpl, (%rax)", "40 88 28", "reg=bpl(5): ModRM 00 101 000" },
+	{ "movb %spl, %al", "40 88 E0", "reg=spl(4): ModRM 11 100 000" },
+	{ "movb %dil, %r8b", "41 88 F8", "reg=dil(7) rm=r8b: REX.B (already a REX) 0100 0001" },
+	{ "movb %al, %cl", "88 C1", "no REX for al..bl: reg=al(0) rm=cl(1): ModRM 11 000 001" },
+	{ "movzbl %sil, %eax", "40 0F B6 C6", "MOVZX r32,r/m8 = 0F B6 /r; reg=eax rm=sil(6): ModRM 11 000 110, REX 40" },
+	{ "setl %sil", "40 0F 9C C6", "SETcc r/m8 = 0F 90+cc /0; cc l = 1100; ModRM 11 000 110, REX 40" },
+	{ "movb $1, %sil", "40 B6 01", "MOV r8,imm8 = B0+rb; sil=6 -> B6, REX 40" },
+	{ "movw %r9w, %ax", "66 44 89 C8", "operand-size prefix 66 comes before REX: REX.R, reg=r9(1) rm=ax(0): ModRM 11 001 000" },
+	{ "cvtsi2ssq %r8, %xmm9", "F3 4D 0F 2A C8", "F3 prefix before REX; REX.W+R+B (xmm9 in reg, r8 in rm); 0F 2A /r; ModRM 11 001 000" },
+	{ "movq %xmm1, %rax", "66 48 0F 7E C8", "MOVQ r/m64,xmm = 66 REX.W 0F 7E /r; reg=xmm1 rm=rax: ModRM 11 001 000" },
+	{ "movq %rax, %xmm1", "66 48 0F 6E C8", "MOVQ xmm,r/m64 = 66 REX.W 0F 6E /r; reg=xmm1 rm=rax" },
+	{ "movq %xmm9, %r10", "66 4D 0F 7E CA", "REX.W+R+B; reg=xmm9(001) rm=r10(010): ModRM 11 001 010" },
+	{ "movsd %xmm8, (%r8)", "F2 45 0F 11 00", "MOVSD m64,xmm = F2 0F 11 /r; REX.R+B; reg=xmm8(000) mod 00 rm=r8(000)" },
+};
+
+/*
+ * The ModRM and SIB forms of a memory operand worked out one by one: the special bases, the displacement sizes and the index forms.
+ */
+static const struct x64_vector modrm_memory_vectors[] = {
+	{ "movq (%rax), %rbx", "48 8B 18", "mod 00 reg=rbx(3) rm=rax(0)" },
+	{ "movq (%rcx), %rbx", "48 8B 19", "rm=rcx(1)" },
+	{ "movq (%rsp), %rbx", "48 8B 1C 24", "rsp as base needs a SIB byte: rm=100, SIB 00 100 100" },
+	{ "movq (%rbp), %rbx", "48 8B 5D 00", "rbp as base with mod 00 would mean disp32/RIP: mod 01 and disp8 0" },
+	{ "movq (%r12), %rbx", "49 8B 1C 24", "r12 low bits 100: SIB; REX.B" },
+	{ "movq (%r13), %rbx", "49 8B 5D 00", "r13 low bits 101: mod 01 disp8 0; REX.B" },
+	{ "movq 8(%rbx), %rax", "48 8B 43 08", "mod 01 reg=0 rm=3 -> 43; disp8 08" },
+	{ "movq 127(%rbx), %rax", "48 8B 43 7F", "largest disp8" },
+	{ "movq 128(%rbx), %rax", "48 8B 83 80 00 00 00", "128 does not fit disp8 (signed): mod 10, disp32" },
+	{ "movq -128(%rbx), %rax", "48 8B 43 80", "smallest disp8" },
+	{ "movq -129(%rbx), %rax", "48 8B 83 7F FF FF FF", "disp32" },
+	{ "movq 0x7fffffff(%rbx), %rax", "48 8B 83 FF FF FF 7F", "disp32 maximum" },
+	{ "movq -0x80000000(%rbx), %rax", "48 8B 83 00 00 00 80", "disp32 minimum" },
+	{ "movq 127(%rsp), %rax", "48 8B 44 24 7F", "mod 01 rm 100, SIB 24, disp8" },
+	{ "movq 128(%r12), %rax", "49 8B 84 24 80 00 00 00", "mod 10 rm 100, SIB 24, disp32" },
+	{ "movq -128(%r13), %rax", "49 8B 45 80", "mod 01 rm 101, disp8" },
+	{ "movq (%rax,%rbx), %rcx", "48 8B 0C 18", "reg=rcx(1): ModRM 00 001 100; SIB scale 1 index rbx(3) base rax(0) = 00 011 000" },
+	{ "movq (%rax,%rbx,2), %rcx", "48 8B 0C 58", "SIB 01 011 000" },
+	{ "movq (%rax,%rbx,4), %rcx", "48 8B 0C 98", "SIB 10 011 000" },
+	{ "movq (%rax,%rbx,8), %rcx", "48 8B 0C D8", "SIB 11 011 000" },
+	{ "movq (%rbp,%rbx), %rcx", "48 8B 4C 1D 00", "base rbp: mod 01 disp8 0 -> ModRM 01 001 100, SIB 00 011 101" },
+	{ "movq (%r13,%r12,8), %rcx", "4B 8B 4C E5 00", "index r12 (X, 100) is allowed; base r13 (B, 101): mod 01 disp8 0; REX.W+X+B" },
+	{ "movq (%rsp,%rbx), %rcx", "48 8B 0C 1C", "base rsp with an index: SIB 00 011 100" },
+	{ "movq 4(%rbp,%rcx,4), %rax", "48 8B 44 8D 04", "mod 01 rm 100; SIB 10 001 101; disp8 04" },
+	{ "movq (,%r10,8), %rax", "4A 8B 04 D5 00 00 00 00", "no base: mod 00 rm 100, SIB 11 010 101 (base 101 = none), disp32 0; REX.W+X" },
+	{ "movq 16(,%rbx,2), %rax", "48 8B 04 5D 10 00 00 00", "SIB 01 011 101, disp32 16" },
+	{ "movq 8(%rip), %rax", "48 8B 05 08 00 00 00", "mod 00 rm 101: disp32 from the next instruction, a constant here" },
+	{ "movq 0x100, %rax", "48 8B 04 25 00 01 00 00", "absolute: mod 00 rm 100, SIB 00 100 101, disp32" },
+	{ "movq (%r15,%rdi,8), %rax", "49 8B 04 FF", "base r15 (B, low bits 111): no disp; SIB 11 111 111; REX.W+B" },
+	{ "movq -1(%rsp,%r8,2), %rax", "4A 8B 44 44 FF", "REX.W+X; mod 01 rm 100; SIB 01 000 100; disp8 FF" },
+};
+
+/*
+ * The edges of each immediate width and the choice between the short and the long immediate form.
+ */
+static const struct x64_vector immediate_vectors[] = {
+	{ "addq $127, %rax", "48 83 C0 7F", "ADD r/m64,imm8 = REX.W 83 /0 ib; 127 is the largest imm8" },
+	{ "addq $128, %rax", "48 81 C0 80 00 00 00", "128 is not an imm8: REX.W 81 /0 id" },
+	{ "addq $-128, %rax", "48 83 C0 80", "smallest imm8" },
+	{ "addq $-129, %rax", "48 81 C0 7F FF FF FF", "not an imm8: imm32 0xFFFFFF7F" },
+	{ "addq $0x7fffffff, %rax", "48 81 C0 FF FF FF 7F", "largest sign-extended imm32" },
+	{ "addq $-0x80000000, %rax", "48 81 C0 00 00 00 80", "smallest imm32" },
+	{ "addq $0xfffffffffffffff0, %rsp", "48 83 C4 F0", "the same value as -16 (the number wraps to 64 bits): imm8 F0, ModRM 11 000 100" },
+	{ "xorl $0x80000000, %eax", "81 F0 00 00 00 80", "a 32-bit operation takes 0..2^32-1: XOR r/m32,imm32 = 81 /6 id" },
+	{ "andl $0xffffffff, %eax", "81 E0 FF FF FF FF", "2^32-1 as the 32 bits all ones" },
+	{ "movl $-1, %eax", "B8 FF FF FF FF", "MOV r32,imm32 = B8+rd id" },
+	{ "movl $0xffffffff, %eax", "B8 FF FF FF FF", "the same 32 bits" },
+	{ "movl $0x12345678, %r9d", "41 B9 78 56 34 12", "B8+1 with REX.B" },
+	{ "movl $5, (%rax)", "C7 00 05 00 00 00", "MOV r/m32,imm32 = C7 /0 id" },
+	{ "movw $0xBFFF, %ax", "66 B8 FF BF", "a 16-bit operation takes 0..65535: MOV r16,imm16 = 66 B8+rw iw" },
+	{ "movw $-1, (%rax)", "66 C7 00 FF FF", "MOV r/m16,imm16 = 66 C7 /0 iw" },
+	{ "addw $0xffff, %ax", "66 81 C0 FF FF", "65535 is not an imm8: 66 81 /0 iw" },
+	{ "addw $-1, %ax", "66 83 C0 FF", "66 83 /0 ib" },
+	{ "andb $0xFF, %al", "80 E0 FF", "AND r/m8,imm8 = 80 /4 ib; 255 accepted for an 8-bit operation" },
+	{ "addb $-128, %al", "80 C0 80", "80 /0 ib" },
+	{ "movb $255, %cl", "B1 FF", "MOV r8,imm8 = B0+rb; cl=1" },
+	{ "movb $7, (%rax)", "C6 00 07", "MOV r/m8,imm8 = C6 /0 ib" },
+	{ "movabsq $0x123456789abcdef0, %rax", "48 B8 F0 DE BC 9A 78 56 34 12", "MOV r64,imm64 = REX.W B8+rd io" },
+	{ "movabsq $-1, %r15", "49 BF FF FF FF FF FF FF FF FF", "REX.W+B, B8+7" },
+	{ "movq $-1, %rax", "48 C7 C0 FF FF FF FF", "MOV r/m64,imm32 sign-extended" },
+	{ "movq $0x7fffffff, %rax", "48 C7 C0 FF FF FF 7F", "the largest imm32 of a 64-bit operation" },
+	{ "movq $-0x80000000, %rax", "48 C7 C0 00 00 00 80", "the smallest" },
+	{ "shlq $63, %rax", "48 C1 E0 3F", "SHL r/m64,imm8 = REX.W C1 /4 ib" },
+	{ "shlq $255, %rax", "48 C1 E0 FF", "the count byte is taken as written" },
+	{ "testl $0xFF, (%rax)", "F7 00 FF 00 00 00", "TEST r/m32,imm32 = F7 /0 id" },
+	{ "testb $1, %al", "F6 C0 01", "TEST r/m8,imm8 = F6 /0 ib" },
+	{ "testq $-1, %rax", "48 F7 C0 FF FF FF FF", "REX.W F7 /0 id" },
+	{ "imulq $5, %rbx, %rax", "48 6B C3 05", "IMUL r64,r/m64,imm8 = REX.W 6B /r ib; reg=rax rm=rbx" },
+	{ "imulq $1000, %rbx, %rax", "48 69 C3 E8 03 00 00", "REX.W 69 /r id" },
+	{ "imulw $1000, %bx, %ax", "66 69 C3 E8 03", "66 69 /r iw" },
+	{ "imull $-3, (%rax), %ecx", "6B 08 FD", "6B /r ib: reg=ecx(1) rm=(rax): ModRM 00 001 000" },
+};
+
+/*
+ * The arithmetic and logic instructions in their register, memory and immediate forms.
+ */
+static const struct x64_vector alu_vectors[] = {
+	{ "addq %rcx, %rdx", "48 01 CA", "ADD r/m64,r64 = REX.W 01 /r; reg=rcx(1) rm=rdx(2): ModRM 11 001 010" },
+	{ "addq (%rax), %rdx", "48 03 10", "ADD r64,r/m64 = REX.W 03 /r; reg=rdx(2) rm=(rax): ModRM 00 010 000" },
+	{ "addq %rcx, (%rax)", "48 01 08", "01 /r with a memory destination: ModRM 00 001 000" },
+	{ "addq $8, %rsp", "48 83 C4 08", "83 /0 ib; ModRM 11 000 100" },
+	{ "orq %rcx, %rdx", "48 09 CA", "OR = 09 /r" },
+	{ "orq $1, %rax", "48 83 C8 01", "OR /1: ModRM 11 001 000" },
+	{ "andq %rcx, %rdx", "48 21 CA", "AND = 21 /r" },
+	{ "andq $15, %rax", "48 83 E0 0F", "AND /4: ModRM 11 100 000" },
+	{ "subq %rcx, %rdx", "48 29 CA", "SUB = 29 /r" },
+	{ "subq $8, %rsp", "48 83 EC 08", "SUB /5: ModRM 11 101 100" },
+	{ "xorq %rcx, %rdx", "48 31 CA", "XOR = 31 /r" },
+	{ "xorq $1, %rax", "48 83 F0 01", "XOR /6: ModRM 11 110 000" },
+	{ "cmpq %rcx, %rdx", "48 39 CA", "CMP = 39 /r" },
+	{ "cmpq $0, %rax", "48 83 F8 00", "CMP /7: ModRM 11 111 000" },
+	{ "cmpq (%rax), %rdx", "48 3B 10", "CMP r64,r/m64 = 3B /r" },
+	{ "addl %ecx, %edx", "01 CA", "no REX for 32 bit with low registers" },
+	{ "addl (%r8), %r9d", "45 03 08", "REX.R+B; reg=r9(1) rm=(r8): ModRM 00 001 000" },
+	{ "subl $1, %eax", "83 E8 01", "83 /5 ib; ModRM 11 101 000" },
+	{ "cmpl $100, (%rdi)", "83 3F 64", "83 /7 ib; ModRM 00 111 111" },
+	{ "addw %cx, %dx", "66 01 CA", "operand-size prefix 66, 01 /r" },
+	{ "addw (%rax), %dx", "66 03 10", "66 03 /r" },
+	{ "subw $3, (%rax)", "66 83 28 03", "66 83 /5 ib; ModRM 00 101 000" },
+	{ "xorb %cl, %dl", "30 CA", "XOR r/m8,r8 = 30 /r" },
+	{ "orb %cl, (%rax)", "08 08", "OR = 08 /r" },
+	{ "andb (%rax), %cl", "22 08", "AND r8,r/m8 = 22 /r" },
+	{ "cmpb $5, (%rdi)", "80 3F 05", "CMP r/m8,imm8 = 80 /7 ib" },
+	{ "testl %eax, %eax", "85 C0", "TEST r/m32,r32 = 85 /r" },
+	{ "testb %al, %al", "84 C0", "TEST r/m8,r8 = 84 /r" },
+	{ "testw %ax, %ax", "66 85 C0", "66 85 /r" },
+	{ "subb $1, %al", "80 E8 01", "SUB r/m8,imm8 = 80 /5 ib; ModRM 11 101 000" },
+	{ "andw $1, %ax", "66 83 E0 01", "66 83 /4 ib; ModRM 11 100 000" },
+	{ "orw %cx, %dx", "66 09 CA", "66 09 /r; reg=cx(1) rm=dx(2)" },
+	{ "xorw $1, %ax", "66 83 F0 01", "66 83 /6 ib; ModRM 11 110 000" },
+	{ "cmpw $1, %ax", "66 83 F8 01", "66 83 /7 ib; ModRM 11 111 000" },
+};
+
+/*
+ * Shifts, multiplication, division and the one-operand arithmetic instructions.
+ */
+static const struct x64_vector shift_vectors[] = {
+	{ "shrb $1, %al", "C0 E8 01", "SHR r/m8,imm8 = C0 /5 ib; ModRM 11 101 000" },
+	{ "shrw $1, %ax", "66 C1 E8 01", "66 C1 /5 ib" },
+	{ "sarw $1, %ax", "66 C1 F8 01", "66 C1 /7 ib" },
+	{ "sarl $1, %eax", "C1 F8 01", "C1 /7 ib; ModRM 11 111 000" },
+	{ "shlq $3, %rax", "48 C1 E0 03", "SHL r/m64,imm8 = REX.W C1 /4 ib; ModRM 11 100 000" },
+	{ "shrq $3, %rax", "48 C1 E8 03", "SHR = /5: ModRM 11 101 000" },
+	{ "sarq $3, %rax", "48 C1 F8 03", "SAR = /7: ModRM 11 111 000" },
+	{ "shlq $1, %rax", "48 C1 E0 01", "a count of 1 uses C1 /4 ib as well" },
+	{ "shlq %cl, %rax", "48 D3 E0", "SHL r/m64,CL = REX.W D3 /4" },
+	{ "shrq %cl, %rdx", "48 D3 EA", "/5, rm=rdx(2): ModRM 11 101 010" },
+	{ "sarq %cl, (%rsp)", "48 D3 3C 24", "/7 with rsp base: ModRM 00 111 100, SIB 24" },
+	{ "shll $5, %eax", "C1 E0 05", "no REX" },
+	{ "shrl %cl, %r9d", "41 D3 E9", "REX.B; ModRM 11 101 001" },
+	{ "shlw $2, %ax", "66 C1 E0 02", "operand size prefix" },
+	{ "sarb $1, %al", "C0 F8 01", "SAR r/m8,imm8 = C0 /7 ib" },
+	{ "shlb %cl, (%rax)", "D2 20", "SHL r/m8,CL = D2 /4: ModRM 00 100 000" },
+	{ "imulq %rbx, %rax", "48 0F AF C3", "IMUL r64,r/m64 = REX.W 0F AF /r; reg=rax rm=rbx" },
+	{ "imulq (%rcx), %r8", "4C 0F AF 01", "REX.W+R; reg=r8(000) rm=(rcx): ModRM 00 000 001" },
+	{ "imull %ebx, %eax", "0F AF C3", "0F AF /r" },
+	{ "imulw %bx, %ax", "66 0F AF C3", "66 0F AF /r" },
+	{ "idivq %rcx", "48 F7 F9", "IDIV r/m64 = REX.W F7 /7: ModRM 11 111 001" },
+	{ "idivl (%rax)", "F7 38", "F7 /7: ModRM 00 111 000" },
+	{ "divq %rcx", "48 F7 F1", "DIV = F7 /6: ModRM 11 110 001" },
+	{ "divl %r9d", "41 F7 F1", "REX.B; ModRM 11 110 001" },
+	{ "cltd", "99", "CDQ = 99" },
+	{ "cqto", "48 99", "CQO = REX.W 99" },
+	{ "negq %rax", "48 F7 D8", "NEG r/m64 = REX.W F7 /3: ModRM 11 011 000" },
+	{ "negl %eax", "F7 D8", "F7 /3" },
+	{ "negw %ax", "66 F7 D8", "66 F7 /3" },
+	{ "negb %al", "F6 D8", "F6 /3" },
+	{ "notq %rax", "48 F7 D0", "NOT = F7 /2: ModRM 11 010 000" },
+	{ "notl (%rax)", "F7 10", "F7 /2: ModRM 00 010 000" },
+	{ "notb %cl", "F6 D1", "F6 /2: ModRM 11 010 001" },
+	{ "notw %r9w", "66 41 F7 D1", "66 then REX.B" },
+};
+
+/*
+ * Sign and zero extending moves, address loads, push and pop.
+ */
+static const struct x64_vector movsx_vectors[] = {
+	{ "movsbw %al, %bx", "66 0F BE D8", "MOVSX r16,r/m8 = 66 0F BE /r; reg=bx(3) rm=al(0): ModRM 11 011 000" },
+	{ "movsbl %al, %ebx", "0F BE D8", "0F BE /r" },
+	{ "movsbq %al, %rbx", "48 0F BE D8", "REX.W 0F BE /r" },
+	{ "movswl %ax, %ebx", "0F BF D8", "MOVSX r32,r/m16 = 0F BF /r" },
+	{ "movswq %ax, %rbx", "48 0F BF D8", "REX.W 0F BF /r" },
+	{ "movslq %eax, %rbx", "48 63 D8", "MOVSXD r64,r/m32 = REX.W 63 /r" },
+	{ "movzbw %al, %bx", "66 0F B6 D8", "MOVZX r16,r/m8 = 66 0F B6 /r" },
+	{ "movzbl %al, %ebx", "0F B6 D8", "0F B6 /r" },
+	{ "movzbq %al, %rbx", "48 0F B6 D8", "REX.W 0F B6 /r" },
+	{ "movzwl %ax, %ebx", "0F B7 D8", "MOVZX r32,r/m16 = 0F B7 /r" },
+	{ "movzwq %ax, %rbx", "48 0F B7 D8", "REX.W 0F B7 /r" },
+	{ "movzbl (%rax), %ecx", "0F B6 08", "memory source: ModRM 00 001 000" },
+	{ "movsbq (%r12), %r9", "4D 0F BE 0C 24", "REX.W+R+B; reg=r9(1) base r12 needs SIB: ModRM 00 001 100, SIB 24" },
+	{ "movslq 8(%rsp), %rdx", "48 63 54 24 08", "reg=rdx(2): ModRM 01 010 100, SIB 24, disp8" },
+	{ "movswq %r8w, %r9", "4D 0F BF C8", "REX.W+R+B; reg=r9(1) rm=r8w(0): ModRM 11 001 000" },
+	{ "movzbl %dil, %r10d", "44 0F B6 D7", "the byte register dil needs a REX (here R): reg=r10(2) rm=dil(7)" },
+	{ "leaq (%rax), %rbx", "48 8D 18", "LEA r64,m = REX.W 8D /r" },
+	{ "leal 4(%rax,%rcx,2), %edx", "8D 54 48 04", "LEA r32,m = 8D /r: ModRM 01 010 100, SIB 01 001 000, disp8" },
+	{ "pushq %r15", "41 57", "50+7 with REX.B" },
+	{ "popq %r8", "41 58", "58+0 with REX.B" },
+};
+
+/*
+ * Indirect calls and jumps.
+ */
+static const struct x64_vector branch_vectors[] = {
+	{ "jmp *8(%rax)", "FF 60 08", "JMP r/m64 = FF /4; ModRM 01 100 000, disp8" },
+	{ "call *(%rax)", "FF 10", "CALL r/m64 = FF /2; ModRM 00 010 000" },
+	{ "call *16(%r12)", "41 FF 54 24 10", "REX.B; ModRM 01 010 100, SIB 24, disp8" },
+	{ "jmp *%r15", "41 FF E7", "FF /4; REX.B; ModRM 11 100 111" },
+};
+
+/*
+ * SETcc with each condition and each alias of it.
+ */
+static const struct x64_vector setcc_vectors[] = {
+	{ "seto %al", "0F 90 C0", "SETcc r/m8 = 0F 90+cc /0; cc o=0000" },
+	{ "setno %al", "0F 91 C0", "cc no=0001" },
+	{ "setb %al", "0F 92 C0", "cc b=0010" },
+	{ "setae %al", "0F 93 C0", "cc ae=0011" },
+	{ "sete %al", "0F 94 C0", "cc e=0100" },
+	{ "setne %al", "0F 95 C0", "cc ne=0101" },
+	{ "setbe %al", "0F 96 C0", "cc be=0110" },
+	{ "seta %al", "0F 97 C0", "cc a=0111" },
+	{ "sets %al", "0F 98 C0", "cc s=1000" },
+	{ "setns %al", "0F 99 C0", "cc ns=1001" },
+	{ "setp %al", "0F 9A C0", "cc p=1010" },
+	{ "setnp %al", "0F 9B C0", "cc np=1011" },
+	{ "setl %al", "0F 9C C0", "cc l=1100" },
+	{ "setge %al", "0F 9D C0", "cc ge=1101" },
+	{ "setle %al", "0F 9E C0", "cc le=1110" },
+	{ "setg %al", "0F 9F C0", "cc g=1111" },
+	{ "setz %al", "0F 94 C0", "z is e" },
+	{ "setnz %al", "0F 95 C0", "nz is ne" },
+	{ "setc %al", "0F 92 C0", "c is b" },
+	{ "setnc %al", "0F 93 C0", "nc is ae" },
+	{ "setnae %al", "0F 92 C0", "nae is b" },
+	{ "setnb %al", "0F 93 C0", "nb is ae" },
+	{ "setna %al", "0F 96 C0", "na is be" },
+	{ "setnbe %al", "0F 97 C0", "nbe is a" },
+	{ "setpe %al", "0F 9A C0", "pe is p" },
+	{ "setpo %al", "0F 9B C0", "po is np" },
+	{ "setnge %al", "0F 9C C0", "nge is l" },
+	{ "setnl %al", "0F 9D C0", "nl is ge" },
+	{ "setng %al", "0F 9E C0", "ng is le" },
+	{ "setnle %al", "0F 9F C0", "nle is g" },
+	{ "sete (%rax)", "0F 94 00", "memory destination: ModRM 00 000 000" },
+	{ "setne %r8b", "41 0F 95 C0", "REX.B" },
+	{ "setl %dil", "40 0F 9C C7", "dil needs a REX; ModRM 11 000 111" },
+};
+
+/*
+ * The scalar SSE instructions, the moves between XMM and general registers, and the XMM registers 8 to 15.
+ */
+static const struct x64_vector sse_vectors[] = {
+	{ "movss %xmm0, %xmm1", "F3 0F 10 C8", "MOVSS xmm1,xmm2/m32 = F3 0F 10 /r; reg=xmm1(1) rm=xmm0(0): ModRM 11 001 000" },
+	{ "movss (%rax), %xmm1", "F3 0F 10 08", "load: ModRM 00 001 000" },
+	{ "movss %xmm1, (%rax)", "F3 0F 11 08", "MOVSS m32,xmm1 = F3 0F 11 /r" },
+	{ "movss %xmm9, 4(%rsp)", "F3 44 0F 11 4C 24 04", "REX.R; ModRM 01 001 100, SIB 24, disp8" },
+	{ "movsd %xmm0, %xmm1", "F2 0F 10 C8", "MOVSD = F2 0F 10 /r" },
+	{ "movsd (%rax), %xmm9", "F2 44 0F 10 08", "REX.R" },
+	{ "movsd %xmm9, (%rax)", "F2 44 0F 11 08", "F2 0F 11 /r" },
+	{ "movaps %xmm0, %xmm1", "0F 28 C8", "MOVAPS xmm1,xmm2/m128 = 0F 28 /r" },
+	{ "movaps %xmm1, (%rsp)", "0F 29 0C 24", "MOVAPS m128,xmm1 = 0F 29 /r: ModRM 00 001 100, SIB 24" },
+	{ "movaps (%rax), %xmm15", "44 0F 28 38", "REX.R; reg=xmm15(111): ModRM 00 111 000" },
+	{ "movaps %xmm8, %xmm15", "45 0F 28 F8", "REX.R+B; reg=xmm15(7) rm=xmm8(0): ModRM 11 111 000" },
+	{ "addss %xmm1, %xmm0", "F3 0F 58 C1", "ADDSS = F3 0F 58 /r; reg=xmm0 rm=xmm1: ModRM 11 000 001" },
+	{ "addsd %xmm1, %xmm0", "F2 0F 58 C1", "ADDSD = F2 0F 58 /r" },
+	{ "subss %xmm1, %xmm0", "F3 0F 5C C1", "SUBSS = F3 0F 5C" },
+	{ "subsd %xmm1, %xmm0", "F2 0F 5C C1", "SUBSD = F2 0F 5C" },
+	{ "mulss %xmm1, %xmm0", "F3 0F 59 C1", "MULSS = F3 0F 59" },
+	{ "mulsd %xmm1, %xmm0", "F2 0F 59 C1", "MULSD = F2 0F 59" },
+	{ "divss %xmm1, %xmm0", "F3 0F 5E C1", "DIVSS = F3 0F 5E" },
+	{ "divsd %xmm1, %xmm0", "F2 0F 5E C1", "DIVSD = F2 0F 5E" },
+	{ "addsd (%rax), %xmm10", "F2 44 0F 58 10", "REX.R; reg=xmm10(2)" },
+	{ "divss %xmm8, %xmm9", "F3 45 0F 5E C8", "REX.R+B; reg=xmm9(1) rm=xmm8(0)" },
+	{ "ucomiss %xmm1, %xmm0", "0F 2E C1", "UCOMISS = 0F 2E /r" },
+	{ "ucomisd %xmm1, %xmm0", "66 0F 2E C1", "UCOMISD = 66 0F 2E /r" },
+	{ "ucomisd (%rax), %xmm9", "66 44 0F 2E 08", "66 then REX.R" },
+	{ "xorps %xmm0, %xmm0", "0F 57 C0", "XORPS = 0F 57 /r" },
+	{ "xorps %xmm15, %xmm8", "45 0F 57 C7", "REX.R+B; reg=xmm8(0) rm=xmm15(7)" },
+	{ "cvtsi2ssl %eax, %xmm0", "F3 0F 2A C0", "CVTSI2SS xmm,r/m32 = F3 0F 2A /r" },
+	{ "cvtsi2ssq %rax, %xmm0", "F3 48 0F 2A C0", "F3 REX.W 0F 2A /r" },
+	{ "cvtsi2sdl %eax, %xmm0", "F2 0F 2A C0", "F2 0F 2A /r" },
+	{ "cvtsi2sdq %rax, %xmm0", "F2 48 0F 2A C0", "F2 REX.W 0F 2A /r" },
+	{ "cvtsi2sdq (%rax), %xmm1", "F2 48 0F 2A 08", "memory source" },
+	{ "cvttss2sil %xmm0, %eax", "F3 0F 2C C0", "CVTTSS2SI r32,xmm/m32 = F3 0F 2C /r; reg=eax rm=xmm0" },
+	{ "cvttss2siq %xmm0, %rax", "F3 48 0F 2C C0", "F3 REX.W 0F 2C /r" },
+	{ "cvttsd2sil %xmm0, %eax", "F2 0F 2C C0", "F2 0F 2C /r" },
+	{ "cvttsd2siq %xmm0, %rax", "F2 48 0F 2C C0", "F2 REX.W 0F 2C /r" },
+	{ "cvttsd2siq %xmm9, %r10", "F2 4D 0F 2C D1", "REX.W+R+B; reg=r10(2) rm=xmm9(1)" },
+	{ "cvtss2sd %xmm1, %xmm0", "F3 0F 5A C1", "CVTSS2SD = F3 0F 5A /r" },
+	{ "cvtsd2ss %xmm1, %xmm0", "F2 0F 5A C1", "CVTSD2SS = F2 0F 5A /r" },
+	{ "cvtss2sd (%rax), %xmm0", "F3 0F 5A 00", "memory source" },
+	{ "movq %xmm0, %rax", "66 48 0F 7E C0", "MOVQ r/m64,xmm = 66 REX.W 0F 7E /r; reg=xmm0 rm=rax" },
+	{ "movq %rax, %xmm0", "66 48 0F 6E C0", "MOVQ xmm,r/m64 = 66 REX.W 0F 6E /r" },
+	{ "movq %rax, %xmm15", "66 4C 0F 6E F8", "REX.W+R; reg=xmm15(7) rm=rax(0): ModRM 11 111 000" },
+};
+
+/*
+ * The x87 instructions: memory forms by ModRM extension and register forms by the added register number.
+ */
+static const struct x64_vector x87_vectors[] = {
+	{ "flds (%rax)", "D9 00", "FLD m32 = D9 /0: ModRM 00 000 000" },
+	{ "fldl (%rax)", "DD 00", "FLD m64 = DD /0" },
+	{ "fldt (%rax)", "DB 28", "FLD m80 = DB /5: ModRM 00 101 000" },
+	{ "fstps (%rax)", "D9 18", "FSTP m32 = D9 /3: ModRM 00 011 000" },
+	{ "fstpl (%rax)", "DD 18", "FSTP m64 = DD /3" },
+	{ "fstpt (%rax)", "DB 38", "FSTP m80 = DB /7: ModRM 00 111 000" },
+	{ "fildl (%rax)", "DB 00", "FILD m32 = DB /0" },
+	{ "fildq (%rax)", "DF 28", "FILD m64 = DF /5" },
+	{ "fistpl (%rax)", "DB 18", "FISTP m32 = DB /3" },
+	{ "fistpq (%rax)", "DF 38", "FISTP m64 = DF /7" },
+	{ "fadd %st(1), %st", "D8 C1", "FADD ST(0),ST(i) = D8 C0+i" },
+	{ "fsub %st(2), %st", "D8 E2", "FSUB ST(0),ST(i) = D8 E0+i" },
+	{ "fmul %st(3), %st", "D8 CB", "FMUL ST(0),ST(i) = D8 C8+i" },
+	{ "fdiv %st(1), %st", "D8 F1", "FDIV ST(0),ST(i) = D8 F0+i" },
+	{ "fchs", "D9 E0", "FCHS = D9 E0" },
+	{ "fucomip %st(1), %st", "DF E9", "FUCOMIP ST(0),ST(i) = DF E8+i" },
+	{ "fstp %st(0)", "DD D8", "FSTP ST(i) = DD D8+i" },
+	{ "fstp %st", "DD D8", "%st is %st(0)" },
+	{ "fstp %st(1)", "DD D9", "DD D8+1" },
+	{ "fld %st(0)", "D9 C0", "FLD ST(i) = D9 C0+i" },
+	{ "fld %st(2)", "D9 C2", "D9 C0+2" },
+	{ "fnstcw (%rsp)", "D9 3C 24", "FNSTCW m2byte = D9 /7: ModRM 00 111 100, SIB 24" },
+	{ "fldcw 4(%rbp)", "D9 6D 04", "FLDCW m2byte = D9 /5: ModRM 01 101 101, disp8" },
+	{ "flds (%r8)", "41 D9 00", "REX.B" },
+	{ "fldt 16(%r9,%r10,2)", "43 DB 6C 51 10", "REX.X+B = 0100 0011; DB /5: ModRM 01 101 100, SIB 01 010 001, disp8 10" },
+	{ "fadd %st(7), %st", "D8 C7", "the largest register number" },
+};
+
+/*
+ * The LOCK prefix, the exchange instructions, the fence and the segment override of thread-local storage.
+ */
+static const struct x64_vector atomic_vectors[] = {
+	{ "lock xaddl %eax, (%rdi)", "F0 0F C1 07", "LOCK = F0; XADD r/m32,r32 = 0F C1 /r; reg=eax rm=(rdi): ModRM 00 000 111" },
+	{ "lock xaddq %rcx, (%rdi)", "F0 48 0F C1 0F", "F0 first, then REX.W; ModRM 00 001 111" },
+	{ "lock xaddb %al, (%rdi)", "F0 0F C0 07", "XADD r/m8,r8 = 0F C0 /r" },
+	{ "lock xaddw %ax, (%rdi)", "F0 66 0F C1 07", "operand-size prefix after LOCK" },
+	{ "lock cmpxchgl %ecx, (%rdi)", "F0 0F B1 0F", "CMPXCHG r/m32,r32 = 0F B1 /r" },
+	{ "lock cmpxchgq %rcx, (%rdi)", "F0 48 0F B1 0F", "REX.W 0F B1 /r" },
+	{ "lock cmpxchgb %cl, (%rdi)", "F0 0F B0 0F", "CMPXCHG r/m8,r8 = 0F B0 /r" },
+	{ "lock cmpxchgw %cx, (%rdi)", "F0 66 0F B1 0F", "66 after LOCK" },
+	{ "xchgl %eax, (%rdi)", "87 07", "XCHG r/m32,r32 = 87 /r (locked by the processor itself)" },
+	{ "xchgq %rax, (%rdi)", "48 87 07", "REX.W 87 /r" },
+	{ "xchgb %al, (%rdi)", "86 07", "XCHG r/m8,r8 = 86 /r" },
+	{ "xchgw %ax, (%rdi)", "66 87 07", "66 87 /r" },
+	{ "lock xchgl %eax, (%rdi)", "F0 87 07", "LOCK is allowed on XCHG with a memory operand" },
+	{ "lock addl $1, (%rdi)", "F0 83 07 01", "LOCK ADD r/m32,imm8 = F0 83 /0 ib" },
+	{ "lock addq %rax, (%rdi)", "F0 48 01 07", "F0 REX.W 01 /r" },
+	{ "lock subl $1, (%rdi)", "F0 83 2F 01", "83 /5: ModRM 00 101 111" },
+	{ "lock andl $-2, (%rdi)", "F0 83 27 FE", "83 /4: ModRM 00 100 111" },
+	{ "lock orl $4, (%rdi)", "F0 83 0F 04", "83 /1: ModRM 00 001 111" },
+	{ "lock xorl $1, (%rdi)", "F0 83 37 01", "83 /6: ModRM 00 110 111" },
+	{ "lock addb %cl, 8(%rsp)", "F0 00 4C 24 08", "00 /r; ModRM 01 001 100, SIB 24, disp8" },
+	{ "mfence", "0F AE F0", "MFENCE = 0F AE F0" },
+	{ "movq %fs:0, %rax", "64 48 8B 04 25 00 00 00 00", "segment prefix 64, REX.W, 8B /r, ModRM 00 000 100, SIB 00 100 101, disp32 0" },
+	{ "movq %fs:8, %rbx", "64 48 8B 1C 25 08 00 00 00", "reg=rbx(3): ModRM 00 011 100" },
+	{ "movq %fs:(%rax), %rbx", "64 48 8B 18", "segment prefix then the ordinary memory operand" },
+	{ "movq %rax, %fs:16", "64 48 89 04 25 10 00 00 00", "89 /r with an absolute fs address" },
+	{ "movl %fs:4(%rax,%rcx,4), %edx", "64 8B 54 88 04", "64, 8B /r; ModRM 01 010 100, SIB 10 001 000, disp8" },
+};
+
+/*
+ * Instructions whose fields hold symbols: the bytes, and the relocations that fill them.
+ */
+static const struct x64_reloc_vector reloc_vectors[] = {
+	{ "call foo", "E8 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "CALL rel32 = E8 cd; PLT32 (4) at the field, addend -4: the field is 4 bytes before the end" },
+	{ "call foo+16", "E8 00 00 00 00", 1, { { 4, 1, +12, "foo" }, { 0, 0, 0, NULL } }, "addend 16-4" },
+	{ "call foo@PLT", "E8 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "@PLT is PLT32 too" },
+	{ "jmp foo", "E9 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "JMP rel32 = E9 cd" },
+	{ "jmp foo@PLT", "E9 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "PLT32" },
+	{ "jne foo", "0F 85 00 00 00 00", 1, { { 2, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "Jcc rel32 = 0F 80+cc cd; PC32 (2)" },
+	{ "je foo", "0F 84 00 00 00 00", 1, { { 2, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc e = 4" },
+	{ "jg foo", "0F 8F 00 00 00 00", 1, { { 2, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc g = 15" },
+	{ "jne foo@PLT", "0F 85 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "@PLT makes it PLT32" },
+	{ "leaq foo(%rip), %rax", "48 8D 05 00 00 00 00", 1, { { 2, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "RIP-relative: mod 00 rm 101; PC32 at the disp32, addend -4" },
+	{ "leaq foo+8(%rip), %rax", "48 8D 05 00 00 00 00", 1, { { 2, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "addend 8-4" },
+	{ "movq foo(%rip), %r9", "4C 8B 0D 00 00 00 00", 1, { { 2, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "REX.W+R; ModRM 00 001 101" },
+	{ "movl $1, foo(%rip)", "C7 05 00 00 00 00 01 00 00 00", 1, { { 2, 2, -8, "foo" }, { 0, 0, 0, NULL } }, "the imm32 follows the disp32: the distance to the end is 8" },
+	{ "movb $1, foo(%rip)", "C6 05 00 00 00 00 01", 1, { { 2, 2, -5, "foo" }, { 0, 0, 0, NULL } }, "an imm8 follows: -5" },
+	{ "movq $1, foo(%rip)", "48 C7 05 00 00 00 00 01 00 00 00", 1, { { 2, 3, -8, "foo" }, { 0, 0, 0, NULL } }, "imm32: -8" },
+	{ "addq $1000, foo(%rip)", "48 81 05 00 00 00 00 E8 03 00 00", 1, { { 2, 3, -8, "foo" }, { 0, 0, 0, NULL } }, "imm32: -8" },
+	{ "cmpb $1, foo+2(%rip)", "80 3D 00 00 00 00 01", 1, { { 2, 2, -3, "foo" }, { 0, 0, 0, NULL } }, "80 /7 ib; addend 2-5" },
+	{ "movq foo@GOTPCREL(%rip), %rax", "48 8B 05 00 00 00 00", 1, { { 42, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "a 64-bit GOT load is REX_GOTPCRELX (42)" },
+	{ "movq foo@GOTPCREL(%rip), %r12", "4C 8B 25 00 00 00 00", 1, { { 42, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "REX.W+R; ModRM 00 100 101" },
+	{ "movl foo@GOTPCREL(%rip), %eax", "8B 05 00 00 00 00", 1, { { 9, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "any other use is GOTPCREL (9)" },
+	{ "leaq foo@GOTPCREL(%rip), %rax", "48 8D 05 00 00 00 00", 1, { { 9, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "GOTPCREL" },
+	{ "call *foo@GOTPCREL(%rip)", "FF 15 00 00 00 00", 1, { { 9, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "FF /2 with RIP base" },
+	{ "movq $foo, %rax", "48 C7 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "a symbol in a 64-bit immediate is R_X86_64_32S (11)" },
+	{ "movq $foo+4, %rax", "48 C7 C0 00 00 00 00", 1, { { 11, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "addend 4" },
+	{ "movl $foo, %eax", "B8 00 00 00 00", 1, { { 10, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "MOV r32,imm32 is zero extended: R_X86_64_32 (10)" },
+	{ "movabsq $foo+8, %rax", "48 B8 00 00 00 00 00 00 00 00", 1, { { 1, 2, +8, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_64 (1)" },
+	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "81 /0 id with a symbol" },
+	{ "movl foo, %eax", "8B 04 25 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "absolute: mod 00 rm 100, SIB 00 100 101, disp32: R_X86_64_32S" },
+	{ "movl foo+4(,%rax,4), %ebx", "8B 1C 85 00 00 00 00", 1, { { 11, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "no base: mod 00 rm 100, SIB 10 000 101" },
+	{ "movl foo(%rax), %ebx", "8B 98 00 00 00 00", 1, { { 11, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "base with a symbol: mod 10, disp32" },
+	{ "movl %ecx, foo(%rax,%rdx,2)", "89 8C 50 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "ModRM 10 001 100, SIB 01 010 000" },
+	{ ".byte foo", "00", 1, { { 14, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "data of 1 byte: R_X86_64_8 (14)" },
+	{ ".short foo", "00 00", 1, { { 12, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_16 (12)" },
+	{ ".long foo", "00 00 00 00", 1, { { 10, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_32 (10)" },
+	{ ".quad foo", "00 00 00 00 00 00 00 00", 1, { { 1, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_64 (1)" },
+	{ ".long foo - .", "00 00 00 00", 1, { { 2, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "the difference with the current place: PC32 (2)" },
+	{ ".quad foo - .", "00 00 00 00 00 00 00 00", 1, { { 24, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "PC64 (24)" },
+};
+
+/*
+ * Thread-local storage operands and data: the relocations of the offsets and the general dynamic sequence.
+ */
+static const struct x64_reloc_vector tls_vectors[] = {
+	{ "movq %fs:foo@tpoff, %rax", "64 48 8B 04 25 00 00 00 00", 1, { { 23, 5, +0, "foo" }, { 0, 0, 0, NULL } }, "TPOFF32 (23) in an absolute fs address" },
+	{ "leaq foo@tpoff(%rax), %rbx", "48 8D 98 00 00 00 00", 1, { { 23, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "TPOFF32 in the disp32 of a base register" },
+	{ "movq foo@gottpoff(%rip), %rax", "48 8B 05 00 00 00 00", 1, { { 22, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "GOTTPOFF (22)" },
+	{ "leaq foo@tlsgd(%rip), %rdi", "48 8D 3D 00 00 00 00", 1, { { 19, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "TLSGD (19)" },
+	{ "leaq foo@tlsld(%rip), %rdi", "48 8D 3D 00 00 00 00", 1, { { 20, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "TLSLD (20)" },
+	{ "movl $foo@tpoff, %eax", "C7 C0 00 00 00 00", 1, { { 23, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "an immediate of an offset: TPOFF32 (23)" },
+	{ "addq $foo@tpoff, %rax", "48 81 C0 00 00 00 00", 1, { { 23, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "TPOFF32" },
+	{ "movq %fs:foo@dtpoff, %rax", "64 48 8B 04 25 00 00 00 00", 1, { { 21, 5, +0, "foo" }, { 0, 0, 0, NULL } }, "DTPOFF32 (21)" },
+	{ ".long foo@dtpoff", "00 00 00 00", 1, { { 21, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "data: DTPOFF32" },
+	{ ".quad foo@dtpoff", "00 00 00 00 00 00 00 00", 1, { { 17, 0, +0, "foo" }, { 0, 0, 0, NULL } }, "data: DTPOFF64 (17)" },
+	{ ".byte 0x66\nleaq foo@tlsgd(%rip), %rdi\n.short 0x6666\n.byte 0x48\ncall __tls_get_addr@PLT", "66 48 8D 3D 00 00 00 00 66 66 48 E8 00 00 00 00", 2, { { 19, 4, -4, "foo" }, { 4, 12, -4, "__tls_get_addr" } }, "the 16 byte general dynamic sequence: 1 + 7 + 2 + 1 + 5; TLSGD at 1+3, PLT32 at 1+7+2+1+1" },
+};
+
+/*
+ * Small programs with local labels, which the assembler resolves, and labels it must leave to the linker.
+ */
+static const struct x64_reloc_vector program_vectors[] = {
+	{ "1:\npause\njmp 1b", "F3 90 E9 F9 FF FF FF", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "_start's loop: PAUSE 2 bytes, then JMP rel32 at offset 2 back to offset 0: 0 - (2+5) = -7 = F9 FF FF FF" },
+	{ "popq %rdx\nmovq $169, %rax\nsyscall\npushq %rdx\ncmpq $-4095, %rax\njae 1f\nret\n1: movq %rax, %rdi\njmp __vfork_error", "5A 48 C7 C0 A9 00 00 00 0F 05 52 48 81 F8 01 F0 FF FF 0F 83 01 00 00 00 C3 48 89 C7 E9 00 00 00 00", 1, { { 4, 29, -4, "__vfork_error" }, { 0, 0, 0, NULL } }, "vfork: JAE at 18 is 6 bytes, RET at 24, the label at 25: rel32 = 25 - 24 = 1; JMP's PLT32 at 25+3+1" },
+	{ "jmp 1f\nnop\n1: nop", "E9 01 00 00 00 90 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "forward: the label at 6 is after JMP (5 bytes) and a NOP: rel32 = 6 - 5 = 1" },
+	{ "call 1f\n1: ret", "E8 00 00 00 00 C3", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "CALL to the next instruction: rel32 0" },
+	{ "foo: nop\nmovq foo@GOTPCREL(%rip), %rax", "90 48 8B 05 00 00 00 00", 1, { { 42, 4, -4, NULL }, { 0, 0, 0, NULL } }, "a local symbol still needs the GOT entry: the relocation stays (against the section symbol, addend S+k-4 with S=0)" },
+	{ "foo: nop\nleaq foo(%rip), %rax", "90 48 8D 05 F8 FF FF FF", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "a local target in the same section is resolved: foo at 0, field end at 8: 0 - 8 = -8" },
+};
+
+
+/*
+ * The conditions with every name the assembler accepts for them, and the tttn code each stands for.
+ *
+ * Values referenced: [SDM2] Vol.2 Jcc instruction page (the condition names and
+ * their synonyms) and Appendix B.1.4.7, Table B-10 (the tttn codes).
+ */
+static const struct {
+	const char *name;
+	unsigned code;
+} condition_cases[] = {
+	{ "o", 0 }, { "no", 1 }, { "b", 2 }, { "c", 2 }, { "nae", 2 },
+	{ "ae", 3 }, { "nb", 3 }, { "nc", 3 }, { "e", 4 }, { "z", 4 },
+	{ "ne", 5 }, { "nz", 5 }, { "be", 6 }, { "na", 6 }, { "a", 7 },
+	{ "nbe", 7 }, { "s", 8 }, { "ns", 9 }, { "p", 10 }, { "pe", 10 },
+	{ "np", 11 }, { "po", 11 }, { "l", 12 }, { "nge", 12 }, { "ge", 13 },
+	{ "nl", 13 }, { "le", 14 }, { "ng", 14 }, { "g", 15 }, { "nle", 15 }
+};
+
+/*
+ * The arithmetic and logic instructions with the opcode of their register form and the /digit of their immediate form.
+ *
+ * Values referenced: [SDM2] Vol.2 ADD, OR, AND, SUB, XOR and CMP instruction pages: the MR form is
+ * the base opcode (00 for add, 08 or, 20 and, 28 sub, 30 xor, 38 cmp), the RM form base+2, and
+ * 80, 81 and 83 take the digit /0, /1, /4, /5, /6 and /7.
+ */
+static const struct {
+	const char *name;
+	unsigned base;
+	unsigned digit;
+} alu_cases[] = {
+	{ "add", 0x00, 0 }, { "or", 0x08, 1 }, { "and", 0x20, 4 },
+	{ "sub", 0x28, 5 }, { "xor", 0x30, 6 }, { "cmp", 0x38, 7 }
+};
+
+/*
+ * The shifts with the /digit of their opcode extension.
+ *
+ * Values referenced: [SDM2] Vol.2 SAL/SAR/SHL/SHR instruction page: SHL /4, SHR /5, SAR /7.
+ */
+static const struct {
+	const char *name;
+	unsigned digit;
+} shift_cases[] = {
+	{ "shl", 4 }, { "shr", 5 }, { "sar", 7 }
+};
+
+/*
+ * The two-operand SSE instructions between XMM registers with their mandatory prefix and second opcode byte.
+ *
+ * Values referenced: [SDM2] Vol.2 ADDSS/ADDSD, SUBSS/SUBSD, MULSS/MULSD, DIVSS/DIVSD, UCOMISS/UCOMISD,
+ * XORPS, CVTSS2SD, CVTSD2SS, MOVSS, MOVSD and MOVAPS pages (the register-load form).
+ */
+static const struct {
+	const char *name;
+	unsigned prefix;
+	unsigned opcode;
+} sse_cases[] = {
+	{ "addss", 0xF3, 0x58 }, { "addsd", 0xF2, 0x58 },
+	{ "subss", 0xF3, 0x5C }, { "subsd", 0xF2, 0x5C },
+	{ "mulss", 0xF3, 0x59 }, { "mulsd", 0xF2, 0x59 },
+	{ "divss", 0xF3, 0x5E }, { "divsd", 0xF2, 0x5E },
+	{ "ucomiss", 0, 0x2E }, { "ucomisd", 0x66, 0x2E },
+	{ "xorps", 0, 0x57 },
+	{ "cvtss2sd", 0xF3, 0x5A }, { "cvtsd2ss", 0xF2, 0x5A },
+	{ "movss", 0xF3, 0x10 }, { "movsd", 0xF2, 0x10 }, { "movaps", 0, 0x28 }
+};
+
+/*
+ * The x87 register-form instructions with their two opcode bytes (the second has the register number added).
+ *
+ * Values referenced: [SDM2] Vol.2 FADD, FSUB, FMUL, FDIV, FUCOMIP, FLD and FSTP pages.
+ */
+static const struct {
+	const char *text;
+	unsigned first;
+	unsigned second;
+} x87_register_cases[] = {
+	{ "fadd %%st(%u), %%st", 0xD8, 0xC0 },
+	{ "fsub %%st(%u), %%st", 0xD8, 0xE0 },
+	{ "fmul %%st(%u), %%st", 0xD8, 0xC8 },
+	{ "fdiv %%st(%u), %%st", 0xD8, 0xF0 },
+	{ "fucomip %%st(%u), %%st", 0xDF, 0xE8 },
+	{ "fld %%st(%u)", 0xD9, 0xC0 },
+	{ "fstp %%st(%u)", 0xDD, 0xD8 }
+};
+
+/*
+ * The cases of the fixup writer: the field of each relocation type with the edges of its range.
+ *
+ * Values referenced: [X64] 4.4.1 Table 4.9 (the size of each field and whether it is signed).
+ */
+static const struct fixup_case fixup_cases[] = {
+	{ 14, 1, 255, 0, "FF" }, { 14, 1, -128, 0, "80" }, { 14, 1, 256, -1, NULL }, { 14, 1, -129, -1, NULL },
+	{ 12, 2, 65535, 0, "FF FF" }, { 12, 2, -32768, 0, "00 80" }, { 12, 2, 65536, -1, NULL }, { 12, 2, -32769, -1, NULL },
+	{ 10, 4, 4294967295, 0, "FF FF FF FF" }, { 10, 4, 0, 0, "00 00 00 00" }, { 10, 4, -1, -1, NULL }, { 10, 4, 4294967296, -1, NULL },
+	{ 11, 4, 2147483647, 0, "FF FF FF 7F" }, { 11, 4, -2147483647 - 1, 0, "00 00 00 80" }, { 11, 4, 2147483648, -1, NULL }, { 11, 4, -2147483649, -1, NULL },
+	{ 1, 8, -1, 0, "FF FF FF FF FF FF FF FF" }, { 1, 8, 0x123456789ABCDEF0, 0, "F0 DE BC 9A 78 56 34 12" },
+	{ 15, 1, 127, 0, "7F" }, { 15, 1, -128, 0, "80" }, { 15, 1, 128, -1, NULL }, { 15, 1, -129, -1, NULL },
+	{ 13, 2, 32767, 0, "FF 7F" }, { 13, 2, -32768, 0, "00 80" }, { 13, 2, 32768, -1, NULL }, { 13, 2, -32769, -1, NULL },
+	{ 2, 4, 2147483647, 0, "FF FF FF 7F" }, { 2, 4, -2147483647 - 1, 0, "00 00 00 80" }, { 2, 4, -5, 0, "FB FF FF FF" },
+	{ 2, 4, 2147483648, -1, NULL }, { 2, 4, -2147483649, -1, NULL },
+	{ 4, 4, -4, 0, "FC FF FF FF" }, { 4, 4, 2147483648, -1, NULL }, { 4, 4, -2147483649, -1, NULL },
+	{ 24, 8, -9, 0, "F7 FF FF FF FF FF FF FF" },
+	{ 9, 4, -4, 1, NULL }, { 41, 4, -4, 1, NULL }, { 42, 4, -4, 1, NULL },
+	{ 19, 4, -4, 1, NULL }, { 20, 4, -4, 1, NULL }, { 22, 4, -4, 1, NULL },
+	{ 23, 4, 0, 1, NULL }, { 21, 4, 0, 1, NULL }, { 17, 8, 0, 1, NULL },
+	{ 6, 8, 0, -1, NULL }, { 3, 4, 0, -1, NULL }, { 2, 8, 0, -1, NULL }, { 11, 8, 0, -1, NULL }
+};
+
+/*
+ * The texts every one of which the assembler must refuse, each for the reason named in the comment above its group.
+ */
+static const char *const rejected_texts[] = {
+	/* An unknown mnemonic or condition. */
+	"foo %rax", "setfoo %al", "jfoo bar", "lockk addl $1, (%rax)",
+
+	/* An operand of the wrong kind or size for every form of the mnemonic. */
+	"movq %eax, %rbx", "movq $1, $2", "movq (%rax), (%rbx)", "movq %rax", "movq", "movb %rax, %al", "movl %ax, %eax",
+	"movzbl %ax, %ecx", "movslq %rax, %rbx", "movss %rax, %xmm0", "cvtsi2sdq %xmm0, %xmm1", "movq %xmm0, %xmm1",
+	"addss %xmm0", "xorps $1, %xmm0", "setl %eax", "leaq %rax, %rbx", "leaq (%rax)", "pushq %eax", "pushq (%rax)",
+	"popq $1", "idivb %al", "imulq $1, %rax, %rbx, %rcx", "movq %rax, %rbx, %rcx", "xchgl (%rax), %eax",
+
+	/* A register the encoder does not use, or one that does not exist. */
+	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %gs:0, %rax", "movq %cs:0, %rax",
+	"movq %fs, %rax", "movq %RAX, %rbx", "movq %xmm16, %xmm0",
+
+	/* A memory operand that cannot be encoded. */
+	"movq (%rax,%rsp), %rbx", "movq (%rax,%rbx,3), %rcx", "movq (%eax), %rbx", "movq (%rax,%ebx), %rcx",
+	"movq (%rip,%rax), %rbx", "movq (%rax", "movq (%rax,", "movq (%rax,%rbx,2", "movq (%xmm0), %rax", "movq (%ax), %rax",
+	"movq 0x100000000(%rax), %rbx", "movq 0x80000000, %rax", "movq 0x80000000(%rip), %rax",
+
+	/* An immediate outside the range of the operand. */
+	"addb $256, %al", "addb $-129, %al", "movq $0x80000000, %rax", "addq $0x80000000, %rax", "movl $0x100000000, %eax",
+	"movw $65536, %ax", "shlq $256, %rax", "int $256", "addw $-32769, %ax", "imulq $0x80000000, %rax, %rbx",
+	"movw $foo, %ax", "movb $foo, %al", "addb $foo, %al", "shlq $foo, %rax",
+
+	/* A call or jump written with or without the star the wrong way. */
+	"jmp %rax", "call %rax", "call *$5", "movq *%rax, %rbx", "jmp *foo, %rax", "call 8(%rax)",
+
+	/* LOCK on an instruction that cannot be locked, or without a memory destination. */
+	"lock cmpq %rax, (%rbx)", "lock movq %rax, (%rbx)", "lock addq %rax, %rbx", "lock addq (%rax), %rbx", "lock",
+	"lock nop", "lock testq %rax, (%rbx)", "lock lock addl $1, (%rax)", "lock xaddl %eax, %ebx",
+
+	/* An x87 form the encoder does not take. */
+	"fadd %st(1)", "fadd %st, %st(1)", "faddp %st, %st(1)", "fadd (%rax)", "fld %st(8)", "fld %st(-1)",
+	"fsub %st(1), %st(2)", "fchs %st(1)", "fld %st(", "fld %st(1", "fucomip %st, %st(1)", "fstp (%rax)", "flds %st(1)",
+
+	/* A relocation modifier the operand does not allow, or one that does not exist. */
+	"movq foo@PLT(%rip), %rax", "leaq foo@tpoff(%rip), %rax", "leaq foo@tlsgd(%rax), %rdi", "leaq foo@gottpoff(%rax), %rdi",
+	"call foo@GOTPCREL", "jmp foo@tpoff", "movq $foo@PLT, %rax", "movq $foo@GOTPCREL, %rax", "movq foo@tlsdesc(%rip), %rax",
+	"movq foo@bar(%rip), %rax", "movq foo@dtpoff(%rip), %rax", "leaq foo@GOTPCREL(%rax), %rbx", "call foo@tlsgd",
+
+	/* A directive of another mode. */
+	".code32", ".code16",
+
+	/* Leftovers on the line, or a missing operand after a comma. */
+	"movq %rax, ", "movq %rax,, %rbx", "ret %rax", "nop 1", "syscall $1", "movq $, %rax", "movq %, %rax"
+};
+
+/* The size of the line the diagnostics of a failed check are formatted into. */
+#define MESSAGE_SIZE	1024
+
+/* The line a failed check names, kept apart so the text it quotes can be long. */
+static char check_message[MESSAGE_SIZE];
+
+static void open_diagnostic_stream(void);
+static int assemble_text(const char *text, struct zc_obj *obj, struct zc_diag *diag);
+static size_t parse_hex(const char *hex, unsigned char *out, size_t capacity);
+static const struct zc_obj_section *text_section(const struct zc_obj *obj);
+static void format_bytes(const unsigned char *bytes, size_t length, char *out, size_t capacity);
+static void check_bytes(const char *text, const unsigned char *actual, size_t actual_length, const unsigned char *expected, size_t expected_length);
+static void check_relocations(const char *text, const struct zc_obj *obj, unsigned expected_count, const struct x64_expected_reloc *expected);
+static void check_expected_text(const char *text, const unsigned char *expected, size_t expected_length);
+static void check_vector(const struct x64_vector *vector);
+static void check_reloc_vector(const struct x64_reloc_vector *vector);
+static void check_rejected(const char *text);
+static void run_vectors(const struct x64_vector *vectors, unsigned count);
+static void run_reloc_vectors(const struct x64_reloc_vector *vectors, unsigned count);
+static void check_register_grid(const char *mnemonic, const char *const *names, int operand_size_prefix, int wide, unsigned opcode, int byte_registers);
+static unsigned build_memory_bytes(unsigned char *out, int base, int index, unsigned scale, long displacement);
+static void check_memory_operand(int base, int index, unsigned scale, long displacement, int explicit_zero);
+static int name_is_first_word(const char *text, const char *name);
+static int name_has_vector(const char *name);
+static void check_mnemonic_has_vector(const char *name);
+static int is_forced_rex_register(unsigned number);
+
+/*
+ * Opens the scratch file the assembler's messages are written to, once.
+ */
+static void
+open_diagnostic_stream(void)
+{
+	/* The file is made on first use and kept for every later assembly. */
+	if (diagnostic_stream == NULL)
+		diagnostic_stream = tmpfile();
+
+	/* The tests cannot run without somewhere to put the messages. */
+	if (diagnostic_stream == NULL)
+		zc_internal_error(__FILE__, __LINE__, "cannot open a scratch file");
+}
+
+/*
+ * Assembles a text with the x86_64 operation table: 0, or -1 when the assembler reported an error.
+ */
+static int
+assemble_text(
+	const char *text,
+	struct zc_obj *obj,
+	struct zc_diag *diag)
+{
+	int status;
+
+	/* Starts a fresh diagnostic sink and an empty object for the text. */
+	open_diagnostic_stream();
+	zc_diag_init(diag, "test_x64_enc", diagnostic_stream);
+	zc_obj_init(obj, &zc_target_x86_64);
+
+	/* Assembles the text. */
+	status = as_assemble_ops("test.s", text, strlen(text), &zc_target_x86_64, &x64_as_target_ops, obj, diag);
+
+	/* Reports whether the assembly succeeded. */
+	return status;
+}
+
+/*
+ * Reads hex bytes separated by spaces into out: the number of bytes.
+ */
+static size_t
+parse_hex(
+	const char *hex,
+	unsigned char *out,
+	size_t capacity)
+{
+	size_t count;
+	unsigned value;
+	unsigned digit;
+	int in_byte;
+
+	/* Takes two hex digits at a time and skips the spaces between. */
+	count = 0;
+	value = 0;
+	in_byte = 0;
+	while (*hex != '\0') {
+		if (*hex == ' ') {
+			if (in_byte) {
+				if (count >= capacity)
+					zc_internal_error(__FILE__, __LINE__, "expected bytes too long");
+				out[count] = (unsigned char)value;
+				count++;
+				value = 0;
+				in_byte = 0;
+			}
+			hex++;
+			continue;
+		}
+		digit = 0;
+		if (*hex >= '0' && *hex <= '9')
+			digit = (unsigned)(*hex - '0');
+		else if (*hex >= 'A' && *hex <= 'F')
+			digit = (unsigned)(*hex - 'A' + 10);
+		else if (*hex >= 'a' && *hex <= 'f')
+			digit = (unsigned)(*hex - 'a' + 10);
+		value = (value << 4) | digit;
+		in_byte = 1;
+		hex++;
+	}
+
+	/* A last byte without a space after it. */
+	if (in_byte) {
+		if (count >= capacity)
+			zc_internal_error(__FILE__, __LINE__, "expected bytes too long");
+		out[count] = (unsigned char)value;
+		count++;
+	}
+
+	/* Reports how many bytes were read. */
+	return count;
+}
+
+/*
+ * Returns the .text section of an object.
+ */
+static const struct zc_obj_section *
+text_section(
+	const struct zc_obj *obj)
+{
+	uint32_t index;
+
+	/* The assembler always creates .text. */
+	index = zc_obj_find_section(obj, ".text");
+
+	/* The section itself. */
+	return zc_obj_section_at(obj, index);
+}
+
+/*
+ * Writes bytes as hex pairs into out, cut short when out is small.
+ */
+static void
+format_bytes(
+	const unsigned char *bytes,
+	size_t length,
+	char *out,
+	size_t capacity)
+{
+	size_t index;
+	size_t used;
+
+	/* Each byte takes three characters: two digits and a space. */
+	used = 0;
+	out[0] = '\0';
+	for (index = 0;
+	     index < length;
+	     index++) {
+		if (used + 4 > capacity)
+			break;
+		sprintf(out + used, "%02X ", (unsigned)bytes[index]);
+		used += 3;
+	}
+}
+
+/*
+ * Checks that assembled bytes are the expected bytes, naming the text when they are not.
+ */
+static void
+check_bytes(
+	const char *text,
+	const unsigned char *actual,
+	size_t actual_length,
+	const unsigned char *expected,
+	size_t expected_length)
+{
+	char actual_hex[200];
+	char expected_hex[200];
+	int different;
+
+	/* A check is counted whether or not it passes. */
+	check_count++;
+
+	/* The same length and the same bytes pass. */
+	different = 1;
+	if (actual_length == expected_length) {
+		different = memcmp(actual, expected, expected_length);
+		if (different == 0)
+			return;
+	}
+
+	/* Names the text with both byte strings. */
+	format_bytes(actual, actual_length, actual_hex, sizeof(actual_hex));
+	format_bytes(expected, expected_length, expected_hex, sizeof(expected_hex));
+	sprintf(check_message, "[%.300s] assembled to {%s} expected {%s}", text, actual_hex, expected_hex);
+	check_fail(__FILE__, __LINE__, check_message);
+}
+
+/*
+ * Checks the relocations of .text against the expected ones.
+ */
+static void
+check_relocations(
+	const char *text,
+	const struct zc_obj *obj,
+	unsigned expected_count,
+	const struct x64_expected_reloc *expected)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned index;
+	int different;
+
+	/* A check of the count. */
+	section = text_section(obj);
+	check_count++;
+	if (section->relocs.count != expected_count) {
+		sprintf(check_message, "[%.300s] left %lu relocations, expected %u", text, (unsigned long)section->relocs.count, expected_count);
+		check_fail(__FILE__, __LINE__, check_message);
+		return;
+	}
+
+	/* Compares each relocation in the order the fixups were written. */
+	for (index = 0;
+	     index < expected_count;
+	     index++) {
+		reloc = zc_vec_at(&section->relocs, index);
+		check_count++;
+		if (reloc->type != expected[index].type || reloc->offset != expected[index].offset || reloc->addend != expected[index].addend) {
+			sprintf(check_message, "[%.300s] relocation %u is type %u at %lu addend %ld, expected type %u at %lu addend %ld", text, index,
+				(unsigned)reloc->type, (unsigned long)reloc->offset, (long)reloc->addend,
+				(unsigned)expected[index].type, (unsigned long)expected[index].offset, (long)expected[index].addend);
+			check_fail(__FILE__, __LINE__, check_message);
+			continue;
+		}
+		if (expected[index].symbol == NULL)
+			continue;
+		symbol = zc_obj_symbol_at(obj, reloc->symbol);
+		check_count++;
+		different = strcmp(symbol->name, expected[index].symbol);
+		if (different != 0) {
+			sprintf(check_message, "[%.300s] relocation %u is against '%s', expected '%s'", text, index, symbol->name, expected[index].symbol);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+}
+
+/*
+ * Assembles a text that must succeed and checks its bytes, with no relocation.
+ */
+static void
+check_expected_text(
+	const char *text,
+	const unsigned char *expected,
+	size_t expected_length)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	int status;
+
+	/* The text must assemble without an error. */
+	status = assemble_text(text, &obj, &diag);
+	check_count++;
+	if (status != 0 || diag.error_count != 0) {
+		sprintf(check_message, "[%.300s] did not assemble", text);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* Compares the bytes and expects no relocation. */
+	section = text_section(&obj);
+	check_bytes(text, section->data.data, section->data.length, expected, expected_length);
+	check_relocations(text, &obj, 0, NULL);
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks one vector: the text assembles to the bytes and leaves no relocation.
+ */
+static void
+check_vector(
+	const struct x64_vector *vector)
+{
+	unsigned char expected[BYTES_SIZE];
+	size_t expected_length;
+
+	/* Reads the expected bytes and checks the assembly. */
+	expected_length = parse_hex(vector->bytes, expected, sizeof(expected));
+	check_expected_text(vector->text, expected, expected_length);
+}
+
+/*
+ * Checks one vector with relocations: the bytes and each relocation.
+ */
+static void
+check_reloc_vector(
+	const struct x64_reloc_vector *vector)
+{
+	unsigned char expected[BYTES_SIZE];
+	size_t expected_length;
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	int status;
+
+	/* The text must assemble without an error. */
+	expected_length = parse_hex(vector->bytes, expected, sizeof(expected));
+	status = assemble_text(vector->text, &obj, &diag);
+	check_count++;
+	if (status != 0 || diag.error_count != 0) {
+		sprintf(check_message, "[%.300s] did not assemble", vector->text);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* Compares the bytes and the relocations. */
+	section = text_section(&obj);
+	check_bytes(vector->text, section->data.data, section->data.length, expected, expected_length);
+	check_relocations(vector->text, &obj, vector->reloc_count, vector->relocs);
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks that a text is refused with at least one error.
+ */
+static void
+check_rejected(
+	const char *text)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	int status;
+
+	/* Assembles the text, which must fail and say so. */
+	status = assemble_text(text, &obj, &diag);
+	check_count++;
+	if (status == 0 || diag.error_count == 0) {
+		sprintf(check_message, "[%.300s] was accepted", text);
+		check_fail(__FILE__, __LINE__, check_message);
+	}
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks every vector of a table.
+ */
+static void
+run_vectors(
+	const struct x64_vector *vectors,
+	unsigned count)
+{
+	unsigned index;
+
+	/* One check per vector. */
+	for (index = 0;
+	     index < count;
+	     index++)
+		check_vector(&vectors[index]);
+}
+
+/*
+ * Checks every vector with relocations of a table.
+ */
+static void
+run_reloc_vectors(
+	const struct x64_reloc_vector *vectors,
+	unsigned count)
+{
+	unsigned index;
+
+	/* One check per vector. */
+	for (index = 0;
+	     index < count;
+	     index++)
+		check_reloc_vector(&vectors[index]);
+}
+
+/*
+ * Tells whether the byte register of this hardware number (4 to 7) needs a REX prefix to be named.
+ */
+static int
+is_forced_rex_register(
+	unsigned number)
+{
+	/* spl, bpl, sil and dil share the numbers 4 to 7 with ah, ch, dh and bh, which only an absent REX names. */
+	if (number >= 4 && number <= 7)
+		return 1;
+
+	/* The other byte registers need no REX of their own. */
+	return 0;
+}
+
+/*
+ * Checks a register-to-register move of every pair of the sixteen registers of one size.
+ *
+ * Values referenced: [SDM2] Vol.2 2.2.1, Table 2-4: REX is 0100WRXB, R extends the ModRM reg
+ * field and B the rm field; 2.1.3, Figure 2-1: ModRM is mod(2) reg(3) rm(3), mod 11 for a register.
+ */
+static void
+check_register_grid(
+	const char *mnemonic,
+	const char *const *names,
+	int operand_size_prefix,
+	int wide,
+	unsigned opcode,
+	int byte_registers)
+{
+	unsigned char expected[8];
+	char text[TEXT_SIZE];
+	unsigned source;
+	unsigned destination;
+	unsigned length;
+	unsigned rex;
+	int forced;
+
+	/* Every source with every destination. */
+	for (source = 0;
+	     source < 16;
+	     source++) {
+		for (destination = 0;
+		     destination < 16;
+		     destination++) {
+			sprintf(text, "%s %%%s, %%%s", mnemonic, names[source], names[destination]);
+			length = 0;
+			if (operand_size_prefix) {
+				expected[length] = 0x66;
+				length++;
+			}
+
+			/* The REX bits: W for a 64-bit move, R for the high source, B for the high destination. */
+			rex = 0;
+			if (wide)
+				rex |= 8;
+			if (source >= 8)
+				rex |= 4;
+			if (destination >= 8)
+				rex |= 1;
+
+			/* Byte registers spl to dil need a REX even with no bit set. */
+			forced = 0;
+			if (byte_registers) {
+				if (is_forced_rex_register(source) || is_forced_rex_register(destination))
+					forced = 1;
+			}
+			if (rex != 0 || forced) {
+				expected[length] = (unsigned char)(0x40 | rex);
+				length++;
+			}
+			expected[length] = (unsigned char)opcode;
+			length++;
+			expected[length] = (unsigned char)(0xC0 | ((source & 7) << 3) | (destination & 7));
+			length++;
+			check_expected_text(text, expected, length);
+		}
+	}
+}
+
+/*
+ * Builds the bytes of "movq disp(%base,%index,scale), %rcx" from the ModRM and SIB tables.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.5, Tables 2-2 and 2-3: rm 100 announces a SIB byte
+ * (it is needed for a base whose low bits are 100, and for any index); mod 00 with rm 101 or
+ * SIB base 101 means no base, so a base whose low bits are 101 needs a displacement; a disp8
+ * is signed.  index and base are register numbers, or -1 for none.
+ */
+static unsigned
+build_memory_bytes(
+	unsigned char *out,
+	int base,
+	int index,
+	unsigned scale,
+	long displacement)
+{
+	unsigned length;
+	unsigned rex;
+	unsigned scale_bits;
+	unsigned modrm_mod;
+	unsigned modrm_rm;
+	unsigned base_low;
+	int needs_sib;
+	unsigned long wide;
+
+	/* REX.W for the 64-bit load, X for a high index and B for a high base. */
+	rex = 0x48;
+	if (index >= 8)
+		rex |= 2;
+	if (base >= 8)
+		rex |= 1;
+	out[0] = (unsigned char)rex;
+	out[1] = 0x8B;
+	length = 2;
+
+	/* The scale bits of the SIB byte. */
+	scale_bits = 0;
+	if (scale == 2)
+		scale_bits = 1;
+	if (scale == 4)
+		scale_bits = 2;
+	if (scale == 8)
+		scale_bits = 3;
+
+	/* No base: mod 00, rm 100, a SIB byte with base 101 and a 32-bit displacement. */
+	if (base < 0) {
+		out[length] = 0x0C;
+		length++;
+		out[length] = (unsigned char)((scale_bits << 6) | (((unsigned)index & 7) << 3) | 5);
+		length++;
+		wide = (unsigned long)displacement & 0xFFFFFFFFUL;
+		out[length] = (unsigned char)(wide & 0xFF);
+		out[length + 1] = (unsigned char)((wide >> 8) & 0xFF);
+		out[length + 2] = (unsigned char)((wide >> 16) & 0xFF);
+		out[length + 3] = (unsigned char)((wide >> 24) & 0xFF);
+		return length + 4;
+	}
+
+	/* A SIB byte is needed for an index and for a base of rsp or r12. */
+	base_low = (unsigned)base & 7;
+	needs_sib = 0;
+	if (index >= 0)
+		needs_sib = 1;
+	if (base_low == 4)
+		needs_sib = 1;
+
+	/* The displacement: none for 0 (except with a base of rbp or r13), 8 bits when it fits, else 32. */
+	if (displacement == 0 && base_low != 5)
+		modrm_mod = 0;
+	else if (displacement >= -128 && displacement <= 127)
+		modrm_mod = 1;
+	else
+		modrm_mod = 2;
+	modrm_rm = base_low;
+	if (needs_sib)
+		modrm_rm = 4;
+
+	/* The ModRM byte has the register rcx (1) in its reg field. */
+	out[length] = (unsigned char)((modrm_mod << 6) | (1 << 3) | modrm_rm);
+	length++;
+	if (needs_sib) {
+		if (index >= 0)
+			out[length] = (unsigned char)((scale_bits << 6) | (((unsigned)index & 7) << 3) | base_low);
+		else
+			out[length] = (unsigned char)((scale_bits << 6) | (4 << 3) | base_low);
+		length++;
+	}
+	if (modrm_mod == 1) {
+		out[length] = (unsigned char)(displacement & 0xFF);
+		length++;
+	}
+	if (modrm_mod == 2) {
+		wide = (unsigned long)displacement & 0xFFFFFFFFUL;
+		out[length] = (unsigned char)(wide & 0xFF);
+		out[length + 1] = (unsigned char)((wide >> 8) & 0xFF);
+		out[length + 2] = (unsigned char)((wide >> 16) & 0xFF);
+		out[length + 3] = (unsigned char)((wide >> 24) & 0xFF);
+		length += 4;
+	}
+
+	/* The bytes of the whole instruction. */
+	return length;
+}
+
+/*
+ * Assembles one memory operand and checks it against the bytes the tables give.
+ */
+static void
+check_memory_operand(
+	int base,
+	int index,
+	unsigned scale,
+	long displacement,
+	int explicit_zero)
+{
+	unsigned char expected[16];
+	char text[TEXT_SIZE];
+	char displacement_text[32];
+	unsigned length;
+
+	/* Writes the displacement, leaving it out for 0 unless asked to write it. */
+	displacement_text[0] = '\0';
+	if (displacement != 0 || explicit_zero)
+		sprintf(displacement_text, "%ld", displacement);
+
+	/* Writes the operand with or without an index and a base. */
+	if (base >= 0 && index >= 0)
+		sprintf(text, "movq %s(%%%s,%%%s,%u), %%rcx", displacement_text, names64[base], names64[index], scale);
+	else if (base >= 0)
+		sprintf(text, "movq %s(%%%s), %%rcx", displacement_text, names64[base]);
+	else
+		sprintf(text, "movq %s(,%%%s,%u), %%rcx", displacement_text, names64[index], scale);
+
+	/* Compares with the bytes of the tables. */
+	length = build_memory_bytes(expected, base, index, scale, displacement);
+	check_expected_text(text, expected, length);
+}
+
+/*
+ * Tells whether the first word of a text (after a LOCK) is the name, with the text running on after it.
+ */
+static int
+name_is_first_word(
+	const char *text,
+	const char *name)
+{
+	size_t length;
+	int different;
+
+	/* Skips a LOCK in front of the instruction. */
+	different = strncmp(text, "lock ", 5);
+	if (different == 0)
+		text += 5;
+
+	/* The name must match and be followed by a space or the end of a line. */
+	length = strlen(name);
+	different = strncmp(text, name, length);
+	if (different != 0)
+		return 0;
+	if (text[length] == ' ' || text[length] == '\0' || text[length] == '\n')
+		return 1;
+
+	/* The text starts with a longer word. */
+	return 0;
+}
+
+/*
+ * Every table of vectors that assembles without a relocation, for the check that each mnemonic has an example.
+ */
+static const struct {
+	const struct x64_vector *vectors;
+	unsigned count;
+} vector_tables[] = {
+	{ crt_vectors, ZC_COUNTOF(crt_vectors) },
+	{ rex_vectors, ZC_COUNTOF(rex_vectors) },
+	{ modrm_memory_vectors, ZC_COUNTOF(modrm_memory_vectors) },
+	{ immediate_vectors, ZC_COUNTOF(immediate_vectors) },
+	{ alu_vectors, ZC_COUNTOF(alu_vectors) },
+	{ shift_vectors, ZC_COUNTOF(shift_vectors) },
+	{ movsx_vectors, ZC_COUNTOF(movsx_vectors) },
+	{ branch_vectors, ZC_COUNTOF(branch_vectors) },
+	{ setcc_vectors, ZC_COUNTOF(setcc_vectors) },
+	{ sse_vectors, ZC_COUNTOF(sse_vectors) },
+	{ x87_vectors, ZC_COUNTOF(x87_vectors) },
+	{ atomic_vectors, ZC_COUNTOF(atomic_vectors) }
+};
+
+/*
+ * Every table of vectors that leaves relocations, for the same check.
+ */
+static const struct {
+	const struct x64_reloc_vector *vectors;
+	unsigned count;
+} reloc_tables[] = {
+	{ reloc_vectors, ZC_COUNTOF(reloc_vectors) },
+	{ tls_vectors, ZC_COUNTOF(tls_vectors) },
+	{ program_vectors, ZC_COUNTOF(program_vectors) }
+};
+
+/*
+ * The mnemonics that stand alone, without a size letter, written in the instruction set of the encoder.
+ *
+ * Values referenced: the list of instructions of the encoder in the design of the assembler (the
+ * transfer, control, special, SSE, x87 and atomic groups); the sized arithmetic mnemonics are
+ * built from stems and size letters below.
+ */
+static const char *const plain_mnemonics[] = {
+	"movb", "movw", "movl", "movq", "movabsq", "movsbw", "movsbl", "movsbq", "movswl", "movswq", "movslq",
+	"movzbw", "movzbl", "movzbq", "movzwl", "movzwq", "leaq", "leal", "pushq", "popq",
+	"cltd", "cqto", "jmp", "call", "ret", "syscall", "int", "ud2", "pause", "nop", "mfence",
+	"movss", "movsd", "movaps", "addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss", "divsd",
+	"ucomiss", "ucomisd", "xorps", "cvtsi2ssl", "cvtsi2ssq", "cvtsi2sdl", "cvtsi2sdq",
+	"cvttss2sil", "cvttss2siq", "cvttsd2sil", "cvttsd2siq", "cvtss2sd", "cvtsd2ss",
+	"flds", "fldl", "fldt", "fstps", "fstpl", "fstpt", "fildl", "fildq", "fistpl", "fistpq",
+	"fadd", "fsub", "fmul", "fdiv", "fchs", "fucomip", "fstp", "fnstcw", "fldcw", "fld",
+	"idivl", "idivq", "divl", "divq", "imulw", "imull", "imulq"
+};
+
+/*
+ * The stems of the mnemonics that exist in the four sizes b, w, l and q.
+ */
+static const char *const sized_stems[] = {
+	"add", "sub", "and", "or", "xor", "cmp", "test", "neg", "not", "shl", "shr", "sar", "xchg", "xadd", "cmpxchg"
+};
+
+/*
+ * Tells whether some vector of any table has the name as its mnemonic.
+ */
+static int
+name_has_vector(
+	const char *name)
+{
+	unsigned table;
+	unsigned index;
+	int found;
+
+	/* Looks through the vectors that leave no relocation. */
+	for (table = 0;
+	     table < ZC_COUNTOF(vector_tables);
+	     table++) {
+		for (index = 0;
+		     index < vector_tables[table].count;
+		     index++) {
+			found = name_is_first_word(vector_tables[table].vectors[index].text, name);
+			if (found)
+				return 1;
+		}
+	}
+
+	/* Looks through the vectors that leave relocations. */
+	for (table = 0;
+	     table < ZC_COUNTOF(reloc_tables);
+	     table++) {
+		for (index = 0;
+		     index < reloc_tables[table].count;
+		     index++) {
+			found = name_is_first_word(reloc_tables[table].vectors[index].text, name);
+			if (found)
+				return 1;
+		}
+	}
+
+	/* No vector uses the name. */
+	return 0;
+}
+
+/*
+ * Checks that a mnemonic has at least one vector.
+ */
+static void
+check_mnemonic_has_vector(
+	const char *name)
+{
+	int found;
+
+	/* A check per mnemonic. */
+	found = name_has_vector(name);
+	check_count++;
+	if (!found) {
+		sprintf(check_message, "mnemonic %s has no vector", name);
+		check_fail(__FILE__, __LINE__, check_message);
+	}
+}
+
+/* Checks the instructions of the C runtime start files and the other instructions they use, and the programs they make. */
 static void
 test_enc_crt_instructions(void)
 {
-	CHECK_TODO();
+	/* The instruction forms, then whole programs with labels. */
+	run_vectors(crt_vectors, ZC_COUNTOF(crt_vectors));
+	run_reloc_vectors(program_vectors, ZC_COUNTOF(program_vectors));
 }
 
-/* Checks enc rex bits. */
+/* Checks each bit of the REX prefix and the byte registers that need an empty one. */
 static void
 test_enc_rex_bits(void)
 {
-	CHECK_TODO();
+	unsigned char expected[4];
+	unsigned rex_bit;
+	char text[TEXT_SIZE];
+
+	/* The worked vectors. */
+	run_vectors(rex_vectors, ZC_COUNTOF(rex_vectors));
+
+	/* The W bit by operand size: set for 64 bits only, with no prefix at all for the low 32-bit registers. */
+	check_expected_text("movq %rax, %rax", (const unsigned char *)"\x48\x89\xC0", 3);
+	check_expected_text("movl %eax, %eax", (const unsigned char *)"\x89\xC0", 2);
+
+	/* The bits R and B for each of the eight high registers by their number. */
+	for (rex_bit = 8;
+	     rex_bit < 16;
+	     rex_bit++) {
+		sprintf(text, "movq %%%s, %%rax", names64[rex_bit]);
+		expected[0] = 0x4C;
+		expected[1] = 0x89;
+		expected[2] = (unsigned char)(0xC0 | ((rex_bit & 7) << 3));
+		check_expected_text(text, expected, 3);
+		sprintf(text, "movq %%rax, %%%s", names64[rex_bit]);
+		expected[0] = 0x49;
+		expected[1] = 0x89;
+		expected[2] = (unsigned char)(0xC0 | (rex_bit & 7));
+		check_expected_text(text, expected, 3);
+	}
 }
 
-/* Checks enc modrm register. */
+/* Checks a register in each field of ModRM for every pair of the sixteen registers of each size. */
 static void
 test_enc_modrm_register(void)
 {
-	CHECK_TODO();
+	/* 64-bit, 32-bit, 16-bit and 8-bit moves: 89 /r with the operand-size prefix and REX the sizes need, 88 /r for bytes. */
+	check_register_grid("movq", names64, 0, 1, 0x89, 0);
+	check_register_grid("movl", names32, 0, 0, 0x89, 0);
+	check_register_grid("movw", names16, 1, 0, 0x89, 0);
+	check_register_grid("movb", names8, 0, 0, 0x88, 1);
 }
 
-/* Checks enc modrm memory. */
+/* Checks each form of a memory operand for each base register, displacement and index. */
 static void
 test_enc_modrm_memory(void)
 {
-	CHECK_TODO();
+	static const long displacements[] = { 0, 1, -1, 127, -128, 128, -129, 0x12345678L };
+	static const unsigned scales[] = { 1, 2, 4, 8 };
+	unsigned base;
+	unsigned index;
+	unsigned scale;
+	unsigned displacement;
+
+	/* The worked vectors. */
+	run_vectors(modrm_memory_vectors, ZC_COUNTOF(modrm_memory_vectors));
+
+	/* A base register with each displacement: no index, then each index but rsp (which cannot be one) with each scale. */
+	for (base = 0;
+	     base < 16;
+	     base++) {
+		for (displacement = 0;
+		     displacement < ZC_COUNTOF(displacements);
+		     displacement++) {
+			check_memory_operand((int)base, -1, 1, displacements[displacement], 0);
+			for (index = 0;
+			     index < 16;
+			     index++) {
+				if (index == 4)
+					continue;
+				for (scale = 0;
+				     scale < ZC_COUNTOF(scales);
+				     scale++)
+					check_memory_operand((int)base, (int)index, scales[scale], displacements[displacement], 0);
+			}
+		}
+
+		/* A displacement of 0 written out, and the bare parentheses of the first case. */
+		check_memory_operand((int)base, -1, 1, 0, 1);
+	}
+
+	/* No base: an index and a 32-bit displacement, even for 0. */
+	for (index = 0;
+	     index < 16;
+	     index++) {
+		if (index == 4)
+			continue;
+		for (scale = 0;
+		     scale < ZC_COUNTOF(scales);
+		     scale++) {
+			check_memory_operand(-1, (int)index, scales[scale], 16, 0);
+			check_memory_operand(-1, (int)index, scales[scale], 0, 1);
+			check_memory_operand(-1, (int)index, scales[scale], -1, 0);
+		}
+	}
 }
 
-/* Checks enc immediates. */
+/* Checks the edges of each immediate width and the choice between the short and the long form. */
 static void
 test_enc_immediates(void)
 {
-	CHECK_TODO();
+	/* The worked vectors cover the edges: the short form up to 127, the long beyond, and the range errors are in the error test. */
+	run_vectors(immediate_vectors, ZC_COUNTOF(immediate_vectors));
 }
 
-/* Checks enc alu shift mul div. */
+/* Checks the arithmetic, shift, multiply and divide instructions. */
 static void
 test_enc_alu_shift_mul_div(void)
 {
-	CHECK_TODO();
+	static const char sizes[] = "bwlq";
+	unsigned char expected[12];
+	char text[TEXT_SIZE];
+	unsigned op;
+	unsigned size;
+	unsigned length;
+	unsigned register_field;
+	const char *registers8[2];
+
+	/* The worked vectors. */
+	run_vectors(alu_vectors, ZC_COUNTOF(alu_vectors));
+	run_vectors(shift_vectors, ZC_COUNTOF(shift_vectors));
+
+	/* The eight forms of each arithmetic instruction in the four sizes, on rdx (register 2) and rcx (1). */
+	registers8[0] = "dl";
+	registers8[1] = "cl";
+	for (op = 0;
+	     op < ZC_COUNTOF(alu_cases);
+	     op++) {
+		for (size = 0;
+		     size < 4;
+		     size++) {
+			/* Register to register is the MR form: base opcode (+1 above 8 bits), reg = source rcx, rm = destination rdx. */
+			if (size == 0)
+				sprintf(text, "%s%c %%%s, %%%s", alu_cases[op].name, sizes[size], registers8[1], registers8[0]);
+			else if (size == 1)
+				sprintf(text, "%s%c %%cx, %%dx", alu_cases[op].name, sizes[size]);
+			else if (size == 2)
+				sprintf(text, "%s%c %%ecx, %%edx", alu_cases[op].name, sizes[size]);
+			else
+				sprintf(text, "%s%c %%rcx, %%rdx", alu_cases[op].name, sizes[size]);
+			length = 0;
+			if (size == 1) {
+				expected[length] = 0x66;
+				length++;
+			}
+			if (size == 3) {
+				expected[length] = 0x48;
+				length++;
+			}
+			expected[length] = (unsigned char)(alu_cases[op].base + 1);
+			if (size == 0)
+				expected[length] = (unsigned char)alu_cases[op].base;
+			length++;
+			expected[length] = 0xCA;
+			length++;
+			check_expected_text(text, expected, length);
+
+			/* Memory to register is the RM form: base opcode + 2 (+1 above 8 bits), reg = destination rdx, rm = (rax). */
+			if (size == 0)
+				sprintf(text, "%s%c (%%rax), %%dl", alu_cases[op].name, sizes[size]);
+			else if (size == 1)
+				sprintf(text, "%s%c (%%rax), %%dx", alu_cases[op].name, sizes[size]);
+			else if (size == 2)
+				sprintf(text, "%s%c (%%rax), %%edx", alu_cases[op].name, sizes[size]);
+			else
+				sprintf(text, "%s%c (%%rax), %%rdx", alu_cases[op].name, sizes[size]);
+			length = 0;
+			if (size == 1) {
+				expected[length] = 0x66;
+				length++;
+			}
+			if (size == 3) {
+				expected[length] = 0x48;
+				length++;
+			}
+			expected[length] = (unsigned char)(alu_cases[op].base + 3);
+			if (size == 0)
+				expected[length] = (unsigned char)(alu_cases[op].base + 2);
+			length++;
+			expected[length] = 0x10;
+			length++;
+			check_expected_text(text, expected, length);
+
+			/* An immediate of 5 on rdx: 80 /digit ib for bytes, 83 /digit ib above. */
+			register_field = 0xC0 | (alu_cases[op].digit << 3) | 2;
+			if (size == 0)
+				sprintf(text, "%s%c $5, %%dl", alu_cases[op].name, sizes[size]);
+			else if (size == 1)
+				sprintf(text, "%s%c $5, %%dx", alu_cases[op].name, sizes[size]);
+			else if (size == 2)
+				sprintf(text, "%s%c $5, %%edx", alu_cases[op].name, sizes[size]);
+			else
+				sprintf(text, "%s%c $5, %%rdx", alu_cases[op].name, sizes[size]);
+			length = 0;
+			if (size == 1) {
+				expected[length] = 0x66;
+				length++;
+			}
+			if (size == 3) {
+				expected[length] = 0x48;
+				length++;
+			}
+			expected[length] = 0x83;
+			if (size == 0)
+				expected[length] = 0x80;
+			length++;
+			expected[length] = (unsigned char)register_field;
+			length++;
+			expected[length] = 5;
+			length++;
+			check_expected_text(text, expected, length);
+
+			/* An immediate of 1000 on rdx (not in the sign-extended byte range): 81 /digit with 16 or 32 bits; bytes have no such form. */
+			if (size == 0)
+				continue;
+			if (size == 1)
+				sprintf(text, "%s%c $1000, %%dx", alu_cases[op].name, sizes[size]);
+			else if (size == 2)
+				sprintf(text, "%s%c $1000, %%edx", alu_cases[op].name, sizes[size]);
+			else
+				sprintf(text, "%s%c $1000, %%rdx", alu_cases[op].name, sizes[size]);
+			length = 0;
+			if (size == 1) {
+				expected[length] = 0x66;
+				length++;
+			}
+			if (size == 3) {
+				expected[length] = 0x48;
+				length++;
+			}
+			expected[length] = 0x81;
+			length++;
+			expected[length] = (unsigned char)register_field;
+			length++;
+			expected[length] = 0xE8;
+			length++;
+			expected[length] = 0x03;
+			length++;
+			if (size != 1) {
+				expected[length] = 0;
+				length++;
+				expected[length] = 0;
+				length++;
+			}
+			check_expected_text(text, expected, length);
+		}
+	}
+
+	/* The shifts: C1 /digit ib by an immediate and D3 /digit by cl, in the four sizes (C0 and D2 for bytes), on rdx. */
+	for (op = 0;
+	     op < ZC_COUNTOF(shift_cases);
+	     op++) {
+		for (size = 0;
+		     size < 4;
+		     size++) {
+			register_field = 0xC0 | (shift_cases[op].digit << 3) | 2;
+			if (size == 0)
+				sprintf(text, "%s%c $3, %%dl", shift_cases[op].name, sizes[size]);
+			else if (size == 1)
+				sprintf(text, "%s%c $3, %%dx", shift_cases[op].name, sizes[size]);
+			else if (size == 2)
+				sprintf(text, "%s%c $3, %%edx", shift_cases[op].name, sizes[size]);
+			else
+				sprintf(text, "%s%c $3, %%rdx", shift_cases[op].name, sizes[size]);
+			length = 0;
+			if (size == 1) {
+				expected[length] = 0x66;
+				length++;
+			}
+			if (size == 3) {
+				expected[length] = 0x48;
+				length++;
+			}
+			expected[length] = 0xC1;
+			if (size == 0)
+				expected[length] = 0xC0;
+			length++;
+			expected[length] = (unsigned char)register_field;
+			length++;
+			expected[length] = 3;
+			length++;
+			check_expected_text(text, expected, length);
+			if (size == 0)
+				sprintf(text, "%s%c %%cl, %%dl", shift_cases[op].name, sizes[size]);
+			else if (size == 1)
+				sprintf(text, "%s%c %%cl, %%dx", shift_cases[op].name, sizes[size]);
+			else if (size == 2)
+				sprintf(text, "%s%c %%cl, %%edx", shift_cases[op].name, sizes[size]);
+			else
+				sprintf(text, "%s%c %%cl, %%rdx", shift_cases[op].name, sizes[size]);
+			length = 0;
+			if (size == 1) {
+				expected[length] = 0x66;
+				length++;
+			}
+			if (size == 3) {
+				expected[length] = 0x48;
+				length++;
+			}
+			expected[length] = 0xD3;
+			if (size == 0)
+				expected[length] = 0xD2;
+			length++;
+			expected[length] = (unsigned char)register_field;
+			length++;
+			check_expected_text(text, expected, length);
+		}
+	}
 }
 
-/* Checks enc movsx movzx. */
+/* Checks the sign and zero extending moves, address loads, push and pop. */
 static void
 test_enc_movsx_movzx(void)
 {
-	CHECK_TODO();
+	/* The worked vectors have every spelling of the extending moves. */
+	run_vectors(movsx_vectors, ZC_COUNTOF(movsx_vectors));
 }
 
-/* Checks enc branches. */
+/* Checks the jumps and calls, direct and indirect, and the sixteen conditional jumps. */
 static void
 test_enc_branches(void)
 {
-	CHECK_TODO();
+	unsigned char expected[8];
+	char text[TEXT_SIZE];
+	unsigned index;
+
+	/* The indirect forms. */
+	run_vectors(branch_vectors, ZC_COUNTOF(branch_vectors));
+
+	/* Each condition by its name: 0F 80+cc with a 32-bit displacement, which is 0 for the label right behind. */
+	for (index = 0;
+	     index < ZC_COUNTOF(condition_cases);
+	     index++) {
+		sprintf(text, "j%s 1f\n1:", condition_cases[index].name);
+		expected[0] = 0x0F;
+		expected[1] = (unsigned char)(0x80 + condition_cases[index].code);
+		expected[2] = 0;
+		expected[3] = 0;
+		expected[4] = 0;
+		expected[5] = 0;
+		check_expected_text(text, expected, 6);
+	}
+
+	/* A backward jump and call to a label, resolved by the assembler: the displacement counts from the end. */
+	check_expected_text("1: jmp 1b", (const unsigned char *)"\xE9\xFB\xFF\xFF\xFF", 5);
+	check_expected_text("1: call 1b", (const unsigned char *)"\xE8\xFB\xFF\xFF\xFF", 5);
+	check_expected_text("1: jne 1b", (const unsigned char *)"\x0F\x85\xFA\xFF\xFF\xFF", 6);
 }
 
-/* Checks enc setcc aliases. */
+/* Checks that every condition alias makes the bytes of its condition. */
 static void
 test_enc_setcc_aliases(void)
 {
-	CHECK_TODO();
+	unsigned char expected[8];
+	char text[TEXT_SIZE];
+	unsigned index;
+
+	/* The worked vectors. */
+	run_vectors(setcc_vectors, ZC_COUNTOF(setcc_vectors));
+
+	/* Each name on cl: 0F 90+cc with ModRM 11 000 001. */
+	for (index = 0;
+	     index < ZC_COUNTOF(condition_cases);
+	     index++) {
+		sprintf(text, "set%s %%cl", condition_cases[index].name);
+		expected[0] = 0x0F;
+		expected[1] = (unsigned char)(0x90 + condition_cases[index].code);
+		expected[2] = 0xC1;
+		check_expected_text(text, expected, 3);
+	}
 }
 
-/* Checks enc sse. */
+/* Checks the scalar SSE instructions between every pair of the XMM registers, and the moves with general registers. */
 static void
 test_enc_sse(void)
 {
-	CHECK_TODO();
+	unsigned char expected[8];
+	char text[TEXT_SIZE];
+	unsigned case_index;
+	unsigned source;
+	unsigned destination;
+	unsigned length;
+	unsigned rex;
+
+	/* The worked vectors. */
+	run_vectors(sse_vectors, ZC_COUNTOF(sse_vectors));
+
+	/* Each instruction with each pair of registers: the mandatory prefix, REX with R for the high destination and B for the high source, 0F, the opcode, ModRM 11. */
+	for (case_index = 0;
+	     case_index < ZC_COUNTOF(sse_cases);
+	     case_index++) {
+		for (source = 0;
+		     source < 16;
+		     source++) {
+			for (destination = 0;
+			     destination < 16;
+			     destination++) {
+				sprintf(text, "%s %%xmm%u, %%xmm%u", sse_cases[case_index].name, source, destination);
+				length = 0;
+				if (sse_cases[case_index].prefix != 0) {
+					expected[length] = (unsigned char)sse_cases[case_index].prefix;
+					length++;
+				}
+				rex = 0;
+				if (destination >= 8)
+					rex |= 4;
+				if (source >= 8)
+					rex |= 1;
+				if (rex != 0) {
+					expected[length] = (unsigned char)(0x40 | rex);
+					length++;
+				}
+				expected[length] = 0x0F;
+				length++;
+				expected[length] = (unsigned char)sse_cases[case_index].opcode;
+				length++;
+				expected[length] = (unsigned char)(0xC0 | ((destination & 7) << 3) | (source & 7));
+				length++;
+				check_expected_text(text, expected, length);
+			}
+		}
+	}
+
+	/* MOVQ between an XMM and a general register: 66 REX.W 0F 7E (to the general register) and 66 REX.W 0F 6E (from it). */
+	for (source = 0;
+	     source < 16;
+	     source++) {
+		for (destination = 0;
+		     destination < 16;
+		     destination++) {
+			sprintf(text, "movq %%xmm%u, %%%s", source, names64[destination]);
+			rex = 8;
+			if (source >= 8)
+				rex |= 4;
+			if (destination >= 8)
+				rex |= 1;
+			expected[0] = 0x66;
+			expected[1] = (unsigned char)(0x40 | rex);
+			expected[2] = 0x0F;
+			expected[3] = 0x7E;
+			expected[4] = (unsigned char)(0xC0 | ((source & 7) << 3) | (destination & 7));
+			check_expected_text(text, expected, 5);
+			sprintf(text, "movq %%%s, %%xmm%u", names64[destination], source);
+			expected[3] = 0x6E;
+			check_expected_text(text, expected, 5);
+		}
+	}
 }
 
-/* Checks enc x87. */
+/* Checks the x87 instructions, the memory forms and each register number of the register forms. */
 static void
 test_enc_x87(void)
 {
-	CHECK_TODO();
+	unsigned char expected[2];
+	char format[TEXT_SIZE];
+	char text[TEXT_SIZE];
+	unsigned case_index;
+	unsigned number;
+
+	/* The worked vectors. */
+	run_vectors(x87_vectors, ZC_COUNTOF(x87_vectors));
+
+	/* Each register form with each register number: the second opcode byte has the number added. */
+	for (case_index = 0;
+	     case_index < ZC_COUNTOF(x87_register_cases);
+	     case_index++) {
+		for (number = 0;
+		     number < 8;
+		     number++) {
+			strcpy(format, x87_register_cases[case_index].text);
+			sprintf(text, format, number);
+			expected[0] = (unsigned char)x87_register_cases[case_index].first;
+			expected[1] = (unsigned char)(x87_register_cases[case_index].second + number);
+			check_expected_text(text, expected, 2);
+		}
+	}
 }
 
-/* Checks enc fixups. */
+/* Checks the relocation each operand with a symbol leaves, and the distance to the end of the instruction. */
 static void
 test_enc_fixups(void)
 {
-	CHECK_TODO();
+	struct x64_asm_inst inst;
+	struct x64_encoded encoded;
+	const char *message;
+	int status;
+
+	/* The worked vectors give the bytes, relocation types, offsets and addends of every row of the relocation table. */
+	run_reloc_vectors(reloc_vectors, ZC_COUNTOF(reloc_vectors));
+
+	/* The encoder alone: a call target leaves one PC-relative fixup whose bias is -4 (the field is the last 4 bytes). */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "call";
+	inst.operand_count = 1;
+	inst.op[0].kind = X64_OPD_TARGET;
+	inst.op[0].expr.symbol = 1;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.length, 5);
+	CHECK_U64(encoded.fixup_count, 1);
+	CHECK_U64(encoded.fixups[0].offset, 1);
+	CHECK_U64(encoded.fixups[0].size, 4);
+	CHECK(encoded.fixups[0].pc_relative);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_X86_64_PLT32);
+	CHECK_I64(encoded.fixups[0].pc_bias, -4);
+	CHECK_U64(encoded.fixups[0].expr.symbol, 1);
+
+	/* A RIP-relative store of an 8-bit immediate: the disp32 is followed by one byte, so the bias is -5. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "movb";
+	inst.operand_count = 2;
+	inst.op[0].kind = X64_OPD_IMM;
+	inst.op[0].expr.is_constant = 1;
+	inst.op[0].expr.value = 1;
+	inst.op[1].kind = X64_OPD_MEM;
+	inst.op[1].base = X64_RIP;
+	inst.op[1].scale = 1;
+	inst.op[1].expr.symbol = 1;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.length, 7);
+	CHECK_U64(encoded.fixup_count, 1);
+	CHECK_U64(encoded.fixups[0].offset, 2);
+	CHECK(encoded.fixups[0].pc_relative);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_X86_64_PC32);
+	CHECK_I64(encoded.fixups[0].pc_bias, -5);
+
+	/* The same with a 32-bit immediate: -8. */
+	inst.mnemonic = "movl";
+	inst.op[0].expr.value = 100000;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.length, 10);
+	CHECK_I64(encoded.fixups[0].pc_bias, -8);
+
+	/* An absolute address is not PC-relative: no bias and the 32S type. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "movl";
+	inst.operand_count = 2;
+	inst.op[0].kind = X64_OPD_MEM;
+	inst.op[0].scale = 1;
+	inst.op[0].expr.symbol = 1;
+	inst.op[1].kind = X64_OPD_REG;
+	inst.op[1].reg = X64_RAX;
+	inst.op[1].size = 4;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.fixup_count, 1);
+	CHECK(!encoded.fixups[0].pc_relative);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_X86_64_32S);
+	CHECK_I64(encoded.fixups[0].pc_bias, 0);
+
+	/* Two symbols in one instruction: the displacement counts to the end past the immediate, the immediate does not. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "movq";
+	inst.operand_count = 2;
+	inst.op[0].kind = X64_OPD_IMM;
+	inst.op[0].expr.symbol = 2;
+	inst.op[1].kind = X64_OPD_MEM;
+	inst.op[1].base = X64_RIP;
+	inst.op[1].scale = 1;
+	inst.op[1].expr.symbol = 1;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.length, 11);
+	CHECK_U64(encoded.fixup_count, 2);
+	CHECK_U64(encoded.fixups[0].offset, 3);
+	CHECK_I64(encoded.fixups[0].pc_bias, -8);
+	CHECK_U64(encoded.fixups[1].offset, 7);
+	CHECK_U64(encoded.fixups[1].reloc_type, ZC_R_X86_64_32S);
+	CHECK_I64(encoded.fixups[1].pc_bias, 0);
 }
 
-/* Checks enc apply fixup. */
+/* Checks the writer of fixups: every field size and range, the types left to the linker, and local labels. */
 static void
 test_enc_apply_fixup(void)
 {
-	CHECK_TODO();
+	struct as_ctx ctx;
+	struct zc_diag diag;
+	struct as_fixup fixup;
+	unsigned char place[8];
+	unsigned char expected[8];
+	size_t expected_length;
+	unsigned index;
+	unsigned count;
+	char text[TEXT_SIZE];
+	int status;
+
+	/* The fixup writer is called through the operation table, with a context that only holds the diagnostic sink. */
+	open_diagnostic_stream();
+	zc_diag_init(&diag, "test_x64_enc", diagnostic_stream);
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.diag = &diag;
+	memset(&fixup, 0, sizeof(fixup));
+
+	/* Each case: the status, and the bytes of the field after a write or the untouched field after a refusal or a relocation. */
+	for (index = 0;
+	     index < ZC_COUNTOF(fixup_cases);
+	     index++) {
+		memset(place, 0xAA, sizeof(place));
+		fixup.reloc_type = fixup_cases[index].type;
+		fixup.size = fixup_cases[index].size;
+		status = x64_as_target_ops.apply_fixup(&ctx, &fixup, place, fixup_cases[index].value);
+		sprintf(text, "type %u size %u value %ld", (unsigned)fixup_cases[index].type, fixup_cases[index].size, (long)fixup_cases[index].value);
+		check_count++;
+		if (status != fixup_cases[index].status) {
+			sprintf(check_message, "[%s] returned %d, expected %d", text, status, fixup_cases[index].status);
+			check_fail(__FILE__, __LINE__, check_message);
+			continue;
+		}
+		if (status == 0) {
+			expected_length = parse_hex(fixup_cases[index].bytes, expected, sizeof(expected));
+			memset(expected + expected_length, 0xAA, sizeof(expected) - expected_length);
+			check_bytes(text, place, sizeof(place), expected, sizeof(expected));
+		} else {
+			memset(expected, 0xAA, sizeof(expected));
+			check_bytes(text, place, sizeof(place), expected, sizeof(expected));
+		}
+	}
+
+	/* A refused fixup reported an error each time: the 16 range failures and the unknown types, counted from the cases. */
+	count = 0;
+	for (index = 0;
+	     index < ZC_COUNTOF(fixup_cases);
+	     index++) {
+		if (fixup_cases[index].status == -1)
+			count++;
+	}
+	CHECK_U64(diag.error_count, count);
+
+	/* The padding of code is the one-byte no-operation, whatever the size. */
+	memset(place, 0, sizeof(place));
+	status = x64_as_target_ops.fill_code(place, 8);
+	CHECK_I64(status, 0);
+	memset(expected, 0x90, sizeof(expected));
+	check_bytes("fill_code 8", place, 8, expected, 8);
+	memset(place, 0, sizeof(place));
+	status = x64_as_target_ops.fill_code(place, 3);
+	CHECK_I64(status, 0);
+	check_bytes("fill_code 3", place, 8, (const unsigned char *)"\x90\x90\x90\x00\x00\x00\x00\x00", 8);
+	check_expected_text("nop\n.balign 4\nnop", (const unsigned char *)"\x90\x90\x90\x90\x90", 5);
+
+	/* The relocation of a data directive by size, PC-relative or not, and with the one modifier a data value may carry. */
+	CHECK_U64(x64_as_target_ops.data_reloc(1, 0, 0), 14);
+	CHECK_U64(x64_as_target_ops.data_reloc(1, 1, 0), 15);
+	CHECK_U64(x64_as_target_ops.data_reloc(2, 0, 0), 12);
+	CHECK_U64(x64_as_target_ops.data_reloc(2, 1, 0), 13);
+	CHECK_U64(x64_as_target_ops.data_reloc(4, 0, 0), 10);
+	CHECK_U64(x64_as_target_ops.data_reloc(4, 1, 0), 2);
+	CHECK_U64(x64_as_target_ops.data_reloc(8, 0, 0), 1);
+	CHECK_U64(x64_as_target_ops.data_reloc(8, 1, 0), 24);
+	CHECK_U64(x64_as_target_ops.data_reloc(3, 0, 0), 0);
+	CHECK_U64(x64_as_target_ops.data_reloc(4, 0, 1), 0);
+	CHECK_U64(x64_as_target_ops.data_reloc(4, 0, 7), 21);
+	CHECK_U64(x64_as_target_ops.data_reloc(8, 0, 7), 17);
+	CHECK_U64(x64_as_target_ops.data_reloc(4, 1, 7), 0);
+	CHECK_U64(x64_as_target_ops.data_reloc(2, 0, 7), 0);
+
+	/* The numbers of the modifiers, in either case, and the names that are none. */
+	CHECK_U64(x64_as_target_ops.modifier("PLT"), 1);
+	CHECK_U64(x64_as_target_ops.modifier("plt"), 1);
+	CHECK_U64(x64_as_target_ops.modifier("GOTPCREL"), 2);
+	CHECK_U64(x64_as_target_ops.modifier("tpoff"), 3);
+	CHECK_U64(x64_as_target_ops.modifier("gottpoff"), 4);
+	CHECK_U64(x64_as_target_ops.modifier("TLSGD"), 5);
+	CHECK_U64(x64_as_target_ops.modifier("tlsld"), 6);
+	CHECK_U64(x64_as_target_ops.modifier("DTPOFF"), 7);
+	CHECK_U64(x64_as_target_ops.modifier("tlsdesc"), 0);
+	CHECK_U64(x64_as_target_ops.modifier("tlscall"), 0);
+	CHECK_U64(x64_as_target_ops.modifier("PL"), 0);
+	CHECK_U64(x64_as_target_ops.modifier("PLTT"), 0);
+	CHECK_U64(x64_as_target_ops.modifier(""), 0);
+
+	/* The target directive hook: .code64 handled, the other code widths refused, any other directive left to the core. */
+	count = (unsigned)diag.error_count;
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code64", NULL), 1);
+	CHECK_U64(diag.error_count, count);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code32", NULL), -1);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code16", NULL), -1);
+	CHECK_U64(diag.error_count, count + 2);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "text", NULL), 0);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code", NULL), 0);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, ".code64", NULL), 0);
+
+	/* A local label in the same section is resolved by the assembler through the writer: a call and a RIP-relative load. */
+	check_expected_text("call 1f\nnop\n1: nop", (const unsigned char *)"\xE8\x01\x00\x00\x00\x90\x90", 7);
+	check_expected_text("1: nop\nmovq 1b(%rip), %rax", (const unsigned char *)"\x90\x48\x8B\x05\xF8\xFF\xFF\xFF", 8);
+
+	/* A backward reference that is too far for a 32-bit field cannot occur in one section here, so the range error is only reached through the cases above. */
 }
 
-/* Checks enc atomics tls. */
+/* Checks the LOCK prefix, the exchange instructions, the fence, the segment override and the thread-local operands. */
 static void
 test_enc_atomics_tls(void)
 {
-	CHECK_TODO();
+	/* The worked vectors: the prefix order, the exchange instructions in four sizes, the fence and %fs. */
+	run_vectors(atomic_vectors, ZC_COUNTOF(atomic_vectors));
+
+	/* The relocations of the thread-local operands and the 16 byte general dynamic sequence. */
+	run_reloc_vectors(tls_vectors, ZC_COUNTOF(tls_vectors));
 }
 
-/* Checks enc errors. */
+/* Checks that text the encoder cannot take is refused with an error. */
 static void
 test_enc_errors(void)
 {
-	CHECK_TODO();
+	struct x64_asm_inst inst;
+	struct x64_encoded encoded;
+	const char *message;
+	unsigned index;
+	int status;
+
+	/* Every text of the list is refused and reported. */
+	for (index = 0;
+	     index < ZC_COUNTOF(rejected_texts);
+	     index++)
+		check_rejected(rejected_texts[index]);
+
+	/* The one directive of this target that is accepted: .code64 (and an unknown directive is the core's error). */
+	check_expected_text(".code64\nnop", (const unsigned char *)"\x90", 1);
+	check_rejected(".code128");
+
+	/* The encoder alone refuses more operands than any form has, and says why. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "nop";
+	inst.operand_count = 4;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	CHECK(message != NULL);
+
+	/* An unknown mnemonic is told apart from operands that do not fit. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "frobnicate";
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	CHECK_STR(message, "unknown instruction");
+	inst.mnemonic = "ret";
+	inst.operand_count = 1;
+	inst.op[0].kind = X64_OPD_REG;
+	inst.op[0].reg = X64_RAX;
+	inst.op[0].size = 8;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	CHECK_STR(message, "operand combination not supported");
+
+	/* A memory operand built by hand that no parser would make: rsp as an index, a vector register as a base, a scale of 3, rip with an index. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "movq";
+	inst.operand_count = 2;
+	inst.op[0].kind = X64_OPD_MEM;
+	inst.op[0].base = X64_RAX;
+	inst.op[0].index = X64_RSP;
+	inst.op[0].scale = 1;
+	inst.op[0].expr.is_constant = 1;
+	inst.op[1].kind = X64_OPD_REG;
+	inst.op[1].reg = X64_RBX;
+	inst.op[1].size = 8;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	CHECK_STR(message, "invalid memory operand");
+	inst.op[0].index = X64_RCX;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	inst.op[0].scale = 3;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	inst.op[0].scale = 1;
+	inst.op[0].base = X64_XMM1;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	inst.op[0].base = X64_RIP;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	inst.op[0].index = CG_REG_NONE;
+	status = x64_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.length, 7);
+
+	/* Instructions that stand next to a refused one are still assembled: an error does not stop the rest. */
+	check_rejected("movq %eax, %rbx\nnop");
 }
 
-/* Checks enc every mnemonic has vector. */
+/* Checks that every mnemonic of the encoder has at least one vector. */
 static void
 test_enc_every_mnemonic_has_vector(void)
 {
-	CHECK_TODO();
+	static const char sizes[] = "bwlq";
+	char name[32];
+	unsigned stem;
+	unsigned size;
+	unsigned index;
+
+	/* The mnemonics with no size letter to add. */
+	for (index = 0;
+	     index < ZC_COUNTOF(plain_mnemonics);
+	     index++)
+		check_mnemonic_has_vector(plain_mnemonics[index]);
+
+	/* The mnemonics that exist in the four sizes. */
+	for (stem = 0;
+	     stem < ZC_COUNTOF(sized_stems);
+	     stem++) {
+		for (size = 0;
+		     size < 4;
+		     size++) {
+			sprintf(name, "%s%c", sized_stems[stem], sizes[size]);
+			check_mnemonic_has_vector(name);
+		}
+	}
+
+	/* The conditional jumps and sets: every name was assembled by the loops of the branch and set tests, which run over this very table. */
+	CHECK_U64(ZC_COUNTOF(condition_cases), 30);
 }
 
 /*
