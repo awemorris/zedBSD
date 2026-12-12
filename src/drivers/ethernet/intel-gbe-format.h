@@ -47,8 +47,8 @@
  * (the receive descriptor status bits DD, EOP, IXSM, UDPCS, TCPCS, IPCS)
  * and em_txrx.c (em_isc_rxd_pkt_get, which tests them in the extended
  * descriptor's status_error word); Linux v7.2
- * drivers/net/ethernet/intel/e1000e/defines.h (the same values, without the
- * IPv4 one).
+ * drivers/net/ethernet/intel/e1000e/defines.h (E1000_RXD_STAT_DD, _EOP,
+ * _IXSM, _UDPCS, _TCPCS, the same values, without the IPv4 one).
  */
 #define INTEL_GBE_RX_DONE			0x01U
 #define INTEL_GBE_RX_END_OF_FRAME		0x02U
@@ -66,7 +66,9 @@
  * Values referenced: FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/e1000_defines.h
  * (E1000_RXDEXT_STATERR_CE, _SE, _SEQ, _CXE, _TCPE, _IPE, _RXE and
  * E1000_RXDEXT_ERR_FRAME_ERR_MASK, the same bits shifted up by 24); Linux
- * v7.2 drivers/net/ethernet/intel/e1000e/defines.h (the same values).
+ * v7.2 drivers/net/ethernet/intel/e1000e/defines.h (E1000_RXD_ERR_CE, _SE,
+ * _SEQ, _CXE, _TCPE, _IPE, _RXE and E1000_RXD_ERR_FRAME_ERR_MASK, the same
+ * values).
  */
 #define INTEL_GBE_RX_FRAME_ERRORS		0x97U
 #define INTEL_GBE_RX_L4_CHECKSUM_ERROR		0x20U
@@ -183,9 +185,10 @@
  *
  * Values referenced: Linux v7.2 drivers/net/ethernet/intel/e1000e/phy.c
  * (e1000_get_phy_addr_for_hv_page, __e1000_read_phy_reg_hv) and phy.h
- * (IGP01E1000_PHY_PAGE_SELECT, IGP_PAGE_SHIFT, MAX_PHY_MULTI_PAGE_REG,
- * HV_INTC_FC_PAGE_START), ich8lan.h (PHY_REG, PHY_PAGE_SHIFT); FreeBSD
- * 15.0-RELEASE-p12 sys/dev/e1000/e1000_phy.c (e1000_get_phy_addr_for_hv_page).
+ * (IGP01E1000_PHY_PAGE_SELECT, IGP_PAGE_SHIFT, HV_INTC_FC_PAGE_START),
+ * defines.h (MAX_PHY_MULTI_PAGE_REG), ich8lan.h (PHY_REG, PHY_PAGE_SHIFT);
+ * FreeBSD 15.0-RELEASE-p12 sys/dev/e1000/e1000_phy.c
+ * (e1000_get_phy_addr_for_hv_page).
  */
 #define INTEL_GBE_PHY_PAGE_SHIFT		5U
 #define INTEL_GBE_PHY_NUMBER_MASK		0x1fU
@@ -673,9 +676,13 @@ intel_gbe_phy_page_select(
 	uint32_t name)
 {
 	uint32_t page;
+	unsigned number;
+
+	/* Reads the register number, which decides whether a page is needed. */
+	number = intel_gbe_phy_number(name);
 
 	/* Registers 0 to 15 are the same on every page. */
-	if (intel_gbe_phy_number(name) < INTEL_GBE_PHY_PAGED_FIRST)
+	if (number < INTEL_GBE_PHY_PAGED_FIRST)
 		return -1;
 
 	/* The first upper page is selected as page 0. */
