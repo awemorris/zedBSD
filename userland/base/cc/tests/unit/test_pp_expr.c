@@ -278,6 +278,12 @@ test_arithmetic(void)
 	expect_value("~0 == -1", 1);
 	expect_value("~0u == 0xffffffffffffffff", 1);
 
+	/* The result of ! and of a comparison is a signed int whatever the operand's type. */
+	expect_value("-1 < !0u", 1);
+	expect_value("-1 < (1u == 1u)", 1);
+	expect_value("-1 < (1u && 1u)", 1);
+	expect_value("-1 < (2u < 3u)", 1);
+
 	/* The logical operators: && above ||, and a result of 0 or 1. */
 	expect_value("1 || 0 && 0", 1);
 	expect_value("(1 || 0) && 0", 0);
@@ -329,13 +335,14 @@ test_defined(void)
 		"Y=",
 		"f(a)=a",
 		"V=3",
-		"D=defined(X)"
+		"D=defined(X)",
+		"DEF=defined"
 	};
 	struct eval_config config;
 
 	eval_config_init(&config);
 	config.defines = macros;
-	config.define_count = 5;
+	config.define_count = 6;
 
 	/* defined in its two forms, with white space inside the parentheses. */
 	expect_value_with(&config, "defined X", 1, 0, 0);
@@ -373,6 +380,7 @@ test_defined(void)
 
 	/* A defined that comes out of an expansion is undefined in C90: an error. */
 	expect_error(&config, "D");
+	expect_error(&config, "DEF == 0");
 
 	/* A defined without its operand is an error. */
 	expect_error(&config, "defined");
@@ -479,13 +487,29 @@ test_char_constants(void)
 	expect_value_with(&config, "L'\\xffffffff' == 4294967295", 1, 0, 0);
 	expect_value_with(&config, "L'\\xffffffff' == -1", 0, 0, 0);
 
+	/* A wide element is a UTF-8 code point: two, three and four byte sequences, as the front end reads them. */
+	expect_value_with(&config, "L'\303\251' == 233", 1, 0, 0);
+	expect_value_with(&config, "L'\342\202\254' == 8364", 1, 0, 0);
+	expect_value_with(&config, "L'\360\237\230\200' == 128512", 1, 0, 0);
+
+	/* A byte string that is no UTF-8 sequence is read byte by byte: a lone lead byte is its own value, and two elements are a warning. */
+	expect_value_with(&config, "L'\303' == 195", 1, 0, 0);
+	expect_value_with(&config, "L'\300\200' == 192", 1, 0, 1);
+	expect_value_with(&config, "L'\355\240\200' == 237", 1, 0, 1);
+	expect_value_with(&config, "L'ab' == 97", 1, 0, 1);
+	expect_value_with(&config, "L'\340\200\200' == 224", 1, 0, 1);
+
+	/* A narrow constant keeps the bytes as they are. */
+	expect_value_with(&config, "'\303\251' == 0xc3a9", 1, 0, 1);
+	config.target = &zc_target_x86_64;
+	expect_value_with(&config, "L'\303\251' == 233", 1, 0, 0);
+
 	/* A character constant that cannot be a value is an error. */
 	expect_error(&config, "''");
 	expect_error(&config, "'abcde'");
 	expect_error(&config, "'\\x100'");
 	expect_error(&config, "'\\x'");
 	expect_error(&config, "'\\777'");
-	expect_error(&config, "L'ab'");
 	expect_error(&config, "L'\\x100000000'");
 }
 
@@ -562,6 +586,7 @@ static void
 test_suffixes(void)
 {
 	struct eval_config config;
+	struct eval_result result;
 
 	/* The suffixes of C90 3.1.3.2 give the same value. */
 	eval_config_init(&config);
@@ -600,6 +625,8 @@ test_suffixes(void)
 	expect_error(&config, "1lll");
 	expect_error(&config, "0x");
 	expect_error(&config, "08");
+	evaluate(&config, "08", &result);
+	CHECK(strstr(result.messages, "octal") != NULL);
 	expect_error(&config, "0x1p3");
 	expect_error(&config, "0xg");
 	expect_error(&config, "12abc");

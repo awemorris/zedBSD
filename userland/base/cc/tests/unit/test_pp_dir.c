@@ -505,7 +505,7 @@ tree_setup(void)
 	tree_write("guard5.h", "/* a comment */\n\n#ifndef G5\n#define G5\nG5TEXT\n#endif\n/* the end */\n");
 
 	/* The files of the error and flag tests. */
-	tree_write("self.h", "#include \"self.h\"\n");
+	tree_write("self.h", "x\n#include \"self.h\"\n");
 	tree_write("open_if.h", "#if 1\nOPEN\n");
 	tree_write("inc1/incmac.h", "inctok\n");
 	tree_write("sys/sysmac.h", "#define SYSM sysvalue\nsystok\n");
@@ -594,9 +594,11 @@ check_stopped_run(
 	int status;
 	int again;
 
-	/* Reads until the failure, then once more. */
+	/* Reads past the tokens before the failure, then once more. */
 	harness_open(&harness, config);
 	status = pp_next(harness.pp, &token);
+	while (status == 1)
+		status = pp_next(harness.pp, &token);
 	again = pp_next(harness.pp, &token);
 	CHECK_I64(status, -1);
 	CHECK_I64(again, 0);
@@ -1005,7 +1007,7 @@ test_include_errors(void)
 	CHECK_I64(result.saw_failure, 1);
 	CHECK_I64(result.stopped, 1);
 	CHECK_U64(result.errors, 1);
-	CHECK_U64(result.count, 0);
+	CHECK_U64(result.count, PP_INCLUDE_DEPTH_MAX);
 	CHECK(strstr(result.messages, "nested") != NULL);
 
 	/* After the failure the run keeps answering the end. */

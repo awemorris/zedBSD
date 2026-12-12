@@ -120,6 +120,7 @@ static const struct pp_operator_row *find_operator(const char *spelling);
 static int is_punctuator_token(const struct pp_token *token, const char *text);
 static int apply_operator(struct pp_expr_state *state, const struct pp_token *token, enum pp_operator op, struct pp_value left, struct pp_value right, struct pp_value *result);
 static int read_escape(struct pp_expr_state *state, const struct pp_token *token, size_t *index, size_t end, int is_wide, uint64_t *element);
+static uint64_t decode_utf8(const char *text, size_t *index, size_t end);
 static int enter_nest(struct pp_expr_state *state);
 static void note_overflow(struct pp_expr_state *state, const struct pp_token *token);
 
@@ -655,7 +656,8 @@ integer_constant(
  * A narrow constant of one character has the value of that byte as the
  * target's char (signed or unsigned) widened to int; one of several
  * characters is the bytes taken big endian into 32 bits.  A wide constant
- * holds one element, the byte (or escape) value, as the target's wchar_t.
+ * has the value of its first element as the target's wchar_t, an element
+ * being an escape's value or a UTF-8 sequence's code point.
  */
 static int
 char_constant(
@@ -708,6 +710,8 @@ char_constant(
 			status = read_escape(state, token, &index, end, is_wide, &element);
 			if (status < 0)
 				return -1;
+		} else if (is_wide != 0) {
+			element = decode_utf8(text, &index, end);
 		} else {
 			element = (unsigned char)text[index];
 			index++;
@@ -726,10 +730,8 @@ char_constant(
 
 	/* A wide constant has exactly one element, which is a wchar_t. */
 	if (is_wide != 0) {
-		if (elements > 1) {
-			zc_error(state->pp->diag, &token->loc, "wide character constant has more than one character");
-			return -1;
-		}
+		if (elements > 1)
+			zc_warning(state->pp->diag, &token->loc, "wide character constant has more than one character");
 
 		if (wchar_is_signed != 0 && (first & 0x80000000UL) != 0) {
 			value->bits = first | 0xffffffff00000000UL;
@@ -1210,6 +1212,78 @@ apply_operator(
 
 	/* Succeeded: *result is the operator's value. */
 	return 0;
+}
+
+/*
+ * Reads one source character of a wide character constant at *index and moves past it.
+ *
+ * A well formed UTF-8 sequence (up to four bytes, not overlong, not a
+ * surrogate, not above U+10FFFF) is its code point; a byte that is not the
+ * start of one is its own value, so that no byte string is an error.
+ */
+static uint64_t
+decode_utf8(
+	const char *text,
+	size_t *index,
+	size_t end)
+{
+	uint64_t code;
+	uint64_t minimum;
+	unsigned lead;
+	unsigned length;
+	unsigned position;
+	unsigned next;
+
+	lead = (unsigned char)text[*index];
+
+	/* An ASCII byte is its own value. */
+	if (lead < 0xc2 || lead > 0xf4) {
+		(*index)++;
+		return lead;
+	}
+
+	/* The lead byte gives the length of the sequence and its first bits. */
+	if (lead < 0xe0) {
+		length = 2;
+		code = lead & 0x1f;
+		minimum = 0x80;
+	} else if (lead < 0xf0) {
+		length = 3;
+		code = lead & 0x0f;
+		minimum = 0x800;
+	} else {
+		length = 4;
+		code = lead & 0x07;
+		minimum = 0x10000;
+	}
+
+	/* The sequence must fit in the constant. */
+	if (*index + length > end) {
+		(*index)++;
+		return lead;
+	}
+
+	/* Each following byte is 10xxxxxx and adds six bits. */
+	for (position = 1; position < length; position++) {
+		next = (unsigned char)text[*index + position];
+		if ((next & 0xc0) != 0x80) {
+			(*index)++;
+			return lead;
+		}
+
+		code = (code << 6) | (uint64_t)(next & 0x3f);
+	}
+
+	/* An overlong form, a surrogate and a value past U+10FFFF are not code points. */
+	if (code < minimum || (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) {
+		(*index)++;
+		return lead;
+	}
+
+	*index += length;
+
+	/* Succeeded: the code point. */
+	return code;
 }
 
 /* Counts one more level of nesting; an error past the limit. */
