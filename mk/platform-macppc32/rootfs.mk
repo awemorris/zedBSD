@@ -20,8 +20,8 @@ MACPPC32_ARCH_INPUTS += \
 	userland/x11/session/Xzedrc \
 	userland/x11/session/zwm.conf
 MACPPC32_ARCH_FILES += \
-	--file /bin/startx=userland/x11/session/startx \
-	--mode /bin/startx=0755 \
+	--file /usr/bin/startx=userland/x11/session/startx \
+	--mode /usr/bin/startx=0755 \
 	--file /etc/Xzed/Xzedrc=userland/x11/session/Xzedrc \
 	--mode /etc/Xzed/Xzedrc=0755 \
 	--file /etc/Xzed/zwm.conf=userland/x11/session/zwm.conf \
