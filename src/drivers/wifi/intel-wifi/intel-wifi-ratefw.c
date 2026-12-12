@@ -30,9 +30,6 @@
 
 #include <stdint.h>
 
-/* Marks a parameter the body does not read. */
-#define UNUSED_PARAMETER(parameter) ((void)(parameter))
-
 /*
  * The layout of the configuration command (28 bytes).
  *
@@ -174,10 +171,24 @@ int
 drv_intel_wifi_ratefw_validate(
 	const struct intel_wifi_fw_api *api)
 {
-	UNUSED_PARAMETER(api);
+	/* Refuses a missing description. */
+	if (api == NULL)
+		return INTEL_WIFI_RATEFW_INVALID;
 
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	/* Refuses an image that does not leave the rate to the firmware. */
+	if (api->rate_control != INTEL_WIFI_RATE_CONTROL_FIRMWARE)
+		return INTEL_WIFI_RATEFW_UNSUPPORTED;
+
+	/* Refuses another layout of the configuration command. */
+	if (api->ratefw_config_layout != INTEL_WIFI_RATEFW_CONFIG_LAYOUT)
+		return INTEL_WIFI_RATEFW_UNSUPPORTED;
+
+	/* Refuses another layout of the rate-change notification. */
+	if (api->ratefw_notice_layout != INTEL_WIFI_RATEFW_NOTICE_LAYOUT)
+		return INTEL_WIFI_RATEFW_UNSUPPORTED;
+
+	/* Succeeded: the image speaks the layouts this module encodes. */
+	return INTEL_WIFI_RATEFW_OK;
 }
 
 /*

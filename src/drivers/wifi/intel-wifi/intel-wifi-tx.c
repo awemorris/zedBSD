@@ -27,20 +27,27 @@
  * - Flags: COMMAND_RATE (bit 0) makes the firmware use the rate in the
  *   command; ENCRYPT_DISABLE (bit 1) sends the frame unencrypted;
  *   HIGH_PRIORITY (bit 2) queues it ahead of normal traffic.  The driver
- *   sets bits 0 and 2 on every frame, because the API 89 firmware has no
- *   rate state until rate control is configured, and bit 1 on every frame
- *   it does not encrypt.
+ *   sets bits 0 and 2 on every frame the firmware's rate control does not
+ *   choose the rate of: management and EAPOL frames always, and data frames
+ *   until rate control is configured for the connection, because the API 89
+ *   firmware has no rate state before that.  It sets bit 1 on every frame it
+ *   does not encrypt.
  * - Offload assist: bits 12:8 give the MAC header length in 16-bit words,
  *   and PADDING (bit 13) says two bytes of padding follow the header.
  * - Rate: 0 is 1 Mbit/s CCK and 0x0100 marks the legacy OFDM rate table,
  *   whose code 0 is 6 Mbit/s; ANTENNA_A (bit 14) transmits on the first
  *   antenna.  The driver sends at 1 Mbit/s on 2.4 GHz and at 6 Mbit/s on
- *   5 GHz, where CCK is not allowed.
+ *   5 GHz, where CCK is not allowed.  A frame whose rate the firmware
+ *   chooses carries neither flag and a zero rate word.
  *
  * Values referenced: Linux v6.17
  * drivers/net/wireless/intel/iwlwifi/fw/api/tx.h (struct iwl_tx_cmd_gen3, enum
  * iwl_tx_cmd_flags and the offload-assist bits) and
  * drivers/net/wireless/intel/iwlwifi/fw/api/rs.h (the rate word).
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/mvm/tx.c (iwl_mvm_set_tx_params: with the
+ * newer command a frame that is not management or EAPOL goes at the
+ * firmware's rate).
  */
 #define IWIFI_TX_FLAG_COMMAND_RATE 0x0001U
 #define IWIFI_TX_FLAG_ENCRYPT_DISABLE 0x0002U
@@ -289,10 +296,17 @@ drv_intel_wifi_tx_prepare(
 
 	/*
 	 * API 89 has no usable data-rate state until rate control is configured.
-	 * Every frame therefore carries the conservative basic rate chosen above,
-	 * and is queued ahead of normal traffic.
+	 * A data frame of a connection whose rate control is configured goes at
+	 * the firmware's rate; every other frame carries the conservative basic
+	 * rate chosen above and is queued ahead of normal traffic.
 	 */
-	flags |= IWIFI_TX_FLAG_COMMAND_RATE | IWIFI_TX_FLAG_HIGH_PRIORITY;
+	if (request->firmware_rate &&
+	    request->frame_class == INTEL_WIFI_TX_FRAME_DATA) {
+		rate = 0U;
+	} else {
+		flags |= IWIFI_TX_FLAG_COMMAND_RATE |
+			 IWIFI_TX_FLAG_HIGH_PRIORITY;
+	}
 
 	/* Pads the MAC header to a multiple of four bytes. */
 	padding = header_length & 3U;

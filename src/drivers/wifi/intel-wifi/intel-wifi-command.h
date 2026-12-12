@@ -176,6 +176,11 @@ drv_intel_wifi_command_after_device_reset(
 	struct intel_wifi_command_transaction *transaction,
 	uint32_t hardware_epoch);
 
+int
+drv_intel_wifi_command_pending_limit_set(
+	struct intel_wifi_command_transaction *transaction,
+	size_t max_pending);
+
 size_t
 drv_intel_wifi_command_pending_count(
 	const struct intel_wifi_command_transaction *transaction);

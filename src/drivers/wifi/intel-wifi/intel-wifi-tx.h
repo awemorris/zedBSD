@@ -77,7 +77,10 @@ enum intel_wifi_tx_frame_class {
  * The frame bytes stay owned by the caller until the completion arrives.
  * key is the 16-byte temporal key of an encrypted frame for a firmware whose
  * transmit command carries the key (the first-generation command); it is
- * read while the command is built and may be NULL otherwise.
+ * read while the command is built and may be NULL otherwise.  firmware_rate
+ * asks the newer command to leave the rate of a data frame to the firmware's
+ * rate control, which the driver has configured for the connection; the
+ * first-generation command ignores it.
  */
 struct intel_wifi_tx_request {
 	uint64_t connection_generation;
@@ -91,7 +94,8 @@ struct intel_wifi_tx_request {
 	uint8_t encrypted;
 	uint8_t key_index;
 	uint8_t band_5ghz;
-	uint8_t reserved[5];
+	uint8_t firmware_rate;
+	uint8_t reserved[4];
 };
 
 /*
