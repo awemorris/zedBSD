@@ -137,6 +137,16 @@ static const struct reloc_case value_cases[] = {
 	{ "pltrel24 static backward", ZC_R_PPC_PLTREL24, 0x1000, 0x1100, 0, 0, 0, 1, 0, NEG(0x100), PPC_FIELD_LOW24, NULL },
 	/* PLTREL24 of a static link past the range: 0x2000000. */
 	{ "pltrel24 static above", ZC_R_PPC_PLTREL24, 0x10000000U + 0x2000000, 0x10000000U, 0, 0, 0, 1, -1, 0, PPC_FIELD_NONE, "range" },
+	/* PLTREL24 of a static link with an addend: 0x2000 + 8 - 0x1000 = 0x1008. */
+	{ "pltrel24 static addend", ZC_R_PPC_PLTREL24, 0x2000, 0x1000, 0, 0, 8, 1, 0, 0x1008, PPC_FIELD_LOW24, NULL },
+	/* PLTREL24 of a static link at the top of the range: 0x1FFFFFC. */
+	{ "pltrel24 static top", ZC_R_PPC_PLTREL24, 0x10000000U + 0x1FFFFFC, 0x10000000U, 0, 0, 0, 1, 0, 0x1FFFFFC, PPC_FIELD_LOW24, NULL },
+	/* PLTREL24 of a static link at the bottom of the range: -0x2000000. */
+	{ "pltrel24 static bottom", ZC_R_PPC_PLTREL24, 0x10000000U, 0x10000000U + 0x2000000, 0, 0, 0, 1, 0, NEG(0x2000000), PPC_FIELD_LOW24, NULL },
+	/* PLTREL24 of a static link one word below the range: -0x2000004. */
+	{ "pltrel24 static below", ZC_R_PPC_PLTREL24, 0x10000000U, 0x10000000U + 0x2000004, 0, 0, 0, 1, -1, 0, PPC_FIELD_NONE, "range" },
+	/* PLTREL24 of a static link, misaligned: 2. */
+	{ "pltrel24 static misaligned", ZC_R_PPC_PLTREL24, 0x1002, 0x1000, 0, 0, 0, 1, -1, 0, PPC_FIELD_NONE, "multiple of 4" },
 	/* PLTREL24 of a link that is not static is made by the dynamic interface. */
 	{ "pltrel24 dynamic", ZC_R_PPC_PLTREL24, 0x10002000U, 0x10000000U, 0, 0, 0, 0, -1, 0, PPC_FIELD_NONE, "PLT" },
 
@@ -176,12 +186,15 @@ static const struct reloc_case value_cases[] = {
 	{ "got16 bottom", ZC_R_PPC_GOT16, 0, 0, 0x10008000U, 0x10000000U, 0, 1, 0, NEG(0x8000), PPC_FIELD_HALF16, NULL },
 	/* GOT16 one below it: -0x8001. */
 	{ "got16 below range", ZC_R_PPC_GOT16, 0, 0, 0x10008001U, 0x10000000U, 0, 1, -1, 0, PPC_FIELD_NONE, "fit" },
-	/* GOT16_LO, _HI and _HA of the offset 0x22348000 - 0x10000000 = 0x12348000: #lo 0x8000, #hi 0x1234, #ha 0x1235. */
-	{ "got16 lo", ZC_R_PPC_GOT16_LO, 0, 0, 0x10000000U, 0x22348000U, 0, 1, 0, 0x8000, PPC_FIELD_HALF16, NULL },
-	{ "got16 hi", ZC_R_PPC_GOT16_HI, 0, 0, 0x10000000U, 0x22348000U, 0, 1, 0, 0x1234, PPC_FIELD_HALF16, NULL },
-	{ "got16 ha", ZC_R_PPC_GOT16_HA, 0, 0, 0x10000000U, 0x22348000U, 0, 1, 0, 0x1235, PPC_FIELD_HALF16, NULL },
-	/* GOT16_HA of the offset 0x12347FFF: no carry, 0x1234. */
-	{ "got16 ha below carry", ZC_R_PPC_GOT16_HA, 0, 0, 0x10000000U, 0x22347FFFU, 0, 1, 0, 0x1234, PPC_FIELD_HALF16, NULL },
+	/*
+	 * GOT16_LO, _HI and _HA of the offset 0x22349234 - 0x10001234 = 0x12348000: #lo 0x8000, #hi 0x1234, #ha 0x1235.
+	 * The table start has a low half of its own and the addend is 0x18000, neither of which may reach the answer.
+	 */
+	{ "got16 lo", ZC_R_PPC_GOT16_LO, 0, 0, 0x10001234U, 0x22349234U, 0x18000, 1, 0, 0x8000, PPC_FIELD_HALF16, NULL },
+	{ "got16 hi", ZC_R_PPC_GOT16_HI, 0, 0, 0x10001234U, 0x22349234U, 0x18000, 1, 0, 0x1234, PPC_FIELD_HALF16, NULL },
+	{ "got16 ha", ZC_R_PPC_GOT16_HA, 0, 0, 0x10001234U, 0x22349234U, 0x18000, 1, 0, 0x1235, PPC_FIELD_HALF16, NULL },
+	/* GOT16_HA of the offset 0x22349233 - 0x10001234 = 0x12347FFF: no carry, 0x1234. */
+	{ "got16 ha below carry", ZC_R_PPC_GOT16_HA, 0, 0, 0x10001234U, 0x22349233U, 0x18000, 1, 0, 0x1234, PPC_FIELD_HALF16, NULL },
 
 	/* REL16: S + A - P = 0x10001000 - 0x10000000 = 0x1000. */
 	{ "rel16 forward", ZC_R_PPC_REL16, 0x10001000U, 0x10000000U, 0, 0, 0, 1, 0, 0x1000, PPC_FIELD_HALF16, NULL },
@@ -208,6 +221,14 @@ static const struct reloc_case value_cases[] = {
 	{ "rel16 lo at carry", ZC_R_PPC_REL16_LO, 0x10018000U, 0x10000000U, 0, 0, 0, 1, 0, 0x8000, PPC_FIELD_HALF16, NULL },
 	{ "rel16 hi at carry", ZC_R_PPC_REL16_HI, 0x10018000U, 0x10000000U, 0, 0, 0, 1, 0, 1, PPC_FIELD_HALF16, NULL },
 	{ "rel16 ha at carry", ZC_R_PPC_REL16_HA, 0x10018000U, 0x10000000U, 0, 0, 0, 1, 0, 2, PPC_FIELD_HALF16, NULL },
+	/* The addend counts: 0x10000000 + 0x18000 - 0x10000000 is the distance 0x18000, #lo 0x8000, #hi 1, #ha 2. */
+	{ "rel16 lo addend", ZC_R_PPC_REL16_LO, 0x10000000U, 0x10000000U, 0, 0, 0x18000, 1, 0, 0x8000, PPC_FIELD_HALF16, NULL },
+	{ "rel16 hi addend", ZC_R_PPC_REL16_HI, 0x10000000U, 0x10000000U, 0, 0, 0x18000, 1, 0, 1, PPC_FIELD_HALF16, NULL },
+	{ "rel16 ha addend", ZC_R_PPC_REL16_HA, 0x10000000U, 0x10000000U, 0, 0, 0x18000, 1, 0, 2, PPC_FIELD_HALF16, NULL },
+	/* The distance 0xFFFF is the last one before #hi becomes 1: #lo 0xFFFF, #hi 0, #ha 1. */
+	{ "rel16 lo under one", ZC_R_PPC_REL16_LO, 0x1000FFFFU, 0x10000000U, 0, 0, 0, 1, 0, 0xFFFF, PPC_FIELD_HALF16, NULL },
+	{ "rel16 hi under one", ZC_R_PPC_REL16_HI, 0x1000FFFFU, 0x10000000U, 0, 0, 0, 1, 0, 0, PPC_FIELD_HALF16, NULL },
+	{ "rel16 ha under one", ZC_R_PPC_REL16_HA, 0x1000FFFFU, 0x10000000U, 0, 0, 0, 1, 0, 1, PPC_FIELD_HALF16, NULL },
 	/* A backward distance of -4 is 0xFFFFFFFC: #lo 0xFFFC, #hi 0xFFFF, #ha (0xFFFF + 1) & 0xFFFF = 0. */
 	{ "rel16 lo backward", ZC_R_PPC_REL16_LO, 0x1000, 0x1004, 0, 0, 0, 1, 0, 0xFFFC, PPC_FIELD_HALF16, NULL },
 	{ "rel16 hi backward", ZC_R_PPC_REL16_HI, 0x1000, 0x1004, 0, 0, 0, 1, 0, 0xFFFF, PPC_FIELD_HALF16, NULL },
