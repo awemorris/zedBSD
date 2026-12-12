@@ -43,11 +43,13 @@ su_usage(void)
 	    "  -f  upgrade even when the newest release is the one installed\n"
 	    "  -n  stage the upgrade and report it without applying it\n"
 	    "prune-moved removes the old copies of files that moved to another directory\n"
-	    "(the list is /usr/share/zedbsd/moved-paths):\n"
+	    "(the list is /usr/share/zedbsd/moved-paths) and replaces the configuration\n"
+	    "files that were never edited and name them with the release's copy (the\n"
+	    "list is /usr/share/zedbsd/moved-configs):\n"
 	    "  -b  boot service: log errors, never fail\n"
-	    "  -f  scan even when the list is the one of the last pass\n"
-	    "  -n  show what would be removed and remove nothing\n"
-	    "  -q  do not show the files removed\n"
+	    "  -f  scan even when the lists are the ones of the last pass\n"
+	    "  -n  show what would be changed and change nothing\n"
+	    "  -q  do not show the files changed\n"
 	    "  -r  work on the system under ROOT\n");
 }
 
