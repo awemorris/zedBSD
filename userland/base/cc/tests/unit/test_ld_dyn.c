@@ -2139,7 +2139,7 @@ test_exports_for_shared_refs(void)
 static void
 test_shared_output(void)
 {
-	static const char text[] = "\t.text\n\t.globl f\n\t.type f,@function\nf:\tcall f@PLT\n\tret\n\t.globl g\n\t.hidden g\n\t.type g,@function\ng:\tret\n\t.globl p\n\t.protected p\n\t.type p,@function\np:\tret\n";
+	static const char text[] = "\t.text\n\t.globl f\n\t.type f,@function\nf:\tcall f@PLT\n\tret\n\t.globl g\n\t.hidden g\n\t.type g,@function\ng:\tret\n\t.globl p\n\t.protected p\n\t.type p,@function\np:\tret\n\t.size p, 1\n";
 	struct linked result;
 	struct build build;
 	struct section_view code;
@@ -2172,6 +2172,7 @@ test_shared_output(void)
 		CHECK_U64(symbol.info, 0x12);
 		CHECK_U64(symbol.other, 3);
 		CHECK_U64(symbol.value, code.address + 7U);
+		CHECK_U64(symbol.size, 1);
 		CHECK(dynamic_find(&result, T_SONAME, &value) != 0);
 		CHECK_STR(string_at(&result, &dynstr, value), "libx.so");
 		CHECK(dynamic_find(&result, T_DEBUG, &value) == 0);
@@ -2532,6 +2533,19 @@ test_dynsym_section_numbers(void)
 		CHECK(dynsym_find(&result, "dat", &symbol) != 0);
 		CHECK_U64(symbol.shndx, data.index);
 		CHECK_U64(symbol.value, data.address);
+	}
+	release(&result);
+
+	/* A GOT that holds no slot (only its start is used) is still a section of the file, with a header number of its own: the later sections' numbers count it. */
+	build = pie_build();
+	build.export_dynamic = 1;
+	link_text(&result, &build, START_TEXT "leaq _GLOBAL_OFFSET_TABLE_(%rip), %rax\n\t.data\n\t.p2align 3\n\t.globl dat\ndat:\t.quad 1\n", 0);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		data = need_section(&result, ".data");
+		CHECK_U64(need_section(&result, ".got").size, 0);
+		CHECK(dynsym_find(&result, "dat", &symbol) != 0);
+		CHECK_U64(symbol.shndx, data.index);
 	}
 	release(&result);
 }
