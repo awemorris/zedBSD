@@ -3262,6 +3262,8 @@ transmit_large(
 	/* The headers and the pulled bytes fit a bounce buffer, and a context can name the frame. */
 	if (fits && headers + INTEL_GBE_TSO_PULL_BYTES > INTEL_GBE_BUFFER_BYTES)
 		fits = 0;
+
+	/* Describes the frame to the device when the bounce buffer holds the headers. */
 	if (fits) {
 		ipv4_start = (uint32_t)(packet->l3_offset - frame_offset);
 		tcp_start = (uint32_t)(packet->l4_offset - frame_offset);
@@ -3353,6 +3355,8 @@ transmit_large(
 			(void)frag_bus_address(device, &packet->frags[index], &address);
 			if (index == 0U)
 				address += INTEL_GBE_TSO_PULL_BYTES;
+
+			/* Fills the descriptor of the fragment. */
 			descriptor = &device->tx_ring[slot];
 			descriptor->word0 = (uint32_t)address;
 			descriptor->word1 = (uint32_t)(address >> 32);
@@ -3382,6 +3386,8 @@ transmit_large(
 	/* The packet goes back unless the ring holds it; the finished ones are given back; failures counted. */
 	if (error != 0)
 		packet_buf_free(packet);
+
+	/* Gives back the finished packets and counts the failures. */
 	free_tx_done(net, done);
 	report_tx_errors(net, errors);
 
@@ -3411,9 +3417,13 @@ frag_bus_address(
 	/* The lending packet's data, then the fragment's place from the storage's start. */
 	if (frag->packet == NULL || frag->length == 0U)
 		return ENOENT;
+
+	/* Takes the bus address of the packet that lends its data. */
 	error = packet_buf_physical(frag->packet, &physical);
 	if (error != 0)
 		return ENOENT;
+
+	/* Moves the address to the fragment's place in the storage. */
 	physical -= (uint64_t)(frag->packet->data - frag->packet->storage);
 	physical += frag->offset;
 
