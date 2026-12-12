@@ -2538,6 +2538,7 @@ eval_case(
 	struct sh_case_item *item;
 	const char *error_text;
 	char *word;
+	int body_flags;
 	int expanded;
 	int matched;
 	int status;
@@ -2551,19 +2552,33 @@ eval_case(
 		expansion_error(error_text);
 	sh_temp_own(word);
 
-	/* The first arm with a matching pattern runs. */
+	/* Finds the first arm with a matching pattern. */
 	for (item = node->u.select.items; item != NULL; item = item->next) {
 		matched = case_matches(item, word);
-		if (!matched)
-			continue;
-		if (item->body == NULL)
-			return 0;
-		status = sh_eval(item->body, flags);
-		return status;
+		if (matched)
+			break;
 	}
 
-	/* No arm matched. */
-	return 0;
+	/*
+	 * Runs its list, then, while the arm that ran ends with ;&, the list
+	 * of the next arm without matching it.  An empty list gives status 0,
+	 * and only the last list to run may end the shell.
+	 */
+	status = 0;
+	while (item != NULL) {
+		body_flags = flags;
+		if (item->fall_through && item->next != NULL)
+			body_flags = flags & ~SH_EV_EXIT;
+		status = 0;
+		if (item->body != NULL)
+			status = sh_eval(item->body, body_flags);
+		if (!item->fall_through)
+			break;
+		item = item->next;
+	}
+
+	/* Succeeded: the status of the last list that ran, or 0. */
+	return status;
 }
 
 /* Reports whether any pattern of a case arm matches the word. */

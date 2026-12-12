@@ -262,7 +262,11 @@ show_case(
 		/* The body of the item. */
 		append(buffer, ") ");
 		show_list(buffer, item->body);
-		append(buffer, ";;");
+		if (item->fall_through) {
+			append(buffer, ";&");
+		} else {
+			append(buffer, ";;");
+		}
 	}
 
 	/* The end of the case. */
