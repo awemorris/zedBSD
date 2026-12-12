@@ -869,6 +869,7 @@ connect_command(int descriptor, const char *interface,
 	uint64_t scan_generation = 0U;
 	uint32_t displayed_states = 0U;
 	int admitted = 0;
+	int admission_error = 0;
 	int attempt_error = 0;
 	int busy_announced = 0;
 	int retry_announced = 0;
@@ -922,6 +923,7 @@ connect_command(int descriptor, const char *interface,
 		error = ioctl_error(descriptor, SIOCSWLANCONNECT, &request);
 		generation = request.generation;
 		clear_bytes(&request, sizeof(request));
+		admission_error = error;
 		if (error == 0) {
 			admitted = 1;
 			if (generation == 0U) {
@@ -1142,6 +1144,12 @@ out_cancel_scan:
 	if (scan_owned)
 		(void)cancel_scan(descriptor, interface, interface_length);
 out_secret:
+	/* Names the refusal a deadline would otherwise hide. */
+	if (!wifi_quiet && !wifi_machine && error == ETIMEDOUT &&
+	    admission_error == ENOENT)
+		(void)fputs("wifi: no BSS of that SSID offers WPA2-PSK (CCMP) "
+		    "without required PMF; the security of each BSS is in "
+		    "'wifi <interface> list'\n", stderr);
 	clear_argument(passphrase);
 	clear_bytes(credential, sizeof(credential));
 	clear_bytes(&request, sizeof(request));

@@ -260,6 +260,17 @@ struct iwifi_pci_deferred_event {
 #define IWIFI_8000_INIT_DONE_SETTLE_US 2U
 
 /*
+ * The check-sequence-good bit of the status word after an 8000 family
+ * received frame, and the most BSSIDs whose dropped scan frames one scan
+ * logs.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/rx.h (RX_MPDU_RES_STATUS_CRC_OK).
+ */
+#define IWIFI_PCI_RX_CHECK_FCS_GOOD 0x00000001U
+#define IWIFI_PCI_SCAN_DROP_BSSID_MAX 8U
+
+/*
  * One Intel Wi-Fi PCI function: its PCI lease, the MMIO and transport
  * layers, the firmware coordinators of the epoch, the scan, association and
  * key state of the connection, the network device and the WLAN station, and
@@ -321,6 +332,15 @@ struct iwifi_pci_controller {
 	uint8_t runtime_event[INTEL_WIFI_BOOT_EVENT_CAPACITY];
 	uint8_t runtime_frame[INTEL_WIFI_RX_FRAME_BODY_MAX];
 	struct intel_wifi_rx_phy rx_phy;
+	/*
+	 * The scan whose dropped frames are being logged, one bit per receive
+	 * result already logged in it, and the BSSIDs of the 8000 family's
+	 * dropped frames already logged in it.
+	 */
+	uint64_t scan_drop_generation;
+	uint32_t scan_drop_logged;
+	uint8_t scan_drop_bssid[IWIFI_PCI_SCAN_DROP_BSSID_MAX][6];
+	unsigned scan_drop_bssid_count;
 	uint8_t last_receive_header[INTEL_WIFI_EVENT_HEADER_SIZE];
 	size_t last_receive_length;
 	uint8_t last_receive_version;
@@ -485,6 +505,7 @@ static int iwifi_pci_scan_notification_dispatch( struct iwifi_pci_controller *co
 static int iwifi_pci_rx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static void iwifi_pci_scan_report_error(struct iwifi_pci_controller *controller, int result);
 static int iwifi_pci_scan_result_errno(int result);
+static void iwifi_pci_scan_drop_log(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message, int result);
 static int iwifi_pci_runtime_event_dispatch( struct iwifi_pci_controller *controller, const uint8_t *bytes, size_t length, const struct intel_wifi_boot_received_event *event);
 static int iwifi_pci_deferred_event_enqueue( struct iwifi_pci_controller *controller, const uint8_t *bytes, const struct intel_wifi_boot_received_event *received);
 static int iwifi_pci_deferred_event_drain_one(struct iwifi_pci_controller *controller);
@@ -3847,6 +3868,114 @@ iwifi_pci_scan_notification_dispatch(
 	return 0;
 }
 
+/*
+ * Logs a receive notification dropped during a running scan.
+ *
+ * For the 8000 family's frame notification, a frame whose check sequence
+ * failed is not logged (noise); any other drop is logged once per address 3
+ * (the BSSID of a beacon) and scan, for at most eight of them, with the
+ * result, the frame control, the lengths and the status word.  Other
+ * layouts log the first drop of each result per scan.  No frame body is
+ * logged.
+ */
+static void
+iwifi_pci_scan_drop_log(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_protocol_message *message,
+	int result)
+{
+	const struct intel_wifi_fw_api *api;
+	const uint8_t *frame;
+	uint8_t bssid[6];
+	uint32_t status;
+	uint32_t bit;
+	unsigned frame_control;
+	unsigned frame_length;
+	unsigned index;
+	int pair;
+
+	/* Only a running scan's drops are logged. */
+	if (!controller->scan_initialized ||
+	    controller->scan_session.phase !=
+		    INTEL_WIFI_SCAN_SESSION_RUNNING) {
+		return;
+	}
+
+	/* A new scan logs again. */
+	if (controller->scan_drop_generation !=
+	    controller->scan_session.common_generation) {
+		controller->scan_drop_generation =
+			controller->scan_session.common_generation;
+		controller->scan_drop_logged = 0U;
+		controller->scan_drop_bssid_count = 0U;
+	}
+
+	/* Reads the frame head and status of an 8000 family notification. */
+	kern_memset(bssid, 0, sizeof(bssid));
+	frame_control = 0U;
+	frame_length = 0U;
+	status = 0U;
+	pair = 0;
+	api = iwifi_pci_running_api(controller);
+	if (api != NULL && api->rx_layout == INTEL_WIFI_FWAPI_RX_PHY_PAIR &&
+	    message->payload != NULL &&
+	    message->payload_length >= INTEL_WIFI_RX_PAIR_HEAD_SIZE + 22U) {
+		pair = 1;
+		frame = message->payload + INTEL_WIFI_RX_PAIR_HEAD_SIZE;
+		frame_length = (unsigned)message->payload[0] |
+			       ((unsigned)message->payload[1] << 8);
+		frame_control = (unsigned)frame[0] | ((unsigned)frame[1] << 8);
+		kern_memcpy(bssid, frame + 16U, sizeof(bssid));
+		if ((size_t)frame_length + INTEL_WIFI_RX_PAIR_HEAD_SIZE +
+			    INTEL_WIFI_RX_PAIR_STATUS_SIZE <=
+		    message->payload_length) {
+			status = (uint32_t)frame[frame_length] |
+				 ((uint32_t)frame[frame_length + 1U] << 8) |
+				 ((uint32_t)frame[frame_length + 2U] << 16) |
+				 ((uint32_t)frame[frame_length + 3U] << 24);
+		}
+	}
+
+	/* A frame of the 8000 family: once per BSSID, not for a bad check. */
+	if (pair) {
+		if ((status & IWIFI_PCI_RX_CHECK_FCS_GOOD) == 0U)
+			return;
+		for (index = 0U; index < controller->scan_drop_bssid_count;
+		     index++) {
+			if (kern_memcmp(controller->scan_drop_bssid[index], bssid,
+					sizeof(bssid)) == 0) {
+				return;
+			}
+		}
+		if (controller->scan_drop_bssid_count >=
+		    IWIFI_PCI_SCAN_DROP_BSSID_MAX) {
+			return;
+		}
+		kern_memcpy(controller->scan_drop_bssid[
+				    controller->scan_drop_bssid_count],
+			    bssid, sizeof(bssid));
+		controller->scan_drop_bssid_count++;
+	} else {
+		/* Another layout: the first drop of each result. */
+		if (result < 0 || result >= 32)
+			return;
+		bit = 1U << (unsigned)result;
+		if ((controller->scan_drop_logged & bit) != 0U)
+			return;
+		controller->scan_drop_logged |= bit;
+	}
+
+	/* Writes the drop. */
+	kern_logf("intel-wifi: scan frame dropped result=%d group=%u "
+		  "opcode=%02x payload=%u frame-length=%u frame-control=%04x "
+		  "status=%08x bssid=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		  result, (unsigned)message->group, (unsigned)message->opcode,
+		  (unsigned)message->payload_length, frame_length, frame_control,
+		  (unsigned)status, (unsigned)bssid[0], (unsigned)bssid[1],
+		  (unsigned)bssid[2], (unsigned)bssid[3], (unsigned)bssid[4],
+		  (unsigned)bssid[5]);
+}
+
 /* Normalizes MPDU v5, reports scan frames, and dispatches connection frames. */
 static int
 iwifi_pci_rx_dispatch(
@@ -3896,6 +4025,9 @@ iwifi_pci_rx_dispatch(
 		 */
 		iwifi_pci_scrub(controller->runtime_frame,
 				sizeof(controller->runtime_frame));
+
+		/* Logs the first drop of each result during a scan. */
+		iwifi_pci_scan_drop_log(controller, message, result);
 
 		/* Succeeded: the frame is dropped. */
 		return 0;
@@ -8754,17 +8886,30 @@ iwifi_radio_connect_start(
 
 	/* Refuses a missing controller. */
 	controller = context;
-	if (controller == NULL)
+	if (controller == NULL) {
+		kern_logf("intel-wifi: connect refused: no controller\n");
 		return ENODEV;
+	}
 
 	/* Refuses an unset generation, a missing BSS and an unset deadline. */
-	if (generation == 0U || bss == NULL || deadline == 0U)
+	if (generation == 0U || bss == NULL || deadline == 0U) {
+		kern_logf("intel-wifi: connect refused: an argument is unset "
+			   "(no BSS when both are set) generation=%llu "
+			   "deadline=%llu\n",
+			   (unsigned long long)generation,
+			   (unsigned long long)deadline);
 		return EINVAL;
+	}
 
 	/* Refuses a deadline that has passed. */
 	ticks = clock_ticks();
-	if (ticks >= deadline)
+	if (ticks >= deadline) {
+		kern_logf("intel-wifi: connect refused: the deadline passed "
+			   "now=%llu deadline=%llu\n",
+			   (unsigned long long)ticks,
+			   (unsigned long long)deadline);
 		return EINVAL;
+	}
 	mutex_lock(&controller->lifecycle_lock);
 
 	/* Refuses a stopped runtime and a connection already in progress. */

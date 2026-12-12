@@ -268,6 +268,25 @@ int wlan_frame_parse_bss(const uint8_t *frame, size_t length,
 	int32_t rssi_dbm, uint8_t channel_hint,
 	struct wlan_bss_record *result);
 
+/* The element of a note that stopped in the fixed part of the frame. */
+#define WLAN_FRAME_NOTE_FIXED 0xffU
+
+/*
+ * Where a beacon or probe response stopped parsing: the frame control,
+ * the offset of the element being read and its identifier.  It holds no
+ * SSID, so a refusal can be logged.
+ */
+struct wlan_frame_parse_note {
+	uint32_t offset;
+	uint16_t frame_control;
+	uint8_t element;
+	uint8_t reserved;
+};
+
+int wlan_frame_parse_bss_noted(const uint8_t *frame, size_t length,
+	int32_t rssi_dbm, uint8_t channel_hint,
+	struct wlan_bss_record *result, struct wlan_frame_parse_note *note);
+
 int wlan_station_report_scan_frame(struct wlan_station *station,
 	uint64_t generation, const uint8_t *frame, size_t length,
 	int32_t rssi_dbm, uint8_t channel_hint);

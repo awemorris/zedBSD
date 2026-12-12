@@ -19,7 +19,10 @@
 
 #include <uapi/errno.h>
 
-#define WLAN_FRAME_FIXED_LENGTH 36U
+#define WLAN_FRAME_HEADER_LENGTH 24U
+#define WLAN_FRAME_HT_CONTROL_LENGTH 4U
+#define WLAN_FRAME_BODY_FIXED_LENGTH 12U
+#define WLAN_FRAME_ORDER 0x80U
 #define WLAN_IE_SSID 0U
 #define WLAN_IE_DS_PARAMETER 3U
 #define WLAN_IE_RSN 48U
@@ -61,8 +64,36 @@ wlan_frame_parse_bss(
 	uint8_t channel_hint,
 	struct wlan_bss_record *result)
 {
+	struct wlan_frame_parse_note note;
+
+	/* Parses without keeping the note. */
+	return wlan_frame_parse_bss_noted(frame, length, rssi_dbm,
+	    channel_hint, result, &note);
+}
+
+/*
+ * Parses a beacon or probe response into a BSS record and notes where a
+ * refused frame stopped.
+ *
+ * The note names the frame control, the offset of the element being read
+ * (the fixed part is element 0xff) and its identifier, so a refusal can be
+ * logged without the SSID.  A management frame with the Order bit set
+ * carries the 4-byte HT Control field after its header (IEEE Std
+ * 802.11-2020, 9.2.4.1.10 and 9.3.3.1), and its fixed fields start after
+ * that field.
+ */
+int
+wlan_frame_parse_bss_noted(
+	const uint8_t *frame,
+	size_t length,
+	int32_t rssi_dbm,
+	uint8_t channel_hint,
+	struct wlan_bss_record *result,
+	struct wlan_frame_parse_note *note)
+{
 	struct wlan_bss_record parsed;
 	const uint8_t *body;
+	size_t header_length;
 	size_t offset;
 	unsigned bssid_nonzero;
 	unsigned bssid_index;
@@ -85,8 +116,23 @@ wlan_frame_parse_bss(
 	have_wpa = 0;
 	bssid_nonzero = 0U;
 
-	/* Rejects a missing operand or a frame shorter than the fixed part. */
-	if (frame == NULL || result == NULL || length < WLAN_FRAME_FIXED_LENGTH)
+	/* Starts the note at the fixed part. */
+	if (note == NULL)
+		return EINVAL;
+	kern_memset(note, 0, sizeof(*note));
+	note->element = WLAN_FRAME_NOTE_FIXED;
+	if (frame != NULL && length >= 2U)
+		note->frame_control = read_le16(frame);
+
+	/* Rejects a missing operand or a frame shorter than its header. */
+	if (frame == NULL || result == NULL || length < WLAN_FRAME_HEADER_LENGTH)
+		return EINVAL;
+
+	/* An ordered frame carries the HT Control field after its header. */
+	header_length = WLAN_FRAME_HEADER_LENGTH;
+	if ((frame[1] & WLAN_FRAME_ORDER) != 0U)
+		header_length += WLAN_FRAME_HT_CONTROL_LENGTH;
+	if (length < header_length + WLAN_FRAME_BODY_FIXED_LENGTH)
 		return EINVAL;
 
 	/* Accepts only an unfragmented beacon or probe response. */
@@ -107,17 +153,20 @@ wlan_frame_parse_bss(
 	kern_memset(&parsed, 0, sizeof(parsed));
 	kern_memcpy(parsed.bssid, frame + 16U, sizeof(parsed.bssid));
 	parsed.rssi_dbm = rssi_dbm;
-	parsed.beacon_interval_tu = read_le16(frame + 32U);
-	parsed.capability = read_le16(frame + 34U);
+	parsed.beacon_interval_tu = read_le16(frame + header_length + 8U);
+	parsed.capability = read_le16(frame + header_length + 10U);
 	if ((parsed.capability & WLAN_CAPABILITY_PRIVACY) != 0U)
 		parsed.security |= WLAN_SECURITY_PRIVACY;
 
-	/* Walks the information elements. */
-	offset = WLAN_FRAME_FIXED_LENGTH;
+	/* Walks the information elements, noting each one before reading it. */
+	offset = header_length + WLAN_FRAME_BODY_FIXED_LENGTH;
 	while (offset < length) {
+		note->offset = (uint32_t)offset;
+		note->element = WLAN_FRAME_NOTE_FIXED;
 		if (length - offset < 2U)
 			return EINVAL;
 		identifier = frame[offset];
+		note->element = identifier;
 		ie_length = frame[offset + 1U];
 		offset += 2U;
 		if ((size_t)ie_length > length - offset)
@@ -170,6 +219,8 @@ wlan_frame_parse_bss(
 	}
 
 	/* Requires an SSID element, even an empty one. */
+	note->offset = (uint32_t)length;
+	note->element = WLAN_IE_SSID;
 	if (!have_ssid)
 		return EINVAL;
 
@@ -187,6 +238,7 @@ wlan_frame_parse_bss(
 	else if (!have_channel)
 		parsed.channel = channel_hint;
 	parsed.center_frequency_mhz = channel_frequency(parsed.channel);
+	note->element = WLAN_IE_DS_PARAMETER;
 	if (parsed.center_frequency_mhz == 0U)
 		return EINVAL;
 
