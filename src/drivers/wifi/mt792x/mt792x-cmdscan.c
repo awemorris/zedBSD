@@ -218,7 +218,9 @@
  * byte, the country in 4 bytes, 32 pad bytes) and per channel 162 bytes: the
  * channel number and 161 signed per-rate limits (CCK 4, OFDM 8, HT 17, VHT
  * 48, HE 84), in half dBm.  This driver sets every rate of a channel to the
- * channel's limit.  The country is "00".
+ * channel's limit.  The country is "00".  The "last message" mark is set on
+ * the final command of all bands, after which the firmware applies the
+ * limits.  The reference driver sends at most 8 channels per command.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt76_connac_mcu.c (mt76_connac_mcu_rate_txpower_band,
@@ -839,6 +841,9 @@ drv_mt792x_cmd_tx_power_build(
 		return EINVAL;
 	if (limits->count > MT792X_POWER_CHANNEL_MAX)
 		return EINVAL;
+	total = POWER_HEADER_BYTES + (size_t)limits->count * POWER_CHANNEL_BYTES;
+	if (total > MT792X_MCU_PAYLOAD_MAX)
+		return EINVAL;
 
 	/* Turns the band into the firmware's number. */
 	error = cmdscan_firmware_band(limits->band, &firmware_band);
@@ -846,7 +851,6 @@ drv_mt792x_cmd_tx_power_build(
 		return error;
 
 	/* Refuses a destination that cannot hold the command. */
-	total = POWER_HEADER_BYTES + (size_t)limits->count * POWER_CHANNEL_BYTES;
 	error = cmdscan_check_room(capacity, total);
 	if (error != 0)
 		return error;
@@ -855,6 +859,8 @@ drv_mt792x_cmd_tx_power_build(
 	cmdscan_zero(out, total);
 	out[POWER_OFFSET_COUNT] = limits->count;
 	out[POWER_OFFSET_BAND] = firmware_band;
+	if (limits->last != 0)
+		out[POWER_OFFSET_LAST] = 1;
 	out[POWER_OFFSET_ALPHA2] = (uint8_t)'0';
 	out[POWER_OFFSET_ALPHA2 + 1U] = (uint8_t)'0';
 
