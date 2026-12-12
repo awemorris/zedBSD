@@ -22,6 +22,7 @@
 #include "cg/cg.h"
 #include "as/as.h"
 #include "x86_64/x64.h"
+#include "riscv64/rv.h"
 
 static int compile_function(const struct ir_module *module, const struct cg_target_ops *ops, uint32_t symbol, int optimize, struct zc_buf *out, struct zc_diag *diag);
 static void mark_referenced(const struct ir_module *module, unsigned char *referenced);
@@ -51,8 +52,7 @@ cg_target_ops_for(
 		return NULL;
 
 	case ZC_ARCH_RISCV64:
-		ZC_STUB();
-		return NULL;
+		return &rv_cg_target_ops;
 	}
 
 	/* An architecture without a code generator. */
