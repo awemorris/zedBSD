@@ -17,7 +17,7 @@
  * end up equal are removed only for instructions the target marks as
  * copies.
  *
- * Procedure referenced: [LSRA] section 2, the linear scan algorithm.
+ * Procedure referenced: [LSRA] 1999, "The Linear Scan Algorithm".
  */
 
 #include <stdlib.h>
