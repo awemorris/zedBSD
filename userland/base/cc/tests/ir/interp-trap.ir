@@ -1,1 +1,6 @@
-; to be written
+; Loads from address 8, which is in no region, and so traps.
+func $main global () -> i32 {
+b0:
+  v1 = load.i32 [8+0] align 4 @"interp-trap.ir":3:9
+  ret v1
+}

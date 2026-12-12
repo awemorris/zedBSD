@@ -1,1 +1,11 @@
-; to be written
+; Prints a greeting with printf and returns 0.
+object $msg size 7 align 1 local readonly string {
+  bytes 68 65 6c 6c 6f 0a 00
+}
+declare func $printf
+func $main global () -> i32 {
+b0:
+  v1 = globaladdr $msg
+  v2 = call.i32 $printf(i64 v1) fixed 1 variadic
+  ret 0
+}
