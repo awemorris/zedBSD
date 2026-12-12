@@ -11,6 +11,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -20,32 +21,314 @@
 #include "as/as.h"
 #include "tests/unit/as_toy.h"
 
+/*
+ * One assembly run: the object it built, the diagnostics it wrote to a
+ * stream the test can read back, and the status as_assemble_ops returned.
+ */
+struct run {
+	struct zc_obj obj;
+	struct zc_diag diag;
+	FILE *stream;
+	int status;
+};
+
+/* Assembles text with an operation table into result. */
+static void
+run_with(
+	struct run *result,
+	const struct as_target_ops *ops,
+	const char *text)
+{
+	/* Starts diagnostics that write to a stream the test reads back. */
+	result->stream = tmpfile();
+	zc_diag_init(&result->diag, "as", result->stream);
+
+	/* Assembles the text into a fresh object. */
+	zc_obj_init(&result->obj, ops->target);
+	result->status = as_assemble_ops("t.s", text, strlen(text), ops->target, ops, &result->obj, &result->diag);
+}
+
+/* Assembles text with the toy target (which borrows the x86_64 description). */
+static void
+run_toy(
+	struct run *result,
+	const char *text)
+{
+	run_with(result, &as_toy_ops, text);
+}
+
+/* Assembles text with the toy target described as another CPU, with its comment characters. */
+static void
+run_cpu(
+	struct run *result,
+	const struct zc_target *target,
+	const char *comment,
+	const char *text)
+{
+	struct as_target_ops ops;
+
+	/* Copies the toy table and changes what the CPU changes: its description and its comments. */
+	ops = as_toy_ops;
+	ops.target = target;
+	ops.comment_chars = comment;
+	run_with(result, &ops, text);
+}
+
+/* Frees what a run holds. */
+static void
+run_free(
+	struct run *result)
+{
+	zc_obj_free(&result->obj);
+	fclose(result->stream);
+}
+
+/* Tells whether the diagnostics of a run contain the text: 1 or 0. */
+static int
+run_said(
+	struct run *result,
+	const char *needle)
+{
+	char buffer[8192];
+	size_t count;
+	const char *found;
+
+	/* Reads back everything written so far. */
+	fflush(result->stream);
+	rewind(result->stream);
+	count = fread(buffer, 1, sizeof(buffer) - 1, result->stream);
+	buffer[count] = '\0';
+	fseek(result->stream, 0, SEEK_END);
+
+	/* Looks for the text. */
+	found = strstr(buffer, needle);
+	if (found == NULL)
+		return 0;
+
+	/* Succeeded: the text is in the messages. */
+	return 1;
+}
+
+/* Returns the section called name, or NULL. */
+static const struct zc_obj_section *
+run_section(
+	struct run *result,
+	const char *name)
+{
+	uint32_t index;
+
+	index = zc_obj_find_section(&result->obj, name);
+	if (index == ZC_OBJ_NONE)
+		return NULL;
+
+	/* Succeeded: the section. */
+	return zc_obj_section_at(&result->obj, index);
+}
+
+/* Returns the symbol called name, or NULL. */
+static const struct zc_obj_symbol *
+run_symbol(
+	struct run *result,
+	const char *name)
+{
+	uint32_t index;
+
+	index = zc_obj_find_symbol(&result->obj, name);
+	if (index == ZC_OBJ_NONE)
+		return NULL;
+
+	/* Succeeded: the symbol. */
+	return zc_obj_symbol_at(&result->obj, index);
+}
+
+/* Checks that assembling text with the toy target gives the bytes in the text section. */
+static void
+expect_text_bytes(
+	const struct zc_target *target,
+	const char *comment,
+	const char *source,
+	const unsigned char *expected,
+	size_t size)
+{
+	const struct zc_obj_section *text;
+	struct run result;
+
+	run_cpu(&result, target, comment, source);
+	CHECK_I64(result.status, 0);
+	text = run_section(&result, ".text");
+	CHECK(text != NULL);
+	if (text != NULL) {
+		CHECK_U64(text->data.length, size);
+		if (text->data.length == size && size > 0)
+			CHECK_MEM(text->data.data, expected, size);
+	}
+	run_free(&result);
+}
+
+/* Checks that assembling text fails with the message at a place. */
+static void
+expect_error_at(
+	const char *source,
+	const char *place)
+{
+	struct run result;
+	int said;
+
+	run_toy(&result, source);
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, place);
+	CHECK_I64(said, 1);
+	run_free(&result);
+}
+
 /* Checks line markers. */
 static void
 test_line_markers(void)
 {
-	CHECK_TODO();
+	/* Without a marker the lines are counted from 1 in the name given to the assembler. */
+	expect_error_at("t.nop\nt.abs8 300\n", "t.s:2: error");
+
+	/* A marker names the line that follows it and the file. */
+	expect_error_at("t.nop\n# 100 \"other.s\" 1\nt.abs8 300\n", "other.s:100: error");
+
+	/* The marker's flags are ignored. */
+	expect_error_at("# 100 \"other.s\" 1 3\nt.abs8 300\n", "other.s:100: error");
+
+	/* Lines after a marker count on from it. */
+	expect_error_at("# 20 \"m.s\"\nt.nop\nt.abs8 300\n", "m.s:21: error");
+
+	/* The "#line" form works the same. */
+	expect_error_at("#line 7 \"third.s\"\nt.abs8 300\n", "third.s:7: error");
+	expect_error_at("  #  line   9 \"third.s\"\nt.abs8 300\n", "third.s:9: error");
+
+	/* A marker with no file name keeps the file. */
+	expect_error_at("# 100 \"f.s\"\nt.nop\n# 50\nt.abs8 300\n", "f.s:50: error");
+
+	/* An escaped quote in the file name is part of the name. */
+	expect_error_at("# 3 \"a\\\"b.s\"\nt.abs8 300\n", "a\"b.s:3: error");
+
+	/* A comment that is not a marker does not move the position. */
+	expect_error_at("# a comment\n# 5 apples\nt.abs8 300\n", "t.s:3: error");
+
+	/* CR LF line ends count as one line end each. */
+	expect_error_at("t.nop\r\nt.abs8 300\r\n", "t.s:2: error");
+
+	/* A marker takes no part in the object. */
+	{
+		static const unsigned char expected[] = { 0, 0 };
+		expect_text_bytes(&zc_target_x86_64, "#", "t.nop\n# 100 \"o.s\"\nt.nop\n", expected, 2);
+	}
 }
 
 /* Checks comments per target. */
 static void
 test_comments_per_target(void)
 {
-	CHECK_TODO();
+	static const unsigned char one_nop[] = { 0 };
+	static const unsigned char two_nops[] = { 0, 0 };
+	static const unsigned char hash_string[] = { 'a', '#', 'b' };
+	static const unsigned char slashes_string[] = { 'a', '/', '/', 'b' };
+	struct run result;
+	int said;
+
+	/* The toy x86_64 target has '#' comments, which run to the end of the line, ';' included. */
+	expect_text_bytes(&zc_target_x86_64, "#", "t.nop # note ; t.nop\n", one_nop, 1);
+	expect_text_bytes(&zc_target_x86_64, "#", "# whole line\nt.nop\n", one_nop, 1);
+	expect_text_bytes(&zc_target_x86_64, "#", "t.nop # a \" quote\n", one_nop, 1);
+
+	/* A comment character inside a string is part of the string. */
+	expect_text_bytes(&zc_target_x86_64, "#", ".ascii \"a#b\"\n", hash_string, 3);
+	expect_text_bytes(&zc_target_x86_64, "#", ".ascii \"a#b\" # tail\n", hash_string, 3);
+
+	/* riscv64 has '#' comments too. */
+	expect_text_bytes(&zc_target_riscv64, "#", "t.nop # c\nt.nop\n", two_nops, 2);
+
+	/* arm64 has "//" comments, and a '#' that begins the line, but a '#' later marks an immediate. */
+	expect_text_bytes(&zc_target_arm64, "//", "t.nop // c\n", one_nop, 1);
+	expect_text_bytes(&zc_target_arm64, "//", "# whole line\nt.nop\n", one_nop, 1);
+	expect_text_bytes(&zc_target_arm64, "//", "  # indented\nt.nop\n", one_nop, 1);
+	expect_text_bytes(&zc_target_arm64, "//", ".ascii \"a//b\"\n", slashes_string, 4);
+	run_cpu(&result, &zc_target_arm64, "//", "t.nop # x\n");
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, "junk");
+	CHECK_I64(said, 1);
+	run_free(&result);
+
+	/* On x86_64 "//" is not a comment: it ends the statement badly. */
+	run_cpu(&result, &zc_target_x86_64, "#", "t.nop // c\n");
+	CHECK_I64(result.status, -1);
+	run_free(&result);
 }
 
 /* Checks statement separator. */
 static void
 test_statement_separator(void)
 {
-	CHECK_TODO();
+	static const unsigned char three_nops[] = { 0, 0, 0 };
+	static const unsigned char two_bytes[] = { 1, 2 };
+	static const unsigned char one_nop[] = { 0 };
+	static const unsigned char semicolon_string[] = { 'a', ';', 'b', 0, 0 };
+	static const unsigned char quote_string[] = { 'a', '"', ';', 'b' };
+
+	/* A ';' ends a statement, and a line may hold several. */
+	expect_text_bytes(&zc_target_x86_64, "#", "t.nop; t.nop ;t.nop\n", three_nops, 3);
+	expect_text_bytes(&zc_target_x86_64, "#", ".byte 1;.byte 2\n", two_bytes, 2);
+
+	/* Empty statements do nothing. */
+	expect_text_bytes(&zc_target_x86_64, "#", ";;;\n", NULL, 0);
+	expect_text_bytes(&zc_target_x86_64, "#", "t.nop;\n", one_nop, 1);
+	expect_text_bytes(&zc_target_x86_64, "#", ";t.nop;;\n", one_nop, 1);
+
+	/* A ';' inside a string is text, even after an escaped quote. */
+	expect_text_bytes(&zc_target_x86_64, "#", ".ascii \"a;b\"; t.nop\n", semicolon_string, 4);
+	expect_text_bytes(&zc_target_x86_64, "#", ".ascii \"a\\\";b\"\n", quote_string, 4);
 }
 
 /* Checks multiple labels. */
 static void
 test_multiple_labels(void)
 {
-	CHECK_TODO();
+	const struct zc_obj_symbol *symbol;
+	const struct zc_obj_section *text;
+	struct run result;
+	size_t index;
+	static const char *const names[] = { "a", "b", "c", "d", "e", "f" };
+	static const uint64_t offsets[] = { 0, 0, 0, 1, 1, 2 };
+
+	/* Several labels in front of one statement all name its place, and labels may stand alone. */
+	run_toy(&result, "a: b: c: t.nop\nd:\n e: t.nop; f: t.nop\n");
+	CHECK_I64(result.status, 0);
+	text = run_section(&result, ".text");
+	CHECK(text != NULL);
+	CHECK_U64(text->data.length, 3);
+	for (index = 0;
+	     index < ZC_COUNTOF(names);
+	     index++) {
+		symbol = run_symbol(&result, names[index]);
+		CHECK(symbol != NULL);
+		if (symbol == NULL)
+			continue;
+		CHECK_U64(symbol->section, 1);
+		CHECK_U64(symbol->value, offsets[index]);
+		CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+	}
+	run_free(&result);
+
+	/* A label may precede a directive, mix with a numeric label, and carry a '$'. */
+	run_toy(&result, "l: .byte 1\n1: x: 2: a$b: t.nop\n");
+	CHECK_I64(result.status, 0);
+	symbol = run_symbol(&result, "x");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->value, 1);
+	symbol = run_symbol(&result, "a$b");
+	CHECK(symbol != NULL);
+	run_free(&result);
+
+	/* A label defined twice is an error, as is a '.' label and a numeric label that is not decimal. */
+	expect_error_at("a: t.nop\na: t.nop\n", "already defined");
+	expect_error_at(".: t.nop\n", "cannot define '.'");
+	expect_error_at("0x10: t.nop\n", "decimal number");
 }
 
 /*

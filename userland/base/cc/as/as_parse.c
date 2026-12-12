@@ -24,15 +24,22 @@
 #include "lib/zc_target.h"
 #include "as/as.h"
 
-ZC_STUB_STATIC static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, const struct as_target_ops *ops, struct zc_obj *obj, struct zc_diag *diag);
-ZC_STUB_STATIC static void as_ctx_free(struct as_ctx *ctx);
-ZC_STUB_STATIC static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
-ZC_STUB_STATIC static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
-ZC_STUB_STATIC static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
-ZC_STUB_STATIC static int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
-ZC_STUB_STATIC static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
-ZC_STUB_STATIC static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
-ZC_STUB_STATIC static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
+/* The longest "#line" number a line marker may carry; a larger one is not taken for a marker. */
+#define AS_LINE_MARKER_MAX 999999999UL
+
+static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, const struct as_target_ops *ops, struct zc_obj *obj, struct zc_diag *diag);
+static void as_ctx_free(struct as_ctx *ctx);
+static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
+static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
+static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
+static int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
+static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
+static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
+static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
+static int as_define_numeric_label(struct as_ctx *ctx, uint64_t number);
+static int as_next_is_assignment(const struct as_lexer *lex);
+static int as_is_blank(int c);
+static int as_is_digit(int c);
 
 /*
  * Assembles a source text for target into obj.
@@ -46,15 +53,23 @@ as_assemble(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(source_name);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(obj);
-	ZC_UNUSED_PARAMETER(diag);
+	const struct as_target_ops *ops;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Finds the assembler part of the CPU. */
+	ops = as_target_ops_for(target->arch);
+	if (ops == NULL) {
+		zc_error(diag, NULL, "no assembler for the target %s", target->name);
+		return -1;
+	}
+
+	/* Assembles with the CPU's own operation table. */
+	status = as_assemble_ops(source_name, text, length, target, ops, obj, diag);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: obj holds the assembled object. */
+	return 0;
 }
 
 /*
@@ -70,15 +85,32 @@ as_assemble_ops(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(source_name);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(ops);
-	ZC_UNUSED_PARAMETER(obj);
-	ZC_UNUSED_PARAMETER(diag);
+	struct as_ctx ctx;
+	unsigned long errors_before;
 
-	ZC_STUB();
+	errors_before = diag->error_count;
+
+	/* Prepares the assembler state with the default sections. */
+	as_ctx_init(&ctx, target, ops, obj, diag);
+
+	/* Assembles every line of the source. */
+	as_process_text(&ctx, source_name, text, length);
+
+	/* Warns that a .pushsection was never popped. */
+	if (ctx.section_depth != 0)
+		zc_warning(diag, &ctx.loc, "unbalanced .pushsection");
+
+	/* Resolves the fixups and writes the symbols and relocations. */
+	as_finish(&ctx);
+
+	/* Releases the state; the object stays. */
+	as_ctx_free(&ctx);
+
+	/* Reports that some error was diagnosed on the way. */
+	if (diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the object is complete. */
 	return 0;
 }
 
@@ -117,10 +149,8 @@ struct zc_diag *
 as_diag(
 	struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-
-	ZC_STUB();
-	return NULL;
+	/* The sink the assembly was started with. */
+	return ctx->diag;
 }
 
 /*
@@ -130,10 +160,8 @@ const struct zc_loc *
 as_location(
 	const struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-
-	ZC_STUB();
-	return NULL;
+	/* The file and line of the statement being assembled. */
+	return &ctx->loc;
 }
 
 /*
@@ -143,10 +171,8 @@ const struct zc_target *
 as_target(
 	const struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-
-	ZC_STUB();
-	return NULL;
+	/* The target the assembly was started with. */
+	return ctx->target;
 }
 
 /*
@@ -158,11 +184,32 @@ as_emit_bytes(
 	const unsigned char *bytes,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
+	struct zc_obj_section *section;
+	size_t index;
 
-	ZC_STUB();
+	/* Appending nothing changes nothing. */
+	if (size == 0)
+		return;
+
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+
+	/* A section with no contents in the file (.bss) only grows, and only by zeros. */
+	if (section->type == ZC_SHT_NOBITS) {
+		for (index = 0;
+		     index < size;
+		     index++) {
+			if (bytes[index] == 0)
+				continue;
+			zc_error(ctx->diag, &ctx->loc, "non-zero data in the NOBITS section '%s'", section->name);
+			return;
+		}
+		section->size += size;
+		return;
+	}
+
+	/* Appends the bytes to the contents and keeps the size equal to their length. */
+	zc_buf_append(&section->data, bytes, size);
+	section->size = section->data.length;
 }
 
 /*
@@ -172,10 +219,16 @@ uint64_t
 as_offset(
 	const struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct zc_obj_section *section;
 
-	ZC_STUB();
-	return 0;
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+
+	/* A NOBITS section's offset is its size; others have contents. */
+	if (section->type == ZC_SHT_NOBITS)
+		return section->size;
+
+	/* Succeeded: the length of the contents written so far. */
+	return section->data.length;
 }
 
 /*
@@ -186,10 +239,37 @@ as_add_fixup(
 	struct as_ctx *ctx,
 	const struct as_fixup *fixup)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(fixup);
+	const struct zc_obj_section *section;
+	struct as_pending_fixup *pending;
+	struct as_symbol *symbol;
 
-	ZC_STUB();
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+
+	/* A section with no contents cannot be patched or relocated. */
+	if (section->type == ZC_SHT_NOBITS) {
+		zc_error(ctx->diag, &ctx->loc, "a relocation in the NOBITS section '%s'", section->name);
+		return;
+	}
+
+	/* Records the fixup with the section and the place it came from. */
+	pending = zc_vec_push(&ctx->fixups);
+	pending->section = ctx->current;
+	pending->fixup = *fixup;
+	pending->loc = ctx->loc;
+
+	/* Marks the symbols as used, so that undefined ones become external references. */
+	if (fixup->expr.symbol != 0) {
+		symbol = zc_vec_at(&ctx->symbols, fixup->expr.symbol - 1);
+		symbol->referenced = 1;
+
+		/* A target that names the label itself in a relocation needs it in the symbol table. */
+		if ((fixup->flags & AS_FIXUP_KEEP_SYMBOL) != 0)
+			symbol->keep = 1;
+	}
+	if (fixup->expr.minus_symbol != 0) {
+		symbol = zc_vec_at(&ctx->symbols, fixup->expr.minus_symbol - 1);
+		symbol->referenced = 1;
+	}
 }
 
 /*
@@ -199,10 +279,8 @@ uint32_t
 as_current_section(
 	const struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-
-	ZC_STUB();
-	return 0;
+	/* The section the next bytes go to. */
+	return ctx->current;
 }
 
 /*
@@ -214,11 +292,11 @@ as_set_flag(
 	unsigned flag,
 	int value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(flag);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
+	/* The flag is a bit mask: setting adds its bits, clearing removes them. */
+	if (value)
+		ctx->flags |= flag;
+	else
+		ctx->flags &= ~flag;
 }
 
 /*
@@ -229,10 +307,10 @@ as_get_flag(
 	const struct as_ctx *ctx,
 	unsigned flag)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(flag);
+	/* A flag is set when any of its bits is. */
+	if ((ctx->flags & flag) != 0)
+		return 1;
 
-	ZC_STUB();
 	return 0;
 }
 
@@ -244,11 +322,12 @@ as_get_state(
 	const struct as_ctx *ctx,
 	unsigned slot)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(slot);
+	/* A slot outside the table is a bug of the target. */
+	if (slot >= AS_TARGET_STATE_SLOTS)
+		zc_internal_error(__FILE__, __LINE__, "target state slot out of range");
 
-	ZC_STUB();
-	return 0;
+	/* Succeeded: the value of the slot. */
+	return ctx->target_state[slot];
 }
 
 /*
@@ -260,15 +339,16 @@ as_set_state(
 	unsigned slot,
 	int64_t value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(slot);
-	ZC_UNUSED_PARAMETER(value);
+	/* A slot outside the table is a bug of the target. */
+	if (slot >= AS_TARGET_STATE_SLOTS)
+		zc_internal_error(__FILE__, __LINE__, "target state slot out of range");
 
-	ZC_STUB();
+	/* Stores the value for the next statement. */
+	ctx->target_state[slot] = value;
 }
 
 /* Initializes the assembler state with the default sections. */
-ZC_STUB_STATIC static void
+static void
 as_ctx_init(
 	struct as_ctx *ctx,
 	const struct zc_target *target,
@@ -276,126 +356,656 @@ as_ctx_init(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(ops);
-	ZC_UNUSED_PARAMETER(obj);
-	ZC_UNUSED_PARAMETER(diag);
+	uint32_t text_section;
 
-	ZC_STUB();
+	/* Starts with everything empty: no symbols, fixups, flags or state. */
+	memset(ctx, 0, sizeof(*ctx));
+	ctx->target = target;
+	ctx->ops = ops;
+	ctx->obj = obj;
+	ctx->diag = diag;
+	zc_intern_init(&ctx->names);
+	zc_vec_init(&ctx->symbols, sizeof(struct as_symbol));
+	zc_hash_init(&ctx->symbol_index);
+	zc_vec_init(&ctx->numeric_labels, sizeof(struct as_numeric_label));
+	zc_vec_init(&ctx->fixups, sizeof(struct as_pending_fixup));
+
+	/* The object carries the target's header flags. */
+	obj->elf_flags = target->elf_flags;
+
+	/* Makes the three usual sections first, so that their order is the same for every source. */
+	text_section = zc_obj_add_section(obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 1, 0);
+	zc_obj_add_section(obj, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 1, 0);
+	zc_obj_add_section(obj, ".bss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 1, 0);
+
+	/* Starts in the text section, with nothing before it for .previous. */
+	ctx->current = text_section;
+	ctx->previous = text_section;
 }
 
 /* Frees the assembler state (not the object) */
-ZC_STUB_STATIC static void
+static void
 as_ctx_free(
 	struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct as_numeric_label *label;
+	size_t index;
 
-	ZC_STUB();
+	/* Frees the instance lists of the numeric labels, then their table. */
+	for (index = 0;
+	     index < ctx->numeric_labels.count;
+	     index++) {
+		label = zc_vec_at(&ctx->numeric_labels, index);
+		zc_vec_free(&label->instances);
+	}
+	zc_vec_free(&ctx->numeric_labels);
+
+	/* Frees the symbol table, the fixup list and the names. */
+	zc_vec_free(&ctx->symbols);
+	zc_hash_free(&ctx->symbol_index);
+	zc_vec_free(&ctx->fixups);
+	zc_intern_free(&ctx->names);
+
+	/* Frees the table of section symbols, which may not have been made. */
+	free(ctx->section_symbols);
+	ctx->section_symbols = NULL;
 }
 
 /* Processes the source line by line. */
-ZC_STUB_STATIC static int
+static int
 as_process_text(
 	struct as_ctx *ctx,
 	const char *source_name,
 	const char *text,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(source_name);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
+	unsigned long line_number;
+	size_t start;
+	size_t end;
+	size_t line_length;
+	size_t stripped;
+	int is_marker;
+	int failed;
+	int status;
 
-	ZC_STUB();
+	/* Names the source in messages, starting at its first line. */
+	if (source_name == NULL)
+		source_name = "";
+	ctx->loc.file = zc_intern_text(&ctx->names, source_name, strlen(source_name));
+	ctx->loc.line = 1;
+	ctx->loc.column = 0;
+
+	/* Handles each line: markers move the position, others are statements. */
+	line_number = 1;
+	failed = 0;
+	start = 0;
+	while (start < length) {
+		/* Finds the end of the line, and drops the carriage return of a CR LF pair. */
+		end = start;
+		while (end < length && text[end] != '\n')
+			end++;
+		line_length = end - start;
+		if (line_length > 0 && text[start + line_length - 1] == '\r')
+			line_length--;
+
+		/* A line marker sets the position of the lines after it. */
+		ctx->loc.line = line_number;
+		is_marker = as_line_marker(ctx, text + start, line_length);
+		if (is_marker) {
+			line_number = ctx->loc.line;
+		} else {
+			/* Any other line is statements after a comment is dropped. */
+			stripped = as_strip_comment(ctx, text + start, line_length);
+			status = as_split_statements(ctx, text + start, stripped);
+			if (status != 0)
+				failed = 1;
+			line_number++;
+		}
+		start = end + 1;
+	}
+
+	/* Reports that some statement was in error. */
+	if (failed)
+		return -1;
+
+	/* Succeeded: every statement was assembled. */
 	return 0;
 }
 
 /* Reads a line marker "# line "file"" and moves the location: 1 when it was one. */
-ZC_STUB_STATIC static int
+static int
 as_line_marker(
 	struct as_ctx *ctx,
 	const char *line,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(line);
-	ZC_UNUSED_PARAMETER(length);
+	unsigned long number;
+	size_t index;
+	size_t name_length;
+	const char *name;
+	char *copy;
+	int blank;
+	int digit;
+	int has_word;
+	int different;
+	int c;
 
-	ZC_STUB();
-	return 0;
+	index = 0;
+
+	/* The marker is a '#' as the first thing of the line. */
+	while (index < length) {
+		blank = as_is_blank((unsigned char)line[index]);
+		if (!blank)
+			break;
+		index++;
+	}
+	if (index >= length || line[index] != '#')
+		return 0;
+	index++;
+	while (index < length) {
+		blank = as_is_blank((unsigned char)line[index]);
+		if (!blank)
+			break;
+		index++;
+	}
+
+	/* The "#line" form carries the word before the number. */
+	has_word = 0;
+	if (index + 4 < length) {
+		different = memcmp(line + index, "line", 4);
+		blank = as_is_blank((unsigned char)line[index + 4]);
+		if (different == 0 && blank)
+			has_word = 1;
+	}
+	if (has_word) {
+		index += 4;
+		while (index < length) {
+			blank = as_is_blank((unsigned char)line[index]);
+			if (!blank)
+				break;
+			index++;
+		}
+	}
+
+	/* The line number is a run of decimal digits. */
+	if (index >= length)
+		return 0;
+	digit = as_is_digit((unsigned char)line[index]);
+	if (!digit)
+		return 0;
+	number = 0;
+	while (index < length) {
+		c = (unsigned char)line[index];
+		digit = as_is_digit(c);
+		if (!digit)
+			break;
+		number = number * 10 + (unsigned long)(c - '0');
+		if (number > AS_LINE_MARKER_MAX)
+			return 0;
+		index++;
+	}
+	while (index < length) {
+		blank = as_is_blank((unsigned char)line[index]);
+		if (!blank)
+			break;
+		index++;
+	}
+
+	/* A marker with no file name keeps the file. */
+	if (index >= length) {
+		ctx->loc.line = number;
+		return 1;
+	}
+
+	/* Anything else but a quoted file name is an ordinary comment that begins with a number. */
+	if (line[index] != '"')
+		return 0;
+
+	/* Reads the file name up to the closing quote; backslash escapes a quote or a backslash. */
+	index++;
+	copy = zc_xmalloc(length - index + 1);
+	name_length = 0;
+	while (index < length && line[index] != '"') {
+		if (line[index] == '\\' && index + 1 < length)
+			index++;
+		copy[name_length] = line[index];
+		name_length++;
+		index++;
+	}
+
+	/* A file name with no closing quote is not a marker. */
+	if (index >= length) {
+		free(copy);
+		return 0;
+	}
+
+	/* Moves the position: the next line is the number, in the named file. */
+	name = zc_intern_text(&ctx->names, copy, name_length);
+	free(copy);
+	ctx->loc.file = name;
+	ctx->loc.line = number;
+
+	/* Succeeded: the marker was taken. */
+	return 1;
 }
 
 /* Returns the length of a line without its comment, outside strings. */
-ZC_STUB_STATIC static size_t
+static size_t
 as_strip_comment(
 	const struct as_ctx *ctx,
 	const char *line,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(line);
-	ZC_UNUSED_PARAMETER(length);
+	const char *comment;
+	size_t comment_length;
+	size_t index;
+	int in_string;
+	int at_start;
+	int is_arm64;
+	int different;
+	int c;
+	int next_c;
 
-	ZC_STUB();
-	return 0;
+	comment = ctx->ops->comment_chars;
+	comment_length = 0;
+	if (comment != NULL)
+		comment_length = strlen(comment);
+	is_arm64 = (ctx->target->arch == ZC_ARCH_ARM64);
+
+	/* Scans for the first comment character that is not inside a string. */
+	in_string = 0;
+	at_start = 1;
+	for (index = 0;
+	     index < length;
+	     index++) {
+		c = (unsigned char)line[index];
+
+		/* Inside a string only the closing quote matters, and a backslash hides the next character. */
+		if (in_string) {
+			if (c == '\\')
+				index++;
+			else if (c == '"')
+				in_string = 0;
+			continue;
+		}
+
+		/* Blank space does not end the start of the line. */
+		if (c == ' ' || c == '\t')
+			continue;
+
+		/* A quote opens a string. */
+		if (c == '"') {
+			in_string = 1;
+			at_start = 0;
+			continue;
+		}
+
+		/* The CPU's own comment characters start a comment. */
+		if (comment_length > 0 && length - index >= comment_length) {
+			different = memcmp(line + index, comment, comment_length);
+			if (different == 0)
+				return index;
+		}
+
+		/* arm64 also accepts "//", and a '#' that begins the line (elsewhere '#' marks an immediate). */
+		if (is_arm64) {
+			next_c = 0;
+			if (index + 1 < length)
+				next_c = (unsigned char)line[index + 1];
+			if (c == '/' && next_c == '/')
+				return index;
+			if (c == '#' && at_start)
+				return index;
+		}
+		at_start = 0;
+	}
+
+	/* Succeeded: the line has no comment. */
+	return length;
 }
 
 /* Splits a line at ';' outside strings and processes each statement. */
-ZC_STUB_STATIC static int
+static int
 as_split_statements(
 	struct as_ctx *ctx,
 	const char *line,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(line);
-	ZC_UNUSED_PARAMETER(length);
+	size_t start;
+	size_t index;
+	int in_string;
+	int failed;
+	int status;
+	int c;
 
-	ZC_STUB();
+	/* Cuts the line at every ';' that is not inside a string. */
+	failed = 0;
+	in_string = 0;
+	start = 0;
+	for (index = 0;
+	     index < length;
+	     index++) {
+		/* Inside a string a ';' is text, and a backslash hides the next character. */
+		c = (unsigned char)line[index];
+		if (in_string) {
+			if (c == '\\')
+				index++;
+			else if (c == '"')
+				in_string = 0;
+			continue;
+		}
+		if (c == '"') {
+			in_string = 1;
+			continue;
+		}
+
+		/* A ';' ends the statement before it. */
+		if (c == ';') {
+			status = as_statement(ctx, line + start, index - start);
+			if (status != 0)
+				failed = 1;
+			start = index + 1;
+		}
+	}
+
+	/* The end of the line ends the last statement. */
+	status = as_statement(ctx, line + start, length - start);
+	if (status != 0)
+		failed = 1;
+
+	/* Reports that some statement was in error. */
+	if (failed)
+		return -1;
+
+	/* Succeeded: every statement of the line was assembled. */
 	return 0;
 }
 
 /* Processes one statement: labels, then an assignment, a directive or an instruction. */
-ZC_STUB_STATIC static int
+static int
 as_statement(
 	struct as_ctx *ctx,
 	const char *text,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
+	struct as_lexer lex;
+	struct as_token token;
+	char *name;
+	int equals;
+	int at_end;
+	int status;
 
-	ZC_STUB();
+	as_lex_init(&lex, text, length, &ctx->loc, ctx->diag);
+
+	/* Defines the labels that begin the statement. */
+	status = as_labels(ctx, &lex);
+	if (status != 0) {
+		as_lex_free(&lex);
+		return -1;
+	}
+
+	/* Reads the first word after the labels. */
+	status = as_lex_next(&lex, &token);
+	if (status != 0) {
+		as_lex_free(&lex);
+		return -1;
+	}
+
+	/* A statement of labels only is done. */
+	if (token.kind == AS_TOK_END) {
+		as_lex_free(&lex);
+		return 0;
+	}
+
+	/* The first word is a directive or a mnemonic; anything else cannot begin a statement. */
+	if (token.kind != AS_TOK_NAME) {
+		zc_error(ctx->diag, &ctx->loc, "expected a directive or an instruction");
+		as_lex_free(&lex);
+		return -1;
+	}
+
+	/* "name = expression" assigns a value to the name. */
+	equals = as_next_is_assignment(&lex);
+	if (equals) {
+		as_lex_accept(&lex, '=');
+		status = as_assignment(ctx, &token, &lex);
+	} else if (token.text[0] == '.' && token.length > 1) {
+		/* A name that begins with '.' is a directive: the target's first, then the core's. */
+		name = zc_xstrndup(token.text + 1, token.length - 1);
+		status = 0;
+		if (ctx->ops->directive != NULL)
+			status = ctx->ops->directive(ctx, name, &lex);
+		if (status == 0)
+			status = as_directive(ctx, name, &lex);
+		free(name);
+	} else {
+		/* Any other name is the mnemonic of an instruction, which the target encodes. */
+		name = zc_xstrndup(token.text, token.length);
+		status = ctx->ops->instruction(ctx, name, &lex);
+		free(name);
+	}
+
+	/* A statement that failed was reported where it failed. */
+	if (status < 0) {
+		as_lex_free(&lex);
+		return -1;
+	}
+
+	/* Anything left after a complete statement is a mistake. */
+	at_end = as_lex_at_end(&lex);
+	if (!at_end) {
+		zc_error(ctx->diag, &ctx->loc, "junk at the end of the statement");
+		as_lex_free(&lex);
+		return -1;
+	}
+
+	/* Succeeded: the statement was assembled. */
+	as_lex_free(&lex);
 	return 0;
 }
 
 /* Defines the labels at the start of a statement. */
-ZC_STUB_STATIC static int
+static int
 as_labels(
 	struct as_ctx *ctx,
 	struct as_lexer *lex)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
+	struct as_token token;
+	struct as_token colon;
+	size_t saved;
+	uint32_t id;
+	size_t index;
+	int status;
+	int all_digits;
 
-	ZC_STUB();
+	/* Takes labels one at a time: a name or a decimal number followed by ':'. */
+	while (1) {
+		saved = lex->position;
+		status = as_lex_next(lex, &token);
+		if (status != 0)
+			return -1;
+
+		/* Only a name or a number can be a label. */
+		if (token.kind != AS_TOK_NAME && token.kind != AS_TOK_NUMBER) {
+			lex->position = saved;
+			lex->has_peeked = 0;
+			return 0;
+		}
+
+		/* Looks for the colon that makes it a label. */
+		status = as_lex_peek(lex, &colon);
+		if (status != 0)
+			return -1;
+		if (colon.kind != AS_TOK_PUNCT || colon.punct != ':') {
+			lex->position = saved;
+			lex->has_peeked = 0;
+			return 0;
+		}
+		as_lex_next(lex, &colon);
+
+		/* A number is a numeric label, which can be defined again and again. */
+		if (token.kind == AS_TOK_NUMBER) {
+			all_digits = 1;
+			for (index = 0;
+			     index < token.length;
+			     index++) {
+				if (token.text[index] < '0' || token.text[index] > '9')
+					all_digits = 0;
+			}
+			if (!all_digits) {
+				zc_error(ctx->diag, &ctx->loc, "a numeric label is a decimal number");
+				return -1;
+			}
+			status = as_define_numeric_label(ctx, token.number);
+			if (status != 0)
+				return -1;
+			continue;
+		}
+
+		/* A lone "." cannot be defined. */
+		if (token.length == 1 && token.text[0] == '.') {
+			zc_error(ctx->diag, &ctx->loc, "cannot define '.' as a label");
+			return -1;
+		}
+
+		/* A name is defined at the current location. */
+		id = as_symbol_lookup(ctx, token.text, token.length);
+		status = as_symbol_define_here(ctx, id);
+		if (status != 0)
+			return -1;
+	}
+}
+
+/* Defines the next instance of a numeric label at the current location. */
+static int
+as_define_numeric_label(
+	struct as_ctx *ctx,
+	uint64_t number)
+{
+	struct as_numeric_label *label;
+	char name[96];
+	size_t index;
+	uint32_t instance;
+	uint32_t id;
+	int status;
+
+	/* Finds the record of the label number, adding it on the first definition. */
+	label = NULL;
+	for (index = 0;
+	     index < ctx->numeric_labels.count;
+	     index++) {
+		label = zc_vec_at(&ctx->numeric_labels, index);
+		if (label->number == number)
+			break;
+		label = NULL;
+	}
+	if (label == NULL) {
+		label = zc_vec_push(&ctx->numeric_labels);
+		label->number = number;
+		zc_vec_init(&label->instances, sizeof(uint32_t));
+	}
+
+	/* The instance is named from the label number and its place in the sequence, as a reference names it. */
+	instance = label->count;
+	sprintf(name, ".L%lu$%lu", (unsigned long)number, (unsigned long)instance);
+	id = as_symbol_lookup(ctx, name, strlen(name));
+	label->count++;
+
+	/* Defines the instance, which may already exist as a forward reference. */
+	status = as_symbol_define_here(ctx, id);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the instance is a label here. */
+	return 0;
+}
+
+/* Tells whether the text after the cursor starts with '=' (not "=="). */
+static int
+as_next_is_assignment(
+	const struct as_lexer *lex)
+{
+	size_t index;
+	int blank;
+
+	/* Skips blanks without reading a token. */
+	index = lex->position;
+	while (index < lex->length) {
+		blank = as_is_blank((unsigned char)lex->text[index]);
+		if (!blank)
+			break;
+		index++;
+	}
+
+	/* A '=' as the next character is an assignment. */
+	if (index < lex->length && lex->text[index] == '=')
+		return 1;
+
+	return 0;
+}
+
+/* Tells whether c is a space or a tab. */
+static int
+as_is_blank(
+	int c)
+{
+	/* Spaces and tabs separate the parts of a line. */
+	if (c == ' ' || c == '\t')
+		return 1;
+
+	return 0;
+}
+
+/* Tells whether c is a decimal digit. */
+static int
+as_is_digit(
+	int c)
+{
+	/* A decimal digit is '0' to '9'. */
+	if (c >= '0' && c <= '9')
+		return 1;
+
 	return 0;
 }
 
 /* Processes "name = expression". */
-ZC_STUB_STATIC static int
+static int
 as_assignment(
 	struct as_ctx *ctx,
 	const struct as_token *name,
 	struct as_lexer *lex)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(lex);
+	struct as_symbol *symbol;
+	struct as_expr expr;
+	uint32_t id;
+	int status;
 
-	ZC_STUB();
+	/* Reads the value, and makes the symbol it is for. */
+	id = as_symbol_lookup(ctx, name->text, name->length);
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+
+	/* A symbol that already has a value or a place cannot be given another. */
+	if (symbol->defined) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already defined", symbol->name);
+		return -1;
+	}
+
+	/* A constant value becomes an absolute symbol at once. */
+	symbol->defined = 1;
+	symbol->section = ZC_OBJ_ABS;
+	symbol->defined_at = ctx->loc;
+	if (expr.is_constant) {
+		symbol->value = (uint64_t)expr.value;
+		return 0;
+	}
+
+	/* A value with symbols in it is worked out at the end, when the symbols have places. */
+	symbol->equated = 1;
+	symbol->equ_expr = expr;
+
+	/* Succeeded: the symbol is set. */
 	return 0;
 }

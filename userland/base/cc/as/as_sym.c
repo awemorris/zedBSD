@@ -26,24 +26,64 @@
 #include "lib/zc_target.h"
 #include "as/as.h"
 
-ZC_STUB_STATIC static int as_parse_or(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_parse_xor(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_parse_and(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_parse_shift(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_parse_add(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_parse_mul(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_parse_unary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_parse_primary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
-ZC_STUB_STATIC static int as_combine(struct as_ctx *ctx, int op, const struct as_expr *left, const struct as_expr *right, struct as_expr *out);
-ZC_STUB_STATIC static int as_eval_final(struct as_ctx *ctx, const struct as_expr *in, struct as_expr *out, const struct zc_loc *loc);
-ZC_STUB_STATIC static int as_resolve_equated(struct as_ctx *ctx, uint32_t symbol, uint32_t *target, int64_t *offset, unsigned depth);
-ZC_STUB_STATIC static int as_finish_equates(struct as_ctx *ctx);
-ZC_STUB_STATIC static int as_finish_sizes(struct as_ctx *ctx);
-ZC_STUB_STATIC static void as_emit_symbols(struct as_ctx *ctx);
-ZC_STUB_STATIC static uint32_t as_section_symbol(struct as_ctx *ctx, uint32_t section);
-ZC_STUB_STATIC static int as_resolve_fixup(struct as_ctx *ctx, const struct as_pending_fixup *pending);
-ZC_STUB_STATIC static void as_emit_relocation(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, uint32_t symbol, int64_t addend);
-ZC_STUB_STATIC static int as_symbol_is_local_definition(const struct as_symbol *symbol);
+/* The most equated symbols a chain of .set definitions may pass through. */
+#define AS_EQUATE_DEPTH_MAX 16U
+
+/* The most one expression may nest an unary operator inside another. */
+#define AS_UNARY_DEPTH_MAX 256U
+
+/* A binary operator level of the expression grammar: reads one operand of the level below. */
+typedef int (*as_operand_parser)(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+
+/* The punctuators of the "|" level, from the weakest binding level of the grammar. */
+static const int as_operators_or[] = { '|' };
+
+/* The punctuators of the "^" level. */
+static const int as_operators_xor[] = { '^' };
+
+/* The punctuators of the "&" level. */
+static const int as_operators_and[] = { '&' };
+
+/* The punctuators of the shift level. */
+static const int as_operators_shift[] = { AS_PUNCT_SHL, AS_PUNCT_SHR };
+
+/* The punctuators of the additive level. */
+static const int as_operators_add[] = { '+', '-' };
+
+/* The punctuators of the multiplicative level, the strongest binary level. */
+static const int as_operators_mul[] = { '*', '/', '%' };
+
+static struct as_symbol *as_symbol_get(const struct as_ctx *ctx, uint32_t id);
+static void as_expr_constant(struct as_expr *out, int64_t value);
+static void as_error_complex(struct as_ctx *ctx);
+static int as_parse_chain(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out, as_operand_parser lower, const int *operators, size_t count);
+static int as_parse_unary_depth(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out, unsigned depth);
+static int as_parse_name(struct as_ctx *ctx, struct as_lexer *lex, const struct as_token *token, struct as_expr *out);
+static int as_parse_local_ref(struct as_ctx *ctx, const struct as_token *token, struct as_expr *out);
+static uint32_t as_numeric_instance(struct as_ctx *ctx, uint64_t number, uint32_t index);
+static uint32_t as_numeric_count(const struct as_ctx *ctx, uint64_t number);
+static int as_combine_constants(struct as_ctx *ctx, int op, int64_t left, int64_t right, struct as_expr *out);
+static int as_eval_depth(struct as_ctx *ctx, const struct as_expr *in, struct as_expr *out, const struct zc_loc *loc, unsigned depth);
+static int as_parse_or(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_xor(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_and(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_shift(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_add(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_mul(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_unary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_parse_primary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
+static int as_combine(struct as_ctx *ctx, int op, const struct as_expr *left, const struct as_expr *right, struct as_expr *out);
+static int as_eval_final(struct as_ctx *ctx, const struct as_expr *in, struct as_expr *out, const struct zc_loc *loc);
+static int as_resolve_equated(struct as_ctx *ctx, uint32_t symbol, uint32_t *target, int64_t *offset, unsigned depth);
+static int as_finish_equates(struct as_ctx *ctx);
+static int as_finish_sizes(struct as_ctx *ctx);
+static void as_emit_symbols(struct as_ctx *ctx);
+static void as_emit_one_symbol(struct as_ctx *ctx, struct as_symbol *symbol, unsigned binding);
+static uint32_t as_section_symbol(struct as_ctx *ctx, uint32_t section);
+static int as_resolve_fixup(struct as_ctx *ctx, const struct as_pending_fixup *pending);
+static void as_relocate_symbol(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, const struct as_symbol *symbol, int64_t addend);
+static void as_emit_relocation(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, uint32_t symbol, int64_t addend);
+static int as_symbol_is_local_definition(const struct as_symbol *symbol);
 
 /*
  * 0, or -1 after a diagnostic.
@@ -54,12 +94,17 @@ as_parse_expr(
 	struct as_lexer *lex,
 	struct as_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(expr);
+	struct as_expr value;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Reads the whole expression, starting from the weakest operator. */
+	status = as_parse_or(ctx, lex, &value);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: hands the value to the caller. */
+	*expr = value;
+	return 0;
 }
 
 /*
@@ -71,12 +116,38 @@ as_symbol_lookup(
 	const char *name,
 	size_t length)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(length);
+	struct as_symbol *symbol;
+	const char *interned;
+	void *found;
+	uint32_t id;
 
-	ZC_STUB();
-	return 0;
+	/* Looks for the symbol under the one interned copy of its spelling. */
+	interned = zc_intern_text(&ctx->names, name, length);
+	found = zc_hash_get(&ctx->symbol_index, interned, length);
+	if (found != NULL)
+		return (uint32_t)(size_t)found;
+
+	/* Makes a new symbol: undefined, local, with no type and the default visibility (all zero). */
+	symbol = zc_vec_push(&ctx->symbols);
+	id = (uint32_t)ctx->symbols.count;
+	symbol->name = interned;
+	symbol->section = ZC_OBJ_UNDEF;
+	symbol->binding = ZC_STB_LOCAL;
+	symbol->type = ZC_STT_NOTYPE;
+	symbol->visibility = ZC_STV_DEFAULT;
+	symbol->defined_at = ctx->loc;
+
+	/* A name starting with ".L" is the assembler's own: it never reaches the symbol table. */
+	if (length >= 2) {
+		if (interned[0] == '.' && interned[1] == 'L')
+			symbol->temporary = 1;
+	}
+
+	/* Records the symbol under its name. */
+	zc_hash_put(&ctx->symbol_index, interned, length, (void *)(size_t)id);
+
+	/* Succeeded: the id of the new symbol. */
+	return id;
 }
 
 /*
@@ -87,148 +158,680 @@ as_symbol_define_here(
 	struct as_ctx *ctx,
 	uint32_t symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	struct as_symbol *entry;
 
-	ZC_STUB();
+	entry = as_symbol_get(ctx, symbol);
+
+	/* Refuses a second definition and points at the first. */
+	if (entry->defined) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already defined", entry->name);
+		zc_note(ctx->diag, &entry->defined_at, "the first definition is here");
+		return -1;
+	}
+
+	/* Defines the symbol at the current offset of the current section. */
+	entry->defined = 1;
+	entry->section = ctx->current;
+	entry->value = as_offset(ctx);
+	entry->defined_at = ctx->loc;
+
+	/* Succeeded: the symbol is a label here. */
 	return 0;
 }
 
 /*
- * Finishes an assembly: resolves every fixup, .size and .set, and writes the symbols and relocations into the object: 0, or -1 after diagnostics.
+ * Finishes an assembly: resolves every fixup, .size and .set, and writes
+ * the symbols and relocations into the object: 0, or -1 after diagnostics.
  */
 int
 as_finish(
 	struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct as_pending_fixup *pending;
+	const struct as_symbol *symbol;
+	unsigned long errors_before;
+	size_t index;
 
-	ZC_STUB();
-	return -1;
+	errors_before = ctx->diag->error_count;
+
+	/* Gives every symbol made by .set or "=" its section and value. */
+	as_finish_equates(ctx);
+
+	/* Reports every local label that was used and never defined. */
+	for (index = 0;
+	     index < ctx->symbols.count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, index);
+		if (!symbol->temporary)
+			continue;
+		if (symbol->defined)
+			continue;
+		if (!symbol->referenced)
+			continue;
+		zc_error(ctx->diag, &symbol->defined_at, "undefined local label '%s'", symbol->name);
+	}
+
+	/* Evaluates the .size expressions, which may need the equated symbols. */
+	as_finish_sizes(ctx);
+
+	/* Writes the symbols into the object in their fixed order. */
+	as_emit_symbols(ctx);
+
+	/* Resolves the fixups in the order they were written. */
+	for (index = 0;
+	     index < ctx->fixups.count;
+	     index++) {
+		pending = zc_vec_at(&ctx->fixups, index);
+		as_resolve_fixup(ctx, pending);
+	}
+
+	/* Reports that the assembly went wrong. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the object is complete. */
+	return 0;
 }
 
-/* Parses or := xor ( '. */
-ZC_STUB_STATIC static int
+/* Returns the symbol with the given id (from 1). */
+static struct as_symbol *
+as_symbol_get(
+	const struct as_ctx *ctx,
+	uint32_t id)
+{
+	/* A zero or too large id is a bug of the caller, not of the input. */
+	if (id == 0 || id > ctx->symbols.count)
+		zc_internal_error(__FILE__, __LINE__, "bad assembler symbol id");
+
+	/* Succeeded: the symbol. */
+	return zc_vec_at(&ctx->symbols, id - 1);
+}
+
+/* Makes out a constant. */
+static void
+as_expr_constant(
+	struct as_expr *out,
+	int64_t value)
+{
+	/* Clears the symbols and the modifier, so that only the value is left. */
+	out->symbol = 0;
+	out->minus_symbol = 0;
+	out->value = value;
+	out->is_constant = 1;
+	out->modifier = 0;
+}
+
+/* Reports an expression that is not "symbol plus constant" or "symbol minus symbol". */
+static void
+as_error_complex(
+	struct as_ctx *ctx)
+{
+	/* The assembler can express only those forms in a relocation. */
+	zc_error(ctx->diag, &ctx->loc, "expression is too complex");
+}
+
+/* Reads "operand (operator operand)*" for one level of binary operators, folding left to right. */
+static int
+as_parse_chain(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct as_expr *out,
+	as_operand_parser lower,
+	const int *operators,
+	size_t count)
+{
+	struct as_expr left;
+	struct as_expr right;
+	struct as_expr combined;
+	size_t index;
+	int matched;
+	int accepted;
+	int status;
+
+	/* Reads the first operand from the level below. */
+	status = lower(ctx, lex, &left);
+	if (status != 0)
+		return -1;
+
+	/* Folds each "operator operand" into the value so far. */
+	while (1) {
+		/* Finds which operator of this level comes next, if any. */
+		matched = 0;
+		for (index = 0;
+		     index < count;
+		     index++) {
+			accepted = as_lex_accept(lex, operators[index]);
+			if (accepted) {
+				matched = operators[index];
+				break;
+			}
+		}
+
+		/* The level ends where no operator of it follows. */
+		if (matched == 0)
+			break;
+
+		/* Reads the right operand and combines. */
+		status = lower(ctx, lex, &right);
+		if (status != 0)
+			return -1;
+		status = as_combine(ctx, matched, &left, &right, &combined);
+		if (status != 0)
+			return -1;
+		left = combined;
+	}
+
+	/* Succeeded: the value of the whole chain. */
+	*out = left;
+	return 0;
+}
+
+/* Reads the "|" level. */
+static int
 as_parse_or(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	int status;
 
-	ZC_STUB();
+	/* Reads xor expressions joined by "|". */
+	status = as_parse_chain(ctx, lex, out, as_parse_xor, as_operators_or, ZC_COUNTOF(as_operators_or));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
 	return 0;
 }
 
-/* Parses xor := and ( '^' and )*. */
-ZC_STUB_STATIC static int
+/* Reads the "^" level. */
+static int
 as_parse_xor(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	int status;
 
-	ZC_STUB();
+	/* Reads and expressions joined by "^". */
+	status = as_parse_chain(ctx, lex, out, as_parse_and, as_operators_xor, ZC_COUNTOF(as_operators_xor));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
 	return 0;
 }
 
-/* Parses and := shift ( '&' shift )*. */
-ZC_STUB_STATIC static int
+/* Reads the "&" level. */
+static int
 as_parse_and(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	int status;
 
-	ZC_STUB();
+	/* Reads shift expressions joined by "&". */
+	status = as_parse_chain(ctx, lex, out, as_parse_shift, as_operators_and, ZC_COUNTOF(as_operators_and));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
 	return 0;
 }
 
-/* Parses shift := add ( ( '<<'. */
-ZC_STUB_STATIC static int
+/* Reads the "<<" and ">>" level. */
+static int
 as_parse_shift(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	int status;
 
-	ZC_STUB();
+	/* Reads additive expressions joined by shifts. */
+	status = as_parse_chain(ctx, lex, out, as_parse_add, as_operators_shift, ZC_COUNTOF(as_operators_shift));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
 	return 0;
 }
 
-/* Parses add := mul ( ( '+'. */
-ZC_STUB_STATIC static int
+/* Reads the "+" and "-" level. */
+static int
 as_parse_add(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	int status;
 
-	ZC_STUB();
+	/* Reads multiplicative expressions joined by "+" and "-". */
+	status = as_parse_chain(ctx, lex, out, as_parse_mul, as_operators_add, ZC_COUNTOF(as_operators_add));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
 	return 0;
 }
 
-/* Parses mul := unary ( ( '*'. */
-ZC_STUB_STATIC static int
+/* Reads the "*", "/" and "%" level. */
+static int
 as_parse_mul(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	int status;
 
-	ZC_STUB();
+	/* Reads unary expressions joined by "*", "/" and "%". */
+	status = as_parse_chain(ctx, lex, out, as_parse_unary, as_operators_mul, ZC_COUNTOF(as_operators_mul));
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the level. */
 	return 0;
 }
 
-/* Parses a unary operator and its operand. */
-ZC_STUB_STATIC static int
+/* Reads a unary expression. */
+static int
 as_parse_unary(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	int status;
 
-	ZC_STUB();
+	/* Starts counting how deeply unary operators nest. */
+	status = as_parse_unary_depth(ctx, lex, out, 0);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the unary expression. */
 	return 0;
 }
 
-/* Parses a number, label reference, name with modifier, '.' or a parenthesized expression. */
-ZC_STUB_STATIC static int
+/* Reads "(- + ~ !) unary" or a primary, refusing operators nested absurdly deep. */
+static int
+as_parse_unary_depth(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct as_expr *out,
+	unsigned depth)
+{
+	struct as_token token;
+	struct as_expr operand;
+	int operator_char;
+	int status;
+	int is_operator;
+
+	/* Looks at the next token to see whether a unary operator starts the expression. */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	is_operator = 0;
+	operator_char = token.punct;
+	if (token.kind == AS_TOK_PUNCT) {
+		if (operator_char == '-' || operator_char == '+')
+			is_operator = 1;
+		if (operator_char == '~' || operator_char == '!')
+			is_operator = 1;
+	}
+
+	/* Without an operator the expression is a primary. */
+	if (!is_operator) {
+		status = as_parse_primary(ctx, lex, out);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Refuses an input that nests operators so deep that the recursion would be a danger. */
+	if (depth >= AS_UNARY_DEPTH_MAX) {
+		zc_error(ctx->diag, &ctx->loc, "expression is nested too deeply");
+		return -1;
+	}
+
+	/* Consumes the operator, which the peek above found, and reads its operand. */
+	as_lex_accept(lex, operator_char);
+	status = as_parse_unary_depth(ctx, lex, &operand, depth + 1);
+	if (status != 0)
+		return -1;
+
+	/* A plus sign leaves its operand alone, whatever it is. */
+	if (operator_char == '+') {
+		*out = operand;
+		return 0;
+	}
+
+	/* The other operators work on constants only. */
+	if (!operand.is_constant) {
+		as_error_complex(ctx);
+		return -1;
+	}
+
+	/* Applies the operator in 64-bit two's complement. */
+	if (operator_char == '-') {
+		as_expr_constant(out, (int64_t)((uint64_t)0 - (uint64_t)operand.value));
+	} else if (operator_char == '~') {
+		as_expr_constant(out, (int64_t)(~(uint64_t)operand.value));
+	} else {
+		as_expr_constant(out, operand.value == 0);
+	}
+
+	/* Succeeded: the value of the operator applied. */
+	return 0;
+}
+
+/* Reads a number, a numeric label reference, a name with an optional modifier, "." or a parenthesized expression. */
+static int
 as_parse_primary(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-	ZC_UNUSED_PARAMETER(out);
+	struct as_token token;
+	int status;
+	int closed;
 
-	ZC_STUB();
+	/* Reads the first token of the primary. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+
+	/* A number is a constant. */
+	if (token.kind == AS_TOK_NUMBER) {
+		as_expr_constant(out, (int64_t)token.number);
+		return 0;
+	}
+
+	/* A numeric label reference names the nearest label of that number. */
+	if (token.kind == AS_TOK_LOCAL_REF) {
+		status = as_parse_local_ref(ctx, &token, out);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A name is a symbol, or "." for the current location. */
+	if (token.kind == AS_TOK_NAME) {
+		status = as_parse_name(ctx, lex, &token, out);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A parenthesis encloses a whole expression. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '(') {
+		status = as_parse_or(ctx, lex, out);
+		if (status != 0)
+			return -1;
+		closed = as_lex_accept(lex, ')');
+		if (!closed) {
+			zc_error(ctx->diag, &ctx->loc, "missing ')' in expression");
+			return -1;
+		}
+		return 0;
+	}
+
+	/* Anything else cannot start an operand. */
+	zc_error(ctx->diag, &ctx->loc, "expected an expression");
+	return -1;
+}
+
+/* Reads a symbol name, "." or a name with "@modifier" after a name token. */
+static int
+as_parse_name(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_token *token,
+	struct as_expr *out)
+{
+	struct as_token modifier_token;
+	struct as_symbol *symbol;
+	char *modifier_name;
+	char dot_name[48];
+	uint32_t id;
+	unsigned modifier;
+	int has_modifier;
+	int status;
+
+	/* A single "." is the current location: a fresh temporary label defined here. */
+	if (token->length == 1 && token->text[0] == '.') {
+		sprintf(dot_name, ".L.dot%lu", (unsigned long)ctx->symbols.count + 1);
+		id = as_symbol_lookup(ctx, dot_name, strlen(dot_name));
+		status = as_symbol_define_here(ctx, id);
+		if (status != 0)
+			return -1;
+	} else {
+		id = as_symbol_lookup(ctx, token->text, token->length);
+	}
+
+	/* Marks the symbol used, so that an undefined one is written as an external reference. */
+	symbol = as_symbol_get(ctx, id);
+	symbol->referenced = 1;
+
+	/* A symbol already set to a constant is that constant, so that arithmetic on it folds at once. */
+	if (symbol->defined &&
+	    symbol->section == ZC_OBJ_ABS &&
+	    !symbol->equated) {
+		as_expr_constant(out, (int64_t)symbol->value);
+		return 0;
+	}
+
+	/* Reads the value of the symbol: itself plus nothing. */
+	as_expr_constant(out, 0);
+	out->is_constant = 0;
+	out->symbol = id;
+
+	/* A name followed by '@' carries a target modifier such as PLT. */
+	has_modifier = as_lex_accept(lex, '@');
+	if (!has_modifier)
+		return 0;
+
+	/* Reads the modifier's name. */
+	status = as_lex_next(lex, &modifier_token);
+	if (status != 0)
+		return -1;
+	if (modifier_token.kind != AS_TOK_NAME) {
+		zc_error(ctx->diag, &ctx->loc, "expected a modifier name after '@'");
+		return -1;
+	}
+
+	/* Asks the target for the modifier's number; 0 means it does not know the name. */
+	modifier_name = zc_xstrndup(modifier_token.text, modifier_token.length);
+	modifier = ctx->ops->modifier(modifier_name);
+	if (modifier == 0)
+		zc_error(ctx->diag, &ctx->loc, "unknown modifier '@%s'", modifier_name);
+	free(modifier_name);
+	if (modifier == 0)
+		return -1;
+
+	/* Succeeded: the symbol with its modifier. */
+	out->modifier = modifier;
 	return 0;
 }
 
-/* Combines two operands by an operator, diagnosing what does not reduce. */
-ZC_STUB_STATIC static int
+/* Resolves "Nb" and "Nf" to the label instance they name. */
+static int
+as_parse_local_ref(
+	struct as_ctx *ctx,
+	const struct as_token *token,
+	struct as_expr *out)
+{
+	struct as_symbol *symbol;
+	uint32_t count;
+	uint32_t id;
+
+	count = as_numeric_count(ctx, token->number);
+
+	/* "Nb" names the last definition so far; with none the reference is an error. */
+	if (!token->forward) {
+		if (count == 0) {
+			zc_error(ctx->diag, &ctx->loc, "no previous definition of local label %lu", (unsigned long)token->number);
+			return -1;
+		}
+		id = as_numeric_instance(ctx, token->number, count - 1);
+	} else {
+		/* "Nf" names the next definition, which is made as an undefined symbol until it comes. */
+		id = as_numeric_instance(ctx, token->number, count);
+	}
+
+	/* Marks the label used. */
+	symbol = as_symbol_get(ctx, id);
+	symbol->referenced = 1;
+
+	/* Succeeded: the instance plus nothing. */
+	as_expr_constant(out, 0);
+	out->is_constant = 0;
+	out->symbol = id;
+	return 0;
+}
+
+/* Returns the symbol of instance index of numeric label number, creating it undefined when new. */
+static uint32_t
+as_numeric_instance(
+	struct as_ctx *ctx,
+	uint64_t number,
+	uint32_t index)
+{
+	char name[96];
+	uint32_t id;
+
+	/* The instance is named from the label number and its place in the sequence of definitions. */
+	sprintf(name, ".L%lu$%lu", (unsigned long)number, (unsigned long)index);
+	id = as_symbol_lookup(ctx, name, strlen(name));
+
+	/* Succeeded: the symbol of the instance. */
+	return id;
+}
+
+/* Returns how many times numeric label number has been defined so far. */
+static uint32_t
+as_numeric_count(
+	const struct as_ctx *ctx,
+	uint64_t number)
+{
+	const struct as_numeric_label *label;
+	size_t index;
+
+	/* Looks for the record of the label number. */
+	for (index = 0;
+	     index < ctx->numeric_labels.count;
+	     index++) {
+		label = zc_vec_at(&ctx->numeric_labels, index);
+		if (label->number == number)
+			return label->count;
+	}
+
+	/* A label number never defined has no definitions. */
+	return 0;
+}
+
+/* Combines two constants in 64-bit two's complement: 0, or -1 after a diagnostic. */
+static int
+as_combine_constants(
+	struct as_ctx *ctx,
+	int op,
+	int64_t left,
+	int64_t right,
+	struct as_expr *out)
+{
+	uint64_t unsigned_left;
+	uint64_t unsigned_right;
+	uint64_t magnitude_left;
+	uint64_t magnitude_right;
+	uint64_t result;
+	int negative;
+
+	unsigned_left = (uint64_t)left;
+	unsigned_right = (uint64_t)right;
+	result = 0;
+
+	/* Applies the operator; arithmetic is done unsigned so that it wraps. */
+	switch (op) {
+	case '+':
+		result = unsigned_left + unsigned_right;
+		break;
+
+	case '-':
+		result = unsigned_left - unsigned_right;
+		break;
+
+	case '*':
+		result = unsigned_left * unsigned_right;
+		break;
+
+	case '&':
+		result = unsigned_left & unsigned_right;
+		break;
+
+	case '|':
+		result = unsigned_left | unsigned_right;
+		break;
+
+	case '^':
+		result = unsigned_left ^ unsigned_right;
+		break;
+
+	case '/':
+	case '%':
+		/* Refuses a division by zero. */
+		if (right == 0) {
+			zc_error(ctx->diag, &ctx->loc, "division by zero");
+			return -1;
+		}
+
+		/* Divides the magnitudes, so that the rounding does not depend on the host; the quotient is negative when the signs differ and the remainder takes the sign of the dividend. */
+		magnitude_left = unsigned_left;
+		if (left < 0)
+			magnitude_left = (uint64_t)0 - unsigned_left;
+		magnitude_right = unsigned_right;
+		if (right < 0)
+			magnitude_right = (uint64_t)0 - unsigned_right;
+		negative = ((left < 0) != (right < 0));
+		if (op == '/') {
+			result = magnitude_left / magnitude_right;
+			if (negative)
+				result = (uint64_t)0 - result;
+		} else {
+			result = magnitude_left % magnitude_right;
+			if (left < 0)
+				result = (uint64_t)0 - result;
+		}
+		break;
+
+	case AS_PUNCT_SHL:
+	case AS_PUNCT_SHR:
+		/* Refuses a shift count outside 0 to 63. */
+		if (right < 0 || right > 63) {
+			zc_error(ctx->diag, &ctx->loc, "shift count is out of range");
+			return -1;
+		}
+
+		/* Shifts left logically, and right arithmetically: a negative value keeps its sign bits. */
+		if (op == AS_PUNCT_SHL) {
+			result = unsigned_left << unsigned_right;
+		} else if (left < 0) {
+			result = ~((~unsigned_left) >> unsigned_right);
+		} else {
+			result = unsigned_left >> unsigned_right;
+		}
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "bad operator in a constant expression");
+		break;
+	}
+
+	/* Succeeded: the constant result. */
+	as_expr_constant(out, (int64_t)result);
+	return 0;
+}
+
+/* Combines two operands with a binary operator: 0, or -1 after a diagnostic. */
+static int
 as_combine(
 	struct as_ctx *ctx,
 	int op,
@@ -236,35 +839,190 @@ as_combine(
 	const struct as_expr *right,
 	struct as_expr *out)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
-	ZC_UNUSED_PARAMETER(out);
+	struct as_expr result;
+	int status;
 
-	ZC_STUB();
+	/* Two constants fold at once, for every operator. */
+	if (left->is_constant && right->is_constant) {
+		status = as_combine_constants(ctx, op, left->value, right->value, out);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A symbol can take part only in "+" and "-". */
+	if (op != '+' && op != '-') {
+		as_error_complex(ctx);
+		return -1;
+	}
+
+	/* A symbol plus or minus a constant keeps the symbol, its modifier and its difference part. */
+	if (right->is_constant) {
+		result = *left;
+		if (op == '+')
+			result.value = (int64_t)((uint64_t)left->value + (uint64_t)right->value);
+		else
+			result.value = (int64_t)((uint64_t)left->value - (uint64_t)right->value);
+		*out = result;
+		return 0;
+	}
+
+	/* A constant plus a symbol is the symbol plus the constant. */
+	if (left->is_constant && op == '+') {
+		result = *right;
+		result.value = (int64_t)((uint64_t)right->value + (uint64_t)left->value);
+		*out = result;
+		return 0;
+	}
+
+	/* The only operation left on two symbols is a difference of plain symbols. */
+	if (left->is_constant || op != '-') {
+		as_error_complex(ctx);
+		return -1;
+	}
+	if (left->minus_symbol != 0 || right->minus_symbol != 0) {
+		as_error_complex(ctx);
+		return -1;
+	}
+	if (left->modifier != 0 || right->modifier != 0) {
+		as_error_complex(ctx);
+		return -1;
+	}
+
+	/* Keeps "symbol minus symbol plus constant", or folds the difference of a symbol with itself. */
+	result.symbol = left->symbol;
+	result.minus_symbol = right->symbol;
+	result.value = (int64_t)((uint64_t)left->value - (uint64_t)right->value);
+	result.is_constant = 0;
+	result.modifier = 0;
+	if (left->symbol == right->symbol) {
+		result.symbol = 0;
+		result.minus_symbol = 0;
+		result.is_constant = 1;
+	}
+
+	/* Succeeded: the difference. */
+	*out = result;
 	return 0;
 }
 
-/* Evaluates an expression at the end, when every symbol is known. */
-ZC_STUB_STATIC static int
+/* Evaluates an expression at the end of the source: equated symbols replaced, constants folded, same-section differences folded. */
+static int
 as_eval_final(
 	struct as_ctx *ctx,
 	const struct as_expr *in,
 	struct as_expr *out,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(in);
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(loc);
+	int status;
 
-	ZC_STUB();
+	/* Starts at depth 0 of a chain of equated symbols. */
+	status = as_eval_depth(ctx, in, out, loc, 0);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the evaluated expression. */
 	return 0;
 }
 
-/* Follows .set chains to a symbol and offset, refusing cycles. */
-ZC_STUB_STATIC static int
+/* Evaluates an expression that is itself met inside depth equated symbols. */
+static int
+as_eval_depth(
+	struct as_ctx *ctx,
+	const struct as_expr *in,
+	struct as_expr *out,
+	const struct zc_loc *loc,
+	unsigned depth)
+{
+	struct as_expr value;
+	const struct as_symbol *plus;
+	const struct as_symbol *minus;
+	uint32_t target;
+	int64_t offset;
+	int status;
+
+	value = *in;
+
+	/* Replaces an equated symbol by the symbol and constant it was set to. */
+	if (value.symbol != 0) {
+		plus = as_symbol_get(ctx, value.symbol);
+		if (plus->equated) {
+			status = as_resolve_equated(ctx, value.symbol, &target, &offset, depth);
+			if (status != 0)
+				return -1;
+			value.symbol = target;
+			value.value = (int64_t)((uint64_t)value.value + (uint64_t)offset);
+		}
+	}
+
+	/* Does the same for the symbol that is subtracted. */
+	if (value.minus_symbol != 0) {
+		minus = as_symbol_get(ctx, value.minus_symbol);
+		if (minus->equated) {
+			status = as_resolve_equated(ctx, value.minus_symbol, &target, &offset, depth);
+			if (status != 0)
+				return -1;
+			value.minus_symbol = target;
+			value.value = (int64_t)((uint64_t)value.value - (uint64_t)offset);
+		}
+	}
+
+	/* Folds a symbol set to a constant into the value. */
+	if (value.symbol != 0) {
+		plus = as_symbol_get(ctx, value.symbol);
+		if (plus->defined &&
+		    plus->section == ZC_OBJ_ABS &&
+		    !plus->equated) {
+			value.value = (int64_t)((uint64_t)value.value + plus->value);
+			value.symbol = 0;
+		}
+	}
+	if (value.minus_symbol != 0) {
+		minus = as_symbol_get(ctx, value.minus_symbol);
+		if (minus->defined &&
+		    minus->section == ZC_OBJ_ABS &&
+		    !minus->equated) {
+			value.value = (int64_t)((uint64_t)value.value - minus->value);
+			value.minus_symbol = 0;
+		}
+	}
+
+	/* A symbol minus itself is nothing. */
+	if (value.symbol != 0 && value.symbol == value.minus_symbol) {
+		value.symbol = 0;
+		value.minus_symbol = 0;
+	}
+
+	/* A difference of two labels of one section is a constant: the distance between them. */
+	if (value.symbol != 0 && value.minus_symbol != 0) {
+		plus = as_symbol_get(ctx, value.symbol);
+		minus = as_symbol_get(ctx, value.minus_symbol);
+		if (plus->defined &&
+		    minus->defined &&
+		    plus->section == minus->section &&
+		    plus->section != ZC_OBJ_COMMON) {
+			value.value = (int64_t)((uint64_t)value.value + plus->value - minus->value);
+			value.symbol = 0;
+			value.minus_symbol = 0;
+		}
+	}
+
+	/* A subtracted symbol with nothing to subtract it from has no meaning. */
+	if (value.symbol == 0 && value.minus_symbol != 0) {
+		zc_error(ctx->diag, loc, "expression is too complex");
+		return -1;
+	}
+
+	/* Succeeded: the evaluated expression. */
+	value.is_constant = 0;
+	if (value.symbol == 0)
+		value.is_constant = 1;
+	*out = value;
+	return 0;
+}
+
+/* Follows an equated symbol to the symbol it finally names and the constant to add: 0, or -1 after a diagnostic. */
+static int
 as_resolve_equated(
 	struct as_ctx *ctx,
 	uint32_t symbol,
@@ -272,76 +1030,400 @@ as_resolve_equated(
 	int64_t *offset,
 	unsigned depth)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(depth);
+	const struct as_symbol *entry;
+	struct as_expr value;
+	int status;
 
-	ZC_STUB();
+	entry = as_symbol_get(ctx, symbol);
+
+	/* A symbol that is not equated is its own end. */
+	if (!entry->equated) {
+		*target = symbol;
+		*offset = 0;
+		return 0;
+	}
+
+	/* Refuses a chain that is too long, which is how a cycle shows. */
+	if (depth >= AS_EQUATE_DEPTH_MAX) {
+		zc_error(ctx->diag, &entry->defined_at, "equated symbol cycle at '%s'", entry->name);
+		return -1;
+	}
+
+	/* Evaluates what the symbol was set to, one level deeper. */
+	status = as_eval_depth(ctx, &entry->equ_expr, &value, &entry->defined_at, depth + 1);
+	if (status != 0)
+		return -1;
+
+	/* A difference that did not fold has no single symbol to name. */
+	if (value.minus_symbol != 0) {
+		zc_error(ctx->diag, &entry->defined_at, "cannot represent difference of symbols in different sections");
+		return -1;
+	}
+
+	/* Succeeded: the symbol and the constant. */
+	*target = value.symbol;
+	*offset = value.value;
 	return 0;
 }
 
-/* Resolves every .set symbol. */
-ZC_STUB_STATIC static int
+/* Gives every equated symbol the section and value of what it was set to: 0, or -1 after a diagnostic. */
+static int
 as_finish_equates(
 	struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct as_symbol *symbol;
+	const struct as_symbol *named;
+	unsigned long errors_before;
+	uint32_t target;
+	int64_t offset;
+	size_t index;
+	int status;
 
-	ZC_STUB();
+	errors_before = ctx->diag->error_count;
+
+	/* Resolves each symbol that was set to an expression with a symbol in it. */
+	for (index = 0;
+	     index < ctx->symbols.count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, index);
+		if (!symbol->equated)
+			continue;
+
+		/* Follows the chain; a failure was reported, and the symbol becomes the constant 0 so that its users do not add errors. */
+		status = as_resolve_equated(ctx, (uint32_t)index + 1, &target, &offset, 0);
+		if (status != 0) {
+			symbol->equated = 0;
+			symbol->section = ZC_OBJ_ABS;
+			symbol->value = 0;
+			continue;
+		}
+
+		/* A chain that ends in a constant makes the symbol an absolute one. */
+		if (target == 0) {
+			symbol->equated = 0;
+			symbol->section = ZC_OBJ_ABS;
+			symbol->value = (uint64_t)offset;
+			continue;
+		}
+
+		/* A chain that ends in a label makes the symbol a second name of that place. */
+		named = as_symbol_get(ctx, target);
+		if (!named->defined) {
+			zc_error(ctx->diag, &symbol->defined_at, "symbol '%s' is equated to the undefined symbol '%s'", symbol->name, named->name);
+			symbol->equated = 0;
+			symbol->section = ZC_OBJ_ABS;
+			symbol->value = 0;
+			continue;
+		}
+		symbol->equated = 0;
+		symbol->section = named->section;
+		symbol->value = named->value + (uint64_t)offset;
+	}
+
+	/* Reports whether any equate failed. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: no symbol is equated any more. */
 	return 0;
 }
 
-/* Evaluates every .size expression. */
-ZC_STUB_STATIC static int
+/* Evaluates the .size expressions into the symbols' sizes: 0, or -1 after a diagnostic. */
+static int
 as_finish_sizes(
 	struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct as_symbol *symbol;
+	struct as_expr value;
+	unsigned long errors_before;
+	size_t index;
+	int status;
 
-	ZC_STUB();
+	errors_before = ctx->diag->error_count;
+
+	/* Evaluates the size of every symbol that has one. */
+	for (index = 0;
+	     index < ctx->symbols.count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, index);
+		if (!symbol->has_size_expr)
+			continue;
+
+		/* Evaluates the expression, which is usually "." minus the symbol. */
+		status = as_eval_final(ctx, &symbol->size_expr, &value, &symbol->defined_at);
+		if (status != 0)
+			continue;
+
+		/* A size must be a constant, and not negative. */
+		if (!value.is_constant) {
+			zc_error(ctx->diag, &symbol->defined_at, "size of '%s' is not a constant", symbol->name);
+			continue;
+		}
+		if (value.value < 0) {
+			zc_error(ctx->diag, &symbol->defined_at, "size of '%s' is negative", symbol->name);
+			continue;
+		}
+		symbol->size = (uint64_t)value.value;
+	}
+
+	/* Reports whether any size failed. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: every size is known. */
 	return 0;
 }
 
-/* Writes the symbols into the object, locals first. */
-ZC_STUB_STATIC static void
+/* Writes the symbols into the object: file, sections, locals, globals and weak ones, then undefined ones. */
+static void
 as_emit_symbols(
 	struct as_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct as_symbol *symbol;
+	size_t index;
+	uint32_t section_count;
+	uint32_t symbol_index;
 
-	ZC_STUB();
+	/* Makes room for the section symbols that relocations will name. */
+	section_count = (uint32_t)ctx->obj->sections.count;
+	ctx->section_symbols = zc_xcalloc(section_count, sizeof(uint32_t));
+
+	/* Writes the file symbol first, when a .file named one. */
+	if (ctx->file_symbol != NULL)
+		zc_obj_add_symbol(ctx->obj, ctx->file_symbol, ZC_STB_LOCAL, ZC_STT_FILE, ZC_OBJ_ABS, 0, 0);
+
+	/* Writes one nameless section symbol per section, in section order. */
+	for (index = 1;
+	     index < section_count;
+	     index++) {
+		symbol_index = zc_obj_add_symbol(ctx->obj, "", ZC_STB_LOCAL, ZC_STT_SECTION, (uint32_t)index, 0, 0);
+		ctx->section_symbols[index] = symbol_index;
+	}
+
+	/* Writes the local symbols, and the temporary ones a relocation needs by name. */
+	for (index = 0;
+	     index < ctx->symbols.count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, index);
+		if (!symbol->defined)
+			continue;
+		if (symbol->equated)
+			continue;
+		if (symbol->binding != ZC_STB_LOCAL)
+			continue;
+		if (symbol->temporary && !symbol->keep)
+			continue;
+		as_emit_one_symbol(ctx, symbol, ZC_STB_LOCAL);
+	}
+
+	/* Writes the global and weak symbols, defined or declared. */
+	for (index = 0;
+	     index < ctx->symbols.count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, index);
+		if (symbol->temporary)
+			continue;
+		if (symbol->equated)
+			continue;
+		if (symbol->binding == ZC_STB_LOCAL)
+			continue;
+		as_emit_one_symbol(ctx, symbol, symbol->binding);
+	}
+
+	/* Writes the symbols that were only used, as undefined global ones. */
+	for (index = 0;
+	     index < ctx->symbols.count;
+	     index++) {
+		symbol = zc_vec_at(&ctx->symbols, index);
+		if (symbol->temporary)
+			continue;
+		if (symbol->defined)
+			continue;
+		if (!symbol->referenced)
+			continue;
+		if (symbol->binding != ZC_STB_LOCAL)
+			continue;
+		as_emit_one_symbol(ctx, symbol, ZC_STB_GLOBAL);
+	}
 }
 
-/* Returns the section symbol of an object section, creating it. */
-ZC_STUB_STATIC static uint32_t
+/* Writes one symbol into the object and remembers its index. */
+static void
+as_emit_one_symbol(
+	struct as_ctx *ctx,
+	struct as_symbol *symbol,
+	unsigned binding)
+{
+	struct zc_obj_symbol *written;
+	uint32_t section;
+	uint64_t value;
+	uint32_t symbol_index;
+
+	/* An undefined symbol has no section and no value. */
+	section = ZC_OBJ_UNDEF;
+	value = 0;
+	if (symbol->defined) {
+		section = symbol->section;
+		value = symbol->value;
+	}
+
+	/* Adds the symbol and fills in the visibility, which the adder leaves at the default. */
+	symbol_index = zc_obj_add_symbol(ctx->obj, symbol->name, binding, symbol->type, section, value, symbol->size);
+	written = zc_obj_symbol_at(ctx->obj, symbol_index);
+	written->visibility = symbol->visibility;
+
+	/* Remembers where the symbol went, for the relocations that name it. */
+	symbol->obj_index = symbol_index;
+}
+
+/* Returns the index of the section symbol of a section. */
+static uint32_t
 as_section_symbol(
 	struct as_ctx *ctx,
 	uint32_t section)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(section);
+	/* A section outside the table is a bug of the caller. */
+	if (section >= ctx->obj->sections.count)
+		zc_internal_error(__FILE__, __LINE__, "section symbol of a bad section");
 
-	ZC_STUB();
-	return 0;
+	/* Succeeded: the index written by as_emit_symbols. */
+	return ctx->section_symbols[section];
 }
 
-/* Patches a fixup that resolved inside the object, or makes it a relocation. */
-ZC_STUB_STATIC static int
+/* Resolves one fixup into bytes or a relocation: 0, or -1 after a diagnostic. */
+static int
 as_resolve_fixup(
 	struct as_ctx *ctx,
 	const struct as_pending_fixup *pending)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(pending);
+	const struct as_fixup *fixup;
+	const struct as_symbol *symbol;
+	const struct as_symbol *minus;
+	struct zc_obj_section *section;
+	struct as_expr expr;
+	struct as_fixup converted;
+	unsigned char *place;
+	uint64_t value;
+	uint32_t relocation_type;
+	int64_t addend;
+	int local_definition;
+	int status;
 
-	ZC_STUB();
+	fixup = &pending->fixup;
+	section = zc_obj_section_at(ctx->obj, pending->section);
+
+	/* A fixup must lie inside the bytes already written. */
+	if (fixup->offset + fixup->size > section->data.length)
+		zc_internal_error(__FILE__, __LINE__, "fixup is outside its section");
+	place = section->data.data + fixup->offset;
+
+	/* Evaluates the expression with the equated symbols and same-section differences folded. */
+	status = as_eval_final(ctx, &fixup->expr, &expr, &pending->loc);
+	if (status != 0)
+		return -1;
+
+	/* A constant is written into the bytes by the target, which checks its range. */
+	if (expr.is_constant) {
+		if (fixup->pc_relative) {
+			zc_error(ctx->diag, &pending->loc, "absolute value in a PC-relative field");
+			return -1;
+		}
+		ctx->loc = pending->loc;
+		status = ctx->ops->apply_fixup(ctx, fixup, place, expr.value);
+		if (status < 0)
+			return -1;
+		if (status > 0) {
+			zc_error(ctx->diag, &pending->loc, "cannot relocate a constant");
+			return -1;
+		}
+		return 0;
+	}
+
+	/* A difference of two symbols: the second must be a label of this very section. */
+	if (expr.minus_symbol != 0) {
+		minus = as_symbol_get(ctx, expr.minus_symbol);
+		symbol = as_symbol_get(ctx, expr.symbol);
+		if (!minus->defined || minus->section != pending->section) {
+			zc_error(ctx->diag, &pending->loc, "cannot represent difference of symbols in different sections");
+			return -1;
+		}
+
+		/* The difference is the distance from the place to the first symbol, as a PC-relative relocation. */
+		relocation_type = ctx->ops->data_reloc(fixup->size, 1, 0);
+		if (relocation_type == 0) {
+			zc_error(ctx->diag, &pending->loc, "no relocation for this data size");
+			return -1;
+		}
+		converted = *fixup;
+		converted.reloc_type = relocation_type;
+		converted.pc_relative = 1;
+		addend = (int64_t)((uint64_t)expr.value + fixup->offset - minus->value);
+		as_relocate_symbol(ctx, pending->section, &converted, symbol, addend);
+		return 0;
+	}
+
+	/* A symbol plus a constant. */
+	symbol = as_symbol_get(ctx, expr.symbol);
+
+	/* A temporary label that was never defined was already reported. */
+	if (symbol->temporary && !symbol->defined)
+		return -1;
+
+	/* A PC-relative reference to a local label of the same section is resolved here, unless the target keeps it as a relocation. */
+	if (fixup->pc_relative &&
+	    symbol->defined &&
+	    symbol->section == pending->section) {
+		local_definition = as_symbol_is_local_definition(symbol);
+		if (local_definition) {
+			value = symbol->value + (uint64_t)expr.value - fixup->offset;
+			ctx->loc = pending->loc;
+			status = ctx->ops->apply_fixup(ctx, fixup, place, (int64_t)value);
+			if (status < 0)
+				return -1;
+			if (status == 0)
+				return 0;
+		}
+	}
+
+	/* Everything else becomes a relocation against the symbol, or its section. */
+	as_relocate_symbol(ctx, pending->section, fixup, symbol, expr.value);
+
+	/* Succeeded: the fixup is a relocation. */
 	return 0;
 }
 
-/* Adds one relocation to the object. */
-ZC_STUB_STATIC static void
+/* Emits the relocation of a fixup against a symbol: a local definition is named by its section symbol and offset. */
+static void
+as_relocate_symbol(
+	struct as_ctx *ctx,
+	uint32_t section,
+	const struct as_fixup *fixup,
+	const struct as_symbol *symbol,
+	int64_t addend)
+{
+	uint32_t section_symbol;
+	int local_definition;
+	int keeps_symbol;
+
+	/* Asks whether the symbol is a local label, and whether the target needs the label itself in the table. */
+	local_definition = as_symbol_is_local_definition(symbol);
+	keeps_symbol = 0;
+	if ((fixup->flags & AS_FIXUP_KEEP_SYMBOL) != 0)
+		keeps_symbol = 1;
+
+	/* A local definition is named by its section's symbol, unless the target wants the label itself. */
+	if (local_definition && !keeps_symbol) {
+		section_symbol = as_section_symbol(ctx, symbol->section);
+		as_emit_relocation(ctx, section, fixup, section_symbol, (int64_t)((uint64_t)addend + symbol->value));
+		return;
+	}
+
+	/* Any other symbol is named itself. */
+	as_emit_relocation(ctx, section, fixup, symbol->obj_index, addend);
+}
+
+/* Adds one relocation to a section of the object. */
+static void
 as_emit_relocation(
 	struct as_ctx *ctx,
 	uint32_t section,
@@ -349,22 +1431,33 @@ as_emit_relocation(
 	uint32_t symbol,
 	int64_t addend)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(section);
-	ZC_UNUSED_PARAMETER(fixup);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(addend);
-
-	ZC_STUB();
+	/* The relocation sits at the fixup's offset and has the type its encoder chose. */
+	zc_obj_add_reloc(ctx->obj, section, fixup->offset, fixup->reloc_type, symbol, addend);
 }
 
-/* Tells whether a symbol is a local definition that fixups may resolve against. */
-ZC_STUB_STATIC static int
+/* Tells whether the symbol is defined here and is local: temporary or local binding. */
+static int
 as_symbol_is_local_definition(
 	const struct as_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
+	/* An undefined symbol is defined nowhere. */
+	if (!symbol->defined)
+		return 0;
 
-	ZC_STUB();
-	return 0;
+	/* An absolute or common symbol has no place in a section. */
+	if (symbol->section == ZC_OBJ_ABS ||
+	    symbol->section == ZC_OBJ_COMMON ||
+	    symbol->section == ZC_OBJ_UNDEF)
+		return 0;
+
+	/* The assembler's own labels are always local. */
+	if (symbol->temporary)
+		return 1;
+
+	/* A global or weak symbol may be replaced at link time. */
+	if (symbol->binding != ZC_STB_LOCAL)
+		return 0;
+
+	/* Succeeded: a local label. */
+	return 1;
 }
