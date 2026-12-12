@@ -348,6 +348,7 @@ void job_server_start(const char *inherited, int jobs_on_command_line);
 const char *job_server_flags(void);
 void job_server_finish(void);
 char *job_shell_output(const char *command, int *status);
+void job_reset_child_signal(void);
 void job_install_signals(void);
 
 #endif

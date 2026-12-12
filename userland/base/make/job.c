@@ -38,10 +38,20 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The byte that stands for one job in the jobserver's pipe. */
 #define JOB_TOKEN '+'
+
+/*
+ * How many times a wait for a child that failed, other than by an
+ * interruption, is tried again before make stops, and the pause before
+ * each try.  A failure that passes is waited out; one that stays stops
+ * make rather than leaving the walk asking again for ever.
+ */
+#define REAP_ATTEMPTS 10
+#define REAP_PAUSE_NANOSECONDS 10000000L
 
 /*
  * A recipe that is running: its target, its lines and the variables they
@@ -130,6 +140,8 @@ static void inherit_server(const char *inherited);
 static void create_server(void);
 static void wait_for_token(void);
 static void reap(int block);
+static size_t children_running(void);
+static void children_lost(const char *reason);
 static void child_ended(pid_t child, int raw_status);
 static void remember_target(struct job *job);
 static int target_changed(const struct job *job);
@@ -407,6 +419,33 @@ job_shell_output(
 
 	/* Succeeded: the output; the status is stored. */
 	return text;
+}
+
+/*
+ * Sets SIGCHLD back to its default action and lets it through.
+ *
+ * A make started with SIGCHLD ignored, or with SA_NOCLDWAIT, would have
+ * its children taken by the system, so that a wait for them fails; one
+ * started with SIGCHLD blocked would not see the end of a child while it
+ * waits for a token.  GNU make does the same when it starts.
+ */
+void
+job_reset_child_signal(
+	void)
+{
+	struct sigaction action;
+	sigset_t unblock;
+
+	/* The default action, without the flags the parent may have left. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = SIG_DFL;
+	sigemptyset(&action.sa_mask);
+	sigaction(SIGCHLD, &action, NULL);
+
+	/* Takes SIGCHLD out of the mask the parent left. */
+	sigemptyset(&unblock);
+	sigaddset(&unblock, SIGCHLD);
+	sigprocmask(SIG_UNBLOCK, &unblock, NULL);
 }
 
 /*
@@ -700,6 +739,7 @@ wait_for_token(
 	ssize_t count;
 	char token;
 	int descriptor;
+	int copy;
 
 	/* The end of a child closes the copy; it interrupts the read too. */
 	memset(&action, 0, sizeof(action));
@@ -711,8 +751,24 @@ wait_for_token(
 
 	/* Makes the copy while a child's end cannot close it half made. */
 	sigprocmask(SIG_BLOCK, &block, &saved);
-	token_descriptor = dup(server_read);
+	copy = fcntl(server_read, F_DUPFD_CLOEXEC, 0);
+	token_descriptor = copy;
 	sigprocmask(SIG_SETMASK, &saved, NULL);
+
+	/*
+	 * Without a copy there is nothing to read that a child's end could
+	 * stop, so this wait is for the end of a child alone; the next walk
+	 * asks for the token again.
+	 */
+	if (copy < 0) {
+		/* Puts back the handler from before the wait; the mask is back already. */
+		sigaction(SIGCHLD, &previous, NULL);
+
+		/* The end of a child, then any others that ended with it. */
+		reap(1);
+		reap(0);
+		return;
+	}
 
 	/* A child that ended before the copy was made is taken now. */
 	reap(0);
@@ -742,31 +798,134 @@ wait_for_token(
 	reap(0);
 }
 
-/* Takes the ends of children: one, waiting for it (block), or all that ended. */
+/*
+ * Takes the ends of children: one, waiting for it (block), or all that
+ * ended.  With block it returns only after taking a child.  A wait that
+ * fails while a recipe's child runs stops make: the walk would otherwise
+ * ask again at once, for ever, for an end that does not come.
+ */
 static void
 reap(
 	int block)
 {
+	struct timespec delay;
 	pid_t child;
+	size_t running;
 	int raw_status;
 	int options;
+	int error;
+	int failures;
 
-	/* Takes each child that ended; only one when waiting. */
+	/* Waiting takes one child; otherwise each that has ended, without waiting. */
 	options = WNOHANG;
 	if (block)
 		options = 0;
+
+	/* Takes each child that ended; only one when waiting. */
+	failures = 0;
 	for (;;) {
+		/* Takes, or waits for, the end of any child, keeping why a wait failed. */
 		child = waitpid((pid_t)-1, &raw_status, options);
-		if (child < 0 && errno == EINTR)
+		error = 0;
+		if (child < 0)
+			error = errno;
+
+		/* An interrupted wait waits again. */
+		if (child < 0 && error == EINTR)
 			continue;
-		if (child <= 0)
+
+		/* Without block, no other child has ended yet. */
+		if (child == 0 && !block)
 			return;
 
+		/*
+		 * No child is left: the end of the walk's children, unless one
+		 * of them still runs, or this wait had to take one.
+		 */
+		if (child < 0 && error == ECHILD) {
+			running = children_running();
+			if (running > 0)
+				children_lost(strerror(error));
+
+			/* A wait that had to take a child cannot go on without one. */
+			if (block)
+				children_lost(strerror(error));
+
+			/* Every child of the walk has been taken. */
+			return;
+		}
+
+		/* Any other failure, which may pass, is tried again after a pause, a few times. */
+		if (child <= 0 && failures < REAP_ATTEMPTS) {
+			failures++;
+			delay.tv_sec = 0;
+			delay.tv_nsec = REAP_PAUSE_NANOSECONDS;
+			nanosleep(&delay, NULL);
+			continue;
+		}
+
+		/* A failure that stays stops make; a blocking wait that returns no child is one. */
+		if (child < 0)
+			children_lost(strerror(error));
+		else if (child == 0)
+			children_lost("no child ended");
+
 		/* Moves the child's job on. */
+		failures = 0;
 		child_ended(child, raw_status);
 		if (block)
 			return;
 	}
+}
+
+/* Counts the recipes whose command is running in a child. */
+static size_t
+children_running(
+	void)
+{
+	struct job *job;
+	size_t count;
+
+	/* Each job whose child has not been taken. */
+	count = 0;
+	for (job = jobs; job != NULL; job = job->next) {
+		if (job->child > 0)
+			count++;
+	}
+
+	/* Succeeded: the number of children make still waits for. */
+	return count;
+}
+
+/* Stops make for a wait that failed, naming the children it still waited for. */
+static void
+children_lost(
+	const char *reason)
+{
+	struct buffer names;
+	struct job *job;
+	char number[32];
+
+	/* Lists each running child: its process and the target it makes. */
+	memset(&names, 0, sizeof(names));
+	for (job = jobs; job != NULL; job = job->next) {
+		if (job->child <= 0)
+			continue;
+
+		/* Its process number, then its target's name in parentheses. */
+		snprintf(number, sizeof(number), " %ld", (long)job->child);
+		buffer_add_string(&names, number);
+		buffer_add_string(&names, " (");
+		buffer_add_string(&names, job->target->name);
+		buffer_add_string(&names, ")");
+	}
+
+	/* Names them, when there are any. */
+	if (names.length > 0)
+		make_message("children whose end did not come:%s", buffer_text(&names));
+
+	/* Stops make with what the wait reported. */
+	make_fatal("wait: %s", reason);
 }
 
 /*

@@ -146,6 +146,9 @@ main(
 	int error;
 	int failed;
 
+	/* The end of each child reaches make, whatever the parent left set. */
+	job_reset_child_signal();
+
 	/* The level from a make above this one. */
 	memset(&request, 0, sizeof(request));
 	make_options.print_directory = -1;
