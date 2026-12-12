@@ -247,10 +247,13 @@ struct tcp_socket {
 	 * end sends is the millisecond clock plus ts_offset, a value of the
 	 * four-tuple (section 7.1); ts_recent is the peer's TSval to echo,
 	 * taken at ts_recent_ticks (PAWS no longer trusts one 24 days old).
+	 * ts_last_sent is the latest TSval stamped: a segment never carries
+	 * an earlier one (section 5.4), whichever processor's clock stamps it.
 	 */
 	uint8_t ts_offered;
 	uint8_t ts_on;
 	uint32_t ts_offset;
+	atomic_uint_t ts_last_sent;
 	uint32_t ts_recent;
 	uint64_t ts_recent_ticks;
 	/* The order the next resend of a loss takes (tcp_pending.resend_order). */

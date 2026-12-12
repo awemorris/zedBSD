@@ -349,11 +349,16 @@ Each step builds and is checked on its own.
   `ts_recent`, `ts_recent_ticks`, `ts_offset`.  The TSval is a millisecond
   clock plus `ts_offset`, a keyed hash of the four-tuple (the initial
   sequence number's key, RFC 7323 section 7.1), so a later connection of
-  the same four-tuple goes on from where the last one's TSval stood.  Once
+  the same four-tuple goes on from where the last one's TSval stood; a
+  stamp is never earlier than the connection's last (`ts_last_sent`, by
+  compare and exchange, as the segments are stamped without the socket
+  lock on more than one processor).  Once
   on, every segment but a reset carries the option (two NOPs, kind 8): the
   12 bytes come off `send_mss` (and off the size a Packet Too Big sets), and
   an acknowledgement carries at most 3 SACK blocks.  PAWS drops a segment
-  whose TSval is older than `ts_recent` unless that is 24 days old (counted
+  whose TSval is older than `ts_recent` by more than a millisecond (Linux's
+  `TCP_PAWS_WINDOW`: a peer stamps its segments on several processors)
+  unless that is 24 days old (counted
   as `paws_drops`; one with data or a FIN is answered by an
   acknowledgement); a segment that starts at or before `RCV.NXT` renews
   `ts_recent`.  RTTM: where Karn's rule leaves an acknowledgement no sample,

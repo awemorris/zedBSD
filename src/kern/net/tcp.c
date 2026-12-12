@@ -188,6 +188,16 @@
 #define TCP_PAWS_IDLE kern_ms_to_ticks(24ULL * 24U * 60U * 60U * 1000U)
 
 /*
+ * Value referenced:
+ * Linux 6.12 include/net/tcp.h (TCP_PAWS_WINDOW): PAWS rejects a TSval
+ * only when it is more than one tick of the peer's clock older than
+ * TS.Recent.  A peer whose segments are made on several processors may
+ * send one stamped just before the millisecond after one stamped just
+ * after it.
+ */
+#define TCP_PAWS_WINDOW 1U
+
+/*
  * The longest round trip the echo of a timestamp gives a sample of, in
  * milliseconds: a minute, the longest timeout, so an echo of a sending
  * long ago (an idle connection's old TS.Recent at the peer) gives none,
@@ -816,6 +826,7 @@ static unsigned tcp_sack_blocks(struct tcp_endpoint *endpoint, uint32_t blocks[T
 static int tcp_timestamp_option(const struct tcp_wire *tcp, size_t header_length, uint32_t *value, uint32_t *echo);
 static uint32_t tcp_timestamp_offset(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_timestamp_now(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_timestamp_stamp(struct tcp_endpoint *endpoint);
 static int tcp_paws_rejects_locked(struct tcp_endpoint *endpoint, uint32_t sequence, uint32_t value);
 static uint32_t tcp_segment_window_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp);
 static uint32_t tcp_initial_window(uint32_t mss);
@@ -3711,7 +3722,7 @@ tcp_output_segment(
 		option[1] = TCP_OPTION_NOP;
 		option[2] = TCP_OPTION_TIMESTAMP;
 		option[3] = TCP_TIMESTAMP_LENGTH;
-		wire_put32(option + 4U, tcp_timestamp_now(endpoint));
+		wire_put32(option + 4U, tcp_timestamp_stamp(endpoint));
 		wire_put32(option + 8U, endpoint->tcp.ts_recent);
 		at = TCP_TIMESTAMP_BYTES;
 	}
@@ -4996,14 +5007,48 @@ tcp_timestamp_now(
 }
 
 /*
+ * Gives the TSval a segment of the connection carries: the clock, but never
+ * earlier than the last one stamped (RFC 7323 section 5.4 asks the values
+ * sent to be monotonic), which stamps made on processors whose clocks
+ * differ a little would otherwise break.  Taken without the socket lock,
+ * by compare and exchange.  Two segments stamped at once by two senders
+ * may still reach the device the other way round; the peer's PAWS allows
+ * a millisecond for that (TCP_PAWS_WINDOW).
+ */
+static uint32_t
+tcp_timestamp_stamp(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned last;
+	uint32_t value;
+	int later;
+	int swapped;
+
+	/* The clock now, against the last one stamped. */
+	value = tcp_timestamp_now(endpoint);
+	last = atomic_load_acquire(&endpoint->tcp.ts_last_sent);
+	for (;;) {
+		/* Not later than the last: the last again. */
+		later = tcp_sequence_before(last, value);
+		if (!later)
+			return last;
+
+		/* Later: it becomes the last, unless another stamp moved it meanwhile. */
+		swapped = atomic_compare_exchange(&endpoint->tcp.ts_last_sent, &last, value);
+		if (swapped)
+			return value;
+	}
+}
+
+/*
  * Tells whether PAWS (RFC 7323 section 5.3) rejects a segment that
- * carries a TSval older than TS.Recent (compared modulo 2^32, as sequence
- * numbers are), unless TS.Recent has not been renewed for 24 days
- * (section 5.5); net.tcpstats counts a rejected one.  A segment accepted
- * that starts at or before the next byte expected renews TS.Recent
- * (section 4.3), so the echo answers the segment that moved the
- * acknowledgement and never one held ahead of a gap.  The caller holds the
- * socket lock.
+ * carries a TSval older than TS.Recent by more than TCP_PAWS_WINDOW
+ * (compared modulo 2^32, as sequence numbers are), unless TS.Recent has
+ * not been renewed for 24 days (section 5.5); net.tcpstats counts a
+ * rejected one.  A segment accepted that starts at or before the next
+ * byte expected renews TS.Recent (section 4.3), never back to an older
+ * TSval, so the echo answers the segment that moved the acknowledgement
+ * and never one held ahead of a gap.  The caller holds the socket lock.
  */
 static int
 tcp_paws_rejects_locked(
@@ -5012,22 +5057,24 @@ tcp_paws_rejects_locked(
 	uint32_t value)
 {
 	uint64_t now;
+	int too_old;
 	int older;
 	int stale;
 	int renews;
 
-	/* An older TSval against a TS.Recent still valid. */
+	/* A TSval older by more than the window against a TS.Recent still valid. */
 	now = sched_ticks();
-	older = tcp_sequence_before(value, endpoint->tcp.ts_recent);
+	too_old = tcp_sequence_before(value + TCP_PAWS_WINDOW, endpoint->tcp.ts_recent);
 	stale = now - endpoint->tcp.ts_recent_ticks > TCP_PAWS_IDLE;
-	if (older && !stale) {
+	if (too_old && !stale) {
 		endpoint->tcp.counters.paws_drops++;
 		return 1;
 	}
 
-	/* TS.Recent from the segment the next acknowledgement answers. */
+	/* TS.Recent from the segment the next acknowledgement answers, not set back. */
+	older = tcp_sequence_before(value, endpoint->tcp.ts_recent);
 	renews = tcp_sequence_at_or_before(sequence, endpoint->tcp.receive_next);
-	if (renews) {
+	if (renews && (!older || stale)) {
 		endpoint->tcp.ts_recent = value;
 		endpoint->tcp.ts_recent_ticks = now;
 	}
@@ -8818,6 +8865,7 @@ tcp_connect(
 	endpoint->tcp.ts_recent = 0;
 	endpoint->tcp.ts_recent_ticks = 0;
 	endpoint->tcp.ts_offset = tcp_timestamp_offset(endpoint);
+	atomic_store_release(&endpoint->tcp.ts_last_sent, tcp_timestamp_now(endpoint));
 	endpoint->tcp.eifel_state = TCP_EIFEL_NONE;
 
 	/* A new connection measures its own round trip (ws220-p004). */
@@ -10762,6 +10810,7 @@ tcp_passive_syn(
 		child->tcp.ts_recent = timestamp;
 		child->tcp.ts_recent_ticks = sched_ticks();
 		child->tcp.ts_offset = tcp_timestamp_offset(child);
+		atomic_store_release(&child->tcp.ts_last_sent, tcp_timestamp_now(child));
 	}
 
 	/* The initial sequence number, from the clock and the four-tuple just set. */
@@ -13978,8 +14027,8 @@ tcp_eifel_resend_locked(
 	if (endpoint->tcp.eifel_state != TCP_EIFEL_ARMED)
 		return;
 
-	/* Its time and its end. */
-	endpoint->tcp.eifel_ts = tcp_timestamp_now(endpoint);
+	/* Its time (stamped as a segment is, so the resend's is no earlier) and its end. */
+	endpoint->tcp.eifel_ts = tcp_timestamp_stamp(endpoint);
 	endpoint->tcp.eifel_end = end;
 	endpoint->tcp.eifel_state = TCP_EIFEL_SENT;
 }
