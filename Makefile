@@ -134,3 +134,6 @@ disk: vmunix rootfs firmware bootloader
 
 # Foreign targets. (targets: keiland-linux, keiland-linux-install, keiland-freebsd, keiland-freebsd-install)
 include mk/foreign.mk
+
+# Cross targets.
+include mk/cross-env.mk
