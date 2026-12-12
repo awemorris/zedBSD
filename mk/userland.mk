@@ -236,11 +236,15 @@ $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stam
 # writes (mk/cross-env.mk).  They are made once, before any of those
 # packages' own makes, so that two packages made at the same time do not
 # write them at the same time.
+# The root build's own make has finished the sysroot before this make runs,
+# so the entry points follow it without cross-env's recursion.
+include mk/cross-env.mk
+
 EXTERNAL_PROGRAM_DIRS := $(filter userland/packages/%,$(ALL_PROGRAM_DIRS))
 EXTERNAL_PROGRAM_STAMPS := $(foreach d,$(EXTERNAL_PROGRAM_DIRS),$(BUILD)/packages/$(notdir $(patsubst %/,%,$(d)))/.stamp)
 
 .PHONY: packages-cross-toolchain
-packages-cross-toolchain: cross-env
+packages-cross-toolchain: $(CROSS_ENV_MESON_STAMP)
 	@:
 
 $(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
