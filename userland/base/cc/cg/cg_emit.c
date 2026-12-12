@@ -19,17 +19,43 @@
 #include <stdint.h>
 
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "ir/ir.h"
 #include "cg/cg.h"
 
-ZC_STUB_STATIC static const char *data_section(const struct ir_symbol *symbol);
-ZC_STUB_STATIC static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, struct zc_buf *out);
-ZC_STUB_STATIC static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
-ZC_STUB_STATIC static void emit_bytes(const unsigned char *bytes, uint64_t length, struct zc_buf *out);
-ZC_STUB_STATIC static void emit_reloc_word(const struct ir_module *module, const struct ir_data_reloc *reloc, struct zc_buf *out);
-ZC_STUB_STATIC static unsigned log2_align(unsigned align);
-ZC_STUB_STATIC static const char *type_marker(const struct ir_module *module);
+/*
+ * The kinds of section a symbol can be placed in; each fixes the flags and
+ * whether the section holds bytes in the file.
+ */
+#define SECTION_CODE	0U	/* "ax", bytes */
+#define SECTION_DATA	1U	/* "aw", bytes */
+#define SECTION_RODATA	2U	/* "a", bytes */
+#define SECTION_BSS	3U	/* "aw", no bytes */
+#define SECTION_TDATA	4U	/* "awT", bytes */
+#define SECTION_TBSS	5U	/* "awT", no bytes */
+
+/*
+ * The length of a run of zero bytes from which on an object's bytes are
+ * written as one .zero line instead of .byte lines.
+ */
+#define ZERO_RUN_MINIMUM	16U
+
+/*
+ * How many bytes one .byte line holds at most.
+ */
+#define BYTES_PER_LINE		16U
+
+static const char *data_section(const struct ir_symbol *symbol);
+static unsigned data_kind(const struct ir_symbol *symbol);
+static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, struct zc_buf *out);
+static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
+static void emit_bytes(const unsigned char *bytes, uint64_t length, struct zc_buf *out);
+static void emit_reloc_word(const struct ir_module *module, const struct ir_data_reloc *reloc, struct zc_buf *out);
+static unsigned log2_align(unsigned align);
+static const char *type_marker(const struct ir_module *module);
+static uint64_t zero_run_length(const unsigned char *bytes, uint64_t length);
+static void emit_object_body(const struct ir_symbol *symbol, const struct ir_module *module, struct zc_buf *out);
 
 /*
  * Symbol = index + 1.
@@ -40,15 +66,22 @@ cg_emit_symbol_name(
 	uint32_t symbol,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(out);
+	const struct ir_symbol *entry;
 
-	ZC_STUB();
+	/* Zero means no symbol. */
+	if (symbol == 0)
+		zc_internal_error(__FILE__, __LINE__, "name of no symbol");
+
+	/* Writes the name of the symbol that the number plus one stands for. */
+	entry = ir_symbol_at(module, symbol - 1);
+	zc_buf_puts(out, entry->name);
 }
 
 /*
  * ".L<index>.<block>".
+ *
+ * index is the symbol number of the function, as ir_symbol_find returns it.
+ * The label is a name only, with no colon.
  */
 void
 cg_emit_block_label(
@@ -58,15 +91,15 @@ cg_emit_block_label(
 	struct zc_buf *out)
 {
 	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(func_symbol);
-	ZC_UNUSED_PARAMETER(block);
-	ZC_UNUSED_PARAMETER(out);
 
-	ZC_STUB();
+	/* Writes the label name of the block. */
+	zc_buf_printf(out, ".L%lu.%lu", (unsigned long)func_symbol, (unsigned long)block);
 }
 
 /*
- * ".L<index>.<kind><number>", e.g.
+ * ".L<index>.<kind><number>", e.g. ".L12.j0".
+ *
+ * A kind letter keeps the label apart from the block labels, which have none.
  */
 void
 cg_emit_local_label(
@@ -77,16 +110,15 @@ cg_emit_local_label(
 	struct zc_buf *out)
 {
 	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(func_symbol);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(number);
-	ZC_UNUSED_PARAMETER(out);
 
-	ZC_STUB();
+	/* Writes the label name of the function-local label. */
+	zc_buf_printf(out, ".L%lu.%c%lu", (unsigned long)func_symbol, kind, (unsigned long)number);
 }
 
 /*
  * Writes the section, alignment, linkage, type and label lines that open a function.
+ *
+ * symbol is the symbol number of the function, as ir_symbol_find returns it.
  */
 void
 cg_emit_function_begin(
@@ -94,11 +126,27 @@ cg_emit_function_begin(
 	uint32_t symbol,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(out);
+	const struct ir_symbol *entry;
+	const char *section;
+	const char *marker;
 
-	ZC_STUB();
+	/* Chooses the section: the one the function names, or the code section. */
+	entry = ir_symbol_at(module, symbol);
+	section = entry->section;
+	if (section == NULL)
+		section = ".text";
+
+	/* Switches to the section and says how the symbol is linked. */
+	emit_section_switch(module, section, SECTION_CODE, out);
+	emit_linkage(module, entry, entry->name, out);
+
+	/* Marks the symbol as a function. */
+	marker = type_marker(module);
+	zc_buf_printf(out, "\t.type %s, %sfunction\n", entry->name, marker);
+
+	/* Aligns the entry to 16 bytes and puts the label of the function. */
+	zc_buf_puts(out, "\t.p2align 4\n");
+	zc_buf_printf(out, "%s:\n", entry->name);
 }
 
 /*
@@ -110,15 +158,17 @@ cg_emit_function_end(
 	uint32_t symbol,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(out);
+	const struct ir_symbol *entry;
 
-	ZC_STUB();
+	/* Records the size of the function as the distance from its label to here. */
+	entry = ir_symbol_at(module, symbol);
+	zc_buf_printf(out, "\t.size %s, .-%s\n", entry->name, entry->name);
 }
 
 /*
  * Writes a defined object: section, linkage, alignment, label, bytes, zero runs and pointer words.
+ *
+ * symbol is the symbol number of the object, as ir_symbol_find returns it.
  */
 void
 cg_emit_data(
@@ -126,11 +176,38 @@ cg_emit_data(
 	uint32_t symbol,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(out);
+	const struct ir_symbol *entry;
+	const char *section;
+	const char *marker;
+	const char *type_name;
+	unsigned kind;
+	unsigned align;
 
-	ZC_STUB();
+	/* Chooses the section the object goes to and switches to it. */
+	entry = ir_symbol_at(module, symbol);
+	section = data_section(entry);
+	kind = data_kind(entry);
+	emit_section_switch(module, section, kind, out);
+	emit_linkage(module, entry, entry->name, out);
+
+	/* Marks the symbol as an object, or as a thread-local one. */
+	marker = type_marker(module);
+	type_name = "object";
+	if (entry->thread_local)
+		type_name = "tls_object";
+
+	zc_buf_printf(out, "\t.type %s, %s%s\n", entry->name, marker, type_name);
+
+	/* Aligns the object and puts its label. */
+	align = log2_align(entry->align);
+	zc_buf_printf(out, "\t.p2align %u\n", align);
+	zc_buf_printf(out, "%s:\n", entry->name);
+
+	/* Writes the contents: zeros for a zero-filled object, bytes and pointer words otherwise. */
+	emit_object_body(entry, module, out);
+
+	/* Records the size of the object. */
+	zc_buf_printf(out, "\t.size %s, %lu\n", entry->name, (unsigned long)entry->size);
 }
 
 /*
@@ -142,42 +219,163 @@ cg_emit_weak_reference(
 	uint32_t symbol,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(out);
+	const struct ir_symbol *entry;
 
-	ZC_STUB();
+	/* Says that the undefined symbol may stay unresolved. */
+	entry = ir_symbol_at(module, symbol);
+	zc_buf_printf(out, "\t.weak %s\n", entry->name);
+}
+
+/* Returns the kind of section an object goes to by its flags and data. */
+static unsigned
+data_kind(
+	const struct ir_symbol *symbol)
+{
+	int is_empty;
+	int has_relocs;
+
+	/* An object with no image bytes is zero-filled. */
+	is_empty = 1;
+	has_relocs = 0;
+	if (symbol->data != NULL) {
+		if (symbol->data->bytes.length != 0)
+			is_empty = 0;
+
+		if (symbol->data->relocs.count != 0)
+			has_relocs = 1;
+	}
+
+	/* A thread-local object goes to a thread-local section; one with a named section keeps its bytes there. */
+	if (symbol->thread_local) {
+		if (symbol->section == NULL && is_empty)
+			return SECTION_TBSS;
+
+		return SECTION_TDATA;
+	}
+
+	/* A named section is filled with bytes even when the object is zero-filled, so no section of its own kind is invented. */
+	if (symbol->section != NULL) {
+		if (symbol->read_only && !has_relocs)
+			return SECTION_RODATA;
+
+		return SECTION_DATA;
+	}
+
+	/* A zero-filled object takes no room in the file. */
+	if (is_empty)
+		return SECTION_BSS;
+
+	/* Constants without pointers are read only; constants with pointers need the dynamic linker to write them first. */
+	if (symbol->read_only && !has_relocs)
+		return SECTION_RODATA;
+
+	/* Succeeded: ordinary writable data. */
+	return SECTION_DATA;
 }
 
 /* Returns the section an object goes to by its flags and data. */
-ZC_STUB_STATIC static const char *
+static const char *
 data_section(
 	const struct ir_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(symbol);
+	unsigned kind;
+	int has_relocs;
 
-	ZC_STUB();
-	return NULL;
+	/* A section named by the program wins. */
+	if (symbol->section != NULL)
+		return symbol->section;
+
+	/* The kind of section tells the standard name of it. */
+	kind = data_kind(symbol);
+	if (kind == SECTION_TBSS)
+		return ".tbss";
+
+	if (kind == SECTION_TDATA)
+		return ".tdata";
+
+	if (kind == SECTION_BSS)
+		return ".bss";
+
+	if (kind == SECTION_RODATA) {
+		if (symbol->string_literal)
+			return ".rodata.str";
+
+		return ".rodata";
+	}
+
+	/* Writable data that holds pointers and is const goes where the dynamic linker can make it read only afterwards. */
+	has_relocs = 0;
+	if (symbol->data != NULL && symbol->data->relocs.count != 0)
+		has_relocs = 1;
+
+	if (symbol->read_only && has_relocs)
+		return ".data.rel.ro";
+
+	/* Succeeded: the ordinary data section. */
+	return ".data";
 }
 
-/* Writes a section directive when the section changes. */
-ZC_STUB_STATIC static void
+/* Writes the directive that switches to a section; it is written for every symbol so that the text of one symbol does not depend on the one before. */
+static void
 emit_section_switch(
 	const struct ir_module *module,
 	const char *section,
 	unsigned kind,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(section);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(out);
+	const char *flags;
+	const char *type_name;
+	const char *marker;
+	int is_code_default;
+	int is_data_default;
+	int is_bss_default;
 
-	ZC_STUB();
+	/* The three common sections have a short directive. */
+	is_code_default = (kind == SECTION_CODE && strcmp(section, ".text") == 0);
+	is_data_default = (kind == SECTION_DATA && strcmp(section, ".data") == 0);
+	is_bss_default = (kind == SECTION_BSS && strcmp(section, ".bss") == 0);
+
+	if (is_code_default) {
+		zc_buf_puts(out, "\t.text\n");
+		return;
+	}
+
+	if (is_data_default) {
+		zc_buf_puts(out, "\t.data\n");
+		return;
+	}
+
+	if (is_bss_default) {
+		zc_buf_puts(out, "\t.bss\n");
+		return;
+	}
+
+	/* Every other section is named with its flags and type. */
+	flags = "aw";
+	type_name = "progbits";
+	if (kind == SECTION_CODE)
+		flags = "ax";
+
+	if (kind == SECTION_RODATA)
+		flags = "a";
+
+	if (kind == SECTION_BSS)
+		type_name = "nobits";
+
+	if (kind == SECTION_TDATA)
+		flags = "awT";
+
+	if (kind == SECTION_TBSS) {
+		flags = "awT";
+		type_name = "nobits";
+	}
+
+	marker = type_marker(module);
+	zc_buf_printf(out, "\t.section %s,\"%s\",%s%s\n", section, flags, marker, type_name);
 }
 
 /* Writes the linkage and visibility directives of a symbol. */
-ZC_STUB_STATIC static void
+static void
 emit_linkage(
 	const struct ir_module *module,
 	const struct ir_symbol *symbol,
@@ -185,59 +383,236 @@ emit_linkage(
 	struct zc_buf *out)
 {
 	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(out);
 
-	ZC_STUB();
+	/* A symbol of internal linkage stays local to the object file: the assembler's default. */
+	if (symbol->linkage == IR_LINK_INTERNAL)
+		return;
+
+	/* A weak definition may be replaced by a strong one; any other is global. */
+	if (symbol->weak)
+		zc_buf_printf(out, "\t.weak %s\n", name);
+	else
+		zc_buf_printf(out, "\t.globl %s\n", name);
+
+	/* Visibility narrows who may bind to the symbol in a shared object. */
+	if (symbol->visibility == ZC_STV_HIDDEN)
+		zc_buf_printf(out, "\t.hidden %s\n", name);
+
+	if (symbol->visibility == ZC_STV_PROTECTED)
+		zc_buf_printf(out, "\t.protected %s\n", name);
+
+	if (symbol->visibility == ZC_STV_INTERNAL)
+		zc_buf_printf(out, "\t.internal %s\n", name);
 }
 
-/* .byte lines and .zero runs. */
-ZC_STUB_STATIC static void
+/* Returns the length of the run of zero bytes at the start of bytes. */
+static uint64_t
+zero_run_length(
+	const unsigned char *bytes,
+	uint64_t length)
+{
+	uint64_t count;
+
+	/* Counts zero bytes up to the first other byte. */
+	count = 0;
+	while (count < length && bytes[count] == 0)
+		count++;
+
+	/* Succeeded: the length of the run. */
+	return count;
+}
+
+/* Writes .byte lines and .zero runs. */
+static void
 emit_bytes(
 	const unsigned char *bytes,
 	uint64_t length,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(out);
+	uint64_t position;
+	uint64_t run;
+	unsigned line_count;
+	int stop;
 
-	ZC_STUB();
+	/* Writes the bytes in order, long zero runs as one line and the rest sixteen at a time. */
+	position = 0;
+	while (position < length) {
+		run = zero_run_length(bytes + position, length - position);
+
+		/* A long run of zeros is one .zero line. */
+		if (run >= ZERO_RUN_MINIMUM) {
+			zc_buf_printf(out, "\t.zero %lu\n", (unsigned long)run);
+			position += run;
+			continue;
+		}
+
+		/* Other bytes go on one .byte line, which ends early where a long zero run begins. */
+		zc_buf_puts(out, "\t.byte ");
+		line_count = 0;
+		stop = 0;
+		while (position < length && line_count < BYTES_PER_LINE && !stop) {
+			run = zero_run_length(bytes + position, length - position);
+			if (run >= ZERO_RUN_MINIMUM) {
+				stop = 1;
+				continue;
+			}
+
+			if (line_count > 0)
+				zc_buf_putc(out, ',');
+
+			zc_buf_printf(out, "0x%02x", (unsigned)bytes[position]);
+			position++;
+			line_count++;
+		}
+
+		zc_buf_putc(out, '\n');
+	}
 }
 
 /* Writes one pointer word of an object with its symbol and addend. */
-ZC_STUB_STATIC static void
+static void
 emit_reloc_word(
 	const struct ir_module *module,
 	const struct ir_data_reloc *reloc,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(reloc);
-	ZC_UNUSED_PARAMETER(out);
+	const struct ir_symbol *target;
+	uint64_t magnitude;
 
-	ZC_STUB();
+	/* Names the symbol the pointer points into. */
+	target = ir_symbol_at(module, reloc->symbol);
+
+	/* A plain address, or the address plus or minus an offset. */
+	if (reloc->addend == 0) {
+		zc_buf_printf(out, "\t.quad %s\n", target->name);
+		return;
+	}
+
+	if (reloc->addend > 0) {
+		magnitude = (uint64_t)reloc->addend;
+		zc_buf_printf(out, "\t.quad %s+%lu\n", target->name, (unsigned long)magnitude);
+		return;
+	}
+
+	magnitude = (uint64_t)0 - (uint64_t)reloc->addend;
+	zc_buf_printf(out, "\t.quad %s-%lu\n", target->name, (unsigned long)magnitude);
 }
 
 /* Returns the base-2 logarithm of a power-of-two alignment. */
-ZC_STUB_STATIC static unsigned
+static unsigned
 log2_align(
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(align);
+	unsigned count;
+	unsigned value;
 
-	ZC_STUB();
-	return 0;
+	/* An object of no stated alignment is placed anywhere. */
+	if (align == 0)
+		return 0;
+
+	/* An alignment is a power of two. */
+	if ((align & (align - 1)) != 0)
+		zc_internal_error(__FILE__, __LINE__, "alignment that is not a power of two");
+
+	/* Counts how often the alignment halves down to one. */
+	count = 0;
+	value = align;
+	while (value > 1) {
+		value >>= 1;
+		count++;
+	}
+
+	/* Succeeded: the exponent. */
+	return count;
 }
 
 /* "@" or "%" (arm64) */
-ZC_STUB_STATIC static const char *
+static const char *
 type_marker(
 	const struct ir_module *module)
 {
-	ZC_UNUSED_PARAMETER(module);
+	/* The arm64 assembler reads @ as a comment, so its type words start with %. */
+	if (module->target->arch == ZC_ARCH_ARM64)
+		return "%";
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the marker of the other targets. */
+	return "@";
+}
+
+/* Writes the contents of an object: zeros for an empty image, otherwise bytes and pointer words in offset order. */
+static void
+emit_object_body(
+	const struct ir_symbol *symbol,
+	const struct ir_module *module,
+	struct zc_buf *out)
+{
+	const struct ir_data *data;
+	const struct ir_data_reloc *reloc;
+	const struct ir_data_reloc *moving_reloc;
+	size_t *order;
+	size_t reloc_count;
+	size_t order_number;
+	size_t scan_number;
+	size_t moving;
+	uint64_t position;
+
+	/* An object with no image is all zeros. */
+	data = symbol->data;
+	if (data == NULL || data->bytes.length == 0) {
+		if (symbol->size != 0)
+			zc_buf_printf(out, "\t.zero %lu\n", (unsigned long)symbol->size);
+
+		return;
+	}
+
+	/* The image must be as long as the object. */
+	if (data->bytes.length != symbol->size)
+		zc_internal_error(__FILE__, __LINE__, "object image is not as long as the object");
+
+	/* Puts the pointer words in offset order; an insertion sort keeps equal offsets in the order they were added and is cheap for the usual sorted list. */
+	reloc_count = data->relocs.count;
+	order = zc_xcalloc(reloc_count + 1, sizeof(size_t));
+	for (order_number = 0;
+	     order_number < reloc_count;
+	     order_number++) {
+		moving = order_number;
+		moving_reloc = zc_vec_at(&data->relocs, moving);
+		scan_number = order_number;
+
+		while (scan_number > 0) {
+			reloc = zc_vec_at(&data->relocs, order[scan_number - 1]);
+			if (reloc->offset <= moving_reloc->offset)
+				break;
+
+			order[scan_number] = order[scan_number - 1];
+			scan_number--;
+		}
+
+		order[scan_number] = moving;
+	}
+
+	/* Writes the bytes between the pointer words and a word of 8 bytes for each pointer. */
+	position = 0;
+	for (order_number = 0;
+	     order_number < reloc_count;
+	     order_number++) {
+		reloc = zc_vec_at(&data->relocs, order[order_number]);
+
+		/* Two pointer words may not overlap, and one must lie inside the image. */
+		if (reloc->offset < position)
+			zc_internal_error(__FILE__, __LINE__, "overlapping pointer words in an object");
+
+		if (reloc->offset + 8 > data->bytes.length)
+			zc_internal_error(__FILE__, __LINE__, "pointer word past the end of an object");
+
+		emit_bytes(data->bytes.data + position, reloc->offset - position, out);
+		emit_reloc_word(module, reloc, out);
+		position = reloc->offset + 8;
+	}
+
+	/* Writes the bytes after the last pointer word. */
+	emit_bytes(data->bytes.data + position, data->bytes.length - position, out);
+
+	/* Releases the order list. */
+	free(order);
 }
