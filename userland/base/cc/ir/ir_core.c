@@ -13,24 +13,98 @@
  * from name to number plus one.  Leaves and switch cases are sorted with an
  * insertion sort, so that equal keys keep an order that does not depend on
  * the host's qsort.
+ *
+ * Ownership: the module arena holds the symbols, their names, data headers,
+ * functions, aggregate layouts, call descriptions and switch tables.  The
+ * growable arrays inside them (data images, relocations, parameters, slots,
+ * block lists, register types) and the blocks themselves are allocated with
+ * malloc and released by ir_module_free.
+ *
+ * Design idea from: the basic-block function structure of [LLVMLR]
+ * "Functions" and "Terminator Instructions", without SSA; the typed integer
+ * widths and signed or unsigned operations of [WASM] 2.3.1 and 2.4.1.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "ir/ir.h"
 
-ZC_STUB_STATIC static struct ir_block *block_alloc(struct ir_func *func);
-ZC_STUB_STATIC static void symbol_index_put(struct ir_module *module, const char *name, uint32_t index);
-ZC_STUB_STATIC static int leaf_compare(const struct ir_agg_leaf *left, const struct ir_agg_leaf *right);
-ZC_STUB_STATIC static void leaves_sort(struct ir_agg_leaf *leaves, unsigned count);
-ZC_STUB_STATIC static void cases_sort(struct ir_case *cases, unsigned count);
-ZC_STUB_STATIC static struct ir_inst *builder_append(struct ir_builder *builder, enum ir_op op, enum ir_type type);
+/*
+ * The text names of the types, in enum ir_type order.
+ */
+static const char *const type_names[] = {
+	"void", "i8", "i16", "i32", "i64", "f32", "f64", "f80", "f128", "blk"
+};
+
+/*
+ * The sizes in bytes of the types, in enum ir_type order; VOID and BLK have
+ * no size of their own.
+ */
+static const unsigned type_sizes[] = {
+	0, 1, 2, 4, 8, 4, 8, 16, 16, 0
+};
+
+/*
+ * The text names of the operations, in enum ir_op order.  The atomic
+ * operations carry a prefix so that the type and the other words of the text
+ * form can follow after dots.
+ */
+static const char *const op_names[] = {
+	"copy", "const", "slotaddr", "globaladdr",
+	"add", "sub", "mul", "sdiv", "udiv", "srem", "urem",
+	"and", "or", "xor", "shl", "lshr", "ashr", "neg", "not",
+	"fadd", "fsub", "fmul", "fdiv", "fneg",
+	"icmp", "fcmp",
+	"sext", "zext", "trunc",
+	"sitofp", "uitofp", "fptosi", "fptoui", "fpext", "fptrunc",
+	"load", "store", "memcpy", "memset", "alloca", "stacksave", "stackrestore",
+	"atomic.load", "atomic.store", "atomic.rmw", "cmpxchg", "fence",
+	"call", "vastart", "vaarg", "vacopy", "vaend",
+	"br", "cbr", "switch", "ret", "unreachable"
+};
+
+/*
+ * The text names of the conditions, in enum ir_cond order.
+ */
+static const char *const cond_names[] = {
+	"eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",
+	"feq", "fne", "flt", "fle", "fgt", "fge"
+};
+
+/*
+ * The text names of the memory orders, in enum ir_memory_order order.
+ */
+static const char *const order_names[] = {
+	"relaxed", "consume", "acquire", "release", "acq_rel", "seq_cst"
+};
+
+/*
+ * The text names of the read-modify-write operations, in enum ir_rmw_op
+ * order.
+ */
+static const char *const rmw_names[] = {
+	"xchg", "add", "sub", "and", "or", "xor"
+};
+
+static struct ir_block *block_alloc(struct ir_func *func);
+static void symbol_index_put(struct ir_module *module, const char *name, uint32_t index);
+static int leaf_compare(const struct ir_agg_leaf *left, const struct ir_agg_leaf *right);
+static void leaves_sort(struct ir_agg_leaf *leaves, unsigned count);
+static void cases_sort(struct ir_case *cases, unsigned count);
+static struct ir_inst *builder_append(struct ir_builder *builder, enum ir_op op, enum ir_type type);
+static struct ir_symbol *symbol_of(const struct ir_module *module, uint32_t index);
 
 /*
  * Initializes an empty module for target.
+ *
+ * target and diag are borrowed.  Every name of the target's runtime
+ * functions becomes an undefined external function symbol marked
+ * discardable, so the numbers of those symbols are the first ones.
  */
 void
 ir_module_init(
@@ -38,11 +112,34 @@ ir_module_init(
 	const struct zc_target *target,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(diag);
+	const char *const *runtime;
+	struct ir_symbol *symbol;
+	uint32_t number;
 
-	ZC_STUB();
+	/* Starts from a clean module that borrows the target and the diagnostic sink. */
+	memset(module, 0, sizeof(*module));
+	module->target = target;
+	module->diag = diag;
+
+	/* Prepares the arena, the symbol list and the name table. */
+	zc_arena_init(&module->arena, 65536);
+	zc_vec_init(&module->symbols, sizeof(struct ir_symbol *));
+	zc_hash_init(&module->symbol_index);
+
+	/* Puts in the runtime functions a back end may call, so every module can name them. */
+	runtime = target->runtime_functions;
+	if (runtime == NULL)
+		return;
+
+	while (*runtime != NULL) {
+		number = ir_symbol_get(module, *runtime, IR_SYM_FUNCTION);
+		symbol = ir_symbol_at(module, number);
+
+		/* Discardable: the output holds the function only if something refers to it. */
+		symbol->discardable = 1;
+
+		runtime++;
+	}
 }
 
 /*
@@ -52,13 +149,54 @@ void
 ir_module_free(
 	struct ir_module *module)
 {
-	ZC_UNUSED_PARAMETER(module);
+	size_t symbol_number;
+	size_t block_number;
+	struct ir_symbol *symbol;
+	struct ir_func *func;
+	struct ir_block *block;
 
-	ZC_STUB();
+	/* Releases what each symbol owns outside the arena. */
+	for (symbol_number = 0;
+	     symbol_number < module->symbols.count;
+	     symbol_number++) {
+		symbol = symbol_of(module, (uint32_t)symbol_number);
+
+		/* The data image and the relocation list of an object. */
+		if (symbol->data != NULL) {
+			zc_buf_free(&symbol->data->bytes);
+			zc_vec_free(&symbol->data->relocs);
+		}
+
+		/* The lists and the blocks of a function. */
+		func = symbol->func;
+		if (func == NULL)
+			continue;
+
+		for (block_number = 0;
+		     block_number < func->blocks.count;
+		     block_number++) {
+			block = *(struct ir_block **)zc_vec_at(&func->blocks, block_number);
+			zc_vec_free(&block->insts);
+			free(block);
+		}
+
+		zc_vec_free(&func->blocks);
+		zc_vec_free(&func->params);
+		zc_vec_free(&func->slots);
+		zc_vec_free(&func->vreg_types);
+	}
+
+	/* Releases the symbol list, the name table and the arena. */
+	zc_vec_free(&module->symbols);
+	zc_hash_free(&module->symbol_index);
+	zc_arena_free(&module->arena);
 }
 
 /*
  * Returns the number of the symbol named name, creating it if absent.
+ *
+ * A new symbol is undefined, external, of default visibility; the name is
+ * copied into the module arena.
  */
 uint32_t
 ir_symbol_get(
@@ -66,12 +204,37 @@ ir_symbol_get(
 	const char *name,
 	enum ir_symbol_kind kind)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(kind);
+	uint32_t number;
+	struct ir_symbol *symbol;
+	struct ir_symbol **slot;
 
-	ZC_STUB();
-	return 0;
+	/* Reuses an existing symbol of the same name; a different kind is a front end bug. */
+	number = ir_symbol_find(module, name);
+	if (number != IR_NONE) {
+		symbol = symbol_of(module, number);
+		if (symbol->kind != kind)
+			zc_internal_error(__FILE__, __LINE__, "symbol requested with another kind");
+
+		return number;
+	}
+
+	/* Creates the symbol in the arena with the defaults of an undefined reference. */
+	symbol = zc_arena_alloc(&module->arena, sizeof(*symbol), 8);
+	symbol->name = zc_arena_strndup(&module->arena, name, strlen(name));
+	symbol->kind = kind;
+	symbol->linkage = IR_LINK_EXTERNAL;
+	symbol->visibility = ZC_STV_DEFAULT;
+
+	/* Appends the symbol to the list; its position is its number. */
+	slot = zc_vec_push(&module->symbols);
+	*slot = symbol;
+	number = (uint32_t)(module->symbols.count - 1);
+
+	/* Records the name so that a later lookup finds the number. */
+	symbol_index_put(module, symbol->name, number);
+
+	/* Succeeded: the number of the new symbol. */
+	return number;
 }
 
 /*
@@ -82,11 +245,17 @@ ir_symbol_find(
 	const struct ir_module *module,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(name);
+	void *value;
+	uintptr_t stored;
 
-	ZC_STUB();
-	return 0;
+	/* The table holds the number plus one, so that a missing key is not a number. */
+	value = zc_hash_get(&module->symbol_index, name, strlen(name));
+	if (value == NULL)
+		return IR_NONE;
+
+	/* Succeeded: undoes the plus one. */
+	stored = (uintptr_t)value;
+	return (uint32_t)(stored - 1);
 }
 
 /*
@@ -97,11 +266,12 @@ ir_symbol_at(
 	const struct ir_module *module,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(index);
+	/* A number from nowhere is a bug of the caller. */
+	if (index >= module->symbols.count)
+		zc_internal_error(__FILE__, __LINE__, "symbol number out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the symbol of that number. */
+	return symbol_of(module, index);
 }
 
 /*
@@ -111,29 +281,49 @@ uint32_t
 ir_symbol_count(
 	const struct ir_module *module)
 {
-	ZC_UNUSED_PARAMETER(module);
-
-	ZC_STUB();
-	return 0;
+	/* The list holds exactly the symbols. */
+	return (uint32_t)module->symbols.count;
 }
 
 /*
- * Returns the number of a runtime function symbol the module was initialized with (memcpy, memset, the binary128 helpers).
+ * Returns the number of a runtime function symbol the module was
+ * initialized with (memcpy, memset, the binary128 helpers).
  */
 uint32_t
 ir_module_runtime_symbol(
 	const struct ir_module *module,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(name);
+	const char *const *runtime;
+	uint32_t number;
+	int difference;
 
-	ZC_STUB();
-	return 0;
+	/* Looks for the name among the functions the target lists. */
+	runtime = module->target->runtime_functions;
+	while (runtime != NULL && *runtime != NULL) {
+		difference = strcmp(*runtime, name);
+		if (difference == 0) {
+			/* The module put every listed function in when it was initialized. */
+			number = ir_symbol_find(module, name);
+			if (number == IR_NONE)
+				zc_internal_error(__FILE__, __LINE__, "runtime function symbol is missing");
+
+			return number;
+		}
+
+		runtime++;
+	}
+
+	/* A name outside the list is a back end bug. */
+	zc_internal_error(__FILE__, __LINE__, "not a runtime function of the target");
+	return IR_NONE;
 }
 
 /*
  * Defines symbol as an object of size and align and returns its new data.
+ *
+ * The image starts empty (zero-filled, .bss); to give initial bytes the
+ * caller appends exactly size bytes.
  */
 struct ir_data *
 ir_data_new(
@@ -142,17 +332,34 @@ ir_data_new(
 	uint64_t size,
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
+	struct ir_symbol *object;
+	struct ir_data *data;
 
-	ZC_STUB();
-	return NULL;
+	/* Only an undefined object symbol can be given a body. */
+	object = ir_symbol_at(module, symbol);
+	if (object->kind != IR_SYM_OBJECT)
+		zc_internal_error(__FILE__, __LINE__, "data for a symbol that is not an object");
+	if (object->defined)
+		zc_internal_error(__FILE__, __LINE__, "object defined twice");
+
+	/* Creates the image: an empty byte buffer and an empty relocation list. */
+	data = zc_arena_alloc(&module->arena, sizeof(*data), 8);
+	zc_buf_init(&data->bytes);
+	zc_vec_init(&data->relocs, sizeof(struct ir_data_reloc));
+
+	/* Records the definition in the symbol. */
+	object->defined = 1;
+	object->size = size;
+	object->align = align;
+	object->data = data;
+
+	/* Succeeded: the new image. */
+	return data;
 }
 
 /*
- * Records that the 8 bytes at offset of an object hold the address of symbol plus addend.
+ * Records that the 8 bytes at offset of an object hold the address of
+ * symbol plus addend.
  */
 void
 ir_data_add_reloc(
@@ -162,17 +369,28 @@ ir_data_add_reloc(
 	uint32_t symbol,
 	int64_t addend)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(data);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(addend);
+	struct ir_data_reloc *reloc;
 
-	ZC_STUB();
+	/* A numbered symbol that does not exist is a bug of the caller. */
+	if (symbol >= module->symbols.count)
+		zc_internal_error(__FILE__, __LINE__, "relocation against a missing symbol");
+
+	/* The pointer slot must be representable; the object's size is checked by verification. */
+	if (offset > UINT64_MAX - module->target->size[ZC_CT_POINTER])
+		zc_internal_error(__FILE__, __LINE__, "relocation offset out of range");
+
+	/* Appends the relocation in the order given. */
+	reloc = zc_vec_push(&data->relocs);
+	reloc->offset = offset;
+	reloc->symbol = symbol;
+	reloc->addend = addend;
 }
 
 /*
  * Returns a new aggregate layout in the module arena.
+ *
+ * The leaves are copied and sorted by offset (equal offsets by type); an
+ * aggregate larger than 64 bytes keeps no leaves.
  */
 const struct ir_agg *
 ir_agg_new(
@@ -182,27 +400,43 @@ ir_agg_new(
 	unsigned leaf_count,
 	const struct ir_agg_leaf *leaves)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
-	ZC_UNUSED_PARAMETER(leaf_count);
-	ZC_UNUSED_PARAMETER(leaves);
+	struct ir_agg *agg;
+	struct ir_agg_leaf *copy;
 
-	ZC_STUB();
-	return NULL;
+	/* Records the size and the alignment. */
+	agg = zc_arena_alloc(&module->arena, sizeof(*agg), 8);
+	agg->size = size;
+	agg->align = align;
+
+	/* An aggregate over 64 bytes, or one without leaves, is passed in memory and has none. */
+	if (size > 64 || leaf_count == 0)
+		return agg;
+
+	/* Copies the leaves into the arena and puts them in offset order. */
+	copy = zc_arena_alloc(&module->arena, (size_t)leaf_count * sizeof(*copy), 8);
+	memcpy(copy, leaves, (size_t)leaf_count * sizeof(*copy));
+	leaves_sort(copy, leaf_count);
+	agg->leaf_count = leaf_count;
+	agg->leaves = copy;
+
+	/* Succeeded: the layout with its sorted leaves. */
+	return agg;
 }
 
 /*
- * Returns the size in bytes of a value of type: 1, 2, 4, 8, 4, 8, 16, 16, and 0 for VOID and BLK.
+ * Returns the size in bytes of a value of type: 1, 2, 4, 8, 4, 8, 16, 16, and
+ * 0 for VOID and BLK.
  */
 unsigned
 ir_type_size(
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* A type outside the enumeration is a bug of the caller. */
+	if ((unsigned)type >= ZC_COUNTOF(type_sizes))
+		zc_internal_error(__FILE__, __LINE__, "type out of range");
 
-	ZC_STUB();
-	return 0;
+	/* Succeeded: the size from the table. */
+	return type_sizes[type];
 }
 
 /*
@@ -212,9 +446,11 @@ int
 ir_type_is_int(
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* The integer types are the four between I8 and I64. */
+	if (type >= IR_I8 && type <= IR_I64)
+		return 1;
 
-	ZC_STUB();
+	/* Everything else is not an integer. */
 	return 0;
 }
 
@@ -225,23 +461,27 @@ int
 ir_type_is_float(
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* The floating types are the four between F32 and F128. */
+	if (type >= IR_F32 && type <= IR_F128)
+		return 1;
 
-	ZC_STUB();
+	/* Everything else is not floating. */
 	return 0;
 }
 
 /*
- * Returns the text name of a type: "i8" ...
+ * Returns the text name of a type: "i8" ... "f128", "blk", "void".
  */
 const char *
 ir_type_name(
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(type);
+	/* A type outside the enumeration is a bug of the caller. */
+	if ((unsigned)type >= ZC_COUNTOF(type_names))
+		zc_internal_error(__FILE__, __LINE__, "type out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the name from the table. */
+	return type_names[type];
 }
 
 /*
@@ -251,36 +491,42 @@ const char *
 ir_op_name(
 	enum ir_op op)
 {
-	ZC_UNUSED_PARAMETER(op);
+	/* An operation outside the enumeration is a bug of the caller. */
+	if ((unsigned)op >= ZC_COUNTOF(op_names))
+		zc_internal_error(__FILE__, __LINE__, "operation out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the name from the table. */
+	return op_names[op];
 }
 
 /*
- * Returns the text name of a condition: "eq" ...
+ * Returns the text name of a condition: "eq" ... "fge".
  */
 const char *
 ir_cond_name(
 	enum ir_cond cond)
 {
-	ZC_UNUSED_PARAMETER(cond);
+	/* A condition outside the enumeration is a bug of the caller. */
+	if ((unsigned)cond >= ZC_COUNTOF(cond_names))
+		zc_internal_error(__FILE__, __LINE__, "condition out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the name from the table. */
+	return cond_names[cond];
 }
 
 /*
- * Returns the text name of a memory order: "relaxed" ...
+ * Returns the text name of a memory order: "relaxed" ... "seq_cst".
  */
 const char *
 ir_order_name(
 	enum ir_memory_order order)
 {
-	ZC_UNUSED_PARAMETER(order);
+	/* An order outside the enumeration is a bug of the caller. */
+	if ((unsigned)order >= ZC_COUNTOF(order_names))
+		zc_internal_error(__FILE__, __LINE__, "memory order out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the name from the table. */
+	return order_names[order];
 }
 
 /*
@@ -290,14 +536,18 @@ const char *
 ir_rmw_name(
 	enum ir_rmw_op op)
 {
-	ZC_UNUSED_PARAMETER(op);
+	/* An operation outside the enumeration is a bug of the caller. */
+	if ((unsigned)op >= ZC_COUNTOF(rmw_names))
+		zc_internal_error(__FILE__, __LINE__, "read-modify-write operation out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the name from the table. */
+	return rmw_names[op];
 }
 
 /*
  * Defines symbol as a function and returns its new, empty body.
+ *
+ * Register 0 is a VOID placeholder; there are no blocks yet.
  */
 struct ir_func *
 ir_func_new(
@@ -307,14 +557,42 @@ ir_func_new(
 	const struct ir_agg *ret_agg,
 	int variadic)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(ret_type);
-	ZC_UNUSED_PARAMETER(ret_agg);
-	ZC_UNUSED_PARAMETER(variadic);
+	struct ir_symbol *function;
+	struct ir_func *func;
+	enum ir_type *placeholder;
 
-	ZC_STUB();
-	return NULL;
+	/* Only an undefined function symbol can be given a body. */
+	function = ir_symbol_at(module, symbol);
+	if (function->kind != IR_SYM_FUNCTION)
+		zc_internal_error(__FILE__, __LINE__, "body for a symbol that is not a function");
+	if (function->defined)
+		zc_internal_error(__FILE__, __LINE__, "function defined twice");
+
+	/* An aggregate return value needs its layout. */
+	if (ret_type == IR_BLK && ret_agg == NULL)
+		zc_internal_error(__FILE__, __LINE__, "aggregate return without a layout");
+
+	/* Creates the function and records its signature. */
+	func = zc_arena_alloc(&module->arena, sizeof(*func), 8);
+	func->symbol = symbol;
+	func->ret_type = ret_type;
+	func->ret_agg = ret_agg;
+	func->variadic = variadic;
+
+	/* Prepares the lists; register 0 is a placeholder so that a register number is an index. */
+	zc_vec_init(&func->params, sizeof(struct ir_param));
+	zc_vec_init(&func->slots, sizeof(struct ir_slot));
+	zc_vec_init(&func->blocks, sizeof(struct ir_block *));
+	zc_vec_init(&func->vreg_types, sizeof(enum ir_type));
+	placeholder = zc_vec_push(&func->vreg_types);
+	*placeholder = IR_VOID;
+
+	/* Records the definition in the symbol. */
+	function->defined = 1;
+	function->func = func;
+
+	/* Succeeded: the new empty body. */
+	return func;
 }
 
 /*
@@ -325,11 +603,19 @@ ir_vreg_new(
 	struct ir_func *func,
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(type);
+	enum ir_type *stored;
 
-	ZC_STUB();
-	return 0;
+	/* A register holds a scalar; an aggregate lives in memory. */
+	if (type == IR_VOID || type == IR_BLK)
+		zc_internal_error(__FILE__, __LINE__, "register of a type that is not a scalar");
+
+	/* Records the type at the index of the new register. */
+	stored = zc_vec_push(&func->vreg_types);
+	*stored = type;
+	func->vreg_count++;
+
+	/* Succeeded: the number of the new register. */
+	return func->vreg_count;
 }
 
 /*
@@ -340,15 +626,22 @@ ir_vreg_type(
 	const struct ir_func *func,
 	ir_vreg vreg)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(vreg);
+	const enum ir_type *stored;
 
-	ZC_STUB();
-	return IR_VOID;
+	/* A register that was never made is a bug of the caller. */
+	if (vreg == 0 || vreg > func->vreg_count)
+		zc_internal_error(__FILE__, __LINE__, "register number out of range");
+
+	/* Succeeded: the recorded type. */
+	stored = zc_vec_at(&func->vreg_types, vreg);
+	return *stored;
 }
 
 /*
  * Returns a new frame slot of size and align (a power of two).
+ *
+ * The slot starts address_taken (the safe side).  name is not copied: the
+ * caller keeps it alive.
  */
 uint32_t
 ir_slot_new(
@@ -357,13 +650,17 @@ ir_slot_new(
 	unsigned align,
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
-	ZC_UNUSED_PARAMETER(name);
+	struct ir_slot *slot;
 
-	ZC_STUB();
-	return 0;
+	/* Appends the slot; the front end clears address_taken for a scalar that never escapes. */
+	slot = zc_vec_push(&func->slots);
+	slot->size = size;
+	slot->align = align;
+	slot->address_taken = 1;
+	slot->name = name;
+
+	/* Succeeded: the number of the new slot. */
+	return (uint32_t)(func->slots.count - 1);
 }
 
 /*
@@ -374,15 +671,19 @@ ir_slot_at(
 	const struct ir_func *func,
 	uint32_t slot)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(slot);
+	/* A slot that was never made is a bug of the caller. */
+	if (slot >= func->slots.count)
+		zc_internal_error(__FILE__, __LINE__, "slot number out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the slot of that number. */
+	return zc_vec_at(&func->slots, slot);
 }
 
 /*
  * Adds a parameter and returns its number.
+ *
+ * A scalar parameter gets a new register; a BLK parameter gets a new
+ * address-taken slot of the aggregate's size and alignment.
  */
 uint32_t
 ir_param_add(
@@ -390,12 +691,32 @@ ir_param_add(
 	enum ir_type type,
 	const struct ir_agg *agg)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(agg);
+	ir_vreg vreg;
+	uint32_t slot;
+	struct ir_param *param;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register or the slot first: they do not move the parameter list. */
+	vreg = 0;
+	slot = 0;
+	if (type == IR_BLK) {
+		/* An aggregate parameter needs its layout to size its slot. */
+		if (agg == NULL)
+			zc_internal_error(__FILE__, __LINE__, "aggregate parameter without a layout");
+
+		slot = ir_slot_new(func, agg->size, agg->align, NULL);
+	} else {
+		vreg = ir_vreg_new(func, type);
+	}
+
+	/* Appends the parameter. */
+	param = zc_vec_push(&func->params);
+	param->type = type;
+	param->vreg = vreg;
+	param->slot = slot;
+	param->agg = agg;
+
+	/* Succeeded: the number of the new parameter. */
+	return (uint32_t)(func->params.count - 1);
 }
 
 /*
@@ -406,11 +727,12 @@ ir_param_at(
 	const struct ir_func *func,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(index);
+	/* A parameter that was never added is a bug of the caller. */
+	if (index >= func->params.count)
+		zc_internal_error(__FILE__, __LINE__, "parameter number out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the parameter of that number. */
+	return zc_vec_at(&func->params, index);
 }
 
 /*
@@ -420,10 +742,18 @@ struct ir_block *
 ir_block_new(
 	struct ir_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	struct ir_block *block;
+	struct ir_block **entry;
 
-	ZC_STUB();
-	return NULL;
+	/* Makes the block with its number, which is its position in the list. */
+	block = block_alloc(func);
+
+	/* Appends it to the function. */
+	entry = zc_vec_push(&func->blocks);
+	*entry = block;
+
+	/* Succeeded: the new block. */
+	return block;
 }
 
 /*
@@ -434,11 +764,15 @@ ir_block_at(
 	const struct ir_func *func,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(index);
+	struct ir_block **entry;
 
-	ZC_STUB();
-	return NULL;
+	/* A block that was never made is a bug of the caller. */
+	if (index >= func->blocks.count)
+		zc_internal_error(__FILE__, __LINE__, "block number out of range");
+
+	/* Succeeded: the block of that number. */
+	entry = zc_vec_at(&func->blocks, index);
+	return *entry;
 }
 
 /*
@@ -448,10 +782,8 @@ uint32_t
 ir_block_count(
 	const struct ir_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
-
-	ZC_STUB();
-	return 0;
+	/* The list holds exactly the blocks. */
+	return (uint32_t)func->blocks.count;
 }
 
 /*
@@ -462,11 +794,12 @@ ir_inst_at(
 	const struct ir_block *block,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(block);
-	ZC_UNUSED_PARAMETER(index);
+	/* An instruction that was never emitted is a bug of the caller. */
+	if (index >= block->insts.count)
+		zc_internal_error(__FILE__, __LINE__, "instruction number out of range");
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the instruction of that number. */
+	return zc_vec_at(&block->insts, index);
 }
 
 /*
@@ -476,23 +809,33 @@ uint32_t
 ir_inst_count(
 	const struct ir_block *block)
 {
-	ZC_UNUSED_PARAMETER(block);
-
-	ZC_STUB();
-	return 0;
+	/* The list holds exactly the instructions. */
+	return (uint32_t)block->insts.count;
 }
 
 /*
- * Returns the terminator of a block, or NULL when the block is not yet closed.
+ * Returns the terminator of a block, or NULL when the block is not yet
+ * closed.
  */
 struct ir_inst *
 ir_block_terminator(
 	const struct ir_block *block)
 {
-	ZC_UNUSED_PARAMETER(block);
+	struct ir_inst *last;
+	int terminator;
 
-	ZC_STUB();
-	return NULL;
+	/* An empty block has no terminator yet. */
+	if (block->insts.count == 0)
+		return NULL;
+
+	/* Only the last instruction can close the block. */
+	last = zc_vec_at(&block->insts, block->insts.count - 1);
+	terminator = ir_op_is_terminator(last->op);
+	if (!terminator)
+		return NULL;
+
+	/* Succeeded: the instruction that closes the block. */
+	return last;
 }
 
 /*
@@ -502,25 +845,42 @@ int
 ir_op_is_terminator(
 	enum ir_op op)
 {
-	ZC_UNUSED_PARAMETER(op);
+	/* The terminators are the five operations that leave the block. */
+	switch (op) {
+	case IR_BR:
+	case IR_CBR:
+	case IR_SWITCH:
+	case IR_RET:
+	case IR_UNREACHABLE:
+		return 1;
+	default:
+		break;
+	}
 
-	ZC_STUB();
+	/* Every other operation falls through to the next instruction. */
 	return 0;
 }
 
 /*
- * Returns a new call description with arg_count zeroed arguments (module arena).
+ * Returns a new call description with arg_count zeroed arguments (module
+ * arena).
  */
 struct ir_call *
 ir_call_new(
 	struct ir_module *module,
 	unsigned arg_count)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(arg_count);
+	struct ir_call *call;
 
-	ZC_STUB();
-	return NULL;
+	/* Makes the description and, when there are arguments, their array. */
+	call = zc_arena_alloc(&module->arena, sizeof(*call), 8);
+	call->arg_count = arg_count;
+	call->fixed_count = arg_count;
+	if (arg_count > 0)
+		call->args = zc_arena_alloc(&module->arena, (size_t)arg_count * sizeof(*call->args), 8);
+
+	/* Succeeded: the zeroed description. */
+	return call;
 }
 
 /*
@@ -531,11 +891,16 @@ ir_switch_new(
 	struct ir_module *module,
 	unsigned case_count)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(case_count);
+	struct ir_switch *table;
 
-	ZC_STUB();
-	return NULL;
+	/* Makes the table and, when there are cases, their array. */
+	table = zc_arena_alloc(&module->arena, sizeof(*table), 8);
+	table->case_count = case_count;
+	if (case_count > 0)
+		table->cases = zc_arena_alloc(&module->arena, (size_t)case_count * sizeof(*table->cases), 8);
+
+	/* Succeeded: the zeroed table. */
+	return table;
 }
 
 /*
@@ -544,12 +909,13 @@ ir_switch_new(
 struct ir_operand
 ir_opd_none(void)
 {
-	struct ir_operand stub_value;
+	struct ir_operand operand;
 
-	memset(&stub_value, 0, sizeof(stub_value));
+	/* A zeroed operand has kind NONE. */
+	memset(&operand, 0, sizeof(operand));
 
-	ZC_STUB();
-	return stub_value;
+	/* Succeeded: the empty operand. */
+	return operand;
 }
 
 /*
@@ -559,14 +925,15 @@ struct ir_operand
 ir_opd_vreg(
 	ir_vreg vreg)
 {
-	struct ir_operand stub_value;
+	struct ir_operand operand;
 
-	ZC_UNUSED_PARAMETER(vreg);
+	/* Names the register. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = IR_OPD_VREG;
+	operand.u.vreg = vreg;
 
-	memset(&stub_value, 0, sizeof(stub_value));
-
-	ZC_STUB();
-	return stub_value;
+	/* Succeeded: the register operand. */
+	return operand;
 }
 
 /*
@@ -576,14 +943,15 @@ struct ir_operand
 ir_opd_imm(
 	uint64_t value)
 {
-	struct ir_operand stub_value;
+	struct ir_operand operand;
 
-	ZC_UNUSED_PARAMETER(value);
+	/* Holds the bits; the instruction's type says how many of them count. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = IR_OPD_IMM;
+	operand.u.imm = value;
 
-	memset(&stub_value, 0, sizeof(stub_value));
-
-	ZC_STUB();
-	return stub_value;
+	/* Succeeded: the immediate operand. */
+	return operand;
 }
 
 /*
@@ -594,15 +962,16 @@ ir_opd_global(
 	uint32_t symbol,
 	int64_t offset)
 {
-	struct ir_operand stub_value;
+	struct ir_operand operand;
 
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(offset);
+	/* Names the symbol and the distance from its address. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = IR_OPD_GLOBAL;
+	operand.u.global.symbol = symbol;
+	operand.u.global.offset = offset;
 
-	memset(&stub_value, 0, sizeof(stub_value));
-
-	ZC_STUB();
-	return stub_value;
+	/* Succeeded: the symbol address operand. */
+	return operand;
 }
 
 /*
@@ -612,14 +981,15 @@ struct ir_operand
 ir_opd_block(
 	uint32_t block)
 {
-	struct ir_operand stub_value;
+	struct ir_operand operand;
 
-	ZC_UNUSED_PARAMETER(block);
+	/* Names the block by its number. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = IR_OPD_BLOCK;
+	operand.u.block = block;
 
-	memset(&stub_value, 0, sizeof(stub_value));
-
-	ZC_STUB();
-	return stub_value;
+	/* Succeeded: the block operand. */
+	return operand;
 }
 
 /*
@@ -631,11 +1001,11 @@ ir_builder_init(
 	struct ir_module *module,
 	struct ir_func *func)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(func);
-
-	ZC_STUB();
+	/* A fresh builder points at the function and has no block and no location. */
+	memset(builder, 0, sizeof(*builder));
+	builder->module = module;
+	builder->func = func;
+	builder->block = NULL;
 }
 
 /*
@@ -646,14 +1016,15 @@ ir_builder_set_block(
 	struct ir_builder *builder,
 	struct ir_block *block)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(block);
-
-	ZC_STUB();
+	/* Later instructions are appended to this block. */
+	builder->block = block;
 }
 
 /*
  * Appends a zero-filled instruction of op and type to the current block.
+ *
+ * result stays 0: the caller sets it and the operands.  The pointer is
+ * invalidated by the next append to the same block.
  */
 struct ir_inst *
 ir_emit(
@@ -661,12 +1032,13 @@ ir_emit(
 	enum ir_op op,
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(type);
+	struct ir_inst *inst;
 
-	ZC_STUB();
-	return NULL;
+	/* Appends through the checked path shared with every emitter. */
+	inst = builder_append(builder, op, type);
+
+	/* Succeeded: the new instruction, ready for its operands. */
+	return inst;
 }
 
 /*
@@ -679,13 +1051,20 @@ ir_emit_const(
 	uint64_t low,
 	uint64_t high)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(low);
-	ZC_UNUSED_PARAMETER(high);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register first; it does not move the block's instructions. */
+	result = ir_vreg_new(builder->func, type);
+
+	/* Emits the constant with its object bits. */
+	inst = builder_append(builder, IR_CONST, type);
+	inst->result = result;
+	inst->imm_low = low;
+	inst->imm_high = high;
+
+	/* Succeeded: the register that holds the constant. */
+	return result;
 }
 
 /*
@@ -697,12 +1076,17 @@ ir_emit_copy(
 	enum ir_type type,
 	struct ir_operand value)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register and emits the copy into it. */
+	result = ir_vreg_new(builder->func, type);
+	inst = builder_append(builder, IR_COPY, type);
+	inst->result = result;
+	inst->a[0] = value;
+
+	/* Succeeded: the register holding the copy. */
+	return result;
 }
 
 /*
@@ -716,14 +1100,18 @@ ir_emit_binary(
 	struct ir_operand left,
 	struct ir_operand right)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register and emits the operation into it. */
+	result = ir_vreg_new(builder->func, type);
+	inst = builder_append(builder, op, type);
+	inst->result = result;
+	inst->a[0] = left;
+	inst->a[1] = right;
+
+	/* Succeeded: the register holding the result. */
+	return result;
 }
 
 /*
@@ -736,13 +1124,17 @@ ir_emit_unary(
 	enum ir_type type,
 	struct ir_operand value)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register and emits the operation into it. */
+	result = ir_vreg_new(builder->func, type);
+	inst = builder_append(builder, op, type);
+	inst->result = result;
+	inst->a[0] = value;
+
+	/* Succeeded: the register holding the result. */
+	return result;
 }
 
 /*
@@ -757,15 +1149,21 @@ ir_emit_compare(
 	struct ir_operand left,
 	struct ir_operand right)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(cond);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* The truth value of a comparison is always an I32. */
+	result = ir_vreg_new(builder->func, IR_I32);
+
+	/* Emits the comparison; its type is the type of the operands. */
+	inst = builder_append(builder, op, type);
+	inst->cond = cond;
+	inst->result = result;
+	inst->a[0] = left;
+	inst->a[1] = right;
+
+	/* Succeeded: the register holding 0 or 1. */
+	return result;
 }
 
 /*
@@ -779,14 +1177,18 @@ ir_emit_convert(
 	enum ir_type from,
 	struct ir_operand value)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(to);
-	ZC_UNUSED_PARAMETER(from);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes a register of the result type and emits the conversion into it. */
+	result = ir_vreg_new(builder->func, to);
+	inst = builder_append(builder, op, to);
+	inst->from_type = from;
+	inst->result = result;
+	inst->a[0] = value;
+
+	/* Succeeded: the register holding the converted value. */
+	return result;
 }
 
 /*
@@ -797,11 +1199,17 @@ ir_emit_slotaddr(
 	struct ir_builder *builder,
 	uint32_t slot)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(slot);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the address register and emits the operation into it. */
+	result = ir_vreg_new(builder->func, IR_I64);
+	inst = builder_append(builder, IR_SLOTADDR, IR_I64);
+	inst->result = result;
+	inst->slot = slot;
+
+	/* Succeeded: the register holding the slot's address. */
+	return result;
 }
 
 /*
@@ -813,12 +1221,17 @@ ir_emit_globaladdr(
 	uint32_t symbol,
 	int64_t offset)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(offset);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the address register and emits the operation into it. */
+	result = ir_vreg_new(builder->func, IR_I64);
+	inst = builder_append(builder, IR_GLOBALADDR, IR_I64);
+	inst->result = result;
+	inst->a[0] = ir_opd_global(symbol, offset);
+
+	/* Succeeded: the register holding the symbol's address. */
+	return result;
 }
 
 /*
@@ -833,15 +1246,20 @@ ir_emit_load(
 	unsigned align,
 	unsigned flags)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(align);
-	ZC_UNUSED_PARAMETER(flags);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register and emits the load into it. */
+	result = ir_vreg_new(builder->func, type);
+	inst = builder_append(builder, IR_LOAD, type);
+	inst->result = result;
+	inst->a[0] = address;
+	inst->offset = offset;
+	inst->align = align;
+	inst->flags = flags;
+
+	/* Succeeded: the register holding the loaded value. */
+	return result;
 }
 
 /*
@@ -857,15 +1275,15 @@ ir_emit_store(
 	unsigned align,
 	unsigned flags)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(align);
-	ZC_UNUSED_PARAMETER(flags);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the store; it has no result. */
+	inst = builder_append(builder, IR_STORE, type);
+	inst->a[0] = address;
+	inst->a[1] = value;
+	inst->offset = offset;
+	inst->align = align;
+	inst->flags = flags;
 }
 
 /*
@@ -879,13 +1297,14 @@ ir_emit_memcpy(
 	uint64_t size,
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(destination);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the block copy; it has no type of its own and no result. */
+	inst = builder_append(builder, IR_MEMCPY, IR_VOID);
+	inst->a[0] = destination;
+	inst->a[1] = source;
+	inst->size = size;
+	inst->align = align;
 }
 
 /*
@@ -899,17 +1318,19 @@ ir_emit_memset(
 	uint64_t size,
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(destination);
-	ZC_UNUSED_PARAMETER(byte);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the block fill; it has no type of its own and no result. */
+	inst = builder_append(builder, IR_MEMSET, IR_VOID);
+	inst->a[0] = destination;
+	inst->a[1] = byte;
+	inst->size = size;
+	inst->align = align;
 }
 
 /*
- * Emits a stack allocation of size bytes and marks the function as calling alloca.
+ * Emits a stack allocation of size bytes and marks the function as calling
+ * alloca.
  */
 ir_vreg
 ir_emit_alloca(
@@ -917,12 +1338,21 @@ ir_emit_alloca(
 	struct ir_operand size,
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the address register and emits the allocation into it. */
+	result = ir_vreg_new(builder->func, IR_I64);
+	inst = builder_append(builder, IR_ALLOCA, IR_I64);
+	inst->result = result;
+	inst->a[0] = size;
+	inst->align = align;
+
+	/* A frame that grows at run time needs a frame pointer in the back end. */
+	builder->func->calls_alloca = 1;
+
+	/* Succeeded: the register holding the block's address. */
+	return result;
 }
 
 /*
@@ -932,10 +1362,19 @@ ir_vreg
 ir_emit_stacksave(
 	struct ir_builder *builder)
 {
-	ZC_UNUSED_PARAMETER(builder);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the position register and emits the save into it. */
+	result = ir_vreg_new(builder->func, IR_I64);
+	inst = builder_append(builder, IR_STACKSAVE, IR_I64);
+	inst->result = result;
+
+	/* A function that moves the stack pointer this way needs a frame pointer too. */
+	builder->func->calls_alloca = 1;
+
+	/* Succeeded: the register holding the position. */
+	return result;
 }
 
 /*
@@ -946,10 +1385,14 @@ ir_emit_stackrestore(
 	struct ir_builder *builder,
 	struct ir_operand position)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(position);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the restore; it has no result. */
+	inst = builder_append(builder, IR_STACKRESTORE, IR_VOID);
+	inst->a[0] = position;
+
+	/* A function that moves the stack pointer this way needs a frame pointer too. */
+	builder->func->calls_alloca = 1;
 }
 
 /*
@@ -962,13 +1405,18 @@ ir_emit_atomic_load(
 	struct ir_operand address,
 	enum ir_memory_order order)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(order);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register and emits the load into it. */
+	result = ir_vreg_new(builder->func, type);
+	inst = builder_append(builder, IR_ATOMIC_LOAD, type);
+	inst->result = result;
+	inst->a[0] = address;
+	inst->order = order;
+
+	/* Succeeded: the register holding the loaded value. */
+	return result;
 }
 
 /*
@@ -982,13 +1430,13 @@ ir_emit_atomic_store(
 	struct ir_operand value,
 	enum ir_memory_order order)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(order);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the store; it has no result. */
+	inst = builder_append(builder, IR_ATOMIC_STORE, type);
+	inst->a[0] = address;
+	inst->a[1] = value;
+	inst->order = order;
 }
 
 /*
@@ -1003,15 +1451,20 @@ ir_emit_atomic_rmw(
 	struct ir_operand value,
 	enum ir_memory_order order)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(order);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* Makes the register for the old value and emits the operation. */
+	result = ir_vreg_new(builder->func, type);
+	inst = builder_append(builder, IR_ATOMIC_RMW, type);
+	inst->result = result;
+	inst->rmw_op = op;
+	inst->a[0] = address;
+	inst->a[1] = value;
+	inst->order = order;
+
+	/* Succeeded: the register holding the value the object had. */
+	return result;
 }
 
 /*
@@ -1027,16 +1480,21 @@ ir_emit_cmpxchg(
 	enum ir_memory_order order,
 	enum ir_memory_order failure_order)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(object);
-	ZC_UNUSED_PARAMETER(expected);
-	ZC_UNUSED_PARAMETER(desired);
-	ZC_UNUSED_PARAMETER(order);
-	ZC_UNUSED_PARAMETER(failure_order);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* The outcome is a truth value; the instruction's type is the object's. */
+	result = ir_vreg_new(builder->func, IR_I32);
+	inst = builder_append(builder, IR_CMPXCHG, type);
+	inst->result = result;
+	inst->a[0] = object;
+	inst->a[1] = expected;
+	inst->a[2] = desired;
+	inst->order = order;
+	inst->failure_order = failure_order;
+
+	/* Succeeded: the register holding 1 when the exchange happened. */
+	return result;
 }
 
 /*
@@ -1048,26 +1506,41 @@ ir_emit_fence(
 	enum ir_memory_order order,
 	int signal_only)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(order);
-	ZC_UNUSED_PARAMETER(signal_only);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the fence with its order. */
+	inst = builder_append(builder, IR_FENCE, IR_VOID);
+	inst->order = order;
+
+	/* A signal fence orders against a signal handler only, not against other threads. */
+	if (signal_only)
+		inst->flags |= IR_FLAG_SIGNAL_FENCE;
 }
 
 /*
- * Emits a call; returns a new register for a scalar result, 0 for VOID and BLK.
+ * Emits a call; returns a new register for a scalar result, 0 for VOID and
+ * BLK.
  */
 ir_vreg
 ir_emit_call(
 	struct ir_builder *builder,
 	struct ir_call *call)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(call);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* A scalar result gets its register; VOID and BLK results have none. */
+	result = 0;
+	if (call->ret_type != IR_VOID && call->ret_type != IR_BLK)
+		result = ir_vreg_new(builder->func, call->ret_type);
+
+	/* Emits the call with its description. */
+	inst = builder_append(builder, IR_CALL, call->ret_type);
+	inst->result = result;
+	inst->call = call;
+
+	/* Succeeded: the result register, or 0 when the call has no scalar result. */
+	return result;
 }
 
 /*
@@ -1078,14 +1551,16 @@ ir_emit_vastart(
 	struct ir_builder *builder,
 	struct ir_operand list)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(list);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the start of the variable argument walk; it has no result. */
+	inst = builder_append(builder, IR_VASTART, IR_VOID);
+	inst->a[0] = list;
 }
 
 /*
- * Emits va_arg: a scalar returns a new register, a BLK copies the argument to destination and returns 0.
+ * Emits va_arg: a scalar returns a new register, a BLK copies the argument
+ * to destination and returns 0.
  */
 ir_vreg
 ir_emit_vaarg(
@@ -1095,14 +1570,25 @@ ir_emit_vaarg(
 	struct ir_operand destination,
 	const struct ir_agg *agg)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(list);
-	ZC_UNUSED_PARAMETER(destination);
-	ZC_UNUSED_PARAMETER(agg);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* A scalar argument arrives in a register; an aggregate is copied to destination. */
+	result = 0;
+	if (type != IR_BLK)
+		result = ir_vreg_new(builder->func, type);
+
+	/* Emits the argument fetch. */
+	inst = builder_append(builder, IR_VAARG, type);
+	inst->result = result;
+	inst->a[0] = list;
+	if (type == IR_BLK) {
+		inst->a[1] = destination;
+		inst->agg = agg;
+	}
+
+	/* Succeeded: the result register, or 0 for an aggregate. */
+	return result;
 }
 
 /*
@@ -1114,11 +1600,12 @@ ir_emit_vacopy(
 	struct ir_operand destination,
 	struct ir_operand source)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(destination);
-	ZC_UNUSED_PARAMETER(source);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the copy of the walk state; it has no result. */
+	inst = builder_append(builder, IR_VACOPY, IR_VOID);
+	inst->a[0] = destination;
+	inst->a[1] = source;
 }
 
 /*
@@ -1129,10 +1616,11 @@ ir_emit_vaend(
 	struct ir_builder *builder,
 	struct ir_operand list)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(list);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the end of the walk; it has no result. */
+	inst = builder_append(builder, IR_VAEND, IR_VOID);
+	inst->a[0] = list;
 }
 
 /*
@@ -1143,14 +1631,16 @@ ir_emit_br(
 	struct ir_builder *builder,
 	struct ir_block *target)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(target);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the jump; the block is closed by it. */
+	inst = builder_append(builder, IR_BR, IR_VOID);
+	inst->a[0] = ir_opd_block(target->index);
 }
 
 /*
- * Ends the current block with a conditional branch (condition I32, nonzero is true).
+ * Ends the current block with a conditional branch (condition I32, nonzero
+ * is true).
  */
 void
 ir_emit_cbr(
@@ -1159,16 +1649,20 @@ ir_emit_cbr(
 	struct ir_block *if_true,
 	struct ir_block *if_false)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(condition);
-	ZC_UNUSED_PARAMETER(if_true);
-	ZC_UNUSED_PARAMETER(if_false);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the two-way branch; the block is closed by it. */
+	inst = builder_append(builder, IR_CBR, IR_VOID);
+	inst->a[0] = condition;
+	inst->a[1] = ir_opd_block(if_true->index);
+	inst->a[2] = ir_opd_block(if_false->index);
 }
 
 /*
  * Ends the current block with a switch.
+ *
+ * The cases are sorted by value as unsigned; a duplicate is an internal
+ * error.
  */
 void
 ir_emit_switch(
@@ -1177,26 +1671,40 @@ ir_emit_switch(
 	struct ir_operand value,
 	struct ir_switch *table)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(table);
+	struct ir_inst *inst;
+	unsigned index;
 
-	ZC_STUB();
+	/* Puts the cases in the order the rest of the tools rely on. */
+	cases_sort(table->cases, table->case_count);
+
+	/* Two cases with one value would make the switch ambiguous: the front end reports that first. */
+	for (index = 1;
+	     index < table->case_count;
+	     index++) {
+		if (table->cases[index].value == table->cases[index - 1].value)
+			zc_internal_error(__FILE__, __LINE__, "duplicate case value");
+	}
+
+	/* Emits the multi-way branch; the block is closed by it. */
+	inst = builder_append(builder, IR_SWITCH, type);
+	inst->a[0] = value;
+	inst->switch_table = table;
 }
 
 /*
- * Ends the current block with a return of value (NONE for void, the aggregate's address for BLK).
+ * Ends the current block with a return of value (NONE for void, the
+ * aggregate's address for BLK).
  */
 void
 ir_emit_ret(
 	struct ir_builder *builder,
 	struct ir_operand value)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* Emits the return; the block is closed by it. */
+	inst = builder_append(builder, IR_RET, IR_VOID);
+	inst->a[0] = value;
 }
 
 /*
@@ -1206,84 +1714,163 @@ void
 ir_emit_unreachable(
 	struct ir_builder *builder)
 {
-	ZC_UNUSED_PARAMETER(builder);
-
-	ZC_STUB();
+	/* Emits the marker for a point control never reaches; the block is closed by it. */
+	builder_append(builder, IR_UNREACHABLE, IR_VOID);
 }
 
-/* Arena block, vec of insts. */
-ZC_STUB_STATIC static struct ir_block *
+/* Makes a block with no instructions; the caller gives it its place in the function. */
+static struct ir_block *
 block_alloc(
 	struct ir_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	struct ir_block *block;
 
-	ZC_STUB();
-	return NULL;
+	/* Blocks have no arena to live in, so they are released one by one with the module. */
+	block = zc_xcalloc(1, sizeof(*block));
+	block->index = (uint32_t)func->blocks.count;
+	zc_vec_init(&block->insts, sizeof(struct ir_inst));
+
+	/* Succeeded: the empty block. */
+	return block;
 }
 
 /* Records name -> index + 1 in the module's symbol table. */
-ZC_STUB_STATIC static void
+static void
 symbol_index_put(
 	struct ir_module *module,
 	const char *name,
 	uint32_t index)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(index);
+	uintptr_t stored;
 
-	ZC_STUB();
+	/* The table stores the number plus one, because a table value cannot be NULL. */
+	stored = (uintptr_t)index + 1;
+	zc_hash_put(&module->symbol_index, name, strlen(name), (void *)stored);
 }
 
-/* For the insertion sort. */
-ZC_STUB_STATIC static int
+/* Orders two leaves by offset, then by type. */
+static int
 leaf_compare(
 	const struct ir_agg_leaf *left,
 	const struct ir_agg_leaf *right)
 {
-	ZC_UNUSED_PARAMETER(left);
-	ZC_UNUSED_PARAMETER(right);
+	/* The lower offset comes first. */
+	if (left->offset < right->offset)
+		return -1;
+	if (left->offset > right->offset)
+		return 1;
 
-	ZC_STUB();
+	/* At one offset (union members) the smaller type comes first. */
+	if ((int)left->type < (int)right->type)
+		return -1;
+	if ((int)left->type > (int)right->type)
+		return 1;
+
+	/* Equal keys: the caller keeps their given order. */
 	return 0;
 }
 
 /* Insertion sort, stable. */
-ZC_STUB_STATIC static void
+static void
 leaves_sort(
 	struct ir_agg_leaf *leaves,
 	unsigned count)
 {
-	ZC_UNUSED_PARAMETER(leaves);
-	ZC_UNUSED_PARAMETER(count);
+	unsigned index;
+	unsigned position;
+	struct ir_agg_leaf moving;
+	int order;
 
-	ZC_STUB();
+	/* Inserts each leaf behind the ones before it that are not greater. */
+	for (index = 1;
+	     index < count;
+	     index++) {
+		moving = leaves[index];
+		position = index;
+		while (position > 0) {
+			order = leaf_compare(&leaves[position - 1], &moving);
+			if (order <= 0)
+				break;
+
+			leaves[position] = leaves[position - 1];
+			position--;
+		}
+
+		leaves[position] = moving;
+	}
 }
 
 /* Insertion sort by unsigned value. */
-ZC_STUB_STATIC static void
+static void
 cases_sort(
 	struct ir_case *cases,
 	unsigned count)
 {
-	ZC_UNUSED_PARAMETER(cases);
-	ZC_UNUSED_PARAMETER(count);
+	unsigned index;
+	unsigned position;
+	struct ir_case moving;
 
-	ZC_STUB();
+	/* Inserts each case behind the ones before it that are not greater. */
+	for (index = 1;
+	     index < count;
+	     index++) {
+		moving = cases[index];
+		position = index;
+		while (position > 0 && cases[position - 1].value > moving.value) {
+			cases[position] = cases[position - 1];
+			position--;
+		}
+
+		cases[position] = moving;
+	}
 }
 
 /* Appends a zero-filled instruction to the builder's block and closes the block after a terminator. */
-ZC_STUB_STATIC static struct ir_inst *
+static struct ir_inst *
 builder_append(
 	struct ir_builder *builder,
 	enum ir_op op,
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(builder);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(type);
+	struct ir_inst *inst;
+	struct ir_inst *closing;
+	int terminator;
 
-	ZC_STUB();
-	return NULL;
+	/* Emitting with no current block is a front end bug. */
+	if (builder->block == NULL)
+		zc_internal_error(__FILE__, __LINE__, "emit with no current block");
+
+	/* A closed block takes no more instructions. */
+	closing = ir_block_terminator(builder->block);
+	if (closing != NULL)
+		zc_internal_error(__FILE__, __LINE__, "emit into a closed block");
+
+	/* Appends the instruction with the builder's location. */
+	inst = zc_vec_push(&builder->block->insts);
+	inst->op = op;
+	inst->type = type;
+	inst->loc = builder->loc;
+
+	/* A terminator ends the block, so the front end must choose the next one. */
+	terminator = ir_op_is_terminator(op);
+	if (terminator)
+		builder->block = NULL;
+
+	/* Succeeded: the new instruction. */
+	return inst;
+}
+
+/* Returns the symbol numbered index without a range check, for the module's own walks. */
+static struct ir_symbol *
+symbol_of(
+	const struct ir_module *module,
+	uint32_t index)
+{
+	struct ir_symbol **entry;
+
+	/* The list holds one pointer per symbol. */
+	entry = zc_vec_at(&module->symbols, index);
+
+	/* Succeeded: the symbol the entry points at. */
+	return *entry;
 }

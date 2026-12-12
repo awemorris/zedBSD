@@ -1,1 +1,21 @@
-; to be written
+declare func $ext weak
+declare object $extdata hidden
+object $zeros size 24 align 8 global zero
+object $rom size 8 align 4 local readonly string section ".rodata.str" {
+  bytes 61 62 63 00 00 00 00 00
+}
+object $tls size 4 align 4 global tls zero
+object $ptrs size 40 align 8 global keep {
+  ptr $ext+0
+  ptr $extdata+8
+  ptr $zeros-8
+  bytes de ad be ef 00 00 00 00
+  ptr $rom+2
+}
+object $hidden size 1 align 1 local internal {
+  bytes ff
+}
+func $helper local discardable () -> void {
+b0:
+  ret
+}

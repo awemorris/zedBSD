@@ -7,183 +7,1678 @@
 
 /*
  * Unit tests of the IR rules V1 to V24, each with a passing and a breaking example.
+ *
+ * Every test builds a small module with the builder, checks that it passes,
+ * then breaks one thing (usually by writing a field the builder would have
+ * filled correctly) and checks that the verifier reports that rule's number
+ * in its diagnostic, counts an error and returns -1.  The diagnostics go to
+ * a temporary file that the test reads back.
  */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "ir/ir.h"
+
+/*
+ * One module under test: its diagnostic sink with the file it writes to, a
+ * function "f" with one I32 parameter (register 1) and an entry block that
+ * the builder appends to.
+ */
+struct fixture {
+	struct zc_diag diag;
+	FILE *log;
+	struct ir_module module;
+	struct ir_func *func;
+	struct ir_builder builder;
+	struct ir_block *entry;
+	uint32_t function;
+	char text[16384];
+};
+
+/*
+ * Opens a fixture on target with a function of ret_type.
+ */
+static void
+fixture_open(struct fixture *f, const struct zc_target *target, enum ir_type ret_type, int variadic)
+{
+	/* The sink writes to a temporary file so that the test can read the messages back. */
+	f->log = tmpfile();
+	zc_diag_init(&f->diag, "test_ir_verify", f->log);
+	ir_module_init(&f->module, target, &f->diag);
+
+	/* The function under test, with a parameter in register 1 and an entry block. */
+	f->function = ir_symbol_get(&f->module, "f", IR_SYM_FUNCTION);
+	f->func = ir_func_new(&f->module, f->function, ret_type, NULL, variadic);
+	ir_param_add(f->func, IR_I32, NULL);
+	f->entry = ir_block_new(f->func);
+	ir_builder_init(&f->builder, &f->module, f->func);
+	ir_builder_set_block(&f->builder, f->entry);
+}
+
+/*
+ * Opens the usual fixture: x86_64, a function returning I32, not variadic.
+ */
+static void
+fixture_open_default(struct fixture *f)
+{
+	/* Most rules do not depend on the target or the function's type. */
+	fixture_open(f, &zc_target_x86_64, IR_I32, 0);
+}
+
+/*
+ * Closes a fixture and frees its module.
+ */
+static void
+fixture_close(struct fixture *f)
+{
+	/* Frees the module first; its free does not write diagnostics. */
+	ir_module_free(&f->module);
+	fclose(f->log);
+}
+
+/*
+ * Ends the entry block with a return that suits the function, if it is still open.
+ */
+static void
+finish(struct fixture *f)
+{
+	/* A block that already ends keeps its terminator. */
+	if (f->builder.block == NULL)
+		return;
+
+	/* A void function returns nothing; any other returns the integer 0. */
+	if (f->func->ret_type == IR_VOID)
+		ir_emit_ret(&f->builder, ir_opd_none());
+	else
+		ir_emit_ret(&f->builder, ir_opd_imm(0));
+}
+
+/*
+ * Runs the verifier and keeps its diagnostics in the fixture; returns its status.
+ */
+static int
+run_verify(struct fixture *f)
+{
+	int status;
+	long size;
+
+	/* Overwrites the log from its start so that only this run's messages are in it. */
+	rewind(f->log);
+	f->diag.error_count = 0;
+	status = ir_verify(&f->module, &f->diag);
+	fflush(f->log);
+
+	/* Reads back what the run wrote. */
+	size = ftell(f->log);
+	if (size < 0 || size >= (long)sizeof(f->text))
+		size = (long)sizeof(f->text) - 1;
+
+	rewind(f->log);
+	size = (long)fread(f->text, 1, (size_t)size, f->log);
+	f->text[size] = '\0';
+
+	/* Reports the verifier's own answer. */
+	return status;
+}
+
+/*
+ * Tells whether the module passes: status 0, no error counted, no message.
+ */
+static int
+is_clean(struct fixture *f)
+{
+	int status;
+
+	/* A clean run writes nothing. */
+	status = run_verify(f);
+	if (status != 0) {
+		printf("unexpected diagnostics:\n%s", f->text);
+		return 0;
+	}
+
+	if (f->diag.error_count != 0)
+		return 0;
+
+	if (f->text[0] != '\0')
+		return 0;
+
+	/* Succeeded: the module is clean. */
+	return 1;
+}
+
+/*
+ * Tells whether the module fails with a diagnostic of the named rule.
+ */
+static int
+has_rule(struct fixture *f, const char *rule)
+{
+	char needle[32];
+	int status;
+
+	/* The message begins "IR verify <rule>:". */
+	sprintf(needle, "IR verify %s:", rule);
+	status = run_verify(f);
+	if (status != -1) {
+		printf("expected %s but the module passed\n", rule);
+		return 0;
+	}
+
+	if (f->diag.error_count == 0)
+		return 0;
+
+	if (strstr(f->text, needle) == NULL) {
+		printf("expected %s, got:\n%s", rule, f->text);
+		return 0;
+	}
+
+	/* Succeeded: the rule's diagnostic is present. */
+	return 1;
+}
+
+/*
+ * Returns the last instruction of the entry block.
+ */
+static struct ir_inst *
+last_inst(struct fixture *f)
+{
+	/* The newest instruction is the one at the end of the list. */
+	return ir_inst_at(f->entry, ir_inst_count(f->entry) - 1);
+}
+
+/*
+ * Appends a raw instruction (no result, no operands) to the entry block.
+ */
+static struct ir_inst *
+raw(struct fixture *f, enum ir_op op, enum ir_type type)
+{
+	/* The builder checks only the block state; the test fills the fields. */
+	return ir_emit(&f->builder, op, type);
+}
+
+/*
+ * Makes a one-slot function body fragment: the address of a new slot.
+ */
+static ir_vreg
+slot_address(struct fixture *f)
+{
+	uint32_t slot;
+
+	/* A 16-byte slot whose address escapes (the default). */
+	slot = ir_slot_new(f->func, 16, 8, NULL);
+	return ir_emit_slotaddr(&f->builder, slot);
+}
 
 /* Checks v01 names. */
 static void
 test_v01_names(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_symbol *symbol;
+	uint32_t other;
+	const char *saved;
+
+	/* A module with a function and an object passes. */
+	fixture_open_default(&f);
+	other = ir_symbol_get(&f.module, "g", IR_SYM_OBJECT);
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* An empty name breaks V1. */
+	symbol = ir_symbol_at(&f.module, other);
+	saved = symbol->name;
+	symbol->name = "";
+	CHECK(has_rule(&f, "V1"));
+
+	/* A name that finds another symbol (a duplicate of "f") breaks V1. */
+	symbol->name = "f";
+	CHECK(has_rule(&f, "V1"));
+
+	/* A name the table does not know breaks V1. */
+	symbol->name = "unknown";
+	CHECK(has_rule(&f, "V1"));
+	symbol->name = saved;
+	CHECK(is_clean(&f));
+	fixture_close(&f);
 }
 
 /* Checks v02 symbol kinds. */
 static void
 test_v02_symbol_kinds(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_symbol *function;
+	struct ir_symbol *object;
+	uint32_t function_number;
+	uint32_t object_number;
+	struct ir_data *data;
+
+	fixture_open_default(&f);
+	function_number = ir_symbol_get(&f.module, "h", IR_SYM_FUNCTION);
+	object_number = ir_symbol_get(&f.module, "o", IR_SYM_OBJECT);
+	data = ir_data_new(&f.module, object_number, 8, 8);
+	finish(&f);
+
+	/* A declared function and a defined object with data pass. */
+	CHECK(is_clean(&f));
+	function = ir_symbol_at(&f.module, function_number);
+	object = ir_symbol_at(&f.module, object_number);
+
+	/* A function marked defined with no body breaks V2. */
+	function->defined = 1;
+	CHECK(has_rule(&f, "V2"));
+	function->defined = 0;
+
+	/* A function with data breaks V2. */
+	function->data = data;
+	CHECK(has_rule(&f, "V2"));
+	function->data = NULL;
+
+	/* An object with a function body breaks V2. */
+	object->func = f.func;
+	CHECK(has_rule(&f, "V2"));
+	object->func = NULL;
+
+	/* A defined object without data breaks V2. */
+	object->data = NULL;
+	CHECK(has_rule(&f, "V2"));
+	object->data = data;
+
+	/* A body that belongs to another symbol breaks V2. */
+	f.func->symbol = object_number;
+	CHECK(has_rule(&f, "V2"));
+	f.func->symbol = f.function;
+
+	/* Data on an undefined object breaks V2. */
+	object->defined = 0;
+	CHECK(has_rule(&f, "V2"));
+	object->defined = 1;
+	CHECK(is_clean(&f));
+	fixture_close(&f);
 }
 
 /* Checks v03 data. */
 static void
 test_v03_data(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	uint32_t table;
+	struct ir_data *data;
+	struct ir_data_reloc *reloc;
+
+	fixture_open_default(&f);
+	table = ir_symbol_get(&f.module, "t", IR_SYM_OBJECT);
+	data = ir_data_new(&f.module, table, 24, 8);
+	finish(&f);
+
+	/* An empty image (zero-filled) passes. */
+	CHECK(is_clean(&f));
+
+	/* An image of exactly the size, with pointers inside it that do not overlap, passes. */
+	zc_buf_zero(&data->bytes, 24);
+	ir_data_add_reloc(&f.module, data, 0, f.function, 0);
+	ir_data_add_reloc(&f.module, data, 8, table, -8);
+	ir_data_add_reloc(&f.module, data, 16, f.function, 4);
+	CHECK(is_clean(&f));
+
+	/* An image of another length breaks V3. */
+	zc_buf_reset(&data->bytes);
+	zc_buf_zero(&data->bytes, 8);
+	CHECK(has_rule(&f, "V3"));
+	zc_buf_zero(&data->bytes, 16);
+	CHECK(is_clean(&f));
+
+	/* A pointer that runs past the end breaks V3. */
+	reloc = zc_vec_at(&data->relocs, 2);
+	reloc->offset = 17;
+	CHECK(has_rule(&f, "V3"));
+	reloc->offset = 25;
+	CHECK(has_rule(&f, "V3"));
+	reloc->offset = 16;
+
+	/* A pointer against a missing symbol breaks V3. */
+	reloc->symbol = 9999;
+	CHECK(has_rule(&f, "V3"));
+	reloc->symbol = f.function;
+
+	/* Two pointers that share bytes break V3. */
+	reloc->offset = 12;
+	CHECK(has_rule(&f, "V3"));
+	reloc->offset = 16;
+	CHECK(is_clean(&f));
+	fixture_close(&f);
 }
 
 /* Checks v04 align. */
 static void
 test_v04_align(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_symbol *object;
+	uint32_t number;
+	ir_vreg address;
+	struct ir_call *call;
+	const struct ir_agg *agg;
+	struct ir_agg *mutable_agg;
+	struct ir_agg_leaf leaf;
+
+	/* An object with a bad alignment breaks V4. */
+	fixture_open_default(&f);
+	number = ir_symbol_get(&f.module, "o", IR_SYM_OBJECT);
+	ir_data_new(&f.module, number, 4, 4);
+	finish(&f);
+	CHECK(is_clean(&f));
+	object = ir_symbol_at(&f.module, number);
+	object->align = 3;
+	CHECK(has_rule(&f, "V4"));
+	object->align = 0;
+	CHECK(has_rule(&f, "V4"));
+	fixture_close(&f);
+
+	/* A slot with a bad alignment breaks V4. */
+	fixture_open_default(&f);
+	ir_slot_new(f.func, 4, 3, NULL);
+	finish(&f);
+	CHECK(has_rule(&f, "V4"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	ir_slot_new(f.func, 4, 0, NULL);
+	finish(&f);
+	CHECK(has_rule(&f, "V4"));
+	fixture_close(&f);
+
+	/* A load or store with alignment 0 passes (natural alignment), with 3 breaks V4. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(address), 0, 0, 0);
+	ir_emit_store(&f.builder, IR_I32, ir_opd_vreg(address), 4, ir_opd_imm(1), 4, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	ir_inst_at(f.entry, 2)->align = 3;
+	CHECK(has_rule(&f, "V4"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(address), 0, 3, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V4"));
+	fixture_close(&f);
+
+	/* A block copy, a fill and an alloca need an alignment of at least 1. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_memcpy(&f.builder, ir_opd_vreg(address), ir_opd_vreg(address), 4, 1);
+	ir_emit_memset(&f.builder, ir_opd_vreg(address), ir_opd_imm(0), 4, 4);
+	ir_emit_alloca(&f.builder, ir_opd_imm(8), 16);
+	finish(&f);
+	CHECK(is_clean(&f));
+	ir_inst_at(f.entry, 1)->align = 0;
+	CHECK(has_rule(&f, "V4"));
+	ir_inst_at(f.entry, 1)->align = 1;
+	ir_inst_at(f.entry, 2)->align = 6;
+	CHECK(has_rule(&f, "V4"));
+	ir_inst_at(f.entry, 2)->align = 4;
+	ir_inst_at(f.entry, 3)->align = 0;
+	CHECK(has_rule(&f, "V4"));
+	fixture_close(&f);
+
+	/* An aggregate layout with a bad alignment breaks V4. */
+	fixture_open_default(&f);
+	leaf.offset = 0;
+	leaf.type = IR_I64;
+	agg = ir_agg_new(&f.module, 8, 8, 1, &leaf);
+	address = slot_address(&f);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(ir_symbol_get(&f.module, "callee", IR_SYM_FUNCTION), 0);
+	call->args[0].value = ir_opd_vreg(address);
+	call->args[0].type = IR_BLK;
+	call->args[0].agg = agg;
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	mutable_agg = (struct ir_agg *)agg;
+	mutable_agg->align = 5;
+	CHECK(has_rule(&f, "V4"));
+	fixture_close(&f);
 }
 
 /* Checks v05 terminators. */
 static void
 test_v05_terminators(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_block *second;
+	struct ir_block *unreachable_block;
+	struct ir_inst *extra;
+	uint32_t other;
+	struct ir_func *empty;
+
+	/* Two blocks, an unreachable third one with its own return: all well formed. */
+	fixture_open_default(&f);
+	second = ir_block_new(f.func);
+	unreachable_block = ir_block_new(f.func);
+	ir_emit_br(&f.builder, second);
+	ir_builder_set_block(&f.builder, second);
+	finish(&f);
+	ir_builder_set_block(&f.builder, unreachable_block);
+	finish(&f);
+	CHECK(is_clean(&f));
+	CHECK_U64(ir_verify_func(&f.module, f.func, &f.diag), 0);
+
+	/* A block whose last instruction is not a terminator breaks V5. */
+	extra = zc_vec_push(&unreachable_block->insts);
+	extra->op = IR_FENCE;
+	CHECK(has_rule(&f, "V5"));
+	CHECK_I64(ir_verify_func(&f.module, f.func, &f.diag), -1);
+	fixture_close(&f);
+
+	/* An empty block breaks V5. */
+	fixture_open_default(&f);
+	ir_block_new(f.func);
+	finish(&f);
+	CHECK(has_rule(&f, "V5"));
+	fixture_close(&f);
+
+	/* A terminator before the end of a block breaks V5. */
+	fixture_open_default(&f);
+	finish(&f);
+	extra = zc_vec_push(&f.entry->insts);
+	extra->op = IR_FENCE;
+	CHECK(has_rule(&f, "V5"));
+	fixture_close(&f);
+
+	/* A function with no blocks breaks V5. */
+	fixture_open_default(&f);
+	finish(&f);
+	other = ir_symbol_get(&f.module, "empty", IR_SYM_FUNCTION);
+	empty = ir_func_new(&f.module, other, IR_VOID, NULL, 0);
+	CHECK(has_rule(&f, "V5"));
+	CHECK_I64(ir_verify_func(&f.module, empty, &f.diag), -1);
+	fixture_close(&f);
 }
 
 /* Checks v06 ranges. */
 static void
 test_v06_ranges(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_block *target;
+	struct ir_inst *inst;
+	ir_vreg value;
+
+	/* A branch to a block that exists passes. */
+	fixture_open_default(&f);
+	target = ir_block_new(f.func);
+	ir_emit_br(&f.builder, target);
+	ir_builder_set_block(&f.builder, target);
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* A branch to a block that does not exist breaks V6. */
+	ir_inst_at(f.entry, 0)->a[0].u.block = 99;
+	CHECK(has_rule(&f, "V6"));
+	fixture_close(&f);
+
+	/* An operand register out of range breaks V6 (0 and above the count). */
+	fixture_open_default(&f);
+	value = ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_imm(1));
+	finish(&f);
+	CHECK(is_clean(&f));
+	inst = ir_inst_at(f.entry, 0);
+	inst->a[1] = ir_opd_vreg(77);
+	CHECK(has_rule(&f, "V6"));
+	inst->a[1] = ir_opd_vreg(0);
+	CHECK(has_rule(&f, "V6"));
+	inst->a[1] = ir_opd_imm(1);
+
+	/* A result register out of range breaks V6. */
+	inst->result = 99;
+	CHECK(has_rule(&f, "V6"));
+	inst->result = value;
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A slot address of a slot that does not exist breaks V6. */
+	fixture_open_default(&f);
+	slot_address(&f);
+	finish(&f);
+	CHECK(is_clean(&f));
+	ir_inst_at(f.entry, 0)->slot = 5;
+	CHECK(has_rule(&f, "V6"));
+	fixture_close(&f);
+
+	/* The address of a symbol that does not exist breaks V6. */
+	fixture_open_default(&f);
+	ir_emit_globaladdr(&f.builder, f.function, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	ir_inst_at(f.entry, 0)->a[0].u.global.symbol = 9999;
+	CHECK(has_rule(&f, "V6"));
+	fixture_close(&f);
+
+	/* A register table of the wrong size breaks V6. */
+	fixture_open_default(&f);
+	finish(&f);
+	f.func->vreg_count = 5;
+	CHECK(has_rule(&f, "V6"));
+	fixture_close(&f);
 }
 
 /* Checks v07 results. */
 static void
 test_v07_results(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_inst *inst;
+	ir_vreg wide;
+
+	/* An operation with a result of the right type passes. */
+	fixture_open_default(&f);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_imm(1));
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* An operation with no result register breaks V7. */
+	inst = ir_inst_at(f.entry, 0);
+	inst->result = 0;
+	CHECK(has_rule(&f, "V7"));
+	fixture_close(&f);
+
+	/* A result register of another type breaks V7. */
+	fixture_open_default(&f);
+	wide = ir_vreg_new(f.func, IR_I64);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_imm(1));
+	ir_inst_at(f.entry, 0)->result = wide;
+	finish(&f);
+	CHECK(has_rule(&f, "V7"));
+	fixture_close(&f);
+
+	/* A comparison whose result is not an I32 breaks V7. */
+	fixture_open_default(&f);
+	wide = ir_vreg_new(f.func, IR_I64);
+	ir_emit_compare(&f.builder, IR_ICMP, IR_EQ, IR_I32, ir_opd_vreg(1), ir_opd_imm(0));
+	ir_inst_at(f.entry, 0)->result = wide;
+	finish(&f);
+	CHECK(has_rule(&f, "V7"));
+	fixture_close(&f);
+
+	/* An operation that gives no result but names one breaks V7. */
+	fixture_open_default(&f);
+	slot_address(&f);
+	ir_emit_store(&f.builder, IR_I32, ir_opd_vreg(2), 0, ir_opd_imm(0), 4, 0);
+	last_inst(&f)->result = 1;
+	finish(&f);
+	CHECK(has_rule(&f, "V7"));
+	fixture_close(&f);
+
+	/* A return that names a result breaks V7. */
+	fixture_open_default(&f);
+	finish(&f);
+	last_inst(&f)->result = 1;
+	CHECK(has_rule(&f, "V7"));
+	fixture_close(&f);
+
+	/* A parameter whose register has another type breaks V7. */
+	fixture_open_default(&f);
+	finish(&f);
+	ir_param_at(f.func, 0)->type = IR_I64;
+	CHECK(has_rule(&f, "V7"));
+	fixture_close(&f);
 }
 
 /* Checks v08 operand types. */
 static void
 test_v08_operand_types(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg wide;
+	ir_vreg narrow;
+	ir_vreg address;
+
+	/* Operands of the type the operation needs pass. */
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_I64, 5, 0);
+	ir_emit_binary(&f.builder, IR_SHL, IR_I32, ir_opd_vreg(1), ir_opd_vreg(1));
+	ir_emit_compare(&f.builder, IR_ICMP, IR_ULT, IR_I64, ir_opd_vreg(wide), ir_opd_vreg(wide));
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An integer operation with an operand of another type breaks V8. */
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_I64, 5, 0);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_vreg(wide));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A shift count of another type breaks V8. */
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_I64, 5, 0);
+	ir_emit_binary(&f.builder, IR_SHL, IR_I32, ir_opd_vreg(1), ir_opd_vreg(wide));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A branch condition that is not an I32 breaks V8. */
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_I64, 5, 0);
+	ir_emit_cbr(&f.builder, ir_opd_vreg(wide), ir_block_new(f.func), ir_block_new(f.func));
+	ir_builder_set_block(&f.builder, ir_block_at(f.func, 1));
+	finish(&f);
+	ir_builder_set_block(&f.builder, ir_block_at(f.func, 2));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* An address that is not an I64 breaks V8. */
+	fixture_open_default(&f);
+	ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(1), 0, 4, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A stored value of another type than the store's breaks V8. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	narrow = ir_emit_const(&f.builder, IR_I8, 1, 0);
+	ir_emit_store(&f.builder, IR_I32, ir_opd_vreg(address), 0, ir_opd_vreg(narrow), 4, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A symbol address where an I32 is needed breaks V8, while an I64 copy of it passes. */
+	fixture_open_default(&f);
+	ir_emit_copy(&f.builder, IR_I64, ir_opd_global(f.function, 8));
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_global(f.function, 0), ir_opd_imm(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A missing operand breaks V8. */
+	fixture_open_default(&f);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_none());
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A condition of the wrong kind for the comparison breaks V8. */
+	fixture_open_default(&f);
+	ir_emit_compare(&f.builder, IR_ICMP, IR_FEQ, IR_I32, ir_opd_vreg(1), ir_opd_imm(0));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* An integer operation on a floating type breaks V8. */
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	ir_emit_binary(&f.builder, IR_ADD, IR_F64, ir_opd_vreg(wide), ir_opd_vreg(wide));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A jump with a value where a block is needed breaks V8. */
+	fixture_open_default(&f);
+	ir_emit_br(&f.builder, f.entry);
+	ir_inst_at(f.entry, 0)->a[0] = ir_opd_imm(0);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
 }
 
 /* Checks v09 immediates. */
 static void
 test_v09_immediates(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg value;
+
+	/* An immediate in an integer operation passes, whatever bits are above the type's width. */
+	fixture_open_default(&f);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_imm(0xFFFFFFFFUL));
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_imm(~(uint64_t)0));
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An immediate in a floating operation breaks V9. */
+	fixture_open_default(&f);
+	value = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	ir_emit_binary(&f.builder, IR_FADD, IR_F64, ir_opd_vreg(value), ir_opd_imm(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V9"));
+	fixture_close(&f);
+
+	/* An immediate stored as a floating value breaks V9. */
+	fixture_open_default(&f);
+	value = slot_address(&f);
+	ir_emit_store(&f.builder, IR_F32, ir_opd_vreg(value), 0, ir_opd_imm(0), 4, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V9"));
+	fixture_close(&f);
+
+	/* An immediate returned from a function that returns a floating value breaks V12 (the return check) and V9 is not used there. */
+	fixture_open(&f, &zc_target_x86_64, IR_F64, 0);
+	ir_emit_ret(&f.builder, ir_opd_imm(0));
+	CHECK(has_rule(&f, "V12"));
+	fixture_close(&f);
 }
 
 /* Checks v10 conversions. */
 static void
 test_v10_conversions(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg f32_value;
+	ir_vreg f64_value;
+
+	/* Well formed conversions pass: widening and narrowing integers, int-float, float-float. */
+	fixture_open_default(&f);
+	f32_value = ir_emit_const(&f.builder, IR_F32, 0, 0);
+	f64_value = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	ir_emit_convert(&f.builder, IR_TRUNC, IR_I32, IR_I64, ir_opd_imm(1));
+	ir_emit_convert(&f.builder, IR_SEXT, IR_I64, IR_I32, ir_opd_vreg(1));
+	ir_emit_convert(&f.builder, IR_ZEXT, IR_I16, IR_I8, ir_opd_imm(1));
+	ir_emit_convert(&f.builder, IR_SITOFP, IR_F64, IR_I32, ir_opd_vreg(1));
+	ir_emit_convert(&f.builder, IR_UITOFP, IR_F32, IR_I64, ir_opd_imm(1));
+	ir_emit_convert(&f.builder, IR_FPTOSI, IR_I32, IR_F64, ir_opd_vreg(f64_value));
+	ir_emit_convert(&f.builder, IR_FPTOUI, IR_I8, IR_F32, ir_opd_vreg(f32_value));
+	ir_emit_convert(&f.builder, IR_FPEXT, IR_F64, IR_F32, ir_opd_vreg(f32_value));
+	ir_emit_convert(&f.builder, IR_FPTRUNC, IR_F32, IR_F64, ir_opd_vreg(f64_value));
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A sign extension that narrows, a zero extension to the same width, and a truncation that widens break V10. */
+	fixture_open_default(&f);
+	ir_emit_convert(&f.builder, IR_SEXT, IR_I8, IR_I32, ir_opd_vreg(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	ir_emit_convert(&f.builder, IR_ZEXT, IR_I32, IR_I32, ir_opd_vreg(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	ir_emit_convert(&f.builder, IR_TRUNC, IR_I64, IR_I32, ir_opd_vreg(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	/* A conversion between the wrong classes breaks V10. */
+	fixture_open_default(&f);
+	f64_value = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	ir_emit_convert(&f.builder, IR_SITOFP, IR_F64, IR_F64, ir_opd_vreg(f64_value));
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	ir_emit_convert(&f.builder, IR_FPTOSI, IR_I32, IR_I32, ir_opd_vreg(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	/* A floating extension that narrows and a truncation that widens break V10. */
+	fixture_open_default(&f);
+	f64_value = ir_emit_const(&f.builder, IR_F64, 0, 0);
+	ir_emit_convert(&f.builder, IR_FPEXT, IR_F32, IR_F64, ir_opd_vreg(f64_value));
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	f32_value = ir_emit_const(&f.builder, IR_F32, 0, 0);
+	ir_emit_convert(&f.builder, IR_FPTRUNC, IR_F64, IR_F32, ir_opd_vreg(f32_value));
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	/* F80 belongs to x87 targets and F128 to binary128 targets: each on the other breaks V10, on its own passes. */
+	fixture_open(&f, &zc_target_x86_64, IR_I32, 0);
+	ir_emit_const(&f.builder, IR_F80, 0, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_x86_64, IR_I32, 0);
+	ir_emit_const(&f.builder, IR_F128, 0, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	ir_emit_const(&f.builder, IR_F128, 0, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	ir_emit_const(&f.builder, IR_F80, 0, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V10"));
+	fixture_close(&f);
 }
 
 /* Checks v11 calls. */
 static void
 test_v11_calls(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_call *call;
+	uint32_t callee;
+	uint32_t object;
+	ir_vreg address;
+	struct ir_agg_leaf leaf;
+	const struct ir_agg *agg;
+
+	/* A direct variadic call with a scalar result and a register callee call pass. */
+	fixture_open_default(&f);
+	callee = ir_symbol_get(&f.module, "printf", IR_SYM_FUNCTION);
+	call = ir_call_new(&f.module, 2);
+	call->callee = ir_opd_global(callee, 0);
+	call->args[0].value = ir_opd_global(f.function, 0);
+	call->args[0].type = IR_I64;
+	call->args[1].value = ir_opd_vreg(1);
+	call->args[1].type = IR_I32;
+	call->fixed_count = 1;
+	call->variadic = 1;
+	call->ret_type = IR_I32;
+	ir_emit_call(&f.builder, call);
+	address = ir_emit_const(&f.builder, IR_I64, 0, 0);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_vreg(address);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An argument of type void breaks V11. */
+	fixture_open_default(&f);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(f.function, 0);
+	call->args[0].type = IR_VOID;
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	/* An aggregate argument without a layout breaks V11. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(f.function, 0);
+	call->args[0].value = ir_opd_vreg(address);
+	call->args[0].type = IR_BLK;
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	/* A fixed count above the argument count, and a fixed count short of a call that is not variadic, break V11. */
+	fixture_open_default(&f);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(f.function, 0);
+	call->args[0].value = ir_opd_imm(1);
+	call->args[0].type = IR_I32;
+	call->ret_type = IR_VOID;
+	call->fixed_count = 2;
+	call->variadic = 1;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(f.function, 0);
+	call->args[0].value = ir_opd_imm(1);
+	call->args[0].type = IR_I32;
+	call->ret_type = IR_VOID;
+	call->fixed_count = 0;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	/* An aggregate return needs a layout and a result address. */
+	fixture_open_default(&f);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(f.function, 0);
+	call->ret_type = IR_BLK;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	leaf.offset = 0;
+	leaf.type = IR_I64;
+	agg = ir_agg_new(&f.module, 8, 8, 1, &leaf);
+	address = slot_address(&f);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(f.function, 0);
+	call->ret_type = IR_BLK;
+	call->ret_agg = agg;
+	call->ret_address = ir_opd_vreg(address);
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	call->ret_address = ir_opd_none();
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A callee that is an object, or called at an offset, or a register that is not an I64, breaks V11 or V8. */
+	fixture_open_default(&f);
+	object = ir_symbol_get(&f.module, "data", IR_SYM_OBJECT);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(object, 0);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(f.function, 4);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_vreg(1);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A call whose type differs from its return type breaks V11. */
+	fixture_open_default(&f);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(f.function, 0);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	last_inst(&f)->type = IR_I32;
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
+
+	/* A call instruction without a description breaks V11. */
+	fixture_open_default(&f);
+	raw(&f, IR_CALL, IR_VOID);
+	finish(&f);
+	CHECK(has_rule(&f, "V11"));
+	fixture_close(&f);
 }
 
 /* Checks v12 return. */
 static void
 test_v12_return(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg wide;
+	const struct ir_agg *agg;
+	struct ir_agg_leaf leaf;
+	uint32_t function;
+	struct ir_func *aggregate_func;
+
+	/* A void function returning nothing passes; with a value it breaks V12. */
+	fixture_open(&f, &zc_target_x86_64, IR_VOID, 0);
+	ir_emit_ret(&f.builder, ir_opd_none());
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_x86_64, IR_VOID, 0);
+	ir_emit_ret(&f.builder, ir_opd_imm(0));
+	CHECK(has_rule(&f, "V12"));
+	fixture_close(&f);
+
+	/* A scalar function returning a value of its type passes; without a value or of another type breaks V12. */
+	fixture_open_default(&f);
+	ir_emit_ret(&f.builder, ir_opd_vreg(1));
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	ir_emit_ret(&f.builder, ir_opd_none());
+	CHECK(has_rule(&f, "V12"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_I64, 1, 0);
+	ir_emit_ret(&f.builder, ir_opd_vreg(wide));
+	CHECK(has_rule(&f, "V12"));
+	fixture_close(&f);
+
+	/* An aggregate function returns the address: an I64 passes, an I32 and a missing layout break V12. */
+	fixture_open_default(&f);
+	finish(&f);
+	leaf.offset = 0;
+	leaf.type = IR_I64;
+	agg = ir_agg_new(&f.module, 8, 8, 1, &leaf);
+	function = ir_symbol_get(&f.module, "agg", IR_SYM_FUNCTION);
+	aggregate_func = ir_func_new(&f.module, function, IR_BLK, agg, 0);
+	ir_param_add(aggregate_func, IR_I64, NULL);
+	ir_param_add(aggregate_func, IR_I32, NULL);
+	ir_builder_init(&f.builder, &f.module, aggregate_func);
+	ir_builder_set_block(&f.builder, ir_block_new(aggregate_func));
+	ir_emit_ret(&f.builder, ir_opd_vreg(1));
+	CHECK(is_clean(&f));
+	ir_inst_at(ir_block_at(aggregate_func, 0), 0)->a[0] = ir_opd_vreg(2);
+	CHECK(has_rule(&f, "V12"));
+	ir_inst_at(ir_block_at(aggregate_func, 0), 0)->a[0] = ir_opd_vreg(1);
+	aggregate_func->ret_agg = NULL;
+	CHECK(has_rule(&f, "V12"));
+	fixture_close(&f);
 }
 
 /* Checks v13 vastart. */
 static void
 test_v13_vastart(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg list;
+
+	/* va_start in a variadic function passes. */
+	fixture_open(&f, &zc_target_x86_64, IR_I32, 1);
+	list = slot_address(&f);
+	ir_emit_vastart(&f.builder, ir_opd_vreg(list));
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* va_start in a function that is not variadic breaks V13. */
+	fixture_open_default(&f);
+	list = slot_address(&f);
+	ir_emit_vastart(&f.builder, ir_opd_vreg(list));
+	finish(&f);
+	CHECK(has_rule(&f, "V13"));
+	fixture_close(&f);
 }
 
 /* Checks v14 switch. */
 static void
 test_v14_switch(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	struct ir_switch *table;
+	struct ir_inst *inst;
+	struct ir_block *one;
+	struct ir_block *two;
+
+	/* A switch with sorted unique cases that fit the type, to blocks that exist, passes. */
+	fixture_open_default(&f);
+	one = ir_block_new(f.func);
+	two = ir_block_new(f.func);
+	table = ir_switch_new(&f.module, 3);
+	table->cases[0].value = 1;
+	table->cases[0].block = 1;
+	table->cases[1].value = 7;
+	table->cases[1].block = 2;
+	table->cases[2].value = 0xFFFFFFFFUL;
+	table->cases[2].block = 2;
+	table->default_block = 1;
+	ir_emit_switch(&f.builder, IR_I32, ir_opd_vreg(1), table);
+	ir_builder_set_block(&f.builder, one);
+	finish(&f);
+	ir_builder_set_block(&f.builder, two);
+	finish(&f);
+	CHECK(is_clean(&f));
+	inst = ir_inst_at(f.entry, 0);
+
+	/* A case value wider than the type breaks V14. */
+	table->cases[2].value = (uint64_t)1 << 32;
+	CHECK(has_rule(&f, "V14"));
+	table->cases[2].value = 0xFFFFFFFFUL;
+
+	/* Cases out of order or equal break V14. */
+	table->cases[0].value = 9;
+	CHECK(has_rule(&f, "V14"));
+	table->cases[0].value = 7;
+	CHECK(has_rule(&f, "V14"));
+	table->cases[0].value = 1;
+
+	/* A case or default block that does not exist breaks V14. */
+	table->cases[1].block = 50;
+	CHECK(has_rule(&f, "V14"));
+	table->cases[1].block = 2;
+	table->default_block = 50;
+	CHECK(has_rule(&f, "V14"));
+	table->default_block = 1;
+
+	/* A switch on a value of another type than its own, a floating type, or without a table breaks V14 or V8. */
+	inst->type = IR_I64;
+	CHECK(has_rule(&f, "V8"));
+	inst->type = IR_F64;
+	CHECK(has_rule(&f, "V14"));
+	inst->type = IR_I32;
+	inst->switch_table = NULL;
+	CHECK(has_rule(&f, "V14"));
+	inst->switch_table = table;
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An I8 switch takes values up to 255 only. */
+	fixture_open_default(&f);
+	one = ir_block_new(f.func);
+	table = ir_switch_new(&f.module, 1);
+	table->cases[0].value = 255;
+	table->cases[0].block = 1;
+	table->default_block = 1;
+	ir_emit_switch(&f.builder, IR_I8, ir_opd_imm(0), table);
+	ir_builder_set_block(&f.builder, one);
+	finish(&f);
+	CHECK(is_clean(&f));
+	table->cases[0].value = 256;
+	CHECK(has_rule(&f, "V14"));
+	fixture_close(&f);
 }
 
 /* Checks v15 defined. */
 static void
 test_v15_defined(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg never;
+	struct ir_inst *inst;
+	struct ir_call *call;
+
+	/* A parameter and an instruction's result are defined; a register may be assigned again. */
+	fixture_open_default(&f);
+	never = ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(1), ir_opd_imm(1));
+	inst = ir_emit(&f.builder, IR_COPY, IR_I32);
+	inst->result = never;
+	inst->a[0] = ir_opd_vreg(1);
+	ir_emit_ret(&f.builder, ir_opd_vreg(never));
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A register that is read but never written breaks V15. */
+	fixture_open_default(&f);
+	never = ir_vreg_new(f.func, IR_I32);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I32, ir_opd_vreg(never), ir_opd_imm(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V15"));
+	fixture_close(&f);
+
+	/* A register created and never used is fine. */
+	fixture_open_default(&f);
+	ir_vreg_new(f.func, IR_I32);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A register read only in a call's arguments counts as read. */
+	fixture_open_default(&f);
+	never = ir_vreg_new(f.func, IR_I32);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(f.function, 0);
+	call->args[0].value = ir_opd_vreg(never);
+	call->args[0].type = IR_I32;
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(has_rule(&f, "V15"));
+	fixture_close(&f);
 }
 
 /* Checks v16 slot uses. */
 static void
 test_v16_slot_uses(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	uint32_t slot;
+	ir_vreg address;
+	ir_vreg loaded;
+
+	/* The address of a slot that does not escape, used only to load and store, passes. */
+	fixture_open_default(&f);
+	slot = ir_slot_new(f.func, 4, 4, "local");
+	ir_slot_at(f.func, slot)->address_taken = 0;
+	address = ir_emit_slotaddr(&f.builder, slot);
+	ir_emit_store(&f.builder, IR_I32, ir_opd_vreg(address), 0, ir_opd_imm(3), 4, 0);
+	loaded = ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(address), 0, 4, 0);
+	ir_emit_ret(&f.builder, ir_opd_vreg(loaded));
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* The same address stored as a value breaks V16. */
+	fixture_open_default(&f);
+	slot = ir_slot_new(f.func, 8, 8, "local");
+	ir_slot_at(f.func, slot)->address_taken = 0;
+	address = ir_emit_slotaddr(&f.builder, slot);
+	ir_emit_store(&f.builder, IR_I64, ir_opd_vreg(address), 0, ir_opd_vreg(address), 8, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V16"));
+	fixture_close(&f);
+
+	/* The same address passed to an arithmetic operation breaks V16. */
+	fixture_open_default(&f);
+	slot = ir_slot_new(f.func, 8, 8, "local");
+	ir_slot_at(f.func, slot)->address_taken = 0;
+	address = ir_emit_slotaddr(&f.builder, slot);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I64, ir_opd_vreg(address), ir_opd_imm(4));
+	finish(&f);
+	CHECK(has_rule(&f, "V16"));
+	fixture_close(&f);
+
+	/* An address-taken slot may be used any way. */
+	fixture_open_default(&f);
+	slot = ir_slot_new(f.func, 8, 8, "escaping");
+	address = ir_emit_slotaddr(&f.builder, slot);
+	ir_emit_binary(&f.builder, IR_ADD, IR_I64, ir_opd_vreg(address), ir_opd_imm(4));
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
 }
 
 /* Checks v17 load store type. */
 static void
 test_v17_load_store_type(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg address;
+	struct ir_inst *inst;
+
+	/* A load and a store of scalars pass. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_load(&f.builder, IR_F64, ir_opd_vreg(address), 0, 8, 0);
+	ir_emit_store(&f.builder, IR_I16, ir_opd_vreg(address), 0, ir_opd_imm(1), 2, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A load of an aggregate or void breaks V17. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	inst = raw(&f, IR_LOAD, IR_BLK);
+	inst->a[0] = ir_opd_vreg(address);
+	finish(&f);
+	CHECK(has_rule(&f, "V17"));
+	fixture_close(&f);
+
+	/* A store of void breaks V17. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	inst = raw(&f, IR_STORE, IR_VOID);
+	inst->a[0] = ir_opd_vreg(address);
+	inst->a[1] = ir_opd_imm(0);
+	finish(&f);
+	CHECK(has_rule(&f, "V17"));
+	fixture_close(&f);
 }
 
 /* Checks v18 memsize. */
 static void
 test_v18_memsize(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg address;
+
+	/* A block copy and a fill of 1 byte pass. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_memcpy(&f.builder, ir_opd_vreg(address), ir_opd_vreg(address), 1, 1);
+	ir_emit_memset(&f.builder, ir_opd_vreg(address), ir_opd_imm(0), 1, 1);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A block copy and a fill of 0 bytes break V18. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_memcpy(&f.builder, ir_opd_vreg(address), ir_opd_vreg(address), 0, 1);
+	finish(&f);
+	CHECK(has_rule(&f, "V18"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_memset(&f.builder, ir_opd_vreg(address), ir_opd_imm(0), 0, 1);
+	finish(&f);
+	CHECK(has_rule(&f, "V18"));
+	fixture_close(&f);
 }
 
 /* Checks v19 stack. */
 static void
 test_v19_stack(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg saved;
+	ir_vreg wide;
+
+	/* Save and restore with the flag the builder sets pass. */
+	fixture_open_default(&f);
+	saved = ir_emit_stacksave(&f.builder);
+	ir_emit_alloca(&f.builder, ir_opd_imm(16), 16);
+	ir_emit_stackrestore(&f.builder, ir_opd_vreg(saved));
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* A function that saves the stack but does not say it calls alloca breaks V19. */
+	f.func->calls_alloca = 0;
+	CHECK(has_rule(&f, "V19"));
+	fixture_close(&f);
+
+	/* A restore of an immediate, or of a register that is not an I64, breaks V19 or V8. */
+	fixture_open_default(&f);
+	ir_emit_stacksave(&f.builder);
+	ir_emit_stackrestore(&f.builder, ir_opd_imm(0));
+	finish(&f);
+	CHECK(has_rule(&f, "V19"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_I32, 0, 0);
+	ir_emit_stacksave(&f.builder);
+	ir_emit_stackrestore(&f.builder, ir_opd_vreg(wide));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
 }
 
 /* Checks v20 atomic types. */
 static void
 test_v20_atomic_types(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg address;
+	ir_vreg word;
+	struct ir_inst *inst;
+
+	/* Atomics on each integer width pass. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_load(&f.builder, IR_I8, ir_opd_vreg(address), IR_ORDER_SEQ_CST);
+	ir_emit_atomic_store(&f.builder, IR_I16, ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_SEQ_CST);
+	ir_emit_atomic_rmw(&f.builder, IR_RMW_ADD, IR_I32, ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_RELAXED);
+	ir_emit_cmpxchg(&f.builder, IR_I64, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_SEQ_CST, IR_ORDER_SEQ_CST);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An atomic on a floating type breaks V20. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_load(&f.builder, IR_F32, ir_opd_vreg(address), IR_ORDER_SEQ_CST);
+	finish(&f);
+	CHECK(has_rule(&f, "V20"));
+	fixture_close(&f);
+
+	/* An address that is not an I64 breaks V8 for the operand. */
+	fixture_open_default(&f);
+	word = ir_emit_const(&f.builder, IR_I32, 0, 0);
+	ir_emit_atomic_store(&f.builder, IR_I32, ir_opd_vreg(word), ir_opd_imm(1), IR_ORDER_SEQ_CST);
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A compare-exchange whose result register is not an I32 breaks V7. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_cmpxchg(&f.builder, IR_I64, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_SEQ_CST, IR_ORDER_SEQ_CST);
+	inst = last_inst(&f);
+	inst->result = address;
+	finish(&f);
+	CHECK(has_rule(&f, "V7"));
+	fixture_close(&f);
+
+	/* A compare-exchange whose desired value has another type breaks V8. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	word = ir_emit_const(&f.builder, IR_I32, 1, 0);
+	ir_emit_cmpxchg(&f.builder, IR_I64, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_vreg(word), IR_ORDER_SEQ_CST, IR_ORDER_SEQ_CST);
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
 }
 
 /* Checks v21 memory order. */
 static void
 test_v21_memory_order(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg address;
+
+	/* Orders the standard allows pass. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_load(&f.builder, IR_I32, ir_opd_vreg(address), IR_ORDER_ACQUIRE);
+	ir_emit_atomic_load(&f.builder, IR_I32, ir_opd_vreg(address), IR_ORDER_CONSUME);
+	ir_emit_atomic_store(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_RELEASE);
+	ir_emit_cmpxchg(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_ACQ_REL, IR_ORDER_ACQUIRE);
+	ir_emit_cmpxchg(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_RELAXED, IR_ORDER_RELAXED);
+	ir_emit_fence(&f.builder, IR_ORDER_ACQ_REL, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* An atomic load with release or acquire-release breaks V21. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_load(&f.builder, IR_I32, ir_opd_vreg(address), IR_ORDER_RELEASE);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_load(&f.builder, IR_I32, ir_opd_vreg(address), IR_ORDER_ACQ_REL);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	/* An atomic store with consume, acquire or acquire-release breaks V21. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_store(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_ACQUIRE);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_store(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_CONSUME);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_atomic_store(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_ACQ_REL);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	/* A failure order of release or acquire-release, or stronger than the success order, breaks V21. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_cmpxchg(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_SEQ_CST, IR_ORDER_RELEASE);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_cmpxchg(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_SEQ_CST, IR_ORDER_ACQ_REL);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_cmpxchg(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_RELAXED, IR_ORDER_SEQ_CST);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	ir_emit_cmpxchg(&f.builder, IR_I32, ir_opd_vreg(address), ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_ACQUIRE, IR_ORDER_SEQ_CST);
+	finish(&f);
+	CHECK(has_rule(&f, "V21"));
+	fixture_close(&f);
 }
 
 /* Checks v22 rmw op. */
 static void
 test_v22_rmw_op(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	ir_vreg address;
+	enum ir_rmw_op op;
+
+	/* Each of the six operations passes. */
+	fixture_open_default(&f);
+	address = slot_address(&f);
+	for (op = IR_RMW_XCHG; op <= IR_RMW_XOR; op = (enum ir_rmw_op)(op + 1))
+		ir_emit_atomic_rmw(&f.builder, op, IR_I32, ir_opd_vreg(address), ir_opd_imm(1), IR_ORDER_SEQ_CST);
+
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* An operation outside the enumeration breaks V22. */
+	ir_inst_at(f.entry, 1)->rmw_op = (enum ir_rmw_op)99;
+	CHECK(has_rule(&f, "V22"));
+	fixture_close(&f);
 }
 
 /* Checks v23 thread local. */
 static void
 test_v23_thread_local(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	uint32_t tls;
+	uint32_t table;
+	struct ir_data *data;
+	struct ir_symbol *symbol;
+	struct ir_call *call;
+
+	/* A thread-local object whose address is taken passes. */
+	fixture_open_default(&f);
+	tls = ir_symbol_get(&f.module, "tls", IR_SYM_OBJECT);
+	data = ir_data_new(&f.module, tls, 4, 4);
+	(void)data;
+	ir_symbol_at(&f.module, tls)->thread_local = 1;
+	ir_emit_globaladdr(&f.builder, tls, 0);
+	ir_emit_copy(&f.builder, IR_I64, ir_opd_global(tls, 0));
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* Its address stored in another object's initial value breaks V23. */
+	table = ir_symbol_get(&f.module, "table", IR_SYM_OBJECT);
+	data = ir_data_new(&f.module, table, 8, 8);
+	ir_data_add_reloc(&f.module, data, 0, tls, 0);
+	CHECK(has_rule(&f, "V23"));
+	fixture_close(&f);
+
+	/* A thread-local function symbol breaks V23, and so does a call of it. */
+	fixture_open_default(&f);
+	tls = ir_symbol_get(&f.module, "callee", IR_SYM_FUNCTION);
+	symbol = ir_symbol_at(&f.module, tls);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(tls, 0);
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+	symbol->thread_local = 1;
+	CHECK(has_rule(&f, "V23"));
+	fixture_close(&f);
 }
 
 /* Checks v24 discardable. */
 static void
 test_v24_discardable(void)
 {
-	CHECK_TODO();
+	struct fixture f;
+	uint32_t helper;
+	struct ir_symbol *symbol;
+	struct ir_func *helper_func;
+	struct ir_call *call;
+	struct ir_agg_leaf leaves[2];
+	const struct ir_agg *agg;
+	struct ir_agg *mutable_agg;
+	ir_vreg address;
+
+	/* The runtime functions are undefined, discardable and external: allowed. */
+	fixture_open_default(&f);
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* A defined discardable symbol must be internal. */
+	helper = ir_symbol_get(&f.module, "helper", IR_SYM_FUNCTION);
+	symbol = ir_symbol_at(&f.module, helper);
+	helper_func = ir_func_new(&f.module, helper, IR_VOID, NULL, 0);
+	ir_builder_init(&f.builder, &f.module, helper_func);
+	ir_builder_set_block(&f.builder, ir_block_new(helper_func));
+	ir_emit_ret(&f.builder, ir_opd_none());
+	symbol->discardable = 1;
+	symbol->linkage = IR_LINK_INTERNAL;
+	CHECK(is_clean(&f));
+	symbol->linkage = IR_LINK_EXTERNAL;
+	CHECK(has_rule(&f, "V24"));
+	fixture_close(&f);
+
+	/* A complex aggregate has two leaves of one floating type. */
+	fixture_open_default(&f);
+	leaves[0].offset = 0;
+	leaves[0].type = IR_F64;
+	leaves[1].offset = 8;
+	leaves[1].type = IR_F64;
+	agg = ir_agg_new(&f.module, 16, 8, 2, leaves);
+	mutable_agg = (struct ir_agg *)agg;
+	mutable_agg->flags = IR_AGG_COMPLEX;
+	address = slot_address(&f);
+	call = ir_call_new(&f.module, 1);
+	call->callee = ir_opd_global(f.function, 0);
+	call->args[0].value = ir_opd_vreg(address);
+	call->args[0].type = IR_BLK;
+	call->args[0].agg = agg;
+	call->ret_type = IR_VOID;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* Two leaves of different types, an integer pair, or three leaves break V24. */
+	((struct ir_agg_leaf *)agg->leaves)[1].type = IR_F32;
+	CHECK(has_rule(&f, "V24"));
+	((struct ir_agg_leaf *)agg->leaves)[0].type = IR_I64;
+	((struct ir_agg_leaf *)agg->leaves)[1].type = IR_I64;
+	CHECK(has_rule(&f, "V24"));
+	((struct ir_agg_leaf *)agg->leaves)[0].type = IR_F64;
+	((struct ir_agg_leaf *)agg->leaves)[1].type = IR_F64;
+	mutable_agg->leaf_count = 3;
+	CHECK(has_rule(&f, "V24"));
+	mutable_agg->leaf_count = 2;
+	CHECK(is_clean(&f));
+	fixture_close(&f);
 }
 
 /*

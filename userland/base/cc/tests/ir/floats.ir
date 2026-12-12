@@ -1,1 +1,29 @@
-; to be written
+func $floats global () -> f64 {
+b0:
+  v1 = const.f32 0x3f800000
+  v2 = const.f64 0x3ff0000000000000
+  v3 = const.f80 0x3fff:0x8000000000000000
+  v4 = fadd.f64 v2, v2
+  v5 = fsub.f64 v4, v2
+  v6 = fmul.f64 v5, v2
+  v7 = fdiv.f64 v6, v2
+  v8 = fneg.f64 v7
+  v9 = fcmp.feq.f64 v8, v2
+  v10 = fcmp.fne.f64 v8, v2
+  v11 = fcmp.flt.f64 v8, v2
+  v12 = fcmp.fle.f64 v8, v2
+  v13 = fcmp.fgt.f64 v8, v2
+  v14 = fcmp.fge.f64 v8, v2
+  v15 = sitofp.f64.i32 v9
+  v16 = uitofp.f64.i32 v10
+  v17 = fptosi.i32.f64 v15
+  v18 = fptoui.i32.f64 v16
+  v19 = fpext.f64.f32 v1
+  v20 = fptrunc.f32.f64 v19
+  v21 = fadd.f32 v1, v20
+  v22 = fpext.f80.f64 v2
+  v23 = fptrunc.f64.f80 v22
+  v24 = fneg.f80 v3
+  v25 = fadd.f80 v3, v24
+  ret v23
+}

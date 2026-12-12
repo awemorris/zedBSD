@@ -1,1 +1,22 @@
-; to be written
+agg A0 size 16 align 8 leaves 0:i64 8:i64
+func $va global (i32 v1, ...) -> i32 {
+  slot s0 size 24 align 8 taken "ap"
+  slot s1 size 24 align 8 taken "ap2"
+  slot s2 size 16 align 8 taken
+b0:
+  v2 = slotaddr s0
+  v3 = slotaddr s1
+  v4 = slotaddr s2
+  vastart [v2]
+  v5 = vaarg.i32 [v2]
+  v6 = vaarg.f64 [v2]
+  vaarg.blk A0 [v2], [v4]
+  vacopy [v3], [v2]
+  vaend [v3]
+  vaend [v2]
+  ret v5
+}
+func $va0 global (...) -> void {
+b0:
+  ret
+}
