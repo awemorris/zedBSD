@@ -24,7 +24,7 @@
  * the hex dump.  The line forms are:
  *
  *   header class=64 data=lsb version=1 type=REL machine=62 entry=0x0 flags=0x0 phnum=0 shnum=8 shstrndx=7
- *   section 1 .text type=PROGBITS flags=AX addr=0x0 size=0x1a align=16 link=0 info=0 entsize=0
+ *   section <index> .text type=PROGBITS flags=AX addr=0x0 size=0x1a align=16 link=0 info=0 entsize=0
  *   symbol 5 "main" value=0x0 size=26 bind=GLOBAL type=FUNC vis=DEFAULT shndx=1
  *   dynsym 1 "foo" value=0x0 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=UNDEF
  *   reloc .rela.text offset=0x7 type=R_X86_64_PLT32(4) symbol="printf" addend=-4
@@ -89,7 +89,7 @@
 /* The section header index that says the real index is in the extended table (SHN_XINDEX). */
 #define ED_SHN_XINDEX 0xffff
 
-/* The count that says the real number of program headers is in section 0 (PN_XNUM). */
+/* The count that says the real number of program headers is in the first section header (PN_XNUM). */
 #define ED_PN_XNUM 0xffff
 
 /* The section type of the symbol table (SHT_SYMTAB). */

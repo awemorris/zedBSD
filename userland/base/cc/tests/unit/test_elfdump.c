@@ -468,13 +468,13 @@ check_lines(
 static void
 build_empty_object(void)
 {
-	/* Writes the header: ET_REL (1), EM_X86_64 (62), two sections, names in section 1. */
+	/* Writes the header: ET_REL (1), EM_X86_64 (62), two sections, names in section header 1. */
 	put_elf_header(1, 62, 0, 0, 80, 0, 2, 1);
 
 	/* Writes the section name table's bytes. */
 	put_text(64, "\0.shstrtab", 11);
 
-	/* Writes section 1, the name table: SHT_STRTAB (3), 11 bytes at offset 64. */
+	/* Writes section header 1, the name table: SHT_STRTAB (3), 11 bytes at offset 64. */
 	put_section(80, 1, 1, 3, 0, 0, 64, 11, 0, 0, 1, 0);
 
 	/* Records the size of the image: the table ends at 80 + 2 * 64. */
@@ -493,7 +493,7 @@ build_empty_object(void)
 static void
 build_object(void)
 {
-	/* Writes the header: ET_REL, EM_X86_64, five sections, names in section 4. */
+	/* Writes the header: ET_REL, EM_X86_64, five sections, names in section header 4. */
 	put_elf_header(1, 62, 0, 0, 208, 0, 5, 4);
 
 	/* Writes the code bytes, the symbol names and the section names. */
@@ -504,19 +504,19 @@ build_object(void)
 	/* Writes symbol 1, the file name symbol: STB_LOCAL STT_FILE (0x04), absolute (SHN_ABS 0xfff1). */
 	put_symbol(112 + 24, 1, 0x04, 0, 0xfff1, 0, 0);
 
-	/* Writes symbol 2, the section symbol of section 1: STB_LOCAL STT_SECTION (0x03). */
+	/* Writes symbol 2, the section symbol of section header 1: STB_LOCAL STT_SECTION (0x03). */
 	put_symbol(112 + 48, 0, 0x03, 0, 1, 0, 0);
 
-	/* Writes symbol 3, the global function main in section 1: STB_GLOBAL STT_FUNC (0x12), 4 bytes. */
+	/* Writes symbol 3, the global function main in section header 1: STB_GLOBAL STT_FUNC (0x12), 4 bytes. */
 	put_symbol(112 + 72, 5, 0x12, 0, 1, 0, 4);
 
-	/* Writes section 1, .text: SHT_PROGBITS (1), SHF_ALLOC | SHF_EXECINSTR (6), align 16. */
+	/* Writes section header 1, .text: SHT_PROGBITS (1), SHF_ALLOC | SHF_EXECINSTR (6), align 16. */
 	put_section(208, 1, 1, 1, 6, 0, 64, 4, 0, 0, 16, 0);
 
-	/* Writes section 2, .symtab: SHT_SYMTAB (2), strings in section 3, first global symbol 3. */
+	/* Writes section header 2, .symtab: SHT_SYMTAB (2), strings in section header 3, first global symbol 3. */
 	put_section(208, 2, 7, 2, 0, 0, 112, 96, 3, 3, 8, 24);
 
-	/* Writes section 3, .strtab, and section 4, .shstrtab: SHT_STRTAB (3). */
+	/* Writes section header 3, .strtab, and section header 4, .shstrtab: SHT_STRTAB (3). */
 	put_section(208, 3, 15, 3, 0, 0, 68, 10, 0, 0, 1, 0);
 	put_section(208, 4, 23, 3, 0, 0, 80, 33, 0, 0, 1, 0);
 
@@ -549,7 +549,7 @@ build_relocatable(
 	uint32_t entry_size;
 	size_t relocation_offset;
 
-	/* Writes the header: ET_REL, the machine, six sections, names in section 5. */
+	/* Writes the header: ET_REL, the machine, six sections, names in section header 5. */
 	put_elf_header(1, machine, 0, 0, 248, 0, 6, 5);
 
 	/* Writes the code bytes and the symbol names. */
@@ -585,16 +585,16 @@ build_relocatable(
 	put_symbol(176 + 24, 0, 0x03, 0, 1, 0, 0);
 	put_symbol(176 + 48, 1, 0x10, 0, 0, 0, 0);
 
-	/* Writes section 1, .text: SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, align 16. */
+	/* Writes section header 1, .text: SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, align 16. */
 	put_section(248, 1, 1, 1, 6, 0, 64, 8, 0, 0, 16, 0);
 
-	/* Writes section 2, the relocations: SHF_INFO_LINK (0x40), symbols in section 3, applying to section 1. */
+	/* Writes section header 2, the relocations: SHF_INFO_LINK (0x40), symbols in section header 3, applying to section header 1. */
 	put_section(248, 2, 7, relocation_type, 0x40, 0, 128, 2 * entry_size, 3, 1, 8, entry_size);
 
-	/* Writes section 3, .symtab: strings in section 4, first global symbol 2. */
+	/* Writes section header 3, .symtab: strings in section header 4, first global symbol 2. */
 	put_section(248, 3, with_addends ? 18 : 17, 2, 0, 0, 176, 72, 4, 2, 8, 24);
 
-	/* Writes section 4, .strtab, and section 5, .shstrtab. */
+	/* Writes section header 4, .strtab, and section header 5, .shstrtab. */
 	put_section(248, 4, with_addends ? 26 : 25, 3, 0, 0, 72, 8, 0, 0, 1, 0);
 	put_section(248, 5, with_addends ? 34 : 33, 3, 0, 0, 80, with_addends ? 44 : 43, 0, 0, 1, 0);
 
@@ -628,13 +628,13 @@ build_executable(void)
 	/* Writes an extra segment of type 0x6474e551 with no contents, PF_R | PF_W, align 16. */
 	put_program_header(64 + 112, 0x6474e551, 6, 0, 0, 0, 0, 16);
 
-	/* Writes section 1, .text: SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, at 0x4000e8. */
+	/* Writes section header 1, .text: SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, at 0x4000e8. */
 	put_section(280, 1, 1, 1, 6, 0x4000e8, 232, 16, 0, 0, 16, 0);
 
-	/* Writes section 2, .data: SHT_PROGBITS, SHF_WRITE | SHF_ALLOC (3), at 0x4010f8. */
+	/* Writes section header 2, .data: SHT_PROGBITS, SHF_WRITE | SHF_ALLOC (3), at 0x4010f8. */
 	put_section(280, 2, 7, 1, 3, 0x4010f8, 248, 8, 0, 0, 8, 0);
 
-	/* Writes section 3, .shstrtab. */
+	/* Writes section header 3, .shstrtab. */
 	put_section(280, 3, 13, 3, 0, 0, 256, 23, 0, 0, 1, 0);
 
 	/* Records the size of the image: the section headers end at 280 + 4 * 64. */
@@ -660,7 +660,7 @@ build_shared_object(void)
 {
 	size_t entry;
 
-	/* Writes the header: ET_DYN (3), EM_X86_64, two segments, seven sections, names in section 6. */
+	/* Writes the header: ET_DYN (3), EM_X86_64, two segments, seven sections, names in section header 6. */
 	put_elf_header(3, 62, 0, 64, 488, 2, 7, 6);
 
 	/* Writes the interpreter path, the dynamic strings and the section names. */
@@ -709,22 +709,22 @@ build_shared_object(void)
 	put_u64(entry, 0, 0);
 	put_u64(entry + 8, 0, 0);
 
-	/* Writes section 1, .interp: SHT_PROGBITS, SHF_ALLOC (2). */
+	/* Writes section header 1, .interp: SHT_PROGBITS, SHF_ALLOC (2). */
 	put_section(488, 1, 1, 1, 2, 176, 176, 11, 0, 0, 1, 0);
 
-	/* Writes section 2, .hash: SHT_HASH (5), SHF_ALLOC, symbols in section 3, entries of 4 bytes. */
+	/* Writes section header 2, .hash: SHT_HASH (5), SHF_ALLOC, symbols in section header 3, entries of 4 bytes. */
 	put_section(488, 2, 9, 5, 2, 288, 288, 32, 3, 0, 8, 4);
 
-	/* Writes section 3, .dynsym: SHT_DYNSYM (11), strings in section 4, first global symbol 1. */
+	/* Writes section header 3, .dynsym: SHT_DYNSYM (11), strings in section header 4, first global symbol 1. */
 	put_section(488, 3, 15, 11, 2, 216, 216, 72, 4, 1, 8, 24);
 
-	/* Writes section 4, .dynstr: SHT_STRTAB. */
+	/* Writes section header 4, .dynstr: SHT_STRTAB. */
 	put_section(488, 4, 23, 3, 2, 192, 192, 17, 0, 0, 1, 0);
 
-	/* Writes section 5, .dynamic: SHT_DYNAMIC (6), SHF_WRITE | SHF_ALLOC, strings in section 4. */
+	/* Writes section header 5, .dynamic: SHT_DYNAMIC (6), SHF_WRITE | SHF_ALLOC, strings in section header 4. */
 	put_section(488, 5, 31, 6, 3, 320, 320, 112, 4, 0, 8, 16);
 
-	/* Writes section 6, .shstrtab. */
+	/* Writes section header 6, .shstrtab. */
 	put_section(488, 6, 40, 3, 0, 0, 432, 50, 0, 0, 1, 0);
 
 	/* Records the size of the image: the section headers end at 488 + 7 * 64. */
@@ -768,7 +768,7 @@ test_elfdump_empty_rel(void)
 {
 	static const char *const expected[] = {
 		"header class=64 data=lsb version=1 type=REL machine=62 entry=0x0 flags=0x0 phnum=0 shnum=2 shstrndx=1",
-		"section 1 .shstrtab type=STRTAB flags=0 addr=0x0 size=0xb align=1 link=0 info=0 entsize=0"
+		"section" " 1 .shstrtab type=STRTAB flags=0 addr=0x0 size=0xb align=1 link=0 info=0 entsize=0"
 	};
 	char output[OUTPUT_CAPACITY];
 	int status;
@@ -842,10 +842,10 @@ test_elfdump_sections_symbols(void)
 {
 	static const char *const expected[] = {
 		"header class=64 data=lsb version=1 type=REL machine=62 entry=0x0 flags=0x0 phnum=0 shnum=5 shstrndx=4",
-		"section 1 .text type=PROGBITS flags=AX addr=0x0 size=0x4 align=16 link=0 info=0 entsize=0",
-		"section 2 .symtab type=SYMTAB flags=0 addr=0x0 size=0x60 align=8 link=3 info=3 entsize=24",
-		"section 3 .strtab type=STRTAB flags=0 addr=0x0 size=0xa align=1 link=0 info=0 entsize=0",
-		"section 4 .shstrtab type=STRTAB flags=0 addr=0x0 size=0x21 align=1 link=0 info=0 entsize=0",
+		"section" " 1 .text type=PROGBITS flags=AX addr=0x0 size=0x4 align=16 link=0 info=0 entsize=0",
+		"section" " 2 .symtab type=SYMTAB flags=0 addr=0x0 size=0x60 align=8 link=3 info=3 entsize=24",
+		"section" " 3 .strtab type=STRTAB flags=0 addr=0x0 size=0xa align=1 link=0 info=0 entsize=0",
+		"section" " 4 .shstrtab type=STRTAB flags=0 addr=0x0 size=0x21 align=1 link=0 info=0 entsize=0",
 		"symbol 0 \"\" value=0x0 size=0 bind=LOCAL type=NOTYPE vis=DEFAULT shndx=UNDEF",
 		"symbol 1 \"a.c\" value=0x0 size=0 bind=LOCAL type=FILE vis=DEFAULT shndx=ABS",
 		"symbol 2 \"\" value=0x0 size=0 bind=LOCAL type=SECTION vis=DEFAULT shndx=1",
@@ -989,9 +989,9 @@ test_elfdump_exec_segments(void)
 {
 	static const char *const expected[] = {
 		"header class=64 data=lsb version=1 type=EXEC machine=62 entry=0x4000e8 flags=0x0 phnum=3 shnum=4 shstrndx=3",
-		"section 1 .text type=PROGBITS flags=AX addr=0x4000e8 size=0x10 align=16 link=0 info=0 entsize=0",
-		"section 2 .data type=PROGBITS flags=WA addr=0x4010f8 size=0x8 align=8 link=0 info=0 entsize=0",
-		"section 3 .shstrtab type=STRTAB flags=0 addr=0x0 size=0x17 align=1 link=0 info=0 entsize=0",
+		"section" " 1 .text type=PROGBITS flags=AX addr=0x4000e8 size=0x10 align=16 link=0 info=0 entsize=0",
+		"section" " 2 .data type=PROGBITS flags=WA addr=0x4010f8 size=0x8 align=8 link=0 info=0 entsize=0",
+		"section" " 3 .shstrtab type=STRTAB flags=0 addr=0x0 size=0x17 align=1 link=0 info=0 entsize=0",
 		"segment LOAD offset=0x0 vaddr=0x400000 paddr=0x400000 filesz=0xf8 memsz=0xf8 flags=RX align=0x1000",
 		"segment LOAD offset=0xf8 vaddr=0x4010f8 paddr=0x4010f8 filesz=0x8 memsz=0x20 flags=RW align=0x1000",
 		"segment 0x6474e551 offset=0x0 vaddr=0x0 paddr=0x0 filesz=0x0 memsz=0x0 flags=RW align=0x10"
@@ -1035,12 +1035,12 @@ test_elfdump_dynamic(void)
 {
 	static const char *const expected[] = {
 		"header class=64 data=lsb version=1 type=DYN machine=62 entry=0x0 flags=0x0 phnum=2 shnum=7 shstrndx=6",
-		"section 1 .interp type=PROGBITS flags=A addr=0xb0 size=0xb align=1 link=0 info=0 entsize=0",
-		"section 2 .hash type=HASH flags=A addr=0x120 size=0x20 align=8 link=3 info=0 entsize=4",
-		"section 3 .dynsym type=DYNSYM flags=A addr=0xd8 size=0x48 align=8 link=4 info=1 entsize=24",
-		"section 4 .dynstr type=STRTAB flags=A addr=0xc0 size=0x11 align=1 link=0 info=0 entsize=0",
-		"section 5 .dynamic type=DYNAMIC flags=WA addr=0x140 size=0x70 align=8 link=4 info=0 entsize=16",
-		"section 6 .shstrtab type=STRTAB flags=0 addr=0x0 size=0x32 align=1 link=0 info=0 entsize=0",
+		"section" " 1 .interp type=PROGBITS flags=A addr=0xb0 size=0xb align=1 link=0 info=0 entsize=0",
+		"section" " 2 .hash type=HASH flags=A addr=0x120 size=0x20 align=8 link=3 info=0 entsize=4",
+		"section" " 3 .dynsym type=DYNSYM flags=A addr=0xd8 size=0x48 align=8 link=4 info=1 entsize=24",
+		"section" " 4 .dynstr type=STRTAB flags=A addr=0xc0 size=0x11 align=1 link=0 info=0 entsize=0",
+		"section" " 5 .dynamic type=DYNAMIC flags=WA addr=0x140 size=0x70 align=8 link=4 info=0 entsize=16",
+		"section" " 6 .shstrtab type=STRTAB flags=0 addr=0x0 size=0x32 align=1 link=0 info=0 entsize=0",
 		"dynsym 0 \"\" value=0x0 size=0 bind=LOCAL type=NOTYPE vis=DEFAULT shndx=UNDEF",
 		"dynsym 1 \"foo\" value=0x0 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=UNDEF",
 		"dynsym 2 \"bar\" value=0x1234 size=8 bind=GLOBAL type=FUNC vis=DEFAULT shndx=ABS",
@@ -1114,7 +1114,7 @@ test_elfdump_dynamic(void)
 	CHECK_I64(status, 1);
 	CHECK(strstr(output, "elfdump: bad interpreter path\n") != NULL);
 
-	/* Reads a section count of 0 with a table present from the size field of section 0. */
+	/* Reads a section count of 0 with a table present from the size field of section header 0. */
 	build_shared_object();
 	put_u16(60, 0);
 	put_u64(488 + 32, 0, 7);
@@ -1122,7 +1122,7 @@ test_elfdump_dynamic(void)
 	CHECK_I64(status, 0);
 	CHECK(strstr(output, "shnum=7 shstrndx=6\n") != NULL);
 
-	/* Reads a name table index of 0xffff from the link field of section 0. */
+	/* Reads a name table index of 0xffff from the link field of section header 0. */
 	build_shared_object();
 	put_u16(62, 0xffff);
 	put_u32(488 + 40, 6);
@@ -1130,7 +1130,7 @@ test_elfdump_dynamic(void)
 	CHECK_I64(status, 0);
 	CHECK(strstr(output, "shnum=7 shstrndx=6\n") != NULL);
 
-	/* Reads a program header count of 0xffff from the info field of section 0. */
+	/* Reads a program header count of 0xffff from the info field of section header 0. */
 	build_shared_object();
 	put_u16(56, 0xffff);
 	put_u32(488 + 44, 2);
