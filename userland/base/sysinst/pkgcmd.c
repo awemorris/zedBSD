@@ -12,17 +12,21 @@
  *   sysinst [-r ROOT] [-c CONF] install [-f] FILE.tar.gz
  *   sysinst [-r ROOT] install [-f] NAME...
  *   sysinst [-r ROOT] uninstall [-f] NAME
- *   sysinst [-r ROOT] list
  *   sysinst [-r ROOT] search TERM
- *   sysinst [-r ROOT] update [-f] NAME
+ *   sysinst [-r ROOT] upgrade [-f] NAME
  *   sysinst [-r ROOT] info [-l] NAME
  *   sysinst [-r ROOT] which PATH
  *   sysinst [-r ROOT] verify [NAME]
  *
  * -r ROOT (or PKG_ROOT) makes every path relative to ROOT, as DESTDIR does
  * for a build, which is how the installer fills a new system.  install of
- * a name, search and update use the repository (repo.c).  The commands
- * that write need root unless a ROOT was given.  -c CONF reads the settings
+ * a name, search and upgrade use the repository (repo.c).  The commands
+ * that write need root unless a ROOT was given.  The names "kernel" and
+ * "rootfs" are the base system's: they are not installed, removed or
+ * upgraded here, and info and verify answer for them from the base
+ * system's records (base.c).  The list of what is installed, the
+ * synchronisation with the repositories and the cleaning of what was
+ * downloaded are sysinst's own commands (main.c, sync.c).  -c CONF reads the settings
  * from the file CONF in place of ROOT/etc/pkg.conf, so that the repository,
  * machine and ABI can be those of another system than the one running (a
  * host making an image for a target).  The options before the command are
@@ -51,13 +55,12 @@ struct pkg_command {
 
 static int pkgcmd_install(struct pkg_conf *conf, int argc, char **argv);
 static int pkgcmd_uninstall(struct pkg_conf *conf, int argc, char **argv);
-static int pkgcmd_list(struct pkg_conf *conf, int argc, char **argv);
 static int pkgcmd_info(struct pkg_conf *conf, int argc, char **argv);
 static int pkgcmd_which(struct pkg_conf *conf, int argc, char **argv);
 static int pkgcmd_verify(struct pkg_conf *conf, int argc, char **argv);
 static int pkgcmd_search(struct pkg_conf *conf, int argc, char **argv);
-static int pkgcmd_update(struct pkg_conf *conf, int argc, char **argv);
 static int pkgcmd_upgrade(struct pkg_conf *conf, int argc, char **argv);
+static int pkgcmd_reserved(const char *name, const char *command);
 static int pkgcmd_flags(int argc, char **argv, const char *allowed, unsigned char *seen, int *first);
 static int pkgcmd_usage(void);
 static int pkgcmd_is_local_file(const char *argument);
@@ -70,32 +73,12 @@ static int pkgcmd_is_local_file(const char *argument);
 static const struct pkg_command pkgcmd_commands[] = {
 	{ "install", pkgcmd_install, 1 },
 	{ "uninstall", pkgcmd_uninstall, 1 },
-	{ "list", pkgcmd_list, 0 },
 	{ "info", pkgcmd_info, 0 },
 	{ "which", pkgcmd_which, 0 },
 	{ "verify", pkgcmd_verify, 0 },
 	{ "search", pkgcmd_search, 0 },
-	{ "update", pkgcmd_update, 1 },
-	/* sysinst's own upgrade takes this name, so main.c never gives it here. */
 	{ "upgrade", pkgcmd_upgrade, 1 }
 };
-
-/*
- * The usage of the package commands, which the usage of sysinst repeats.
- *
- * The upgrade of every package is left out: sysinst's own upgrade takes that
- * name.
- */
-const char pkgcmd_usage_text[] =
-	"  sysinst [-r root] [-c conf] install [-f] file.tar.gz   install a package file\n"
-	"  sysinst [-r root] [-c conf] install [-f] name ...      install packages from the repository\n"
-	"  sysinst [-r root] uninstall [-f] name        remove a package\n"
-	"  sysinst [-r root] list                       list the installed packages\n"
-	"  sysinst [-r root] search term                search the repository\n"
-	"  sysinst [-r root] update [-f] name           update a package to the repository's version\n"
-	"  sysinst [-r root] info [-l] name             show a package (-l: its files)\n"
-	"  sysinst [-r root] which path                 name the package that has a file\n"
-	"  sysinst [-r root] verify [name]              check installed files against the records\n";
 
 /*
  * Tells whether a name is one of the package commands.
@@ -227,6 +210,13 @@ pkgcmd_install(
 		return 0;
 	}
 
+	/* The base system's parts are not packages. */
+	for (i = first; i < argc; i++) {
+		error = pkgcmd_reserved(argv[i], "install");
+		if (error != 0)
+			return pkgcmd_usage();
+	}
+
 	/* Names are taken from the repository. */
 	error = repo_install(conf, argv + first, argc - first);
 	if (error != 0)
@@ -253,37 +243,17 @@ pkgcmd_uninstall(
 		return pkgcmd_usage();
 	conf->force = seen['f'];
 
+	/* The base system's parts are not packages. */
+	error = pkgcmd_reserved(argv[first], "uninstall");
+	if (error != 0)
+		return pkgcmd_usage();
+
 	/* Removes the package. */
 	error = uninstall_package(conf, argv[first]);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the package is removed. */
-	return 0;
-}
-
-/* Lists the installed packages. */
-static int
-pkgcmd_list(
-	struct pkg_conf *conf,
-	int argc,
-	char **argv)
-{
-	unsigned char seen[256];
-	int first;
-	int error;
-
-	/* Takes no operand. */
-	error = pkgcmd_flags(argc, argv, "", seen, &first);
-	if (error != 0 || argc - first != 0)
-		return pkgcmd_usage();
-
-	/* Lists them. */
-	error = query_list(conf);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the list is printed. */
 	return 0;
 }
 
@@ -302,6 +272,10 @@ pkgcmd_info(
 	error = pkgcmd_flags(argc, argv, "l", seen, &first);
 	if (error != 0 || argc - first != 1)
 		return pkgcmd_usage();
+
+	/* A part of the base system is shown from its record. */
+	if (su_base_is_part(argv[first]))
+		return su_base_info(conf->root, argv[first], seen['l']);
 
 	/* Shows the package. */
 	error = query_info(conf, argv[first], seen['l']);
@@ -359,6 +333,10 @@ pkgcmd_verify(
 	if (argc - first == 1)
 		name = argv[first];
 
+	/* A part of the base system is checked against its record. */
+	if (name != NULL && su_base_is_part(name))
+		return su_base_verify(conf->root, name);
+
 	/* Checks the package or packages. */
 	error = query_verify(conf, name);
 	if (error != 0)
@@ -393,9 +371,15 @@ pkgcmd_search(
 	return 0;
 }
 
-/* Updates one installed package to the repository's version. */
+/*
+ * Upgrades one installed package to the repository's version.
+ *
+ * The package is named: sysinst's own upgrade, which has no package to name,
+ * is another command (main.c) and never comes here.  -f takes a version that
+ * needs a newer base system than this one.
+ */
 static int
-pkgcmd_update(
+pkgcmd_upgrade(
 	struct pkg_conf *conf,
 	int argc,
 	char **argv)
@@ -410,6 +394,11 @@ pkgcmd_update(
 		return pkgcmd_usage();
 	conf->force = seen['f'];
 
+	/* The base system's parts are upgraded by their own command. */
+	error = pkgcmd_reserved(argv[first], "upgrade");
+	if (error != 0)
+		return pkgcmd_usage();
+
 	/* Updates the package. */
 	error = update_package(conf, argv[first]);
 	if (error != 0)
@@ -419,30 +408,28 @@ pkgcmd_update(
 	return 0;
 }
 
-/* Updates every installed package that the repository has a newer version of. */
+/*
+ * Refuses the name of a part of the base system where a package is wanted.
+ *
+ * The kernel and the root file system are upgraded as a whole by
+ * "sysinst upgrade", and there is nothing of them to install or remove.  Says
+ * so and returns 1 for such a name, else 0.
+ */
 static int
-pkgcmd_upgrade(
-	struct pkg_conf *conf,
-	int argc,
-	char **argv)
+pkgcmd_reserved(
+	const char *name,
+	const char *command)
 {
-	unsigned char seen[256];
-	int first;
-	int error;
+	int part;
 
-	/* Reads -f; takes no operand. */
-	error = pkgcmd_flags(argc, argv, "f", seen, &first);
-	if (error != 0 || argc - first != 0)
-		return pkgcmd_usage();
-	conf->force = seen['f'];
+	/* A package's name passes. */
+	part = su_base_is_part(name);
+	if (!part)
+		return 0;
 
-	/* Upgrades. */
-	error = upgrade_all(conf);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: every package is up to date. */
-	return 0;
+	/* Tells what to use instead. */
+	fprintf(stderr, "sysinst: %s is a part of the base system, not a package; %s does not take it (see sysinst upgrade %s)\n", name, command, name);
+	return 1;
 }
 
 /*
@@ -500,8 +487,7 @@ static int
 pkgcmd_usage(void)
 {
 	/* Writes the command forms. */
-	fputs("usage:\n", stderr);
-	fputs(pkgcmd_usage_text, stderr);
+	sysinst_usage();
 
 	/* A wrong command line exits with 2. */
 	exit(2);

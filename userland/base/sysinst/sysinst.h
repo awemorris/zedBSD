@@ -11,6 +11,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * The directory the base system is under: the running system's root.  A test
+ * build replaces it with a scratch tree, by this macro or, when it defines
+ * SYSINST_TEST_ENV, by the environment variable SYSINST_ROOT; it then has the
+ * package commands work under that tree too.
+ */
+#ifndef SYSINST_ROOT
+#define SYSINST_ROOT		"/"
+#endif
+
 #define SYSINST_DB_DIR		"/var/db/sysinst"
 #define SYSINST_VERSION_FILE	SYSINST_DB_DIR "/version"
 #define SYSINST_WORK_DIR	SYSINST_DB_DIR "/work"
@@ -18,6 +28,17 @@
 #define SYSINST_STAGE_TREE	SYSINST_STAGE_DIR "/tree"
 #define SYSINST_JOURNAL_FILE	SYSINST_WORK_DIR "/journal"
 #define SYSINST_LOCK_FILE	"/run/sysinst.lock"
+
+/*
+ * The records of the base system, relative to its root: the root file system's
+ * (the version file), the kernel's and the previous kernel's, and the cache of
+ * the releases' description.
+ */
+#define SYSINST_VERSION_REL	"var/db/sysinst/version"
+#define SYSINST_KERNEL_REL	"var/db/sysinst/kernel"
+#define SYSINST_KERNEL_OLD_REL	"var/db/sysinst/kernel.old"
+#define SYSINST_RELEASES_REL	"var/db/sysinst/releases.json"
+#define SYSINST_LOCK_REL	"run/sysinst.lock"
 
 #define SYSINST_INSTALLER_DIR	"/var/db/installer"
 #define SYSINST_UNITS_FILE	SYSINST_INSTALLER_DIR "/units"
@@ -80,9 +101,19 @@ struct su_op {
 	uint32_t mode;
 };
 
+/* The exit values, which the usage text and sysinst(8) give. */
+#define SU_EXIT_OK		0
+#define SU_EXIT_FAIL		1
+#define SU_EXIT_USAGE		2
+#define SU_EXIT_PARTIAL		3
+#define SU_EXIT_BUSY		4
+
 /* main.c */
 int su_become_root(void);
 int su_take_lock(void);
+
+/* usage.c */
+void sysinst_usage(void);
 
 /* prune.c */
 int su_prune_moved(const struct su_prune_options *options);
@@ -112,9 +143,36 @@ int su_switch_write_journal(int root_fd, const char *rel_path, const struct su_o
 int su_switch_run(int root_fd, const struct su_op *ops, size_t count);
 int su_switch_resume(int root_fd, const char *journal_rel);
 
-/* pkgcmd.c: the package commands (install, uninstall, list, search, update, info, which, verify). */
-extern const char pkgcmd_usage_text[];
+/* pkgcmd.c: the package commands (install, uninstall, upgrade of a package, search, info, which, verify). */
 int pkgcmd_is_command(const char *name);
 int pkgcmd_run(const char *root, const char *settings, int argc, char **argv);
+
+/*
+ * base.c: the records of the base system, as the commands read them.
+ *
+ * A part of the base system is "kernel" or "rootfs".  The record of a part
+ * says which release it came from; it is trusted only when what it says about
+ * the files still holds.
+ */
+struct su_base_state {
+	/* Whether a record that fits the files was found; if not the fields below are empty. */
+	int known;
+
+	/* The record's fields. */
+	struct su_version version;
+};
+
+const char *su_root(void);
+int su_base_is_part(const char *name);
+void su_base_read(int root_fd, const char *part, struct su_base_state *state);
+int su_base_info(const char *package_root, const char *name, int files);
+int su_base_verify(const char *package_root, const char *name);
+
+/* sync.c: update, list and the cache of the releases' description. */
+const char *su_package_root(const char *given);
+int su_root_given(const char *given);
+int su_cmd_update(void);
+int su_cmd_list(const char *root, const char *settings, int sync);
+int su_cmd_clean(const char *root, const char *settings);
 
 #endif

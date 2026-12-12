@@ -9,6 +9,9 @@ MODE := 0755
 INSTALL_DIR := sbin
 SRCS := \
 	main.c \
+	usage.c \
+	sync.c \
+	base.c \
 	pkgcmd.c \
 	conf.c \
 	db.c \
@@ -30,6 +33,7 @@ SRCS := \
 	shared_release.c \
 	shared_index.c \
 	shared_payload.c \
+	shared_pkgcache.c \
 	shared_unpack.c \
 	shared_common.c
 
