@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 FMT_SOURCES := \
 	userland/base/fmt/main.c
 
-$(eval $(call USERLAND_PACKAGE,fmt,fmt,*,y,basic,$(FMT_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,fmt,fmt,*,y,basic,$(FMT_SOURCES),y,base,,,,,,,usr/bin))

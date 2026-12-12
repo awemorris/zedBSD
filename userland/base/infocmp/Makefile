@@ -10,4 +10,4 @@ INFOCMP_SOURCES := \
 	userland/base/common/terminfo.c
 
 $(eval $(call USERLAND_PACKAGE,infocmp,infocmp,*,y,basic,$(INFOCMP_SOURCES),y,base,\
-	base/terminfo))
+	base/terminfo,,,,,,usr/bin))

@@ -19,4 +19,4 @@ PHOTOS_SOURCES := \
 	userland/desktop/preview/client.c \
 	userland/desktop/preview/zedbsd/spawn.c
 
-$(eval $(call USERLAND_PACKAGE,photos,photos - Photos,x86_64,n,basic,$(PHOTOS_SOURCES),y,desktop,desktop/photos,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/mediastorage desktop/preview base/libz-compat,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,photos,photos - Photos,x86_64,n,basic,$(PHOTOS_SOURCES),y,desktop,desktop/photos,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/mediastorage desktop/preview base/libz-compat,0755,program,,,usr/bin))

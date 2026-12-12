@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 TIME_SOURCES := \
 	userland/base/time/main.c
 
-$(eval $(call USERLAND_PACKAGE,time,time,*,y,basic,$(TIME_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,time,time,*,y,basic,$(TIME_SOURCES),y,base,,,,,,,usr/bin))

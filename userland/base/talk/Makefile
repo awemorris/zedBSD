@@ -8,6 +8,6 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 TALK_SOURCES := \
 	userland/base/deferred-stub/main.c
 
-$(eval $(call USERLAND_PACKAGE,talk,talk,*,y,basic,$(TALK_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,talk,talk,*,y,basic,$(TALK_SOURCES),y,base,,,,,,,usr/bin))
 
 USERLAND_talk_PROVIDER := talk

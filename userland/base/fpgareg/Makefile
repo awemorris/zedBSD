@@ -13,4 +13,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 FPGAREG_SOURCES := \
 	userland/base/fpgareg/main.c
 
-$(eval $(call USERLAND_PACKAGE,fpgareg,fpgareg,*,n,basic,$(FPGAREG_SOURCES),y,base,,,0755,program,,,sbin))
+$(eval $(call USERLAND_PACKAGE,fpgareg,fpgareg,*,n,basic,$(FPGAREG_SOURCES),y,base,,,0755,program,,,usr/sbin))

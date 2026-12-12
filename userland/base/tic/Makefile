@@ -10,4 +10,4 @@ TIC_SOURCES := \
 	userland/base/common/terminfo.c
 
 $(eval $(call USERLAND_PACKAGE,tic,tic,*,y,basic,$(TIC_SOURCES),y,base,\
-	base/terminfo))
+	base/terminfo,,,,,,usr/bin))

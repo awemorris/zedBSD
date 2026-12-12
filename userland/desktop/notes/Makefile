@@ -29,4 +29,4 @@ KEILAND_NOTES_SOURCES := \
 	userland/desktop/picture/picture.c \
 	userland/desktop/picture/png-write.c
 
-$(eval $(call USERLAND_PACKAGE,notes,notes - Handwritten notebook,x86_64,y,basic,$(KEILAND_NOTES_SOURCES),y,desktop,desktop/notes,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libz-compat desktop/libpng-compat desktop/libjpeg-compat desktop/libgif-compat desktop/libpdf,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,notes,notes - Handwritten notebook,x86_64,y,basic,$(KEILAND_NOTES_SOURCES),y,desktop,desktop/notes,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libz-compat desktop/libpng-compat desktop/libjpeg-compat desktop/libgif-compat desktop/libpdf,0755,program,,,usr/bin))

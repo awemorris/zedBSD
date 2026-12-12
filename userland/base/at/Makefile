@@ -17,4 +17,4 @@ AT_SOURCES := \
 
 AT_DATA := /etc/at.deny=userland/base/at/at.deny
 
-$(eval $(call USERLAND_PACKAGE,at,at,*,y,basic,$(AT_SOURCES),y,base,,,4755,program,$(AT_DATA),,bin))
+$(eval $(call USERLAND_PACKAGE,at,at,*,y,basic,$(AT_SOURCES),y,base,,,4755,program,$(AT_DATA),,usr/bin))

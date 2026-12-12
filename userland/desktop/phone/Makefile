@@ -20,4 +20,4 @@ PHONE_SOURCES := \
 	userland/desktop/preview/client.c \
 	userland/desktop/preview/zedbsd/spawn.c
 
-$(eval $(call USERLAND_PACKAGE,phone,phone - Phone,x86_64,n,basic,$(PHONE_SOURCES),y,desktop,desktop/phone,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview base/libz-compat,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,phone,phone - Phone,x86_64,n,basic,$(PHONE_SOURCES),y,desktop,desktop/phone,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview base/libz-compat,0755,program,,,usr/bin))

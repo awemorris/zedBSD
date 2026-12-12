@@ -20,4 +20,4 @@ AUDIOD_SOURCES := \
 AUDIOD_DATA := \
 	/etc/service.d/audiod=userland/base/audiod/audiod.service
 
-$(eval $(call USERLAND_PACKAGE,audiod,audiod,*,y,basic,$(AUDIOD_SOURCES),y,base,base/audiod,,0755,program,$(AUDIOD_DATA),,sbin))
+$(eval $(call USERLAND_PACKAGE,audiod,audiod,*,y,basic,$(AUDIOD_SOURCES),y,base,base/audiod,,0755,program,$(AUDIOD_DATA),,usr/sbin))

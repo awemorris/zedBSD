@@ -9,4 +9,4 @@ UNCOMPRESS_SOURCES := \
 	userland/base/compress/main.c \
 	userland/base/common/lzw.c
 
-$(eval $(call USERLAND_PACKAGE,uncompress,uncompress,*,y,basic,$(UNCOMPRESS_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,uncompress,uncompress,*,y,basic,$(UNCOMPRESS_SOURCES),y,base,,,,,,,usr/bin))

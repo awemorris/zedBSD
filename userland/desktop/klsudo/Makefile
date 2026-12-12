@@ -13,6 +13,7 @@
 PROG := klsudo
 SRCS := main.c
 CLASS := basic
+INSTALL_DIR := usr/bin
 REQUIRE := desktop/libwayland desktop/libkeiland
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk

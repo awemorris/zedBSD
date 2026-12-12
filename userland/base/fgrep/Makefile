@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 FGREP_SOURCES := \
 	userland/base/fgrep/main.c
 
-$(eval $(call USERLAND_PACKAGE,fgrep,fgrep,*,y,basic,$(FGREP_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,fgrep,fgrep,*,y,basic,$(FGREP_SOURCES),y,base,,,,,,,usr/bin))

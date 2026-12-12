@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 READLINK_SOURCES := \
 	userland/base/readlink/main.c
 
-$(eval $(call USERLAND_PACKAGE,readlink,readlink,*,y,basic,$(READLINK_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,readlink,readlink,*,y,basic,$(READLINK_SOURCES),y,base,,,,,,,usr/bin))

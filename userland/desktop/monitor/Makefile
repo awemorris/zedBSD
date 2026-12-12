@@ -19,4 +19,4 @@ KEILAND_MONITOR_SOURCES := \
 	userland/desktop/monitor/system-source.c \
 	userland/desktop/monitor/render.c
 
-$(eval $(call USERLAND_PACKAGE,monitor,monitor - System monitor,x86_64,y,basic,$(KEILAND_MONITOR_SOURCES),y,desktop,desktop/monitor,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,monitor,monitor - System monitor,x86_64,y,basic,$(KEILAND_MONITOR_SOURCES),y,desktop,desktop/monitor,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,usr/bin))

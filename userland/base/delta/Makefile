@@ -9,4 +9,4 @@ DELTA_SOURCES := \
 	userland/base/sccs/main.c \
 	userland/base/common/sccs.c
 
-$(eval $(call USERLAND_PACKAGE,delta,delta,*,y,basic,$(DELTA_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,delta,delta,*,y,basic,$(DELTA_SOURCES),y,base,,,,,,,usr/bin))

@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 SORT_SOURCES := \
 	userland/base/sort/main.c
 
-$(eval $(call USERLAND_PACKAGE,sort,sort,*,y,basic,$(SORT_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,sort,sort,*,y,basic,$(SORT_SOURCES),y,base,,,,,,,usr/bin))

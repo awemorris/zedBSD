@@ -17,4 +17,4 @@ RDPD_SOURCES := \
 RDPD_DATA := \
 	/etc/service.d/rdpd=userland/desktop/rdpd/rdpd.service
 
-$(eval $(call USERLAND_PACKAGE,rdpd,rdpd - Remote Desktop Server Daemon,x86_64,n,basic,$(RDPD_SOURCES),y,desktop,desktop/rdpd,base/libssl-compat base/libcrypto-compat base/passkey desktop/wayland,0755,program,$(RDPD_DATA),,sbin))
+$(eval $(call USERLAND_PACKAGE,rdpd,rdpd - Remote Desktop Server Daemon,x86_64,n,basic,$(RDPD_SOURCES),y,desktop,desktop/rdpd,base/libssl-compat base/libcrypto-compat base/passkey desktop/wayland,0755,program,$(RDPD_DATA),,usr/sbin))

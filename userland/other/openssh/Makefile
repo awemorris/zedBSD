@@ -142,10 +142,10 @@ PACKAGE_INPUTS += $(if $(filter openssh,$(USER_PROGRAMS)),\
 	$(OPENSSH_SERVICE) $(OPENSSH_START) \
 	$(OPENSSH_LICENSE))
 PACKAGE_FILES += $(if $(filter openssh,$(USER_PROGRAMS)),\
-	--file /bin/ssh=$(OPENSSH_SSH) \
-	--file /sbin/sshd=$(OPENSSH_SSHD) \
-	--file /bin/ssh-keygen=$(OPENSSH_KEYGEN) \
-	--file /bin/scp=$(OPENSSH_SCP) \
+	--file /usr/bin/ssh=$(OPENSSH_SSH) \
+	--file /usr/sbin/sshd=$(OPENSSH_SSHD) \
+	--file /usr/bin/ssh-keygen=$(OPENSSH_KEYGEN) \
+	--file /usr/bin/scp=$(OPENSSH_SCP) \
 	--file /usr/libexec/sftp-server=$(OPENSSH_SFTP_SERVER) \
 	--file /usr/libexec/sshd-session=$(OPENSSH_SESSION) \
 	--file /usr/libexec/sshd-auth=$(OPENSSH_AUTH) \
@@ -154,5 +154,5 @@ PACKAGE_FILES += $(if $(filter openssh,$(USER_PROGRAMS)),\
 	--file /etc/service.d/sshd=$(OPENSSH_SERVICE) \
 	--file /usr/libexec/sshd-start=$(OPENSSH_START) \
 	--file /usr/share/licenses/openssh/LICENCE=$(OPENSSH_LICENSE) \
-	--mode /sbin/sshd=0755 --mode /etc/ssh/sshd_config=0600 \
+	--mode /usr/sbin/sshd=0755 --mode /etc/ssh/sshd_config=0600 \
 	--mode /usr/libexec/sshd-start=0755)

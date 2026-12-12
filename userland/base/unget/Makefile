@@ -9,4 +9,4 @@ UNGET_SOURCES := \
 	userland/base/sccs/main.c \
 	userland/base/common/sccs.c
 
-$(eval $(call USERLAND_PACKAGE,unget,unget,*,y,basic,$(UNGET_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,unget,unget,*,y,basic,$(UNGET_SOURCES),y,base,,,,,,,usr/bin))

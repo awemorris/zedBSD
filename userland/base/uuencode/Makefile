@@ -9,4 +9,4 @@ UUENCODE_SOURCES := \
 	userland/base/uuencode/main.c \
 	userland/base/common/uucodec.c
 
-$(eval $(call USERLAND_PACKAGE,uuencode,uuencode,*,y,basic,$(UUENCODE_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,uuencode,uuencode,*,y,basic,$(UUENCODE_SOURCES),y,base,,,,,,,usr/bin))

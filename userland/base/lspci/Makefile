@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 LSPCI_SOURCES := \
 	userland/base/lspci/main.c
 
-$(eval $(call USERLAND_PACKAGE,lspci,lspci,*,y,basic,$(LSPCI_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,lspci,lspci,*,y,basic,$(LSPCI_SOURCES),y,base,,,,,,,usr/bin))

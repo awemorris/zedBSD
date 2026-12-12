@@ -35,6 +35,4 @@ LIBGLESV2_SOURCES := \
 	userland/desktop/libglesv2/es31.c \
 	$(LIBGLESV2_GLSL_SOURCES)
 
-LIBGLESV2_IMAGE_DATA := $(if $(TOPLEVEL_BUILD),/lib/libGLESv2.so=$(BUILD)/dynamic/libGLESv2.so)
-
-$(eval $(call USERLAND_PACKAGE,libglesv2,libGLESv2,x86_64,y,library,$(LIBGLESV2_SOURCES),y,desktop,desktop/libglesv2,desktop/libegl,,shared-library,$(LIBGLESV2_IMAGE_DATA),,lib))
+$(eval $(call USERLAND_PACKAGE,libglesv2,libGLESv2,x86_64,y,library,$(LIBGLESV2_SOURCES),y,desktop,desktop/libglesv2,desktop/libegl,,shared-library,,,usr/lib))

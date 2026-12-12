@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 NOHUP_SOURCES := \
 	userland/base/nohup/main.c
 
-$(eval $(call USERLAND_PACKAGE,nohup,nohup,*,y,basic,$(NOHUP_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,nohup,nohup,*,y,basic,$(NOHUP_SOURCES),y,base,,,,,,,usr/bin))

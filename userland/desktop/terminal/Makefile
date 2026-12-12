@@ -43,4 +43,4 @@ KEILAND_TERMINAL_SOURCES := \
 	userland/base/ssh/ssh-hostfile.c \
 	userland/base/ssh/ssh-common.c
 
-$(eval $(call USERLAND_PACKAGE,terminal,terminal - Wayland terminal,x86_64,y,basic,$(KEILAND_TERMINAL_SOURCES),y,desktop,desktop/terminal,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/libpng-compat base/libz-compat base/libcrypto-compat,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,terminal,terminal - Wayland terminal,x86_64,y,basic,$(KEILAND_TERMINAL_SOURCES),y,desktop,desktop/terminal,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/libpng-compat base/libz-compat base/libcrypto-compat,0755,program,,,usr/bin))

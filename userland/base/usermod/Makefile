@@ -13,4 +13,4 @@ USERMOD_SOURCES := \
 	userland/base/usermod/main.c \
 	userland/base/user-control/front.c
 
-$(eval $(call USERLAND_PACKAGE,usermod,usermod,*,y,basic,$(USERMOD_SOURCES),y,base,,,0755,program,,,sbin))
+$(eval $(call USERLAND_PACKAGE,usermod,usermod,*,y,basic,$(USERMOD_SOURCES),y,base,,,0755,program,,,usr/sbin))

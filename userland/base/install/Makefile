@@ -9,4 +9,4 @@ INSTALL_SOURCES := \
 	userland/base/install/main.c \
 	userland/base/chmod/mode.c
 
-$(eval $(call USERLAND_PACKAGE,install,install,*,y,basic,$(INSTALL_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,install,install,*,y,basic,$(INSTALL_SOURCES),y,base,,,,,,,usr/bin))

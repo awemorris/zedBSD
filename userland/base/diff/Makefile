@@ -10,4 +10,4 @@ DIFF_SOURCES := \
 	userland/base/diff/lines.c \
 	userland/base/diff/tree.c
 
-$(eval $(call USERLAND_PACKAGE,diff,diff,*,y,basic,$(DIFF_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,diff,diff,*,y,basic,$(DIFF_SOURCES),y,base,,,,,,,usr/bin))

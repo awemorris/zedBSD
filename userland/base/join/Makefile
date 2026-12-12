@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 JOIN_SOURCES := \
 	userland/base/join/main.c
 
-$(eval $(call USERLAND_PACKAGE,join,join,*,y,basic,$(JOIN_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,join,join,*,y,basic,$(JOIN_SOURCES),y,base,,,,,,,usr/bin))

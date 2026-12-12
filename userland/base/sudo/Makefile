@@ -14,4 +14,4 @@ SUDO_SOURCES := \
 	userland/base/common/account.c \
 	userland/base/login/verify.c
 
-$(eval $(call USERLAND_PACKAGE,sudo,sudo,*,y,basic,$(SUDO_SOURCES),y,base,,,4755))
+$(eval $(call USERLAND_PACKAGE,sudo,sudo,*,y,basic,$(SUDO_SOURCES),y,base,,,4755,,,,usr/bin))

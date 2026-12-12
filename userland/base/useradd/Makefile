@@ -13,4 +13,4 @@ USERADD_SOURCES := \
 	userland/base/useradd/main.c \
 	userland/base/user-control/front.c
 
-$(eval $(call USERLAND_PACKAGE,useradd,useradd,*,y,basic,$(USERADD_SOURCES),y,base,,,0755,program,,,sbin))
+$(eval $(call USERLAND_PACKAGE,useradd,useradd,*,y,basic,$(USERADD_SOURCES),y,base,,,0755,program,,,usr/sbin))

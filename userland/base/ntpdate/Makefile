@@ -10,4 +10,4 @@ NTPDATE_SOURCES := \
 	userland/base/service/service-config.c \
 	userland/base/service/rcconf.c
 
-$(eval $(call USERLAND_PACKAGE,ntpdate,ntpdate,*,y,basic,$(NTPDATE_SOURCES),y,base,,,0755,program,,,sbin))
+$(eval $(call USERLAND_PACKAGE,ntpdate,ntpdate,*,y,basic,$(NTPDATE_SOURCES),y,base,,,0755,program,,,usr/sbin))
