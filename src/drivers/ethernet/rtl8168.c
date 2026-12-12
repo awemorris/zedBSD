@@ -1966,6 +1966,7 @@ publish_interface(
 {
 	unsigned index;
 	int error;
+	int tso;
 
 	/* Names it after its slot. */
 	index = (unsigned)(device - rtl8168_devices);
@@ -1989,12 +1990,15 @@ publish_interface(
 	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
 
 	/* TCP segmentation offload of IPv4, only when the boot parameter asks for it. */
-	if (tso_wanted()) {
+	tso = tso_wanted();
+	if (tso) {
 		device->net->capabilities |= NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4;
 		device->net->tso_max_bytes = RTL8168_TSO_MAX_BYTES;
 		device->net->tso_max_segments = RTL8168_TSO_MAX_SEGMENTS;
 		kern_logf("rtl8168: %s TCP segmentation offload on\n", device->name);
 	}
+
+	/* Connects the interface to the controller's operations. */
 	device->net->ops = &rtl8168_operations;
 	device->net->driver_data = device;
 
@@ -2322,6 +2326,8 @@ transmit_large(
 		if (error != 0)
 			fits = 0;
 	}
+
+	/* A fragment the controller cannot reach refuses the packet as not supported. */
 	if (!fits) {
 		packet_buf_free(packet);
 		return EOPNOTSUPP;
@@ -2353,6 +2359,7 @@ transmit_large(
 			error = ENOBUFS;
 	}
 
+	/* The frame is written into the ring when it has room. */
 	if (error == 0) {
 		/* The headers' descriptor, filled but not yet given: in place, or copied into its slot's bounce buffer. */
 		first_slot = rtl8168_ring_slot(device->tx_producer, RTL8168_TX_COUNT);
@@ -2361,6 +2368,8 @@ transmit_large(
 			kern_memcpy(buffer, packet->data, headers);
 			header_address = device->tx_buffers.device_address + first_slot * RTL8168_BUFFER_BYTES;
 		}
+
+		/* Fills the headers' descriptor. */
 		descriptor = &device->tx_ring[first_slot];
 		descriptor->address_low = (uint32_t)header_address;
 		descriptor->address_high = (uint32_t)(header_address >> 32);
@@ -2460,8 +2469,12 @@ tso_wanted(
 	if (line != NULL)
 		present = kern_boot_parameters_token_present(line, RTL8168_TSO_TOKEN);
 
-	/* Whether the token is there. */
-	return present != 0;
+	/* The boot parameter asks for it when the token is there. */
+	if (present != 0)
+		return 1;
+
+	/* The token is not there. */
+	return 0;
 }
 
 /*
@@ -3743,6 +3756,8 @@ transmit_held_without_link(
 		if (device->tx_consumer != device->tx_producer)
 			held = 1;
 	}
+
+	/* Takes the packets the device finished, to give back outside the lock. */
 	done = take_tx_done_locked(device);
 
 	spin_unlock_irqrestore(&device->lock, irq);

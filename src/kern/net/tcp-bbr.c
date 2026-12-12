@@ -344,6 +344,8 @@ tcp_bbr_lost(
 		bbr->loss_round_delivered = delivered_total;
 		tcp_bbr_save_state_upon_loss(bbr, in_recovery);
 	}
+
+	/* The round now has a loss, and counts it. */
 	bbr->is_loss_in_round = 1;
 	bbr->loss_events_in_round++;
 
@@ -622,6 +624,7 @@ tcp_bbr_bdp_multiple(
 	unsigned gain)
 {
 	uint64_t bdp;
+	uint32_t scaled;
 
 	/* No round trip yet. */
 	if (bbr->min_rtt_us == TCP_BBR_INFINITE)
@@ -632,8 +635,11 @@ tcp_bbr_bdp_multiple(
 	if (bw == bbr->bw)
 		bbr->bdp = tcp_bbr_clamp(bdp);
 
-	/* Succeeded: the gain times it. */
-	return tcp_bbr_clamp(bdp * gain / TCP_BBR_UNIT);
+	/* The product times the gain. */
+	scaled = tcp_bbr_clamp(bdp * gain / TCP_BBR_UNIT);
+
+	/* Succeeded: the gain times the product. */
+	return scaled;
 }
 
 /*
@@ -1046,6 +1052,8 @@ tcp_bbr_adapt_long_term_model(
 			bbr->max_bw_slot[0] = bbr->max_bw_slot[1];
 			bbr->max_bw_slot[1] = 0;
 		}
+
+		/* A precautionary stop that did not find the bandwidth too high goes on to refill. */
 		if (probe_bw && bbr->prev_probe_precautionary && !bbr->prev_probe_too_high) {
 			tcp_bbr_start_probe_bw_refill(bbr);
 			return 1;
@@ -1201,6 +1209,7 @@ tcp_bbr_update_probe_bw_cycle(
 			bbr->check_probe_loss = 1;
 			tcp_bbr_start_probe_bw_up(bbr, sample);
 		}
+
 		break;
 	default:
 		/* UP: down once it has gone far enough. */
@@ -1209,6 +1218,7 @@ tcp_bbr_update_probe_bw_cycle(
 			bbr->prev_probe_too_high = 0;
 			tcp_bbr_start_probe_bw_down(bbr, now_us, sample->random);
 		}
+
 		break;
 	}
 }

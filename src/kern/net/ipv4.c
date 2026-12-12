@@ -657,6 +657,8 @@ ipv4_input(
 		if (header->protocol == IPPROTO_TCP)
 			merged_total = ipv4_gro(packet, total);
 	}
+
+	/* Records the length of the datagram the merge made. */
 	packet->l3_length = (uint16_t)merged_total;
 
 	/* Trims the frame padding off the head's own datagram and strips the header. */
@@ -781,6 +783,8 @@ ipv4_gro(
 						       merged->data + IPV4_HEADER_MIN,
 						       merged->length - IPV4_HEADER_MIN);
 		}
+
+		/* A merged datagram whose checksum fails is dropped. */
 		if (checksum != 0) {
 			packet_buf_free(merged);
 			break;
@@ -799,6 +803,7 @@ ipv4_gro(
 			break;
 		}
 
+		/* Records where the TCP header starts. */
 		merged->l4_offset = (uint16_t)(merged->data - merged->storage);
 		pulled = packet_buf_pull(merged, flow.tcp_header_length);
 		if (pulled == NULL) {

@@ -1956,6 +1956,7 @@ publish_interface(
 {
 	unsigned index;
 	int error;
+	int tso;
 
 	/* Names it after its slot. */
 	index = (unsigned)(device - intel_gbe_devices);
@@ -1979,7 +1980,8 @@ publish_interface(
 	device->net->capabilities = NET_DEVICE_CAP_TX_CSUM_IPV4_TCP | NET_DEVICE_CAP_TX_DONE;
 
 	/* TCP segmentation offload of IPv4, only on the 82574 and only when the boot parameter asks for it. */
-	if (tso_wanted()) {
+	tso = tso_wanted();
+	if (tso) {
 		if (device->chip->kind == INTEL_GBE_KIND_82574) {
 			device->net->capabilities |= NET_DEVICE_CAP_SG | NET_DEVICE_CAP_TSO4;
 			device->net->tso_max_bytes = INTEL_GBE_TSO_MAX_BYTES;
@@ -1990,6 +1992,8 @@ publish_interface(
 			    device->chip->name);
 		}
 	}
+
+	/* Connects the interface to the controller's operations. */
 	device->net->ops = &intel_gbe_operations;
 	device->net->driver_data = device;
 
@@ -3250,6 +3254,8 @@ transmit_large(
 		frag_lengths[index] = packet->frags[index].length;
 		payload += packet->frags[index].length;
 	}
+
+	/* The first fragment must hold more than the bytes pulled up to the headers. */
 	if (fits && packet->frags[0].length <= INTEL_GBE_TSO_PULL_BYTES)
 		fits = 0;
 
@@ -3271,6 +3277,8 @@ transmit_large(
 		if (error != 0)
 			fits = 0;
 	}
+
+	/* A fragment the controller cannot reach refuses the packet as not supported. */
 	if (!fits) {
 		packet_buf_free(packet);
 		return EOPNOTSUPP;
@@ -3293,6 +3301,7 @@ transmit_large(
 			error = EOPNOTSUPP;
 	}
 
+	/* The ring is made ready for the frame when the layout was accepted. */
 	if (error == 0) {
 		/* Frees what the controller finished only when the ring looks half full, as a single frame does. */
 		used = intel_gbe_ring_used(device->tx_producer, device->tx_consumer);
@@ -3306,6 +3315,7 @@ transmit_large(
 			error = ENOBUFS;
 	}
 
+	/* The frame is written into the ring when it has room. */
 	if (error == 0) {
 		/* The context, in the first slot. */
 		first = intel_gbe_ring_slot(device->tx_producer, INTEL_GBE_TX_COUNT);
@@ -3430,8 +3440,12 @@ tso_wanted(
 	if (line != NULL)
 		present = kern_boot_parameters_token_present(line, INTEL_GBE_TSO_TOKEN);
 
-	/* Whether the token is there. */
-	return present != 0;
+	/* The boot parameter asks for it when the token is there. */
+	if (present != 0)
+		return 1;
+
+	/* The token is not there. */
+	return 0;
 }
 
 /*
@@ -4719,6 +4733,8 @@ transmit_held_without_link(
 		if (device->tx_consumer != device->tx_producer)
 			held = 1;
 	}
+
+	/* Takes the packets the device finished, to give back outside the lock. */
 	done = take_tx_done_locked(device);
 
 	spin_unlock_irqrestore(&device->lock, irq);

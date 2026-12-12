@@ -889,6 +889,8 @@ icmp_needs_fragment(
 			}
 		}
 	}
+
+	/* A plateau below the floor is raised to the floor. */
 	if (mtu < ICMP_PATH_MTU_MIN)
 		mtu = ICMP_PATH_MTU_MIN;
 
