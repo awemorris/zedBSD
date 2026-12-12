@@ -57,6 +57,7 @@ those files disagree, the files are right.
 | `kern.ostype` | `{CTL_KERN, KERN_OSTYPE}` = `{2, 14}` | string | Read-only | `zedBSD` | — | The operating system name. | `sysctl(7)` |
 | `kern.osrelease` | `{CTL_KERN, KERN_OSRELEASE}` = `{2, 15}` | string | Read-only | The kernel's release | — | The release version string of the running kernel. | `sysctl(7)` |
 | `kern.osversion` | `{CTL_KERN, KERN_OSVERSION}` = `{2, 16}` | string | Read-only | The release, with the build identifier when there is one | — | The full version string of the running kernel. | `sysctl(7)` |
+| `kern.abiversion` | `{CTL_KERN, KERN_ABIVERSION}` = `{2, 17}` | int | Read-only | The value of `KERN_ABI_VERSION` the kernel was built with | — | The base ABI version of the running system; a package built for a higher version does not run on it. | `sysctl(7)` |
 | `kern.boot.firmware_partition` | `{CTL_KERN, KERN_BOOT_FIRMWARE}` = `{2, 5}` | string | Read-only | `unavailable` when the loader did not record it | — | The partition the loader recorded as the firmware partition, as `PARTUUID=` and a UUID. | `sysctl(7)` |
 | `kern.boot.config_partition` | `{CTL_KERN, KERN_BOOT_CONFIGURATION}` = `{2, 6}` | string | Read-only | `unavailable` when the loader did not record it | — | The partition the loader recorded as the configuration partition. | `sysctl(7)` |
 | `kern.boot.config_matches` | `{CTL_KERN, KERN_BOOT_CONFIG_MATCHES}` = `{2, 7}` | uint64 | Read-only | 0 when the loader did not record it | — | How many volumes matched the loader's search for the boot configuration. | `sysctl(7)` |

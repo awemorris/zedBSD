@@ -115,6 +115,7 @@ show_all(
 	    "net.tcp.ecn",
 	    "net.tcp.syncookies",
 	    "net.tcp.fastopen",
+	    "kern.abiversion",
 	    "kern.boot.firmware_partition",
 	    "kern.boot.config_partition",
 	    "kern.boot.config_matches",
