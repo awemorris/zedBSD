@@ -18,6 +18,7 @@ EXT_chromium_URL := https://commondatastorage.googleapis.com/chromium-browser-of
 EXT_chromium_SIZE := 4245264080
 EXT_chromium_SHA256 := 0a208cde0fa39eb26fbbe62fa0c77bc2421869a2db374c196add5683c4b6129e
 EXT_chromium_PATCH_LEVEL := zedbsd1
+EXT_chromium_CACHE_REV := 1
 EXT_chromium_PATCHES := $(sort $(wildcard $(abspath $(CHROMIUM_DIR))/patches/*.patch))
 
 $(eval $(call EXTERNAL_SOURCE,chromium))
@@ -41,9 +42,17 @@ CHROMIUM_STAGED := $(EXT_chromium_STAGEDIR)/.zedbsd-staged
 CHROMIUM_LICENSE := $(EXT_chromium_SRCDIR)/LICENSE
 CHROMIUM_CACHE_TAG ?= rev-0
 CHROMIUM_CACHE_REPO ?= awemorris/zedBSD
-CHROMIUM_CACHE_ASSET := zedbsd-chromium-$(EXT_chromium_VERSION)-$(EXT_chromium_PATCH_LEVEL)-$(ARCHITECTURE).tar.gz
-CHROMIUM_CACHE_URL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/$(CHROMIUM_CACHE_ASSET)
+# The cache object's name carries EXT_chromium_CACHE_REV; an object is never
+# written twice under one name.  Raise the revision before uploading a new
+# archive for the same Chromium version.  The unversioned name is the one
+# earlier uploads used; chromium-cached falls back to it until it is retired.
+CHROMIUM_CACHE_BASEURL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache
+CHROMIUM_CACHE_ASSET := zedbsd-chromium-$(EXT_chromium_VERSION)-$(EXT_chromium_PATCH_LEVEL)-$(ARCHITECTURE)-r$(EXT_chromium_CACHE_REV).tar.gz
+CHROMIUM_CACHE_URL ?= $(CHROMIUM_CACHE_BASEURL)/$(CHROMIUM_CACHE_ASSET)
 CHROMIUM_CACHE_ARCHIVE := $(EXTERNAL_ROOT)/build/releases/$(CHROMIUM_CACHE_ASSET)
+CHROMIUM_CACHE_LEGACY_ASSET := zedbsd-chromium-$(EXT_chromium_VERSION)-$(EXT_chromium_PATCH_LEVEL)-$(ARCHITECTURE).tar.gz
+CHROMIUM_CACHE_LEGACY_URL ?= $(CHROMIUM_CACHE_BASEURL)/$(CHROMIUM_CACHE_LEGACY_ASSET)
+CHROMIUM_CACHE_LEGACY_ARCHIVE := $(EXTERNAL_ROOT)/build/releases/$(CHROMIUM_CACHE_LEGACY_ASSET)
 CHROMIUM_CACHE_STAMP := $(EXT_chromium_STAGEDIR)/.zedbsd-cache
 
 CHROMIUM_RUNTIME_FILES := \
@@ -101,26 +110,41 @@ chromium-build: $(CHROMIUM_BUILT)
 	@:
 chromium-cached:
 	@set -e; \
+	stamp="$$(cat '$(CHROMIUM_CACHE_STAMP)' 2>/dev/null || true)"; \
 	if [ -f '$(CHROMIUM_STAGED)' ] && [ -f '$(CHROMIUM_LICENSE)' ] && \
-	   [ "$$(cat '$(CHROMIUM_CACHE_STAMP)' 2>/dev/null)" = '$(CHROMIUM_CACHE_ASSET)' ]; then \
-		echo "Chromium cache $(CHROMIUM_CACHE_ASSET) already installed."; \
+	   { [ "$$stamp" = '$(CHROMIUM_CACHE_ASSET)' ] || \
+	     [ "$$stamp" = '$(CHROMIUM_CACHE_LEGACY_ASSET)' ]; }; then \
+		echo "Chromium cache $$stamp already installed."; \
 		exit 0; \
 	fi; \
 	mkdir -p '$(dir $(CHROMIUM_CACHE_ARCHIVE))' '$(EXT_chromium_WORKDIR)'; \
-	if [ ! -f '$(CHROMIUM_CACHE_ARCHIVE)' ]; then \
+	if [ -f '$(CHROMIUM_CACHE_ARCHIVE)' ]; then \
+		asset='$(CHROMIUM_CACHE_ASSET)'; archive='$(CHROMIUM_CACHE_ARCHIVE)'; \
+	elif [ -f '$(CHROMIUM_CACHE_LEGACY_ARCHIVE)' ]; then \
+		asset='$(CHROMIUM_CACHE_LEGACY_ASSET)'; archive='$(CHROMIUM_CACHE_LEGACY_ARCHIVE)'; \
+	else \
 		echo "Downloading Chromium cache $(CHROMIUM_CACHE_ASSET)..."; \
-		curl --fail --location --output '$(CHROMIUM_CACHE_ARCHIVE).tmp' '$(CHROMIUM_CACHE_URL)'; \
-		mv -f '$(CHROMIUM_CACHE_ARCHIVE).tmp' '$(CHROMIUM_CACHE_ARCHIVE)'; \
+		if curl --fail --location --output '$(CHROMIUM_CACHE_ARCHIVE).tmp' '$(CHROMIUM_CACHE_URL)'; then \
+			asset='$(CHROMIUM_CACHE_ASSET)'; archive='$(CHROMIUM_CACHE_ARCHIVE)'; \
+		else \
+			rm -f '$(CHROMIUM_CACHE_ARCHIVE).tmp'; \
+			echo "Downloading Chromium cache $(CHROMIUM_CACHE_LEGACY_ASSET) (unversioned name)..."; \
+			curl --fail --location --output '$(CHROMIUM_CACHE_LEGACY_ARCHIVE).tmp' '$(CHROMIUM_CACHE_LEGACY_URL)'; \
+			asset='$(CHROMIUM_CACHE_LEGACY_ASSET)'; archive='$(CHROMIUM_CACHE_LEGACY_ARCHIVE)'; \
+		fi; \
+		mv -f "$$archive.tmp" "$$archive"; \
 	fi; \
-	echo "Extracting Chromium cache $(CHROMIUM_CACHE_ASSET)..."; \
+	echo "Extracting Chromium cache $$asset..."; \
 	rm -rf '$(EXT_chromium_STAGEDIR).new' '$(EXT_chromium_WORKDIR)/src/LICENSE'; \
-	tar -xzf '$(CHROMIUM_CACHE_ARCHIVE)' -C '$(EXT_chromium_WORKDIR)'; \
-	printf '%s\n' '$(CHROMIUM_CACHE_ASSET)' > '$(CHROMIUM_CACHE_STAMP)'
+	tar -xzf "$$archive" -C '$(EXT_chromium_WORKDIR)'; \
+	printf '%s\n' "$$asset" > '$(CHROMIUM_CACHE_STAMP)'
 
 chromium:
 	@set -e; \
+	stamp="$$(cat '$(CHROMIUM_CACHE_STAMP)' 2>/dev/null || true)"; \
 	if [ -f '$(CHROMIUM_STAGED)' ] && [ -f '$(CHROMIUM_LICENSE)' ] && \
-	   [ "$$(cat '$(CHROMIUM_CACHE_STAMP)' 2>/dev/null)" = '$(CHROMIUM_CACHE_ASSET)' ]; then \
+	   { [ "$$stamp" = '$(CHROMIUM_CACHE_ASSET)' ] || \
+	     [ "$$stamp" = '$(CHROMIUM_CACHE_LEGACY_ASSET)' ]; }; then \
 		exit 0; \
 	fi; \
 	if [ -z "$${ZEDBSD_CHROMIUM_NO_CACHE:-}" ] && \
@@ -128,7 +152,7 @@ chromium:
 		if $(MAKE) -f '$(CHROMIUM_MAKEFILE)' chromium-cached; then \
 			exit 0; \
 		fi; \
-		rm -f '$(CHROMIUM_CACHE_ARCHIVE).tmp'; \
+		rm -f '$(CHROMIUM_CACHE_ARCHIVE).tmp' '$(CHROMIUM_CACHE_LEGACY_ARCHIVE).tmp'; \
 		echo "Chromium cache $(CHROMIUM_CACHE_ASSET) unavailable; falling back to full build."; \
 	fi; \
 	$(MAKE) -f '$(CHROMIUM_MAKEFILE)' '$(CHROMIUM_STAGED)' '$(CHROMIUM_LICENSE)'
