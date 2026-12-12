@@ -1758,7 +1758,11 @@ iwifi_gen1_op_interrupt_rearm(
 	return drv_intel_wifi_trans_gen1_interrupt_rearm(iwifi_gen1_impl(trans));;
 }
 
-/* Copies the next received packet. */
+/*
+ * Copies the next received packet, then restores the interrupt mask the
+ * claim cleared, whether or not a packet arrived, so a cause still pending
+ * raises a new interrupt (as the newer families' transport does).
+ */
 static int
 iwifi_gen1_op_rx_next_packet(
 	struct intel_wifi_trans *trans,
@@ -1766,7 +1770,17 @@ iwifi_gen1_op_rx_next_packet(
 	size_t capacity,
 	size_t *length)
 {
-	return drv_intel_wifi_trans_gen1_rx_next_packet(iwifi_gen1_impl(trans), bytes, capacity, length);;
+	struct intel_wifi_trans_gen1 *gen1;
+	int rearm_result;
+	int result;
+
+	/* Takes the packet and rearms; a failed rearm is reported first. */
+	gen1 = iwifi_gen1_impl(trans);
+	result = drv_intel_wifi_trans_gen1_rx_next_packet(gen1, bytes, capacity, length);
+	rearm_result = drv_intel_wifi_trans_gen1_interrupt_rearm(gen1);
+	if (rearm_result != INTEL_WIFI_TRANS_OK)
+		return rearm_result;
+	return result;
 }
 
 /* Tells whether the command queue takes a new transaction. */
