@@ -18,8 +18,10 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
-/* The directory the linker searches after the ones named with -L. */
+/* The directory the linker searches after the ones named with -L; a build for another system layout names another. */
+#ifndef LD_DEFAULT_LIBRARY_DIRECTORY
 #define LD_DEFAULT_LIBRARY_DIRECTORY	"/usr/lib"
+#endif
 
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
 static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
@@ -170,6 +172,10 @@ parse_arguments(
 			continue;
 		}
 		if (strcmp(word, "-L") == 0 || strcmp(word, "-m") == 0) {
+			if ((int)position + 1 >= argc) {
+				zc_error(diag, NULL, "option %s needs a value", word);
+				return 2;
+			}
 			position += 2;
 			continue;
 		}
