@@ -38,6 +38,7 @@
 
 #include "bootfb.h"
 #include "native.h"
+#include "backlight.h"
 #include "../image-layout.h"
 #include "../session.h"
 #include <kern/kcrt.h>
@@ -303,6 +304,10 @@ drv_xe_bootfb_init(
 	if (error == 0)
 		bootfb->refresh_millihz = drv_xe_native_refresh_millihz(device);
 
+	/* The panel's light, where the display version's registers are known: a backlight device and the display's power. */
+	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
+		(void)drv_xe_backlight_init(device, memory->planes[0].pipe);
+
 	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
 	    layout.width,
 	    layout.height,
@@ -396,7 +401,8 @@ drv_xe_bootfb_fini(
 	if (bootfb == NULL)
 		return;
 
-	/* The firmware's plane goes back to the framebuffer first. */
+	/* The light withdrawn and on, then the firmware's plane back on the framebuffer. */
+	drv_xe_backlight_fini(device);
 	drv_xe_native_fini(device);
 
 	/* Removes the view. */
@@ -600,6 +606,8 @@ xe_bootfb_query(
 	int active;
 	int native;
 	int cursor;
+	int light;
+	int off;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -630,6 +638,12 @@ xe_bootfb_query(
 	cursor = drv_xe_native_cursor_ready(device);
 	if (cursor)
 		request->flags |= GPU_DISPLAY_HAS_CURSOR;
+	light = drv_xe_backlight_ready(device);
+	if (light)
+		request->flags |= GPU_DISPLAY_POWER_CONTROL;
+	off = drv_xe_backlight_off(device);
+	if (off)
+		request->flags |= GPU_DISPLAY_POWERED_OFF;
 	if (active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 
@@ -1010,9 +1024,11 @@ xe_bootfb_events(
 }
 
 /*
- * Refuses a power change of the display (the display power operation):
- * the panel stays as the firmware lit it.  Returns ENOENT or ESTALE for
- * another display, else EOPNOTSUPP.
+ * Turns the panel's light off or on for the lease holder (the display
+ * power operation): off and suspend leave the pipe scanning out with the
+ * light off (GPU_DISPLAY_POWERED_OFF); the end of the lease turns it on.
+ * Returns 0, ENOENT or ESTALE for another display, EBUSY for a session
+ * without the lease, EOPNOTSUPP without the light, or EIO.
  */
 static int
 xe_bootfb_power(
@@ -1020,8 +1036,12 @@ xe_bootfb_power(
 	void *private_session,
 	const struct gpu_display_power *request)
 {
-	UNUSED_PARAMETER(opaque);
-	UNUSED_PARAMETER(private_session);
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
 
 	/* Only the one display of this generation exists. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
@@ -1029,8 +1049,23 @@ xe_bootfb_power(
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
-	/* The driver does not drive the panel's power yet. */
-	return EOPNOTSUPP;
+	/* The lease, then the light, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	error = 0;
+	if (bootfb->owner == NULL || bootfb->owner != private_session)
+		error = EBUSY;
+	if (error == 0)
+		error = drv_xe_backlight_power(device, request->state == GPU_DISPLAY_POWER_ON);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Reports a refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the light is as asked. */
+	return 0;
 }
 
 /*
@@ -1465,9 +1500,10 @@ static void
 xe_bootfb_end_lease(
 	struct xe_bootfb *bootfb)
 {
-	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer. */
+	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer, the light comes on. */
 	bootfb->active = 0;
 	drv_xe_native_lease_end(bootfb->device);
+	(void)drv_xe_backlight_power(bootfb->device, 1);
 
 	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the screen goes back to the text console\n",
 	    (unsigned long long)bootfb->lease,
