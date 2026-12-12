@@ -1089,6 +1089,17 @@ test_ld_a64_got_static(void)
 	CHECK(contains(result.message, "GOT reference with addend"));
 	release(&result);
 	free_object(object);
+
+	/* A negative addend is refused as well. */
+	object = new_object();
+	text = make_text(object, words, 2);
+	make_data(object, &g, &h);
+	add_reloc(object, text, 4, ZC_R_AARCH64_LD64_GOT_LO12_NC, g, -8);
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "GOT reference with addend"));
+	release(&result);
+	free_object(object);
 }
 
 /*
@@ -1598,6 +1609,18 @@ test_ld_a64_tls_le_hi_lo(void)
 	CHECK_I64(result.status, -1);
 	CHECK(contains(result.message, "does not fit in 12 bits"));
 	release(&result);
+	link_le_one(&result, LK_OUTPUT_EXEC, ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12, 0x39400000UL, 0x1230, 0);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "does not fit in 12 bits"));
+	release(&result);
+	link_le_one(&result, LK_OUTPUT_EXEC, ZC_R_AARCH64_TLSLE_LDST16_TPREL_LO12, 0x79400000UL, 0x1230, 0);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "does not fit in 12 bits"));
+	release(&result);
+	link_le_one(&result, LK_OUTPUT_EXEC, ZC_R_AARCH64_TLSLE_LDST32_TPREL_LO12, 0xb9400000UL, 0x1230, 0);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "does not fit in 12 bits"));
+	release(&result);
 	link_le_one(&result, LK_OUTPUT_EXEC, ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC, 0xf9400000UL, 0x1234, 0);
 	CHECK_I64(result.status, -1);
 	CHECK(contains(result.message, "multiple of the access size"));
@@ -1801,6 +1824,7 @@ test_ld_a64_tls_ie_dynamic_tprel64(void)
 
 		/* An executable: the constants, and nothing for the loader. */
 		if (kind == LK_OUTPUT_PIE) {
+			CHECK_U64(dynamic_value(&result, ZC_DT_FLAGS) & ZC_DF_STATIC_TLS, 0);
 			CHECK_U64(field64(&result, got.address), 24);
 			CHECK_U64(field64(&result, got.address + 8U), 28);
 			CHECK_U64(find_section(&result, ".rela.dyn", &got), 0);
@@ -1833,7 +1857,13 @@ test_ld_a64_unknown_type_error(void)
 		{ ZC_R_AARCH64_IRELATIVE, 0, "unsupported relocation R_AARCH64_IRELATIVE" },
 		{ ZC_R_AARCH64_TLSGD_ADR_PAGE21, 1, "unsupported relocation R_AARCH64_TLSGD_ADR_PAGE21" },
 		{ ZC_R_AARCH64_TLSGD_ADD_LO12_NC, 1, "unsupported relocation R_AARCH64_TLSGD_ADD_LO12_NC" },
-		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G0, 1, "unsupported relocation R_AARCH64_547" }
+		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G2, 1, "unsupported relocation R_AARCH64_544" },
+		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G1, 1, "unsupported relocation R_AARCH64_545" },
+		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G1_NC, 1, "unsupported relocation R_AARCH64_546" },
+		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G0, 1, "unsupported relocation R_AARCH64_547" },
+		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G0_NC, 1, "unsupported relocation R_AARCH64_548" },
+		{ ZC_R_AARCH64_TLSGD_ADR_PREL21, 1, "unsupported relocation R_AARCH64_TLSGD_ADR_PREL21" },
+		{ ZC_R_AARCH64_TLSIE_LD_GOTTPREL_PREL19, 1, "unsupported relocation R_AARCH64_TLSIE_LD_GOTTPREL_PREL19" }
 	};
 	static const uint32_t words[1] = { NOP };
 	struct zc_obj *object;
@@ -2035,8 +2065,13 @@ test_ld_a64_edge_cases(void)
 	static const uint32_t words[2] = { 0x12345678UL, 0x9abcdef0UL };
 	struct zc_obj *object;
 	struct linked result;
+	struct rela_view entry;
+	struct section_view section;
 	uint32_t text;
+	uint32_t data;
 	uint32_t symbol;
+	uint32_t g;
+	uint32_t h;
 	uint64_t start;
 
 	/* NONE against the entry symbol, and one with no symbol at all, change nothing. */
@@ -2055,6 +2090,25 @@ test_ld_a64_edge_cases(void)
 	release(&result);
 	free_object(object);
 
+	/* A pointer to the start of the headers, which the linker defines, moves with the load address: in a position-independent executable it is RELATIVE. */
+	object = new_object();
+	text = make_text(object, words, 2);
+	symbol = add_symbol(object, "__ehdr_start", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0);
+	make_data(object, &g, &h);
+	add_reloc(object, 2, 16, ZC_R_AARCH64_ABS64, symbol, 0x10);
+	link_one(&result, LK_OUTPUT_PIE, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		CHECK_U64(need_section(&result, ".rela.dyn").size, 24);
+		entry = rela_at(&result, ".rela.dyn", 0);
+		CHECK_U64(entry.offset, need_section(&result, ".data").address + 16U);
+		CHECK_U64(entry.type, R_RELATIVE);
+		CHECK_U64(entry.symbol, 0);
+		CHECK_U64(entry.addend, need_symbol(&result, "__ehdr_start") + 0x10U);
+	}
+	release(&result);
+	free_object(object);
+
 	/* A pointer with no symbol is the addend: S is 0. */
 	object = new_object();
 	text = make_text(object, words, 2);
@@ -2063,6 +2117,44 @@ test_ld_a64_edge_cases(void)
 	CHECK_I64(result.status, 0);
 	if (result.status == 0)
 		CHECK_U64(field64(&result, need_symbol(&result, "_start")), 0x2468);
+	release(&result);
+	free_object(object);
+
+	/* A pointer with no symbol in a position-independent executable is a plain number too, and the loader has nothing to do for it. */
+	object = new_object();
+	text = make_text(object, words, 2);
+	data = make_data(object, &g, &h);
+	add_reloc(object, data, 16, ZC_R_AARCH64_ABS64, 0, 0x2468);
+	link_one(&result, LK_OUTPUT_PIE, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		CHECK_U64(field64(&result, need_section(&result, ".data").address + 16U), 0x2468);
+		CHECK_U64(find_section(&result, ".rela.dyn", &section), 0);
+	}
+	release(&result);
+	free_object(object);
+
+	/* A displacement and a call with no symbol are the addend less the place: S is 0. */
+	object = new_object();
+	text = make_text(object, words, 2);
+	add_reloc(object, text, 0, ZC_R_AARCH64_PREL64, 0, 0x401000);
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		start = need_symbol(&result, "_start");
+		CHECK_U64(field64(&result, start), 0x401000U - start);
+	}
+	release(&result);
+	free_object(object);
+	object = new_object();
+	text = make_text(object, words, 2);
+	add_reloc(object, text, 0, ZC_R_AARCH64_CALL26, 0, 0x401000);
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		start = need_symbol(&result, "_start");
+		CHECK_U64(field32(&result, start), (0x12345678UL & ~0x3ffffffUL) | (uint32_t)(((0x401000U - start) >> 2) & 0x3ffffffU));
+	}
 	release(&result);
 	free_object(object);
 
@@ -2158,6 +2250,7 @@ test_ld_a64_ops_and_helpers(void)
 	CHECK_U64(a64_page(0xffffffffffffffffUL), 0xfffffffffffff000UL);
 
 	/* The names: known numbers and an unknown one. */
+	CHECK_STR(a64_reloc_name(0), "R_AARCH64_NONE");
 	CHECK_STR(a64_reloc_name(283), "R_AARCH64_CALL26");
 	CHECK_STR(a64_reloc_name(1030), "R_AARCH64_TLS_TPREL64");
 	CHECK_STR(a64_reloc_name(4660), "R_AARCH64_4660");
