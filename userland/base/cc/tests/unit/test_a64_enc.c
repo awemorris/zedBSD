@@ -858,7 +858,11 @@ static const struct a64_vector ldst_vectors[] = {
 	{ "stp q3, q4, [sp, #-1024]!", 0xADA013E3U, "STP q pre-index: 0xad800000 | 64<<15 | 4<<10 | 31<<5 | 3" },
 	{ "ldp q3, q4, [x9], #-1024", 0xACE01123U, "LDP q post-index: 0xacc00000 | 64<<15 | 4<<10 | 9<<5 | 3" },
 	{ "stp q3, q4, [x9], #-1024", 0xACA01123U, "STP q post-index: 0xac800000 | 64<<15 | 4<<10 | 9<<5 | 3" },
-	{ "ldp q3, q4, [x9]", 0xAD401123U, "LDP q with no offset: 0xad400000 | 4<<10 | 9<<5 | 3" }
+	{ "ldp q3, q4, [x9]", 0xAD401123U, "LDP q with no offset: 0xad400000 | 4<<10 | 9<<5 | 3" },
+	{ "ldr xzr, [sp, #8]!", 0xF8408FFFU, "LDR 64-bit pre-index: Rt = 31 is the zero register, Rn = 31 is the stack pointer: 0xF8400C00 | 8<<12 | 31<<5 | 31" },
+	{ "str wzr, [sp], #4", 0xB80047FFU, "STR 32-bit post-index with Rt = 31 and Rn = 31: 0xB8000400 | 4<<12 | 31<<5 | 31" },
+	{ "stp xzr, xzr, [sp, #-16]!", 0xA9BF7FFFU, "STP 64-bit pre-index with both registers zero and the base sp: 0xA9800000 | ((-2)&0x7F)<<15 | 31<<10 | 31<<5 | 31" },
+	{ "ldp xzr, x1, [sp], #16", 0xA8C107FFU, "LDP 64-bit post-index with Rt = 31 and Rn = 31: 0xA8C00000 | 2<<15 | 1<<10 | 31<<5 | 31" }
 };
 
 /*
@@ -1126,6 +1130,10 @@ static const struct add_case add_cases[] = {
 	{ 8192, 1, 2, 1 },
 	{ 0xFFF000, 1, 0xFFF, 1 },
 	{ 4097, 0, 0, 0 },
+	{ 0x1800, 0, 0, 0 },
+	{ 0x2800, 0, 0, 0 },
+	{ 0x7FF800, 0, 0, 0 },
+	{ 0x800000, 1, 0x800, 1 },
 	{ 0x1001000, 0, 0, 0 },
 	{ 0x1000000, 0, 0, 0 },
 	{ 0xFFF001, 0, 0, 0 },
@@ -1185,6 +1193,9 @@ static const struct patch_case patch_cases[] = {
 	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 0x90000007U, -((int64_t)1 << 32), 1, 0x90800007U, "ADRP: the largest backward offset -2^32 is imm = -2^20" },
 	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 0x90000007U, ((int64_t)1 << 32), 0, 0, "ADRP: 2^32 is out of range" },
 	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 0x90000007U, 4097, 0, 0, "ADRP: an offset that is not whole pages" },
+	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 0x90000007U, 2048, 0, 0, "ADRP: half a page" },
+	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 0x90000007U, 6144, 0, 0, "ADRP: a page and a half" },
+	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 0x90000007U, -2048, 0, 0, "ADRP: minus half a page" },
 	{ ZC_R_AARCH64_ADR_PREL_PG_HI21_NC, 0x90000007U, ((int64_t)1 << 32), 1, 0x90800007U, "ADRP, no overflow check: 2^32 is imm = 2^20, bit 20 of the 21 bits: immhi = 0x40000" },
 	{ ZC_R_AARCH64_ADR_GOT_PAGE, 0x90000007U, 4096, 1, 0xB0000007U, "ADRP of the GOT page: one page" },
 	{ ZC_R_AARCH64_TLSGD_ADR_PAGE21, 0x90000007U, 8192, 1, 0xD0000007U, "ADRP of the general-dynamic entry: two pages" },
@@ -1284,7 +1295,7 @@ static const char *const rejected_texts[] = {
 	"add x0, x1,", "add x0 x1, x2", "add x0, , x2", "add , x0, x1", "add x0, x1, #", "ldr x0, [x1", "ldr x0, [x1, #8", "ldr x0, x1]", "ldr x0, [x1, #8]]", "ldr x0, [x1, x2",
 	"ldr x0, []", "ldr x0, [, #8]", "ldr x0, [x1,]", "ldr x0, [#8]", "ldr x0, [x1] !", "ldr x0, [x1, x2]!", "ldr x0, [x1, x2], #8", "ldr x0, [x1], x2", "ldr x0, [x1, #8]!, #4",
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
-	"add x0, x1, #1 + ", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
+	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
 	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el1", "mrs x0, cntvct_el0", "msr tpidr_el0, x0",
 	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "ldr x0, =foo", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
@@ -1807,6 +1818,9 @@ test_a64_enc_registers(void)
 	unsigned number;
 	unsigned index;
 
+	/* The register-only rows of the table: logical and shifted instructions, mul, sdiv and udiv. */
+	run_vectors(logreg_vectors, sizeof(logreg_vectors) / sizeof(logreg_vectors[0]));
+
 	/* Every register number in the destination, first and second source of a shifted add, as 64-bit and 32-bit registers. */
 	for (number = 0;
 	     number < 31;
@@ -2260,6 +2274,66 @@ test_a64_enc_system(void)
 }
 
 /*
+ * One instruction with a symbol operand, built by hand: what the encoder must record as its fixup.
+ */
+struct symbol_case {
+	const char *mnemonic;
+	unsigned leading;		/* how many registers come before the symbol */
+	unsigned register_size;		/* their size in bytes */
+	enum a64_operand_kind kind;	/* the operand that holds the symbol */
+	unsigned modifier;		/* its modifier number */
+	unsigned shift;			/* the amount of an "lsl" operand after it, 0 when none */
+	uint32_t type;			/* the relocation expected */
+	int pc_relative;
+};
+
+/*
+ * The symbol forms.  Modifier numbers: 2 lo12, 3 got, 4 got_lo12, 5 tprel_hi12, 6 tprel_lo12_nc, 7 gottprel, 8 gottprel_lo12, 9 tlsgd, 10 tlsgd_lo12.
+ */
+static const struct symbol_case symbol_cases[] = {
+	{ "b", 0, 0, A64_OPD_TARGET, 0, 0, ZC_R_AARCH64_JUMP26, 1 },
+	{ "bl", 0, 0, A64_OPD_TARGET, 0, 0, ZC_R_AARCH64_CALL26, 1 },
+	{ "b.eq", 0, 0, A64_OPD_TARGET, 0, 0, ZC_R_AARCH64_CONDBR19, 1 },
+	{ "cbz", 1, 8, A64_OPD_TARGET, 0, 0, ZC_R_AARCH64_CONDBR19, 1 },
+	{ "cbnz", 1, 4, A64_OPD_TARGET, 0, 0, ZC_R_AARCH64_CONDBR19, 1 },
+	{ "adr", 1, 8, A64_OPD_TARGET, 0, 0, ZC_R_AARCH64_ADR_PREL_LO21, 1 },
+	{ "adrp", 1, 8, A64_OPD_TARGET, 0, 0, ZC_R_AARCH64_ADR_PREL_PG_HI21, 1 },
+	{ "adrp", 1, 8, A64_OPD_TARGET, 3, 0, ZC_R_AARCH64_ADR_GOT_PAGE, 1 },
+	{ "adrp", 1, 8, A64_OPD_TARGET, 7, 0, ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, 1 },
+	{ "adrp", 1, 8, A64_OPD_TARGET, 9, 0, ZC_R_AARCH64_TLSGD_ADR_PAGE21, 1 },
+	{ "add", 2, 8, A64_OPD_IMM, 2, 0, ZC_R_AARCH64_ADD_ABS_LO12_NC, 0 },
+	{ "add", 2, 8, A64_OPD_IMM, 5, 12, ZC_R_AARCH64_TLSLE_ADD_TPREL_HI12, 0 },
+	{ "add", 2, 8, A64_OPD_IMM, 6, 0, ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 0 },
+	{ "add", 2, 8, A64_OPD_IMM, 10, 0, ZC_R_AARCH64_TLSGD_ADD_LO12_NC, 0 },
+	{ "ldr", 1, 8, A64_OPD_MEM, 2, 0, ZC_R_AARCH64_LDST64_ABS_LO12_NC, 0 },
+	{ "ldr", 1, 8, A64_OPD_MEM, 4, 0, ZC_R_AARCH64_LD64_GOT_LO12_NC, 0 },
+	{ "ldr", 1, 8, A64_OPD_MEM, 8, 0, ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, 0 },
+	{ "ldr", 1, 8, A64_OPD_MEM, 6, 0, ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC, 0 }
+};
+
+static struct a64_asm_operand make_symbol(enum a64_operand_kind kind, unsigned modifier);
+
+/*
+ * Builds an operand of a kind that names a symbol, with a modifier.
+ */
+static struct a64_asm_operand
+make_symbol(
+	enum a64_operand_kind kind,
+	unsigned modifier)
+{
+	struct a64_asm_operand operand;
+
+	/* The symbol is the assembler's symbol number 1; a memory operand has a base register and the symbol as its offset. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = kind;
+	operand.reg = A64_X2;
+	operand.mem_mode = A64_MEM_OFFSET;
+	operand.expr.symbol = 1;
+	operand.expr.modifier = modifier;
+	return operand;
+}
+
+/*
  * Checks the relocation of each symbol form, which field it leaves clear, and how data words are written and relocated.
  */
 static void
@@ -2289,13 +2363,14 @@ test_a64_enc_fixups(void)
 		{ ZC_R_AARCH64_PREL64, 20, 0 }
 	};
 	char text[TEXT_SIZE];
-	struct a64_asm_operand operands[3];
+	struct a64_asm_operand operands[4];
 	struct a64_encoded encoded;
 	struct zc_obj obj;
 	struct zc_diag diag;
 	const struct zc_obj_section *section;
 	const struct zc_obj_reloc *reloc;
 	const char *message;
+	unsigned count;
 	unsigned index;
 	int status;
 
@@ -2330,6 +2405,32 @@ test_a64_enc_fixups(void)
 	operands[2] = make_immediate(7);
 	status = encode_operands("add", 3, operands, &encoded, &message);
 	CHECK(status == 0 && encoded.fixup_count == 0 && encoded.word == 0x91001C21U);
+
+	/* Every symbol form through the encoder alone: the relocation it names, and whether it counts from the instruction. */
+	for (index = 0;
+	     index < sizeof(symbol_cases) / sizeof(symbol_cases[0]);
+	     index++) {
+		count = 0;
+		while (count < symbol_cases[index].leading) {
+			operands[count] = make_register(A64_X1, symbol_cases[index].register_size);
+			count++;
+		}
+		operands[count] = make_symbol(symbol_cases[index].kind, symbol_cases[index].modifier);
+		count++;
+		if (symbol_cases[index].shift != 0) {
+			operands[count] = make_immediate(0);
+			operands[count].kind = A64_OPD_SHIFT;
+			operands[count].shift_amount = symbol_cases[index].shift;
+			count++;
+		}
+		status = encode_operands(symbol_cases[index].mnemonic, count, operands, &encoded, &message);
+		check_count++;
+		if (status != 0 || encoded.fixup_count != 1 || encoded.fixup.reloc_type != symbol_cases[index].type || encoded.fixup.pc_relative != symbol_cases[index].pc_relative) {
+			sprintf(check_message, "[%s with a symbol] gives status %d, %u fixups, type %u, pc-relative %d; expected type %u, pc-relative %d (%s)", symbol_cases[index].mnemonic, status, encoded.fixup_count,
+				(unsigned)encoded.fixup.reloc_type, encoded.fixup.pc_relative, (unsigned)symbol_cases[index].type, symbol_cases[index].pc_relative, status != 0 ? message : "ok");
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
 
 	/* A local label of the same text resolves inside the object, a local page address stays a relocation against the section. */
 	check_program("\tb 2f\n\tnop\n2:\tnop\n", local_words, 3, 0);
@@ -2371,6 +2472,196 @@ test_a64_enc_fixups(void)
 	     index < sizeof(refused) / sizeof(refused[0]);
 	     index++)
 		check_rejected(refused[index]);
+}
+
+/*
+ * One call of the assembler's fixup writer: a relocation type, the size of the field, a value and what is expected.
+ */
+struct fixup_case {
+	uint32_t type;
+	unsigned size;
+	int64_t value;
+	uint32_t before;		/* the first word of the field before, for an instruction type */
+	int status;			/* 0 written, 1 left as a relocation, -1 refused */
+	uint64_t after;			/* the field after a write, as a number read least significant byte first */
+	const char *derivation;
+};
+
+/*
+ * The data types at the limits of their ranges (the absolute ones hold a signed or an unsigned number, the relative ones a signed one), and the instruction types.
+ */
+static const struct fixup_case fixup_cases[] = {
+	{ ZC_R_AARCH64_ABS16, 2, 65535, 0, 0, 0xFFFF, "ABS16: the largest unsigned value" },
+	{ ZC_R_AARCH64_ABS16, 2, -32768, 0, 0, 0x8000, "ABS16: the smallest signed value" },
+	{ ZC_R_AARCH64_ABS16, 2, 65536, 0, -1, 0, "ABS16: one past the unsigned range" },
+	{ ZC_R_AARCH64_ABS16, 2, -32769, 0, -1, 0, "ABS16: one before the signed range" },
+	{ ZC_R_AARCH64_ABS16, 4, 1, 0, -1, 0, "ABS16 in a field of 4 bytes" },
+	{ ZC_R_AARCH64_ABS32, 4, (((int64_t)1 << 32) - 1), 0, 0, 0xFFFFFFFFU, "ABS32: the largest unsigned value" },
+	{ ZC_R_AARCH64_ABS32, 4, -((int64_t)1 << 31), 0, 0, 0x80000000U, "ABS32: the smallest signed value" },
+	{ ZC_R_AARCH64_ABS32, 4, ((int64_t)1 << 32), 0, -1, 0, "ABS32: one past the unsigned range" },
+	{ ZC_R_AARCH64_ABS32, 4, (-((int64_t)1 << 31) - 1), 0, -1, 0, "ABS32: one before the signed range" },
+	{ ZC_R_AARCH64_ABS32, 8, 1, 0, -1, 0, "ABS32 in a field of 8 bytes" },
+	{ ZC_R_AARCH64_ABS64, 8, -1, 0, 0, 0xFFFFFFFFU, "ABS64: any value (the low half is compared)" },
+	{ ZC_R_AARCH64_ABS64, 4, 1, 0, -1, 0, "ABS64 in a field of 4 bytes" },
+	{ ZC_R_AARCH64_PREL16, 2, 32767, 0, 0, 0x7FFF, "PREL16: the largest value" },
+	{ ZC_R_AARCH64_PREL16, 2, -32768, 0, 0, 0x8000, "PREL16: the smallest value" },
+	{ ZC_R_AARCH64_PREL16, 2, 32768, 0, -1, 0, "PREL16: one past the range" },
+	{ ZC_R_AARCH64_PREL16, 2, -32769, 0, -1, 0, "PREL16: one before the range" },
+	{ ZC_R_AARCH64_PREL32, 4, (((int64_t)1 << 31) - 1), 0, 0, 0x7FFFFFFFU, "PREL32: the largest value" },
+	{ ZC_R_AARCH64_PREL32, 4, -((int64_t)1 << 31), 0, 0, 0x80000000U, "PREL32: the smallest value" },
+	{ ZC_R_AARCH64_PREL32, 4, ((int64_t)1 << 31), 0, -1, 0, "PREL32: one past the range" },
+	{ ZC_R_AARCH64_PREL32, 4, (-((int64_t)1 << 31) - 1), 0, -1, 0, "PREL32: one before the range" },
+	{ ZC_R_AARCH64_PREL64, 8, 5, 0, 0, 5, "PREL64: any value" },
+	{ ZC_R_AARCH64_PREL64, 2, 5, 0, -1, 0, "PREL64 in a field of 2 bytes" },
+	{ ZC_R_AARCH64_JUMP26, 4, 8, 0x14000000U, 0, 0x14000002U, "JUMP26 resolved: B +8" },
+	{ ZC_R_AARCH64_CALL26, 4, -4, 0x94000000U, 0, 0x97FFFFFFU, "CALL26 resolved: BL -4" },
+	{ ZC_R_AARCH64_CALL26, 8, 8, 0x94000000U, -1, 0, "CALL26 in a field of 8 bytes" },
+	{ ZC_R_AARCH64_CALL26, 2, 8, 0x94000000U, -1, 0, "CALL26 in a field of 2 bytes" },
+	{ ZC_R_AARCH64_CONDBR19, 4, 134217728, 0x54000000U, -1, 0, "CONDBR19 out of range" },
+	{ ZC_R_AARCH64_ADR_PREL_LO21, 4, 5, 0x10000000U, 0, 0x30000020U, "ADR_PREL_LO21 resolved: +5" },
+	{ ZC_R_AARCH64_ADD_ABS_LO12_NC, 4, 0x123, 0x91000000U, 0, 0x91048C00U, "ADD_ABS_LO12_NC of a constant" },
+	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 4, 4096, 0x90000000U, 1, 0, "ADR_PREL_PG_HI21 stays a relocation" },
+	{ ZC_R_AARCH64_ADR_GOT_PAGE, 4, 4096, 0x90000000U, 1, 0, "ADR_GOT_PAGE stays a relocation" },
+	{ ZC_R_AARCH64_LD64_GOT_LO12_NC, 4, 8, 0xF9400000U, 1, 0, "LD64_GOT_LO12_NC stays a relocation" },
+	{ ZC_R_AARCH64_TLSGD_ADR_PAGE21, 4, 4096, 0x90000000U, 1, 0, "TLSGD_ADR_PAGE21 stays a relocation" },
+	{ ZC_R_AARCH64_TLSGD_ADD_LO12_NC, 4, 8, 0x91000000U, 1, 0, "TLSGD_ADD_LO12_NC stays a relocation" },
+	{ ZC_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, 4, 4096, 0x90000000U, 1, 0, "TLSIE_ADR_GOTTPREL_PAGE21 stays a relocation" },
+	{ ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, 4, 8, 0xF9400000U, 1, 0, "TLSIE_LD64_GOTTPREL_LO12_NC stays a relocation" },
+	{ ZC_R_AARCH64_TLSLE_ADD_TPREL_HI12, 4, 4096, 0x91400000U, 1, 0, "TLSLE_ADD_TPREL_HI12 stays a relocation" },
+	{ ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 4, 8, 0x91000000U, 1, 0, "TLSLE_ADD_TPREL_LO12_NC stays a relocation" },
+	{ 4242, 4, 0, 0, -1, 0, "an unknown type is refused" }
+};
+
+static void check_target_operations(void);
+
+/*
+ * Checks the fixup writer, the relocation of data words, the modifiers, the padding and the directive of the assembler's operation table, called directly.
+ */
+static void
+check_target_operations(void)
+{
+	static const struct {
+		unsigned size;
+		int pc_relative;
+		unsigned modifier;
+		uint32_t type;
+	} data_cases[] = {
+		{ 2, 0, 0, ZC_R_AARCH64_ABS16 }, { 4, 0, 0, ZC_R_AARCH64_ABS32 }, { 8, 0, 0, ZC_R_AARCH64_ABS64 },
+		{ 2, 1, 0, ZC_R_AARCH64_PREL16 }, { 4, 1, 0, ZC_R_AARCH64_PREL32 }, { 8, 1, 0, ZC_R_AARCH64_PREL64 },
+		{ 1, 0, 0, 0 }, { 1, 1, 0, 0 }, { 16, 0, 0, 0 }, { 3, 0, 0, 0 }, { 4, 0, 2, 0 }, { 8, 1, 5, 0 }, { 2, 0, 3, 0 }
+	};
+	static const struct {
+		const char *name;
+		unsigned number;
+	} modifier_cases[] = {
+		{ "lo12", 2 }, { "got", 3 }, { "got_lo12", 4 }, { "tprel_hi12", 5 }, { "tprel_lo12_nc", 6 }, { "gottprel", 7 }, { "gottprel_lo12", 8 },
+		{ "tlsgd", 9 }, { "tlsgd_lo12", 10 }, { "plt", 0 }, { "LO12", 0 }, { "", 0 }, { "lo12x", 0 }, { "gotpcrel", 0 }
+	};
+	static const char *const accepted_arch[] = {
+		".arch armv8-a\n\tnop\n", ".arch armv8-a+fp+simd\n\tnop\n", ".arch armv8-a+crc+crypto\n\tnop\n"
+	};
+	struct as_ctx context;
+	struct zc_diag diag;
+	struct as_fixup fixup;
+	struct as_lexer lexer;
+	struct zc_loc location;
+	struct zc_obj obj;
+	unsigned char place[16];
+	unsigned char padding[16];
+	uint32_t type;
+	uint64_t value;
+	unsigned index;
+	int status;
+
+	/* A context with only the diagnostic sink, which is all the fixup writer uses. */
+	open_diagnostic_stream();
+	zc_diag_init(&diag, "test_a64_enc", diagnostic_stream);
+	memset(&context, 0, sizeof(context));
+	context.diag = &diag;
+
+	/* Every case of the fixup table: the status, and the field written. */
+	for (index = 0;
+	     index < sizeof(fixup_cases) / sizeof(fixup_cases[0]);
+	     index++) {
+		memset(place, 0xEE, sizeof(place));
+		memset(&fixup, 0, sizeof(fixup));
+		fixup.reloc_type = fixup_cases[index].type;
+		fixup.size = fixup_cases[index].size;
+		if (fixup_cases[index].before != 0)
+			zc_put_le(place, fixup_cases[index].before, 4);
+		status = a64_as_target_ops.apply_fixup(&context, &fixup, place, fixup_cases[index].value);
+		check_count++;
+		if (status != fixup_cases[index].status) {
+			sprintf(check_message, "fixup type %u with %ld gives status %d, expected %d (%s)", (unsigned)fixup_cases[index].type, (long)fixup_cases[index].value, status, fixup_cases[index].status, fixup_cases[index].derivation);
+			check_fail(__FILE__, __LINE__, check_message);
+			continue;
+		}
+		if (status == 0) {
+			value = zc_get_le(place, fixup_cases[index].size < 4 ? fixup_cases[index].size : 4);
+			check_count++;
+			if (value != fixup_cases[index].after) {
+				sprintf(check_message, "fixup type %u with %ld wrote 0x%lx, expected 0x%lx (%s)", (unsigned)fixup_cases[index].type, (long)fixup_cases[index].value, (unsigned long)value, (unsigned long)fixup_cases[index].after, fixup_cases[index].derivation);
+				check_fail(__FILE__, __LINE__, check_message);
+			}
+		}
+	}
+
+	/* A 64-bit field is written in full, and a 16-bit or 32-bit field does not touch the bytes after it. */
+	memset(place, 0xEE, sizeof(place));
+	memset(&fixup, 0, sizeof(fixup));
+	fixup.reloc_type = ZC_R_AARCH64_ABS64;
+	fixup.size = 8;
+	status = a64_as_target_ops.apply_fixup(&context, &fixup, place, -2);
+	CHECK(status == 0 && zc_get_le(place, 8) == 0xFFFFFFFFFFFFFFFEUL && place[8] == 0xEE);
+	memset(place, 0xEE, sizeof(place));
+	fixup.reloc_type = ZC_R_AARCH64_ABS16;
+	fixup.size = 2;
+	status = a64_as_target_ops.apply_fixup(&context, &fixup, place, 0x1234);
+	CHECK(status == 0 && place[0] == 0x34 && place[1] == 0x12 && place[2] == 0xEE);
+
+	/* The relocation of a data word: by size, relative or not, and none with a modifier. */
+	for (index = 0;
+	     index < sizeof(data_cases) / sizeof(data_cases[0]);
+	     index++) {
+		type = a64_as_target_ops.data_reloc(data_cases[index].size, data_cases[index].pc_relative, data_cases[index].modifier);
+		check_count++;
+		if (type != data_cases[index].type) {
+			sprintf(check_message, "the relocation of a data word of %u bytes (relative %d, modifier %u) is %u, expected %u", data_cases[index].size, data_cases[index].pc_relative, data_cases[index].modifier, (unsigned)type, (unsigned)data_cases[index].type);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+
+	/* The names of the modifiers. */
+	for (index = 0;
+	     index < sizeof(modifier_cases) / sizeof(modifier_cases[0]);
+	     index++)
+		CHECK_U64(a64_as_target_ops.modifier(modifier_cases[index].name), modifier_cases[index].number);
+
+	/* The padding of code is nop words, and any other size than a multiple of 4 cannot be filled. */
+	memset(padding, 0, sizeof(padding));
+	CHECK_I64(a64_as_target_ops.fill_code(padding, 16), 0);
+	CHECK_U64(zc_get_le(padding, 4), 0xD503201FU);
+	CHECK_U64(zc_get_le(padding + 12, 4), 0xD503201FU);
+	CHECK_I64(a64_as_target_ops.fill_code(padding, 0), 0);
+	CHECK_I64(a64_as_target_ops.fill_code(padding, 6), -1);
+	CHECK_I64(a64_as_target_ops.fill_code(padding, 2), -1);
+	CHECK_I64(a64_as_target_ops.fill_code(padding, 5), -1);
+
+	/* The directive callback leaves a directive that is not its own to the core. */
+	memset(&location, 0, sizeof(location));
+	as_lex_init(&lexer, "", 0, &location, &diag);
+	status = a64_as_target_ops.directive(&context, "balign", &lexer);
+	CHECK_I64(status, 0);
+	as_lex_free(&lexer);
+
+	/* .arch takes the baseline with or without an extension list. */
+	for (index = 0;
+	     index < sizeof(accepted_arch) / sizeof(accepted_arch[0]);
+	     index++) {
+		status = assemble_text(accepted_arch[index], &obj, &diag);
+		CHECK(status == 0 && diag.error_count == 0);
+		zc_obj_free(&obj);
+	}
 }
 
 /*
@@ -2420,6 +2711,9 @@ test_a64_as_data_fixups(void)
 			check_fail(__FILE__, __LINE__, "a difference that does not fit its size was accepted");
 		zc_obj_free(&obj);
 	}
+
+	/* The writer of the fixups and the other operations of the table, called directly. */
+	check_target_operations();
 }
 
 /*
@@ -3728,7 +4022,8 @@ static const uint32_t unknown_words[] = {
 	0x54000010U,	/* B.cond with bit 4 set (BC.cond) */
 	0x54FFFFEFU,	/* B.cond with the condition NV */
 	0x36000000U,	/* TBZ: not in the subset */
-	0x1B008000U | (31U << 10) | (1U << 15)	/* MSUB w0, w0, w0, wzr */
+	0x1B008000U | (31U << 10) | (1U << 15),	/* MSUB w0, w0, w0, wzr */
+	0x0B206000U | (2U << 16) | (1U << 5)	/* ADD (extended register) 32-bit with option 011: only the 64-bit form is in the subset */
 };
 
 static void check_decoded(uint32_t word, const char *expected);
