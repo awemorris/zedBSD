@@ -107,6 +107,18 @@ a
 (FreeBSD's layout, in
 .IR <netinet/tcp.h> ),
 cut to the length given.
+.B TCP_CONGESTION
+takes the name of a congestion control:
+.BR reno ,
+.B cubic
+or
+.BR bbr .
+.B TCP_INFO
+tells, among the rest, whether the connection agreed ECN or Accurate ECN
+.RB ( TCPI_OPT_ECN ,
+.BR TCPI_OPT_ACE )
+and how many packets came marked Congestion Experienced and were reported
+marked by the peer.
 .PP
 Other options are passed to the protocol of the socket.
 .SH RETURN VALUE
