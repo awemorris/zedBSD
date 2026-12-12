@@ -42,6 +42,13 @@
 #define IWIFI_ASSOC_RESOURCE_MAC_ASSOCIATED 0x80U
 
 /*
+ * The queue of TID 0 an association with a QoS link adds at the end of
+ * its association stage.  It is above the bits of the older images'
+ * objects (intel-wifi-assoc-legacy.c), which share the word.
+ */
+#define IWIFI_ASSOC_RESOURCE_DATA_QUEUE 0x00040000U
+
+/*
  * The field values of the association commands.
  *
  * - Actions: 1 adds, 2 modifies and 3 removes an object; the same three
@@ -55,10 +62,14 @@
  *   is fed by delivered beacons.  NO_ACK_FOR_HOST is 1 in the interface's
  *   no-ACK field.
  * - Link change bits: ACTIVITY (bit 0) changes the active flag, ACK_RATES
- *   (bit 1) the rates and preamble, ACCESS_PARAMETERS (bit 3) the QoS and
- *   EDCA entries, BEACON_CLOCK (bit 4) the beacon and DTIM intervals.  The
- *   driver activates the link with bits 0 and 1, updates it after
- *   association with bits 1, 3 and 4, and deactivates it with bit 0.
+ *   (bit 1) the rates and preamble, PROTECTION (bit 2) the protection
+ *   word, ACCESS_PARAMETERS (bit 3) the QoS and EDCA entries, BEACON_CLOCK
+ *   (bit 4) the beacon and DTIM intervals.  The driver activates the link
+ *   with bits 0 and 1, updates it after association with bits 1, 3 and 4
+ *   (and 2 when a link was agreed), and deactivates it with bit 0.
+ * - Link protection: HT (bit 1) and 40 MHz (bit 2) together, as the
+ *   firmware does not tell them apart.  Link QoS: use the EDCA entries
+ *   (bit 0) and the link is HT (bit 1).
  * - Station kind 0 is a peer, here the access point.
  * - Queue operations: 0 adds and 1 removes; the firmware's queue numbers run
  *   from 1 to 511.  Management frames use TID 15, and the queue's size code
@@ -86,6 +97,7 @@
 #define IWIFI_ASSOC_NO_ACK_FOR_HOST 1U
 #define IWIFI_ASSOC_LINK_CHANGES_ACTIVITY 0x01U
 #define IWIFI_ASSOC_LINK_CHANGES_ACK_RATES 0x02U
+#define IWIFI_ASSOC_LINK_CHANGES_PROTECTION 0x04U
 #define IWIFI_ASSOC_LINK_CHANGES_ACCESS_PARAMETERS 0x08U
 #define IWIFI_ASSOC_LINK_CHANGES_BEACON_CLOCK 0x10U
 #define IWIFI_ASSOC_PEER_KIND_ACCESS_POINT 0U
@@ -96,6 +108,20 @@
 #define IWIFI_ASSOC_MANAGEMENT_TID 15U
 #define IWIFI_ASSOC_QUEUE_CB_SIZE 5U
 #define IWIFI_ASSOC_RESERVATION_FOR_JOIN 0U
+#define IWIFI_ASSOC_LINK_PROTECTION_HT 0x06U
+#define IWIFI_ASSOC_LINK_QOS_EDCA 0x01U
+#define IWIFI_ASSOC_LINK_QOS_HT 0x02U
+#define IWIFI_ASSOC_DATA_TID 0U
+
+/*
+ * The largest codes of an agreed link: width code 3 (160 MHz), primary
+ * position 7 (fourth channel above the centre), A-MPDU start spacing code 7
+ * (16 microseconds) and A-MPDU length exponent 7 (1048575 bytes).
+ */
+#define IWIFI_ASSOC_LINK_WIDTH_CODE_MAX 3U
+#define IWIFI_ASSOC_LINK_POSITION_MAX 7U
+#define IWIFI_ASSOC_LINK_SPACING_MAX 7U
+#define IWIFI_ASSOC_LINK_EXPONENT_MAX 7U
 
 
 static int iwifi_assoc_address_valid(const uint8_t address[6]);
@@ -117,11 +143,14 @@ static int iwifi_assoc_command_encode(const struct intel_wifi_assoc_state *state
 static void iwifi_assoc_command_base(const struct intel_wifi_assoc_state *state, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_mac_config_encode(const struct intel_wifi_assoc_state *state, uint32_t action, int associated, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_link_config_encode(const struct intel_wifi_assoc_state *state, uint32_t action, uint32_t modify_mask, uint32_t active, uint32_t phy_id, struct intel_wifi_assoc_command *command);
-static void iwifi_assoc_edca_encode(const struct intel_wifi_assoc_profile *profile, uint8_t *output);
+static void iwifi_assoc_edca_encode(const struct intel_wifi_assoc_edca *categories, uint8_t *output);
+static int iwifi_assoc_link_valid(const struct intel_wifi_assoc_link *link);
+static int iwifi_assoc_edca_valid(const struct intel_wifi_assoc_edca *categories);
+static const struct intel_wifi_assoc_link *iwifi_assoc_agreed_link(const struct intel_wifi_assoc_state *state);
 static void iwifi_assoc_phy_encode(const struct intel_wifi_assoc_state *state, uint32_t action, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_rlc_encode(const struct intel_wifi_assoc_state *state, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_station_config_encode(const struct intel_wifi_assoc_state *state, int associated, struct intel_wifi_assoc_command *command);
-static void iwifi_assoc_queue_encode(const struct intel_wifi_assoc_state *state, uint32_t operation, struct intel_wifi_assoc_command *command);
+static void iwifi_assoc_queue_encode(const struct intel_wifi_assoc_state *state, uint32_t operation, uint8_t tid, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_put_le64(uint8_t *bytes, uint64_t value);
 static void iwifi_assoc_session_encode(const struct intel_wifi_assoc_state *state, uint32_t action, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_station_remove_encode(struct intel_wifi_assoc_command *command);
@@ -432,8 +461,14 @@ drv_intel_wifi_assoc_begin_update(
 	if (!valid)
 		return INTEL_WIFI_ASSOC_INVALID;
 
-	/* Selects the first command of the stage. */
+	/*
+	 * Selects the first command of the stage: the channel's widening when
+	 * the agreed link is wider than 20 MHz, else the interface's
+	 * association.
+	 */
 	first = INTEL_WIFI_ASSOC_STEP_MAC_ASSOCIATE;
+	if (update->link.valid != 0U && update->link.width_code != 0U)
+		first = INTEL_WIFI_ASSOC_STEP_PHY_WIDEN;
 	if (state->station_api == INTEL_WIFI_STATION_API_LEGACY)
 		first = INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ASSOCIATE;
 	result = iwifi_assoc_set_step(state, first, now_us);
@@ -973,8 +1008,6 @@ iwifi_assoc_profile_valid(
 	const struct intel_wifi_assoc_profile *profile,
 	const struct intel_wifi_fw_api *api)
 {
-	const struct intel_wifi_assoc_edca *edca;
-	size_t index;
 	uint8_t channel;
 	int channel_valid;
 	int valid;
@@ -1056,9 +1089,85 @@ iwifi_assoc_profile_valid(
 	}
 
 	/* Checks every access category's parameters. */
+	valid = iwifi_assoc_edca_valid(profile->edca);
+	if (!valid)
+		return 0;
+
+	/* The profile is valid. */
+	return 1;
+}
+
+/*
+ * Reports whether the commands can carry an agreed link: 1 when they can
+ * (or no link was agreed), 0 when not.
+ */
+static int
+iwifi_assoc_link_valid(
+	const struct intel_wifi_assoc_link *link)
+{
+	int valid;
+
+	/* An association without a link carries nothing more. */
+	if (link->valid == 0U)
+		return 1;
+
+	/* Refuses codes beyond the commands' fields and flags other than 0 or 1. */
+	if (link->width_code > IWIFI_ASSOC_LINK_WIDTH_CODE_MAX ||
+	    link->position > IWIFI_ASSOC_LINK_POSITION_MAX ||
+	    link->ampdu_spacing > IWIFI_ASSOC_LINK_SPACING_MAX ||
+	    link->ampdu_exponent > IWIFI_ASSOC_LINK_EXPONENT_MAX ||
+	    link->qos > 1U ||
+	    link->ht > 1U ||
+	    link->protection > 1U ||
+	    link->mimo > 1U ||
+	    link->data_queue > 1U) {
+		return 0;
+	}
+
+	/* A 20 MHz channel has its primary channel at the only position. */
+	if (link->width_code == 0U && link->position != 0U)
+		return 0;
+
+	/* QoS data needs the data queue, which only QoS data uses. */
+	if (link->qos != link->data_queue)
+		return 0;
+
+	/* Refuses unset or misaligned addresses of the data queue. */
+	if (link->data_queue != 0U) {
+		if (link->data_queue_byte_count_address == 0U ||
+		    link->data_queue_descriptor_address == 0U ||
+		    (link->data_queue_byte_count_address & 3U) != 0U ||
+		    (link->data_queue_descriptor_address & 255U) != 0U) {
+			return 0;
+		}
+	}
+
+	/* Checks the access point's parameters of the four categories. */
+	if (link->qos != 0U) {
+		valid = iwifi_assoc_edca_valid(link->edca);
+		if (!valid)
+			return 0;
+	}
+
+	/* The link is valid. */
+	return 1;
+}
+
+/*
+ * Reports whether four access categories' parameters fit the link command:
+ * 1 when they do, 0 when not.
+ */
+static int
+iwifi_assoc_edca_valid(
+	const struct intel_wifi_assoc_edca *categories)
+{
+	const struct intel_wifi_assoc_edca *edca;
+	size_t index;
+
+	/* Checks every access category's parameters. */
 	for (index = 0U; index < INTEL_WIFI_ASSOC_EDCA_COUNT; index++) {
 		/* Refuses out-of-range values and a reversed window. */
-		edca = &profile->edca[index];
+		edca = &categories[index];
 		if (edca->ecw_min > 15U ||
 		    edca->ecw_max > 15U ||
 		    edca->ecw_min > edca->ecw_max ||
@@ -1068,8 +1177,24 @@ iwifi_assoc_profile_valid(
 		}
 	}
 
-	/* The profile is valid. */
+	/* The parameters are valid. */
 	return 1;
+}
+
+/*
+ * Reports the link the session's association agreed, or NULL before the
+ * association stage and when no link was agreed.
+ */
+static const struct intel_wifi_assoc_link *
+iwifi_assoc_agreed_link(
+	const struct intel_wifi_assoc_state *state)
+{
+	/* No answer of the access point yet, or no link in it. */
+	if (!state->update_valid || state->update.link.valid == 0U)
+		return NULL;
+
+	/* Reports the link. */
+	return &state->update.link;
 }
 
 /* Makes step the current command under a fresh sequence and deadline. */
@@ -1118,6 +1243,7 @@ iwifi_assoc_update_valid(
 {
 	uint64_t dtim_offset;
 	uint32_t interval;
+	int valid;
 
 	/* Refuses missing arguments and an association id out of range. */
 	if (profile == NULL ||
@@ -1126,6 +1252,11 @@ iwifi_assoc_update_valid(
 	    update->association_id > 2007U) {
 		return 0;
 	}
+
+	/* Refuses a link the commands cannot carry. */
+	valid = iwifi_assoc_link_valid(&update->link);
+	if (!valid)
+		return 0;
 
 	/*
 	 * A probe response need not carry TIM.  Association is permitted
@@ -1167,6 +1298,8 @@ iwifi_assoc_command_encode(
 	const struct intel_wifi_assoc_state *state,
 	struct intel_wifi_assoc_command *command)
 {
+	const struct intel_wifi_assoc_link *link;
+	uint32_t changes;
 	int result;
 
 	/* Fills the fields every command shares. */
@@ -1211,7 +1344,19 @@ iwifi_assoc_command_encode(
 		break;
 	case INTEL_WIFI_ASSOC_STEP_QUEUE_ENABLE:
 		iwifi_assoc_queue_encode(state, IWIFI_ASSOC_QUEUE_OPERATION_ADD,
-					 command);
+					 IWIFI_ASSOC_MANAGEMENT_TID, command);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_PHY_WIDEN:
+		iwifi_assoc_phy_encode(state, IWIFI_ASSOC_ACTION_MODIFY, command);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE:
+		iwifi_assoc_queue_encode(state, IWIFI_ASSOC_QUEUE_OPERATION_ADD,
+					 IWIFI_ASSOC_DATA_TID, command);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE:
+		iwifi_assoc_queue_encode(state,
+					 IWIFI_ASSOC_QUEUE_OPERATION_REMOVE,
+					 IWIFI_ASSOC_DATA_TID, command);
 		break;
 	case INTEL_WIFI_ASSOC_STEP_SESSION_PROTECT:
 		iwifi_assoc_session_encode(state, IWIFI_ASSOC_ACTION_ADD,
@@ -1222,12 +1367,15 @@ iwifi_assoc_command_encode(
 					      1, command);
 		break;
 	case INTEL_WIFI_ASSOC_STEP_LINK_ASSOCIATE:
-		iwifi_assoc_link_config_encode(
-			state, IWIFI_ASSOC_ACTION_MODIFY,
-			IWIFI_ASSOC_LINK_CHANGES_ACK_RATES |
-				IWIFI_ASSOC_LINK_CHANGES_ACCESS_PARAMETERS |
-				IWIFI_ASSOC_LINK_CHANGES_BEACON_CLOCK,
-			1U, 0U, command);
+		/* An agreed link also changes the protection word. */
+		changes = IWIFI_ASSOC_LINK_CHANGES_ACK_RATES |
+			  IWIFI_ASSOC_LINK_CHANGES_ACCESS_PARAMETERS |
+			  IWIFI_ASSOC_LINK_CHANGES_BEACON_CLOCK;
+		link = iwifi_assoc_agreed_link(state);
+		if (link != NULL)
+			changes |= IWIFI_ASSOC_LINK_CHANGES_PROTECTION;
+		iwifi_assoc_link_config_encode(state, IWIFI_ASSOC_ACTION_MODIFY,
+					       changes, 1U, 0U, command);
 		break;
 	case INTEL_WIFI_ASSOC_STEP_STATION_UPDATE:
 		iwifi_assoc_station_config_encode(state, 1, command);
@@ -1242,7 +1390,8 @@ iwifi_assoc_command_encode(
 		break;
 	case INTEL_WIFI_ASSOC_STEP_QUEUE_REMOVE:
 		iwifi_assoc_queue_encode(
-			state, IWIFI_ASSOC_QUEUE_OPERATION_REMOVE, command);
+			state, IWIFI_ASSOC_QUEUE_OPERATION_REMOVE,
+			IWIFI_ASSOC_MANAGEMENT_TID, command);
 		break;
 	case INTEL_WIFI_ASSOC_STEP_STATION_REMOVE:
 		iwifi_assoc_station_remove_encode(command);
@@ -1350,6 +1499,8 @@ iwifi_assoc_link_config_encode(
 	uint32_t phy_id,
 	struct intel_wifi_assoc_command *command)
 {
+	const struct intel_wifi_assoc_link *link;
+	uint32_t protection;
 	uint32_t qos;
 	uint8_t dtim_period;
 
@@ -1388,13 +1539,40 @@ iwifi_assoc_link_config_encode(
 			     state->profile.short_preamble);
 	iwifi_assoc_put_le32(command->payload + 48U, state->profile.short_slot);
 
-	/* Describes QoS and the access categories. */
-	if (state->profile.qos)
-		qos = 1U;
-	else
+	/*
+	 * Describes QoS and the access categories: the agreed link's when the
+	 * association agreed one, else the profile's.
+	 */
+	link = iwifi_assoc_agreed_link(state);
+	if (link == NULL) {
 		qos = 0U;
-	iwifi_assoc_put_le32(command->payload + 56U, qos);
-	iwifi_assoc_edca_encode(&state->profile, command->payload + 60U);
+		if (state->profile.qos)
+			qos = IWIFI_ASSOC_LINK_QOS_EDCA;
+		iwifi_assoc_put_le32(command->payload + 56U, qos);
+		iwifi_assoc_edca_encode(state->profile.edca,
+					command->payload + 60U);
+	} else {
+		/* Uses the access point's EDCA on a QoS link. */
+		qos = 0U;
+		if (link->qos != 0U)
+			qos |= IWIFI_ASSOC_LINK_QOS_EDCA;
+		if (link->ht != 0U)
+			qos |= IWIFI_ASSOC_LINK_QOS_HT;
+		iwifi_assoc_put_le32(command->payload + 56U, qos);
+		if (link->qos != 0U) {
+			iwifi_assoc_edca_encode(link->edca,
+						command->payload + 60U);
+		} else {
+			iwifi_assoc_edca_encode(state->profile.edca,
+						command->payload + 60U);
+		}
+
+		/* Asks for HT protection when the access point does. */
+		protection = 0U;
+		if (link->protection != 0U)
+			protection = IWIFI_ASSOC_LINK_PROTECTION_HT;
+		iwifi_assoc_put_le32(command->payload + 52U, protection);
+	}
 
 	/* Describes the beacon interval and the DTIM interval. */
 	iwifi_assoc_put_le32(command->payload + 136U,
@@ -1411,7 +1589,7 @@ iwifi_assoc_link_config_encode(
 /* Encodes the four access categories into the link command. */
 static void
 iwifi_assoc_edca_encode(
-	const struct intel_wifi_assoc_profile *profile,
+	const struct intel_wifi_assoc_edca *categories,
 	uint8_t *output)
 {
 	const struct intel_wifi_assoc_edca *edca;
@@ -1422,7 +1600,7 @@ iwifi_assoc_edca_encode(
 	/*
 	 * Where each access category goes in the link command.
 	 *
-	 * The profile lists the categories in the order of the WMM parameter
+	 * The caller lists the categories in the order of the WMM parameter
 	 * element (best effort, background, video, voice); the firmware's
 	 * array is background, best effort, video, voice, so ac_index swaps
 	 * the first two.  fifo[] is the firmware transmit FIFO that serves
@@ -1442,7 +1620,7 @@ iwifi_assoc_edca_encode(
 
 	/* Writes each category's window, AIFSN, FIFO and TXOP limit. */
 	for (index = 0U; index < INTEL_WIFI_ASSOC_EDCA_COUNT; index++) {
-		edca = &profile->edca[index];
+		edca = &categories[index];
 		entry = output + (size_t)ac_index[index] * 8U;
 		cw_min = (uint16_t)((UINT32_C(1) << edca->ecw_min) - 1U);
 		cw_max = (uint16_t)((UINT32_C(1) << edca->ecw_max) - 1U);
@@ -1462,6 +1640,8 @@ iwifi_assoc_phy_encode(
 	uint32_t action,
 	struct intel_wifi_assoc_command *command)
 {
+	const struct intel_wifi_assoc_link *link;
+
 	/* Builds the channel context command. */
 	command->header = INTEL_WIFI_ASSOC_HEADER_LEGACY;
 	command->group = INTEL_WIFI_ASSOC_FAMILY_CLASSIC;
@@ -1482,6 +1662,16 @@ iwifi_assoc_phy_encode(
 		command->payload[12U] = IWIFI_ASSOC_CHANNEL_IN_24GHZ;
 	else
 		command->payload[12U] = IWIFI_ASSOC_CHANNEL_IN_5GHZ;
+
+	/*
+	 * A widening carries the agreed link's width and the primary
+	 * channel's position; the addition stays at 20 MHz, position 0.
+	 */
+	link = iwifi_assoc_agreed_link(state);
+	if (action == IWIFI_ASSOC_ACTION_MODIFY && link != NULL) {
+		command->payload[13U] = link->width_code;
+		command->payload[14U] = link->position;
+	}
 }
 
 /* Encodes the receive chain command. */
@@ -1519,6 +1709,8 @@ iwifi_assoc_station_config_encode(
 	int associated,
 	struct intel_wifi_assoc_command *command)
 {
+	const struct intel_wifi_assoc_link *link;
+
 	/* Builds the station command. */
 	command->header = INTEL_WIFI_ASSOC_HEADER_WIDE;
 	command->group = INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP;
@@ -1539,15 +1731,38 @@ iwifi_assoc_station_config_encode(
 		iwifi_assoc_put_le32(command->payload + 28U,
 				     state->update.association_id);
 	}
+
+	/*
+	 * An associated station of an agreed link carries MIMO and the access
+	 * point's A-MPDU limits.  MIMO protection stays off: the access point
+	 * does not use dynamic SM power save toward us.
+	 */
+	link = iwifi_assoc_agreed_link(state);
+	if (associated && link != NULL) {
+		iwifi_assoc_put_le32(command->payload + 40U, link->mimo);
+		iwifi_assoc_put_le32(command->payload + 44U, 0U);
+		iwifi_assoc_put_le32(command->payload + 56U,
+				     link->ampdu_spacing);
+		iwifi_assoc_put_le32(command->payload + 60U,
+				     link->ampdu_exponent);
+	}
 }
 
-/* Encodes the management queue command for operation. */
+/*
+ * Encodes the queue command of TID tid for operation: the management
+ * queue (TID 15) at the profile's addresses or the data queue (TID 0) at
+ * the agreed link's.
+ */
 static void
 iwifi_assoc_queue_encode(
 	const struct intel_wifi_assoc_state *state,
 	uint32_t operation,
+	uint8_t tid,
 	struct intel_wifi_assoc_command *command)
 {
+	uint64_t byte_count_address;
+	uint64_t descriptor_address;
+
 	/* Builds the queue command; only an addition's answer is checked. */
 	command->header = INTEL_WIFI_ASSOC_HEADER_WIDE;
 	command->group = INTEL_WIFI_ASSOC_FAMILY_TRAFFIC;
@@ -1562,18 +1777,26 @@ iwifi_assoc_queue_encode(
 	iwifi_assoc_put_le32(command->payload, operation);
 	iwifi_assoc_put_le32(command->payload + 4U, 1U);
 
+	/* Takes the addresses of the queue of the TID. */
+	if (tid == IWIFI_ASSOC_MANAGEMENT_TID) {
+		byte_count_address = state->profile.queue_byte_count_address;
+		descriptor_address = state->profile.queue_descriptor_address;
+	} else {
+		byte_count_address =
+			state->update.link.data_queue_byte_count_address;
+		descriptor_address =
+			state->update.link.data_queue_descriptor_address;
+	}
+
 	/* An addition describes the queue; a removal names its TID. */
 	if (operation == IWIFI_ASSOC_QUEUE_OPERATION_ADD) {
-		command->payload[8U] = IWIFI_ASSOC_MANAGEMENT_TID;
+		command->payload[8U] = tid;
 		iwifi_assoc_put_le32(command->payload + 16U,
 				     IWIFI_ASSOC_QUEUE_CB_SIZE);
-		iwifi_assoc_put_le64(command->payload + 20U,
-				     state->profile.queue_byte_count_address);
-		iwifi_assoc_put_le64(command->payload + 28U,
-				     state->profile.queue_descriptor_address);
+		iwifi_assoc_put_le64(command->payload + 20U, byte_count_address);
+		iwifi_assoc_put_le64(command->payload + 28U, descriptor_address);
 	} else {
-		iwifi_assoc_put_le32(command->payload + 8U,
-				     IWIFI_ASSOC_MANAGEMENT_TID);
+		iwifi_assoc_put_le32(command->payload + 8U, tid);
 	}
 }
 
@@ -1740,6 +1963,10 @@ iwifi_assoc_rollback_step(
 	/* Then the time reservation is removed. */
 	if ((resources & IWIFI_ASSOC_RESOURCE_SESSION) != 0U)
 		return INTEL_WIFI_ASSOC_STEP_SESSION_REMOVE;
+
+	/* Then the data queue, the newest object. */
+	if ((resources & IWIFI_ASSOC_RESOURCE_DATA_QUEUE) != 0U)
+		return INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE;
 
 	/* Then the queue. */
 	if ((resources & IWIFI_ASSOC_RESOURCE_QUEUE) != 0U)
@@ -1932,6 +2159,9 @@ iwifi_assoc_mark_uncertain(
 		/* The firmware may have taken the interface as associated. */
 		state->resources |= IWIFI_ASSOC_RESOURCE_MAC_ASSOCIATED;
 		break;
+	case INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE:
+		state->resources |= IWIFI_ASSOC_RESOURCE_DATA_QUEUE;
+		break;
 	default:
 		break;
 	}
@@ -1987,6 +2217,12 @@ iwifi_assoc_mark_success(
 	case INTEL_WIFI_ASSOC_STEP_QUEUE_REMOVE:
 		state->resources &= ~IWIFI_ASSOC_RESOURCE_QUEUE;
 		break;
+	case INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE:
+		state->resources |= IWIFI_ASSOC_RESOURCE_DATA_QUEUE;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE:
+		state->resources &= ~IWIFI_ASSOC_RESOURCE_DATA_QUEUE;
+		break;
 	case INTEL_WIFI_ASSOC_STEP_STATION_REMOVE:
 		state->resources &= ~IWIFI_ASSOC_RESOURCE_STATION;
 		break;
@@ -2008,6 +2244,7 @@ iwifi_assoc_mark_success(
 	case INTEL_WIFI_ASSOC_STEP_LINK_ASSIGN:
 	case INTEL_WIFI_ASSOC_STEP_STATION_UPDATE:
 	case INTEL_WIFI_ASSOC_STEP_LINK_ASSOCIATE:
+	case INTEL_WIFI_ASSOC_STEP_PHY_WIDEN:
 	default:
 		break;
 	}
@@ -2022,6 +2259,7 @@ iwifi_assoc_advance(
 	struct intel_wifi_assoc_state *state,
 	uint64_t now_us)
 {
+	const struct intel_wifi_assoc_link *link;
 	enum intel_wifi_assoc_step next;
 	int result;
 
@@ -2070,7 +2308,24 @@ iwifi_assoc_advance(
 	case INTEL_WIFI_ASSOC_STEP_LINK_ASSOCIATE:
 		next = INTEL_WIFI_ASSOC_STEP_STATION_UPDATE;
 		break;
+	case INTEL_WIFI_ASSOC_STEP_PHY_WIDEN:
+		next = INTEL_WIFI_ASSOC_STEP_MAC_ASSOCIATE;
+		break;
 	case INTEL_WIFI_ASSOC_STEP_STATION_UPDATE:
+		/* A QoS link adds its data queue last. */
+		link = iwifi_assoc_agreed_link(state);
+		if (link != NULL && link->data_queue != 0U) {
+			next = INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE;
+			break;
+		}
+
+		/* Succeeded: the association is done. */
+		state->phase = INTEL_WIFI_ASSOC_PHASE_ASSOCIATED;
+		state->step = INTEL_WIFI_ASSOC_STEP_NONE;
+		state->active_sequence = 0U;
+		state->deadline = 0U;
+		return INTEL_WIFI_ASSOC_COMPLETE;
+	case INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE:
 		/* Succeeded: the association is done. */
 		state->phase = INTEL_WIFI_ASSOC_PHASE_ASSOCIATED;
 		state->step = INTEL_WIFI_ASSOC_STEP_NONE;
@@ -2080,6 +2335,7 @@ iwifi_assoc_advance(
 	case INTEL_WIFI_ASSOC_STEP_MAC_DISASSOCIATE:
 	case INTEL_WIFI_ASSOC_STEP_SESSION_REMOVE:
 	case INTEL_WIFI_ASSOC_STEP_QUEUE_REMOVE:
+	case INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE:
 	case INTEL_WIFI_ASSOC_STEP_STATION_REMOVE:
 	case INTEL_WIFI_ASSOC_STEP_LINK_DEACTIVATE:
 	case INTEL_WIFI_ASSOC_STEP_LINK_REMOVE:

@@ -12,9 +12,8 @@
 #
 # It is the number the caller gave make with -j, so that "make -j4" keeps
 # every nested build tool to 4 jobs as well.  Without a number it is 16, or
-# the machine's count when that is smaller (2026-10-03: several builds run
-# at once on the 64-thread build machine, and 64 jobs each filled its disk's
-# write-back).  The caller may also name it:
+# the machine's count when that is smaller (several builds running at once on a
+# machine with many threads would each fill the disk's write-back).  The caller may also name it:
 #
 #   make BUILD_JOBS=8 toolchain
 #

@@ -7,7 +7,7 @@
 #
 # The SD card's FAT partition carries the Pi's GPU firmware
 # (start4.elf and fixup4.dat), the board's device tree, the one
-# overlay platform/arm64/config.txt names, and the Broadcom licence of
+# overlay mk/platform-rpi4/config.txt names, and the Broadcom licence of
 # the firmware.
 #
 
@@ -67,7 +67,7 @@ firmware-licenses-platform: rpi4-boot-firmware-license
 	$(MAKE) -f mk/userland.mk firmware-licenses PLATFORM=$(PLATFORM) BUILD=$(BUILD) ZEDBSD_CONFIGMK=$(ZEDBSD_CONFIGMK) TOPLEVEL_BUILD=$(TOPLEVEL_BUILD)
 
 .PHONY: firmware-licenses-pending-platform
-firmware-licenses-pending-platform: rpi5-boot-firmware-license-pending
+firmware-licenses-pending-platform: rpi4-boot-firmware-license-pending
 
 .PHONY: rpi4-boot-firmware-license
 rpi4-boot-firmware-license:

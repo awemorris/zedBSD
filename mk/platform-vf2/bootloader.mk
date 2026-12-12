@@ -1,5 +1,5 @@
 #
-# PC-98 bootloader build rules
+# VisionFive 2 bootloader build rules
 #
 
 EFI_DIR := $(BUILD)/uefi

@@ -25,7 +25,7 @@ ZEDBSD_NIGHTLY_BASE_ARCHIVE := $(abspath build/releases/$(ZEDBSD_NIGHTLY_BASE_AS
 ZEDBSD_NIGHTLY_IMAGE ?= $(BUILD)/hdd-image.img
 ZEDBSD_NIGHTLY_ZIP ?= $(BUILD)/zedbsd-nightly.zip
 # 1 accepts a draft base archive.  The draft (fork commits unconfirmed) is on
-# the rev-0 release by the user's decision (2026-09-29, ws088-p002); set this
+# the rev-0 release; set this
 # back to empty once the base is rebuilt with the fork commits.
 ZEDBSD_NIGHTLY_ALLOW_DRAFT ?= 1
 

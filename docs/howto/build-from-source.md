@@ -78,7 +78,7 @@ takes much longer.  The image scripts below `mk/tools/` run with the host's
 
 The m68k platform (`mac68k`) is built with GCC and binutils instead of LLVM:
 `make CONFIGMK=... toolchain` builds them from the official GNU sources
-(`mk/gcc/version.mk`) into `build/gcc/`.
+(`mk/toolchain-gcc/version.mk`) into `build/gcc/`.
 
 ## 4. Build the sysroot
 

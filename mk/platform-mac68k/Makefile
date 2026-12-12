@@ -7,10 +7,10 @@ include mk/config.mk
 include mk/platform-mac68k/defaults.mk
 include $(ZEDBSD_CONFIGMK)
 
-include mk/toolchain-llvm/llvm.mk
+include mk/toolchain-gcc/gcc.mk
 .PHONY: toolchain-platform toolchain-cached-platform
-toolchain-platform: toolchain-llvm
-toolchain-cached-platform: toolchain-llvm-cached
+toolchain-platform: toolchain-gcc
+toolchain-cached-platform: toolchain-gcc-cached
 
 include mk/platform-mac68k/vmunix.mk
 include mk/platform-mac68k/bootloader.mk
