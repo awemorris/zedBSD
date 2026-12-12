@@ -37,10 +37,18 @@ lk_options_init(
 	struct lk_options *options,
 	const struct zc_target *target)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(target);
+	/* Starts with every switch off and every string absent. */
+	memset(options, 0, sizeof(*options));
 
-	ZC_STUB();
+	/* A position-independent executable that names the target's run-time loader, entered at _start. */
+	options->target = target;
+	options->kind = LK_OUTPUT_PIE;
+	options->output = "a.out";
+	options->interpreter = target->dynamic_linker;
+	options->entry = "_start";
+
+	/* The stack the program gets when the file does not ask for another: 1 MiB. */
+	options->stack_size = 0x100000U;
 }
 
 /*

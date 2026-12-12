@@ -23,13 +23,26 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
-ZC_STUB_STATIC static int load_path(struct lk_ctx *ctx, const char *path);
-ZC_STUB_STATIC static struct lk_file *add_file(struct lk_ctx *ctx, enum lk_file_kind kind, struct zc_obj *object, const char *name, int owned);
-ZC_STUB_STATIC static int open_archive(struct lk_ctx *ctx, const char *path, const unsigned char *bytes, size_t size);
-ZC_STUB_STATIC static int index_member(struct lk_ctx *ctx, struct lk_archive *archive, size_t member);
-ZC_STUB_STATIC static const char *member_display_name(struct lk_ctx *ctx, const char *archive_path, const char *member_name);
-ZC_STUB_STATIC static int is_elf(const unsigned char *bytes, size_t size);
-ZC_STUB_STATIC static int is_archive(const unsigned char *bytes, size_t size);
+/*
+ * The first bytes of an archive and of an ELF file: the files are told
+ * apart by them, whatever their names are.
+ *
+ * Values referenced: [GABI] 4.1, chapter 7 "Archive File" (ARMAG "!<arch>\n", SARMAG 8) and
+ * "ELF Header" (e_ident[EI_MAG0..EI_MAG3]: 0x7f, 'E', 'L', 'F').
+ */
+#define LK_ARCHIVE_MAGIC	"!<arch>\n"
+#define LK_ARCHIVE_MAGIC_SIZE	8U
+#define LK_ELF_MAGIC_SIZE	4U
+
+static int load_path(struct lk_ctx *ctx, const char *path);
+static struct lk_file *add_file(struct lk_ctx *ctx, enum lk_file_kind kind, struct zc_obj *object, const char *name, int owned);
+static int open_archive(struct lk_ctx *ctx, const char *path, const unsigned char *bytes, size_t size);
+static int index_member(struct lk_ctx *ctx, struct lk_archive *archive, size_t member);
+static const char *member_display_name(struct lk_ctx *ctx, const char *archive_path, const char *member_name);
+static int is_elf(const unsigned char *bytes, size_t size);
+static int is_archive(const unsigned char *bytes, size_t size);
+static int load_object_bytes(struct lk_ctx *ctx, const unsigned char *bytes, size_t size, const char *path);
+static int shared_already_loaded(const struct lk_ctx *ctx, const char *soname);
 
 /*
  * Initializes a link: tables, the target's relocation part, the base address (the target's static base for EXEC, else 0), and the synthetic "<common>" file with one NOBITS .bss for COMMON symbols.
@@ -40,11 +53,57 @@ lk_ctx_init(
 	const struct lk_options *options,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(diag);
+	struct lk_file *common_file;
+	const struct zc_target *target;
+	uint32_t bss;
 
-	ZC_STUB();
+	/* Starts from an all-zero link, so every field a later stage fills reads as "not made yet". */
+	memset(ctx, 0, sizeof(*ctx));
+	target = options->target;
+	ctx->options = options;
+	ctx->target = target;
+	ctx->diag = diag;
+	ctx->errors_at_start = diag->error_count;
+	ctx->tls_ld_index = LK_NONE;
+
+	/* A static executable is placed at the target's base; the others are position independent and start at 0. */
+	ctx->base = 0;
+	if (options->kind == LK_OUTPUT_EXEC)
+		ctx->base = target->static_base;
+
+	/* Prepares the arena and the tables, so the link can be freed from any point after this. */
+	zc_arena_init(&ctx->arena, 0);
+	zc_vec_init(&ctx->files, sizeof(struct lk_file *));
+	zc_vec_init(&ctx->archives, sizeof(struct lk_archive *));
+	zc_hash_init(&ctx->symbol_table);
+	zc_vec_init(&ctx->globals, sizeof(struct lk_symbol *));
+	zc_hash_init(&ctx->comdat);
+	zc_vec_init(&ctx->outputs, sizeof(struct lk_output_section *));
+	zc_vec_init(&ctx->segments, sizeof(struct lk_segment));
+	zc_vec_init(&ctx->got, sizeof(struct lk_got_entry));
+	zc_vec_init(&ctx->plt, sizeof(struct lk_plt_entry));
+	zc_vec_init(&ctx->dyn_relocs, sizeof(struct lk_dyn_reloc));
+	zc_vec_init(&ctx->dynsyms, sizeof(struct lk_symbol *));
+	zc_vec_init(&ctx->needed, sizeof(const char *));
+	zc_buf_init(&ctx->image);
+
+	/* The synthetic file that holds the COMMON symbols: one NOBITS .bss that allocate_commons grows. */
+	zc_obj_init(&ctx->common_object, target);
+	bss = zc_obj_add_section(&ctx->common_object, ".bss", ZC_SHT_NOBITS, ZC_SHF_WRITE | ZC_SHF_ALLOC, 1, 0);
+	if (bss != 1)
+		zc_internal_error(__FILE__, __LINE__, "the common section is not section 1");
+	common_file = add_file(ctx, LK_FILE_OBJECT, &ctx->common_object, "<common>", 0);
+	if (common_file == NULL)
+		zc_internal_error(__FILE__, __LINE__, "the common file was not made");
+
+	/* The part of the linker that knows the target's relocations. */
+	ctx->ops = lk_target_ops_for(target->arch);
+	if (ctx->ops == NULL) {
+		zc_error(diag, NULL, "the linker has no support for the target %s", target->name);
+		return -1;
+	}
+
+	/* Succeeded: an empty link, with the "<common>" file as its first file. */
 	return 0;
 }
 
@@ -55,9 +114,56 @@ void
 lk_ctx_free(
 	struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct lk_archive *archive;
+	struct lk_output_section *output;
+	struct lk_file *file;
+	size_t index;
+	size_t member;
 
-	ZC_STUB();
+	/* Frees the objects the link read itself; the caller's in-memory objects are not the link's. */
+	for (index = 0; index < ctx->files.count; index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
+		if (file->owned != 0) {
+			zc_obj_free(file->object);
+			free(file->object);
+		}
+	}
+
+	/* Frees the archive members that were never loaded, and each archive's index. */
+	for (index = 0; index < ctx->archives.count; index++) {
+		archive = *(struct lk_archive **)zc_vec_at(&ctx->archives, index);
+		for (member = 0; member < archive->member_count; member++) {
+			if (archive->members[member].object != NULL) {
+				zc_obj_free(archive->members[member].object);
+				free(archive->members[member].object);
+			}
+		}
+		zc_hash_free(&archive->index);
+	}
+
+	/* Frees what the output sections own; the sections themselves are in the arena. */
+	for (index = 0; index < ctx->outputs.count; index++) {
+		output = *(struct lk_output_section **)zc_vec_at(&ctx->outputs, index);
+		zc_vec_free(&output->members);
+		zc_buf_free(&output->contents);
+	}
+
+	/* Frees the tables, the "<common>" object, the arena and the image. */
+	zc_vec_free(&ctx->files);
+	zc_vec_free(&ctx->archives);
+	zc_hash_free(&ctx->symbol_table);
+	zc_vec_free(&ctx->globals);
+	zc_hash_free(&ctx->comdat);
+	zc_vec_free(&ctx->outputs);
+	zc_vec_free(&ctx->segments);
+	zc_vec_free(&ctx->got);
+	zc_vec_free(&ctx->plt);
+	zc_vec_free(&ctx->dyn_relocs);
+	zc_vec_free(&ctx->dynsyms);
+	zc_vec_free(&ctx->needed);
+	zc_obj_free(&ctx->common_object);
+	zc_buf_free(&ctx->image);
+	zc_arena_free(&ctx->arena);
 }
 
 /*
@@ -69,11 +175,52 @@ lk_load_inputs(
 	const struct lk_input *inputs,
 	size_t count)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(inputs);
-	ZC_UNUSED_PARAMETER(count);
+	const struct lk_input *input;
+	struct lk_file *file;
+	const char *name;
+	size_t index;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	/* Reads the inputs in the order they were given; a failed one is reported and the rest are still read, to collect their errors. */
+	failed = 0;
+	for (index = 0; index < count; index++) {
+		input = &inputs[index];
+
+		/* A group marker holds no file: every archive is in one group anyway. */
+		if (input->path == NULL && input->object == NULL)
+			continue;
+
+		/* A file operand is read and classified. */
+		if (input->object == NULL) {
+			status = load_path(ctx, input->path);
+			if (status != 0)
+				failed = 1;
+			continue;
+		}
+
+		/* An object already in memory must be for the target of the link. */
+		name = input->name;
+		if (name == NULL)
+			name = "<object>";
+		if (input->object->target == NULL || input->object->target->elf_machine != ctx->target->elf_machine) {
+			zc_error(ctx->diag, NULL, "%s: the object is for a different CPU than the target", name);
+			failed = 1;
+			continue;
+		}
+
+		/* The caller keeps owning it; the link only reads it. */
+		file = add_file(ctx, LK_FILE_OBJECT, input->object, name, 0);
+		status = lk_symbols_add_file(ctx, file);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Reports whether every input was read and added. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: every input is a file or an archive of the link. */
 	return 0;
 }
 
@@ -86,29 +233,154 @@ lk_load_archive_member(
 	struct lk_archive *archive,
 	size_t member)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(archive);
-	ZC_UNUSED_PARAMETER(member);
+	struct lk_archive_member *entry;
+	struct lk_file *file;
+	int status;
 
-	ZC_STUB();
+	/* The member is a file of the link from now on, and loaded once. */
+	entry = &archive->members[member];
+	entry->loaded = 1;
+
+	/* The file takes over the member's object, which the link frees from now on. */
+	file = add_file(ctx, LK_FILE_OBJECT, entry->object, entry->name, 1);
+	entry->object = NULL;
+
+	/* Adds the member's symbols by the resolution rules. */
+	status = lk_symbols_add_file(ctx, file);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the member's symbols are in the table. */
 	return 0;
 }
 
 /* Reads, classifies, adds. */
-ZC_STUB_STATIC static int
+static int
 load_path(
 	struct lk_ctx *ctx,
 	const char *path)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(path);
+	struct zc_buf contents;
+	int error;
+	int status;
 
-	ZC_STUB();
+	/* Reads the whole file. */
+	zc_buf_init(&contents);
+	error = zc_file_read(path, &contents);
+	if (error != 0) {
+		zc_error(ctx->diag, NULL, "%s: cannot read: %s", path, strerror(error));
+		zc_buf_free(&contents);
+		return -1;
+	}
+
+	/* An archive holds objects; an ELF file is one object or one shared object; nothing else is a link input. */
+	if (is_archive(contents.data, contents.length) != 0) {
+		status = open_archive(ctx, path, contents.data, contents.length);
+	} else if (is_elf(contents.data, contents.length) != 0) {
+		status = load_object_bytes(ctx, contents.data, contents.length, path);
+	} else {
+		zc_error(ctx->diag, NULL, "%s: file format not recognized", path);
+		status = -1;
+	}
+
+	/* The bytes were copied into objects, so they can go. */
+	zc_buf_free(&contents);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the file is an object, a shared object or an archive of the link. */
+	return 0;
+}
+
+/* Reads an ELF file as an object or a shared object and adds it to the link. */
+static int
+load_object_bytes(
+	struct lk_ctx *ctx,
+	const unsigned char *bytes,
+	size_t size,
+	const char *path)
+{
+	struct zc_obj *object;
+	struct lk_file *file;
+	const char *soname;
+	int status;
+
+	/* Reads the ELF file; the reader reports what is wrong with it. */
+	object = zc_xmalloc(sizeof(*object));
+	zc_obj_init(object, NULL);
+	status = zc_elf_read(bytes, size, path, ctx->target, object, ctx->diag);
+	if (status != 0) {
+		zc_obj_free(object);
+		free(object);
+		return -1;
+	}
+
+	/* A relocatable file is an object of the link. */
+	if (object->elf_type == ZC_ET_REL) {
+		file = add_file(ctx, LK_FILE_OBJECT, object, path, 1);
+		status = lk_symbols_add_file(ctx, file);
+		if (status != 0)
+			return -1;
+
+		/* Succeeded: the object's symbols are in the table. */
+		return 0;
+	}
+
+	/* A shared object cannot be part of a static executable. */
+	if (ctx->options->kind == LK_OUTPUT_EXEC) {
+		zc_error(ctx->diag, NULL, "%s: cannot link a shared object into a static executable", path);
+		zc_obj_free(object);
+		free(object);
+		return -1;
+	}
+
+	/* The shared object is known by its soname, or by its file name when it has none. */
+	soname = object->soname;
+	if (soname == NULL)
+		soname = zc_path_basename(path);
+
+	/* A second shared object with the same soname is the same library and is dropped. */
+	if (shared_already_loaded(ctx, soname) != 0) {
+		zc_obj_free(object);
+		free(object);
+		return 0;
+	}
+
+	/* Adds the shared object, which keeps its symbols in the table. */
+	file = add_file(ctx, LK_FILE_SHARED, object, path, 1);
+	file->soname = zc_arena_strndup(&ctx->arena, soname, strlen(soname));
+	status = lk_symbols_add_file(ctx, file);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the shared object's dynamic symbols are in the table. */
+	return 0;
+}
+
+/* Tells whether a shared object with this soname is already a file of the link: 1 or 0. */
+static int
+shared_already_loaded(
+	const struct lk_ctx *ctx,
+	const char *soname)
+{
+	const struct lk_file *file;
+	size_t index;
+
+	/* Compares with the shared objects read so far. */
+	for (index = 0; index < ctx->files.count; index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
+		if (file->kind != LK_FILE_SHARED)
+			continue;
+		if (strcmp(file->soname, soname) == 0)
+			return 1;
+	}
+
+	/* No shared object has this soname. */
 	return 0;
 }
 
 /* Appends with arrays sized from the object. */
-ZC_STUB_STATIC static struct lk_file *
+static struct lk_file *
 add_file(
 	struct lk_ctx *ctx,
 	enum lk_file_kind kind,
@@ -116,85 +388,231 @@ add_file(
 	const char *name,
 	int owned)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(kind);
-	ZC_UNUSED_PARAMETER(object);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(owned);
+	struct lk_file *file;
+	struct lk_file **slot;
+	size_t section_count;
+	size_t index;
 
-	ZC_STUB();
-	return NULL;
+	/* The file, its name and the identity of the object it stands for. */
+	file = zc_arena_alloc(&ctx->arena, sizeof(*file), 8);
+	file->kind = kind;
+	file->name = zc_arena_strndup(&ctx->arena, name, strlen(name));
+	file->object = object;
+	file->owned = owned;
+	file->order = (uint32_t)ctx->files.count;
+	file->soname = NULL;
+
+	/* One input section for each section of an object; a shared object takes part only through its dynamic symbols. */
+	file->sections = NULL;
+	if (kind == LK_FILE_OBJECT) {
+		section_count = object->sections.count;
+		file->sections = zc_arena_alloc(&ctx->arena, section_count * sizeof(struct lk_input_section), 8);
+		for (index = 0; index < section_count; index++) {
+			file->sections[index].file = file;
+			file->sections[index].index = (uint32_t)index;
+			file->sections[index].section = zc_obj_section_at(object, (uint32_t)index);
+		}
+	}
+
+	/* One slot for each symbol of the object; the resolution fills them (slot 0 stays NULL). */
+	file->symbols = zc_arena_alloc(&ctx->arena, object->symbols.count * sizeof(struct lk_symbol *), 8);
+
+	/* Puts the file last in link order. */
+	slot = zc_vec_push(&ctx->files);
+	*slot = file;
+
+	/* Succeeded: the file, now the last of the link. */
+	return file;
 }
 
 /* Opens an archive from its bytes and indexes the members' defined globals. */
-ZC_STUB_STATIC static int
+static int
 open_archive(
 	struct lk_ctx *ctx,
 	const char *path,
 	const unsigned char *bytes,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(path);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
+	struct lk_archive *archive;
+	struct lk_archive **slot;
+	struct lk_archive_member *entry;
+	const struct lk_ar_member *raw;
+	struct zc_vec raw_members;
+	struct zc_obj *object;
+	const char *display_name;
+	size_t index;
+	int status;
 
-	ZC_STUB();
+	/* Reads the member headers; a damaged archive is reported by the reader. */
+	zc_vec_init(&raw_members, sizeof(struct lk_ar_member));
+	status = lk_ar_read(bytes, size, path, &ctx->arena, &raw_members, ctx->diag);
+	if (status != 0) {
+		zc_vec_free(&raw_members);
+		return -1;
+	}
+
+	/* The archive is a part of the link at once, so a failure below still frees what it holds. */
+	archive = zc_arena_alloc(&ctx->arena, sizeof(*archive), 8);
+	archive->path = zc_arena_strndup(&ctx->arena, path, strlen(path));
+	archive->member_count = raw_members.count;
+	archive->members = zc_arena_alloc(&ctx->arena, raw_members.count * sizeof(struct lk_archive_member), 8);
+	zc_hash_init(&archive->index);
+	slot = zc_vec_push(&ctx->archives);
+	*slot = archive;
+
+	/* Reads each ELF member into an object and indexes the names it defines. */
+	for (index = 0; index < raw_members.count; index++) {
+		raw = zc_vec_at(&raw_members, index);
+		display_name = member_display_name(ctx, path, raw->name);
+		entry = &archive->members[index];
+		entry->name = display_name;
+
+		/* A member that is not ELF (a text file kept in the archive) is skipped. */
+		if (is_elf(raw->data, raw->size) == 0)
+			continue;
+
+		/* Reads the member; the reader reports a damaged one. */
+		object = zc_xmalloc(sizeof(*object));
+		zc_obj_init(object, NULL);
+		status = zc_elf_read(raw->data, raw->size, display_name, ctx->target, object, ctx->diag);
+		if (status != 0) {
+			zc_obj_free(object);
+			free(object);
+			zc_vec_free(&raw_members);
+			return -1;
+		}
+
+		/* Only relocatable members can be linked in. */
+		if (object->elf_type != ZC_ET_REL) {
+			zc_error(ctx->diag, NULL, "%s: the archive member is not a relocatable object", display_name);
+			zc_obj_free(object);
+			free(object);
+			zc_vec_free(&raw_members);
+			return -1;
+		}
+		entry->object = object;
+
+		/* Records the names the member defines. */
+		status = index_member(ctx, archive, index);
+		if (status != 0) {
+			zc_vec_free(&raw_members);
+			return -1;
+		}
+	}
+
+	/* The members were copied into objects, so the raw list can go. */
+	zc_vec_free(&raw_members);
+
+	/* Succeeded: the archive is indexed, and its members are loaded when a symbol needs them. */
 	return 0;
 }
 
 /* Adds the member's defined globals to archive->index. */
-ZC_STUB_STATIC static int
+static int
 index_member(
 	struct lk_ctx *ctx,
 	struct lk_archive *archive,
 	size_t member)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(archive);
-	ZC_UNUSED_PARAMETER(member);
+	const struct zc_obj_symbol *symbol;
+	const struct zc_obj *object;
+	const char *name;
+	size_t length;
+	size_t index;
+	void *known;
 
-	ZC_STUB();
+	/* Walks the member's symbols after the null symbol. */
+	object = archive->members[member].object;
+	for (index = 1; index < object->symbols.count; index++) {
+		symbol = zc_vec_at(&object->symbols, index);
+
+		/* Only a defined global or weak name can satisfy a reference from another file; COMMON counts as a definition. */
+		if (symbol->binding != ZC_STB_GLOBAL && symbol->binding != ZC_STB_WEAK)
+			continue;
+		if (symbol->section == ZC_OBJ_UNDEF)
+			continue;
+
+		/* The first member that defines a name is the one a reference loads. */
+		length = strlen(symbol->name);
+		known = zc_hash_get(&archive->index, symbol->name, length);
+		if (known != NULL)
+			continue;
+
+		/* The key is copied into the arena, since the object's names go away with the object. */
+		name = zc_arena_strndup(&ctx->arena, symbol->name, length);
+		zc_hash_put(&archive->index, name, length, (void *)(size_t)(member + 1U));
+	}
+
+	/* Succeeded: the member's names are in the index. */
 	return 0;
 }
 
 /* "lib.a(m.o)" in the arena. */
-ZC_STUB_STATIC static const char *
+static const char *
 member_display_name(
 	struct lk_ctx *ctx,
 	const char *archive_path,
 	const char *member_name)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(archive_path);
-	ZC_UNUSED_PARAMETER(member_name);
+	char *text;
+	size_t path_length;
+	size_t name_length;
 
-	ZC_STUB();
-	return NULL;
+	/* The archive's path, then the member's name in parentheses. */
+	path_length = strlen(archive_path);
+	name_length = strlen(member_name);
+	text = zc_arena_alloc(&ctx->arena, path_length + name_length + 3U, 1);
+	memcpy(text, archive_path, path_length);
+	text[path_length] = '(';
+	memcpy(text + path_length + 1U, member_name, name_length);
+	text[path_length + 1U + name_length] = ')';
+	text[path_length + 2U + name_length] = '\0';
+
+	/* Succeeded: the display name. */
+	return text;
 }
 
 /* Tells whether bytes start with the ELF magic. */
-ZC_STUB_STATIC static int
+static int
 is_elf(
 	const unsigned char *bytes,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
+	/* The four magic bytes must be there. */
+	if (size < LK_ELF_MAGIC_SIZE)
+		return 0;
 
-	ZC_STUB();
-	return 0;
+	/* 0x7f, 'E', 'L', 'F'. */
+	if (bytes[0] != ZC_ELFMAG0)
+		return 0;
+	if (bytes[1] != ZC_ELFMAG1)
+		return 0;
+	if (bytes[2] != ZC_ELFMAG2)
+		return 0;
+	if (bytes[3] != ZC_ELFMAG3)
+		return 0;
+
+	/* The file starts like an ELF file. */
+	return 1;
 }
 
 /* Tells whether bytes start with the archive magic. */
-ZC_STUB_STATIC static int
+static int
 is_archive(
 	const unsigned char *bytes,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
+	int different;
 
-	ZC_STUB();
-	return 0;
+	/* The eight magic bytes must be there. */
+	if (size < LK_ARCHIVE_MAGIC_SIZE)
+		return 0;
+
+	/* "!<arch>\n". */
+	different = memcmp(bytes, LK_ARCHIVE_MAGIC, LK_ARCHIVE_MAGIC_SIZE);
+	if (different != 0)
+		return 0;
+
+	/* The file starts like an archive. */
+	return 1;
 }
