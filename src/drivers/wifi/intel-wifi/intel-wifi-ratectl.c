@@ -168,6 +168,8 @@
 /*
  * The flag the controller's reserved byte holds: the link allows
  * space-time block coding on single-stream steps of a two-chain table.
+ * The controller has no named field for it; a named field is to replace
+ * this use of the reserved byte.
  */
 #define RATECTL_FLAG_STBC 0x01U
 
@@ -420,7 +422,12 @@ drv_intel_wifi_ratectl_init(
 	ratectl->link_width = link->width_code;
 	ratectl->width_limit = WLAN_LINK_WIDTH_20;
 
-	/* Remembers whether the link allows STBC on single-stream steps of a two-chain table. */
+	/*
+	 * Remembers whether the link allows STBC on single-stream steps of a
+	 * two-chain table.  The controller has no field for it yet, so the bit
+	 * lives in the reserved byte (RATECTL_FLAG_STBC) until a named field
+	 * replaces it.
+	 */
 	chain_count = ratectl_chain_count(chains);
 	if ((link->flags & WLAN_LINK_TX_STBC) != 0U && chain_count == 2U)
 		ratectl->reserved = RATECTL_FLAG_STBC;
@@ -2151,7 +2158,11 @@ ratectl_table_fill(
 	table->single_antennas = INTEL_WIFI_RATE_ANTENNA_A;
 	table->dual_antennas = INTEL_WIFI_RATE_ANTENNA_A | INTEL_WIFI_RATE_ANTENNA_B;
 
-	/* Allows STBC on the single-stream steps when the link does. */
+	/*
+	 * Allows STBC on the single-stream steps when the link does; the
+	 * allowance is the RATECTL_FLAG_STBC bit of the reserved byte, which
+	 * init sets.
+	 */
 	if ((ratectl->reserved & RATECTL_FLAG_STBC) != 0U)
 		table->single_stbc = 1U;
 
