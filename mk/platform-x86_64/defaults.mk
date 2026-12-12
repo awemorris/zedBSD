@@ -181,6 +181,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nl \
 	nm \
 	nohup \
+	nologin \
 	nslookup \
 	ntpdate \
 	od \
