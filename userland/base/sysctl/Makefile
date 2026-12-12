@@ -12,7 +12,7 @@ SYSCTL_SOURCES := \
 # from the header the kernel and the ports read, so that the number is
 # written once.
 ifndef TOPLEVEL_BUILD
-SYSCTL_ABI_HEADER := $(REPO_ROOT)/include/libc/sys/abi.h
+SYSCTL_ABI_HEADER := $(REPO_ROOT)/include/uapi/abi.h
 SYSCTL_ABI_FILE := $(STANDALONE_BUILD_DIR)/abi/abi-version
 SYSCTL_DATA := /usr/share/zedbsd/abi-version=$(SYSCTL_ABI_FILE)
 
