@@ -6,7 +6,7 @@
  */
 
 /*
- * Intel Wi-Fi private API89 CCMP key contract.
+ * Intel Wi-Fi CCMP key commands contract: SEC_KEY and ADD_STA_KEY.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_KEY_H
@@ -143,5 +143,50 @@ drv_intel_wifi_key_state_tx_validate(
 	uint8_t key_index,
 	uint64_t packet_number,
 	uint32_t hardware_epoch);
+
+/*
+ * The station key command of the older (8000 and 9000) images: classic
+ * opcode 0x17, the first layout of 64 bytes, answered with one status word
+ * whose value is 1 on success.  The firmware keeps 16 key slots; the
+ * pairwise key takes slot 0 and a group key of index i slot 1 + i.  A
+ * caller that wants the key bytes cleared afterwards encodes into a buffer
+ * of INTEL_WIFI_KEY_COMMAND_SIZE and hands it to
+ * drv_intel_wifi_key_command_scrub().
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (ADD_STA_KEY), fw/api/sta.h (struct
+ * iwl_mvm_add_sta_key_cmd_v1, ADD_STA_SUCCESS, STA_KEY_MAX_NUM).
+ */
+#define INTEL_WIFI_KEY_LEGACY_OPCODE		0x17U
+#define INTEL_WIFI_KEY_LEGACY_COMMAND_SIZE	64U
+#define INTEL_WIFI_KEY_LEGACY_SUCCESS		1U
+#define INTEL_WIFI_KEY_LEGACY_SLOTS		16U
+
+/*
+ * Encodes the older images' command that installs request's CCMP key for
+ * firmware station station_id into output, and reports its length.
+ * Reports INVALID for a malformed request, a station number of 16 or more
+ * or missing arguments.
+ */
+int
+drv_intel_wifi_key_legacy_add_encode(
+	const struct intel_wifi_key_request *request,
+	uint8_t station_id,
+	uint8_t output[INTEL_WIFI_KEY_LEGACY_COMMAND_SIZE],
+	size_t *length);
+
+/*
+ * Encodes the older images' command that removes the CCMP key of kind and
+ * key_index from firmware station station_id into output, and reports its
+ * length.  Reports INVALID for an impossible key, a station number of 16 or
+ * more or missing arguments.
+ */
+int
+drv_intel_wifi_key_legacy_remove_encode(
+	enum intel_wifi_key_kind kind,
+	uint8_t key_index,
+	uint8_t station_id,
+	uint8_t output[INTEL_WIFI_KEY_LEGACY_COMMAND_SIZE],
+	size_t *length);
 
 #endif

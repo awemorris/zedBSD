@@ -6,16 +6,22 @@
  */
 
 /*
- * Intel Wi-Fi PCI/CNVio2 transport.
+ * Intel Wi-Fi PCI controller.
  *
- * Binds the PCI function, runs the firmware epochs and connects the device to
- * the network interface and to the common WLAN layer.
+ * Binds the PCI function, picks its row of the device table and the transport
+ * the row names (the second generation of the AX211, with one image and its
+ * PNVM, or the first generation of the 8265, with its initialization and
+ * runtime images), runs the firmware epochs and connects the device to the
+ * network interface and to the common WLAN layer.  The scan trace switch
+ * below adds debug-level scan lines; it is off in the product build.
  */
 
 #include "intel-wifi-internal.h"
 #include "intel-wifi-assoc.h"
+#include "intel-wifi-assoc-legacy.h"
 #include "intel-wifi-bss.h"
 #include "intel-wifi-boot.h"
+#include "intel-wifi-boot-split.h"
 #include "intel-wifi-devices.h"
 #include "intel-wifi-key.h"
 #include "intel-wifi-mmio.h"
@@ -23,6 +29,7 @@
 #include "intel-wifi-rx.h"
 #include "intel-wifi-runtime-start.h"
 #include "intel-wifi-scan-session.h"
+#include "intel-wifi-trans-gen1.h"
 #include "intel-wifi-transport-backend.h"
 #include "intel-wifi-tx-ring.h"
 
@@ -50,19 +57,25 @@
  *
  * The PCI identity itself comes from the device table.  The class code is
  * 0x0280 (other network controller) and the command register bits are memory
- * space 1 and bus master 2.  BAR0 must map at least 16 KiB: the MSI-X cause
- * and vector registers this driver uses lie up to 0x2890, and the receive
- * free-index doorbell at 0x1c80.
+ * space 1 and bus master 2.
+ *
+ * BAR0 must cover every register the transport of the adapter uses.  The
+ * AX210 generation needs 16 KiB: its MSI-X cause and vector registers lie up
+ * to 0x2890.  The first generation (the 8000 family) decodes an 8 KiB BAR0
+ * and uses MSI, so its highest register is the transmit DMA status at 0x1eb0;
+ * the periphery space it reaches through the indirect window is not in BAR0.
  *
  * Values referenced: the PCI Local Bus Specification (the class code and the
- * command register bits).
+ * command register bits); Linux v6.17 drivers/net/wireless/intel/iwlwifi
+ * iwl-csr.h and iwl-fh.h (the register offsets above).
  */
 #define IWIFI_PCI_CLASS 0x028000U
 #define IWIFI_PCI_CLASS_MASK 0xffffffU
 #define IWIFI_PCI_COMMAND 0x04U
 #define IWIFI_PCI_COMMAND_MEMORY 0x0002U
 #define IWIFI_PCI_COMMAND_MASTER 0x0004U
-#define IWIFI_BAR0_MINIMUM_SIZE 0x4000U
+#define IWIFI_BAR0_MINIMUM_SIZE_GEN1 0x2000U
+#define IWIFI_BAR0_MINIMUM_SIZE_GEN2 0x4000U
 
 /* zedBSD's own limits and timings of the network interface and its events. */
 #define IWIFI_MTU 1500U
@@ -98,6 +111,13 @@
  * bitmaps).
  */
 #define IWIFI_PEER_SLOT 0U
+
+/*
+ * The listen interval, in beacon intervals, that the common WLAN layer's
+ * association request announces; the older images' interface command
+ * carries the same value.
+ */
+#define IWIFI_LISTEN_INTERVAL 1U
 #define IWIFI_ASSOC_CCK_ACK_RATES 0x0fU
 #define IWIFI_ASSOC_OFDM_ACK_RATES 0x15U
 #define IWIFI_CAPABILITY_SHORT_PREAMBLE 0x0020U
@@ -147,6 +167,32 @@
 #define IWIFI_PCIE_CAPABILITY 0x10U
 #define IWIFI_PCIE_DEVICE_CONTROL2 0x28U
 #define IWIFI_PCIE_DEVICE_CONTROL2_LTR (1U << 10)
+
+/*
+ * The PCI status word of the configuration header, whose error bits (master
+ * abort, target abort, parity) stay set until written back.
+ *
+ * Value referenced: the PCI Local Bus Specification (the Status register at
+ * offset 0x06 of the configuration header).
+ */
+#define IWIFI_PCI_STATUS 0x06U
+
+/*
+ * What a failed first-generation load logs of the path to memory: the
+ * function and each bridge above it, with the command word (bus mastering in
+ * bit 2), the status word, a bridge's secondary status word (its master and
+ * target abort bits) and the PCI Express device status (correctable,
+ * non-fatal, fatal and unsupported request detected in bits 3:0).  A bridge
+ * whose bus mastering is off does not pass the function's DMA upstream.
+ *
+ * Values referenced: the PCI Local Bus Specification and the PCI-to-PCI
+ * Bridge Architecture Specification (Command 0x04, Status 0x06, Secondary
+ * Status 0x1e) and the PCI Express Base Specification (Device Status at
+ * offset 0x0a of the capability whose identifier is 0x10).
+ */
+#define IWIFI_PCI_SECONDARY_STATUS 0x1eU
+#define IWIFI_PCIE_DEVICE_STATUS 0x0aU
+#define IWIFI_PCI_PATH_DEPTH_MAX 4U
 
 /*
  * The window through which the host reads the firmware's internal SRAM, and
@@ -201,17 +247,64 @@ struct iwifi_pci_deferred_event {
  * reports; the registers are read once BAR0 is mapped and checked against the
  * row before anything else is done with the hardware.
  *
- * Values referenced: Linux v6.12.5 drivers/net/wireless/intel/iwlwifi/iwl-csr.h
- * (the two registers).
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (CSR_HW_REV and CSR_HW_RF_ID).
  */
 #define IWIFI_CSR_SILICON_REVISION 0x028U
 #define IWIFI_CSR_RADIO_IDENTITY 0x09cU
 
 /*
- * One AX211 PCI function: its PCI lease, the MMIO and transport layers, the
- * firmware coordinators of the epoch, the scan, association and key state of
- * the connection, the network device and the WLAN station, and the lifecycle
- * flags that order them.
+ * The wait of an 8000-family device after the host requests the end of its
+ * initialization, before it polls for the clock.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pcie_gen1_2_activate_nic: the 2 us delay of the 8000 family).
+ */
+#define IWIFI_8000_INIT_DONE_SETTLE_US 2U
+
+/*
+ * The check-sequence-good bit of the status word after an 8000 family
+ * received frame, and the most BSSIDs whose dropped scan frames one scan
+ * logs.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/rx.h (RX_MPDU_RES_STATUS_CRC_OK).
+ */
+#define IWIFI_PCI_RX_CHECK_FCS_GOOD 0x00000001U
+#define IWIFI_PCI_SCAN_DROP_BSSID_MAX 8U
+
+/*
+ * Debug-level scan tracing stays off in the product build.  Set it to 1 to
+ * log, for each scan, the dwell and the frame counts of every 2.4 GHz channel,
+ * and the first beacon or probe response of each BSSID in a firmware epoch
+ * with its PHY rate word and flags.  The lines tell a frame the firmware never
+ * passed from one the driver or the WLAN layer dropped.  User-level
+ * diagnostics (refused frames, failed scans) stay on.
+ */
+#ifndef INTEL_WIFI_SCAN_TRACE
+#define INTEL_WIFI_SCAN_TRACE 0
+#endif
+
+/*
+ * The scan trace: the 2.4 GHz channels (1 to 14) whose dwell and frames each
+ * scan counts, and the most BSSIDs whose first beacon or probe response one
+ * firmware epoch names in the log.
+ */
+#define IWIFI_PCI_SCAN_HEARD_CHANNELS 14U
+#define IWIFI_PCI_SCAN_HEARD_BSSID_MAX 128U
+
+/*
+ * One Intel Wi-Fi PCI function: its PCI lease, the MMIO and transport
+ * layers, the firmware coordinators of the epoch, the scan, association and
+ * key state of the connection, the network device and the WLAN station, and
+ * the lifecycle flags that order them.
+ *
+ * The older (8000 and 9000) images take the pairwise key with every
+ * encrypted frame's transmit command, so a two-image device keeps the key the
+ * firmware holds in tx_key, with its generation in tx_key_generation (0 when
+ * none is kept), from its installation until its removal, the connection's
+ * end or the session's stop, which clear it.
  */
 struct iwifi_pci_controller {
 	const struct intel_wifi_device *model;
@@ -225,8 +318,10 @@ struct iwifi_pci_controller {
 	struct intel_wifi_mmio mmio;
 	struct intel_wifi_transport_backend transport_backend;
 	struct intel_wifi_transport transport;
+	struct intel_wifi_trans_gen1 trans_gen1;
 	struct intel_wifi_trans trans;
 	struct intel_wifi_boot boot;
+	struct intel_wifi_boot_split boot_split;
 	struct intel_wifi_runtime_start runtime_start;
 	struct intel_wifi_scan_session scan_session;
 	struct intel_wifi_bss_cache bss_staging_cache;
@@ -237,6 +332,8 @@ struct iwifi_pci_controller {
 	struct intel_wifi_key_state keys;
 	struct iwifi_pci_staged_key staged_pairwise_key;
 	struct iwifi_pci_staged_key staged_group_key[INTEL_WIFI_KEY_INDEX_LIMIT];
+	uint8_t tx_key[INTEL_WIFI_KEY_BYTES];
+	uint64_t tx_key_generation;
 	struct iwifi_pci_deferred_event deferred_event[IWIFI_DEFERRED_EVENT_LIMIT];
 	uint8_t deferred_dispatch_event[INTEL_WIFI_BOOT_EVENT_CAPACITY];
 	uint64_t retired_pairwise_key_generation;
@@ -248,6 +345,8 @@ struct iwifi_pci_controller {
 	struct intel_wifi_dma_resources *active_dma;
 	struct drv_pci_irq irq;
 	void *irq_cookie;
+	unsigned irq_allow;
+	unsigned irq_type;
 	struct net_device *net_device;
 	struct wlan_station *station;
 	struct iwifi_pci_controller *next;
@@ -256,6 +355,36 @@ struct iwifi_pci_controller {
 	uint32_t hardware_epoch;
 	uint8_t runtime_event[INTEL_WIFI_BOOT_EVENT_CAPACITY];
 	uint8_t runtime_frame[INTEL_WIFI_RX_FRAME_BODY_MAX];
+	struct intel_wifi_rx_phy rx_phy;
+	/*
+	 * The scan whose dropped frames are being logged, one bit per receive
+	 * result already logged in it, and the BSSIDs of the 8000 family's
+	 * dropped frames already logged in it.
+	 */
+	uint64_t scan_drop_generation;
+	uint32_t scan_drop_logged;
+	uint8_t scan_drop_bssid[IWIFI_PCI_SCAN_DROP_BSSID_MAX][6];
+	unsigned scan_drop_bssid_count;
+	/*
+	 * What the scans heard, kept only for the scan trace.  For the scan
+	 * being counted (scan_heard_generation) and each 2.4 GHz channel: the
+	 * dwell from the acknowledgement of its request to its completion, the
+	 * frame notifications that arrived meanwhile, those that decoded as a
+	 * beacon or probe response, and those the decoder dropped; pending
+	 * while a count is not yet logged.  The BSSIDs already named in the
+	 * epoch scan_heard_epoch.
+	 */
+	uint64_t scan_heard_generation;
+	uint64_t scan_heard_start_us;
+	uint32_t scan_heard_dwell_us[IWIFI_PCI_SCAN_HEARD_CHANNELS];
+	uint16_t scan_heard_frames[IWIFI_PCI_SCAN_HEARD_CHANNELS];
+	uint16_t scan_heard_decoded[IWIFI_PCI_SCAN_HEARD_CHANNELS];
+	uint16_t scan_heard_failed[IWIFI_PCI_SCAN_HEARD_CHANNELS];
+	uint8_t scan_heard_started;
+	uint8_t scan_heard_pending;
+	uint32_t scan_heard_epoch;
+	uint8_t scan_heard_bssid[IWIFI_PCI_SCAN_HEARD_BSSID_MAX][6];
+	unsigned scan_heard_bssid_count;
 	uint8_t last_receive_header[INTEL_WIFI_EVENT_HEADER_SIZE];
 	size_t last_receive_length;
 	uint8_t last_receive_version;
@@ -281,6 +410,9 @@ struct iwifi_pci_controller {
 	unsigned irq_allocated;
 	unsigned irq_established;
 	unsigned receive_enabled;
+	unsigned split_bound;
+	uint16_t split_path_before[IWIFI_PCI_PATH_DEPTH_MAX];
+	uint16_t split_path_after[IWIFI_PCI_PATH_DEPTH_MAX];
 	unsigned irq_latched;
 	unsigned boot_initialized;
 	unsigned runtime_initialized;
@@ -357,7 +489,8 @@ static int iwifi_pci_detach(struct drv_pci_device *device, unsigned flags);
 static int iwifi_pci_suspend(struct drv_pci_device *device);
 static int iwifi_pci_resume(struct drv_pci_device *device);
 static const struct intel_wifi_device *iwifi_pci_model(const struct drv_pci_device *device);
-static int iwifi_pci_bar_validate(const struct drv_pci_bar *bar);
+static size_t iwifi_pci_bar_minimum(const struct intel_wifi_device *model);
+static int iwifi_pci_bar_validate(const struct drv_pci_bar *bar, size_t minimum);
 static uint32_t iwifi_pci_read32(const struct iwifi_pci_controller *controller, unsigned offset);
 static int iwifi_pci_hardware_validate(const struct intel_wifi_device *model, uint32_t hardware_revision, uint32_t radio_identity);
 static int iwifi_pci_profile(struct iwifi_pci_controller *controller, struct intel_wifi_mmio_profile *profile);
@@ -392,6 +525,7 @@ static int iwifi_pci_ltr_enabled(struct iwifi_pci_controller *controller, int *e
 static int iwifi_pci_irq(void *argument);
 static int iwifi_pci_receive_epoch_begin(void *argument, uint32_t generation);
 static int iwifi_pci_transport_bind(void *argument, struct intel_wifi_dma_resources *dma, struct intel_wifi_mmio *mmio, struct intel_wifi_trans *trans, uint32_t generation);
+static int iwifi_pci_split_interrupt_bind(void *argument, uint32_t generation);
 static int iwifi_pci_receive_event(void *argument, uint64_t deadline_us, uint8_t *bytes, size_t capacity, struct intel_wifi_boot_received_event *event);
 static int iwifi_pci_publish_pnvm(void *argument, struct intel_wifi_dma_resources *dma);
 static int iwifi_pci_after_alive(void *argument, const struct intel_wifi_protocol_alive *alive);
@@ -415,6 +549,11 @@ static int iwifi_pci_scan_notification_dispatch( struct iwifi_pci_controller *co
 static int iwifi_pci_rx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static void iwifi_pci_scan_report_error(struct iwifi_pci_controller *controller, int result);
 static int iwifi_pci_scan_result_errno(int result);
+static void iwifi_pci_scan_drop_log(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message, int result);
+static void iwifi_pci_scan_heard_flush(struct iwifi_pci_controller *controller);
+static void iwifi_pci_scan_heard_start(struct iwifi_pci_controller *controller, uint64_t now);
+static void iwifi_pci_scan_heard_complete(struct iwifi_pci_controller *controller, uint64_t now);
+static void iwifi_pci_scan_heard_frame(struct iwifi_pci_controller *controller, int result, const struct intel_wifi_rx_delivery *mpdu);
 static int iwifi_pci_runtime_event_dispatch( struct iwifi_pci_controller *controller, const uint8_t *bytes, size_t length, const struct intel_wifi_boot_received_event *event);
 static int iwifi_pci_deferred_event_enqueue( struct iwifi_pci_controller *controller, const uint8_t *bytes, const struct intel_wifi_boot_received_event *received);
 static int iwifi_pci_deferred_event_drain_one(struct iwifi_pci_controller *controller);
@@ -425,6 +564,11 @@ static int iwifi_pci_tx_sync_for_device(void *argument, const struct drv_dma_buf
 static int iwifi_pci_tx_write32(void *argument, uint32_t offset, uint32_t value);
 static uint64_t iwifi_pci_assoc_clock_us(void *argument);
 static int iwifi_pci_assoc_exchange(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
+static int iwifi_pci_assoc_queue_start(void *argument, uint8_t queue, uint16_t *ssn);
+static int iwifi_pci_assoc_queue_stop(void *argument, uint8_t queue);
+static const struct intel_wifi_fw_api *iwifi_pci_running_api(const struct iwifi_pci_controller *controller);
+static struct intel_wifi_command_transaction *iwifi_pci_running_commands(struct iwifi_pci_controller *controller);
+static const struct intel_wifi_protocol_alive *iwifi_pci_running_alive(const struct iwifi_pci_controller *controller);
 static int iwifi_pci_direct_command( struct iwifi_pci_controller *controller, const struct intel_wifi_command_request *request, uint64_t deadline_ticks, uint8_t *response, size_t response_capacity, size_t *response_length, struct intel_wifi_protocol_message *completed_message, struct intel_wifi_protocol_pending_command *completed_pending);
 static int iwifi_pci_command_timeout(struct iwifi_pci_controller *controller, uint64_t deadline_ticks, uint64_t now_us, uint64_t *timeout_us, uint64_t *deadline_us);
 static int iwifi_pci_sram_read_locked(struct iwifi_pci_controller *controller, uint32_t address, uint32_t *words, size_t count);
@@ -438,7 +582,11 @@ static int iwifi_pci_mcast_filter_configure(struct iwifi_pci_controller *control
 static int iwifi_pci_mac_power_configure(struct iwifi_pci_controller *controller, uint64_t deadline_ticks);
 static int iwifi_pci_keys_remove_all(struct iwifi_pci_controller *controller, uint64_t deadline_ticks);
 static void iwifi_pci_connection_clear(struct iwifi_pci_controller *controller);
-static int iwifi_pci_key_command(struct iwifi_pci_controller *controller, const uint8_t *payload, uint64_t deadline_ticks);
+static int iwifi_pci_key_command(struct iwifi_pci_controller *controller, const uint8_t *payload, size_t length, uint64_t deadline_ticks);
+static int iwifi_pci_key_legacy(const struct iwifi_pci_controller *controller);
+static int iwifi_pci_key_add_encode(const struct iwifi_pci_controller *controller, const struct intel_wifi_key_request *request, uint8_t command[INTEL_WIFI_KEY_COMMAND_SIZE], size_t *length);
+static int iwifi_pci_key_remove_encode(const struct iwifi_pci_controller *controller, uint64_t key_generation, enum intel_wifi_key_kind kind, uint8_t key_index, uint8_t command[INTEL_WIFI_KEY_COMMAND_SIZE], size_t *length);
+static void iwifi_pci_tx_key_clear(struct iwifi_pci_controller *controller);
 static int iwifi_pci_staged_key_store(struct iwifi_pci_staged_key *staged, const struct intel_wifi_key_request *request);
 static int iwifi_pci_staged_key_program(struct iwifi_pci_controller *controller, struct iwifi_pci_staged_key *staged, uint64_t deadline_ticks);
 static void iwifi_pci_staged_key_clear(struct iwifi_pci_staged_key *staged);
@@ -451,6 +599,18 @@ static int iwifi_pci_tx_timeout_check(struct iwifi_pci_controller *controller, u
 static int iwifi_pci_connection_rx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_rx_delivery *mpdu, uint16_t frame_control);
 static int iwifi_net_open(struct net_device *device);
 static int iwifi_pci_open_locked(struct iwifi_pci_controller *controller, int restarting);
+static int iwifi_pci_transport_select(struct iwifi_pci_controller *controller);
+static int iwifi_pci_firmware_start_unified(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, struct intel_wifi_protocol_command_table *table, struct intel_wifi_protocol_nvm *nvm, const char **stage);
+static int iwifi_pci_firmware_start_split(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, const char **stage);
+static void iwifi_pci_split_load_log(struct iwifi_pci_controller *controller, const char *image, const struct intel_wifi_gen1_load_trace *trace);
+static void iwifi_pci_split_path_log(struct iwifi_pci_controller *controller);
+static void iwifi_pci_split_nvm_log(const struct intel_wifi_boot_split *split);
+static void iwifi_pci_split_calibration_log(const struct intel_wifi_boot_split *split);
+static void iwifi_pci_split_runtime_log(const struct intel_wifi_boot_split *split);
+static uint32_t iwifi_pci_split_smem_word(const struct intel_wifi_boot_split *split, size_t offset);
+static int iwifi_pci_country_char(uint8_t value);
+static void iwifi_pci_split_alive_log(const char *image, const struct intel_wifi_protocol_alive *alive);
+static void iwifi_pci_split_path_commands(struct iwifi_pci_controller *controller, uint16_t *commands);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
 static void iwifi_net_close(struct net_device *device);
 static int iwifi_net_transmit(struct net_device *device, struct packet_buf *packet);
@@ -484,6 +644,14 @@ static const struct drv_pci_id iwifi_pci_ids[] = {
 		.device = INTEL_WIFI_PCI_DEVICE_ID,
 		.subvendor = INTEL_WIFI_PCI_SUBVENDOR_ID,
 		.subdevice = INTEL_WIFI_PCI_SUBDEVICE_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = INTEL_WIFI_PCI_DEVICE_ID_8265,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
 		.class_code = IWIFI_PCI_CLASS,
 		.class_mask = IWIFI_PCI_CLASS_MASK,
 	},
@@ -543,6 +711,15 @@ static const struct intel_wifi_runtime_start_ops iwifi_runtime_start_ops = {
 	.wake_hold = iwifi_pci_wake_hold,
 	.wake_release = iwifi_pci_wake_release};
 
+/* What the two-image coordinator calls back into this controller for. */
+static const struct intel_wifi_boot_split_ops iwifi_boot_split_ops = {
+	.receive_epoch_begin = iwifi_pci_receive_epoch_begin,
+	.interrupt_bind = iwifi_pci_split_interrupt_bind,
+	.receive_event = iwifi_pci_receive_event,
+	.interrupt_drain = iwifi_pci_interrupt_drain,
+	.bus_master_disable = iwifi_pci_bus_master_disable,
+	.clock_us = iwifi_pci_clock_us};
+
 /* What the transmit ring calls back into this controller for. */
 static const struct intel_wifi_tx_ring_ops iwifi_tx_ring_ops = {
 	.sync_for_device = iwifi_pci_tx_sync_for_device,
@@ -551,7 +728,9 @@ static const struct intel_wifi_tx_ring_ops iwifi_tx_ring_ops = {
 /* What the association session calls back into this controller for. */
 static const struct intel_wifi_assoc_ops iwifi_assoc_ops = {
 	.clock_us = iwifi_pci_assoc_clock_us,
-	.exchange = iwifi_pci_assoc_exchange};
+	.exchange = iwifi_pci_assoc_exchange,
+	.queue_start = iwifi_pci_assoc_queue_start,
+	.queue_stop = iwifi_pci_assoc_queue_stop};
 
 /*
  * Registers the exact Intel Wi-Fi PCI transport driver.
@@ -687,10 +866,6 @@ iwifi_pci_attach(
 	kern_memset(&profile, 0, sizeof(profile));
 	controller->device = device;
 	controller->model = model;
-	drv_intel_wifi_trans_gen2_bind(&controller->trans, &controller->transport,
-				       model);
-	controller->tx_path.ops = drv_intel_wifi_tx_ring_path_ops();
-	controller->tx_path.state = &controller->frame_ring;
 	stage = "lifecycle-lock";
 
 	/* Initializes the locks and the first epoch. */
@@ -700,6 +875,12 @@ iwifi_pci_attach(
 		spin_init(&controller->interrupt_lock, LOCK_RANK_DEVICE,
 			  "Intel Wi-Fi interrupt");
 		controller->hardware_epoch = 1U;
+	}
+
+	/* Chooses the transport, the transmit path and the interrupt kind. */
+	if (error == 0) {
+		stage = "transport";
+		error = iwifi_pci_transport_select(controller);
 	}
 
 	/* Acquires the PCI lease. */
@@ -720,6 +901,12 @@ iwifi_pci_attach(
 		error = drv_intel_wifi_pci_mmio_backend_init(
 			&controller->backend, controller->mapping.address,
 			controller->mapping.size);
+	}
+
+	/* The first generation's periphery window takes 20 address bits. */
+	if (error == 0 && model->transport == INTEL_WIFI_TRANS_GEN1) {
+		error = drv_intel_wifi_pci_mmio_backend_narrow_prph(
+			&controller->backend);
 	}
 
 	/* Derives the MMIO profile. */
@@ -958,10 +1145,24 @@ iwifi_pci_model(
 	return model;
 }
 
+/* Reports the smallest BAR0 that covers the registers of the transport. */
+static size_t
+iwifi_pci_bar_minimum(
+	const struct intel_wifi_device *model)
+{
+	/* The first generation decodes 8 KiB and has no MSI-X registers. */
+	if (model->transport == INTEL_WIFI_TRANS_GEN1)
+		return IWIFI_BAR0_MINIMUM_SIZE_GEN1;
+
+	/* The AX210 generation reaches its MSI-X registers past 8 KiB. */
+	return IWIFI_BAR0_MINIMUM_SIZE_GEN2;
+}
+
 /* Validates BAR0 before PCI decode or MMIO is changed. */
 static int
 iwifi_pci_bar_validate(
-	const struct drv_pci_bar *bar)
+	const struct drv_pci_bar *bar,
+	size_t minimum)
 {
 	/* Refuses a missing BAR. */
 	if (bar == NULL)
@@ -974,7 +1175,7 @@ iwifi_pci_bar_validate(
 	}
 
 	/* Refuses a BAR smaller than the registers the driver uses. */
-	if (bar->size < IWIFI_BAR0_MINIMUM_SIZE)
+	if (bar->size < minimum)
 		return ENODEV;
 
 	/* Succeeded. */
@@ -1036,6 +1237,18 @@ iwifi_pci_profile(
 	profile->rf_type = INTEL_WIFI_MMIO_RF_GF;
 	profile->upper_cpu_prph_base = controller->model->umac_prph_offset;
 
+	/*
+	 * Names the family of a first-generation device, its radio as read,
+	 * and the 8000 family's wait after the init-done request.
+	 */
+	if (controller->model->transport == INTEL_WIFI_TRANS_GEN1) {
+		profile->family = controller->model->family;
+		profile->rf_type = drv_intel_wifi_device_radio_type(
+			controller->radio_identity);
+		if (controller->model->family == INTEL_WIFI_FAMILY_8000)
+			profile->init_done_settle_us = IWIFI_8000_INIT_DONE_SETTLE_US;
+	}
+
 	/* Succeeded. */
 	return 0;
 }
@@ -1047,6 +1260,7 @@ iwifi_pci_acquire(
 {
 	struct drv_pci_bar bar;
 	uint16_t command;
+	size_t minimum;
 	int error;
 
 	/* Claims BAR0. */
@@ -1061,9 +1275,16 @@ iwifi_pci_acquire(
 		return error;
 
 	/* Validates BAR0 and remembers it. */
-	error = iwifi_pci_bar_validate(&bar);
-	if (error != 0)
+	minimum = iwifi_pci_bar_minimum(controller->model);
+	error = iwifi_pci_bar_validate(&bar, minimum);
+	if (error != 0) {
+		/* Names the BAR the adapter offered. */
+		kern_logf("intel-wifi: BAR0 refused type=%u size=%08x:%08x "
+			  "minimum=%08x\n",
+			  (unsigned)bar.type, (uint32_t)(bar.size >> 32),
+			  (uint32_t)bar.size, (uint32_t)minimum);
 		return error;
+	}
 	controller->original_bar = bar;
 	controller->original_bar_valid = 1U;
 
@@ -1093,7 +1314,7 @@ iwifi_pci_acquire(
 	if (controller->mapping.address == NULL ||
 	    (controller->mapping.type != DRV_PCI_BAR_MEMORY32 &&
 	     controller->mapping.type != DRV_PCI_BAR_MEMORY64) ||
-	    controller->mapping.size < IWIFI_BAR0_MINIMUM_SIZE ||
+	    controller->mapping.size < minimum ||
 	    controller->mapping.size > bar.size) {
 		return EIO;
 	}
@@ -1444,12 +1665,15 @@ iwifi_pci_refresh_one(
 	struct iwifi_pci_controller *controller)
 {
 	uint8_t mac_address[IWIFI_MAC_ADDRESS_SIZE];
+	uint32_t raw_address[2];
 	int hardware_attempted;
 	int error;
 	int stop_error;
 
 	/* Starts from a cleared address under the lifecycle lock. */
 	kern_memset(mac_address, 0, sizeof(mac_address));
+	raw_address[0] = 0U;
+	raw_address[1] = 0U;
 	mutex_lock(&controller->lifecycle_lock);
 
 	hardware_attempted = 0;
@@ -1474,7 +1698,22 @@ iwifi_pci_refresh_one(
 		error = drv_intel_wifi_mmio_sw_reset(&controller->mmio);
 	if (error == INTEL_WIFI_MMIO_OK)
 		error = drv_intel_wifi_mmio_apm_init(&controller->mmio);
-	if (error == INTEL_WIFI_MMIO_OK) {
+	if (error == INTEL_WIFI_MMIO_OK &&
+	    controller->model->transport == INTEL_WIFI_TRANS_GEN1) {
+		/* The first generation keeps the fused address in the periphery. */
+		error = drv_intel_wifi_mmio_read_mac_prph(&controller->mmio,
+							  INTEL_WIFI_GEN1_PRPH_WFMP_MAC_0,
+							  INTEL_WIFI_GEN1_PRPH_WFMP_MAC_1,
+							  mac_address,
+							  raw_address);
+		if (error == INTEL_WIFI_MMIO_INVALID) {
+			kern_logf("intel-wifi: no usable station address "
+				   "wfmp=%08x %08x\n",
+				   (unsigned)raw_address[0],
+				   (unsigned)raw_address[1]);
+		}
+	} else if (error == INTEL_WIFI_MMIO_OK) {
+		/* The newer families keep it in the CSR space. */
 		error = drv_intel_wifi_mmio_read_mac(&controller->mmio,
 						      mac_address);
 	}
@@ -2127,6 +2366,22 @@ iwifi_pci_session_stop(
 			result = EIO;
 	}
 
+	/* Stops a running two-image firmware, or retries a stop that was owed. */
+	if (result == 0 &&
+	    (controller->boot_split.state ==
+		     INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING ||
+	     controller->boot_split.state ==
+		     INTEL_WIFI_BOOT_SPLIT_STATE_STOP_REQUIRED)) {
+		coordinator_result =
+			drv_intel_wifi_boot_split_stop(&controller->boot_split);
+
+		/* A failed stop is an I/O failure; a stopped one quiesced. */
+		if (coordinator_result != INTEL_WIFI_BOOT_SPLIT_OK)
+			result = EIO;
+		else
+			hardware_quiesced = 1;
+	}
+
 	/*
 	 * Drains an interrupt lifetime no coordinator owns any more.  No
 	 * firmware runs in this case, so bus mastering is turned off with it,
@@ -2359,6 +2614,7 @@ iwifi_pci_receive_epoch_begin(
 	controller->receive_enabled = 0U;
 	controller->irq_latched = 0U;
 	controller->active_dma = NULL;
+	controller->split_bound = 0U;
 	kern_memset(controller->last_receive_header, 0,
 	       sizeof(controller->last_receive_header));
 	controller->last_receive_length = 0U;
@@ -2477,11 +2733,11 @@ iwifi_pci_transport_bind(
 			&memory);
 	}
 
-	/* Allocates exactly one MSI-X vector. */
+	/* Allocates exactly one vector of the kind the transport uses. */
 	if (result == INTEL_WIFI_TRANSPORT_OK) {
 		count = 0U;
 		result = drv_pci_device_allocate_irqs(
-			controller->device, DRV_PCI_IRQ_ALLOW_MSIX, 1U, 1U,
+			controller->device, controller->irq_allow, 1U, 1U,
 			&controller->irq, &count);
 
 		/* Records what was allocated, even after a failure. */
@@ -2490,9 +2746,9 @@ iwifi_pci_transport_bind(
 			controller->irq_allocated = 1U;
 		}
 
-		/* Refuses anything but one MSI-X vector. */
+		/* Refuses anything but one vector of that kind. */
 		if (result == 0 &&
-		    (count != 1U || controller->irq.type != DRV_PCI_IRQ_MSIX)) {
+		    (count != 1U || controller->irq.type != controller->irq_type)) {
 			result = EIO;
 		}
 	}
@@ -2562,6 +2818,138 @@ iwifi_pci_transport_bind(
 	return result;
 }
 
+/*
+ * Binds one MSI vector to the handler for a first-generation boot, with bus
+ * mastering on; a failure leaves no vector and bus mastering off.
+ */
+static int
+iwifi_pci_split_interrupt_bind(
+	void *argument,
+	uint32_t generation)
+{
+	struct iwifi_pci_controller *controller;
+	struct intel_wifi_trans_gen1 *gen1;
+	unsigned count;
+	unsigned long enabled;
+	int disestablish_result;
+	int master_result;
+	int result;
+
+	/* Refuses a missing controller and an unset epoch. */
+	controller = argument;
+	if (controller == NULL || generation == 0U)
+		return -1;
+
+	/* The controller's transport is of the first generation. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL)
+		return -1;
+
+	/* Requires the epoch to be admitted and no vector to be held. */
+	enabled = spin_lock_irqsave(&controller->interrupt_lock);
+
+	result = 0;
+	if (!controller->receive_enabled ||
+	    controller->hardware_epoch != generation ||
+	    controller->irq_allocated ||
+	    controller->irq_established) {
+		result = -1;
+	}
+
+	spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
+
+	/* Reports an epoch that is not admitted. */
+	if (result != 0)
+		return -1;
+
+	/* Turns bus mastering on, here and in the bridges above. */
+	iwifi_pci_split_path_commands(controller, controller->split_path_before);
+	result = drv_pci_device_set_bus_master(controller->device, true);
+	iwifi_pci_split_path_commands(controller, controller->split_path_after);
+	if (result != 0)
+		return -1;
+
+	/* Allocates exactly one vector of the kind the transport uses. */
+	count = 0U;
+	result = drv_pci_device_allocate_irqs(controller->device,
+					      controller->irq_allow,
+					      1U,
+					      1U,
+					      &controller->irq,
+					      &count);
+
+	/* Records what was allocated, even after a failure. */
+	if (count != 0U) {
+		controller->irq_count = count;
+		controller->irq_allocated = 1U;
+	}
+
+	/* Refuses anything but one vector of that kind. */
+	if (result == 0 &&
+	    (count != 1U || controller->irq.type != controller->irq_type)) {
+		result = EIO;
+	}
+
+	/* Establishes the handler. */
+	if (result == 0) {
+		/* Records the handler once it is established. */
+		result = drv_pci_device_establish_irq(controller->device,
+						      &controller->irq,
+						      iwifi_pci_irq,
+						      controller,
+						      "intel-wifi",
+						      &controller->irq_cookie);
+		if (result == 0)
+			controller->irq_established = 1U;
+	}
+
+	/* Opens the receive path of the epoch. */
+	if (result == 0) {
+		enabled = spin_lock_irqsave(&controller->interrupt_lock);
+		controller->split_bound = 1U;
+		spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
+
+		/* Succeeded: the vector reaches the handler. */
+		return 0;
+	}
+
+	/* Disestablishes a handler of the failed bind. */
+	if (controller->irq_established) {
+		/* Forgets the handler once it is gone. */
+		disestablish_result = drv_pci_device_disestablish_irq_checked(
+			controller->device, controller->irq_cookie);
+		if (disestablish_result == 0) {
+			controller->irq_cookie = NULL;
+			controller->irq_established = 0U;
+		}
+	}
+
+	/* Frees a vector no handler uses. */
+	if (!controller->irq_established && controller->irq_allocated) {
+		drv_pci_device_free_irqs(controller->device, &controller->irq,
+					 controller->irq_count);
+		controller->irq_count = 0U;
+		controller->irq_allocated = 0U;
+	}
+
+	/* Turns bus mastering off again. */
+	master_result = drv_pci_device_set_bus_master(controller->device, false);
+	if (master_result != 0)
+		result = EIO;
+
+	/* Closes the epoch's receive path. */
+	enabled = spin_lock_irqsave(&controller->interrupt_lock);
+
+	controller->receive_enabled = 0U;
+	controller->irq_latched = 0U;
+	controller->split_bound = 0U;
+
+	spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
+
+	/* Reports the failure. */
+	return -1;
+}
+
 /* Copies one exact event before returning its DMA buffer to firmware. */
 static int
 iwifi_pci_receive_event(
@@ -2603,7 +2991,8 @@ iwifi_pci_receive_event(
 		result = -1;
 		if (controller->receive_enabled &&
 		    generation != 0U &&
-		    controller->active_dma != NULL) {
+		    (controller->active_dma != NULL ||
+		     controller->split_bound)) {
 			result = 0;
 		}
 
@@ -2797,7 +3186,8 @@ iwifi_pci_interrupt_drain(
 
 	/* Masks every cause of a routed vector. */
 	disable_result = INTEL_WIFI_TRANS_OK;
-	if (controller->transport.msix_configured &&
+	if ((controller->transport.msix_configured ||
+	     controller->split_bound) &&
 	    (controller->irq_established || controller->irq_allocated)) {
 		disable_result = drv_intel_wifi_trans_disable_interrupts(
 			&controller->trans);
@@ -2831,6 +3221,7 @@ iwifi_pci_interrupt_drain(
 	if (result == 0) {
 		enabled = spin_lock_irqsave(&controller->interrupt_lock);
 		controller->active_dma = NULL;
+		controller->split_bound = 0U;
 		spin_unlock_irqrestore(&controller->interrupt_lock, enabled);
 	}
 
@@ -3041,6 +3432,10 @@ static int
 iwifi_pci_scan_initialize(
 	struct iwifi_pci_controller *controller)
 {
+	struct intel_wifi_command_transaction *commands;
+	const struct intel_wifi_protocol_nvm *nvm;
+	const struct intel_wifi_runtime_mcc *country;
+	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_runtime_mcc mcc;
 	struct wlan_scan_profile profile;
 	int validate_result;
@@ -3048,24 +3443,39 @@ iwifi_pci_scan_initialize(
 
 	/* Refuses a controller whose operational firmware is not running. */
 	if (controller == NULL ||
-	    !controller->runtime_initialized ||
-	    controller->runtime_start.state !=
-		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING ||
 	    controller->hardware_epoch == 0U ||
 	    controller->net_device == NULL) {
 		return EINVAL;
 	}
+	commands = iwifi_pci_running_commands(controller);
+	api = iwifi_pci_running_api(controller);
+	if (commands == NULL || api == NULL)
+		return EINVAL;
 
 	/* Clears the country answer. */
 	kern_memset(&mcc, 0, sizeof(mcc));
 
-	/* Takes the country answer and requires the receive versions. */
-	result = drv_intel_wifi_runtime_start_mcc(&controller->runtime_start,
-						   &mcc);
+	/*
+	 * Takes the NVM and the country answer of the running image: the
+	 * two-image coordinator's (no answer when the image decides no country)
+	 * or the operational start's.
+	 */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		nvm = &controller->boot_split.nvm.nvm;
+		country = NULL;
+		if (controller->boot_split.mcc_valid)
+			country = &controller->boot_split.mcc;
+		result = INTEL_WIFI_RUNTIME_START_OK;
+	} else {
+		nvm = &controller->runtime_start.nvm;
+		country = &mcc;
+		result = drv_intel_wifi_runtime_start_mcc(
+			&controller->runtime_start, &mcc);
+	}
+
+	/* Requires the receive command versions. */
 	if (result == INTEL_WIFI_RUNTIME_START_OK) {
-		/* Requires the receive command versions. */
-		validate_result = drv_intel_wifi_rx_validate(
-			&controller->runtime_start.api);
+		validate_result = drv_intel_wifi_rx_validate(api);
 		if (validate_result == INTEL_WIFI_RX_OK)
 			result = INTEL_WIFI_SCAN_SESSION_OK;
 		else
@@ -3077,11 +3487,8 @@ iwifi_pci_scan_initialize(
 	/* Initializes the scan session. */
 	if (result == INTEL_WIFI_SCAN_SESSION_OK) {
 		result = drv_intel_wifi_scan_session_init(
-			&controller->scan_session,
-			&controller->runtime_start.commands,
-			&controller->runtime_start.api,
-			&controller->runtime_start.nvm, &mcc,
-			controller->net_device->hwaddr,
+			&controller->scan_session, commands, api, nvm,
+			country, controller->net_device->hwaddr,
 			controller->hardware_epoch);
 	}
 
@@ -3238,6 +3645,7 @@ iwifi_pci_scan_clear(
 			sizeof(controller->bss_published_cache));
 	iwifi_pci_scrub(controller->runtime_frame,
 			sizeof(controller->runtime_frame));
+	iwifi_pci_scrub(&controller->rx_phy, sizeof(controller->rx_phy));
 }
 
 /* Drops an unpublished scan generation without touching the last snapshot. */
@@ -3366,6 +3774,9 @@ iwifi_pci_scan_command_dispatch(
 			&controller->scan_session, bytes, length,
 			controller->hardware_epoch, now);
 		if (result == INTEL_WIFI_SCAN_SESSION_OK) {
+			/* Starts the channel's dwell for the scan trace. */
+			iwifi_pci_scan_heard_start(controller, now);
+
 			/*
 			 * This report only latches under station->lock and
 			 * wakes the worker; unlike TX completion, it cannot
@@ -3479,6 +3890,9 @@ iwifi_pci_scan_notification_dispatch(
 
 	/* Advances the common channel only after a validated firmware event. */
 	if (result == INTEL_WIFI_SCAN_SESSION_COMPLETE) {
+		/* Ends the channel's dwell for the scan trace. */
+		iwifi_pci_scan_heard_complete(controller, now);
+
 		/* A refused report is a scan failure. */
 		report_result = wlan_station_report_scan_channel_complete(
 			controller->station,
@@ -3508,12 +3922,337 @@ iwifi_pci_scan_notification_dispatch(
 	return 0;
 }
 
+/*
+ * Logs the 2.4 GHz counts of the scan being counted, once: for each channel
+ * scanned or heard, chN=dwell-ms/frames/decoded/dropped, where frames are the
+ * frame notifications that arrived while the channel was scanned, decoded
+ * those that gave a beacon or probe response, and dropped those the decoder
+ * refused (a bad check sequence among them).
+ */
+static void
+iwifi_pci_scan_heard_flush(
+	struct iwifi_pci_controller *controller)
+{
+	char line[400];
+	size_t used;
+	unsigned index;
+	int length;
+
+	/* Nothing to log, or already logged, or the trace is off. */
+	if (!INTEL_WIFI_SCAN_TRACE || !controller->scan_heard_pending)
+		return;
+	controller->scan_heard_pending = 0U;
+
+	/* Adds one field per channel with a dwell or a frame, while the line has room. */
+	used = 0U;
+	line[0] = '\0';
+	for (index = 0U; index < IWIFI_PCI_SCAN_HEARD_CHANNELS; index++) {
+		/* A channel neither scanned nor heard has no field. */
+		if (controller->scan_heard_dwell_us[index] == 0U &&
+		    controller->scan_heard_frames[index] == 0U) {
+			continue;
+		}
+
+		/* Formats the field after the ones before it. */
+		length = kern_snprintf(line + used, sizeof(line) - used,
+				       " ch%u=%u/%u/%u/%u", index + 1U,
+				       (unsigned)(controller->scan_heard_dwell_us[index] / 1000U),
+				       (unsigned)controller->scan_heard_frames[index],
+				       (unsigned)controller->scan_heard_decoded[index],
+				       (unsigned)controller->scan_heard_failed[index]);
+
+		/* A field that does not fit ends the line. */
+		if (length < 0 || (size_t)length >= sizeof(line) - used)
+			break;
+		used += (size_t)length;
+	}
+
+	/* Writes the line. */
+	kern_logf("intel-wifi: scan 2.4GHz generation=%llu dwell-ms/frames/decoded/dropped:%s\n",
+		  (unsigned long long)controller->scan_heard_generation, line);
+}
+
+/*
+ * Notes the start of a channel's dwell (its request acknowledged at NOW).  A
+ * new scan first logs the counts of the one before; a 5 GHz channel logs the
+ * 2.4 GHz counts of its scan, which are complete by then.
+ */
+static void
+iwifi_pci_scan_heard_start(
+	struct iwifi_pci_controller *controller,
+	uint64_t now)
+{
+	uint64_t generation;
+	uint8_t channel;
+
+	/* The counts are kept only for the trace. */
+	if (!INTEL_WIFI_SCAN_TRACE)
+		return;
+
+	/* A new scan logs the last counts and starts its own. */
+	generation = controller->scan_session.common_generation;
+	if (controller->scan_heard_generation != generation) {
+		/* Logs the counts of the scan before. */
+		iwifi_pci_scan_heard_flush(controller);
+
+		/* Clears the counts for the new scan. */
+		kern_memset(controller->scan_heard_dwell_us, 0,
+			    sizeof(controller->scan_heard_dwell_us));
+		kern_memset(controller->scan_heard_frames, 0,
+			    sizeof(controller->scan_heard_frames));
+		kern_memset(controller->scan_heard_decoded, 0,
+			    sizeof(controller->scan_heard_decoded));
+		kern_memset(controller->scan_heard_failed, 0,
+			    sizeof(controller->scan_heard_failed));
+		controller->scan_heard_generation = generation;
+	}
+
+	/* A 5 GHz channel: the 2.4 GHz part of the scan is over. */
+	channel = controller->scan_session.channel;
+	if (channel == 0U || channel > IWIFI_PCI_SCAN_HEARD_CHANNELS) {
+		/* Logs the 2.4 GHz counts of the scan. */
+		iwifi_pci_scan_heard_flush(controller);
+		controller->scan_heard_started = 0U;
+		return;
+	}
+
+	/* Starts the dwell; the counts are logged later. */
+	controller->scan_heard_start_us = now;
+	controller->scan_heard_started = 1U;
+	controller->scan_heard_pending = 1U;
+}
+
+/* Notes the end of a 2.4 GHz channel's dwell (its completion at NOW). */
+static void
+iwifi_pci_scan_heard_complete(
+	struct iwifi_pci_controller *controller,
+	uint64_t now)
+{
+	uint64_t dwell;
+	uint8_t channel;
+
+	/* The dwell is kept only for the trace. */
+	if (!INTEL_WIFI_SCAN_TRACE)
+		return;
+
+	/* Only a dwell that was started in this scan, on a 2.4 GHz channel. */
+	channel = controller->scan_session.channel;
+	if (!controller->scan_heard_started ||
+	    controller->scan_heard_generation !=
+		    controller->scan_session.common_generation ||
+	    channel == 0U || channel > IWIFI_PCI_SCAN_HEARD_CHANNELS) {
+		return;
+	}
+	controller->scan_heard_started = 0U;
+
+	/* Keeps the dwell, at least 1 us so that the channel shows. */
+	dwell = 1U;
+	if (now > controller->scan_heard_start_us)
+		dwell = now - controller->scan_heard_start_us;
+	if (dwell > UINT32_MAX)
+		dwell = UINT32_MAX;
+	controller->scan_heard_dwell_us[channel - 1U] = (uint32_t)dwell;
+}
+
+/*
+ * Counts a frame notification of a running scan on its 2.4 GHz channel, and
+ * names the BSSID of a decoded beacon or probe response (MPDU) the first
+ * time the epoch hears it: the channel scanned, the PHY's channel, flags and
+ * rate word, the signal, the frame control and the length.  RESULT is the
+ * decoder's; MPDU is NULL for a frame that is not a beacon or probe
+ * response.  No frame body is logged.
+ */
+static void
+iwifi_pci_scan_heard_frame(
+	struct iwifi_pci_controller *controller,
+	int result,
+	const struct intel_wifi_rx_delivery *mpdu)
+{
+	const uint8_t *bssid;
+	unsigned channel;
+	unsigned index;
+	uint16_t frame_control;
+	int compared;
+
+	/* Only a running scan's frames, and only for the trace. */
+	if (!INTEL_WIFI_SCAN_TRACE || !controller->scan_initialized ||
+	    controller->scan_session.phase != INTEL_WIFI_SCAN_SESSION_RUNNING)
+		return;
+
+	/* Counts the frame on the 2.4 GHz channel being scanned. */
+	channel = controller->scan_session.channel;
+	if (channel != 0U && channel <= IWIFI_PCI_SCAN_HEARD_CHANNELS &&
+	    controller->scan_heard_generation ==
+		    controller->scan_session.common_generation) {
+		index = channel - 1U;
+		if (controller->scan_heard_frames[index] < UINT16_MAX)
+			controller->scan_heard_frames[index]++;
+		if (result != INTEL_WIFI_RX_OK &&
+		    controller->scan_heard_failed[index] < UINT16_MAX)
+			controller->scan_heard_failed[index]++;
+		if (result == INTEL_WIFI_RX_OK && mpdu != NULL &&
+		    controller->scan_heard_decoded[index] < UINT16_MAX)
+			controller->scan_heard_decoded[index]++;
+	}
+
+	/* Only a decoded beacon or probe response names its BSSID. */
+	if (result != INTEL_WIFI_RX_OK || mpdu == NULL || mpdu->length < 22U)
+		return;
+
+	/* A new epoch names every BSSID again. */
+	if (controller->scan_heard_epoch != controller->hardware_epoch) {
+		controller->scan_heard_epoch = controller->hardware_epoch;
+		controller->scan_heard_bssid_count = 0U;
+	}
+
+	/* Looks for the BSSID among those already named. */
+	bssid = mpdu->frame + 16U;
+	for (index = 0U; index < controller->scan_heard_bssid_count; index++) {
+		/* Compares the BSSID with a named one. */
+		compared = kern_memcmp(controller->scan_heard_bssid[index], bssid, 6U);
+		if (compared == 0)
+			return;
+	}
+
+	/* A full table names no more. */
+	if (controller->scan_heard_bssid_count >= IWIFI_PCI_SCAN_HEARD_BSSID_MAX)
+		return;
+
+	/* Keeps the BSSID as named. */
+	kern_memcpy(controller->scan_heard_bssid[
+			    controller->scan_heard_bssid_count], bssid, 6U);
+	controller->scan_heard_bssid_count++;
+
+	/* Writes the first sighting. */
+	frame_control = (uint16_t)((uint16_t)mpdu->frame[0U] |
+				   ((uint16_t)mpdu->frame[1U] << 8));
+	kern_logf("intel-wifi: scan heard bssid=%02x:%02x:%02x:%02x:%02x:%02x "
+		  "scan-channel=%u channel=%u rssi=%d rate=%08x phy-flags=%04x "
+		  "frame-control=%04x length=%u generation=%llu\n",
+		  (unsigned)bssid[0], (unsigned)bssid[1], (unsigned)bssid[2],
+		  (unsigned)bssid[3], (unsigned)bssid[4], (unsigned)bssid[5],
+		  channel, (unsigned)mpdu->channel, (int)mpdu->rssi_dbm,
+		  (unsigned)controller->rx_phy.rate_flags,
+		  (unsigned)controller->rx_phy.phy_flags, (unsigned)frame_control,
+		  (unsigned)mpdu->length,
+		  (unsigned long long)controller->scan_session.common_generation);
+}
+
+/*
+ * Logs a receive notification dropped during a running scan.
+ *
+ * For the 8000 family's frame notification, a frame whose check sequence
+ * failed is not logged (noise); any other drop is logged once per address 3
+ * (the BSSID of a beacon) and scan, for at most eight of them, with the
+ * result, the frame control, the lengths and the status word.  Other
+ * layouts log the first drop of each result per scan.  No frame body is
+ * logged.
+ */
+static void
+iwifi_pci_scan_drop_log(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_protocol_message *message,
+	int result)
+{
+	const struct intel_wifi_fw_api *api;
+	const uint8_t *frame;
+	uint8_t bssid[6];
+	uint32_t status;
+	uint32_t bit;
+	unsigned frame_control;
+	unsigned frame_length;
+	unsigned index;
+	int pair;
+
+	/* Only a running scan's drops are logged. */
+	if (!controller->scan_initialized ||
+	    controller->scan_session.phase !=
+		    INTEL_WIFI_SCAN_SESSION_RUNNING) {
+		return;
+	}
+
+	/* A new scan logs again. */
+	if (controller->scan_drop_generation !=
+	    controller->scan_session.common_generation) {
+		controller->scan_drop_generation =
+			controller->scan_session.common_generation;
+		controller->scan_drop_logged = 0U;
+		controller->scan_drop_bssid_count = 0U;
+	}
+
+	/* Reads the frame head and status of an 8000 family notification. */
+	kern_memset(bssid, 0, sizeof(bssid));
+	frame_control = 0U;
+	frame_length = 0U;
+	status = 0U;
+	pair = 0;
+	api = iwifi_pci_running_api(controller);
+	if (api != NULL && api->rx_layout == INTEL_WIFI_FWAPI_RX_PHY_PAIR &&
+	    message->payload != NULL &&
+	    message->payload_length >= INTEL_WIFI_RX_PAIR_HEAD_SIZE + 22U) {
+		pair = 1;
+		frame = message->payload + INTEL_WIFI_RX_PAIR_HEAD_SIZE;
+		frame_length = (unsigned)message->payload[0] |
+			       ((unsigned)message->payload[1] << 8);
+		frame_control = (unsigned)frame[0] | ((unsigned)frame[1] << 8);
+		kern_memcpy(bssid, frame + 16U, sizeof(bssid));
+		if ((size_t)frame_length + INTEL_WIFI_RX_PAIR_HEAD_SIZE +
+			    INTEL_WIFI_RX_PAIR_STATUS_SIZE <=
+		    message->payload_length) {
+			status = (uint32_t)frame[frame_length] |
+				 ((uint32_t)frame[frame_length + 1U] << 8) |
+				 ((uint32_t)frame[frame_length + 2U] << 16) |
+				 ((uint32_t)frame[frame_length + 3U] << 24);
+		}
+	}
+
+	/* A frame of the 8000 family: once per BSSID, not for a bad check. */
+	if (pair) {
+		if ((status & IWIFI_PCI_RX_CHECK_FCS_GOOD) == 0U)
+			return;
+		for (index = 0U; index < controller->scan_drop_bssid_count;
+		     index++) {
+			if (kern_memcmp(controller->scan_drop_bssid[index], bssid,
+					sizeof(bssid)) == 0) {
+				return;
+			}
+		}
+		if (controller->scan_drop_bssid_count >=
+		    IWIFI_PCI_SCAN_DROP_BSSID_MAX) {
+			return;
+		}
+		kern_memcpy(controller->scan_drop_bssid[
+				    controller->scan_drop_bssid_count],
+			    bssid, sizeof(bssid));
+		controller->scan_drop_bssid_count++;
+	} else {
+		/* Another layout: the first drop of each result. */
+		if (result < 0 || result >= 32)
+			return;
+		bit = 1U << (unsigned)result;
+		if ((controller->scan_drop_logged & bit) != 0U)
+			return;
+		controller->scan_drop_logged |= bit;
+	}
+
+	/* Writes the drop. */
+	kern_logf("intel-wifi: scan frame dropped result=%d group=%u "
+		  "opcode=%02x payload=%u frame-length=%u frame-control=%04x "
+		  "status=%08x bssid=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		  result, (unsigned)message->group, (unsigned)message->opcode,
+		  (unsigned)message->payload_length, frame_length, frame_control,
+		  (unsigned)status, (unsigned)bssid[0], (unsigned)bssid[1],
+		  (unsigned)bssid[2], (unsigned)bssid[3], (unsigned)bssid[4],
+		  (unsigned)bssid[5]);
+}
+
 /* Normalizes MPDU v5, reports scan frames, and dispatches connection frames. */
 static int
 iwifi_pci_rx_dispatch(
 	struct iwifi_pci_controller *controller,
 	const struct intel_wifi_protocol_message *message)
 {
+	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_bss_entry bss_entry;
 	struct intel_wifi_rx_delivery mpdu;
 	uint16_t frame_control;
@@ -3527,9 +4266,27 @@ iwifi_pci_rx_dispatch(
 	kern_memset(&mpdu, 0, sizeof(mpdu));
 	iwifi_pci_scrub(controller->runtime_frame,
 			sizeof(controller->runtime_frame));
-	result = drv_intel_wifi_rx_mpdu_decode(
-		message, controller->hardware_epoch, controller->runtime_frame,
-		sizeof(controller->runtime_frame), &mpdu);
+	api = iwifi_pci_running_api(controller);
+	if (api != NULL && api->rx_layout == INTEL_WIFI_FWAPI_RX_PHY_PAIR) {
+		/* The 8000 family: the frame of the last PHY notification. */
+		result = drv_intel_wifi_rx_mpdu_decode_pair(
+			message, controller->hardware_epoch,
+			&controller->rx_phy, controller->runtime_frame,
+			sizeof(controller->runtime_frame), &mpdu);
+	} else if (api != NULL &&
+		   api->rx_layout == INTEL_WIFI_FWAPI_RX_DESCRIPTOR_48) {
+		/* The 9000 family: the 48-byte descriptor. */
+		result = drv_intel_wifi_rx_mpdu_decode_48(
+			message, controller->hardware_epoch,
+			controller->runtime_frame,
+			sizeof(controller->runtime_frame), &mpdu);
+	} else {
+		/* The 64-byte descriptor of the newer images. */
+		result = drv_intel_wifi_rx_mpdu_decode(
+			message, controller->hardware_epoch,
+			controller->runtime_frame,
+			sizeof(controller->runtime_frame), &mpdu);
+	}
 	if (result != INTEL_WIFI_RX_OK) {
 		/*
 		 * A malformed or unsupported over-the-air frame is local to
@@ -3539,6 +4296,10 @@ iwifi_pci_rx_dispatch(
 		iwifi_pci_scrub(controller->runtime_frame,
 				sizeof(controller->runtime_frame));
 
+		/* Logs the first drop of each result during a scan. */
+		iwifi_pci_scan_drop_log(controller, message, result);
+		iwifi_pci_scan_heard_frame(controller, result, NULL);
+
 		/* Succeeded: the frame is dropped. */
 		return 0;
 	}
@@ -3547,6 +4308,13 @@ iwifi_pci_rx_dispatch(
 	frame_control = (uint16_t)((uint16_t)mpdu.frame[0U] |
 				   ((uint16_t)mpdu.frame[1U] << 8));
 	subtype = frame_control & 0x00f0U;
+
+	/* Counts the frame of a running scan for the scan trace. */
+	if ((frame_control & 0x000cU) == 0U &&
+	    (subtype == 0x0080U || subtype == 0x0050U))
+		iwifi_pci_scan_heard_frame(controller, INTEL_WIFI_RX_OK, &mpdu);
+	else
+		iwifi_pci_scan_heard_frame(controller, INTEL_WIFI_RX_OK, NULL);
 
 	/* Hands a beacon or probe response of a running scan to the scan. */
 	if (controller->scan_initialized &&
@@ -3687,6 +4455,7 @@ iwifi_pci_runtime_event_dispatch(
 	struct intel_wifi_protocol_message message;
 	uint64_t now;
 	int tx_event;
+	int legacy;
 	int result;
 
 	/* Refuses missing arguments and an event of another epoch or length. */
@@ -3714,9 +4483,20 @@ iwifi_pci_runtime_event_dispatch(
 	if (result != 0)
 		return EIO;
 
+	/* Notes whether the device runs the older images' commands. */
+	legacy = 0;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT)
+		legacy = 1;
+
 	/* Hands a transmit event to the transmit ring. */
 	tx_event = iwifi_pci_tx_event(&decoded);
 	if (tx_event) {
+		/* An older image's response keeps its wire family. */
+		if (legacy) {
+			message.group = decoded.flags &
+				(uint8_t)~INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK;
+		}
+
 		/* Reports a failed dispatch. */
 		result = iwifi_pci_tx_dispatch(controller, &message);
 		if (result != 0)
@@ -3738,8 +4518,13 @@ iwifi_pci_runtime_event_dispatch(
 		return 0;
 	}
 
-	/* Hands a scan notification to the scan session. */
-	if (message.group == INTEL_WIFI_SCAN_FAMILY_CLASSIC &&
+	/*
+	 * Hands a scan notification to the scan session; an older image may
+	 * send it in either classic family.
+	 */
+	if ((message.group == INTEL_WIFI_SCAN_FAMILY_CLASSIC ||
+	     (legacy &&
+	      message.group == INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE)) &&
 	    (message.opcode == INTEL_WIFI_SCAN_FINISHED_OPCODE ||
 	     message.opcode == INTEL_WIFI_SCAN_PASS_FINISHED_OPCODE)) {
 		/* Reports a failed dispatch. */
@@ -3749,6 +4534,24 @@ iwifi_pci_runtime_event_dispatch(
 			return result;
 
 		/* Succeeded. */
+		return 0;
+	}
+
+	/*
+	 * Keeps an 8000-family PHY notification for the frame after it; one
+	 * that does not decode leaves the frame without radio information,
+	 * which drops it.
+	 */
+	if (legacy &&
+	    message.group == INTEL_WIFI_RX_FRAME_FAMILY &&
+	    message.opcode == INTEL_WIFI_RX_PHY_OPCODE) {
+		result = drv_intel_wifi_rx_phy_decode(
+			&message, controller->hardware_epoch,
+			&controller->rx_phy);
+		if (result != INTEL_WIFI_RX_OK)
+			controller->rx_phy.valid = 0U;
+
+		/* Succeeded: an over-the-air notification is local to it. */
 		return 0;
 	}
 
@@ -3764,9 +4567,18 @@ iwifi_pci_runtime_event_dispatch(
 		return 0;
 	}
 
-	/* Hands a time reservation notice to the association session. */
-	if (message.group == INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP &&
-	    message.opcode == INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_OPCODE &&
+	/*
+	 * Hands a time reservation notice to the association session: the
+	 * newer images' in the MAC configuration family, the older images'
+	 * time event notice in the classic family.
+	 */
+	if (((!legacy &&
+	      message.group == INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP &&
+	      message.opcode ==
+		      INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_OPCODE) ||
+	     (legacy &&
+	      message.group == INTEL_WIFI_ASSOC_FAMILY_CLASSIC &&
+	      message.opcode == INTEL_WIFI_ASSOC_LEGACY_TIME_NOTICE_OPCODE)) &&
 	    controller->association_initialized) {
 		/* An expired, ignored, repeated or stale notice is accepted. */
 		result = drv_intel_wifi_assoc_session_event_accept(
@@ -4113,6 +4925,7 @@ static void
 iwifi_pci_firmware_error_dump(
 	struct iwifi_pci_controller *controller)
 {
+	const struct intel_wifi_protocol_alive *alive;
 	uint32_t lmac[IWIFI_LMAC_ERROR_WORD_COUNT];
 	uint32_t umac[IWIFI_UMAC_ERROR_WORD_COUNT];
 	uint32_t lmac_address;
@@ -4125,13 +4938,13 @@ iwifi_pci_firmware_error_dump(
 		return;
 
 	/* The tables are known only from a healthy ALIVE. */
-	if (!controller->runtime_start.alive_accepted ||
-	    controller->runtime_start.alive.status !=
-		    INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY) {
+	alive = iwifi_pci_running_alive(controller);
+	if (alive == NULL ||
+	    alive->status != INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY) {
 		kern_logf("intel-wifi: firmware error table unavailable "
 			   "alive=%u status=%04x\n",
-			   (unsigned)controller->runtime_start.alive_accepted,
-			   controller->runtime_start.alive.status);
+			   (unsigned)(alive != NULL),
+			   alive != NULL ? alive->status : 0U);
 
 		/* Nothing can be read. */
 		return;
@@ -4140,9 +4953,8 @@ iwifi_pci_firmware_error_dump(
 	/* Reads both tables. */
 	kern_memset(lmac, 0, sizeof(lmac));
 	kern_memset(umac, 0, sizeof(umac));
-	lmac_address =
-		controller->runtime_start.alive.lmac[0].error_log_address;
-	umac_address = controller->runtime_start.alive.umac.upper_error_log_address &
+	lmac_address = alive->lmac[0].error_log_address;
+	umac_address = alive->umac.upper_error_log_address &
 		       ~IWIFI_SRAM_POINTER_TAG_BITS;
 	lmac_result = iwifi_pci_sram_read_locked(controller, lmac_address, lmac,
 						 IWIFI_LMAC_ERROR_WORD_COUNT);
@@ -4179,6 +4991,82 @@ iwifi_pci_firmware_error_dump(
 }
 
 /*
+ * The firmware layouts of the running operational image: the two-image
+ * coordinator's while its runtime image runs, the operational start's while
+ * its image runs; NULL when no operational image runs.
+ */
+static const struct intel_wifi_fw_api *
+iwifi_pci_running_api(
+	const struct iwifi_pci_controller *controller)
+{
+	/* A two-image device runs on the coordinator's image. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		if (controller->boot_split.state !=
+		    INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING) {
+			return NULL;
+		}
+		return &controller->boot_split.api;
+	}
+
+	/* A unified device runs on the operational start's image. */
+	if (!controller->runtime_initialized ||
+	    controller->runtime_start.state !=
+		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING) {
+		return NULL;
+	}
+	return &controller->runtime_start.api;
+}
+
+/*
+ * The command transaction of the running operational image, or NULL when no
+ * operational image runs or its transaction is not set up.
+ */
+static struct intel_wifi_command_transaction *
+iwifi_pci_running_commands(
+	struct iwifi_pci_controller *controller)
+{
+	/* A two-image device sends through the coordinator's transaction. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		if (controller->boot_split.state !=
+			    INTEL_WIFI_BOOT_SPLIT_STATE_RUNNING ||
+		    !controller->boot_split.commands.initialized) {
+			return NULL;
+		}
+		return &controller->boot_split.commands;
+	}
+
+	/* A unified device sends through the operational start's. */
+	if (!controller->runtime_initialized ||
+	    controller->runtime_start.state !=
+		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING ||
+	    !controller->runtime_start.commands_initialized) {
+		return NULL;
+	}
+	return &controller->runtime_start.commands;
+}
+
+/*
+ * The ALIVE of the running operational image, which names its error tables,
+ * or NULL when none was accepted.
+ */
+static const struct intel_wifi_protocol_alive *
+iwifi_pci_running_alive(
+	const struct iwifi_pci_controller *controller)
+{
+	/* A two-image device: the runtime image's ALIVE. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		if (!controller->boot_split.runtime_alive_valid)
+			return NULL;
+		return &controller->boot_split.runtime_alive;
+	}
+
+	/* A unified device: the operational start's ALIVE. */
+	if (!controller->runtime_start.alive_accepted)
+		return NULL;
+	return &controller->runtime_start.alive;
+}
+
+/*
  * Performs one exact synchronous command while lifecycle_lock owns the
  * transport.  Asynchronous notifications are copied to a bounded queue and
  * dispatched only after the outer common callback has unwound; only the
@@ -4203,6 +5091,8 @@ iwifi_pci_direct_command(
 	uint8_t event_group;
 	uint64_t slot_address;
 	struct intel_wifi_boot_received_event received;
+	struct intel_wifi_command_transaction *commands;
+	struct intel_wifi_trans_gen1 *gen1;
 	struct intel_wifi_command_handle handle;
 	struct intel_wifi_command_entry *entry;
 	struct intel_wifi_event decoded;
@@ -4220,25 +5110,21 @@ iwifi_pci_direct_command(
 	int result;
 	int unlock_result;
 
-	/*
-	 * Refuses missing arguments and a controller whose operational
-	 * firmware is not running.
-	 */
+	/* Refuses missing arguments. */
 	if (controller == NULL ||
 	    request == NULL ||
 	    response_length == NULL ||
-	    (response_capacity != 0U && response == NULL) ||
-	    !controller->runtime_initialized ||
-	    !controller->runtime_active ||
-	    controller->runtime_start.state !=
-		    INTEL_WIFI_RUNTIME_START_STATE_RUNNING ||
-	    !controller->runtime_start.commands_initialized) {
+	    (response_capacity != 0U && response == NULL)) {
 		return EBUSY;
 	}
 
+	/* Refuses a controller whose operational firmware is not running. */
+	commands = iwifi_pci_running_commands(controller);
+	if (commands == NULL || !controller->runtime_active)
+		return EBUSY;
+
 	/* Refuses a second command while one is outstanding. */
-	pending_count = drv_intel_wifi_command_pending_count(
-		&controller->runtime_start.commands);
+	pending_count = drv_intel_wifi_command_pending_count(commands);
 	if (pending_count != 0U)
 		return EBUSY;
 	*response_length = 0U;
@@ -4276,13 +5162,11 @@ iwifi_pci_direct_command(
 	command_submitted = 0;
 
 	/* Submits the command and keeps its pending record. */
-	result = drv_intel_wifi_command_submit(
-		&controller->runtime_start.commands, request, now_us,
-		timeout_us, &handle);
+	result = drv_intel_wifi_command_submit(commands, request, now_us,
+						timeout_us, &handle);
 	if (result == INTEL_WIFI_COMMAND_OK) {
 		command_submitted = 1;
-		entry = &controller->runtime_start.commands
-				 .entry[handle.token.index];
+		entry = &commands->entry[handle.token.index];
 		pending = entry->pending;
 		result = 0;
 	} else {
@@ -4393,7 +5277,7 @@ iwifi_pci_direct_command(
 		/* Completes the command with its answer. */
 		length = 0U;
 		result = drv_intel_wifi_command_complete(
-			&controller->runtime_start.commands,
+			commands,
 			controller->runtime_event, received.length,
 			controller->hardware_epoch, response,
 			response_capacity, &length);
@@ -4476,17 +5360,37 @@ iwifi_pci_direct_command(
 		iwifi_pci_firmware_error_dump(controller);
 	}
 
+	/* Names the bound a timed-out command ran out of. */
+	if (index == IWIFI_DIRECT_EVENT_LIMIT)
+		reason = "event-limit";
+	else
+		reason = "deadline";
+
+	/* Logs a first-generation timeout with its queues' state. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (result == ETIMEDOUT && command_submitted && gen1 != NULL) {
+		kern_logf("intel-wifi: command timeout opcode=%02x group=%02x "
+			   "token=%u events=%u reason=%s "
+			   "int=%08x fh-int=%08x rx-read=%u rx-write=%u "
+			   "cmd-read=%u cmd-write=%u cmd-used=%u\n",
+			   (unsigned)request->command.opcode,
+			   (unsigned)request->command.group,
+			   (unsigned)handle.token.index, index, reason,
+			   controller->command_raw_fh_causes,
+			   controller->command_raw_hw_causes,
+			   (unsigned)gen1->rx_read, (unsigned)gen1->rx_write,
+			   (unsigned)gen1->command.read_ptr,
+			   (unsigned)gen1->command.write_ptr,
+			   (unsigned)gen1->command.used);
+	}
+
 	/* Logs a timed-out command with the transport's state. */
-	if (result == ETIMEDOUT && command_submitted) {
-		/* Names the bound that ran out. */
+	if (result == ETIMEDOUT && command_submitted && gen1 == NULL) {
+		/* Names the ring slot of the command. */
 		slot_address = controller->transport.memory
 				       .command_slots_device_address +
 			       (uint64_t)handle.token.index *
 				       INTEL_WIFI_TRANSPORT_COMMAND_SLOT_SIZE;
-		if (index == IWIFI_DIRECT_EVENT_LIMIT)
-			reason = "event-limit";
-		else
-			reason = "deadline";
 		kern_logf(
 			"intel-wifi: command timeout opcode=%02x group=%02x "
 			"token=%u events=%u reason=%s slot-page=%03x "
@@ -4511,8 +5415,7 @@ iwifi_pci_direct_command(
 
 	/* Cancels a command that did not complete. */
 	if (result != 0 && command_submitted) {
-		(void)drv_intel_wifi_command_cancel(
-			&controller->runtime_start.commands, &handle);
+		(void)drv_intel_wifi_command_cancel(commands, &handle);
 	}
 
 	/* Releases the NIC; a failed release fails a successful command. */
@@ -4575,8 +5478,24 @@ iwifi_pci_assoc_exchange(
 		minimum = INTEL_WIFI_ASSOC_QUEUE_RESPONSE_SIZE;
 		maximum = INTEL_WIFI_ASSOC_QUEUE_RESPONSE_SIZE;
 	} else if (command->response_kind ==
-		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED) {
+		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED &&
+		   command->step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
+		   command->step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST) {
+		/* An older image's answer that is not read: at most 16 bytes. */
 		maximum = INTEL_WIFI_ASSOC_RESPONSE_MAX;
+	} else if (command->response_kind ==
+		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED) {
+		maximum = INTEL_WIFI_ASSOC_IGNORED_RESPONSE_MAX;
+	} else if (command->response_kind ==
+		   INTEL_WIFI_ASSOC_RESPONSE_STATION) {
+		/* An older image's station answer: one status word. */
+		minimum = 4U;
+		maximum = 4U;
+	} else if (command->response_kind ==
+		   INTEL_WIFI_ASSOC_RESPONSE_TIME_EVENT) {
+		/* An older image's time event answer. */
+		minimum = INTEL_WIFI_ASSOC_LEGACY_TIME_ANSWER_SIZE;
+		maximum = INTEL_WIFI_ASSOC_LEGACY_TIME_ANSWER_SIZE;
 	}
 
 	/* A queue addition must be the one the transmit ring builds. */
@@ -4713,6 +5632,102 @@ iwifi_pci_assoc_exchange(
 	return INTEL_WIFI_ASSOC_OK;
 }
 
+/*
+ * Starts a first-generation transmit queue for the association session
+ * before the firmware is told to enable it, and names the firmware epoch and
+ * the connection whose frames the data transmit path takes.
+ */
+static int
+iwifi_pci_assoc_queue_start(
+	void *argument,
+	uint8_t queue,
+	uint16_t *ssn)
+{
+	struct iwifi_pci_controller *controller;
+	struct intel_wifi_trans_gen1 *gen1;
+	uint16_t start;
+	int result;
+
+	/* Refuses missing arguments and a transport of another generation. */
+	controller = argument;
+	if (controller == NULL || ssn == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL || controller->connection_generation == 0U)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Starts the queue at the sequence number asked for, or one after. */
+	start = 0U;
+	result = drv_intel_wifi_trans_gen1_txq_enable(gen1, queue, *ssn, &start);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		kern_logf("intel-wifi: transmit queue %u start failed "
+			   "result=%d\n",
+			   (unsigned)queue, result);
+		return INTEL_WIFI_ASSOC_IO;
+	}
+
+	/* Takes the connection's frames on the running epoch. */
+	result = drv_intel_wifi_trans_gen1_tx_bind(
+		gen1, controller->hardware_epoch,
+		controller->connection_generation);
+	if (result != INTEL_WIFI_TRANS_OK)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Succeeded: the firmware sets the queue up from start. */
+	*ssn = start;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Stops a first-generation transmit queue for the association session's
+ * rollback, before the firmware is told to disable it.  The frames it still
+ * holds are dropped: their connection ends with the rollback, which also
+ * forgets their reports.  Once neither connection queue runs, the data
+ * transmit path takes no frame.
+ */
+static int
+iwifi_pci_assoc_queue_stop(
+	void *argument,
+	uint8_t queue)
+{
+	uint64_t cookies[INTEL_WIFI_GEN1_DATA_SLOTS];
+	struct iwifi_pci_controller *controller;
+	struct intel_wifi_trans_gen1 *gen1;
+	size_t count;
+	int result;
+
+	/* Refuses a missing controller and a transport of another generation. */
+	controller = argument;
+	if (controller == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Stops the queue and drops what it holds. */
+	count = 0U;
+	result = drv_intel_wifi_trans_gen1_txq_disable(
+		gen1, queue, cookies, INTEL_WIFI_GEN1_DATA_SLOTS, &count);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		kern_logf("intel-wifi: transmit queue %u stop failed "
+			   "result=%d\n",
+			   (unsigned)queue, result);
+		return INTEL_WIFI_ASSOC_IO;
+	}
+	if (count != 0U) {
+		kern_logf("intel-wifi: transmit queue %u stopped, %u frames "
+			   "dropped\n",
+			   (unsigned)queue, (unsigned)count);
+	}
+
+	/* The path takes no frame once neither connection queue runs. */
+	if (!drv_intel_wifi_tx_path_enabled(&controller->tx_path))
+		(void)drv_intel_wifi_trans_gen1_tx_bind(gen1, 0U, 0U);
+
+	/* Succeeded: the queue holds nothing more. */
+	return INTEL_WIFI_ASSOC_OK;
+}
+
 /* Maps the association session's results to errno values. */
 static int
 iwifi_pci_assoc_result_errno(
@@ -4839,6 +5854,7 @@ iwifi_pci_assoc_profile(
 	struct intel_wifi_bss_entry entry;
 	struct intel_wifi_tx_queue_config queue;
 	int present;
+	int legacy;
 	int result;
 
 	/*
@@ -4884,13 +5900,21 @@ iwifi_pci_assoc_profile(
 		return EIO;
 	kern_memset(&queue, 0, sizeof(queue));
 
-	/* Builds the management queue's addresses. */
-	result = drv_intel_wifi_tx_path_queue_add_build(
-		&controller->tx_path, IWIFI_PEER_SLOT,
-		INTEL_WIFI_TX_RING_MANAGEMENT_TID, &queue);
-	if (result != INTEL_WIFI_TX_RING_OK) {
-		result = iwifi_pci_tx_ring_result_errno(result);
-		return result;
+	/*
+	 * Builds the management queue's addresses; the older images' queues
+	 * belong to the host transport, which the session starts itself.
+	 */
+	legacy = 0;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT)
+		legacy = 1;
+	if (!legacy) {
+		result = drv_intel_wifi_tx_path_queue_add_build(
+			&controller->tx_path, IWIFI_PEER_SLOT,
+			INTEL_WIFI_TX_RING_MANAGEMENT_TID, &queue);
+		if (result != INTEL_WIFI_TX_RING_OK) {
+			result = iwifi_pci_tx_ring_result_errno(result);
+			return result;
+		}
 	}
 
 	/* Describes the addresses, the channel and the receive chains. */
@@ -4899,7 +5923,21 @@ iwifi_pci_assoc_profile(
 	kern_memcpy(profile->bssid, metadata.bssid, 6U);
 	profile->channel = metadata.channel;
 	profile->channel_width_mhz = INTEL_WIFI_ASSOC_CHANNEL_WIDTH_MHZ;
-	profile->rx_chain_mask = controller->runtime_start.nvm.rx_chain_mask;
+	if (legacy) {
+		/*
+		 * The older images also take the transmit chains and the
+		 * listen interval the association request announces; the
+		 * common WLAN layer announces one beacon interval.
+		 */
+		profile->rx_chain_mask =
+			controller->boot_split.nvm.nvm.rx_chain_mask;
+		profile->tx_chain_mask =
+			controller->boot_split.nvm.nvm.tx_chain_mask;
+		profile->listen_interval = IWIFI_LISTEN_INTERVAL;
+	} else {
+		profile->rx_chain_mask =
+			controller->runtime_start.nvm.rx_chain_mask;
+	}
 
 	/*
 	 * Preserve the mandatory 1 Mbps fallback bitmap used by the reference
@@ -4999,6 +6037,7 @@ iwifi_pci_connection_clear(
 			sizeof(controller->association));
 	iwifi_pci_scrub(&controller->keys, sizeof(controller->keys));
 	iwifi_pci_staged_key_clear(&controller->staged_pairwise_key);
+	iwifi_pci_tx_key_clear(controller);
 
 	/* Clears each staged group key. */
 	for (key_index = 0U; key_index < INTEL_WIFI_KEY_INDEX_LIMIT;
@@ -5232,6 +6271,7 @@ iwifi_pci_keys_remove_all(
 	uint8_t command[INTEL_WIFI_KEY_COMMAND_SIZE];
 	uint8_t index;
 	uint64_t generation;
+	size_t length;
 	int encode_result;
 	int result;
 
@@ -5264,14 +6304,15 @@ iwifi_pci_keys_remove_all(
 			kern_memset(command, 0, sizeof(command));
 
 			/* Sends a removal that encoded. */
-			encode_result = drv_intel_wifi_key_remove_encode(
-				controller->connection_generation,
-				generation, INTEL_WIFI_KEY_GROUP_KEY,
-				index, command);
+			encode_result = iwifi_pci_key_remove_encode(
+				controller, generation,
+				INTEL_WIFI_KEY_GROUP_KEY, index, command,
+				&length);
 			result = iwifi_pci_key_result_errno(encode_result);
 			if (result == 0) {
 				result = iwifi_pci_key_command(
-					controller, command, deadline_ticks);
+					controller, command, length,
+					deadline_ticks);
 			}
 
 			/* Clears the encoded removal. */
@@ -5294,15 +6335,20 @@ iwifi_pci_keys_remove_all(
 		if (generation != 0U) {
 			kern_memset(command, 0, sizeof(command));
 
+			/* The transmit path no longer takes the key. */
+			if (generation == controller->tx_key_generation)
+				iwifi_pci_tx_key_clear(controller);
+
 			/* Sends a removal that encoded. */
-			encode_result = drv_intel_wifi_key_remove_encode(
-				controller->connection_generation,
-				generation, INTEL_WIFI_KEY_PAIRWISE,
-				0U, command);
+			encode_result = iwifi_pci_key_remove_encode(
+				controller, generation,
+				INTEL_WIFI_KEY_PAIRWISE, 0U, command,
+				&length);
 			result = iwifi_pci_key_result_errno(encode_result);
 			if (result == 0) {
 				result = iwifi_pci_key_command(
-					controller, command, deadline_ticks);
+					controller, command, length,
+					deadline_ticks);
 			}
 
 			/* Clears the encoded removal. */
@@ -5318,49 +6364,163 @@ iwifi_pci_keys_remove_all(
 	return 0;
 }
 
-/* Issues one exact API89 key command; caller scrubs its payload. */
+/*
+ * Issues one exact key command of length bytes; caller scrubs its payload.
+ *
+ * The API 89 image's key command may be answered with one word that is not
+ * read.  The older images' station key command is answered with one status
+ * word, and anything but success is a failure.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_send_sta_key: the status of the older images' answer).
+ */
 static int
 iwifi_pci_key_command(
 	struct iwifi_pci_controller *controller,
 	const uint8_t *payload,
+	size_t length,
 	uint64_t deadline_ticks)
 {
 	struct intel_wifi_command_request request;
 	uint8_t response[4U];
+	uint32_t status;
 	size_t response_length;
+	int legacy;
 	int result;
 
 	/* Refuses missing arguments. */
 	if (controller == NULL || payload == NULL)
 		return EINVAL;
+	legacy = iwifi_pci_key_legacy(controller);
 
 	/* Describes the key command. */
 	kern_memset(&request, 0, sizeof(request));
-	request.command.group = INTEL_WIFI_KEY_FAMILY;
-	request.command.opcode = INTEL_WIFI_KEY_OPCODE;
+	if (legacy) {
+		/* The older images' station key command, in the classic group. */
+		request.command.group = INTEL_WIFI_ASSOC_FAMILY_CLASSIC;
+		request.command.opcode = INTEL_WIFI_KEY_LEGACY_OPCODE;
+		request.command.version = 0U;
+		request.payload = payload;
+		request.payload_length = length;
+		request.response_version = 0U;
+		request.minimum_response_length = sizeof(response);
+		request.maximum_response_length = sizeof(response);
+	} else {
+		request.command.group = INTEL_WIFI_KEY_FAMILY;
+		request.command.opcode = INTEL_WIFI_KEY_OPCODE;
 
-	/*
-	 * SEC_KEY layout is v1 in the command table; API89 wide headers use v0.
-	 */
-	request.command.version = INTEL_WIFI_KEY_WIRE_VERSION;
-	request.payload = payload;
-	request.payload_length = INTEL_WIFI_KEY_COMMAND_SIZE;
-	request.response_version = INTEL_WIFI_KEY_RESPONSE_VERSION;
-	request.minimum_response_length = 0U;
-	request.maximum_response_length = sizeof(response);
+		/*
+		 * SEC_KEY layout is v1 in the command table; API89 wide headers
+		 * use v0.
+		 */
+		request.command.version = INTEL_WIFI_KEY_WIRE_VERSION;
+		request.payload = payload;
+		request.payload_length = INTEL_WIFI_KEY_COMMAND_SIZE;
+		request.response_version = INTEL_WIFI_KEY_RESPONSE_VERSION;
+		request.minimum_response_length = 0U;
+		request.maximum_response_length = sizeof(response);
+	}
 
-	/* Sends the command and clears its answer. */
+	/* Sends the command and keeps the status of an older image's answer. */
 	kern_memset(response, 0, sizeof(response));
 	response_length = 0U;
 	result = iwifi_pci_direct_command(controller, &request, deadline_ticks,
 					  response, sizeof(response),
 					  &response_length, NULL, NULL);
+	status = iwifi_pci_get_le32(response);
 	iwifi_pci_scrub(response, sizeof(response));
 	if (result != 0)
 		return result;
 
+	/* Refuses an older image's answer that is not a success. */
+	if (legacy && status != INTEL_WIFI_KEY_LEGACY_SUCCESS) {
+		kern_logf("intel-wifi: key command refused status=%08x\n",
+			   (unsigned)status);
+		return EIO;
+	}
+
 	/* Succeeded: the firmware accepted the command. */
 	return 0;
+}
+
+/*
+ * Reports whether the device takes the older images' key command: 1 for a
+ * two-image device, 0 for the API 89 image.
+ */
+static int
+iwifi_pci_key_legacy(
+	const struct iwifi_pci_controller *controller)
+{
+	/* The two-image devices run the older images. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT)
+		return 1;
+	return 0;
+}
+
+/*
+ * Encodes the command that installs a key, for the access point's station
+ * of the older images, and reports its length.
+ */
+static int
+iwifi_pci_key_add_encode(
+	const struct iwifi_pci_controller *controller,
+	const struct intel_wifi_key_request *request,
+	uint8_t command[INTEL_WIFI_KEY_COMMAND_SIZE],
+	size_t *length)
+{
+	int result;
+
+	/* The older images' station key command. */
+	if (iwifi_pci_key_legacy(controller)) {
+		result = drv_intel_wifi_key_legacy_add_encode(
+			request, IWIFI_PEER_SLOT, command, length);
+		return result;
+	}
+
+	/* The API 89 image's key command. */
+	*length = INTEL_WIFI_KEY_COMMAND_SIZE;
+	result = drv_intel_wifi_key_add_encode(request, command);
+	return result;
+}
+
+/*
+ * Encodes the command that removes a key of the connection, for the access
+ * point's station of the older images, and reports its length.
+ */
+static int
+iwifi_pci_key_remove_encode(
+	const struct iwifi_pci_controller *controller,
+	uint64_t key_generation,
+	enum intel_wifi_key_kind kind,
+	uint8_t key_index,
+	uint8_t command[INTEL_WIFI_KEY_COMMAND_SIZE],
+	size_t *length)
+{
+	int result;
+
+	/* The older images' station key command. */
+	if (iwifi_pci_key_legacy(controller)) {
+		result = drv_intel_wifi_key_legacy_remove_encode(
+			kind, key_index, IWIFI_PEER_SLOT, command, length);
+		return result;
+	}
+
+	/* The API 89 image's key command. */
+	*length = INTEL_WIFI_KEY_COMMAND_SIZE;
+	result = drv_intel_wifi_key_remove_encode(
+		controller->connection_generation, key_generation, kind,
+		key_index, command);
+	return result;
+}
+
+/* Erases the pairwise key the transmit path of an older image keeps. */
+static void
+iwifi_pci_tx_key_clear(
+	struct iwifi_pci_controller *controller)
+{
+	/* Clears the key bytes and forgets its generation. */
+	iwifi_pci_scrub(controller->tx_key, sizeof(controller->tx_key));
+	controller->tx_key_generation = 0U;
 }
 
 /* Retains one replacement secret only until its checked activation barrier. */
@@ -5417,6 +6577,7 @@ iwifi_pci_staged_key_program(
 	uint64_t deadline_ticks)
 {
 	uint8_t command[INTEL_WIFI_KEY_COMMAND_SIZE];
+	size_t length;
 	int encode_result;
 	int result;
 
@@ -5430,13 +6591,26 @@ iwifi_pci_staged_key_program(
 	kern_memset(command, 0, sizeof(command));
 
 	/* Encodes the addition and sends it. */
-	encode_result = drv_intel_wifi_key_add_encode(&staged->request,
-						       command);
+	encode_result = iwifi_pci_key_add_encode(controller, &staged->request,
+						 command, &length);
 	result = iwifi_pci_key_result_errno(encode_result);
 	if (result == 0) {
 		staged->programmed = 1U;
-		result = iwifi_pci_key_command(controller, command,
+		result = iwifi_pci_key_command(controller, command, length,
 					       deadline_ticks);
+
+		/*
+		 * An older image's transmit path keeps the pairwise key the
+		 * firmware now holds, for the transmit commands.
+		 */
+		if (result == 0 &&
+		    iwifi_pci_key_legacy(controller) &&
+		    staged->request.kind == INTEL_WIFI_KEY_PAIRWISE) {
+			kern_memcpy(controller->tx_key, staged->request.key,
+				    sizeof(controller->tx_key));
+			controller->tx_key_generation =
+				staged->request.key_generation;
+		}
 
 		/*
 		 * Once ADD crossed the command transport boundary it is not
@@ -6034,7 +7208,8 @@ iwifi_pci_suspend(
 	busy = 0;
 	if (controller->net_opened ||
 	    controller->reopen_pending ||
-	    controller->active_dma != NULL) {
+	    controller->active_dma != NULL ||
+	    controller->split_bound) {
 		busy = 1;
 	}
 
@@ -6095,17 +7270,15 @@ iwifi_pci_open_locked(
 {
 	struct intel_wifi_protocol_command_table table;
 	struct intel_wifi_protocol_nvm nvm;
+	const struct intel_wifi_fw_api *api;
 	struct drv_dma_device *dma_device;
 	struct wlan_station *station;
 	const char *stage;
 	unsigned long enabled;
-	int boot_result;
-	int runtime_result;
 	int step_result;
 	int coherent;
 	int cleanup_error;
 	int error;
-	int ltr_enabled;
 
 	/*
 	 * Finishes an earlier stopped epoch before publishing a fresh scan
@@ -6152,8 +7325,6 @@ iwifi_pci_open_locked(
 		dma_device = drv_pci_device_dma(controller->device);
 		kern_memset(&table, 0, sizeof(table));
 		kern_memset(&nvm, 0, sizeof(nvm));
-		boot_result = INTEL_WIFI_BOOT_OK;
-		runtime_result = INTEL_WIFI_RUNTIME_START_OK;
 		stage = "dma-coherency";
 
 		/* Requires coherent DMA. */
@@ -6166,191 +7337,38 @@ iwifi_pci_open_locked(
 				error = EIO;
 		}
 
-		/* Initializes the first-boot coordinator. */
+		/* Brings the firmware up the way the device's row says. */
 		if (error == 0) {
-			stage = "boot-init";
-			step_result = drv_intel_wifi_boot_init(
-				&controller->boot,
-				&iwifi_runtime_start_ops.boot,
-				controller, dma_device,
-				&controller->mmio,
-				&controller->trans,
-				controller->model,
-				(uint16_t)controller->hardware_revision,
-				controller->hardware_epoch);
-			if (step_result != INTEL_WIFI_BOOT_OK)
-				error = EIO;
-		}
-
-		/* Runs the first boot, which reads the NVM and stops. */
-		if (error == 0) {
-			stage = "firmware-boot";
-			controller->boot_initialized = 1U;
-			boot_result = drv_intel_wifi_boot_run(
-				&controller->boot, &nvm);
-			if (boot_result != INTEL_WIFI_BOOT_OK)
-				error = EIO;
-			controller->hardware_epoch =
-				controller->boot.generation;
-
-			/* Notes a reset that went on without the indication. */
-			if (boot_result == INTEL_WIFI_BOOT_OK &&
-			    controller->mmio.master_disable_timed_out) {
-				kern_logf("intel-wifi: master-disable "
-					   "indication "
-					   "timed out; PCI bus master disabled "
-					   "and reset "
-					   "completed\n");
-			}
-
-			/* Logs the coordinator's state after a failure. */
-			if (error != 0) {
-				kern_logf(
-					"intel-wifi: first boot failed "
-					"result=%d "
-					"last=%u state=%u generation=%u "
-					"files=%u dma=%u "
-					"exposed=%u hardware=%u transport=%u "
-					"alive=%u "
-					"pnvm=%u init=%u commands=%u nvm=%u\n",
-					boot_result,
-					controller->boot.last_error,
-					controller->boot.state,
-					controller->boot.generation,
-					controller->boot.files_loaded,
-					controller->boot.dma_prepared,
-					controller->boot.dma_exposed,
-					controller->boot.hardware_touched,
-					controller->boot.transport_bound,
-					controller->boot.alive_accepted,
-					controller->boot.pnvm_accepted,
-					controller->boot.init_accepted,
-					controller->boot.command_table_valid,
-					controller->boot.nvm_valid);
-			}
-
-			/* Logs the last event received before a failure. */
-			if (error != 0 &&
-			    controller->last_receive_length != 0U) {
-				kern_logf("intel-wifi: last rx length=%u "
-					   "opcode=%02x "
-					   "group=%02x index=%02x queue=%02x "
-					   "version=%u\n",
-					   (unsigned)controller
-						   ->last_receive_length,
-					   controller->last_receive_header[4U],
-					   controller->last_receive_header[5U],
-					   controller->last_receive_header[6U],
-					   controller->last_receive_header[7U],
-					   controller->last_receive_version);
+			if (controller->model->boot_flow ==
+			    INTEL_WIFI_BOOT_SPLIT) {
+				error = iwifi_pci_firmware_start_split(
+					controller, dma_device, &stage);
+			} else {
+				error = iwifi_pci_firmware_start_unified(
+					controller, dma_device, &table, &nvm,
+					&stage);
 			}
 		}
 
-		/* Borrows the command-version table of the first boot. */
+		/* Takes the layouts of the running image. */
+		api = NULL;
 		if (error == 0) {
-			stage = "command-table";
-			step_result = drv_intel_wifi_boot_command_table(
-				&controller->boot, &table);
-			if (step_result != INTEL_WIFI_BOOT_OK)
-				error = EIO;
-		}
-
-		/* Reads the LTR choice. */
-		ltr_enabled = 0;
-		if (error == 0) {
-			stage = "ltr";
-			error = iwifi_pci_ltr_enabled(controller, &ltr_enabled);
-		}
-
-		/* Initializes the operational start coordinator. */
-		if (error == 0) {
-			stage = "runtime-init";
-			step_result = drv_intel_wifi_runtime_start_init(
-				&controller->runtime_start,
-				&iwifi_runtime_start_ops, controller,
-				dma_device, &controller->mmio,
-				&controller->trans,
-				controller->model,
-				(uint16_t)controller->hardware_revision,
-				&table, &nvm,
-				ltr_enabled,
-				controller->hardware_epoch);
-			if (step_result != INTEL_WIFI_RUNTIME_START_OK)
-				error = EIO;
-		}
-
-		/* Starts the operational firmware. */
-		if (error == 0) {
-			/* Logs the coordinator's state after a failure. */
-			stage = "runtime-start";
-			controller->runtime_initialized = 1U;
-			runtime_result = drv_intel_wifi_runtime_start_run(
-				&controller->runtime_start);
-			if (runtime_result != INTEL_WIFI_RUNTIME_START_OK)
-				error = EIO;
-			controller->hardware_epoch =
-				controller->runtime_start.generation;
-			if (error != 0) {
-				kern_logf(
-					"intel-wifi: runtime start failed "
-					"result=%d "
-					"last=%u state=%u generation=%u "
-					"files=%u dma=%u "
-					"exposed=%u hardware=%u transport=%u "
-					"alive=%u "
-					"pnvm=%u init=%u profile=%u mcc=%u "
-					"nic=%u\n",
-					runtime_result,
-					controller->runtime_start.last_error,
-					controller->runtime_start.state,
-					controller->runtime_start.generation,
-					controller->runtime_start.files_loaded,
-					controller->runtime_start.dma_prepared,
-					controller->runtime_start.dma_exposed,
-					controller->runtime_start
-						.hardware_touched,
-					controller->runtime_start
-						.transport_bound,
-					controller->runtime_start
-						.alive_accepted,
-					controller->runtime_start.pnvm_accepted,
-					controller->runtime_start.init_accepted,
-					controller->runtime_start.profile_valid,
-					controller->runtime_start.mcc_valid,
-					controller->runtime_start.wake_held);
-			}
-
-			/* Logs the last event received before a failure. */
-			if (error != 0 &&
-			    controller->last_receive_length != 0U) {
-				kern_logf("intel-wifi: last runtime rx "
-					   "length=%u "
-					   "opcode=%02x group=%02x index=%02x "
-					   "queue=%02x "
-					   "version=%u\n",
-					   (unsigned)controller
-						   ->last_receive_length,
-					   controller->last_receive_header[4U],
-					   controller->last_receive_header[5U],
-					   controller->last_receive_header[6U],
-					   controller->last_receive_header[7U],
-					   controller->last_receive_version);
-			}
+			stage = "api-validation";
+			api = iwifi_pci_running_api(controller);
+			if (api == NULL)
+				error = ENOTSUP;
 		}
 
 		/* Requires the association command versions. */
 		if (error == 0) {
-			stage = "api89-validation";
-			step_result = drv_intel_wifi_assoc_validate(
-				&controller->runtime_start.api);
+			step_result = drv_intel_wifi_assoc_validate(api);
 			if (step_result != INTEL_WIFI_ASSOC_OK)
 				error = ENOTSUP;
 		}
 
 		/* Requires the key command versions. */
 		if (error == 0) {
-			step_result = drv_intel_wifi_key_validate(
-				&controller->runtime_start.api);
+			step_result = drv_intel_wifi_key_validate(api);
 			if (step_result != INTEL_WIFI_KEY_OK)
 				error = ENOTSUP;
 		}
@@ -6358,8 +7376,7 @@ iwifi_pci_open_locked(
 		/* Requires the transmit command versions. */
 		if (error == 0) {
 			step_result = drv_intel_wifi_tx_path_validate(
-				&controller->tx_path,
-				&controller->runtime_start.api);
+				&controller->tx_path, api);
 			if (step_result != INTEL_WIFI_TX_RING_OK)
 				error = ENOTSUP;
 		}
@@ -6434,6 +7451,844 @@ iwifi_pci_open_locked(
 		return error;
 
 	/* Succeeded: the epoch runs and admission is open. */
+	return 0;
+}
+
+/*
+ * Brings up a device with one firmware image: a first boot that reads the
+ * NVM and stops, then the operational start.  The lifecycle mutex is held by
+ * the caller.  *stage names the step that failed.
+ */
+static int
+iwifi_pci_firmware_start_unified(
+	struct iwifi_pci_controller *controller,
+	struct drv_dma_device *dma_device,
+	struct intel_wifi_protocol_command_table *table,
+	struct intel_wifi_protocol_nvm *nvm,
+	const char **stage)
+{
+	int boot_result;
+	int runtime_result;
+	int step_result;
+	int error;
+	int ltr_enabled;
+
+	/* Starts with both coordinators succeeding and no LTR. */
+	boot_result = INTEL_WIFI_BOOT_OK;
+	runtime_result = INTEL_WIFI_RUNTIME_START_OK;
+	ltr_enabled = 0;
+	error = 0;
+
+	/* Initializes the first-boot coordinator. */
+	if (error == 0) {
+		*stage = "boot-init";
+		step_result = drv_intel_wifi_boot_init(
+			&controller->boot,
+			&iwifi_runtime_start_ops.boot,
+			controller, dma_device,
+			&controller->mmio,
+			&controller->trans,
+			controller->model,
+			(uint16_t)controller->hardware_revision,
+			controller->hardware_epoch);
+		if (step_result != INTEL_WIFI_BOOT_OK)
+			error = EIO;
+	}
+
+	/* Runs the first boot, which reads the NVM and stops. */
+	if (error == 0) {
+		*stage = "firmware-boot";
+		controller->boot_initialized = 1U;
+		boot_result = drv_intel_wifi_boot_run(
+			&controller->boot, nvm);
+		if (boot_result != INTEL_WIFI_BOOT_OK)
+			error = EIO;
+		controller->hardware_epoch =
+			controller->boot.generation;
+
+		/* Notes a reset that went on without the indication. */
+		if (boot_result == INTEL_WIFI_BOOT_OK &&
+		    controller->mmio.master_disable_timed_out) {
+			kern_logf("intel-wifi: master-disable "
+				   "indication "
+				   "timed out; PCI bus master disabled "
+				   "and reset "
+				   "completed\n");
+		}
+
+		/* Logs the coordinator's state after a failure. */
+		if (error != 0) {
+			kern_logf(
+				"intel-wifi: first boot failed "
+				"result=%d "
+				"last=%u state=%u generation=%u "
+				"files=%u dma=%u "
+				"exposed=%u hardware=%u transport=%u "
+				"alive=%u "
+				"pnvm=%u init=%u commands=%u nvm=%u\n",
+				boot_result,
+				controller->boot.last_error,
+				controller->boot.state,
+				controller->boot.generation,
+				controller->boot.files_loaded,
+				controller->boot.dma_prepared,
+				controller->boot.dma_exposed,
+				controller->boot.hardware_touched,
+				controller->boot.transport_bound,
+				controller->boot.alive_accepted,
+				controller->boot.pnvm_accepted,
+				controller->boot.init_accepted,
+				controller->boot.command_table_valid,
+				controller->boot.nvm_valid);
+		}
+
+		/* Logs the last event received before a failure. */
+		if (error != 0 &&
+		    controller->last_receive_length != 0U) {
+			kern_logf("intel-wifi: last rx length=%u "
+				   "opcode=%02x "
+				   "group=%02x index=%02x queue=%02x "
+				   "version=%u\n",
+				   (unsigned)controller
+					   ->last_receive_length,
+				   controller->last_receive_header[4U],
+				   controller->last_receive_header[5U],
+				   controller->last_receive_header[6U],
+				   controller->last_receive_header[7U],
+				   controller->last_receive_version);
+		}
+	}
+
+	/* Borrows the command-version table of the first boot. */
+	if (error == 0) {
+		*stage = "command-table";
+		step_result = drv_intel_wifi_boot_command_table(
+			&controller->boot, table);
+		if (step_result != INTEL_WIFI_BOOT_OK)
+			error = EIO;
+	}
+
+	/* Reads the LTR choice. */
+	if (error == 0) {
+		*stage = "ltr";
+		error = iwifi_pci_ltr_enabled(controller, &ltr_enabled);
+	}
+
+	/* Initializes the operational start coordinator. */
+	if (error == 0) {
+		*stage = "runtime-init";
+		step_result = drv_intel_wifi_runtime_start_init(
+			&controller->runtime_start,
+			&iwifi_runtime_start_ops, controller,
+			dma_device, &controller->mmio,
+			&controller->trans,
+			controller->model,
+			(uint16_t)controller->hardware_revision,
+			table, nvm,
+			ltr_enabled,
+			controller->hardware_epoch);
+		if (step_result != INTEL_WIFI_RUNTIME_START_OK)
+			error = EIO;
+	}
+
+	/* Starts the operational firmware. */
+	if (error == 0) {
+		/* Logs the coordinator's state after a failure. */
+		*stage = "runtime-start";
+		controller->runtime_initialized = 1U;
+		runtime_result = drv_intel_wifi_runtime_start_run(
+			&controller->runtime_start);
+		if (runtime_result != INTEL_WIFI_RUNTIME_START_OK)
+			error = EIO;
+		controller->hardware_epoch =
+			controller->runtime_start.generation;
+		if (error != 0) {
+			kern_logf(
+				"intel-wifi: runtime start failed "
+				"result=%d "
+				"last=%u state=%u generation=%u "
+				"files=%u dma=%u "
+				"exposed=%u hardware=%u transport=%u "
+				"alive=%u "
+				"pnvm=%u init=%u profile=%u mcc=%u "
+				"nic=%u\n",
+				runtime_result,
+				controller->runtime_start.last_error,
+				controller->runtime_start.state,
+				controller->runtime_start.generation,
+				controller->runtime_start.files_loaded,
+				controller->runtime_start.dma_prepared,
+				controller->runtime_start.dma_exposed,
+				controller->runtime_start
+					.hardware_touched,
+				controller->runtime_start
+					.transport_bound,
+				controller->runtime_start
+					.alive_accepted,
+				controller->runtime_start.pnvm_accepted,
+				controller->runtime_start.init_accepted,
+				controller->runtime_start.profile_valid,
+				controller->runtime_start.mcc_valid,
+				controller->runtime_start.wake_held);
+		}
+
+		/* Logs the last event received before a failure. */
+		if (error != 0 &&
+		    controller->last_receive_length != 0U) {
+			kern_logf("intel-wifi: last runtime rx "
+				   "length=%u "
+				   "opcode=%02x group=%02x index=%02x "
+				   "queue=%02x "
+				   "version=%u\n",
+				   (unsigned)controller
+					   ->last_receive_length,
+				   controller->last_receive_header[4U],
+				   controller->last_receive_header[5U],
+				   controller->last_receive_header[6U],
+				   controller->last_receive_header[7U],
+				   controller->last_receive_version);
+		}
+	}
+
+	/* Reports the first failure. */
+	return error;
+}
+
+/*
+ * Logs where a first-generation image load got to: the step, the section and
+ * chunk, the wait that ran out, and after a failure the registers read right
+ * then and the PCI status word, whose error bits stay set over the stop.
+ */
+static void
+iwifi_pci_split_load_log(
+	struct iwifi_pci_controller *controller,
+	const char *image,
+	const struct intel_wifi_gen1_load_trace *trace)
+{
+	const uint32_t *registers;
+	uint16_t pci_status;
+	int error;
+
+	/* The step and where in the image it was. */
+	kern_logf("intel-wifi: %s image load step=%u result=%d section=%u "
+		   "offset=%08x dest=%08x length=%08x chunks=%u wait=%u "
+		   "register=%08x waited=%u bounce=%08x%08x\n",
+		   image,
+		   (unsigned)trace->step,
+		   (int)trace->result,
+		   (unsigned)trace->section,
+		   (unsigned)trace->offset,
+		   (unsigned)trace->destination,
+		   (unsigned)trace->length,
+		   (unsigned)trace->chunks,
+		   (unsigned)trace->wait,
+		   (unsigned)trace->wait_register,
+		   (unsigned)trace->waited_us,
+		   (unsigned)(trace->bounce_address >> 32),
+		   (unsigned)trace->bounce_address);
+
+	/* A load that ended well read no registers. */
+	if (trace->step == INTEL_WIFI_GEN1_LOAD_COMPLETE)
+		return;
+
+	/* The PCI status word; all ones when it cannot be read. */
+	pci_status = 0xffffU;
+	error = drv_pci_device_config_read16(controller->device, IWIFI_PCI_STATUS, &pci_status);
+	if (error != 0)
+		pci_status = 0xffffU;
+
+	/* The registers of the failure. */
+	registers = trace->registers;
+	kern_logf("intel-wifi: %s image load registers read=%u held=%u "
+		   "int=%08x mask=%08x fh-int=%08x gp=%08x reset=%08x "
+		   "load-status=%08x tx-config=%08x tx-buffer=%08x "
+		   "tx-status=%08x tx-error=%08x chick=%08x cpu-reset=%08x "
+		   "pci-status=%04x\n",
+		   image,
+		   (unsigned)trace->registers_read,
+		   (unsigned)trace->held_read,
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_INT],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_INT_MASK],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_FH_INT],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_GP_CONTROL],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_RESET],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_LOAD_STATUS],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_CONFIG],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_BUFFER],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_STATUS],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_ERROR],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_LMPM_CHICK],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_CPU_RESET],
+		   (unsigned)pci_status);
+
+	/* The function and the bridges its DMA passes. */
+	iwifi_pci_split_path_log(controller);
+}
+
+/*
+ * Reads the command word of the function and of each function above it, up
+ * to a fixed depth; all ones where there is no function or no word.
+ */
+static void
+iwifi_pci_split_path_commands(
+	struct iwifi_pci_controller *controller,
+	uint16_t *commands)
+{
+	struct drv_pci_device *device;
+	unsigned depth;
+
+	/* From the function upward. */
+	device = controller->device;
+	for (depth = 0U; depth < IWIFI_PCI_PATH_DEPTH_MAX; depth++) {
+		/* One word per depth. */
+		commands[depth] = 0xffffU;
+		if (device != NULL &&
+		    drv_pci_device_config_read16(device, IWIFI_PCI_COMMAND,
+						 &commands[depth]) != 0) {
+			commands[depth] = 0xffffU;
+		}
+		if (device != NULL)
+			device = drv_pci_device_upstream(device);
+	}
+}
+
+/*
+ * Logs the function and each function above it, up to a fixed depth: the
+ * command word before and after the bind turned bus mastering on and now, the
+ * status word, a bridge's secondary status and the PCI Express device status,
+ * all ones where a word cannot be read.
+ */
+static void
+iwifi_pci_split_path_log(
+	struct iwifi_pci_controller *controller)
+{
+	struct drv_pci_device *device;
+	struct drv_pci_address address;
+	uint16_t command;
+	uint16_t status;
+	uint16_t secondary;
+	uint16_t express;
+	unsigned capability;
+	unsigned depth;
+
+	/* From the function upward. */
+	device = controller->device;
+	for (depth = 0U; device != NULL && depth < IWIFI_PCI_PATH_DEPTH_MAX; depth++) {
+		/* The command and status words. */
+		if (drv_pci_device_config_read16(device, IWIFI_PCI_COMMAND, &command) != 0)
+			command = 0xffffU;
+		if (drv_pci_device_config_read16(device, IWIFI_PCI_STATUS, &status) != 0)
+			status = 0xffffU;
+
+		/* A bridge's secondary status. */
+		secondary = 0xffffU;
+		if (drv_pci_device_is_bridge(device) &&
+		    drv_pci_device_config_read16(device, IWIFI_PCI_SECONDARY_STATUS,
+						 &secondary) != 0) {
+			secondary = 0xffffU;
+		}
+
+		/* The PCI Express device status. */
+		express = 0xffffU;
+		if (drv_pci_device_find_capability(device, IWIFI_PCIE_CAPABILITY,
+						   &capability) == 0 &&
+		    drv_pci_device_config_read16(device,
+						 capability + IWIFI_PCIE_DEVICE_STATUS,
+						 &express) != 0) {
+			express = 0xffffU;
+		}
+
+		/* One line per function. */
+		drv_pci_device_address(device, &address);
+		kern_logf("intel-wifi: init image load path depth=%u pci=%04x:%02x:%02x.%u "
+			   "command-before-bind=%04x command-after-bind=%04x command=%04x "
+			   "status=%04x secondary-status=%04x express-status=%04x\n",
+			   depth,
+			   (unsigned)address.segment,
+			   (unsigned)address.bus,
+			   (unsigned)address.device,
+			   (unsigned)address.function,
+			   (unsigned)controller->split_path_before[depth],
+			   (unsigned)controller->split_path_after[depth],
+			   (unsigned)command,
+			   (unsigned)status,
+			   (unsigned)secondary,
+			   (unsigned)express);
+
+		/* One function further up. */
+		device = drv_pci_device_upstream(device);
+	}
+}
+
+/*
+ * Logs the NVM read of a two-image run: the reader's progress and the
+ * sections it kept, then the parsed values and the station address.
+ */
+static void
+iwifi_pci_split_nvm_log(
+	const struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_nvm_store *store;
+	const struct intel_wifi_nvm_parsed *nvm;
+	static const uint8_t types[7] = {
+		INTEL_WIFI_NVM_SECTION_SW,
+		INTEL_WIFI_NVM_SECTION_REGULATORY,
+		INTEL_WIFI_NVM_SECTION_CALIBRATION,
+		INTEL_WIFI_NVM_SECTION_PRODUCTION,
+		INTEL_WIFI_NVM_SECTION_HW,
+		INTEL_WIFI_NVM_SECTION_MAC_OVERRIDE,
+		INTEL_WIFI_NVM_SECTION_PHY_SKU
+	};
+	long length[7];
+	size_t index;
+
+	/* A run that sent no NVM request has nothing to log. */
+	store = &split->nvm_store;
+	if (store->requests == 0U)
+		return;
+
+	/* Takes each section's length, -1 for one that is absent. */
+	for (index = 0U; index < 7U; index++) {
+		length[index] = -1L;
+		if (store->section[types[index]].present)
+			length[index] = (long)store->section[types[index]].length;
+	}
+
+	/* Logs the reader's progress and the sections. */
+	kern_logf("intel-wifi: init image nvm result=%u requests=%u used=%u "
+		   "sw=%ld regulatory=%ld calibration=%ld production=%ld "
+		   "hw=%ld mac-override=%ld phy-sku=%ld\n",
+		   (unsigned)split->nvm_result,
+		   (unsigned)store->requests,
+		   (unsigned)store->used,
+		   length[0], length[1], length[2], length[3],
+		   length[4], length[5], length[6]);
+
+	/* Logs the WFMP words of an address read that failed. */
+	if (split->wfmp_result != INTEL_WIFI_MMIO_OK) {
+		kern_logf("intel-wifi: init image nvm wfmp result=%u wfmp=%08x %08x\n",
+			   (unsigned)split->wfmp_result,
+			   (unsigned)split->wfmp_raw[0],
+			   (unsigned)split->wfmp_raw[1]);
+	}
+
+	/* The rest needs a parsed NVM. */
+	if (!split->nvm_valid)
+		return;
+
+	/* Logs the parsed values and the address. */
+	nvm = &split->nvm;
+	kern_logf("intel-wifi: init image nvm version=%08x radio=%08x sku=%08x "
+		   "lar=%u firmware-regulatory=%u tx=%x rx=%x addresses=%u "
+		   "channels-24=%u/%u channels-5=%u/%u "
+		   "address=%02x:%02x:%02x:%02x:%02x:%02x source=%u\n",
+		   (unsigned)nvm->version,
+		   (unsigned)nvm->radio_config,
+		   (unsigned)nvm->sku,
+		   (unsigned)nvm->lar_enabled,
+		   (unsigned)nvm->nvm.firmware_regulatory,
+		   (unsigned)nvm->nvm.tx_chain_mask,
+		   (unsigned)nvm->nvm.rx_chain_mask,
+		   (unsigned)nvm->nvm.hardware_address_count,
+		   (unsigned)nvm->nvm.valid_24ghz_count,
+		   (unsigned)nvm->nvm.channel_24ghz_count,
+		   (unsigned)nvm->nvm.valid_5ghz_count,
+		   (unsigned)nvm->nvm.channel_5ghz_count,
+		   nvm->address[0], nvm->address[1], nvm->address[2],
+		   nvm->address[3], nvm->address[4], nvm->address[5],
+		   (unsigned)nvm->address_source);
+}
+
+/* Logs an image's ALIVE: its status, versions, error logs and scheduler base. */
+static void
+iwifi_pci_split_alive_log(
+	const char *image,
+	const struct intel_wifi_protocol_alive *alive)
+{
+	/* One line per image. */
+	kern_logf("intel-wifi: %s image alive status=%04x "
+		   "lmac=%u.%u umac=%u.%u error-log=%08x "
+		   "umac-error-log=%08x scd-base=%08x\n",
+		   image,
+		   alive->status,
+		   (unsigned)alive->lmac[0].major,
+		   (unsigned)alive->lmac[0].minor,
+		   (unsigned)alive->umac.major,
+		   (unsigned)alive->umac.minor,
+		   (unsigned)alive->lmac[0].error_log_address,
+		   (unsigned)alive->umac.upper_error_log_address,
+		   (unsigned)alive->lmac[0].scheduler_sram_base);
+}
+
+/*
+ * Logs the calibration of a two-image run: what was sent, the lengths of the
+ * answers, whether the initialization completed, and the PHY database kept
+ * (section lengths, -1 for one that is absent).
+ */
+static void
+iwifi_pci_split_calibration_log(
+	const struct intel_wifi_boot_split *split)
+{
+	const struct intel_wifi_phydb *db;
+	long cfg;
+	long nch;
+
+	/* A run that kept nothing and sent nothing has nothing to log. */
+	db = &split->phydb;
+	if (split->phydb_events == 0U && split->tx_ant_sent == 0U)
+		return;
+
+	/* Takes the lengths of the two sections without a group. */
+	cfg = -1L;
+	nch = -1L;
+	if (db->cfg.present)
+		cfg = (long)db->cfg.size;
+	if (db->nch.present)
+		nch = (long)db->nch.size;
+
+	/* Logs the commands, the end of the initialization and the database. */
+	kern_logf("intel-wifi: init image calibration tx-ant=%x "
+		   "phy-config=%08x answers=%u/%u init-complete=%u "
+		   "phydb events=%u stored=%u result=%u last=%u/%u cfg=%ld "
+		   "nch=%ld papd=%u txp=%u used=%u\n",
+		   (unsigned)split->tx_ant_sent,
+		   (unsigned)split->phy_config_sent,
+		   (unsigned)split->tx_ant_answer,
+		   (unsigned)split->phy_config_answer,
+		   (unsigned)split->init_complete,
+		   (unsigned)split->phydb_events,
+		   (unsigned)db->stored,
+		   (unsigned)split->phydb_result,
+		   (unsigned)db->last_type,
+		   (unsigned)db->last_length,
+		   cfg,
+		   nch,
+		   (unsigned)db->papd_count,
+		   (unsigned)db->txp_count,
+		   (unsigned)db->used);
+}
+
+/*
+ * Logs the first configuration of the runtime image: the paging command's
+ * flags and blocks, the shared-memory answer (its length and the shared
+ * memory, the first transmit FIFO, the first receive FIFO and the page
+ * buffer it reports, 0 for a word the answer lacks), the raw result of the
+ * smart-FIFO command, the PHY database sections handed back, the PHY
+ * configuration word and the length of its answer, the optional commands
+ * sent (a mask of INTEL_WIFI_BOOT_SPLIT_SENT_*), the auxiliary queue's start
+ * and the auxiliary station's status, whether the link reports latency
+ * tolerance, and whether every command was answered; then the country
+ * answer and the scan setup.
+ */
+static void
+iwifi_pci_split_runtime_log(
+	const struct intel_wifi_boot_split *split)
+{
+	/* A run that never reached the runtime image's ALIVE configured nothing. */
+	if (!split->runtime_alive_valid)
+		return;
+
+	/*
+	 * Logs the configuration.  The shared-memory words are those of its
+	 * second layout: the shared memory at 0 and 4, the first transmit FIFO's
+	 * size at 20, the first receive FIFO's size at 52 and the page buffer at
+	 * 60 and 64.
+	 *
+	 * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+	 * debug.h (struct iwl_shared_mem_cfg_v2).
+	 */
+	kern_logf("intel-wifi: runtime image config paging=%08x blocks=%u "
+		   "smem=%u shared=%08x/%08x txf0=%08x rxf1=%08x page-buffer=%08x/%08x "
+		   "sf=%u phydb=%u phy-config=%08x answer=%u sent=%04x aux-queue=%u "
+		   "aux-status=%08x ltr=%u configured=%u\n",
+		   (unsigned)split->paging_flags,
+		   (unsigned)split->paging_blocks,
+		   (unsigned)split->smem_length,
+		   (unsigned)iwifi_pci_split_smem_word(split, 0U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 4U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 20U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 52U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 60U),
+		   (unsigned)iwifi_pci_split_smem_word(split, 64U),
+		   (unsigned)split->sf_result,
+		   (unsigned)split->phydb_commands,
+		   (unsigned)split->runtime_phy_config_sent,
+		   (unsigned)split->runtime_phy_config_answer,
+		   (unsigned)split->runtime_sent,
+		   (unsigned)split->aux_queue_start,
+		   (unsigned)split->aux_station_status,
+		   (unsigned)split->ltr_enabled,
+		   (unsigned)split->runtime_configured);
+
+	/*
+	 * Logs the country answer (code, status, source asked and answered,
+	 * capability byte, channel words) and the scan setup (length and
+	 * listed channels).
+	 */
+	kern_logf("intel-wifi: runtime image country valid=%u mcc=%04x country=%c%c status=%u "
+		   "source=%02x/%02x cap=%02x geo=%04x channels=%u result=%u "
+		   "scan-config=%u scan-channels=%u\n",
+		   (unsigned)split->mcc_valid,
+		   (unsigned)split->mcc.mcc,
+		   iwifi_pci_country_char((uint8_t)(split->mcc.mcc >> 8)),
+		   iwifi_pci_country_char((uint8_t)split->mcc.mcc),
+		   (unsigned)split->mcc.status,
+		   (unsigned)split->mcc_source,
+		   (unsigned)split->mcc.source,
+		   (unsigned)split->mcc.capabilities,
+		   (unsigned)split->mcc.geographic_info,
+		   (unsigned)split->mcc.channel_count,
+		   (unsigned)split->mcc_result,
+		   (unsigned)split->scan_config_length,
+		   (unsigned)split->scan_config_channels);
+
+	/*
+	 * Logs the check scan: whether it completed, the last scan codec
+	 * result, the request's length and listed channels, the completion's
+	 * status and energy-scan status, the pass reports with the channel
+	 * count and last channel of the last one, the received PHY
+	 * notifications and frames, the other notifications and the time it
+	 * took.
+	 */
+	kern_logf("intel-wifi: runtime image scan done=%u result=%u request=%u profile=%u "
+		   "status=%u ebs=%u passes=%u channels=%u last=%u rx-phy=%u rx-frames=%u "
+		   "other=%u elapsed-ms=%u\n",
+		   (unsigned)split->scan_done,
+		   (unsigned)split->scan_result,
+		   (unsigned)split->scan_request_length,
+		   (unsigned)split->scan_profile_channels,
+		   (unsigned)split->scan_status,
+		   (unsigned)split->scan_ebs_status,
+		   (unsigned)split->scan_passes,
+		   (unsigned)split->scan_channels,
+		   (unsigned)split->scan_last_channel,
+		   (unsigned)split->scan_rx_phy,
+		   (unsigned)split->scan_rx_frames,
+		   (unsigned)split->scan_other,
+		   (unsigned)(split->scan_elapsed_us / 1000U));
+}
+
+/* Shows a country code byte as itself when it is a letter or a digit. */
+static int
+iwifi_pci_country_char(
+	uint8_t value)
+{
+	/* Letters and digits print as themselves. */
+	if ((value >= 'A' && value <= 'Z') || (value >= '0' && value <= '9'))
+		return value;
+
+	/* Anything else prints as a question mark. */
+	return '?';
+}
+
+/* Reads a little-endian word of the shared-memory answer, 0 past its end. */
+static uint32_t
+iwifi_pci_split_smem_word(
+	const struct intel_wifi_boot_split *split,
+	size_t offset)
+{
+	const uint8_t *bytes;
+
+	/* A word the answer does not hold reads as zero. */
+	if (offset + 4U > split->smem_length)
+		return 0U;
+
+	/* The low byte comes first. */
+	bytes = split->smem_answer + offset;
+	return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 |
+	       (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
+}
+
+/*
+ * Brings up a device with separate initialization and runtime images.  The
+ * lifecycle mutex is held by the caller.  *stage names the step that failed.
+ *
+ * The two-image coordinator runs the initialization image through its NVM
+ * read and calibration, brings the runtime image up to its ALIVE, gives it
+ * its first configuration and leaves it running; the values of the run are
+ * logged either way.  The session stop ends the running image.
+ */
+static int
+iwifi_pci_firmware_start_split(
+	struct iwifi_pci_controller *controller,
+	struct drv_dma_device *dma_device,
+	const char **stage)
+{
+	struct intel_wifi_boot_split *split;
+	const struct intel_wifi_trans_gen1 *gen1;
+	const char *image;
+	uint32_t last_wait;
+	uint32_t last_register;
+	unsigned tx_started;
+	int ltr_enabled;
+	int result;
+
+	/* Starts the run's interrupt-cause record afresh. */
+	controller->command_fh_causes = 0U;
+	controller->command_hw_causes = 0U;
+	controller->command_raw_fh_causes = 0U;
+	controller->command_raw_hw_causes = 0U;
+
+	/* Prepares the two-image coordinator. */
+	*stage = "boot-split-init";
+	split = &controller->boot_split;
+	result = drv_intel_wifi_boot_split_init(split,
+						&iwifi_boot_split_ops,
+						controller,
+						dma_device,
+						&controller->trans,
+						controller->model,
+						controller->hardware_epoch);
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return EIO;
+
+	/* Tells the coordinator whether the link reports latency tolerance. */
+	*stage = "ltr";
+	ltr_enabled = 0;
+	result = iwifi_pci_ltr_enabled(controller, &ltr_enabled);
+	if (result != 0)
+		return result;
+	if (ltr_enabled)
+		split->ltr_enabled = 1U;
+
+	/* Runs the initialization image and takes the epoch the run used. */
+	*stage = "boot-split";
+	result = drv_intel_wifi_boot_split_run(split);
+	controller->hardware_epoch = split->generation;
+
+	/* Logs the initialization image's ALIVE and its scheduler bases. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (split->alive_valid) {
+		/* The transmit side started unless that step failed. */
+		iwifi_pci_split_alive_log("init", &split->alive);
+		tx_started = 1U;
+		if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_TX_START)
+			tx_started = 0U;
+		kern_logf("intel-wifi: init image scd-base device=%08x "
+			   "alive=%08x tx-start=%u\n",
+			   (unsigned)split->init_scheduler_base,
+			   (unsigned)split->alive.lmac[0].scheduler_sram_base,
+			   tx_started);
+	}
+
+	/* Takes the transport's record of its last wait, which the stop's. */
+	last_wait = 0U;
+	last_register = 0U;
+	if (gen1 != NULL) {
+		last_wait = gen1->last_wait;
+		last_register = gen1->last_register;
+	}
+
+	/* Logs where the last image's load got to and the registers of a failure. */
+	image = "init";
+	if (split->runtime_started)
+		image = "runtime";
+	if (gen1 != NULL && gen1->load_trace.step != INTEL_WIFI_GEN1_LOAD_NONE)
+		iwifi_pci_split_load_log(controller, image, &gen1->load_trace);
+
+	/* Logs the secure-boot status of both CPUs. */
+	if (split->cpu_status_valid) {
+		kern_logf("intel-wifi: init image secure-boot cpu1=%08x "
+			   "cpu2=%08x\n",
+			   (unsigned)split->cpu_status[0],
+			   (unsigned)split->cpu_status[1]);
+	}
+
+	/* Logs the NVM the initialization image handed out and its calibration. */
+	iwifi_pci_split_nvm_log(split);
+	iwifi_pci_split_calibration_log(split);
+
+	/* Logs the runtime image's ALIVE, its scheduler bases and its secure boot. */
+	if (split->runtime_alive_valid && gen1 != NULL) {
+		/* The transmit side started unless that step failed. */
+		iwifi_pci_split_alive_log("runtime", &split->runtime_alive);
+		tx_started = 1U;
+		if (split->failed_step == INTEL_WIFI_BOOT_SPLIT_STEP_RT_TX_START)
+			tx_started = 0U;
+		kern_logf("intel-wifi: runtime image scd-base device=%08x "
+			   "alive=%08x tx-start=%u\n",
+			   (unsigned)gen1->scheduler_base,
+			   (unsigned)split->runtime_alive.lmac[0].scheduler_sram_base,
+			   tx_started);
+	}
+	if (split->runtime_cpu_status_valid) {
+		kern_logf("intel-wifi: runtime image secure-boot cpu1=%08x "
+			   "cpu2=%08x\n",
+			   (unsigned)split->runtime_cpu_status[0],
+			   (unsigned)split->runtime_cpu_status[1]);
+	}
+
+	/* Logs how far the runtime image's first configuration went. */
+	iwifi_pci_split_runtime_log(split);
+
+	/*
+	 * Logs where the run stopped, with the last notification passed over and
+	 * the interrupt causes the run saw (the first generation's CSR_INT and
+	 * FH_INT).
+	 */
+	kern_logf("intel-wifi: two-image boot result=%d step=%u "
+		   "other-events=%u last-other=%02x/%02x stop-wait=%u "
+		   "stop-register=%08x int=%08x fh-int=%08x\n",
+		   result,
+		   (unsigned)split->failed_step,
+		   (unsigned)split->other_events,
+		   (unsigned)split->last_other_group,
+		   (unsigned)split->last_other_opcode,
+		   (unsigned)last_wait,
+		   (unsigned)last_register,
+		   (unsigned)controller->command_raw_fh_causes,
+		   (unsigned)controller->command_raw_hw_causes);
+
+	/* Reports a failure as an I/O failure. */
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
+		return EIO;
+
+	/* Succeeded: the runtime image runs; the session stop ends it. */
+	return 0;
+}
+
+/*
+ * Chooses the transport, the data transmit path and the interrupt kind of the
+ * controller's device row.
+ *
+ * The AX210 generation runs on one MSI-X vector and the first generation on
+ * one MSI vector; both keep their transport state in the controller.
+ */
+static int
+iwifi_pci_transport_select(
+	struct iwifi_pci_controller *controller)
+{
+	const struct intel_wifi_device *model;
+	int result;
+
+	/* The first generation: its transport, data queues and MSI. */
+	model = controller->model;
+	if (model->transport == INTEL_WIFI_TRANS_GEN1) {
+		result = drv_intel_wifi_trans_gen1_init(
+			&controller->trans_gen1, &controller->mmio, model);
+		if (result != INTEL_WIFI_TRANS_OK)
+			return EINVAL;
+		drv_intel_wifi_trans_gen1_bind(&controller->trans,
+					       &controller->trans_gen1, model);
+		controller->tx_path.ops =
+			drv_intel_wifi_trans_gen1_tx_path_ops();
+		controller->tx_path.state = &controller->trans_gen1;
+		controller->irq_allow = DRV_PCI_IRQ_ALLOW_MSI;
+		controller->irq_type = DRV_PCI_IRQ_MSI;
+		return 0;
+	}
+
+	/* Refuses a row of a transport the driver does not have. */
+	if (model->transport != INTEL_WIFI_TRANS_GEN2)
+		return ENODEV;
+
+	/* The AX210 generation: its transport, data ring and MSI-X. */
+	drv_intel_wifi_trans_gen2_bind(&controller->trans, &controller->transport,
+				       model);
+	controller->tx_path.ops = drv_intel_wifi_tx_ring_path_ops();
+	controller->tx_path.state = &controller->frame_ring;
+	controller->irq_allow = DRV_PCI_IRQ_ALLOW_MSIX;
+	controller->irq_type = DRV_PCI_IRQ_MSIX;
 	return 0;
 }
 
@@ -6697,6 +8552,7 @@ iwifi_net_poll_receive(
 {
 	struct iwifi_pci_controller *controller;
 	struct intel_wifi_boot_received_event event;
+	struct intel_wifi_command_transaction *commands;
 	uint64_t now;
 	unsigned count;
 	unsigned reschedule;
@@ -6779,8 +8635,13 @@ iwifi_net_poll_receive(
 		if (result == INTEL_WIFI_BOOT_RECEIVE_TIMEOUT)
 			break;
 		if (result != INTEL_WIFI_BOOT_RECEIVE_OK) {
-			pending = (unsigned)drv_intel_wifi_command_pending_count(
-				&controller->runtime_start.commands);
+			commands = iwifi_pci_running_commands(controller);
+			pending = 0U;
+			if (commands != NULL) {
+				pending = (unsigned)
+					drv_intel_wifi_command_pending_count(
+						commands);
+			}
 			kern_logf(
 				"intel-wifi: runtime receive failed result=%d "
 				"scan-phase=%u pending=%u\n",
@@ -7303,17 +9164,30 @@ iwifi_radio_connect_start(
 
 	/* Refuses a missing controller. */
 	controller = context;
-	if (controller == NULL)
+	if (controller == NULL) {
+		kern_logf("intel-wifi: connect refused: no controller\n");
 		return ENODEV;
+	}
 
 	/* Refuses an unset generation, a missing BSS and an unset deadline. */
-	if (generation == 0U || bss == NULL || deadline == 0U)
+	if (generation == 0U || bss == NULL || deadline == 0U) {
+		kern_logf("intel-wifi: connect refused: an argument is unset "
+			   "(no BSS when both are set) generation=%llu "
+			   "deadline=%llu\n",
+			   (unsigned long long)generation,
+			   (unsigned long long)deadline);
 		return EINVAL;
+	}
 
 	/* Refuses a deadline that has passed. */
 	ticks = clock_ticks();
-	if (ticks >= deadline)
+	if (ticks >= deadline) {
+		kern_logf("intel-wifi: connect refused: the deadline passed "
+			   "now=%llu deadline=%llu\n",
+			   (unsigned long long)ticks,
+			   (unsigned long long)deadline);
 		return EINVAL;
+	}
 	mutex_lock(&controller->lifecycle_lock);
 
 	/* Refuses a stopped runtime and a connection already in progress. */
@@ -7378,7 +9252,8 @@ iwifi_radio_connect_start(
 	if (result == 0) {
 		/* Begins the session and drives it. */
 		result = drv_intel_wifi_assoc_begin(
-			&controller->association, &controller->runtime_start.api,
+			&controller->association,
+			iwifi_pci_running_api(controller),
 			&profile, generation,
 			controller->hardware_epoch, now);
 		if (result == INTEL_WIFI_ASSOC_OK) {
@@ -7602,7 +9477,8 @@ iwifi_radio_management_transmit(
 
 /*
  * Runs the association stage of the session with the access point's answer,
- * then sets the multicast filter and the power configuration.
+ * then sets the multicast filter and the power configuration (an older
+ * image's stage sends both itself).
  */
 static int
 iwifi_radio_association_set(
@@ -7616,6 +9492,7 @@ iwifi_radio_association_set(
 	struct intel_wifi_assoc_update update;
 	uint64_t now;
 	uint64_t ticks;
+	int legacy;
 	int same;
 	int result;
 
@@ -7694,8 +9571,18 @@ iwifi_radio_association_set(
 				result = EIO;
 			}
 
+			/*
+			 * Sets the multicast filter and the power configuration;
+			 * an older image's association stage already sent both.
+			 */
+			legacy = 0;
+			if (controller->association.station_api ==
+			    INTEL_WIFI_STATION_API_LEGACY) {
+				legacy = 1;
+			}
+
 			/* Sets the multicast filter. */
-			if (result == 0) {
+			if (result == 0 && !legacy) {
 				/* Configures it and logs a failure. */
 				result = iwifi_pci_mcast_filter_configure(
 					controller, deadline);
@@ -7709,7 +9596,7 @@ iwifi_radio_association_set(
 			}
 
 			/* Sets the power configuration. */
-			if (result == 0) {
+			if (result == 0 && !legacy) {
 				/* Configures it and logs a failure. */
 				result = iwifi_pci_mac_power_configure(
 					controller, deadline);
@@ -7875,6 +9762,21 @@ iwifi_radio_frame_transmit(
 
 				/* Translates the key state's result. */
 				result = iwifi_pci_key_result_errno(result);
+
+				/*
+				 * An older image takes the pairwise key with the
+				 * frame; another key is not kept for it.
+				 */
+				if (result == 0 &&
+				    iwifi_pci_key_legacy(controller)) {
+					if (controller->tx_key_generation == 0U ||
+					    controller->tx_key_generation !=
+						    request->key_generation) {
+						result = ESTALE;
+					} else {
+						tx.key = controller->tx_key;
+					}
+				}
 			}
 
 			/* Queues the frame. */
@@ -8129,6 +10031,7 @@ iwifi_radio_key_delete(
 	struct iwifi_pci_staged_key *staged;
 	enum intel_wifi_key_kind private_kind;
 	uint8_t command[INTEL_WIFI_KEY_COMMAND_SIZE];
+	size_t length;
 	int active_match;
 	int programmed;
 	int retired_match;
@@ -8227,19 +10130,26 @@ iwifi_radio_key_delete(
 			remove = 1;
 		}
 
+		/* The transmit path no longer takes a pairwise key removed. */
+		if (private_kind == INTEL_WIFI_KEY_PAIRWISE &&
+		    key_generation == controller->tx_key_generation) {
+			iwifi_pci_tx_key_clear(controller);
+		}
+
 		/* Encodes the removal of a key the firmware holds. */
 		result = 0;
+		length = 0U;
 		if (remove) {
-			state_result = drv_intel_wifi_key_remove_encode(
-				generation, key_generation, private_kind,
-				key_index, command);
+			state_result = iwifi_pci_key_remove_encode(
+				controller, key_generation, private_kind,
+				key_index, command, &length);
 			result = iwifi_pci_key_result_errno(state_result);
 		}
 
 		/* Sends the removal. */
 		if (result == 0 && remove) {
 			result = iwifi_pci_key_command(controller, command,
-						       deadline);
+						       length, deadline);
 		}
 
 		/* Records the removal of a staged or active key. */

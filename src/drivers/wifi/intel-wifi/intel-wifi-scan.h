@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 passive-scan contract.
+ * Intel Wi-Fi passive-scan contract: the unified API 89 image and the
+ * two-image (8000 and 9000) images.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_SCAN_H
@@ -79,6 +80,71 @@
 #define INTEL_WIFI_SCAN_ACK_TIMEOUT_US 1000000U
 #define INTEL_WIFI_SCAN_WATCHDOG_US 5000000U
 
+/*
+ * The scan setup of the two-image devices (version 1, family 1, opcode
+ * 0x0c).
+ *
+ * The command is a 36-byte header (flags at 0, transmit chains at 4, receive
+ * chains at 8, legacy rates at 12, out-of-channel time at 16, suspend time
+ * at 20, four dwell bytes at 24, the station address at 28, the broadcast
+ * station at 34, the channel flags at 35) followed by one byte per channel
+ * slot of the image (TLV 31; 52 for the 8265 and 9260 images, 88 bytes in
+ * all).  The flags activate the scanner, allow hub requests and set the
+ * chains, the auxiliary station, all times, the channel flags, the legacy
+ * rates and the address, clear fragmented scanning, and carry the channel
+ * count in bits 31:26.  The rates are every legacy rate, as basic (bits
+ * 11:0) and supported (bits 27:16).  Without an associated interface the
+ * times are zero.  The dwells are 10 (active), 110 (passive), 44
+ * (fragmented) and 90 (channels 1, 6 and 11) TU.  The channel flags enable
+ * energy-based scanning (EBS), its accurate and additive modes, and the
+ * passive-to-active change.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
+ * iwl_scan_config_v1, struct iwl_scan_dwell, enum scan_config_flags,
+ * SCAN_CONFIG_N_CHANNELS, enum scan_config_rates,
+ * SCAN_CONFIG_SUPPORTED_RATE and enum iwl_channel_flags) and mvm/scan.c
+ * (IWL_SCAN_DWELL_ACTIVE, IWL_SCAN_DWELL_PASSIVE,
+ * IWL_SCAN_DWELL_FRAGMENTED, IWL_SCAN_DWELL_EXTENDED and the
+ * IWL_SCAN_TYPE_UNASSOC row of scan_timing).
+ */
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_VERSION 1U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_HEADER 36U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_SLOT_LIMIT 63U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_FLAGS 0x0002ef09U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_COUNT_SHIFT 26U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_RATES 0x0fff0fffU
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_ACTIVE 10U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_PASSIVE 110U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_FRAGMENTED 44U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_DWELL_EXTENDED 90U
+#define INTEL_WIFI_SCAN_CONFIG_LEGACY_CHANNEL_FLAGS 0x0fU
+
+/*
+ * The scan request of the two-image devices (family 1, opcode 0x0d):
+ * version 7 (adaptive stays) with a 48-byte header, or version 8 (adaptive
+ * stays with per-band stays) with a 52-byte header.  The header is followed
+ * by one 8-byte channel entry per channel slot of the image and by a
+ * 1220-byte tail: two 4-byte schedule plans, the 2-byte delay and 2 reserved
+ * bytes, the probe template with four 4-byte segment descriptors and its
+ * 512-byte frame area, and 20 directed SSID elements of 34 bytes.  With the
+ * 52 slots of the 8265 and 9260 images the request has 1684 or 1688 bytes.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
+ * iwl_scan_req_umac and its v7 and v8 parts, IWL_SCAN_REQ_UMAC_SIZE_V7,
+ * struct iwl_scan_umac_chan_param, struct iwl_scan_channel_cfg_umac,
+ * struct iwl_scan_req_umac_tail_v1, struct iwl_scan_umac_schedule, struct
+ * iwl_scan_probe_req_v1, struct iwl_ssid_ie and PROBE_OPTION_MAX).
+ */
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V7 7U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V8 8U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V7_HEADER 48U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_V8_HEADER 52U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_ENTRY 8U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_TAIL 1220U
+#define INTEL_WIFI_SCAN_REQUEST_LEGACY_SLOT_LIMIT 255U
+
 /* The results of the scan codecs and of the scan bookkeeping. */
 enum intel_wifi_scan_result {
 	INTEL_WIFI_SCAN_OK = 0,
@@ -120,6 +186,23 @@ struct intel_wifi_scan_profile {
 	uint8_t channel_width_mhz;
 	uint8_t channel[INTEL_WIFI_SCAN_CHANNEL_LIMIT];
 	size_t channel_count;
+};
+
+/*
+ * What the scan setup of a two-image device is built from: the NVM's
+ * channels, whether the firmware decides the regulatory domain (then every
+ * channel of an enabled band is listed, and the country update decides
+ * which may be used), the station address, the auxiliary station, the
+ * chains and the image's channel slots.
+ */
+struct intel_wifi_scan_config_legacy {
+	const struct intel_wifi_protocol_nvm *nvm;
+	uint8_t station_address[6];
+	uint8_t broadcast_station;
+	uint8_t firmware_regulatory;
+	uint32_t tx_chains;
+	uint32_t rx_chains;
+	size_t channel_slots;
 };
 
 /* The result of one channel in a pass report. */
@@ -165,6 +248,24 @@ drv_intel_wifi_scan_profile_from_nvm(
 	const uint8_t station_address[6],
 	struct intel_wifi_scan_profile *profile);
 
+/*
+ * Encodes the scan setup of a two-image device into payload: the header and
+ * one byte per channel slot, the listed channels first and zeros after.
+ *
+ * Reports INVALID for missing arguments, missing chains, no channel slot or
+ * more slots than the channel count field holds, OVERSIZED when the
+ * payload's capacity is smaller than the command, and UNSUPPORTED when no
+ * channel can be listed.  The length and the number of listed channels are
+ * returned on success only.
+ */
+int
+drv_intel_wifi_scan_config_legacy_encode(
+	const struct intel_wifi_scan_config_legacy *config,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length,
+	size_t *channel_count);
+
 int
 drv_intel_wifi_scan_validate(
 	const struct intel_wifi_fw_api *api);
@@ -173,6 +274,41 @@ int
 drv_intel_wifi_scan_request_encode(
 	const struct intel_wifi_scan_profile *profile,
 	uint8_t output[INTEL_WIFI_SCAN_REQUEST_SIZE]);
+
+/*
+ * Encodes the passive scan request of a two-image device into payload, in
+ * layout 7 or 8, with one entry per channel slot of the image (the
+ * profile's channels first, zeros after).
+ *
+ * Reports INVALID for missing arguments, an unusable profile, no slot, more
+ * slots than the count field holds or more channels than slots, UNSUPPORTED
+ * for another layout, and OVERSIZED when the payload's capacity is smaller
+ * than the request.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_scan_request_legacy_encode(
+	const struct intel_wifi_scan_profile *profile,
+	unsigned layout,
+	size_t channel_slots,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Decodes one scan notification of a two-image device: the completion
+ * (opcode 0x0f, 16 bytes) or a pass report (opcode 0xb5, 16 bytes and 8 per
+ * channel).  The images send them in family 0 or 1 and without a version.
+ *
+ * Reports OK for a pass report; COMPLETE, ABORTED or FAILED for a
+ * completion by its status; FAILED for a notification the firmware marked
+ * as failed; and INVALID, UNSUPPORTED, TRUNCATED, OVERSIZED or OUT_OF_ORDER
+ * (another scan id) when it cannot be taken.  *event is written for a
+ * decoded notification only.
+ */
+int
+drv_intel_wifi_scan_legacy_event_decode(
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_scan_event *event);
 
 int
 drv_intel_wifi_scan_abort_encode(
@@ -194,6 +330,21 @@ drv_intel_wifi_scan_request_ack(
 
 int
 drv_intel_wifi_scan_event_accept(
+	struct intel_wifi_scan_state *state,
+	const struct intel_wifi_protocol_message *message,
+	uint64_t now_us,
+	struct intel_wifi_scan_event *event);
+
+/*
+ * Takes one scan notification of a two-image device for a running scan:
+ * checks its epoch, the scan's phase and watchdog as
+ * drv_intel_wifi_scan_event_accept() does, then decodes it as
+ * drv_intel_wifi_scan_legacy_event_decode() does.  A completion, a cancel or
+ * a failure ends the scan; a watchdog that ran out ends it and asks for a
+ * cancel (TIMED_OUT).
+ */
+int
+drv_intel_wifi_scan_legacy_event_accept(
 	struct intel_wifi_scan_state *state,
 	const struct intel_wifi_protocol_message *message,
 	uint64_t now_us,

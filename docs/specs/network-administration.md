@@ -187,7 +187,7 @@ The same forms work in the console, without the leading `net`. An SSID is 1 to
 32 bytes. Each option may be given once.
 
 The supported security is WPA2-Personal with CCMP. The radios are those with
-a kernel driver (RTL8822B over USB, Intel AX211). WPA3, DFS channels, roaming
+a kernel driver (RTL8822B over USB, Intel AX211 and 8265). WPA3, DFS channels, roaming
 and access-point mode are not supported.
 
 ### Saving networks

@@ -55,13 +55,22 @@ enum intel_wifi_mmio_wait {
 	INTEL_WIFI_MMIO_WAIT_MASTER_DISABLED = 4
 };
 
-/* The identity of the device the MMIO layer runs on. */
+/*
+ * The identity of the device the MMIO layer runs on, and how long its power-up
+ * waits after the init-done request before it polls the clock (2 us on the
+ * 8000 family, 0 on the others).  family is the device row's family; 0 means
+ * the AX210 family, whose exact silicon, radio and periphery base the layer
+ * checks.  The 8000 and 9000 families use the same registers for these steps
+ * and are accepted whatever their silicon and radio.
+ */
 struct intel_wifi_mmio_profile {
+	uint8_t family;
 	uint16_t mac_type;
 	uint16_t rf_type;
 	uint8_t concurrent_bands;
 	uint8_t integrated;
 	uint32_t upper_cpu_prph_base;
+	uint32_t init_done_settle_us;
 };
 
 /*
@@ -143,6 +152,21 @@ drv_intel_wifi_mmio_read_mac(
 	struct intel_wifi_mmio *mmio,
 	uint8_t mac_address[6]);
 
+/*
+ * Reads the station address from two periphery words (the 8000 family keeps
+ * the fused address there), holding the device awake for the reads.  The
+ * address is published only when it is a usable unicast one; otherwise the
+ * result is INVALID and raw holds the two words as read, for the log.  raw is
+ * zero after any other result.
+ */
+int
+drv_intel_wifi_mmio_read_mac_prph(
+	struct intel_wifi_mmio *mmio,
+	uint32_t first_address,
+	uint32_t second_address,
+	uint8_t mac_address[6],
+	uint32_t raw[2]);
+
 int
 drv_intel_wifi_mmio_prph_read32(
 	struct intel_wifi_mmio *mmio,
@@ -151,6 +175,30 @@ drv_intel_wifi_mmio_prph_read32(
 
 int
 drv_intel_wifi_mmio_prph_write32(
+	struct intel_wifi_mmio *mmio,
+	uint32_t address,
+	uint32_t value);
+
+/*
+ * Repeats the ownership handshake after a reset without forgetting the reset;
+ * the power-up must follow again.
+ */
+int
+drv_intel_wifi_mmio_retake_ownership(
+	struct intel_wifi_mmio *mmio);
+
+/*
+ * Reads or writes one periphery register while the device is not held awake
+ * (the persistence check of the 9000 family, before the MAC clock runs).
+ */
+int
+drv_intel_wifi_mmio_prph_read32_unheld(
+	struct intel_wifi_mmio *mmio,
+	uint32_t address,
+	uint32_t *value);
+
+int
+drv_intel_wifi_mmio_prph_write32_unheld(
 	struct intel_wifi_mmio *mmio,
 	uint32_t address,
 	uint32_t value);

@@ -6,7 +6,9 @@
  */
 
 /*
- * Intel Wi-Fi private API89 receive implementation.
+ * Intel Wi-Fi receive notifications: the frame notification with its 64-byte
+ * descriptor (API 89 image), with the 48-byte descriptor (9000 family), and
+ * the 8000 family's pair of a PHY notification and a frame notification.
  */
 
 #include "intel-wifi-rx.h"
@@ -97,6 +99,26 @@
 #define IWIFI_CCMP_TAG_SIZE 8U
 #define IWIFI_CCMP_EXTENDED_IV 0x20U
 
+/*
+ * Where the energies, channel, air clock and TSF start in each descriptor.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/rx.h
+ * (struct iwl_rx_mpdu_desc_v1 and struct iwl_rx_mpdu_desc_v3 after the 20
+ * common bytes of struct iwl_rx_mpdu_desc).
+ */
+#define IWIFI_RX_RADIO_OFFSET_64 40U
+#define IWIFI_RX_RADIO_OFFSET_48 32U
+
+/* The fields of the 8000 family's PHY notification and frame notification. */
+#define IWIFI_RX_PHY_DEVICE_CLOCK_OFFSET 4U
+#define IWIFI_RX_PHY_TSF_OFFSET 8U
+#define IWIFI_RX_PHY_FLAGS_OFFSET 20U
+#define IWIFI_RX_PHY_CHANNEL_OFFSET 22U
+#define IWIFI_RX_PHY_ENERGY_OFFSET 28U
+#define IWIFI_RX_PHY_RATE_OFFSET 56U
+#define IWIFI_RX_PAIR_ASSIST_AMSDU 0x4000U
+
+static int iwifi_rx_descriptor_decode(const struct intel_wifi_protocol_message *message, uint32_t generation, int version, size_t descriptor_size, size_t radio, uint8_t *output, size_t output_capacity, struct intel_wifi_rx_delivery *mpdu);
 static uint16_t iwifi_rx_get_le16(const uint8_t *bytes);
 static uint32_t iwifi_rx_get_le32(const uint8_t *bytes);
 static int32_t iwifi_rx_rssi(uint8_t energy_a, uint8_t energy_b);
@@ -106,7 +128,9 @@ static int iwifi_rx_security(struct intel_wifi_rx_delivery *mpdu, const uint8_t 
 
 /*
  * Checks that the selected firmware layout of the received-frame notification
- * is the one decoded here.
+ * is one decoded here: the 64-byte descriptor of the newer images, or one of
+ * the older images' two (the PHY notification and frame pair, or the 48-byte
+ * descriptor).
  */
 int
 drv_intel_wifi_rx_validate(
@@ -115,6 +139,15 @@ drv_intel_wifi_rx_validate(
 	/* Refuses a missing selection. */
 	if (api == NULL)
 		return INTEL_WIFI_RX_INVALID;
+
+	/* The older images: the pair or the 48-byte descriptor. */
+	if (api->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		if (api->rx_layout != INTEL_WIFI_FWAPI_RX_PHY_PAIR &&
+		    api->rx_layout != INTEL_WIFI_FWAPI_RX_DESCRIPTOR_48) {
+			return INTEL_WIFI_RX_UNSUPPORTED;
+		}
+		return INTEL_WIFI_RX_OK;
+	}
 
 	/* Refuses another notification layout. */
 	if (api->rx_layout != INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION)
@@ -135,6 +168,52 @@ int
 drv_intel_wifi_rx_mpdu_decode(
 	const struct intel_wifi_protocol_message *message,
 	uint32_t generation,
+	uint8_t *output,
+	size_t output_capacity,
+	struct intel_wifi_rx_delivery *mpdu)
+{
+	/* The 64-byte descriptor of version 5 has its radio fields at 40. */
+	return iwifi_rx_descriptor_decode(message, generation,
+					  INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION,
+					  INTEL_WIFI_RX_FRAME_DESCRIPTOR_SIZE,
+					  IWIFI_RX_RADIO_OFFSET_64, output,
+					  output_capacity, mpdu);
+}
+
+/*
+ * Decodes one received 802.11 frame of the 9000 family's 48-byte descriptor
+ * into the caller's buffer, in the same shape as the 64-byte one.
+ */
+int
+drv_intel_wifi_rx_mpdu_decode_48(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	uint8_t *output,
+	size_t output_capacity,
+	struct intel_wifi_rx_delivery *mpdu)
+{
+	/*
+	 * The 48-byte descriptor has its radio fields at 32; its narrow
+	 * header carries no version.
+	 */
+	return iwifi_rx_descriptor_decode(message, generation, -1,
+					  INTEL_WIFI_RX_FRAME_DESCRIPTOR_48_SIZE,
+					  IWIFI_RX_RADIO_OFFSET_48, output,
+					  output_capacity, mpdu);
+}
+
+/*
+ * Decodes one received frame after a descriptor of descriptor_size bytes
+ * whose energies, channel, air clock and TSF start at radio; version is the
+ * notification version required, or -1 for none.
+ */
+static int
+iwifi_rx_descriptor_decode(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	int version,
+	size_t descriptor_size,
+	size_t radio,
 	uint8_t *output,
 	size_t output_capacity,
 	struct intel_wifi_rx_delivery *mpdu)
@@ -170,7 +249,7 @@ drv_intel_wifi_rx_mpdu_decode(
 	/* Refuses a message other than the received-frame notification. */
 	if (message->group != INTEL_WIFI_RX_FRAME_FAMILY ||
 	    message->opcode != INTEL_WIFI_RX_FRAME_OPCODE ||
-	    message->version != INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION) {
+	    (version >= 0 && message->version != (uint8_t)version)) {
 		return INTEL_WIFI_RX_UNSUPPORTED;
 	}
 
@@ -183,7 +262,7 @@ drv_intel_wifi_rx_mpdu_decode(
 		return INTEL_WIFI_RX_INVALID;
 
 	/* Refuses a payload shorter than the descriptor. */
-	if (message->payload_length < INTEL_WIFI_RX_FRAME_DESCRIPTOR_SIZE)
+	if (message->payload_length < descriptor_size)
 		return INTEL_WIFI_RX_TRUNCATED;
 
 	/* Refuses a frame longer than an 802.11 frame can be. */
@@ -193,8 +272,7 @@ drv_intel_wifi_rx_mpdu_decode(
 		return INTEL_WIFI_RX_OVERSIZED;
 
 	/* Refuses a frame that runs past the payload. */
-	if (message->payload_length - INTEL_WIFI_RX_FRAME_DESCRIPTOR_SIZE <
-	    frame_length) {
+	if (message->payload_length - descriptor_size < frame_length) {
 		return INTEL_WIFI_RX_TRUNCATED;
 	}
 
@@ -226,23 +304,24 @@ drv_intel_wifi_rx_mpdu_decode(
 	/*
 	 * Takes the signal strength and the channel; a frame needs a channel.
 	 */
-	decoded.rssi_dbm = iwifi_rx_rssi(descriptor[40U], descriptor[41U]);
-	decoded.channel = descriptor[42U];
+	decoded.rssi_dbm = iwifi_rx_rssi(descriptor[radio],
+					 descriptor[radio + 1U]);
+	decoded.channel = descriptor[radio + 2U];
 	if (decoded.channel == 0U)
 		return INTEL_WIFI_RX_FAILED;
 
 	/* Takes the start time on the air. */
-	decoded.air_start_clock = iwifi_rx_get_le32(descriptor + 44U);
+	decoded.air_start_clock = iwifi_rx_get_le32(descriptor + radio + 4U);
 
 	/* Takes the TSF unless the radio replaced that word. */
 	phy_info = iwifi_rx_get_le16(descriptor + 5U);
 	if ((phy_info & IWIFI_RX_RADIO_TIME_REPLACED) == 0U) {
-		decoded.tsf = iwifi_rx_get_le64(descriptor + 48U);
+		decoded.tsf = iwifi_rx_get_le64(descriptor + radio + 8U);
 		decoded.tsf_valid = 1U;
 	}
 
 	/* Finds the MAC header length of the frame as the firmware wrote it. */
-	frame = descriptor + INTEL_WIFI_RX_FRAME_DESCRIPTOR_SIZE;
+	frame = descriptor + descriptor_size;
 	result = iwifi_rx_header_length(frame, frame_length, &header_length);
 	if (result != INTEL_WIFI_RX_OK)
 		return result;
@@ -324,6 +403,197 @@ drv_intel_wifi_rx_mpdu_decode(
 	decoded.frame = output;
 	decoded.length = normalized_length;
 	result = iwifi_rx_security(&decoded, output, normalized_length,
+				   header_length);
+	if (result != INTEL_WIFI_RX_OK)
+		return result;
+
+	/* Refuses a decrypted frame that is not marked protected. */
+	if ((frame_control & IWIFI_FRAME_PROTECTED) == 0U &&
+	    decoded.cipher != INTEL_WIFI_RX_PROTECTION_NONE) {
+		return INTEL_WIFI_RX_FAILED;
+	}
+
+	/* Succeeded: publishes the decoded frame. */
+	*mpdu = decoded;
+	return INTEL_WIFI_RX_OK;
+}
+
+/*
+ * Stores the radio information of the 8000 family's PHY notification for the
+ * frame notification that follows it: the clocks, the channel, the signal,
+ * and the PHY flags and rate word the scan diagnostics log.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/rx.c
+ * (iwl_mvm_rx_rx_phy_cmd, iwl_mvm_get_signal_strength: the stored PHY
+ * information and the stronger of the two energies).
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/rx.h
+ * (struct iwl_rx_phy_info: phy_flags and rate_n_flags).
+ */
+int
+drv_intel_wifi_rx_phy_decode(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_rx_phy *phy)
+{
+	struct intel_wifi_rx_phy decoded;
+	const uint8_t *bytes;
+
+	/* Refuses missing arguments and unset epochs. */
+	if (message == NULL || phy == NULL || generation == 0U ||
+	    message->generation == 0U) {
+		return INTEL_WIFI_RX_INVALID;
+	}
+
+	/* Refuses a message of an earlier firmware epoch. */
+	if (message->generation != generation)
+		return INTEL_WIFI_RX_STALE;
+
+	/* Refuses a message other than the PHY notification. */
+	if (message->group != INTEL_WIFI_RX_FRAME_FAMILY ||
+	    message->opcode != INTEL_WIFI_RX_PHY_OPCODE) {
+		return INTEL_WIFI_RX_UNSUPPORTED;
+	}
+
+	/* Refuses a missing or short payload. */
+	if (message->payload == NULL)
+		return INTEL_WIFI_RX_INVALID;
+	if (message->payload_length < INTEL_WIFI_RX_PHY_SIZE)
+		return INTEL_WIFI_RX_TRUNCATED;
+
+	/* Takes the clock, the TSF, the channel and the signal. */
+	bytes = message->payload;
+	kern_memset(&decoded, 0, sizeof(decoded));
+	decoded.generation = generation;
+	decoded.device_clock = iwifi_rx_get_le32(bytes +
+						 IWIFI_RX_PHY_DEVICE_CLOCK_OFFSET);
+	decoded.tsf = iwifi_rx_get_le64(bytes + IWIFI_RX_PHY_TSF_OFFSET);
+	decoded.phy_flags = iwifi_rx_get_le16(bytes + IWIFI_RX_PHY_FLAGS_OFFSET);
+	decoded.rate_flags = iwifi_rx_get_le32(bytes + IWIFI_RX_PHY_RATE_OFFSET);
+	decoded.channel = (uint8_t)iwifi_rx_get_le16(bytes +
+						     IWIFI_RX_PHY_CHANNEL_OFFSET);
+	decoded.rssi_dbm = iwifi_rx_rssi(bytes[IWIFI_RX_PHY_ENERGY_OFFSET],
+					 bytes[IWIFI_RX_PHY_ENERGY_OFFSET + 1U]);
+	decoded.valid = 1U;
+
+	/* Succeeded. */
+	*phy = decoded;
+	return INTEL_WIFI_RX_OK;
+}
+
+/*
+ * Decodes one frame notification of the 8000 family with the radio
+ * information of the PHY notification before it.
+ *
+ * The frame keeps its CCMP header and the 8-byte MIC the hardware leaves at
+ * its end, which is the shape the other decoders give.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/rx.c
+ * (iwl_mvm_rx_rx_mpdu and iwl_mvm_set_mac80211_rx_flag: the frame length,
+ * the status word after the frame, and the checks of a CCMP frame).
+ */
+int
+drv_intel_wifi_rx_mpdu_decode_pair(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	const struct intel_wifi_rx_phy *phy,
+	uint8_t *output,
+	size_t output_capacity,
+	struct intel_wifi_rx_delivery *mpdu)
+{
+	struct intel_wifi_rx_delivery decoded;
+	const uint8_t *frame;
+	size_t frame_length;
+	size_t header_length;
+	uint16_t frame_control;
+	uint16_t assist;
+	int result;
+
+	/* Refuses missing buffers and unset epochs. */
+	if (message == NULL || phy == NULL || output == NULL || mpdu == NULL ||
+	    generation == 0U || message->generation == 0U) {
+		return INTEL_WIFI_RX_INVALID;
+	}
+
+	/* Refuses a message of an earlier firmware epoch. */
+	if (message->generation != generation)
+		return INTEL_WIFI_RX_STALE;
+
+	/* Refuses a message other than the frame notification. */
+	if (message->group != INTEL_WIFI_RX_FRAME_FAMILY ||
+	    message->opcode != INTEL_WIFI_RX_FRAME_OPCODE) {
+		return INTEL_WIFI_RX_UNSUPPORTED;
+	}
+
+	/* A frame without a PHY notification of this epoch has no channel. */
+	if (!phy->valid || phy->generation != generation)
+		return INTEL_WIFI_RX_FAILED;
+
+	/* Refuses a missing payload and one shorter than the head and status. */
+	if (message->payload == NULL)
+		return INTEL_WIFI_RX_INVALID;
+	if (message->payload_length <
+	    INTEL_WIFI_RX_PAIR_HEAD_SIZE + INTEL_WIFI_RX_PAIR_STATUS_SIZE) {
+		return INTEL_WIFI_RX_TRUNCATED;
+	}
+
+	/* Refuses a frame longer than an 802.11 frame or than the payload. */
+	frame_length = iwifi_rx_get_le16(message->payload);
+	if (frame_length > INTEL_WIFI_RX_FRAME_BODY_MAX)
+		return INTEL_WIFI_RX_OVERSIZED;
+	if (message->payload_length - INTEL_WIFI_RX_PAIR_HEAD_SIZE -
+		    INTEL_WIFI_RX_PAIR_STATUS_SIZE < frame_length) {
+		return INTEL_WIFI_RX_TRUNCATED;
+	}
+	if (frame_length < 2U)
+		return INTEL_WIFI_RX_TRUNCATED;
+
+	/* Refuses a frame of an aggregate. */
+	assist = iwifi_rx_get_le16(message->payload + 2U);
+	if ((assist & IWIFI_RX_PAIR_ASSIST_AMSDU) != 0U)
+		return INTEL_WIFI_RX_UNSUPPORTED;
+
+	/* Refuses a frame whose check sequence failed or that overran. */
+	kern_memset(&decoded, 0, sizeof(decoded));
+	frame = message->payload + INTEL_WIFI_RX_PAIR_HEAD_SIZE;
+	decoded.status = iwifi_rx_get_le32(frame + frame_length);
+	if ((decoded.status &
+	     (IWIFI_RX_CHECK_FCS_GOOD | IWIFI_RX_CHECK_NO_OVERRUN)) !=
+	    (IWIFI_RX_CHECK_FCS_GOOD | IWIFI_RX_CHECK_NO_OVERRUN)) {
+		return INTEL_WIFI_RX_FAILED;
+	}
+
+	/* Takes the radio information; a frame needs a channel. */
+	decoded.rssi_dbm = phy->rssi_dbm;
+	decoded.channel = phy->channel;
+	decoded.air_start_clock = phy->device_clock;
+	decoded.tsf = phy->tsf;
+	decoded.tsf_valid = 1U;
+	if (decoded.channel == 0U)
+		return INTEL_WIFI_RX_FAILED;
+
+	/* Finds the MAC header length; a CCMP frame must hold its MIC. */
+	result = iwifi_rx_header_length(frame, frame_length, &header_length);
+	if (result != INTEL_WIFI_RX_OK)
+		return result;
+	if ((decoded.status & IWIFI_RX_CIPHER_FIELD_MASK) ==
+		    IWIFI_RX_CIPHER_FIELD_CCMP &&
+	    frame_length < header_length + IWIFI_CCMP_HEADER_SIZE +
+				   IWIFI_CCMP_TAG_SIZE) {
+		return INTEL_WIFI_RX_TRUNCATED;
+	}
+
+	/* Refuses a frame that does not fit the caller's buffer. */
+	if (frame_length > output_capacity)
+		return INTEL_WIFI_RX_BUFFER_TOO_SMALL;
+
+	/* Copies the frame as it is. */
+	kern_memcpy(output, frame, frame_length);
+	frame_control = iwifi_rx_get_le16(output);
+
+	/* Decodes the protection of the frame. */
+	decoded.frame = output;
+	decoded.length = frame_length;
+	result = iwifi_rx_security(&decoded, output, frame_length,
 				   header_length);
 	if (result != INTEL_WIFI_RX_OK)
 		return result;

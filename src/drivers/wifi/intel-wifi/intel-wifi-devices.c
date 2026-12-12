@@ -13,21 +13,376 @@
 #include "intel-wifi-internal.h"
 
 /*
+ * The command queue slots of the first-generation transport.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/txq.h (IWL_CMD_QUEUE_SIZE).
+ */
+#define INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1 32U
+
+/*
  * The adapters the driver binds.
  *
  * The table is searched from the last row to the first, so a later row wins
- * over an earlier one that matches the same identity.  The AX211 row is the
- * one adapter the driver drives: the So and SoF silicon with the Garfield Peak
- * radio, on the 64-bit context-information transport with a unified firmware
- * image and a PNVM file.  The crystal latency, the latency-tolerance delay and
- * the low-latency flag are the platform tuning of the low-latency AX210-family
- * configurations.
+ * over an earlier one that matches the same identity.  The rows of the 9000
+ * family are written out but switched off: their firmware bring-up is not
+ * complete, so they never match.  The 8000 and 9000 rows take any subsystem and
+ * revision and leave the radio type open, because their firmware does not
+ * depend on it; the 9000 rows name the MAC type that chooses their firmware.
+ * Their DMA reaches 36 address bits.
  *
- * Values referenced: Linux v6.12.5
- * drivers/net/wireless/intel/iwlwifi/cfg/ax210.c (the So configuration with
- * the long-latency transport) and pcie/drv.c (the device table).
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/pcie/drv.c (the PCI device table: the
+ * 8265, 9260 and 9560 device numbers, 0x51f0 with the So long-latency
+ * configuration), cfg/8000.c (IWL8265_FW_PRE and the 8265 API range),
+ * cfg/9000.c (IWL9000_FW_PRE, IWL9260_FW_PRE, the API range, and the
+ * integrated flag and xtal_latency of iwl9560_mac_cfg,
+ * iwl9560_long_latency_mac_cfg and iwl9560_shared_clk_mac_cfg), cfg/ax210.c
+ * (IWL_SO_A_GF_A_FW_PRE, the AX210 API range and iwl_so_long_latency_mac_cfg),
+ * iwl-fh.h (RX_QUEUE_SIZE), iwl-config.h (IWL_NUM_RBDS_NON_HE) and
+ * pcie/gen1_2/trans.c (the 36-bit TFD address size of the older transport).
  */
 static const struct intel_wifi_device intel_wifi_devices[] = {
+	/*
+	 * The 8265: the 8000 family's second silicon, on the single-queue
+	 * receive ring.  Every subsystem shares the row; Linux names some of
+	 * them 8275, which runs the same firmware.
+	 */
+	{
+		/* name */
+		"Intel Dual Band Wireless-AC 8265",
+		/* pci_device, subvendor, subdevice, revision */
+		0x24fdU,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_ANY,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_8000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_SINGLE_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		0U, 1U, 0U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		256U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		0U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-8265",
+		22U,
+		36U,
+		NULL,
+		/* enabled */
+		1U
+	},
+	/*
+	 * The 9260: the discrete Thunder Peak MAC with a Jefferson Peak radio
+	 * (either of its two radio types), on the multi-queue receive rings.
+	 */
+	{
+		/* name */
+		"Intel Wireless-AC 9260",
+		/* pci_device, subvendor, subdevice, revision */
+		0x2526U,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_DEVICE_MAC_TH,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_9000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_MULTI_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		0U, 1U, 1U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		512U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		0U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-9260-th-b0-jf-b0",
+		30U,
+		46U,
+		NULL,
+		/* enabled */
+		0U
+	},
+	/* The 9260 under another PCI device number. */
+	{
+		/* name */
+		"Intel Wireless-AC 9260",
+		/* pci_device, subvendor, subdevice, revision */
+		0x271bU,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_DEVICE_MAC_TH,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_9000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_MULTI_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		0U, 1U, 1U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		512U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		0U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-9260-th-b0-jf-b0",
+		30U,
+		46U,
+		NULL,
+		/* enabled */
+		0U
+	},
+	/* The 9260 under another PCI device number. */
+	{
+		/* name */
+		"Intel Wireless-AC 9260",
+		/* pci_device, subvendor, subdevice, revision */
+		0x271cU,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_DEVICE_MAC_TH,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_9000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_MULTI_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		0U, 1U, 1U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		512U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		0U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-9260-th-b0-jf-b0",
+		30U,
+		46U,
+		NULL,
+		/* enabled */
+		0U
+	},
+	/*
+	 * The 9560: the integrated Pulsar MAC (CNVi) with a Jefferson Peak
+	 * radio.  The platforms differ in the crystal's start-up latency.
+	 */
+	{
+		/* name */
+		"Intel Wireless-AC 9560",
+		/* pci_device, subvendor, subdevice, revision */
+		0x9df0U,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_DEVICE_MAC_PU,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_9000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_MULTI_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		1U, 1U, 1U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		512U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		650U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-9000-pu-b0-jf-b0",
+		30U,
+		46U,
+		NULL,
+		/* enabled */
+		0U
+	},
+	/* The 9560 of another platform with the same crystal latency. */
+	{
+		/* name */
+		"Intel Wireless-AC 9560",
+		/* pci_device, subvendor, subdevice, revision */
+		0xa370U,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_DEVICE_MAC_PU,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_9000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_MULTI_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		1U, 1U, 1U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		512U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		650U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-9000-pu-b0-jf-b0",
+		30U,
+		46U,
+		NULL,
+		/* enabled */
+		0U
+	},
+	/* The 9560 of a platform whose crystal starts slowly. */
+	{
+		/* name */
+		"Intel Wireless-AC 9560",
+		/* pci_device, subvendor, subdevice, revision */
+		0x30dcU,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_DEVICE_MAC_PU,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_9000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_MULTI_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		1U, 1U, 1U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		512U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		2820U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-9000-pu-b0-jf-b0",
+		30U,
+		46U,
+		NULL,
+		/* enabled */
+		0U
+	},
+	/*
+	 * The 9560 of a platform whose crystal is shared with the platform;
+	 * the firmware must also be told of the shared clock, which the row
+	 * does not carry yet.
+	 */
+	{
+		/* name */
+		"Intel Wireless-AC 9560",
+		/* pci_device, subvendor, subdevice, revision */
+		0x31dcU,
+		INTEL_WIFI_ANY_SUBVENDOR,
+		INTEL_WIFI_ANY_SUBDEVICE,
+		INTEL_WIFI_ANY_REVISION,
+		/* mac_type, mac_type_alternate, rf_type */
+		INTEL_WIFI_DEVICE_MAC_PU,
+		0U,
+		INTEL_WIFI_ANY,
+		/* family, transport, boot_flow, rx_format, nvm_method */
+		INTEL_WIFI_FAMILY_9000,
+		INTEL_WIFI_TRANS_GEN1,
+		INTEL_WIFI_BOOT_SPLIT,
+		INTEL_WIFI_RX_MULTI_QUEUE,
+		INTEL_WIFI_NVM_ACCESS_SECTIONS,
+		/* dma_bits */
+		36U,
+		/* integrated, nic_config, clear_persistence, force_power_gating */
+		1U, 1U, 1U, 0U,
+		/* uses_pnvm */
+		0U,
+		/* rx_ring_size, command_slots */
+		512U,
+		INTEL_WIFI_DEVICE_COMMAND_SLOTS_GEN1,
+		/* umac_prph_offset */
+		0U,
+		/* xtal_latency_us, ltr_delay, low_latency_xtal */
+		670U, 0U, 0U,
+		/* firmware_prefix, api_min, api_max, pnvm_name */
+		"iwlwifi-9000-pu-b0-jf-b0",
+		30U,
+		46U,
+		NULL,
+		/* enabled */
+		0U
+	},
+	/*
+	 * The AX211: the So and SoF silicon with the Garfield Peak radio, on
+	 * the 64-bit context-information transport with a unified firmware
+	 * image and a PNVM file, and the platform tuning of the low-latency
+	 * AX210-family configurations.
+	 */
 	{
 		/* name */
 		"Intel Wi-Fi 6E AX211",

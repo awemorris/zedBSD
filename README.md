@@ -281,7 +281,7 @@ Supported hardware:
 - x86_64
     - CPU: Intel Core 6th to 14th gen
     - GPU: Intel iGPU, NVIDIA RTX 20+, AMD RDNA+
-    - Wi-Fi: Intel AX211, Realtek USB Wi-Fi
+    - Wi-Fi: Intel AX211 and 8265, Realtek USB Wi-Fi
     - Bluetooth: USB Bluetooth
     - USB: USB 3.0, USB-C DisplayPort Alt Mode
 

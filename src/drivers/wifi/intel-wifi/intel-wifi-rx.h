@@ -6,7 +6,8 @@
  */
 
 /*
- * Intel Wi-Fi private API89 receive contract.
+ * Intel Wi-Fi receive notifications contract: the API 89 image's, the 9000
+ * family's and the 8000 family's layouts.
  */
 
 #ifndef KERN_DRIVERS_INTEL_WIFI_RX_H
@@ -36,6 +37,49 @@
 #define INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION 5U
 #define INTEL_WIFI_RX_FRAME_DESCRIPTOR_SIZE 64U
 #define INTEL_WIFI_RX_FRAME_BODY_MAX 4032U
+
+/*
+ * The first-generation receive notifications.
+ *
+ * The 9000 family's frame notification has a 48-byte descriptor of the same
+ * shape as the 64-byte one up to byte 20, with the energies, the channel, the
+ * air clock and the TSF from byte 32 instead of 40.  The 8000 family sends a
+ * PHY notification (opcode 0xc0, 68 bytes) before each frame notification;
+ * the frame notification then carries a 4-byte head (the frame length and an
+ * assist word), the frame and a 32-bit status word.  The PHY notification
+ * holds the device clock at byte 4, the TSF at byte 8, the channel at byte 22
+ * and the energies of antennas A and B at bytes 28 and 29.  The assist word
+ * marks a frame of an aggregate with bit 14.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/rx.h
+ * (struct iwl_rx_mpdu_desc with struct iwl_rx_mpdu_desc_v1, struct
+ * iwl_rx_phy_info, IWL_RX_INFO_ENERGY_ANT_ABC_IDX, struct
+ * iwl_rx_mpdu_res_start, enum iwl_csum_rx_assist_info) and
+ * drivers/net/wireless/intel/iwlwifi/fw/api/commands.h (REPLY_RX_PHY_CMD,
+ * REPLY_RX_MPDU_CMD).
+ */
+#define INTEL_WIFI_RX_FRAME_DESCRIPTOR_48_SIZE 48U
+#define INTEL_WIFI_RX_PHY_OPCODE 0xc0U
+#define INTEL_WIFI_RX_PHY_SIZE 68U
+#define INTEL_WIFI_RX_PAIR_HEAD_SIZE 4U
+#define INTEL_WIFI_RX_PAIR_STATUS_SIZE 4U
+
+/*
+ * The radio information of the last PHY notification of the 8000 family,
+ * for the frame notification after it: the clocks, the signal, the channel,
+ * and the PHY flags and rate word as the firmware gave them.  valid is set
+ * once one was stored in the firmware epoch generation.
+ */
+struct intel_wifi_rx_phy {
+	uint64_t tsf;
+	uint32_t generation;
+	uint32_t device_clock;
+	uint32_t rate_flags;
+	int32_t rssi_dbm;
+	uint16_t phy_flags;
+	uint8_t channel;
+	uint8_t valid;
+};
 
 /* How a delivered frame was protected: zedBSD's own codes. */
 #define INTEL_WIFI_RX_PROTECTION_NONE 0U
@@ -82,6 +126,29 @@ int
 drv_intel_wifi_rx_mpdu_decode(
 	const struct intel_wifi_protocol_message *message,
 	uint32_t generation,
+	uint8_t *output,
+	size_t output_capacity,
+	struct intel_wifi_rx_delivery *mpdu);
+
+int
+drv_intel_wifi_rx_mpdu_decode_48(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	uint8_t *output,
+	size_t output_capacity,
+	struct intel_wifi_rx_delivery *mpdu);
+
+int
+drv_intel_wifi_rx_phy_decode(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_rx_phy *phy);
+
+int
+drv_intel_wifi_rx_mpdu_decode_pair(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	const struct intel_wifi_rx_phy *phy,
 	uint8_t *output,
 	size_t output_capacity,
 	struct intel_wifi_rx_delivery *mpdu);

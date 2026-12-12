@@ -386,18 +386,25 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_INTEL_WIFI=1
 KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-assoc.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-assoc-legacy.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-boot.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-boot-split.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-bss.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-command.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-devices.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-dma.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-firmware.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-fwapi.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-gen1-desc.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-gen1-dma.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-init.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-key.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-mmio.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-nvm.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-paging.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-pci-mmio.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-pci.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-phydb.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-protocol.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-runtime-start.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-runtime.c \
@@ -405,6 +412,9 @@ KERN_SOURCES += \
 	src/drivers/wifi/intel-wifi/intel-wifi-scan-session.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-scan.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-trans.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen1.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen1-rx.c \
+	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen1-tx.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-trans-gen2.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-transport-backend.c \
 	src/drivers/wifi/intel-wifi/intel-wifi-tx-ring.c \

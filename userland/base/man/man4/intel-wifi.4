@@ -12,26 +12,43 @@ and the Wi-Fi core,
 .BR wifi (4).
 There are no device nodes.
 .SH DESCRIPTION
-The driver supports the Intel AX211 (Wi-Fi 6E) adapter on the PCI Express bus.
-Only one variant is recognized: the PCI vendor 0x8086, device 0x51f0,
-subsystem vendor 0x8086, subsystem device 0x4090, revision 1 and class 0x028000.
-Other Intel adapters, including other AX211 boards and the AX210 and AX201, are
-not matched.
+The driver supports these Intel adapters on the PCI Express bus:
+.TP
+.B Intel Dual Band Wireless-AC 8265
+PCI ID 8086:24fd, Wi-Fi 5, 2.4 and 5 GHz.
+.TP
+.B Intel Wi-Fi 6E AX211
+PCI ID 8086:51f0, Wi-Fi 6E; the driver uses the 2.4 and 5 GHz bands.
+.PP
+The 8265 is matched by its device number alone, with any subsystem and
+revision; the boards sold as the 8275 have the same device number and run the
+same firmware.
+The AX211 is matched only in one variant: subsystem vendor 0x8086, subsystem
+device 0x4090, revision 1 and class 0x028000.
+Other Intel adapters, including the 7260, 7265, 8260, the 9000 family, the
+AX200, AX201, AX210 and other AX211 boards, are not matched.
 .PP
 The adapter has no program of its own and needs the firmware that is
 stored in the root file system, in the directory
 .BR /lib/firmware/intel/iwlwifi :
 .TP
+.B iwlwifi-8265-36.ucode
+The firmware of the 8265, 2432528 bytes.
+It holds two images: the first reads the radio's settings and calibrates it,
+the second runs the radio.
+The 8265 needs no platform data file.
+.TP
 .B iwlwifi-so-a0-gf-a0-89.ucode
-The firmware image, 1736748 bytes.
+The firmware image of the AX211, 1736748 bytes.
 .TP
 .B iwlwifi-so-a0-gf-a0.pnvm
-The platform data file with the radio tuning, 55176 bytes.
+The platform data file of the AX211 with the radio tuning, 55176 bytes.
 .PP
 The driver accepts a file only when its size and its SHA-256 digest are those
-of the one version it was written for (firmware API 89), and refuses any other
-version.
-Both files are in the firmware package of the distribution.
+of the one version it was written for (firmware API 36 for the 8265 and 89
+for the AX211), and refuses any other version.
+The files are in the firmware package of the distribution,
+.BR intel-wifi-firmware .
 .PP
 The driver is a SoftMAC driver: it gives 802.11 frames to the Wi-Fi core and
 the Wi-Fi core runs the scan, the connection and the WPA2 handshakes; see
@@ -47,6 +64,11 @@ A scan covers the channels of the 2.4 GHz band and, where the module has it,
 of the 5 GHz band, as far as the regulatory data of the firmware allows them.
 The 6 GHz band is not used.
 .PP
+Every frame is sent at the lowest basic rate of its band, 1 Mbit/s on the
+2.4 GHz band and 6 Mbit/s on the 5 GHz band.
+The driver sets up no rate control and no frame aggregation, so the throughput
+is far below what the adapter can reach.
+.PP
 The firmware is started when the interface is opened (the flag
 .B IFF_UP
 set with
@@ -58,6 +80,8 @@ A system sleep is refused while the radio is on, with an error to the
 caller, so the interface has to be closed first.
 After a fatal error of the firmware the driver tries to restart the adapter.
 .SH FILES
+.TP
+.B /lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
 .TP
 .B /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode
 .TP
@@ -87,6 +111,19 @@ A step of the association failed.
 .TP
 .B the radio is on; it is turned off before the sleep
 A system sleep was refused because the radio is on.
+.TP
+.B two-image boot result=%d step=%u ...
+How the start of the 8265's firmware ended, at each open; a result other
+than 0 means the start failed at the named step.
+.SH BUGS
+Only a network that offers WPA2 with a pre-shared key and CCMP can be joined;
+SAE (WPA3) is not supported, see
+.BR wifi (4).
+.PP
+The throughput is low, as the rate is fixed; see above.
+.PP
+On the 8265 a scan does not always find every network of the 2.4 GHz band:
+a network that other systems see there can be missing from the results.
 .SH SEE ALSO
 .BR wifi (4),
 .BR net (4),

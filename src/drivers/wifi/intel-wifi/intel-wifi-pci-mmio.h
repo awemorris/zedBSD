@@ -23,7 +23,9 @@
  *
  * The counter's frequency and origin are fixed when the backend is bound; the
  * last counter reading and the last reported time only move forward, so the
- * clock the MMIO layer sees never goes back.
+ * clock the MMIO layer sees never goes back.  prph_address_mask is the part
+ * of a periphery address the device's indirect window takes: 24 bits from
+ * binding, 20 bits once the controller narrows it for an older family.
  */
 struct intel_wifi_pci_mmio_backend {
 	volatile uint8_t *registers;
@@ -32,6 +34,7 @@ struct intel_wifi_pci_mmio_backend {
 	uint64_t counter_origin;
 	uint64_t last_counter;
 	uint64_t last_microseconds;
+	uint32_t prph_address_mask;
 	uint8_t counter_ready;
 };
 
@@ -40,6 +43,14 @@ drv_intel_wifi_pci_mmio_backend_init(
 	struct intel_wifi_pci_mmio_backend *backend,
 	void *registers,
 	size_t mapping_size);
+
+/*
+ * Narrows the periphery addresses a bound backend sends to the 20 bits of the
+ * 8000 and 9000 families' window.
+ */
+int
+drv_intel_wifi_pci_mmio_backend_narrow_prph(
+	struct intel_wifi_pci_mmio_backend *backend);
 
 const struct intel_wifi_mmio_ops *
 drv_intel_wifi_pci_mmio_ops(

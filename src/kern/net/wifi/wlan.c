@@ -23,6 +23,7 @@
 #include <kern/kcrt.h>
 
 #include "kern/clock.h"
+#include "kern/klog.h"
 #include "kern/lock.h"
 #include "kern/random.h"
 #include "kern/net/net-device.h"
@@ -58,6 +59,48 @@ enum wlan_scan_step_state {
 	WLAN_SCAN_STEP_NEED_TUNE,
 	WLAN_SCAN_STEP_TUNING,
 	WLAN_SCAN_STEP_DWELL
+};
+
+/*
+ * Debug-level scan tracing stays off in the product build.  Set it to 1 to
+ * log a summary of every published scan (its results and what it refused or
+ * dropped) and the BSSID of each record a scan dropped because it came from
+ * another channel, out of the dwell or after the deadline.  A frame the
+ * parser refused is logged whatever the setting.
+ */
+#ifndef WLAN_SCAN_TRACE
+#define WLAN_SCAN_TRACE 0
+#endif
+
+/*
+ * The most BSSIDs one scan names in the kernel log for frames the parser
+ * refused, and apart from them for records the scan dropped (another
+ * channel's, one out of the dwell, or one after the deadline).
+ */
+#define WLAN_SCAN_DIAG_BSSID_MAX 8U
+#define WLAN_SCAN_DIAG_DROP_BSSID_MAX 16U
+
+/*
+ * What one scan refused or dropped, for its summary line in the kernel log:
+ * the frames the parser refused, the records of another channel, those out
+ * of the dwell and those after the deadline (late), and the cache's
+ * evictions and drops; with the BSSIDs already named for parser refusals
+ * (logged) and for dropped records (drop_logged).  The counts start with
+ * each scan and hold no SSID.
+ */
+struct wlan_scan_diag {
+	uint32_t parse_refused;
+	uint32_t other_channel;
+	uint32_t outside_dwell;
+	uint32_t evicted;
+	uint32_t dropped_full;
+	uint32_t late;
+	uint32_t logged_count;
+	uint8_t logged[WLAN_SCAN_DIAG_BSSID_MAX][6];
+	uint32_t drop_logged_count;
+	uint8_t drop_logged[WLAN_SCAN_DIAG_DROP_BSSID_MAX][6];
+	int summary_pending;
+	uint64_t generation;
 };
 
 struct wlan_station {
@@ -103,6 +146,13 @@ struct wlan_station {
 	int connect_stop_pending;
 	int connect_retire_explicit;
 	/*
+	 * The reason of the last connect refusal written to the kernel log.
+	 * A refusal is logged when its reason differs from this one, so a
+	 * caller that retries the same refusal does not flood the log; an
+	 * admitted connect clears it.
+	 */
+	const char *connect_refusal_logged;
+	/*
 	 * Set at attach when the radio is FullMAC, and fixed for the life of
 	 * the station.  A FullMAC station never starts the WPA2 engine and
 	 * runs fullmac_engine instead; a SoftMAC one never starts that.
@@ -138,6 +188,7 @@ struct wlan_station {
 	int32_t scan_event_error;
 	uint64_t scan_step_deadline;
 	int scan_driver_active;
+	struct wlan_scan_diag scan_diag;
 	struct wlan_cache_entry staging[WLAN_BSS_MAX];
 	struct wlan_cache_entry snapshot[WLAN_BSS_MAX];
 #ifdef WLAN_TESTING
@@ -225,6 +276,12 @@ static int cache_insert_locked(struct wlan_station *station, const struct wlan_b
 static void cache_sort_by_bssid(struct wlan_cache_entry *entries, uint32_t count);
 static int bss_security_supported(const struct wlan_bss_record *bss);
 static int station_select_bss_locked(struct wlan_station *station, const uint8_t *ssid, uint32_t ssid_length, struct wlan_bss_record *result);
+static void station_ssid_security_locked(const struct wlan_station *station, const uint8_t *ssid, uint32_t ssid_length, uint32_t *matches, uint32_t *security);
+static void station_connect_refusal_log(struct wlan_station *station, const char *reason, int error, uint32_t matches, uint32_t security);
+static int scan_diag_bssid_first_locked(struct wlan_station *station, const uint8_t bssid[6]);
+static int scan_diag_drop_first_locked(struct wlan_station *station, const uint8_t bssid[6]);
+static void station_scan_frame_refusal_log(struct wlan_station *station, uint64_t generation, const uint8_t *frame, size_t length, uint8_t channel_hint, int error, const struct wlan_frame_parse_note *note);
+static void station_scan_summary_log(struct wlan_station *station);
 static void scan_request_output_locked(struct wlan_station *station, struct wlan_scan_request *request);
 static int ioctl_scan(struct wlan_station *station, struct wlan_scan_request *request);
 static int ioctl_scan_status(struct wlan_station *station, struct wlan_scan_status_request *request);
@@ -557,10 +614,13 @@ wlan_station_report_scan_bss(
 	struct wlan_bss_record normalized;
 	unsigned long enabled;
 	uint64_t now;
+	char name[NET_DEVICE_NAME_MAX];
 	int scan_channel_accepting;
 	int wake_worker;
+	int drop_first;
 	int error;
 	uint32_t expected_frequency;
+	uint8_t step_channel;
 	const uint32_t known_security = WLAN_SECURITY_PRIVACY |
 	    WLAN_SECURITY_WPA1 | WLAN_SECURITY_WPA2 | WLAN_SECURITY_TKIP |
 	    WLAN_SECURITY_CCMP | WLAN_SECURITY_PSK |
@@ -573,6 +633,9 @@ wlan_station_report_scan_bss(
 #endif
 
 	wake_worker = 0;
+	drop_first = 0;
+	step_channel = 0U;
+	kern_memset(name, 0, sizeof(name));
 
 	/* Rejects a malformed record. */
 	if (bss == NULL ||
@@ -626,6 +689,20 @@ wlan_station_report_scan_bss(
 	    station->scan_step_index >= station->scan_profile.channel_count ||
 	    station->scan_profile.channels[station->scan_step_index].channel !=
 	    normalized.channel) {
+		/* Counts a frame of another channel apart from one out of time, and names its BSSID. */
+		if (station->scan_state == WLAN_SCAN_RUNNING &&
+		    station->scan_generation == generation &&
+		    station->scan_step_index <
+		    station->scan_profile.channel_count) {
+			step_channel = station->scan_profile.channels[
+			    station->scan_step_index].channel;
+			if (step_channel != normalized.channel)
+				station->scan_diag.other_channel++;
+			else
+				station->scan_diag.outside_dwell++;
+			drop_first = scan_diag_drop_first_locked(station,
+			    normalized.bssid);
+		}
 		error = ESTALE;
 	} else if (deadline_expired(now, station->scan_deadline) ||
 	    deadline_expired(now, station->scan_step_deadline)) {
@@ -633,19 +710,38 @@ wlan_station_report_scan_bss(
 		 * Report paths may be IRQ/USB completion context.  They
 		 * never call back into a driver or join their own producer.
 		 * The network worker owns terminal timeout and synchronous
-		 * stop.
+		 * stop.  The late record is counted and its BSSID named.
 		 */
+		step_channel = station->scan_profile.channels[
+		    station->scan_step_index].channel;
+		station->scan_diag.late++;
+		drop_first = scan_diag_drop_first_locked(station,
+		    normalized.bssid);
 		wake_worker = 1;
 		error = ETIMEDOUT;
 	} else {
 		error = cache_insert_locked(station, &normalized, now);
 	}
 
+	if (drop_first && station->device != NULL)
+		kern_memcpy(name, station->device->name, sizeof(name) - 1U);
+
 	spin_unlock_irqrestore(&station->lock, enabled);
 
 	if (wake_worker)
 		wlan_worker_wakeup();
 	station_leave(station);
+
+	/* Names the first dropped record of a BSSID in this scan, without its SSID. */
+	if (drop_first) {
+		kern_logf("wlan: %s: scan record dropped bssid=%02x:%02x:%02x:%02x:%02x:%02x "
+		    "channel=%u step-channel=%u error=%d\n",
+		    name, (unsigned)normalized.bssid[0],
+		    (unsigned)normalized.bssid[1], (unsigned)normalized.bssid[2],
+		    (unsigned)normalized.bssid[3], (unsigned)normalized.bssid[4],
+		    (unsigned)normalized.bssid[5], (unsigned)normalized.channel,
+		    (unsigned)step_channel, error);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -667,16 +763,28 @@ wlan_station_report_scan_frame(
 	int32_t rssi_dbm,
 	uint8_t channel_hint)
 {
+	struct wlan_frame_parse_note note;
 	struct wlan_bss_record bss;
 	int error;
 
-	/* Decodes the beacon or probe response into one BSS record. */
-	if (length > WLAN_MANAGEMENT_FRAME_MAX)
+	/* Refuses a frame longer than a management frame, and logs it. */
+	kern_memset(&note, 0, sizeof(note));
+	if (length > WLAN_MANAGEMENT_FRAME_MAX) {
+		note.offset = (uint32_t)WLAN_MANAGEMENT_FRAME_MAX;
+		note.element = WLAN_FRAME_NOTE_FIXED;
+		station_scan_frame_refusal_log(station, generation, frame,
+		    length, channel_hint, EMSGSIZE, &note);
 		return EMSGSIZE;
-	error = wlan_frame_parse_bss(frame, length, rssi_dbm, channel_hint,
-	    &bss);
-	if (error != 0)
+	}
+
+	/* Decodes the beacon or probe response; a refusal is logged. */
+	error = wlan_frame_parse_bss_noted(frame, length, rssi_dbm,
+	    channel_hint, &bss, &note);
+	if (error != 0) {
+		station_scan_frame_refusal_log(station, generation, frame,
+		    length, channel_hint, error, &note);
 		return error;
+	}
 
 	/* Reports the record to the scan. */
 
@@ -3377,6 +3485,16 @@ station_wpa_radio_start(
 	error = station->ops->connect_start(station->radio_context, generation,
 	    &station->selected, deadline);
 	*completion_ticks = station->clock(station->clock_context);
+
+	/* Logs a refusal of the driver; the engine fails the connection with it. */
+	if (error != 0) {
+		kern_logf("wlan: %s: radio refused the connection start "
+		    "(error=%d generation=%llu channel=%u)\n",
+		    station->device->name, error,
+		    (unsigned long long)generation, (unsigned)channel);
+	}
+
+	/* Records that a stop is owed, unless the connection moved on. */
 	if (error == 0) {
 		enabled = spin_lock_irqsave(&station->lock);
 		if (station->connection_generation == generation)
@@ -4400,8 +4518,12 @@ cache_insert_locked(
 	if (!station->staging_truncated ||
 	    cache_entry_worse(&station->staging[worst], &incoming))
 		station->staging_truncated = 1U;
-	if (cache_entry_worse(&station->staging[worst], &incoming))
+	if (cache_entry_worse(&station->staging[worst], &incoming)) {
 		station->staging[worst] = incoming;
+		station->scan_diag.evicted++;
+	} else {
+		station->scan_diag.dropped_full++;
+	}
 	return 0;
 }
 
@@ -4479,6 +4601,249 @@ station_select_bss_locked(
 	if (!found)
 		return ENOENT;
 	return 0;
+}
+
+/* Counts the snapshot's BSSes of an SSID and joins their security marks; the caller holds the station lock. */
+static void
+station_ssid_security_locked(
+	const struct wlan_station *station,
+	const uint8_t *ssid,
+	uint32_t ssid_length,
+	uint32_t *matches,
+	uint32_t *security)
+{
+	const struct wlan_bss_record *candidate;
+	uint32_t index;
+
+	*matches = 0U;
+	*security = 0U;
+
+	/* Takes every entry of the SSID, whatever its security. */
+	for (index = 0; index < station->snapshot_count; index++) {
+		candidate = &station->snapshot[index].bss;
+		if (candidate->ssid_length != ssid_length)
+			continue;
+		if (kern_memcmp(candidate->ssid, ssid, ssid_length) != 0)
+			continue;
+		(*matches)++;
+		*security |= candidate->security;
+	}
+}
+
+/*
+ * Writes the reason of a refused connect to the kernel log.
+ *
+ * The line names the interface, never the SSID or the passphrase.  The same
+ * reason is written once until a connect is admitted or the reason changes,
+ * so a command that retries every poll does not flood the log.
+ */
+static void
+station_connect_refusal_log(
+	struct wlan_station *station,
+	const char *reason,
+	int error,
+	uint32_t matches,
+	uint32_t security)
+{
+	char name[NET_DEVICE_NAME_MAX];
+	unsigned long enabled;
+	uint32_t snapshot_count;
+	uint32_t snapshot_truncated;
+	uint32_t state;
+	int repeated;
+
+	if (reason == NULL)
+		reason = "an internal check failed";
+
+	/* Notes the reason and takes the station's view under its lock. */
+	kern_memset(name, 0, sizeof(name));
+	enabled = spin_lock_irqsave(&station->lock);
+
+	repeated = 0;
+	if (station->connect_refusal_logged == reason)
+		repeated = 1;
+	station->connect_refusal_logged = reason;
+	if (station->device != NULL)
+		kern_memcpy(name, station->device->name, sizeof(name) - 1U);
+	snapshot_count = station->snapshot_count;
+	snapshot_truncated = station->snapshot_truncated;
+	state = station->state;
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* A repeated reason has already been written. */
+	if (repeated)
+		return;
+
+	/* Writes the reason with the SSID's BSS count and security marks. */
+	kern_logf("wlan: %s: connect refused: %s (error=%d ssid-bss=%u "
+	    "ssid-security=%08x snapshot=%u truncated=%u state=%u)\n",
+	    name, reason, error, (unsigned)matches, (unsigned)security,
+	    (unsigned)snapshot_count, (unsigned)snapshot_truncated,
+	    (unsigned)state);
+}
+
+/* Notes a BSSID of the scan's refusal log; reports whether it is new and fits; the caller holds the station lock. */
+static int
+scan_diag_bssid_first_locked(
+	struct wlan_station *station,
+	const uint8_t bssid[6])
+{
+	struct wlan_scan_diag *diag;
+	uint32_t index;
+
+	diag = &station->scan_diag;
+
+	/* A BSSID already named is not named again. */
+	for (index = 0; index < diag->logged_count; index++) {
+		if (bssid_compare(diag->logged[index], bssid) == 0)
+			return 0;
+	}
+
+	/* Names a new BSSID while the list has room. */
+	if (diag->logged_count >= WLAN_SCAN_DIAG_BSSID_MAX)
+		return 0;
+	kern_memcpy(diag->logged[diag->logged_count], bssid, 6U);
+	diag->logged_count++;
+	return 1;
+}
+
+/*
+ * Tells whether a record the scan dropped is the first of its BSSID in this
+ * scan to be named, and keeps it as named while the list has room; the
+ * caller holds the station lock.
+ */
+static int
+scan_diag_drop_first_locked(
+	struct wlan_station *station,
+	const uint8_t bssid[6])
+{
+	struct wlan_scan_diag *diag;
+	uint32_t index;
+
+	diag = &station->scan_diag;
+
+	/* Dropped records are named only by the scan trace. */
+	if (!WLAN_SCAN_TRACE)
+		return 0;
+
+	/* A BSSID already named is not named again. */
+	for (index = 0; index < diag->drop_logged_count; index++) {
+		if (bssid_compare(diag->drop_logged[index], bssid) == 0)
+			return 0;
+	}
+
+	/* Names a new BSSID while the list has room. */
+	if (diag->drop_logged_count >= WLAN_SCAN_DIAG_DROP_BSSID_MAX)
+		return 0;
+	kern_memcpy(diag->drop_logged[diag->drop_logged_count], bssid, 6U);
+	diag->drop_logged_count++;
+	return 1;
+}
+
+/*
+ * Counts a beacon or probe response the parser refused during a scan, and
+ * logs it once per BSSID and scan.
+ *
+ * The line holds the BSSID, the channel heard on, the length, the frame
+ * control and where the parse stopped; never the SSID.
+ */
+static void
+station_scan_frame_refusal_log(
+	struct wlan_station *station,
+	uint64_t generation,
+	const uint8_t *frame,
+	size_t length,
+	uint8_t channel_hint,
+	int error,
+	const struct wlan_frame_parse_note *note)
+{
+	char name[NET_DEVICE_NAME_MAX];
+	uint8_t bssid[6];
+	unsigned long enabled;
+	int entered;
+	int first;
+
+	/* Takes the BSSID the frame names, when it is long enough. */
+	kern_memset(bssid, 0, sizeof(bssid));
+	if (frame != NULL && length >= 22U)
+		kern_memcpy(bssid, frame + 16U, sizeof(bssid));
+
+	/* Counts the refusal of the running scan. */
+	entered = station_enter(station);
+	if (entered != 0)
+		return;
+	kern_memset(name, 0, sizeof(name));
+	first = 0;
+	enabled = spin_lock_irqsave(&station->lock);
+
+	if (station->scan_state == WLAN_SCAN_RUNNING &&
+	    station->scan_generation == generation) {
+		station->scan_diag.parse_refused++;
+		first = scan_diag_bssid_first_locked(station, bssid);
+	}
+	if (station->device != NULL)
+		kern_memcpy(name, station->device->name, sizeof(name) - 1U);
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+	station_leave(station);
+
+	/* Logs the first refusal of a BSSID in this scan. */
+	if (!first)
+		return;
+	kern_logf("wlan: %s: scan frame refused bssid=%02x:%02x:%02x:%02x:%02x:%02x "
+	    "channel=%u length=%u frame-control=%04x error=%d element=%u "
+	    "offset=%u\n",
+	    name, (unsigned)bssid[0], (unsigned)bssid[1], (unsigned)bssid[2],
+	    (unsigned)bssid[3], (unsigned)bssid[4], (unsigned)bssid[5],
+	    (unsigned)channel_hint, (unsigned)length,
+	    (unsigned)note->frame_control, error, (unsigned)note->element,
+	    (unsigned)note->offset);
+}
+
+/*
+ * Logs the summary of a scan just published, for the scan trace: its results
+ * and what it refused or dropped.  It runs once per published scan, outside
+ * the lock.
+ */
+static void
+station_scan_summary_log(
+	struct wlan_station *station)
+{
+	struct wlan_scan_diag diag;
+	char name[NET_DEVICE_NAME_MAX];
+	unsigned long enabled;
+	uint32_t results;
+	uint32_t truncated;
+	int pending;
+
+	/* Takes the pending summary under the lock. */
+	kern_memset(name, 0, sizeof(name));
+	enabled = spin_lock_irqsave(&station->lock);
+
+	pending = station->scan_diag.summary_pending;
+	station->scan_diag.summary_pending = 0;
+	diag = station->scan_diag;
+	results = station->snapshot_count;
+	truncated = station->snapshot_truncated;
+	if (station->device != NULL)
+		kern_memcpy(name, station->device->name, sizeof(name) - 1U);
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* Nothing was published since the last summary, or the trace is off. */
+	if (!WLAN_SCAN_TRACE || !pending)
+		return;
+
+	/* Writes the counts of the scan. */
+	kern_logf("wlan: %s: scan published generation=%llu results=%u "
+	    "truncated=%u evicted=%u dropped-full=%u parse-refused=%u "
+	    "other-channel=%u outside-dwell=%u late=%u\n",
+	    name, (unsigned long long)diag.generation, (unsigned)results,
+	    (unsigned)truncated, (unsigned)diag.evicted,
+	    (unsigned)diag.dropped_full, (unsigned)diag.parse_refused,
+	    (unsigned)diag.other_channel, (unsigned)diag.outside_dwell,
+	    (unsigned)diag.late);
 }
 
 /* Fills the output fields of a scan request; the caller holds the station lock. */
@@ -4576,6 +4941,8 @@ ioctl_scan(
 		station->staging_count = 0U;
 		station->staging_truncated = 0U;
 		kern_memset(station->staging, 0, sizeof(station->staging));
+		kern_memset(&station->scan_diag, 0, sizeof(station->scan_diag));
+		station->scan_diag.generation = generation;
 		if (station->state == WLAN_STATE_IDLE ||
 		    station->state == WLAN_STATE_FAILED)
 			station->state = WLAN_STATE_SCANNING;
@@ -4736,6 +5103,9 @@ ioctl_connect(
 	unsigned long enabled;
 	uint64_t generation;
 	uint64_t deadline;
+	uint32_t ssid_matches;
+	uint32_t ssid_security;
+	const char *refusal;
 	int control_entered;
 	int connect_supported;
 	int engine_idle;
@@ -4744,6 +5114,9 @@ ioctl_connect(
 	generation = 0U;
 	deadline = 0U;
 	control_entered = 0;
+	ssid_matches = 0U;
+	ssid_security = 0U;
+	refusal = NULL;
 
 	/* Takes the passphrase out of the request before validating it. */
 	kern_memcpy(credential, request->passphrase, sizeof(credential));
@@ -4752,6 +5125,7 @@ ioctl_connect(
 	    request->passphrase_length < WLAN_PASSPHRASE_MIN ||
 	    request->passphrase_length > WLAN_PASSPHRASE_MAX ||
 	    !bytes_zero(request->reserved, sizeof(request->reserved))) {
+		refusal = "the request is malformed";
 		error = EINVAL;
 		goto done;
 	}
@@ -4763,6 +5137,7 @@ ioctl_connect(
 	enabled = spin_lock_irqsave(&station->lock);
 
 	if (!station->administrative_up) {
+		refusal = "the interface is down";
 		error = ENETDOWN;
 		goto output_locked;
 	}
@@ -4774,6 +5149,7 @@ ioctl_connect(
 	else if (!station->fullmac && station->ops->connect_start != NULL)
 		connect_supported = 1;
 	if (!connect_supported) {
+		refusal = "the radio offers no connect";
 		error = EOPNOTSUPP;
 		goto output_locked;
 	}
@@ -4785,29 +5161,43 @@ ioctl_connect(
 	    station->scan_state == WLAN_SCAN_RUNNING ||
 	    (station->state != WLAN_STATE_IDLE &&
 	    station->state != WLAN_STATE_FAILED)) {
+		refusal = "a scan or a connection owns the station";
 		error = EBUSY;
 		goto output_locked;
 	}
 
-	/* Picks the network to join and the deadline to reach it by. */
+	/* Picks the network to join; the SSID's BSSes are counted for the log. */
 	error = station_select_bss_locked(station, request->ssid,
 	    request->ssid_length, &selected);
-	if (error != 0)
+	if (error != 0) {
+		station_ssid_security_locked(station, request->ssid,
+		    request->ssid_length, &ssid_matches, &ssid_security);
+		refusal = "no BSS of the SSID offers WPA2-PSK CCMP without required PMF";
 		goto output_locked;
+	}
+
+	/* Takes the deadline to reach the network by. */
 	error = deadline_checked(station_now_locked(station),
 	    WLAN_CONNECT_DEADLINE_TICKS, &deadline);
-	if (error != 0)
+	if (error != 0) {
+		refusal = "the deadline overflows";
 		goto output_locked;
+	}
 	error = station_carrier_down_locked(station);
-	if (error != 0)
+	if (error != 0) {
+		refusal = "the carrier could not be lowered";
 		goto output_locked;
+	}
 	error = station_generation_locked(station, &generation);
-	if (error != 0)
+	if (error != 0) {
+		refusal = "no generation is left";
 		goto output_locked;
+	}
 
 	/* Refuses a connect while the engine still retires an earlier one. */
 	engine_idle = station_engine_idle(station);
 	if (!engine_idle) {
+		refusal = "the engine still retires an earlier connection";
 		error = EBUSY;
 		goto output_locked;
 	}
@@ -4826,6 +5216,7 @@ ioctl_connect(
 	station->connect_driver_active = 0;
 	station->connect_stop_pending = 0;
 	station->connect_retire_explicit = 0;
+	station->connect_refusal_logged = NULL;
 	station->connect_retry_deadline = 0U;
 	station->transmit_packet_number = 0U;
 	station->transmit_cookie = 0U;
@@ -4848,9 +5239,12 @@ done:
 	secure_zero(request->passphrase, sizeof(request->passphrase));
 	request->passphrase_length = 0U;
 
-	/* Reports the failure. */
-	if (error != 0)
+	/* Reports the failure, and its reason in the kernel log. */
+	if (error != 0) {
+		station_connect_refusal_log(station, refusal, error,
+		    ssid_matches, ssid_security);
 		return error;
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -5285,6 +5679,7 @@ station_scan_publish_locked(
 	cache_sort_by_bssid(station->snapshot, station->snapshot_count);
 	station->snapshot_generation = generation;
 	station->cache_sequence++;
+	station->scan_diag.summary_pending = 1;
 	station->scan_state = WLAN_SCAN_COMPLETE;
 	station->scan_error = 0;
 	station->scan_step_state = WLAN_SCAN_STEP_NONE;
@@ -5336,6 +5731,9 @@ station_scan_stop_result(
 
 	spin_unlock_irqrestore(&station->lock, enabled);
 
+	/* Logs the summary of a scan this stop published. */
+	station_scan_summary_log(station);
+
 	if (error != 0)
 		wlan_worker_wakeup();
 }
@@ -5385,6 +5783,14 @@ station_connection_start(
 
 	/* The passphrase is not needed again: each engine keeps only its PMK. */
 	secure_zero(credential, sizeof(credential));
+
+	/* A connection whose engine did not start is never silent. */
+	if (error != 0) {
+		kern_logf("wlan: %s: connection engine did not start "
+		    "(error=%d generation=%llu channel=%u)\n",
+		    station->device->name, error,
+		    (unsigned long long)generation, (unsigned)selected.channel);
+	}
 
 	/* Publishes the engine state; an idle engine after a failure fails. */
 	enabled = spin_lock_irqsave(&station->lock);
@@ -5823,6 +6229,7 @@ station_scan_timer(
 				(void)station_scan_publish_locked(station,
 				    generation);
 			spin_unlock_irqrestore(&station->lock, enabled);
+			station_scan_summary_log(station);
 			return;
 		}
 

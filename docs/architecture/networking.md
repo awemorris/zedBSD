@@ -271,6 +271,71 @@ in `IMS_ENABLE_MASK`).
   does not have it.  FreeBSD's `em(4)` keeps TSO off by default on every
   controller, and no 82574L has run this code yet.
 
+### 1.2.2 Intel Wi-Fi Driver
+
+[`src/drivers/wifi/intel-wifi/`](../../src/drivers/wifi/intel-wifi/)
+(`CONFIG_DRIVER_PCI_INTEL_WIFI`, interfaces `wlan0`, `wlan1`, ...; manual page
+`intel-wifi(4)`) is a SoftMAC driver for Intel's PCI Express Wi-Fi adapters.
+The common WLAN layer (`src/kern/net/wifi/`) runs the scan, the connection and
+the WPA2 handshakes; the driver turns them into firmware commands and passes
+802.11 frames both ways.  Two adapters are enabled:
+
+| Adapter | PCI ID | Transport | Boot | Firmware |
+| --- | --- | --- | --- | --- |
+| Dual Band Wireless-AC 8265 | 8086:24fd, any subsystem | first generation | two images | `iwlwifi-8265-36.ucode` |
+| Wi-Fi 6E AX211 | 8086:51f0, one variant | second generation | one image and PNVM | `iwlwifi-so-a0-gf-a0-89.ucode` |
+
+The rows of the 9260 and the 9560 are in the device table but switched off,
+as their bring-up is not finished.
+
+- **Layers.**  Each layer knows only the one below it:
+  - `intel-wifi-pci.c`: the PCI function, the controller, the firmware epochs
+    and the glue to the network device and the WLAN layer.
+  - `intel-wifi-devices.[ch]`: the device table.  A row gives the family, the
+    transport, the boot flow, the receive format, the NVM method and the
+    firmware name; no code compares device numbers.
+  - The transport, chosen by the row through the ops of `intel-wifi-trans.h`:
+    the second generation (`intel-wifi-trans-gen2.[ch]`, context info,
+    MSI-X) or the first (`intel-wifi-trans-gen1*.c`, `intel-wifi-gen1-*`:
+    the TFD rings, the single receive queue of the 8000 family, firmware
+    sections copied by the service DMA channel, one MSI vector).  The
+    transport does not look inside commands.
+  - `intel-wifi-firmware.[ch]` and `intel-wifi.c`: the files, accepted only
+    by size and SHA-256 from a fixed table, and the TLV parse.
+  - `intel-wifi-fwapi.[ch]`: from the image's API words, capabilities and
+    command versions, the layout of each command and the station API
+    (`MLD` for the AX211, `LEGACY` for the 8265).  Encoders branch on that
+    layout, never on version numbers.
+  - The commands: `protocol`, `init`, `runtime`, `scan`, `assoc` (the
+    connection engine with the MLD steps) and `assoc-legacy` (the older
+    steps: PHY and MAC context, binding, time quota, `ADD_STA`, the queue
+    configuration, the time event), `key` (`SEC_KEY` or `ADD_STA_KEY`),
+    `tx`, `rx`, and for the two-image boot `nvm`, `phydb` and `paging`.
+- **Boot flows.**  The AX211 boots one image and reads its NVM through the
+  firmware (`intel-wifi-boot.c`, `intel-wifi-runtime-start.c`).  The 8265
+  boots two (`intel-wifi-boot-split.c`): the INIT image, whose NVM sections
+  are read with `NVM_ACCESS` and whose calibration results are kept (PHY DB);
+  then the runtime image, which gets the firmware paging, the PHY DB, the
+  Bluetooth coexistence, the auxiliary station, the regulatory country
+  (`ZZ`, world) and the scan configuration.  The flow runs at each open of
+  the interface and logs how it ended (`two-image boot result=`).
+- **Interrupts and locking.**  The interrupt handler only latches and asks
+  for a poll; firmware, rings and DMA are touched under the controller's
+  lifecycle lock.  Commands are sent one at a time and waited for with a
+  deadline; notifications that arrive meanwhile are queued.
+- **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  Every frame is
+  sent at the lowest basic rate of the band (1 Mbit/s CCK on 2.4 GHz,
+  6 Mbit/s OFDM on 5 GHz) with no rate control and no aggregation, so
+  throughput is low on both adapters.  The 6 GHz band is not used.  On the
+  8265 a scan can miss a 2.4 GHz network that other systems see: the
+  firmware does not pass its beacons up, and the cause is not known.
+- **Scan trace.**  `INTEL_WIFI_SCAN_TRACE` in `intel-wifi-pci.c` and
+  `WLAN_SCAN_TRACE` in `src/kern/net/wifi/wlan.c` are compile-time switches,
+  off in the product build.  On, the driver logs each scan's 2.4 GHz dwell and
+  frame counts and the first beacon of each BSSID with its PHY rate word,
+  and the WLAN layer logs each scan's summary and the records it dropped.
+  Frames the parser or the decoder refused are logged either way.
+
 ### 1.3 TCP
 
 TCP is [`tcp.c`](../../src/kern/net/tcp.c) with the CUBIC arithmetic in
@@ -935,8 +1000,8 @@ network configuration without manual user intervention.
   stored in the encrypted/protected Wi-Fi profile store. A lost link is
   joined again on its own. A radio that is up but refuses its scans as down
   (`ENETDOWN`, as after its firmware stopped) first gets 15 seconds for its
-  driver to start it again (the AX211 driver restarts its firmware after a
-  failure). After that `networkd` takes the radio down and up, as Wi-Fi off and
+  driver to start it again (the Intel Wi-Fi driver restarts its firmware
+  after a failure). After that `networkd` takes the radio down and up, as Wi-Fi off and
   on does. The cycles are 10 seconds apart at first, and the gap doubles up
   to 5 minutes.
 - **Diagnostics**:

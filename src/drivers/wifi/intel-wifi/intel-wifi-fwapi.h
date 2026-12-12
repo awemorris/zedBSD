@@ -24,11 +24,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct intel_wifi_firmware_manifest;
+
 /*
  * The capability bit that says the firmware speaks the MAC, link and station
  * configuration commands (the MLD command set).
  *
- * Values referenced: Linux v6.12.5
+ * Value referenced: Linux 7.2
  * drivers/net/wireless/intel/iwlwifi/fw/file.h (enum iwl_ucode_tlv_capa,
  * IWL_UCODE_TLV_CAPA_MLD_API_SUPPORT).
  */
@@ -41,11 +43,29 @@ enum intel_wifi_station_api {
 };
 
 /*
+ * Layout values that are not a firmware version.
+ *
+ * The ALIVE notification of a split image comes in two lengths, one or two
+ * lower-CPU records, and the decoder tells them apart by length.  The 8000
+ * family delivers a received frame as two notifications, the PHY record and
+ * then the frame; the 9000 family delivers one descriptor of 48 bytes.
+ */
+#define INTEL_WIFI_FWAPI_ALIVE_BY_LENGTH 3U
+#define INTEL_WIFI_FWAPI_RX_PHY_PAIR 0x80U
+#define INTEL_WIFI_FWAPI_RX_DESCRIPTOR_48 1U
+
+/* The scan-channel count of an image that does not state it. */
+#define INTEL_WIFI_FWAPI_DEFAULT_SCAN_CHANNELS 40U
+
+/*
  * The layouts the driver encodes, chosen once for one firmware image.
  *
- * Every field holds the version of one command or notification layout, or
- * zero when the image has no such command.  An instance is filled by
- * drv_intel_wifi_fwapi_select() and then only read; it lives as long as the
+ * Every layout field holds the version of one command or notification layout,
+ * one of the values above, or zero when the image has no such command.  The
+ * key and session layouts are read together with the station API: under the
+ * legacy API they are the station-key and time-event commands, under the MLD
+ * API the security-key and session-protection commands.  An instance is filled
+ * by drv_intel_wifi_fwapi_select() and then only read; it lives as long as the
  * image it describes.
  */
 struct intel_wifi_fw_api {
@@ -57,6 +77,7 @@ struct intel_wifi_fw_api {
 	uint8_t phy_context_layout;
 	uint8_t mac_config_layout;
 	uint8_t link_config_layout;
+	uint8_t add_sta_layout;
 	uint8_t key_layout;
 	uint8_t tx_layout;
 	uint8_t tx_response_layout;
@@ -69,13 +90,15 @@ struct intel_wifi_fw_api {
 	uint8_t send_time_quota;
 	uint8_t send_dqa_enable;
 	uint8_t uses_paging;
+	uint16_t scan_channel_slots;
+	uint32_t api_words[4];
 	uint32_t capability_words[5];
 };
 
 /*
- * Chooses the layouts of an image from its command-version table and its
- * capability words, for one adapter.
+ * Chooses the layouts of an image from its command-version table, its
+ * interface and capability words and its scan-channel count, for one adapter.
  */
-int drv_intel_wifi_fwapi_select(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], const struct intel_wifi_device *device, struct intel_wifi_fw_api *api);
+int drv_intel_wifi_fwapi_select(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *api);
 
 #endif

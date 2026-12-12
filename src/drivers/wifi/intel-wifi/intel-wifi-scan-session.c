@@ -6,7 +6,15 @@
  */
 
 /*
- * Intel Wi-Fi private API89 scan-session coordinator.
+ * Intel Wi-Fi scan-session coordinator.
+ *
+ * One channel is scanned at a time over the command transaction of the
+ * running image: the request, its answer, the pass reports and the
+ * completion, and a cancel when the scan has to stop early.  The API 89
+ * image takes request 17 and answers the request with nothing and the
+ * cancel with a status word; the older (8000 and 9000) images take request
+ * 7 or 8 over their channel slots and send their notifications without a
+ * version.
  */
 
 #include "intel-wifi-scan-session.h"
@@ -30,6 +38,20 @@
 #define IWIFI_SCAN_CANCEL_PENDING 1U
 #define IWIFI_SCAN_CANCEL_NO_SCAN 2U
 
+/*
+ * The older images' answers to the scan commands.
+ *
+ * The session reads nothing of the request's answer and takes at most 16
+ * bytes of it (zedBSD's bound).  The cancel's answer is the status word above
+ * or nothing; with nothing, the session waits for the completion as after
+ * status 1.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * scan.c (iwl_mvm_scan_umac and iwl_mvm_umac_scan_abort: neither answer is
+ * read, and the stop waits for the scan completion).
+ */
+#define IWIFI_SCAN_LEGACY_ANSWER_MAX 16U
+
 static int iwifi_scan_session_scan_result(int result);
 static int iwifi_scan_session_live(const struct intel_wifi_scan_session *session);
 static int iwifi_scan_session_channel_profile(struct intel_wifi_scan_session *session, uint8_t channel);
@@ -37,6 +59,7 @@ static int iwifi_scan_session_submit(struct intel_wifi_scan_session *session, ui
 static int iwifi_scan_session_command_result(int result);
 static int iwifi_scan_session_ack(struct intel_wifi_scan_session *session, uint8_t required_phase, const uint8_t *event_bytes, size_t event_length, uint32_t hardware_epoch, uint64_t now_us, uint32_t *abort_status);
 static int iwifi_scan_session_terminal(struct intel_wifi_scan_session *session, int result);
+static int iwifi_scan_session_legacy(const struct intel_wifi_scan_session *session);
 
 /*
  * Binds a scan session to the command transaction of one firmware epoch and
@@ -161,9 +184,18 @@ drv_intel_wifi_scan_session_begin_channel(
 	if (result != INTEL_WIFI_SCAN_SESSION_OK)
 		return result;
 
-	/* Encodes the request. */
-	result = drv_intel_wifi_scan_request_encode(&session->channel_profile,
-						     session->request);
+	/* Encodes the request in the image's layout. */
+	if (iwifi_scan_session_legacy(session)) {
+		result = drv_intel_wifi_scan_request_legacy_encode(
+			&session->channel_profile,
+			session->api.scan_request_layout,
+			session->api.scan_channel_slots, session->request,
+			sizeof(session->request), &session->request_length);
+	} else {
+		result = drv_intel_wifi_scan_request_encode(
+			&session->channel_profile, session->request);
+		session->request_length = sizeof(session->request);
+	}
 	if (result != INTEL_WIFI_SCAN_OK) {
 		result = iwifi_scan_session_scan_result(result);
 		return result;
@@ -186,7 +218,7 @@ drv_intel_wifi_scan_session_begin_channel(
 	/* Submits the request; a failed submission ends the scan. */
 	result = iwifi_scan_session_submit(
 		session, INTEL_WIFI_SCAN_REQUEST_OPCODE, session->request,
-		sizeof(session->request), now_us,
+		session->request_length, now_us,
 		INTEL_WIFI_SCAN_SESSION_COMMAND_TIMEOUT_US,
 		INTEL_WIFI_SCAN_SESSION_WAIT_START_ACK);
 	if (result != INTEL_WIFI_SCAN_SESSION_OK) {
@@ -280,10 +312,15 @@ drv_intel_wifi_scan_session_notification(
 		return result;
 	}
 
-	/* Decodes the notification. */
+	/* Decodes the notification in the image's layout. */
 	kern_memset(&decoded, 0, sizeof(decoded));
-	result = drv_intel_wifi_scan_event_accept(&session->scan, message,
-						   now_us, &decoded);
+	if (iwifi_scan_session_legacy(session)) {
+		result = drv_intel_wifi_scan_legacy_event_accept(
+			&session->scan, message, now_us, &decoded);
+	} else {
+		result = drv_intel_wifi_scan_event_accept(
+			&session->scan, message, now_us, &decoded);
+	}
 	result = iwifi_scan_session_scan_result(result);
 
 	/*
@@ -642,8 +679,20 @@ iwifi_scan_session_submit(
 	request.payload_length = payload_length;
 	request.response_version = 0U;
 
-	/* The cancel is answered by one status word; the request by nothing. */
-	if (opcode == INTEL_WIFI_SCAN_CANCEL_OPCODE) {
+	/*
+	 * The cancel is answered by one status word and the request by
+	 * nothing; an older image may answer either with a few bytes.
+	 */
+	if (iwifi_scan_session_legacy(session)) {
+		request.minimum_response_length = 0U;
+		if (opcode == INTEL_WIFI_SCAN_CANCEL_OPCODE) {
+			request.maximum_response_length =
+				IWIFI_SCAN_CANCEL_RESPONSE_SIZE;
+		} else {
+			request.maximum_response_length =
+				IWIFI_SCAN_LEGACY_ANSWER_MAX;
+		}
+	} else if (opcode == INTEL_WIFI_SCAN_CANCEL_OPCODE) {
 		request.minimum_response_length =
 			IWIFI_SCAN_CANCEL_RESPONSE_SIZE;
 		request.maximum_response_length =
@@ -716,7 +765,7 @@ iwifi_scan_session_ack(
 	uint32_t *abort_status)
 {
 	struct intel_wifi_event event;
-	uint8_t response[IWIFI_SCAN_CANCEL_RESPONSE_SIZE];
+	uint8_t response[IWIFI_SCAN_LEGACY_ANSWER_MAX];
 	void *response_bytes;
 	size_t response_capacity;
 	size_t response_length;
@@ -786,11 +835,17 @@ iwifi_scan_session_ack(
 		return INTEL_WIFI_SCAN_SESSION_OUT_OF_ORDER;
 	}
 
-	/* Gives a cancel's answer a buffer for its status word. */
+	/*
+	 * Gives a cancel's answer a buffer for its status word, and an older
+	 * image's answer one for what it may carry.
+	 */
 	response_bytes = NULL;
 	response_capacity = 0U;
+	kern_memset(response, 0, sizeof(response));
 	if (abort_status != NULL) {
-		kern_memset(response, 0, sizeof(response));
+		response_bytes = response;
+		response_capacity = IWIFI_SCAN_CANCEL_RESPONSE_SIZE;
+	} else if (iwifi_scan_session_legacy(session)) {
 		response_bytes = response;
 		response_capacity = sizeof(response);
 	}
@@ -807,18 +862,29 @@ iwifi_scan_session_ack(
 	}
 
 	/*
-	 * Ends the session's scan when the request was answered with a payload.
+	 * Ends the session's scan when the request was answered with a payload
+	 * an API 89 image never sends; an older image's is not read.
 	 */
-	if (abort_status == NULL && response_length != 0U) {
+	if (abort_status == NULL &&
+	    response_length != 0U &&
+	    !iwifi_scan_session_legacy(session)) {
 		result = iwifi_scan_session_terminal(
 			session, INTEL_WIFI_SCAN_SESSION_COMMAND);
 		return result;
 	}
 
+	/* An older image's cancel without a status word: the completion follows. */
+	if (abort_status != NULL &&
+	    response_length == 0U &&
+	    iwifi_scan_session_legacy(session)) {
+		*abort_status = IWIFI_SCAN_CANCEL_PENDING;
+		return INTEL_WIFI_SCAN_SESSION_OK;
+	}
+
 	/* Reports the cancel's status word. */
 	if (abort_status != NULL) {
 		/* Ends the session's scan when the word is missing. */
-		if (response_length != sizeof(response)) {
+		if (response_length != IWIFI_SCAN_CANCEL_RESPONSE_SIZE) {
 			result = iwifi_scan_session_terminal(
 				session, INTEL_WIFI_SCAN_SESSION_COMMAND);
 			return result;
@@ -847,4 +913,18 @@ iwifi_scan_session_terminal(
 
 	/* Reports the result the scan ended with. */
 	return result;
+}
+
+/*
+ * Reports whether the session runs on an older image's scan commands: 1 when
+ * it does, 0 when not.
+ */
+static int
+iwifi_scan_session_legacy(
+	const struct intel_wifi_scan_session *session)
+{
+	/* The layouts the session copied name the command set. */
+	if (session->api.station_api == INTEL_WIFI_STATION_API_LEGACY)
+		return 1;
+	return 0;
 }

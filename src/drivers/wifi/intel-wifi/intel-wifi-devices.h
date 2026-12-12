@@ -39,6 +39,14 @@
 #define INTEL_WIFI_PCI_REVISION 0x01U
 
 /*
+ * The PCI device number of the 8265 (and of the 8275, which shares it).
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/drv.c
+ * (the 8265 entries of the PCI device table).
+ */
+#define INTEL_WIFI_PCI_DEVICE_ID_8265 0x24fdU
+
+/*
  * The wildcards of a row.
  *
  * A field holding one of these matches every value of the identity it names.
@@ -60,15 +68,27 @@
  * (0x10d for Garfield Peak), and bit 28 of that register is set on a radio
  * that can run two bands at once.
  *
- * Values referenced: Linux v6.12.5
- * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (CSR_HW_REV and CSR_HW_RFID
- * and their field positions).
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (CSR_HW_REV_TYPE_MSK,
+ * CSR_HW_RFID_TYPE and CSR_HW_RFID_IS_CDB) and iwl-config.h
+ * (IWL_CFG_MAC_TYPE_SO, IWL_CFG_MAC_TYPE_SOF and IWL_CFG_RF_TYPE_GF).
  */
 #define INTEL_WIFI_DEVICE_MAC_TYPE_MASK 0x0000fff0U
 #define INTEL_WIFI_DEVICE_MAC_TYPE_SHIFT 4U
 #define INTEL_WIFI_DEVICE_RADIO_TYPE_MASK 0x00fff000U
 #define INTEL_WIFI_DEVICE_RADIO_TYPE_SHIFT 12U
 #define INTEL_WIFI_DEVICE_RADIO_CONCURRENT_BANDS 0x10000000U
+
+/*
+ * The MAC types of the 9000 family: the integrated 9560 (Pulsar) and the
+ * discrete 9260 (Thunder Peak).
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-config.h (IWL_CFG_MAC_TYPE_PU and
+ * IWL_CFG_MAC_TYPE_TH).
+ */
+#define INTEL_WIFI_DEVICE_MAC_PU 0x31U
+#define INTEL_WIFI_DEVICE_MAC_TH 0x32U
 
 /*
  * The transport generations the table names.

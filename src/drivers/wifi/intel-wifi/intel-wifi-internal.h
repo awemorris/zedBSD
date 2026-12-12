@@ -259,8 +259,9 @@ struct intel_wifi_firmware_calibration {
  * profile, the loader image (iml_length 0 when the file has none), the
  * command-version table, the sections of the runtime and the initialization
  * images with their marks, the number of wake-on-WLAN sections, the
- * calibration triggers of each image, the paging size, and the API and
- * capability flags.
+ * calibration triggers of each image, the paging size, the API and
+ * capability flags, and the number of channels one scan request carries
+ * (scan_channels 0 when the file does not state it).
  *
  * A file without an initialization image is a unified image: its runtime
  * list holds exactly one CPU mark and one paging mark, and lmac_count,
@@ -294,6 +295,7 @@ struct intel_wifi_firmware_manifest {
 	size_t paging_count;
 	uint32_t api_changes[4];
 	uint32_t capabilities[5];
+	uint32_t scan_channels;
 };
 
 /*

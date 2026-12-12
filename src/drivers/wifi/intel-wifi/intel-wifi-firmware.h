@@ -45,7 +45,8 @@ struct intel_wifi_firmware_image_id {
 };
 
 /*
- * The pinned firmware image and PNVM file, loaded into memory and parsed.
+ * The pinned firmware image and, when the adapter uses one, its PNVM file,
+ * loaded into memory and parsed.
  *
  * A zero-initialized instance owns nothing; a successful load fills every
  * field, and the release frees both buffers and returns the instance to zero.

@@ -6,10 +6,17 @@
  */
 
 /*
- * Intel Wi-Fi private API89 association-session implementation.
+ * Intel Wi-Fi association-session implementation.
+ *
+ * One engine runs the session of both command sets: it keeps the order of
+ * the commands, their deadlines and answers, the objects the firmware has
+ * created and their removal in the reverse order.  Steps 1 to 20 are the
+ * newer images' MAC, link and station commands, encoded here; the older
+ * images' steps come from intel-wifi-assoc-legacy.c.
  */
 
 #include "intel-wifi-assoc.h"
+#include "intel-wifi-assoc-legacy.h"
 #include <kern/kcrt.h>
 
 /*
@@ -95,7 +102,14 @@ static int iwifi_assoc_address_valid(const uint8_t address[6]);
 static void iwifi_assoc_put_le32(uint8_t *bytes, uint32_t value);
 static void iwifi_assoc_put_le16(uint8_t *bytes, uint16_t value);
 static uint32_t iwifi_assoc_get_le32(const uint8_t *bytes);
-static int iwifi_assoc_profile_valid(const struct intel_wifi_assoc_profile *profile);
+static int iwifi_assoc_profile_valid(const struct intel_wifi_assoc_profile *profile, const struct intel_wifi_fw_api *api);
+static int iwifi_assoc_step_is_legacy(enum intel_wifi_assoc_step step);
+static enum intel_wifi_assoc_step iwifi_assoc_rollback_select(const struct intel_wifi_assoc_state *state);
+static int iwifi_assoc_stage_end(struct intel_wifi_assoc_state *state, enum intel_wifi_assoc_phase phase, int result);
+static int iwifi_assoc_queue_prepare(struct intel_wifi_assoc_state *state, const struct intel_wifi_assoc_ops *ops, void *argument, uint64_t now_us);
+static int iwifi_assoc_legacy_notice(struct intel_wifi_assoc_state *state, const struct intel_wifi_protocol_message *message);
+static int iwifi_assoc_select_next(struct intel_wifi_assoc_state *state, enum intel_wifi_assoc_step next, uint64_t now_us);
+static int iwifi_assoc_legacy_advance(struct intel_wifi_assoc_state *state, uint64_t now_us);
 static int iwifi_assoc_set_step(struct intel_wifi_assoc_state *state, enum intel_wifi_assoc_step step, uint64_t now_us);
 static uint32_t iwifi_assoc_next_sequence(uint32_t sequence);
 static int iwifi_assoc_update_valid(const struct intel_wifi_assoc_profile *profile, const struct intel_wifi_assoc_update *update);
@@ -254,9 +268,17 @@ int
 drv_intel_wifi_assoc_validate(
 	const struct intel_wifi_fw_api *api)
 {
+	int result;
+
 	/* Refuses a missing selection. */
 	if (api == NULL)
 		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* The older images' commands are checked with their encoders. */
+	if (api->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		result = drv_intel_wifi_assoc_legacy_select(api, NULL);
+		return result;
+	}
 
 	/* Refuses an image that does not speak the MAC, link and station API. */
 	if (api->station_api != INTEL_WIFI_STATION_API_MLD)
@@ -296,6 +318,7 @@ drv_intel_wifi_assoc_begin(
 	uint32_t hardware_epoch,
 	uint64_t now_us)
 {
+	enum intel_wifi_assoc_step first;
 	uint32_t next_sequence;
 	uint32_t last_completed_sequence;
 	int valid;
@@ -306,7 +329,7 @@ drv_intel_wifi_assoc_begin(
 		return INTEL_WIFI_ASSOC_INVALID;
 
 	/* Refuses a profile the commands cannot carry. */
-	valid = iwifi_assoc_profile_valid(profile);
+	valid = iwifi_assoc_profile_valid(profile, api);
 	if (!valid)
 		return INTEL_WIFI_ASSOC_INVALID;
 
@@ -349,10 +372,17 @@ drv_intel_wifi_assoc_begin(
 	state->phase = INTEL_WIFI_ASSOC_PHASE_AUTH;
 	state->failure = INTEL_WIFI_ASSOC_OK;
 	state->initialized = 1U;
+	state->station_api = api->station_api;
+
+	/* The older images start with their MAC context and their choices. */
+	first = INTEL_WIFI_ASSOC_STEP_MAC_ADD;
+	if (api->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		(void)drv_intel_wifi_assoc_legacy_select(api, &state->legacy);
+		first = INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD;
+	}
 
 	/* Selects the first command; a failure leaves the state cleared. */
-	result = iwifi_assoc_set_step(state, INTEL_WIFI_ASSOC_STEP_MAC_ADD,
-				      now_us);
+	result = iwifi_assoc_set_step(state, first, now_us);
 	if (result != INTEL_WIFI_ASSOC_OK) {
 		kern_memset(state, 0, sizeof(*state));
 		return result;
@@ -374,6 +404,7 @@ drv_intel_wifi_assoc_begin_update(
 	uint32_t hardware_epoch,
 	uint64_t now_us)
 {
+	enum intel_wifi_assoc_step first;
 	int valid;
 	int result;
 
@@ -402,8 +433,10 @@ drv_intel_wifi_assoc_begin_update(
 		return INTEL_WIFI_ASSOC_INVALID;
 
 	/* Selects the first command of the stage. */
-	result = iwifi_assoc_set_step(
-		state, INTEL_WIFI_ASSOC_STEP_MAC_ASSOCIATE, now_us);
+	first = INTEL_WIFI_ASSOC_STEP_MAC_ASSOCIATE;
+	if (state->station_api == INTEL_WIFI_STATION_API_LEGACY)
+		first = INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ASSOCIATE;
+	result = iwifi_assoc_set_step(state, first, now_us);
 	if (result != INTEL_WIFI_ASSOC_OK)
 		return result;
 
@@ -482,6 +515,7 @@ drv_intel_wifi_assoc_accept(
 	const struct intel_wifi_assoc_reply *reply,
 	uint64_t now_us)
 {
+	struct intel_wifi_assoc_legacy_time_answer time_answer;
 	int matches;
 	int result;
 
@@ -557,6 +591,13 @@ drv_intel_wifi_assoc_accept(
 		return result;
 	}
 
+	/* Keeps the unique id of the older images' time event. */
+	if (command->response_kind == INTEL_WIFI_ASSOC_RESPONSE_TIME_EVENT) {
+		(void)drv_intel_wifi_assoc_legacy_time_answer_decode(reply->payload, reply->payload_length, &time_answer);
+		state->legacy.time_event_id = time_answer.unique_id;
+		state->legacy.time_event_valid = 1U;
+	}
+
 	/* Records the answer and selects the next command. */
 	state->last_completed_sequence = state->active_sequence;
 	iwifi_assoc_mark_success(state, state->step);
@@ -587,6 +628,7 @@ drv_intel_wifi_assoc_session_event_accept(
 	uint32_t status;
 	uint32_t start;
 	uint32_t configuration_id;
+	int result;
 
 	/* Refuses missing arguments and unset generations. */
 	if (state == NULL ||
@@ -603,6 +645,12 @@ drv_intel_wifi_assoc_session_event_accept(
 	    hardware_epoch != state->hardware_epoch ||
 	    message->generation != hardware_epoch) {
 		return INTEL_WIFI_ASSOC_STALE;
+	}
+
+	/* A session of the older images takes their time event notice. */
+	if (state->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		result = iwifi_assoc_legacy_notice(state, message);
+		return result;
 	}
 
 	/* Refuses any other notification and another layout. */
@@ -769,10 +817,21 @@ drv_intel_wifi_assoc_drive(
 		return INTEL_WIFI_ASSOC_INVALID;
 	}
 
+	/* Refuses an older images' session without the transport's queues. */
+	if (state->station_api == INTEL_WIFI_STATION_API_LEGACY &&
+	    (ops->queue_start == NULL || ops->queue_stop == NULL)) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
 	/* Sends at most the command limit of one session. */
 	for (count = 0U; count < INTEL_WIFI_ASSOC_COMMAND_LIMIT; count++) {
-		/* Encodes the current command. */
+		/* Starts or stops the transport's queue a queue step names. */
 		now_us = ops->clock_us(argument);
+		result = iwifi_assoc_queue_prepare(state, ops, argument, now_us);
+		if (result != INTEL_WIFI_ASSOC_OK)
+			continue;
+
+		/* Encodes the current command. */
 		result = drv_intel_wifi_assoc_current(state, now_us, &command);
 
 		/* Stops at the end of a stage, a rollback, or its failure. */
@@ -911,7 +970,8 @@ iwifi_assoc_get_le32(
  */
 static int
 iwifi_assoc_profile_valid(
-	const struct intel_wifi_assoc_profile *profile)
+	const struct intel_wifi_assoc_profile *profile,
+	const struct intel_wifi_fw_api *api)
 {
 	const struct intel_wifi_assoc_edca *edca;
 	size_t index;
@@ -970,17 +1030,29 @@ iwifi_assoc_profile_valid(
 		return 0;
 	}
 
-	/* Refuses a zero beacon interval and unset queue addresses. */
-	if (profile->beacon_interval_tu == 0U ||
-	    profile->queue_byte_count_address == 0U ||
-	    profile->queue_descriptor_address == 0U) {
-		return 0;
-	}
+	/* The older images' queues belong to the transport. */
+	if (api != NULL && api->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		/* Refuses a zero beacon interval. */
+		if (profile->beacon_interval_tu == 0U)
+			return 0;
 
-	/* Refuses misaligned queue addresses. */
-	if ((profile->queue_byte_count_address & 3U) != 0U ||
-	    (profile->queue_descriptor_address & 255U) != 0U) {
-		return 0;
+		/* Checks the fields only the older images use. */
+		valid = drv_intel_wifi_assoc_legacy_profile_valid(profile);
+		if (!valid)
+			return 0;
+	} else {
+		/* Refuses a zero beacon interval and unset queue addresses. */
+		if (profile->beacon_interval_tu == 0U ||
+		    profile->queue_byte_count_address == 0U ||
+		    profile->queue_descriptor_address == 0U) {
+			return 0;
+		}
+
+		/* Refuses misaligned queue addresses. */
+		if ((profile->queue_byte_count_address & 3U) != 0U ||
+		    (profile->queue_descriptor_address & 255U) != 0U) {
+			return 0;
+		}
 	}
 
 	/* Checks every access category's parameters. */
@@ -1095,8 +1167,16 @@ iwifi_assoc_command_encode(
 	const struct intel_wifi_assoc_state *state,
 	struct intel_wifi_assoc_command *command)
 {
+	int result;
+
 	/* Fills the fields every command shares. */
 	iwifi_assoc_command_base(state, command);
+
+	/* The older images' steps are encoded with their commands. */
+	if (iwifi_assoc_step_is_legacy(state->step)) {
+		result = drv_intel_wifi_assoc_legacy_step_encode(state, command);
+		return result;
+	}
 
 	/* Encodes the step's command. */
 	switch (state->step) {
@@ -1624,7 +1704,7 @@ iwifi_assoc_rollback_begin(
 	state->failure = failure;
 
 	/* Nothing to remove: the session is rolled back. */
-	step = iwifi_assoc_rollback_step(state->resources);
+	step = iwifi_assoc_rollback_select(state);
 	if (step == INTEL_WIFI_ASSOC_STEP_NONE) {
 		state->phase = INTEL_WIFI_ASSOC_PHASE_IDLE;
 		state->step = INTEL_WIFI_ASSOC_STEP_NONE;
@@ -1695,9 +1775,11 @@ iwifi_assoc_response_validate(
 	const struct intel_wifi_assoc_command *command,
 	const struct intel_wifi_assoc_reply *reply)
 {
+	struct intel_wifi_assoc_legacy_time_answer time_answer;
 	uint32_t status;
 	uint16_t queue;
 	uint16_t reserved;
+	int result;
 
 	/* Refuses missing arguments, a long answer and another version. */
 	if (command == NULL ||
@@ -1760,6 +1842,37 @@ iwifi_assoc_response_validate(
 	case INTEL_WIFI_ASSOC_RESPONSE_IGNORED:
 		/* Succeeded: the answer is not checked. */
 		return INTEL_WIFI_ASSOC_OK;
+	case INTEL_WIFI_ASSOC_RESPONSE_STATION:
+		/* Refuses an answer that is not one status word. */
+		result = drv_intel_wifi_assoc_legacy_status_decode(reply->payload, reply->payload_length, &status);
+		if (result != INTEL_WIFI_ASSOC_OK)
+			return INTEL_WIFI_ASSOC_FIRMWARE;
+
+		/* Refuses a station the firmware did not take. */
+		if ((status & INTEL_WIFI_ASSOC_LEGACY_STA_STATUS_MASK) != INTEL_WIFI_ASSOC_LEGACY_STA_SUCCESS)
+			return INTEL_WIFI_ASSOC_FIRMWARE;
+
+		/* Succeeded: the station is taken. */
+		return INTEL_WIFI_ASSOC_OK;
+	case INTEL_WIFI_ASSOC_RESPONSE_TIME_EVENT:
+		/* Refuses an answer of another length. */
+		result = drv_intel_wifi_assoc_legacy_time_answer_decode(reply->payload, reply->payload_length, &time_answer);
+		if (result != INTEL_WIFI_ASSOC_OK)
+			return INTEL_WIFI_ASSOC_FIRMWARE;
+
+		/*
+		 * Refuses the answer to another event type; the status is
+		 * not read.
+		 *
+		 * Procedure referenced: Linux 7.2
+		 * drivers/net/wireless/intel/iwlwifi/mvm/time-event.c
+		 * (iwl_mvm_time_event_response).
+		 */
+		if (time_answer.event_type != INTEL_WIFI_ASSOC_LEGACY_EVENT_ASSOC)
+			return INTEL_WIFI_ASSOC_FIRMWARE;
+
+		/* Succeeded: the answer names the event. */
+		return INTEL_WIFI_ASSOC_OK;
 	default:
 		/* Refuses an unknown kind. */
 		return INTEL_WIFI_ASSOC_FIRMWARE;
@@ -1784,6 +1897,12 @@ iwifi_assoc_mark_uncertain(
 	struct intel_wifi_assoc_state *state,
 	enum intel_wifi_assoc_step step)
 {
+	/* The older images' steps mark their own objects. */
+	if (iwifi_assoc_step_is_legacy(step)) {
+		drv_intel_wifi_assoc_legacy_step_mark(state, step, 0);
+		return;
+	}
+
 	/* Marks the object the step creates. */
 	switch (step) {
 	case INTEL_WIFI_ASSOC_STEP_MAC_ADD:
@@ -1824,6 +1943,12 @@ iwifi_assoc_mark_success(
 	struct intel_wifi_assoc_state *state,
 	enum intel_wifi_assoc_step step)
 {
+	/* The older images' steps mark their own objects. */
+	if (iwifi_assoc_step_is_legacy(step)) {
+		drv_intel_wifi_assoc_legacy_step_mark(state, step, 1);
+		return;
+	}
+
 	/* Marks or clears the object of the step. */
 	switch (step) {
 	case INTEL_WIFI_ASSOC_STEP_MAC_ADD:
@@ -1900,6 +2025,12 @@ iwifi_assoc_advance(
 	enum intel_wifi_assoc_step next;
 	int result;
 
+	/* An older images' step has its own order. */
+	if (iwifi_assoc_step_is_legacy(state->step)) {
+		result = iwifi_assoc_legacy_advance(state, now_us);
+		return result;
+	}
+
 	/* Finds the next step of the stage or of the rollback. */
 	switch (state->step) {
 	case INTEL_WIFI_ASSOC_STEP_MAC_ADD:
@@ -1955,7 +2086,7 @@ iwifi_assoc_advance(
 	case INTEL_WIFI_ASSOC_STEP_MAC_REMOVE:
 	case INTEL_WIFI_ASSOC_STEP_PHY_REMOVE:
 		/* The rollback ends when nothing is left to remove. */
-		next = iwifi_assoc_rollback_step(state->resources);
+		next = iwifi_assoc_rollback_select(state);
 		if (next == INTEL_WIFI_ASSOC_STEP_NONE) {
 			state->phase = INTEL_WIFI_ASSOC_PHASE_IDLE;
 			state->step = INTEL_WIFI_ASSOC_STEP_NONE;
@@ -1971,6 +2102,23 @@ iwifi_assoc_advance(
 		/* Refuses a state without a command. */
 		return INTEL_WIFI_ASSOC_OUT_OF_ORDER;
 	}
+
+	/* Selects the next command. */
+	result = iwifi_assoc_select_next(state, next, now_us);
+	return result;
+}
+
+/*
+ * Makes next the current command, or ends the session when that fails, and
+ * reports PENDING or the failure.
+ */
+static int
+iwifi_assoc_select_next(
+	struct intel_wifi_assoc_state *state,
+	enum intel_wifi_assoc_step next,
+	uint64_t now_us)
+{
+	int result;
 
 	/* Selects the next command. */
 	result = iwifi_assoc_set_step(state, next, now_us);
@@ -1989,6 +2137,214 @@ iwifi_assoc_advance(
 
 	/* Succeeded: the next command is pending. */
 	return INTEL_WIFI_ASSOC_PENDING;
+}
+
+/*
+ * Selects the command after an accepted older images' step, or ends its
+ * stage or the rollback.
+ */
+static int
+iwifi_assoc_legacy_advance(
+	struct intel_wifi_assoc_state *state,
+	uint64_t now_us)
+{
+	enum intel_wifi_assoc_step next;
+	int result;
+
+	/* The rollback goes on with the newest object left, or ends. */
+	if (state->phase == INTEL_WIFI_ASSOC_PHASE_ROLLBACK) {
+		/* Nothing left: the session is idle again. */
+		next = iwifi_assoc_rollback_select(state);
+		if (next == INTEL_WIFI_ASSOC_STEP_NONE) {
+			state->update_valid = 0U;
+			result = iwifi_assoc_stage_end(state, INTEL_WIFI_ASSOC_PHASE_IDLE, INTEL_WIFI_ASSOC_ROLLED_BACK);
+			return result;
+		}
+
+		/* Selects the next removal. */
+		result = iwifi_assoc_select_next(state, next, now_us);
+		return result;
+	}
+
+	/* The authentication stage ends with its last step. */
+	next = drv_intel_wifi_assoc_legacy_step_next(state);
+	if (next == INTEL_WIFI_ASSOC_STEP_NONE &&
+	    state->phase == INTEL_WIFI_ASSOC_PHASE_AUTH) {
+		result = iwifi_assoc_stage_end(state, INTEL_WIFI_ASSOC_PHASE_AUTH_READY, INTEL_WIFI_ASSOC_AUTH_READY);
+		return result;
+	}
+
+	/* The association stage ends with its last step. */
+	if (next == INTEL_WIFI_ASSOC_STEP_NONE) {
+		result = iwifi_assoc_stage_end(state, INTEL_WIFI_ASSOC_PHASE_ASSOCIATED, INTEL_WIFI_ASSOC_COMPLETE);
+		return result;
+	}
+
+	/* Selects the next command of the stage. */
+	result = iwifi_assoc_select_next(state, next, now_us);
+	return result;
+}
+
+/*
+ * Reports whether step is one of the older images' steps: 1 when it is, 0
+ * when not.
+ */
+static int
+iwifi_assoc_step_is_legacy(
+	enum intel_wifi_assoc_step step)
+{
+	/* The older images' steps follow the newer images' ones. */
+	return step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
+	       step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST;
+}
+
+/*
+ * Selects the first removal of a rollback: the newest object of the
+ * session's command set, or none.
+ */
+static enum intel_wifi_assoc_step
+iwifi_assoc_rollback_select(
+	const struct intel_wifi_assoc_state *state)
+{
+	enum intel_wifi_assoc_step step;
+
+	/* The older images' objects come off in their own order. */
+	if (state->station_api == INTEL_WIFI_STATION_API_LEGACY) {
+		step = drv_intel_wifi_assoc_legacy_rollback_step(state);
+		return step;
+	}
+
+	/* The newer images' objects. */
+	step = iwifi_assoc_rollback_step(state->resources);
+	return step;
+}
+
+/*
+ * Ends a stage or the rollback in phase with no command pending, and
+ * reports result.
+ */
+static int
+iwifi_assoc_stage_end(
+	struct intel_wifi_assoc_state *state,
+	enum intel_wifi_assoc_phase phase,
+	int result)
+{
+	/* No command is pending. */
+	state->phase = phase;
+	state->step = INTEL_WIFI_ASSOC_STEP_NONE;
+	state->active_sequence = 0U;
+	state->deadline = 0U;
+	return result;
+}
+
+/*
+ * Starts or stops the transport's queue that the current step of an older
+ * images' session enables or disables, once, before its command is encoded.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_enable_txq: the transport's queue is enabled first and its
+ * start is the first sequence number the firmware is told;
+ * iwl_mvm_disable_txq: the transport's queue is disabled before the
+ * firmware's).
+ */
+static int
+iwifi_assoc_queue_prepare(
+	struct intel_wifi_assoc_state *state,
+	const struct intel_wifi_assoc_ops *ops,
+	void *argument,
+	uint64_t now_us)
+{
+	uint16_t ssn;
+	uint8_t queue;
+	uint8_t index;
+	uint8_t bit;
+	uint8_t enable;
+	int is_queue;
+	int result;
+
+	/* Only a pending queue step of a running session needs the transport. */
+	if (!state->initialized ||
+	    (state->phase != INTEL_WIFI_ASSOC_PHASE_AUTH &&
+	     state->phase != INTEL_WIFI_ASSOC_PHASE_ROLLBACK) ||
+	    state->active_sequence == 0U ||
+	    now_us >= state->deadline) {
+		return INTEL_WIFI_ASSOC_OK;
+	}
+
+	/* Any other step needs nothing. */
+	is_queue = drv_intel_wifi_assoc_legacy_step_queue(state->step, &queue, &index, &enable);
+	if (!is_queue)
+		return INTEL_WIFI_ASSOC_OK;
+	bit = (uint8_t)(1U << index);
+
+	/* An enable starts the queue once and keeps its first sequence. */
+	if (enable) {
+		/* Already started. */
+		if ((state->legacy.queue_started & bit) != 0U)
+			return INTEL_WIFI_ASSOC_OK;
+
+		/* A failed start leaves the queue stopped; the session ends. */
+		ssn = 0U;
+		result = ops->queue_start(argument, queue, &ssn);
+		if (result != INTEL_WIFI_ASSOC_OK) {
+			(void)iwifi_assoc_rollback_begin(state, INTEL_WIFI_ASSOC_IO, now_us);
+			return INTEL_WIFI_ASSOC_IO;
+		}
+
+		/* Succeeded: the queue runs from ssn. */
+		state->legacy.queue_ssn[index] = ssn;
+		state->legacy.queue_started |= bit;
+		return INTEL_WIFI_ASSOC_OK;
+	}
+
+	/* Already stopped. */
+	if ((state->legacy.queue_stopped & bit) != 0U)
+		return INTEL_WIFI_ASSOC_OK;
+
+	/* A failed stop fails the rollback. */
+	result = ops->queue_stop(argument, queue);
+	if (result != INTEL_WIFI_ASSOC_OK) {
+		state->phase = INTEL_WIFI_ASSOC_PHASE_FAILED;
+		state->failure = INTEL_WIFI_ASSOC_ROLLBACK_FAILED;
+		return INTEL_WIFI_ASSOC_ROLLBACK_FAILED;
+	}
+
+	/* Succeeded: the queue holds nothing more. */
+	state->legacy.queue_stopped |= bit;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Accepts the older images' time event notice for a session of theirs.
+ */
+static int
+iwifi_assoc_legacy_notice(
+	struct intel_wifi_assoc_state *state,
+	const struct intel_wifi_protocol_message *message)
+{
+	int result;
+
+	/* Refuses any other notification. */
+	if (message->group != INTEL_WIFI_ASSOC_FAMILY_CLASSIC ||
+	    message->opcode != INTEL_WIFI_ASSOC_LEGACY_TIME_NOTICE_OPCODE) {
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+	}
+
+	/* Refuses a message the firmware marked as failed. */
+	if ((message->flags & INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK) != 0U)
+		return INTEL_WIFI_ASSOC_FIRMWARE;
+
+	/* Refuses a command answer. */
+	if ((message->queue & 0x80U) == 0U)
+		return INTEL_WIFI_ASSOC_OUT_OF_ORDER;
+
+	/* Refuses a notice without a payload. */
+	if (message->payload == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Hands the notice to the older images' session. */
+	result = drv_intel_wifi_assoc_legacy_notice_accept(state, message->payload, message->payload_length);
+	return result;
 }
 
 /*

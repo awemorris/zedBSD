@@ -6,7 +6,9 @@
  */
 
 /*
- * Intel Wi-Fi private API89 transmit implementation.
+ * Intel Wi-Fi transmit commands: the API 89 image's and the older (8000 and
+ * 9000) images', with their responses.  Every frame is sent at the band's
+ * lowest basic rate; no rate table is set up.
  */
 
 #include "intel-wifi-tx.h"
@@ -99,6 +101,95 @@
 #define IWIFI_TX_OUTCOME_DELIVERED 1U
 #define IWIFI_TX_OUTCOME_SENT_WITHOUT_ACK 2U
 
+/*
+ * The first-generation transmit command (56 bytes after the 4-byte command
+ * header) and its response.
+ *
+ * Command bytes: length (0, 16 bits, the whole frame with the CCMP header and
+ * without the MIC), offload assist (2, 16 bits), flags (4, 32 bits), the
+ * scratch field the device writes (8, 4 bytes), the rate (12, 32 bits), the
+ * station (16), the security control (17), the key (20, 16 bytes), the
+ * lifetime (40, 32 bits), the scratch field's device address (44, its low 32
+ * bits; 48, its bits 35:32), the RTS and data retry limits (49, 50), the TID
+ * (51) and the power-management frame timeout (52, 16 bits).  The MAC header
+ * follows at 56.
+ * - Flags: ACK (bit 3) for a frame to one station; SEQ_CTL (bit 13) lets the
+ *   firmware number a frame without QoS control; MH_PAD (bit 20) marks the 2
+ *   bytes that align the MAC header.  The rate is always the command's: no
+ *   rate table is sent.
+ * - Offload assist: the MAC header length with the CCMP header in 16-bit
+ *   words at bit 8, and bit 13 when the MAC header is padded.
+ * - Rate (the first rate layout): the PLCP code in bits 7:0, CCK at bit 9,
+ *   antenna A at bit 14; 1 Mbit/s CCK is code 10, 6 Mbit/s OFDM code 13.
+ * - Security control 2 is CCMP with the key in the command.
+ * - Lifetime 0xffffffff never expires; 60 RTS and 15 data retries, 3 for a
+ *   probe response; TID 8 for a management frame, 0 for data without QoS
+ *   control; timeout 3 for an association request, 0 for an action frame or
+ *   data, 2 for any other management frame and for the key handshake.
+ *
+ * Response bytes: frame count (0, must be 1), RTS and frame failures (2, 3),
+ * sequence control (28), byte count (30), the frame status (36, its low byte
+ * is the outcome: 1 delivered, 2 sent without an acknowledgment), then the
+ * scheduler sequence number (40, its low 12 bits).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/tx.h
+ * (struct iwl_tx_cmd_v6_params, enum iwl_tx_flags, enum iwl_tx_pm_timeouts,
+ * enum iwl_tx_cmd_sec_ctrl, the offload-assist bits, the retry limits,
+ * IWL_TID_NON_QOS, IWL_MAX_TID_COUNT, struct iwl_tx_resp_v3, enum
+ * iwl_tx_status) and drivers/net/wireless/intel/iwlwifi/fw/api/rs.h (the
+ * PLCP codes, RATE_MCS_CCK_MSK_V1, RATE_MCS_ANT_POS).
+ */
+#define IWIFI_TX_LEGACY_LENGTH_OFFSET 0U
+#define IWIFI_TX_LEGACY_OFFLOAD_OFFSET 2U
+#define IWIFI_TX_LEGACY_FLAGS_OFFSET 4U
+#define IWIFI_TX_LEGACY_SCRATCH_OFFSET 8U
+#define IWIFI_TX_LEGACY_RATE_OFFSET 12U
+#define IWIFI_TX_LEGACY_STATION_OFFSET 16U
+#define IWIFI_TX_LEGACY_SECURITY_OFFSET 17U
+#define IWIFI_TX_LEGACY_KEY_OFFSET 20U
+#define IWIFI_TX_LEGACY_LIFETIME_OFFSET 40U
+#define IWIFI_TX_LEGACY_SCRATCH_LOW_OFFSET 44U
+#define IWIFI_TX_LEGACY_SCRATCH_HIGH_OFFSET 48U
+#define IWIFI_TX_LEGACY_RTS_RETRY_OFFSET 49U
+#define IWIFI_TX_LEGACY_DATA_RETRY_OFFSET 50U
+#define IWIFI_TX_LEGACY_TID_OFFSET 51U
+#define IWIFI_TX_LEGACY_PM_TIMEOUT_OFFSET 52U
+
+#define IWIFI_TX_LEGACY_FLAG_ACK 0x00000008U
+#define IWIFI_TX_LEGACY_FLAG_SEQUENCE 0x00002000U
+#define IWIFI_TX_LEGACY_FLAG_HEADER_PAD 0x00100000U
+#define IWIFI_TX_LEGACY_OFFLOAD_PADDING 0x2000U
+#define IWIFI_TX_LEGACY_RATE_1M_CCK 0x420aU
+#define IWIFI_TX_LEGACY_RATE_6M_OFDM 0x400dU
+#define IWIFI_TX_LEGACY_SECURITY_CCMP 0x02U
+#define IWIFI_TX_LEGACY_LIFETIME_INFINITE 0xffffffffU
+#define IWIFI_TX_LEGACY_RTS_RETRIES 60U
+#define IWIFI_TX_LEGACY_DATA_RETRIES 15U
+#define IWIFI_TX_LEGACY_PROBE_RESPONSE_RETRIES 3U
+#define IWIFI_TX_LEGACY_TID_MANAGEMENT 8U
+#define IWIFI_TX_LEGACY_TID_NON_QOS 0U
+#define IWIFI_TX_LEGACY_PM_NONE 0U
+#define IWIFI_TX_LEGACY_PM_MANAGEMENT 2U
+#define IWIFI_TX_LEGACY_PM_ASSOCIATION 3U
+#define IWIFI_TX_LEGACY_STATION_MAX 15U
+
+#define IWIFI_TX_LEGACY_RESPONSE_STATUS_OFFSET 36U
+#define IWIFI_TX_LEGACY_RESPONSE_SSN_OFFSET 40U
+#define IWIFI_TX_LEGACY_SSN_MASK 0x0fffU
+
+/*
+ * The management subtypes whose transmit fields differ, and the QoS TID.
+ *
+ * Values referenced: IEEE Std 802.11-2020 9.2.4.1.3 (the subtypes of the
+ * association and reassociation requests, the probe response and the action
+ * frame) and 9.2.4.5.2 (the TID in bits 3:0 of the QoS control field).
+ */
+#define IWIFI_TX_SUBTYPE_ASSOCIATION_REQUEST 0x0000U
+#define IWIFI_TX_SUBTYPE_REASSOCIATION_REQUEST 0x0020U
+#define IWIFI_TX_SUBTYPE_PROBE_RESPONSE 0x0050U
+#define IWIFI_TX_SUBTYPE_ACTION 0x00d0U
+#define IWIFI_TX_QOS_TID_MASK 0x0fU
+
 static int iwifi_tx_header_length(const uint8_t *frame, size_t length, size_t *header_length);
 static uint16_t iwifi_tx_get_le16(const uint8_t *bytes);
 static int iwifi_tx_request_validate(const struct intel_wifi_tx_request *request, size_t header_length);
@@ -106,6 +197,8 @@ static int iwifi_tx_ccmp_validate(const struct intel_wifi_tx_request *request, s
 static void iwifi_tx_put_le16(uint8_t *bytes, uint16_t value);
 static void iwifi_tx_put_le32(uint8_t *bytes, uint32_t value);
 static uint32_t iwifi_tx_get_le32(const uint8_t *bytes);
+static uint8_t iwifi_tx_legacy_tid(const struct intel_wifi_tx_request *request, size_t header_length, uint16_t frame_control);
+static uint16_t iwifi_tx_legacy_pm_timeout(const struct intel_wifi_tx_request *request, uint16_t frame_control);
 
 /*
  * Checks that the selected firmware layouts of the transmit command and its
@@ -356,6 +449,284 @@ drv_intel_wifi_tx_completion_decode(
 	return INTEL_WIFI_TX_OK;
 }
 
+/*
+ * Checks that the selected firmware layouts are the first-generation transmit
+ * command and response.
+ */
+int
+drv_intel_wifi_tx_legacy_validate(
+	const struct intel_wifi_fw_api *api)
+{
+	/* Refuses a missing selection. */
+	if (api == NULL)
+		return INTEL_WIFI_TX_INVALID;
+
+	/* Refuses another transmit command or response layout. */
+	if (api->tx_layout != INTEL_WIFI_TX_LEGACY_COMMAND_VERSION ||
+	    api->tx_response_layout != INTEL_WIFI_TX_LEGACY_RESPONSE_VERSION) {
+		return INTEL_WIFI_TX_UNSUPPORTED;
+	}
+
+	/* Succeeded. */
+	return INTEL_WIFI_TX_OK;
+}
+
+/*
+ * Builds the first-generation transmit command that carries one frame to a
+ * station.
+ *
+ * The CCMP header of an encrypted frame stays in the frame: the common layer
+ * wrote it with the packet number, and the firmware adds only the MIC.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/tx.c
+ * (iwl_mvm_set_tx_cmd, iwl_mvm_set_tx_cmd_rate, iwl_mvm_set_tx_cmd_crypto,
+ * iwl_mvm_tx_csum: the fields each frame sets) and
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c (iwl_trans_pcie_tx:
+ * the MAC header aligned to four bytes with MH_PAD).
+ */
+int
+drv_intel_wifi_tx_legacy_prepare(
+	const struct intel_wifi_tx_request *request,
+	uint8_t station,
+	struct intel_wifi_tx_legacy_prepared *prepared)
+{
+	struct intel_wifi_tx_legacy_prepared encoded;
+	uint8_t *command;
+	size_t header_length;
+	size_t padding;
+	size_t covered;
+	uint16_t frame_control;
+	uint16_t subtype;
+	uint32_t flags;
+	uint32_t offload;
+	uint8_t retries;
+	int result;
+
+	/* Refuses missing arguments and a station beyond the 4-bit entry. */
+	if (request == NULL || prepared == NULL || request->frame == NULL ||
+	    station > IWIFI_TX_LEGACY_STATION_MAX) {
+		return INTEL_WIFI_TX_INVALID;
+	}
+
+	/* Finds the MAC header length of the frame. */
+	result = iwifi_tx_header_length(request->frame, request->length,
+					&header_length);
+	if (result != INTEL_WIFI_TX_OK)
+		return result;
+
+	/* Refuses a request that is inconsistent with its frame. */
+	result = iwifi_tx_request_validate(request, header_length);
+	if (result != INTEL_WIFI_TX_OK)
+		return result;
+
+	/* Refuses an encrypted frame without the key the command carries. */
+	if (request->encrypted && request->key == NULL)
+		return INTEL_WIFI_TX_INVALID;
+
+	/* Pads the MAC header to a multiple of four bytes. */
+	padding = header_length & 3U;
+	if (padding != 0U)
+		padding = 4U - padding;
+
+	/* Flags: acknowledged unless group-addressed, numbered unless QoS. */
+	frame_control = iwifi_tx_get_le16(request->frame);
+	subtype = frame_control & IWIFI_TX_FRAME_SUBTYPE_MASK;
+	flags = 0U;
+	if ((request->frame[4U] & 0x01U) == 0U)
+		flags |= IWIFI_TX_LEGACY_FLAG_ACK;
+	if ((frame_control & IWIFI_TX_FRAME_TYPE_MASK) !=
+		    IWIFI_TX_FRAME_TYPE_DATA ||
+	    (subtype & IWIFI_TX_FRAME_SUBTYPE_QOS) == 0U) {
+		flags |= IWIFI_TX_LEGACY_FLAG_SEQUENCE;
+	}
+	if (padding != 0U)
+		flags |= IWIFI_TX_LEGACY_FLAG_HEADER_PAD;
+
+	/* Offload assist: the MAC and CCMP headers in words, and the pad. */
+	covered = header_length;
+	if (request->encrypted)
+		covered += IWIFI_TX_CCMP_HEADER_SIZE;
+	offload = (uint32_t)((covered / 2U) & IWIFI_TX_OFFLOAD_MAC_HEADER_MASK)
+		  << IWIFI_TX_OFFLOAD_MAC_HEADER_SHIFT;
+	if (padding != 0U)
+		offload |= IWIFI_TX_LEGACY_OFFLOAD_PADDING;
+
+	/* A probe response gets fewer retries than any other frame. */
+	retries = IWIFI_TX_LEGACY_DATA_RETRIES;
+	if ((frame_control & IWIFI_TX_FRAME_TYPE_MASK) ==
+		    IWIFI_TX_FRAME_TYPE_MANAGEMENT &&
+	    subtype == IWIFI_TX_SUBTYPE_PROBE_RESPONSE) {
+		retries = IWIFI_TX_LEGACY_PROBE_RESPONSE_RETRIES;
+	}
+
+	/* Writes the command header; the slot gives the sequence later. */
+	kern_memset(&encoded, 0, sizeof(encoded));
+	encoded.command[0U] = INTEL_WIFI_TX_LEGACY_OPCODE;
+	encoded.command[1U] = INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC;
+
+	/* Writes the transmit command. */
+	command = encoded.command + INTEL_WIFI_TX_LEGACY_HEADER_SIZE;
+	iwifi_tx_put_le16(command + IWIFI_TX_LEGACY_LENGTH_OFFSET,
+			  (uint16_t)request->length);
+	iwifi_tx_put_le16(command + IWIFI_TX_LEGACY_OFFLOAD_OFFSET,
+			  (uint16_t)offload);
+	iwifi_tx_put_le32(command + IWIFI_TX_LEGACY_FLAGS_OFFSET, flags);
+	if (request->band_5ghz) {
+		iwifi_tx_put_le32(command + IWIFI_TX_LEGACY_RATE_OFFSET,
+				  IWIFI_TX_LEGACY_RATE_6M_OFDM);
+	} else {
+		iwifi_tx_put_le32(command + IWIFI_TX_LEGACY_RATE_OFFSET,
+				  IWIFI_TX_LEGACY_RATE_1M_CCK);
+	}
+	command[IWIFI_TX_LEGACY_STATION_OFFSET] = station;
+	if (request->encrypted) {
+		command[IWIFI_TX_LEGACY_SECURITY_OFFSET] =
+			IWIFI_TX_LEGACY_SECURITY_CCMP;
+		kern_memcpy(command + IWIFI_TX_LEGACY_KEY_OFFSET, request->key,
+			    INTEL_WIFI_TX_LEGACY_KEY_BYTES);
+	}
+	iwifi_tx_put_le32(command + IWIFI_TX_LEGACY_LIFETIME_OFFSET,
+			  IWIFI_TX_LEGACY_LIFETIME_INFINITE);
+	command[IWIFI_TX_LEGACY_RTS_RETRY_OFFSET] = IWIFI_TX_LEGACY_RTS_RETRIES;
+	command[IWIFI_TX_LEGACY_DATA_RETRY_OFFSET] = retries;
+	command[IWIFI_TX_LEGACY_TID_OFFSET] =
+		iwifi_tx_legacy_tid(request, header_length, frame_control);
+	iwifi_tx_put_le16(command + IWIFI_TX_LEGACY_PM_TIMEOUT_OFFSET,
+			  iwifi_tx_legacy_pm_timeout(request, frame_control));
+
+	/* Copies the MAC header after the command; the pad stays zero. */
+	kern_memcpy(command + INTEL_WIFI_TX_LEGACY_COMMAND_SIZE, request->frame,
+		    header_length);
+	encoded.command_length = INTEL_WIFI_TX_LEGACY_HEADER_SIZE +
+				 INTEL_WIFI_TX_LEGACY_COMMAND_SIZE +
+				 header_length + padding;
+
+	/* The rest of the frame, the CCMP header included, follows. */
+	encoded.payload_offset = header_length;
+	encoded.payload_length = request->length - header_length;
+	encoded.frame_length = (uint16_t)request->length;
+	encoded.ccmp = request->encrypted;
+	if (request->frame_class == INTEL_WIFI_TX_FRAME_MANAGEMENT)
+		encoded.queue = INTEL_WIFI_TX_LEGACY_MANAGEMENT_QUEUE;
+	else
+		encoded.queue = INTEL_WIFI_TX_LEGACY_DATA_QUEUE;
+
+	/* Succeeded: publishes the command and clears the local copy. */
+	*prepared = encoded;
+	kern_memset(&encoded, 0, sizeof(encoded));
+	return INTEL_WIFI_TX_OK;
+}
+
+/*
+ * Gives the offset of the scratch field from the start of the command header.
+ */
+uint64_t
+drv_intel_wifi_tx_legacy_scratch_offset(
+	void)
+{
+	return INTEL_WIFI_TX_LEGACY_HEADER_SIZE + IWIFI_TX_LEGACY_SCRATCH_OFFSET;
+}
+
+/*
+ * Writes the slot's part of a built command: the sequence (queue << 8 |
+ * index) and the device address of the command's scratch field.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c (iwl_trans_pcie_tx: the
+ * sequence and the scratch address of the first TB).
+ */
+int
+drv_intel_wifi_tx_legacy_place(
+	struct intel_wifi_tx_legacy_prepared *prepared,
+	unsigned queue,
+	uint8_t index,
+	uint64_t scratch_address)
+{
+	uint8_t *command;
+
+	/* Refuses a missing command, a wide queue and a 36-bit overflow. */
+	if (prepared == NULL || queue > 0x1fU ||
+	    (scratch_address >> 36) != 0U ||
+	    prepared->command_length < INTEL_WIFI_TX_LEGACY_HEADER_SIZE +
+					       INTEL_WIFI_TX_LEGACY_COMMAND_SIZE) {
+		return INTEL_WIFI_TX_INVALID;
+	}
+
+	/* The sequence, then the address of the scratch field. */
+	iwifi_tx_put_le16(prepared->command + 2U,
+			  (uint16_t)(((uint16_t)queue << 8) | index));
+	command = prepared->command + INTEL_WIFI_TX_LEGACY_HEADER_SIZE;
+	iwifi_tx_put_le32(command + IWIFI_TX_LEGACY_SCRATCH_LOW_OFFSET,
+			  (uint32_t)scratch_address);
+	command[IWIFI_TX_LEGACY_SCRATCH_HIGH_OFFSET] =
+		(uint8_t)((scratch_address >> 32) & 0x0fU);
+	return INTEL_WIFI_TX_OK;
+}
+
+/*
+ * Decodes the first-generation response for one sent frame.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/tx.c
+ * (iwl_mvm_rx_tx_cmd_single and iwl_mvm_get_scd_ssn: the queue and index of
+ * the sequence, the outcome, and the scheduler sequence after the frame
+ * statuses).
+ */
+int
+drv_intel_wifi_tx_legacy_response_decode(
+	const struct intel_wifi_protocol_message *message,
+	struct intel_wifi_tx_legacy_response *response)
+{
+	struct intel_wifi_tx_legacy_response decoded;
+	uint32_t status;
+
+	/* Refuses missing arguments. */
+	if (message == NULL || response == NULL)
+		return INTEL_WIFI_TX_INVALID;
+
+	/* Refuses a message other than the transmit response to the host. */
+	if (message->group != INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC ||
+	    message->opcode != INTEL_WIFI_TX_LEGACY_OPCODE ||
+	    (message->queue & 0x80U) != 0U) {
+		return INTEL_WIFI_TX_UNSUPPORTED;
+	}
+
+	/* Refuses a missing or short payload. */
+	if (message->payload == NULL)
+		return INTEL_WIFI_TX_INVALID;
+	if (message->payload_length < INTEL_WIFI_TX_LEGACY_RESPONSE_SIZE)
+		return INTEL_WIFI_TX_TRUNCATED;
+
+	/* Refuses a response that reports other than one frame. */
+	if (message->payload[0U] != 1U)
+		return INTEL_WIFI_TX_UNSUPPORTED;
+
+	/* Renders the response. */
+	kern_memset(&decoded, 0, sizeof(decoded));
+	status = iwifi_tx_get_le16(message->payload +
+				   IWIFI_TX_LEGACY_RESPONSE_STATUS_OFFSET);
+	decoded.status = (uint16_t)status;
+	decoded.scheduler_sequence = (uint16_t)(iwifi_tx_get_le32(
+		message->payload + IWIFI_TX_LEGACY_RESPONSE_SSN_OFFSET) &
+		IWIFI_TX_LEGACY_SSN_MASK);
+	decoded.sequence_control = iwifi_tx_get_le16(message->payload + 28U);
+	decoded.byte_count = iwifi_tx_get_le16(message->payload + 30U);
+	decoded.queue = (uint8_t)(message->queue & 0x1fU);
+	decoded.index = message->index;
+	decoded.rts_retries = message->payload[2U];
+	decoded.frame_retries = message->payload[3U];
+	status &= IWIFI_TX_OUTCOME_MASK;
+	if (status == IWIFI_TX_OUTCOME_DELIVERED ||
+	    status == IWIFI_TX_OUTCOME_SENT_WITHOUT_ACK) {
+		decoded.acknowledged = 1U;
+	}
+
+	/* Succeeded: a frame that was not delivered is reported as failed. */
+	*response = decoded;
+	if (!decoded.acknowledged)
+		return INTEL_WIFI_TX_FAILED;
+	return INTEL_WIFI_TX_OK;
+}
+
 /* Finds the length of the MAC header of a frame to send. */
 static int
 iwifi_tx_header_length(
@@ -584,4 +955,55 @@ iwifi_tx_get_le32(
 	/* Assembles the word from its four bytes, least significant first. */
 	return (uint32_t)bytes[0U] | ((uint32_t)bytes[1U] << 8) |
 	       ((uint32_t)bytes[2U] << 16) | ((uint32_t)bytes[3U] << 24);
+}
+
+/* Chooses the TID field: the QoS TID, 0 for other data, 8 for management. */
+static uint8_t
+iwifi_tx_legacy_tid(
+	const struct intel_wifi_tx_request *request,
+	size_t header_length,
+	uint16_t frame_control)
+{
+	size_t qos;
+
+	/* A management frame has the management TID. */
+	if ((frame_control & IWIFI_TX_FRAME_TYPE_MASK) !=
+	    IWIFI_TX_FRAME_TYPE_DATA) {
+		return IWIFI_TX_LEGACY_TID_MANAGEMENT;
+	}
+
+	/* Data without QoS control has TID 0. */
+	if ((frame_control & IWIFI_TX_FRAME_SUBTYPE_QOS) == 0U)
+		return IWIFI_TX_LEGACY_TID_NON_QOS;
+
+	/* The QoS control field ends the header, before any HT control. */
+	qos = header_length - 2U;
+	if ((frame_control & IWIFI_TX_ORDER) != 0U)
+		qos -= 4U;
+	return (uint8_t)(request->frame[qos] & IWIFI_TX_QOS_TID_MASK);
+}
+
+/* Chooses the power-management frame timeout of a frame. */
+static uint16_t
+iwifi_tx_legacy_pm_timeout(
+	const struct intel_wifi_tx_request *request,
+	uint16_t frame_control)
+{
+	uint16_t subtype;
+
+	/* The key handshake waits as a management frame; data does not. */
+	if (request->frame_class == INTEL_WIFI_TX_FRAME_EAPOL)
+		return IWIFI_TX_LEGACY_PM_MANAGEMENT;
+	if (request->frame_class == INTEL_WIFI_TX_FRAME_DATA)
+		return IWIFI_TX_LEGACY_PM_NONE;
+
+	/* An association request waits longest, an action frame not at all. */
+	subtype = frame_control & IWIFI_TX_FRAME_SUBTYPE_MASK;
+	if (subtype == IWIFI_TX_SUBTYPE_ASSOCIATION_REQUEST ||
+	    subtype == IWIFI_TX_SUBTYPE_REASSOCIATION_REQUEST) {
+		return IWIFI_TX_LEGACY_PM_ASSOCIATION;
+	}
+	if (subtype == IWIFI_TX_SUBTYPE_ACTION)
+		return IWIFI_TX_LEGACY_PM_NONE;
+	return IWIFI_TX_LEGACY_PM_MANAGEMENT;
 }

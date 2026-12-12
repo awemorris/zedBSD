@@ -19,7 +19,7 @@ CONFIG_DRIVER_INTELMID64_GPU_VPU  := y
 CONFIG_USERLAND_PROGRAMS := \
 	$(filter-out \
 		i915-firmware \
-		intelax211-firmware \
+		intel-wifi-firmware \
 		intelbt-firmware \
 		nvidia-gsp-firmware \
 		amd-navi-firmware, \

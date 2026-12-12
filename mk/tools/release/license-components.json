@@ -317,14 +317,14 @@
    "note": "The Lunar Lake GuC, HuC and GSC images are under LICENSE.xe; the Lunar Lake DMC and the Meteor Lake and Arrow Lake images under LICENSE.i915."
   },
   {
-   "id": "intelax211-firmware",
-   "name": "Intel AX211 WiFi firmware",
-   "when": "program:intelax211-firmware",
+   "id": "intel-wifi-firmware",
+   "name": "Intel Wi-Fi firmware (8265, 9260, 9560, AX211)",
+   "when": "program:intel-wifi-firmware",
    "license": "LicenseRef-iwlwifi-firmware (redistribution allowed)",
    "upstream": "linux-firmware",
    "version": "",
    "notices": [
-    "/usr/share/licenses/intelax211-firmware/LICENCE.iwlwifi_firmware"
+    "/usr/share/licenses/intel-wifi-firmware/LICENCE.iwlwifi_firmware"
    ],
    "paths": [],
    "note": ""
