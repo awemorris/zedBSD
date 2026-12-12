@@ -1957,6 +1957,45 @@ stop_atomic_ordering_register(void)
 	write_body(&fx, &actual);
 }
 
+/* The body of a case that must stop: a compare-and-swap whose address is not a register. */
+static void
+stop_swap_address_immediate(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The address register is missing. */
+	fixture_open(&fx);
+	add4(fx.block, RV_CAS, reg(RV_A0), imm(1), reg(TX_A2), reg(TX_A3));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a compare-and-swap whose expected value is not a register. */
+static void
+stop_swap_expected_immediate(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The expected value's register is missing. */
+	fixture_open(&fx);
+	add4(fx.block, RV_CAS, reg(RV_A0), reg(TX_A1), imm(2), reg(TX_A3));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a compare-and-swap whose new value is not a register. */
+static void
+stop_swap_new_immediate(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The new value's register is missing. */
+	fixture_open(&fx);
+	add4(fx.block, RV_CAS, reg(RV_A0), reg(TX_A1), reg(TX_A2), imm(3));
+	write_body(&fx, &actual);
+}
+
 /* Checks the instructions the text does not write: they stop the program, so that no wrong text is produced. */
 static void
 test_rv_emit_refusals(void)
@@ -1986,6 +2025,9 @@ test_rv_emit_refusals(void)
 	expect_stop("atomic with an immediate address", stop_atomic_address_immediate);
 	expect_stop("atomic with an immediate value", stop_atomic_value_immediate);
 	expect_stop("atomic with a register ordering", stop_atomic_ordering_register);
+	expect_stop("swap with an immediate address", stop_swap_address_immediate);
+	expect_stop("swap with an immediate expected value", stop_swap_expected_immediate);
+	expect_stop("swap with an immediate new value", stop_swap_new_immediate);
 }
 
 /*
