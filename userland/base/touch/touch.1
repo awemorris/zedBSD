@@ -2,7 +2,7 @@
 .SH NAME
 touch \- change file access and modification times
 .SH SYNOPSIS
-\fBtouch\fR [\fB\-acm\fR] [\fB\-r\fR \fIref_file\fR | \fB\-t\fR \fItime\fR | \fB\-d\fR \fIdate_time\fR] \fIfile\fR...
+\fBtouch\fR [\fB\-achm\fR] [\fB\-r\fR \fIref_file\fR | \fB\-t\fR \fItime\fR | \fB\-d\fR \fIdate_time\fR] \fIfile\fR...
 .SH DESCRIPTION
 Set the access and modification times of each \fIfile\fR. The times are the current time, those of \fIref_file\fR (\fB\-r\fR), a local time \fB[[CC]YY]MMDDhhmm[.SS]\fR (\fB\-t\fR), or \fBYYYY\-MM\-DDThh:mm:SS[.frac][Z]\fR (\fB\-d\fR; a space may stand for the \fBT\fR, and \fBZ\fR means UTC). A file that does not exist is created unless \fB\-c\fR is given.
 .SH OPTIONS
@@ -15,6 +15,9 @@ Change only the modification time. If neither \fB\-a\fR nor \fB\-m\fR is given, 
 .TP
 \fB\-c\fR, \fB\-\-no\-create\fR
 Do not create a missing file.
+.TP
+\fB\-h\fR, \fB\-\-no\-dereference\fR
+If \fIfile\fR is a symbolic link, change the times of the link itself, not of the file it names. With \fB\-r\fR, the times are those of \fIref_file\fR itself when it is a link. Implies \fB\-c\fR. On a filesystem that cannot set a link's own times (an overlay link not yet in the writable layer), \fBtouch\fR reports the error and leaves the link alone; FAT has no symbolic links.
 .TP
 \fB\-r\fR \fIfile\fR, \fB\-\-reference=\fR\fIfile\fR
 Use the times of \fIfile\fR.
