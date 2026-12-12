@@ -330,25 +330,50 @@ as their bring-up is not finished.
   during a waited command, and an answer missing after one second resets
   the firmware epoch like a waited command's timeout.
 - **Transmit watchdog.**  On the AX211 a frame's deadline from the WLAN
-  layer only bounds its acceptance; the ring is reset when its head has not
-  been retired for 2.5 s since the ring last advanced (a retired frame, or a
-  frame queued on an empty ring), so a deep queue at a low rate is not
+  layer only bounds its acceptance; a ring is reset when its head has not
+  been retired for 2.5 s since that ring last advanced (a retired frame, or
+  a frame queued on an empty ring), so a deep queue at a low rate is not
   taken for a stuck one.  The 8265 keeps a deadline per frame.
+- **Transmit rings (AX211).**  Management frames, EAPOL and data that is
+  not QoS data go on the ring of TID 15.  A QoS link adds, at the end of the
+  association stage, a second ring for the QoS data of TID 0 (allocated with
+  the first when the interface opens, its firmware queue removed by the
+  association's rollback).  Each ring keeps its own completion flags and
+  watchdog time.  The firmware aggregates TID 0 on its own (it runs the
+  transmit block-ack session), and a frame sent in an aggregate gets no TX
+  response: the block-ack notice names, per queue, the position before
+  which every frame is done, and the driver retires them as sent.  A TX
+  response past the oldest frame retires the frames before it the same
+  way.
 - **Transmit rate.**  The firmware API selection (`intel-wifi-fwapi`)
   records who picks the rate: the AX211 image chooses it itself
   (`intel-wifi-ratefw`), the 8265, 9260 and 9560 images leave it to the
   host (a rate table, not yet driven).  After each association the AX211
-  is told the access point's legacy rates of the band (from the Supported
-  Rates elements of the scan, without CCK on 5 GHz) at 20 MHz, and once the
-  firmware accepts them the connection's data frames go at the firmware's
-  rate; management and EAPOL frames, and data before that answer, keep the
-  basic rate.  The firmware's rate changes are logged (`intel-wifi: firmware
-  rate`, at most once a second).
+  is told what the agreed link allows (amendment, streams, MCS sets,
+  coding; `intel-wifi-caps` describes the radio, below) at 20 MHz, and the
+  link's full width once the keys are set; without a link, the access
+  point's legacy rates of the band (from the Supported Rates elements of
+  the scan, without CCK on 5 GHz) at 20 MHz.  Once the firmware accepts the
+  configuration the connection's data frames go at the firmware's rate;
+  management and EAPOL frames, and data before that answer, keep the basic
+  rate.  The firmware's rate changes are logged (`intel-wifi: firmware
+  rate`, at most once a second, not for a change of antenna alone).
+- **HT and VHT (AX211).**  When the interface opens, the AX211 registers
+  WMM, HT on both bands and VHT on 5 GHz (160 MHz, two streams as the NVM
+  allows, no beamformee, smallest A-MSDU) with the WLAN layer; receive
+  block-ack sessions are not offered yet, so the WLAN layer declines the
+  access point's.  The link the association agrees is narrowed to the
+  width the channel's regulatory word allows (the country answer's under
+  the firmware's regulatory domain) and logged (`intel-wifi: wlan0 link
+  mode=`); the association stage then widens the channel context, sets
+  the link's QoS, EDCA and HT protection and the station's MIMO and
+  A-MPDU limits, and adds the data queue.
 - **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
-  data goes at up to 54 Mbit/s (legacy rates, no HT, no aggregation); on
+  data goes at HT or VHT rates with transmit aggregation, but received
+  aggregates are not taken (no receive session) and HE is not used; on
   the 8265 every frame is sent at the lowest basic rate of the band
   (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz) with no rate control,
-  so throughput is low on both adapters.  The 6 GHz band is not used.  On the
+  so its throughput is low.  The 6 GHz band is not used.  On the
   8265 a scan can miss a 2.4 GHz network that other systems see: the
   firmware does not pass its beacons up, and the cause is not known.
 - **High-throughput paths of the WLAN layer.**  The common WLAN layer can
@@ -373,7 +398,8 @@ as their bring-up is not finished.
   exception to the WLAN layer owning every protocol value is a driver whose
   firmware aggregates on a queue tied to the sequence number (the first
   generation Intel scheduler): it overwrites that TID's sequence numbers.
-  No driver registers capabilities yet.
+  `intel-wifi` registers capabilities on the AX211 (above); the other
+  drivers register none.
 - **Scan trace.**  `INTEL_WIFI_SCAN_TRACE` in `intel-wifi-pci.c` and
   `WLAN_SCAN_TRACE` in `src/kern/net/wifi/wlan.c` are compile-time switches,
   off in the product build.  On, the driver logs each scan's 2.4 GHz dwell and
