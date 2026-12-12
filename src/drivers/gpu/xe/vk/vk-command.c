@@ -247,7 +247,6 @@ static int xe_execute_buffer_copy(struct xe_vk_session *session, const struct xe
 static int xe_execute_fill_buffer(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_execute_update_buffer(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_command_settle(struct xe_vk_session *session);
-static int xe_command_graphics_refused(enum xe_gfx_op_kind kind);
 static int xe_command_run_op(struct xe_vk_session *session, struct xe_gfx_draw_state *state, const struct xe_gfx_op *op);
 static int xe_command_buffer_execute(struct xe_vk_session *session, struct xe_gfx_cmdbuf *cmdbuf);
 static int xe_queue_submit(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -2954,27 +2953,6 @@ xe_command_settle(
 }
 
 /*
- * XXX: refuses an operation of images, render passes, draws or queries,
- * which the executor does not run yet; the submission fails with it.
- * The first few are logged.
- */
-static int
-xe_command_graphics_refused(
-	enum xe_gfx_op_kind kind)
-{
-	static unsigned said;
-
-	/* Says which operation was refused, the first eight times. */
-	if (said < 8U) {
-		said++;
-		kern_logf("xe: vk: XXX operation kind %u does not run yet\n", (unsigned)kind);
-	}
-
-	/* Succeeded in refusing: the operation is not supported. */
-	return ENOTSUP;
-}
-
-/*
  * Runs one decoded operation of a command buffer: appends its work to the
  * submission's batch, or keeps what it binds in the draw state.
  */
@@ -3008,8 +2986,7 @@ xe_command_run_op(
 	case XE_GFX_OP_QUERY_END:
 	case XE_GFX_OP_WRITE_TIMESTAMP:
 	case XE_GFX_OP_COPY_QUERY_RESULTS:
-		/* XXX: the operations of images, passes, draws and queries do not run yet. */
-		error = xe_command_graphics_refused(op->kind);
+		error = drv_xe_gfx_command_graphics(session, state, op);
 		break;
 	case XE_GFX_OP_BIND_PIPELINE:
 		xe_execute_bind_pipeline(state, op);

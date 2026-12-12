@@ -103,6 +103,13 @@ struct xe_vk_device {
 	struct xe_gfx_memory *memories;
 	struct mutex memories_lock;
 
+	/*
+	 * The URB's size in KiB the GuC's hardware configuration table gives,
+	 * read once when the executor attaches; zero when the table has none,
+	 * and the draws then take the fallback size (vk-state.c).
+	 */
+	uint32_t urb_kb;
+
 	/* The capset libvulkan reads before it opens the node, and its length in bytes. */
 	uint32_t capset[XE_VK_CAPSET_WORDS];
 	uint32_t capset_bytes;

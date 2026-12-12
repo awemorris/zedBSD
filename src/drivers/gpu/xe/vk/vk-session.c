@@ -32,8 +32,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static int xe_gfx_object_create(struct xe_vk_session *session, uint64_t bytes, struct xe_user_object **result);
-static void xe_gfx_object_destroy(struct xe_vk_session *session, struct xe_user_object *object);
 static void xe_gfx_batch_reset(struct xe_gfx_session *work);
 
 /*
@@ -60,25 +58,25 @@ drv_xe_gfx_session_get(
 		return NULL;
 
 	/* Makes the state object of the slots. */
-	error = xe_gfx_object_create(session, XE_GFX_STATE_BYTES, &work->state);
+	error = drv_xe_gfx_object_create(session, XE_GFX_STATE_BYTES, &work->state);
 	if (error != 0) {
 		kern_free(work);
 		return NULL;
 	}
 
 	/* Makes the batch object. */
-	error = xe_gfx_object_create(session, XE_GFX_BATCH_BYTES, &work->batch);
+	error = drv_xe_gfx_object_create(session, XE_GFX_BATCH_BYTES, &work->batch);
 	if (error != 0) {
-		xe_gfx_object_destroy(session, work->state);
+		drv_xe_gfx_object_destroy(session, work->state);
 		kern_free(work);
 		return NULL;
 	}
 
 	/* Makes the kernel object of the instruction windows. */
-	error = xe_gfx_object_create(session, XE_GFX_KERNEL_BYTES, &work->kernels);
+	error = drv_xe_gfx_object_create(session, XE_GFX_KERNEL_BYTES, &work->kernels);
 	if (error != 0) {
-		xe_gfx_object_destroy(session, work->batch);
-		xe_gfx_object_destroy(session, work->state);
+		drv_xe_gfx_object_destroy(session, work->batch);
+		drv_xe_gfx_object_destroy(session, work->state);
 		kern_free(work);
 		return NULL;
 	}
@@ -113,9 +111,9 @@ drv_xe_gfx_session_close(
 		return;
 
 	/* Destroys the three objects. */
-	xe_gfx_object_destroy(session, work->kernels);
-	xe_gfx_object_destroy(session, work->batch);
-	xe_gfx_object_destroy(session, work->state);
+	drv_xe_gfx_object_destroy(session, work->kernels);
+	drv_xe_gfx_object_destroy(session, work->batch);
+	drv_xe_gfx_object_destroy(session, work->state);
 
 	/* Forgets the record, so a later operation makes new objects. */
 	kern_free(work);
@@ -439,10 +437,11 @@ drv_xe_gfx_kernel_offset(
 
 /*
  * Makes one object of the session's memory below 4 GiB, cached and
- * coherent.  Returns the object creation's error.
+ * coherent: the session's own objects, and a query pool's counters.
+ * Returns the object creation's error.
  */
-static int
-xe_gfx_object_create(
+int
+drv_xe_gfx_object_create(
 	struct xe_vk_session *session,
 	uint64_t bytes,
 	struct xe_user_object **result)
@@ -470,9 +469,11 @@ xe_gfx_object_create(
 	return 0;
 }
 
-/* Destroys one object the session's operations shared. */
-static void
-xe_gfx_object_destroy(
+/*
+ * Destroys one object drv_xe_gfx_object_create() made.
+ */
+void
+drv_xe_gfx_object_destroy(
 	struct xe_vk_session *session,
 	struct xe_user_object *object)
 {

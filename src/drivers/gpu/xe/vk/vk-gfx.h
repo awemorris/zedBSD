@@ -1234,11 +1234,10 @@ int drv_xe_gfx_submit_end(struct xe_vk_session *session);
  * dst_rect of `dst`, scaled when the sizes differ with `linear` selecting
  * the filter (XE_GFX_RECT_LINEAR, nonzero for the linear one) and
  * mirroring the source along x or y (XE_GFX_RECT_MIRROR_X, _Y), or, with
- * src NULL, a fill of dst_rect with the four float words of `clear`.  drv_xe_gfx_rect records it into the submission's
- * batch, or runs it to its end outside a submission;
- * drv_xe_gfx_rect_build only writes the session's state and batch objects
- * and returns the batch address, for a caller that runs the batch itself
- * (the display, on the serving thread).
+ * src NULL, a fill of dst_rect with the four words of `clear`.
+ * drv_xe_gfx_rect records it into the submission's batch, or runs it to
+ * its end outside a submission; drv_xe_gfx_resolve averages four sample
+ * surfaces into dst_rect the same way.
  */
 #define XE_GFX_RECT_LINEAR		1
 #define XE_GFX_RECT_MIRROR_X		2
@@ -1246,10 +1245,7 @@ int drv_xe_gfx_submit_end(struct xe_vk_session *session);
 
 int drv_xe_gfx_rect_prepare(struct xe_vk_session *session);
 int drv_xe_gfx_rect(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *src, const struct xe_gfx_rect *src_rect, const uint32_t clear[4], int linear);
-int drv_xe_gfx_rect_build(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *src, const struct xe_gfx_rect *src_rect, const uint32_t clear[4], int linear, uint64_t *batch_va);
 int drv_xe_gfx_resolve(struct xe_vk_session *session, const struct xe_gfx_surface *dst, const struct xe_gfx_rect *dst_rect, const struct xe_gfx_surface *samples, const struct xe_gfx_rect *src_rect);
 
-int drv_xe_gfx_query_feedback_pool(const struct xe_gfx_query_pool *pool, uint32_t query);
-void drv_xe_gfx_query_feedback_end(struct xe_gfx_query_pool *pool, uint32_t query, uint64_t offset, uint64_t bytes_written, uint64_t has_overrides);
 
 #endif

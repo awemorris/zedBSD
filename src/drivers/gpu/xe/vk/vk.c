@@ -21,8 +21,10 @@
 #include "vk.h"
 #include "vk-internal.h"
 #include "vk-gfx.h"
+#include "vk-genxml-3d.h"
 #include "vk-object.h"
 #include "vk-transport.h"
+#include "../xe.h"
 
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
@@ -70,6 +72,7 @@ drv_xe_vk_attach(
 	struct xe_vk_device **out)
 {
 	struct xe_vk_device *vk;
+	int urb_error;
 	int error;
 
 	/* The caller receives nothing on failure. */
@@ -99,6 +102,13 @@ drv_xe_vk_attach(
 
 	/* Fills the capset that lets libvulkan accept the node as a Vulkan backend. */
 	xe_vk_capset_fill(vk);
+
+	/* Takes the URB's size the draws divide; a GuC that does not give it leaves zero. */
+	urb_error = drv_xe_guc_hwconfig_value(device, XE2_HWCONFIG_URB_KB, &vk->urb_kb);
+	if (urb_error != 0) {
+		kern_logf("xe: vk: the GuC gives no URB size (error %d); draws take the fallback size\n", urb_error);
+		vk->urb_kb = 0U;
+	}
 
 	/* Succeeded: the device can accept executor sessions and commands. */
 	*out = vk;

@@ -647,11 +647,14 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/compiler/compile.c \
 	src/drivers/gpu/xe/compiler/eu.c \
 	src/drivers/gpu/xe/vk/vk-batch.c \
+	src/drivers/gpu/xe/vk/vk-blit.c \
+	src/drivers/gpu/xe/vk/vk-command-gfx.c \
 	src/drivers/gpu/xe/vk/vk-command.c \
 	src/drivers/gpu/xe/vk/vk-compute-run.c \
 	src/drivers/gpu/xe/vk/vk-compute.c \
 	src/drivers/gpu/xe/vk/vk-descriptor.c \
 	src/drivers/gpu/xe/vk/vk-dispatch.c \
+	src/drivers/gpu/xe/vk/vk-draw.c \
 	src/drivers/gpu/xe/vk/vk-fence.c \
 	src/drivers/gpu/xe/vk/vk-forget.c \
 	src/drivers/gpu/xe/vk/vk-format.c \
@@ -664,6 +667,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-pipeline-prepare.c \
 	src/drivers/gpu/xe/vk/vk-pipeline.c \
 	src/drivers/gpu/xe/vk/vk-push.c \
+	src/drivers/gpu/xe/vk/vk-query.c \
 	src/drivers/gpu/xe/vk/vk-render-pass.c \
 	src/drivers/gpu/xe/vk/vk-reply.c \
 	src/drivers/gpu/xe/vk/vk-run.c \

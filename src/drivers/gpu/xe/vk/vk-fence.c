@@ -6,7 +6,8 @@
  */
 
 /*
- * Vulkan fences.
+ * Vulkan fences; the query pool commands of the same range go to
+ * vk-query.c.
  *
  * A fence is a latch: vkQueueSubmit runs every batch of a submission to its
  * end before it replies, then signals the submission's fence.  The client
@@ -21,6 +22,7 @@
 #include "vk-gfx.h"
 #include "vk-internal.h"
 #include "vk-object.h"
+#include "vk-query.h"
 #include <kern/kcrt.h>
 
 
@@ -67,8 +69,8 @@ static int xe_fence_status(struct xe_vk_session *session, struct i915_wire_reade
  * Runs one fence command.
  *
  * Returns ENOTSUP for a synchronization command other than the four fence
- * commands, after poisoning the reader: the command's length is unknown,
- * so nothing after it can be decoded.
+ * and the three query pool commands, after poisoning the reader: the
+ * command's length is unknown, so nothing after it can be decoded.
  */
 int
 drv_xe_vk_fence_dispatch(
@@ -97,8 +99,20 @@ drv_xe_vk_fence_dispatch(
 		/* vkGetFenceStatus */
 		error = xe_fence_status(session, reader, reply);
 		break;
+	case GPU_OP_CREATE_QUERY_POOL:
+		/* vkCreateQueryPool */
+		error = drv_xe_gfx_query_pool_create(session, reader, reply);
+		break;
+	case GPU_OP_DESTROY_QUERY_POOL:
+		/* vkDestroyQueryPool */
+		error = drv_xe_gfx_query_pool_destroy(session, reader, reply);
+		break;
+	case GPU_OP_GET_QUERY_POOL_RESULTS:
+		/* vkGetQueryPoolResults */
+		error = drv_xe_gfx_query_pool_results(session, reader, reply);
+		break;
 	default:
-		/* XXX: events and query pools are not implemented; say so at the entry. */
+		/* XXX: events are not implemented; say so at the entry. */
 		kern_logf("xe: vk: XXX unimplemented opcode %u (sync)\n", opcode);
 		reader->error = 1;
 		return ENOTSUP;
