@@ -3,7 +3,7 @@ POSIX.1-2024 shell command language
 
 Status: survey (see [the survey overview](README.md) for the columns, status values and depth)
 
-Source compared: the shell of [userland/base/sh](../../userland/base/sh) at commit `5770a97f04`, against XCU chapter 2 (Shell Command Language) of Issue 8.
+Source compared: the shell of [userland/base/sh](../../userland/base/sh) at commit `a8a987eb1a`, against XCU chapter 2 (Shell Command Language) of Issue 8.
 
 ## How the rows were produced
 

@@ -27,9 +27,9 @@ synopsis of its reference page.
 ## Scope
 
 The whole standard: the Base requirements, the X/Open System Interfaces
-(XSI) option and every other option group. The work is staged. Rows of a
-stage that has not been reviewed yet are marked `not reviewed` (see
-[Staging](#staging)).
+(XSI) option and every other option group. The work was staged (see
+[Staging](#staging)); all three stages are done. `not reviewed` stays defined
+for rows of a stage that a later edit of the standard or the tree adds.
 
 Out of scope: performance, binary compatibility with any other system, and
 the contents of ported third-party packages (only the interfaces the base
@@ -46,10 +46,10 @@ system provides are compared).
 | [shell.md](shell.md) | The shell command language (XCU chapter 2) and the special built-in utilities |
 | [utilities.md](utilities.md) | The utilities of XCU, including `at`, `batch` and `crontab` |
 | [environment.md](environment.md) | Environment variables, directory structure and `/dev` files, locale, regular expressions, the terminal interface, file name and path rules, default signal actions |
+| [xsi.md](xsi.md) | The XSI option as a whole: conformance requirements, XSI-marked passages inside other interfaces, XSI utilities and environment items |
+| [options.md](options.md) | The option groups: what `<unistd.h>` advertises for each, what the tree provides, and which groups zedBSD should not claim |
 | [gaps.md](gaps.md) | Everything that is `missing` or `partial`, sorted by area, option class, impact and effort |
 
-A name in this table becomes a link when its document exists.
-another document.
 
 ## Table format
 
@@ -115,16 +115,15 @@ functions, threads, timeouts and timers.
 
 ## Staging
 
-| Stage | Covers | Rows of other stages |
+| Stage | Covers | Result |
 | --- | --- | --- |
-| 1 | Base | `not reviewed` |
-| 2 | `XSI` | `not reviewed` until the stage |
-| 3 | The option groups, one group at a time | `not reviewed` until the stage |
+| 1 | Base | [headers](headers.md), [syscalls](syscalls.md), [libc](libc.md), [threads and realtime](threads-realtime.md), [shell](shell.md), [utilities](utilities.md), [environment](environment.md) |
+| 2 | `XSI` | [xsi](xsi.md), and the `XSI` rows of the tables above |
+| 3 | The option groups, one group at a time | [options](options.md), and the option rows of the tables above |
 
 Each stage runs over every area of the table (headers, system calls, C
 library, threads and realtime, shell, utilities, environment). A document
-therefore lists the items of all stages from the start; only the status of
-the later stages is `not reviewed`.
+therefore lists the items of all stages.
 
 ## Evidence methods
 
@@ -140,6 +139,12 @@ the later stages is `not reviewed`.
 - The shell was built from `userland/base/sh` with the host compiler and run
   on short scripts; the option letters of utilities were compared with their
   `getopt` strings where they have one.
+- Host tests (depth `H`): source files of the C library were compiled for the
+  host with their symbols renamed and run against the host's own
+  implementation on short inputs (`drand48`, `random`, `strptime`, the
+  `<search.h>` functions, `basename`, the formatter behind `printf`, and
+  others); the Bessel and `lgamma` functions and the `ilogb` error cases were
+  run from the compiled objects of `src/libc/math`.
 - Guest checks are short and run in QEMU only; they are used where reading
   the source cannot decide. This survey made none.
 
