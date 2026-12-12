@@ -340,12 +340,14 @@ test_emit_memory_forms(void)
 		"\tleaq\t(,%rsi,8), %rdx",
 		"\tleaq\t(%rdi,%r9,1), %rdx",
 		"\tmovq\t4096, %rax",
+		"\tmovq\t0, %rax",
 		"\tmovq\t-129(%r13), %r12",
 		"\tmovl\t$-1, %eax",
 		"\taddq\t$128, %rax",
 		"\tmovabsq\t$-9223372036854775808, %rax",
 		"\tmovabsq\t$9223372036854775807, %rax",
 		"\tmovb\t$0, (%rax)",
+		"\tmovw\t$7, 2(%rax)",
 		"\tmovq\t%rax, -2147483648(%rsp)",
 		NULL
 	};
@@ -368,6 +370,7 @@ test_emit_memory_forms(void)
 
 	/* An absolute address and an extended base. */
 	add2(block, X64_MOV, cg_opd_reg(X64_RAX, 8), cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 4096, 8));
+	add2(block, X64_MOV, cg_opd_reg(X64_RAX, 8), cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 8));
 	add2(block, X64_MOV, cg_opd_reg(X64_R12, 8), cg_opd_mem(X64_R13, CG_REG_NONE, 1, -129, 8));
 
 	/* Immediates are signed decimal numbers, whatever their width. */
@@ -375,7 +378,8 @@ test_emit_memory_forms(void)
 	add2(block, X64_ADD, cg_opd_reg(X64_RAX, 8), cg_opd_imm(128, 8));
 	add2(block, X64_MOVABS, cg_opd_reg(X64_RAX, 8), cg_opd_imm(INT64_MIN, 8));
 	add2(block, X64_MOVABS, cg_opd_reg(X64_RAX, 8), cg_opd_imm(INT64_MAX, 8));
-	add2(block, X64_MOV, cg_opd_mem(X64_RAX, CG_REG_NONE, 1, 0, 1), cg_opd_imm(0, 1));
+	add2(block, X64_MOV, cg_opd_mem(X64_RAX, CG_REG_NONE, 1, 0, 1), cg_opd_imm(0, 4));
+	add2(block, X64_MOV, cg_opd_mem(X64_RAX, CG_REG_NONE, 1, 2, 2), cg_opd_imm(7, 4));
 
 	/* The most negative displacement a 32-bit field holds. */
 	add2(block, X64_MOV, cg_opd_mem(X64_RSP, CG_REG_NONE, 1, -2147483647 - 1, 8), cg_opd_reg(X64_RAX, 8));
@@ -392,6 +396,7 @@ test_emit_rip_got_plt(void)
 		"\tleaq\td(%rip), %rax",
 		"\tleaq\td+8(%rip), %rax",
 		"\tleaq\td-8(%rip), %rax",
+		"\tleaq\td+1(%rip), %rax",
 		"\tmovq\td@GOTPCREL(%rip), %rax",
 		"\tmovq\td@GOTPCREL+4(%rip), %rcx",
 		"\tmovl\td+16(%rip), %edx",
@@ -419,6 +424,7 @@ test_emit_rip_got_plt(void)
 	add2(block, X64_LEA, cg_opd_reg(X64_RAX, 8), cg_opd_symmem(fx.data_symbol + 1, 0, CG_REF_PCREL, 8));
 	add2(block, X64_LEA, cg_opd_reg(X64_RAX, 8), cg_opd_symmem(fx.data_symbol + 1, 8, CG_REF_PCREL, 8));
 	add2(block, X64_LEA, cg_opd_reg(X64_RAX, 8), cg_opd_symmem(fx.data_symbol + 1, -8, CG_REF_PCREL, 8));
+	add2(block, X64_LEA, cg_opd_reg(X64_RAX, 8), cg_opd_symmem(fx.data_symbol + 1, 1, CG_REF_PCREL, 8));
 
 	/* The slot of the symbol in the global offset table, with and without an addend. */
 	add2(block, X64_MOV, cg_opd_reg(X64_RAX, 8), cg_opd_symmem(fx.data_symbol + 1, 0, CG_REF_GOT, 8));
@@ -446,64 +452,87 @@ test_emit_rip_got_plt(void)
 	fixture_close(&fx);
 }
 
-/* Checks the suffix of every sized family at every size it has. */
+/*
+ * One family of sized instructions: its base name, which operand gives the
+ * width the suffix names, and which widths exist.
+ */
+struct sized_family {
+	uint32_t opcode;
+	const char *base;
+	unsigned operand;
+	unsigned first_size;	/* the smallest width that exists: 1 or 2 or 4 */
+};
+
+/* Checks the suffix of every sized family at every width it has, with the other operands of other widths so that only the named one can decide. */
 static void
 check_sized_suffixes(void)
 {
+	static const struct sized_family families[] = {
+		{ X64_MOV, "mov", 0, 1 }, { X64_LEA, "lea", 0, 4 }, { X64_ADD, "add", 0, 1 },
+		{ X64_SUB, "sub", 0, 1 }, { X64_AND, "and", 0, 1 }, { X64_OR, "or", 0, 1 },
+		{ X64_XOR, "xor", 0, 1 }, { X64_CMP, "cmp", 0, 1 }, { X64_TEST, "test", 0, 1 },
+		{ X64_NEG, "neg", 0, 1 }, { X64_NOT, "not", 0, 1 }, { X64_SHL, "shl", 0, 1 },
+		{ X64_SHR, "shr", 0, 1 }, { X64_SAR, "sar", 0, 1 }, { X64_IMUL2, "imul", 0, 2 },
+		{ X64_IMUL3, "imul", 0, 2 }, { X64_IDIV, "idiv", 2, 4 }, { X64_DIV, "div", 2, 4 },
+		{ X64_CVTSI2SS, "cvtsi2ss", 1, 4 }, { X64_CVTSI2SD, "cvtsi2sd", 1, 4 },
+		{ X64_CVTTSS2SI, "cvttss2si", 0, 4 }, { X64_CVTTSD2SI, "cvttsd2si", 0, 4 },
+		{ X64_FILD, "fild", 0, 4 }, { X64_FISTP, "fistp", 0, 4 },
+		{ X64_XCHG, "xchg", 0, 1 }, { X64_LOCK_XADD, "lock xadd", 0, 1 },
+		{ X64_LOCK_CMPXCHG, "lock cmpxchg", 1, 1 }, { X64_LOCK_ADD, "lock add", 0, 1 },
+		{ X64_LOCK_AND, "lock and", 0, 1 }, { X64_LOCK_OR, "lock or", 0, 1 },
+		{ X64_LOCK_XOR, "lock xor", 0, 1 }
+	};
 	static const char *const suffixes[4] = { "b", "w", "l", "q" };
 	static const unsigned sizes[4] = { 1, 2, 4, 8 };
-	static const uint32_t opcodes[10] = {
-		X64_MOV, X64_ADD, X64_SUB, X64_AND, X64_OR, X64_XOR, X64_CMP, X64_TEST, X64_NEG, X64_NOT
-	};
-	static const char *const bases[10] = {
-		"mov", "add", "sub", "and", "or", "xor", "cmp", "test", "neg", "not"
-	};
 	struct cg_inst inst;
 	char expected[24];
 	unsigned family;
 	unsigned size_index;
+	unsigned other_size;
+	unsigned operand;
 
-	/* Every family of ten, at all four widths of its first operand. */
+	/* Every family at each of its widths. */
 	for (family = 0;
-	     family < 10;
+	     family < sizeof(families) / sizeof(families[0]);
 	     family++) {
 		for (size_index = 0;
 		     size_index < 4;
 		     size_index++) {
+			if (sizes[size_index] < families[family].first_size)
+				continue;
+
+			/* x87 integers and conversions have no byte or word form, and a multiply has no byte form: only the widths from the first one are tried. */
 			memset(&inst, 0, sizeof(inst));
-			inst.opcode = opcodes[family];
-			inst.operand_count = 2;
-			inst.op[0] = cg_opd_reg(X64_RAX, sizes[size_index]);
-			inst.op[1] = cg_opd_reg(X64_RCX, sizes[size_index]);
-			sprintf(expected, "%s%s", bases[family], suffixes[size_index]);
+			inst.opcode = families[family].opcode;
+			inst.operand_count = 3;
+
+			/* Every operand but the one that names the width is given another width. */
+			other_size = 8;
+			if (sizes[size_index] == 8)
+				other_size = 1;
+
+			for (operand = 0;
+			     operand < 3;
+			     operand++)
+				inst.op[operand] = cg_opd_reg(X64_RCX, other_size);
+
+			inst.op[families[family].operand] = cg_opd_reg(X64_RAX, sizes[size_index]);
+			sprintf(expected, "%s%s", families[family].base, suffixes[size_index]);
 			CHECK_STR(x64_mnemonic(&inst), expected);
 		}
 	}
 
-	/* The shifts and the multiplies, which have fewer widths. */
+	/* A conversion and a move name the width of the source and then that of the destination, whatever the third operand. */
 	memset(&inst, 0, sizeof(inst));
-	inst.opcode = X64_SHL;
+	inst.opcode = X64_MOVSX;
 	inst.operand_count = 2;
-	inst.op[0] = cg_opd_reg(X64_RAX, 1);
-	CHECK_STR(x64_mnemonic(&inst), "shlb");
-	inst.opcode = X64_SHR;
-	inst.op[0] = cg_opd_reg(X64_RAX, 2);
-	CHECK_STR(x64_mnemonic(&inst), "shrw");
-	inst.opcode = X64_SAR;
-	inst.op[0] = cg_opd_reg(X64_RAX, 4);
-	CHECK_STR(x64_mnemonic(&inst), "sarl");
-	inst.opcode = X64_SHL;
 	inst.op[0] = cg_opd_reg(X64_RAX, 8);
-	CHECK_STR(x64_mnemonic(&inst), "shlq");
-	inst.opcode = X64_IMUL2;
-	inst.op[0] = cg_opd_reg(X64_RAX, 2);
-	CHECK_STR(x64_mnemonic(&inst), "imulw");
-	inst.opcode = X64_IMUL3;
+	inst.op[1] = cg_opd_reg(X64_RCX, 2);
+	CHECK_STR(x64_mnemonic(&inst), "movswq");
+	inst.opcode = X64_MOVZX;
 	inst.op[0] = cg_opd_reg(X64_RAX, 4);
-	CHECK_STR(x64_mnemonic(&inst), "imull");
-	inst.opcode = X64_IMUL2;
-	inst.op[0] = cg_opd_reg(X64_RAX, 8);
-	CHECK_STR(x64_mnemonic(&inst), "imulq");
+	inst.op[1] = cg_opd_reg(X64_RCX, 1);
+	CHECK_STR(x64_mnemonic(&inst), "movzbl");
 
 	/* The conditions, in the order of their codes. */
 	for (family = 0;
@@ -513,6 +542,7 @@ check_sized_suffixes(void)
 		inst.opcode = X64_JCC;
 		inst.operand_count = 2;
 		inst.op[0] = cg_opd_imm((int64_t)family, 4);
+		inst.op[1] = cg_opd_imm(5, 4);
 		sprintf(expected, "j%s", manual_conditions[family]);
 		CHECK_STR(x64_mnemonic(&inst), expected);
 
@@ -912,6 +942,11 @@ test_emit_c17_forms(void)
 		"\t.short\t0x6666",
 		"\t.byte\t0x48",
 		"\tcall\t__tls_get_addr@PLT",
+		"\t.byte\t0x66",
+		"\tleaq\tt@tlsgd+8(%rip), %rdi",
+		"\t.short\t0x6666",
+		"\t.byte\t0x48",
+		"\tcall\t__tls_get_addr@PLT",
 		"\tret",
 		NULL
 	};
@@ -950,6 +985,7 @@ test_emit_c17_forms(void)
 
 	/* The general-dynamic sequence, whose byte count the linker relies on. */
 	add1(block, X64_TLS_GD, cg_opd_sym(fx.tls_symbol + 1, 0, CG_REF_TLS_GD));
+	add1(block, X64_TLS_GD, cg_opd_sym(fx.tls_symbol + 1, 8, CG_REF_TLS_GD));
 	add1(block, X64_RET, cg_opd_imm(0, 4));
 	expect_text("c17 forms", &fx, expected);
 	fixture_close(&fx);

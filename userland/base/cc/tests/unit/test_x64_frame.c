@@ -376,6 +376,39 @@ test_frame_slots_alignment(void)
 	fixture_close(&fx);
 }
 
+/* Checks a frame too large for 16 bits of a displacement and of a size (one slot of a mebibyte). */
+static void
+test_frame_large(void)
+{
+	static const char *const expected[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: SUB %rsp.8, $1048592",
+		"0: MOV [%rbp-1048592].8, %rax.8",
+		"0: MOV %rsp.8, %rbp.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	struct frame_fixture fx;
+	struct cg_block *block;
+	uint32_t slot;
+
+	/*
+	 * A 1048576-byte slot with a 8-byte one: the largest alignment is 16 and
+	 * the area ends at 1048584, so it starts 1048592 below rbp (the next
+	 * multiple of 16) and the frame is the same.
+	 */
+	fixture_open(&fx);
+	slot = cg_slot_new(&fx.func, 1048576, 16);
+	cg_slot_new(&fx.func, 8, 8);
+	block = cg_block_new(&fx.func);
+	add2(block, X64_MOV, cg_opd_slot(slot, 0, 8), cg_opd_reg(X64_RAX, 8));
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("large", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks frame callee saved. */
 static void
 test_frame_callee_saved(void)
@@ -564,6 +597,48 @@ test_frame_alloca(void)
 	fixture_close(&fx);
 }
 
+/* Checks a call and an allocation that are the first instruction of a block other than the entry. */
+static void
+test_frame_later_blocks(void)
+{
+	static const char *const expected[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: SUB %rsp.8, $48",
+		"0: JMP b1",
+		"1: CALL $g, $3145728",
+		"1: JMP b2",
+		"2: LEA %rax.8, [%rsp+48].8",
+		"2: CALL $g, $2097152",
+		"2: MOV %rsp.8, %rbp.8",
+		"2: POP %rbp.8",
+		"2: RET $0",
+		NULL
+	};
+	struct frame_fixture fx;
+	struct cg_block *block;
+
+	/*
+	 * A call is the first instruction of block 1 and the second of block 2,
+	 * with 48 and 32 bytes of stack arguments, and an allocation is the first
+	 * instruction of block 2.  The area of the arguments is the largest of
+	 * them, 48, wherever the call is, and the allocation starts above it; the
+	 * frame is 48.
+	 */
+	fixture_open(&fx);
+	block = cg_block_new(&fx.func);
+	add1(block, X64_JMP, cg_opd_block(1));
+	block = cg_block_new(&fx.func);
+	add2(block, X64_CALL, cg_opd_sym(fx.call_symbol + 1, 0, CG_REF_CALL), cg_opd_imm(STACK_ARGUMENTS(48, 0), 8));
+	add1(block, X64_JMP, cg_opd_block(2));
+	block = cg_block_new(&fx.func);
+	add1(block, X64_ALLOCA_ADDR, cg_opd_reg(X64_RAX, 8));
+	add2(block, X64_CALL, cg_opd_sym(fx.call_symbol + 1, 0, CG_REF_CALL), cg_opd_imm(STACK_ARGUMENTS(32, 0), 8));
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("later blocks", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks frame varargs save area. */
 static void
 test_frame_varargs_save_area(void)
@@ -747,9 +822,11 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_frame_leaf_no_slots();
 	test_frame_slots_alignment();
+	test_frame_large();
 	test_frame_callee_saved();
 	test_frame_outgoing_area();
 	test_frame_alloca();
+	test_frame_later_blocks();
 	test_frame_varargs_save_area();
 	test_spill_code_gpr_xmm();
 
