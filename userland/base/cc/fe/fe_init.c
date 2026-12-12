@@ -74,6 +74,7 @@ fe_init_parse(
 	const struct fe_token *token;
 	unsigned long errors_before;
 	int is_aggregate;
+	int is_brace;
 	int is_char;
 	int status;
 
@@ -94,8 +95,9 @@ fe_init_parse(
 
 	/* Reads the initializer. */
 	token = fe_peek(&ctx->lexer, 0);
+	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 	status = 0;
-	if (token_is_punct(ctx, 0, FE_P_LBRACE) != 0) {
+	if (is_brace != 0) {
 		status = init_object(ctx, init, type, 0, 1, is_static, 0);
 	} else if (is_aggregate == 0) {
 		status = init_scalar(ctx, init, type, 0, NULL, is_static);
@@ -208,8 +210,10 @@ init_object(
 	int depth)
 {
 	const struct fe_token *token;
+	const struct fe_token *second;
 	int is_aggregate;
 	int is_char;
+	int is_scalar;
 	int status;
 
 	token = fe_peek(&ctx->lexer, 0);
@@ -223,7 +227,8 @@ init_object(
 	/* A scalar takes one expression, with or without braces. */
 	is_aggregate = is_aggregate_type(type);
 	if (is_aggregate == 0) {
-		if (fe_type_is_scalar(type) == 0) {
+		is_scalar = fe_type_is_scalar(type);
+		if (is_scalar == 0) {
 			zc_error(ctx->diag, &token->loc, "an object of this type cannot be initialized");
 			return -1;
 		}
@@ -239,7 +244,8 @@ init_object(
 		return status;
 	}
 
-	if (is_char != 0 && braced != 0 && fe_peek(&ctx->lexer, 1)->kind == FE_T_STRING) {
+	second = fe_peek(&ctx->lexer, 1);
+	if (is_char != 0 && braced != 0 && second->kind == FE_T_STRING) {
 		fe_advance(&ctx->lexer);
 		status = init_string(ctx, init, type, offset);
 		if (status != 0)
@@ -299,6 +305,8 @@ init_aggregate_list(
 	int has_bound;
 	int has_member;
 	int is_brace;
+	int is_close;
+	int is_comma;
 	int failed;
 	int status;
 
@@ -332,7 +340,8 @@ init_aggregate_list(
 		if (token->kind == FE_T_EOF)
 			break;
 
-		if (token_is_punct(ctx, 0, FE_P_RBRACE) != 0)
+		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+		if (is_close != 0)
 			break;
 
 		/* Another initializer needs another member. */
@@ -402,8 +411,10 @@ init_aggregate_list(
 		}
 
 		/* A comma separates the initializers; a comma before the closing brace is only a trailer. */
-		if (token_is_punct(ctx, 0, FE_P_COMMA) != 0) {
-			if (elided != 0 && token_is_punct(ctx, 1, FE_P_RBRACE) != 0)
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			is_close = token_is_punct(ctx, 1, FE_P_RBRACE);
+			if (elided != 0 && is_close != 0)
 				break;
 
 			fe_advance(&ctx->lexer);
@@ -411,7 +422,8 @@ init_aggregate_list(
 		}
 
 		/* Anything else ends the list; an unbraced list leaves its end to the list around it. */
-		if (elided == 0 && token_is_punct(ctx, 0, FE_P_RBRACE) == 0) {
+		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+		if (elided == 0 && is_close == 0) {
 			token = fe_peek(&ctx->lexer, 0);
 			zc_error(ctx->diag, &token->loc, "expected ',' or '}' in the initializer list");
 			failed = 1;
@@ -470,6 +482,9 @@ init_scalar(
 	unsigned braces;
 	unsigned closed;
 	int from_system;
+	int is_brace;
+	int is_close;
+	int is_comma;
 	int failed;
 	int status;
 
@@ -477,7 +492,8 @@ init_scalar(
 	braces = 0;
 	for (;;) {
 		token = fe_peek(&ctx->lexer, 0);
-		if (token_is_punct(ctx, 0, FE_P_LBRACE) == 0)
+		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+		if (is_brace == 0)
 			break;
 
 		if (braces == 1)
@@ -507,8 +523,10 @@ init_scalar(
 
 	/* The closing braces, and a comma that may come before each. */
 	for (closed = 0; closed < braces; closed++) {
-		if (token_is_punct(ctx, 0, FE_P_COMMA) != 0) {
-			if (token_is_punct(ctx, 1, FE_P_RBRACE) != 0) {
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma != 0) {
+			is_close = token_is_punct(ctx, 1, FE_P_RBRACE);
+			if (is_close != 0) {
 				fe_advance(&ctx->lexer);
 			} else {
 				token = fe_peek(&ctx->lexer, 0);
@@ -556,8 +574,13 @@ init_char_array(
 	uint64_t element_size;
 	uint64_t copied;
 	int is_narrow_element;
+	int is_whole;
 
 	literal = string->string;
+	is_whole = 0;
+	if (type == init->type)
+		is_whole = 1;
+
 	element = type->base;
 	loc = string->loc;
 
@@ -592,7 +615,7 @@ init_char_array(
 
 		if (copied > type->array_length)
 			copied = type->array_length;
-	} else if (type == init->type) {
+	} else if (is_whole != 0) {
 		/* An array of unknown length is as long as the literal. */
 		completed = fe_type_array(ctx, element, literal->element_count, 1);
 		init->type = completed;
@@ -605,7 +628,7 @@ init_char_array(
 	entry->string = literal;
 
 	/* The first string of a whole object that is itself the array is also named in the initializer. */
-	if (type == init->type && init->string == NULL) {
+	if (is_whole != 0 && init->string == NULL) {
 		init->string = literal;
 		init->string_offset = offset;
 	}
@@ -927,6 +950,7 @@ store_value(
 	struct fe_const constant;
 	unsigned long errors_before;
 	int is_whole;
+	int is_aggregate_object;
 	int fits;
 	int status;
 
@@ -937,6 +961,7 @@ store_value(
 		return -1;
 
 	is_whole = is_aggregate_type(type);
+	is_aggregate_object = is_aggregate_type(init->type);
 
 	/* A static object's value must be a constant that fits. */
 	if (is_static != 0) {
@@ -954,7 +979,7 @@ store_value(
 			zc_error(ctx->diag, loc, "initializer element is not a constant that fits the object");
 			return -1;
 		}
-	} else if (is_whole == 0 && is_aggregate_type(init->type) != 0) {
+	} else if (is_whole == 0 && is_aggregate_object != 0) {
 		/* An automatic aggregate is initialized by constants in C90, and zedBSD's headers need more. */
 		status = fe_const_eval(ctx, converted, FE_CONST_INITIALIZER, &constant);
 		if (status < 0)

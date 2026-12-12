@@ -345,6 +345,8 @@ test_init_scalars(void)
 {
 	struct fe_test_unit unit;
 	const struct ir_symbol *symbol;
+	const struct fe_stmt *body;
+	const struct fe_init *init;
 	int status;
 
 	/* The bytes of every scalar on the three targets, which agree for these. */
@@ -412,6 +414,36 @@ test_init_scalars(void)
 		CHECK(symbol != NULL);
 		if (symbol != NULL)
 			CHECK_U64(symbol->align, 1);
+
+		fe_test_close(&unit);
+	}
+
+	/* An automatic scalar keeps one store, and an automatic aggregate is marked as one with the rest zero. */
+	status = fe_test_open(&unit, "x86_64", "void f(void) { int s = 3; int a[4] = { 1 }; }\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, 0);
+		body = fe_test_function_body(&unit, "f");
+		CHECK(body != NULL);
+		if (body != NULL && body->item_count == 2 && body->items[0]->decl_count == 1 && body->items[1]->decl_count == 1) {
+			init = body->items[0]->decls[0].init;
+			CHECK(init != NULL);
+			if (init != NULL) {
+				CHECK_U64(init->is_aggregate, 0);
+				CHECK_U64(init->item_count, 1);
+				CHECK_U64(init->items[0].offset, 0);
+				CHECK_U64(init->items[0].bit_width, 0);
+			}
+
+			init = body->items[1]->decls[0].init;
+			CHECK(init != NULL);
+			if (init != NULL) {
+				CHECK_U64(init->is_aggregate, 1);
+				CHECK_U64(init->item_count, 1);
+				CHECK_U64(init->strings.count, 0);
+			}
+		}
 
 		fe_test_close(&unit);
 	}
@@ -520,6 +552,12 @@ test_init_brace_elision(void)
 static void
 test_init_strings(void)
 {
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+	const struct fe_init *init;
+	const struct fe_init_string *entries;
+	int status;
+
 	/* A string initializes a character array, with or without braces, cutting the zero when it does not fit. */
 	check_images("x86_64", string_cases, ZC_COUNTOF(string_cases));
 	check_images("arm64", string_cases, ZC_COUNTOF(string_cases));
@@ -536,6 +574,47 @@ test_init_strings(void)
 
 	/* An array of other things is not initialized by a string, and a plain expression does not initialize an array. */
 	check_errors("x86_64", "static int w[2] = 5;\n", 0, 1, 0);
+
+	/* An automatic array keeps its strings with the bytes to copy: the whole object when it is the string, an offset inside a bigger one. */
+	status = fe_test_open(&unit, "x86_64", "void f(void) { char s[] = \"ab\"; char t[2][4] = { \"x\", \"yz\" }; char u[3] = \"abc\"; }\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		body = fe_test_function_body(&unit, "f");
+		CHECK(body != NULL);
+		if (body != NULL && body->item_count == 3) {
+			init = body->items[0]->decls[0].init;
+			CHECK(init != NULL);
+			if (init != NULL) {
+				CHECK(init->string != NULL);
+				CHECK_U64(init->string_offset, 0);
+				CHECK_U64(init->strings.count, 1);
+				CHECK_U64(init->item_count, 0);
+				entries = init->strings.items;
+				if (init->strings.count == 1) {
+					CHECK_U64(entries[0].offset, 0);
+					CHECK_U64(entries[0].length, 3);
+					CHECK(entries[0].string == init->string);
+				}
+			}
+
+			init = body->items[1]->decls[0].init;
+			CHECK(init != NULL);
+			if (init != NULL) {
+				CHECK(init->string == NULL);
+				CHECK_U64(init->strings.count, 2);
+				entries = init->strings.items;
+				if (init->strings.count == 2) {
+					CHECK_U64(entries[0].offset, 0);
+					CHECK_U64(entries[0].length, 2);
+					CHECK_U64(entries[1].offset, 4);
+					CHECK_U64(entries[1].length, 3);
+				}
+			}
+		}
+
+		fe_test_close(&unit);
+	}
 }
 
 /* Checks init unions. */
@@ -619,6 +698,30 @@ test_init_static_relocs(void)
 	check_relocs("x86_64", "static int arr[4];\nstatic long ll = (long)&arr[1];\n", "ll", wide, ZC_COUNTOF(wide));
 	check_relocs("x86_64", "struct T { char c; int v[2]; };\nstatic struct T t;\nstatic int *pm[2] = { &t.v[1], &t.v[0] - 1 };\n", "pm", members, ZC_COUNTOF(members));
 
+	/* A const pointer object holds a relocation, so it is not read only; a const array of const data is. */
+	status = fe_test_open(&unit, "x86_64", "static char *const cp = \"a\";\nstatic const char ca[2] = \"b\";\nstatic const char *const cc2[1] = { \"c\" };\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, 0);
+		symbol = find_object(&unit, "cp");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->read_only, 0);
+
+		symbol = find_object(&unit, "ca");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->read_only, 1);
+
+		symbol = find_object(&unit, "cc2");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->read_only, 0);
+
+		fe_test_close(&unit);
+	}
+
 	/* A fixed address is bytes, not a relocation. */
 	check_images("x86_64", fixed, ZC_COUNTOF(fixed));
 
@@ -634,6 +737,34 @@ test_init_static_relocs(void)
 			CHECK_U64(symbol->data->bytes.length, 16);
 		}
 
+		fe_test_close(&unit);
+	}
+
+	/* A wide string literal is an object of its own elements, as wide as they are. */
+	status = fe_test_open(&unit, "x86_64", "static int *pw = L\"ab\";\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, 0);
+		symbol = find_object(&unit, "pw");
+		CHECK(symbol != NULL);
+		if (symbol != NULL && symbol->data != NULL && symbol->data->relocs.count == 1) {
+			reloc = zc_vec_at(&symbol->data->relocs, 0);
+			pointee = ir_symbol_at(&unit.module, reloc->symbol);
+			CHECK_U64(pointee->size, 12);
+			CHECK_U64(pointee->align, 4);
+			CHECK_U64(pointee->data->bytes.length, 12);
+			CHECK_U64(pointee->data->bytes.data[4], 0x62);
+		}
+
+		fe_test_close(&unit);
+	}
+
+	status = fe_test_open(&unit, "x86_64", "static char *names[] = { \"a\", \"b\" };\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		symbol = find_object(&unit, "names");
 		/* The strings are internal, read only and hold what was written. */
 		if (symbol != NULL && symbol->data != NULL && symbol->data->relocs.count == 2) {
 			reloc = zc_vec_at(&symbol->data->relocs, 1);
@@ -656,15 +787,70 @@ test_init_static_relocs(void)
 	if (status == 0) {
 		fe_test_parse(&unit);
 		CHECK_U64(unit.diag.error_count, 0);
-		symbol = find_object(&unit, "pc.0");
+		symbol = find_object(&unit, "pc.1");
 		CHECK(symbol != NULL);
 		if (symbol != NULL && symbol->data != NULL && symbol->data->relocs.count == 1) {
 			reloc = zc_vec_at(&symbol->data->relocs, 0);
 			pointee = ir_symbol_at(&unit.module, reloc->symbol);
-			CHECK_STR(pointee->name, "cnt.1");
+			CHECK_STR(pointee->name, "cnt.0");
 			CHECK_U64(pointee->linkage, IR_LINK_INTERNAL);
 		}
 
+		fe_test_close(&unit);
+	}
+
+	/* A static object of a block with no initializer is defined as zeros where it is declared, under a name of its own in each block. */
+	status = fe_test_open(&unit, "x86_64", "int one(void) { static int n; static char buf[20]; static const int k; return 0; }\nint two(void) { static int n; extern int ex; return 0; }\nstatic int tentative;\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, 0);
+		symbol = find_object(&unit, "n.0");
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_U64(symbol->defined, 1);
+			CHECK_U64(symbol->size, 4);
+			CHECK_U64(symbol->align, 4);
+			CHECK_U64(symbol->linkage, IR_LINK_INTERNAL);
+			CHECK_U64(symbol->data->bytes.length, 0);
+		}
+
+		symbol = find_object(&unit, "buf.1");
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_U64(symbol->defined, 1);
+			CHECK_U64(symbol->size, 20);
+			CHECK_U64(symbol->align, 16);
+		}
+
+		symbol = find_object(&unit, "k.2");
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_U64(symbol->defined, 1);
+			CHECK_U64(symbol->read_only, 1);
+		}
+
+		symbol = find_object(&unit, "n.3");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->defined, 1);
+
+		/* A block's extern declaration defines nothing; neither does a tentative definition at file scope, which the end of the unit completes. */
+		symbol = find_object(&unit, "ex");
+		CHECK(symbol == NULL);
+		symbol = find_object(&unit, "tentative");
+		CHECK(symbol == NULL);
+		fe_test_close(&unit);
+	}
+
+	/* The same object is not defined when the unit is only parsed or has no code generation. */
+	status = fe_test_open(&unit, "x86_64", "int one(void) { static int n; return 0; }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, 0);
+		symbol = find_object(&unit, "n.0");
+		CHECK(symbol == NULL);
 		fe_test_close(&unit);
 	}
 }
@@ -673,6 +859,10 @@ test_init_static_relocs(void)
 static void
 test_init_errors(void)
 {
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	int status;
+
 	/* More than one initializer for a scalar, and braces around braces. */
 	check_errors("x86_64", "static int x = { 1, 2 };\n", 0, 1, 0);
 	check_errors("x86_64", "static int y = { { 1 } };\n", 0, 0, 1);
@@ -712,6 +902,27 @@ test_init_errors(void)
 
 	/* An array initialized without its length and without elements has no length. */
 	check_errors("x86_64", "static int none[] = { };\n", 0, 1, 0);
+
+	/* An object defined twice is reported once, by the declaration. */
+	check_errors("x86_64", "int d = 1;\nint d = 2;\n", 0, 1, 0);
+
+	/* After a failed initializer the next declarator of the same declaration is still read and defined. */
+	status = fe_test_open(&unit, "x86_64", "static int bad[2] = 5, ok = 4;\nstatic int after = 6;\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.error_count, 1);
+		symbol = find_object(&unit, "ok");
+		CHECK(symbol != NULL);
+		if (symbol != NULL && symbol->data != NULL) {
+			CHECK_U64(symbol->data->bytes.length, 4);
+			CHECK_U64(symbol->data->bytes.data[0], 4);
+		}
+
+		symbol = find_object(&unit, "after");
+		CHECK(symbol != NULL);
+		fe_test_close(&unit);
+	}
 }
 
 /* Checks init flexible. */

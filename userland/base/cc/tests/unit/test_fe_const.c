@@ -1056,6 +1056,13 @@ static const struct image_case float_cases[] = {
 	{ "static int c2 = 2.5 < 1.5;", "c2", 4, 0, { 0 } },
 	{ "static int c3 = 1.5 == 1.5;", "c3", 4, 4, { 1, 0, 0, 0 } },
 	{ "static int c4 = !0.0;", "c4", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c7 = 1.5 >= 1.5;", "c7", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c8 = 1.5 <= 1.5;", "c8", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c9 = 1.5 != 2.5;", "c9", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c10 = 1.5 != 1.5;", "c10", 4, 0, { 0 } },
+	{ "static int c11 = 0.0 == -0.0;", "c11", 4, 4, { 1, 0, 0, 0 } },
+	{ "static int c12 = 2.5 > 1.5;", "c12", 4, 4, { 1, 0, 0, 0 } },
+	{ "static float fq = 1.0f / 3.0f;", "fq", 4, 4, { 0xab, 0xaa, 0xaa, 0x3e } },
 	{ "static int c5 = 0.5 && 0.0;", "c5", 4, 0, { 0 } },
 	{ "static int c6 = 1.5 >= 2.5 || 0.25;", "c6", 4, 4, { 1, 0, 0, 0 } },
 	{ "static double sel = 1 ? 2.5 : 0.0;", "sel", 8, 8, { 0, 0, 0, 0, 0, 0, 0x04, 0x40 } },
@@ -1074,12 +1081,14 @@ static const struct image_case float_cases[] = {
 static const struct image_case x87_cases[] = {
 	{ "static long double ld = 1.0;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f, 0, 0, 0, 0, 0, 0 } },
 	{ "static long double ld = 2.5L;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0xa0, 0x00, 0x40, 0, 0, 0, 0, 0, 0 } },
-	{ "static long double ld = -1;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0xbf, 0, 0, 0, 0, 0, 0 } }
+	{ "static long double ld = -1;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0xbf, 0, 0, 0, 0, 0, 0 } },
+	{ "static long double lq = 1.0L / 3.0L;", "lq", 16, 16, { 0xab, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xfd, 0x3f, 0, 0, 0, 0, 0, 0 } }
 };
 
 static const struct image_case quad_cases[] = {
 	{ "static long double ld = 1.0;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x3f } },
-	{ "static long double ld = 2.5L;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x00, 0x40 } }
+	{ "static long double ld = 2.5L;", "ld", 16, 16, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x00, 0x40 } },
+	{ "static long double lq = 1.0L / 3.0L;", "lq", 16, 16, { 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xfd, 0x3f } }
 };
 
 /* Checks floating constants: arithmetic constant expressions in initializers, folded in the format of their type. */
@@ -1154,7 +1163,9 @@ static const struct image_case address_image_cases[] = {
 	{ "struct S { int a; int m; };\nstatic int o = (int)&((struct S *)0)->m;", "o", 4, 4, { 4, 0, 0, 0 } },
 	{ "struct S { int a; int m[3]; };\nstatic unsigned long o = (unsigned long)&((struct S *)0)->m[2];", "o", 8, 8, { 12, 0, 0, 0, 0, 0, 0, 0 } },
 	{ "static char *c = (char *)8 + 1;", "c", 8, 8, { 9, 0, 0, 0, 0, 0, 0, 0 } },
-	{ "static long l = (long)(char *)0;", "l", 8, 0, { 0 } }
+	{ "static long l = (long)(char *)0;", "l", 8, 0, { 0 } },
+	{ "static char c = (char)(char *)0x1ff;", "c", 1, 1, { 0xff } },
+	{ "struct S { int a; int m; };\nstatic int *pm = &((struct S *)0)->m;", "pm", 8, 8, { 4, 0, 0, 0, 0, 0, 0, 0 } }
 };
 
 /*
@@ -1193,6 +1204,8 @@ static const struct address_case address_cases[] = {
 	{ "0 ? &x : arr", FE_CONST_ADDRESS, "pointer to int", "arr", 0 },
 	{ "&((struct S *)0)->v", FE_CONST_ADDRESS, "pointer to array[2] of int", "", 4 },
 	{ "&((struct S *)0)->v[1]", FE_CONST_ADDRESS, "pointer to int", "", 8 },
+	{ "&((struct S *)8)->v[1]", FE_CONST_ADDRESS, "pointer to int", "", 16 },
+	{ "(char)(char *)0x1ff", FE_CONST_INT, "char", "", -1 },
 	{ "(long)&((struct S *)0)->v[1]", FE_CONST_INT, "long", "", 8 },
 	{ "(int)&((struct S *)0)->v[1]", FE_CONST_INT, "int", "", 8 },
 	{ "&*arr", FE_CONST_ADDRESS, "pointer to int", "arr", 0 },

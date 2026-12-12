@@ -262,11 +262,11 @@ fe_irgen_object(
 	    align < 16)
 		align = 16;
 
-	/* Makes the module symbol and defines it as an object. */
+	/* Makes the module symbol and defines it as an object; a second definition was reported by the declaration. */
 	number = fe_irgen_symbol(ctx, symbol);
 	target = ir_symbol_at(ctx->module, number);
 	if (target->defined != 0) {
-		zc_error(ctx->diag, &entity->loc, "'%s' is defined twice", entity->name);
+		/* The declaration has already said so; there is nothing more to define. */
 		return -1;
 	}
 
