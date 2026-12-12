@@ -680,6 +680,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-reply.c \
 	src/drivers/gpu/xe/vk/vk-run.c \
 	src/drivers/gpu/xe/vk/vk-session.c \
+	src/drivers/gpu/xe/vk/vk-state.c \
 	src/drivers/gpu/xe/vk/vk-surface.c \
 	src/drivers/gpu/xe/vk/vk-sync.c \
 	src/drivers/gpu/xe/vk/vk-texture.c \

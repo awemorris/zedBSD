@@ -11,6 +11,7 @@
 
 #include "vk-batch.h"
 #include "vk-genxml.h"
+#include "vk-genxml-3d.h"
 
 #include <stdint.h>
 
@@ -50,6 +51,42 @@ drv_xe_batch_words(
 	/* Copies the words in order. */
 	for (index = 0U; index < count; index++)
 		drv_xe_batch_emit(batch, words[index]);
+}
+
+/*
+ * Appends a 3D command whose body is all zeros: its header, from the
+ * command's high sixteen bits and its total dwords, then zeros.
+ */
+void
+drv_xe_batch_zero(
+	struct xe_gfx_batch *batch,
+	uint32_t opcode,
+	uint32_t dwords)
+{
+	uint32_t index;
+
+	/* Writes the header. */
+	drv_xe_batch_emit(batch, XE2_3D_HEADER(opcode, dwords));
+
+	/* Zeroes every dword of the body. */
+	for (index = 1U; index < dwords; index++)
+		drv_xe_batch_emit(batch, 0U);
+}
+
+/*
+ * Appends a two-dword 3D command that points the pipeline at state: an
+ * offset from the base the state is relative to, with the flag bits the
+ * command defines.
+ */
+void
+drv_xe_batch_pointer(
+	struct xe_gfx_batch *batch,
+	uint32_t opcode,
+	uint32_t value)
+{
+	/* Writes the header and the pointer. */
+	drv_xe_batch_emit(batch, XE2_3D_HEADER(opcode, XE2_POINTERS_DWORDS));
+	drv_xe_batch_emit(batch, value);
 }
 
 /*
