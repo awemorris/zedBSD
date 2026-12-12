@@ -1844,6 +1844,11 @@ rv_object_address(
 
 	rv_address(isel, base, offset, &base_reg, &disp, &slot);
 	memory = rv_memory(base_reg, disp, slot, 8);
+
+	/* Only the first bytes of an object are reached by displacements: a block larger than the inline limit is copied by the library. */
+	if (size > RV_INLINE_BLOCK_LIMIT)
+		size = RV_INLINE_BLOCK_LIMIT;
+
 	rv_settle_memory(isel, &memory, size);
 
 	/* Succeeded: the object. */
