@@ -6367,6 +6367,7 @@ iwifi_radio_link_capabilities_set(
 	unsigned regulatory_code;
 	int result;
 
+	/* The link is only copied, which needs no deadline. */
 	(void)deadline;
 
 	/* Refuses a missing controller. */
@@ -8349,6 +8350,8 @@ iwifi_pci_ring_retire_before(
 		ring = &controller->data_ring;
 	else
 		ring = &controller->frame_ring;
+
+	/* Starts the count of retired frames. */
 	retired_count = 0U;
 	*count = 0U;
 
@@ -8384,6 +8387,8 @@ iwifi_pci_ring_retire_before(
 		if (clock_result == 0)
 			*iwifi_pci_ring_progress(controller, ring_index) = now_us;
 	}
+
+	/* Hands the count back. */
 	*count = retired_count;
 
 	/* Nothing before the position, or a position not in flight, is no failure. */
