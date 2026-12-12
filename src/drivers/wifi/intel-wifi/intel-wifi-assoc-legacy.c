@@ -7,10 +7,12 @@
 
 /*
  * Intel Wi-Fi association commands of the two-image (8000 and 9000)
- * images: the encoders of the older station interface's commands.
+ * images: the encoders of the older station interface's commands and the
+ * decoders of their answers and notices.
  *
  * Every encoder checks its arguments, writes the whole command into the
- * caller's buffer and returns its length; nothing is sent here.
+ * caller's buffer and returns its length; every decoder checks the length
+ * and reads the fields.  Nothing is sent or received here.
  */
 
 #include "intel-wifi-assoc-legacy.h"
@@ -85,12 +87,62 @@
 #define IWIFI_LEGACY_EDCA_OFFSET	60U
 #define IWIFI_LEGACY_STATION_OFFSET	100U
 
+/*
+ * The fields of the binding, time quota, station and time event commands
+ * and the values written there.
+ *
+ * Binding: the channel context word at 0, the action at 4, three MAC
+ * context words from 8 and the channel context word again at 20.  Time
+ * quota: four 16-byte records (binding word, quota, longest uninterrupted
+ * duration, low latency); an unused record holds the invalid word.  The
+ * scheduler's session has 128 fragments.  Station: add (0) or modify (1)
+ * at 0, the barred TIDs at 2, the MAC context word at 4, the address at 8,
+ * the station number at 16, the modify mask at 17 (bit 2 the U-APSD
+ * categories, bit 7 the queues), the station flags at 20 and their mask at
+ * 24, the station type at 35, the association id at 36, the queue mask at
+ * 40 and the service period length at 46 (128: unlimited).  The flags hold
+ * the A-MPDU size exponent from bit 19, the density from bit 23, the width
+ * from bit 26 (0: 20 MHz) and the streams from bit 28 (0 one, 1 two, 2
+ * three); RTS protection of MIMO is bit 17.  Time event: the MAC context
+ * word at 0, the action at 4, the event type (or, to remove, the unique id)
+ * at 8, the apply time at 12, the longest delay at 16, the dependency at 20,
+ * the interval at 24, the duration at 28, the repetitions at 32, the
+ * fragments at 33 and the policy at 34 (bits 0 and 1 report the start and
+ * the end, bit 11 starts at once).  There are 16 event types.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * binding.h (struct iwl_binding_cmd_v1, struct iwl_time_quota_data,
+ * IWL_MVM_MAX_QUOTA), fw/api/context.h (FW_CTXT_INVALID), fw/api/mac.h
+ * (NUM_MAC_INDEX_DRIVER), fw/api/sta.h (struct iwl_mvm_add_sta_cmd, enum
+ * iwl_sta_flags, enum iwl_sta_modify_flag) and fw/api/time-event.h (struct
+ * iwl_time_event_cmd, enum iwl_time_event_type, enum
+ * iwl_time_event_policy, TE_V2_FRAG_NONE).
+ */
+#define IWIFI_LEGACY_CONTEXT_INVALID	0xffffffffU
+#define IWIFI_LEGACY_MAC_CONTEXTS	4U
+#define IWIFI_LEGACY_QUOTA_FRAGMENTS	128U
+#define IWIFI_LEGACY_QUOTA_RECORD	16U
+#define IWIFI_LEGACY_STA_MODIFY_UAPSD	0x04U
+#define IWIFI_LEGACY_STA_MODIFY_QUEUES	0x80U
+#define IWIFI_LEGACY_STA_RTS_MIMO	0x00020000U
+#define IWIFI_LEGACY_STA_AGG_SHIFT	19U
+#define IWIFI_LEGACY_STA_AGG_MASK	0x00780000U
+#define IWIFI_LEGACY_STA_DENSITY_SHIFT	23U
+#define IWIFI_LEGACY_STA_DENSITY_MASK	0x03800000U
+#define IWIFI_LEGACY_STA_WIDTH_MASK	0x0c000000U
+#define IWIFI_LEGACY_STA_STREAMS_SHIFT	28U
+#define IWIFI_LEGACY_STA_STREAMS_MASK	0x30000000U
+#define IWIFI_LEGACY_STA_SP_UNLIMITED	128U
+#define IWIFI_LEGACY_EVENT_TYPES	16U
+#define IWIFI_LEGACY_EVENT_POLICY	0x0803U
+
 static int iwifi_legacy_channel_valid(uint8_t channel);
 static unsigned iwifi_legacy_bits(uint8_t mask);
 static int iwifi_legacy_address_valid(const uint8_t address[6]);
 static void iwifi_legacy_edca_encode(const struct intel_wifi_assoc_profile *profile, uint8_t *output);
 static void iwifi_legacy_put_le16(uint8_t *bytes, uint16_t value);
 static void iwifi_legacy_put_le32(uint8_t *bytes, uint32_t value);
+static uint32_t iwifi_legacy_get_le32(const uint8_t *bytes);
 
 /*
  * Encodes a channel context command.
@@ -369,6 +421,473 @@ drv_intel_wifi_assoc_legacy_mac_remove_encode(
 }
 
 /*
+ * Encodes a binding command.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * binding.c (iwl_mvm_binding_cmd and iwl_mvm_binding_update: the short
+ * layout without the LMAC word, the channel context in the first and the
+ * last word, unused MAC slots invalid, and a removal that names no MAC
+ * context).
+ */
+int
+drv_intel_wifi_assoc_legacy_binding_encode(
+	const struct intel_wifi_assoc_legacy_binding *binding,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	uint32_t phy_word;
+	uint32_t mac_word;
+	size_t index;
+
+	/* Refuses missing arguments and an unknown action. */
+	if (binding == NULL || payload == NULL || length == NULL ||
+	    binding->action < INTEL_WIFI_ASSOC_LEGACY_ACTION_ADD ||
+	    binding->action > INTEL_WIFI_ASSOC_LEGACY_ACTION_REMOVE) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a MAC count that does not fit the action. */
+	if (binding->action == INTEL_WIFI_ASSOC_LEGACY_ACTION_REMOVE) {
+		/* A removal unbinds the last MAC context. */
+		if (binding->mac_count != 0U)
+			return INTEL_WIFI_ASSOC_INVALID;
+	} else {
+		/* An addition or a modification binds one to three. */
+		if (binding->mac_count == 0U ||
+		    binding->mac_count > INTEL_WIFI_ASSOC_LEGACY_BINDING_MACS) {
+			return INTEL_WIFI_ASSOC_INVALID;
+		}
+	}
+
+	/* Refuses a MAC context id out of range. */
+	for (index = 0U; index < binding->mac_count; index++) {
+		/* The driver's MAC contexts are 0 to 3. */
+		if (binding->mac_id[index] >= IWIFI_LEGACY_MAC_CONTEXTS)
+			return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_BINDING_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the channel context word and the action. */
+	phy_word = (uint32_t)binding->phy_id |
+		   (uint32_t)binding->phy_color << IWIFI_LEGACY_COLOR_SHIFT;
+	iwifi_legacy_put_le32(payload, phy_word);
+	iwifi_legacy_put_le32(payload + 4U, binding->action);
+
+	/* Writes each MAC slot: a bound context or the invalid word. */
+	for (index = 0U; index < INTEL_WIFI_ASSOC_LEGACY_BINDING_MACS; index++) {
+		mac_word = IWIFI_LEGACY_CONTEXT_INVALID;
+		if (index < binding->mac_count) {
+			mac_word = (uint32_t)binding->mac_id[index] |
+				   (uint32_t)binding->mac_color[index] << IWIFI_LEGACY_COLOR_SHIFT;
+		}
+		iwifi_legacy_put_le32(payload + 8U + index * 4U, mac_word);
+	}
+
+	/* Writes the channel context word again as the bound channel. */
+	iwifi_legacy_put_le32(payload + 20U, phy_word);
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_BINDING_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes a time quota command.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * quota.c (iwl_mvm_update_quotas: every record starts invalid, the active
+ * bindings share the fragments equally with no low-latency binding, the
+ * remainder goes to the first binding with a share, and the longest
+ * uninterrupted duration is 0).
+ */
+int
+drv_intel_wifi_assoc_legacy_quota_encode(
+	const struct intel_wifi_assoc_legacy_quota *quota,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	uint8_t *record;
+	uint32_t share;
+	uint32_t remainder;
+	uint32_t amount;
+	size_t index;
+
+	/* Refuses missing arguments and too many bindings. */
+	if (quota == NULL || payload == NULL || length == NULL ||
+	    quota->binding_count > INTEL_WIFI_ASSOC_LEGACY_BINDINGS) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a binding id out of range (one binding per channel context). */
+	for (index = 0U; index < quota->binding_count; index++) {
+		/* Bindings are 0 to 3. */
+		if (quota->binding_id[index] >= INTEL_WIFI_ASSOC_LEGACY_BINDINGS)
+			return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_QUOTA_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Splits the fragments equally; nothing to split without bindings. */
+	share = 0U;
+	remainder = 0U;
+	if (quota->binding_count != 0U) {
+		share = IWIFI_LEGACY_QUOTA_FRAGMENTS / quota->binding_count;
+		remainder = IWIFI_LEGACY_QUOTA_FRAGMENTS % quota->binding_count;
+	}
+
+	/* Writes each record: an active binding with its share, or invalid. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_QUOTA_SIZE);
+	for (index = 0U; index < INTEL_WIFI_ASSOC_LEGACY_BINDINGS; index++) {
+		record = payload + index * IWIFI_LEGACY_QUOTA_RECORD;
+		if (index >= quota->binding_count) {
+			iwifi_legacy_put_le32(record, IWIFI_LEGACY_CONTEXT_INVALID);
+			continue;
+		}
+
+		/* The first binding also takes the remainder. */
+		amount = share;
+		if (index == 0U)
+			amount += remainder;
+		iwifi_legacy_put_le32(record,
+				      (uint32_t)quota->binding_id[index] |
+				      (uint32_t)quota->binding_color[index] << IWIFI_LEGACY_COLOR_SHIFT);
+		iwifi_legacy_put_le32(record + 4U, amount);
+	}
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_QUOTA_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes a station addition or modification.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_sta_send_to_fw: the width, stream and MIMO-protection
+ * masks with the A-MPDU masks for an HT peer, the address and queues only
+ * on addition or on a queue change, the association id once associated,
+ * and the U-APSD categories with an unlimited service period for a WMM
+ * peer; iwl_mvm_add_int_sta_common: an internal station with no flags and
+ * every TID barred).
+ */
+int
+drv_intel_wifi_assoc_legacy_station_encode(
+	const struct intel_wifi_assoc_legacy_station *station,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	uint32_t flags;
+	uint32_t mask;
+	uint8_t modify_mask;
+	int link;
+	int valid;
+
+	/* Refuses missing arguments and numbers out of range. */
+	if (station == NULL || payload == NULL || length == NULL ||
+	    station->station_id >= INTEL_WIFI_ASSOC_LEGACY_STATIONS ||
+	    station->mac_id > INTEL_WIFI_ASSOC_LEGACY_AUX_MAC_ID ||
+	    station->modify > 1U) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses another station type than the link and the auxiliary ones. */
+	if (station->station_type != INTEL_WIFI_ASSOC_LEGACY_STA_TYPE_LINK &&
+	    station->station_type != INTEL_WIFI_ASSOC_LEGACY_STA_TYPE_AUX) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+	link = station->station_type == INTEL_WIFI_ASSOC_LEGACY_STA_TYPE_LINK;
+
+	/* Refuses a link station without a usable address or with bad parameters. */
+	if (link) {
+		/* The access point's address names one station. */
+		valid = iwifi_legacy_address_valid(station->address);
+		if (!valid || station->rx_streams == 0U ||
+		    station->rx_streams > 3U || station->ampdu_factor > 3U ||
+		    station->ampdu_density > 7U) {
+			return INTEL_WIFI_ASSOC_INVALID;
+		}
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_STA_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the operation, the barred TIDs, the MAC context and the number. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_STA_SIZE);
+	payload[0] = station->modify;
+	iwifi_legacy_put_le16(payload + 2U, station->tid_disable_tx);
+	iwifi_legacy_put_le32(payload + 4U,
+			      (uint32_t)station->mac_id |
+			      (uint32_t)station->mac_color << IWIFI_LEGACY_COLOR_SHIFT);
+	payload[16] = station->station_id;
+	payload[35] = station->station_type;
+
+	/* Writes the address and the queues on addition or on a queue change. */
+	modify_mask = 0U;
+	if (!station->modify || station->modify_queues) {
+		/* A modification marks the queues as changed. */
+		if (station->modify)
+			modify_mask |= IWIFI_LEGACY_STA_MODIFY_QUEUES;
+		kern_memcpy(payload + 8U, station->address, 6U);
+		iwifi_legacy_put_le32(payload + 40U, station->queue_mask);
+	}
+
+	/* An internal station carries no flags: done. */
+	if (!link) {
+		payload[17] = modify_mask;
+		*length = INTEL_WIFI_ASSOC_LEGACY_STA_SIZE;
+		return INTEL_WIFI_ASSOC_OK;
+	}
+
+	/* Writes the width (20 MHz), the streams and the A-MPDU limits. */
+	flags = (uint32_t)(station->rx_streams - 1U) << IWIFI_LEGACY_STA_STREAMS_SHIFT;
+	mask = IWIFI_LEGACY_STA_WIDTH_MASK | IWIFI_LEGACY_STA_STREAMS_MASK |
+	       IWIFI_LEGACY_STA_RTS_MIMO;
+	if (station->ht) {
+		/* An HT peer's A-MPDU size exponent and density. */
+		mask |= IWIFI_LEGACY_STA_AGG_MASK | IWIFI_LEGACY_STA_DENSITY_MASK;
+		flags |= (uint32_t)station->ampdu_factor << IWIFI_LEGACY_STA_AGG_SHIFT |
+			 (uint32_t)station->ampdu_density << IWIFI_LEGACY_STA_DENSITY_SHIFT;
+	}
+	iwifi_legacy_put_le32(payload + 20U, flags);
+	iwifi_legacy_put_le32(payload + 24U, mask);
+
+	/* Writes the association id and the WMM service period. */
+	iwifi_legacy_put_le16(payload + 36U, station->association_id);
+	if (station->wme) {
+		/* No U-APSD category; the service period is unlimited. */
+		modify_mask |= IWIFI_LEGACY_STA_MODIFY_UAPSD;
+		payload[46] = IWIFI_LEGACY_STA_SP_UNLIMITED;
+	}
+	payload[17] = modify_mask;
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_STA_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes the removal of a station.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_rm_sta_common: the station number and three zero bytes).
+ */
+int
+drv_intel_wifi_assoc_legacy_station_remove_encode(
+	uint8_t station_id,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	/* Refuses missing arguments and a station number out of range. */
+	if (payload == NULL || length == NULL ||
+	    station_id >= INTEL_WIFI_ASSOC_LEGACY_STATIONS) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the station number. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_SIZE);
+	payload[0] = station_id;
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes the addition of a time event.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * time-event.c (iwl_mvm_protect_session: applied at once, not fragmented,
+ * interval 1, one repetition, reporting the start and the end and
+ * starting immediately).
+ */
+int
+drv_intel_wifi_assoc_legacy_time_event_encode(
+	const struct intel_wifi_assoc_legacy_time_event *event,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	/* Refuses missing arguments and values out of range. */
+	if (event == NULL || payload == NULL || length == NULL ||
+	    event->mac_id >= IWIFI_LEGACY_MAC_CONTEXTS ||
+	    event->event_type >= IWIFI_LEGACY_EVENT_TYPES ||
+	    event->duration_tu == 0U) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the MAC context, the action and the event type. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_SIZE);
+	iwifi_legacy_put_le32(payload,
+			      (uint32_t)event->mac_id |
+			      (uint32_t)event->mac_color << IWIFI_LEGACY_COLOR_SHIFT);
+	iwifi_legacy_put_le32(payload + 4U, INTEL_WIFI_ASSOC_LEGACY_ACTION_ADD);
+	iwifi_legacy_put_le32(payload + 8U, event->event_type);
+
+	/* Writes the delay, the interval, the duration and the one repetition. */
+	iwifi_legacy_put_le32(payload + 16U, event->max_delay_tu);
+	iwifi_legacy_put_le32(payload + 24U, 1U);
+	iwifi_legacy_put_le32(payload + 28U, event->duration_tu);
+	payload[32] = 1U;
+	iwifi_legacy_put_le16(payload + 34U, IWIFI_LEGACY_EVENT_POLICY);
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes the removal of a time event.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * time-event.c (iwl_mvm_remove_time_event: the unique id in the event's
+ * id word, the rest zero).
+ */
+int
+drv_intel_wifi_assoc_legacy_time_event_remove_encode(
+	uint8_t mac_id,
+	uint8_t mac_color,
+	uint32_t unique_id,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	/* Refuses missing arguments and a MAC context out of range. */
+	if (payload == NULL || length == NULL ||
+	    mac_id >= IWIFI_LEGACY_MAC_CONTEXTS) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the MAC context, the action and the unique id. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_SIZE);
+	iwifi_legacy_put_le32(payload,
+			      (uint32_t)mac_id | (uint32_t)mac_color << IWIFI_LEGACY_COLOR_SHIFT);
+	iwifi_legacy_put_le32(payload + 4U, INTEL_WIFI_ASSOC_LEGACY_ACTION_REMOVE);
+	iwifi_legacy_put_le32(payload + 8U, unique_id);
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Decodes the status answer of a binding or station command.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * utils.c (iwl_mvm_send_cmd_status: the answer is exactly one word).
+ */
+int
+drv_intel_wifi_assoc_legacy_status_decode(
+	const uint8_t *answer,
+	size_t length,
+	uint32_t *status)
+{
+	/* Refuses missing arguments. */
+	if (answer == NULL || status == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Refuses an answer that is not one word. */
+	if (length != INTEL_WIFI_ASSOC_LEGACY_STATUS_SIZE)
+		return INTEL_WIFI_ASSOC_TRUNCATED;
+
+	/* Succeeded: publishes the status. */
+	*status = iwifi_legacy_get_le32(answer);
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Decodes the answer to a time event command.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * time-event.c (iwl_mvm_time_event_response: the answer has exactly its
+ * own length).
+ */
+int
+drv_intel_wifi_assoc_legacy_time_answer_decode(
+	const uint8_t *answer,
+	size_t length,
+	struct intel_wifi_assoc_legacy_time_answer *decoded)
+{
+	uint32_t context;
+
+	/* Refuses missing arguments. */
+	if (answer == NULL || decoded == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Refuses an answer of another length. */
+	if (length != INTEL_WIFI_ASSOC_LEGACY_TIME_ANSWER_SIZE)
+		return INTEL_WIFI_ASSOC_TRUNCATED;
+
+	/* Reads the status, the event type, the unique id and the context. */
+	decoded->status = iwifi_legacy_get_le32(answer);
+	decoded->event_type = iwifi_legacy_get_le32(answer + 4U);
+	decoded->unique_id = iwifi_legacy_get_le32(answer + 8U);
+	context = iwifi_legacy_get_le32(answer + 12U);
+	decoded->mac_id = (uint8_t)context;
+	decoded->mac_color = (uint8_t)(context >> IWIFI_LEGACY_COLOR_SHIFT);
+
+	/* Succeeded: the answer is decoded. */
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Decodes a time event notice.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * time-event.c (iwl_mvm_te_notif: the notice has exactly its own length).
+ */
+int
+drv_intel_wifi_assoc_legacy_time_notice_decode(
+	const uint8_t *notice,
+	size_t length,
+	struct intel_wifi_assoc_legacy_time_notice *decoded)
+{
+	uint32_t context;
+
+	/* Refuses missing arguments. */
+	if (notice == NULL || decoded == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Refuses a notice of another length. */
+	if (length != INTEL_WIFI_ASSOC_LEGACY_TIME_NOTICE_SIZE)
+		return INTEL_WIFI_ASSOC_TRUNCATED;
+
+	/* Reads the time stamp, the ids, the context, the action and the status. */
+	decoded->timestamp = iwifi_legacy_get_le32(notice);
+	decoded->session_id = iwifi_legacy_get_le32(notice + 4U);
+	decoded->unique_id = iwifi_legacy_get_le32(notice + 8U);
+	context = iwifi_legacy_get_le32(notice + 12U);
+	decoded->mac_id = (uint8_t)context;
+	decoded->mac_color = (uint8_t)(context >> IWIFI_LEGACY_COLOR_SHIFT);
+	decoded->action = iwifi_legacy_get_le32(notice + 16U);
+	decoded->status = iwifi_legacy_get_le32(notice + 20U);
+
+	/* Succeeded: the notice is decoded. */
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
  * Reports whether channel is a 20 MHz channel of 2.4 GHz (1 to 14) or 5 GHz
  * (36 to 144 and 149 to 181 in steps of 4): 1 when it is, 0 when not.
  */
@@ -491,4 +1010,19 @@ iwifi_legacy_put_le32(
 	bytes[1] = (uint8_t)(value >> 8);
 	bytes[2] = (uint8_t)(value >> 16);
 	bytes[3] = (uint8_t)(value >> 24);
+}
+
+/* Reads a little-endian 32-bit word. */
+static uint32_t
+iwifi_legacy_get_le32(
+	const uint8_t *bytes)
+{
+	uint32_t value;
+
+	/* The low byte comes first. */
+	value = (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 |
+		(uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
+
+	/* Reports the word. */
+	return value;
 }

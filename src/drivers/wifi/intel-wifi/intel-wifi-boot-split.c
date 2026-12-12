@@ -30,6 +30,7 @@
  */
 
 #include "intel-wifi-boot-split.h"
+#include "intel-wifi-assoc-legacy.h"
 #include "intel-wifi-gen1-regs.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-paging.h"
@@ -1751,8 +1752,10 @@ iwifi_split_aux_station(
 	struct intel_wifi_boot_split *split,
 	struct intel_wifi_trans_gen1 *gen1)
 {
+	struct intel_wifi_assoc_legacy_station station;
 	uint8_t *bytes;
 	size_t answer_length;
+	size_t length;
 	uint16_t start;
 	int result;
 
@@ -1785,24 +1788,33 @@ iwifi_split_aux_station(
 		return result;
 
 	/*
-	 * Writes the station: every TID barred, the auxiliary MAC index, the
+	 * Encodes the station: every TID barred, the auxiliary MAC index, the
 	 * station number and type, and the queue's mask.
 	 */
-	kern_memset(bytes, 0, INTEL_WIFI_BOOT_SPLIT_STA_SIZE);
-	iwifi_split_put_le16(bytes + 2U, 0xffffU);
-	iwifi_split_put_le32(bytes + 4U, INTEL_WIFI_BOOT_SPLIT_AUX_MAC_INDEX);
-	bytes[16] = INTEL_WIFI_BOOT_SPLIT_AUX_STATION;
-	bytes[35] = INTEL_WIFI_BOOT_SPLIT_AUX_STATION_TYPE;
-	iwifi_split_put_le32(bytes + 40U, 1U << INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE);
+	kern_memset(&station, 0, sizeof(station));
+	station.station_id = INTEL_WIFI_BOOT_SPLIT_AUX_STATION;
+	station.mac_id = INTEL_WIFI_ASSOC_LEGACY_AUX_MAC_ID;
+	station.station_type = INTEL_WIFI_ASSOC_LEGACY_STA_TYPE_AUX;
+	station.tid_disable_tx = 0xffffU;
+	station.queue_mask = 1U << INTEL_WIFI_BOOT_SPLIT_AUX_QUEUE;
+	length = 0U;
+	result = drv_intel_wifi_assoc_legacy_station_encode(&station,
+							    bytes,
+							    sizeof(split->command_bytes),
+							    &length);
+	if (result != INTEL_WIFI_ASSOC_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_AUX_STATION;
+		return INTEL_WIFI_BOOT_SPLIT_INVALID;
+	}
 
 	/* Adds the station; its answer carries a status word. */
 	answer_length = 0U;
 	result = iwifi_split_command(split,
 				     INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
-				     INTEL_WIFI_BOOT_SPLIT_STA_OPCODE,
+				     INTEL_WIFI_ASSOC_LEGACY_STA_OPCODE,
 				     bytes,
-				     INTEL_WIFI_BOOT_SPLIT_STA_SIZE,
-				     4U,
+				     length,
+				     INTEL_WIFI_ASSOC_LEGACY_STATUS_SIZE,
 				     INTEL_WIFI_BOOT_SPLIT_ACK_MAX,
 				     split->ack_answer,
 				     sizeof(split->ack_answer),
@@ -1812,12 +1824,18 @@ iwifi_split_aux_station(
 		return result;
 	}
 
+	/* Reads the status word of the answer. */
+	result = drv_intel_wifi_assoc_legacy_status_decode(split->ack_answer,
+							   answer_length,
+							   &split->aux_station_status);
+	if (result != INTEL_WIFI_ASSOC_OK) {
+		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_AUX_STATION;
+		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
+	}
+
 	/* Refuses an addition the firmware did not report as a success. */
-	split->aux_station_status = (uint32_t)split->ack_answer[0] |
-				    (uint32_t)split->ack_answer[1] << 8 |
-				    (uint32_t)split->ack_answer[2] << 16 |
-				    (uint32_t)split->ack_answer[3] << 24;
-	if ((split->aux_station_status & 0xffU) != INTEL_WIFI_BOOT_SPLIT_STA_SUCCESS) {
+	if ((split->aux_station_status & INTEL_WIFI_ASSOC_LEGACY_STA_STATUS_MASK) !=
+	    INTEL_WIFI_ASSOC_LEGACY_STA_SUCCESS) {
 		split->failed_step = INTEL_WIFI_BOOT_SPLIT_STEP_AUX_STATION;
 		return INTEL_WIFI_BOOT_SPLIT_PROTOCOL;
 	}

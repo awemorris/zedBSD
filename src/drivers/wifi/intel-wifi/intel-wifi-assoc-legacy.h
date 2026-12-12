@@ -142,4 +142,286 @@ drv_intel_wifi_assoc_legacy_mac_remove_encode(
 	size_t capacity,
 	size_t *length);
 
+/*
+ * The opcodes (classic group) and sizes of the binding, time quota,
+ * station and time event commands, their answers and the time event
+ * notice.
+ *
+ * The binding (24 bytes) ties up to three MAC contexts to one channel
+ * context; an unused MAC slot holds the invalid context word.  The time
+ * quota (64 bytes, the layout with a low-latency word) shares the
+ * scheduler's 128 fragments among four bindings.  The station addition is
+ * 48 bytes and the removal 4.  The binding and the station commands are
+ * answered with one 32-bit status word: 0 for a binding that succeeded,
+ * low byte 1 for a station that did.  The time event is 36 bytes; its
+ * answer (16 bytes) carries the event's unique id, and its notice (24
+ * bytes) reports the start (action bit 0) or the end (bit 1) of that event
+ * with a status that is 0 when the firmware could not schedule it.  The
+ * firmware keeps 16 stations; the auxiliary MAC index is 4.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (ADD_STA, REMOVE_STA, TIME_EVENT_CMD, TIME_EVENT_NOTIFICATION,
+ * BINDING_CONTEXT_CMD, TIME_QUOTA_CMD), fw/api/binding.h (struct
+ * iwl_binding_cmd_v1, struct iwl_time_quota_data, struct
+ * iwl_time_quota_cmd, MAX_MACS_IN_BINDING, MAX_BINDINGS,
+ * IWL_MVM_MAX_QUOTA), fw/api/context.h (FW_CTXT_INVALID), fw/api/sta.h
+ * (struct iwl_mvm_add_sta_cmd, struct iwl_mvm_rm_sta_cmd, ADD_STA_SUCCESS,
+ * IWL_ADD_STA_STATUS_MASK, enum iwl_sta_type), fw/api/time-event.h (struct
+ * iwl_time_event_cmd, struct iwl_time_event_resp, struct
+ * iwl_time_event_notif, TE_V2_NOTIF_HOST_EVENT_START,
+ * TE_V2_NOTIF_HOST_EVENT_END, TE_BSS_STA_AGGRESSIVE_ASSOC) and
+ * fw/api/mac.h (MAC_INDEX_AUX, IWL_STATION_COUNT_MAX).
+ */
+#define INTEL_WIFI_ASSOC_LEGACY_STA_OPCODE	0x18U
+#define INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_OPCODE	0x19U
+#define INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_OPCODE	0x29U
+#define INTEL_WIFI_ASSOC_LEGACY_TIME_NOTICE_OPCODE	0x2aU
+#define INTEL_WIFI_ASSOC_LEGACY_BINDING_OPCODE	0x2bU
+#define INTEL_WIFI_ASSOC_LEGACY_QUOTA_OPCODE	0x2cU
+#define INTEL_WIFI_ASSOC_LEGACY_BINDING_SIZE	24U
+#define INTEL_WIFI_ASSOC_LEGACY_QUOTA_SIZE	64U
+#define INTEL_WIFI_ASSOC_LEGACY_STA_SIZE	48U
+#define INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_SIZE	4U
+#define INTEL_WIFI_ASSOC_LEGACY_TIME_EVENT_SIZE	36U
+#define INTEL_WIFI_ASSOC_LEGACY_STATUS_SIZE	4U
+#define INTEL_WIFI_ASSOC_LEGACY_TIME_ANSWER_SIZE	16U
+#define INTEL_WIFI_ASSOC_LEGACY_TIME_NOTICE_SIZE	24U
+#define INTEL_WIFI_ASSOC_LEGACY_BINDING_MACS	3U
+#define INTEL_WIFI_ASSOC_LEGACY_BINDINGS	4U
+#define INTEL_WIFI_ASSOC_LEGACY_STATIONS	16U
+#define INTEL_WIFI_ASSOC_LEGACY_STA_SUCCESS	1U
+#define INTEL_WIFI_ASSOC_LEGACY_STA_STATUS_MASK	0xffU
+#define INTEL_WIFI_ASSOC_LEGACY_STA_TYPE_LINK	0U
+#define INTEL_WIFI_ASSOC_LEGACY_STA_TYPE_AUX	4U
+#define INTEL_WIFI_ASSOC_LEGACY_AUX_MAC_ID	4U
+#define INTEL_WIFI_ASSOC_LEGACY_EVENT_ASSOC	0U
+#define INTEL_WIFI_ASSOC_LEGACY_NOTICE_START	0x01U
+#define INTEL_WIFI_ASSOC_LEGACY_NOTICE_END	0x02U
+
+/*
+ * One binding command: the channel context (id and color) it binds to, the
+ * action, and the MAC contexts bound to it (mac_count of them, at most
+ * three).  Add and modify name at least one MAC context; remove names
+ * none.
+ */
+struct intel_wifi_assoc_legacy_binding {
+	uint8_t phy_id;
+	uint8_t phy_color;
+	uint8_t action;
+	uint8_t mac_count;
+	uint8_t mac_id[INTEL_WIFI_ASSOC_LEGACY_BINDING_MACS];
+	uint8_t mac_color[INTEL_WIFI_ASSOC_LEGACY_BINDING_MACS];
+};
+
+/*
+ * One time quota command: the bindings (binding_count of them, at most
+ * four, each with its id and color) that have an active interface.  Each
+ * binding serves one interface and receives an equal share of the
+ * fragments; the remainder goes to the first.  No bindings means no
+ * interface needs time.
+ */
+struct intel_wifi_assoc_legacy_quota {
+	uint8_t binding_count;
+	uint8_t binding_id[INTEL_WIFI_ASSOC_LEGACY_BINDINGS];
+	uint8_t binding_color[INTEL_WIFI_ASSOC_LEGACY_BINDINGS];
+};
+
+/*
+ * One station addition or modification.
+ *
+ * station_id is the firmware's station number; mac_id and mac_color name
+ * the MAC context (the auxiliary station uses the auxiliary MAC index with
+ * color 0).  station_type is the link station of an access point or the
+ * auxiliary station of scanning.  modify is 0 to add and 1 to modify; a
+ * modification carries the address and the queue mask only when
+ * modify_queues asks for them.  tid_disable_tx bars TIDs from
+ * transmission, queue_mask lists the transmit queues.  For a link
+ * station: the spatial streams both ends receive (1 to 3), whether the
+ * peer speaks HT (with its A-MPDU size exponent, 0 to 3, and density, 0 to
+ * 7), whether it speaks WMM, and the association id once associated.  The
+ * link is 20 MHz wide.
+ */
+struct intel_wifi_assoc_legacy_station {
+	uint8_t station_id;
+	uint8_t mac_id;
+	uint8_t mac_color;
+	uint8_t station_type;
+	uint8_t modify;
+	uint8_t modify_queues;
+	uint8_t address[6];
+	uint16_t tid_disable_tx;
+	uint32_t queue_mask;
+	uint8_t rx_streams;
+	uint8_t ht;
+	uint8_t ampdu_factor;
+	uint8_t ampdu_density;
+	uint8_t wme;
+	uint16_t association_id;
+};
+
+/*
+ * One time event to add: the MAC context (id and color), the event type,
+ * the longest delay before it starts and its duration, both in time units
+ * of 1024 microseconds.  The event starts at once, is not fragmented,
+ * happens once and reports its start and end.
+ */
+struct intel_wifi_assoc_legacy_time_event {
+	uint8_t mac_id;
+	uint8_t mac_color;
+	uint32_t event_type;
+	uint32_t max_delay_tu;
+	uint32_t duration_tu;
+};
+
+/*
+ * The answer to a time event command: its status, the event type it
+ * answers, the unique id the firmware gave the event, and the MAC context.
+ */
+struct intel_wifi_assoc_legacy_time_answer {
+	uint32_t status;
+	uint32_t event_type;
+	uint32_t unique_id;
+	uint8_t mac_id;
+	uint8_t mac_color;
+};
+
+/*
+ * A time event notice: the firmware's time stamp, the session and unique
+ * ids, the MAC context, the action (start or end bits) and the status
+ * (0 when the event could not be scheduled).
+ */
+struct intel_wifi_assoc_legacy_time_notice {
+	uint32_t timestamp;
+	uint32_t session_id;
+	uint32_t unique_id;
+	uint8_t mac_id;
+	uint8_t mac_color;
+	uint32_t action;
+	uint32_t status;
+};
+
+/*
+ * Encodes a binding command into payload.
+ *
+ * Reports INVALID for missing arguments, an unknown action or a MAC count
+ * that does not fit the action, and OVERSIZED when the payload's capacity
+ * is smaller than the command.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_binding_encode(
+	const struct intel_wifi_assoc_legacy_binding *binding,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Encodes a time quota command into payload.
+ *
+ * Reports INVALID for missing arguments, too many bindings or a binding id
+ * out of range, and OVERSIZED when the payload's capacity is smaller than
+ * the command.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_quota_encode(
+	const struct intel_wifi_assoc_legacy_quota *quota,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Encodes a station addition or modification into payload.
+ *
+ * Reports INVALID for missing arguments, a station number, MAC index or
+ * station type out of range, an unusable link station address, or A-MPDU
+ * parameters out of range, and OVERSIZED when the payload's capacity is
+ * smaller than the command.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_station_encode(
+	const struct intel_wifi_assoc_legacy_station *station,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Encodes the removal of station station_id into payload.
+ *
+ * Reports INVALID for missing arguments or a station number out of range,
+ * and OVERSIZED when the payload's capacity is smaller than the command.
+ * The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_station_remove_encode(
+	uint8_t station_id,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Encodes the addition of a time event into payload.
+ *
+ * Reports INVALID for missing arguments, a MAC index out of range or a
+ * zero duration, and OVERSIZED when the payload's capacity is smaller than
+ * the command.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_time_event_encode(
+	const struct intel_wifi_assoc_legacy_time_event *event,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Encodes the removal of the time event with unique_id of MAC context
+ * mac_id and mac_color into payload.
+ *
+ * Reports INVALID for missing arguments or a MAC index out of range, and
+ * OVERSIZED when the payload's capacity is smaller than the command.  The
+ * length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_time_event_remove_encode(
+	uint8_t mac_id,
+	uint8_t mac_color,
+	uint32_t unique_id,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Decodes the one-word status answer of a binding or station command.
+ *
+ * Reports INVALID for missing arguments and TRUNCATED for an answer of any
+ * other length than one word.  The status is written on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_status_decode(
+	const uint8_t *answer,
+	size_t length,
+	uint32_t *status);
+
+/*
+ * Decodes the answer to a time event command.
+ *
+ * Reports INVALID for missing arguments and TRUNCATED for an answer of any
+ * other length than the answer's.  The answer is written on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_time_answer_decode(
+	const uint8_t *answer,
+	size_t length,
+	struct intel_wifi_assoc_legacy_time_answer *decoded);
+
+/*
+ * Decodes a time event notice.
+ *
+ * Reports INVALID for missing arguments and TRUNCATED for a notice of any
+ * other length than the notice's.  The notice is written on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_time_notice_decode(
+	const uint8_t *notice,
+	size_t length,
+	struct intel_wifi_assoc_legacy_time_notice *decoded);
+
 #endif

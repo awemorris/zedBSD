@@ -157,28 +157,24 @@
  * tolerance delay of an integrated module) and the crystal start-up latency.
  * The queue setup (12 bytes): a token, the station, the TID, the queue, the
  * action (1, enable), aggregation, the FIFO, the window and the sequence
- * number.  The station addition (48 bytes) of the auxiliary station that
- * scanning uses: the MAC index of auxiliary activity (4), the station type
- * (4), every TID barred from transmission and the auxiliary queue (1, on the
- * multicast FIFO 5, TID 8, window 64) as its queue mask; its answer starts
- * with a status word whose low byte is 1 on success.  The auxiliary station
- * is 1: station 0 stays reserved for the access point.  The temperature
+ * number.  The auxiliary station that scanning uses (its addition is
+ * encoded with the association commands) has the auxiliary queue (1, on
+ * the multicast FIFO 5, TID 8, window 64) as its queue mask.  The
+ * auxiliary station is 1: station 0 stays reserved for the access point.  The temperature
  * thresholds (20 bytes, radio group, empty) hand the thermal shutdown to an
  * image that can do it; latency tolerance (32 bytes) enables the feature
  * when the link has it and the image does not set it itself; the device
  * power command (4 bytes) is all zero, power saving off.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
- * commands.h (BT_CONFIG, SCD_QUEUE_CFG, ADD_STA, LTR_CONFIG,
+ * commands.h (BT_CONFIG, SCD_QUEUE_CFG, LTR_CONFIG,
  * POWER_TABLE_CMD, SOC_CONFIGURATION_CMD, PHY_OPS_GROUP), fw/api/phy.h
  * (TEMP_REPORTING_THRESHOLDS_CMD), fw/api/coex.h (struct iwl_bt_coex_cmd,
  * BT_COEX_NW and the enabled modules), mvm/constants.h
  * (IWL_MVM_BT_COEX_SYNC2SCO, IWL_MVM_BT_COEX_MPLUT), fw/api/system.h (struct
  * iwl_soc_configuration_cmd and its flags), fw/api/tx.h (struct
  * iwl_scd_txq_cfg_cmd, SCD_CFG_ENABLE_QUEUE), fw/api/txq.h
- * (IWL_MVM_DQA_AUX_QUEUE, IWL_MVM_TX_FIFO_MCAST), fw/api/sta.h (struct
- * iwl_mvm_add_sta_cmd, IWL_STA_AUX_ACTIVITY, ADD_STA_SUCCESS,
- * IWL_ADD_STA_STATUS_MASK), fw/api/mac.h (MAC_INDEX_AUX), fw/api/power.h
+ * (IWL_MVM_DQA_AUX_QUEUE, IWL_MVM_TX_FIFO_MCAST), fw/api/power.h
  * (struct iwl_ltr_config_cmd, struct iwl_device_power_cmd), fw/api/
  * phy.h (struct temp_report_ths_cmd), mvm/sta.c (iwl_mvm_find_free_sta_id:
  * station 0 reserved) and fw/file.h (capabilities 37, 50, 67, 74 and 75).
@@ -204,11 +200,6 @@
 #define INTEL_WIFI_BOOT_SPLIT_AUX_TID 8U
 #define INTEL_WIFI_BOOT_SPLIT_AUX_WINDOW 64U
 #define INTEL_WIFI_BOOT_SPLIT_AUX_STATION 1U
-#define INTEL_WIFI_BOOT_SPLIT_AUX_MAC_INDEX 4U
-#define INTEL_WIFI_BOOT_SPLIT_AUX_STATION_TYPE 4U
-#define INTEL_WIFI_BOOT_SPLIT_STA_OPCODE 0x18U
-#define INTEL_WIFI_BOOT_SPLIT_STA_SIZE 48U
-#define INTEL_WIFI_BOOT_SPLIT_STA_SUCCESS 1U
 #define INTEL_WIFI_BOOT_SPLIT_TEMP_GROUP 4U
 #define INTEL_WIFI_BOOT_SPLIT_TEMP_OPCODE 0x04U
 #define INTEL_WIFI_BOOT_SPLIT_TEMP_SIZE 20U
