@@ -91,7 +91,7 @@ lk_ctx_init(
 	zc_obj_init(&ctx->common_object, target);
 	bss = zc_obj_add_section(&ctx->common_object, ".bss", ZC_SHT_NOBITS, ZC_SHF_WRITE | ZC_SHF_ALLOC, 1, 0);
 	if (bss != 1)
-		zc_internal_error(__FILE__, __LINE__, "the common section is not section 1");
+		zc_internal_error(__FILE__, __LINE__, "the common section is not the first real section");
 	common_file = add_file(ctx, LK_FILE_OBJECT, &ctx->common_object, "<common>", 0);
 	if (common_file == NULL)
 		zc_internal_error(__FILE__, __LINE__, "the common file was not made");

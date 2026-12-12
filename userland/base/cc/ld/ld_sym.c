@@ -856,7 +856,7 @@ allocate_commons(
 	uint64_t offset;
 	size_t index;
 
-	/* The synthetic file is the first file and its .bss is section 1. */
+	/* The synthetic file is the first file and its .bss is the first section after the null one. */
 	common_file = *(struct lk_file **)zc_vec_at(&ctx->files, 0);
 	bss = &common_file->sections[1];
 

@@ -221,7 +221,7 @@ archive_at(
 	return *slot;
 }
 
-/* Makes an object with a 16-byte .text as section 1. */
+/* Makes an object with a 16-byte .text as its first section. */
 static struct zc_obj *
 new_object(void)
 {
@@ -268,7 +268,7 @@ add_definition(
 {
 	uint32_t index;
 
-	/* A defined symbol is in section 1. */
+	/* A defined symbol is in the first section. */
 	index = zc_obj_add_symbol(object, name, binding, ZC_STT_FUNC, 1, offset, 4);
 
 	/* Succeeded: the symbol's index. */
@@ -479,6 +479,9 @@ member_image(
 		add_definition(object, second_defined, ZC_STB_GLOBAL, 4);
 	if (referenced != NULL)
 		add_reference(object, referenced, ZC_STB_GLOBAL);
+
+	/* A private function, which no other file can name and an archive's index must not list. */
+	add_definition(object, "private_fn", ZC_STB_LOCAL, 8);
 
 	/* Writes it as the ELF bytes of an archive member. */
 	zc_diag_init(&diag, "ld-test", stderr);
@@ -852,6 +855,7 @@ test_strong_beats_weak(void)
 	check_definition(symbol, "b.o", 4, ZC_STB_GLOBAL);
 	CHECK_U64(symbol->type, ZC_STT_FUNC);
 	CHECK_U64(symbol->size, 4);
+	CHECK_U64(lk_symbol_is_undefined_weak(symbol), 0);
 	CHECK_U64(symbol->section->index, 1);
 	CHECK(symbol->section->file == symbol->file);
 	CHECK_U64(pair.fixture.diag.error_count, 0);
@@ -947,10 +951,12 @@ test_common_merge(void)
 	struct zc_obj *first;
 	struct zc_obj *second;
 	struct zc_obj *third;
+	struct zc_obj *fourth;
 	struct lk_symbol *x;
 	struct lk_symbol *y;
 	struct lk_symbol *z;
 	struct lk_file *common_file;
+	uint32_t index;
 	int status;
 
 	/* x is common in two files with different sizes and alignments; y and z come later. */
@@ -961,8 +967,10 @@ test_common_merge(void)
 	third = new_object();
 	add_common(third, "y", 1, 1);
 	add_common(third, "z", 2, 16);
+	fourth = new_object();
+	add_common(fourth, "x", 2, 2);
 
-	/* Loads them. */
+	/* Loads them; the last one asks for less than the larger of the first two. */
 	start(&fixture, LK_OUTPUT_EXEC);
 	fixture.options.entry = NULL;
 	status = load_memory(&fixture, first, "a.o");
@@ -970,6 +978,8 @@ test_common_merge(void)
 	status = load_memory(&fixture, second, "b.o");
 	CHECK_I64(status, 0);
 	status = load_memory(&fixture, third, "c.o");
+	CHECK_I64(status, 0);
+	status = load_memory(&fixture, fourth, "e.o");
 	CHECK_I64(status, 0);
 
 	/* x is one common symbol with the larger size and the larger alignment. */
@@ -1006,6 +1016,35 @@ test_common_merge(void)
 	free_object(first);
 	free_object(second);
 	free_object(third);
+	free_object(fourth);
+
+	/* A weak common symbol met by a global one becomes global; the other order keeps it global. */
+	first = new_object();
+	index = add_common(first, "v", 4, 4);
+	zc_obj_symbol_at(first, index)->binding = ZC_STB_WEAK;
+	second = new_object();
+	add_common(second, "v", 4, 4);
+	start(&fixture, LK_OUTPUT_EXEC);
+	fixture.options.entry = NULL;
+	status = load_memory(&fixture, first, "a.o");
+	CHECK_I64(status, 0);
+	x = lk_symbol_lookup(&fixture.ctx, "v");
+	CHECK_U64(x->binding, ZC_STB_WEAK);
+	status = load_memory(&fixture, second, "b.o");
+	CHECK_I64(status, 0);
+	CHECK_U64(x->binding, ZC_STB_GLOBAL);
+	stop(&fixture);
+	start(&fixture, LK_OUTPUT_EXEC);
+	fixture.options.entry = NULL;
+	status = load_memory(&fixture, second, "b.o");
+	CHECK_I64(status, 0);
+	status = load_memory(&fixture, first, "a.o");
+	CHECK_I64(status, 0);
+	x = lk_symbol_lookup(&fixture.ctx, "v");
+	CHECK_U64(x->binding, ZC_STB_GLOBAL);
+	stop(&fixture);
+	free_object(first);
+	free_object(second);
 
 	/* An alignment that is not a power of two (a damaged in-memory object) is an error, not a crash. */
 	first = new_object();
@@ -1235,6 +1274,7 @@ test_undefined_strong_error(void)
 	CHECK_U64(symbol->state, LK_SYM_UNDEFINED);
 	CHECK_U64(symbol->referenced_strongly, 1);
 	CHECK_U64(lk_symbol_is_undefined_weak(symbol), 0);
+	CHECK_U64(lk_symbol_is_dynamic(&fixture.ctx, symbol), 0);
 	symbol->live_references = 1;
 	status = lk_symbols_check_undefined(&fixture.ctx);
 	CHECK_I64(status, -1);
@@ -1394,6 +1434,7 @@ test_visibility_merge(void)
 	add_definition(definition, "v", ZC_STB_GLOBAL, 0);
 	add_definition(definition, "u", ZC_STB_GLOBAL, 4);
 	add_definition(definition, "t", ZC_STB_GLOBAL, 8);
+	zc_obj_add_symbol(definition, "o", ZC_STB_GLOBAL, ZC_STT_OBJECT, 1, 12, 4);
 	hidden_reference = new_object();
 	index = add_reference(hidden_reference, "v", ZC_STB_GLOBAL);
 	set_visibility(hidden_reference, index, ZC_STV_HIDDEN);
@@ -1464,6 +1505,9 @@ test_visibility_merge(void)
 	fixture.options.symbolic_functions = 1;
 	CHECK_U64(lk_symbol_is_preemptible(&fixture.ctx, symbol), 0);
 	CHECK_U64(lk_symbol_is_local_definition(&fixture.ctx, symbol), 1);
+	symbol = lk_symbol_lookup(&fixture.ctx, "o");
+	CHECK_U64(lk_symbol_is_function(symbol), 0);
+	CHECK_U64(lk_symbol_is_preemptible(&fixture.ctx, symbol), 1);
 	fixture.options.symbolic_functions = 0;
 	fixture.options.symbolic = 1;
 	CHECK_U64(lk_symbol_is_preemptible(&fixture.ctx, symbol), 0);
@@ -1477,6 +1521,15 @@ test_visibility_merge(void)
 	CHECK_U64(lk_symbol_is_preemptible(&fixture.ctx, symbol), 0);
 	CHECK_U64(lk_symbol_is_dynamic(&fixture.ctx, symbol), 0);
 	CHECK_U64(lk_symbol_is_local_definition(&fixture.ctx, symbol), 1);
+
+	/* Its definitions are exported only on request (-E): by default none of them needs the dynamic symbol table. */
+	status = lk_symbols_check_undefined(&fixture.ctx);
+	CHECK_I64(status, 0);
+	CHECK_U64(symbol->needs & LK_NEED_DYNSYM, 0);
+	fixture.options.export_dynamic = 1;
+	status = lk_symbols_check_undefined(&fixture.ctx);
+	CHECK_I64(status, 0);
+	CHECK_U64(symbol->needs & LK_NEED_DYNSYM, LK_NEED_DYNSYM);
 	stop(&fixture);
 	start(&fixture, LK_OUTPUT_EXEC);
 	status = load_memory(&fixture, definition, "a.o");
@@ -1532,6 +1585,10 @@ test_archive_pull(void)
 	CHECK(ends_with(file_at(&fixture, 3)->name, "(m1.o)"));
 	CHECK_U64(file_at(&fixture, 2)->owned, 1);
 	CHECK_U64(file_at(&fixture, 1)->owned, 0);
+	CHECK_U64(file_at(&fixture, 0)->order, 0);
+	CHECK_U64(file_at(&fixture, 1)->order, 1);
+	CHECK_U64(file_at(&fixture, 2)->order, 2);
+	CHECK_U64(file_at(&fixture, 3)->order, 3);
 	symbol = lk_symbol_lookup(&fixture.ctx, "f");
 	CHECK_U64(symbol->state, LK_SYM_DEFINED);
 	CHECK(symbol->file == file_at(&fixture, 2));
@@ -1711,7 +1768,7 @@ test_archive_first_member_wins(void)
 	archive_begin(&archive);
 	archive_object(&archive, "m1.o/", "d", NULL);
 	zc_buf_init(&image);
-	member_image(&image, "d", "e", NULL);
+	member_image(&image, "d", "e", "undefined_in_m2");
 	archive_member(&archive, "m2.o/", image.data, image.length);
 	temp_path(0, archive.data, archive.length, path);
 
@@ -1732,6 +1789,8 @@ test_archive_first_member_wins(void)
 	CHECK(zc_hash_get(&loaded_archive->index, "d", 1) == (void *)(size_t)1);
 	CHECK(zc_hash_get(&loaded_archive->index, "e", 1) == (void *)(size_t)2);
 	CHECK_U64(zc_hash_count(&loaded_archive->index), 2);
+	CHECK(zc_hash_get(&loaded_archive->index, "undefined_in_m2", 15) == NULL);
+	CHECK(zc_hash_get(&loaded_archive->index, "private_fn", 10) == NULL);
 
 	/* d loads m1.o only, with no duplicate error from m2.o. */
 	status = lk_resolve_archives(&fixture.ctx);
@@ -1800,6 +1859,9 @@ test_comdat_dedupe(void)
 	check_definition(symbol, "a.o", 0, ZC_STB_GLOBAL);
 	CHECK_U64(symbol->section->index, 1);
 	CHECK(symbol == file_at(&fixture, 2)->symbols[1]);
+
+	/* The dropped copy is not a use of the name: it adds no reference that must be satisfied. */
+	CHECK_U64(symbol->referenced_strongly, 0);
 	symbol = lk_symbol_lookup(&fixture.ctx, "bx");
 	check_definition(symbol, "b.o", 0, ZC_STB_GLOBAL);
 	symbol = lk_symbol_lookup(&fixture.ctx, "g");
@@ -1971,10 +2033,11 @@ test_archive_bsd_long_names(void)
 	size_t second_size;
 	int status;
 
-	/* The archive of the tree's own ar: a BSD symbol table (skipped), a member whose 20-byte name is the first bytes of its data ("#1/20"), one whose name is padded with NULs ("#1/12"), and a short name. */
+	/* The archive of the tree's own ar: the BSD symbol tables in both of their names (skipped), a member whose 20-byte name is the first bytes of its data ("#1/20"), one whose name is padded with NULs ("#1/12"), and a short name. */
 	zc_buf_init(&archive);
 	archive_begin(&archive);
 	archive_member(&archive, "__.SYMDEF", "01234567", 8);
+	archive_member(&archive, "__.SYMDEF SORTED", "89abcdef", 8);
 	archive_member(&archive, "#1/20", "__.SYMDEF SORTED\0\0\0\0", 20);
 	zc_buf_init(&image);
 	member_image(&image, "f", NULL, NULL);
@@ -2321,6 +2384,7 @@ test_bad_archive(void)
 	struct zc_obj *object;
 	struct zc_diag diag;
 	struct fixture fixture;
+	unsigned char shared_image[TEXT_MAX];
 	unsigned char *bytes;
 	unsigned char *copy;
 	FILE *quiet;
@@ -2447,6 +2511,22 @@ test_bad_archive(void)
 	CHECK_I64(status, -1);
 	CHECK_U64(errors, 1);
 
+	/* A size field that is all blanks is not a size, and neither is one with letters after the digits; the member has no bytes to be taken for the next header. */
+	zc_buf_reset(&archive);
+	archive_begin(&archive);
+	archive_member(&archive, "m.o/", "", 0);
+	memcpy(archive.data + 8 + 48, "          ", 10);
+	status = read_members(archive.data, archive.length, &count, &errors, quiet);
+	CHECK_I64(status, -1);
+	CHECK_U64(errors, 1);
+	zc_buf_reset(&archive);
+	archive_begin(&archive);
+	archive_member(&archive, "m.o/", "abc", 3);
+	memcpy(archive.data + 8 + 48, "3x        ", 10);
+	status = read_members(archive.data, archive.length, &count, &errors, quiet);
+	CHECK_I64(status, -1);
+	CHECK_U64(errors, 1);
+
 	/* An empty archive (the magic only) has no members and is fine. */
 	zc_buf_reset(&archive);
 	archive_begin(&archive);
@@ -2487,6 +2567,20 @@ test_bad_archive(void)
 	CHECK_U64(fixture.diag.error_count, 1);
 	diag_text(&fixture, text, sizeof(text));
 	CHECK(contains(text, "(ok.o)"));
+	stop(&fixture);
+
+	/* A member that is a shared object cannot be linked in. */
+	size = make_shared_image(shared_image, 1);
+	zc_buf_reset(&archive);
+	archive_begin(&archive);
+	archive_member(&archive, "lib.so/", shared_image, size);
+	temp_path(0, archive.data, archive.length, path);
+	start(&fixture, LK_OUTPUT_PIE);
+	status = load_file(&fixture, path);
+	CHECK_I64(status, -1);
+	CHECK_U64(fixture.diag.error_count, 1);
+	diag_text(&fixture, text, sizeof(text));
+	CHECK(contains(text, "not a relocatable object"));
 	stop(&fixture);
 
 	/* A member that is not ELF is skipped, and does not define anything. */
@@ -2557,12 +2651,42 @@ test_bad_archive(void)
 	CHECK_I64(status, -1);
 	CHECK_U64(fixture.diag.error_count, 3);
 
+	/* A file that starts like an archive or an ELF file but is not (the last magic byte differs): not recognized, whatever else it says. */
+	stop(&fixture);
+	start(&fixture, LK_OUTPUT_EXEC);
+	temp_path(1, "!<arch>?0123456789012345678901234567890123456789012345678901234567890123456789", 77, path);
+	status = load_file(&fixture, path);
+	CHECK_I64(status, -1);
+	CHECK_U64(fixture.diag.error_count, 1);
+	diag_text(&fixture, text, sizeof(text));
+	CHECK(contains(text, "file format not recognized"));
+	stop(&fixture);
+	start(&fixture, LK_OUTPUT_EXEC);
+	temp_path(1, "\177ELX0123456789", 15, path);
+	status = load_file(&fixture, path);
+	CHECK_I64(status, -1);
+	CHECK_U64(fixture.diag.error_count, 1);
+	diag_text(&fixture, text, sizeof(text));
+	CHECK(contains(text, "file format not recognized"));
+	stop(&fixture);
+	start(&fixture, LK_OUTPUT_EXEC);
+
+	/* An object with an indirect function symbol is refused (the run-time loader has no way to resolve it). */
+	object = new_object();
+	zc_obj_add_symbol(object, "ifunc", ZC_STB_GLOBAL, ZC_STT_LOOS, 1, 0, 4);
+	status = load_memory(&fixture, object, "ifunc.o");
+	CHECK_I64(status, -1);
+	CHECK_U64(fixture.diag.error_count, 1);
+	diag_text(&fixture, text, sizeof(text));
+	CHECK(contains(text, "unsupported symbol type IFUNC"));
+	free_object(object);
+
 	/* An in-memory object for another CPU, and an object file for another CPU read by path. */
 	object = zc_xmalloc(sizeof(*object));
 	zc_obj_init(object, &zc_target_arm64);
 	status = load_memory(&fixture, object, "arm.o");
 	CHECK_I64(status, -1);
-	CHECK_U64(fixture.diag.error_count, 4);
+	CHECK_U64(fixture.diag.error_count, 2);
 	zc_buf_reset(&image);
 	zc_diag_init(&diag, "ld-test", stderr);
 	status = zc_elf_write_rel(object, &image, &diag);
@@ -2570,7 +2694,7 @@ test_bad_archive(void)
 	temp_path(1, image.data, image.length, path);
 	status = load_file(&fixture, path);
 	CHECK_I64(status, -1);
-	CHECK_U64(fixture.diag.error_count, 5);
+	CHECK_U64(fixture.diag.error_count, 3);
 	diag_text(&fixture, text, sizeof(text));
 	CHECK(contains(text, "different CPU"));
 	stop(&fixture);
@@ -2659,6 +2783,10 @@ test_entry_missing(void)
 	section = zc_obj_section_at(section_object, index);
 	zc_buf_put_le(&section->data, 1, 8);
 	section->size = 8;
+	index = zc_obj_add_section(section_object, "bad-name", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 0);
+	section = zc_obj_section_at(section_object, index);
+	zc_buf_put_le(&section->data, 1, 8);
+	section->size = 8;
 	start(&fixture, LK_OUTPUT_EXEC);
 	status = load_memory(&fixture, object, "a.o");
 	CHECK_I64(status, 0);
@@ -2682,11 +2810,14 @@ test_entry_missing(void)
 	CHECK_U64(lk_symbol_is_local_definition(&fixture.ctx, symbol), 1);
 	CHECK_U64(lk_symbol_is_dynamic(&fixture.ctx, symbol), 0);
 
+	/* The base address is the target's for a static executable. */
+	CHECK_U64(fixture.ctx.base, 0x400000);
+
 	/* A static executable has no dynamic section: a weak reference stays undefined, to be 0. */
 	symbol = lk_symbol_lookup(&fixture.ctx, "_DYNAMIC");
 	CHECK_U64(symbol->state, LK_SYM_UNDEFINED);
 
-	/* The ends of a section are defined only for a section that exists, and only for a name that is a C identifier. */
+	/* The ends of a section are defined only for a section that exists, and only for a name that is a C identifier (the section "bad-name" exists but is not one). */
 	symbol = lk_symbol_lookup(&fixture.ctx, "__start_mysec");
 	CHECK_U64(symbol->state, LK_SYM_SYNTHETIC);
 	symbol = lk_symbol_lookup(&fixture.ctx, "__stop_mysec");
@@ -2698,14 +2829,25 @@ test_entry_missing(void)
 	CHECK_U64(fixture.diag.error_count, 0);
 	stop(&fixture);
 
-	/* In a position-independent executable _DYNAMIC is defined too. */
+	/* In a position-independent executable _DYNAMIC is defined too, and the base address is 0. */
 	start(&fixture, LK_OUTPUT_PIE);
+	CHECK_U64(fixture.ctx.base, 0);
 	status = load_memory(&fixture, object, "a.o");
 	CHECK_I64(status, 0);
 	status = lk_symbols_finish(&fixture.ctx);
 	CHECK_I64(status, 0);
 	symbol = lk_symbol_lookup(&fixture.ctx, "_DYNAMIC");
 	CHECK_U64(symbol->state, LK_SYM_SYNTHETIC);
+	stop(&fixture);
+
+	/* A name the linker defines can be the entry. */
+	start(&fixture, LK_OUTPUT_EXEC);
+	fixture.options.entry = "_end";
+	status = load_memory(&fixture, object, "a.o");
+	CHECK_I64(status, 0);
+	status = lk_symbols_finish(&fixture.ctx);
+	CHECK_I64(status, 0);
+	CHECK_U64(fixture.diag.error_count, 0);
 	stop(&fixture);
 
 	/* A name an input defines is never replaced by the linker's definition. */
