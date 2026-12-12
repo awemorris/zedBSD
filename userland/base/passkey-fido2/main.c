@@ -7,7 +7,7 @@
 
 /*
  * /usr/libexec/passkey-fido2 (fido2.h; ws172-p003): the security key
- * style of /sbin/passkey, which starts it with the same request on its
+ * style of /usr/sbin/passkey, which starts it with the same request on its
  * standard input; its answer goes to passkey's standard output.
  *
  *   auth NAME fido2 KEY-PIN                   the login with a key (its PIN and touch)

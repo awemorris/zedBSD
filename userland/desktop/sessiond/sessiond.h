@@ -19,7 +19,7 @@
 #include <time.h>
 
 /* The greeter program and the session script sessiond starts by default. */
-#define SESSIOND_GREETER	"/bin/wayland"
+#define SESSIOND_GREETER	"/usr/bin/wayland"
 #define SESSIOND_SESSION	"/etc/keiland/session"
 
 /* The unprivileged account the greeter runs as. */

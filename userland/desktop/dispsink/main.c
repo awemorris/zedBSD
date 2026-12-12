@@ -6,7 +6,7 @@
  */
 
 /*
- * Native zedBSD Display Sink (Target Mode) application (/bin/dispsink).
+ * Native zedBSD Display Sink (Target Mode) application (/usr/bin/dispsink).
  * Advertises availability on UDP 33890, receives encrypted OFFER packets
  * from a Display Sink Host (such as Win32 mikuterm), and transitions into
  * an RDP/H.264 viewer session using librdp + libmedia.

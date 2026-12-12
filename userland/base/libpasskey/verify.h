@@ -8,7 +8,7 @@
 /*
  * libpasskey's verification of an assertion (ws161-p004; ws172 §7): a
  * pure function of bytes.  It touches no device and no file, so the
- * process that verifies (root's /sbin/passkey) needs nothing from the one
+ * process that verifies (root's /usr/sbin/passkey) needs nothing from the one
  * that talked to the key but the answer's bytes.
  *
  * The verifier gives what it expects: the relying party, the client data

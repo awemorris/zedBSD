@@ -34,7 +34,7 @@
  *
  * A commit finds the window whose app_id is "notes": it comes to the top of
  * the desktop shown and the compositor makes it fullscreen.  Without one,
- * /bin/notes --fullscreen is started, and for CORNER_LAUNCH_WAIT_MS another
+ * /usr/bin/notes --fullscreen is started, and for CORNER_LAUNCH_WAIT_MS another
  * commit does not start a second one.
  */
 

@@ -14,7 +14,7 @@
  *
  * The file is opened from the command line (Files' Open With runs this
  * with the file), or with File > Open (Ctrl+O).  "Annotate in Notes"
- * (Ctrl+E) starts /bin/notes on the file.  The outcome is one line on
+ * (Ctrl+E) starts /usr/bin/notes on the file.  The outcome is one line on
  * standard error: PDFVIEWER DONE with the reason, or PDFVIEWER FAILED
  * naming what failed; PDFVIEWER READY says the first frame is shown.
  * ws081-p012: the touch screen scrolls with inertia, zooms with two

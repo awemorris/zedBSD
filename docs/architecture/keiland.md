@@ -228,14 +228,14 @@ On zedBSD the graphical login and the sessions are run by `sessiond`
 ([userland/desktop/sessiond](../../userland/desktop/sessiond/)), a small
 daemon that runs as root and is started by init in place of the console
 getty. It is the only part of the desktop that holds privilege; it has every
-password, PIN and security key checked by `/sbin/passkey`
+password, PIN and security key checked by `/usr/sbin/passkey`
 ([Login authentication](security.md#login-authentication)). Linux and FreeBSD keep their own display managers and session
 services; the backend talks to them instead.
 
 ### The greeter
 
 The greeter is not a separate program. It is the Keiland compositor
-(`/bin/wayland`) started with `--greeter`, so the login screen looks and
+(`/usr/bin/wayland`) started with `--greeter`, so the login screen looks and
 behaves like the desktop. sessiond starts it like this:
 
 1. It creates a socket pair and forks.
@@ -244,7 +244,7 @@ behaves like the desktop. sessiond starts it like this:
    `/var/empty`, the shell `nologin`). It closes every descriptor of
    sessiond's except its end of the socket pair, which becomes descriptor 3.
    It sets a minimal environment (`USER`, `HOME`, `PATH`) and executes
-   `/bin/wayland --greeter --auth-fd=3`.
+   `/usr/bin/wayland --greeter --auth-fd=3`.
 3. The greeter draws the login screen and talks to sessiond on descriptor 3,
    one line per request:
 
@@ -268,7 +268,7 @@ nodes; it only passes what the user typed to sessiond.
 
 ### Checking a password, a PIN or a security key
 
-sessiond does not check credentials itself. It runs `/sbin/passkey` for every
+sessiond does not check credentials itself. It runs `/usr/sbin/passkey` for every
 attempt and keeps the failure counts in memory
 ([Login authentication](security.md#login-authentication)). For a password,
 passkey uses the same routine as the console `login`
@@ -322,7 +322,7 @@ socket.
 ## Related documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
-- [Graphics and Wayland architecture](graphics-and-wayland.md): GPU capability handles, WSI, and `/bin/wayland` modes
+- [Graphics and Wayland architecture](graphics-and-wayland.md): GPU capability handles, WSI, and `/usr/bin/wayland` modes
 - [Session management and graphical login](session-management.md): `sessiond`, greeter, and console fallback
 - [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and how applications reach it through `kl_audio_*`
 - [Keiland on Linux](../../userland/desktop/README.linux.md) and

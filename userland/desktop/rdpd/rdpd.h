@@ -28,8 +28,8 @@ extern "C" {
 #define RDPD_CERT_PATH		"/var/db/rdpd/cert.pem"
 #define RDPD_KEY_PATH		"/var/db/rdpd/key.pem"
 #define RDPD_NTLM_USERS_PATH	"/var/db/rdpd/ntlm.users"
-#define RDPD_PASSKEY_PATH	"/sbin/passkey"
-#define RDPD_WAYLAND_PATH	"/bin/wayland"
+#define RDPD_PASSKEY_PATH	"/usr/sbin/passkey"
+#define RDPD_WAYLAND_PATH	"/usr/bin/wayland"
 #define RDPD_SESSION_PATH	"/etc/keiland/session"
 #define RDPD_INPUT_BRIDGE	"/dev/input/bridge"
 
@@ -85,7 +85,7 @@ void rdpd_hid_mouse(struct rdpd_hid *hid, uint16_t flags, uint16_t x, uint16_t y
 /* Closes the /dev/input/bridge descriptor. */
 void rdpd_hid_close(struct rdpd_hid *hid);
 
-/* Authenticates user/password via /sbin/passkey and returns account info. */
+/* Authenticates user/password via /usr/sbin/passkey and returns account info. */
 int rdpd_auth_user(const char *user, const char *password, uid_t *out_uid, gid_t *out_gid, char *out_home, size_t home_cap, char *out_shell, size_t shell_cap);
 
 /* Launches headless wayland (--headless --rdp-fd=N --seat-fd=4) via sessiond seat isolation. */

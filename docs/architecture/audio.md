@@ -3,7 +3,7 @@
 Status: target architecture, with the current state marked
 
 This document describes how sound works in zedBSD: the kernel sound devices,
-the sound server `/sbin/audiod`, the shared-memory ring that carries samples
+the sound server `/usr/sbin/audiod`, the shared-memory ring that carries samples
 between a client and `audiod`, and the clients above it (the Keiland desktop
 and, as a compatibility layer, a PulseAudio-style client library).
 
@@ -196,7 +196,7 @@ software volume is `audiod`'s (section 4.3).
 
 ## 4. `audiod`
 
-`/sbin/audiod` is a single thread with one `poll` loop over the listening
+`/usr/sbin/audiod` is a single thread with one `poll` loop over the listening
 socket, each client, and the sound device. It starts as a service
 (`/etc/service.d/audiod`) when enabled in `/etc/rc.conf`. It is the only
 program that is meant to open `/dev/dspN`.

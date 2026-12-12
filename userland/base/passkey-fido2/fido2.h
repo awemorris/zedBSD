@@ -8,7 +8,7 @@
 /*
  * /usr/libexec/passkey-fido2 (ws172-p003; docs/architecture/security.md,
  * "Login authentication", "The security key"): the security key style of
- * /sbin/passkey, started by it with the same request.
+ * /usr/sbin/passkey, started by it with the same request.
  *
  *   main.c    the request, the account, /etc/passkey, the challenge and
  *             the check of the key's answer (root)

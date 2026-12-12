@@ -88,6 +88,6 @@ installs it as the command `/bin/emacs` (2026-10-04, ws129-p012), with the
 bundled dictionaries at `/usr/share/remacs/skkjisyo.dic` (compact) and
 `/usr/share/remacs/skkjisyo-x.dic` (`SKK-JISYO.X`, looked in after the
 compact one; 2026-10-14, BUG-302).  The application
-starts with `#!/usr/bin/noct`, so the kernel runs it with noct; the package
-links `/usr/bin/noct` to `/bin/noct` (`Makefile`; REmacs's own build is
+starts with `#!/usr/bin/noct`, so the kernel runs it with noct, which the noct
+package installs as `/usr/bin/noct` (REmacs's own build is
 `Makefile.remacs`, which `make -f Makefile.remacs` runs as before).

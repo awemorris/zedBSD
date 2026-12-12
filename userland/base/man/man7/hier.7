@@ -13,31 +13,51 @@ is skipped by
 .BR "mount \-a" .
 .TP
 .I /bin
-The commands of users and most of the administration commands.
-This is where almost every program lives.
+The commands that the start of the system and a rescue shell need:
+the shell, the small standard utilities for working with files and processes,
+the editor
+.BR ed (1),
+the login program, and the programs that fetch and unpack the system
+again
+.RB ( fetch (1),
+.BR tar (1),
+.BR gzip (1)).
 .BR login (1)
-sets the search path to
-.BR /bin:/sbin:/usr/bin .
+sets the search path of a user to
+.BR /bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin ,
+and that of root also has
+.BR /usr/local/sbin .
 .TP
 .I /sbin
-The system commands and the daemons: the programs that start the system and
-manage it.
+The programs that start, check and stop the system and bring up the
+network: the first process
+.BR init (8),
+the file system and swap programs, the console login
+.BR getty (8),
+the network programs and the system logger.
 .TP
 .I /usr/bin
-Holds only a few programs: the links
+Every other command: the rest of the standard utilities, the compilers and
+other tools of development, and the programs of the desktop, which includes
+the compositor and the applications.
+Programs that other programs find by name, such as
 .I /usr/bin/env
 and
-.I /usr/bin/noct
-to
-.I /bin/env
-and
-.IR /bin/noct ,
-which make the interpreter line
+.IR /usr/bin/noct ,
+are here too;
+.I /usr/bin/env
+is a link to
+.IR /bin/env ,
+and it makes the interpreter line
 .B #!/usr/bin/env
-work, and programs of a few packages.
+work.
 .TP
 .I /usr/sbin
-Present and empty in the standard image.
+The daemons that run after the start of the system and the commands for
+administering it: the SSH daemon, the clock-driven job runner
+.BR cron (8),
+the session manager, the audio, Bluetooth and removable-media daemons,
+and the account commands.
 .TP
 .I /usr/libexec
 Holds programs that are started by other programs and not by hand, such as
@@ -45,12 +65,16 @@ the account administration helper, the installer helper and the SSH daemon's
 start-up helper.
 .TP
 .I /lib
-Libraries and the system's own loader.
+The system's own loader and the libraries that the programs of
+.I /bin
+and
+.I /sbin
+need.
 The dynamic linker
 .I /lib/ld.so
 and the C library
 .IR /lib/libc.so
-are here, with the shared libraries of the packages.
+are here, with the compatibility libraries for zlib and for TLS.
 A dynamically linked program is run only when its interpreter is
 .IR /lib/ld.so .
 .I /lib/arch.id
@@ -58,9 +82,16 @@ holds the name of the architecture, and
 .I /lib/firmware
 holds device firmware.
 .TP
-.IR /usr/include ", " /usr/lib
-The headers, the start-up objects and the static libraries for building
-programs.
+.I /usr/lib
+The other shared libraries, among them those of the desktop; the headers and
+the static libraries for building programs are here too
+.RI ( /usr/include
+is their directory), on images built for development.
+.TP
+.I /usr/include
+The headers, and with them in
+.I /usr/lib
+the start-up objects and the static libraries, for building programs.
 They are present only on images built for development.
 .TP
 .I /usr/share

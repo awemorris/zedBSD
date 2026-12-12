@@ -13,7 +13,7 @@
  *
  * A path is written as the macro followed by the rest of the path, so that
  * the string a program sees is the same as before: KEILAND_BINDIR
- * "/terminal" is "/bin/terminal" on zedBSD.
+ * "/terminal" is "/usr/bin/terminal" on zedBSD.
  */
 
 #ifndef KEILAND_PATHS_H
@@ -21,7 +21,7 @@
 
 /* The programs. */
 #ifndef KEILAND_BINDIR
-#define KEILAND_BINDIR "/bin"
+#define KEILAND_BINDIR "/usr/bin"
 #endif
 
 /* The helpers the desktop starts (keiland-ime, keiland-x11). */

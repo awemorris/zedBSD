@@ -1,5 +1,5 @@
 type=oneshot
-command=/sbin/thermal
+command=/usr/sbin/thermal
 arguments=restore
 after=syslogd
 restart=no

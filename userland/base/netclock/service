@@ -1,5 +1,5 @@
 type=daemon
-command=/sbin/ntpdate
+command=/usr/sbin/ntpdate
 arguments=-w pool.ntp.org
 after=networking
 restart=no

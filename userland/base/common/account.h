@@ -29,7 +29,7 @@
  * programs that change a password through it read (ws160-p002).
  */
 #ifndef ACCOUNT_PASSWD_PATH
-#define ACCOUNT_PASSWD_PATH		"/bin/passwd"
+#define ACCOUNT_PASSWD_PATH		"/usr/bin/passwd"
 #endif
 #define ACCOUNT_PASSWD_OK		0
 #define ACCOUNT_PASSWD_FAILED		1

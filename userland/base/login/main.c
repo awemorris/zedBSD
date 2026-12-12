@@ -29,6 +29,10 @@
 #include <time.h>
 #include <unistd.h>
 
+/* The search path of the shell: root's has the local sbin too. */
+#define LOGIN_PATH_USER	"PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin"
+#define LOGIN_PATH_ROOT	LOGIN_PATH_USER ":/usr/local/sbin"
+
 static int read_line(char *buffer, size_t size, int echo);
 static void utmp_fill(struct utmpx *entry, int type, pid_t pid, const char *user, const char *line);
 
@@ -133,7 +137,7 @@ main(
 		environment[0] = home;
 		environment[1] = user;
 		environment[2] = logname;
-		environment[3] = "PATH=/bin:/sbin:/usr/bin";
+		environment[3] = account.pw_uid == 0 ? LOGIN_PATH_ROOT : LOGIN_PATH_USER;
 		environment[4] = "SHELL=/bin/sh";
 		environment[5] = NULL;
 

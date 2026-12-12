@@ -4,7 +4,7 @@
 package=intelbt-firmware
 package-version=23.50.26053.82122
 whence-block=BT_Solar_REL82122_23.50.26053.82122
-consumer=/sbin/bluetoothd (Intel bootloader load, plan/ws143/design.md section 3)
+consumer=/usr/sbin/bluetoothd (Intel bootloader load, plan/ws143/design.md section 3)
 installed-directory=/lib/firmware/intel
 installed-file=ibt-0040-0041.sfi
 installed-file=ibt-0040-0041.ddc

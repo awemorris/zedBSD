@@ -44,7 +44,7 @@ Not supported:
 | --- | --- |
 | Keiland (the desktop) | **When** to sleep. It sleeps when the lid closes, when the power button is pressed briefly (no dialog), and after the idle time set in Settings > Power. It tells the user why a sleep could not start. It shows the processor's temperature in the System Monitor. |
 | `sessiond` | Asks the kernel to sleep on Keiland's behalf. It is the root process that holds the request. It takes no part in the thermal framework (its role there is only to authenticate the user who logs in). |
-| `/sbin/thermal` | Shows the thermal state and lets root and the members of the `desktop` group choose the strategy, raise a fan or set the processors directly. It keeps the chosen strategy and gives it back to the kernel at boot. |
+| `/usr/sbin/thermal` | Shows the thermal state and lets root and the members of the `desktop` group choose the strategy, raise a fan or set the processors directly. It keeps the chosen strategy and gives it back to the kernel at boot. |
 | `init` | Brings the machine down when the kernel reports a thermal emergency. |
 | Kernel | **How** to sleep, and the thermal framework: it keeps the copy of every sensor, fan and meter, hands the strategy to the parts that act on it, watches the temperatures, and stops the machine in an emergency. The kernel never decides on its own to sleep, and never picks a strategy other than the one it was given. |
 | Drivers | The hardware: they read the sensors, fans and meters and translate a strategy into their own settings (processor performance registers, a firmware's thermal mode, a fan's trip points). |
@@ -238,7 +238,7 @@ uncached, and would hold the driver's worker for seconds.
 ## The thermal framework
 
 ```
- user     /sbin/thermal            Keiland's System Monitor
+ user     /usr/sbin/thermal            Keiland's System Monitor
                \                       /
  device         /dev/thermal (root:desktop 0664)   /dev/thermal-inject (tests only)
                       |
@@ -324,7 +324,7 @@ until the next choice. A receiver that registers later gets the strategy
 in force.
 
 At boot the kernel chooses nothing. The boot service runs
-`/sbin/thermal restore` as root, which hands the kernel the strategy kept
+`/usr/sbin/thermal restore` as root, which hands the kernel the strategy kept
 in `/etc/thermal.conf`, or `balanced` when none is kept.
 
 ### Processor performance
@@ -479,7 +479,7 @@ thermal_event` records with `read()` and waits for them with `poll()`:
 | `CPU` | The processors' topology, capabilities or relative performance changed. |
 | `OVERFLOW` | Records were lost because the reader fell behind (each descriptor keeps 64). |
 
-### `/sbin/thermal`
+### `/usr/sbin/thermal`
 
 ```
 thermal                                   the status
@@ -511,7 +511,7 @@ performance core's unit and an efficiency core's unit differ; `highest_mhz`
 is measured once, after the first strategy, and is 0 before.
 
 A chosen strategy is kept in `/etc/thermal.conf` (one line, root and the
-`desktop` group, mode 0664), which `/sbin/thermal` alone writes.
+`desktop` group, mode 0664), which `/usr/sbin/thermal` alone writes.
 
 ### Tests
 
@@ -542,7 +542,7 @@ the whole framework can be exercised on a machine without sensors.
 - The thermal core, the device and the processor performance part are
   tested on the host, with the kernel's threads run as host threads.
 - On QEMU, which has no sensors or fans, the injection node supplies them:
-  `/sbin/thermal` shows them and the receivers' answers, the boot restores
+  `/usr/sbin/thermal` shows them and the receivers' answers, the boot restores
   the kept strategy, the `desktop` group's members may choose a strategy
   and others may not, the System Monitor's backend reads the processor's
   temperature, and a made-up zone at its critical level powers the machine

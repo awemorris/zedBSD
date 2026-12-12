@@ -38,8 +38,8 @@
 #define SERVICE_SSH_PORT	22U
 #define SERVICE_RDP_PORT	3389U
 #define SERVICE_LINE_MAX	256U
-#define SERVICE_PASSKEY_PATH	"/sbin/passkey"
-#define SERVICE_RDPD_PATH	"/sbin/rdpd"
+#define SERVICE_PASSKEY_PATH	"/usr/sbin/passkey"
+#define SERVICE_RDPD_PATH	"/usr/sbin/rdpd"
 
 /*
  * A service's state for the answer: whether init knows it, whether rc.conf

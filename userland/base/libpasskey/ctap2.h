@@ -6,7 +6,7 @@
  */
 
 /*
- * libpasskey's CTAP2 (ws161-p004; FIDO CTAP 2.1): the commands /sbin/passkey
+ * libpasskey's CTAP2 (ws161-p004; FIDO CTAP 2.1): the commands /usr/sbin/passkey
  * and the tools use, over any transport that carries one CBOR command and
  * its answer (CTAPHID over a raw HID node, or NFC over a smart card slot).
  *

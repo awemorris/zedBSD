@@ -10,7 +10,7 @@
  * ws172): SHA-256, HMAC-SHA-256, the random bytes, the P-256 ECDSA
  * verification, and what the PIN/UV protocols need.  crypto-openssl.c
  * implements it with OpenSSL's libcrypto until the release (the
- * Guardrail's exception for /sbin/passkey); an implementation of zedBSD's
+ * Guardrail's exception for /usr/sbin/passkey); an implementation of zedBSD's
  * own replaces that file alone.
  */
 

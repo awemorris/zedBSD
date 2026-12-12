@@ -12,7 +12,7 @@
  *   READY                  the greeter is about to take the display; GO
  *                          (nothing else holds it then)
  *   STYLES name            the ways the account can log in now
- *   AUTH name style        then the secret on the next line: /sbin/passkey
+ *   AUTH name style        then the secret on the next line: /usr/sbin/passkey
  *                          checks it (auth.c); TOUCH while a
  *                          security key waits, then OK, or FAIL reason
  *                          after a delay that grows with the failures
@@ -554,7 +554,7 @@ greeter_child(
 	snprintf(user, sizeof(user), "USER=%s", greeter_account->passwd.pw_name);
 	environment[0] = user;
 	environment[1] = "HOME=/var/empty";
-	environment[2] = "PATH=/bin:/sbin:/usr/bin";
+	environment[2] = "PATH=/bin:/sbin:/usr/bin:/usr/sbin";
 	environment[3] = NULL;
 
 	/* The greeter's options: the seat socket when it has one, the wallpaper when the image has one. */

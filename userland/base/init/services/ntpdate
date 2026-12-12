@@ -1,5 +1,5 @@
 type=oneshot
-command=/sbin/ntpdate
+command=/usr/sbin/ntpdate
 after=networking
 requires=networking
 restart=no

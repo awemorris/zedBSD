@@ -6,7 +6,7 @@
  */
 
 /*
- * The request of /sbin/passkey (passkey.h; ws172-p002): one field a line,
+ * The request of /usr/sbin/passkey (passkey.h; ws172-p002): one field a line,
  * every line ended by a line end, the exact number of fields its
  * operation has, no NUL and no other control character.
  */

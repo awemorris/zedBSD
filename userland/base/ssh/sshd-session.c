@@ -78,8 +78,9 @@
 /* The room for one variable sshd sets itself. */
 #define SESSION_ENV_FIXED_ENTRY	(SSH_CONFIG_PATH_MAX + 32U)
 
-/* The search path of a child, as the console login gives it. */
-#define SESSION_PATH		"/bin:/sbin:/usr/bin:/usr/sbin"
+/* The search path of a child, as the console login gives it: root's has the local sbin too. */
+#define SESSION_PATH_USER	"/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin"
+#define SESSION_PATH_ROOT	SESSION_PATH_USER ":/usr/local/sbin"
 
 /* The shell of an account that names none. */
 #define SESSION_SHELL		"/bin/sh"
@@ -1584,7 +1585,7 @@ session_build_environment(
 	sprintf(storage[fixed++], "USER=%.64s", session->account.pw_name);
 	sprintf(storage[fixed++], "LOGNAME=%.64s", session->account.pw_name);
 	sprintf(storage[fixed++], "SHELL=%s", shell);
-	sprintf(storage[fixed++], "PATH=%s", SESSION_PATH);
+	sprintf(storage[fixed++], "PATH=%s", session->account.pw_uid == 0 ? SESSION_PATH_ROOT : SESSION_PATH_USER);
 	sprintf(storage[fixed++], "SSH_CONNECTION=%s", session->connection);
 	sprintf(storage[fixed++], "SSH_CLIENT=%s", session->client_text);
 	if (link->have_pty) {

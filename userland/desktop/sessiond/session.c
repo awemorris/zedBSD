@@ -54,7 +54,7 @@
  *                    answers RELEASED when it has given the display back,
  *                    and ends
  *   UNLOCK style     then the secret on the next line: the lock screen;
- *                    /sbin/passkey checks the session user's
+ *                    /usr/sbin/passkey checks the session user's
  *                    password, PIN or key as a login does (auth.c);
  *                    OK, or FAIL reason after a delay
  *   STYLES, ENROLLED, ENROLL pin|fido2 label, REMOVE pin|fido2 id, CANCEL
@@ -100,6 +100,10 @@
 
 /* Where the users' runtime directories are. */
 #define SESSION_RUNTIME_ROOT	"/run/user"
+
+/* The search path of the session's programs: root's has the local sbin too. */
+#define SESSION_PATH_USER	"PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin"
+#define SESSION_PATH_ROOT	SESSION_PATH_USER ":/usr/local/sbin"
 
 /* The utmpx line of the graphical seat. */
 #define SESSION_LINE		"seat0"
@@ -876,7 +880,7 @@ session_child(
 	environment[0] = home;
 	environment[1] = user;
 	environment[2] = logname;
-	environment[3] = "PATH=/bin:/sbin:/usr/bin";
+	environment[3] = account->passwd.pw_uid == 0 ? SESSION_PATH_ROOT : SESSION_PATH_USER;
 	environment[4] = "SHELL=/bin/sh";
 	environment[5] = runtime;
 	environment[6] = NULL;

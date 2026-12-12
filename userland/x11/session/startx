@@ -1,2 +1,2 @@
 #!/bin/sh
-/bin/Xzed --size 800x600 -- /bin/sh /etc/Xzed/Xzedrc
+/usr/bin/Xzed --size 800x600 -- /bin/sh /etc/Xzed/Xzedrc

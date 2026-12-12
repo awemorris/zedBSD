@@ -47,7 +47,7 @@
  * (STYLES); when the PIN is one the field takes the PIN first, with the
  * keypad under it, and a link under it switches between the PIN and the
  * password.  A PIN has four to six digits.  Nothing is checked here:
- * /sbin/passkey checks both, and sessiond turns the PIN off after five
+ * /usr/sbin/passkey checks both, and sessiond turns the PIN off after five
  * wrong ones until the password.
  *
  * The screen is the blurred wallpaper with the time, large, and the date

@@ -21,7 +21,7 @@ the target design; the implementation follows ([rules](../style.md)).
   device suspension, and the `/dev/system` sleep interface; processor idle
   states; the thermal framework of `/dev/thermal` (sensors, fans, energy
   meters, the strategy, processor performance, passive cooling and the
-  emergency stop) and `/sbin/thermal`.
+  emergency stop) and `/usr/sbin/thermal`.
 
 - [Desktop thread balancer](desktop-balancer.md):
   The optional kernel part that hints the scheduler which kind of core and
@@ -34,7 +34,7 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Graphics and Wayland architecture](graphics-and-wayland.md):
   zedBSD's GPU capability handle architecture (memory sharing without Linux
   `dma-buf`), the native `kl_gpu_buffer_v1` protocol, Vulkan Window System
-  Integration (WSI), and `/bin/wayland` compositor modes (`--session`,
+  Integration (WSI), and `/usr/bin/wayland` compositor modes (`--session`,
   `--greeter`, `--testing`).
 - [Intel xe GPU driver](intel-xe-gpu.md):
   The driver for Meteor Lake, Arrow Lake and Lunar Lake graphics: why it is
@@ -61,7 +61,7 @@ the target design; the implementation follows ([rules](../style.md)).
   the relationships between administrative tools (`/sbin/net`, `/sbin/ifconfig`,
   and `/sbin/wifi`).
 - [Audio architecture and sound subsystem](audio.md):
-  The `/sbin/audiod` sound server, high-performance lock-free shared memory
+  The `/usr/sbin/audiod` sound server, high-performance lock-free shared memory
   ring buffers (without socket PCM streaming), cache-line isolation, and how
   applications reach it through `libkeiland` and the Keiland compositor (a
   `libpulse` compatibility library is planned, not in the tree).
