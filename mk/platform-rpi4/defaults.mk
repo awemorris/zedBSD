@@ -174,6 +174,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	nl \
 	nm \
 	nohup \
+	nologin \
 	nslookup \
 	ntpdate \
 	od \
@@ -318,6 +319,4 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ca-certificates \
 	mview \
 	zgears \
-	chromium \
-	emacs \
-	clang
+	chromium

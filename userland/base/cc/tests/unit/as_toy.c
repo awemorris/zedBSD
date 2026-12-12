@@ -8,6 +8,12 @@
 /*
  * The toy assembler target of the assembler core's tests (see as_toy.h for
  * its instructions, relocation numbers and directives).
+ *
+ * The directives make their effect visible in the object: .toyflag [value]
+ * sets bit 1 of the flags (to 1 unless the value is 0) and writes the flag as
+ * one byte, and .toystate value [, slot] adds the value to a state slot
+ * (slot 0 unless named) and writes the new low byte of the slot.  The target
+ * knows one modifier, spelled TOY, for the tests of modifiers.
  */
 
 #include <stdint.h>
@@ -17,14 +23,36 @@
 #include "as/as.h"
 #include "tests/unit/as_toy.h"
 
-ZC_STUB_STATIC static int toy_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
-ZC_STUB_STATIC static int toy_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
-ZC_STUB_STATIC static unsigned toy_modifier(const char *name);
-ZC_STUB_STATIC static int toy_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
-ZC_STUB_STATIC static uint32_t toy_data_reloc(unsigned size, int pc_relative, unsigned modifier);
-ZC_STUB_STATIC static int toy_fill_code(unsigned char *out, size_t size);
+/* The relocation numbers the toy instructions and data directives ask for. */
+#define TOY_RELOC_ABS8		100U
+#define TOY_RELOC_ABS32		101U
+#define TOY_RELOC_REL32		102U
+#define TOY_RELOC_KEEP		103U
+#define TOY_RELOC_RELKEEP	104U
+#define TOY_RELOC_DATA8		110U
+#define TOY_RELOC_DATA16	111U
+#define TOY_RELOC_DATA32	112U
+#define TOY_RELOC_DATA64	113U
+#define TOY_RELOC_PC32		114U
+#define TOY_RELOC_PC64		115U
 
-/* The toy target's operations; it borrows the x86_64 description for the object's machine. */
+/* The number of the one modifier the toy target knows, spelled TOY. */
+#define TOY_MODIFIER		7U
+
+static int toy_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+static int toy_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
+static unsigned toy_modifier(const char *name);
+static int toy_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
+static uint32_t toy_data_reloc(unsigned size, int pc_relative, unsigned modifier);
+static int toy_fill_code(unsigned char *out, size_t size);
+static int toy_emit_with_fixup(struct as_ctx *ctx, struct as_lexer *lex, unsigned size, uint32_t type, int pc_relative, unsigned flags);
+
+/*
+ * The toy target's operations; it borrows the x86_64 description for the
+ * object's machine.  Its instructions are 1 or 4 zero bytes, some with a
+ * fixup: t.abs8, t.abs32, t.rel32 (PC-relative, bias -4), t.keep (keeps
+ * its symbol) and t.relkeep (PC-relative, bias -4, left as a relocation).
+ */
 const struct as_target_ops as_toy_ops = {
 	&zc_target_x86_64,
 	"#",
@@ -36,88 +64,288 @@ const struct as_target_ops as_toy_ops = {
 	toy_fill_code
 };
 
+/* Writes size zero bytes and asks for a fixup of them from the expression that follows. */
+static int
+toy_emit_with_fixup(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	unsigned size,
+	uint32_t type,
+	int pc_relative,
+	unsigned flags)
+{
+	struct as_fixup fixup;
+	struct as_expr expr;
+	unsigned char zeros[8];
+	int status;
+
+	/* Reads the operand. */
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+
+	/* A PC-relative field counts from the end of the 4-byte field, so the addend is lower by 4. */
+	if (pc_relative)
+		expr.value -= 4;
+
+	/* Asks for the fixup at the place of the bytes, and writes the bytes as zeros. */
+	memset(zeros, 0, sizeof(zeros));
+	memset(&fixup, 0, sizeof(fixup));
+	fixup.offset = as_offset(ctx);
+	fixup.reloc_type = type;
+	fixup.expr = expr;
+	fixup.pc_relative = pc_relative;
+	fixup.size = size;
+	fixup.flags = flags;
+	as_emit_bytes(ctx, zeros, size);
+	as_add_fixup(ctx, &fixup);
+
+	/* Succeeded: the instruction is written. */
+	return 0;
+}
+
 /* Encodes one toy instruction and its fixup. */
-ZC_STUB_STATIC static int
+static int
 toy_instruction(
 	struct as_ctx *ctx,
 	const char *mnemonic,
 	struct as_lexer *lex)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(mnemonic);
-	ZC_UNUSED_PARAMETER(lex);
+	unsigned char zero;
+	int different;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* t.nop is one zero byte. */
+	different = strcmp(mnemonic, "t.nop");
+	if (different == 0) {
+		zero = 0;
+		as_emit_bytes(ctx, &zero, 1);
+		return 0;
+	}
+
+	/* The other instructions write a field and a fixup of an operand. */
+	different = strcmp(mnemonic, "t.abs8");
+	if (different == 0) {
+		status = toy_emit_with_fixup(ctx, lex, 1, TOY_RELOC_ABS8, 0, 0);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+	different = strcmp(mnemonic, "t.abs32");
+	if (different == 0) {
+		status = toy_emit_with_fixup(ctx, lex, 4, TOY_RELOC_ABS32, 0, 0);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+	different = strcmp(mnemonic, "t.rel32");
+	if (different == 0) {
+		status = toy_emit_with_fixup(ctx, lex, 4, TOY_RELOC_REL32, 1, 0);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+	different = strcmp(mnemonic, "t.keep");
+	if (different == 0) {
+		status = toy_emit_with_fixup(ctx, lex, 4, TOY_RELOC_KEEP, 0, AS_FIXUP_KEEP_SYMBOL);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+	different = strcmp(mnemonic, "t.relkeep");
+	if (different == 0) {
+		status = toy_emit_with_fixup(ctx, lex, 4, TOY_RELOC_RELKEEP, 1, 0);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Any other mnemonic is not an instruction of the toy target. */
+	zc_error(as_diag(ctx), as_location(ctx), "unknown instruction '%s'", mnemonic);
+	return -1;
 }
 
 /* Writes types 100 to 103 and 110 to 115 with range checks; keeps 104 as a relocation. */
-ZC_STUB_STATIC static int
+static int
 toy_apply_fixup(
 	struct as_ctx *ctx,
 	const struct as_fixup *fixup,
 	unsigned char *place,
 	int64_t value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(fixup);
-	ZC_UNUSED_PARAMETER(place);
-	ZC_UNUSED_PARAMETER(value);
+	int64_t minimum;
+	int64_t maximum;
+	unsigned bits;
+	int signed_only;
 
-	ZC_STUB();
+	/* Type 104 stays a relocation whatever its value. */
+	if (fixup->reloc_type == TOY_RELOC_RELKEEP)
+		return 1;
+
+	/* The other types are signed when they are PC-relative and either when absolute. */
+	signed_only = 0;
+	switch (fixup->reloc_type) {
+	case TOY_RELOC_REL32:
+	case TOY_RELOC_PC32:
+	case TOY_RELOC_PC64:
+		signed_only = 1;
+		break;
+
+	case TOY_RELOC_ABS8:
+	case TOY_RELOC_ABS32:
+	case TOY_RELOC_KEEP:
+	case TOY_RELOC_DATA8:
+	case TOY_RELOC_DATA16:
+	case TOY_RELOC_DATA32:
+	case TOY_RELOC_DATA64:
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "toy fixup of an unknown type");
+		break;
+	}
+
+	/* Refuses a value that does not fit the field. */
+	bits = fixup->size * 8;
+	if (bits < 64) {
+		minimum = -((int64_t)1 << (bits - 1));
+		maximum = ((int64_t)1 << bits) - 1;
+		if (signed_only)
+			maximum = ((int64_t)1 << (bits - 1)) - 1;
+		if (value < minimum || value > maximum) {
+			zc_error(as_diag(ctx), as_location(ctx), "value %ld does not fit in %u bytes", (long)value, fixup->size);
+			return -1;
+		}
+	}
+
+	/* Writes the value least significant byte first. */
+	zc_put_le(place, (uint64_t)value, fixup->size);
+
+	/* Succeeded: the field is written. */
 	return 0;
 }
 
-/* Knows no modifier. */
-ZC_STUB_STATIC static unsigned
+/* Knows one modifier, TOY. */
+static unsigned
 toy_modifier(
 	const char *name)
 {
-	ZC_UNUSED_PARAMETER(name);
+	int different;
 
-	ZC_STUB();
+	/* The one name the toy target knows. */
+	different = strcmp(name, "TOY");
+	if (different == 0)
+		return TOY_MODIFIER;
+
+	/* Any other name is no modifier here. */
 	return 0;
 }
 
 /* Handles .toyflag and .toystate. */
-ZC_STUB_STATIC static int
+static int
 toy_directive(
 	struct as_ctx *ctx,
 	const char *name,
 	struct as_lexer *lex)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(lex);
+	struct as_expr value_expr;
+	struct as_expr slot_expr;
+	unsigned char byte;
+	int64_t slot;
+	int64_t total;
+	int different;
+	int accepted;
+	int at_end;
+	int flag_value;
+	int status;
 
-	ZC_STUB();
+	/* .toyflag [value] sets flag bit 1 (to 1 unless a value says 0) and writes the flag as a byte. */
+	different = strcmp(name, "toyflag");
+	if (different == 0) {
+		value_expr.value = 1;
+		at_end = as_lex_at_end(lex);
+		if (!at_end) {
+			status = as_parse_expr(ctx, lex, &value_expr);
+			if (status != 0)
+				return -1;
+		}
+		flag_value = 0;
+		if (value_expr.value != 0)
+			flag_value = 1;
+		as_set_flag(ctx, 1, flag_value);
+		byte = (unsigned char)as_get_flag(ctx, 1);
+		as_emit_bytes(ctx, &byte, 1);
+		return 1;
+	}
+
+	/* .toystate value [, slot] adds the value to a state slot (0 unless named) and writes the slot's low byte. */
+	different = strcmp(name, "toystate");
+	if (different == 0) {
+		status = as_parse_expr(ctx, lex, &value_expr);
+		if (status != 0)
+			return -1;
+		slot = 0;
+		accepted = as_lex_accept(lex, ',');
+		if (accepted) {
+			status = as_parse_expr(ctx, lex, &slot_expr);
+			if (status != 0)
+				return -1;
+			slot = slot_expr.value;
+		}
+		total = as_get_state(ctx, (unsigned)slot) + value_expr.value;
+		as_set_state(ctx, (unsigned)slot, total);
+		byte = (unsigned char)total;
+		as_emit_bytes(ctx, &byte, 1);
+		return 1;
+	}
+
+	/* Any other directive is not the toy target's. */
 	return 0;
 }
 
 /* Returns 110 to 115. */
-ZC_STUB_STATIC static uint32_t
+static uint32_t
 toy_data_reloc(
 	unsigned size,
 	int pc_relative,
 	unsigned modifier)
 {
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(pc_relative);
-	ZC_UNUSED_PARAMETER(modifier);
+	/* No relocation exists for a data value with a modifier. */
+	if (modifier != 0)
+		return 0;
 
-	ZC_STUB();
+	/* A PC-relative data value is 4 or 8 bytes. */
+	if (pc_relative) {
+		if (size == 4)
+			return TOY_RELOC_PC32;
+		if (size == 8)
+			return TOY_RELOC_PC64;
+		return 0;
+	}
+
+	/* An absolute data value is 1, 2, 4 or 8 bytes. */
+	if (size == 1)
+		return TOY_RELOC_DATA8;
+	if (size == 2)
+		return TOY_RELOC_DATA16;
+	if (size == 4)
+		return TOY_RELOC_DATA32;
+	if (size == 8)
+		return TOY_RELOC_DATA64;
+
+	/* Any other size has no relocation. */
 	return 0;
 }
 
 /* Fills code padding with 0xCC. */
-ZC_STUB_STATIC static int
+static int
 toy_fill_code(
 	unsigned char *out,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(size);
+	/* Every padding byte is the same one-byte no-op of the toy target. */
+	memset(out, 0xcc, size);
 
-	ZC_STUB();
+	/* Succeeded: any size can be filled. */
 	return 0;
 }

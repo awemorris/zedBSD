@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kern/clock.h>
+#include <kern/net/wlan-link.h>
 #include <uapi/wlan.h>
 
 #define WLAN_SCAN_DEADLINE_TICKS kern_ms_to_ticks(15000U)
@@ -94,9 +95,24 @@ enum wlan_radio_key_kind {
 #define WLAN_RADIO_CIPHER_NONE 0U
 #define WLAN_RADIO_CIPHER_CCMP 1U
 
-/* The common core owns every protocol value in this request.  The driver
- * copies the frame before returning and may retain only the scalar generation
- * and cookie needed for its later completion report. */
+/*
+ * One frame the common core asks a radio to send.
+ *
+ * The common core owns every protocol value in this request, the sequence
+ * number of a QoS data frame included: it numbers each TID itself.  The one
+ * exception is a driver whose firmware aggregates a TID on a queue that
+ * requires the low bits of the sequence number to match the queue slot (the
+ * first-generation Intel scheduler); such a driver overwrites the sequence
+ * number of that TID's QoS data frames with its slot, and reports the
+ * starting number back in the block-ack report.  The driver copies the frame
+ * before returning and may retain only the scalar generation and cookie
+ * needed for its later completion report.
+ *
+ * deadline_ticks bounds how long the driver may take to accept the frame
+ * (queue it for the hardware), not when the frame must have been sent.
+ * tid is the traffic identifier of a QoS data frame (0-7) and
+ * WLAN_TID_NONE for every other frame.
+ */
 struct wlan_radio_tx_request {
 	uint64_t generation;
 	uint64_t cookie;
@@ -106,7 +122,8 @@ struct wlan_radio_tx_request {
 	enum wlan_radio_frame_class frame_class;
 	uint8_t encrypted;
 	uint8_t key_index;
-	uint8_t reserved[6];
+	uint8_t tid;
+	uint8_t reserved[5];
 	const uint8_t *frame;
 	size_t length;
 };
@@ -124,10 +141,25 @@ struct wlan_radio_key_request {
 	uint8_t key[16];
 };
 
+/*
+ * The reorder information a firmware that reorders aggregates itself
+ * attaches to a received QoS data frame.
+ *
+ * VALID: the firmware placed the frame in one of its block-ack sessions, and
+ * reorder_next is the next sequence number it expects on that TID (every
+ * frame before it may be released).  OLD: the firmware has already released
+ * past this frame, which is to be dropped.  Without VALID the frame belongs
+ * to no session and reorder_next must be zero.
+ */
+#define WLAN_RADIO_REORDER_VALID 0x01U
+#define WLAN_RADIO_REORDER_OLD 0x02U
+
 /* RX reports are bounded thread/poll-context objects.  For a clear frame all
  * security fields are zero.  A CCMP report carries the key generation chosen
  * by the driver, the 48-bit PN decoded from the MPDU, and hardware integrity
- * status; the common core independently validates the in-frame CCMP header. */
+ * status; the common core independently validates the in-frame CCMP header.
+ * reorder_flags and reorder_next carry WLAN_RADIO_REORDER_*; a driver whose
+ * radio does not reorder in firmware leaves both zero. */
 struct wlan_radio_rx_frame {
 	uint64_t generation;
 	uint64_t key_generation;
@@ -140,7 +172,8 @@ struct wlan_radio_rx_frame {
 	uint8_t decrypted;
 	uint8_t key_index;
 	uint8_t integrity_error;
-	uint8_t reserved[3];
+	uint8_t reorder_flags;
+	uint16_t reorder_next;
 };
 
 /* Radio methods run in thread context without the station lock.  Every method
@@ -206,6 +239,39 @@ struct wlan_radio_ops {
 		const struct wlan_fullmac_connect_request *request);
 	int (*ethernet_transmit)(void *context, uint64_t generation,
 		const uint8_t *frame, size_t length);
+	/*
+	 * Optional, SoftMAC only, and used only after the driver registered
+	 * its capabilities with wlan_station_capabilities_set().  Each one
+	 * asks and returns at once without waiting for the firmware; the
+	 * outcome comes later through wlan_station_report_tx_ba() or
+	 * wlan_station_report_rx_ba().  They may be called under the
+	 * station's control gate, like frame_transmit.
+	 *
+	 * link_capabilities_set hands over what the association agreed with
+	 * the access point, right before association_set; the driver copies
+	 * it and uses it in the firmware commands association_set sends.
+	 * rx_ba_start and rx_ba_stop open and close the receive block-ack
+	 * session of a TID the access point asked for (WLAN_RADIO_CAP_RX_BA).
+	 * tx_ba_prepare stops and empties the TID's queue and reports the
+	 * sequence number the session starts at; tx_ba_operational lets the
+	 * firmware aggregate the TID with the window the access point
+	 * accepted; tx_ba_stop tears the session down
+	 * (WLAN_RADIO_CAP_TX_BA_HOST).  At the end of a connection
+	 * generation the driver tears down every session by itself; the
+	 * stops are not called then.
+	 */
+	int (*link_capabilities_set)(void *context, uint64_t generation,
+		const struct wlan_link_capabilities *link,
+		uint64_t deadline_ticks);
+	int (*rx_ba_start)(void *context, uint64_t generation, uint8_t tid,
+		uint16_t start_sequence, uint16_t window,
+		uint64_t deadline_ticks);
+	int (*rx_ba_stop)(void *context, uint64_t generation, uint8_t tid);
+	int (*tx_ba_prepare)(void *context, uint64_t generation, uint8_t tid,
+		uint64_t deadline_ticks);
+	int (*tx_ba_operational)(void *context, uint64_t generation,
+		uint8_t tid, uint16_t window, uint64_t deadline_ticks);
+	int (*tx_ba_stop)(void *context, uint64_t generation, uint8_t tid);
 };
 
 void wlan_core_init(void);
@@ -226,6 +292,19 @@ int wlan_station_attach(struct net_device *device,
  * down.  The input is copied before this call returns. */
 int wlan_station_scan_profile_update(struct wlan_station *station,
 	const struct wlan_scan_profile *scan_profile);
+/*
+ * A SoftMAC driver whose radio supports WMM, HT, VHT, HE, block-ack
+ * sessions or transmit completion tracking describes it here, while the
+ * station is still administratively down; the input is copied before the
+ * call returns.  Every WLAN_RADIO_CAP_* flag needs its optional methods
+ * (RX_BA: rx_ba_start and rx_ba_stop; TX_BA_HOST: the three tx_ba methods;
+ * any capability at all: link_capabilities_set), else EINVAL.  A driver
+ * that never calls it keeps the legacy behaviour: no high-throughput
+ * element, non-QoS data and no block-ack session.  EOPNOTSUPP on a FullMAC
+ * station, EBUSY once the station is up.
+ */
+int wlan_station_capabilities_set(struct wlan_station *station,
+	const struct wlan_radio_capabilities *capabilities);
 int wlan_station_open(struct wlan_station *station);
 /* Close and detach first block new station operations.  EBUSY is a checked
  * join result: an already admitted callback must retire before retry.  A
@@ -311,8 +390,40 @@ int wlan_station_report_scan_error(struct wlan_station *station,
  * reports below return EOPNOTSUPP on a FullMAC station. */
 int wlan_station_report_frame(struct wlan_station *station,
 	const struct wlan_radio_rx_frame *report);
+/*
+ * A station whose radio registered WLAN_RADIO_CAP_TX_DONE holds each data
+ * packet until this report and then gives it back to the network device
+ * (net_device_tx_done); the driver reports every data frame it accepted
+ * exactly once, or leaves the rest to the end of the connection
+ * generation, when the station gives them back itself.  A second report of
+ * the same cookie is ESTALE.
+ */
 int wlan_station_report_tx_complete(struct wlan_station *station,
 	uint64_t generation, uint64_t cookie, int acknowledged, int error);
+/*
+ * The outcome of a block-ack request (tx_ba_prepare, tx_ba_operational,
+ * tx_ba_stop; rx_ba_start).  Poll/thread context; these only latch the
+ * report under the station lock and wake the network worker, which takes
+ * the control gate and continues (sends the ADDBA frame, asks the next
+ * step).  A report of another generation is ESTALE, ENOBUFS when too many
+ * reports wait.  start_sequence is the first sequence number of a PREPARED
+ * report and zero otherwise; error is zero except for FAILED (a receive
+ * report is a bare error: zero when the session is open in firmware).
+ */
+int wlan_station_report_tx_ba(struct wlan_station *station,
+	uint64_t generation, uint8_t tid, enum wlan_ba_report report,
+	uint16_t start_sequence, int error);
+int wlan_station_report_rx_ba(struct wlan_station *station,
+	uint64_t generation, uint8_t tid, int error);
+/*
+ * A firmware that reorders aggregates itself tells, outside any frame, that
+ * every frame of a TID before next_sequence may be released (its own
+ * timeout or a block-ack request of the access point).  Poll/thread
+ * context; the control gate is taken like wlan_station_report_frame, and
+ * the released frames are delivered before it returns.
+ */
+int wlan_station_report_rx_release(struct wlan_station *station,
+	uint64_t generation, uint8_t tid, uint16_t next_sequence);
 /* Poll/thread context, FullMAC only (EOPNOTSUPP on a SoftMAC station).  The
  * control gate is taken; an event of an older generation is ESTALE. */
 int wlan_station_report_fullmac_event(struct wlan_station *station,
@@ -392,6 +503,13 @@ int wlan_station_test_snapshot(struct wlan_station *station,
 	struct wlan_station_test_snapshot *snapshot);
 int wlan_station_test_transmit_eapol(struct wlan_station *station,
 	uint64_t cookie, const uint8_t *frame, size_t length);
+/*
+ * Binds an agreed link to a station seeded with
+ * wlan_station_test_seed_authorized(), as an association with the radio's
+ * registered capabilities would have.
+ */
+int wlan_station_test_seed_link(struct wlan_station *station,
+	const struct wlan_link_capabilities *link);
 #endif
 
 #endif

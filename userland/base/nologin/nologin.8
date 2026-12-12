@@ -1,0 +1,29 @@
+.TH NOLOGIN 8
+.SH NAME
+nologin \- refuse a login
+.SH SYNOPSIS
+\fBnologin\fR
+.SH DESCRIPTION
+\fBnologin\fR is the login shell of an account that must not log in, such as the system accounts of \fI/etc/passwd\fR. When \fBlogin\fR, \fBsu\fR or another program starts it as the account's shell, it writes
+.PP
+.RS
+This account is currently not available.
+.RE
+.PP
+to the standard error, records the attempt in the system log with the facility \fBLOG_AUTH\fR, and exits. It reads no input and ignores its arguments, so a command given to the shell is not run.
+.PP
+\fBsshd\fR refuses an account whose shell is \fI/sbin/nologin\fR or \fI/usr/sbin/nologin\fR before a session starts.
+.SH EXIT STATUS
+.TP
+1
+Always.
+.SH FILES
+.TP
+\fI/etc/passwd\fR
+The accounts and their login shells.
+.SH SEE ALSO
+.BR login (1),
+.BR su (1),
+.BR passwd (5),
+.BR sshd (8),
+.BR syslogd (8)

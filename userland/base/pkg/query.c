@@ -154,6 +154,10 @@ query_info(
 	printf("Origin:    %s\n", meta.origin);
 	printf("Arch:      %s\n", meta.arch);
 	printf("ABI:       %s\n", meta.abi);
+	if (meta.base_abi != 0U)
+		printf("Base ABI:  %u\n", meta.base_abi);
+	else
+		printf("Base ABI:  none\n");
 	printf("Prefix:    %s\n", meta.prefix);
 	printf("Comment:   %s\n", meta.comment);
 	printf("WWW:       %s\n", meta.www);

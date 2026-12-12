@@ -79,9 +79,10 @@ static int radio_fullmac_connect(void *context, const struct wlan_fullmac_connec
 static int radio_ethernet_transmit(void *context, uint64_t generation, const uint8_t *frame, size_t length);
 
 /*
- * The radio operations: the FullMAC method set.  The SoftMAC methods stay
- * NULL, as the WLAN core requires of a radio whose firmware connects by
- * itself.
+ * The radio operations: the FullMAC method set.  The SoftMAC methods and
+ * the optional high-throughput methods after ethernet_transmit stay NULL,
+ * as the WLAN core requires of a radio whose firmware connects by itself
+ * and runs its own block-ack sessions.
  */
 const struct wlan_radio_ops bcm43455_radio_operations = {
 	radio_scan_channel_start,
@@ -99,7 +100,13 @@ const struct wlan_radio_ops bcm43455_radio_operations = {
 	radio_stop_retry,
 	radio_restart,
 	radio_fullmac_connect,
-	radio_ethernet_transmit
+	radio_ethernet_transmit,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL
 };
 
 static int channel_passive(uint32_t channel);

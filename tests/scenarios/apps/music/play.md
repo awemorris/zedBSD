@@ -28,7 +28,7 @@ host の ffmpeg で 8 秒の正弦波の m4a を 2 つ作る（440 Hz と 660 Hz
    確認事項: 曲の終わり。正解: `MUSIC PLAY ended`、`MUSIC ENDED song=1`、`MUSIC STOP song=1`（最後の曲なので止まる）。確認方法: log、撮影。
 6. 操作: Music を開いたまま、user として `mkdir /home/user/Music/AAT/copy && cp /home/user/Music/AAT/01-tone-a.m4a /home/user/Music/AAT/copy/`。
    確認事項: folder の変化（ws177-p020）。正解: 10 秒以内に `MUSIC RESCAN songs=3 albums=2 error=0`（同じ番号の曲が別の folder にあるので別の album）。確認方法: log。
-7. 操作: Music を閉じ、user として `/bin/music /home/user/Music/AAT/02-tone-b.m4a`（Files が `audio/mp4` を開く時の command）。
+7. 操作: Music を閉じ、user として `/usr/bin/music /home/user/Music/AAT/02-tone-b.m4a`（Files が `audio/mp4` を開く時の command）。
    確認事項: file から。正解: `MUSIC FILE song=` と `error=0`、`MUSIC PLAY song=` の同じ番号と `error=0`（6 の copy があるので番号は 1 とは限らない）。確認方法: log。
 
 ## 合格

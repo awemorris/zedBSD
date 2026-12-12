@@ -277,7 +277,8 @@ wlan_wpa2_engine_receive_management(
 		engine->associated = 1U;
 		engine->aid = response.aid;
 		error = engine->ops->association_set(engine->callback_context,
-		    engine->generation, engine->profile.bssid, response.aid);
+		    engine->generation, engine->profile.bssid, response.aid,
+		    frame, length);
 		if (error != 0) {
 			error = fail(engine, error);
 			return error;
@@ -1186,6 +1187,7 @@ profile_valid(
 	    (profile->capability & WPA2_CAPABILITY_IBSS) != 0U ||
 	    profile->listen_interval == 0U ||
 	    profile->initial_sequence > 0x0fffU ||
+	    profile->assoc_elements_length > WLAN_WPA2_ASSOC_ELEMENTS_MAX ||
 	    profile->passphrase == NULL ||
 	    profile->passphrase_length < WLAN_WPA2_PASSPHRASE_MIN ||
 	    profile->passphrase_length > WLAN_WPA2_PASSPHRASE_MAX ||
@@ -1344,7 +1346,9 @@ build_association(
 	    engine->profile.bssid, engine->next_sequence,
 	    engine->profile.capability, engine->profile.listen_interval,
 	    engine->profile.ssid, engine->profile.ssid_length,
-	    engine->profile.rates, engine->profile.rate_count, &length);
+	    engine->profile.rates, engine->profile.rate_count,
+	    engine->profile.assoc_elements,
+	    engine->profile.assoc_elements_length, &length);
 	if (error != 0) {
 		error = fail(engine, error);
 		return error;
