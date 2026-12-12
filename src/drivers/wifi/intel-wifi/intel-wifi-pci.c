@@ -157,6 +157,15 @@
 #define IWIFI_PCIE_DEVICE_CONTROL2_LTR (1U << 10)
 
 /*
+ * The PCI status word of the configuration header, whose error bits (master
+ * abort, target abort, parity) stay set until written back.
+ *
+ * Value referenced: the PCI Local Bus Specification (the Status register at
+ * offset 0x06 of the configuration header).
+ */
+#define IWIFI_PCI_STATUS 0x06U
+
+/*
  * The window through which the host reads the firmware's internal SRAM, and
  * the error tables found there.
  *
@@ -479,6 +488,7 @@ static int iwifi_pci_open_locked(struct iwifi_pci_controller *controller, int re
 static int iwifi_pci_transport_select(struct iwifi_pci_controller *controller);
 static int iwifi_pci_firmware_start_unified(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, struct intel_wifi_protocol_command_table *table, struct intel_wifi_protocol_nvm *nvm, const char **stage);
 static int iwifi_pci_firmware_start_split(struct iwifi_pci_controller *controller, struct drv_dma_device *dma_device, const char **stage);
+static void iwifi_pci_split_load_log(struct iwifi_pci_controller *controller, const struct intel_wifi_gen1_load_trace *trace);
 static void iwifi_pci_reopen_request_locked(struct iwifi_pci_controller *controller);
 static void iwifi_net_close(struct net_device *device);
 static int iwifi_net_transmit(struct net_device *device, struct packet_buf *packet);
@@ -767,6 +777,12 @@ iwifi_pci_attach(
 		error = drv_intel_wifi_pci_mmio_backend_init(
 			&controller->backend, controller->mapping.address,
 			controller->mapping.size);
+	}
+
+	/* The first generation's periphery window takes 20 address bits. */
+	if (error == 0 && model->transport == INTEL_WIFI_TRANS_GEN1) {
+		error = drv_intel_wifi_pci_mmio_backend_narrow_prph(
+			&controller->backend);
 	}
 
 	/* Derives the MMIO profile. */
@@ -6720,6 +6736,71 @@ iwifi_pci_firmware_start_unified(
 }
 
 /*
+ * Logs where a first-generation image load got to: the step, the section and
+ * chunk, the wait that ran out, and after a failure the registers read right
+ * then and the PCI status word, whose error bits stay set over the stop.
+ */
+static void
+iwifi_pci_split_load_log(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_gen1_load_trace *trace)
+{
+	const uint32_t *registers;
+	uint16_t pci_status;
+	int error;
+
+	/* The step and where in the image it was. */
+	kern_logf("intel-wifi: init image load step=%u result=%d section=%u "
+		   "offset=%08x dest=%08x length=%08x chunks=%u wait=%u "
+		   "register=%08x waited=%u bounce=%08x%08x\n",
+		   (unsigned)trace->step,
+		   (int)trace->result,
+		   (unsigned)trace->section,
+		   (unsigned)trace->offset,
+		   (unsigned)trace->destination,
+		   (unsigned)trace->length,
+		   (unsigned)trace->chunks,
+		   (unsigned)trace->wait,
+		   (unsigned)trace->wait_register,
+		   (unsigned)trace->waited_us,
+		   (unsigned)(trace->bounce_address >> 32),
+		   (unsigned)trace->bounce_address);
+
+	/* A load that ended well read no registers. */
+	if (trace->step == INTEL_WIFI_GEN1_LOAD_COMPLETE)
+		return;
+
+	/* The PCI status word; all ones when it cannot be read. */
+	pci_status = 0xffffU;
+	error = drv_pci_device_config_read16(controller->device, IWIFI_PCI_STATUS, &pci_status);
+	if (error != 0)
+		pci_status = 0xffffU;
+
+	/* The registers of the failure. */
+	registers = trace->registers;
+	kern_logf("intel-wifi: init image load registers read=%u held=%u "
+		   "int=%08x mask=%08x fh-int=%08x gp=%08x reset=%08x "
+		   "load-status=%08x tx-config=%08x tx-buffer=%08x "
+		   "tx-status=%08x tx-error=%08x chick=%08x cpu-reset=%08x "
+		   "pci-status=%04x\n",
+		   (unsigned)trace->registers_read,
+		   (unsigned)trace->held_read,
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_INT],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_INT_MASK],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_FH_INT],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_GP_CONTROL],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_RESET],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_LOAD_STATUS],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_CONFIG],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_BUFFER],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_STATUS],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_TX_ERROR],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_LMPM_CHICK],
+		   (unsigned)registers[INTEL_WIFI_GEN1_TRACE_CPU_RESET],
+		   (unsigned)pci_status);
+}
+
+/*
  * Brings up a device with separate initialization and runtime images.  The
  * lifecycle mutex is held by the caller.  *stage names the step that failed.
  *
@@ -6795,13 +6876,17 @@ iwifi_pci_firmware_start_split(
 			   tx_started);
 	}
 
-	/* Takes the transport's record of its last wait. */
+	/* Takes the transport's record of its last wait, which the stop's. */
 	last_wait = 0U;
 	last_register = 0U;
 	if (gen1 != NULL) {
 		last_wait = gen1->last_wait;
 		last_register = gen1->last_register;
 	}
+
+	/* Logs where the image's load got to and the registers of a failure. */
+	if (gen1 != NULL && gen1->load_trace.step != INTEL_WIFI_GEN1_LOAD_NONE)
+		iwifi_pci_split_load_log(controller, &gen1->load_trace);
 
 	/* Logs the secure-boot status of both CPUs. */
 	if (split->cpu_status_valid) {
@@ -6813,7 +6898,7 @@ iwifi_pci_firmware_start_split(
 
 	/* Logs where a run that did not reach the runtime image stopped. */
 	kern_logf("intel-wifi: two-image boot result=%d step=%u "
-		   "other-events=%u wait=%u register=%08x fh=%08x hw=%08x\n",
+		   "other-events=%u stop-wait=%u stop-register=%08x fh=%08x hw=%08x\n",
 		   result,
 		   (unsigned)split->failed_step,
 		   (unsigned)split->other_events,

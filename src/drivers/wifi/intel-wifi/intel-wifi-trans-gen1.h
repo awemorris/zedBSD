@@ -39,6 +39,75 @@
 #define INTEL_WIFI_GEN1_WAIT_FW_CHUNK	3U
 
 /*
+ * The step of a firmware load, for the log of a failure: the NIC
+ * configuration and the receive and transmit registers, the handshake bits and
+ * the load interrupt, the bounce buffer, the CPU reset release, the extended
+ * address range, a chunk's programming, its wait and its acknowledgement, a
+ * section's load status, and a CPU's end of load.
+ */
+#define INTEL_WIFI_GEN1_LOAD_NONE		0U
+#define INTEL_WIFI_GEN1_LOAD_SETUP		1U
+#define INTEL_WIFI_GEN1_LOAD_HANDSHAKE		2U
+#define INTEL_WIFI_GEN1_LOAD_BOUNCE		3U
+#define INTEL_WIFI_GEN1_LOAD_CPU_RESET		4U
+#define INTEL_WIFI_GEN1_LOAD_EXTENDED		5U
+#define INTEL_WIFI_GEN1_LOAD_CHUNK_PROGRAM	6U
+#define INTEL_WIFI_GEN1_LOAD_CHUNK_WAIT		7U
+#define INTEL_WIFI_GEN1_LOAD_CHUNK_ACK		8U
+#define INTEL_WIFI_GEN1_LOAD_SECTION_STATUS	9U
+#define INTEL_WIFI_GEN1_LOAD_CPU_DONE		10U
+#define INTEL_WIFI_GEN1_LOAD_COMPLETE		11U
+
+/*
+ * The registers a failed firmware load reads for the log, in the order of
+ * registers[] in the load trace.
+ */
+#define INTEL_WIFI_GEN1_TRACE_INT		0U
+#define INTEL_WIFI_GEN1_TRACE_INT_MASK		1U
+#define INTEL_WIFI_GEN1_TRACE_FH_INT		2U
+#define INTEL_WIFI_GEN1_TRACE_GP_CONTROL	3U
+#define INTEL_WIFI_GEN1_TRACE_RESET		4U
+#define INTEL_WIFI_GEN1_TRACE_LOAD_STATUS	5U
+#define INTEL_WIFI_GEN1_TRACE_TX_CONFIG		6U
+#define INTEL_WIFI_GEN1_TRACE_TX_BUFFER		7U
+#define INTEL_WIFI_GEN1_TRACE_TX_STATUS		8U
+#define INTEL_WIFI_GEN1_TRACE_TX_ERROR		9U
+#define INTEL_WIFI_GEN1_TRACE_LMPM_CHICK	10U
+#define INTEL_WIFI_GEN1_TRACE_CPU_RESET		11U
+#define INTEL_WIFI_GEN1_TRACE_REGISTERS		12U
+
+/*
+ * Where the last firmware load got to.
+ *
+ * step is the step running (INTEL_WIFI_GEN1_LOAD_*), COMPLETE once the load
+ * ended well; result its transport result.  section is the index of the
+ * section in the image's list, offset, destination and length the chunk
+ * within it; chunks counts the chunks the device took.  wait and
+ * wait_register are the transport's wait that ran out and the register it
+ * read last, and waited_us how long the last chunk was waited for.  After a
+ * failure registers[] holds the values read right then: the CSRs are read
+ * without a hold (registers_read), the FH and periphery registers with one
+ * (held_read), which a device that does not wake leaves unread.
+ * bounce_address is the device address of the bounce buffer.
+ */
+struct intel_wifi_gen1_load_trace {
+	uint32_t step;
+	int32_t result;
+	uint32_t section;
+	uint32_t offset;
+	uint32_t destination;
+	uint32_t length;
+	uint32_t chunks;
+	uint32_t wait;
+	uint32_t wait_register;
+	uint32_t waited_us;
+	uint32_t registers[INTEL_WIFI_GEN1_TRACE_REGISTERS];
+	uint64_t bounce_address;
+	uint8_t registers_read;
+	uint8_t held_read;
+};
+
+/*
  * One transmit queue's host bookkeeping over its TFD ring (256 TFDs): the
  * oldest TFD the device still owns, the next TFD the host fills, and how many
  * TFDs are outstanding.  active is set while the queue may take frames.
@@ -131,7 +200,8 @@ struct intel_wifi_gen1_image {
  * the device reported when the firmware came alive, and
  * scheduler_base_alive the one the ALIVE notification named (they differ
  * only on a broken device; the device's value is used).  alive_done is set
- * once the transmit side runs on the alive firmware.
+ * once the transmit side runs on the alive firmware.  load_trace records
+ * where the last firmware load got to; a stop leaves it as it is.
  */
 struct intel_wifi_trans_gen1 {
 	struct intel_wifi_mmio *mmio;
@@ -139,6 +209,7 @@ struct intel_wifi_trans_gen1 {
 	struct intel_wifi_gen1_dma *dma;
 	uint32_t last_wait;
 	uint32_t last_register;
+	struct intel_wifi_gen1_load_trace load_trace;
 	uint16_t rx_ring_size;
 	uint16_t rx_read;
 	uint16_t rx_write;

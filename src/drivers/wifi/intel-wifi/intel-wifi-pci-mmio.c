@@ -47,6 +47,16 @@
 #define IWIFI_PRPH_ACCESS_FULL_WORD 0x03000000U
 #define IWIFI_PRPH_ADDRESS_MASK 0x00ffffffU
 
+/*
+ * The periphery address bits of the 8000 and 9000 families' window.  Their
+ * periphery registers are named with a 0xa00000 base, which the window does
+ * not take; only the low 20 bits are sent.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-trans.h
+ * (iwl_trans_prph_msk: 0x000fffff before the AX210 family).
+ */
+#define IWIFI_PRPH_ADDRESS_MASK_NARROW 0x000fffffU
+
 /* zedBSD's bounds of the counter that times the busy waits. */
 #define IWIFI_MICROSECONDS_PER_SECOND 1000000ULL
 #define IWIFI_COUNTER_FREQUENCY_MIN_HZ 1000000ULL
@@ -128,10 +138,27 @@ drv_intel_wifi_pci_mmio_backend_init(
 	candidate.counter_frequency_hz = frequency_hz;
 	candidate.counter_origin = origin_counter;
 	candidate.last_counter = origin_counter;
+	candidate.prph_address_mask = IWIFI_PRPH_ADDRESS_MASK;
 	candidate.counter_ready = 1U;
 	*backend = candidate;
 
 	/* Succeeded: the backend is ready for the MMIO layer. */
+	return 0;
+}
+
+/*
+ * Narrows the periphery addresses a bound backend sends to 20 bits.
+ */
+int
+drv_intel_wifi_pci_mmio_backend_narrow_prph(
+	struct intel_wifi_pci_mmio_backend *backend)
+{
+	/* Refuses a backend that is not bound. */
+	if (backend == NULL || backend->registers == NULL)
+		return EINVAL;
+
+	/* Succeeded: later accesses send the low 20 bits. */
+	backend->prph_address_mask = IWIFI_PRPH_ADDRESS_MASK_NARROW;
 	return 0;
 }
 
@@ -295,7 +322,8 @@ iwifi_backend_prph_read32(
 
 	/* Selects the register and the full-word access. */
 	error = iwifi_backend_csr_write32(backend, IWIFI_CSR_PRPH_READ_ADDRESS,
-					  address | IWIFI_PRPH_ACCESS_FULL_WORD);
+					  (address & backend->prph_address_mask) |
+					  IWIFI_PRPH_ACCESS_FULL_WORD);
 	if (error != 0)
 		return error;
 
@@ -329,7 +357,8 @@ iwifi_backend_prph_write32(
 	/* Selects the register and the full-word access. */
 	error = iwifi_backend_csr_write32(backend,
 					  IWIFI_CSR_PRPH_WRITE_ADDRESS,
-					  address | IWIFI_PRPH_ACCESS_FULL_WORD);
+					  (address & backend->prph_address_mask) |
+					  IWIFI_PRPH_ACCESS_FULL_WORD);
 	if (error != 0)
 		return error;
 

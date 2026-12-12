@@ -304,12 +304,14 @@
 /*
  * A transmit channel's configuration and buffer status, 0x20 apart; the TX
  * chicken bits (scheduler auto-retry bit 1) and the idle status of every
- * channel (channel n idle at bit 16 + n).
+ * channel (channel n idle at bit 16 + n), and the error status of every
+ * channel.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-fh.h
  * (FH_TCSR_CHNL_TX_CONFIG_REG, FH_TCSR_CHNL_TX_BUF_STS_REG, the
  * FH_TCSR_TX_CONFIG_REG_VAL_* values, FH_TX_CHICKEN_BITS_REG,
- * FH_TX_CHICKEN_BITS_SCD_AUTO_RETRY_EN and FH_TSSR_TX_STATUS_REG).
+ * FH_TX_CHICKEN_BITS_SCD_AUTO_RETRY_EN, FH_TSSR_TX_STATUS_REG and
+ * FH_TSSR_TX_ERROR_REG).
  */
 #define INTEL_WIFI_GEN1_TX_CONFIG(channel)	(0x1d00U + 0x20U * (channel))
 #define INTEL_WIFI_GEN1_TX_BUFFER_STATUS(channel) (0x1d08U + 0x20U * (channel))
@@ -320,6 +322,7 @@
 #define INTEL_WIFI_GEN1_TX_CHICKEN_AUTO_RETRY	0x00000002U
 #define INTEL_WIFI_GEN1_TX_STATUS		0x1eb0U
 #define INTEL_WIFI_GEN1_TX_CHANNELS_IDLE	0x00ff0000U
+#define INTEL_WIFI_GEN1_TX_ERROR		0x1eb8U
 
 /*
  * PRPH: the CPU reset release (bit 24).

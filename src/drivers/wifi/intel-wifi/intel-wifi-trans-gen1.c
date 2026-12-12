@@ -123,6 +123,8 @@ static int iwifi_gen1_load_section(struct intel_wifi_trans_gen1 *gen1, const str
 static int iwifi_gen1_load_chunk(struct intel_wifi_trans_gen1 *gen1, uint32_t destination, size_t length);
 static int iwifi_gen1_image_valid(const struct intel_wifi_gen1_image *image);
 static int iwifi_gen1_section_is_mark(const struct intel_wifi_section *section);
+static void iwifi_gen1_trace_end(struct intel_wifi_trans_gen1 *gen1, int result);
+static void iwifi_gen1_trace_registers(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_periodic(struct intel_wifi_trans_gen1 *gen1, uint32_t value);
 static int iwifi_gen1_scheduler_start(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_command_queue_start(struct intel_wifi_trans_gen1 *gen1);
@@ -346,8 +348,10 @@ drv_intel_wifi_trans_gen1_load_firmware(
 		return INTEL_WIFI_TRANS_ORDER;
 	}
 	gen1->last_wait = INTEL_WIFI_GEN1_WAIT_NONE;
+	kern_memset(&gen1->load_trace, 0, sizeof(gen1->load_trace));
 
 	/* Nothing pending; the NIC configuration, receive and transmit sides. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_SETUP;
 	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT, 0xffffffffU);
 	if (result == INTEL_WIFI_TRANS_OK && gen1->device->nic_config)
 		result = iwifi_gen1_nic_config(gen1, image->phy_config);
@@ -358,10 +362,13 @@ drv_intel_wifi_trans_gen1_load_firmware(
 	if (result == INTEL_WIFI_TRANS_OK)
 		result = iwifi_gen1_csr_update_held(gen1, INTEL_WIFI_GEN1_SHADOW_CONTROL,
 						    INTEL_WIFI_GEN1_SHADOW_CONTROL_ALL, 0U);
-	if (result != INTEL_WIFI_TRANS_OK)
+	if (result != INTEL_WIFI_TRANS_OK) {
+		iwifi_gen1_trace_end(gen1, result);
 		return result;
+	}
 
 	/* Clears the radio and command handshakes; only the chunk interrupt. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_HANDSHAKE;
 	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_DRIVER_FLAGS_CLEAR,
 						     INTEL_WIFI_GEN1_DRIVER_FLAG_SW_RF_KILL);
 	if (result == INTEL_WIFI_TRANS_OK)
@@ -377,15 +384,22 @@ drv_intel_wifi_trans_gen1_load_firmware(
 	if (result == INTEL_WIFI_TRANS_OK)
 		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_DRIVER_FLAGS_CLEAR,
 							     INTEL_WIFI_GEN1_DRIVER_FLAG_SW_RF_KILL);
-	if (result != INTEL_WIFI_TRANS_OK)
+	if (result != INTEL_WIFI_TRANS_OK) {
+		iwifi_gen1_trace_end(gen1, result);
 		return result;
+	}
 
 	/* Takes the bounce buffer for the load. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_BOUNCE;
 	result = drv_intel_wifi_gen1_dma_bounce_allocate(gen1->dma);
-	if (result != INTEL_WIFI_TRANS_OK)
+	if (result != INTEL_WIFI_TRANS_OK) {
+		iwifi_gen1_trace_end(gen1, result);
 		return result;
+	}
+	gen1->load_trace.bounce_address = gen1->dma->bounce.device_address;
 
 	/* Marks the power state for debugging and releases the CPU from reset. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_CPU_RESET;
 	result = iwifi_gen1_prph_write_held(gen1, INTEL_WIFI_GEN1_PRPH_WFPM_GP2,
 					    INTEL_WIFI_GEN1_PRPH_WFPM_GP2_VALUE);
 	if (result == INTEL_WIFI_TRANS_OK)
@@ -401,6 +415,9 @@ drv_intel_wifi_trans_gen1_load_firmware(
 		result = iwifi_gen1_load_cpu(gen1, image, &next,
 					     IWIFI_GEN1_LOAD_STATUS_CPU2_SHIFT);
 	}
+
+	/* Records where the load ended, with the registers of a failure. */
+	iwifi_gen1_trace_end(gen1, result);
 
 	/* The bounce buffer goes once the device no longer reads it. */
 	if (result == INTEL_WIFI_TRANS_OK || gen1->last_wait != INTEL_WIFI_GEN1_WAIT_FW_CHUNK)
@@ -1204,11 +1221,13 @@ iwifi_gen1_load_cpu(
 			break;
 
 		/* Copies the section. */
+		gen1->load_trace.section = (uint32_t)*next;
 		result = iwifi_gen1_load_section(gen1, image, section);
 		if (result != INTEL_WIFI_TRANS_OK)
 			return result;
 
 		/* Tells the firmware the section arrived. */
+		gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_SECTION_STATUS;
 		result = iwifi_gen1_csr_update_held(gen1, INTEL_WIFI_GEN1_LOAD_STATUS,
 						    number << shift, 0U);
 		if (result != INTEL_WIFI_TRANS_OK)
@@ -1218,6 +1237,7 @@ iwifi_gen1_load_cpu(
 	}
 
 	/* The interrupts of the running firmware, and the end of the CPU's load. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_CPU_DONE;
 	result = drv_intel_wifi_trans_gen1_enable_interrupts(gen1, 1);
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
@@ -1258,9 +1278,13 @@ iwifi_gen1_load_section(
 		destination = section->destination + (uint32_t)offset;
 		extended = destination >= INTEL_WIFI_GEN1_EXTENDED_FIRST &&
 			   destination <= INTEL_WIFI_GEN1_EXTENDED_LAST;
+		gen1->load_trace.offset = (uint32_t)offset;
+		gen1->load_trace.destination = destination;
+		gen1->load_trace.length = (uint32_t)length;
 
 		/* Opens the extended address range. */
 		if (extended) {
+			gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_EXTENDED;
 			result = iwifi_gen1_prph_update_held(gen1, INTEL_WIFI_GEN1_PRPH_LMPM_CHICK,
 							     INTEL_WIFI_GEN1_PRPH_EXTENDED_ADDRESS, 0U);
 			if (result != INTEL_WIFI_TRANS_OK)
@@ -1273,6 +1297,8 @@ iwifi_gen1_load_section(
 		result = iwifi_gen1_load_chunk(gen1, destination, length);
 
 		/* Closes the range again, even after a failed chunk. */
+		if (extended && result == INTEL_WIFI_TRANS_OK)
+			gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_EXTENDED;
 		if (extended) {
 			iwifi_gen1_remember(&result,
 					    iwifi_gen1_prph_update_held(gen1,
@@ -1308,6 +1334,8 @@ iwifi_gen1_load_chunk(
 	int result;
 
 	/* Programs the channel with the device held awake. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_CHUNK_PROGRAM;
+	gen1->load_trace.waited_us = 0U;
 	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
 	if (result != INTEL_WIFI_MMIO_OK)
 		return drv_intel_wifi_trans_gen1_from_mmio(result);
@@ -1340,8 +1368,10 @@ iwifi_gen1_load_chunk(
 		return release_result;
 
 	/* Waits for the channel's interrupt cause. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_CHUNK_WAIT;
 	waited = 0U;
 	for (;;) {
+		gen1->load_trace.waited_us = waited;
 		result = drv_intel_wifi_trans_gen1_csr_read(gen1, INTEL_WIFI_GEN1_INT, &cause);
 		if (result != INTEL_WIFI_TRANS_OK)
 			return result;
@@ -1360,12 +1390,18 @@ iwifi_gen1_load_chunk(
 	}
 
 	/* Acknowledges the channel and the cause. */
+	gen1->load_trace.step = INTEL_WIFI_GEN1_LOAD_CHUNK_ACK;
 	result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_FH_INT,
 						     INTEL_WIFI_GEN1_FH_INT_TX_CHANNELS);
+	if (result == INTEL_WIFI_TRANS_OK)
+		result = drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT,
+							     INTEL_WIFI_GEN1_INT_FH_TX);
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
-	return drv_intel_wifi_trans_gen1_csr_write(gen1, INTEL_WIFI_GEN1_INT,
-						   INTEL_WIFI_GEN1_INT_FH_TX);
+
+	/* Succeeded: the device took the chunk. */
+	gen1->load_trace.chunks++;
+	return INTEL_WIFI_TRANS_OK;
 }
 
 /* Tells whether every section of an image lies within its file. */
@@ -1398,6 +1434,94 @@ iwifi_gen1_section_is_mark(
 {
 	return section->destination == INTEL_WIFI_UPPER_CPU_IMAGE_MARK ||
 	       section->destination == INTEL_WIFI_PAGED_IMAGE_MARK;
+}
+
+/*
+ * Records the end of a firmware load: the result, and after a failure the
+ * wait that ran out and the registers read right then, before a stop changes
+ * them.
+ */
+static void
+iwifi_gen1_trace_end(
+	struct intel_wifi_trans_gen1 *gen1,
+	int result)
+{
+	struct intel_wifi_gen1_load_trace *trace;
+
+	/* A load that ended well. */
+	trace = &gen1->load_trace;
+	trace->result = (int32_t)result;
+	if (result == INTEL_WIFI_TRANS_OK) {
+		trace->step = INTEL_WIFI_GEN1_LOAD_COMPLETE;
+		return;
+	}
+
+	/* The wait that ran out, and the registers. */
+	trace->wait = gen1->last_wait;
+	trace->wait_register = gen1->last_register;
+	iwifi_gen1_trace_registers(gen1);
+}
+
+/*
+ * Reads the registers of a failed load for the log: the CSRs directly, the FH
+ * and periphery registers with the device held awake.  A register that cannot
+ * be read is left 0 and its group unmarked.
+ */
+static void
+iwifi_gen1_trace_registers(
+	struct intel_wifi_trans_gen1 *gen1)
+{
+	static const uint32_t csr[] = {
+		INTEL_WIFI_GEN1_INT,
+		INTEL_WIFI_GEN1_INT_MASK,
+		INTEL_WIFI_GEN1_FH_INT,
+		INTEL_WIFI_GEN1_GP_CONTROL,
+		INTEL_WIFI_GEN1_RESET
+	};
+	static const uint32_t fh[] = {
+		INTEL_WIFI_GEN1_LOAD_STATUS,
+		INTEL_WIFI_GEN1_TX_CONFIG(INTEL_WIFI_GEN1_SERVICE_CHANNEL),
+		INTEL_WIFI_GEN1_TX_BUFFER_STATUS(INTEL_WIFI_GEN1_SERVICE_CHANNEL),
+		INTEL_WIFI_GEN1_TX_STATUS,
+		INTEL_WIFI_GEN1_TX_ERROR
+	};
+	struct intel_wifi_gen1_load_trace *trace;
+	uint32_t *value;
+	unsigned index;
+	int release_result;
+	int result;
+
+	/* The CSRs answer without a hold. */
+	trace = &gen1->load_trace;
+	result = INTEL_WIFI_TRANS_OK;
+	for (index = 0U; index < sizeof(csr) / sizeof(csr[0]); index++) {
+		value = &trace->registers[INTEL_WIFI_GEN1_TRACE_INT + index];
+		iwifi_gen1_remember(&result, drv_intel_wifi_trans_gen1_csr_read(gen1, csr[index], value));
+	}
+	if (result == INTEL_WIFI_TRANS_OK)
+		trace->registers_read = 1U;
+
+	/* The FH and periphery registers need the device awake. */
+	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return;
+	result = INTEL_WIFI_TRANS_OK;
+	for (index = 0U; index < sizeof(fh) / sizeof(fh[0]); index++) {
+		value = &trace->registers[INTEL_WIFI_GEN1_TRACE_LOAD_STATUS + index];
+		iwifi_gen1_remember(&result, drv_intel_wifi_trans_gen1_csr_read(gen1, fh[index], value));
+	}
+	value = &trace->registers[INTEL_WIFI_GEN1_TRACE_LMPM_CHICK];
+	iwifi_gen1_remember(&result,
+			    drv_intel_wifi_trans_gen1_from_mmio(drv_intel_wifi_mmio_prph_read32(gen1->mmio, INTEL_WIFI_GEN1_PRPH_LMPM_CHICK, value)));
+	value = &trace->registers[INTEL_WIFI_GEN1_TRACE_CPU_RESET];
+	iwifi_gen1_remember(&result,
+			    drv_intel_wifi_trans_gen1_from_mmio(drv_intel_wifi_mmio_prph_read32(gen1->mmio, INTEL_WIFI_GEN1_PRPH_CPU_RESET, value)));
+
+	/* Lets the device sleep again. */
+	release_result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	iwifi_gen1_remember(&result, drv_intel_wifi_trans_gen1_from_mmio(release_result));
+	if (result == INTEL_WIFI_TRANS_OK)
+		trace->held_read = 1U;
 }
 
 /*
