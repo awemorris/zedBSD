@@ -1,0 +1,84 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Running the executor's batches (see vk-batch.h).
+ *
+ * The executor is synchronous: a batch is a job of the session's render
+ * context, submitted and waited for before the stream's next command is
+ * decoded.  Every job of a context runs in submission order, so the
+ * markers and supervised jobs the session submits later come after it.
+ */
+
+#include "vk-batch.h"
+#include "vk-internal.h"
+#include "../session.h"
+
+#include <uapi/errno.h>
+#include <stdint.h>
+
+/*
+ * How long a batch may take, in milliseconds, before the executor stops
+ * waiting.  The GT's own hang detection resets a context whose job runs
+ * away; the executor's bound only keeps a stream from waiting forever.
+ */
+#define XE_VK_BATCH_WAIT_MS		10000U
+
+/*
+ * Runs a finished batch on the session's render context and waits for it.
+ */
+int
+drv_xe_gfx_batch_run(
+	struct xe_vk_session *session,
+	uint64_t batch_address)
+{
+	struct xe_session *gpu;
+	struct xe_context *context;
+	uint32_t seqno;
+	unsigned slot;
+	int error;
+
+	gpu = session->gpu;
+
+	/* A stopping session or a failed device runs nothing new. */
+	if (gpu->stopping != 0U)
+		return gpu->stop_error != 0 ? gpu->stop_error : EIO;
+	if (gpu->device->recovery.failed != 0U)
+		return ENODEV;
+
+	/* The render context, made at the session's first job. */
+	error = drv_xe_session_context(gpu, XE_SESSION_RENDER, &context);
+	if (error != 0)
+		return error;
+
+	/* A GT under reset or a failed device takes no work. */
+	error = drv_xe_submission_admit(context->engine->gt);
+	if (error != 0)
+		return error;
+
+	/* A slot, then the job that starts the batch. */
+	error = drv_xe_context_reserve(context, &slot);
+	if (error != 0)
+		return error;
+
+	error = drv_xe_context_submit(context, slot, NULL, 0U, batch_address, NULL, &seqno);
+	if (error != 0) {
+		drv_xe_context_unreserve(context, slot);
+		return error;
+	}
+
+	/* Counts the batch handed to the GPU. */
+	session->gpu_sends++;
+
+	/* Waits for the job; a context that failed reports its error. */
+	error = drv_xe_context_wait(context, seqno, XE_VK_BATCH_WAIT_MS);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the batch's work is done and visible. */
+	return 0;
+}
