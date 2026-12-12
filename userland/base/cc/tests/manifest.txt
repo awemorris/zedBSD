@@ -54,6 +54,7 @@ fe/fe_sema.c
 fe/fe_stmt.c
 fe/fe_tok.c
 fe/fe_type.c
+i386/i386.h
 ir/ir.h
 ir/ir_core.c
 ir/ir_interp.c
