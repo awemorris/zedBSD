@@ -27,43 +27,76 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
+
 static int is_const_object(const struct fe_type *type);
 static int image_is_zero(const struct zc_buf *image);
-ZC_STUB_STATIC static struct ir_block *current_block(struct fe_irgen *gen);
-ZC_STUB_STATIC static ir_vreg new_vreg(struct fe_irgen *gen, enum ir_type type);
-ZC_STUB_STATIC static struct ir_inst *emit(struct fe_irgen *gen, enum ir_op op, enum ir_type type);
-ZC_STUB_STATIC static void emit_copy_to(struct fe_irgen *gen, ir_vreg target, enum ir_type type, struct ir_operand value);
-ZC_STUB_STATIC static ir_vreg emit_const(struct fe_irgen *gen, enum ir_type type, uint64_t low, uint64_t high);
-ZC_STUB_STATIC static ir_vreg emit_load(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type);
-ZC_STUB_STATIC static void emit_store(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct ir_operand value);
-ZC_STUB_STATIC static struct ir_operand address_operand(struct fe_irgen *gen, const struct fe_value *address);
-ZC_STUB_STATIC static ir_vreg convert_scalar(struct fe_irgen *gen, struct ir_operand value, const struct fe_type *from, const struct fe_type *to);
-ZC_STUB_STATIC static int gen_ident(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_constant(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_string(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_convert(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_unary(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_binary(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_pointer_arith(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_compare(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_logical(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_conditional(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_assign(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_compound_assign(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_incdec(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_member(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_call(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_va(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static ir_vreg bitfield_read(struct fe_irgen *gen, const struct fe_value *field);
-ZC_STUB_STATIC static ir_vreg bitfield_write(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
-ZC_STUB_STATIC static uint32_t local_slot(struct fe_irgen *gen, struct fe_symbol *symbol);
-ZC_STUB_STATIC static uint32_t temporary_slot(struct fe_irgen *gen, uint64_t size, unsigned align);
-ZC_STUB_STATIC static void copy_aggregate(struct fe_irgen *gen, struct ir_operand destination, struct ir_operand source, uint64_t size, unsigned align, int is_volatile);
-ZC_STUB_STATIC static int gen_function_entry(struct fe_irgen *gen);
-ZC_STUB_STATIC static void gen_function_exit(struct fe_irgen *gen);
-ZC_STUB_STATIC static int gen_compound(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static int gen_local_declaration(struct fe_irgen *gen, const struct fe_local_decl *decl);
-ZC_STUB_STATIC static int gen_return(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static void set_none(struct fe_value *value);
+static void set_scalar(struct fe_value *value, enum ir_type type, struct ir_operand operand);
+static void set_address(struct fe_value *value, struct ir_operand operand, enum ir_type type, int64_t offset, unsigned align, int is_volatile);
+static unsigned reduce_align(unsigned align, int64_t offset);
+static int type_is_volatile(const struct fe_type *type);
+static int lvalue_is_volatile(const struct fe_expr *expr);
+static int is_float_type(const struct fe_type *type);
+static enum ir_ext ext_of(struct fe_ctx *ctx, const struct fe_type *type);
+static enum zc_fp_format format_of(struct fe_ctx *ctx, const struct fe_type *type);
+static struct ir_operand immediate(enum ir_type type, uint64_t bits);
+static struct ir_block *current_block(struct fe_irgen *gen);
+static struct ir_block *new_block(struct fe_irgen *gen);
+static void start_block(struct fe_irgen *gen, struct ir_block *block);
+static ir_vreg new_vreg(struct fe_irgen *gen, enum ir_type type);
+static struct ir_inst *emit(struct fe_irgen *gen, enum ir_op op, enum ir_type type);
+static void emit_copy_to(struct fe_irgen *gen, ir_vreg target, enum ir_type type, struct ir_operand value);
+static ir_vreg emit_const(struct fe_irgen *gen, enum ir_type type, uint64_t low, uint64_t high);
+static ir_vreg emit_load(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type);
+static void emit_store(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct ir_operand value);
+static struct ir_operand memory_address(struct fe_irgen *gen, struct ir_operand base, int64_t offset);
+static struct ir_operand address_operand(struct fe_irgen *gen, const struct fe_value *address);
+static struct ir_operand emit_slot_address(struct fe_irgen *gen, uint32_t slot);
+static struct ir_operand emit_global_address(struct fe_irgen *gen, uint32_t symbol, int64_t offset);
+static struct ir_operand emit_unary_op(struct fe_irgen *gen, enum ir_op op, enum ir_type type, struct ir_operand operand);
+static struct ir_operand emit_binary(struct fe_irgen *gen, enum ir_op op, enum ir_type type, struct ir_operand left, struct ir_operand right);
+static struct ir_operand emit_compare(struct fe_irgen *gen, enum ir_op op, enum ir_cond cond, enum ir_type type, struct ir_operand left, struct ir_operand right);
+static struct ir_operand emit_convert(struct fe_irgen *gen, enum ir_op op, enum ir_type to, enum ir_type from, struct ir_operand operand);
+static struct ir_operand float_constant(struct fe_irgen *gen, const struct fe_type *type, const struct zc_fp *fp);
+static struct ir_operand float_one(struct fe_irgen *gen, const struct fe_type *type);
+static struct ir_operand convert_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *from, const struct fe_type *to);
+static struct ir_operand truth_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *type);
+static struct ir_operand arithmetic_operation(struct fe_irgen *gen, enum fe_punct op, const struct fe_type *type, struct ir_operand left, struct ir_operand right);
+static uint64_t pointee_size(struct fe_irgen *gen, const struct fe_type *pointer_type);
+static struct ir_operand scale_index(struct fe_irgen *gen, struct ir_operand index, const struct fe_type *index_type, uint64_t size);
+static struct ir_operand read_lvalue(struct fe_irgen *gen, const struct fe_value *lvalue);
+static struct ir_operand write_lvalue(struct fe_irgen *gen, const struct fe_value *lvalue, struct ir_operand operand);
+static uint32_t local_slot(struct fe_irgen *gen, struct fe_symbol *symbol);
+static uint32_t temporary_slot(struct fe_irgen *gen, uint64_t size, unsigned align);
+static void copy_aggregate(struct fe_irgen *gen, struct ir_operand destination, struct ir_operand source, uint64_t size, unsigned align, int is_volatile);
+static int gen_ident(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_constant(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_string(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_convert(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_function_value(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_unary(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_binary(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_pointer_arith(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static enum ir_cond compare_condition(enum fe_punct op, int is_float, int is_signed);
+static int gen_compare(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_logical(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_conditional(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_assign(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_compound_assign(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_incdec(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_member(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_call(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int list_address(struct fe_irgen *gen, const struct fe_expr *list, struct ir_operand *address);
+static int gen_va(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static ir_vreg bitfield_read(struct fe_irgen *gen, const struct fe_value *field);
+static ir_vreg bitfield_write(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
+static int gen_expression_statement(struct fe_irgen *gen, const struct fe_expr *expr);
+static int gen_function_entry(struct fe_irgen *gen);
+static void gen_function_exit(struct fe_irgen *gen);
+static int gen_compound(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_local_declaration(struct fe_irgen *gen, const struct fe_local_decl *decl);
+static int gen_return(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static ir_vreg convert_scalar(struct fe_irgen *gen, struct ir_operand value, const struct fe_type *from, const struct fe_type *to);
 ZC_STUB_STATIC static int gen_if(struct fe_irgen *gen, const struct fe_stmt *stmt);
 ZC_STUB_STATIC static int gen_while(struct fe_irgen *gen, const struct fe_stmt *stmt);
 ZC_STUB_STATIC static int gen_do(struct fe_irgen *gen, const struct fe_stmt *stmt);
@@ -299,8 +332,13 @@ fe_irgen_object(
 	return 0;
 }
 
+
 /*
- * Whole function; 0 / -1.
+ * Generates the IR of a whole function: 0, or -1 after a diagnostic.
+ *
+ * The parameters are stored into frame slots, the body is generated
+ * statement by statement, and a body that can fall off its end gets the
+ * return the language implies.
  */
 int
 fe_irgen_function(
@@ -308,16 +346,87 @@ fe_irgen_function(
 	struct fe_symbol *symbol,
 	struct fe_function *function)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(function);
+	struct fe_irgen gen;
+	const struct fe_type *return_type;
+	const struct fe_func_info *info;
+	const struct ir_agg *return_agg;
+	enum ir_type ir_return;
+	struct ir_block *entry;
+	uint32_t number;
+	unsigned long errors_before;
+	int variadic;
+	int status;
+	int failed;
 
-	ZC_STUB();
-	return -1;
+	/* The state of the function being generated starts empty. */
+	memset(&gen, 0, sizeof(gen));
+	gen.ctx = ctx;
+	gen.module = ctx->module;
+	gen.function = function;
+	zc_vec_init(&gen.break_blocks, sizeof(struct ir_block *));
+	zc_vec_init(&gen.continue_blocks, sizeof(struct ir_block *));
+	errors_before = ctx->diag->error_count;
+
+	/* The signature: what the function returns and whether it takes a variable list. */
+	return_type = function->type->base;
+	info = function->type->func;
+	variadic = 0;
+	if (info != NULL && info->variadic != 0)
+		variadic = 1;
+
+	ir_return = fe_type_ir(ctx, return_type);
+	return_agg = NULL;
+	if (ir_return == IR_BLK)
+		return_agg = fe_type_agg(ctx, return_type);
+
+	/* The module symbol gets its body, and the return value its extension rule. */
+	number = fe_irgen_symbol(ctx, symbol);
+	gen.func = ir_func_new(ctx->module, number, ir_return, return_agg, variadic);
+	gen.func->ret_ext = ext_of(ctx, return_type);
+	gen.func->calls_alloca = function->calls_alloca;
+
+	/* The entry block takes the parameters and then the body. */
+	ir_builder_init(&gen.builder, ctx->module, gen.func);
+	entry = ir_block_new(gen.func);
+	ir_builder_set_block(&gen.builder, entry);
+
+	failed = 0;
+	status = gen_function_entry(&gen);
+	if (status != 0)
+		failed = 1;
+
+	/* Generates the body. */
+	if (failed == 0 && function->body != NULL) {
+		status = fe_irgen_stmt(&gen, function->body);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* A body that reaches its end returns the value the language implies. */
+	if (failed == 0 && gen.builder.block != NULL)
+		gen_function_exit(&gen);
+
+	zc_vec_free(&gen.break_blocks);
+	zc_vec_free(&gen.continue_blocks);
+
+	/* Reports a diagnostic raised while generating as a failure. */
+	if (ctx->diag->error_count != errors_before)
+		failed = 1;
+
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the function has its body. */
+	return 0;
 }
 
 /*
- * Value as written (lvalue stays ADDRESS).
+ * Generates an expression as it is written: an lvalue stays an address.
+ *
+ * Constants, arithmetic and calls give a scalar value, an object or a
+ * member gives the address of its storage, a bit-field gives the address of
+ * its unit with the bits, a structure value gives the address of its copy,
+ * and a void expression gives nothing.
  */
 int
 fe_irgen_expr(
@@ -325,16 +434,150 @@ fe_irgen_expr(
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_value discarded;
+	int status;
 
-	ZC_STUB();
+	/* The instructions made for the node carry its place in the source. */
+	gen->builder.loc = expr->loc;
+	set_none(value);
+
+	/* Chooses the generator by the kind of node. */
+	switch (expr->kind) {
+	case FE_E_INT:
+	case FE_E_FLOAT:
+		status = gen_constant(gen, expr, value);
+		break;
+
+	case FE_E_STRING:
+		status = gen_string(gen, expr, value);
+		break;
+
+	case FE_E_IDENT:
+		status = gen_ident(gen, expr, value);
+		break;
+
+	case FE_E_CALL:
+		status = gen_call(gen, expr, value);
+		break;
+
+	case FE_E_MEMBER:
+	case FE_E_ARROW:
+		status = gen_member(gen, expr, value);
+		break;
+
+	case FE_E_POST_INC:
+	case FE_E_POST_DEC:
+	case FE_E_PRE_INC:
+	case FE_E_PRE_DEC:
+		status = gen_incdec(gen, expr, value);
+		break;
+
+	case FE_E_ADDR:
+	case FE_E_DEREF:
+	case FE_E_POS:
+	case FE_E_NEG:
+	case FE_E_BITNOT:
+	case FE_E_NOT:
+		status = gen_unary(gen, expr, value);
+		break;
+
+	case FE_E_CAST:
+	case FE_E_CONVERT:
+		status = gen_convert(gen, expr, value);
+		break;
+
+	case FE_E_BINARY:
+		/* The operator decides between arithmetic, pointer arithmetic and comparison. */
+		switch (expr->op) {
+		case FE_P_LT:
+		case FE_P_GT:
+		case FE_P_LE:
+		case FE_P_GE:
+		case FE_P_EQ:
+		case FE_P_NE:
+			status = gen_compare(gen, expr, value);
+			break;
+
+		case FE_P_PLUS:
+		case FE_P_MINUS:
+			if (expr->left->type->kind == FE_TY_POINTER || expr->right->type->kind == FE_TY_POINTER)
+				status = gen_pointer_arith(gen, expr, value);
+			else
+				status = gen_binary(gen, expr, value);
+
+			break;
+
+		default:
+			status = gen_binary(gen, expr, value);
+			break;
+		}
+
+		break;
+
+	case FE_E_ANDAND:
+	case FE_E_OROR:
+		status = gen_logical(gen, expr, value);
+		break;
+
+	case FE_E_COND:
+		status = gen_conditional(gen, expr, value);
+		break;
+
+	case FE_E_ASSIGN:
+		status = gen_assign(gen, expr, value);
+		break;
+
+	case FE_E_COMPOUND:
+		status = gen_compound_assign(gen, expr, value);
+		break;
+
+	case FE_E_COMMA:
+		/* The left value is only evaluated; the right one is the value of the pair. */
+		status = fe_irgen_expr(gen, expr->left, &discarded);
+		if (status == 0)
+			status = fe_irgen_expr(gen, expr->right, value);
+
+		break;
+
+	case FE_E_VA_START:
+	case FE_E_VA_ARG:
+	case FE_E_VA_END:
+	case FE_E_VA_COPY:
+		status = gen_va(gen, expr, value);
+		break;
+
+	case FE_E_BUILTIN_CALL:
+		status = fe_builtin_irgen(gen, expr, value);
+		break;
+
+	case FE_E_COMPOUND_LITERAL:
+		status = gen_compound_literal(gen, expr, value);
+		break;
+
+	case FE_E_FUNC_NAME:
+		status = gen_func_name(gen, expr, value);
+		break;
+
+	default:
+		/* The typing folded sizeof, offsetof and the rest into constants, and rewrote a subscript as a dereference. */
+		zc_internal_error(__FILE__, __LINE__, "an expression node the code generator does not know");
+		status = -1;
+		break;
+	}
+
+	/* Reports whether the node was generated. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the expression. */
 	return 0;
 }
 
 /*
- * Loads lvalues: SCALAR, or ADDRESS for aggregates.
+ * Generates an expression for its value: an lvalue is read.
+ *
+ * A scalar object or bit-field is loaded; an aggregate stays the address of
+ * its storage, because an aggregate is only ever copied or addressed.
  */
 int
 fe_irgen_rvalue(
@@ -342,16 +585,37 @@ fe_irgen_rvalue(
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_operand loaded;
+	enum ir_type type;
+	int status;
 
-	ZC_STUB();
+	/* Generates the expression as written. */
+	status = fe_irgen_expr(gen, expr, value);
+	if (status != 0)
+		return -1;
+
+	/* A scalar object is read from its address. */
+	if (value->kind == FE_VALUE_ADDRESS && value->type != IR_BLK) {
+		type = value->type;
+		loaded = read_lvalue(gen, value);
+		set_scalar(value, type, loaded);
+	} else if (value->kind == FE_VALUE_BITFIELD) {
+		/* A bit-field is cut out of its unit. */
+		type = value->type;
+		loaded = read_lvalue(gen, value);
+		set_scalar(value, type, loaded);
+	}
+
+	/* Succeeded: the value, a scalar or the address of an aggregate. */
 	return 0;
 }
 
 /*
- * Branches on a scalar.
+ * Generates a branch on the truth of a scalar expression.
+ *
+ * The block that is current ends with the branch.  && , || and ! branch
+ * directly, so that the right operand of && and || runs only when needed, and
+ * a comparison branches on its own result.
  */
 int
 fe_irgen_condition(
@@ -360,465 +624,1277 @@ fe_irgen_condition(
 	struct ir_block *true_block,
 	struct ir_block *false_block)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(true_block);
-	ZC_UNUSED_PARAMETER(false_block);
+	struct fe_value value;
+	struct ir_block *middle;
+	struct ir_operand condition;
+	struct ir_block *target;
+	enum ir_type ir_type;
+	unsigned width;
+	uint64_t bits;
+	int status;
+	int is_comparison;
 
-	ZC_STUB();
+	gen->builder.loc = expr->loc;
+
+	/* A constant decides the branch while the code is generated. */
+	if (expr->kind == FE_E_INT) {
+		ir_type = fe_type_ir(gen->ctx, expr->type);
+		width = ir_type_size(ir_type) * 8;
+		bits = zc_int_wrap(expr->int_value, width, 0);
+		target = false_block;
+		if (bits != 0)
+			target = true_block;
+
+		current_block(gen);
+		ir_emit_br(&gen->builder, target);
+		return 0;
+	}
+
+	/* && : the right operand is the second chance to be true. */
+	if (expr->kind == FE_E_ANDAND) {
+		middle = new_block(gen);
+		status = fe_irgen_condition(gen, expr->left, middle, false_block);
+		if (status != 0)
+			return -1;
+
+		start_block(gen, middle);
+		status = fe_irgen_condition(gen, expr->right, true_block, false_block);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* || : the right operand is the second chance to be true. */
+	if (expr->kind == FE_E_OROR) {
+		middle = new_block(gen);
+		status = fe_irgen_condition(gen, expr->left, true_block, middle);
+		if (status != 0)
+			return -1;
+
+		start_block(gen, middle);
+		status = fe_irgen_condition(gen, expr->right, true_block, false_block);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* ! swaps the two targets. */
+	if (expr->kind == FE_E_NOT) {
+		status = fe_irgen_condition(gen, expr->left, false_block, true_block);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* A comparison already makes the 0 or 1 the branch needs. */
+	is_comparison = 0;
+	if (expr->kind == FE_E_BINARY) {
+		switch (expr->op) {
+		case FE_P_LT:
+		case FE_P_GT:
+		case FE_P_LE:
+		case FE_P_GE:
+		case FE_P_EQ:
+		case FE_P_NE:
+			is_comparison = 1;
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	status = fe_irgen_rvalue(gen, expr, &value);
+	if (status != 0)
+		return -1;
+
+	/* Any other scalar is true when it is not zero. */
+	condition = value.operand;
+	if (is_comparison == 0)
+		condition = truth_operand(gen, value.operand, expr->type);
+
+	current_block(gen);
+	ir_emit_cbr(&gen->builder, condition, true_block, false_block);
+
+	/* Succeeded: the current block ends with the branch. */
 	return 0;
 }
 
 /*
  * Generates the IR of one statement: 0, or -1 after a diagnostic.
+ *
+ * The statements that do not change the flow of control are generated here;
+ * the others call the generators of the control statements.
  */
 int
 fe_irgen_stmt(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	unsigned index;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	gen->builder.loc = stmt->loc;
+	status = 0;
+
+	/* Chooses the generator by the kind of statement. */
+	switch (stmt->kind) {
+	case FE_S_NULL:
+		break;
+
+	case FE_S_EXPR:
+		if (stmt->expr != NULL)
+			status = gen_expression_statement(gen, stmt->expr);
+
+		break;
+
+	case FE_S_COMPOUND:
+		status = gen_compound(gen, stmt);
+		break;
+
+	case FE_S_DECL:
+		/* Each declared object is initialized in order. */
+		for (index = 0;
+		     index < stmt->decl_count;
+		     index++) {
+			status = gen_local_declaration(gen, &stmt->decls[index]);
+			if (status != 0)
+				break;
+		}
+
+		break;
+
+	case FE_S_RETURN:
+		status = gen_return(gen, stmt);
+		break;
+
+	case FE_S_IF:
+		status = gen_if(gen, stmt);
+		break;
+
+	case FE_S_WHILE:
+		status = gen_while(gen, stmt);
+		break;
+
+	case FE_S_DO:
+		status = gen_do(gen, stmt);
+		break;
+
+	case FE_S_FOR:
+		status = gen_for(gen, stmt);
+		break;
+
+	case FE_S_SWITCH:
+		status = gen_switch(gen, stmt);
+		break;
+
+	case FE_S_CASE:
+	case FE_S_DEFAULT:
+		status = gen_case(gen, stmt);
+		break;
+
+	case FE_S_GOTO:
+		status = gen_goto(gen, stmt);
+		break;
+
+	case FE_S_LABEL:
+		status = gen_label(gen, stmt);
+		break;
+
+	case FE_S_CONTINUE:
+	case FE_S_BREAK:
+		status = gen_break_continue(gen, stmt);
+		break;
+	}
+
+	/* Reports whether the statement was generated. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the statement is generated. */
+	return 0;
 }
 
-/* The builder's block, or a fresh block (no predecessor) after a terminator. */
-ZC_STUB_STATIC static struct ir_block *
+
+/* Makes the value of a void expression. */
+static void
+set_none(
+	struct fe_value *value)
+{
+	/* Nothing is held. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_VALUE_NONE;
+	value->type = IR_VOID;
+}
+
+/* Makes a scalar value: the operand holds it, in the IR type. */
+static void
+set_scalar(
+	struct fe_value *value,
+	enum ir_type type,
+	struct ir_operand operand)
+{
+	/* The operand is the value itself. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_VALUE_SCALAR;
+	value->type = type;
+	value->operand = operand;
+}
+
+/* Makes an address value: the operand plus the offset is where the object is. */
+static void
+set_address(
+	struct fe_value *value,
+	struct ir_operand operand,
+	enum ir_type type,
+	int64_t offset,
+	unsigned align,
+	int is_volatile)
+{
+	/* The operand is the address, not the value. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_VALUE_ADDRESS;
+	value->type = type;
+	value->operand = operand;
+	value->offset = offset;
+	value->align = align;
+	value->is_volatile = is_volatile;
+}
+
+/* Returns the alignment that is still known for an address moved by offset bytes. */
+static unsigned
+reduce_align(
+	unsigned align,
+	int64_t offset)
+{
+	uint64_t distance;
+
+	/* An offset of zero keeps the alignment. */
+	if (offset == 0 || align == 0)
+		return align;
+
+	/* The alignment can not be larger than the lowest set bit of the offset. */
+	distance = (uint64_t)offset;
+	if (offset < 0)
+		distance = (uint64_t)(-offset);
+
+	while (align > 1 && (distance % align) != 0)
+		align = align / 2;
+
+	/* Succeeded: the alignment that survives the move. */
+	return align;
+}
+
+/* Tells whether a read or write of an object of the type must not be removed or merged: 1 or 0. */
+static int
+type_is_volatile(
+	const struct fe_type *type)
+{
+	/* An array is as volatile as its elements. */
+	while (type->kind == FE_TY_ARRAY)
+		type = type->base;
+
+	if ((type->quals & FE_QUAL_VOLATILE) != 0)
+		return 1;
+
+	/* Nothing makes it volatile. */
+	return 0;
+}
+
+/*
+ * Tells whether the lvalue designates a volatile object: 1 or 0.
+ *
+ * The typing strips the qualifiers from the type of an lvalue that is read, so
+ * the answer is found from the object itself.
+ */
+static int
+lvalue_is_volatile(
+	const struct fe_expr *expr)
+{
+	int is_volatile;
+
+	/* Each kind of lvalue keeps its qualifiers in a different place. */
+	switch (expr->kind) {
+	case FE_E_IDENT:
+		if (expr->symbol == NULL)
+			return 0;
+
+		is_volatile = type_is_volatile(expr->symbol->type);
+		return is_volatile;
+
+	case FE_E_STRING:
+		return 0;
+
+	case FE_E_DEREF:
+		if (expr->left->type->kind != FE_TY_POINTER)
+			return 0;
+
+		is_volatile = type_is_volatile(expr->left->type->base);
+		return is_volatile;
+
+	case FE_E_ARROW:
+		if (expr->left->type->kind == FE_TY_POINTER) {
+			is_volatile = type_is_volatile(expr->left->type->base);
+			if (is_volatile != 0)
+				return 1;
+		}
+
+		is_volatile = type_is_volatile(expr->member->type);
+		return is_volatile;
+
+	case FE_E_MEMBER:
+		is_volatile = lvalue_is_volatile(expr->left);
+		if (is_volatile != 0)
+			return 1;
+
+		is_volatile = type_is_volatile(expr->member->type);
+		return is_volatile;
+
+	default:
+		break;
+	}
+
+	/* Any other node has the type it was given. */
+	is_volatile = type_is_volatile(expr->type);
+	return is_volatile;
+}
+
+/* Tells whether the type is a floating type: 1 or 0. */
+static int
+is_float_type(
+	const struct fe_type *type)
+{
+	/* The three floating kinds are consecutive. */
+	if (type->kind == FE_TY_FLOAT || type->kind == FE_TY_DOUBLE || type->kind == FE_TY_LDOUBLE)
+		return 1;
+
+	/* Everything else is an integer, a pointer or an aggregate. */
+	return 0;
+}
+
+/*
+ * Returns how a narrow integer of the type is widened by the caller.
+ *
+ * It follows the signedness of the C type, as the calling conventions ask:
+ * an unsigned type and _Bool are zero extended, a signed one sign extended.
+ */
+static enum ir_ext
+ext_of(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	enum ir_type ir_type;
+	int is_integer;
+	int is_signed;
+
+	/* Only an integer narrower than 64 bits is widened. */
+	is_integer = fe_type_is_integer(type);
+	if (is_integer == 0)
+		return IR_EXT_NONE;
+
+	ir_type = fe_type_ir(ctx, type);
+	if (ir_type != IR_I8 && ir_type != IR_I16 && ir_type != IR_I32)
+		return IR_EXT_NONE;
+
+	/* The sign of the type says which. */
+	is_signed = fe_type_is_signed(ctx, type);
+	if (is_signed != 0)
+		return IR_EXT_SIGN;
+
+	/* Succeeded: zero extension. */
+	return IR_EXT_ZERO;
+}
+
+/* Returns the floating format of a floating type. */
+static enum zc_fp_format
+format_of(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	/* float and double have one format on every target; long double is the target's. */
+	if (type->kind == FE_TY_FLOAT)
+		return ZC_FP_BINARY32;
+
+	if (type->kind == FE_TY_DOUBLE)
+		return ZC_FP_BINARY64;
+
+	/* Succeeded: the long double format of the target. */
+	return ctx->target->long_double_format;
+}
+
+/* Makes an immediate operand holding the low bits of an integer of the type. */
+static struct ir_operand
+immediate(
+	enum ir_type type,
+	uint64_t bits)
+{
+	unsigned width;
+
+	/* The bits are kept to the width of the type. */
+	width = ir_type_size(type) * 8;
+	if (width != 0 && width < 64)
+		bits = zc_int_wrap(bits, width, 0);
+
+	/* Succeeded: the immediate. */
+	return ir_opd_imm(bits);
+}
+
+/* Returns the block the builder is filling, opening one for unreachable code after a terminator. */
+static struct ir_block *
 current_block(
 	struct fe_irgen *gen)
 {
-	ZC_UNUSED_PARAMETER(gen);
+	struct ir_block *block;
 
-	ZC_STUB();
-	return NULL;
+	/* The code after a jump or a return is unreachable, and goes into a block no branch enters. */
+	if (gen->builder.block == NULL) {
+		block = ir_block_new(gen->func);
+		ir_builder_set_block(&gen->builder, block);
+	}
+
+	/* Succeeded: the block that takes the next instruction. */
+	return gen->builder.block;
+}
+
+/* Makes a block that no branch enters yet. */
+static struct ir_block *
+new_block(
+	struct fe_irgen *gen)
+{
+	struct ir_block *block;
+
+	/* The block is appended to the function. */
+	block = ir_block_new(gen->func);
+
+	/* Succeeded: the new block. */
+	return block;
+}
+
+/* Makes the block the place the next instructions go. */
+static void
+start_block(
+	struct fe_irgen *gen,
+	struct ir_block *block)
+{
+	/* The previous block ended with a terminator before the switch. */
+	ir_builder_set_block(&gen->builder, block);
 }
 
 /* Returns a new register of type in the current function. */
-ZC_STUB_STATIC static ir_vreg
+static ir_vreg
 new_vreg(
 	struct fe_irgen *gen,
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(type);
+	ir_vreg vreg;
 
-	ZC_STUB();
-	return 0;
+	/* The function numbers its registers. */
+	vreg = ir_vreg_new(gen->func, type);
+
+	/* Succeeded: the register. */
+	return vreg;
 }
 
-/* Ir_emit on gen->builder after current_block. */
-ZC_STUB_STATIC static struct ir_inst *
+/* Appends an instruction to the current block; its result and operands are set by the caller. */
+static struct ir_inst *
 emit(
 	struct fe_irgen *gen,
 	enum ir_op op,
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(op);
-	ZC_UNUSED_PARAMETER(type);
+	struct ir_inst *inst;
 
-	ZC_STUB();
-	return NULL;
+	/* The block exists even when the code before ended in a terminator. */
+	current_block(gen);
+	inst = ir_emit(&gen->builder, op, type);
+
+	/* Succeeded: the instruction, valid until the next one is added. */
+	return inst;
 }
 
-/* Reassigns an existing register (non-SSA): IR_COPY with result = target. */
-ZC_STUB_STATIC static void
+/* Emits a copy that assigns a value to a register that already exists (the IR is not SSA). */
+static void
 emit_copy_to(
 	struct fe_irgen *gen,
 	ir_vreg target,
 	enum ir_type type,
 	struct ir_operand value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* The copy writes the register of the other path. */
+	inst = emit(gen, IR_COPY, type);
+	inst->result = target;
+	inst->a[0] = value;
 }
 
-/* Emits a constant. */
-ZC_STUB_STATIC static ir_vreg
+/* Emits a constant of the type and returns its register; floating bits go in low and high. */
+static ir_vreg
 emit_const(
 	struct fe_irgen *gen,
 	enum ir_type type,
 	uint64_t low,
 	uint64_t high)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(low);
-	ZC_UNUSED_PARAMETER(high);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* The constant has a register of its own. */
+	result = new_vreg(gen, type);
+	inst = emit(gen, IR_CONST, type);
+	inst->result = result;
+	inst->imm_low = low;
+	inst->imm_high = high;
+
+	/* Succeeded: the register that holds the constant. */
+	return result;
 }
 
-/* Emits a load from an address value. */
-ZC_STUB_STATIC static ir_vreg
+/* Emits the load of a scalar from an address value and returns its register. */
+static ir_vreg
 emit_load(
 	struct fe_irgen *gen,
 	const struct fe_value *address,
 	enum ir_type type)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(type);
+	struct ir_inst *inst;
+	ir_vreg result;
 
-	ZC_STUB();
-	return 0;
+	/* The loaded value has a register of its own. */
+	result = new_vreg(gen, type);
+	inst = emit(gen, IR_LOAD, type);
+	inst->result = result;
+	inst->a[0] = address->operand;
+	inst->offset = address->offset;
+	inst->align = address->align;
+
+	/* A volatile object is read exactly as written. */
+	if (address->is_volatile != 0)
+		inst->flags |= IR_FLAG_VOLATILE;
+
+	/* Succeeded: the register that holds the value. */
+	return result;
 }
 
-/* Emits a store to an address value. */
-ZC_STUB_STATIC static void
+/* Emits the store of a scalar to an address value. */
+static void
 emit_store(
 	struct fe_irgen *gen,
 	const struct fe_value *address,
 	enum ir_type type,
 	struct ir_operand value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* The store writes the value to the address plus the offset. */
+	inst = emit(gen, IR_STORE, type);
+	inst->a[0] = address->operand;
+	inst->a[1] = value;
+	inst->offset = address->offset;
+	inst->align = address->align;
+
+	/* A volatile object is written exactly as written. */
+	if (address->is_volatile != 0)
+		inst->flags |= IR_FLAG_VOLATILE;
 }
 
-/* Folds offset with IR_ADD when needed. */
-ZC_STUB_STATIC static struct ir_operand
+/* Returns an operand for base plus offset, adding when the offset is not zero. */
+static struct ir_operand
+memory_address(
+	struct fe_irgen *gen,
+	struct ir_operand base,
+	int64_t offset)
+{
+	struct ir_operand sum;
+
+	/* No offset: the base is the address. */
+	if (offset == 0)
+		return base;
+
+	/* Otherwise the sum is a register of its own. */
+	sum = emit_binary(gen, IR_ADD, IR_I64, base, ir_opd_imm((uint64_t)offset));
+
+	/* Succeeded: the address of the part. */
+	return sum;
+}
+
+/* Returns the address an address value stands for, as an operand that can be passed or stored. */
+static struct ir_operand
 address_operand(
 	struct fe_irgen *gen,
 	const struct fe_value *address)
 {
-	struct ir_operand stub_value;
+	struct ir_operand operand;
 
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(address);
+	/* The base is moved by the offset. */
+	operand = memory_address(gen, address->operand, address->offset);
 
-	memset(&stub_value, 0, sizeof(stub_value));
-
-	ZC_STUB();
-	return stub_value;
+	/* Succeeded: the address. */
+	return operand;
 }
 
-/* Emits the conversion of a scalar between two C types. */
-ZC_STUB_STATIC static ir_vreg
+/* Emits the address of a frame slot. */
+static struct ir_operand
+emit_slot_address(
+	struct fe_irgen *gen,
+	uint32_t slot)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+
+	/* The address is a register of its own. */
+	result = new_vreg(gen, IR_I64);
+	inst = emit(gen, IR_SLOTADDR, IR_I64);
+	inst->result = result;
+	inst->slot = slot;
+
+	/* Succeeded: the register that holds the address. */
+	return ir_opd_vreg(result);
+}
+
+/* Emits the address of a module symbol plus an offset. */
+static struct ir_operand
+emit_global_address(
+	struct fe_irgen *gen,
+	uint32_t symbol,
+	int64_t offset)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+
+	/* The address is a register of its own. */
+	result = new_vreg(gen, IR_I64);
+	inst = emit(gen, IR_GLOBALADDR, IR_I64);
+	inst->result = result;
+	inst->a[0] = ir_opd_global(symbol, offset);
+
+	/* Succeeded: the register that holds the address. */
+	return ir_opd_vreg(result);
+}
+
+/* Emits a unary integer or floating operation. */
+static struct ir_operand
+emit_unary_op(
+	struct fe_irgen *gen,
+	enum ir_op op,
+	enum ir_type type,
+	struct ir_operand operand)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+
+	/* The result has a register of its own. */
+	result = new_vreg(gen, type);
+	inst = emit(gen, op, type);
+	inst->result = result;
+	inst->a[0] = operand;
+
+	/* Succeeded: the register that holds the result. */
+	return ir_opd_vreg(result);
+}
+
+/* Emits a binary operation of the type. */
+static struct ir_operand
+emit_binary(
+	struct fe_irgen *gen,
+	enum ir_op op,
+	enum ir_type type,
+	struct ir_operand left,
+	struct ir_operand right)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+
+	/* The result has a register of its own. */
+	result = new_vreg(gen, type);
+	inst = emit(gen, op, type);
+	inst->result = result;
+	inst->a[0] = left;
+	inst->a[1] = right;
+
+	/* Succeeded: the register that holds the result. */
+	return ir_opd_vreg(result);
+}
+
+/* Emits a comparison of two operands of the type; the result is an I32 of 0 or 1. */
+static struct ir_operand
+emit_compare(
+	struct fe_irgen *gen,
+	enum ir_op op,
+	enum ir_cond cond,
+	enum ir_type type,
+	struct ir_operand left,
+	struct ir_operand right)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+
+	/* The truth value has a register of its own. */
+	result = new_vreg(gen, IR_I32);
+	inst = emit(gen, op, type);
+	inst->result = result;
+	inst->cond = cond;
+	inst->a[0] = left;
+	inst->a[1] = right;
+
+	/* Succeeded: the register that holds 0 or 1. */
+	return ir_opd_vreg(result);
+}
+
+/* Emits one conversion from the type from to the type to. */
+static struct ir_operand
+emit_convert(
+	struct fe_irgen *gen,
+	enum ir_op op,
+	enum ir_type to,
+	enum ir_type from,
+	struct ir_operand operand)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+
+	/* The converted value has a register of its own. */
+	result = new_vreg(gen, to);
+	inst = emit(gen, op, to);
+	inst->result = result;
+	inst->from_type = from;
+	inst->a[0] = operand;
+
+	/* Succeeded: the register that holds the converted value. */
+	return ir_opd_vreg(result);
+}
+
+/* Emits a floating constant of the type and returns its register. */
+static struct ir_operand
+float_constant(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	const struct zc_fp *fp)
+{
+	unsigned char bytes[16];
+	enum zc_fp_format format;
+	enum ir_type ir_type;
+	uint64_t low;
+	uint64_t high;
+	ir_vreg result;
+	unsigned index;
+
+	/* The object bits of the value in the format of the type. */
+	format = format_of(gen->ctx, type);
+	memset(bytes, 0, sizeof(bytes));
+	zc_fp_encode(fp, format, bytes);
+
+	/* The two halves of the bits, little endian. */
+	low = 0;
+	high = 0;
+	for (index = 0;
+	     index < 8;
+	     index++) {
+		low |= (uint64_t)bytes[index] << (8 * index);
+		high |= (uint64_t)bytes[8 + index] << (8 * index);
+	}
+
+	/* The bits beyond the size of the format are not part of the constant. */
+	ir_type = fe_type_ir(gen->ctx, type);
+	if (ir_type == IR_F32) {
+		low = low & 0xffffffffUL;
+		high = 0;
+	} else if (ir_type == IR_F64) {
+		high = 0;
+	} else if (ir_type == IR_F80) {
+		high = high & 0xffffUL;
+	}
+
+	result = emit_const(gen, ir_type, low, high);
+
+	/* Succeeded: the register that holds the constant. */
+	return ir_opd_vreg(result);
+}
+
+/* Emits the constant 1 of a floating type. */
+static struct ir_operand
+float_one(
+	struct fe_irgen *gen,
+	const struct fe_type *type)
+{
+	struct zc_fp one;
+	enum zc_fp_format format;
+	struct ir_operand operand;
+
+	/* One is exact in every format. */
+	format = format_of(gen->ctx, type);
+	memset(&one, 0, sizeof(one));
+	zc_fp_from_int(1, 0, format, &one);
+	operand = float_constant(gen, type, &one);
+
+	/* Succeeded: the register that holds 1. */
+	return operand;
+}
+
+/*
+ * Converts a scalar value from one C type to another (C90 6.2.1).
+ *
+ * Integers are widened by the signedness of the source, narrowed by dropping
+ * bits, and a conversion to _Bool tests for zero.  Floating conversions use
+ * the conversion instructions; a floating value narrower than I32 as a result
+ * goes through I32.
+ */
+static struct ir_operand
+convert_operand(
+	struct fe_irgen *gen,
+	struct ir_operand operand,
+	const struct fe_type *from,
+	const struct fe_type *to)
+{
+	struct ir_operand middle;
+	struct ir_operand truth;
+	enum ir_type from_ir;
+	enum ir_type to_ir;
+	enum ir_op op;
+	unsigned from_width;
+	unsigned to_width;
+	uint64_t bits;
+	int from_signed;
+	int to_signed;
+	int from_float;
+	int to_float;
+
+	/* Converting to void discards the value. */
+	if (to->kind == FE_TY_VOID)
+		return operand;
+
+	from_ir = fe_type_ir(gen->ctx, from);
+	to_ir = fe_type_ir(gen->ctx, to);
+	from_float = is_float_type(from);
+	to_float = is_float_type(to);
+	from_signed = fe_type_is_signed(gen->ctx, from);
+
+	/* A conversion to _Bool is a test for zero (C90 has no _Bool; the extension converts as C99 does). */
+	if (to->kind == FE_TY_BOOL) {
+		if (from->kind == FE_TY_BOOL)
+			return operand;
+
+		truth = truth_operand(gen, operand, from);
+		if (truth.kind == IR_OPD_IMM)
+			return immediate(IR_I8, truth.u.imm);
+
+		middle = emit_convert(gen, IR_TRUNC, IR_I8, IR_I32, truth);
+		return middle;
+	}
+
+	/* Integer or pointer to integer or pointer. */
+	if (from_float == 0 && to_float == 0) {
+		from_width = ir_type_size(from_ir) * 8;
+		to_width = ir_type_size(to_ir) * 8;
+		if (from_width == to_width)
+			return operand;
+
+		/* A constant is converted while the code is generated. */
+		if (operand.kind == IR_OPD_IMM) {
+			bits = zc_int_wrap(operand.u.imm, from_width, from_signed);
+			if (to_width < 64)
+				bits = zc_int_wrap(bits, to_width, 0);
+
+			return ir_opd_imm(bits);
+		}
+
+		/* Narrowing drops bits; widening extends by the sign of the source. */
+		op = IR_TRUNC;
+		if (to_width > from_width) {
+			op = IR_ZEXT;
+			if (from_signed != 0)
+				op = IR_SEXT;
+		}
+
+		middle = emit_convert(gen, op, to_ir, from_ir, operand);
+		return middle;
+	}
+
+	/* An integer to a floating type: the narrow integers are widened to I32 first. */
+	if (from_float == 0 && to_float != 0) {
+		if (from_ir == IR_I8 || from_ir == IR_I16) {
+			op = IR_ZEXT;
+			if (from_signed != 0)
+				op = IR_SEXT;
+
+			operand = emit_convert(gen, op, IR_I32, from_ir, operand);
+			from_ir = IR_I32;
+		}
+
+		op = IR_UITOFP;
+		if (from_signed != 0)
+			op = IR_SITOFP;
+
+		middle = emit_convert(gen, op, to_ir, from_ir, operand);
+		return middle;
+	}
+
+	/* A floating type to an integer: narrow results are made in I32 and cut. */
+	if (from_float != 0 && to_float == 0) {
+		to_signed = fe_type_is_signed(gen->ctx, to);
+		op = IR_FPTOUI;
+		if (to_signed != 0)
+			op = IR_FPTOSI;
+
+		if (to_ir == IR_I8 || to_ir == IR_I16) {
+			middle = emit_convert(gen, op, IR_I32, from_ir, operand);
+			middle = emit_convert(gen, IR_TRUNC, to_ir, IR_I32, middle);
+			return middle;
+		}
+
+		middle = emit_convert(gen, op, to_ir, from_ir, operand);
+		return middle;
+	}
+
+	/* A floating type to a floating type of another size. */
+	if (from_ir == to_ir)
+		return operand;
+
+	from_width = ir_type_size(from_ir);
+	to_width = ir_type_size(to_ir);
+	op = IR_FPTRUNC;
+	if (to_width > from_width)
+		op = IR_FPEXT;
+
+	middle = emit_convert(gen, op, to_ir, from_ir, operand);
+
+	/* Succeeded: the converted value. */
+	return middle;
+}
+
+/*
+ * Converts a scalar value from one C type to another and returns the register that holds it.
+ */
+static ir_vreg
 convert_scalar(
 	struct fe_irgen *gen,
 	struct ir_operand value,
 	const struct fe_type *from,
 	const struct fe_type *to)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(from);
-	ZC_UNUSED_PARAMETER(to);
+	struct ir_operand converted;
+	enum ir_type ir_type;
+	ir_vreg vreg;
 
-	ZC_STUB();
-	return 0;
+	/* The conversion may be nothing, or an immediate, which a register has to hold for the caller. */
+	converted = convert_operand(gen, value, from, to);
+	if (converted.kind == IR_OPD_VREG)
+		return converted.u.vreg;
+
+	ir_type = fe_type_ir(gen->ctx, to);
+	vreg = new_vreg(gen, ir_type);
+	emit_copy_to(gen, vreg, ir_type, converted);
+
+	/* Succeeded: the register that holds the converted value. */
+	return vreg;
 }
 
-/* Generates an identifier's value or address. */
-ZC_STUB_STATIC static int
-gen_ident(
+/* Returns an I32 that is 1 when the scalar is not zero (C90 6.3.13, 6.6.4.1), 0 otherwise. */
+static struct ir_operand
+truth_operand(
 	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
+	struct ir_operand operand,
+	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_operand zero;
+	struct ir_operand truth;
+	struct zc_fp zero_value;
+	enum ir_type ir_type;
+	unsigned width;
+	uint64_t bits;
+	int is_float;
 
-	ZC_STUB();
-	return 0;
+	ir_type = fe_type_ir(gen->ctx, type);
+
+	/* A floating value is not zero when it differs from 0.0, which a NaN does. */
+	is_float = is_float_type(type);
+	if (is_float != 0) {
+		memset(&zero_value, 0, sizeof(zero_value));
+		zero_value.kind = ZC_FP_ZERO;
+		zero = float_constant(gen, type, &zero_value);
+		truth = emit_compare(gen, IR_FCMP, IR_FNE, ir_type, operand, zero);
+		return truth;
+	}
+
+	/* A constant integer is decided while the code is generated. */
+	if (operand.kind == IR_OPD_IMM) {
+		width = ir_type_size(ir_type) * 8;
+		bits = operand.u.imm;
+		if (width < 64)
+			bits = zc_int_wrap(bits, width, 0);
+
+		if (bits != 0)
+			return ir_opd_imm(1);
+
+		return ir_opd_imm(0);
+	}
+
+	/* An integer or a pointer is compared with zero. */
+	truth = emit_compare(gen, IR_ICMP, IR_NE, ir_type, operand, ir_opd_imm(0));
+
+	/* Succeeded: the truth value. */
+	return truth;
 }
 
-/* Generates a constant. */
-ZC_STUB_STATIC static int
-gen_constant(
+/*
+ * Emits an arithmetic or bitwise operation that both operands already have the type of.
+ *
+ * The signedness of the type chooses division, remainder and the right shift.
+ */
+static struct ir_operand
+arithmetic_operation(
 	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
+	enum fe_punct op,
+	const struct fe_type *type,
+	struct ir_operand left,
+	struct ir_operand right)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_operand result;
+	enum ir_type ir_type;
+	enum ir_op ir_op;
+	int is_signed;
+	int is_float;
 
-	ZC_STUB();
-	return 0;
+	ir_type = fe_type_ir(gen->ctx, type);
+	is_signed = fe_type_is_signed(gen->ctx, type);
+	is_float = is_float_type(type);
+	ir_op = IR_ADD;
+
+	/* A floating operation has an instruction of its own for each operator. */
+	if (is_float != 0) {
+		switch (op) {
+		case FE_P_PLUS:
+			ir_op = IR_FADD;
+			break;
+
+		case FE_P_MINUS:
+			ir_op = IR_FSUB;
+			break;
+
+		case FE_P_STAR:
+			ir_op = IR_FMUL;
+			break;
+
+		default:
+			ir_op = IR_FDIV;
+			break;
+		}
+
+		result = emit_binary(gen, ir_op, ir_type, left, right);
+		return result;
+	}
+
+	/* An integer operation; the sign decides division, remainder and the right shift. */
+	switch (op) {
+	case FE_P_PLUS:
+		ir_op = IR_ADD;
+		break;
+
+	case FE_P_MINUS:
+		ir_op = IR_SUB;
+		break;
+
+	case FE_P_STAR:
+		ir_op = IR_MUL;
+		break;
+
+	case FE_P_SLASH:
+		ir_op = IR_UDIV;
+		if (is_signed != 0)
+			ir_op = IR_SDIV;
+
+		break;
+
+	case FE_P_PERCENT:
+		ir_op = IR_UREM;
+		if (is_signed != 0)
+			ir_op = IR_SREM;
+
+		break;
+
+	case FE_P_AMP:
+		ir_op = IR_AND;
+		break;
+
+	case FE_P_PIPE:
+		ir_op = IR_OR;
+		break;
+
+	case FE_P_CARET:
+		ir_op = IR_XOR;
+		break;
+
+	case FE_P_SHL:
+		ir_op = IR_SHL;
+		break;
+
+	default:
+		/* C90 6.3.7 leaves the result of shifting a negative value right to the implementation: it shifts the sign in. */
+		ir_op = IR_LSHR;
+		if (is_signed != 0)
+			ir_op = IR_ASHR;
+
+		break;
+	}
+
+	result = emit_binary(gen, ir_op, ir_type, left, right);
+
+	/* Succeeded: the register that holds the result. */
+	return result;
 }
 
-/* Generates a string literal's address. */
-ZC_STUB_STATIC static int
-gen_string(
+/* Returns the size of the object a pointer type points to. */
+static uint64_t
+pointee_size(
 	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
+	const struct fe_type *pointer_type)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	uint64_t size;
 
-	ZC_STUB();
-	return 0;
+	/* The typing allowed pointer arithmetic only on pointers to complete object types. */
+	size = fe_type_size(gen->ctx, pointer_type->base, &gen->builder.loc);
+
+	/* Succeeded: the size in bytes. */
+	return size;
 }
 
-/* Generates an implicit conversion. */
-ZC_STUB_STATIC static int
-gen_convert(
+/* Converts an index to a 64-bit byte offset: the index by its own sign, times the size of what is indexed. */
+static struct ir_operand
+scale_index(
 	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
+	struct ir_operand index,
+	const struct fe_type *index_type,
+	uint64_t size)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_operand wide;
+	struct ir_operand scaled;
 
-	ZC_STUB();
-	return 0;
+	/* The index is brought to a 64-bit integer by its own signedness. */
+	wide = convert_operand(gen, index, index_type, gen->ctx->ptrdiff_type);
+
+	/* A size of one needs no multiplication, and a constant index is multiplied now. */
+	if (size == 1)
+		return wide;
+
+	if (wide.kind == IR_OPD_IMM)
+		return ir_opd_imm(wide.u.imm * size);
+
+	scaled = emit_binary(gen, IR_MUL, IR_I64, wide, ir_opd_imm(size));
+
+	/* Succeeded: the byte offset. */
+	return scaled;
 }
 
-/* Generates a unary operator. */
-ZC_STUB_STATIC static int
-gen_unary(
+/* Reads the scalar an address or bit-field value holds. */
+static struct ir_operand
+read_lvalue(
 	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
+	const struct fe_value *lvalue)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	ir_vreg vreg;
 
-	ZC_STUB();
-	return 0;
+	/* A bit-field is cut out of its unit. */
+	if (lvalue->kind == FE_VALUE_BITFIELD) {
+		vreg = bitfield_read(gen, lvalue);
+		return ir_opd_vreg(vreg);
+	}
+
+	/* An object is loaded from its address. */
+	vreg = emit_load(gen, lvalue, lvalue->type);
+
+	/* Succeeded: the register that holds the value. */
+	return ir_opd_vreg(vreg);
 }
 
-/* Generates an arithmetic or bitwise binary operator. */
-ZC_STUB_STATIC static int
-gen_binary(
+/* Writes a scalar to an address or bit-field value and returns the value the object holds afterward. */
+static struct ir_operand
+write_lvalue(
 	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
+	const struct fe_value *lvalue,
+	struct ir_operand operand)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	ir_vreg vreg;
 
-	ZC_STUB();
-	return 0;
+	/* A bit-field takes the low bits of the value, and holds what they mean. */
+	if (lvalue->kind == FE_VALUE_BITFIELD) {
+		vreg = bitfield_write(gen, lvalue, operand);
+		return ir_opd_vreg(vreg);
+	}
+
+	/* An object takes the whole value. */
+	emit_store(gen, lvalue, lvalue->type, operand);
+
+	/* Succeeded: the value that was written. */
+	return operand;
 }
 
-/* Generates pointer addition, subtraction and difference. */
-ZC_STUB_STATIC static int
-gen_pointer_arith(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates a comparison. */
-ZC_STUB_STATIC static int
-gen_compare(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates && or || with short-circuit branches. */
-ZC_STUB_STATIC static int
-gen_logical(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates a conditional expression. */
-ZC_STUB_STATIC static int
-gen_conditional(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates a simple assignment. */
-ZC_STUB_STATIC static int
-gen_assign(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates a compound assignment, evaluating the left operand once. */
-ZC_STUB_STATIC static int
-gen_compound_assign(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates an increment or decrement. */
-ZC_STUB_STATIC static int
-gen_incdec(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates a member access. */
-ZC_STUB_STATIC static int
-gen_member(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates a call with its arguments and aggregate result. */
-ZC_STUB_STATIC static int
-gen_call(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Generates the va_* builtins. */
-ZC_STUB_STATIC static int
-gen_va(
-	struct fe_irgen *gen,
-	const struct fe_expr *expr,
-	struct fe_value *value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Emits the read of a bit-field. */
-ZC_STUB_STATIC static ir_vreg
-bitfield_read(
-	struct fe_irgen *gen,
-	const struct fe_value *field)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(field);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Returns the value the field now holds. */
-ZC_STUB_STATIC static ir_vreg
-bitfield_write(
-	struct fe_irgen *gen,
-	const struct fe_value *field,
-	struct ir_operand value)
-{
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(field);
-	ZC_UNUSED_PARAMETER(value);
-
-	ZC_STUB();
-	return 0;
-}
-
-/* Creates on first use. */
-ZC_STUB_STATIC static uint32_t
+/* Returns a slot number for a local object, creating its slot on first use. */
+static uint32_t
 local_slot(
 	struct fe_irgen *gen,
 	struct fe_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(symbol);
+	struct ir_slot *slot;
+	const struct fe_type *type;
+	uint64_t size;
+	unsigned align;
+	uint32_t number;
+	int is_scalar;
+	int is_volatile;
 
-	ZC_STUB();
-	return 0;
+	/* A slot made before is the object's one slot for the whole function. */
+	if (symbol->slot != 0)
+		return symbol->slot - 1;
+
+	/* The size and the strictest alignment any rule asks for. */
+	type = symbol->type;
+	size = fe_type_size(gen->ctx, type, &symbol->loc);
+	align = fe_type_align(gen->ctx, type);
+	if (symbol->alignas > align)
+		align = symbol->alignas;
+
+	if (symbol->attrs.aligned > align)
+		align = symbol->attrs.aligned;
+
+	number = ir_slot_new(gen->func, size, align, symbol->name);
+	symbol->slot = number + 1;
+
+	/* A scalar whose address is never taken may live in a register; the others stay in memory. */
+	is_scalar = fe_type_is_scalar(type);
+	is_volatile = type_is_volatile(type);
+	if (is_scalar != 0 &&
+	    is_volatile == 0 &&
+	    symbol->address_taken == 0 &&
+	    gen->function->calls_returns_twice == 0) {
+		slot = ir_slot_at(gen->func, number);
+		slot->address_taken = 0;
+	}
+
+	/* Succeeded: the slot of the object. */
+	return number;
 }
 
-/* Returns a new slot for a temporary. */
-ZC_STUB_STATIC static uint32_t
+/* Returns a slot for a temporary of size bytes that lives to the end of the function. */
+static uint32_t
 temporary_slot(
 	struct fe_irgen *gen,
 	uint64_t size,
 	unsigned align)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
+	uint32_t number;
 
-	ZC_STUB();
-	return 0;
+	/* The slot starts address taken, which is right for a temporary that is copied through its address. */
+	number = ir_slot_new(gen->func, size, align, NULL);
+
+	/* Succeeded: the slot. */
+	return number;
 }
 
-/* Emits the copy of an aggregate. */
-ZC_STUB_STATIC static void
+/* Emits the copy of an aggregate between two addresses. */
+static void
 copy_aggregate(
 	struct fe_irgen *gen,
 	struct ir_operand destination,
@@ -827,75 +1903,1569 @@ copy_aggregate(
 	unsigned align,
 	int is_volatile)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(destination);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(align);
-	ZC_UNUSED_PARAMETER(is_volatile);
+	struct ir_inst *inst;
 
-	ZC_STUB();
+	/* An aggregate of no size has nothing to copy. */
+	if (size == 0)
+		return;
+
+	inst = emit(gen, IR_MEMCPY, IR_VOID);
+	inst->a[0] = destination;
+	inst->a[1] = source;
+	inst->size = size;
+	inst->align = align;
+	if (is_volatile != 0)
+		inst->flags |= IR_FLAG_VOLATILE;
 }
 
-/* Parameters into slots. */
-ZC_STUB_STATIC static int
-gen_function_entry(
-	struct fe_irgen *gen)
+/* Generates the address of an object or the address a function designator stands for. */
+static int
+gen_ident(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
+	struct fe_symbol *symbol;
+	struct ir_operand address;
+	enum ir_type ir_type;
+	unsigned align;
+	uint32_t number;
+	uint32_t slot;
+	int is_volatile;
+	int is_static;
 
-	ZC_STUB();
+	symbol = expr->symbol;
+
+	/* A function designator is the address of the function. */
+	if (symbol->kind == FE_SYM_FUNCTION) {
+		number = fe_irgen_symbol(gen->ctx, symbol);
+		set_scalar(value, IR_I64, ir_opd_global(number, 0));
+		return 0;
+	}
+
+	/* An object with linkage or static storage lives in the module; any other lives in a slot. */
+	is_static = 0;
+	if (symbol->linkage != FE_LINK_NONE || symbol->storage == FE_SC_STATIC)
+		is_static = 1;
+
+	if (is_static != 0) {
+		number = fe_irgen_symbol(gen->ctx, symbol);
+		address = emit_global_address(gen, number, 0);
+	} else {
+		slot = local_slot(gen, symbol);
+		address = emit_slot_address(gen, slot);
+	}
+
+	/* The object keeps its type's IR type (BLK for an aggregate), its alignment and its volatility. */
+	ir_type = fe_type_ir(gen->ctx, symbol->type);
+	align = fe_type_align(gen->ctx, symbol->type);
+	if (symbol->alignas > align)
+		align = symbol->alignas;
+
+	if (symbol->attrs.aligned > align)
+		align = symbol->attrs.aligned;
+
+	is_volatile = type_is_volatile(symbol->type);
+	set_address(value, address, ir_type, 0, align, is_volatile);
+
+	/* Succeeded: the address of the object. */
 	return 0;
 }
 
-/* Implicit return at the end. */
-ZC_STUB_STATIC static void
+/* Generates an integer or floating constant. */
+static int
+gen_constant(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct ir_operand operand;
+	enum ir_type ir_type;
+
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+
+	/* A floating constant is a register made by a constant instruction. */
+	if (expr->kind == FE_E_FLOAT) {
+		operand = float_constant(gen, expr->type, &expr->float_value);
+		set_scalar(value, ir_type, operand);
+		return 0;
+	}
+
+	/* An integer constant is an immediate of the width of its type. */
+	operand = immediate(ir_type, expr->int_value);
+	set_scalar(value, ir_type, operand);
+
+	/* Succeeded: the constant. */
+	return 0;
+}
+
+/* Generates the address of a string literal's object. */
+static int
+gen_string(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct ir_operand address;
+	uint32_t number;
+
+	/* The literal is a read-only object of the module. */
+	number = fe_irgen_string(gen->ctx, expr->string);
+	address = emit_global_address(gen, number, 0);
+	set_address(value, address, IR_BLK, 0, expr->string->element_size, 0);
+
+	/* Succeeded: the address of the characters. */
+	return 0;
+}
+
+/*
+ * Generates a conversion or a cast (C90 6.2.1, 6.3.4).
+ *
+ * An array or a function becomes the address of its first element or of its
+ * body; every other operand is read and converted by the types.
+ */
+static int
+gen_convert(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value operand;
+	struct ir_operand converted;
+	enum ir_type ir_type;
+	int status;
+
+	/* A cast or conversion to void evaluates its operand and keeps nothing. */
+	if (expr->type->kind == FE_TY_VOID) {
+		status = fe_irgen_expr(gen, expr->left, &operand);
+		if (status != 0)
+			return -1;
+
+		set_none(value);
+		return 0;
+	}
+
+	/* An array decays to the address of its first element. */
+	if (expr->left->type->kind == FE_TY_ARRAY) {
+		status = fe_irgen_expr(gen, expr->left, &operand);
+		if (status != 0)
+			return -1;
+
+		converted = address_operand(gen, &operand);
+		set_scalar(value, IR_I64, converted);
+		return 0;
+	}
+
+	/* A function designator becomes a pointer to the function. */
+	if (expr->left->type->kind == FE_TY_FUNCTION) {
+		status = gen_function_value(gen, expr->left, value);
+		return status;
+	}
+
+	/* Any other operand is read and then converted from its type to the type of the node. */
+	status = fe_irgen_rvalue(gen, expr->left, &operand);
+	if (status != 0)
+		return -1;
+
+	converted = convert_operand(gen, operand.operand, expr->left->type, expr->type);
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+	set_scalar(value, ir_type, converted);
+
+	/* Succeeded: the converted value. */
+	return 0;
+}
+
+/* Generates the address of a function from a designator or from a dereferenced pointer to a function. */
+static int
+gen_function_value(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value operand;
+	struct ir_operand address;
+	int status;
+
+	/* A designator is a symbol address; a dereferenced pointer is the pointer itself. */
+	status = fe_irgen_expr(gen, expr, &operand);
+	if (status != 0)
+		return -1;
+
+	address = operand.operand;
+	if (address.kind == IR_OPD_GLOBAL)
+		address = emit_global_address(gen, address.u.global.symbol, address.u.global.offset);
+
+	set_scalar(value, IR_I64, address);
+
+	/* Succeeded: the address of the function. */
+	return 0;
+}
+
+/* Generates the unary operators & * + - ~ ! (C90 6.3.3). */
+static int
+gen_unary(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value operand;
+	struct ir_operand result;
+	struct ir_operand zero;
+	struct zc_fp zero_value;
+	enum ir_type ir_type;
+	enum ir_type operand_ir;
+	unsigned align;
+	int is_volatile;
+	int is_float;
+	int is_operand_float;
+	int status;
+
+	/* & : the address of the object, or of the function. */
+	if (expr->kind == FE_E_ADDR) {
+		if (expr->left->type->kind == FE_TY_FUNCTION) {
+			status = gen_function_value(gen, expr->left, value);
+			return status;
+		}
+
+		status = fe_irgen_expr(gen, expr->left, &operand);
+		if (status != 0)
+			return -1;
+
+		result = address_operand(gen, &operand);
+		set_scalar(value, IR_I64, result);
+		return 0;
+	}
+
+	/* * : the object the pointer points to, or the function itself when it points to one. */
+	if (expr->kind == FE_E_DEREF) {
+		status = fe_irgen_rvalue(gen, expr->left, &operand);
+		if (status != 0)
+			return -1;
+
+		if (expr->type->kind == FE_TY_FUNCTION) {
+			set_scalar(value, IR_I64, operand.operand);
+			return 0;
+		}
+
+		ir_type = fe_type_ir(gen->ctx, expr->type);
+		align = fe_type_align(gen->ctx, expr->type);
+		is_volatile = lvalue_is_volatile(expr);
+		set_address(value, operand.operand, ir_type, 0, align, is_volatile);
+		return 0;
+	}
+
+	/* The other operators work on the value of the operand. */
+	status = fe_irgen_rvalue(gen, expr->left, &operand);
+	if (status != 0)
+		return -1;
+
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+	is_float = is_float_type(expr->type);
+
+	/* ! is true for zero. */
+	if (expr->kind == FE_E_NOT) {
+		operand_ir = fe_type_ir(gen->ctx, expr->left->type);
+		is_operand_float = is_float_type(expr->left->type);
+		if (is_operand_float != 0) {
+			memset(&zero_value, 0, sizeof(zero_value));
+			zero_value.kind = ZC_FP_ZERO;
+			zero = float_constant(gen, expr->left->type, &zero_value);
+			result = emit_compare(gen, IR_FCMP, IR_FEQ, operand_ir, operand.operand, zero);
+		} else {
+			result = emit_compare(gen, IR_ICMP, IR_EQ, operand_ir, operand.operand, ir_opd_imm(0));
+		}
+
+		set_scalar(value, IR_I32, result);
+		return 0;
+	}
+
+	/* + changes nothing; - and ~ have an instruction each. */
+	result = operand.operand;
+	if (expr->kind == FE_E_NEG) {
+		if (is_float != 0)
+			result = emit_unary_op(gen, IR_FNEG, ir_type, operand.operand);
+		else
+			result = emit_unary_op(gen, IR_NEG, ir_type, operand.operand);
+	} else if (expr->kind == FE_E_BITNOT) {
+		result = emit_unary_op(gen, IR_NOT, ir_type, operand.operand);
+	}
+
+	set_scalar(value, ir_type, result);
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/* Generates the binary operators * / % & ^ | << >> and + - on numbers. */
+static int
+gen_binary(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value left;
+	struct fe_value right;
+	struct ir_operand count;
+	struct ir_operand result;
+	enum ir_type ir_type;
+	int status;
+
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+
+	/* The left operand is evaluated first. */
+	status = fe_irgen_rvalue(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, expr->right, &right);
+	if (status != 0)
+		return -1;
+
+	/* A shift count is brought to the type of the left operand; the other operands already have it. */
+	count = right.operand;
+	if (expr->op == FE_P_SHL || expr->op == FE_P_SHR)
+		count = convert_operand(gen, right.operand, expr->right->type, expr->type);
+
+	result = arithmetic_operation(gen, expr->op, expr->type, left.operand, count);
+	set_scalar(value, ir_type, result);
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/* Generates + and - when one operand is a pointer (C90 6.3.6). */
+static int
+gen_pointer_arith(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value left;
+	struct fe_value right;
+	struct ir_operand offset;
+	struct ir_operand result;
+	const struct fe_expr *pointer;
+	const struct fe_expr *integer;
+	const struct fe_value *pointer_value;
+	const struct fe_value *integer_value;
+	uint64_t size;
+	int status;
+
+	/* The left operand is evaluated first. */
+	status = fe_irgen_rvalue(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, expr->right, &right);
+	if (status != 0)
+		return -1;
+
+	/* The difference of two pointers is the number of elements between them. */
+	if (expr->left->type->kind == FE_TY_POINTER && expr->right->type->kind == FE_TY_POINTER) {
+		size = pointee_size(gen, expr->left->type);
+		result = emit_binary(gen, IR_SUB, IR_I64, left.operand, right.operand);
+		if (size != 1)
+			result = emit_binary(gen, IR_SDIV, IR_I64, result, ir_opd_imm(size));
+
+		set_scalar(value, IR_I64, result);
+		return 0;
+	}
+
+	/* A pointer moved by an integer: the integer counts elements and may come first in a sum. */
+	pointer = expr->left;
+	integer = expr->right;
+	pointer_value = &left;
+	integer_value = &right;
+	if (expr->left->type->kind != FE_TY_POINTER) {
+		pointer = expr->right;
+		integer = expr->left;
+		pointer_value = &right;
+		integer_value = &left;
+	}
+
+	size = pointee_size(gen, pointer->type);
+	offset = scale_index(gen, integer_value->operand, integer->type, size);
+	if (expr->op == FE_P_PLUS)
+		result = emit_binary(gen, IR_ADD, IR_I64, pointer_value->operand, offset);
+	else
+		result = emit_binary(gen, IR_SUB, IR_I64, pointer_value->operand, offset);
+
+	set_scalar(value, IR_I64, result);
+
+	/* Succeeded: the moved pointer. */
+	return 0;
+}
+
+/* Returns the condition of a comparison operator for the operand kind. */
+static enum ir_cond
+compare_condition(
+	enum fe_punct op,
+	int is_float,
+	int is_signed)
+{
+	/* A floating comparison is false when a NaN takes part, except !=. */
+	if (is_float != 0) {
+		switch (op) {
+		case FE_P_LT:
+			return IR_FLT;
+
+		case FE_P_GT:
+			return IR_FGT;
+
+		case FE_P_LE:
+			return IR_FLE;
+
+		case FE_P_GE:
+			return IR_FGE;
+
+		case FE_P_EQ:
+			return IR_FEQ;
+
+		default:
+			return IR_FNE;
+		}
+	}
+
+	/* An integer comparison is signed or unsigned by the type; a pointer is unsigned. */
+	switch (op) {
+	case FE_P_LT:
+		if (is_signed != 0)
+			return IR_SLT;
+
+		return IR_ULT;
+
+	case FE_P_GT:
+		if (is_signed != 0)
+			return IR_SGT;
+
+		return IR_UGT;
+
+	case FE_P_LE:
+		if (is_signed != 0)
+			return IR_SLE;
+
+		return IR_ULE;
+
+	case FE_P_GE:
+		if (is_signed != 0)
+			return IR_SGE;
+
+		return IR_UGE;
+
+	case FE_P_EQ:
+		return IR_EQ;
+
+	default:
+		break;
+	}
+
+	/* Succeeded: != . */
+	return IR_NE;
+}
+
+/* Generates < > <= >= == != (C90 6.3.8, 6.3.9): an int of 0 or 1. */
+static int
+gen_compare(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value left;
+	struct fe_value right;
+	struct ir_operand result;
+	enum ir_cond cond;
+	enum ir_op op;
+	enum ir_type ir_type;
+	int is_float;
+	int is_signed;
+	int status;
+
+	/* The left operand is evaluated first. */
+	status = fe_irgen_rvalue(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, expr->right, &right);
+	if (status != 0)
+		return -1;
+
+	/* Both operands have one type; the left one tells how to compare. */
+	is_float = is_float_type(expr->left->type);
+	is_signed = fe_type_is_signed(gen->ctx, expr->left->type);
+	ir_type = fe_type_ir(gen->ctx, expr->left->type);
+	cond = compare_condition(expr->op, is_float, is_signed);
+	op = IR_ICMP;
+	if (is_float != 0)
+		op = IR_FCMP;
+
+	result = emit_compare(gen, op, cond, ir_type, left.operand, right.operand);
+	set_scalar(value, IR_I32, result);
+
+	/* Succeeded: the 0 or 1. */
+	return 0;
+}
+
+/* Generates && and ||: the right operand is evaluated only when the left one does not decide. */
+static int
+gen_logical(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value right;
+	struct ir_block *right_block;
+	struct ir_block *short_block;
+	struct ir_block *end_block;
+	struct ir_operand truth;
+	ir_vreg result;
+	int is_and;
+	int status;
+
+	/* The result is one register that two paths write. */
+	result = new_vreg(gen, IR_I32);
+	right_block = new_block(gen);
+	short_block = new_block(gen);
+	end_block = new_block(gen);
+	is_and = 0;
+	if (expr->kind == FE_E_ANDAND)
+		is_and = 1;
+
+	/* The left operand decides, or hands over to the right one. */
+	if (is_and != 0)
+		status = fe_irgen_condition(gen, expr->left, right_block, short_block);
+	else
+		status = fe_irgen_condition(gen, expr->left, short_block, right_block);
+
+	if (status != 0)
+		return -1;
+
+	/* The left operand decided: 0 for && , 1 for || . */
+	start_block(gen, short_block);
+	if (is_and != 0)
+		emit_copy_to(gen, result, IR_I32, ir_opd_imm(0));
+	else
+		emit_copy_to(gen, result, IR_I32, ir_opd_imm(1));
+
+	ir_emit_br(&gen->builder, end_block);
+
+	/* The right operand decides: its truth is the result. */
+	start_block(gen, right_block);
+	status = fe_irgen_rvalue(gen, expr->right, &right);
+	if (status != 0)
+		return -1;
+
+	truth = truth_operand(gen, right.operand, expr->right->type);
+	emit_copy_to(gen, result, IR_I32, truth);
+	current_block(gen);
+	ir_emit_br(&gen->builder, end_block);
+
+	/* The two paths meet. */
+	start_block(gen, end_block);
+	set_scalar(value, IR_I32, ir_opd_vreg(result));
+
+	/* Succeeded: the 0 or 1. */
+	return 0;
+}
+
+/* Generates ?: : only the chosen result is evaluated. */
+static int
+gen_conditional(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value arm;
+	struct ir_block *first_block;
+	struct ir_block *second_block;
+	struct ir_block *end_block;
+	struct ir_operand operand;
+	enum ir_type ir_type;
+	ir_vreg result;
+	unsigned align;
+	int is_void;
+	int is_aggregate;
+	int status;
+
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+	is_void = 0;
+	is_aggregate = 0;
+	result = 0;
+	if (ir_type == IR_VOID)
+		is_void = 1;
+	else if (ir_type == IR_BLK)
+		is_aggregate = 1;
+
+	/* The value is one register that both arms write; an aggregate is carried by its address. */
+	if (is_void == 0) {
+		if (is_aggregate != 0)
+			result = new_vreg(gen, IR_I64);
+		else
+			result = new_vreg(gen, ir_type);
+	}
+
+	first_block = new_block(gen);
+	second_block = new_block(gen);
+	end_block = new_block(gen);
+	status = fe_irgen_condition(gen, expr->left, first_block, second_block);
+	if (status != 0)
+		return -1;
+
+	/* The first result. */
+	start_block(gen, first_block);
+	status = fe_irgen_rvalue(gen, expr->right, &arm);
+	if (status != 0)
+		return -1;
+
+	if (is_void == 0) {
+		operand = arm.operand;
+		if (is_aggregate != 0)
+			operand = address_operand(gen, &arm);
+
+		if (is_aggregate != 0)
+			emit_copy_to(gen, result, IR_I64, operand);
+		else
+			emit_copy_to(gen, result, ir_type, operand);
+	}
+
+	current_block(gen);
+	ir_emit_br(&gen->builder, end_block);
+
+	/* The second result. */
+	start_block(gen, second_block);
+	status = fe_irgen_rvalue(gen, expr->third, &arm);
+	if (status != 0)
+		return -1;
+
+	if (is_void == 0) {
+		operand = arm.operand;
+		if (is_aggregate != 0)
+			operand = address_operand(gen, &arm);
+
+		if (is_aggregate != 0)
+			emit_copy_to(gen, result, IR_I64, operand);
+		else
+			emit_copy_to(gen, result, ir_type, operand);
+	}
+
+	current_block(gen);
+	ir_emit_br(&gen->builder, end_block);
+
+	/* Both paths meet and the value is the register. */
+	start_block(gen, end_block);
+	if (is_void != 0) {
+		set_none(value);
+	} else if (is_aggregate != 0) {
+		align = fe_type_align(gen->ctx, expr->type);
+		set_address(value, ir_opd_vreg(result), IR_BLK, 0, align, 0);
+	} else {
+		set_scalar(value, ir_type, ir_opd_vreg(result));
+	}
+
+	/* Succeeded: the chosen value. */
+	return 0;
+}
+
+/* Generates a simple assignment (C90 6.3.16.1). */
+static int
+gen_assign(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value left;
+	struct fe_value right;
+	struct ir_operand destination;
+	struct ir_operand source;
+	struct ir_operand stored;
+	enum ir_type ir_type;
+	uint64_t size;
+	unsigned align;
+	int status;
+
+	/* The object assigned to is found first, then the value is computed. */
+	status = fe_irgen_expr(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, expr->right, &right);
+	if (status != 0)
+		return -1;
+
+	/* An aggregate is copied byte for byte. */
+	if (left.kind == FE_VALUE_ADDRESS && left.type == IR_BLK) {
+		destination = address_operand(gen, &left);
+		source = address_operand(gen, &right);
+		size = fe_type_size(gen->ctx, expr->type, &expr->loc);
+		align = fe_type_align(gen->ctx, expr->type);
+		copy_aggregate(gen, destination, source, size, align, left.is_volatile);
+		set_address(value, destination, IR_BLK, 0, align, 0);
+		return 0;
+	}
+
+	/* A scalar or bit-field is stored; the value of the assignment is what the object holds afterward. */
+	stored = write_lvalue(gen, &left, right.operand);
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+	set_scalar(value, ir_type, stored);
+
+	/* Succeeded: the assigned value. */
+	return 0;
+}
+
+/* Generates a compound assignment (C90 6.3.16.2): the object is addressed once. */
+static int
+gen_compound_assign(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value left;
+	struct fe_value right;
+	struct ir_operand old;
+	struct ir_operand current;
+	struct ir_operand count;
+	struct ir_operand offset;
+	struct ir_operand result;
+	struct ir_operand stored;
+	const struct fe_type *computation;
+	enum ir_type ir_type;
+	uint64_t size;
+	int status;
+
+	/* The object is addressed once, then read. */
+	status = fe_irgen_expr(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	old = read_lvalue(gen, &left);
+	status = fe_irgen_rvalue(gen, expr->right, &right);
+	if (status != 0)
+		return -1;
+
+	computation = expr->type_operand;
+
+	/* A pointer moved by an integer counts elements. */
+	if (computation->kind == FE_TY_POINTER) {
+		size = pointee_size(gen, computation);
+		offset = scale_index(gen, right.operand, expr->right->type, size);
+		if (expr->op == FE_P_PLUS)
+			result = emit_binary(gen, IR_ADD, IR_I64, old, offset);
+		else
+			result = emit_binary(gen, IR_SUB, IR_I64, old, offset);
+	} else {
+		/* Otherwise the operation is done in the computation type and the result is converted back. */
+		current = convert_operand(gen, old, expr->left->type, computation);
+		count = right.operand;
+		if (expr->op == FE_P_SHL || expr->op == FE_P_SHR)
+			count = convert_operand(gen, right.operand, expr->right->type, computation);
+
+		result = arithmetic_operation(gen, expr->op, computation, current, count);
+		result = convert_operand(gen, result, computation, expr->left->type);
+	}
+
+	stored = write_lvalue(gen, &left, result);
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+	set_scalar(value, ir_type, stored);
+
+	/* Succeeded: the value the object holds. */
+	return 0;
+}
+
+/* Generates ++ and -- in both forms (C90 6.3.2.4, 6.3.3.1). */
+static int
+gen_incdec(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value left;
+	struct ir_operand old;
+	struct ir_operand updated;
+	struct ir_operand one;
+	struct ir_operand stored;
+	struct ir_operand truth;
+	const struct fe_type *type;
+	enum ir_type ir_type;
+	enum ir_op op;
+	uint64_t size;
+	int is_increment;
+	int is_post;
+	int is_float;
+	int status;
+
+	/* The object is addressed once and read. */
+	status = fe_irgen_expr(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	type = expr->left->type;
+	ir_type = fe_type_ir(gen->ctx, type);
+	is_float = is_float_type(type);
+	old = read_lvalue(gen, &left);
+	is_increment = 0;
+	if (expr->kind == FE_E_POST_INC || expr->kind == FE_E_PRE_INC)
+		is_increment = 1;
+
+	is_post = 0;
+	if (expr->kind == FE_E_POST_INC || expr->kind == FE_E_POST_DEC)
+		is_post = 1;
+
+	/* The step: an element for a pointer, 1.0 for a floating type, 1 for an integer. */
+	if (type->kind == FE_TY_POINTER) {
+		size = pointee_size(gen, type);
+		op = IR_SUB;
+		if (is_increment != 0)
+			op = IR_ADD;
+
+		updated = emit_binary(gen, op, IR_I64, old, ir_opd_imm(size));
+	} else if (is_float != 0) {
+		one = float_one(gen, type);
+		op = IR_FSUB;
+		if (is_increment != 0)
+			op = IR_FADD;
+
+		updated = emit_binary(gen, op, ir_type, old, one);
+	} else if (type->kind == FE_TY_BOOL) {
+		/* The result of the step is converted to _Bool, which makes it 1 unless it is 0. */
+		old = emit_convert(gen, IR_ZEXT, IR_I32, IR_I8, old);
+		op = IR_SUB;
+		if (is_increment != 0)
+			op = IR_ADD;
+
+		updated = emit_binary(gen, op, IR_I32, old, ir_opd_imm(1));
+		truth = emit_compare(gen, IR_ICMP, IR_NE, IR_I32, updated, ir_opd_imm(0));
+		updated = emit_convert(gen, IR_TRUNC, IR_I8, IR_I32, truth);
+		old = emit_convert(gen, IR_TRUNC, IR_I8, IR_I32, old);
+	} else {
+		op = IR_SUB;
+		if (is_increment != 0)
+			op = IR_ADD;
+
+		updated = emit_binary(gen, op, ir_type, old, immediate(ir_type, 1));
+	}
+
+	stored = write_lvalue(gen, &left, updated);
+
+	/* The value of the post form is the old value; of the pre form, the new one. */
+	if (is_post != 0)
+		set_scalar(value, ir_type, old);
+	else
+		set_scalar(value, ir_type, stored);
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/* Generates a member selection with . or -> (C90 6.3.2.3). */
+static int
+gen_member(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value base;
+	const struct fe_member *member;
+	enum ir_type ir_type;
+	unsigned align;
+	int64_t offset;
+	int is_volatile;
+	int status;
+
+	member = expr->member;
+
+	/* -> starts from the pointer; . starts from the address of the structure. */
+	if (expr->kind == FE_E_ARROW) {
+		status = fe_irgen_rvalue(gen, expr->left, &base);
+		if (status != 0)
+			return -1;
+
+		base.kind = FE_VALUE_ADDRESS;
+		base.type = IR_BLK;
+		base.offset = 0;
+		base.align = fe_type_align(gen->ctx, expr->left->type->base);
+	} else {
+		status = fe_irgen_expr(gen, expr->left, &base);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The member is at its offset from the start of the structure; a packed structure promises no alignment. */
+	offset = base.offset + (int64_t)expr->member_offset;
+	align = reduce_align(base.align, (int64_t)expr->member_offset);
+	is_volatile = lvalue_is_volatile(expr);
+	ir_type = fe_type_ir(gen->ctx, member->type);
+
+	/* A bit-field is the unit that holds it, with the position of its bits. */
+	if (member->is_bitfield != 0) {
+		memset(value, 0, sizeof(*value));
+		value->kind = FE_VALUE_BITFIELD;
+		value->operand = base.operand;
+		value->type = ir_type;
+		value->offset = offset;
+		value->align = 1;
+		value->bit_offset = member->bit_offset;
+		value->bit_width = member->bit_width;
+		value->bit_signed = fe_type_is_signed(gen->ctx, member->type);
+		value->is_volatile = is_volatile;
+		return 0;
+	}
+
+	set_address(value, base.operand, ir_type, offset, align, is_volatile);
+
+	/* Succeeded: the member. */
+	return 0;
+}
+
+/* Generates a call (C90 6.3.2.2): the callee, then the arguments from left to right. */
+static int
+gen_call(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value callee_value;
+	struct fe_value argument;
+	struct ir_call *call;
+	struct ir_call_arg *call_arg;
+	struct ir_operand callee;
+	struct ir_operand copy;
+	struct ir_operand source;
+	const struct fe_func_info *info;
+	const struct fe_type *function_type;
+	const struct fe_type *return_type;
+	const struct fe_expr *designator;
+	enum ir_type return_ir;
+	ir_vreg result;
+	uint64_t size;
+	unsigned align;
+	unsigned index;
+	uint32_t number;
+	uint32_t slot;
+	int status;
+
+	function_type = expr->left->type->base;
+	info = function_type->func;
+	return_type = function_type->base;
+
+	/* A call by the name of a function is direct; any other callee is a pointer value. */
+	designator = expr->left;
+	if (designator->kind == FE_E_CONVERT && designator->left->kind == FE_E_IDENT && designator->left->symbol->kind == FE_SYM_FUNCTION) {
+		number = fe_irgen_symbol(gen->ctx, designator->left->symbol);
+		callee = ir_opd_global(number, 0);
+	} else {
+		status = fe_irgen_rvalue(gen, expr->left, &callee_value);
+		if (status != 0)
+			return -1;
+
+		callee = callee_value.operand;
+	}
+
+	call = ir_call_new(gen->module, expr->arg_count);
+
+	/* Each argument is a value, or a private copy of an aggregate so that the callee may change it. */
+	for (index = 0;
+	     index < expr->arg_count;
+	     index++) {
+		status = fe_irgen_rvalue(gen, expr->args[index], &argument);
+		if (status != 0)
+			return -1;
+
+		call_arg = &call->args[index];
+		if (argument.kind == FE_VALUE_ADDRESS && argument.type == IR_BLK) {
+			size = fe_type_size(gen->ctx, expr->args[index]->type, &expr->args[index]->loc);
+			align = fe_type_align(gen->ctx, expr->args[index]->type);
+			slot = temporary_slot(gen, size, align);
+			copy = emit_slot_address(gen, slot);
+			source = address_operand(gen, &argument);
+			copy_aggregate(gen, copy, source, size, align, 0);
+			call_arg->value = copy;
+			call_arg->type = IR_BLK;
+			call_arg->agg = fe_type_agg(gen->ctx, expr->args[index]->type);
+		} else {
+			call_arg->value = argument.operand;
+			call_arg->type = fe_type_ir(gen->ctx, expr->args[index]->type);
+			call_arg->ext = ext_of(gen->ctx, expr->args[index]->type);
+		}
+	}
+
+	/* The description of the call: what is fixed, what is variable, what a prototype did not promise. */
+	call->callee = callee;
+	call->arg_count = expr->arg_count;
+	call->fixed_count = expr->arg_count;
+	call->variadic = 0;
+	call->unprototyped = 1;
+	if (info != NULL && info->prototyped != 0) {
+		call->unprototyped = 0;
+		if (info->variadic != 0) {
+			call->variadic = 1;
+			call->fixed_count = info->param_count;
+		}
+	}
+
+	/* The result: a register, the address of a temporary for an aggregate, or nothing. */
+	return_ir = fe_type_ir(gen->ctx, return_type);
+	call->ret_type = return_ir;
+	call->ret_ext = ext_of(gen->ctx, return_type);
+	if (return_ir == IR_BLK) {
+		size = fe_type_size(gen->ctx, return_type, &expr->loc);
+		align = fe_type_align(gen->ctx, return_type);
+		slot = temporary_slot(gen, size, align);
+		call->ret_agg = fe_type_agg(gen->ctx, return_type);
+		call->ret_address = emit_slot_address(gen, slot);
+	}
+
+	current_block(gen);
+	result = ir_emit_call(&gen->builder, call);
+
+	if (return_ir == IR_VOID)
+		set_none(value);
+	else if (return_ir == IR_BLK)
+		set_address(value, call->ret_address, IR_BLK, 0, align, 0);
+	else
+		set_scalar(value, return_ir, ir_opd_vreg(result));
+
+	/* Succeeded: the value of the call. */
+	return 0;
+}
+
+/* Returns the address of a va_list object an argument names: the object itself, or the pointer a parameter of array type became. */
+static int
+list_address(
+	struct fe_irgen *gen,
+	const struct fe_expr *list,
+	struct ir_operand *address)
+{
+	struct fe_value value;
+	int status;
+
+	/* Where va_list is an array, a parameter of that type is a pointer to its element, and the pointer is the address. */
+	if (list->type->kind == FE_TY_POINTER && gen->ctx->va_list_type->kind == FE_TY_ARRAY) {
+		status = fe_irgen_rvalue(gen, list, &value);
+		if (status != 0)
+			return -1;
+
+		*address = value.operand;
+		return 0;
+	}
+
+	/* Otherwise the address of the object is passed. */
+	status = fe_irgen_expr(gen, list, &value);
+	if (status != 0)
+		return -1;
+
+	*address = address_operand(gen, &value);
+
+	/* Succeeded: the address of the list. */
+	return 0;
+}
+
+/* Generates the variable-argument builtins va_start, va_arg, va_end and va_copy. */
+static int
+gen_va(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct ir_operand list;
+	struct ir_operand other;
+	struct ir_operand destination;
+	ir_vreg result;
+	enum ir_type ir_type;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
+	int status;
+
+	/* The first operand is always the list. */
+	status = list_address(gen, expr->left, &list);
+	if (status != 0)
+		return -1;
+
+	set_none(value);
+	current_block(gen);
+
+	/* va_start and va_end act on the list alone. */
+	if (expr->kind == FE_E_VA_START) {
+		ir_emit_vastart(&gen->builder, list);
+		return 0;
+	}
+
+	if (expr->kind == FE_E_VA_END) {
+		ir_emit_vaend(&gen->builder, list);
+		return 0;
+	}
+
+	/* va_copy copies the second list into the first. */
+	if (expr->kind == FE_E_VA_COPY) {
+		status = list_address(gen, expr->right, &other);
+		if (status != 0)
+			return -1;
+
+		current_block(gen);
+		ir_emit_vacopy(&gen->builder, list, other);
+		return 0;
+	}
+
+	/* va_arg takes the next argument: a register, or a temporary for an aggregate. */
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+	if (ir_type == IR_BLK) {
+		size = fe_type_size(gen->ctx, expr->type, &expr->loc);
+		align = fe_type_align(gen->ctx, expr->type);
+		slot = temporary_slot(gen, size, align);
+		destination = emit_slot_address(gen, slot);
+		ir_emit_vaarg(&gen->builder, IR_BLK, list, destination, fe_type_agg(gen->ctx, expr->type));
+		set_address(value, destination, IR_BLK, 0, align, 0);
+		return 0;
+	}
+
+	result = ir_emit_vaarg(&gen->builder, ir_type, list, ir_opd_none(), NULL);
+	set_scalar(value, ir_type, ir_opd_vreg(result));
+
+	/* Succeeded: the argument. */
+	return 0;
+}
+
+/* Reads the bits of a bit-field out of the unit that holds them. */
+static ir_vreg
+bitfield_read(
+	struct fe_irgen *gen,
+	const struct fe_value *field)
+{
+	struct ir_operand unit;
+	struct ir_operand shifted;
+	ir_vreg loaded;
+	unsigned unit_bits;
+	unsigned left_count;
+	unsigned right_count;
+	enum ir_op op;
+
+	/* The unit is read whole. */
+	loaded = emit_load(gen, field, field->type);
+	unit = ir_opd_vreg(loaded);
+	unit_bits = ir_type_size(field->type) * 8;
+
+	/* The bits are moved to the top, then back down with the sign or zeros that the type asks for. */
+	left_count = unit_bits - field->bit_offset - field->bit_width;
+	right_count = unit_bits - field->bit_width;
+	shifted = unit;
+	if (left_count != 0)
+		shifted = emit_binary(gen, IR_SHL, field->type, shifted, immediate(field->type, left_count));
+
+	if (right_count != 0) {
+		op = IR_LSHR;
+		if (field->bit_signed != 0)
+			op = IR_ASHR;
+
+		shifted = emit_binary(gen, op, field->type, shifted, immediate(field->type, right_count));
+	}
+
+	/* Succeeded: the register that holds the field's value. */
+	if (shifted.kind == IR_OPD_VREG)
+		return shifted.u.vreg;
+
+	return loaded;
+}
+
+/* Writes a value into the bits of a bit-field and returns the register that holds what the field holds afterward. */
+static ir_vreg
+bitfield_write(
+	struct fe_irgen *gen,
+	const struct fe_value *field,
+	struct ir_operand value)
+{
+	struct ir_operand unit;
+	struct ir_operand cleared;
+	struct ir_operand moved;
+	struct ir_operand masked;
+	struct ir_operand merged;
+	struct ir_operand held;
+	ir_vreg loaded;
+	unsigned unit_bits;
+	unsigned right_count;
+	uint64_t mask;
+	uint64_t ones;
+	enum ir_op op;
+
+	unit_bits = ir_type_size(field->type) * 8;
+
+	/* The mask covers the field's bits within the unit. */
+	ones = ~(uint64_t)0;
+	if (field->bit_width < 64)
+		ones = ((uint64_t)1 << field->bit_width) - 1;
+
+	mask = ones << field->bit_offset;
+
+	/* The old unit loses the field's bits and gains the new ones. */
+	loaded = emit_load(gen, field, field->type);
+	unit = ir_opd_vreg(loaded);
+	cleared = emit_binary(gen, IR_AND, field->type, unit, immediate(field->type, ~mask));
+	moved = value;
+	if (field->bit_offset != 0)
+		moved = emit_binary(gen, IR_SHL, field->type, value, immediate(field->type, field->bit_offset));
+
+	masked = emit_binary(gen, IR_AND, field->type, moved, immediate(field->type, mask));
+	merged = emit_binary(gen, IR_OR, field->type, cleared, masked);
+	emit_store(gen, field, field->type, merged);
+
+	/* The value the field holds is the written value cut to the width, with the sign of the field. */
+	right_count = unit_bits - field->bit_width;
+	held = value;
+	if (right_count != 0) {
+		held = emit_binary(gen, IR_SHL, field->type, value, immediate(field->type, right_count));
+		op = IR_LSHR;
+		if (field->bit_signed != 0)
+			op = IR_ASHR;
+
+		held = emit_binary(gen, op, field->type, held, immediate(field->type, right_count));
+	}
+
+	/* Succeeded: the register that holds the field's value. */
+	if (held.kind == IR_OPD_VREG)
+		return held.u.vreg;
+
+	/* A constant value is materialized. */
+	loaded = new_vreg(gen, field->type);
+	emit_copy_to(gen, loaded, field->type, held);
+	return loaded;
+}
+
+/*
+ * Generates an expression statement: the value is thrown away.
+ *
+ * A volatile scalar object named alone is still read once, because reading
+ * it is an access the program asked for (C90 6.5.3).
+ */
+static int
+gen_expression_statement(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr)
+{
+	struct fe_value value;
+	int is_volatile;
+	int is_scalar;
+	int status;
+
+	/* An lvalue of a volatile scalar is loaded for the access. */
+	is_volatile = 0;
+	is_scalar = fe_type_is_scalar(expr->type);
+	if (expr->is_lvalue != 0 && is_scalar != 0)
+		is_volatile = lvalue_is_volatile(expr);
+
+	if (is_volatile != 0)
+		status = fe_irgen_rvalue(gen, expr, &value);
+	else
+		status = fe_irgen_expr(gen, expr, &value);
+
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the expression is evaluated. */
+	return 0;
+}
+
+/* Copies the parameters into slots at the entry of a function. */
+static int
+gen_function_entry(
+	struct fe_irgen *gen)
+{
+	struct fe_function *function;
+	const struct fe_func_info *info;
+	const struct fe_type *parameter_type;
+	const struct fe_type *object_type;
+	struct fe_symbol *object;
+	struct ir_param *param;
+	struct ir_operand converted;
+	struct ir_operand incoming;
+	struct ir_operand address;
+	struct fe_value target;
+	enum ir_type ir_type;
+	enum ir_type object_ir;
+	ir_vreg parameter_vreg;
+	int is_volatile;
+	unsigned index;
+	unsigned align;
+	uint32_t number;
+	uint32_t slot;
+
+	function = gen->function;
+	info = function->type->func;
+	if (info == NULL)
+		return 0;
+
+	/* Each parameter the function takes, in order. */
+	for (index = 0;
+	     index < info->param_count;
+	     index++) {
+		parameter_type = info->params[index].type;
+		object = NULL;
+		if (index < function->param_count)
+			object = function->params[index];
+
+		ir_type = fe_type_ir(gen->ctx, parameter_type);
+
+		/* An aggregate arrives in a slot the parameter owns, which is the object's slot. */
+		if (ir_type == IR_BLK) {
+			number = ir_param_add(gen->func, IR_BLK, fe_type_agg(gen->ctx, parameter_type));
+			param = ir_param_at(gen->func, number);
+			if (object != NULL)
+				object->slot = param->slot + 1;
+
+			continue;
+		}
+
+		/* A scalar arrives in a register, which is stored into the slot of the object. */
+		number = ir_param_add(gen->func, ir_type, NULL);
+		param = ir_param_at(gen->func, number);
+		param->ext = ext_of(gen->ctx, parameter_type);
+		if (object == NULL)
+			continue;
+
+		/* A parameter of an old-style definition arrives promoted and is made the declared type. */
+		object_type = object->type;
+		incoming = ir_opd_vreg(param->vreg);
+		parameter_vreg = convert_scalar(gen, incoming, parameter_type, object_type);
+		converted = ir_opd_vreg(parameter_vreg);
+		slot = local_slot(gen, object);
+		address = emit_slot_address(gen, slot);
+		align = fe_type_align(gen->ctx, object_type);
+		is_volatile = type_is_volatile(object_type);
+		object_ir = fe_type_ir(gen->ctx, object_type);
+		set_address(&target, address, object_ir, 0, align, is_volatile);
+		emit_store(gen, &target, target.type, converted);
+	}
+
+	/* Succeeded: the parameters are in their slots. */
+	return 0;
+}
+
+/* Returns from the end of a function that was left without a return statement. */
+static void
 gen_function_exit(
 	struct fe_irgen *gen)
 {
-	ZC_UNUSED_PARAMETER(gen);
+	const struct fe_type *return_type;
+	struct ir_operand zero;
+	struct zc_fp zero_value;
+	enum ir_type ir_type;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
+	int is_float;
 
-	ZC_STUB();
+	return_type = gen->function->type->base;
+	ir_type = fe_type_ir(gen->ctx, return_type);
+	current_block(gen);
+
+	/* A void function just returns. */
+	if (ir_type == IR_VOID) {
+		ir_emit_ret(&gen->builder, ir_opd_none());
+		return;
+	}
+
+	/* Falling off the end of a function gives a value that must not be used; zero is the choice made here. */
+	if (ir_type == IR_BLK) {
+		size = fe_type_size(gen->ctx, return_type, &gen->builder.loc);
+		align = fe_type_align(gen->ctx, return_type);
+		slot = temporary_slot(gen, size, align);
+		zero = emit_slot_address(gen, slot);
+		if (size != 0)
+			ir_emit_memset(&gen->builder, zero, ir_opd_imm(0), size, align);
+
+		ir_emit_ret(&gen->builder, zero);
+		return;
+	}
+
+	is_float = is_float_type(return_type);
+	if (is_float != 0) {
+		memset(&zero_value, 0, sizeof(zero_value));
+		zero_value.kind = ZC_FP_ZERO;
+		zero = float_constant(gen, return_type, &zero_value);
+		ir_emit_ret(&gen->builder, zero);
+		return;
+	}
+
+	/* A zero of the return type; for main this is the int 0, which is the useful status. */
+	ir_emit_ret(&gen->builder, ir_opd_imm(0));
 }
 
-/* Generates a compound statement. */
-ZC_STUB_STATIC static int
+/* Generates the items of a compound statement in order. */
+static int
 gen_compound(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	unsigned index;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	/* Each declaration and statement of the block, in order. */
+	failed = 0;
+	for (index = 0;
+	     index < stmt->item_count;
+	     index++) {
+		status = fe_irgen_stmt(gen, stmt->items[index]);
+		if (status != 0)
+			failed = 1;
+	}
+
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the block is generated. */
 	return 0;
 }
 
-/* Generates the initialization of one local declaration. */
-ZC_STUB_STATIC static int
+/*
+ * Generates the initialization of one local object (C90 6.5.7).
+ *
+ * A static or external object is defined in the module already, so only
+ * automatic objects are set up: the slot is made, an aggregate is zeroed first,
+ * and each initial value is stored where the initializer put it.
+ */
+static int
 gen_local_declaration(
 	struct fe_irgen *gen,
 	const struct fe_local_decl *decl)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(decl);
+	struct fe_symbol *symbol;
+	const struct fe_init *init;
+	const struct fe_init_item *item;
+	const struct fe_init_string *string;
+	struct fe_value target;
+	struct fe_value source;
+	struct ir_operand base;
+	struct ir_operand destination;
+	struct ir_operand text;
+	struct ir_operand stored;
+	uint64_t size;
+	unsigned align;
+	unsigned item_align;
+	unsigned index;
+	uint32_t slot;
+	uint32_t number;
+	enum ir_type ir_type;
+	int is_volatile;
+	int status;
 
-	ZC_STUB();
+	symbol = decl->symbol;
+
+	/* Only an automatic object has anything to do here. */
+	if (symbol->kind != FE_SYM_OBJECT)
+		return 0;
+
+	if (symbol->linkage != FE_LINK_NONE || symbol->storage == FE_SC_STATIC || symbol->storage == FE_SC_EXTERN)
+		return 0;
+
+	/* The object lives in a slot of its own. */
+	slot = local_slot(gen, symbol);
+	init = decl->init;
+	if (init == NULL)
+		return 0;
+
+	base = emit_slot_address(gen, slot);
+	align = fe_type_align(gen->ctx, symbol->type);
+	is_volatile = type_is_volatile(symbol->type);
+
+	/* The parts the initializer does not name are zero. */
+	if (init->is_aggregate != 0) {
+		size = fe_type_size(gen->ctx, init->type, &symbol->loc);
+		if (size != 0)
+			ir_emit_memset(&gen->builder, base, ir_opd_imm(0), size, align);
+	}
+
+	/* A string initializes a character array by its bytes. */
+	for (index = 0;
+	     index < init->strings.count;
+	     index++) {
+		string = (const struct fe_init_string *)init->strings.items + index;
+		number = fe_irgen_string(gen->ctx, string->string);
+		text = emit_global_address(gen, number, 0);
+		destination = memory_address(gen, base, (int64_t)string->offset);
+		copy_aggregate(gen, destination, text, string->length, string->string->element_size, 0);
+	}
+
+	/* Each scalar part is stored; a part that is a whole structure is copied. */
+	for (index = 0;
+	     index < init->item_count;
+	     index++) {
+		item = &init->items[index];
+		status = fe_irgen_rvalue(gen, item->value, &source);
+		if (status != 0)
+			return -1;
+
+		ir_type = fe_type_ir(gen->ctx, item->type);
+		if (ir_type == IR_BLK) {
+			size = fe_type_size(gen->ctx, item->type, &symbol->loc);
+			destination = memory_address(gen, base, (int64_t)item->offset);
+			text = address_operand(gen, &source);
+			item_align = fe_type_align(gen->ctx, item->type);
+			copy_aggregate(gen, destination, text, size, item_align, 0);
+			continue;
+		}
+
+		/* A bit-field part is merged into its unit. */
+		if (item->bit_width != 0) {
+			memset(&target, 0, sizeof(target));
+			target.kind = FE_VALUE_BITFIELD;
+			target.operand = base;
+			target.type = ir_type;
+			target.offset = (int64_t)item->offset;
+			target.align = 1;
+			target.bit_offset = item->bit_offset;
+			target.bit_width = item->bit_width;
+			target.bit_signed = fe_type_is_signed(gen->ctx, item->type);
+			target.is_volatile = is_volatile;
+			stored = write_lvalue(gen, &target, source.operand);
+			ZC_UNUSED_PARAMETER(stored);
+			continue;
+		}
+
+		item_align = reduce_align(align, (int64_t)item->offset);
+		set_address(&target, base, ir_type, (int64_t)item->offset, item_align, is_volatile);
+		emit_store(gen, &target, ir_type, source.operand);
+	}
+
+	/* Succeeded: the object is initialized. */
 	return 0;
 }
 
-/* Generates a return statement. */
-ZC_STUB_STATIC static int
+/* Generates a return statement (C90 6.6.6.4). */
+static int
 gen_return(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct fe_value value;
+	struct ir_operand result;
+	int status;
 
-	ZC_STUB();
+	/* A return with no value leaves a function that returns nothing, or a value that must not be used. */
+	if (stmt->expr == NULL) {
+		gen_function_exit(gen);
+		return 0;
+	}
+
+	status = fe_irgen_rvalue(gen, stmt->expr, &value);
+	if (status != 0)
+		return -1;
+
+	/* A scalar is returned by value, an aggregate by the address of its storage. */
+	if (value.kind == FE_VALUE_NONE) {
+		current_block(gen);
+		ir_emit_ret(&gen->builder, ir_opd_none());
+		return 0;
+	}
+
+	result = value.operand;
+	if (value.kind == FE_VALUE_ADDRESS)
+		result = address_operand(gen, &value);
+
+	current_block(gen);
+	ir_emit_ret(&gen->builder, result);
+
+	/* Succeeded: the block ends with the return. */
 	return 0;
 }
+
 
 /* Generates an if statement. */
 ZC_STUB_STATIC static int
