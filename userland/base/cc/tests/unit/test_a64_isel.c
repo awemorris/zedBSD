@@ -752,6 +752,7 @@ test_a64_move_constant_rules(void)
 		"  v13 = const.i64 0x0001000200030004",
 		"  v14 = const.i64 0xFFFFFFFF1234FFFF",
 		"  v15 = const.i64 0x5678FFFF1234FFFF",
+		"  v16 = const.i64 0x1234000056780000",
 		"  ret",
 		"}",
 		NULL
@@ -782,6 +783,8 @@ test_a64_move_constant_rules(void)
 		"1: MOVN v13.8, $60875, $16",
 		"1: MOVN v14.8, $60875, $16",
 		"1: MOVK v14.8, $22136, $48",
+		"1: MOVZ v15.8, $22136, $16",
+		"1: MOVK v15.8, $4660, $48",
 		"1: RET mask=0",
 		NULL
 	};
@@ -1010,8 +1013,61 @@ test_a64_lower_icmp_fused_branch(void)
 		NULL
 	};
 
+	static const char *const other_ir[] = {
+		"func $g global (i32 v1, i32 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.eq.i32 v1, v2",
+		"  cbr v2, b1, b2",
+		"b1:",
+		"  ret v3",
+		"b2:",
+		"  ret 0",
+		"}",
+		"func $h global (i32 v1, i32 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.eq.i32 v1, v2",
+		"  cbr 1, b1, b2",
+		"b1:",
+		"  ret v3",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const other_g_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.4, %x1.4",
+		"0: B b1",
+		"1: CMP v0.4, v1.4",
+		"1: CSET v2.4, eq",
+		"1: CBNZ v1.4, b2",
+		"1: B b3",
+		"2: MOV %x0.4, v2.4",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $0, $0",
+		"3: RET mask=1",
+		NULL
+	};
+	static const char *const other_h_expected[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.4, %x1.4",
+		"0: B b1",
+		"1: CMP v0.4, v1.4",
+		"1: CSET v2.4, eq",
+		"1: B b2",
+		"2: MOV %x0.4, v2.4",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $0, $0",
+		"3: RET mask=1",
+		NULL
+	};
+
 	/* Only the first comparison is fused; the second is followed by a copy, the third has a second reader in the block it branches to. */
 	expect_function("fused", ir, "f", expected);
+
+	/* A branch on some other register, or on a constant, is not the comparison's branch. */
+	expect_function("another condition", other_ir, "g", other_g_expected);
+	expect_function("constant condition", other_ir, "h", other_h_expected);
 }
 
 /* Checks lower icmp i16 extends: a 16-bit comparison extends by the signedness of its condition, and a constant is compared as the extension would make it. */
@@ -1951,6 +2007,7 @@ test_a64_lower_copy_const_branch(void)
 static void
 test_a64_lower_entry_params(void)
 {
+	struct fixture fx;
 	static const char *const stack_ir[] = {
 		"func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8, i32 v9, f64 v10) -> i32 {",
 		"b0:",
@@ -2047,6 +2104,16 @@ test_a64_lower_entry_params(void)
 
 	/* Three bytes in a register are stored as a halfword and a byte, not as 8. */
 	expect_function("odd size", odd_ir, "k", odd_expected);
+
+	/* The slot of that parameter is a whole number of 8-byte words, since the registers fill it a word at a time. */
+	fixture_parse(&fx, odd_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "k");
+
+	if (fx.lowered)
+		check_slot(&fx.func, 0, 8, 1);
+
+	fixture_close(&fx);
 }
 
 /* Checks lower call stack args: arguments past the registers are stored at the stack pointer in order, 8 bytes each, before the register ones. */
@@ -2535,6 +2602,7 @@ test_a64_lower_block_sizes(void)
 		"  memcpy [v1], [v2] size 129 align 8",
 		"  memset [v1], 0 size 128 align 8",
 		"  memset [v1], 0 size 6 align 1",
+		"  memset [v1], v3 size 256 align 1",
 		"  ret",
 		"}",
 		NULL
@@ -2582,6 +2650,10 @@ test_a64_lower_block_sizes(void)
 		"1: STR %xzr.8, [v0+120].8",
 		"1: STR %xzr.4, [v0+0].4",
 		"1: STR %xzr.4, [v0+4].2",
+		"1: MOV %x0.8, v0.8",
+		"1: MOV %x1.4, v2.4",
+		"1: MOVZ %x2.8, $256, $0",
+		"1: BL $memset call, {gpr=7 fpr=0 x8=0 stack=0}",
 		"1: RET mask=0",
 		NULL
 	};
@@ -3300,6 +3372,17 @@ test_a64_lower_switch_limits(void)
 	}
 
 	fixture_close(&fx);
+
+	/* A span that an immediate cannot hold is compared from a register of 64 bits. */
+	lower_big_switch(&fx, 1400, 4200);
+	if (fx.lowered) {
+		CHECK_U64(count_opcode(&fx.func, A64_JMP_TABLE), 1);
+		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 2)->op[1].kind, CG_OPD_REG);
+		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 2)->op[1].size, 8);
+		CHECK_U64(cg_inst_at(cg_block_at(&fx.func, 1), 2)->op[0].size, 8);
+	}
+
+	fixture_close(&fx);
 }
 
 /* Checks lower address shapes: a displacement at the edge of the unscaled form, a symbol that is protected, and the address of a global used once as a base. */
@@ -3385,6 +3468,47 @@ test_a64_lower_address_shapes(void)
 		NULL
 	};
 
+	static const char *const twice_ir[] = {
+		"func $m global () -> i32 {",
+		"  slot s0 size 16 align 4 local",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = load.i32 [v1+0] align 4",
+		"  v3 = load.i32 [v1+4] align 4",
+		"  v4 = add.i32 v2, v3",
+		"  ret v4",
+		"}",
+		"func $n global () -> i32 {",
+		"  slot s0 size 16 align 4 local",
+		"  slot s1 size 16 align 4 local",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v1 = slotaddr s1",
+		"  v2 = load.i32 [v1+0] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const twice_m_expected[] = {
+		"0: B b1",
+		"1: ADD v0.8, [s0+0].8",
+		"1: LDR v1.4, [v0+0].4",
+		"1: LDR v2.4, [v0+4].4",
+		"1: ADD v3.4, v1.4, v2.4",
+		"1: MOV %x0.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const twice_n_expected[] = {
+		"0: B b1",
+		"1: ADD v0.8, [s0+0].8",
+		"1: ADD v0.8, [s1+0].8",
+		"1: LDR v1.4, [v0+0].4",
+		"1: MOV %x0.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+
 	/* 255 is the last byte offset of the unscaled form and 256 is a whole word offset the scaled form holds; -256 fits and -257 does not. */
 	expect_function("unscaled edge", edge_ir, "g", edge_expected);
 
@@ -3393,6 +3517,10 @@ test_a64_lower_address_shapes(void)
 
 	/* A slot address used once by a store is folded into it; one used by anything else is made in a register. */
 	expect_function("folding", fold_ir, "k", fold_expected);
+
+	/* One used twice, or one defined twice, is not folded. */
+	expect_function("used twice", twice_ir, "m", twice_m_expected);
+	expect_function("defined twice", twice_ir, "n", twice_n_expected);
 }
 
 /* Checks lower narrow shapes: the other signed conditions on 8 and 16 bits, an unsigned one with a constant, signed constants in 16-bit divisions, and logical immediates at the width of the operand. */
@@ -3735,6 +3863,70 @@ list_has(
 	return 0;
 }
 
+/* Checks class tables: the two register classes, their allocation order, scratch registers and callee-saved sets, as the calling convention names them. */
+static void
+test_a64_class_tables(void)
+{
+	const struct cg_reg_class *general;
+	const struct cg_reg_class *vector;
+	unsigned count;
+	uint64_t expected_general;
+	uint64_t expected_vector;
+	unsigned number;
+
+	CHECK_U64(a64_cg_target_ops.class_count, 2);
+	general = &a64_cg_target_ops.classes[A64_CLASS_GPR];
+	vector = &a64_cg_target_ops.classes[A64_CLASS_FPR];
+	CHECK_STR(general->name, "gpr");
+	CHECK_STR(vector->name, "fpr");
+	CHECK_U64(general->spill_size, 8);
+	CHECK_U64(vector->spill_size, 8);
+
+	/* x9 to x14, x0 to x8, x19 to x28 in this order; never x15 to x18, x29 and x30. */
+	CHECK_U64(list_length(general->allocatable), 25);
+	CHECK_U64(general->allocatable[0], A64_X9);
+	CHECK_U64(general->allocatable[5], A64_X14);
+	CHECK_U64(general->allocatable[6], A64_X0);
+	CHECK_U64(general->allocatable[14], A64_X8);
+	CHECK_U64(general->allocatable[15], A64_X19);
+	CHECK_U64(general->allocatable[24], A64_X28);
+	CHECK_U64(list_length(general->scratch), 2);
+	CHECK_U64(general->scratch[0], A64_X16);
+	CHECK_U64(general->scratch[1], A64_X17);
+	CHECK(!list_has(general->allocatable, A64_X15));
+	CHECK(!list_has(general->allocatable, A64_X16));
+	CHECK(!list_has(general->allocatable, A64_X17));
+
+	/* v16 to v29, v0 to v7, v8 to v15; v30 and v31 are the scratch pair. */
+	CHECK_U64(list_length(vector->allocatable), 30);
+	CHECK_U64(vector->allocatable[0], A64_V16);
+	CHECK_U64(vector->allocatable[13], A64_V29);
+	CHECK_U64(vector->allocatable[14], A64_V0);
+	CHECK_U64(vector->allocatable[22], A64_V8);
+	CHECK_U64(vector->allocatable[29], A64_V15);
+	CHECK_U64(list_length(vector->scratch), 2);
+	CHECK_U64(vector->scratch[0], A64_V30);
+	CHECK_U64(vector->scratch[1], A64_V31);
+
+	/* Callee-saved: x19 to x28 and the low halves of v8 to v15. */
+	expected_general = 0;
+	for (number = A64_X19;
+	     number <= A64_X28;
+	     number++)
+		expected_general |= (uint64_t)1 << number;
+
+	expected_vector = 0;
+	for (number = A64_V8;
+	     number <= A64_V15;
+	     number++)
+		expected_vector |= (uint64_t)1 << number;
+
+	CHECK(general->callee_saved == expected_general);
+	CHECK(vector->callee_saved == expected_vector);
+	count = 0;
+	CHECK_U64(count, 0);
+}
+
 /* Checks operand info every opcode: the flags of each opcode's operands, the terminator and copy marks, and the call and return lists. */
 static void
 test_a64_operand_info_every_opcode(void)
@@ -3990,6 +4182,7 @@ main(void)
 	test_a64_lower_switch_limits();
 	test_a64_lower_narrow_shapes();
 	test_a64_uses_per_class_limit();
+	test_a64_class_tables();
 	test_a64_operand_info_every_opcode();
 	test_a64_successors();
 	test_a64_every_ir_opcode_covered();
