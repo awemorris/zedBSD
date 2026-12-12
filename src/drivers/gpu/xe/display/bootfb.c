@@ -216,6 +216,7 @@ drv_xe_bootfb_init(
 	int inside;
 	int error;
 
+	/* The stolen memory and the planes the start kept. */
 	memory = &device->memory;
 
 	/* A display made already is the answer. */
@@ -409,6 +410,7 @@ drv_xe_bootfb_layout(
 {
 	uint64_t fb_bytes;
 
+	/* A refused framebuffer leaves an empty layout. */
 	kern_memset(layout, 0, sizeof(*layout));
 
 	/* An empty framebuffer has nothing to show on. */
@@ -579,6 +581,7 @@ xe_bootfb_query(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	struct drv_pci_address address;
+	int active;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -592,14 +595,19 @@ xe_bootfb_query(
 	if (request->index == GPU_DISPLAY_COUNT_ONLY)
 		return 0;
 
-	/* The display and its state: active while a lease has frames on it, read under the lease mutex. */
+	/* Samples whether a lease has frames on the screen. */
+	mutex_lock(&bootfb->lock);
+
+	active = bootfb->active;
+
+	mutex_unlock(&bootfb->lock);
+
+	/* The display and its state: active while a lease has frames on it. */
 	request->display_id = XE_BOOTFB_DISPLAY_ID;
 	request->generation = XE_BOOTFB_GENERATION;
 	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER | GPU_DISPLAY_VIRTUAL_CLOCK;
-	mutex_lock(&bootfb->lock);
-	if (bootfb->active)
+	if (active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
-	mutex_unlock(&bootfb->lock);
 
 	/* One plane, the two packed formats, and the largest frame taken. */
 	request->plane_count = 1U;
@@ -663,14 +671,17 @@ xe_bootfb_mode(
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
-	/* Enumeration: the firmware's mode. */
+	/* Enumeration: the firmware's mode alone. */
 	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
 		request->count = 1U;
+
+		/* Only the count was asked for, or a mode past the one. */
 		if (request->index == GPU_DISPLAY_COUNT_ONLY)
 			return 0;
 		if (request->index != 0U)
 			return EINVAL;
 
+		/* The firmware's extent at the display's refresh. */
 		request->width = bootfb->width;
 		request->height = bootfb->height;
 		request->refresh_millihz = bootfb->refresh_millihz;
@@ -999,7 +1010,9 @@ xe_bootfb_refresh(
 	for (;;) {
 		/* The clock's count now. */
 		mutex_lock(&bootfb->lock);
+
 		count = xe_bootfb_clock_locked(bootfb);
+
 		mutex_unlock(&bootfb->lock);
 
 		/* A count above the cursor (or any count for a zero cursor) is the answer. */
@@ -1125,6 +1138,7 @@ xe_bootfb_copy(
 	uint32_t row;
 	int swap;
 
+	/* The frame's first row in the direct map. */
 	rows = (const uint8_t *)frame->address + request->offset;
 
 	/* Drops the CPU's lines of the rows the GPU wrote without snooping. */
