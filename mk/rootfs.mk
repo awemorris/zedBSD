@@ -5,7 +5,7 @@
 
 ROOTFS_DIRECTORIES := \
 	bin sbin lib etc var root home dev boot run \
-	usr/bin usr/sbin usr/libexec usr/share share var/empty etc/ssh etc/service.d etc/keiland \
+	usr/bin usr/sbin usr/lib usr/libexec usr/share share var/empty etc/ssh etc/service.d etc/keiland \
 	var/spool var/spool/cron var/spool/at
 
 ROOTFS_STICKY_DIRECTORIES := \
@@ -81,7 +81,6 @@ ROOTFS_DYNAMIC_FILES := \
 	--mode /lib/libutil.so=0755
 
 ROOTFS_PACKAGE_LINKS ?= \
-	/usr/bin/noct=/bin/noct \
 	/usr/bin/env=/bin/env \
 	/sbin/umount=mount \
 	$(if $(filter curl,$(CONFIG_USERLAND_PROGRAMS)),/usr/lib/libcurl.so=libcurl.so.4)
@@ -172,7 +171,9 @@ $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk \
 		if test -d $(BUILD)/usr/bin; then mkdir -p $(4)/usr/bin && cp -f $(BUILD)/usr/bin/* $(4)/usr/bin/ 2>/dev/null || true; fi; \
 		if test -d $(BUILD)/usr/sbin; then mkdir -p $(4)/usr/sbin && cp -f $(BUILD)/usr/sbin/* $(4)/usr/sbin/ 2>/dev/null || true; fi; \
 		if test -d $(BUILD)/usr/libexec; then mkdir -p $(4)/usr/libexec && cp -f $(BUILD)/usr/libexec/* $(4)/usr/libexec/ 2>/dev/null || true; fi; \
-		if test -d $(BUILD)/dynamic; then mkdir -p $(4)/lib && cp -f $(BUILD)/dynamic/* $(4)/lib/ 2>/dev/null || true; fi; \
+		if test -d $(BUILD)/dynamic; then mkdir -p $(4)/lib && for library in $(BUILD)/dynamic/*; do \
+			test -e "$(BUILD)/usr/lib/$$$${library##*/}" || cp -f "$$$$library" $(4)/lib/; done; fi; \
+		if test -d $(BUILD)/usr/lib; then mkdir -p $(4)/usr/lib && cp -f $(BUILD)/usr/lib/* $(4)/usr/lib/ 2>/dev/null || true; fi; \
 		if test -d $(BUILD)/lib/firmware; then mkdir -p $(4)/lib/firmware && cp -RP $(BUILD)/lib/firmware/. $(4)/lib/firmware/; fi; \
 		if test -d $(BUILD)/usr/share; then mkdir -p $(4)/usr/share && cp -RP $(BUILD)/usr/share/. $(4)/usr/share/ 2>/dev/null || true; fi; \
 		if test -d $(BUILD)/share; then mkdir -p $(4)/share && cp -RP $(BUILD)/share/. $(4)/share/ 2>/dev/null || true; fi; \
@@ -182,6 +183,7 @@ $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk \
 		test -d $(4)/usr/sbin && chmod 0755 $(4)/usr/sbin/* 2>/dev/null || true; \
 		test -d $(4)/usr/libexec && chmod 0755 $(4)/usr/libexec/* 2>/dev/null || true; \
 		chmod 0755 $(4)/lib/*.so* 2>/dev/null || true; \
+		test -d $(4)/usr/lib && chmod 0755 $(4)/usr/lib/*.so* 2>/dev/null || true; \
 		test -f $(4)/lib/ld.so && chmod 0755 $(4)/lib/ld.so || true; \
 		for record in $(BUILD)/packages/*/mode; do \
 			test -f "$$$$record" || continue; \

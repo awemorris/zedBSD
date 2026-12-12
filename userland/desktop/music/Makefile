@@ -15,4 +15,4 @@ MUSIC_SOURCES := \
 	userland/desktop/picture/picture.c \
 	userland/desktop/videoplayer/audio.c
 
-$(eval $(call USERLAND_PACKAGE,music,music - Music,x86_64,n,basic,$(MUSIC_SOURCES) userland/desktop/media-app/decoder.c userland/desktop/media-app/avcodec.c userland/desktop/media-app/bitstream.c,y,desktop,desktop/music,desktop/libmedia desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libz-compat desktop/libpng-compat desktop/libjpeg-compat desktop/libgif-compat,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,music,music - Music,x86_64,n,basic,$(MUSIC_SOURCES) userland/desktop/media-app/decoder.c userland/desktop/media-app/avcodec.c userland/desktop/media-app/bitstream.c,y,desktop,desktop/music,desktop/libmedia desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libz-compat desktop/libpng-compat desktop/libjpeg-compat desktop/libgif-compat,0755,program,,,usr/bin))

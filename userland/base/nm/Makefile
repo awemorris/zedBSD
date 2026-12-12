@@ -10,4 +10,4 @@ NM_SOURCES := \
 	userland/base/common/archive.c \
 	userland/base/common/elf_symbols.c
 
-$(eval $(call USERLAND_PACKAGE,nm,nm,*,y,basic,$(NM_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,nm,nm,*,y,basic,$(NM_SOURCES),y,base,,,,,,,usr/bin))

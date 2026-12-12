@@ -35,6 +35,4 @@ LIBPDF_SOURCES := \
 	userland/desktop/libpdf/cffdata.c \
 	userland/desktop/libpdf/crypt.c
 
-LIBPDF_IMAGE_DATA := $(if $(TOPLEVEL_BUILD),/lib/libpdf.so=$(BUILD)/dynamic/libpdf.so)
-
-$(eval $(call USERLAND_PACKAGE,libpdf,libpdf,*,y,library,$(LIBPDF_SOURCES),y,desktop,desktop/libpdf,base/libz-compat desktop/libjpeg-compat desktop/libtruetype,,shared-library,$(LIBPDF_IMAGE_DATA),,lib))
+$(eval $(call USERLAND_PACKAGE,libpdf,libpdf,*,y,library,$(LIBPDF_SOURCES),y,desktop,desktop/libpdf,base/libz-compat desktop/libjpeg-compat desktop/libtruetype,,shared-library,,,usr/lib))

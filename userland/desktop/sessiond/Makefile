@@ -6,7 +6,7 @@
 # The graphical login's session manager: the service "greeter", which
 # replaces the console's getty when the boot parameters ask for the
 # graphical login (login=graphical).  It checks every login, unlock
-# and PIN change with /sbin/passkey, so it requires base/passkey: an
+# and PIN change with /usr/sbin/passkey, so it requires base/passkey: an
 # image with sessiond gets passkey whether or not its config names it.
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
@@ -39,4 +39,4 @@ SESSIOND_DATA := \
 	/etc/keiland/session=userland/desktop/sessiond/session.sh \
 	/etc/keiland/autologin=userland/desktop/sessiond/autologin
 
-$(eval $(call USERLAND_PACKAGE,sessiond,sessiond - Graphical login session manager,x86_64,y,basic,$(SESSIOND_SOURCES),y,desktop,desktop/sessiond,base/passkey,0755,program,$(SESSIOND_DATA),,sbin))
+$(eval $(call USERLAND_PACKAGE,sessiond,sessiond - Graphical login session manager,x86_64,y,basic,$(SESSIOND_SOURCES),y,desktop,desktop/sessiond,base/passkey,0755,program,$(SESSIOND_DATA),,usr/sbin))

@@ -7,4 +7,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../../base/package.mk
 
 ZGEARS_SOURCES := userland/x11/zgears/main.c userland/x11/libX11/xlib.c
 
-$(eval $(call USERLAND_PACKAGE,zgears,Gears (OpenGL),x86_64,y,basic,$(ZGEARS_SOURCES),y,x11-applications,X11/zgears,desktop/libGL desktop/xserver,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,zgears,Gears (OpenGL),x86_64,y,basic,$(ZGEARS_SOURCES),y,x11-applications,X11/zgears,desktop/libGL desktop/xserver,0755,program,,,usr/bin))

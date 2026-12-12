@@ -6,7 +6,7 @@
  */
 
 /*
- * /sbin/passkey (ws172-p002; docs/architecture/security.md, "Login
+ * /usr/sbin/passkey (ws172-p002; docs/architecture/security.md, "Login
  * authentication"): checks one credential, or changes /etc/passkey, for
  * sessiond.
  *

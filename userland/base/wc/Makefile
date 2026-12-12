@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 WC_SOURCES := \
 	userland/base/wc/main.c
 
-$(eval $(call USERLAND_PACKAGE,wc,wc,*,y,basic,$(WC_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,wc,wc,*,y,basic,$(WC_SOURCES),y,base,,,,,,,usr/bin))

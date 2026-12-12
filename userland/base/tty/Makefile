@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 TTY_SOURCES := \
 	userland/base/tty/main.c
 
-$(eval $(call USERLAND_PACKAGE,tty,tty,*,y,basic,$(TTY_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,tty,tty,*,y,basic,$(TTY_SOURCES),y,base,,,,,,,usr/bin))

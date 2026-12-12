@@ -32,7 +32,7 @@ from zedimage import count_entries, measure_mib, ufs_build, ufs_build_mib  # noq
 PROFILES = ("i386", "amd64", "aarch64", "riscv64")
 STAGED_DIRECTORIES = ("bin", "sbin", "lib", "etc", "var", "root", "home",
                       "usr/bin", "dev", "boot", "tmp", "run", "shm",
-                      "var/empty", "usr/sbin", "usr/libexec", "etc/ssh")
+                      "var/empty", "usr/sbin", "usr/lib", "usr/libexec", "etc/ssh")
 
 
 def split_spec(spec: str, option: str) -> tuple[str, str]:

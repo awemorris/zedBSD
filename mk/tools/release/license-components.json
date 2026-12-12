@@ -109,7 +109,7 @@
   },
   {
    "id": "noct",
-   "name": "NoctLang interpreter (/bin/noct)",
+   "name": "NoctLang interpreter (/usr/bin/noct)",
    "when": "program:noct",
    "license": "Zlib",
    "upstream": "NoctLang (Awe Morris)",

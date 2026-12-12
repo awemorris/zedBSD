@@ -38,4 +38,4 @@ INSTALLER_DATA := \
 
 $(eval $(call USERLAND_PACKAGE,installer-helper,installer-helper,x86_64,n,basic,$(INSTALLER_HELPER_SOURCES),n,installer,,,0500,program,,,usr/libexec))
 
-$(eval $(call USERLAND_PACKAGE,installer,installer - Install zedBSD,x86_64,n,basic,$(INSTALLER_SOURCES),n,installer,desktop/installer,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,$(INSTALLER_DATA),,bin))
+$(eval $(call USERLAND_PACKAGE,installer,installer - Install zedBSD,x86_64,n,basic,$(INSTALLER_SOURCES),n,installer,desktop/installer,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,$(INSTALLER_DATA),,usr/bin))

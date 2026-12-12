@@ -4,7 +4,7 @@
 package=brcmbt-firmware
 package-version=1.2-9+rpt4
 device=Raspberry Pi 4 Model B on-board BCM43455 (Cypress CYW43455) Bluetooth, HCI over the PL011 UART
-consumer=/sbin/bluetoothd (Broadcom patchram load, plan/ws215/phase001/phase.md B14 and section 4)
+consumer=/usr/sbin/bluetoothd (Broadcom patchram load, plan/ws215/phase001/phase.md B14 and section 4)
 installed-directory=/lib/firmware/brcm
 installed-file=BCM4345C0.hcd
 installed-license=/usr/share/licenses/brcmbt-firmware/LICENCE.cypress

@@ -26,7 +26,7 @@
  * is pressed, raised or mapped.  A finger does the same through the
  * pointer's press, and a drag and drop over no window is the desktop's.
  *
- * A login session starts the desktop program (/bin/files --desktop, ws094-p003)
+ * A login session starts the desktop program (/usr/bin/files --desktop, ws094-p003)
  * with a new token unless /etc/keiland/desktop says "off", and so does any
  * compositor that --desktop-client names a program for; it is started
  * again two seconds after it ends, at most four times a minute.

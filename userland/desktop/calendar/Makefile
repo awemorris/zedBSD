@@ -19,4 +19,4 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/scene.c \
 	userland/desktop/calendar/render3d.c
 
-$(eval $(call USERLAND_PACKAGE,calendar,calendar - Calendar,x86_64,n,basic,$(CALENDAR_SOURCES),y,desktop,desktop/calendar,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,calendar,calendar - Calendar,x86_64,n,basic,$(CALENDAR_SOURCES),y,desktop,desktop/calendar,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,usr/bin))

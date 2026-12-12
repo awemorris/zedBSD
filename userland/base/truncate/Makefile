@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 TRUNCATE_SOURCES := \
 	userland/base/truncate/main.c
 
-$(eval $(call USERLAND_PACKAGE,truncate,truncate,*,y,basic,$(TRUNCATE_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,truncate,truncate,*,y,basic,$(TRUNCATE_SOURCES),y,base,,,,,,,usr/bin))

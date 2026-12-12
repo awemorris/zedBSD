@@ -9,4 +9,4 @@ TABS_SOURCES := \
 	userland/base/tabs/main.c \
 	userland/base/common/terminfo.c
 
-$(eval $(call USERLAND_PACKAGE,tabs,tabs,*,y,basic,$(TABS_SOURCES),y,base,base/terminfo))
+$(eval $(call USERLAND_PACKAGE,tabs,tabs,*,y,basic,$(TABS_SOURCES),y,base,base/terminfo,,,,,,usr/bin))

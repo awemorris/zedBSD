@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 LOCALEDEF_SOURCES := \
 	userland/base/localedef/main.c
 
-$(eval $(call USERLAND_PACKAGE,localedef,localedef,*,y,basic,$(LOCALEDEF_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,localedef,localedef,*,y,basic,$(LOCALEDEF_SOURCES),y,base,,,,,,,usr/bin))

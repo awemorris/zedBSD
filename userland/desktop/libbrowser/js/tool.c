@@ -7,7 +7,7 @@
 
 /*
  * The script tools of the test suites (<browser/browser.h>, browser_script_tool;
- * moved out of /bin/browser's main.c when the engine became libbrowser,
+ * moved out of /usr/bin/browser's main.c when the engine became libbrowser,
  * ws074-p057): a JavaScript file run in a realm of its own with print (the
  * test262 runner's --js), its syntax tree (--dump=ast), or its compiled
  * code (--dump=code), written to standard output.  What goes wrong is

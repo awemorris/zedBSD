@@ -68,7 +68,8 @@ static int plain_string(const char *text);
 static int decimal_string(const char *text);
 static int plain_character(int character);
 static int setting_allowed(const char *service, const char *setting);
-static int parse_stream(FILE *stream, struct rcconf_model *destination);
+static int parse_stream(FILE *stream, struct rcconf_model *destination, const struct rcconf_model *base, int final);
+static int load_layer(const char *path, struct rcconf_model *destination, const struct rcconf_model *base, int final);
 static int read_yaml_line(FILE *stream, char *line, size_t capacity);
 static int parse_scalar(char *text, struct scalar *scalar);
 static int copy_string(char *destination, size_t capacity, const char *source);
@@ -182,51 +183,129 @@ rcconf_load(
 	const char *path,
 	struct rcconf_model *model)
 {
-	struct rcconf_model *parsed;
-	FILE *stream;
-	int result, saved_errno;
+	int status;
 
-	/* Handles the path availability. */
+	/* A load needs a file to read and a model to put it in. */
 	if (path == NULL || model == NULL) {
 		errno = EINVAL;
 
-		/* Reports operation failure. */
+		/* Reports the missing argument. */
 		return -1;
 	}
-	stream = fopen(path, "r");
 
-	/* Handles the stream availability. */
-	if (stream == NULL)
+	/* Reads the one file as a complete configuration. */
+	status = load_layer(path, model, NULL, 1);
+
+	/* Passes on why the file could not be read. */
+	if (status != 0)
 		return -1;
-	parsed = malloc(sizeof(*parsed));
 
-	/* Handles the parsed availability. */
-	if (parsed == NULL) {
+	/* Succeeded: the model holds the file. */
+	return 0;
+}
+
+/*
+ * Implements the rcconf load merged operation.
+ *
+ * The release's defaults come first and the machine's own file lays its keys
+ * over them one by one, so the machine file need only name what differs.
+ * A missing defaults file is no mistake: it is how a system from before the
+ * defaults existed looks.  A missing machine file is none either, when the
+ * defaults alone make a configuration.
+ */
+int
+rcconf_load_merged(
+	const char *defaults_path,
+	const char *path,
+	struct rcconf_model *model)
+{
+	struct rcconf_model *defaults, *merged;
+	int status, saved_errno, have_defaults;
+
+	/* A load needs both files' names and a model to put them in. */
+	if (defaults_path == NULL || path == NULL || model == NULL) {
+		errno = EINVAL;
+
+		/* Reports the missing argument. */
+		return -1;
+	}
+
+	/* The models are too large for the stack. */
+	defaults = malloc(sizeof(*defaults));
+	merged = malloc(sizeof(*merged));
+	if (defaults == NULL || merged == NULL) {
 		saved_errno = errno;
-		(void)fclose(stream);
+		free(defaults);
+		free(merged);
 		errno = saved_errno;
 
-		/* Reports operation failure. */
+		/* Reports that the models could not be allocated. */
 		return -1;
 	}
-	result = parse_stream(stream, parsed);
+	rcconf_model_init(defaults);
+	have_defaults = 0;
+
+	/* Reads the release's defaults, the layer below the machine's file. */
+	status = load_layer(defaults_path, defaults, NULL, 0);
+	if (status == 0) {
+		have_defaults = 1;
+	} else if (errno != ENOENT) {
+		saved_errno = errno;
+		free(defaults);
+		free(merged);
+		errno = saved_errno;
+
+		/* Reports defaults that exist but cannot be used. */
+		return -1;
+	}
+
+	/* Lays the machine's file over the defaults. */
+	status = load_layer(path, merged, defaults, 1);
 	saved_errno = errno;
 
-	/* Handles a failed fclose operation. */
-	if (fclose(stream) != 0 && result == 0) {
-		result = -1;
-		saved_errno = errno;
+	/* Falls back to the defaults alone when the machine has no file. */
+	if (status != 0 && saved_errno == ENOENT && have_defaults) {
+		*merged = *defaults;
+		status = rcconf_model_validate(merged);
+
+		/* Defaults that are not a whole configuration leave the machine file missing. */
+		if (status != 0)
+			saved_errno = ENOENT;
 	}
+	free(defaults);
 
-	/* Checks the operation result. */
-	if (result == 0)
-		*model = *parsed;
-	else
+	/* Reports why the configuration could not be read. */
+	if (status != 0) {
+		free(merged);
 		errno = saved_errno;
-	free(parsed);
 
-	/* Returns the computed result. */
-	return result;
+		return -1;
+	}
+	*model = *merged;
+	free(merged);
+
+	/* Succeeded: the model holds the defaults under the machine's file. */
+	return 0;
+}
+
+/*
+ * Implements the rcconf load system operation.
+ */
+int
+rcconf_load_system(
+	struct rcconf_model *model)
+{
+	int status;
+
+	/* Reads the system's two files, the defaults and /etc/rc.conf. */
+	status = rcconf_load_merged(RCCONF_DEFAULTS_PATH, RCCONF_PATH, model);
+
+	/* Passes on why the configuration could not be read. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the model holds the system's configuration. */
+	return 0;
 }
 
 /*
@@ -762,11 +841,69 @@ setting_allowed(
 	return 0;
 }
 
+/*
+ * Supports the load layer operation: parses one file over base (NULL for none)
+ * into destination.  A final layer must be a complete configuration; a
+ * lower one is checked once the layers are merged.
+ */
+static int
+load_layer(
+	const char *path,
+	struct rcconf_model *destination,
+	const struct rcconf_model *base,
+	int final)
+{
+	struct rcconf_model *parsed;
+	FILE *stream;
+	int status, close_status, saved_errno;
+
+	/* Opens the file; a missing one is the caller's to tell apart. */
+	stream = fopen(path, "r");
+	if (stream == NULL)
+		return -1;
+
+	/* The model is too large for the stack. */
+	parsed = malloc(sizeof(*parsed));
+	if (parsed == NULL) {
+		saved_errno = errno;
+		(void)fclose(stream);
+		errno = saved_errno;
+
+		/* Reports that the model could not be allocated. */
+		return -1;
+	}
+
+	/* Parses the file over the layer below it. */
+	status = parse_stream(stream, parsed, base, final);
+	saved_errno = errno;
+
+	/* Closes the file; a failed close spoils a parse that went well. */
+	close_status = fclose(stream);
+	if (close_status != 0 && status == 0) {
+		status = -1;
+		saved_errno = errno;
+	}
+	if (status != 0) {
+		free(parsed);
+		errno = saved_errno;
+
+		/* Reports why the file could not be used. */
+		return -1;
+	}
+	*destination = *parsed;
+	free(parsed);
+
+	/* Succeeded: the destination holds the file over its base. */
+	return 0;
+}
+
 /* Supports the parse stream operation. */
 static int
 parse_stream(
 	FILE *stream,
-	struct rcconf_model *destination)
+	struct rcconf_model *destination,
+	const struct rcconf_model *base,
+	int final)
 {
 	struct rcconf_service *service;
 	char *content, *colon, *value;
@@ -775,6 +912,9 @@ parse_stream(
 	size_t index;
 	struct rcconf_model *model;
 	char line[RCCONF_LINE_CAPACITY];
+	unsigned char defined[RCCONF_SERVICE_MAX] = {0};
+	unsigned char setting_defined[RCCONF_SERVICE_MAX][RCCONF_SETTING_MAX] = {{0}};
+	struct rcconf_setting *setting;
 	unsigned char enabled_seen[RCCONF_SERVICE_MAX] = {0};
 	unsigned char optional_seen[RCCONF_SERVICE_MAX] = {0};
 	unsigned char settings_seen[RCCONF_SERVICE_MAX] = {0};
@@ -797,7 +937,12 @@ parse_stream(
 	/* Handles the model availability. */
 	if (model == NULL)
 		return -1;
-	rcconf_model_init(model);
+
+	/* Handles the layer this file is laid over. */
+	if (base != NULL)
+		*model = *base;
+	else
+		rcconf_model_init(model);
 
 	/* Process each remaining element. */
 	while ((line_result = read_yaml_line(stream, line, sizeof(line))) > 0) {
@@ -896,17 +1041,34 @@ parse_stream(
 			in_settings = 0;
 
 			/* Handles a failed service name valid operation. */
-			if (!mapping || !service_name_valid(content) ||
-			    find_service(model, content) != NULL ||
-			    model->service_count == RCCONF_SERVICE_MAX) {
+			if (!mapping || !service_name_valid(content)) {
 				errno = EINVAL;
 				failed = 1;
 				break;
 			}
-			current_service = model->service_count++;
-			service = &model->services[current_service];
-			memset(service, 0, sizeof(*service));
-			strcpy(service->name, content);
+			service = find_service(model, content);
+
+			/* A service named twice in one file is a mistake; one the layer below has is overridden. */
+			if (service != NULL &&
+			    defined[service - model->services]) {
+				errno = EINVAL;
+				failed = 1;
+				break;
+			}
+
+			/* A service the layer below lacks is added, within the limit of the merged model. */
+			if (service == NULL) {
+				if (model->service_count == RCCONF_SERVICE_MAX) {
+					errno = EINVAL;
+					failed = 1;
+					break;
+				}
+				service = &model->services[model->service_count++];
+				memset(service, 0, sizeof(*service));
+				strcpy(service->name, content);
+			}
+			current_service = (size_t)(service - model->services);
+			defined[current_service] = 1;
 			continue;
 		}
 
@@ -946,12 +1108,38 @@ parse_stream(
 			continue;
 		}
 
-		/* Handles a failed service name valid operation. */
+		/* A setting line needs a string value under a name the service allows. */
 		if (!in_settings || mapping || scalar.kind != SCALAR_STRING ||
 		    !service_name_valid(content) ||
-		    !setting_allowed(service->name, content) ||
-		    find_setting(service, content) != NULL ||
-		    service->setting_count == RCCONF_SETTING_MAX) {
+		    !setting_allowed(service->name, content)) {
+			errno = EINVAL;
+			failed = 1;
+			break;
+		}
+		setting = find_setting(service, content);
+
+		/* A setting named twice in one file is a mistake. */
+		if (setting != NULL &&
+		    setting_defined[current_service][setting - service->settings]) {
+			errno = EINVAL;
+			failed = 1;
+			break;
+		}
+
+		/* A setting the layer below has takes this file's value. */
+		if (setting != NULL) {
+			if (copy_string(setting->value, sizeof(setting->value),
+					scalar.string) != 0) {
+				failed = 1;
+				break;
+			}
+			setting_defined[current_service]
+				       [setting - service->settings] = 1;
+			continue;
+		}
+
+		/* A new setting needs room among the service's settings. */
+		if (service->setting_count == RCCONF_SETTING_MAX) {
 			errno = EINVAL;
 			failed = 1;
 			break;
@@ -967,6 +1155,7 @@ parse_stream(
 			failed = 1;
 			break;
 		}
+		setting_defined[current_service][service->setting_count] = 1;
 		service->setting_count++;
 	}
 
@@ -976,7 +1165,8 @@ parse_stream(
 	}
 
 	/* Handles an operation failure. */
-	if (!failed && (!seen_version || !seen_hostname || !seen_services)) {
+	if (!failed && (!seen_version || !seen_services ||
+			(final && !seen_hostname))) {
 		errno = EINVAL;
 		failed = 1;
 	}
@@ -986,7 +1176,7 @@ parse_stream(
 		/* Process each remaining element. */
 		for (index = 0; index < model->service_count; index++) {
 			/* Handles the enabled seen condition. */
-			if (!enabled_seen[index]) {
+			if (defined[index] && !enabled_seen[index]) {
 				errno = EINVAL;
 				failed = 1;
 				break;
@@ -994,8 +1184,8 @@ parse_stream(
 		}
 	}
 
-	/* Handles an operation failure. */
-	if (!failed && rcconf_model_validate(model) != 0)
+	/* Only a final layer is a whole configuration; a lower one is checked once merged. */
+	if (!failed && final && rcconf_model_validate(model) != 0)
 		failed = 1;
 
 	/* Handles an operation failure. */

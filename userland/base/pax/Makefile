@@ -10,4 +10,4 @@ PAX_SOURCES := \
 	userland/base/pax/main.c \
 	userland/base/pax/tar.c
 
-$(eval $(call USERLAND_PACKAGE,pax,pax,*,y,basic,$(PAX_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,pax,pax,*,y,basic,$(PAX_SOURCES),y,base,,,,,,,usr/bin))

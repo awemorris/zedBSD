@@ -189,20 +189,20 @@ tightly integrated, cohesive desktop experience directly at the OS level.
 - `/sbin/wifi` provides WiFi ioctl access.
 - `/sbin/dhcpc` is a DHCP client
 
-### /sbin/audiod
+### /usr/sbin/audiod
 
-- `/sbin/audiod` is the audio server, featuring a zero-copy audio playback.
+- `/usr/sbin/audiod` is the audio server, featuring a zero-copy audio playback.
 - Applications play sound through `libkeiland` (`kl_audio_*`) and the Keiland compositor, which pass each stream's shared-memory ring to `audiod`. A PulseAudio-compatible `libpulse` is planned but not in the tree.
 
-### /sbin/volumed
+### /usr/sbin/volumed
 
-- `/sbin/volumed` manages removable media.
+- `/usr/sbin/volumed` manages removable media.
 
-### /sbin/sessiond
+### /usr/sbin/sessiond
 
-- `/sbin/sessiond` is the graphical login and privilege separation manager.
-- It integrates with `/sbin/passkey` to enable FIDO2-based login authentication.
-- `/bin/wayland` is designed to function as both a login screen and a graphical session.
+- `/usr/sbin/sessiond` is the graphical login and privilege separation manager.
+- It integrates with `/usr/sbin/passkey` to enable FIDO2-based login authentication.
+- `/usr/bin/wayland` is designed to function as both a login screen and a graphical session.
 
 ---
 

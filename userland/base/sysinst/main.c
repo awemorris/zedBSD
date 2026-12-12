@@ -36,14 +36,22 @@ su_usage(void)
 	    "  sysinst upgrade [-p] [-f] [-n] [<package-name>]\n"
 	    "  sysinst resume\n"
 	    "  sysinst kernel [status|previous]\n"
+	    "  sysinst prune-moved [-b] [-f] [-n] [-q] [-r ROOT]\n"
 	    "options:\n"
 	    "  -p  offer pre-releases (nightly builds) too, as \"prereleases yes\" in\n"
 	    "      /etc/installer-helper.conf does\n"
 	    "  -f  upgrade even when the newest release is the one installed\n"
-	    "  -n  stage the upgrade and report it without applying it\n");
+	    "  -n  stage the upgrade and report it without applying it\n"
+	    "prune-moved removes the old copies of files that moved to another directory\n"
+	    "(the list is /usr/share/zedbsd/moved-paths):\n"
+	    "  -b  boot service: log errors, never fail\n"
+	    "  -f  scan even when the list is the one of the last pass\n"
+	    "  -n  show what would be removed and remove nothing\n"
+	    "  -q  do not show the files removed\n"
+	    "  -r  work on the system under ROOT\n");
 }
 
-static int
+int
 su_become_root(void)
 {
 	if (geteuid() != 0) {
@@ -57,7 +65,7 @@ su_become_root(void)
 	return 0;
 }
 
-static int
+int
 su_take_lock(void)
 {
 	int fd;
@@ -415,6 +423,7 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 	struct installer_index index;
 	char index_text[65536];
 	struct su_stage_ctx ctx;
+	struct su_prune_options prune_options;
 	unsigned u;
 	int err;
 
@@ -564,6 +573,19 @@ su_cmd_upgrade(int prereleases, int force, int dry_run, const char *pkg_name)
 	su_clear_stage_tree(root_fd);
 	sync();
 
+	/*
+	 * Removes the old copies of the files that the new release moved, using
+	 * the list that came with it.  A failure is reported by the pass itself
+	 * and does not undo the upgrade; the next boot looks again.
+	 */
+	printf("STEP pruning\n");
+	fflush(stdout);
+	memset(&prune_options, 0, sizeof(prune_options));
+	prune_options.root = "";
+	prune_options.force = 1;
+	(void)su_prune_moved(&prune_options);
+	sync();
+
 	printf("DONE reboot-required\n");
 	printf("Upgrade complete (%s). Please reboot to run the new kernel.\n", latest.tag);
 	fflush(stdout);
@@ -635,6 +657,10 @@ main(int argc, char **argv)
 		su_usage();
 		return 2;
 	}
+
+	/* prune-moved takes the administrator and the lock itself: -r works on a tree that is not the running system. */
+	if (strcmp(argv[1], "prune-moved") == 0)
+		return su_prune_main(argc - 1, argv + 1);
 
 	lock_fd = -1;
 	if (strcmp(argv[1], "list-upgrade") != 0) {

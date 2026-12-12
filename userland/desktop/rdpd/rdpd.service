@@ -1,5 +1,5 @@
 type=daemon
-command=/sbin/rdpd
+command=/usr/sbin/rdpd
 after=syslogd,networking
 restart=on-failure
 required=NO

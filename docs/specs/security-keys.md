@@ -6,7 +6,7 @@ zedBSD gives programs two device interfaces for FIDO security keys and smart
 cards. Both are used through `open`, `read`, `write`, `poll` and `ioctl`. The
 library that speaks CTAP on top of them, `libpasskey`
 ([`userland/base/libpasskey`](../../userland/base/libpasskey)), is a separate
-component; `/sbin/passkey` ([`userland/base/passkey`](../../userland/base/passkey))
+component; `/usr/sbin/passkey` ([`userland/base/passkey`](../../userland/base/passkey))
 is its command.
 
 | Node | Header | Carries |
@@ -22,7 +22,7 @@ nodes, ask what each is, and choose by that.
 Both kinds of node are created owned by root, mode 0600. While a graphical
 session runs, `sessiond` gives every `hidraw` and `smartcard` node to the
 session's user (mode 0600) and returns them to root when it stops. The login
-screen is never given them: a security-key login is done by `/sbin/passkey`,
+screen is never given them: a security-key login is done by `/usr/sbin/passkey`,
 which opens the nodes as root. Whoever can open a key's node can ask the key to
 sign; the key's own user presence (touch) and user verification (PIN) are what
 protect the user. Taking a node away does not revoke a descriptor that is

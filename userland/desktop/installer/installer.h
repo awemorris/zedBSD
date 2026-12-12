@@ -41,7 +41,7 @@
 #ifndef INST_LICENSES
 #define INST_LICENSES		"/run/installer-helper/licenses"
 #endif
-#define INST_KLSUDO		"/bin/klsudo"
+#define INST_KLSUDO		"/usr/bin/klsudo"
 #define INST_ACTION		"installer"
 #define INST_OS_RELEASE		"/etc/os-release"
 #define INST_PASSWD		"/etc/passwd"

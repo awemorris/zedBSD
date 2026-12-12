@@ -17,4 +17,4 @@ CRONTAB_SOURCES := \
 
 CRONTAB_DATA := /etc/cron.deny=userland/base/crontab/cron.deny
 
-$(eval $(call USERLAND_PACKAGE,crontab,crontab,*,y,basic,$(CRONTAB_SOURCES),y,base,,,4755,program,$(CRONTAB_DATA),,bin))
+$(eval $(call USERLAND_PACKAGE,crontab,crontab,*,y,basic,$(CRONTAB_SOURCES),y,base,,,4755,program,$(CRONTAB_DATA),,usr/bin))

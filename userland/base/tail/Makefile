@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 TAIL_SOURCES := \
 	userland/base/tail/main.c
 
-$(eval $(call USERLAND_PACKAGE,tail,tail,*,y,basic,$(TAIL_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,tail,tail,*,y,basic,$(TAIL_SOURCES),y,base,,,,,,,usr/bin))

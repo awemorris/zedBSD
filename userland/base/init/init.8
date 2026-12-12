@@ -17,8 +17,11 @@ When the kernel reports with \fBSIGUSR2\fR that the machine overheats, the shutd
 A file in \fB/etc/service.d/\fR is a list of \fBname=value\fR lines. The keys are \fBcommand\fR (an absolute path; required), \fBarguments\fR, \fBtype\fR (\fBdaemon\fR, the default, \fBoneshot\fR or \fBrespawn\fR), \fBafter\fR and \fBrequires\fR (lists of other services), \fBrequired\fR (\fByes\fR or \fBno\fR), \fBlate\fR (\fByes\fR for a service that the login does not need at once), \fBdesktop\fR (\fByes\fR for the service that shows the desktop, which the late ones wait for), \fBrestart\fR (\fBno\fR, \fBalways\fR or \fBon\-failure\fR), \fBreplaces\fR (a service that this one stands in for), \fBnotify\-fd3\fR (\fBon\fR or \fBoff\fR; not for one\-shot services) and \fBnotify\-timeout\fR (1 to 300 seconds).
 .SH RC.CONF
 .PP
-\fB/etc/rc.conf\fR is a YAML file with \fBversion\fR, \fBhostname\fR and a \fBservices\fR map; each service has \fBenabled\fR (\fBtrue\fR or \fBfalse\fR), \fBoptional\fR (\fBtrue\fR for a service whose package may be absent, so that the absence is not reported), and \fBsettings\fR.
+\fB/etc/rc.conf\fR is a YAML file with \fBversion\fR, \fBhostname\fR and a \fBservices\fR map; each service has \fBenabled\fR (\fBtrue\fR or \fBfalse\fR), \fBoptional\fR (\fBtrue\fR for a service whose package may be absent, so that the absence is not reported), and \fBsettings\fR. The release's own \fB/etc/defaults/rc.conf\fR, if present, is read first, and \fB/etc/rc.conf\fR then replaces its keys one by one: the host name, and for each service \fBenabled\fR, \fBoptional\fR and each setting by name. A service that only \fB/etc/rc.conf\fR names is added, and a key that \fB/etc/rc.conf\fR leaves out stays as the defaults have it. The defaults file may be missing and \fB/etc/rc.conf\fR is the only file that is ever written; an upgrade replaces the defaults and leaves \fB/etc/rc.conf\fR as it is.
 .SH FILES
+.TP
+/etc/defaults/rc.conf
+The defaults of the release, read before \fB/etc/rc.conf\fR.
 .TP
 /etc/rc.conf
 The configuration of the boot: host name and enabled services.

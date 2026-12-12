@@ -65,4 +65,4 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/preview/client.c \
 	userland/desktop/preview/zedbsd/spawn.c
 
-$(eval $(call USERLAND_PACKAGE,files,files - File manager,x86_64,y,basic,$(KEILAND_FILES_SOURCES),y,desktop,desktop/files,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,files,files - File manager,x86_64,y,basic,$(KEILAND_FILES_SOURCES),y,desktop,desktop/files,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview,0755,program,,,usr/bin))

@@ -59,4 +59,4 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/preview/client.c \
 	userland/desktop/preview/zedbsd/spawn.c
 
-$(eval $(call USERLAND_PACKAGE,settings,settings - Settings,x86_64,y,basic,$(KEILAND_SETTINGS_SOURCES),y,desktop,desktop/settings,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,settings,settings - Settings,x86_64,y,basic,$(KEILAND_SETTINGS_SOURCES),y,desktop,desktop/settings,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview,0755,program,,,usr/bin))

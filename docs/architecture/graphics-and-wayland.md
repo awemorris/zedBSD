@@ -4,7 +4,7 @@ Status: current
 
 This document describes zedBSD's graphical execution model, the custom GPU
 buffer sharing mechanism that replaces Linux `dma-buf`, the Vulkan Window System
-Integration (WSI), and the operation of the `/bin/wayland` compositor.
+Integration (WSI), and the operation of the `/usr/bin/wayland` compositor.
 
 ---
 
@@ -92,7 +92,7 @@ through kernel capability file descriptors.
                                     | kl_gpu_buffer_v1.create_buffer(handle_fd)
                                     v
 +--------------------------------------------------------------------------+
-| Compositor (/bin/wayland)                                                |
+| Compositor (/usr/bin/wayland)                                                |
 |   1. Receives handle_fd from client message                              |
 |   2. Calls ioctl(compositor_gpu_fd, GPU_RESOURCE_IMPORT, &import_args)   |
 |      -> Reconstructs local GPU resource / VkImage without data copying   |
@@ -212,7 +212,7 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      requiring external video driver frameworks such as VA-API.
 4. **Game Mode and Direct Scanout**:
    - When a 3D application or game requests fullscreen mode without translucent
-     desktop overlays, `/bin/wayland` engages **direct scanout**.
+     desktop overlays, `/usr/bin/wayland` engages **direct scanout**.
    - Instead of blitting or compositing the client's swapchain image into the
      desktop scene, the compositor assigns the client's imported `VkImage`
      buffer handle directly to the primary hardware display scanout plane.
@@ -273,9 +273,9 @@ clients), zedBSD implements the standard Wayland `wl_shm` interface:
 
 ---
 
-## 6. The `/bin/wayland` Compositor
+## 6. The `/usr/bin/wayland` Compositor
 
-`/bin/wayland` is the unified, fullscreen Wayland display server and window
+`/usr/bin/wayland` is the unified, fullscreen Wayland display server and window
 manager for zedBSD. It operates in multiple execution modes governed by its
 command-line role resolver.
 
@@ -317,7 +317,7 @@ The role is resolved once during startup by `userland/desktop/wayland/role.c`:
 
 ### 6.3 Internal Threading Architecture
 
-`/bin/wayland` employs dedicated worker threads to guarantee fluid rendering
+`/usr/bin/wayland` employs dedicated worker threads to guarantee fluid rendering
 regardless of client IPC load:
 
 - **Main Event Loop**:

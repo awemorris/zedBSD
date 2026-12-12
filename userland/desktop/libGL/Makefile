@@ -45,6 +45,4 @@ LIBGL_SOURCES := \
 	userland/desktop/libglesv2/compute.c \
 	$(LIBGL_GLSL_SOURCES)
 
-LIBGL_IMAGE_DATA := $(if $(TOPLEVEL_BUILD),/lib/libGL.so=$(BUILD)/dynamic/libGL.so)
-
-$(eval $(call USERLAND_PACKAGE,libgl,libGL,x86_64,y,library,$(LIBGL_SOURCES),y,desktop,desktop/libGL,desktop/libegl,,shared-library,$(LIBGL_IMAGE_DATA),,lib))
+$(eval $(call USERLAND_PACKAGE,libgl,libGL,x86_64,y,library,$(LIBGL_SOURCES),y,desktop,desktop/libGL,desktop/libegl,,shared-library,,,usr/lib))

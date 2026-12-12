@@ -24,6 +24,13 @@
 
 #define SYSINST_BASE_PKG	"base-system"
 
+/*
+ * The list of files that moved to another directory (old path, new path), and
+ * the checksum of the list that the last complete pass of prune-moved read.
+ */
+#define SYSINST_MOVED_LIST	"/usr/share/zedbsd/moved-paths"
+#define SYSINST_MOVED_STAMP	SYSINST_DB_DIR "/moved-paths.sha256"
+
 /* Recorded system version (from /var/db/sysinst/version). */
 struct su_version {
 	char tag[128];
@@ -32,6 +39,15 @@ struct su_version {
 	int prerelease;
 	char arch[32];
 	char kernel_sha256[65];
+};
+
+/* How one pass of prune-moved runs. */
+struct su_prune_options {
+	const char *root;	/* the system's root directory; "" for the running system */
+	int dry_run;		/* print what would be removed and remove nothing */
+	int quiet;		/* print nothing on standard output for a removal */
+	int force;		/* scan even when the list is the one of the last pass */
+	int boot;		/* the pass of the boot service: errors only go to the system log */
 };
 
 /* Path update class. */
@@ -58,6 +74,14 @@ struct su_op {
 	char dst[512];
 	uint32_t mode;
 };
+
+/* main.c */
+int su_become_root(void);
+int su_take_lock(void);
+
+/* prune.c */
+int su_prune_moved(const struct su_prune_options *options);
+int su_prune_main(int argc, char **argv);
 
 /* version.c */
 int su_version_read(int root_fd, const char *rel_path, struct su_version *out);

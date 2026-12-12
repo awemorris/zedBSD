@@ -3,7 +3,7 @@
 # desktop has taken the display (desktop=yes, sessiond's mark /run/desktop-shown, at most 30 seconds).  The debug boot
 # starts it after networking.
 type=respawn
-command=/sbin/sessiond
+command=/usr/sbin/sessiond
 after=syslogd,networking
 replaces=getty_console
 restart=on-failure

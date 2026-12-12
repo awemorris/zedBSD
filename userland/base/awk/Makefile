@@ -11,4 +11,4 @@ ZEDBSD_AWK_SOURCES := userland/base/awk/main.c userland/base/awk/lex.c \
 	userland/base/awk/builtin.c userland/base/awk/io.c \
 	userland/base/awk/gawk.c
 
-$(eval $(call USERLAND_PACKAGE,awk,awk,*,y,basic,$(ZEDBSD_AWK_SOURCES),y,base,,))
+$(eval $(call USERLAND_PACKAGE,awk,awk,*,y,basic,$(ZEDBSD_AWK_SOURCES),y,base,,,,,,,usr/bin))

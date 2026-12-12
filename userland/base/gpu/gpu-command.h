@@ -6,7 +6,7 @@
  */
 
 /*
- * The parts of /sbin/gpu that its files share: the command a line asks
+ * The parts of /usr/sbin/gpu that its files share: the command a line asks
  * for, what is known of one GPU node and one display, and the functions of
  * each file.
  */

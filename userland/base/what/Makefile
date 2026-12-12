@@ -9,4 +9,4 @@ WHAT_SOURCES := \
 	userland/base/sccs/main.c \
 	userland/base/common/sccs.c
 
-$(eval $(call USERLAND_PACKAGE,what,what,*,y,basic,$(WHAT_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,what,what,*,y,basic,$(WHAT_SOURCES),y,base,,,,,,,usr/bin))

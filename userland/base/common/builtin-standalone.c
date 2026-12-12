@@ -7,7 +7,7 @@
 
 /*
  * What the shell's echo, printf and test need when they are built as
- * commands of their own (/bin/echo, /bin/printf, /bin/test): memory that
+ * commands of their own (/bin/echo, /usr/bin/printf, /bin/test): memory that
  * ends the command when there is none, and temporary memory, which a
  * command that runs once simply keeps until it exits.  There are no shell
  * variables, so printf -v names none.

@@ -25,7 +25,7 @@ done
 # The server when it is not running: its socket is made anew, and waited for (at most 10 s).
 if ! running; then
 	rm -f /tmp/.X11-unix/X0
-	/bin/xserver > "$dir/x11server.log" 2>&1 </dev/null &
+	/usr/bin/xserver > "$dir/x11server.log" 2>&1 </dev/null &
 	echo $! > "$pidfile"
 	i=0
 	while [ ! -S /tmp/.X11-unix/X0 ] && [ $i -lt 100 ]; do

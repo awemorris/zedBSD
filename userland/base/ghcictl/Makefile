@@ -12,4 +12,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 GHCICTL_SOURCES := \
 	userland/base/ghcictl/main.c
 
-$(eval $(call USERLAND_PACKAGE,ghcictl,GHCI GPU status tool,*,n,basic,$(GHCICTL_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,ghcictl,GHCI GPU status tool,*,n,basic,$(GHCICTL_SOURCES),y,base,,,,,,,usr/bin))

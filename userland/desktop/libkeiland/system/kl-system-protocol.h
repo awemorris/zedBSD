@@ -318,7 +318,7 @@
  *   set_pin sets the six-digit PIN of the user the compositor runs as, or
  *   removes it when pin is empty: the compositor passes both to the
  *   session manager (zedBSD: sessiond's ENROLL pin or REMOVE pin, which
- *   /sbin/passkey carries out in /etc/passkey; ws172-p002).  The result is
+ *   /usr/sbin/passkey carries out in /etc/passkey; ws172-p002).  The result is
  *   ok, denied (current is wrong; a refusal's word comes first as refused:
  *   bad-secret, locked, ...), invalid (pin is not six digits), unsupported
  *   (no session manager), busy (another request is under way) or failed.

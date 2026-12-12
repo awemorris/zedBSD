@@ -15,4 +15,4 @@ FPGALOAD_SOURCES := \
 	userland/base/fpgaload/main.c \
 	userland/base/fpgaload/bitstream.c
 
-$(eval $(call USERLAND_PACKAGE,fpgaload,fpgaload,*,n,basic,$(FPGALOAD_SOURCES),y,base,,,0755,program,,,sbin))
+$(eval $(call USERLAND_PACKAGE,fpgaload,fpgaload,*,n,basic,$(FPGALOAD_SOURCES),y,base,,,0755,program,,,usr/sbin))

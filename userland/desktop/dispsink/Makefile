@@ -13,4 +13,4 @@ DISPSINK_SOURCES := \
 	apps/mikuterm-common/netdisp-proto.c \
 	$(LIBRDP_SOURCES)
 
-$(eval $(call USERLAND_PACKAGE,dispsink,dispsink - Display Sink (Target Mode),x86_64,n,basic,$(DISPSINK_SOURCES),y,desktop,desktop/dispsink,desktop/libmedia desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libssl-compat base/libcrypto-compat,0755,program,,,bin))
+$(eval $(call USERLAND_PACKAGE,dispsink,dispsink - Display Sink (Target Mode),x86_64,n,basic,$(DISPSINK_SOURCES),y,desktop,desktop/dispsink,desktop/libmedia desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libssl-compat base/libcrypto-compat,0755,program,,,usr/bin))

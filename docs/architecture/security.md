@@ -320,7 +320,7 @@ greeter / lock screen (no privilege)
 sessiond (root, resident)  -- chooses the style, counts failures, delays
         |  request on stdin, answer on stdout
         v
-/sbin/passkey (root, short-lived)  -- password and PIN; /etc/passkey
+/usr/sbin/passkey (root, short-lived)  -- password and PIN; /etc/passkey
         |  the same request format
         v
 /usr/libexec/passkey-fido2 (root, short-lived)  -- security keys: the challenge and the check
@@ -330,13 +330,13 @@ device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
 ```
 
 - **sessiond** never checks a credential itself. For each attempt it starts
-  `/sbin/passkey` in a process group of its own, writes the request to its
+  `/usr/sbin/passkey` in a process group of its own, writes the request to its
   standard input and reads the answer from its standard output, while its
   own loop keeps serving the session (the answer is a descriptor it polls,
   not a wait). It keeps the failure counts and applies the delays. The
   account it names is the one the greeter chose for a login, and always the
   session's own user for an unlock or a change.
-- **`/sbin/passkey`** is a base program, mode 0500, owned by root and not
+- **`/usr/sbin/passkey`** is a base program, mode 0500, owned by root and not
   set-user-ID. It refuses to run unless its real user ID is 0. It reads one
   bounded request (4 KiB), does that one thing and exits. Nothing comes from
   its command line or its environment. It checks passwords and PINs with
@@ -390,7 +390,7 @@ account it asked about. The reasons are fixed words: `bad-secret`,
 `busy` and `internal`. The exit status is 0 for `ok`, 1 for `fail` and 2 for
 an internal error. sessiond tells a passkey that ends without an answer as
 `internal` (it logs how it ended), and refuses at once with `internal`,
-without counting an attempt, when `/sbin/passkey` is not there; `timeout` is
+without counting an attempt, when `/usr/sbin/passkey` is not there; `timeout` is
 only an attempt sessiond stopped. Every image with sessiond has passkey,
 because the sessiond package requires it.
 

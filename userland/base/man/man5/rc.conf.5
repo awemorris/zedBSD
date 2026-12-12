@@ -17,6 +17,32 @@ setting of their own from it:
 .BR ntpdate (8)
 and the desktop session manager.
 .PP
+The release also carries
+.IR /etc/defaults/rc.conf ,
+in the same format, which is read first.
+.I /etc/rc.conf
+then replaces its keys one by one:
+the host name, and for each service
+.BR enabled ,
+.B optional
+and each setting by name.
+A service named only in
+.I /etc/rc.conf
+is added, and a key that
+.I /etc/rc.conf
+leaves out stays as the defaults have it.
+The defaults file may be missing, and its
+.B hostname
+line may be left out.
+Only
+.I /etc/rc.conf
+is ever written, by
+.BR service (8),
+and an upgrade replaces
+.I /etc/defaults/rc.conf
+and not
+.IR /etc/rc.conf .
+.PP
 The file is written in a small subset of YAML.
 Only the forms described here are accepted.
 When one line is wrong, the whole file is rejected.
@@ -136,6 +162,9 @@ Otherwise it does not wait.
 reports it and goes on.
 The host name is left unset and every service is taken as disabled.
 .SH FILES
+.TP
+.I /etc/defaults/rc.conf
+The defaults of the release.
 .TP
 .I /etc/rc.conf
 The configuration.

@@ -12,6 +12,6 @@ PROG := thermal
 SRCS := main.c
 CLASS := core
 DATA := /etc/service.d/thermal=userland/base/thermal/service
-INSTALL_DIR := sbin
+INSTALL_DIR := usr/sbin
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk

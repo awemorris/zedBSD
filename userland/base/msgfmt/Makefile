@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 MSGFMT_SOURCES := \
 	userland/base/msgfmt/main.c
 
-$(eval $(call USERLAND_PACKAGE,msgfmt,msgfmt,*,y,basic,$(MSGFMT_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,msgfmt,msgfmt,*,y,basic,$(MSGFMT_SOURCES),y,base,,,,,,,usr/bin))

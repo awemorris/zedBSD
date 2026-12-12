@@ -25,7 +25,7 @@ program.
 - The App Home entry runs `klsudo -n installer`. The installer, started as
   anyone but root, starts itself again that way.
 - `/etc/keiland/admin.d/installer` is the admin action: program
-  `/bin/installer`, `display wayland` (the compositor lends its connection and
+  `/usr/bin/installer`, `display wayland` (the compositor lends its connection and
   the title bar shows `Administrator:`), `wheel consent`, `others refuse`. A
   member of `wheel` allows it in the compositor's dialog; anyone else is
   refused.

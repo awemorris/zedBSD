@@ -17,7 +17,14 @@
 #include <stddef.h>
 #include <stdio.h>
 
+/*
+ * The machine's own configuration, the only one that is ever written, and
+ * the release's defaults that it is read over.  A key the machine file names
+ * replaces the same key of the defaults; every other key stays as the
+ * defaults have it.
+ */
 #define RCCONF_PATH "/etc/rc.conf"
+#define RCCONF_DEFAULTS_PATH "/etc/defaults/rc.conf"
 #define RCCONF_VERSION 1U
 
 #define RCCONF_LINE_CAPACITY 1024
@@ -63,6 +70,8 @@ typedef int (*rcconf_mutator_t)(struct rcconf_model *, void *);
 void rcconf_model_init(struct rcconf_model *);
 int rcconf_model_validate(const struct rcconf_model *);
 int rcconf_load(const char *, struct rcconf_model *);
+int rcconf_load_merged(const char *, const char *, struct rcconf_model *);
+int rcconf_load_system(struct rcconf_model *);
 int rcconf_write(FILE *, const struct rcconf_model *);
 
 int rcconf_service_enabled(const struct rcconf_model *, const char *, int *);

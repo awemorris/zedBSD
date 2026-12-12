@@ -26,7 +26,7 @@
  * which asks the password (and, before the password is turned off, warns
  * that the console keeps it) and asks the desktop
  * (kl_system_account_set_methods, on zedBSD sessiond's SETMETHODS and
- * /sbin/passkey).  The console, su, sudo and SSH always take the
+ * /usr/sbin/passkey).  The console, su, sudo and SSH always take the
  * password.
  */
 

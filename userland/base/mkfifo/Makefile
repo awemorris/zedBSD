@@ -9,4 +9,4 @@ MKFIFO_SOURCES := \
 	userland/base/mkfifo/main.c \
 	userland/base/chmod/mode.c
 
-$(eval $(call USERLAND_PACKAGE,mkfifo,mkfifo,*,y,basic,$(MKFIFO_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,mkfifo,mkfifo,*,y,basic,$(MKFIFO_SOURCES),y,base,,,,,,,usr/bin))

@@ -6,7 +6,7 @@
  */
 
 /*
- * User authentication via /sbin/passkey and isolated headless Wayland
+ * User authentication via /usr/sbin/passkey and isolated headless Wayland
  * session spawning for rdpd.
  */
 
@@ -184,7 +184,7 @@ rdpd_extend_attach(
 	return (*out_rdp_fd >= 0) ? 0 : -1;
 }
 
-/* Authenticates user/password via /sbin/passkey and returns account info. */
+/* Authenticates user/password via /usr/sbin/passkey and returns account info. */
 int
 rdpd_auth_user(
 	const char *user,

@@ -515,7 +515,10 @@ and
 (taken from the account),
 .B PATH
 as
-.IR /bin:/sbin:/usr/bin ,
+.IR /bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin
+(and
+.I :/usr/local/sbin
+for root),
 and
 .B SHELL
 as
@@ -597,7 +600,10 @@ with it, together with
 .BR LOGNAME ,
 .B PATH
 (as
-.IR /bin:/sbin:/usr/bin )
+.IR /bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin ,
+with
+.I :/usr/local/sbin
+for root)
 and
 .B SHELL
 (as

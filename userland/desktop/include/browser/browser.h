@@ -13,7 +13,7 @@
  * view: one browsing context (a tab's content), an opaque handle.
  * The program owns the window (if it has one), the Vulkan device, the
  * main loop and the user interface around the content; the engine
- * knows nothing of Wayland or of windows.  /bin/browser is one such
+ * knows nothing of Wayland or of windows.  /usr/bin/browser is one such
  * program (its window and titlebar); a System Settings window or a
  * widget can be another.
  *
@@ -754,7 +754,7 @@ void browser_offscreen_destroy(struct browser_offscreen *offscreen);
 int browser_add_ca_file(const char *path);
 
 /*
- * The script tools of the test suites (the /bin/browser modes --js,
+ * The script tools of the test suites (the /usr/bin/browser modes --js,
  * --dump=ast and --dump=code): a JavaScript file run in a realm of
  * its own with print, or its syntax tree or its compiled code written
  * to standard output, as strict code or a module when the flags say

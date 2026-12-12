@@ -242,4 +242,10 @@ ld_SRCS := \
 	riscv64/rv_reloc.c \
 	arm64/a64_bits.c
 
+cc_INSTALL_DIR := usr/bin
+c89_INSTALL_DIR := usr/bin
+cpp_INSTALL_DIR := usr/bin
+as_INSTALL_DIR := usr/bin
+ld_INSTALL_DIR := usr/bin
+
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk

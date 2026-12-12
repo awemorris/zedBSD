@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 IPCRM_SOURCES := \
 	userland/base/ipcrm/main.c
 
-$(eval $(call USERLAND_PACKAGE,ipcrm,ipcrm,*,y,basic,$(IPCRM_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,ipcrm,ipcrm,*,y,basic,$(IPCRM_SOURCES),y,base,,,,,,,usr/bin))

@@ -13,4 +13,4 @@ MAN_SOURCES := \
 	userland/base/man/main.c \
 	userland/base/man/format.c
 
-$(eval $(call USERLAND_PACKAGE,man,man,*,y,basic,$(MAN_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,man,man,*,y,basic,$(MAN_SOURCES),y,base,,,,,,,usr/bin))

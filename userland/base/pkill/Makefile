@@ -13,8 +13,10 @@ PROGS := pgrep pkill
 
 pgrep_SRCS := pgrep.c match.c system.c
 pgrep_CLASS := basic
+pgrep_INSTALL_DIR := usr/bin
 
 pkill_SRCS := pkill.c match.c system.c
 pkill_CLASS := basic
+pkill_INSTALL_DIR := usr/bin
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk

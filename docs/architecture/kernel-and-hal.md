@@ -177,7 +177,7 @@ The kernel enforces clean, flicker-free handover rules:
 
 - [Keiland Desktop Architecture](keiland.md): Detailed specifications of the Keiland desktop, tablet and phone modes, client lifecycle, and Wayland extensions.
 - [HAL and BSP Architecture](hal-and-bsp.md): HAL subsystems, machine primitives, and instructions for porting zedBSD to new architectures and boards.
-- [Graphics and Wayland Subsystem](graphics-and-wayland.md): Deep dive into GPU handles, WSI, Vulkan Video, and `/bin/wayland` compositor modes.
+- [Graphics and Wayland Subsystem](graphics-and-wayland.md): Deep dive into GPU handles, WSI, Vulkan Video, and `/usr/bin/wayland` compositor modes.
 - [Session Management Architecture](session-management.md): Multi-seat session orchestration, `/dev/session`, authentication, and seat switching.
 - [Networking Architecture](networking.md): Kernel network stack, `networkd`, WiFi management, and `/sbin/net` tooling.
 - [Audio Architecture](audio.md): `audiod`, shared memory audio rings, and the application path through `libkeiland` (`kl_audio_*`) and the Keiland compositor.

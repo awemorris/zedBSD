@@ -44,7 +44,7 @@ Stop a service.
 Stop and start a service.
 .TP
 \fBenable\fR \fIname\fR
-Enable a service in \fB/etc/rc.conf\fR, so that it starts at boot.
+Enable a service in \fB/etc/rc.conf\fR, so that it starts at boot. Only \fB/etc/rc.conf\fR is written; the keys of \fB/etc/defaults/rc.conf\fR that it does not name are not copied into it.
 .TP
 \fBdisable\fR \fIname\fR
 Disable a service in \fB/etc/rc.conf\fR.
@@ -52,6 +52,9 @@ Disable a service in \fB/etc/rc.conf\fR.
 \fBreload\fR
 Read the definitions and the configuration again.
 .SH FILES
+.TP
+/etc/defaults/rc.conf
+The defaults of the release, read before \fB/etc/rc.conf\fR, which overrides them key by key.
 .TP
 /etc/rc.conf
 The enabled state of the services.

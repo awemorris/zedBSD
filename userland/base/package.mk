@@ -24,6 +24,11 @@
 # HEADERS and INSTALL_DIR (name_CLASS and so on under PROGS).  SRCS are
 # relative to the package's directory.
 #
+# INSTALL_DIR is where a program goes: bin (the default) and sbin hold what
+# the boot and a rescue shell need, usr/bin and usr/sbin everything else,
+# usr/libexec what other programs start.  For a shared library it is lib (the
+# default: /lib, which the programs of /bin and /sbin need) or usr/lib.
+#
 # The older USERLAND_PACKAGE call with its fifteen arguments makes the same
 # rules, so that the packages move to the declarations one at a time.
 #
@@ -167,6 +172,8 @@ STANDALONE_LIB_DIR = $(STANDALONE_BUILD_DIR)/lib
 standalone_bindir = $(strip $(if $(filter /,$(PREFIX)),\
 	/$(1),$(patsubst %/,%,$(PREFIX))/$(1)))
 STANDALONE_INSTALL_LIBDIR = $(if $(filter /,$(PREFIX)),/lib,$(patsubst %/,%,$(PREFIX))/lib)
+# Where install puts a shared library: usr/lib when INSTALL_DIR says so, otherwise the libraries' directory.
+standalone_libdir = $(if $(filter usr/lib,$(1)),$(call standalone_bindir,usr/lib),$(STANDALONE_INSTALL_LIBDIR))
 STANDALONE_INSTALL_INCLUDEDIR = $(if $(filter /,$(PREFIX)),/include,$(patsubst %/,%,$(PREFIX))/include)
 STANDALONE_TERMINFO_DIR = $(strip $(if $(filter /,$(PREFIX)),\
 	/lib/terminfo,$(patsubst %/,%,$(PREFIX))/share/terminfo))
@@ -476,6 +483,10 @@ $$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_ST
 	$$(Q)mkdir -p "$$(@D)" "$$(STANDALONE_LIB_DIR)"
 	$$(Q)$$(CC) $$(STANDALONE_SHLIB_LDFLAGS) $$(STANDALONE_OBJECTS_$(1)) -Wl,-soname,"$(2).so" $$(if $$(wildcard exports.map),-Wl$$(comma)--version-script=exports.map) -L"$$(STANDALONE_DYNAMIC_DIR)" -L"$$(STANDALONE_SYSROOT)/usr/lib" $(call standalone_required_libs,$$(STANDALONE_SO_LIST_$(1))) -l:libc.so -o $$@
 	$$(Q)cp -f $$@ "$$(STANDALONE_LIB_DIR)/$(2).so"
+ifeq ($(10),usr/lib)
+	$$(Q)mkdir -p "$$(STANDALONE_BUILD_DIR)/usr/lib"
+	$$(Q)cp -f $$@ "$$(STANDALONE_BUILD_DIR)/usr/lib/$(2).so"
+endif
 endif
 
 # A shared library's archive of the same objects, which a statically linked program takes.
@@ -531,8 +542,8 @@ endif
 
 # A shared library goes among the libraries.
 ifeq ($(7),shared-library)
-	$$(Q)$$(INSTALL) -d "$$(DESTDIR)$$(STANDALONE_INSTALL_LIBDIR)"
-	$$(Q)$$(INSTALL) -m 0644 "$$(STANDALONE_OUTPUT_$(1))" "$$(DESTDIR)$$(STANDALONE_INSTALL_LIBDIR)/$(2).so"
+	$$(Q)$$(INSTALL) -d "$$(DESTDIR)$$(call standalone_libdir,$(10))"
+	$$(Q)$$(INSTALL) -m 0644 "$$(STANDALONE_OUTPUT_$(1))" "$$(DESTDIR)$$(call standalone_libdir,$(10))/$(2).so"
 endif
 
 # A static library with sources goes among the libraries.

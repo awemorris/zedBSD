@@ -52,7 +52,7 @@ parameters).
              v                                     v
 +--------------------------+          +--------------------------+
 |  User Session (Bypass)   |          |  Greeter Phase           |
-|  /etc/keiland/session    |          |  /bin/wayland --greeter  |
+|  /etc/keiland/session    |          |  /usr/bin/wayland --greeter  |
 +--------------------------+          +--------------------------+
              |                                     |
              |                                     | Authentication
@@ -93,7 +93,7 @@ When no automatic login is configured, `sessiond` initializes the greeter:
    for driver initialization to complete.
 2. **Process Spawning**:
    `sessiond` creates a connected socketpair (`auth_fd`), drops privileges to the
-   `_greeter` user, and executes `/bin/wayland --greeter --auth-fd=<fd>`.
+   `_greeter` user, and executes `/usr/bin/wayland --greeter --auth-fd=<fd>`.
 3. **Authentication Exchange**:
    - The greeter presents the list of users, avatar icons, and password fields.
    - When the user submits credentials, the greeter sends an authentication request
@@ -117,7 +117,7 @@ Once authenticated, `sessiond` launches the user's desktop environment:
    - Opens an IPC control descriptor (`control_fd`) to monitor the session's readiness.
 2. **Executing the Session Script**:
    - Switches UID, GID, and supplementary groups to the authenticated user.
-   - Executes `/etc/keiland/session`, which starts `/bin/wayland --session --control-fd=<fd>`
+   - Executes `/etc/keiland/session`, which starts `/usr/bin/wayland --session --control-fd=<fd>`
      alongside the desktop panel, notification daemon, and background services.
 3. **Readiness Acknowledgment**:
    - The user compositor signals `READY` over `control_fd` once its display pipelines

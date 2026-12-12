@@ -14,4 +14,4 @@ PASSWD_SOURCES := \
 	userland/base/common/account.c \
 	userland/base/login/verify.c
 
-$(eval $(call USERLAND_PACKAGE,passwd,passwd,*,y,basic,$(PASSWD_SOURCES),y,base,,,4755))
+$(eval $(call USERLAND_PACKAGE,passwd,passwd,*,y,basic,$(PASSWD_SOURCES),y,base,,,4755,,,,usr/bin))

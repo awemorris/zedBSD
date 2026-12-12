@@ -8,7 +8,7 @@
 /*
  * sessiond's authentication (ws172-p002; docs/architecture/security.md,
  * "Login authentication"): every password, PIN and security key attempt,
- * and every change of a PIN or a key, is /sbin/passkey's.  sessiond starts
+ * and every change of a PIN or a key, is /usr/sbin/passkey's.  sessiond starts
  * it for the attempt, serves its own loop while passkey works (the answer
  * is a descriptor it polls), keeps the failure counts in memory and delays
  * the answers to wrong ones.
@@ -29,12 +29,12 @@
 #define SESSIOND_DELAY_MAX		16U
 
 /*
- * /sbin/passkey, and how long sessiond lets it run (its own deadline and 5
+ * /usr/sbin/passkey, and how long sessiond lets it run (its own deadline and 5
  * seconds more; a key's touch waits longer), then its grace after TERM.
  * The host test sets its own.
  */
 #ifndef SESSIOND_PASSKEY
-#define SESSIOND_PASSKEY		"/sbin/passkey"
+#define SESSIOND_PASSKEY		"/usr/sbin/passkey"
 #define SESSIOND_PASSKEY_MS		10000LL
 #define SESSIOND_PASSKEY_KEY_MS		35000LL
 #define SESSIOND_PASSKEY_GRACE_MS	2000LL

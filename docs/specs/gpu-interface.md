@@ -449,7 +449,7 @@ core ends the console's use of the display at the first flip any node accepts,
 and afterwards the output shows what the driver leaves, so a program must not
 count on the text console coming back.
 
-The `/sbin/gpu` command ([`userland/base/gpu/`](../../userland/base/gpu/)) is
+The `/usr/sbin/gpu` command ([`userland/base/gpu/`](../../userland/base/gpu/)) is
 root's tool for these nodes: it lists nodes and capabilities, shows each
 display and a render node's Vulkan, OpenGL and video support, changes a
 display's mode through the desktop session, and resets a GPU and reads its

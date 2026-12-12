@@ -51,4 +51,4 @@ BLUETOOTHD_SOURCES := \
 
 BLUETOOTHD_DATA := /etc/service.d/bluetoothd=userland/base/bluetoothd/bluetoothd.service
 
-$(eval $(call USERLAND_PACKAGE,bluetoothd,bluetoothd,*,n,basic,$(BLUETOOTHD_SOURCES),y,base,base/bluetoothd,,0755,program,$(BLUETOOTHD_DATA),,sbin))
+$(eval $(call USERLAND_PACKAGE,bluetoothd,bluetoothd,*,n,basic,$(BLUETOOTHD_SOURCES),y,base,base/bluetoothd,,0755,program,$(BLUETOOTHD_DATA),,usr/sbin))

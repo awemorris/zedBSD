@@ -10,4 +10,4 @@ AR_SOURCES := \
 	userland/base/common/archive.c \
 	userland/base/common/elf_symbols.c
 
-$(eval $(call USERLAND_PACKAGE,ar,ar,*,y,basic,$(AR_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,ar,ar,*,y,basic,$(AR_SOURCES),y,base,,,,,,,usr/bin))

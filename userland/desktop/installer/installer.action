@@ -1,6 +1,6 @@
 # The installer, run as root once the person allowed it (klsudo installer):
 # it writes the disks of this computer through its helper.
-program /bin/installer
+program /usr/bin/installer
 argv
 title Install zedBSD
 title.ja zedBSD のインストール

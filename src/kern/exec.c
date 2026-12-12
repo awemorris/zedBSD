@@ -997,7 +997,7 @@ process_spawn_init(
 	struct process **result)
 {
 	char *argv[2];
-	char *envp[] = {"HOME=/home", "PATH=/bin:/sbin:/usr/bin",
+	char *envp[] = {"HOME=/home", "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin",
 			"REMACS_SKK_DICT=/usr/share/remacs/skkjisyo.dic", NULL};
 	int error;
 

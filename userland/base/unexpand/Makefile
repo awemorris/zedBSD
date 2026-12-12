@@ -9,4 +9,4 @@ UNEXPAND_SOURCES := \
 	userland/base/unexpand/main.c \
 	userland/base/expand/tabs.c
 
-$(eval $(call USERLAND_PACKAGE,unexpand,unexpand,*,y,basic,$(UNEXPAND_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,unexpand,unexpand,*,y,basic,$(UNEXPAND_SOURCES),y,base,,,,,,,usr/bin))

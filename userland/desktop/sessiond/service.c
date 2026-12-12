@@ -38,8 +38,8 @@
 #define SERVICE_SSH_PORT	22U
 #define SERVICE_RDP_PORT	3389U
 #define SERVICE_LINE_MAX	256U
-#define SERVICE_PASSKEY_PATH	"/sbin/passkey"
-#define SERVICE_RDPD_PATH	"/sbin/rdpd"
+#define SERVICE_PASSKEY_PATH	"/usr/sbin/passkey"
+#define SERVICE_RDPD_PATH	"/usr/sbin/rdpd"
 
 /*
  * A service's state for the answer: whether init knows it, whether rc.conf
@@ -189,7 +189,7 @@ service_state(
 	if (model == NULL)
 		return;
 	rcconf_model_init(model);
-	error = rcconf_load(RCCONF_PATH, model);
+	error = rcconf_load_system(model);
 	enabled = 0;
 	if (error == 0)
 		error = rcconf_service_enabled(model, name, &enabled);

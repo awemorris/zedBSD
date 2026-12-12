@@ -8,4 +8,4 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 MKTEMP_SOURCES := \
 	userland/base/mktemp/main.c
 
-$(eval $(call USERLAND_PACKAGE,mktemp,mktemp,*,y,basic,$(MKTEMP_SOURCES),y,base,))
+$(eval $(call USERLAND_PACKAGE,mktemp,mktemp,*,y,basic,$(MKTEMP_SOURCES),y,base,,,,,,,usr/bin))

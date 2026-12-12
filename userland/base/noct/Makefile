@@ -55,15 +55,15 @@ NOCT_SRC := $(abspath $(NOCT_DIR)noct)
 NOCT_BUILD_DIR := $(BUILD)/packages/noct/build-zedbsd-$(ARCH)
 NOCT_ARTIFACT := $(NOCT_BUILD_DIR)/noct
 
-NOCT_BIN := $(BUILD)/bin/noct
+NOCT_BIN := $(BUILD)/usr/bin/noct
 NOCT_MAN := $(BUILD)/share/man/man1/noct.1
 
 $(eval $(call USERLAND_PACKAGE,noct,noct,*,n,package,,y,base,base/noct,desktop/libegl desktop/libglesv2,0755,custom))
 
 PACKAGE_INPUTS += $(NOCT_BIN) $(NOCT_MAN)
 PACKAGE_FILES += \
-	--file /bin/noct=$(NOCT_BIN) \
-	--mode /bin/noct=0755 \
+	--file /usr/bin/noct=$(NOCT_BIN) \
+	--mode /usr/bin/noct=0755 \
 	--file /usr/share/man/man1/noct.1=$(NOCT_MAN) \
 	--mode /usr/share/man/man1/noct.1=0644
 

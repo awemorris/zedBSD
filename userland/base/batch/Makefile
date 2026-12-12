@@ -16,4 +16,4 @@ BATCH_SOURCES := \
 
 BATCH_DATA := /etc/at.deny=userland/base/at/at.deny
 
-$(eval $(call USERLAND_PACKAGE,batch,batch,*,y,basic,$(BATCH_SOURCES),y,base,,,4755,program,$(BATCH_DATA),,bin))
+$(eval $(call USERLAND_PACKAGE,batch,batch,*,y,basic,$(BATCH_SOURCES),y,base,,,4755,program,$(BATCH_DATA),,usr/bin))

@@ -3697,7 +3697,7 @@ page_extended_display(
 	/* Discovered DisplaySink (Display Mode) peers. */
 	count = (ops->list != NULL) ? ops->list(page.program->extdisp_data, devices, TERMINAL_EXTDISP_DEVICES_MAX) : 0U;
 	if (count == 0U) {
-		const char *empty_note = "No DisplaySink (Display Mode) peers found yet. Open DisplaySink (Display Mode) on another device or /bin/dispsink on zedBSD.";
+		const char *empty_note = "No DisplaySink (Display Mode) peers found yet. Open DisplaySink (Display Mode) on another device or /usr/bin/dispsink on zedBSD.";
 		card.x = left;
 		card.y = top;
 		card.width = width;

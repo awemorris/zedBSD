@@ -71,7 +71,7 @@ extern "C" {
 /*
  * The group /dev/thermal belongs to, the desktop group of /etc/group, and
  * the node's mode: root and the group's members open it for writing,
- * anyone for reading.  /etc/thermal.conf, where /sbin/thermal keeps the
+ * anyone for reading.  /etc/thermal.conf, where /usr/sbin/thermal keeps the
  * chosen strategy, has the same group and mode.
  */
 #define KERN_THERMAL_NODE_GROUP			45U

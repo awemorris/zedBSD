@@ -6,6 +6,7 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 INIT_DATA := /etc/rc.conf=userland/base/etc/rc.conf \
+	/etc/defaults/rc.conf=userland/base/etc/defaults/rc.conf \
 	/etc/fstab=userland/base/etc/fstab \
 	/etc/net.conf=userland/base/etc/net.conf \
 	/etc/service.d/syslogd=userland/base/init/services/syslogd \
