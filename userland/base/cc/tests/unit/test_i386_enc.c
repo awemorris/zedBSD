@@ -506,6 +506,18 @@ static const struct i386_vector unary_vectors[] = {
 	{ "xchgl %ecx, (%edx)", "87 0A", "reg=ecx(1) rm=(edx): ModRM 00 001 010" },
 	{ "xchgb %al, (%ebx)", "86 03", "XCHG r/m8,r8 = 86 /r" },
 	{ "xchgw %ax, (%ebx)", "66 87 03", "66 87 /r" },
+	{ "xchgl %ecx, %eax", "87 C8", "87 /r; reg=ecx(1) rm=eax(0): ModRM 11 001 000; the short form 91 is not written" },
+	{ "xchgl %eax, %eax", "87 C0", "87 /r; ModRM 11 000 000; the one-byte nop 90 is not used" },
+	{ "xchgl (%edx), %ecx", "87 0A", "the other operand order: same bytes as xchgl %ecx, (%edx)" },
+	{ "xchgl 8(%ebp), %edx", "87 55 08", "87 /r; reg=edx(2) rm=8(ebp): ModRM 01 010 101; disp8 08" },
+	{ "xchgb (%ebx), %al", "86 03", "86 /r; the other operand order" },
+	{ "xchgb (%ebx), %cl", "86 0B", "86 /r; reg=cl(1) rm=(ebx): ModRM 00 001 011" },
+	{ "xchgw (%ebx), %ax", "66 87 03", "66 87 /r; the other operand order" },
+	{ "xchgb %ch, %dl", "86 EA", "86 /r; reg=ch(5) rm=dl(2): ModRM 11 101 010" },
+	{ "lock xchgl (%ebx), %eax", "F0 87 03", "LOCK F0, 87 /r; the memory operand first" },
+	{ "lock xchgb (%ebx), %al", "F0 86 03", "LOCK F0, 86 /r" },
+	{ "lock xchgw (%ebx), %ax", "F0 66 87 03", "LOCK F0, 66, 87 /r" },
+	{ "lock xchgl %ecx, (%edx)", "F0 87 0A", "LOCK F0, 87 /r; the memory operand last" },
 };
 
 /*
@@ -1000,7 +1012,7 @@ static const char *const rejected_texts[] = {
 	"movl %al, %eax", "movb %eax, %al", "movw %eax, %ax", "movl $1, $2", "movl (%eax), (%ebx)", "movl %eax", "movl",
 	"movzbl %ax, %ecx", "movzwl %al, %ecx", "movsbl %eax, %ecx", "movb %ah, %ax", "movw %ah, %ax", "addl %ax, %eax",
 	"setl %eax", "leal %eax, %ebx", "leal (%eax)", "pushl %ax", "pushl %al", "popl $1", "idivb %al", "mulw %ax",
-	"imull $1, %eax, %ebx, %ecx", "movl %eax, %ebx, %ecx", "xchgl (%eax), %eax", "shll $1", "shll %eax, %ebx",
+	"imull $1, %eax, %ebx, %ecx", "movl %eax, %ebx, %ecx", "shll $1", "shll %eax, %ebx",
 	"shll %ch, %eax", "shll %cx, %eax", "fnstsw %al", "fnstsw %eax", "testl (%eax), %eax", "cmovel %eax, (%ebx)",
 	"bswapw %ax", "bswapl (%eax)", "shldl %cl, %eax, %ebx", "movl %eax, %st", "int %al", "ret %eax",
 
@@ -2716,6 +2728,13 @@ test_enc_format(void)
 	/* Calls and jumps: a relative target from the start of the instruction, and the star of an indirect one. */
 	check_format("call", 0, 1, op_target(5), none, none, "call\t.+5", 0);
 	check_format("jmp", 0, 1, op_target(-2), none, none, "jmp\t.-2", 0);
+
+	/* A distance is read modulo 2^32 as a signed 32-bit number. */
+	check_format("jmp", 0, 1, op_target(0x7FFFFFFF), none, none, "jmp\t.+2147483647", 0);
+	check_format("jmp", 0, 1, op_target((int64_t)1 << 31), none, none, "jmp\t.-2147483648", 0);
+	check_format("jmp", 0, 1, op_target(((int64_t)1 << 32) - 5), none, none, "jmp\t.-5", 0);
+	check_format("jmp", 0, 1, op_target(-((int64_t)1 << 31) - 1), none, none, "jmp\t.+2147483647", 0);
+	check_format("call", 0, 1, op_target(((int64_t)1 << 32) + 5), none, none, "call\t.+5", 0);
 	inst.op[0] = op_reg(I386_EAX, 4);
 	inst.op[0].indirect = 1;
 	check_format("call", 0, 1, inst.op[0], none, none, "call\t*%eax", 1);
