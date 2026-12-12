@@ -22,6 +22,10 @@ rules around it ([rules](../style.md)).
 - [Kernel boot parameters](kernel-boot-parameters.md): `boot0` to `boot3`,
   the root mode, swap sources, `init`, and the retained boot-source
   identities.
+- [System variables (sysctl)](sysctl.md): every kernel variable, its
+  numeric name, type, access and default.
+- [TCP and IPv4 interfaces](tcp.md): TCP's socket options, `TCP_INFO`,
+  `net.tcpstats`, the offloads and their boot parameters, and the limits.
 - [Block administration and storage formats](block-and-storage.md):
   exclusive block administration, machine-readable command output, image
   formatters and atomic publication.
