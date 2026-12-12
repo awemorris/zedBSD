@@ -331,6 +331,7 @@ struct x64_isel {
 	int32_t save_area_slot;		/* variadic register save area, or -1 */
 	uint64_t max_call_stack;	/* largest outgoing argument area */
 	unsigned jump_table_count;
+	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr or globaladdr that defines it when its one use is the address of a load or store and is folded into it, else NULL */
 };
 
 /*
