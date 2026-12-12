@@ -8446,6 +8446,7 @@ iwifi_pci_tx_dispatch(
 	struct intel_wifi_tx_ring_retired retired;
 	struct intel_wifi_protocol_message tx_message;
 	uint64_t now_us;
+	uint16_t next_position;
 	uint16_t response_queue;
 	unsigned ring_index;
 	unsigned count;
@@ -8517,9 +8518,13 @@ iwifi_pci_tx_dispatch(
 		return 0;
 	}
 
-	/* Refuses any other failure than a failed transmission. */
+	/* Refuses any other failure than a failed transmission, and logs it. */
 	if (result != INTEL_WIFI_TX_RING_OK &&
 	    result != INTEL_WIFI_TX_RING_TX_FAILED) {
+		kern_logf("intel-wifi: TX response refused result=%d ring=%u "
+			  "index=%u length=%u\n",
+			  result, ring_index, (unsigned)tx_message.index,
+			  (unsigned)message->payload_length);
 		return EIO;
 	}
 
@@ -8535,6 +8540,25 @@ iwifi_pci_tx_dispatch(
 	result = iwifi_pci_tx_report(controller, ring_index, &retired, result);
 	if (result != 0)
 		return result;
+
+	/*
+	 * A second-generation response also retires the frames up to the
+	 * scheduler position it names (the low 16 bits of the word at byte
+	 * 44 of the transmit response, intel-wifi-tx.c): the firmware sent
+	 * them in an aggregate.  The ring already checked that the position
+	 * lies in flight.
+	 */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3 &&
+	    message->payload != NULL &&
+	    message->payload_length >= 46U) {
+		next_position = (uint16_t)((uint16_t)message->payload[44U] |
+					   ((uint16_t)message->payload[45U] << 8));
+		result = iwifi_pci_ring_retire_before(controller, ring_index,
+						      (uint8_t)next_position,
+						      &count);
+		if (result != 0)
+			return result;
+	}
 
 	/* Succeeded: the completion is reported. */
 	return 0;

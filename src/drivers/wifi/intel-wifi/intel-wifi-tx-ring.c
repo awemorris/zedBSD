@@ -440,6 +440,9 @@ drv_intel_wifi_tx_ring_submit(
 
 /*
  * Takes the completion of the oldest frame in flight and frees its slot.
+ *
+ * A completion whose scheduler position lies past the next frame retires
+ * the oldest frame too; the frames between are left for the caller.
  */
 int
 drv_intel_wifi_tx_ring_complete(
@@ -535,17 +538,25 @@ drv_intel_wifi_tx_ring_complete(
 	}
 
 	/*
-	 * A completion with another scheduler sequence is out of order, a
-	 * repeat or stale.
+	 * A completion with another scheduler sequence names a later position
+	 * in flight, a repeat or a stale one.  A later position says the
+	 * firmware is done with the frames up to it as well (it sent them in
+	 * an aggregate): the oldest frame is retired here, and the caller
+	 * retires the rest up to that position
+	 * (drv_intel_wifi_tx_ring_retire_before).
+	 *
+	 * Procedure referenced: Linux 7.2
+	 * drivers/net/wireless/intel/iwlwifi/mvm/tx.c (iwl_mvm_rx_tx_cmd_single:
+	 * the frames are reclaimed up to the scheduler position of the
+	 * response).
 	 */
 	expected_sequence = (uint16_t)(slot->handle.scheduler_sequence + 1U);
+	active = 0;
 	if (completion.scheduler_sequence != expected_sequence) {
-		/* It names a younger frame in flight. */
 		active = iwifi_tx_ring_active_sequence(
 			ring, (uint16_t)completion.scheduler_sequence);
-		if (active)
-			return INTEL_WIFI_TX_RING_OUT_OF_ORDER;
-
+	}
+	if (completion.scheduler_sequence != expected_sequence && !active) {
 		/* It repeats the last retired sequence. */
 		if (ring->has_last_completion &&
 		    completion.scheduler_sequence ==
