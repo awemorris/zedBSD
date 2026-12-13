@@ -175,8 +175,7 @@ form that would put the files under the GNU GPL or LGPL, and gives no warranty;
 it says nothing about modification or reverse engineering, so the package
 ships the bytes unmodified and the driver reads only the layout it needs to
 download them. The MT7927 files are not in the pinned commit and are not in
-this package. Its focused check is
-`plan/ws429/tests/mt792x-firmware-package-test.sh`.
+this package.
 Every entry is default-off, and ordinary builds perform no firmware fetch.
 
 Every file a package fetches is also kept, byte for byte and with its license
