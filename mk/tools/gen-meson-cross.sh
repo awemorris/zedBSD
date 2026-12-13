@@ -76,7 +76,7 @@ host_pkg_config=$(command -v pkg-config) || {
 # literally (zlib's exec_prefix, for one).  A build therefore sees its
 # dependencies through one directory of its own, the view, which holds
 # symbolic links to every file of the stages it declares
-# (<view>/usr/...); external.mk makes it.  pkg-config is given the view as
+# (<view>/usr/...); the build that declares the stages makes it.  pkg-config is given the view as
 # its sysroot, so every /usr path of every .pc file lands in the view
 # however it was written.  The view's location comes from the build that
 # runs this, in ZEDBSD_PKG_CONFIG_VIEW; without one, nothing is visible.

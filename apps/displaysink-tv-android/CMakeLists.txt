@@ -96,12 +96,12 @@ add_custom_target(dex DEPENDS ${DISPSINK_DEX_DIR}/classes.dex)
 # The program's read-only data (the fonts and their licenses) as the apk's assets; the program
 # unpacks it into its own folder when the version in share.version changes.
 set(DISPSINK_SHARE
-	"fonts/keiland.ttf=${DISPSINK_ROOT}/userland/desktop/fonts/Mahora-Regular.ttf"
-	"fonts/keiland-bold.ttf=${DISPSINK_ROOT}/userland/desktop/fonts/Mahora-Bold.ttf"
-	"fonts/keiland-fallback.ttf=${DISPSINK_ROOT}/userland/desktop/fonts/DroidSansFallbackFull.ttf"
+	"fonts/keiland.ttf=${DISPSINK_ROOT}/userland/desktop/fonts/mahora/Mahora-Regular.ttf"
+	"fonts/keiland-bold.ttf=${DISPSINK_ROOT}/userland/desktop/fonts/mahora/Mahora-Bold.ttf"
+	"fonts/keiland-fallback.ttf=${DISPSINK_ROOT}/userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
 	"licenses/zedBSD-LICENSE.txt=${DISPSINK_ROOT}/LICENSE"
-	"licenses/Mahora-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/Mahora-LICENSE.txt"
-	"licenses/DroidSansFallback-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/DroidSansFallback-LICENSE.txt")
+	"licenses/Mahora-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
+	"licenses/DroidSansFallback-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt")
 set(DISPSINK_ASSETS_DIR ${CMAKE_BINARY_DIR}/assets)
 set(DISPSINK_SHARE_SOURCES "")
 foreach(pair IN LISTS DISPSINK_SHARE)

@@ -16,9 +16,8 @@
 #   meson-cross.ini     a Meson cross file, with meson-native.ini
 #   lib/                the shared libraries a program links against
 #
-# The ports tree (zedBSD-ports) uses these files, and so do the desktop
-# parts that include mk/external.mk.  Nothing makes this directory unless
-# cross-env is named.
+# The ports tree (zedBSD-ports) uses these files.  Nothing makes this
+# directory unless cross-env is named.
 #
 
 CROSS_ENV_BUILD := $(abspath $(BUILD))

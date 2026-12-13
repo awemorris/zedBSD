@@ -556,6 +556,21 @@ static int m68k_format_control_operand(const struct m68k_asm_operand *operand);
 static void m68k_format_size(const struct m68k_asm_inst *inst, const char **suffix, unsigned *bytes, unsigned *raw_bytes);
 static void m68k_size_text(enum m68k_size size, const char **suffix, unsigned *bytes);
 
+/*
+ * The assembler part of m68k.
+ *
+ * The comment character is '|' (a '#' is an immediate).
+ */
+const struct as_target_ops m68k_as_target_ops = {
+	&zc_target_m68k,
+	"|",
+	m68k_as_instruction,
+	m68k_as_apply_fixup,
+	m68k_as_modifier,
+	m68k_as_directive,
+	m68k_as_data_reloc,
+	m68k_as_fill_code
+};
 
 /*
  * Encodes one parsed instruction.
