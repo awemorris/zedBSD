@@ -344,6 +344,7 @@ tests/unit/test_zc_core.c
 tests/unit/test_zc_elf.c
 tests/unit/test_zc_float.c
 tests/unit/test_zc_num.c
+tests/unit/test_zc_target.c
 tests/x64dec.c
 tests/x64dec.h
 tests/x64run.c

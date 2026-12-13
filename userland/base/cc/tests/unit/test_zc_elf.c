@@ -507,7 +507,8 @@ test_target_table(void)
 	CHECK(zc_target_find("x86-64") == NULL);
 	CHECK(zc_target_find("X86_64") == NULL);
 	CHECK(zc_target_find("riscv") == NULL);
-	CHECK(zc_target_find("i386") == NULL);
+	CHECK(zc_target_find("i486") == NULL);
+	CHECK(zc_target_find("sparc") == NULL);
 	CHECK(zc_target_find("") == NULL);
 	CHECK(zc_target_find(NULL) == NULL);
 
@@ -515,8 +516,9 @@ test_target_table(void)
 	CHECK(zc_target_for_machine(62) == &zc_target_x86_64);
 	CHECK(zc_target_for_machine(183) == &zc_target_arm64);
 	CHECK(zc_target_for_machine(243) == &zc_target_riscv64);
-	CHECK(zc_target_for_machine(3) == NULL);
+	CHECK(zc_target_for_machine(3) == &zc_target_i386);
 	CHECK(zc_target_for_machine(0) == NULL);
+	CHECK(zc_target_for_machine(2) == NULL);
 
 	/* The default target is the CPU this test program was built for. */
 #if defined(__x86_64__)
@@ -751,6 +753,647 @@ test_field_codec(void)
 	CHECK_MEM(bytes, rela_entry, 24);
 	for (index = 24; index < 80; index++)
 		CHECK_U64(bytes[index], 0xee);
+}
+
+/*
+ * One field of a header: where it is in the file and how many bytes it takes.
+ */
+struct test_field {
+	unsigned offset;
+	unsigned size;
+};
+
+/*
+ * The fields of the file header in the order of struct zc_elf_ehdr after the identification bytes (type,
+ * machine, version, entry, phoff, shoff, flags, ehsize, phentsize, phnum, shentsize, shnum, shstrndx),
+ * with the offsets of [GABI] Elf32_Ehdr and Elf64_Ehdr.
+ */
+static const struct test_field test_ehdr32_fields[13] = {
+	{ 16, 2 }, { 18, 2 }, { 20, 4 }, { 24, 4 }, { 28, 4 }, { 32, 4 }, { 36, 4 },
+	{ 40, 2 }, { 42, 2 }, { 44, 2 }, { 46, 2 }, { 48, 2 }, { 50, 2 }
+};
+static const struct test_field test_ehdr64_fields[13] = {
+	{ 16, 2 }, { 18, 2 }, { 20, 4 }, { 24, 8 }, { 32, 8 }, { 40, 8 }, { 48, 4 },
+	{ 52, 2 }, { 54, 2 }, { 56, 2 }, { 58, 2 }, { 60, 2 }, { 62, 2 }
+};
+
+/*
+ * The fields of the section header in the order of struct zc_elf_shdr (name, type, flags, addr, offset,
+ * size, link, info, addralign, entsize), with the offsets of [GABI] Elf32_Shdr and Elf64_Shdr.
+ */
+static const struct test_field test_shdr32_fields[10] = {
+	{ 0, 4 }, { 4, 4 }, { 8, 4 }, { 12, 4 }, { 16, 4 }, { 20, 4 }, { 24, 4 }, { 28, 4 }, { 32, 4 }, { 36, 4 }
+};
+static const struct test_field test_shdr64_fields[10] = {
+	{ 0, 4 }, { 4, 4 }, { 8, 8 }, { 16, 8 }, { 24, 8 }, { 32, 8 }, { 40, 4 }, { 44, 4 }, { 48, 8 }, { 56, 8 }
+};
+
+/*
+ * The fields of the program header in the order of struct zc_elf_phdr (type, flags, offset, vaddr, paddr,
+ * filesz, memsz, align), with the offsets of [GABI] Elf32_Phdr (flags after memsz) and Elf64_Phdr.
+ */
+static const struct test_field test_phdr32_fields[8] = {
+	{ 0, 4 }, { 24, 4 }, { 4, 4 }, { 8, 4 }, { 12, 4 }, { 16, 4 }, { 20, 4 }, { 28, 4 }
+};
+static const struct test_field test_phdr64_fields[8] = {
+	{ 0, 4 }, { 4, 4 }, { 8, 8 }, { 16, 8 }, { 24, 8 }, { 32, 8 }, { 40, 8 }, { 48, 8 }
+};
+
+/*
+ * The fields of the symbol in the order of struct zc_elf_sym (name, info, other, shndx, value, size), with
+ * the offsets of [GABI] Elf32_Sym (value and size before info) and Elf64_Sym.
+ */
+static const struct test_field test_sym32_fields[6] = {
+	{ 0, 4 }, { 12, 1 }, { 13, 1 }, { 14, 2 }, { 4, 4 }, { 8, 4 }
+};
+static const struct test_field test_sym64_fields[6] = {
+	{ 0, 4 }, { 4, 1 }, { 5, 1 }, { 6, 2 }, { 8, 8 }, { 16, 8 }
+};
+
+/* The four byte forms of an ELF file: ELF32 and ELF64, little and big endian. */
+static const struct zc_elf_form test_forms[4] = {
+	{ ZC_ELFCLASS32, 0 }, { ZC_ELFCLASS32, 1 }, { ZC_ELFCLASS64, 0 }, { ZC_ELFCLASS64, 1 }
+};
+
+/* Writes value in size bytes in the given byte order; the tests' own writer, apart from the codecs under test. */
+static void
+t_put_order(unsigned char *bytes, uint64_t value, unsigned size, int big_endian)
+{
+	unsigned index;
+
+	/* Big endian puts the most significant byte first. */
+	if (big_endian) {
+		for (index = 0; index < size; index++)
+			bytes[index] = (unsigned char)((value >> (8 * (size - 1 - index))) & 0xff);
+		return;
+	}
+
+	/* Little endian puts it last. */
+	t_put(bytes, value, size);
+}
+
+/* Fills the 13 values of a file header from the structure. */
+static void
+ehdr_values(const struct zc_elf_ehdr *ehdr, uint64_t *values)
+{
+	/* In the order of the structure. */
+	values[0] = ehdr->type;
+	values[1] = ehdr->machine;
+	values[2] = ehdr->version;
+	values[3] = ehdr->entry;
+	values[4] = ehdr->phoff;
+	values[5] = ehdr->shoff;
+	values[6] = ehdr->flags;
+	values[7] = ehdr->ehsize;
+	values[8] = ehdr->phentsize;
+	values[9] = ehdr->phnum;
+	values[10] = ehdr->shentsize;
+	values[11] = ehdr->shnum;
+	values[12] = ehdr->shstrndx;
+}
+
+/* Fills the file header from its 13 values. */
+static void
+ehdr_from_values(struct zc_elf_ehdr *ehdr, const uint64_t *values)
+{
+	/* In the order of the structure. */
+	ehdr->type = (uint16_t)values[0];
+	ehdr->machine = (uint16_t)values[1];
+	ehdr->version = (uint32_t)values[2];
+	ehdr->entry = values[3];
+	ehdr->phoff = values[4];
+	ehdr->shoff = values[5];
+	ehdr->flags = (uint32_t)values[6];
+	ehdr->ehsize = (uint16_t)values[7];
+	ehdr->phentsize = (uint16_t)values[8];
+	ehdr->phnum = (uint16_t)values[9];
+	ehdr->shentsize = (uint16_t)values[10];
+	ehdr->shnum = (uint16_t)values[11];
+	ehdr->shstrndx = (uint16_t)values[12];
+}
+
+/* Fills the 10 values of a section header from the structure. */
+static void
+shdr_values(const struct zc_elf_shdr *shdr, uint64_t *values)
+{
+	/* In the order of the structure. */
+	values[0] = shdr->name;
+	values[1] = shdr->type;
+	values[2] = shdr->flags;
+	values[3] = shdr->addr;
+	values[4] = shdr->offset;
+	values[5] = shdr->size;
+	values[6] = shdr->link;
+	values[7] = shdr->info;
+	values[8] = shdr->addralign;
+	values[9] = shdr->entsize;
+}
+
+/* Fills the section header from its 10 values. */
+static void
+shdr_from_values(struct zc_elf_shdr *shdr, const uint64_t *values)
+{
+	/* In the order of the structure. */
+	shdr->name = (uint32_t)values[0];
+	shdr->type = (uint32_t)values[1];
+	shdr->flags = values[2];
+	shdr->addr = values[3];
+	shdr->offset = values[4];
+	shdr->size = values[5];
+	shdr->link = (uint32_t)values[6];
+	shdr->info = (uint32_t)values[7];
+	shdr->addralign = values[8];
+	shdr->entsize = values[9];
+}
+
+/* Fills the 8 values of a program header from the structure. */
+static void
+phdr_values(const struct zc_elf_phdr *phdr, uint64_t *values)
+{
+	/* In the order of the structure. */
+	values[0] = phdr->type;
+	values[1] = phdr->flags;
+	values[2] = phdr->offset;
+	values[3] = phdr->vaddr;
+	values[4] = phdr->paddr;
+	values[5] = phdr->filesz;
+	values[6] = phdr->memsz;
+	values[7] = phdr->align;
+}
+
+/* Fills the program header from its 8 values. */
+static void
+phdr_from_values(struct zc_elf_phdr *phdr, const uint64_t *values)
+{
+	/* In the order of the structure. */
+	phdr->type = (uint32_t)values[0];
+	phdr->flags = (uint32_t)values[1];
+	phdr->offset = values[2];
+	phdr->vaddr = values[3];
+	phdr->paddr = values[4];
+	phdr->filesz = values[5];
+	phdr->memsz = values[6];
+	phdr->align = values[7];
+}
+
+/* Fills the 6 values of a symbol from the structure. */
+static void
+sym_values(const struct zc_elf_sym *sym, uint64_t *values)
+{
+	/* In the order of the structure. */
+	values[0] = sym->name;
+	values[1] = sym->info;
+	values[2] = sym->other;
+	values[3] = sym->shndx;
+	values[4] = sym->value;
+	values[5] = sym->size;
+}
+
+/* Fills the symbol from its 6 values. */
+static void
+sym_from_values(struct zc_elf_sym *sym, const uint64_t *values)
+{
+	/* In the order of the structure. */
+	sym->name = (uint32_t)values[0];
+	sym->info = (unsigned char)values[1];
+	sym->other = (unsigned char)values[2];
+	sym->shndx = (uint16_t)values[3];
+	sym->value = values[4];
+	sym->size = values[5];
+}
+
+/*
+ * Checks one header kind in one byte form: an image is built from random field values at the offsets of
+ * the table, decoded, and encoded again.
+ *
+ * kind: 0 file header, 1 section header, 2 program header, 3 symbol.  The decode must give the values, the
+ * encode of the decoded structure must give the image again and write nothing past the header's size.
+ */
+static void
+check_header_form(unsigned kind, const struct zc_elf_form *form)
+{
+	const struct test_field *fields;
+	unsigned count;
+	unsigned header_size;
+	uint64_t expected[13];
+	uint64_t actual[13];
+	unsigned char image[96];
+	unsigned char written[96];
+	struct zc_elf_ehdr ehdr;
+	struct zc_elf_shdr shdr;
+	struct zc_elf_phdr phdr;
+	struct zc_elf_sym sym;
+	unsigned is_32;
+	unsigned index;
+	unsigned width;
+	unsigned long round;
+
+	/* The table, count and size of this kind in this class. */
+	is_32 = (form->elf_class == ZC_ELFCLASS32);
+	fields = NULL;
+	count = 0;
+	header_size = 0;
+	if (kind == 0) {
+		fields = test_ehdr64_fields;
+		if (is_32)
+			fields = test_ehdr32_fields;
+		count = 13;
+		header_size = zc_elf_ehdr_size(form);
+	} else if (kind == 1) {
+		fields = test_shdr64_fields;
+		if (is_32)
+			fields = test_shdr32_fields;
+		count = 10;
+		header_size = zc_elf_shdr_size(form);
+	} else if (kind == 2) {
+		fields = test_phdr64_fields;
+		if (is_32)
+			fields = test_phdr32_fields;
+		count = 8;
+		header_size = zc_elf_phdr_size(form);
+	} else {
+		fields = test_sym64_fields;
+		if (is_32)
+			fields = test_sym32_fields;
+		count = 6;
+		header_size = zc_elf_sym_size(form);
+	}
+
+	/* Several images of distinct random values: every field takes the random bytes of its own width. */
+	for (round = 0; round < 50; round++) {
+		memset(image, 0xee, sizeof(image));
+		for (index = 0; index < 16; index++)
+			image[index] = (unsigned char)(0xa0 + index);
+		for (index = 0; index < count; index++) {
+			width = fields[index].size;
+			expected[index] = random_next();
+			if (width < 8)
+				expected[index] = expected[index] & (((uint64_t)1 << (8 * width)) - 1);
+			t_put_order(image + fields[index].offset, expected[index], width, form->big_endian);
+		}
+
+		/* The decode reads every field from its offset in the form's byte order. */
+		memset(actual, 0, sizeof(actual));
+		if (kind == 0) {
+			zc_elf_get_ehdr_form(form, image, &ehdr);
+			CHECK_MEM(ehdr.ident, image, 16);
+			ehdr_values(&ehdr, actual);
+		} else if (kind == 1) {
+			zc_elf_get_shdr_form(form, image, &shdr);
+			shdr_values(&shdr, actual);
+		} else if (kind == 2) {
+			zc_elf_get_phdr_form(form, image, &phdr);
+			phdr_values(&phdr, actual);
+		} else {
+			zc_elf_get_sym_form(form, image, &sym);
+			sym_values(&sym, actual);
+		}
+		for (index = 0; index < count; index++)
+			CHECK_U64(actual[index], expected[index]);
+
+		/* The encode of the values gives the image again, and nothing past the header. */
+		memset(written, 0xee, sizeof(written));
+		for (index = 0; index < 16; index++)
+			written[index] = (unsigned char)(0xa0 + index);
+		if (kind == 0) {
+			ehdr_from_values(&ehdr, expected);
+			zc_elf_put_ehdr_form(form, written, &ehdr);
+		} else if (kind == 1) {
+			shdr_from_values(&shdr, expected);
+			zc_elf_put_shdr_form(form, written, &shdr);
+		} else if (kind == 2) {
+			phdr_from_values(&phdr, expected);
+			zc_elf_put_phdr_form(form, written, &phdr);
+		} else {
+			sym_from_values(&sym, expected);
+			zc_elf_put_sym_form(form, written, &sym);
+		}
+		CHECK_MEM(written, image, sizeof(image));
+	}
+	CHECK_U64(written[header_size], 0xee);
+}
+
+/* Checks the sizes in a file of every structure in each of the four forms, from the [GABI] declarations. */
+static void
+test_form_sizes(void)
+{
+	static const unsigned ehdr_size[4] = { 52, 52, 64, 64 };
+	static const unsigned shdr_size[4] = { 40, 40, 64, 64 };
+	static const unsigned phdr_size[4] = { 32, 32, 56, 56 };
+	static const unsigned sym_size[4] = { 16, 16, 24, 24 };
+	static const unsigned rel_size[4] = { 8, 8, 16, 16 };
+	static const unsigned rela_size[4] = { 12, 12, 24, 24 };
+	static const unsigned dyn_size[4] = { 8, 8, 16, 16 };
+	struct zc_elf_form form;
+	unsigned index;
+
+	/* Every form. */
+	for (index = 0; index < 4; index++) {
+		CHECK_U64(zc_elf_ehdr_size(&test_forms[index]), ehdr_size[index]);
+		CHECK_U64(zc_elf_shdr_size(&test_forms[index]), shdr_size[index]);
+		CHECK_U64(zc_elf_phdr_size(&test_forms[index]), phdr_size[index]);
+		CHECK_U64(zc_elf_sym_size(&test_forms[index]), sym_size[index]);
+		CHECK_U64(zc_elf_rel_size(&test_forms[index], 0), rel_size[index]);
+		CHECK_U64(zc_elf_rel_size(&test_forms[index], 1), rela_size[index]);
+		CHECK_U64(zc_elf_dyn_size(&test_forms[index]), dyn_size[index]);
+	}
+
+	/* The form of each target comes from its table. */
+	zc_elf_form_of(&zc_target_x86_64, &form);
+	CHECK_U64(form.elf_class, ZC_ELFCLASS64);
+	CHECK(form.big_endian == 0);
+	zc_elf_form_of(&zc_target_i386, &form);
+	CHECK_U64(form.elf_class, ZC_ELFCLASS32);
+	CHECK(form.big_endian == 0);
+	zc_elf_form_of(&zc_target_ppc32, &form);
+	CHECK_U64(form.elf_class, ZC_ELFCLASS32);
+	CHECK(form.big_endian == 1);
+	zc_elf_form_of(&zc_target_ppc64, &form);
+	CHECK_U64(form.elf_class, ZC_ELFCLASS64);
+	CHECK(form.big_endian == 1);
+	zc_elf_form_of(&zc_target_m68k, &form);
+	CHECK_U64(form.elf_class, ZC_ELFCLASS32);
+	CHECK(form.big_endian == 1);
+}
+
+/* Checks that the file, section, program and symbol codecs of all four forms read and write each field where [GABI] puts it. */
+static void
+test_form_headers(void)
+{
+	/* An ELF32 big-endian PowerPC relocatable file header, byte by byte as a linker writes it. */
+	static const unsigned char ppc_header[52] = {
+		0x7f, 'E', 'L', 'F', 0x01, 0x02, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x00, 0x01,
+		0x00, 0x14,
+		0x00, 0x00, 0x00, 0x01,
+		0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x01, 0x00,
+		0x00, 0x00, 0x00, 0x00,
+		0x00, 0x34,
+		0x00, 0x00,
+		0x00, 0x00,
+		0x00, 0x28,
+		0x00, 0x05,
+		0x00, 0x04
+	};
+	/* An ELF32 little-endian Intel386 relocatable file header. */
+	static const unsigned char i386_header[52] = {
+		0x7f, 'E', 'L', 'F', 0x01, 0x01, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x01, 0x00,
+		0x03, 0x00,
+		0x01, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00,
+		0x00, 0x01, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00,
+		0x34, 0x00,
+		0x00, 0x00,
+		0x00, 0x00,
+		0x28, 0x00,
+		0x05, 0x00,
+		0x04, 0x00
+	};
+	unsigned char bytes[64];
+	struct zc_elf_ehdr ehdr;
+	unsigned kind;
+	unsigned index;
+
+	/* The PowerPC header: machine 20, section header table at 0x100, five sections, the names in the last of them. */
+	zc_elf_get_ehdr_form(&test_forms[1], ppc_header, &ehdr);
+	CHECK_U64(ehdr.type, ZC_ET_REL);
+	CHECK_U64(ehdr.machine, ZC_EM_PPC);
+	CHECK_U64(ehdr.version, 1);
+	CHECK_U64(ehdr.shoff, 0x100);
+	CHECK_U64(ehdr.ehsize, 52);
+	CHECK_U64(ehdr.shentsize, 40);
+	CHECK_U64(ehdr.shnum, 5);
+	CHECK_U64(ehdr.shstrndx, 4);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_ehdr_form(&test_forms[1], bytes, &ehdr);
+	CHECK_MEM(bytes, ppc_header, 52);
+	CHECK_U64(bytes[52], 0xee);
+
+	/* The Intel386 header: the same values, little endian. */
+	zc_elf_get_ehdr_form(&test_forms[0], i386_header, &ehdr);
+	CHECK_U64(ehdr.type, ZC_ET_REL);
+	CHECK_U64(ehdr.machine, ZC_EM_386);
+	CHECK_U64(ehdr.shoff, 0x100);
+	CHECK_U64(ehdr.shnum, 5);
+	CHECK_U64(ehdr.shstrndx, 4);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_ehdr_form(&test_forms[0], bytes, &ehdr);
+	CHECK_MEM(bytes, i386_header, 52);
+	CHECK_U64(bytes[52], 0xee);
+
+	/* Every kind in every form. */
+	random_seed();
+	for (kind = 0; kind < 4; kind++) {
+		for (index = 0; index < 4; index++)
+			check_header_form(kind, &test_forms[index]);
+	}
+}
+
+/* Checks the REL and RELA entries of all four forms against entries written out by hand. */
+static void
+test_form_relocs(void)
+{
+	/* ELF32 little endian: offset 0x14131211, r_info 0x0a0b0c0d (symbol 0x0a0b0c, type 0x0d), addend -2. */
+	static const unsigned char rela32_le[12] = {
+		0x11, 0x12, 0x13, 0x14, 0x0d, 0x0c, 0x0b, 0x0a, 0xfe, 0xff, 0xff, 0xff
+	};
+	/* ELF32 big endian: offset 0x11121314, the same r_info and addend. */
+	static const unsigned char rela32_be[12] = {
+		0x11, 0x12, 0x13, 0x14, 0x0a, 0x0b, 0x0c, 0x0d, 0xff, 0xff, 0xff, 0xfe
+	};
+	/* ELF64 little endian: offset 0x1817161514131211, symbol 0x0a0b0c0d, type 0x01020304, addend -2. */
+	static const unsigned char rela64_le[24] = {
+		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+		0x04, 0x03, 0x02, 0x01, 0x0d, 0x0c, 0x0b, 0x0a,
+		0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+	};
+	/* ELF64 big endian: offset 0x1112131415161718, the same symbol, type and addend. */
+	static const unsigned char rela64_be[24] = {
+		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+		0x0a, 0x0b, 0x0c, 0x0d, 0x01, 0x02, 0x03, 0x04,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe
+	};
+	unsigned char bytes[32];
+	struct zc_obj_reloc reloc;
+
+	/* ELF32 little endian RELA. */
+	memset(&reloc, 0x55, sizeof(reloc));
+	zc_elf_get_rel_form(&test_forms[0], rela32_le, 1, &reloc);
+	CHECK_U64(reloc.offset, 0x14131211UL);
+	CHECK_U64(reloc.symbol, 0x0a0b0cUL);
+	CHECK_U64(reloc.type, 0x0d);
+	CHECK_I64(reloc.addend, -2);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[0], bytes, 1, &reloc);
+	CHECK_MEM(bytes, rela32_le, 12);
+	CHECK_U64(bytes[12], 0xee);
+
+	/* The same entry read as REL: the addend is not in the entry, so 0, and only 8 bytes are written. */
+	memset(&reloc, 0x55, sizeof(reloc));
+	zc_elf_get_rel_form(&test_forms[0], rela32_le, 0, &reloc);
+	CHECK_U64(reloc.offset, 0x14131211UL);
+	CHECK_U64(reloc.symbol, 0x0a0b0cUL);
+	CHECK_U64(reloc.type, 0x0d);
+	CHECK_I64(reloc.addend, 0);
+	reloc.addend = -2;
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[0], bytes, 0, &reloc);
+	CHECK_MEM(bytes, rela32_le, 8);
+	CHECK_U64(bytes[8], 0xee);
+
+	/* ELF32 big endian RELA. */
+	memset(&reloc, 0x55, sizeof(reloc));
+	zc_elf_get_rel_form(&test_forms[1], rela32_be, 1, &reloc);
+	CHECK_U64(reloc.offset, 0x11121314UL);
+	CHECK_U64(reloc.symbol, 0x0a0b0cUL);
+	CHECK_U64(reloc.type, 0x0d);
+	CHECK_I64(reloc.addend, -2);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[1], bytes, 1, &reloc);
+	CHECK_MEM(bytes, rela32_be, 12);
+	CHECK_U64(bytes[12], 0xee);
+
+	/* ELF32 big endian REL. */
+	zc_elf_get_rel_form(&test_forms[1], rela32_be, 0, &reloc);
+	CHECK_U64(reloc.symbol, 0x0a0b0cUL);
+	CHECK_U64(reloc.type, 0x0d);
+	CHECK_I64(reloc.addend, 0);
+
+	/* An addend that does not fit a signed word is written as its low 32 bits and read back sign-extended. */
+	reloc.addend = (int64_t)2147483647L + 1;
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[1], bytes, 1, &reloc);
+	CHECK(bytes[8] == 0x80);
+	CHECK(bytes[9] == 0x00);
+	CHECK(bytes[10] == 0x00);
+	CHECK(bytes[11] == 0x00);
+	zc_elf_get_rel_form(&test_forms[1], bytes, 1, &reloc);
+	CHECK_I64(reloc.addend, -2147483647L - 1);
+
+	/* ELF64 little endian RELA, the layout the existing codec reads. */
+	memset(&reloc, 0x55, sizeof(reloc));
+	zc_elf_get_rel_form(&test_forms[2], rela64_le, 1, &reloc);
+	CHECK_U64(reloc.offset, make_u64(0x18171615UL, 0x14131211UL));
+	CHECK_U64(reloc.symbol, 0x0a0b0c0dUL);
+	CHECK_U64(reloc.type, 0x01020304UL);
+	CHECK_I64(reloc.addend, -2);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[2], bytes, 1, &reloc);
+	CHECK_MEM(bytes, rela64_le, 24);
+	CHECK_U64(bytes[24], 0xee);
+
+	/* ELF64 little endian REL: 16 bytes. */
+	zc_elf_get_rel_form(&test_forms[2], rela64_le, 0, &reloc);
+	CHECK_U64(reloc.symbol, 0x0a0b0c0dUL);
+	CHECK_I64(reloc.addend, 0);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[2], bytes, 0, &reloc);
+	CHECK_MEM(bytes, rela64_le, 16);
+	CHECK_U64(bytes[16], 0xee);
+
+	/* ELF64 big endian RELA. */
+	memset(&reloc, 0x55, sizeof(reloc));
+	zc_elf_get_rel_form(&test_forms[3], rela64_be, 1, &reloc);
+	CHECK_U64(reloc.offset, make_u64(0x11121314UL, 0x15161718UL));
+	CHECK_U64(reloc.symbol, 0x0a0b0c0dUL);
+	CHECK_U64(reloc.type, 0x01020304UL);
+	CHECK_I64(reloc.addend, -2);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[3], bytes, 1, &reloc);
+	CHECK_MEM(bytes, rela64_be, 24);
+	CHECK_U64(bytes[24], 0xee);
+}
+
+/* Checks the dynamic entries of all four forms against entries written out by hand. */
+static void
+test_form_dyn(void)
+{
+	/* The tag -2 and the value 0x01020304 (ELF32) or 0x0102030405060708 (ELF64), in each byte order. */
+	static const unsigned char dyn32_le[8] = { 0xfe, 0xff, 0xff, 0xff, 0x04, 0x03, 0x02, 0x01 };
+	static const unsigned char dyn32_be[8] = { 0xff, 0xff, 0xff, 0xfe, 0x01, 0x02, 0x03, 0x04 };
+	static const unsigned char dyn64_le[16] = {
+		0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01
+	};
+	static const unsigned char dyn64_be[16] = {
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
+	};
+	const unsigned char *images[4];
+	uint64_t values[4];
+	unsigned char bytes[24];
+	unsigned index;
+
+	/* The images and the values the forms must read, in test_forms order. */
+	images[0] = dyn32_le;
+	images[1] = dyn32_be;
+	images[2] = dyn64_le;
+	images[3] = dyn64_be;
+	values[0] = 0x01020304UL;
+	values[1] = 0x01020304UL;
+	values[2] = make_u64(0x01020304UL, 0x05060708UL);
+	values[3] = make_u64(0x01020304UL, 0x05060708UL);
+
+	/* The tag is sign-extended and the value is not; the writer gives the image back. */
+	for (index = 0; index < 4; index++) {
+		CHECK_I64((int64_t)zc_elf_get_dyn_word(&test_forms[index], images[index], 0), -2);
+		CHECK_U64(zc_elf_get_dyn_word(&test_forms[index], images[index], 1), values[index]);
+		memset(bytes, 0xee, sizeof(bytes));
+		zc_elf_put_dyn(&test_forms[index], bytes, -2, values[index]);
+		CHECK_MEM(bytes, images[index], zc_elf_dyn_size(&test_forms[index]));
+		CHECK_U64(bytes[zc_elf_dyn_size(&test_forms[index])], 0xee);
+	}
+}
+
+/* Checks the width of the field a REL relocation patches and whether the addend there is signed, per [I386ABI]. */
+static void
+test_rel_field(void)
+{
+	/* The word relocations of the Intel386. */
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_32), 4);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_PC32), 4);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_GOT32), 4);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_PLT32), 4);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_GOTOFF), 4);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_GOTPC), 4);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_TLS_LE_32), 4);
+
+	/* The half-word and byte relocations. */
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_16), 2);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_PC16), 2);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_8), 1);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_PC8), 1);
+
+	/* No field: NONE, COPY, the TLS markers and a number the table does not have. */
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_NONE), 0);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_COPY), 0);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_TLS_GD_PUSH), 0);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_TLS_GD_CALL), 0);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, ZC_R_386_TLS_DESC_CALL), 0);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_386, 200), 0);
+
+	/* Other machines have no REL objects: type 1 is a word for the Intel386 and nothing elsewhere. */
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_X86_64, 1), 0);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_PPC, ZC_R_PPC_ADDR32), 0);
+	CHECK_U64(zc_elf_rel_field_size(ZC_EM_68K, 1), 0);
+
+	/* Signed addends: the relative types. */
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_PC32) == 1);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_PLT32) == 1);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_GOTPC) == 1);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_PC16) == 1);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_PC8) == 1);
+
+	/* Absolute types and the other machines are not. */
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_32) == 0);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_16) == 0);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_8) == 0);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_386, ZC_R_386_NONE) == 0);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_PPC, ZC_R_PPC_ADDR32) == 0);
+	CHECK(zc_elf_rel_field_signed(ZC_EM_X86_64, ZC_R_X86_64_PC32) == 0);
 }
 
 /* Checks the object model: the null entries, the lookups and the copies of names. */
@@ -1404,7 +2047,7 @@ test_read_rejects(void)
 	reject_minimal(16, 4, 2, "file type");
 
 	/* The machine: one the tools do not know, and one that is not the expected target. */
-	reject_minimal(18, 3, 2, "machine");
+	reject_minimal(18, 2, 2, "machine");
 	expect_reject(image, TEST_MINIMAL_SIZE, &zc_target_arm64, "different CPU");
 
 	/* The header table: entry size, position, count and name table index. */
@@ -1669,6 +2312,11 @@ main(void)
 	test_target_table();
 	test_reloc_numbers_match_rtld_checker();
 	test_field_codec();
+	test_form_sizes();
+	test_form_headers();
+	test_form_relocs();
+	test_form_dyn();
+	test_rel_field();
 	test_write_minimal();
 	test_write_symbol_order();
 	test_write_errors();
