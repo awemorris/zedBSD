@@ -235,23 +235,23 @@ check_utf8_literals(void)
 	C17_CHECK(u8"abc"[3] == '\0');
 
 	/* A basic character followed by U+0394 GREEK CAPITAL LETTER DELTA: 41, then 0394 = 110 01110 10 010100 = CE 94. */
-	C17_CHECK(sizeof(u8"AΔ") == sizeof(utf8_a_greek));
-	C17_CHECK(same_bytes(u8"AΔ", utf8_a_greek, sizeof(utf8_a_greek)));
+	C17_CHECK(sizeof(u8"A\u0394") == sizeof(utf8_a_greek));
+	C17_CHECK(same_bytes(u8"A\u0394", utf8_a_greek, sizeof(utf8_a_greek)));
 
 	/* U+00E9 is two bytes: 00E9 = 00011 101001 = 110 00011, 10 101001 = C3 A9. */
-	C17_CHECK(sizeof(u8"é") == sizeof(utf8_e_acute));
-	C17_CHECK(same_bytes(u8"é", utf8_e_acute, sizeof(utf8_e_acute)));
+	C17_CHECK(sizeof(u8"\u00E9") == sizeof(utf8_e_acute));
+	C17_CHECK(same_bytes(u8"\u00E9", utf8_e_acute, sizeof(utf8_e_acute)));
 
 	/* The first and the last code point of the two-byte range: U+00A0 is C2 A0, U+07FF is DF BF. */
-	C17_CHECK(same_bytes(u8" ", utf8_nbsp, sizeof(utf8_nbsp)));
-	C17_CHECK(same_bytes(u8"߿", utf8_two_byte_last, sizeof(utf8_two_byte_last)));
+	C17_CHECK(same_bytes(u8"\u00A0", utf8_nbsp, sizeof(utf8_nbsp)));
+	C17_CHECK(same_bytes(u8"\u07FF", utf8_two_byte_last, sizeof(utf8_two_byte_last)));
 
 	/* The first, a middle and the last code point of the three-byte range: U+0800 is E0 A0 80, U+20AC is E2 82 AC, U+FFFF is EF BF BF. */
-	C17_CHECK(sizeof(u8"ࠀ") == sizeof(utf8_three_byte_first));
-	C17_CHECK(same_bytes(u8"ࠀ", utf8_three_byte_first, sizeof(utf8_three_byte_first)));
-	C17_CHECK(sizeof(u8"€") == sizeof(utf8_euro));
-	C17_CHECK(same_bytes(u8"€", utf8_euro, sizeof(utf8_euro)));
-	C17_CHECK(same_bytes(u8"￿", utf8_three_byte_last, sizeof(utf8_three_byte_last)));
+	C17_CHECK(sizeof(u8"\u0800") == sizeof(utf8_three_byte_first));
+	C17_CHECK(same_bytes(u8"\u0800", utf8_three_byte_first, sizeof(utf8_three_byte_first)));
+	C17_CHECK(sizeof(u8"\u20AC") == sizeof(utf8_euro));
+	C17_CHECK(same_bytes(u8"\u20AC", utf8_euro, sizeof(utf8_euro)));
+	C17_CHECK(same_bytes(u8"\uFFFF", utf8_three_byte_last, sizeof(utf8_three_byte_last)));
 
 	/* The first, a middle and the last code point of the four-byte range: U+10000 is F0 90 80 80, U+1F600 is F0 9F 98 80, U+10FFFF is F4 8F BF BF. */
 	C17_CHECK(sizeof(u8"\U00010000") == sizeof(utf8_four_byte_first));
@@ -290,9 +290,9 @@ check_utf16_literals(void)
 	C17_CHECK(same_units16(u"abc", plain_text, 4));
 
 	/* A code point below 0x10000 is one code unit, with the value of the code point. */
-	C17_CHECK(sizeof(u"é") == 2 * sizeof(char16_t));
-	C17_CHECK(same_units16(u"é", e_acute, 2));
-	C17_CHECK(same_units16(u"￿", three_byte_last, 2));
+	C17_CHECK(sizeof(u"\u00E9") == 2 * sizeof(char16_t));
+	C17_CHECK(same_units16(u"\u00E9", e_acute, 2));
+	C17_CHECK(same_units16(u"\uFFFF", three_byte_last, 2));
 
 	/* A code point from 0x10000 is a surrogate pair: U+10000 is D800 DC00 (0x10000 - 0x10000 = 0), as is the pair of every other one below. */
 	C17_CHECK(sizeof(u"\U00010000") == 3 * sizeof(char16_t));
@@ -337,8 +337,8 @@ check_utf32_literals(void)
 	C17_CHECK(same_units32(U"abc", plain_text, 4));
 
 	/* A code point is one element whatever its size: U+00E9, U+1D11E, U+10000 and U+10FFFF. */
-	C17_CHECK(sizeof(U"é") == 2 * sizeof(char32_t));
-	C17_CHECK(same_units32(U"é", e_acute, 2));
+	C17_CHECK(sizeof(U"\u00E9") == 2 * sizeof(char32_t));
+	C17_CHECK(same_units32(U"\u00E9", e_acute, 2));
 	C17_CHECK(same_units32(U"\U0001D11E", clef, 2));
 	C17_CHECK(same_units32(U"\U00010000", first_supplementary, 2));
 	C17_CHECK(same_units32(U"\U0010FFFF", last_code_point, 2));
@@ -427,10 +427,10 @@ check_character_constants(void)
 	C17_CHECK(U'Z' == 0x5A);
 
 	/* A universal character name gives the code point: U+00E9, U+20AC and U+FFFF for u, and U+1F600 and U+10FFFF for U. */
-	C17_CHECK(u'é' == 0xE9);
-	C17_CHECK(u'€' == 0x20AC);
-	C17_CHECK(u'￿' == 0xFFFF);
-	C17_CHECK(U'é' == 0xE9);
+	C17_CHECK(u'\u00E9' == 0xE9);
+	C17_CHECK(u'\u20AC' == 0x20AC);
+	C17_CHECK(u'\uFFFF' == 0xFFFF);
+	C17_CHECK(U'\u00E9' == 0xE9);
 	C17_CHECK(U'\U0001F600' == 0x1F600);
 	C17_CHECK(U'\U0010FFFF' == 0x10FFFF);
 
@@ -453,7 +453,7 @@ check_character_constants(void)
 static void
 check_initialization(void)
 {
-	char bytes[] = u8"hé";
+	char bytes[] = u8"h\u00E9";
 	char16_t units16[] = u"hi";
 	char32_t units32[] = U"hi";
 	char16_t padded16[5] = u"hi";
