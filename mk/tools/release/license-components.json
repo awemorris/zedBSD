@@ -243,7 +243,7 @@
    "when": "program:noto-color-emoji",
    "license": "OFL-1.1",
    "upstream": "googlefonts/noto-emoji",
-   "version": "ext:noto-color-emoji",
+   "version": "2.047",
    "notices": [
     "/usr/share/licenses/noto-color-emoji/OFL-1.1.txt"
    ],
@@ -256,7 +256,7 @@
    "when": "program:hand-hershey",
    "license": "LicenseRef-Hershey-fonts (use for any purpose with the acknowledgements)",
    "upstream": "comp.sources.unix volume 4, hershey",
-   "version": "ext:hand-hershey-part2",
+   "version": "1986",
    "notices": [
     "/usr/share/licenses/hand-hershey/NOTICE"
    ],

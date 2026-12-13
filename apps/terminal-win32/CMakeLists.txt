@@ -24,9 +24,7 @@
 # server's drawing and showing (present-vulkan.c, render-vulkan.c, win32/vulkan.c) always read
 # Vulkan's headers (MIKUTERM_VULKAN_INCLUDE, or the release's tarball: a copy in
 # MIKUTERM_DISTFILES first, else fetched, checked against its SHA-256) and open vulkan-1.dll at
-# run time; the program imports no Vulkan library.  The zip's fonts are the tree's, and Noto Color Emoji, fetched and checked against
-# the SHA-256 its package records (a copy in MIKUTERM_DISTFILES is used first); nothing fetched
-# goes into the tree.
+# run time; the program imports no Vulkan library.  The zip's fonts are the tree's.
 #
 
 cmake_minimum_required(VERSION 3.20)
@@ -340,18 +338,18 @@ endif()
 
 # The fonts of the zip's share\fonts (the names libkeiland and the terminal look for) and their licenses.
 set(MIKUTERM_SHARE
-	"fonts/keiland.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/Mahora-Regular.ttf"
-	"fonts/keiland-bold.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/Mahora-Bold.ttf"
-	"fonts/keiland-mono.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/Mahora-Mono.ttf"
-	"fonts/keiland-fallback-mono.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/JetBrainsMono-Regular.ttf"
-	"fonts/keiland-fallback.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/DroidSansFallbackFull.ttf"
+	"fonts/keiland.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/Mahora-Regular.ttf"
+	"fonts/keiland-bold.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/Mahora-Bold.ttf"
+	"fonts/keiland-mono.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/Mahora-Mono.ttf"
+	"fonts/keiland-fallback-mono.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"
+	"fonts/keiland-fallback.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
 	"licenses/README.txt=${MIKUTERM_DIR}/files/licenses-README.txt"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
-	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/Mahora-LICENSE.txt"
-	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/JetBrainsMono-OFL.txt"
-	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/DroidSansFallback-LICENSE.txt"
-	"licenses/NotoColorEmoji-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/OFL-1.1.txt"
-	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/OFL-1.1.txt"
+	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
+	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/LICENSE.txt"
+	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
+	"licenses/NotoColorEmoji-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/LICENSE.txt"
+	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/LICENSE.txt"
 	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/TRE-LICENSE.txt=${MIKUTERM_ROOT}/src/libc/regex/LICENSE")
 
@@ -362,47 +360,9 @@ set(MIKUTERM_FOLDER_FILES
 	"ssh/config=${MIKUTERM_DIR}/files/ssh/config"
 	"fonts/README.txt=${MIKUTERM_DIR}/files/fonts/README.txt")
 
-# Noto Color Emoji, as its package records it (version, address, SHA-256).
-set(MIKUTERM_NOTO_PACKAGE ${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/Makefile)
-file(STRINGS ${MIKUTERM_NOTO_PACKAGE} noto_archive REGEX "^EXT_noto-color-emoji_ARCHIVE := ")
-file(STRINGS ${MIKUTERM_NOTO_PACKAGE} noto_url REGEX "^EXT_noto-color-emoji_URL := ")
-file(STRINGS ${MIKUTERM_NOTO_PACKAGE} noto_sha256 REGEX "^EXT_noto-color-emoji_SHA256 := ")
-string(REGEX REPLACE "^[^=]*= " "" MIKUTERM_NOTO_ARCHIVE "${noto_archive}")
-string(REGEX REPLACE "^[^=]*= " "" MIKUTERM_NOTO_URL "${noto_url}")
-string(REGEX REPLACE "^[^=]*= " "" MIKUTERM_NOTO_SHA256 "${noto_sha256}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${MIKUTERM_NOTO_PACKAGE})
-set(MIKUTERM_NOTO_FILE ${CMAKE_CURRENT_BINARY_DIR}/sources/${MIKUTERM_NOTO_ARCHIVE})
-add_custom_command(OUTPUT ${MIKUTERM_NOTO_FILE}
-	COMMAND ${CMAKE_COMMAND}
-		-DURL=${MIKUTERM_NOTO_URL}
-		-DSHA256=${MIKUTERM_NOTO_SHA256}
-		-DLOCAL=${MIKUTERM_DISTFILES}/${MIKUTERM_NOTO_ARCHIVE}
-		-DOUTPUT=${MIKUTERM_NOTO_FILE}
-		-P ${MIKUTERM_DIR}/cmake/fetch.cmake
-	DEPENDS ${MIKUTERM_NOTO_PACKAGE} ${MIKUTERM_DIR}/cmake/fetch.cmake
-	COMMENT "Noto Color Emoji, checked against its SHA-256"
-	VERBATIM)
-
-# GNU Unifont, as its package records it (version, address, SHA-256).
-set(MIKUTERM_UNIFONT_PACKAGE ${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/Makefile)
-file(STRINGS ${MIKUTERM_UNIFONT_PACKAGE} unifont_archive REGEX "^EXT_unifont_ARCHIVE := ")
-file(STRINGS ${MIKUTERM_UNIFONT_PACKAGE} unifont_url REGEX "^EXT_unifont_URL := ")
-file(STRINGS ${MIKUTERM_UNIFONT_PACKAGE} unifont_sha256 REGEX "^EXT_unifont_SHA256 := ")
-string(REGEX REPLACE "^[^=]*= " "" MIKUTERM_UNIFONT_ARCHIVE "${unifont_archive}")
-string(REGEX REPLACE "^[^=]*= " "" MIKUTERM_UNIFONT_URL "${unifont_url}")
-string(REGEX REPLACE "^[^=]*= " "" MIKUTERM_UNIFONT_SHA256 "${unifont_sha256}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${MIKUTERM_UNIFONT_PACKAGE})
-set(MIKUTERM_UNIFONT_FILE ${CMAKE_CURRENT_BINARY_DIR}/sources/${MIKUTERM_UNIFONT_ARCHIVE})
-add_custom_command(OUTPUT ${MIKUTERM_UNIFONT_FILE}
-	COMMAND ${CMAKE_COMMAND}
-		-DURL=${MIKUTERM_UNIFONT_URL}
-		-DSHA256=${MIKUTERM_UNIFONT_SHA256}
-		-DLOCAL=${MIKUTERM_DISTFILES}/${MIKUTERM_UNIFONT_ARCHIVE}
-		-DOUTPUT=${MIKUTERM_UNIFONT_FILE}
-		-P ${MIKUTERM_DIR}/cmake/fetch.cmake
-	DEPENDS ${MIKUTERM_UNIFONT_PACKAGE} ${MIKUTERM_DIR}/cmake/fetch.cmake
-	COMMENT "GNU Unifont, checked against its SHA-256"
-	VERBATIM)
+# Noto Color Emoji and GNU Unifont, the files of their font directories.
+set(MIKUTERM_NOTO_FILE ${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf)
+set(MIKUTERM_UNIFONT_FILE ${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/unifont_jp-15.0.06.ttf)
 
 #
 # The folder the zip holds (mikuterm\ in the build directory): the program without its debug

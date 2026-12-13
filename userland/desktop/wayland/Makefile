@@ -177,16 +177,16 @@ KEILAND_SOURCES := \
 # are among the package's data below.
 
 KEILAND_FONT_DATA := \
-	/usr/share/fonts/keiland.ttf=userland/desktop/fonts/Mahora-Regular.ttf \
-	/usr/share/fonts/keiland-bold.ttf=userland/desktop/fonts/Mahora-Bold.ttf \
-	/usr/share/fonts/keiland-mono.ttf=userland/desktop/fonts/Mahora-Mono.ttf \
-	/usr/share/fonts/keiland-fallback-mono.ttf=userland/desktop/fonts/JetBrainsMono-Regular.ttf \
-	/usr/share/fonts/keiland-fallback.ttf=userland/desktop/fonts/DroidSansFallbackFull.ttf \
-	/usr/share/fonts/keiland-fallback-ja.ttf=userland/desktop/fonts/VL-Gothic-Regular.ttf \
-	/usr/share/licenses/keiland-fonts/Mahora-LICENSE.txt=userland/desktop/fonts/Mahora-LICENSE.txt \
-	/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt=userland/desktop/fonts/JetBrainsMono-OFL.txt \
-	/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt=userland/desktop/fonts/DroidSansFallback-LICENSE.txt \
-	/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt=userland/desktop/fonts/VL-Gothic-LICENSE.txt
+	/usr/share/fonts/keiland.ttf=userland/desktop/fonts/mahora/Mahora-Regular.ttf \
+	/usr/share/fonts/keiland-bold.ttf=userland/desktop/fonts/mahora/Mahora-Bold.ttf \
+	/usr/share/fonts/keiland-mono.ttf=userland/desktop/fonts/mahora/Mahora-Mono.ttf \
+	/usr/share/fonts/keiland-fallback-mono.ttf=userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf \
+	/usr/share/fonts/keiland-fallback.ttf=userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf \
+	/usr/share/fonts/keiland-fallback-ja.ttf=userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf \
+	/usr/share/licenses/keiland-fonts/Mahora-LICENSE.txt=userland/desktop/fonts/mahora/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt=userland/desktop/fonts/jetbrains-mono/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt=userland/desktop/fonts/droid-sans-fallback/LICENSE.txt \
+	/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt=userland/desktop/fonts/vl-gothic/LICENSE.txt
 
 KEILAND_DATA := $(KEILAND_FONT_DATA) \
 	/usr/libexec/keiland-x11=userland/desktop/wayland/keiland-x11 \
