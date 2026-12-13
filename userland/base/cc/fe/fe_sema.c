@@ -2506,22 +2506,11 @@ sema_equality(
 		return expr;
 	}
 
-	/* Two pointers are compared as pointers of the type of the left one. */
-	if (left->type->kind == FE_TY_POINTER && right->type->kind == FE_TY_POINTER) {
-		compatible = pointers_compatible_ignoring_quals(left->type, right->type);
-		type = NULL;
-		if (compatible == 0)
-			type = merged_pointer(ctx, left->type, right->type);
-
-		/* Pointers to unrelated types are compared, with a warning, because existing code does. */
-		if (compatible == 0 && type == NULL)
-			report_conversion(ctx, &expr->loc, 0, "comparison of distinct pointer types", "an equality comparison", right->type, left->type);
-
-		expr->right = pointer_operand(ctx, right, left->type);
-		return expr;
-	}
-
-	/* A pointer against a null pointer constant: the constant becomes a null pointer of that type. */
+	/*
+	 * A pointer against a null pointer constant: the constant becomes a null
+	 * pointer of that type.  This comes before two pointers, because
+	 * (void *)0 is a pointer too and may meet a pointer to a function.
+	 */
 	if (left->type->kind == FE_TY_POINTER) {
 		is_null = fe_is_null_pointer_constant(ctx, right);
 		if (is_null != 0) {
@@ -2536,6 +2525,21 @@ sema_equality(
 			expr->left = pointer_operand(ctx, left, right->type);
 			return expr;
 		}
+	}
+
+	/* Two pointers are compared as pointers of the type of the left one. */
+	if (left->type->kind == FE_TY_POINTER && right->type->kind == FE_TY_POINTER) {
+		compatible = pointers_compatible_ignoring_quals(left->type, right->type);
+		type = NULL;
+		if (compatible == 0)
+			type = merged_pointer(ctx, left->type, right->type);
+
+		/* Pointers to unrelated types are compared, with a warning, because existing code does. */
+		if (compatible == 0 && type == NULL)
+			report_conversion(ctx, &expr->loc, 0, "comparison of distinct pointer types", "an equality comparison", right->type, left->type);
+
+		expr->right = pointer_operand(ctx, right, left->type);
+		return expr;
 	}
 
 	/* Nothing else is compared. */
