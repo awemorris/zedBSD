@@ -794,6 +794,20 @@ wlan_station_scan_profile_update(
 		error = scan_profile_mode_valid(station->ops, scan_profile);
 		if (error == 0)
 			station->scan_profile = *scan_profile;
+
+		/*
+		 * A new profile comes with a new hardware epoch, whose radio
+		 * kept nothing of the earlier scan: forgets the snapshot, so
+		 * that a connect waits for a scan of this epoch instead of
+		 * offering the radio a network it no longer knows.
+		 */
+		if (error == 0) {
+			secure_zero(station->snapshot, sizeof(station->snapshot));
+			station->snapshot_count = 0U;
+			station->snapshot_truncated = 0U;
+			if (station->cache_sequence != UINT64_MAX)
+				station->cache_sequence++;
+		}
 	}
 
 	spin_unlock_irqrestore(&station->lock, enabled);
