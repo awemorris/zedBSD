@@ -126,6 +126,15 @@ static const uint32_t xe_gfx_compare_functions[8] = {
 	0U,
 };
 
+/*
+ * The unit of a 3DSTATE_CONSTANT_* read length, in bytes.
+ *
+ * Value referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_draw.c
+ * (cmd_buffer_emit_push_constant(): ReadLength is the push range's length,
+ * which counts 32-byte units).
+ */
+#define XE_GFX_CONSTANT_UNIT_BYTES	32U
+
 /* The 3DSTATE_CONSTANT_* commands of the five stages, the vertex stage first. */
 static const uint32_t xe_gfx_constant_opcodes[5] = {
 	XE2_CMD_CONSTANT_VS,
@@ -929,10 +938,13 @@ drv_xe_gfx_emit_constants(
 			push_va = ps_push_va;
 		}
 
-		/* A stage with push data reads it from buffer 3. */
+		/*
+		 * A stage with push data reads it from buffer 3; the read length
+		 * counts 32-byte units, two to each 64-byte register of Xe2.
+		 */
 		if (push_regs != 0U) {
 			drv_xe_batch_emit(batch, 0U);
-			drv_xe_batch_emit(batch, push_regs << 16);
+			drv_xe_batch_emit(batch, (push_regs * (XE_SHADER_GRF_BYTES / XE_GFX_CONSTANT_UNIT_BYTES)) << 16);
 			for (index = 3U; index < 9U; index++)
 				drv_xe_batch_emit(batch, 0U);
 			drv_xe_batch_emit(batch, (uint32_t)push_va);

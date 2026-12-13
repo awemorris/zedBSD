@@ -1153,55 +1153,6 @@ drv_xe_gfx_depth_clear_word(
 }
 
 /*
- * Gives the format a copy moves a format's texels in, so that every bit
- * arrives as it was: a signed normalized format (two of whose codes are
- * -1.0), a half float one, the packed ones and the shared exponent one go
- * as the unsigned integer format of the same layout; any other format as
- * itself.
- */
-uint32_t
-drv_xe_gfx_copy_format(
-	uint32_t format)
-{
-	/* Each format moved as another, by its layout. */
-	switch (format) {
-	case VK_FORMAT_R8_SNORM:
-	case VK_FORMAT_R8_SINT:
-		return VK_FORMAT_R8_UINT;
-	case VK_FORMAT_R8G8_SNORM:
-	case VK_FORMAT_R8G8_SINT:
-		return VK_FORMAT_R8G8_UINT;
-	case VK_FORMAT_R8G8B8A8_SNORM:
-		return VK_FORMAT_R8G8B8A8_UINT;
-	case VK_FORMAT_R16_SNORM:
-	case VK_FORMAT_R16_SINT:
-	case VK_FORMAT_R16_SFLOAT:
-		return VK_FORMAT_R16_UINT;
-	case VK_FORMAT_R16G16_UNORM:
-	case VK_FORMAT_R16G16_SNORM:
-	case VK_FORMAT_R16G16_SINT:
-	case VK_FORMAT_R16G16_SFLOAT:
-		return VK_FORMAT_R16G16_UINT;
-	case VK_FORMAT_R16G16B16A16_UNORM:
-	case VK_FORMAT_R16G16B16A16_SNORM:
-	case VK_FORMAT_R16G16B16A16_SINT:
-		return VK_FORMAT_R16G16B16A16_UINT;
-	case VK_FORMAT_R32G32_SFLOAT:
-	case VK_FORMAT_R32G32_SINT:
-		return VK_FORMAT_R32G32_UINT;
-	case VK_FORMAT_R32G32B32A32_SINT:
-		return VK_FORMAT_R32G32B32A32_UINT;
-	case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-		return VK_FORMAT_A2B10G10R10_UINT_PACK32;
-	case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:
-		return VK_FORMAT_R32_UINT;
-	default:
-		/* Succeeded: a format whose copy keeps its bits as it is. */
-		return format;
-	}
-}
-
-/*
  * Packs the red, green and blue of four clear words (float bits) into an
  * E5B9G9R9 word: each clamped to [0, 65408], the shared exponent the
  * largest one's, each mantissa the value's 9 bits below it (rounded down).
