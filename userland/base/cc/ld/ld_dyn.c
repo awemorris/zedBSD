@@ -604,8 +604,6 @@ fill_got_dynamic(
 		reloc->type = plan.type;
 		reloc->symbol = plan.symbol;
 		reloc->addend = plan.addend;
-		if (uses_rel(ctx) != 0)
-			reloc->addend = 0;
 
 		/* A shared object whose module reads its thread-local offset at load time needs the block placed then. */
 		if (shared != 0 && entry->kind == LK_GOT_TLS_TPOFF)

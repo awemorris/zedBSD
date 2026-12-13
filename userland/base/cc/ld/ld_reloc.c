@@ -476,11 +476,9 @@ lk_emit_dynamic(
 	reloc->symbol = symbol;
 	reloc->addend = addend;
 
-	/* A REL entry has no addend field: the addend goes into the word the loader will patch, and the entry carries none. */
-	if (ctx->target->rel_objects != 0) {
+	/* A REL entry has no addend field: the addend goes into the word the loader will patch (the table's writer leaves it out of the entry). */
+	if (ctx->target->rel_objects != 0)
 		zc_put_endian(lk_image_at(ctx, address), (uint64_t)addend, (unsigned)lk_got_slot_size(ctx), ctx->target->big_endian);
-		reloc->addend = 0;
-	}
 
 	/* Succeeded. */
 	return 0;
