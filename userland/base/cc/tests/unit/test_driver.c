@@ -647,6 +647,24 @@ test_parse_traditional(void)
 	CHECK_I64(session.options.standard, PP_STD_C17);
 	session_stop(&session);
 
+	/* -pedantic-errors turns the extension diagnostics on as well as into errors. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-pedantic-errors a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.pedantic, 1);
+	CHECK_I64(session.options.pedantic_errors, 1);
+	session_stop(&session);
+
+	/* A lone -O as the last word has no level to take; two ABIs are both checked; a target name that is too long is refused. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c -O");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.optimize, 1);
+	CHECK_U64(session.options.operands.count, 1);
+	session_stop(&session);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -mabi=lp64 -mabi=lp64d --target arm64 a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-unknown a.c", "unknown target");
+
 	/* Diagnostics switches and the other flags with a field of their own. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-pedantic -pedantic-errors -w -Wall -Werror -v -nostdinc -isystem /sys -nostdlib a.c");
@@ -776,6 +794,18 @@ test_usage_errors(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -G a.c", "needs a name");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -shared -o x.so a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -lm -Wl,-z,now a.c");
+	{
+		struct session unused;
+
+		/* The warnings name the library and the linker word that the stop before the link makes useless. */
+		session_start(&unused, CCD_UTILITY_CC);
+		CHECK_I64(session_parse(&unused, "--sysroot=/s -c -lm -Wl,-z,now a.c"), 0);
+		CHECK_I64(ccd_finish_options(&unused.options, &unused.diag), 0);
+		CHECK_I64(session_log_has(&unused, "-lm is unused"), 1);
+		CHECK_I64(session_log_has(&unused, "linker option -z is unused"), 1);
+		CHECK_U64(unused.diag.warning_count, 3);
+		session_stop(&unused);
+	}
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -lm a.c");
 }
 
@@ -798,6 +828,15 @@ test_c89_defaults(void)
 	CHECK_I64(session.options.allow_bool, 1);
 	CHECK_I64(session.options.standard, PP_STD_C89);
 	CHECK_I64(session.options.utility, CCD_UTILITY_CC);
+	session_stop(&session);
+
+	/* The utilities of the later standards start in their own language. */
+	session_start(&session, CCD_UTILITY_C99);
+	CHECK_I64(session.options.standard, PP_STD_C99);
+	CHECK_I64(session.options.pedantic, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_C17);
+	CHECK_I64(session.options.standard, PP_STD_C17);
 	session_stop(&session);
 
 	/* c89 takes -std= only for C90, and the options of cc are accepted by it as well. */
@@ -914,14 +953,14 @@ test_sysroot_required(void)
 	session_stop(&session);
 
 	/* SOURCE_DATE_EPOCH: a number of seconds is taken as it is. */
-	setenv("SOURCE_DATE_EPOCH", "1700000000", 1);
+	setenv("SOURCE_DATE_EPOCH", "1799999999", 1);
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s -c a.c");
 	CHECK_I64(status, 0);
 	status = ccd_finish_options(&session.options, &session.diag);
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.has_source_epoch, 1);
-	CHECK_I64(session.options.source_epoch, 1700000000L);
+	CHECK_I64(session.options.source_epoch, 1799999999L);
 	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 0);
 	session_stop(&session);
 
@@ -1419,6 +1458,46 @@ find_sysroot(
 	return 1;
 }
 
+/* Runs cc -v with arguments in the run's directory; returns the exit status and puts the line of the linker command in line ("" when there is none). */
+static int
+link_line(
+	char *line,
+	size_t size,
+	const char *host_bin,
+	const char *sysroot,
+	const char *arguments)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf messages;
+	const char *start;
+	const char *end;
+	size_t length;
+	int status;
+
+	/* Runs the command with -v, so that the linker command is shown. */
+	line[0] = '\0';
+	snprintf(path, sizeof(path), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -v %s > out.txt 2> err.txt", run_directory, host_bin, sysroot, arguments);
+	status = run_command(path);
+
+	/* Takes the line that starts with "ld ". */
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	start = strstr((const char *)messages.data, "\nld ");
+	if (start != NULL) {
+		start++;
+		end = strchr(start, '\n');
+		length = strlen(start);
+		if (end != NULL)
+			length = (size_t)(end - start);
+		if (length < size) {
+			memcpy(line, start, length);
+			line[length] = '\0';
+		}
+	}
+	zc_buf_free(&messages);
+	return status;
+}
+
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */
 static void
 test_end_to_end(void)
@@ -1427,6 +1506,7 @@ test_end_to_end(void)
 	char path[PATH_MAX_TEST];
 	char root[PATH_MAX_TEST];
 	char sysroot[PATH_MAX_TEST];
+	char line_buffer[PATH_MAX_TEST];
 	char c90_directory[PATH_MAX_TEST];
 	char name[PATH_MAX_TEST];
 	char stem[PATH_MAX_TEST];
@@ -1729,6 +1809,103 @@ test_end_to_end(void)
 	CHECK(strstr((const char *)messages.data, "long long") != NULL);
 	zc_buf_free(&messages);
 	tool_command(command, run_directory, host_bin, "c89", sysroot, "-c -pedantic-errors -o ll-c89e.o ll.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+
+	/* The linker command shows the choices of the link: the start file and the libraries of each kind, the order of the inputs, the run-time directories. */
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-o l1 t.c -lutil");
+	CHECK_I64(status, 0);
+	CHECK(strncmp(line_buffer, "ld -pie --dynamic-linker /lib/ld.so -z stack-size=0x100000 -o l1 ", 65) == 0);
+	CHECK(strstr(line_buffer, "/usr/lib/crt1.o <memory:t.c> ") != NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") != NULL);
+	CHECK(strstr(line_buffer, "libutil.a") == NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") < strstr(line_buffer, "/usr/lib/libc.so"));
+	CHECK(strstr(line_buffer, "--start-group") == NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-static -o l2 t.c -lutil");
+	CHECK_I64(status, 0);
+	CHECK(strncmp(line_buffer, "ld -static -z stack-size=0x100000 -o l2 ", 40) == 0);
+	CHECK(strstr(line_buffer, "--dynamic-linker") == NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/crt0.o <memory:t.c> ") != NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libutil.a --start-group /") != NULL);
+	CHECK(strstr(line_buffer, "libutil.so") == NULL);
+	CHECK(strstr(line_buffer, "/libm.a ") != NULL);
+	CHECK(strstr(line_buffer, "/libm.a ") < strstr(line_buffer, "/libc.a "));
+	CHECK(strstr(line_buffer, "/libc.a ") < strstr(line_buffer, "/libzedbsd-compiler-rt.a "));
+	CHECK(strstr(line_buffer, "/libzedbsd-compiler-rt.a ") < strstr(line_buffer, "/libclang_rt.builtins.a --end-group"));
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -o s2.so t.c");
+	CHECK_I64(status, 0);
+	CHECK(strncmp(line_buffer, "ld -shared -soname s2.so -z stack-size=0x100000 -o s2.so ", 57) == 0);
+	CHECK(strstr(line_buffer, "crt") == NULL);
+	CHECK(strstr(line_buffer, "--dynamic-linker") == NULL);
+	CHECK(strstr(line_buffer, " <memory:t.c> ") != NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libc.so") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -Wl,-soname,foo.so -o s1.so t.c");
+	CHECK_I64(status, 0);
+	CHECK(strstr(line_buffer, " -soname foo.so ") != NULL);
+	CHECK(strstr(line_buffer, " -soname s1.so ") == NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-o l3 -R /opt/lib -R /usr/x t.c");
+	CHECK_I64(status, 0);
+	CHECK(strstr(line_buffer, " -rpath /opt/lib:/usr/x ") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-static -nostartfiles -nodefaultlibs -s -rdynamic -o l4 t.c");
+	CHECK_I64(status, 1);
+	CHECK(strstr(line_buffer, "crt") == NULL);
+	CHECK(strstr(line_buffer, "libc") == NULL);
+	CHECK(strstr(line_buffer, " -s ") != NULL);
+	CHECK(strstr(line_buffer, " --export-dynamic ") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-Wl,-z,relro -Wl,-Bsymbolic -Xlinker --no-relax -o l5 t.c");
+	CHECK_I64(status, 0);
+	CHECK(strstr(line_buffer, " -Bsymbolic ") != NULL);
+	CHECK(strstr(line_buffer, " --no-relax ") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-o l6 t.c -Wl,-bogus");
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "unknown linker option `-bogus'") != NULL);
+	zc_buf_free(&messages);
+	snprintf(path, sizeof(path), "%s/l6", run_directory);
+	CHECK_I64(file_exists(path), 0);
+
+	/* -nostdlib leaves out the start file and the libraries. */
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-nostdlib -o l7 t.c");
+	CHECK(strstr(line_buffer, "crt") == NULL);
+	CHECK(strstr(line_buffer, "libc") == NULL);
+
+	/* Dependency files: none without -MD or -MMD, none for a source that fails, and a file that cannot be written is an error. */
+	snprintf(path, sizeof(path), "%s/t.d", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-MMD -c bad.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/bad.d", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-MD -MF nodir/x.d -c t.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+
+	/* SOURCE_DATE_EPOCH reaches the preprocessor: 86400 is the second day of 1970 at midnight. */
+	write_file_in_run("d.c", "char *d = __DATE__;\nchar *t = __TIME__;\n");
+	snprintf(command, sizeof(command), "cd '%s' && SOURCE_DATE_EPOCH=86400 '%s/cc' --target x86_64 --sysroot '%s' -E d.c > out.txt 2> err.txt", run_directory, host_bin, sysroot);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/out.txt", run_directory);
+	read_text(path, &bytes);
+	CHECK(strstr((const char *)bytes.data, "char *d = \"Jan  2 1970\";") != NULL);
+	CHECK(strstr((const char *)bytes.data, "char *t = \"00:00:00\";") != NULL);
+	zc_buf_free(&bytes);
+
+	/* -pedantic warns about a long long constant in #if, -pedantic-errors fails on it, neither is needed without. */
+	write_file_in_run("pe.c", "#if 10000000000LL > 0\n#endif\nint pe;\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E pe.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -pedantic pe.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "warning") != NULL);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -pedantic-errors pe.c");
 	status = run_command(command);
 	CHECK_I64(status, 1);
 

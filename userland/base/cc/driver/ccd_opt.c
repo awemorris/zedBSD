@@ -761,6 +761,7 @@ apply_flag(
 		options->pedantic = 1;
 		break;
 	case FLAG_PEDANTIC_ERRORS:
+		options->pedantic = 1;
 		options->pedantic_errors = 1;
 		break;
 	case FLAG_NO_WARNINGS:
