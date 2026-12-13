@@ -1169,8 +1169,8 @@ drv_mt792x_cmd_edca_build(
 	if (error != 0)
 		return error;
 
-	/* Names the command: a "CE" set command whose answer carries a payload. */
-	describe(command, MT792X_MCU_CE, COMMAND_CE_EDCA, MT792X_MCU_ANSWER_PAYLOAD);
+	/* Names the command: a "CE" set command whose answer is not waited for. */
+	describe(command, MT792X_MCU_CE, COMMAND_CE_EDCA, MT792X_MCU_ANSWER_NONE);
 
 	/* Succeeded: the EDCA command is built. */
 	return 0;
