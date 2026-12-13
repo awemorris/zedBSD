@@ -245,6 +245,8 @@ tests/ir/switch.ir
 tests/ir/varargs.ir
 tests/irrun.c
 tests/ld/count-inputs.sh
+tests/m68kdec.c
+tests/m68kdec.h
 tests/manifest.txt
 tests/ppcdec.c
 tests/ppcdec.h
@@ -328,6 +330,7 @@ tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c
 tests/unit/test_ld_wide.c
 tests/unit/test_ld_x64.c
+tests/unit/test_m68k_dec.c
 tests/unit/test_p32_abi.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c
