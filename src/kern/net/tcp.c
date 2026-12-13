@@ -1306,7 +1306,9 @@ static uint32_t tcp_receive_segment_ceiling(const struct tcp_endpoint *endpoint)
 static uint32_t tcp_receive_segment(const struct tcp_endpoint *endpoint);
 static void tcp_receive_segment_note_locked(struct tcp_endpoint *endpoint, uint32_t length, uint8_t flags);
 static uint32_t tcp_segment_size_locked(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_peer_limit_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_send_limit_locked(const struct tcp_endpoint *endpoint);
+static int tcp_lost_hole_waits_locked(const struct tcp_endpoint *endpoint);
 static int tcp_send_room_locked(const struct tcp_endpoint *endpoint, size_t length);
 static int tcp_send_buffer_room_locked(const struct tcp_endpoint *endpoint, size_t length);
 static unsigned tcp_send_slot(const struct tcp_endpoint *endpoint, unsigned position);
@@ -1336,6 +1338,7 @@ static void tcp_cubic_loss_locked(struct tcp_endpoint *endpoint, uint32_t flight
 static void tcp_cc_set_locked(struct tcp_endpoint *endpoint, unsigned cc);
 static void tcp_ack_delay(struct tcp_endpoint *endpoint, unsigned segments);
 static int tcp_send_wake_due_locked(const struct tcp_endpoint *endpoint);
+static void tcp_prr_writer_wake(struct tcp_endpoint *endpoint);
 
 /*
  * The ring's copies a caller took off the ring under the socket lock, to
@@ -2239,10 +2242,11 @@ tcp_timer_run(
 		if (!reset_peer)
 			rack = tcp_rack_timer_locked(endpoint, now);
 
-		/* Resends the segments the loss detection marked. */
+		/* Resends the segments the loss detection marked, then wakes a writer for the room they left. */
 		if (rack) {
 			spin_unlock_irqrestore(&socket->lock, irq);
 			tcp_sack_resend(endpoint);
+			tcp_prr_writer_wake(endpoint);
 			irq = spin_lock_irqsave(&socket->lock);
 		}
 
@@ -8026,6 +8030,26 @@ tcp_segment_size_locked(
 }
 
 /*
+ * Reports the peer's window as the sending is held to it: the window it
+ * last advertised, or one segment while it is closed or not known.  The
+ * caller holds the socket lock.
+ */
+static uint32_t
+tcp_peer_limit_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t limit;
+
+	/* The peer's window, one segment when it is closed or not known. */
+	limit = endpoint->tcp.peer_window;
+	if (limit == 0)
+		limit = tcp_segment_size_locked(endpoint);
+
+	/* Succeeded: the window. */
+	return limit;
+}
+
+/*
  * Reports how much may be in flight: the peer's window (an unknown or
  * closed one lets one segment go) and the congestion window, whichever is
  * smaller.  The caller holds the socket lock.
@@ -8037,9 +8061,7 @@ tcp_send_limit_locked(
 	uint32_t limit;
 
 	/* The peer's window, one segment when it is closed or not known. */
-	limit = endpoint->tcp.peer_window;
-	if (limit == 0)
-		limit = tcp_segment_size_locked(endpoint);
+	limit = tcp_peer_limit_locked(endpoint);
 
 	/* The congestion window, once the connection has one. */
 	if (endpoint->tcp.cwnd != 0 && endpoint->tcp.cwnd < limit)
@@ -8050,9 +8072,49 @@ tcp_send_limit_locked(
 }
 
 /*
- * Tells whether a data segment of length bytes may join what is in flight:
- * always with nothing in flight, else within the send limit.  The caller
- * holds the socket lock.
+ * Tells whether a hole the loss detection marked lost waits for its resend
+ * in this recovery: an entry sent, after the oldest, with data, neither
+ * SACKed nor resent.  The oldest is left out, since the timer resends it at
+ * once and outside the window.  The caller holds the socket lock.
+ */
+static int
+tcp_lost_hole_waits_locked(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct tcp_pending *entry;
+	unsigned position;
+	unsigned sent;
+
+	/* Each sent entry after the oldest. */
+	sent = tcp_sent_count_locked(endpoint);
+	for (position = 1; position < sent; position++) {
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+		if (entry->length != 0 && entry->sacked == 0 && entry->lost != 0 && entry->resent == 0)
+			return 1;
+	}
+
+	/* Succeeded: none waits. */
+	return 0;
+}
+
+/*
+ * Tells whether a data segment of length bytes may be queued: always with
+ * nothing in flight; else within the peer's window with everything after
+ * SND.UNA, and within the congestion window by the measure the sending is
+ * held to (tcp_unsent_fits_cwnd_locked).  While PRR reduces the window that
+ * measure is what is in the network (prr_pipe) and what is queued but not
+ * sent, and no lost hole may wait for its resend; otherwise it is what was
+ * queued after SND.UNA.  A recovery so lets new data go as PRR allows once
+ * the holes are resent, and a resend lost again is found by what goes after
+ * it rather than by the timeout.  The caller holds the socket lock.
+ *
+ * RFC 6675 section 4 (NextSeg: rule 1, a lost hole, before rule 2, new
+ * data), RFC 6937 (sndcnt counts new data and resends alike), RFC 8985
+ * section 6.2 (a resend lost again is found by segments sent after it).
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_output.c (tcp_cwnd_test,
+ * against tcp_packets_in_flight of include/net/tcp.h, which leaves SACKed
+ * and lost segments out) and net/ipv4/tcp_input.c (tcp_xmit_recovery: the
+ * lost segments go before new data).
  */
 static int
 tcp_send_room_locked(
@@ -8061,11 +8123,32 @@ tcp_send_room_locked(
 {
 	uint32_t in_flight;
 	uint32_t limit;
+	uint32_t unsent;
 
 	/* One segment may always go. */
 	in_flight = tcp_in_flight(endpoint);
 	if (in_flight == 0)
 		return 1;
+
+	/* While PRR reduces the window, as the sending measures it. */
+	if (endpoint->tcp.prr_on != 0) {
+		/* The holes go before new data. */
+		if (tcp_lost_hole_waits_locked(endpoint))
+			return 0;
+
+		/* The peer's window counts everything after SND.UNA. */
+		if ((uint64_t)in_flight + length > tcp_peer_limit_locked(endpoint))
+			return 0;
+
+		/* The congestion window counts the pipe and the entries queued and not yet sent. */
+		unsent = endpoint->tcp.send_next - tcp_sent_end_locked(endpoint);
+		if (endpoint->tcp.cwnd != 0 &&
+		    (uint64_t)endpoint->tcp.prr_pipe + unsent + length > endpoint->tcp.cwnd)
+			return 0;
+
+		/* Succeeded: it fits. */
+		return 1;
+	}
 
 	/* Others while they stay within the limit. */
 	limit = tcp_send_limit_locked(endpoint);
@@ -8454,7 +8537,10 @@ tcp_tail_room_locked(
  * SO_SNDLOWAT), so that a write
  * queues many segments rather than the one or two an acknowledgement
  * frees, and the system call's 64 KB pieces of a write are taken whole
- * rather than copied in for a part of them.  The caller holds the socket
+ * rather than copied in for a part of them.  While PRR reduces the window
+ * it wakes as soon as one full segment would be taken, since PRR frees
+ * about one segment for each acknowledgement and the low-water mark would
+ * not be reached before the recovery ends.  The caller holds the socket
  * lock.
  */
 static int
@@ -8463,12 +8549,27 @@ tcp_send_wake_due_locked(
 {
 	uint32_t in_flight;
 	uint32_t limit;
+	uint32_t mss;
 	size_t buffer;
 	unsigned ring_free;
 
 	/* An empty ring always wakes. */
 	if (endpoint->tcp.send_count == 0)
 		return 1;
+
+	/* While PRR reduces the window: when the writer's own test would take one full segment. */
+	if (endpoint->tcp.prr_on != 0) {
+		mss = tcp_segment_size_locked(endpoint);
+		if (endpoint->tcp.send_count >= endpoint->tcp.send_capacity)
+			return 0;
+		if (!tcp_send_buffer_room_locked(endpoint, mss))
+			return 0;
+		if (!tcp_send_room_locked(endpoint, mss))
+			return 0;
+
+		/* Succeeded: one segment goes in. */
+		return 1;
+	}
 
 	/* Too few free entries. */
 	ring_free = endpoint->tcp.send_capacity - endpoint->tcp.send_count;
@@ -8488,6 +8589,30 @@ tcp_send_wake_due_locked(
 
 	/* Not yet. */
 	return 0;
+}
+
+/*
+ * Wakes a writer waiting for room when PRR reduces the window and room for
+ * a full segment is free now: after the holes of a recovery were resent,
+ * so that new data takes what they left.  The caller holds no lock.
+ */
+static void
+tcp_prr_writer_wake(
+	struct tcp_endpoint *endpoint)
+{
+	unsigned long irq;
+	int wake;
+
+	/* Whether the window is PRR's and a full segment has room, read under the lock. */
+	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+	wake = 0;
+	if (endpoint->tcp.prr_on != 0)
+		wake = tcp_send_wake_due_locked(endpoint);
+	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
+
+	/* Wakes the writer with the lock released. */
+	if (wake)
+		socket_wake_send(&endpoint->tcp.inet.socket);
 }
 
 /*
@@ -16682,24 +16807,27 @@ tcp_segment_input(
 			endpoint->tcp.counters.immediate_resends++;
 		}
 
-		/*
-		 * A writer waits for room in flight, which an acknowledgement
-		 * makes by retiring segments or by reopening the window; a
-		 * window update alone retires nothing but must wake it too.  It
-		 * is woken once a good part of the room is free, not for every
-		 * acknowledgement: each write then queues many segments.
-		 */
-		retired = retransmit.count != 0;
-		wake = 0;
-		if (retired || window_opened)
-			wake = tcp_send_wake_due_locked(endpoint);
-
 		/* A fast recovery with SACK resends the holes the blocks show (RFC 6675 section 5). */
 		sack_resend = 0;
 		if (endpoint->tcp.sack_on != 0 &&
 		    endpoint->tcp.recovery != 0 &&
 		    endpoint->tcp.recovery_by_timeout == 0)
 			sack_resend = 1;
+
+		/*
+		 * A writer waits for room in flight, which an acknowledgement
+		 * makes by retiring segments or by reopening the window; a
+		 * window update alone retires nothing but must wake it too.  It
+		 * is woken once a good part of the room is free, not for every
+		 * acknowledgement: each write then queues many segments.  With
+		 * PRR reducing the window each acknowledgement may make room
+		 * for new data (PRR's sndcnt); in a fast recovery with SACK
+		 * the writer is woken once the holes are resent, below.
+		 */
+		retired = retransmit.count != 0;
+		wake = 0;
+		if (retired || window_opened || (endpoint->tcp.prr_on != 0 && !sack_resend))
+			wake = tcp_send_wake_due_locked(endpoint);
 
 		/*
 		 * An immediate resend this acknowledgement made due (or left
@@ -16721,9 +16849,11 @@ tcp_segment_input(
 		if (limited_wake)
 			tcp_timer_pass_request();
 
-		/* Resends the holes outside the socket lock. */
-		if (sack_resend)
+		/* Resends the holes outside the socket lock, then wakes a writer for the room they left. */
+		if (sack_resend) {
 			tcp_sack_resend(endpoint);
+			tcp_prr_writer_wake(endpoint);
+		}
 	}
 
 	/* A segment without data whose CE marks call for an acknowledgement gets one at once (RFC 9768 section 3.2.2.5.1). */
