@@ -106,6 +106,16 @@ struct run_config {
 };
 
 /*
+ * One predefined macro as a test expects it: its name and what a use of it
+ * expands to, as the tokens joined by one space.  A macro the target does
+ * not define expands to its own name.  The end of a table is a NULL name.
+ */
+struct macro_expect {
+	const char *name;
+	const char *value;
+};
+
+/*
  * One preprocessor state with its options and diagnostic sink, so that a
  * test can open it, use it, and release everything.
  */
@@ -139,6 +149,8 @@ static void check_open_fails(const char *path);
 static void check_stopped_run(const struct run_config *config);
 static void power_of_two(struct zc_fp *value, int32_t exponent);
 static void check_ldbl_macro(const struct zc_target *target, const char *name, const struct zc_fp *expected);
+static void check_macro_table(const struct zc_target *target, const struct macro_expect *table);
+static void check_limits_condition(const struct zc_target *target, const char *condition, const char *expected);
 
 /*
  * Fills config with the defaults of everything but the text.
@@ -1444,6 +1456,409 @@ test_predefines(void)
 	CHECK_I64(result.errors, 0);
 }
 
+/*
+ * The macros every target defines with the same value.
+ */
+static const struct macro_expect common_macros[] = {
+	{ "__STDC__", "1" },
+	{ "__ZEDBSD__", "1" },
+	{ "__ELF__", "1" },
+	{ "__unix__", "1" },
+	{ "__unix", "1" },
+	{ "__CHAR_BIT__", "8" },
+	{ "__SIZEOF_SHORT__", "2" },
+	{ "__SIZEOF_INT__", "4" },
+	{ "__SIZEOF_LONG_LONG__", "8" },
+	{ "__SIZEOF_FLOAT__", "4" },
+	{ "__SIZEOF_DOUBLE__", "8" },
+	{ "__SIZEOF_WCHAR_T__", "4" },
+	{ "__ORDER_LITTLE_ENDIAN__", "1234" },
+	{ "__ORDER_BIG_ENDIAN__", "4321" },
+	{ "__INT8_TYPE__", "signed char" },
+	{ "__INT16_TYPE__", "short" },
+	{ "__INT32_TYPE__", "int" },
+	{ "__UINT8_TYPE__", "unsigned char" },
+	{ "__UINT16_TYPE__", "unsigned short" },
+	{ "__UINT32_TYPE__", "unsigned int" },
+	{ "__INT_LEAST16_TYPE__", "short" },
+	{ "__UINT_FAST8_TYPE__", "unsigned char" },
+	{ "__CHAR16_TYPE__", "unsigned short" },
+	{ "__CHAR32_TYPE__", "unsigned int" },
+	{ "__INT8_MAX__", "127" },
+	{ "__INT16_MAX__", "32767" },
+	{ "__INT32_MAX__", "2147483647" },
+	{ "__UINT8_MAX__", "255" },
+	{ "__UINT16_MAX__", "65535" },
+	{ "__UINT32_MAX__", "4294967295U" },
+	{ "__INT_FAST32_MAX__", "2147483647" },
+	{ "__SIG_ATOMIC_MAX__", "2147483647" },
+	{ "__SIG_ATOMIC_MIN__", "( - 2147483647 - 1 )" },
+	{ "__INT8_C_SUFFIX__", "" },
+	{ "__INT32_C_SUFFIX__", "" },
+	{ "__UINT32_C_SUFFIX__", "U" },
+	{ "__FLT_EVAL_METHOD__", "0" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of the targets whose long and pointers are 64 bits wide.
+ */
+static const struct macro_expect lp64_macros[] = {
+	{ "__LP64__", "1" },
+	{ "_LP64", "1" },
+	{ "__ILP32__", "__ILP32__" },
+	{ "_ILP32", "_ILP32" },
+	{ "__SIZEOF_LONG__", "8" },
+	{ "__SIZEOF_POINTER__", "8" },
+	{ "__SIZEOF_SIZE_T__", "8" },
+	{ "__SIZEOF_PTRDIFF_T__", "8" },
+	{ "__INT64_TYPE__", "long int" },
+	{ "__UINT64_TYPE__", "unsigned long int" },
+	{ "__INT_LEAST64_TYPE__", "long int" },
+	{ "__UINT_FAST64_TYPE__", "unsigned long int" },
+	{ "__INTPTR_TYPE__", "long int" },
+	{ "__UINTPTR_TYPE__", "unsigned long int" },
+	{ "__INTMAX_TYPE__", "long int" },
+	{ "__UINTMAX_TYPE__", "unsigned long int" },
+	{ "__SIZE_TYPE__", "unsigned long int" },
+	{ "__PTRDIFF_TYPE__", "long int" },
+	{ "__INT64_MAX__", "9223372036854775807L" },
+	{ "__UINT64_MAX__", "18446744073709551615UL" },
+	{ "__INT_FAST64_MAX__", "9223372036854775807L" },
+	{ "__INTPTR_MAX__", "9223372036854775807L" },
+	{ "__PTRDIFF_MAX__", "9223372036854775807L" },
+	{ "__LONG_MAX__", "9223372036854775807L" },
+	{ "__UINTPTR_MAX__", "18446744073709551615UL" },
+	{ "__SIZE_MAX__", "18446744073709551615UL" },
+	{ "__INT64_C_SUFFIX__", "L" },
+	{ "__UINT64_C_SUFFIX__", "UL" },
+	{ "__INTMAX_C_SUFFIX__", "L" },
+	{ "__UINTMAX_C_SUFFIX__", "UL" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of the targets whose long and pointers are 32 bits wide (the
+ * 64-bit types are long long).
+ */
+static const struct macro_expect ilp32_macros[] = {
+	{ "__ILP32__", "1" },
+	{ "_ILP32", "1" },
+	{ "__LP64__", "__LP64__" },
+	{ "_LP64", "_LP64" },
+	{ "__SIZEOF_LONG__", "4" },
+	{ "__SIZEOF_POINTER__", "4" },
+	{ "__SIZEOF_SIZE_T__", "4" },
+	{ "__SIZEOF_PTRDIFF_T__", "4" },
+	{ "__INT64_TYPE__", "long long int" },
+	{ "__UINT64_TYPE__", "long long unsigned int" },
+	{ "__INT_LEAST64_TYPE__", "long long int" },
+	{ "__UINT_LEAST64_TYPE__", "long long unsigned int" },
+	{ "__INT_FAST64_TYPE__", "long long int" },
+	{ "__UINT_FAST64_TYPE__", "long long unsigned int" },
+	{ "__INTPTR_TYPE__", "int" },
+	{ "__UINTPTR_TYPE__", "unsigned int" },
+	{ "__INTMAX_TYPE__", "long long int" },
+	{ "__UINTMAX_TYPE__", "long long unsigned int" },
+	{ "__SIZE_TYPE__", "unsigned int" },
+	{ "__PTRDIFF_TYPE__", "int" },
+	{ "__INT64_MAX__", "9223372036854775807LL" },
+	{ "__UINT64_MAX__", "18446744073709551615ULL" },
+	{ "__INT_LEAST64_MAX__", "9223372036854775807LL" },
+	{ "__UINT_LEAST64_MAX__", "18446744073709551615ULL" },
+	{ "__INT_FAST64_MAX__", "9223372036854775807LL" },
+	{ "__UINT_FAST64_MAX__", "18446744073709551615ULL" },
+	{ "__INTPTR_MAX__", "2147483647" },
+	{ "__INTMAX_MAX__", "9223372036854775807LL" },
+	{ "__PTRDIFF_MAX__", "2147483647" },
+	{ "__LONG_MAX__", "2147483647L" },
+	{ "__UINTPTR_MAX__", "4294967295U" },
+	{ "__UINTMAX_MAX__", "18446744073709551615ULL" },
+	{ "__SIZE_MAX__", "4294967295U" },
+	{ "__INT64_C_SUFFIX__", "LL" },
+	{ "__UINT64_C_SUFFIX__", "ULL" },
+	{ "__INTMAX_C_SUFFIX__", "LL" },
+	{ "__UINTMAX_C_SUFFIX__", "ULL" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of the targets whose wchar_t is the signed int.
+ */
+static const struct macro_expect int_wchar_macros[] = {
+	{ "__WCHAR_TYPE__", "int" },
+	{ "__WCHAR_MAX__", "2147483647" },
+	{ "__WCHAR_MIN__", "( - 2147483647 - 1 )" },
+	{ NULL, NULL }
+};
+
+/*
+ * The long double macros of the targets whose long double is binary64.
+ */
+static const struct macro_expect binary64_ldbl_macros[] = {
+	{ "__SIZEOF_LONG_DOUBLE__", "8" },
+	{ "__LDBL_MANT_DIG__", "53" },
+	{ "__LDBL_DIG__", "15" },
+	{ "__LDBL_DECIMAL_DIG__", "17" },
+	{ "__LDBL_MIN_EXP__", "( - 1021 )" },
+	{ "__LDBL_MAX_EXP__", "1024" },
+	{ "__LDBL_MIN_10_EXP__", "( - 307 )" },
+	{ "__LDBL_MAX_10_EXP__", "308" },
+	{ "__LDBL_MAX__", "1.79769313486231570815e+308L" },
+	{ "__LDBL_MIN__", "2.22507385850720138309e-308L" },
+	{ "__LDBL_EPSILON__", "2.22044604925031308085e-16L" },
+	{ "__LDBL_DENORM_MIN__", "4.94065645841246544177e-324L" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of the big endian targets.
+ */
+static const struct macro_expect big_endian_macros[] = {
+	{ "__BYTE_ORDER__", "4321" },
+	{ "__BIG_ENDIAN__", "1" },
+	{ "_BIG_ENDIAN", "1" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of the little endian targets: no __BIG_ENDIAN__.
+ */
+static const struct macro_expect little_endian_macros[] = {
+	{ "__BYTE_ORDER__", "1234" },
+	{ "__BIG_ENDIAN__", "__BIG_ENDIAN__" },
+	{ "_BIG_ENDIAN", "_BIG_ENDIAN" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of i386 alone.  "i386" is not defined (it would be a name of
+ * the C89 name space), nor are the macros of a CPU level or of the
+ * floating-point options, which the driver adds.
+ */
+static const struct macro_expect i386_macros[] = {
+	{ "__i386__", "1" },
+	{ "__i386", "1" },
+	{ "i386", "i386" },
+	{ "__CHAR_UNSIGNED__", "__CHAR_UNSIGNED__" },
+	{ "__i486__", "__i486__" },
+	{ "__i586__", "__i586__" },
+	{ "__i686__", "__i686__" },
+	{ "__SSE__", "__SSE__" },
+	{ "__x86_64__", "__x86_64__" },
+	{ "__powerpc__", "__powerpc__" },
+	{ "__m68k__", "__m68k__" },
+	{ "KERN_USER_ABI_PPC32", "KERN_USER_ABI_PPC32" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of ppc32 and ppc64 both.  No CPU model is marked.
+ */
+static const struct macro_expect ppc_macros[] = {
+	{ "__powerpc__", "1" },
+	{ "__powerpc", "1" },
+	{ "__ppc__", "1" },
+	{ "__PPC__", "1" },
+	{ "_ARCH_PPC", "1" },
+	{ "__CHAR_UNSIGNED__", "1" },
+	{ "_ARCH_PWR4", "_ARCH_PWR4" },
+	{ "_ARCH_PPCGR", "_ARCH_PPCGR" },
+	{ "_ARCH_970", "_ARCH_970" },
+	{ "__i386__", "__i386__" },
+	{ "__m68k__", "__m68k__" },
+	{ "__x86_64__", "__x86_64__" },
+	{ NULL, NULL }
+};
+
+static const struct macro_expect ppc32_macros[] = {
+	{ "KERN_USER_ABI_PPC32", "1" },
+	{ "__powerpc64__", "__powerpc64__" },
+	{ "__ppc64__", "__ppc64__" },
+	{ "__PPC64__", "__PPC64__" },
+	{ "_ARCH_PPC64", "_ARCH_PPC64" },
+	{ "_CALL_ELF", "_CALL_ELF" },
+	{ NULL, NULL }
+};
+
+static const struct macro_expect ppc64_macros[] = {
+	{ "__powerpc64__", "1" },
+	{ "__ppc64__", "1" },
+	{ "__PPC64__", "1" },
+	{ "_ARCH_PPC64", "1" },
+	{ "_CALL_ELF", "2" },
+	{ "__SIZEOF_LONG_DOUBLE__", "8" },
+	{ "KERN_USER_ABI_PPC32", "KERN_USER_ABI_PPC32" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros of m68k alone: the 68020 instructions are marked, the 68030,
+ * 68040 and the coprocessor, which the driver adds, are not.
+ */
+static const struct macro_expect m68k_macros[] = {
+	{ "__m68k__", "1" },
+	{ "__mc68000__", "1" },
+	{ "__mc68020__", "1" },
+	{ "__mc68030__", "__mc68030__" },
+	{ "__mc68040__", "__mc68040__" },
+	{ "__HAVE_68881__", "__HAVE_68881__" },
+	{ "__CHAR_UNSIGNED__", "__CHAR_UNSIGNED__" },
+	{ "__powerpc__", "__powerpc__" },
+	{ "__i386__", "__i386__" },
+	{ "KERN_USER_ABI_PPC32", "KERN_USER_ABI_PPC32" },
+	{ NULL, NULL }
+};
+
+/*
+ * The macros the three older targets do not have.
+ */
+static const struct macro_expect older_target_macros[] = {
+	{ "__ILP32__", "__ILP32__" },
+	{ "_ILP32", "_ILP32" },
+	{ "__BIG_ENDIAN__", "__BIG_ENDIAN__" },
+	{ "__i386__", "__i386__" },
+	{ "__powerpc__", "__powerpc__" },
+	{ "__m68k__", "__m68k__" },
+	{ "KERN_USER_ABI_PPC32", "KERN_USER_ABI_PPC32" },
+	{ NULL, NULL }
+};
+
+/*
+ * Runs each macro of a table through the preprocessor of a target and compares what it expands to.
+ */
+static void
+check_macro_table(
+	const struct zc_target *target,
+	const struct macro_expect *table)
+{
+	struct run_config config;
+	struct run_result result;
+	char text[96];
+	unsigned index;
+
+	/* A use of each name is a run of its own, so that a wrong one is named. */
+	for (index = 0; table[index].name != NULL; index++) {
+		CHECK(strlen(table[index].name) + 2 < sizeof(text));
+		strcpy(text, table[index].name);
+		strcat(text, "\n");
+		run_config_init(&config, text);
+		config.target = target;
+		run_text(&config, &result);
+		if (strcmp(result.text, table[index].value) != 0)
+			printf("target %s macro %s: got \"%s\", expected \"%s\"\n", target->name, table[index].name, result.text, table[index].value);
+		expect_text(&result, table[index].value, 0, 0);
+	}
+}
+
+/*
+ * Runs a #if over the pointer-sized limits of a target and says whether it holds.
+ */
+static void
+check_limits_condition(
+	const struct zc_target *target,
+	const char *condition,
+	const char *expected)
+{
+	struct run_config config;
+	struct run_result result;
+	char text[512];
+
+	/* The text is the condition between a #if that selects "yes" and an #else that selects "no". */
+	CHECK(strlen(condition) + 40 < sizeof(text));
+	strcpy(text, "#if ");
+	strcat(text, condition);
+	strcat(text, "\nyes\n#else\nno\n#endif\n");
+	run_config_init(&config, text);
+	config.target = target;
+	run_text(&config, &result);
+	expect_text(&result, expected, 0, 0);
+}
+
+/* Checks the predefined macros of i386, ppc32, ppc64 and m68k. */
+static void
+test_new_target_predefines(void)
+{
+	static const char *const ilp32_condition =
+		"__SIZE_MAX__ == 4294967295U && __UINTPTR_MAX__ == 4294967295U"
+		" && __INTPTR_MAX__ == 2147483647 && __PTRDIFF_MAX__ == 2147483647"
+		" && __LONG_MAX__ == 2147483647L && __INT64_MAX__ == 9223372036854775807LL"
+		" && __UINT64_MAX__ == 18446744073709551615ULL && __INTMAX_MAX__ == __INT64_MAX__";
+	static const char *const lp64_condition =
+		"__SIZE_MAX__ == 18446744073709551615UL && __LONG_MAX__ == 9223372036854775807L"
+		" && __INT64_MAX__ == __LONG_MAX__ && __PTRDIFF_MAX__ == __LONG_MAX__";
+	const struct zc_target *ilp32_targets[3];
+	const struct zc_target *all_targets[7];
+	const struct zc_target *lp64_targets[4];
+	const struct zc_target *big_endian_targets[3];
+	const struct zc_target *new_targets[4];
+	unsigned index;
+
+	ilp32_targets[0] = &zc_target_i386;
+	ilp32_targets[1] = &zc_target_ppc32;
+	ilp32_targets[2] = &zc_target_m68k;
+	all_targets[0] = &zc_target_x86_64;
+	all_targets[1] = &zc_target_arm64;
+	all_targets[2] = &zc_target_riscv64;
+	all_targets[3] = &zc_target_i386;
+	all_targets[4] = &zc_target_ppc32;
+	all_targets[5] = &zc_target_ppc64;
+	all_targets[6] = &zc_target_m68k;
+	lp64_targets[0] = &zc_target_x86_64;
+	lp64_targets[1] = &zc_target_arm64;
+	lp64_targets[2] = &zc_target_riscv64;
+	lp64_targets[3] = &zc_target_ppc64;
+	big_endian_targets[0] = &zc_target_ppc32;
+	big_endian_targets[1] = &zc_target_ppc64;
+	big_endian_targets[2] = &zc_target_m68k;
+	new_targets[0] = &zc_target_i386;
+	new_targets[1] = &zc_target_ppc32;
+	new_targets[2] = &zc_target_ppc64;
+	new_targets[3] = &zc_target_m68k;
+
+	/* What every target defines. */
+	for (index = 0; index < 7; index++)
+		check_macro_table(all_targets[index], common_macros);
+
+	/* The width of long and pointers: LP64 for the 64-bit targets, ILP32 for the others. */
+	for (index = 0; index < 4; index++)
+		check_macro_table(lp64_targets[index], lp64_macros);
+	for (index = 0; index < 3; index++)
+		check_macro_table(ilp32_targets[index], ilp32_macros);
+
+	/* The byte order. */
+	for (index = 0; index < 3; index++)
+		check_macro_table(big_endian_targets[index], big_endian_macros);
+	check_macro_table(&zc_target_x86_64, little_endian_macros);
+	check_macro_table(&zc_target_arm64, little_endian_macros);
+	check_macro_table(&zc_target_riscv64, little_endian_macros);
+	check_macro_table(&zc_target_i386, little_endian_macros);
+
+	/* The wchar_t of the four new targets is the signed int. */
+	for (index = 0; index < 4; index++)
+		check_macro_table(new_targets[index], int_wchar_macros);
+
+	/* The long double of the four new targets is binary64; the three older ones keep 16 bytes. */
+	for (index = 0; index < 4; index++)
+		check_macro_table(new_targets[index], binary64_ldbl_macros);
+	for (index = 0; index < 3; index++)
+		check_macro_table(all_targets[index], older_target_macros);
+
+	/* The marks of each CPU. */
+	check_macro_table(&zc_target_i386, i386_macros);
+	check_macro_table(&zc_target_ppc32, ppc_macros);
+	check_macro_table(&zc_target_ppc64, ppc_macros);
+	check_macro_table(&zc_target_ppc32, ppc32_macros);
+	check_macro_table(&zc_target_ppc64, ppc64_macros);
+	check_macro_table(&zc_target_m68k, m68k_macros);
+
+	/* The limits agree with each other as the preprocessor's own arithmetic reads them. */
+	for (index = 0; index < 3; index++)
+		check_limits_condition(ilp32_targets[index], ilp32_condition, "yes");
+	for (index = 0; index < 4; index++)
+		check_limits_condition(lp64_targets[index], lp64_condition, "yes");
+}
+
 /* Checks directive inside args. */
 static void
 test_directive_inside_args(void)
@@ -1571,6 +1986,8 @@ check_ldbl_macro(
 static void
 test_ldbl_predefines(void)
 {
+	const struct zc_target *new_targets[4];
+	unsigned index;
 	struct zc_fp expected;
 	struct run_config config;
 	struct run_result result;
@@ -1617,6 +2034,47 @@ test_ldbl_predefines(void)
 	power_of_two(&expected, -16494);
 	check_ldbl_macro(&zc_target_arm64, "__LDBL_DENORM_MIN__", &expected);
 	check_ldbl_macro(&zc_target_riscv64, "__LDBL_DENORM_MIN__", &expected);
+
+	/* The binary64 format of i386, ppc32, ppc64 and m68k: 53-bit significand, exponents from -1022 to 1023. */
+	CHECK_I64(zc_target_i386.long_double_format, ZC_FP_BINARY64);
+	CHECK_I64(zc_target_ppc32.long_double_format, ZC_FP_BINARY64);
+	CHECK_I64(zc_target_ppc64.long_double_format, ZC_FP_BINARY64);
+	CHECK_I64(zc_target_m68k.long_double_format, ZC_FP_BINARY64);
+	new_targets[0] = &zc_target_i386;
+	new_targets[1] = &zc_target_ppc32;
+	new_targets[2] = &zc_target_ppc64;
+	new_targets[3] = &zc_target_m68k;
+
+	/* LDBL_MAX is (1 - 2^-53) * 2^1024: 53 one bits at the top of the significand, weight 2^1023. */
+	expected.kind = ZC_FP_FINITE;
+	expected.negative = 0;
+	expected.exponent = 1023;
+	expected.significand_high = 0xfffffffffffff800UL;
+	expected.significand_low = 0;
+	for (index = 0; index < 4; index++)
+		check_ldbl_macro(new_targets[index], "__LDBL_MAX__", &expected);
+
+	/* LDBL_MIN is 2^-1022, LDBL_EPSILON is 2^-52, the smallest denormal is 2^(-1022-52). */
+	for (index = 0; index < 4; index++) {
+		power_of_two(&expected, -1022);
+		check_ldbl_macro(new_targets[index], "__LDBL_MIN__", &expected);
+		power_of_two(&expected, -52);
+		check_ldbl_macro(new_targets[index], "__LDBL_EPSILON__", &expected);
+		power_of_two(&expected, -1074);
+		check_ldbl_macro(new_targets[index], "__LDBL_DENORM_MIN__", &expected);
+	}
+
+	/* The size of long double: 16 bytes on the three 64-bit targets with a wide format, 8 on the others. */
+	run_config_init(&config, "__SIZEOF_LONG_DOUBLE__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "16", 0, 0);
+	config.target = &zc_target_arm64;
+	run_text(&config, &result);
+	expect_text(&result, "16", 0, 0);
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "16", 0, 0);
 
 	/* The mantissa digits and the decimal digits of the three targets. */
 	run_config_init(&config, "__LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DECIMAL_DIG__ __LDBL_MIN_EXP__ __LDBL_MAX_EXP__ __LDBL_MIN_10_EXP__ __LDBL_MAX_10_EXP__\n");
@@ -1708,6 +2166,7 @@ main(void)
 	test_directive_inside_args();
 	test_pragma_order_after_lookahead();
 	test_ldbl_predefines();
+	test_new_target_predefines();
 	test_system_header_flag();
 
 	/* Prints the summary line the test runner reads. */

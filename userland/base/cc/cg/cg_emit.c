@@ -52,6 +52,7 @@ static void emit_section_switch(const struct ir_module *module, const char *sect
 static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
 static void emit_bytes(const unsigned char *bytes, uint64_t length, struct zc_buf *out);
 static void emit_reloc_word(const struct ir_module *module, const struct ir_data_reloc *reloc, struct zc_buf *out);
+static unsigned pointer_size(const struct ir_module *module);
 static unsigned log2_align(unsigned align);
 static const char *type_marker(const struct ir_module *module);
 static uint64_t zero_run_length(const unsigned char *bytes, uint64_t length);
@@ -469,7 +470,7 @@ emit_bytes(
 	}
 }
 
-/* Writes one pointer word of an object with its symbol and addend. */
+/* Writes one pointer word of an object with its symbol and addend, as .quad for a pointer of 8 bytes and .long for one of 4. */
 static void
 emit_reloc_word(
 	const struct ir_module *module,
@@ -477,25 +478,39 @@ emit_reloc_word(
 	struct zc_buf *out)
 {
 	const struct ir_symbol *target;
+	const char *directive;
 	uint64_t magnitude;
 
 	/* Names the symbol the pointer points into. */
 	target = ir_symbol_at(module, reloc->symbol);
 
+	/* The directive follows the size of a pointer of the target. */
+	directive = ".quad";
+	if (pointer_size(module) == 4)
+		directive = ".long";
+
 	/* A plain address, or the address plus or minus an offset. */
 	if (reloc->addend == 0) {
-		zc_buf_printf(out, "\t.quad %s\n", target->name);
+		zc_buf_printf(out, "\t%s %s\n", directive, target->name);
 		return;
 	}
 
 	if (reloc->addend > 0) {
 		magnitude = (uint64_t)reloc->addend;
-		zc_buf_printf(out, "\t.quad %s+%lu\n", target->name, (unsigned long)magnitude);
+		zc_buf_printf(out, "\t%s %s+%lu\n", directive, target->name, (unsigned long)magnitude);
 		return;
 	}
 
 	magnitude = (uint64_t)0 - (uint64_t)reloc->addend;
-	zc_buf_printf(out, "\t.quad %s-%lu\n", target->name, (unsigned long)magnitude);
+	zc_buf_printf(out, "\t%s %s-%lu\n", directive, target->name, (unsigned long)magnitude);
+}
+
+/* Returns the size of a pointer of the module's target: 4 or 8. */
+static unsigned
+pointer_size(
+	const struct ir_module *module)
+{
+	return module->target->size[ZC_CT_POINTER];
 }
 
 /* Returns the base-2 logarithm of a power-of-two alignment. */
@@ -555,6 +570,7 @@ emit_object_body(
 	size_t scan_number;
 	size_t moving;
 	uint64_t position;
+	uint64_t word_size;
 
 	/* An object with no image is all zeros. */
 	data = symbol->data;
@@ -591,7 +607,8 @@ emit_object_body(
 		order[scan_number] = moving;
 	}
 
-	/* Writes the bytes between the pointer words and a word of 8 bytes for each pointer. */
+	/* Writes the bytes between the pointer words and a word of the size of a pointer for each pointer. */
+	word_size = pointer_size(module);
 	position = 0;
 	for (order_number = 0;
 	     order_number < reloc_count;
@@ -602,12 +619,12 @@ emit_object_body(
 		if (reloc->offset < position)
 			zc_internal_error(__FILE__, __LINE__, "overlapping pointer words in an object");
 
-		if (reloc->offset + 8 > data->bytes.length)
+		if (reloc->offset + word_size > data->bytes.length)
 			zc_internal_error(__FILE__, __LINE__, "pointer word past the end of an object");
 
 		emit_bytes(data->bytes.data + position, reloc->offset - position, out);
 		emit_reloc_word(module, reloc, out);
-		position = reloc->offset + 8;
+		position = reloc->offset + word_size;
 	}
 
 	/* Writes the bytes after the last pointer word. */

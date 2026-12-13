@@ -105,19 +105,20 @@ struct mt792x_ram_info {
  * One CLC table inside the CLC region: bytes [offset, offset + length).
  * index, version, country_count and type are header bytes 4, 5, 6 and 7;
  * segment_count is header byte 8 (connac3 tables of type 0 only: the number
- * of 16-byte segment descriptors after the header; drv_mt792x_fwfile_clc_
- * next() copies the byte for every table and the connac3 functions below
- * use it).
+ * of 16-byte segment descriptors after the header).
+ * drv_mt792x_fwfile_clc_next() writes every field for every table of both
+ * generations (segment_count copied, reserved zero); the connac3 functions
+ * below use segment_count.
  */
 struct mt792x_clc_table {
 	uint8_t index;
 	uint8_t version;
 	uint8_t country_count;
 	uint8_t type;
-	uint8_t segment_count;
-	uint8_t reserved[3];
 	size_t offset;
 	size_t length;
+	uint8_t segment_count;
+	uint8_t reserved[3];
 };
 
 /* One country rule of a CLC table; its payload starts at data_offset. */
@@ -270,9 +271,10 @@ int drv_mt792x_fwfile_clc3_table_applies(const struct mt792x_clc_table *table,
  * data_length locate the segment's payload in bytes (absolute file
  * offsets, like drv_mt792x_fwfile_clc_rule_next()).  A rule whose segment
  * number is 0 or above segment_count, or whose segment runs past the
- * table, is skipped.  Returns 0 with *rule written; ENOENT when no further
- * rule matches; EINVAL for NULL arguments or a table too short for its
- * segment descriptors (cursor not moved).
+ * table, is skipped.  A table with segment_count 0 has no rules (ENOENT:
+ * there is no segment descriptor 0 to end them).  Returns 0 with *rule
+ * written; ENOENT when no further rule matches; EINVAL for NULL arguments
+ * or a table too short for its segment descriptors (cursor not moved).
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mt7925.h (struct mt7925_clc, struct mt7925_clc_type0,

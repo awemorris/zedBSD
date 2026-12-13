@@ -285,6 +285,7 @@ tests/unit/test_cg_frame.c
 tests/unit/test_cg_live.c
 tests/unit/test_cg_main.c
 tests/unit/test_cg_mir.c
+tests/unit/test_cg_pair.c
 tests/unit/test_cg_ra.c
 tests/unit/test_driver.c
 tests/unit/test_elfdump.c

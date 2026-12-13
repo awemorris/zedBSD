@@ -477,9 +477,16 @@ enum ir_type
 ir_pointer_type(
 	const struct ir_module *module)
 {
-	ZC_UNUSED_PARAMETER(module);
+	unsigned size;
 
-	ZC_STUB();
+	/* The pointer's width decides: 4 bytes is an I32, 8 bytes an I64. */
+	size = module->target->size[ZC_CT_POINTER];
+	if (size == 4)
+		return IR_I32;
+
+	if (size != 8)
+		zc_internal_error(__FILE__, __LINE__, "pointer size is neither 4 nor 8");
+
 	return IR_I64;
 }
 
@@ -1206,7 +1213,7 @@ ir_emit_convert(
 }
 
 /*
- * Emits the address of a frame slot (I64).
+ * Emits the address of a frame slot (a pointer-typed register).
  */
 ir_vreg
 ir_emit_slotaddr(
@@ -1215,10 +1222,12 @@ ir_emit_slotaddr(
 {
 	struct ir_inst *inst;
 	ir_vreg result;
+	enum ir_type pointer;
 
 	/* Makes the address register and emits the operation into it. */
-	result = ir_vreg_new(builder->func, IR_I64);
-	inst = builder_append(builder, IR_SLOTADDR, IR_I64);
+	pointer = ir_pointer_type(builder->module);
+	result = ir_vreg_new(builder->func, pointer);
+	inst = builder_append(builder, IR_SLOTADDR, pointer);
 	inst->result = result;
 	inst->slot = slot;
 
@@ -1227,7 +1236,7 @@ ir_emit_slotaddr(
 }
 
 /*
- * Emits the address of a symbol plus offset (I64).
+ * Emits the address of a symbol plus offset (a pointer-typed register).
  */
 ir_vreg
 ir_emit_globaladdr(
@@ -1237,10 +1246,12 @@ ir_emit_globaladdr(
 {
 	struct ir_inst *inst;
 	ir_vreg result;
+	enum ir_type pointer;
 
 	/* Makes the address register and emits the operation into it. */
-	result = ir_vreg_new(builder->func, IR_I64);
-	inst = builder_append(builder, IR_GLOBALADDR, IR_I64);
+	pointer = ir_pointer_type(builder->module);
+	result = ir_vreg_new(builder->func, pointer);
+	inst = builder_append(builder, IR_GLOBALADDR, pointer);
 	inst->result = result;
 	inst->a[0] = ir_opd_global(symbol, offset);
 
@@ -1354,10 +1365,12 @@ ir_emit_alloca(
 {
 	struct ir_inst *inst;
 	ir_vreg result;
+	enum ir_type pointer;
 
 	/* Makes the address register and emits the allocation into it. */
-	result = ir_vreg_new(builder->func, IR_I64);
-	inst = builder_append(builder, IR_ALLOCA, IR_I64);
+	pointer = ir_pointer_type(builder->module);
+	result = ir_vreg_new(builder->func, pointer);
+	inst = builder_append(builder, IR_ALLOCA, pointer);
 	inst->result = result;
 	inst->a[0] = size;
 	inst->align = align;
@@ -1378,10 +1391,12 @@ ir_emit_stacksave(
 {
 	struct ir_inst *inst;
 	ir_vreg result;
+	enum ir_type pointer;
 
 	/* Makes the position register and emits the save into it. */
-	result = ir_vreg_new(builder->func, IR_I64);
-	inst = builder_append(builder, IR_STACKSAVE, IR_I64);
+	pointer = ir_pointer_type(builder->module);
+	result = ir_vreg_new(builder->func, pointer);
+	inst = builder_append(builder, IR_STACKSAVE, pointer);
 	inst->result = result;
 
 	/* A function that moves the stack pointer this way needs a frame pointer too. */

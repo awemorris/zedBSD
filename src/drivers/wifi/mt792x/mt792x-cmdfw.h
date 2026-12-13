@@ -28,6 +28,14 @@
  * command (the command header asks for it), and the transport drops such an
  * answer because the command's sequence number stays parked
  * (mt792x-hw.h, sequence numbers).
+ *
+ * Connac3 answers: the firmware answers every unified command whose option
+ * asks for an acknowledgement.  The driver reads the echoed command number
+ * and status (answer kind UNI_STATUS) only for the device information, BSS
+ * information and station record commands (mt792x-cmdbss.h); a connac3
+ * builder of any other unified set command reports answer kind PAYLOAD, so
+ * the answer is matched by its sequence number alone and its status is not
+ * read (see drv_mt792x_cmd_rts_threshold_build() for the source).
  */
 
 #ifndef KERN_DRIVERS_MT792X_CMDFW_H
@@ -231,13 +239,16 @@ int drv_mt792x_cmd_efuse_read_parse(enum mt792x_gen gen, uint32_t offset,
  * (see above).
  *
  * Connac3: unified BAND_CONFIG, RTS-threshold tag, band index 0, the length
- * threshold bytes and a packet threshold of 2; answered with the unified
- * result (the reference driver waits for it).
+ * threshold bytes and a packet threshold of 2; answer kind PAYLOAD (see
+ * the head of this file; the reference driver waits for the answer and,
+ * as for every unified command other than device information, BSS
+ * information, station record, offload and suspend, reads neither the
+ * echoed command number nor the status).
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt76_connac_mcu.c (mt76_connac_mcu_set_rts_thresh,
  * mt76_connac2_mcu_fill_message) and mt7925/mcu.c
- * (mt7925_mcu_set_rts_thresh).
+ * (mt7925_mcu_set_rts_thresh, mt7925_mcu_parse_response).
  */
 int drv_mt792x_cmd_rts_threshold_build(enum mt792x_gen gen, uint32_t bytes,
 	uint8_t *out, size_t capacity, size_t *length,
@@ -264,16 +275,36 @@ int drv_mt792x_cmd_chip_config_build(enum mt792x_gen gen, const char *text,
 
 /*
  * Turns the dual-band concurrent mode on or off (connac3 only: unified
- * SET_DBDC_PARMS, {4 reserved} then the MBMC setting tag {enable, band 0,
- * 2 pad}); answered with the unified result.  Sent once after the MAC
- * setup on a chip whose row has band_mode MT792X_BAND_DBDC.  Connac2:
+ * SET_DBDC_PARMS, a 4-byte header whose bytes 2..3 hold the TLV count
+ * (le16 1, as the reference's TLV helper leaves it), then the MBMC setting
+ * tag {enable, band 0, 2 pad}); answer kind PAYLOAD.  Sent once after the
+ * MAC setup on a chip whose row has band_mode MT792X_BAND_DBDC.  Connac2:
  * ENOTSUP.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt7925/mcu.c (mt7925_mcu_set_dbdc) and mt7925/mcu.h (struct
- * mbmc_set_req, struct mbmc_conf_tlv, UNI_MBMC_SETTING).
+ * mt7925/mcu.c (mt7925_mcu_set_dbdc), mt7925/mcu.h (struct
+ * mbmc_set_req, struct mbmc_conf_tlv, UNI_MBMC_SETTING) and
+ * mt76_connac_mcu.c (mt76_connac_mcu_add_nested_tlv).
  */
 int drv_mt792x_cmd_dbdc_build(enum mt792x_gen gen, int enable, uint8_t *out,
 	size_t capacity, size_t *length, struct mt792x_mcu_command *command);
+
+/*
+ * Tells the firmware whether to send its log to the host (connac3 only:
+ * unified WSYS_CONFIG, {4 reserved} then the firmware-log tag {control =
+ * enable ? 1 : 0, interval 0, 2 reserved}); answer kind PAYLOAD.  The
+ * driver sends enable 0 once per firmware start, after the capability and
+ * efuse queries, so that the firmware does not fill the event ring with
+ * its log.
+ * Connac2: ENOTSUP.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_fw_log_2_host), mt7925/mcu.h
+ * (UNI_WSYS_CONFIG_FW_LOG_CTRL) and mt76_connac_mcu.h
+ * (MCU_UNI_CMD_WSYS_CONFIG).
+ */
+int drv_mt792x_cmd_fw_log_build(enum mt792x_gen gen, int enable,
+	uint8_t *out, size_t capacity, size_t *length,
+	struct mt792x_mcu_command *command);
 
 #endif
