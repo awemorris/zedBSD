@@ -54,6 +54,7 @@ struct zc_obj_symbol {
 	unsigned char binding;		/* ZC_STB_* */
 	unsigned char type;		/* ZC_STT_* */
 	unsigned char visibility;	/* ZC_STV_* */
+	unsigned char other;		/* st_other as a whole (the visibility is its low two bits); 0 when added by the model */
 	uint32_t section;		/* section index in this object, or ZC_OBJ_UNDEF / ZC_OBJ_ABS / ZC_OBJ_COMMON */
 };
 

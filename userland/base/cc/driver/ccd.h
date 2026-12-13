@@ -99,6 +99,7 @@ struct ccd_options {
 	enum ccd_mode mode;
 	enum ccd_link_kind link_kind;
 	const struct zc_target *target;	/* --target / -target, or zc_target_default() */
+	unsigned features;		/* ZC_FEAT_* the options choose (-march, -mcpu, -msoft-float); 0 until the defaults are applied */
 	const char *sysroot;		/* --sysroot, "" for the running system's root */
 	const char *output;		/* -o, or NULL */
 	struct zc_vec operands;		/* struct ccd_operand */
