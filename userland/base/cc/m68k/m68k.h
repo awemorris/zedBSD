@@ -134,7 +134,7 @@ enum m68k_operand_kind {
 	M68K_OPD_FPCR,		/* %fpcr */
 	M68K_OPD_DPAIR,		/* number and index_reg: dr:dq of divsl.l, divul.l, muls.l and mulu.l (number is the first written) */
 	M68K_OPD_IMM,		/* expr: #value */
-	M68K_OPD_REGLIST,	/* reglist: the registers of movem and fmovem, d0-d3/a2 */
+	M68K_OPD_REGLIST,	/* reglist: the registers of movem and fmovem, d0-d3/a2, or the control registers of fmovem.l, %fpcr/%fpsr */
 	M68K_OPD_IND,		/* (an) */
 	M68K_OPD_POSTINC,	/* (an)+ */
 	M68K_OPD_PREDEC,	/* -(an) */
@@ -144,17 +144,22 @@ enum m68k_operand_kind {
 	M68K_OPD_PC_INDEX,	/* (expr,pc,xn.size*scale) */
 	M68K_OPD_ABS_W,		/* expr.w: absolute short address */
 	M68K_OPD_ABS_L,		/* expr, expr.l: absolute long address */
-	M68K_OPD_TARGET		/* branch target expression, as in bra.l label */
+	M68K_OPD_TARGET,	/* branch target expression, as in bra.l label */
+	M68K_OPD_FPSR,		/* %fpsr */
+	M68K_OPD_FPIAR,		/* %fpiar */
+	M68K_OPD_FPAIR		/* number and index_reg: fpc:fps of fsincos (number is the first written, the cosine) */
 };
 
 /*
  * Registers of a register list (M68K_OPD_REGLIST): bits 0..7 are d0..d7,
- * bits 8..15 are a0..a7 and bits 16..23 are fp0..fp7.  The bit order does
- * not depend on the addressing mode; the encoder reverses it for -(an).
+ * bits 8..15 are a0..a7, bits 16..23 are fp0..fp7 and bits 24..26 are fpcr,
+ * fpsr and fpiar.  The bit order does not depend on the addressing mode; the
+ * encoder reverses it for -(an).
  */
 #define M68K_REGLIST_DATA_SHIFT		0U
 #define M68K_REGLIST_ADDR_SHIFT		8U
 #define M68K_REGLIST_FLOAT_SHIFT	16U
+#define M68K_REGLIST_CTRL_SHIFT		24U
 
 /*
  * One parsed assembly operand.

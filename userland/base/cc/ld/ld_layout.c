@@ -322,9 +322,9 @@ lk_output_section_get(
 		ctx->s_dynstr = output;
 	else if (strcmp(name, ".hash") == 0)
 		ctx->s_hash = output;
-	else if (strcmp(name, ".rela.dyn") == 0)
+	else if (strcmp(name, ".rela.dyn") == 0 || strcmp(name, ".rel.dyn") == 0)
 		ctx->s_rela_dyn = output;
-	else if (strcmp(name, ".rela.plt") == 0)
+	else if (strcmp(name, ".rela.plt") == 0 || strcmp(name, ".rel.plt") == 0)
 		ctx->s_rela_plt = output;
 	else if (strcmp(name, ".plt") == 0)
 		ctx->s_plt = output;
@@ -1038,7 +1038,7 @@ emit_segments(
 	/* The dynamic section. */
 	section = find_rank(ctx, LK_RANK_DYNAMIC);
 	if (kind != LK_OUTPUT_EXEC && section != NULL && section->size != 0)
-		add_segment(ctx, ZC_PT_DYNAMIC, ZC_PF_R | ZC_PF_W, section->address, section->size, section->size, 8);
+		add_segment(ctx, ZC_PT_DYNAMIC, ZC_PF_R | ZC_PF_W, section->address, section->size, section->size, word_size(ctx));
 
 	/* The thread-local template. */
 	if (ctx->has_tls != 0)

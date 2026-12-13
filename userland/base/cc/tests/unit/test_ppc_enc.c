@@ -18,9 +18,8 @@
  * Most tests assemble a line of text and compare the bytes and relocations of
  * the resulting object, which tests the operand parser, the encoder and the
  * fixup hooks together.  The tests of the encoder alone call it with parsed
- * operands built by hand.  The assembler core is given targets of this file's
- * own (copies of an existing target's description under other names) and one
- * operation table for each mode made of the hooks of this encoder.
+ * operands built by hand.  The assembler core is given the PowerPC targets and
+ * the operation table it finds for each CPU, which is made of the hooks of this encoder.
  */
 
 #include <stdio.h>
@@ -107,14 +106,14 @@ struct format_case {
 };
 
 /*
- * The assembler core's targets for these tests: copies of an existing target's description under other names.
+ * The assembler core's targets for these tests: the PowerPC targets themselves.
  * They are filled once by main and live to the end of the program.
  */
-static struct zc_target test_target_32;
-static struct zc_target test_target_64;
+static const struct zc_target *test_target_32;
+static const struct zc_target *test_target_64;
 
 /*
- * The operation tables of these tests: the hooks of the encoder over the test targets, one for each mode.
+ * The operation tables of these tests: copies of the tables the assembler finds for the two CPUs, one for each mode.
  * They are filled once by main and live to the end of the program.
  */
 static struct as_target_ops test_ops_32;
@@ -1006,27 +1005,15 @@ open_diagnostic_stream(void)
 static void
 make_test_ops(void)
 {
-	/* The targets are an existing one's description under other names; no test line depends on its fields. */
-	memcpy(&test_target_32, &zc_target_x86_64, sizeof(test_target_32));
-	test_target_32.name = "ppc32-test";
-	memcpy(&test_target_64, &zc_target_x86_64, sizeof(test_target_64));
-	test_target_64.name = "ppc64-test";
-
-	/* The 32-bit operation table is the hooks of the encoder with the 32-bit mode's instruction and data hooks. */
-	test_ops_32.target = &test_target_32;
-	test_ops_32.comment_chars = "#";
-	test_ops_32.instruction = p32_as_instruction;
-	test_ops_32.apply_fixup = ppc_as_apply_fixup;
-	test_ops_32.modifier = ppc_as_modifier;
-	test_ops_32.directive = ppc_as_directive;
-	test_ops_32.data_reloc = p32_as_data_reloc;
-	test_ops_32.fill_code = ppc_as_fill_code;
-
-	/* The 64-bit table differs in the two hooks that depend on the mode. */
-	test_ops_64 = test_ops_32;
-	test_ops_64.target = &test_target_64;
-	test_ops_64.instruction = p64_as_instruction;
-	test_ops_64.data_reloc = p64_as_data_reloc;
+	/* The tables are the ones the assembler core picks for the two CPUs, which are the encoder's own. */
+	test_ops_32 = *as_target_ops_for(ZC_ARCH_PPC32);
+	CHECK(as_target_ops_for(ZC_ARCH_PPC32) == &p32_as_target_ops);
+	test_target_32 = test_ops_32.target;
+	CHECK(test_target_32 == &zc_target_ppc32);
+	test_ops_64 = *as_target_ops_for(ZC_ARCH_PPC64);
+	CHECK(as_target_ops_for(ZC_ARCH_PPC64) == &p64_as_target_ops);
+	test_target_64 = test_ops_64.target;
+	CHECK(test_target_64 == &zc_target_ppc64);
 }
 
 /*
@@ -1044,10 +1031,10 @@ assemble_text(
 	int status;
 
 	/* Takes the target and the operation table of the mode. */
-	target = &test_target_32;
+	target = test_target_32;
 	ops = &test_ops_32;
 	if (mode64) {
-		target = &test_target_64;
+		target = test_target_64;
 		ops = &test_ops_64;
 	}
 

@@ -36,6 +36,8 @@ extern const struct lk_target_ops x64_lk_target_ops;
 extern const struct lk_target_ops a64_lk_target_ops;
 extern const struct lk_target_ops rv_lk_target_ops;
 extern const struct lk_target_ops i386_lk_target_ops;
+extern const struct lk_target_ops p32_lk_target_ops;
+extern const struct lk_target_ops p64_lk_target_ops;
 
 static void make_site(struct lk_ctx *ctx, struct lk_input_section *input, uint32_t index, int with_addresses, struct lk_reloc_site *site);
 static uint64_t site_symbol_value(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
@@ -67,7 +69,11 @@ lk_target_ops_for(
 		return &i386_lk_target_ops;
 
 	case ZC_ARCH_PPC32:
+		return &p32_lk_target_ops;
+
 	case ZC_ARCH_PPC64:
+		return &p64_lk_target_ops;
+
 	case ZC_ARCH_M68K:
 		return NULL;
 	}
@@ -452,6 +458,8 @@ lk_reserve_dynamic(
 
 /*
  * Apply; symbol NULL for none.
+ *
+ * A target whose objects use REL has no addend field in its dynamic relocations: the addend goes into the word at address, as wide as a pointer, and the entry carries none.  Such a target's apply writes any other value of the word first and calls this last.
  */
 int
 lk_emit_dynamic(
@@ -473,6 +481,10 @@ lk_emit_dynamic(
 	reloc->type = type;
 	reloc->symbol = symbol;
 	reloc->addend = addend;
+
+	/* A REL entry has no addend field: the addend goes into the word the loader will patch (the table's writer leaves it out of the entry). */
+	if (ctx->target->rel_objects != 0)
+		zc_put_endian(lk_image_at(ctx, address), (uint64_t)addend, (unsigned)lk_got_slot_size(ctx), ctx->target->big_endian);
 
 	/* Succeeded. */
 	return 0;

@@ -8,7 +8,15 @@
 /*
  * The GOT and PLT, and the dynamic sections of a PIE or shared object:
  * .dynsym in the order of the globals, .dynstr, the System V .hash, the
- * .rela.dyn and .rela.plt tables, and .dynamic.
+ * .rela.dyn and .rela.plt tables (.rel.dyn and .rel.plt for a target whose
+ * objects use REL), and .dynamic.
+ *
+ * The entries follow the output's ELF form (class and byte order): an
+ * Elf32 symbol is 16 bytes, an Elf32_Rel 8, an Elf32_Rela 12 and an
+ * Elf32_Dyn 8; the Elf64 ones are 24, 16, 24 and 16.  A REL relocation has
+ * no addend field: its addend lives in the word the relocation patches, so
+ * the linker writes the addend there when it makes the relocation.  The
+ * words of .hash are 4 bytes in every form, in the output's byte order.
  *
  * The run-time loader binds every symbol at load time, so the PLT is a
  * list of indirect jumps through GOT slots, with no lazy resolver, and the
@@ -27,13 +35,6 @@
 
 
 /*
- * The size of one dynamic symbol table entry, one relocation entry with an addend, and one dynamic table entry.
- */
-#define LK_DYNSYM_SIZE		24U
-#define LK_RELA_SIZE		24U
-#define LK_DYNAMIC_SIZE		16U
-
-/*
  * The size of a word of the System V hash table.
  */
 #define LK_HASH_WORD_SIZE	4U
@@ -50,14 +51,14 @@ static const uint32_t hash_bucket_sizes[] = {
 /*
  * What one GOT slot holds and the relocation it needs, worked out from the slot's kind and its symbol.
  *
- * The same plan sizes .rela.dyn before the layout and fills the slot after it, so the count and the contents cannot disagree.
+ * The same plan sizes the relocation table before the layout and fills the slot after it, so the count and the contents cannot disagree.
  */
 struct got_plan {
 	uint64_t value;			/* the word the slot holds in the file */
-	int has_relocation;		/* 1 when the slot has a relocation in .rela.dyn */
+	int has_relocation;		/* 1 when the slot has a relocation in the table of the data and GOT relocations */
 	uint32_t type;			/* the relocation's type */
 	struct lk_symbol *symbol;	/* the relocation's symbol, or NULL for symbol 0 */
-	int64_t addend;			/* the relocation's addend */
+	int64_t addend;			/* the relocation's addend (written into the slot instead when the entries have no addend field) */
 };
 
 static void choose_dynamic_symbols(struct lk_ctx *ctx);
@@ -72,7 +73,7 @@ static void fill_plt(struct lk_ctx *ctx);
 static void write_rela_tables(struct lk_ctx *ctx, struct zc_vec *got_relocations);
 static size_t dynamic_entry_count(const struct lk_ctx *ctx);
 static void build_dynamic(struct lk_ctx *ctx);
-static void put_dynamic_entry(unsigned char *place, int64_t tag, uint64_t value);
+static void put_dynamic_entry(const struct lk_ctx *ctx, unsigned char *place, int64_t tag, uint64_t value);
 static void plan_got_entry(const struct lk_ctx *ctx, const struct lk_got_entry *entry, struct got_plan *plan);
 static int is_absolute_symbol(const struct lk_symbol *symbol);
 static struct lk_output_section *find_output_by_rank(const struct lk_ctx *ctx, enum lk_section_rank rank);
@@ -84,11 +85,16 @@ static uint32_t soname_offset(const struct lk_ctx *ctx);
 static uint32_t runpath_offset(const struct lk_ctx *ctx);
 static uint32_t symbol_names_offset(const struct lk_ctx *ctx);
 static unsigned char *section_bytes(struct lk_ctx *ctx, const struct lk_output_section *output);
-static void put_rela(unsigned char *place, const struct lk_dyn_reloc *reloc);
+static void put_rela(const struct lk_ctx *ctx, unsigned char *place, const struct lk_dyn_reloc *reloc);
+static int uses_rel(const struct lk_ctx *ctx);
+static unsigned dynsym_size(const struct lk_ctx *ctx);
+static unsigned reloc_size(const struct lk_ctx *ctx);
+static unsigned dynamic_size(const struct lk_ctx *ctx);
+static unsigned table_align(const struct lk_ctx *ctx);
 static void sort_relocations(struct lk_dyn_reloc *items, struct lk_dyn_reloc *scratch, size_t count, uint32_t relative);
 static int relocation_precedes(const struct lk_dyn_reloc *left, const struct lk_dyn_reloc *right, uint32_t relative);
 static size_t put_dynamic_tags(const struct lk_ctx *ctx, unsigned char *place);
-static void emit_dynamic_tag(unsigned char *place, size_t *count, int64_t tag, uint64_t value);
+static void emit_dynamic_tag(const struct lk_ctx *ctx, unsigned char *place, size_t *count, int64_t tag, uint64_t value);
 
 /*
  * Sizes .got (8 bytes per reserved slot) and .plt (one entry size per entry), for every kind of output.
@@ -149,7 +155,7 @@ lk_got_fill_static(
 }
 
 /*
- * Sizes the dynamic sections of a PIE or shared object: .interp, .dynsym, .dynstr, .hash, .rela.dyn, .rela.plt and .dynamic.
+ * Sizes the dynamic sections of a PIE or shared object: .interp, .dynsym, .dynstr, .hash, .rela.dyn, .rela.plt and .dynamic (.rel.dyn and .rel.plt for a REL target).
  *
  * The strings and the hash table are made here, because they do not depend on any address; the other tables get their contents when the layout is known.
  */
@@ -229,10 +235,10 @@ lk_dynamic_prepare(
 	section->size = section->contents.length;
 
 	/* The symbol table, one entry for each chosen name and the null entry first. */
-	make_dynamic_section(ctx, ".dynsym", ZC_SHT_DYNSYM, ZC_SHF_ALLOC, 8, LK_DYNSYM_SIZE, LK_RANK_DYNSYM, (uint64_t)ctx->dynsyms.count * LK_DYNSYM_SIZE);
+	make_dynamic_section(ctx, ".dynsym", ZC_SHT_DYNSYM, ZC_SHF_ALLOC, table_align(ctx), dynsym_size(ctx), LK_RANK_DYNSYM, (uint64_t)ctx->dynsyms.count * dynsym_size(ctx));
 
 	/* The hash table over those names. */
-	make_dynamic_section(ctx, ".hash", ZC_SHT_HASH, ZC_SHF_ALLOC, 8, LK_HASH_WORD_SIZE, LK_RANK_HASH, 0);
+	make_dynamic_section(ctx, ".hash", ZC_SHT_HASH, ZC_SHF_ALLOC, table_align(ctx), LK_HASH_WORD_SIZE, LK_RANK_HASH, 0);
 	build_hash(ctx);
 
 	/* The relocations of the data words and of the GOT slots; the table exists only when there is one. */
@@ -243,16 +249,24 @@ lk_dynamic_prepare(
 		entry = zc_vec_at(&ctx->got, index);
 		relocation_count += got_entry_relocation_count(ctx, entry);
 	}
-	if (relocation_count != 0)
-		make_dynamic_section(ctx, ".rela.dyn", ZC_SHT_RELA, ZC_SHF_ALLOC, 8, LK_RELA_SIZE, LK_RANK_RELA_DYN, (uint64_t)relocation_count * LK_RELA_SIZE);
+	if (relocation_count != 0) {
+		if (uses_rel(ctx) != 0)
+			make_dynamic_section(ctx, ".rel.dyn", ZC_SHT_REL, ZC_SHF_ALLOC, table_align(ctx), reloc_size(ctx), LK_RANK_RELA_DYN, (uint64_t)relocation_count * reloc_size(ctx));
+		else
+			make_dynamic_section(ctx, ".rela.dyn", ZC_SHT_RELA, ZC_SHF_ALLOC, table_align(ctx), reloc_size(ctx), LK_RANK_RELA_DYN, (uint64_t)relocation_count * reloc_size(ctx));
+	}
 
-	/* The relocations of the PLT's slots. */
-	if (ctx->plt.count != 0)
-		make_dynamic_section(ctx, ".rela.plt", ZC_SHT_RELA, ZC_SHF_ALLOC, 8, LK_RELA_SIZE, LK_RANK_RELA_PLT, (uint64_t)ctx->plt.count * LK_RELA_SIZE);
+	/* The relocations of the PLT's slots, a table of their own whose address and size the dynamic table gives separately. */
+	if (ctx->plt.count != 0) {
+		if (uses_rel(ctx) != 0)
+			make_dynamic_section(ctx, ".rel.plt", ZC_SHT_REL, ZC_SHF_ALLOC, table_align(ctx), reloc_size(ctx), LK_RANK_RELA_PLT, (uint64_t)ctx->plt.count * reloc_size(ctx));
+		else
+			make_dynamic_section(ctx, ".rela.plt", ZC_SHT_RELA, ZC_SHF_ALLOC, table_align(ctx), reloc_size(ctx), LK_RANK_RELA_PLT, (uint64_t)ctx->plt.count * reloc_size(ctx));
+	}
 
 	/* The dynamic table, last because its size depends on which of the other sections exist. */
-	make_dynamic_section(ctx, ".dynamic", ZC_SHT_DYNAMIC, ZC_SHF_WRITE | ZC_SHF_ALLOC, 8, LK_DYNAMIC_SIZE, LK_RANK_DYNAMIC, 0);
-	ctx->s_dynamic->size = (uint64_t)dynamic_entry_count(ctx) * LK_DYNAMIC_SIZE;
+	make_dynamic_section(ctx, ".dynamic", ZC_SHT_DYNAMIC, ZC_SHF_WRITE | ZC_SHF_ALLOC, table_align(ctx), dynamic_size(ctx), LK_RANK_DYNAMIC, 0);
+	ctx->s_dynamic->size = (uint64_t)dynamic_entry_count(ctx) * dynamic_size(ctx);
 
 	/* Succeeded: every section has its size. */
 	return 0;
@@ -467,16 +481,16 @@ build_hash(
 
 	/* The two counts, then the buckets, then the chains. */
 	zc_buf_reset(&section->contents);
-	zc_buf_put_le(&section->contents, bucket_count, 4);
-	zc_buf_put_le(&section->contents, chain_count, 4);
+	zc_buf_put_endian(&section->contents, bucket_count, 4, ctx->target->big_endian);
+	zc_buf_put_endian(&section->contents, chain_count, 4, ctx->target->big_endian);
 	for (index = 0;
 	     index < bucket_count;
 	     index++)
-		zc_buf_put_le(&section->contents, bucket[index], 4);
+		zc_buf_put_endian(&section->contents, bucket[index], 4, ctx->target->big_endian);
 	for (index = 0;
 	     index < chain_count;
 	     index++)
-		zc_buf_put_le(&section->contents, chain[index], 4);
+		zc_buf_put_endian(&section->contents, chain[index], 4, ctx->target->big_endian);
 	section->size = section->contents.length;
 }
 
@@ -486,6 +500,8 @@ build_dynsym(
 	struct lk_ctx *ctx)
 {
 	const struct lk_symbol *symbol;
+	struct zc_elf_form form;
+	struct zc_elf_sym wire;
 	unsigned char *table;
 	unsigned char *entry;
 	uint64_t value;
@@ -495,6 +511,7 @@ build_dynsym(
 	size_t index;
 
 	/* The entries go over the zeros the image started with; entry 0 stays the null symbol. */
+	zc_elf_form_of(ctx->target, &form);
 	table = section_bytes(ctx, ctx->s_dynsym);
 	name_offset = symbol_names_offset(ctx);
 
@@ -503,7 +520,7 @@ build_dynsym(
 	     index < ctx->dynsyms.count;
 	     index++) {
 		symbol = *(const struct lk_symbol **)zc_vec_at(&ctx->dynsyms, index);
-		entry = table + index * LK_DYNSYM_SIZE;
+		entry = table + index * dynsym_size(ctx);
 
 		/* A name this output defines has a place; an import has none and the loader finds it. */
 		section_index = ZC_SHN_UNDEF;
@@ -519,13 +536,14 @@ build_dynsym(
 				value = symbol->address - ctx->tls_address;
 		}
 
-		/* The fields in the order of the symbol table entry of the gABI. */
-		zc_put_le(entry, name_offset, 4);
-		entry[4] = (unsigned char)((symbol->binding << 4) | (symbol->type & 0xfU));
-		entry[5] = symbol->visibility;
-		zc_put_le(entry + 6, section_index, 2);
-		zc_put_le(entry + 8, value, 8);
-		zc_put_le(entry + 16, size, 8);
+		/* The fields of the symbol table entry of the gABI, laid out by the output's form. */
+		wire.name = name_offset;
+		wire.info = (unsigned char)((symbol->binding << 4) | (symbol->type & 0xfU));
+		wire.other = symbol->visibility;
+		wire.shndx = (uint16_t)section_index;
+		wire.value = value;
+		wire.size = size;
+		zc_elf_put_sym_form(&form, entry, &wire);
 
 		/* The next name follows this one's terminator. */
 		name_offset += (uint32_t)strlen(symbol->name) + 1U;
@@ -576,6 +594,10 @@ fill_got_dynamic(
 		if (plan.has_relocation == 0)
 			continue;
 
+		/* A REL entry has no addend field: the slot itself holds the addend. */
+		if (uses_rel(ctx) != 0)
+			zc_put_endian(place, (uint64_t)plan.addend, (unsigned)lk_got_slot_size(ctx), ctx->target->big_endian);
+
 		/* The relocation of the slot, at the slot's address. */
 		reloc = zc_vec_push(relocations);
 		reloc->address = address;
@@ -612,7 +634,7 @@ fill_plt(
 	}
 }
 
-/* Writes .rela.dyn and .rela.plt. */
+/* Writes .rela.dyn and .rela.plt (.rel.dyn and .rel.plt for a REL target). */
 static void
 write_rela_tables(
 	struct lk_ctx *ctx,
@@ -629,8 +651,8 @@ write_rela_tables(
 	/* The GOT's relocations and the data words' relocations make one table, sorted. */
 	total = got_relocations->count + ctx->dyn_relocs.count;
 	if (total != 0) {
-		if (ctx->s_rela_dyn == NULL || ctx->s_rela_dyn->size != (uint64_t)total * LK_RELA_SIZE)
-			zc_internal_error(__FILE__, __LINE__, "the relocations made differ from the room of .rela.dyn");
+		if (ctx->s_rela_dyn == NULL || ctx->s_rela_dyn->size != (uint64_t)total * reloc_size(ctx))
+			zc_internal_error(__FILE__, __LINE__, "the relocations made differ from the room of the dynamic relocation table");
 		items = zc_arena_alloc(&ctx->arena, total * sizeof(*items), 8);
 		scratch = zc_arena_alloc(&ctx->arena, total * sizeof(*scratch), 8);
 		for (index = 0;
@@ -648,13 +670,13 @@ write_rela_tables(
 		for (index = 0;
 		     index < total;
 		     index++)
-			put_rela(place + index * LK_RELA_SIZE, &items[index]);
+			put_rela(ctx, place + index * reloc_size(ctx), &items[index]);
 	}
 
 	/* The PLT's relocations, one for each entry in the entries' order. */
 	if (ctx->plt.count != 0) {
-		if (ctx->s_rela_plt == NULL || ctx->s_rela_plt->size != (uint64_t)ctx->plt.count * LK_RELA_SIZE)
-			zc_internal_error(__FILE__, __LINE__, "the PLT's relocations differ from the room of .rela.plt");
+		if (ctx->s_rela_plt == NULL || ctx->s_rela_plt->size != (uint64_t)ctx->plt.count * reloc_size(ctx))
+			zc_internal_error(__FILE__, __LINE__, "the PLT's relocations differ from the room of their table");
 		place = section_bytes(ctx, ctx->s_rela_plt);
 		for (index = 0;
 		     index < ctx->plt.count;
@@ -664,7 +686,7 @@ write_rela_tables(
 			plt_reloc.type = ctx->ops->dyn_jump_slot;
 			plt_reloc.symbol = plt_entry->symbol;
 			plt_reloc.addend = 0;
-			put_rela(place + index * LK_RELA_SIZE, &plt_reloc);
+			put_rela(ctx, place + index * reloc_size(ctx), &plt_reloc);
 		}
 	}
 }
@@ -687,24 +709,27 @@ build_dynamic(
 
 	/* The entries go over the section's zeros, and must be as many as the room that was made. */
 	count = put_dynamic_tags(ctx, section_bytes(ctx, ctx->s_dynamic));
-	if ((uint64_t)count * LK_DYNAMIC_SIZE != ctx->s_dynamic->size)
+	if ((uint64_t)count * dynamic_size(ctx) != ctx->s_dynamic->size)
 		zc_internal_error(__FILE__, __LINE__, "the dynamic entries differ from the room of .dynamic");
 }
 
 /* Writes one .dynamic entry. */
 static void
 put_dynamic_entry(
+	const struct lk_ctx *ctx,
 	unsigned char *place,
 	int64_t tag,
 	uint64_t value)
 {
+	struct zc_elf_form form;
+
 	/* Counting needs no place to write to. */
 	if (place == NULL)
 		return;
 
-	/* The tag, then its value or address. */
-	zc_put_le(place, (uint64_t)tag, 8);
-	zc_put_le(place + 8, value, 8);
+	/* The tag, then its value or address, in the output's form. */
+	zc_elf_form_of(ctx->target, &form);
+	zc_elf_put_dyn(&form, place, tag, value);
 }
 
 /* Works out what one GOT slot holds and the relocation it needs. */
@@ -1000,28 +1025,96 @@ section_bytes(
 	return ctx->image.data + output->offset;
 }
 
-/* Writes one relocation entry with an addend. */
+/* Writes one relocation entry in the output's form: with an addend field, or (a REL target) without one. */
 static void
 put_rela(
+	const struct lk_ctx *ctx,
 	unsigned char *place,
 	const struct lk_dyn_reloc *reloc)
 {
-	uint64_t info;
-	uint32_t symbol_index;
+	struct zc_elf_form form;
+	struct zc_obj_reloc wire;
 
 	/* The symbol is named by its place in .dynsym, 0 for none. */
-	symbol_index = 0;
+	wire.symbol = 0;
 	if (reloc->symbol != NULL) {
-		symbol_index = reloc->symbol->dynsym_index;
-		if (symbol_index == 0)
+		wire.symbol = reloc->symbol->dynsym_index;
+		if (wire.symbol == 0)
 			zc_internal_error(__FILE__, __LINE__, "a relocation names a symbol that is not in the dynamic symbol table");
 	}
 
-	/* The offset, the symbol and type in one word, and the addend. */
-	info = ((uint64_t)symbol_index << 32) | reloc->type;
-	zc_put_le(place, reloc->address, 8);
-	zc_put_le(place + 8, info, 8);
-	zc_put_le(place + 16, (uint64_t)reloc->addend, 8);
+	/* An Elf32 relocation's type is one byte. */
+	if (ctx->target->elf_class == ZC_ELFCLASS32 && reloc->type > 0xffU)
+		zc_internal_error(__FILE__, __LINE__, "a dynamic relocation type does not fit an Elf32 entry");
+
+	/* The offset, the symbol and type in one word, and the addend when the entry has one. */
+	wire.offset = reloc->address;
+	wire.type = reloc->type;
+	wire.addend = reloc->addend;
+	zc_elf_form_of(ctx->target, &form);
+	zc_elf_put_rel_form(&form, place, (uses_rel(ctx) == 0), &wire);
+}
+
+/* Tells whether the dynamic relocations have no addend field (the target's objects use REL): 1 or 0. */
+static int
+uses_rel(
+	const struct lk_ctx *ctx)
+{
+	/* The target's description says so. */
+	if (ctx->target->rel_objects != 0)
+		return 1;
+
+	/* RELA. */
+	return 0;
+}
+
+/* Returns the size of one entry of .dynsym in the output's form: 16 or 24. */
+static unsigned
+dynsym_size(
+	const struct lk_ctx *ctx)
+{
+	struct zc_elf_form form;
+
+	/* The form's symbol size. */
+	zc_elf_form_of(ctx->target, &form);
+	return zc_elf_sym_size(&form);
+}
+
+/* Returns the size of one dynamic relocation entry: REL 8 or 16, RELA 12 or 24. */
+static unsigned
+reloc_size(
+	const struct lk_ctx *ctx)
+{
+	struct zc_elf_form form;
+
+	/* The form's relocation size, with an addend field unless the target uses REL. */
+	zc_elf_form_of(ctx->target, &form);
+	return zc_elf_rel_size(&form, (uses_rel(ctx) == 0));
+}
+
+/* Returns the size of one .dynamic entry: 8 or 16. */
+static unsigned
+dynamic_size(
+	const struct lk_ctx *ctx)
+{
+	struct zc_elf_form form;
+
+	/* The form's dynamic entry size. */
+	zc_elf_form_of(ctx->target, &form);
+	return zc_elf_dyn_size(&form);
+}
+
+/* Returns the alignment of the dynamic tables: a word of the output's class, 4 or 8. */
+static unsigned
+table_align(
+	const struct lk_ctx *ctx)
+{
+	/* ELF32 aligns its tables on 4 bytes, ELF64 on 8. */
+	if (ctx->target->elf_class == ZC_ELFCLASS32)
+		return 4;
+
+	/* ELF64. */
+	return 8;
 }
 
 /* Tells whether a relocation goes before another: the relative ones first, then by address. */
@@ -1113,6 +1206,7 @@ sort_relocations(
 /* Writes one entry of the dynamic table at the next place, or only counts it when place is NULL. */
 static void
 emit_dynamic_tag(
+	const struct lk_ctx *ctx,
 	unsigned char *place,
 	size_t *count,
 	int64_t tag,
@@ -1123,8 +1217,8 @@ emit_dynamic_tag(
 	/* The entry is the next one after those written. */
 	entry = NULL;
 	if (place != NULL)
-		entry = place + *count * LK_DYNAMIC_SIZE;
-	put_dynamic_entry(entry, tag, value);
+		entry = place + *count * dynamic_size(ctx);
+	put_dynamic_entry(ctx, entry, tag, value);
 	(*count)++;
 }
 
@@ -1143,59 +1237,68 @@ put_dynamic_tags(
 	for (index = 0;
 	     index < ctx->needed.count;
 	     index++)
-		emit_dynamic_tag(place, &count, ZC_DT_NEEDED, needed_name_offset(ctx, index));
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_NEEDED, needed_name_offset(ctx, index));
 	if (ctx->options->kind == LK_OUTPUT_SHARED && ctx->options->soname != NULL)
-		emit_dynamic_tag(place, &count, ZC_DT_SONAME, soname_offset(ctx));
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_SONAME, soname_offset(ctx));
 	if (ctx->options->runpath != NULL)
-		emit_dynamic_tag(place, &count, ZC_DT_RUNPATH, runpath_offset(ctx));
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_RUNPATH, runpath_offset(ctx));
 
 	/* The symbol table, its strings and its hash table. */
-	emit_dynamic_tag(place, &count, ZC_DT_HASH, ctx->s_hash->address);
-	emit_dynamic_tag(place, &count, ZC_DT_STRTAB, ctx->s_dynstr->address);
-	emit_dynamic_tag(place, &count, ZC_DT_SYMTAB, ctx->s_dynsym->address);
-	emit_dynamic_tag(place, &count, ZC_DT_STRSZ, ctx->s_dynstr->size);
-	emit_dynamic_tag(place, &count, ZC_DT_SYMENT, LK_DYNSYM_SIZE);
+	emit_dynamic_tag(ctx, place, &count, ZC_DT_HASH, ctx->s_hash->address);
+	emit_dynamic_tag(ctx, place, &count, ZC_DT_STRTAB, ctx->s_dynstr->address);
+	emit_dynamic_tag(ctx, place, &count, ZC_DT_SYMTAB, ctx->s_dynsym->address);
+	emit_dynamic_tag(ctx, place, &count, ZC_DT_STRSZ, ctx->s_dynstr->size);
+	emit_dynamic_tag(ctx, place, &count, ZC_DT_SYMENT, dynsym_size(ctx));
 
-	/* The relocations of the data and of the GOT. */
+	/* The relocations of the data and of the GOT, with an addend field or (a REL target) without. */
 	if (ctx->s_rela_dyn != NULL && ctx->s_rela_dyn->size != 0) {
-		emit_dynamic_tag(place, &count, ZC_DT_RELA, ctx->s_rela_dyn->address);
-		emit_dynamic_tag(place, &count, ZC_DT_RELASZ, ctx->s_rela_dyn->size);
-		emit_dynamic_tag(place, &count, ZC_DT_RELAENT, LK_RELA_SIZE);
+		if (uses_rel(ctx) != 0) {
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_REL, ctx->s_rela_dyn->address);
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_RELSZ, ctx->s_rela_dyn->size);
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_RELENT, reloc_size(ctx));
+		} else {
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_RELA, ctx->s_rela_dyn->address);
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_RELASZ, ctx->s_rela_dyn->size);
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_RELAENT, reloc_size(ctx));
+		}
 	}
 
-	/* The relocations of the PLT's slots, which are of the same form as the others. */
+	/* The relocations of the PLT's slots, which are of the same form as the others (the tag says which). */
 	if (ctx->s_rela_plt != NULL && ctx->s_rela_plt->size != 0) {
-		emit_dynamic_tag(place, &count, ZC_DT_JMPREL, ctx->s_rela_plt->address);
-		emit_dynamic_tag(place, &count, ZC_DT_PLTRELSZ, ctx->s_rela_plt->size);
-		emit_dynamic_tag(place, &count, ZC_DT_PLTREL, ZC_DT_RELA);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_JMPREL, ctx->s_rela_plt->address);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_PLTRELSZ, ctx->s_rela_plt->size);
+		if (uses_rel(ctx) != 0)
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_PLTREL, ZC_DT_REL);
+		else
+			emit_dynamic_tag(ctx, place, &count, ZC_DT_PLTREL, ZC_DT_RELA);
 	}
 
 	/* The arrays of functions the loader runs. */
 	array = find_output_by_rank(ctx, LK_RANK_PREINIT_ARRAY);
 	if (array != NULL) {
-		emit_dynamic_tag(place, &count, ZC_DT_PREINIT_ARRAY, array->address);
-		emit_dynamic_tag(place, &count, ZC_DT_PREINIT_ARRAYSZ, array->size);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_PREINIT_ARRAY, array->address);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_PREINIT_ARRAYSZ, array->size);
 	}
 	array = find_output_by_rank(ctx, LK_RANK_INIT_ARRAY);
 	if (array != NULL) {
-		emit_dynamic_tag(place, &count, ZC_DT_INIT_ARRAY, array->address);
-		emit_dynamic_tag(place, &count, ZC_DT_INIT_ARRAYSZ, array->size);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_INIT_ARRAY, array->address);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_INIT_ARRAYSZ, array->size);
 	}
 	array = find_output_by_rank(ctx, LK_RANK_FINI_ARRAY);
 	if (array != NULL) {
-		emit_dynamic_tag(place, &count, ZC_DT_FINI_ARRAY, array->address);
-		emit_dynamic_tag(place, &count, ZC_DT_FINI_ARRAYSZ, array->size);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_FINI_ARRAY, array->address);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_FINI_ARRAYSZ, array->size);
 	}
 
 	/* Every name is bound when the object is loaded. */
-	emit_dynamic_tag(place, &count, ZC_DT_FLAGS, ZC_DF_BIND_NOW | ctx->dt_flags);
+	emit_dynamic_tag(ctx, place, &count, ZC_DT_FLAGS, ZC_DF_BIND_NOW | ctx->dt_flags);
 
 	/* An executable leaves a word for the loader to publish its state to a debugger. */
 	if (ctx->options->kind == LK_OUTPUT_PIE)
-		emit_dynamic_tag(place, &count, ZC_DT_DEBUG, 0);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_DEBUG, 0);
 
 	/* The end of the table. */
-	emit_dynamic_tag(place, &count, ZC_DT_NULL, 0);
+	emit_dynamic_tag(ctx, place, &count, ZC_DT_NULL, 0);
 
 	/* The number of entries. */
 	return count;

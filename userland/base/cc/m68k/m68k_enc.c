@@ -7,7 +7,8 @@
 
 /*
  * The m68k instruction encoder of the assembler (the integer instruction
- * set of the 68020 and later, which the 68030 and 68040 share): Motorola
+ * set of the 68020 and later, which the 68030 and 68040 share, and the
+ * floating point instructions of the 68881, the 68882 and the 68040): Motorola
  * operands into the 16-bit words of an instruction, the fixups of fields
  * that hold symbols, the operand parser, and the canonical text of an
  * instruction.
@@ -51,11 +52,30 @@
  * distance from the start of the instruction (as the text ".+N" writes it)
  * and is encoded directly.
  *
+ * A floating point instruction is the operation word (1111 001 and the
+ * effective address field), the command word, then the extension words of the
+ * effective address.  The command word holds the class of the instruction (a
+ * register to register operation, a memory to register operation, a register
+ * to memory move, a move of a control register, or a move of several
+ * registers), the data format or the source register, the destination
+ * register and the operation.  A floating point operation takes the operand
+ * format as its size suffix, extended when none is written; between two
+ * floating point registers only extended is accepted.  The operations of the
+ * 68881 that the 68040 only emulates (the transcendental functions, fint,
+ * fmod, fmovecr and the others) and the 68040's own single and double
+ * precision forms (fsadd, fdmove and the like) are accepted; the packed
+ * decimal format, fdbcc, ftrapcc, fsave and frestore are not.  An immediate
+ * operand of the single or double format is written as the bits of the value
+ * (#0x3f800000); an extended immediate cannot be held by an expression and is
+ * refused.
+ *
  * Values referenced: [M68KPRM] M68000 Family Programmer's Reference Manual
  * 1992, Section 2 (the effective address modes and the brief and full
  * extension word formats, Figure 2-2 and Table 2-1), Section 4 (each
  * instruction's format, size field and opmode tables) and Section 8
- * (the instruction format summary).  The relocation types are the
+ * (the instruction format summary); for the floating point instructions also
+ * Section 3 (Table 3-23, the conditional predicates) and Section 5 (each
+ * instruction's format and opmode).  The relocation types are the
  * ZC_R_68K_* numbers of lib/zc_elf.h.
  */
 
@@ -150,6 +170,7 @@
 #define M68K_F_SIGNED		0x08U	/* muldiv: signed */
 #define M68K_F_LONG_ONLY	0x10U	/* muldiv: divsl and divul, which have the long form only */
 #define M68K_F_COMPARE		0x20U	/* immediate: cmpi, which reads its destination and accepts PC-relative modes */
+#define M68K_F_FP_MONADIC	0x40U	/* floating point operation: one register may be written for the source and the destination */
 
 /* The relocation types and numbers the fixups use, for the field sizes of the m68k. */
 #define M68K_RELOC_32		ZC_R_68K_32
@@ -195,7 +216,16 @@ enum m68k_family {
 	M68K_FAMILY_UNLK,
 	M68K_FAMILY_MOVEM,
 	M68K_FAMILY_TRAP,
-	M68K_FAMILY_NOARG
+	M68K_FAMILY_NOARG,
+	M68K_FAMILY_FARITH,
+	M68K_FAMILY_FTST,
+	M68K_FAMILY_FMOVE,
+	M68K_FAMILY_FMOVECR,
+	M68K_FAMILY_FSINCOS,
+	M68K_FAMILY_FMOVEM,
+	M68K_FAMILY_FBRANCH,
+	M68K_FAMILY_FSCC,
+	M68K_FAMILY_FNOP
 };
 
 /*
@@ -236,6 +266,8 @@ enum m68k_register_kind {
 	M68K_RK_ADDRESS,
 	M68K_RK_FLOAT,
 	M68K_RK_FPCR,
+	M68K_RK_FPSR,
+	M68K_RK_FPIAR,
 	M68K_RK_PC
 };
 
@@ -315,6 +347,63 @@ static const struct m68k_mnemonic_row m68k_mnemonics[] = {
 	{ "nop",     M68K_FAMILY_NOARG,     0x4E71, 0 },
 	{ "rts",     M68K_FAMILY_NOARG,     0x4E75, 0 },
 	{ "illegal", M68K_FAMILY_NOARG,     0x4AFC, 0 },
+	{ "fmove",   M68K_FAMILY_FMOVE,     0,      0 },
+	{ "fmovem",  M68K_FAMILY_FMOVEM,    0,      0 },
+	{ "fmovecr", M68K_FAMILY_FMOVECR,   0,      0 },
+	{ "fsincos", M68K_FAMILY_FSINCOS,   0x30,   0 },
+	{ "ftst",    M68K_FAMILY_FTST,      0x3A,   0 },
+	{ "fnop",    M68K_FAMILY_FNOP,      0,      0 },
+	{ "fint",    M68K_FAMILY_FARITH,    0x01,   M68K_F_FP_MONADIC },
+	{ "fsinh",   M68K_FAMILY_FARITH,    0x02,   M68K_F_FP_MONADIC },
+	{ "fintrz",  M68K_FAMILY_FARITH,    0x03,   M68K_F_FP_MONADIC },
+	{ "fsqrt",   M68K_FAMILY_FARITH,    0x04,   M68K_F_FP_MONADIC },
+	{ "flognp1", M68K_FAMILY_FARITH,    0x06,   M68K_F_FP_MONADIC },
+	{ "fetoxm1", M68K_FAMILY_FARITH,    0x08,   M68K_F_FP_MONADIC },
+	{ "ftanh",   M68K_FAMILY_FARITH,    0x09,   M68K_F_FP_MONADIC },
+	{ "fatan",   M68K_FAMILY_FARITH,    0x0A,   M68K_F_FP_MONADIC },
+	{ "fasin",   M68K_FAMILY_FARITH,    0x0C,   M68K_F_FP_MONADIC },
+	{ "fatanh",  M68K_FAMILY_FARITH,    0x0D,   M68K_F_FP_MONADIC },
+	{ "fsin",    M68K_FAMILY_FARITH,    0x0E,   M68K_F_FP_MONADIC },
+	{ "ftan",    M68K_FAMILY_FARITH,    0x0F,   M68K_F_FP_MONADIC },
+	{ "fetox",   M68K_FAMILY_FARITH,    0x10,   M68K_F_FP_MONADIC },
+	{ "ftwotox", M68K_FAMILY_FARITH,    0x11,   M68K_F_FP_MONADIC },
+	{ "ftentox", M68K_FAMILY_FARITH,    0x12,   M68K_F_FP_MONADIC },
+	{ "flogn",   M68K_FAMILY_FARITH,    0x14,   M68K_F_FP_MONADIC },
+	{ "flog10",  M68K_FAMILY_FARITH,    0x15,   M68K_F_FP_MONADIC },
+	{ "flog2",   M68K_FAMILY_FARITH,    0x16,   M68K_F_FP_MONADIC },
+	{ "fabs",    M68K_FAMILY_FARITH,    0x18,   M68K_F_FP_MONADIC },
+	{ "fcosh",   M68K_FAMILY_FARITH,    0x19,   M68K_F_FP_MONADIC },
+	{ "fneg",    M68K_FAMILY_FARITH,    0x1A,   M68K_F_FP_MONADIC },
+	{ "facos",   M68K_FAMILY_FARITH,    0x1C,   M68K_F_FP_MONADIC },
+	{ "fcos",    M68K_FAMILY_FARITH,    0x1D,   M68K_F_FP_MONADIC },
+	{ "fgetexp", M68K_FAMILY_FARITH,    0x1E,   M68K_F_FP_MONADIC },
+	{ "fgetman", M68K_FAMILY_FARITH,    0x1F,   M68K_F_FP_MONADIC },
+	{ "fdiv",    M68K_FAMILY_FARITH,    0x20,   0 },
+	{ "fmod",    M68K_FAMILY_FARITH,    0x21,   0 },
+	{ "fadd",    M68K_FAMILY_FARITH,    0x22,   0 },
+	{ "fmul",    M68K_FAMILY_FARITH,    0x23,   0 },
+	{ "fsgldiv", M68K_FAMILY_FARITH,    0x24,   0 },
+	{ "frem",    M68K_FAMILY_FARITH,    0x25,   0 },
+	{ "fscale",  M68K_FAMILY_FARITH,    0x26,   0 },
+	{ "fsglmul", M68K_FAMILY_FARITH,    0x27,   0 },
+	{ "fsub",    M68K_FAMILY_FARITH,    0x28,   0 },
+	{ "fcmp",    M68K_FAMILY_FARITH,    0x38,   0 },
+	{ "fsmove",  M68K_FAMILY_FARITH,    0x40,   0 },
+	{ "fssqrt",  M68K_FAMILY_FARITH,    0x41,   M68K_F_FP_MONADIC },
+	{ "fdmove",  M68K_FAMILY_FARITH,    0x44,   0 },
+	{ "fdsqrt",  M68K_FAMILY_FARITH,    0x45,   M68K_F_FP_MONADIC },
+	{ "fsabs",   M68K_FAMILY_FARITH,    0x58,   M68K_F_FP_MONADIC },
+	{ "fsneg",   M68K_FAMILY_FARITH,    0x5A,   M68K_F_FP_MONADIC },
+	{ "fdabs",   M68K_FAMILY_FARITH,    0x5C,   M68K_F_FP_MONADIC },
+	{ "fdneg",   M68K_FAMILY_FARITH,    0x5E,   M68K_F_FP_MONADIC },
+	{ "fsdiv",   M68K_FAMILY_FARITH,    0x60,   0 },
+	{ "fsadd",   M68K_FAMILY_FARITH,    0x62,   0 },
+	{ "fsmul",   M68K_FAMILY_FARITH,    0x63,   0 },
+	{ "fddiv",   M68K_FAMILY_FARITH,    0x64,   0 },
+	{ "fdadd",   M68K_FAMILY_FARITH,    0x66,   0 },
+	{ "fdmul",   M68K_FAMILY_FARITH,    0x67,   0 },
+	{ "fssub",   M68K_FAMILY_FARITH,    0x68,   0 },
+	{ "fdsub",   M68K_FAMILY_FARITH,    0x6C,   0 },
 	{ NULL,      M68K_FAMILY_NONE,      0,      0 }
 };
 
@@ -342,6 +431,45 @@ static const struct m68k_condition_name m68k_conditions[] = {
 	{ "gt", 14 },
 	{ "le", 15 },
 	{ NULL, 0 }
+};
+
+/*
+ * The floating point condition names and their predicates ([M68KPRM] Table 3-23), in the order of the predicate.
+ */
+static const struct m68k_condition_name m68k_fp_conditions[] = {
+	{ "f",    0 },
+	{ "eq",   1 },
+	{ "ogt",  2 },
+	{ "oge",  3 },
+	{ "olt",  4 },
+	{ "ole",  5 },
+	{ "ogl",  6 },
+	{ "or",   7 },
+	{ "un",   8 },
+	{ "ueq",  9 },
+	{ "ugt",  10 },
+	{ "uge",  11 },
+	{ "ult",  12 },
+	{ "ule",  13 },
+	{ "ne",   14 },
+	{ "t",    15 },
+	{ "sf",   16 },
+	{ "seq",  17 },
+	{ "gt",   18 },
+	{ "ge",   19 },
+	{ "lt",   20 },
+	{ "le",   21 },
+	{ "gl",   22 },
+	{ "gle",  23 },
+	{ "ngle", 24 },
+	{ "ngl",  25 },
+	{ "nle",  26 },
+	{ "nlt",  27 },
+	{ "nge",  28 },
+	{ "ngt",  29 },
+	{ "sne",  30 },
+	{ "st",   31 },
+	{ NULL,   0 }
 };
 
 /*
@@ -385,8 +513,25 @@ static int m68k_register_mask(const struct m68k_asm_operand *operand, uint32_t *
 static int m68k_encode_movem(const struct m68k_asm_inst *inst, struct m68k_encoded *out, const char **message);
 static int m68k_encode_trap(const struct m68k_asm_inst *inst, struct m68k_encoded *out, const char **message);
 static int m68k_encode_noarg(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
+static int m68k_put_fp_immediate(struct m68k_encoded *out, const struct as_expr *expr, enum m68k_size size, const char **message);
+static int m68k_encode_fp_ea(struct m68k_encoded *out, const struct m68k_asm_operand *operand, unsigned allowed, enum m68k_size size, unsigned *field, const char **message);
+static int m68k_fp_choose_size(const struct m68k_asm_inst *inst, enum m68k_size *size, unsigned *code, const char **message);
+static int m68k_check_fp_register(const struct m68k_asm_operand *operand, const char **message);
+static int m68k_encode_fp_source(const struct m68k_asm_inst *inst, const struct m68k_asm_operand *source, unsigned tail, struct m68k_encoded *out, const char **message);
+static int m68k_encode_farith(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
+static int m68k_encode_ftst(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
+static int m68k_encode_fsincos(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
+static int m68k_encode_fmovecr(const struct m68k_asm_inst *inst, struct m68k_encoded *out, const char **message);
+static unsigned m68k_control_select(const struct m68k_asm_operand *operand);
+static int m68k_encode_control_move(const struct m68k_asm_inst *inst, unsigned select, const struct m68k_asm_operand *target, int store, struct m68k_encoded *out, const char **message);
+static int m68k_encode_fmove(const struct m68k_asm_inst *inst, struct m68k_encoded *out, const char **message);
+static int m68k_fmovem_is_list(const struct m68k_asm_operand *operand);
+static int m68k_encode_fmovem(const struct m68k_asm_inst *inst, struct m68k_encoded *out, const char **message);
+static int m68k_encode_fbranch(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
+static int m68k_encode_fscc(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
+static int m68k_encode_fnop(const struct m68k_asm_inst *inst, struct m68k_encoded *out, const char **message);
 static int m68k_fold_mnemonic(const char *mnemonic, char *name, size_t size);
-static int m68k_condition_lookup(const char *name, unsigned *code);
+static int m68k_condition_lookup(const struct m68k_condition_name *table, const char *name, unsigned *code);
 static int m68k_find_form(const char *name, struct m68k_form *form);
 static int m68k_split_mnemonic(const char *text, char *name, size_t capacity, enum m68k_size *size);
 static int m68k_lookup_register(const char *text, size_t length, struct m68k_register_ref *reference);
@@ -404,8 +549,11 @@ static int m68k_format_expression(char *text, size_t size, size_t *used, const s
 static int m68k_format_register(char *text, size_t size, size_t *used, enum m68k_register_kind kind, unsigned number);
 static int m68k_format_index(char *text, size_t size, size_t *used, const struct m68k_asm_operand *operand);
 static int m68k_format_reglist(char *text, size_t size, size_t *used, uint32_t mask);
-static int m68k_format_operand(const struct m68k_asm_operand *operand, unsigned wrap, char *text, size_t size, size_t *used);
-static void m68k_format_size(const struct m68k_asm_inst *inst, const char **suffix, unsigned *bytes);
+static int m68k_format_raw_bits(char *text, size_t size, size_t *used, int64_t value, unsigned raw_bytes);
+static int m68k_format_operand(const struct m68k_asm_operand *operand, unsigned wrap, unsigned raw_bytes, char *text, size_t size, size_t *used);
+static unsigned m68k_fp_raw_bytes(enum m68k_size size);
+static int m68k_format_control_operand(const struct m68k_asm_operand *operand);
+static void m68k_format_size(const struct m68k_asm_inst *inst, const char **suffix, unsigned *bytes, unsigned *raw_bytes);
 static void m68k_size_text(enum m68k_size size, const char **suffix, unsigned *bytes);
 
 
@@ -547,6 +695,42 @@ m68k_encode(
 		status = m68k_encode_noarg(inst, &form, out, &error);
 		break;
 
+	case M68K_FAMILY_FARITH:
+		status = m68k_encode_farith(inst, &form, out, &error);
+		break;
+
+	case M68K_FAMILY_FTST:
+		status = m68k_encode_ftst(inst, &form, out, &error);
+		break;
+
+	case M68K_FAMILY_FMOVE:
+		status = m68k_encode_fmove(inst, out, &error);
+		break;
+
+	case M68K_FAMILY_FMOVECR:
+		status = m68k_encode_fmovecr(inst, out, &error);
+		break;
+
+	case M68K_FAMILY_FSINCOS:
+		status = m68k_encode_fsincos(inst, &form, out, &error);
+		break;
+
+	case M68K_FAMILY_FMOVEM:
+		status = m68k_encode_fmovem(inst, out, &error);
+		break;
+
+	case M68K_FAMILY_FBRANCH:
+		status = m68k_encode_fbranch(inst, &form, out, &error);
+		break;
+
+	case M68K_FAMILY_FSCC:
+		status = m68k_encode_fscc(inst, &form, out, &error);
+		break;
+
+	case M68K_FAMILY_FNOP:
+		status = m68k_encode_fnop(inst, out, &error);
+		break;
+
 	default:
 		break;
 	}
@@ -653,9 +837,12 @@ m68k_parse_operand(
  * Writes the canonical text of an instruction: the mnemonic with its size suffix, a tab, then the operands separated by ", ".
  *
  * The suffix follows the instruction (none for moveq, swap, lea, pea, unlk, jsr, jmp, rts, nop, illegal, trap and the
- * condition sets; always .s, .w or .l for a branch), an immediate value is written as a signed number of the operand
- * size, a branch target is written .+N or .-N (the distance from the start of the instruction), and an expression that
- * holds a symbol is written sym<id> with +N or -N.  Returns 0, or -1 when size is too small.
+ * condition sets and fnop; always .s, .w or .l for a branch), an immediate value is written as a signed number of the
+ * operand size, a branch target is written .+N or .-N (the distance from the start of the instruction), and an
+ * expression that holds a symbol is written sym<id> with +N or -N.  A floating point instruction always has its data
+ * format written (.x when none is given, .l for a control register move), a single or double precision immediate is
+ * written as 0x and the bits of the value, and a list of control registers follows the data registers.  Returns 0, or
+ * -1 when size is too small.
  */
 int
 m68k_format_inst(
@@ -665,6 +852,7 @@ m68k_format_inst(
 {
 	const char *suffix;
 	unsigned bytes;
+	unsigned raw_bytes;
 	size_t used;
 	unsigned index;
 	int status;
@@ -676,7 +864,7 @@ m68k_format_inst(
 	used = 0;
 
 	/* The mnemonic and its size suffix. */
-	m68k_format_size(inst, &suffix, &bytes);
+	m68k_format_size(inst, &suffix, &bytes, &raw_bytes);
 	status = m68k_text_append(text, size, &used, inst->mnemonic);
 	if (status != 0)
 		return -1;
@@ -694,7 +882,7 @@ m68k_format_inst(
 			status = m68k_text_append(text, size, &used, ", ");
 		if (status != 0)
 			return -1;
-		status = m68k_format_operand(&inst->op[index], bytes, text, size, &used);
+		status = m68k_format_operand(&inst->op[index], bytes, raw_bytes, text, size, &used);
 		if (status != 0)
 			return -1;
 	}
@@ -2845,6 +3033,833 @@ m68k_encode_noarg(
 }
 
 /*
+ * Appends the immediate operand of a floating point instruction in the data format of the instruction: 0, or -1 with message set.
+ *
+ * A byte, a word and a long word are integers, written as the immediate value of the integer instructions.  A single
+ * and a double precision value are given as their bits (the value of #0x3f800000 is 1.0): 4 and 8 bytes.  An extended
+ * precision value has 96 bits, which an expression cannot hold, so it is refused.  A symbol is only accepted where
+ * the immediate of the integer instructions accepts one.
+ */
+static int
+m68k_put_fp_immediate(
+	struct m68k_encoded *out,
+	const struct as_expr *expr,
+	enum m68k_size size,
+	const char **message)
+{
+	int status;
+
+	/* A relocation modifier has no meaning on this target. */
+	if (expr->modifier != 0) {
+		*message = "relocation modifier not allowed";
+		return -1;
+	}
+
+	/* The integer formats are the integer immediates. */
+	if (size == M68K_SIZE_B)
+		return m68k_put_immediate(out, expr, 1, message);
+	if (size == M68K_SIZE_W)
+		return m68k_put_immediate(out, expr, 2, message);
+	if (size == M68K_SIZE_L)
+		return m68k_put_immediate(out, expr, 4, message);
+
+	/* The bits of a real number are a number, never a symbol, and an extended number does not fit an expression. */
+	if (size == M68K_SIZE_X) {
+		*message = "an extended precision immediate cannot be written";
+		return -1;
+	}
+	if (m68k_is_symbolic(expr)) {
+		*message = "the bits of a floating point immediate cannot hold a symbol";
+		return -1;
+	}
+
+	/* Single precision: the 32 bits. */
+	if (size == M68K_SIZE_S) {
+		status = m68k_put_immediate(out, expr, 4, message);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Double precision: the 64 bits, the high long word first. */
+	m68k_put_long(out, (uint64_t)expr->value >> 32);
+	m68k_put_long(out, (uint64_t)expr->value);
+
+	/* Succeeded: the immediate is written. */
+	return 0;
+}
+
+/*
+ * Appends the extension words of the effective address of a floating point operand and gives its mode and register field: 0, or -1 with message set.
+ *
+ * size is the data format, which decides how an immediate value is written.  A data register holds only the
+ * formats of one long word or less, so it is refused for the double and extended formats.
+ */
+static int
+m68k_encode_fp_ea(
+	struct m68k_encoded *out,
+	const struct m68k_asm_operand *operand,
+	unsigned allowed,
+	enum m68k_size size,
+	unsigned *field,
+	const char **message)
+{
+	unsigned class_bit;
+	int status;
+
+	/* An immediate value is written in the data format. */
+	class_bit = m68k_operand_class(operand);
+	if (class_bit == M68K_EA_IMM && (allowed & M68K_EA_IMM) != 0) {
+		*field = (M68K_MODE_OTHER << 3) | M68K_REG_IMM;
+		status = m68k_put_fp_immediate(out, &operand->expr, size, message);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A double or an extended number does not fit a data register. */
+	if (size == M68K_SIZE_D || size == M68K_SIZE_X)
+		allowed &= ~M68K_EA_DREG;
+
+	/* The other modes are the modes of the integer instructions. */
+	status = m68k_encode_ea(out, operand, allowed & ~M68K_EA_IMM, 0, field, message);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the address is encoded. */
+	return 0;
+}
+
+/*
+ * Chooses the data format of a floating point instruction: 0 with the size and its code in the source
+ * specifier field, or -1 with message set.
+ *
+ * Values referenced: [M68KPRM] FMOVE, the source specifier field: long 000, single 001, extended 010, word 100,
+ * double 101, byte 110 (packed decimal, 011 and 111, is not written).  A size left out is extended.
+ */
+static int
+m68k_fp_choose_size(
+	const struct m68k_asm_inst *inst,
+	enum m68k_size *size,
+	unsigned *code,
+	const char **message)
+{
+	/* A missing suffix is extended precision. */
+	*size = inst->size;
+	if (*size == M68K_SIZE_NONE)
+		*size = M68K_SIZE_X;
+
+	/* Each format has its code. */
+	switch (*size) {
+	case M68K_SIZE_L:
+		*code = 0;
+		return 0;
+
+	case M68K_SIZE_S:
+		*code = 1;
+		return 0;
+
+	case M68K_SIZE_X:
+		*code = 2;
+		return 0;
+
+	case M68K_SIZE_W:
+		*code = 4;
+		return 0;
+
+	case M68K_SIZE_D:
+		*code = 5;
+		return 0;
+
+	case M68K_SIZE_B:
+		*code = 6;
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* Another suffix is no data format. */
+	*message = "invalid operand size for this instruction";
+	return -1;
+}
+
+/*
+ * Checks that a floating point register operand names fp0 to fp7: 0, or -1 with message set.
+ */
+static int
+m68k_check_fp_register(
+	const struct m68k_asm_operand *operand,
+	const char **message)
+{
+	/* The number is the hardware number. */
+	if (operand->number > 7) {
+		*message = "bad register number";
+		return -1;
+	}
+
+	/* Succeeded: the register is valid. */
+	return 0;
+}
+
+/*
+ * Encodes the words of a floating point operation whose source is a floating point register or an effective address.
+ *
+ * tail is the part of the command word that does not depend on the source: the destination register in bits 9 to
+ * 7 and the operation in bits 6 to 0.  A register source is the field in bits 12 to 10 with R/M 0; an effective
+ * address source sets R/M and gives the data format in bits 12 to 10, and the effective address words follow the command word.
+ *
+ * Values referenced: [M68KPRM] the command word of FABS and the others (Section 8, the instruction format
+ * summary): 0 R/M 0 source-specifier destination-register opmode, in an operation word 1111 001 000 mode register.
+ */
+static int
+m68k_encode_fp_source(
+	const struct m68k_asm_inst *inst,
+	const struct m68k_asm_operand *source,
+	unsigned tail,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	enum m68k_size size;
+	unsigned code;
+	unsigned field;
+	int status;
+
+	/* The operation word is filled in last. */
+	m68k_put_word(out, 0);
+
+	/* A register source: always extended precision, and the effective address field is zero. */
+	if (source->kind == M68K_OPD_FREG) {
+		status = m68k_check_fp_register(source, message);
+		if (status != 0)
+			return -1;
+		if (inst->size != M68K_SIZE_NONE && inst->size != M68K_SIZE_X) {
+			*message = "a register source is extended precision";
+			return -1;
+		}
+		m68k_put_word(out, (source->number << 10) | tail);
+		out->words[0] = 0xF200U;
+		return 0;
+	}
+
+	/* A memory or immediate source: R/M is set and the data format is chosen by the suffix. */
+	status = m68k_fp_choose_size(inst, &size, &code, message);
+	if (status != 0)
+		return -1;
+	m68k_put_word(out, 0x4000U | (code << 10) | tail);
+	status = m68k_encode_fp_ea(out, source, M68K_EA_DATA, size, &field, message);
+	if (status != 0)
+		return -1;
+	out->words[0] = (uint16_t)(0xF200U | field);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes the floating point operations that read a source and write a destination register: fadd, fsqrt, fcmp and the others.
+ *
+ * Two operands, source then destination; an operation that reads and writes the same register (the monadic ones)
+ * may be written with the register once.
+ */
+static int
+m68k_encode_farith(
+	const struct m68k_asm_inst *inst,
+	const struct m68k_form *form,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	const struct m68k_asm_operand *source;
+	unsigned destination;
+	int status;
+
+	/* One register for a monadic operation, else two operands. */
+	source = &inst->op[0];
+	if (inst->operand_count == 1 && (form->flags & M68K_F_FP_MONADIC) != 0 && source->kind == M68K_OPD_FREG) {
+		destination = source->number;
+	} else {
+		status = m68k_check_count(inst, 2, message);
+		if (status != 0)
+			return -1;
+		if (inst->op[1].kind != M68K_OPD_FREG) {
+			*message = "the destination must be a floating point register";
+			return -1;
+		}
+		destination = inst->op[1].number;
+	}
+	if (destination > 7) {
+		*message = "bad register number";
+		return -1;
+	}
+
+	/* The destination register is bits 9 to 7 of the command word, the operation bits 6 to 0. */
+	status = m68k_encode_fp_source(inst, source, (destination << 7) | form->param, out, message);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes ftst: one source, and the destination field of the command word is zero.
+ */
+static int
+m68k_encode_ftst(
+	const struct m68k_asm_inst *inst,
+	const struct m68k_form *form,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	int status;
+
+	/* One operand, the source. */
+	status = m68k_check_count(inst, 1, message);
+	if (status != 0)
+		return -1;
+	status = m68k_encode_fp_source(inst, &inst->op[0], form->param, out, message);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes fsincos: a source, then the cosine register and the sine register written as fpc:fps.
+ *
+ * Values referenced: [M68KPRM] FSINCOS: the destination register field is FPs (the sine) and the opmode is 0110
+ * followed by FPc (the cosine).
+ */
+static int
+m68k_encode_fsincos(
+	const struct m68k_asm_inst *inst,
+	const struct m68k_form *form,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	const struct m68k_asm_operand *pair;
+	int status;
+
+	/* A source and a pair of floating point registers. */
+	status = m68k_check_count(inst, 2, message);
+	if (status != 0)
+		return -1;
+	pair = &inst->op[1];
+	if (pair->kind != M68K_OPD_FPAIR) {
+		*message = "the destination must be two floating point registers";
+		return -1;
+	}
+	if (pair->number > 7 || pair->index_reg > 7) {
+		*message = "bad register number";
+		return -1;
+	}
+	status = m68k_encode_fp_source(inst, &inst->op[0], (pair->index_reg << 7) | form->param | pair->number, out, message);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes fmovecr: the offset of a constant in the coprocessor's ROM, and the destination register.
+ *
+ * Values referenced: [M68KPRM] FMOVECR: the command word is 010 111 destination register and the 7-bit ROM offset.
+ */
+static int
+m68k_encode_fmovecr(
+	const struct m68k_asm_inst *inst,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	const struct m68k_asm_operand *offset;
+	int status;
+
+	/* An immediate offset and a register, extended precision. */
+	status = m68k_check_count(inst, 2, message);
+	if (status != 0)
+		return -1;
+	if (inst->size != M68K_SIZE_NONE && inst->size != M68K_SIZE_X) {
+		*message = "invalid operand size for this instruction";
+		return -1;
+	}
+	offset = &inst->op[0];
+	if (offset->kind != M68K_OPD_IMM || inst->op[1].kind != M68K_OPD_FREG) {
+		*message = "invalid operand for this instruction";
+		return -1;
+	}
+	status = m68k_check_fp_register(&inst->op[1], message);
+	if (status != 0)
+		return -1;
+
+	/* The offset is a number of seven bits. */
+	if (m68k_is_symbolic(&offset->expr) || !m68k_in_range(offset->expr.value, 0, 127)) {
+		*message = "the ROM offset must be a number from 0 to 127";
+		return -1;
+	}
+	m68k_put_word(out, 0xF200U);
+	m68k_put_word(out, 0x5C00U | (inst->op[1].number << 7) | (unsigned)offset->expr.value);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Tells which control register an operand is: 4 for fpcr, 2 for fpsr, 1 for fpiar (the register select field of
+ * the command word, bit 12 to 10), or 0 when it is none of them.
+ */
+static unsigned
+m68k_control_select(
+	const struct m68k_asm_operand *operand)
+{
+	/* The register select field has one bit per register: fpcr, fpsr, fpiar. */
+	if (operand->kind == M68K_OPD_FPCR)
+		return 4;
+	if (operand->kind == M68K_OPD_FPSR)
+		return 2;
+	if (operand->kind == M68K_OPD_FPIAR)
+		return 1;
+
+	/* Another operand is no control register. */
+	return 0;
+}
+
+/*
+ * Encodes the move of one control register to or from an effective address (fmove.l).
+ *
+ * Values referenced: [M68KPRM] FMOVE (system control register): the command word is 10 dr then the register
+ * select field in bits 12 to 10 (100 fpcr, 010 fpsr, 001 fpiar), dr 1 for a move to the effective address.  Every
+ * mode is allowed as the source, the alterable ones as the destination; an address register only for fpiar.
+ */
+static int
+m68k_encode_control_move(
+	const struct m68k_asm_inst *inst,
+	unsigned select,
+	const struct m68k_asm_operand *target,
+	int store,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	unsigned allowed;
+	unsigned field;
+	int status;
+
+	/* The size is a long word. */
+	if (inst->size != M68K_SIZE_NONE && inst->size != M68K_SIZE_L) {
+		*message = "invalid operand size for this instruction";
+		return -1;
+	}
+
+	/* The modes of the effective address. */
+	allowed = M68K_EA_ALL;
+	if (store)
+		allowed = M68K_EA_ALTERABLE;
+	if (select != 1)
+		allowed &= ~M68K_EA_AREG;
+
+	/* The command word comes before the words of the effective address. */
+	m68k_put_word(out, 0);
+	if (store)
+		m68k_put_word(out, 0xA000U | (select << 10));
+	else
+		m68k_put_word(out, 0x8000U | (select << 10));
+	status = m68k_encode_fp_ea(out, target, allowed, M68K_SIZE_L, &field, message);
+	if (status != 0)
+		return -1;
+	out->words[0] = (uint16_t)(0xF200U | field);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes fmove: between floating point registers or from an effective address (an operation with the opmode
+ * 0), from a register to an effective address, and to or from a control register.
+ *
+ * Values referenced: [M68KPRM] FMOVE (register to memory): the command word is 011, the destination format in
+ * bits 12 to 10, the source register in bits 9 to 7 and the k-factor (zero unless packed decimal).
+ */
+static int
+m68k_encode_fmove(
+	const struct m68k_asm_inst *inst,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	static const struct m68k_form move_form = { M68K_FAMILY_FARITH, 0, 0 };
+	enum m68k_size size;
+	unsigned select;
+	unsigned code;
+	unsigned field;
+	int status;
+
+	/* Two operands. */
+	status = m68k_check_count(inst, 2, message);
+	if (status != 0)
+		return -1;
+
+	/* A control register on either side is the control register move. */
+	select = m68k_control_select(&inst->op[0]);
+	if (select != 0)
+		return m68k_encode_control_move(inst, select, &inst->op[1], 1, out, message);
+	select = m68k_control_select(&inst->op[1]);
+	if (select != 0)
+		return m68k_encode_control_move(inst, select, &inst->op[0], 0, out, message);
+
+	/* A source that is not a register, or a register to a register, is the operation with the opmode 0. */
+	if (inst->op[0].kind != M68K_OPD_FREG || inst->op[1].kind == M68K_OPD_FREG)
+		return m68k_encode_farith(inst, &move_form, out, message);
+
+	/* A register to an effective address: the data format is the destination's. */
+	status = m68k_check_fp_register(&inst->op[0], message);
+	if (status != 0)
+		return -1;
+	status = m68k_fp_choose_size(inst, &size, &code, message);
+	if (status != 0)
+		return -1;
+	m68k_put_word(out, 0);
+	m68k_put_word(out, 0x6000U | (code << 10) | (inst->op[0].number << 7));
+	status = m68k_encode_fp_ea(out, &inst->op[1], M68K_EA_DATA_ALTERABLE, size, &field, message);
+	if (status != 0)
+		return -1;
+	out->words[0] = (uint16_t)(0xF200U | field);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Tells whether an operand of fmovem is a list of registers: a list, one floating point register or one control register.
+ */
+static int
+m68k_fmovem_is_list(
+	const struct m68k_asm_operand *operand)
+{
+	unsigned select;
+
+	/* A list or a floating point register. */
+	if (operand->kind == M68K_OPD_REGLIST || operand->kind == M68K_OPD_FREG)
+		return 1;
+
+	/* One control register. */
+	select = m68k_control_select(operand);
+	if (select != 0)
+		return 1;
+
+	/* Another operand is the effective address or the data register of a dynamic list. */
+	return 0;
+}
+
+/*
+ * Encodes fmovem: several floating point data registers or control registers to or from memory.
+ *
+ * The registers are a list written out (the data registers fp0 to fp7, or the control registers), or a data
+ * register that holds the mask when the data registers are moved.  One control register is the control
+ * register move of fmove.
+ *
+ * Values referenced: [M68KPRM] FMOVEM (data registers): the command word is 11 dr then mode (00 static list with
+ * a predecrement address, 01 dynamic list with a predecrement address, 10 static list with a postincrement or a
+ * control address, 11 dynamic list with such an address), 000 and the 8-bit list; the list of a predecrement
+ * address has fp7 in bit 7 and fp0 in bit 0, the other has fp0 in bit 7 and fp7 in bit 0; a dynamic list has the
+ * data register in bits 6 to 4.  FMOVEM (control registers): the command word is 10 dr and the register list in bits 12 to 10
+ * (fpcr, fpsr, fpiar), in this order whatever the mode of the address.
+ */
+static int
+m68k_encode_fmovem(
+	const struct m68k_asm_inst *inst,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	const struct m68k_asm_operand *list;
+	const struct m68k_asm_operand *target;
+	unsigned select;
+	unsigned data;
+	unsigned control;
+	unsigned list_bits;
+	unsigned allowed;
+	unsigned mode;
+	unsigned command;
+	unsigned field;
+	unsigned number;
+	int store;
+	int dynamic;
+	int status;
+
+	/* Two operands: a list of registers and an effective address, in either order. */
+	status = m68k_check_count(inst, 2, message);
+	if (status != 0)
+		return -1;
+	dynamic = 0;
+	if (m68k_fmovem_is_list(&inst->op[0]) && m68k_fmovem_is_list(&inst->op[1])) {
+		*message = "invalid operand for this instruction";
+		return -1;
+	}
+	if (m68k_fmovem_is_list(&inst->op[0])) {
+		store = 1;
+	} else if (m68k_fmovem_is_list(&inst->op[1])) {
+		store = 0;
+	} else if (inst->op[0].kind == M68K_OPD_DREG) {
+		store = 1;
+		dynamic = 1;
+	} else if (inst->op[1].kind == M68K_OPD_DREG) {
+		store = 0;
+		dynamic = 1;
+	} else {
+		*message = "invalid operand for this instruction";
+		return -1;
+	}
+	list = &inst->op[0];
+	target = &inst->op[1];
+	if (!store) {
+		list = &inst->op[1];
+		target = &inst->op[0];
+	}
+
+	/* The registers: bits of the data registers (bit n is fpn) and of the control registers (bit 0 fpcr, 1 fpsr, 2 fpiar). */
+	data = 0;
+	control = 0;
+	if (list->kind == M68K_OPD_REGLIST) {
+		if ((list->reglist & 0xFFFFU) != 0 || (list->reglist >> 27) != 0) {
+			*message = "invalid register list";
+			return -1;
+		}
+		data = (list->reglist >> M68K_REGLIST_FLOAT_SHIFT) & 0xFFU;
+		control = (list->reglist >> M68K_REGLIST_CTRL_SHIFT) & 7U;
+	} else if (list->kind == M68K_OPD_FREG) {
+		status = m68k_check_fp_register(list, message);
+		if (status != 0)
+			return -1;
+		data = 1U << list->number;
+	} else if (!dynamic) {
+		select = m68k_control_select(list);
+		if (select == 4)
+			control = 1;
+		else if (select == 2)
+			control = 2;
+		else
+			control = 4;
+	}
+	if (!dynamic && ((data != 0) == (control != 0))) {
+		*message = "invalid register list";
+		return -1;
+	}
+
+	/* The control registers: the size is a long word, and one register is the control register move. */
+	if (control != 0) {
+		if (control == 1)
+			return m68k_encode_control_move(inst, 4, target, store, out, message);
+		if (control == 2)
+			return m68k_encode_control_move(inst, 2, target, store, out, message);
+		if (control == 4)
+			return m68k_encode_control_move(inst, 1, target, store, out, message);
+		if (inst->size != M68K_SIZE_NONE && inst->size != M68K_SIZE_L) {
+			*message = "invalid operand size for this instruction";
+			return -1;
+		}
+
+		/* Several registers move to and from memory only. */
+		allowed = M68K_EA_MOVEM_LOAD;
+		if (store)
+			allowed = M68K_EA_MOVEM_STORE;
+		command = 0x8000U | ((control & 1U) << 12) | ((control & 2U) << 10) | ((control & 4U) << 8);
+		if (store)
+			command |= 0x2000U;
+		m68k_put_word(out, 0);
+		m68k_put_word(out, command);
+		status = m68k_encode_fp_ea(out, target, allowed, M68K_SIZE_L, &field, message);
+		if (status != 0)
+			return -1;
+		out->words[0] = (uint16_t)(0xF200U | field);
+		return 0;
+	}
+
+	/* The data registers are extended precision. */
+	if (inst->size != M68K_SIZE_NONE && inst->size != M68K_SIZE_X) {
+		*message = "invalid operand size for this instruction";
+		return -1;
+	}
+	allowed = M68K_EA_MOVEM_LOAD;
+	if (store)
+		allowed = M68K_EA_MOVEM_STORE;
+
+	/* A predecrement address has the list reversed; a dynamic list names a data register. */
+	mode = 2;
+	if (target->kind == M68K_OPD_PREDEC)
+		mode = 0;
+	if (dynamic)
+		mode |= 1U;
+	list_bits = 0;
+	if (dynamic) {
+		if (list->number > 7) {
+			*message = "bad register number";
+			return -1;
+		}
+		list_bits = list->number << 4;
+	} else if (mode == 0) {
+		list_bits = data;
+	} else {
+		for (number = 0;
+		     number < 8;
+		     number++) {
+			if ((data & (1U << number)) != 0)
+				list_bits |= 0x80U >> number;
+		}
+	}
+	command = 0xC000U | (mode << 11) | list_bits;
+	if (store)
+		command |= 0x2000U;
+	m68k_put_word(out, 0);
+	m68k_put_word(out, command);
+	status = m68k_encode_fp_ea(out, target, allowed, M68K_SIZE_X, &field, message);
+	if (status != 0)
+		return -1;
+	out->words[0] = (uint16_t)(0xF200U | field);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes fbcc: 1111 001 01 s and the 6-bit predicate, then a 16-bit displacement (s = 0) or a 32-bit one (s = 1).
+ *
+ * The program counter is the address of the instruction plus 2, as for bcc.  A target that holds a symbol is a
+ * PC-relative fixup; a constant target is the distance from the start of the instruction.  There is no 8-bit form.
+ *
+ * Values referenced: [M68KPRM] FBcc, the instruction format and Table 3-23 for the predicates.
+ */
+static int
+m68k_encode_fbranch(
+	const struct m68k_asm_inst *inst,
+	const struct m68k_form *form,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	const struct m68k_asm_operand *target;
+	int64_t displacement;
+	int direct;
+	int status;
+
+	/* One operand, a target expression. */
+	status = m68k_check_count(inst, 1, message);
+	if (status != 0)
+		return -1;
+	target = &inst->op[0];
+	if (target->kind != M68K_OPD_TARGET && target->kind != M68K_OPD_ABS_L) {
+		*message = "the operand of a branch must be a target";
+		return -1;
+	}
+	if (target->expr.modifier != 0) {
+		*message = "relocation modifier not allowed";
+		return -1;
+	}
+	if (inst->size != M68K_SIZE_NONE && inst->size != M68K_SIZE_W && inst->size != M68K_SIZE_L) {
+		*message = "invalid operand size for this instruction";
+		return -1;
+	}
+
+	/* A constant TARGET is a distance from the start of the instruction: the displacement is that less 2. */
+	direct = 0;
+	displacement = 0;
+	if (target->kind == M68K_OPD_TARGET && !m68k_is_symbolic(&target->expr)) {
+		direct = 1;
+		displacement = target->expr.value - 2;
+	}
+
+	/* The 32-bit form. */
+	if (inst->size == M68K_SIZE_L) {
+		m68k_put_word(out, 0xF2C0U | form->param);
+		if (direct) {
+			if (!m68k_in_range(displacement, -2147483647 - 1, 2147483647)) {
+				*message = "branch displacement out of range";
+				return -1;
+			}
+			m68k_put_long(out, (uint64_t)displacement);
+			return 0;
+		}
+		m68k_add_fixup(out, 2, 4, 1, M68K_RELOC_PC32, &target->expr, 0);
+		m68k_put_long(out, 0);
+		return 0;
+	}
+
+	/* The 16-bit form, the default. */
+	m68k_put_word(out, 0xF280U | form->param);
+	if (direct) {
+		if (!m68k_in_range(displacement, -32768, 32767)) {
+			*message = "branch displacement out of range";
+			return -1;
+		}
+		m68k_put_word(out, (unsigned)(displacement & 0xFFFF));
+		return 0;
+	}
+	m68k_add_fixup(out, 2, 2, 1, M68K_RELOC_PC16, &target->expr, 0);
+	m68k_put_word(out, 0);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes fscc: 1111 001 001 and the effective address, then the command word with the 6-bit predicate; the
+ * effective address words follow.  The destination is a byte, a data alterable place.
+ *
+ * Values referenced: [M68KPRM] FScc, the instruction format.
+ */
+static int
+m68k_encode_fscc(
+	const struct m68k_asm_inst *inst,
+	const struct m68k_form *form,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	unsigned field;
+	int status;
+
+	/* One operand, a byte. */
+	status = m68k_check_count(inst, 1, message);
+	if (status != 0)
+		return -1;
+	if (inst->size != M68K_SIZE_NONE && inst->size != M68K_SIZE_B) {
+		*message = "invalid operand size for this instruction";
+		return -1;
+	}
+	m68k_put_word(out, 0);
+	m68k_put_word(out, form->param);
+	status = m68k_encode_ea(out, &inst->op[0], M68K_EA_DATA_ALTERABLE, 1, &field, message);
+	if (status != 0)
+		return -1;
+	out->words[0] = (uint16_t)(0xF240U | field);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Encodes fnop: F280 0000, which is fbf with a zero displacement ([M68KPRM] FNOP).
+ */
+static int
+m68k_encode_fnop(
+	const struct m68k_asm_inst *inst,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	int status;
+
+	/* No operand and no size. */
+	status = m68k_check_count(inst, 0, message);
+	if (status != 0)
+		return -1;
+	if (inst->size != M68K_SIZE_NONE) {
+		*message = "invalid operand size for this instruction";
+		return -1;
+	}
+	m68k_put_word(out, 0xF280U);
+	m68k_put_word(out, 0);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
  * Folds a mnemonic to lower case into a buffer: 0, or -1 when it does not fit.
  */
 static int
@@ -2874,10 +3889,11 @@ m68k_fold_mnemonic(
 }
 
 /*
- * Finds the code of a condition name, 1 when found and 0 when not.
+ * Finds the code of a condition name in a table of the integer or the floating point conditions, 1 when found and 0 when not.
  */
 static int
 m68k_condition_lookup(
+	const struct m68k_condition_name *table,
 	const char *name,
 	unsigned *code)
 {
@@ -2885,7 +3901,7 @@ m68k_condition_lookup(
 	int different;
 
 	/* Compares the name with each condition. */
-	for (entry = m68k_conditions;
+	for (entry = table;
 	     entry->name != NULL;
 	     entry++) {
 		different = strcmp(entry->name, name);
@@ -2902,7 +3918,8 @@ m68k_condition_lookup(
 /*
  * Resolves a lower case mnemonic to its form: 1 when the encoder knows it, 0 when not.
  *
- * The condition families are resolved here: b and a condition name (cond 2 to 15; bra and bsr are in the table), s and a condition name.
+ * The condition families are resolved here: b and a condition name (cond 2 to 15; bra and bsr are in the table), s and a condition name,
+ * and fb and fs and a floating point condition name.
  */
 static int
 m68k_find_form(
@@ -2929,7 +3946,7 @@ m68k_find_form(
 
 	/* A conditional branch: b and a condition other than t and f, whose codes are bra and bsr. */
 	if (name[0] == 'b') {
-		found = m68k_condition_lookup(name + 1, &code);
+		found = m68k_condition_lookup(m68k_conditions, name + 1, &code);
 		if (found && code >= 2) {
 			form->family = M68K_FAMILY_BRANCH;
 			form->param = code;
@@ -2941,9 +3958,22 @@ m68k_find_form(
 
 	/* A condition set: s and any condition. */
 	if (name[0] == 's') {
-		found = m68k_condition_lookup(name + 1, &code);
+		found = m68k_condition_lookup(m68k_conditions, name + 1, &code);
 		if (found) {
 			form->family = M68K_FAMILY_SCC;
+			form->param = code;
+			form->flags = 0;
+			return 1;
+		}
+	}
+
+	/* A floating point branch or set: fb or fs and a floating point condition name. */
+	if (name[0] == 'f' && (name[1] == 'b' || name[1] == 's')) {
+		found = m68k_condition_lookup(m68k_fp_conditions, name + 2, &code);
+		if (found) {
+			form->family = M68K_FAMILY_FBRANCH;
+			if (name[1] == 's')
+				form->family = M68K_FAMILY_FSCC;
 			form->param = code;
 			form->flags = 0;
 			return 1;
@@ -3006,7 +4036,7 @@ m68k_split_mnemonic(
 }
 
 /*
- * Finds the register a name stands for (d0 to d7, a0 to a7, sp, fp, fp0 to fp7, fpcr, pc), in either case: 1 when found, 0 when not.
+ * Finds the register a name stands for (d0 to d7, a0 to a7, sp, fp, fp0 to fp7, fpcr, fpsr, fpiar, pc), in either case: 1 when found, 0 when not.
  *
  * "fp" is the frame pointer, the address register a6.
  */
@@ -3071,13 +4101,27 @@ m68k_lookup_register(
 		return 1;
 	}
 
-	/* The floating point control register and the program counter. */
+	/* The floating point control, status and instruction address registers, numbered as the bits of a register list. */
 	different = strcmp(name, "fpcr");
 	if (different == 0) {
 		reference->kind = M68K_RK_FPCR;
 		reference->number = 0;
 		return 1;
 	}
+	different = strcmp(name, "fpsr");
+	if (different == 0) {
+		reference->kind = M68K_RK_FPSR;
+		reference->number = 1;
+		return 1;
+	}
+	different = strcmp(name, "fpiar");
+	if (different == 0) {
+		reference->kind = M68K_RK_FPIAR;
+		reference->number = 2;
+		return 1;
+	}
+
+	/* The program counter. */
 	different = strcmp(name, "pc");
 	if (different == 0) {
 		reference->kind = M68K_RK_PC;
@@ -3159,28 +4203,32 @@ m68k_parse_reglist(
 	low = *first;
 	mask = 0;
 	for (;;) {
-		if (low.kind != M68K_RK_DATA && low.kind != M68K_RK_ADDRESS && low.kind != M68K_RK_FLOAT) {
+		if (low.kind != M68K_RK_DATA && low.kind != M68K_RK_ADDRESS && low.kind != M68K_RK_FLOAT &&
+		    low.kind != M68K_RK_FPCR && low.kind != M68K_RK_FPSR && low.kind != M68K_RK_FPIAR) {
 			zc_error(as_diag(ctx), as_location(ctx), "invalid register in a register list");
 			return -1;
 		}
 
-		/* A range goes on to a register of the same file with a number that is not lower. */
+		/* A range goes on to a register of the same file with a number that is not lower; a control register has no range. */
 		high = low;
 		accepted = as_lex_accept(lex, '-');
 		if (accepted) {
 			found = m68k_try_register(lex, &high);
-			if (!found || high.kind != low.kind || high.number < low.number) {
+			if (!found || high.kind != low.kind || high.number < low.number ||
+			    low.kind == M68K_RK_FPCR || low.kind == M68K_RK_FPSR || low.kind == M68K_RK_FPIAR) {
 				zc_error(as_diag(ctx), as_location(ctx), "bad register range");
 				return -1;
 			}
 		}
 
-		/* Sets the bits of the range: d0-d7 are bits 0 to 7, a0-a7 8 to 15, fp0-fp7 16 to 23. */
+		/* Sets the bits of the range: d0-d7 are bits 0 to 7, a0-a7 8 to 15, fp0-fp7 16 to 23, fpcr, fpsr and fpiar 24 to 26. */
 		shift = M68K_REGLIST_DATA_SHIFT;
 		if (low.kind == M68K_RK_ADDRESS)
 			shift = M68K_REGLIST_ADDR_SHIFT;
 		else if (low.kind == M68K_RK_FLOAT)
 			shift = M68K_REGLIST_FLOAT_SHIFT;
+		else if (low.kind != M68K_RK_DATA)
+			shift = M68K_REGLIST_CTRL_SHIFT;
 		for (number = low.number;
 		     number <= high.number;
 		     number++)
@@ -3232,6 +4280,16 @@ m68k_parse_register_operand(
 		}
 	}
 
+	/* A '/' after a control register makes a list of control registers. */
+	if (reference->kind == M68K_RK_FPCR || reference->kind == M68K_RK_FPSR || reference->kind == M68K_RK_FPIAR) {
+		if (token.kind == AS_TOK_PUNCT && token.punct == '/') {
+			status = m68k_parse_reglist(ctx, lex, reference, operand);
+			if (status != 0)
+				return -1;
+			return 0;
+		}
+	}
+
 	/* A ':' after a data register makes a register pair. */
 	if (reference->kind == M68K_RK_DATA) {
 		accepted = as_lex_accept(lex, ':');
@@ -3242,6 +4300,22 @@ m68k_parse_register_operand(
 				return -1;
 			}
 			operand->kind = M68K_OPD_DPAIR;
+			operand->number = reference->number;
+			operand->index_reg = second.number;
+			return 0;
+		}
+	}
+
+	/* A ':' after a floating point register makes the pair of fsincos. */
+	if (reference->kind == M68K_RK_FLOAT) {
+		accepted = as_lex_accept(lex, ':');
+		if (accepted) {
+			found = m68k_try_register(lex, &second);
+			if (!found || second.kind != M68K_RK_FLOAT) {
+				zc_error(as_diag(ctx), as_location(ctx), "expected a floating point register after ':'");
+				return -1;
+			}
+			operand->kind = M68K_OPD_FPAIR;
 			operand->number = reference->number;
 			operand->index_reg = second.number;
 			return 0;
@@ -3265,6 +4339,16 @@ m68k_parse_register_operand(
 
 	case M68K_RK_FPCR:
 		operand->kind = M68K_OPD_FPCR;
+		return 0;
+
+	case M68K_RK_FPSR:
+		operand->kind = M68K_OPD_FPSR;
+		operand->number = 0;
+		return 0;
+
+	case M68K_RK_FPIAR:
+		operand->kind = M68K_OPD_FPIAR;
+		operand->number = 0;
 		return 0;
 
 	default:
@@ -3679,7 +4763,7 @@ m68k_format_expression(
 }
 
 /*
- * Appends a register as the canonical text writes it: %d3, %a2, %sp, %fp1.
+ * Appends a register as the canonical text writes it: %d3, %a2, %sp, %fp1, %fpcr.
  */
 static int
 m68k_format_register(
@@ -3704,6 +4788,10 @@ m68k_format_register(
 		sprintf(name, "%%fp%u", number);
 	} else if (kind == M68K_RK_FPCR) {
 		sprintf(name, "%%fpcr");
+	} else if (kind == M68K_RK_FPSR) {
+		sprintf(name, "%%fpsr");
+	} else if (kind == M68K_RK_FPIAR) {
+		sprintf(name, "%%fpiar");
 	} else {
 		sprintf(name, "%%pc");
 	}
@@ -3751,7 +4839,7 @@ m68k_format_index(
 }
 
 /*
- * Appends a register list: ranges of two or more neighbours of one file, separated by '/'.
+ * Appends a register list: ranges of two or more neighbours of one file, separated by '/'; the control registers come last, each alone.
  */
 static int
 m68k_format_reglist(
@@ -3816,18 +4904,76 @@ m68k_format_reglist(
 		}
 	}
 
+	/* The control registers follow, each written alone in the order fpcr, fpsr, fpiar. */
+	for (number = 0;
+	     number < 3;
+	     number++) {
+		if ((mask & ((uint32_t)1 << (M68K_REGLIST_CTRL_SHIFT + number))) == 0)
+			continue;
+		if (!first) {
+			status = m68k_text_append(text, size, used, "/");
+			if (status != 0)
+				return -1;
+		}
+		first = 0;
+		kind = M68K_RK_FPCR;
+		if (number == 1)
+			kind = M68K_RK_FPSR;
+		else if (number == 2)
+			kind = M68K_RK_FPIAR;
+		status = m68k_format_register(text, size, used, kind, 0);
+		if (status != 0)
+			return -1;
+	}
+
 	/* Succeeded: the list is in the text. */
 	return 0;
 }
 
 /*
+ * Appends the bits of a floating point immediate as 0x and lower case hex digits: 8 digits for single precision, 16 for
+ * double and 24 for extended (an expression holds 64 bits, so the high digits of an extended value are 0).
+ */
+static int
+m68k_format_raw_bits(
+	char *text,
+	size_t size,
+	size_t *used,
+	int64_t value,
+	unsigned raw_bytes)
+{
+	char digits[40];
+	unsigned long high;
+	unsigned long low;
+	int status;
+
+	/* The value as two halves of 32 bits, so that no type wider than long is formatted. */
+	high = (unsigned long)(((uint64_t)value >> 32) & 0xFFFFFFFFUL);
+	low = (unsigned long)((uint64_t)value & 0xFFFFFFFFUL);
+	if (raw_bytes == 4)
+		sprintf(digits, "0x%08lx", low);
+	else if (raw_bytes == 8)
+		sprintf(digits, "0x%08lx%08lx", high, low);
+	else
+		sprintf(digits, "0x00000000%08lx%08lx", high, low);
+	status = m68k_text_append(text, size, used, digits);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the bits are in the text. */
+	return 0;
+}
+
+/*
  * Appends one operand in its canonical text.  wrap is the operand size in bytes that an immediate, a 16-bit or a
- * 32-bit address is read as a signed number of; 0 leaves a number as it is.
+ * 32-bit address is read as a signed number of; 0 leaves a number as it is.  raw_bytes is the size of a floating
+ * point immediate that is written as its bits (4, 8 or 12 bytes), and 0 for any other immediate.
  */
 static int
 m68k_format_operand(
 	const struct m68k_asm_operand *operand,
 	unsigned wrap,
+	unsigned raw_bytes,
 	char *text,
 	size_t size,
 	size_t *used)
@@ -3850,6 +4996,24 @@ m68k_format_operand(
 	case M68K_OPD_FPCR:
 		return m68k_format_register(text, size, used, M68K_RK_FPCR, 0);
 
+	case M68K_OPD_FPSR:
+		return m68k_format_register(text, size, used, M68K_RK_FPSR, 0);
+
+	case M68K_OPD_FPIAR:
+		return m68k_format_register(text, size, used, M68K_RK_FPIAR, 0);
+
+	case M68K_OPD_FPAIR:
+		status = m68k_format_register(text, size, used, M68K_RK_FLOAT, operand->number);
+		if (status != 0)
+			return -1;
+		status = m68k_text_append(text, size, used, ":");
+		if (status != 0)
+			return -1;
+		status = m68k_format_register(text, size, used, M68K_RK_FLOAT, operand->index_reg);
+		if (status != 0)
+			return -1;
+		return 0;
+
 	case M68K_OPD_DPAIR:
 		status = m68k_format_register(text, size, used, M68K_RK_DATA, operand->number);
 		if (status != 0)
@@ -3866,6 +5030,12 @@ m68k_format_operand(
 		status = m68k_text_append(text, size, used, "#");
 		if (status != 0)
 			return -1;
+		if (raw_bytes != 0) {
+			status = m68k_format_raw_bits(text, size, used, operand->expr.value, raw_bytes);
+			if (status != 0)
+				return -1;
+			return 0;
+		}
 		status = m68k_format_expression(text, size, used, &operand->expr, wrap);
 		if (status != 0)
 			return -1;
@@ -3982,23 +5152,27 @@ m68k_format_operand(
 
 /*
  * Finds how the canonical text writes the size of an instruction: the suffix (".l" or "", always one for a branch) and
- * the size in bytes that its immediate values are read as (0 when it has none).
+ * the size in bytes that its immediate values are read as (0 when it has none), and the size of a floating point
+ * immediate written as bits (0 when it is written as a number).
  */
 static void
 m68k_format_size(
 	const struct m68k_asm_inst *inst,
 	const char **suffix,
-	unsigned *bytes)
+	unsigned *bytes,
+	unsigned *raw_bytes)
 {
 	struct m68k_form form;
 	char name[M68K_MNEMONIC_SIZE];
 	enum m68k_size size;
+	unsigned index;
 	int found;
 	int status;
 
 	/* An instruction the encoder does not know keeps the suffix it was given. */
 	*suffix = "";
 	*bytes = 0;
+	*raw_bytes = 0;
 	size = inst->size;
 	status = m68k_fold_mnemonic(inst->mnemonic, name, sizeof(name));
 	found = 0;
@@ -4048,6 +5222,35 @@ m68k_format_size(
 		m68k_size_text(size, suffix, bytes);
 		return;
 
+	case M68K_FAMILY_FARITH:
+	case M68K_FAMILY_FTST:
+	case M68K_FAMILY_FSINCOS:
+		if (size == M68K_SIZE_NONE)
+			size = M68K_SIZE_X;
+		m68k_size_text(size, suffix, bytes);
+		*raw_bytes = m68k_fp_raw_bytes(size);
+		return;
+
+	case M68K_FAMILY_FMOVECR:
+		*suffix = ".x";
+		return;
+
+	case M68K_FAMILY_FMOVE:
+	case M68K_FAMILY_FMOVEM:
+		if (size == M68K_SIZE_NONE) {
+			size = M68K_SIZE_X;
+			for (index = 0;
+			     index < inst->operand_count;
+			     index++) {
+				if (m68k_format_control_operand(&inst->op[index]))
+					size = M68K_SIZE_L;
+			}
+		}
+		m68k_size_text(size, suffix, bytes);
+		*raw_bytes = m68k_fp_raw_bytes(size);
+		return;
+
+	case M68K_FAMILY_FBRANCH:
 	case M68K_FAMILY_BRANCH:
 		if (size == M68K_SIZE_B || size == M68K_SIZE_S) {
 			*suffix = ".s";
@@ -4063,6 +5266,45 @@ m68k_format_size(
 	}
 
 	/* The other instructions are written without a suffix. */
+}
+
+/*
+ * Gives the size in bytes of a floating point immediate written as bits: 4 for single, 8 for double, 12 for extended,
+ * and 0 for the integer sizes and no size.
+ */
+static unsigned
+m68k_fp_raw_bytes(
+	enum m68k_size size)
+{
+	/* The sizes of the real formats. */
+	if (size == M68K_SIZE_S)
+		return 4;
+	if (size == M68K_SIZE_D)
+		return 8;
+	if (size == M68K_SIZE_X)
+		return 12;
+
+	/* An integer size is written as a number. */
+	return 0;
+}
+
+/*
+ * Tells whether an operand holds a floating point control register: the register itself or a list that has one.
+ */
+static int
+m68k_format_control_operand(
+	const struct m68k_asm_operand *operand)
+{
+	/* One control register. */
+	if (operand->kind == M68K_OPD_FPCR || operand->kind == M68K_OPD_FPSR || operand->kind == M68K_OPD_FPIAR)
+		return 1;
+
+	/* A list with a control register in it. */
+	if (operand->kind == M68K_OPD_REGLIST && ((operand->reglist >> M68K_REGLIST_CTRL_SHIFT) & 7U) != 0)
+		return 1;
+
+	/* Any other operand. */
+	return 0;
 }
 
 /*
