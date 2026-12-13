@@ -2528,6 +2528,7 @@ tcp_timer_run(
 		 */
 		oldest->retransmitted = 1;
 		oldest->sent_us = tcp_now_us();
+		oldest->tx_order = ++endpoint->tcp.send_order;
 		tcp_rate_sent_locked(endpoint, oldest);
 
 		/*
@@ -7510,6 +7511,7 @@ tcp_sack_resend(
 		flags = chosen->flags;
 		chosen->retransmitted = 1;
 		chosen->sent_us = tcp_now_us();
+		chosen->tx_order = ++endpoint->tcp.send_order;
 		tcp_rate_sent_locked(endpoint, chosen);
 
 		spin_unlock_irqrestore(&socket->lock, irq);
@@ -10341,6 +10343,7 @@ tcp_mark_sent_locked(
 	/* When it goes, and whether it went before (a resend after a rewind gives no sample: Karn); it is not lost now. */
 	now_us = tcp_now_us();
 	entry->sent_us = now_us;
+	entry->tx_order = ++endpoint->tcp.send_order;
 	entry->lost = 0;
 	if (entry->rewound != 0)
 		entry->retransmitted = 1;
@@ -17525,6 +17528,7 @@ tcp_tlp_take_locked(
 	/* A segment sent again gives no round-trip sample (Karn); this is its latest sending. */
 	last->retransmitted = 1;
 	last->sent_us = tcp_now_us();
+	last->tx_order = ++endpoint->tcp.send_order;
 	tcp_rate_sent_locked(endpoint, last);
 
 	/* The probe is out until an acknowledgement tells what became of it. */
@@ -18263,6 +18267,18 @@ tcp_sack_oldest_lost_locked(
  * delivered, the highest end delivered (RACK.fack), and a reordering when a
  * segment never resent is delivered below it.  The caller holds the socket
  * lock.
+ *
+ * Of two segments sent at the same microsecond, the later is the one with
+ * the larger send number (tx_order), not the larger sequence number.
+ *
+ * Procedure referenced: RFC 8985 section 6.2 (RACK_sent_after, which breaks
+ * a tie of send times by end sequence number); Linux 7.2
+ * net/ipv4/tcp_recovery.c (tcp_skb_sent_after, the same tie-break).  The
+ * tie-break by sequence assumes that segments sent at one time go in
+ * sequence order, which a resend (the lowest sequence, sent after newer
+ * data in the same microsecond) breaks; the send number is the true order,
+ * so it gives the RFC's result where the assumption holds and the right one
+ * where it does not.
  */
 static void
 tcp_rack_note_delivered_locked(
@@ -18293,7 +18309,7 @@ tcp_rack_note_delivered_locked(
 	if (newer)
 		endpoint->tcp.rack_fack = end;
 
-	/* The most recently sent of the ones delivered (ties by sequence). */
+	/* The most recently sent of the ones delivered (ties by send number). */
 	later = (int32_t)(entry->sent_us - endpoint->tcp.delivered_xmit_us);
 	newer = 0;
 	if (endpoint->tcp.delivered_valid == 0) {
@@ -18301,13 +18317,14 @@ tcp_rack_note_delivered_locked(
 	} else if (later > 0) {
 		newer = 1;
 	} else if (later == 0) {
-		newer = tcp_sequence_before(endpoint->tcp.delivered_end, end);
+		newer = (int32_t)(entry->tx_order - endpoint->tcp.delivered_order) > 0;
 	}
 
 	/* A segment newer than the last delivered moves the delivered mark forward. */
 	if (newer) {
 		endpoint->tcp.delivered_xmit_us = entry->sent_us;
 		endpoint->tcp.delivered_end = end;
+		endpoint->tcp.delivered_order = entry->tx_order;
 		endpoint->tcp.delivered_retransmitted = entry->retransmitted;
 		endpoint->tcp.delivered_valid = 1;
 	}
@@ -18378,12 +18395,13 @@ tcp_rack_detect_locked(
 			if (endpoint->tcp.rack_valid == 0 || later > 0)
 				newer = 1;
 			else if (later == 0)
-				newer = tcp_sequence_before(endpoint->tcp.rack_end, endpoint->tcp.delivered_end);
+				newer = (int32_t)(endpoint->tcp.delivered_order - endpoint->tcp.rack_order) > 0;
 
 			/* Keeps the delivery that was sent last. */
 			if (newer) {
 				endpoint->tcp.rack_xmit_us = endpoint->tcp.delivered_xmit_us;
 				endpoint->tcp.rack_end = endpoint->tcp.delivered_end;
+				endpoint->tcp.rack_order = endpoint->tcp.delivered_order;
 			}
 
 			/* RACK now has a delivered segment to measure against. */
@@ -18430,7 +18448,7 @@ tcp_rack_detect_locked(
 			continue;
 
 		/*
-		 * Only one sent before RACK.xmit_ts (ties by sequence).  Outside
+		 * Only one sent before RACK.xmit_ts (ties by send number).  Outside
 		 * a recovery the segments never resent went in sequence order, so
 		 * the first of them sent later ends the search.
 		 */
@@ -18442,10 +18460,9 @@ tcp_rack_detect_locked(
 			continue;
 		}
 
-		/* Segments sent at the same moment compare by sequence. */
+		/* Segments sent at the same moment compare by send number; one sent with or after RACK.xmit_ts's is not older. */
 		if (later == 0) {
-			newer = tcp_sequence_before(endpoint->tcp.rack_end, entry->sequence + entry->advance);
-			if (newer || entry->sequence + entry->advance == endpoint->tcp.rack_end)
+			if ((int32_t)(entry->tx_order - endpoint->tcp.rack_order) >= 0)
 				continue;
 		}
 
