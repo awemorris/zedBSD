@@ -9680,8 +9680,8 @@ tcp_retire_acknowledged(
 	 * duplicates in a row start over.  With SACK and RACK on the new
 	 * oldest segment goes at once only when RACK has marked it lost
 	 * (otherwise RACK marks it, and the resend follows then): RFC 8985
-	 * section 9.2 keeps RFC 6675's rules, and NewReno's guess that the
-	 * next hole is lost, out of a connection that RACK serves.
+	 * section 9.2 rules RFC 6675's algorithm out beside RACK-TLP, and
+	 * NewReno's guess that the next hole is lost is not RACK's mark.
 	 */
 	recovering = 0;
 	if (endpoint->tcp.recovery != 0)
@@ -18447,7 +18447,8 @@ tcp_sack_oldest_lost_locked(
  *
  * Procedure referenced: RFC 8985 section 6.2 (RACK_sent_after, which breaks
  * a tie of send times by end sequence number); Linux 7.2
- * net/ipv4/tcp_recovery.c (tcp_skb_sent_after, the same tie-break).  The
+ * include/net/tcp.h (tcp_skb_sent_after, which net/ipv4/tcp_recovery.c
+ * uses for the same tie-break).  The
  * tie-break by sequence assumes that segments sent at one time go in
  * sequence order, which a resend (the lowest sequence, sent after newer
  * data in the same microsecond) breaks; the send number is the true order,
