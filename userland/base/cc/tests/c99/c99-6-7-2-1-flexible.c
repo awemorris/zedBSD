@@ -211,6 +211,7 @@ check_standard_example(void)
 		sum += large->values[i];
 	C99_CHECK(sum == 32.0);
 	C99_CHECK(large->values[7] == 7.5);
+	C99_CHECK(large->count == 8);
 
 	/* 6.7.2.1p20: with 46 bytes after the structure, the member behaves as an array of five doubles. */
 	small = malloc(sizeof(struct wide) + 46);
@@ -312,6 +313,7 @@ check_array_of_structures(void)
 		list->items[i].id = 100 + i;
 		list->items[i].tag = (char)('a' + i);
 	}
+	C99_CHECK(list->count == 3);
 	C99_CHECK(list->items[0].id == 100);
 	C99_CHECK(list->items[2].id == 102);
 	C99_CHECK(list->items[1].tag == 'b');

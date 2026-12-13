@@ -136,6 +136,7 @@ check_arrays(void)
 	const char *names[] = { [BLUE] = "blue", [RED] = "red", [GREEN] = "green" };
 
 	/* 6.7.8p17: a designation starts the next initializer at the named element, and the others are zero. */
+	C99_CHECK(sizeof(a) == 6 * sizeof(int));
 	C99_CHECK(a[0] == 0);
 	C99_CHECK(a[1] == 0);
 	C99_CHECK(a[2] == 15);
@@ -163,6 +164,8 @@ check_arrays(void)
 	C99_CHECK(back[2] == 1);
 
 	/* 6.7.8p19: a later initializer for the same element overrides the earlier one. */
+	C99_CHECK(sizeof(over) == 3 * sizeof(int));
+	C99_CHECK(sizeof(again) == 2 * sizeof(int));
 	C99_CHECK(over[0] == 1);
 	C99_CHECK(over[1] == 20);
 	C99_CHECK(over[2] == 3);
@@ -176,6 +179,7 @@ check_arrays(void)
 	C99_CHECK(computed[3] == 0);
 
 	/* 6.7.8p1: the list may end with a comma after a designated initializer. */
+	C99_CHECK(sizeof(trailing) == 3 * sizeof(int));
 	C99_CHECK(trailing[0] == 0);
 	C99_CHECK(trailing[1] == 6);
 	C99_CHECK(trailing[2] == 0);
@@ -194,6 +198,11 @@ check_both_ends(void)
 	int wide[12] = { 1, 3, 5, 7, 9, [12 - 5] = 8, 6, 4, 2, 0 };
 	int exact[10] = { 1, 3, 5, 7, 9, [10 - 5] = 8, 6, 4, 2, 0 };
 	int narrow[8] = { 1, 3, 5, 7, 9, [8 - 5] = 8, 6, 4, 2, 0 };
+
+	/* 6.7.8 example 12: the sizes are the ones declared. */
+	C99_CHECK(sizeof(wide) == 12 * sizeof(int));
+	C99_CHECK(sizeof(exact) == 10 * sizeof(int));
+	C99_CHECK(sizeof(narrow) == 8 * sizeof(int));
 
 	/* 6.7.8 example 12: when the array is longer than ten, there are zero-valued elements in the middle. */
 	C99_CHECK(wide[0] == 1);
@@ -234,6 +243,10 @@ check_nested_arrays(void)
 	struct point points[] = { [2].x = 5 };
 
 	/* 6.7.8p18: a designator list may name an element of an element, and a braced list fills a whole row. */
+	C99_CHECK(sizeof(m) == 2 * 3 * sizeof(int));
+	C99_CHECK(sizeof(m2) == 2 * 2 * sizeof(int));
+	C99_CHECK(sizeof(text) == 8);
+	C99_CHECK(sizeof(words) == 3 * 4);
 	C99_CHECK(m[0][0] == 0);
 	C99_CHECK(m[0][1] == 0);
 	C99_CHECK(m[0][2] == 4);

@@ -165,6 +165,8 @@ check_date_and_time(void)
 
 	/* 6.10.8p1: the date and the time are those of the translation of the unit, so every use gives the same text. */
 	C99_CHECK(same_text(date, top_date));
+	C99_CHECK(!same_text(date, "Xxx  1 1900"));
+	C99_CHECK(!same_text(time_text, "99:99:99"));
 	C99_CHECK(same_text(time_text, top_time));
 	C99_CHECK(text_length(top_date) == 11);
 	C99_CHECK(text_length(top_time) == 8);
@@ -192,6 +194,8 @@ check_line_and_file(void)
 
 	/* Implementation: the name is the path given to the compiler, which ends with the name of this file. */
 	C99_CHECK(ends_with(name, "c99-6-10-8-predefined.c"));
+	C99_CHECK(!ends_with(name, "c99-6-10-8-other.c"));
+	C99_CHECK(!ends_with("c", "c99-6-10-8-predefined.c"));
 }
 
 /* Checks the macros that an implementation may or may not define. */
