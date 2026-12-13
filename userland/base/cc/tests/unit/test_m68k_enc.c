@@ -749,7 +749,20 @@ static const struct m68k_vector fpu_vectors[] = {
 	{ "fadd.l %d0,%fp0", "F2 00 40 22", "an integer register source: format long, opmode 0100010" },
 	{ "fadd.x (%a0),%fp1", "F2 10 48 A2", "010 010 001 0100010" },
 	{ "fabs.x %fp2", "F2 00 09 18", "000 010 010 0011000" },
-	{ "FADD.X %FP1,%FP0", "F2 00 04 22", "the case of a mnemonic and a register is not significant" }
+	{ "FADD.X %FP1,%FP0", "F2 00 04 22", "the case of a mnemonic and a register is not significant" },
+	{ "fadd (%a0),%fp1", "F2 10 48 A2", "the format is extended when the suffix is left out" },
+	{ "fmove (%a0),%fp3", "F2 10 49 80", "010 010 011 0000000" },
+	{ "fmove %fp0,(%a0)", "F2 10 68 00", "to memory in extended precision: 011 010 000 0000000" },
+	{ "ftst (%a0)", "F2 10 48 3A", "010 010 000 0111010" },
+	{ "fsincos (%a0),%fp1:%fp2", "F2 10 49 31", "010 010 010 0110 001" },
+	{ "fmovem.l %fpsr,%d1", "F2 01 A8 00", "one control register is the control register move: fpsr 010" },
+	{ "fmovem.l %d2,%fpiar", "F2 02 84 00", "fpiar 001, a move from the data register" },
+	{ "fmovem.l %fpiar,%a0", "F2 08 A4 00", "an address register is mode 001" },
+	{ "fmovem.l %a3,%fpiar", "F2 0B 84 00", "mode 001 register 011" },
+	{ "fmovem.l %d0,%fpcr", "F2 00 90 00", "fpcr 100" },
+	{ "fbeq .+5", "F2 81 00 03", "an odd target: 5 - 2 = 3" },
+	{ "fbne.l .+7", "F2 CE 00 00 00 05", "7 - 2 = 5" },
+	{ "fbge .-3", "F2 93 FF FB", "-3 - 2 = -5 = 0xFFFB" }
 };
 
 /*
@@ -816,7 +829,7 @@ static const char *const fpu_rejected_texts[] = {
 
 	/* Instructions the encoder does not know. */
 	"fdbeq %d0,.+4", "ftrapeq", "ftrapt.w #1", "fsave (%a0)", "frestore (%a0)", "fbogus %fp0", "fmovex %fp0,%fp1", "fsqrtx %fp0", "fb .+4", "fs %d0", "fbxx .+4", "fsxx %d0",
-	"fbra .+4", "fbsr .+4", "fcpy %fp0,%fp1", "fmovep %fp0,(%a0)"
+	"fbra .+4", "fbsr .+4", "fcpy %fp0,%fp1", "fmovep %fp0,(%a0)", "abeq .+4", "ssne %d0", "xseq %d0", "fabeq .+4", "gbeq .+4", "ffeq %d0"
 };
 
 
@@ -3046,7 +3059,7 @@ test_enc_operands(void)
 		"%d8", "%a8", "%fp8", "%foo", "%", "(%d0)", "(%fp0)", "(%a0,%d1)", "(%a0,%d1*2)", "(%a0,%d1.l*3)", "(%a0,%d1.b)",
 		"(%a0,%d1.l*)", "(%a0,%fp0.l)", "(%a0,%pc.l)", "(%a0", "4(%a0", "(4,%a0", "(4,%d0)", "4(%d0)", "-(%d0)", "-(%pc)", "-(%a0",
 		"%d0:%a1", "%d0:", "%d0:5", "%d0-", "%d0-%a1", "%a0-%d1", "%d3-%d1", "%d0/", "%d0/5", "%fp0-%d1", "%pc", "%d0-%pc", "100:x", "100:",
-		"#", "#%d0", "(", ")", "(,%a0)", "()", "%fp0:%d1", "%fp0:", "%fp0:5", "%fp0:%fp8", "%fpcr/", "%fpcr/%fp8", "%fp0:%fpcr", "%fp0-%fpcr"
+		"#", "#%d0", "(", ")", "(,%a0)", "()", "%fp0:%d1", "%fp0:", "%fp0:5", "%fp0:%fp8", "%fpcr/", "%fpcr/%fp8", "%fp0:%fpcr", "%fp0-%fpcr", "%fpcr/%fpsr-%fpsr", "%fpcr/%fpiar-%fpiar", "%fpsr/%fpcr-%fpcr", "%fpcr/%fpsr-%fpiar"
 	};
 	unsigned index;
 	int status;
@@ -3768,6 +3781,24 @@ test_enc_fpu_errors(void)
 	check_error(&inst, "bad register number");
 	make_inst(&inst, "fmovem", M68K_SIZE_L, 2, op_list(0x30000), op_kind(M68K_OPD_IND, 0, 0));
 	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fmovecr", M68K_SIZE_X, 1, op_imm(0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fmove", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fsincos", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "ftst", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fadd", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 0, none, none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fseq", M68K_SIZE_NONE, 0, none, none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fseq", M68K_SIZE_NONE, 2, op_dreg(0), op_dreg(1));
+	check_error(&inst, "wrong number of operands");
 	make_inst(&inst, "fdbeq", M68K_SIZE_NONE, 0, none, none);
 	check_error(&inst, "unknown instruction");
 	make_inst(&inst, "ftrapeq", M68K_SIZE_NONE, 0, none, none);
@@ -3781,6 +3812,7 @@ test_enc_fpu_api(void)
 	struct m68k_asm_inst inst;
 	struct m68k_encoded encoded;
 	const char *message;
+	unsigned index;
 	int status;
 
 	/* A PC-relative 16-bit displacement after the command word: offset 4, no bias. */
@@ -3848,6 +3880,51 @@ test_enc_fpu_api(void)
 	CHECK_U64(encoded.words[4], 0x0000);
 	CHECK_U64(encoded.words[5], 0x0000);
 	CHECK_U64(encoded.fixup_count, 0);
+
+	/* A relocation modifier means nothing on this target, whatever the format of the immediate. */
+	for (index = 0;
+	     index < 6;
+	     index++) {
+		static const enum m68k_size sizes[6] = {
+			M68K_SIZE_B, M68K_SIZE_W, M68K_SIZE_L, M68K_SIZE_S, M68K_SIZE_D, M68K_SIZE_X
+		};
+		struct m68k_asm_operand immediate;
+
+		immediate = op_imm(1);
+		immediate.expr.modifier = 1;
+		make_inst(&inst, "fmove", sizes[index], 2, immediate, op_kind(M68K_OPD_FREG, 0, 0));
+		check_error(&inst, "relocation modifier not allowed");
+	}
+
+	/* The ends of the range of a long displacement: the program counter is the instruction plus 2. */
+	make_inst(&inst, "fbeq", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, 2147483649), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x7FFF);
+	CHECK_U64(encoded.words[2], 0xFFFF);
+	make_inst(&inst, "fbeq", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, -2147483646), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x8000);
+	CHECK_U64(encoded.words[2], 0x0000);
+	make_inst(&inst, "fbeq", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, -2147483647), op_none());
+	check_error(&inst, "branch displacement out of range");
+
+	/* The ends of the range of a word displacement. */
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, 32769), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x7FFF);
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, -32766), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x8000);
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, -32767), op_none());
+	check_error(&inst, "branch displacement out of range");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, 3), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x0001);
 
 	/* An extended immediate is not written, and an instruction that is refused leaves no word. */
 	make_inst(&inst, "fmove", M68K_SIZE_X, 2, op_imm(1), op_kind(M68K_OPD_FREG, 3, 0));
