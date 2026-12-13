@@ -2716,6 +2716,7 @@ declare(
 	int is_main;
 	int is_vm;
 	int is_thread_local;
+	int disagree;
 	int at_file_scope;
 	int compatible;
 	int from_system;
@@ -2893,7 +2894,14 @@ declare(
 				return symbol;
 
 			/* One object is thread local in all its declarations or in none ([C17] 6.7.1p3). */
-			if ((entity->is_thread_local != 0) != (is_thread_local != 0)) {
+			disagree = 0;
+			if (entity->is_thread_local != 0 && is_thread_local == 0)
+				disagree = 1;
+
+			if (entity->is_thread_local == 0 && is_thread_local != 0)
+				disagree = 1;
+
+			if (disagree != 0) {
 				zc_error(ctx->diag, &loc, "'%s' is declared both with and without '_Thread_local'", name);
 				zc_note(ctx->diag, &entity->loc, "previous declaration of '%s' was here", name);
 			}

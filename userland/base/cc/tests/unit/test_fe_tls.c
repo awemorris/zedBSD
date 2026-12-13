@@ -36,8 +36,9 @@
 static int open_standard(struct fe_test_unit *unit, const char *source, unsigned flags, enum fe_standard standard);
 static unsigned long count_errors(const char *source, enum fe_standard standard);
 static int compile_to_text(const char *source, int may_be_shared, struct zc_buf *text);
-static int parse_shared_code(const char *line, int *shared_code);
+static int parse_shared_code(const char *line, int *shared_code, int *pic_option);
 static int run_command(const char *command, char *output, size_t size);
+static int symbol_thread_local(const struct fe_test_unit *unit, const char *name);
 
 /*
  * Opens source for a translation under standard: 0, or -1.
@@ -138,11 +139,12 @@ compile_to_text(
 	return status;
 }
 
-/* Parses a command line of words separated by single spaces (the program name is added) and gives the shared_code the options hold: 0, or -1 when a usage error was reported. */
+/* Parses a command line of words separated by single spaces (the program name is added) and gives the shared_code and pic_option the options hold: 0, or -1 when a usage error was reported. */
 static int
 parse_shared_code(
 	const char *line,
-	int *shared_code)
+	int *shared_code,
+	int *pic_option)
 {
 	struct ccd_options options;
 	struct zc_diag diag;
@@ -150,11 +152,13 @@ parse_shared_code(
 	char *words[16];
 	char *cursor;
 	FILE *log;
+	size_t length;
 	int count;
 	int status;
 
 	/* Cuts the line into words at the spaces. */
-	CHECK(strlen(line) < sizeof(copy));
+	length = strlen(line);
+	CHECK(length < sizeof(copy));
 	strcpy(copy, line);
 	words[0] = (char *)"cc";
 	count = 1;
@@ -184,11 +188,32 @@ parse_shared_code(
 	ccd_options_init(&options, CCD_UTILITY_CC, "cc");
 	status = ccd_parse_options(&options, count, words, &diag);
 	*shared_code = options.shared_code;
+	*pic_option = options.pic_option;
 	ccd_options_free(&options);
 	fclose(log);
 
 	/* Succeeded or not as the parser said. */
 	return status;
+}
+
+/* Returns the thread_local mark of the module symbol called name, or -1 when the module has none of that name. */
+static int
+symbol_thread_local(
+	const struct fe_test_unit *unit,
+	const char *name)
+{
+	const struct ir_symbol *symbol;
+	uint32_t index;
+
+	/* Finds the symbol by its name. */
+	index = ir_symbol_find(&unit->module, name);
+	CHECK(index != IR_NONE);
+	if (index == IR_NONE)
+		return -1;
+
+	/* Succeeded: the mark of the symbol. */
+	symbol = ir_symbol_at(&unit->module, index);
+	return symbol->thread_local;
 }
 
 /* Runs a shell command and reads what it printed into output; returns its exit status or -1. */
@@ -271,8 +296,11 @@ test_thread_local_storage_rules(void)
 		{"_Thread_local int a;\nstatic int *p = &a;\n", 1},
 		{"int a;\nstatic int *p = &a;\n", 0}
 	};
+	struct fe_test_unit unit;
+	struct fe_symbol *symbol;
 	unsigned index;
 	unsigned long errors;
+	int status;
 
 	/* Each source is counted under C17. */
 	for (index = 0; index < ZC_COUNTOF(cases); index++) {
@@ -281,6 +309,26 @@ test_thread_local_storage_rules(void)
 			printf("  case %u: %s", index, cases[index].source);
 
 		CHECK_U64(errors, cases[index].errors);
+	}
+
+	/* A function declared with _Thread_local is an ordinary function afterwards. */
+	status = open_standard(&unit, "_Thread_local void f(void);\n", FE_TEST_NO_CODEGEN, FE_STD_C17);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		symbol = fe_scope_lookup(&unit.ctx, "f");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_I64(symbol->is_thread_local, 0);
+
+		fe_test_close(&unit);
+	}
+
+	/* A disagreement between declarations names the earlier one. */
+	status = open_standard(&unit, "extern int x;\n_Thread_local int x;\n", FE_TEST_NO_CODEGEN, FE_STD_C17);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK(fe_test_diag_contains(&unit, "previous declaration of 'x' was here") != 0);
+		fe_test_close(&unit);
 	}
 
 	/* A type name does not start with a storage class, so the parentheses do not read as one (the same for static). */
@@ -305,7 +353,6 @@ test_thread_local_ir_symbol(void)
 {
 	struct fe_test_unit unit;
 	struct zc_buf text;
-	const struct ir_symbol *symbol;
 	const char *source;
 	int status;
 
@@ -318,12 +365,9 @@ test_thread_local_ir_symbol(void)
 		CHECK_U64(fe_test_error_count(&unit), 0);
 
 		/* The symbol of each object says whether it has thread storage. */
-		symbol = ir_symbol_at(&unit.module, ir_symbol_find(&unit.module, "a"));
-		CHECK_U64(symbol->thread_local, 1);
-		symbol = ir_symbol_at(&unit.module, ir_symbol_find(&unit.module, "b"));
-		CHECK_U64(symbol->thread_local, 1);
-		symbol = ir_symbol_at(&unit.module, ir_symbol_find(&unit.module, "plain"));
-		CHECK_U64(symbol->thread_local, 0);
+		CHECK_U64(symbol_thread_local(&unit, "a"), 1);
+		CHECK_U64(symbol_thread_local(&unit, "b"), 1);
+		CHECK_U64(symbol_thread_local(&unit, "plain"), 0);
 		fe_test_close(&unit);
 	}
 
@@ -363,37 +407,40 @@ test_tls_driver_shared_code(void)
 	static const struct {
 		const char *line;
 		int shared_code;
+		int pic_option;
 	} cases[] = {
-		{"a.c", 0},
-		{"-c a.c", 0},
-		{"-fPIC a.c", 1},
-		{"-fpic a.c", 1},
-		{"-fPIC -fno-pic a.c", 0},
-		{"-fpic -fno-PIC a.c", 0},
-		{"-fno-pic -fpic a.c", 1},
-		{"-fno-PIC -fPIC a.c", 1},
-		{"-fPIC -fno-pic -fPIC a.c", 1},
-		{"-fno-pic a.c", 0},
-		{"-G a.c", 1},
-		{"-shared a.c", 1},
-		{"-shared -fno-pic a.c", 1},
-		{"-fno-pic -G a.c", 1},
-		{"-fPIE a.c", 0},
-		{"-fpie a.c", 0},
-		{"-fno-pie a.c", 0}
+		{"a.c", 0, 0},
+		{"-c a.c", 0, 0},
+		{"-fPIC a.c", 1, 1},
+		{"-fpic a.c", 1, 1},
+		{"-fPIC -fno-pic a.c", 0, -1},
+		{"-fpic -fno-PIC a.c", 0, -1},
+		{"-fno-pic -fpic a.c", 1, 1},
+		{"-fno-PIC -fPIC a.c", 1, 1},
+		{"-fPIC -fno-pic -fPIC a.c", 1, 1},
+		{"-fno-pic a.c", 0, -1},
+		{"-G a.c", 1, 0},
+		{"-shared a.c", 1, 0},
+		{"-shared -fno-pic a.c", 1, -1},
+		{"-fno-pic -G a.c", 1, -1},
+		{"-fPIE a.c", 0, 1},
+		{"-fpie a.c", 0, 1},
+		{"-fno-pie a.c", 0, -1}
 	};
 	unsigned index;
 	int shared_code;
+	int pic_option;
 	int status;
 
-	/* Each command line is read and the field is compared. */
+	/* Each command line is read and the fields are compared. */
 	for (index = 0; index < ZC_COUNTOF(cases); index++) {
-		status = parse_shared_code(cases[index].line, &shared_code);
+		status = parse_shared_code(cases[index].line, &shared_code, &pic_option);
 		CHECK_I64(status, 0);
 		if (shared_code != cases[index].shared_code)
 			printf("  case %u: %s\n", index, cases[index].line);
 
 		CHECK_I64(shared_code, cases[index].shared_code);
+		CHECK_I64(pic_option, cases[index].pic_option);
 	}
 }
 
@@ -462,6 +509,7 @@ test_tls_object_file(void)
 	const char *temporary;
 	FILE *file;
 	size_t length;
+	size_t written;
 	int status;
 
 	/* Without the tools there is nothing to run. */
@@ -472,7 +520,8 @@ test_tls_object_file(void)
 	}
 
 	snprintf(path, sizeof(path), "%s/elfdump", host_bin);
-	if (access(path, X_OK) != 0) {
+	status = access(path, X_OK);
+	if (status != 0) {
 		printf("SKIP test_tls_object_file: elfdump is not built\n");
 		return;
 	}
@@ -482,7 +531,8 @@ test_tls_object_file(void)
 	if (temporary == NULL || temporary[0] == '\0')
 		temporary = "/tmp";
 
-	CHECK(strlen(temporary) + 32U < sizeof(directory));
+	length = strlen(temporary);
+	CHECK(length + 32U < sizeof(directory));
 	snprintf(directory, sizeof(directory), "%s/zcc-test-fe-tls", temporary);
 	mkdir(directory, 0777);
 
@@ -494,7 +544,8 @@ test_tls_object_file(void)
 		return;
 
 	length = strlen(source);
-	CHECK(fwrite(source, 1, length, file) == length);
+	written = fwrite(source, 1, length, file);
+	CHECK_U64(written, length);
 	fclose(file);
 
 	/* An object for an executable. */
