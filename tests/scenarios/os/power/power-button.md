@@ -3,7 +3,7 @@ id: os.power.power-button
 title: 電源 button を短く押すと電源のメニューが出て、電源は切れない
 status: active
 areas: [acpi, power, compositor]
-paths: [src/drivers/acpi/, userland/desktop/libkeiland-backend-zedbsd/events-zedbsd.c, userland/desktop/wayland/backend-host.c, userland/desktop/wayland/power-dialog.c]
+paths: [src/drivers/acpi/, userland/desktop/wayland/backend/zedbsd/events-zedbsd.c, userland/desktop/wayland/backend-host.c, userland/desktop/wayland/power-dialog.c]
 machine: hardware
 human: hands
 since: BUG-196
