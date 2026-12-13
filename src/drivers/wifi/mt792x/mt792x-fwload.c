@@ -65,11 +65,12 @@
 #define FWLOAD_POWER_CHUNK 8U
 
 /*
- * The options of the regulatory tables: the scan profile leaves out the
- * channels that need radar detection, so the channel domain and the power
- * limits do too.
+ * The options of the regulatory tables: the scan profile lists the channels
+ * that need radar detection (scanned passively only), so the channel domain
+ * and the power limits list them too, and the firmware and the driver agree
+ * on which channels exist.
  */
-#define FWLOAD_REGD_OPTIONS 0U
+#define FWLOAD_REGD_OPTIONS MT792X_REGD_INCLUDE_RADAR
 
 /*
  * The receive length programmed into the MAC, in bytes, and the RTS

@@ -293,6 +293,8 @@ struct mt792x_connection {
 	uint8_t pending_group_key[16];
 	uint8_t pending_group_key_index;
 	uint8_t reserved_keys[7];
+	/* The sequence number each TID's transmit block-ack session starts at, noted when its preparation ends. */
+	uint16_t tx_ba_start[WLAN_TID_DATA_COUNT];
 };
 
 /* One adapter. */

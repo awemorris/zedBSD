@@ -55,6 +55,9 @@
 #include "mt792x-regd.h"
 #include "mt792x-regs.h"
 
+/* The channels the scan lists: the radar channels too, which are only scanned passively. */
+#define MT792X_PCI_REGD_OPTIONS MT792X_REGD_INCLUDE_RADAR
+
 /* The PCI command register's offset and the bits the driver needs on. */
 #define MT792X_PCI_COMMAND 0x04U
 #define MT792X_PCI_COMMAND_MEMORY 0x0002U
@@ -188,6 +191,7 @@ static int pci_publish(struct mt792x_controller *controller, const uint8_t addre
 static void pci_publish_undo(struct mt792x_controller *controller);
 static void pci_scan_profile(struct wlan_scan_profile *profile, int active);
 static void pci_scan_profile_activate(struct mt792x_controller *controller);
+static void pci_capabilities_register(struct mt792x_controller *controller);
 static int pci_address_usable(const uint8_t address[6]);
 static void pci_interface_name(const struct mt792x_controller *controller, char *buffer, size_t capacity);
 static int pci_teardown_publication(struct mt792x_controller *controller, struct net_device **device);
@@ -1497,7 +1501,7 @@ pci_scan_profile(
 
 	/* Lists the channels the world table allows. */
 	kern_memset(profile, 0, sizeof(*profile));
-	if (drv_mt792x_regd_scan_profile(0U, profile) != 0) {
+	if (drv_mt792x_regd_scan_profile(MT792X_PCI_REGD_OPTIONS, profile) != 0) {
 		kern_memset(profile, 0, sizeof(*profile));
 		return;
 	}
@@ -1536,6 +1540,36 @@ pci_scan_profile_activate(
 	if (error != 0) {
 		pci_interface_name(controller, name, sizeof(name));
 		kern_logf("mt792x: %s scan profile not updated error=%d\n", name, error);
+	}
+}
+
+/*
+ * Tells the WLAN layer what the radio can do (HT, VHT, HE, block-ack
+ * sessions, transmit completions).
+ *
+ * It runs once the firmware has reported the radio's streams and bands, while
+ * the station is still down; the same description is given at every open
+ * (the station keeps it until it is detached, and a restart after a recovery
+ * needs no new one).  A description the station does not take leaves the
+ * radio a legacy one, which still connects.  The lifecycle lock is held.
+ */
+static void
+pci_capabilities_register(
+	struct mt792x_controller *controller)
+{
+	struct wlan_radio_capabilities capabilities;
+	char name[MT792X_PCI_NAME_MAX];
+	int error;
+
+	/* Builds the description from the chip's row and the firmware's answer. */
+	error = drv_mt792x_caps_radio(controller->row, &controller->nic, &capabilities);
+	if (error == 0)
+		error = wlan_station_capabilities_set(controller->station, &capabilities);
+
+	/* Without it the radio works as a legacy one. */
+	if (error != 0) {
+		pci_interface_name(controller, name, sizeof(name));
+		kern_logf("mt792x: %s capabilities not registered error=%d\n", name, error);
 	}
 }
 
@@ -1832,6 +1866,10 @@ pci_net_open(
 	/* Lets the scan probe now that the firmware runs; the station is still down. */
 	if (error == 0)
 		pci_scan_profile_activate(controller);
+
+	/* Describes the radio's HT, VHT and HE and its block-ack sessions to the layer. */
+	if (error == 0)
+		pci_capabilities_register(controller);
 	if (error == 0)
 		error = wlan_station_open(station);
 

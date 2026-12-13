@@ -2173,15 +2173,26 @@ edca_info_check(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Tells whether a block-ack session of the generation needs the wireless
+ * table step before the block-ack record.
  *
- * It returns 0 to say the operation is not available yet.
+ * Connac2 sets the session up with two commands, the table entry first; the
+ * connac3 firmware takes the block-ack record alone.  Any other value is
+ * not a generation of this driver and needs nothing.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.c (mt76_connac_mcu_sta_ba sends the table entry command and
+ * then the block-ack command) and mt7925/mcu.c (mt7925_mcu_sta_ba sends the
+ * block-ack record alone).
  */
 int
 drv_mt792x_cmd_sta_ba_needs_wtbl(
 	enum mt792x_gen gen)
 {
-	(void)gen;
+	/* Connac2 needs the table step. */
+	if (gen == MT792X_GEN_CONNAC2)
+		return 1;
 
+	/* Connac3 and anything else go without it. */
 	return 0;
 }

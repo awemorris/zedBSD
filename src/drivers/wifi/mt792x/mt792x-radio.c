@@ -133,6 +133,37 @@
 #define MT792X_RADIO_RCPI_OFFSET 220
 #define MT792X_RADIO_RCPI_MAX 220
 
+/*
+ * The states of a block-ack session in the connection copy.  A transmit
+ * session goes none, preparing (waiting for the TID's tokens), prepared,
+ * starting (the firmware's answer is awaited), operational, stopping and
+ * back to none; a receive session goes none, starting, open.
+ */
+#define MT792X_RADIO_BA_NONE 0U
+#define MT792X_RADIO_TX_PREPARING 1U
+#define MT792X_RADIO_TX_PREPARED 2U
+#define MT792X_RADIO_TX_STARTING 3U
+#define MT792X_RADIO_TX_OPERATIONAL 4U
+#define MT792X_RADIO_TX_STOPPING 5U
+#define MT792X_RADIO_RX_STARTING 1U
+#define MT792X_RADIO_RX_OPEN 2U
+
+/* The largest window a session takes (the WLAN layer's reorder limit) and the sequence number range. */
+#define MT792X_RADIO_BA_WINDOW_MAX 64U
+#define MT792X_RADIO_BA_SEQUENCE_MASK 0x0fffU
+
+/* How long a TID's block-ack preparation may wait for its tokens when the WLAN layer gives no deadline, in ms. */
+#define MT792X_RADIO_BA_PREPARE_MS 1000U
+
+/* Where the sequence control sits in a QoS data frame's header (two bytes). */
+#define MT792X_RADIO_SEQUENCE_OFFSET 22U
+
+/* The HE MCS map that says no stream is supported. */
+#define MT792X_RADIO_HE_MAP_NONE 0xffffU
+
+/* The channels the firmware and the driver know: the radar channels are listed, and only scanned passively. */
+#define MT792X_RADIO_REGD_OPTIONS MT792X_REGD_INCLUDE_RADAR
+
 /* How many scan-done events and unknown events are logged for their raw bytes. */
 #define MT792X_RADIO_SCAN_DONE_LOG_MAX 4U
 #define MT792X_RADIO_UNKNOWN_LOG_MAX 8U
@@ -185,12 +216,23 @@ static int radio_key_activate(struct mt792x_controller *controller, enum wlan_ra
 static const char *radio_key_name(enum wlan_radio_key_kind kind);
 static void radio_roc_granted(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
 static int radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline_ticks);
+static int radio_rx_ba_start(void *context, uint64_t generation, uint8_t tid, uint16_t start_sequence, uint16_t window, uint64_t deadline_ticks);
+static int radio_rx_ba_stop(void *context, uint64_t generation, uint8_t tid);
+static int radio_tx_ba_prepare(void *context, uint64_t generation, uint8_t tid, uint64_t deadline_ticks);
+static int radio_tx_ba_operational(void *context, uint64_t generation, uint8_t tid, uint16_t window, uint64_t deadline_ticks);
+static int radio_tx_ba_stop(void *context, uint64_t generation, uint8_t tid);
+static int radio_ba_ready(const struct mt792x_controller *controller, uint64_t generation, uint8_t tid);
+static int radio_ba_send(struct mt792x_controller *controller, uint8_t tid, int enable, int originator, uint16_t window, uint16_t start_sequence, uint8_t purpose, uint64_t deadline_ticks);
+static int radio_command_queue(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint8_t purpose, uint8_t tid, uint64_t deadline_ticks);
+static void radio_tx_sequence_note(struct mt792x_connection *connection, uint8_t tid, const uint8_t *frame, size_t length);
+static void radio_he_maps(const struct mt792x_controller *controller, uint8_t band, uint16_t *map_80, uint16_t *map_160);
+static const char *radio_mode_name(uint8_t mode);
 
 /*
  * The radio methods given to the WLAN layer.
  *
- * The block-ack and restart methods stay empty: no capability is registered
- * yet, and a restart is asked for only by the recovery.
+ * The restart method stays empty here: only the recovery asks for a restart,
+ * and the PCI module adds its own to the copy it gives the WLAN layer.
  */
 const struct wlan_radio_ops drv_mt792x_radio_ops = {
 	radio_scan_channel_start,
@@ -210,11 +252,11 @@ const struct wlan_radio_ops drv_mt792x_radio_ops = {
 	NULL,
 	NULL,
 	radio_link_capabilities_set,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL
+	radio_rx_ba_start,
+	radio_rx_ba_stop,
+	radio_tx_ba_prepare,
+	radio_tx_ba_operational,
+	radio_tx_ba_stop
 };
 
 /*
@@ -260,9 +302,15 @@ drv_mt792x_radio_event(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Takes the answer of a block-ack command.
  *
- * It does nothing.
+ * Only the commands that carry a purpose come here (the table step of a
+ * session is ignored).  An answer of another generation, of a session that
+ * is no longer waiting for it or after the connection ended is dropped.  The
+ * answer settles the session's state and is reported to the WLAN layer; a
+ * refusal or a missing answer fails the start, and a stop is reported
+ * stopped whatever the answer was, since the session is gone from the
+ * driver's view either way.  It sends no command.
  */
 void
 drv_mt792x_radio_async_done(
@@ -271,24 +319,120 @@ drv_mt792x_radio_async_done(
 	int error,
 	int32_t status)
 {
-	(void)controller;
-	(void)slot;
-	(void)error;
-	(void)status;
+	struct mt792x_connection *connection;
+	uint8_t tid;
+	int result;
+
+	/* Ignores a missing controller or slot. */
+	if (controller == NULL || slot == NULL)
+		return;
+
+	/* Only the live connection's answers count. */
+	connection = &controller->connection;
+	if (connection->active == 0U || slot->generation != connection->generation)
+		return;
+	if (controller->station_attached == 0U || controller->station == NULL)
+		return;
+
+	tid = slot->tid;
+	if (tid >= WLAN_TID_DATA_COUNT)
+		return;
+
+	/* A transport error or a refusal is a failed command. */
+	result = error;
+	if (result == 0 && status != 0)
+		result = EIO;
+
+	/* The answer of a receive session's start. */
+	if (slot->purpose == MT792X_MCU_PURPOSE_RX_BA) {
+		if (connection->rx_ba_state[tid] != MT792X_RADIO_RX_STARTING)
+			return;
+
+		if (result == 0) {
+			connection->rx_ba_state[tid] = MT792X_RADIO_RX_OPEN;
+			kern_logf("mt792x: %s block-ack rx tid %u open\n",
+				  radio_interface(controller), (unsigned)tid);
+		} else {
+			connection->rx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+			kern_logf("mt792x: %s block-ack rx tid %u start failed error=%d status=%d\n",
+				  radio_interface(controller), (unsigned)tid, result, (int)status);
+		}
+
+		(void)wlan_station_report_rx_ba(controller->station, connection->generation,
+						tid, result);
+		return;
+	}
+
+	/* The answer of a transmit session's start. */
+	if (slot->purpose == MT792X_MCU_PURPOSE_TX_BA_ON) {
+		if (connection->tx_ba_state[tid] != MT792X_RADIO_TX_STARTING)
+			return;
+
+		if (result == 0) {
+			connection->tx_ba_state[tid] = MT792X_RADIO_TX_OPERATIONAL;
+			kern_logf("mt792x: %s block-ack tx tid %u operational\n",
+				  radio_interface(controller), (unsigned)tid);
+			(void)wlan_station_report_tx_ba(controller->station, connection->generation,
+							tid, WLAN_BA_OPERATIONAL, 0U, 0);
+		} else {
+			connection->tx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+			kern_logf("mt792x: %s block-ack tx tid %u start failed error=%d status=%d\n",
+				  radio_interface(controller), (unsigned)tid, result, (int)status);
+			(void)wlan_station_report_tx_ba(controller->station, connection->generation,
+							tid, WLAN_BA_FAILED, 0U, result);
+		}
+		return;
+	}
+
+	/* The answer of a transmit session's stop. */
+	if (slot->purpose == MT792X_MCU_PURPOSE_TX_BA_OFF) {
+		if (connection->tx_ba_state[tid] != MT792X_RADIO_TX_STOPPING)
+			return;
+
+		connection->tx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+		kern_logf("mt792x: %s block-ack tx tid %u stopped error=%d status=%d\n",
+			  radio_interface(controller), (unsigned)tid, result, (int)status);
+		(void)wlan_station_report_tx_ba(controller->station, connection->generation,
+						tid, WLAN_BA_STOPPED, 0U, 0);
+	}
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Ends a TID's block-ack preparation when its last token came back.
  *
- * It does nothing.
+ * The preparation waited for the TID's frames in the chip; the session may
+ * start now, at the sequence number after the last frame sent.  A TID that
+ * is not being prepared is left alone.  It sends no command.
  */
 void
 drv_mt792x_radio_tid_drained(
 	struct mt792x_controller *controller,
 	uint8_t tid)
 {
-	(void)controller;
-	(void)tid;
+	struct mt792x_connection *connection;
+
+	/* Ignores a missing controller or a TID that has no session. */
+	if (controller == NULL || tid >= WLAN_TID_DATA_COUNT)
+		return;
+
+	connection = &controller->connection;
+	if (connection->active == 0U || connection->tx_ba_draining[tid] == 0U)
+		return;
+	if (connection->tx_ba_state[tid] != MT792X_RADIO_TX_PREPARING)
+		return;
+	if (controller->station_attached == 0U || controller->station == NULL)
+		return;
+
+	/* The queue is empty: the preparation is over. */
+	connection->tx_ba_draining[tid] = 0U;
+	connection->tx_ba_deadline[tid] = 0U;
+	connection->tx_ba_state[tid] = MT792X_RADIO_TX_PREPARED;
+
+	kern_logf("mt792x: %s block-ack tx tid %u prepared sequence=%u\n",
+		  radio_interface(controller), (unsigned)tid,
+		  (unsigned)connection->tx_ba_start[tid]);
+	(void)wlan_station_report_tx_ba(controller->station, connection->generation, tid,
+					WLAN_BA_PREPARED, connection->tx_ba_start[tid], 0);
 }
 
 /*
@@ -804,6 +948,425 @@ radio_link_capabilities_set(
 
 	/* Succeeded: the link is kept. */
 	return 0;
+}
+
+/*
+ * Opens the receive block-ack session of a TID the access point asked for.
+ *
+ * The firmware is told with two commands, the second of which carries the
+ * answer that is reported; the window and the first sequence number are the
+ * WLAN layer's reorder buffer's.  A session still being opened is refused;
+ * one that is open is opened again with the new values.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/main.c (mt7921_ampdu_action, receive start) and mt76_connac_mcu.c
+ * (mt76_connac_mcu_sta_ba).
+ */
+static int
+radio_rx_ba_start(
+	void *context,
+	uint64_t generation,
+	uint8_t tid,
+	uint16_t start_sequence,
+	uint16_t window,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_controller *controller;
+	struct mt792x_connection *connection;
+	int error;
+
+	/* Refuses a missing controller and values the firmware cannot take. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+	if (window == 0U || window > MT792X_RADIO_BA_WINDOW_MAX)
+		return EINVAL;
+	if (start_sequence > MT792X_RADIO_BA_SEQUENCE_MASK)
+		return EINVAL;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only a TID of the live association has a session. */
+	error = radio_ba_ready(controller, generation, tid);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	connection = &controller->connection;
+	if (connection->rx_ba_state[tid] == MT792X_RADIO_RX_STARTING) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return EBUSY;
+	}
+
+	/* Asks the firmware; the answer settles the state. */
+	connection->rx_ba_state[tid] = MT792X_RADIO_RX_STARTING;
+	error = radio_ba_send(controller, tid, 1, 0, window, start_sequence,
+			      MT792X_MCU_PURPOSE_RX_BA, deadline_ticks);
+	if (error != 0)
+		connection->rx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a command that could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the session's opening is on its way. */
+	return 0;
+}
+
+/*
+ * Closes the receive block-ack session of a TID.
+ *
+ * The firmware's answer is not reported: the WLAN layer closes its own side
+ * at once.  A TID without a session sends nothing.
+ */
+static int
+radio_rx_ba_stop(
+	void *context,
+	uint64_t generation,
+	uint8_t tid)
+{
+	struct mt792x_controller *controller;
+	struct mt792x_connection *connection;
+	uint64_t deadline;
+	int error;
+
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only a TID of the live association has a session. */
+	error = radio_ba_ready(controller, generation, tid);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	/* A TID without a session has nothing to close. */
+	connection = &controller->connection;
+	if (connection->rx_ba_state[tid] == MT792X_RADIO_BA_NONE) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+
+	/* Closes it; nobody waits for the answer. */
+	connection->rx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+	deadline = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_SEND_WAIT_MS);
+	error = radio_ba_send(controller, tid, 0, 0, 0U, 0U, MT792X_MCU_PURPOSE_IGNORE, deadline);
+	mutex_unlock(&controller->lifecycle_lock);
+
+	kern_logf("mt792x: %s block-ack rx tid %u stopped error=%d\n",
+		  radio_interface(controller), (unsigned)tid, error);
+
+	/* Reports a command that could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the session's closing is on its way. */
+	return 0;
+}
+
+/*
+ * Stops a TID's queue and reports the sequence number its session starts at.
+ *
+ * Frames of the TID already in the chip are waited for: while any token of
+ * the TID is out the TID takes no new frame (the transmit path refuses it),
+ * and the transmit completion that returns the last token reports the
+ * preparation done.  A TID with nothing out is reported at once.  The
+ * deadline is the WLAN layer's; the transmit watchdog fails the preparation
+ * when it passes.  The number is the one after the last frame this driver
+ * sent on the TID, 0 when it sent none.
+ */
+static int
+radio_tx_ba_prepare(
+	void *context,
+	uint64_t generation,
+	uint8_t tid,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_controller *controller;
+	struct mt792x_connection *connection;
+	uint64_t limit;
+	int error;
+
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only a TID of the live association has a session. */
+	error = radio_ba_ready(controller, generation, tid);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	/* Only an idle TID is prepared. */
+	connection = &controller->connection;
+	if (connection->tx_ba_state[tid] != MT792X_RADIO_BA_NONE) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return EBUSY;
+	}
+
+	connection->tx_ba_start[tid] = connection->tx_next_sequence[tid];
+
+	/* A TID with no token out is ready now. */
+	if (drv_mt792x_token_count_tid(&controller->tokens, tid) == 0U) {
+		connection->tx_ba_state[tid] = MT792X_RADIO_TX_PREPARED;
+		kern_logf("mt792x: %s block-ack tx tid %u prepared sequence=%u\n",
+			  radio_interface(controller), (unsigned)tid,
+			  (unsigned)connection->tx_ba_start[tid]);
+		(void)wlan_station_report_tx_ba(controller->station, generation, tid,
+						WLAN_BA_PREPARED, connection->tx_ba_start[tid], 0);
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+
+	/* Otherwise waits for the tokens, until the deadline. */
+	limit = deadline_ticks;
+	if (limit == 0U)
+		limit = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_BA_PREPARE_MS);
+
+	connection->tx_ba_state[tid] = MT792X_RADIO_TX_PREPARING;
+	connection->tx_ba_draining[tid] = 1U;
+	connection->tx_ba_deadline[tid] = limit;
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Succeeded: the preparation is under way. */
+	return 0;
+}
+
+/*
+ * Lets the firmware aggregate a prepared TID.
+ *
+ * The session starts at the sequence number the preparation reported and
+ * has the window the access point accepted.  The answer reports the session
+ * operational.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/main.c (mt7921_ampdu_action, transmit operational) and
+ * mt76_connac_mcu.c (mt76_connac_mcu_sta_ba).
+ */
+static int
+radio_tx_ba_operational(
+	void *context,
+	uint64_t generation,
+	uint8_t tid,
+	uint16_t window,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_controller *controller;
+	struct mt792x_connection *connection;
+	int error;
+
+	/* Refuses a missing controller and a window the firmware cannot take. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+	if (window == 0U || window > MT792X_RADIO_BA_WINDOW_MAX)
+		return EINVAL;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only a TID of the live association has a session. */
+	error = radio_ba_ready(controller, generation, tid);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	/* Only a prepared TID starts. */
+	connection = &controller->connection;
+	if (connection->tx_ba_state[tid] != MT792X_RADIO_TX_PREPARED) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return EBUSY;
+	}
+
+	/* Asks the firmware; the answer settles the state. */
+	connection->tx_ba_state[tid] = MT792X_RADIO_TX_STARTING;
+	error = radio_ba_send(controller, tid, 1, 1, window, connection->tx_ba_start[tid],
+			      MT792X_MCU_PURPOSE_TX_BA_ON, deadline_ticks);
+	if (error != 0)
+		connection->tx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a command that could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the start is on its way. */
+	return 0;
+}
+
+/*
+ * Ends a TID's transmit session.
+ *
+ * A TID that was only being prepared, or was prepared, has nothing in the
+ * firmware: the preparation is dropped.  A started session is closed in the
+ * firmware and its answer reports it stopped.
+ */
+static int
+radio_tx_ba_stop(
+	void *context,
+	uint64_t generation,
+	uint8_t tid)
+{
+	struct mt792x_controller *controller;
+	struct mt792x_connection *connection;
+	uint64_t deadline;
+	uint8_t state;
+	int error;
+
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only a TID of the live association has a session. */
+	error = radio_ba_ready(controller, generation, tid);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	connection = &controller->connection;
+	state = connection->tx_ba_state[tid];
+
+	/* A session the firmware knows nothing of is dropped without a command. */
+	if (state != MT792X_RADIO_TX_STARTING && state != MT792X_RADIO_TX_OPERATIONAL) {
+		if (state == MT792X_RADIO_TX_PREPARING || state == MT792X_RADIO_TX_PREPARED)
+			connection->tx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+		connection->tx_ba_draining[tid] = 0U;
+		connection->tx_ba_deadline[tid] = 0U;
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+
+	/* Closes the firmware's session; its answer reports it stopped. */
+	connection->tx_ba_state[tid] = MT792X_RADIO_TX_STOPPING;
+	deadline = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_SEND_WAIT_MS);
+	error = radio_ba_send(controller, tid, 0, 1, 0U, 0U, MT792X_MCU_PURPOSE_TX_BA_OFF, deadline);
+	if (error != 0)
+		connection->tx_ba_state[tid] = MT792X_RADIO_BA_NONE;
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a command that could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the stop is on its way. */
+	return 0;
+}
+
+/*
+ * Tells whether a TID of the live association may have a block-ack session:
+ * the adapter works, its firmware lives, the generation is the connection's
+ * and the association is written.  The lifecycle lock is held.
+ */
+static int
+radio_ba_ready(
+	const struct mt792x_controller *controller,
+	uint64_t generation,
+	uint8_t tid)
+{
+	int error;
+
+	/* Only a running adapter with a live firmware has sessions. */
+	error = radio_available(controller);
+	if (error != 0)
+		return error;
+	if (controller->mcuq.halted != 0U)
+		return EIO;
+
+	/* Only the traffic identifiers of user data. */
+	if (tid >= WLAN_TID_DATA_COUNT)
+		return EINVAL;
+
+	/* Only the association that was written. */
+	if (controller->connection.active == 0U ||
+	    controller->connection.generation != generation)
+		return ESTALE;
+	if (controller->connection.associated == 0U)
+		return ENOTCONN;
+
+	/* Succeeded: the TID may have a session. */
+	return 0;
+}
+
+/*
+ * Sends the commands of one block-ack change of the access point's record.
+ *
+ * A generation that keeps the session in the wireless table sends that step
+ * first, with its answer ignored; the block-ack record follows, with the
+ * purpose that settles the session.  Both are sent without waiting for an
+ * answer.  The lifecycle lock is held.
+ */
+static int
+radio_ba_send(
+	struct mt792x_controller *controller,
+	uint8_t tid,
+	int enable,
+	int originator,
+	uint16_t window,
+	uint16_t start_sequence,
+	uint8_t purpose,
+	uint64_t deadline_ticks)
+{
+	const struct mt792x_connection *connection;
+	struct mt792x_ba_info info;
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_PAYLOAD_MAX];
+	enum mt792x_gen gen;
+	size_t length;
+	int error;
+
+	connection = &controller->connection;
+	gen = controller->row->gen;
+
+	/* Describes the session of the access point's record; a receiver names the peer. */
+	kern_memset(&info, 0, sizeof(info));
+	info.bss_index = MT792X_RADIO_SCAN_BSS;
+	info.tid = tid;
+	info.wcid = connection->ap_wcid;
+	if (enable != 0)
+		info.enable = 1U;
+	if (originator != 0)
+		info.originator = 1U;
+	info.window = window;
+	info.start_sequence = start_sequence;
+	kern_memcpy(info.peer_address, connection->bssid, sizeof(info.peer_address));
+
+	/* The wireless table step first, when the generation has one. */
+	if (drv_mt792x_cmd_sta_ba_needs_wtbl(gen) != 0) {
+		info.wtbl = 1U;
+		error = drv_mt792x_cmd_sta_ba_build(gen, &info, payload, sizeof(payload),
+						    &length, &command);
+		if (error != 0)
+			return error;
+
+		error = radio_command_queue(controller, &command, payload, length,
+					    MT792X_MCU_PURPOSE_IGNORE, tid, deadline_ticks);
+		if (error != 0)
+			return error;
+	}
+
+	/* Then the block-ack record, whose answer settles the session. */
+	info.wtbl = 0U;
+	error = drv_mt792x_cmd_sta_ba_build(gen, &info, payload, sizeof(payload),
+					    &length, &command);
+	if (error != 0)
+		return error;
+
+	return radio_command_queue(controller, &command, payload, length, purpose, tid,
+				   deadline_ticks);
 }
 
 /*
@@ -1575,11 +2138,32 @@ radio_command_send(
 	size_t length,
 	uint64_t deadline_ticks)
 {
+	return radio_command_queue(controller, command, payload, length,
+				   MT792X_MCU_PURPOSE_IGNORE, 0U, deadline_ticks);
+}
+
+/*
+ * Sends a command without waiting for its answer, which goes to the radio
+ * under the given purpose and TID, waiting for a free sequence number or
+ * slot until the deadline.
+ *
+ * The rings are serviced meanwhile.  The lifecycle lock is held.
+ */
+static int
+radio_command_queue(
+	struct mt792x_controller *controller,
+	const struct mt792x_mcu_command *command,
+	const uint8_t *payload,
+	size_t length,
+	uint8_t purpose,
+	uint8_t tid,
+	uint64_t deadline_ticks)
+{
 	int error;
 
 	for (;;) {
 		error = drv_mt792x_mcuq_send_async(controller, command, payload, length,
-						   MT792X_MCU_PURPOSE_IGNORE, 0U);
+						   purpose, tid);
 
 		/* Only a full set of sequence numbers or ring is waited for. */
 		if (error != ENOBUFS)
@@ -2140,6 +2724,62 @@ radio_width_max(
 }
 
 /*
+ * Finds the radio's own HE transmit MCS maps of a band, for the BSS record:
+ * up to 80 MHz and for 160 MHz.  A band or width without HE, or a radio
+ * description that cannot be built, gives the map that says no stream.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.c (mt76_connac_mcu_uni_bss_he_tlv takes the transmit
+ * maps of the radio's own HE capabilities).
+ */
+static void
+radio_he_maps(
+	const struct mt792x_controller *controller,
+	uint8_t band,
+	uint16_t *map_80,
+	uint16_t *map_160)
+{
+	struct wlan_radio_capabilities radio;
+
+	*map_80 = MT792X_RADIO_HE_MAP_NONE;
+	*map_160 = MT792X_RADIO_HE_MAP_NONE;
+
+	/* The band must be one the radio describes, with HE. */
+	if (band >= WLAN_BAND_COUNT)
+		return;
+	if (drv_mt792x_caps_radio(controller->row, &controller->nic, &radio) != 0)
+		return;
+	if ((radio.band[band].flags & WLAN_BAND_CAP_HE) == 0U)
+		return;
+
+	/* The maps are the transmit ones: index 1 for up to 80 MHz, 3 for 160 MHz (zero when the band has no 160 MHz). */
+	*map_80 = radio.band[band].he_mcs[1];
+	if (radio.band[band].he_mcs[3] != 0U)
+		*map_160 = radio.band[band].he_mcs[3];
+}
+
+/* Names the amendment of a link for the log. */
+static const char *
+radio_mode_name(
+	uint8_t mode)
+{
+	switch (mode) {
+	case WLAN_LINK_LEGACY:
+		return "legacy";
+	case WLAN_LINK_HT:
+		return "ht";
+	case WLAN_LINK_VHT:
+		return "vht";
+	case WLAN_LINK_HE:
+		return "he";
+	default:
+		break;
+	}
+
+	return "unknown";
+}
+
+/*
  * Chooses the BSS's basic rates among the access point's rates: the band's
  * required rates it has; else the OFDM required rates it has; else its
  * lowest rate; else the band's required rates.
@@ -2249,7 +2889,7 @@ radio_association_values(
 
 	/* Narrows the link to what the regulatory table allows. */
 	narrowed = connection->link;
-	error = drv_mt792x_regd_link_width(0U, connection->band, narrowed.primary_channel,
+	error = drv_mt792x_regd_link_width(MT792X_RADIO_REGD_OPTIONS, connection->band, narrowed.primary_channel,
 					   narrowed.center_channel, narrowed.width_code,
 					   radio_width_max(controller), &width, &center);
 	if (error != 0)
@@ -2269,6 +2909,15 @@ radio_association_values(
 	bss_info->width_code = width;
 	if ((narrowed.flags & WLAN_LINK_QOS) != 0U)
 		bss_info->qos = 1U;
+
+	/* An HE link tells the BSS the radio's own HE rates and the access point's colour. */
+	if (narrowed.mode == WLAN_LINK_HE) {
+		bss_info->he = 1U;
+		if ((narrowed.he_flags & WLAN_LINK_HE_COLOR_DISABLED) == 0U)
+			bss_info->he_bss_color = narrowed.he_bss_color;
+		radio_he_maps(controller, connection->band, &bss_info->he_tx_mcs_80,
+			      &bss_info->he_tx_mcs_160);
+	}
 
 	/* The access point's rates and the BSS's basic rates among them. */
 	bss_info->legacy_rates = (uint16_t)(narrowed.legacy_rates & MT792X_RADIO_RATES_MASK);
@@ -2374,14 +3023,15 @@ radio_association_join(
 	connection->basic_rates = basic_rates;
 
 	/* Logs the link, so the values given to the firmware can be read off. */
-	kern_logf("mt792x: %s link bssid %02x:%02x:%02x:%02x:%02x:%02x aid %u band %u primary %u center %u width %u mode %u qos %u rcpi %u basic 0x%04x\n",
+	kern_logf("mt792x: %s link bssid %02x:%02x:%02x:%02x:%02x:%02x aid %u band %u primary %u center %u width %u mode %u qos %u rcpi %u basic 0x%04x mode=%s agreed_width=%u\n",
 		  radio_interface(controller), (unsigned)connection->bssid[0],
 		  (unsigned)connection->bssid[1], (unsigned)connection->bssid[2],
 		  (unsigned)connection->bssid[3], (unsigned)connection->bssid[4],
 		  (unsigned)connection->bssid[5], (unsigned)aid, (unsigned)bss_info.band,
 		  (unsigned)bss_info.primary, (unsigned)bss_info.center,
 		  (unsigned)bss_info.width_code, (unsigned)connection->link.mode,
-		  (unsigned)bss_info.qos, (unsigned)rcpi, (unsigned)basic_rates);
+		  (unsigned)bss_info.qos, (unsigned)rcpi, (unsigned)basic_rates,
+		  radio_mode_name(connection->link.mode), (unsigned)connection->link.width_code);
 
 	/* Succeeded: the firmware holds the association. */
 	return 0;
@@ -2588,6 +3238,11 @@ radio_frame_send(
 	    (key_generation == 0U || key_generation != connection->pairwise_key_generation))
 		return EINVAL;
 
+	/* A TID whose block-ack session is being prepared takes no frame until its queue is empty. */
+	if (frame_class == WLAN_RADIO_FRAME_DATA && tid < WLAN_TID_DATA_COUNT &&
+	    connection->tx_ba_draining[tid] != 0U)
+		return ENOBUFS;
+
 	/* Says whose frame it is, for its completion; only data is sent at the chip's rate. */
 	kern_memset(&owner, 0, sizeof(owner));
 	owner.generation = generation;
@@ -2634,8 +3289,40 @@ radio_frame_send(
 	if (error != 0)
 		return error;
 
+	/* Remembers the sequence number a data frame took, for the session's start. */
+	if (frame_class == WLAN_RADIO_FRAME_DATA)
+		radio_tx_sequence_note(&controller->connection, tid, frame, length);
+
 	/* Succeeded: the chip has the frame. */
 	return 0;
+}
+
+/*
+ * Notes the sequence number after the one a QoS data frame of the TID carries.
+ *
+ * A session of the TID starts there.  A frame of no TID, or too short to
+ * have a sequence control, is not noted.
+ */
+static void
+radio_tx_sequence_note(
+	struct mt792x_connection *connection,
+	uint8_t tid,
+	const uint8_t *frame,
+	size_t length)
+{
+	uint16_t control;
+
+	/* Only the frames of user data TIDs have a sequence space of their own. */
+	if (tid >= WLAN_TID_DATA_COUNT)
+		return;
+	if (length < MT792X_RADIO_SEQUENCE_OFFSET + 2U)
+		return;
+
+	/* The sequence number is the control field's upper 12 bits. */
+	control = (uint16_t)((uint16_t)frame[MT792X_RADIO_SEQUENCE_OFFSET] |
+			     (uint16_t)((uint16_t)frame[MT792X_RADIO_SEQUENCE_OFFSET + 1U] << 8));
+	connection->tx_next_sequence[tid] =
+		(uint16_t)(((control >> 4) + 1U) & MT792X_RADIO_BA_SEQUENCE_MASK);
 }
 
 /*
