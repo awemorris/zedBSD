@@ -7,8 +7,9 @@
 
 /*
  * The object model the assembler builds and the linker reads: sections,
- * symbols and RELA relocations, and the ELF64 relocatable writer and the
- * ELF reader (relocatable and shared objects).  Untrusted object bytes are
+ * symbols and relocations, and the ELF relocatable writer and the ELF
+ * reader (relocatable and shared objects), 32 or 64 bits wide, little or
+ * big endian as the target says.  Untrusted object bytes are
  * read with every offset and size checked first.
  */
 
@@ -59,7 +60,9 @@ struct zc_obj_symbol {
 };
 
 /*
- * One relocation with an explicit addend (RELA).
+ * One relocation with its addend.  A file of a target whose objects use
+ * REL keeps the addend in the section's contents; the model always holds it
+ * here, and the writer and the reader move it between the two.
  */
 struct zc_obj_reloc {
 	uint64_t offset;		/* within the section */
@@ -140,21 +143,34 @@ struct zc_obj_section *zc_obj_section_at(const struct zc_obj *obj, uint32_t inde
 struct zc_obj_symbol *zc_obj_symbol_at(const struct zc_obj *obj, uint32_t index);
 
 /*
- * Writes the object as an ELF64 relocatable file appended to out.
+ * Writes the object as an ELF relocatable file appended to out.
  *
- * Locals are put first and relocation symbol numbers are renumbered
- * ([GABI] "Symbol Table": sh_info is the first non-local).  The writer
- * makes the .rela sections, .symtab, .strtab and .shstrtab itself, and an
- * empty .note.GNU-stack when the object has none.  An object holding a
- * section of type GROUP, SYMTAB, STRTAB, RELA or REL, a relocation outside
- * its section, a symbol section index out of range or ZC_SHN_LORESERVE
- * sections or more is an error.  The output is deterministic.  Returns 0,
- * or -1 after a diagnostic (out then holds a partial image to discard).
+ * The class and byte order of the file are the target's.  Locals are put
+ * first and relocation symbol numbers are renumbered ([GABI] "Symbol
+ * Table": sh_info is the first non-local).  The writer makes the relocation
+ * sections (.rela, or .rel for a target whose objects use REL: the addends
+ * are then written into a copy of the section's contents with
+ * zc_elf_rel_field_size, and an addend a field cannot hold is an error),
+ * .symtab, .strtab and .shstrtab itself, and an empty .note.GNU-stack when
+ * the object has none.  A section of type GROUP is written as a COMDAT
+ * group of the sections whose group field names it (and of their
+ * relocation sections), signed by the symbol in its info; the members get
+ * SHF_GROUP.  An object holding a section of type SYMTAB, STRTAB, RELA or
+ * REL, a relocation outside its section, a symbol section index out of
+ * range, a group without a signature, a value over 32 bits in a 32-bit
+ * file, or ZC_SHN_LORESERVE sections or more is an error.  The output is
+ * deterministic.  Returns 0, or -1 after a diagnostic (out then holds a
+ * partial image to discard).
  */
 int zc_elf_write_rel(const struct zc_obj *obj, struct zc_buf *out, struct zc_diag *diag);
 
 /*
- * Reads an ELF64 relocatable or shared object into obj.
+ * Reads an ELF relocatable or shared object into obj.
+ *
+ * The class and byte order are read from the file and must be those of the
+ * CPU it names.  REL sections are read for a target whose objects use REL
+ * (each addend is taken from the contents at the relocation's place), RELA
+ * sections for the others; the other form is an error.
  *
  * obj was initialized with zc_obj_init(obj, NULL).  bytes is untrusted:
  * every offset and size is checked before use, and the function ends on
