@@ -94,7 +94,11 @@ lib/zc_str.c
 lib/zc_target.c
 lib/zc_target.h
 lib/zc_vec.c
+ppc/p32_abi.c
+ppc/p32_reloc.c
+ppc/p64_abi.c
 ppc/ppc.h
+ppc/ppc_enc.c
 riscv64/rv.h
 riscv64/rv_abi.c
 riscv64/rv_emit.c
@@ -304,6 +308,9 @@ tests/unit/test_ld_layout.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c
 tests/unit/test_ld_x64.c
+tests/unit/test_p32_abi.c
+tests/unit/test_p32_reloc.c
+tests/unit/test_p64_abi.c
 tests/unit/test_pp_c99.c
 tests/unit/test_pp_dir.c
 tests/unit/test_pp_expr.c
@@ -311,6 +318,7 @@ tests/unit/test_pp_lex.c
 tests/unit/test_pp_macro.c
 tests/unit/test_pp_out.c
 tests/unit/test_ppc_dec.c
+tests/unit/test_ppc_enc.c
 tests/unit/test_rv_abi.c
 tests/unit/test_rv_c17.c
 tests/unit/test_rv_emit.c

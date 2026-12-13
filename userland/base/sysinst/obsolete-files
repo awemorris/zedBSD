@@ -1,0 +1,16 @@
+format 1
+# Files that earlier releases put in the root and this one does not, for the
+# cases that removed-files cannot say: a file whose content changes with every
+# build, a path that a package now owns, or a directory with all it holds.
+#
+# CONDITION PATH CHECK
+#   CONDITION  always, or if-installed:PACKAGE
+#   CHECK      the file's SHA-256, link:TARGET, dir (when empty), any (a file or
+#              link whatever it holds), tree (a directory and all in it)
+#
+# The old package program, which sysinst took over.
+always /usr/sbin/pkg any
+always /usr/share/man/man8/pkg.8 any
+# Chromium of the first recipes, replaced by the package of that name.
+if-installed:chromium /usr/bin/chromium any
+if-installed:chromium /usr/lib/chromium tree

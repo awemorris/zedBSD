@@ -118,6 +118,7 @@ pkgcmd_run(
 	char **argv)
 {
 	struct pkg_conf conf;
+	struct su_prune_options prune;
 	const struct pkg_command *command;
 	size_t index;
 	int difference;
@@ -159,7 +160,61 @@ pkgcmd_run(
 	if (error != 0)
 		return 1;
 
+	/* What a package change makes obsolete is removed, for the base system's own root only. */
+	if (command->writes) {
+		difference = strcmp(conf.root, su_prune_root());
+		if (difference == 0) {
+			memset(&prune, 0, sizeof(prune));
+			prune.root = su_prune_root();
+			(void)su_prune_obsolete(&prune);
+		}
+	}
+
 	/* Succeeded: the command is done. */
+	return 0;
+}
+
+/*
+ * Updates every installed package of the base system's root that the
+ * repository has a newer version of: the last step of a base upgrade.
+ *
+ * With dry_run only the packages that would be updated are listed.  changed is
+ * set to the number of packages updated or listed.  Returns 0 when the packages
+ * are up to date, 1 when the repository cannot be read or a package could not
+ * be updated.
+ */
+int
+pkgcmd_upgrade_all(
+	int dry_run,
+	unsigned *changed)
+{
+	struct pkg_conf conf;
+	int error;
+
+	/* Nothing is changed yet. */
+	*changed = 0;
+
+	/* Files a package makes are readable by all, as the package says. */
+	umask(022);
+
+	/* The configuration of the system the base commands work on. */
+	error = conf_init(&conf, su_package_root(NULL), NULL);
+	if (error != 0)
+		return 1;
+
+	/* An update writes the system. */
+	if (!dry_run) {
+		error = conf_require_writer(&conf);
+		if (error != 0)
+			return 1;
+	}
+
+	/* Updates, or lists, the packages. */
+	error = upgrade_all(&conf, dry_run, changed);
+	if (error != 0)
+		return 1;
+
+	/* Succeeded: the packages are up to date. */
 	return 0;
 }
 

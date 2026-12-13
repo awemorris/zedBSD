@@ -33,8 +33,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <syslog.h>
 #include <unistd.h>
+
+/* The program that goes on with an upgrade after the root file system was put in place: the new sysinst. */
+#ifndef SYSINST_PROGRAM
+#define SYSINST_PROGRAM		"/sbin/sysinst"
+#endif
 
 /* The start of the name of the whole system's asset; the parts' assets are named after it. */
 #define BASE_SYSTEM_PREFIX	"zedbsd-system-"
@@ -65,6 +71,39 @@ struct base_stage {
 	size_t capacity;
 };
 
+/* The parts an upgrade may take, in the order they are chosen (the root file system is put in place first). */
+#define BASE_JOB_KERNEL		0
+#define BASE_JOB_ROOTFS		1
+#define BASE_JOB_COUNT		2
+
+/*
+ * One part of the base system in an upgrade: the release it is taken from, what
+ * is known of it now, and the tarball that has it once that is fetched.
+ *
+ * A tarball of the whole system serves both parts; the second part then shares
+ * the first's, which only the first frees.
+ */
+struct base_job {
+	/* "kernel" or "rootfs". */
+	const char *part;
+
+	/* The release and the asset the part is taken from. */
+	struct su_base_target target;
+
+	/* The part's record, when the part is at a release. */
+	struct su_base_state state;
+
+	/* Whether the part is to be upgraded. */
+	int wanted;
+
+	/* Whether the tarball is the other part's. */
+	int shared;
+
+	/* The path of the downloaded tarball, and the tarball read. */
+	char tarball[BASE_PATH_MAX];
+	struct base_tarball *loaded;
+};
+
 /*
  * A downloaded tarball, read: its members, and the index it carries.
  *
@@ -90,17 +129,18 @@ static int base_unpacked_entry(void *context, const char *path, enum unpack_kind
 static int base_stage_units(int root_fd, const char *tarball, const struct base_tarball *loaded, struct base_stage *stage);
 static int base_stage_kernel(int root_fd, const char *tarball, const struct base_tarball *loaded);
 static int base_apply_rootfs(int root_fd, const struct base_stage *stage);
-static void base_finish_rootfs(int root_fd);
 static void base_fill_version(const struct release_asset *release, struct su_version *version);
 static void base_kernel_digest_hex(int root_fd, char digest[65]);
-static int base_query_latest(int prereleases, struct release_asset *latest);
-static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
-static int base_choose_release(const char *part, int nightly, const char *version, struct release_config *config, struct su_base_target *target);
 static int base_part_is_current(int root_fd, const char *part, const struct release_asset *target, int named, struct su_base_state *state);
-static void base_keep_kernel_record(int root_fd);
-static int base_place_rootfs(int root_fd, const char *tarball, const struct base_tarball *loaded, const struct release_asset *release);
-static int base_place_kernel(int root_fd, const char *tarball, const struct base_tarball *loaded, const struct release_asset *release);
-static int base_part_run(const char *part, int nightly, const char *version, int force, int dry_run, int *downloaded);
+static int base_select(const struct su_upgrade *request, const struct release_config *config, const char *text, size_t length, int root_fd, struct base_job *job);
+static int base_plan(const struct base_job *jobs, int packages);
+static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
+static int base_prepare(int root_fd, const struct release_config *config, struct base_job *jobs, struct base_stage *stage, int *downloaded);
+static void base_release(int root_fd, struct base_job *jobs, struct base_stage *stage, int downloaded);
+static int base_place_rootfs(int root_fd, const struct base_job *job, const struct base_stage *stage);
+static int base_place_kernel(int root_fd, const struct base_job *job);
+static void base_swap_records(int root_fd);
+static int base_hand_over(int lock_fd, int packages, int failed);
 
 /*
  * Names the directory the base system is under: "/" for the running system.
@@ -123,6 +163,27 @@ su_root(
 
 	/* The running system, or the tree the build names. */
 	return SYSINST_ROOT;
+}
+
+/*
+ * Names the base system's root as the prune pass takes it: "" for the running
+ * system, else the directory.
+ */
+const char *
+su_prune_root(
+	void)
+{
+	const char *root;
+	int difference;
+
+	/* The running system is the empty root. */
+	root = su_root();
+	difference = strcmp(root, "/");
+	if (difference == 0)
+		return "";
+
+	/* A test build's tree. */
+	return root;
 }
 
 /*
@@ -471,72 +532,72 @@ su_base_choose(
 }
 
 /*
- * Upgrades one part of the base system, "kernel" or "rootfs", to a release.
+ * Upgrades the base system: the kernel and the root file system, and then the
+ * packages.
  *
- * The release is the newest that is not a nightly build; nightly asks for the
- * newest nightly build and version for the release of that tag, which are
- * named and so are taken even when older.  Without force a part that is at the
- * release (or at a nightly build newer than a release asked for by no name) is
- * left alone.  With dry_run only the plan is told.  The tarball is downloaded
- * and checked, the part staged, and only then put in its place; what was
- * downloaded is removed at the end.  Reports its steps on the standard output
- * (STEP, BYTES, PLAN and DONE lines) and the reason of a failure on the
- * standard error.  Returns 0, or 1 when the part is not changed or the change
- * failed.
+ * request says which part (none for both), which release (the newest that is
+ * not a nightly build, the newest nightly build, or the one of a tag) and the
+ * options.  The releases are asked for first; a part that is already what the
+ * release is, or that no release has for this machine (when both parts are
+ * asked for), is left alone.  Everything that is to be put in place is then
+ * fetched, checked and staged, and only after that is anything of the system
+ * changed, so that a failure up to there leaves it as it was.  The root file
+ * system is put in place first, then the kernel (the one it replaces being kept
+ * as the old one unless it never started).  When the root file system was put
+ * in place the rest (the removal of what the release moved, the packages) is
+ * done by the new sysinst that the upgrade brought, started from here; if it
+ * cannot be, this one does it.
+ *
+ * Reports its steps on the standard output (STEP, BYTES, PLAN, WARN and DONE
+ * lines) and the reason of a failure on the standard error.  Returns 0; 1 when
+ * the upgrade failed before the system was changed (or only the packages
+ * could not be upgraded); 3 when the kernel or the root file system was put
+ * in place and a later step failed.
  */
 int
-su_base_upgrade_part(
-	const char *part,
-	int nightly,
-	const char *version,
-	int force,
-	int dry_run)
+su_base_upgrade(
+	const struct su_upgrade *request)
 {
-	unsigned removed;
-	int downloaded;
-	int status;
-
-	/* Does the upgrade. */
-	downloaded = 0;
-	status = base_part_run(part, nightly, version, force, dry_run, &downloaded);
-
-	/* What was downloaded, and what an older sysinst left, is not kept. */
-	if (downloaded) {
-		removed = 0;
-		su_clean_helper(&removed);
-	}
-
-	/* Reports whether the part was upgraded. */
-	return status;
-}
-
-/*
- * Upgrades the kernel and the root file system together, from the tarball of
- * the whole system of the newest release (the nightly builds too when
- * prereleases is set).
- *
- * This is the form of "upgrade" with no operand.  Returns 0, or 1 on failure.
- */
-int
-su_cmd_upgrade(
-	int prereleases,
-	int force,
-	int dry_run)
-{
-	struct release_asset latest;
-	struct su_version current;
-	struct su_version next_version;
-	struct base_tarball *loaded;
+	struct release_config config;
+	struct base_job jobs[BASE_JOB_COUNT];
 	struct base_stage stage;
-	const struct payload_member *member;
+	unsigned count;
+	char *text;
+	size_t length;
+	int downloaded;
+	int placed_rootfs;
+	int placed_kernel;
+	int failed;
+	int packages;
+	int wanted;
+	int kept;
 	int root_fd;
-	int found;
+	int status;
 	int error;
+	int i;
+
+	/* Both parts, kernel first; nothing is wanted yet. */
+	memset(jobs, 0, sizeof(jobs));
+	jobs[BASE_JOB_KERNEL].part = "kernel";
+	jobs[BASE_JOB_ROOTFS].part = "rootfs";
+	memset(&stage, 0, sizeof(stage));
+	downloaded = 0;
+	placed_rootfs = 0;
+	placed_kernel = 0;
+	failed = 0;
+
+	/* The packages are upgraded after the base system when no part was named. */
+	packages = 0;
+	if (request->part == NULL)
+		packages = 1;
 
 	/* Opens the base system and makes the places the upgrade works in. */
 	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
-	if (root_fd < 0)
+	if (root_fd < 0) {
+		error = errno;
+		fprintf(stderr, "sysinst: %s: %s\n", su_root(), strerror(error));
 		return 1;
+	}
 	error = base_ensure_dirs(root_fd);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: cannot create work dirs: %s\n", strerror(error));
@@ -544,121 +605,299 @@ su_cmd_upgrade(
 		return 1;
 	}
 
-	/* Asks for the newest release. */
-	printf("STEP checking\n");
+	/* Asks for the releases, which are kept for "list". */
+	printf("STEP update\n");
 	fflush(stdout);
-	error = base_query_latest(prereleases, &latest);
+	error = payload_settings(&config);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: %s cannot be read: %s\n", RELEASE_CONFIG, strerror(error));
+		close(root_fd);
+		return 1;
+	}
+	error = su_sync_releases(root_fd, &text, &length, &count, &kept);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: release check failed: %s\n", strerror(error));
 		close(root_fd);
 		return 1;
 	}
 
-	/* Leaves a system that is at the release alone. */
-	if (!force) {
-		error = su_version_read(root_fd, SYSINST_VERSION_REL, &current);
-		if (error == 0 && strcmp(current.tag, latest.tag) == 0) {
-			printf("DONE up-to-date\n");
-			printf("%s is already at %s\n", SYSINST_BASE_PKG, latest.tag);
-			close(root_fd);
-			return 0;
-		}
+	/* Chooses the release of each part that is asked for. */
+	wanted = 0;
+	status = 0;
+	for (i = 0;
+	     i < BASE_JOB_COUNT;
+	     i++) {
+		if (request->part != NULL && strcmp(request->part, jobs[i].part) != 0)
+			continue;
+		status = base_select(request, &config, text, length, root_fd, &jobs[i]);
+		if (status != 0)
+			break;
+		if (jobs[i].wanted)
+			wanted++;
 	}
-
-	/* Downloads the tarball of the system. */
-	printf("STEP downloading %s\n", latest.tag);
-	fflush(stdout);
-	error = payload_download_with(stdout, -1, latest.tag, prereleases);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: download failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: download failed: %s", strerror(error));
-		close(root_fd);
-		return 1;
-	}
-
-	/* Reads its members and its index. */
-	loaded = calloc(1, sizeof(*loaded));
-	if (loaded == NULL) {
-		close(root_fd);
-		return 1;
-	}
-	error = payload_load_from(PAYLOAD_TARBALL, &loaded->payload, &loaded->index, loaded->text, sizeof(loaded->text));
-	if (error != 0) {
-		fprintf(stderr, "sysinst: payload load failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: payload load failed: %s", strerror(error));
-		free(loaded);
-		close(root_fd);
-		return 1;
-	}
-
-	/* Stages the units, and the kernel when the tarball has one. */
-	printf("STEP staging\n");
-	fflush(stdout);
-	memset(&stage, 0, sizeof(stage));
-	error = base_stage_units(root_fd, PAYLOAD_TARBALL, loaded, &stage);
-	found = payload_find(&loaded->payload, "boot/vmunix", &member);
-	if (error == 0 && found == 0)
-		error = base_stage_kernel(root_fd, PAYLOAD_TARBALL, loaded);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: stage failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: stage failed: %s", strerror(error));
-		free(stage.ops);
-		free(loaded);
+	free(text);
+	if (status != 0) {
 		close(root_fd);
 		return 1;
 	}
 
 	/* Stops at the plan when only that was asked. */
-	if (dry_run) {
-		printf("DRY-RUN %lu operations planned\n", (unsigned long)stage.count);
-		(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
-		base_clear_stage_tree(root_fd);
-		free(stage.ops);
-		free(loaded);
+	if (request->dry_run) {
+		status = base_plan(jobs, packages);
 		close(root_fd);
-		return 0;
+		return status;
 	}
 
-	/* Puts the units in their places. */
-	printf("STEP applying\n");
-	fflush(stdout);
-	error = base_apply_rootfs(root_fd, &stage);
-	free(stage.ops);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: apply failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: apply failed: %s", strerror(error));
-		free(loaded);
-		close(root_fd);
-		return 1;
-	}
-
-	/* Puts the kernel in its place, the previous one kept as the old one. */
-	if (found == 0) {
-		error = su_kernel_apply(root_fd, BASE_STAGE_KERNEL_REL);
-		if (error != 0) {
-			fprintf(stderr, "sysinst: kernel apply failed: %s\n", strerror(error));
-			syslog(LOG_ERR, "sysinst: kernel apply failed: %s", strerror(error));
-			free(loaded);
+	/* Fetches, reads and stages what is to be put in place; the system is not changed by it. */
+	if (wanted > 0) {
+		status = base_prepare(root_fd, &config, jobs, &stage, &downloaded);
+		if (status != 0) {
+			base_release(root_fd, jobs, &stage, downloaded);
 			close(root_fd);
 			return 1;
 		}
 	}
-	free(loaded);
 
-	/* Records the release, which both parts now are of. */
-	base_fill_version(&latest, &next_version);
-	base_kernel_digest_hex(root_fd, next_version.kernel_sha256);
-	(void)su_version_write(root_fd, SYSINST_VERSION_REL, &next_version);
-	(void)su_records_write_unit_version(root_fd, SYSINST_BASE_PKG, latest.tag);
-	base_finish_rootfs(root_fd);
+	/* Puts the root file system in place, then the kernel. */
+	if (jobs[BASE_JOB_ROOTFS].wanted) {
+		status = base_place_rootfs(root_fd, &jobs[BASE_JOB_ROOTFS], &stage);
+		if (status != 0) {
+			base_release(root_fd, jobs, &stage, downloaded);
+			close(root_fd);
+			return 1;
+		}
+		placed_rootfs = 1;
+	}
+	if (jobs[BASE_JOB_KERNEL].wanted) {
+		status = base_place_kernel(root_fd, &jobs[BASE_JOB_KERNEL]);
+		if (status != 0) {
+			failed = 1;
+		} else {
+			placed_kernel = 1;
+		}
+	}
 
-	/* Tells that the new kernel is for the next boot. */
-	printf("DONE reboot-required\n");
-	printf("Upgrade complete (%s). Please reboot to run the new kernel.\n", latest.tag);
-	fflush(stdout);
+	/* What was fetched and staged is not kept. */
+	if (wanted > 0)
+		base_release(root_fd, jobs, &stage, downloaded);
 	close(root_fd);
 
-	/* Succeeded: the system is upgraded. */
+	/* The new sysinst goes on when the root file system was changed. */
+	if (placed_rootfs) {
+		status = base_hand_over(request->lock_fd, packages, failed);
+		return status;
+	}
+
+	/* Otherwise this one goes on: the packages, and the end. */
+	status = su_base_after(0, packages, placed_kernel, failed);
+
+	/* Reports how the upgrade ended. */
+	return status;
+}
+
+/*
+ * Does what comes after the root file system was put in place, and ends the
+ * upgrade: removes the old copies of the files the release moved (when prune
+ * is set), upgrades the packages (when packages is set), and tells how it
+ * ended.  placed says that the kernel or the root file system was put in
+ * place, failed that a step after that failed.  Returns the upgrade's exit
+ * status: 0; 1 when nothing was put in place and the packages failed; 3 when
+ * something was put in place and a step failed.
+ */
+int
+su_base_after(
+	int prune,
+	int packages,
+	int placed,
+	int failed)
+{
+	struct su_prune_options options;
+	unsigned changed;
+	unsigned defaulted;
+	unsigned upgraded;
+	int packages_failed;
+	int status;
+
+	/* Removes the old copies of the files that moved, using the lists that came with the release. */
+	if (prune) {
+		printf("STEP pruning\n");
+		fflush(stdout);
+		memset(&options, 0, sizeof(options));
+		options.root = su_prune_root();
+		options.force = 1;
+		(void)su_prune_moved(&options);
+		sync();
+	}
+
+	/* Installs the default packages the image has and the system lacks; a failure is told, and the upgrade goes on. */
+	changed = 0;
+	packages_failed = 0;
+	if (prune || packages) {
+		printf("STEP defaults\n");
+		fflush(stdout);
+		status = su_defaults_run(0, &defaulted);
+		changed += defaulted;
+		if (status != 0)
+			packages_failed = 1;
+		memset(&options, 0, sizeof(options));
+		options.root = su_prune_root();
+		(void)su_prune_obsolete(&options);
+	}
+
+	/* Upgrades the packages; a failure is told, and the upgrade goes on to its end. */
+	if (packages) {
+		printf("STEP packages\n");
+		fflush(stdout);
+		status = pkgcmd_upgrade_all(0, &upgraded);
+		changed += upgraded;
+		if (status != 0) {
+			printf("WARN the packages were not all upgraded\n");
+			packages_failed = 1;
+		}
+	}
+
+	/* Tells how it ended. */
+	if (placed) {
+		printf("Upgrade complete. Please reboot to run the new kernel.\n");
+		printf("DONE reboot-required\n");
+	} else if (!packages_failed && changed > 0U) {
+		printf("DONE upgraded\n");
+	} else if (!packages_failed) {
+		printf("DONE up-to-date\n");
+	}
+	fflush(stdout);
+
+	/* A step that failed after the system was changed is "done in part"; before, a failure. */
+	if (failed || packages_failed) {
+		if (placed)
+			return SU_EXIT_PARTIAL;
+		return SU_EXIT_FAIL;
+	}
+
+	/* Succeeded: the upgrade is complete. */
+	return 0;
+}
+
+/*
+ * Keeps the record of the kernel as the kernel's own file.
+ *
+ * The root file system's record can say which kernel came with it only until
+ * the root file system is upgraded by itself, and a kernel that is put back
+ * by "kernel previous" is known by the records that were kept for it.  A
+ * kernel with no record that fits has nothing to keep.
+ */
+void
+su_base_keep_kernel_record(
+	int root_fd)
+{
+	struct su_base_state state;
+	int error;
+
+	/* The record that fits the kernel. */
+	su_base_read(root_fd, "kernel", &state);
+	if (!state.known)
+		return;
+
+	/* Written as the kernel's own record. */
+	error = su_version_write(root_fd, SYSINST_KERNEL_REL, &state.version);
+	if (error != 0)
+		syslog(LOG_WARNING, "sysinst: the kernel's record cannot be kept: %s", strerror(error));
+}
+
+/*
+ * Shows the kernels: the one in place and the backup, each with its SHA-256
+ * and the release its record names, and whether the one in place has not been
+ * started yet.  Returns 0 or 1.
+ */
+int
+su_kernel_status(
+	void)
+{
+	struct su_base_state state;
+	struct su_version previous;
+	uint8_t sha[32];
+	char hex[65];
+	const char *version;
+	int root_fd;
+	int unbooted;
+	int error;
+
+	/* The base system. */
+	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
+	if (root_fd < 0)
+		return 1;
+
+	/* The kernel in place, with the release its record names. */
+	error = su_records_sha256_file(root_fd, "boot/vmunix", sha);
+	if (error == 0) {
+		su_records_hex(sha, hex);
+		su_base_read(root_fd, "kernel", &state);
+		version = "unknown";
+		if (state.known)
+			version = state.version.tag;
+		printf("current: /boot/vmunix sha256=%s version=%s\n", hex, version);
+	}
+
+	/* The backup, whose record is the one that fits it. */
+	error = su_records_sha256_file(root_fd, "boot/vmunix.old", sha);
+	if (error == 0) {
+		su_records_hex(sha, hex);
+		version = "unknown";
+		if (base_record_matches(root_fd, SYSINST_KERNEL_OLD_REL, hex, &previous))
+			version = previous.tag;
+		printf("previous: /boot/vmunix.old sha256=%s version=%s\n", hex, version);
+	} else {
+		printf("previous: none\n");
+	}
+
+	/* A kernel that has not started is not the one to rely on. */
+	unbooted = su_kernel_unbooted(root_fd);
+	if (unbooted)
+		printf("unbooted: yes (the kernel in place has not been started yet)\n");
+	else
+		printf("unbooted: no\n");
+	close(root_fd);
+
+	/* Succeeded: the kernels are shown. */
+	return 0;
+}
+
+/*
+ * Goes back to the previous kernel for the next start: exchanges the kernel
+ * and its backup with their records, and forgets that the kernel in place has
+ * not started (it is one that was started, or one that was chosen).  Returns 0
+ * or 1.
+ */
+int
+su_kernel_previous(
+	void)
+{
+	int root_fd;
+	int error;
+
+	/* The base system. */
+	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
+	if (root_fd < 0)
+		return 1;
+
+	/* The kernel in place keeps the record of its own before the files change. */
+	su_base_keep_kernel_record(root_fd);
+
+	/* Exchanges the files, then the records. */
+	error = su_kernel_swap_previous(root_fd);
+	if (error != 0) {
+		close(root_fd);
+		fprintf(stderr, "sysinst: kernel swap failed: %s\n", strerror(error));
+		return 1;
+	}
+	base_swap_records(root_fd);
+	su_kernel_mark_clear(root_fd);
+	close(root_fd);
+
+	/* Tells what to do next. */
+	printf("Swapped /boot/vmunix with /boot/vmunix.old. Reboot to use it.\n");
+
+	/* Succeeded: the previous kernel starts next. */
 	return 0;
 }
 
@@ -1252,43 +1491,6 @@ base_apply_rootfs(
 }
 
 /*
- * Ends the change of the root file system: forgets the journal and the stage,
- * makes the files reach the disk, and removes the old copies of the files the
- * release moved, with the lists that came with it.  A failure of the removal
- * is reported by the pass itself and does not undo the upgrade; the next boot
- * looks again.
- */
-static void
-base_finish_rootfs(
-	int root_fd)
-{
-	struct su_prune_options options;
-	const char *root;
-	int difference;
-
-	/* Forgets the journal and what was staged. */
-	(void)unlinkat(root_fd, BASE_JOURNAL_REL, 0);
-	(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
-	base_clear_stage_tree(root_fd);
-	sync();
-
-	/* The prune pass works on the root as the running system's, which is "" for "/". */
-	root = su_root();
-	difference = strcmp(root, "/");
-	if (difference == 0)
-		root = "";
-
-	/* Removes the old copies of the files that moved. */
-	printf("STEP pruning\n");
-	fflush(stdout);
-	memset(&options, 0, sizeof(options));
-	options.root = root;
-	options.force = 1;
-	(void)su_prune_moved(&options);
-	sync();
-}
-
-/*
  * Fills a version record with the release's tag, date and nightly mark (the
  * release's own, not the run's -p) and this machine's name.  The SHA-256 of
  * the kernel is left empty.
@@ -1330,112 +1532,6 @@ base_kernel_digest_hex(
 	error = base_kernel_digest(root_fd, digest);
 	if (error != 0)
 		digest[0] = '\0';
-}
-
-/*
- * Asks for the newest release that has the whole system's tarball, the
- * nightly builds among them when prereleases is not 0 (whatever
- * /etc/installer-helper.conf says).  The reason of a failure goes to the
- * standard error.  Returns 0 with the release, ENOENT when none is offered, or
- * the error.
- */
-static int
-base_query_latest(
-	int prereleases,
-	struct release_asset *latest)
-{
-	struct release_asset *list;
-	unsigned count;
-	int error;
-
-	/* The room for the releases. */
-	memset(latest, 0, sizeof(*latest));
-	list = calloc(RELEASE_LIST_MAX, sizeof(*list));
-	if (list == NULL)
-		return ENOMEM;
-
-	/* The releases, newest first; the first is the newest. */
-	error = payload_release_list(stderr, -1, prereleases, list, RELEASE_LIST_MAX, &count);
-	if (error == 0 && count == 0U)
-		error = ENOENT;
-	if (error == 0)
-		*latest = list[0];
-	free(list);
-
-	/* Reports why there is no release, or that there is one. */
-	return error;
-}
-
-/*
- * Writes the path of a part's downloaded tarball (or its partial download)
- * in the helper's directory: kernel.tar, rootfs.tar, system.tar.
- */
-static void
-base_tarball_path(
-	const char *name,
-	const char *suffix,
-	char *path,
-	size_t size)
-{
-	/* The helper's directory and the name. */
-	snprintf(path, size, "%s/%s%s", PAYLOAD_DIRECTORY, name, suffix);
-}
-
-/*
- * Asks the release server for the description of the releases and chooses the
- * release a part is taken from.  Reports why there is none.  Returns 0 with
- * the release, or 1.
- */
-static int
-base_choose_release(
-	const char *part,
-	int nightly,
-	const char *version,
-	struct release_config *config,
-	struct su_base_target *target)
-{
-	unsigned offered;
-	char *text;
-	size_t length;
-	int error;
-
-	/* The settings of the releases. */
-	error = payload_settings(config);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: %s cannot be read: %s\n", RELEASE_CONFIG, strerror(error));
-		return 1;
-	}
-
-	/* The description of the releases. */
-	error = payload_release_text(stderr, -1, config, &text, &length);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: release check failed: %s\n", strerror(error));
-		return 1;
-	}
-
-	/* The release that fits. */
-	error = su_base_choose(text, length, config, part, nightly, version, target, &offered);
-	free(text);
-	if (error == 0)
-		return 0;
-
-	/* Says why none does. */
-	if (error == EINVAL) {
-		fprintf(stderr, "sysinst: the description of the releases is not understood\n");
-	} else if (error == ENOMEM) {
-		fprintf(stderr, "sysinst: out of memory\n");
-	} else if (offered == 0U) {
-		fprintf(stderr, "sysinst: no release has the %s for this machine\n", part);
-	} else if (version != NULL) {
-		fprintf(stderr, "sysinst: no release named %s has the %s\n", version, part);
-	} else if (nightly) {
-		fprintf(stderr, "sysinst: no nightly build has the %s\n", part);
-	} else {
-		fprintf(stderr, "sysinst: no release offered (use -p)\n");
-	}
-
-	/* No release is chosen. */
-	return 1;
 }
 
 /*
@@ -1482,71 +1578,291 @@ base_part_is_current(
 }
 
 /*
- * Keeps the record of the kernel as the kernel's own: the root file system's
- * record can say which kernel came with it only until the root file system is
- * upgraded by itself.  A kernel with no record that fits has nothing to keep.
+ * Chooses the release a part is taken from and tells whether the part is to be
+ * upgraded to it (the job's wanted).  A part is left alone when it is at the
+ * release, or, when both parts are asked for, when no release has it for this
+ * machine.  Reports why there is none.  Returns 0 or 1.
  */
-static void
-base_keep_kernel_record(
-	int root_fd)
+static int
+base_select(
+	const struct su_upgrade *request,
+	const struct release_config *config,
+	const char *text,
+	size_t length,
+	int root_fd,
+	struct base_job *job)
 {
-	struct su_base_state state;
+	unsigned offered;
+	int named;
+	int current;
 	int error;
 
-	/* The record that fits the kernel. */
-	su_base_read(root_fd, "kernel", &state);
-	if (!state.known)
-		return;
+	/* The release that fits. */
+	job->wanted = 0;
+	error = su_base_choose(text, length, config, job->part, request->nightly, request->version, &job->target, &offered);
+	if (error == 0) {
+		/* A part that is at the release stays, unless it is forced. */
+		named = 0;
+		if (request->nightly || request->version != NULL)
+			named = 1;
+		current = base_part_is_current(root_fd, job->part, &job->target.asset, named, &job->state);
+		if (current && !request->force) {
+			printf("%s is at %s\n", job->part, job->state.version.tag);
+			return 0;
+		}
 
-	/* Written as the kernel's own record. */
-	error = su_version_write(root_fd, SYSINST_KERNEL_REL, &state.version);
-	if (error != 0)
-		syslog(LOG_WARNING, "sysinst: the kernel's record cannot be kept: %s", strerror(error));
+		/* The part is to be upgraded. */
+		job->wanted = 1;
+		return 0;
+	}
+
+	/* A machine that no release has the base system for keeps the one it has, unless a part was asked for. */
+	if (error == ENOENT && offered == 0U && request->part == NULL)
+		return 0;
+
+	/* Says why none fits. */
+	if (error == EINVAL) {
+		fprintf(stderr, "sysinst: the description of the releases is not understood\n");
+	} else if (error == ENOMEM) {
+		fprintf(stderr, "sysinst: out of memory\n");
+	} else if (offered == 0U) {
+		fprintf(stderr, "sysinst: no release has the %s for this machine\n", job->part);
+	} else if (request->version != NULL) {
+		fprintf(stderr, "sysinst: no release named %s has the %s\n", request->version, job->part);
+	} else if (request->nightly) {
+		fprintf(stderr, "sysinst: no nightly build has the %s\n", job->part);
+	} else {
+		fprintf(stderr, "sysinst: no release offered (use -p)\n");
+	}
+
+	/* No release is chosen. */
+	return 1;
 }
 
 /*
- * Stages and puts in place the root file system of a downloaded tarball.
- * Reports its steps.  Returns 0 or 1.
+ * Tells what an upgrade would do and changes nothing: a PLAN line for each
+ * part that would be upgraded (with the release's tag and the asset it would
+ * be taken from) and one for each package that would be updated.  Returns 0,
+ * or 1 when the packages cannot be listed.
+ */
+static int
+base_plan(
+	const struct base_job *jobs,
+	int packages)
+{
+	unsigned changed;
+	int status;
+	int i;
+
+	/* The parts. */
+	for (i = 0;
+	     i < BASE_JOB_COUNT;
+	     i++) {
+		if (jobs[i].wanted)
+			printf("PLAN %s %s %s\n", jobs[i].part, jobs[i].target.asset.tag, jobs[i].target.asset.name);
+	}
+
+	/* The default packages the system lacks, and the packages. */
+	if (packages || jobs[BASE_JOB_ROOTFS].wanted) {
+		status = su_defaults_run(1, &changed);
+		if (status != 0) {
+			printf("WARN the default packages could not be listed\n");
+			fflush(stdout);
+			return 1;
+		}
+	}
+	if (packages) {
+		status = pkgcmd_upgrade_all(1, &changed);
+		if (status != 0) {
+			printf("WARN the packages could not be listed\n");
+			fflush(stdout);
+			return 1;
+		}
+	}
+	fflush(stdout);
+
+	/* Succeeded: the plan is told. */
+	return 0;
+}
+
+/*
+ * Writes the path of a downloaded tarball (or its partial download) in the
+ * helper's directory: kernel.tar, rootfs.tar, system.tar.
+ */
+static void
+base_tarball_path(
+	const char *name,
+	const char *suffix,
+	char *path,
+	size_t size)
+{
+	/* The helper's directory and the name. */
+	snprintf(path, size, "%s/%s%s", PAYLOAD_DIRECTORY, name, suffix);
+}
+
+/*
+ * Fetches the tarball of each part that is to be upgraded, reads them, and
+ * stages the parts: the root file system's units are unpacked into the stage,
+ * the kernel is copied to the stage.  A release that has only the whole
+ * system's tarball gives both parts from the one download.  The system is not
+ * changed.  Reports its steps.  Returns 0 or 1.
+ */
+static int
+base_prepare(
+	int root_fd,
+	const struct release_config *config,
+	struct base_job *jobs,
+	struct base_stage *stage,
+	int *downloaded)
+{
+	char partial[BASE_PATH_MAX];
+	const char *name;
+	int difference;
+	int error;
+	int i;
+
+	/* Fetches each tarball. */
+	for (i = 0;
+	     i < BASE_JOB_COUNT;
+	     i++) {
+		if (!jobs[i].wanted)
+			continue;
+
+		/* The tarball of the whole system serves both parts when they are of one release. */
+		if (i == BASE_JOB_ROOTFS && jobs[BASE_JOB_KERNEL].wanted && jobs[BASE_JOB_KERNEL].target.legacy && jobs[i].target.legacy) {
+			difference = strcmp(jobs[BASE_JOB_KERNEL].target.asset.tag, jobs[i].target.asset.tag);
+			if (difference == 0) {
+				jobs[i].shared = 1;
+				memcpy(jobs[i].tarball, jobs[BASE_JOB_KERNEL].tarball, sizeof(jobs[i].tarball));
+				jobs[i].loaded = jobs[BASE_JOB_KERNEL].loaded;
+				continue;
+			}
+		}
+
+		/* The tarball is the part's own, or the whole system's. */
+		name = jobs[i].part;
+		if (jobs[i].target.legacy)
+			name = "system";
+		base_tarball_path(name, ".part", partial, sizeof(partial));
+		base_tarball_path(name, ".tar", jobs[i].tarball, sizeof(jobs[i].tarball));
+		printf("STEP download %s %s\n", jobs[i].part, jobs[i].target.asset.tag);
+		fflush(stdout);
+		*downloaded = 1;
+		error = payload_fetch_asset(stdout, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball);
+		if (error != 0) {
+			fprintf(stderr, "sysinst: download failed: %s\n", strerror(error));
+			syslog(LOG_ERR, "sysinst: download failed: %s", strerror(error));
+			return 1;
+		}
+
+		/* Reads its members and its index. */
+		jobs[i].loaded = calloc(1, sizeof(*jobs[i].loaded));
+		if (jobs[i].loaded == NULL) {
+			fprintf(stderr, "sysinst: out of memory\n");
+			return 1;
+		}
+		error = payload_load_from(jobs[i].tarball, &jobs[i].loaded->payload, &jobs[i].loaded->index, jobs[i].loaded->text,
+					  sizeof(jobs[i].loaded->text));
+		if (error != 0) {
+			fprintf(stderr, "sysinst: payload load failed: %s\n", strerror(error));
+			syslog(LOG_ERR, "sysinst: payload load failed: %s", strerror(error));
+			return 1;
+		}
+	}
+
+	/* Stages the root file system: a tarball with no unit has none. */
+	printf("STEP staging\n");
+	fflush(stdout);
+	if (jobs[BASE_JOB_ROOTFS].wanted) {
+		if (jobs[BASE_JOB_ROOTFS].loaded->index.unit_count == 0U) {
+			fprintf(stderr, "sysinst: the tarball has no root file system\n");
+			syslog(LOG_ERR, "sysinst: the tarball has no root file system");
+			return 1;
+		}
+		error = base_stage_units(root_fd, jobs[BASE_JOB_ROOTFS].tarball, jobs[BASE_JOB_ROOTFS].loaded, stage);
+		if (error != 0) {
+			fprintf(stderr, "sysinst: stage failed: %s\n", strerror(error));
+			syslog(LOG_ERR, "sysinst: stage failed: %s", strerror(error));
+			return 1;
+		}
+	}
+
+	/* Stages the kernel. */
+	if (jobs[BASE_JOB_KERNEL].wanted) {
+		error = base_stage_kernel(root_fd, jobs[BASE_JOB_KERNEL].tarball, jobs[BASE_JOB_KERNEL].loaded);
+		if (error != 0)
+			return 1;
+	}
+
+	/* Succeeded: everything is fetched and staged. */
+	return 0;
+}
+
+/*
+ * Lets go of what an upgrade fetched and staged: the tarballs' memory, the
+ * planned operations, the staged kernel and tree, and the downloads in the
+ * helper's directory with what an older sysinst left there.  The staged tree
+ * stays when a journal says that "resume" needs it.
+ */
+static void
+base_release(
+	int root_fd,
+	struct base_job *jobs,
+	struct base_stage *stage,
+	int downloaded)
+{
+	unsigned removed;
+	int journal;
+	int i;
+
+	/* The tarballs; one that serves both parts is freed once. */
+	for (i = 0;
+	     i < BASE_JOB_COUNT;
+	     i++) {
+		if (!jobs[i].shared)
+			free(jobs[i].loaded);
+		jobs[i].loaded = NULL;
+	}
+
+	/* The operations. */
+	free(stage->ops);
+	stage->ops = NULL;
+	stage->count = 0;
+
+	/* The staged kernel, and the staged tree unless an unfinished switch needs it. */
+	(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
+	journal = faccessat(root_fd, BASE_JOURNAL_REL, F_OK, 0);
+	if (journal != 0)
+		base_clear_stage_tree(root_fd);
+
+	/* The downloads. */
+	if (downloaded) {
+		removed = 0;
+		su_clean_helper(&removed);
+	}
+}
+
+/*
+ * Puts the staged units in their places and records the release the root file
+ * system is of.  The kernel keeps its own record before that, so that it stays
+ * known as the release it came from.  Reports its step.  Returns 0 or 1.
  */
 static int
 base_place_rootfs(
 	int root_fd,
-	const char *tarball,
-	const struct base_tarball *loaded,
-	const struct release_asset *release)
+	const struct base_job *job,
+	const struct base_stage *stage)
 {
 	struct su_version version;
-	struct base_stage stage;
 	int error;
 
-	/* A root file system without units is not one. */
-	if (loaded->index.unit_count == 0U) {
-		fprintf(stderr, "sysinst: the tarball has no root file system\n");
-		syslog(LOG_ERR, "sysinst: the tarball has no root file system");
-		return 1;
-	}
-
-	/* Stages the units; nothing of the system is changed yet. */
-	printf("STEP staging\n");
-	fflush(stdout);
-	memset(&stage, 0, sizeof(stage));
-	error = base_stage_units(root_fd, tarball, loaded, &stage);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: stage failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: stage failed: %s", strerror(error));
-		free(stage.ops);
-		base_clear_stage_tree(root_fd);
-		return 1;
-	}
-
-	/* The kernel keeps its own record before the root file system's changes. */
-	base_keep_kernel_record(root_fd);
+	/* The kernel keeps the record of its own. */
+	su_base_keep_kernel_record(root_fd);
 
 	/* Puts the units in their places. */
 	printf("STEP applying\n");
 	fflush(stdout);
-	error = base_apply_rootfs(root_fd, &stage);
-	free(stage.ops);
+	error = base_apply_rootfs(root_fd, stage);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: apply failed: %s\n", strerror(error));
 		syslog(LOG_ERR, "sysinst: apply failed: %s", strerror(error));
@@ -1554,42 +1870,55 @@ base_place_rootfs(
 	}
 
 	/* Records the release the root file system is of; the kernel's record is its own. */
-	base_fill_version(release, &version);
+	base_fill_version(&job->target.asset, &version);
 	(void)su_version_write(root_fd, SYSINST_VERSION_REL, &version);
-	(void)su_records_write_unit_version(root_fd, SYSINST_BASE_PKG, release->tag);
+	(void)su_records_write_unit_version(root_fd, SYSINST_BASE_PKG, job->target.asset.tag);
 
-	/* Ends the change. */
-	base_finish_rootfs(root_fd);
+	/* The switch is done: its journal and the stage are not needed. */
+	(void)unlinkat(root_fd, BASE_JOURNAL_REL, 0);
+	base_clear_stage_tree(root_fd);
+	sync();
 
 	/* Succeeded: the root file system is upgraded. */
 	return 0;
 }
 
 /*
- * Stages and puts in place the kernel of a downloaded tarball.  Reports its
- * steps.  Returns 0 or 1.
+ * Puts the staged kernel in place and keeps its records.
+ *
+ * The kernel it replaces becomes /boot/vmunix.old, with its record as
+ * kernel.old, unless it has never been started (the mark of an unstarted
+ * kernel is there): then the backup, which is the last kernel known to start,
+ * stays.  A kernel that is replaced is marked as not started.  Reports its
+ * step.  Returns 0 or 1.
  */
 static int
 base_place_kernel(
 	int root_fd,
-	const char *tarball,
-	const struct base_tarball *loaded,
-	const struct release_asset *release)
+	const struct base_job *job)
 {
+	struct su_base_state before;
 	struct su_version version;
+	char identification[SU_KERNEL_ID_MAX];
+	char digest[65];
+	int keep_previous;
+	int replaced;
 	int error;
 
-	/* Stages the kernel; nothing of the system is changed yet. */
-	printf("STEP staging\n");
-	fflush(stdout);
-	error = base_stage_kernel(root_fd, tarball, loaded);
-	if (error != 0)
-		return 1;
-
-	/* Puts the kernel in its place, the previous one kept as the old one. */
+	/* What is known of the kernel that is there, and whether it ever started. */
 	printf("STEP kernel\n");
 	fflush(stdout);
-	error = su_kernel_apply(root_fd, BASE_STAGE_KERNEL_REL);
+	su_base_read(root_fd, "kernel", &before);
+	keep_previous = su_kernel_unbooted(root_fd);
+
+	/* The new kernel's build identification, which the boot service looks for once it runs. */
+	identification[0] = '\0';
+	error = su_kernel_build_id(root_fd, BASE_STAGE_KERNEL_REL, identification, sizeof(identification));
+	if (error != 0)
+		identification[0] = '\0';
+
+	/* Puts the kernel in place. */
+	error = su_kernel_apply(root_fd, BASE_STAGE_KERNEL_REL, keep_previous, &replaced);
 	(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: kernel apply failed: %s\n", strerror(error));
@@ -1597,12 +1926,30 @@ base_place_kernel(
 		return 1;
 	}
 
-	/* Records the release the kernel is of. */
-	base_fill_version(release, &version);
-	base_kernel_digest_hex(root_fd, version.kernel_sha256);
+	/* The kernel that was in place has its record kept for the backup it became. */
+	if (replaced && !keep_previous) {
+		if (before.known)
+			error = su_version_write(root_fd, SYSINST_KERNEL_OLD_REL, &before.version);
+		else
+			error = unlinkat(root_fd, SYSINST_KERNEL_OLD_REL, 0);
+		if (error != 0 && errno != ENOENT)
+			syslog(LOG_WARNING, "sysinst: the previous kernel's record cannot be kept: %s", strerror(errno));
+	}
+
+	/* The kernel's own record: the release it is of and its SHA-256. */
+	base_fill_version(&job->target.asset, &version);
+	base_kernel_digest_hex(root_fd, digest);
+	snprintf(version.kernel_sha256, sizeof(version.kernel_sha256), "%s", digest);
 	error = su_version_write(root_fd, SYSINST_KERNEL_REL, &version);
 	if (error != 0)
 		syslog(LOG_WARNING, "sysinst: the kernel's record cannot be written: %s", strerror(error));
+
+	/* A kernel that was put in place has not started yet. */
+	if (replaced) {
+		error = su_kernel_mark_write(root_fd, digest, identification);
+		if (error != 0)
+			syslog(LOG_WARNING, "sysinst: the unstarted kernel cannot be marked: %s", strerror(error));
+	}
 	sync();
 
 	/* Succeeded: the kernel is upgraded. */
@@ -1610,121 +1957,112 @@ base_place_kernel(
 }
 
 /*
- * The work of su_base_upgrade_part(): sets *downloaded once something was
- * downloaded, so that the caller removes it.  Returns 0 or 1.
+ * Exchanges the record of the kernel with the record of its backup.  A record
+ * that is not there is exchanged as absence.
  */
-static int
-base_part_run(
-	const char *part,
-	int nightly,
-	const char *version,
-	int force,
-	int dry_run,
-	int *downloaded)
+static void
+base_swap_records(
+	int root_fd)
 {
-	struct release_config config;
-	struct su_base_target target;
-	struct su_base_state state;
-	struct base_tarball *loaded;
-	char partial[BASE_PATH_MAX];
-	char tarball[BASE_PATH_MAX];
-	const char *name;
-	int named;
-	int root_fd;
-	int current;
-	int difference;
-	int status;
+	int has_kernel;
+	int has_backup;
 	int error;
 
-	/* Opens the base system and makes the places the upgrade works in. */
-	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
-	if (root_fd < 0) {
-		error = errno;
-		fprintf(stderr, "sysinst: %s: %s\n", su_root(), strerror(error));
-		return 1;
-	}
-	error = base_ensure_dirs(root_fd);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: cannot create work dirs: %s\n", strerror(error));
-		close(root_fd);
-		return 1;
-	}
+	/* Which records there are. */
+	has_kernel = (faccessat(root_fd, SYSINST_KERNEL_REL, F_OK, 0) == 0);
+	has_backup = (faccessat(root_fd, SYSINST_KERNEL_OLD_REL, F_OK, 0) == 0);
 
-	/* Chooses the release. */
-	printf("STEP checking\n");
+	/* The kernel's record moves aside, the backup's takes its place, and the first becomes the backup's. */
+	if (has_kernel) {
+		error = renameat(root_fd, SYSINST_KERNEL_REL, root_fd, SYSINST_KERNEL_REL ".swap");
+		if (error != 0)
+			return;
+	}
+	if (has_backup) {
+		error = renameat(root_fd, SYSINST_KERNEL_OLD_REL, root_fd, SYSINST_KERNEL_REL);
+		if (error != 0)
+			syslog(LOG_WARNING, "sysinst: the records of the kernels cannot be exchanged: %s", strerror(errno));
+	}
+	if (has_kernel) {
+		error = renameat(root_fd, SYSINST_KERNEL_REL ".swap", root_fd, SYSINST_KERNEL_OLD_REL);
+		if (error != 0)
+			syslog(LOG_WARNING, "sysinst: the records of the kernels cannot be exchanged: %s", strerror(errno));
+	}
+}
+
+/*
+ * Goes on with the upgrade in the sysinst that the root file system's upgrade
+ * brought: runs it as "__after-rootfs", with the lock's descriptor in its
+ * environment (the lock stays held across the start), and waits for it.  The
+ * program may be one that does not know the command (it answers 2) or cannot
+ * be started; then this process does what the command does.  Returns the
+ * upgrade's exit status.
+ */
+static int
+base_hand_over(
+	int lock_fd,
+	int packages,
+	int failed)
+{
+	char lock_text[16];
+	char *argument[5];
+	pid_t child;
+	pid_t waited;
+	int status;
+	int count;
+	int code;
+
+	/* The arguments: what the new sysinst is to do after the root file system. */
+	count = 0;
+	argument[count++] = (char *)SYSINST_PROGRAM;
+	argument[count++] = (char *)"__after-rootfs";
+	if (packages)
+		argument[count++] = (char *)"-a";
+	if (failed)
+		argument[count++] = (char *)"-e";
+	argument[count] = NULL;
+	snprintf(lock_text, sizeof(lock_text), "%d", lock_fd);
+
+	/* Nothing the new program writes comes before what this one has written. */
 	fflush(stdout);
-	status = base_choose_release(part, nightly, version, &config, &target);
-	if (status != 0) {
-		close(root_fd);
-		return 1;
+	fflush(stderr);
+
+	/* Starts it. */
+	child = fork();
+	if (child < 0) {
+		fprintf(stderr, "sysinst: cannot start the new sysinst: %s\n", strerror(errno));
+		return su_base_after(1, packages, 1, failed);
+	}
+	if (child == 0) {
+		/* The lock is held through the start: its descriptor stays open and is named. */
+		(void)fcntl(lock_fd, F_SETFD, 0);
+		(void)setenv("SYSINST_LOCK_FD", lock_text, 1);
+		execv(SYSINST_PROGRAM, argument);
+		_exit(127);
 	}
 
-	/* Leaves a part that is already what the release is. */
-	named = nightly || version != NULL;
-	current = base_part_is_current(root_fd, part, &target.asset, named, &state);
-	if (current && !force) {
-		printf("DONE up-to-date\n");
-		printf("%s is at %s\n", part, state.version.tag);
-		close(root_fd);
-		return 0;
+	/* Waits for it. */
+	for (;;) {
+		waited = waitpid(child, &status, 0);
+		if (waited < 0 && errno == EINTR)
+			continue;
+		break;
+	}
+	if (waited < 0) {
+		fprintf(stderr, "sysinst: cannot wait for the new sysinst: %s\n", strerror(errno));
+		return SU_EXIT_PARTIAL;
 	}
 
-	/* Stops at the plan when only that was asked. */
-	if (dry_run) {
-		printf("PLAN %s %s %s\n", part, target.asset.tag, target.asset.name);
-		close(root_fd);
-		return 0;
+	/* A program that did not run the command is replaced by this process doing it. */
+	if (WIFEXITED(status)) {
+		code = WEXITSTATUS(status);
+		if (code != SU_EXIT_USAGE && code != 127)
+			return code;
+		fprintf(stderr, "sysinst: the new sysinst cannot go on; going on with this one\n");
+		return su_base_after(1, packages, 1, failed);
 	}
 
-	/* Downloads the asset; the tarball of the system is the part's when the release has no tarball of its own. */
-	name = part;
-	if (target.legacy)
-		name = "system";
-	base_tarball_path(name, ".part", partial, sizeof(partial));
-	base_tarball_path(name, ".tar", tarball, sizeof(tarball));
-	printf("STEP download %s %s\n", part, target.asset.tag);
-	fflush(stdout);
-	*downloaded = 1;
-	error = payload_fetch_asset(stdout, -1, &config, &target.asset, partial, tarball);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: download failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: download failed: %s", strerror(error));
-		close(root_fd);
-		return 1;
-	}
-
-	/* Reads its members and its index. */
-	loaded = calloc(1, sizeof(*loaded));
-	if (loaded == NULL) {
-		fprintf(stderr, "sysinst: out of memory\n");
-		close(root_fd);
-		return 1;
-	}
-	error = payload_load_from(tarball, &loaded->payload, &loaded->index, loaded->text, sizeof(loaded->text));
-	if (error != 0) {
-		fprintf(stderr, "sysinst: payload load failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: payload load failed: %s", strerror(error));
-		free(loaded);
-		close(root_fd);
-		return 1;
-	}
-
-	/* Stages the part and puts it in place. */
-	difference = strcmp(part, "kernel");
-	if (difference == 0)
-		status = base_place_kernel(root_fd, tarball, loaded, &target.asset);
-	else
-		status = base_place_rootfs(root_fd, tarball, loaded, &target.asset);
-	free(loaded);
-	close(root_fd);
-	if (status != 0)
-		return 1;
-
-	/* Tells that the part is for the next boot. */
-	printf("DONE reboot-required\n");
-	printf("%s upgraded (%s). Please reboot to run it.\n", part, target.asset.tag);
-	fflush(stdout);
-
-	/* Succeeded: the part is upgraded. */
-	return 0;
+	/* A program that was killed leaves the upgrade done in part. */
+	fprintf(stderr, "sysinst: the new sysinst was stopped\n");
+	return SU_EXIT_PARTIAL;
 }

@@ -118,11 +118,85 @@ those an install on the target makes.
 - The kernel's record `/var/db/sysinst/kernel` is written when the kernel is
   replaced, and the root file system's upgrade first keeps the kernel's record
   that the old system's version file implied, so that the kernel stays known
-  after the version file names the new root file system.
+  after the version file names the new root file system. When the kernel
+  replaces another, that one's record becomes `kernel.old`, the record of the
+  backup; `kernel previous` exchanges the files and the two records.
+- A kernel that was put in place has not started yet. `kernel-unbooted` marks
+  it with the kernel's SHA-256 and the build identification the binary
+  carries (the `kern.osversion` string, found in the file). While the mark is
+  there the kernel being replaced is not kept as `vmunix.old`: the backup stays
+  the last kernel that was known to start, so two upgrades before a restart do
+  not leave only unstarted kernels. The boot service (`prune-moved -b`)
+  removes the mark when `kern.osversion` is the marked identification; a start
+  by `vmunix.old` (the Alt key) leaves it, a mark with no identification
+  stays, and a mark of a kernel that is not in `/boot/vmunix` any more goes.
+  `kernel previous` removes it too.
+- The upgrade with no operand does both parts and then the packages. It asks
+  for the releases (and keeps them for `list`), chooses the release of each
+  part (a part at the release, or a machine no release has the base system for,
+  is left), fetches and stages everything, and only then puts the root file
+  system in place and the kernel after it. A tarball of the whole system that
+  serves both parts is fetched once. A failure before anything is put in place
+  leaves the system as it was (exit 1). When the root file system was put in
+  place, the rest (the removal of what the release moved, then the packages)
+  runs in the sysinst the upgrade brought: the old process starts
+  `sysinst __after-rootfs` with the lock's descriptor in `SYSINST_LOCK_FD`
+  (the lock stays held), waits, and takes its exit status; a program that
+  answers 2 (it does not know the command) or cannot be started is replaced by
+  the old process doing the same steps. A step that fails after the kernel or
+  the root file system was put in place ends the upgrade with `DONE
+  reboot-required` and exit status 3; only the packages failing, with nothing
+  put in place, is exit status 1 and no `DONE`.
+- The base ABI the packages are checked against, for the running system, is the
+  larger of the running kernel's `kern.abiversion` and the file
+  `/usr/share/zedbsd/abi-version`: after an upgrade that has not been
+  restarted the files are the new base's and the kernel the old one.
 
-## To be written
+## Default packages
 
-- How the previous kernel's record and the mark of a kernel that has not
-  started yet are kept.
-- The upgrade with no operand, and `-p` without a part.
-- Default packages after a base upgrade.
+- The image lists its default packages in `/usr/share/zedbsd/image-packages`
+  (the image build writes it from `CONFIG_IMAGE_PACKAGES`, a name a line in that
+  order, empty for none; it is among the files an upgrade of the root file
+  system replaces). Packages come from the repository, not from the release, so
+  an upgrade of the root file system by itself would leave the system without a
+  default package that the image gained, or that it was made without.
+- `STEP defaults` runs after the root file system was put in place (in the new
+  sysinst) and in the upgrade with no operand, also when the base system is
+  at the release. A listed package that is installed is recorded in
+  `/var/db/sysinst/image-packages.done`; one that is neither installed nor
+  recorded is installed from the repository's newest version with what it
+  needs; one that is recorded but not installed was taken off by the person and
+  stays off. The installer writes the record for all the image's packages when
+  it installs, so a system that was installed by it never puts one back.
+- A package that cannot be installed (no network, not in the INDEX) is named in
+  a `WARN default packages not installed: ... (run sysinst install ...)` line,
+  and the step is a failure: exit status 3 when the kernel or the root file
+  system was put in place, else 1. The next upgrade tries again, and `list`
+  shows the package as missing. `-n` lists them as `PLAN default NAME`.
+- The default packages are installed by the repository's newest versions, not
+  from files in the release, so that a package has one source.
+
+## Obsolete files
+
+- `/usr/share/zedbsd/obsolete-files` is read only by the sysinst that is new
+  enough to know its format: a first line `format 1`, then `CONDITION PATH
+  CHECK` lines. A list of another format, or lines with a condition or check
+  that is not known, are passed over (with a log line) rather than half
+  understood, since the list is shipped in the release and an older reader
+  would otherwise misread a newer one. The older `removed-files` is read by
+  every version, so it never gets new kinds of line.
+- CONDITION is `always` or `if-installed:PACKAGE`; CHECK is the SHA-256 of a
+  file, `link:TARGET`, `dir` (when empty), `any` (a file or link whatever it
+  holds, for what changes with every build) or `tree` (a directory with all it
+  holds).
+- Every path is absolute, plain, below `/usr` with at least three components,
+  and not in `/usr/local`. A path a package lists in its `+MANIFEST` (for a
+  tree, anything under it) is kept. A tree is removed from the inside, links are
+  removed and never followed, a path that is itself a link is not removed as a
+  tree, and the search goes eight levels deep.
+- It is one of the lists the pass of `prune-moved` reads (moved paths, removed
+  files, obsolete files, moved configurations), so its checksum is part of the
+  one that tells whether a boot has to look again. Because a line may depend on
+  the packages installed, the list is looked at again after the default
+  packages step and after `install`, `uninstall` and `upgrade NAME` of the
+  running system.

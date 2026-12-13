@@ -35,10 +35,11 @@ each).  REQUIRES are the units it needs, apart by a space, '-' for none; a
 requirement on a program of the same unit is not one, and a cycle among the
 units is refused.  A boot file is NAME at DESTINATION (esp:PATH on the ESP,
 or a path of the installed root).  setid lists every set-user-ID and
-set-group-ID file.  license lists the files under /usr/share/licenses of the
-firmware.  An item is a choice of the installer's page of what to install:
-the fixed ones of ITEMS (ID PARENT DEFAULT LABEL UNITS, DEFAULT required,
-on or off) and, under the item 'other', one for each package unit no fixed
+set-group-ID file.  license lists the licence files under /usr/share/licenses
+of the firmware (WHENCE, linux-firmware's list of origins, is not one: it is
+the same text in every package and holds no terms).  An item is a choice of
+the installer's page of what to install: the fixed ones of ITEMS (ID PARENT
+DEFAULT LABEL UNITS, DEFAULT required, on or off) and, under the item 'other', one for each package unit no fixed
 item names.  An item that names a unit the root has not is refused.
 """
 from __future__ import annotations
@@ -353,13 +354,13 @@ def main() -> int:
 		size, digest = file_digest(copy)
 		records.append(f"boot\t{name}\t{destination}\t{size}\t{digest}\n")
 
-	# The set-user-ID and set-group-ID files, and the firmware's licences.
+	# The set-user-ID and set-group-ID files, and the firmware's licences (not WHENCE).
 	for path, unit, _program, kind, mode in sorted(manifest):
 		if kind == "f" and mode & 0o6000:
 			records.append(f"setid\t{unit}\t/{path}\t{mode:04o}\n")
 	for path, unit, _program, kind, _mode in sorted(manifest):
 		parts = path.split("/")
-		if unit == "firmware" and len(parts) > 4 and parts[:3] == ["usr", "share", "licenses"]:
+		if unit == "firmware" and len(parts) > 4 and parts[:3] == ["usr", "share", "licenses"] and parts[-1] != "WHENCE":
 			records.append(f"license\t{unit}\t{parts[3]}\t/{path}\n")
 
 	# The items: the fixed ones, then one under 'other' for each package unit they leave.

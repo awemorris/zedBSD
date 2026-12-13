@@ -20,7 +20,7 @@ its drivers are when the board is chosen; the licenses are still accepted
 when the image is built.
 
 The entries are `rtl8822b/`, `intel-wifi/`, `intelbt/`, `i915/`, `xe/`, `brcmbt/`,
-`bcm43455/`, `nvidia-gsp/`, `powervr/`, `intelmid64-powervr/`, `wave511/`, `mali-csf/`, and `amlogic-s7d/`; future
+`bcm43455/`, `mt792x/`, `nvidia-gsp/`, `powervr/`, `intelmid64-powervr/`, `wave511/`, `mali-csf/`, and `amlogic-s7d/`; future
 RTL8822C support owns a separate `rtl8822c/` entry. RTL8822B uses its frozen GitHub
 acquisition mirror. AX211 uses the official `linux-firmware` tag `20260410`
 dereferenced commit and installs the exact `-89.ucode`, PNVM, complete Intel
@@ -163,6 +163,19 @@ the SD card's sector 1 and the root file system gets only `LICENSE.amlogic`,
 U-Boot's `GPL-2` (from linux-firmware), the notice and the manifest. Amlogic's license allows redistribution only
 with its written permission, which Hardkernel holds; the files are
 redistributed unmodified and only for use on the ODROID-C5.
+`mt792x/` (package `mt792x-firmware`) uses the same official commit and
+installs the ROM patch and the RAM code of the MediaTek MT7920, MT7921, MT7922
+and MT7925 Wi-Fi adapters below `/lib/firmware/mediatek/` (the MT7925 pair
+below `/lib/firmware/mediatek/mt7925/`), which the `mt792x` Wi-Fi driver loads,
+together with the complete `LICENCE.mediatek` and the manifest. WHENCE is kept
+in the acquisition cache for the version records only; it is not installed.
+`LICENCE.mediatek` permits use and redistribution of the files with devices
+containing MediaTek chipsets, but not as part of the Linux kernel or in any
+form that would put the files under the GNU GPL or LGPL, and gives no warranty;
+it says nothing about modification or reverse engineering, so the package
+ships the bytes unmodified and the driver reads only the layout it needs to
+download them. The MT7927 files are not in the pinned commit and are not in
+this package.
 Every entry is default-off, and ordinary builds perform no firmware fetch.
 
 Every file a package fetches is also kept, byte for byte and with its license
