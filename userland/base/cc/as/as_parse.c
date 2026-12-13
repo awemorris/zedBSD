@@ -28,6 +28,7 @@
 #include "riscv64/rv.h"
 #include "i386/i386.h"
 #include "ppc/ppc.h"
+#include "m68k/m68k.h"
 
 /* The longest "#line" number a line marker may carry; a larger one is not taken for a marker. */
 #define AS_LINE_MARKER_MAX 999999999UL
@@ -150,7 +151,7 @@ as_target_ops_for(
 		return &p64_as_target_ops;
 
 	case ZC_ARCH_M68K:
-		return NULL;
+		return &m68k_as_target_ops;
 	}
 
 	/* An architecture without an assembler part. */

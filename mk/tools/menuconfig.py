@@ -85,10 +85,10 @@ BOARD_VARIANTS = {
     ("mips32", "rg350"): [("default", "Default")],
 }
 
-# The names the Packages menu gives the directories of userland/packages
-# (the menu is built from the directories the packages are in, so a new
-# directory needs no change here; one without a name here is shown
-# capitalized).
+# The names the Packages menu gives the categories a package names in its
+# USERLAND_PACKAGE call (packages/<category>; the menu is built from the
+# categories the packages name, so a new one needs no change here; one
+# without a name here is shown capitalized).
 PACKAGE_LABELS = {
     "lang": "Languages",
     "devel": "Development",
@@ -152,8 +152,8 @@ HEADER_KEYS = ("ZEDBSD_MENU_VERSION", "ZEDBSD_PLATFORM", "ZEDBSD_ARCHITECTURE",
 
 
 def package_categories(rows: list[list[str]]) -> list[tuple[str, str]]:
-    """The Packages menu's categories: the directories of userland/packages
-    that hold a package, in order, each with its name."""
+    """The Packages menu's categories: the packages/<category> groups that
+    a package names, in order, each with its name."""
     groups = sorted({row[4] for row in rows if row[4].startswith("packages/")})
     return [(PACKAGE_LABELS.get(group.split("/", 1)[1],
                                 group.split("/", 1)[1].capitalize()), group)

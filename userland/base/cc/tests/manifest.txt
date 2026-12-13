@@ -102,7 +102,10 @@ lib/zc_target.h
 lib/zc_vec.c
 m68k/m68k.h
 m68k/m68k_abi.c
+m68k/m68k_emit.c
 m68k/m68k_enc.c
+m68k/m68k_fp.c
+m68k/m68k_isel.c
 m68k/m68k_reloc.c
 ppc/p32_abi.c
 ppc/p32_fp.c
@@ -331,6 +334,7 @@ tests/unit/test_gen_expr.c
 tests/unit/test_i386_abi.c
 tests/unit/test_i386_dec.c
 tests/unit/test_i386_enc.c
+tests/unit/test_i386_isel.c
 tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
@@ -342,6 +346,7 @@ tests/unit/test_ir_verify.c
 tests/unit/test_ld_a64.c
 tests/unit/test_ld_dyn.c
 tests/unit/test_ld_dyn_wide.c
+tests/unit/test_ld_i386.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c
@@ -350,7 +355,9 @@ tests/unit/test_ld_x64.c
 tests/unit/test_m68k_abi.c
 tests/unit/test_m68k_dec.c
 tests/unit/test_m68k_enc.c
+tests/unit/test_m68k_link.c
 tests/unit/test_m68k_reloc.c
+tests/unit/test_m68k_roundtrip.c
 tests/unit/test_p32_abi.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c

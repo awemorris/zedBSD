@@ -104,7 +104,7 @@ this command from the tree's top; run it again to change it:
     d.line([p(44, 74), p(64, 74)], fill="#F2F4F8", width=round(6 * k))
     for r in (8, 14):
         c = p(78, 34); d.arc([c[0] - r * k, c[1] - r * k, c[0] + r * k, c[1] + r * k], -90, 0, fill="#58A6FF", width=round(4 * k))
-    f = ImageFont.truetype("userland/desktop/fonts/Mahora-Bold.ttf", 34)
+    f = ImageFont.truetype("userland/desktop/fonts/mahora/Mahora-Bold.ttf", 34)
     d.text((140, H / 2), "DisplaySink", font=f, fill="#ECF2F8", anchor="lm")
     im.save("apps/displaysink-tv-android/res/drawable-xhdpi/banner.png", optimize=True)
     PY
