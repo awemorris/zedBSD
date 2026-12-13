@@ -22,13 +22,17 @@
 #include "tests/unit/fe_testlib.h"
 
 /*
- * The three targets of the sweep, each with its own predefined macros and
- * types.
+ * The targets of the sweep, each with its own predefined macros and types.
+ * ppc32 predefines the macro that selects the 32-bit user ABI of the headers.
  */
 static const char *const sweep_targets[] = {
 	"x86_64",
 	"arm64",
-	"riscv64"
+	"riscv64",
+	"i386",
+	"ppc32",
+	"ppc64",
+	"m68k"
 };
 
 /*

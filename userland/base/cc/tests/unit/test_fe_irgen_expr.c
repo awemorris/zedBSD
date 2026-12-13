@@ -44,14 +44,29 @@ struct run_case {
 	const char *output;
 };
 
-/* The targets every case runs on; the first has a signed plain char. */
-static const char *const target_names[] = {"x86_64", "arm64", "riscv64"};
+/* The targets every case runs on, the three LP64 little endian ones first. */
+static const char *const target_names[] = {"x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k"};
+
+/* How many of target_names the cases that need a 64-bit long or a little endian byte order run on. */
+#define LP64_TARGET_COUNT 3
+
+/*
+ * One program with the status it must give on each target of target_names
+ * (the order of that list; -1 for a target that does not run it).
+ */
+struct target_case {
+	const char *source;
+	int status[7];
+};
 
 static void run_cases(const struct run_case *cases, unsigned count);
+static void run_target_cases(const struct target_case *cases, unsigned count);
+static void run_cases_on(const struct run_case *cases, unsigned count, unsigned target_count);
 static const struct fe_symbol *find_function(struct fe_test_unit *unit, const char *name);
 static unsigned long count_accesses(const struct ir_func *func, enum ir_op op, unsigned flag);
 static const struct ir_call *nth_call(const struct ir_func *func, unsigned long number);
 static const struct ir_inst *first_inst(const struct ir_func *func, enum ir_op op);
+static unsigned long count_of_type(const struct ir_func *func, enum ir_type type);
 
 /*
  * Runs every case on every target and checks the exit status and the output.
@@ -60,6 +75,19 @@ static void
 run_cases(
 	const struct run_case *cases,
 	unsigned count)
+{
+	/* Every target of the list runs the case. */
+	run_cases_on(cases, count, sizeof(target_names) / sizeof(target_names[0]));
+}
+
+/*
+ * Runs every case on the first target_count targets.
+ */
+static void
+run_cases_on(
+	const struct run_case *cases,
+	unsigned count,
+	unsigned target_count)
 {
 	struct zc_buf output;
 	unsigned index;
@@ -73,7 +101,7 @@ run_cases(
 	     index < count;
 	     index++) {
 		for (target = 0;
-		     target < 3;
+		     target < target_count;
 		     target++) {
 			zc_buf_init(&output);
 			status = -1;
@@ -87,7 +115,7 @@ run_cases(
 
 			/* The status is the one for the signedness of plain char of the target. */
 			expected = cases[index].status;
-			if (target != 0 && cases[index].unsigned_status >= 0)
+			if (zc_target_find(target_names[target])->char_is_signed == 0 && cases[index].unsigned_status >= 0)
 				expected = cases[index].unsigned_status;
 
 			if (result == 0 && status != expected)
@@ -247,7 +275,6 @@ test_irgen_arith(void)
 		{"int main(void) { return -16 >> 2; }", 252, -1, NULL},
 		{"int main(void) { int a = -16; return (a >> 2) == -4; }", 1, -1, NULL},
 		{"int main(void) { unsigned a = 0xfffffff0u; return (int)(a >> 28); }", 15, -1, NULL},
-		{"int main(void) { unsigned long x = 1ul << 40; return (int)(x >> 38); }", 4, -1, NULL},
 		{"int main(void) { int s = 3; return 5 << s; }", 40, -1, NULL},
 		/* 6.3.6, 6.3.5: precedence and association. */
 		{"int main(void) { return 1 + 2 * 3 - 4; }", 3, -1, NULL},
@@ -269,11 +296,15 @@ test_irgen_arith(void)
 		{"int main(void) { return !0 + !5; }", 1, -1, NULL},
 		{"int main(void) { int a = 7; return +a; }", 7, -1, NULL},
 		/* The operations on long. */
-		{"int main(void) { long a = 100000L; return (int)(a * a / 1000000000L); }", 10, -1, NULL},
 		{"int main(void) { int d = 3; return 100 / d; }", 33, -1, NULL}
+	};
+	static const struct run_case lp64_cases[] = {
+		{"int main(void) { unsigned long x = 1ul << 40; return (int)(x >> 38); }", 4, -1, NULL},
+		{"int main(void) { long a = 100000L; return (int)(a * a / 1000000000L); }", 10, -1, NULL}
 	};
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
 }
 
 /*
@@ -294,16 +325,12 @@ test_irgen_conversions(void)
 		{"int main(void) { short s = -1; unsigned short us = s; return us == 65535; }", 1, -1, NULL},
 		{"int main(void) { int i = 70000; short s = (short)i; return s == 4464; }", 1, -1, NULL},
 		{"int main(void) { long l = -1; return (unsigned)l == 0xffffffffu; }", 1, -1, NULL},
-		{"int main(void) { unsigned long ul = (unsigned long)-1; return (int)(ul >> 63); }", 1, -1, NULL},
 		/* 6.2.1.3: a floating value is truncated toward zero, an integer is rounded to the nearest. */
 		{"int main(void) { double d = -2.7; return (int)d == -2; }", 1, -1, NULL},
 		{"int main(void) { float f = 3.9f; return (int)f; }", 3, -1, NULL},
 		{"int main(void) { return (int)(float)16777217 == 16777216; }", 1, -1, NULL},
-		{"int main(void) { double d = 1e10; long l = (long)d; return l == 10000000000L; }", 1, -1, NULL},
 		{"int main(void) { unsigned u = (unsigned)3000000000.0; return u == 3000000000u; }", 1, -1, NULL},
 		{"int main(void) { unsigned char c = (unsigned char)200.5; return c; }", 200, -1, NULL},
-		{"int main(void) { unsigned long u = (unsigned long)1.8e19; return u > 9000000000000000000UL; }", 1, -1, NULL},
-		{"int main(void) { unsigned long u = 18000000000000000000UL; double d = (double)u; return d > 1.7e19 && d < 1.9e19; }", 1, -1, NULL},
 		{"int main(void) { signed char c = (signed char)-3.5; return c == -3; }", 1, -1, NULL},
 		{"int main(void) { double d = 3; return (int)(d * 2); }", 6, -1, NULL},
 		/* The extension _Bool converts by testing against zero, as C99 6.3.1.2 does. */
@@ -311,8 +338,15 @@ test_irgen_conversions(void)
 		{"int main(void) { _Bool f = 0.5; return f; }", 1, -1, NULL},
 		{"int main(void) { int *p = 0; _Bool q = p; return q; }", 0, -1, NULL}
 	};
+	static const struct run_case lp64_cases[] = {
+		{"int main(void) { unsigned long ul = (unsigned long)-1; return (int)(ul >> 63); }", 1, -1, NULL},
+		{"int main(void) { double d = 1e10; long l = (long)d; return l == 10000000000L; }", 1, -1, NULL},
+		{"int main(void) { unsigned long u = (unsigned long)1.8e19; return u > 9000000000000000000UL; }", 1, -1, NULL},
+		{"int main(void) { unsigned long u = 18000000000000000000UL; double d = (double)u; return d > 1.7e19 && d < 1.9e19; }", 1, -1, NULL}
+	};
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
 }
 
 /*
@@ -408,7 +442,6 @@ test_irgen_assign(void)
 		{"int main(void) { unsigned u = 5; u -= 6; return u == 4294967295u; }", 1, -1, NULL},
 		{"int main(void) { double d = 1.5; d += 2; return (int)(d * 2); }", 7, -1, NULL},
 		{"int main(void) { int x = 1; x <<= 4; x |= 3; x ^= 1; return x; }", 18, -1, NULL},
-		{"int main(void) { long x = 1; x <<= 40; return (int)(x >> 40); }", 1, -1, NULL},
 		{"int main(void) { int x = 7; x %= 4; return x; }", 3, -1, NULL},
 		{"int main(void) { float f = 1.0f; f += 0.5f; return (int)(f * 4); }", 6, -1, NULL},
 		{"int main(void) { short s = 32767; s += 1; return s < 0; }", 1, -1, NULL},
@@ -423,8 +456,12 @@ test_irgen_assign(void)
 		{"int main(void) { double d = 1.5; d++; return (int)(d * 2); }", 5, -1, NULL},
 		{"int main(void) { _Bool b = 0; b++; return b; }", 1, -1, NULL}
 	};
+	static const struct run_case lp64_cases[] = {
+		{"int main(void) { long x = 1; x <<= 40; return (int)(x >> 40); }", 1, -1, NULL}
+	};
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
 }
 
 /*
@@ -474,7 +511,6 @@ test_irgen_structs(void)
 		/* A structure argument is a copy: the callee's change is not seen (103 would be 202 without the copy). */
 		{"struct P { int a; int b; }; int sum(struct P v) { v.a = 100; return v.a + v.b; } int main(void) { struct P p; p.a = 1; p.b = 2; return sum(p) + p.a; }", 103, -1, NULL},
 		{"struct In { int x; int y; }; struct Out { int a; struct In in; }; int main(void) { struct Out o; o.in.y = 5; o.a = 1; return o.a + o.in.y; }", 6, -1, NULL},
-		{"union U { int i; char c; }; int main(void) { union U u; u.i = 0x41424344; return u.c == 0x44; }", 1, -1, NULL},
 		{"struct A { int a[3]; }; int main(void) { struct A s; s.a[2] = 4; return s.a[2]; }", 4, -1, NULL},
 		{"struct P { int a, b; }; int main(void) { struct P p; struct P *q = &p; q->a = 3; q->b = 4; return p.a * 10 + p.b; }", 34, -1, NULL},
 		{"struct P { int a, b; }; int main(void) { struct P p, r; struct P *q = &p; r.a = 8; r.b = 9; *q = r; return p.a + p.b; }", 17, -1, NULL},
@@ -484,11 +520,15 @@ test_irgen_structs(void)
 		{"struct Big { int v[20]; }; int main(void) { struct Big a, b; a.v[0] = 3; a.v[19] = 4; b = a; return b.v[0] * 10 + b.v[19]; }", 34, -1, NULL},
 		{"struct Big { int v[20]; }; struct Big mk(void) { struct Big r; r.v[0] = 5; r.v[19] = 6; return r; } int pick(struct Big b) { return b.v[0] * 10 + b.v[19]; } int main(void) { return pick(mk()); }", 56, -1, NULL},
 		/* Mixed members: char, then a double that is aligned past it. */
+	};
+	static const struct run_case lp64_cases[] = {
+		{"union U { int i; char c; }; int main(void) { union U u; u.i = 0x41424344; return u.c == 0x44; }", 1, -1, NULL},
 		{"struct M { char c; double d; int i; }; int main(void) { struct M m; m.c = 1; m.d = 2.5; m.i = 3; return m.c + (int)m.d + m.i; }", 6, -1, NULL},
 		{"struct M { char c; double d; int i; }; int main(void) { return (int)sizeof(struct M); }", 24, -1, NULL}
 	};
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
 }
 
 /*
@@ -506,7 +546,6 @@ test_irgen_calls(void)
 		{"int f(char c) { return c; } int main(void) { return f(65); }", 65, -1, NULL},
 		{"int f(unsigned char c) { return c; } int main(void) { return f(300); }", 44, -1, NULL},
 		{"int f(float x) { return x == 1.5f; } int main(void) { return f(1.5); }", 1, -1, NULL},
-		{"long g(void) { return 1L << 40; } int main(void) { return (int)(g() >> 38); }", 4, -1, NULL},
 		{"double h(double x) { return x * 2; } int main(void) { return (int)h(1.25); }", 2, -1, NULL},
 		{"void set(int *p) { *p = 9; } int main(void) { int x = 0; set(&x); return x; }", 9, -1, NULL},
 		{"int s8(int a, int b, int c, int d, int e, int f, int g, int h) { return a + b + c + d + e + f + g + h; } int main(void) { return s8(1, 2, 3, 4, 5, 6, 7, 8); }", 36, -1, NULL},
@@ -522,13 +561,17 @@ test_irgen_calls(void)
 		/* The builtins that are generated as code: byte swaps by shifts, alloca and expect. */
 		{"int main(void) { return __builtin_bswap16(0x1234) == 0x3412; }", 1, -1, NULL},
 		{"int main(void) { return __builtin_bswap32(0x01020304u) == 0x04030201u; }", 1, -1, NULL},
-		{"int main(void) { return __builtin_bswap64(0x0102030405060708UL) == 0x0807060504030201UL; }", 1, -1, NULL},
 		{"int main(void) { unsigned x = 0xaabbccddu; return (int)(__builtin_bswap32(x) >> 24); }", 221, -1, NULL},
 		{"int main(void) { char *p = (char *)__builtin_alloca(8); p[0] = 3; p[7] = 4; return p[0] * 10 + p[7]; }", 34, -1, NULL},
 		{"int main(void) { return (int)__builtin_expect(5, 1); }", 5, -1, NULL}
 	};
+	static const struct run_case lp64_cases[] = {
+		{"long g(void) { return 1L << 40; } int main(void) { return (int)(g() >> 38); }", 4, -1, NULL},
+		{"int main(void) { return __builtin_bswap64(0x0102030405060708UL) == 0x0807060504030201UL; }", 1, -1, NULL}
+	};
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
 }
 
 /*
@@ -602,7 +645,6 @@ test_irgen_locals_init(void)
 		{"struct P { int a; int b; }; int main(void) { struct P p = {5}; return p.a + p.b; }", 5, -1, NULL},
 		{"int main(void) { int m[2][2] = {{1, 2}, {3, 4}}; return m[1][0] * 10 + m[0][1]; }", 32, -1, NULL},
 		{"int main(void) { char b[8] = \"ab\"; return b[1] + b[5]; }", 98, -1, NULL},
-		{"union U { int i; char c; }; int main(void) { union U u = {65}; return u.c; }", 65, -1, NULL},
 		{"int main(void) { struct { unsigned a:3; unsigned b:5; } s = {5, 17}; return s.a + s.b; }", 22, -1, NULL},
 		{"struct P { int a; int b; }; int main(void) { struct P q = {3, 4}; struct P r = q; return r.b; }", 4, -1, NULL},
 		{"int f(void) { return 9; } int main(void) { int x = f(); return x; }", 9, -1, NULL},
@@ -611,6 +653,9 @@ test_irgen_locals_init(void)
 		{"int main(void) { int a[] = {1, 2, 3}; return (int)sizeof(a) / (int)sizeof(a[0]); }", 3, -1, NULL},
 		{"int main(void) { static int n = 5; n++; return n; }", 6, -1, NULL},
 		{"int main(void) { int n = 4; { int m = n + 1; n = m * 2; } return n; }", 10, -1, NULL}
+	};
+	static const struct run_case lp64_cases[] = {
+		{"union U { int i; char c; }; int main(void) { union U u = {65}; return u.c; }", 65, -1, NULL}
 	};
 	static const char slot_source[] =
 	    "int setjmp(void *b) { return 0; }\n"
@@ -642,6 +687,7 @@ test_irgen_locals_init(void)
 	int status;
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
 
 	/* 7.6.2.1: after setjmp returns again, locals must be in memory, so every slot of the function that calls it is address taken; an ordinary function keeps promotable slots. */
 	status = fe_test_open(&unit, "x86_64", slot_source, 0);
@@ -827,6 +873,263 @@ test_irgen_locals_init(void)
 }
 
 /*
+ * Runs each case on the targets its status list names.
+ */
+static void
+run_target_cases(
+	const struct target_case *cases,
+	unsigned count)
+{
+	struct zc_buf output;
+	unsigned index;
+	unsigned target;
+	int status;
+	int result;
+
+	/* A target with -1 does not run the program. */
+	for (index = 0; index < count; index++) {
+		for (target = 0; target < sizeof(target_names) / sizeof(target_names[0]); target++) {
+			if (cases[index].status[target] < 0)
+				continue;
+
+			zc_buf_init(&output);
+			status = -1;
+			result = fe_test_run(target_names[target], cases[index].source, &status, &output);
+			if (result != 0 || status != cases[index].status[target])
+				printf("target case %u on %s gave %d (run %d), expected %d: %s\n", index, target_names[target], status, result, cases[index].status[target], cases[index].source);
+
+			CHECK_I64(result, 0);
+			CHECK_I64(status, cases[index].status[target]);
+			zc_buf_free(&output);
+		}
+	}
+}
+
+/*
+ * Counts the instructions of a function whose type is the given one.
+ */
+static unsigned long
+count_of_type(
+	const struct ir_func *func,
+	enum ir_type type)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	unsigned long count;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* Walks every instruction of every block. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->type == type)
+				count++;
+		}
+	}
+
+	/* Succeeded: how many instructions have the type. */
+	return count;
+}
+
+/*
+ * Checks that the IR type of an address is the integer of the target's pointer: I32 on i386, ppc32 and m68k, I64 on the others.
+ */
+static void
+test_irgen_pointer_type(void)
+{
+	static const char source[] =
+		"static int g;\n"
+		"int *f(int i) { int a[4]; return i ? a + i : &g; }\n"
+		"int d(int *p, int *q) { return (int)(p - q); }\n"
+		"int *u(int *p, int i) { return p - i; }\n";
+	static const enum ir_type expected[] = {IR_I64, IR_I64, IR_I64, IR_I32, IR_I32, IR_I64, IR_I32};
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	const struct ir_func *func;
+	const struct ir_inst *inst;
+	unsigned target;
+	int status;
+
+	for (target = 0; target < sizeof(target_names) / sizeof(target_names[0]); target++) {
+		status = fe_test_open(&unit, target_names[target], source, 0);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		status = fe_test_parse(&unit);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fe_test_close(&unit);
+			continue;
+		}
+
+		/* The slot address, the global address, the sum with the scaled index and the result are all of the pointer's width. */
+		symbol = find_function(&unit, "f");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(func->ret_type, expected[target]);
+		inst = first_inst(func, IR_SLOTADDR);
+		CHECK(inst != NULL);
+		if (inst != NULL)
+			CHECK_U64(inst->type, expected[target]);
+
+		inst = first_inst(func, IR_GLOBALADDR);
+		CHECK(inst != NULL);
+		if (inst != NULL)
+			CHECK_U64(inst->type, expected[target]);
+
+		inst = first_inst(func, IR_ADD);
+		CHECK(inst != NULL);
+		if (inst != NULL)
+			CHECK_U64(inst->type, expected[target]);
+
+		/* The index is an int: it is widened to the pointer's width on a 64-bit target and not converted on a 32-bit one. */
+		inst = first_inst(func, IR_SEXT);
+		if (expected[target] == IR_I64)
+			CHECK(inst != NULL);
+		else
+			CHECK(inst == NULL);
+
+		/* No instruction of a 32-bit target has a 64-bit type. */
+		if (expected[target] == IR_I32)
+			CHECK_U64(count_of_type(func, IR_I64), 0);
+
+		/* A pointer difference is a subtraction and a division in the pointer's width, then cut to int on a 64-bit target. */
+		symbol = find_function(&unit, "d");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		inst = first_inst(func, IR_SUB);
+		CHECK(inst != NULL);
+		if (inst != NULL)
+			CHECK_U64(inst->type, expected[target]);
+
+		inst = first_inst(func, IR_SDIV);
+		CHECK(inst != NULL);
+		if (inst != NULL)
+			CHECK_U64(inst->type, expected[target]);
+
+		if (expected[target] == IR_I32)
+			CHECK_U64(count_accesses(func, IR_TRUNC, 0), 0);
+		else
+			CHECK_U64(count_accesses(func, IR_TRUNC, 0), 1);
+
+		/* p - i subtracts a scaled index. */
+		symbol = find_function(&unit, "u");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		inst = first_inst(func, IR_SUB);
+		CHECK(inst != NULL);
+		if (inst != NULL)
+			CHECK_U64(inst->type, expected[target]);
+
+		fe_test_close(&unit);
+	}
+}
+
+/*
+ * Checks what the target decides: the width of size_t and of pointers, the byte order of data in memory and the layout of bit-fields.
+ *
+ * The status of each program is worked out by hand from the target's rules
+ * (the order of target_names: x86_64, arm64, riscv64, i386, ppc32, ppc64,
+ * m68k).  Bytes of a value: a little endian target keeps the least
+ * significant first, a big endian one the most significant first.  A
+ * bit-field of a big endian target takes bits from the most significant end
+ * of its unit.
+ */
+static void
+test_irgen_target_rules(void)
+{
+	static const struct target_case cases[] = {
+		/* size_t and ptrdiff_t have the size of a pointer: 8 * 16 + 8 on LP64, 4 * 16 + 4 on ILP32. */
+		{"int main(void) { return (int)sizeof(sizeof(int)) * 16 + (int)sizeof((char *)0 - (char *)0); }", {136, 136, 136, 68, 68, 136, 68}},
+		{"int main(void) { return (int)sizeof(long) * 16 + (int)sizeof(void *); }", {136, 136, 136, 68, 68, 136, 68}},
+		/* A pointer difference is a signed count: q - p is -5 (95 with 100 added) with the elements of 4 bytes. */
+		{"int main(void) { int a[10]; int *p = &a[7]; int *q = &a[2]; return (int)(p - q) * 10 + (int)(q - p) + 100 - 50; }", {95, 95, 95, 95, 95, 95, 95}},
+		/* A negative index scales and sign-extends: p[-3] is a[1], p[i - 1] with i = -3 is a[0]. */
+		{"int main(void) { short a[6] = {1,2,3,4,5,6}; short *p = &a[4]; int i = -3; return p[i] * 10 + *(p + i - 1); }", {21, 21, 21, 21, 21, 21, 21}},
+		/* A pointer converted to size_t and back keeps its distance. */
+		{"int main(void) { char buf[8]; char *p = buf + 5; return (int)((__SIZE_TYPE__)p - (__SIZE_TYPE__)buf); }", {5, 5, 5, 5, 5, 5, 5}},
+		{"int main(void) { char buf[8]; char *p = buf + 5; return (int)((long long)(__SIZE_TYPE__)p - (long long)(__SIZE_TYPE__)buf); }", {5, 5, 5, 5, 5, 5, 5}},
+		/* The addresses held in static data: a pointer and an array of pointers to strings. */
+		{"int g = 7; int *gp = &g; int main(void) { return *gp; }", {7, 7, 7, 7, 7, 7, 7}},
+		{"const char *names[] = {\"ab\", \"cd\"}; int main(void) { return names[1][1]; }", {100, 100, 100, 100, 100, 100, 100}},
+		/* The bytes of 0x01020304: byte 0 times 10 plus byte 3. */
+		{"union U { unsigned i; unsigned char c[4]; }; int main(void) { union U u; u.i = 0x01020304; return u.c[0] * 10 + u.c[3]; }", {41, 41, 41, 41, 14, 14, 14}},
+		/* The bytes of 0x0a0b (byte 0). */
+		{"int main(void) { unsigned short h = 0x0a0b; unsigned char *p = (unsigned char *)&h; return p[0]; }", {11, 11, 11, 11, 10, 10, 10}},
+		/* The bytes of 0x0102030405060708: byte 0 times 10 plus byte 7. */
+		{"int main(void) { unsigned long long q = 0x0102030405060708ULL; unsigned char *p = (unsigned char *)&q; return p[0] * 10 + p[7]; }", {81, 81, 81, 81, 18, 18, 18}},
+		/* 1.0f is 0x3f800000: byte 3 is 0x3f in little endian order, byte 0 in big endian order; 2.5 is 0x4004000000000000. */
+		{"int main(void) { float f = 1.0f; unsigned char *p = (unsigned char *)&f; if (p[0] == 0 && p[3] == 0x3f) return 1; if (p[0] == 0x3f && p[3] == 0) return 2; return 0; }", {1, 1, 1, 1, 2, 2, 2}},
+		{"int main(void) { double d = 2.5; unsigned char *p = (unsigned char *)&d; if (p[7] == 0x40 && p[6] == 4) return 1; if (p[0] == 0x40 && p[1] == 4) return 2; return 0; }", {1, 1, 1, 1, 2, 2, 2}},
+		/* A static float and a static wide character are written in the byte order too. */
+		{"static float f = 1.0f; int main(void) { unsigned char *p = (unsigned char *)&f; if (p[3] == 0x3f && p[0] == 0) return 1; if (p[0] == 0x3f && p[3] == 0) return 2; return 0; }", {1, 1, 1, 1, 2, 2, 2}},
+		{"static __WCHAR_TYPE__ w[] = L\"A\"; int main(void) { unsigned char *p = (unsigned char *)w; if (p[0] == 0x41 && p[3] == 0) return 1; if (p[3] == 0x41 && p[0] == 0) return 2; return 0; }", {1, 1, 1, 1, 2, 2, 2}},
+		/* {char; double; int}: the double is aligned to 8 on LP64 and ppc32, 4 on i386, 2 on m68k: 24, 24, 24, 16, 24, 24, 14. */
+		{"struct M { char c; double d; int i; }; int main(void) { return (int)sizeof(struct M); }", {24, 24, 24, 16, 24, 24, 14}},
+		/* {char; long long}: 16 with the long long aligned to 8, 12 on i386 (4), 10 on m68k (2). */
+		{"struct M { char c; long long v; }; int main(void) { return (int)sizeof(struct M); }", {16, 16, 16, 12, 16, 16, 10}},
+		/* packed, aligned(4): {char c; int i;} puts i at 1 and is 8 bytes (5 rounded up to 4). */
+		{"struct P { char c; int i; } __attribute__((packed, aligned(4))); int main(void) { struct P p; return (int)sizeof(struct P) * 10 + (int)((char *)&p.i - (char *)&p); }", {81, 81, 81, 81, 81, 81, 81}},
+		/* The kernel interface struct stat is packed to 4 only where long is 32 bits: its size and the offset of st_atim. */
+		{"#include <sys/stat.h>\nint main(void) { return (int)sizeof(struct stat); }", {112, 112, 112, 80, 92, 112, 80}},
+		{"#include <sys/stat.h>\n#include <stddef.h>\nint main(void) { return (int)offsetof(struct stat, st_atim); }", {48, 48, 48, 36, 36, 48, 36}}
+	};
+
+	run_target_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/*
+ * Checks bit-field bytes and neighbors on every target, with the layout of each worked out by hand.
+ *
+ * {unsigned a:3, b:5, c:9} holding 5, 17, 300: a little endian unit is
+ * 5 + 17 * 8 + 300 * 256 = 0x12c8d, so the bytes are 8d 2c 01 00 (byte 0 is
+ * 141, byte 1 is 44).  A big endian unit is 5 << 29 | 17 << 24 | 300 << 15 =
+ * 0xb1960000, so the bytes are b1 96 00 00 (177 and 150).  m68k takes the
+ * same bits as bytes b1 96 00 (the fields are read and written in the
+ * smallest unit that covers each).
+ */
+static void
+test_irgen_bitfield_bytes(void)
+{
+	static const struct target_case cases[] = {
+		{"struct S { unsigned a:3; unsigned b:5; unsigned c:9; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; p[0] = p[1] = p[2] = p[3] = 0; s.a = 5; s.b = 17; s.c = 300; return p[0]; }", {141, 141, 141, 141, 177, 177, 177}},
+		{"struct S { unsigned a:3; unsigned b:5; unsigned c:9; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; p[0] = p[1] = p[2] = p[3] = 0; s.a = 5; s.b = 17; s.c = 300; return p[1]; }", {44, 44, 44, 44, 150, 150, 150}},
+		{"struct S { unsigned a:3; unsigned b:5; unsigned c:9; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; p[0] = p[1] = p[2] = p[3] = 0; s.a = 5; s.b = 17; s.c = 300; return s.a == 5 && s.b == 17 && s.c == 300 && sizeof(struct S) == 4; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* A static and an automatic initializer give the same bytes as the assignments. */
+		{"struct S { unsigned a:3; unsigned b:5; unsigned c:9; }; static struct S g = {5, 17, 300}; int main(void) { unsigned char *p = (unsigned char *)&g; return p[0]; }", {141, 141, 141, 141, 177, 177, 177}},
+		{"struct S { unsigned a:3; unsigned b:5; unsigned c:9; }; static struct S g = {5, 17, 300}; int main(void) { unsigned char *p = (unsigned char *)&g; return p[1]; }", {44, 44, 44, 44, 150, 150, 150}},
+		{"struct S { unsigned a:3; unsigned b:5; unsigned c:9; }; int main(void) { struct S s = {5, 17, 300}; unsigned char *p = (unsigned char *)&s; return p[1]; }", {44, 44, 44, 44, 150, 150, 150}},
+		/* {unsigned a:17; unsigned b:17} holding 0x1ffff and 0x15555: m68k makes a 6-byte struct whose bytes are ff ff d5 55 40 00; the others start b in a second unit (8 bytes): little endian ff ff 01 00 55 55 01 00, big endian ff ff 80 00 aa aa 80 00. */
+		{"struct S { unsigned a:17; unsigned b:17; }; int main(void) { return (int)sizeof(struct S); }", {8, 8, 8, 8, 8, 8, 6}},
+		{"struct S { unsigned a:17; unsigned b:17; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; unsigned i; for (i = 0; i < sizeof s; i++) p[i] = 0; s.a = 0x1ffff; s.b = 0x15555; return p[2]; }", {1, 1, 1, 1, 128, 128, 213}},
+		{"struct S { unsigned a:17; unsigned b:17; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; unsigned i; for (i = 0; i < sizeof s; i++) p[i] = 0; s.a = 0x1ffff; s.b = 0x15555; return p[4]; }", {85, 85, 85, 85, 170, 170, 64}},
+		{"struct S { unsigned a:17; unsigned b:17; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; unsigned i; for (i = 0; i < sizeof s; i++) p[i] = 0; s.a = 0x1ffff; s.b = 0x15555; return s.a == 0x1ffff && s.b == 0x15555; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* {unsigned char x[3]; unsigned a:9; unsigned char y}: the neighbors stay and the bytes of a are ff and 01 (little endian), ff and 80 (big endian) at byte 4 and 5; m68k puts a at bytes 3 and 4 and the struct is 6 bytes, the others 8. */
+		{"struct S { unsigned char x[3]; unsigned a:9; unsigned char y; }; int main(void) { return (int)sizeof(struct S); }", {8, 8, 8, 8, 8, 8, 6}},
+		{"struct S { unsigned char x[3]; unsigned a:9; unsigned char y; };\nint main(void) { struct S s; unsigned char *p = (unsigned char *)&s; unsigned i; for (i = 0; i < sizeof s; i++) p[i] = 0; s.x[2] = 0x55; s.y = 0xaa; s.a = 0x1ff; return s.x[2] == 0x55 && s.y == 0xaa && s.a == 0x1ff && p[2] == 0x55 ? 1 : 0; }", {1, 1, 1, 1, 1, 1, 1}},
+		{"struct S { unsigned char x[3]; unsigned a:9; unsigned char y; };\nint main(void) { struct S s; unsigned char *p = (unsigned char *)&s; unsigned i; for (i = 0; i < sizeof s; i++) p[i] = 0; s.a = 0x1ff;\n#ifdef __m68k__\nreturn p[3] == 0xff ? p[4] : 0;\n#else\nreturn p[4] == 0xff ? p[5] : 0;\n#endif\n}", {1, 1, 1, 1, 128, 128, 128}},
+		/* A bit-field in a union: {unsigned a:17; char c} holds a in the first bits: little endian bytes ff ff 01, big endian ff ff 80 (m68k: ff ff 80 in a 4-byte unit). */
+		{"union U { unsigned a:17; char c; }; int main(void) { union U u; unsigned char *p = (unsigned char *)&u; p[0] = p[1] = p[2] = 0; u.a = 0x1ffff; return p[2]; }", {1, 1, 1, 1, 128, 128, 128}},
+		/* A signed bit-field reads back with its sign, on every target. */
+		{"struct S { int a:3; int b:13; }; int main(void) { struct S s; s.a = -2; s.b = -100; return s.a == -2 && s.b == -100; }", {1, 1, 1, 1, 1, 1, 1}},
+		{"struct S { char c; int x:17; char d; }; int main(void) { struct S s; s.c = 1; s.d = 2; s.x = -65536; return s.c == 1 && s.d == 2 && s.x == -65536; }", {1, 1, 1, 1, 1, 1, 1}}
+	};
+
+	run_target_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -846,6 +1149,9 @@ main(void)
 	test_irgen_varargs();
 	test_irgen_floats();
 	test_irgen_locals_init();
+	test_irgen_pointer_type();
+	test_irgen_target_rules();
+	test_irgen_bitfield_bytes();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_irgen_expr");

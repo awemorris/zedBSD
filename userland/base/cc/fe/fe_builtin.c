@@ -467,7 +467,7 @@ fe_builtin_irgen(
 		result = ir_emit_alloca(&gen->builder, argument.operand, 16);
 		memset(value, 0, sizeof(*value));
 		value->kind = FE_VALUE_SCALAR;
-		value->type = IR_I64;
+		value->type = ir_pointer_type(gen->module);
 		value->operand = ir_opd_vreg(result);
 		status = 0;
 		break;

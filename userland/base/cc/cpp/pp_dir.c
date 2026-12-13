@@ -2023,12 +2023,20 @@ install_predefines(
 	struct pp_state *pp)
 {
 	const struct pp_define *define;
+	struct pp_macro *macro;
+	size_t length;
 	size_t index;
 
-	/* Defines the target's macros. */
+	/* Defines the target's macros; they belong to the compiler, so the extensions their text holds (long long in the integer types) are not the program's. */
 	for (index = 0; index < pp->options->predefines.count; index++) {
 		define = zc_vec_at(&pp->options->predefines, index);
 		pp_define_option(pp, define->text, define->undefine);
+		if (define->undefine == 0) {
+			length = strcspn(define->text, "=");
+			macro = zc_hash_get(&pp->macros, define->text, length);
+			if (macro != NULL && macro != &pp_undefined_marker)
+				macro->system = 1;
+		}
 	}
 
 	/* Defines the macros that the language standard calls for. */

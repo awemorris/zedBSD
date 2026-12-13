@@ -214,7 +214,7 @@ static int int_const_type_is_signed(enum fe_int_const_type type);
 static enum zc_ctype int_const_type_ctype(enum fe_int_const_type type);
 static const char *punct_text(enum fe_punct punct);
 static void diagnose_stray_character(struct fe_lexer *lexer, const struct pp_token *pp_token);
-static void write_elements(const struct zc_vec *elements, unsigned element_size, unsigned char *bytes);
+static void write_elements(const struct zc_vec *elements, unsigned element_size, int big_endian, unsigned char *bytes);
 
 /*
  * Initializes a token source over pp and interns the keyword spellings of the selected standard in the preprocessor's table.
@@ -639,7 +639,7 @@ fe_convert_string(
 	/* Writes the elements, in the target's byte order, into the arena. */
 	token->element_count = elements.count;
 	bytes = zc_arena_alloc(lexer->arena, elements.count * element_size, 1);
-	write_elements(&elements, element_size, bytes);
+	write_elements(&elements, element_size, target->big_endian, bytes);
 	token->bytes = bytes;
 	zc_vec_free(&elements);
 
@@ -1867,24 +1867,22 @@ diagnose_stray_character(
 }
 
 /*
- * Writes elements into bytes, element_size bytes each in the target's byte order (little endian for all three targets).
+ * Writes elements into bytes, element_size bytes each in the target's byte order.
  */
 static void
 write_elements(
 	const struct zc_vec *elements,
 	unsigned element_size,
+	int big_endian,
 	unsigned char *bytes)
 {
 	const uint64_t *values;
 	size_t index;
-	unsigned position;
 
-	/* Stores each element's bytes, least significant first. */
+	/* Stores each element's bytes in the byte order of the target. */
 	values = elements->items;
-	for (index = 0; index < elements->count; index++) {
-		for (position = 0; position < element_size; position++)
-			bytes[index * element_size + position] = (unsigned char)((values[index] >> (8 * position)) & 0xff);
-	}
+	for (index = 0; index < elements->count; index++)
+		zc_put_endian(bytes + index * element_size, values[index], element_size, big_endian);
 }
 
 /* Converts a hexadecimal floating constant (C99 6.4.4.2) */

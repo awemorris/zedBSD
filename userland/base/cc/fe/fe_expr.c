@@ -1492,6 +1492,7 @@ string_literal(
 	string->element_count = token->element_count;
 	string->element_size = token->element_size;
 	string->wide = token->wide;
+	string->big_endian = ctx->target->big_endian;
 	string->char_kind = token->char_kind;
 
 	expr = fe_expr_new(ctx, FE_E_STRING, &loc);
@@ -1642,7 +1643,7 @@ dump_string(
 
 	/* Writes each element. */
 	for (index = 0; index < count; index++) {
-		value = zc_get_le(string->bytes + index * string->element_size, string->element_size);
+		value = zc_get_endian(string->bytes + index * string->element_size, string->element_size, string->big_endian);
 
 		/* The quote and the backslash need an escape to stay readable. */
 		if (value == '"' || value == '\\') {

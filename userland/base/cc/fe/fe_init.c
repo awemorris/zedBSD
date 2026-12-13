@@ -705,6 +705,7 @@ add_item(
 	if (bitfield != NULL) {
 		item->bit_offset = bitfield->bit_offset;
 		item->bit_width = bitfield->bit_width;
+		item->bit_unit = bitfield->bit_unit;
 	}
 
 	init->item_count++;
@@ -754,6 +755,7 @@ write_item(
 	uint64_t unit;
 	uint64_t mask;
 	unsigned pointer_size;
+	int big_endian;
 	int status;
 
 	loc = item->value->loc;
@@ -767,8 +769,12 @@ write_item(
 		return -1;
 	}
 
-	/* The store lies inside the object. */
+	/* The store lies inside the object; a bit-field changes the storage unit that holds it. */
 	size = fe_type_size(ctx, item->type, &loc);
+	if (item->bit_width != 0)
+		size = item->bit_unit;
+
+	big_endian = ctx->target->big_endian;
 	if (item->offset + size > data->bytes.length)
 		zc_internal_error(__FILE__, __LINE__, "an initializer store outside its object");
 
@@ -778,16 +784,16 @@ write_item(
 	case FE_CONST_INT:
 		if (item->bit_width != 0) {
 			/* A bit-field changes only its own bits of the unit that holds it. */
-			unit = zc_get_le(data->bytes.data + item->offset, (unsigned)size);
+			unit = zc_get_endian(data->bytes.data + item->offset, (unsigned)size, big_endian);
 			mask = ~(uint64_t)0;
 			if (item->bit_width < 64)
 				mask = ((uint64_t)1 << item->bit_width) - 1;
 
 			unit &= ~(mask << item->bit_offset);
 			unit |= (constant.bits & mask) << item->bit_offset;
-			zc_put_le(data->bytes.data + item->offset, unit, (unsigned)size);
+			zc_put_endian(data->bytes.data + item->offset, unit, (unsigned)size, big_endian);
 		} else {
-			zc_put_le(data->bytes.data + item->offset, constant.bits, (unsigned)size);
+			zc_put_endian(data->bytes.data + item->offset, constant.bits, (unsigned)size, big_endian);
 		}
 
 		break;
@@ -797,6 +803,8 @@ write_item(
 		format = float_format_of(ctx, item->type);
 		zc_fp_encode(&constant.fp, format, encoded);
 		memcpy(data->bytes.data + item->offset, encoded, (size_t)size);
+		if (big_endian != 0)
+			zc_bytes_reverse(data->bytes.data + item->offset, (size_t)size);
 		break;
 
 	case FE_CONST_ADDRESS:
@@ -824,7 +832,7 @@ write_item(
 /*
  * Writes an address constant as a pointer relocation.
  *
- * The 8 bytes of the pointer stay zero in the image; the relocation names the
+ * The bytes of the pointer stay zero in the image; the relocation names the
  * object or function, or the string literal's object, and the offset to add.
  * An address with no object is a fixed address, which is written as bytes.
  */
@@ -844,7 +852,7 @@ write_address(
 		number = fe_irgen_string(ctx, value->string);
 	} else {
 		/* No object: the offset is the address. */
-		zc_put_le(data->bytes.data + offset, (uint64_t)value->offset, 8);
+		zc_put_endian(data->bytes.data + offset, (uint64_t)value->offset, ctx->target->size[ZC_CT_POINTER], ctx->target->big_endian);
 		return 0;
 	}
 

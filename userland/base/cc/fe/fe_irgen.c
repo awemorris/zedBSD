@@ -49,6 +49,8 @@ static void emit_copy_to(struct fe_irgen *gen, ir_vreg target, enum ir_type type
 static ir_vreg emit_const(struct fe_irgen *gen, enum ir_type type, uint64_t low, uint64_t high);
 static ir_vreg emit_load(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type);
 static void emit_store(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct ir_operand value);
+static enum ir_type address_ir_type(const struct fe_irgen *gen);
+static enum ir_type unit_ir_type(unsigned size);
 static struct ir_operand memory_address(struct fe_irgen *gen, struct ir_operand base, int64_t offset);
 static struct ir_operand address_operand(struct fe_irgen *gen, const struct fe_value *address);
 static struct ir_operand emit_slot_address(struct fe_irgen *gen, uint32_t slot);
@@ -1204,6 +1206,48 @@ emit_store(
 		inst->flags |= IR_FLAG_VOLATILE;
 }
 
+/* Returns the IR type of an address: the integer type of the target's pointer. */
+static enum ir_type
+address_ir_type(
+	const struct fe_irgen *gen)
+{
+	enum ir_type type;
+
+	/* The module's target decides the width. */
+	type = ir_pointer_type(gen->module);
+
+	/* Succeeded: I32 or I64. */
+	return type;
+}
+
+/* Returns the IR integer type of a bit-field's storage unit of size bytes. */
+static enum ir_type
+unit_ir_type(
+	unsigned size)
+{
+	/* A storage unit is 1, 2, 4 or 8 bytes. */
+	switch (size) {
+	case 1:
+		return IR_I8;
+
+	case 2:
+		return IR_I16;
+
+	case 4:
+		return IR_I32;
+
+	case 8:
+		return IR_I64;
+
+	default:
+		break;
+	}
+
+	/* The layout makes no other size. */
+	zc_internal_error(__FILE__, __LINE__, "a bit-field storage unit of an odd size");
+	return IR_I32;
+}
+
 /* Returns an operand for base plus offset, adding when the offset is not zero. */
 static struct ir_operand
 memory_address(
@@ -1218,7 +1262,7 @@ memory_address(
 		return base;
 
 	/* Otherwise the sum is a register of its own. */
-	sum = emit_binary(gen, IR_ADD, IR_I64, base, ir_opd_imm((uint64_t)offset));
+	sum = emit_binary(gen, IR_ADD, address_ir_type(gen), base, immediate(address_ir_type(gen), (uint64_t)offset));
 
 	/* Succeeded: the address of the part. */
 	return sum;
@@ -1249,8 +1293,8 @@ emit_slot_address(
 	ir_vreg result;
 
 	/* The address is a register of its own. */
-	result = new_vreg(gen, IR_I64);
-	inst = emit(gen, IR_SLOTADDR, IR_I64);
+	result = new_vreg(gen, address_ir_type(gen));
+	inst = emit(gen, IR_SLOTADDR, address_ir_type(gen));
 	inst->result = result;
 	inst->slot = slot;
 
@@ -1269,8 +1313,8 @@ emit_global_address(
 	ir_vreg result;
 
 	/* The address is a register of its own. */
-	result = new_vreg(gen, IR_I64);
-	inst = emit(gen, IR_GLOBALADDR, IR_I64);
+	result = new_vreg(gen, address_ir_type(gen));
+	inst = emit(gen, IR_GLOBALADDR, address_ir_type(gen));
 	inst->result = result;
 	inst->a[0] = ir_opd_global(symbol, offset);
 
@@ -1764,7 +1808,7 @@ pointee_size(
 	return size;
 }
 
-/* Converts an index to a 64-bit byte offset: the index by its own sign, times the size of what is indexed. */
+/* Converts an index to a byte offset of the width of an address: the index by its own sign, times the size of what is indexed. */
 static struct ir_operand
 scale_index(
 	struct fe_irgen *gen,
@@ -1783,9 +1827,9 @@ scale_index(
 		return wide;
 
 	if (wide.kind == IR_OPD_IMM)
-		return ir_opd_imm(wide.u.imm * size);
+		return immediate(address_ir_type(gen), wide.u.imm * size);
 
-	scaled = emit_binary(gen, IR_MUL, IR_I64, wide, ir_opd_imm(size));
+	scaled = emit_binary(gen, IR_MUL, address_ir_type(gen), wide, ir_opd_imm(size));
 
 	/* Succeeded: the byte offset. */
 	return scaled;
@@ -1942,7 +1986,7 @@ gen_ident(
 	/* A function designator is the address of the function. */
 	if (symbol->kind == FE_SYM_FUNCTION) {
 		number = fe_irgen_symbol(gen->ctx, symbol);
-		set_scalar(value, IR_I64, ir_opd_global(number, 0));
+		set_scalar(value, address_ir_type(gen), ir_opd_global(number, 0));
 		return 0;
 	}
 
@@ -2055,7 +2099,7 @@ gen_convert(
 			return -1;
 
 		converted = address_operand(gen, &operand);
-		set_scalar(value, IR_I64, converted);
+		set_scalar(value, address_ir_type(gen), converted);
 		return 0;
 	}
 
@@ -2098,7 +2142,7 @@ gen_function_value(
 	if (address.kind == IR_OPD_GLOBAL)
 		address = emit_global_address(gen, address.u.global.symbol, address.u.global.offset);
 
-	set_scalar(value, IR_I64, address);
+	set_scalar(value, address_ir_type(gen), address);
 
 	/* Succeeded: the address of the function. */
 	return 0;
@@ -2135,7 +2179,7 @@ gen_unary(
 			return -1;
 
 		result = address_operand(gen, &operand);
-		set_scalar(value, IR_I64, result);
+		set_scalar(value, address_ir_type(gen), result);
 		return 0;
 	}
 
@@ -2146,7 +2190,7 @@ gen_unary(
 			return -1;
 
 		if (expr->type->kind == FE_TY_FUNCTION) {
-			set_scalar(value, IR_I64, operand.operand);
+			set_scalar(value, address_ir_type(gen), operand.operand);
 			return 0;
 		}
 
@@ -2266,11 +2310,11 @@ gen_pointer_arith(
 	/* The difference of two pointers is the number of elements between them. */
 	if (expr->left->type->kind == FE_TY_POINTER && expr->right->type->kind == FE_TY_POINTER) {
 		size = pointee_size(gen, expr->left->type);
-		result = emit_binary(gen, IR_SUB, IR_I64, left.operand, right.operand);
+		result = emit_binary(gen, IR_SUB, address_ir_type(gen), left.operand, right.operand);
 		if (size != 1)
-			result = emit_binary(gen, IR_SDIV, IR_I64, result, ir_opd_imm(size));
+			result = emit_binary(gen, IR_SDIV, address_ir_type(gen), result, ir_opd_imm(size));
 
-		set_scalar(value, IR_I64, result);
+		set_scalar(value, address_ir_type(gen), result);
 		return 0;
 	}
 
@@ -2289,11 +2333,11 @@ gen_pointer_arith(
 	size = pointee_size(gen, pointer->type);
 	offset = scale_index(gen, integer_value->operand, integer->type, size);
 	if (expr->op == FE_P_PLUS)
-		result = emit_binary(gen, IR_ADD, IR_I64, pointer_value->operand, offset);
+		result = emit_binary(gen, IR_ADD, address_ir_type(gen), pointer_value->operand, offset);
 	else
-		result = emit_binary(gen, IR_SUB, IR_I64, pointer_value->operand, offset);
+		result = emit_binary(gen, IR_SUB, address_ir_type(gen), pointer_value->operand, offset);
 
-	set_scalar(value, IR_I64, result);
+	set_scalar(value, address_ir_type(gen), result);
 
 	/* Succeeded: the moved pointer. */
 	return 0;
@@ -2501,7 +2545,7 @@ gen_conditional(
 	/* The value is one register that both arms write; an aggregate is carried by its address. */
 	if (is_void == 0) {
 		if (is_aggregate != 0)
-			result = new_vreg(gen, IR_I64);
+			result = new_vreg(gen, address_ir_type(gen));
 		else
 			result = new_vreg(gen, ir_type);
 	}
@@ -2525,7 +2569,7 @@ gen_conditional(
 			operand = address_operand(gen, &arm);
 
 		if (is_aggregate != 0)
-			emit_copy_to(gen, result, IR_I64, operand);
+			emit_copy_to(gen, result, address_ir_type(gen), operand);
 		else
 			emit_copy_to(gen, result, ir_type, operand);
 	}
@@ -2545,7 +2589,7 @@ gen_conditional(
 			operand = address_operand(gen, &arm);
 
 		if (is_aggregate != 0)
-			emit_copy_to(gen, result, IR_I64, operand);
+			emit_copy_to(gen, result, address_ir_type(gen), operand);
 		else
 			emit_copy_to(gen, result, ir_type, operand);
 	}
@@ -2651,9 +2695,9 @@ gen_compound_assign(
 		size = pointee_size(gen, computation);
 		offset = scale_index(gen, right.operand, expr->right->type, size);
 		if (expr->op == FE_P_PLUS)
-			result = emit_binary(gen, IR_ADD, IR_I64, old, offset);
+			result = emit_binary(gen, IR_ADD, address_ir_type(gen), old, offset);
 		else
-			result = emit_binary(gen, IR_SUB, IR_I64, old, offset);
+			result = emit_binary(gen, IR_SUB, address_ir_type(gen), old, offset);
 	} else {
 		/* Otherwise the operation is done in the computation type and the result is converted back. */
 		current = convert_operand(gen, old, expr->left->type, computation);
@@ -2719,7 +2763,7 @@ gen_incdec(
 		if (is_increment != 0)
 			op = IR_ADD;
 
-		updated = emit_binary(gen, op, IR_I64, old, ir_opd_imm(size));
+		updated = emit_binary(gen, op, address_ir_type(gen), old, ir_opd_imm(size));
 	} else if (is_float != 0) {
 		one = float_one(gen, type);
 		op = IR_FSUB;
@@ -2802,12 +2846,13 @@ gen_member(
 		memset(value, 0, sizeof(*value));
 		value->kind = FE_VALUE_BITFIELD;
 		value->operand = base.operand;
-		value->type = ir_type;
+		value->type = unit_ir_type(member->bit_unit);
 		value->offset = offset;
 		value->align = 1;
 		value->bit_offset = member->bit_offset;
 		value->bit_width = member->bit_width;
 		value->bit_signed = fe_type_is_signed(gen->ctx, member->type);
+		value->bit_type = ir_type;
 		value->is_volatile = is_volatile;
 		return 0;
 	}
@@ -3061,6 +3106,15 @@ bitfield_read(
 		shifted = emit_binary(gen, op, field->type, shifted, immediate(field->type, right_count));
 	}
 
+	/* A unit cut down to the bytes the field covers is widened to the type of the value. */
+	if (field->bit_type != field->type) {
+		op = IR_ZEXT;
+		if (field->bit_signed != 0)
+			op = IR_SEXT;
+
+		shifted = emit_convert(gen, op, field->bit_type, field->type, shifted);
+	}
+
 	/* Succeeded: the register that holds the field's value. */
 	if (shifted.kind == IR_OPD_VREG)
 		return shifted.u.vreg;
@@ -3089,6 +3143,14 @@ bitfield_write(
 	enum ir_op op;
 
 	unit_bits = ir_type_size(field->type) * 8;
+
+	/* A value wider than a unit cut down to the bytes the field covers loses its high bits. */
+	if (field->bit_type != field->type) {
+		if (value.kind == IR_OPD_IMM)
+			value = immediate(field->type, value.u.imm);
+		else
+			value = emit_convert(gen, IR_TRUNC, field->type, field->bit_type, value);
+	}
 
 	/* The mask covers the field's bits within the unit. */
 	ones = ~(uint64_t)0;
@@ -3121,14 +3183,24 @@ bitfield_write(
 		held = emit_binary(gen, op, field->type, held, immediate(field->type, right_count));
 	}
 
-	/* Succeeded: the register that holds the field's value. */
-	if (held.kind == IR_OPD_VREG)
-		return held.u.vreg;
-
 	/* A constant value is materialized. */
-	loaded = new_vreg(gen, field->type);
-	emit_copy_to(gen, loaded, field->type, held);
-	return loaded;
+	if (held.kind != IR_OPD_VREG) {
+		loaded = new_vreg(gen, field->type);
+		emit_copy_to(gen, loaded, field->type, held);
+		held = ir_opd_vreg(loaded);
+	}
+
+	/* The value of a unit cut down to the bytes the field covers is widened to the type of the value. */
+	if (field->bit_type != field->type) {
+		op = IR_ZEXT;
+		if (field->bit_signed != 0)
+			op = IR_SEXT;
+
+		held = emit_convert(gen, op, field->bit_type, field->type, held);
+	}
+
+	/* Succeeded: the register that holds the field's value. */
+	return held.u.vreg;
 }
 
 /*
@@ -3410,12 +3482,13 @@ gen_local_declaration(
 			memset(&target, 0, sizeof(target));
 			target.kind = FE_VALUE_BITFIELD;
 			target.operand = base;
-			target.type = ir_type;
+			target.type = unit_ir_type(item->bit_unit);
 			target.offset = (int64_t)item->offset;
 			target.align = 1;
 			target.bit_offset = item->bit_offset;
 			target.bit_width = item->bit_width;
 			target.bit_signed = fe_type_is_signed(gen->ctx, item->type);
+			target.bit_type = ir_type;
 			target.is_volatile = is_volatile;
 			stored = write_lvalue(gen, &target, source.operand);
 			ZC_UNUSED_PARAMETER(stored);
