@@ -279,6 +279,12 @@ number_sections(
 		header->flags = output->flags;
 		header->addr = output->address;
 		header->offset = output->offset;
+
+		/* A section with no bytes in the file may have its conceptual place past the end of the file (the writable data starts on a new page after the protected part); the header keeps it at the end of the loaded part so the offset stays inside the file. */
+		if (output->type == ZC_SHT_NOBITS || output->size == 0) {
+			if (output->offset > ctx->image.length)
+				header->offset = ctx->image.length;
+		}
 		header->size = output->size;
 		header->addralign = output->align;
 		header->entsize = output->entry_size;
