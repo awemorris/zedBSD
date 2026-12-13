@@ -80,7 +80,14 @@ enum intel_wifi_tx_frame_class {
  * read while the command is built and may be NULL otherwise.  firmware_rate
  * asks the newer command to leave the rate of a data frame to the firmware's
  * rate control, which the driver has configured for the connection; the
- * first-generation command ignores it.
+ * first-generation command takes it as "send this data frame from the
+ * station's rate table" (the table the driver's rate control sent), and
+ * ignores it for the frames of the key handshake and management frames.
+ * qos_link says the first-generation connection agreed a QoS link: every
+ * frame that is not a QoS data frame carrying data (type data, QoS subtype
+ * bit set, No Data subtype bit clear; a QoS Null is not one) then goes on
+ * the management queue, its TID field unchanged, so the data queue carries
+ * QoS data of TID 0 only.  The newer command ignores qos_link.
  */
 struct intel_wifi_tx_request {
 	uint64_t connection_generation;
@@ -95,7 +102,8 @@ struct intel_wifi_tx_request {
 	uint8_t key_index;
 	uint8_t band_5ghz;
 	uint8_t firmware_rate;
-	uint8_t reserved[4];
+	uint8_t qos_link;
+	uint8_t reserved[3];
 };
 
 /*
@@ -192,7 +200,16 @@ struct intel_wifi_tx_legacy_prepared {
 	uint8_t ccmp;
 };
 
-/* The decoded first-generation response for one sent frame. */
+/*
+ * The decoded first-generation response for one sent frame.
+ *
+ * initial_rate is the rate word of the older format (intel-wifi-rate.h)
+ * the frame was first sent at (bytes 4-7 of the response).  table_color is
+ * the colour (0-7) of the station's rate table the firmware used (bits 4-6
+ * of the rate table byte, byte 32), and rate_index_invalid is 1 when bit 7
+ * of that byte says the frame was not sent from the table (then
+ * table_color means nothing).
+ */
 struct intel_wifi_tx_legacy_response {
 	uint16_t scheduler_sequence;
 	uint16_t sequence_control;
@@ -203,6 +220,9 @@ struct intel_wifi_tx_legacy_response {
 	uint8_t acknowledged;
 	uint8_t rts_retries;
 	uint8_t frame_retries;
+	uint32_t initial_rate;
+	uint8_t table_color;
+	uint8_t rate_index_invalid;
 };
 
 int
@@ -229,6 +249,33 @@ drv_intel_wifi_tx_legacy_place(
 uint64_t
 drv_intel_wifi_tx_legacy_scratch_offset(
 	void);
+
+/*
+ * Writes the sequence number of a QoS data frame into the MAC header the
+ * prepared first-generation command carries.
+ *
+ * The aggregation queue of the first-generation transport needs the low
+ * eight bits of every frame's sequence number to equal the frame's TFD
+ * index, so the transport numbers the QoS data of that queue itself and
+ * overwrites the number the common layer chose.
+ *
+ * prepared: a command drv_intel_wifi_tx_legacy_prepare() built, not NULL.
+ * sequence: the 12-bit sequence number, 0 to 4095.
+ * Output: the Sequence Control field of the copied MAC header (bytes 22-23
+ * of the header) becomes sequence << 4 (fragment number 0); nothing else
+ * changes.  On an error nothing is written.
+ * Errors: INTEL_WIFI_TX_INVALID for a NULL prepared, a sequence above 4095,
+ * a command shorter than the command and a 24-byte header, or a copied
+ * header that is not a QoS data frame carrying data (type 2, subtype bit
+ * 3 set and bit 2 clear).
+ *
+ * Values referenced: IEEE Std 802.11-2020 (Sequence Control field, MAC
+ * frame format; section number unverified).
+ */
+int
+drv_intel_wifi_tx_legacy_sequence_set(
+	struct intel_wifi_tx_legacy_prepared *prepared,
+	uint16_t sequence);
 
 int
 drv_intel_wifi_tx_legacy_response_decode(

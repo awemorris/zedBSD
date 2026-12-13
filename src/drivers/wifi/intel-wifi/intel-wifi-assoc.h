@@ -228,7 +228,15 @@ enum intel_wifi_assoc_phase {
  * (intel-wifi-assoc-legacy.h), in the same three parts.  Steps 47 to 49
  * belong to the newer images again and run only for an association that
  * agreed a link: the channel's widening at the start of the association
- * stage, the data queue at its end, and that queue's removal.
+ * stage, the data queue at its end, and that queue's removal.  Step 50 is
+ * the older images' widening of the channel context at the start of their
+ * association stage, for a link wider than 20 MHz; it creates no object,
+ * so the rollback has no step for it (the channel context's removal
+ * removes it).  Step 51 ends the older images' association stage for a
+ * QoS link: the scheduler's setup of the data queue again, now building
+ * aggregates (the queue is still empty: the authentication stage sends on
+ * the management queue only); the queue's disable in the rollback undoes
+ * it.
  */
 enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_NONE = 0,
@@ -280,7 +288,9 @@ enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE = 46,
 	INTEL_WIFI_ASSOC_STEP_PHY_WIDEN = 47,
 	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE = 48,
-	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE = 49
+	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE = 49,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN = 50,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE = 51
 };
 
 /* The first and the last step of the older images. */
@@ -361,6 +371,12 @@ struct intel_wifi_assoc_profile {
  * the access point receives two streams, and ampdu_spacing and
  * ampdu_exponent are its A-MPDU limits.  data_queue asks for the queue of
  * TID 0 at the two addresses, which the QoS data of the link is sent on.
+ *
+ * he (0 or 1) marks an HE link of the newer images: the link command of
+ * the association then carries the HE parameters (he_bss_color, 0 to 63,
+ * and he_color_disabled, 0 or 1, from the access point's HE Operation) and
+ * the station command the packet extension.  The older images take no HE
+ * link (he 0).
  */
 struct intel_wifi_assoc_link {
 	uint8_t valid;
@@ -376,6 +392,9 @@ struct intel_wifi_assoc_link {
 	struct intel_wifi_assoc_edca edca[INTEL_WIFI_ASSOC_EDCA_COUNT];
 	uint64_t data_queue_byte_count_address;
 	uint64_t data_queue_descriptor_address;
+	uint8_t he;
+	uint8_t he_bss_color;
+	uint8_t he_color_disabled;
 };
 
 /*

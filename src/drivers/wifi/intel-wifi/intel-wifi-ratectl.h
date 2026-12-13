@@ -75,8 +75,9 @@
 /*
  * The shape of the rate table: three steps of the best rate, three of the
  * second best, four of the most reliable single-stream rate, and the rest
- * falling back through legacy rates.  Each HT or VHT rate is tried twice
- * per step.
+ * falling back through legacy rates.  Each step is one transmission
+ * attempt; RETRIES_PER_STEP is how many consecutive steps each legacy
+ * fall-back rate takes on the 5 GHz band.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
  * constants.h (IWL_MVM_RS_INITIAL_MIMO_NUM_RATES,
@@ -148,15 +149,21 @@ struct intel_wifi_ratectl_aggregate {
 /*
  * The rate control of one station.
  *
- * candidate holds candidate_count rates.  best, second and reliable are the
+ * candidate holds the rates the link may use now in its first
+ * candidate_count entries; init also builds the rates of the widths above
+ * 20 MHz behind them (an entry with a nonzero airtime_ns beyond
+ * candidate_count is such a waiting rate), and authorize only raises
+ * candidate_count to take them in.  best, second and reliable are the
  * indexes the current table is built from, sampling the index being sampled
  * (INTEL_WIFI_RATECTL_NONE when none).  color is the colour of the table
  * sent last and table_changed says a new table waits to be sent.
  * interval_start_ms, next_sample_ms and sample_end_ms drive the two
  * intervals.  aggregate_frames_x256 is the moving average of the aggregate
  * length in 1/256 of a frame.  width_limit is 20 MHz until the link is
- * authorized, then the link's width.  An instance lives in the controller
- * for one connection and is reset when it ends.
+ * authorized, then the link's width.  stbc_allowed is 1 when the link
+ * allows space-time block coding and the radio has two transmit chains, so
+ * the single-stream steps of a table may use it.  An instance lives in the
+ * controller for one connection and is reset when it ends.
  */
 struct intel_wifi_ratectl {
 	struct intel_wifi_ratectl_candidate candidate[INTEL_WIFI_RATECTL_CANDIDATES_MAX];
@@ -179,7 +186,7 @@ struct intel_wifi_ratectl {
 	uint8_t link_width;
 	uint8_t width_limit;
 	uint8_t aggregate_frame_limit;
-	uint8_t reserved;
+	uint8_t stbc_allowed;
 };
 
 /*

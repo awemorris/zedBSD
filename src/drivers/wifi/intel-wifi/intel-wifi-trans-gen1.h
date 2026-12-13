@@ -111,12 +111,33 @@ struct intel_wifi_gen1_load_trace {
  * One transmit queue's host bookkeeping over its TFD ring (256 TFDs): the
  * oldest TFD the device still owns, the next TFD the host fills, and how many
  * TFDs are outstanding.  active is set while the queue may take frames.
+ *
+ * slot_count is the number of frame slots of a data queue
+ * (drv_intel_wifi_gen1_dma_data_slot_count(), set by tx_init; 0 for the
+ * command queue): an aggregating queue holds at most slot_count - 1
+ * frames, any other data queue at most INTEL_WIFI_GEN1_DATA_SLOTS - 1.
+ * read_sequence and next_sequence are the 12-bit sequence numbers of the
+ * oldest outstanding frame and of the next frame; txq_enable sets both to
+ * the start it reports, every frame queued adds one to next_sequence and
+ * every frame retired adds one to read_sequence (modulo 4096), so their
+ * low eight bits are read_ptr and write_ptr.  aggregate is set while the
+ * scheduler builds aggregates from the queue (txq_aggregate): the transport
+ * then writes next_sequence into each QoS data frame it queues, refuses
+ * any other frame, and a firmware position (a 12-bit sequence number)
+ * retires frames only when (position - read_sequence) mod 4096 is between
+ * 1 and used.  The driver turns aggregation on once per QoS connection,
+ * while the queue is still empty, and txq_enable and txq_disable turn it
+ * off.
  */
 struct intel_wifi_gen1_txq {
 	uint16_t read_ptr;
 	uint16_t write_ptr;
 	uint16_t used;
 	uint8_t active;
+	uint8_t aggregate;
+	uint16_t slot_count;
+	uint16_t read_sequence;
+	uint16_t next_sequence;
 };
 
 /*
@@ -241,7 +262,7 @@ struct intel_wifi_trans_gen1 {
 	uint8_t command_reset_required;
 	uint8_t command_reset_completed;
 	struct intel_wifi_gen1_txq data[INTEL_WIFI_GEN1_DATA_QUEUES];
-	struct intel_wifi_gen1_tx_slot data_slot[INTEL_WIFI_GEN1_DATA_QUEUES][INTEL_WIFI_GEN1_DATA_SLOTS];
+	struct intel_wifi_gen1_tx_slot data_slot[INTEL_WIFI_GEN1_DATA_QUEUES][INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX];
 	uint8_t data_reset_required[INTEL_WIFI_GEN1_DATA_QUEUES];
 	uint64_t tx_connection_generation;
 	uint32_t tx_hardware_generation;
@@ -383,6 +404,46 @@ int drv_intel_wifi_trans_gen1_txq_disable(struct intel_wifi_trans_gen1 *gen1, un
 int drv_intel_wifi_trans_gen1_tx_submit(struct intel_wifi_trans_gen1 *gen1, unsigned queue, const struct intel_wifi_gen1_tx_frame *frame, uint8_t *index);
 int drv_intel_wifi_trans_gen1_tx_reclaim(struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint16_t ssn, uint64_t *cookies, size_t capacity, size_t *count);
 size_t drv_intel_wifi_trans_gen1_tx_pending_count(const struct intel_wifi_trans_gen1 *gen1, unsigned queue);
+
+/*
+ * Turns aggregation of a running data queue on (aggregate 1) or off (0),
+ * as the scheduler's queue setup is about to say.
+ *
+ * gen1: a running transport.  queue: INTEL_WIFI_GEN1_AGGREGATE_QUEUE (no
+ * other queue aggregates).  The queue must be active and hold no frame:
+ * the sequence numbers keep running from next_sequence, which is the
+ * sequence number the scheduler's setup must name as the queue's start.
+ * Output: txq->aggregate; *next_sequence (may be NULL) the queue's
+ * next_sequence.  Nothing changes on an error.
+ * Errors: INTEL_WIFI_TRANS_INVALID for a missing transport, another queue
+ * or aggregate above 1; INTEL_WIFI_TRANS_ORDER for a queue that is not
+ * active or holds frames.
+ */
+int drv_intel_wifi_trans_gen1_txq_aggregate(struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint8_t aggregate, uint16_t *next_sequence);
+
+/*
+ * Retires the oldest frame of a data queue when a firmware position has
+ * passed it, and describes it as the data transmit path's handle.
+ *
+ * sequence is the 12-bit sequence number before which the firmware is done
+ * with the queue's frames (a block-ack notification's scheduler sequence,
+ * or the scheduler sequence of a transmit response).  With
+ * d = (sequence - read_sequence) mod 4096: d = 0 retires nothing
+ * (INTEL_WIFI_TX_RING_PENDING); 1 <= d <= used retires the oldest frame
+ * and reports it in *retired with acknowledged 1 (INTEL_WIFI_TX_RING_OK);
+ * d > used retires nothing (INTEL_WIFI_TX_RING_STALE: the position is not
+ * one in flight).  A caller retires every frame before the position by
+ * calling until the result is not OK.
+ * Errors: INTEL_WIFI_TX_RING_INVALID for missing arguments, a queue that
+ * carries no data or a sequence above 4095; INTEL_WIFI_TX_RING_NOT_READY
+ * without a bound connection or for a queue that is not active;
+ * INTEL_WIFI_TX_RING_POISONED for a path that lost track of a frame;
+ * INTEL_WIFI_TX_RING_MALFORMED for an oldest slot that holds no frame.
+ * Untrusted input: sequence comes from the firmware; any value is handled
+ * by the window check above, and nothing outside the queue is read.
+ */
+int drv_intel_wifi_trans_gen1_path_retire_before(struct intel_wifi_trans_gen1 *gen1, unsigned queue, uint16_t sequence, struct intel_wifi_tx_ring_retired *retired);
+
 
 /*
  * Tells the next TFD index of a running data queue and the device address of

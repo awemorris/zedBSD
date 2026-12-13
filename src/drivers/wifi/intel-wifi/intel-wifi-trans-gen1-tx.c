@@ -868,6 +868,46 @@ drv_intel_wifi_trans_gen1_tx_pending_count(
 }
 
 /*
+ * Turns aggregation of a running, empty data queue on or off (see the
+ * header for the contract).
+ */
+int
+drv_intel_wifi_trans_gen1_txq_aggregate(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint8_t aggregate,
+	uint16_t *next_sequence)
+{
+	(void)gen1;
+	(void)queue;
+	(void)aggregate;
+	(void)next_sequence;
+
+	/* Not written yet: refuses the request. */
+	return INTEL_WIFI_TRANS_INVALID;
+}
+
+/*
+ * Retires the oldest frame of a data queue that a firmware position has
+ * passed (see the header for the contract).
+ */
+int
+drv_intel_wifi_trans_gen1_path_retire_before(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint16_t sequence,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	(void)gen1;
+	(void)queue;
+	(void)sequence;
+	(void)retired;
+
+	/* Not written yet: refuses the request. */
+	return INTEL_WIFI_TX_RING_INVALID;
+}
+
+/*
  * Tells the next TFD index of a running data queue and its slot's address.
  */
 int

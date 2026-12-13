@@ -138,6 +138,14 @@ enum wlan_link_mode {
 #define WLAN_LINK_SGI_80 0x00000040U
 #define WLAN_LINK_SGI_160 0x00000080U
 
+/*
+ * The HE features of a link (he_flags).
+ *
+ * COLOR_DISABLED: the access point's HE Operation marks its BSS colour as
+ * disabled, so frames are not told apart by it.
+ */
+#define WLAN_LINK_HE_COLOR_DISABLED 0x01U
+
 /* The access categories of the EDCA records, in the order the link holds them. */
 #define WLAN_LINK_AC_BE 0U
 #define WLAN_LINK_AC_BK 1U
@@ -173,10 +181,18 @@ struct wlan_link_edca {
  * its own transmit support and the access point's receive support.
  * legacy_rates holds the access point's legacy rates as bits 0-11 in the
  * order 1, 2, 5.5, 11, 6, 9, 12, 18, 24, 36, 48 and 54 Mbit/s.
- * ampdu_exponent and mpdu_density_code are the access point's receive limits
- * in the encoding of the HT A-MPDU Parameters field (for VHT and HE the
- * larger exponent of those amendments).  An instance is a value owned by the
- * connection that produced it.
+ * ampdu_exponent and mpdu_density_code are the access point's receive limits:
+ * the exponent in the encoding of the VHT Capabilities Information field
+ * when the link reads the access point's VHT capabilities (a VHT link, and
+ * an HE link of an access point that sent them), else of the HT A-MPDU
+ * Parameters field, and the minimum spacing always of the HT field.
+ * he_bss_color is the BSS colour of the access point's HE Operation (0-63)
+ * and he_flags holds WLAN_LINK_HE_* bits.  he_mac_capabilities and
+ * he_phy_capabilities are the access point's HE MAC and PHY Capabilities
+ * Information fields exactly as its HE Capabilities element carried them
+ * (zero unless mode is WLAN_LINK_HE); a driver whose firmware keeps a peer
+ * record (LDPC, DCM, STBC, packet extension, A-MPDU length) gives them to
+ * it.  An instance is a value owned by the connection that produced it.
  */
 struct wlan_link_capabilities {
 	uint32_t flags;
@@ -196,6 +212,9 @@ struct wlan_link_capabilities {
 	uint16_t he_tx_mcs_map_160;
 	uint8_t he_bss_color;
 	uint8_t he_flags;
+	uint8_t he_mac_capabilities[6];
+	uint8_t he_phy_capabilities[11];
+	uint8_t reserved_he;
 	struct wlan_link_edca edca[WLAN_LINK_AC_COUNT];
 };
 
