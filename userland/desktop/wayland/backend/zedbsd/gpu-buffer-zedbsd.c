@@ -19,7 +19,7 @@
  * earlier content and gives the buffer back (protocol.c).
  */
 
-#include "userland/desktop/libkeiland-backend-zedbsd/gpu-zedbsd.h"
+#include "userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.h"
 
 #include <sys/stat.h>
 #include <sys/sysctl.h>

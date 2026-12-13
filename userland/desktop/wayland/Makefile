@@ -11,7 +11,7 @@
 WAYLAND_MAKEFILE_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 
 include $(WAYLAND_MAKEFILE_DIR)../package.mk
-include $(WAYLAND_MAKEFILE_DIR)../libkeiland-backend-zedbsd/sources.mk
+include $(WAYLAND_MAKEFILE_DIR)backend/zedbsd/sources.mk
 
 KEILAND_SHOT_SOURCE := userland/desktop/wayland/shot-none.c
 

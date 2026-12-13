@@ -14,7 +14,7 @@
  */
 
 #include "kwl.h"
-#include "userland/desktop/libkeiland-backend-zedbsd/gpu-zedbsd.h"
+#include "userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.h"
 
 #include <uapi/gpu.h>
 #include <errno.h>
