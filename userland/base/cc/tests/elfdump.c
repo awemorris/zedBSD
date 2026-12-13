@@ -871,7 +871,7 @@ static const struct name_entry i386_relocation_names[] = {
 /*
  * The names of the 32-bit PowerPC relocation types.
  *
- * Values referenced: [PPCABI] Table 4-8 (Relocation Types).
+ * Values referenced: [PPCABI] Table 4-8 (Relocation Types) and [PPC32ABI] Table 4-9 (REL16 and its halves, 249..252).
  */
 static const struct name_entry ppc_relocation_names[] = {
 	{ 0, "R_PPC_NONE" },
@@ -912,6 +912,10 @@ static const struct name_entry ppc_relocation_names[] = {
 	{ 35, "R_PPC_SECTOFF_HI" },
 	{ 36, "R_PPC_SECTOFF_HA" },
 	{ 37, "R_PPC_ADDR30" },
+	{ 249, "R_PPC_REL16" },
+	{ 250, "R_PPC_REL16_LO" },
+	{ 251, "R_PPC_REL16_HI" },
+	{ 252, "R_PPC_REL16_HA" },
 	{ 0, NULL }
 };
 

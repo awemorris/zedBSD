@@ -783,7 +783,8 @@ add_file_symbol(
 	/* The info byte holds the binding in its high nibble and the type in its low one. */
 	index = zc_obj_add_symbol(obj, name, (unsigned)(sym->info >> 4), (unsigned)(sym->info & 0xf), section, sym->value, sym->size);
 
-	/* The two low bits of st_other are the visibility. */
+	/* The two low bits of st_other are the visibility; the whole byte is kept for the targets that use the rest. */
 	symbol = zc_obj_symbol_at(obj, index);
 	symbol->visibility = (unsigned char)(sym->other & 3);
+	symbol->other = sym->other;
 }
