@@ -426,8 +426,14 @@ test_alignas_errors(void)
 	CHECK_U64(count_errors("_Alignas(3) int a;\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("_Alignas(-1) int a;\n", FE_STD_C17), 1);
 
-	/* Less strict than the 4 an int needs. */
+	/* A multiple of two that is not a power of two is not an alignment, whether the type needs it or not. */
+	CHECK_U64(count_errors("_Alignas(24) int a;\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("_Alignas(6) char a;\n", FE_STD_C17), 1);
+
+	/* Less strict than the 4 an int needs, and than the 2 of a short. */
+	CHECK_U64(count_errors("_Alignas(1) short b;\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("_Alignas(1) int b;\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("_Alignas(2) short b;\n", FE_STD_C17), 0);
 	CHECK_U64(count_errors("_Alignas(2) double d;\n", FE_STD_C17), 1);
 
 	/* Not in a typedef, a bit-field, a parameter, a function or a register object. */
@@ -574,6 +580,9 @@ test_generic_selection(void)
 	/* A character constant is an int. */
 	check_run("int main(void) { return _Generic('a', char: 1, int: 2); }\n", 2);
 
+	/* A qualified type is another type: const int does not match an int controlling expression. */
+	check_run("int main(void) { return _Generic(1, const int: 2, default: 3); }\n", 3);
+
 	/* The qualifiers of the controlling expression are dropped: a const int object selects int. */
 	check_run("int main(void) { const int ci = 0; return _Generic(ci, int: 1, const int: 2); }\n", 1);
 
@@ -677,6 +686,9 @@ test_utf_literals(void)
 
 	/* The surrogate pairs at the edges of the planes, then the last unit of the plane 0. */
 	check_string("u\"\\U00010000\\U0010FFFF\\uFFFF\"", FE_CHAR_UTF16, 2, utf16_edges, 6);
+
+	/* A character above FFFF written in the source is a surrogate pair too. */
+	check_string("u\"\xF0\x9F\x98\x80\"", FE_CHAR_UTF16, 2, utf16_emoji, 3);
 
 	/* An escape with a number is one element. */
 	check_string("u\"\\x1234\"", FE_CHAR_UTF16, 2, utf16_escape, 2);
@@ -789,6 +801,16 @@ test_utf_literal_errors(void)
 		token = take(&unit);
 		CHECK_U64(token.kind, FE_T_CHAR_CONST);
 		CHECK_U64(token.int_value, 0xD83D);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK_U64(unit.diag.warning_count, 1);
+		fe_test_close(&unit);
+	}
+
+	/* The first surrogate of U+10000 is D800, the lowest of them. */
+	status = open_lexer(&unit, "u'\\U00010000'", FE_STD_C17);
+	if (status == 0) {
+		token = take(&unit);
+		CHECK_U64(token.int_value, 0xD800);
 		CHECK_U64(fe_test_error_count(&unit), 0);
 		CHECK_U64(unit.diag.warning_count, 1);
 		fe_test_close(&unit);
