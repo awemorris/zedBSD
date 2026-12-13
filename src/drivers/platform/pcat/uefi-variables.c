@@ -224,10 +224,12 @@ drv_pcat_uefi_variables_init(
 	int holds;
 	int error;
 
-	/* Stays off when the boot gave no runtime services. */
+	/* Stays off when the boot gave no runtime services, and says so: a legacy BIOS boot gives none either. */
 	system_physical = kern_boot_handoff("uefi.system-table");
-	if (system_physical == NULL)
+	if (system_physical == NULL) {
+		kern_logf("uefi: the boot handed over no runtime services; variables are off\n");
 		return ENODEV;
+	}
 
 	/* Reads where the runtime ranges are; the platform keeps them for the kernel's life. */
 	uefi_runtime.map = kern_boot_handoff("uefi.runtime-map");

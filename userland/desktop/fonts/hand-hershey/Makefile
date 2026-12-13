@@ -13,7 +13,7 @@
 HAND_HERSHEY_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 HAND_HERSHEY_DIR := $(patsubst %/,%,$(dir $(HAND_HERSHEY_MAKEFILE)))
 include $(HAND_HERSHEY_DIR)/../../../base/package.mk
-include $(HAND_HERSHEY_DIR)/../../../packages/external.mk
+include $(HAND_HERSHEY_DIR)/../../../../mk/external.mk
 
 # The four parts of the Usenet distribution, as compress(1) files.
 HAND_HERSHEY_URL := https://ftp.isc.org/pub/usenet/comp.sources.unix/volume4/hershey

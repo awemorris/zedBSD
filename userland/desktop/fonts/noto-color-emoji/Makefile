@@ -21,7 +21,7 @@
 NOTO_COLOR_EMOJI_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 NOTO_COLOR_EMOJI_DIR := $(patsubst %/,%,$(dir $(NOTO_COLOR_EMOJI_MAKEFILE)))
 include $(NOTO_COLOR_EMOJI_DIR)/../../../base/package.mk
-include $(NOTO_COLOR_EMOJI_DIR)/../../../packages/external.mk
+include $(NOTO_COLOR_EMOJI_DIR)/../../../../mk/external.mk
 
 # Noto Emoji v2.047 (Unicode 16.0), fonts/NotoColorEmoji.ttf.
 EXT_noto-color-emoji_VERSION := 2.047

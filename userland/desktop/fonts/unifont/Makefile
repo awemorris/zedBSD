@@ -13,7 +13,7 @@
 UNIFONT_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 UNIFONT_DIR := $(patsubst %/,%,$(dir $(UNIFONT_MAKEFILE)))
 include $(UNIFONT_DIR)/../../../base/package.mk
-include $(UNIFONT_DIR)/../../../packages/external.mk
+include $(UNIFONT_DIR)/../../../../mk/external.mk
 
 # GNU Unifont 15.0.06 (unifont_jp-15.0.06.ttf).
 EXT_unifont_VERSION := 15.0.06
