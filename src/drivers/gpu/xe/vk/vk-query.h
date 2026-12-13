@@ -6,11 +6,13 @@
  */
 
 /*
- * Occlusion and timestamp query pools.
+ * Occlusion, timestamp and result status query pools.
  *
  * A pool is a session object of counters the GPU writes with post-sync
  * PIPE_CONTROLs and the CPU reads once the batch has run (the executor is
- * synchronous, so a submission has run before its reply).
+ * synchronous, so a submission has run before its reply).  A result status
+ * pool, offered on a device with video decode, holds the status the video
+ * commands end their queries with.
  */
 
 #ifndef DRIVERS_GPU_XE_VK_VK_QUERY_H
@@ -30,5 +32,8 @@ int drv_xe_gfx_query_pool_results(struct xe_vk_session *session, struct i915_wir
 void drv_xe_gfx_query_pool_free(struct xe_vk_session *session, struct xe_gfx_query_pool *pool);
 int drv_xe_gfx_query_execute(struct xe_vk_session *session, const struct xe_gfx_op *op);
 int drv_xe_gfx_query_copy(struct xe_vk_session *session, const struct xe_gfx_op *op);
+int drv_xe_gfx_query_status_pool(struct xe_vk_session *session, uint64_t pool, struct xe_gfx_query_pool **out);
+int drv_xe_gfx_query_in_range(const struct xe_gfx_query_pool *pool, uint32_t first, uint32_t count);
+void drv_xe_gfx_query_status_end(struct xe_gfx_query_pool *pool, uint32_t query, int32_t status);
 
 #endif

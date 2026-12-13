@@ -22,6 +22,7 @@
 
 #include <stdint.h>
 
+uint32_t drv_xe_vk_queue_family(struct xe_vk_session *session, uint64_t identity);
 int drv_xe_vk_instance_dispatch(struct xe_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 
 #endif
