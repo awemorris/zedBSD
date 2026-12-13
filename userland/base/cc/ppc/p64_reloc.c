@@ -11,7 +11,9 @@
  * symbol, the place, the TOC base, the symbol's GOT slot and the addend.  The
  * linker's core, which finds the symbol and writes the field with
  * ppc_field_put, is not involved, so the arithmetic is built and tested
- * alone.
+ * alone.  The table of the linker (p64_lk_target_ops) is the one part that
+ * is not pure: it connects the arithmetic to the linker's core, which finds
+ * the symbols and the place of each relocation.
  *
  * Values referenced: [ELFV2] 1.5, 3.5.2 "Relocation Notations" (S, A, P, G,
  * .TOC., "+" and "-" as 64-bit modulus arithmetic, ">>" as an arithmetic
@@ -48,9 +50,26 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 
+#include "lib/zc.h"
 #include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
+#include "ld/ld.h"
 #include "ppc/ppc.h"
+
+/*
+ * The size of one entry of the procedure linkage table: the five
+ * instructions of a call stub (save r2, address of the slot, load it, move
+ * it to the count register, branch) and a padding word.
+ */
+#define P64_PLT_ENTRY_SIZE	24U
+
+/*
+ * The bias of the offsets in a thread-local block: the one the tree's
+ * run-time linker uses for the dynamic thread vector.
+ */
+#define P64_TLS_DTV_BIAS	0x8000
 
 /*
  * How the calculation of a type becomes the value of its field.
@@ -122,6 +141,43 @@ static int p64_reloc_signed16(int64_t number, uint64_t *value, const char **mess
 
 /* Records the reason of a refusal when the caller wants one. */
 static int p64_reloc_refuse(const char *reason, const char **message);
+
+static int p64_lk_needs_table(uint32_t type);
+static int p64_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int p64_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static void p64_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+
+/*
+ * The relocation part of the 64-bit PowerPC linker.
+ *
+ * Only the relocations that need neither the TOC base nor the global offset
+ * table are made, in a static executable: the absolute, the PC-relative and
+ * the half-word types.  The types that read the TOC or the table, the
+ * thread-local rewrites and the dynamic outputs are refused with a
+ * diagnostic.  A branch goes to the global entry of its symbol until the
+ * linker core passes the local entry offset on.
+ *
+ * Values referenced: [ELFV2] 1.5, 3.5.3 (Table 3.2: R_PPC64_ADDR64 38, GLOB_DAT 20, JMP_SLOT 21,
+ * RELATIVE 22, DTPMOD64 68, TPREL64 73, DTPREL64 78); the thread vector bias 0x8000 is the one
+ * the tree's run-time linker uses (src/rtld/rtld.c).  The padding of an executable section is
+ * the zero word, which is an illegal instruction.
+ */
+const struct lk_target_ops p64_lk_target_ops = {
+	&zc_target_ppc64,
+	p64_lk_scan,
+	p64_lk_apply,
+	P64_PLT_ENTRY_SIZE,
+	p64_lk_write_plt_entry,
+	ZC_R_PPC64_RELATIVE,
+	ZC_R_PPC64_GLOB_DAT,
+	ZC_R_PPC64_JMP_SLOT,
+	ZC_R_PPC64_ADDR64,
+	ZC_R_PPC64_TPREL64,
+	ZC_R_PPC64_DTPMOD64,
+	ZC_R_PPC64_DTPREL64,
+	P64_TLS_DTV_BIAS,
+	0
+};
 
 /*
  * Computes the value of one 64-bit relocation.
@@ -550,4 +606,140 @@ p64_reloc_refuse(
 		*message = reason;
 
 	return -1;
+}
+
+/*
+ * Tells whether a relocation type reads the TOC base or the global offset table.
+ */
+static int
+p64_lk_needs_table(
+	uint32_t type)
+{
+	/* The TOC itself, the TOC-relative halves and the halves of the global offset table. */
+	switch (type) {
+	case ZC_R_PPC64_TOC:
+	case ZC_R_PPC64_TOC16:
+	case ZC_R_PPC64_TOC16_LO:
+	case ZC_R_PPC64_TOC16_HI:
+	case ZC_R_PPC64_TOC16_HA:
+	case ZC_R_PPC64_TOC16_DS:
+	case ZC_R_PPC64_TOC16_LO_DS:
+	case ZC_R_PPC64_GOT16:
+	case ZC_R_PPC64_GOT16_LO:
+	case ZC_R_PPC64_GOT16_HI:
+	case ZC_R_PPC64_GOT16_HA:
+	case ZC_R_PPC64_GOT16_DS:
+	case ZC_R_PPC64_GOT16_LO_DS:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Every other type needs neither. */
+	return 0;
+}
+
+/*
+ * Checks that a relocation can be made without the tables of the linker, in a static executable.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+p64_lk_scan(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct ppc_reloc_input input;
+	uint64_t value;
+	enum ppc_field field;
+	const char *message;
+	int status;
+
+	/* Only a static executable is linked for now: a dynamic output needs relocations of its own. */
+	if (ctx->options->kind != LK_OUTPUT_EXEC)
+		return lk_reloc_error(ctx, site, "a dynamic ppc64 output is not supported");
+
+	/* The types that read the TOC base or the table need addresses this part does not have yet. */
+	if (p64_lk_needs_table(site->reloc->type))
+		return lk_reloc_error(ctx, site, "a TOC or global offset table relocation is not supported");
+
+	/* A type the calculation refuses for any value (a thread-local type, a dynamic-only type, an unknown type). */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.is_static = 1;
+	status = p64_reloc_compute(&input, &value, &field, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* Succeeded: nothing to record. */
+	return 0;
+}
+
+/*
+ * Computes one relocation and writes it into the output image.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+p64_lk_apply(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct ppc_reloc_input input;
+	uint64_t value;
+	enum ppc_field field;
+	unsigned field_size;
+	const char *message;
+	int status;
+
+	/* The inputs of the calculation: the symbol, the place and the addend. */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.S = site->value;
+	input.P = site->place;
+	input.A = site->reloc->addend;
+	input.is_static = 1;
+
+	/* The calculation, which refuses a value the field cannot hold. */
+	status = p64_reloc_compute(&input, &value, &field, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* The relocation that writes nothing is done. */
+	if (field == PPC_FIELD_NONE)
+		return 0;
+
+	/* The field must lie inside the section it belongs to: a halfword is two bytes, a doubleword eight, every other field four. */
+	field_size = 4;
+	if (field == PPC_FIELD_HALF16 || field == PPC_FIELD_HALF16DS)
+		field_size = 2;
+	if (field == PPC_FIELD_DWORD64)
+		field_size = 8;
+	if (site->reloc->offset + field_size > lk_section_size(site->section))
+		return lk_reloc_error(ctx, site, "the %u-byte field extends past the end of the section", field_size);
+
+	/* Stores the field, big endian. */
+	status = ppc_field_put(site->bytes, field, value, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes one entry of the procedure linkage table.
+ */
+static void
+p64_lk_write_plt_entry(
+	unsigned char *entry,
+	uint64_t entry_address,
+	uint64_t got_slot_address)
+{
+	ZC_UNUSED_PARAMETER(entry);
+	ZC_UNUSED_PARAMETER(entry_address);
+	ZC_UNUSED_PARAMETER(got_slot_address);
+
+	ZC_STUB();
 }

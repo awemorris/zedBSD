@@ -2203,9 +2203,9 @@ static unsigned rt_form_count;
 /* The mode being run: 1 for the 64-bit mode. */
 static int rt_mode64;
 
-/* The assembler core's targets and operation tables for the round trip: copies of an existing target's description under other names and the hooks of the encoder in each mode. */
-static struct zc_target rt_target_32;
-static struct zc_target rt_target_64;
+/* The assembler core's targets and operation tables for the round trip: the PowerPC targets and copies of the tables the assembler finds for them. */
+static const struct zc_target *rt_target_32;
+static const struct zc_target *rt_target_64;
 static struct as_target_ops rt_ops_32;
 static struct as_target_ops rt_ops_64;
 
@@ -2727,27 +2727,15 @@ test_dec_random_words(void)
 static void
 make_roundtrip_ops(void)
 {
-	/* The targets are an existing one's description under other names; no line of the round trip depends on its fields. */
-	memcpy(&rt_target_32, &zc_target_x86_64, sizeof(rt_target_32));
-	rt_target_32.name = "ppc32-test";
-	memcpy(&rt_target_64, &zc_target_x86_64, sizeof(rt_target_64));
-	rt_target_64.name = "ppc64-test";
-
-	/* The 32-bit operation table is the hooks of the encoder with the 32-bit mode's instruction and data hooks. */
-	rt_ops_32.target = &rt_target_32;
-	rt_ops_32.comment_chars = "#";
-	rt_ops_32.instruction = p32_as_instruction;
-	rt_ops_32.apply_fixup = ppc_as_apply_fixup;
-	rt_ops_32.modifier = ppc_as_modifier;
-	rt_ops_32.directive = ppc_as_directive;
-	rt_ops_32.data_reloc = p32_as_data_reloc;
-	rt_ops_32.fill_code = ppc_as_fill_code;
-
-	/* The 64-bit table differs in the two hooks that depend on the mode. */
-	rt_ops_64 = rt_ops_32;
-	rt_ops_64.target = &rt_target_64;
-	rt_ops_64.instruction = p64_as_instruction;
-	rt_ops_64.data_reloc = p64_as_data_reloc;
+	/* The tables are the ones the assembler core picks for the two CPUs, which are the encoder's own. */
+	rt_ops_32 = *as_target_ops_for(ZC_ARCH_PPC32);
+	rt_target_32 = rt_ops_32.target;
+	rt_ops_64 = *as_target_ops_for(ZC_ARCH_PPC64);
+	rt_target_64 = rt_ops_64.target;
+	if (rt_target_32 != &zc_target_ppc32 || rt_target_64 != &zc_target_ppc64) {
+		fprintf(stderr, "the assembler core does not return the PowerPC targets\n");
+		exit(2);
+	}
 
 	/* The messages of refused texts go to a scratch file. */
 	rt_diagnostic_stream = tmpfile();
@@ -2776,10 +2764,10 @@ assemble_word(
 	int status;
 
 	/* Takes the target and the operation table of the mode. */
-	target = &rt_target_32;
+	target = rt_target_32;
 	ops = &rt_ops_32;
 	if (mode64) {
-		target = &rt_target_64;
+		target = rt_target_64;
 		ops = &rt_ops_64;
 	}
 
