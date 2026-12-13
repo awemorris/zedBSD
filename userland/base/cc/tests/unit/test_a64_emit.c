@@ -993,12 +993,122 @@ test_a64_emit_simple_forms(void)
 	fixture_close(&fx);
 }
 
-/* Checks a64 emit c17 forms: the loop expansions of the atomic operations and the general-dynamic sequence belong to the support of the later standard. */
+/*
+ * Checks a64 emit c17 forms: the loop expansions of the atomic operations and the general-dynamic sequence.
+ *
+ * The expected text is written from the instruction definitions: LDAXR and STLXR with the B and H forms for one and
+ * two bytes and w registers up to four, the status in w15, and numeric labels the loops reuse.  The general-dynamic
+ * sequence is the four instructions the linker recognises.
+ *
+ * Values referenced: [ARMARM] LDAXR, LDAXRB, LDAXRH, STLXR, STLXRB, STLXRH, CBNZ, CLREX; [AAELF64] 2026Q3,
+ * "Thread-Local Storage" (the general-dynamic sequence).
+ */
 static void
 test_a64_emit_c17_forms(void)
 {
-	/* Not written yet. */
-	CHECK_TODO();
+	static const char *const expected[] = {
+		".L@F.0:",
+		"1:",
+		"\tldaxr\tx12, [x9]",
+		"\tadd\tx13, x12, x10",
+		"\tstlxr\tw15, x13, [x9]",
+		"\tcbnz\tw15, 1b",
+		"1:",
+		"\tldaxr\tw12, [x9]",
+		"\tsub\tw13, w12, w10",
+		"\tstlxr\tw15, w13, [x9]",
+		"\tcbnz\tw15, 1b",
+		"1:",
+		"\tldaxrb\tw12, [x9]",
+		"\tand\tw13, w12, w10",
+		"\tstlxrb\tw15, w13, [x9]",
+		"\tcbnz\tw15, 1b",
+		"1:",
+		"\tldaxrh\tw12, [x9]",
+		"\torr\tw13, w12, w10",
+		"\tstlxrh\tw15, w13, [x9]",
+		"\tcbnz\tw15, 1b",
+		"1:",
+		"\tldaxr\tw12, [x9]",
+		"\teor\tw13, w12, w10",
+		"\tstlxr\tw15, w13, [x9]",
+		"\tcbnz\tw15, 1b",
+		"1:",
+		"\tldaxr\tx12, [x9]",
+		"\tmov\tx13, x10",
+		"\tstlxr\tw15, x13, [x9]",
+		"\tcbnz\tw15, 1b",
+		"1:",
+		"\tldaxr\tx12, [x9]",
+		"\tcmp\tx12, x10",
+		"\tb.ne\t2f",
+		"\tstlxr\tw15, x11, [x9]",
+		"\tcbnz\tw15, 1b",
+		"\tb\t3f",
+		"2:",
+		"\tclrex",
+		"3:",
+		"1:",
+		"\tldaxr\tw12, [x9]",
+		"\tcmp\tw12, w10",
+		"\tb.ne\t2f",
+		"\tstlxr\tw15, w11, [x9]",
+		"\tcbnz\tw15, 1b",
+		"\tb\t3f",
+		"2:",
+		"\tclrex",
+		"3:",
+		"1:",
+		"\tldaxrb\tw12, [x9]",
+		"\tcmp\tw12, w10",
+		"\tb.ne\t2f",
+		"\tstlxrb\tw15, w11, [x9]",
+		"\tcbnz\tw15, 1b",
+		"\tb\t3f",
+		"2:",
+		"\tclrex",
+		"3:",
+		"1:",
+		"\tldaxrh\tw12, [x9]",
+		"\tcmp\tw12, w10",
+		"\tb.ne\t2f",
+		"\tstlxrh\tw15, w11, [x9]",
+		"\tcbnz\tw15, 1b",
+		"\tb\t3f",
+		"2:",
+		"\tclrex",
+		"3:",
+		"\tadrp\tx0, :tlsgd:g",
+		"\tadd\tx0, x0, :tlsgd_lo12:g",
+		"\tbl\t__tls_get_addr",
+		"\tnop",
+		"\tret",
+		NULL
+	};
+	static const struct {
+		int64_t operation;
+		unsigned size;
+	} loops[] = {
+		{ IR_RMW_ADD, 8 }, { IR_RMW_SUB, 4 }, { IR_RMW_AND, 1 }, { IR_RMW_OR, 2 }, { IR_RMW_XOR, 4 }, { IR_RMW_XCHG, 8 }
+	};
+	static const unsigned exchange_sizes[4] = { 8, 4, 1, 2 };
+	struct fixture fx;
+	unsigned number;
+
+	/* The six operations, with the access widths that choose the register names and the B and H forms. */
+	fixture_open(&fx);
+	for (number = 0; number < ZC_COUNTOF(loops); number++)
+		add_inst(fx.block, A64_ATOMIC_RMW_LOOP, 1, cg_opd_imm(loops[number].operation, loops[number].size), cg_opd_none(), cg_opd_none());
+
+	/* The exchange of eight, four, one and two bytes. */
+	for (number = 0; number < 4; number++)
+		add_inst(fx.block, A64_CMPXCHG_LOOP, 1, cg_opd_imm(0, exchange_sizes[number]), cg_opd_none(), cg_opd_none());
+
+	/* The general-dynamic sequence of the object g. */
+	add_inst(fx.block, A64_TLS_GD, 1, cg_opd_sym(fx.data_symbol + 1, 0, CG_REF_TLS_GD), cg_opd_none(), cg_opd_none());
+	add_return(fx.block);
+	expect_text("c17 forms", &fx, expected);
+	fixture_close(&fx);
 }
 
 /*

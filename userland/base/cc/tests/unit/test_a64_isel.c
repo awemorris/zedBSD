@@ -4086,15 +4086,59 @@ test_a64_operand_info_every_opcode(void)
 	CHECK(list_has(info.implicit_uses, A64_V3));
 	described[A64_RET] = 1;
 
-	/* Every opcode but the three expansions of the atomic and thread-local pseudo-instructions has been described. */
+	/* The loop of a read-modify-write reads x9 and x10, writes x12 and destroys x13 and x15; it is neither a call nor a terminator. */
+	call_row.opcode = A64_ATOMIC_RMW_LOOP;
+	call_row.shape = "I";
+	build_instruction(&inst, &call_row);
+	ask_operand_info(&inst, &info);
+	CHECK_I64(info.is_call, 0);
+	CHECK_I64(info.is_terminator, 0);
+	CHECK_U64(list_length(info.implicit_uses), 2);
+	CHECK(list_has(info.implicit_uses, A64_X9));
+	CHECK(list_has(info.implicit_uses, A64_X10));
+	CHECK_U64(list_length(info.implicit_defs), 1);
+	CHECK(list_has(info.implicit_defs, A64_X12));
+	CHECK_U64(list_length(info.clobbers), 2);
+	CHECK(list_has(info.clobbers, A64_X13));
+	CHECK(list_has(info.clobbers, A64_X15));
+	described[A64_ATOMIC_RMW_LOOP] = 1;
+
+	/* The loop of an exchange reads x9, x10 and x11, writes x12 and destroys x15. */
+	call_row.opcode = A64_CMPXCHG_LOOP;
+	build_instruction(&inst, &call_row);
+	ask_operand_info(&inst, &info);
+	CHECK_I64(info.is_call, 0);
+	CHECK_I64(info.is_terminator, 0);
+	CHECK_U64(list_length(info.implicit_uses), 3);
+	CHECK(list_has(info.implicit_uses, A64_X9));
+	CHECK(list_has(info.implicit_uses, A64_X10));
+	CHECK(list_has(info.implicit_uses, A64_X11));
+	CHECK_U64(list_length(info.implicit_defs), 1);
+	CHECK(list_has(info.implicit_defs, A64_X12));
+	CHECK_U64(list_length(info.clobbers), 1);
+	CHECK(list_has(info.clobbers, A64_X15));
+	described[A64_CMPXCHG_LOOP] = 1;
+
+	/* The general-dynamic sequence is a call that reads nothing, writes x0 among the result registers and destroys what a call destroys. */
+	call_row.opcode = A64_TLS_GD;
+	call_row.shape = "S";
+	build_instruction(&inst, &call_row);
+	ask_operand_info(&inst, &info);
+	CHECK_I64(info.is_call, 1);
+	CHECK_I64(info.is_terminator, 0);
+	CHECK_U64(list_length(info.implicit_uses), 0);
+	CHECK(list_has(info.implicit_defs, A64_X0));
+	CHECK_U64(list_length(info.clobbers), 42);
+	CHECK(list_has(info.clobbers, A64_X0));
+	CHECK(list_has(info.clobbers, A64_X17));
+	CHECK(!list_has(info.clobbers, A64_X19));
+	described[A64_TLS_GD] = 1;
+
+	/* Every opcode has been described. */
 	for (opcode = 1;
 	     opcode < A64_OP_LIMIT;
-	     opcode++) {
-		if (opcode == A64_ATOMIC_RMW_LOOP || opcode == A64_CMPXCHG_LOOP || opcode == A64_TLS_GD)
-			continue;
-
+	     opcode++)
 		CHECK_I64(described[opcode], 1);
-	}
 }
 
 /* Checks successors: each terminator names the blocks it can reach, in the order of its operands, and a table jump and a return name none. */
@@ -4195,27 +4239,80 @@ test_a64_lower_floating_operations(void)
 	expect_function("floating", ir, "f", expected);
 }
 
-/* Checks every ir opcode covered: every operation that is lowered here has been seen by a test, so that none is left unlowered unnoticed. */
+/* Checks lower c17 operations: the stack position, the atomic operations and the fence are lowered (the details are the tests of test_a64_c17). */
+static void
+test_a64_lower_c17_operations(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i32 v2) -> i32 {",
+		"b0:",
+		"  v3 = stacksave",
+		"  stackrestore v3",
+		"  v4 = atomic.load.i32 [v1] acquire",
+		"  atomic.store.i32 [v1], v2 release",
+		"  v5 = atomic.rmw.add.i32 [v1], v2 seq_cst",
+		"  fence seq_cst",
+		"  ret v4",
+		"}",
+		"func $g global (i64 v1, i64 v2, i64 v3) -> i32 {",
+		"b0:",
+		"  v4 = cmpxchg.i64 [v1], [v2], v3 seq_cst seq_cst",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const expected_f[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.4, %x1.4",
+		"0: B b1",
+		"1: MOV_FROM_SP v2.8",
+		"1: MOV_TO_SP v2.8",
+		"1: LDAR v3.4, [v0+0].4",
+		"1: STLR v1.4, [v0+0].4",
+		"1: MOV %x9.8, v0.8",
+		"1: MOV %x10.8, v1.8",
+		"1: ATOMIC_RMW_LOOP $1",
+		"1: MOV v4.4, %x12.4",
+		"1: DMB $0",
+		"1: MOV %x0.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const expected_g[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: MOV v2.8, %x2.8",
+		"0: B b1",
+		"1: MOV %x9.8, v0.8",
+		"1: LDR %x10.8, [v1+0].8",
+		"1: MOV %x11.8, v2.8",
+		"1: CMPXCHG_LOOP $0",
+		"1: CMP %x12.8, %x10.8",
+		"1: CSET v3.4, eq",
+		"1: MOV v4.8, %x12.8",
+		"1: BCOND eq, b3",
+		"1: B b2",
+		"2: STR v4.8, [v1+0].8",
+		"2: B b3",
+		"3: MOV %x0.4, v3.4",
+		"3: RET mask=1",
+		NULL
+	};
+
+	expect_function("c17 operations", ir, "f", expected_f);
+	expect_function("c17 exchange", ir, "g", expected_g);
+}
+
+/* Checks every ir opcode covered: every operation has been seen by a test, so that none is left unlowered unnoticed. */
 static void
 test_a64_every_ir_opcode_covered(void)
 {
 	unsigned op;
-	int exempt;
 
-	/* Every operation but the stack save and restore and the atomics (later language standards). */
+	/* Every operation was lowered by some test. */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
-		exempt = 0;
-		if (op == IR_STACKSAVE || op == IR_STACKRESTORE)
-			exempt = 1;
-
-		if (op >= IR_ATOMIC_LOAD && op <= IR_FENCE)
-			exempt = 1;
-
-		if (exempt)
-			continue;
-
 		if (!covered_operations[op])
 			printf("  operation %s was never lowered\n", ir_op_name((enum ir_op)op));
 
@@ -4281,6 +4378,7 @@ main(void)
 	test_a64_operand_info_every_opcode();
 	test_a64_successors();
 	test_a64_lower_floating_operations();
+	test_a64_lower_c17_operations();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

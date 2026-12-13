@@ -1838,8 +1838,8 @@ test_ld_a64_tls_ie_dynamic_tprel64(void)
  * A relocation number the linker does not handle is refused with its name,
  * or with its number when the table of names has none: the MOVW groups, a
  * load literal, the copy and indirect relocations, 32-bit PLT, a number no
- * ABI uses, and the general-dynamic TLS kinds (which the code that makes
- * them is not yet part of the tools).
+ * ABI uses, and the general-dynamic TLS kinds that are not the whole sequence
+ * of the compiler (a lone adrp, a lone add).
  */
 static void
 test_ld_a64_unknown_type_error(void)
@@ -1855,8 +1855,8 @@ test_ld_a64_unknown_type_error(void)
 		{ 314, 0, "unsupported relocation R_AARCH64_314" },
 		{ ZC_R_AARCH64_COPY, 0, "unsupported relocation R_AARCH64_COPY" },
 		{ ZC_R_AARCH64_IRELATIVE, 0, "unsupported relocation R_AARCH64_IRELATIVE" },
-		{ ZC_R_AARCH64_TLSGD_ADR_PAGE21, 1, "unsupported relocation R_AARCH64_TLSGD_ADR_PAGE21" },
-		{ ZC_R_AARCH64_TLSGD_ADD_LO12_NC, 1, "unsupported relocation R_AARCH64_TLSGD_ADD_LO12_NC" },
+		{ ZC_R_AARCH64_TLSGD_ADR_PAGE21, 1, "unrecognized TLS GD sequence: it does not fit in the section" },
+		{ ZC_R_AARCH64_TLSGD_ADD_LO12_NC, 1, "unrecognized TLS GD sequence: the add has no adrp" },
 		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G2, 1, "unsupported relocation R_AARCH64_544" },
 		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G1, 1, "unsupported relocation R_AARCH64_545" },
 		{ ZC_R_AARCH64_TLSLE_MOVW_TPREL_G1_NC, 1, "unsupported relocation R_AARCH64_546" },
@@ -1941,25 +1941,380 @@ test_ld_a64_tlsdesc_rejected(void)
 	free_object(object);
 }
 
-/* Checks ld a64 tls gd relax le. */
+/*
+ * The instruction words of the general-dynamic sequence the compiler writes (adrp x0; add x0, x0, #0; bl; nop) and the
+ * words the linker puts in their place, worked out from the encodings: movz x0, #imm16, lsl #16 is 0xD2A00000 with the
+ * immediate in bits 20:5; movk x0, #imm16 is 0xF2800000 with the immediate in bits 20:5; mrs x1, tpidr_el0 is
+ * 0xD53BD041; add x0, x1, x0 is 0x8B000020.
+ */
+#define GD_ADRP		0x90000000UL
+#define GD_ADD		0x91000000UL
+#define GD_BL		0x94000000UL
+#define GD_MOVZ_LSL16	0xD2A00000UL
+#define GD_MOVK		0xF2800000UL
+#define GD_MRS		0xD53BD041UL
+#define GD_ADD_REG	0x8B000020UL
+
+/* Returns the relocation of a section by its position, to be changed by a case. */
+static struct zc_obj_reloc *
+relocation_of(
+	struct zc_obj *object,
+	uint32_t section,
+	size_t index)
+{
+	/* The section's relocations, in the order they were added. */
+	return zc_vec_at(&zc_obj_section_at(object, section)->relocs, index);
+}
+
+/* Makes the program of a general-dynamic access to the thread-local v and returns the text section; v is at offset 8 of a block of the given size. */
+static uint32_t
+make_gd_program(
+	struct zc_obj *object,
+	uint64_t tdata_size,
+	uint64_t v_offset,
+	unsigned binding_visibility,
+	uint32_t *symbol_out)
+{
+	static const uint32_t words[4] = { GD_ADRP, GD_ADD, GD_BL, NOP };
+	uint32_t text;
+	uint32_t tdata;
+	uint32_t v;
+	uint32_t callee;
+
+	/* The sequence, v, and the call's target which nothing defines. */
+	text = make_text(object, words, 4);
+	tdata = make_tdata(object, 16, (size_t)tdata_size);
+	v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, v_offset);
+	zc_obj_symbol_at(object, v)->visibility = binding_visibility;
+	callee = add_symbol(object, "__tls_get_addr", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_OBJ_UNDEF, 0);
+	add_reloc(object, text, 0, ZC_R_AARCH64_TLSGD_ADR_PAGE21, v, 0);
+	add_reloc(object, text, 4, ZC_R_AARCH64_TLSGD_ADD_LO12_NC, v, 0);
+	add_reloc(object, text, 8, ZC_R_AARCH64_CALL26, callee, 0);
+	*symbol_out = v;
+	return text;
+}
+
+/*
+ * The general-dynamic sequence in a static executable becomes local-exec ([AAELF64] 2026Q3, "Thread-Local Storage"):
+ *   movz x0, #(tprel >> 16), lsl #16; movk x0, #(tprel & 0xFFFF); mrs x1, tpidr_el0; add x0, x1, x0
+ * with tprel the offset from the thread pointer of variant I: a gap of 16 and the padding of a block aligned to 16, so
+ * the variable at offset 8 is 24 (words 0xD2A00000 and 0xF2800000 | 24 << 5 = 0xF2800300) and one at offset 0x10010 of
+ * a block of 0x20000 is 0x10020 (the upper half 1: 0xD2A00020; the lower 0x20: 0xF2800400).  The call to
+ * __tls_get_addr, which nothing defines, is not a reference and the executable has no GOT.  A sequence that is not the
+ * compiler's, a call to another function and an addend are refused.
+ */
 static void
 test_ld_a64_tls_gd_relax_le(void)
 {
-	CHECK_TODO();
+	static const struct {
+		uint64_t size;
+		uint64_t offset;
+		uint32_t movz;
+		uint32_t movk;
+	} cases[2] = {
+		{ 16, 8, 0xD2A00000UL, 0xF2800300UL },
+		{ 0x20000, 0x10010, 0xD2A00020UL, 0xF2800400UL }
+	};
+	struct zc_obj *object;
+	struct linked result;
+	struct section_view section;
+	uint32_t text;
+	uint32_t v;
+	uint32_t other;
+	uint64_t start;
+	unsigned index;
+
+	/* Both offsets, as a static executable. */
+	for (index = 0; index < 2; index++) {
+		object = new_object();
+		make_gd_program(object, cases[index].size, cases[index].offset, ZC_STV_DEFAULT, &v);
+		link_one(&result, LK_OUTPUT_EXEC, object);
+		CHECK_I64(result.status, 0);
+		if (result.status == 0) {
+			start = need_symbol(&result, "_start");
+			CHECK_U64(field32(&result, start), cases[index].movz);
+			CHECK_U64(field32(&result, start + 4U), cases[index].movk);
+			CHECK_U64(field32(&result, start + 8U), GD_MRS);
+			CHECK_U64(field32(&result, start + 12U), GD_ADD_REG);
+			CHECK(find_section(&result, ".got", &section) == 0);
+		} else {
+			fprintf(stderr, "link failed: %s\n", result.message);
+		}
+		release(&result);
+		free_object(object);
+	}
+
+	/* A position-independent executable that defines the symbol relaxes it the same way, and makes no run-time relocation. */
+	object = new_object();
+	make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	link_one(&result, LK_OUTPUT_PIE, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		start = need_symbol(&result, "_start");
+		CHECK_U64(field32(&result, start), 0xD2A00000UL);
+		CHECK_U64(field32(&result, start + 4U), 0xF2800300UL);
+		CHECK_U64(field32(&result, start + 8U), GD_MRS);
+		CHECK_U64(field32(&result, start + 12U), GD_ADD_REG);
+		CHECK(find_section(&result, ".rela.dyn", &section) == 0);
+	}
+	release(&result);
+	free_object(object);
+
+	/* A sequence whose fourth word is not a nop is not the compiler's. */
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	zc_put_le(zc_obj_section_at(object, text)->data.data + 12, 0xD65F03C0UL, 4);
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "unrecognized TLS GD sequence"));
+	release(&result);
+	free_object(object);
+
+	/* A call to another function is refused. */
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	other = add_symbol(object, "other", ZC_STB_GLOBAL, ZC_STT_FUNC, text, 0);
+	relocation_of(object, text, 2)->symbol = other;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "is not to __tls_get_addr"));
+	release(&result);
+	free_object(object);
+
+	/* The add without the adrp before it is not a sequence. */
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	relocation_of(object, text, 0)->type = ZC_R_AARCH64_NONE;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "the add has no adrp"));
+	release(&result);
+	free_object(object);
+
+	/* The slot of a symbol has no room for an addend. */
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	relocation_of(object, text, 0)->addend = 8;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "with an addend"));
+	release(&result);
+	free_object(object);
 }
 
-/* Checks ld a64 tls gd relax ie. */
+/*
+ * Links a position-independent executable made of one object and a shared library kept in a file.
+ */
+static void
+link_pie_with_library(
+	struct linked *result,
+	struct zc_obj *object,
+	const char *library)
+{
+	struct lk_input inputs[2];
+	struct zc_diag diag;
+	struct lk_options options;
+	FILE *log;
+	FILE *file;
+	long length;
+
+	/* The object, then the library by its path. */
+	memset(inputs, 0, sizeof(inputs));
+	inputs[0].object = object;
+	inputs[0].name = "a.o";
+	inputs[1].path = library;
+	lk_options_init(&options, &zc_target_arm64);
+	options.kind = LK_OUTPUT_PIE;
+	options.output = output_path;
+	remove(output_path);
+
+	/* Runs the link. */
+	memset(result, 0, sizeof(*result));
+	log = open_log(&diag);
+	result->status = lk_link(&options, inputs, 2, &diag);
+	read_log(log, result->message, sizeof(result->message));
+	fclose(log);
+	if (result->status != 0)
+		return;
+
+	/* Reads the output back. */
+	file = fopen(output_path, "rb");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	fseek(file, 0, SEEK_END);
+	length = ftell(file);
+	fseek(file, 0, SEEK_SET);
+	result->size = (size_t)length;
+	result->bytes = zc_xmalloc(result->size);
+	CHECK_U64(fread(result->bytes, 1, result->size, file), result->size);
+	fclose(file);
+	remove(output_path);
+}
+
+/*
+ * The general-dynamic sequence of a symbol of a shared library, in a position-independent executable, becomes
+ * initial-exec ([AAELF64] 2026Q3, "Thread-Local Storage"):
+ *   adrp x0, Page(slot); ldr x0, [x0, #(slot & 0xFFF)]; mrs x1, tpidr_el0; add x0, x1, x0
+ * where the slot, 8 bytes in .got, is filled by the loader with a TLS_TPREL64 relocation (1030) against the symbol.
+ * The adrp is 0x90000000 with the page distance from the first word (a 21-bit count of pages, low two bits in 30:29
+ * and the rest in 23:5) and the ldr is 0xF9400000 with the slot's offset in its page in units of 8 in bits 21:10.
+ */
 static void
 test_ld_a64_tls_gd_relax_ie(void)
 {
-	CHECK_TODO();
+	char library[300];
+	struct zc_obj *object;
+	struct lk_input input;
+	struct zc_diag diag;
+	struct lk_options options;
+	struct linked result;
+	struct section_view got;
+	struct rela_view entry;
+	FILE *log;
+	uint32_t text;
+	uint32_t tdata;
+	uint32_t v;
+	uint32_t callee;
+	uint64_t start;
+	int status;
+	static const uint32_t words[4] = { GD_ADRP, GD_ADD, GD_BL, NOP };
+
+	/* A shared library that defines the thread-local v, kept in a file. */
+	sprintf(library, "%s.so", output_path);
+	object = new_object();
+	add_code(object, words, 1);
+	tdata = make_tdata(object, 16, 16);
+	add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 8);
+	memset(&input, 0, sizeof(input));
+	input.object = object;
+	input.name = "lib.o";
+	lk_options_init(&options, &zc_target_arm64);
+	options.kind = LK_OUTPUT_SHARED;
+	options.output = library;
+	options.entry = NULL;
+	log = open_log(&diag);
+	status = lk_link(&options, &input, 1, &diag);
+	fclose(log);
+	free_object(object);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	/* An executable that reaches v by the general-dynamic sequence. */
+	object = new_object();
+	text = make_text(object, words, 4);
+	v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, ZC_OBJ_UNDEF, 0);
+	callee = add_symbol(object, "__tls_get_addr", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_OBJ_UNDEF, 0);
+	add_reloc(object, text, 0, ZC_R_AARCH64_TLSGD_ADR_PAGE21, v, 0);
+	add_reloc(object, text, 4, ZC_R_AARCH64_TLSGD_ADD_LO12_NC, v, 0);
+	add_reloc(object, text, 8, ZC_R_AARCH64_CALL26, callee, 0);
+	link_pie_with_library(&result, object, library);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		got = need_section(&result, ".got");
+		CHECK_U64(got.size, 8);
+		start = need_symbol(&result, "_start");
+		CHECK_U64(field32(&result, start), expected_adrp(GD_ADRP, (int64_t)(page_of(got.address) - page_of(start))));
+		CHECK_U64(field32(&result, start + 4U), 0xF9400000UL | ((uint32_t)((got.address & 0xfffU) >> 3) << 10));
+		CHECK_U64(field32(&result, start + 8U), GD_MRS);
+		CHECK_U64(field32(&result, start + 12U), GD_ADD_REG);
+
+		/* The loader writes the slot: one TLS_TPREL64 against v with no addend. */
+		entry = rela_at(&result, ".rela.dyn", 0);
+		CHECK_U64(need_section(&result, ".rela.dyn").size, 24);
+		CHECK_U64(entry.offset, got.address);
+		CHECK_U64(entry.type, R_TPREL64);
+		CHECK(entry.symbol != 0);
+		CHECK_U64(entry.addend, 0);
+	} else {
+		fprintf(stderr, "link failed: %s\n", result.message);
+	}
+	release(&result);
+	free_object(object);
+	remove(library);
 }
 
-/* Checks ld a64 tls gd shared. */
+/*
+ * The general-dynamic sequence in a shared object stays, and reads a pair of slots (the module and the offset) of
+ * 16 bytes in .got: adrp x0 of the page of the pair, add x0, x0, #(pair & 0xFFF) (0x91000000 with the offset in bits
+ * 21:10) and a bl to the PLT entry of __tls_get_addr.  A default-visibility symbol (v) may be replaced, so the
+ * loader fills its pair with a TLS_DTPMOD64 (1028) and a TLS_DTPREL64 (1029) against the symbol; a hidden one (w) binds
+ * here, its module id is a TLS_DTPMOD64 with no symbol and its offset in the block (12) is stored in the slot.  The
+ * slots are made in the order the relocations are read: the pair of v (0 and 8), the PLT entry's slot (16), then the
+ * pair of w (24 and 32).
+ */
 static void
 test_ld_a64_tls_gd_shared(void)
 {
-	CHECK_TODO();
+	static const uint32_t words[8] = { GD_ADRP, GD_ADD, GD_BL, NOP, GD_ADRP, GD_ADD, GD_BL, NOP };
+	struct zc_obj *object;
+	struct linked result;
+	struct section_view got;
+	struct section_view plt;
+	struct rela_view entry;
+	uint32_t text;
+	uint32_t tdata;
+	uint32_t v;
+	uint32_t w;
+	uint32_t callee;
+	uint64_t start;
+
+	object = new_object();
+	text = make_text(object, words, 8);
+	tdata = make_tdata(object, 16, 16);
+	v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 8);
+	w = add_symbol(object, "w", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 12);
+	zc_obj_symbol_at(object, w)->visibility = ZC_STV_HIDDEN;
+	callee = add_symbol(object, "__tls_get_addr", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_OBJ_UNDEF, 0);
+	add_reloc(object, text, 0, ZC_R_AARCH64_TLSGD_ADR_PAGE21, v, 0);
+	add_reloc(object, text, 4, ZC_R_AARCH64_TLSGD_ADD_LO12_NC, v, 0);
+	add_reloc(object, text, 8, ZC_R_AARCH64_CALL26, callee, 0);
+	add_reloc(object, text, 16, ZC_R_AARCH64_TLSGD_ADR_PAGE21, w, 0);
+	add_reloc(object, text, 20, ZC_R_AARCH64_TLSGD_ADD_LO12_NC, w, 0);
+	add_reloc(object, text, 24, ZC_R_AARCH64_CALL26, callee, 0);
+	link_one(&result, LK_OUTPUT_SHARED, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		got = need_section(&result, ".got");
+		plt = need_section(&result, ".plt");
+		CHECK_U64(got.size, 32 + 8U);
+		start = need_symbol(&result, "_start");
+
+		/* The first sequence reads the pair at the start of .got and calls the one PLT entry (the second sequence calls the same). */
+		CHECK_U64(field32(&result, start), expected_adrp(GD_ADRP, (int64_t)(page_of(got.address) - page_of(start))));
+		CHECK_U64(field32(&result, start + 4U), GD_ADD | ((uint32_t)(got.address & 0xfffU) << 10));
+		CHECK_U64(field32(&result, start + 8U), GD_BL | (uint32_t)(((plt.address - (start + 8U)) >> 2) & 0x3ffffffU));
+		CHECK_U64(field32(&result, start + 12U), NOP);
+
+		/* The second sequence reads its pair after the slot the PLT entry took between them (the slots are made in the order the relocations are read): 24 bytes on. */
+		CHECK_U64(field32(&result, start + 16U), expected_adrp(GD_ADRP, (int64_t)(page_of(got.address + 24U) - page_of(start + 16U))));
+		CHECK_U64(field32(&result, start + 20U), GD_ADD | ((uint32_t)((got.address + 24U) & 0xfffU) << 10));
+		CHECK_U64(field32(&result, start + 24U), GD_BL | (uint32_t)(((plt.address - (start + 24U)) >> 2) & 0x3ffffffU));
+		CHECK_U64(field32(&result, start + 28U), NOP);
+
+		/* The loader's work: v's pair is two relocations against v, w's module id one with no symbol. */
+		entry = rela_at(&result, ".rela.dyn", 0);
+		CHECK_U64(entry.offset, got.address);
+		CHECK_U64(entry.type, 1028);
+		CHECK(entry.symbol != 0);
+		entry = rela_at(&result, ".rela.dyn", 1);
+		CHECK_U64(entry.offset, got.address + 8U);
+		CHECK_U64(entry.type, 1029);
+		CHECK(entry.symbol != 0);
+		CHECK_U64(field64(&result, got.address + 8U), 0);
+		entry = rela_at(&result, ".rela.dyn", 2);
+		CHECK_U64(entry.offset, got.address + 24U);
+		CHECK_U64(entry.type, 1028);
+		CHECK_U64(entry.symbol, 0);
+
+		/* w's offset in the block of the segment is 12. */
+		CHECK_U64(field64(&result, got.address + 32U), 12);
+	} else {
+		fprintf(stderr, "link failed: %s\n", result.message);
+	}
+	release(&result);
+	free_object(object);
 }
 
 /*

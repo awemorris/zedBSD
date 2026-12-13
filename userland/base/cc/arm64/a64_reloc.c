@@ -139,13 +139,16 @@ static int a64_apply_pc_relative(struct lk_ctx *ctx, struct lk_reloc_site *site)
 static int a64_apply_tls_le(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int a64_apply_static(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int a64_apply_dynamic(struct lk_ctx *ctx, struct lk_reloc_site *site);
-ZC_STUB_STATIC static int a64_relax_tls_gd(struct lk_ctx *ctx, struct lk_reloc_site *site);
-ZC_STUB_STATIC static uint32_t a64_word_movz(unsigned rd, unsigned imm16, unsigned shift);
-ZC_STUB_STATIC static uint32_t a64_word_movk(unsigned rd, unsigned imm16, unsigned shift);
-ZC_STUB_STATIC static uint32_t a64_word_mrs_tpidr(unsigned rt);
-ZC_STUB_STATIC static uint32_t a64_word_add_reg(unsigned rd, unsigned rn, unsigned rm);
-ZC_STUB_STATIC static uint32_t a64_word_adrp(unsigned rd, int64_t page_delta);
-ZC_STUB_STATIC static uint32_t a64_word_ldr_x_imm(unsigned rt, unsigned rn, unsigned offset);
+static int a64_relax_tls_gd(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int a64_scan_tls_gd(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int a64_apply_tls_gd(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int a64_gd_sequence(struct lk_ctx *ctx, struct lk_reloc_site *site, uint32_t *add_index, uint32_t *call_index);
+static uint32_t a64_word_movz(unsigned rd, unsigned imm16, unsigned shift);
+static uint32_t a64_word_movk(unsigned rd, unsigned imm16, unsigned shift);
+static uint32_t a64_word_mrs_tpidr(unsigned rt);
+static uint32_t a64_word_add_reg(unsigned rd, unsigned rn, unsigned rm);
+static uint32_t a64_word_adrp(unsigned rd, int64_t page_delta);
+static uint32_t a64_word_ldr_x_imm(unsigned rt, unsigned rn, unsigned offset);
 
 /*
  * The relocation part of arm64 for the linker.
@@ -269,6 +272,12 @@ a64_lk_scan(
 	case ZC_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
 		/* The initial-exec kinds read the offset from a slot. */
 		status = a64_scan_tls_ie(ctx, site);
+		return status;
+
+	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSGD_ADD_LO12_NC:
+		/* The general-dynamic kinds are rewritten in an executable and read a pair of slots in a shared object. */
+		status = a64_scan_tls_gd(ctx, site);
 		return status;
 
 	default:
@@ -1075,6 +1084,11 @@ a64_apply_static(
 		status = a64_apply_tls_le(ctx, site);
 		return status;
 
+	case ZC_R_AARCH64_TLSGD_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSGD_ADD_LO12_NC:
+		status = a64_apply_tls_gd(ctx, site);
+		return status;
+
 	default:
 		break;
 	}
@@ -1129,99 +1143,372 @@ a64_apply_dynamic(
 	return status;
 }
 
-/* C17; stub until C99/C17 support. */
-ZC_STUB_STATIC static int
+/*
+ * Checks the general-dynamic sequence of the compiler that starts at the adrp of the site, and finds the relocations
+ * of its add and its call.  The four words are
+ *
+ *	adrp	x0, :tlsgd:sym
+ *	add	x0, x0, :tlsgd_lo12:sym
+ *	bl	__tls_get_addr
+ *	nop
+ *
+ * Procedure referenced: [AAELF64] 2026Q3, "Thread-Local Storage" (the general-dynamic sequence and the
+ * relocations R_AARCH64_TLSGD_ADR_PAGE21 and R_AARCH64_TLSGD_ADD_LO12_NC); [ARMARM] ADRP, ADD (immediate), BL and NOP.
+ */
+static int
+a64_gd_sequence(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site,
+	uint32_t *add_index,
+	uint32_t *call_index)
+{
+	const struct zc_obj_reloc *add;
+	const struct zc_obj_reloc *call;
+	const struct lk_symbol *callee;
+	uint32_t word;
+	int inside;
+
+	/* The four words lie inside the section. */
+	inside = a64_field_in_section(site, 16);
+	if (inside == 0) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence: it does not fit in the section");
+		return -1;
+	}
+
+	/* adrp x0: the op bit, the opcode bits and the register field; the page offset bits are the relocation's. */
+	word = (uint32_t)zc_get_le(site->bytes, 4);
+	if ((word & 0x9F00001FUL) != 0x90000000UL) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence");
+		return -1;
+	}
+
+	/* add x0, x0, #0 (64-bit, no shift): everything but the immediate. */
+	word = (uint32_t)zc_get_le(site->bytes + 4, 4);
+	if ((word & 0xFFC003FFUL) != 0x91000000UL) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence");
+		return -1;
+	}
+
+	/* bl with a zero offset, then nop. */
+	word = (uint32_t)zc_get_le(site->bytes + 8, 4);
+	if ((word & 0xFC000000UL) != 0x94000000UL) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence");
+		return -1;
+	}
+	word = (uint32_t)zc_get_le(site->bytes + 12, 4);
+	if (word != 0xD503201FUL) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence");
+		return -1;
+	}
+
+	/* The add has its own relocation, against the same symbol. */
+	add = lk_reloc_at(site->section, site->reloc->offset + 4U, add_index);
+	if (add == NULL || add->type != ZC_R_AARCH64_TLSGD_ADD_LO12_NC || add->symbol != site->reloc->symbol) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence: the add has no matching relocation");
+		return -1;
+	}
+
+	/* The call has a relocation against __tls_get_addr. */
+	call = lk_reloc_at(site->section, site->reloc->offset + 8U, call_index);
+	if (call == NULL || call->type != ZC_R_AARCH64_CALL26) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence: the call has no relocation of its own kind");
+		return -1;
+	}
+	callee = NULL;
+	if (call->symbol != 0)
+		callee = site->section->file->symbols[call->symbol];
+	if (callee == NULL || strcmp(lk_symbol_name(callee), "__tls_get_addr") != 0) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence: the call is not to __tls_get_addr");
+		return -1;
+	}
+
+	/* The sequence is the one the compiler writes. */
+	return 0;
+}
+
+/*
+ * The general-dynamic kinds, first pass.
+ *
+ * A shared object keeps the sequence and reads a pair of slots (the module and the offset), which the loader fills.
+ * An executable rewrites the sequence: to local-exec for a symbol it defines, and (a position-independent executable)
+ * to initial-exec for a symbol of a shared object, which reads the offset from a slot.  A rewritten sequence's add and
+ * call are consumed here, so that neither pass sees them again.
+ */
+static int
+a64_scan_tls_gd(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	uint32_t add_index;
+	uint32_t call_index;
+	int shared;
+	int relaxable;
+	int dynamic;
+	int status;
+
+	/* The pair of slots and the slot of an offset are per symbol, so an addend has nowhere to go. */
+	if (site->reloc->addend != 0) {
+		lk_reloc_error(ctx, site, "%s against `%s' with an addend", a64_reloc_name(site->reloc->type), lk_symbol_name(site->symbol));
+		return -1;
+	}
+
+	/* A shared object keeps the sequence. */
+	shared = lk_output_is_shared(ctx);
+	if (shared != 0) {
+		lk_tls_gd_slots(ctx, site->symbol);
+		return 0;
+	}
+
+	/* In an executable the add is consumed with its adrp; one that is left has no adrp. */
+	if (site->reloc->type == ZC_R_AARCH64_TLSGD_ADD_LO12_NC) {
+		lk_reloc_error(ctx, site, "unrecognized TLS GD sequence: the add has no adrp");
+		return -1;
+	}
+
+	status = a64_gd_sequence(ctx, site, &add_index, &call_index);
+	if (status != 0)
+		return -1;
+
+	/* A symbol this executable defines is a fixed offset from the thread pointer. */
+	relaxable = lk_tls_relaxable(ctx, site->symbol);
+	if (relaxable != 0) {
+		lk_reloc_consume(ctx, site->section, add_index);
+		lk_reloc_consume(ctx, site->section, call_index);
+		return 0;
+	}
+
+	/* A symbol of a shared object, in a position-independent executable: its offset is read from a slot. */
+	dynamic = lk_symbol_is_dynamic(ctx, site->symbol);
+	if (ctx->options->kind == LK_OUTPUT_PIE && dynamic != 0) {
+		lk_tls_ie_slot(ctx, site->symbol);
+		lk_reloc_consume(ctx, site->section, add_index);
+		lk_reloc_consume(ctx, site->section, call_index);
+		return 0;
+	}
+
+	/* Anything else (a name nothing defines) cannot be linked. */
+	lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(site->symbol));
+	return -1;
+}
+
+/* The general-dynamic kinds, second pass: the slot pair's page and low bits in a shared object, the rewrite in an executable. */
+static int
+a64_apply_tls_gd(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	uint64_t slot;
+	int64_t pages;
+	int shared;
+	int status;
+
+	/* An executable's sequence was rewritten from its adrp; the add was consumed by the first pass. */
+	shared = lk_output_is_shared(ctx);
+	if (shared == 0) {
+		if (site->reloc->type != ZC_R_AARCH64_TLSGD_ADR_PAGE21)
+			zc_internal_error(__FILE__, __LINE__, "a general-dynamic add the scan refused reached the apply pass");
+
+		status = a64_relax_tls_gd(ctx, site);
+		return status;
+	}
+
+	/* A shared object: Page(G(GTLSIDX(S))) - Page(P), and the low 12 bits of the pair's address. */
+	slot = lk_got_slot_address(ctx, lk_symbol_tls_gd_index(site->symbol));
+	if (site->reloc->type == ZC_R_AARCH64_TLSGD_ADR_PAGE21) {
+		pages = (int64_t)(a64_page(slot) - a64_page(site->place));
+		status = a64_patch_word(ctx, site, pages);
+		return status;
+	}
+
+	status = a64_patch_word(ctx, site, (int64_t)slot);
+	return status;
+}
+
+/*
+ * Rewrites the general-dynamic sequence of an executable to a form that does not call __tls_get_addr.
+ *
+ * A symbol the executable defines becomes local-exec: its offset from the thread pointer is a constant of up to 32
+ * bits, built by a movz and a movk.  A symbol of a shared object becomes initial-exec: the offset is loaded from a GOT
+ * slot.  Both end by adding the thread pointer, so the result is the address of the variable in x0, as the call
+ * returned it, and x1 is a register a call may destroy.
+ *
+ * Procedure referenced: [AAELF64] 2026Q3, "Thread-Local Storage" (the relaxations of the general-dynamic sequence);
+ * [ARMARM] MOVZ, MOVK, MRS, ADD (shifted register), ADRP and LDR (immediate).
+ */
+static int
 a64_relax_tls_gd(
 	struct lk_ctx *ctx,
 	struct lk_reloc_site *site)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(site);
+	uint32_t words[4];
+	uint32_t add_index;
+	uint32_t call_index;
+	uint64_t slot;
+	int64_t tprel;
+	int64_t pages;
+	unsigned index;
+	int relaxable;
+	int status;
 
-	ZC_STUB();
+	/* The sequence is checked again on the image, which still holds the compiler's words. */
+	status = a64_gd_sequence(ctx, site, &add_index, &call_index);
+	if (status != 0)
+		return -1;
+
+	relaxable = lk_tls_relaxable(ctx, site->symbol);
+	if (relaxable != 0) {
+		/* movz x0, #(tprel >> 16), lsl #16; movk x0, #(tprel & 0xFFFF). */
+		tprel = lk_tls_tp_offset(ctx, site->value);
+		if (tprel < 0 || tprel >= ((int64_t)1 << 32)) {
+			lk_reloc_error(ctx, site, "thread-local offset 0x%lx of `%s' does not fit in 32 bits", (unsigned long)tprel, lk_symbol_name(site->symbol));
+			return -1;
+		}
+
+		words[0] = a64_word_movz(0, (unsigned)((uint64_t)tprel >> 16), 16);
+		words[1] = a64_word_movk(0, (unsigned)((uint64_t)tprel & 0xFFFFU), 0);
+	} else {
+		/* adrp x0, Page(slot); ldr x0, [x0, #(slot & 0xFFF)]. */
+		slot = lk_got_slot_address(ctx, lk_symbol_tls_ie_index(site->symbol));
+		pages = (int64_t)(a64_page(slot) - a64_page(site->place));
+		status = lk_check_signed(ctx, site, pages >> 12, 21);
+		if (status != 0)
+			return -1;
+
+		words[0] = a64_word_adrp(0, pages);
+		words[1] = a64_word_ldr_x_imm(0, 0, (unsigned)(slot & 0xFFFU));
+	}
+
+	/* Both end with the thread pointer in x1 added to the offset in x0. */
+	words[2] = a64_word_mrs_tpidr(1);
+	words[3] = a64_word_add_reg(0, 1, 0);
+	for (index = 0; index < 4; index++)
+		zc_put_le(site->bytes + 4U * index, words[index], 4);
+
+	/* Succeeded. */
 	return 0;
 }
 
-/* Builds movz xd, #imm16, lsl #shift. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Builds movz xd, #imm16, lsl #shift.
+ *
+ * Values referenced: [ARMARM] MOVZ: sf = 1, opc = 10, 100101, hw = shift / 16 in bits 22:21, imm16 in bits 20:5, Rd.
+ */
+static uint32_t
 a64_word_movz(
 	unsigned rd,
 	unsigned imm16,
 	unsigned shift)
 {
-	ZC_UNUSED_PARAMETER(rd);
-	ZC_UNUSED_PARAMETER(imm16);
-	ZC_UNUSED_PARAMETER(shift);
+	uint32_t word;
 
-	ZC_STUB();
-	return 0;
+	/* The shift is a multiple of 16 in bits 22:21. */
+	word = 0xD2800000UL;
+	word |= (uint32_t)(shift / 16U) << 21;
+	word |= (uint32_t)(imm16 & 0xFFFFU) << 5;
+	word |= (uint32_t)(rd & 31U);
+	return word;
 }
 
-/* Builds movk xd, #imm16, lsl #shift. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Builds movk xd, #imm16, lsl #shift.
+ *
+ * Values referenced: [ARMARM] MOVK: sf = 1, opc = 11, 100101, hw in bits 22:21, imm16 in bits 20:5, Rd.
+ */
+static uint32_t
 a64_word_movk(
 	unsigned rd,
 	unsigned imm16,
 	unsigned shift)
 {
-	ZC_UNUSED_PARAMETER(rd);
-	ZC_UNUSED_PARAMETER(imm16);
-	ZC_UNUSED_PARAMETER(shift);
+	uint32_t word;
 
-	ZC_STUB();
-	return 0;
+	/* The shift is a multiple of 16 in bits 22:21. */
+	word = 0xF2800000UL;
+	word |= (uint32_t)(shift / 16U) << 21;
+	word |= (uint32_t)(imm16 & 0xFFFFU) << 5;
+	word |= (uint32_t)(rd & 31U);
+	return word;
 }
 
-/* Builds mrs xt, tpidr_el0. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Builds mrs xt, tpidr_el0.
+ *
+ * Values referenced: [ARMARM] MRS: 1101010100 1 1 o0 op1 CRn CRm op2 Rt, with TPIDR_EL0 = op0 3 (o0 = 1), op1 3,
+ * CRn 13, CRm 0, op2 2; the word is 0xD53BD040 with Rt.
+ */
+static uint32_t
 a64_word_mrs_tpidr(
 	unsigned rt)
 {
-	ZC_UNUSED_PARAMETER(rt);
-
-	ZC_STUB();
-	return 0;
+	/* The register is in bits 4:0. */
+	return 0xD53BD040UL | (uint32_t)(rt & 31U);
 }
 
-/* Builds add xd, xn, xm. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Builds add xd, xn, xm (shifted register, no shift).
+ *
+ * Values referenced: [ARMARM] ADD (shifted register): sf = 1, op = 0, S = 0, 01011, shift 00, 0, Rm in bits 20:16,
+ * imm6 0, Rn in bits 9:5, Rd.
+ */
+static uint32_t
 a64_word_add_reg(
 	unsigned rd,
 	unsigned rn,
 	unsigned rm)
 {
-	ZC_UNUSED_PARAMETER(rd);
-	ZC_UNUSED_PARAMETER(rn);
-	ZC_UNUSED_PARAMETER(rm);
+	uint32_t word;
 
-	ZC_STUB();
-	return 0;
+	/* The three registers. */
+	word = 0x8B000000UL;
+	word |= (uint32_t)(rm & 31U) << 16;
+	word |= (uint32_t)(rn & 31U) << 5;
+	word |= (uint32_t)(rd & 31U);
+	return word;
 }
 
-/* Builds adrp xd with a page delta. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Builds adrp xd with a distance between pages, in bytes (a multiple of 4096).
+ *
+ * Values referenced: [ARMARM] ADRP: op = 1, immlo in bits 30:29, 10000, immhi in bits 23:5, Rd; the pages are
+ * a 21-bit number split into the two fields.
+ */
+static uint32_t
 a64_word_adrp(
 	unsigned rd,
 	int64_t page_delta)
 {
-	ZC_UNUSED_PARAMETER(rd);
-	ZC_UNUSED_PARAMETER(page_delta);
+	uint32_t pages;
+	uint32_t word;
 
-	ZC_STUB();
-	return 0;
+	/* The distance counted in pages, in 21 bits. */
+	pages = (uint32_t)(((uint64_t)page_delta >> 12) & 0x1FFFFFUL);
+
+	/* The low two bits go in bits 30:29 and the other nineteen in bits 23:5. */
+	word = 0x90000000UL;
+	word |= (pages & 3U) << 29;
+	word |= (pages >> 2) << 5;
+	word |= (uint32_t)(rd & 31U);
+	return word;
 }
 
-/* Builds ldr xt, [xn, #offset]. */
-ZC_STUB_STATIC static uint32_t
+/*
+ * Builds ldr xt, [xn, #offset] (unsigned offset, a multiple of 8).
+ *
+ * Values referenced: [ARMARM] LDR (immediate, unsigned offset): size 11, 111001, opc 01, imm12 in bits 21:10 counted
+ * in eight-byte units, Rn in bits 9:5, Rt.
+ */
+static uint32_t
 a64_word_ldr_x_imm(
 	unsigned rt,
 	unsigned rn,
 	unsigned offset)
 {
-	ZC_UNUSED_PARAMETER(rt);
-	ZC_UNUSED_PARAMETER(rn);
-	ZC_UNUSED_PARAMETER(offset);
+	uint32_t word;
 
-	ZC_STUB();
-	return 0;
+	/* The offset in units of eight bytes, twelve bits. */
+	word = 0xF9400000UL;
+	word |= (uint32_t)((offset >> 3) & 0xFFFU) << 10;
+	word |= (uint32_t)(rn & 31U) << 5;
+	word |= (uint32_t)(rt & 31U);
+	return word;
 }

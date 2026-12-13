@@ -1289,44 +1289,191 @@ a64_function_is_large(
 	return 0;
 }
 
-/* Writes the exclusive-load and store loop of an atomic read-modify-write (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Writes the exclusive-load and store loop of an atomic read-modify-write (C11)
+ *
+ * The first operand carries the operation and, in its size, the width of the access.  The loop reads the address in x9
+ * and the operand in x10, leaves the old value in x12, builds the new value in x13 and tells the status of the
+ * store in w15.  The labels are numeric, so that every loop of a function can use the same one.
+ *
+ * Procedure referenced: [ARMARM] LDAXR, LDAXRB, LDAXRH, STLXR, STLXRB, STLXRH and CBNZ (the load-acquire-exclusive
+ * and store-release-exclusive pair retries until the store succeeds).
+ */
+static void
 a64_emit_atomic_rmw_loop(
 	const struct cg_inst *inst,
 	unsigned serial,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(serial);
-	ZC_UNUSED_PARAMETER(out);
+	const char *suffix;
+	const char *operation;
+	unsigned width;
+	unsigned size;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(serial);
+
+	/* A byte and a halfword have their own exclusive forms, and everything up to four bytes works in w registers. */
+	size = inst->op[0].size;
+	width = 4;
+	if (size == 8)
+		width = 8;
+
+	suffix = "";
+	if (size == 1)
+		suffix = "b";
+	else if (size == 2)
+		suffix = "h";
+
+	/* The operation that makes the new value from the old one in x12 and the operand in x10. */
+	switch ((enum ir_rmw_op)inst->op[0].u.imm) {
+	case IR_RMW_ADD:
+		operation = "add";
+		break;
+
+	case IR_RMW_SUB:
+		operation = "sub";
+		break;
+
+	case IR_RMW_AND:
+		operation = "and";
+		break;
+
+	case IR_RMW_OR:
+		operation = "orr";
+		break;
+
+	case IR_RMW_XOR:
+		operation = "eor";
+		break;
+
+	default:
+		operation = NULL;
+		break;
+	}
+
+	/* The retry label, and the load of the old value. */
+	zc_buf_puts(out, "1:\n");
+	zc_buf_printf(out, "\tldaxr%s\t", suffix);
+	a64_emit_register(A64_X12, width, out);
+	zc_buf_puts(out, ", [x9]\n");
+
+	/* An exchange takes the operand as it is. */
+	if (operation == NULL) {
+		a64_emit_start("mov", out);
+		a64_emit_register(A64_X13, width, out);
+		zc_buf_puts(out, ", ");
+		a64_emit_register(A64_X10, width, out);
+		zc_buf_putc(out, '\n');
+	} else {
+		a64_emit_start(operation, out);
+		a64_emit_register(A64_X13, width, out);
+		zc_buf_puts(out, ", ");
+		a64_emit_register(A64_X12, width, out);
+		zc_buf_puts(out, ", ");
+		a64_emit_register(A64_X10, width, out);
+		zc_buf_putc(out, '\n');
+	}
+
+	/* The store of the new value, and the retry when another observer touched the location. */
+	zc_buf_printf(out, "\tstlxr%s\t", suffix);
+	a64_emit_register(A64_X15, 4, out);
+	zc_buf_puts(out, ", ");
+	a64_emit_register(A64_X13, width, out);
+	zc_buf_puts(out, ", [x9]\n");
+	zc_buf_puts(out, "\tcbnz\tw15, 1b\n");
 }
 
-/* Writes the loop of a compare-and-exchange (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Writes the loop of a compare-and-exchange (C11)
+ *
+ * The first operand carries, in its size, the width of the access.  The loop reads the address in x9, the expected
+ * value in x10 and the new value in x11, and leaves the old value in x12.  A mismatch leaves the loop through
+ * CLREX, which drops the exclusive monitor the load set.
+ *
+ * Procedure referenced: [ARMARM] LDAXR, STLXR, CBNZ and CLREX; B (an unconditional branch to a numeric label).
+ */
+static void
 a64_emit_cmpxchg_loop(
 	const struct cg_inst *inst,
 	unsigned serial,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(serial);
-	ZC_UNUSED_PARAMETER(out);
+	const char *suffix;
+	unsigned width;
+	unsigned size;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(serial);
+
+	/* A byte and a halfword have their own exclusive forms, and everything up to four bytes works in w registers. */
+	size = inst->op[0].size;
+	width = 4;
+	if (size == 8)
+		width = 8;
+
+	suffix = "";
+	if (size == 1)
+		suffix = "b";
+	else if (size == 2)
+		suffix = "h";
+
+	/* The load of the old value, and the comparison with the expected one. */
+	zc_buf_puts(out, "1:\n");
+	zc_buf_printf(out, "\tldaxr%s\t", suffix);
+	a64_emit_register(A64_X12, width, out);
+	zc_buf_puts(out, ", [x9]\n");
+	a64_emit_start("cmp", out);
+	a64_emit_register(A64_X12, width, out);
+	zc_buf_puts(out, ", ");
+	a64_emit_register(A64_X10, width, out);
+	zc_buf_putc(out, '\n');
+	zc_buf_puts(out, "\tb.ne\t2f\n");
+
+	/* The store of the new value, and the retry when it failed. */
+	zc_buf_printf(out, "\tstlxr%s\t", suffix);
+	a64_emit_register(A64_X15, 4, out);
+	zc_buf_puts(out, ", ");
+	a64_emit_register(A64_X11, width, out);
+	zc_buf_puts(out, ", [x9]\n");
+	zc_buf_puts(out, "\tcbnz\tw15, 1b\n");
+	zc_buf_puts(out, "\tb\t3f\n");
+
+	/* A mismatch gives up the exclusive monitor. */
+	zc_buf_puts(out, "2:\n");
+	zc_buf_puts(out, "\tclrex\n");
+	zc_buf_puts(out, "3:\n");
 }
 
-/* Writes the general-dynamic TLS sequence (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Writes the general-dynamic TLS sequence (C11)
+ *
+ * The four instructions are exactly the ones the linker recognises: it may rewrite them to the local-exec or the
+ * initial-exec form, and the nop is the room for the fourth instruction of that form.  The address of the variable
+ * is returned in x0.
+ *
+ * Procedure referenced: [AAELF64] 2026Q3, "Thread-Local Storage" (the general-dynamic sequence with
+ * R_AARCH64_TLSGD_ADR_PAGE21, R_AARCH64_TLSGD_ADD_LO12_NC and a call of __tls_get_addr).
+ */
+static void
 a64_emit_tls_gd(
 	const struct ir_module *module,
 	const struct cg_inst *inst,
 	struct zc_buf *out)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(out);
+	const struct cg_operand *symbol;
 
-	ZC_STUB();
+	symbol = &inst->op[0];
+
+	/* The page of the pair of GOT slots, and the low part of its address. */
+	a64_emit_start("adrp", out);
+	zc_buf_puts(out, "x0, ");
+	a64_emit_symbol(module, symbol->u.sym.symbol, symbol->u.sym.addend, ":tlsgd:", out);
+	zc_buf_putc(out, '\n');
+	a64_emit_start("add", out);
+	zc_buf_puts(out, "x0, x0, ");
+	a64_emit_symbol(module, symbol->u.sym.symbol, symbol->u.sym.addend, ":tlsgd_lo12:", out);
+	zc_buf_putc(out, '\n');
+
+	/* The runtime's lookup, and the room for the fourth instruction of the relaxed form. */
+	zc_buf_puts(out, "\tbl\t__tls_get_addr\n");
+	zc_buf_puts(out, "\tnop\n");
 }

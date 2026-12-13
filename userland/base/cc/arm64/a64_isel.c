@@ -97,6 +97,20 @@ static const cg_reg a64_call_results[] = {
 };
 
 /*
+ * The fixed registers of the atomic loop pseudo-instructions: x9 is the address, x10 the operand or the expected
+ * value, x11 the new value of a compare-and-exchange, x12 the old value read, x13 the new value of a
+ * read-modify-write and x15 the status of the store-exclusive.
+ *
+ * Values referenced: [ARMARM] B2.9 "Synchronization and semaphores" (the store-exclusive writes a 32-bit status
+ * register that is 0 when the store succeeded).
+ */
+static const cg_reg a64_rmw_uses[] = { A64_X9, A64_X10, CG_REG_NONE };
+static const cg_reg a64_cmpxchg_uses[] = { A64_X9, A64_X10, A64_X11, CG_REG_NONE };
+static const cg_reg a64_loop_results[] = { A64_X12, CG_REG_NONE };
+static const cg_reg a64_rmw_clobbers[] = { A64_X13, A64_X15, CG_REG_NONE };
+static const cg_reg a64_cmpxchg_clobbers[] = { A64_X15, CG_REG_NONE };
+
+/*
  * The implicit uses of the call being described, built from the register
  * masks in the BL's operand (terminated).  Rewritten each time the target
  * is asked about a call, so a caller keeps the answer only until its next
@@ -227,14 +241,14 @@ static void a64_lower_vastart(struct a64_isel *isel, const struct ir_inst *inst)
 static void a64_lower_vaarg(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_load_pieces(struct a64_isel *isel, cg_reg dst, const struct cg_operand *address, unsigned size);
 static void a64_store_pieces(struct a64_isel *isel, const struct cg_operand *address, cg_reg src, unsigned size);
-ZC_STUB_STATIC static void a64_lower_stacksave(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_stackrestore(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_tls_address(struct a64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
-ZC_STUB_STATIC static void a64_lower_atomic_load(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_atomic_store(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_atomic_rmw(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_cmpxchg(struct a64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void a64_lower_fence(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_stacksave(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_stackrestore(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_tls_address(struct a64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
+static void a64_lower_atomic_load(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_atomic_store(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_atomic_rmw(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_cmpxchg(struct a64_isel *isel, const struct ir_inst *inst);
+static void a64_lower_fence(struct a64_isel *isel, const struct ir_inst *inst);
 
 /* The helpers of this file that the design does not name. */
 static void a64_note_use(unsigned *use_count, const struct ir_operand *operand);
@@ -533,14 +547,24 @@ a64_operand_info(
 		break;
 
 	case A64_ATOMIC_RMW_LOOP:
+		/* The loop reads the address in x9 and the operand in x10, leaves the old value in x12 and destroys x13 and x15. */
+		info->implicit_uses = a64_rmw_uses;
+		info->implicit_defs = a64_loop_results;
+		info->clobbers = a64_rmw_clobbers;
+		break;
+
 	case A64_CMPXCHG_LOOP:
+		/* The loop reads the address in x9, the expected value in x10 and the new one in x11, leaves the old value in x12 and destroys x15. */
+		info->implicit_uses = a64_cmpxchg_uses;
+		info->implicit_defs = a64_loop_results;
+		info->clobbers = a64_cmpxchg_clobbers;
+		break;
+
 	case A64_TLS_GD:
-		/* The loops and the thread-local call work in fixed registers; their text is fixed by the pseudo-instruction. */
-		info->is_call = (inst->opcode == A64_TLS_GD);
-		if (inst->opcode == A64_TLS_GD) {
-			info->clobbers = a64_call_clobbers;
-			info->implicit_defs = a64_call_results;
-		}
+		/* The thread-local call works in fixed registers; its text is fixed by the pseudo-instruction. */
+		info->is_call = 1;
+		info->clobbers = a64_call_clobbers;
+		info->implicit_defs = a64_call_results;
 		break;
 
 	default:
@@ -3705,101 +3729,293 @@ a64_lower_vaarg(
 }
 
 /* Lowers the save of the stack position (C99) */
-ZC_STUB_STATIC static void
+static void
 a64_lower_stacksave(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg result;
 
-	ZC_STUB();
+	/* The position is the stack pointer itself. */
+	result = isel->vreg_map[inst->result];
+	a64_emit1(isel, A64_MOV_FROM_SP, cg_opd_reg(result, 8));
+
+	/* The frame is addressed from x29 because sp moves. */
+	isel->out->needs_frame_pointer = 1;
 }
 
 /* Lowers the restore of a stack position (C99) */
-ZC_STUB_STATIC static void
+static void
 a64_lower_stackrestore(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg position;
 
-	ZC_STUB();
+	/* The stack pointer takes the position that was saved, which frees every block taken since. */
+	position = a64_value(isel, &inst->a[0], IR_I64);
+	a64_emit1(isel, A64_MOV_TO_SP, cg_opd_reg(position, 8));
+
+	/* The frame is addressed from x29 because sp moves. */
+	isel->out->needs_frame_pointer = 1;
 }
 
-/* Lowers the address of a thread-local symbol by the TLS model (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers the address of a thread-local symbol by the TLS model (C11)
+ *
+ * A module that may go into a shared object calls __tls_get_addr (general-dynamic).  An executable reads the thread
+ * pointer: a symbol it defines is a fixed offset from it (local-exec) and any other is an offset loaded from the
+ * GOT (initial-exec).
+ *
+ * Procedure referenced: [AAELF64] 2026Q3, "Thread-Local Storage" (the local-exec, initial-exec and general-dynamic
+ * code sequences and their relocations); [ARMARM] MRS (TPIDR_EL0 is the user thread pointer).
+ */
+static void
 a64_lower_tls_address(
 	struct a64_isel *isel,
 	cg_reg result,
 	uint32_t symbol,
 	int64_t offset)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(result);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(offset);
+	const struct ir_symbol *definition;
+	cg_reg pointer;
 
-	ZC_STUB();
+	/* General-dynamic: the call leaves the address in x0, and the offset is added after it. */
+	if (isel->module->may_be_shared) {
+		a64_emit1(isel, A64_TLS_GD, cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD));
+		isel->out->has_calls = 1;
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, 8), cg_opd_reg(A64_X0, 8));
+		if (offset != 0)
+			a64_add_constant(isel, result, result, offset);
+		return;
+	}
+
+	/* Local-exec: the symbol is this module's, so its offset from the thread pointer is known at link time. */
+	pointer = a64_new_register(isel, A64_CLASS_GPR);
+	definition = ir_symbol_at(isel->module, symbol);
+	if (definition->defined) {
+		a64_emit1(isel, A64_MRS_TP, cg_opd_reg(pointer, 8));
+		a64_emit3(isel, A64_TLS_LE, cg_opd_reg(result, 8), cg_opd_reg(pointer, 8), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
+		return;
+	}
+
+	/* Initial-exec: the offset is loaded from the symbol's GOT slot and added to the thread pointer. */
+	a64_emit2(isel, A64_TLS_IE, cg_opd_reg(result, 8), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_IE));
+	a64_emit1(isel, A64_MRS_TP, cg_opd_reg(pointer, 8));
+	a64_emit3(isel, A64_ADD, cg_opd_reg(result, 8), cg_opd_reg(result, 8), cg_opd_reg(pointer, 8));
+	if (offset != 0)
+		a64_add_constant(isel, result, result, offset);
 }
 
-/* Lowers an atomic load (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic load (C11)
+ *
+ * A relaxed load is a plain load (an aligned access of one to eight bytes is single-copy atomic); any stronger order
+ * is a load-acquire, which also orders a sequentially consistent load after an earlier store-release.
+ *
+ * Procedure referenced: [ARMARM] B2.2 "Memory access" (single-copy atomicity) and LDAR (Load-Acquire Register).
+ */
+static void
 a64_lower_atomic_load(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_operand memory;
+	cg_reg result;
+	cg_reg address;
+	uint32_t opcode;
 
-	ZC_STUB();
+	result = isel->vreg_map[inst->result];
+	address = a64_value(isel, &inst->a[0], IR_I64);
+	memory = cg_opd_mem(address, CG_REG_NONE, 1, 0, ir_type_size(inst->type));
+
+	/* A relaxed load needs no ordering. */
+	opcode = A64_LDAR;
+	if (inst->order == IR_ORDER_RELAXED)
+		opcode = A64_LDR;
+
+	a64_emit2(isel, opcode, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
 }
 
-/* Lowers an atomic store (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic store (C11)
+ *
+ * A relaxed store is a plain store; a release or sequentially consistent store is a store-release.
+ *
+ * Procedure referenced: [ARMARM] B2.2 "Memory access" and STLR (Store-Release Register).
+ */
+static void
 a64_lower_atomic_store(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_operand memory;
+	cg_reg address;
+	cg_reg value;
+	uint32_t opcode;
+	unsigned size;
 
-	ZC_STUB();
+	address = a64_value(isel, &inst->a[0], IR_I64);
+	memory = cg_opd_mem(address, CG_REG_NONE, 1, 0, ir_type_size(inst->type));
+	size = a64_reg_size(inst->type);
+
+	/* A relaxed store needs no ordering. */
+	opcode = A64_STLR;
+	if (inst->order == IR_ORDER_RELAXED)
+		opcode = A64_STR;
+
+	/* A zero is stored from the zero register. */
+	if (inst->a[1].kind == IR_OPD_IMM && (inst->a[1].u.imm & a64_type_mask(inst->type)) == 0) {
+		a64_emit2(isel, opcode, cg_opd_reg(A64_XZR, size), memory);
+		return;
+	}
+
+	/* Any other value is a register. */
+	value = a64_value(isel, &inst->a[1], inst->type);
+	a64_emit2(isel, opcode, cg_opd_reg(value, size), memory);
 }
 
-/* Lowers an atomic read-modify-write (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic read-modify-write (C11)
+ *
+ * The exclusive-load and store loop is one pseudo-instruction that works in fixed registers, so that no spill code
+ * can come between the load-exclusive and the store-exclusive: x9 holds the address, x10 the operand, x12 gets the
+ * old value, and x13 and x15 are the new value and the status.  The loop is the same for every memory order (the
+ * acquire-release pair is enough for sequential consistency).
+ *
+ * Procedure referenced: [ARMARM] B2.9 "Synchronization and semaphores" (Load-Exclusive and Store-Exclusive) and B2.3
+ * "Memory ordering" (Load-Acquire and Store-Release).
+ */
+static void
 a64_lower_atomic_rmw(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_inst *loop;
+	cg_reg address;
+	cg_reg value;
+	cg_reg result;
+	unsigned size;
 
-	ZC_STUB();
+	address = a64_value(isel, &inst->a[0], IR_I64);
+	value = a64_value(isel, &inst->a[1], inst->type);
+	size = a64_reg_size(inst->type);
+
+	/* The address and the operand go to the registers the loop uses. */
+	a64_emit2(isel, A64_MOV, cg_opd_reg(A64_X9, 8), cg_opd_reg(address, 8));
+	a64_emit2(isel, A64_MOV, cg_opd_reg(A64_X10, 8), cg_opd_reg(value, 8));
+
+	/* The loop carries the operation, and the width of the access in the size of its operand. */
+	loop = a64_append(isel, A64_ATOMIC_RMW_LOOP, 1);
+	loop->op[0] = cg_opd_imm((int64_t)inst->rmw_op, ir_type_size(inst->type));
+
+	/* The old value is the result. */
+	if (inst->result != 0) {
+		result = isel->vreg_map[inst->result];
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, size), cg_opd_reg(A64_X12, size));
+	}
 }
 
-/* Lowers a compare-and-exchange (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers a compare-and-exchange (C11)
+ *
+ * The expected value is read from its place before the loop.  The loop stores the new value when the old one is
+ * equal; afterwards the result is the comparison, and a failed exchange writes the old value back into the place of
+ * the expected one.  The narrow values are extended before the comparison, as the loop reads them zero-extended.
+ *
+ * Procedure referenced: [ARMARM] B2.9 "Synchronization and semaphores" (Load-Exclusive, Store-Exclusive and CLREX);
+ * [C17] 7.17.7.4 (the strong compare-and-exchange).
+ */
+static void
 a64_lower_cmpxchg(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_inst *loop;
+	struct cg_operand expected_place;
+	cg_reg object;
+	cg_reg expected;
+	cg_reg desired;
+	cg_reg result;
+	cg_reg old;
+	uint32_t store_block;
+	uint32_t done_block;
+	unsigned access;
+	unsigned size;
 
-	ZC_STUB();
+	object = a64_value(isel, &inst->a[0], IR_I64);
+	expected = a64_value(isel, &inst->a[1], IR_I64);
+	desired = a64_value(isel, &inst->a[2], inst->type);
+	access = ir_type_size(inst->type);
+	size = a64_reg_size(inst->type);
+	expected_place = cg_opd_mem(expected, CG_REG_NONE, 1, 0, access);
+
+	/* The object's address, the expected value and the new value go to the registers the loop uses. */
+	a64_emit2(isel, A64_MOV, cg_opd_reg(A64_X9, 8), cg_opd_reg(object, 8));
+	a64_emit2(isel, A64_LDR, cg_opd_reg(A64_X10, size), expected_place);
+	a64_emit2(isel, A64_MOV, cg_opd_reg(A64_X11, 8), cg_opd_reg(desired, 8));
+
+	/* The loop carries the width of the access in the size of its operand. */
+	loop = a64_append(isel, A64_CMPXCHG_LOOP, 1);
+	loop->op[0] = cg_opd_imm(0, access);
+
+	/* A byte or a halfword is compared as a whole word. */
+	if (access == 1) {
+		a64_emit2(isel, A64_UXTB, cg_opd_reg(A64_X12, 4), cg_opd_reg(A64_X12, 4));
+		a64_emit2(isel, A64_UXTB, cg_opd_reg(A64_X10, 4), cg_opd_reg(A64_X10, 4));
+	} else if (access == 2) {
+		a64_emit2(isel, A64_UXTH, cg_opd_reg(A64_X12, 4), cg_opd_reg(A64_X12, 4));
+		a64_emit2(isel, A64_UXTH, cg_opd_reg(A64_X10, 4), cg_opd_reg(A64_X10, 4));
+	}
+
+	/* The result is whether the old value was the expected one. */
+	old = a64_new_register(isel, A64_CLASS_GPR);
+	a64_emit2(isel, A64_CMP, cg_opd_reg(A64_X12, size), cg_opd_reg(A64_X10, size));
+	if (inst->result != 0) {
+		result = isel->vreg_map[inst->result];
+		a64_emit2(isel, A64_CSET, cg_opd_reg(result, 4), cg_opd_imm(A64_CC_EQ, 4));
+	}
+
+	a64_emit2(isel, A64_MOV, cg_opd_reg(old, size), cg_opd_reg(A64_X12, size));
+
+	/* A failed exchange writes the old value where the expected one was. */
+	store_block = a64_new_block(isel);
+	done_block = a64_new_block(isel);
+	a64_emit2(isel, A64_BCOND, cg_opd_imm(A64_CC_EQ, 4), cg_opd_block(done_block));
+	a64_emit1(isel, A64_B, cg_opd_block(store_block));
+
+	isel->current = store_block;
+	a64_emit2(isel, A64_STR, cg_opd_reg(old, size), expected_place);
+	a64_emit1(isel, A64_B, cg_opd_block(done_block));
+
+	/* The rest of the function goes on in the block both paths join. */
+	isel->current = done_block;
 }
 
-/* Lowers a fence (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers a fence (C11)
+ *
+ * An acquire fence orders earlier loads before later loads and stores, so a load barrier is enough; a release,
+ * acquire-release or sequentially consistent fence needs the full barrier.  A relaxed fence and a signal fence only
+ * constrain the compiler, and the lowering writes no instruction for them.
+ *
+ * Procedure referenced: [ARMARM] B2.3 "Memory ordering" and DMB (the ISH and ISHLD options); [C17] 7.17.4.
+ */
+static void
 a64_lower_fence(
 	struct a64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	/* A signal fence and a relaxed fence order nothing between processors. */
+	if ((inst->flags & IR_FLAG_SIGNAL_FENCE) != 0)
+		return;
 
-	ZC_STUB();
+	if (inst->order == IR_ORDER_RELAXED)
+		return;
+
+	/* The load barrier is option 1 and the full barrier option 0. */
+	if (inst->order == IR_ORDER_ACQUIRE || inst->order == IR_ORDER_CONSUME)
+		a64_emit1(isel, A64_DMB, cg_opd_imm(1, 4));
+	else
+		a64_emit1(isel, A64_DMB, cg_opd_imm(0, 4));
 }
