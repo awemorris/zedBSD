@@ -360,6 +360,18 @@ struct mt792x_controller {
 	uint8_t scan_active;
 	uint8_t scan_hw_seq;
 	uint8_t reserved_radio[2];
+	/* Whether a channel scan awaits its scan-done event. */
+	uint8_t scan_outstanding;
+	/* Whether the scan-done with an unexpected number was logged. */
+	uint8_t scan_mismatch_logged;
+	/* How many scan-done events were logged for their raw payload. */
+	uint8_t scan_done_logged;
+	/* How many events of an unhandled identifier were logged. */
+	uint8_t event_unhandled_logged;
+	/* Scan-done events that came with no scan outstanding. */
+	unsigned scan_done_stale;
+	/* Scan-done events accepted although their number did not match. */
+	unsigned scan_done_loose;
 
 	/* Written by mt792x-recover. */
 	enum mt792x_fatal fatal;
