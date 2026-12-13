@@ -224,6 +224,10 @@ test_mixed_declarations(void)
 	/* A label before a statement is fine, and a declaration may follow it. */
 	CHECK_U64(count_errors("int f(void) { L: ; int x = 1; return x; }\n", FE_STD_C99), 0);
 
+	/* A label before a statement is read in every standard, with the statement after it. */
+	CHECK_U64(count_errors("int f(void) { L: return 1; }\n", FE_STD_C89), 0);
+	CHECK_U64(count_errors("int f(void) { L: return 1; }\n", FE_STD_C99), 0);
+
 	/* C90 keeps its rule: a declaration after a statement is an error. */
 	errors = count_errors_with("int f(void) { int a = 0; a++; int b = 1; return b; }\n", FE_STD_C89, 0, NULL, "after a statement", &found);
 	CHECK_U64(errors, 1);
