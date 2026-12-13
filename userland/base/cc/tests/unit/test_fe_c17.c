@@ -332,6 +332,7 @@ check_string(
 	token = take(&unit);
 	CHECK_U64(token.kind, FE_T_STRING);
 	CHECK_U64(token.char_kind, kind);
+	CHECK_I64(token.wide, kind == FE_CHAR_WIDE);
 	CHECK_U64(token.element_size, element_size);
 	CHECK_U64(token.element_count, count);
 	if (token.element_count == count)
@@ -409,7 +410,7 @@ test_alignas(void)
 	check_symbol_align("_Alignas(64) static int t = 5;\nint use(void) { return t; }\n", "t", 64);
 
 	/* The syntax-only reading declares the object without knowing the value. */
-	status = open_unit(&unit, "_Alignas(8) int a;\n", FE_TEST_SYNTAX_ONLY, FE_STD_C17);
+	status = open_unit(&unit, "_Alignas(4 + 4) int a;\n", FE_TEST_SYNTAX_ONLY, FE_STD_C17);
 	if (status == 0) {
 		fe_test_parse(&unit);
 		CHECK_U64(fe_test_error_count(&unit), 0);
@@ -466,7 +467,7 @@ test_alignas_errors(void)
 	CHECK_U64(count_errors("struct S { _Alignas(8) int a, b; };\n_Static_assert(__builtin_offsetof(struct S, b) == 8, \"second declarator\");\n", FE_STD_C17), 0);
 
 	/* A compound literal of automatic storage is an object of automatic storage too, with its suffixes read once. */
-	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { char x = (struct A){ 0 }.c; }\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { char x; x = (struct A){ 0 }.c; x = 1; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A *p = &(struct A){ 0 }; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nstruct A *p = &(struct A){ 0 };\n", FE_STD_C17), 0);
 
@@ -663,6 +664,7 @@ test_generic_errors(void)
 	CHECK_U64(count_errors("void f(void) { int a = _Generic(1, int (void): 1, default: 2); }\n", FE_STD_C17), 1);
 
 	/* After a mistake the rest of the selection is read over, up to its parenthesis, and no further: the last case is the missing comma, the missing semicolon before the brace, and the undeclared y. */
+	CHECK_U64(count_errors("void f(int x) { x = _Generic(1, (int)x: 1); x = 2; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("void f(int x) { int a = _Generic(1, (int)x: 1); int b = 2; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("void f(int x) { int a = _Generic(1 x, int: 1); int b = 2; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("void f(void) { int a = _Generic(1; int b = y; }\n", FE_STD_C17), 2);
@@ -695,9 +697,13 @@ test_utf_literals(void)
 	static const unsigned char utf16_escape[] = { 0x34, 0x12, 0x00, 0x00 };
 	static const unsigned char utf32_emoji[] = { 0x00, 0xF6, 0x01, 0x00, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 	static const unsigned char utf32_e_acute[] = { 0xE9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	static const unsigned char wide_a[] = { 0x61, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 	static const unsigned char joined_utf16[] = { 0x61, 0x00, 0x62, 0x00, 0x00, 0x00 };
 	static const unsigned char joined_utf8[] = { 0x61, 0x62, 0x00 };
 	static const unsigned char joined_utf32[] = { 0x61, 0x00, 0x00, 0x00, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+	/* A wide literal is the one that is marked wide. */
+	check_string("L\"a\"", FE_CHAR_WIDE, 4, wide_a, 2);
 
 	/* The three prefixes with a universal character name. */
 	check_string("u8\"\\u00e9\"", FE_CHAR_UTF8, 1, utf8_e_acute, 3);
