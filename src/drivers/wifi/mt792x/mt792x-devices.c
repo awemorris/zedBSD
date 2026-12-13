@@ -200,11 +200,12 @@ static const struct mt792x_remap_layout mt792x_remap_connac2 = {
 	/* windows, window_count */
 	mt792x_windows_connac2,
 	sizeof(mt792x_windows_connac2) / sizeof(mt792x_windows_connac2[0]),
-	/* l1_register, l1_window, l1_shift, reserved */
+	/* l1_register, l1_window, l1_shift, l1_restore, reserved */
 	MT792X_REG_REMAP_L1,
 	MT792X_REMAP_L1_WINDOW,
 	0U,
-	{ 0U, 0U, 0U },
+	0U,
+	{ 0U, 0U },
 	/* l1_ranges */
 	{
 		{ 0x18000000U, 0x18c00000U },
@@ -237,11 +238,12 @@ static const struct mt792x_remap_layout mt792x_remap_connac3 = {
 	/* windows, window_count */
 	mt792x_windows_connac3,
 	sizeof(mt792x_windows_connac3) / sizeof(mt792x_windows_connac3[0]),
-	/* l1_register, l1_window, l1_shift, reserved */
+	/* l1_register, l1_window, l1_shift, l1_restore, reserved */
 	MT792X_REG_REMAP_L1_CONNAC3,
 	MT792X_REMAP_L1_WINDOW_CONNAC3,
 	16U,
-	{ 0U, 0U, 0U },
+	1U,
+	{ 0U, 0U },
 	/* l1_ranges */
 	{
 		{ 0x18000000U, 0x18c00000U },
@@ -484,7 +486,8 @@ static const struct mt792x_device mt792x_devices[] = {
 		(uint8_t)WLAN_LINK_WIDTH_80,
 		1U,
 		1U,
-		{ 0U, 0U },
+		(uint8_t)MT792X_BAND_SINGLE,
+		0U,
 		"MT7920",
 		MT792X_RESET_WFSYS,
 		MT792X_WFSYS_RESET_CONNAC2,
@@ -520,7 +523,8 @@ static const struct mt792x_device mt792x_devices[] = {
 		(uint8_t)WLAN_LINK_WIDTH_80,
 		1U,
 		1U,
-		{ 0U, 0U },
+		(uint8_t)MT792X_BAND_SINGLE,
+		0U,
 		"MT7921",
 		MT792X_RESET_WFSYS,
 		MT792X_WFSYS_RESET_CONNAC2,
@@ -556,7 +560,8 @@ static const struct mt792x_device mt792x_devices[] = {
 		(uint8_t)WLAN_LINK_WIDTH_160,
 		1U,
 		1U,
-		{ 0U, 0U },
+		(uint8_t)MT792X_BAND_SINGLE,
+		0U,
 		"MT7922",
 		MT792X_RESET_WFSYS,
 		MT792X_WFSYS_RESET_CONNAC2,
@@ -592,7 +597,8 @@ static const struct mt792x_device mt792x_devices[] = {
 		(uint8_t)WLAN_LINK_WIDTH_160,
 		1U,
 		1U,
-		{ 0U, 0U },
+		(uint8_t)MT792X_BAND_AUTO,
+		0U,
 		"MT7925",
 		MT792X_RESET_WFSYS,
 		MT792X_WFSYS_RESET_CONNAC3,
@@ -633,7 +639,8 @@ static const struct mt792x_device mt792x_devices[] = {
 		(uint8_t)WLAN_LINK_WIDTH_160,
 		1U,
 		1U,
-		{ 0U, 0U },
+		(uint8_t)MT792X_BAND_DBDC,
+		0U,
 		"MT7927",
 		MT792X_RESET_COMBO_INFRA,
 		0U,
@@ -872,4 +879,36 @@ describe_fail(
 
 	/* The line does not fit the buffer. */
 	return ENOBUFS;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns MT792X_BAND_INDEX_AUTO to say the operation is not available yet.
+ */
+
+uint8_t
+drv_mt792x_devices_band_index(
+	const struct mt792x_device *row,
+	uint8_t wlan_band)
+{
+	(void)row;
+	(void)wlan_band;
+
+	return MT792X_BAND_INDEX_AUTO;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns 0 to say the operation is not available yet.
+ */
+
+uint32_t
+drv_mt792x_devices_rx_band_mask(
+	const struct mt792x_device *row)
+{
+	(void)row;
+
+	return 0U;
 }

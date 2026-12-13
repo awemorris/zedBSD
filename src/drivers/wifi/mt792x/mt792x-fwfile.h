@@ -101,12 +101,21 @@ struct mt792x_ram_info {
 	size_t clc_length;
 };
 
-/* One CLC table inside the CLC region: bytes [offset, offset + length). */
+/*
+ * One CLC table inside the CLC region: bytes [offset, offset + length).
+ * index, version, country_count and type are header bytes 4, 5, 6 and 7;
+ * segment_count is header byte 8 (connac3 tables of type 0 only: the number
+ * of 16-byte segment descriptors after the header; drv_mt792x_fwfile_clc_
+ * next() copies the byte for every table and the connac3 functions below
+ * use it).
+ */
 struct mt792x_clc_table {
 	uint8_t index;
 	uint8_t version;
 	uint8_t country_count;
 	uint8_t type;
+	uint8_t segment_count;
+	uint8_t reserved[3];
 	size_t offset;
 	size_t length;
 };
@@ -217,6 +226,60 @@ int drv_mt792x_fwfile_clc_table_applies(const struct mt792x_clc_table *table,
  * matches; EINVAL for NULL arguments.
  */
 int drv_mt792x_fwfile_clc_rule_next(const uint8_t *bytes, size_t length,
+	const struct mt792x_clc_table *table, const char alpha2[2],
+	size_t *cursor, struct mt792x_clc_rule *rule);
+
+/*
+ * The connac3 CLC tables: index 0 and 1 carry power rules (the module's
+ * variant is in bits 1:0 of their type byte), index 2 is the EHT control
+ * table this driver does not send (it runs no EHT).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt792x.h
+ * (MT792x_CLC_POWER, MT792x_CLC_POWER_EXT, MT792x_CLC_BE_CTRL) and
+ * mt7925/mt7925.h (MT_EE_HW_TYPE_ENCAP).
+ */
+#define MT792X_CLC3_TABLE_POWER 0U
+#define MT792X_CLC3_TABLE_POWER_EXT 1U
+#define MT792X_CLC3_TABLE_EHT_CONTROL 2U
+#define MT792X_CLC3_VARIANT_MASK 0x03U
+
+/*
+ * Tests whether a connac3 CLC table is to be sent: index 0 or 1 and bits
+ * 1:0 of its type byte equal bits 1:0 of hw_type (the efuse byte at
+ * MT792X_EFUSE_HW_TYPE_CONNAC3).  Index 2 and higher: 0.  Returns 1 or 0
+ * (0 for NULL).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_load_clc, mt7925_mcu_set_clc).
+ */
+int drv_mt792x_fwfile_clc3_table_applies(const struct mt792x_clc_table *table,
+	uint8_t hw_type);
+
+/*
+ * Finds the next rule of one country in a connac3 CLC table and the
+ * segment that holds its payload.
+ *
+ * Layout (offsets from the table's start): the 16-byte header; then
+ * segment_count segment descriptors of 16 bytes {u8 index, 3 reserved,
+ * le32 offset, le32 length, 4 reserved}; then the rules, 8 bytes each
+ * {alpha2[2], type[2], u8 segment number (1-based), u8 flag, 2 reserved},
+ * running up to the payload offset of segment descriptor 0 (rules end
+ * where the first segment's payload begins).  A segment's offset is from
+ * the end of the 16-byte header.  *cursor starts at 0 (counts rules) and
+ * is advanced past each rule returned.  rule->data_offset and
+ * data_length locate the segment's payload in bytes (absolute file
+ * offsets, like drv_mt792x_fwfile_clc_rule_next()).  A rule whose segment
+ * number is 0 or above segment_count, or whose segment runs past the
+ * table, is skipped.  Returns 0 with *rule written; ENOENT when no further
+ * rule matches; EINVAL for NULL arguments or a table too short for its
+ * segment descriptors (cursor not moved).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mt7925.h (struct mt7925_clc, struct mt7925_clc_type0,
+ * struct mt7925_clc_segment, struct mt7925_clc_rule) and mt7925/mcu.c
+ * (__mt7925_mcu_set_clc).
+ */
+int drv_mt792x_fwfile_clc3_rule_next(const uint8_t *bytes, size_t length,
 	const struct mt792x_clc_table *table, const char alpha2[2],
 	size_t *cursor, struct mt792x_clc_rule *rule);
 

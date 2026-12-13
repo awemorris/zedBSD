@@ -1028,3 +1028,59 @@ cmdscan_count_bits(
 	/* Reports the number of set bits. */
 	return count;
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns ENOSYS to say the operation is not available yet.
+ */
+
+int
+drv_mt792x_cmd_roc_grant_band_parse(
+	enum mt792x_gen gen,
+	const uint8_t *payload,
+	size_t length,
+	uint8_t *band_index)
+{
+	(void)gen;
+	(void)payload;
+	(void)length;
+	(void)band_index;
+
+	return ENOSYS;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns ENOSYS to say the operation is not available yet.
+ */
+
+int
+drv_mt792x_cmd_clc3_build(
+	enum mt792x_gen gen,
+	uint8_t table_index,
+	uint8_t version,
+	const char alpha2[2],
+	const uint8_t type[2],
+	const uint8_t *segment,
+	size_t segment_length,
+	uint8_t *out,
+	size_t capacity,
+	size_t *length,
+	struct mt792x_mcu_command *command)
+{
+	(void)gen;
+	(void)table_index;
+	(void)version;
+	(void)alpha2;
+	(void)type;
+	(void)segment;
+	(void)segment_length;
+	(void)out;
+	(void)capacity;
+	(void)length;
+	(void)command;
+
+	return ENOSYS;
+}

@@ -64,6 +64,36 @@ enum mt792x_reset_kind {
 };
 
 /*
+ * How a chip numbers its hardware bands (the "band index" of DEV_INFO,
+ * BSS_INFO, the scan request and TXD word 1, and the band field of RXD
+ * word 1).
+ *
+ * SINGLE: one band, index 0 always (connac2).  AUTO: the index is
+ * MT792X_BAND_INDEX_AUTO until a remain-on-channel grant names one, then
+ * the grant's (MT7925).  DBDC: two bands run at once; 2.4 GHz is band 0
+ * and 5 GHz band 1, and a grant's index replaces it (MT7927).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/main.c (mt7925_mac_link_bss_add, mt7925_assign_vif_chanctx),
+ * mt7925/mcu.c (mt7925_mcu_roc_iter) and mt7925/mt7925.h
+ * (mt7927_band_idx).
+ */
+enum mt792x_band_mode {
+	MT792X_BAND_SINGLE = 0,
+	MT792X_BAND_AUTO = 1,
+	MT792X_BAND_DBDC = 2
+};
+
+/*
+ * The band index that lets the firmware choose (MT792X_BAND_AUTO before a
+ * grant).
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/main.c (mt7925_mac_link_bss_add, band_idx 0xff).
+ */
+#define MT792X_BAND_INDEX_AUTO 0xffU
+
+/*
  * One fixed window of the logical register space.
  *
  * A logical address in [logical, logical + size] (the end included, as the
@@ -87,9 +117,15 @@ struct mt792x_remap_window {
  * address's bits 31:16 are written into the L1 remap register's field that
  * starts at bit l1_shift (16 bits wide) and the low 16 bits are read at
  * l1_window + low.  Connac3 also has an L2 remap (l2_register nonzero) for
- * every other address, a two-register sequence that the connac3 stage adds;
- * until then such addresses are refused.  One instance is constant data
- * owned by the device table.
+ * every other address: the L1 field selects the L2 block whose base is
+ * l2_window, l2_register (a BAR offset) receives the whole address, and the
+ * word is read at l1_window (mt792x-remap.h).  l1_restore nonzero: every
+ * remapped access puts the remap registers back to the values they held
+ * before it, inside the same locked sequence (connac3; the reference
+ * driver restores them before its next translated access), so they are
+ * never cached; zero: the L1 selection is cached and written only when it
+ * changes (connac2).  One instance is constant data owned by the device
+ * table.
  */
 struct mt792x_remap_layout {
 	uint32_t bar_size;
@@ -99,7 +135,8 @@ struct mt792x_remap_layout {
 	uint32_t l1_register;
 	uint32_t l1_window;
 	uint8_t l1_shift;
-	uint8_t reserved[3];
+	uint8_t l1_restore;
+	uint8_t reserved[2];
 	uint32_t l1_ranges[3][2];
 	uint32_t l2_register;
 	uint32_t l2_window;
@@ -163,6 +200,8 @@ struct mt792x_firmware_file {
  *
  * max_width_code (WLAN_LINK_WIDTH_*), ldpc and rx_stbc are what the radio
  * may advertise; the firmware's NIC capability answer can only narrow them.
+ * band_mode is an enum mt792x_band_mode value (connac2 SINGLE, MT7925
+ * AUTO, MT7927 DBDC).
  */
 struct mt792x_device {
 	enum mt792x_family family;
@@ -172,7 +211,8 @@ struct mt792x_device {
 	uint8_t max_width_code;
 	uint8_t ldpc;
 	uint8_t rx_stbc;
-	uint8_t reserved[2];
+	uint8_t band_mode;
+	uint8_t reserved;
 	const char *name;
 	enum mt792x_reset_kind reset_kind;
 	uint32_t wfsys_reset_register;
@@ -247,5 +287,23 @@ int drv_mt792x_devices_resolve_chip(const struct mt792x_device *pci_row,
 int drv_mt792x_devices_describe(const struct mt792x_device *row,
 	const struct mt792x_identity *identity, const struct mt792x_device *pci_row,
 	int mismatch, char *buffer, size_t capacity);
+
+/*
+ * The band index to use before any grant, for a channel of wlan_band
+ * (WLAN_BAND_2GHZ or WLAN_BAND_5GHZ).
+ *
+ * SINGLE: 0.  AUTO: MT792X_BAND_INDEX_AUTO.  DBDC: 0 for 2.4 GHz, 1 for
+ * 5 GHz.  Returns MT792X_BAND_INDEX_AUTO for NULL, an unknown band_mode
+ * or (DBDC) an unknown wlan_band.  Pure.
+ */
+uint8_t drv_mt792x_devices_band_index(const struct mt792x_device *row,
+	uint8_t wlan_band);
+
+/*
+ * The mask of hardware band indexes whose received frames belong to the
+ * station (bit n for band n): 0x1 for SINGLE and AUTO, 0x3 for DBDC, 0 for
+ * NULL or an unknown band_mode.  Pure.
+ */
+uint32_t drv_mt792x_devices_rx_band_mask(const struct mt792x_device *row);
 
 #endif

@@ -905,3 +905,45 @@ release_walk(
 	/* Reports that the block has no feature entry. */
 	return 0;
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns 0 to say the operation is not available yet.
+ */
+
+int
+drv_mt792x_fwfile_clc3_table_applies(
+	const struct mt792x_clc_table *table,
+	uint8_t hw_type)
+{
+	(void)table;
+	(void)hw_type;
+
+	return 0;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns ENOSYS to say the operation is not available yet.
+ */
+
+int
+drv_mt792x_fwfile_clc3_rule_next(
+	const uint8_t *bytes,
+	size_t length,
+	const struct mt792x_clc_table *table,
+	const char alpha2[2],
+	size_t *cursor,
+	struct mt792x_clc_rule *rule)
+{
+	(void)bytes;
+	(void)length;
+	(void)table;
+	(void)alpha2;
+	(void)cursor;
+	(void)rule;
+
+	return ENOSYS;
+}
