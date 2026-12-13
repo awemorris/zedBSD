@@ -100,7 +100,10 @@ struct wlan_wpa2_profile {
  * that the peer acknowledged the frame.  The driver must later report the
  * exact cookie through wlan_wpa2_engine_report_tx().  It may retain neither
  * the frame nor destination pointer after returning, and it must not report a
- * completion reentrantly from inside transmit().  All callbacks run in the
+ * completion reentrantly from inside transmit().  EBUSY from transmit() means
+ * the driver's queue is full for now and the frame was not taken: the engine
+ * keeps it pending and sends it again when the step deadline passes, within
+ * the retry budget; any other error fails the attempt.  All callbacks run in the
  * caller's serialized WLAN control context, never from a hard-IRQ handler.
  * radio_start() receives the whole remaining connection deadline and writes
  * the monotonic completion time after synchronous radio preparation.  The

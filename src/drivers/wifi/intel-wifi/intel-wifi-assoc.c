@@ -1231,10 +1231,20 @@ iwifi_assoc_set_step(
 	enum intel_wifi_assoc_step step,
 	uint64_t now_us)
 {
+	uint64_t timeout_us;
+
+	/*
+	 * The older images' flush also has the transport's wait for the
+	 * flushed queues; any other command has its second.
+	 */
+	timeout_us = INTEL_WIFI_ASSOC_COMMAND_TIMEOUT_US;
+	if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH)
+		timeout_us = INTEL_WIFI_ASSOC_FLUSH_TIMEOUT_US;
+
 	/* Refuses missing arguments and a deadline beyond the clock. */
 	if (state == NULL ||
 	    step == INTEL_WIFI_ASSOC_STEP_NONE ||
-	    now_us > UINT64_MAX - INTEL_WIFI_ASSOC_COMMAND_TIMEOUT_US) {
+	    now_us > UINT64_MAX - timeout_us) {
 		return INTEL_WIFI_ASSOC_INVALID;
 	}
 
@@ -1242,7 +1252,7 @@ iwifi_assoc_set_step(
 	state->step = step;
 	state->active_sequence = state->next_sequence;
 	state->next_sequence = iwifi_assoc_next_sequence(state->next_sequence);
-	state->deadline = now_us + INTEL_WIFI_ASSOC_COMMAND_TIMEOUT_US;
+	state->deadline = now_us + timeout_us;
 	return INTEL_WIFI_ASSOC_OK;
 }
 
@@ -2580,6 +2590,12 @@ iwifi_assoc_step_is_legacy(
 
 	/* So does their data queue's setup for aggregation. */
 	if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE)
+		return 1;
+
+	/* So do the steps of their rollback that empty the queues. */
+	if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_DRAIN ||
+	    step == INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH ||
+	    step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_UNDRAIN)
 		return 1;
 
 	/* Any other step belongs to the newer images. */
