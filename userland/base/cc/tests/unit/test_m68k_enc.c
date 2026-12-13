@@ -784,7 +784,10 @@ static const struct m68k_reloc_vector fpu_reloc_vectors[] = {
 	{ "fbeq sym", "F2 81 00 00", 1, { { ZC_R_68K_PC16, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "a 16-bit displacement at the program counter: no bias" },
 	{ "fbne.w sym+4", "F2 8E 00 00", 1, { { ZC_R_68K_PC16, 2, 4, "sym" }, { 0, 0, 0, NULL } }, "with an addend" },
 	{ "fbne.l sym+4", "F2 CE 00 00 00 00", 1, { { ZC_R_68K_PC32, 2, 4, "sym" }, { 0, 0, 0, NULL } }, "a 32-bit displacement" },
-	{ "nop\nfbgt sym", "4E 71 F2 92 00 00", 1, { { ZC_R_68K_PC16, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "the offset counts from the section start" }
+	{ "nop\nfbgt sym", "4E 71 F2 92 00 00", 1, { { ZC_R_68K_PC16, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "the offset counts from the section start" },
+	{ "fmove.x abcdefg,%fp0", "F2 39 48 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "abcdefg" }, { 0, 0, 0, NULL } }, "a symbol of seven letters is no register name" },
+	{ "fmove.x abcdefgh,%fp0", "F2 39 48 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "abcdefgh" }, { 0, 0, 0, NULL } }, "a symbol of eight letters" },
+	{ "fmove.x abcdefghi,%fp0", "F2 39 48 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "abcdefghi" }, { 0, 0, 0, NULL } }, "a symbol of nine letters" }
 };
 
 /*
@@ -829,7 +832,8 @@ static const char *const fpu_rejected_texts[] = {
 
 	/* Instructions the encoder does not know. */
 	"fdbeq %d0,.+4", "ftrapeq", "ftrapt.w #1", "fsave (%a0)", "frestore (%a0)", "fbogus %fp0", "fmovex %fp0,%fp1", "fsqrtx %fp0", "fb .+4", "fs %d0", "fbxx .+4", "fsxx %d0",
-	"fbra .+4", "fbsr .+4", "fcpy %fp0,%fp1", "fmovep %fp0,(%a0)", "abeq .+4", "ssne %d0", "xseq %d0", "fabeq .+4", "gbeq .+4", "ffeq %d0"
+	"fbra .+4", "fbsr .+4", "fcpy %fp0,%fp1", "fmovep %fp0,(%a0)", "abeq .+4", "ssne %d0", "xseq %d0", "fabeq .+4", "gbeq .+4", "ffeq %d0",
+	"xeq %d0", "feq %d0", "geq %d0", "xne .+4", "gne .+4", "fne .+4"
 };
 
 
@@ -3654,6 +3658,8 @@ test_enc_fpu_format(void)
 	check_format("fmove", M68K_SIZE_L, 2, op_kind(M68K_OPD_FPCR, 0, 0), op_dreg(1), "fmove.l\t%fpcr, %d1", 1);
 	check_format("fmove", M68K_SIZE_L, 2, op_dreg(1), op_kind(M68K_OPD_FPSR, 0, 0), "fmove.l\t%d1, %fpsr", 1);
 	check_format("fmove", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FPIAR, 0, 0), op_areg(0), "fmove.l\t%fpiar, %a0", 0);
+	check_format("fmove", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FPCR, 0, 0), op_dreg(0), "fmove.l\t%fpcr, %d0", 0);
+	check_format("fmove", M68K_SIZE_NONE, 2, op_dreg(0), op_kind(M68K_OPD_FPSR, 0, 0), "fmove.l\t%d0, %fpsr", 0);
 	check_format("fabs", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 3, 0), op_kind(M68K_OPD_FREG, 4, 0), "fabs.x\t%fp3, %fp4", 1);
 	check_format("fsincos", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_fpair(1, 2), "fsincos.x\t%fp0, %fp1:%fp2", 1);
 	check_format("fsincos", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FREG, 0, 0), op_fpair(7, 7), "fsincos.x\t%fp0, %fp7:%fp7", 0);
@@ -3775,6 +3781,13 @@ test_enc_fpu_errors(void)
 	check_error(&inst, "invalid register list");
 	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x8000000), op_kind(M68K_OPD_IND, 0, 0));
 	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x9000000), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x80010000), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_symbol(M68K_OPD_TARGET, 0, 5, 0), none);
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_dreg(8), op_kind(M68K_OPD_IND, 0, 0));
 	check_error(&inst, "bad register number");
 	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 8, 0), op_kind(M68K_OPD_IND, 0, 0));
