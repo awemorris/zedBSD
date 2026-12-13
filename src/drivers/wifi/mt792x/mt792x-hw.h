@@ -144,11 +144,13 @@ int drv_mt792x_dma_tx_reclaim(struct mt792x_controller *controller,
 /*
  * Sends one command and waits for its answer.  Sequence numbers still held
  * (an outstanding or orphaned command, or a quiet number) are skipped.
- * While waiting it services the event rings itself: events are matched or
- * queued (MT792X_MCU_EVENT_QUEUE_MAX, the oldest dropped and counted);
- * TX-free notices met there go to the tokens and their completions to the
- * report queue; frames met there are queued as reports.  Nothing is
- * delivered to the WLAN layer from here.
+ * While waiting it services the rings itself by calling
+ * drv_mt792x_txrx_poll() (interrupts may stay masked): events go to
+ * drv_mt792x_mcuq_event(), which matches the answer or queues unsolicited
+ * events (MT792X_MCU_EVENT_QUEUE_MAX, the oldest dropped and counted);
+ * TX-free notices go to the tokens and their completions to the report
+ * queue; frames are queued as reports.  Nothing is delivered to the WLAN
+ * layer from here, and the queued events are not drained here.
  * On the answer: the payload is copied to answer (truncated to capacity),
  * *status holds the answer's status (0 for payload answers), returns 0.
  * When deadline_ticks (the caller's, e.g. a radio method's) passes first:
@@ -167,9 +169,13 @@ int drv_mt792x_mcuq_send_wait(struct mt792x_controller *controller,
  * Sends one command without waiting.  A command with an answer kind other
  * than NONE takes an async slot with purpose and tid until its answer (given
  * to drv_mt792x_radio_async_done() unless the purpose is IGNORE) or the
- * firmware limit (fatal).  A command with answer NONE takes no slot; its
- * sequence number stays unused for MT792X_MCU_SEQ_QUIET_MS.  EIO when
- * halted; ENOBUFS when the slots or sequence numbers are exhausted.
+ * firmware limit (fatal, except for purpose IGNORE: see
+ * drv_mt792x_mcuq_expire()).  A command with answer NONE takes no slot; its
+ * sequence number stays unused for MT792X_MCU_SEQ_QUIET_MS, and an answer
+ * that arrives with a parked number (the firmware acknowledges EXT commands
+ * even when the driver does not wait) is dropped and counted, not treated
+ * as unmatched.  EIO when halted; ENOBUFS when the slots or sequence
+ * numbers are exhausted.
  */
 int drv_mt792x_mcuq_send_async(struct mt792x_controller *controller,
 	const struct mt792x_mcu_command *command, const uint8_t *payload,
@@ -180,14 +186,26 @@ int drv_mt792x_mcuq_send_async(struct mt792x_controller *controller,
  */
 int drv_mt792x_mcuq_scatter(struct mt792x_controller *controller,
 	const uint8_t *bytes, size_t length, uint64_t deadline_ticks);
-/* Hands one event packet from a receive ring to the transport. */
+/*
+ * Hands one event packet from a receive ring to the transport: an answer is
+ * matched by sequence number to the waited command, an async slot, an
+ * orphan or a parked number (dropped and counted when nothing matches); an
+ * unsolicited event is always queued, never handed to the radio here.
+ */
 void drv_mt792x_mcuq_event(struct mt792x_controller *controller,
 	const uint8_t *packet, size_t length);
-/* Gives the queued unsolicited events to drv_mt792x_radio_event(). */
+/*
+ * Gives the queued unsolicited events to drv_mt792x_radio_event(), oldest
+ * first.  Called by the poll after drv_mt792x_txrx_poll(), never while a
+ * command is waited for.
+ */
 void drv_mt792x_mcuq_drain_events(struct mt792x_controller *controller);
 /*
  * Expires async slots at the firmware limit: ETIMEDOUT (and the fatal
- * latch) when one passed it.
+ * latch) when one passed it.  A slot of purpose IGNORE that passed the
+ * limit is only freed and counted (one log line per second): the reference
+ * driver sends those commands without waiting, so a missing answer is not
+ * taken as a dead firmware.
  */
 int drv_mt792x_mcuq_expire(struct mt792x_controller *controller,
 	uint64_t now_ticks);
@@ -252,8 +270,10 @@ int drv_mt792x_txrx_send(struct mt792x_controller *controller,
 /*
  * Services the receive rings and transmit reclaim for at most budget
  * packets: frames and completions to the report queue, events to the
- * transport, TX-free notices to the tokens.  Stops early when the report
- * queue has no frame slot.  Returns the packets handled.
+ * transport (drv_mt792x_mcuq_event()), TX-free notices to the tokens.
+ * Stops early when the report queue has no frame slot.  Called by the poll
+ * and by drv_mt792x_mcuq_send_wait() while it waits.  Returns the packets
+ * handled.
  */
 unsigned drv_mt792x_txrx_poll(struct mt792x_controller *controller,
 	unsigned budget);

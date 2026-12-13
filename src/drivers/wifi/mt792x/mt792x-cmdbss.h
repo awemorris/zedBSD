@@ -162,20 +162,26 @@ int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
 
 /*
  * The BSS information command: the BASIC TLV always; with connected = 1
- * also RLM (channel and width), QoS, RATE (connac3 only) and, when he,
- * HE_BASIC and BSS_COLOR.  Connac3 always adds the MLD TLV with "no MLD" values
- * that the firmware requires even without multi-link operation.
+ * also, in this order in the same payload, QoS, HE_BASIC and BSS_COLOR
+ * (when he) and RLM (channel and width), which the reference driver sends
+ * as separate commands; RATE is connac3 only.  Connac3 always adds the MLD
+ * TLV with "no MLD" values that the firmware requires even without
+ * multi-link operation.
  */
 int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
 	const struct mt792x_bss_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
 
 /*
- * The station record command: BASIC (enable, state, connection type as
- * the record's kind says, AID, address) and STATE; when has_caps and state
- * is ASSOC also HT, VHT, HE (as phy_modes says), PHY and RA.  A group
- * record carries BASIC only.  enable = 0 builds the removal (connac3:
- * REMOVE and MLD_OFF).
+ * The station record command, its TLVs in this order: BASIC (enable,
+ * state, connection type as the record's kind says, AID, address); when
+ * has_caps and state is ASSOC, HT, VHT, HE and HE_V2 (as phy_modes says),
+ * PHY and RA; STATE; then the WTBL TLV, a nested list from which the
+ * firmware builds the record's wireless-table entry (GENERIC, RX and
+ * HDR_TRANS, plus HT, VHT and SMPS when the record has those
+ * capabilities).  A group record carries BASIC and the WTBL TLV (GENERIC,
+ * RX, HDR_TRANS) only.  enable = 0 builds the removal: BASIC
+ * (disconnected) and an empty WTBL TLV (connac3: REMOVE and MLD_OFF).
  */
 int drv_mt792x_cmd_sta_rec_build(enum mt792x_gen gen,
 	const struct mt792x_sta_info *info, uint8_t *out, size_t capacity,

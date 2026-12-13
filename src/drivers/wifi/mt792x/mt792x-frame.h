@@ -27,8 +27,14 @@
  * The 802.11 MAC header length of a frame: 24 for management and non-QoS
  * data without the fourth address, +6 for four addresses, +2 for QoS data,
  * +4 when the Order bit is set on a QoS data frame (HT Control).  Control
- * frames are refused.  Returns 0 with *header_length; EINVAL for NULL, a
- * control frame or a frame shorter than its header.
+ * frames are refused.  The Order bit of a management frame is ignored: 24
+ * is returned although IEEE Std 802.11-2020 also adds the 4-byte HT Control
+ * field to a management frame with the Order bit set.  This driver sends no
+ * management frame with the Order bit and never strips or restores CCMP in
+ * a management frame, the only uses of the length; a caller that needs the
+ * header length of a received +HTC management frame must not use this
+ * function.  Returns 0 with *header_length; EINVAL for NULL, a control
+ * frame or a frame shorter than its header.
  */
 int drv_mt792x_frame_header_length(const uint8_t *frame, size_t length,
 	size_t *header_length);
