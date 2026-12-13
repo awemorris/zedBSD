@@ -738,6 +738,12 @@ test_tls_refused(void)
 	link_refused(&test, "does not fit the field");
 	free_object(&test);
 
+	/* The dynamic offset of tbfar, +0x8010, does not fit either. */
+	make_object(&test, NULL, 0);
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_DTPREL16, test.tbfar, 0);
+	link_refused(&test, "does not fit the field");
+	free_object(&test);
+
 	/* A thread-local relocation against an ordinary symbol, and an ordinary one against a thread-local symbol. */
 	make_object(&test, NULL, 0);
 	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_TPREL16_HA, test.dv, 0);
@@ -1092,6 +1098,11 @@ test_sequences_refused(void)
 	link_refused(&test, "unrecognized instruction for the initial-exec");
 	free_object(&test);
 	put32(text + 0, 0x7d291215UL);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_TLS, test.tv8, 0);
+	link_refused(&test, "unrecognized instruction for the initial-exec");
+	free_object(&test);
+	put32(text + 0, 0x7d291a14UL);
 	make_object(&test, text, sizeof(text));
 	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_TLS, test.tv8, 0);
 	link_refused(&test, "unrecognized instruction for the initial-exec");
