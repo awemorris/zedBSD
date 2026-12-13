@@ -358,13 +358,14 @@ struct fe_member {
 	const char *name;		/* interned; NULL for an unnamed bit-field */
 	const struct fe_type *type;
 	uint64_t offset;		/* byte offset of the member, or of the bit-field's storage unit */
-	unsigned bit_offset;		/* bit-field: first bit within the storage unit, from the least significant */
+	unsigned bit_offset;		/* bit-field: first bit within the storage unit, from the least significant (a big endian target counts the unit's value, not its bytes) */
 	unsigned bit_width;		/* bit-field width; 0 for an ordinary member */
 	int is_bitfield;
 	int is_anonymous;		/* unnamed member of struct/union type (C11; accepted as an extension in C89): its members are found through it */
 	int is_flexible;		/* flexible array member (C99; accepted as an extension in C89): last member, array of unknown length */
 	unsigned forced_align;		/* C11 _Alignas or __attribute__((aligned)) on the member */
 	struct zc_loc loc;
+	unsigned bit_unit;		/* bit-field: size in bytes (1, 2, 4 or 8) of the storage unit that is read and written whole */
 };
 
 /*
@@ -767,6 +768,7 @@ struct fe_string {
 	int wide;			/* L prefix */
 	enum fe_char_kind char_kind;	/* prefix; decides the element type (char, wchar_t, char16_t, char32_t) */
 	uint32_t ir_symbol;		/* module symbol index + 1 once emitted; 0 before */
+	int big_endian;			/* the byte order of the elements */
 };
 
 /*
@@ -911,6 +913,7 @@ struct fe_init_item {
 	struct fe_expr *value;		/* sema'd and converted to `type` */
 	unsigned bit_offset;		/* bit-field sub-object */
 	unsigned bit_width;		/* 0 when not a bit-field */
+	unsigned bit_unit;		/* bit-field: size in bytes of its storage unit */
 };
 
 /*
@@ -1023,8 +1026,8 @@ struct fe_ctx {
 	struct zc_arena arena;		/* types, AST, symbols: freed at the end of fe_translate */
 	struct fe_lexer lexer;
 	const struct fe_type *basic[FE_TY_COUNT];	/* unqualified basic types; POINTER..UNION unused */
-	const struct fe_type *size_type;	/* unsigned long */
-	const struct fe_type *ptrdiff_type;	/* long */
+	const struct fe_type *size_type;	/* the unsigned type of the target's size_t */
+	const struct fe_type *ptrdiff_type;	/* the signed type of the target's ptrdiff_t */
 	const struct fe_type *wchar_type;	/* per target (the psABI type tables) */
 	const struct fe_type *va_list_type;	/* per target (the psABI va_list definitions) */
 	struct fe_scope *scope;		/* innermost */
@@ -1210,7 +1213,7 @@ int fe_builtin_irgen(struct fe_irgen *gen, const struct fe_expr *call, struct fe
 enum fe_value_kind {
 	FE_VALUE_NONE,		/* void */
 	FE_VALUE_SCALAR,	/* operand holds the value; type is its IR type */
-	FE_VALUE_ADDRESS,	/* an lvalue or an aggregate: operand is the address (I64), plus offset */
+	FE_VALUE_ADDRESS,	/* an lvalue or an aggregate: operand is the address (the target's pointer type), plus offset */
 	FE_VALUE_BITFIELD	/* address of the storage unit, plus bit position */
 };
 
@@ -1227,6 +1230,7 @@ struct fe_value {
 	int bit_signed;			/* BITFIELD: sign-extend on read */
 	int is_volatile;
 	unsigned align;			/* ADDRESS: known alignment of the object */
+	enum ir_type bit_type;		/* BITFIELD: type of the value, which is wider than the unit type when the unit is cut down to the bytes the field covers */
 };
 
 /*
