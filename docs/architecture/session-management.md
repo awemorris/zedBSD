@@ -164,8 +164,10 @@ If the greeter or user session exits unexpectedly before taking over the display
 
 When `sessiond` exhausts its retry limit or detects that no display is present:
 1. It issues a restore ioctl to `/dev/system`.
-2. The kernel ends display takeover, unbinds the GPU lease, clears any stuck boot
-   splash, and restores kernel console messaging to the framebuffer or VGA text console.
+2. The kernel gives the display back to the text console when no display lease is
+   left and the display driver confirms the boot framebuffer is shown again (the
+   console is otherwise left off the display), clears any stuck boot splash, and
+   restores kernel console messaging to the framebuffer or VGA text console.
 3. `sessiond` outputs a clear diagnostic line explaining why the graphical login
    was abandoned (e.g. `sessiond: graphical login unavailable: no display device`).
 4. `sessiond` exits with code 0.

@@ -186,6 +186,7 @@ static const struct drv_gpu_display_ops i915_capture_ops = {
 	NULL,
 	NULL,
 	NULL,
+	NULL,
 	NULL
 };
 

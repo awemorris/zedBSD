@@ -519,6 +519,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_GPU)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_GPU=1
 KERN_SOURCES += \
 	src/drivers/gpu/gpu.c \
+	src/drivers/gpu/gpu-console.c \
 	src/drivers/gpu/gpu-fence.c \
 	src/drivers/gpu/display/edid.c \
 	src/drivers/gpu/display/link.c \

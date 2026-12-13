@@ -15,6 +15,7 @@
 #include <uapi/gpu-display.h>
 
 struct gpu_image_descriptor;
+struct kern_boot_framebuffer;
 
 /*
  * Immutable display operations shared by every instance of one GPU backend.
@@ -128,6 +129,29 @@ struct drv_gpu_display_ops {
 	 * Without it the core answers EOPNOTSUPP.
 	 */
 	int (*edid)(void *, void *, struct gpu_display_edid *);
+
+	/*
+	 * Optional: whether the screen the platform handed over at boot is this
+	 * device's and shown as it was (the text console draws on it again if
+	 * exactly one device says so).  The core calls it in thread context
+	 * with its console mutex held, when no display lease is held in the
+	 * system and the text console is off the display; the device is kept
+	 * from being removed, and none of the core's other locks is held.
+	 * Returns 0 with the screen the device scans out now in surface (the
+	 * processor address it decodes, the boot's pixel format and pitch, the
+	 * visible size; the core compares all of these with the boot screen,
+	 * the byte size aside), when the screen is the device's, is scanned out
+	 * again exactly as it was at boot, and no other user holds the memory;
+	 * ENODEV when the boot framebuffer is not this device's; EBUSY when it
+	 * is but is not shown again or the memory was used for something else.
+	 * A driver that reuses the memory (a ghci scan-out, say) adds no
+	 * operation, which the core takes as EBUSY.  A driver whose lease-free
+	 * present (GPU_PRESENT without a lease) moves the console off the
+	 * display adds the operation only if that present is counted as a
+	 * lease.  When a latch or a held picture makes the answer 0 later, the
+	 * driver tells the core with drv_gpu_console_ready().
+	 */
+	int (*console_surface)(void *, struct kern_boot_framebuffer *);
 };
 
 /* drv_gpu_display_ops.flags: presentation and the cursor bypass the open's admission. */

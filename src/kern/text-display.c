@@ -31,6 +31,34 @@ static const struct kern_text_ops *text_ops;
  */
 static uint32_t text_generation;
 
+/*
+ * Serializes the console's leave, end and restart against each other.
+ *
+ * The board's end and restart change the display mappings and the drawing
+ * state, so only one of them runs at a time, and the answer to "may the
+ * console come back" is read in the same step that decides it.  It is
+ * initialized by the first registration, before the table is published; a
+ * caller that sees the table sees the mutex.
+ */
+static struct mutex text_end_lock;
+
+/* Whether text_end_lock was initialized (the first registration did it). */
+static int text_end_lock_ready;
+
+/*
+ * Whether kern_text_end() was called: the console then never draws on the
+ * display again, and kern_text_restart() refuses.  Protected by
+ * text_end_lock.
+ */
+static int text_end_final;
+
+/*
+ * The display core's function that gives the display back to the console,
+ * or NULL until the display core registers it.  Stored once with a release
+ * and read with an acquire.
+ */
+static int (*text_give_back)(void);
+
 /* Notification links retire under this lock before their caller-owned storage disappears. */
 static struct spinlock text_observer_lock = {
 	{ 0U }, LOCK_RANK_CONSOLE_TEXT, "text observers", 0U, 0U
@@ -41,6 +69,8 @@ static struct kern_text_observer *text_observers;
 
 static const struct kern_text_ops *ops(void);
 static void text_changed(void);
+static int text_ranges_check(const struct kern_text_range *ranges, unsigned count);
+static int text_end_common(const struct kern_text_range *ranges, unsigned count, int final);
 
 /*
  * Publishes one board's character output.
@@ -49,6 +79,15 @@ void
 kern_text_register(
 	const struct kern_text_ops *ops)
 {
+	/*
+	 * The mutex that serializes leave, end and restart exists before any
+	 * reader can see a table.  The first registration runs on the boot CPU.
+	 */
+	if (!text_end_lock_ready) {
+		(void)mutex_init(&text_end_lock, LOCK_RANK_DEVICE, "text end");
+		__atomic_store_n(&text_end_lock_ready, 1, __ATOMIC_RELEASE);
+	}
+
 	/* Releases the completed table to every reader. */
 	__atomic_store_n(&text_ops, ops, __ATOMIC_RELEASE);
 
@@ -165,7 +204,7 @@ kern_text_reveal(
  * Shows the console for a fatal stop, even over a graphics mode.
  *
  * A board without the fatal form falls back to the ordinary reveal, which
- * draws only over a quiet boot (BUG-158).
+ * draws only over a quiet boot.
  */
 void
 kern_text_reveal_fatal(
@@ -190,8 +229,8 @@ kern_text_reveal_fatal(
 }
 
 /*
- * Shows that a quiet boot goes on: the log took a record nobody sees
- * (ws035-p107).  A display without the operation shows nothing.
+ * Shows that a quiet boot goes on: the log took a record nobody sees.
+ * A display without the operation shows nothing.
  */
 void
 kern_text_progress(
@@ -407,50 +446,132 @@ kern_text_resume(
 
 /*
  * Ends the console's use of the display for good.
+ *
+ * The board stops its console as kern_text_leave() asks, and the console
+ * refuses to come back from now on, so a driver that gives the display
+ * memory away can rely on it.
  */
 int
 kern_text_end(
 	const struct kern_text_range *ranges,
 	unsigned count)
 {
-	const struct kern_text_ops *table;
-	unsigned index;
 	int error;
 
-	/* A list the board can judge: at most KERN_TEXT_END_RANGES, present when counted. */
-	if (count > KERN_TEXT_END_RANGES)
-		return EINVAL;
-	if (count != 0U && ranges == NULL)
-		return EINVAL;
-
-	/* Each range non-empty and not wrapping, so that the overlap test holds. */
-	for (index = 0U; index < count; index++) {
-		/* An empty range says nothing. */
-		if (ranges[index].bytes == 0U)
-			return EINVAL;
-
-		/* A range past the end of the address space wraps. */
-		if (ranges[index].physical + ranges[index].bytes < ranges[index].physical)
-			return EINVAL;
-	}
-
-	/* A board that publishes no console, or one that cannot stop, changes nothing. */
-	table = ops();
-	if (table == NULL || table->end == NULL)
-		return ENOTSUP;
-
-	/* The board stops its console and judges what is left against the ranges. */
-	error = table->end(ranges, count);
-
-	/* A console that stopped has new retained-text state for snapshot consumers. */
-	if (error == 0 || error == EBUSY)
-		text_changed();
-
-	/* Reports a failure the board saw. */
+	/* The board stops, and the end is final. */
+	error = text_end_common(ranges, count, 1);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: nothing of the console draws on the display or keeps memory in the ranges. */
+	return 0;
+}
+
+/*
+ * Moves the console off the display, so that it may come back.
+ */
+int
+kern_text_leave(
+	const struct kern_text_range *ranges,
+	unsigned count)
+{
+	int error;
+
+	/* The board stops, and the display core may restart it. */
+	error = text_end_common(ranges, count, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing of the console draws on the display or keeps memory in the ranges. */
+	return 0;
+}
+
+/*
+ * Draws the console on the display again.
+ */
+int
+kern_text_restart(
+	const struct kern_boot_framebuffer *surface)
+{
+	const struct kern_text_ops *table;
+	int error;
+
+	/* A board that publishes no console has nothing to restart. */
+	table = ops();
+	if (table == NULL)
+		return ENOTSUP;
+
+	/* A restart needs the screen to come back to. */
+	if (surface == NULL)
+		return EINVAL;
+
+	/* The decision and the board's restart are one step. */
+	mutex_lock(&text_end_lock);
+
+	/* An end that was final, or a board whose surface cannot come back, changes nothing. */
+	if (text_end_final != 0 || table->restart == NULL) {
+		mutex_unlock(&text_end_lock);
+		return ENOTSUP;
+	}
+
+	/* The board maps the surface again and draws what it kept. */
+	error = table->restart(surface);
+
+	mutex_unlock(&text_end_lock);
+
+	/* A console that came back has new retained-text state for snapshot consumers. */
+	if (error == 0)
+		text_changed();
+
+	/* Reports why the console did not come back. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the console draws on the display again, or never left it. */
+	return 0;
+}
+
+/*
+ * Registers the display core's give-back function, the first one only.
+ */
+void
+kern_text_set_return(
+	int (*give_back)(void))
+{
+	int (*expected)(void);
+
+	/* Only the first registration counts. */
+	expected = NULL;
+	(void)__atomic_compare_exchange_n(&text_give_back, &expected, give_back, 0,
+					  __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+
+	/* Succeeded: the display core can be asked to give the display back. */
+	return;
+}
+
+/*
+ * Asks the display core to give the display back to the console now.
+ */
+int
+kern_text_return(
+	void)
+{
+	int (*give_back)(void);
+	int error;
+
+	/* Pairs with the release of the registration. */
+	give_back = __atomic_load_n(&text_give_back, __ATOMIC_ACQUIRE);
+	if (give_back == NULL)
+		return ENOTSUP;
+
+	/* The display core decides whether the display can be given back. */
+	error = give_back();
+
+	/* Reports why the display was not given back. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the console draws on the display. */
 	return 0;
 }
 
@@ -581,6 +702,86 @@ kern_text_unobserve(
 
 	/* Succeeded: no notification can access the caller-owned link after return. */
 	return;
+}
+
+/*
+ * Judges a list of ranges a board can compare against: at most
+ * KERN_TEXT_END_RANGES, present when counted, each non-empty and not
+ * wrapping, so that the overlap test holds.
+ */
+static int
+text_ranges_check(
+	const struct kern_text_range *ranges,
+	unsigned count)
+{
+	unsigned index;
+
+	/* A list the board can judge: at most KERN_TEXT_END_RANGES, present when counted. */
+	if (count > KERN_TEXT_END_RANGES)
+		return EINVAL;
+	if (count != 0U && ranges == NULL)
+		return EINVAL;
+
+	/* Each range non-empty and not wrapping, so that the overlap test holds. */
+	for (index = 0U; index < count; index++) {
+		/* An empty range says nothing. */
+		if (ranges[index].bytes == 0U)
+			return EINVAL;
+
+		/* A range past the end of the address space wraps. */
+		if (ranges[index].physical + ranges[index].bytes < ranges[index].physical)
+			return EINVAL;
+	}
+
+	/* Succeeded: every range can be compared. */
+	return 0;
+}
+
+/*
+ * Stops the board's console and judges what is left against the ranges;
+ * final says whether the console may never come back.
+ */
+static int
+text_end_common(
+	const struct kern_text_range *ranges,
+	unsigned count,
+	int final)
+{
+	const struct kern_text_ops *table;
+	int error;
+
+	/* Refuses a list the board cannot judge. */
+	error = text_ranges_check(ranges, count);
+	if (error != 0)
+		return error;
+
+	/* A board that publishes no console, or one that cannot stop, changes nothing. */
+	table = ops();
+	if (table == NULL || table->end == NULL)
+		return ENOTSUP;
+
+	/* The decision to end and the board's end are one step against a restart. */
+	mutex_lock(&text_end_lock);
+
+	/* A final end shuts the way back before the board lets the display go. */
+	if (final != 0)
+		text_end_final = 1;
+
+	/* The board stops its console and judges what is left against the ranges. */
+	error = table->end(ranges, count);
+
+	mutex_unlock(&text_end_lock);
+
+	/* A console that stopped has new retained-text state for snapshot consumers. */
+	if (error == 0 || error == EBUSY)
+		text_changed();
+
+	/* Reports a failure the board saw. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing of the console draws on the display or keeps memory in the ranges. */
+	return 0;
 }
 
 /* Reads the published table, or NULL before any board registers. */
