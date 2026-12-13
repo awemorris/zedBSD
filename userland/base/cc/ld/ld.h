@@ -61,10 +61,10 @@ struct lk_target_ops {
 	uint32_t dyn_relative;		/* R_*_RELATIVE */
 	uint32_t dyn_glob_dat;		/* R_*_GLOB_DAT */
 	uint32_t dyn_jump_slot;		/* R_*_JUMP_SLOT */
-	uint32_t dyn_abs64;		/* R_*_64 / ABS64 */
-	uint32_t dyn_tpoff64;		/* initial-exec TLS offset */
-	uint32_t dyn_dtpmod64;
-	uint32_t dyn_dtpoff64;
+	uint32_t dyn_abs64;		/* the absolute address of a pointer's size: R_*_64 / ABS64, and R_386_32 / R_PPC_ADDR32 on the 32-bit targets */
+	uint32_t dyn_tpoff64;		/* initial-exec TLS offset (a pointer's size) */
+	uint32_t dyn_dtpmod64;		/* a pointer's size */
+	uint32_t dyn_dtpoff64;		/* a pointer's size */
 	int64_t tls_dtv_bias;		/* subtracted from DTPOFF constants (stored = offset - bias): 0 on x86_64 and arm64, 0x800 on riscv64 */
 	unsigned char text_fill;	/* byte that pads executable sections (0xcc on x86_64, 0x00 on arm64 and riscv64) */
 };
