@@ -14,8 +14,11 @@
  * announces 20 MHz only, so the 20/40 MHz coexistence rules never apply.
  * VHT announces 160 MHz only when the adapter supports it.  Receive A-MSDU
  * stays at the smallest size, because a receive buffer holds 4 KiB.
- * Beamformee is not announced.  HE is not described: the driver does not set
- * up an HE link.
+ * Beamformee is not announced.  HE is described only when the driver asks
+ * for it and the NVM allows 802.11ax: on each band that has HT, with the
+ * channel width the band allows, LDPC, STBC and MCS 0-11 for the streams
+ * the chains allow, and none of beamforming, dual carrier modulation, the
+ * optional OFDMA features or the HE control field.
  *
  * The radio flags follow the firmware: WMM and receive block-ack always;
  * host-started transmit sessions when the host chooses rates, the
@@ -104,6 +107,52 @@
 #define CAPS_VHT_MCS_0_9 2U
 #define CAPS_VHT_MCS_NONE 3U
 
+/*
+ * The fields of the HE Capabilities element this driver announces.
+ *
+ * HE MAC Capabilities: the trigger frame MAC padding duration in bits 2-3
+ * of byte 1 (2: 16 microseconds).  Every other MAC capability stays clear,
+ * so the HE control field, the OFDMA features and the A-MSDU in A-MPDU are
+ * not announced.
+ *
+ * HE PHY Capabilities byte 0 (channel width set): bit 2 for 40 and 80 MHz
+ * in the 5 GHz band and bit 3 for 160 MHz.  The 2.4 GHz band announces no
+ * width bit (20 MHz only).  Byte 1: device class A (bit 4) and LDPC coding
+ * in the payload (bit 5).  Byte 2: NDP with 4x HE-LTF and 3.2 microsecond
+ * guard interval (bit 1), transmit STBC at 80 MHz or less (bit 2) and
+ * receive STBC at 80 MHz or less (bit 3).  Byte 9: the nominal packet
+ * padding in bits 6-7 (2: 16 microseconds).  Bytes 3 to 8 and 10 stay
+ * clear: no beamforming, dual carrier modulation or PPE thresholds.
+ *
+ * HE-MCS map: two bits per number of spatial streams, from one stream in
+ * bits 0-1: 2 for MCS 0-11 and 3 for not supported.
+ *
+ * Values referenced: IEEE Std 802.11ax-2021 (section numbers unverified)
+ * (HE Capabilities element: HE MAC Capabilities Information, HE PHY
+ * Capabilities Information and Supported HE-MCS And NSS Set fields).
+ * Values referenced: Linux 7.2 include/linux/ieee80211-he.h
+ * (IEEE80211_HE_MAC_CAP1_TF_MAC_PAD_DUR_16US,
+ * IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G and _160MHZ_IN_5G,
+ * IEEE80211_HE_PHY_CAP1_DEVICE_CLASS_A and _LDPC_CODING_IN_PAYLOAD,
+ * IEEE80211_HE_PHY_CAP2_NDP_4x_LTF_AND_3_2US, _STBC_TX_UNDER_80MHZ and
+ * _STBC_RX_UNDER_80MHZ, IEEE80211_HE_PHY_CAP9_NOMINAL_PKT_PADDING_16US).
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c (iwl_iftype_cap for
+ * the station and iwl_nvm_fixup_sband_iftd: the width bits of each band and
+ * the transmit STBC of a two stream radio).
+ */
+#define CAPS_HE_MAC1_TF_PADDING_16US 0x08U
+#define CAPS_HE_PHY0_WIDTH_80_5G 0x04U
+#define CAPS_HE_PHY0_WIDTH_160_5G 0x08U
+#define CAPS_HE_PHY1_DEVICE_CLASS_A 0x10U
+#define CAPS_HE_PHY1_LDPC 0x20U
+#define CAPS_HE_PHY2_NDP_4X_LTF 0x02U
+#define CAPS_HE_PHY2_TX_STBC_80 0x04U
+#define CAPS_HE_PHY2_RX_STBC_80 0x08U
+#define CAPS_HE_PHY9_PADDING_16US 0x80U
+#define CAPS_HE_MCS_0_11 2U
+#define CAPS_HE_MCS_NONE 3U
+
 /* The largest reorder window this driver accepts in a receive session. */
 #define CAPS_RX_BA_WINDOW 64U
 
@@ -152,14 +201,16 @@ static int caps_regulatory_block_allowed(const struct intel_wifi_caps_regulatory
 static void caps_band_ht(struct wlan_radio_band_capabilities *band, unsigned band_index, unsigned rx_streams, unsigned tx_streams);
 static void caps_band_vht(struct wlan_radio_band_capabilities *band, uint16_t max_width_mhz, unsigned rx_streams, unsigned tx_streams);
 static uint16_t caps_vht_map(unsigned streams);
+static void caps_band_he(struct wlan_radio_band_capabilities *band, unsigned band_index, uint16_t max_width_mhz, unsigned rx_streams, unsigned tx_streams);
+static uint16_t caps_he_map(unsigned streams);
 
 /*
  * Builds the description of a radio for the common WLAN layer.
  *
  * Reports INVALID for a missing argument or NVM, a width other than 80 or
- * 160 MHz, a module without a chain, or a firmware that both starts its own
- * transmit sessions and leaves them to the host; UNSUPPORTED when the NVM
- * enables no band.
+ * 160 MHz, a module without a chain, a request for HE that is neither 0 nor
+ * 1, or a firmware that both starts its own transmit sessions and leaves
+ * them to the host; UNSUPPORTED when the NVM enables no band.
  */
 int
 drv_intel_wifi_caps_build(
@@ -182,6 +233,10 @@ drv_intel_wifi_caps_build(
 
 	/* Refuses transmit sessions owned by both the firmware and the host. */
 	if (input->firmware_rate_control != 0U && input->host_tx_blockack != 0U)
+		return INTEL_WIFI_CAPS_INVALID;
+
+	/* Refuses an HE request that is neither yes nor no. */
+	if (input->describe_he > 1U)
 		return INTEL_WIFI_CAPS_INVALID;
 
 	/* Refuses a module that enables no band. */
@@ -227,6 +282,23 @@ drv_intel_wifi_caps_build(
 			caps_band_vht(&built.band[WLAN_BAND_5GHZ],
 				      input->max_width_mhz, rx_streams,
 				      tx_streams);
+		}
+	}
+
+	/*
+	 * Describes HE on every band that has HT when the driver asks and the
+	 * module allows 802.11ax.
+	 */
+	if (input->describe_he != 0U && nvm->standard_11ax != 0U) {
+		if ((built.band[WLAN_BAND_2GHZ].flags & WLAN_BAND_CAP_HT) != 0U) {
+			caps_band_he(&built.band[WLAN_BAND_2GHZ], WLAN_BAND_2GHZ,
+				     input->max_width_mhz, rx_streams,
+				     tx_streams);
+		}
+		if ((built.band[WLAN_BAND_5GHZ].flags & WLAN_BAND_CAP_HT) != 0U) {
+			caps_band_he(&built.band[WLAN_BAND_5GHZ], WLAN_BAND_5GHZ,
+				     input->max_width_mhz, rx_streams,
+				     tx_streams);
 		}
 	}
 
@@ -501,6 +573,76 @@ caps_vht_map(
 			map |= (uint16_t)(CAPS_VHT_MCS_0_9 << (stream * 2U));
 		} else {
 			map |= (uint16_t)(CAPS_VHT_MCS_NONE << (stream * 2U));
+		}
+	}
+
+	/* Reports the map. */
+	return map;
+}
+
+/* Fills the HE fields of one band that already has HT. */
+static void
+caps_band_he(
+	struct wlan_radio_band_capabilities *band,
+	unsigned band_index,
+	uint16_t max_width_mhz,
+	unsigned rx_streams,
+	unsigned tx_streams)
+{
+	uint8_t width;
+	uint8_t stbc;
+
+	/*
+	 * The 5 GHz band announces 40 and 80 MHz, and 160 MHz when the adapter
+	 * supports it; the 2.4 GHz band stays at 20 MHz and announces none.
+	 */
+	width = 0U;
+	if (band_index == WLAN_BAND_5GHZ) {
+		width = CAPS_HE_PHY0_WIDTH_80_5G;
+		if (max_width_mhz == 160U)
+			width |= CAPS_HE_PHY0_WIDTH_160_5G;
+	}
+
+	/* Receives STBC always; transmits it when both directions have two streams. */
+	stbc = CAPS_HE_PHY2_NDP_4X_LTF | CAPS_HE_PHY2_RX_STBC_80;
+	if (rx_streams > 1U && tx_streams > 1U)
+		stbc |= CAPS_HE_PHY2_TX_STBC_80;
+
+	/* Describes the padding, the width, the coding and the guard interval. */
+	band->flags |= WLAN_BAND_CAP_HE;
+	band->he_mac[1] = CAPS_HE_MAC1_TF_PADDING_16US;
+	band->he_phy[0] = width;
+	band->he_phy[1] = CAPS_HE_PHY1_DEVICE_CLASS_A | CAPS_HE_PHY1_LDPC;
+	band->he_phy[2] = stbc;
+	band->he_phy[9] = CAPS_HE_PHY9_PADDING_16US;
+
+	/* Describes the MCS maps of 80 MHz and less, and of 160 MHz when announced. */
+	band->he_mcs[0] = caps_he_map(rx_streams);
+	band->he_mcs[1] = caps_he_map(tx_streams);
+	if ((width & CAPS_HE_PHY0_WIDTH_160_5G) != 0U) {
+		band->he_mcs[2] = band->he_mcs[0];
+		band->he_mcs[3] = band->he_mcs[1];
+	}
+}
+
+/*
+ * Builds an HE-MCS map: MCS 0-11 for each of the streams, not supported for
+ * the rest of the eight.
+ */
+static uint16_t
+caps_he_map(
+	unsigned streams)
+{
+	uint16_t map;
+	unsigned stream;
+
+	/* Writes the two bits of each of the eight stream counts. */
+	map = 0U;
+	for (stream = 0U; stream < 8U; stream++) {
+		if (stream < streams) {
+			map |= (uint16_t)(CAPS_HE_MCS_0_11 << (stream * 2U));
+		} else {
+			map |= (uint16_t)(CAPS_HE_MCS_NONE << (stream * 2U));
 		}
 	}
 

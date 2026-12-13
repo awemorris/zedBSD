@@ -159,6 +159,7 @@ struct mt792x_tx_ring {
 	uint64_t last_progress_ticks;
 	uint8_t index_refusals;
 	uint8_t reserved2[7];
+	uint64_t index_log_ticks;
 };
 
 /* One receive ring's memory and indexes. */
@@ -169,6 +170,37 @@ struct mt792x_rx_ring {
 	struct mt792x_rx_ring_state state;
 	struct drv_dma_buffer descriptors;
 	struct drv_dma_buffer buffers;
+};
+
+/*
+ * What the receive-ring service counted and when it last logged (written by
+ * mt792x-txrx).
+ *
+ * The three txfree_* counters are the TX-free entries whose token the
+ * table refused, by reason; complete_lost counts completions the report
+ * queue had no entry for.  rx_errors counts receive descriptors and
+ * packets that could not be read, rx_other the packets of a kind the driver
+ * ignores, rx_undeliverable the frames the chip or the WLAN layer cannot
+ * take (damaged, translated, aggregated), rx_dropped the frames lost for
+ * lack of a frame slot or a report entry, and rx_data_stops how many times
+ * a data ring stopped for lack of a frame slot.  high_token_seen is set
+ * once a token above 0x1fff has come back.  A log tick of 0 means the line
+ * was never written.
+ */
+struct mt792x_txrx_counts {
+	unsigned txfree_range;
+	unsigned txfree_unused;
+	unsigned txfree_stale;
+	unsigned complete_lost;
+	unsigned rx_errors;
+	unsigned rx_other;
+	unsigned rx_undeliverable;
+	unsigned rx_dropped;
+	unsigned rx_data_stops;
+	uint64_t refusal_log_ticks;
+	uint64_t complete_log_ticks;
+	uint8_t high_token_seen;
+	uint8_t reserved_counts[7];
 };
 
 /*
@@ -205,6 +237,15 @@ struct mt792x_mcuq {
 	unsigned event_count;
 	uint64_t seq_quiet_until[16];
 	unsigned events_dropped;
+	unsigned quiet_answers;
+	unsigned unmatched_answers;
+	unsigned ignore_expired;
+	unsigned seq_exhausted;
+	unsigned events_malformed;
+	int answer_error;
+	uint64_t ignore_log_ticks;
+	uint8_t coredump_logged;
+	uint8_t reserved_queue[7];
 };
 
 /* The connection copy of one WLAN generation (written by mt792x-radio). */
@@ -280,6 +321,7 @@ struct mt792x_controller {
 	struct mt792x_rx_ring rx[MT792X_RING_RX_COUNT];
 	struct mt792x_token_table tokens;
 	struct drv_dma_buffer token_buffers;
+	struct mt792x_txrx_counts txrx_counts;
 
 	/* Written by mt792x-mcuq. */
 	struct mt792x_mcuq mcuq;
@@ -292,6 +334,12 @@ struct mt792x_controller {
 	uint8_t scan_seq;
 	uint8_t hw_type;
 	uint8_t reserved_fw;
+	/* How many tries the last firmware start took (1 or 2). */
+	uint8_t fwload_attempts;
+	/* Whether the chip reported the power-on state before the download. */
+	uint8_t fwload_power_seen;
+	/* How many CLC rules the last firmware start sent. */
+	uint16_t fwload_clc_rules;
 
 	/* Written by mt792x-radio. */
 	struct mt792x_connection connection;

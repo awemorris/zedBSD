@@ -16,7 +16,64 @@
 
 #include <uapi/errno.h>
 
+#include <kern/clock.h>
+#include <kern/device-io.h>
+#include <kern/kcrt.h>
+#include <kern/klog.h>
+#include <kern/net/net-device.h>
+
+#include "mt792x-frame.h"
 #include "mt792x-hw.h"
+#include "mt792x-regs.h"
+#include "mt792x-rxd.h"
+#include "mt792x-txd.h"
+
+/*
+ * The receive side of the data paths.
+ *
+ * The chip fills the receive rings with packets that start with a receive
+ * descriptor.  The event rings carry MCU events and, on some chips, TX-free
+ * notices; the data rings carry received frames.  Each packet is read, handed
+ * on and its slot armed again before the next one is taken, so a ring never
+ * holds a packet the driver has finished with.  A frame is copied into a
+ * frame slot of the report queue; the poll delivers the queue to the WLAN
+ * layer later, with no driver lock held.
+ *
+ * A slot is read only after the chip's done bit was seen and a read barrier
+ * ran, and the ring's CPU index is written only after a write barrier that
+ * follows the descriptors written when the slots were armed again.
+ */
+
+/*
+ * The smallest token number above what a small table hands out; the first
+ * return of such a token is logged once because the reference driver's
+ * numbering never reaches it.
+ */
+#define MT792X_TXRX_HIGH_TOKEN 0x1fffU
+
+/* How often a line of a repeated kind is logged, in milliseconds. */
+#define MT792X_TXRX_LOG_MS 1000U
+
+/* The first byte of an 802.11 frame: type management, subtype beacon or probe response. */
+#define MT792X_TXRX_TYPE_MASK 0x0cU
+#define MT792X_TXRX_TYPE_MANAGEMENT 0x00U
+#define MT792X_TXRX_SUBTYPE_SHIFT 4U
+#define MT792X_TXRX_SUBTYPE_PROBE_RESPONSE 5U
+#define MT792X_TXRX_SUBTYPE_BEACON 8U
+
+/* The management frame header: its size and where the BSSID (address 3) sits. */
+#define MT792X_TXRX_MANAGEMENT_HEADER 24U
+#define MT792X_TXRX_BSSID_OFFSET 16U
+
+static unsigned txrx_ring_service(struct mt792x_controller *controller, enum mt792x_rx_role role, unsigned limit);
+static int txrx_packet(struct mt792x_controller *controller, enum mt792x_rx_role role, const uint8_t *packet, size_t length);
+static void txrx_txfree(struct mt792x_controller *controller, const uint8_t *packet, size_t length);
+static void txrx_txfree_entry(struct mt792x_controller *controller, const struct mt792x_txfree_entry *entry);
+static int txrx_frame(struct mt792x_controller *controller, enum mt792x_rx_role role, const struct mt792x_rxd_info *info, const uint8_t *packet);
+static enum mt792x_report_kind txrx_frame_kind(const struct mt792x_controller *controller, const uint8_t *frame, size_t length);
+static void txrx_reclaim_all(struct mt792x_controller *controller);
+static int txrx_log_due(uint64_t *last_ticks);
+static const char *txrx_interface(const struct mt792x_controller *controller);
 
 /*
  * Stands in for the real definition until the module is written.
@@ -43,19 +100,46 @@ drv_mt792x_txrx_send(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Services the receive rings and the transmit rings' reclaim.
  *
- * It returns 0.
+ * The event rings come first and never stop for want of a frame slot, so an
+ * answer is never held up behind a frame; the data rings follow.  At most
+ * budget packets are taken in all; a descriptor that cannot be read counts as
+ * a packet.  Returns how many packets were taken.
  */
 unsigned
 drv_mt792x_txrx_poll(
 	struct mt792x_controller *controller,
 	unsigned budget)
 {
-	(void)controller;
-	(void)budget;
+	enum mt792x_rx_role role;
+	unsigned handled;
 
-	return 0;
+	/* Does nothing for a missing controller. */
+	if (controller == NULL)
+		return 0;
+
+	/* Takes packets from the event rings first, then from the data rings. */
+	handled = 0;
+	for (role = MT792X_RING_RX_EVENT;
+	     role < MT792X_RING_RX_COUNT;
+	     role++) {
+		/* Stops when the budget is used up. */
+		if (handled >= budget)
+			break;
+
+		/* Skips a ring the chip does not have. */
+		if (controller->rx[role].present == 0U)
+			continue;
+
+		handled += txrx_ring_service(controller, role, budget - handled);
+	}
+
+	/* Frees the transmit slots the chip has consumed. */
+	txrx_reclaim_all(controller);
+
+	/* Reports how many packets were taken. */
+	return handled;
 }
 
 /*
@@ -89,13 +173,527 @@ drv_mt792x_txrx_watchdog(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Takes back every token still out and ends every block-ack preparation.
  *
- * It does nothing.
+ * Nothing is reported: the WLAN layer gives back the packets of its
+ * connection generation itself.  Only with the device stopped, so no
+ * notice can still name a token.
  */
 void
 drv_mt792x_txrx_forget(
 	struct mt792x_controller *controller)
 {
-	(void)controller;
+	struct mt792x_token_owner owner;
+	uint16_t token;
+	unsigned tid;
+	int error;
+
+	/* Does nothing for a missing controller. */
+	if (controller == NULL)
+		return;
+
+	/* Takes back every token that is still out. */
+	do {
+		error = drv_mt792x_token_drain_next(&controller->tokens, &token,
+						    &owner);
+	} while (error == 0);
+
+	/* Ends the preparations that waited for those tokens. */
+	for (tid = 0;
+	     tid < WLAN_TID_DATA_COUNT;
+	     tid++)
+		controller->connection.tx_ba_draining[tid] = 0U;
+}
+
+/*
+ * Takes the packets a receive ring holds, up to limit.
+ *
+ * Every packet's slot is armed again once its packet has been handled, and
+ * the ring's CPU index is written once at the end.  A data ring that finds no
+ * frame slot stops without arming the slot, so the frame is met again in a
+ * later call.  Returns how many packets were taken.
+ */
+static unsigned
+txrx_ring_service(
+	struct mt792x_controller *controller,
+	enum mt792x_rx_role role,
+	unsigned limit)
+{
+	struct mt792x_rx_ring *ring;
+	struct mt792x_rx_desc_info descriptor_info;
+	uint8_t *descriptor;
+	uint8_t *packet;
+	uint64_t address;
+	unsigned handled;
+	unsigned armed;
+	int error;
+
+	ring = &controller->rx[role];
+	handled = 0;
+	armed = 0;
+
+	/* Takes the filled slots in order. */
+	while (handled < limit) {
+		descriptor = (uint8_t *)ring->descriptors.address +
+			(size_t)ring->state.next * MT792X_DESC_SIZE;
+		packet = (uint8_t *)ring->buffers.address +
+			(size_t)ring->state.next * MT792X_RX_BUFFER_SIZE;
+
+		/* Reads the descriptor the chip may have filled. */
+		error = drv_mt792x_desc_rx_decode(descriptor,
+						  MT792X_RX_BUFFER_SIZE,
+						  &descriptor_info);
+
+		/* Ends the ring's turn at a slot the chip has not filled yet. */
+		if (error == EAGAIN)
+			break;
+
+		/*
+		 * A descriptor that cannot be read is counted and its slot is
+		 * armed again below; a good one has its packet handled.
+		 */
+		if (error != 0) {
+			controller->txrx_counts.rx_errors++;
+		} else {
+			/*
+			 * The done bit was seen; the packet's bytes must not be
+			 * read before it, which a weakly ordered CPU would
+			 * otherwise allow.
+			 */
+			kern_io_read_barrier();
+
+			/* Hands the packet to its handler. */
+			error = txrx_packet(controller, role, packet,
+					    descriptor_info.length);
+
+			/* Leaves a frame the full frame slots cannot take for the next call. */
+			if (error == ENOBUFS) {
+				controller->txrx_counts.rx_data_stops++;
+				break;
+			}
+		}
+
+		/* Gives the slot's buffer back to the chip. */
+		address = ring->buffers.device_address +
+			(uint64_t)ring->state.next * MT792X_RX_BUFFER_SIZE;
+		error = drv_mt792x_desc_rx_arm(descriptor, (uint32_t)address,
+					       MT792X_RX_BUFFER_SIZE);
+
+		/* A slot that cannot be armed would stall the ring; counts it and stops. */
+		if (error != 0) {
+			controller->txrx_counts.rx_errors++;
+			break;
+		}
+
+		/* Moves on to the next slot, which the chip fills next. */
+		drv_mt792x_rx_ring_advance(&ring->state);
+		armed++;
+		handled++;
+	}
+
+	/* Tells the chip how far the slots were armed again. */
+	if (armed != 0U) {
+		/* The chip must see the armed descriptors before the new index. */
+		kern_io_write_barrier();
+
+		drv_mt792x_mmio_write32(&controller->mmio,
+					MT792X_REG_RX_RING_BASE(ring->hw_index) +
+					MT792X_RING_OFFSET_CPU_INDEX,
+					(uint32_t)drv_mt792x_rx_ring_cpu_index(&ring->state));
+	}
+
+	/* Reports how many packets were taken. */
+	return handled;
+}
+
+/*
+ * Hands one received packet to the part of the driver that owns its kind.
+ *
+ * Returns ENOBUFS only for a frame on a data ring that finds no free frame
+ * slot: the caller must leave that slot unarmed.  Every other outcome is 0.
+ */
+static int
+txrx_packet(
+	struct mt792x_controller *controller,
+	enum mt792x_rx_role role,
+	const uint8_t *packet,
+	size_t length)
+{
+	struct mt792x_rxd_info info;
+	int error;
+
+	/* Classifies the packet and parses a frame's descriptor. */
+	error = drv_mt792x_rxd_parse(controller->row->gen, packet, length, &info);
+	if (error != 0) {
+		controller->txrx_counts.rx_errors++;
+		return 0;
+	}
+
+	/* Sends the packet to the owner of its kind. */
+	switch (info.kind) {
+	case MT792X_RX_EVENT:
+		/* An MCU event goes whole, descriptor included, to the transport. */
+		drv_mt792x_mcuq_event(controller, packet, length);
+		break;
+	case MT792X_RX_TXFREE:
+		txrx_txfree(controller, packet, length);
+		break;
+	case MT792X_RX_FRAME:
+		/* A frame may need to wait for a frame slot. */
+		error = txrx_frame(controller, role, &info, packet);
+
+		/* Passes the wait for a frame slot on to the ring service. */
+		if (error != 0)
+			return error;
+
+		break;
+	default:
+		/* Transmit status and other packets are only counted. */
+		controller->txrx_counts.rx_other++;
+		break;
+	}
+
+	/* Succeeded: the packet is finished with. */
+	return 0;
+}
+
+/*
+ * Takes back the tokens a TX-free notice names.
+ *
+ * Each entry frees its token, reports the frame's completion and finishes a
+ * block-ack preparation that waited for the token.  An entry the table
+ * refuses frees and reports nothing.
+ */
+static void
+txrx_txfree(
+	struct mt792x_controller *controller,
+	const uint8_t *packet,
+	size_t length)
+{
+	struct mt792x_txfree_cursor cursor;
+	struct mt792x_txfree_entry entry;
+	int error;
+
+	/* Starts reading the notice. */
+	error = drv_mt792x_txfree_begin(controller->row->gen, packet, length,
+					&cursor);
+	if (error != 0) {
+		controller->txrx_counts.rx_errors++;
+		return;
+	}
+
+	/* Takes the notice's entries one at a time. */
+	for (;;) {
+		error = drv_mt792x_txfree_next(&cursor, &entry);
+		if (error != 0)
+			break;
+
+		txrx_txfree_entry(controller, &entry);
+	}
+
+	/* Counts a notice that ended before the entries it announced. */
+	if (cursor.remaining != 0U)
+		controller->txrx_counts.rx_errors++;
+}
+
+/* Frees one token a notice named and finishes what waited for it. */
+static void
+txrx_txfree_entry(
+	struct mt792x_controller *controller,
+	const struct mt792x_txfree_entry *entry)
+{
+	struct mt792x_txrx_counts *counts;
+	struct mt792x_token_owner owner;
+	const char *reason;
+	uint16_t outstanding;
+	int acknowledged;
+	int error;
+	int due;
+
+	counts = &controller->txrx_counts;
+
+	/* Takes the token back from the table. */
+	error = drv_mt792x_token_release(&controller->tokens, entry->token, &owner);
+	if (error != 0) {
+		/* Counts the refusal by its reason; the frame in the slot, if any, stays out. */
+		reason = "range";
+		if (error == ERANGE) {
+			counts->txfree_range++;
+		} else if (error == ENOENT) {
+			reason = "unused";
+			counts->txfree_unused++;
+		} else {
+			reason = "stale";
+			counts->txfree_stale++;
+		}
+
+		/* Logs the refusal at most once a second. */
+		due = txrx_log_due(&counts->refusal_log_ticks);
+		if (due != 0) {
+			kern_logf("mt792x: %s tx-free token refused token=%u reason=%s\n",
+				  txrx_interface(controller),
+				  (unsigned)entry->token, reason);
+		}
+
+		return;
+	}
+
+	/* Logs the first return of a token above the range a small table reaches. */
+	if (entry->token > MT792X_TXRX_HIGH_TOKEN && counts->high_token_seen == 0U) {
+		counts->high_token_seen = 1U;
+		kern_logf("mt792x: %s tx-free high token returned token=%u\n",
+			  txrx_interface(controller), (unsigned)entry->token);
+	}
+
+	/* Reports the completion of a frame the WLAN layer waits for; management frames carry no cookie. */
+	if (owner.frame_class == MT792X_TOKEN_EAPOL ||
+	    owner.frame_class == MT792X_TOKEN_DATA) {
+		acknowledged = 0;
+		if (entry->status == 0U)
+			acknowledged = 1;
+
+		error = drv_mt792x_report_tx_complete(controller->reports,
+						      owner.generation,
+						      owner.cookie,
+						      acknowledged, 0);
+		if (error != 0) {
+			/* The queue holds more entries than tokens, so this cannot happen; counts it if it does. */
+			counts->complete_lost++;
+			due = txrx_log_due(&counts->complete_log_ticks);
+			if (due != 0) {
+				kern_logf("mt792x: %s tx complete report lost token=%u error=%d\n",
+					  txrx_interface(controller),
+					  (unsigned)entry->token, error);
+			}
+		}
+	}
+
+	/* Finishes a block-ack preparation when its TID's last token came back. */
+	if (owner.tid < WLAN_TID_DATA_COUNT &&
+	    controller->connection.tx_ba_draining[owner.tid] != 0U) {
+		outstanding = drv_mt792x_token_count_tid(&controller->tokens, owner.tid);
+		if (outstanding == 0U)
+			drv_mt792x_radio_tid_drained(controller, owner.tid);
+	}
+}
+
+/*
+ * Queues one received frame as a report.
+ *
+ * Returns ENOBUFS when a data ring finds no free frame slot: the frame stays
+ * on the ring.  On an event ring the same shortage drops the frame, and any
+ * other trouble drops it on either ring; both return 0.
+ */
+static int
+txrx_frame(
+	struct mt792x_controller *controller,
+	enum mt792x_rx_role role,
+	const struct mt792x_rxd_info *info,
+	const uint8_t *packet)
+{
+	struct mt792x_txrx_counts *counts;
+	struct mt792x_report report;
+	const uint8_t *frame;
+	uint8_t *buffer;
+	size_t copied;
+	uint16_t slot;
+	int error;
+
+	counts = &controller->txrx_counts;
+
+	/* Drops a frame the WLAN layer cannot take. */
+	error = drv_mt792x_rxd_deliverable(info);
+	if (error == 0) {
+		counts->rx_undeliverable++;
+		return 0;
+	}
+
+	/* Drops a frame when there is no queue to put it in. */
+	if (controller->reports == NULL) {
+		counts->rx_dropped++;
+		return 0;
+	}
+
+	/* Takes a frame slot to copy the frame into. */
+	error = drv_mt792x_report_frame_reserve(controller->reports, &slot, &buffer);
+
+	/*
+	 * A data ring keeps the frame for a later call; an event ring must
+	 * not stop, because an answer may wait behind the frame.
+	 */
+	if (error == ENOBUFS) {
+		if (role == MT792X_RING_RX_DATA || role == MT792X_RING_RX_DATA2)
+			return ENOBUFS;
+
+		counts->rx_dropped++;
+		return 0;
+	}
+
+	/* Drops the frame when the queue cannot give a slot for another reason. */
+	if (error != 0) {
+		counts->rx_dropped++;
+		return 0;
+	}
+
+	/* Locates the 802.11 frame in the packet. */
+	frame = packet + info->frame_offset;
+
+	/* Copies the frame; a frame the chip decrypted gets its CCMP header and MIC place back. */
+	copied = 0;
+	if (info->decrypted != 0U) {
+		error = drv_mt792x_frame_ccmp_restore(frame, info->frame_length,
+						      info->packet_number,
+						      info->key_index, buffer,
+						      MT792X_REPORT_FRAME_MAX,
+						      &copied);
+	} else if (info->frame_length <= MT792X_REPORT_FRAME_MAX) {
+		kern_memcpy(buffer, frame, info->frame_length);
+		copied = info->frame_length;
+		error = 0;
+	} else {
+		error = ENOBUFS;
+	}
+
+	/* Gives the slot back and drops the frame when it could not be copied. */
+	if (error != 0) {
+		(void)drv_mt792x_report_frame_cancel(controller->reports, slot);
+		counts->rx_dropped++;
+		return 0;
+	}
+
+	/* Describes the report of a frame that is not secured. */
+	kern_memset(&report, 0, sizeof(report));
+	report.slot = slot;
+	report.length = (uint16_t)copied;
+	report.rssi_dbm = info->rssi_dbm;
+	report.channel = info->channel;
+
+	/* The kind says whom the frame is for: the scan, or the connection. */
+	report.kind = txrx_frame_kind(controller, frame, info->frame_length);
+	if (report.kind == MT792X_REPORT_SCAN_FRAME)
+		report.generation = controller->scan_generation;
+	else
+		report.generation = controller->connection.generation;
+
+	/* Adds what the chip did to a frame it decrypted: the key it used and the packet number. */
+	if (info->decrypted != 0U) {
+		report.cipher = WLAN_RADIO_CIPHER_CCMP;
+		report.decrypted = 1U;
+		report.key_index = info->key_index;
+		report.packet_number = info->packet_number;
+		report.integrity_error = info->integrity_error;
+		if (info->key_index == 0U)
+			report.key_generation = controller->connection.pairwise_key_generation;
+		else
+			report.key_generation = controller->connection.group_key_generation;
+	}
+
+	/* Queues the report; the queue gives the slot back when it cannot. */
+	error = drv_mt792x_report_frame_commit(controller->reports, &report);
+	if (error != 0)
+		counts->rx_dropped++;
+
+	/* Succeeded: the frame is queued, or counted as lost. */
+	return 0;
+}
+
+/*
+ * Picks the report kind of a frame: a beacon or probe response while a scan
+ * runs is a scan frame unless it comes from the access point of the current
+ * connection (that one goes to the connection's link watch as a plain
+ * frame); everything else is a plain frame.
+ */
+static enum mt792x_report_kind
+txrx_frame_kind(
+	const struct mt792x_controller *controller,
+	const uint8_t *frame,
+	size_t length)
+{
+	unsigned subtype;
+	int different;
+
+	/* Only a scan in progress turns frames into scan frames. */
+	if (controller->scan_active == 0U)
+		return MT792X_REPORT_FRAME;
+
+	/* Only a complete management header can be a beacon or a probe response. */
+	if (length < MT792X_TXRX_MANAGEMENT_HEADER)
+		return MT792X_REPORT_FRAME;
+	if ((frame[0] & MT792X_TXRX_TYPE_MASK) != MT792X_TXRX_TYPE_MANAGEMENT)
+		return MT792X_REPORT_FRAME;
+
+	subtype = (unsigned)(frame[0] >> MT792X_TXRX_SUBTYPE_SHIFT);
+	if (subtype != MT792X_TXRX_SUBTYPE_BEACON &&
+	    subtype != MT792X_TXRX_SUBTYPE_PROBE_RESPONSE)
+		return MT792X_REPORT_FRAME;
+
+	/* A frame of the connected access point is not a scan result. */
+	if (controller->connection.active != 0U) {
+		different = kern_memcmp(frame + MT792X_TXRX_BSSID_OFFSET,
+					controller->connection.bssid, 6U);
+		if (different == 0)
+			return MT792X_REPORT_FRAME;
+	}
+
+	/* Succeeded: a beacon or probe response of some other access point. */
+	return MT792X_REPORT_SCAN_FRAME;
+}
+
+/* Reclaims every transmit ring the chip has consumed slots of. */
+static void
+txrx_reclaim_all(
+	struct mt792x_controller *controller)
+{
+	enum mt792x_ring_role role;
+
+	/* Walks the data, MCU and firmware download rings. */
+	for (role = MT792X_RING_TX_DATA;
+	     role < MT792X_RING_TX_COUNT;
+	     role++) {
+		/* Skips a ring the chip does not have. */
+		if (controller->tx[role].present == 0U)
+			continue;
+
+		/* A refused index is counted and logged by the reclaim itself. */
+		(void)drv_mt792x_dma_tx_reclaim(controller, role);
+	}
+}
+
+/*
+ * Tells whether a line of a repeated kind may be logged now, and records
+ * the time when it may.
+ */
+static int
+txrx_log_due(
+	uint64_t *last_ticks)
+{
+	uint64_t interval;
+	uint64_t now;
+
+	/* Allows one line a second. */
+	now = clock_ticks();
+	interval = kern_ms_to_ticks(MT792X_TXRX_LOG_MS);
+	if (*last_ticks != 0U && now - *last_ticks < interval)
+		return 0;
+
+	/* Remembers the time; 0 is reserved for "never". */
+	*last_ticks = now;
+	if (*last_ticks == 0U)
+		*last_ticks = 1U;
+
+	/* Succeeded: the line may be logged. */
+	return 1;
+}
+
+/* Names the interface for a log line; the name is "(none)" before the net device exists. */
+static const char *
+txrx_interface(
+	const struct mt792x_controller *controller)
+{
+	/* The net device is made after attach. */
+	if (controller->net_device == NULL)
+		return "(none)";
+
+	/* Succeeded: the interface's own name. */
+	return controller->net_device->name;
 }
