@@ -28,7 +28,7 @@
 #define LK_FAKE32_R_NONE	0U	/* nothing */
 #define LK_FAKE32_R_ABS		1U	/* a pointer-sized word: S + A */
 #define LK_FAKE32_R_PCREL32	2U	/* a 32-bit word: S + A - P (signed 32 bits) */
-#define LK_FAKE32_R_GOT32	3U	/* a 32-bit word: the address of the symbol's GOT slot + A */
+#define LK_FAKE32_R_GOT		3U	/* a pointer-sized word: the address of the symbol's GOT slot + A */
 #define LK_FAKE32_R_TPOFF	17U	/* a 32-bit word: the offset of S + A from the thread pointer (local-exec) */
 #define LK_FAKE32_R_ABS16	20U	/* a 16-bit word: S + A (must fit signed or unsigned 16 bits) */
 #define LK_FAKE32_R_REL26	100U	/* bits 2 to 25 of a 32-bit word: S + A - P, a multiple of 4, signed 26 bits; the other bits stay */
