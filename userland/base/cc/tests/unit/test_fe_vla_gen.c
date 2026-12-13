@@ -287,6 +287,7 @@ expect_refused(
 static void
 test_vla_ir_shape(void)
 {
+	static const unsigned expected_align[4] = {4, 1, 8, 16};
 	struct fe_test_unit unit;
 	const struct ir_func *func;
 	const struct ir_block *block;
@@ -373,6 +374,46 @@ test_vla_ir_shape(void)
 		/* The restore gives back the position the save took. */
 		CHECK_I64(restored->a[0].kind, IR_OPD_VREG);
 		CHECK_U64(restored->a[0].u.vreg, saved->result);
+	}
+
+	fe_test_close(&unit);
+
+	/* The storage of an array is aligned as its elements are, up to 16 bytes: int 4, char 1, double 8, long double 16 on x86_64. */
+	status = open_standard(&unit, "x86_64", "void g(int n) { int a[n]; char c[n]; double d[n]; long double l[n]; a[0] = 1; c[0] = 1; d[0] = 1; l[0] = 1; }\n", 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	func = find_function(&unit, "g");
+	CHECK(func != NULL);
+	if (func != NULL) {
+		/* One block holds four arrays: four saves and allocations and one restore, to the position saved before the first. */
+		CHECK_U64(count_op(func, IR_STACKSAVE), 4);
+		CHECK_U64(count_op(func, IR_ALLOCA), 4);
+		CHECK_U64(count_op(func, IR_STACKRESTORE), 1);
+		position = 0;
+		saved = NULL;
+		for (block_number = 0;
+		     block_number < ir_block_count(func);
+		     block_number++) {
+			block = ir_block_at(func, block_number);
+			for (index = 0;
+			     index < ir_inst_count(block);
+			     index++) {
+				inst = ir_inst_at(block, index);
+				if (inst->op == IR_ALLOCA) {
+					CHECK_U64(inst->align, expected_align[position]);
+					position++;
+				}
+
+				if (inst->op == IR_STACKSAVE && position == 0)
+					saved = inst;
+
+				if (inst->op == IR_STACKRESTORE && saved != NULL)
+					CHECK_U64(inst->a[0].u.vreg, saved->result);
+			}
+		}
 	}
 
 	fe_test_close(&unit);
@@ -541,6 +582,8 @@ test_vla_loop_restores_stack(void)
 		/* The same with a while loop and a do loop. */
 		{"int f(int m) { int i = 0, s = 0; while (i < 100000) { int a[m]; a[0] = 2; s += a[0]; i++; } return s; }\nint main(void) { if (f(1000) == 200000) return 7; return 1; }\n", 7},
 		{"int f(int m) { int i = 0, s = 0; do { int a[m]; a[0] = 3; s += a[0]; i++; } while (i < 100000); return s; }\nint main(void) { if (f(1000) == 300000) return 7; return 1; }\n", 7},
+		/* An array declared in the first clause of a for statement is given back when the statement ends, on each of the 100000 passes of the loop around it. */
+		{"int f(int m) { int i, s = 0; for (i = 0; i < 100000; i++) { for (int a[m], j = 0; j < 1; j++) { a[0] = 1; s += a[0]; } } return s; }\nint main(void) { if (f(1000) == 100000) return 7; return 1; }\n", 7},
 		/* An array of a declaration in the first clause of a for statement is given back when the statement ends. */
 		{"int f(int m) { int i, s = 0; for (i = 0; i < 100000; i++) { for (int (*p)[m] = 0, j = 0; j < 1; j++) { int a[m]; a[0] = 1; s += a[0]; } } return s; }\nint main(void) { if (f(1000) == 100000) return 7; return 1; }\n", 7},
 	};
@@ -663,6 +706,61 @@ test_vla_pointer_compound_assign(void)
 }
 
 /*
+ * Checks how the code keeps its count of the arrays in scope across blocks, loops and jumps that have none of their own.
+ *
+ * Values referenced: [C99] 6.2.4p5, 6.8.5p5, 6.8.6.1p1 (the scope of an array
+ * of variable length is its block; a jump that leaves no such scope restores
+ * nothing).
+ */
+static void
+test_vla_scope_bookkeeping(void)
+{
+	static const struct run_case cases[] = {
+		/* A for statement with a plain declaration inside a function that has an array: the loop adds 0 + 1 + 2 and the array is still readable. */
+		{"int f(int n) { int a[n]; int s = 0; a[1] = 5; for (int i = 0; i < 3; i++) s += i; return s + a[1] + (int)sizeof a / 4; }\nint main(void) { return f(2); }\n", 10},
+		/* The same with a break and a continue in a loop that declares no array: the array outside keeps its elements. */
+		{"int f(int n) { int a[n]; int i, s = 0; a[1] = 5; for (i = 0; i < 6; i++) { if (i == 1) continue; if (i == 4) break; s += i; } return s + a[1]; }\nint main(void) { return f(2); }\n", 10},
+		/* A goto where no array is in scope, after a block that had one: the count of arrays is back to 0. */
+		{"int f(int n) { int i = 0; { int a[n]; a[0] = 1; i = a[0]; } top: i++; if (i < 3) goto top; return i; }\nint main(void) { return f(2); }\n", 3},
+		/* A goto where no array is in scope, before the first array. */
+		{"int f(int n) { int i = 0; top: i++; if (i < 3) goto top; { int a[n]; a[0] = i; return a[0]; } }\nint main(void) { return f(2); }\n", 3},
+		/* The length is a global and the only object that has a slot of its own before the array: the array is still found. */
+		{"int g = 3;\nint f(void) { int a[g]; a[0] = 4; a[2] = 5; return a[0] + a[2]; }\nint main(void) { return f(); }\n", 9},
+		/* The size expression is evaluated once, where the array is declared: n goes from 3 to 4 and the size is 12. */
+		{"int f(int n) { int a[n++]; return (int)sizeof a * 100 + n; }\nint main(void) { return f(3) == 1204 ? 7 : 1; }\n", 7},
+		/* Both size expressions are evaluated once: 2 * 3 * 4 = 24 bytes, then n is 3 and m is 4. */
+		{"int f(int n, int m) { int a[n++][m++]; return (int)sizeof a * 100 + n * 10 + m; }\nint main(void) { return f(2, 3) == 2434 ? 7 : 1; }\n", 7},
+		/* A difference of int pointers into an array of variable length is in elements: 3. */
+		{"int f(int n) { int a[n]; int *x = &a[3]; int *y = &a[0]; return (int)(x - y); }\nint main(void) { return f(5); }\n", 3},
+		/* Code after a return is not reached but is still translated: a declaration, and a continue, a break and a goto in a block that has an array. */
+		{"int f(int n) { return n; int a[n]; a[0] = 1; return a[0]; }\nint main(void) { return f(4); }\n", 4},
+		{"int f(int n) { for (;;) { int a[n]; return 5; continue; } }\nint main(void) { return f(1); }\n", 5},
+		{"int f(int n) { for (;;) { int a[n]; return 6; break; } }\nint main(void) { return f(1); }\n", 6},
+		{"int f(int n) { { int a[n]; return 7; goto L; } L: return 0; }\nint main(void) { return f(1); }\n", 7},
+		/* The inner loop's depth is dropped when it ends: a break of the outer loop after it still gives back the array. */
+		{"int f(int m) { int k, s = 0; for (k = 0; k < 100000; k++) { while (1) { int a[m]; int j; for (j = 0; j < 1; j++) a[0] = j; s++; break; } } return s; }\nint main(void) { if (f(1000) == 100000) return 7; return 1; }\n", 7},
+		/* The same for continue. */
+		{"int f(int m) { int k, s = 0; for (k = 0; k < 100000; k++) { int a[m]; int j; for (j = 0; j < 1; j++) a[0] = j; s++; continue; } return s; }\nint main(void) { if (f(1000) == 100000) return 7; return 1; }\n", 7},
+		/* A break of a switch gives back only the arrays declared inside the switch: the one declared before it in the loop is still readable. */
+		{"int f(int m) { int k, s = 0; for (k = 0; k < 4; k++) { int a[m]; a[0] = k; switch (k & 1) { case 0: { int b[m]; b[0] = 1; break; } default: ; } s += a[0]; } return s; }\nint main(void) { return f(3); }\n", 6},
+		/* A continue inside a switch inside a loop leaves the loop's own arrays too, not only the switch's: both are given back on each of the 100000 passes. */
+		{"int f(int m) { int k, s = 0; for (k = 0; k < 100000; k++) { int a[m]; a[0] = k; switch (1) { case 1: { int b[m]; b[0] = 1; continue; } } s += a[0]; } return s; }\nint main(void) { if (f(1000) == 0) return 7; return 1; }\n", 7},
+		/* Two arrays in one block are both given back when it ends: the restore goes to the position before the first. */
+		{"int f(int m) { int i, s = 0; for (i = 0; i < 100000; i++) { int a[m]; int b[m]; a[0] = 1; b[0] = 2; s += a[0] + b[0]; } return s; }\nint main(void) { if (f(1000) == 300000) return 7; return 1; }\n", 7},
+		/* A typedef of a two-dimensional array used with const: both of its sizes are found: 2 * 3 * 4 bytes. */
+		{"int f(int n, int m) { typedef int T[n][m]; const T x; return (int)sizeof x; }\nint main(void) { return f(2, 3); }\n", 24},
+		/* The rows of a const-qualified use of a two-dimensional typedef are 3 ints apart: 12 bytes. */
+		{"int f(int n, int m) { typedef int T[n][m]; const T x; return (int)((const char *)(x + 1) - (const char *)x); }\nint main(void) { return f(2, 3); }\n", 12},
+		/* A goto after a for statement that declared an array: no array is in scope any more. */
+		{"int f(int n) { int i = 0; for (int a[n], j = 0; j < 1; j++) a[0] = 1; top: i++; if (i < 3) goto top; return i; }\nint main(void) { return f(2); }\n", 3},
+		/* A pointer to a const-qualified use of the typedef steps by its size. */
+		{"int f(int n) { typedef int T[n]; const T c; const T *p = &c; return (int)((const char *)(p + 1) - (const char *)p); }\nint main(void) { return f(5); }\n", 20},
+	};
+
+	run_cases(cases, (unsigned)(sizeof(cases) / sizeof(cases[0])));
+}
+
+/*
  * Checks that a program with variable length arrays is never translated into code that is silently wrong: it runs to the value the language gives, or it is refused with a diagnostic.
  *
  * Values referenced: [C99] 6.7.5.2, 6.5.3.4p2, 6.6p6 (an address constant is
@@ -757,6 +855,7 @@ main(void)
 	test_vla_goto_out_restores();
 	test_vla_typedef_run();
 	test_vla_pointer_compound_assign();
+	test_vla_scope_bookkeeping();
 	test_vla_never_silently_wrong();
 
 	/* Prints the summary line the test runner reads. */
