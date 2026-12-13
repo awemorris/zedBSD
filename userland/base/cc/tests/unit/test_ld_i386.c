@@ -1061,10 +1061,10 @@ test_hello_link(void)
 	uint32_t message_offset;
 	const unsigned char *code;
 
-	/* The sysroot of the platform, from the environment or the main checkout. */
+	/* The sysroot of the platform, from the environment or the tree's own build. */
 	sysroot = getenv("ZCC_I386_SYSROOT");
 	if (sysroot == NULL || sysroot[0] == '\0')
-		sysroot = "/home/awe/zedBSD/build/pc9801ns/sysroot";
+		sysroot = "build/pc9801ns/sysroot";
 	sprintf(library, "%s/usr/lib/libc.a", sysroot);
 	sprintf(startup, "%s/usr/lib/crt0.o", sysroot);
 	sprintf(runtime, "%s/usr/lib/libzedbsd-compiler-rt.a", sysroot);
