@@ -3,7 +3,7 @@ id: apps.settings.about
 title: About に OS の版と kernel が出る
 status: active
 areas: [settings]
-paths: [userland/desktop/settings/page-about.c, userland/desktop/settings/machine.c, userland/desktop/wayland/machine-shell.c, userland/desktop/libkeiland-backend/machine/]
+paths: [userland/desktop/settings/page-about.c, userland/desktop/settings/machine.c, userland/desktop/wayland/machine-shell.c, userland/desktop/wayland/backend/machine/]
 machine: either
 human: none
 since: ws089-p027

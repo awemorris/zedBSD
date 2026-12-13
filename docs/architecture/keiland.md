@@ -84,7 +84,7 @@ From an application to the compositor:
 | Standard Wayland and Vulkan | Core Wayland, `xdg-shell` and other standard protocols; Vulkan for drawing | Applications | Upstream standards |
 | Keiland's own Wayland extensions | `kl_*_v1` protocols (and `xdg_menu_manager_v1`) spoken between libkeiland and the compositor | libkeiland only | **Internal**; may change at any time |
 | Keiland compositor | The Wayland compositor: windows, input, system bar, on-screen keyboard, input method host | — | — |
-| [libkeiland-backend](../../userland/desktop/libkeiland-backend/keiland-backend.h) | Everything in the compositor that differs between operating systems | The compositor only | Internal, compile-time interface |
+| [libkeiland-backend](../../userland/desktop/wayland/backend/keiland-backend.h) | Everything in the compositor that differs between operating systems | The compositor only | Internal, compile-time interface |
 | Operating system | zedBSD, Linux, FreeBSD, or Windows: kernel, GPU driver, network and sound services | The backend | — |
 
 ## Wayland compositor and protocols
@@ -159,12 +159,30 @@ Existing Wayland compositors are tightly bound to Linux interfaces (DRM/KMS,
 dma-buf, logind, udev). Porting one to another POSIX system usually means
 forking it. Keiland instead puts every operating-system dependency of the
 compositor into a backend, `libkeiland-backend`, with one interface
-([keiland-backend.h](../../userland/desktop/libkeiland-backend/keiland-backend.h))
+([keiland-backend.h](../../userland/desktop/wayland/backend/keiland-backend.h))
 and one implementation per system:
 
-- `libkeiland-backend-zedbsd`
-- `libkeiland-backend-linux`
-- `libkeiland-backend-freebsd`
+- zedBSD: [userland/desktop/wayland/backend/zedbsd/](../../userland/desktop/wayland/backend/zedbsd/), linked into the compositor by the zedBSD build
+- Linux: [apps/keiland-linux/backend/](../../apps/keiland-linux/backend/), built by `apps/keiland-linux/Makefile`
+- FreeBSD: [apps/keiland-freebsd/backend/](../../apps/keiland-freebsd/backend/), built by `apps/keiland-freebsd/Makefile`
+
+The interface and the parts zedBSD shares with the other systems (the machine,
+media and print areas, peer credentials, and the `ENOTSUP` answers zedBSD
+needs) are in `userland/desktop/wayland/backend/`, beside the zedBSD
+implementation. The parts only Linux and FreeBSD use (the DRM display, evdev
+input, dma-buf GPU buffers, the wpa_supplicant client, the audio pump, the
+session-less seat and their `ENOTSUP` answers) are kept in each of
+`apps/keiland-linux/backend/` and `apps/keiland-freebsd/backend/`: each system
+has its own copy, so a fix to one is made in both, and the two copies are kept
+in step. The backend's directory is inside the compositor's; operating-system
+code belongs under `backend/`. The compositor's GPU wire module (`gpu-host.c`)
+and its overlay planes (`overlay.c`) still read zedBSD's GPU interface
+directly, the one place where compositor code outside `backend/` depends on
+the system. The Linux and FreeBSD builds are under `apps/` because they build
+the desktop for another operating system; each package's `Makefile.linux` and
+`Makefile.freebsd` stays beside its sources, and the two Makefiles under
+`apps/` list them. Linux builds with `make -C apps/keiland-linux`, FreeBSD with
+`gmake -C apps/keiland-freebsd` (GNU make is required there).
 
 The compositor calls only this interface; an area a system does not offer
 answers `ENOTSUP`. Applications never see the backend.
@@ -325,5 +343,5 @@ socket.
 - [Graphics and Wayland architecture](graphics-and-wayland.md): GPU capability handles, WSI, and `/usr/bin/wayland` modes
 - [Session management and graphical login](session-management.md): `sessiond`, greeter, and console fallback
 - [Audio architecture and sound subsystem](audio.md): `audiod`, shared memory rings, and how applications reach it through `kl_audio_*`
-- [Keiland on Linux](../../userland/desktop/README.linux.md) and
-  [on FreeBSD](../../userland/desktop/README.freebsd.md): build and launch
+- [Keiland on Linux](../../apps/keiland-linux/README.md) and
+  [on FreeBSD](../../apps/keiland-freebsd/README.md): build and launch

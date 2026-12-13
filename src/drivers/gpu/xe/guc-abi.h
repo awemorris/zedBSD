@@ -331,6 +331,24 @@
 #define XE_GUC_SCHEDULING_ON		1U
 
 /*
+ * The GuC's reports of a memory fault by the hardware: the context's ID
+ * (XE_GUC_ID_UNKNOWN when the GuC could not tell which context faulted)
+ * and, in a second word, the fault's type, which is defined by the
+ * hardware (a report without it has no type); and the GuC's notice that it captured the registers of an
+ * engine after an error.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/xe/abi/guc_actions_abi.h
+ * (XE_GUC_ACTION_NOTIFY_MEMORY_CAT_ERROR,
+ * XE_GUC_ACTION_STATE_CAPTURE_NOTIFICATION, XE_GUC_CAT_ERR_TYPE_INVALID)
+ * and drivers/gpu/drm/xe/xe_guc_fwif.h (GUC_ID_UNKNOWN).
+ */
+#define XE_GUC_EVENT_MEMORY_CAT_ERROR	0x6000U
+#define XE_GUC_EVENT_STATE_CAPTURE	0x8002U
+#define XE_GUC_ID_UNKNOWN		0xffffffffU
+#define XE_GUC_CAT_ERR_TYPE_INVALID	0xdeadbeefU
+
+/*
  * A context's registration: after the action, the flags (bit 0 a context
  * of the kernel driver, bits 2:1 the context's type, 0 for an ordinary
  * one), the ID, the GuC class, the engines it may run on as a mask of

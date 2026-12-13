@@ -349,7 +349,7 @@ Applications play sound through `libkeiland` (`kl_audio_*`): each stream
 connects to the Keiland compositor over the Wayland connection and receives
 a ring. The compositor checks the request (S16, S32 or F32; 1 or 2 channels;
 8000 to 192000 Hz) and opens its own connection to `audiod` for the stream
-(`libkeiland-backend-zedbsd/audio-stream-zedbsd.c`), passing the ring
+(`userland/desktop/wayland/backend/zedbsd/audio-stream-zedbsd.c`), passing the ring
 through. A second backend connection (`audio-zedbsd.c`) follows the volume,
 endpoints, routes and hardware format: it says `HELLO` and `SUBSCRIBE`,
 reads change reports, and sends `DEVICE_VOLUME`, `FEEDBACK`, `ROUTE_SET`,

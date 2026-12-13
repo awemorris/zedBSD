@@ -341,6 +341,13 @@ drv_xe_device_stop(
 	/* Unmaps the GGTT table; its entries and the scratch page they name stay as they are. */
 	drv_xe_ggtt_fini(device);
 
+	/* Gives back the GPU's DMA device; the bus may refuse while a buffer of it lives, and the result is dropped. */
+	if (device->memory.dma_created != 0U) {
+		(void)drv_dma_device_destroy(device->memory.dma);
+		device->memory.dma = NULL;
+		device->memory.dma_created = 0U;
+	}
+
 	/* Unmaps the register block the start mapped. */
 	if (device->registers_mapped != 0U) {
 		drv_pci_device_unmap_bar(device->pci, &device->registers);
@@ -946,6 +953,8 @@ static int
 xe_start_memory(
 	struct xe_device *device)
 {
+	struct drv_dma_constraints constraints;
+	struct drv_dma_device *owner;
 	struct xe_gt *gt;
 	unsigned index;
 	unsigned woken;
@@ -957,16 +966,37 @@ xe_start_memory(
 	if (error != 0)
 		return error;
 
-	device->memory.dma = drv_pci_device_dma(device->pci);
-	if (device->memory.dma == NULL)
+	owner = drv_pci_device_dma(device->pci);
+	if (owner == NULL)
 		return ENODEV;
 
-	device->memory.dma_bits = drv_dma_device_address_bits(device->memory.dma);
+	device->memory.dma_bits = drv_dma_device_address_bits(owner);
 	if (device->memory.dma_bits < XE_DMA_BITS) {
 		kern_logf("xe: device 8086:%04x: the PCI bus grants %u-bit DMA of %u; the GPU's memory stays below that\n",
 		    (unsigned)device->product,
 		    device->memory.dma_bits,
 		    XE_DMA_BITS);
+	}
+
+	/*
+	 * The GPU's own DMA device: the width just settled, segments up to
+	 * 4 GiB, coherent.  The PCI function's owner limits a segment to what
+	 * the bus can map in one run (16 MiB on a PC), too little for a
+	 * scanout buffer.  A start that runs again keeps the device it made.
+	 */
+	if (device->memory.dma_created == 0U) {
+		kern_memset(&constraints, 0, sizeof(constraints));
+		constraints.address_bits = device->memory.dma_bits;
+		constraints.max_segment_size = 0xffffffffU;
+		constraints.segment_boundary = 0U;
+		constraints.coherent = 1;
+
+		device->stage = "dma_device_create";
+		error = drv_dma_device_create(&constraints, &device->memory.dma);
+		if (error != 0)
+			return error;
+
+		device->memory.dma_created = 1U;
 	}
 
 	/* Keeps every present GT awake while its registers are set. */

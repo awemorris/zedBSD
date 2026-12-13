@@ -67,6 +67,7 @@ static const char m68k_reloc_message_unhandled[] = "relocation type is not handl
 
 /* The two passes of the linker's relocation part and the writing of a PLT entry. */
 static int m68k_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int m68k_check_thread_local(struct lk_ctx *ctx, const struct lk_reloc_site *site);
 static int m68k_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static void m68k_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
 
@@ -77,7 +78,9 @@ static void m68k_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address
  * and PC-relative types) are made, in a static executable; the dynamic
  * outputs are refused with a diagnostic.  There is no dynamic linker, no
  * procedure linkage table and no thread-local storage on this target, so the
- * entry size and the dynamic relocation numbers are 0.
+ * entry size and the dynamic relocation numbers are 0; a symbol of thread-local
+ * storage is refused, and the relocation that does nothing is skipped by both
+ * passes.
  *
  * The padding byte of executable sections is 0: the nop word 0x4e71 is two
  * bytes, which a one-byte fill cannot make.
@@ -246,6 +249,43 @@ m68k_reloc_narrow(
 }
 
 /*
+ * Checks that a relocation does not name a thread-local symbol.
+ *
+ * The thread-local relocation types are not handled on this target, so the
+ * address of a thread-local symbol has no meaning for any type that is: the
+ * value would be an offset in the template, not an address.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+m68k_check_thread_local(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site)
+{
+	const struct lk_symbol *symbol;
+	int symbol_is_tls;
+
+	/* A relocation with no symbol, or one against a name with no definition here, says nothing about the symbol. */
+	symbol = site->symbol;
+	if (symbol == NULL)
+		return 0;
+	if (symbol->state != LK_SYM_DEFINED)
+		return 0;
+
+	/* A symbol is thread-local by its type, or by the section it names (a section's own symbol). */
+	symbol_is_tls = 0;
+	if (symbol->type == ZC_STT_TLS)
+		symbol_is_tls = 1;
+	if (symbol->section != NULL && (symbol->section->section->flags & ZC_SHF_TLS) != 0)
+		symbol_is_tls = 1;
+	if (symbol_is_tls == 0)
+		return 0;
+
+	/* Refused. */
+	return lk_reloc_error(ctx, site, "relocation type %u against the thread-local symbol `%s'", (unsigned)site->reloc->type, symbol->name);
+}
+
+/*
  * Checks that a relocation can be made without the tables of the linker, in a static executable.
  *
  * Returns 0, or -1 after a diagnostic.
@@ -265,12 +305,23 @@ m68k_lk_scan(
 	if (ctx->options->kind != LK_OUTPUT_EXEC)
 		return lk_reloc_error(ctx, site, "a dynamic m68k output is not supported");
 
+	/* The relocation that does nothing uses no symbol, so both passes skip it. */
+	if (site->reloc->type == ZC_R_68K_NONE) {
+		lk_reloc_consume(ctx, site->section, site->reloc_index);
+		return 0;
+	}
+
+	/* A thread-local symbol has no address to relocate against. */
+	status = m68k_check_thread_local(ctx, site);
+	if (status != 0)
+		return -1;
+
 	/* A type that needs a table or is not handled is refused by the calculation. */
 	memset(&input, 0, sizeof(input));
 	input.type = site->reloc->type;
 	status = m68k_reloc_compute(&input, &value, &field_size, &message);
 	if (status != 0)
-		return lk_reloc_error(ctx, site, "%s", message);
+		return lk_reloc_error(ctx, site, "%s (type %u)", message, (unsigned)input.type);
 
 	/* Succeeded: nothing to record. */
 	return 0;

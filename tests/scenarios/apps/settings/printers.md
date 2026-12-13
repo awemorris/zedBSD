@@ -3,7 +3,7 @@ id: apps.settings.printers
 title: printer を足し、PDF を IPP と LPD で印刷し、Settings の Printers の頁で見る
 status: active
 areas: [settings, printing, compositor]
-paths: [userland/desktop/printd/, userland/desktop/libkeiland-backend/print/, userland/desktop/wayland/printers-shell.c, userland/desktop/settings/page-printers.c, userland/desktop/pdfviewer/, userland/tests/printtest/]
+paths: [userland/desktop/printd/, userland/desktop/wayland/backend/print/, userland/desktop/wayland/printers-shell.c, userland/desktop/settings/page-printers.c, userland/desktop/pdfviewer/, userland/tests/printtest/]
 machine: either
 human: look
 since: ws145
