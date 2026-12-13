@@ -27,7 +27,7 @@
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
-#include "userland/desktop/libkeiland-backend-linux/dbus-linux.h"
+#include "apps/keiland-linux/backend/dbus-linux.h"
 
 #include <errno.h>
 #include <pwd.h>

@@ -9,7 +9,7 @@
  * Reads native FreeBSD interface records and selects net80211 radios.
  * Address acquisition remains the system's responsibility.
  */
-#include "userland/desktop/libkeiland-backend/wpa/network-wpa.h"
+#include "apps/keiland-linux/backend/wpa/network-wpa.h"
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>

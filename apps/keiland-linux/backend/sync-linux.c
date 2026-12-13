@@ -6,7 +6,7 @@
  */
 
 /* Exports Linux reservation fences without exposing kernel records to shared rendering. */
-#include "userland/desktop/libkeiland-backend/dmabuf/sync.h"
+#include "apps/keiland-linux/backend/dmabuf/sync.h"
 #include <linux/dma-buf.h>
 #include <string.h>
 #include <sys/ioctl.h>

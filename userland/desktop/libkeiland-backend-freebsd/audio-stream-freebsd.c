@@ -7,7 +7,7 @@
 
 /*
  * The sound's playback streams on FreeBSD (keiland-backend.h, WS191
- * p004): the pump (libkeiland-backend/audio/pump.c) writes to OSS's
+ * p004): the pump (apps/keiland-linux/backend/audio/pump.c) writes to OSS's
  * /dev/dsp, which sound(4) mixes and converts to the device's rate.  The
  * device is opened without blocking with a few short fragments (about
  * 40 ms of latency).  A format the device does not take is written as
@@ -16,7 +16,7 @@
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
-#include "userland/desktop/libkeiland-backend/audio/pump.h"
+#include "apps/keiland-linux/backend/audio/pump.h"
 
 #include <errno.h>
 #include <fcntl.h>
