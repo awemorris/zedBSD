@@ -2140,6 +2140,44 @@ test_ld_a64_tls_gd_relax_le(void)
 	release(&result);
 	free_object(object);
 
+	/* The add must have a relocation of its own kind against the same symbol, and the call one of the call kind. */
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	other = add_symbol(object, "w", ZC_STB_GLOBAL, ZC_STT_TLS, zc_obj_symbol_at(object, v)->section, 0);
+	relocation_of(object, text, 1)->symbol = other;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "the add has no matching relocation"));
+	release(&result);
+	free_object(object);
+
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	relocation_of(object, text, 1)->type = ZC_R_AARCH64_NONE;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "the add has no matching relocation"));
+	release(&result);
+	free_object(object);
+
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	relocation_of(object, text, 1)->offset = 100;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "the add has no matching relocation"));
+	release(&result);
+	free_object(object);
+
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	relocation_of(object, text, 2)->type = ZC_R_AARCH64_JUMP26;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "the call has no relocation of its own kind"));
+	release(&result);
+	free_object(object);
+
 	/* A static executable cannot reach a thread-local name nothing defines. */
 	object = new_object();
 	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
