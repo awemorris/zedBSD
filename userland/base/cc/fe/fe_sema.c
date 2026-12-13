@@ -2689,6 +2689,8 @@ sema_conditional(
 	int second_null;
 	int first_complex;
 	int second_complex;
+	int first_number;
+	int second_number;
 	int same;
 
 	/* Types the condition and both results as values. */
@@ -2725,8 +2727,9 @@ sema_conditional(
 	 */
 	first_complex = fe_type_is_complex(first_type);
 	second_complex = fe_type_is_complex(second_type);
-	is_scalar = is_number(first_type) && is_number(second_type);
-	if ((first_complex != 0 || second_complex != 0) && is_scalar != 0) {
+	first_number = is_number(first_type);
+	second_number = is_number(second_type);
+	if ((first_complex != 0 || second_complex != 0) && first_number != 0 && second_number != 0) {
 		first_part = real_type_of(ctx, first_type);
 		second_part = real_type_of(ctx, second_type);
 		type = fe_type_usual_arith(ctx, first_part, second_part);

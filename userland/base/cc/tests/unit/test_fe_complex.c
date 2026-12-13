@@ -36,6 +36,7 @@ static const struct ir_symbol *find_symbol(const struct fe_test_unit *unit, cons
 static void check_object_bytes(const char *source, const char *name, const unsigned char *expected, size_t length);
 static void check_run(const char *source, int expected);
 static void check_type(const char *declarations, const char *expression, const char *expected);
+static void check_error_text(const char *source, const char *text);
 
 /*
  * Opens source for a translation under standard: 0, or -1.
@@ -299,6 +300,27 @@ check_type(
 	zc_buf_free(&type_text);
 }
 
+/* Checks that translating a C99 source reports an error whose message contains text. */
+static void
+check_error_text(
+	const char *source,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	int found;
+	int status;
+
+	/* Reads the whole unit. */
+	status = open_standard(&unit, source, FE_TEST_NO_CODEGEN, FE_STD_C99);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	found = fe_test_diag_contains(&unit, text);
+	CHECK_I64(found, 1);
+	fe_test_close(&unit);
+}
+
 /*
  * Checks that a C99 program's main returns expected.
  *
@@ -538,6 +560,10 @@ test_complex_constraints(void)
 	CHECK_U64(count_expression_errors(declarations, "w = +z; w = -z;"), 0);
 	CHECK_U64(count_expression_errors(declarations, "w = r; r = z; i = z; z = i;"), 0);
 
+	/* The result of an operation is not an lvalue. */
+	CHECK_U64(count_expression_errors(declarations, "z + w = z;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "-z = w;"), 1);
+
 	/* A structure is not a complex operand. */
 	CHECK_U64(count_expression_errors("struct s { int a; } v; double _Complex z;", "z = z + v;"), 1);
 	CHECK_U64(count_expression_errors("struct s { int a; } v; double _Complex z; int i;", "i = (i ? v : z) == z;"), 1);
@@ -580,6 +606,9 @@ test_complex_builtin_constant(void)
 
 	/* The arguments are real numbers: a complex argument or a pointer is an error. */
 	CHECK_U64(count_errors("double _Complex z; double _Complex y = __zcc_complex(z, 1.0);\n", FE_STD_C99), 1);
+	check_error_text("double _Complex z; double _Complex y = __zcc_complex(z, 1.0);\n", "is not a real number");
+	check_error_text("double _Complex z; double _Complex y = __zcc_complex(1.0, z);\n", "is not a real number");
+	check_error_text("int *p; double _Complex y = __zcc_complex(p, 1.0);\n", "is not a real number");
 	CHECK_U64(count_errors("int *p; double _Complex y = __zcc_complex(1.0, p);\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("double _Complex z; double _Complex y = __zcc_complex(1.0, z);\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("double _Complex y = __zcc_complex(1.0);\n", FE_STD_C99), 1);
@@ -594,6 +623,9 @@ test_complex_builtin_constant(void)
 	check_type("", "__zcc_complex(1.0f, 2.0f)", "float _Complex");
 	check_type("", "__zcc_complex(1, 2)", "double _Complex");
 	check_type("", "__zcc_complex(1.0L, 2.0f)", "long double _Complex");
+	check_type("", "__zcc_complex(1.0f, 2.0L)", "long double _Complex");
+	check_type("", "__zcc_complex(1.0f, 2)", "double _Complex");
+	check_type("", "__zcc_complex(1, 2.0f)", "double _Complex");
 }
 
 /*
@@ -676,6 +708,36 @@ test_complex_static_initializers(void)
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
 	};
 
+	/* (1 + 2i) + (3 + 4i) = 4 + 6i. */
+	static const unsigned char sum[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x40
+	};
+
+	/* (1 + 2i) - (3 + 4i) = -2 - 2i. */
+	static const unsigned char difference[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0
+	};
+
+	/* (1 + 2i) - 1 = +0 + 2i. */
+	static const unsigned char minus_real[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+
+	/* 2 * (3 + 4i) = 6 + 8i; 8.0 is 0x4020000000000000. */
+	static const unsigned char real_times[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x40
+	};
+
+	/* 4 / (2 + 2i) = 1 - 1i. */
+	static const unsigned char real_over[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xBF
+	};
+
 	/* 5, 0 and 1 as ints, least significant byte first. */
 	static const unsigned char five[4] = { 0x05, 0x00, 0x00, 0x00 };
 	static const unsigned char zero_int[4] = { 0x00, 0x00, 0x00, 0x00 };
@@ -713,6 +775,13 @@ test_complex_static_initializers(void)
 	check_object_bytes("static double _Complex x2 = __zcc_complex(1.0, 2.0) / 2.0;\n", "x2", half, 16);
 	check_object_bytes("static double _Complex x3 = 4.0 / __zcc_complex(1.0, 1.0);\n", "x3", real_quotient, 16);
 	check_object_bytes("static double _Complex x4 = __zcc_complex(8.0, 16.0) / __zcc_complex(2.0, 2.0);\n", "x4", big_quotient, 16);
+
+	/* Sums, differences and products with a real number. */
+	check_object_bytes("static double _Complex y1 = __zcc_complex(1.0, 2.0) + __zcc_complex(3.0, 4.0);\n", "y1", sum, 16);
+	check_object_bytes("static double _Complex y2 = __zcc_complex(1.0, 2.0) - __zcc_complex(3.0, 4.0);\n", "y2", difference, 16);
+	check_object_bytes("static double _Complex y3 = __zcc_complex(1.0, 2.0) - 1.0;\n", "y3", minus_real, 16);
+	check_object_bytes("static double _Complex y4 = 2.0 * __zcc_complex(3.0, 4.0);\n", "y4", real_times, 16);
+	check_object_bytes("static double _Complex y5 = 4.0 / __zcc_complex(2.0, 2.0);\n", "y5", real_over, 16);
 
 	/* A complex value in a condition is true when either part is not zero. */
 	check_object_bytes("static int m = __zcc_complex(0.0, 1.0) ? 5 : 6;\n", "m", five, 4);
@@ -844,6 +913,11 @@ test_complex_arith_run(void)
 		"\tif (!same(&q, 4.0, 6.0)) return 34;\n",
 		"\tr = z2 - z1 * z1;\n",
 		"\tif (!same(&r, 6.0, 0.0)) return 35;\n",
+		"\tf = __zcc_complex(1.0f, 2.0f);\n",
+		"\tf += 1.0;\n",
+		"\tif (((float *)&f)[0] != 2.0f || ((float *)&f)[1] != 2.0f) return 36;\n",
+		"\tf *= 2.0f;\n",
+		"\tif (((float *)&f)[0] != 4.0f || ((float *)&f)[1] != 4.0f) return 37;\n",
 		"\treturn 0;\n",
 
 		"}\n",
