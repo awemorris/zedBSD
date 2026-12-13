@@ -27,15 +27,6 @@
 #include "mt792x-regd.h"
 
 /*
- * The transmit power every listed channel is held to, in half dBm: the
- * rules of the world set allow 20 dBm.
- *
- * Values referenced: Linux 7.2 net/wireless/reg.c (world_regdom, the eirp of
- * each 2.4 GHz and 5 GHz rule: 20 dBm; reg.c is ISC licensed).
- */
-#define REGD_POWER_WORLD_HALF_DBM 40
-
-/*
  * The firmware's flag word of a channel in the channel domain: bit 0
  * disabled, bit 1 do not initiate radiation, bit 3 radar detection required.
  *
@@ -76,10 +67,13 @@
  *   - Channels 100..144: no initiating radiation, radar detection, 160 MHz.
  *   - Channels 149..165: no initiating radiation, 80 MHz.
  *   - Channels 169..177: no rule, so disabled.
- * The frequency of a channel is its center frequency in MHz.
+ * The frequency of a channel is its center frequency in MHz.  Every listed
+ * channel is held to 20 dBm (40 half dBm); a channel that is disabled has no
+ * power.
  *
  * Values referenced: Linux 7.2 net/wireless/reg.c (world_regdom: the
- * frequency ranges, widths and flags of the 2.4 GHz and 5 GHz rules, and
+ * frequency ranges, widths, flags and the eirp of 20 dBm of the 2.4 GHz and
+ * 5 GHz rules, and
  * reg_get_max_bandwidth_from_range, the automatic bandwidth span; reg.c is
  * ISC licensed).
  */
@@ -347,9 +341,7 @@ drv_mt792x_regd_link_width(
 
 	/* Halves the block toward the primary channel until the table and the radio allow it. */
 	while (width > 0) {
-		allowed = 0;
-		if (width <= radio_max_width_code)
-			allowed = regd_block_allows(options, band, center_now, width, radio_max_width_code);
+		allowed = regd_block_allows(options, band, center_now, width, radio_max_width_code);
 		if (allowed != 0)
 			break;
 

@@ -55,7 +55,6 @@
 #define CAPS_HT_TX_STBC 0x0080U
 #define CAPS_HT_RX_STBC_ONE 0x0100U
 #define CAPS_HT_AMPDU_EXPONENT_64K 0x03U
-#define CAPS_HT_AMPDU_SPACING_MASK 0x1cU
 #define CAPS_HT_TX_MCS_DEFINED 0x01U
 #define CAPS_HT_TX_MCS_DIFFERENT 0x02U
 #define CAPS_HT_TX_STREAMS_SHIFT 2U
@@ -189,7 +188,7 @@ static uint16_t caps_mcs_map(unsigned streams, unsigned supported_code, unsigned
 static void caps_band_ht(struct wlan_radio_band_capabilities *band, unsigned band_index, const struct mt792x_device *row, unsigned rx_streams, unsigned tx_streams);
 static void caps_band_vht(struct wlan_radio_band_capabilities *band, int wide, const struct mt792x_device *row, unsigned rx_streams, unsigned tx_streams);
 static void caps_band_he(struct wlan_radio_band_capabilities *band, unsigned band_index, int wide, const struct mt792x_device *row, unsigned rx_streams, unsigned tx_streams);
-static int caps_band_of_channel(uint8_t channel, uint8_t *band);
+static int caps_band_of_channel(uint8_t channel);
 
 /*
  * Builds the radio description the driver registers.
@@ -275,9 +274,8 @@ drv_mt792x_caps_sta(
 	struct mt792x_sta_caps *out)
 {
 	struct mt792x_sta_caps built;
-	uint8_t band;
 	unsigned nss;
-	int found;
+	int band;
 
 	/* Refuses missing arguments. */
 	if (nic == NULL)
@@ -296,8 +294,8 @@ drv_mt792x_caps_sta(
 		return EINVAL;
 
 	/* Finds the band of the primary channel and refuses a band the radio lacks. */
-	found = caps_band_of_channel(link->primary_channel, &band);
-	if (found == 0)
+	band = caps_band_of_channel(link->primary_channel);
+	if (band < 0)
 		return EINVAL;
 	if (band == WLAN_BAND_2GHZ && nic->has_2ghz == 0)
 		return EINVAL;
@@ -321,7 +319,7 @@ drv_mt792x_caps_sta(
 
 	/* Starts the record from zero and copies what the link states. */
 	kern_memset(&built, 0, sizeof(built));
-	built.band = band;
+	built.band = (uint8_t)band;
 	built.width_code = link->width_code;
 	built.nss = (uint8_t)nss;
 	built.ampdu_exponent = (uint8_t)(link->ampdu_exponent & 0x07U);
@@ -622,25 +620,20 @@ caps_band_he(
 /*
  * Finds the band of a primary channel: 1..14 is 2.4 GHz, 36..177 is 5 GHz.
  *
- * Returns 1 with *band written, or 0 for any other number.
+ * Returns WLAN_BAND_2GHZ or WLAN_BAND_5GHZ, or -1 for any other number.
  */
 static int
 caps_band_of_channel(
-	uint8_t channel,
-	uint8_t *band)
+	uint8_t channel)
 {
 	/* A 2.4 GHz channel number. */
-	if (channel >= 1U && channel <= CAPS_CHANNEL_2GHZ_LAST) {
-		*band = WLAN_BAND_2GHZ;
-		return 1;
-	}
+	if (channel >= 1U && channel <= CAPS_CHANNEL_2GHZ_LAST)
+		return (int)WLAN_BAND_2GHZ;
 
 	/* A 5 GHz channel number. */
-	if (channel >= CAPS_CHANNEL_5GHZ_FIRST && channel <= CAPS_CHANNEL_5GHZ_LAST) {
-		*band = WLAN_BAND_5GHZ;
-		return 1;
-	}
+	if (channel >= CAPS_CHANNEL_5GHZ_FIRST && channel <= CAPS_CHANNEL_5GHZ_LAST)
+		return (int)WLAN_BAND_5GHZ;
 
 	/* Reports a number that is not a channel of either band. */
-	return 0;
+	return -1;
 }
