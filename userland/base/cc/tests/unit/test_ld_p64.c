@@ -668,6 +668,60 @@ test_toc_refused(void)
 }
 
 /*
+ * The TOC base is the 64-bit PowerPC ABI's: a name .TOC. in another CPU's link is an ordinary undefined symbol.
+ */
+static void
+test_toc_other_cpu(void)
+{
+	struct zc_obj *object;
+	struct zc_obj_section *section;
+	struct lk_options options;
+	struct lk_input input;
+	struct zc_diag diag;
+	FILE *log;
+	char output[256];
+	char text[1024];
+	uint32_t code;
+	uint32_t symbol;
+	uint32_t toc;
+	size_t position;
+	int status;
+
+	/* A 16-byte text with _start and a 64-bit absolute reference to .TOC. at 8. */
+	object = zc_xmalloc(sizeof(*object));
+	zc_obj_init(object, &zc_target_x86_64);
+	code = zc_obj_add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 0);
+	section = zc_obj_section_at(object, code);
+	section->size = 16;
+	for (position = 0; position < 16U; position++)
+		zc_buf_putc(&section->data, 0);
+	symbol = zc_obj_add_symbol(object, "_start", ZC_STB_GLOBAL, ZC_STT_FUNC, code, 0, 4);
+	ZC_UNUSED_PARAMETER(symbol);
+	toc = zc_obj_add_symbol(object, ".TOC.", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0, 0);
+	zc_obj_add_reloc(object, code, 8, ZC_R_X86_64_64, toc, 0);
+
+	/* The link fails: nothing defines the name. */
+	lk_options_init(&options, &zc_target_x86_64);
+	options.kind = LK_OUTPUT_EXEC;
+	file_path(output, sizeof(output), "other");
+	options.output = output;
+	memset(&input, 0, sizeof(input));
+	input.object = object;
+	input.name = "in-memory.o";
+	log = tmpfile();
+	CHECK(log != NULL);
+	zc_diag_init(&diag, "test_ld_p64", log);
+	status = lk_link(&options, &input, 1, &diag);
+	diag_text(log, text, sizeof(text));
+	fclose(log);
+	CHECK_I64(status, -1);
+	CHECK(strstr(text, "undefined reference to `.TOC.'") != NULL);
+	remove(output);
+	zc_obj_free(object);
+	free(object);
+}
+
+/*
  * The local entry point: a branch goes to the symbol plus the offset its st_other says.
  *
  * The functions are at 0x100 + 0x20 * k, each with a different st_other (the three high bits give the offset:
@@ -1326,6 +1380,7 @@ main(void)
 	test_toc_base();
 	test_no_table();
 	test_toc_refused();
+	test_toc_other_cpu();
 	test_local_entry();
 	test_tls_offsets();
 	test_tls_refused();
