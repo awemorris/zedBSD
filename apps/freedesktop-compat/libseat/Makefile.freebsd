@@ -15,7 +15,7 @@ $(KEILAND_FREEBSD_LIBSEAT_ARCHIVE):
 	mv $@.tmp $@
 
 # Grouped outputs give consumers the same verified library, public header and original notice.
-$(KEILAND_FREEBSD_BUILD)/lib/libseat.so.1 $(KEILAND_FREEBSD_BUILD)/include/libseat.h $(KEILAND_FREEBSD_BUILD)/share/licenses/libseat/LICENSE &: $(KEILAND_FREEBSD_LIBSEAT_ARCHIVE) userland/packages/libseat/Makefile.freebsd
+$(KEILAND_FREEBSD_BUILD)/lib/libseat.so.1 $(KEILAND_FREEBSD_BUILD)/include/libseat.h $(KEILAND_FREEBSD_BUILD)/share/licenses/libseat/LICENSE &: $(KEILAND_FREEBSD_LIBSEAT_ARCHIVE) apps/freedesktop-compat/libseat/Makefile.freebsd
 	test "$$(sha256 -q $<)" = "$(KEILAND_FREEBSD_LIBSEAT_SHA256)"
 	@mkdir -p $(KEILAND_FREEBSD_LIBSEAT_ROOT)/src
 	tar -xf $< -C $(KEILAND_FREEBSD_LIBSEAT_ROOT)/src
