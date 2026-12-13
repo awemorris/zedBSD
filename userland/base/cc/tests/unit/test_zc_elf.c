@@ -3138,6 +3138,9 @@ test_read_elf32(void)
 	i386_expected(image);
 	expect_reject(image, 15, NULL, "too short");
 	expect_reject(image, 51, NULL, "too short");
+	image[1] = 'X';
+	expect_reject(image, 12, NULL, "too short");
+	expect_reject(image, 16, NULL, "not an ELF file");
 
 	/* The section header size must be 40. */
 	i386_expected(image);
@@ -3180,6 +3183,11 @@ test_read_elf32(void)
 	status = read_status(image, TEST_ELF32_SIZE, NULL, &errors);
 	CHECK(status == 0);
 	CHECK_U64(errors, 0);
+
+	/* A relocation section that applies to a relocation section has no contents to patch. */
+	i386_expected(image);
+	t_put(image + 200 + 40 * 2 + 28, 2, 4);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "without contents");
 
 	/* A relocation naming a symbol past the table. */
 	i386_expected(image);
@@ -3239,6 +3247,10 @@ test_roundtrip_rel(void)
 	status = zc_elf_read(out.data, out.length, "rel.o", &zc_target_i386, &read_back, &diag);
 	CHECK(status == 0);
 	CHECK_U64(diag.error_count, 0);
+	section = zc_obj_section_at(&read_back, 2);
+	CHECK_U64(section->type, ZC_SHT_REL);
+	CHECK_U64(section->size, 56);
+	CHECK_U64(section->data.length, 0);
 	section = zc_obj_section_at(&read_back, 1);
 	CHECK_U64(section->relocs.count, 7);
 	for (index = 0; index < 7; index++) {
