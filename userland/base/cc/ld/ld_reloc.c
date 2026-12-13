@@ -66,6 +66,12 @@ lk_target_ops_for(
 
 	case ZC_ARCH_RISCV64:
 		return &rv_lk_target_ops;
+
+	case ZC_ARCH_I386:
+	case ZC_ARCH_PPC32:
+	case ZC_ARCH_PPC64:
+	case ZC_ARCH_M68K:
+		return NULL;
 	}
 
 	/* An architecture without a relocation part. */

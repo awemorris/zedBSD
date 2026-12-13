@@ -426,6 +426,50 @@ void cg_frame_resolve_slots(struct cg_func *func, cg_reg frame_reg, int64_t bias
  */
 uint64_t cg_align_up(uint64_t value, uint64_t align);
 
+/* Pairs of registers for 64-bit values on 32-bit targets (cg_pair.c) */
+/*
+ * The pair of virtual registers one 64-bit IR value lives in.
+ */
+struct cg_pair {
+	cg_reg low;
+	cg_reg high;
+};
+
+/*
+ * The pairs of one function: for each IR virtual register of a pair type, the two registers that hold it.
+ */
+struct cg_pair_map {
+	struct zc_vec pairs;		/* struct cg_pair, index = IR vreg; {0, 0} when not a pair */
+	unsigned reg_class;		/* the class both halves get */
+};
+
+/*
+ * Makes the pair map of ir: for each IR virtual register whose type is_pair accepts, two new virtual
+ * registers of reg_class in func, the low half first.
+ */
+void cg_pair_map_init(struct cg_pair_map *map, struct cg_func *func, const struct ir_func *ir, unsigned reg_class, int (*is_pair)(enum ir_type type));
+
+/*
+ * Frees the map.
+ */
+void cg_pair_map_free(struct cg_pair_map *map);
+
+/*
+ * Returns the pair of an IR virtual register; one that is not a pair is an internal error.
+ */
+struct cg_pair cg_pair_of(const struct cg_pair_map *map, ir_vreg vreg);
+
+/*
+ * Tells whether an IR virtual register lives in a pair: 1 or 0.
+ */
+int cg_pair_is(const struct cg_pair_map *map, ir_vreg vreg);
+
+/*
+ * Returns the byte offsets of the halves of a 64-bit value in memory for the target's byte order: low 0
+ * and high 4 on little endian, the reverse on big endian.
+ */
+void cg_pair_offsets(const struct zc_target *target, int64_t *low, int64_t *high);
+
 /* Assembly text (cg_emit.c) */
 /*
  * Writes the name of a symbol.  Only here, as in a symbol operand, symbol is the index + 1.
@@ -472,6 +516,15 @@ int cg_compile_with(const struct ir_module *module, const struct cg_target_ops *
  * Returns the code generator of arch, or NULL when the tools have none for it.
  */
 const struct cg_target_ops *cg_target_ops_for(enum zc_arch arch);
+
+/*
+ * Returns the code generator for a module: the one of its target, in the variant its pic and features ask for; NULL
+ * when the tools have none.
+ *
+ * A target may hold more than one operation table, for instance one that keeps a register for the
+ * PIC base out of the allocatable set.  Without such a variant this is cg_target_ops_for of the module's CPU.
+ */
+const struct cg_target_ops *cg_target_ops_for_module(const struct ir_module *module);
 
 /*
  * Compiles a verified module to assembly text with the module target's code

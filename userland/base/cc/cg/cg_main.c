@@ -54,10 +54,27 @@ cg_target_ops_for(
 
 	case ZC_ARCH_RISCV64:
 		return &rv_cg_target_ops;
+
+	case ZC_ARCH_I386:
+	case ZC_ARCH_PPC32:
+	case ZC_ARCH_PPC64:
+	case ZC_ARCH_M68K:
+		return NULL;
 	}
 
 	/* An architecture without a code generator. */
 	return NULL;
+}
+
+/*
+ * Returns the code generator for a module: the one of its target, in the variant its pic and features ask for.
+ */
+const struct cg_target_ops *
+cg_target_ops_for_module(
+	const struct ir_module *module)
+{
+	/* No target has a variant yet: the table of the module's CPU. */
+	return cg_target_ops_for(module->target->arch);
 }
 
 /*
@@ -74,7 +91,7 @@ cg_compile(
 	int status;
 
 	/* Finds the code generator of the module's CPU. */
-	ops = cg_target_ops_for(module->target->arch);
+	ops = cg_target_ops_for_module(module);
 	if (ops == NULL) {
 		zc_error(diag, NULL, "there is no code generator for the target %s", module->target->name);
 		return -1;
