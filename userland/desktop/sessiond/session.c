@@ -81,6 +81,7 @@
 
 #include "auth.h"
 #include "fallback-rules.h"
+#include "sweep-rules.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -149,7 +150,11 @@ static int session_request(struct sessiond *daemon, struct sessiond_account *acc
 static void session_logout(struct sessiond *daemon, int control);
 static void session_record(int type, pid_t pid, const char *user);
 static void session_sweep(struct sessiond_account *account, pid_t leader);
-static void session_signal_user(uid_t uid, int signal_number);
+static void session_sweep_user(uid_t uid, pid_t leader);
+static void session_sweep_send(void *context, int signal_number);
+static int session_sweep_remains(void *context);
+static void session_sweep_pause(void *context, long long milliseconds);
+static long long session_sweep_now(void *context);
 
 /*
  * Runs a user's session until it ends or sessiond stops.
@@ -1310,26 +1315,37 @@ session_sweep(
 		return;
 
 	/* The user's other processes (applications started in their own sessions), asked, then made to go. */
-	session_signal_user(account->passwd.pw_uid, SIGTERM);
-	sleep(2);
-	session_signal_user(account->passwd.pw_uid, SIGKILL);
+	session_sweep_user(account->passwd.pw_uid, leader);
 	(void)kill(-leader, SIGKILL);
 }
 
-/* Sends a signal to every process of a user, from a child that has become that user. */
+/* What the sweep of a user's processes knows: the session's process group. */
+struct session_sweep_state {
+	pid_t leader;
+};
+
+/*
+ * Asks every process of a user to end and kills those that stay, from a
+ * child that has become that user (sweep-rules.c decides how long to wait).
+ */
 static void
-session_signal_user(
+session_sweep_user(
 	uid_t uid,
-	int signal_number)
+	pid_t leader)
 {
+	struct sessiond_sweep_ops ops;
+	struct session_sweep_state state;
 	pid_t child;
 	int status;
 	int error;
 
 	/*
-	 * kill(-1) as the user reaches exactly the user's other processes.
-	 * The child ignores SIGTERM and SIGINT, so that a signal that reaches
-	 * it all the same does not run sessiond's handlers, which it inherits.
+	 * kill(-1) as the user reaches exactly the user's other processes: the
+	 * kernel's kill(-1) leaves out the sender, init and the kernel, so the
+	 * child that sends it is never among those it looks for (signal.c,
+	 * signal_kill_all_selects).  The child ignores SIGTERM and SIGINT, so
+	 * that a signal that reaches it all the same does not run sessiond's
+	 * handlers, which it inherits.
 	 */
 	child = fork();
 	if (child == 0) {
@@ -1338,11 +1354,85 @@ session_signal_user(
 		error = setuid(uid);
 		if (error != 0)
 			_exit(126);
-		(void)kill(-1, signal_number);
+		state.leader = leader;
+		ops.send = session_sweep_send;
+		ops.remains = session_sweep_remains;
+		ops.pause = session_sweep_pause;
+		ops.now = session_sweep_now;
+		sessiond_sweep_run(&ops, &state);
 		_exit(0);
 	}
 
-	/* Waits for the child that sent it. */
+	/* Waits for the child that swept. */
 	if (child > 0)
 		(void)waitpid(child, &status, 0);
+}
+
+/* Sends a signal to every process of the user, from the child. */
+static void
+session_sweep_send(
+	void *context,
+	int signal_number)
+{
+	(void)context;
+	(void)kill(-1, signal_number);
+}
+
+/*
+ * Tells whether a process of the user is left, from the child: kill(-1, 0)
+ * sends nothing and succeeds only when it found a process of the user it
+ * may signal.  The kernel's kill(-1) reports ESRCH when no process is left
+ * to select, and EPERM when the ones left (root's daemons, always there)
+ * are not the user's to signal, so only success means one is left.  The
+ * session's process group is looked at too, for what the script left in it.
+ */
+static int
+session_sweep_remains(
+	void *context)
+{
+	struct session_sweep_state *state;
+	int error;
+
+	/* The user's processes. */
+	state = context;
+	error = kill(-1, 0);
+	if (error == 0)
+		return 1;
+
+	/* The session's process group. */
+	error = kill(-state->leader, 0);
+	if (error == 0)
+		return 1;
+
+	/* None is left. */
+	return 0;
+}
+
+/* Waits for a number of milliseconds, from the child. */
+static void
+session_sweep_pause(
+	void *context,
+	long long milliseconds)
+{
+	struct timespec span;
+
+	(void)context;
+	span.tv_sec = (time_t)(milliseconds / 1000LL);
+	span.tv_nsec = (long)((milliseconds % 1000LL) * 1000000LL);
+	(void)nanosleep(&span, NULL);
+}
+
+/* Reads the monotonic clock in milliseconds, from the child. */
+static long long
+session_sweep_now(
+	void *context)
+{
+	struct timespec now;
+	int error;
+
+	(void)context;
+	error = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (error != 0)
+		return 0;
+	return (long long)now.tv_sec * 1000LL + (long long)(now.tv_nsec / 1000000L);
 }

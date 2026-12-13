@@ -8,7 +8,9 @@
 # Runs the conformance test programs in the IR interpreter on the host
 # (--interp) or as zedBSD programs under QEMU (--qemu), and judges each by
 # its exit status, the absence of "not ok" lines and its last line.  The
-# last line is "run-c90: PASS n/m" or "run-c90: FAIL <names>".
+# last line is "run-c90: PASS n/m" or "run-c90: FAIL <names>".  Each suite
+# is compiled in its own language: -std=c89 for c90, -std=c99 for c99 and
+# -std=c17 for c17.
 #
 # usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c17] [NAME...]
 #        sh run-c90.sh --qemu ARCH [--static|--dynamic] [-O0|-O1] [--suite S] --tools DIR --sysroot DIR --out DIR [NAME...]
@@ -23,7 +25,8 @@
 # and no line starts with "not ok".
 #
 # The --qemu mode builds every program of the suite (a program listed in
-# multi.list from all of its NAME-*.c files) with the cross cc in --tools
+# multi.list from all of its NAME-*.c files, and NAME.c too when there is
+# no NAME-a.c) with the cross cc in --tools
 # DIR for ARCH against the sysroot, into OUT/bin, and runs each in a guest
 # through the program named by the environment variable ZCC_GUEST_RUN,
 # called as "$ZCC_GUEST_RUN ARCH BINARY [ARGUMENT...]": its standard output
@@ -129,8 +132,10 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+# The language of the suite: -std=c89 for c90, -std=c99 and -std=c17 for the others.
 case $suite in
-c90|c99|c17) ;;
+c90) standard=c89 ;;
+c99|c17) standard=$suite ;;
 *)
 	echo "$usage" >&2
 	exit 2
@@ -182,6 +187,10 @@ if [ -z "$names" ]; then
 		case $name in
 		*-a|*-b) continue ;;
 		esac
+		# The first unit of a program of multi.list may be NAME.c; the program is listed once, below.
+		if [ -f "$multi_list" ] && grep -qx "$name" "$multi_list"; then
+			continue
+		fi
 		names="$names $name"
 	done
 	if [ -f "$multi_list" ]; then
@@ -214,10 +223,13 @@ run_in_guest() {
 	guest_sources=$suite_dir/$guest_name.c
 	if [ $is_multi -eq 1 ]; then
 		guest_sources=$(ls "$suite_dir/$guest_name"-*.c)
+		if [ ! -f "$suite_dir/$guest_name-a.c" ]; then
+			guest_sources="$suite_dir/$guest_name.c $guest_sources"
+		fi
 	fi
 	guest_binary=$outdir/bin/$guest_name
 	guest_log=$outdir/log/$guest_name
-	if ! timeout 120 "$tools/cc" -std=c89 $link $optimize --target "$target" --sysroot "$sysroot" \
+	if ! timeout 120 "$tools/cc" -std=$standard $link $optimize --target "$target" --sysroot "$sysroot" \
 		-o "$guest_binary" $guest_sources > "$guest_log.build" 2>&1; then
 		echo "run-c90: $guest_name: build failed" > "$guest_log.out"
 		cat "$guest_log.build" >> "$guest_log.out"
@@ -245,7 +257,7 @@ for name in $names; do
 
 	total=$((total + 1))
 	source=$suite_dir/$name.c
-	if [ $is_multi -eq 1 ]; then
+	if [ $is_multi -eq 1 ] && [ -f "$suite_dir/$name-a.c" ]; then
 		source=$suite_dir/$name-a.c
 	fi
 	if [ ! -f "$source" ]; then
@@ -257,7 +269,7 @@ for name in $names; do
 	bad=0
 	if [ "$mode" = --interp ]; then
 		# Runs the program in the interpreter with the tree's headers as system headers.
-		timeout 60 "$ccrun" -std=c89 -nostdinc -isystem "$tree/include/libc" -isystem "$tree/include" \
+		timeout 60 "$ccrun" -std=$standard -nostdinc -isystem "$tree/include/libc" -isystem "$tree/include" \
 			$optimize --target "$target" "$source" > "$work/$name.out" 2> "$work/$name.err"
 		status=$?
 

@@ -556,9 +556,24 @@ test_ucn(void)
 
 	/* A universal character name continues an identifier (C99 6.4.2.1). */
 	run_standard(PP_STD_C99, "caf\\u00e9", &result);
-	expect_text(&result, "caf\\u00e9", 0, 0);
+	expect_text(&result, "caf\\u00E9", 0, 0);
 	CHECK_U64(result.count, 1);
 	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+
+	/*
+	 * An identifier is the same whichever name designates its characters
+	 * (6.4.3 paragraph 2), so it is spelled in one form: \u and upper-case
+	 * digits up to FFFF, \U above.  A macro named in one form is found in
+	 * the others.
+	 */
+	run_standard(PP_STD_C99, "\\U000000e9t\\u00E9 \\U0001f600", &result);
+	expect_text(&result, "\\u00E9t\\u00E9 \\U0001F600", 0, 0);
+	run_output(PP_STD_C99, "#define \\u00e9clair 5\n\\u00e9clair \\u00E9clair \\U000000e9clair \\U000000E9clair\n", &result);
+	expect_text(&result, "5 5 5 5\n", 0, 0);
+	run_output(PP_STD_C99, "#define \\U000000E9 1\n#ifdef \\u00e9\nyes\n#endif\n", &result);
+	expect_text(&result, "yes\n", 0, 0);
+	run_output(PP_STD_C99, "#define \\U000000E9 1\n#undef \\u00E9\n\\u00e9\n", &result);
+	expect_text(&result, "\\u00E9\n", 0, 0);
 
 	/* One may begin an identifier, and a long one is eight digits. */
 	run_standard(PP_STD_C99, "\\U0001F600x", &result);
@@ -611,7 +626,7 @@ test_ucn(void)
 
 	/* Every hexadecimal digit counts, in either case, and nothing else does. */
 	run_standard(PP_STD_C99, "\\u00ff \\u00FF \\u00aA", &result);
-	expect_text(&result, "\\u00ff \\u00FF \\u00aA", 0, 0);
+	expect_text(&result, "\\u00FF \\u00FF \\u00AA", 0, 0);
 	run_standard(PP_STD_C99, "\\u00eg", &result);
 	expect_text(&result, "\\ u00eg", 0, 0);
 	run_standard(PP_STD_C99, "\\ug000", &result);
