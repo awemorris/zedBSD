@@ -1302,6 +1302,9 @@ static uint32_t tcp_path_mss(struct tcp_endpoint *endpoint, struct net_device *d
 static uint32_t tcp_path_mss_to(struct net_device *device, int ipv6, uint32_t remote, const struct in6_addr *remote6, unsigned user_mss);
 static int tcp_copy_is_jumbo(const struct packet_buf *packet);
 static uint32_t tcp_receive_mss(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_receive_segment_ceiling(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_receive_segment(const struct tcp_endpoint *endpoint);
+static void tcp_receive_segment_note_locked(struct tcp_endpoint *endpoint, uint32_t length, uint8_t flags);
 static uint32_t tcp_segment_size_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_send_limit_locked(const struct tcp_endpoint *endpoint);
 static int tcp_send_room_locked(const struct tcp_endpoint *endpoint, size_t length);
@@ -7921,6 +7924,92 @@ tcp_receive_mss(
 }
 
 /*
+ * Gives the most a peer's segment carries: the segment size this end's
+ * SYN offered, less the timestamps option when the connection uses it
+ * (RFC 9293 section 3.7.1: the option's value leaves the options out).
+ */
+static uint32_t
+tcp_receive_segment_ceiling(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t ceiling;
+
+	/* What the SYN offered. */
+	ceiling = tcp_receive_mss(endpoint);
+
+	/* Less the timestamps option each segment then carries. */
+	if (endpoint->tcp.ts_on != 0 && ceiling > 2U * TCP_TIMESTAMP_BYTES)
+		ceiling -= TCP_TIMESTAMP_BYTES;
+	return ceiling;
+}
+
+/*
+ * Gives the segment the peer really sends, which the receiver's silly
+ * window avoidance steps by (RFC 9293 section 3.8.6.2.2, measured from
+ * what the peer sends as Linux does): the measured size, or before any
+ * was measured the smaller of the ceiling and TCP_DEFAULT_MSS.  Read
+ * without the socket lock, as the window.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+ * (tcp_initialize_rcv_mss: the estimate starts no higher than the default
+ * segment size).
+ */
+static uint32_t
+tcp_receive_segment(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t ceiling;
+	uint32_t segment;
+
+	/* Never more than the peer can send. */
+	ceiling = tcp_receive_segment_ceiling(endpoint);
+
+	/* Not measured yet: low, so that a wrong guess only weakens the avoidance. */
+	segment = endpoint->tcp.receive_segment;
+	if (segment == 0)
+		segment = TCP_DEFAULT_MSS;
+	if (segment > ceiling)
+		segment = ceiling;
+	return segment;
+}
+
+/*
+ * Takes a data segment's payload length into the measurement: a larger
+ * one raises it (up to the ceiling) at once; a smaller one lowers it only
+ * when two in a row without PSH or FIN have the same length of at least
+ * TCP_DEFAULT_MSS (a path that now carries less).  The caller holds the
+ * socket lock.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+ * (tcp_measure_rcv_mss: raise at once to a larger segment, lower only on
+ * two equal segments in a row without PSH).
+ */
+static void
+tcp_receive_segment_note_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t length,
+	uint8_t flags)
+{
+	uint32_t ceiling;
+
+	/* No payload says nothing. */
+	if (length == 0)
+		return;
+
+	/* A larger segment raises it at once, as far as the peer can send. */
+	ceiling = tcp_receive_segment_ceiling(endpoint);
+	if (length >= tcp_receive_segment(endpoint))
+		endpoint->tcp.receive_segment = length < ceiling ? length : ceiling;
+	else if (length == endpoint->tcp.receive_segment_last &&
+	    (flags & (TCP_PSH | TCP_FIN)) == 0 &&
+	    length >= TCP_DEFAULT_MSS)
+		endpoint->tcp.receive_segment = length;
+
+	/* The next segment is compared with this one. */
+	endpoint->tcp.receive_segment_last = length;
+}
+
+/*
  * Reports the connection's segment size, or the default for a peer that
  * offered none while it is not yet set.  The caller holds the socket lock.
  */
@@ -12506,7 +12595,7 @@ tcp_recvfrom(
 	 * window's promise).
 	 */
 	window = tcp_receive_window(endpoint);
-	mss = tcp_receive_mss(endpoint);
+	mss = tcp_receive_segment(endpoint);
 	offered = tcp_receive_offered(endpoint);
 	update = 0;
 	if (window > offered) {
@@ -12568,8 +12657,8 @@ tcp_receive_offered(
 
 /*
  * Reports the least step the offered window's right edge moves by (RFC
- * 9293 section 3.8.6.2.2): half the receive buffer or a segment of this
- * end's size, the smaller.
+ * 9293 section 3.8.6.2.2): half the receive buffer or a segment of the
+ * size the peer sends, the smaller.
  */
 static uint32_t
 tcp_receive_sws_step(
@@ -12580,7 +12669,7 @@ tcp_receive_sws_step(
 
 	/* The smaller of the two. */
 	half = (uint32_t)(endpoint->tcp.inet.socket.receive_hiwat_bytes / 2U);
-	mss = tcp_receive_mss(endpoint);
+	mss = tcp_receive_segment(endpoint);
 	if (half < mss)
 		return half;
 
@@ -15532,7 +15621,9 @@ tcp_segment_input(
 	uint16_t destination_port;
 	size_t header_length;
 	size_t payload_length;
+	size_t head_payload;
 	uint8_t flags;
+	uint8_t note_flags;
 	enum tcp_state state;
 	unsigned long socket_irq;
 	struct tcp_discard retransmit;
@@ -15659,6 +15750,7 @@ tcp_segment_input(
 	acknowledgement = wire_get32(tcp->acknowledgement);
 	flags = tcp->flags;
 	payload_length = packet->length - header_length;
+	head_payload = payload_length;
 
 	/*
 	 * A packet GRO merged (ipv4.c) stands for its segments: one sequence
@@ -16706,6 +16798,16 @@ tcp_segment_input(
 		 * the rest is taken in order (RFC 9293 section 3.10.7.4).
 		 */
 		overlap = 0;
+
+		/*
+		 * The peer's segment size is measured from the segment as it came
+		 * (a merged packet's head stands for the segments' size; its flags
+		 * lack the last segment's PSH, so none is read from them).
+		 */
+		note_flags = flags;
+		if (segments > 1)
+			note_flags = (uint8_t)(flags & ~TCP_PSH);
+		tcp_receive_segment_note_locked(endpoint, (uint32_t)head_payload, note_flags);
 		if (!after_fin && !accept_payload && !old_payload) {
 			starts_before = tcp_sequence_before(sequence, endpoint->tcp.receive_next);
 			if (starts_before)

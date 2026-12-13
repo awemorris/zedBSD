@@ -379,6 +379,15 @@ struct tcp_socket {
 	 */
 	uint32_t receive_mss;
 	/*
+	 * The size of the data segments the peer sends, as measured from what
+	 * arrived (0 before any was measured), and the payload length of the
+	 * segment before: what the receiver's silly window avoidance steps by.
+	 * Written under the socket lock; the output path reads the first
+	 * without it, as it reads the window.
+	 */
+	uint32_t receive_segment;
+	uint32_t receive_segment_last;
+	/*
 	 * TCP_MAXSEG's cap on both (0: none set), which tcp_path_mss applies
 	 * as it applies the path's.  Written under the socket lock with a
 	 * release store, read with an acquire load by tcp_path_mss, which
