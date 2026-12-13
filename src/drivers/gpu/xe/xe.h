@@ -155,9 +155,15 @@ struct xe_ppgtt {
  * the table still names it.
  */
 struct xe_memory {
-	/* The PCI function's DMA owner, and how many address bits it grants. */
+	/*
+	 * The GPU's own DMA device (the width the PCI function's owner grants,
+	 * segments up to 4 GiB), and how many address bits that is.  Set while
+	 * dma_created is 1, which is when the driver made the device and must
+	 * give it back.
+	 */
 	struct drv_dma_device *dma;
 	unsigned dma_bits;
+	unsigned dma_created;
 
 	/* The stolen memory: its bus base, its size less the microcontrollers' part, and its used ranges. */
 	uint64_t stolen_bus_base;

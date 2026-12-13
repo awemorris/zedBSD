@@ -122,6 +122,7 @@
  * DP_EDP_BACKLIGHT_ENABLE, DP_EDP_BACKLIGHT_MODE_SET_REGISTER,
  * DP_EDP_BACKLIGHT_CONTROL_MODE_DPCD, DP_EDP_BACKLIGHT_BRIGHTNESS_MSB).
  */
+#define XE_DPCD_EDP_REVISION		0x700U
 #define XE_DPCD_GENERAL_CAP		0x701U
 #define XE_DPCD_GENERAL_AUX_ENABLE	0x04U
 #define XE_DPCD_ADJUST_CAP		0x702U
@@ -133,6 +134,16 @@
 #define XE_DPCD_MODE_MASK		0x03U
 #define XE_DPCD_MODE_AUX		0x02U
 #define XE_DPCD_BRIGHTNESS		0x722U
+
+/*
+ * The first of the four bytes of an Intel panel's backlight capabilities
+ * that the driver only reads and reports (Linux's INTEL_EDP_HDR_TCON_CAP0,
+ * which its Intel HDR backlight path reads from the panel's controller).
+ */
+#define XE_DPCD_TCON_CAP		0x340U
+
+/* How many bytes of each capability block the report reads. */
+#define XE_DPCD_REPORT_BYTES		4U
 
 /* The range of a backlight device's brightness: a percentage. */
 #define XE_LIGHT_PERCENT_MAX		100U
@@ -169,6 +180,8 @@ static int xe_backlight_set(void *context, uint32_t percent);
 static int xe_backlight_read_vbt(struct xe_device *device, struct xe_vbt_light *light);
 static int xe_backlight_pwm_start(struct xe_backlight *backlight, const struct xe_vbt_light *light);
 static int xe_backlight_aux_start(struct xe_backlight *backlight, const struct xe_vbt_light *light, unsigned port);
+static int xe_backlight_channel(unsigned port, unsigned *channel);
+static void xe_backlight_report_dpcd(struct xe_device *device, unsigned pipe);
 static int xe_backlight_level(struct xe_backlight *backlight, uint32_t percent);
 static int xe_backlight_read_level(struct xe_backlight *backlight, uint32_t *percent);
 static uint32_t xe_le16(const uint8_t *bytes);
@@ -196,6 +209,9 @@ drv_xe_backlight_init(
 	/* A light offered already is the answer. */
 	if (device->backlight != NULL)
 		return 0;
+
+	/* What the panel says about its light, once, before the method is chosen. */
+	xe_backlight_report_dpcd(device, pipe);
 
 	/* The VBT's description of the panel's light. */
 	error = xe_backlight_read_vbt(device, &light);
@@ -601,6 +617,78 @@ xe_backlight_pwm_start(
 }
 
 /*
+ * Finds the AUX channel of a port: A and B have theirs after the Type-C
+ * ones.  Returns 0, or ENOTSUP for a port without one.
+ */
+static int
+xe_backlight_channel(
+	unsigned port,
+	unsigned *channel)
+{
+	if (port == XE_PORT_A) {
+		*channel = XE_AUX_A;
+	} else if (port == XE_PORT_B) {
+		*channel = XE_AUX_B;
+	} else if (port >= XE_PORT_TC1 && port <= XE_PORT_TC4) {
+		*channel = XE_AUX_USBC1 + (port - XE_PORT_TC1);
+	} else {
+		return ENOTSUP;
+	}
+
+	/* Succeeded: the port has a channel. */
+	return 0;
+}
+
+/*
+ * Reads and logs the panel's eDP capability bytes (0x700 to 0x703) and its
+ * Intel capability bytes (0x340 to 0x343), one line each, to show which
+ * brightness interface the panel offers.  Changes nothing: a port without
+ * an AUX channel or a panel that does not answer only gets its error logged.
+ */
+static void
+xe_backlight_report_dpcd(
+	struct xe_device *device,
+	unsigned pipe)
+{
+	struct xe_de de;
+	struct xe_aux aux;
+	uint8_t edp[XE_DPCD_REPORT_BYTES];
+	uint8_t intel[XE_DPCD_REPORT_BYTES];
+	uint32_t ddi;
+	unsigned port;
+	unsigned channel;
+	int edp_error;
+	int intel_error;
+
+	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one). */
+	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	ddi = drv_xe_de_read(&de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
+	port = ((ddi >> 27) & 0x0fU) - 1U;
+	if (xe_backlight_channel(port, &channel) != 0)
+		return;
+	if (drv_xe_aux_init(&aux, &de, channel) != 0)
+		return;
+
+	/* The panel's bytes; the channel's power is left asked for, as the AUX brightness start leaves it. */
+	drv_xe_aux_power(&aux, 1);
+	edp_error = drv_xe_aux_dpcd(&aux, 0, XE_DPCD_EDP_REVISION, edp, XE_DPCD_REPORT_BYTES);
+	intel_error = drv_xe_aux_dpcd(&aux, 0, XE_DPCD_TCON_CAP, intel, XE_DPCD_REPORT_BYTES);
+
+	if (edp_error == 0) {
+		kern_logf("xe: backlight: port %c eDP DPCD 0x700: %02x %02x %02x %02x\n",
+		    'A' + (int)port, (unsigned)edp[0], (unsigned)edp[1], (unsigned)edp[2], (unsigned)edp[3]);
+	} else {
+		kern_logf("xe: backlight: port %c eDP DPCD 0x700 not read: %d\n", 'A' + (int)port, edp_error);
+	}
+	if (intel_error == 0) {
+		kern_logf("xe: backlight: port %c Intel DPCD 0x340: %02x %02x %02x %02x\n",
+		    'A' + (int)port, (unsigned)intel[0], (unsigned)intel[1], (unsigned)intel[2], (unsigned)intel[3]);
+	} else {
+		kern_logf("xe: backlight: port %c Intel DPCD 0x340 not read: %d\n", 'A' + (int)port, intel_error);
+	}
+}
+
+/*
  * Takes the panel's AUX brightness: the channel of the port, powered; the
  * panel must take its brightness over AUX; it is put in that mode, and its
  * light enabled over AUX when it can be.
@@ -618,17 +706,10 @@ xe_backlight_aux_start(
 
 	UNUSED_PARAMETER(light);
 
-	/* The port's channel: A and B have theirs after the Type-C ones. */
+	/* The port's channel. */
 	backlight->kind = XE_LIGHT_AUX;
-	if (port == XE_PORT_A) {
-		channel = XE_AUX_A;
-	} else if (port == XE_PORT_B) {
-		channel = XE_AUX_B;
-	} else if (port >= XE_PORT_TC1 && port <= XE_PORT_TC4) {
-		channel = XE_AUX_USBC1 + (port - XE_PORT_TC1);
-	} else {
+	if (xe_backlight_channel(port, &channel) != 0)
 		return ENOTSUP;
-	}
 	error = drv_xe_aux_init(&backlight->aux, &backlight->de, channel);
 	if (error != 0)
 		return ENOTSUP;
