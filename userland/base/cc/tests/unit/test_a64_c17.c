@@ -477,8 +477,8 @@ fixture_close(
 /*
  * Lowers a function and compares its machine code with the expected lines.
  *
- * shared is the module's may_be_shared (the choice of the general-dynamic model); the result tells whether the
- * function was marked as needing a frame pointer.
+ * shared is the module's may_be_shared (the choice of the general-dynamic model); the result is a set of bits: 1 when
+ * the function was marked as needing a frame pointer and 2 when it was marked as making calls.
  */
 static int
 expect_function(
@@ -490,10 +490,10 @@ expect_function(
 	struct fixture fx;
 	struct zc_buf actual;
 	struct zc_buf expected;
-	int frame_pointer;
+	int flags;
 
 	/* Parses the module; the model is chosen from the flag the driver sets after the parse. */
-	frame_pointer = 0;
+	flags = 0;
 	fixture_parse(&fx, ir_lines);
 	if (fx.parsed) {
 		fx.module.may_be_shared = shared;
@@ -502,7 +502,12 @@ expect_function(
 
 	/* Compares the printed machine code with the hand-written text. */
 	if (fx.lowered) {
-		frame_pointer = fx.func.needs_frame_pointer;
+		if (fx.func.needs_frame_pointer)
+			flags |= 1;
+
+		if (fx.func.has_calls)
+			flags |= 2;
+
 		zc_buf_init(&actual);
 		zc_buf_init(&expected);
 		print_function(&actual, &fx.module, &fx.func);
@@ -514,7 +519,7 @@ expect_function(
 	}
 
 	fixture_close(&fx);
-	return frame_pointer;
+	return flags;
 }
 
 /*
@@ -541,6 +546,7 @@ test_a64_c17_atomic_load_store_orders(void)
 		"  atomic.store.i8 [v1], v4 seq_cst",
 		"  atomic.store.i32 [v1], 0 seq_cst",
 		"  atomic.store.i16 [v1], v5 relaxed",
+		"  atomic.store.i64 [v1], 7 release",
 		"  ret v7",
 		"}",
 		NULL
@@ -562,6 +568,8 @@ test_a64_c17_atomic_load_store_orders(void)
 		"1: STLR v3.4, [v0+0].1",
 		"1: STLR %xzr.4, [v0+0].4",
 		"1: STR v4.4, [v0+0].2",
+		"1: MOVZ v10.8, $7, $0",
+		"1: STLR v10.8, [v0+0].8",
 		"1: MOV %x0.4, v6.4",
 		"1: RET mask=1",
 		NULL
@@ -672,12 +680,13 @@ static void
 test_a64_c17_cmpxchg_expansion(void)
 {
 	static const char *const ir[] = {
-		"func $f global (i64 v1, i64 v2, i64 v3, i32 v4, i8 v5) -> i32 {",
+		"func $f global (i64 v1, i64 v2, i64 v3, i32 v4, i8 v5, i16 v6) -> i32 {",
 		"b0:",
-		"  v6 = cmpxchg.i64 [v1], [v2], v3 seq_cst acquire",
-		"  v7 = cmpxchg.i32 [v1], [v2], v4 relaxed relaxed",
-		"  v8 = cmpxchg.i8 [v1], [v2], v5 acq_rel relaxed",
-		"  ret v6",
+		"  v7 = cmpxchg.i64 [v1], [v2], v3 seq_cst acquire",
+		"  v8 = cmpxchg.i32 [v1], [v2], v4 relaxed relaxed",
+		"  v9 = cmpxchg.i8 [v1], [v2], v5 acq_rel relaxed",
+		"  v10 = cmpxchg.i16 [v1], [v2], v6 release relaxed",
+		"  ret v7",
 		"}",
 		NULL
 	};
@@ -687,28 +696,29 @@ test_a64_c17_cmpxchg_expansion(void)
 		"0: MOV v2.8, %x2.8",
 		"0: MOV v3.4, %x3.4",
 		"0: MOV v4.4, %x4.4",
+		"0: MOV v5.4, %x5.4",
 		"0: B b1",
 		"1: MOV %x9.8, v0.8",
 		"1: LDR %x10.8, [v1+0].8",
 		"1: MOV %x11.8, v2.8",
 		"1: CMPXCHG_LOOP $0.8",
 		"1: CMP %x12.8, %x10.8",
-		"1: CSET v5.4, eq",
-		"1: MOV v8.8, %x12.8",
+		"1: CSET v6.4, eq",
+		"1: MOV v10.8, %x12.8",
 		"1: BCOND eq, b3",
 		"1: B b2",
-		"2: STR v8.8, [v1+0].8",
+		"2: STR v10.8, [v1+0].8",
 		"2: B b3",
 		"3: MOV %x9.8, v0.8",
 		"3: LDR %x10.4, [v1+0].4",
 		"3: MOV %x11.8, v3.8",
 		"3: CMPXCHG_LOOP $0.4",
 		"3: CMP %x12.4, %x10.4",
-		"3: CSET v6.4, eq",
-		"3: MOV v9.4, %x12.4",
+		"3: CSET v7.4, eq",
+		"3: MOV v11.4, %x12.4",
 		"3: BCOND eq, b5",
 		"3: B b4",
-		"4: STR v9.4, [v1+0].4",
+		"4: STR v11.4, [v1+0].4",
 		"4: B b5",
 		"5: MOV %x9.8, v0.8",
 		"5: LDR %x10.4, [v1+0].1",
@@ -717,14 +727,27 @@ test_a64_c17_cmpxchg_expansion(void)
 		"5: UXTB %x12.4, %x12.4",
 		"5: UXTB %x10.4, %x10.4",
 		"5: CMP %x12.4, %x10.4",
-		"5: CSET v7.4, eq",
-		"5: MOV v10.4, %x12.4",
+		"5: CSET v8.4, eq",
+		"5: MOV v12.4, %x12.4",
 		"5: BCOND eq, b7",
 		"5: B b6",
-		"6: STR v10.4, [v1+0].1",
+		"6: STR v12.4, [v1+0].1",
 		"6: B b7",
-		"7: MOV %x0.4, v5.4",
-		"7: RET mask=1",
+		"7: MOV %x9.8, v0.8",
+		"7: LDR %x10.4, [v1+0].2",
+		"7: MOV %x11.8, v5.8",
+		"7: CMPXCHG_LOOP $0.2",
+		"7: UXTH %x12.4, %x12.4",
+		"7: UXTH %x10.4, %x10.4",
+		"7: CMP %x12.4, %x10.4",
+		"7: CSET v9.4, eq",
+		"7: MOV v13.4, %x12.4",
+		"7: BCOND eq, b9",
+		"7: B b8",
+		"8: STR v13.4, [v1+0].2",
+		"8: B b9",
+		"9: MOV %x0.4, v6.4",
+		"9: RET mask=1",
 		NULL
 	};
 	struct cg_inst probe;
@@ -888,13 +911,19 @@ test_a64_c17_tls_le_ie_gd_sequences(void)
 		NULL
 	};
 
-	/* A module that is not a shared object's chooses by what the symbol is. */
-	expect_function("local-exec", ir_le, 0, expected_le);
-	expect_function("initial-exec", ir_ie, 0, expected_ie);
+	int flags;
 
-	/* A module that may be shared calls for every symbol, defined or not. */
-	expect_function("general-dynamic", ir_ie, 1, expected_gd);
-	expect_function("general-dynamic of a definition", ir_le, 1, expected_gd_definition);
+	/* A module that is not a shared object's chooses by what the symbol is, and makes no call. */
+	flags = expect_function("local-exec", ir_le, 0, expected_le);
+	CHECK_I64(flags & 2, 0);
+	flags = expect_function("initial-exec", ir_ie, 0, expected_ie);
+	CHECK_I64(flags & 2, 0);
+
+	/* A module that may be shared calls for every symbol, defined or not, and the function is one that makes calls. */
+	flags = expect_function("general-dynamic", ir_ie, 1, expected_gd);
+	CHECK_I64(flags & 2, 2);
+	flags = expect_function("general-dynamic of a definition", ir_le, 1, expected_gd_definition);
+	CHECK_I64(flags & 2, 2);
 }
 
 /*
@@ -929,10 +958,46 @@ test_a64_c17_vla_stack_save_restore(void)
 		"1: RET mask=0",
 		NULL
 	};
-	int frame_pointer;
+	static const char *const ir_save_only[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  v1 = stacksave",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_save_only[] = {
+		"0: B b1",
+		"1: MOV_FROM_SP v0.8",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const ir_restore_only[] = {
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  stackrestore v1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_restore_only[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: MOV_TO_SP v0.8",
+		"1: RET mask=0",
+		NULL
+	};
+	int flags;
 
-	frame_pointer = expect_function("stack save and restore", ir, 0, expected);
-	CHECK_I64(frame_pointer, 1);
+	/* The block takes room below the saved position, and the frame pointer is needed. */
+	flags = expect_function("stack save and restore", ir, 0, expected);
+	CHECK_I64(flags & 1, 1);
+
+	/* A save or a restore alone moves or reads sp, so each needs the frame pointer by itself. */
+	flags = expect_function("stack save", ir_save_only, 0, expected_save_only);
+	CHECK_I64(flags & 1, 1);
+	flags = expect_function("stack restore", ir_restore_only, 0, expected_restore_only);
+	CHECK_I64(flags & 1, 1);
 }
 
 /* Checks the register of one piece of an argument or result. */

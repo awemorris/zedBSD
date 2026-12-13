@@ -2019,6 +2019,7 @@ test_ld_a64_tls_gd_relax_le(void)
 	struct linked result;
 	struct section_view section;
 	uint32_t text;
+	uint32_t tdata;
 	uint32_t v;
 	uint32_t other;
 	uint64_t start;
@@ -2066,7 +2067,7 @@ test_ld_a64_tls_gd_relax_le(void)
 	zc_put_le(zc_obj_section_at(object, text)->data.data + 12, 0xD65F03C0UL, 4);
 	link_one(&result, LK_OUTPUT_EXEC, object);
 	CHECK_I64(result.status, -1);
-	CHECK(contains(result.message, "unrecognized TLS GD sequence"));
+	CHECK(contains(result.message, "a.o(.text+0x0): unrecognized TLS GD sequence\n"));
 	release(&result);
 	free_object(object);
 
@@ -2100,6 +2101,70 @@ test_ld_a64_tls_gd_relax_le(void)
 	CHECK(contains(result.message, "with an addend"));
 	release(&result);
 	free_object(object);
+
+	/* Each of the first three words must be the compiler's: adrp x1, add x0, x0, #0, lsl #12 and a plain branch are not. */
+	for (index = 0; index < 3; index++) {
+		static const uint32_t wrong[3] = { 0x90000001UL, 0x91400000UL, 0x14000000UL };
+
+		object = new_object();
+		text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+		zc_put_le(zc_obj_section_at(object, text)->data.data + 4U * index, wrong[index], 4);
+		link_one(&result, LK_OUTPUT_EXEC, object);
+		CHECK_I64(result.status, -1);
+		CHECK(contains(result.message, "a.o(.text+0x0): unrecognized TLS GD sequence\n"));
+		release(&result);
+		free_object(object);
+	}
+
+	/* A section that ends in the middle of the last word does not hold the sequence. */
+	object = new_object();
+	{
+		unsigned char bytes[15];
+
+		memset(bytes, 0, sizeof(bytes));
+		zc_put_le(bytes, GD_ADRP, 4);
+		zc_put_le(bytes + 4, GD_ADD, 4);
+		zc_put_le(bytes + 8, GD_BL, 4);
+		text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, bytes, sizeof(bytes));
+	}
+	add_symbol(object, "_start", ZC_STB_GLOBAL, ZC_STT_NOTYPE, text, 0);
+	tdata = make_tdata(object, 16, 16);
+	v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 8);
+	other = add_symbol(object, "__tls_get_addr", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_OBJ_UNDEF, 0);
+	add_reloc(object, text, 0, ZC_R_AARCH64_TLSGD_ADR_PAGE21, v, 0);
+	add_reloc(object, text, 4, ZC_R_AARCH64_TLSGD_ADD_LO12_NC, v, 0);
+	add_reloc(object, text, 8, ZC_R_AARCH64_CALL26, other, 0);
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "does not fit in the section"));
+	release(&result);
+	free_object(object);
+
+	/* A static executable cannot reach a thread-local name nothing defines. */
+	object = new_object();
+	text = make_gd_program(object, 16, 8, ZC_STV_DEFAULT, &v);
+	zc_obj_symbol_at(object, v)->section = ZC_OBJ_UNDEF;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "is not defined in this output"));
+	release(&result);
+	free_object(object);
+
+	/*
+	 * The word builders with registers and fields that differ from the case above, worked out from the encodings:
+	 * movz x2, #0xABCD, lsl #32 = 0xD2800000 | 2 << 21 | 0xABCD << 5 | 2 = 0xD2D579A2;
+	 * movk x3, #0x1234, lsl #16 = 0xF2800000 | 1 << 21 | 0x1234 << 5 | 3 = 0xF2A24683;
+	 * mrs x5, tpidr_el0 = 0xD53BD045; add x3, x4, x5 = 0x8B000000 | 5 << 16 | 4 << 5 | 3 = 0x8B050083;
+	 * adrp x7 of 0x12345 pages: immlo 1 (bits 30:29) and immhi 0x48D1 (bits 23:5) = 0xB0091A27, and of -1 page: all
+	 * ones, 0xF0FFFFE0; ldr x9, [x8, #0x7F8]: imm12 0xFF in bits 21:10 = 0xF943FD09.
+	 */
+	CHECK_U64(a64_word_movz(2, 0xABCD, 32), 0xD2D579A2UL);
+	CHECK_U64(a64_word_movk(3, 0x1234, 16), 0xF2A24683UL);
+	CHECK_U64(a64_word_mrs_tpidr(5), 0xD53BD045UL);
+	CHECK_U64(a64_word_add_reg(3, 4, 5), 0x8B050083UL);
+	CHECK_U64(a64_word_adrp(7, 0x12345000), 0xB0091A27UL);
+	CHECK_U64(a64_word_adrp(0, -0x1000), 0xF0FFFFE0UL);
+	CHECK_U64(a64_word_ldr_x_imm(9, 8, 0x7F8), 0xF943FD09UL);
 }
 
 /*
