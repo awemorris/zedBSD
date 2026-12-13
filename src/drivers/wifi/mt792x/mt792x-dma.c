@@ -654,6 +654,7 @@ dma_buffer_prepare(
 	size_t size,
 	size_t alignment)
 {
+	uint64_t end;
 	int error;
 
 	/* Frees a buffer of another size, which cannot be reused. */
@@ -674,8 +675,8 @@ dma_buffer_prepare(
 	}
 
 	/* Refuses memory the chip's 32-bit descriptors cannot address. */
-	if ((uint64_t)size > MT792X_DMA_LIMIT ||
-	    buffer->device_address > MT792X_DMA_LIMIT - (uint64_t)size) {
+	end = buffer->device_address + (uint64_t)size;
+	if (end > MT792X_DMA_LIMIT || end < buffer->device_address) {
 		kern_logf("mt792x: dma buffer at %llx size %u is above 4 GiB\n",
 			  (unsigned long long)buffer->device_address,
 			  (unsigned)size);
