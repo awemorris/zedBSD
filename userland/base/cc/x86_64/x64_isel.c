@@ -3894,16 +3894,10 @@ x64_lower_atomic_rmw(
 
 	size = ir_type_size(inst->type);
 
-	/* The result may be absent from the maps only for a result nobody asked for. */
-	if (inst->result != 0)
-		old_value = isel->vreg_map[inst->result];
-	else
-		old_value = x64_new_register(isel, X64_CLASS_GPR);
-
+	/* The result register holds the old value; nobody reads it when it has no use. */
+	old_value = isel->vreg_map[inst->result];
 	unused = 0;
-	if (inst->result == 0)
-		unused = 1;
-	else if (isel->use_count[inst->result] == 0)
+	if (isel->use_count[inst->result] == 0)
 		unused = 1;
 
 	value = x64_encodable_value(isel, &inst->a[1], inst->type);

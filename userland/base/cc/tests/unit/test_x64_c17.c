@@ -517,6 +517,22 @@ test_x64_tls_initial_exec(void)
 		"  v1 = globaladdr $e+16",
 		"  ret v1",
 		"}",
+		"func $h global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $e+4294967296",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected_far[] = {
+		"0: JMP b1",
+		"1: FS_BASE v0.8",
+		"1: MOV v1.8, [$e+0 gottpoff].8",
+		"1: ADD v0.8, v1.8",
+		"1: MOVABS v2.8, $4294967296",
+		"1: ADD v0.8, v2.8",
+		"1: MOV %rax.8, v0.8",
+		"1: RET mask=1",
 		NULL
 	};
 	static const char *const expected[] = {
@@ -541,6 +557,7 @@ test_x64_tls_initial_exec(void)
 
 	expect_function("initial exec", ir, "f", 0, expected);
 	expect_function("initial exec with an offset", ir, "g", 0, expected_offset);
+	expect_function("initial exec with a far offset", ir, "h", 0, expected_far);
 }
 
 /*
@@ -565,6 +582,21 @@ test_x64_tls_general_dynamic(void)
 		"  v1 = globaladdr $t+8",
 		"  ret v1",
 		"}",
+		"func $h global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $t+4294967296",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected_far[] = {
+		"0: JMP b1",
+		"1: TLS_GD $t tlsgd",
+		"1: MOV v0.8, %rax.8",
+		"1: MOVABS v1.8, $4294967296",
+		"1: ADD v0.8, v1.8",
+		"1: MOV %rax.8, v0.8",
+		"1: RET mask=1",
 		NULL
 	};
 	static const char *const expected[] = {
@@ -600,6 +632,7 @@ test_x64_tls_general_dynamic(void)
 
 	expect_function("general dynamic", ir, "f", 1, expected);
 	expect_function("general dynamic with an offset", ir, "g", 1, expected_offset);
+	expect_function("general dynamic with a far offset", ir, "h", 1, expected_far);
 
 	/* Compiles and assembles the module, then finds the 16-byte sequence in the code. */
 	fixture_parse(&fx, ir);
@@ -796,6 +829,28 @@ test_x64_atomic_rmw(void)
 		"  v1 = atomic.rmw.add.i64 [v1], v2 seq_cst",
 		"  ret v1",
 		"}",
+		"object $cell size 8 align 8 global zero",
+		"func $i global () -> i64 {",
+		"b0:",
+		"  v2 = globaladdr $cell",
+		"  v1 = atomic.rmw.and.i64 [v2], 3 seq_cst",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const first_register_expected[] = {
+		"0: JMP b1",
+		"1: MOV v1.8, [$cell+0 got].8",
+		"1: MOV %rax.8, [v1+0].8",
+		"1: JMP b2",
+		"2: MOV v2.8, %rax.8",
+		"2: AND v2.8, $3",
+		"2: LOCK_CMPXCHG %rax.8, v2.8, [v1+0].8",
+		"2: JCC NE, b2",
+		"2: JMP b3",
+		"3: MOV v0.8, %rax.8",
+		"3: MOV %rax.8, v0.8",
+		"3: RET mask=1",
 		NULL
 	};
 	static const char *const alias_expected[] = {
@@ -858,6 +913,7 @@ test_x64_atomic_rmw(void)
 	expect_function("rmw", ir, "f", 0, expected);
 	expect_function("rmw sizes", ir, "g", 0, sizes_expected);
 	expect_function("rmw result is the address", ir, "h", 0, alias_expected);
+	expect_function("rmw result in the first register", ir, "i", 0, first_register_expected);
 }
 
 /*
@@ -1034,6 +1090,7 @@ test_x64_classify_complex(void)
 	struct x64_classification classification;
 
 	/* A float pair is the eightbyte of two floats: one SSE class. */
+	memset(&classification, 0xA5, sizeof(classification));
 	x64_classify_agg(&float_complex, &classification);
 	CHECK_U64(classification.eightbyte_count, 1);
 	CHECK_U64(classification.classes[0], X64_CLASS_SSE);
@@ -1042,6 +1099,7 @@ test_x64_classify_complex(void)
 	CHECK_U64(classification.is_complex_x87, 0);
 
 	/* A double pair is two eightbytes, each SSE. */
+	memset(&classification, 0xA5, sizeof(classification));
 	x64_classify_agg(&double_complex, &classification);
 	CHECK_U64(classification.eightbyte_count, 2);
 	CHECK_U64(classification.classes[0], X64_CLASS_SSE);
@@ -1050,6 +1108,7 @@ test_x64_classify_complex(void)
 	CHECK_U64(classification.is_complex_x87, 0);
 
 	/* A long double pair is COMPLEX_X87: no eightbyte, not memory by class, flagged as the x87 pair. */
+	memset(&classification, 0xA5, sizeof(classification));
 	x64_classify_agg(&long_complex, &classification);
 	CHECK_U64(classification.is_complex_x87, 1);
 	CHECK_U64(classification.in_memory, 0);

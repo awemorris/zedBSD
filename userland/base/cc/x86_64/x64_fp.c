@@ -1407,8 +1407,6 @@ x64_fp_complex_call_result(
 	x64_fp_emit1(isel, X64_FSTP, part);
 
 	/* The imaginary part is now st(0), and goes to the second. */
-	part = *result;
 	part.u.mem.disp += X64_FP_COMPLEX_PART_OFFSET;
-	part.size = 10;
 	x64_fp_emit1(isel, X64_FSTP, part);
 }
