@@ -1838,6 +1838,300 @@ test_pointer_width_and_endian(void)
 }
 
 /*
+ * Writes a program that calls the runtime function name with one or two
+ * constant arguments and, when expected_bits is not NULL, returns 1 when the
+ * result has exactly those bits.
+ *
+ * An argument written "nan" is a NaN made by dividing zero by zero in the
+ * argument's type.  A floating result is stored and read back as the integer
+ * of the same size so that its bits can be compared.
+ */
+static void
+helper_text(
+	char *text,
+	const char *name,
+	const char *result_type,
+	const char *left_type,
+	const char *left_bits,
+	const char *right_type,
+	const char *right_bits,
+	const char *expected_bits)
+{
+	char prelude[512];
+	char arguments[128];
+	char tail[512];
+	const char *left_name;
+	const char *right_name;
+	const char *integer;
+	unsigned size;
+
+	/* A NaN argument reads the register that holds the quotient; any other reads its own constant. */
+	prelude[0] = '\0';
+	left_name = "v3";
+	if (strcmp(left_bits, "nan") == 0) {
+		left_name = "v11";
+		sprintf(prelude + strlen(prelude), "  v10 = const.%s 0x0\n  v11 = fdiv.%s v10, v10\n", left_type, left_type);
+	} else {
+		sprintf(prelude + strlen(prelude), "  v3 = const.%s %s\n", left_type, left_bits);
+	}
+
+	sprintf(arguments, "%s %s", left_type, left_name);
+	if (right_type != NULL) {
+		right_name = "v4";
+		if (strcmp(right_bits, "nan") == 0) {
+			right_name = "v11";
+			sprintf(prelude + strlen(prelude), "  v10 = const.%s 0x0\n  v11 = fdiv.%s v10, v10\n", right_type, right_type);
+		} else {
+			sprintf(prelude + strlen(prelude), "  v4 = const.%s %s\n", right_type, right_bits);
+		}
+
+		sprintf(arguments + strlen(arguments), ", %s %s", right_type, right_name);
+	}
+
+	/* A trap test has no expected bits and returns 0 when the call comes back. */
+	tail[0] = '\0';
+	if (expected_bits == NULL) {
+		sprintf(tail, "  ret 0\n");
+	} else if (result_type[0] == 'i') {
+		sprintf(tail, "  v2 = icmp.eq.%s v1, %s\n  ret v2\n", result_type, expected_bits);
+	} else {
+		integer = "i32";
+		size = 4;
+		if (strcmp(result_type, "f64") == 0) {
+			integer = "i64";
+			size = 8;
+		}
+
+		sprintf(tail, "  v90 = slotaddr s0\n  store.%s [v90+0], v1 align %u\n  v91 = load.%s [v90+0] align %u\n  v92 = icmp.eq.%s v91, %s\n  ret v92\n", result_type, size, integer, size, integer, expected_bits);
+	}
+
+	sprintf(text, "declare func $%s\nfunc $main global () -> i32 {\n  slot s0 size 16 align 16 taken\nb0:\n%s  v1 = call.%s $%s(%s)\n%s}\n", name, prelude, result_type, name, arguments, tail);
+}
+
+/*
+ * Checks that a call of a runtime function on a target returns the expected
+ * bits.
+ */
+static void
+check_helper(
+	const struct width_case *c,
+	const char *name,
+	const char *result_type,
+	const char *left_type,
+	const char *left_bits,
+	const char *right_type,
+	const char *right_bits,
+	const char *expected_bits)
+{
+	char text[TEXT_SIZE];
+	char label[160];
+
+	helper_text(text, name, result_type, left_type, left_bits, right_type, right_bits, expected_bits);
+	sprintf(label, "%s(%s, %s) expected %s", name, left_bits, right_bits == NULL ? "-" : right_bits, expected_bits);
+	expect_exit_on(c, label, text, 1);
+}
+
+/*
+ * Checks that a call of a runtime function on a target traps with the reason.
+ */
+static void
+check_helper_trap(
+	const struct width_case *c,
+	const char *name,
+	const char *result_type,
+	const char *left_type,
+	const char *left_bits,
+	const char *right_type,
+	const char *right_bits,
+	const char *reason)
+{
+	char text[TEXT_SIZE];
+	char label[160];
+
+	helper_text(text, name, result_type, left_type, left_bits, right_type, right_bits, NULL);
+	sprintf(label, "%s on %s traps: %s", name, c->name, reason);
+	expect_end(c->target, NULL, label, text, IR_INTERP_TRAP, reason);
+}
+
+/*
+ * Checks the comparison helpers of one format on a target: for each of the
+ * four pairs (1.0 and 2.0, 2.0 and 2.0, 2.0 and 1.0, a NaN and 1.0) the
+ * returned int.  An ordered pair gives -1, 0 or 1 (1 for any unequal pair
+ * for eq and ne); an unordered pair gives 1 for eq, ne, le and lt and -1 for
+ * ge and gt, so that the caller's test against 0 is false (true for ne).
+ */
+static void
+check_helper_compares(
+	const struct width_case *c,
+	const char *type,
+	const char *suffix,
+	const char *one,
+	const char *two)
+{
+	static const char *const names[] = { "eq", "ne", "ge", "gt", "le", "lt" };
+	static const char *const expected[6][4] = {
+		{ "1", "0", "1", "1" },
+		{ "1", "0", "1", "1" },
+		{ "0xffffffff", "0", "1", "0xffffffff" },
+		{ "0xffffffff", "0", "1", "0xffffffff" },
+		{ "0xffffffff", "0", "1", "1" },
+		{ "0xffffffff", "0", "1", "1" }
+	};
+	char name[32];
+	size_t index;
+
+	for (index = 0;
+	     index < ZC_COUNTOF(names);
+	     index++) {
+		sprintf(name, "__%s%s2", names[index], suffix);
+		check_helper(c, name, "i32", type, one, type, two, expected[index][0]);
+		check_helper(c, name, "i32", type, two, type, two, expected[index][1]);
+		check_helper(c, name, "i32", type, two, type, one, expected[index][2]);
+		check_helper(c, name, "i32", type, "nan", type, one, expected[index][3]);
+		check_helper(c, name, "i32", type, one, type, "nan", expected[index][3]);
+	}
+}
+
+/*
+ * Checks the runtime helpers the interpreter runs (64-bit integer
+ * arithmetic and software floating point) on the 32-bit and big endian
+ * targets and on x86_64.  The expected values are worked out by hand from the
+ * two's-complement rules and IEEE 754.
+ */
+static void
+test_runtime_helpers(void)
+{
+	static const struct width_case cases[] = {
+		{ &zc_target_x86_64, "x86_64", "i64", 8, 0 },
+		{ &zc_target_i386, "i386", "i32", 4, 0 },
+		{ &zc_target_ppc32, "ppc32", "i32", 4, 1 },
+		{ &zc_target_m68k, "m68k", "i32", 4, 1 },
+		{ &zc_target_ppc64, "ppc64", "i64", 8, 1 }
+	};
+	const struct width_case *c;
+	size_t index;
+
+	for (index = 0;
+	     index < ZC_COUNTOF(cases);
+	     index++) {
+		c = &cases[index];
+
+		/* Signed division truncates toward zero: -7 / 2 = -3, 7 / -2 = -3, -7 / -2 = 3, 2^32 / 3 = 0x55555555. */
+		check_helper(c, "__divdi3", "i64", "i64", "0xfffffffffffffff9", "i64", "2", "0xfffffffffffffffd");
+		check_helper(c, "__divdi3", "i64", "i64", "7", "i64", "0xfffffffffffffffe", "0xfffffffffffffffd");
+		check_helper(c, "__divdi3", "i64", "i64", "0xfffffffffffffff9", "i64", "0xfffffffffffffffe", "3");
+		check_helper(c, "__divdi3", "i64", "i64", "0x0000000100000000", "i64", "3", "0x0000000055555555");
+
+		/* Unsigned division: (2^64 - 1) / 16 = 0x0fff...f; (2^64 - 7) / 2 = 0x7fff...fc. */
+		check_helper(c, "__udivdi3", "i64", "i64", "0xffffffffffffffff", "i64", "16", "0x0fffffffffffffff");
+		check_helper(c, "__udivdi3", "i64", "i64", "0xfffffffffffffff9", "i64", "2", "0x7ffffffffffffffc");
+
+		/* The signed remainder has the sign of the dividend: -7 % 2 = -1, 7 % -2 = 1, -7 % -2 = -1. */
+		check_helper(c, "__moddi3", "i64", "i64", "0xfffffffffffffff9", "i64", "2", "0xffffffffffffffff");
+		check_helper(c, "__moddi3", "i64", "i64", "7", "i64", "0xfffffffffffffffe", "1");
+		check_helper(c, "__moddi3", "i64", "i64", "0xfffffffffffffff9", "i64", "0xfffffffffffffffe", "0xffffffffffffffff");
+
+		/* (2^64 - 1) mod 10 = 18446744073709551615 mod 10 = 5. */
+		check_helper(c, "__umoddi3", "i64", "i64", "0xffffffffffffffff", "i64", "10", "5");
+
+		/* Multiplication wraps at 64 bits: (2^32 + 1)^2 = 2^64 + 2^33 + 1, -3 * 7 = -21, (2^32 - 1)^2 = 0xfffffffe00000001. */
+		check_helper(c, "__muldi3", "i64", "i64", "0x0000000100000001", "i64", "0x0000000100000001", "0x0000000200000001");
+		check_helper(c, "__muldi3", "i64", "i64", "0xfffffffffffffffd", "i64", "7", "0xffffffffffffffeb");
+		check_helper(c, "__muldi3", "i64", "i64", "0x00000000ffffffff", "i64", "0x00000000ffffffff", "0xfffffffe00000001");
+
+		/* Shifts by 0, 4, 36 and 63 of a value whose halves differ. */
+		check_helper(c, "__ashldi3", "i64", "i64", "0x0123456789abcdef", "i32", "0", "0x0123456789abcdef");
+		check_helper(c, "__ashldi3", "i64", "i64", "0x0123456789abcdef", "i32", "4", "0x123456789abcdef0");
+		check_helper(c, "__ashldi3", "i64", "i64", "0x0123456789abcdef", "i32", "36", "0x9abcdef000000000");
+		check_helper(c, "__ashldi3", "i64", "i64", "0x0123456789abcdef", "i32", "63", "0x8000000000000000");
+		check_helper(c, "__lshrdi3", "i64", "i64", "0xfedcba9876543210", "i32", "4", "0x0fedcba987654321");
+		check_helper(c, "__lshrdi3", "i64", "i64", "0xfedcba9876543210", "i32", "36", "0x000000000fedcba9");
+		check_helper(c, "__lshrdi3", "i64", "i64", "0x8000000000000000", "i32", "63", "1");
+		check_helper(c, "__ashrdi3", "i64", "i64", "0xfedcba9876543210", "i32", "4", "0xffedcba987654321");
+		check_helper(c, "__ashrdi3", "i64", "i64", "0xfedcba9876543210", "i32", "36", "0xffffffffffedcba9");
+		check_helper(c, "__ashrdi3", "i64", "i64", "0x7edcba9876543210", "i32", "4", "0x07edcba987654321");
+		check_helper(c, "__ashrdi3", "i64", "i64", "0x8000000000000000", "i32", "63", "0xffffffffffffffff");
+
+		/* A zero divisor, the minimum divided by -1 and a count of 64 trap, as the instructions do. */
+		check_helper_trap(c, "__divdi3", "i64", "i64", "5", "i64", "0", "division by zero");
+		check_helper_trap(c, "__udivdi3", "i64", "i64", "5", "i64", "0", "division by zero");
+		check_helper_trap(c, "__moddi3", "i64", "i64", "5", "i64", "0", "division by zero");
+		check_helper_trap(c, "__umoddi3", "i64", "i64", "5", "i64", "0", "division by zero");
+		check_helper_trap(c, "__divdi3", "i64", "i64", "0x8000000000000000", "i64", "0xffffffffffffffff", "division overflow");
+		check_helper_trap(c, "__moddi3", "i64", "i64", "0x8000000000000000", "i64", "0xffffffffffffffff", "division overflow");
+		check_helper_trap(c, "__ashldi3", "i64", "i64", "1", "i32", "64", "shift count out of range");
+		check_helper_trap(c, "__lshrdi3", "i64", "i64", "1", "i32", "64", "shift count out of range");
+		check_helper_trap(c, "__ashrdi3", "i64", "i64", "1", "i32", "64", "shift count out of range");
+
+		/* Another result type than the helper's, and another argument type, are not the helper. */
+		check_helper_trap(c, "__divdi3", "i32", "i32", "6", "i32", "3", "bad call of runtime function");
+		check_helper_trap(c, "__ashldi3", "i64", "i64", "1", "i64", "1", "bad call of runtime function");
+		check_helper_trap(c, "__adddf3", "f64", "f64", "0x3ff0000000000000", NULL, NULL, "bad call of runtime function");
+
+		/* binary32 arithmetic: 1.0 + 2.0 = 3.0, 0.1f + 0.2f = 0x3e99999a, 3.0 - 2.0 = 1.0, 3.0 * 0.5 = 1.5, 1.0 / 3.0 = 0x3eaaaaab, 1.0 / 0 = +inf. */
+		check_helper(c, "__addsf3", "f32", "f32", "0x3f800000", "f32", "0x40000000", "0x40400000");
+		check_helper(c, "__addsf3", "f32", "f32", "0x3dcccccd", "f32", "0x3e4ccccd", "0x3e99999a");
+		check_helper(c, "__subsf3", "f32", "f32", "0x40400000", "f32", "0x40000000", "0x3f800000");
+		check_helper(c, "__mulsf3", "f32", "f32", "0x40400000", "f32", "0x3f000000", "0x3fc00000");
+		check_helper(c, "__divsf3", "f32", "f32", "0x3f800000", "f32", "0x40400000", "0x3eaaaaab");
+		check_helper(c, "__divsf3", "f32", "f32", "0x3f800000", "f32", "0x00000000", "0x7f800000");
+
+		/* binary64 arithmetic: 1.0 + 2.0 = 3.0, 3.0 - 1.0 = 2.0, 1.5 * 2.0 = 3.0, 1.0 / 3.0 = 0x3fd5555555555555, +-1.0 / 0 = +-inf. */
+		check_helper(c, "__adddf3", "f64", "f64", "0x3ff0000000000000", "f64", "0x4000000000000000", "0x4008000000000000");
+		check_helper(c, "__subdf3", "f64", "f64", "0x4008000000000000", "f64", "0x3ff0000000000000", "0x4000000000000000");
+		check_helper(c, "__muldf3", "f64", "f64", "0x3ff8000000000000", "f64", "0x4000000000000000", "0x4008000000000000");
+		check_helper(c, "__divdf3", "f64", "f64", "0x3ff0000000000000", "f64", "0x4008000000000000", "0x3fd5555555555555");
+		check_helper(c, "__divdf3", "f64", "f64", "0x3ff0000000000000", "f64", "0x0000000000000000", "0x7ff0000000000000");
+		check_helper(c, "__divdf3", "f64", "f64", "0xbff0000000000000", "f64", "0x0000000000000000", "0xfff0000000000000");
+
+		/* Format changes: 1.0f is 1.0, -inf stays -inf; 0.1 narrows to 0x3dcccccd, 2^128 overflows to +inf. */
+		check_helper(c, "__extendsfdf2", "f64", "f32", "0x3f800000", NULL, NULL, "0x3ff0000000000000");
+		check_helper(c, "__extendsfdf2", "f64", "f32", "0xff800000", NULL, NULL, "0xfff0000000000000");
+		check_helper(c, "__truncdfsf2", "f32", "f64", "0x3fb999999999999a", NULL, NULL, "0x3dcccccd");
+		check_helper(c, "__truncdfsf2", "f32", "f64", "0x47f0000000000000", NULL, NULL, "0x7f800000");
+
+		/* Signed integer to floating: -2 and 2^31 - 1 from 32 bits; -1, 2^24 + 1 (a tie, to even), 2^53 + 1 (a tie, to even) and -2^63 from 64 bits. */
+		check_helper(c, "__floatsisf", "f32", "i32", "0xfffffffe", NULL, NULL, "0xc0000000");
+		check_helper(c, "__floatsidf", "f64", "i32", "0xfffffffe", NULL, NULL, "0xc000000000000000");
+		check_helper(c, "__floatsidf", "f64", "i32", "0x7fffffff", NULL, NULL, "0x41dfffffffc00000");
+		check_helper(c, "__floatdisf", "f32", "i64", "0xffffffffffffffff", NULL, NULL, "0xbf800000");
+		check_helper(c, "__floatdisf", "f32", "i64", "16777217", NULL, NULL, "0x4b800000");
+		check_helper(c, "__floatdidf", "f64", "i64", "0xffffffffffffffff", NULL, NULL, "0xbff0000000000000");
+		check_helper(c, "__floatdidf", "f64", "i64", "0x0020000000000001", NULL, NULL, "0x4340000000000000");
+		check_helper(c, "__floatdidf", "f64", "i64", "0x8000000000000000", NULL, NULL, "0xc3e0000000000000");
+
+		/* Unsigned integer to floating: 2^32 - 1 from 32 bits (2^32 in binary32, exact in binary64); 2^64 - 1 from 64 bits (2^64 in both). */
+		check_helper(c, "__floatunsisf", "f32", "i32", "0xffffffff", NULL, NULL, "0x4f800000");
+		check_helper(c, "__floatunsidf", "f64", "i32", "0xffffffff", NULL, NULL, "0x41efffffffe00000");
+		check_helper(c, "__floatundisf", "f32", "i64", "0xffffffffffffffff", NULL, NULL, "0x5f800000");
+		check_helper(c, "__floatundidf", "f64", "i64", "0xffffffffffffffff", NULL, NULL, "0x43f0000000000000");
+
+		/* Floating to signed integer truncates toward zero: -2.5f and -2.9 give -2; 2^40 and -2^40 from 64 bits. */
+		check_helper(c, "__fixsfsi", "i32", "f32", "0xc0200000", NULL, NULL, "0xfffffffe");
+		check_helper(c, "__fixdfsi", "i32", "f64", "0xc007333333333333", NULL, NULL, "0xfffffffe");
+		check_helper(c, "__fixsfdi", "i64", "f32", "0x53800000", NULL, NULL, "0x0000010000000000");
+		check_helper(c, "__fixdfdi", "i64", "f64", "0x4270000000000000", NULL, NULL, "0x0000010000000000");
+		check_helper(c, "__fixdfdi", "i64", "f64", "0xc270000000000000", NULL, NULL, "0xffffff0000000000");
+
+		/* Floating to unsigned integer: 0.5f gives 0, 2^32 - 1 fits 32 bits, 2^63 fits 64 bits. */
+		check_helper(c, "__fixunssfsi", "i32", "f32", "0x3f000000", NULL, NULL, "0");
+		check_helper(c, "__fixunsdfsi", "i32", "f64", "0x41efffffffe00000", NULL, NULL, "0xffffffff");
+		check_helper(c, "__fixunssfdi", "i64", "f32", "0x5f000000", NULL, NULL, "0x8000000000000000");
+		check_helper(c, "__fixunsdfdi", "i64", "f64", "0x43e0000000000000", NULL, NULL, "0x8000000000000000");
+
+		/* A value outside the integer type, and a NaN, trap as the instructions do. */
+		check_helper_trap(c, "__fixdfsi", "i32", "f64", "0x41e0000000000000", NULL, NULL, "float to integer out of range");
+		check_helper_trap(c, "__fixsfsi", "i32", "f32", "nan", NULL, NULL, "float to integer out of range");
+		check_helper_trap(c, "__fixunssfsi", "i32", "f32", "0xbf800000", NULL, NULL, "float to integer out of range");
+		check_helper_trap(c, "__fixdfdi", "i64", "f64", "0x43e0000000000000", NULL, NULL, "float to integer out of range");
+
+		/* Comparisons of binary32 and binary64. */
+		check_helper_compares(c, "f32", "sf", "0x3f800000", "0x40000000");
+		check_helper_compares(c, "f64", "df", "0x3ff0000000000000", "0x4000000000000000");
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1864,6 +2158,7 @@ main(void)
 	test_stack_save_restore();
 	test_atomics_sequential();
 	test_pointer_width_and_endian();
+	test_runtime_helpers();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_interp");
