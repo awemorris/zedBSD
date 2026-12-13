@@ -10,7 +10,9 @@
  * the hardware scan of one channel, remain-on-channel for the join, the
  * channel switch of firmware without channel contexts, the channel domain
  * and the CLC power rules, and the scan-done, ROC and beacon-loss events.
- * Builders follow the common contract of mt792x-cmdfw.h.  Pure.
+ * Builders follow the common contract of mt792x-cmdfw.h.  Every connac3
+ * command here reports answer kind PAYLOAD: the answer is matched by its
+ * sequence number alone (mt792x-cmdfw.h, connac3 answers).  Pure.
  */
 
 #ifndef KERN_DRIVERS_MT792X_CMDSCAN_H
@@ -115,15 +117,18 @@ struct mt792x_channel_info {
  * information elements).  Answer NONE: completion is the scan-done event.
  *
  * Connac3: unified SCAN_REQ, {seq | (band_index << 7) (8 bits), bss_index,
- * 2 pad}, then the TLVs SCAN_REQ (type 1 and two probes when active, 0 and
- * 0 when passive; function split scan; dwell times 0), SSID (wildcard type
- * bit 0, no SSID entries), BSSID (broadcast), CHANNEL (type "specified",
- * one channel {band 1 for 2.4 GHz or 2 for 5 GHz, number}), MISC (no random
- * address); no IE TLV (as connac2).  Answered with the
- * unified result; completion is the unified scan-done event.
+ * le16 count of the TLVs that follow (the reference's TLV helper counts
+ * the TLVs in these two bytes; 5 for the TLVs below)}, then the TLVs
+ * SCAN_REQ (type 1 and two probes when active, 0 and 0 when passive;
+ * function split scan; dwell times 0), SSID (wildcard type bit 0, no SSID
+ * entries), BSSID (broadcast), CHANNEL (type "specified", one channel
+ * {band 1 for 2.4 GHz or 2 for 5 GHz, number}), MISC (no random address);
+ * no IE TLV (as connac2).  Answer kind PAYLOAD; completion is the unified
+ * scan-done event.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt7925/mcu.c (mt7925_mcu_hw_scan) and mt7925/mcu.h (struct scan_*_tlv).
+ * mt7925/mcu.c (mt7925_mcu_hw_scan), mt7925/mcu.h (struct scan_*_tlv)
+ * and mt76_connac_mcu.c (mt76_connac_mcu_add_nested_tlv).
  */
 int drv_mt792x_cmd_scan_build(enum mt792x_gen gen,
 	const struct mt792x_scan_request *request, uint8_t *out, size_t capacity,
@@ -131,8 +136,8 @@ int drv_mt792x_cmd_scan_build(enum mt792x_gen gen,
 
 /*
  * Cancels the scan seq.  No answer.  Connac3: unified SCAN_REQ, {seq, bss
- * index 0, 2 pad} then the cancel TLV {is_ext_channel 0}; answered with the
- * unified result.
+ * index 0, 2 pad (0: the reference builds this one without its TLV
+ * helper)} then the cancel TLV {is_ext_channel 0}; answer kind PAYLOAD.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_cancel_hw_scan).
@@ -160,8 +165,9 @@ int drv_mt792x_cmd_scan_done_parse(enum mt792x_gen gen, const uint8_t *payload,
 	size_t length, uint8_t *seq);
 
 /*
- * ROC acquire (type join) and abort: unified commands, answered with the
- * unified result; the grant itself is a later unsolicited event.
+ * ROC acquire (type join) and abort: unified commands (connac2 answer kind
+ * UNI_STATUS, connac3 PAYLOAD); the grant itself is a later unsolicited
+ * event.
  */
 int drv_mt792x_cmd_roc_build(enum mt792x_gen gen,
 	const struct mt792x_roc_request *request, uint8_t *out, size_t capacity,
@@ -208,7 +214,7 @@ int drv_mt792x_cmd_channel_build(enum mt792x_gen gen,
  * No answer.  Connac3: {alpha2 in 4 bytes, bw_2g 0, bw_5g 3, bw_6g 3, pad}
  * then the channel TLV (tag 2, length = 8 + 8 per channel) {n_2g, n_5g,
  * n_6g 0, pad} and the channels {le16 number, le16 pad, le32 flags}, 2.4
- * GHz first; answered with the unified result.
+ * GHz first; answer kind PAYLOAD.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_set_channel_domain).
@@ -234,9 +240,10 @@ int drv_mt792x_cmd_clc_build(enum mt792x_gen gen, uint8_t table_index,
  * plus the segment), then {version, pad, le16 segment_length,
  * table index, environment 1 (indoor), acpi_conf 0, pad, alpha2[2],
  * type[2], 64 reserved} and the segment bytes.  version is the table's
- * header byte 5 (struct mt792x_clc_table.version).  Answered with the
- * unified result.  EINVAL for NULL or a segment longer than fits
- * MT792X_MCU_PAYLOAD_MAX; connac2: ENOTSUP.
+ * header byte 5 (struct mt792x_clc_table.version).  Answer kind PAYLOAD.
+ * EINVAL for NULL or a segment longer than fits MT792X_MCU_PAYLOAD_MAX
+ * (the caller logs the segment length when it skips one); connac2:
+ * ENOTSUP.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (__mt7925_mcu_set_clc).
@@ -287,7 +294,7 @@ struct mt792x_power_limits {
  * .. 70 + 12i for i = 0..3 (the two bytes after each stay 127), 109..192
  * HE, 193..448 EHT).  At most MT792X_POWER_CHANNEL_MAX_CONNAC3
  * channels (EINVAL above); the caller splits a band into commands of 3 and
- * sets last on the final one.  Answered with the unified result.
+ * sets last on the final one.  Answer kind PAYLOAD.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_rate_txpower_band, mt7925_mcu_build_sku) and
