@@ -1105,7 +1105,8 @@ report_pointer_order(
 
 /*
  * Declares the function a call names without a declaration, as if
- * "extern int name();" stood in the innermost block (C90 6.3.2.2).
+ * "extern int name();" stood in the innermost block (C90 6.3.2.2), which
+ * the later standards no longer allow: the symbol is made, after an error.
  *
  * The function is the one entity of that name for the whole translation
  * unit, so a declaration of it elsewhere has to agree.
@@ -1143,8 +1144,10 @@ declare_implicit(
 		symbol->entity = entity;
 	}
 
-	/* -Wall asks for a warning about a call that has no declaration. */
-	if (ctx->options->warn_all != 0)
+	/* The later standards require a declaration before a call ([C99] 6.5.1 paragraph 2: an identifier is declared); the symbol is kept so one mistake is not reported again at every call. */
+	if (ctx->options->standard != FE_STD_C89)
+		zc_error(ctx->diag, &expr->loc, "implicit declaration of function '%s'", expr->name);
+	else if (ctx->options->warn_all != 0)
 		zc_warning(ctx->diag, &expr->loc, "implicit declaration of function '%s'", expr->name);
 
 	/* Succeeded: the function, declared in the innermost block. */
