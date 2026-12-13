@@ -1861,9 +1861,9 @@ drv_intel_wifi_assoc_legacy_step_next(
  * Reports the removal of the newest object of state, or STEP_NONE.
  *
  * Before the first queue is disabled, the station's queues are emptied: the
- * station drains, the two queues are flushed, the transport waits for them
- * to empty (before the station stops draining, iwifi_assoc_queue_prepare)
- * and the station stops draining.  A queue disabled while the firmware
+ * station drains, the two queues are flushed and the transport waits for
+ * them to empty (within the flush's exchange), and the station stops
+ * draining.  A queue disabled while the firmware
  * still holds its frames makes the firmware assert.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/

@@ -30,6 +30,15 @@
  * of EDCA).
  */
 #define INTEL_WIFI_ASSOC_COMMAND_TIMEOUT_US	1000000U
+
+/*
+ * The time of the older images' flush step: the command's own second and
+ * the two seconds the transport may wait for the flushed queues to empty.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (IWL_FLUSH_WAIT_MS).
+ */
+#define INTEL_WIFI_ASSOC_FLUSH_TIMEOUT_US	3000000U
 #define INTEL_WIFI_ASSOC_COMMAND_LIMIT		32U
 #define INTEL_WIFI_ASSOC_PAYLOAD_MAX		208U
 #define INTEL_WIFI_ASSOC_RESPONSE_MAX		16U
@@ -239,8 +248,8 @@ enum intel_wifi_assoc_phase {
  * it.  Steps 52 to 54 belong to the older images' rollback and empty the
  * two transmit queues before they are disabled: the station is told to
  * drain its frames, the firmware to flush the two queues, and, once the
- * transport has seen them empty (the queues_wait_empty operation), the
- * station to stop draining.  They create no object.
+ * transport has seen them empty (the exchange of the flush waits for it),
+ * the station to stop draining.  They create no object.
  */
 enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_NONE = 0,
@@ -458,8 +467,7 @@ struct intel_wifi_assoc_reply {
  * queues, and which queues the transport has started (queue_started) and
  * stopped again in the rollback (queue_stopped), one bit per queue: bit 0
  * the data queue, bit 1 the management queue.  flush_stage is how far the
- * rollback's emptying of the queues got (INTEL_WIFI_ASSOC_LEGACY_FLUSH_*),
- * and flush_waited is set once the transport was asked to wait for them.
+ * rollback's emptying of the queues got (INTEL_WIFI_ASSOC_LEGACY_FLUSH_*).
  */
 struct intel_wifi_assoc_legacy_session {
 	uint8_t phy_layout;
@@ -471,7 +479,6 @@ struct intel_wifi_assoc_legacy_session {
 	uint8_t queue_started;
 	uint8_t queue_stopped;
 	uint8_t flush_stage;
-	uint8_t flush_waited;
 };
 
 /*
@@ -526,19 +533,17 @@ struct intel_wifi_assoc_state {
  * under a live firmware is what the rollback's flush avoids.  Both return
  * INTEL_WIFI_ASSOC_OK on success.
  *
- * queues_wait_empty, optional (NULL waits for nothing), waits after the
- * rollback's flush until the transport has retired every frame of the two
- * transmit queues, or its own bound runs out.  INTEL_WIFI_ASSOC_OK and
- * INTEL_WIFI_ASSOC_TIMEOUT both let the rollback go on (queue_stop then
- * refuses a queue still holding frames); any other result fails the
- * rollback.
+ * For the older images' flush step, exchange also waits after the answer
+ * until the transport has retired every frame of the two transmit queues,
+ * or until the command's deadline is near; the step's deadline allows for
+ * that wait (INTEL_WIFI_ASSOC_FLUSH_TIMEOUT_US).  Queues still holding
+ * frames do not fail the exchange: queue_stop refuses them.
  */
 struct intel_wifi_assoc_ops {
 	uint64_t (*clock_us)(void *argument);
 	int (*exchange)(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
 	int (*queue_start)(void *argument, uint8_t queue, uint16_t *ssn);
 	int (*queue_stop)(void *argument, uint8_t queue);
-	int (*queues_wait_empty)(void *argument);
 };
 
 /* Zero-initialize state before first use; an IDLE rollback may be reused. */

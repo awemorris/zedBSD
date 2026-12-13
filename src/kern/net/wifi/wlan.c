@@ -4886,6 +4886,8 @@ station_wpa_keys_activate(
 {
 	struct wlan_station *station;
 	unsigned long enabled;
+	unsigned pairwise_changed;
+	unsigned group_index;
 	int error;
 
 	/* Refuses to activate keys the caller did not fully name. */
@@ -4895,6 +4897,8 @@ station_wpa_keys_activate(
 	    group_key_generation == 0U ||
 	    station->ops->keys_activate == NULL)
 		return EOPNOTSUPP;
+	pairwise_changed = 0U;
+	group_index = station->wpa2.pending_gtk_index;
 
 	/*
 	 * Releases what the reorder buffers hold before the pairwise key
@@ -4925,6 +4929,7 @@ station_wpa_keys_activate(
 			    pairwise_key_generation;
 			wlan_l2_replay_floor(&station->l2_rx, 0U, 0);
 			station->transmit_packet_number = 0U;
+			pairwise_changed = 1U;
 		}
 
 		/* Publishes the staged group key and the sequence it starts from. */
@@ -4940,6 +4945,12 @@ station_wpa_keys_activate(
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
+
+	/* Notes the renewed keys, which the access point's rekey asked for. */
+	if (station->device != NULL) {
+		kern_logf("wlan: %s: keys renewed (pairwise=%u group-index=%u)\n",
+		    station->device->name, pairwise_changed, group_index);
+	}
 
 	/* Succeeded. */
 	return 0;

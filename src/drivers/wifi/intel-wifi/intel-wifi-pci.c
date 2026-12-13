@@ -97,6 +97,9 @@
  * (IWL_FLUSH_WAIT_MS).
  */
 #define IWIFI_TX_FLUSH_WAIT_US 2000000U
+
+/* What the wait leaves of the flush command's time, for its answer. */
+#define IWIFI_TX_FLUSH_WAIT_MARGIN_US 200000U
 #define IWIFI_LIFECYCLE_JOIN_TICKS kern_ms_to_ticks(5000U)
 
 /*
@@ -881,7 +884,7 @@ static uint64_t iwifi_pci_assoc_clock_us(void *argument);
 static int iwifi_pci_assoc_exchange(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
 static int iwifi_pci_assoc_queue_start(void *argument, uint8_t queue, uint16_t *ssn);
 static int iwifi_pci_assoc_queue_stop(void *argument, uint8_t queue);
-static int iwifi_pci_assoc_queues_wait_empty(void *argument);
+static int iwifi_pci_assoc_queues_wait_empty(struct iwifi_pci_controller *controller, uint64_t command_deadline_us);
 static int iwifi_pci_assoc_rollback_run(struct iwifi_pci_controller *controller, uint64_t generation);
 static int iwifi_pci_tx_retire_unreported(struct iwifi_pci_controller *controller, const uint8_t *bytes, const struct intel_wifi_boot_received_event *received);
 static const struct intel_wifi_fw_api *iwifi_pci_running_api(const struct iwifi_pci_controller *controller);
@@ -1086,8 +1089,7 @@ static const struct intel_wifi_assoc_ops iwifi_assoc_ops = {
 	.clock_us = iwifi_pci_assoc_clock_us,
 	.exchange = iwifi_pci_assoc_exchange,
 	.queue_start = iwifi_pci_assoc_queue_start,
-	.queue_stop = iwifi_pci_assoc_queue_stop,
-	.queues_wait_empty = iwifi_pci_assoc_queues_wait_empty};
+	.queue_stop = iwifi_pci_assoc_queue_stop};
 
 /*
  * Registers the exact Intel Wi-Fi PCI transport driver.
@@ -7369,6 +7371,17 @@ iwifi_pci_assoc_exchange(
 		iwifi_pci_reports_discard(
 			controller, controller->data_report_completion,
 			sizeof(controller->data_report_completion));
+	} else if (command->step == INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH) {
+		/*
+		 * Waits for the flushed frames to come back.  Queues that are
+		 * not empty in time are left to the queue stop, which refuses
+		 * them; a dead firmware fails the exchange.
+		 */
+		result = iwifi_pci_assoc_queues_wait_empty(controller,
+							   command->deadline);
+		if (result != INTEL_WIFI_ASSOC_OK &&
+		    result != INTEL_WIFI_ASSOC_TIMEOUT)
+			return INTEL_WIFI_ASSOC_IO;
 	}
 
 	/* Succeeded: *reply holds the answer. */
@@ -7483,7 +7496,9 @@ iwifi_pci_assoc_queue_stop(
 /*
  * Waits after the rollback's flush until the transport has retired every
  * frame of the connection's two transmit queues, at most
- * IWIFI_TX_FLUSH_WAIT_US.
+ * IWIFI_TX_FLUSH_WAIT_US and no closer than IWIFI_TX_FLUSH_WAIT_MARGIN_US to
+ * the flush command's deadline (command_deadline_us, on the session's
+ * clock), so that the answer the wait follows is not taken as late.
  *
  * The flushed frames come back as transmit responses; each retires its frame
  * without a report (the connection's reports are forgotten).  A notification
@@ -7500,10 +7515,10 @@ iwifi_pci_assoc_queue_stop(
  */
 static int
 iwifi_pci_assoc_queues_wait_empty(
-	void *argument)
+	struct iwifi_pci_controller *controller,
+	uint64_t command_deadline_us)
 {
 	struct intel_wifi_boot_received_event received;
-	struct iwifi_pci_controller *controller;
 	struct intel_wifi_trans_gen1 *gen1;
 	struct intel_wifi_event decoded;
 	uint64_t deadline_us;
@@ -7515,19 +7530,20 @@ iwifi_pci_assoc_queues_wait_empty(
 	int tx_event;
 	int result;
 
-	/* Refuses a missing controller and a transport of another generation. */
-	controller = argument;
-	if (controller == NULL)
-		return INTEL_WIFI_ASSOC_INVALID;
+	/* Refuses a transport of another generation. */
 	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
 	if (gen1 == NULL)
 		return INTEL_WIFI_ASSOC_INVALID;
 
-	/* Bounds the wait. */
+	/* Bounds the wait by its own time and by the command's deadline. */
 	result = iwifi_pci_clock_us(controller, &now_us);
 	if (result != 0)
 		return INTEL_WIFI_ASSOC_IO;
 	deadline_us = now_us + IWIFI_TX_FLUSH_WAIT_US;
+	if (command_deadline_us < IWIFI_TX_FLUSH_WAIT_MARGIN_US)
+		deadline_us = now_us;
+	else if (deadline_us > command_deadline_us - IWIFI_TX_FLUSH_WAIT_MARGIN_US)
+		deadline_us = command_deadline_us - IWIFI_TX_FLUSH_WAIT_MARGIN_US;
 
 	/* Takes events until both queues are empty or the time runs out. */
 	for (;;) {
