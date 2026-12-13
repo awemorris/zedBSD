@@ -88,6 +88,9 @@ enum intel_wifi_tx_frame_class {
  * bit set, No Data subtype bit clear; a QoS Null is not one) then goes on
  * the management queue, its TID field unchanged, so the data queue carries
  * QoS data of TID 0 only.  The newer command ignores qos_link.
+ * yield is 1 for a data frame whose sender sends it again after a refusal
+ * (WLAN_RADIO_TX_YIELD): the data queue refuses it a few slots before it is
+ * full (INTEL_WIFI_TX_RING_YIELD_RESERVE).  The command builders ignore it.
  */
 struct intel_wifi_tx_request {
 	uint64_t connection_generation;
@@ -103,7 +106,8 @@ struct intel_wifi_tx_request {
 	uint8_t band_5ghz;
 	uint8_t firmware_rate;
 	uint8_t qos_link;
-	uint8_t reserved[3];
+	uint8_t yield;
+	uint8_t reserved[2];
 };
 
 /*
