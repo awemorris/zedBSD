@@ -463,8 +463,8 @@ test_ucn(void)
 	expect_text(&result, "\\uDFFF", 1, 0);
 
 	/* A value above 10FFFF is not allowed; 10FFFF is. */
-	run_standard(PP_STD_C99, "\\U00110000", &result);
-	expect_text(&result, "\\U00110000", 1, 0);
+	run_standard(PP_STD_C99, "\\U00110000x", &result);
+	expect_text(&result, "\\U00110000x", 1, 0);
 	run_standard(PP_STD_C99, "\\U0010FFFF", &result);
 	expect_text(&result, "\\U0010FFFF", 0, 0);
 
