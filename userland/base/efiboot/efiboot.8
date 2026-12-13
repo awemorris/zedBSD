@@ -12,6 +12,8 @@ efiboot \- list and edit the UEFI boot entries
 .br
 \fBefiboot\fR \fBnext\fR \fIXXXX\fR
 .br
+\fBefiboot\fR \fBnext\fR \fB\-d\fR
+.br
 \fBefiboot\fR \fBprune\fR [\fB\-l\fR \fIlabel\fR]
 .SH DESCRIPTION
 Read and write the firmware's boot variables through \fB/dev/system\fR: the entries \fBBoot\fR\fIXXXX\fR (each one a load option), \fBBootOrder\fR, \fBBootNext\fR and \fBBootCurrent\fR. A new entry points at a loader on a GPT partition by a short\-form hard\-drive device path, which the firmware expands to the disk that holds the partition. An entry whose partition is on no disk any more, left behind by an earlier installation, can be removed by its label with \fBprune\fR.
@@ -30,7 +32,10 @@ Delete the entry with this four\-digit hexadecimal number.
 Set the boot order.
 .TP
 \fBnext\fR \fIXXXX\fR
-Boot this entry once, at the next boot.
+Boot this entry once, at the next boot. The entry must exist and be active, and \fBBootNext\fR is read back after it is written; an error is reported when the firmware did not keep it.
+.TP
+\fBnext\fR \fB\-d\fR
+Delete \fBBootNext\fR, so that the next boot follows the boot order again.
 .TP
 \fBprune\fR [\fB\-l\fR \fIlabel\fR]
 Remove entries, with this label, whose partition no longer exists.

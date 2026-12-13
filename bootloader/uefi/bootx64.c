@@ -20,6 +20,7 @@
 #include "video.h"
 #include "logo.h"
 #include "memory-map.h"
+#include "runtime-map.h"
 #include "volume-discovery.h"
 #include "zedbsd-config.h"
 #include "root-config.h"
@@ -266,6 +267,7 @@ static EFI_STATUS allocate_kernel_at(EFI_BOOT_SERVICES *boot, EFI_PHYSICAL_ADDRE
 static EFI_STATUS place_kernel_at(struct loader_context *context, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS wanted, UINTN pages);
 static EFI_STATUS place_kernel(struct loader_context *context, struct zbl_elf64_plan *plan, const struct kernel_placement_policy *policy, EFI_PHYSICAL_ADDRESS *address, UINTN pages);
 static void give_runtime_addresses(const EFI_SYSTEM_TABLE *system, const uint8_t *map, UINTN map_size, UINTN descriptor_size, UINT32 descriptor_version, uint64_t low_base, struct zbl6_handoff_v8_uefi *handoff);
+static void report_runtime_plan(struct loader_context *context, const uint8_t *map, UINTN map_size, UINTN descriptor_size);
 static void build_bootstrap(uint64_t low_base, const struct zbl_elf64_plan *plan, const struct zbl6_framebuffer *framebuffer, const struct zbl_uefi_framebuffer_mapping *framebuffer_mapping, uint32_t boot_volume_serial, uint8_t partition_scheme, const struct kern_boot_parameter_record *parameters, const struct kern_boot_provenance *provenance);
 static int root_block_read(void *device_context, uint64_t block, uint32_t count, void *buffer);
 static void __attribute__((noreturn)) fail_root(struct loader_context *context, struct discovered_volume *discovered, const char *reason);
@@ -744,6 +746,9 @@ efi_main(
 				      kernel_address,
 				      kernel_pages);
 	}
+
+	/* Says now when the firmware's runtime ranges will not fit the kernel's window. */
+	report_runtime_plan(&context, (const uint8_t *)map, map_size, descriptor_size);
 
 	/* Reports the map and the meaning of the progress blocks. */
 	console_hex64(&context, "A64 MAPSZ ", map_size);
@@ -3225,7 +3230,7 @@ build_bootstrap(
  * descriptors are copied to the low block and given consecutive parts of
  * the window in map order.  When they do not fit the window or the copy,
  * or the firmware refuses the map, the handoff carries no runtime services
- * and the boot goes on without them.
+ * and says why in its status, and the boot goes on without them.
  */
 static void
 give_runtime_addresses(
@@ -3238,65 +3243,45 @@ give_runtime_addresses(
 	struct zbl6_handoff_v8_uefi *handoff)
 {
 	EFI_RUNTIME_SERVICES *runtime;
-	const EFI_MEMORY_DESCRIPTOR *descriptor;
-	EFI_MEMORY_DESCRIPTOR *copy;
+	enum zbl_uefi_runtime_result result;
 	uint8_t *copies;
-	UINTN offset;
 	UINTN copied_bytes;
-	uint64_t window_used;
+	uint64_t needed;
 	uint32_t count;
+	uint32_t detail;
+	uint32_t code;
 	EFI_STATUS status;
-
-	/* Refuses descriptors without the fields the window needs, or larger than the copy. */
-	if (descriptor_size < ZBL6_UEFI_MEMORY_DESCRIPTOR_MIN_SIZE ||
-	    descriptor_size > ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES ||
-	    (descriptor_size & 7U) != 0)
-		return;
+	char message[128];
 
 	/* Refuses a firmware whose runtime services cannot be moved. */
 	runtime = system->RuntimeServices;
-	if (runtime == 0 || runtime->SetVirtualAddressMap == 0)
+	if (runtime == 0 || runtime->SetVirtualAddressMap == 0) {
+		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_NO_SERVICES, 0);
+		debug_port("A64 UEFI RUNTIME SERVICES MISSING\n");
 		return;
+	}
 
 	/* Copies each runtime descriptor and gives it the next free part of the window. */
 	copies = (uint8_t *)(uintptr_t)(low_base + RUNTIME_DESCRIPTORS_OFFSET);
-	copied_bytes = 0;
-	window_used = 0;
-	count = 0;
-	for (offset = 0;
-	     offset + descriptor_size <= map_size;
-	     offset += descriptor_size) {
-		descriptor = (const void *)(map + offset);
-
-		/* Skips memory the firmware does not use at runtime, and empty ranges. */
-		if ((descriptor->Attribute & EFI_MEMORY_RUNTIME) == 0 ||
-		    descriptor->NumberOfPages == 0)
-			continue;
-
-		/* Leaves the services where they are when the range does not fit what is left of the window. */
-		if (descriptor->NumberOfPages > (ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE - window_used) / PAGE_SIZE) {
-			debug_port("A64 UEFI RUNTIME WINDOW FULL\n");
-			return;
-		}
-
-		/* Leaves them too when the copy would leave its place in the low block. */
-		if (descriptor_size > ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES - copied_bytes) {
-			debug_port("A64 UEFI RUNTIME MAP FULL\n");
-			return;
-		}
-
-		/* Copies the descriptor and names its place in the window. */
-		byte_copy(copies + copied_bytes, descriptor, descriptor_size);
-		copy = (void *)(copies + copied_bytes);
-		copy->VirtualStart = ZBL6_UEFI_RUNTIME_VIRTUAL_BASE + window_used;
-		window_used += descriptor->NumberOfPages * PAGE_SIZE;
-		copied_bytes += descriptor_size;
-		count++;
-	}
-
-	/* A firmware without runtime memory has nothing to move. */
-	if (count == 0)
+	result = zbl_uefi_runtime_plan(map,
+				       map_size,
+				       descriptor_size,
+				       copies,
+				       ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES,
+				       ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE,
+				       &count,
+				       &copied_bytes,
+				       &needed);
+	if (result != ZBL_UEFI_RUNTIME_OK) {
+		/* Names the reason, and for a window too small the MiB the ranges need. */
+		detail = 0;
+		if (result == ZBL_UEFI_RUNTIME_WINDOW)
+			detail = zbl_uefi_runtime_mib(needed);
+		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE((uint32_t)result, detail);
+		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
+		debug_port(message);
 		return;
+	}
 
 	/* Moves the runtime services; after a refusal the kernel does not call them. */
 	status = runtime->SetVirtualAddressMap(copied_bytes,
@@ -3304,7 +3289,10 @@ give_runtime_addresses(
 					       descriptor_version,
 					       (EFI_MEMORY_DESCRIPTOR *)copies);
 	if (status != EFI_SUCCESS) {
-		debug_port("A64 UEFI RUNTIME MAP REFUSED\n");
+		code = ZBL6_UEFI_RUNTIME_STATUS_REFUSED;
+		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(code, (uint32_t)(status & 0xffffffU));
+		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
+		debug_port(message);
 		return;
 	}
 
@@ -3317,6 +3305,47 @@ give_runtime_addresses(
 
 	/* Tells the HAL the runtime part of the handoff is filled. */
 	handoff->prefix.common.common.flags |= ZBL6_HANDOFF_FLAG_UEFI_RUNTIME;
+}
+
+/*
+ * Plans the runtime window on a snapshot of the memory map, and says on
+ * the console when the firmware's runtime ranges will not fit.
+ *
+ * The final map, taken at ExitBootServices, decides; this is the one
+ * moment the reason can still be shown.
+ */
+static void
+report_runtime_plan(
+	struct loader_context *context,
+	const uint8_t *map,
+	UINTN map_size,
+	UINTN descriptor_size)
+{
+	enum zbl_uefi_runtime_result result;
+	uint64_t needed;
+	UINTN copied_bytes;
+	uint32_t count;
+	uint32_t status;
+	char message[128];
+
+	/* Plans the window without copying anything. */
+	result = zbl_uefi_runtime_plan(map,
+				       map_size,
+				       descriptor_size,
+				       0,
+				       0,
+				       ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE,
+				       &count,
+				       &copied_bytes,
+				       &needed);
+	if (result == ZBL_UEFI_RUNTIME_OK)
+		return;
+
+	/* Says why the services would stay where they are. */
+	status = ZBL6_UEFI_RUNTIME_STATUS_MAKE((uint32_t)result,
+					       result == ZBL_UEFI_RUNTIME_WINDOW ? zbl_uefi_runtime_mib(needed) : 0U);
+	(void)zbl_uefi_runtime_message(status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
+	console_ascii(context, message);
 }
 
 /*

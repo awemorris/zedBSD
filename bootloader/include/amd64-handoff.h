@@ -138,14 +138,43 @@
 
 /*
  * The kernel window the UEFI loader gives the firmware's runtime services
- * with SetVirtualAddressMap, and the HAL maps them in: one kernel PDPT slot
- * below the device window, of which the first 64 MiB are used.
+ * with SetVirtualAddressMap, and the HAL maps them in: the whole of one
+ * kernel PDPT slot below the device window, 1 GiB.
+ *
+ * Values referenced: UEFI Specification 2.10, 7.2 (GetMemoryMap: a firmware
+ * marks every range it keeps using at runtime, device ranges such as the
+ * PCIe configuration space and the flash among them, with the runtime
+ * attribute, and SetVirtualAddressMap, 8.4, takes all of them) and Linux 7.2
+ * arch/x86/platform/efi/efi.c should_map_region(), which maps every range
+ * that carries the attribute.  A client firmware reports its 256 MiB PCIe
+ * configuration space this way, so the window must hold the sum of all such
+ * ranges, which is well over what the runtime code and data need.
  */
 #define ZBL6_UEFI_RUNTIME_VIRTUAL_BASE		0xfffffffe80000000ULL
-#define ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE		0x0000000004000000ULL
+#define ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE		0x0000000040000000ULL
 
 /* The most bytes of runtime memory descriptors the version-eight handoff carries. */
 #define ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES		8192U
+
+/*
+ * Why the loader left the firmware's runtime services where they were, as
+ * the low eight bits of the runtime part's status.  The upper 24 bits are
+ * what the reason adds: the MiB of window the runtime ranges need (window
+ * too small) or the low 24 bits of the firmware's status (the firmware
+ * refused SetVirtualAddressMap).  A status of zero means the services
+ * were moved.
+ */
+#define ZBL6_UEFI_RUNTIME_STATUS_DESCRIPTOR_SIZE	1U
+#define ZBL6_UEFI_RUNTIME_STATUS_NO_SERVICES		2U
+#define ZBL6_UEFI_RUNTIME_STATUS_WINDOW			3U
+#define ZBL6_UEFI_RUNTIME_STATUS_COPY			4U
+#define ZBL6_UEFI_RUNTIME_STATUS_NO_RANGES		5U
+#define ZBL6_UEFI_RUNTIME_STATUS_REFUSED		6U
+#define ZBL6_UEFI_RUNTIME_STATUS_ARGUMENT		7U
+#define ZBL6_UEFI_RUNTIME_STATUS_MAKE(code, detail) \
+	(((uint32_t)(code) & 0xffU) | (((uint32_t)(detail) & 0xffffffU) << 8))
+#define ZBL6_UEFI_RUNTIME_STATUS_CODE(status)	((uint32_t)(status) & 0xffU)
+#define ZBL6_UEFI_RUNTIME_STATUS_DETAIL(status)	((uint32_t)(status) >> 8)
 
 /* The smallest UEFI memory descriptor: type, pad, physical, virtual, pages and attribute. */
 #define ZBL6_UEFI_MEMORY_DESCRIPTOR_MIN_SIZE	40U
@@ -351,8 +380,9 @@ struct zbl6_handoff_v7_uefi {
  * descriptors the physical address of a copy of the firmware's memory
  * descriptors that carry the runtime attribute, each descriptor_size bytes
  * long, with VirtualStart set inside the runtime window.  Every field is
- * zero, and the runtime flag clear, when the firmware's runtime services
- * were not moved into the window.
+ * zero but status, and the runtime flag clear, when the firmware's
+ * runtime services were not moved into the window; status then says why
+ * (ZBL6_UEFI_RUNTIME_STATUS_*), and is zero when they were moved.
  */
 struct zbl6_uefi_runtime_handoff {
 	uint64_t system_table;
@@ -360,7 +390,7 @@ struct zbl6_uefi_runtime_handoff {
 	uint32_t descriptor_count;
 	uint32_t descriptor_size;
 	uint32_t descriptor_version;
-	uint32_t reserved;
+	uint32_t status;
 } __attribute__((packed));
 
 /*
