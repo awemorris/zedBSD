@@ -3708,49 +3708,64 @@ test_lower_floating_operations(void)
 	fixture_close(&fx);
 }
 
-/* The IR operations the instruction selection leaves to a later lowering, and the lowering that does them. */
-struct excluded_operation {
-	enum ir_op op;
-	const char *owner;
-};
+/* Checks lower c17 operations: the stack save and restore and the atomics are lowered with the rest, so that every IR operation has a lowering test. */
+static void
+test_lower_c17_operations(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i32 v2) -> i32 {",
+		"b0:",
+		"  v3 = stacksave",
+		"  stackrestore v3",
+		"  v4 = atomic.load.i32 [v1] seq_cst",
+		"  atomic.store.i32 [v1], v2 relaxed",
+		"  v5 = atomic.rmw.add.i32 [v1], v2 seq_cst",
+		"  v6 = cmpxchg.i32 [v1], [v1], v2 seq_cst seq_cst",
+		"  fence seq_cst",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: MOV v1.4, %rsi.4",
+		"0: JMP b1",
+		"1: MOV v2.8, %rsp.8",
+		"1: MOV %rsp.8, v2.8",
+		"1: MOV v3.4, [v0+0].4",
+		"1: MOV [v0+0].4, v1.4",
+		"1: MOV v4.4, v1.4",
+		"1: LOCK_XADD v4.4, [v0+0].4",
+		"1: MOV %rax.4, [v0+0].4",
+		"1: LOCK_CMPXCHG %rax.4, v1.4, [v0+0].4",
+		"1: SETCC v6.1, E",
+		"1: JCC E, b3",
+		"1: JMP b2",
+		"2: MOV [v0+0].4, %rax.4",
+		"2: JMP b3",
+		"3: MOVZX v5.4, v6.1",
+		"3: MFENCE",
+		"3: MOV %rax.4, v3.4",
+		"3: RET mask=1",
+		NULL
+	};
 
-static const struct excluded_operation excluded_operations[] = {
-	{ IR_ATOMIC_LOAD, "atomics" }, { IR_ATOMIC_STORE, "atomics" }, { IR_ATOMIC_RMW, "atomics" },
-	{ IR_CMPXCHG, "atomics" }, { IR_FENCE, "atomics" },
-	{ IR_STACKSAVE, "variable-length arrays" }, { IR_STACKRESTORE, "variable-length arrays" }
-};
+	expect_function("c17 operations", ir, "f", -1, expected);
+}
 
-/* Checks every ir opcode covered: every IR operation has a lowering test, except the listed ones, each of which names the lowering that does it. */
+/* Checks every ir opcode covered: every IR operation has a lowering test. */
 static void
 test_every_ir_opcode_covered(void)
 {
-	unsigned char excluded[IR_UNREACHABLE + 1];
-	unsigned number;
 	unsigned op;
 
-	memset(excluded, 0, sizeof(excluded));
-
-	/* Each excluded operation names the lowering that does it, is listed once, and was not lowered by any test (it would have stopped at the unwritten body). */
-	for (number = 0;
-	     number < sizeof(excluded_operations) / sizeof(excluded_operations[0]);
-	     number++) {
-		CHECK(excluded_operations[number].owner != NULL);
-		CHECK(excluded_operations[number].owner[0] != '\0');
-		CHECK_U64(excluded[excluded_operations[number].op], 0);
-		excluded[excluded_operations[number].op] = 1;
-		CHECK_U64(covered_operations[excluded_operations[number].op], 0);
-	}
-
-	/* The thread-local address (IR_GLOBALADDR of a thread_local symbol, left to the thread-local storage lowering) is the one excluded form of an operation that is covered otherwise. */
+	/* The thread-local address (IR_GLOBALADDR of a thread_local symbol) is lowered by the models of the thread-local storage, tested apart. */
 	CHECK_U64(covered_operations[IR_GLOBALADDR], 1);
 
-	/* Every other operation was lowered by some test above. */
+	/* Every operation was lowered by some test above. */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
-		if (excluded[op])
-			continue;
-
 		if (!covered_operations[op])
 			printf("  no lowering test for %s\n", ir_op_name((enum ir_op)op));
 
@@ -3805,6 +3820,7 @@ main(void)
 	test_register_classes();
 	test_lower_allocates_with_target_tables();
 	test_lower_floating_operations();
+	test_lower_c17_operations();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
