@@ -445,7 +445,8 @@ test_designated_struct(void)
 		{ "struct { int quot, rem; } answer = { .quot = 2, .rem = -1 };\n", "answer", 8, { { 0, 4, 2 }, { 4, 4, 0xffffffffUL } } },
 		{ "struct { int x, y, z; } s = { .y = 5, 6 };\n", "s", 12, { { 4, 4, 5 }, { 8, 4, 6 } } },
 		{ "struct { char c; int i; short h; } t = { .h = 7, .c = 1 };\n", "t", 12, { { 0, 1, 1 }, { 8, 2, 7 } } },
-		{ "struct { int a:3; int b:5; } u = { .b = 9 };\n", "u", 4, { { 0, 4, 9 << 3 } } }
+		{ "struct { int a:3; int b:5; } u = { .b = 9 };\n", "u", 4, { { 0, 4, 9 << 3 } } },
+		{ "struct { int a:3; int b:5; int c; } v = { .a = 1, .c = 9, .b = 2, .a = 4 };\n", "v", 8, { { 0, 4, 4 | (2 << 3) }, { 4, 4, 9 } } }
 	};
 
 	check_images(cases, ZC_COUNTOF(cases));
@@ -529,17 +530,18 @@ test_designated_union(void)
 		{ "union { int i; double d; } u = { .d = 2.5 };\n", "u", 8, { { 0, 8, ((uint64_t)0x40040000UL << 32) } } },
 		{ "union { int i; double d; } v = { .d = 2.5, .i = 1 };\n", "v", 8, { { 0, 4, 1 } } },
 		{ "union { int i; double d; } w[2] = { [1].d = 2.5, [1].i = 7 };\n", "w", 16, { { 8, 4, 7 } } },
-		{ "struct { int k; union { char c; int i; } u; } s = { .u.c = 3, .u.i = 5, 9 };\n", "s", 8, { { 4, 4, 5 } } }
+		{ "struct { int k; union { char c; int i; } u; } s = { .u.c = 3, .u.i = 5 };\n", "s", 8, { { 4, 4, 5 } } },
+		{ "union { double d; int a:3; } b = { .d = 2.5, .a = 1 };\n", "b", 8, { { 0, 4, 1 } } }
 	};
 	struct fe_test_unit unit;
 	const struct fe_init *init;
 	int status;
 
-	/* The union's member chosen again leaves one store, of the last member. */
-	check_images(cases, 3);
+	/* The union's member chosen again leaves one store, of the last member, also when that member is a bit-field. */
+	check_images(cases, ZC_COUNTOF(cases));
 
-	/* The union in a structure: the member chosen again replaces the old one, and a following initializer has no member left. */
-	CHECK_U64(count_errors(cases[3].source, FE_STD_C99), 1);
+	/* The union is the last member of its structure, so an initializer after the designated one has no member left. */
+	CHECK_U64(count_errors("struct { int k; union { char c; int i; } u; } s = { .u.c = 3, .u.i = 5, 9 };\n", FE_STD_C99), 1);
 
 	/* In an automatic object only the store of the last member is left. */
 	status = open_standard(&unit, "void f(void) { union { int i; double d; } v = { .d = 2.5, .i = 1 }; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
@@ -823,6 +825,10 @@ test_compound_literal_errors(void)
 
 	/* An excess element is an error as in any initializer. */
 	CHECK_U64(count_errors("int f(void) { int *p = (int[2]){ 1, 2, 3 }; return *p; }\n", FE_STD_C99), 1);
+
+	/* The syntax-only mode reads the list over, with any suffixes after it. */
+	errors = count_errors_with("int f(void) { return ((int[]){ 1, 2 })[1] + sizeof (int[]){ 3 }; }\n", FE_STD_C99, FE_TEST_SYNTAX_ONLY, NULL, NULL, NULL);
+	CHECK_U64(errors, 0);
 
 	/* C90 reads the brace after the cast as an expression that is missing. */
 	CHECK_U64(count_errors("int f(void) { int a = (int){ 1 }; return a; }\n", FE_STD_C89), 1);

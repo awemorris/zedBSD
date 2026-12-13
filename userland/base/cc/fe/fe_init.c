@@ -8,10 +8,14 @@
 /*
  * Initializers (C90 6.5.7): brace elision, string literals for character
  * arrays, unions, bit-fields, the zero rest of an aggregate, and the static
- * data image with pointer relocations.
+ * data image with pointer relocations.  Designations (C99 6.7.8) choose the
+ * element or member an initializer is for.
  *
  * An initializer is flattened into scalar stores in offset order, which
- * serves both the static image and the stores of an automatic object.
+ * serves both the static image and the stores of an automatic object.  A
+ * designation that names a subobject again drops the stores written for it
+ * before, so the flattened stores never hold two values for one byte, except
+ * where a later store of the same size follows an earlier one in list order.
  */
 
 #include <string.h>
@@ -1490,6 +1494,7 @@ parse_designation(
 	int is_bracket;
 	int is_dot;
 	int is_signed;
+	int is_negative;
 	int status;
 
 	used = 0;
@@ -1535,9 +1540,14 @@ parse_designation(
 		if (status == 0)
 			return -1;
 
+		/* The sign bit of a signed type that is set makes the index negative. */
 		is_signed = fe_type_is_signed(ctx, expr->type);
 		size = fe_type_size(ctx, expr->type, &loc);
-		if (is_signed != 0 && size >= 1 && size <= 8 && ((index >> (size * 8 - 1)) & 1) != 0) {
+		is_negative = 0;
+		if (is_signed != 0 && size >= 1 && size <= 8)
+			is_negative = (int)((index >> (size * 8 - 1)) & 1);
+
+		if (is_negative != 0) {
 			zc_error(ctx->diag, &loc, "the array designator is negative");
 			return -1;
 		}
@@ -1644,6 +1654,7 @@ resolve_designator(
 {
 	const struct fe_record *record;
 	const struct fe_member *member;
+	const struct fe_member *found;
 	unsigned at;
 	int different;
 
@@ -1690,7 +1701,8 @@ resolve_designator(
 		if (member->is_anonymous == 0 || member->type->record == NULL)
 			continue;
 
-		if (fe_record_find_member(member->type->record, step->member, NULL) != NULL) {
+		found = fe_record_find_member(member->type->record, step->member, NULL);
+		if (found != NULL) {
 			*position = at;
 			*through = 1;
 			return 0;

@@ -1400,6 +1400,15 @@ parse_compound_literal(
 		return node;
 	}
 
+	/* The syntax-only mode has no typing, so the list is read over and kept as a node with no object. */
+	if (ctx->options->syntax_only != 0) {
+		skip_braces(ctx);
+		node = fe_expr_new(ctx, FE_E_COMPOUND_LITERAL, loc);
+		node->type_operand = type;
+		node = parse_postfix_tail(ctx, node);
+		return node;
+	}
+
 	/* The initializer, with the constant rules of static storage outside every function. */
 	is_static = 0;
 	if (ctx->function == NULL)
