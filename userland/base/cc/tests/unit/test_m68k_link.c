@@ -291,10 +291,11 @@ test_static_link(void)
 	 *  15  R_68K_PC8   _start            = 0x40401000 - 0x4040100f            = -15
 	 *  16  R_68K_PC16  _start            = 0x40401000 - 0x40401010            = -16
 	 *  18  R_68K_NONE  _start            = nothing written
+	 *  20  R_68K_32    abs32             = 0x12345678, the last four bytes of the section
 	 */
 	static const unsigned char expected[TEXT_SIZE] = {
 		0x12, 0x34, 0x56, 0x88, 0xff, 0xff, 0xff, 0xf8, 0xc0, 0x0f, 0xef, 0xf4, 0x12, 0x35, 0xff, 0xf1,
-		0xff, 0xf0, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa
+		0xff, 0xf0, 0xaa, 0xaa, 0x12, 0x34, 0x56, 0x78
 	};
 	struct zc_obj *object;
 	struct zc_diag diag;
@@ -320,6 +321,7 @@ test_static_link(void)
 	zc_obj_add_reloc(object, text_index, 15, ZC_R_68K_PC8, start, 0);
 	zc_obj_add_reloc(object, text_index, 16, ZC_R_68K_PC16, start, 0);
 	zc_obj_add_reloc(object, text_index, 18, ZC_R_68K_NONE, start, 0);
+	zc_obj_add_reloc(object, text_index, 20, ZC_R_68K_32, abs32, 0);
 
 	/* The link of a static executable. */
 	log = tmpfile();
