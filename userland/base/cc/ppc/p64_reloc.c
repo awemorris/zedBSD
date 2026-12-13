@@ -1001,11 +1001,11 @@ p64_find_sibling(
 }
 
 /*
- * Checks the call of a thread-local sequence and consumes the relocation of its call.
+ * Checks the call of a thread-local sequence.
  *
  * The call is "bl __tls_get_addr" at the place of the relocation, followed by the nop that stands for the
- * restore of the TOC pointer; the sequence is rewritten without the call, so the call's relocation is not made.
- * Returns 0, or -1 after a diagnostic.
+ * restore of the TOC pointer; the sequence is rewritten without the call, so the call's own relocation (the
+ * REL24, which consumes itself in p64_lk_scan) is not made.  Returns 0, or -1 after a diagnostic.
  */
 static int
 p64_tls_call_scan(
@@ -1044,8 +1044,7 @@ p64_tls_call_scan(
 	if (strcmp(name, P64_TLS_GET_ADDR) != 0)
 		return lk_reloc_error(ctx, site, "unrecognized TLS sequence: the call is not to " P64_TLS_GET_ADDR);
 
-	/* The call is not made. */
-	lk_reloc_consume(ctx, site->section, index);
+	/* The call itself is not made: its own relocation consumes itself when the core scans it, before or after this one. */
 	return 0;
 }
 
@@ -1188,7 +1187,7 @@ p64_write_half(
  * Checks one thread-local relocation of a static executable and finds what the sequence around it needs.
  *
  * Every access becomes local-exec, so nothing is reserved in the table; the scan checks that each instruction the
- * rewrite replaces is the one the compiler writes, and consumes the relocation of a call that goes away.
+ * rewrite replaces is the one the compiler writes.
  * Returns 0, or -1 after a diagnostic.
  */
 static int
@@ -1422,7 +1421,7 @@ p64_lk_scan(
 		return status;
 	}
 
-	/* The branch of a thread-local sequence is not made: the sequence's own relocation consumes it, or this one does when it comes first. */
+	/* The branch that is the call of a thread-local sequence is not made, whichever of the pair of relocations of the call the core scans first. */
 	if (site->reloc->type == ZC_R_PPC64_REL24 && p64_find_sibling(site, &partner) != 0) {
 		lk_reloc_consume(ctx, site->section, site->reloc_index);
 		return 0;
