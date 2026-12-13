@@ -366,14 +366,15 @@ drv_xe_gfx_surface_write(
 			state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
 
 			/*
-			 * The one-byte and two-byte colours of an NV12 plane take the
-			 * alignment of an uncompressed Tile4 surface: 32 bytes across.
+			 * The one-byte and two-byte colours (an NV12 plane, in the
+			 * format a copy moves it in too) take the alignment of an
+			 * uncompressed Tile4 surface: 32 bytes across.
 			 *
 			 * Values referenced: Mesa 25.0.7 src/intel/isl/isl_gfx20.c
 			 * (isl_gfx20_choose_image_alignment_el: the 8 and 16 bits a texel,
 			 * not lossless-compressed, tiled).
 			 */
-			if (surface->format == VK_FORMAT_R8_UNORM || surface->format == VK_FORMAT_R8G8_UNORM) {
+			if (texel_bytes <= 2U) {
 				state.halign = XE2_HALIGN_32;
 				state.valign = XE2_VALIGN_4;
 			}
