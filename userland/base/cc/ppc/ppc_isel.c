@@ -33,7 +33,7 @@
  *   LOAD d, mem              STORE mem, s            (the access size is the mem's)
  *   ADDI d, mem              the address of a frame slot or of base + disp
  *   BL symbol, packed        BCTRL packed            packed = argument GPRs | argument FPRs << 4
- *   BLR mask                 mask = r3 (1) | r4 (2) | f1 (4) are read by the return
+ *   BLR mask                 mask = r3 (1) | r4 (2) | f1 (4) | f2 (8) | ... | f8 (512) are read by the return
  *   JMP_TABLE index, table   followed by one JT_TARGET block for each entry
  * The immediate of LI, LIS, ADDI, ADDIS, SUBFIC, MULLI and CMPI is signed
  * 16 bits; that of ORI, ORIS, XORI, XORIS, ANDI_DOT and CMPLI is unsigned
@@ -124,10 +124,10 @@ static const cg_reg ppc_fpr_arguments[13] = {
 static cg_reg ppc_call_uses[2][9][14][23];
 
 /*
- * The implicit uses of a return, by the mask of r3 (1), r4 (2) and f1 (4),
- * each terminated.  Filled once by ppc_init_tables.
+ * The implicit uses of a return, by the mask of r3 (1), r4 (2) and f1 to f8
+ * (4 << 0 to 4 << 7), each terminated.  Filled once by ppc_init_tables.
  */
-static cg_reg ppc_return_uses[8][4];
+static cg_reg ppc_return_uses[1024][11];
 
 /*
  * Whether ppc_init_tables has filled the two tables above.  They depend on
@@ -451,7 +451,7 @@ ppc_operand_info(
 
 	case PPC_BLR:
 		/* The result registers named by the mask are read by the return. */
-		info->implicit_uses = ppc_return_uses[(unsigned)inst->op[0].u.imm & 7U];
+		info->implicit_uses = ppc_return_uses[(unsigned)inst->op[0].u.imm & 1023U];
 		info->is_terminator = 1;
 		break;
 
@@ -836,7 +836,7 @@ ppc_init_tables(void)
 
 	/* A return reads the result registers its mask names. */
 	for (mask = 0;
-	     mask < 8;
+	     mask < 1024;
 	     mask++) {
 		count = 0;
 		if ((mask & 1U) != 0) {
@@ -849,9 +849,13 @@ ppc_init_tables(void)
 			count++;
 		}
 
-		if ((mask & 4U) != 0) {
-			ppc_return_uses[mask][count] = PPC_F1;
-			count++;
+		for (number = 0;
+		     number < 8;
+		     number++) {
+			if ((mask & (4U << number)) != 0) {
+				ppc_return_uses[mask][count] = PPC_F1 + number;
+				count++;
+			}
 		}
 
 		ppc_return_uses[mask][count] = CG_REG_NONE;
