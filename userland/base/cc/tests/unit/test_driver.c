@@ -1625,6 +1625,738 @@ link_line(
 	return status;
 }
 
+/* Parses and finishes line; the target and the features must be the expected ones, with no error. */
+static void
+expect_features(
+	const char *line,
+	const struct zc_target *target,
+	unsigned features)
+{
+	struct session session;
+	int status;
+
+	/* Parses and finishes. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, line);
+	if (status == 0)
+		status = ccd_finish_options(&session.options, &session.diag);
+	if (status != 0)
+		printf("  refused: %s\n", line);
+	CHECK_I64(status, 0);
+
+	/* The features are worked out from the words in order. */
+	if (session.options.features != features)
+		printf("  features of `%s' are %#x, expected %#x\n", line, session.options.features, features);
+	CHECK(session.options.target == target);
+	CHECK_U64(session.options.features, features);
+	session_stop(&session);
+}
+
+/* Parses and finishes line with the platform's default flags set to defaults; the target and the features must be the expected ones. */
+static void
+expect_default_features(
+	const char *defaults,
+	const char *line,
+	const struct zc_target *target,
+	unsigned features)
+{
+	struct session session;
+	int status;
+
+	/* The platform's flags are read before the words of the command line. */
+	session_start(&session, CCD_UTILITY_CC);
+	session.options.default_flags = defaults;
+	status = session_parse(&session, line);
+	if (status == 0)
+		status = ccd_finish_options(&session.options, &session.diag);
+	if (status != 0)
+		printf("  refused: `%s' with defaults `%s'\n", line, defaults);
+	CHECK_I64(status, 0);
+	if (session.options.target != target || session.options.features != features)
+		printf("  `%s' with defaults `%s': target %s, features %#x\n", line, defaults, session.options.target->name, session.options.features);
+	CHECK(session.options.target == target);
+	CHECK_U64(session.options.features, features);
+	session_stop(&session);
+}
+
+/* Parses and finishes line; the choice of position independent code must be the expected one, with no error. */
+static void
+expect_pic(
+	const char *line,
+	int pic)
+{
+	struct session session;
+	int status;
+
+	/* Parses and finishes. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, line);
+	if (status == 0)
+		status = ccd_finish_options(&session.options, &session.diag);
+	if (status != 0)
+		printf("  refused: %s\n", line);
+	CHECK_I64(status, 0);
+	if (session.options.pic != pic)
+		printf("  pic of `%s' is %d, expected %d\n", line, session.options.pic, pic);
+	CHECK_I64(session.options.pic, pic);
+	session_stop(&session);
+}
+
+/* Checks the i386 options: the level, the floating point, the width and the refused vector units. */
+static void
+test_machine_i386(void)
+{
+	static const struct {
+		const char *line;
+		unsigned features;
+	} cases[] = {
+		/* No option: the 386 level with the x87 (the floating point is soft only when asked for). */
+		{ "--sysroot=/s --target i386 a.c", 0 },
+		{ "--sysroot=/s --target i386 -march=i386 a.c", 0 },
+		{ "--sysroot=/s --target i386 -march=i486 a.c", ZC_FEAT_X86_486 },
+		{ "--sysroot=/s --target i386 -march=i586 a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 },
+		{ "--sysroot=/s --target i386 -march=pentium a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 },
+		{ "--sysroot=/s --target i386 -march=pentium-mmx a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 },
+		{ "--sysroot=/s --target i386 -march=i686 a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 },
+		{ "--sysroot=/s --target i386 -march=pentiumpro a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 },
+		{ "--sysroot=/s --target i386 -march=pentium2 a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 },
+		{ "--sysroot=/s --target i386 -march=pentium3 a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 },
+
+		/* -mcpu= takes the same names as -march=; -mtune= takes them and changes nothing. */
+		{ "--sysroot=/s --target i386 -mcpu=i586 a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 },
+		{ "--sysroot=/s --target i386 -mcpu=i486 a.c", ZC_FEAT_X86_486 },
+		{ "--sysroot=/s --target i386 -mtune=i686 a.c", 0 },
+		{ "--sysroot=/s --target i386 -march=i486 -mtune=i686 a.c", ZC_FEAT_X86_486 },
+
+		/* The last word wins, whichever of -march= and -mcpu= it is. */
+		{ "--sysroot=/s --target i386 -march=i686 -march=i486 a.c", ZC_FEAT_X86_486 },
+		{ "--sysroot=/s --target i386 -march=i686 -mcpu=i386 a.c", 0 },
+		{ "--sysroot=/s --target i386 -mcpu=i386 -march=i586 a.c", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 },
+
+		/* The floating point. */
+		{ "--sysroot=/s --target i386 -msoft-float a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target i386 -mno-80387 a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target i386 -msoft-float -mhard-float a.c", 0 },
+		{ "--sysroot=/s --target i386 -msoft-float -m80387 a.c", 0 },
+		{ "--sysroot=/s --target i386 -mhard-float -msoft-float a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target i386 -mhard-float a.c", 0 },
+		{ "--sysroot=/s --target i386 -march=i486 -msoft-float a.c", ZC_FEAT_X86_486 | ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target i386 -msoft-float -march=i486 a.c", ZC_FEAT_X86_486 | ZC_FEAT_SOFT_FLOAT },
+
+		/* Words that change nothing, and the options of the tree's i386 builds. */
+		{ "--sysroot=/s --target i386 -mlong-double-64 a.c", 0 },
+		{ "--sysroot=/s --target i386 -m32 a.c", 0 },
+		{ "--sysroot=/s --target i386 -mno-red-zone a.c", 0 },
+		{ "--sysroot=/s --target i386 -mno-sse -mno-mmx -mno-3dnow -mno-avx a.c", 0 },
+		{ "--sysroot=/s --target i386 -m32 -march=i386 -msoft-float -mno-red-zone a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target i386 -m32 -march=i486 -mno-red-zone a.c", ZC_FEAT_X86_486 },
+		{ "--sysroot=/s --target i386 -mno-outline-atomics -mno-relax a.c", 0 }
+	};
+	size_t index;
+
+	/* Each case sets the features its words say. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++)
+		expect_features(cases[index].line, &zc_target_i386, cases[index].features);
+
+	/* A level that is not one of the four. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -march=i286 a.c", "levels are i386, i486, i586 and i686");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -march=x86-64 a.c", "levels");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -march=i686+sse a.c", "levels");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -march= a.c", "levels");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mcpu=core2 a.c", "levels");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mtune=k6 a.c", "levels");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -march=I686 a.c", "levels");
+
+	/* What this cc does not make. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mno-fp-ret-in-387 a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mlong-double-80 a.c", "binary64");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mlong-double-128 a.c", "binary64");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -m64 a.c", "32 bit");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -msse a.c", "SSE");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -msse2 a.c", "SSE");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mmmx a.c", "SSE");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -m3dnow a.c", "SSE");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mavx2 a.c", "SSE");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mabi=sysv a.c", "ABI");
+
+	/* The 64-bit targets refuse the i386 words, with the way to ask for 32-bit code. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -m32 a.c", "--target i386");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -m32 a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -msoft-float a.c", "not supported");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -m64 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -m64 -mno-outline-atomics a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-relax a.c");
+	expect_features("--sysroot=/s --target x86_64 -mtune=generic a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target arm64 a.c", &zc_target_arm64, 0);
+	expect_features("--sysroot=/s --target riscv64 a.c", &zc_target_riscv64, 0);
+}
+
+/* Checks the ppc32 options: any 32-bit PowerPC CPU name, and the refusals of what the code does not use. */
+static void
+test_machine_ppc32(void)
+{
+	static const char *const cpus[] = {
+		"ppc", "powerpc", "common", "601", "603", "603e", "604", "604e",
+		"750", "g3", "7400", "7450", "g4"
+	};
+	static const char *const accepted[] = {
+		"-mno-altivec", "-mhard-float", "-msecure-plt", "-msdata=none",
+		"-m32", "-mno-red-zone", "-mtune=anything"
+	};
+	static const char *const cpus_64[] = {
+		"970", "g5", "power4", "ppc64", "powerpc64", "power7"
+	};
+	static const char *const refused[] = {
+		"-maltivec", "-msoft-float", "-mbss-plt", "-msdata=eabi", "-msdata=sysv", "-m64"
+	};
+	char line[128];
+	size_t index;
+
+	/* Every 32-bit CPU name gives the same code: no feature. */
+	for (index = 0; index < ZC_COUNTOF(cpus); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc32 -mcpu=%s a.c", cpus[index]);
+		expect_features(line, &zc_target_ppc32, 0);
+	}
+
+	/* The words that change nothing. */
+	for (index = 0; index < ZC_COUNTOF(accepted); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc32 %s a.c", accepted[index]);
+		expect_features(line, &zc_target_ppc32, 0);
+	}
+	expect_features("--sysroot=/s --target ppc32 a.c", &zc_target_ppc32, 0);
+	expect_features("--sysroot=/s --target powerpc -mcpu=ppc -mno-red-zone a.c", &zc_target_ppc32, 0);
+
+	/* A 64-bit CPU is for the other target. */
+	for (index = 0; index < ZC_COUNTOF(cpus_64); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc32 -mcpu=%s a.c", cpus_64[index]);
+		expect_usage_error(CCD_UTILITY_CC, line, "64-bit CPU");
+	}
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc32 -mcpu=nosuch a.c", "not a known PowerPC CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc32 -mcpu= a.c", "not a known PowerPC CPU");
+
+	/* What the code does not do. */
+	for (index = 0; index < ZC_COUNTOF(refused); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc32 %s a.c", refused[index]);
+		expect_usage_error(CCD_UTILITY_CC, line, "not supported");
+	}
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc32 -march=ppc a.c", "-mcpu=");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc32 -mabi=elfv2 a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc32 -mfoo a.c", "unknown option");
+}
+
+/* Checks the ppc64 options: the 970 and its relatives, a warning for newer CPUs, and the refusals. */
+static void
+test_machine_ppc64(void)
+{
+	static const char *const cpus[] = {
+		"ppc64", "powerpc64", "970", "g5", "power4"
+	};
+	static const char *const newer_cpus[] = {
+		"power5", "power6", "power7", "power8", "power9", "power10"
+	};
+	static const char *const accepted[] = {
+		"-mabi=elfv2", "-mno-altivec", "-mno-vsx", "-mcmodel=medium", "-m64",
+		"-mno-red-zone", "-mtune=power9", "-mhard-float"
+	};
+	static const char *const refused[] = {
+		"-maltivec", "-mvsx", "-msoft-float", "-mcmodel=small", "-mcmodel=large", "-m32"
+	};
+	struct session session;
+	char line[128];
+	size_t index;
+	int status;
+
+	/* Every 970-class name gives the 970 instruction set: no feature. */
+	for (index = 0; index < ZC_COUNTOF(cpus); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc64 -mcpu=%s a.c", cpus[index]);
+		expect_features(line, &zc_target_ppc64, 0);
+	}
+
+	/* A newer CPU is accepted with a warning, and the code is the same. */
+	for (index = 0; index < ZC_COUNTOF(newer_cpus); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc64 -mcpu=%s a.c", newer_cpus[index]);
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, line);
+		if (status == 0)
+			status = ccd_finish_options(&session.options, &session.diag);
+		CHECK_I64(status, 0);
+		CHECK_U64(session.diag.warning_count, 1);
+		CHECK_I64(session_log_has(&session, "970 instruction set"), 1);
+		CHECK_U64(session.options.features, 0);
+		session_stop(&session);
+	}
+
+	/* The words that change nothing, and the platform's own options. */
+	for (index = 0; index < ZC_COUNTOF(accepted); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc64 %s a.c", accepted[index]);
+		expect_features(line, &zc_target_ppc64, 0);
+	}
+	expect_features("--sysroot=/s --target ppc64 -mcpu=970 -mno-altivec a.c", &zc_target_ppc64, 0);
+	expect_features("--sysroot=/s --target powerpc64 a.c", &zc_target_ppc64, 0);
+
+	/* The refusals. */
+	for (index = 0; index < ZC_COUNTOF(refused); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target ppc64 %s a.c", refused[index]);
+		expect_usage_error(CCD_UTILITY_CC, line, "not supported");
+	}
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc64 -mabi=elfv1 a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc64 -mabi=elfv2 -mabi=elfv1 a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc64 -mcpu=603 a.c", "known 64-bit PowerPC CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc64 -mcpu=ppc a.c", "known 64-bit PowerPC CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc64 -march=970 a.c", "-mcpu=");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc64 -mfoo a.c", "unknown option");
+}
+
+/* Checks the m68k options: the 68030 with the 68881 by default, the 68040, and soft float. */
+static void
+test_machine_m68k(void)
+{
+	static const struct {
+		const char *line;
+		unsigned features;
+	} cases[] = {
+		/* The default is the 68030 with its coprocessor. */
+		{ "--sysroot=/s --target m68k a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -m68030 a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -mcpu=68030 a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -march=68030 a.c", ZC_FEAT_M68K_881 },
+
+		/* A 68040 has its FPU inside: no coprocessor bit. */
+		{ "--sysroot=/s --target m68k -m68040 a.c", ZC_FEAT_M68K_040 },
+		{ "--sysroot=/s --target m68k -mcpu=68040 a.c", ZC_FEAT_M68K_040 },
+		{ "--sysroot=/s --target m68k -march=68040 a.c", ZC_FEAT_M68K_040 },
+		{ "--sysroot=/s --target m68k -m68040 -m68030 a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -m68030 -m68040 a.c", ZC_FEAT_M68K_040 },
+		{ "--sysroot=/s --target m68k -mcpu=68040 -march=68030 a.c", ZC_FEAT_M68K_881 },
+
+		/* Soft float has no coprocessor either. */
+		{ "--sysroot=/s --target m68k -msoft-float a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target m68k -mno-68881 a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target m68k -m68040 -msoft-float a.c", ZC_FEAT_M68K_040 | ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target m68k -msoft-float -m68040 a.c", ZC_FEAT_M68K_040 | ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target m68k -m68030 -msoft-float a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target m68k -msoft-float -mhard-float a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -msoft-float -m68881 a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -mno-68881 -m68881 a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -m68881 -mno-68881 a.c", ZC_FEAT_SOFT_FLOAT },
+		{ "--sysroot=/s --target m68k -mhard-float a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -m68040 -mhard-float a.c", ZC_FEAT_M68K_040 },
+
+		/* -mtune= changes nothing. */
+		{ "--sysroot=/s --target m68k -mtune=68040 a.c", ZC_FEAT_M68K_881 },
+		{ "--sysroot=/s --target m68k -mno-red-zone a.c", ZC_FEAT_M68K_881 }
+	};
+	static const char *const refused_cpus[] = {
+		"-m68000", "-m68010", "-m68020", "-m68060", "-mcpu=68020", "-mcpu=68060",
+		"-march=68020", "-mcpu=cortex-a72", "-mcpu="
+	};
+	char line[128];
+	size_t index;
+
+	/* Each case sets the features its words say. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++)
+		expect_features(cases[index].line, &zc_target_m68k, cases[index].features);
+
+	/* The CPUs this target does not make code for. */
+	for (index = 0; index < ZC_COUNTOF(refused_cpus); index++) {
+		snprintf(line, sizeof(line), "--sysroot=/s --target m68k %s a.c", refused_cpus[index]);
+		expect_usage_error(CCD_UTILITY_CC, line, "68030 and the 68040");
+	}
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target m68k -m32 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target m68k -m64 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target m68k -mabi=sysv a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target m68k -m68040 -m68020 a.c", "68030 and the 68040");
+}
+
+/* Checks the platform's default flags: read first, overridden by the command line, dropped for another target. */
+static void
+test_machine_defaults(void)
+{
+	static const char *const i386_soft = "--target i386 -march=i386 -msoft-float";
+	static const char *const i486 = "--target i386 -march=i486";
+	struct session session;
+
+	/* This build gives no default flags (the tests are not built with the platform's). */
+	CHECK_STR(ccd_default_machine_flags(), "");
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_STR(session.options.default_flags, "");
+	session_stop(&session);
+
+	/* The default flags choose the target and the features when the command line says nothing. */
+	expect_default_features(i386_soft, "--sysroot=/s a.c", &zc_target_i386, ZC_FEAT_SOFT_FLOAT);
+	expect_default_features(i486, "--sysroot=/s a.c", &zc_target_i386, ZC_FEAT_X86_486);
+	expect_default_features("--target ppc32 -mcpu=ppc", "--sysroot=/s a.c", &zc_target_ppc32, 0);
+	expect_default_features("--target ppc64 -mcpu=970 -mno-altivec", "--sysroot=/s a.c", &zc_target_ppc64, 0);
+	expect_default_features("", "--sysroot=/s --target m68k a.c", &zc_target_m68k, ZC_FEAT_M68K_881);
+
+	/* The command line adds to them, and the last word wins. */
+	expect_default_features(i386_soft, "--sysroot=/s -march=i486 a.c", &zc_target_i386, ZC_FEAT_X86_486 | ZC_FEAT_SOFT_FLOAT);
+	expect_default_features(i386_soft, "--sysroot=/s -march=i686 a.c", &zc_target_i386, ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 | ZC_FEAT_SOFT_FLOAT);
+	expect_default_features(i386_soft, "--sysroot=/s -mhard-float a.c", &zc_target_i386, 0);
+	expect_default_features(i486, "--sysroot=/s -march=i386 a.c", &zc_target_i386, 0);
+	expect_default_features(i486, "--sysroot=/s -msoft-float a.c", &zc_target_i386, ZC_FEAT_X86_486 | ZC_FEAT_SOFT_FLOAT);
+	expect_default_features(i486, "--sysroot=/s --target i386 a.c", &zc_target_i386, ZC_FEAT_X86_486);
+
+	/* A command line that names another target drops the platform's -m words: -msoft-float would be an error for arm64. */
+	expect_default_features(i386_soft, "--sysroot=/s --target arm64 a.c", &zc_target_arm64, 0);
+	expect_default_features(i386_soft, "--sysroot=/s --target x86_64 a.c", &zc_target_x86_64, 0);
+	expect_default_features(i386_soft, "--sysroot=/s --target m68k a.c", &zc_target_m68k, ZC_FEAT_M68K_881);
+	expect_default_features("--target ppc64 -mcpu=970 -mno-altivec", "--sysroot=/s --target ppc32 a.c", &zc_target_ppc32, 0);
+
+	/* The platform's words are judged like any other: a bad one is an error. */
+	session_start(&session, CCD_UTILITY_CC);
+	session.options.default_flags = "--target i386 -march=i286";
+	CHECK_I64(session_parse(&session, "--sysroot=/s a.c"), -1);
+	CHECK_I64(session_log_has(&session, "levels"), 1);
+	session_stop(&session);
+}
+
+/* Checks the closing of the feature bits and the macros they define. */
+static void
+test_machine_features(void)
+{
+	struct pp_options pp_options;
+	struct pp_define *define;
+	size_t index;
+	size_t found;
+	size_t base;
+	size_t count;
+	unsigned all_i386;
+	int different;
+
+	all_i386 = ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686;
+
+	/* A 686 has the instructions of the 586 and the 486; a 586 those of the 486. */
+	CHECK_U64(ccd_close_features(&zc_target_i386, ZC_FEAT_X86_686), all_i386);
+	CHECK_U64(ccd_close_features(&zc_target_i386, ZC_FEAT_X86_586), ZC_FEAT_X86_486 | ZC_FEAT_X86_586);
+	CHECK_U64(ccd_close_features(&zc_target_i386, ZC_FEAT_X86_486), ZC_FEAT_X86_486);
+	CHECK_U64(ccd_close_features(&zc_target_i386, 0), 0);
+	CHECK_U64(ccd_close_features(&zc_target_i386, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_686), all_i386 | ZC_FEAT_SOFT_FLOAT);
+
+	/* An m68k has the coprocessor unless it is a 68040 or soft float. */
+	CHECK_U64(ccd_close_features(&zc_target_m68k, 0), ZC_FEAT_M68K_881);
+	CHECK_U64(ccd_close_features(&zc_target_m68k, ZC_FEAT_SOFT_FLOAT), ZC_FEAT_SOFT_FLOAT);
+	CHECK_U64(ccd_close_features(&zc_target_m68k, ZC_FEAT_M68K_040), ZC_FEAT_M68K_040);
+	CHECK_U64(ccd_close_features(&zc_target_m68k, ZC_FEAT_M68K_040 | ZC_FEAT_M68K_881), ZC_FEAT_M68K_040);
+	CHECK_U64(ccd_close_features(&zc_target_m68k, ZC_FEAT_M68K_881 | ZC_FEAT_SOFT_FLOAT), ZC_FEAT_SOFT_FLOAT);
+
+	/* The other targets keep their bits. */
+	CHECK_U64(ccd_close_features(&zc_target_ppc64, ZC_FEAT_PPC_FSQRT), ZC_FEAT_PPC_FSQRT);
+	CHECK_U64(ccd_close_features(&zc_target_x86_64, 0), 0);
+	CHECK_U64(ccd_close_features(&zc_target_ppc32, 0), 0);
+
+	/* The macros of each feature set: [target, features, names that are defined, names that are not]. */
+	pp_options_init(&pp_options, &zc_target_i386);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_i386, 0);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_i386, ZC_FEAT_SOFT_FLOAT);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_i386, ZC_FEAT_X86_486);
+	CHECK_U64(pp_options.predefines.count, base + 2);
+	pp_options_free(&pp_options);
+
+	/* A 586: the 486's and the 586's (four more); a 686: all ten. */
+	pp_options_init(&pp_options, &zc_target_i386);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_i386, ccd_close_features(&zc_target_i386, ZC_FEAT_X86_586));
+	CHECK_U64(pp_options.predefines.count, base + 6);
+	found = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		different = strcmp(define->text, "__pentium__=1");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__i586=1");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__i686__=1");
+		if (different == 0)
+			found += 100;
+	}
+	CHECK_U64(found, 2);
+	pp_options_free(&pp_options);
+	pp_options_init(&pp_options, &zc_target_i386);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_i386, all_i386);
+	CHECK_U64(pp_options.predefines.count, base + 10);
+	found = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		CHECK_I64(define->undefine, 0);
+		different = strcmp(define->text, "__pentiumpro__=1");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__i686=1");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__i486__=1");
+		if (different == 0)
+			found++;
+	}
+	CHECK_U64(found, 3);
+	pp_options_free(&pp_options);
+
+	/* m68k: the default is the 68030 with the 68881; a 68040 has the 68040's only; soft float drops the 68881. */
+	pp_options_init(&pp_options, &zc_target_m68k);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_M68K_881);
+	CHECK_U64(pp_options.predefines.count, base + 3);
+	found = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		different = strcmp(define->text, "__mc68030__=1");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__mc68030=1");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__HAVE_68881__=1");
+		if (different == 0)
+			found++;
+	}
+	CHECK_U64(found, 3);
+	pp_options_free(&pp_options);
+	pp_options_init(&pp_options, &zc_target_m68k);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_M68K_040);
+	CHECK_U64(pp_options.predefines.count, base + 2);
+	count = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		different = strcmp(define->text, "__mc68040__=1");
+		if (different == 0)
+			count++;
+		different = strcmp(define->text, "__mc68040=1");
+		if (different == 0)
+			count++;
+	}
+	CHECK_U64(count, 2);
+	pp_options_free(&pp_options);
+	pp_options_init(&pp_options, &zc_target_m68k);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_SOFT_FLOAT);
+	CHECK_U64(pp_options.predefines.count, base + 2);
+	pp_options_free(&pp_options);
+
+	/* The targets that have no feature macros, and a run with no target. */
+	pp_options_init(&pp_options, &zc_target_x86_64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, 0);
+	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, ZC_FEAT_X86_686 | ZC_FEAT_M68K_881);
+	ccd_add_feature_macros(&pp_options, NULL, ZC_FEAT_X86_686);
+	CHECK_U64(pp_options.predefines.count, base);
+	pp_options_free(&pp_options);
+	pp_options_init(&pp_options, &zc_target_ppc64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_ppc64, ZC_FEAT_PPC_FSQRT);
+	CHECK_U64(pp_options.predefines.count, base);
+	pp_options_free(&pp_options);
+}
+
+/* Checks the position independent code choice and the default link kind of each target. */
+static void
+test_machine_pic_and_link(void)
+{
+	struct session session;
+	int status;
+
+	/* The 64-bit targets link dynamically by default, as before, and their objects are for a dynamic program. */
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session_parse(&session, "--sysroot=/s --target x86_64 a.c"), 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
+	CHECK_I64(session.options.pic, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session_parse(&session, "--sysroot=/s --target arm64 -static a.c"), 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
+	CHECK_I64(session.options.pic, 0);
+	session_stop(&session);
+
+	/* The other targets link statically until their dynamic link exists; their code is then not position independent. */
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session_parse(&session, "--sysroot=/s --target i386 a.c"), 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
+	CHECK_I64(session.options.pic, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session_parse(&session, "--sysroot=/s --target ppc32 -c a.c"), 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
+	CHECK_I64(session.options.pic, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session_parse(&session, "--sysroot=/s --target ppc64 a.c"), 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session_parse(&session, "--sysroot=/s --target m68k a.c"), 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
+	CHECK_I64(session.options.pic, 0);
+	session_stop(&session);
+
+	/* -fPIC and its kin ask for position independent code; the last of the two kinds of option wins. */
+	expect_pic("--sysroot=/s --target i386 -fPIC a.c", 1);
+	expect_pic("--sysroot=/s --target i386 -fpic a.c", 1);
+	expect_pic("--sysroot=/s --target i386 -fPIE a.c", 1);
+	expect_pic("--sysroot=/s --target i386 -fpie a.c", 1);
+	expect_pic("--sysroot=/s --target i386 -fPIC -fno-pic a.c", 0);
+	expect_pic("--sysroot=/s --target i386 -fPIC -fno-PIC a.c", 0);
+	expect_pic("--sysroot=/s --target i386 -fPIC -fno-pie a.c", 0);
+	expect_pic("--sysroot=/s --target i386 -fPIC -fno-PIE a.c", 0);
+	expect_pic("--sysroot=/s --target i386 -fno-pic -fPIE a.c", 1);
+	expect_pic("--sysroot=/s --target i386 -c -fno-pic a.c", 0);
+	expect_pic("--sysroot=/s --target ppc32 -c -fpic a.c", 1);
+	expect_pic("--sysroot=/s --target i386 -static -fPIC a.c", 1);
+
+	/* An output that is dynamic needs position independent code; -pie and -shared ask for a dynamic output. */
+	expect_pic("--sysroot=/s --target i386 -pie a.c", 1);
+	expect_pic("--sysroot=/s --target ppc32 -shared -o x.so a.c", 1);
+	expect_pic("--sysroot=/s --target i386 -c -pie a.c", 1);
+	expect_pic("--sysroot=/s --target ppc32 -Bdynamic a.c", 1);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -pie -fno-pic a.c", "position independent");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -shared -o x.so -fno-pie a.c", "position independent");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc32 -pie -fno-pic a.c", "position independent");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target ppc32 -Bdynamic -fno-PIC a.c", "position independent");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -c -pie -fno-pic a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -static -fno-pic a.c");
+
+	/* The code of the other targets is always position independent, so -fno-pic never stops a dynamic link. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fno-pic a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -pie -fno-pie a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -shared -o x.so -fno-pic a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target ppc64 -pie -fno-pic a.c");
+	expect_pic("--sysroot=/s --target ppc64 -pie -fno-pic a.c", 0);
+
+	/* m68k has no run-time loader: a dynamic link is refused, a static link and an object are not. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target m68k -pie a.c", "no dynamic link");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target m68k -shared -o x.so a.c", "no dynamic link");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target m68k -Bdynamic a.c", "no dynamic link");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target m68k -static a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target m68k -c -shared a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target m68k -Bstatic a.c");
+
+	/* The targets that can link dynamically say so, and the others do not. */
+	CHECK_I64(ccd_target_has_dynamic_link(&zc_target_x86_64), 1);
+	CHECK_I64(ccd_target_has_dynamic_link(&zc_target_arm64), 1);
+	CHECK_I64(ccd_target_has_dynamic_link(&zc_target_riscv64), 1);
+	CHECK_I64(ccd_target_has_dynamic_link(&zc_target_i386), 0);
+	CHECK_I64(ccd_target_has_dynamic_link(&zc_target_ppc32), 0);
+	CHECK_I64(ccd_target_has_dynamic_link(&zc_target_ppc64), 0);
+	CHECK_I64(ccd_target_has_dynamic_link(&zc_target_m68k), 0);
+	CHECK_I64(ccd_target_has_dynamic_link(NULL), 0);
+
+	/* The module gets the features and the choice of the options. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target i386 -march=i586 -msoft-float -fPIC a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	{
+		struct ir_module module;
+
+		ir_module_init(&module, session.options.target, &session.diag);
+		CHECK_U64(module.features, 0);
+		CHECK_I64(module.pic, 0);
+		set_module_options(&session.options, &module);
+		CHECK_U64(module.features, ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_SOFT_FLOAT);
+		CHECK_I64(module.pic, 1);
+		ir_module_free(&module);
+	}
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target m68k a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(ccd_finish_options(&session.options, &session.diag), 0);
+	{
+		struct ir_module module;
+
+		ir_module_init(&module, session.options.target, &session.diag);
+		set_module_options(&session.options, &module);
+		CHECK_U64(module.features, ZC_FEAT_M68K_881);
+		CHECK_I64(module.pic, 0);
+		ir_module_free(&module);
+	}
+	session_stop(&session);
+}
+
+/* Checks that the macros of the features reach the preprocessed text and that the driver's tools take the options. */
+static void
+test_machine_end_to_end(void)
+{
+	static const char source[] =
+		"#ifdef __i486__\nhas486\n#endif\n"
+		"#ifdef __i586__\nhas586\n#endif\n"
+		"#ifdef __i686__\nhas686\n#endif\n"
+		"#ifdef __pentiumpro\nhaspro\n#endif\n"
+		"#ifdef __mc68030__\nhas030\n#endif\n"
+		"#ifdef __mc68040__\nhas040\n#endif\n"
+		"#ifdef __HAVE_68881__\nhas881\n#endif\n";
+	static const struct {
+		const char *arguments;
+		const char *present;
+		const char *absent;
+	} cases[] = {
+		{ "--target i386", NULL, "has486" },
+		{ "--target i386 -march=i486", "has486", "has586" },
+		{ "--target i386 -march=i586", "has586", "has686" },
+		{ "--target i386 -mcpu=pentium3 -msoft-float", "haspro", "has030" },
+		{ "--target i386 -march=i686 -march=i486", "has486", "has686" },
+		{ "--target m68k", "has030", "has040" },
+		{ "--target m68k", "has881", "has040" },
+		{ "--target m68k -m68040", "has040", "has881" },
+		{ "--target m68k -msoft-float", "has030", "has881" },
+		{ "--target m68k -m68040 -msoft-float", "has040", "has030" },
+		{ "--target ppc32 -mcpu=ppc", NULL, "has486" },
+		{ "--target x86_64", NULL, "has486" }
+	};
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	struct zc_buf output;
+	const char *host_bin;
+	size_t index;
+	int status;
+	int found;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_machine_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* The source tests the macros one by one; -E shows which of its lines remain. */
+	write_file_in_run("m.c", source);
+	snprintf(path, sizeof(path), "%s/m.out", run_directory);
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -E %s --sysroot /s -nostdinc m.c > m.out 2> m.err", run_directory, host_bin, cases[index].arguments);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+		read_text(path, &output);
+		if (cases[index].present != NULL) {
+			found = strstr((const char *)output.data, cases[index].present) != NULL;
+			if (found == 0)
+				printf("  `%s' lacks %s\n", cases[index].arguments, cases[index].present);
+			CHECK_I64(found, 1);
+		}
+		found = strstr((const char *)output.data, cases[index].absent) != NULL;
+		if (found != 0)
+			printf("  `%s' has %s\n", cases[index].arguments, cases[index].absent);
+		CHECK_I64(found, 0);
+		zc_buf_free(&output);
+	}
+
+	/* A bad option is a usage error of the program, status 2. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -E --target i386 -march=x86-64 --sysroot /s -nostdinc m.c > m.out 2> m.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 2);
+}
+
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */
 static void
 test_end_to_end(void)
@@ -2104,6 +2836,14 @@ main(void)
 	test_find_library();
 	test_output_names();
 	test_dependency_text();
+	test_machine_i386();
+	test_machine_ppc32();
+	test_machine_ppc64();
+	test_machine_m68k();
+	test_machine_defaults();
+	test_machine_features();
+	test_machine_pic_and_link();
+	test_machine_end_to_end();
 	test_end_to_end();
 
 	/* Prints the summary line the test runner reads. */
