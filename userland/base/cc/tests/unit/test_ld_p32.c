@@ -497,6 +497,7 @@ check_template(
  *   32  REL14        _start            = -32; the word keeps 0xaaaa0002: 0xaaaa0002 | 0xffe0 = 0xaaaaffe2
  *   36  REL16_HA     _start + 0x8000   = 0x8000 - 36 = 0x7fdc, ha 0
  *   38  REL16_LO     _start + 0x8000   = 0x8000 - 38 = 0x7fda
+ *  TEXT_SIZE - 2  ADDR16_LO  abs_7fff  = 0x7fff (the last two bytes of the section)
  */
 static void
 test_types(void)
@@ -523,6 +524,7 @@ test_types(void)
 	zc_obj_add_reloc(test.object, test.text, 32, ZC_R_PPC_REL14, test.start, 0);
 	zc_obj_add_reloc(test.object, test.text, 36, ZC_R_PPC_REL16_HA, test.start, 0x8000);
 	zc_obj_add_reloc(test.object, test.text, 38, ZC_R_PPC_REL16_LO, test.start, 0x8000);
+	zc_obj_add_reloc(test.object, test.text, TEXT_SIZE - 2U, ZC_R_PPC_ADDR16_LO, test.abs_7fff, 0);
 	facts = zc_xmalloc(sizeof(*facts));
 	link_ok(&test, facts);
 	code = facts->bytes + TEXT_OFFSET;
@@ -546,6 +548,9 @@ test_types(void)
 	/* The distance of a PC-relative half-word, in its high and low halves. */
 	CHECK_U64(get16(code + 36), 0);
 	CHECK_U64(get16(code + 38), 0x7fda);
+
+	/* A half-word in the last two bytes of the section is inside it. */
+	CHECK_U64(get16(code + TEXT_SIZE - 2U), 0x7fff);
 	CHECK_U64(facts->has_got, 0);
 	free(facts);
 	free_object(&test);
@@ -563,6 +568,8 @@ test_types(void)
  *    8  GOT16       dv       = 0      (the second use of the same slot)
  *   10  ADDR16_LO  _GLOBAL_OFFSET_TABLE_ = lo(G)    (G the address of .got)
  *   12  ADDR16_HA  _GLOBAL_OFFSET_TABLE_ = ha(G)
+ *   14  GOT16_HA   _start   = ha(8) = 0     (the symbol's own slot, the third: it is used by no other type)
+ *   16  GOT16_HI   abs_7fff = 0             (the fourth slot, 12)
  * The slots hold the symbols' addresses.
  */
 static void
@@ -583,12 +590,14 @@ test_got(void)
 	zc_obj_add_reloc(test.object, test.text, 8, ZC_R_PPC_GOT16, test.dv, 0);
 	zc_obj_add_reloc(test.object, test.text, 10, ZC_R_PPC_ADDR16_LO, table, 0);
 	zc_obj_add_reloc(test.object, test.text, 12, ZC_R_PPC_ADDR16_HA, table, 0);
+	zc_obj_add_reloc(test.object, test.text, 14, ZC_R_PPC_GOT16_HA, test.start, 0);
+	zc_obj_add_reloc(test.object, test.text, 16, ZC_R_PPC_GOT16_HI, test.abs_7fff, 0);
 	facts = zc_xmalloc(sizeof(*facts));
 	link_ok(&test, facts);
 
-	/* The table has the two slots (one for dv used twice), aligned to its slot size. */
+	/* The table has the four slots (one for dv used twice), aligned to its slot size. */
 	CHECK_U64(facts->has_got, 1);
-	CHECK_U64(facts->got_size, 8);
+	CHECK_U64(facts->got_size, 16);
 	CHECK_U64(facts->got_address % 4U, 0);
 
 	/* Each field is as worked out. */
@@ -600,11 +609,15 @@ test_got(void)
 	CHECK_U64(get16(code + 8), 0);
 	CHECK_U64(get16(code + 10), lo16((uint32_t)facts->got_address));
 	CHECK_U64(get16(code + 12), ha16((uint32_t)facts->got_address));
+	CHECK_U64(get16(code + 14), 0);
+	CHECK_U64(get16(code + 16), 0);
 
 	/* The slots hold the symbols' addresses. */
-	CHECK(facts->got_offset + 8U <= facts->length);
+	CHECK(facts->got_offset + 16U <= facts->length);
 	CHECK_U64(get32(facts->bytes + facts->got_offset), facts->data_address);
 	CHECK_U64(get32(facts->bytes + facts->got_offset + 4U), 0x12345678UL);
+	CHECK_U64(get32(facts->bytes + facts->got_offset + 8U), TEXT_ADDRESS);
+	CHECK_U64(get32(facts->bytes + facts->got_offset + 12U), 0x7fffUL);
 	free(facts);
 	free_object(&test);
 }
@@ -760,6 +773,12 @@ test_tls_refused(void)
 	link_refused(&test, "not defined in this output");
 	free_object(&test);
 
+	/* A thread-local relocation with no symbol. */
+	make_object(&test, NULL, 0);
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_TPREL16_HA, 0, 0);
+	link_refused(&test, "thread-local relocation needs a symbol");
+	free_object(&test);
+
 	/* A half-word at the last byte of the section. */
 	make_object(&test, NULL, 0);
 	zc_obj_add_reloc(test.object, test.text, TEXT_SIZE - 1U, ZC_R_PPC_TPREL16_HA, test.tv0, 0);
@@ -897,6 +916,46 @@ test_local_dynamic(void)
 }
 
 /*
+ * The local-dynamic group names the module, so its relocations need no thread-local symbol: one has none at all and
+ * one names an ordinary symbol.
+ *    0  38 7f 00 00   addi 3, 31, 0     [GOT_TLSLD16 none at 2]   -> addis 3, 2, 0   (3c 62 00 00)
+ *    4  48 00 00 01   bl                [TLSLD none at 4, PLTREL24 __tls_get_addr at 4]  -> addi 3, 3, 0x1000 (38 63 10 00)
+ *    8  38 7f 00 00   addi 3, 31, 0     [GOT_TLSLD16 dv at 10]    -> addis 3, 2, 0
+ *   12  48 00 00 01   bl                [TLSLD dv at 12, PLTREL24 __tls_get_addr at 12]  -> addi 3, 3, 0x1000
+ */
+static void
+test_local_dynamic_module(void)
+{
+	static const unsigned char expected[16] = {
+		0x3c, 0x62, 0x00, 0x00, 0x38, 0x63, 0x10, 0x00, 0x3c, 0x62, 0x00, 0x00, 0x38, 0x63, 0x10, 0x00
+	};
+	unsigned char text[16];
+	struct test_object test;
+	struct output_facts *facts;
+
+	/* The two sequences. */
+	memset(text, 0, sizeof(text));
+	put32(text + 0, 0x387f0000UL);
+	put32(text + 4, BL);
+	put32(text + 8, 0x387f0000UL);
+	put32(text + 12, BL);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC_GOT_TLSLD16, 0, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_TLSLD, 0, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_PLTREL24, test.get_addr, 0);
+	zc_obj_add_reloc(test.object, test.text, 10, ZC_R_PPC_GOT_TLSLD16, test.dv, 0);
+	zc_obj_add_reloc(test.object, test.text, 12, ZC_R_PPC_TLSLD, test.dv, 0);
+	zc_obj_add_reloc(test.object, test.text, 12, ZC_R_PPC_PLTREL24, test.get_addr, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	link_ok(&test, facts);
+
+	/* The words are as worked out. */
+	CHECK_MEM(facts->bytes + TEXT_OFFSET, expected, sizeof(expected));
+	free(facts);
+	free_object(&test);
+}
+
+/*
  * The initial-exec sequence becomes local-exec: the load of the slot becomes addis rt, 2, x@tprel@ha and the add of
  * the thread pointer becomes addi rt, ra, x@tprel@l, for tbfar (+0x9010: ha 1, lo 0x9010).
  *    0  81 3f 00 00   lwz 9, 0(31)      [GOT_TPREL16 tbfar at 2]   -> addis 9, 2, 1       (3d 22 00 01)
@@ -996,6 +1055,43 @@ test_initial_exec_forms(void)
 }
 
 /*
+ * A call that comes right after a sequence's marker is an ordinary call: only the relocation at the marker's own
+ * offset is the sequence's.
+ *    0  38 7f 00 00   addi 3, 31, 0     [GOT_TLSGD16 tv8 at 2]
+ *    4  48 00 00 01   bl                [PLTREL24 __tls_get_addr at 4, TLSGD tv8 at 4]
+ *    8  48 00 00 01   bl                [REL24 _start at 8]   the distance is -8: 0x48000001 | 0x03fffff8 = 0x4bfffff9
+ */
+static void
+test_neighbour_call(void)
+{
+	unsigned char text[12];
+	struct test_object test;
+	struct output_facts *facts;
+	const unsigned char *code;
+
+	/* The sequence with its pair of relocations the other way round, and the call after it. */
+	memset(text, 0, sizeof(text));
+	put32(text + 0, 0x387f0000UL);
+	put32(text + 4, BL);
+	put32(text + 8, BL);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC_GOT_TLSGD16, test.tv8, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_PLTREL24, test.get_addr, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_TLSGD, test.tv8, 0);
+	zc_obj_add_reloc(test.object, test.text, 8, ZC_R_PPC_REL24, test.start, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	link_ok(&test, facts);
+
+	/* The sequence is rewritten and the call after it is made. */
+	code = facts->bytes + TEXT_OFFSET;
+	CHECK_U64(get32(code + 0), 0x3c620000UL);
+	CHECK_U64(get32(code + 4), 0x38639008UL);
+	CHECK_U64(get32(code + 8), 0x4bfffff9UL);
+	free(facts);
+	free_object(&test);
+}
+
+/*
  * The sequences the compiler does not write are refused with the reason, and a sequence that does not fit in its
  * section.
  */
@@ -1027,6 +1123,30 @@ test_sequences_refused(void)
 	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_TLSGD, test.tv8, 0);
 	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_REL24, test.get_addr, 0);
 	link_refused(&test, "the instruction is not bl");
+	free_object(&test);
+
+	/* An absolute branch (the AA bit) is not the call. */
+	put32(text + 4, 0x48000003UL);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_TLSGD, test.tv8, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_REL24, test.get_addr, 0);
+	link_refused(&test, "the instruction is not bl");
+	free_object(&test);
+	put32(text + 4, BL);
+
+	/* A call whose relocation has no symbol is not to __tls_get_addr. */
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_TLSGD, test.tv8, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_REL24, 0, 0);
+	link_refused(&test, "the call is not to __tls_get_addr");
+	free_object(&test);
+
+	/* A section that ends in the middle of the call's word: 6 bytes, the call at 4. */
+	make_object(&test, text, sizeof(text));
+	zc_obj_section_at(test.object, test.text)->size = 6;
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_TLSGD, test.tv8, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_REL24, test.get_addr, 0);
+	link_refused(&test, "it does not fit in the section");
 	free_object(&test);
 
 	/* The call must be to __tls_get_addr, and must have a relocation. */
@@ -1138,8 +1258,10 @@ main(void)
 	test_tls_refused();
 	test_general_dynamic();
 	test_local_dynamic();
+	test_local_dynamic_module();
 	test_initial_exec();
 	test_initial_exec_forms();
+	test_neighbour_call();
 	test_sequences_refused();
 
 	/* Prints the summary line the test runner reads. */
