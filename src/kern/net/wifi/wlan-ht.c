@@ -396,6 +396,85 @@
 #define LINK_HE_COLOR_DISABLED 0x01U
 
 /*
+ * The channel switch announcements.
+ *
+ * Element 37 (Channel Switch Announcement) has a 3-byte body: the Channel
+ * Switch Mode, the New Channel Number and the Channel Switch Count.
+ * Element 60 (Extended Channel Switch Announcement) has a 4-byte body: the
+ * mode, the New Operating Class, the New Channel Number and the count.  The
+ * Spectrum Management action frame (category 0, action 4) carries element 37
+ * after its two-byte action header, and the Public action frame (category 4,
+ * action 4) carries the four bytes of the extended announcement without an
+ * element header.  Both follow the 24-byte management header.
+ *
+ * Values referenced: IEEE Std 802.11-2020, clauses "Channel Switch
+ * Announcement element", "Extended Channel Switch Announcement element",
+ * "Channel Switch Announcement frame format" and "Extended Channel Switch
+ * Announcement frame format" (section numbers unverified); Linux 7.2
+ * include/linux/ieee80211.h (WLAN_EID_CHANNEL_SWITCH,
+ * WLAN_EID_EXT_CHANSWITCH_ANN, WLAN_CATEGORY_SPECTRUM_MGMT,
+ * WLAN_CATEGORY_PUBLIC, WLAN_ACTION_SPCT_CHL_SWITCH,
+ * WLAN_PUB_ACTION_EXT_CHANSW_ANN, struct ieee80211_channel_sw_ie and
+ * struct ieee80211_ext_chansw_ie) gives the same values.
+ */
+#define CSA_ELEMENT_ID 37U
+#define CSA_ELEMENT_LENGTH 3U
+#define CSA_MODE_OFFSET 0U
+#define CSA_CHANNEL_OFFSET 1U
+#define CSA_COUNT_OFFSET 2U
+#define ECSA_ELEMENT_ID 60U
+#define ECSA_ELEMENT_LENGTH 4U
+#define ECSA_MODE_OFFSET 0U
+#define ECSA_CLASS_OFFSET 1U
+#define ECSA_CHANNEL_OFFSET 2U
+#define ECSA_COUNT_OFFSET 3U
+#define ACTION_HEADER_LENGTH 24U
+#define ACTION_CATEGORY_OFFSET 24U
+#define ACTION_CODE_OFFSET 25U
+#define ACTION_BODY_OFFSET 26U
+#define ACTION_CATEGORY_SPECTRUM 0U
+#define ACTION_CATEGORY_PUBLIC 4U
+#define ACTION_CATEGORY_HT 7U
+#define ACTION_CATEGORY_VHT 21U
+#define ACTION_SPECTRUM_CHANNEL_SWITCH 4U
+#define ACTION_PUBLIC_EXTENDED_CHANNEL_SWITCH 4U
+#define ACTION_HT_NOTIFY_CHANNEL_WIDTH 0U
+#define ACTION_VHT_OPERATING_MODE 2U
+
+/*
+ * The Notify Channel Width action: one byte, 0 for a station that receives
+ * 20 MHz only and 1 for any width.
+ *
+ * Values referenced: IEEE Std 802.11-2020, clause "Notify Channel Width
+ * frame format" (section number unverified); Linux 7.2
+ * include/linux/ieee80211-ht.h (WLAN_HT_ACTION_NOTIFY_CHANWIDTH) and
+ * net/mac80211/rx.c (the accepted values 0 and 1).
+ */
+#define NOTIFY_WIDTH_20_ONLY 0U
+#define NOTIFY_WIDTH_ANY 1U
+
+/*
+ * The Operating Mode field of an Operating Mode Notification: bits 0-1 the
+ * channel width (0 20 MHz, 1 40 MHz, 2 80 MHz, 3 160 or 80+80 MHz), bit 2 the
+ * 160/80+80 MHz indicator that makes width 2 mean 160 MHz, bits 4-6 the
+ * receive stream count minus one and bit 7 the receive stream type (set
+ * when the count is for beamformed streams only).
+ *
+ * Values referenced: IEEE Std 802.11-2020, clauses "Operating Mode
+ * Notification frame format" and "Operating Mode field" (section numbers
+ * unverified); Linux 7.2 include/linux/ieee80211-vht.h
+ * (WLAN_VHT_ACTION_OPMODE_NOTIF, IEEE80211_OPMODE_NOTIF_*) gives the same
+ * positions.
+ */
+#define OPMODE_WIDTH_MASK 0x03U
+#define OPMODE_WIDTH_80 2U
+#define OPMODE_WIDTH_160 3U
+#define OPMODE_BW_160_INDICATOR 0x04U
+#define OPMODE_RX_NSS_MASK 0x70U
+#define OPMODE_RX_NSS_SHIFT 4U
+#define OPMODE_RX_NSS_TYPE_BF 0x80U
+
+/*
  * The elements of the access point that one negotiation parsed.
  *
  * One instance lives for one call of wlan_ht_link_negotiate().  have_ht,
@@ -461,6 +540,7 @@ static void ht_link_ht_coding_fill(const struct wlan_radio_band_capabilities *ca
 static void ht_link_vht_coding_fill(const struct wlan_radio_band_capabilities *caps, const struct ht_negotiation *peers, struct wlan_link_capabilities *link);
 static void ht_link_mcs_fill(const struct wlan_radio_band_capabilities *caps, const struct ht_negotiation *peers, unsigned mode, struct wlan_link_capabilities *link);
 static void ht_link_aggregation_fill(const struct ht_negotiation *peers, unsigned mode, struct wlan_link_capabilities *link);
+static unsigned ht_width_mhz(uint8_t width_code);
 
 /*
  * Finds the high-throughput elements of a frame body.
@@ -1243,6 +1323,387 @@ wlan_ht_link_negotiate(
 	/* Succeeded: hands over the negotiated link. */
 	*link = built;
 	return 0;
+}
+
+/*
+ * Finds the channel switch announcement in a list of elements.
+ *
+ * The Extended Channel Switch Announcement wins over the Channel Switch
+ * Announcement whichever comes first; the first valid element of each kind
+ * counts, and an element too short for its kind is skipped.  Reports 0 when
+ * an announcement was found (a list that is cut off after it still counts),
+ * ENOENT when there is none, and EINVAL for a missing argument or a list
+ * that is cut off before any announcement.  The output is written only on
+ * success.
+ *
+ * Procedure referenced: Linux 7.2 net/mac80211/spectmgmt.c
+ * (ieee80211_parse_ch_switch_ie: the extended announcement is read first).
+ */
+int
+wlan_ht_channel_switch_find(
+	const uint8_t *elements,
+	size_t length,
+	struct wlan_channel_switch *result)
+{
+	struct wlan_channel_switch plain;
+	struct wlan_channel_switch extended;
+	const uint8_t *body;
+	size_t offset;
+	size_t element_length;
+	unsigned id;
+	int have_plain;
+	int have_extended;
+
+	/* Refuses a missing output and a missing list that claims bytes. */
+	if (result == NULL)
+		return EINVAL;
+	if (elements == NULL && length != 0U)
+		return EINVAL;
+
+	/* Walks the elements, keeping the first valid announcement of each kind. */
+	have_plain = 0;
+	have_extended = 0;
+	kern_memset(&plain, 0, sizeof(plain));
+	kern_memset(&extended, 0, sizeof(extended));
+	offset = 0U;
+	while (length - offset >= HT_ELEMENT_HEADER_LENGTH) {
+		id = elements[offset + HT_ELEMENT_ID_OFFSET];
+		element_length = elements[offset + HT_ELEMENT_LENGTH_OFFSET];
+
+		/* Stops at an element that runs past the end of the list. */
+		if (element_length > length - offset - HT_ELEMENT_HEADER_LENGTH)
+			break;
+		body = elements + offset + HT_ELEMENT_HEADER_LENGTH;
+
+		/* Takes the first Channel Switch Announcement that is long enough. */
+		if (id == CSA_ELEMENT_ID && !have_plain &&
+		    element_length >= CSA_ELEMENT_LENGTH) {
+			plain.mode = body[CSA_MODE_OFFSET];
+			plain.new_channel = body[CSA_CHANNEL_OFFSET];
+			plain.count = body[CSA_COUNT_OFFSET];
+			have_plain = 1;
+		}
+
+		/* Takes the first Extended Channel Switch Announcement that is long enough. */
+		if (id == ECSA_ELEMENT_ID && !have_extended &&
+		    element_length >= ECSA_ELEMENT_LENGTH) {
+			extended.mode = body[ECSA_MODE_OFFSET];
+			extended.operating_class = body[ECSA_CLASS_OFFSET];
+			extended.has_operating_class = 1U;
+			extended.new_channel = body[ECSA_CHANNEL_OFFSET];
+			extended.count = body[ECSA_COUNT_OFFSET];
+			have_extended = 1;
+		}
+
+		/* Moves on to the next element. */
+		offset += HT_ELEMENT_HEADER_LENGTH + element_length;
+	}
+
+	/* Hands over the extended announcement, else the plain one. */
+	if (have_extended) {
+		*result = extended;
+		return 0;
+	}
+	if (have_plain) {
+		*result = plain;
+		return 0;
+	}
+
+	/* A list cut off before any announcement is malformed, not empty. */
+	if (offset != length)
+		return EINVAL;
+
+	/* The list holds no announcement. */
+	return ENOENT;
+}
+
+/*
+ * Parses a channel switch announcement action frame.
+ *
+ * frame is the whole management frame, header included.  A Spectrum
+ * Management action 4 carries element 37 or 60 after its two action bytes;
+ * a Public action 4 carries the four bytes of the extended announcement.
+ * Reports 0 for an announcement, ENOENT for any other frame or one that
+ * holds no announcement, and EINVAL for a missing argument or a cut-off
+ * Public action.  The output is written only on success.
+ */
+int
+wlan_ht_channel_switch_action_parse(
+	const uint8_t *frame,
+	size_t length,
+	struct wlan_channel_switch *result)
+{
+	struct wlan_channel_switch parsed;
+	const uint8_t *body;
+	unsigned category;
+	unsigned action;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (frame == NULL || result == NULL)
+		return EINVAL;
+
+	/* A frame without both action bytes is not an announcement. */
+	if (length < ACTION_BODY_OFFSET)
+		return ENOENT;
+	category = frame[ACTION_CATEGORY_OFFSET];
+	action = frame[ACTION_CODE_OFFSET];
+
+	/* The Spectrum Management announcement carries elements. */
+	if (category == ACTION_CATEGORY_SPECTRUM &&
+	    action == ACTION_SPECTRUM_CHANNEL_SWITCH) {
+		error = wlan_ht_channel_switch_find(frame + ACTION_BODY_OFFSET,
+		    length - ACTION_BODY_OFFSET, &parsed);
+		if (error == EINVAL)
+			return ENOENT;
+		if (error != 0)
+			return error;
+		*result = parsed;
+		return 0;
+	}
+
+	/* Any other category and action is not an announcement. */
+	if (category != ACTION_CATEGORY_PUBLIC ||
+	    action != ACTION_PUBLIC_EXTENDED_CHANNEL_SWITCH)
+		return ENOENT;
+
+	/* The Public announcement is four bytes without an element header. */
+	if (length - ACTION_BODY_OFFSET < ECSA_ELEMENT_LENGTH)
+		return EINVAL;
+	body = frame + ACTION_BODY_OFFSET;
+	kern_memset(&parsed, 0, sizeof(parsed));
+	parsed.mode = body[ECSA_MODE_OFFSET];
+	parsed.operating_class = body[ECSA_CLASS_OFFSET];
+	parsed.has_operating_class = 1U;
+	parsed.new_channel = body[ECSA_CHANNEL_OFFSET];
+	parsed.count = body[ECSA_COUNT_OFFSET];
+
+	/* Succeeded: hands over the announcement. */
+	*result = parsed;
+	return 0;
+}
+
+/*
+ * Says which band an operating class belongs to.
+ *
+ * Sets band to WLAN_BAND_2GHZ or WLAN_BAND_5GHZ for the classes of those
+ * bands, and to WLAN_BAND_COUNT for a class of a band the station does not
+ * use (6 GHz and 60 GHz).  Reports ENOENT, leaving band alone, for a class
+ * that is not known, and EINVAL for a missing output.
+ *
+ * Values referenced: IEEE Std 802.11-2020, Annex E (the global operating
+ * classes table; section number unverified); Linux 7.2 net/wireless/util.c
+ * (ieee80211_operating_class_to_band) gives the same grouping.
+ */
+int
+wlan_ht_operating_class_band(
+	uint8_t operating_class,
+	unsigned *band)
+{
+	/* Refuses a missing output. */
+	if (band == NULL)
+		return EINVAL;
+
+	/* The 2.4 GHz classes. */
+	if (operating_class >= 81U && operating_class <= 84U) {
+		*band = WLAN_BAND_2GHZ;
+		return 0;
+	}
+
+	/* The 5 GHz classes. */
+	if (operating_class == 112U ||
+	    (operating_class >= 115U && operating_class <= 130U)) {
+		*band = WLAN_BAND_5GHZ;
+		return 0;
+	}
+
+	/* The 6 GHz and 60 GHz classes belong to bands this station does not use. */
+	if ((operating_class >= 131U && operating_class <= 135U) ||
+	    operating_class == 137U || operating_class == 180U) {
+		*band = WLAN_BAND_COUNT;
+		return 0;
+	}
+
+	/* The class is not known. */
+	return ENOENT;
+}
+
+/*
+ * Parses a Notify Channel Width or Operating Mode Notification action frame.
+ *
+ * frame is the whole management frame, header included.  Reports 0 and the
+ * widest channel the frame allows, ENOENT for any other frame, and EINVAL
+ * for a missing argument, a cut-off frame or a Notify Channel Width value
+ * other than 0 and 1.  The output is written only on success.
+ *
+ * Procedure referenced: Linux 7.2 net/mac80211/vht.c
+ * (ieee80211_vht_handle_opmode: width 2 with the 160 MHz indicator is
+ * 160 MHz) and net/mac80211/rx.c (ieee80211_rx_h_action: the two actions).
+ */
+int
+wlan_ht_width_notice_parse(
+	const uint8_t *frame,
+	size_t length,
+	struct wlan_ht_width_notice *notice)
+{
+	struct wlan_ht_width_notice parsed;
+	unsigned category;
+	unsigned action;
+	unsigned field;
+	unsigned width;
+
+	/* Refuses missing arguments. */
+	if (frame == NULL || notice == NULL)
+		return EINVAL;
+
+	/* A frame without both action bytes is not a width notice. */
+	if (length < ACTION_BODY_OFFSET)
+		return ENOENT;
+	category = frame[ACTION_CATEGORY_OFFSET];
+	action = frame[ACTION_CODE_OFFSET];
+	kern_memset(&parsed, 0, sizeof(parsed));
+
+	/* Reads a Notify Channel Width: 0 is 20 MHz only, 1 any width. */
+	if (category == ACTION_CATEGORY_HT &&
+	    action == ACTION_HT_NOTIFY_CHANNEL_WIDTH) {
+		if (length < ACTION_BODY_OFFSET + 1U)
+			return EINVAL;
+		field = frame[ACTION_BODY_OFFSET];
+		if (field != NOTIFY_WIDTH_20_ONLY && field != NOTIFY_WIDTH_ANY)
+			return EINVAL;
+		parsed.kind = (uint8_t)WLAN_HT_NOTICE_NOTIFY_CHANNEL_WIDTH;
+		parsed.width_code = WLAN_LINK_WIDTH_20;
+		if (field == NOTIFY_WIDTH_ANY)
+			parsed.width_code = WLAN_LINK_WIDTH_160;
+		*notice = parsed;
+		return 0;
+	}
+
+	/* Anything else but an Operating Mode Notification is not a width notice. */
+	if (category != ACTION_CATEGORY_VHT ||
+	    action != ACTION_VHT_OPERATING_MODE)
+		return ENOENT;
+
+	/* Reads the Operating Mode field. */
+	if (length < ACTION_BODY_OFFSET + 1U)
+		return EINVAL;
+	field = frame[ACTION_BODY_OFFSET];
+	width = field & OPMODE_WIDTH_MASK;
+	parsed.kind = (uint8_t)WLAN_HT_NOTICE_OPERATING_MODE;
+
+	/* Maps the channel width: 80 MHz with the indicator is 160 MHz. */
+	parsed.width_code = (uint8_t)width;
+	if (width == OPMODE_WIDTH_80 &&
+	    (field & OPMODE_BW_160_INDICATOR) != 0U)
+		parsed.width_code = WLAN_LINK_WIDTH_160;
+	if (width == OPMODE_WIDTH_160)
+		parsed.width_code = WLAN_LINK_WIDTH_160;
+
+	/* Reads the receive stream count unless it counts beamformed streams only. */
+	if ((field & OPMODE_RX_NSS_TYPE_BF) == 0U) {
+		parsed.has_nss = 1U;
+		parsed.rx_nss = (uint8_t)(((field & OPMODE_RX_NSS_MASK) >>
+		    OPMODE_RX_NSS_SHIFT) + 1U);
+	}
+
+	/* Succeeded: hands over the notice. */
+	*notice = parsed;
+	return 0;
+}
+
+/*
+ * Compares the access point's present operation with the link it agreed.
+ *
+ * The access point's channel is read from the HT Operation and, for a link of
+ * VHT or HE mode, the VHT Operation element the way the negotiation reads
+ * them.  The verdict is NARROWED when that channel is narrower than the
+ * link, and CENTER when it is as wide but is centred elsewhere at the link's
+ * width; a wider channel is no change because the link stays inside it.  A
+ * legacy link, a missing HT Operation, and a missing VHT Operation on a link
+ * wider than 40 MHz are not judged: the access point's elements say too
+ * little.  Reports 0, or EINVAL for a missing link or output.
+ */
+int
+wlan_ht_operation_compare(
+	const struct wlan_link_capabilities *link,
+	const struct wlan_ht_operation *ht_operation,
+	const struct wlan_ht_vht_operation *vht_operation,
+	struct wlan_ht_operation_change *change)
+{
+	struct ht_negotiation peers;
+	unsigned use_vht;
+	unsigned old_form;
+	unsigned link_width;
+	unsigned ap_width;
+	unsigned center;
+
+	/* Refuses missing arguments. */
+	if (link == NULL || change == NULL)
+		return EINVAL;
+	kern_memset(change, 0, sizeof(*change));
+
+	/* A legacy link has no width to narrow, and no operation element says nothing. */
+	if (link->mode < WLAN_LINK_HT || ht_operation == NULL)
+		return 0;
+
+	/* A VHT-class link is read with the VHT Operation element when there is one. */
+	link_width = ht_width_mhz(link->width_code);
+	use_vht = 0U;
+	if (vht_operation != NULL && link->mode >= WLAN_LINK_VHT)
+		use_vht = 1U;
+
+	/* A link wider than 40 MHz cannot be judged without the VHT Operation element. */
+	if (use_vht == 0U && link->mode >= WLAN_LINK_VHT &&
+	    link_width > WIDTH_MHZ_40)
+		return 0;
+
+	/* Gathers the operation elements the way the negotiation does. */
+	kern_memset(&peers, 0, sizeof(peers));
+	peers.ht_operation = *ht_operation;
+	if (use_vht != 0U) {
+		peers.vht_operation = *vht_operation;
+
+		/* The capability gate on 160 MHz is the negotiation's; here it must not narrow. */
+		peers.vht.capability_info = 1UL << VHT_CAP_INFO_WIDTH_SHIFT;
+	}
+
+	/* Reads the access point's widest channel and its centre at the link's width. */
+	ap_width = ht_width_peer_limit(&peers, use_vht, &old_form);
+	center = ht_width_center(&peers, link->primary_channel, link_width, old_form);
+	change->ap_width_code = ht_width_code(ap_width);
+	change->ap_center_channel = (uint8_t)center;
+
+	/* A channel narrower than the link is the first verdict. */
+	if (ap_width < link_width) {
+		change->reason = (uint8_t)WLAN_HT_CHANGE_NARROWED;
+		return 0;
+	}
+
+	/* A centre that differs at the link's width is the second. */
+	if (center != 0U && center != link->center_channel) {
+		change->reason = (uint8_t)WLAN_HT_CHANGE_CENTER;
+		return 0;
+	}
+
+	/* Succeeded: the link still fits the access point's channel. */
+	return 0;
+}
+
+/* Turns a link's width code into megahertz. */
+static unsigned
+ht_width_mhz(
+	uint8_t width_code)
+{
+	/* Names the width of each code; an unknown code is 20 MHz. */
+	if (width_code == WLAN_LINK_WIDTH_40)
+		return WIDTH_MHZ_40;
+	if (width_code == WLAN_LINK_WIDTH_80)
+		return WIDTH_MHZ_80;
+	if (width_code == WLAN_LINK_WIDTH_160)
+		return WIDTH_MHZ_160;
+
+	/* 20 MHz. */
+	return WIDTH_MHZ_20;
 }
 
 /* Reads a 16-bit little endian value. */
