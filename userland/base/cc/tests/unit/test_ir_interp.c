@@ -1582,23 +1582,237 @@ test_entry(void)
 }
 
 /*
- * Checks that the stack save and restore operations work; they are written
- * together with the variable-length arrays they serve.
+ * One target of the stack and atomic tests: the IR type name of its pointer.
+ * Both tests run the same program on each target, written with %s where the
+ * pointer's type goes (at most four times in one program).
+ */
+struct pointer_target {
+	const struct zc_target *target;
+	const char *name;
+	const char *pointer;
+	int big_endian;
+};
+
+static const struct pointer_target pointer_targets[] = {
+	{ &zc_target_x86_64, "x86_64", "i64", 0 },
+	{ &zc_target_i386, "i386", "i32", 0 },
+	{ &zc_target_ppc32, "ppc32", "i32", 1 },
+	{ &zc_target_m68k, "m68k", "i32", 1 },
+	{ &zc_target_ppc64, "ppc64", "i64", 1 }
+};
+
+/* The text of one program of the stack and atomic tests, after its pointer type is written in. */
+static char pointer_text[TEXT_SIZE];
+
+/*
+ * Runs a program (a template; see pointer_target) on every target and checks
+ * how each run ended: an exit with code (code_big on a most-significant-first
+ * target), or when reason is not NULL a trap whose message holds reason.
+ */
+static void
+expect_on_each(
+	const char *label,
+	const char *template_text,
+	int code,
+	int code_big,
+	const char *reason)
+{
+	struct ir_interp_result result;
+	const struct pointer_target *t;
+	unsigned long before;
+	size_t index;
+	int started;
+
+	for (index = 0;
+	     index < ZC_COUNTOF(pointer_targets);
+	     index++) {
+		t = &pointer_targets[index];
+		before = check_failures;
+		sprintf(pointer_text, template_text, t->pointer, t->pointer, t->pointer, t->pointer);
+		started = run_text(t->target, NULL, pointer_text, &result);
+		if (!started)
+			continue;
+
+		if (reason != NULL) {
+			CHECK_I64(result.status, IR_INTERP_TRAP);
+			CHECK(strstr(result.message, reason) != NULL);
+		} else {
+			CHECK_I64(result.status, IR_INTERP_EXIT);
+			CHECK_I64(result.exit_code, t->big_endian ? code_big : code);
+		}
+
+		if (check_failures != before)
+			printf("  target: %s case: %s\n  message: %s\n", t->name, label, result.message);
+
+		ir_interp_result_free(&result);
+	}
+}
+
+/*
+ * Checks that the stack save and restore operations work: a restore gives
+ * back the blocks taken after the save (so the stack top is the saved one
+ * and the blocks are out of bounds), a position that is not the current
+ * call's or is past the top is a trap, and a loop that saves and restores
+ * does not use up the memory.  The expected values are worked out from the
+ * meaning of the two operations.
  */
 static void
 test_stack_save_restore(void)
 {
-	CHECK_TODO();
+	/* The restore puts the stack top back: a save after it equals the first, a save taken while the block is live is above it. */
+	expect_on_each("top is restored",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 64 align 16\n  store.i8 [v2+0], 7 align 1\n  v5 = stacksave\n  stackrestore v1\n  v3 = stacksave\n  v4 = icmp.eq.%s v1, v3\n  v6 = icmp.ult.%s v1, v5\n  v7 = and.i32 v4, v6\n  ret v7\n}\n", 1, 1, NULL);
+
+	/* The block is usable before the restore and keeps its value. */
+	expect_on_each("block before the restore",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 64 align 16\n  store.i8 [v2+63], 7 align 1\n  v3 = load.i8 [v2+63] align 1\n  stackrestore v1\n  v4 = zext.i32.i8 v3\n  ret v4\n}\n", 7, 7, NULL);
+
+	/* After the restore the block's address is out of bounds, for a load and for a store. */
+	expect_on_each("load after the restore",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 64 align 16\n  store.i8 [v2+0], 7 align 1\n  stackrestore v1\n  v3 = load.i8 [v2+0] align 1\n  ret 0\n}\n", 0, 0, "load out of bounds");
+	expect_on_each("store after the restore",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 64 align 16\n  stackrestore v1\n  store.i8 [v2+0], 7 align 1\n  ret 0\n}\n", 0, 0, "store out of bounds");
+
+	/* Two nested scopes: restoring the inner one frees the inner block only; restoring the outer one frees the other. */
+	expect_on_each("inner scope only",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 16 align 16\n  store.i8 [v2+0], 5 align 1\n  v3 = stacksave\n  v4 = alloca 16 align 16\n  store.i8 [v4+0], 6 align 1\n  stackrestore v3\n  v5 = load.i8 [v2+0] align 1\n  v6 = zext.i32.i8 v5\n  ret v6\n}\n", 5, 5, NULL);
+	expect_on_each("inner block is gone",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 16 align 16\n  v3 = stacksave\n  v4 = alloca 16 align 16\n  stackrestore v3\n  v5 = load.i8 [v4+0] align 1\n  ret 0\n}\n", 0, 0, "load out of bounds");
+	expect_on_each("outer restore frees both",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 16 align 16\n  v3 = stacksave\n  v4 = alloca 16 align 16\n  stackrestore v1\n  v5 = load.i8 [v2+0] align 1\n  ret 0\n}\n", 0, 0, "load out of bounds");
+
+	/* The freed addresses are given out again: the same request after a restore returns the same block. */
+	expect_on_each("addresses are reused",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 48 align 16\n  stackrestore v1\n  v3 = alloca 48 align 16\n  v4 = icmp.eq.%s v2, v3\n  ret v4\n}\n", 1, 1, NULL);
+
+	/* The slots of the call are not touched by a restore. */
+	expect_on_each("slot survives",
+		"func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i8 [v1+0], 9 align 1\n  v2 = stacksave\n  v3 = alloca 32 align 16\n  stackrestore v2\n  v4 = load.i8 [v1+0] align 1\n  v5 = zext.i32.i8 v4\n  ret v5\n}\n", 9, 9, NULL);
+
+	/* A position above the stack top is out of range. */
+	expect_on_each("position above the top",
+		"func $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = add.%s v1, 4096\n  stackrestore v2\n  ret 0\n}\n", 0, 0, "stackrestore out of range");
+
+	/* A position of the caller, below the start of the callee, is out of range. */
+	expect_on_each("position below the call",
+		"func $f local (%s v1) -> void {\nb0:\n  stackrestore v1\n  ret\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = stacksave\n  v2 = alloca 64 align 16\n  call.void $f(%s v1)\n  ret 0\n}\n", 0, 0, "stackrestore out of range");
+
+	/* A loop of 100000 scopes of 4096 bytes (about 410 MB without the restore) stays inside the default limit of 256 MiB, and without the restore it does not. */
+	expect_on_each("100000 scopes",
+		"func $main global () -> i32 {\nb0:\n  v1 = const.i32 0\n  br b1\nb1:\n  v2 = icmp.ult.i32 v1, 100000\n  cbr v2, b2, b3\nb2:\n  v3 = stacksave\n  v4 = alloca 4096 align 16\n  store.i8 [v4+4095], 1 align 1\n  stackrestore v3\n  v1 = add.i32 v1, 1\n  br b1\nb3:\n  v5 = icmp.eq.i32 v1, 100000\n  ret v5\n}\n", 1, 1, NULL);
+	expect_end(&zc_target_x86_64, NULL, "100000 blocks without a restore",
+		"func $main global () -> i32 {\nb0:\n  v1 = const.i32 0\n  br b1\nb1:\n  v2 = icmp.ult.i32 v1, 100000\n  cbr v2, b2, b3\nb2:\n  v4 = alloca 4096 align 16\n  store.i8 [v4+4095], 1 align 1\n  v1 = add.i32 v1, 1\n  br b1\nb3:\n  ret 0\n}\n", IR_INTERP_LIMIT, "memory limit exceeded");
+}
+
+/*
+ * Runs the body of a program that has an object at v1 (16 bytes in a slot)
+ * and the address of a second cell at v2 (v1 plus 8) on every target.
+ */
+static void
+expect_atomic(
+	const char *label,
+	const char *body,
+	int code,
+	int code_big,
+	const char *reason)
+{
+	static char template_text[TEXT_SIZE];
+
+	strcpy(template_text, "func $main global () -> i32 {\n  slot s0 size 16 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = add.%s v1, 8\n");
+	strcat(template_text, body);
+	strcat(template_text, "}\n");
+	expect_on_each(label, template_text, code, code_big, reason);
 }
 
 /*
  * Checks that the atomic operations behave as ordinary reads and writes in a
- * run of one thread; they are written together with _Atomic.
+ * run of one thread: the old value comes back from a read-modify-write, the
+ * new value is cut to the type's width, a compare-exchange copies the object
+ * to the expected cell only on a mismatch, a fence changes nothing, and an
+ * address outside the object is a trap.  The expected values are worked out
+ * by hand from the meaning of the operations.
  */
 static void
 test_atomics_sequential(void)
 {
-	CHECK_TODO();
+	/* An 8-bit add of 1 to 0xff: the old value is 255 and the object wraps to 0 without a carry into the next byte (0x10). */
+	expect_atomic("add i8, old value",
+		"  atomic.store.i8 [v1], 0xff seq_cst\n  v3 = atomic.rmw.add.i8 [v1], 1 seq_cst\n  v4 = zext.i32.i8 v3\n  ret v4\n", 255, 255, NULL);
+	expect_atomic("add i8, wrapped object, next byte kept",
+		"  store.i8 [v1+0], 0xff align 1\n  store.i8 [v1+1], 0x10 align 1\n  v3 = atomic.rmw.add.i8 [v1], 1 acquire\n  v4 = load.i8 [v1+0] align 1\n  v5 = load.i8 [v1+1] align 1\n  v6 = zext.i32.i8 v4\n  v7 = zext.i32.i8 v5\n  v8 = shl.i32 v7, 4\n  v9 = add.i32 v8, v6\n  ret v9\n", 256, 256, NULL);
+	expect_atomic("add i8, 0x7f plus 0x7f",
+		"  atomic.store.i8 [v1], 0x7f relaxed\n  v3 = atomic.rmw.add.i8 [v1], 0x7f relaxed\n  v4 = atomic.load.i8 [v1] relaxed\n  v5 = zext.i32.i8 v4\n  ret v5\n", 254, 254, NULL);
+
+	/* A 32-bit sub of 3 from 5: old 5, new 2; and 0 minus 1 wraps to 0xffffffff. */
+	expect_atomic("sub i32, old value",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  v3 = atomic.rmw.sub.i32 [v1], 3 seq_cst\n  ret v3\n", 5, 5, NULL);
+	expect_atomic("sub i32, new value",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  v3 = atomic.rmw.sub.i32 [v1], 3 seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  ret v4\n", 2, 2, NULL);
+	expect_atomic("sub i32 wraps",
+		"  atomic.store.i32 [v1], 0 seq_cst\n  v3 = atomic.rmw.sub.i32 [v1], 1 seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v4, 0xffffffff\n  ret v5\n", 1, 1, NULL);
+	expect_atomic("sub i16 wraps",
+		"  atomic.store.i16 [v1], 0 seq_cst\n  v3 = atomic.rmw.sub.i16 [v1], 1 seq_cst\n  v4 = atomic.load.i16 [v1] seq_cst\n  v5 = icmp.eq.i16 v4, 0xffff\n  ret v5\n", 1, 1, NULL);
+
+	/* An exchange gives back the old value 0x1234 and leaves 0x5678. */
+	expect_atomic("xchg i16, old value",
+		"  atomic.store.i16 [v1], 0x1234 seq_cst\n  v3 = atomic.rmw.xchg.i16 [v1], 0x5678 seq_cst\n  v4 = icmp.eq.i16 v3, 0x1234\n  ret v4\n", 1, 1, NULL);
+	expect_atomic("xchg i16, new value",
+		"  atomic.store.i16 [v1], 0x1234 seq_cst\n  v3 = atomic.rmw.xchg.i16 [v1], 0x5678 seq_cst\n  v4 = atomic.load.i16 [v1] seq_cst\n  v5 = icmp.eq.i16 v4, 0x5678\n  ret v5\n", 1, 1, NULL);
+
+	/* On 0xf0f0f0f0: and 0x0ff0ff00 gives 0x00f0f000, or 0x0000000f gives 0xf0f0f0ff, xor 0xffff0000 gives 0x0f0ff0f0; each returns the old value. */
+	expect_atomic("and i32",
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = atomic.rmw.and.i32 [v1], 0x0ff0ff00 seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v4, 0x00f0f000\n  v6 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, 1, NULL);
+	expect_atomic("or i32",
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = atomic.rmw.or.i32 [v1], 0x0000000f seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v4, 0xf0f0f0ff\n  v6 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, 1, NULL);
+	expect_atomic("xor i32",
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = atomic.rmw.xor.i32 [v1], 0xffff0000 seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v4, 0x0f0ff0f0\n  v6 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, 1, NULL);
+
+	/* A compare-exchange of 5 to 9 on an object that holds 5: it succeeds (1), the object is 9 and the expected cell stays 5. */
+	expect_atomic("cmpxchg success, result",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 5 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst seq_cst\n  ret v3\n", 1, 1, NULL);
+	expect_atomic("cmpxchg success, object",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 5 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  ret v4\n", 9, 9, NULL);
+	expect_atomic("cmpxchg success, expected kept",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 5 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst seq_cst\n  v4 = atomic.load.i32 [v2] seq_cst\n  ret v4\n", 5, 5, NULL);
+
+	/* The same on an object that holds 5 against the expected 6: it fails (0), the object stays 5 and the expected cell becomes 5. */
+	expect_atomic("cmpxchg failure, result",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 6 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst relaxed\n  v4 = add.i32 v3, 100\n  ret v4\n", 100, 100, NULL);
+	expect_atomic("cmpxchg failure, object",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 6 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst relaxed\n  v4 = atomic.load.i32 [v1] seq_cst\n  ret v4\n", 5, 5, NULL);
+	expect_atomic("cmpxchg failure, expected updated",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 6 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst relaxed\n  v4 = atomic.load.i32 [v2] seq_cst\n  ret v4\n", 5, 5, NULL);
+
+	/* A compare-exchange compares the width of its type only: an 8-bit one ignores the byte next to the object (0x77 against 0x01). */
+	expect_atomic("cmpxchg i8 compares one byte",
+		"  store.i8 [v1+0], 3 align 1\n  store.i8 [v1+1], 0x77 align 1\n  store.i8 [v2+0], 3 align 1\n  store.i8 [v2+1], 0x01 align 1\n  v3 = cmpxchg.i8 [v1], [v2], 4 acq_rel acquire\n  ret v3\n", 1, 1, NULL);
+
+	/* A 64-bit store and load keep all 64 bits (checked on the halves, since the program compares 64-bit values). */
+	expect_atomic("i64 store and load",
+		"  atomic.store.i64 [v1], 0x0123456789abcdef release\n  v3 = atomic.load.i64 [v1] acquire\n  v4 = icmp.eq.i64 v3, 0x0123456789abcdef\n  ret v4\n", 1, 1, NULL);
+
+	/* The bytes are in the target's order: 0x11223344 starts with 0x44 (68) least significant first and 0x11 (17) otherwise. */
+	expect_atomic("store byte order",
+		"  atomic.store.i32 [v1], 0x11223344 seq_cst\n  v3 = load.i8 [v1+0] align 1\n  v4 = zext.i32.i8 v3\n  ret v4\n", 68, 17, NULL);
+	expect_atomic("load byte order",
+		"  store.i8 [v1+0], 1 align 1\n  store.i8 [v1+1], 2 align 1\n  store.i8 [v1+2], 3 align 1\n  store.i8 [v1+3], 4 align 1\n  v3 = atomic.load.i32 [v1] consume\n  v4 = icmp.eq.i32 v3, 0x01020304\n  ret v4\n", 0, 1, NULL);
+	/* Bytes 0 0 0 1 are 0x01000000 least significant first and 1 otherwise; adding 0x100 gives bytes 00 01 00 01 and 00 00 01 01, so byte 2 is 0 and 1. */
+	expect_atomic("rmw byte order",
+		"  store.i8 [v1+0], 0 align 1\n  store.i8 [v1+1], 0 align 1\n  store.i8 [v1+2], 0 align 1\n  store.i8 [v1+3], 1 align 1\n  v3 = atomic.rmw.add.i32 [v1], 0x100 seq_cst\n  v4 = load.i8 [v1+2] align 1\n  v5 = zext.i32.i8 v4\n  ret v5\n", 0, 1, NULL);
+
+	/* A fence changes nothing, thread or signal. */
+	expect_atomic("fences",
+		"  atomic.store.i32 [v1], 77 seq_cst\n  fence seq_cst\n  fence.signal acquire\n  fence relaxed\n  v3 = atomic.load.i32 [v1] seq_cst\n  ret v3\n", 77, 77, NULL);
+
+	/* An address past the object is out of bounds: the cell after the 16 bytes, and a 64-bit access that starts inside and ends outside. */
+	expect_atomic("load out of bounds",
+		"  v3 = add.%s v1, 16\n  v4 = atomic.load.i32 [v3] seq_cst\n  ret 0\n", 0, 0, "load out of bounds");
+	expect_atomic("store out of bounds",
+		"  v3 = add.%s v1, 16\n  atomic.store.i8 [v3], 1 seq_cst\n  ret 0\n", 0, 0, "store out of bounds");
+	expect_atomic("rmw across the end",
+		"  v3 = add.%s v1, 12\n  v4 = atomic.rmw.add.i64 [v3], 1 seq_cst\n  ret 0\n", 0, 0, "store out of bounds");
+	expect_atomic("cmpxchg expected out of bounds",
+		"  v3 = add.%s v1, 16\n  v4 = cmpxchg.i32 [v1], [v3], 1 seq_cst seq_cst\n  ret 0\n", 0, 0, "store out of bounds");
 }
 
 /*

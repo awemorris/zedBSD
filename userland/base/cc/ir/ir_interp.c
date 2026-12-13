@@ -407,8 +407,9 @@ static int exec_load(struct interp *interp, struct interp_frame *frame, const st
 static int exec_store(struct interp *interp, struct interp_frame *frame, const struct ir_inst *inst);
 static int exec_call(struct interp *interp, struct interp_frame *frame, const struct ir_inst *inst);
 static int exec_va(struct interp *interp, struct interp_frame *frame, const struct ir_inst *inst);
-ZC_STUB_STATIC static int exec_stack(struct interp *interp, struct interp_frame *frame, const struct ir_inst *inst);
-ZC_STUB_STATIC static int exec_atomic(struct interp *interp, struct interp_frame *frame, const struct ir_inst *inst);
+static int exec_stack(struct interp *interp, struct interp_frame *frame, const struct ir_inst *inst);
+static int exec_atomic(struct interp *interp, struct interp_frame *frame, const struct ir_inst *inst);
+static int atomic_rmw_value(enum ir_rmw_op op, uint64_t old, uint64_t operand, uint64_t *result);
 static enum builtin_id builtin_find(const char *name);
 static int exec_builtin(struct interp *interp, const char *name, const uint64_t *args, unsigned count, uint64_t *result);
 static int builtin_printf(struct interp *interp, const uint64_t *args, unsigned count, uint64_t *result);
@@ -2943,35 +2944,179 @@ exec_va(
 
 /*
  * IR_STACKSAVE, IR_STACKRESTORE.
+ *
+ * A save takes the stack top; a restore gives back every block taken after
+ * it, so a later access to one of them is out of bounds.
+ *
+ * Procedure referenced: [C99] 6.2.4p5 (the lifetime of a variable length
+ * array ends when its block does) and 6.7.5.2p4.
  */
-ZC_STUB_STATIC static int
+static int
 exec_stack(
 	struct interp *interp,
 	struct interp_frame *frame,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(interp);
-	ZC_UNUSED_PARAMETER(frame);
-	ZC_UNUSED_PARAMETER(inst);
+	uint64_t position;
 
-	ZC_STUB();
+	/* A save names the place the next block would take. */
+	if (inst->op == IR_STACKSAVE) {
+		frame_set_int(frame, inst->result, interp->pointer_type, interp->stack_top);
+		return 0;
+	}
+
+	/* A restore goes back to a place of this call that is not past the top. */
+	position = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+	if (position < frame->stack_mark || position > interp->stack_top)
+		return trap(interp, inst, "stackrestore out of range");
+
+	/* The blocks taken since then are gone and their addresses are free again. */
+	regions_remove_from(interp, position, ADDRESS_ARGV);
+	interp->stack_top = position;
+
+	/* Succeeded: the stack is back at the saved place. */
+	return 0;
+}
+
+/*
+ * Returns the value an atomic read-modify-write leaves in the object, given
+ * the old value and the operand.
+ *
+ * Returns 0, or 1 when op is not one of the six operations.  The caller cuts
+ * the result to the type's width.
+ *
+ * Procedure referenced: [C17] 7.17.7.5 (the fetch operations compute the old
+ * value op the operand) and 7.17.7.2 (exchange stores the operand).
+ */
+static int
+atomic_rmw_value(
+	enum ir_rmw_op op,
+	uint64_t old,
+	uint64_t operand,
+	uint64_t *result)
+{
+	/* Computes by operation. */
+	switch (op) {
+	case IR_RMW_XCHG:
+		*result = operand;
+		break;
+
+	case IR_RMW_ADD:
+		*result = old + operand;
+		break;
+
+	case IR_RMW_SUB:
+		*result = old - operand;
+		break;
+
+	case IR_RMW_AND:
+		*result = old & operand;
+		break;
+
+	case IR_RMW_OR:
+		*result = old | operand;
+		break;
+
+	case IR_RMW_XOR:
+		*result = old ^ operand;
+		break;
+
+	default:
+		return 1;
+	}
+
+	/* Succeeded: the new value. */
 	return 0;
 }
 
 /*
  * The five atomic operations.
+ *
+ * The run has one thread, so each is an ordinary access: the order is
+ * ignored and a fence does nothing.  The address goes through the same
+ * region check as a load and a store.
+ *
+ * Procedure referenced: [C17] 7.17.7.1 to 7.17.7.5 (load, store, exchange,
+ * compare-exchange, fetch) and 7.17.4 (fences).
  */
-ZC_STUB_STATIC static int
+static int
 exec_atomic(
 	struct interp *interp,
 	struct interp_frame *frame,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(interp);
-	ZC_UNUSED_PARAMETER(frame);
-	ZC_UNUSED_PARAMETER(inst);
+	unsigned char *bytes;
+	unsigned char *expected_bytes;
+	uint64_t address;
+	uint64_t expected_address;
+	uint64_t old;
+	uint64_t operand;
+	uint64_t updated;
+	unsigned size;
+	unsigned width;
+	int is_write;
+	int checked;
 
-	ZC_STUB();
+	/* A fence orders nothing in a run of one thread. */
+	if (inst->op == IR_FENCE)
+		return 0;
+
+	/* The operations are on integers only. */
+	if (ir_type_is_int(inst->type) == 0)
+		return trap(interp, inst, "atomic operation on a non-integer type");
+
+	size = ir_type_size(inst->type);
+	width = type_width(inst->type);
+	address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+
+	/* A load reads the object; every other operation may write it. */
+	is_write = inst->op != IR_ATOMIC_LOAD;
+	checked = region_access(interp, address, size, is_write, &bytes);
+	if (checked != ACCESS_OK)
+		return trap_access(interp, inst, checked, is_write);
+
+	old = zc_get_endian(bytes, size, interp->big_endian);
+
+	/* Runs by operation. */
+	switch (inst->op) {
+	case IR_ATOMIC_LOAD:
+		frame_set_int(frame, inst->result, inst->type, old);
+		break;
+
+	case IR_ATOMIC_STORE:
+		operand = get_int(interp, frame, &inst->a[1], inst->type);
+		zc_put_endian(bytes, zc_int_wrap(operand, width, 0), size, interp->big_endian);
+		break;
+
+	case IR_ATOMIC_RMW:
+		operand = get_int(interp, frame, &inst->a[1], inst->type);
+		if (atomic_rmw_value(inst->rmw_op, old, operand, &updated) != 0)
+			return trap(interp, inst, "unknown atomic operation");
+
+		zc_put_endian(bytes, zc_int_wrap(updated, width, 0), size, interp->big_endian);
+		frame_set_int(frame, inst->result, inst->type, old);
+		break;
+
+	default:
+		/* A compare-exchange reads the expected value through its pointer too, and writes it back on a mismatch. */
+		expected_address = get_int(interp, frame, &inst->a[1], interp->pointer_type);
+		checked = region_access(interp, expected_address, size, 1, &expected_bytes);
+		if (checked != ACCESS_OK)
+			return trap_access(interp, inst, checked, 1);
+
+		operand = get_int(interp, frame, &inst->a[2], inst->type);
+		if (old == zc_get_endian(expected_bytes, size, interp->big_endian)) {
+			zc_put_endian(bytes, zc_int_wrap(operand, width, 0), size, interp->big_endian);
+			frame_set_int(frame, inst->result, IR_I32, 1);
+		} else {
+			zc_put_endian(expected_bytes, old, size, interp->big_endian);
+			frame_set_int(frame, inst->result, IR_I32, 0);
+		}
+
+		break;
+	}
+
+	/* Succeeded: the operation is done. */
 	return 0;
 }
 
