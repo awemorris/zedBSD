@@ -5894,7 +5894,10 @@ iwifi_pci_direct_command(
 
 		/*
 		 * Defers a transmit event, or retires its frame at once while a
-		 * rollback flushes the queues.
+		 * rollback flushes the queues.  A flush answers every frame of
+		 * the two queues ahead of its own answer, so the frames it
+		 * retires are not counted against the event bound; the command's
+		 * deadline still bounds the wait.
 		 */
 		tx_event = iwifi_pci_tx_event(&decoded);
 		if (tx_event) {
@@ -5906,10 +5909,10 @@ iwifi_pci_direct_command(
 				result = iwifi_pci_deferred_event_enqueue(
 					controller, controller->runtime_event,
 					&received);
+				index++;
 			}
 			iwifi_pci_scrub(controller->runtime_event,
 					received.length);
-			index++;
 			continue;
 		}
 
