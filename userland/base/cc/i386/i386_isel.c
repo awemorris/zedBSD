@@ -805,6 +805,8 @@ i386_map_registers(
 	uint32_t slot_count;
 	uint32_t slot_number;
 	uint32_t register_number;
+	int in_pair;
+	int in_slot;
 
 	func = isel->func;
 	register_total = (size_t)func->vreg_count + 1;
@@ -837,11 +839,13 @@ i386_map_registers(
 		isel->fp_slot[register_number] = -1;
 
 		/* A register in a pair has its halves already. */
-		if (cg_pair_is(&isel->pairs, register_number))
+		in_pair = cg_pair_is(&isel->pairs, register_number);
+		if (in_pair)
 			continue;
 
 		/* A value the x87 works on waits in a slot of its own. */
-		if (i386_in_fp_slot(isel, type)) {
+		in_slot = i386_in_fp_slot(isel, type);
+		if (in_slot) {
 			isel->fp_slot[register_number] = (int32_t)cg_slot_new(isel->out, I386_FP_SLOT_SIZE, I386_WORD);
 			continue;
 		}
@@ -1442,13 +1446,15 @@ i386_result_word(
 	unsigned word)
 {
 	struct cg_pair pair;
+	int in_pair;
 
 	/* A register that is one word is its machine register. */
 	if (isel->vreg_map[vreg] != CG_REG_NONE)
 		return cg_opd_reg(isel->vreg_map[vreg], 4);
 
 	/* A 64-bit value is its two halves, the low one first. */
-	if (cg_pair_is(&isel->pairs, vreg)) {
+	in_pair = cg_pair_is(&isel->pairs, vreg);
+	if (in_pair) {
 		pair = cg_pair_of(&isel->pairs, vreg);
 		if (word == 0)
 			return cg_opd_reg(pair.low, 4);
@@ -2175,6 +2181,7 @@ i386_lower_division(
 	cg_reg result;
 	cg_reg wide;
 	cg_reg answer;
+	unsigned size;
 	int is_signed;
 	int wants_remainder;
 
@@ -2185,6 +2192,7 @@ i386_lower_division(
 	}
 
 	result = isel->vreg_map[inst->result];
+	size = ir_type_size(inst->type);
 	is_signed = 0;
 	if (inst->op == IR_SDIV || inst->op == IR_SREM)
 		is_signed = 1;
@@ -2194,7 +2202,7 @@ i386_lower_division(
 		wants_remainder = 1;
 
 	/* An 8-bit or 16-bit division is done in 32 bits, with both operands extended by the signedness of the operation. */
-	if (ir_type_size(inst->type) < 4) {
+	if (size < 4) {
 		wide = i386_widen(isel, &inst->a[0], inst->type, is_signed);
 		dividend = cg_opd_reg(wide, 4);
 		wide = i386_widen(isel, &inst->a[1], inst->type, is_signed);
@@ -2243,6 +2251,7 @@ i386_lower_shift(
 	cg_reg wide;
 	uint32_t opcode;
 	uint64_t amount;
+	unsigned size;
 	int is_signed;
 
 	/* A 64-bit shift by a constant is two halves; by a variable it is a call the lowering of runtime operations makes. */
@@ -2257,6 +2266,7 @@ i386_lower_shift(
 	}
 
 	result = isel->vreg_map[inst->result];
+	size = ir_type_size(inst->type);
 	opcode = I386_SHL;
 	if (inst->op == IR_LSHR)
 		opcode = I386_SHR;
@@ -2270,7 +2280,7 @@ i386_lower_shift(
 	}
 
 	/* A right shift of a narrow value shifts its extension, since the upper bits of the register are undefined. */
-	if (ir_type_size(inst->type) < 4 && opcode != I386_SHL) {
+	if (size < 4 && opcode != I386_SHL) {
 		is_signed = 0;
 		if (opcode == I386_SAR)
 			is_signed = 1;
@@ -2465,14 +2475,9 @@ i386_lower_load(
 	const struct ir_inst *inst)
 {
 	struct cg_operand source;
-	unsigned size;
 
-	/* A byte or a half is read at its own width; everything else is read a word at a time. */
-	size = I386_WORD;
-	if (inst->type == IR_I8 || inst->type == IR_I16)
-		size = ir_type_size(inst->type);
-
-	source = i386_address(isel, &inst->a[0], inst->offset, size);
+	/* The access is as wide as the type: the loading sets the width of each piece it reads. */
+	source = i386_address(isel, &inst->a[0], inst->offset, I386_WORD);
 	i386_load_value(isel, inst->type, inst->result, &source);
 }
 
@@ -2483,14 +2488,9 @@ i386_lower_store(
 	const struct ir_inst *inst)
 {
 	struct cg_operand destination;
-	unsigned size;
 
-	/* A byte or a half is written at its own width; everything else is written a word at a time. */
-	size = I386_WORD;
-	if (inst->type == IR_I8 || inst->type == IR_I16)
-		size = ir_type_size(inst->type);
-
-	destination = i386_address(isel, &inst->a[0], inst->offset, size);
+	/* The access is as wide as the type: the storing sets the width of each piece it writes. */
+	destination = i386_address(isel, &inst->a[0], inst->offset, I386_WORD);
 	i386_store_value(isel, inst->type, &destination, &inst->a[1]);
 }
 
@@ -2701,6 +2701,8 @@ i386_take_call_result(
 {
 	const struct ir_call *call;
 	unsigned size;
+	unsigned words;
+	int in_slot;
 
 	call = inst->call;
 
@@ -2709,7 +2711,8 @@ i386_take_call_result(
 		return;
 
 	/* A hardware-floating value is on the x87 stack; it must be taken off even when nobody uses it. */
-	if (i386_in_fp_slot(isel, call->ret_type)) {
+	in_slot = i386_in_fp_slot(isel, call->ret_type);
+	if (in_slot) {
 		size = ir_type_size(call->ret_type);
 		if (inst->result != 0 && isel->use_count[inst->result] != 0)
 			i386_emit2(isel, I386_FSTP, cg_opd_slot((uint32_t)isel->fp_slot[inst->result], 0, size), cg_opd_imm((int64_t)size, 4));
@@ -2724,8 +2727,9 @@ i386_take_call_result(
 		return;
 
 	/* The low word is in eax; a 64-bit value has its high word in edx. */
+	words = i386_word_count(call->ret_type);
 	i386_emit2(isel, I386_MOV, i386_result_word(isel, inst->result, 0), cg_opd_reg(I386_EAX, 4));
-	if (i386_word_count(call->ret_type) == 2)
+	if (words == 2)
 		i386_emit2(isel, I386_MOV, i386_result_word(isel, inst->result, 1), cg_opd_reg(I386_EDX, 4));
 }
 
@@ -2810,7 +2814,9 @@ i386_lower_return(
 	enum ir_ext ext;
 	cg_reg widened;
 	unsigned size;
+	unsigned words;
 	unsigned mask;
+	int in_slot;
 
 	type = isel->func->ret_type;
 	mask = 0;
@@ -2831,7 +2837,8 @@ i386_lower_return(
 		return;
 	}
 
-	if (i386_in_fp_slot(isel, type)) {
+	in_slot = i386_in_fp_slot(isel, type);
+	if (in_slot) {
 		/* A hardware-floating value comes back on the x87 stack. */
 		size = ir_type_size(type);
 		i386_emit2(isel, I386_FLD, cg_opd_slot((uint32_t)isel->fp_slot[inst->a[0].u.vreg], 0, size), cg_opd_imm((int64_t)size, 4));
@@ -2839,7 +2846,8 @@ i386_lower_return(
 		return;
 	}
 
-	if (i386_word_count(type) == 2) {
+	words = i386_word_count(type);
+	if (words == 2) {
 		/* A 64-bit value, and a double in software, comes back in edx:eax. */
 		i386_move_word(isel, cg_opd_reg(I386_EAX, 4), i386_source_word(isel, &inst->a[0], type, 0));
 		i386_move_word(isel, cg_opd_reg(I386_EDX, 4), i386_source_word(isel, &inst->a[0], type, 1));

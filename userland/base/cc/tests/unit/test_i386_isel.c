@@ -142,6 +142,15 @@ print_operand(
 			print_register(out, operand->u.mem.base);
 		}
 
+		/* An index and a scale other than one are part of the address. */
+		if (operand->u.mem.index != CG_REG_NONE) {
+			zc_buf_putc(out, '+');
+			print_register(out, operand->u.mem.index);
+			zc_buf_printf(out, "*%u", operand->u.mem.scale);
+		} else if (operand->u.mem.scale != 1) {
+			zc_buf_printf(out, "{scale %u}", operand->u.mem.scale);
+		}
+
 		zc_buf_printf(out, "%+ld", (long)operand->u.mem.disp);
 		if (operand->u.mem.symbol != 0) {
 			reference = "pcrel";
@@ -643,9 +652,26 @@ test_lower_multiply(void)
 		"1: RET mask=1",
 		NULL
 	};
+	static const char *const two_constants_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = mul.i32 3, 4",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const two_constants_expected[] = {
+		"0: JMP b1",
+		"1: MOV v1.4, $3",
+		"1: IMUL3 v0.4, v1.4, $4",
+		"1: MOV %eax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
 
 	expect_function_with("constant factors", constant_factors_ir, "f", 0, 0, constant_factors_expected);
 	expect_function_with("byte product", byte_product_ir, "f", 0, 0, byte_product_expected);
+	expect_function_with("two constants", two_constants_ir, "f", 0, 0, two_constants_expected);
 }
 
 /* Checks lower division: division and remainder through eax and edx, and a narrow one done in 32 bits. */
@@ -910,10 +936,41 @@ test_lower_icmp(void)
 		"1: RET mask=1",
 		NULL
 	};
+	static const char *const narrow_negative_constant_ir[] = {
+		"func $f global (i8 v1) -> i32 {",
+		"b0:",
+		"  v2 = icmp.ult.i8 v1, -56",
+		"  v3 = icmp.slt.i8 v1, -56",
+		"  v4 = add.i32 v2, v3",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const narrow_negative_constant_expected[] = {
+		"0: MOVZX v0.4, [%ebp+8].1",
+		"0: JMP b1",
+		"1: MOV v4.4, v0.4",
+		"1: AND v4.4, $255",
+		"1: CMP v4.4, $200",
+		"1: SETCC %eax.1, B",
+		"1: MOVZX v1.4, %eax.1",
+		"1: MOV v5.4, v0.4",
+		"1: SHL v5.4, $24",
+		"1: SAR v5.4, $24",
+		"1: CMP v5.4, $-56",
+		"1: SETCC %eax.1, L",
+		"1: MOVZX v2.4, %eax.1",
+		"1: MOV v3.4, v1.4",
+		"1: ADD v3.4, v2.4",
+		"1: MOV %eax.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
 
 	expect_function_with("fused branch", fused_branch_ir, "f", 0, 0, fused_branch_expected);
 	expect_function_with("value and constant first", value_and_constant_first_ir, "f", 0, 0, value_and_constant_first_expected);
 	expect_function_with("narrow", narrow_ir, "f", 0, 0, narrow_expected);
+	expect_function_with("narrow negative constant", narrow_negative_constant_ir, "f", 0, 0, narrow_negative_constant_expected);
 }
 
 /* Checks lower branch on value: a branch on a value tests it against zero, a branch on a constant goes one way, and an unreachable block jumps to itself. */
@@ -985,10 +1042,37 @@ test_lower_branch_on_value(void)
 		"3: JMP b3",
 		NULL
 	};
+	static const char *const not_a_comparison_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = add.i32 v1, 1",
+		"  cbr v2, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const not_a_comparison_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: MOV v1.4, v0.4",
+		"1: ADD v1.4, $1",
+		"1: TEST v1.4, v1.4",
+		"1: JCC NE, b2",
+		"1: JMP b3",
+		"2: MOV %eax.4, $1",
+		"2: RET mask=1",
+		"3: MOV %eax.4, $2",
+		"3: RET mask=1",
+		NULL
+	};
 
 	expect_function_with("test", test_ir, "f", 0, 0, test_expected);
 	expect_function_with("constant", constant_ir, "f", 0, 0, constant_expected);
 	expect_function_with("unreachable", unreachable_ir, "f", 0, 0, unreachable_expected);
+	expect_function_with("not a comparison", not_a_comparison_ir, "f", 0, 0, not_a_comparison_expected);
 }
 
 /* Checks lower conversions: sign extension, zero extension and truncation between integers of up to 32 bits. */
@@ -1192,10 +1276,44 @@ test_lower_calls(void)
 		"1: RET mask=1",
 		NULL
 	};
+	static const char *const call_targets_ir[] = {
+		"declare func $ext",
+		"func $local_one local () -> void {",
+		"b0:",
+		"  ret",
+		"}",
+		"func $exported global () -> void {",
+		"b0:",
+		"  ret",
+		"}",
+		"func $hidden_one global hidden () -> void {",
+		"b0:",
+		"  ret",
+		"}",
+		"func $f global () -> void {",
+		"b0:",
+		"  call.void $ext()",
+		"  call.void $local_one()",
+		"  call.void $exported()",
+		"  call.void $hidden_one()",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const call_targets_expected[] = {
+		"0: JMP b1",
+		"1: CALL $ext+0 call, {stack=0}",
+		"1: CALL $local_one+0 pcrel, {stack=0}",
+		"1: CALL $exported+0 call, {stack=0}",
+		"1: CALL $hidden_one+0 pcrel, {stack=0}",
+		"1: RET mask=0",
+		NULL
+	};
 
 	expect_function_with("direct and indirect", direct_and_indirect_ir, "f", 0, 0, direct_and_indirect_expected);
 	expect_function_with("narrow arguments without extension", narrow_arguments_without_extension_ir, "f", 0, 0, narrow_arguments_without_extension_expected);
 	expect_function_with("variadic", variadic_ir, "f", 0, 0, variadic_expected);
+	expect_function_with("call targets", call_targets_ir, "f", 0, 0, call_targets_expected);
 }
 
 /* Checks lower integer pair arithmetic: a 64-bit add, subtract and negate: the carry chain over the two halves, with the halves of the IR registers numbered first. */
@@ -1603,8 +1721,35 @@ test_lower_integer_pair_convert(void)
 		"1: RET mask=3",
 		NULL
 	};
+	static const char *const half_and_negative_constants_ir[] = {
+		"func $f global (i16 v1) -> i64 {",
+		"b0:",
+		"  v2 = sext.i64.i16 v1",
+		"  v3 = zext.i64.i8 -1",
+		"  v4 = sext.i64.i8 -1",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const half_and_negative_constants_expected[] = {
+		"0: MOVZX v6.4, [%ebp+8].2",
+		"0: JMP b1",
+		"1: MOVSX v7.4, v6.2",
+		"1: MOV v0.4, v7.4",
+		"1: MOV v1.4, v7.4",
+		"1: SAR v1.4, $31",
+		"1: MOV v2.4, $255",
+		"1: MOV v3.4, $0",
+		"1: MOV v4.4, $-1",
+		"1: MOV v5.4, $-1",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, v1.4",
+		"1: RET mask=3",
+		NULL
+	};
 
 	expect_function_with("conversions", conversions_ir, "f", 0, 0, conversions_expected);
+	expect_function_with("half and negative constants", half_and_negative_constants_ir, "f", 0, 0, half_and_negative_constants_expected);
 }
 
 /* Checks lower integer pair memory: a 64-bit load, store, copy and constant: two words, the low one first. */
@@ -1831,10 +1976,47 @@ test_lower_switch_chain(void)
 		"7: JMP b4",
 		NULL
 	};
+	static const char *const sparse_cases_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  switch.i32 v1 [1: b1, 100: b2, 1000: b1, 2000: b2] default b3",
+		"b1:",
+		"  ret 10",
+		"b2:",
+		"  ret 20",
+		"b3:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const sparse_cases_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: CMP v0.4, $1",
+		"1: JCC E, b2",
+		"1: JMP b5",
+		"2: MOV %eax.4, $10",
+		"2: RET mask=1",
+		"3: MOV %eax.4, $20",
+		"3: RET mask=1",
+		"4: MOV %eax.4, $0",
+		"4: RET mask=1",
+		"5: CMP v0.4, $100",
+		"5: JCC E, b3",
+		"5: JMP b6",
+		"6: CMP v0.4, $1000",
+		"6: JCC E, b2",
+		"6: JMP b7",
+		"7: CMP v0.4, $2000",
+		"7: JCC E, b3",
+		"7: JMP b4",
+		NULL
+	};
 
 	expect_function_with("narrow chain", narrow_chain_ir, "f", 0, 0, narrow_chain_expected);
 	expect_function_with("constant selector", constant_selector_ir, "f", 0, 0, constant_selector_expected);
 	expect_function_with("wide selector", wide_selector_ir, "f", 0, 0, wide_selector_expected);
+	expect_function_with("sparse cases", sparse_cases_ir, "f", 0, 0, sparse_cases_expected);
 }
 
 /* Checks lower struct arguments: aggregates: passed by value in the argument area, rebuilt in a slot by the callee. */
@@ -2057,8 +2239,117 @@ test_lower_block_memory(void)
 		"1: RET mask=0",
 		NULL
 	};
+	static const char *const piece_boundaries_ir[] = {
+		"func $f global (i32 v1, i32 v2, i32 v3) -> void {",
+		"b0:",
+		"  memcpy [v1], [v2] size 14 align 2",
+		"  memcpy [v1], [v2] size 15 align 1",
+		"  memcpy [v1], [v2] size 2 align 2",
+		"  memcpy [v1], [v2] size 32 align 4",
+		"  memcpy [v1], [v2] size 33 align 4",
+		"  memset [v1], 255 size 4 align 4",
+		"  memset [v1], 128 size 3 align 1",
+		"  memset [v1], 7 size 2 align 2",
+		"  memset [v1], v3 size 4 align 4",
+		"  memset [v1], v3 size 3 align 1",
+		"  memset [v1], v3 size 2 align 2",
+		"  memset [v1], v3 size 1 align 1",
+		"  memset [v1], v3 size 32 align 4",
+		"  memset [v1], v3 size 33 align 4",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const piece_boundaries_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: MOV v1.4, [%ebp+12].4",
+		"0: MOV v2.4, [%ebp+16].4",
+		"0: JMP b1",
+		"1: MOV v3.4, [v1+0].4",
+		"1: MOV [v0+0].4, v3.4",
+		"1: MOV v3.4, [v1+4].4",
+		"1: MOV [v0+4].4, v3.4",
+		"1: MOV v3.4, [v1+8].4",
+		"1: MOV [v0+8].4, v3.4",
+		"1: MOVZX v3.4, [v1+12].2",
+		"1: MOV [v0+12].2, v3.2",
+		"1: MOV v4.4, [v1+0].4",
+		"1: MOV [v0+0].4, v4.4",
+		"1: MOV v4.4, [v1+4].4",
+		"1: MOV [v0+4].4, v4.4",
+		"1: MOV v4.4, [v1+8].4",
+		"1: MOV [v0+8].4, v4.4",
+		"1: MOVZX v4.4, [v1+12].2",
+		"1: MOV [v0+12].2, v4.2",
+		"1: MOVZX v4.4, [v1+14].1",
+		"1: MOV %edx.4, v4.4",
+		"1: MOV [v0+14].1, %edx.1",
+		"1: MOVZX v5.4, [v1+0].2",
+		"1: MOV [v0+0].2, v5.2",
+		"1: MOV v6.4, [v1+0].4",
+		"1: MOV [v0+0].4, v6.4",
+		"1: MOV v6.4, [v1+4].4",
+		"1: MOV [v0+4].4, v6.4",
+		"1: MOV v6.4, [v1+8].4",
+		"1: MOV [v0+8].4, v6.4",
+		"1: MOV v6.4, [v1+12].4",
+		"1: MOV [v0+12].4, v6.4",
+		"1: MOV v6.4, [v1+16].4",
+		"1: MOV [v0+16].4, v6.4",
+		"1: MOV v6.4, [v1+20].4",
+		"1: MOV [v0+20].4, v6.4",
+		"1: MOV v6.4, [v1+24].4",
+		"1: MOV [v0+24].4, v6.4",
+		"1: MOV v6.4, [v1+28].4",
+		"1: MOV [v0+28].4, v6.4",
+		"1: MOV [%esp+0].4, v0.4",
+		"1: MOV [%esp+4].4, v1.4",
+		"1: MOV [%esp+8].4, $33",
+		"1: CALL $memcpy+0 call, {stack=16}",
+		"1: MOV [v0+0].4, $-1",
+		"1: MOV [v0+0].2, $-32640",
+		"1: MOV [v0+2].1, $-128",
+		"1: MOV [v0+0].2, $1799",
+		"1: MOV v7.4, v2.4",
+		"1: AND v7.4, $255",
+		"1: IMUL3 v7.4, v7.4, $16843009",
+		"1: MOV [v0+0].4, v7.4",
+		"1: MOV v8.4, v2.4",
+		"1: AND v8.4, $255",
+		"1: IMUL3 v8.4, v8.4, $16843009",
+		"1: MOV [v0+0].2, v8.2",
+		"1: MOV %edx.4, v8.4",
+		"1: MOV [v0+2].1, %edx.1",
+		"1: MOV v9.4, v2.4",
+		"1: AND v9.4, $255",
+		"1: IMUL3 v9.4, v9.4, $16843009",
+		"1: MOV [v0+0].2, v9.2",
+		"1: MOV v10.4, v2.4",
+		"1: AND v10.4, $255",
+		"1: IMUL3 v10.4, v10.4, $16843009",
+		"1: MOV %edx.4, v10.4",
+		"1: MOV [v0+0].1, %edx.1",
+		"1: MOV v11.4, v2.4",
+		"1: AND v11.4, $255",
+		"1: IMUL3 v11.4, v11.4, $16843009",
+		"1: MOV [v0+0].4, v11.4",
+		"1: MOV [v0+4].4, v11.4",
+		"1: MOV [v0+8].4, v11.4",
+		"1: MOV [v0+12].4, v11.4",
+		"1: MOV [v0+16].4, v11.4",
+		"1: MOV [v0+20].4, v11.4",
+		"1: MOV [v0+24].4, v11.4",
+		"1: MOV [v0+28].4, v11.4",
+		"1: MOV [%esp+0].4, v0.4",
+		"1: MOV [%esp+4].4, v2.4",
+		"1: MOV [%esp+8].4, $33",
+		"1: CALL $memset+0 call, {stack=16}",
+		"1: RET mask=0",
+		NULL
+	};
 
 	expect_function_with("memcpy and memset", memcpy_and_memset_ir, "f", 0, 0, memcpy_and_memset_expected);
+	expect_function_with("piece boundaries", piece_boundaries_ir, "f", 0, 0, piece_boundaries_expected);
 }
 
 /* Checks lower alloca and stack: a stack allocation and the save and restore of the stack position. */
@@ -2141,8 +2432,41 @@ test_lower_variadic(void)
 		"1: RET mask=1",
 		NULL
 	};
+	static const char *const aggregate_argument_ir[] = {
+		"agg A0 size 12 align 4",
+		"func $f global (...) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 12 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = slotaddr s1",
+		"  vastart [v1]",
+		"  vaarg.blk A0 [v1], [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const aggregate_argument_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: LEA v1.4, [s1+0].4",
+		"1: LEA v2.4, [%ebp+8].4",
+		"1: MOV [v0+0].4, v2.4",
+		"1: MOV v3.4, [v0+0].4",
+		"1: MOV v4.4, [v3+0].4",
+		"1: MOV [v1+0].4, v4.4",
+		"1: MOV v4.4, [v3+4].4",
+		"1: MOV [v1+4].4, v4.4",
+		"1: MOV v4.4, [v3+8].4",
+		"1: MOV [v1+8].4, v4.4",
+		"1: ADD v3.4, $12",
+		"1: MOV [v0+0].4, v3.4",
+		"1: RET mask=0",
+		NULL
+	};
 
 	expect_function_with("va", va_ir, "f", 0, 0, va_expected);
+	expect_function_with("aggregate argument", aggregate_argument_ir, "f", 0, 0, aggregate_argument_expected);
 }
 
 /* Checks lower hard float moves: with the x87 a float or a double lives in a frame slot of eight bytes, and moves as words; a result comes back through fstp, and is dropped by fstp of the stack top. */
@@ -2378,6 +2702,30 @@ test_lower_runtime_calls(void)
 	expect_function_with("software double addition", software_double_addition_ir, "f", 1, 1, software_double_addition_expected);
 }
 
+/* Checks lower constant address: an address that is a constant is moved into a register first. */
+static void
+test_lower_constant_address(void)
+{
+	static const char *const constant_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = load.i32 [4096+8] align 4",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const constant_expected[] = {
+		"0: JMP b1",
+		"1: MOV v1.4, $4096",
+		"1: MOV v0.4, [v1+8].4",
+		"1: MOV %eax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function_with("constant", constant_ir, "f", 0, 0, constant_expected);
+}
+
 /* Sets the extension of every argument of the first call of a function, and the extension of its result. */
 static void
 set_extensions(
@@ -2391,6 +2739,7 @@ set_extensions(
 	struct ir_block *block;
 	struct ir_inst *inst;
 	struct ir_inst *call_inst;
+	unsigned inst_count;
 	unsigned number;
 
 	/* The function whose result is widened. */
@@ -2402,9 +2751,10 @@ set_extensions(
 
 	/* The first call of the entry block. */
 	block = ir_block_at(func, 0);
+	inst_count = ir_inst_count(block);
 	call_inst = NULL;
 	for (number = 0;
-	     number < ir_inst_count(block) && call_inst == NULL;
+	     number < inst_count && call_inst == NULL;
 	     number++) {
 		inst = ir_inst_at(block, number);
 		if (inst->op == IR_CALL)
@@ -2589,6 +2939,16 @@ test_lower_refusals(void)
 		"}",
 		NULL
 	};
+	static const char *const thread_vreg_ir[] = {
+		"object $t size 4 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  v2 = load.i32 [v1+0] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
 	struct fixture fx;
 	int status;
 
@@ -2604,6 +2964,7 @@ test_lower_refusals(void)
 
 	/* A thread-local object has no access sequence yet. */
 	expect_refusal("thread-local", thread_ir, "f", 0, "thread-local");
+	expect_refusal("thread-local address in a register", thread_vreg_ir, "f", 0, "thread-local");
 
 	/* va_start in a function that does not take "..." is a mistake of the caller. */
 	expect_refusal("va_start", start_ir, "f", 0, "not variadic");
@@ -2619,6 +2980,66 @@ test_lower_refusals(void)
 		fx.lowered = 1;
 		CHECK(fx.diag.error_count > 0);
 	}
+
+	fixture_close(&fx);
+}
+
+/* Checks lower frame pointer: a function that moves the stack pointer asks for the frame pointer, and no other does. */
+static void
+test_lower_frame_pointer(void)
+{
+	static const char *const plain_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const alloca_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = alloca v1 align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const restore_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  stackrestore v1",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+
+	/* A function with a fixed stack needs nothing. */
+	fixture_parse(&fx, plain_ir, 0);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered)
+		CHECK_U64(fx.func.needs_frame_pointer, 0);
+
+	fixture_close(&fx);
+
+	/* An allocation moves the stack pointer, so the slots must be reached from the frame pointer. */
+	fixture_parse(&fx, alloca_ir, 0);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered)
+		CHECK_U64(fx.func.needs_frame_pointer, 1);
+
+	fixture_close(&fx);
+
+	/* So does a restore of the stack position. */
+	fixture_parse(&fx, restore_ir, 0);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered)
+		CHECK_U64(fx.func.needs_frame_pointer, 1);
 
 	fixture_close(&fx);
 }
@@ -3466,6 +3887,8 @@ machine_step(
 	uint32_t count;
 	uint64_t wide;
 	int64_t signed_wide;
+	unsigned carry_in;
+	int subtract;
 	int condition;
 
 	*jumped = 0;
@@ -3497,7 +3920,16 @@ machine_step(
 	case I386_CMP:
 		left = machine_read(machine, &inst->op[0]);
 		right = machine_read(machine, &inst->op[1]);
-		result = machine_add_sub(machine, inst->opcode == I386_SUB || inst->opcode == I386_SBB || inst->opcode == I386_CMP, left, right, (inst->opcode == I386_ADC || inst->opcode == I386_SBB) ? machine->carry : 0);
+		/* A subtraction, a subtraction with borrow and a compare subtract; the "with carry" forms add the carry flag in. */
+		subtract = 0;
+		if (inst->opcode == I386_SUB || inst->opcode == I386_SBB || inst->opcode == I386_CMP)
+			subtract = 1;
+
+		carry_in = 0;
+		if (inst->opcode == I386_ADC || inst->opcode == I386_SBB)
+			carry_in = machine->carry;
+
+		result = machine_add_sub(machine, subtract, left, right, carry_in);
 		if (inst->opcode != I386_CMP)
 			machine_write(machine, &inst->op[0], result);
 		break;
@@ -4384,10 +4816,12 @@ main(void)
 	test_lower_block_memory();
 	test_lower_alloca_and_stack();
 	test_lower_variadic();
+	test_lower_constant_address();
 	test_lower_hard_float_moves();
 	test_lower_soft_float_moves();
 	test_lower_runtime_calls();
 	test_lower_refusals();
+	test_lower_frame_pointer();
 	test_operand_info_every_opcode();
 	test_successors();
 	test_register_classes();
