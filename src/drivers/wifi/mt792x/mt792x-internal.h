@@ -278,6 +278,16 @@ struct mt792x_connection {
 	uint16_t tx_next_sequence[WLAN_TID_DATA_COUNT];
 	uint8_t group_record;
 	uint8_t reserved[7];
+	/* The access point's signal in dBm from the scan that found it (0 when unknown). */
+	int32_t rssi_dbm;
+	/* The basic rates of the BSS as legacy_rates bits, set with the association. */
+	uint16_t basic_rates;
+	uint16_t beacon_interval;
+	/* What the firmware holds for the connection: the BSS, the access point's record, a channel reservation. */
+	uint8_t bss_bound;
+	uint8_t ap_record;
+	uint8_t roc_held;
+	uint8_t reserved_connection[5];
 };
 
 /* One adapter. */
@@ -372,6 +382,9 @@ struct mt792x_controller {
 	unsigned scan_done_stale;
 	/* Scan-done events accepted although their number did not match. */
 	unsigned scan_done_loose;
+	/* The last number given to a channel reservation. */
+	uint8_t roc_token_seq;
+	uint8_t reserved_roc[7];
 
 	/* Written by mt792x-recover. */
 	enum mt792x_fatal fatal;
