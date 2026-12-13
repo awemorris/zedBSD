@@ -6,7 +6,7 @@
  */
 
 /* Invokes the media database CLI asynchronously while the compositor owns commit notifications. */
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>

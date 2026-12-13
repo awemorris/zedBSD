@@ -19,7 +19,7 @@
  * thread.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <string.h>
 #include <sys/stat.h>

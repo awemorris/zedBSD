@@ -41,7 +41,7 @@
  * belong to their jobs; a line waiting only borrows its job's.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <fcntl.h>

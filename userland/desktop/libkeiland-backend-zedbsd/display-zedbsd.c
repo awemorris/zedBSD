@@ -14,7 +14,7 @@
  * to acquire or release, and the compositor keeps its own default socket.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend-display.h"
+#include "userland/desktop/wayland/backend/keiland-backend-display.h"
 #include "include/libc/vulkan/vulkan_zedbsd.h"
 
 #include <errno.h>

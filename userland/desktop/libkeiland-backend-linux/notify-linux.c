@@ -29,7 +29,7 @@
  * checked.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 #include "dbus-linux.h"
 
 #include <errno.h>

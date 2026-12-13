@@ -23,8 +23,8 @@
  * nodes directly: it never waits for sessiond, which does not answer while
  * it waits for the compositor's READY.
  */
-#include "userland/desktop/libkeiland-backend/backend-private.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend-evdev.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
+#include "userland/desktop/wayland/backend/keiland-backend-evdev.h"
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <dirent.h>

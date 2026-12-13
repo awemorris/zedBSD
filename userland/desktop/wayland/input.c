@@ -33,7 +33,7 @@
 #include "tablet.h"
 #include "touch.h"
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <fcntl.h>

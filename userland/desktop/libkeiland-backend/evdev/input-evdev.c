@@ -10,8 +10,8 @@
  * ws131-p007): evdev nodes opened through the seat, with monotonic event
  * timestamps.
  */
-#include "userland/desktop/libkeiland-backend/backend-private.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend-evdev.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
+#include "userland/desktop/wayland/backend/keiland-backend-evdev.h"
 #include <time.h>
 #include <sys/ioctl.h>
 #include <dirent.h>

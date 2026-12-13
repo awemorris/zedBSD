@@ -10,7 +10,7 @@
  */
 #ifndef KL_BACKEND_NETWORK_WPA_H
 #define KL_BACKEND_NETWORK_WPA_H
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/un.h>

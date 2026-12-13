@@ -16,7 +16,7 @@
  * that the build needs no alsa-lib headers.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/libkeiland-backend/audio/pump.h"
 
 #include <dlfcn.h>

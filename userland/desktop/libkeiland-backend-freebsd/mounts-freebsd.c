@@ -13,7 +13,7 @@
  * reads it on its machine thread.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <sys/param.h>
 #include <sys/mount.h>

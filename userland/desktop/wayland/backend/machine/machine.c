@@ -18,7 +18,7 @@
  * systems' backends.  The compositor calls them on its machine thread.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <stdio.h>
 #include <string.h>

@@ -26,7 +26,7 @@
  * question outstanding and empties the tables.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/libkeiland-backend-linux/dbus-linux.h"
 
 #include <errno.h>

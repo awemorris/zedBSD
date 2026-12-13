@@ -12,7 +12,7 @@
 
 #include "userland/desktop/libkeiland-backend-zedbsd/daemon-link-zedbsd.h"
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <errno.h>
 #include <fcntl.h>

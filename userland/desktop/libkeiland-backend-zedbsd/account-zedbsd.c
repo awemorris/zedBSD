@@ -27,7 +27,7 @@
  * the shared machine/users.c with zedBSD's group of administrators.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include "userland/base/common/account.h"
 

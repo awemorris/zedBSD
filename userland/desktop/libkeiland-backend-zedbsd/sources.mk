@@ -3,13 +3,13 @@
 # Makefile includes every userland/*/*/Makefile as a package); the compositor's Makefile includes it.  Since
 # ws131-p011 nothing else links it: libkeiland reaches the system only through the compositor.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
-KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/libkeiland-backend/backend.c userland/desktop/libkeiland-backend/media/media.c \
-	userland/desktop/libkeiland-backend/print/print.c \
-	userland/desktop/libkeiland-backend/machine/machine.c \
-	userland/desktop/libkeiland-backend/machine/filesystems.c \
-	userland/desktop/libkeiland-backend/machine/users.c \
-	userland/desktop/libkeiland-backend/machine/mounts.c \
-	userland/desktop/libkeiland-backend/machine/mounts-mntent.c \
+KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/wayland/backend/backend.c userland/desktop/wayland/backend/media/media.c \
+	userland/desktop/wayland/backend/print/print.c \
+	userland/desktop/wayland/backend/machine/machine.c \
+	userland/desktop/wayland/backend/machine/filesystems.c \
+	userland/desktop/wayland/backend/machine/users.c \
+	userland/desktop/wayland/backend/machine/mounts.c \
+	userland/desktop/wayland/backend/machine/mounts-mntent.c \
 	userland/desktop/libkeiland-backend-zedbsd/network-zedbsd.c \
 	userland/desktop/libkeiland-backend-zedbsd/network-link-zedbsd.c \
 	userland/desktop/libkeiland-backend-zedbsd/monitor-zedbsd.c \
@@ -26,11 +26,11 @@ KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/libkeiland-backend/backend.c userl
 	userland/desktop/libkeiland-backend-zedbsd/events-zedbsd.c \
 	userland/desktop/libkeiland-backend-zedbsd/account-zedbsd.c \
 	userland/desktop/libkeiland-backend-zedbsd/session-zedbsd.c \
-	userland/desktop/libkeiland-backend/unsupported/seat-unsupported.c \
-	userland/desktop/libkeiland-backend/unsupported/notify-unsupported.c \
+	userland/desktop/wayland/backend/unsupported/seat-unsupported.c \
+	userland/desktop/wayland/backend/unsupported/notify-unsupported.c \
 	userland/desktop/libkeiland-backend-zedbsd/input-zedbsd.c \
 	userland/desktop/libkeiland-backend-zedbsd/display-zedbsd.c \
-	userland/desktop/libkeiland-backend/peer/peer-getpeereid.c \
+	userland/desktop/wayland/backend/peer/peer-getpeereid.c \
 	userland/desktop/libkeiland-backend-zedbsd/peer-zedbsd.c \
 	userland/desktop/libkeiland-backend-zedbsd/gpu-zedbsd.c \
 	userland/desktop/libkeiland-backend-zedbsd/gpu-buffer-zedbsd.c

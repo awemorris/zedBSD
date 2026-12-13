@@ -9,7 +9,7 @@
 #ifndef KWL_GPU_ZEDBSD_H
 #define KWL_GPU_ZEDBSD_H
 
-#include "userland/desktop/libkeiland-backend/keiland-backend-gpu.h"
+#include "userland/desktop/wayland/backend/keiland-backend-gpu.h"
 #include "include/libc/vulkan/vulkan_zedbsd.h"
 
 /*

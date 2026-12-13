@@ -12,7 +12,7 @@
  * heard, and the compositor finds input devices by its own scans.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <stddef.h>
 

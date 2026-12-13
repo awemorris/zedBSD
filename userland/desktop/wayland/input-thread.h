@@ -34,7 +34,7 @@
 #include "pointer-accel.h"
 #include "touchpad.h"
 
-#include "userland/desktop/libkeiland-backend/keiland-backend-evdev.h"
+#include "userland/desktop/wayland/backend/keiland-backend-evdev.h"
 
 #include <pthread.h>
 #include <stdint.h>

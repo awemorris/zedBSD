@@ -41,7 +41,7 @@
  * and for lost records input_changed, which looks at every device again.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <errno.h>
 #include <fcntl.h>

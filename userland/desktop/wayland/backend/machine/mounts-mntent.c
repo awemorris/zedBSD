@@ -13,7 +13,7 @@
  * alone: getmntent keeps its record in static storage.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <errno.h>
 #include <mntent.h>
