@@ -281,6 +281,7 @@ tests/unit/test_a64_isel.c
 tests/unit/test_as_crt.c
 tests/unit/test_as_dir.c
 tests/unit/test_as_expr.c
+tests/unit/test_as_i386_tree.c
 tests/unit/test_as_lex.c
 tests/unit/test_as_line.c
 tests/unit/test_as_main.c
