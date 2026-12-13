@@ -185,7 +185,7 @@ static const struct typing_case bitfield_cases[] = {
 /*
  * Pointer arithmetic, comparison and subscripts (6.3.2.1, 6.3.3.2, 6.3.6,
  * 6.3.8, 6.3.9), with the declarations
- * "int *p, *q; char *c; void *v; int a[4]; const int *cp;".
+ * "int *p, *q; char *c; void *v; int a[4]; const int *cp; int (*fp)(void);".
  */
 static const struct typing_case pointer_cases[] = {
 	{ "p + 1", "pointer to int", 0, 0 },
@@ -213,6 +213,10 @@ static const struct typing_case pointer_cases[] = {
 	{ "p == 0", "int", 0, 0 },
 	{ "0 == p", "int", 0, 0 },
 	{ "p == (void *)0", "int", 0, 0 },
+	{ "fp == (void *)0", "int", 0, 0 },
+	{ "(void *)0 != fp", "int", 0, 0 },
+	{ "fp == ((void *)0)", "int", 0, 0 },
+	{ "fp != 0", "int", 0, 0 },
 	{ "p == v", "int", 0, 0 },
 	{ "p == cp", "int", 0, 0 },
 	{ "p == c", "int", 0, 1 },
@@ -796,7 +800,7 @@ test_sema_pointer_ops(void)
 	int status;
 
 	/* The type of every pointer operation and the mistakes that are reported. */
-	check_typings("x86_64", "int *p, *q; char *c; void *v; int a[4]; const int *cp;", pointer_cases, ZC_COUNTOF(pointer_cases));
+	check_typings("x86_64", "int *p, *q; char *c; void *v; int a[4]; const int *cp; int (*fp)(void);", pointer_cases, ZC_COUNTOF(pointer_cases));
 
 	/*
 	 * Ordering a pointer to void against a pointer to an object breaks the
