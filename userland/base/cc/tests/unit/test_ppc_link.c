@@ -175,9 +175,9 @@ static const cg_reg expected_fpr_32[30] = {
 	33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
 	46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
 };
-static const cg_reg expected_fpr_64[29] = {
+static const cg_reg expected_fpr_64[30] = {
 	33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-	49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61
+	49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62
 };
 
 /* Checks what the switches of the assembler, the code generator and the linker return for the PowerPC CPUs. */
@@ -229,14 +229,14 @@ test_tables(void)
 	check_class(&p32_cg_target_ops_pic.classes[PPC_CLASS_GPR], "gpr", 4, expected_gpr_pic, 24, 11, 12, 0xFFFFC000UL);
 	check_class(&p32_cg_target_ops_pic.classes[PPC_CLASS_FPR], "fpr", 8, expected_fpr_32, 30, 32, 45, Q(0xFFFFC000UL, 0));
 
-	/* The 64-bit code generator: the same general registers with a doubleword to spill, floating registers f1 to f29, scratch f0 and f31. */
+	/* The 64-bit code generator: the same general registers with a doubleword to spill, floating registers f1 to f30, scratch f0 and f31. */
 	cg_ops = cg_target_ops_for(ZC_ARCH_PPC64);
 	CHECK(cg_ops == &p64_cg_target_ops);
 	CHECK(cg_ops->target == &zc_target_ppc64);
 	check_same_hooks(cg_ops, 1);
 	CHECK_U64(cg_ops->class_count, 2);
 	check_class(&cg_ops->classes[PPC_CLASS_GPR], "gpr", 8, expected_gpr, 25, 11, 12, 0xFFFFC000UL);
-	check_class(&cg_ops->classes[PPC_CLASS_FPR], "fpr", 8, expected_fpr_64, 29, 32, 63, Q(0xFFFFC000UL, 0));
+	check_class(&cg_ops->classes[PPC_CLASS_FPR], "fpr", 8, expected_fpr_64, 30, 32, 63, Q(0xFFFFC000UL, 0));
 
 	/* The module picks the variant by its pic flag: the 32-bit CPU has one, the 64-bit CPU and the others have none. */
 	stream = tmpfile();
