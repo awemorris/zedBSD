@@ -420,7 +420,7 @@ print_inst(
 
 	case IR_GLOBALADDR:
 		zc_buf_puts(out, "globaladdr ");
-		print_operand(module, &inst->a[0], IR_I64, out);
+		print_operand(module, &inst->a[0], ir_pointer_type(module), out);
 		break;
 
 	case IR_ADD:
@@ -529,7 +529,7 @@ print_inst(
 
 	case IR_ALLOCA:
 		zc_buf_puts(out, "alloca ");
-		print_operand(module, &inst->a[0], IR_I64, out);
+		print_operand(module, &inst->a[0], ir_pointer_type(module), out);
 		zc_buf_puts(out, " align ");
 		put_decimal(out, inst->align);
 		break;
@@ -540,7 +540,7 @@ print_inst(
 
 	case IR_STACKRESTORE:
 		zc_buf_puts(out, "stackrestore ");
-		print_operand(module, &inst->a[0], IR_I64, out);
+		print_operand(module, &inst->a[0], ir_pointer_type(module), out);
 		break;
 
 	case IR_ATOMIC_LOAD:
@@ -687,7 +687,7 @@ print_address(
 {
 	/* The base in its own spelling, then the offset with its sign always shown. */
 	zc_buf_putc(out, '[');
-	print_operand(module, base, IR_I64, out);
+	print_operand(module, base, ir_pointer_type(module), out);
 	put_signed_term(out, offset);
 	zc_buf_putc(out, ']');
 }
@@ -744,7 +744,7 @@ print_call(
 	zc_buf_puts(out, "call");
 	put_type_suffix(out, call->ret_type);
 	zc_buf_putc(out, ' ');
-	print_operand(module, &call->callee, IR_I64, out);
+	print_operand(module, &call->callee, ir_pointer_type(module), out);
 
 	/* The arguments, each with its type (and layout for an aggregate). */
 	zc_buf_putc(out, '(');
@@ -760,10 +760,10 @@ print_call(
 			put_decimal(out, agg_number(aggs, call->args[index].agg));
 		}
 
-		/* An aggregate is passed by its address, which is a 64-bit value. */
+		/* An aggregate is passed by its address, which has the pointer type. */
 		value_type = call->args[index].type;
 		if (value_type == IR_BLK)
-			value_type = IR_I64;
+			value_type = ir_pointer_type(module);
 
 		zc_buf_putc(out, ' ');
 		print_operand(module, &call->args[index].value, value_type, out);
@@ -1033,7 +1033,7 @@ print_bracketed(
 {
 	/* The bracket marks the operand as a memory address. */
 	zc_buf_putc(out, '[');
-	print_operand(module, operand, IR_I64, out);
+	print_operand(module, operand, ir_pointer_type(module), out);
 	zc_buf_putc(out, ']');
 }
 

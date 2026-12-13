@@ -17,15 +17,21 @@
  * small built-in set (putchar, exit, abort, malloc, free, memcpy, memset,
  * strlen and a subset of printf).
  *
- * The interpreted address space is 64 bits wide and never holds a host
- * pointer.  From low to high: functions at 0x10000, globals at 0x1000000,
- * the stack at 0x40000000, the argv block at 0x80000000, the heap at 2^32
- * and the variable-argument areas at 2^36.  Every region is aligned to 16
- * bytes and separated from the next by at least 16 bytes, so that an access
- * one past the end of an object lands in a gap and traps.  A stack frame's
- * regions are dropped when the call returns, and the next call reuses their
- * addresses; the heap never reuses an address, so a use after free is always
- * caught.
+ * The interpreted address space is as wide as the module's pointers (64 or 32
+ * bits) and never holds a host pointer.  From low to high: functions at
+ * 0x10000, globals at 0x1000000, the stack at 0x40000000, the argv block at
+ * 0x80000000, then the heap and the variable-argument areas: at 2^32 and 2^36
+ * for 64-bit pointers, at 0x90000000 and 0xE0000000 (up to 0xFFFFFFF0) for
+ * 32-bit ones.  Every region is aligned to 16 bytes and separated from the
+ * next by at least 16 bytes, so that an access one past the end of an object
+ * lands in a gap and traps.  A stack frame's regions are dropped when the call
+ * returns, and the next call reuses their addresses; the heap never reuses an
+ * address, so a use after free is always caught.
+ *
+ * Integers in memory use the target's byte order (the target's big_endian);
+ * a pointer is as many bytes as the target's pointer and its register has
+ * the pointer's IR type.  The private cells the interpreter keeps for "..."
+ * arguments and va_list cursors do not depend on the target's byte order.
  *
  * Design idea from: the basic-block execution of a typed three-address code
  * as in [LLVMLR] "Functions"; integer operations wrap modulo 2^width as in
@@ -56,11 +62,18 @@
 /* The address of the argv block, which is also the end of the stack. */
 #define ADDRESS_ARGV ((uint64_t)0x80000000)
 
-/* The address where the heap regions start. */
-#define ADDRESS_HEAP ((uint64_t)1 << 32)
+/* The address where the heap regions start, for 64-bit pointers. */
+#define ADDRESS_HEAP_64 ((uint64_t)1 << 32)
 
-/* The address where the variable-argument regions start. */
-#define ADDRESS_AUX ((uint64_t)1 << 36)
+/* The address where the variable-argument regions start, for 64-bit pointers. */
+#define ADDRESS_AUX_64 ((uint64_t)1 << 36)
+
+/* The addresses where the heap and the variable-argument regions start, for 32-bit pointers. */
+#define ADDRESS_HEAP_32 ((uint64_t)0x90000000)
+#define ADDRESS_AUX_32 ((uint64_t)0xE0000000)
+
+/* The end of the 32-bit address space the interpreter hands out; a region must end below it. */
+#define ADDRESS_LIMIT_32 ((uint64_t)0xFFFFFFF0)
 
 /* The smallest gap left between two regions. */
 #define REGION_GAP ((uint64_t)16)
@@ -227,6 +240,11 @@ struct interp {
 	uint64_t heap_next;
 	uint64_t aux_next;
 	uint64_t heap_live;		/* bytes of live heap blocks */
+	uint64_t aux_start;		/* where the variable-argument area begins, which is also where the heap must stop */
+	uint64_t address_limit;		/* no region may end past this address */
+	enum ir_type pointer_type;	/* the IR type of an address: I32 or I64 */
+	unsigned pointer_size;		/* the bytes of a pointer in memory: 4 or 8 */
+	int big_endian;			/* 1 when integers in memory are most significant byte first */
 	unsigned depth;			/* nested calls now */
 	int stopped;
 	struct interp_frame *frame;	/* the innermost frame, which runs next; NULL when the entry has returned */
@@ -395,8 +413,20 @@ ir_interp_run(
 	interp.function_next = ADDRESS_FUNCTIONS;
 	interp.global_next = ADDRESS_GLOBALS;
 	interp.stack_top = ADDRESS_STACK;
-	interp.heap_next = ADDRESS_HEAP;
-	interp.aux_next = ADDRESS_AUX;
+	interp.pointer_type = ir_pointer_type(module);
+	interp.pointer_size = module->target->size[ZC_CT_POINTER];
+	interp.big_endian = module->target->big_endian;
+	if (interp.pointer_size == 4) {
+		interp.heap_next = ADDRESS_HEAP_32;
+		interp.aux_start = ADDRESS_AUX_32;
+		interp.address_limit = ADDRESS_LIMIT_32;
+	} else {
+		interp.heap_next = ADDRESS_HEAP_64;
+		interp.aux_start = ADDRESS_AUX_64;
+		interp.address_limit = UINT64_MAX;
+	}
+
+	interp.aux_next = interp.aux_start;
 	zc_vec_init(&interp.regions, sizeof(struct interp_region *));
 
 	/* Places the functions, the global objects and their relocations. */
@@ -643,8 +673,8 @@ interp_layout(
 			}
 
 			/* The pointer is the target symbol's address plus the addend. */
-			value = interp->symbol_base[reloc->symbol] + (uint64_t)reloc->addend;
-			zc_put_le(region->bytes + reloc->offset, value, pointer_size);
+			value = zc_int_wrap(interp->symbol_base[reloc->symbol] + (uint64_t)reloc->addend, pointer_size * 8, 0);
+			zc_put_endian(region->bytes + reloc->offset, value, pointer_size, interp->big_endian);
 		}
 	}
 
@@ -903,7 +933,7 @@ aux_alloc(
 		return run_limit(interp, "memory limit exceeded");
 
 	place = zc_align_up(interp->aux_next, 16);
-	if (place == 0)
+	if (place == 0 || place > interp->address_limit || size + REGION_GAP > interp->address_limit - place)
 		return run_limit(interp, "memory limit exceeded");
 
 	/* Makes the region owned by the current call and moves the top past it. */
@@ -1163,8 +1193,9 @@ operand_value(
 		if (operand->u.global.symbol >= symbol_count)
 			zc_internal_error(__FILE__, __LINE__, "symbol out of range");
 
-		/* Succeeded: the symbol's address plus the offset. */
+		/* Succeeded: the symbol's address plus the offset, wrapped to the address width. */
 		value = interp->symbol_base[operand->u.global.symbol] + (uint64_t)operand->u.global.offset;
+		value = zc_int_wrap(value, type_width(type), 0);
 		return value;
 
 	default:
@@ -1405,7 +1436,7 @@ interp_return(
 
 	/* An aggregate result is copied to the caller's object before the frame's memory goes. */
 	if (frame->func->ret_type == IR_BLK && call != NULL && call->ret_type == IR_BLK && caller != NULL) {
-		destination = get_int(interp, caller, &call->ret_address, IR_I64);
+		destination = get_int(interp, caller, &call->ret_address, interp->pointer_type);
 		checked = region_access(interp, frame->return_value, frame->func->ret_agg->size, 0, &source_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, NULL, checked, 0);
@@ -1891,13 +1922,13 @@ exec_value(
 		if (inst->slot >= frame->func->slots.count)
 			return trap(interp, inst, "slot out of range");
 
-		frame_set_int(frame, inst->result, IR_I64, frame->slot_bases[inst->slot]);
+		frame_set_int(frame, inst->result, interp->pointer_type, frame->slot_bases[inst->slot]);
 		break;
 
 	default:
 		/* IR_GLOBALADDR: the symbol's address plus the offset. */
-		value = get_int(interp, frame, &inst->a[0], IR_I64);
-		frame_set_int(frame, inst->result, IR_I64, value);
+		value = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+		frame_set_int(frame, inst->result, interp->pointer_type, value);
 		break;
 	}
 
@@ -2317,8 +2348,8 @@ exec_load(
 	int is_floating;
 
 	/* The address is the base operand plus the instruction's offset. */
-	address = get_int(interp, frame, &inst->a[0], IR_I64);
-	address += (uint64_t)inst->offset;
+	address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+	address = zc_int_wrap(address + (uint64_t)inst->offset, interp->pointer_size * 8, 0);
 	size = ir_type_size(inst->type);
 	is_floating = ir_type_is_float(inst->type);
 
@@ -2327,14 +2358,17 @@ exec_load(
 	if (checked != ACCESS_OK)
 		return trap_access(interp, inst, checked, 0);
 
-	/* A floating object is decoded from its bytes; an integer is read little endian. */
+	/* A floating object is decoded from its bytes (its object bytes are reversed in a big-endian target); an integer is read in the target's byte order. */
 	if (is_floating) {
 		memset(object, 0, sizeof(object));
 		memcpy(object, bytes, size);
+		if (interp->big_endian)
+			zc_bytes_reverse(object, size);
+
 		zc_fp_decode(object, type_format(inst->type), &fvalue);
 		frame_set_float(frame, inst->result, &fvalue);
 	} else {
-		value = zc_get_le(bytes, size);
+		value = zc_get_endian(bytes, size, interp->big_endian);
 		frame_set_int(frame, inst->result, inst->type, value);
 	}
 
@@ -2361,8 +2395,8 @@ exec_store(
 	int is_floating;
 
 	/* The address is the base operand plus the instruction's offset. */
-	address = get_int(interp, frame, &inst->a[0], IR_I64);
-	address += (uint64_t)inst->offset;
+	address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+	address = zc_int_wrap(address + (uint64_t)inst->offset, interp->pointer_size * 8, 0);
 	size = ir_type_size(inst->type);
 	is_floating = ir_type_is_float(inst->type);
 
@@ -2371,15 +2405,18 @@ exec_store(
 	if (checked != ACCESS_OK)
 		return trap_access(interp, inst, checked, 1);
 
-	/* A floating value is written as its object bytes; an integer little endian. */
+	/* A floating value is written as its object bytes (reversed in a big-endian target); an integer in the target's byte order. */
 	if (is_floating) {
 		operand_fvalue(frame, &inst->a[1], &fvalue);
 		memset(object, 0, sizeof(object));
 		zc_fp_encode(&fvalue, type_format(inst->type), object);
+		if (interp->big_endian)
+			zc_bytes_reverse(object, size);
+
 		memcpy(bytes, object, size);
 	} else {
 		value = get_int(interp, frame, &inst->a[1], inst->type);
-		zc_put_le(bytes, value, size);
+		zc_put_endian(bytes, value, size, interp->big_endian);
 	}
 
 	/* Succeeded: the memory holds the value. */
@@ -2445,13 +2482,13 @@ exec_memory_block(
 	/* Runs by operation. */
 	switch (inst->op) {
 	case IR_MEMCPY:
-		destination = get_int(interp, frame, &inst->a[0], IR_I64);
-		source = get_int(interp, frame, &inst->a[1], IR_I64);
+		destination = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+		source = get_int(interp, frame, &inst->a[1], interp->pointer_type);
 		stopped = copy_bytes(interp, inst, destination, source, inst->size);
 		return stopped;
 
 	case IR_MEMSET:
-		destination = get_int(interp, frame, &inst->a[0], IR_I64);
+		destination = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 		fill = get_int(interp, frame, &inst->a[1], IR_I32) & 0xff;
 		checked = region_access(interp, destination, inst->size, 1, &bytes);
 		if (checked != ACCESS_OK)
@@ -2467,12 +2504,12 @@ exec_memory_block(
 	}
 
 	/* IR_ALLOCA: a block on the stack that lives until the function returns. */
-	size = get_int(interp, frame, &inst->a[0], IR_I64);
+	size = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 	stopped = stack_alloc(interp, size, inst->align, &base);
 	if (stopped != 0)
 		return 1;
 
-	frame_set_int(frame, inst->result, IR_I64, base);
+	frame_set_int(frame, inst->result, interp->pointer_type, base);
 
 	/* Succeeded: the block's address is in the result register. */
 	return 0;
@@ -2547,7 +2584,7 @@ exec_terminator(
 		else if (returns_floating)
 			operand_fvalue(frame, &inst->a[0], &frame->return_fvalue);
 		else if (frame->func->ret_type == IR_BLK)
-			frame->return_value = get_int(interp, frame, &inst->a[0], IR_I64);
+			frame->return_value = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 
 		*returned = 1;
 		return 0;
@@ -2587,7 +2624,7 @@ exec_call(
 	count = call->arg_count;
 
 	/* Finds the function the callee address names; anything else is not callable. */
-	address = get_int(interp, frame, &call->callee, IR_I64);
+	address = get_int(interp, frame, &call->callee, interp->pointer_type);
 	region = region_find(interp, address);
 	if (region == NULL || region->kind != REGION_FUNCTION || region->base != address)
 		return trap(interp, inst, "call through non-function pointer");
@@ -2605,7 +2642,7 @@ exec_call(
 		if (is_floating)
 			operand_fvalue(frame, &arg->value, &fargs[index]);
 		else if (arg->type == IR_BLK)
-			args[index] = get_int(interp, frame, &arg->value, IR_I64);
+			args[index] = get_int(interp, frame, &arg->value, interp->pointer_type);
 		else
 			args[index] = get_int(interp, frame, &arg->value, arg->type);
 	}
@@ -2645,7 +2682,8 @@ exec_call(
 /*
  * Runs va_start, va_arg, va_copy or va_end.
  *
- * A va_list object holds, in its first 8 bytes, the address of a 24-byte
+ * A va_list object holds, in its first pointer-size bytes (in the target's
+ * byte order), the address of a 24-byte
  * cursor region: the base of the "..." cells, the offset of the next cell and
  * the total size of the cells.  va_arg reads a cell and moves the offset on.
  */
@@ -2682,7 +2720,7 @@ exec_va(
 		return 0;
 
 	/* The first operand is the address of the va_list object the instruction names. */
-	list_address = get_int(interp, frame, &inst->a[0], IR_I64);
+	list_address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 
 	/* va_start makes a fresh cursor over this call's "..." cells and stores its address. */
 	if (inst->op == IR_VASTART) {
@@ -2693,22 +2731,22 @@ exec_va(
 		zc_put_le(region->bytes, frame->vararg_base, 8);
 		zc_put_le(region->bytes + 8, 0, 8);
 		zc_put_le(region->bytes + 16, frame->vararg_size, 8);
-		checked = region_access(interp, list_address, 8, 1, &list_bytes);
+		checked = region_access(interp, list_address, interp->pointer_size, 1, &list_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 1);
 
-		zc_put_le(list_bytes, region->base, 8);
+		zc_put_endian(list_bytes, region->base, interp->pointer_size, interp->big_endian);
 		return 0;
 	}
 
 	/* va_copy reads the source list's cursor and makes an equal one for the destination. */
 	if (inst->op == IR_VACOPY) {
-		source_list = get_int(interp, frame, &inst->a[1], IR_I64);
-		checked = region_access(interp, source_list, 8, 0, &list_bytes);
+		source_list = get_int(interp, frame, &inst->a[1], interp->pointer_type);
+		checked = region_access(interp, source_list, interp->pointer_size, 0, &list_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 0);
 
-		cursor_address = zc_get_le(list_bytes, 8);
+		cursor_address = zc_get_endian(list_bytes, interp->pointer_size, interp->big_endian);
 		checked = region_access(interp, cursor_address, CURSOR_SIZE, 0, &cursor);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 0);
@@ -2719,20 +2757,20 @@ exec_va(
 			return 1;
 
 		memcpy(copy->bytes, cursor, (size_t)CURSOR_SIZE);
-		checked = region_access(interp, list_address, 8, 1, &list_bytes);
+		checked = region_access(interp, list_address, interp->pointer_size, 1, &list_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 1);
 
-		zc_put_le(list_bytes, copy->base, 8);
+		zc_put_endian(list_bytes, copy->base, interp->pointer_size, interp->big_endian);
 		return 0;
 	}
 
 	/* va_arg: finds the cursor the list points at. */
-	checked = region_access(interp, list_address, 8, 0, &list_bytes);
+	checked = region_access(interp, list_address, interp->pointer_size, 0, &list_bytes);
 	if (checked != ACCESS_OK)
 		return trap_access(interp, inst, checked, 0);
 
-	cursor_address = zc_get_le(list_bytes, 8);
+	cursor_address = zc_get_endian(list_bytes, interp->pointer_size, interp->big_endian);
 	region = region_find(interp, cursor_address);
 	if (region == NULL || region->kind != REGION_VARARG || region->base != cursor_address || region->size != CURSOR_SIZE)
 		return trap(interp, inst, "invalid va_list");
@@ -2757,7 +2795,7 @@ exec_va(
 		return trap_access(interp, inst, checked, 0);
 
 	if (inst->type == IR_BLK) {
-		destination = get_int(interp, frame, &inst->a[1], IR_I64);
+		destination = get_int(interp, frame, &inst->a[1], interp->pointer_type);
 		checked = region_access(interp, destination, inst->agg->size, 1, &destination_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 1);
@@ -3020,7 +3058,7 @@ builtin_malloc(
 
 	/* The heap grows upward through its own address range; running out ends the run. */
 	base = zc_align_up(interp->heap_next, 16);
-	if (base == 0 || base + room + REGION_GAP >= ADDRESS_AUX)
+	if (base == 0 || base + room + REGION_GAP >= interp->aux_start)
 		return run_limit(interp, "memory limit exceeded");
 
 	region = region_new(interp, REGION_HEAP, base, room);
@@ -3600,8 +3638,8 @@ build_argv(
 	uint64_t length;
 	int index;
 
-	/* The array holds one 8-byte pointer per argument and a final NULL. */
-	array = region_new(interp, REGION_ARGV, ADDRESS_ARGV, ((uint64_t)argc + 1) * 8);
+	/* The array holds one pointer per argument and a final NULL. */
+	array = region_new(interp, REGION_ARGV, ADDRESS_ARGV, ((uint64_t)argc + 1) * interp->pointer_size);
 	*address = array->base;
 	next = zc_align_up(array->base + array->size + REGION_GAP, 16);
 
@@ -3615,7 +3653,7 @@ build_argv(
 
 		string = region_new(interp, REGION_ARGV, next, length);
 		memcpy(string->bytes, argv[index], (size_t)length);
-		zc_put_le(array->bytes + (size_t)index * 8, string->base, 8);
+		zc_put_endian(array->bytes + (size_t)index * interp->pointer_size, string->base, interp->pointer_size, interp->big_endian);
 		next = zc_align_up(next + length + REGION_GAP, 16);
 	}
 

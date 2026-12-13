@@ -161,8 +161,8 @@ static int parse_symbol_ref(struct parse_state *state, int must_exist, enum ir_s
 static int lookup_symbol(struct parse_state *state, const char *name, size_t length, uint32_t *index);
 static int match_type(const char *text, size_t length, int allow_void, int allow_blk, enum ir_type *type);
 static int next_segment(const char **rest, size_t *rest_length, const char **segment, size_t *segment_length);
-static enum ir_type result_type_of(enum ir_op op, enum ir_type type);
-static enum ir_type fixed_type_of(enum ir_op op, enum ir_type type);
+static enum ir_type result_type_of(enum ir_op op, enum ir_type type, enum ir_type pointer);
+static enum ir_type fixed_type_of(enum ir_op op, enum ir_type type, enum ir_type pointer);
 static int fits_unsigned(uint64_t value, unsigned bits);
 
 /*
@@ -1154,10 +1154,10 @@ parse_inst(
 	draft.op = op;
 	draft.cond = cond;
 	draft.from_type = from;
-	draft.type = fixed_type_of(op, type);
+	draft.type = fixed_type_of(op, type, ir_pointer_type(state->module));
 
 	/* Whether the operation has a result must agree with the text. */
-	expected = result_type_of(op, type);
+	expected = result_type_of(op, type, ir_pointer_type(state->module));
 	if (expected == IR_VOID && has_result) {
 		parse_error(state, "this operation gives no result");
 		return -1;
@@ -1197,7 +1197,7 @@ parse_inst(
 		break;
 
 	case IR_GLOBALADDR:
-		status = parse_operand(state, IR_I64, &draft.a[0]);
+		status = parse_operand(state, ir_pointer_type(state->module), &draft.a[0]);
 		if (status == 0 && draft.a[0].kind != IR_OPD_GLOBAL) {
 			parse_error(state, "globaladdr needs a symbol");
 			return -1;
@@ -1296,7 +1296,7 @@ parse_inst(
 		break;
 
 	case IR_ALLOCA:
-		status = parse_operand(state, IR_I64, &draft.a[0]);
+		status = parse_operand(state, ir_pointer_type(state->module), &draft.a[0]);
 		if (status == 0)
 			status = parse_align(state, &draft.align);
 
@@ -1309,7 +1309,7 @@ parse_inst(
 		break;
 
 	case IR_STACKRESTORE:
-		status = parse_operand(state, IR_I64, &draft.a[0]);
+		status = parse_operand(state, ir_pointer_type(state->module), &draft.a[0]);
 		state->func->calls_alloca = 1;
 		break;
 
@@ -1405,7 +1405,7 @@ parse_inst(
 			}
 
 			if (state->func->ret_type == IR_BLK)
-				status = parse_operand(state, IR_I64, &draft.a[0]);
+				status = parse_operand(state, ir_pointer_type(state->module), &draft.a[0]);
 			else
 				status = parse_operand(state, state->func->ret_type, &draft.a[0]);
 		}
@@ -1698,7 +1698,7 @@ parse_address(
 	if (status != 0)
 		return status;
 
-	status = parse_operand_ex(state, IR_I64, 0, base);
+	status = parse_operand_ex(state, ir_pointer_type(state->module), 0, base);
 	if (status != 0)
 		return status;
 
@@ -1767,7 +1767,7 @@ parse_call(
 	int status;
 
 	/* The callee: a symbol or a register. */
-	status = parse_operand(state, IR_I64, &callee);
+	status = parse_operand(state, ir_pointer_type(state->module), &callee);
 	if (status != 0)
 		return status;
 
@@ -1800,7 +1800,7 @@ parse_call(
 					return status;
 				}
 
-				value_type = IR_I64;
+				value_type = ir_pointer_type(state->module);
 			}
 
 			arg = zc_vec_push(&args);
@@ -2812,7 +2812,7 @@ parse_bracketed(
 	if (status != 0)
 		return status;
 
-	status = parse_operand(state, IR_I64, operand);
+	status = parse_operand(state, ir_pointer_type(state->module), operand);
 	if (status != 0)
 		return status;
 
@@ -3346,7 +3346,8 @@ next_segment(
 static enum ir_type
 result_type_of(
 	enum ir_op op,
-	enum ir_type type)
+	enum ir_type type,
+	enum ir_type pointer)
 {
 	/* By the operation's class. */
 	switch (op) {
@@ -3354,7 +3355,7 @@ result_type_of(
 	case IR_GLOBALADDR:
 	case IR_ALLOCA:
 	case IR_STACKSAVE:
-		return IR_I64;
+		return pointer;
 
 	case IR_ICMP:
 	case IR_FCMP:
@@ -3416,15 +3417,16 @@ result_type_of(
 static enum ir_type
 fixed_type_of(
 	enum ir_op op,
-	enum ir_type type)
+	enum ir_type type,
+	enum ir_type pointer)
 {
-	/* Address-producing operations have I64; operations with no type have VOID. */
+	/* Address-producing operations have the pointer type; operations with no type have VOID. */
 	switch (op) {
 	case IR_SLOTADDR:
 	case IR_GLOBALADDR:
 	case IR_ALLOCA:
 	case IR_STACKSAVE:
-		return IR_I64;
+		return pointer;
 
 	case IR_MEMCPY:
 	case IR_MEMSET:
