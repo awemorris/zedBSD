@@ -7623,15 +7623,24 @@ iwifi_pci_assoc_queues_wait_empty(
 }
 
 /*
- * Retires the frame a transmit response names without reporting it, while
- * a first-generation rollback empties the queues.
+ * Retires the frames a transmit response says the firmware is done with,
+ * without reporting them, while a first-generation rollback empties the
+ * queues.
  *
- * A frame whose completion was to be reported counts as dropped, once: its
- * flag is cleared, so the end of the connection does not count it again,
- * and the common layer gives its packet back at the end of the generation.
- * The transport frees the frame's slot and its cookie.  A response that
- * retires nothing (stale, repeated, or before a bound connection) is
- * ignored, as the ordinary dispatch ignores it.
+ * A flush dumps the queue's frames and need not answer each in order, so a
+ * response retires every frame of its queue before the scheduler position
+ * it carries, not only the frame it names.  A frame whose completion was to
+ * be reported counts as dropped, once: its flag is cleared, so the end of
+ * the connection does not count it again, and the common layer gives its
+ * packet back at the end of the generation.  The transport frees each
+ * frame's slot and cookie.  A response that retires nothing (stale,
+ * repeated, or before a bound connection) is ignored, as the ordinary
+ * dispatch ignores it.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/mvm/tx.c (iwl_mvm_rx_tx_cmd_single:
+ * the scheduler's position in the response, iwl_trans_reclaim up to it)
+ * and pcie/gen1_2/tx.c (iwl_pcie_reclaim: every TFD before the position).
  */
 static int
 iwifi_pci_tx_retire_unreported(
@@ -7639,14 +7648,21 @@ iwifi_pci_tx_retire_unreported(
 	const uint8_t *bytes,
 	const struct intel_wifi_boot_received_event *received)
 {
+	struct intel_wifi_tx_legacy_response response;
 	struct intel_wifi_tx_ring_retired retired;
 	struct intel_wifi_protocol_message message;
+	struct intel_wifi_trans_gen1 *gen1;
+	struct intel_wifi_gen1_txq *txq;
 	struct intel_wifi_event decoded;
+	uint16_t position;
 	uint8_t *reports;
+	unsigned count;
+	int data;
 	int result;
 
-	/* Nothing to retire without the transmit path. */
-	if (!controller->tx_ring_allocated)
+	/* Nothing to retire without the transmit path of a first-generation device. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (!controller->tx_ring_allocated || gen1 == NULL)
 		return 0;
 
 	/* Decodes the response with the wire family of the older images. */
@@ -7660,36 +7676,58 @@ iwifi_pci_tx_retire_unreported(
 			(uint8_t)~INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK;
 	message.queue &= 0x7fU;
 
-	/* Retires the frame the response names. */
-	kern_memset(&retired, 0, sizeof(retired));
-	result = drv_intel_wifi_tx_path_complete(&controller->tx_path, &message,
-						 &retired);
+	/* Ignores a response of another epoch or one that does not decode. */
+	if (message.generation != gen1->tx_hardware_generation)
+		return 0;
+	kern_memset(&response, 0, sizeof(response));
+	result = drv_intel_wifi_tx_legacy_response_decode(&message, &response);
+	if (result != INTEL_WIFI_TX_OK && result != INTEL_WIFI_TX_FAILED)
+		return 0;
 
-	/* A response that retires nothing is ignored. */
-	if (result == INTEL_WIFI_TX_RING_DUPLICATE ||
+	/* Ignores a response of a queue that carries no data or does not run. */
+	data = drv_intel_wifi_gen1_dma_queue_index(response.queue) - 1;
+	if (data < 0 || data >= (int)INTEL_WIFI_GEN1_DATA_QUEUES)
+		return 0;
+	txq = &gen1->data[data];
+	if (!txq->active || txq->used == 0U)
+		return 0;
+
+	/*
+	 * Turns the response's TFD position into the queue's 12-bit sequence:
+	 * the low eight bits of a queue's sequence are its TFD index.
+	 */
+	position = (uint16_t)((txq->read_sequence +
+			       (uint16_t)(((uint16_t)response.scheduler_sequence -
+					   txq->read_sequence) & 0xffU)) &
+			      0x0fffU);
+
+	/* Retires every frame before the position, counting the reported ones. */
+	reports = iwifi_pci_ring_reports(controller, IWIFI_RING_MANAGEMENT);
+	for (count = 0U; count < INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX; count++) {
+		kern_memset(&retired, 0, sizeof(retired));
+		result = drv_intel_wifi_trans_gen1_path_retire_before(
+			gen1, response.queue, position, &retired);
+		if (result != INTEL_WIFI_TX_RING_OK)
+			break;
+		if (reports[retired.handle.index] != 0U) {
+			reports[retired.handle.index] = 0U;
+			controller->counts.tx_dropped++;
+		}
+	}
+
+	/* The position reached, or none in flight: nothing more to retire. */
+	if (result == INTEL_WIFI_TX_RING_OK ||
+	    result == INTEL_WIFI_TX_RING_PENDING ||
 	    result == INTEL_WIFI_TX_RING_STALE ||
 	    result == INTEL_WIFI_TX_RING_NOT_READY) {
 		return 0;
 	}
 
-	/* Refuses any other failure than a failed transmission, and logs it. */
-	if (result != INTEL_WIFI_TX_RING_OK &&
-	    result != INTEL_WIFI_TX_RING_TX_FAILED) {
-		kern_logf("intel-wifi: TX response refused during the flush "
-			  "result=%d index=%u\n",
-			  result, (unsigned)message.index);
-		return EIO;
-	}
-
-	/* Counts a frame that owed a report as dropped, once. */
-	reports = iwifi_pci_ring_reports(controller, IWIFI_RING_MANAGEMENT);
-	if (reports[retired.handle.index] != 0U) {
-		reports[retired.handle.index] = 0U;
-		controller->counts.tx_dropped++;
-	}
-
-	/* Succeeded: the frame is retired. */
-	return 0;
+	/* Logs and refuses a path that could not retire a frame. */
+	kern_logf("intel-wifi: TX response refused during the flush "
+		  "result=%d queue=%u position=%u\n",
+		  result, (unsigned)response.queue, (unsigned)position);
+	return EIO;
 }
 
 /* Maps the association session's results to errno values. */
