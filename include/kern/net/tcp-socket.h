@@ -193,6 +193,13 @@ struct tcp_pending {
 	uint8_t lost;
 	uint32_t sent_us;
 	/*
+	 * The connection's send number the segment took when it last went
+	 * (tcp_socket's send_order after the increment): of two segments sent
+	 * at the same microsecond, the smaller went first, whatever their
+	 * sequence numbers (a resend has the lower sequence and goes later).
+	 */
+	uint32_t tx_order;
+	/*
 	 * What the delivery rate estimation takes when the segment last went
 	 * (draft-ietf-ccwg-bbr section 4.1.2, P.*): the data delivered then
 	 * (rs_delivered, C.delivered), when the last delivery before it came
@@ -371,6 +378,15 @@ struct tcp_socket {
 	 * updates count in.
 	 */
 	uint32_t receive_mss;
+	/*
+	 * The size of the data segments the peer sends, as measured from what
+	 * arrived (0 before any was measured), and the payload length of the
+	 * segment before: what the receiver's silly window avoidance steps by.
+	 * Written under the socket lock; the output path reads the first
+	 * without it, as it reads the window.
+	 */
+	uint32_t receive_segment;
+	uint32_t receive_segment_last;
 	/*
 	 * TCP_MAXSEG's cap on both (0: none set), which tcp_path_mss applies
 	 * as it applies the path's.  Written under the socket lock with a
@@ -730,7 +746,17 @@ struct tcp_socket {
 	 * recently sent segment it delivered (cumulatively or by SACK): when
 	 * it went, its end, whether it went more than once, and whether any
 	 * segment it delivered was a reordering.
+	 *
+	 * send_order counts the connection's sendings, one more for each
+	 * (tx_order of the segment sent); delivered_order and rack_order are
+	 * the send number of the delivered_* segment and of RACK.xmit_ts's.
+	 * They settle which of two segments went later when both went at the
+	 * same microsecond.  The comparison is the sign of the difference
+	 * modulo 2^32.
 	 */
+	uint32_t send_order;
+	uint32_t delivered_order;
+	uint32_t rack_order;
 	uint32_t rack_xmit_us;
 	uint32_t rack_end;
 	uint32_t rack_rtt_us;

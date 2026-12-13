@@ -658,6 +658,10 @@ work_pending(
 	if (pending)
 		return 1;
 
+	/* A pass of the TCP timers asked for is work. */
+	if (tcp_timer_pass_wanted())
+		return 1;
+
 	/* A device with a pending poll is work; none has one when the count says so. */
 	for (index = 0;; index++) {
 		wanted = net_device_poll_wanted();
