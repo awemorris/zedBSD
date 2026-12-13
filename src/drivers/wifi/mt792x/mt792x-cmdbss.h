@@ -15,6 +15,8 @@
  * traffic uses a second index reserved for it.  Builders follow the common
  * contract of mt792x-cmdfw.h.  Every builder here answers with the unified
  * result (MT792X_MCU_ANSWER_UNI_STATUS) unless its comment says otherwise.
+ * The connac3 layouts are those of the reference mt7925 driver, cited per
+ * block in the .c file; the TLV order of each command is the reference's.
  * Pure.
  */
 
@@ -69,7 +71,10 @@ struct mt792x_dev_info {
  * tx_streams is the radio's transmit stream count and rx_chains its receive
  * chain mask (3 for two chains), both from the NIC capabilities;
  * he_tx_mcs_80/he_tx_mcs_160 are the radio's own HE transmit MCS-NSS maps
- * (0xffff when unsupported).
+ * (0xffff when unsupported).  band_index is the hardware band
+ * (drv_mt792x_devices_band_index() or a grant's; connac2 always 0) and
+ * own_address the station's MAC address; connac3 uses both (BASIC and MLD
+ * TLVs), connac2 ignores them.
  */
 struct mt792x_bss_info {
 	uint8_t active;
@@ -95,6 +100,9 @@ struct mt792x_bss_info {
 	uint8_t rx_chains;
 	uint16_t he_tx_mcs_80;
 	uint16_t he_tx_mcs_160;
+	uint8_t band_index;
+	uint8_t reserved2;
+	uint8_t own_address[6];
 };
 
 /*
@@ -119,7 +127,12 @@ struct mt792x_sta_info {
 	uint16_t basic_rates;		/* the BSS's basic rates, as legacy_rates */
 };
 
-/* One CCMP key for a station record (add = 0 removes the record's key). */
+/*
+ * One CCMP key for a station record (add = 0 removes the record's key).
+ * peer_address is the record's peer (the access point's address for the
+ * pairwise key, the BSSID for a group key); connac3 sends it, connac2
+ * ignores it.
+ */
 struct mt792x_key_info {
 	uint8_t bss_index;
 	uint8_t add;
@@ -127,13 +140,16 @@ struct mt792x_key_info {
 	uint8_t key_index;
 	uint8_t reserved[3];
 	uint8_t key[16];
+	uint8_t peer_address[6];
+	uint8_t reserved2[2];
 };
 
 /*
- * One block-ack session of a station record.  A session is set up with two
- * commands, in this order: one with wtbl nonzero (the station record's WTBL
- * TLV with the block-ack entry; a recipient session names the peer's
- * address), then one with wtbl zero (the block-ack TLV).
+ * One block-ack session of a station record.  On connac2 a session is set
+ * up with two commands, in this order: one with wtbl nonzero (the station
+ * record's WTBL TLV with the block-ack entry; a recipient session names the
+ * peer's address), then one with wtbl zero (the block-ack TLV).  Connac3
+ * sends the block-ack TLV alone (drv_mt792x_cmd_sta_ba_needs_wtbl()).
  */
 struct mt792x_ba_info {
 	uint8_t bss_index;
@@ -161,41 +177,100 @@ int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
 	size_t *length, struct mt792x_mcu_command *command);
 
 /*
- * The BSS information command: the BASIC TLV always; with connected = 1
- * also, in this order in the same payload, QoS, HE_BASIC and BSS_COLOR
- * (when he) and RLM (channel and width), which the reference driver sends
- * as separate commands; RATE is connac3 only.  Connac3 always adds the MLD
- * TLV with "no MLD" values that the firmware requires even without
- * multi-link operation.
+ * The BSS information command.
+ *
+ * Connac2: the BASIC TLV always; with connected = 1 also, in this order in
+ * the same payload, QoS, HE_BASIC and BSS_COLOR (when he) and RLM (channel
+ * and width), which the reference driver sends as separate commands.
+ *
+ * Connac3 (one command, as the reference sends it): BASIC (band_index,
+ * conn_state = !connected, bmc index group_wcid, station index ap_wcid,
+ * phymode_ext 0), SEC (open: the reference sends this TLV before any key is
+ * known), RATE (basic rate of the band; broadcast and multicast fixed-rate
+ * index of the band's lowest mandatory rate: 11 (1 Mbit/s) on 2.4 GHz, 15
+ * (6 Mbit/s) on 5 GHz, see drv_mt792x_txd_legacy_rate_code()), QBSS (qos), MLD
+ * ("no MLD": link id 0xff, group id 0xff, own id bss_index + 32, remap
+ * 0xff, own_address), IFS_TIME (slot 9 us valid), HE_BASIC and BSS_COLOR
+ * when he; when connected, RLM and then 11V_MBSSID {max indicator 0, index
+ * 0, transmitting BSS 0} (the values for an access point outside a
+ * multiple-BSSID set, as the reference sends for one).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_add_bss_info_sta and its TLV functions).
  */
 int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
 	const struct mt792x_bss_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
 
 /*
- * The station record command, its TLVs in this order: BASIC (enable,
- * state, connection type as the record's kind says, AID, address); when
- * has_caps and state is ASSOC, HT, VHT, HE and HE_V2 (as phy_modes says),
- * PHY and RA; STATE; then the WTBL TLV, a nested list from which the
- * firmware builds the record's wireless-table entry (GENERIC, RX and
- * HDR_TRANS, plus HT, VHT and SMPS when the record has those
- * capabilities).  A group record carries BASIC and the WTBL TLV (GENERIC,
- * RX, HDR_TRANS) only.  enable = 0 builds the removal: BASIC
- * (disconnected) and an empty WTBL TLV (connac3: REMOVE and MLD_OFF).
+ * The station record command.
+ *
+ * Connac2, its TLVs in this order: BASIC (enable, state, connection type
+ * as the record's kind says, AID, address); when has_caps and state is
+ * ASSOC, HT, VHT, HE and HE_V2 (as phy_modes says), PHY and RA; STATE;
+ * then the WTBL TLV, a nested list from which the firmware builds the
+ * record's wireless-table entry (GENERIC, RX and HDR_TRANS, plus HT, VHT
+ * and SMPS when the record has those capabilities).  A group record
+ * carries BASIC and the WTBL TLV (GENERIC, RX, HDR_TRANS) only.  enable = 0
+ * builds the removal: BASIC (disconnected) and an empty WTBL TLV.
+ *
+ * Connac3, access point record with enable = 1: BASIC, PHY, then (when
+ * has_caps and state is ASSOC, as phy_modes says) HT, VHT and HE_V2, then
+ * RA, STATE (the version-2 layout: state, flags 0, and for a VHT record
+ * vht_opmode = width code | nss << 4, the stream count not less one as on
+ * connac2; it has no rcpi byte, so rcpi is unused), MLD when state is
+ * not NONE (the peer address, primary and station index = wcid, one link
+ * {wcid, bss_index}), HDR_TRANS (to-DS, receive header translation off).
+ * Group record (group = 1, enable = 1): HDR_TRANS only (the reference
+ * sends no BASIC for it).  enable = 0: REMOVE (action 0) and MLD_OFF,
+ * nothing else.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_sta_cmd, mt7925_mcu_sta_update and the TLV
+ * functions it calls).
  */
 int drv_mt792x_cmd_sta_rec_build(enum mt792x_gen gen,
 	const struct mt792x_sta_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
 
-/* The key TLV of a station record (connac2 KEY_V2, connac3 KEY_V3). */
+/*
+ * The key TLV of a station record (connac2 KEY_V2, connac3 KEY_V3).
+ * Connac3: add 1 installs and 0 removes (the opposite of connac2's wire
+ * byte), the CCMP cipher number of connac3, tx_key and key_type 1 for a
+ * pairwise key (wcid other than MT792X_WCID_GROUP), 0 for the group key,
+ * peer_address, management protection 1, the 16 key bytes.  A removal
+ * (add 0) writes the same record fields (tx_key, key_type, peer_address,
+ * BSS and wcid, management protection) and leaves the cipher, key index,
+ * key length and key bytes 0.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_sta_key_tlv) and mt7925/mcu.h
+ * (struct sta_rec_sec_uni, CONNAC3_CIPHER_AES_CCMP).
+ */
 int drv_mt792x_cmd_sta_key_build(enum mt792x_gen gen,
 	const struct mt792x_key_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
 
-/* The block-ack TLV of a station record, or its WTBL entry (info->wtbl). */
+/*
+ * The block-ack TLV of a station record, or its WTBL entry (info->wtbl).
+ * Connac3: the unified block-ack TLV alone {tid, type originator or
+ * recipient, amsdu 0, enable bit = enable << tid, start sequence, window};
+ * info->wtbl nonzero is ENOTSUP (connac3 has no such step).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_sta_ba), mt7925/mcu.h (struct sta_rec_ba_uni)
+ * and mt76_connac_mcu.h (MT_BA_TYPE_ORIGINATOR, MT_BA_TYPE_RECIPIENT).
+ */
 int drv_mt792x_cmd_sta_ba_build(enum mt792x_gen gen,
 	const struct mt792x_ba_info *info, uint8_t *out, size_t capacity,
 	size_t *length, struct mt792x_mcu_command *command);
+
+/*
+ * Tells whether a block-ack session of gen needs the WTBL step before the
+ * block-ack TLV: 1 for connac2, 0 for connac3 and an unknown generation.
+ * Pure.
+ */
+int drv_mt792x_cmd_sta_ba_needs_wtbl(enum mt792x_gen gen);
 
 /*
  * The EDCA command (connac2: CE SET_EDCA_PARMS; connac3: unified EDCA).
@@ -205,9 +280,16 @@ int drv_mt792x_cmd_sta_ba_build(enum mt792x_gen gen,
  * acknowledgement, so waiting for an answer could end in the firmware
  * limit.
  *
+ * Connac3: unified EDCA_UPDATE, {bss_index, 3 reserved} then one TLV per
+ * access category in the order voice, video, best effort, background
+ * (queue numbers 0..3 of the reference), set mask 0x0f, cw_min and cw_max
+ * as the exponents ecw, TXOP in 32 us units, AIFSN; answered with the
+ * unified result (answer kind UNI_STATUS; the reference waits for it), so
+ * the caller sends it with purpose IGNORE.
+ *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt7921/mcu.c (mt7921_mcu_set_tx) and mt76_connac_mcu.c
- * (mt76_connac2_mcu_fill_message).
+ * mt7921/mcu.c (mt7921_mcu_set_tx), mt76_connac_mcu.c
+ * (mt76_connac2_mcu_fill_message) and mt7925/mcu.c (mt7925_mcu_set_tx).
  */
 int drv_mt792x_cmd_edca_build(enum mt792x_gen gen,
 	const struct mt792x_edca_info *info, uint8_t *out, size_t capacity,
