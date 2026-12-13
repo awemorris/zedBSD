@@ -120,9 +120,19 @@ ZC_STUB_STATIC static void gen_vla_scope_exit(struct fe_irgen *gen, ir_vreg save
 ZC_STUB_STATIC static int gen_atomic_load(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct fe_value *value);
 ZC_STUB_STATIC static int gen_atomic_store(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct ir_operand value);
 ZC_STUB_STATIC static int gen_atomic_compound(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_complex_arith(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_complex_compare(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_complex_convert(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_complex_arith(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_complex_compare(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_complex_convert(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_complex_compound(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static const struct fe_type *complex_part_of(struct fe_irgen *gen, const struct fe_type *type);
+static struct ir_operand float_zero(struct fe_irgen *gen, const struct fe_type *type);
+static void complex_load(struct fe_irgen *gen, const struct fe_value *address, const struct fe_type *type, struct ir_operand *real, struct ir_operand *imag);
+static void complex_store(struct fe_irgen *gen, const struct fe_value *address, const struct fe_type *type, struct ir_operand real, struct ir_operand imag);
+static void complex_temporary(struct fe_irgen *gen, const struct fe_type *type, struct fe_value *address);
+static int complex_operand(struct fe_irgen *gen, const struct fe_expr *expr, struct ir_operand *real, struct ir_operand *imag);
+static void complex_operation(struct fe_irgen *gen, enum fe_punct op, const struct fe_type *part, int left_complex, int right_complex, struct ir_operand a, struct ir_operand b, struct ir_operand c, struct ir_operand d, struct ir_operand *real, struct ir_operand *imag);
+static struct ir_operand complex_truth(struct fe_irgen *gen, const struct fe_type *part, struct ir_operand real, struct ir_operand imag);
+static struct ir_operand complex_to_scalar(struct fe_irgen *gen, const struct fe_type *part, struct ir_operand real, struct ir_operand imag, const struct fe_type *target);
 static int gen_func_name(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_for_decl(struct fe_irgen *gen, const struct fe_stmt *stmt);
 
@@ -638,6 +648,7 @@ fe_irgen_condition(
 	uint64_t bits;
 	int status;
 	int is_comparison;
+	int is_complex;
 
 	gen->builder.loc = expr->loc;
 
@@ -716,10 +727,15 @@ fe_irgen_condition(
 	if (status != 0)
 		return -1;
 
-	/* Any other scalar is true when it is not zero. */
+	/* Any other scalar is true when it is not zero; a complex value is held by its address. */
 	condition = value.operand;
-	if (is_comparison == 0)
-		condition = truth_operand(gen, value.operand, expr->type);
+	if (is_comparison == 0) {
+		is_complex = fe_type_is_complex(expr->type);
+		if (is_complex != 0)
+			condition = address_operand(gen, &value);
+
+		condition = truth_operand(gen, condition, expr->type);
+	}
 
 	current_block(gen);
 	ir_emit_cbr(&gen->builder, condition, true_block, false_block);
@@ -1646,15 +1662,32 @@ truth_operand(
 	struct ir_operand operand,
 	const struct fe_type *type)
 {
+	struct fe_value address;
 	struct ir_operand zero;
 	struct ir_operand truth;
+	struct ir_operand real;
+	struct ir_operand imag;
 	struct zc_fp zero_value;
+	const struct fe_type *part;
 	enum ir_type ir_type;
 	unsigned width;
 	uint64_t bits;
+	unsigned align;
 	int is_float;
+	int is_complex;
 
 	ir_type = fe_type_ir(gen->ctx, type);
+
+	/* A complex value, given by its address, is true when either part is not zero. */
+	is_complex = fe_type_is_complex(type);
+	if (is_complex != 0) {
+		align = fe_type_align(gen->ctx, type);
+		set_address(&address, operand, IR_BLK, 0, align, 0);
+		complex_load(gen, &address, type, &real, &imag);
+		part = fe_type_complex_part(gen->ctx, type);
+		truth = complex_truth(gen, part, real, imag);
+		return truth;
+	}
 
 	/* A floating value is not zero when it differs from 0.0, which a NaN does. */
 	is_float = is_float_type(type);
@@ -2080,6 +2113,7 @@ gen_convert(
 	struct fe_value operand;
 	struct ir_operand converted;
 	enum ir_type ir_type;
+	int is_complex;
 	int status;
 
 	/* A cast or conversion to void evaluates its operand and keeps nothing. */
@@ -2090,6 +2124,16 @@ gen_convert(
 
 		set_none(value);
 		return 0;
+	}
+
+	/* A complex type on either side converts the two parts apart. */
+	is_complex = fe_type_is_complex(expr->type);
+	if (is_complex == 0)
+		is_complex = fe_type_is_complex(expr->left->type);
+
+	if (is_complex != 0) {
+		status = gen_complex_convert(gen, expr, value);
+		return status;
 	}
 
 	/* An array decays to the address of its first element. */
@@ -2158,6 +2202,8 @@ gen_unary(
 	struct fe_value operand;
 	struct ir_operand result;
 	struct ir_operand zero;
+	struct ir_operand truth;
+	struct ir_operand truth_address;
 	struct zc_fp zero_value;
 	enum ir_type ir_type;
 	enum ir_type operand_ir;
@@ -2165,6 +2211,7 @@ gen_unary(
 	int is_volatile;
 	int is_float;
 	int is_operand_float;
+	int is_complex;
 	int status;
 
 	/* & : the address of the object, or of the function. */
@@ -2201,6 +2248,13 @@ gen_unary(
 		return 0;
 	}
 
+	/* The sign operators of a complex operand work on its two parts. */
+	is_complex = fe_type_is_complex(expr->type);
+	if (is_complex != 0) {
+		status = gen_complex_arith(gen, expr, value);
+		return status;
+	}
+
 	/* The other operators work on the value of the operand. */
 	status = fe_irgen_rvalue(gen, expr->left, &operand);
 	if (status != 0)
@@ -2213,7 +2267,13 @@ gen_unary(
 	if (expr->kind == FE_E_NOT) {
 		operand_ir = fe_type_ir(gen->ctx, expr->left->type);
 		is_operand_float = is_float_type(expr->left->type);
-		if (is_operand_float != 0) {
+		is_complex = fe_type_is_complex(expr->left->type);
+		if (is_complex != 0) {
+			/* A complex value is zero when its truth is 0. */
+			truth_address = address_operand(gen, &operand);
+			truth = truth_operand(gen, truth_address, expr->left->type);
+			result = emit_compare(gen, IR_ICMP, IR_EQ, IR_I32, truth, ir_opd_imm(0));
+		} else if (is_operand_float != 0) {
 			memset(&zero_value, 0, sizeof(zero_value));
 			zero_value.kind = ZC_FP_ZERO;
 			zero = float_constant(gen, expr->left->type, &zero_value);
@@ -2255,7 +2315,15 @@ gen_binary(
 	struct ir_operand count;
 	struct ir_operand result;
 	enum ir_type ir_type;
+	int is_complex;
 	int status;
+
+	/* A complex result is made of two parts, which have their own formulas. */
+	is_complex = fe_type_is_complex(expr->type);
+	if (is_complex != 0) {
+		status = gen_complex_arith(gen, expr, value);
+		return status;
+	}
 
 	ir_type = fe_type_ir(gen->ctx, expr->type);
 
@@ -2425,7 +2493,18 @@ gen_compare(
 	enum ir_type ir_type;
 	int is_float;
 	int is_signed;
+	int is_complex;
 	int status;
+
+	/* A complex operand is compared part by part. */
+	is_complex = fe_type_is_complex(expr->left->type);
+	if (is_complex == 0)
+		is_complex = fe_type_is_complex(expr->right->type);
+
+	if (is_complex != 0) {
+		status = gen_complex_compare(gen, expr, value);
+		return status;
+	}
 
 	/* The left operand is evaluated first. */
 	status = fe_irgen_rvalue(gen, expr->left, &left);
@@ -2464,8 +2543,10 @@ gen_logical(
 	struct ir_block *short_block;
 	struct ir_block *end_block;
 	struct ir_operand truth;
+	struct ir_operand operand;
 	ir_vreg result;
 	int is_and;
+	int is_complex;
 	int status;
 
 	/* The result is one register that two paths write. */
@@ -2501,7 +2582,12 @@ gen_logical(
 	if (status != 0)
 		return -1;
 
-	truth = truth_operand(gen, right.operand, expr->right->type);
+	operand = right.operand;
+	is_complex = fe_type_is_complex(expr->right->type);
+	if (is_complex != 0)
+		operand = address_operand(gen, &right);
+
+	truth = truth_operand(gen, operand, expr->right->type);
 	emit_copy_to(gen, result, IR_I32, truth);
 	current_block(gen);
 	ir_emit_br(&gen->builder, end_block);
@@ -2676,7 +2762,15 @@ gen_compound_assign(
 	const struct fe_type *computation;
 	enum ir_type ir_type;
 	uint64_t size;
+	int is_complex;
 	int status;
+
+	/* An operation done on complex numbers has its own path. */
+	is_complex = fe_type_is_complex(expr->type_operand);
+	if (is_complex != 0) {
+		status = gen_complex_arith(gen, expr, value);
+		return status;
+	}
 
 	/* The object is addressed once, then read. */
 	status = fe_irgen_expr(gen, expr->left, &left);
@@ -4149,48 +4243,645 @@ gen_atomic_compound(
 	return 0;
 }
 
-/* Generates complex arithmetic. */
-ZC_STUB_STATIC static int
+/*
+ * Returns the type an operand of a complex operation brings to its parts: the
+ * part type of a complex type, the type itself otherwise.
+ *
+ * Values referenced: [C99] 6.2.5 paragraph 13 (a complex type has the
+ * representation of an array of two elements of its real type).
+ */
+static const struct fe_type *
+complex_part_of(
+	struct fe_irgen *gen,
+	const struct fe_type *type)
+{
+	const struct fe_type *part;
+	int is_complex;
+
+	/* A complex type is made of two parts of its real type. */
+	is_complex = fe_type_is_complex(type);
+	if (is_complex != 0) {
+		part = fe_type_complex_part(gen->ctx, type);
+		return part;
+	}
+
+	/* A real operand stands for itself. */
+	return type->unqualified;
+}
+
+/* Emits the floating constant +0 of a floating type. */
+static struct ir_operand
+float_zero(
+	struct fe_irgen *gen,
+	const struct fe_type *type)
+{
+	struct zc_fp zero_value;
+	struct ir_operand zero;
+
+	/* A zero with the sign bit clear is the positive zero. */
+	memset(&zero_value, 0, sizeof(zero_value));
+	zero_value.kind = ZC_FP_ZERO;
+	zero = float_constant(gen, type, &zero_value);
+
+	/* Succeeded: the register that holds +0. */
+	return zero;
+}
+
+/*
+ * Loads the real and the imaginary part of the complex object an address
+ * value designates.
+ *
+ * The real part is the first element of the pair and the imaginary part the
+ * second, one part size further (C99 6.2.5 paragraph 13).
+ */
+static void
+complex_load(
+	struct fe_irgen *gen,
+	const struct fe_value *address,
+	const struct fe_type *type,
+	struct ir_operand *real,
+	struct ir_operand *imag)
+{
+	struct fe_value part_address;
+	const struct fe_type *part;
+	enum ir_type part_ir;
+	uint64_t part_size;
+	ir_vreg vreg;
+
+	part = fe_type_complex_part(gen->ctx, type);
+	part_ir = fe_type_ir(gen->ctx, part);
+	part_size = fe_type_size(gen->ctx, part, &gen->builder.loc);
+
+	/* Reads the real part from the start of the object. */
+	part_address = *address;
+	part_address.kind = FE_VALUE_ADDRESS;
+	part_address.type = part_ir;
+	vreg = emit_load(gen, &part_address, part_ir);
+	*real = ir_opd_vreg(vreg);
+
+	/* Reads the imaginary part from the second element. */
+	part_address.offset = address->offset + (int64_t)part_size;
+	part_address.align = reduce_align(address->align, (int64_t)part_size);
+	vreg = emit_load(gen, &part_address, part_ir);
+	*imag = ir_opd_vreg(vreg);
+}
+
+/* Stores the real and the imaginary part into the complex object an address value designates. */
+static void
+complex_store(
+	struct fe_irgen *gen,
+	const struct fe_value *address,
+	const struct fe_type *type,
+	struct ir_operand real,
+	struct ir_operand imag)
+{
+	struct fe_value part_address;
+	const struct fe_type *part;
+	enum ir_type part_ir;
+	uint64_t part_size;
+
+	part = fe_type_complex_part(gen->ctx, type);
+	part_ir = fe_type_ir(gen->ctx, part);
+	part_size = fe_type_size(gen->ctx, part, &gen->builder.loc);
+
+	/* Writes the real part at the start of the object. */
+	part_address = *address;
+	part_address.kind = FE_VALUE_ADDRESS;
+	part_address.type = part_ir;
+	emit_store(gen, &part_address, part_ir, real);
+
+	/* Writes the imaginary part into the second element. */
+	part_address.offset = address->offset + (int64_t)part_size;
+	part_address.align = reduce_align(address->align, (int64_t)part_size);
+	emit_store(gen, &part_address, part_ir, imag);
+}
+
+/* Makes the address value of a new temporary that holds a complex value. */
+static void
+complex_temporary(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	struct fe_value *address)
+{
+	struct ir_operand base;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
+
+	/* The temporary has the size and the alignment of the complex type. */
+	size = fe_type_size(gen->ctx, type, &gen->builder.loc);
+	align = fe_type_align(gen->ctx, type);
+	slot = temporary_slot(gen, size, align);
+	base = emit_slot_address(gen, slot);
+	set_address(address, base, IR_BLK, 0, align, 0);
+}
+
+/*
+ * Evaluates an operand of a complex operation and splits it into its parts.
+ *
+ * A complex operand gives both parts; a real operand gives its value in
+ * *real and leaves *imag empty, because the operations treat a real operand
+ * as a number that has no imaginary part to compute with.
+ */
+static int
+complex_operand(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct ir_operand *real,
+	struct ir_operand *imag)
+{
+	struct fe_value value;
+	int is_complex;
+	int status;
+
+	/* The operand is read as a value. */
+	status = fe_irgen_rvalue(gen, expr, &value);
+	if (status != 0)
+		return -1;
+
+	/* A real operand is its own real part. */
+	is_complex = fe_type_is_complex(expr->type);
+	if (is_complex == 0) {
+		*real = value.operand;
+		*imag = ir_opd_none();
+		return 0;
+	}
+
+	/* A complex operand is an object whose two parts are read. */
+	complex_load(gen, &value, expr->type, real, imag);
+
+	/* Succeeded: the parts of the operand. */
+	return 0;
+}
+
+/*
+ * Computes z op w for the operators + - * / of two operands, either of which
+ * may be real.
+ *
+ * The left operand is a + bi (b is not used when it is real), the right one
+ * c + di (d is not used when it is real).  A real operand is not widened to a
+ * complex number: with a real operand the imaginary part of the other one is
+ * kept, negated or scaled as the formula says.
+ *
+ * Procedure referenced: [C99] 6.5.5 and 6.5.6 (the usual mathematical
+ * formulas; Annex G's treatment of infinities is not supported).
+ */
+static void
+complex_operation(
+	struct fe_irgen *gen,
+	enum fe_punct op,
+	const struct fe_type *part,
+	int left_complex,
+	int right_complex,
+	struct ir_operand a,
+	struct ir_operand b,
+	struct ir_operand c,
+	struct ir_operand d,
+	struct ir_operand *real,
+	struct ir_operand *imag)
+{
+	struct ir_operand first;
+	struct ir_operand second;
+	struct ir_operand denominator;
+	struct ir_operand numerator;
+	enum ir_type part_ir;
+
+	part_ir = fe_type_ir(gen->ctx, part);
+
+	/* z + w and z - w. */
+	if (op == FE_P_PLUS || op == FE_P_MINUS) {
+		*real = arithmetic_operation(gen, op, part, a, c);
+		if (left_complex != 0 && right_complex != 0) {
+			/* Both parts are combined one by one. */
+			*imag = arithmetic_operation(gen, op, part, b, d);
+		} else if (left_complex != 0) {
+			/* A real right operand leaves the imaginary part alone. */
+			*imag = b;
+		} else if (op == FE_P_PLUS) {
+			/* A real left operand leaves the imaginary part of the right one alone. */
+			*imag = d;
+		} else {
+			/* r - (c + di) has the imaginary part -d. */
+			*imag = emit_unary_op(gen, IR_FNEG, part_ir, d);
+		}
+
+		return;
+	}
+
+	/* z * w. */
+	if (op == FE_P_STAR) {
+		if (left_complex != 0 && right_complex != 0) {
+			/* (ac - bd) + (ad + bc)i. */
+			first = arithmetic_operation(gen, FE_P_STAR, part, a, c);
+			second = arithmetic_operation(gen, FE_P_STAR, part, b, d);
+			*real = arithmetic_operation(gen, FE_P_MINUS, part, first, second);
+			first = arithmetic_operation(gen, FE_P_STAR, part, a, d);
+			second = arithmetic_operation(gen, FE_P_STAR, part, b, c);
+			*imag = arithmetic_operation(gen, FE_P_PLUS, part, first, second);
+		} else if (left_complex != 0) {
+			/* (a + bi) r scales both parts by r. */
+			*real = arithmetic_operation(gen, FE_P_STAR, part, a, c);
+			*imag = arithmetic_operation(gen, FE_P_STAR, part, b, c);
+		} else {
+			/* r (c + di) scales both parts by r. */
+			*real = arithmetic_operation(gen, FE_P_STAR, part, a, c);
+			*imag = arithmetic_operation(gen, FE_P_STAR, part, a, d);
+		}
+
+		return;
+	}
+
+	/* z / r divides both parts by r. */
+	if (right_complex == 0) {
+		*real = arithmetic_operation(gen, FE_P_SLASH, part, a, c);
+		*imag = arithmetic_operation(gen, FE_P_SLASH, part, b, c);
+		return;
+	}
+
+	/* The denominator of a division by c + di is cc + dd. */
+	first = arithmetic_operation(gen, FE_P_STAR, part, c, c);
+	second = arithmetic_operation(gen, FE_P_STAR, part, d, d);
+	denominator = arithmetic_operation(gen, FE_P_PLUS, part, first, second);
+
+	if (left_complex != 0) {
+		/* ((ac + bd) / (cc + dd)) + ((bc - ad) / (cc + dd))i. */
+		first = arithmetic_operation(gen, FE_P_STAR, part, a, c);
+		second = arithmetic_operation(gen, FE_P_STAR, part, b, d);
+		numerator = arithmetic_operation(gen, FE_P_PLUS, part, first, second);
+		*real = arithmetic_operation(gen, FE_P_SLASH, part, numerator, denominator);
+		first = arithmetic_operation(gen, FE_P_STAR, part, b, c);
+		second = arithmetic_operation(gen, FE_P_STAR, part, a, d);
+		numerator = arithmetic_operation(gen, FE_P_MINUS, part, first, second);
+		*imag = arithmetic_operation(gen, FE_P_SLASH, part, numerator, denominator);
+	} else {
+		/* ((rc) / (cc + dd)) + ((-rd) / (cc + dd))i. */
+		numerator = arithmetic_operation(gen, FE_P_STAR, part, a, c);
+		*real = arithmetic_operation(gen, FE_P_SLASH, part, numerator, denominator);
+		first = arithmetic_operation(gen, FE_P_STAR, part, a, d);
+		numerator = emit_unary_op(gen, IR_FNEG, part_ir, first);
+		*imag = arithmetic_operation(gen, FE_P_SLASH, part, numerator, denominator);
+	}
+}
+
+/*
+ * Returns an I32 that is 1 when a complex value is not zero, 0 otherwise.
+ *
+ * A complex value is zero when both parts are; a NaN part is not zero.
+ *
+ * Values referenced: [C99] 6.3.1.2 (a scalar converts to _Bool by comparing
+ * it with 0) and 6.5.3.3 paragraph 5.
+ */
+static struct ir_operand
+complex_truth(
+	struct fe_irgen *gen,
+	const struct fe_type *part,
+	struct ir_operand real,
+	struct ir_operand imag)
+{
+	struct ir_operand zero;
+	struct ir_operand real_truth;
+	struct ir_operand imag_truth;
+	struct ir_operand truth;
+	enum ir_type part_ir;
+
+	part_ir = fe_type_ir(gen->ctx, part);
+
+	/* Either part that differs from 0.0 makes the value true. */
+	zero = float_zero(gen, part);
+	real_truth = emit_compare(gen, IR_FCMP, IR_FNE, part_ir, real, zero);
+	imag_truth = emit_compare(gen, IR_FCMP, IR_FNE, part_ir, imag, zero);
+	truth = emit_binary(gen, IR_OR, IR_I32, real_truth, imag_truth);
+
+	/* Succeeded: the truth value. */
+	return truth;
+}
+
+/*
+ * Converts the parts of a complex value to a real or integer type.
+ *
+ * The imaginary part is discarded and the real part converted; a conversion
+ * to _Bool compares the whole value with zero instead.
+ *
+ * Values referenced: [C99] 6.3.1.7 paragraph 2, 6.3.1.2.
+ */
+static struct ir_operand
+complex_to_scalar(
+	struct fe_irgen *gen,
+	const struct fe_type *part,
+	struct ir_operand real,
+	struct ir_operand imag,
+	const struct fe_type *target)
+{
+	struct ir_operand truth;
+	struct ir_operand converted;
+
+	/* _Bool is 1 unless both parts are zero. */
+	if (target->kind == FE_TY_BOOL) {
+		truth = complex_truth(gen, part, real, imag);
+		converted = emit_convert(gen, IR_TRUNC, IR_I8, IR_I32, truth);
+		return converted;
+	}
+
+	/* Any other type takes the real part. */
+	converted = convert_operand(gen, real, part, target);
+
+	/* Succeeded: the converted real part. */
+	return converted;
+}
+
+/*
+ * Generates a compound assignment whose operation is done on complex numbers.
+ *
+ * The left operand is an object of a complex or a real type; a real one takes
+ * the real part of the result.  The value is the object that was assigned.
+ */
+static int
+gen_complex_compound(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value left;
+	struct ir_operand a;
+	struct ir_operand b;
+	struct ir_operand c;
+	struct ir_operand d;
+	struct ir_operand real;
+	struct ir_operand imag;
+	struct ir_operand old;
+	struct ir_operand result;
+	struct ir_operand stored;
+	const struct fe_type *left_type;
+	const struct fe_type *left_part;
+	const struct fe_type *part;
+	enum ir_type ir_type;
+	unsigned align;
+	int left_complex;
+	int right_complex;
+	int status;
+
+	left_type = expr->left->type;
+	left_complex = fe_type_is_complex(left_type);
+	part = fe_type_complex_part(gen->ctx, expr->type_operand);
+	left_part = complex_part_of(gen, left_type);
+	b = ir_opd_none();
+
+	/* The object is addressed once and read in the part type of the operation. */
+	status = fe_irgen_expr(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	if (left_complex != 0) {
+		complex_load(gen, &left, left_type, &a, &b);
+		a = convert_operand(gen, a, left_part, part);
+		b = convert_operand(gen, b, left_part, part);
+	} else {
+		old = read_lvalue(gen, &left);
+		a = convert_operand(gen, old, left_type, part);
+	}
+
+	/* The right operand follows, already in the complex or the part type. */
+	status = complex_operand(gen, expr->right, &c, &d);
+	if (status != 0)
+		return -1;
+
+	right_complex = fe_type_is_complex(expr->right->type);
+	complex_operation(gen, expr->op, part, left_complex, right_complex, a, b, c, d, &real, &imag);
+
+	/* A complex object takes both parts, converted to its own part type; the value is the object. */
+	if (left_complex != 0) {
+		real = convert_operand(gen, real, part, left_part);
+		imag = convert_operand(gen, imag, part, left_part);
+		complex_store(gen, &left, left_type, real, imag);
+		align = fe_type_align(gen->ctx, left_type);
+		set_address(value, address_operand(gen, &left), IR_BLK, 0, align, 0);
+		return 0;
+	}
+
+	/* A real object takes the real part of the result, and is what the assignment yields. */
+	result = complex_to_scalar(gen, part, real, imag, left_type);
+	stored = write_lvalue(gen, &left, result);
+	ir_type = fe_type_ir(gen->ctx, expr->type);
+	set_scalar(value, ir_type, stored);
+
+	/* Succeeded: the value the object holds. */
+	return 0;
+}
+
+/*
+ * Generates + - * / and the unary + - of complex operands.
+ *
+ * The result is a temporary that holds the two parts, and the value is the
+ * address of the temporary.
+ */
+static int
 gen_complex_arith(
 	struct fe_irgen *gen,
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_value result_address;
+	struct ir_operand a;
+	struct ir_operand b;
+	struct ir_operand c;
+	struct ir_operand d;
+	struct ir_operand real;
+	struct ir_operand imag;
+	const struct fe_type *part;
+	enum ir_type part_ir;
+	int left_complex;
+	int right_complex;
+	int status;
 
-	ZC_STUB();
+	/* A compound assignment reads and writes its left operand. */
+	if (expr->kind == FE_E_COMPOUND) {
+		status = gen_complex_compound(gen, expr, value);
+		return status;
+	}
+
+	part = fe_type_complex_part(gen->ctx, expr->type);
+	part_ir = fe_type_ir(gen->ctx, part);
+
+	/* The unary operators work on the parts of the one operand. */
+	if (expr->kind == FE_E_NEG || expr->kind == FE_E_POS) {
+		status = complex_operand(gen, expr->left, &a, &b);
+		if (status != 0)
+			return -1;
+
+		real = a;
+		imag = b;
+		if (expr->kind == FE_E_NEG) {
+			real = emit_unary_op(gen, IR_FNEG, part_ir, a);
+			imag = emit_unary_op(gen, IR_FNEG, part_ir, b);
+		}
+	} else {
+		/* The left operand is evaluated first. */
+		status = complex_operand(gen, expr->left, &a, &b);
+		if (status != 0)
+			return -1;
+
+		status = complex_operand(gen, expr->right, &c, &d);
+		if (status != 0)
+			return -1;
+
+		left_complex = fe_type_is_complex(expr->left->type);
+		right_complex = fe_type_is_complex(expr->right->type);
+		complex_operation(gen, expr->op, part, left_complex, right_complex, a, b, c, d, &real, &imag);
+	}
+
+	/* The result is kept in a temporary of its own. */
+	complex_temporary(gen, expr->type, &result_address);
+	complex_store(gen, &result_address, expr->type, real, imag);
+	*value = result_address;
+
+	/* Succeeded: the address of the result. */
 	return 0;
 }
 
-/* Generates a complex equality comparison. */
-ZC_STUB_STATIC static int
+/*
+ * Generates == and != of complex operands: the two parts are compared.
+ *
+ * Two complex numbers are equal when both parts are equal; a real operand
+ * has the imaginary part +0.  A NaN part makes == false and != true.
+ *
+ * Values referenced: [C99] 6.5.9 paragraph 3 and 4, G.5.2 paragraph 1 is not
+ * used (Annex G is not supported).
+ */
+static int
 gen_complex_compare(
 	struct fe_irgen *gen,
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_operand a;
+	struct ir_operand b;
+	struct ir_operand c;
+	struct ir_operand d;
+	struct ir_operand real_result;
+	struct ir_operand imag_result;
+	struct ir_operand result;
+	const struct fe_type *part;
+	enum ir_type part_ir;
+	enum ir_cond cond;
+	enum ir_op op;
+	int left_complex;
+	int right_complex;
+	int status;
 
-	ZC_STUB();
+	left_complex = fe_type_is_complex(expr->left->type);
+	right_complex = fe_type_is_complex(expr->right->type);
+
+	/* The operands are split into their parts, the left one first. */
+	status = complex_operand(gen, expr->left, &a, &b);
+	if (status != 0)
+		return -1;
+
+	status = complex_operand(gen, expr->right, &c, &d);
+	if (status != 0)
+		return -1;
+
+	/* Both operands have the common part type; the complex one names it. */
+	if (left_complex != 0)
+		part = fe_type_complex_part(gen->ctx, expr->left->type);
+	else
+		part = fe_type_complex_part(gen->ctx, expr->right->type);
+
+	part_ir = fe_type_ir(gen->ctx, part);
+
+	/* A real operand has the imaginary part +0. */
+	if (left_complex == 0)
+		b = float_zero(gen, part);
+
+	if (right_complex == 0)
+		d = float_zero(gen, part);
+
+	/* Equal needs both parts equal; unequal needs either part unequal. */
+	cond = IR_FEQ;
+	op = IR_AND;
+	if (expr->op == FE_P_NE) {
+		cond = IR_FNE;
+		op = IR_OR;
+	}
+
+	real_result = emit_compare(gen, IR_FCMP, cond, part_ir, a, c);
+	imag_result = emit_compare(gen, IR_FCMP, cond, part_ir, b, d);
+	result = emit_binary(gen, op, IR_I32, real_result, imag_result);
+	set_scalar(value, IR_I32, result);
+
+	/* Succeeded: the 0 or 1. */
 	return 0;
 }
 
-/* Generates a conversion to or from a complex type. */
-ZC_STUB_STATIC static int
+/*
+ * Generates a conversion or a cast in which a complex type is the source or
+ * the target.
+ *
+ * Complex to complex converts each part; a real value becomes the real part
+ * with the imaginary part +0; a complex value converted to a real type keeps
+ * its real part, and one converted to _Bool tells whether it is not zero.
+ *
+ * Values referenced: [C99] 6.3.1.6, 6.3.1.7, 6.3.1.2.
+ */
+static int
 gen_complex_convert(
 	struct fe_irgen *gen,
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_value operand;
+	struct fe_value result_address;
+	struct ir_operand a;
+	struct ir_operand b;
+	struct ir_operand real;
+	struct ir_operand imag;
+	struct ir_operand converted;
+	const struct fe_type *target;
+	const struct fe_type *source;
+	const struct fe_type *target_part;
+	const struct fe_type *source_part;
+	enum ir_type ir_type;
+	int target_complex;
+	int source_complex;
+	int status;
 
-	ZC_STUB();
+	target = expr->type;
+	source = expr->left->type;
+	target_complex = fe_type_is_complex(target);
+	source_complex = fe_type_is_complex(source);
+
+	/* The operand is read as a value. */
+	status = fe_irgen_rvalue(gen, expr->left, &operand);
+	if (status != 0)
+		return -1;
+
+	/* A real or integer target takes the real part of a complex source. */
+	if (target_complex == 0) {
+		source_part = fe_type_complex_part(gen->ctx, source);
+		complex_load(gen, &operand, source, &a, &b);
+		converted = complex_to_scalar(gen, source_part, a, b, target);
+		ir_type = fe_type_ir(gen->ctx, target);
+		set_scalar(value, ir_type, converted);
+		return 0;
+	}
+
+	/* A complex target gets both parts from a complex source, or the real part from a real one. */
+	target_part = fe_type_complex_part(gen->ctx, target);
+	if (source_complex != 0) {
+		source_part = fe_type_complex_part(gen->ctx, source);
+		complex_load(gen, &operand, source, &a, &b);
+		real = convert_operand(gen, a, source_part, target_part);
+		imag = convert_operand(gen, b, source_part, target_part);
+	} else {
+		real = convert_operand(gen, operand.operand, source, target_part);
+		imag = float_zero(gen, target_part);
+	}
+
+	/* The converted value is kept in a temporary of its own. */
+	complex_temporary(gen, target, &result_address);
+	complex_store(gen, &result_address, target, real, imag);
+	*value = result_address;
+
+	/* Succeeded: the address of the converted value. */
 	return 0;
 }
 

@@ -25,74 +25,1080 @@
 #include "fe/fe.h"
 #include "tests/unit/fe_testlib.h"
 
-/* Checks complex types. */
+static int open_standard(struct fe_test_unit *unit, const char *source, unsigned flags, enum fe_standard standard);
+static unsigned long count_errors(const char *source, enum fe_standard standard);
+static int run_program(const char *source, enum fe_standard standard, int *exit_status);
+static int run_lines(const char *const *lines, int *exit_status);
+static int expression_type(const char *declarations, const char *expression, struct zc_buf *type_text);
+static unsigned long count_expression_errors(const char *declarations, const char *statement);
+static const struct ir_symbol *find_symbol(const struct fe_test_unit *unit, const char *name);
+static void check_object_bytes(const char *source, const char *name, const unsigned char *expected, size_t length);
+static void check_run(const char *source, int expected);
+static void check_type(const char *declarations, const char *expression, const char *expected);
+
+/*
+ * Opens source for a translation under standard: 0, or -1.
+ *
+ * The test library opens every unit as C90, so the keyword table is made
+ * again after the standard is set.
+ */
+static int
+open_standard(
+	struct fe_test_unit *unit,
+	const char *source,
+	unsigned flags,
+	enum fe_standard standard)
+{
+	int status;
+
+	/* Opens the unit with the flags. */
+	status = fe_test_open(unit, "x86_64", source, flags);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return -1;
+
+	/* The preprocessor and the lexer follow the standard. */
+	unit->options.standard = standard;
+	if (standard == FE_STD_C99)
+		unit->pp_options.standard = PP_STD_C99;
+	else if (standard == FE_STD_C17)
+		unit->pp_options.standard = PP_STD_C17;
+	else
+		unit->pp_options.standard = PP_STD_C89;
+
+	fe_lexer_init(&unit->ctx.lexer, unit->pp, &unit->ctx.arena, unit->target, &unit->options, &unit->diag);
+
+	/* Succeeded: the unit is ready. */
+	return 0;
+}
+
+/* Reads source under standard with the checks on and no code generation and counts the errors. */
+static unsigned long
+count_errors(
+	const char *source,
+	enum fe_standard standard)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Reads the whole unit. */
+	status = open_standard(&unit, source, FE_TEST_NO_CODEGEN, standard);
+	if (status != 0)
+		return 0;
+
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+
+	/* Succeeded: the number of errors. */
+	return errors;
+}
+
+/*
+ * Compiles source under standard and runs main in the interpreter: 0, or -1
+ * when the program does not translate or does not exit.
+ */
+static int
+run_program(
+	const char *source,
+	enum fe_standard standard,
+	int *exit_status)
+{
+	struct fe_test_unit unit;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	int status;
+	int outcome;
+
+	*exit_status = -1;
+
+	/* Translates the unit. */
+	status = open_standard(&unit, source, 0, standard);
+	if (status != 0)
+		return -1;
+
+	status = fe_test_compile(&unit);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	/* Runs main; only a normal exit counts. */
+	ir_interp_options_init(&options);
+	status = ir_interp_run(&unit.module, &options, &result);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	outcome = -1;
+	if (result.status == IR_INTERP_EXIT) {
+		*exit_status = result.exit_code & 255;
+		outcome = 0;
+	}
+
+	ir_interp_result_free(&result);
+	fe_test_close(&unit);
+
+	/* Succeeded when main exited. */
+	return outcome;
+}
+
+/*
+ * Joins the lines of a C99 program, which end with a NULL, and runs it:
+ * 0, or -1 when the program does not translate or does not exit.
+ *
+ * A string literal is limited in length in C90, so a long program is
+ * written as one literal for each line.
+ */
+static int
+run_lines(
+	const char *const *lines,
+	int *exit_status)
+{
+	struct zc_buf source;
+	unsigned index;
+	int status;
+
+	/* Puts the lines one after the other. */
+	zc_buf_init(&source);
+	for (index = 0;
+	     lines[index] != NULL;
+	     index++)
+		zc_buf_puts(&source, lines[index]);
+
+	zc_buf_putc(&source, 0);
+
+	/* Runs the whole program. */
+	status = run_program((const char *)source.data, FE_STD_C99, exit_status);
+	zc_buf_free(&source);
+
+	/* Reports whether main exited. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: main exited. */
+	return 0;
+}
+
+/*
+ * Types "(expression);" in a C99 function after declarations and writes
+ * the printed type of its root: 0, or -1.
+ */
+static int
+expression_type(
+	const char *declarations,
+	const char *expression,
+	struct zc_buf *type_text)
+{
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	const struct fe_stmt *body;
+	const struct fe_stmt *last;
+	int status;
+
+	/* Makes the text of a function whose body is the declarations and then the expression as a statement. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "void fe_test_expression(void)\n{\n");
+	zc_buf_puts(&source, declarations);
+	zc_buf_puts(&source, "\n(");
+	zc_buf_puts(&source, expression);
+	zc_buf_puts(&source, ");\n}\n");
+	zc_buf_putc(&source, 0);
+
+	/* Opens it with the checks on and no code generation. */
+	status = open_standard(&unit, (const char *)source.data, FE_TEST_NO_CODEGEN, FE_STD_C99);
+	zc_buf_free(&source);
+	if (status != 0)
+		return -1;
+
+	fe_test_parse(&unit);
+
+	/* The expression is the last statement of the body. */
+	body = fe_test_function_body(&unit, "fe_test_expression");
+	if (body == NULL || body->item_count == 0) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	last = body->items[body->item_count - 1];
+	if (last->kind != FE_S_EXPR || last->expr == NULL || last->expr->type == NULL) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	/* Writes the type of the root. */
+	fe_type_print(last->expr->type, type_text);
+	fe_test_close(&unit);
+
+	/* Succeeded: the type is written. */
+	return 0;
+}
+
+/* Counts the errors of one statement in a C99 function after declarations. */
+static unsigned long
+count_expression_errors(
+	const char *declarations,
+	const char *statement)
+{
+	struct zc_buf source;
+	unsigned long errors;
+
+	/* Makes the text of a function whose body is the declarations and then the statement. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "void fe_test_function(void)\n{\n");
+	zc_buf_puts(&source, declarations);
+	zc_buf_puts(&source, "\n");
+	zc_buf_puts(&source, statement);
+	zc_buf_puts(&source, "\n}\n");
+	zc_buf_putc(&source, 0);
+
+	errors = count_errors((const char *)source.data, FE_STD_C99);
+	zc_buf_free(&source);
+
+	/* Succeeded: the number of errors. */
+	return errors;
+}
+
+/* Finds the module symbol called name of a translated unit, or NULL. */
+static const struct ir_symbol *
+find_symbol(
+	const struct fe_test_unit *unit,
+	const char *name)
+{
+	uint32_t index;
+
+	index = ir_symbol_find(&unit->module, name);
+	if (index == IR_NONE)
+		return NULL;
+
+	/* Succeeded: the symbol. */
+	return ir_symbol_at(&unit->module, index);
+}
+
+/* Checks that the printed type of an expression is the expected text. */
+static void
+check_type(
+	const char *declarations,
+	const char *expression,
+	const char *expected)
+{
+	struct zc_buf type_text;
+	int status;
+
+	zc_buf_init(&type_text);
+	status = expression_type(declarations, expression, &type_text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		zc_buf_putc(&type_text, 0);
+		CHECK_STR((const char *)type_text.data, expected);
+	}
+
+	zc_buf_free(&type_text);
+}
+
+/*
+ * Checks that a C99 program's main returns expected.
+ *
+ * The programs return the number of the first check that failed, so an
+ * expected 0 means every check held.
+ */
+static void
+check_run(
+	const char *source,
+	int expected)
+{
+	int exit_status;
+	int status;
+
+	status = run_program(source, FE_STD_C99, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, expected);
+}
+
+/* Checks that the static object name of a translated C99 unit holds the bytes. */
+static void
+check_object_bytes(
+	const char *source,
+	const char *name,
+	const unsigned char *expected,
+	size_t length)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	int status;
+
+	/* Translates the unit. */
+	status = open_standard(&unit, source, 0, FE_STD_C99);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	/* The object has the image of the expected bytes. */
+	symbol = find_symbol(&unit, name);
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK(symbol->data != NULL);
+		CHECK_U64(symbol->size, length);
+	}
+
+	if (symbol != NULL && symbol->data != NULL) {
+		CHECK_U64(symbol->data->bytes.length, length);
+		if (symbol->data->bytes.length == length)
+			CHECK_MEM(symbol->data->bytes.data, expected, length);
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks complex types.
+ *
+ * Values referenced: [C99] 6.2.5 paragraphs 11 to 13 (float _Complex,
+ * double _Complex and long double _Complex are laid out as two elements of
+ * their real type: 2 * 4, 2 * 8 and 2 * 16 bytes on x86_64 with the
+ * alignment of the real type), 6.7.2 paragraph 2 (an integer type does not
+ * go with _Complex).
+ */
 static void
 test_complex_types(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	const struct fe_type *part;
+	int status;
+
+	/* The sizes: 8, 16 and 32 bytes. */
+	check_run("int main(void) { return (int)sizeof(float _Complex); }\n", 8);
+	check_run("int main(void) { return (int)sizeof(double _Complex); }\n", 16);
+	check_run("int main(void) { return (int)sizeof(long double _Complex); }\n", 32);
+
+	/* The alignments are those of the real types: 4, 8 and 16 bytes, seen as the offset after a char. */
+	check_run("struct s { char c; float _Complex z; };\nint main(void) { return (int)__builtin_offsetof(struct s, z); }\n", 4);
+	check_run("struct s { char c; double _Complex z; };\nint main(void) { return (int)__builtin_offsetof(struct s, z); }\n", 8);
+	check_run("struct s { char c; long double _Complex z; };\nint main(void) { return (int)__builtin_offsetof(struct s, z); }\n", 16);
+
+	/* The real type of each complex type. */
+	status = open_standard(&unit, "int x;\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	if (status == 0) {
+		part = fe_type_complex_part(&unit.ctx, unit.ctx.basic[FE_TY_COMPLEX_FLOAT]);
+		CHECK(part == unit.ctx.basic[FE_TY_FLOAT]);
+		part = fe_type_complex_part(&unit.ctx, unit.ctx.basic[FE_TY_COMPLEX_DOUBLE]);
+		CHECK(part == unit.ctx.basic[FE_TY_DOUBLE]);
+		part = fe_type_complex_part(&unit.ctx, unit.ctx.basic[FE_TY_COMPLEX_LDOUBLE]);
+		CHECK(part == unit.ctx.basic[FE_TY_LDOUBLE]);
+		fe_test_close(&unit);
+	}
+
+	/* An integer type does not take _Complex. */
+	CHECK_U64(count_errors("int _Complex x;\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("float _Complex x;\n", FE_STD_C99), 0);
 }
 
-/* Checks complex usual conversions. */
+/*
+ * Checks complex usual conversions.
+ *
+ * Values referenced: [C99] 6.3.1.8 paragraph 1 (the common real type of the
+ * corresponding real types; a complex operand makes the result complex),
+ * 6.5.9 paragraph 3 (the result of == is an int), 6.5.15 paragraph 5.
+ */
 static void
 test_complex_usual_conversions(void)
 {
-	CHECK_TODO();
+	const char *declarations;
+
+	declarations = "double _Complex z; float _Complex f; long double _Complex ld; double r; float s; int i;";
+
+	/* float complex and double give double complex. */
+	check_type(declarations, "f + 1.0", "double _Complex");
+
+	/* float complex and int give float complex. */
+	check_type(declarations, "f * 2", "float _Complex");
+
+	/* double complex and long double complex give long double complex. */
+	check_type(declarations, "z + ld", "long double _Complex");
+
+	/* float complex and float stay float complex. */
+	check_type(declarations, "f + 1.0f", "float _Complex");
+
+	/* An int and a double complex give double complex. */
+	check_type(declarations, "1 + z", "double _Complex");
+
+	/* A float complex and a long double give long double complex. */
+	check_type(declarations, "f - (long double)1", "long double _Complex");
+
+	/* Division follows the same rule on both sides. */
+	check_type(declarations, "i / f", "float _Complex");
+	check_type(declarations, "z / r", "double _Complex");
+
+	/* The comparison gives an int whatever the operands are. */
+	check_type(declarations, "f == 1", "int");
+	check_type(declarations, "z != ld", "int");
+
+	/* The unary operators keep the type of a complex operand. */
+	check_type(declarations, "-f", "float _Complex");
+	check_type(declarations, "+z", "double _Complex");
+	check_type(declarations, "!z", "int");
+
+	/* The conditional operator makes a real operand complex too. */
+	check_type(declarations, "i ? z : r", "double _Complex");
+	check_type(declarations, "i ? f : r", "double _Complex");
+	check_type(declarations, "i ? f : s", "float _Complex");
+
+	/* An assignment has the type of its left operand. */
+	check_type(declarations, "f = z", "float _Complex");
+	check_type(declarations, "r = z", "double");
+	check_type(declarations, "z = r", "double _Complex");
+	check_type(declarations, "f += 1.0", "float _Complex");
+	check_type(declarations, "r += z", "double");
+
+	/* A cast gives its own type. */
+	check_type(declarations, "(double _Complex)i", "double _Complex");
+	check_type(declarations, "(int)z", "int");
 }
 
-/* Checks complex constraints. */
+/*
+ * Checks complex constraints.
+ *
+ * Values referenced: [C99] 6.5.5 paragraph 2 (* and / take arithmetic
+ * operands, % takes integers), 6.5.7 paragraph 2, 6.5.8 paragraph 2 (the
+ * relational operators take real operands), 6.5.3.3 paragraph 1 (~ takes an
+ * integer), 6.5.2.4 paragraph 1 (++ and -- take real operands), 6.5.10
+ * paragraph 2 (& takes integers), 6.5.3.3 paragraph 5, 6.5.15 paragraph 2,
+ * 6.8.4.1 paragraph 1 (a scalar controls the conditions).
+ */
 static void
 test_complex_constraints(void)
 {
-	CHECK_TODO();
+	const char *declarations;
+
+	declarations = "double _Complex z, w; int i; double r; int *p;";
+
+	/* The operators that take integers or real operands refuse a complex operand. */
+	CHECK_U64(count_expression_errors(declarations, "i = (int)(z % 2);"), 1);
+	CHECK_U64(count_expression_errors(declarations, "i = z < w;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "i = z > 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "i = 1 <= z;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "i = z >= w;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = z << 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = z >> 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = ~z;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "z++;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "--z;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = z & 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = z | 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = z ^ 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "z %= 2;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "z <<= 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "z &= 1;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "i %= z;"), 1);
+
+	/* A pointer and a complex number are not mixed. */
+	CHECK_U64(count_expression_errors(declarations, "w = z + p;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = z * p;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "i = z == p;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "p = (int *)z;"), 1);
+	CHECK_U64(count_expression_errors(declarations, "w = (double _Complex)p;"), 1);
+
+	/* The operators and conditions that take a scalar accept one. */
+	CHECK_U64(count_expression_errors(declarations, "i = !z;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "i = z ? 1 : 2;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "if (z) i = 1;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "while (z) i = 1;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "i = z && w;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "i = z || 0;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "i = z == w;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "i = z != 1;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "w = z + w * r / 2 - 1;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "w += z; w -= 1; w *= r; w /= z;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "r += z; i -= w;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "w = +z; w = -z;"), 0);
+	CHECK_U64(count_expression_errors(declarations, "w = r; r = z; i = z; z = i;"), 0);
+
+	/* A structure is not a complex operand. */
+	CHECK_U64(count_expression_errors("struct s { int a; } v; double _Complex z;", "z = z + v;"), 1);
 }
 
-/* Checks complex builtin constant. */
+/*
+ * Checks complex builtin constant.
+ *
+ * Values referenced: [C99] 6.2.5 paragraph 13 (the real part first),
+ * 7.3.1 paragraph 4, 6.6 paragraph 8 (an arithmetic constant expression);
+ * [IEEE754] 1.0 is 0x3FF0000000000000, 2.0 is 0x4000000000000000, 1.0f is
+ * 0x3F800000, 2.0f is 0x40000000, 0.5f is 0x3F000000 and 2.5f is
+ * 0x40200000, written least significant byte first.
+ */
 static void
 test_complex_builtin_constant(void)
 {
-	CHECK_TODO();
+	static const unsigned char double_bytes[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+	static const unsigned char float_bytes[8] = {
+		0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x40
+	};
+	static const unsigned char float_from_float[8] = {
+		0x00, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x20, 0x40
+	};
+
+	/* Two double arguments give a double complex of the two parts. */
+	check_object_bytes("static double _Complex c = __zcc_complex(1.0, 2.0);\n", "c", double_bytes, 16);
+
+	/* Two integers count as double, and the value goes to a float complex object. */
+	check_object_bytes("static float _Complex g = __zcc_complex(1, 2);\n", "g", float_bytes, 8);
+
+	/* The common type of a float and an integer is double. */
+	check_object_bytes("static double _Complex d = __zcc_complex(1.0f, 2);\n", "d", double_bytes, 16);
+
+	/* A call of two float arguments is a float complex. */
+	check_object_bytes("static float _Complex h = __zcc_complex(0.5f, 2.5f);\n", "h", float_from_float, 8);
+
+	/* The arguments are real numbers: a complex argument or a pointer is an error. */
+	CHECK_U64(count_errors("double _Complex z; double _Complex y = __zcc_complex(z, 1.0);\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("int *p; double _Complex y = __zcc_complex(1.0, p);\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("double _Complex y = __zcc_complex(1.0);\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("double _Complex y = __zcc_complex(1.0, 2.0, 3.0);\n", FE_STD_C99), 1);
+
+	/* The type of the call is the complex type of the common real type. */
+	check_type("", "__zcc_complex(1.0, 2.0)", "double _Complex");
+	check_type("", "__zcc_complex(1.0f, 2.0f)", "float _Complex");
+	check_type("", "__zcc_complex(1, 2)", "double _Complex");
+	check_type("", "__zcc_complex(1.0L, 2.0f)", "long double _Complex");
 }
 
-/* Checks complex static initializers. */
+/*
+ * Checks complex static initializers.
+ *
+ * Values referenced: [C99] 6.7.8 paragraph 4 (a static initializer is a
+ * constant expression), 6.6 paragraph 8, 6.3.1.7 paragraph 1 (a real value
+ * converted to a complex type has the imaginary part +0), 6.5.5, 6.5.6;
+ * [IEEE754] 2.5 is 0x4004000000000000, -1.0 is 0xBFF0000000000000, -2.0 is
+ * 0xC000000000000000, 4.0 is 0x4010000000000000, -5.0 is
+ * 0xC014000000000000, 10.0 is 0x4024000000000000, 3.0 is
+ * 0x4008000000000000, 3.0f is 0x40400000.
+ */
 static void
 test_complex_static_initializers(void)
 {
-	CHECK_TODO();
+	/* 2.5 + 0i. */
+	static const unsigned char real_value[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+
+	/* -1 - 2i. */
+	static const unsigned char negated[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xBF,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0
+	};
+
+	/* 2 + 4i. */
+	static const unsigned char scaled[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40
+	};
+
+	/* 1 + 2i. */
+	static const unsigned char unit_form[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+
+	/* (1 + 2i)(3 + 4i) = -5 + 10i. */
+	static const unsigned char product[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0xC0,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x24, 0x40
+	};
+
+	/* (2 + 4i) / (1 + 1i) = 3 + 1i. */
+	static const unsigned char quotient[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F
+	};
+
+	/* 1 - (1 + 2i) = +0 - 2i: the real part has no sign bit and the imaginary part is negated. */
+	static const unsigned char real_minus[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0
+	};
+
+	/* An integer becomes 3.0f + 0i. */
+	static const unsigned char from_integer[8] = {
+		0x00, 0x00, 0x40, 0x40, 0x00, 0x00, 0x00, 0x00
+	};
+
+	/* A real constant gives its value and an imaginary part of +0. */
+	check_object_bytes("static double _Complex r = 2.5;\n", "r", real_value, 16);
+
+	/* The unary minus negates both parts. */
+	check_object_bytes("static double _Complex s = -__zcc_complex(1.0, 2.0);\n", "s", negated, 16);
+
+	/* A product by a real number scales both parts. */
+	check_object_bytes("static double _Complex t = __zcc_complex(1.0, 2.0) * 2.0;\n", "t", scaled, 16);
+
+	/* The form 1.0 + 2.0 * I, with I the imaginary unit of float type. */
+	check_object_bytes("static double _Complex u = 1.0 + 2.0 * __zcc_complex(0.0f, 1.0f);\n", "u", unit_form, 16);
+
+	/* The product and the quotient of two complex constants. */
+	check_object_bytes("static double _Complex q = __zcc_complex(1.0, 2.0) * __zcc_complex(3.0, 4.0);\n", "q", product, 16);
+	check_object_bytes("static double _Complex v = __zcc_complex(2.0, 4.0) / __zcc_complex(1.0, 1.0);\n", "v", quotient, 16);
+
+	/* A real number minus a complex number negates the imaginary part. */
+	check_object_bytes("static double _Complex w = 1.0 - __zcc_complex(1.0, 2.0);\n", "w", real_minus, 16);
+
+	/* An integer is converted to the real part of a float complex. */
+	check_object_bytes("static float _Complex n = 3;\n", "n", from_integer, 8);
+
+	/* A value that is not constant is refused. */
+	CHECK_U64(count_errors("double _Complex a; static double _Complex b = a;\n", FE_STD_C99), 1);
 }
 
-/* Checks complex arith run. */
+/*
+ * Checks complex arith run.
+ *
+ * Each program returns the number of the first check that failed, and 0 when
+ * all held, so the exit status names the operation that went wrong.
+ *
+ * Values referenced: [C99] 6.5.5 and 6.5.6 (the usual formulas), worked by
+ * hand with z1 = 1 + 2i and z2 = 3 + 4i: z1 + z2 = 4 + 6i; z1 - z2 =
+ * -2 - 2i; z1 z2 = (3 - 8) + (4 + 6)i = -5 + 10i; (2 + 4i) / (1 + 1i) =
+ * ((2 + 4) / 2) + ((4 - 2) / 2)i = 3 + 1i; z1 * 2 = 2 + 4i; z1 / 2 =
+ * 0.5 + 1i; 4 / (1 + 1i) = (4 / 2) + (-4 / 2)i = 2 - 2i; -z1 = -1 - 2i;
+ * 5 - z1 = 4 - 2i; 5 + z1 = 6 + 2i; z1 - 0.5 = 0.5 + 2i;
+ * (3 + 4i) + (1 + 2i) - (1 + 2i) = 3 + 4i; (3 + 4i)(1 + 2i) = -5 + 10i;
+ * (-5 + 10i) / (1 + 2i) = ((-5 + 20) / 5) + ((10 + 10) / 5)i = 3 + 4i;
+ * (4 + 6i)(-2 - 2i) = (-8 + 12) + (-8 - 12)i = 4 - 20i.
+ */
 static void
 test_complex_arith_run(void)
 {
-	CHECK_TODO();
+	int exit_status;
+	int status;
+
+	static const char *const program[] = {
+		"int same(double _Complex *z, double re, double im)\n",
+		"{\n",
+		"\tdouble *p;\n",
+		"\tp = (double *)z;\n",
+		"\tif (p[0] != re)\n",
+		"\t\treturn 0;\n",
+		"\tif (p[1] != im)\n",
+		"\t\treturn 0;\n",
+		"\treturn 1;\n",
+		"}\n",
+		"int main(void)\n",
+		"{\n",
+		"\tdouble _Complex z1, z2, r, q;\n",
+		"\tfloat _Complex f;\n",
+		"\tdouble d;\n",
+		"\tz1 = __zcc_complex(1.0, 2.0);\n",
+		"\tz2 = __zcc_complex(3.0, 4.0);\n",
+		"\tr = z1 + z2;\n",
+		"\tif (!same(&r, 4.0, 6.0)) return 1;\n",
+		"\tr = z1 - z2;\n",
+		"\tif (!same(&r, -2.0, -2.0)) return 2;\n",
+		"\tr = z1 * z2;\n",
+		"\tif (!same(&r, -5.0, 10.0)) return 3;\n",
+		"\tq = __zcc_complex(2.0, 4.0);\n",
+		"\tr = q / __zcc_complex(1.0, 1.0);\n",
+		"\tif (!same(&r, 3.0, 1.0)) return 4;\n",
+		"\tr = z1 * 2.0;\n",
+		"\tif (!same(&r, 2.0, 4.0)) return 5;\n",
+		"\tr = z1 / 2.0;\n",
+		"\tif (!same(&r, 0.5, 1.0)) return 6;\n",
+		"\tr = 4.0 / __zcc_complex(1.0, 1.0);\n",
+		"\tif (!same(&r, 2.0, -2.0)) return 7;\n",
+		"\tr = -z1;\n",
+		"\tif (!same(&r, -1.0, -2.0)) return 8;\n",
+		"\tr = 5.0 - z1;\n",
+		"\tif (!same(&r, 4.0, -2.0)) return 9;\n",
+		"\tr = 5.0 + z1;\n",
+		"\tif (!same(&r, 6.0, 2.0)) return 10;\n",
+		"\tr = z1 - 0.5;\n",
+		"\tif (!same(&r, 0.5, 2.0)) return 11;\n",
+		"\tr = 2.0 * z1;\n",
+		"\tif (!same(&r, 2.0, 4.0)) return 12;\n",
+		"\tr = z1 + 1;\n",
+		"\tif (!same(&r, 2.0, 2.0)) return 13;\n",
+		"\tr = +z1;\n",
+		"\tif (!same(&r, 1.0, 2.0)) return 14;\n",
+		"\tr = z1;\n",
+		"\tr += z2;\n",
+		"\tif (!same(&r, 4.0, 6.0)) return 15;\n",
+		"\tr -= z1;\n",
+		"\tif (!same(&r, 3.0, 4.0)) return 16;\n",
+		"\tr *= z1;\n",
+		"\tif (!same(&r, -5.0, 10.0)) return 17;\n",
+		"\tr /= z1;\n",
+		"\tif (!same(&r, 3.0, 4.0)) return 18;\n",
+		"\tr = z1;\n",
+		"\tr += 1.0;\n",
+		"\tif (!same(&r, 2.0, 2.0)) return 19;\n",
+		"\tr *= 3;\n",
+		"\tif (!same(&r, 6.0, 6.0)) return 20;\n",
+		"\td = 10.0;\n",
+		"\td += z1;\n",
+		"\tif (d != 11.0) return 21;\n",
+		"\td *= z2;\n",
+		"\tif (d != 33.0) return 22;\n",
+		"\td -= z1;\n",
+		"\tif (d != 32.0) return 23;\n",
+		"\td = 25.0;\n",
+		"\td /= z2;\n",
+		"\tif (d != 3.0) return 24;\n",
+		"\tf = __zcc_complex(1.0f, 2.0f);\n",
+		"\tr = f + 1.0;\n",
+		"\tif (!same(&r, 2.0, 2.0)) return 25;\n",
+		"\tr = (z1 + z2) * (z1 - z2);\n",
+		"\tif (!same(&r, 4.0, -20.0)) return 26;\n",
+		"\treturn 0;\n",
+		"}\n",
+		NULL
+	};
+
+	/* Every check holds. */
+	status = run_lines(program, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
 }
 
-/* Checks complex compare run. */
+/*
+ * Checks complex compare run.
+ *
+ * Values referenced: [C99] 6.5.9 paragraph 3 (== and != give 0 or 1) and 4
+ * (the usual arithmetic conversions), 6.5.3.3 paragraph 5 (! compares with
+ * 0), 6.5.15 paragraph 4, 6.3.1.2 (a complex number is 0 when both parts
+ * are), 6.5.13 and 6.5.14 (the operands of && and || compare with 0);
+ * [IEEE754] 5.11 (a NaN is unequal to everything, itself included).
+ */
 static void
 test_complex_compare_run(void)
 {
-	CHECK_TODO();
+	int exit_status;
+	int status;
+
+	static const char *const program[] = {
+		"int main(void)\n",
+		"{\n",
+		"\tdouble _Complex z1, z2, nan;\n",
+		"\tdouble zero, n;\n",
+		"\tint i;\n",
+		"\tz1 = __zcc_complex(1.0, 2.0);\n",
+		"\tz2 = __zcc_complex(3.0, 4.0);\n",
+		"\tif ((z1 == z1) != 1) return 1;\n",
+		"\tif ((z1 == z2) != 0) return 2;\n",
+		"\tif ((z1 != __zcc_complex(1.0, 3.0)) != 1) return 3;\n",
+		"\tif ((z1 != z1) != 0) return 4;\n",
+		"\tif ((__zcc_complex(1.0, 0.0) == 1.0) != 1) return 5;\n",
+		"\tif ((1.0 == __zcc_complex(1.0, 0.0)) != 1) return 6;\n",
+		"\tif ((__zcc_complex(1.0, 2.0) == 1.0) != 0) return 7;\n",
+		"\tif ((__zcc_complex(1.0, 2.0) != 1.0) != 1) return 8;\n",
+		"\tif ((__zcc_complex(1.0, 0.0) != 1) != 0) return 9;\n",
+		"\tif ((!__zcc_complex(0.0, 0.0)) != 1) return 10;\n",
+		"\tif ((!__zcc_complex(0.0, 1.0)) != 0) return 11;\n",
+		"\tif ((!__zcc_complex(1.0, 0.0)) != 0) return 12;\n",
+		"\tif ((__zcc_complex(0.0, -0.0) ? 1 : 2) != 2) return 13;\n",
+		"\tif ((__zcc_complex(0.0, 1.0) ? 1 : 2) != 1) return 14;\n",
+		"\tif ((__zcc_complex(1.0, 0.0) ? 1 : 2) != 1) return 15;\n",
+		"\ti = 0;\n",
+		"\tif (__zcc_complex(0.0, 1.0)) i = 1;\n",
+		"\tif (i != 1) return 16;\n",
+		"\ti = 0;\n",
+		"\tif (__zcc_complex(0.0, 0.0)) i = 1;\n",
+		"\tif (i != 0) return 17;\n",
+		"\tif ((z1 && z2) != 1) return 18;\n",
+		"\tif ((z1 && __zcc_complex(0.0, 0.0)) != 0) return 19;\n",
+		"\tif ((__zcc_complex(0.0, 0.0) || __zcc_complex(0.0, 5.0)) != 1) return 20;\n",
+		"\tif ((__zcc_complex(0.0, 0.0) || 0) != 0) return 21;\n",
+		"\ti = 0;\n",
+		"\twhile (__zcc_complex(0.0, 1.0)) { i = i + 1; if (i == 3) break; }\n",
+		"\tif (i != 3) return 22;\n",
+		"\tzero = 0.0;\n",
+		"\tn = zero / zero;\n",
+		"\tnan = __zcc_complex(n, 1.0);\n",
+		"\tif ((nan == nan) != 0) return 23;\n",
+		"\tif ((nan != nan) != 1) return 24;\n",
+		"\tif ((__zcc_complex(1.0, n) == 1.0) != 0) return 25;\n",
+		"\tif ((__zcc_complex(1.0, n) != 1.0) != 1) return 26;\n",
+		"\treturn 0;\n",
+		"}\n",
+		NULL
+	};
+
+	/* Every check holds. */
+	status = run_lines(program, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
 }
 
-/* Checks complex convert run. */
+/*
+ * Checks complex convert run.
+ *
+ * Values referenced: [C99] 6.3.1.6 (complex to complex, part by part),
+ * 6.3.1.7 (a real value gets the imaginary part +0; a complex value
+ * converted to a real type loses the imaginary part), 6.3.1.2 (to _Bool:
+ * 0 when equal to 0), 6.3.1.4 (a real part converted to an integer is
+ * truncated toward zero), 6.5.15 paragraph 5; [IEEE754] 2.5 is
+ * 0x4004000000000000 and 2.0 is 0x4000000000000000.
+ */
 static void
 test_complex_convert_run(void)
 {
-	CHECK_TODO();
+	int exit_status;
+	int status;
+
+	static const char *const program[] = {
+		"int main(void)\n",
+		"{\n",
+		"\tdouble _Complex z1, z, k, m;\n",
+		"\tfloat _Complex f;\n",
+		"\tlong double _Complex l;\n",
+		"\tunsigned long long *bits;\n",
+		"\tdouble *dp;\n",
+		"\tfloat *fp;\n",
+		"\tlong double *lp;\n",
+		"\tdouble d;\n",
+		"\tint i, n;\n",
+		"\tz1 = __zcc_complex(1.0, 2.0);\n",
+		"\tif ((double)z1 != 1.0) return 1;\n",
+		"\tif ((int)__zcc_complex(3.9, 7.0) != 3) return 2;\n",
+		"\tif ((_Bool)__zcc_complex(0.0, 1.0) != 1) return 3;\n",
+		"\tif ((_Bool)__zcc_complex(0.0, 0.0) != 0) return 4;\n",
+		"\tif ((_Bool)__zcc_complex(2.0, 0.0) != 1) return 5;\n",
+		"\tz = 2.5;\n",
+		"\tbits = (unsigned long long *)&z;\n",
+		"\tif (bits[0] != 0x4004000000000000ULL) return 6;\n",
+		"\tif (bits[1] != 0ULL) return 7;\n",
+		"\tf = z1;\n",
+		"\tfp = (float *)&f;\n",
+		"\tif (fp[0] != 1.0f) return 8;\n",
+		"\tif (fp[1] != 2.0f) return 9;\n",
+		"\tl = z1;\n",
+		"\tlp = (long double *)&l;\n",
+		"\tif (lp[0] != 1.0L) return 10;\n",
+		"\tif (lp[1] != 2.0L) return 11;\n",
+		"\tk = 7;\n",
+		"\tdp = (double *)&k;\n",
+		"\tif (dp[0] != 7.0) return 12;\n",
+		"\tif (dp[1] != 0.0) return 13;\n",
+		"\td = z1;\n",
+		"\tif (d != 1.0) return 14;\n",
+		"\ti = z1;\n",
+		"\tif (i != 1) return 15;\n",
+		"\tn = (long)__zcc_complex(-3.7, 1.0);\n",
+		"\tif (n != -3) return 16;\n",
+		"\tif ((float)z1 != 1.0f) return 17;\n",
+		"\tm = f;\n",
+		"\tdp = (double *)&m;\n",
+		"\tif (dp[0] != 1.0 || dp[1] != 2.0) return 18;\n",
+		"\tm = (n ? z1 : 2.0);\n",
+		"\tif (dp[0] != 1.0 || dp[1] != 2.0) return 19;\n",
+		"\tn = 0;\n",
+		"\tm = (n ? z1 : 2.0);\n",
+		"\tbits = (unsigned long long *)&m;\n",
+		"\tif (bits[0] != 0x4000000000000000ULL) return 20;\n",
+		"\tif (bits[1] != 0ULL) return 21;\n",
+		"\tf = __zcc_complex(1.5, 2.5);\n",
+		"\tif (fp[0] != 1.5f) return 22;\n",
+		"\tif (fp[1] != 2.5f) return 23;\n",
+		"\treturn 0;\n",
+		"}\n",
+		NULL
+	};
+
+	/* Every check holds. */
+	status = run_lines(program, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
 }
 
-/* Checks complex call run. */
+/*
+ * Checks complex call run.
+ *
+ * Values referenced: [C99] 6.5.2.2 paragraph 7 (an argument is converted as
+ * by assignment to the parameter) and 6.8.6.4 paragraph 3 (the return value
+ * is converted as by assignment), with z1 = 1 + 2i and z2 = 3 + 4i:
+ * z1 + z2 = 4 + 6i, 1.0 + z2 = 4 + 4i, (4 + 6i)(2 + 4i) = (8 - 24) +
+ * (16 + 12)i = -16 + 28i.
+ */
 static void
 test_complex_call_run(void)
 {
-	CHECK_TODO();
+	int exit_status;
+	int status;
+
+	static const char *const program[] = {
+		"double _Complex add(double _Complex a, double _Complex b)\n",
+		"{\n",
+		"\treturn a + b;\n",
+		"}\n",
+		"float _Complex addf(float _Complex a, float _Complex b)\n",
+		"{\n",
+		"\treturn a + b;\n",
+		"}\n",
+		"long double _Complex addl(long double _Complex a, long double _Complex b)\n",
+		"{\n",
+		"\treturn a + b;\n",
+		"}\n",
+		"double _Complex scale(double r)\n",
+		"{\n",
+		"\treturn r;\n",
+		"}\n",
+		"int main(void)\n",
+		"{\n",
+		"\tdouble _Complex z1, z2, r;\n",
+		"\tfloat _Complex f1, f2, fr;\n",
+		"\tlong double _Complex l1, l2, lr;\n",
+		"\tdouble _Complex table[2];\n",
+		"\tdouble *p;\n",
+		"\tfloat *fp;\n",
+		"\tlong double *lp;\n",
+		"\tz1 = __zcc_complex(1.0, 2.0);\n",
+		"\tz2 = __zcc_complex(3.0, 4.0);\n",
+		"\tr = add(z1, z2);\n",
+		"\tp = (double *)&r;\n",
+		"\tif (p[0] != 4.0 || p[1] != 6.0) return 1;\n",
+		"\tf1 = __zcc_complex(1.0f, 2.0f);\n",
+		"\tf2 = __zcc_complex(3.0f, 4.0f);\n",
+		"\tfr = addf(f1, f2);\n",
+		"\tfp = (float *)&fr;\n",
+		"\tif (fp[0] != 4.0f || fp[1] != 6.0f) return 2;\n",
+		"\tl1 = __zcc_complex(1.0L, 2.0L);\n",
+		"\tl2 = __zcc_complex(3.0L, 4.0L);\n",
+		"\tlr = addl(l1, l2);\n",
+		"\tlp = (long double *)&lr;\n",
+		"\tif (lp[0] != 4.0L || lp[1] != 6.0L) return 3;\n",
+		"\tr = add(1.0, z2);\n",
+		"\tif (p[0] != 4.0 || p[1] != 4.0) return 4;\n",
+		"\tr = scale(2.5);\n",
+		"\tif (p[0] != 2.5 || p[1] != 0.0) return 5;\n",
+		"\tr = add(z1, z2) * add(z1, z1);\n",
+		"\tif (p[0] != -16.0 || p[1] != 28.0) return 6;\n",
+		"\ttable[0] = z1;\n",
+		"\ttable[1] = table[0] + z2;\n",
+		"\tr = table[1];\n",
+		"\tif (p[0] != 4.0 || p[1] != 6.0) return 7;\n",
+		"\treturn 0;\n",
+		"}\n",
+		NULL
+	};
+
+	/* Every check holds. */
+	status = run_lines(program, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* A complex array takes one initializer for each element and the rest is zero. */
+	check_run(
+	    "int main(void)\n"
+	    "{\n"
+	    "\tdouble _Complex a[3] = { 2.5, __zcc_complex(1.0, 2.0) };\n"
+	    "\tdouble *p;\n"
+	    "\tp = (double *)a;\n"
+	    "\tif (p[0] != 2.5 || p[1] != 0.0) return 1;\n"
+	    "\tif (p[2] != 1.0 || p[3] != 2.0) return 2;\n"
+	    "\tif (p[4] != 0.0 || p[5] != 0.0) return 3;\n"
+	    "\treturn 0;\n"
+	    "}\n", 0);
 }
 
-/* Checks complex ir shape. */
+/*
+ * Checks complex ir shape.
+ *
+ * Values referenced: [C99] 6.2.5 paragraph 13 (two elements of the real
+ * type, real part first), 6.5.5 (the product (ac - bd) + (ad + bc)i has four
+ * multiplications, one subtraction and one addition).
+ */
 static void
 test_complex_ir_shape(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	const struct ir_func *func;
+	const struct ir_param *param;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_index;
+	uint32_t inst_index;
+	unsigned multiplies;
+	unsigned subtracts;
+	unsigned adds;
+	int status;
+
+	status = open_standard(&unit, "double _Complex f(double _Complex a, double _Complex b) { return a * b; }\n", 0, FE_STD_C99);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	symbol = find_symbol(&unit, "f");
+	CHECK(symbol != NULL);
+	if (symbol == NULL || symbol->func == NULL) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	func = symbol->func;
+
+	/* The parameter is an aggregate of two double leaves, marked as complex. */
+	CHECK_U64(func->params.count, 2);
+	param = ir_param_at(func, 0);
+	CHECK_I64(param->type, IR_BLK);
+	CHECK(param->agg != NULL);
+	if (param->agg != NULL) {
+		CHECK_U64(param->agg->size, 16);
+		CHECK_U64(param->agg->flags & IR_AGG_COMPLEX, IR_AGG_COMPLEX);
+		CHECK_U64(param->agg->leaf_count, 2);
+		CHECK_I64(param->agg->leaves[0].type, IR_F64);
+		CHECK_U64(param->agg->leaves[0].offset, 0);
+		CHECK_I64(param->agg->leaves[1].type, IR_F64);
+		CHECK_U64(param->agg->leaves[1].offset, 8);
+	}
+
+	/* The result is the same aggregate. */
+	CHECK_I64(func->ret_type, IR_BLK);
+	CHECK(func->ret_agg != NULL);
+	if (func->ret_agg != NULL)
+		CHECK_U64(func->ret_agg->flags & IR_AGG_COMPLEX, IR_AGG_COMPLEX);
+
+	/* Counts the arithmetic instructions of the body. */
+	multiplies = 0;
+	subtracts = 0;
+	adds = 0;
+	for (block_index = 0;
+	     block_index < ir_block_count(func);
+	     block_index++) {
+		block = ir_block_at(func, block_index);
+		for (inst_index = 0;
+		     inst_index < ir_inst_count(block);
+		     inst_index++) {
+			inst = ir_inst_at(block, inst_index);
+			if (inst->op == IR_FMUL)
+				multiplies++;
+			else if (inst->op == IR_FSUB)
+				subtracts++;
+			else if (inst->op == IR_FADD)
+				adds++;
+		}
+	}
+
+	CHECK_U64(multiplies, 4);
+	CHECK_U64(subtracts, 1);
+	CHECK_U64(adds, 1);
+
+	fe_test_close(&unit);
 }
 
 /*

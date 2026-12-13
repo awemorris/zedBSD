@@ -1200,18 +1200,45 @@ fe_type_vla(
 }
 
 /*
- * C99: float for float _Complex; ZC_STUB until then.
+ * Returns the real type of a complex type: float for float _Complex, double
+ * for double _Complex and long double for long double _Complex.
+ *
+ * The type is the shared unqualified node, so the qualifiers of the complex
+ * type play no part.
+ *
+ * Values referenced: [C99] 6.2.5 paragraphs 11 to 13 (a complex type is
+ * named after the real floating type of its two parts).
  */
 const struct fe_type *
 fe_type_complex_part(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *part;
 
-	ZC_STUB();
-	return NULL;
+	/* The part type is chosen by the kind of the complex type. */
+	switch (type->kind) {
+	case FE_TY_COMPLEX_FLOAT:
+		part = ctx->basic[FE_TY_FLOAT];
+		break;
+
+	case FE_TY_COMPLEX_DOUBLE:
+		part = ctx->basic[FE_TY_DOUBLE];
+		break;
+
+	case FE_TY_COMPLEX_LDOUBLE:
+		part = ctx->basic[FE_TY_LDOUBLE];
+		break;
+
+	default:
+		/* The caller promised a complex type. */
+		zc_internal_error(__FILE__, __LINE__, "the real type of a type that is not complex");
+		part = ctx->basic[FE_TY_DOUBLE];
+		break;
+	}
+
+	/* Succeeded: the shared node of the part type. */
+	return part;
 }
 
 /*

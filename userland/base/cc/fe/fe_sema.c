@@ -133,7 +133,11 @@ ZC_STUB_STATIC static struct fe_expr *sema_compound_literal(struct fe_ctx *ctx, 
 ZC_STUB_STATIC static struct fe_expr *sema_generic(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_alignof(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_func_name(struct fe_ctx *ctx, struct fe_expr *expr);
-ZC_STUB_STATIC static struct fe_expr *sema_complex_arith(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_complex_arith(struct fe_ctx *ctx, struct fe_expr *expr);
+static int is_number(const struct fe_type *type);
+static int is_scalar_value(const struct fe_type *type);
+static const struct fe_type *complex_type_of(struct fe_ctx *ctx, const struct fe_type *part);
+static const struct fe_type *real_type_of(struct fe_ctx *ctx, const struct fe_type *type);
 ZC_STUB_STATIC static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
 
@@ -471,10 +475,10 @@ fe_sema_assign_convert(
 
 	target = type->unqualified;
 	source = converted->type;
-	target_arithmetic = fe_type_is_arithmetic(target);
-	source_arithmetic = fe_type_is_arithmetic(source);
+	target_arithmetic = is_number(target);
+	source_arithmetic = is_number(source);
 
-	/* Both arithmetic: the value is converted to the type of the object. */
+	/* Both arithmetic, a complex type included (C99 6.5.16.1): the value is converted to the type of the object. */
 	if (target_arithmetic != 0 && source_arithmetic != 0) {
 		converted = fe_sema_convert(ctx, converted, target);
 		return converted;
@@ -546,8 +550,8 @@ fe_sema_condition(
 	if (is_error != 0)
 		return value;
 
-	/* Only a scalar can be compared with zero. */
-	is_scalar = fe_type_is_scalar(value->type);
+	/* Only a scalar, which a complex type is among (C99 6.2.5 paragraph 21), can be compared with zero. */
+	is_scalar = is_scalar_value(value->type);
 	if (is_scalar == 0) {
 		report_operand(ctx, &value->loc, "the controlling expression is not a scalar", value->type);
 		value = fe_sema_error(ctx, &value->loc);
@@ -1582,6 +1586,7 @@ sema_call(
 	unsigned index;
 	int is_error;
 	int is_builtin_name;
+	int is_complex_name;
 	int is_twice;
 	int status;
 
@@ -1591,7 +1596,8 @@ sema_call(
 	if (callee->kind == FE_E_IDENT && callee->type == NULL) {
 		symbol = fe_scope_lookup(ctx, callee->name);
 		is_builtin_name = strncmp(callee->name, "__builtin_", 10);
-		if (symbol == NULL && is_builtin_name == 0) {
+		is_complex_name = strcmp(callee->name, "__zcc_complex");
+		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
 			if (builtin == FE_BUILTIN_NONE) {
 				zc_error(ctx->diag, &callee->loc, "unsupported builtin '%s'", callee->name);
@@ -2022,7 +2028,7 @@ sema_arithmetic_unary(
 
 	/* The logical negation takes any scalar and gives an int. */
 	if (expr->kind == FE_E_NOT) {
-		is_valid = fe_type_is_scalar(operand->type);
+		is_valid = is_scalar_value(operand->type);
 		if (is_valid == 0) {
 			report_operand(ctx, &expr->loc, "the operand of '!' is not a scalar", operand->type);
 			node = fe_sema_error(ctx, &expr->loc);
@@ -2032,6 +2038,16 @@ sema_arithmetic_unary(
 		expr->type = ctx->basic[FE_TY_INT];
 		expr->is_lvalue = 0;
 		return expr;
+	}
+
+	/* A complex operand of + or - keeps its type, with no promotion (C99 6.5.3.3 paragraph 3). */
+	if (expr->kind != FE_E_BITNOT) {
+		is_valid = fe_type_is_complex(operand->type);
+		if (is_valid != 0) {
+			expr->type = operand->type->unqualified;
+			expr->is_lvalue = 0;
+			return expr;
+		}
 	}
 
 	/* The complement needs an integer; the sign operators any number. */
@@ -2147,6 +2163,8 @@ sema_cast(
 	int source_scalar;
 	int target_float;
 	int source_float;
+	int target_complex;
+	int source_complex;
 
 	/* The operand is used as a value. */
 	operand = typed_value(ctx, expr->left);
@@ -2168,8 +2186,8 @@ sema_cast(
 	}
 
 	/* Otherwise both the type and the operand are scalar. */
-	target_scalar = fe_type_is_scalar(target);
-	source_scalar = fe_type_is_scalar(source);
+	target_scalar = is_scalar_value(target);
+	source_scalar = is_scalar_value(source);
 	if (target_scalar == 0 || source_scalar == 0) {
 		report_operands(ctx, &expr->loc, "a cast needs a scalar type and a scalar operand", target, source);
 		node = fe_sema_error(ctx, &expr->loc);
@@ -2181,6 +2199,15 @@ sema_cast(
 	source_float = fe_type_is_arithmetic(source) && !fe_type_is_integer(source);
 	if ((target->kind == FE_TY_POINTER && source_float != 0) || (source->kind == FE_TY_POINTER && target_float != 0)) {
 		report_operands(ctx, &expr->loc, "a pointer is cast to a floating type or the other way", target, source);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* A pointer and a complex value cannot be converted into each other (C99 6.3.2.3, 6.3.1.7). */
+	target_complex = fe_type_is_complex(target);
+	source_complex = fe_type_is_complex(source);
+	if ((target->kind == FE_TY_POINTER && source_complex != 0) || (source->kind == FE_TY_POINTER && target_complex != 0)) {
+		report_operands(ctx, &expr->loc, "a pointer is cast to a complex type or the other way", target, source);
 		node = fe_sema_error(ctx, &expr->loc);
 		return node;
 	}
@@ -2212,6 +2239,8 @@ sema_binary(
 	const struct fe_type *right_type;
 	const struct fe_type *type;
 	int is_valid;
+	int left_complex;
+	int right_complex;
 
 	/* Types both operands as values. */
 	left = typed_value(ctx, expr->left);
@@ -2227,6 +2256,15 @@ sema_binary(
 	/* The multiplication and the division work on any number; the others on integers. */
 	left_type = operand_type(ctx, left);
 	right_type = operand_type(ctx, right);
+
+	/* A complex operand of * or / follows the rules of complex arithmetic (C99 6.5.5). */
+	left_complex = fe_type_is_complex(left_type);
+	right_complex = fe_type_is_complex(right_type);
+	if ((left_complex != 0 || right_complex != 0) && (expr->op == FE_P_STAR || expr->op == FE_P_SLASH)) {
+		node = sema_complex_arith(ctx, expr);
+		return node;
+	}
+
 	if (expr->op == FE_P_STAR || expr->op == FE_P_SLASH)
 		is_valid = fe_type_is_arithmetic(left_type) && fe_type_is_arithmetic(right_type);
 	else
@@ -2271,6 +2309,8 @@ sema_additive(
 	int is_failed;
 	int left_arithmetic;
 	int right_arithmetic;
+	int left_complex;
+	int right_complex;
 	int left_pointer;
 	int right_pointer;
 	int left_integer;
@@ -2297,6 +2337,14 @@ sema_additive(
 	right_type = operand_type(ctx, right);
 	left_arithmetic = fe_type_is_arithmetic(left_type);
 	right_arithmetic = fe_type_is_arithmetic(right_type);
+
+	/* A complex operand follows the rules of complex arithmetic (C99 6.5.6). */
+	left_complex = fe_type_is_complex(left_type);
+	right_complex = fe_type_is_complex(right_type);
+	if (left_complex != 0 || right_complex != 0) {
+		node = sema_complex_arith(ctx, expr);
+		return node;
+	}
 
 	/* Two numbers give a number of their common type. */
 	if (left_arithmetic != 0 && right_arithmetic != 0) {
@@ -2492,6 +2540,8 @@ sema_equality(
 	int is_valid;
 	int compatible;
 	int is_null;
+	int left_complex;
+	int right_complex;
 
 	/* Types both operands as values. */
 	left = typed_value(ctx, expr->left);
@@ -2508,6 +2558,14 @@ sema_equality(
 	expr->is_lvalue = 0;
 	left_type = operand_type(ctx, left);
 	right_type = operand_type(ctx, right);
+
+	/* A complex operand is compared by both of its parts (C99 6.5.9 paragraph 4). */
+	left_complex = fe_type_is_complex(left_type);
+	right_complex = fe_type_is_complex(right_type);
+	if (left_complex != 0 || right_complex != 0) {
+		node = sema_complex_arith(ctx, expr);
+		return node;
+	}
 
 	/* Two numbers are compared in their common type. */
 	is_valid = fe_type_is_arithmetic(left_type) && fe_type_is_arithmetic(right_type);
@@ -2587,8 +2645,8 @@ sema_logical(
 	}
 
 	/* Both operands are compared with zero, so both are scalars. */
-	left_scalar = fe_type_is_scalar(left->type);
-	right_scalar = fe_type_is_scalar(right->type);
+	left_scalar = is_scalar_value(left->type);
+	right_scalar = is_scalar_value(right->type);
 	if (left_scalar == 0 || right_scalar == 0) {
 		report_operands(ctx, &expr->loc, "the operands of '&&' or '||' are not scalars", left->type, right->type);
 		node = fe_sema_error(ctx, &expr->loc);
@@ -2622,11 +2680,15 @@ sema_conditional(
 	struct fe_expr *node;
 	const struct fe_type *first_type;
 	const struct fe_type *second_type;
+	const struct fe_type *first_part;
+	const struct fe_type *second_part;
 	const struct fe_type *type;
 	int is_failed;
 	int is_scalar;
 	int first_null;
 	int second_null;
+	int first_complex;
+	int second_complex;
 	int same;
 
 	/* Types the condition and both results as values. */
@@ -2646,7 +2708,7 @@ sema_conditional(
 	}
 
 	/* The condition is compared with zero. */
-	is_scalar = fe_type_is_scalar(condition->type);
+	is_scalar = is_scalar_value(condition->type);
 	if (is_scalar == 0) {
 		report_operand(ctx, &expr->loc, "the condition of '?' is not a scalar", condition->type);
 		node = fe_sema_error(ctx, &expr->loc);
@@ -2656,6 +2718,24 @@ sema_conditional(
 	first_type = operand_type(ctx, first);
 	second_type = operand_type(ctx, second);
 	expr->is_lvalue = 0;
+
+	/*
+	 * A complex result makes both results complex of the common real type,
+	 * a real result included (C99 6.5.15 paragraph 5).
+	 */
+	first_complex = fe_type_is_complex(first_type);
+	second_complex = fe_type_is_complex(second_type);
+	is_scalar = is_number(first_type) && is_number(second_type);
+	if ((first_complex != 0 || second_complex != 0) && is_scalar != 0) {
+		first_part = real_type_of(ctx, first_type);
+		second_part = real_type_of(ctx, second_type);
+		type = fe_type_usual_arith(ctx, first_part, second_part);
+		type = complex_type_of(ctx, type);
+		expr->right = arith_convert(ctx, first, type);
+		expr->third = arith_convert(ctx, second, type);
+		expr->type = type;
+		return expr;
+	}
 
 	/* Two numbers have their common type. */
 	is_scalar = fe_type_is_arithmetic(first_type) && fe_type_is_arithmetic(second_type);
@@ -2780,6 +2860,8 @@ sema_compound_assign(
 	int is_modifiable;
 	int is_valid;
 	int is_pointer_step;
+	int left_complex;
+	int right_complex;
 
 	/* The left operand is the object that is stored in; the right operand is a value. */
 	left = fe_sema_expr(ctx, expr->left);
@@ -2803,6 +2885,14 @@ sema_compound_assign(
 	left_type = operand_type(ctx, left);
 	right_type = operand_type(ctx, right);
 	computation = NULL;
+
+	/* A complex operand of += -= *= /= follows the rules of complex arithmetic (C99 6.5.16.2). */
+	left_complex = fe_type_is_complex(left_type);
+	right_complex = fe_type_is_complex(right_type);
+	if (left_complex != 0 || right_complex != 0) {
+		node = sema_complex_arith(ctx, expr);
+		return node;
+	}
 
 	/* A pointer is moved by an integer, and stays a pointer. */
 	is_pointer_step = 0;
@@ -3373,17 +3463,230 @@ sema_func_name(
 	return expr;
 }
 
-/* Types arithmetic on complex operands (C99 6.3.1.8) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Tells whether type is a number: an integer, a real floating type or a
+ * complex type.
+ *
+ * Values referenced: [C99] 6.2.5 paragraph 18 (integer and floating types
+ * are the arithmetic types, and the floating types include the complex
+ * ones).
+ */
+static int
+is_number(
+	const struct fe_type *type)
+{
+	int is_arithmetic;
+	int is_complex;
+
+	/* An integer or a real floating type is a number. */
+	is_arithmetic = fe_type_is_arithmetic(type);
+	if (is_arithmetic != 0)
+		return 1;
+
+	/* So is a complex type. */
+	is_complex = fe_type_is_complex(type);
+	if (is_complex != 0)
+		return 1;
+
+	/* Everything else is not a number. */
+	return 0;
+}
+
+/*
+ * Tells whether type is a scalar type: a number or a pointer.
+ *
+ * Values referenced: [C99] 6.2.5 paragraph 21 (arithmetic types and pointer
+ * types are the scalar types).
+ */
+static int
+is_scalar_value(
+	const struct fe_type *type)
+{
+	int is_scalar;
+	int is_complex;
+
+	/* A pointer, an integer or a real floating type is a scalar. */
+	is_scalar = fe_type_is_scalar(type);
+	if (is_scalar != 0)
+		return 1;
+
+	/* So is a complex type. */
+	is_complex = fe_type_is_complex(type);
+	if (is_complex != 0)
+		return 1;
+
+	/* Everything else is not a scalar. */
+	return 0;
+}
+
+/*
+ * Returns the complex type whose parts have the real floating type part.
+ *
+ * Values referenced: [C99] 6.2.5 paragraph 11 (float _Complex, double
+ * _Complex and long double _Complex).
+ */
+static const struct fe_type *
+complex_type_of(
+	struct fe_ctx *ctx,
+	const struct fe_type *part)
+{
+	const struct fe_type *type;
+
+	/* The complex type is chosen by the kind of the part. */
+	switch (part->kind) {
+	case FE_TY_FLOAT:
+		type = ctx->basic[FE_TY_COMPLEX_FLOAT];
+		break;
+
+	case FE_TY_LDOUBLE:
+		type = ctx->basic[FE_TY_COMPLEX_LDOUBLE];
+		break;
+
+	default:
+		/* The part is double; the callers pass only a floating part. */
+		type = ctx->basic[FE_TY_COMPLEX_DOUBLE];
+		break;
+	}
+
+	/* Succeeded: the shared node of the complex type. */
+	return type;
+}
+
+/*
+ * Returns the type an operand brings to the usual arithmetic conversions of
+ * a complex operation: the part type of a complex type, the type itself
+ * otherwise.
+ *
+ * Values referenced: [C99] 6.3.1.8 paragraph 1 (the corresponding real type
+ * of a complex type decides the common type).
+ */
+static const struct fe_type *
+real_type_of(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	const struct fe_type *part;
+	int is_complex;
+
+	/* A complex type is judged by its parts. */
+	is_complex = fe_type_is_complex(type);
+	if (is_complex != 0) {
+		part = fe_type_complex_part(ctx, type);
+		return part;
+	}
+
+	/* A real operand stands for itself. */
+	return type->unqualified;
+}
+
+/*
+ * Types + - * / and == != on operands of which at least one is complex,
+ * and the compound forms += -= *= /= of the four arithmetic operators.
+ *
+ * The common real type of the real parts, found by the usual arithmetic
+ * conversions, gives the complex type of the result.  A complex operand is
+ * converted to that complex type and a real operand only to the common real
+ * type, so that it stays real in the operation and leaves the imaginary part
+ * of the other operand alone.  The result of an equality is an int; the
+ * result of a compound assignment has the type of the left operand and the
+ * operation is done in the complex type, kept in type_operand.
+ *
+ * Values referenced: [C99] 6.3.1.8 paragraph 1 (the usual arithmetic
+ * conversions, with the real and the complex domain kept apart), 6.5.5
+ * paragraph 2, 6.5.6 paragraph 3, 6.5.9 paragraph 2 (the operands are
+ * arithmetic), 6.5.15 paragraph 5.
+ */
+static struct fe_expr *
 sema_complex_arith(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	struct fe_expr *left;
+	struct fe_expr *right;
+	struct fe_expr *node;
+	const struct fe_type *left_type;
+	const struct fe_type *right_type;
+	const struct fe_type *part;
+	const struct fe_type *left_part;
+	const struct fe_type *right_part;
+	const struct fe_type *complex_type;
+	int is_compound;
+	int is_valid;
+	int is_comparison;
+	int left_number;
+	int right_number;
+	int left_complex;
+	int right_complex;
 
-	ZC_STUB();
-	return NULL;
+	left = expr->left;
+	right = expr->right;
+	left_type = operand_type(ctx, left);
+	right_type = operand_type(ctx, right);
+	is_compound = 0;
+	if (expr->kind == FE_E_COMPOUND)
+		is_compound = 1;
+
+	is_comparison = 0;
+	if (is_compound == 0 && (expr->op == FE_P_EQ || expr->op == FE_P_NE))
+		is_comparison = 1;
+
+	/* Only the four arithmetic operators and the equality are defined on a complex operand. */
+	is_valid = 0;
+	if (expr->op == FE_P_PLUS || expr->op == FE_P_MINUS || expr->op == FE_P_STAR || expr->op == FE_P_SLASH)
+		is_valid = 1;
+
+	if (is_comparison != 0)
+		is_valid = 1;
+
+	if (is_valid == 0) {
+		report_operands(ctx, &expr->loc, "the operator does not take a complex operand", left->type, right->type);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* The other operand has to be a number too. */
+	left_number = is_number(left_type);
+	right_number = is_number(right_type);
+	if (left_number == 0 || right_number == 0) {
+		report_operands(ctx, &expr->loc, "the operands of a complex operation have the wrong types", left->type, right->type);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* The common real type of the parts gives the complex type of the operation. */
+	left_part = real_type_of(ctx, left_type);
+	right_part = real_type_of(ctx, right_type);
+	part = fe_type_usual_arith(ctx, left_part, right_part);
+	complex_type = complex_type_of(ctx, part);
+
+	/* A complex operand goes to the complex type, a real operand only to the common real type. */
+	left_complex = fe_type_is_complex(left_type);
+	right_complex = fe_type_is_complex(right_type);
+	if (is_compound == 0) {
+		if (left_complex != 0)
+			expr->left = arith_convert(ctx, left, complex_type);
+		else
+			expr->left = arith_convert(ctx, left, part);
+	}
+
+	if (right_complex != 0)
+		expr->right = arith_convert(ctx, right, complex_type);
+	else
+		expr->right = arith_convert(ctx, right, part);
+
+	/* The result type: an int for a comparison, the left operand for a compound assignment, else the complex type. */
+	expr->is_lvalue = 0;
+	if (is_comparison != 0) {
+		expr->type = ctx->basic[FE_TY_INT];
+	} else if (is_compound != 0) {
+		expr->type_operand = complex_type;
+		expr->type = left->type->unqualified;
+	} else {
+		expr->type = complex_type;
+	}
+
+	/* Succeeded: the typed operation. */
+	return expr;
 }
 
 /* Types an operand of atomic type (C11 6.5.16.2) */
