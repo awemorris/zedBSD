@@ -1747,7 +1747,7 @@ test_end_to_end(void)
 	zc_buf_free(&messages);
 
 	/* A library that cannot be found is an error of the link, status 1, and no output. */
-	snprintf(command, sizeof(command), "cd '%s/linkfail' && '%s/cc' --target x86_64 --sysroot '%s' -static ../good.c -lnosuchlib > out.txt 2> err.txt", run_directory, host_bin, sysroot);
+	snprintf(command, sizeof(command), "cd '%s/linkfail' && '%s/cc' --target x86_64 --sysroot '%s' -static ../t.c -lnosuchlib > out.txt 2> err.txt", run_directory, host_bin, sysroot);
 	status = run_command(command);
 	CHECK_I64(status, 1);
 	snprintf(path, sizeof(path), "%s/linkfail/a.out", run_directory);
@@ -1878,9 +1878,11 @@ test_end_to_end(void)
 	CHECK_I64(status, 1);
 	snprintf(path, sizeof(path), "%s/bad.d", run_directory);
 	CHECK_I64(file_exists(path), 0);
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-MD -MF nodir/x.d -c t.c");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-MD -MF nodir/x.d -c -o depfail.o t.c");
 	status = run_command(command);
 	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/depfail.o", run_directory);
+	CHECK_I64(file_exists(path), 0);
 
 	/* SOURCE_DATE_EPOCH reaches the preprocessor: 86400 is the second day of 1970 at midnight. */
 	write_file_in_run("d.c", "char *d = __DATE__;\nchar *t = __TIME__;\n");
