@@ -29,7 +29,9 @@
 #include "intel-wifi-key.h"
 #include "intel-wifi-mmio.h"
 #include "intel-wifi-pci-mmio.h"
+#include "intel-wifi-ratectl.h"
 #include "intel-wifi-ratefw.h"
+#include "intel-wifi-ratetable.h"
 #include "intel-wifi-rx.h"
 #include "intel-wifi-runtime-start.h"
 #include "intel-wifi-scan-session.h"
@@ -116,6 +118,14 @@
 #define IWIFI_CMDQ_ANSWER_MAX 16U
 #define IWIFI_CMDQ_ANSWER_CAPACITY 64U
 #define IWIFI_RATEFW_LOG_INTERVAL_MS 1000U
+
+/*
+ * The host's rate control logs a changed best rate, or a table it could not
+ * send, once a second at most; the text of one rate in that line is at most
+ * this long.
+ */
+#define IWIFI_HOSTRATE_LOG_INTERVAL_MS 1000U
+#define IWIFI_HOSTRATE_TEXT_MAX 80U
 
 /*
  * The legacy rate bits of the CCK rates (1, 2, 5.5 and 11 Mbit/s), which a
@@ -689,6 +699,42 @@ struct iwifi_pci_controller {
 	uint64_t ratefw_generation;
 
 	/*
+	 * The epoch's two-image firmware takes the host's rate table through
+	 * commands that are not waited for: set when the epoch starts, cleared
+	 * when it ends.
+	 */
+	uint8_t hostrate_enabled;
+
+	/*
+	 * The connection whose rate table the firmware accepted, or 0.  While
+	 * it equals connection_generation, that connection's data frames go
+	 * from the station's rate table.  Cleared with the connection.
+	 */
+	uint64_t hostrate_generation;
+
+	/*
+	 * The host's rate control of the current connection on a two-image
+	 * device, running while hostrate_running is 1; whether the link's full
+	 * width was authorized to it; and the table commands it could not send
+	 * at once.  A resend is wanted when the command ring or the table had
+	 * no room (with the followup its answer runs); a held table waits in
+	 * the command table for the unanswered one, and these are the followup
+	 * its answer runs.  The last best rate logged and the clock tick before
+	 * which no further change is logged.  Under lifecycle_lock; cleared
+	 * with the connection.
+	 */
+	struct intel_wifi_ratectl ratectl;
+	uint8_t hostrate_running;
+	uint8_t hostrate_widened;
+	uint8_t hostrate_resend;
+	uint8_t hostrate_resend_followup;
+	uint8_t hostrate_resend_step;
+	uint8_t hostrate_held_followup;
+	uint8_t hostrate_held_step;
+	uint32_t hostrate_logged_word;
+	uint64_t hostrate_log_ticks;
+
+	/*
 	 * The last rate word the firmware announced and the clock tick before
 	 * which no further change is logged.  Cleared with the connection.
 	 */
@@ -903,9 +949,12 @@ static void iwifi_pci_staged_key_clear(struct iwifi_pci_staged_key *staged);
 static int iwifi_pci_keys_have_active(const struct iwifi_pci_controller *controller);
 static int iwifi_pci_key_request_address_valid( const struct iwifi_pci_controller *controller, const struct wlan_radio_key_request *request);
 static int iwifi_pci_key_fail_closed(struct iwifi_pci_controller *controller, int error);
+static int iwifi_pci_tx_watched(const struct iwifi_pci_controller *controller);
+static int iwifi_pci_data_queue_aggregate(struct iwifi_pci_controller *controller);
 static int iwifi_pci_tx_submit(struct iwifi_pci_controller *controller, const struct intel_wifi_tx_request *request, uint64_t deadline_ticks, int report_completion, unsigned ring_index);
 static int iwifi_pci_tx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static int iwifi_pci_tx_timeout_check(struct iwifi_pci_controller *controller, uint64_t now_us);
+static void iwifi_pci_hostrate_epoch_start(struct iwifi_pci_controller *controller);
 static void iwifi_pci_cmdq_epoch_start(struct iwifi_pci_controller *controller);
 static void iwifi_pci_cmdq_epoch_end(struct iwifi_pci_controller *controller);
 static int iwifi_pci_cmdq_submit(struct iwifi_pci_controller *controller, const struct intel_wifi_command_request *request, const struct intel_wifi_cmdq_entry *entry);
@@ -913,6 +962,14 @@ static int iwifi_pci_cmdq_dispatch(struct iwifi_pci_controller *controller, cons
 static int iwifi_pci_cmdq_expiry_check(struct iwifi_pci_controller *controller);
 static void iwifi_pci_ratefw_configure(struct iwifi_pci_controller *controller, int authorized);
 static void iwifi_pci_ratefw_widen(struct iwifi_pci_controller *controller);
+static void iwifi_pci_hostrate_start(struct iwifi_pci_controller *controller);
+static void iwifi_pci_hostrate_stop(struct iwifi_pci_controller *controller);
+static void iwifi_pci_hostrate_widen(struct iwifi_pci_controller *controller);
+static void iwifi_pci_hostrate_poll(struct iwifi_pci_controller *controller, uint64_t now_ms);
+static void iwifi_pci_hostrate_send(struct iwifi_pci_controller *controller, struct intel_wifi_ratetable *table, uint8_t followup, uint8_t step);
+static void iwifi_pci_hostrate_held_send(struct iwifi_pci_controller *controller);
+static void iwifi_pci_hostrate_answered(struct iwifi_pci_controller *controller, const struct intel_wifi_cmdq_entry *answered, int completed);
+static void iwifi_pci_hostrate_log(struct iwifi_pci_controller *controller);
 static int iwifi_radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline);
 static void iwifi_pci_capabilities_register(struct iwifi_pci_controller *controller);
 static const struct wlan_link_capabilities *iwifi_pci_link(const struct iwifi_pci_controller *controller);
@@ -5992,6 +6049,48 @@ iwifi_pci_direct_command(
 }
 
 /*
+ * Lets a two-image device's running image keep rate table commands on the
+ * command ring without waiting for their answers, when the image's rate
+ * table layout is one the driver encodes.  Called with the table already
+ * emptied; leaves hostrate_enabled 0 when the image or its command
+ * transaction does not offer it.
+ */
+static void
+iwifi_pci_hostrate_epoch_start(
+	struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_command_transaction *commands;
+	int result;
+
+	/* Keeps the basic rate for an image whose rate table is unknown. */
+	result = drv_intel_wifi_ratetable_validate(
+		iwifi_pci_running_api(controller));
+	if (result != INTEL_WIFI_RATETABLE_OK) {
+		kern_logf("intel-wifi: the image takes no rate table; data "
+			  "keeps the basic rate\n");
+		return;
+	}
+
+	/* Refuses an epoch without a running command transaction. */
+	commands = iwifi_pci_running_commands(controller);
+	if (commands == NULL)
+		return;
+
+	/* Lets the table's commands stay on the ring beside a waited one. */
+	result = drv_intel_wifi_command_pending_limit_set(
+		commands, 1U + INTEL_WIFI_CMDQ_SLOTS);
+	if (result != INTEL_WIFI_COMMAND_OK) {
+		kern_logf("intel-wifi: commands without waiting refused "
+			  "(%d); data keeps the basic rate\n",
+			  result);
+		return;
+	}
+
+	/* From here the rate table is sent at every association. */
+	controller->hostrate_enabled = 1U;
+}
+
+/*
  * Empties the table of commands sent without waiting for a new epoch, and
  * lets the epoch's image keep such commands on the command ring.
  *
@@ -6011,10 +6110,18 @@ iwifi_pci_cmdq_epoch_start(
 	drv_intel_wifi_cmdq_init(&controller->cmdq, controller->hardware_epoch);
 	controller->ratefw_enabled = 0U;
 	controller->ratefw_generation = 0U;
+	controller->hostrate_enabled = 0U;
+	controller->hostrate_generation = 0U;
 	controller->rx_session_enabled = 0U;
 	controller->tx_progress_us = 0U;
 
-	/* The older images send every command waited for. */
+	/* A two-image device's firmware takes the host's rate table. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		iwifi_pci_hostrate_epoch_start(controller);
+		return;
+	}
+
+	/* The other older images send every command waited for. */
 	if (controller->model->boot_flow != INTEL_WIFI_BOOT_UNIFIED_GEN3)
 		return;
 
@@ -6069,6 +6176,9 @@ iwifi_pci_cmdq_epoch_end(
 	 */
 	controller->ratefw_enabled = 0U;
 	controller->ratefw_generation = 0U;
+	controller->hostrate_enabled = 0U;
+	controller->hostrate_generation = 0U;
+	iwifi_pci_hostrate_stop(controller);
 	controller->rx_session_enabled = 0U;
 	iwifi_pci_scrub(controller->rx_session,
 			sizeof(controller->rx_session));
@@ -6102,7 +6212,7 @@ iwifi_pci_cmdq_submit(
 	commands = iwifi_pci_running_commands(controller);
 	if (commands == NULL ||
 	    !controller->runtime_active ||
-	    !controller->ratefw_enabled) {
+	    (!controller->ratefw_enabled && !controller->hostrate_enabled)) {
 		return ENETDOWN;
 	}
 
@@ -6269,9 +6379,15 @@ iwifi_pci_cmdq_dispatch(
 	if (session_result != 0)
 		return session_result;
 
-	/* The answer of an ended connection's command runs no followup. */
-	if (matched == INTEL_WIFI_CMDQ_STALE)
+	/*
+	 * The answer of an ended connection's command runs no followup; a rate
+	 * table it was holding back for this connection is sent now.
+	 */
+	if (matched == INTEL_WIFI_CMDQ_STALE) {
+		if (answered.kind == INTEL_WIFI_CMDQ_RATETABLE)
+			iwifi_pci_hostrate_held_send(controller);
 		return 0;
+	}
 
 	/* Notes the outcome of a rate configuration. */
 	if (answered.followup == INTEL_WIFI_CMDQ_FOLLOWUP_RATEFW_APPLIED) {
@@ -6293,6 +6409,10 @@ iwifi_pci_cmdq_dispatch(
 				  "data\n");
 		}
 	}
+
+	/* Runs the followup of a rate table's answer. */
+	if (answered.kind == INTEL_WIFI_CMDQ_RATETABLE)
+		iwifi_pci_hostrate_answered(controller, &answered, completed);
 
 	/* Succeeded: the answer is consumed. */
 	return 0;
@@ -6492,18 +6612,630 @@ iwifi_pci_ratefw_widen(
 }
 
 /*
+ * Reads the device clock in milliseconds, the unit the rate control counts
+ * its intervals in.  Reports EIO when the clock cannot be read.
+ */
+static int
+iwifi_pci_hostrate_clock_ms(
+	struct iwifi_pci_controller *controller,
+	uint64_t *now_ms)
+{
+	uint64_t now_us;
+	int result;
+
+	/* Reads the device clock. */
+	result = iwifi_pci_clock_us(controller, &now_us);
+	if (result != 0)
+		return EIO;
+
+	/* Succeeded: the time in milliseconds. */
+	*now_ms = now_us / 1000U;
+	return 0;
+}
+
+/*
+ * Writes one rate and its success probability as text for the log: a legacy
+ * rate in Mbit/s, any other rate with its streams, width and guard interval.
+ */
+static void
+iwifi_pci_hostrate_rate_text(
+	char *text,
+	size_t capacity,
+	const struct intel_wifi_rate *rate,
+	uint32_t success_ppm)
+{
+	static const char *const kind_names[] = {
+		"?", "cck", "ofdm", "ht", "vht", "he"
+	};
+	static const unsigned width_mhz[] = { 20U, 40U, 80U, 160U };
+	static const uint16_t legacy_tenths[INTEL_WIFI_RATE_LEGACY_COUNT] = {
+		10U, 20U, 55U, 110U, 60U, 90U, 120U, 180U, 240U, 360U, 480U,
+		540U
+	};
+	const char *kind;
+	const char *guard;
+	unsigned tenths;
+	unsigned width;
+
+	/* Names the amendment of the rate. */
+	kind = kind_names[0];
+	if (rate->kind < sizeof(kind_names) / sizeof(kind_names[0]))
+		kind = kind_names[rate->kind];
+
+	/* Writes a legacy rate in Mbit/s. */
+	if (rate->kind == INTEL_WIFI_RATE_CCK ||
+	    rate->kind == INTEL_WIFI_RATE_OFDM) {
+		/* Takes the rate of the legacy index; an unknown one is 0. */
+		tenths = 0U;
+		if (rate->legacy_index < INTEL_WIFI_RATE_LEGACY_COUNT)
+			tenths = legacy_tenths[rate->legacy_index];
+
+		/* Writes the rate with the probability in thousandths. */
+		(void)kern_snprintf(text, capacity,
+				    "%s %u.%u Mbit/s prob=%u", kind,
+				    tenths / 10U, tenths % 10U,
+				    (unsigned)(success_ppm / 1000U));
+		return;
+	}
+
+	/* Takes the width in MHz and the guard interval. */
+	width = 0U;
+	if (rate->width < sizeof(width_mhz) / sizeof(width_mhz[0]))
+		width = width_mhz[rate->width];
+	guard = "0.8";
+	if (rate->guard_ns == 400U)
+		guard = "0.4";
+
+	/* Writes the MCS, the streams, the width and the guard interval. */
+	(void)kern_snprintf(text, capacity,
+			    "%s mcs=%u nss=%u width=%u gi=%s prob=%u", kind,
+			    (unsigned)rate->mcs, (unsigned)rate->nss, width,
+			    guard, (unsigned)(success_ppm / 1000U));
+}
+
+/*
+ * Logs the rates the rate control builds its table from when the best one
+ * changed since the last line, at most once a second.
+ */
+static void
+iwifi_pci_hostrate_log(
+	struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_ratectl_summary summary;
+	char best[IWIFI_HOSTRATE_TEXT_MAX];
+	char second[IWIFI_HOSTRATE_TEXT_MAX];
+	char reliable[IWIFI_HOSTRATE_TEXT_MAX];
+	uint64_t now_ticks;
+	uint32_t word;
+	int result;
+
+	/* Describes the rates the table is built from. */
+	kern_memset(&summary, 0, sizeof(summary));
+	result = drv_intel_wifi_ratectl_summary(&controller->ratectl, &summary);
+	if (result != INTEL_WIFI_RATECTL_OK)
+		return;
+
+	/*
+	 * A best rate that differs from the logged one only in its antennas is
+	 * not a new rate.
+	 */
+	result = drv_intel_wifi_ratetable_rate_encode(&summary.best, &word);
+	if (result != INTEL_WIFI_RATETABLE_OK)
+		return;
+	word &= ~IWIFI_RATE_WORD_ANTENNAS;
+	if (word == controller->hostrate_logged_word)
+		return;
+
+	/* Logs at most one change a second. */
+	now_ticks = clock_ticks();
+	if (now_ticks < controller->hostrate_log_ticks)
+		return;
+	controller->hostrate_log_ticks =
+		now_ticks + kern_ms_to_ticks(IWIFI_HOSTRATE_LOG_INTERVAL_MS);
+	controller->hostrate_logged_word = word;
+
+	/* Writes the three rates. */
+	iwifi_pci_hostrate_rate_text(best, sizeof(best), &summary.best,
+				     summary.best_success_ppm);
+	iwifi_pci_hostrate_rate_text(second, sizeof(second), &summary.second,
+				     summary.second_success_ppm);
+	iwifi_pci_hostrate_rate_text(reliable, sizeof(reliable),
+				     &summary.reliable,
+				     summary.reliable_success_ppm);
+
+	/* Logs them, without the network's name. */
+	kern_logf("intel-wifi: %s ratectl best=[%s] second=[%s] "
+		  "reliable=[%s]\n",
+		  controller->net_device->name, best, second, reliable);
+}
+
+/*
+ * Logs that a rate table could not be sent, at most once a second.
+ */
+static void
+iwifi_pci_hostrate_failure_log(
+	struct iwifi_pci_controller *controller,
+	const char *what,
+	int error)
+{
+	uint64_t now_ticks;
+
+	/* Logs at most once a second. */
+	now_ticks = clock_ticks();
+	if (now_ticks < controller->hostrate_log_ticks)
+		return;
+	controller->hostrate_log_ticks =
+		now_ticks + kern_ms_to_ticks(IWIFI_HOSTRATE_LOG_INTERVAL_MS);
+
+	/* Logs the failure. */
+	kern_logf("intel-wifi: rate table %s failed (%d); data keeps its "
+		  "rate\n",
+		  what, error);
+}
+
+/*
+ * Puts an encoded rate table on the command ring without waiting for its
+ * answer; the answer runs followup with step.
+ *
+ * Reports what the command table reports: ENOBUFS when the table or the
+ * ring has no room.
+ */
+static int
+iwifi_pci_hostrate_submit(
+	struct iwifi_pci_controller *controller,
+	const uint8_t *payload,
+	size_t length,
+	uint8_t followup,
+	uint8_t step)
+{
+	struct intel_wifi_command_request request;
+	struct intel_wifi_cmdq_entry entry;
+
+	/* Describes the command; its answer carries at most a status word. */
+	kern_memset(&request, 0, sizeof(request));
+	request.command.group = INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC;
+	request.command.opcode = INTEL_WIFI_RATETABLE_OPCODE;
+	request.command.version = INTEL_WIFI_RATETABLE_LAYOUT;
+	request.payload = payload;
+	request.payload_length = length;
+	request.response_version = 0U;
+	request.minimum_response_length = 0U;
+	request.maximum_response_length = IWIFI_CMDQ_ANSWER_MAX;
+
+	/* Records the connection, the followup and its step. */
+	kern_memset(&entry, 0, sizeof(entry));
+	entry.connection_generation = controller->connection_generation;
+	entry.kind = INTEL_WIFI_CMDQ_RATETABLE;
+	entry.followup = followup;
+	entry.step = step;
+
+	/* Sends the command without waiting. */
+	return iwifi_pci_cmdq_submit(controller, &request, &entry);
+}
+
+/*
+ * Sends a rate table of the access point's station to the firmware, or keeps
+ * it until the table sent before is answered.
+ *
+ * One table awaits its answer at a time.  A newer table replaces one that
+ * is held, and a table that cannot be sent for want of room is sent again by
+ * the next poll.  A session's step followup is never lost to a newer table
+ * of the plain followup: the newer table takes it over, so the session's
+ * step is answered by the table that is in place.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * rs.c (rs_send_lq_cmd) and mvm/utils.c (iwl_mvm_send_lq_cmd): one LQ_CMD
+ * of the station's table per update.
+ */
+static void
+iwifi_pci_hostrate_send(
+	struct iwifi_pci_controller *controller,
+	struct intel_wifi_ratetable *table,
+	uint8_t followup,
+	uint8_t step)
+{
+	uint8_t payload[INTEL_WIFI_RATETABLE_SIZE];
+	uint8_t old[INTEL_WIFI_RATETABLE_SIZE];
+	size_t length;
+	size_t old_length;
+	int result;
+
+	/* Nothing to send without a rate control. */
+	if (!controller->hostrate_running)
+		return;
+
+	/* A table of this call replaces one that waited to be sent again. */
+	if (controller->hostrate_resend) {
+		/* A session's step followup is not lost. */
+		if (controller->hostrate_resend_followup ==
+			    INTEL_WIFI_CMDQ_FOLLOWUP_TX_SESSION_STEP &&
+		    followup == INTEL_WIFI_CMDQ_FOLLOWUP_RATETABLE_APPLIED) {
+			followup = controller->hostrate_resend_followup;
+			step = controller->hostrate_resend_step;
+		}
+		controller->hostrate_resend = 0U;
+		controller->hostrate_resend_followup = 0U;
+		controller->hostrate_resend_step = 0U;
+	}
+
+	/* Encodes the table for the access point's station. */
+	table->station = INTEL_WIFI_ASSOC_PEER_SLOT;
+	kern_memset(payload, 0, sizeof(payload));
+	length = 0U;
+	result = drv_intel_wifi_ratetable_encode(table, payload,
+						 sizeof(payload), &length);
+	if (result != INTEL_WIFI_RATETABLE_OK) {
+		iwifi_pci_hostrate_failure_log(controller, "encode", result);
+		return;
+	}
+
+	/* Keeps the table while the one sent before is unanswered. */
+	if (drv_intel_wifi_cmdq_pending(&controller->cmdq,
+					INTEL_WIFI_CMDQ_RATETABLE)) {
+		/* A session's step followup of the held table is not lost. */
+		if (controller->cmdq.held_table_valid != 0U &&
+		    controller->hostrate_held_followup ==
+			    INTEL_WIFI_CMDQ_FOLLOWUP_TX_SESSION_STEP &&
+		    followup == INTEL_WIFI_CMDQ_FOLLOWUP_RATETABLE_APPLIED) {
+			followup = controller->hostrate_held_followup;
+			step = controller->hostrate_held_step;
+		}
+
+		/* Holds the table, replacing the one held before. */
+		result = drv_intel_wifi_cmdq_table_hold(
+			&controller->cmdq, controller->connection_generation,
+			payload, length);
+		if (result != INTEL_WIFI_CMDQ_OK) {
+			iwifi_pci_hostrate_failure_log(controller, "hold",
+						       result);
+			return;
+		}
+		controller->hostrate_held_followup = followup;
+		controller->hostrate_held_step = step;
+		return;
+	}
+
+	/*
+	 * A table still held without one awaiting an answer is out of date; it
+	 * is dropped, and a session's step followup it carried goes on.
+	 */
+	if (controller->cmdq.held_table_valid != 0U) {
+		old_length = 0U;
+		result = drv_intel_wifi_cmdq_table_take(
+			&controller->cmdq, controller->connection_generation,
+			old, sizeof(old), &old_length);
+		if (result == INTEL_WIFI_CMDQ_OK &&
+		    controller->hostrate_held_followup ==
+			    INTEL_WIFI_CMDQ_FOLLOWUP_TX_SESSION_STEP &&
+		    followup == INTEL_WIFI_CMDQ_FOLLOWUP_RATETABLE_APPLIED) {
+			followup = controller->hostrate_held_followup;
+			step = controller->hostrate_held_step;
+		}
+		controller->hostrate_held_followup = 0U;
+		controller->hostrate_held_step = 0U;
+		iwifi_pci_scrub(old, sizeof(old));
+	}
+
+	/* Sends the table without waiting. */
+	result = iwifi_pci_hostrate_submit(controller, payload, length,
+					   followup, step);
+	if (result == ENOBUFS) {
+		/* The next poll builds the table again and sends it. */
+		controller->hostrate_resend = 1U;
+		controller->hostrate_resend_followup = followup;
+		controller->hostrate_resend_step = step;
+		return;
+	}
+	if (result != 0)
+		iwifi_pci_hostrate_failure_log(controller, "send", result);
+}
+
+/*
+ * Sends the table that was held while another was unanswered, now that the
+ * unanswered one is answered; without it nothing changes.
+ */
+static void
+iwifi_pci_hostrate_held_send(
+	struct iwifi_pci_controller *controller)
+{
+	uint8_t payload[INTEL_WIFI_RATETABLE_SIZE];
+	size_t length;
+	uint8_t followup;
+	uint8_t step;
+	int result;
+
+	/* Takes the table of this connection; a table of another is dropped. */
+	length = 0U;
+	result = drv_intel_wifi_cmdq_table_take(
+		&controller->cmdq, controller->connection_generation, payload,
+		sizeof(payload), &length);
+	if (result != INTEL_WIFI_CMDQ_OK)
+		return;
+
+	/* Takes the followup its answer will run. */
+	followup = controller->hostrate_held_followup;
+	step = controller->hostrate_held_step;
+	controller->hostrate_held_followup = 0U;
+	controller->hostrate_held_step = 0U;
+
+	/* Sends it without holding it again. */
+	if (controller->hostrate_running) {
+		result = iwifi_pci_hostrate_submit(controller, payload, length,
+						   followup, step);
+		if (result == ENOBUFS) {
+			controller->hostrate_resend = 1U;
+			controller->hostrate_resend_followup = followup;
+			controller->hostrate_resend_step = step;
+		} else if (result != 0) {
+			iwifi_pci_hostrate_failure_log(controller, "send",
+						       result);
+		}
+	}
+	iwifi_pci_scrub(payload, sizeof(payload));
+}
+
+/*
+ * Runs the followup of a rate table's answer: the firmware accepting the
+ * table lets the connection's data go from the station's rate table, and
+ * a table that was held meanwhile is sent now.
+ */
+static void
+iwifi_pci_hostrate_answered(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_cmdq_entry *answered,
+	int completed)
+{
+	/* Notes the outcome of a rate table the plain followup names. */
+	if (answered->followup == INTEL_WIFI_CMDQ_FOLLOWUP_RATETABLE_APPLIED) {
+		if (completed != INTEL_WIFI_COMMAND_OK) {
+			/* The firmware refused it: data keeps its rate. */
+			kern_logf("intel-wifi: rate table refused (%d); data "
+				  "keeps its rate\n",
+				  completed);
+		} else if (controller->hostrate_running &&
+			   answered->connection_generation != 0U &&
+			   answered->connection_generation ==
+				   controller->connection_generation) {
+			/*
+			 * The connection's data frames go from the station's
+			 * rate table from the next one on.
+			 */
+			if (controller->hostrate_generation == 0U)
+				kern_logf("intel-wifi: host rate control on "
+					  "for data\n");
+			controller->hostrate_generation =
+				answered->connection_generation;
+		}
+	}
+
+	/* Sends a table that waited for this answer. */
+	iwifi_pci_hostrate_held_send(controller);
+}
+
+/*
+ * Starts the host's rate control of a connection once its association is
+ * set: the first table goes to the firmware, and until the firmware accepts
+ * it the data keeps the basic rate.
+ *
+ * Only a two-image device whose image takes the rate table has one.  The
+ * rates are the agreed link's, at 20 MHz until the keys are set; without a
+ * link, the access point's legacy rates of the band (no CCK on 5 GHz) or the
+ * band's mandatory rates when the access point named none.  A failure is
+ * logged and the data keeps the basic rate.
+ */
+static void
+iwifi_pci_hostrate_start(
+	struct iwifi_pci_controller *controller)
+{
+	struct wlan_link_capabilities local;
+	const struct wlan_link_capabilities *link;
+	struct intel_wifi_ratetable table;
+	uint64_t now_ms;
+	uint16_t rates;
+	unsigned band;
+	uint8_t chains;
+	int result;
+
+	/* Nothing to start for an image that takes no rate table. */
+	if (!controller->hostrate_enabled ||
+	    controller->connection_generation == 0U ||
+	    !controller->selected_bss_valid) {
+		return;
+	}
+
+	/* A rate control of an earlier connection is forgotten. */
+	iwifi_pci_hostrate_stop(controller);
+
+	/* Takes the band of the channel. */
+	band = WLAN_BAND_2GHZ;
+	if (controller->selected_metadata.channel > 14U)
+		band = WLAN_BAND_5GHZ;
+
+	/* Takes the transmit chains the NVM names, or the first one. */
+	chains = controller->boot_split.nvm.nvm.tx_chain_mask & 0x03U;
+	if (chains == 0U)
+		chains = 0x01U;
+
+	/* Takes the access point's legacy rates of the band. */
+	rates = controller->selected_metadata.legacy_rates;
+	if (band == WLAN_BAND_5GHZ)
+		rates &= (uint16_t)~IWIFI_LEGACY_RATES_CCK;
+
+	/* Offers the band's mandatory rates when the access point named none. */
+	if (rates == 0U) {
+		if (band == WLAN_BAND_5GHZ)
+			rates = IWIFI_LEGACY_RATES_OFDM_MANDATORY;
+		else
+			rates = IWIFI_LEGACY_RATES_CCK;
+	}
+
+	/* Takes the agreed link, or describes a legacy one from the rates. */
+	link = iwifi_pci_link(controller);
+	if (link == NULL) {
+		kern_memset(&local, 0, sizeof(local));
+		local.mode = WLAN_LINK_LEGACY;
+		local.legacy_rates = rates;
+		link = &local;
+	}
+
+	/* Reads the clock the rate control's intervals run on. */
+	result = iwifi_pci_hostrate_clock_ms(controller, &now_ms);
+	if (result != 0) {
+		kern_logf("intel-wifi: rate control not started: no clock; "
+			  "data keeps the basic rate\n");
+		return;
+	}
+
+	/* Starts the rate control on the link's rates. */
+	result = drv_intel_wifi_ratectl_init(&controller->ratectl, link, band,
+					     chains, now_ms);
+	if (result != INTEL_WIFI_RATECTL_OK) {
+		kern_logf("intel-wifi: rate control not started (%d); data "
+			  "keeps the basic rate\n",
+			  result);
+		return;
+	}
+	controller->hostrate_running = 1U;
+
+	/* Builds the first table. */
+	kern_memset(&table, 0, sizeof(table));
+	result = drv_intel_wifi_ratectl_table_build(&controller->ratectl,
+						    &table);
+	if (result != INTEL_WIFI_RATECTL_OK) {
+		kern_logf("intel-wifi: first rate table not built (%d); data "
+			  "keeps the basic rate\n",
+			  result);
+		iwifi_pci_hostrate_stop(controller);
+		return;
+	}
+
+	/* Sends it; the answer lets the data go from the table. */
+	iwifi_pci_hostrate_send(controller, &table,
+				INTEL_WIFI_CMDQ_FOLLOWUP_RATETABLE_APPLIED, 0U);
+	iwifi_pci_hostrate_log(controller);
+}
+
+/*
+ * Forgets the host's rate control of the connection: the data goes at the
+ * basic rate again, and the commands of the rate control are dropped.
+ */
+static void
+iwifi_pci_hostrate_stop(
+	struct iwifi_pci_controller *controller)
+{
+	/* Forgets the rate control and the table commands it kept. */
+	drv_intel_wifi_ratectl_reset(&controller->ratectl);
+	controller->hostrate_running = 0U;
+	controller->hostrate_widened = 0U;
+	controller->hostrate_generation = 0U;
+	controller->hostrate_resend = 0U;
+	controller->hostrate_resend_followup = 0U;
+	controller->hostrate_resend_step = 0U;
+	controller->hostrate_held_followup = 0U;
+	controller->hostrate_held_step = 0U;
+	controller->hostrate_logged_word = 0U;
+	controller->hostrate_log_ticks = 0U;
+}
+
+/*
+ * Advances the rate control to now, sends the table it makes when its rates
+ * changed, and sends one that was refused for want of room.
+ */
+static void
+iwifi_pci_hostrate_poll(
+	struct iwifi_pci_controller *controller,
+	uint64_t now_ms)
+{
+	struct intel_wifi_ratetable table;
+	int changed;
+	int result;
+
+	/* Nothing to advance without a rate control. */
+	if (!controller->hostrate_running)
+		return;
+
+	/* Advances the intervals; a new table is ready when changed. */
+	kern_memset(&table, 0, sizeof(table));
+	changed = 0;
+	result = drv_intel_wifi_ratectl_poll(&controller->ratectl, now_ms,
+					     &table, &changed);
+	if (result != INTEL_WIFI_RATECTL_OK)
+		return;
+
+	/* Sends the new table. */
+	if (changed) {
+		iwifi_pci_hostrate_send(
+			controller, &table,
+			INTEL_WIFI_CMDQ_FOLLOWUP_RATETABLE_APPLIED, 0U);
+	} else if (controller->hostrate_resend) {
+		/* Sends the current table again; it was refused for room. */
+		result = drv_intel_wifi_ratectl_table_build(
+			&controller->ratectl, &table);
+		if (result == INTEL_WIFI_RATECTL_OK) {
+			iwifi_pci_hostrate_send(
+				controller, &table,
+				controller->hostrate_resend_followup,
+				controller->hostrate_resend_step);
+		}
+	}
+
+	/* Logs a changed best rate. */
+	iwifi_pci_hostrate_log(controller);
+}
+
+/*
+ * Lets the host's rate control use the link's full width once the
+ * connection's keys are active: once per connection, after the initial pair
+ * (activated by the key installation) or a later activation.
+ */
+static void
+iwifi_pci_hostrate_widen(
+	struct iwifi_pci_controller *controller)
+{
+	uint64_t now_ms;
+	int active;
+	int result;
+
+	/* A connection without a rate control, or already widened, is done. */
+	if (!controller->hostrate_running || controller->hostrate_widened)
+		return;
+
+	/* Waits for an active pair of keys. */
+	active = iwifi_pci_keys_have_active(controller);
+	if (!active)
+		return;
+
+	/* Reads the clock the rate control's intervals run on. */
+	result = iwifi_pci_hostrate_clock_ms(controller, &now_ms);
+	if (result != 0)
+		return;
+
+	/* Takes the wider rates in, once. */
+	controller->hostrate_widened = 1U;
+	result = drv_intel_wifi_ratectl_authorize(&controller->ratectl, now_ms);
+	if (result != INTEL_WIFI_RATECTL_OK)
+		return;
+
+	/* Lets the rates it chooses reach the firmware without waiting. */
+	iwifi_pci_hostrate_poll(controller, now_ms);
+}
+
+/*
  * Registers the radio's HT and VHT capabilities with the station, once,
  * while it is still down.
  *
  * Only a second-generation image whose firmware chooses the rate and a
- * controller with its data ring offer them.  The firmware reorders the
+ * controller with its data ring offer them, and a two-image device whose
+ * firmware takes the host's rate table.  The firmware reorders the
  * frames of a receive block-ack session and tells how far each may be
  * released; receive sessions are offered only by an image whose session
  * command the driver encodes.  Every data frame's completion is reported
  * once (by its TX response, a block-ack notice or the watchdog) or left to
  * the end of its connection, so the common layer may hold the packets until
- * then and the network device tells TCP so.  A failure leaves the station
- * without them: it associates as before, with legacy rates.
+ * then and the network device tells TCP so.  A two-image device offers
+ * neither receive sessions nor completion reports yet, and its width is 80
+ * MHz.  A failure leaves the station without them: it associates as
+ * before, with legacy rates.
  */
 static void
 iwifi_pci_capabilities_register(
@@ -6512,20 +7244,33 @@ iwifi_pci_capabilities_register(
 	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_caps_input input;
 	struct wlan_radio_capabilities capabilities;
+	int split;
 	int result;
 
 	/* Nothing to do once registered, or without a station. */
 	if (controller->capabilities_registered || controller->station == NULL)
 		return;
 
-	/* Only the firmware's rate control and the data ring carry HT and VHT. */
-	if (controller->model->boot_flow != INTEL_WIFI_BOOT_UNIFIED_GEN3 ||
-	    !controller->ratefw_enabled ||
-	    !controller->data_ring_allocated) {
+	/*
+	 * Only the firmware's rate control and the data ring, or the host's
+	 * rate table of a two-image device, carry HT and VHT.
+	 */
+	split = controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT;
+	if (split) {
+		if (!controller->hostrate_enabled)
+			return;
+	} else if (controller->model->boot_flow !=
+			   INTEL_WIFI_BOOT_UNIFIED_GEN3 ||
+		   !controller->ratefw_enabled ||
+		   !controller->data_ring_allocated) {
 		return;
 	}
 
-	/* Describes the radio from the NVM, the adapter and the firmware. */
+	/*
+	 * Describes the radio from the NVM, the adapter and the firmware.  A
+	 * two-image device keeps its NVM with the coordinator, runs at 80 MHz
+	 * at most and keeps the rate to the host.
+	 */
 	kern_memset(&input, 0, sizeof(input));
 	input.nvm = &controller->runtime_start.nvm;
 	input.max_width_mhz = IWIFI_MAX_WIDTH_OTHER_MHZ;
@@ -6534,17 +7279,26 @@ iwifi_pci_capabilities_register(
 	input.firmware_rate_control = 1U;
 	input.firmware_reorder = 1U;
 	input.tx_done = 1U;
-
-	/*
-	 * Describes the HE capabilities when the NVM allows 802.11ax and the
-	 * regulatory domain does not forbid it.  A domain word that does not
-	 * apply (the regulatory domain is not the firmware's) forbids nothing.
-	 */
-	if (input.nvm->standard_11ax != 0U &&
-	    (controller->regulatory_capability_valid == 0U ||
-	     (controller->regulatory_capability &
-	      IWIFI_REGULATORY_11AX_FORBIDDEN) == 0U)) {
-		input.describe_he = 1U;
+	if (split) {
+		input.nvm = &controller->boot_split.nvm.nvm;
+		input.max_width_mhz = IWIFI_MAX_WIDTH_OTHER_MHZ;
+		input.firmware_rate_control = 0U;
+		input.firmware_reorder = 0U;
+		input.tx_done = 0U;
+		input.describe_he = 0U;
+	} else {
+		/*
+		 * Describes the HE capabilities when the NVM allows 802.11ax
+		 * and the regulatory domain does not forbid it.  A domain word
+		 * that does not apply (the regulatory domain is not the
+		 * firmware's) forbids nothing.
+		 */
+		if (input.nvm->standard_11ax != 0U &&
+		    (controller->regulatory_capability_valid == 0U ||
+		     (controller->regulatory_capability &
+		      IWIFI_REGULATORY_11AX_FORBIDDEN) == 0U)) {
+			input.describe_he = 1U;
+		}
 	}
 	kern_memset(&capabilities, 0, sizeof(capabilities));
 	result = drv_intel_wifi_caps_build(&input, &capabilities);
@@ -6557,7 +7311,8 @@ iwifi_pci_capabilities_register(
 
 	/* An image without the session command declines every session. */
 	api = iwifi_pci_running_api(controller);
-	if (api == NULL ||
+	if (split ||
+	    api == NULL ||
 	    api->rx_session_layout != INTEL_WIFI_BLOCKACK_SESSION_LAYOUT) {
 		capabilities.flags &= ~(WLAN_RADIO_CAP_RX_BA |
 					WLAN_RADIO_CAP_REORDER_FIRMWARE);
@@ -6834,7 +7589,9 @@ iwifi_radio_link_capabilities_set(
  * Describes the current connection's link for the association stage: the
  * channel's width and primary position, QoS and its EDCA, HT protection,
  * MIMO, the A-MPDU limits and, on a QoS link, the data queue's addresses.
- * Leaves *assoc_link zero when the connection agreed no link.
+ * A two-image device's data queue belongs to its transport, so its link
+ * names no queue.  Leaves *assoc_link zero when the connection agreed no
+ * link.
  */
 static int
 iwifi_pci_link_update(
@@ -6846,6 +7603,7 @@ iwifi_pci_link_update(
 	struct intel_wifi_assoc_edca *entry;
 	unsigned category;
 	int offset;
+	int split;
 	int result;
 
 	/* A connection without a link adds nothing. */
@@ -6923,7 +7681,8 @@ iwifi_pci_link_update(
 		return 0;
 
 	/* Refuses a QoS link without the ring its data needs. */
-	if (!controller->data_ring_allocated)
+	split = controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT;
+	if (!split && !controller->data_ring_allocated)
 		return EIO;
 
 	/*
@@ -6947,6 +7706,10 @@ iwifi_pci_link_update(
 		entry->ecw_max = edca->ecw_max;
 		entry->txop_32us = edca->txop_32us;
 	}
+
+	/* A two-image device's association stage starts the transport's queue. */
+	if (split)
+		return 0;
 
 	/* Builds the data queue's command, whose addresses the stage sends. */
 	result = drv_intel_wifi_tx_ring_queue_add_build(
@@ -7103,8 +7866,11 @@ iwifi_pci_assoc_exchange(
 		maximum = INTEL_WIFI_ASSOC_QUEUE_RESPONSE_SIZE;
 	} else if (command->response_kind ==
 		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED &&
-		   command->step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
-		   command->step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST) {
+		   ((command->step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
+		     command->step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST) ||
+		    command->step == INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN ||
+		    command->step ==
+			    INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE)) {
 		/* An older image's answer that is not read: at most 16 bytes. */
 		maximum = INTEL_WIFI_ASSOC_RESPONSE_MAX;
 	} else if (command->response_kind ==
@@ -7719,6 +8485,8 @@ iwifi_pci_connection_clear(
 						 controller->connection_generation);
 	}
 	controller->ratefw_generation = 0U;
+	controller->hostrate_generation = 0U;
+	iwifi_pci_hostrate_stop(controller);
 	controller->ratefw_logged_word = 0U;
 	controller->ratefw_log_ticks = 0U;
 	controller->ratefw_widened = 0U;
@@ -8503,6 +9271,29 @@ iwifi_pci_key_fail_closed(
 }
 
 /*
+ * Reports whether the device's transmit rings are watched by the time they
+ * stand still (the second-generation rings and a two-image device's
+ * transmit path) instead of by each frame's deadline: 1 when they are.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/
+ * iwl-config.h (IWL_DEF_WD_TIMEOUT, 2500 ms) for the time a queue may stand
+ * still.
+ */
+static int
+iwifi_pci_tx_watched(
+	const struct iwifi_pci_controller *controller)
+{
+	/* Both the unified second-generation flow and the two-image flow. */
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3 ||
+	    controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		return 1;
+	}
+
+	/* The other flows keep each frame's deadline. */
+	return 0;
+}
+
+/*
  * Queues one frame on a transmit ring under the caller's deadline: the
  * data ring of TID 0 for ring_index IWIFI_RING_DATA, else the ring of the
  * device's transmit path.
@@ -8557,13 +9348,14 @@ iwifi_pci_tx_submit(
 
 	/*
 	 * The caller's deadline only bounds the acceptance of the frame.  A
-	 * second-generation ring is watched from its last progress instead: a
-	 * frame keeps the watchdog time, which runs out only after the ring
-	 * has stood still that long (iwifi_pci_ring_timeout_check), and a
-	 * frame queued on an empty ring is the ring's progress.
+	 * watched ring (a second-generation ring, or a two-image device's
+	 * transmit path) is watched from its last progress instead: a frame
+	 * keeps the watchdog time, which runs out only after the ring has
+	 * stood still that long (iwifi_pci_ring_timeout_check), and a frame
+	 * queued on an empty ring is the ring's progress.
 	 */
 	ring_was_empty = 0;
-	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
+	if (iwifi_pci_tx_watched(controller)) {
 		timeout_us = IWIFI_TX_QUEUE_WATCHDOG_US;
 		if (ring_index == IWIFI_RING_DATA) {
 			pending = controller->data_ring.pending_count;
@@ -8925,8 +9717,10 @@ iwifi_pci_tx_dispatch(
 {
 	struct intel_wifi_tx_ring_retired retired;
 	struct intel_wifi_protocol_message tx_message;
+	struct intel_wifi_tx_legacy_response response;
 	struct intel_wifi_frame_ring *ring;
 	uint64_t connection_generation;
+	uint64_t statistics_generation;
 	uint64_t now_us;
 	uint64_t now_ticks;
 	uint32_t hardware_generation;
@@ -8935,6 +9729,7 @@ iwifi_pci_tx_dispatch(
 	unsigned ring_index;
 	unsigned count;
 	int clock_result;
+	int statistics;
 	int result;
 
 	/* Refuses missing arguments. */
@@ -8947,6 +9742,25 @@ iwifi_pci_tx_dispatch(
 	kern_memset(&retired, 0, sizeof(retired));
 	tx_message = *message;
 	tx_message.queue &= 0x7fU;
+
+	/*
+	 * Reads what a two-image device's response says of the rate before the
+	 * frame is reported: reporting releases the lifecycle lock and the
+	 * message may not outlive it.  A response that does not decode is not
+	 * counted.
+	 */
+	statistics = 0;
+	statistics_generation = 0U;
+	kern_memset(&response, 0, sizeof(response));
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT &&
+	    controller->hostrate_running) {
+		result = drv_intel_wifi_tx_legacy_response_decode(&tx_message,
+								  &response);
+		if (result == INTEL_WIFI_TX_OK || result == INTEL_WIFI_TX_FAILED) {
+			statistics = 1;
+			statistics_generation = controller->connection_generation;
+		}
+	}
 
 	/*
 	 * Picks the ring by the queue the response names (the 16-bit word at
@@ -9070,6 +9884,27 @@ iwifi_pci_tx_dispatch(
 	result = iwifi_pci_tx_report(controller, ring_index, &retired, result);
 	if (result != 0)
 		return result;
+
+	/*
+	 * Counts the frame for the host's rate control when the connection and
+	 * the rate control are still the ones the response was read for.  A
+	 * response of an older table, or of a frame that did not go from the
+	 * table, tells nothing of the rates and is not counted.
+	 */
+	if (statistics &&
+	    controller->hostrate_running &&
+	    controller->connection_generation == statistics_generation &&
+	    response.queue == INTEL_WIFI_GEN1_AGGREGATE_QUEUE &&
+	    response.rate_index_invalid == 0U) {
+		(void)drv_intel_wifi_ratectl_frame_result(
+			&controller->ratectl, response.table_color,
+			response.initial_rate, response.frame_retries,
+			response.acknowledged);
+	}
+
+	/* Advances the rate control with the clock read above. */
+	if (statistics && clock_result == 0)
+		iwifi_pci_hostrate_poll(controller, now_us / 1000U);
 
 	/*
 	 * A second-generation response also retires the frames up to the
@@ -9927,14 +10762,14 @@ iwifi_pci_ring_timeout_check(
 	}
 
 	/*
-	 * A second-generation ring times out only after it has stood still
-	 * for the watchdog time.  Its head was queued no later than the last
-	 * progress and keeps the watchdog time from then, so its deadline has
-	 * passed as well once this time has.
+	 * A watched ring times out only after it has stood still for the
+	 * watchdog time.  Its head was queued no later than the last progress
+	 * and keeps the watchdog time from then, so its deadline has passed
+	 * as well once this time has.
 	 */
 	watched = 0;
 	still_us = 0U;
-	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
+	if (iwifi_pci_tx_watched(controller)) {
 		/* A clock behind the last progress has not run the time out. */
 		progress_us = *iwifi_pci_ring_progress(controller, ring_index);
 		if (now_us < progress_us)
@@ -11795,6 +12630,10 @@ iwifi_net_poll_receive(
 			result = iwifi_pci_cmdq_expiry_check(controller);
 		if (result != 0)
 			fatal_error = result;
+
+		/* Advances the host's rate control of a healthy controller. */
+		if (fatal_error == 0)
+			iwifi_pci_hostrate_poll(controller, now / 1000U);
 	}
 
 #if CONFIG_INTEL_WIFI_TEST_NMI
@@ -12694,6 +13533,18 @@ iwifi_radio_association_set(
 			}
 
 			/*
+			 * A two-image device's data queue now builds aggregates
+			 * for a QoS link; the transport numbers the QoS data
+			 * of the connection from here.
+			 */
+			if (result == 0 && update.link.qos != 0U &&
+			    controller->model->boot_flow ==
+				    INTEL_WIFI_BOOT_SPLIT) {
+				result = iwifi_pci_data_queue_aggregate(
+					controller);
+			}
+
+			/*
 			 * Sets the multicast filter and the power configuration;
 			 * an older image's association stage already sent both.
 			 */
@@ -12738,6 +13589,13 @@ iwifi_radio_association_set(
 			if (result == 0 && !legacy)
 				iwifi_pci_ratefw_configure(controller, 0);
 
+			/*
+			 * Starts the host's rate control of an older image,
+			 * at 20 MHz until the keys are set.
+			 */
+			if (result == 0 && legacy)
+				iwifi_pci_hostrate_start(controller);
+
 			/* A failure fails the keys closed. */
 			if (result != 0) {
 				result = iwifi_pci_key_fail_closed(controller,
@@ -12756,6 +13614,42 @@ iwifi_radio_association_set(
 		return result;
 
 	/* Succeeded: the station is associated. */
+	return 0;
+}
+
+/*
+ * Turns the aggregation of a two-image device's data queue on in the
+ * transport once the association stage has set the firmware's queue up
+ * for it.  The queue is empty: no frame of the connection was queued yet.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_sta_alloc_queue, iwl_mvm_sta_tx_agg_oper): a data queue is
+ * set up as an aggregation queue from the start, and the driver numbers its
+ * QoS data for the connection's life.
+ */
+static int
+iwifi_pci_data_queue_aggregate(
+	struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_trans_gen1 *gen1;
+	int result;
+
+	/* Refuses a transport of another generation. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL)
+		return EIO;
+
+	/* Turns the aggregation on. */
+	result = drv_intel_wifi_trans_gen1_txq_aggregate(
+		gen1, INTEL_WIFI_GEN1_AGGREGATE_QUEUE, 1U, NULL);
+	if (result != INTEL_WIFI_TRANS_OK) {
+		kern_logf("intel-wifi: data queue aggregation failed "
+			  "result=%d\n",
+			  result);
+		return EIO;
+	}
+
+	/* Succeeded: the queue numbers the QoS data. */
 	return 0;
 }
 
@@ -12811,13 +13705,16 @@ iwifi_radio_frame_transmit(
 {
 	struct iwifi_pci_controller *controller;
 	struct intel_wifi_tx_request tx;
+	const struct wlan_link_capabilities *link;
 	unsigned ring_index;
+	int split;
 	int result;
 
 	/* Refuses a missing controller. */
 	controller = context;
 	if (controller == NULL)
 		return ENODEV;
+	split = controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT;
 
 	/*
 	 * Refuses a missing request, unset generation and cookie, an empty
@@ -12862,13 +13759,30 @@ iwifi_radio_frame_transmit(
 
 		/*
 		 * Leaves the rate of a data frame to the firmware once it has
-		 * accepted the connection's rate configuration.
+		 * accepted the connection's rate configuration; a two-image
+		 * device sends from the station's rate table once it has
+		 * accepted the host's table.
 		 */
 		tx.firmware_rate = 0U;
-		if (controller->ratefw_generation != 0U &&
-		    controller->ratefw_generation == request->generation) {
+		if (split) {
+			if (controller->hostrate_generation != 0U &&
+			    controller->hostrate_generation ==
+				    request->generation) {
+				tx.firmware_rate = 1U;
+			}
+		} else if (controller->ratefw_generation != 0U &&
+			   controller->ratefw_generation ==
+				   request->generation) {
 			tx.firmware_rate = 1U;
 		}
+
+		/*
+		 * A two-image device's transport keeps the data queue for the
+		 * QoS data of a QoS link.
+		 */
+		link = iwifi_pci_link(controller);
+		if (split && link != NULL && (link->flags & WLAN_LINK_QOS) != 0U)
+			tx.qos_link = 1U;
 
 		/* Translates the frame class; refuses any other. */
 		if (request->frame_class == WLAN_RADIO_FRAME_MANAGEMENT)
@@ -12922,14 +13836,15 @@ iwifi_radio_frame_transmit(
 			/*
 			 * Queues the frame: QoS data on the ring of its TID,
 			 * every other frame on the management ring.  Only TID
-			 * 0 has a queue.
+			 * 0 has a queue.  A two-image device has no data ring:
+			 * its transmit path takes the data queue's frames too.
 			 */
 			ring_index = IWIFI_RING_MANAGEMENT;
 			if (result == 0 && request->tid != WLAN_TID_NONE) {
-				if (request->tid == IWIFI_DATA_TID)
-					ring_index = IWIFI_RING_DATA;
-				else
+				if (request->tid != IWIFI_DATA_TID)
 					result = EINVAL;
+				else if (!split)
+					ring_index = IWIFI_RING_DATA;
 			}
 			if (result == 0) {
 				result = iwifi_pci_tx_submit(
@@ -13158,8 +14073,10 @@ iwifi_radio_key_install(
 		 * Lets the rate control use the link's width once the initial
 		 * pair is active.
 		 */
-		if (result == 0)
+		if (result == 0) {
 			iwifi_pci_ratefw_widen(controller);
+			iwifi_pci_hostrate_widen(controller);
+		}
 
 #if CONFIG_INTEL_WIFI_TEST_NMI
 		if (result == 0)
@@ -13522,8 +14439,10 @@ iwifi_radio_keys_activate(
 		iwifi_pci_scrub(old_group, sizeof(old_group));
 
 		/* Lets the rate control use the link's width once keys are set. */
-		if (result == 0)
+		if (result == 0) {
 			iwifi_pci_ratefw_widen(controller);
+			iwifi_pci_hostrate_widen(controller);
+		}
 
 #if CONFIG_INTEL_WIFI_TEST_NMI
 		if (result == 0)
