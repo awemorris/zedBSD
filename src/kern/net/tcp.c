@@ -7234,14 +7234,17 @@ tcp_sack_take_locked(
 	uint32_t right;
 	uint32_t low;
 	uint32_t high;
+	uint32_t edges[TCP_SACK_BLOCKS_MAX][2];
 	unsigned blocks;
 	unsigned index;
+	unsigned count;
 	unsigned sent;
 	unsigned position;
 	int newly;
 	int empty;
 	int below;
 	int above;
+	int held;
 	int starts_inside;
 	int ends_inside;
 	int resend_held;
@@ -7252,14 +7255,15 @@ tcp_sack_take_locked(
 	if (block == NULL)
 		return -1;
 
-	/* Each block marks the sent segments it holds whole. */
+	/* Reads and cuts the blocks first, so that the segments can then be taken in sequence order. */
 	low = endpoint->tcp.send_unacknowledged;
 	high = endpoint->tcp.send_max;
 	sent = tcp_sent_count_locked(endpoint);
 	newly = 0;
 	resend_held = 0;
 	latest = 0;
-	for (index = 0; index < blocks; index++) {
+	count = 0;
+	for (index = 0; index < blocks && count < TCP_SACK_BLOCKS_MAX; index++) {
 		left = wire_get32(block + 8U * index);
 		right = wire_get32(block + 4U + 8U * index);
 
@@ -7283,38 +7287,51 @@ tcp_sack_take_locked(
 		if (empty)
 			continue;
 
-		/* The segments within it. */
-		for (position = 0; position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+		/* Keeps the cut block. */
+		edges[count][0] = left;
+		edges[count][1] = right;
+		count++;
+	}
 
-			/* A segment already marked, or one that carries no data, is passed by. */
-			if (entry->sacked != 0 || entry->length == 0)
-				continue;
+	/*
+	 * The segments are taken from the lowest, whatever the order the
+	 * blocks came in, so that what RACK learns within one
+	 * acknowledgement is in ascending order of the segments' end
+	 * (RFC 8985 section 6.2, step 3).  Procedure referenced: Linux 7.2
+	 * net/ipv4/tcp_input.c (tcp_sacktag_write_queue, which sorts the
+	 * blocks and tags the write queue in sequence order).
+	 */
+	for (position = 0; count != 0 && position < sent; position++) {
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 
-			/* Only a segment that lies wholly within the block is held. */
-			starts_inside = tcp_sequence_at_or_before(left, entry->sequence);
-			if (!starts_inside)
-				continue;
+		/* A segment already marked, or one that carries no data, is passed by. */
+		if (entry->sacked != 0 || entry->length == 0)
+			continue;
 
-			/* The segment's end must not pass the block's right edge. */
-			ends_inside = tcp_sequence_at_or_before(entry->sequence + entry->length, right);
-			if (!ends_inside)
-				continue;
+		/* Only a segment that lies wholly within one block is held. */
+		held = 0;
+		for (index = 0; !held && index < count; index++) {
+			starts_inside = tcp_sequence_at_or_before(edges[index][0], entry->sequence);
+			ends_inside = tcp_sequence_at_or_before(entry->sequence + entry->length, edges[index][1]);
+			if (starts_inside && ends_inside)
+				held = 1;
+		}
+		if (!held)
+			continue;
 
-			/* Marks the segment as held by the peer, delivered for RACK and the rate estimation. */
-			entry->sacked = 1;
-			endpoint->tcp.sacked_bytes += entry->length;
-			newly++;
-			tcp_rack_note_delivered_locked(endpoint, entry);
-			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
+		/* Marks the segment as held by the peer, delivered for RACK and the rate estimation. */
+		entry->sacked = 1;
+		endpoint->tcp.sacked_bytes += entry->length;
+		newly++;
+		tcp_rack_note_delivered_locked(endpoint, entry);
+		tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
 
-			/* The latest resend the peer now reports held. */
-			if (entry->resent != 0 &&
-			    (!resend_held ||
-			     (int16_t)(entry->resend_order - latest) > 0)) {
-				latest = entry->resend_order;
-				resend_held = 1;
-			}
+		/* The latest resend the peer now reports held. */
+		if (entry->resent != 0 &&
+		    (!resend_held ||
+		     (int16_t)(entry->resend_order - latest) > 0)) {
+			latest = entry->resend_order;
+			resend_held = 1;
 		}
 	}
 
@@ -7370,9 +7387,18 @@ tcp_sack_clear_locked(
 		}
 	}
 
-	/* No SACKed bytes are left with the marks. */
-	if (sacked)
+	/*
+	 * No SACKed bytes are left with the marks, and RACK.fack, the
+	 * highest end delivered, no longer counts what those marks said was
+	 * delivered: it falls back to the acknowledgement (RFC 8985 section
+	 * 6.2, step 3, "newly acknowledged").  The times RACK kept stay.
+	 * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+	 * (tcp_highest_sack_reset).
+	 */
+	if (sacked) {
 		endpoint->tcp.sacked_bytes = 0;
+		endpoint->tcp.rack_fack = endpoint->tcp.send_unacknowledged;
+	}
 }
 
 /*
@@ -9403,12 +9429,21 @@ tcp_retire_acknowledged(
 		if (entry->retransmitted != 0)
 			karn = 1;
 
-		/* What RACK and the rate estimation learn from a segment delivered; a SACKed one was, and leaves the SACKed bytes. */
-		tcp_rack_note_delivered_locked(endpoint, entry);
-		if (entry->sacked == 0)
+		/*
+		 * What RACK and the rate estimation learn from a segment
+		 * delivered.  A SACKed one was counted when its block came, so
+		 * only a segment newly delivered here is noted: RACK's
+		 * reordering check sees what the acknowledgement newly
+		 * delivers (RFC 8985 section 6.2, step 3).  Procedure
+		 * referenced: Linux 7.2 net/ipv4/tcp_input.c
+		 * (tcp_clean_rtx_queue, which skips a segment already SACKed).
+		 */
+		if (entry->sacked == 0) {
+			tcp_rack_note_delivered_locked(endpoint, entry);
 			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
+		}
 
-		/* An entry already counted as selectively acknowledged leaves that count. */
+		/* A SACKed entry leaves the SACKed bytes. */
 		if (entry->sacked != 0 && endpoint->tcp.sacked_bytes >= entry->length)
 			endpoint->tcp.sacked_bytes -= entry->length;
 
