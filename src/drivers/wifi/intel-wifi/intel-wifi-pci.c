@@ -347,12 +347,15 @@ struct iwifi_pci_traffic_counts {
  * active, at most this many times per boot, to exercise the recovery.
  *
  * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-prph.h
- * (the upper-CPU doorbell to the interrupt-service register; bit 0 raises
- * the NMI) and iwl-io.c (iwl_force_nmi).
+ * (the upper-CPU doorbell to the interrupt-service register, whose bit 0
+ * raises the NMI; for the families before 9000, DEVICE_SET_NMI_REG and its
+ * driver bit DEVICE_SET_NMI_VAL_DRV) and iwl-io.c (iwl_force_nmi).
  */
 #define IWIFI_TEST_NMI_DELAY_MS 30000U
 #define IWIFI_TEST_NMI_LIMIT 12U
 #define IWIFI_FIRMWARE_DOORBELL_NMI (1U << 0)
+#define IWIFI_PRPH_LEGACY_SET_NMI 0xa01c30U
+#define IWIFI_LEGACY_SET_NMI_DRIVER (1U << 7)
 #endif
 
 /*
@@ -8669,16 +8672,22 @@ iwifi_pci_assoc_profile(
 	if (controller == NULL ||
 	    bss == NULL ||
 	    profile == NULL ||
-	    !controller->bss_published_initialized ||
-	    !controller->tx_ring_allocated ||
 	    connection_generation == 0U) {
 		return EINVAL;
 	}
 
-	/* Refuses a channel the scan does not cover. */
+	/* Refuses, and says why, a join without a published scan or a ring. */
 	present = iwifi_pci_scan_channel_present(controller, bss->channel);
-	if (!present)
+	if (!controller->bss_published_initialized ||
+	    !controller->tx_ring_allocated ||
+	    !present) {
+		kern_logf("intel-wifi: join refused: scan published=%u "
+			  "channel %u covered=%d ring=%u\n",
+			  (unsigned)controller->bss_published_initialized,
+			  (unsigned)bss->channel, present,
+			  (unsigned)controller->tx_ring_allocated);
 		return EINVAL;
+	}
 	kern_memset(&entry, 0, sizeof(entry));
 
 	/* Finds the BSS in the published scan. */
@@ -12827,13 +12836,17 @@ iwifi_pci_test_nmi_arm(
 }
 
 /*
- * Forces a firmware NMI once the armed time has come: rings the NMI bit of
- * the upper-CPU doorbell while the device is held awake.
+ * Forces a firmware NMI once the armed time has come while the device is
+ * held awake: a two-image device (the families before 9000) sets the
+ * driver bit of its NMI register, the others ring the NMI bit of the
+ * upper-CPU doorbell.
  */
 static void
 iwifi_pci_test_nmi_check(
 	struct iwifi_pci_controller *controller)
 {
+	uint32_t address;
+	uint32_t value;
 	int result;
 	int release_result;
 
@@ -12843,16 +12856,22 @@ iwifi_pci_test_nmi_check(
 		return;
 	}
 
+	/* Picks the device's NMI register and bit. */
+	address = controller->mmio.profile.upper_cpu_prph_base +
+		  IWIFI_PRPH_FIRMWARE_DOORBELL;
+	value = IWIFI_FIRMWARE_DOORBELL_NMI;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
+		address = IWIFI_PRPH_LEGACY_SET_NMI;
+		value = IWIFI_LEGACY_SET_NMI_DRIVER;
+	}
+
 	/* Fires only once per arming. */
 	controller->test_nmi_deadline = 0U;
 	controller->test_nmi_count++;
 	result = drv_intel_wifi_mmio_wake_hold(&controller->mmio);
 	if (result == INTEL_WIFI_MMIO_OK) {
-		result = drv_intel_wifi_mmio_prph_write32(
-			&controller->mmio,
-			controller->mmio.profile.upper_cpu_prph_base +
-				IWIFI_PRPH_FIRMWARE_DOORBELL,
-			IWIFI_FIRMWARE_DOORBELL_NMI);
+		result = drv_intel_wifi_mmio_prph_write32(&controller->mmio,
+							  address, value);
 		release_result =
 			drv_intel_wifi_mmio_wake_release(&controller->mmio);
 		if (result == INTEL_WIFI_MMIO_OK)
