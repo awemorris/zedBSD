@@ -1073,6 +1073,50 @@ test_to_float_text(void)
 	expect_function_with("narrow to double", narrow_ir, "f", LEVEL_686, 0, narrow_expected);
 }
 
+/* Checks conversions of constants: an integer constant is written to the slot as it is, a narrow one extended from its width by the signedness of the conversion, and a 64-bit one in its two words. */
+static void
+test_constant_to_float_text(void)
+{
+	static const char *const ir[] = {
+		"func $f global () -> f64 {",
+		"b0:",
+		"  v1 = sitofp.f64.i32 -2",
+		"  v2 = uitofp.f64.i32 -2",
+		"  v3 = sitofp.f64.i16 -2",
+		"  v4 = uitofp.f64.i8 -2",
+		"  v5 = sitofp.f64.i64 -4294967297",
+		"  ret v5",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: JMP b1",
+		"1: MOV [s5+0].4, $-2",
+		"1: FILD [s5+0].4, $4",
+		"1: FSTP [s0+0].8, $8",
+		"1: MOV [s6+0].4, $-2",
+		"1: MOV [s6+4].4, $0",
+		"1: FILD [s6+0].8, $8",
+		"1: FSTP [s1+0].8, $8",
+		"1: MOV [s7+0].4, $-2",
+		"1: FILD [s7+0].4, $4",
+		"1: FSTP [s2+0].8, $8",
+		"1: MOV [s8+0].4, $254",
+		"1: MOV [s8+4].4, $0",
+		"1: FILD [s8+0].8, $8",
+		"1: FSTP [s3+0].8, $8",
+		"1: MOV [s9+0].4, $-1",
+		"1: MOV [s9+4].4, $-2",
+		"1: FILD [s9+0].8, $8",
+		"1: FSTP [s4+0].8, $8",
+		"1: FLD [s4+0].8, $8",
+		"1: RET mask=0",
+		NULL
+	};
+
+	expect_function_with("constants to double", ir, "f", LEVEL_686, 0, expected);
+}
+
 /* Checks floating to integer conversions: the control word is saved, set to round toward zero for the one store and restored; a signed result of up to 32 bits is stored as 32 bits, an unsigned one and a 64-bit one as 64 bits. */
 static void
 test_to_integer_text(void)
@@ -2572,6 +2616,82 @@ test_semantic_conversions(void)
 	run_specs_at_two_levels(specs, sizeof(specs) / sizeof(specs[0]));
 }
 
+/* Checks conversion semantics of integer constants: a function with no parameter converts a constant, at every width and signedness, against what C computes. */
+static void
+test_semantic_constants(void)
+{
+	static const unsigned widths[3] = { 8, 16, 32 };
+	char text[6][96];
+	const char *lines[8];
+	struct sem_spec spec;
+	struct fixture fx;
+	struct machine machine;
+	unsigned kind_number;
+	unsigned bits_number;
+	unsigned width;
+	unsigned integer_number;
+	unsigned bits;
+	int is_signed;
+
+	for (kind_number = 0;
+	     kind_number < 2;
+	     kind_number++) {
+		is_signed = (kind_number == 0);
+		for (bits_number = 0;
+		     bits_number < 4;
+		     bits_number++) {
+			bits = 64;
+			if (bits_number < 3)
+				bits = widths[bits_number];
+
+			/* No instruction loads an unsigned 64-bit constant. */
+			if (!is_signed && bits == 64)
+				continue;
+
+			for (width = 4;
+			     width <= 8;
+			     width += 4) {
+				spec.kind = SEM_UITOFP;
+				spec.name = "uitofp";
+				if (is_signed) {
+					spec.kind = SEM_SITOFP;
+					spec.name = "sitofp";
+				}
+
+				spec.width = width;
+				spec.bits = bits;
+				for (integer_number = 0;
+				     integer_number < SAMPLE_INTEGERS;
+				     integer_number++) {
+					sprintf(text[0], "func $f global () -> %s {", float_type_name(width));
+					sprintf(text[1], "b0:");
+					sprintf(text[2], "  v1 = %s.%s.i%u %ld", spec.name, float_type_name(width), bits, (long)(int64_t)integer_of_sample(&sample_integers[integer_number], bits, 1));
+					sprintf(text[3], "  ret v1");
+					sprintf(text[4], "}");
+					lines[0] = text[0];
+					lines[1] = text[1];
+					lines[2] = text[2];
+					lines[3] = text[3];
+					lines[4] = text[4];
+					lines[5] = NULL;
+					fixture_parse(&fx, lines, LEVEL_686);
+					if (fx.parsed)
+						fixture_lower(&fx, "f");
+
+					if (fx.lowered) {
+						semantic_functions++;
+						machine_run(&machine, &fx.func, NULL, 0);
+						semantic_runs++;
+						check_run(&spec, "686", &machine, 0, 0, &sample_integers[integer_number], "constant");
+					}
+
+					fixture_close(&fx);
+				}
+			}
+		}
+	}
+}
+
 /* Runs the negation of software floating point on the operands: the answer is the operand with its sign bit flipped, in eax for a float and in edx:eax for a double. */
 static void
 test_semantic_soft_negation(void)
@@ -2829,6 +2949,7 @@ main(void)
 	test_compare_value_text();
 	test_compare_branch_text();
 	test_to_float_text();
+	test_constant_to_float_text();
 	test_to_integer_text();
 	test_float_width_text();
 	test_soft_negation_text();
@@ -2836,6 +2957,7 @@ main(void)
 	test_semantic_arithmetic();
 	test_semantic_compare();
 	test_semantic_conversions();
+	test_semantic_constants();
 	test_semantic_soft_negation();
 	test_soft_float_has_no_x87();
 	test_allocation();

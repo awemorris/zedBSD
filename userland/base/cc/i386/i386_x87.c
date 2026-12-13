@@ -60,7 +60,7 @@ static void i386_x87_emit1(struct i386_isel *isel, uint32_t opcode, struct cg_op
 static void i386_x87_emit2(struct i386_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second);
 static void i386_x87_emit3(struct i386_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second, struct cg_operand third);
 static int64_t i386_x87_sign_extend(uint64_t value, unsigned size);
-static int64_t i386_x87_word(uint64_t bits, unsigned size, unsigned word);
+static int64_t i386_x87_word(uint64_t bits, unsigned word);
 static struct cg_operand i386_x87_slot(const struct i386_isel *isel, ir_vreg vreg, unsigned size);
 static struct cg_operand i386_x87_memory(struct i386_isel *isel, const struct ir_operand *operand, enum ir_type type);
 static struct cg_operand i386_x87_integer_word(struct i386_isel *isel, const struct ir_operand *operand, enum ir_type type, unsigned word, int is_signed);
@@ -289,16 +289,13 @@ i386_soft_fneg(
 	cg_reg source_register;
 	cg_reg result_register;
 
+	/* The IR holds no floating constant as an operand; a constant is made by an instruction of its own. */
+	if (inst->a[0].kind != IR_OPD_VREG)
+		zc_internal_error(__FILE__, __LINE__, "floating operand that is not a register");
+
 	/* A binary32 value is one register. */
 	if (inst->type == IR_F32) {
 		result_register = isel->vreg_map[inst->result];
-
-		/* A constant is negated here and moved in. */
-		if (inst->a[0].kind == IR_OPD_IMM) {
-			i386_x87_emit2(isel, I386_MOV, cg_opd_reg(result_register, 4), cg_opd_imm(i386_x87_sign_extend(inst->a[0].u.imm ^ 0x80000000UL, 4), 4));
-			return;
-		}
-
 		source_register = isel->vreg_map[inst->a[0].u.vreg];
 		if (source_register != result_register)
 			i386_x87_emit2(isel, I386_MOV, cg_opd_reg(result_register, 4), cg_opd_reg(source_register, 4));
@@ -309,12 +306,6 @@ i386_soft_fneg(
 
 	/* A binary64 value is a pair: the low word is copied and the sign is in the high one. */
 	result = cg_pair_of(&isel->pairs, inst->result);
-	if (inst->a[0].kind == IR_OPD_IMM) {
-		i386_x87_emit2(isel, I386_MOV, cg_opd_reg(result.low, 4), cg_opd_imm(i386_x87_word(inst->a[0].u.imm, 8, 0), 4));
-		i386_x87_emit2(isel, I386_MOV, cg_opd_reg(result.high, 4), cg_opd_imm(i386_x87_sign_extend((inst->a[0].u.imm >> 32) ^ 0x80000000UL, 4), 4));
-		return;
-	}
-
 	source = cg_pair_of(&isel->pairs, inst->a[0].u.vreg);
 	if (source.low != result.low)
 		i386_x87_emit2(isel, I386_MOV, cg_opd_reg(result.low, 4), cg_opd_reg(source.low, 4));
@@ -406,7 +397,7 @@ i386_x87_emit3(
 	inst->op[2] = third;
 }
 
-/* Extends the low size bytes of value to a signed 64-bit value. */
+/* Extends the low size bytes (1, 2 or 4) of value to a signed 64-bit value. */
 static int64_t
 i386_x87_sign_extend(
 	uint64_t value,
@@ -415,10 +406,6 @@ i386_x87_sign_extend(
 	uint64_t mask;
 	uint64_t sign;
 	unsigned bits;
-
-	/* A full-width value is its own signed form. */
-	if (size >= 8)
-		return (int64_t)value;
 
 	/* Keeps the low bits and extends the top one of them. */
 	bits = size * 8;
@@ -432,17 +419,12 @@ i386_x87_sign_extend(
 	return (int64_t)value;
 }
 
-/* Returns word number word (0 is the low one) of a constant of size bytes as a signed 32-bit value. */
+/* Returns word number word (0 is the low one) of a 64-bit constant as a signed 32-bit value. */
 static int64_t
 i386_x87_word(
 	uint64_t bits,
-	unsigned size,
 	unsigned word)
 {
-	/* A value that fits one word is its sign extension. */
-	if (size < 8)
-		return i386_x87_sign_extend(bits, size);
-
 	/* The two halves of a 64-bit value are the two words. */
 	if (word == 0)
 		return i386_x87_sign_extend(bits & 0xffffffffU, 4);
@@ -464,42 +446,18 @@ i386_x87_slot(
 	return cg_opd_slot((uint32_t)isel->fp_slot[vreg], 0, size);
 }
 
-/*
- * Returns the memory a floating operand is read from by an x87 instruction:
- * the slot of its register, or for a constant a slot of its own that the
- * constant is moved into.
- */
+/* Returns the slot of the register a floating operand is, which the instructions of the x87 read in the width of its type. */
 static struct cg_operand
 i386_x87_memory(
 	struct i386_isel *isel,
 	const struct ir_operand *operand,
 	enum ir_type type)
 {
-	struct cg_operand memory;
-	uint32_t slot;
-	unsigned size;
-	unsigned word;
+	/* The IR holds no floating constant as an operand; a constant is made by an instruction of its own. */
+	if (operand->kind != IR_OPD_VREG)
+		zc_internal_error(__FILE__, __LINE__, "floating operand that is not a register");
 
-	size = ir_type_size(type);
-
-	/* A register is in its slot. */
-	if (operand->kind == IR_OPD_VREG)
-		return i386_x87_slot(isel, operand->u.vreg, size);
-
-	/* Anything else must be a constant: the instructions load only from memory. */
-	if (operand->kind != IR_OPD_IMM)
-		zc_internal_error(__FILE__, __LINE__, "floating operand that is neither a register nor a constant");
-
-	slot = cg_slot_new(isel->out, 8, I386_WORD);
-	for (word = 0;
-	     word * 4 < size;
-	     word++)
-		i386_x87_emit2(isel, I386_MOV, cg_opd_slot(slot, 4 * (int64_t)word, 4), cg_opd_imm(i386_x87_word(operand->u.imm, size, word), 4));
-
-	memory = cg_opd_slot(slot, 0, size);
-
-	/* Succeeded: the slot that holds the constant. */
-	return memory;
+	return i386_x87_slot(isel, operand->u.vreg, ir_type_size(type));
 }
 
 /*
@@ -523,7 +481,7 @@ i386_x87_integer_word(
 
 	/* A constant of 64 bits is cut in words. */
 	if (operand->kind == IR_OPD_IMM && size == 8)
-		return cg_opd_imm(i386_x87_word(operand->u.imm, 8, word), 4);
+		return cg_opd_imm(i386_x87_word(operand->u.imm, word), 4);
 
 	/* A narrower constant is extended from its width: by its sign for a signed value, by zeros for an unsigned one. */
 	if (operand->kind == IR_OPD_IMM) {
