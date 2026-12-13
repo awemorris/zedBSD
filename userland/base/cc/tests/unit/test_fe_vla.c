@@ -157,6 +157,7 @@ find_local(
 	if (block == NULL || block->scope == NULL)
 		return NULL;
 
+	/* Looks at the symbols in the order they were declared. */
 	for (index = 0; index < block->scope->count; index++) {
 		if (strcmp(block->scope->symbols[index]->name, name) == 0)
 			return block->scope->symbols[index];
@@ -176,6 +177,7 @@ find_item(
 {
 	unsigned index;
 
+	/* Looks at the items in the order they were written. */
 	for (index = 0; index < block->item_count; index++) {
 		if (block->items[index]->kind != kind)
 			continue;
@@ -206,6 +208,7 @@ find_label(
 	if (stmt->kind == FE_S_LABEL && strcmp(stmt->label->name, name) == 0)
 		return stmt;
 
+	/* Looks inside the statements of a block. */
 	for (index = 0; index < stmt->item_count; index++) {
 		found = find_label(stmt->items[index], name);
 		if (found != NULL)
@@ -243,6 +246,7 @@ find_goto_counted(
 		(*seen)++;
 	}
 
+	/* Looks inside the statements of a block, in source order. */
 	for (index = 0; index < stmt->item_count; index++) {
 		found = find_goto_counted(stmt->items[index], name, nth, seen);
 		if (found != NULL)

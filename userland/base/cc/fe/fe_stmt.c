@@ -1888,6 +1888,7 @@ check_goto_scopes(
 	const struct fe_vla_scope *scope;
 	unsigned index;
 
+	/* A statement that is not there has nothing to check. */
 	if (stmt == NULL)
 		return;
 
@@ -1895,9 +1896,12 @@ check_goto_scopes(
 	if (stmt->kind == FE_S_GOTO && stmt->label != NULL && stmt->label->label_defined != 0) {
 		label_scope = stmt->label->vla_scope;
 		scope = stmt->vla_scope;
+
+		/* Walks up from the goto's scope until the label's scope, or the outermost, is reached. */
 		while (scope != NULL && scope != label_scope)
 			scope = scope->parent;
 
+		/* Not reaching it means the label is inside a scope the goto is not in. */
 		if (scope != label_scope)
 			zc_error(ctx->diag, &stmt->loc, "jump into the scope of a variable length array");
 	}

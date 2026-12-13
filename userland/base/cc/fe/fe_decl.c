@@ -3602,7 +3602,6 @@ parse_vla_suffix(
 	unsigned quals;
 	unsigned qualifier;
 	enum fe_keyword keyword;
-	int from_system;
 	int has_static;
 	int is_close;
 	int is_star;
@@ -3619,7 +3618,6 @@ parse_vla_suffix(
 			break;
 
 		keyword = token->keyword;
-		from_system = token->from_system_header;
 		qualifier = 0;
 		if (keyword == FE_KW_CONST || keyword == FE_KW_CONST_ALT)
 			qualifier = FE_QUAL_CONST;
@@ -3646,9 +3644,6 @@ parse_vla_suffix(
 		/* A word that is neither ends the list. */
 		if (qualifier == 0)
 			break;
-
-		if (keyword == FE_KW_RESTRICT)
-			fe_extension(ctx, &token->loc, from_system, FE_EXT_RESTRICT, token->spelling);
 
 		quals |= qualifier;
 		fe_advance(&ctx->lexer);
