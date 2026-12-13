@@ -491,6 +491,18 @@ test_leaf_with_slot(void)
 		"0: BLR $1",
 		NULL
 	};
+	static const char *const expected_byte[] = {
+		"0: STU [%r1-32].4, %r1.4",
+		"0: LOAD %r3.4, [%r1+16].1",
+		"0: ADDI %r1.4, %r1.4, $32",
+		"0: BLR $1",
+		NULL
+	};
+	static const char *const expected_empty[] = {
+		"0: LI %r3.4, $1",
+		"0: BLR $1",
+		NULL
+	};
 	struct frame_fixture fx;
 	struct cg_block *block;
 	uint32_t slot;
@@ -502,6 +514,23 @@ test_leaf_with_slot(void)
 	add(block, PPC_LOAD, rw(PPC_R3), slot_at(slot, 0, 4), cg_opd_none());
 	add_return(block);
 	expect_frame("leaf with slot", &fx, expected);
+	fixture_close(&fx);
+
+	/* A slot of one byte makes a frame; a slot of size zero (nothing in it) does not. */
+	fixture_open(&fx);
+	slot = cg_slot_new(&fx.func, 1, 1);
+	block = cg_block_at(&fx.func, 0);
+	add(block, PPC_LOAD, rw(PPC_R3), slot_at(slot, 0, 1), cg_opd_none());
+	add_return(block);
+	expect_frame("leaf with a byte", &fx, expected_byte);
+	fixture_close(&fx);
+
+	fixture_open(&fx);
+	cg_slot_new(&fx.func, 0, 8);
+	block = cg_block_at(&fx.func, 0);
+	add(block, PPC_LI, rw(PPC_R3), imm(1), cg_opd_none());
+	add_return(block);
+	expect_frame("leaf with an empty slot", &fx, expected_empty);
 	fixture_close(&fx);
 }
 
@@ -700,6 +729,18 @@ test_callee_saved(void)
 		"0: BLR $1",
 		NULL
 	};
+	static const char *const expected_index[] = {
+		"0: STU [%r1-32].4, %r1.4",
+		"0: STFD [%r1+16].8, %f31.8",
+		"0: STORE [%r1+24].4, %r17.4",
+		"0: LOAD %r4.4, [%r5+0].4",
+		"0: FMR %f31.8, %f1.8",
+		"0: LFD %f31.8, [%r1+16].8",
+		"0: LOAD %r17.4, [%r1+24].4",
+		"0: ADDI %r1.4, %r1.4, $32",
+		"0: BLR $1",
+		NULL
+	};
 	struct frame_fixture fx;
 	struct cg_block *block;
 
@@ -719,6 +760,15 @@ test_callee_saved(void)
 	add(block, PPC_LOAD, rw(PPC_R4), at(PPC_R16, 8, 4), cg_opd_none());
 	add_return(block);
 	expect_frame("named registers", &fx, expected_named);
+	fixture_close(&fx);
+
+	/* The index of an address and the last floating register count too: r17 as an index, f31 as a value; f31 at 16, r17 at 24, the end 28, so the frame is 32. */
+	fixture_open(&fx);
+	block = cg_block_at(&fx.func, 0);
+	add(block, PPC_LOAD, rw(PPC_R4), cg_opd_mem(PPC_R5, PPC_R17, 1, 0, 4), cg_opd_none());
+	add(block, PPC_FMR, rs(PPC_F31, 8), rs(PPC_F1, 8), cg_opd_none());
+	add_return(block);
+	expect_frame("named index and f31", &fx, expected_index);
 	fixture_close(&fx);
 }
 
@@ -855,6 +905,14 @@ test_frame_pointer(void)
 	add(block, PPC_STORE, slot_at(slot, 0, 4), rw(PPC_R3), cg_opd_none());
 	add_return(block);
 	expect_frame("frame pointer", &fx, expected);
+	fixture_close(&fx);
+
+	/* An instruction that takes the block of an allocation is enough, without the function's flag: the frame is the same as the leaf below. */
+	fixture_open(&fx);
+	block = cg_block_at(&fx.func, 0);
+	add(block, PPC_ALLOCA_ADDR, rw(PPC_R3), cg_opd_none(), cg_opd_none());
+	add_return(block);
+	expect_frame("allocation without the flag", &fx, expected_leaf);
 	fixture_close(&fx);
 
 	/* A leaf with a dynamic allocation: only r31 is saved, there is no link register save, and the allocation starts above the 16-byte header area. */
@@ -1819,6 +1877,56 @@ test_alloca_text(void)
 		"1: BLR $1",
 		NULL
 	};
+	static const char *const sixteen_ir =
+		"func $f global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = alloca 40 align 16\n"
+		"  ret v1\n"
+		"}\n";
+	static const char *const sixteen_expected[] = {
+		"0: B b1",
+		"1: LI v1.4, $48",
+		"1: LOAD v2.4, [%r1+0].4",
+		"1: SUBF %r1.4, v1.4, %r1.4",
+		"1: STORE [%r1+0].4, v2.4",
+		"1: ALLOCA_ADDR v0.4",
+		"1: MR %r3.4, v0.4",
+		"1: BLR $1",
+		NULL
+	};
+	static const char *const variable_aligned_ir =
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = alloca v1 align 32\n"
+		"  ret v2\n"
+		"}\n";
+	static const char *const variable_aligned_expected[] = {
+		"0: MR v0.4, %r3.4",
+		"0: B b1",
+		"1: ADDI v2.4, v0.4, $47",
+		"1: RLWINM v2.4, v2.4, $0, $27",
+		"1: LOAD v3.4, [%r1+0].4",
+		"1: SUBF %r1.4, v2.4, %r1.4",
+		"1: STORE [%r1+0].4, v3.4",
+		"1: ALLOCA_ADDR v1.4",
+		"1: ADDI v1.4, v1.4, $31",
+		"1: RLWINM v1.4, v1.4, $0, $26",
+		"1: MR %r3.4, v1.4",
+		"1: BLR $1",
+		NULL
+	};
+	static const char *const save_only_ir =
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = stacksave\n"
+		"  ret v1\n"
+		"}\n";
+	static const char *const restore_only_ir =
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  stackrestore v1\n"
+		"  ret v1\n"
+		"}\n";
 	struct pipeline p;
 
 	/* A constant size 40 is rounded to 48 at once; the block is above the outgoing area, which the frame layout adds. */
@@ -1841,6 +1949,28 @@ test_alloca_text(void)
 
 	pipeline_close(&p);
 
+	/* An alignment of 16 is the stack's own: no extra bytes and no rounding of the address. */
+	if (pipeline_open(&p, sixteen_ir, 0) == 0)
+		compare_function("alloca 16", &p.func, sixteen_expected);
+
+	pipeline_close(&p);
+
+	/* An alignment of 32 with a size in a register: 15 + 32 added to the size, 31 added to the address, whose low 5 bits are cleared (bits 0 to 26 kept). */
+	if (pipeline_open(&p, variable_aligned_ir, 0) == 0)
+		compare_function("alloca variable aligned", &p.func, variable_aligned_expected);
+
+	pipeline_close(&p);
+
+	/* The save and the restore alone each make the function address its frame from r31, since r1 may change under it. */
+	if (pipeline_open(&p, save_only_ir, 0) == 0)
+		CHECK_I64(p.func.needs_frame_pointer, 1);
+
+	pipeline_close(&p);
+	if (pipeline_open(&p, restore_only_ir, 0) == 0)
+		CHECK_I64(p.func.needs_frame_pointer, 1);
+
+	pipeline_close(&p);
+
 	/* The saved position is r1 and the restore puts it back. */
 	if (pipeline_open(&p, stack_ir, 0) == 0)
 		compare_function("stacksave", &p.func, stack_expected);
@@ -1848,11 +1978,87 @@ test_alloca_text(void)
 	pipeline_close(&p);
 }
 
-/* Builds the IR of a function of count word parameters that allocates, calls another function with the first ten and returns the sum of everything. */
+/* Returns the packed operand of the first call of a machine function, or -1. */
+static int64_t
+first_call_packed(
+	const struct cg_func *func)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode == PPC_BL)
+				return inst->op[1].u.imm;
+
+			if (inst->opcode == PPC_BCTRL)
+				return inst->op[0].u.imm;
+		}
+	}
+
+	return -1;
+}
+
+/* Checks the packed operand of a call: the argument registers, the floating registers and, from bit 8, the bytes of the parameter area. */
+static void
+test_call_packed(void)
+{
+	static const char *const words_ir =
+		"declare func $g\n"
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = call.i32 $g(i32 v1, i32 v1, i32 v1, i32 v1, i32 v1, i32 v1, i32 v1, i32 v1, i32 v1, i32 v1, i32 v1)\n"
+		"  ret v2\n"
+		"}\n";
+	static const char *const mixed_ir =
+		"declare func $g\n"
+		"func $f global (f64 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = call.i32 $g(f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, f64 v1, i32 3)\n"
+		"  ret v2\n"
+		"}\n";
+	static const char *const none_ir =
+		"declare func $g\n"
+		"func $f global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = call.i32 $g()\n"
+		"  ret v1\n"
+		"}\n";
+	struct pipeline p;
+
+	/* Eleven words: eight in registers (gpr 8) and three on the stack, 12 bytes. */
+	if (pipeline_open(&p, words_ir, 0) == 0)
+		CHECK_I64(first_call_packed(&p.func), 8 + (12 << 8));
+
+	pipeline_close(&p);
+
+	/* Nine doubles and a word: eight doubles in f1 to f8 (fpr 8), the ninth double 8 bytes on the stack, the word in r3 (gpr 1). */
+	if (pipeline_open(&p, mixed_ir, 0) == 0)
+		CHECK_I64(first_call_packed(&p.func), 1 + (8 << 4) + (8 << 8));
+
+	pipeline_close(&p);
+
+	/* No arguments: nothing. */
+	if (pipeline_open(&p, none_ir, 0) == 0)
+		CHECK_I64(first_call_packed(&p.func), 0);
+
+	pipeline_close(&p);
+}
+
+/* Builds the IR of a function of count word parameters that allocates, calls another function with the first passed of them and returns the sum of everything. */
 static void
 build_words_ir(
 	struct zc_buf *out,
-	unsigned count)
+	unsigned count,
+	unsigned passed)
 {
 	unsigned number;
 	unsigned next;
@@ -1873,7 +2079,7 @@ build_words_ir(
 	zc_buf_printf(out, "  store.i32 [v%u+4], v%u align 4\n", next, count);
 	zc_buf_printf(out, "  v%u = call.i32 $g(", next + 1);
 	for (number = 1;
-	     number <= 10;
+	     number <= passed;
 	     number++)
 		zc_buf_printf(out, "%si32 v%u", number == 1 ? "" : ", ", number);
 
@@ -1925,6 +2131,7 @@ static void
 run_words(
 	const char *name,
 	unsigned count,
+	unsigned passed,
 	int expect_spills)
 {
 	struct pipeline p;
@@ -1940,7 +2147,7 @@ run_words(
 	int has_spill;
 
 	zc_buf_init(&text);
-	build_words_ir(&text, count);
+	build_words_ir(&text, count, passed);
 	zc_buf_putc(&text, 0);
 	failures_before = check_failures;
 	if (pipeline_open(&p, (const char *)text.data, 1) != 0) {
@@ -1974,9 +2181,9 @@ run_words(
 		set_word_arguments(&m, words, count);
 		memcpy(initial, m.memory, MEMORY_SIZE);
 		start = m;
-		m.expected_words = 10;
+		m.expected_words = passed;
 		for (number = 0;
-		     number < 10;
+		     number < passed;
 		     number++)
 			m.expected[number] = words[number];
 
@@ -2003,15 +2210,18 @@ run_words(
 static void
 test_words_after_alloca(void)
 {
-	/* 14 parameters: 8 in registers, 6 on the stack. */
-	run_words("14 words", 14, 0);
+	/* 14 parameters: 8 in registers, 6 on the stack, all passed on: an outgoing area of 24 bytes. */
+	run_words("14 words", 14, 14, 0);
 
 	/* 12 and 10: a call whose last arguments are on the stack, and one that fits the registers and 2 stack words. */
-	run_words("12 words", 12, 0);
-	run_words("10 words", 10, 0);
+	run_words("12 words", 12, 12, 0);
+	run_words("10 words", 10, 10, 0);
 
-	/* 44 parameters live across the call: more than the registers that survive it, so some are spilled. */
-	run_words("44 words", 44, 1);
+	/* Only the registers are passed on: no outgoing area at all. */
+	run_words("10 words, 8 passed", 10, 8, 0);
+
+	/* 44 parameters live across the call: more than the registers that survive it, so some are spilled; 20 are passed on, 48 bytes of them on the stack. */
+	run_words("44 words", 44, 20, 1);
 }
 
 /* Builds the IR of a variable argument function that moves the stack (with a save and a restore when restore is set), calls another, then fetches count word arguments and returns the sum with the result of the call. */
@@ -2019,14 +2229,21 @@ static void
 build_variadic_ir(
 	struct zc_buf *out,
 	unsigned count,
+	unsigned named,
 	int restore)
 {
 	unsigned number;
 	unsigned next;
 	unsigned sum;
 
-	zc_buf_puts(out, "declare func $g\nfunc $f global (i32 v1, ...) -> i32 {\n  slot s0 size 12 align 4 taken\nb0:\n  v2 = slotaddr s0\n");
-	next = 3;
+	zc_buf_puts(out, "declare func $g\nfunc $f global (");
+	for (number = 1;
+	     number <= named;
+	     number++)
+		zc_buf_printf(out, "i32 v%u, ", number);
+
+	zc_buf_printf(out, "...) -> i32 {\n  slot s0 size 12 align 4 taken\nb0:\n  v%u = slotaddr s0\n", named + 1);
+	next = named + 2;
 	if (restore) {
 		zc_buf_printf(out, "  v%u = stacksave\n", next);
 		zc_buf_printf(out, "  v%u = alloca 100 align 4\n", next + 1);
@@ -2038,13 +2255,13 @@ build_variadic_ir(
 	zc_buf_printf(out, "  v%u = alloca 24 align 16\n", next);
 	zc_buf_printf(out, "  store.i32 [v%u+0], v1 align 4\n", next);
 	zc_buf_printf(out, "  v%u = call.i32 $g()\n", next + 1);
-	zc_buf_puts(out, "  vastart [v2]\n");
+	zc_buf_printf(out, "  vastart [v%u]\n", named + 1);
 	sum = next + 1;
 	next += 2;
 	for (number = 0;
 	     number < count;
 	     number++) {
-		zc_buf_printf(out, "  v%u = vaarg.i32 [v2]\n", next);
+		zc_buf_printf(out, "  v%u = vaarg.i32 [v%u]\n", next, named + 1);
 		zc_buf_printf(out, "  v%u = add.i32 v%u, v%u\n", next + 1, sum, next);
 		sum = next + 1;
 		next += 2;
@@ -2058,6 +2275,7 @@ static void
 run_variadic(
 	const char *name,
 	unsigned count,
+	unsigned named,
 	int restore)
 {
 	struct pipeline p;
@@ -2071,7 +2289,7 @@ run_variadic(
 	unsigned long failures_before;
 
 	zc_buf_init(&text);
-	build_variadic_ir(&text, count, restore);
+	build_variadic_ir(&text, count, named, restore);
 	zc_buf_putc(&text, 0);
 	failures_before = check_failures;
 	if (pipeline_open(&p, (const char *)text.data, 1) != 0) {
@@ -2080,18 +2298,19 @@ run_variadic(
 		return;
 	}
 
-	/* The named parameter and the unnamed ones are given as a caller does: r3, then r4 to r10, then the caller's area. */
+	/* The named parameters and the unnamed ones are given as a caller does: r3 to r10, then the caller's area. */
 	expected = (uint32_t)CALL_RESULT;
 	words[0] = 0x00AA0000UL;
 	for (number = 1;
-	     number <= count;
+	     number < named + count;
 	     number++) {
 		words[number] = 0x10203040UL * number + 7UL * number;
-		expected += words[number];
+		if (number >= named)
+			expected += words[number];
 	}
 
 	if (machine_start(&m, &initial) == 0) {
-		set_word_arguments(&m, words, count + 1);
+		set_word_arguments(&m, words, named + count);
 		memcpy(initial, m.memory, MEMORY_SIZE);
 		start = m;
 		machine_run(&m, &p.func);
@@ -2115,14 +2334,18 @@ static void
 test_variadic_after_alloca(void)
 {
 	/* 12 fetches: 7 unnamed words come from the registers, 5 from the caller's area. */
-	run_variadic("variadic 12", 12, 0);
+	run_variadic("variadic 12", 12, 1, 0);
 
 	/* The same after the stack was saved, extended and restored. */
-	run_variadic("variadic 12 restored", 12, 1);
+	run_variadic("variadic 12 restored", 12, 1, 1);
 
 	/* Only the registers, and exactly one word on the stack. */
-	run_variadic("variadic 7", 7, 0);
-	run_variadic("variadic 8", 8, 0);
+	run_variadic("variadic 7", 7, 1, 0);
+	run_variadic("variadic 8", 8, 1, 0);
+
+	/* Named parameters on the stack too: the unnamed words start after them (10 named: 2 words on the stack, then 5 more). */
+	run_variadic("variadic after named stack words", 5, 10, 0);
+	run_variadic("variadic after named stack words restored", 5, 10, 1);
 }
 
 /* Builds the IR of a function of count double parameters that allocates, calls another and returns the sum of all of them. */
@@ -2272,6 +2495,7 @@ main(void)
 	test_large_frames();
 	test_run_frames();
 	test_alloca_text();
+	test_call_packed();
 	test_words_after_alloca();
 	test_variadic_after_alloca();
 	test_doubles_after_alloca();
