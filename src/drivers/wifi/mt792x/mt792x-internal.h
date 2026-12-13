@@ -197,6 +197,8 @@ struct mt792x_txrx_counts {
 	unsigned rx_undeliverable;
 	unsigned rx_dropped;
 	unsigned rx_data_stops;
+	/* How many event packets' ring descriptor lengths were logged this epoch. */
+	unsigned event_lengths_logged;
 	uint64_t refusal_log_ticks;
 	uint64_t complete_log_ticks;
 	uint8_t high_token_seen;
@@ -244,6 +246,8 @@ struct mt792x_mcuq {
 	unsigned events_malformed;
 	int answer_error;
 	uint64_t ignore_log_ticks;
+	/* How many answers' event header lengths were logged this epoch. */
+	unsigned answers_logged;
 	uint8_t coredump_logged;
 	uint8_t reserved_queue[7];
 };
@@ -274,6 +278,21 @@ struct mt792x_connection {
 	uint16_t tx_next_sequence[WLAN_TID_DATA_COUNT];
 	uint8_t group_record;
 	uint8_t reserved[7];
+	/* The access point's signal in dBm from the scan that found it (0 when unknown). */
+	int32_t rssi_dbm;
+	/* The basic rates of the BSS as legacy_rates bits, set with the association. */
+	uint16_t basic_rates;
+	uint16_t beacon_interval;
+	/* What the firmware holds for the connection: the BSS, the access point's record, a channel reservation. */
+	uint8_t bss_bound;
+	uint8_t ap_record;
+	uint8_t roc_held;
+	uint8_t reserved_connection[5];
+	/* The keys installed for a rekey, held until the WLAN layer activates them (the chip holds none of them yet); their generations are pending_*_key_generation. */
+	uint8_t pending_pairwise_key[16];
+	uint8_t pending_group_key[16];
+	uint8_t pending_group_key_index;
+	uint8_t reserved_keys[7];
 };
 
 /* One adapter. */
@@ -312,6 +331,14 @@ struct mt792x_controller {
 	uint8_t irq_established;
 	uint8_t registered;
 	uint8_t driver_data_set;
+	/* Whether the net device is registered, the station attached, a detach under way. */
+	uint8_t net_live;
+	uint8_t station_attached;
+	uint8_t detaching;
+	uint8_t reserved_publish;
+	/* The MCU notice causes the poll acknowledged, and when it last logged one. */
+	unsigned mcu_notices;
+	uint64_t mcu_notice_log_ticks;
 
 	/* Written by mt792x-mmio. */
 	struct mt792x_mmio mmio;
@@ -348,6 +375,21 @@ struct mt792x_controller {
 	uint8_t scan_active;
 	uint8_t scan_hw_seq;
 	uint8_t reserved_radio[2];
+	/* Whether a channel scan awaits its scan-done event. */
+	uint8_t scan_outstanding;
+	/* Whether the scan-done with an unexpected number was logged. */
+	uint8_t scan_mismatch_logged;
+	/* How many scan-done events were logged for their raw payload. */
+	uint8_t scan_done_logged;
+	/* How many events of an unhandled identifier were logged. */
+	uint8_t event_unhandled_logged;
+	/* Scan-done events that came with no scan outstanding. */
+	unsigned scan_done_stale;
+	/* Scan-done events accepted although their number did not match. */
+	unsigned scan_done_loose;
+	/* The last number given to a channel reservation. */
+	uint8_t roc_token_seq;
+	uint8_t reserved_roc[7];
 
 	/* Written by mt792x-recover. */
 	enum mt792x_fatal fatal;

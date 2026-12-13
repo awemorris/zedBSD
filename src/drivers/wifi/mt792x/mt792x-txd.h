@@ -34,10 +34,19 @@
 #define MT792X_TXP_SIZE 32U
 #define MT792X_TXWI_SIZE (MT792X_TXD_SIZE + MT792X_TXP_SIZE)
 
-/* The queues a frame goes to: data by access category, or the "ALTX" queue. */
+/*
+ * The queues a frame goes to: data by access category, or the "ALTX" queue.
+ * The numbers are the chip's queue numbers, in the chip's order, which is the
+ * reverse of the access categories' own order: background is queue 0 and
+ * voice queue 3.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac.h (mt76_connac_lmac_mapping), mt76_connac2_mac.h
+ * (MT_LMAC_AC00 to MT_LMAC_AC03, MT_LMAC_ALTX0).
+ */
 enum mt792x_txq {
-	MT792X_TXQ_AC_BE = 0,
-	MT792X_TXQ_AC_BK = 1,
+	MT792X_TXQ_AC_BK = 0,
+	MT792X_TXQ_AC_BE = 1,
 	MT792X_TXQ_AC_VI = 2,
 	MT792X_TXQ_AC_VO = 3,
 	MT792X_TXQ_ALT = 0x10

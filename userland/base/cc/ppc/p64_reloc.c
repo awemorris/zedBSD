@@ -1,0 +1,553 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The relocation arithmetic of the 64-bit PowerPC (ELF V2) linker: the value
+ * of one relocation and the shape of the field it is written to, from the
+ * symbol, the place, the TOC base, the symbol's GOT slot and the addend.  The
+ * linker's core, which finds the symbol and writes the field with
+ * ppc_field_put, is not involved, so the arithmetic is built and tested
+ * alone.
+ *
+ * Values referenced: [ELFV2] 1.5, 3.5.2 "Relocation Notations" (S, A, P, G,
+ * .TOC., "+" and "-" as 64-bit modulus arithmetic, ">>" as an arithmetic
+ * shift, and #lo, #hi, #ha, #higher, #highera, #highest and #highesta),
+ * 3.5.3 "Relocation Types Table" (Table 3.2: the type numbers, the field and
+ * the expression of each type, and the rules that follow the table), 3.5.4
+ * "Relocation Descriptions" and 3.4.1 (the local entry point offset the
+ * caller reads from st_other).
+ *
+ * The rules that go with Table 3.2 are applied here.  A type whose field
+ * carries an asterisk fails when the value does not fit: a name containing
+ * 16 needs the value before the shift (or the result of #hi and #ha, which
+ * are signed shifts) to lie in -32768..32767, a name containing 24 or 14 a
+ * multiple of 4 within the reach of the field.  The half16ds types write
+ * their value unshifted (the two low bits belong to the opcode), so their
+ * value is a multiple of 4.  The value of a branch is the byte distance
+ * before the shift by 2 that the table writes, which is what ppc_field_put
+ * takes for the LOW24 and LOW14 fields.  #lo and the #higher family never
+ * fail.
+ *
+ * Three points are decided outside the table.  R_PPC64_REL24 goes to the
+ * local entry point of its symbol, so the symbol's local entry offset is
+ * added to S (the caller gives 0 for a symbol that has none).  R_PPC64_TOC
+ * adds the addend to the TOC base, as the GNU and LLVM linkers do (the table
+ * lists only .TOC., which is the same for the addend 0 every producer
+ * writes).  The types of the GOT family take G as the address of the slot of
+ * the symbol and the addend together, so they are G - .TOC. with no addend,
+ * as the table has them.
+ *
+ * The types of the thread-local storage ABI are not computed: their
+ * expressions need the thread pointer's offset in the TLS block, the module
+ * index and the GOT entries of the accesses, which the inputs do not carry,
+ * and the linker rewrites the code around the accesses.
+ */
+
+#include <stdint.h>
+
+#include "lib/zc_elf.h"
+#include "ppc/ppc.h"
+
+/*
+ * How the calculation of a type becomes the value of its field.
+ */
+enum p64_form {
+	P64_FORM_NONE,		/* writes nothing */
+	P64_FORM_SIGNED,	/* half16*: the value, which must fit a signed 16-bit number */
+	P64_FORM_LO,		/* half16: #lo */
+	P64_FORM_HI,		/* half16*: #hi, a signed 16-bit number */
+	P64_FORM_HA,		/* half16*: #ha, a signed 16-bit number */
+	P64_FORM_HIGHER,	/* half16: #higher */
+	P64_FORM_HIGHERA,	/* half16: #highera */
+	P64_FORM_HIGHEST,	/* half16: #highest */
+	P64_FORM_HIGHESTA,	/* half16: #highesta */
+	P64_FORM_DS,		/* half16ds*: the value, a signed 16-bit multiple of 4 */
+	P64_FORM_LO_DS,		/* half16ds: #lo, a multiple of 4 */
+	P64_FORM_WORD32_ANY,	/* word32*: fits 32 bits signed or unsigned */
+	P64_FORM_WORD32_SIGNED,	/* word32*: fits 32 bits signed */
+	P64_FORM_DWORD64,	/* doubleword64: the value */
+	P64_FORM_LOW24,		/* low24*: a distance of a b or bl */
+	P64_FORM_LOW14		/* low14*: a distance of a bc */
+};
+
+/*
+ * The diagnostic for a half16 or word32 field whose value does not fit; it
+ * lives for the whole run and the caller only reads it.
+ */
+static const char p64_reloc_message_range[] = "relocation value does not fit the field";
+
+/*
+ * The diagnostic for a halfword with the DS form whose value is not a
+ * multiple of 4.
+ */
+static const char p64_reloc_message_ds[] = "relocation value is not a multiple of 4";
+
+/*
+ * The diagnostic for a branch distance that is not a multiple of 4.
+ */
+static const char p64_reloc_message_align[] = "branch distance is not a multiple of 4";
+
+/*
+ * The diagnostic for a branch whose target is too far.
+ */
+static const char p64_reloc_message_reach[] = "branch distance out of range";
+
+/*
+ * The diagnostic for a thread-local type, whose value needs inputs this
+ * arithmetic is not given.
+ */
+static const char p64_reloc_message_tls[] = "thread-local relocation is not computed here";
+
+/*
+ * The diagnostic for a type that only a dynamic linker writes into a loaded
+ * image.
+ */
+static const char p64_reloc_message_dynamic[] = "relocation type is made only by a dynamic linker";
+
+/*
+ * The diagnostic for a type the table does not list or this arithmetic does
+ * not handle.
+ */
+static const char p64_reloc_message_unknown[] = "relocation type is not handled";
+
+/* Turns a 64-bit calculation into the value of a field, by the form of the type. */
+static int p64_reloc_finish(enum p64_form form, uint64_t bits, uint64_t *value, const char **message);
+
+/* Checks that a signed number fits a signed 16-bit field and stores it. */
+static int p64_reloc_signed16(int64_t number, uint64_t *value, const char **message);
+
+/* Records the reason of a refusal when the caller wants one. */
+static int p64_reloc_refuse(const char *reason, const char **message);
+
+/*
+ * Computes the value of one 64-bit relocation.
+ *
+ * Returns 0 with the value and the shape of the field it is written to
+ * (PPC_FIELD_NONE and 0 for R_PPC64_NONE), or -1 with message set for a type
+ * that is not handled or a value that does not fit its field.  The value and
+ * the field are 0 and PPC_FIELD_NONE when the result is -1.  The value of a
+ * branch is the byte distance before the shift by 2, and that of a half16ds
+ * type is not shifted, as ppc_field_put takes them.  message may be NULL.
+ */
+int
+p64_reloc_compute(
+	const struct ppc_reloc_input *in,
+	uint64_t *value,
+	enum ppc_field *field,
+	const char **message)
+{
+	enum p64_form form;
+	enum ppc_field shape;
+	uint64_t bits;
+	int error;
+
+	/* Starts from an empty answer, so every refusal leaves it the same. */
+	*value = 0;
+	*field = PPC_FIELD_NONE;
+	if (message != NULL)
+		*message = NULL;
+
+	/* Finds the calculation, the form and the field of the type, the way each row of the table says. */
+	bits = 0;
+	shape = PPC_FIELD_HALF16;
+	switch (in->type) {
+	case ZC_R_PPC64_NONE:
+		/* Writes nothing. */
+		return 0;
+
+	case ZC_R_PPC64_ADDR64:
+		/* Doubleword64, S + A. */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_DWORD64;
+		shape = PPC_FIELD_DWORD64;
+		break;
+
+	case ZC_R_PPC64_ADDR32:
+		/* Word32*, S + A. */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_WORD32_ANY;
+		shape = PPC_FIELD_WORD32;
+		break;
+
+	case ZC_R_PPC64_REL24:
+		/* Low24*, (S + A - P) >> 2, to the local entry point of a symbol that has one. */
+		bits = in->S + (uint64_t)in->local_entry_offset + (uint64_t)in->A - in->P;
+		form = P64_FORM_LOW24;
+		shape = PPC_FIELD_LOW24;
+		break;
+
+	case ZC_R_PPC64_REL14:
+		/* Low14*, (S + A - P) >> 2. */
+		bits = in->S + (uint64_t)in->A - in->P;
+		form = P64_FORM_LOW14;
+		shape = PPC_FIELD_LOW14;
+		break;
+
+	case ZC_R_PPC64_REL32:
+		/* Word32*, S + A - P. */
+		bits = in->S + (uint64_t)in->A - in->P;
+		form = P64_FORM_WORD32_SIGNED;
+		shape = PPC_FIELD_WORD32;
+		break;
+
+	case ZC_R_PPC64_REL64:
+		/* Doubleword64, S + A - P. */
+		bits = in->S + (uint64_t)in->A - in->P;
+		form = P64_FORM_DWORD64;
+		shape = PPC_FIELD_DWORD64;
+		break;
+
+	case ZC_R_PPC64_TOC:
+		/* Doubleword64, .TOC.; the addend is added as the GNU and LLVM linkers do. */
+		bits = in->TOC + (uint64_t)in->A;
+		form = P64_FORM_DWORD64;
+		shape = PPC_FIELD_DWORD64;
+		break;
+
+	case ZC_R_PPC64_ADDR16_LO:
+		/* Half16, #lo(S + A). */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_LO;
+		break;
+
+	case ZC_R_PPC64_ADDR16_HI:
+		/* Half16*, #hi(S + A). */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_HI;
+		break;
+
+	case ZC_R_PPC64_ADDR16_HA:
+		/* Half16*, #ha(S + A). */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_HA;
+		break;
+
+	case ZC_R_PPC64_ADDR16_HIGHER:
+		/* Half16, #higher(S + A). */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_HIGHER;
+		break;
+
+	case ZC_R_PPC64_ADDR16_HIGHERA:
+		/* Half16, #highera(S + A). */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_HIGHERA;
+		break;
+
+	case ZC_R_PPC64_ADDR16_HIGHEST:
+		/* Half16, #highest(S + A). */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_HIGHEST;
+		break;
+
+	case ZC_R_PPC64_ADDR16_HIGHESTA:
+		/* Half16, #highesta(S + A). */
+		bits = in->S + (uint64_t)in->A;
+		form = P64_FORM_HIGHESTA;
+		break;
+
+	case ZC_R_PPC64_TOC16:
+		/* Half16*, S + A - .TOC. */
+		bits = in->S + (uint64_t)in->A - in->TOC;
+		form = P64_FORM_SIGNED;
+		break;
+
+	case ZC_R_PPC64_TOC16_LO:
+		/* Half16, #lo(S + A - .TOC.). */
+		bits = in->S + (uint64_t)in->A - in->TOC;
+		form = P64_FORM_LO;
+		break;
+
+	case ZC_R_PPC64_TOC16_HI:
+		/* Half16*, #hi(S + A - .TOC.). */
+		bits = in->S + (uint64_t)in->A - in->TOC;
+		form = P64_FORM_HI;
+		break;
+
+	case ZC_R_PPC64_TOC16_HA:
+		/* Half16*, #ha(S + A - .TOC.). */
+		bits = in->S + (uint64_t)in->A - in->TOC;
+		form = P64_FORM_HA;
+		break;
+
+	case ZC_R_PPC64_TOC16_DS:
+		/* Half16ds*, (S + A - .TOC.) >> 2, written unshifted. */
+		bits = in->S + (uint64_t)in->A - in->TOC;
+		form = P64_FORM_DS;
+		shape = PPC_FIELD_HALF16DS;
+		break;
+
+	case ZC_R_PPC64_TOC16_LO_DS:
+		/* Half16ds, #lo(S + A - .TOC.) >> 2, written unshifted. */
+		bits = in->S + (uint64_t)in->A - in->TOC;
+		form = P64_FORM_LO_DS;
+		shape = PPC_FIELD_HALF16DS;
+		break;
+
+	case ZC_R_PPC64_GOT16:
+		/* Half16*, G - .TOC.: G is the slot of the symbol and the addend together. */
+		bits = in->G - in->TOC;
+		form = P64_FORM_SIGNED;
+		break;
+
+	case ZC_R_PPC64_GOT16_LO:
+		/* Half16, #lo(G - .TOC.). */
+		bits = in->G - in->TOC;
+		form = P64_FORM_LO;
+		break;
+
+	case ZC_R_PPC64_GOT16_HI:
+		/* Half16*, #hi(G - .TOC.). */
+		bits = in->G - in->TOC;
+		form = P64_FORM_HI;
+		break;
+
+	case ZC_R_PPC64_GOT16_HA:
+		/* Half16*, #ha(G - .TOC.). */
+		bits = in->G - in->TOC;
+		form = P64_FORM_HA;
+		break;
+
+	case ZC_R_PPC64_GOT16_DS:
+		/* Half16ds*, (G - .TOC.) >> 2, written unshifted. */
+		bits = in->G - in->TOC;
+		form = P64_FORM_DS;
+		shape = PPC_FIELD_HALF16DS;
+		break;
+
+	case ZC_R_PPC64_GOT16_LO_DS:
+		/* Half16ds, #lo(G - .TOC.) >> 2, written unshifted. */
+		bits = in->G - in->TOC;
+		form = P64_FORM_LO_DS;
+		shape = PPC_FIELD_HALF16DS;
+		break;
+
+	case ZC_R_PPC64_REL16:
+		/* Half16*, S + A - P. */
+		bits = in->S + (uint64_t)in->A - in->P;
+		form = P64_FORM_SIGNED;
+		break;
+
+	case ZC_R_PPC64_REL16_LO:
+		/* Half16, #lo(S + A - P). */
+		bits = in->S + (uint64_t)in->A - in->P;
+		form = P64_FORM_LO;
+		break;
+
+	case ZC_R_PPC64_REL16_HI:
+		/* Half16*, #hi(S + A - P). */
+		bits = in->S + (uint64_t)in->A - in->P;
+		form = P64_FORM_HI;
+		break;
+
+	case ZC_R_PPC64_REL16_HA:
+		/* Half16*, #ha(S + A - P). */
+		bits = in->S + (uint64_t)in->A - in->P;
+		form = P64_FORM_HA;
+		break;
+
+	case ZC_R_PPC64_COPY:
+	case ZC_R_PPC64_GLOB_DAT:
+	case ZC_R_PPC64_JMP_SLOT:
+	case ZC_R_PPC64_RELATIVE:
+	case ZC_R_PPC64_IRELATIVE:
+		/* A type that only a dynamic linker writes into a loaded image. */
+		return p64_reloc_refuse(p64_reloc_message_dynamic, message);
+
+	default:
+		/* A thread-local access: the linker rewrites the code around it, and its value needs inputs this arithmetic is not given. */
+		if ((in->type >= ZC_R_PPC64_TLS && in->type <= ZC_R_PPC64_TLSLD)
+		    || (in->type >= ZC_R_PPC64_TPREL16_HIGH && in->type <= ZC_R_PPC64_DTPREL16_HIGHA))
+			return p64_reloc_refuse(p64_reloc_message_tls, message);
+
+		/* A type the table does not list, or one this arithmetic does not handle. */
+		return p64_reloc_refuse(p64_reloc_message_unknown, message);
+	}
+
+	/* Turns the calculation into the value of the field. */
+	error = p64_reloc_finish(form, bits, value, message);
+	if (error != 0)
+		return -1;
+
+	*field = shape;
+	return 0;
+}
+
+/*
+ * Turns a 64-bit calculation into the value of a field.
+ *
+ * The signed forms must lie in their field's range and are passed on as signed
+ * numbers; #lo is bits 0..15; #hi and #ha are the arithmetic shifts of the
+ * ABI (#ha adds 0x8000 first) and must fit a signed 16-bit number; the
+ * #higher family is unsigned and never out of range.  A half16ds form must
+ * be a multiple of 4.  A branch distance must be a multiple of 4 within
+ * -2^25..2^25-4 (24) or -2^15..2^15-4 (14).  Returns 0, or -1 with message
+ * set.
+ */
+static int
+p64_reloc_finish(
+	enum p64_form form,
+	uint64_t bits,
+	uint64_t *value,
+	const char **message)
+{
+	int64_t number;
+	int64_t reach;
+
+	/* Reads the calculation as a signed number, the way every range below is stated. */
+	number = (int64_t)bits;
+
+	switch (form) {
+	case P64_FORM_SIGNED:
+		/* The value itself, a signed 16-bit number. */
+		return p64_reloc_signed16(number, value, message);
+
+	case P64_FORM_LO:
+		/* Bits 0..15. */
+		*value = (uint64_t)ppc_lo(bits);
+		return 0;
+
+	case P64_FORM_HI:
+		/* The arithmetic shift right by 16. */
+		return p64_reloc_signed16(ppc_hi(bits), value, message);
+
+	case P64_FORM_HA:
+		/* The arithmetic shift right by 16 of the value plus 0x8000. */
+		return p64_reloc_signed16(ppc_ha(bits), value, message);
+
+	case P64_FORM_HIGHER:
+		/* Bits 32..47. */
+		*value = ppc_higher(bits);
+		return 0;
+
+	case P64_FORM_HIGHERA:
+		/* Bits 32..47 of the value plus 0x8000. */
+		*value = ppc_highera(bits);
+		return 0;
+
+	case P64_FORM_HIGHEST:
+		/* Bits 48..63. */
+		*value = ppc_highest(bits);
+		return 0;
+
+	case P64_FORM_HIGHESTA:
+		/* Bits 48..63 of the value plus 0x8000. */
+		*value = ppc_highesta(bits);
+		return 0;
+
+	case P64_FORM_DS:
+		/* The low two bits are the opcode's, so the value must leave them zero. */
+		if ((bits & 3U) != 0) {
+			if (message != NULL)
+				*message = p64_reloc_message_ds;
+			return -1;
+		}
+		return p64_reloc_signed16(number, value, message);
+
+	case P64_FORM_LO_DS:
+		/* The low half has its low two bits zero or the field cannot hold it. */
+		if ((bits & 3U) != 0) {
+			if (message != NULL)
+				*message = p64_reloc_message_ds;
+			return -1;
+		}
+		*value = (uint64_t)ppc_lo(bits);
+		return 0;
+
+	case P64_FORM_WORD32_ANY:
+		/* An address may be read as an unsigned or as a signed 32-bit number. */
+		if (number < -2147483647 - 1 || number > 4294967295) {
+			if (message != NULL)
+				*message = p64_reloc_message_range;
+			return -1;
+		}
+		*value = bits;
+		return 0;
+
+	case P64_FORM_WORD32_SIGNED:
+		/* A distance is a signed number. */
+		if (number < -2147483647 - 1 || number > 2147483647) {
+			if (message != NULL)
+				*message = p64_reloc_message_range;
+			return -1;
+		}
+		*value = bits;
+		return 0;
+
+	case P64_FORM_DWORD64:
+		/* Any 64-bit pattern. */
+		*value = bits;
+		return 0;
+
+	case P64_FORM_LOW24:
+	case P64_FORM_LOW14:
+		/* Refuses a distance the instruction cannot count in words. */
+		if ((bits & 3U) != 0) {
+			if (message != NULL)
+				*message = p64_reloc_message_align;
+			return -1;
+		}
+
+		/* Refuses a target outside the reach of the field: 26 bits for the LI field, 16 for the BD field. */
+		if (form == P64_FORM_LOW24)
+			reach = 33554432;
+		else
+			reach = 32768;
+		if (number < -reach || number > reach - 4) {
+			if (message != NULL)
+				*message = p64_reloc_message_reach;
+			return -1;
+		}
+		*value = bits;
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* A form of no field has no value; the callers never reach it. */
+	return p64_reloc_refuse(p64_reloc_message_unknown, message);
+}
+
+/*
+ * Checks that a signed number fits a signed 16-bit field and stores it.
+ *
+ * Returns 0, or -1 with message set.
+ */
+static int
+p64_reloc_signed16(
+	int64_t number,
+	uint64_t *value,
+	const char **message)
+{
+	/* Refuses a number a signed 16-bit field cannot hold. */
+	if (number < -32768 || number > 32767) {
+		if (message != NULL)
+			*message = p64_reloc_message_range;
+		return -1;
+	}
+
+	*value = (uint64_t)number;
+	return 0;
+}
+
+/*
+ * Records the reason of a refusal when the caller wants one.
+ *
+ * Returns -1.
+ */
+static int
+p64_reloc_refuse(
+	const char *reason,
+	const char **message)
+{
+	/* Hands the reason to the caller, which may not want it. */
+	if (message != NULL)
+		*message = reason;
+
+	return -1;
+}

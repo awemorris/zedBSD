@@ -116,10 +116,11 @@ ir_module_init(
 	struct ir_symbol *symbol;
 	uint32_t number;
 
-	/* Starts from a clean module that borrows the target and the diagnostic sink. */
+	/* Starts from a clean module that borrows the target and the diagnostic sink and takes the target's default features. */
 	memset(module, 0, sizeof(*module));
 	module->target = target;
 	module->diag = diag;
+	module->features = target->default_features;
 
 	/* Prepares the arena, the symbol list and the name table. */
 	zc_arena_init(&module->arena, 65536);
@@ -467,6 +468,19 @@ ir_type_is_float(
 
 	/* Everything else is not floating. */
 	return 0;
+}
+
+/*
+ * Returns the IR type of a pointer value of the module's target: IR_I32 for 4-byte pointers, IR_I64 for 8-byte ones.
+ */
+enum ir_type
+ir_pointer_type(
+	const struct ir_module *module)
+{
+	ZC_UNUSED_PARAMETER(module);
+
+	ZC_STUB();
+	return IR_I64;
 }
 
 /*

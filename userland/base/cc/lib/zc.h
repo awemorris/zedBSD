@@ -305,6 +305,38 @@ uint64_t zc_get_le(const unsigned char *bytes, unsigned size);
 void zc_put_le(unsigned char *bytes, uint64_t value, unsigned size);
 
 /*
+ * Reads a value of size bytes (1, 2, 4 or 8) in the given byte order from bytes.
+ *
+ * With big_endian 0 the result is zc_get_le's.
+ */
+uint64_t zc_get_endian(const unsigned char *bytes, unsigned size, int big_endian);
+
+/*
+ * Writes value as size bytes (1, 2, 4 or 8) in the given byte order at bytes.
+ *
+ * With big_endian 0 the bytes are zc_put_le's.
+ */
+void zc_put_endian(unsigned char *bytes, uint64_t value, unsigned size, int big_endian);
+
+/*
+ * Appends the low size bytes of value (1, 2, 4 or 8) in the given byte order.
+ */
+void zc_buf_put_endian(struct zc_buf *buf, uint64_t value, unsigned size, int big_endian);
+
+/*
+ * Overwrites size bytes (1, 2, 4 or 8) at offset with value in the given
+ * byte order.
+ *
+ * offset + size must not pass length (an internal error otherwise).
+ */
+void zc_buf_patch_endian(struct zc_buf *buf, size_t offset, uint64_t value, unsigned size, int big_endian);
+
+/*
+ * Reverses the order of size bytes in place.
+ */
+void zc_bytes_reverse(unsigned char *bytes, size_t size);
+
+/*
  * Tells whether the buffer holds exactly the size bytes at data: 1 or 0.
  */
 int zc_buf_equal(const struct zc_buf *buf, const void *data, size_t size);

@@ -8,8 +8,9 @@
 /*
  * The description of a target CPU: the sizes and alignments of the C types,
  * the signedness of char and wchar_t, the long double format, and the ELF
- * values every object for the target carries.  All three targets are LP64
- * and little endian.
+ * values every object for the target carries, and the object file form
+ * (class, byte order, REL or RELA) and the CPU features the code generator
+ * may use.
  */
 
 #ifndef ZCC_LIB_ZC_TARGET_H
@@ -25,7 +26,11 @@
 enum zc_arch {
 	ZC_ARCH_X86_64,
 	ZC_ARCH_ARM64,
-	ZC_ARCH_RISCV64
+	ZC_ARCH_RISCV64,
+	ZC_ARCH_I386,
+	ZC_ARCH_PPC32,
+	ZC_ARCH_PPC64,
+	ZC_ARCH_M68K
 };
 
 /*
@@ -56,16 +61,38 @@ struct zc_target {
 	uint64_t static_base;		/* first address of an ET_EXEC, 0x400000 */
 	const char *dynamic_linker;	/* "/lib/ld.so" */
 	const char *const *runtime_functions;	/* NULL-terminated: functions backends may call (memcpy, memset; binary128 helpers on arm64 and riscv64) */
+	unsigned elf_class;		/* ZC_ELFCLASS32 or ZC_ELFCLASS64 */
+	int big_endian;			/* 1 for ppc32, ppc64 and m68k */
+	int rel_objects;		/* 1 when relocatable objects use SHT_REL with implicit addends (i386) */
+	enum zc_ctype size_type;	/* ZC_CT_LONG (LP64) or ZC_CT_INT (ILP32): size_t is its unsigned type, ptrdiff_t its signed */
+	unsigned default_features;	/* ZC_FEAT_* when the driver is given none */
+	unsigned allowed_features;	/* ZC_FEAT_* this target accepts */
 };
 
 /*
- * The three targets.  Each is an object of its own, so that constant tables
+ * The CPU features a CPU level or a floating-point choice allows the code
+ * generator to use.
+ */
+#define ZC_FEAT_SOFT_FLOAT	0x0001U	/* no floating-point instructions: helper calls, integer-register returns */
+#define ZC_FEAT_X86_486		0x0002U	/* BSWAP, XADD, CMPXCHG */
+#define ZC_FEAT_X86_586		0x0004U	/* CMPXCHG8B, RDTSC (implies 486) */
+#define ZC_FEAT_X86_686		0x0008U	/* CMOVcc, FCOMI/FUCOMI, FCMOVcc (implies 586) */
+#define ZC_FEAT_PPC_FSQRT	0x0010U	/* the optional fsqrt (970); not used by C89 code */
+#define ZC_FEAT_M68K_040	0x0020U	/* 68040 FPU subset: no FINTRZ and the other trapped instructions */
+#define ZC_FEAT_M68K_881	0x0040U	/* a 68881/68882 coprocessor with a 68030 */
+
+/*
+ * The targets.  Each is an object of its own, so that constant tables
  * elsewhere (the code generators', assemblers' and linkers' operation
  * tables) can hold its address.
  */
 extern const struct zc_target zc_target_x86_64;
 extern const struct zc_target zc_target_arm64;
 extern const struct zc_target zc_target_riscv64;
+extern const struct zc_target zc_target_i386;
+extern const struct zc_target zc_target_ppc32;
+extern const struct zc_target zc_target_ppc64;
+extern const struct zc_target zc_target_m68k;
 
 /*
  * Looks up a target by name: NULL when unknown.

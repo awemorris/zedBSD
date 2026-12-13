@@ -8,10 +8,10 @@
 /*
  * The ELF definitions of the tools under names of their own (ZC_...), so
  * that the host's <elf.h> is never needed and never collides, and the
- * helpers that read and write the ELF64 structures field by field.  The
+ * helpers that read and write the ELF structures field by field.  The
  * structures are never overlaid on file bytes: every field is read and
- * written little endian at its offset, independent of the host's byte
- * order and alignment.
+ * written at its offset in the byte order of the file's form, independent
+ * of the host's byte order and alignment.
  */
 
 #ifndef ZCC_LIB_ZC_ELF_H
@@ -33,8 +33,10 @@
 #define ZC_EI_VERSION	6
 #define ZC_EI_OSABI	7
 #define ZC_EI_NIDENT	16
+#define ZC_ELFCLASS32	1
 #define ZC_ELFCLASS64	2
 #define ZC_ELFDATA2LSB	1
+#define ZC_ELFDATA2MSB	2
 #define ZC_EV_CURRENT	1
 
 /*
@@ -50,8 +52,12 @@
 /*
  * Machines (e_machine).
  *
- * Values referenced: [GABI] 2013 draft (10 June 2013), "ELF Header", e_machine: EM_X86_64 62, EM_AARCH64 183, EM_RISCV 243.
+ * Values referenced: [GABI] 2013 draft (10 June 2013), "ELF Header", e_machine: EM_386 3, EM_68K 4, EM_PPC 20, EM_PPC64 21, EM_X86_64 62, EM_AARCH64 183, EM_RISCV 243.
  */
+#define ZC_EM_386	3
+#define ZC_EM_68K	4
+#define ZC_EM_PPC	20
+#define ZC_EM_PPC64	21
 #define ZC_EM_X86_64	62
 #define ZC_EM_AARCH64	183
 #define ZC_EM_RISCV	243
@@ -65,6 +71,13 @@
 #define ZC_EF_RISCV_RVC	0x0001U
 #define ZC_EF_RISCV_FLOAT_ABI_MASK	0x0006U
 #define ZC_EF_RISCV_FLOAT_ABI_DOUBLE	0x0004U
+
+/*
+ * 64-bit PowerPC e_flags.
+ *
+ * Values referenced: [ELFV2] 3.1 "ELF Header", e_flags: the low two bits hold the ABI version, 2 for ELFv2.
+ */
+#define ZC_EF_PPC64_ABI_V2	2U
 
 /*
  * Special section indexes.
@@ -223,6 +236,20 @@
 #define ZC_SYM_SIZE	24U
 #define ZC_RELA_SIZE	24U
 #define ZC_DYN_SIZE	16U
+#define ZC_REL64_SIZE	16U
+
+/*
+ * Sizes of the ELF32 structures in a file.
+ *
+ * Values referenced: [GABI] 2013 draft (10 June 2013), the Elf32_Ehdr, Elf32_Phdr, Elf32_Shdr, Elf32_Sym, Elf32_Rel, Elf32_Rela and Elf32_Dyn declarations.
+ */
+#define ZC_EHDR32_SIZE	52U
+#define ZC_PHDR32_SIZE	32U
+#define ZC_SHDR32_SIZE	40U
+#define ZC_SYM32_SIZE	16U
+#define ZC_REL32_SIZE	8U
+#define ZC_RELA32_SIZE	12U
+#define ZC_DYN32_SIZE	8U
 
 /*
  * x86_64 relocation types.
@@ -696,6 +723,7 @@
  */
 
 struct zc_obj_reloc;
+struct zc_target;
 
 /*
  * An ELF64 file header in host form.
@@ -788,5 +816,133 @@ void zc_elf_get_rela(const unsigned char *bytes, struct zc_obj_reloc *reloc);
  * Writes a RELA entry as ZC_RELA_SIZE bytes, r_info = symbol << 32 | type.
  */
 void zc_elf_put_rela(unsigned char *bytes, const struct zc_obj_reloc *reloc);
+
+/*
+ * Field codecs of the ELF32 structures and of the byte orders.
+ *
+ * Values referenced: [GABI] 2013 draft, the Elf32_Ehdr, Elf32_Shdr, Elf32_Phdr, Elf32_Sym, Elf32_Rel,
+ * Elf32_Rela and Elf32_Dyn declarations (byte offsets):
+ * Ehdr ident 0(16) type 16(2) machine 18(2) version 20 entry 24 phoff 28 shoff 32 flags 36 ehsize 40(2)
+ * phentsize 42(2) phnum 44(2) shentsize 46(2) shnum 48(2) shstrndx 50(2); Shdr name 0 type 4 flags 8
+ * addr 12 offset 16 size 20 link 24 info 28 addralign 32 entsize 36; Phdr type 0 offset 4 vaddr 8
+ * paddr 12 filesz 16 memsz 20 flags 24 align 28; Sym name 0 value 4 size 8 info 12(1) other 13(1)
+ * shndx 14(2); Rel offset 0 info 4 (info = symbol << 8 | type); Rela adds addend 8; Dyn tag 0 val 4.
+ */
+
+/*
+ * The byte form of an ELF file: class and data encoding.
+ */
+struct zc_elf_form {
+	unsigned elf_class;		/* ZC_ELFCLASS32 or ZC_ELFCLASS64 */
+	int big_endian;
+};
+
+/*
+ * Fills form from the target's elf_class and big_endian.
+ */
+void zc_elf_form_of(const struct zc_target *target, struct zc_elf_form *form);
+
+/*
+ * Returns the size in a file of a file header: 52 or 64.
+ */
+unsigned zc_elf_ehdr_size(const struct zc_elf_form *form);
+
+/*
+ * Returns the size in a file of a section header: 40 or 64.
+ */
+unsigned zc_elf_shdr_size(const struct zc_elf_form *form);
+
+/*
+ * Returns the size in a file of a program header: 32 or 56.
+ */
+unsigned zc_elf_phdr_size(const struct zc_elf_form *form);
+
+/*
+ * Returns the size in a file of a symbol: 16 or 24.
+ */
+unsigned zc_elf_sym_size(const struct zc_elf_form *form);
+
+/*
+ * Returns the size in a file of a relocation entry: REL 8 or 16, RELA 12 or 24.
+ */
+unsigned zc_elf_rel_size(const struct zc_elf_form *form, int with_addend);
+
+/*
+ * Returns the size in a file of a dynamic entry: 8 or 16.
+ */
+unsigned zc_elf_dyn_size(const struct zc_elf_form *form);
+
+/*
+ * Reads a file header from zc_elf_ehdr_size(form) bytes; ELF32 fields are widened into the host structure.
+ */
+void zc_elf_get_ehdr_form(const struct zc_elf_form *form, const unsigned char *bytes, struct zc_elf_ehdr *ehdr);
+
+/*
+ * Writes a file header as zc_elf_ehdr_size(form) bytes.
+ */
+void zc_elf_put_ehdr_form(const struct zc_elf_form *form, unsigned char *bytes, const struct zc_elf_ehdr *ehdr);
+
+/*
+ * Reads a section header from zc_elf_shdr_size(form) bytes.
+ */
+void zc_elf_get_shdr_form(const struct zc_elf_form *form, const unsigned char *bytes, struct zc_elf_shdr *shdr);
+
+/*
+ * Writes a section header as zc_elf_shdr_size(form) bytes.
+ */
+void zc_elf_put_shdr_form(const struct zc_elf_form *form, unsigned char *bytes, const struct zc_elf_shdr *shdr);
+
+/*
+ * Reads a program header from zc_elf_phdr_size(form) bytes.
+ */
+void zc_elf_get_phdr_form(const struct zc_elf_form *form, const unsigned char *bytes, struct zc_elf_phdr *phdr);
+
+/*
+ * Writes a program header as zc_elf_phdr_size(form) bytes.
+ */
+void zc_elf_put_phdr_form(const struct zc_elf_form *form, unsigned char *bytes, const struct zc_elf_phdr *phdr);
+
+/*
+ * Reads a symbol from zc_elf_sym_size(form) bytes.
+ */
+void zc_elf_get_sym_form(const struct zc_elf_form *form, const unsigned char *bytes, struct zc_elf_sym *sym);
+
+/*
+ * Writes a symbol as zc_elf_sym_size(form) bytes.
+ */
+void zc_elf_put_sym_form(const struct zc_elf_form *form, unsigned char *bytes, const struct zc_elf_sym *sym);
+
+/*
+ * Reads a REL or RELA entry in the form into offset, symbol, type and addend.
+ *
+ * The addend is 0 for a REL entry (it lives in the section's data).
+ */
+void zc_elf_get_rel_form(const struct zc_elf_form *form, const unsigned char *bytes, int with_addend, struct zc_obj_reloc *reloc);
+
+/*
+ * Writes a REL or RELA entry in the form; a REL entry carries no addend.
+ */
+void zc_elf_put_rel_form(const struct zc_elf_form *form, unsigned char *bytes, int with_addend, const struct zc_obj_reloc *reloc);
+
+/*
+ * Reads a dynamic entry's tag (field 0) or value (field 1).
+ */
+uint64_t zc_elf_get_dyn_word(const struct zc_elf_form *form, const unsigned char *bytes, unsigned field);
+
+/*
+ * Writes a dynamic entry.
+ */
+void zc_elf_put_dyn(const struct zc_elf_form *form, unsigned char *bytes, int64_t tag, uint64_t value);
+
+/*
+ * Returns the width in bytes of the field a REL relocation of this machine patches, where its implicit
+ * addend is stored; 0 when the type has no field or is unknown.
+ */
+unsigned zc_elf_rel_field_size(uint16_t machine, uint32_t type);
+
+/*
+ * Tells whether the addend stored in that field is sign-extended (PC-relative types): 1 or 0.
+ */
+int zc_elf_rel_field_signed(uint16_t machine, uint32_t type);
 
 #endif

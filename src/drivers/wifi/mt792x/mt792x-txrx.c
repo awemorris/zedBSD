@@ -51,6 +51,9 @@
  */
 #define MT792X_TXRX_HIGH_TOKEN 0x1fffU
 
+/* How many event packets of an epoch have their ring descriptor length logged. */
+#define MT792X_TXRX_EVENT_LOG_MAX 4U
+
 /* How often a line of a repeated kind is logged, in milliseconds. */
 #define MT792X_TXRX_LOG_MS 1000U
 
@@ -61,10 +64,35 @@
 #define MT792X_TXRX_SUBTYPE_PROBE_RESPONSE 5U
 #define MT792X_TXRX_SUBTYPE_BEACON 8U
 
+/*
+ * Where a frame starts in its token's buffer: after the transmit descriptor
+ * and the buffer pointer block.
+ */
+#define MT792X_TXRX_FRAME_OFFSET MT792X_TXWI_SIZE
+
+/* The frame control's type field, the management type, and the subtype's place. */
+#define MT792X_TXRX_FRAME_TYPE_SHIFT 2U
+#define MT792X_TXRX_FRAME_TYPE_MASK 0x03U
+#define MT792X_TXRX_FRAME_SUBTYPE_SHIFT 4U
+#define MT792X_TXRX_TYPE_MANAGEMENT_CODE 0U
+
+/* Where the first address and the sequence control sit in an 802.11 header. */
+#define MT792X_TXRX_ADDRESS1_OFFSET 4U
+#define MT792X_TXRX_SEQUENCE_OFFSET 22U
+
+/* The legacy rates the rate table covers, their bits, and the lowest of each band. */
+#define MT792X_TXRX_RATE_COUNT 12U
+#define MT792X_TXRX_RATES_MASK 0x0fffU
+#define MT792X_TXRX_RATE_LOWEST_2GHZ 0x0001U
+#define MT792X_TXRX_RATE_LOWEST_5GHZ 0x0010U
+
 /* The management frame header: its size and where the BSSID (address 3) sits. */
 #define MT792X_TXRX_MANAGEMENT_HEADER 24U
 #define MT792X_TXRX_BSSID_OFFSET 16U
 
+static void txrx_request_build(const struct mt792x_controller *controller, const uint8_t *frame, size_t length, size_t header_length, uint8_t tid, int fixed_rate, int protect, struct mt792x_txd_request *request);
+static enum mt792x_txq txrx_queue_of(uint8_t tid);
+static uint16_t txrx_rate_word(const struct mt792x_connection *connection);
 static unsigned txrx_ring_service(struct mt792x_controller *controller, enum mt792x_rx_role role, unsigned limit);
 static int txrx_packet(struct mt792x_controller *controller, enum mt792x_rx_role role, const uint8_t *packet, size_t length);
 static void txrx_txfree(struct mt792x_controller *controller, const uint8_t *packet, size_t length);
@@ -74,11 +102,21 @@ static enum mt792x_report_kind txrx_frame_kind(const struct mt792x_controller *c
 static void txrx_reclaim_all(struct mt792x_controller *controller);
 static int txrx_log_due(uint64_t *last_ticks);
 static const char *txrx_interface(const struct mt792x_controller *controller);
+static void txrx_report_deliver(struct wlan_station *station, struct net_device *net_device, const struct mt792x_report *report, const uint8_t *frame);
 
 /*
- * Stands in for the real definition until the module is written.
+ * Queues one 802.11 frame of the connection for the chip.
  *
- * It returns ENOSYS to say the operation is not available yet.
+ * A token is taken, the frame is copied into the token's buffer after the
+ * room for the transmit descriptor and the buffer pointer block, both are
+ * written, and the data ring's descriptor for the buffer is queued.  Frames
+ * go to the connection's access point; the descriptor's queue, rate and
+ * sequence come from the frame itself.  A frame the chip is to encrypt
+ * (protect) is copied without its CCMP header and its descriptor asks for
+ * the protection: the chip builds the header from its own packet number and
+ * adds the integrity code, so the length the chip is given is the frame's
+ * length less the header's 8 bytes.  A step that fails after the token was
+ * taken gives the token back.  The lifecycle lock is held.
  */
 int
 drv_mt792x_txrx_send(
@@ -89,14 +127,106 @@ drv_mt792x_txrx_send(
 	int protect,
 	int fixed_rate)
 {
-	(void)controller;
-	(void)frame;
-	(void)length;
-	(void)owner;
-	(void)protect;
-	(void)fixed_rate;
+	struct mt792x_txd_request request;
+	struct mt792x_token_owner queued;
+	struct mt792x_token_owner given_back;
+	uint8_t *buffer;
+	uint64_t address;
+	size_t header_length;
+	size_t chip_length;
+	uint16_t token;
+	uint16_t slot;
+	int error;
 
-	return ENOSYS;
+	/* Refuses a missing argument. */
+	if (controller == NULL || frame == NULL || owner == NULL)
+		return EINVAL;
+
+	/* The frame goes to the connection's access point. */
+	if (controller->connection.active == 0U || controller->connection.ap_wcid == 0U)
+		return EINVAL;
+
+	/* Without token buffers there is nothing to queue into. */
+	if (controller->token_buffers.address == NULL)
+		return EIO;
+
+	/* Refuses a frame that does not fit its token's buffer or is malformed. */
+	if (length == 0U || length > MT792X_TX_TOKEN_BUFFER_SIZE - MT792X_TXRX_FRAME_OFFSET)
+		return EINVAL;
+	error = drv_mt792x_frame_header_length(frame, length, &header_length);
+	if (error != 0)
+		return EINVAL;
+
+	/* Takes a token; none is free when the chip is behind. */
+	queued = *owner;
+	queued.queued_ticks = clock_ticks();
+	error = drv_mt792x_token_alloc(&controller->tokens, &queued, &token);
+	if (error != 0)
+		return error;
+
+	/* Finds the token's buffer. */
+	error = drv_mt792x_token_slot(&controller->tokens, token, &slot);
+	if (error != 0) {
+		(void)drv_mt792x_token_release(&controller->tokens, token, &given_back);
+		return EIO;
+	}
+
+	/* Locates the buffer in memory and as the chip addresses it. */
+	buffer = (uint8_t *)controller->token_buffers.address +
+		(size_t)slot * MT792X_TX_TOKEN_BUFFER_SIZE;
+	address = controller->token_buffers.device_address +
+		(uint64_t)slot * MT792X_TX_TOKEN_BUFFER_SIZE;
+
+	/* Copies the frame after the room for the descriptor and the pointer block. */
+	kern_memset(buffer, 0, MT792X_TXRX_FRAME_OFFSET);
+	chip_length = length;
+	if (protect != 0) {
+		/* The chip adds the CCMP header, so the frame goes in without it. */
+		error = drv_mt792x_frame_ccmp_strip(frame, length,
+						    buffer + MT792X_TXRX_FRAME_OFFSET,
+						    MT792X_TX_TOKEN_BUFFER_SIZE - MT792X_TXRX_FRAME_OFFSET,
+						    &chip_length);
+		if (error != 0) {
+			(void)drv_mt792x_token_release(&controller->tokens, token, &given_back);
+			return EINVAL;
+		}
+	} else {
+		kern_memcpy(buffer + MT792X_TXRX_FRAME_OFFSET, frame, length);
+	}
+
+	/* Describes the frame to the chip. */
+	txrx_request_build(controller, frame, chip_length, header_length, queued.tid,
+			   fixed_rate, protect, &request);
+
+	/* Writes the transmit descriptor at the start of the buffer. */
+	error = drv_mt792x_txd_build(controller->row->gen, &request, buffer);
+	if (error != 0) {
+		(void)drv_mt792x_token_release(&controller->tokens, token, &given_back);
+		return EINVAL;
+	}
+
+	/* Writes the buffer pointer block, which names the token and the frame. */
+	error = drv_mt792x_txp_build(controller->row->gen, token,
+				     (uint32_t)(address + MT792X_TXRX_FRAME_OFFSET),
+				     (uint16_t)chip_length, buffer + MT792X_TXD_SIZE);
+	if (error != 0) {
+		(void)drv_mt792x_token_release(&controller->tokens, token, &given_back);
+		return EINVAL;
+	}
+
+	/* Queues the buffer's descriptor on the data ring. */
+	error = drv_mt792x_dma_tx_token(controller, token, MT792X_TXRX_FRAME_OFFSET);
+	if (error != 0) {
+		/* The token goes back; its generation has moved on. */
+		(void)drv_mt792x_token_release(&controller->tokens, token, &given_back);
+		if (error == ENOBUFS)
+			return ENOBUFS;
+
+		return EIO;
+	}
+
+	/* Succeeded: the chip has the frame. */
+	return 0;
 }
 
 /*
@@ -143,17 +273,137 @@ drv_mt792x_txrx_poll(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Delivers the queued reports to the WLAN layer.
  *
- * It returns 0.
+ * One report at a time: the lifecycle lock is taken to take it, dropped to
+ * hand it over (the WLAN entry points take the station's control gate), and
+ * taken again to release its frame slot.  A second caller finds the flush
+ * running and leaves it to the first.  After a link loss the restart is
+ * requested when the recovery asked for one.  Returns how many reports
+ * were delivered.
  */
 unsigned
 drv_mt792x_txrx_report_flush(
 	struct mt792x_controller *controller)
 {
-	(void)controller;
+	struct mt792x_report report;
+	struct wlan_station *station;
+	struct net_device *net_device;
+	const uint8_t *frame;
+	unsigned delivered;
+	int restart;
+	int error;
 
-	return 0;
+	/* Does nothing for a controller without a report queue. */
+	if (controller == NULL)
+		return 0;
+	if (controller->reports == NULL)
+		return 0;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Leaves the queue to the flush that is already running. */
+	if (controller->reporting != 0U) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+	controller->reporting = 1U;
+
+	/* Takes the reports in order. */
+	delivered = 0;
+	for (;;) {
+		error = drv_mt792x_report_take(controller->reports, &report, &frame);
+		if (error != 0)
+			break;
+
+		station = controller->station;
+		net_device = controller->net_device;
+
+		/* The WLAN layer is called with no driver lock held. */
+		mutex_unlock(&controller->lifecycle_lock);
+		txrx_report_deliver(station, net_device, &report, frame);
+		mutex_lock(&controller->lifecycle_lock);
+
+		/* The frame slot may be used again. */
+		(void)drv_mt792x_report_release(controller->reports, &report);
+		delivered++;
+
+		/* A link loss is followed by the restart the recovery asked for. */
+		restart = 0;
+		if (report.kind == MT792X_REPORT_LINK_LOSS &&
+		    controller->restart_pending != 0U) {
+			controller->restart_pending = 0U;
+			restart = 1;
+		}
+
+		if (restart != 0 && station != NULL) {
+			mutex_unlock(&controller->lifecycle_lock);
+			wlan_station_restart_request(station);
+			mutex_lock(&controller->lifecycle_lock);
+		}
+	}
+
+	controller->reporting = 0U;
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports how many were delivered. */
+	return delivered;
+}
+
+/*
+ * Hands one report to the WLAN layer.  Results such as a stale generation
+ * are the WLAN layer's to act on; nothing here depends on them.
+ */
+static void
+txrx_report_deliver(
+	struct wlan_station *station,
+	struct net_device *net_device,
+	const struct mt792x_report *report,
+	const uint8_t *frame)
+{
+	struct wlan_radio_rx_frame received;
+
+	/* A report with nowhere to go is dropped. */
+	if (station == NULL)
+		return;
+
+	switch (report->kind) {
+	case MT792X_REPORT_FRAME:
+		kern_memset(&received, 0, sizeof(received));
+		received.generation = report->generation;
+		received.key_generation = report->key_generation;
+		received.packet_number = report->packet_number;
+		received.frame = frame;
+		received.length = report->length;
+		received.rssi_dbm = report->rssi_dbm;
+		received.channel = report->channel;
+		received.cipher = report->cipher;
+		received.decrypted = report->decrypted;
+		received.key_index = report->key_index;
+		received.integrity_error = report->integrity_error;
+		(void)wlan_station_report_frame(station, &received);
+		break;
+	case MT792X_REPORT_SCAN_FRAME:
+		(void)wlan_station_report_scan_frame(station, report->generation,
+						     frame, report->length,
+						     report->rssi_dbm, report->channel);
+		break;
+	case MT792X_REPORT_TX_COMPLETE:
+		(void)wlan_station_report_tx_complete(station, report->generation,
+						      report->cookie,
+						      report->acknowledged,
+						      report->error);
+		break;
+	case MT792X_REPORT_LINK_LOSS:
+		/* The carrier goes down before the WLAN layer hears of it. */
+		if (net_device != NULL)
+			(void)net_device_set_carrier(net_device, 0);
+		(void)wlan_station_report_link_loss(station, report->generation,
+						    report->error);
+		break;
+	default:
+		break;
+	}
 }
 
 /*
@@ -197,6 +447,9 @@ drv_mt792x_txrx_forget(
 		error = drv_mt792x_token_drain_next(&controller->tokens, &token,
 						    &owner);
 	} while (error == 0);
+
+	/* The next epoch logs its first events' lengths again. */
+	controller->txrx_counts.event_lengths_logged = 0U;
 
 	/* Ends the preparations that waited for those tokens. */
 	for (tid = 0;
@@ -332,6 +585,15 @@ txrx_packet(
 	/* Sends the packet to the owner of its kind. */
 	switch (info.kind) {
 	case MT792X_RX_EVENT:
+		/* Logs the first events' ring descriptor lengths of the epoch. */
+		if (controller->txrx_counts.event_lengths_logged < MT792X_TXRX_EVENT_LOG_MAX) {
+			controller->txrx_counts.event_lengths_logged++;
+			kern_logf("mt792x: %s event packet %u ring descriptor length %u\n",
+				  txrx_interface(controller),
+				  controller->txrx_counts.event_lengths_logged,
+				  (unsigned)length);
+		}
+
 		/* An MCU event goes whole, descriptor included, to the transport. */
 		drv_mt792x_mcuq_event(controller, packet, length);
 		break;
@@ -696,4 +958,140 @@ txrx_interface(
 
 	/* Succeeded: the interface's own name. */
 	return controller->net_device->name;
+}
+
+/*
+ * Describes a frame to the chip from the frame's own header.
+ *
+ * Management frames go to the "ALTX" queue and the other frames to the queue
+ * of their TID's access category.  The chip uses the frame's sequence number.
+ * A fixed-rate frame is sent at the lowest basic rate of the connection.
+ */
+static void
+txrx_request_build(
+	const struct mt792x_controller *controller,
+	const uint8_t *frame,
+	size_t length,
+	size_t header_length,
+	uint8_t tid,
+	int fixed_rate,
+	int protect,
+	struct mt792x_txd_request *request)
+{
+	uint16_t sequence_control;
+
+	kern_memset(request, 0, sizeof(*request));
+	request->wcid = controller->connection.ap_wcid;
+	request->frame_length = (uint16_t)length;
+	request->header_length = (uint8_t)header_length;
+	request->frame_type = (uint8_t)((frame[0] >> MT792X_TXRX_FRAME_TYPE_SHIFT) & MT792X_TXRX_FRAME_TYPE_MASK);
+	request->frame_subtype = (uint8_t)(frame[0] >> MT792X_TXRX_FRAME_SUBTYPE_SHIFT);
+
+	/* The traffic identifier is a QoS frame's own; others use 0. */
+	if (tid < WLAN_TID_DATA_COUNT)
+		request->tid = tid;
+
+	/* Management frames take the queue of their own, the others their access category's. */
+	if (request->frame_type == MT792X_TXRX_TYPE_MANAGEMENT_CODE)
+		request->queue = MT792X_TXQ_ALT;
+	else
+		request->queue = txrx_queue_of(request->tid);
+
+	/* The chip encrypts a protected frame with the record's key. */
+	if (protect != 0)
+		request->protect = 1U;
+
+	/* A frame to a group address says so. */
+	if ((frame[MT792X_TXRX_ADDRESS1_OFFSET] & 0x01U) != 0U)
+		request->multicast = 1U;
+
+	/* The chip numbers nothing: the WLAN layer's sequence number goes out. */
+	sequence_control = (uint16_t)((uint16_t)frame[MT792X_TXRX_SEQUENCE_OFFSET] |
+				      (uint16_t)((uint16_t)frame[MT792X_TXRX_SEQUENCE_OFFSET + 1U] << 8));
+	request->set_sequence = 1U;
+	request->sequence = (uint16_t)(sequence_control >> 4);
+
+	/* A fixed-rate frame names its rate. */
+	if (fixed_rate != 0) {
+		request->fixed_rate = 1U;
+		request->rate_code = txrx_rate_word(&controller->connection);
+	}
+}
+
+/*
+ * Maps a traffic identifier to the chip's queue of its access category.
+ *
+ * TIDs 1 and 2 are background, 0 and 3 best effort, 4 and 5 video, 6 and 7
+ * voice.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac.h (mt76_connac_lmac_mapping), IEEE Std 802.11-2020 (user
+ * priority to access category).
+ */
+static enum mt792x_txq
+txrx_queue_of(
+	uint8_t tid)
+{
+	switch (tid) {
+	case 1:
+	case 2:
+		return MT792X_TXQ_AC_BK;
+	case 4:
+	case 5:
+		return MT792X_TXQ_AC_VI;
+	case 6:
+	case 7:
+		return MT792X_TXQ_AC_VO;
+	default:
+		break;
+	}
+
+	return MT792X_TXQ_AC_BE;
+}
+
+/*
+ * Gives the rate word of the lowest basic rate of the connection: the
+ * lowest of the BSS's basic rates once associated, else the lowest rate every
+ * station of the band must support (1 Mbit/s on 2.4 GHz, 6 Mbit/s on 5 GHz).
+ *
+ * The rate word is the chip's modulation (bits 9:6, CCK 0, OFDM 1) and rate
+ * index (bits 5:0), with one stream.  The table is indexed by the bit of the
+ * rate in the legacy rate order (1, 2, 5.5, 11, 6, 9, 12, 18, 24, 36, 48, 54).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac2_mac.h (MT_TX_RATE_IDX, MT_TX_RATE_MODE, MT_TX_RATE_NSS),
+ * mt76.h (MT_PHY_TYPE_CCK, MT_PHY_TYPE_OFDM) and mac80211.c (mt76_rates).
+ * Procedure referenced: mt76_connac_mac.c (mt76_connac2_mac_tx_rate_val).
+ */
+static uint16_t
+txrx_rate_word(
+	const struct mt792x_connection *connection)
+{
+	static const uint16_t words[MT792X_TXRX_RATE_COUNT] = {
+		0x0000U, 0x0001U, 0x0002U, 0x0003U,
+		0x004bU, 0x004fU, 0x004aU, 0x004eU,
+		0x0049U, 0x004dU, 0x0048U, 0x004cU
+	};
+	uint16_t rates;
+	unsigned index;
+
+	/* The basic rates of the BSS, once they are known. */
+	rates = 0U;
+	if (connection->associated != 0U)
+		rates = (uint16_t)(connection->basic_rates & MT792X_TXRX_RATES_MASK);
+
+	/* Before that, the band's lowest required rate. */
+	if (rates == 0U) {
+		rates = MT792X_TXRX_RATE_LOWEST_2GHZ;
+		if (connection->band == WLAN_BAND_5GHZ)
+			rates = MT792X_TXRX_RATE_LOWEST_5GHZ;
+	}
+
+	/* The lowest rate of the set. */
+	for (index = 0U; index < MT792X_TXRX_RATE_COUNT; index++) {
+		if ((rates & (1U << index)) != 0U)
+			break;
+	}
+
+	return words[index];
 }
