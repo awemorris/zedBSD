@@ -31,29 +31,118 @@
 #include "as/as.h"
 #include "ld/ld.h"
 
-ZC_STUB_STATIC static enum ccd_language operand_language(const struct ccd_operand *operand);
-ZC_STUB_STATIC static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
-ZC_STUB_STATIC static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
-ZC_STUB_STATIC static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
-ZC_STUB_STATIC static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, struct zc_obj *obj, struct zc_diag *diag);
-ZC_STUB_STATIC static int write_object(const struct zc_obj *obj, const char *path, struct zc_diag *diag);
-ZC_STUB_STATIC static int write_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_diag *diag);
-ZC_STUB_STATIC static char *output_name(const struct ccd_options *options, const char *source, const char *suffix, int single_file);
-ZC_STUB_STATIC static int link_all(const struct ccd_options *options, const struct ccd_target_paths *paths, struct zc_vec *link_objects, struct zc_diag *diag);
-ZC_STUB_STATIC static void verbose_line(const struct ccd_options *options, const char *format, ...);
+/*
+ * One object compiled or assembled for the link, kept in memory; the name is
+ * the operand it came from (argv storage).
+ */
+struct memory_object {
+	struct zc_obj *object;
+	const char *name;
+};
+
+/*
+ * The version the -v line prints.  Constant for the life of the program.
+ */
+static const char ccd_version[] = "0.1";
+
+static enum ccd_language operand_language(const struct ccd_operand *operand);
+static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
+static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
+static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
+static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, struct zc_obj *obj, struct zc_diag *diag);
+static int write_object(const struct zc_obj *obj, const char *path, struct zc_diag *diag);
+static int write_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_diag *diag);
+static char *output_name(const struct ccd_options *options, const char *source, const char *suffix, int single_file);
+static int link_all(const struct ccd_options *options, const struct ccd_target_paths *paths, struct zc_vec *link_objects, struct zc_diag *diag);
+static void verbose_line(const struct ccd_options *options, const char *format, ...);
+static int finish(struct ccd_options *options, struct zc_diag *diag, int status);
+static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
+static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct zc_buf *text, struct zc_diag *diag);
+static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
+static int process_c_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
+static int process_assembly_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
+static int take_object(const struct ccd_options *options, const struct ccd_operand *operand, struct zc_obj *obj, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
+static void append_make_name(struct zc_buf *text, const char *name);
+static char *dependency_file_name(const struct ccd_options *options, const char *object_path);
+static int build_link_options(const struct ccd_options *options, const struct ccd_target_paths *paths, struct lk_options *link_options, char **runpath);
+static int add_link_operands(const struct ccd_options *options, struct lk_options *link_options, struct zc_vec *link_objects, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
+static void add_path_input(struct zc_vec *inputs, const char *path);
+static void add_group_marker(struct zc_vec *inputs, int start);
+static void print_link_line(const struct ccd_options *options, const struct lk_options *link_options, const struct zc_vec *inputs);
 
 /*
  * Processes every operand and links unless -c, -S or -E: 0 without errors, or 1.
+ *
+ * A usage error was already diagnosed by the options; this reports what
+ * the inputs do.  An operand that fails does not stop the others, and
+ * nothing is linked after a failure.
  */
 int
 ccd_run(
 	const struct ccd_options *options,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(diag);
+	struct ccd_target_paths paths;
+	struct zc_vec link_objects;
+	const struct ccd_operand *operand;
+	struct memory_object *memory;
+	unsigned long errors_before;
+	size_t file_count;
+	size_t index;
+	int single_file;
+	int status;
 
-	ZC_STUB();
+	/* Remembers how many errors were there, so that only this run's decide the result. */
+	errors_before = diag->error_count;
+	ccd_target_paths(options, &paths);
+
+	/* The version line comes first under -v. */
+	verbose_line(options, "zedBSD %s %s (target %s)", options->program, ccd_version, options->target->name);
+
+	/* Counts the file operands: only a command with exactly one may name its output with -o before the link. */
+	file_count = 0;
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind == CCD_OPERAND_FILE)
+			file_count++;
+	}
+	single_file = 0;
+	if (file_count == 1)
+		single_file = 1;
+
+	/* -v alone has nothing else to do. */
+	if (file_count == 0)
+		return 0;
+
+	/* Processes the operands in order, whatever happens to one of them. */
+	zc_vec_init(&link_objects, sizeof(struct memory_object));
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind != CCD_OPERAND_FILE)
+			continue;
+		process_operand(options, &paths, operand, single_file, &link_objects, diag);
+	}
+
+	/* Links the objects when every operand went well; one failure means no output file. */
+	if (options->mode == CCD_MODE_LINK && diag->error_count == errors_before) {
+		status = link_all(options, &paths, &link_objects, diag);
+		if (status != 0)
+			zc_error(diag, NULL, "the link failed");
+	}
+
+	/* Frees the objects kept for the link. */
+	for (index = 0; index < link_objects.count; index++) {
+		memory = zc_vec_at(&link_objects, index);
+		zc_obj_free(memory->object);
+		free(memory->object);
+	}
+	zc_vec_free(&link_objects);
+
+	/* Any error of this run is a failed command. */
+	if (diag->error_count != errors_before)
+		return 1;
+
+	/* Succeeded: every operand and the link went well. */
 	return 0;
 }
 
@@ -66,27 +155,76 @@ ccd_main(
 	char **argv,
 	enum ccd_utility utility)
 {
-	ZC_UNUSED_PARAMETER(argc);
-	ZC_UNUSED_PARAMETER(argv);
-	ZC_UNUSED_PARAMETER(utility);
+	struct ccd_options options;
+	struct zc_diag diag;
+	const char *program;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* The name messages carry: how the command was called, or the utility's own name. */
+	program = "cc";
+	if (utility == CCD_UTILITY_C89)
+		program = "c89";
+	if (utility == CCD_UTILITY_C99)
+		program = "c99";
+	if (utility == CCD_UTILITY_C17)
+		program = "c17";
+	if (argc > 0 && argv[0] != NULL && argv[0][0] != '\0')
+		program = zc_path_basename(argv[0]);
+
+	/* Diagnostics go to the standard error. */
+	zc_diag_init(&diag, program, NULL);
+	ccd_options_init(&options, utility, program);
+
+	/* Reads the command line; a usage error ends the command with status 2. */
+	status = ccd_parse_options(&options, argc, argv, &diag);
+	diag.warnings_are_errors = options.warnings_are_errors;
+	diag.warnings_suppressed = options.no_warnings;
+	if (status != 0) {
+		status = finish(&options, &diag, 2);
+		return status;
+	}
+	status = ccd_finish_options(&options, &diag);
+	if (status != 0) {
+		status = finish(&options, &diag, 2);
+		return status;
+	}
+
+	/* Does the work. */
+	status = ccd_run(&options, &diag);
+
+	/* Reports the status after the clean-up. */
+	status = finish(&options, &diag, status);
+	return status;
 }
 
 /* Returns how an operand is treated: its -x, or its suffix. */
-ZC_STUB_STATIC static enum ccd_language
+static enum ccd_language
 operand_language(
 	const struct ccd_operand *operand)
 {
-	ZC_UNUSED_PARAMETER(operand);
+	const char *suffix;
 
-	ZC_STUB();
-	return CCD_LANG_BY_SUFFIX;
+	/* A language chosen with -x wins over the name. */
+	if (operand->language != CCD_LANG_BY_SUFFIX)
+		return operand->language;
+
+	/* The suffixes of the sources; every other file goes to the linker. */
+	suffix = zc_path_suffix(operand->text);
+	if (strcmp(suffix, ".c") == 0)
+		return CCD_LANG_C;
+	if (strcmp(suffix, ".i") == 0)
+		return CCD_LANG_PREPROCESSED;
+	if (strcmp(suffix, ".s") == 0)
+		return CCD_LANG_ASM;
+	if (strcmp(suffix, ".S") == 0)
+		return CCD_LANG_ASM_CPP;
+
+	/* An object, an archive, a shared object, or any other name. */
+	return CCD_LANG_LINKER_INPUT;
 }
 
-/* 0 or -1. */
-ZC_STUB_STATIC static int
+/* Takes one file operand through the stages the mode asks for; 0 or -1. */
+static int
 process_operand(
 	const struct ccd_options *options,
 	const struct ccd_target_paths *paths,
@@ -95,19 +233,32 @@ process_operand(
 	struct zc_vec *link_objects,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(paths);
-	ZC_UNUSED_PARAMETER(operand);
-	ZC_UNUSED_PARAMETER(single_file);
-	ZC_UNUSED_PARAMETER(link_objects);
-	ZC_UNUSED_PARAMETER(diag);
+	enum ccd_language language;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* The operand's language decides the stages. */
+	language = operand_language(operand);
+
+	/* A file for the linker has no stage before the link; it is unused when there is no link. */
+	if (language == CCD_LANG_LINKER_INPUT) {
+		if (options->mode != CCD_MODE_LINK)
+			zc_warning(diag, NULL, "%s: the file is unused because the link is not done", operand->text);
+		return 0;
+	}
+
+	/* C source and preprocessed C source. */
+	if (language == CCD_LANG_C || language == CCD_LANG_PREPROCESSED) {
+		status = process_c_operand(options, paths, operand, language, single_file, link_objects, diag);
+		return status;
+	}
+
+	/* Assembly source, with or without the preprocessor. */
+	status = process_assembly_operand(options, paths, operand, language, single_file, link_objects, diag);
+	return status;
 }
 
 /* Opens the preprocessor over a source with the driver's paths, macros and mode. */
-ZC_STUB_STATIC static struct pp_state *
+static struct pp_state *
 open_preprocessor(
 	const struct ccd_options *options,
 	const struct ccd_target_paths *paths,
@@ -116,19 +267,57 @@ open_preprocessor(
 	struct pp_options *pp_options,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(paths);
-	ZC_UNUSED_PARAMETER(path);
-	ZC_UNUSED_PARAMETER(language);
-	ZC_UNUSED_PARAMETER(pp_options);
-	ZC_UNUSED_PARAMETER(diag);
+	struct pp_state *pp;
+	struct pp_define *define;
+	const char **directory;
+	size_t index;
 
-	ZC_STUB();
-	return NULL;
+	/* Starts the options for the target, which also fills in the target's predefined macros. */
+	pp_options_init(pp_options, options->target);
+	pp_options->standard = options->standard;
+	pp_options->standard_dir = paths->include_dir;
+	pp_options->no_standard_includes = options->no_standard_includes;
+	pp_options->assembler = 0;
+	if (language == CCD_LANG_ASM_CPP)
+		pp_options->assembler = 1;
+	pp_options->preprocessed = 0;
+	if (language == CCD_LANG_PREPROCESSED)
+		pp_options->preprocessed = 1;
+	pp_options->pedantic = options->pedantic;
+	pp_options->pedantic_errors = options->pedantic_errors;
+	pp_options->has_source_epoch = options->has_source_epoch;
+	pp_options->source_epoch = options->source_epoch;
+
+	/* Copies the -D and -U options in their order (the vectors are the preprocessor options' own). */
+	for (index = 0; index < options->defines.count; index++) {
+		define = zc_vec_push(&pp_options->defines);
+		*define = *(const struct pp_define *)zc_vec_at(&options->defines, index);
+	}
+
+	/* Copies the -I directories, then the -isystem directories. */
+	for (index = 0; index < options->include_dirs.count; index++) {
+		directory = zc_vec_push(&pp_options->include_dirs);
+		*directory = *(const char *const *)zc_vec_at(&options->include_dirs, index);
+	}
+	for (index = 0; index < options->system_dirs.count; index++) {
+		directory = zc_vec_push(&pp_options->system_dirs);
+		*directory = *(const char *const *)zc_vec_at(&options->system_dirs, index);
+	}
+
+	/* Opens the file; a file that cannot be read was reported. */
+	verbose_line(options, "cpp %s", path);
+	pp = pp_open(pp_options, path, diag);
+	if (pp == NULL) {
+		pp_options_free(pp_options);
+		return NULL;
+	}
+
+	/* Succeeded: the caller closes pp and then frees pp_options. */
+	return pp;
 }
 
 /* Fe + opt + cg. */
-ZC_STUB_STATIC static int
+static int
 compile_to_assembly(
 	const struct ccd_options *options,
 	struct pp_state *pp,
@@ -136,18 +325,52 @@ compile_to_assembly(
 	struct zc_buf *assembly,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(path);
-	ZC_UNUSED_PARAMETER(assembly);
-	ZC_UNUSED_PARAMETER(diag);
+	struct fe_options fe;
+	struct ir_module module;
+	unsigned long errors_before;
+	int status;
 
-	ZC_STUB();
+	/* The front end follows the options' language and extension diagnostics. */
+	verbose_line(options, "cc1 %s", path);
+	errors_before = diag->error_count;
+	fe_options_init(&fe);
+	fe.standard = FE_STD_C89;
+	if (options->standard == PP_STD_C99)
+		fe.standard = FE_STD_C99;
+	if (options->standard == PP_STD_C17)
+		fe.standard = FE_STD_C17;
+	fe.pedantic = options->pedantic;
+	fe.pedantic_errors = options->pedantic_errors;
+	fe.allow_bool = options->allow_bool;
+	fe.warn_all = options->warn_all;
+
+	/* Translates the source into IR; the unit stops here when it had an error. */
+	ir_module_init(&module, options->target, diag);
+	status = fe_translate(&fe, pp, &module, diag);
+	if (status != 0 || diag->error_count != errors_before) {
+		ir_module_free(&module);
+		return -1;
+	}
+
+	/* Optimizes at the level asked for. */
+	ir_opt_run(&module, options->optimize);
+
+	/* Writes the assembly text of the target. */
+	status = cg_compile(&module, options->optimize, assembly, diag);
+	if (status != 0) {
+		ir_module_free(&module);
+		return -1;
+	}
+
+	/* The module's locations point into the preprocessor, which the caller closes after this. */
+	ir_module_free(&module);
+
+	/* Succeeded: assembly holds the text. */
 	return 0;
 }
 
 /* Assembles assembly text into an object in memory. */
-ZC_STUB_STATIC static int
+static int
 assemble_text(
 	const struct ccd_options *options,
 	const char *name,
@@ -155,33 +378,59 @@ assemble_text(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(assembly);
-	ZC_UNUSED_PARAMETER(obj);
-	ZC_UNUSED_PARAMETER(diag);
+	const char *text;
+	int status;
 
-	ZC_STUB();
+	/* An empty text has no bytes to point at. */
+	text = (const char *)assembly->data;
+	if (text == NULL)
+		text = "";
+
+	/* Assembles it for the target; the object is freed again when the assembler reported errors. */
+	zc_obj_init(obj, options->target);
+	status = as_assemble(name, text, assembly->length, options->target, obj, diag);
+	if (status != 0) {
+		zc_obj_free(obj);
+		return -1;
+	}
+
+	/* Succeeded: obj holds the assembled object. */
 	return 0;
 }
 
 /* Writes an object file atomically. */
-ZC_STUB_STATIC static int
+static int
 write_object(
 	const struct zc_obj *obj,
 	const char *path,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(obj);
-	ZC_UNUSED_PARAMETER(path);
-	ZC_UNUSED_PARAMETER(diag);
+	struct zc_buf image;
+	int error;
+	int status;
 
-	ZC_STUB();
+	/* Makes the ELF image of the object. */
+	zc_buf_init(&image);
+	status = zc_elf_write_rel(obj, &image, diag);
+	if (status != 0) {
+		zc_buf_free(&image);
+		return -1;
+	}
+
+	/* Writes the file (a temporary file renamed over the name, so a failure leaves nothing half written). */
+	error = zc_file_write(path, image.data, image.length, 0644);
+	zc_buf_free(&image);
+	if (error != 0) {
+		zc_error(diag, NULL, "%s: %s", path, strerror(error));
+		return -1;
+	}
+
+	/* Succeeded: the object file is written. */
 	return 0;
 }
 
-/* Writes the make dependencies of one source (-MD, -MMD) */
-ZC_STUB_STATIC static int
+/* Writes the make dependencies of one source (-MD, -MMD). */
+static int
 write_dependencies(
 	const struct ccd_options *options,
 	struct pp_state *pp,
@@ -189,59 +438,724 @@ write_dependencies(
 	const char *object_path,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(object_path);
-	ZC_UNUSED_PARAMETER(diag);
+	const struct zc_vec *dependencies;
+	const struct pp_dependency *dependency;
+	struct zc_buf text;
+	const char *target;
+	char *file_name;
+	size_t index;
+	int error;
 
-	ZC_STUB();
+	/* The rule's target is the name -MT gave, or the object file's name. */
+	target = options->dependency_target;
+	if (target == NULL)
+		target = object_path;
+
+	/* The first line: the target, the source and, each on a continued line, the headers. */
+	dependencies = pp_dependencies(pp);
+	zc_buf_init(&text);
+	append_make_name(&text, target);
+	zc_buf_puts(&text, ":");
+	zc_buf_puts(&text, " ");
+	append_make_name(&text, source);
+	for (index = 0; index < dependencies->count; index++) {
+		dependency = zc_vec_at(dependencies, index);
+		if (options->dependencies == CCD_DEPS_USER && dependency->system != 0)
+			continue;
+		zc_buf_puts(&text, " \\\n ");
+		append_make_name(&text, dependency->path);
+	}
+	zc_buf_puts(&text, "\n");
+
+	/* -MP adds an empty rule for every header, so that deleting a header does not stop make. */
+	if (options->dependency_phony != 0) {
+		for (index = 0; index < dependencies->count; index++) {
+			dependency = zc_vec_at(dependencies, index);
+			if (options->dependencies == CCD_DEPS_USER && dependency->system != 0)
+				continue;
+			append_make_name(&text, dependency->path);
+			zc_buf_puts(&text, ":\n");
+		}
+	}
+
+	/* Writes the rule where -MF says, or next to the object file. */
+	file_name = dependency_file_name(options, object_path);
+	error = zc_file_write(file_name, text.data, text.length, 0644);
+	if (error != 0)
+		zc_error(diag, NULL, "%s: %s", file_name, strerror(error));
+	free(file_name);
+	zc_buf_free(&text);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the dependency file is written. */
 	return 0;
 }
 
 /* Malloc'd. */
-ZC_STUB_STATIC static char *
+static char *
 output_name(
 	const struct ccd_options *options,
 	const char *source,
 	const char *suffix,
 	int single_file)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(suffix);
-	ZC_UNUSED_PARAMETER(single_file);
+	char *name;
 
-	ZC_STUB();
-	return NULL;
+	/* -o names the output when one operand makes one output. */
+	if (single_file != 0 && options->output != NULL) {
+		name = zc_xstrdup(options->output);
+		return name;
+	}
+
+	/* Otherwise the output is the source's name with the suffix changed, in the current directory. */
+	name = zc_path_with_suffix(source, suffix);
+	return name;
 }
 
 /* Links the objects and operands with the target's start files and libraries. */
-ZC_STUB_STATIC static int
+static int
 link_all(
 	const struct ccd_options *options,
 	const struct ccd_target_paths *paths,
 	struct zc_vec *link_objects,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(paths);
-	ZC_UNUSED_PARAMETER(link_objects);
-	ZC_UNUSED_PARAMETER(diag);
+	struct lk_options link_options;
+	struct zc_vec inputs;
+	struct zc_vec owned_paths;
+	char *runpath;
+	size_t index;
+	int status;
+	int result;
 
-	ZC_STUB();
+	/* The linker's options come from the command line and the target's layout. */
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	zc_vec_init(&owned_paths, sizeof(char *));
+	runpath = NULL;
+	status = build_link_options(options, paths, &link_options, &runpath);
+	result = status;
+
+	/* The start file comes first. */
+	if (options->no_start_files == 0 && options->link_kind == CCD_LINK_STATIC)
+		add_path_input(&inputs, paths->crt_static);
+	if (options->no_start_files == 0 && options->link_kind == CCD_LINK_DYNAMIC)
+		add_path_input(&inputs, paths->crt_dynamic);
+
+	/* The operands in command order, with the linker's own words and the libraries found for -l. */
+	status = add_link_operands(options, &link_options, link_objects, &inputs, &owned_paths, diag);
+	if (status != 0)
+		result = -1;
+
+	/* The default libraries come last: the static archives as one group, or the shared C library. */
+	if (options->no_default_libraries == 0) {
+		if (options->link_kind == CCD_LINK_STATIC) {
+			add_group_marker(&inputs, 1);
+			for (index = 0; index < ZC_COUNTOF(paths->static_libraries); index++)
+				add_path_input(&inputs, paths->static_libraries[index]);
+			add_group_marker(&inputs, 0);
+		} else {
+			add_path_input(&inputs, paths->shared_libc);
+		}
+	}
+
+	/* A shared object is known by the name of its file unless -Wl,-soname said otherwise. */
+	if (options->link_kind == CCD_LINK_SHARED && link_options.soname == NULL)
+		link_options.soname = zc_path_basename(link_options.output);
+
+	/* Links, after showing the command -v asks for. */
+	if (result == 0) {
+		print_link_line(options, &link_options, &inputs);
+		status = lk_link(&link_options, inputs.items, inputs.count, diag);
+		if (status != 0)
+			result = -1;
+	}
+
+	/* Frees the library paths and the vectors. */
+	for (index = 0; index < owned_paths.count; index++)
+		free(*(char **)zc_vec_at(&owned_paths, index));
+	zc_vec_free(&owned_paths);
+	zc_vec_free(&inputs);
+	free(runpath);
+
+	/* The link's result. */
+	if (result != 0)
+		return -1;
+
+	/* Succeeded: the output is written. */
 	return 0;
 }
 
 /* Writes one line of the -v trace to stderr. */
-ZC_STUB_STATIC static void
+static void
 verbose_line(
 	const struct ccd_options *options,
 	const char *format,
 	...)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(format);
+	va_list arguments;
 
-	ZC_STUB();
+	/* Only -v shows the trace. */
+	if (options->verbose == 0)
+		return;
+
+	/* The line goes to the standard error. */
+	va_start(arguments, format);
+	vfprintf(stderr, format, arguments);
+	va_end(arguments);
+	fputc('\n', stderr);
+}
+
+/* Frees what the driver holds and passes the exit status on. */
+static int
+finish(
+	struct ccd_options *options,
+	struct zc_diag *diag,
+	int status)
+{
+	ZC_UNUSED_PARAMETER(diag);
+
+	/* The target's path strings and the options' collections. */
+	ccd_target_paths_release();
+	ccd_options_free(options);
+
+	/* The status of the command: 0, 1 or 2. */
+	return status;
+}
+
+/* Writes text to a file (the standard output for "-"); 0, or -1 after an error message. */
+static int
+write_text(
+	const char *path,
+	const struct zc_buf *text,
+	struct zc_diag *diag)
+{
+	int error;
+
+	/* Writes the file atomically. */
+	error = zc_file_write(path, text->data, text->length, 0644);
+	if (error != 0) {
+		zc_error(diag, NULL, "%s: %s", path, strerror(error));
+		return -1;
+	}
+
+	/* Succeeded: the text is written. */
+	return 0;
+}
+
+/* Preprocesses a file into text with the line markers; 0, or -1 after a diagnostic. */
+static int
+preprocess_to_text(
+	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
+	const char *path,
+	enum ccd_language language,
+	struct zc_buf *text,
+	struct zc_diag *diag)
+{
+	struct pp_options pp_options;
+	struct pp_state *pp;
+	unsigned long errors_before;
+	int status;
+
+	/* Opens the source; a failure was reported. */
+	errors_before = diag->error_count;
+	pp = open_preprocessor(options, paths, path, language, &pp_options, diag);
+	if (pp == NULL)
+		return -1;
+
+	/* Reads the whole translation unit as text. */
+	status = pp_write_text(pp, 1, text);
+	pp_close(pp);
+	pp_options_free(&pp_options);
+	if (status != 0 || diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: text holds the preprocessed source. */
+	return 0;
+}
+
+/* Writes the preprocessed text of an operand (-E) to the output file or the standard output; 0 or -1. */
+static int
+preprocess_operand(
+	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
+	const struct ccd_operand *operand,
+	enum ccd_language language,
+	int single_file,
+	struct zc_diag *diag)
+{
+	struct zc_buf text;
+	const char *output;
+	int status;
+
+	/* -o names the output when one operand makes one; otherwise the text goes to the standard output. */
+	output = "-";
+	if (single_file != 0 && options->output != NULL)
+		output = options->output;
+
+	/* Preprocesses, and writes the text only when it was made without errors. */
+	zc_buf_init(&text);
+	status = preprocess_to_text(options, paths, operand->text, language, &text, diag);
+	if (status == 0)
+		status = write_text(output, &text, diag);
+	zc_buf_free(&text);
+
+	/* The result of the last stage. */
+	return status;
+}
+
+/* Takes a C source (or one already preprocessed) through the stages of the mode; 0 or -1. */
+static int
+process_c_operand(
+	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
+	const struct ccd_operand *operand,
+	enum ccd_language language,
+	int single_file,
+	struct zc_vec *link_objects,
+	struct zc_diag *diag)
+{
+	struct pp_options pp_options;
+	struct pp_state *pp;
+	struct zc_buf assembly;
+	struct zc_obj *obj;
+	char *object_path;
+	char *output;
+	int status;
+	int dependencies_status;
+
+	/* -E only writes the preprocessed text, to the output file or the standard output. */
+	if (options->mode == CCD_MODE_PREPROCESS) {
+		status = preprocess_operand(options, paths, operand, language, single_file, diag);
+		return status;
+	}
+
+	/* Opens the source; a failure was reported. */
+	pp = open_preprocessor(options, paths, operand->text, language, &pp_options, diag);
+	if (pp == NULL)
+		return -1;
+
+	/* Compiles it to assembly text, and writes the dependencies while the preprocessor still knows its headers. */
+	zc_buf_init(&assembly);
+	status = compile_to_assembly(options, pp, operand->text, &assembly, diag);
+	if (status == 0 && options->dependencies != CCD_DEPS_NONE) {
+		if (options->mode == CCD_MODE_COMPILE)
+			object_path = output_name(options, operand->text, ".o", single_file);
+		else
+			object_path = zc_path_with_suffix(operand->text, ".o");
+		dependencies_status = write_dependencies(options, pp, operand->text, object_path, diag);
+		free(object_path);
+		if (dependencies_status != 0)
+			status = -1;
+	}
+	pp_close(pp);
+	pp_options_free(&pp_options);
+	if (status != 0) {
+		zc_buf_free(&assembly);
+		return -1;
+	}
+
+	/* -S stops at the assembly text. */
+	if (options->mode == CCD_MODE_ASSEMBLY) {
+		output = output_name(options, operand->text, ".s", single_file);
+		status = write_text(output, &assembly, diag);
+		free(output);
+		zc_buf_free(&assembly);
+		return status;
+	}
+
+	/* Assembles the text into an object. */
+	obj = zc_xmalloc(sizeof(*obj));
+	status = assemble_text(options, operand->text, &assembly, obj, diag);
+	zc_buf_free(&assembly);
+	if (status != 0) {
+		free(obj);
+		return -1;
+	}
+
+	/* Writes the object, or keeps it for the link. */
+	status = take_object(options, operand, obj, single_file, link_objects, diag);
+
+	/* The result of the last stage. */
+	return status;
+}
+
+/* Takes an assembly source (.s, or .S through the preprocessor) through the stages of the mode; 0 or -1. */
+static int
+process_assembly_operand(
+	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
+	const struct ccd_operand *operand,
+	enum ccd_language language,
+	int single_file,
+	struct zc_vec *link_objects,
+	struct zc_diag *diag)
+{
+	struct zc_buf text;
+	struct zc_obj *obj;
+	int error;
+	int status;
+
+	/* -S has nothing to do for text that is already assembly. */
+	if (options->mode == CCD_MODE_ASSEMBLY) {
+		zc_warning(diag, NULL, "%s: the file is already assembly: -S does nothing", operand->text);
+		return 0;
+	}
+
+	/* -E has nothing to do for a plain .s; a .S is preprocessed and written. */
+	if (options->mode == CCD_MODE_PREPROCESS && language == CCD_LANG_ASM) {
+		zc_warning(diag, NULL, "%s: the file is not preprocessed: -E does nothing", operand->text);
+		return 0;
+	}
+	if (options->mode == CCD_MODE_PREPROCESS) {
+		status = preprocess_operand(options, paths, operand, language, single_file, diag);
+		return status;
+	}
+
+	/* The text to assemble: the file as it is (.s), or preprocessed first (.S). */
+	zc_buf_init(&text);
+	if (language == CCD_LANG_ASM_CPP) {
+		status = preprocess_to_text(options, paths, operand->text, language, &text, diag);
+		if (status != 0) {
+			zc_buf_free(&text);
+			return -1;
+		}
+	} else {
+		error = zc_file_read(operand->text, &text);
+		if (error != 0) {
+			zc_error(diag, NULL, "%s: %s", operand->text, strerror(error));
+			zc_buf_free(&text);
+			return -1;
+		}
+	}
+
+	/* Assembles it. */
+	obj = zc_xmalloc(sizeof(*obj));
+	status = assemble_text(options, operand->text, &text, obj, diag);
+	zc_buf_free(&text);
+	if (status != 0) {
+		free(obj);
+		return -1;
+	}
+
+	/* Writes the object, or keeps it for the link. */
+	status = take_object(options, operand, obj, single_file, link_objects, diag);
+
+	/* The result of the last stage. */
+	return status;
+}
+
+/* Writes an assembled object (-c) or keeps it for the link; the object and its allocation are consumed. */
+static int
+take_object(
+	const struct ccd_options *options,
+	const struct ccd_operand *operand,
+	struct zc_obj *obj,
+	int single_file,
+	struct zc_vec *link_objects,
+	struct zc_diag *diag)
+{
+	struct memory_object *memory;
+	char *output;
+	int status;
+
+	/* For the link the object stays in memory, in the order of the operands. */
+	if (options->mode == CCD_MODE_LINK) {
+		verbose_line(options, "as %s (memory)", operand->text);
+		memory = zc_vec_push(link_objects);
+		memory->object = obj;
+		memory->name = operand->text;
+		return 0;
+	}
+
+	/* For -c the object becomes a file named by -o or by the source. */
+	output = output_name(options, operand->text, ".o", single_file);
+	verbose_line(options, "as %s -o %s", operand->text, output);
+	status = write_object(obj, output, diag);
+	free(output);
+	zc_obj_free(obj);
+	free(obj);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the object file is written. */
+	return 0;
+}
+
+/* Appends a file name as make reads it in a rule: a space and a '$' are escaped. */
+static void
+append_make_name(
+	struct zc_buf *text,
+	const char *name)
+{
+	size_t index;
+
+	/* Copies the name, escaping the characters that make would take for syntax. */
+	for (index = 0; name[index] != '\0'; index++) {
+		if (name[index] == ' ')
+			zc_buf_puts(text, "\\ ");
+		else if (name[index] == '$')
+			zc_buf_puts(text, "$$");
+		else
+			zc_buf_putc(text, name[index]);
+	}
+}
+
+/* Returns the dependency file's name: -MF, or the object file's name with its suffix changed to .d (malloc'd). */
+static char *
+dependency_file_name(
+	const struct ccd_options *options,
+	const char *object_path)
+{
+	const char *suffix;
+	size_t keep;
+	char *name;
+
+	/* -MF names the file. */
+	if (options->dependency_file != NULL) {
+		name = zc_xstrdup(options->dependency_file);
+		return name;
+	}
+
+	/* Next to the object file: the same name with the suffix replaced, directory included. */
+	suffix = zc_path_suffix(object_path);
+	keep = strlen(object_path) - strlen(suffix);
+	name = zc_xmalloc(keep + 3U);
+	memcpy(name, object_path, keep);
+	memcpy(name + keep, ".d", 3U);
+
+	/* The malloc'd name. */
+	return name;
+}
+
+/* Fills the linker's options from the command line; 0. runpath gets a malloc'd string or stays NULL. */
+static int
+build_link_options(
+	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
+	struct lk_options *link_options,
+	char **runpath)
+{
+	struct zc_buf joined;
+	size_t index;
+
+	/* The defaults of the target, then what the command line changes. */
+	lk_options_init(link_options, options->target);
+	if (options->link_kind == CCD_LINK_STATIC)
+		link_options->kind = LK_OUTPUT_EXEC;
+	else if (options->link_kind == CCD_LINK_SHARED)
+		link_options->kind = LK_OUTPUT_SHARED;
+	else
+		link_options->kind = LK_OUTPUT_PIE;
+	if (options->output != NULL)
+		link_options->output = options->output;
+	link_options->interpreter = paths->interpreter;
+	link_options->stack_size = paths->stack_size;
+	link_options->strip = options->strip;
+
+	/* The -R directories make one DT_RUNPATH, joined with colons. */
+	if (options->runpath_dirs.count != 0) {
+		zc_buf_init(&joined);
+		for (index = 0; index < options->runpath_dirs.count; index++) {
+			if (index != 0)
+				zc_buf_putc(&joined, ':');
+			zc_buf_puts(&joined, *(const char *const *)zc_vec_at(&options->runpath_dirs, index));
+		}
+		zc_buf_putc(&joined, '\0');
+		*runpath = zc_xstrdup((const char *)joined.data);
+		zc_buf_free(&joined);
+		link_options->runpath = *runpath;
+	}
+
+	/* Succeeded: the options are filled. */
+	return 0;
+}
+
+/* Adds the operands to the link in command order; 0, or -1 after a diagnostic (the others are still added). */
+static int
+add_link_operands(
+	const struct ccd_options *options,
+	struct lk_options *link_options,
+	struct zc_vec *link_objects,
+	struct zc_vec *inputs,
+	struct zc_vec *owned_paths,
+	struct zc_diag *diag)
+{
+	const struct ccd_operand *operand;
+	const struct ccd_operand *next;
+	const struct memory_object *memory;
+	struct lk_input *input;
+	char **words;
+	char **slot;
+	char *found;
+	size_t index;
+	size_t run;
+	size_t word_index;
+	size_t cursor;
+	int allow_shared;
+	int failed;
+	int status;
+	enum ccd_language language;
+
+	/* A shared object is searched for -l unless the link is static. */
+	allow_shared = 1;
+	if (options->link_kind == CCD_LINK_STATIC)
+		allow_shared = 0;
+
+	/* Takes each operand in turn; the objects compiled in memory come out in the order they were made. */
+	failed = 0;
+	cursor = 0;
+	index = 0;
+	while (index < options->operands.count) {
+		operand = zc_vec_at(&options->operands, index);
+
+		/* A file operand: compiled in memory, or a file for the linker. */
+		if (operand->kind == CCD_OPERAND_FILE) {
+			language = operand_language(operand);
+			if (language == CCD_LANG_LINKER_INPUT) {
+				add_path_input(inputs, operand->text);
+			} else {
+				memory = zc_vec_at(link_objects, cursor);
+				cursor++;
+				input = zc_vec_push(inputs);
+				input->object = memory->object;
+				input->name = memory->name;
+			}
+			index++;
+			continue;
+		}
+
+		/* A library: -l name searches the directories, -l:file names a file. */
+		if (operand->kind == CCD_OPERAND_LIBRARY) {
+			found = NULL;
+			status = ccd_find_library(options, operand->text, allow_shared, &found);
+			if (status != 0) {
+				zc_error(diag, NULL, "cannot find -l%s", operand->text);
+				failed = 1;
+			} else if (found != NULL) {
+				slot = zc_vec_push(owned_paths);
+				*slot = found;
+				add_path_input(inputs, found);
+			}
+			index++;
+			continue;
+		}
+
+		/* Linker words: the run of them is read as the linker would, since an option may take the next word. */
+		run = 0;
+		while (index + run < options->operands.count) {
+			next = zc_vec_at(&options->operands, index + run);
+			if (next->kind != CCD_OPERAND_LINKER_ARGUMENT)
+				break;
+			run++;
+		}
+		words = zc_xmalloc(run * sizeof(*words));
+		for (word_index = 0; word_index < run; word_index++) {
+			next = zc_vec_at(&options->operands, index + word_index);
+			words[word_index] = (char *)next->text;
+		}
+		word_index = 0;
+		while (word_index < run) {
+			status = lk_options_parse_word(link_options, inputs, words, run, &word_index, diag);
+			if (status != 0) {
+				failed = 1;
+				break;
+			}
+		}
+		free(words);
+		index += run;
+	}
+
+	/* Failures were diagnosed one by one. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the operands are in the link. */
+	return 0;
+}
+
+/* Appends a file input. */
+static void
+add_path_input(
+	struct zc_vec *inputs,
+	const char *path)
+{
+	struct lk_input *input;
+
+	/* An input that names a file for the linker to read. */
+	input = zc_vec_push(inputs);
+	input->path = path;
+}
+
+/* Appends the marker that starts or ends a group of archives. */
+static void
+add_group_marker(
+	struct zc_vec *inputs,
+	int start)
+{
+	struct lk_input *input;
+
+	/* A marker is an input without a file. */
+	input = zc_vec_push(inputs);
+	if (start != 0)
+		input->group_start = 1;
+	else
+		input->group_end = 1;
+}
+
+/* Writes the linker command -v asks for, in the form the ld program reads. */
+static void
+print_link_line(
+	const struct ccd_options *options,
+	const struct lk_options *link_options,
+	const struct zc_vec *inputs)
+{
+	const struct lk_input *input;
+	size_t index;
+
+	/* Only -v shows it. */
+	if (options->verbose == 0)
+		return;
+
+	/* The kind of output, and what it needs. */
+	fputs("ld", stderr);
+	if (link_options->kind == LK_OUTPUT_EXEC)
+		fputs(" -static", stderr);
+	if (link_options->kind == LK_OUTPUT_PIE)
+		fprintf(stderr, " -pie --dynamic-linker %s", link_options->interpreter);
+	if (link_options->kind == LK_OUTPUT_SHARED)
+		fputs(" -shared", stderr);
+	if (link_options->soname != NULL)
+		fprintf(stderr, " -soname %s", link_options->soname);
+	if (link_options->runpath != NULL)
+		fprintf(stderr, " -rpath %s", link_options->runpath);
+	if (link_options->entry != NULL && strcmp(link_options->entry, "_start") != 0)
+		fprintf(stderr, " -e %s", link_options->entry);
+	fprintf(stderr, " -z stack-size=0x%lx", (unsigned long)link_options->stack_size);
+	if (link_options->strip != 0)
+		fputs(" -s", stderr);
+	if (link_options->export_dynamic != 0)
+		fputs(" --export-dynamic", stderr);
+	if (link_options->symbolic_functions != 0)
+		fputs(" -Bsymbolic-functions", stderr);
+	if (link_options->symbolic != 0)
+		fputs(" -Bsymbolic", stderr);
+	if (link_options->no_relax != 0)
+		fputs(" --no-relax", stderr);
+	fprintf(stderr, " -o %s", link_options->output);
+
+	/* The inputs in order; an object kept in memory has no file, so its name is shown in a form no file has. */
+	for (index = 0; index < inputs->count; index++) {
+		input = zc_vec_at(inputs, index);
+		if (input->group_start != 0)
+			fputs(" --start-group", stderr);
+		else if (input->group_end != 0)
+			fputs(" --end-group", stderr);
+		else if (input->object != NULL)
+			fprintf(stderr, " <memory:%s>", input->name);
+		else
+			fprintf(stderr, " %s", input->path);
+	}
+	fputc('\n', stderr);
 }
