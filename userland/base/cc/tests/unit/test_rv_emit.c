@@ -48,6 +48,7 @@
 #define TX_A6	((cg_reg)(RV_X0 + 16))
 #define TX_A7	((cg_reg)(RV_X0 + 17))
 #define TX_T1	((cg_reg)(RV_X0 + 6))
+#define TX_T2	((cg_reg)(RV_X0 + 7))
 #define TX_T3	((cg_reg)(RV_X0 + 28))
 
 /* The floating-point registers by hardware number. */
@@ -1650,6 +1651,241 @@ test_rv_emit_c17_forms(void)
 	fixture_close(&fx);
 }
 
+/* Appends a sub-word atomic pseudo-instruction on t0 (width size), t1 and t2; a read-modify-write has a fourth operand that holds the immediate. */
+static void
+add_subword(
+	struct cg_block *block,
+	unsigned size,
+	int compare,
+	int64_t immediate)
+{
+	/* A compare and exchange has three operands and a read-modify-write four. */
+	if (compare)
+		add3(block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, size), reg(TX_T1), reg(TX_T2));
+	else
+		add4(block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, size), reg(TX_T1), reg(TX_T2), imm(immediate));
+}
+
+/* Checks that the words of a section are the expected ones, from the first. */
+static void
+check_words(
+	const struct zc_obj_section *section,
+	const unsigned long *words,
+	unsigned count)
+{
+	unsigned number;
+
+	/* The section is exactly as long as the expected words. */
+	CHECK_U64(section->data.length, (uint64_t)count * 4);
+
+	/* Each word is compared with the hand-derived one. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		if (number < section->data.length / 4)
+			CHECK_U64(word_at(section, number), words[number]);
+	}
+}
+
+/*
+ * Checks the loops of the sub-word atomics: the text, the words and the length of each form.
+ *
+ * The words are written from the formats of the instruction set manual (I form: imm[11:0] << 20 | rs1 << 15 | funct3 << 12
+ * | rd << 7 | opcode; R form: funct7 << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | rd << 7 | 0x33; U form: imm << 12 | rd << 7 |
+ * 0x37; B form with the offset bits spread; AMO form: funct5 << 27 | aq << 26 | rl << 25 | rs2 << 20 | rs1 << 15 | 2 << 12 | rd << 7 |
+ * 0x2F), with t0 = x5, t1 = x6, t2 = x7, t4 = x29, t5 = x30, t6 = x31.
+ */
+static void
+test_rv_emit_atomic_subword(void)
+{
+	static const char *const byte_add[] = {
+		".L@F.0:",
+		"\tandi\tt6, t1, 3",
+		"\tslli\tt6, t6, 3",
+		"\tandi\tt1, t1, -4",
+		"\taddi\tt5, zero, 255",
+		"\tsll\tt5, t5, t6",
+		"\tsll\tt2, t2, t6",
+		".L@F.c0:",
+		"\tlr.w\tt0, (t1)",
+		"\tadd\tt6, t0, t2",
+		"\txor\tt6, t6, t0",
+		"\tand\tt6, t6, t5",
+		"\txor\tt6, t6, t0",
+		"\tsc.w\tt6, t6, (t1)",
+		"\tbnez\tt6, .L@F.c0",
+		NULL
+	};
+	static const unsigned long byte_add_words[13] = {
+		0x00337F93UL, 0x003F9F93UL, 0xFFC37313UL, 0x0FF00F13UL, 0x01FF1F33UL, 0x01F393B3UL,
+		0x100322AFUL, 0x00728FB3UL, 0x005FCFB3UL, 0x01EFFFB3UL, 0x005FCFB3UL, 0x19F32FAFUL, 0xFE0F94E3UL
+	};
+	static const unsigned long byte_add_seq_cst_words[13] = {
+		0x00337F93UL, 0x003F9F93UL, 0xFFC37313UL, 0x0FF00F13UL, 0x01FF1F33UL, 0x01F393B3UL,
+		0x160322AFUL, 0x00728FB3UL, 0x005FCFB3UL, 0x01EFFFB3UL, 0x005FCFB3UL, 0x1BF32FAFUL, 0xFE0F94E3UL
+	};
+	static const unsigned long halfword_add_release_words[14] = {
+		0x00337F93UL, 0x003F9F93UL, 0xFFC37313UL, 0x00010F37UL, 0xFFFF0F13UL, 0x01FF1F33UL, 0x01F393B3UL,
+		0x100322AFUL, 0x00728FB3UL, 0x005FCFB3UL, 0x01EFFFB3UL, 0x005FCFB3UL, 0x1BF32FAFUL, 0xFE0F94E3UL
+	};
+	static const char *const halfword_compare[] = {
+		".L@F.0:",
+		"\tandi\tt6, t1, 3",
+		"\tslli\tt6, t6, 3",
+		"\tandi\tt1, t1, -4",
+		"\tlui\tt5, 16",
+		"\taddi\tt5, t5, -1",
+		"\tsll\tt5, t5, t6",
+		"\tsll\tt2, t2, t6",
+		"\tsll\tt4, t0, t6",
+		".L@F.c0:",
+		"\tlr.w.aqrl\tt0, (t1)",
+		"\txor\tt6, t0, t4",
+		"\tand\tt6, t6, t5",
+		"\tbnez\tt6, .L@F.c1",
+		"\txor\tt6, t0, t2",
+		"\tand\tt6, t6, t5",
+		"\txor\tt6, t6, t0",
+		"\tsc.w.rl\tt6, t6, (t1)",
+		"\tbnez\tt6, .L@F.c0",
+		".L@F.c1:",
+		NULL
+	};
+	static const unsigned long halfword_compare_words[17] = {
+		0x00337F93UL, 0x003F9F93UL, 0xFFC37313UL, 0x00010F37UL, 0xFFFF0F13UL, 0x01FF1F33UL, 0x01F393B3UL,
+		0x01F29EB3UL,
+		0x160322AFUL, 0x01D2CFB3UL, 0x01EFFFB3UL, 0x000F9C63UL, 0x0072CFB3UL, 0x01EFFFB3UL, 0x005FCFB3UL, 0x1BF32FAFUL, 0xFE0F90E3UL
+	};
+	static const char *const byte_swap[] = {
+		".L@F.0:",
+		"\tandi\tt6, t1, 3",
+		"\tslli\tt6, t6, 3",
+		"\tandi\tt1, t1, -4",
+		"\taddi\tt5, zero, 255",
+		"\tsll\tt5, t5, t6",
+		"\tsll\tt2, t2, t6",
+		".L@F.c0:",
+		"\tlr.w.aq\tt0, (t1)",
+		"\txor\tt6, t0, t2",
+		"\tand\tt6, t6, t5",
+		"\txor\tt6, t6, t0",
+		"\tsc.w\tt6, t6, (t1)",
+		"\tbnez\tt6, .L@F.c0",
+		NULL
+	};
+	static const unsigned long byte_swap_words[12] = {
+		0x00337F93UL, 0x003F9F93UL, 0xFFC37313UL, 0x0FF00F13UL, 0x01FF1F33UL, 0x01F393B3UL,
+		0x140322AFUL, 0x0072CFB3UL, 0x01EFFFB3UL, 0x005FCFB3UL, 0x19F32FAFUL, 0xFE0F96E3UL
+	};
+	/* The label numbers are shared with the other forms: a swap loop makes c0, a pair of addresses p1, a compare and exchange c2 and c3. */
+	static const char *const shared_labels[] = {
+		".L@F.0:",
+		"\tandi\tt6, t1, 3",
+		"\tslli\tt6, t6, 3",
+		"\tandi\tt1, t1, -4",
+		"\taddi\tt5, zero, 255",
+		"\tsll\tt5, t5, t6",
+		"\tsll\tt2, t2, t6",
+		".L@F.c0:",
+		"\tlr.w.aq\tt0, (t1)",
+		"\txor\tt6, t0, t2",
+		"\tand\tt6, t6, t5",
+		"\txor\tt6, t6, t0",
+		"\tsc.w\tt6, t6, (t1)",
+		"\tbnez\tt6, .L@F.c0",
+		".L@F.p1:",
+		"\tauipc\ta5, %pcrel_hi(g)",
+		"\taddi\ta5, a5, %pcrel_lo(.L@F.p1)",
+		"\tandi\tt6, t1, 3",
+		"\tslli\tt6, t6, 3",
+		"\tandi\tt1, t1, -4",
+		"\taddi\tt5, zero, 255",
+		"\tsll\tt5, t5, t6",
+		"\tsll\tt2, t2, t6",
+		"\tsll\tt4, t0, t6",
+		".L@F.c2:",
+		"\tlr.w.aqrl\tt0, (t1)",
+		"\txor\tt6, t0, t4",
+		"\tand\tt6, t6, t5",
+		"\tbnez\tt6, .L@F.c3",
+		"\txor\tt6, t0, t2",
+		"\tand\tt6, t6, t5",
+		"\txor\tt6, t6, t0",
+		"\tsc.w.rl\tt6, t6, (t1)",
+		"\tbnez\tt6, .L@F.c2",
+		".L@F.c3:",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_obj obj;
+	int64_t add_kind;
+	int64_t swap_kind;
+
+	add_kind = (int64_t)(RV_AMO_ADD << RV_ATOMIC_FUNCT5_SHIFT);
+	swap_kind = (int64_t)(RV_AMO_SWAP << RV_ATOMIC_FUNCT5_SHIFT);
+
+	/* A byte add without ordering: 13 words, with the loop of seven instructions. */
+	fixture_open(&fx);
+	add_subword(fx.block, 1, 0, add_kind);
+	expect_text("byte add", &fx, byte_add);
+	if (assemble_body("byte add", &fx, &obj)) {
+		check_words(text_section(&obj), byte_add_words, 13);
+		zc_obj_free(&obj);
+	}
+
+	fixture_close(&fx);
+
+	/* A byte add with both ordering bits: the load-reserved carries aq and rl and the store-conditional rl. */
+	fixture_open(&fx);
+	add_subword(fx.block, 1, 0, add_kind | (int64_t)(RV_ATOMIC_AQ | RV_ATOMIC_RL));
+	if (assemble_body("byte add seq_cst", &fx, &obj)) {
+		check_words(text_section(&obj), byte_add_seq_cst_words, 13);
+		zc_obj_free(&obj);
+	}
+
+	fixture_close(&fx);
+
+	/* A halfword add with the release bit: lui and addi make the mask, and only the store-conditional has rl. */
+	fixture_open(&fx);
+	add_subword(fx.block, 2, 0, add_kind | (int64_t)RV_ATOMIC_RL);
+	if (assemble_body("halfword add release", &fx, &obj)) {
+		check_words(text_section(&obj), halfword_add_release_words, 14);
+		zc_obj_free(&obj);
+	}
+
+	fixture_close(&fx);
+
+	/* A halfword compare and exchange: 17 words, with the shifted expected value in t4 and the forward branch out of the loop. */
+	fixture_open(&fx);
+	add_subword(fx.block, 2, 1, 0);
+	expect_text("halfword compare", &fx, halfword_compare);
+	if (assemble_body("halfword compare", &fx, &obj)) {
+		check_words(text_section(&obj), halfword_compare_words, 17);
+		zc_obj_free(&obj);
+	}
+
+	fixture_close(&fx);
+
+	/* A byte exchange with the acquire bit: 12 words. */
+	fixture_open(&fx);
+	add_subword(fx.block, 1, 0, swap_kind | (int64_t)RV_ATOMIC_AQ);
+	expect_text("byte exchange", &fx, byte_swap);
+	if (assemble_body("byte exchange", &fx, &obj)) {
+		check_words(text_section(&obj), byte_swap_words, 12);
+		zc_obj_free(&obj);
+	}
+
+	fixture_close(&fx);
+
+	/* The label numbers are counted with the other forms that make labels. */
+	fixture_open(&fx);
+	add_subword(fx.block, 1, 0, swap_kind | (int64_t)RV_ATOMIC_AQ);
+	add2(fx.block, RV_LA, reg(TX_A5), cg_opd_sym(fx.data_symbol + 1, 0, CG_REF_PCREL));
+	add_subword(fx.block, 1, 1, 0);
+	expect_text("shared label numbers", &fx, shared_labels);
+	fixture_close(&fx);
+}
+
 /* Checks the lengths in bytes of the instructions: four for a machine instruction, and the count of the expanded forms. */
 static void
 test_rv_emit_lengths(void)
@@ -1658,7 +1894,7 @@ test_rv_emit_lengths(void)
 	uint32_t opcode;
 	unsigned expected;
 
-	/* Every opcode but the one that has no form: the lengths of the manual's counts of words. */
+	/* Every opcode but the sub-word atomic, which needs operands and is checked below: the lengths of the manual's counts of words. */
 	for (opcode = RV_MV;
 	     opcode < RV_OP_LIMIT;
 	     opcode++) {
@@ -1680,6 +1916,34 @@ test_rv_emit_lengths(void)
 			expected = 16;
 		else if (opcode == RV_TLS_LE || opcode == RV_TLS_IE)
 			expected = 12;
+
+		CHECK_U64(rv_inst_length(&inst), expected);
+	}
+
+	/* The sub-word atomics: the front of six instructions (seven for a halfword), the loop of seven, six or nine, and one more for the shifted expected value of a compare and exchange. */
+	for (opcode = 0;
+	     opcode < 6;
+	     opcode++) {
+		memset(&inst, 0, sizeof(inst));
+		inst.opcode = RV_ATOMIC_SUBWORD;
+		inst.operand_count = 4;
+		inst.op[0] = cg_opd_reg(RV_T0, 1 + opcode % 2);
+		inst.op[1] = reg(TX_T1);
+		inst.op[2] = reg(TX_T2);
+		inst.op[3] = imm(0);
+		expected = 0;
+		if (opcode < 2) {
+			/* Add: 13 and 14 instructions. */
+			expected = 52 + 4 * (opcode % 2);
+		} else if (opcode < 4) {
+			/* Exchange: 12 and 13. */
+			inst.op[3] = imm(RV_AMO_SWAP << RV_ATOMIC_FUNCT5_SHIFT);
+			expected = 48 + 4 * (opcode % 2);
+		} else {
+			/* Compare and exchange: 16 and 17, with three operands. */
+			inst.operand_count = 3;
+			expected = 64 + 4 * (opcode % 2);
+		}
 
 		CHECK_U64(rv_inst_length(&inst), expected);
 	}
@@ -1780,16 +2044,94 @@ stop_missing_block(void)
 	write_body(&fx, &actual);
 }
 
-/* The body of a case that must stop: an instruction for which the text has no form. */
+/* The body of a case that must stop: a sub-word atomic of a word. */
 static void
-stop_no_form(void)
+stop_subword_word_size(void)
 {
 	struct fixture fx;
 	struct zc_buf actual;
 
-	/* The sub-word atomic is not written. */
+	/* The width is a byte or a halfword. */
 	fixture_open(&fx);
-	add1(fx.block, RV_ATOMIC_SUBWORD, reg(RV_A0));
+	add4(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 4), reg(TX_T1), reg(TX_T2), imm(0));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a sub-word atomic of an operation that is a real AMO instruction. */
+static void
+stop_subword_and(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* And is one AMO on the word, not a loop. */
+	fixture_open(&fx);
+	add4(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 1), reg(TX_T1), reg(TX_T2), imm(RV_AMO_AND << RV_ATOMIC_FUNCT5_SHIFT));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a sub-word atomic with the doubleword bit. */
+static void
+stop_subword_wide(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The loop is always on a word. */
+	fixture_open(&fx);
+	add4(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 1), reg(TX_T1), reg(TX_T2), imm(RV_ATOMIC_WIDE));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a sub-word atomic that names one register twice. */
+static void
+stop_subword_same_register(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The address is also the old word. */
+	fixture_open(&fx);
+	add4(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 1), reg(RV_T0), reg(TX_T2), imm(0));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a sub-word atomic that names a register the expansion uses. */
+static void
+stop_subword_work_register(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* t5 holds the mask. */
+	fixture_open(&fx);
+	add4(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 1), reg(RV_T5), reg(TX_T2), imm(0));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a sub-word atomic with two operands. */
+static void
+stop_subword_two_operands(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* Three or four operands are the forms. */
+	fixture_open(&fx);
+	add2(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 1), reg(TX_T1));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a sub-word atomic whose fourth operand is a register. */
+static void
+stop_subword_register_immediate(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The ordering and the operation are an immediate. */
+	fixture_open(&fx);
+	add4(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 1), reg(TX_T1), reg(TX_T2), reg(TX_T3));
 	write_body(&fx, &actual);
 }
 
@@ -2001,7 +2343,13 @@ test_rv_emit_refusals(void)
 	/* A form the instruction set has no instruction for. */
 	expect_stop("branch condition 2", stop_bad_condition);
 	expect_stop("branch to a missing block", stop_missing_block);
-	expect_stop("opcode without a form", stop_no_form);
+	expect_stop("sub-word atomic of a word", stop_subword_word_size);
+	expect_stop("sub-word atomic of and", stop_subword_and);
+	expect_stop("sub-word atomic with the doubleword bit", stop_subword_wide);
+	expect_stop("sub-word atomic with one register twice", stop_subword_same_register);
+	expect_stop("sub-word atomic with a work register", stop_subword_work_register);
+	expect_stop("sub-word atomic with two operands", stop_subword_two_operands);
+	expect_stop("sub-word atomic with a register immediate", stop_subword_register_immediate);
 	expect_stop("atomic operation that is lr", stop_bad_amo);
 	expect_stop("swap of a halfword", stop_bad_swap_size);
 	expect_stop("fence with an empty set", stop_empty_fence);
@@ -2039,6 +2387,7 @@ main(void)
 	test_rv_emit_fp_rounding();
 	test_rv_emit_long_branch();
 	test_rv_emit_c17_forms();
+	test_rv_emit_atomic_subword();
 	test_rv_emit_lengths();
 	test_rv_emit_refusals();
 

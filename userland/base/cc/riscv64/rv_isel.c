@@ -249,6 +249,10 @@ static void rv_lower_atomic_rmw(struct rv_isel *isel, const struct ir_inst *inst
 static void rv_lower_cmpxchg(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_fence(struct rv_isel *isel, const struct ir_inst *inst);
 static unsigned rv_atomic_ordering(enum ir_memory_order order);
+static void rv_zero_extend_register(struct rv_isel *isel, cg_reg dest, cg_reg source, enum ir_type type);
+static cg_reg rv_field_shift(struct rv_isel *isel, cg_reg address);
+static void rv_lower_subword_rmw(struct rv_isel *isel, const struct ir_inst *inst);
+static cg_reg rv_lower_subword_exchange(struct rv_isel *isel, const struct ir_inst *inst, cg_reg address, const struct cg_operand *expected_memory, cg_reg *expected);
 static void rv_emit_fence_sets(struct rv_isel *isel, unsigned predecessor, unsigned successor, unsigned mode);
 
 /* The helpers of this file that the design does not name. */
@@ -557,6 +561,22 @@ rv_operand_info(
 		info->flags[1] = CG_USE;
 		info->flags[2] = CG_USE;
 		info->flags[3] = CG_USE;
+		break;
+
+	case RV_ATOMIC_SUBWORD:
+		/* The three registers are fixed to t0, t1 and t2, and the expansion reads and writes all of them. */
+		if (inst->operand_count != 3 && inst->operand_count != 4)
+			zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a wrong number of operands");
+
+		info->flags[0] = CG_USE | CG_DEF;
+		if (inst->operand_count == 4)
+			info->flags[0] = CG_DEF;
+
+		info->flags[1] = CG_USE | CG_DEF;
+		info->flags[2] = CG_USE | CG_DEF;
+		info->fixed[0] = RV_X5;
+		info->fixed[1] = RV_X6;
+		info->fixed[2] = RV_X7;
 		break;
 
 	case RV_TLS_GD:
@@ -3764,7 +3784,7 @@ rv_lower_stacksave(
 	rv_emit1(isel, RV_SP_SAVE, rv_reg_operand(isel->vreg_map[inst->result]));
 }
 
-/* Lowers the restore of a stack position: the stack pointer is set back, which frees every block allocated after the save. */
+/* Lowers the restore of a stack position: the stack pointer is set back, which frees every block allocated after the save (every function keeps its slots reachable from the frame pointer). */
 static void
 rv_lower_stackrestore(
 	struct rv_isel *isel,
@@ -3772,10 +3792,9 @@ rv_lower_stackrestore(
 {
 	cg_reg position;
 
-	/* The slots stay reachable from the frame pointer while the stack pointer moves. */
+	/* The position is moved into the stack pointer. */
 	position = rv_value(isel, &inst->a[0], IR_I64);
 	rv_emit1(isel, RV_SP_RESTORE, rv_reg_operand(position));
-	isel->out->needs_frame_pointer = 1;
 }
 
 /*
@@ -3930,6 +3949,194 @@ rv_lower_atomic_store(
 	rv_emit2(isel, rv_store_opcode(size), rv_memory(base, disp, slot, size), rv_reg_operand(value));
 }
 
+/* Writes the zero extension of the low bits of a narrow value into dest. */
+static void
+rv_zero_extend_register(
+	struct rv_isel *isel,
+	cg_reg dest,
+	cg_reg source,
+	enum ir_type type)
+{
+	/* A byte is masked; a halfword is shifted to the top of the register and back. */
+	if (type == IR_I8) {
+		rv_emit_rri(isel, RV_ANDI, dest, source, 255);
+		return;
+	}
+
+	rv_emit_rri(isel, RV_SLLI, dest, source, 48);
+	rv_emit_rri(isel, RV_SRLI, dest, dest, 48);
+}
+
+/* Returns a register that holds the shift of the field inside its aligned word: the byte position in the word times eight. */
+static cg_reg
+rv_field_shift(
+	struct rv_isel *isel,
+	cg_reg address)
+{
+	cg_reg shift;
+
+	/* The two low bits of the address are the byte position. */
+	shift = rv_new_register(isel, RV_CLASS_GPR);
+	rv_emit_rri(isel, RV_ANDI, shift, address, 3);
+	rv_emit_rri(isel, RV_SLLI, shift, shift, 3);
+
+	/* Succeeded: the shift. */
+	return shift;
+}
+
+/*
+ * Lowers an atomic read-modify-write of a byte or a halfword.
+ *
+ * An and, an or and an xor are one AMO on the aligned word with the value placed at the field and the bits outside
+ * the field left as the operation keeps them (ones for and, zeros for or and xor).  An add, a subtraction and an
+ * exchange cannot be one AMO: they use the loop of the sub-word pseudo-instruction, whose fixed registers are t0
+ * (the word), t1 (the address) and t2 (the value), copied in and out here.  The result is the old field, shifted
+ * down and put in the canonical form.
+ */
+static void
+rv_lower_subword_rmw(
+	struct rv_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_inst *pseudo;
+	struct cg_inst *amo;
+	cg_reg address;
+	cg_reg value;
+	cg_reg negated;
+	cg_reg shift;
+	cg_reg word_address;
+	cg_reg narrow;
+	cg_reg shifted;
+	cg_reg complement;
+	cg_reg old_word;
+	cg_reg result;
+	unsigned funct5;
+	unsigned ordering;
+	unsigned size;
+
+	size = ir_type_size(inst->type);
+	ordering = rv_atomic_ordering(inst->order);
+	address = rv_value(isel, &inst->a[0], IR_I64);
+	value = rv_value(isel, &inst->a[1], inst->type);
+	result = isel->vreg_map[inst->result];
+
+	/* An add, a subtraction and an exchange use the loop; a subtraction adds the negated value. */
+	if (inst->rmw_op == IR_RMW_XCHG || inst->rmw_op == IR_RMW_ADD || inst->rmw_op == IR_RMW_SUB) {
+		funct5 = RV_AMO_ADD;
+		if (inst->rmw_op == IR_RMW_XCHG)
+			funct5 = RV_AMO_SWAP;
+
+		if (inst->rmw_op == IR_RMW_SUB) {
+			negated = rv_new_register(isel, RV_CLASS_GPR);
+			rv_emit_rrr(isel, RV_SUB, negated, RV_ZERO, value);
+			value = negated;
+		}
+
+		/* The shift of the field is made before the copies, so that the fixed registers are held for as short a time as possible. */
+		shift = rv_field_shift(isel, address);
+
+		/* The loop works on t0 to t2 and nothing else is in between. */
+		rv_emit_rr(isel, RV_MV, RV_X6, address);
+		rv_emit_rr(isel, RV_MV, RV_X7, value);
+		pseudo = rv_append(isel, RV_ATOMIC_SUBWORD, 4);
+		pseudo->op[0] = cg_opd_reg(RV_X5, size);
+		pseudo->op[1] = rv_reg_operand(RV_X6);
+		pseudo->op[2] = rv_reg_operand(RV_X7);
+		pseudo->op[3] = rv_imm_operand((int64_t)(ordering | (funct5 << RV_ATOMIC_FUNCT5_SHIFT)));
+
+		/* The word that was read goes to a register, and the old field is cut out of it. */
+		old_word = rv_new_register(isel, RV_CLASS_GPR);
+		rv_emit_rr(isel, RV_MV, old_word, RV_X5);
+		rv_emit_rrr(isel, RV_SRL, result, old_word, shift);
+		rv_canonicalize(isel, result, inst->type);
+		return;
+	}
+
+	/* An and, an or and an xor are one AMO on the aligned word. */
+	shift = rv_field_shift(isel, address);
+	word_address = rv_new_register(isel, RV_CLASS_GPR);
+	rv_emit_rri(isel, RV_ANDI, word_address, address, -4);
+	narrow = rv_new_register(isel, RV_CLASS_GPR);
+	shifted = rv_new_register(isel, RV_CLASS_GPR);
+
+	/* For an and the field holds the value and everything outside it is one; for an or and an xor everything outside is zero. */
+	if (inst->rmw_op == IR_RMW_AND) {
+		funct5 = RV_AMO_AND;
+		complement = rv_new_register(isel, RV_CLASS_GPR);
+		rv_emit_rri(isel, RV_XORI, complement, value, -1);
+		rv_zero_extend_register(isel, narrow, complement, inst->type);
+		rv_emit_rrr(isel, RV_SLL, shifted, narrow, shift);
+		rv_emit_rri(isel, RV_XORI, shifted, shifted, -1);
+	} else {
+		funct5 = RV_AMO_OR;
+		if (inst->rmw_op == IR_RMW_XOR)
+			funct5 = RV_AMO_XOR;
+
+		rv_zero_extend_register(isel, narrow, value, inst->type);
+		rv_emit_rrr(isel, RV_SLL, shifted, narrow, shift);
+	}
+
+	/* The AMO returns the old word; the old field is cut out of it. */
+	old_word = rv_new_register(isel, RV_CLASS_GPR);
+	amo = rv_append(isel, RV_AMO, 4);
+	amo->op[0] = rv_reg_operand(old_word);
+	amo->op[1] = rv_reg_operand(word_address);
+	amo->op[2] = rv_reg_operand(shifted);
+	amo->op[3] = rv_imm_operand((int64_t)(ordering | (funct5 << RV_ATOMIC_FUNCT5_SHIFT)));
+	rv_emit_rrr(isel, RV_SRL, result, old_word, shift);
+	rv_canonicalize(isel, result, inst->type);
+}
+
+/*
+ * Lowers the exchange of a byte or a halfword up to the point where the old field is known.
+ *
+ * The expected value is read from its object into a register, the three registers of the sub-word pseudo-instruction
+ * are filled by copies (the new value too, even when it is zero), and the old field is cut out of the word the loop
+ * read last.  Returns the old field in the canonical form and sets the expected value, which the caller compares it with.
+ */
+static cg_reg
+rv_lower_subword_exchange(
+	struct rv_isel *isel,
+	const struct ir_inst *inst,
+	cg_reg address,
+	const struct cg_operand *expected_memory,
+	cg_reg *expected)
+{
+	struct cg_inst *pseudo;
+	cg_reg desired;
+	cg_reg shift;
+	cg_reg old_word;
+	cg_reg found;
+	unsigned size;
+
+	size = ir_type_size(inst->type);
+
+	/* The expected value in the canonical form, the new value, and the shift of the field. */
+	*expected = rv_new_register(isel, RV_CLASS_GPR);
+	rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(*expected), *expected_memory);
+	desired = rv_value(isel, &inst->a[2], inst->type);
+	shift = rv_field_shift(isel, address);
+
+	/* The loop works on t0 to t2 and nothing else is in between. */
+	rv_emit_rr(isel, RV_MV, RV_X5, *expected);
+	rv_emit_rr(isel, RV_MV, RV_X6, address);
+	rv_emit_rr(isel, RV_MV, RV_X7, desired);
+	pseudo = rv_append(isel, RV_ATOMIC_SUBWORD, 3);
+	pseudo->op[0] = cg_opd_reg(RV_X5, size);
+	pseudo->op[1] = rv_reg_operand(RV_X6);
+	pseudo->op[2] = rv_reg_operand(RV_X7);
+
+	/* The old field is cut out of the word that was read. */
+	old_word = rv_new_register(isel, RV_CLASS_GPR);
+	rv_emit_rr(isel, RV_MV, old_word, RV_X5);
+	found = rv_new_register(isel, RV_CLASS_GPR);
+	rv_emit_rrr(isel, RV_SRL, found, old_word, shift);
+	rv_canonicalize(isel, found, inst->type);
+
+	/* Succeeded: the old field. */
+	return found;
+}
+
 /*
  * Lowers an atomic read-modify-write of a word or a doubleword into one AMO instruction.
  *
@@ -3955,9 +4162,9 @@ rv_lower_atomic_rmw(
 
 	size = ir_type_size(inst->type);
 
-	/* A byte or a halfword has no AMO instruction of its own. */
+	/* A byte or a halfword is changed inside the aligned word that holds it. */
 	if (size < 4) {
-		zc_error(isel->diag, &inst->loc, "%s: an atomic operation on a byte or a halfword is not supported", isel->out->name);
+		rv_lower_subword_rmw(isel, inst);
 		return;
 	}
 
@@ -3998,10 +4205,8 @@ rv_lower_atomic_rmw(
 		value = negated;
 	}
 
-	/* An old value nobody reads goes to the zero register. */
-	result = RV_ZERO;
-	if (inst->result != 0)
-		result = isel->vreg_map[inst->result];
+	/* The old value goes to the result register. */
+	result = isel->vreg_map[inst->result];
 
 	/* The width, the ordering and the operation are in the immediate. */
 	bits = rv_atomic_ordering(inst->order) | (funct5 << RV_ATOMIC_FUNCT5_SHIFT);
@@ -4039,6 +4244,7 @@ rv_lower_cmpxchg(
 	cg_reg expected_address;
 	cg_reg desired;
 	cg_reg old;
+	cg_reg comparand;
 	cg_reg difference;
 	cg_reg result;
 	uint32_t store_block;
@@ -4046,40 +4252,36 @@ rv_lower_cmpxchg(
 	unsigned size;
 
 	size = ir_type_size(inst->type);
-
-	/* A byte or a halfword has no load-reserved instruction of its own. */
-	if (size < 4) {
-		zc_error(isel->diag, &inst->loc, "%s: an atomic operation on a byte or a halfword is not supported", isel->out->name);
-		return;
-	}
-
 	address = rv_value(isel, &inst->a[0], IR_I64);
 	expected_address = rv_value(isel, &inst->a[1], IR_I64);
-
-	/* The expected value is read into t1, and the desired value is moved to t2 unless it is zero. */
 	memory = rv_memory(expected_address, 0, -1, size);
-	rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(RV_X6), memory);
-	desired = rv_value(isel, &inst->a[2], inst->type);
-	if (desired != RV_ZERO) {
-		rv_emit_rr(isel, RV_MV, RV_X7, desired);
-		desired = RV_X7;
-	}
 
-	/* The loop leaves the old value in a register of the width of the access. */
-	old = rv_new_register(isel, RV_CLASS_GPR);
-	swap = rv_append(isel, RV_CAS, 4);
-	swap->op[0] = cg_opd_reg(old, size);
-	swap->op[1] = rv_reg_operand(address);
-	swap->op[2] = rv_reg_operand(RV_X6);
-	swap->op[3] = rv_reg_operand(desired);
+	/* A byte or a halfword is exchanged inside the aligned word that holds it. */
+	if (size < 4) {
+		old = rv_lower_subword_exchange(isel, inst, address, &memory, &comparand);
+	} else {
+		/* The expected value is read into t1, and the desired value is moved to t2 unless it is zero. */
+		comparand = RV_X6;
+		rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(comparand), memory);
+		desired = rv_value(isel, &inst->a[2], inst->type);
+		if (desired != RV_ZERO) {
+			rv_emit_rr(isel, RV_MV, RV_X7, desired);
+			desired = RV_X7;
+		}
+
+		/* The loop leaves the old value in a register of the width of the access. */
+		old = rv_new_register(isel, RV_CLASS_GPR);
+		swap = rv_append(isel, RV_CAS, 4);
+		swap->op[0] = cg_opd_reg(old, size);
+		swap->op[1] = rv_reg_operand(address);
+		swap->op[2] = rv_reg_operand(comparand);
+		swap->op[3] = rv_reg_operand(desired);
+	}
 
 	/* The exchange succeeded when the old value is the expected one. */
 	difference = rv_new_register(isel, RV_CLASS_GPR);
-	rv_emit_rrr(isel, RV_SUB, difference, old, RV_X6);
-	result = rv_new_register(isel, RV_CLASS_GPR);
-	if (inst->result != 0)
-		result = isel->vreg_map[inst->result];
-
+	rv_emit_rrr(isel, RV_SUB, difference, old, comparand);
+	result = isel->vreg_map[inst->result];
 	rv_emit_rri(isel, RV_SLTIU, result, difference, 1);
 
 	/* A failure writes the old value over the expected one, which a success leaves alone. */

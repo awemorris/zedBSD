@@ -1144,6 +1144,300 @@ test_rv_c17_atomics_cas_words(void)
 	}
 }
 
+/*
+ * The byte and halfword read-modify-write and compare and exchange: an add, a subtraction and an exchange
+ * use the loop of the sub-word pseudo-instruction on t0 to t2; an and, an or and an xor are one AMO on the
+ * aligned word; the result is the old field cut out of the word and put in the canonical form.
+ */
+static void
+test_rv_c17_atomics_subword_code(void)
+{
+	static const char *const add_ir[] = {
+		"func $f global (i64 v1, i8 v2) -> void {",
+		"b0:",
+		"  v3 = atomic.rmw.add.i8 [v1], v2 relaxed",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const add_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: SLLI v1, v1, $56",
+		"0: SRAI v1, v1, $56",
+		"0: J b1",
+		"1: ANDI v3, v0, $3",
+		"1: SLLI v3, v3, $3",
+		"1: MV %t1, v0",
+		"1: MV %t2, v1",
+		"1: ATOMIC_SUBWORD %t0, %t1, %t2, $0",
+		"1: MV v4, %t0",
+		"1: SRL v2, v4, v3",
+		"1: SLLI v2, v2, $56",
+		"1: SRAI v2, v2, $56",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const subtract_ir[] = {
+		"func $f global (i64 v1, i16 v2) -> void {",
+		"b0:",
+		"  v3 = atomic.rmw.sub.i16 [v1], v2 acquire",
+		"  v4 = atomic.rmw.xchg.i16 [v1], v2 seq_cst",
+		"  ret",
+		"}",
+		NULL
+	};
+	/* The subtraction adds the negated value (acquire is bit 2: the immediate is 2); the exchange has funct5 1, so 1 << 3 | both bits = 14. */
+	static const char *const subtract_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: SLLI v1, v1, $48",
+		"0: SRAI v1, v1, $48",
+		"0: J b1",
+		"1: SUB v4, %zero, v1",
+		"1: ANDI v5, v0, $3",
+		"1: SLLI v5, v5, $3",
+		"1: MV %t1, v0",
+		"1: MV %t2, v4",
+		"1: ATOMIC_SUBWORD %t0, %t1, %t2, $2",
+		"1: MV v6, %t0",
+		"1: SRL v2, v6, v5",
+		"1: SLLI v2, v2, $48",
+		"1: SRAI v2, v2, $48",
+		"1: ANDI v7, v0, $3",
+		"1: SLLI v7, v7, $3",
+		"1: MV %t1, v0",
+		"1: MV %t2, v1",
+		"1: ATOMIC_SUBWORD %t0, %t1, %t2, $14",
+		"1: MV v8, %t0",
+		"1: SRL v3, v8, v7",
+		"1: SLLI v3, v3, $48",
+		"1: SRAI v3, v3, $48",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const bits_ir[] = {
+		"func $f global (i64 v1, i8 v2, i16 v3) -> void {",
+		"b0:",
+		"  v4 = atomic.rmw.and.i8 [v1], v2 relaxed",
+		"  v5 = atomic.rmw.or.i16 [v1], v3 release",
+		"  v6 = atomic.rmw.xor.i8 [v1], v2 acq_rel",
+		"  ret",
+		"}",
+		NULL
+	};
+	/* The AMO immediates: and is funct5 12 << 3 = 96; or is 8 << 3 = 64 with the release bit 4 = 68; xor is 4 << 3 = 32 with both bits 6 = 38. */
+	static const char *const bits_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: SLLI v1, v1, $56",
+		"0: SRAI v1, v1, $56",
+		"0: MV v2, %a2",
+		"0: SLLI v2, v2, $48",
+		"0: SRAI v2, v2, $48",
+		"0: J b1",
+		"1: ANDI v6, v0, $3",
+		"1: SLLI v6, v6, $3",
+		"1: ANDI v7, v0, $-4",
+		"1: XORI v10, v1, $-1",
+		"1: ANDI v8, v10, $255",
+		"1: SLL v9, v8, v6",
+		"1: XORI v9, v9, $-1",
+		"1: AMO v11, v7, v9, $96",
+		"1: SRL v3, v11, v6",
+		"1: SLLI v3, v3, $56",
+		"1: SRAI v3, v3, $56",
+		"1: ANDI v12, v0, $3",
+		"1: SLLI v12, v12, $3",
+		"1: ANDI v13, v0, $-4",
+		"1: SLLI v14, v2, $48",
+		"1: SRLI v14, v14, $48",
+		"1: SLL v15, v14, v12",
+		"1: AMO v16, v13, v15, $68",
+		"1: SRL v4, v16, v12",
+		"1: SLLI v4, v4, $48",
+		"1: SRAI v4, v4, $48",
+		"1: ANDI v17, v0, $3",
+		"1: SLLI v17, v17, $3",
+		"1: ANDI v18, v0, $-4",
+		"1: ANDI v19, v1, $255",
+		"1: SLL v20, v19, v17",
+		"1: AMO v21, v18, v20, $38",
+		"1: SRL v5, v21, v17",
+		"1: SLLI v5, v5, $56",
+		"1: SRAI v5, v5, $56",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const swap_ir[] = {
+		"func $f global (i64 v1, i64 v2, i16 v3) -> i32 {",
+		"b0:",
+		"  v4 = cmpxchg.i16 [v1], [v2], v3 seq_cst seq_cst",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const swap_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: MV v2, %a2",
+		"0: SLLI v2, v2, $48",
+		"0: SRAI v2, v2, $48",
+		"0: J b1",
+		"1: LH v4, [v1+0].2",
+		"1: ANDI v5, v0, $3",
+		"1: SLLI v5, v5, $3",
+		"1: MV %t0, v4",
+		"1: MV %t1, v0",
+		"1: MV %t2, v2",
+		"1: ATOMIC_SUBWORD %t0, %t1, %t2",
+		"1: MV v6, %t0",
+		"1: SRL v7, v6, v5",
+		"1: SLLI v7, v7, $48",
+		"1: SRAI v7, v7, $48",
+		"1: SUB v8, v7, v4",
+		"1: SLTIU v3, v8, $1",
+		"1: BCC NE, v3, %zero, b3",
+		"1: J b2",
+		"2: SH [v1+0].2, v7",
+		"2: J b3",
+		"3: MV %a0, v3",
+		"3: RET mask=1",
+		NULL
+	};
+	static const char *const zero_ir[] = {
+		"func $f global (i64 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = cmpxchg.i8 [v1], [v2], 0 acquire relaxed",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const zero_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: J b1",
+		"1: LB v3, [v1+0].1",
+		"1: ANDI v4, v0, $3",
+		"1: SLLI v4, v4, $3",
+		"1: MV %t0, v3",
+		"1: MV %t1, v0",
+		"1: MV %t2, %zero",
+		"1: ATOMIC_SUBWORD %t0, %t1, %t2",
+		"1: MV v5, %t0",
+		"1: SRL v6, v5, v4",
+		"1: SLLI v6, v6, $56",
+		"1: SRAI v6, v6, $56",
+		"1: SUB v7, v6, v3",
+		"1: SLTIU v2, v7, $1",
+		"1: BCC NE, v2, %zero, b3",
+		"1: J b2",
+		"2: SB [v1+0].1, v6",
+		"2: J b3",
+		"3: MV %a0, v2",
+		"3: RET mask=1",
+		NULL
+	};
+
+	/* A byte add: the loop on t0 to t2, with the old field cut out of the word and made canonical. */
+	expect_function("byte add", add_ir, 0, "f", add_expected);
+
+	/* A halfword subtraction negates the value and adds; an exchange is the same loop with funct5 1. */
+	expect_function("halfword subtract and exchange", subtract_ir, 0, "f", subtract_expected);
+
+	/* An and has ones outside the field (the complement of the zero-extended complement); an or and an xor have zeros there. */
+	expect_function("and or xor", bits_ir, 0, "f", bits_expected);
+
+	/* The compare and exchange has the expected value read from its object, the new value copied even when it is zero, and the write-back of the old field. */
+	expect_function("halfword compare and exchange", swap_ir, 0, "f", swap_expected);
+	expect_function("byte compare and exchange with zero", zero_ir, 0, "f", zero_expected);
+}
+
+/* Checks the words of the byte and halfword atomics in an object: the loops are on the fixed registers, so the words are known whole. */
+static void
+test_rv_c17_atomics_subword_words(void)
+{
+	static const char *const subword_ir[] = {
+		"func $f1 global (i64 v1, i8 v2) -> void {",
+		"b0:",
+		"  v3 = atomic.rmw.add.i8 [v1], v2 relaxed",
+		"  ret",
+		"}",
+		"func $f2 global (i64 v1, i8 v2) -> void {",
+		"b0:",
+		"  v3 = atomic.rmw.xchg.i8 [v1], v2 acquire",
+		"  ret",
+		"}",
+		"func $f3 global (i64 v1, i64 v2, i16 v3) -> i32 {",
+		"b0:",
+		"  v4 = cmpxchg.i16 [v1], [v2], v3 seq_cst seq_cst",
+		"  ret v4",
+		"}",
+		"func $f4 global (i64 v1, i8 v2) -> void {",
+		"b0:",
+		"  v3 = atomic.rmw.and.i8 [v1], v2 relaxed",
+		"  ret",
+		"}",
+		"func $f5 global (i64 v1, i16 v2) -> void {",
+		"b0:",
+		"  v3 = atomic.rmw.or.i16 [v1], v2 release",
+		"  ret",
+		"}",
+		"func $f6 global (i64 v1, i8 v2) -> void {",
+		"b0:",
+		"  v3 = atomic.rmw.xor.i8 [v1], v2 acq_rel",
+		"  ret",
+		"}",
+		NULL
+	};
+	/*
+	 * The words, from the instruction formats with t0 = x5, t1 = x6, t2 = x7, t4 = x29, t5 = x30, t6 = x31 (the same derivation
+	 * as the emitter test): the front is andi t6, t1, 3; slli t6, t6, 3; andi t1, t1, -4; addi t5, zero, 255; sll t5, t5, t6; sll t2, t2, t6.
+	 */
+	static const struct word_pattern byte_add[13] = {
+		{ 0x00337F93U, 0xFFFFFFFFU }, { 0x003F9F93U, 0xFFFFFFFFU }, { 0xFFC37313U, 0xFFFFFFFFU },
+		{ 0x0FF00F13U, 0xFFFFFFFFU }, { 0x01FF1F33U, 0xFFFFFFFFU }, { 0x01F393B3U, 0xFFFFFFFFU },
+		{ 0x100322AFU, 0xFFFFFFFFU }, { 0x00728FB3U, 0xFFFFFFFFU }, { 0x005FCFB3U, 0xFFFFFFFFU },
+		{ 0x01EFFFB3U, 0xFFFFFFFFU }, { 0x005FCFB3U, 0xFFFFFFFFU }, { 0x19F32FAFU, 0xFFFFFFFFU },
+		{ 0xFE0F94E3U, 0xFFFFFFFFU }
+	};
+	static const struct word_pattern byte_swap_acquire[12] = {
+		{ 0x00337F93U, 0xFFFFFFFFU }, { 0x003F9F93U, 0xFFFFFFFFU }, { 0xFFC37313U, 0xFFFFFFFFU },
+		{ 0x0FF00F13U, 0xFFFFFFFFU }, { 0x01FF1F33U, 0xFFFFFFFFU }, { 0x01F393B3U, 0xFFFFFFFFU },
+		{ 0x140322AFU, 0xFFFFFFFFU }, { 0x0072CFB3U, 0xFFFFFFFFU }, { 0x01EFFFB3U, 0xFFFFFFFFU },
+		{ 0x005FCFB3U, 0xFFFFFFFFU }, { 0x19F32FAFU, 0xFFFFFFFFU }, { 0xFE0F96E3U, 0xFFFFFFFFU }
+	};
+	static const struct word_pattern halfword_compare[17] = {
+		{ 0x00337F93U, 0xFFFFFFFFU }, { 0x003F9F93U, 0xFFFFFFFFU }, { 0xFFC37313U, 0xFFFFFFFFU },
+		{ 0x00010F37U, 0xFFFFFFFFU }, { 0xFFFF0F13U, 0xFFFFFFFFU }, { 0x01FF1F33U, 0xFFFFFFFFU },
+		{ 0x01F393B3U, 0xFFFFFFFFU }, { 0x01F29EB3U, 0xFFFFFFFFU }, { 0x160322AFU, 0xFFFFFFFFU },
+		{ 0x01D2CFB3U, 0xFFFFFFFFU }, { 0x01EFFFB3U, 0xFFFFFFFFU }, { 0x000F9C63U, 0xFFFFFFFFU },
+		{ 0x0072CFB3U, 0xFFFFFFFFU }, { 0x01EFFFB3U, 0xFFFFFFFFU }, { 0x005FCFB3U, 0xFFFFFFFFU },
+		{ 0x1BF32FAFU, 0xFFFFFFFFU }, { 0xFE0F90E3U, 0xFFFFFFFFU }
+	};
+	/*
+	 * The AMO words on the aligned word: funct5 (and 01100, or 01000, xor 00100) << 27, aq << 26, rl << 25, funct3 010, opcode 0x2F:
+	 * and relaxed 0x6000202F; or with rl 0x4000202F | 0x02000000 = 0x4200202F; xor with aq and rl 0x2000202F | 0x06000000 = 0x2600202F.
+	 */
+	static const struct word_pattern and_relaxed = { 0x6000202FU, ~(F_RD | F_RS1 | F_RS2) };
+	static const struct word_pattern or_release = { 0x4200202FU, ~(F_RD | F_RS1 | F_RS2) };
+	static const struct word_pattern xor_acq_rel = { 0x2600202FU, ~(F_RD | F_RS1 | F_RS2) };
+	struct zc_obj obj;
+	const struct zc_obj_section *text;
+
+	/* The loops of the pseudo-instruction are found whole, and the AMOs of the bit operations once each. */
+	if (compile_object("sub-word", subword_ir, 0, &obj)) {
+		text = text_section(&obj);
+		CHECK(find_sequence(text, 0, byte_add, 13) >= 0);
+		CHECK(find_sequence(text, 0, byte_swap_acquire, 12) >= 0);
+		CHECK(find_sequence(text, 0, halfword_compare, 17) >= 0);
+		CHECK_U64(count_words(text, &and_relaxed), 1);
+		CHECK_U64(count_words(text, &or_release), 1);
+		CHECK_U64(count_words(text, &xor_acq_rel), 1);
+		zc_obj_free(&obj);
+	}
+}
+
 /* Checks the atomic operations. */
 static void
 test_rv_c17_atomics(void)
@@ -1154,6 +1448,8 @@ test_rv_c17_atomics(void)
 	test_rv_c17_atomics_object_words();
 	test_rv_c17_atomics_amo_words();
 	test_rv_c17_atomics_cas_words();
+	test_rv_c17_atomics_subword_code();
+	test_rv_c17_atomics_subword_words();
 }
 
 /*
@@ -1393,7 +1689,6 @@ test_rv_c17_vla_stack(void)
 	static const struct word_pattern save = { 0x00010013U, ~F_RD };
 	static const struct word_pattern allocate = { 0x40010133U, ~F_RS2 };
 	static const struct word_pattern restore = { 0x00000113U, ~F_RS1 };
-	struct fixture fx;
 	struct zc_obj obj;
 	const struct zc_obj_section *text;
 	long first;
@@ -1404,16 +1699,6 @@ test_rv_c17_vla_stack(void)
 
 	/* The two scopes: each save is a copy of sp, each allocation rounds its size up to 16, each restore sets sp from the saved value. */
 	expect_function("vla scopes", vla_ir, 0, "f", vla_expected);
-
-	/* A restore moves sp, so the frame pointer is needed for the slots. */
-	fixture_parse(&fx, vla_ir, 0);
-	if (fx.parsed) {
-		fixture_lower(&fx, "f");
-		if (fx.lowered)
-			CHECK(fx.func.needs_frame_pointer != 0);
-	}
-
-	fixture_close(&fx);
 
 	/* The object: mv rd, sp then sub sp, sp, rs then mv sp, rs with the saved register restored. */
 	if (compile_object("vla object", object_ir, 0, &obj)) {

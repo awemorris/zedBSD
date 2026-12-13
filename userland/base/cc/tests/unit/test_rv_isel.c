@@ -3608,6 +3608,52 @@ check_info_group(
 		check_info(opcodes[number], flag0, flag1, flag2, flag3, is_terminator, is_call, is_copy);
 }
 
+/* Checks the description of the sub-word atomic with three or four operands: the three registers are fixed to t0, t1 and t2 and are read and written, the first only written by the read-modify-write. */
+static void
+check_subword_info(
+	unsigned operand_count)
+{
+	struct cg_inst inst;
+	struct cg_operand_info info;
+	unsigned position;
+
+	/* Three registers, and for the read-modify-write the immediate of the ordering and the operation. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = RV_ATOMIC_SUBWORD;
+	inst.operand_count = operand_count;
+	inst.op[0] = cg_opd_reg(RV_X5, 1);
+	inst.op[1] = cg_opd_reg(RV_X6, 8);
+	inst.op[2] = cg_opd_reg(RV_X7, 8);
+	if (operand_count == 4)
+		inst.op[3] = cg_opd_imm(0, 8);
+
+	ask_operand_info(&inst, &info);
+
+	/* The first register is read as the expected value of an exchange; the others are read and written. */
+	if (operand_count == 4)
+		CHECK_U64(info.flags[0], CG_DEF);
+	else
+		CHECK_U64(info.flags[0], CG_USE | CG_DEF);
+
+	CHECK_U64(info.flags[1], CG_USE | CG_DEF);
+	CHECK_U64(info.flags[2], CG_USE | CG_DEF);
+	CHECK_U64(info.flags[3], 0);
+	CHECK_U64(info.fixed[0], RV_X5);
+	CHECK_U64(info.fixed[1], RV_X6);
+	CHECK_U64(info.fixed[2], RV_X7);
+	CHECK_U64(info.fixed[3], CG_REG_NONE);
+	CHECK_I64(info.is_terminator, 0);
+	CHECK_I64(info.is_call, 0);
+	CHECK_I64(info.is_copy, 0);
+	CHECK(info.clobbers == NULL);
+	CHECK(info.implicit_uses == NULL);
+	CHECK(info.implicit_defs == NULL);
+	for (position = 0;
+	     position < CG_MAX_OPERANDS;
+	     position++)
+		CHECK_I64(info.tied[position], -1);
+}
+
 /* Checks rv operand info every opcode: the flags of every operand, terminator, call and copy, and the implicit lists of calls and returns. */
 static void
 test_rv_operand_info_every_opcode(void)
@@ -3671,15 +3717,15 @@ test_rv_operand_info_every_opcode(void)
 	check_info(RV_CAS, CG_EARLY_DEF, CG_USE, CG_USE, CG_USE, 0, 0, 0);
 	check_info(RV_TLS_GD, 0, 0, 0, 0, 0, 1, 0);
 
-	/* Every opcode that has a description was described exactly once; the sub-word atomic form has none yet. */
+	/* The sub-word atomic has two forms: the read-modify-write of four operands and the compare and exchange of three. */
+	check_subword_info(4);
+	check_subword_info(3);
+	described_opcodes[RV_ATOMIC_SUBWORD]++;
+
+	/* Every opcode was described exactly once. */
 	for (number = 1;
 	     number < RV_OP_LIMIT;
 	     number++) {
-		if (number == RV_ATOMIC_SUBWORD) {
-			CHECK_U64(described_opcodes[number], 0);
-			continue;
-		}
-
 		if (described_opcodes[number] != 1)
 			printf("  opcode %s described %u times\n", opcode_names[number], (unsigned)described_opcodes[number]);
 

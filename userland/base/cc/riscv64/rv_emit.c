@@ -114,6 +114,18 @@ static const unsigned char rv_branch_inverse[8] = {
 	RV_CC_NE, RV_CC_EQ, 0, 0, RV_CC_GE, RV_CC_LT, RV_CC_GEU, RV_CC_LTU
 };
 
+/*
+ * What a sub-word atomic pseudo-instruction asks for once its operands have been checked.
+ *
+ * compare is 1 for the compare and exchange form (three operands) and 0 for the read-modify-write form (four); size is 1 for a byte and 2 for a halfword; kind is RV_AMO_ADD or RV_AMO_SWAP; ordering holds the RV_ATOMIC_AQ and RV_ATOMIC_RL bits.
+ */
+struct rv_subword_form {
+	int compare;
+	unsigned size;
+	unsigned kind;
+	unsigned ordering;
+};
+
 static void rv_emit_inst(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, int long_branch, struct zc_buf *out, unsigned *label_count);
 static void rv_emit_memory(const struct cg_operand *operand, struct zc_buf *out);
 static void rv_emit_symbol(const struct ir_module *module, uint32_t symbol, int64_t addend, struct zc_buf *out);
@@ -132,6 +144,11 @@ static void rv_emit_branch(const struct cg_func *func, const struct ir_module *m
 static void rv_emit_atomic(const struct cg_inst *inst, struct zc_buf *out);
 static void rv_emit_fence(const struct cg_inst *inst, struct zc_buf *out);
 static void rv_emit_compare_swap(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out, unsigned *label_count);
+static void rv_emit_subword_atomic(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out, unsigned *label_count);
+static void rv_check_subword(const struct cg_inst *inst, struct rv_subword_form *form);
+static unsigned rv_subword_length(const struct cg_inst *inst);
+static void rv_emit_three_registers(const char *mnemonic, cg_reg first, cg_reg second, cg_reg third, struct zc_buf *out);
+static void rv_emit_register_immediate(const char *mnemonic, cg_reg first, cg_reg second, int64_t immediate, struct zc_buf *out);
 static void rv_emit_thread_local(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out, unsigned *label_count);
 static void rv_emit_ordering(int64_t immediate, struct zc_buf *out);
 static const char *rv_atomic_width(int64_t immediate);
@@ -279,8 +296,7 @@ rv_inst_length(
 		return 3U * RV_WORD;
 
 	case RV_ATOMIC_SUBWORD:
-		zc_internal_error(__FILE__, __LINE__, "length of an instruction without a form");
-		return 0;
+		return rv_subword_length(inst);
 
 	default:
 		break;
@@ -1046,6 +1062,271 @@ rv_emit_compare_swap(
 	zc_buf_puts(out, ":\n");
 }
 
+/*
+ * Checks the operands of a sub-word atomic pseudo-instruction and reads what it asks for.
+ *
+ * The three registers are t0 (the old word, or the expected value of an exchange), t1 (the address) and t2 (the value) as the instruction selection places them: all three must be distinct integer registers other than zero and the three the expansion uses itself.  A read-modify-write has a fourth operand that holds the ordering bits and the operation (add or swap).
+ */
+static void
+rv_check_subword(
+	const struct cg_inst *inst,
+	struct rv_subword_form *form)
+{
+	int64_t immediate;
+	int64_t allowed;
+	cg_reg reg;
+	unsigned position;
+	unsigned other;
+	unsigned funct5;
+
+	/* A read-modify-write has four operands and a compare and exchange three. */
+	if (inst->operand_count != 3 && inst->operand_count != 4)
+		zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a wrong number of operands");
+
+	form->compare = 0;
+	if (inst->operand_count == 3)
+		form->compare = 1;
+
+	/* The three registers are integer registers the expansion does not use for itself, and no two are the same. */
+	for (position = 0;
+	     position < 3;
+	     position++) {
+		rv_operand_checked(inst, position, CG_OPD_REG);
+		reg = inst->op[position].u.reg;
+		if (reg < RV_X0 || reg > RV_X31)
+			zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a register that is not an integer register");
+
+		if (reg == RV_ZERO || reg == RV_T4 || reg == RV_T5 || reg == RV_T6)
+			zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a register the expansion uses");
+
+		for (other = 0;
+		     other < position;
+		     other++) {
+			if (inst->op[other].u.reg == reg)
+				zc_internal_error(__FILE__, __LINE__, "sub-word atomic with the same register twice");
+		}
+	}
+
+	/* The width is the size of the first register operand: a byte or a halfword. */
+	form->size = inst->op[0].size;
+	if (form->size != 1 && form->size != 2)
+		zc_internal_error(__FILE__, __LINE__, "sub-word atomic of a size that is no byte or halfword");
+
+	/* A compare and exchange has the one ordering that is always the strongest. */
+	form->kind = 0;
+	form->ordering = RV_ATOMIC_AQ | RV_ATOMIC_RL;
+	if (form->compare)
+		return;
+
+	/* The immediate holds the ordering bits and the operation, nothing else. */
+	immediate = rv_operand_checked(inst, 3, CG_OPD_IMM)->u.imm;
+	allowed = (int64_t)(RV_ATOMIC_AQ | RV_ATOMIC_RL | (0x1FU << RV_ATOMIC_FUNCT5_SHIFT));
+	if ((immediate & ~allowed) != 0)
+		zc_internal_error(__FILE__, __LINE__, "sub-word atomic with an immediate that holds more than the ordering and the operation");
+
+	funct5 = (unsigned)((immediate >> RV_ATOMIC_FUNCT5_SHIFT) & 0x1FU);
+	if (funct5 != RV_AMO_ADD && funct5 != RV_AMO_SWAP)
+		zc_internal_error(__FILE__, __LINE__, "sub-word atomic of an operation the expansion does not make");
+
+	form->kind = funct5;
+	form->ordering = (unsigned)(immediate & (int64_t)(RV_ATOMIC_AQ | RV_ATOMIC_RL));
+}
+
+/*
+ * Returns the bytes of a sub-word atomic pseudo-instruction.
+ *
+ * Six instructions find the word and the field (a seventh builds a halfword mask), a compare and exchange adds the shift of the expected value, and the loop is seven instructions for an add, six for an exchange and nine for a compare and exchange.
+ */
+static unsigned
+rv_subword_length(
+	const struct cg_inst *inst)
+{
+	struct rv_subword_form form;
+	unsigned count;
+
+	rv_check_subword(inst, &form);
+
+	/* The front: six instructions, and one more for the mask of a halfword. */
+	count = 6;
+	if (form.size == 2)
+		count++;
+
+	/* The loop by form. */
+	if (form.compare)
+		count += 1 + 9;
+	else if (form.kind == RV_AMO_ADD)
+		count += 7;
+	else
+		count += 6;
+
+	/* Succeeded: four bytes an instruction. */
+	return count * RV_WORD;
+}
+
+/* Writes an instruction of three registers: "mnemonic first, second, third". */
+static void
+rv_emit_three_registers(
+	const char *mnemonic,
+	cg_reg first,
+	cg_reg second,
+	cg_reg third,
+	struct zc_buf *out)
+{
+	/* The mnemonic and the three register names. */
+	rv_emit_start(mnemonic, out);
+	rv_emit_register(first, out);
+	zc_buf_puts(out, ", ");
+	rv_emit_register(second, out);
+	zc_buf_puts(out, ", ");
+	rv_emit_register(third, out);
+	zc_buf_putc(out, '\n');
+}
+
+/* Writes an instruction of two registers and an immediate: "mnemonic first, second, immediate". */
+static void
+rv_emit_register_immediate(
+	const char *mnemonic,
+	cg_reg first,
+	cg_reg second,
+	int64_t immediate,
+	struct zc_buf *out)
+{
+	/* The mnemonic, the two register names and the number. */
+	rv_emit_start(mnemonic, out);
+	rv_emit_register(first, out);
+	zc_buf_puts(out, ", ");
+	rv_emit_register(second, out);
+	zc_buf_printf(out, ", %ld\n", (long)immediate);
+}
+
+/*
+ * Writes the loop that changes one byte or halfword inside the aligned word that holds it.
+ *
+ * The word is read by a load-reserved, only the field of the mask is replaced, and the store-conditional writes the word back; nothing else sits between the two, so the loop keeps the guarantee of the instruction set that it ends when no other processor interferes.  After the loop the first register holds the whole word that was read last, which the instruction selection shifts down to the field.
+ *
+ * Procedure referenced: [RVISA] "Zalrsc" Standard Extension (LR.W and SC.W: the word is read and sign-extended, the store writes a word and reports 0 on success) and "Eventual Success of Store-Conditional Instructions" (the constrained loop); the word address, the shift of the field and the replacement of the field by xor and mask are the technique of the field, written out here from those rules.
+ */
+static void
+rv_emit_subword_atomic(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	const struct cg_inst *inst,
+	struct zc_buf *out,
+	unsigned *label_count)
+{
+	struct rv_subword_form form;
+	cg_reg old;
+	cg_reg address;
+	cg_reg value;
+	unsigned start;
+	unsigned end;
+	int acquire;
+	int release;
+
+	rv_check_subword(inst, &form);
+	old = inst->op[0].u.reg;
+	address = inst->op[1].u.reg;
+	value = inst->op[2].u.reg;
+
+	/* t6 gets the shift of the field inside its word: the byte position in the word times eight. */
+	rv_emit_register_immediate("andi", RV_T6, address, 3, out);
+	rv_emit_register_immediate("slli", RV_T6, RV_T6, 3, out);
+
+	/* The address becomes the address of the aligned word. */
+	rv_emit_register_immediate("andi", address, address, -4, out);
+
+	/* t5 gets the mask of the field before it is shifted: 0xff for a byte, 0xffff for a halfword. */
+	if (form.size == 1) {
+		rv_emit_register_immediate("addi", RV_T5, RV_ZERO, 255, out);
+	} else {
+		rv_emit_start("lui", out);
+		rv_emit_register(RV_T5, out);
+		zc_buf_puts(out, ", 16\n");
+		rv_emit_register_immediate("addi", RV_T5, RV_T5, -1, out);
+	}
+
+	/* The mask and the value move to the position of the field; the rest of the value is dropped when the field is merged. */
+	rv_emit_three_registers("sll", RV_T5, RV_T5, RV_T6, out);
+	rv_emit_three_registers("sll", value, value, RV_T6, out);
+
+	/* A compare and exchange also moves the expected value, which is in the first register, to the position of the field. */
+	if (form.compare)
+		rv_emit_three_registers("sll", RV_T4, old, RV_T6, out);
+
+	/* The labels: the start of the loop, and for a compare and exchange the end. */
+	start = *label_count;
+	end = start + 1;
+	if (form.compare)
+		*label_count = start + 2;
+	else
+		*label_count = start + 1;
+
+	/* The ordering suffixes: a load-reserved takes the acquire bit, and a store-conditional the release bit. */
+	acquire = (form.ordering & RV_ATOMIC_AQ) != 0;
+	release = (form.ordering & RV_ATOMIC_RL) != 0;
+
+	/* The load-reserved at the start of the loop. */
+	rv_emit_local_name(func, module, 'c', start, out);
+	zc_buf_puts(out, ":\n");
+	zc_buf_puts(out, "\tlr.w");
+	if (acquire && release)
+		zc_buf_puts(out, ".aqrl");
+	else if (acquire)
+		zc_buf_puts(out, ".aq");
+
+	zc_buf_putc(out, '\t');
+	rv_emit_register(old, out);
+	zc_buf_puts(out, ", (");
+	rv_emit_register(address, out);
+	zc_buf_puts(out, ")\n");
+
+	/* A compare and exchange leaves the loop when the field is not the expected value. */
+	if (form.compare) {
+		rv_emit_three_registers("xor", RV_T6, old, RV_T4, out);
+		rv_emit_three_registers("and", RV_T6, RV_T6, RV_T5, out);
+		rv_emit_start("bnez", out);
+		rv_emit_register(RV_T6, out);
+		zc_buf_puts(out, ", ");
+		rv_emit_local_name(func, module, 'c', end, out);
+		zc_buf_putc(out, '\n');
+	}
+
+	/* The new word: the old word with the field replaced by the field of the sum (add) or of the value (exchange and compare and exchange). */
+	if (!form.compare && form.kind == RV_AMO_ADD) {
+		rv_emit_three_registers("add", RV_T6, old, value, out);
+		rv_emit_three_registers("xor", RV_T6, RV_T6, old, out);
+	} else {
+		rv_emit_three_registers("xor", RV_T6, old, value, out);
+	}
+
+	rv_emit_three_registers("and", RV_T6, RV_T6, RV_T5, out);
+	rv_emit_three_registers("xor", RV_T6, RV_T6, old, out);
+
+	/* The store-conditional writes the word, and a nonzero status in t6 sends the loop back. */
+	zc_buf_puts(out, "\tsc.w");
+	if (release || form.compare)
+		zc_buf_puts(out, ".rl");
+
+	zc_buf_putc(out, '\t');
+	rv_emit_register(RV_T6, out);
+	zc_buf_puts(out, ", ");
+	rv_emit_register(RV_T6, out);
+	zc_buf_puts(out, ", (");
+	rv_emit_register(address, out);
+	zc_buf_puts(out, ")\n");
+	rv_emit_start("bnez", out);
+	rv_emit_register(RV_T6, out);
+	zc_buf_puts(out, ", ");
+	rv_emit_local_name(func, module, 'c', start, out);
+	zc_buf_putc(out, '\n');
+
+	/* The end of a compare and exchange. */
+	if (form.compare) {
+		rv_emit_local_name(func, module, 'c', end, out);
+		zc_buf_puts(out, ":\n");
+	}
+}
+
 /* Writes the sequence that forms the address of a thread-local symbol: local-exec, initial-exec or general-dynamic. */
 static void
 rv_emit_thread_local(
@@ -1233,6 +1514,10 @@ rv_emit_inst(
 
 	case RV_CAS:
 		rv_emit_compare_swap(func, module, inst, out, label_count);
+		return;
+
+	case RV_ATOMIC_SUBWORD:
+		rv_emit_subword_atomic(func, module, inst, out, label_count);
 		return;
 
 	case RV_TLS_LE:
