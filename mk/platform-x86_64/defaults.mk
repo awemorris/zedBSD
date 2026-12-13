@@ -67,6 +67,9 @@ CONFIG_DRIVER_PCI_LPSS_I2C        := y
 CONFIG_DRIVER_PCI_LPSS_GPIO       := y
 CONFIG_DRIVER_PCI_AMD_GPIO        := y
 
+# The development headers and libraries (/usr/include, libc.a, crt0.o) for the base cc.
+CONFIG_ROOTFS_DEVELOPMENT         := y
+
 CONFIG_USERLAND_PROGRAMS          += \
 	account-admin \
 	admin \
@@ -84,6 +87,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	bt \
 	cal \
 	cat \
+	cc \
 	cflow \
 	chgrp \
 	chmod \

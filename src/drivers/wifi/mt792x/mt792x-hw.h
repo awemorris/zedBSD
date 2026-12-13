@@ -49,10 +49,14 @@ int drv_mt792x_mmio_init(struct mt792x_mmio *mmio, volatile void *base,
 /*
  * Reads or writes one 32-bit logical register.  A remapped access writes
  * the remap register (only when its cached value differs), reads it back,
- * then accesses the window, all under the MMIO lock.  An address no rule
- * covers is not accessed: the read returns 0xffffffff, the write does
- * nothing, and one log line per second is printed.  Callable from the
- * interrupt handler for direct addresses only.
+ * then accesses the window, all under the MMIO lock.  An L2 access (see
+ * mt792x-remap.h) also writes the second register before the read-back.
+ * On a layout with l1_restore set, a remapped access first reads the
+ * remap register (and, for L2, the second register), and after the access
+ * writes the saved values back, still under the lock; nothing is cached.
+ * An address no rule covers is not accessed: the read returns 0xffffffff,
+ * the write does nothing, and one log line per second is printed.
+ * Callable from the interrupt handler for direct addresses only.
  */
 uint32_t drv_mt792x_mmio_read32(struct mt792x_mmio *mmio, uint32_t address);
 void drv_mt792x_mmio_write32(struct mt792x_mmio *mmio, uint32_t address,

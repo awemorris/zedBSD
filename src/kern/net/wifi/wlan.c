@@ -4886,6 +4886,8 @@ station_wpa_keys_activate(
 {
 	struct wlan_station *station;
 	unsigned long enabled;
+	unsigned pairwise_changed;
+	unsigned group_index;
 	int error;
 
 	/* Refuses to activate keys the caller did not fully name. */
@@ -4895,6 +4897,8 @@ station_wpa_keys_activate(
 	    group_key_generation == 0U ||
 	    station->ops->keys_activate == NULL)
 		return EOPNOTSUPP;
+	pairwise_changed = 0U;
+	group_index = station->wpa2.pending_gtk_index;
 
 	/*
 	 * Releases what the reorder buffers hold before the pairwise key
@@ -4925,6 +4929,7 @@ station_wpa_keys_activate(
 			    pairwise_key_generation;
 			wlan_l2_replay_floor(&station->l2_rx, 0U, 0);
 			station->transmit_packet_number = 0U;
+			pairwise_changed = 1U;
 		}
 
 		/* Publishes the staged group key and the sequence it starts from. */
@@ -4940,6 +4945,12 @@ station_wpa_keys_activate(
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
+
+	/* Notes the renewed keys, which the access point's rekey asked for. */
+	if (station->device != NULL) {
+		kern_logf("wlan: %s: keys renewed (pairwise=%u group-index=%u)\n",
+		    station->device->name, pairwise_changed, group_index);
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -7039,18 +7050,22 @@ station_connection_timer(
 	struct wlan_station *station,
 	uint64_t now)
 {
+	char name[NET_DEVICE_NAME_MAX];
 	unsigned long enabled;
 	uint64_t generation;
 	int engine_idle;
 	int engine_failed;
+	int engine_error;
 	int cleanup_due;
 	int stop;
 	int error;
 
 	generation = 0U;
 	cleanup_due = 0;
+	engine_error = 0;
 	stop = 0;
 	error = 0;
+	kern_memset(name, 0, sizeof(name));
 
 	/* A pending start runs first. */
 	enabled = spin_lock_irqsave(&station->lock);
@@ -7101,12 +7116,27 @@ station_connection_timer(
 		cleanup_due = station->connect_stop_pending &&
 		    (station->connect_retry_deadline == 0U ||
 		    deadline_expired(now, station->connect_retry_deadline));
+		engine_error = station->terminal_error;
+		if (station->device != NULL)
+			kern_memcpy(name, station->device->name, sizeof(name) - 1U);
 		spin_unlock_irqrestore(&station->lock, enabled);
 	}
 
 	/* Stops a failed engine, arming a retry when the stop itself fails. */
 	if (engine_failed && cleanup_due) {
 		error = station_engine_stop(station);
+
+		/*
+		 * Says once why the connection ended: the engine fails without
+		 * a word of its own, for example when the access point's key
+		 * exchange could not be answered within the retry budget.  A
+		 * stop that fails is retried and says it on its success.
+		 */
+		if (error == 0) {
+			kern_logf("wlan: %s: connection engine gave up (error=%d); leaving\n",
+			    name, engine_error);
+		}
+
 		enabled = spin_lock_irqsave(&station->lock);
 		if (error == 0) {
 			if (!station->connect_driver_active) {

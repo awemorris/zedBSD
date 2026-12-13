@@ -975,3 +975,51 @@ cmdfw_caps_read_element(
 		break;
 	}
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns ENOSYS to say the operation is not available yet.
+ */
+int
+drv_mt792x_cmd_chip_config_build(
+	enum mt792x_gen gen,
+	const char *text,
+	uint8_t *out,
+	size_t capacity,
+	size_t *length,
+	struct mt792x_mcu_command *command)
+{
+	(void)gen;
+	(void)text;
+	(void)out;
+	(void)capacity;
+	(void)length;
+	(void)command;
+
+	return ENOSYS;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns ENOSYS to say the operation is not available yet.
+ */
+int
+drv_mt792x_cmd_dbdc_build(
+	enum mt792x_gen gen,
+	int enable,
+	uint8_t *out,
+	size_t capacity,
+	size_t *length,
+	struct mt792x_mcu_command *command)
+{
+	(void)gen;
+	(void)enable;
+	(void)out;
+	(void)capacity;
+	(void)length;
+	(void)command;
+
+	return ENOSYS;
+}

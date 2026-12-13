@@ -86,6 +86,9 @@
 #define MT792X_TXRX_RATE_LOWEST_2GHZ 0x0001U
 #define MT792X_TXRX_RATE_LOWEST_5GHZ 0x0010U
 
+/* How long the data ring may hold descriptors the chip does not consume before it is a stall, in milliseconds. */
+#define MT792X_TXRX_RING_STALL_MS 2500U
+
 /* The management frame header: its size and where the BSSID (address 3) sits. */
 #define MT792X_TXRX_MANAGEMENT_HEADER 24U
 #define MT792X_TXRX_BSSID_OFFSET 16U
@@ -407,19 +410,85 @@ txrx_report_deliver(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Runs the transmit watchdogs; the poll calls it after the rings were
+ * serviced and the transmit rings reclaimed.
  *
- * It returns ENOSYS to say the operation is not available yet.
+ * A stall is fatal: the data ring holding descriptors whose DMA index has
+ * not moved for MT792X_TXRX_RING_STALL_MS, or the oldest token out for
+ * MT792X_TOKEN_STALL_MS (a TX-free notice that never comes would otherwise
+ * exhaust the tokens).  The recovery is only latched here: the ring and the
+ * tokens are not touched while the firmware may still hold them, the
+ * device's reset is what frees them.  A block-ack preparation whose
+ * deadline passed is ended with FAILED (ETIMEDOUT) so the WLAN layer does
+ * not wait for tokens that never came back; that is not fatal.  Returns
+ * ETIMEDOUT when a stall was latched, otherwise 0.  The lifecycle lock is
+ * held.
  */
 int
 drv_mt792x_txrx_watchdog(
 	struct mt792x_controller *controller,
 	uint64_t now_ticks)
 {
-	(void)controller;
-	(void)now_ticks;
+	const struct mt792x_tx_ring *ring;
+	struct mt792x_connection *connection;
+	uint64_t queued_ticks;
+	unsigned tid;
 
-	return ENOSYS;
+	/* Refuses a missing controller. */
+	if (controller == NULL)
+		return EINVAL;
+
+	/* Only a running firmware that is not already recovering has stalls to find. */
+	if (controller->state != MT792X_STATE_RUNNING || controller->recovering != 0U)
+		return 0;
+
+	/* The data ring holds descriptors the chip has not consumed for too long. */
+	ring = &controller->tx[MT792X_RING_TX_DATA];
+	if (ring->present != 0U &&
+	    drv_mt792x_tx_ring_used(&ring->state) != 0U &&
+	    ring->last_progress_ticks != 0U &&
+	    now_ticks >= ring->last_progress_ticks + kern_ms_to_ticks(MT792X_TXRX_RING_STALL_MS)) {
+		kern_logf("mt792x: %s tx ring stalled used=%u for %u ms\n",
+			  txrx_interface(controller),
+			  (unsigned)drv_mt792x_tx_ring_used(&ring->state),
+			  MT792X_TXRX_RING_STALL_MS);
+		drv_mt792x_recover_latch(controller, MT792X_FATAL_TX_STALL, 0);
+		return ETIMEDOUT;
+	}
+
+	/* A token has been out for longer than a notice can take. */
+	if (drv_mt792x_token_oldest(&controller->tokens, &queued_ticks) == 0 &&
+	    now_ticks >= queued_ticks + kern_ms_to_ticks(MT792X_TOKEN_STALL_MS)) {
+		kern_logf("mt792x: %s tx token out for more than %u ms\n",
+			  txrx_interface(controller), MT792X_TOKEN_STALL_MS);
+		drv_mt792x_recover_latch(controller, MT792X_FATAL_TX_STALL, 1);
+		return ETIMEDOUT;
+	}
+
+	/* Ends the block-ack preparations whose time ran out. */
+	connection = &controller->connection;
+	if (connection->active == 0U || controller->station_attached == 0U ||
+	    controller->station == NULL)
+		return 0;
+
+	for (tid = 0; tid < WLAN_TID_DATA_COUNT; tid++) {
+		if (connection->tx_ba_draining[tid] == 0U)
+			continue;
+		if (now_ticks < connection->tx_ba_deadline[tid])
+			continue;
+
+		connection->tx_ba_draining[tid] = 0U;
+		connection->tx_ba_deadline[tid] = 0U;
+		connection->tx_ba_state[tid] = 0U;
+
+		(void)wlan_station_report_tx_ba(controller->station, connection->generation,
+						(uint8_t)tid, WLAN_BA_FAILED, 0U, ETIMEDOUT);
+		kern_logf("mt792x: %s block-ack preparation of tid %u timed out\n",
+			  txrx_interface(controller), tid);
+	}
+
+	/* Succeeded: no stall. */
+	return 0;
 }
 
 /*

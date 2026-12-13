@@ -417,3 +417,19 @@ rxd_group_fits(
 	/* The group lies inside the packet with data to follow. */
 	return 1;
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns 0 to say the operation is not available yet.
+ */
+int
+drv_mt792x_rxd_deliverable_bands(
+	const struct mt792x_rxd_info *info,
+	uint32_t band_mask)
+{
+	(void)info;
+	(void)band_mask;
+
+	return 0;
+}

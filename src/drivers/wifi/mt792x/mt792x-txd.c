@@ -427,3 +427,19 @@ txd_queue_valid(
 	/* Any other value is no queue. */
 	return 0;
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns 0xffff to say the operation is not available yet.
+ */
+uint16_t
+drv_mt792x_txd_legacy_rate_code(
+	enum mt792x_gen gen,
+	unsigned int rate_index)
+{
+	(void)gen;
+	(void)rate_index;
+
+	return 0xffffU;
+}

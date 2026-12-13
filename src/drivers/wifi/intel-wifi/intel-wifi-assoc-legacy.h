@@ -564,6 +564,58 @@ drv_intel_wifi_assoc_legacy_smart_fifo_encode(
 	size_t *length);
 
 /*
+ * The commands that empty a station's transmit queues before they are
+ * disabled: the station modification that sets or clears the drain-flow
+ * flag (bit 12 of the station flags, with only that bit in the flag mask
+ * and nothing else marked as changed), and the transmit path flush (classic
+ * group, 8 bytes: the bit mask of the queues, then the flush control word,
+ * whose bit 1 dumps the frames until the FIFO and the queues are empty).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * commands.h (TXPATH_FLUSH), fw/api/sta.h (STA_FLG_DRAIN_FLOW,
+ * STA_MODE_MODIFY), fw/api/tx.h (struct iwl_tx_path_flush_cmd_v1,
+ * DUMP_TX_FIFO_FLUSH).
+ */
+#define INTEL_WIFI_ASSOC_LEGACY_FLUSH_OPCODE	0x1eU
+#define INTEL_WIFI_ASSOC_LEGACY_FLUSH_SIZE	8U
+#define INTEL_WIFI_ASSOC_LEGACY_FLUSH_DUMP_FIFO	0x0002U
+#define INTEL_WIFI_ASSOC_LEGACY_STA_DRAIN_FLOW	0x00001000U
+
+/*
+ * Encodes the modification of station station_id of MAC context mac_id and
+ * mac_color that sets (drain 1) or clears (drain 0) its drain-flow flag
+ * into payload, changing nothing else.
+ *
+ * Reports INVALID for missing arguments, a station number or MAC index out
+ * of range or drain above 1, and OVERSIZED when the payload's capacity is
+ * smaller than the station command.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_station_drain_encode(
+	uint8_t station_id,
+	uint8_t mac_id,
+	uint8_t mac_color,
+	uint8_t drain,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
+ * Encodes the flush of the transmit queues in queue_mask (bit n for queue
+ * n, at least one of queues 1 to 31) into payload.
+ *
+ * Reports INVALID for missing arguments or a mask that names no queue the
+ * host can set up, and OVERSIZED when the payload's capacity is smaller
+ * than the command.  The length is returned on success only.
+ */
+int
+drv_intel_wifi_assoc_legacy_flush_encode(
+	uint32_t queue_mask,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
+
+/*
  * The steps of the session engine (intel-wifi-assoc.c) for the older
  * images.
  *
@@ -646,7 +698,9 @@ drv_intel_wifi_assoc_legacy_step_next(
 
 /*
  * Reports the removal of the newest object of state, or STEP_NONE when
- * nothing is left.
+ * nothing is left.  Before the first transmit queue is disabled it reports
+ * the steps that empty the queues, in turn: the station's drain, the flush
+ * of the two queues and the station's undrain.
  */
 enum intel_wifi_assoc_step
 drv_intel_wifi_assoc_legacy_rollback_step(

@@ -97,6 +97,21 @@ struct mt792x_rxd_info {
  * frame is decrypted CCMP.  Returns 0 with *info written (kind always set);
  * EINVAL for NULL or a packet shorter than the base descriptor or than the
  * groups it announces (kind and the fields read so far are written).
+ *
+ * Connac3 (eight base words): a packet whose type is not 2 but whose bits
+ * 31:16 of word 0, masked with 0x380f, equal 0x3801 is a frame too.  Word
+ * 1: wcid 11:0, groups 1..5 at bits 16..20, key index 22:21, cipher
+ * mismatch 23 and 24, ICV error 25, band 28:27; word 2: header translated
+ * 7, header offset 15:13, security mode 20:16, A-MSDU error 23, length
+ * error 24, fragment 27, not in an A-MPDU 30; word 3: channel 15:8, FCS
+ * error 24; word 4: payload format 1:0 (A-MSDU when nonzero).  Groups
+ * follow in the order 4, 1, 2, 3, 5 (4, 4, 4, 4 and 24 words); rssi_dbm
+ * from the RCPI bytes of word 3 of group 3.  An A-MSDU error counts as a
+ * length error.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac3_mac.h (MT_RXD*_*, MT_PRXV_RCPI*) and mt7925/mac.c
+ * (mt7925_mac_fill_rx, mt7925_queue_rx_skb).
  */
 int drv_mt792x_rxd_parse(enum mt792x_gen gen, const uint8_t *packet,
 	size_t length, struct mt792x_rxd_info *info);
@@ -105,8 +120,18 @@ int drv_mt792x_rxd_parse(enum mt792x_gen gen, const uint8_t *packet,
  * Tests whether a parsed frame may go to the WLAN layer: a frame kind,
  * no FCS or length error, band index 0, not header-translated, not an
  * A-MSDU part, not a fragment, and for an encrypted frame CCMP, decrypted
- * and with a packet number.  Returns 1 or 0 (0 for NULL).
+ * and with a packet number.  Returns 1 or 0 (0 for NULL).  The same as
+ * drv_mt792x_rxd_deliverable_bands(info, 0x1).
  */
 int drv_mt792x_rxd_deliverable(const struct mt792x_rxd_info *info);
+
+/*
+ * The same test with band_mask (drv_mt792x_devices_rx_band_mask()) in
+ * place of "band index 0": the frame's band index must have its bit set
+ * in band_mask (a band index of 32 or more never does).  Returns 1 or 0
+ * (0 for NULL).
+ */
+int drv_mt792x_rxd_deliverable_bands(const struct mt792x_rxd_info *info,
+	uint32_t band_mask);
 
 #endif

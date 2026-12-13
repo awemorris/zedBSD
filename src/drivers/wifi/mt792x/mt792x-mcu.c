@@ -608,3 +608,19 @@ mcu_status_from_word(
 	/* A high word is the negative number with the same bits. */
 	return -(int32_t)(~word) - 1;
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns MT792X_MCU_EVENT_ID_OTHER to say the operation is not available yet.
+ */
+enum mt792x_mcu_event_id
+drv_mt792x_mcu_event_identify(
+	enum mt792x_gen gen,
+	const struct mt792x_mcu_event *event)
+{
+	(void)gen;
+	(void)event;
+
+	return MT792X_MCU_EVENT_ID_OTHER;
+}

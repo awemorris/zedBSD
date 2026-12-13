@@ -293,6 +293,8 @@ struct mt792x_connection {
 	uint8_t pending_group_key[16];
 	uint8_t pending_group_key_index;
 	uint8_t reserved_keys[7];
+	/* The sequence number each TID's transmit block-ack session starts at, noted when its preparation ends. */
+	uint16_t tx_ba_start[WLAN_TID_DATA_COUNT];
 };
 
 /* One adapter. */
@@ -398,6 +400,15 @@ struct mt792x_controller {
 	uint8_t quarantined;
 	uint8_t restart_pending;
 	uint8_t reserved_recover;
+	/* Whether a restart is owed after a recovery: set when the recovery ends, cleared by the restart, a close or an open. */
+	uint8_t restart_owed;
+	/* The test fatal's schedule (CONFIG_MT792X_TEST_FATAL): 0 idle, 1 waiting to fire, 2 fired and waiting for the report, 3 done for this connection. */
+	uint8_t test_state;
+	/* How many test fatals were raised since boot. */
+	uint8_t test_count;
+	uint8_t reserved_recover2[5];
+	/* When the test fatal's current step is due. */
+	uint64_t test_due_ticks;
 };
 
 #endif
