@@ -119,6 +119,10 @@
 #include <drivers/wifi/intel-wifi/pci-intel-wifi.h>
 #endif
 
+#if CONFIG_DRIVER_PCI_MT792X
+#include <drivers/wifi/mt792x/pci-mt792x.h>
+#endif
+
 #if CONFIG_DRIVER_PCI_RTL8125
 #include <drivers/ethernet/rtl8125.h>
 #endif
@@ -231,6 +235,11 @@ kern_driver_startup_pci_devices(
 #if CONFIG_DRIVER_PCI_INTEL_WIFI
 	if (drv_pci_intel_wifi_driver_register() != 0)
 		kern_logf("wlan: Intel Wi-Fi PCI driver registration failed\n");
+#endif
+
+#if CONFIG_DRIVER_PCI_MT792X
+	if (drv_pci_mt792x_driver_register() != 0)
+		kern_logf("wlan: MediaTek MT792x PCI driver registration failed\n");
 #endif
 
 #if CONFIG_DRIVER_PCI_RTL8125
@@ -379,5 +388,9 @@ kern_driver_probe_usb_roots_and_pci_wlan(
 
 #if CONFIG_DRIVER_PCI_INTEL_WIFI
 	drv_pci_intel_wifi_devices_ready();
+#endif
+
+#if CONFIG_DRIVER_PCI_MT792X
+	drv_pci_mt792x_devices_ready();
 #endif
 }
