@@ -107,7 +107,7 @@ padding); their rows end with "Always 0".
 | `tcpi_snd_max` | uint32_t | sequence number | The most ever sent. |
 | `tcpi_rcv_numsacks` | uint32_t | blocks | The blocks of data held past a gap that this end's SACK option reports. |
 | `tcpi_rcv_adv` | uint32_t | sequence number | The right edge of the window this end advertised; 0 before one was. |
-| `tcpi_dupacks` | uint32_t | count | The duplicate acknowledgements received in a row. |
+| `tcpi_dupacks` | uint32_t | count | The duplicate acknowledgements received in a row. With SACK, as RFC 6675 counts them (an acknowledgement that reports a segment newly SACKed). |
 | `tcpi_rttmin` | uint32_t | microseconds | The least round trip of the last five minutes. |
 | `__tcpi_pad` | uint32_t[14] | — | Padding to 256 bytes (the structure's size is the same on 32-bit and 64-bit programs). Always 0. |
 
@@ -216,7 +216,7 @@ counts, and version 4 the ECN, SYN cookie, Fast Open, offload and BBR fields.
 | `data_bytes_in` | 1 | Payload bytes taken in order. |
 | `retransmit_segments` | 1 | Segments resent by the retransmission path that the device took. |
 | `retransmit_bytes` | 1 | Their bytes. |
-| `immediate_resends` | 1 | Resends made due at once (a fast retransmit, a partial acknowledgement in a recovery, or a window that opened for a probe) rather than by a timeout. |
+| `immediate_resends` | 1 | Resends made at once rather than at the timeout: scheduled for the oldest segment (a fast retransmit, a partial acknowledgement, a loss found in a fast recovery, a reopened window) or sent for a hole the SACK blocks or RACK show; counted when scheduled. |
 | `send_refused` | 1 | The times the device or the packet pool refused a segment, which then waited in the ring to be sent again. |
 | `send_buffer_sleeps` | 1 | The times a writer found no packet for a segment's copy and slept before it tried again. |
 | `segment_send_failures` | 1 | Segments the stack failed to hand to the device (an acknowledgement or a resend lost on the way out). |

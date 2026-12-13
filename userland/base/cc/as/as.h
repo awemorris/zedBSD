@@ -296,6 +296,7 @@ struct as_symbol {
 	struct as_expr equ_expr;
 	uint32_t obj_index;		/* zc_obj symbol index once written, else 0 */
 	struct zc_loc defined_at;
+	unsigned char other;		/* st_other bits above the visibility, set by a target directive; 0 otherwise */
 };
 
 /*

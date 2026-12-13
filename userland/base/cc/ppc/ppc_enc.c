@@ -920,7 +920,137 @@ ppc_as_modifier(
 }
 
 /*
- * Handles .machine, which names a processor and changes nothing here.
+ * Handles .abiversion, which says which version of the 64-bit ABI the file follows.
+ *
+ * Only version 2 exists here: the file's flags word then holds 2.
+ *
+ * Values referenced: [ELFV2] 3.1 (e_flags holds the ABI version).
+ */
+static int
+ppc_directive_abiversion(
+	struct as_ctx *ctx,
+	struct as_lexer *lex)
+{
+	struct as_expr expr;
+	int status;
+
+	/* The version is a constant. */
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+	if (!expr.is_constant) {
+		zc_error(as_diag(ctx), as_location(ctx), "the version of .abiversion must be a constant");
+		return -1;
+	}
+	if (expr.value != 2) {
+		zc_error(as_diag(ctx), as_location(ctx), "only ABI version 2 is supported");
+		return -1;
+	}
+
+	/* The object's flags word is the version. */
+	ctx->obj->elf_flags = (uint32_t)expr.value;
+
+	/* Succeeded: the directive is handled. */
+	return 1;
+}
+
+/*
+ * Encodes the distance from a function's first instruction to its local entry as bits 5..7 of st_other.
+ *
+ * The distance is 0 (one entry) or 4, 8, 16, 32 or 64 bytes, coded 0 and 2..6.  Returns the st_other bits, or -1.
+ *
+ * Values referenced: [ELFV2] 3.4.1 (the local entry point offset in st_other).
+ */
+static int
+ppc_local_entry_bits(
+	int64_t offset)
+{
+	unsigned code;
+
+	/* Looks the distance up. */
+	if (offset == 0)
+		return 0;
+	code = 2;
+	while (code <= 6) {
+		if (offset == (int64_t)(1U << code))
+			return (int)(code << 5);
+		code++;
+	}
+
+	/* No code stands for this distance. */
+	return -1;
+}
+
+/*
+ * Handles ".localentry symbol, distance": the symbol's local entry point is that many bytes after its start.
+ *
+ * The distance is a constant, or the difference of two places in one section ("." minus the function's label).
+ */
+static int
+ppc_directive_localentry(
+	struct as_ctx *ctx,
+	struct as_lexer *lex)
+{
+	const struct as_symbol *first;
+	const struct as_symbol *second;
+	struct as_symbol *symbol;
+	struct as_token token;
+	struct as_expr expr;
+	int64_t offset;
+	uint32_t id;
+	int bits;
+	int accepted;
+	int status;
+
+	/* The symbol, a comma and the distance. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a symbol name after .localentry");
+		return -1;
+	}
+	id = as_symbol_lookup(ctx, token.text, token.length);
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected ',' after the symbol of .localentry");
+		return -1;
+	}
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+	/* Folds the distance: a constant, or two places of one section. */
+	offset = expr.value;
+	if (!expr.is_constant) {
+		if (expr.symbol == 0 || expr.minus_symbol == 0) {
+			zc_error(as_diag(ctx), as_location(ctx), "the distance of .localentry must be a constant or a difference of two places");
+			return -1;
+		}
+		first = zc_vec_at(&ctx->symbols, expr.symbol - 1);
+		second = zc_vec_at(&ctx->symbols, expr.minus_symbol - 1);
+		if (!first->defined || !second->defined || first->section != second->section) {
+			zc_error(as_diag(ctx), as_location(ctx), "the distance of .localentry must be a constant or a difference of two places");
+			return -1;
+		}
+		offset += (int64_t)first->value - (int64_t)second->value;
+	}
+
+	/* Codes the distance into the symbol's st_other. */
+	bits = ppc_local_entry_bits(offset);
+	if (bits < 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "the local entry of a function must be 0, 4, 8, 16, 32 or 64 bytes after its start");
+		return -1;
+	}
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+	symbol->other = (unsigned char)bits;
+
+	/* Succeeded: the directive is handled. */
+	return 1;
+}
+
+/*
+ * Handles .machine, which names a processor and changes nothing here, and for the 64-bit
+ * target .abiversion and .localentry.
  */
 int
 ppc_as_directive(
@@ -928,11 +1058,23 @@ ppc_as_directive(
 	const char *name,
 	struct as_lexer *lex)
 {
+	const struct zc_target *target;
 	struct as_token token;
 	int different;
 	int status;
 
-	/* Only .machine is this target's directive here. */
+	/* The directives of the 64-bit ABI belong to that target only. */
+	target = as_target(ctx);
+	if (target->arch == ZC_ARCH_PPC64) {
+		different = strcmp(name, "abiversion");
+		if (different == 0)
+			return ppc_directive_abiversion(ctx, lex);
+		different = strcmp(name, "localentry");
+		if (different == 0)
+			return ppc_directive_localentry(ctx, lex);
+	}
+
+	/* Otherwise only .machine is this target's directive. */
 	different = strcmp(name, "machine");
 	if (different != 0)
 		return 0;
