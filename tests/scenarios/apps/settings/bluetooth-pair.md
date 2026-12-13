@@ -10,7 +10,7 @@ since: ws143-p006
 ---
 
 ## 目的
-WS143 p006 の desktop: app（Settings）→ libkeiland `kl_system_bluetooth_*` → compositor → libkeiland-backend → bluetoothd の経路で、電源の switch、
+desktop: app（Settings）→ libkeiland `kl_system_bluetooth_*` → compositor → libkeiland-backend → bluetoothd の経路で、電源の switch、
 自分の機器・周りの機器の一覧、scan、pairing（数字の確認・同意・他の人が始めた pairing の窓・lock の間の断り）、削除が動くことを確かめる。
 
 ## 準備
