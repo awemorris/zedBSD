@@ -108,7 +108,7 @@ KEILAND_FREEBSD_PACKAGES ?= userland/base/libz-compat/Makefile.freebsd \
 	userland/desktop/libkeiland-backend-freebsd/Makefile.freebsd \
 	userland/desktop/libkeiland/Makefile.freebsd \
 	userland/desktop/libpdf/Makefile.freebsd \
-	userland/packages/libseat/Makefile.freebsd \
+	apps/freedesktop-compat/libseat/Makefile.freebsd \
 	userland/desktop/wayland/Makefile.freebsd \
 	userland/desktop/terminal/Makefile.freebsd \
 	userland/desktop/files/Makefile.freebsd \

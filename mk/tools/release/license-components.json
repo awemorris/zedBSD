@@ -125,13 +125,13 @@
    "name": "GNU Emacs (terminal-only)",
    "when": "program:emacs",
    "license": "GPL-3.0-or-later",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports editors/emacs)",
    "version": "ext:emacs",
    "notices": [
     "/usr/share/licenses/emacs/COPYING"
    ],
    "paths": [],
-   "note": "GPLv3+: external package in userland/packages/emacs (30.2, terminal-only)."
+   "note": "GPLv3+: port editors/emacs of zedBSD-ports (30.2, terminal-only)."
   },
   {
    "id": "ime-dict-ja",
@@ -460,7 +460,7 @@
    "name": "GTK 4",
    "when": "program:gtk4",
    "license": "LGPL-2.1-or-later",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:gtk4",
    "notices": [
     "/usr/share/licenses/gtk4/COPYING"
@@ -474,7 +474,7 @@
    "name": "GLib",
    "when": "program:glib",
    "license": "LGPL-2.1-or-later",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:glib",
    "notices": [
     "/usr/share/licenses/glib/COPYING"
@@ -488,7 +488,7 @@
    "name": "Pango",
    "when": "program:pango",
    "license": "LGPL-2.1-or-later",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:pango",
    "notices": [
     "/usr/share/licenses/pango/COPYING"
@@ -502,11 +502,11 @@
    "name": "cairo",
    "when": "program:cairo",
    "license": "LGPL-2.1-only OR MPL-1.1",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:cairo",
    "notices": [],
    "paths": [],
-   "note": "Its license files are chosen by the package's Makefile; LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
+   "note": "Its license files are chosen by the port's Makefile; LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
    "status": "decision"
   },
   {
@@ -514,7 +514,7 @@
    "name": "GNU FriBidi",
    "when": "program:fribidi",
    "license": "LGPL-2.1-or-later",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:fribidi",
    "notices": [
     "/usr/share/licenses/fribidi/COPYING"
@@ -528,7 +528,7 @@
    "name": "GdkPixbuf",
    "when": "program:gdk-pixbuf",
    "license": "LGPL-2.1-or-later",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:gdk-pixbuf",
    "notices": [
     "/usr/share/licenses/gdk-pixbuf/COPYING"
@@ -542,7 +542,7 @@
    "name": "HarfBuzz",
    "when": "program:harfbuzz",
    "license": "MIT-Modern-Variant",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:harfbuzz",
    "notices": [
     "/usr/share/licenses/harfbuzz/COPYING"
@@ -555,7 +555,7 @@
    "name": "FreeType",
    "when": "program:freetype",
    "license": "FTL OR GPL-2.0-or-later (FTL taken)",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:freetype",
    "notices": [
     "/usr/share/licenses/freetype/FTL.TXT"
@@ -568,7 +568,7 @@
    "name": "Fontconfig",
    "when": "program:fontconfig",
    "license": "HPND-sell-variant AND MIT",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:fontconfig",
    "notices": [
     "/usr/share/licenses/fontconfig/COPYING"
@@ -581,7 +581,7 @@
    "name": "pixman",
    "when": "program:pixman",
    "license": "MIT",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:pixman",
    "notices": [
     "/usr/share/licenses/pixman/COPYING"
@@ -594,7 +594,7 @@
    "name": "libepoxy",
    "when": "program:libepoxy",
    "license": "MIT",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:libepoxy",
    "notices": [
     "/usr/share/licenses/libepoxy/COPYING"
@@ -607,7 +607,7 @@
    "name": "Graphene",
    "when": "program:graphene",
    "license": "MIT",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:graphene",
    "notices": [
     "/usr/share/licenses/graphene/LICENSE.txt"
@@ -620,7 +620,7 @@
    "name": "libffi",
    "when": "program:libffi",
    "license": "MIT",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:libffi",
    "notices": [
     "/usr/share/licenses/libffi/LICENSE"
@@ -633,7 +633,7 @@
    "name": "PCRE2",
    "when": "program:pcre2",
    "license": "BSD-3-Clause WITH PCRE2-exception",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:pcre2",
    "notices": [
     "/usr/share/licenses/pcre2/LICENCE.md"
@@ -646,7 +646,7 @@
    "name": "libpng",
    "when": "program:libpng",
    "license": "libpng-2.0",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:libpng",
    "notices": [
     "/usr/share/licenses/libpng/LICENSE"
@@ -659,7 +659,7 @@
    "name": "libjpeg-turbo",
    "when": "program:libjpeg-turbo",
    "license": "IJG AND BSD-3-Clause AND Zlib",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:libjpeg-turbo",
    "notices": [
     "/usr/share/licenses/libjpeg-turbo/LICENSE.md",
@@ -673,7 +673,7 @@
    "name": "libtiff",
    "when": "program:libtiff",
    "license": "libtiff",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:libtiff",
    "notices": [
     "/usr/share/licenses/libtiff/LICENSE.md"
@@ -686,7 +686,7 @@
    "name": "libxkbcommon",
    "when": "program:libxkbcommon",
    "license": "MIT",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:libxkbcommon",
    "notices": [
     "/usr/share/licenses/libxkbcommon/LICENSE"
@@ -699,7 +699,7 @@
    "name": "xkeyboard-config",
    "when": "program:xkeyboard-config",
    "license": "MIT AND HPND",
-   "upstream": "external package (userland/packages)",
+   "upstream": "port (zedBSD-ports)",
    "version": "ext:xkeyboard-config",
    "notices": [
     "/usr/share/licenses/xkeyboard-config/COPYING"
@@ -712,14 +712,14 @@
    "name": "FFmpeg libraries (libavutil, libswresample, libavcodec, libavformat, libswscale)",
    "when": "program:libavcodec",
    "license": "LGPL-2.1-or-later",
-   "upstream": "ffmpeg.org (external package userland/packages/multimedia/libavcodec)",
+   "upstream": "ffmpeg.org (port, zedBSD-ports)",
    "version": "ext:libavcodec",
    "notices": [
     "/usr/share/licenses/ffmpeg/COPYING.LGPLv2.1",
     "/usr/share/licenses/ffmpeg/LICENSE.md"
    ],
    "paths": [],
-   "note": "LGPL 2.1 or later as built (no --enable-gpl, --enable-version3 or --enable-nonfree; configure must report it). Shared libraries, so they can be replaced. In the image together with a simple player; the corresponding source is the upstream tarball with no patches and the configure options in the package Makefile.",
+   "note": "LGPL 2.1 or later as built (no --enable-gpl, --enable-version3 or --enable-nonfree; configure must report it). Shared libraries, so they can be replaced. In the image together with a simple player; the corresponding source is the upstream tarball with no patches and the configure options in the port Makefile.",
    "status": "decided",
    "decision": "project owner: libavcodec in the image from beta 1, with a simple player"
   }
