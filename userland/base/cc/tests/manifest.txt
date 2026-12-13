@@ -294,6 +294,7 @@ tests/unit/test_as_lex.c
 tests/unit/test_as_line.c
 tests/unit/test_as_main.c
 tests/unit/test_as_pipeline.c
+tests/unit/test_as_ppc_tree.c
 tests/unit/test_as_sym.c
 tests/unit/test_ccd_c17.c
 tests/unit/test_ccd_c99.c
