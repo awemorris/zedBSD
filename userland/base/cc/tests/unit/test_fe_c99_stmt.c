@@ -252,6 +252,11 @@ test_mixed_declarations_run(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(exit_status, 10);
 
+	/* A label and case labels still label statements: r = 2 after the goto, then case 2 adds 40. */
+	status = run_program("int main(void) { int r = 0; goto L; r = 1; L: r += 2; switch (r) { case 1: r = 5; break; case 2: r += 40; break; default: r = 0; } int z = r; return z; }\n", FE_STD_C99, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 42);
+
 	/* A block inside the function: x = 12, y = 13, and x = 13 after the block. */
 	status = run_program("int main(void) { int x = 4; { x = x * 3; int y = x + 1; x = y; } return x; }\n", FE_STD_C99, &exit_status);
 	CHECK_I64(status, 0);
@@ -267,6 +272,9 @@ test_mixed_declarations_run(void)
 static void
 test_for_declaration_scope(void)
 {
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+	const struct fe_stmt *loop;
 	int exit_status;
 	int status;
 
@@ -289,6 +297,34 @@ test_for_declaration_scope(void)
 	status = run_program("int main(void) { int r = 0; for (int i = 0; i < 2; i++) { int i = 5; r += i; } return r; }\n", FE_STD_C99, &exit_status);
 	CHECK_I64(status, 0);
 	CHECK_I64(exit_status, 10);
+
+	/* The statement keeps its declaration and the objects it declared, in order. */
+	status = open_standard(&unit, "int f(void) { for (int i = 0, j = 1; i < 1; i++) ; return 0; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		body = fe_test_function_body(&unit, "f");
+		CHECK(body != NULL);
+		if (body != NULL && body->item_count == 2) {
+			loop = body->items[0];
+			CHECK_U64(loop->kind, FE_S_FOR);
+			CHECK(loop->init_decl != NULL);
+			if (loop->init_decl != NULL)
+				CHECK_U64(loop->init_decl->decl_count, 2);
+
+			CHECK(loop->scope != NULL);
+			if (loop->scope != NULL && loop->scope->count == 2) {
+				CHECK_STR(loop->scope->symbols[0]->name, "i");
+				CHECK_STR(loop->scope->symbols[1]->name, "j");
+			} else {
+				CHECK(0);
+			}
+		} else {
+			CHECK(0);
+		}
+
+		fe_test_close(&unit);
+	}
 
 	/* Two loops one after the other may use the same name. */
 	CHECK_U64(count_errors("int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += i; for (int i = 5; i < 7; i++) s += i; return s; }\n", FE_STD_C99), 0);
@@ -325,6 +361,9 @@ test_for_declaration_storage_errors(void)
 		/* A function and an enumeration constant are not objects. */
 		{"void f(void) { for (int g(void); ;) ; }\n", 1},
 		{"void f(void) { for (enum e { A } i = A; ;) ; }\n", 1},
+		{"void f(void) { for (enum { A } i = A; ;) ; }\n", 1},
+		{"void f(void) { for (int i = 0, g(void); ;) ; }\n", 1},
+		{"void f(void) { for (static int i = 0, j = 1; ;) ; }\n", 1},
 		/* A declaration that declares nothing is refused by the declaration itself, once. */
 		{"void f(void) { for (int; ;) ; }\n", 1}
 	};
@@ -414,6 +453,7 @@ test_func_name_type(void)
 				CHECK_U64(type->array_length, 4);
 				CHECK_U64(type->base->kind, FE_TY_CHAR);
 				CHECK_U64(type->base->quals, FE_QUAL_CONST);
+				CHECK_I64(type->array_complete, 1);
 				CHECK_I64(item->expr->is_lvalue, 1);
 			}
 		}
@@ -449,6 +489,52 @@ test_func_name_type(void)
 }
 
 /*
+ * Checks the object the module holds for __func__: the characters of foo and the zero, one byte each.
+ *
+ * Values referenced: [C99] 6.4.2.2p1.
+ */
+static void
+test_func_name_data(void)
+{
+	static const unsigned char expected[] = {'f', 'o', 'o', 0};
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	size_t count;
+	size_t index;
+	size_t found;
+	int status;
+
+	/* Compiles a function that uses __func__ twice. */
+	status = open_standard(&unit, "int foo(void) { return __func__[0] + __func__[1]; }\n", 0, FE_STD_C99);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+
+	/* The module holds exactly one string object, with the bytes of the name. */
+	found = 0;
+	count = unit.module.symbols.count;
+	for (index = 0; index < count; index++) {
+		symbol = ir_symbol_at(&unit.module, (uint32_t)index);
+		if (symbol->string_literal == 0)
+			continue;
+
+		found++;
+		CHECK_U64(symbol->size, 4);
+		CHECK(symbol->data != NULL);
+		if (symbol->data != NULL) {
+			CHECK_U64(symbol->data->bytes.length, 4);
+			if (symbol->data->bytes.length == 4)
+				CHECK_MEM(symbol->data->bytes.data, expected, 4);
+		}
+	}
+
+	CHECK_U64(found, 1);
+	fe_test_close(&unit);
+}
+
+/*
  * Checks that __func__ holds the name of the function.
  *
  * Values referenced: [C99] 6.4.2.2p1.
@@ -473,6 +559,11 @@ test_func_name_run(void)
 	status = run_program("const char *p(void) { return __func__; } const char *q(void) { return __func__; } int main(void) { return p() != q(); }\n", FE_STD_C99, &exit_status);
 	CHECK_I64(status, 0);
 	CHECK_I64(exit_status, 1);
+
+	/* A declaration of the name in an inner block hides the predefined one. */
+	status = run_program("int main(void) { { int __func__ = 5; return __func__; } }\n", FE_STD_C99, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 5);
 
 	/* The characters of main: m, a, i, n and the zero. */
 	status = run_program("int main(void) { return (__func__[0] == 'm' && __func__[1] == 'a' && __func__[2] == 'i' && __func__[3] == 'n' && __func__[4] == 0) ? 7 : 1; }\n", FE_STD_C99, &exit_status);
@@ -702,6 +793,14 @@ test_inline_constraints(void)
 	CHECK_U64(errors, 1);
 	CHECK_I64(found, 1);
 
+	/* The errors are at the definition of the object and at the reference. */
+	errors = count_errors_with("inline int f(void) { static int c; return c; }\n", FE_STD_C99, 0, NULL, "1:33: error: an inline definition", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with("static int g; inline int f(void) { return g; }\n", FE_STD_C99, 0, NULL, "1:43: error: an inline definition", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+
 	/* C90 reads the same bodies without these rules. */
 	CHECK_U64(count_errors("inline int f(void) { static int c; return c; }\n", FE_STD_C89), 0);
 }
@@ -774,6 +873,7 @@ main(void)
 	test_for_declaration_storage_errors();
 	test_for_declaration_run();
 	test_func_name_type();
+	test_func_name_data();
 	test_func_name_run();
 	test_inline_definition_not_emitted();
 	test_inline_external_definition();

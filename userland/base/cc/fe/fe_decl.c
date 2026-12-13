@@ -3479,7 +3479,6 @@ c99_inline_definition(
 	struct fe_symbol *symbol)
 {
 	struct fe_function *function;
-	int is_inline;
 
 	function = symbol->function;
 
@@ -3490,12 +3489,8 @@ c99_inline_definition(
 	if (symbol->linkage != FE_LINK_EXTERNAL)
 		return 0;
 
-	/* Some declaration without inline, or with extern, makes the definition an external one. */
-	is_inline = symbol->is_inline;
-	if (function->symbol != NULL && function->symbol->is_inline != 0)
-		is_inline = 1;
-
-	if (is_inline == 0 || symbol->inline_external != 0)
+	/* Some declaration without inline, or with extern, makes the definition an external one; a function that never said inline has such a declaration, its definition. */
+	if (symbol->inline_external != 0)
 		return 0;
 
 	/* The body of an inline definition may not depend on anything private to this unit. */

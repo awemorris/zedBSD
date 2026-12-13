@@ -56,7 +56,7 @@ static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx);
 static struct fe_stmt *parse_label_body(struct fe_ctx *ctx);
 static int for_symbol_is_allowed(const struct fe_symbol *symbol);
-static int check_for_declaration(struct fe_ctx *ctx, const struct zc_loc *loc, unsigned count);
+static void check_for_declaration(struct fe_ctx *ctx, const struct zc_loc *loc, unsigned count);
 static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
 static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info);
@@ -1267,11 +1267,13 @@ parse_block_item_c99(
 
 /*
  * Tells whether the symbol may be declared by the first clause of a for
- * statement: an object with automatic storage.
+ * statement: an object.
  *
  * Procedure referenced: [C99] 6.8.5p3 (the declaration part of a for
  * statement shall only declare identifiers for objects having storage class
- * auto or register).
+ * auto or register).  An object with static or extern storage is not among
+ * the automatic objects the declaration parser keeps, so the count of those
+ * objects tells it.
  */
 static int
 for_symbol_is_allowed(
@@ -1281,24 +1283,20 @@ for_symbol_is_allowed(
 	if (symbol->kind != FE_SYM_OBJECT)
 		return 0;
 
-	/* Its storage is automatic when it has no storage class, auto or register. */
-	if (symbol->storage == FE_SC_NONE ||
-	    symbol->storage == FE_SC_AUTO ||
-	    symbol->storage == FE_SC_REGISTER)
-		return 1;
-
-	/* static and extern are refused. */
-	return 0;
+	/* Succeeded: an object. */
+	return 1;
 }
 
 /*
- * Checks what the declaration of a for statement declared in its scope:
- * 0, or -1 after a diagnostic.
+ * Checks what the declaration of a for statement declared in its scope and
+ * reports one error when it is not allowed.
  *
  * Procedure referenced: [C99] 6.8.5p3.  A tag declared there is an identifier
- * that is not an object, and so is a declaration that declares no object.
+ * that is not an object, and a declaration with no automatic object (a
+ * static or extern object, a typedef, a function) declares none for the
+ * loop.  count is the number of automatic objects declared.
  */
-static int
+static void
 check_for_declaration(
 	struct fe_ctx *ctx,
 	const struct zc_loc *loc,
@@ -1332,13 +1330,8 @@ check_for_declaration(
 	if (count == 0)
 		allowed = 0;
 
-	if (allowed == 0) {
+	if (allowed == 0)
 		zc_error(ctx->diag, loc, "the declaration in a for statement may only declare objects with automatic storage");
-		return -1;
-	}
-
-	/* Succeeded: only automatic objects were declared. */
-	return 0;
 }
 
 /*
