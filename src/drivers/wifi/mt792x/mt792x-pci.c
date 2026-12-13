@@ -101,6 +101,24 @@
 /* The largest payload of the commands this file builds. */
 #define MT792X_PCI_COMMAND_MAX 256U
 
+/* How many restarts a recovery may make before a scan completes (or the user opens) and the interface is left down. */
+#define MT792X_RESTART_MAX 3U
+
+#if CONFIG_MT792X_TEST_FATAL
+/*
+ * The test fatal: how long after the keys are installed it is raised, how
+ * many times per boot, how long the firmware has to report its own assert
+ * before the driver latches the fatal itself, and the size of the "assert"
+ * chip configuration command.
+ */
+#define MT792X_TEST_FATAL_DELAY_MS 30000U
+#define MT792X_TEST_FATAL_LIMIT 5U
+#define MT792X_TEST_FATAL_GRACE_MS 2000U
+#define MT792X_TEST_CONFIG_BYTES 328U
+#define MT792X_TEST_CONFIG_TEXT_OFFSET 8U
+#define MT792X_TEST_CONFIG_COMMAND 0x00caU
+#endif
+
 static int pci_match(struct drv_pci_device *device, const struct drv_pci_id *identity);
 static int pci_attach(struct drv_pci_device *device, const struct drv_pci_id *identity);
 static int pci_detach(struct drv_pci_device *device, unsigned flags);
@@ -183,8 +201,24 @@ static int pci_open_interface(struct mt792x_controller *controller, uint64_t dea
 static int pci_command_wait(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline);
 static void pci_acknowledge(struct mt792x_controller *controller);
 static void pci_interrupt_open(struct mt792x_controller *controller);
+static int pci_restart(void *context);
+static void pci_epoch_begin(struct mt792x_controller *controller);
+static void pci_restart_give_up(struct mt792x_controller *controller);
+static void pci_station_ops_prepare(void);
+#if CONFIG_MT792X_TEST_FATAL
+static void pci_test_fatal(struct mt792x_controller *controller, uint64_t now);
+#endif
 
 /* The network device operations of the adapter's interface. */
+/*
+ * The radio methods the station is attached with: the driver's own table
+ * with the restart method added.  The restart needs the open path of this
+ * file (the interface commands, the station open, the interrupts), so it is
+ * set here and not in the table of the radio file.
+ */
+static struct wlan_radio_ops pci_station_ops;
+static int pci_station_ops_ready;
+
 static const struct net_device_ops mt792x_net_ops = {
 	pci_net_open,
 	pci_net_close,
@@ -1569,7 +1603,8 @@ pci_publish(
 	error = net_device_set_carrier(device, 0);
 	if (error == 0) {
 		pci_scan_profile(&profile, 0);
-		error = wlan_station_attach(device, &drv_mt792x_radio_ops, controller,
+		pci_station_ops_prepare();
+		error = wlan_station_attach(device, &pci_station_ops, controller,
 					    &profile, &station);
 	}
 	if (error == 0 && station == NULL)
@@ -1771,6 +1806,11 @@ pci_net_open(
 		return EBUSY;
 	}
 
+	/* The user's open replaces any restart a recovery still owes, and starts the count again. */
+	controller->restart_owed = 0U;
+	controller->restart_attempts = 0U;
+	pci_epoch_begin(controller);
+
 	mutex_unlock(&controller->lifecycle_lock);
 
 	/* Starts the firmware. */
@@ -1846,6 +1886,9 @@ pci_net_close(
 	station = NULL;
 	if (controller->station_attached != 0U)
 		station = controller->station;
+
+	/* The user's close replaces any restart a recovery still owes. */
+	controller->restart_owed = 0U;
 	mutex_unlock(&controller->lifecycle_lock);
 
 	/* Records the close between the station's request and its result. */
@@ -1957,6 +2000,9 @@ pci_net_poll(
 		/* Runs the watchdogs; their results matter only to the recovery. */
 		now = clock_ticks();
 		(void)drv_mt792x_mcuq_expire(controller, now);
+#if CONFIG_MT792X_TEST_FATAL
+		pci_test_fatal(controller, now);
+#endif
 		(void)drv_mt792x_txrx_watchdog(controller, now);
 
 		/* Recovers when something latched a fatal cause. */
@@ -2167,3 +2213,277 @@ pci_command_wait(
 	/* Succeeded: the command was answered. */
 	return 0;
 }
+
+/*
+ * Prepares the table the station is attached with: the radio file's methods
+ * and the restart.  Done once; the copy is then only read.
+ */
+static void
+pci_station_ops_prepare(void)
+{
+	if (pci_station_ops_ready != 0)
+		return;
+
+	pci_station_ops = drv_mt792x_radio_ops;
+	pci_station_ops.restart = pci_restart;
+	pci_station_ops_ready = 1;
+}
+
+/*
+ * Starts a new firmware epoch's host state: the sessions of the old epoch
+ * are over (the radio methods send commands again), no recovery is latched
+ * and the test fatal starts afresh.  The lifecycle lock is held and the
+ * controller is stopped.
+ */
+static void
+pci_epoch_begin(
+	struct mt792x_controller *controller)
+{
+	controller->session_stopped = 0U;
+	controller->recovering = 0U;
+	controller->test_state = 0U;
+	controller->epoch++;
+}
+
+/*
+ * Gives up the restarts of a recovery: the stopped controller becomes
+ * PUBLISHED with the chip given back to its firmware, so the user's next
+ * close and open start it again.  The lifecycle lock is held.
+ */
+static void
+pci_restart_give_up(
+	struct mt792x_controller *controller)
+{
+	char name[MT792X_PCI_NAME_MAX];
+
+	controller->restart_owed = 0U;
+
+	pci_interface_name(controller, name, sizeof(name));
+	kern_logf("mt792x: %s recovery left the interface down after %u restarts; cycle WiFi to retry\n",
+		  name, (unsigned)controller->restart_attempts);
+
+	if (controller->state != MT792X_STATE_STOPPED_FOR_RESTART)
+		return;
+
+	controller->state = MT792X_STATE_PUBLISHED;
+	if (drv_mt792x_firmware_own(controller) != 0)
+		kern_logf("mt792x: %s firmware own after giving up failed\n", name);
+}
+
+/*
+ * Restarts the firmware after a recovery stopped the device.
+ *
+ * The retirement thread calls it after the link loss the recovery reported,
+ * once the WLAN layer's own stop (if one was pending) has finished, with no
+ * common lease held.  It does what an open does: starts the firmware, tells
+ * it about the interface, opens the station again (which clears the
+ * terminal error the link loss left, so a scan and a join are admitted) and
+ * lets the interrupts through.  Nothing is owed when the user closed the
+ * interface or opened it again meanwhile, or when the adapter is going
+ * away.  A start that fails is tried again within the bound of
+ * MT792X_RESTART_MAX restarts (the count starts again when a scan
+ * completes or the user opens); after that the interface stays down.
+ */
+static int
+pci_restart(
+	void *context)
+{
+	struct mt792x_controller *controller;
+	struct wlan_station *station;
+	char name[MT792X_PCI_NAME_MAX];
+	uint64_t deadline;
+	unsigned attempt;
+	int stop_error;
+	int again;
+	int error;
+
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	station = NULL;
+	if (controller->station_attached != 0U)
+		station = controller->station;
+
+	/* Nothing is owed: the request was replaced, or the adapter is going away. */
+	if (controller->restart_owed == 0U || station == NULL || controller->detaching != 0U ||
+	    (controller->state != MT792X_STATE_STOPPED_FOR_RESTART &&
+	     controller->state != MT792X_STATE_PUBLISHED)) {
+		controller->restart_owed = 0U;
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+
+	/* A run of restarts that never completed a scan is not repeated forever. */
+	if (controller->restart_attempts >= MT792X_RESTART_MAX) {
+		pci_restart_give_up(controller);
+		mutex_unlock(&controller->lifecycle_lock);
+		return EIO;
+	}
+
+	/*
+	 * Counts this restart before it runs.  The restart stays owed while it
+	 * runs, so a close or an open of the user's in the meantime (which
+	 * clear it) is seen when the start fails.
+	 */
+	controller->restart_attempts++;
+	attempt = controller->restart_attempts;
+	pci_epoch_begin(controller);
+
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Starts the firmware. */
+	deadline = clock_ticks() + kern_ms_to_ticks(MT792X_FIRMWARE_START_MS);
+	error = drv_mt792x_fwload_run(controller, deadline);
+
+	/* Tells the firmware about the interface and opens the station. */
+	mutex_lock(&controller->lifecycle_lock);
+
+	if (error == 0) {
+		error = EIO;
+		if (controller->state == MT792X_STATE_RUNNING && controller->detaching == 0U)
+			error = pci_open_interface(controller, deadline);
+		if (error == 0)
+			error = wlan_station_open(station);
+		if (error == 0)
+			pci_interrupt_open(controller);
+	}
+
+	pci_interface_name(controller, name, sizeof(name));
+	kern_logf("mt792x: %s restarted after recovery attempt=%u error=%d\n", name, attempt, error);
+
+	/* A restart that worked owes nothing more. */
+	if (error == 0)
+		controller->restart_owed = 0U;
+
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Succeeded: scans and joins are admitted again. */
+	if (error == 0) {
+		if (controller->net_device != NULL)
+			net_device_schedule_poll(controller->net_device);
+		return 0;
+	}
+
+	/* Stops what was started; a stop that fails is retried by the WLAN layer. */
+	stop_error = drv_mt792x_radio_ops.quiesce(controller);
+	if (stop_error != 0) {
+		wlan_station_stop_request(station);
+		wlan_station_stop_complete(station, stop_error);
+	}
+
+	/* Tries again within the bound, or leaves the interface down. */
+	mutex_lock(&controller->lifecycle_lock);
+
+	again = 0;
+	if (controller->detaching == 0U && controller->restart_owed != 0U) {
+		if (controller->restart_attempts < MT792X_RESTART_MAX) {
+			again = 1;
+		} else {
+			pci_restart_give_up(controller);
+		}
+	}
+
+	mutex_unlock(&controller->lifecycle_lock);
+
+	if (again != 0)
+		wlan_station_restart_request(station);
+
+	/* Reports the failure; a later pass or the user's cycle tries again. */
+	return error;
+}
+
+#if CONFIG_MT792X_TEST_FATAL
+/*
+ * Raises a firmware fatal for the recovery's test.
+ *
+ * Once the connection's keys are installed, MT792X_TEST_FATAL_DELAY_MS
+ * later (at most MT792X_TEST_FATAL_LIMIT times per boot) the firmware is
+ * told to assert with the chip configuration command carrying the text
+ * "assert", which is how the reference driver's chip_reset debug file makes
+ * it dump its core.  The firmware's core dump event then latches the
+ * recovery.  A firmware that does not report it within
+ * MT792X_TEST_FATAL_GRACE_MS (or a generation whose command is not built)
+ * has the fatal latched here, so the recovery is exercised either way.
+ * The poll runs only when there is traffic; a test that needs the fatal on
+ * time keeps the link busy.  The lifecycle lock is held and the controller
+ * runs.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/debugfs.c (mt7921_chip_reset) and mt76_connac_mcu.c
+ * (mt76_connac_mcu_chip_config).
+ */
+static void
+pci_test_fatal(
+	struct mt792x_controller *controller,
+	uint64_t now)
+{
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_TEST_CONFIG_BYTES];
+	char name[MT792X_PCI_NAME_MAX];
+	int error;
+
+	/* A connection without keys is not what the test waits for. */
+	if (controller->connection.keyed == 0U) {
+		controller->test_state = 0U;
+		return;
+	}
+
+	/* A latched recovery already has its fatal. */
+	if (controller->recovering != 0U)
+		return;
+
+	pci_interface_name(controller, name, sizeof(name));
+
+	switch (controller->test_state) {
+	case 0U:
+		/* The keys just became active: starts the wait. */
+		controller->test_due_ticks = now + kern_ms_to_ticks(MT792X_TEST_FATAL_DELAY_MS);
+		controller->test_state = 1U;
+		break;
+	case 1U:
+		if (now < controller->test_due_ticks)
+			break;
+
+		if (controller->test_count >= MT792X_TEST_FATAL_LIMIT) {
+			controller->test_state = 3U;
+			break;
+		}
+
+		/* Tells the firmware to assert, where the command is built. */
+		error = ENOTSUP;
+		if (controller->row->gen == MT792X_GEN_CONNAC2) {
+			kern_memset(payload, 0, sizeof(payload));
+			kern_memcpy(payload + MT792X_TEST_CONFIG_TEXT_OFFSET, "assert", 6U);
+			kern_memset(&command, 0, sizeof(command));
+			command.kind = MT792X_MCU_CE;
+			command.id = MT792X_TEST_CONFIG_COMMAND;
+			command.answer = MT792X_MCU_ANSWER_NONE;
+			error = drv_mt792x_mcuq_send_async(controller, &command, payload,
+							   sizeof(payload),
+							   MT792X_MCU_PURPOSE_IGNORE, 0U);
+		}
+
+		controller->test_count++;
+		kern_logf("mt792x: %s test fatal raised count=%u result=%d\n", name,
+			  (unsigned)controller->test_count, error);
+		controller->test_due_ticks = now + kern_ms_to_ticks(MT792X_TEST_FATAL_GRACE_MS);
+		controller->test_state = 2U;
+		break;
+	case 2U:
+		/* The firmware did not report its assert in time: the driver latches the fatal. */
+		if (now < controller->test_due_ticks)
+			break;
+
+		controller->test_state = 3U;
+		drv_mt792x_recover_latch(controller, MT792X_FATAL_TEST,
+					 (int)controller->test_count);
+		break;
+	default:
+		break;
+	}
+}
+#endif

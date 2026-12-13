@@ -1665,6 +1665,9 @@ radio_scan_done(
 		}
 	}
 
+	/* A scan that completed shows the restarted firmware works: the restart count starts again. */
+	controller->restart_attempts = 0U;
+
 	/* The channel is complete; a report the layer no longer wants is stale. */
 	controller->scan_outstanding = 0U;
 	if (controller->station_attached == 0U)
