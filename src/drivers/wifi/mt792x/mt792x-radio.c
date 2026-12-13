@@ -29,12 +29,14 @@
  * station record (the pairwise key) and of the station's own group record
  * (the group key); a key works from the moment it is installed, and each
  * record holds one key.  The connection keeps, for each kind, the generation
- * of the key the WLAN layer is using and the generation of a key installed
- * for a rekey that is not activated yet.  Activating only moves the pending
- * generation to the current one, without a command.  A key is deleted from
- * the chip only if its generation is one of the two held: the key of an
- * older generation was overwritten by the install of its successor.  Frames
- * to be encrypted are accepted only for a pairwise key that is held.
+ * of the key in the chip, which the WLAN layer is using, and the generation
+ * and bytes of a key installed for a rekey.  A rekey's key is not written to
+ * the chip when it is installed: the chip would use it at once, while the
+ * frames that finish the rekey are sent under the key in use.  The activation
+ * writes it.  A key is deleted from the chip only if it is the one in the
+ * chip; a rekey's key that was never activated is only forgotten, and the
+ * key of an older generation was overwritten by its successor's activation.
+ * Frames to be encrypted are accepted only for the pairwise key in the chip.
  *
  * A scan is one hardware scan per channel.  The WLAN layer starts a channel
  * (scan_channel_start) and the radio sends the scan command, numbered with
@@ -179,6 +181,7 @@ static void radio_connection_abandon(struct mt792x_controller *controller);
 static int radio_frame_send(struct mt792x_controller *controller, uint64_t generation, uint64_t cookie, enum wlan_radio_frame_class frame_class, uint8_t tid, int encrypted, uint64_t key_generation, const uint8_t *frame, size_t length, uint64_t deadline_ticks);
 static int radio_key_send(struct mt792x_controller *controller, uint16_t wcid, uint8_t key_index, const uint8_t *key, uint64_t deadline_ticks);
 static void radio_key_forget(struct mt792x_connection *connection, enum wlan_radio_key_kind kind);
+static int radio_key_activate(struct mt792x_controller *controller, enum wlan_radio_key_kind kind, uint64_t deadline_ticks);
 static const char *radio_key_name(enum wlan_radio_key_kind kind);
 static void radio_roc_granted(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
 static int radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline_ticks);
@@ -725,7 +728,7 @@ radio_association_clear(
  * Sends a data or EAPOL frame of the connection.
  *
  * A frame the chip is to encrypt must name the pairwise key it was built for
- * (key index 0, a generation the connection holds).
+ * (key index 0, the generation that is in the chip).
  */
 static int
 radio_frame_transmit(
@@ -810,8 +813,8 @@ radio_link_capabilities_set(
  * to the station's own group record, both of which exist once the
  * association is written.  The generation is noted before the command, so
  * that a key whose answer was lost is deleted again.  A key of a kind that
- * already has a different generation is staged for the activation that
- * follows; the chip uses it from now on all the same.
+ * already has a different generation (a rekey) is kept in the connection
+ * and not sent: the activation sends it.
  */
 static int
 radio_key_install(
@@ -877,27 +880,45 @@ radio_key_install(
 		}
 	}
 
-	/* Notes the generation: the current one when none is held or it is the same, else the staged one. */
+	/* A key that replaces the one in use is only kept: the chip would use it at once, before the rekey's last frames are sent. */
 	staged = 0;
 	if (request->kind == WLAN_RADIO_KEY_PAIRWISE) {
-		if (connection->pairwise_key_generation == 0U ||
-		    connection->pairwise_key_generation == request->key_generation) {
-			connection->pairwise_key_generation = request->key_generation;
-			connection->pending_pairwise_key_generation = 0U;
-			connection->keyed = 1U;
-		} else {
-			connection->pending_pairwise_key_generation = request->key_generation;
+		if (connection->pairwise_key_generation != 0U &&
+		    connection->pairwise_key_generation != request->key_generation) {
 			staged = 1;
+			connection->pending_pairwise_key_generation = request->key_generation;
+			kern_memcpy(connection->pending_pairwise_key, request->key,
+				    sizeof(connection->pending_pairwise_key));
 		}
 	} else {
-		if (connection->group_key_generation == 0U ||
-		    connection->group_key_generation == request->key_generation) {
-			connection->group_key_generation = request->key_generation;
-			connection->pending_group_key_generation = 0U;
-		} else {
-			connection->pending_group_key_generation = request->key_generation;
+		if (connection->group_key_generation != 0U &&
+		    connection->group_key_generation != request->key_generation) {
 			staged = 1;
+			connection->pending_group_key_generation = request->key_generation;
+			connection->pending_group_key_index = request->key_index;
+			kern_memcpy(connection->pending_group_key, request->key,
+				    sizeof(connection->pending_group_key));
 		}
+	}
+
+	if (staged != 0) {
+		/* Says which key waits, never its bytes. */
+		kern_logf("mt792x: %s key staged kind %s index %u generation %llu\n",
+			  radio_interface(controller), radio_key_name(request->kind),
+			  (unsigned)request->key_index,
+			  (unsigned long long)request->key_generation);
+		mutex_unlock(&controller->lifecycle_lock);
+
+		/* Succeeded: the key is kept for the activation. */
+		return 0;
+	}
+
+	/* Notes the generation before the command, so that a key whose answer was lost is deleted again. */
+	if (request->kind == WLAN_RADIO_KEY_PAIRWISE) {
+		connection->pairwise_key_generation = request->key_generation;
+		connection->keyed = 1U;
+	} else {
+		connection->group_key_generation = request->key_generation;
 	}
 
 	/* Writes the key into the chip. */
@@ -913,10 +934,10 @@ radio_key_install(
 	}
 
 	/* Says which key the chip holds now, never its bytes. */
-	kern_logf("mt792x: %s key installed kind %s index %u wcid %u generation %llu staged %d\n",
+	kern_logf("mt792x: %s key installed kind %s index %u wcid %u generation %llu\n",
 		  radio_interface(controller), radio_key_name(request->kind),
 		  (unsigned)request->key_index, (unsigned)wcid,
-		  (unsigned long long)request->key_generation, staged);
+		  (unsigned long long)request->key_generation);
 	mutex_unlock(&controller->lifecycle_lock);
 
 	/* Succeeded: the chip holds the key. */
@@ -924,13 +945,13 @@ radio_key_install(
 }
 
 /*
- * Deletes a key from the chip.
+ * Deletes a key.
  *
- * Only a key whose generation the connection holds is in the chip: the key of
- * an older generation was overwritten by its successor, and deleting it has
- * nothing to do.  A key that is held is removed from its record and both of
- * its generations are forgotten, as the chip holds no key of that kind
- * afterwards.  A firmware that is stopped or dead holds nothing to remove.
+ * A rekey's key that was never activated is only forgotten: the chip does not
+ * hold it.  The key in the chip is removed from its record and forgotten.  The
+ * key of an older generation was overwritten by its successor's activation and
+ * is not in the chip, so deleting it has nothing to do.  A firmware that is
+ * stopped or dead holds nothing to remove.
  */
 static int
 radio_key_delete(
@@ -977,8 +998,27 @@ radio_key_delete(
 		pending = connection->pending_pairwise_key_generation;
 	}
 
+	/* A key that was kept for a rekey is not in the chip: it is only forgotten. */
+	if (pending != 0U && key_generation == pending) {
+		if (kind == WLAN_RADIO_KEY_PAIRWISE) {
+			connection->pending_pairwise_key_generation = 0U;
+			kern_memset_explicit(connection->pending_pairwise_key, 0,
+					     sizeof(connection->pending_pairwise_key));
+		} else {
+			connection->pending_group_key_generation = 0U;
+			connection->pending_group_key_index = 0U;
+			kern_memset_explicit(connection->pending_group_key, 0,
+					     sizeof(connection->pending_group_key));
+		}
+
+		mutex_unlock(&controller->lifecycle_lock);
+
+		/* Succeeded: the key is forgotten. */
+		return 0;
+	}
+
 	/* A key that was overwritten or never installed is not in the chip. */
-	if (key_generation != current && key_generation != pending) {
+	if (current == 0U || key_generation != current) {
 		mutex_unlock(&controller->lifecycle_lock);
 		return 0;
 	}
@@ -1017,12 +1057,13 @@ radio_key_delete(
 }
 
 /*
- * Makes the staged keys the current ones.
+ * Makes the keys kept for a rekey the keys in use.
  *
- * The chip already uses the keys installed last, so nothing is sent: the
- * driver only moves the generations it reports and accepts from the staged
- * to the current.  A generation that is neither the current nor the staged
- * one of its kind is refused, and nothing changes.
+ * The pairwise key is written to the chip first, then the group key, each
+ * only if it was kept (a key that is already in use needs nothing).  A key
+ * whose write fails stays kept, so that the WLAN layer's retry writes only
+ * what is left.  A generation that is neither in use nor kept is refused,
+ * and nothing is written.
  */
 static int
 radio_keys_activate(
@@ -1034,8 +1075,7 @@ radio_keys_activate(
 {
 	struct mt792x_controller *controller;
 	struct mt792x_connection *connection;
-
-	(void)deadline_ticks;
+	int error;
 
 	/* Refuses a missing controller or a key that is not named. */
 	controller = context;
@@ -1046,6 +1086,18 @@ radio_keys_activate(
 
 	mutex_lock(&controller->lifecycle_lock);
 
+	/* Only a running adapter with a live firmware takes a key. */
+	error = radio_available(controller);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	if (controller->mcuq.halted != 0U) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return EIO;
+	}
+
 	/* Only the connection that was started has keys. */
 	connection = &controller->connection;
 	if (connection->active == 0U || connection->generation != generation) {
@@ -1053,7 +1105,7 @@ radio_keys_activate(
 		return ESTALE;
 	}
 
-	/* Both generations must be held, before either is switched. */
+	/* Both generations must be held, before either is written. */
 	if ((pairwise_key_generation != connection->pairwise_key_generation &&
 	     pairwise_key_generation != connection->pending_pairwise_key_generation) ||
 	    (group_key_generation != connection->group_key_generation &&
@@ -1062,25 +1114,84 @@ radio_keys_activate(
 		return EINVAL;
 	}
 
-	/* Switches the pairwise key, then the group key. */
+	/* Writes the pairwise key that was kept. */
 	if (pairwise_key_generation == connection->pending_pairwise_key_generation) {
-		connection->pairwise_key_generation = pairwise_key_generation;
-		connection->pending_pairwise_key_generation = 0U;
+		error = radio_key_activate(controller, WLAN_RADIO_KEY_PAIRWISE, deadline_ticks);
+		if (error != 0) {
+			mutex_unlock(&controller->lifecycle_lock);
+			return error;
+		}
 	}
 
+	/* Writes the group key that was kept. */
 	if (group_key_generation == connection->pending_group_key_generation) {
-		connection->group_key_generation = group_key_generation;
-		connection->pending_group_key_generation = 0U;
+		error = radio_key_activate(controller, WLAN_RADIO_KEY_GROUP, deadline_ticks);
+		if (error != 0) {
+			mutex_unlock(&controller->lifecycle_lock);
+			return error;
+		}
 	}
-	connection->keyed = 1U;
 
-	/* Says which generations are current now. */
+	/* Says which generations are in use now. */
 	kern_logf("mt792x: %s keys activated pairwise generation %llu group generation %llu\n",
 		  radio_interface(controller), (unsigned long long)pairwise_key_generation,
 		  (unsigned long long)group_key_generation);
 	mutex_unlock(&controller->lifecycle_lock);
 
-	/* Succeeded: the keys are the current ones. */
+	/* Succeeded: the keys are in use. */
+	return 0;
+}
+
+/*
+ * Writes the key kept for a rekey to the chip and makes it the key in use.
+ * The key stays kept when the write fails.  The lifecycle lock is held.
+ */
+static int
+radio_key_activate(
+	struct mt792x_controller *controller,
+	enum wlan_radio_key_kind kind,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_connection *connection;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Writes the key into its record. */
+	if (kind == WLAN_RADIO_KEY_PAIRWISE) {
+		error = radio_key_send(controller, connection->ap_wcid, 0U,
+				       connection->pending_pairwise_key, deadline_ticks);
+		if (error != 0) {
+			kern_logf("mt792x: %s key activate failed kind pairwise error=%d\n",
+				  radio_interface(controller), error);
+			return error;
+		}
+
+		/* The kept key is the key in the chip now. */
+		connection->pairwise_key_generation = connection->pending_pairwise_key_generation;
+		connection->pending_pairwise_key_generation = 0U;
+		kern_memset_explicit(connection->pending_pairwise_key, 0,
+				     sizeof(connection->pending_pairwise_key));
+		connection->keyed = 1U;
+	} else {
+		error = radio_key_send(controller, MT792X_WCID_GROUP,
+				       connection->pending_group_key_index,
+				       connection->pending_group_key, deadline_ticks);
+		if (error != 0) {
+			kern_logf("mt792x: %s key activate failed kind group error=%d\n",
+				  radio_interface(controller), error);
+			return error;
+		}
+
+		/* The kept key is the key in the chip now. */
+		connection->group_key_generation = connection->pending_group_key_generation;
+		connection->pending_group_key_generation = 0U;
+		connection->pending_group_key_index = 0U;
+		kern_memset_explicit(connection->pending_group_key, 0,
+				     sizeof(connection->pending_group_key));
+	}
+
+	/* Succeeded: the chip holds the key. */
 	return 0;
 }
 
@@ -1130,7 +1241,7 @@ radio_key_send(
 	return 0;
 }
 
-/* Forgets both generations of a kind of key; the chip holds none of that kind. */
+/* Forgets the key of a kind that is in the chip; a key kept for a rekey stays kept. */
 static void
 radio_key_forget(
 	struct mt792x_connection *connection,
@@ -1138,13 +1249,11 @@ radio_key_forget(
 {
 	if (kind == WLAN_RADIO_KEY_PAIRWISE) {
 		connection->pairwise_key_generation = 0U;
-		connection->pending_pairwise_key_generation = 0U;
 		connection->keyed = 0U;
 		return;
 	}
 
 	connection->group_key_generation = 0U;
-	connection->pending_group_key_generation = 0U;
 }
 
 /* Names a kind of key for a log line. */
@@ -2473,9 +2582,7 @@ radio_frame_send(
 	/* A frame to be encrypted needs the pairwise key it names in the chip. */
 	connection = &controller->connection;
 	if (encrypted != 0 &&
-	    (key_generation == 0U ||
-	     (key_generation != connection->pairwise_key_generation &&
-	      key_generation != connection->pending_pairwise_key_generation)))
+	    (key_generation == 0U || key_generation != connection->pairwise_key_generation))
 		return EINVAL;
 
 	/* Says whose frame it is, for its completion; only data is sent at the chip's rate. */
