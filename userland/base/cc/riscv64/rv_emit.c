@@ -1065,7 +1065,7 @@ rv_emit_compare_swap(
 /*
  * Checks the operands of a sub-word atomic pseudo-instruction and reads what it asks for.
  *
- * The three registers are t0 (the old word, or the expected value of an exchange), t1 (the address) and t2 (the value) as the instruction selection places them: all three must be distinct integer registers other than zero and the three the expansion uses itself.  A read-modify-write has a fourth operand that holds the ordering bits and the operation (add or swap).
+ * The three registers are t0 (the old word, or the expected value of an exchange), t1 (the address) and t2 (the value), exactly as the instruction selection places them, so that a pseudo-instruction that breaks the register contract is refused here as well.  A read-modify-write has a fourth operand that holds the ordering bits and the operation (add or swap).
  */
 static void
 rv_check_subword(
@@ -1076,7 +1076,6 @@ rv_check_subword(
 	int64_t allowed;
 	cg_reg reg;
 	unsigned position;
-	unsigned other;
 	unsigned funct5;
 
 	/* A read-modify-write has four operands and a compare and exchange three. */
@@ -1087,24 +1086,14 @@ rv_check_subword(
 	if (inst->operand_count == 3)
 		form->compare = 1;
 
-	/* The three registers are integer registers the expansion does not use for itself, and no two are the same. */
+	/* The three registers are exactly t0, t1 and t2 in this order. */
 	for (position = 0;
 	     position < 3;
 	     position++) {
 		rv_operand_checked(inst, position, CG_OPD_REG);
 		reg = inst->op[position].u.reg;
-		if (reg < RV_X0 || reg > RV_X31)
-			zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a register that is not an integer register");
-
-		if (reg == RV_ZERO || reg == RV_T4 || reg == RV_T5 || reg == RV_T6)
-			zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a register the expansion uses");
-
-		for (other = 0;
-		     other < position;
-		     other++) {
-			if (inst->op[other].u.reg == reg)
-				zc_internal_error(__FILE__, __LINE__, "sub-word atomic with the same register twice");
-		}
+		if (reg != (cg_reg)(RV_X5 + position))
+			zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a register that is not the one the form fixes");
 	}
 
 	/* The width is the size of the first register operand: a byte or a halfword. */

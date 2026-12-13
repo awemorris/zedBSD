@@ -1438,6 +1438,501 @@ test_rv_c17_atomics_subword_words(void)
 	}
 }
 
+/* Counts the instructions of a function that have the opcode; sets the block and index of the first one when it is found. */
+static unsigned
+count_opcode(
+	const struct cg_func *func,
+	uint32_t opcode,
+	uint32_t *block_found,
+	uint32_t *index_found)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned count;
+
+	/* Every block, every instruction. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode != opcode)
+				continue;
+
+			if (count == 0) {
+				*block_found = block_number;
+				*index_found = inst_number;
+			}
+
+			count++;
+		}
+	}
+
+	/* Succeeded: the number found. */
+	return count;
+}
+
+/* Checks the width of the first register of every sub-word pseudo-instruction: the printed text does not show it. */
+static void
+check_subword_widths(
+	const struct cg_func *func,
+	unsigned size,
+	unsigned expected_count)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned count;
+
+	count = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode != RV_ATOMIC_SUBWORD)
+				continue;
+
+			CHECK_U64(inst->op[0].size, size);
+			CHECK_U64(inst->op[0].u.reg, RV_X5);
+			CHECK_U64(inst->op[1].u.reg, RV_X6);
+			CHECK_U64(inst->op[2].u.reg, RV_X7);
+			count++;
+		}
+	}
+
+	CHECK_U64(count, expected_count);
+}
+
+/* Checks that the seven operations of a width make the expected pseudo-instructions: the loop for add, subtract, exchange and compare and exchange, one AMO for and, or and xor. */
+static void
+test_rv_c17_atomics_subword_widths(void)
+{
+	static const char *const byte_ir[] = {
+		"func $f global (i64 v1, i64 v2, i8 v3) -> void {",
+		"b0:",
+		"  v4 = atomic.rmw.add.i8 [v1], v3 relaxed",
+		"  v5 = atomic.rmw.sub.i8 [v1], v3 relaxed",
+		"  v6 = atomic.rmw.xchg.i8 [v1], v3 relaxed",
+		"  v7 = atomic.rmw.and.i8 [v1], v3 relaxed",
+		"  v8 = atomic.rmw.or.i8 [v1], v3 relaxed",
+		"  v9 = atomic.rmw.xor.i8 [v1], v3 relaxed",
+		"  v10 = cmpxchg.i8 [v1], [v2], v3 relaxed relaxed",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const halfword_ir[] = {
+		"func $f global (i64 v1, i64 v2, i16 v3) -> void {",
+		"b0:",
+		"  v4 = atomic.rmw.add.i16 [v1], v3 relaxed",
+		"  v5 = atomic.rmw.sub.i16 [v1], v3 relaxed",
+		"  v6 = atomic.rmw.xchg.i16 [v1], v3 relaxed",
+		"  v7 = atomic.rmw.and.i16 [v1], v3 relaxed",
+		"  v8 = atomic.rmw.or.i16 [v1], v3 relaxed",
+		"  v9 = atomic.rmw.xor.i16 [v1], v3 relaxed",
+		"  v10 = cmpxchg.i16 [v1], [v2], v3 relaxed relaxed",
+		"  ret",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	/* Bytes: four loops, three AMOs, and the width of each loop is one. */
+	fixture_parse(&fx, byte_ir, 0);
+	if (fx.parsed) {
+		fixture_lower(&fx, "f");
+		if (fx.lowered) {
+			check_subword_widths(&fx.func, 1, 4);
+			CHECK_U64(count_opcode(&fx.func, RV_AMO, &block_number, &inst_number), 3);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Halfwords: the same counts, and the width of each loop is two. */
+	fixture_parse(&fx, halfword_ir, 0);
+	if (fx.parsed) {
+		fixture_lower(&fx, "f");
+		if (fx.lowered) {
+			check_subword_widths(&fx.func, 2, 4);
+			CHECK_U64(count_opcode(&fx.func, RV_AMO, &block_number, &inst_number), 3);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/* Returns 1 when the opcode is a plain copy or a load: the only instructions that may sit between the first write of t0, t1 or t2 and the pseudo-instruction. */
+static int
+is_copy_or_load(
+	uint32_t opcode)
+{
+	/* A copy, and the loads that bring a spilled value back or read the expected value. */
+	return opcode == RV_MV || opcode == RV_LB || opcode == RV_LH || opcode == RV_LW || opcode == RV_LD;
+}
+
+/* Returns 1 when the register is t0, t1 or t2. */
+static int
+is_fixed_register(
+	cg_reg reg)
+{
+	/* The three registers of the loop and of the word compare and exchange. */
+	return reg == RV_X5 || reg == RV_X6 || reg == RV_X7;
+}
+
+/*
+ * Counts the writes of t0, t1 and t2 before the pseudo-instruction: those in the run of copies and loads that ends at it, and those in the whole block.
+ * A call of a general-dynamic thread-local sequence is also checked to be before that run: a call overwrites the three registers.
+ * Sets the block of the pseudo-instruction and its index.
+ */
+static void
+count_fixed_writes(
+	const struct cg_func *func,
+	uint32_t opcode,
+	uint32_t *block_found,
+	uint32_t *index_found,
+	unsigned *window_writes,
+	unsigned *all_writes)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t pseudo_index;
+	uint32_t number;
+	uint32_t window_start;
+
+	/* The pseudo-instruction is there once. */
+	CHECK_U64(count_opcode(func, opcode, block_found, &pseudo_index), 1);
+	*index_found = pseudo_index;
+	block = cg_block_at(func, *block_found);
+
+	/* Walks back over copies and loads, counting the writes of the three registers. */
+	*window_writes = 0;
+	window_start = pseudo_index;
+	while (window_start > 0) {
+		inst = cg_inst_at(block, window_start - 1);
+		if (!is_copy_or_load(inst->opcode))
+			break;
+
+		if (inst->op[0].kind == CG_OPD_REG && is_fixed_register(inst->op[0].u.reg))
+			(*window_writes)++;
+
+		window_start--;
+	}
+
+	/* The writes of the whole block before the pseudo-instruction. */
+	*all_writes = 0;
+	for (number = 0;
+	     number < pseudo_index;
+	     number++) {
+		inst = cg_inst_at(block, number);
+		if (inst->operand_count > 0 && inst->op[0].kind == CG_OPD_REG && is_fixed_register(inst->op[0].u.reg))
+			(*all_writes)++;
+	}
+
+	/* The call is before the run, not in it. */
+	for (number = 0;
+	     number < cg_inst_count(block);
+	     number++) {
+		inst = cg_inst_at(block, number);
+		if (inst->opcode == RV_TLS_GD)
+			CHECK(number < window_start);
+	}
+}
+
+/* Checks that the writes of t0, t1 and t2 before the pseudo-instruction are exactly the expected number, all in the run of copies and loads that ends at it. */
+static void
+check_fixed_window(
+	const struct cg_func *func,
+	uint32_t opcode,
+	unsigned expected_writes)
+{
+	uint32_t block_number;
+	uint32_t index;
+	unsigned window_writes;
+	unsigned all_writes;
+
+	count_fixed_writes(func, opcode, &block_number, &index, &window_writes, &all_writes);
+	CHECK_U64(window_writes, expected_writes);
+	CHECK_U64(all_writes, expected_writes);
+}
+
+/*
+ * Checks that evaluating the new value of a compare and exchange, which can be the address of a thread-local object made by a call, comes before the first write of t0, t1 or t2.
+ */
+static void
+test_rv_c17_atomics_tls_order(void)
+{
+	static const char *const word_ir[] = {
+		"declare object $e tls",
+		"func $f global (i64 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = cmpxchg.i64 [v1], [v2], $e seq_cst seq_cst",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const word_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: J b1",
+		"1: TLS_GD $e tls_gd",
+		"1: MV v3, %a0",
+		"1: LD %t1, [v1+0].8",
+		"1: MV %t2, v3",
+		"1: CAS v4, v0, %t1, %t2",
+		"1: SUB v5, v4, %t1",
+		"1: SLTIU v2, v5, $1",
+		"1: BCC NE, v2, %zero, b3",
+		"1: J b2",
+		"2: SD [v1+0].8, v4",
+		"2: J b3",
+		"3: MV %a0, v2",
+		"3: RET mask=1",
+		NULL
+	};
+	static const char *const halfword_ir[] = {
+		"declare object $e tls",
+		"func $f global (i64 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = cmpxchg.i16 [v1], [v2], $e seq_cst seq_cst",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const add_ir[] = {
+		"declare object $e tls",
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  v2 = atomic.rmw.add.i8 [v1], $e relaxed",
+		"  ret",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* A word compare and exchange in a module that may be shared: the call comes first, then the load into t1, then the copy into t2. */
+	expect_function("cmpxchg with a thread-local new value", word_ir, 1, "f", word_expected);
+	fixture_parse(&fx, word_ir, 1);
+	if (fx.parsed) {
+		fixture_lower(&fx, "f");
+		if (fx.lowered) {
+			CHECK_U64(count_opcode(&fx.func, RV_TLS_GD, &block_number, &index), 1);
+			check_fixed_window(&fx.func, RV_CAS, 2);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A halfword compare and exchange: the call is made before any of the three registers is written. */
+	fixture_parse(&fx, halfword_ir, 1);
+	if (fx.parsed) {
+		fixture_lower(&fx, "f");
+		if (fx.lowered) {
+			CHECK_U64(count_opcode(&fx.func, RV_TLS_GD, &block_number, &index), 1);
+			check_fixed_window(&fx.func, RV_ATOMIC_SUBWORD, 3);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A byte add of such a value: the same. */
+	fixture_parse(&fx, add_ir, 1);
+	if (fx.parsed) {
+		fixture_lower(&fx, "f");
+		if (fx.lowered) {
+			CHECK_U64(count_opcode(&fx.func, RV_TLS_GD, &block_number, &index), 1);
+			check_fixed_window(&fx.func, RV_ATOMIC_SUBWORD, 2);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/* How many values are alive across the atomic of the spill cases: more than the registers of the allocator. */
+#define SPILL_VALUES	40U
+
+/*
+ * Writes the IR of a function that keeps SPILL_VALUES values alive across one atomic statement, so that the allocator spills.
+ * The values are loaded from the first parameter before the statement and summed after it; first_value is the number of the first of them.
+ */
+static void
+build_spill_ir(
+	char (*storage)[96],
+	const char **lines,
+	const char *header,
+	const char *statement,
+	unsigned first_value)
+{
+	unsigned number;
+	unsigned line;
+
+	/* The header, the block and the loads of the values. */
+	line = 0;
+	lines[line++] = header;
+	lines[line++] = "b0:";
+	for (number = 0;
+	     number < SPILL_VALUES;
+	     number++) {
+		sprintf(storage[line], "  v%u = load.i64 [v1+%u] align 8", first_value + number, number * 8);
+		lines[line] = storage[line];
+		line++;
+	}
+
+	/* The statement, then the sum that keeps every value alive up to here. */
+	lines[line++] = statement;
+	for (number = 0;
+	     number < SPILL_VALUES - 1;
+	     number++) {
+		if (number == 0)
+			sprintf(storage[line], "  v%u = add.i64 v%u, v%u", first_value + SPILL_VALUES, first_value, first_value + 1);
+		else
+			sprintf(storage[line], "  v%u = add.i64 v%u, v%u", first_value + SPILL_VALUES + number, first_value + SPILL_VALUES + number - 1, first_value + number + 1);
+
+		lines[line] = storage[line];
+		line++;
+	}
+
+	/* The address is alive after the statement too. */
+	sprintf(storage[line], "  v%u = add.i64 v%u, v1", first_value + SPILL_VALUES + SPILL_VALUES - 1, first_value + SPILL_VALUES + SPILL_VALUES - 2);
+	lines[line] = storage[line];
+	line++;
+	sprintf(storage[line], "  ret v%u", first_value + SPILL_VALUES + SPILL_VALUES - 1);
+	lines[line] = storage[line];
+	line++;
+	lines[line++] = "}";
+	lines[line] = NULL;
+}
+
+/* Counts the instructions that read or write a frame slot: the spill code. */
+static unsigned
+count_slot_accesses(
+	const struct cg_func *func)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned position;
+	unsigned count;
+
+	count = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				if (inst->op[position].kind == CG_OPD_MEM && inst->op[position].u.mem.slot >= 0)
+					count++;
+			}
+		}
+	}
+
+	return count;
+}
+
+/*
+ * Lowers and allocates a function whose values are mostly spilled and checks that the pseudo-instruction is still on t0, t1 and t2,
+ * that only copies and loads are before it down to its first copy, and that a copy of t0 follows it.
+ */
+static void
+check_pseudo_with_spills(
+	const char *name,
+	const char *const *ir_lines,
+	uint32_t opcode,
+	unsigned maximum_writes)
+{
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+	unsigned window_writes;
+	unsigned all_writes;
+	int status;
+
+	/* Lowers the function and allocates registers with the target's tables. */
+	fixture_parse(&fx, ir_lines, 0);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		status = cg_allocate(&fx.func, &rv_cg_target_ops, 0, &fx.diag);
+		if (status != 0)
+			printf("  in case %s\n", name);
+
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			/* The values were spilled, and the pseudo-instruction keeps its three registers. */
+			CHECK(count_slot_accesses(&fx.func) > 0);
+			CHECK_U64(count_opcode(&fx.func, opcode, &block_number, &index), 1);
+			count_fixed_writes(&fx.func, opcode, &block_number, &index, &window_writes, &all_writes);
+
+			/* A copy that the allocator removed leaves fewer writes; the ones left are all in the run before the pseudo-instruction. */
+			CHECK(window_writes <= maximum_writes);
+			CHECK_U64(all_writes, window_writes);
+			block = cg_block_at(&fx.func, block_number);
+			inst = cg_inst_at(block, index);
+			CHECK_U64(inst->op[0].u.reg, RV_X5);
+			CHECK_U64(inst->op[1].u.reg, RV_X6);
+			CHECK_U64(inst->op[2].u.reg, RV_X7);
+
+			/* The next instruction takes the old word out of t0: a copy or the shift of the field. */
+			inst = cg_inst_at(block, index + 1);
+			CHECK(inst->opcode == RV_MV || inst->opcode == RV_SRL);
+			CHECK_U64(inst->op[1].u.reg, RV_X5);
+
+			/* The frame and the machine rules after allocation. */
+			rv_finish_frame(&fx.func);
+			status = cg_verify(&fx.func, &rv_cg_target_ops, 1, &fx.diag);
+			if (status != 0)
+				printf("  in case %s\n", name);
+
+			CHECK_I64(status, 0);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks that the byte add and the halfword compare and exchange stay on t0, t1 and t2 when the values around them are spilled. */
+static void
+test_rv_c17_atomics_subword_spill(void)
+{
+	char add_storage[2 * SPILL_VALUES + 12][96];
+	char swap_storage[2 * SPILL_VALUES + 12][96];
+	const char *add_lines[2 * SPILL_VALUES + 12];
+	const char *swap_lines[2 * SPILL_VALUES + 12];
+
+	/* The byte add: the parameters are v1 and v2, the result v3, the values from v4. */
+	build_spill_ir(add_storage, add_lines, "func $f global (i64 v1, i8 v2) -> i64 {", "  v3 = atomic.rmw.add.i8 [v1], v2 seq_cst", 4);
+	check_pseudo_with_spills("byte add with spills", add_lines, RV_ATOMIC_SUBWORD, 2);
+
+	/* The halfword compare and exchange: the parameters are v1 to v3, the result v4, the values from v5. */
+	build_spill_ir(swap_storage, swap_lines, "func $f global (i64 v1, i64 v2, i16 v3) -> i64 {", "  v4 = cmpxchg.i16 [v1], [v2], v3 seq_cst seq_cst", 5);
+	check_pseudo_with_spills("halfword compare and exchange with spills", swap_lines, RV_ATOMIC_SUBWORD, 3);
+}
+
 /* Checks the atomic operations. */
 static void
 test_rv_c17_atomics(void)
@@ -1450,6 +1945,9 @@ test_rv_c17_atomics(void)
 	test_rv_c17_atomics_cas_words();
 	test_rv_c17_atomics_subword_code();
 	test_rv_c17_atomics_subword_words();
+	test_rv_c17_atomics_subword_widths();
+	test_rv_c17_atomics_tls_order();
+	test_rv_c17_atomics_subword_spill();
 }
 
 /*

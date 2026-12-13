@@ -2109,6 +2109,32 @@ stop_subword_work_register(void)
 	write_body(&fx, &actual);
 }
 
+/* The body of a case that must stop: a sub-word atomic whose value is in a register other than t2. */
+static void
+stop_subword_value_register(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The form fixes the value to t2, so a0 is refused even though the expansion does not use it. */
+	fixture_open(&fx);
+	add4(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(RV_T0, 1), reg(TX_T1), reg(RV_A0), imm(0));
+	write_body(&fx, &actual);
+}
+
+/* The body of a case that must stop: a sub-word atomic whose old word is in a register other than t0. */
+static void
+stop_subword_old_register(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* A compare and exchange with the expected value in t3. */
+	fixture_open(&fx);
+	add3(fx.block, RV_ATOMIC_SUBWORD, cg_opd_reg(TX_T3, 2), reg(TX_T1), reg(TX_T2));
+	write_body(&fx, &actual);
+}
+
 /* The body of a case that must stop: a sub-word atomic with two operands. */
 static void
 stop_subword_two_operands(void)
@@ -2348,6 +2374,8 @@ test_rv_emit_refusals(void)
 	expect_stop("sub-word atomic with the doubleword bit", stop_subword_wide);
 	expect_stop("sub-word atomic with one register twice", stop_subword_same_register);
 	expect_stop("sub-word atomic with a work register", stop_subword_work_register);
+	expect_stop("sub-word atomic with a value register other than t2", stop_subword_value_register);
+	expect_stop("sub-word atomic with an old register other than t0", stop_subword_old_register);
 	expect_stop("sub-word atomic with two operands", stop_subword_two_operands);
 	expect_stop("sub-word atomic with a register immediate", stop_subword_register_immediate);
 	expect_stop("atomic operation that is lr", stop_bad_amo);

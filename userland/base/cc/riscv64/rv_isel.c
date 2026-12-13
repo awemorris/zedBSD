@@ -564,7 +564,11 @@ rv_operand_info(
 		break;
 
 	case RV_ATOMIC_SUBWORD:
-		/* The three registers are fixed to t0, t1 and t2, and the expansion reads and writes all of them. */
+		/*
+		 * The three registers are fixed to t0, t1 and t2, and the expansion reads and writes all of them.
+		 * Four operands are a read-modify-write: the immediate holds the operation (add or swap, at the position of the funct5 field of an AMO) and the ordering bits.
+		 * Three operands are a compare and exchange, always with the strongest ordering; t0 holds the expected value on entry.
+		 */
 		if (inst->operand_count != 3 && inst->operand_count != 4)
 			zc_internal_error(__FILE__, __LINE__, "sub-word atomic with a wrong number of operands");
 
@@ -4260,10 +4264,12 @@ rv_lower_cmpxchg(
 	if (size < 4) {
 		old = rv_lower_subword_exchange(isel, inst, address, &memory, &comparand);
 	} else {
+		/* The desired value is made first: making it may call a function that overwrites t1 and t2. */
+		desired = rv_value(isel, &inst->a[2], inst->type);
+
 		/* The expected value is read into t1, and the desired value is moved to t2 unless it is zero. */
 		comparand = RV_X6;
 		rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(comparand), memory);
-		desired = rv_value(isel, &inst->a[2], inst->type);
 		if (desired != RV_ZERO) {
 			rv_emit_rr(isel, RV_MV, RV_X7, desired);
 			desired = RV_X7;
