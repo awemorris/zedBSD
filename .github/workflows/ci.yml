@@ -60,50 +60,6 @@ jobs:
           make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" toolchain-cached
           make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" toolchain
 
-      - name: Install the cached Chromium build
-        if: matrix.platform == 'x86_64' || matrix.platform == 'rpi4' || matrix.platform == 'rpi5' || matrix.platform == 'vf2'
-        run: |
-          case "$PLATFORM" in
-            x86_64) arch="x86_64" ;;
-            rpi4|rpi5) arch="arm64" ;;
-            vf2) arch="riscv64" ;;
-            *) exit 0 ;;
-          esac
-          version=$(sed -n 's/^EXT_chromium_VERSION := //p' userland/packages/chromium/Makefile | head -n 1)
-          patch_level=$(sed -n 's/^EXT_chromium_PATCH_LEVEL := //p' userland/packages/chromium/Makefile | head -n 1)
-          cache_rev=$(sed -n 's/^EXT_chromium_CACHE_REV := //p' userland/packages/chromium/Makefile | head -n 1)
-          base="https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache"
-          # The versioned name first; the unversioned one only while the
-          # earlier uploads are still in use.
-          asset="zedbsd-chromium-${version}-${patch_level}-${arch}-r${cache_rev}.tar.gz"
-          legacy="zedbsd-chromium-${version}-${patch_level}-${arch}.tar.gz"
-          got=
-          for candidate in "$asset" "$legacy"; do
-            if curl -fsSL "${base}/${candidate}" -o "$RUNNER_TEMP/${candidate}"; then
-              got="$candidate"
-              break
-            fi
-          done
-          if [ -n "$got" ]; then
-            work="build/packages-${arch}/chromium"
-            mkdir -p "$work/src" "$work/build" "build/distfiles"
-            tar -xzf "$RUNNER_TEMP/${got}" -C "$work"
-            printf '%s\n' "$got" > "$work/stage/.zedbsd-cache"
-            touch "build/distfiles/chromium-${version}.tar.xz"
-            touch "build/distfiles/.verified-chromium-${version}.tar.xz"
-            touch "$work/src/.zedbsd-source-${version}-${patch_level}"
-            touch "$work/build/args.gn"
-            touch "$work/build/.zedbsd-gn-gen"
-            touch "$work/build/.zedbsd-built"
-            touch "$work/stage/.zedbsd-staged"
-          else
-            echo "Chromium cache asset ${asset} (or ${legacy}) not found in R2 cache; skipping."
-            if grep -Eq '^[[:space:]]*chromium([[:space:]]|$)' "mk/platform-${PLATFORM}/defaults.mk"; then
-              echo "error: chromium is enabled for ${PLATFORM} but ${asset} (or ${legacy}) could not be downloaded" >&2
-              exit 1
-            fi
-          fi
-
       - name: Accept the firmware licenses
         run: yes | make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" firmware-licenses
 
@@ -163,12 +119,33 @@ jobs:
             -cf system/zedbsd-system-x86_64.tar -C "$work/payload" index boot units
           ls -l system/zedbsd-system-x86_64.tar
 
-      - name: Upload the installer's system tarball
+      # The same payload in two tarballs, for the installer's upgrade of the
+      # kernel and of the root file system each by itself:
+      # zedbsd-kernel-x86_64.tar (the index's boot lines and boot/) and
+      # zedbsd-rootfs-x86_64.tar (the other lines and units/).  The system
+      # tarball stays for the installers that know only it.
+      - name: Make the installer's kernel and root file system tarballs
+        if: matrix.platform == 'x86_64'
+        run: |
+          work="$RUNNER_TEMP/installer"
+          mtime=$(git log -1 --format=%ct)
+          python3 mk/tools/release/split-system-payload.py --payload "$work/payload" \
+            --kernel-dir "$work/kernel" --rootfs-dir "$work/rootfs"
+          tar --format=ustar --owner=0 --group=0 --numeric-owner --mode=go-w --mtime="@$mtime" --sort=name \
+            -cf system/zedbsd-kernel-x86_64.tar -C "$work/kernel" index boot
+          tar --format=ustar --owner=0 --group=0 --numeric-owner --mode=go-w --mtime="@$mtime" --sort=name \
+            -cf system/zedbsd-rootfs-x86_64.tar -C "$work/rootfs" index units
+          ls -l system/zedbsd-kernel-x86_64.tar system/zedbsd-rootfs-x86_64.tar
+
+      - name: Upload the installer's system tarballs
         if: matrix.platform == 'x86_64'
         uses: actions/upload-artifact@v4
         with:
           name: system-x86_64
-          path: system/zedbsd-system-x86_64.tar
+          path: |
+            system/zedbsd-system-x86_64.tar
+            system/zedbsd-kernel-x86_64.tar
+            system/zedbsd-rootfs-x86_64.tar
           if-no-files-found: error
 
   release:
@@ -212,7 +189,9 @@ jobs:
             --tag "nightly-${{ github.run_number }}" \
             --name "Nightly Build ${{ github.run_number }}" \
             --prerelease \
-            artifacts/zedbsd-system-x86_64.tar
+            artifacts/zedbsd-system-x86_64.tar \
+            artifacts/zedbsd-kernel-x86_64.tar \
+            artifacts/zedbsd-rootfs-x86_64.tar
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -238,6 +217,7 @@ jobs:
             | VisionFive 2   | RISC-V  | VisionFive 2     | `zedbsd-vf2.img.gz`      | SD image      |
 
             The installer of the x86_64 image installs `zedbsd-system-x86_64.tar` of a release that is not a prerelease.
+            `zedbsd-kernel-x86_64.tar` and `zedbsd-rootfs-x86_64.tar` hold the same system in two parts, for upgrading the kernel and the root file system each by itself.
             
             Retro Targets (X11 or console-only):
             | Image          | CPU     | Machine          | File                     | Description                   |
@@ -249,3 +229,5 @@ jobs:
           files: |
             artifacts/*.img.gz
             artifacts/zedbsd-system-*.tar
+            artifacts/zedbsd-kernel-*.tar
+            artifacts/zedbsd-rootfs-*.tar

@@ -422,7 +422,7 @@ parentheses.
 |---|---|
 | `zedbuild.py` | Helpers shared by the scripts above |
 | `menuconfig.py` | A curses configuration menu. It is written to read the option lists from under `config/`, but this tree has no `config/`, and the variable names it writes (`ZEDBSD_PLATFORM`, `ZEDBSD_ARCHITECTURE`, `ZEDBSD_USER_PROGRAMS` and so on) differ from those the current `mk/` reads (`PLATFORM`, `ARCHITECTURE`, `CONFIG_USERLAND_PROGRAMS` and so on) |
-| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py`, `license-components.json`), uploading to R2 (`r2.py`) and tag checks (`release-tag.py`) |
+| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py`, `license-components.json`), uploading to R2 (`r2.py`), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
 
 `tools/` directories inside platform directories: `platform-rpi4/tools/make-rpi4-config.py` (generates `config.txt` to
 match the options), and `platform-vf2/tools/` (`make-vf2-hdd-image.py`, `check-vf2-hdd-image.py`,
