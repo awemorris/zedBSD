@@ -83,7 +83,8 @@
  * The data queue that may aggregate (queue 4, the station's QoS data of
  * TID 0) has a frame slot for every TFD of its ring, so a block-ack window
  * of 64 frames fits with room behind it; the other data queues keep
- * INTEL_WIFI_GEN1_DATA_SLOTS.  INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX is the
+ * INTEL_WIFI_GEN1_DATA_SLOTS.  Queue 4 uses its extra slots only while it
+ * aggregates (intel-wifi-trans-gen1.h).  INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX is the
  * most slots any data queue has.
  */
 #define INTEL_WIFI_GEN1_AGGREGATE_QUEUE		4U

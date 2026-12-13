@@ -232,7 +232,11 @@ enum intel_wifi_assoc_phase {
  * the older images' widening of the channel context at the start of their
  * association stage, for a link wider than 20 MHz; it creates no object,
  * so the rollback has no step for it (the channel context's removal
- * removes it).
+ * removes it).  Step 51 ends the older images' association stage for a
+ * QoS link: the scheduler's setup of the data queue again, now building
+ * aggregates (the queue is still empty: the authentication stage sends on
+ * the management queue only); the queue's disable in the rollback undoes
+ * it.
  */
 enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_NONE = 0,
@@ -285,7 +289,8 @@ enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_PHY_WIDEN = 47,
 	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE = 48,
 	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE = 49,
-	INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN = 50
+	INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN = 50,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE = 51
 };
 
 /* The first and the last step of the older images. */

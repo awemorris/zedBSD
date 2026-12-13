@@ -908,24 +908,6 @@ drv_intel_wifi_trans_gen1_path_retire_before(
 }
 
 /*
- * Drops the oldest frame of a data queue being stopped (see the header for
- * the contract).
- */
-int
-drv_intel_wifi_trans_gen1_path_cancel_oldest(
-	struct intel_wifi_trans_gen1 *gen1,
-	unsigned queue,
-	struct intel_wifi_tx_ring_retired *retired)
-{
-	(void)gen1;
-	(void)queue;
-	(void)retired;
-
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_TX_RING_INVALID;
-}
-
-/*
  * Tells the next TFD index of a running data queue and its slot's address.
  */
 int

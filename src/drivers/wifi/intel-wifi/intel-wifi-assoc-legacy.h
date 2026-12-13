@@ -66,8 +66,8 @@
  * 20 MHz channel of the authentication stage.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
- * phy-ctxt.h (PHY_VHT_CHANNEL_MODE20 to MODE160, PHY_VHT_CTRL_POS_1_BELOW
- * to PHY_VHT_CTRL_POS_4_ABOVE).
+ * phy-ctxt.h (IWL_PHY_CHANNEL_MODE20 to IWL_PHY_CHANNEL_MODE160,
+ * IWL_PHY_CTRL_POS_ABOVE and IWL_PHY_CTRL_POS_OFFS_MSK).
  */
 struct intel_wifi_assoc_legacy_phy {
 	uint8_t id;
@@ -249,8 +249,9 @@ struct intel_wifi_assoc_legacy_quota {
  * modify_queues asks for them.  tid_disable_tx bars TIDs from
  * transmission, queue_mask lists the transmit queues.  For a link
  * station: the spatial streams both ends receive (1 to 3), whether the
- * peer speaks HT (with its A-MPDU size exponent, 0 to 3, and density, 0 to
- * 7), whether it speaks WMM, and the association id once associated.
+ * peer speaks HT (with its A-MPDU size exponent, 0 to 7: the HT exponent
+ * 0 to 3 or the VHT one up to 7, and density, 0 to 7), whether it speaks
+ * WMM, and the association id once associated.
  *
  * width_code is the link's width (0: 20, 1: 40, 2: 80, 3: 160 MHz, the
  * WLAN_LINK_WIDTH_ codes); it is written into the station flags of a link
@@ -494,7 +495,7 @@ drv_intel_wifi_assoc_legacy_time_notice_decode(
  * the command and must be 0 for a disabled queue.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
- * txq.h (struct iwl_scd_txq_cfg_cmd).
+ * tx.h (struct iwl_scd_txq_cfg_cmd).
  */
 struct intel_wifi_assoc_legacy_queue {
 	uint8_t queue;
@@ -604,8 +605,9 @@ drv_intel_wifi_assoc_legacy_select(
  * carried (1).  A valid link is carried when width_code is 0 to 2 (the
  * older images run 80 MHz at most); position is 0 at 20 MHz, 0 or 4 at
  * 40 MHz, and 0, 1, 4 or 5 at 80 MHz; qos, ht, protection and
- * mimo are 0 or 1; ampdu_spacing is 0 to 7 and ampdu_exponent 0 to 3 (the
- * station command's field); data_queue is 0 (the older images' data queue
+ * mimo are 0 or 1; ampdu_spacing is 0 to 7 and ampdu_exponent 0 to 7 (an
+ * HT exponent is 0 to 3, a VHT one up to 7, and the station command's
+ * field takes both); data_queue is 0 (the older images' data queue
  * belongs to the transport); he is 0; and, for a QoS link, every EDCA entry
  * has window exponents of at most 15 with ecw_min not above ecw_max, an
  * AIFSN of at most 15 and a TXOP of at most 2047 units.

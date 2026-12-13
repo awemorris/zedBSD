@@ -84,9 +84,10 @@ enum intel_wifi_tx_frame_class {
  * station's rate table" (the table the driver's rate control sent), and
  * ignores it for the frames of the key handshake and management frames.
  * qos_link says the first-generation connection agreed a QoS link: every
- * frame that is not QoS data then goes on the management queue with the
- * TID of frames without a QoS TID, so the data queue carries QoS data of
- * TID 0 only.  The newer command ignores qos_link.
+ * frame that is not a QoS data frame carrying data (type data, QoS subtype
+ * bit set, No Data subtype bit clear; a QoS Null is not one) then goes on
+ * the management queue, its TID field unchanged, so the data queue carries
+ * QoS data of TID 0 only.  The newer command ignores qos_link.
  */
 struct intel_wifi_tx_request {
 	uint64_t connection_generation;
@@ -265,7 +266,8 @@ drv_intel_wifi_tx_legacy_scratch_offset(
  * changes.  On an error nothing is written.
  * Errors: INTEL_WIFI_TX_INVALID for a NULL prepared, a sequence above 4095,
  * a command shorter than the command and a 24-byte header, or a copied
- * header that is not a QoS data frame (type 2, subtype bit 3).
+ * header that is not a QoS data frame carrying data (type 2, subtype bit
+ * 3 set and bit 2 clear).
  *
  * Values referenced: IEEE Std 802.11-2020 (Sequence Control field, MAC
  * frame format; section number unverified).
