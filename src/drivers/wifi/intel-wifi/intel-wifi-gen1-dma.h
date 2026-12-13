@@ -79,6 +79,16 @@
 #define INTEL_WIFI_GEN1_COMMAND_INLINE_MAX	316U
 #define INTEL_WIFI_GEN1_COMMAND_EXTERNAL_SIZE	4096U
 #define INTEL_WIFI_GEN1_DATA_SLOTS		32U
+/*
+ * The data queue that may aggregate (queue 4, the station's QoS data of
+ * TID 0) has a frame slot for every TFD of its ring, so a block-ack window
+ * of 64 frames fits with room behind it; the other data queues keep
+ * INTEL_WIFI_GEN1_DATA_SLOTS.  INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX is the
+ * most slots any data queue has.
+ */
+#define INTEL_WIFI_GEN1_AGGREGATE_QUEUE		4U
+#define INTEL_WIFI_GEN1_AGGREGATE_SLOTS		256U
+#define INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX	INTEL_WIFI_GEN1_AGGREGATE_SLOTS
 #define INTEL_WIFI_GEN1_DATA_SLOT_SIZE		4096U
 #define INTEL_WIFI_GEN1_DATA_COMMAND_MAX	128U
 #define INTEL_WIFI_GEN1_DATA_BODY_MAX						\
@@ -154,5 +164,16 @@ void drv_intel_wifi_gen1_dma_release(struct intel_wifi_gen1_dma *dma);
 
 /* Gives the tfd[] index of a queue the driver uses, or -1. */
 int drv_intel_wifi_gen1_dma_queue_index(unsigned queue);
+
+/*
+ * Reports how many frame slots (of INTEL_WIFI_GEN1_DATA_SLOT_SIZE bytes)
+ * the data queue queue has: INTEL_WIFI_GEN1_AGGREGATE_SLOTS for
+ * INTEL_WIFI_GEN1_AGGREGATE_QUEUE, INTEL_WIFI_GEN1_DATA_SLOTS for the other
+ * data queues (1 and 5), and 0 for the command queue and any queue the
+ * driver does not use.  drv_intel_wifi_gen1_dma_prepare() sizes
+ * data_slots[n - 1] by it.  Both counts are powers of two, so a TFD index
+ * i uses slot i & (count - 1).
+ */
+size_t drv_intel_wifi_gen1_dma_data_slot_count(unsigned queue);
 
 #endif

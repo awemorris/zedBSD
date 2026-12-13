@@ -642,6 +642,22 @@ drv_intel_wifi_tx_legacy_scratch_offset(
 }
 
 /*
+ * Writes the sequence number of a QoS data frame into the MAC header of a
+ * prepared first-generation command (see the header for the contract).
+ */
+int
+drv_intel_wifi_tx_legacy_sequence_set(
+	struct intel_wifi_tx_legacy_prepared *prepared,
+	uint16_t sequence)
+{
+	(void)prepared;
+	(void)sequence;
+
+	/* Not written yet: refuses the request. */
+	return INTEL_WIFI_TX_UNSUPPORTED;
+}
+
+/*
  * Writes the slot's part of a built command: the sequence (queue << 8 |
  * index) and the device address of the command's scratch field.
  *

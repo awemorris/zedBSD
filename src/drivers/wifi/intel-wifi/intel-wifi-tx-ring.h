@@ -147,7 +147,17 @@ struct intel_wifi_tx_queue_config {
 	uint8_t tid;
 };
 
-/* What a caller holds for one frame in flight. */
+/*
+ * What a caller holds for one frame in flight.
+ *
+ * index names the frame's slot among every slot the transmit path has, so a
+ * caller may keep per-slot records in an array of the path's slot count: a
+ * second-generation ring numbers its 256 slots 0-255; the first-generation
+ * path numbers the slots of its data queues one after another in the order
+ * of its data queue table (intel-wifi-trans-gen1.h), each queue taking as
+ * many numbers as it has slots, so its indexes stay below
+ * INTEL_WIFI_TX_PATH_SLOTS_MAX.
+ */
 struct intel_wifi_tx_ring_handle {
 	uint64_t connection_generation;
 	uint64_t cookie;
@@ -156,9 +166,14 @@ struct intel_wifi_tx_ring_handle {
 	uint64_t deadline;
 	uint32_t hardware_generation;
 	uint16_t scheduler_sequence;
-	uint8_t index;
-	uint8_t reserved;
+	uint16_t index;
 };
+
+/*
+ * The most slots one transmit path numbers in a handle's index: the
+ * first-generation path's queue of 256 slots and two queues of 32.
+ */
+#define INTEL_WIFI_TX_PATH_SLOTS_MAX 320U
 
 /* The outcome of one retired frame. */
 struct intel_wifi_tx_ring_retired {

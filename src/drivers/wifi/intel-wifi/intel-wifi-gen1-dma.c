@@ -253,6 +253,20 @@ drv_intel_wifi_gen1_dma_queue_index(
 }
 
 /*
+ * Reports the frame slot count of a data queue (see the header for the
+ * contract).
+ */
+size_t
+drv_intel_wifi_gen1_dma_data_slot_count(
+	unsigned queue)
+{
+	(void)queue;
+
+	/* Not written yet: names no slot. */
+	return 0U;
+}
+
+/*
  * Allocates one zeroed coherent buffer of an exact size and alignment that
  * the device reaches with 36 address bits.
  */

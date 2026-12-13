@@ -54,10 +54,20 @@
 
 /*
  * One channel context command: the context's id and color, the action, the
- * 20 MHz channel, the record layout of the image, the valid transmit and
- * receive chains (bit masks), the receive chain counts while idle (static)
- * and active (dynamic), and whether one-stream reception may use both
- * chains for diversity.
+ * primary 20 MHz channel, the record layout of the image, the valid
+ * transmit and receive chains (bit masks), the receive chain counts while
+ * idle (static) and active (dynamic), and whether one-stream reception may
+ * use both chains for diversity.
+ *
+ * width_code is the channel width (0: 20, 1: 40, 2: 80, 3: 160 MHz, the
+ * WLAN_LINK_WIDTH_ codes) and control_position the primary channel's place
+ * in it: its distance from the centre in 20 MHz channels, 0-3 below the
+ * centre and 4-7 above it (0 for a 20 MHz channel).  Both are 0 for the
+ * 20 MHz channel of the authentication stage.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * phy-ctxt.h (PHY_VHT_CHANNEL_MODE20 to MODE160, PHY_VHT_CTRL_POS_1_BELOW
+ * to PHY_VHT_CTRL_POS_4_ABOVE).
  */
 struct intel_wifi_assoc_legacy_phy {
 	uint8_t id;
@@ -70,6 +80,8 @@ struct intel_wifi_assoc_legacy_phy {
 	uint8_t chains_static;
 	uint8_t chains_dynamic;
 	uint8_t rx_diversity;
+	uint8_t width_code;
+	uint8_t control_position;
 };
 
 /*
@@ -238,8 +250,24 @@ struct intel_wifi_assoc_legacy_quota {
  * transmission, queue_mask lists the transmit queues.  For a link
  * station: the spatial streams both ends receive (1 to 3), whether the
  * peer speaks HT (with its A-MPDU size exponent, 0 to 3, and density, 0 to
- * 7), whether it speaks WMM, and the association id once associated.  The
- * link is 20 MHz wide.
+ * 7), whether it speaks WMM, and the association id once associated.
+ *
+ * width_code is the link's width (0: 20, 1: 40, 2: 80, 3: 160 MHz, the
+ * WLAN_LINK_WIDTH_ codes); it is written into the station flags of a link
+ * station of an HT peer and must be 0 otherwise.
+ *
+ * The block-ack fields serve a modification (modify 1) of a link station:
+ * modify_tid_disable asks the firmware to take tid_disable_tx (otherwise
+ * the field is sent but not marked as changed); add_ba opens the receive
+ * block-ack session of TID add_ba_tid (0-7) starting at sequence number
+ * add_ba_ssn (0-4095) with a reorder window of rx_ba_window frames (1 to
+ * 64); remove_ba closes the receive session of TID remove_ba_tid (0-7).
+ * All are 0 for a command that changes no session.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * sta.h (struct iwl_mvm_add_sta_cmd, STA_FLG_FAT_EN_MSK and its widths,
+ * STA_MODIFY_TID_DISABLE_TX, STA_MODIFY_ADD_BA_TID,
+ * STA_MODIFY_REMOVE_BA_TID).
  */
 struct intel_wifi_assoc_legacy_station {
 	uint8_t station_id;
@@ -257,6 +285,14 @@ struct intel_wifi_assoc_legacy_station {
 	uint8_t ampdu_density;
 	uint8_t wme;
 	uint16_t association_id;
+	uint8_t width_code;
+	uint8_t modify_tid_disable;
+	uint8_t add_ba;
+	uint8_t add_ba_tid;
+	uint16_t add_ba_ssn;
+	uint16_t rx_ba_window;
+	uint8_t remove_ba;
+	uint8_t remove_ba_tid;
 };
 
 /*
@@ -453,7 +489,12 @@ drv_intel_wifi_assoc_legacy_time_notice_decode(
  * One transmit queue setup: the scheduler queue, the station and TID it
  * serves, whether it is enabled, and for an enabled queue its transmit
  * FIFO, aggregation window and first sequence number (the transport's
- * start).
+ * start).  aggregate (0 or 1) asks the scheduler to build aggregates of
+ * up to window frames from an enabled queue; it is written into byte 5 of
+ * the command and must be 0 for a disabled queue.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * txq.h (struct iwl_scd_txq_cfg_cmd).
  */
 struct intel_wifi_assoc_legacy_queue {
 	uint8_t queue;
@@ -463,6 +504,7 @@ struct intel_wifi_assoc_legacy_queue {
 	uint8_t fifo;
 	uint8_t window;
 	uint16_t ssn;
+	uint8_t aggregate;
 };
 
 /*
@@ -553,6 +595,25 @@ int
 drv_intel_wifi_assoc_legacy_select(
 	const struct intel_wifi_fw_api *api,
 	struct intel_wifi_assoc_legacy_session *session);
+
+/*
+ * Reports whether the older images' commands can carry the link an
+ * association agreed: 1 when they can, 0 when not.
+ *
+ * link: the association's link, not NULL.  A link with valid 0 is always
+ * carried (1).  A valid link is carried when width_code is 0 to 2 (the
+ * older images run 80 MHz at most); position is 0 at 20 MHz, 0 or 4 at
+ * 40 MHz, and 0, 1, 4 or 5 at 80 MHz; qos, ht, protection and
+ * mimo are 0 or 1; ampdu_spacing is 0 to 7 and ampdu_exponent 0 to 3 (the
+ * station command's field); data_queue is 0 (the older images' data queue
+ * belongs to the transport); he is 0; and, for a QoS link, every EDCA entry
+ * has window exponents of at most 15 with ecw_min not above ecw_max, an
+ * AIFSN of at most 15 and a TXOP of at most 2047 units.
+ * Untrusted input: reads only *link.
+ */
+int
+drv_intel_wifi_assoc_legacy_link_valid(
+	const struct intel_wifi_assoc_link *link);
 
 /*
  * Reports whether the older images' commands can carry profile: 1 when

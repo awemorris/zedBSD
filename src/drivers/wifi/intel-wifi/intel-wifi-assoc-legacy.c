@@ -1154,6 +1154,20 @@ drv_intel_wifi_assoc_legacy_select(
 }
 
 /*
+ * Reports whether the older images' commands can carry an agreed link (see
+ * the header for the contract).
+ */
+int
+drv_intel_wifi_assoc_legacy_link_valid(
+	const struct intel_wifi_assoc_link *link)
+{
+	(void)link;
+
+	/* Not written yet: carries no link. */
+	return 0;
+}
+
+/*
  * Reports whether the older images' commands can carry profile: 1 when they
  * can, 0 when not.
  */
