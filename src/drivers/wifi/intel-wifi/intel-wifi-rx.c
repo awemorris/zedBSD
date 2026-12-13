@@ -109,6 +109,15 @@
 #define IWIFI_RX_RADIO_OFFSET_64 40U
 #define IWIFI_RX_RADIO_OFFSET_48 32U
 
+/*
+ * Where the reorder word lies in both descriptors: the 32-bit word after the
+ * status word.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/rx.h
+ * (reorder_data of struct iwl_rx_mpdu_desc).
+ */
+#define IWIFI_RX_REORDER_OFFSET 16U
+
 /* The fields of the 8000 family's PHY notification and frame notification. */
 #define IWIFI_RX_PHY_DEVICE_CLOCK_OFFSET 4U
 #define IWIFI_RX_PHY_TSF_OFFSET 8U
@@ -300,6 +309,10 @@ iwifi_rx_descriptor_decode(
 	mac_flags = descriptor[3U];
 	if ((mac_flags & IWIFI_RX_MAC_FLAG_AMSDU) != 0U)
 		return INTEL_WIFI_RX_UNSUPPORTED;
+
+	/* Takes the reorder word, which both descriptor sizes carry. */
+	decoded.reorder = iwifi_rx_get_le32(descriptor + IWIFI_RX_REORDER_OFFSET);
+	decoded.reorder_valid = 1U;
 
 	/*
 	 * Takes the signal strength and the channel; a frame needs a channel.

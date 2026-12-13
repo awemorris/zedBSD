@@ -28,14 +28,18 @@
  * the 32-bit channel then band, width and control position in the 8-byte
  * record.  The tail (transmit chains, receive chain word, acquisition data
  * and DSP flags, 32 bits each) follows the record.  The band is 1 for 2.4
- * GHz and 0 for 5 GHz; a 20 MHz channel has width 0 and control position
- * 0.  The receive chain word holds the valid chains from bit 1, the idle
- * count from bit 10 and the active count from bit 12.
+ * GHz and 0 for 5 GHz; the width is 0 (20 MHz) to 3 (160 MHz) and the
+ * control position is the primary channel's distance from the centre in
+ * 20 MHz channels less one (bits 1:0), with bit 2 set above the centre; a
+ * 20 MHz channel has control position 0.  The receive chain word holds the
+ * valid chains from bit 1, the idle count from bit 10 and the active count
+ * from bit 12.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/fw/api/
  * phy-ctxt.h (struct iwl_phy_context_cmd_v1, struct iwl_fw_channel_info_v1,
  * struct iwl_fw_channel_info, struct iwl_phy_context_cmd_tail, PHY_BAND_5,
- * PHY_BAND_24, IWL_PHY_CHANNEL_MODE20, PHY_RX_CHAIN_VALID_POS,
+ * PHY_BAND_24, IWL_PHY_CHANNEL_MODE20 to IWL_PHY_CHANNEL_MODE160,
+ * IWL_PHY_CTRL_POS_ABOVE, IWL_PHY_CTRL_POS_OFFS_MSK, PHY_RX_CHAIN_VALID_POS,
  * PHY_RX_CHAIN_CNT_POS, PHY_RX_CHAIN_MIMO_CNT_POS) and fw/api/context.h
  * (FW_CTXT_COLOR_POS).
  */
@@ -46,6 +50,9 @@
 #define IWIFI_LEGACY_RX_VALID_SHIFT	1U
 #define IWIFI_LEGACY_RX_IDLE_SHIFT	10U
 #define IWIFI_LEGACY_RX_ACTIVE_SHIFT	12U
+#define IWIFI_LEGACY_WIDTH_CODE_MAX	3U
+#define IWIFI_LEGACY_LINK_WIDTH_CODE_MAX	2U
+#define IWIFI_LEGACY_POSITION_MAX	7U
 
 /*
  * The fields of the MAC context command and the values written there.
@@ -97,13 +104,17 @@
  * duration, low latency); an unused record holds the invalid word.  The
  * scheduler's session has 128 fragments.  Station: add (0) or modify (1)
  * at 0, the barred TIDs at 2, the MAC context word at 4, the address at 8,
- * the station number at 16, the modify mask at 17 (bit 2 the U-APSD
- * categories, bit 7 the queues), the station flags at 20 and their mask at
- * 24, the station type at 35, the association id at 36, the queue mask at
- * 40 and the service period length at 46 (128: unlimited).  The flags hold
- * the A-MPDU size exponent from bit 19, the density from bit 23, the width
- * from bit 26 (0: 20 MHz) and the streams from bit 28 (0 one, 1 two, 2
- * three); RTS protection of MIMO is bit 17.  Time event: the MAC context
+ * the station number at 16, the modify mask at 17 (bit 1 the barred TIDs,
+ * bit 2 the U-APSD categories, bit 3 a receive block-ack session to add,
+ * bit 4 one to remove, bit 7 the queues), the station flags at 20 and their
+ * mask at 24, the TID of the session to add at 28, that of the session to
+ * remove at 29, the first sequence number of the session to add at 30, the
+ * station type at 35, the association id at 36, the queue mask at 40, the
+ * reorder window of the session to add at 44 and the service period length
+ * at 46 (128: unlimited).  The flags hold the A-MPDU size exponent from bit
+ * 19 (4 bits), the density from bit 23, the width from bit 26 (0: 20 MHz, 1:
+ * 40, 2: 80, 3: 160) and the streams from bit 28 (0 one, 1 two, 2 three);
+ * RTS protection of MIMO is bit 17.  Time event: the MAC context
  * word at 0, the action at 4, the event type (or, to remove, the unique id)
  * at 8, the apply time at 12, the longest delay at 16, the dependency at 20,
  * the interval at 24, the duration at 28, the repetitions at 32, the
@@ -114,7 +125,8 @@
  * binding.h (struct iwl_binding_cmd_v1, struct iwl_time_quota_data,
  * IWL_MVM_MAX_QUOTA), fw/api/context.h (FW_CTXT_INVALID), fw/api/mac.h
  * (NUM_MAC_INDEX_DRIVER), fw/api/sta.h (struct iwl_mvm_add_sta_cmd, enum
- * iwl_sta_flags, enum iwl_sta_modify_flag) and fw/api/time-event.h (struct
+ * iwl_sta_flags, STA_FLG_MAX_AGG_SIZE_SHIFT, STA_FLG_FAT_EN_POS, enum
+ * iwl_sta_modify_flag) and fw/api/time-event.h (struct
  * iwl_time_event_cmd, enum iwl_time_event_type, enum
  * iwl_time_event_policy, TE_V2_FRAG_NONE).
  */
@@ -122,17 +134,26 @@
 #define IWIFI_LEGACY_MAC_CONTEXTS	4U
 #define IWIFI_LEGACY_QUOTA_FRAGMENTS	128U
 #define IWIFI_LEGACY_QUOTA_RECORD	16U
+#define IWIFI_LEGACY_STA_MODIFY_TID_DISABLE	0x02U
 #define IWIFI_LEGACY_STA_MODIFY_UAPSD	0x04U
+#define IWIFI_LEGACY_STA_MODIFY_ADD_BA	0x08U
+#define IWIFI_LEGACY_STA_MODIFY_REMOVE_BA	0x10U
 #define IWIFI_LEGACY_STA_MODIFY_QUEUES	0x80U
 #define IWIFI_LEGACY_STA_RTS_MIMO	0x00020000U
 #define IWIFI_LEGACY_STA_AGG_SHIFT	19U
 #define IWIFI_LEGACY_STA_AGG_MASK	0x00780000U
 #define IWIFI_LEGACY_STA_DENSITY_SHIFT	23U
 #define IWIFI_LEGACY_STA_DENSITY_MASK	0x03800000U
+#define IWIFI_LEGACY_STA_WIDTH_SHIFT	26U
 #define IWIFI_LEGACY_STA_WIDTH_MASK	0x0c000000U
 #define IWIFI_LEGACY_STA_STREAMS_SHIFT	28U
 #define IWIFI_LEGACY_STA_STREAMS_MASK	0x30000000U
 #define IWIFI_LEGACY_STA_SP_UNLIMITED	128U
+#define IWIFI_LEGACY_STA_AMPDU_EXPONENT_MAX	7U
+#define IWIFI_LEGACY_STA_BA_TID_MAX	7U
+#define IWIFI_LEGACY_STA_BA_SSN_MAX	4095U
+#define IWIFI_LEGACY_STA_BA_WINDOW_MIN	1U
+#define IWIFI_LEGACY_STA_BA_WINDOW_MAX	64U
 #define IWIFI_LEGACY_EVENT_TYPES	16U
 #define IWIFI_LEGACY_EVENT_POLICY	0x0803U
 
@@ -210,6 +231,10 @@
 #define IWIFI_LEGACY_BEACON_FILTER_LAYOUT	3U
 
 static int iwifi_legacy_channel_valid(uint8_t channel);
+static int iwifi_legacy_station_block_ack_valid(const struct intel_wifi_assoc_legacy_station *station);
+static const struct intel_wifi_assoc_link *iwifi_legacy_link(const struct intel_wifi_assoc_state *state);
+static uint8_t iwifi_legacy_phy_widen_chains(const struct intel_wifi_assoc_state *state, const struct intel_wifi_assoc_link *link);
+static int iwifi_legacy_edca_valid(const struct intel_wifi_assoc_edca *categories);
 static enum intel_wifi_assoc_step iwifi_legacy_after_quota(const struct intel_wifi_assoc_state *state);
 static unsigned iwifi_legacy_bits(uint8_t mask);
 static int iwifi_legacy_address_valid(const uint8_t address[6]);
@@ -272,6 +297,16 @@ drv_intel_wifi_assoc_legacy_phy_encode(
 		return INTEL_WIFI_ASSOC_INVALID;
 	}
 
+	/* Refuses a width or primary position the record cannot hold. */
+	if (phy->width_code > IWIFI_LEGACY_WIDTH_CODE_MAX ||
+	    phy->control_position > IWIFI_LEGACY_POSITION_MAX) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a primary position within a 20 MHz channel. */
+	if (phy->width_code == 0U && phy->control_position != 0U)
+		return INTEL_WIFI_ASSOC_INVALID;
+
 	/* Refuses a payload too small for the command. */
 	if (capacity < total)
 		return INTEL_WIFI_ASSOC_OVERSIZED;
@@ -283,7 +318,7 @@ drv_intel_wifi_assoc_legacy_phy_encode(
 			      (uint32_t)phy->color << IWIFI_LEGACY_COLOR_SHIFT);
 	iwifi_legacy_put_le32(payload + 4U, phy->action);
 
-	/* Writes the channel record of the layout, 20 MHz wide. */
+	/* Writes the channel record of the layout with its width and position. */
 	band = IWIFI_LEGACY_BAND_5GHZ;
 	if (phy->channel <= 14U)
 		band = IWIFI_LEGACY_BAND_24GHZ;
@@ -291,12 +326,16 @@ drv_intel_wifi_assoc_legacy_phy_encode(
 		/* Band, channel, width and control position, a byte each. */
 		payload[IWIFI_LEGACY_RECORD_OFFSET] = band;
 		payload[IWIFI_LEGACY_RECORD_OFFSET + 1U] = phy->channel;
+		payload[IWIFI_LEGACY_RECORD_OFFSET + 2U] = phy->width_code;
+		payload[IWIFI_LEGACY_RECORD_OFFSET + 3U] = phy->control_position;
 		tail = payload + IWIFI_LEGACY_RECORD_OFFSET + 4U;
 	} else {
 		/* The 32-bit channel, then band, width and control position. */
 		iwifi_legacy_put_le32(payload + IWIFI_LEGACY_RECORD_OFFSET,
 				      phy->channel);
 		payload[IWIFI_LEGACY_RECORD_OFFSET + 4U] = band;
+		payload[IWIFI_LEGACY_RECORD_OFFSET + 5U] = phy->width_code;
+		payload[IWIFI_LEGACY_RECORD_OFFSET + 6U] = phy->control_position;
 		tail = payload + IWIFI_LEGACY_RECORD_OFFSET + 8U;
 	}
 
@@ -644,12 +683,14 @@ drv_intel_wifi_assoc_legacy_quota_encode(
  * Encodes a station addition or modification.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
- * sta.c (iwl_mvm_sta_send_to_fw: the width, stream and MIMO-protection
- * masks with the A-MPDU masks for an HT peer, the address and queues only
- * on addition or on a queue change, the association id once associated,
- * and the U-APSD categories with an unlimited service period for a WMM
- * peer; iwl_mvm_add_int_sta_common: an internal station with no flags and
- * every TID barred).
+ * sta.c (iwl_mvm_sta_send_to_fw: the stream and MIMO-protection masks
+ * with the channel width and the A-MPDU masks for an HT peer, the address
+ * and queues only on addition or on a queue change, the association id once
+ * associated, and the U-APSD categories with an unlimited service period
+ * for a WMM peer; iwl_mvm_add_int_sta_common: an internal station with no
+ * flags and every TID barred; iwl_mvm_sta_rx_agg: a receive block-ack
+ * session is opened with its TID, first sequence number and window, or
+ * closed with its TID, by a modification that marks only that change).
  */
 int
 drv_intel_wifi_assoc_legacy_station_encode(
@@ -684,8 +725,30 @@ drv_intel_wifi_assoc_legacy_station_encode(
 		/* The access point's address names one station. */
 		valid = iwifi_legacy_address_valid(station->address);
 		if (!valid || station->rx_streams == 0U ||
-		    station->rx_streams > 3U || station->ampdu_factor > 3U ||
+		    station->rx_streams > 3U ||
+		    station->ampdu_factor > IWIFI_LEGACY_STA_AMPDU_EXPONENT_MAX ||
 		    station->ampdu_density > 7U) {
+			return INTEL_WIFI_ASSOC_INVALID;
+		}
+
+		/* A width beyond 160 MHz does not fit the flags' field. */
+		if (station->width_code > IWIFI_LEGACY_WIDTH_CODE_MAX)
+			return INTEL_WIFI_ASSOC_INVALID;
+
+		/* Only an HT peer's station flags carry a width. */
+		if (station->width_code != 0U && !station->ht)
+			return INTEL_WIFI_ASSOC_INVALID;
+
+		/* Refuses block-ack fields the command cannot carry. */
+		valid = iwifi_legacy_station_block_ack_valid(station);
+		if (!valid)
+			return INTEL_WIFI_ASSOC_INVALID;
+	} else {
+		/* The auxiliary station has no peer: no width, TIDs or sessions. */
+		if (station->width_code != 0U ||
+		    station->modify_tid_disable != 0U ||
+		    station->add_ba != 0U ||
+		    station->remove_ba != 0U) {
 			return INTEL_WIFI_ASSOC_INVALID;
 		}
 	}
@@ -721,15 +784,16 @@ drv_intel_wifi_assoc_legacy_station_encode(
 		return INTEL_WIFI_ASSOC_OK;
 	}
 
-	/* Writes the width (20 MHz), the streams and the A-MPDU limits. */
+	/* Writes the streams and, for a peer that is not HT, the 20 MHz width. */
 	flags = (uint32_t)(station->rx_streams - 1U) << IWIFI_LEGACY_STA_STREAMS_SHIFT;
 	mask = IWIFI_LEGACY_STA_WIDTH_MASK | IWIFI_LEGACY_STA_STREAMS_MASK |
 	       IWIFI_LEGACY_STA_RTS_MIMO;
 	if (station->ht) {
-		/* An HT peer's A-MPDU size exponent and density. */
+		/* An HT peer's A-MPDU size exponent, density and channel width. */
 		mask |= IWIFI_LEGACY_STA_AGG_MASK | IWIFI_LEGACY_STA_DENSITY_MASK;
 		flags |= (uint32_t)station->ampdu_factor << IWIFI_LEGACY_STA_AGG_SHIFT |
-			 (uint32_t)station->ampdu_density << IWIFI_LEGACY_STA_DENSITY_SHIFT;
+			 (uint32_t)station->ampdu_density << IWIFI_LEGACY_STA_DENSITY_SHIFT |
+			 (uint32_t)station->width_code << IWIFI_LEGACY_STA_WIDTH_SHIFT;
 	}
 	iwifi_legacy_put_le32(payload + 20U, flags);
 	iwifi_legacy_put_le32(payload + 24U, mask);
@@ -740,6 +804,24 @@ drv_intel_wifi_assoc_legacy_station_encode(
 		/* No U-APSD category; the service period is unlimited. */
 		modify_mask |= IWIFI_LEGACY_STA_MODIFY_UAPSD;
 		payload[46] = IWIFI_LEGACY_STA_SP_UNLIMITED;
+	}
+
+	/* A changed set of barred TIDs is marked as changed. */
+	if (station->modify_tid_disable)
+		modify_mask |= IWIFI_LEGACY_STA_MODIFY_TID_DISABLE;
+
+	/* A receive session to open names its TID, first sequence and window. */
+	if (station->add_ba) {
+		modify_mask |= IWIFI_LEGACY_STA_MODIFY_ADD_BA;
+		payload[28] = station->add_ba_tid;
+		iwifi_legacy_put_le16(payload + 30U, station->add_ba_ssn);
+		iwifi_legacy_put_le16(payload + 44U, station->rx_ba_window);
+	}
+
+	/* A receive session to close names its TID. */
+	if (station->remove_ba) {
+		modify_mask |= IWIFI_LEGACY_STA_MODIFY_REMOVE_BA;
+		payload[29] = station->remove_ba_tid;
 	}
 	payload[17] = modify_mask;
 
@@ -966,9 +1048,9 @@ drv_intel_wifi_assoc_legacy_time_notice_decode(
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
  * sta.c (iwl_mvm_enable_txq: the station, TID, queue, FIFO, window and the
- * transport's start as the first sequence number, no aggregation;
- * iwl_mvm_disable_txq: a disabling names the station, TID and queue
- * only).
+ * transport's start as the first sequence number, and whether the queue
+ * aggregates; iwl_mvm_disable_txq: a disabling names the station, TID and
+ * queue only).
  */
 int
 drv_intel_wifi_assoc_legacy_queue_encode(
@@ -984,9 +1066,14 @@ drv_intel_wifi_assoc_legacy_queue_encode(
 	    queue->station_id >= INTEL_WIFI_ASSOC_LEGACY_STATIONS ||
 	    queue->tid >= INTEL_WIFI_ASSOC_LEGACY_TIDS ||
 	    queue->enable > 1U ||
-	    queue->fifo >= INTEL_WIFI_ASSOC_LEGACY_FIFOS) {
+	    queue->fifo >= INTEL_WIFI_ASSOC_LEGACY_FIFOS ||
+	    queue->aggregate > 1U) {
 		return INTEL_WIFI_ASSOC_INVALID;
 	}
+
+	/* Refuses to aggregate on a queue that is being disabled. */
+	if (!queue->enable && queue->aggregate != 0U)
+		return INTEL_WIFI_ASSOC_INVALID;
 
 	/* Refuses a payload too small for the command. */
 	if (capacity < INTEL_WIFI_ASSOC_LEGACY_QUEUE_SIZE)
@@ -999,8 +1086,9 @@ drv_intel_wifi_assoc_legacy_queue_encode(
 	payload[3] = queue->queue;
 	payload[4] = queue->enable;
 
-	/* An enabled queue also gets its FIFO, window and first sequence. */
+	/* An enabled queue also gets its aggregation, FIFO, window and first sequence. */
 	if (queue->enable) {
+		payload[5] = queue->aggregate;
 		payload[6] = queue->fifo;
 		payload[7] = queue->window;
 		iwifi_legacy_put_le16(payload + 8U, queue->ssn);
@@ -1154,6 +1242,78 @@ drv_intel_wifi_assoc_legacy_select(
 }
 
 /*
+ * Reports whether the older images' commands can carry an agreed link (see
+ * the header for the contract).
+ */
+int
+drv_intel_wifi_assoc_legacy_link_valid(
+	const struct intel_wifi_assoc_link *link)
+{
+	int valid;
+
+	/* Refuses a missing link. */
+	if (link == NULL)
+		return 0;
+
+	/* An association without a link carries nothing more. */
+	if (link->valid == 0U)
+		return 1;
+
+	/* Refuses a width the older images do not run: 160 MHz and wider. */
+	if (link->width_code > IWIFI_LEGACY_LINK_WIDTH_CODE_MAX)
+		return 0;
+
+	/* Refuses flags other than 0 or 1. */
+	if (link->qos > 1U ||
+	    link->ht > 1U ||
+	    link->protection > 1U ||
+	    link->mimo > 1U) {
+		return 0;
+	}
+
+	/* Refuses A-MPDU limits beyond the station command's fields. */
+	if (link->ampdu_spacing > 7U || link->ampdu_exponent > 7U)
+		return 0;
+
+	/* The data queue belongs to the transport and the HE link is not carried. */
+	if (link->data_queue != 0U || link->he != 0U)
+		return 0;
+
+	/* The primary channel's position must be one the width has. */
+	switch (link->width_code) {
+	case 0U:
+		/* A 20 MHz channel has its primary channel at the only position. */
+		if (link->position != 0U)
+			return 0;
+		break;
+	case 1U:
+		/* A 40 MHz channel has its primary channel below or above the centre. */
+		if (link->position != 0U && link->position != 4U)
+			return 0;
+		break;
+	default:
+		/* An 80 MHz channel has two positions below the centre and two above. */
+		if (link->position != 0U &&
+		    link->position != 1U &&
+		    link->position != 4U &&
+		    link->position != 5U) {
+			return 0;
+		}
+		break;
+	}
+
+	/* Checks the access point's parameters of the four categories. */
+	if (link->qos != 0U) {
+		valid = iwifi_legacy_edca_valid(link->edca);
+		if (!valid)
+			return 0;
+	}
+
+	/* The link is carried. */
+	return 1;
+}
+
+/*
  * Reports whether the older images' commands can carry profile: 1 when they
  * can, 0 when not.
  */
@@ -1197,6 +1357,8 @@ drv_intel_wifi_assoc_legacy_step_encode(
 	struct intel_wifi_assoc_command *command)
 {
 	const struct intel_wifi_assoc_profile *profile;
+	const struct intel_wifi_assoc_link *link;
+	struct intel_wifi_assoc_profile linked_profile;
 	struct intel_wifi_assoc_legacy_mac mac;
 	struct intel_wifi_assoc_legacy_phy phy;
 	struct intel_wifi_assoc_legacy_binding binding;
@@ -1290,8 +1452,29 @@ drv_intel_wifi_assoc_legacy_step_encode(
 		mac.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_MODIFY;
 		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ADD)
 			mac.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_ADD;
-		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE)
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_ASSOCIATE) {
 			mac.update = &state->update;
+
+			/*
+			 * An agreed link replaces the association request's QoS
+			 * and EDCA with the access point's, and tells the MAC
+			 * context the link is HT and how much it protects.  A
+			 * link without QoS keeps the profile's EDCA records.
+			 */
+			link = iwifi_legacy_link(state);
+			if (link != NULL) {
+				linked_profile = *profile;
+				linked_profile.qos = link->qos;
+				if (link->qos != 0U) {
+					kern_memcpy(linked_profile.edca,
+						    link->edca,
+						    sizeof(linked_profile.edca));
+				}
+				mac.profile = &linked_profile;
+				mac.ht = link->ht;
+				mac.ht_protection = link->protection;
+			}
+		}
 		result = drv_intel_wifi_assoc_legacy_mac_encode(&mac, payload, capacity, &length);
 		break;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE:
@@ -1301,7 +1484,8 @@ drv_intel_wifi_assoc_legacy_step_encode(
 		break;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_ADD:
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE:
-		/* Adds or removes the channel context on the session's channel. */
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN:
+		/* Adds, removes or widens the channel context on the session's channel. */
 		command->opcode = INTEL_WIFI_ASSOC_LEGACY_PHY_OPCODE;
 		kern_memset(&phy, 0, sizeof(phy));
 		phy.id = IWIFI_LEGACY_CONTEXT_ID;
@@ -1315,6 +1499,16 @@ drv_intel_wifi_assoc_legacy_step_encode(
 		phy.rx_chain_mask = profile->rx_chain_mask;
 		phy.chains_static = 1U;
 		phy.chains_dynamic = 1U;
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN) {
+			/* The channel context takes the agreed link's width and position. */
+			link = iwifi_legacy_link(state);
+			if (link == NULL)
+				return INTEL_WIFI_ASSOC_INVALID;
+			phy.action = INTEL_WIFI_ASSOC_LEGACY_ACTION_MODIFY;
+			phy.width_code = link->width_code;
+			phy.control_position = link->position;
+			phy.chains_dynamic = iwifi_legacy_phy_widen_chains(state, link);
+		}
 		result = drv_intel_wifi_assoc_legacy_phy_encode(&phy, payload, capacity, &length);
 		break;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_ADD:
@@ -1360,12 +1554,53 @@ drv_intel_wifi_assoc_legacy_step_encode(
 			station.modify = 1U;
 			station.queue_mask = UINT32_C(1) << INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE |
 					     UINT32_C(1) << INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_QUEUE;
-			if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_QUEUES)
+			if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_QUEUES) {
 				station.modify_queues = 1U;
-			else
+			} else {
 				station.association_id = state->update.association_id;
+
+				/*
+				 * An agreed link tells the firmware the access
+				 * point's streams, HT limits, width and WMM.
+				 */
+				link = iwifi_legacy_link(state);
+				if (link != NULL) {
+					if (link->mimo != 0U)
+						station.rx_streams = 2U;
+					station.ht = link->ht;
+					station.ampdu_factor = link->ampdu_exponent;
+					station.ampdu_density = link->ampdu_spacing;
+					station.wme = link->qos;
+					if (link->ht != 0U)
+						station.width_code = link->width_code;
+				}
+			}
 		}
 		result = drv_intel_wifi_assoc_legacy_station_encode(&station, payload, capacity, &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE:
+		/* Sets the started data queue up again so that it builds aggregates. */
+		link = iwifi_legacy_link(state);
+
+		/* Only an agreed QoS link has traffic to aggregate. */
+		if (link == NULL || link->qos == 0U)
+			return INTEL_WIFI_ASSOC_INVALID;
+
+		/* The setup names the first sequence number of a started queue. */
+		if ((state->legacy.queue_started & 0x01U) == 0U)
+			return INTEL_WIFI_ASSOC_INVALID;
+
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_QUEUE_OPCODE;
+		kern_memset(&queue, 0, sizeof(queue));
+		queue.queue = INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE;
+		queue.station_id = INTEL_WIFI_ASSOC_LEGACY_STATION_ID;
+		queue.tid = INTEL_WIFI_ASSOC_LEGACY_DATA_TID;
+		queue.enable = 1U;
+		queue.fifo = IWIFI_LEGACY_QUEUE_FIFO;
+		queue.window = IWIFI_LEGACY_QUEUE_WINDOW;
+		queue.ssn = state->legacy.queue_ssn[0];
+		queue.aggregate = 1U;
+		result = drv_intel_wifi_assoc_legacy_queue_encode(&queue, payload, capacity, &length);
 		break;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_REMOVE:
 		/* Removes the station. */
@@ -1452,6 +1687,8 @@ enum intel_wifi_assoc_step
 drv_intel_wifi_assoc_legacy_step_next(
 	const struct intel_wifi_assoc_state *state)
 {
+	const struct intel_wifi_assoc_link *link;
+
 	/* Nothing follows without a state. */
 	if (state == NULL)
 		return INTEL_WIFI_ASSOC_STEP_NONE;
@@ -1492,8 +1729,17 @@ drv_intel_wifi_assoc_legacy_step_next(
 		return INTEL_WIFI_ASSOC_STEP_LEGACY_MULTICAST;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_MULTICAST:
 		return INTEL_WIFI_ASSOC_STEP_LEGACY_BEACON_FILTER;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN:
+		/* The widened channel is followed by the stage's first command. */
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ASSOCIATE;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_BEACON_FILTER:
+		/* A QoS link's data queue builds aggregates once the stage is done. */
+		link = iwifi_legacy_link(state);
+		if (link != NULL && link->qos != 0U)
+			return INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE;
+		return INTEL_WIFI_ASSOC_STEP_NONE;
 	default:
-		/* The time event and the beacon filter end their stages. */
+		/* The time event and the aggregating queue end their stages. */
 		return INTEL_WIFI_ASSOC_STEP_NONE;
 	}
 }
@@ -1631,6 +1877,14 @@ drv_intel_wifi_assoc_legacy_step_mark(
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE:
 		removed = IWIFI_LEGACY_RESOURCE_MAC;
 		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE:
+		/*
+		 * Both change an object the session already holds (the
+		 * channel context, the data queue), so the rollback's removal
+		 * of that object undoes them and nothing new is recorded.
+		 */
+		break;
 	default:
 		break;
 	}
@@ -1763,6 +2017,126 @@ iwifi_legacy_after_quota(
 
 	/* Otherwise the power table. */
 	return INTEL_WIFI_ASSOC_STEP_LEGACY_POWER;
+}
+
+/*
+ * Reports the link the session's association agreed, or NULL before the
+ * association stage and when no link was agreed.
+ */
+static const struct intel_wifi_assoc_link *
+iwifi_legacy_link(
+	const struct intel_wifi_assoc_state *state)
+{
+	/* No answer of the access point yet. */
+	if (!state->update_valid)
+		return NULL;
+
+	/* The answer agreed no link. */
+	if (state->update.link.valid == 0U)
+		return NULL;
+
+	/* Reports the link. */
+	return &state->update.link;
+}
+
+/*
+ * Reports how many receive chains the widened channel context counts as
+ * active: two for an HT link on an image with two receive chains, else one.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * mac80211.c (iwl_mvm_change_chanctx: the modified channel context is sent
+ * with the static and the dynamic receive chain counts of the channel
+ * context, and mvm/phy-ctxt.c iwl_mvm_phy_ctxt_changed).
+ */
+static uint8_t
+iwifi_legacy_phy_widen_chains(
+	const struct intel_wifi_assoc_state *state,
+	const struct intel_wifi_assoc_link *link)
+{
+	/* A peer that is not HT is received on one chain. */
+	if (!link->ht)
+		return 1U;
+
+	/* An image with a single receive chain has no second one to use. */
+	if (iwifi_legacy_bits(state->profile.rx_chain_mask) < 2U)
+		return 1U;
+
+	/* Succeeded: two chains are active for an HT peer. */
+	return 2U;
+}
+
+/*
+ * Reports whether the block-ack fields of station fit the station command:
+ * 1 when they do, 0 when not.
+ */
+static int
+iwifi_legacy_station_block_ack_valid(
+	const struct intel_wifi_assoc_legacy_station *station)
+{
+	/* Refuses flags other than 0 or 1. */
+	if (station->modify_tid_disable > 1U ||
+	    station->add_ba > 1U ||
+	    station->remove_ba > 1U) {
+		return 0;
+	}
+
+	/* An addition changes no session: the fields belong to a modification. */
+	if (!station->modify) {
+		if (station->modify_tid_disable != 0U ||
+		    station->add_ba != 0U ||
+		    station->remove_ba != 0U) {
+			return 0;
+		}
+	}
+
+	/* One command opens or closes a session, not both. */
+	if (station->add_ba != 0U && station->remove_ba != 0U)
+		return 0;
+
+	/* Checks the session to open. */
+	if (station->add_ba != 0U) {
+		if (station->add_ba_tid > IWIFI_LEGACY_STA_BA_TID_MAX ||
+		    station->add_ba_ssn > IWIFI_LEGACY_STA_BA_SSN_MAX ||
+		    station->rx_ba_window < IWIFI_LEGACY_STA_BA_WINDOW_MIN ||
+		    station->rx_ba_window > IWIFI_LEGACY_STA_BA_WINDOW_MAX) {
+			return 0;
+		}
+	}
+
+	/* Checks the session to close. */
+	if (station->remove_ba != 0U) {
+		if (station->remove_ba_tid > IWIFI_LEGACY_STA_BA_TID_MAX)
+			return 0;
+	}
+
+	/* The fields are valid. */
+	return 1;
+}
+
+/*
+ * Reports whether four access categories' parameters fit the MAC context:
+ * 1 when they do, 0 when not.
+ */
+static int
+iwifi_legacy_edca_valid(
+	const struct intel_wifi_assoc_edca *categories)
+{
+	size_t index;
+
+	/* Checks every access category's parameters. */
+	for (index = 0U; index < INTEL_WIFI_ASSOC_EDCA_COUNT; index++) {
+		/* Refuses out-of-range values and a reversed window. */
+		if (categories[index].ecw_min > 15U ||
+		    categories[index].ecw_max > 15U ||
+		    categories[index].ecw_min > categories[index].ecw_max ||
+		    categories[index].aifsn > 15U ||
+		    categories[index].txop_32us > 2047U) {
+			return 0;
+		}
+	}
+
+	/* The parameters are valid. */
+	return 1;
 }
 
 /*

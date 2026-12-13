@@ -422,4 +422,69 @@
 #define MT792X_REG_REMAP_L2_CONNAC3 0x00000120U
 #define MT792X_REMAP_L2_BASE_CONNAC3 0x18500000U
 
+/*
+ * The registers the MAC setup writes for each of the two bands (band 0 and
+ * band 1): the transmit deadline insertion, the receive airtime reporting,
+ * the MIB duration enables, the receive length and descriptor group
+ * switches of the band's DMA, and the receive power reporting mode.  The
+ * band argument is 0 or 1.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/mediatek/mt76/mt792x_regs.h (MT_WF_TMAC_BASE,
+ * MT_TMAC_CTCR0, MT_TMAC_CTCR0_INS_DDLMT_REFTIME,
+ * MT_TMAC_CTCR0_INS_DDLMT_EN, MT_TMAC_CTCR0_INS_DDLMT_VHT_SMPDU_EN,
+ * MT_WF_RMAC_BASE, MT_WF_RMAC_MIB_TIME0, MT_WF_RMAC_MIB_AIRTIME0,
+ * MT_WF_RMAC_MIB_RXTIME_EN, MT_WF_MIB_BASE, MT_MIB_SCR1, MT_MIB_TXDUR_EN,
+ * MT_MIB_RXDUR_EN, MT_WF_DMA_BASE, MT_DMA_DCR0, MT_DMA_DCR0_MAX_RX_LEN,
+ * MT_DMA_DCR0_RXD_G5_EN, MT_WTBLOFF_TOP_BASE, MT_WTBLOFF_TOP_RSCR,
+ * MT_WTBLOFF_TOP_RSCR_RCPI_MODE, MT_WTBLOFF_TOP_RSCR_RCPI_PARAM).
+ */
+#define MT792X_REG_TMAC_CTCR0(band) ((band) != 0U ? 0x820f40f4U : 0x820e40f4U)
+#define MT792X_TMAC_CTCR0_DEADLINE_REFERENCE_MASK 0x0000003fU
+#define MT792X_TMAC_CTCR0_INSERT_DEADLINE 0x00020000U
+#define MT792X_TMAC_CTCR0_INSERT_DEADLINE_VHT_SMPDU 0x00040000U
+#define MT792X_REG_RMAC_MIB_TIME(band) ((band) != 0U ? 0x820f53c4U : 0x820e53c4U)
+#define MT792X_REG_RMAC_MIB_AIRTIME(band) ((band) != 0U ? 0x820f5380U : 0x820e5380U)
+#define MT792X_RMAC_MIB_RX_TIME_ENABLE 0x40000000U
+#define MT792X_REG_MIB_SCR1(band) ((band) != 0U ? 0x820fd004U : 0x820ed004U)
+#define MT792X_MIB_TX_DURATION_ENABLE 0x00000100U
+#define MT792X_MIB_RX_DURATION_ENABLE 0x00000200U
+#define MT792X_REG_BAND_DMA_CONTROL(band) ((band) != 0U ? 0x820f7000U : 0x820e7000U)
+#define MT792X_BAND_DMA_MAX_RX_LEN_MASK 0x0000fff8U
+#define MT792X_BAND_DMA_MAX_RX_LEN_SHIFT 3U
+#define MT792X_BAND_DMA_RXD_GROUP5_ENABLE 0x00800000U
+#define MT792X_REG_WTBLOFF_RX_CONTROL(band) ((band) != 0U ? 0x820f9008U : 0x820e9008U)
+#define MT792X_WTBLOFF_RCPI_MODE_MASK 0xc0000000U
+#define MT792X_WTBLOFF_RCPI_MODE_SHIFT 30U
+#define MT792X_WTBLOFF_RCPI_PARAM_MASK 0x03000000U
+#define MT792X_WTBLOFF_RCPI_PARAM_SHIFT 24U
+
+/*
+ * The wireless table update register: the index of the entry in bits 9:0,
+ * a bit that clears the entry's administration counters and a busy bit that
+ * stays set until the update finished.  The number of entries the MAC setup
+ * visits is the reference driver's table size.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/mediatek/mt76/mt792x_regs.h (MT_WTBLON_TOP_BASE,
+ * MT_WTBL_UPDATE_BUSY), drivers/net/wireless/mediatek/mt76/mt7921/regs.h
+ * (MT_WTBL_UPDATE, MT_WTBL_UPDATE_WLAN_IDX, MT_WTBL_UPDATE_ADM_COUNT_CLEAR)
+ * and drivers/net/wireless/mediatek/mt76/mt792x.h (MT792x_WTBL_SIZE).
+ */
+#define MT792X_REG_WTBL_UPDATE 0x820d4230U
+#define MT792X_WTBL_UPDATE_INDEX_MASK 0x000003ffU
+#define MT792X_WTBL_UPDATE_CLEAR_COUNTERS 0x00001000U
+#define MT792X_WTBL_UPDATE_BUSY 0x80000000U
+#define MT792X_WTBL_ENTRY_COUNT 20U
+
+/*
+ * The field of the firmware state register that holds the firmware's state
+ * (bits 2:0); the power-on wait compares the whole field with the power-on
+ * value.
+ *
+ * Value referenced: Linux 7.2
+ * drivers/net/wireless/mediatek/mt76/mt792x_regs.h (MT_TOP_MISC_FW_STATE).
+ */
+#define MT792X_FW_STATE_FIELD_MASK 0x00000007U
+
 #endif

@@ -34,11 +34,11 @@
  * The kinds and followups that may be recorded.
  *
  * Kinds run from the first to the last command the table tracks; followups
- * from NONE to the last step of a transmit session.
+ * from NONE to the last followup of the enumeration.
  */
 #define CMDQ_KIND_FIRST INTEL_WIFI_CMDQ_RATEFW_CONFIG
 #define CMDQ_KIND_LAST INTEL_WIFI_CMDQ_QUEUE_CONFIG
-#define CMDQ_FOLLOWUP_LAST INTEL_WIFI_CMDQ_FOLLOWUP_TX_SESSION_STEP
+#define CMDQ_FOLLOWUP_LAST INTEL_WIFI_CMDQ_FOLLOWUP_RX_SESSION_STATION
 
 /* Finds the entry that records one command ring slot, or NULL. */
 static struct intel_wifi_cmdq_entry *cmdq_find(struct intel_wifi_cmdq *cmdq, uint8_t queue, uint8_t index);

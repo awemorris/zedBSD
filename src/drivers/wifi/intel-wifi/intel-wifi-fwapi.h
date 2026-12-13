@@ -91,9 +91,11 @@ enum intel_wifi_station_api {
  * API the security-key and session-protection commands.  rate_control is an
  * enum intel_wifi_rate_control; the firmware rate configuration and its
  * notification have layouts only under FIRMWARE, the rate table only under
- * HOST.  An image without a usable rate control is not refused.  An instance
- * is filled by drv_intel_wifi_fwapi_select() and then only read; it lives as
- * long as the image it describes.
+ * HOST.  rx_session_layout is the layout of the receive block-ack session
+ * command, zero when the image has none the driver encodes (it then takes no
+ * receive session).  An image without a usable rate control is not refused.
+ * An instance is filled by drv_intel_wifi_fwapi_select() and then only read;
+ * it lives as long as the image it describes.
  */
 struct intel_wifi_fw_api {
 	uint8_t station_api;
@@ -121,6 +123,7 @@ struct intel_wifi_fw_api {
 	uint8_t ratefw_config_layout;
 	uint8_t ratefw_notice_layout;
 	uint8_t ratetable_layout;
+	uint8_t rx_session_layout;
 	uint16_t scan_channel_slots;
 	uint32_t api_words[4];
 	uint32_t capability_words[5];

@@ -135,6 +135,7 @@
 #define CAPS_HE_PHY0_WIDTH_40_IN_2G 0x02U
 #define CAPS_HE_PHY0_WIDTH_40_80_IN_5G 0x04U
 #define CAPS_HE_PHY0_WIDTH_160_IN_5G 0x08U
+#define CAPS_HE_PHY0_WIDTH_MASK 0x1eU
 #define CAPS_HE_PHY0_RU_MAPPING_IN_2G 0x20U
 #define CAPS_HE_PHY0_RU_MAPPING_IN_5G 0x40U
 #define CAPS_HE_PHY1_DEVICE_CLASS_A 0x10U
@@ -381,10 +382,21 @@ drv_mt792x_caps_sta(
 		built.vht_mcs_map = link->vht_tx_mcs_map;
 	}
 
-	/* Builds the HE MCS maps and the width bits of the HE PHY capabilities. */
+	/*
+	 * Builds the HE capabilities of the access point: the MCS maps and the
+	 * capability bytes of the link, with the channel width bits of PHY
+	 * byte 0 replaced by those of the narrowed width so that the
+	 * regulatory narrowing holds.
+	 *
+	 * Value(s) referenced: IEEE Std 802.11-2020 HE PHY Capabilities
+	 * (Channel Width Set, bits 1 to 4 of byte 0).
+	 */
 	if ((built.phy_modes & MT792X_PHY_HE) != 0) {
 		built.he_mcs_80 = link->he_tx_mcs_map_80;
 		built.he_mcs_160 = link->he_tx_mcs_map_160;
+		kern_memcpy(built.he_mac, link->he_mac_capabilities, sizeof(built.he_mac));
+		kern_memcpy(built.he_phy, link->he_phy_capabilities, sizeof(built.he_phy));
+		built.he_phy[0] &= (uint8_t)~CAPS_HE_PHY0_WIDTH_MASK;
 		if (band == WLAN_BAND_2GHZ) {
 			if (link->width_code >= WLAN_LINK_WIDTH_40)
 				built.he_phy[0] |= CAPS_HE_PHY0_WIDTH_40_IN_2G;

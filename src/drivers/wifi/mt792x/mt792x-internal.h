@@ -58,6 +58,9 @@
 #define MT792X_MCU_SLOT_SIZE 2112U
 #define MT792X_FWDL_SLOT_SIZE 4096U
 
+/* How many adapters the driver keeps in its registry at once. */
+#define MT792X_CONTROLLER_MAX 4U
+
 /* The lost-token watchdog: a token out this long is a stalled transmitter. */
 #define MT792X_TOKEN_STALL_MS 5000U
 
@@ -132,6 +135,10 @@ struct mt792x_mmio {
 	uint32_t l2_cached;
 	uint8_t l1_valid;
 	uint8_t l2_valid;
+	uint64_t refusal_log_ticks;
+	uint32_t refusal_count;
+	uint8_t refusal_logged;
+	uint8_t reserved_mmio[3];
 };
 
 /*
@@ -152,6 +159,7 @@ struct mt792x_tx_ring {
 	uint64_t last_progress_ticks;
 	uint8_t index_refusals;
 	uint8_t reserved2[7];
+	uint64_t index_log_ticks;
 };
 
 /* One receive ring's memory and indexes. */
@@ -162,6 +170,39 @@ struct mt792x_rx_ring {
 	struct mt792x_rx_ring_state state;
 	struct drv_dma_buffer descriptors;
 	struct drv_dma_buffer buffers;
+};
+
+/*
+ * What the receive-ring service counted and when it last logged (written by
+ * mt792x-txrx).
+ *
+ * The three txfree_* counters are the TX-free entries whose token the
+ * table refused, by reason; complete_lost counts completions the report
+ * queue had no entry for.  rx_errors counts receive descriptors and
+ * packets that could not be read, rx_other the packets of a kind the driver
+ * ignores, rx_undeliverable the frames the chip or the WLAN layer cannot
+ * take (damaged, translated, aggregated), rx_dropped the frames lost for
+ * lack of a frame slot or a report entry, and rx_data_stops how many times
+ * a data ring stopped for lack of a frame slot.  high_token_seen is set
+ * once a token above 0x1fff has come back.  A log tick of 0 means the line
+ * was never written.
+ */
+struct mt792x_txrx_counts {
+	unsigned txfree_range;
+	unsigned txfree_unused;
+	unsigned txfree_stale;
+	unsigned complete_lost;
+	unsigned rx_errors;
+	unsigned rx_other;
+	unsigned rx_undeliverable;
+	unsigned rx_dropped;
+	unsigned rx_data_stops;
+	/* How many event packets' ring descriptor lengths were logged this epoch. */
+	unsigned event_lengths_logged;
+	uint64_t refusal_log_ticks;
+	uint64_t complete_log_ticks;
+	uint8_t high_token_seen;
+	uint8_t reserved_counts[7];
 };
 
 /*
@@ -198,6 +239,17 @@ struct mt792x_mcuq {
 	unsigned event_count;
 	uint64_t seq_quiet_until[16];
 	unsigned events_dropped;
+	unsigned quiet_answers;
+	unsigned unmatched_answers;
+	unsigned ignore_expired;
+	unsigned seq_exhausted;
+	unsigned events_malformed;
+	int answer_error;
+	uint64_t ignore_log_ticks;
+	/* How many answers' event header lengths were logged this epoch. */
+	unsigned answers_logged;
+	uint8_t coredump_logged;
+	uint8_t reserved_queue[7];
 };
 
 /* The connection copy of one WLAN generation (written by mt792x-radio). */
@@ -226,6 +278,21 @@ struct mt792x_connection {
 	uint16_t tx_next_sequence[WLAN_TID_DATA_COUNT];
 	uint8_t group_record;
 	uint8_t reserved[7];
+	/* The access point's signal in dBm from the scan that found it (0 when unknown). */
+	int32_t rssi_dbm;
+	/* The basic rates of the BSS as legacy_rates bits, set with the association. */
+	uint16_t basic_rates;
+	uint16_t beacon_interval;
+	/* What the firmware holds for the connection: the BSS, the access point's record, a channel reservation. */
+	uint8_t bss_bound;
+	uint8_t ap_record;
+	uint8_t roc_held;
+	uint8_t reserved_connection[5];
+	/* The keys installed for a rekey, held until the WLAN layer activates them (the chip holds none of them yet); their generations are pending_*_key_generation. */
+	uint8_t pending_pairwise_key[16];
+	uint8_t pending_group_key[16];
+	uint8_t pending_group_key_index;
+	uint8_t reserved_keys[7];
 };
 
 /* One adapter. */
@@ -254,6 +321,24 @@ struct mt792x_controller {
 	uint32_t irq_mask;
 	uint64_t epoch;
 	struct mt792x_report_queue *reports;
+	struct drv_pci_enable_state enable_state;
+	struct drv_pci_bar original_bar;
+	uint8_t bar_claimed;
+	uint8_t bar_mapped;
+	uint8_t state_saved;
+	uint8_t bar_moved;
+	uint8_t irq_allocated;
+	uint8_t irq_established;
+	uint8_t registered;
+	uint8_t driver_data_set;
+	/* Whether the net device is registered, the station attached, a detach under way. */
+	uint8_t net_live;
+	uint8_t station_attached;
+	uint8_t detaching;
+	uint8_t reserved_publish;
+	/* The MCU notice causes the poll acknowledged, and when it last logged one. */
+	unsigned mcu_notices;
+	uint64_t mcu_notice_log_ticks;
 
 	/* Written by mt792x-mmio. */
 	struct mt792x_mmio mmio;
@@ -263,6 +348,7 @@ struct mt792x_controller {
 	struct mt792x_rx_ring rx[MT792X_RING_RX_COUNT];
 	struct mt792x_token_table tokens;
 	struct drv_dma_buffer token_buffers;
+	struct mt792x_txrx_counts txrx_counts;
 
 	/* Written by mt792x-mcuq. */
 	struct mt792x_mcuq mcuq;
@@ -275,6 +361,12 @@ struct mt792x_controller {
 	uint8_t scan_seq;
 	uint8_t hw_type;
 	uint8_t reserved_fw;
+	/* How many tries the last firmware start took (1 or 2). */
+	uint8_t fwload_attempts;
+	/* Whether the chip reported the power-on state before the download. */
+	uint8_t fwload_power_seen;
+	/* How many CLC rules the last firmware start sent. */
+	uint16_t fwload_clc_rules;
 
 	/* Written by mt792x-radio. */
 	struct mt792x_connection connection;
@@ -283,6 +375,21 @@ struct mt792x_controller {
 	uint8_t scan_active;
 	uint8_t scan_hw_seq;
 	uint8_t reserved_radio[2];
+	/* Whether a channel scan awaits its scan-done event. */
+	uint8_t scan_outstanding;
+	/* Whether the scan-done with an unexpected number was logged. */
+	uint8_t scan_mismatch_logged;
+	/* How many scan-done events were logged for their raw payload. */
+	uint8_t scan_done_logged;
+	/* How many events of an unhandled identifier were logged. */
+	uint8_t event_unhandled_logged;
+	/* Scan-done events that came with no scan outstanding. */
+	unsigned scan_done_stale;
+	/* Scan-done events accepted although their number did not match. */
+	unsigned scan_done_loose;
+	/* The last number given to a channel reservation. */
+	uint8_t roc_token_seq;
+	uint8_t reserved_roc[7];
 
 	/* Written by mt792x-recover. */
 	enum mt792x_fatal fatal;

@@ -16,7 +16,8 @@
  * firmware answers a command with the same sequence (queue << 8 | index), and
  * the host retires the commands in order.
  *
- * The data queues 1, 4 and 5 work the same way with 32 frame slots each, but
+ * The data queues 1, 4 and 5 work the same way, with 32 frame slots each (256
+ * for queue 4, which may aggregate: its TFD index selects its slot), but
  * every frame also writes the scheduler's byte-count entry of its TFD, and
  * the firmware's transmit response retires frames by the sequence number of
  * the first TFD it has not finished: every TFD before it is reclaimed, and
@@ -81,6 +82,9 @@ static size_t iwifi_gen1_path_pending_count(const void *state);
 static int iwifi_gen1_path_cookie_active(const struct intel_wifi_trans_gen1 *gen1, uint64_t cookie);
 static void iwifi_gen1_path_handle(const struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index, struct intel_wifi_tx_ring_handle *handle);
 static int iwifi_gen1_path_codec_result(int result);
+static int iwifi_gen1_path_number(struct intel_wifi_trans_gen1 *gen1, int data, uint8_t index, struct intel_wifi_tx_legacy_prepared *prepared);
+static int iwifi_gen1_path_aggregate_response(const struct intel_wifi_trans_gen1 *gen1, const struct intel_wifi_protocol_message *message);
+static int iwifi_gen1_path_complete_aggregate(struct intel_wifi_trans_gen1 *gen1, int data, const struct intel_wifi_tx_legacy_response *response, int decoded, struct intel_wifi_tx_ring_retired *retired);
 static int iwifi_gen1_path_trans_result(int result);
 
 /*
@@ -106,6 +110,10 @@ static const struct intel_wifi_tx_path_ops iwifi_gen1_path_operations = {
 	iwifi_gen1_path_enabled,
 	iwifi_gen1_path_pending_count
 };
+static uint16_t iwifi_gen1_slot_mask(const struct intel_wifi_gen1_txq *txq);
+static uint16_t iwifi_gen1_sequence_distance(uint16_t position, uint16_t read);
+static int iwifi_gen1_retire_oldest(struct intel_wifi_trans_gen1 *gen1, unsigned queue, int data, uint8_t acknowledged, struct intel_wifi_tx_ring_retired *retired);
+static unsigned iwifi_gen1_data_index_base(const struct intel_wifi_trans_gen1 *gen1, int data);
 static uint8_t *iwifi_gen1_data_tfd(struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index);
 static uint8_t *iwifi_gen1_data_slot(struct intel_wifi_trans_gen1 *gen1, int data, uint16_t index);
 static void iwifi_gen1_data_retire(struct intel_wifi_trans_gen1 *gen1, unsigned queue, int data, uint16_t index);
@@ -515,6 +523,7 @@ drv_intel_wifi_trans_gen1_tx_init(
 	size_t data;
 	size_t offset;
 	unsigned queue;
+	int index;
 
 	/* Refuses a transport without the memory of a boot. */
 	if (gen1 == NULL || gen1->dma == NULL || !gen1->dma->prepared)
@@ -544,6 +553,15 @@ drv_intel_wifi_trans_gen1_tx_init(
 
 	/* Succeeded: every queue idle at index 0. */
 	kern_memset(gen1->data, 0, sizeof(gen1->data));
+
+	/* Each data queue knows how many frame slots it has. */
+	for (queue = 1U; queue < INTEL_WIFI_GEN1_BYTE_COUNT_QUEUES; queue++) {
+		index = iwifi_gen1_data_queue(queue);
+		if (index < 0)
+			continue;
+		gen1->data[index].slot_count =
+			(uint16_t)drv_intel_wifi_gen1_dma_data_slot_count(queue);
+	}
 	kern_memset(gen1->data_slot, 0, sizeof(gen1->data_slot));
 	kern_memset(gen1->data_reset_required, 0, sizeof(gen1->data_reset_required));
 	gen1->tx_poisoned = 0U;
@@ -583,6 +601,10 @@ drv_intel_wifi_trans_gen1_txq_enable(
 	if (!usable || txq->active || txq->used != 0U || gen1->data_reset_required[data])
 		return INTEL_WIFI_TRANS_ORDER;
 
+	/* The queue's frame slots are known only after tx_init. */
+	if (txq->slot_count == 0U)
+		return INTEL_WIFI_TRANS_ORDER;
+
 	/*
 	 * The 8000 family's scheduler stalls when its write index moves by a
 	 * nonzero multiple of 64: the queue starts one later instead.
@@ -612,9 +634,19 @@ drv_intel_wifi_trans_gen1_txq_enable(
 		return INTEL_WIFI_TRANS_AMBIGUOUS;
 	}
 
-	/* The queue runs from the first TFD. */
+	/*
+	 * The queue runs from the first TFD, and its 12-bit sequence numbers
+	 * start at the number the TFD index came from.
+	 *
+	 * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+	 * (iwl_trans_pcie_txq_enable: the start index is ssn & 0xff), IEEE Std
+	 * 802.11-2020 (sequence number of 12 bits; section number unverified).
+	 */
 	txq->read_ptr = (uint16_t)(first & IWIFI_GEN1_TFD_INDEX_MASK);
 	txq->write_ptr = txq->read_ptr;
+	txq->read_sequence = first;
+	txq->next_sequence = first;
+	txq->aggregate = 0U;
 	txq->active = 1U;
 	*start = first;
 
@@ -662,14 +694,19 @@ drv_intel_wifi_trans_gen1_txq_disable(
 	dropped = 0U;
 	while (txq->used != 0U) {
 		cookies[dropped++] = gen1->data_slot[data][txq->read_ptr &
-			(INTEL_WIFI_GEN1_DATA_SLOTS - 1U)].cookie;
+			iwifi_gen1_slot_mask(txq)].cookie;
 		iwifi_gen1_data_retire(gen1, queue, data, txq->read_ptr);
 		txq->read_ptr = (uint16_t)((txq->read_ptr + 1U) & IWIFI_GEN1_TFD_INDEX_MASK);
+		txq->read_sequence = (uint16_t)((txq->read_sequence + 1U) & IWIFI_GEN1_SEQUENCE_MASK);
 		txq->used--;
 	}
 
-	/* Succeeded: the queue keeps its write index for the next start. */
+	/*
+	 * Succeeded: the queue keeps its write index for the next start, which
+	 * begins again without aggregation.
+	 */
 	txq->active = 0U;
+	txq->aggregate = 0U;
 	*count = dropped;
 	return INTEL_WIFI_TRANS_OK;
 }
@@ -696,6 +733,7 @@ drv_intel_wifi_trans_gen1_tx_submit(
 	uint64_t address;
 	uint32_t doorbell;
 	size_t buffer_count;
+	uint16_t depth;
 	uint16_t write;
 	int data;
 	int usable;
@@ -716,15 +754,22 @@ drv_intel_wifi_trans_gen1_tx_submit(
 	if (!usable || !txq->active || gen1->data_reset_required[data])
 		return INTEL_WIFI_TRANS_ORDER;
 
-	/* Refuses a full queue. */
-	if (txq->used >= INTEL_WIFI_GEN1_DATA_SLOTS - 1U)
+	/*
+	 * Refuses a full queue: a queue that aggregates holds one frame fewer
+	 * than its slots, any other queue one fewer than the base slot count.
+	 */
+	if (txq->aggregate)
+		depth = txq->slot_count;
+	else
+		depth = INTEL_WIFI_GEN1_DATA_SLOTS;
+	if (txq->used >= depth - 1U)
 		return INTEL_WIFI_TRANS_FULL;
 
 	/* Copies the command and the body into the slot of the TFD. */
 	write = txq->write_ptr;
 	bytes = iwifi_gen1_data_slot(gen1, data, write);
 	address = gen1->dma->data_slots[data].device_address +
-		  (uint64_t)(write & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)) *
+		  (uint64_t)(write & iwifi_gen1_slot_mask(txq)) *
 		  INTEL_WIFI_GEN1_DATA_SLOT_SIZE;
 	kern_memset(bytes, 0, INTEL_WIFI_GEN1_DATA_COMMAND_MAX);
 	kern_memcpy(bytes, frame->command, frame->command_length);
@@ -760,12 +805,16 @@ drv_intel_wifi_trans_gen1_tx_submit(
 		return INTEL_WIFI_TRANS_INVALID;
 	}
 
-	/* Counts the frame as outstanding. */
-	slot = &gen1->data_slot[data][write & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+	/*
+	 * Counts the frame as outstanding; the next frame's 12-bit sequence
+	 * number follows, so its low eight bits stay the write index.
+	 */
+	slot = &gen1->data_slot[data][write & iwifi_gen1_slot_mask(txq)];
 	slot->cookie = frame->cookie;
 	slot->station = frame->station;
 	slot->active = 1U;
 	txq->write_ptr = (uint16_t)((write + 1U) & IWIFI_GEN1_TFD_INDEX_MASK);
+	txq->next_sequence = (uint16_t)((txq->next_sequence + 1U) & IWIFI_GEN1_SEQUENCE_MASK);
 	txq->used++;
 	*index = (uint8_t)write;
 
@@ -839,9 +888,10 @@ drv_intel_wifi_trans_gen1_tx_reclaim(
 	retired = 0U;
 	while (txq->read_ptr != stop) {
 		cookies[retired++] = gen1->data_slot[data][txq->read_ptr &
-			(INTEL_WIFI_GEN1_DATA_SLOTS - 1U)].cookie;
+			iwifi_gen1_slot_mask(txq)].cookie;
 		iwifi_gen1_data_retire(gen1, queue, data, txq->read_ptr);
 		txq->read_ptr = (uint16_t)((txq->read_ptr + 1U) & IWIFI_GEN1_TFD_INDEX_MASK);
+		txq->read_sequence = (uint16_t)((txq->read_sequence + 1U) & IWIFI_GEN1_SEQUENCE_MASK);
 		txq->used--;
 	}
 
@@ -865,6 +915,95 @@ drv_intel_wifi_trans_gen1_tx_pending_count(
 	if (gen1 == NULL || data < 0)
 		return 0U;
 	return gen1->data[data].used;
+}
+
+/*
+ * Turns aggregation of a running, empty data queue on or off (see the
+ * header for the contract).
+ */
+int
+drv_intel_wifi_trans_gen1_txq_aggregate(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint8_t aggregate,
+	uint16_t *next_sequence)
+{
+	struct intel_wifi_gen1_txq *txq;
+	int data;
+
+	/* Refuses a missing transport, a queue that cannot aggregate and a wide flag. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || data < 0 || queue != INTEL_WIFI_GEN1_AGGREGATE_QUEUE ||
+	    aggregate > 1U) {
+		return INTEL_WIFI_TRANS_INVALID;
+	}
+
+	/* The switch happens while the queue runs and holds no frame. */
+	txq = &gen1->data[data];
+	if (!txq->active || txq->used != 0U)
+		return INTEL_WIFI_TRANS_ORDER;
+
+	/* Succeeded: the scheduler's setup starts from the next sequence number. */
+	txq->aggregate = aggregate;
+	if (next_sequence != NULL)
+		*next_sequence = txq->next_sequence;
+	return INTEL_WIFI_TRANS_OK;
+}
+
+/*
+ * Retires the oldest frame of a data queue that a firmware position has
+ * passed (see the header for the contract).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_pcie_reclaim: a position outside the frames in flight retires
+ * nothing) and drivers/net/wireless/intel/iwlwifi/mvm/tx.c
+ * (iwl_mvm_tx_reclaim: the frames before the scheduler's position are
+ * reported as acknowledged).  Values referenced: IEEE Std 802.11-2020
+ * (sequence numbers of 12 bits, compared modulo 4096; section number
+ * unverified).
+ */
+int
+drv_intel_wifi_trans_gen1_path_retire_before(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	uint16_t sequence,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	struct intel_wifi_gen1_txq *txq;
+	uint16_t distance;
+	int data;
+	int result;
+
+	/* Refuses missing arguments, a queue that carries no data and a wide number. */
+	data = iwifi_gen1_data_queue(queue);
+	if (gen1 == NULL || retired == NULL || data < 0 ||
+	    sequence > IWIFI_GEN1_SEQUENCE_MASK) {
+		return INTEL_WIFI_TX_RING_INVALID;
+	}
+
+	/* Requires a bound connection and a running queue. */
+	txq = &gen1->data[data];
+	if (gen1->tx_hardware_generation == 0U || !txq->active)
+		return INTEL_WIFI_TX_RING_NOT_READY;
+
+	/* Refuses a path that lost track of a frame. */
+	if (gen1->tx_poisoned)
+		return INTEL_WIFI_TX_RING_POISONED;
+
+	/* Measures how far past the oldest frame the position lies. */
+	distance = iwifi_gen1_sequence_distance(sequence, txq->read_sequence);
+
+	/* The oldest frame is the position itself: nothing to retire yet. */
+	if (distance == 0U)
+		return INTEL_WIFI_TX_RING_PENDING;
+
+	/* A position beyond the frames in flight is no position of this queue. */
+	if (distance > txq->used)
+		return INTEL_WIFI_TX_RING_STALE;
+
+	/* Retires the oldest frame as acknowledged. */
+	result = iwifi_gen1_retire_oldest(gen1, queue, data, 1U, retired);
+	return result;
 }
 
 /*
@@ -893,7 +1032,7 @@ drv_intel_wifi_trans_gen1_tx_next(
 	/* The write index and the slot it uses. */
 	*index = (uint8_t)txq->write_ptr;
 	*address = gen1->dma->data_slots[data].device_address +
-		   (uint64_t)(txq->write_ptr & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)) *
+		   (uint64_t)(txq->write_ptr & iwifi_gen1_slot_mask(txq)) *
 		   INTEL_WIFI_GEN1_DATA_SLOT_SIZE;
 	return INTEL_WIFI_TRANS_OK;
 }
@@ -1024,6 +1163,83 @@ iwifi_gen1_data_queue(
 	return index - 1;
 }
 
+/* The mask that maps a TFD index to the frame slot of a data queue. */
+static uint16_t
+iwifi_gen1_slot_mask(
+	const struct intel_wifi_gen1_txq *txq)
+{
+	/* The slot count is a power of two, so the slot is the low bits. */
+	return (uint16_t)(txq->slot_count - 1U);
+}
+
+/*
+ * Tells how many sequence numbers lie from the oldest frame's to a position,
+ * modulo 4096.
+ */
+static uint16_t
+iwifi_gen1_sequence_distance(
+	uint16_t position,
+	uint16_t read)
+{
+	/* The numbers are 12 bits, so the difference wraps at 4096. */
+	return (uint16_t)((position - read) & IWIFI_GEN1_SEQUENCE_MASK);
+}
+
+/*
+ * Retires the oldest frame of a data queue and describes it, with the given
+ * acknowledgement, as a handle.
+ *
+ * Nothing changes when the oldest slot holds no frame.
+ */
+static int
+iwifi_gen1_retire_oldest(
+	struct intel_wifi_trans_gen1 *gen1,
+	unsigned queue,
+	int data,
+	uint8_t acknowledged,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	struct intel_wifi_gen1_txq *txq;
+	struct intel_wifi_gen1_tx_slot *slot;
+
+	/* The oldest frame's slot must hold a frame. */
+	txq = &gen1->data[data];
+	slot = &gen1->data_slot[data][txq->read_ptr & iwifi_gen1_slot_mask(txq)];
+	if (!slot->active)
+		return INTEL_WIFI_TX_RING_MALFORMED;
+
+	/* Takes the outcome before the slot is cleared. */
+	kern_memset(retired, 0, sizeof(*retired));
+	iwifi_gen1_path_handle(gen1, data, txq->read_ptr, &retired->handle);
+	retired->acknowledged = acknowledged;
+
+	/* Clears the frame and moves the oldest position one on. */
+	iwifi_gen1_data_retire(gen1, queue, data, txq->read_ptr);
+	txq->read_ptr = (uint16_t)((txq->read_ptr + 1U) & IWIFI_GEN1_TFD_INDEX_MASK);
+	txq->read_sequence = (uint16_t)((txq->read_sequence + 1U) & IWIFI_GEN1_SEQUENCE_MASK);
+	txq->used--;
+	return INTEL_WIFI_TX_RING_OK;
+}
+
+/*
+ * The number a handle's index starts at for a data queue: the slots of the
+ * queues before it in the data table.
+ */
+static unsigned
+iwifi_gen1_data_index_base(
+	const struct intel_wifi_trans_gen1 *gen1,
+	int data)
+{
+	unsigned base;
+	int before;
+
+	/* Adds up the slots of each earlier queue. */
+	base = 0U;
+	for (before = 0; before < data; before++)
+		base += gen1->data[before].slot_count;
+	return base;
+}
+
 /* The TFD of a data queue index. */
 static uint8_t *
 iwifi_gen1_data_tfd(
@@ -1047,9 +1263,9 @@ iwifi_gen1_data_slot(
 {
 	uint8_t *slots;
 
-	/* Index i uses slot i & 31. */
+	/* Index i uses slot i & (slot count - 1). */
 	slots = gen1->dma->data_slots[data].address;
-	return slots + (size_t)(index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)) *
+	return slots + (size_t)(index & iwifi_gen1_slot_mask(&gen1->data[data])) *
 		       INTEL_WIFI_GEN1_DATA_SLOT_SIZE;
 }
 
@@ -1067,7 +1283,7 @@ iwifi_gen1_data_retire(
 	struct intel_wifi_gen1_tx_slot *slot;
 
 	/* The entry first, so the scheduler never counts the frame again. */
-	slot = &gen1->data_slot[data][index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+	slot = &gen1->data_slot[data][index & iwifi_gen1_slot_mask(&gen1->data[data])];
 	(void)drv_intel_wifi_gen1_byte_count_invalidate(gen1->dma->byte_count.address,
 							gen1->dma->byte_count.size,
 							queue, index, slot->station);
@@ -1208,6 +1424,7 @@ iwifi_gen1_path_submit(
 	uint64_t address;
 	uint8_t index;
 	uint8_t written;
+	int numbered;
 	int data;
 	int result;
 
@@ -1253,6 +1470,15 @@ iwifi_gen1_path_submit(
 			result = INTEL_WIFI_TRANS_OK;
 	}
 
+	/* An aggregating queue numbers its QoS data itself and refuses other frames. */
+	if (result == INTEL_WIFI_TRANS_OK && gen1->data[data].aggregate) {
+		numbered = iwifi_gen1_path_number(gen1, data, index, &prepared);
+		if (numbered != INTEL_WIFI_TX_RING_OK) {
+			kern_memset(&prepared, 0, sizeof(prepared));
+			return numbered;
+		}
+	}
+
 	/* Queues the command and the rest of the frame. */
 	if (result == INTEL_WIFI_TRANS_OK) {
 		kern_memset(&frame, 0, sizeof(frame));
@@ -1276,7 +1502,7 @@ iwifi_gen1_path_submit(
 		return iwifi_gen1_path_trans_result(result);
 
 	/* Records the frame in its slot and reports its handle. */
-	slot = &gen1->data_slot[data][index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+	slot = &gen1->data_slot[data][index & iwifi_gen1_slot_mask(&gen1->data[data])];
 	slot->connection_generation = request->connection_generation;
 	slot->key_generation = request->key_generation;
 	slot->packet_number = request->packet_number;
@@ -1304,6 +1530,7 @@ iwifi_gen1_path_complete(
 	struct intel_wifi_tx_ring_retired outcome;
 	uint64_t cookie;
 	size_t count;
+	int aggregated;
 	int decoded;
 	int data;
 	int result;
@@ -1323,6 +1550,11 @@ iwifi_gen1_path_complete(
 	if (gen1->tx_poisoned)
 		return INTEL_WIFI_TX_RING_POISONED;
 
+	/* A response for several frames retires nothing here. */
+	aggregated = iwifi_gen1_path_aggregate_response(gen1, message);
+	if (aggregated)
+		return INTEL_WIFI_TX_RING_PENDING;
+
 	/* Decodes the response; a failed frame is retired all the same. */
 	decoded = drv_intel_wifi_tx_legacy_response_decode(message, &response);
 	if (decoded != INTEL_WIFI_TX_OK && decoded != INTEL_WIFI_TX_FAILED)
@@ -1335,6 +1567,13 @@ iwifi_gen1_path_complete(
 	txq = &gen1->data[data];
 	if (!txq->active)
 		return INTEL_WIFI_TX_RING_STALE;
+
+	/* An aggregating queue compares positions in the sequence window. */
+	if (txq->aggregate) {
+		result = iwifi_gen1_path_complete_aggregate(gen1, data, &response,
+							    decoded, retired);
+		return result;
+	}
 
 	/* With nothing in flight, or another oldest frame, it is stale. */
 	if (txq->used == 0U || response.index != (uint8_t)txq->read_ptr) {
@@ -1363,6 +1602,154 @@ iwifi_gen1_path_complete(
 						      &cookie, 1U, &count);
 	if (result != INTEL_WIFI_TRANS_OK || count != 1U)
 		return INTEL_WIFI_TX_RING_MALFORMED;
+
+	/* Succeeded: reports the frame and whether it was delivered. */
+	*retired = outcome;
+	if (decoded == INTEL_WIFI_TX_FAILED)
+		return INTEL_WIFI_TX_RING_TX_FAILED;
+	return INTEL_WIFI_TX_RING_OK;
+}
+
+/*
+ * Numbers a QoS data frame of an aggregating queue with the queue's next
+ * sequence number.
+ *
+ * The sequence number's low eight bits must be the frame's TFD index, which
+ * the transport keeps by counting both together; a frame that is not QoS
+ * data carrying data is refused, and nothing is written on a refusal.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_trans_pcie_tx: the low eight bits of the sequence number of a frame
+ * on an aggregation queue equal its write index).
+ */
+static int
+iwifi_gen1_path_number(
+	struct intel_wifi_trans_gen1 *gen1,
+	int data,
+	uint8_t index,
+	struct intel_wifi_tx_legacy_prepared *prepared)
+{
+	struct intel_wifi_gen1_txq *txq;
+	int result;
+
+	/* The sequence number and the TFD index must agree in their low bits. */
+	txq = &gen1->data[data];
+	if ((txq->next_sequence & IWIFI_GEN1_TFD_INDEX_MASK) != index)
+		return INTEL_WIFI_TX_RING_MALFORMED;
+
+	/* Writes the number into the copied MAC header of QoS data. */
+	result = drv_intel_wifi_tx_legacy_sequence_set(prepared, txq->next_sequence);
+	if (result != INTEL_WIFI_TX_OK)
+		return INTEL_WIFI_TX_RING_INVALID;
+	return INTEL_WIFI_TX_RING_OK;
+}
+
+/*
+ * Tells whether a transmit response reports several frames of an aggregating
+ * data queue.
+ *
+ * The response's first byte is the number of frames it reports; the
+ * per-frame results of such a response are read elsewhere.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/tx.c
+ * (iwl_mvm_rx_tx_cmd_agg: a response for more than one frame retires
+ * nothing).
+ */
+static int
+iwifi_gen1_path_aggregate_response(
+	const struct intel_wifi_trans_gen1 *gen1,
+	const struct intel_wifi_protocol_message *message)
+{
+	int data;
+
+	/* Only the transmit response to the host carries a frame count. */
+	if (message->group != INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC ||
+	    message->opcode != INTEL_WIFI_TX_LEGACY_OPCODE ||
+	    (message->queue & 0x80U) != 0U) {
+		return 0;
+	}
+
+	/* A full response carries the count. */
+	if (message->payload == NULL ||
+	    message->payload_length < INTEL_WIFI_TX_LEGACY_RESPONSE_SIZE) {
+		return 0;
+	}
+
+	/* A single frame is the ordinary response. */
+	if (message->payload[0U] <= 1U)
+		return 0;
+
+	/* Only an aggregating queue takes such a response. */
+	data = iwifi_gen1_data_queue(message->queue & 0x1fU);
+	if (data < 0 || !gen1->data[data].aggregate)
+		return 0;
+	return 1;
+}
+
+/*
+ * Retires the frame a single-frame response names on an aggregating queue,
+ * when it is the oldest, and reports its outcome.
+ *
+ * The scheduler's position is compared in the 12-bit sequence window.  A
+ * response that names a later frame retires nothing: the caller retires the
+ * frames before it as acknowledged and asks again.  The frame's number is the
+ * response's Sequence Control field.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/tx.c
+ * (iwl_mvm_rx_tx_cmd_single: the frames before the scheduler's position are
+ * reclaimed, the frame the response names with its own status) and
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c (iwl_pcie_reclaim: a
+ * position outside the frames in flight retires nothing).
+ */
+static int
+iwifi_gen1_path_complete_aggregate(
+	struct intel_wifi_trans_gen1 *gen1,
+	int data,
+	const struct intel_wifi_tx_legacy_response *response,
+	int decoded,
+	struct intel_wifi_tx_ring_retired *retired)
+{
+	struct intel_wifi_tx_ring_retired outcome;
+	struct intel_wifi_gen1_txq *txq;
+	uint16_t window;
+	uint16_t named;
+	uint16_t number;
+	int result;
+
+	/* The scheduler's position decides whether the response says anything. */
+	txq = &gen1->data[data];
+	window = iwifi_gen1_sequence_distance(response->scheduler_sequence,
+					      txq->read_sequence);
+	if (window == 0U)
+		return INTEL_WIFI_TX_RING_PENDING;
+	if (window > txq->used)
+		return INTEL_WIFI_TX_RING_STALE;
+
+	/* A response that names a frame other than the oldest. */
+	if (response->index != (uint8_t)txq->read_ptr) {
+		/* The named frame must lie before the scheduler's position. */
+		number = (uint16_t)(response->sequence_control >> 4);
+		named = iwifi_gen1_sequence_distance(number, txq->read_sequence);
+		if (named >= window)
+			return INTEL_WIFI_TX_RING_MALFORMED;
+
+		/* Its number must agree with the TFD the response names. */
+		if ((number & IWIFI_GEN1_TFD_INDEX_MASK) != response->index)
+			return INTEL_WIFI_TX_RING_MALFORMED;
+
+		/* The frames before it go first. */
+		return INTEL_WIFI_TX_RING_OUT_OF_ORDER;
+	}
+
+	/* Retires the oldest frame with the response's outcome. */
+	result = iwifi_gen1_retire_oldest(gen1, response->queue, data,
+					  response->acknowledged, &outcome);
+	if (result != INTEL_WIFI_TX_RING_OK)
+		return result;
+	outcome.sequence_control = response->sequence_control;
+	outcome.byte_count = response->byte_count;
+	outcome.rts_retries = response->rts_retries;
+	outcome.frame_retries = response->frame_retries;
 
 	/* Succeeded: reports the frame and whether it was delivered. */
 	*retired = outcome;
@@ -1405,7 +1792,7 @@ iwifi_gen1_path_timeout_oldest(
 		if (!gen1->data[data].active || gen1->data[data].used == 0U)
 			continue;
 		slot = &gen1->data_slot[data][gen1->data[data].read_ptr &
-					     (INTEL_WIFI_GEN1_DATA_SLOTS - 1U)];
+					     iwifi_gen1_slot_mask(&gen1->data[data])];
 		if (!slot->active)
 			return INTEL_WIFI_TX_RING_MALFORMED;
 		if (oldest == NULL || slot->deadline < oldest->deadline) {
@@ -1440,7 +1827,7 @@ iwifi_gen1_path_cookie_active(
 
 	/* Looks at every active slot. */
 	for (data = 0U; data < INTEL_WIFI_GEN1_DATA_QUEUES; data++) {
-		for (slot = 0U; slot < INTEL_WIFI_GEN1_DATA_SLOTS; slot++) {
+		for (slot = 0U; slot < gen1->data[data].slot_count; slot++) {
 			if (gen1->data_slot[data][slot].active &&
 			    gen1->data_slot[data][slot].cookie == cookie)
 				return 1;
@@ -1452,8 +1839,9 @@ iwifi_gen1_path_cookie_active(
 /*
  * Describes the frame at a TFD index of a data queue as a handle.
  *
- * The handle's index is unique over the data queues: 32 slots per queue in
- * data[] order.  Its scheduler sequence is the TFD index.
+ * The handle's index is unique over the data queues: each queue takes as many
+ * numbers as it has slots, in data[] order (queue 1 from 0, queue 4 from 32,
+ * queue 5 from 288).  Its scheduler sequence is the TFD index.
  */
 static void
 iwifi_gen1_path_handle(
@@ -1465,7 +1853,7 @@ iwifi_gen1_path_handle(
 	const struct intel_wifi_gen1_tx_slot *slot;
 	unsigned position;
 
-	position = index & (INTEL_WIFI_GEN1_DATA_SLOTS - 1U);
+	position = index & iwifi_gen1_slot_mask(&gen1->data[data]);
 	slot = &gen1->data_slot[data][position];
 	kern_memset(handle, 0, sizeof(*handle));
 	handle->connection_generation = slot->connection_generation;
@@ -1475,7 +1863,7 @@ iwifi_gen1_path_handle(
 	handle->deadline = slot->deadline;
 	handle->hardware_generation = gen1->tx_hardware_generation;
 	handle->scheduler_sequence = (uint16_t)(index & IWIFI_GEN1_TFD_INDEX_MASK);
-	handle->index = (uint8_t)((unsigned)data * INTEL_WIFI_GEN1_DATA_SLOTS + position);
+	handle->index = (uint16_t)(iwifi_gen1_data_index_base(gen1, data) + position);
 }
 
 /* Maps a result of the transmit codecs to the path's. */

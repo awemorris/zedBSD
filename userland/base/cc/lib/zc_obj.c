@@ -495,3 +495,329 @@ init_section(
 	zc_vec_init(&section->relocs, sizeof(struct zc_obj_reloc));
 	section->group = ZC_OBJ_NONE;
 }
+
+/*
+ * Fills form from the target's elf_class and big_endian.
+ */
+void
+zc_elf_form_of(
+	const struct zc_target *target,
+	struct zc_elf_form *form)
+{
+	ZC_UNUSED_PARAMETER(target);
+	ZC_UNUSED_PARAMETER(form);
+
+	ZC_STUB();
+}
+
+/*
+ * Returns the size in a file of a file header: 52 or 64.
+ */
+unsigned
+zc_elf_ehdr_size(
+	const struct zc_elf_form *form)
+{
+	ZC_UNUSED_PARAMETER(form);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Returns the size in a file of a section header: 40 or 64.
+ */
+unsigned
+zc_elf_shdr_size(
+	const struct zc_elf_form *form)
+{
+	ZC_UNUSED_PARAMETER(form);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Returns the size in a file of a program header: 32 or 56.
+ */
+unsigned
+zc_elf_phdr_size(
+	const struct zc_elf_form *form)
+{
+	ZC_UNUSED_PARAMETER(form);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Returns the size in a file of a symbol: 16 or 24.
+ */
+unsigned
+zc_elf_sym_size(
+	const struct zc_elf_form *form)
+{
+	ZC_UNUSED_PARAMETER(form);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Returns the size in a file of a relocation entry: REL 8 or 16, RELA 12 or 24.
+ */
+unsigned
+zc_elf_rel_size(
+	const struct zc_elf_form *form,
+	int with_addend)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(with_addend);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Returns the size in a file of a dynamic entry: 8 or 16.
+ */
+unsigned
+zc_elf_dyn_size(
+	const struct zc_elf_form *form)
+{
+	ZC_UNUSED_PARAMETER(form);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Reads a file header from zc_elf_ehdr_size(form) bytes; ELF32 fields are widened into the host structure.
+ */
+void
+zc_elf_get_ehdr_form(
+	const struct zc_elf_form *form,
+	const unsigned char *bytes,
+	struct zc_elf_ehdr *ehdr)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(ehdr);
+
+	ZC_STUB();
+}
+
+/*
+ * Writes a file header as zc_elf_ehdr_size(form) bytes.
+ */
+void
+zc_elf_put_ehdr_form(
+	const struct zc_elf_form *form,
+	unsigned char *bytes,
+	const struct zc_elf_ehdr *ehdr)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(ehdr);
+
+	ZC_STUB();
+}
+
+/*
+ * Reads a section header from zc_elf_shdr_size(form) bytes.
+ */
+void
+zc_elf_get_shdr_form(
+	const struct zc_elf_form *form,
+	const unsigned char *bytes,
+	struct zc_elf_shdr *shdr)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(shdr);
+
+	ZC_STUB();
+}
+
+/*
+ * Writes a section header as zc_elf_shdr_size(form) bytes.
+ */
+void
+zc_elf_put_shdr_form(
+	const struct zc_elf_form *form,
+	unsigned char *bytes,
+	const struct zc_elf_shdr *shdr)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(shdr);
+
+	ZC_STUB();
+}
+
+/*
+ * Reads a program header from zc_elf_phdr_size(form) bytes.
+ */
+void
+zc_elf_get_phdr_form(
+	const struct zc_elf_form *form,
+	const unsigned char *bytes,
+	struct zc_elf_phdr *phdr)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(phdr);
+
+	ZC_STUB();
+}
+
+/*
+ * Writes a program header as zc_elf_phdr_size(form) bytes.
+ */
+void
+zc_elf_put_phdr_form(
+	const struct zc_elf_form *form,
+	unsigned char *bytes,
+	const struct zc_elf_phdr *phdr)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(phdr);
+
+	ZC_STUB();
+}
+
+/*
+ * Reads a symbol from zc_elf_sym_size(form) bytes.
+ */
+void
+zc_elf_get_sym_form(
+	const struct zc_elf_form *form,
+	const unsigned char *bytes,
+	struct zc_elf_sym *sym)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(sym);
+
+	ZC_STUB();
+}
+
+/*
+ * Writes a symbol as zc_elf_sym_size(form) bytes.
+ */
+void
+zc_elf_put_sym_form(
+	const struct zc_elf_form *form,
+	unsigned char *bytes,
+	const struct zc_elf_sym *sym)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(sym);
+
+	ZC_STUB();
+}
+
+/*
+ * Reads a REL or RELA entry in the form into offset, symbol, type and addend.
+ *
+ * The addend is 0 for a REL entry (it lives in the section's data).
+ */
+void
+zc_elf_get_rel_form(
+	const struct zc_elf_form *form,
+	const unsigned char *bytes,
+	int with_addend,
+	struct zc_obj_reloc *reloc)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(with_addend);
+	ZC_UNUSED_PARAMETER(reloc);
+
+	ZC_STUB();
+}
+
+/*
+ * Writes a REL or RELA entry in the form; a REL entry carries no addend.
+ */
+void
+zc_elf_put_rel_form(
+	const struct zc_elf_form *form,
+	unsigned char *bytes,
+	int with_addend,
+	const struct zc_obj_reloc *reloc)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(with_addend);
+	ZC_UNUSED_PARAMETER(reloc);
+
+	ZC_STUB();
+}
+
+/*
+ * Reads a dynamic entry's tag (field 0) or value (field 1).
+ */
+uint64_t
+zc_elf_get_dyn_word(
+	const struct zc_elf_form *form,
+	const unsigned char *bytes,
+	unsigned field)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(field);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Writes a dynamic entry.
+ */
+void
+zc_elf_put_dyn(
+	const struct zc_elf_form *form,
+	unsigned char *bytes,
+	int64_t tag,
+	uint64_t value)
+{
+	ZC_UNUSED_PARAMETER(form);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(tag);
+	ZC_UNUSED_PARAMETER(value);
+
+	ZC_STUB();
+}
+
+/*
+ * Returns the width in bytes of the field a REL relocation of this machine patches, where its implicit
+ * addend is stored; 0 when the type has no field or is unknown.
+ */
+unsigned
+zc_elf_rel_field_size(
+	uint16_t machine,
+	uint32_t type)
+{
+	ZC_UNUSED_PARAMETER(machine);
+	ZC_UNUSED_PARAMETER(type);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Tells whether the addend stored in that field is sign-extended (PC-relative types): 1 or 0.
+ */
+int
+zc_elf_rel_field_signed(
+	uint16_t machine,
+	uint32_t type)
+{
+	ZC_UNUSED_PARAMETER(machine);
+	ZC_UNUSED_PARAMETER(type);
+
+	ZC_STUB();
+	return 0;
+}

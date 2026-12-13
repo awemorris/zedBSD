@@ -253,6 +253,29 @@ drv_intel_wifi_gen1_dma_queue_index(
 }
 
 /*
+ * Reports the frame slot count of a data queue (see the header for the
+ * contract).
+ */
+size_t
+drv_intel_wifi_gen1_dma_data_slot_count(
+	unsigned queue)
+{
+	int index;
+
+	/* The command queue and a queue the driver does not use have no frame slot. */
+	index = drv_intel_wifi_gen1_dma_queue_index(queue);
+	if (index < 1)
+		return 0U;
+
+	/* The queue that may aggregate has a slot for every TFD of its ring. */
+	if (queue == INTEL_WIFI_GEN1_AGGREGATE_QUEUE)
+		return INTEL_WIFI_GEN1_AGGREGATE_SLOTS;
+
+	/* Every other data queue keeps the base number. */
+	return INTEL_WIFI_GEN1_DATA_SLOTS;
+}
+
+/*
  * Allocates one zeroed coherent buffer of an exact size and alignment that
  * the device reaches with 36 address bits.
  */
@@ -305,6 +328,7 @@ iwifi_gen1_dma_rings_allocate(
 	struct intel_wifi_gen1_dma *dma)
 {
 	size_t index;
+	size_t slots;
 	int result;
 
 	/* Allocates one TFD ring for each queue the driver uses. */
@@ -343,10 +367,21 @@ iwifi_gen1_dma_rings_allocate(
 	if (result != INTEL_WIFI_TRANS_OK)
 		return result;
 
-	/* Allocates the frame slots of each data queue. */
+	/*
+	 * Allocates the frame slots of each data queue, as many as the queue
+	 * has (drv_intel_wifi_gen1_dma_data_slot_count).
+	 *
+	 * Values referenced: Linux 7.2
+	 * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+	 * (iwl_pcie_txq_alloc: a data queue keeps one entry and one first
+	 * buffer for each slot of its window).
+	 */
 	for (index = 0U; index < INTEL_WIFI_GEN1_DATA_QUEUES; index++) {
+		/* data_slots[n] belongs to the queue of tfd[n + 1]. */
+		slots = drv_intel_wifi_gen1_dma_data_slot_count(
+			iwifi_gen1_dma_queues[index + 1U]);
 		result = iwifi_gen1_dma_allocate(dma, &dma->data_slots[index],
-						 INTEL_WIFI_GEN1_DATA_SLOTS_BYTES,
+						 slots * INTEL_WIFI_GEN1_DATA_SLOT_SIZE,
 						 INTEL_WIFI_GEN1_PAGE_SIZE);
 		if (result != INTEL_WIFI_TRANS_OK)
 			return result;

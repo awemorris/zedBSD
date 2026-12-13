@@ -24,6 +24,7 @@ cg/cg_frame.c
 cg/cg_live.c
 cg/cg_main.c
 cg/cg_mir.c
+cg/cg_pair.c
 cg/cg_ra.c
 cpp.1
 cpp/pp.h
@@ -61,6 +62,7 @@ i386/i386_reloc.c
 ir/ir.h
 ir/ir_core.c
 ir/ir_interp.c
+ir/ir_lower.c
 ir/ir_opt.c
 ir/ir_parse.c
 ir/ir_print.c
@@ -97,6 +99,7 @@ lib/zc_vec.c
 ppc/p32_abi.c
 ppc/p32_reloc.c
 ppc/p64_abi.c
+ppc/p64_reloc.c
 ppc/ppc.h
 ppc/ppc_enc.c
 riscv64/rv.h
@@ -257,6 +260,8 @@ tests/unit/cg_fake.c
 tests/unit/cg_fake.h
 tests/unit/fe_testlib.c
 tests/unit/fe_testlib.h
+tests/unit/lk_fake32.c
+tests/unit/lk_fake32.h
 tests/unit/test_a64_abi.c
 tests/unit/test_a64_c17.c
 tests/unit/test_a64_emit.c
@@ -311,6 +316,7 @@ tests/unit/test_ld_x64.c
 tests/unit/test_p32_abi.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c
+tests/unit/test_p64_reloc.c
 tests/unit/test_pp_c99.c
 tests/unit/test_pp_dir.c
 tests/unit/test_pp_expr.c

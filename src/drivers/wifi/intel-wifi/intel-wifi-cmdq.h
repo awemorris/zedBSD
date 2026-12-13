@@ -59,14 +59,21 @@ enum intel_wifi_cmdq_kind {
  * report the receive session to the common layer.  SESSION_RELEASED: forget
  * the TID's session.  TX_SESSION_STEP: send the next command of a transmit
  * session's sequence (step says which), or report the session when it was
- * the last.  NONE: nothing beyond checking the status.
+ * the last.  RATETABLE_APPLIED: the rate table of the host's rate control
+ * (the older images) is in place, so data frames of the connection may be
+ * sent from it, and a held table may now be sent.  RX_SESSION_STATION: the
+ * older images' station modification that opens (step 1) or closes (step
+ * 0) the receive session of the TID is answered; report an opening to the
+ * common layer.  NONE: nothing beyond checking the status.
  */
 enum intel_wifi_cmdq_followup {
 	INTEL_WIFI_CMDQ_FOLLOWUP_NONE = 0,
 	INTEL_WIFI_CMDQ_FOLLOWUP_RATEFW_APPLIED = 1,
 	INTEL_WIFI_CMDQ_FOLLOWUP_SESSION_BOUND = 2,
 	INTEL_WIFI_CMDQ_FOLLOWUP_SESSION_RELEASED = 3,
-	INTEL_WIFI_CMDQ_FOLLOWUP_TX_SESSION_STEP = 4
+	INTEL_WIFI_CMDQ_FOLLOWUP_TX_SESSION_STEP = 4,
+	INTEL_WIFI_CMDQ_FOLLOWUP_RATETABLE_APPLIED = 5,
+	INTEL_WIFI_CMDQ_FOLLOWUP_RX_SESSION_STATION = 6
 };
 
 /*

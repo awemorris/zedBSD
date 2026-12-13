@@ -39,8 +39,11 @@ enum intel_wifi_caps_result {
  * firmware_rate_control says the firmware chooses rates and starts transmit
  * block-ack sessions itself; host_tx_blockack says the host starts them;
  * firmware_reorder says received frames carry the firmware's reorder word;
- * tx_done says the driver reports every data frame's completion once.  The
- * input is borrowed for the call only.
+ * tx_done says the driver reports every data frame's completion once.
+ * describe_he (0 or 1) asks for the HE capabilities of the 5 GHz band (and
+ * of the 2.4 GHz band, at 20 MHz) when the NVM allows 802.11ax; the driver
+ * sets it only when it sets up HE links and the regulatory domain does not
+ * forbid 802.11ax.  The input is borrowed for the call only.
  */
 struct intel_wifi_caps_input {
 	const struct intel_wifi_protocol_nvm *nvm;
@@ -49,7 +52,8 @@ struct intel_wifi_caps_input {
 	uint8_t host_tx_blockack;
 	uint8_t firmware_reorder;
 	uint8_t tx_done;
-	uint8_t reserved[2];
+	uint8_t describe_he;
+	uint8_t reserved;
 };
 
 int

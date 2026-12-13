@@ -165,14 +165,6 @@
  */
 #define RATECTL_COUNT_MAX 0x00ffffffU
 
-/*
- * The flag the controller's reserved byte holds: the link allows
- * space-time block coding on single-stream steps of a two-chain table.
- * The controller has no named field for it; a named field is to replace
- * this use of the reserved byte.
- */
-#define RATECTL_FLAG_STBC 0x01U
-
 /* The chains of the radio the rate control uses: bits 0 and 1. */
 #define RATECTL_CHAINS_MASK 0x03U
 
@@ -424,13 +416,11 @@ drv_intel_wifi_ratectl_init(
 
 	/*
 	 * Remembers whether the link allows STBC on single-stream steps of a
-	 * two-chain table.  The controller has no field for it yet, so the bit
-	 * lives in the reserved byte (RATECTL_FLAG_STBC) until a named field
-	 * replaces it.
+	 * two-chain table.
 	 */
 	chain_count = ratectl_chain_count(chains);
 	if ((link->flags & WLAN_LINK_TX_STBC) != 0U && chain_count == 2U)
-		ratectl->reserved = RATECTL_FLAG_STBC;
+		ratectl->stbc_allowed = 1U;
 
 	/*
 	 * Builds every candidate, the widths above 20 MHz behind the 20 MHz
@@ -2158,12 +2148,8 @@ ratectl_table_fill(
 	table->single_antennas = INTEL_WIFI_RATE_ANTENNA_A;
 	table->dual_antennas = INTEL_WIFI_RATE_ANTENNA_A | INTEL_WIFI_RATE_ANTENNA_B;
 
-	/*
-	 * Allows STBC on the single-stream steps when the link does; the
-	 * allowance is the RATECTL_FLAG_STBC bit of the reserved byte, which
-	 * init sets.
-	 */
-	if ((ratectl->reserved & RATECTL_FLAG_STBC) != 0U)
+	/* Allows STBC on the single-stream steps when the link does. */
+	if (ratectl->stbc_allowed != 0U)
 		table->single_stbc = 1U;
 
 	/* Succeeded: the table holds the current rates. */

@@ -329,11 +329,12 @@ as their bring-up is not finished.
   their answers are matched by ring slot as they arrive, in the poll or
   during a waited command, and an answer missing after one second resets
   the firmware epoch like a waited command's timeout.
-- **Transmit watchdog.**  On the AX211 a frame's deadline from the WLAN
-  layer only bounds its acceptance; a ring is reset when its head has not
-  been retired for 2.5 s since that ring last advanced (a retired frame, or
-  a frame queued on an empty ring), so a deep queue at a low rate is not
-  taken for a stuck one.  The 8265 keeps a deadline per frame.
+- **Transmit watchdog.**  On the AX211 and the 8265 a frame's deadline from
+  the WLAN layer only bounds its acceptance; a ring is reset when its head
+  has not been retired for 2.5 s since that ring last advanced (a retired
+  frame, or a frame queued on an empty ring), so a deep queue at a low rate
+  is not taken for a stuck one.  The 8265's two data queues (4 and 5) are
+  watched as one, by a single time of last progress.
 - **Transmit rings (AX211).**  Management frames, EAPOL and data that is
   not QoS data go on the ring of TID 15.  A QoS link adds, at the end of the
   association stage, a second ring for the QoS data of TID 0 (allocated with
@@ -356,12 +357,19 @@ as their bring-up is not finished.
   holds at most 255 frames, so the driver never writes a descriptor the
   firmware has not released, and a free descriptor points at a one-buffer
   invalid command instead of being left empty or stale.
+  Every frame's completion is reported to the WLAN layer exactly once (TX
+  response, block-ack notice or watchdog) or left to the end of the
+  connection when a queue or the connection goes away, so the AX211
+  registers `WLAN_RADIO_CAP_TX_DONE` and its network device has
+  `NET_DEVICE_CAP_TX_DONE`.  When a connection ends the driver logs what it
+  carried (`intel-wifi: wlan0 tx accepted= completed= dropped=`, the
+  block-ack notices, the receive sessions and releases).
 - **Transmit rate.**  The firmware API selection (`intel-wifi-fwapi`)
   records who picks the rate: the AX211 image chooses it itself
   (`intel-wifi-ratefw`), the 8265, 9260 and 9560 images leave it to the
-  host (a rate table, not yet driven).  After each association the AX211
-  is told what the agreed link allows (amendment, streams, MCS sets,
-  coding; `intel-wifi-caps` describes the radio, below) at 20 MHz, and the
+  host (a rate table, driven on the 8265 as described below).  After each
+  association the AX211 is told what the agreed link allows (amendment,
+  streams, MCS sets, coding; `intel-wifi-caps` describes the radio, below) at 20 MHz, and the
   link's full width once the keys are set; without a link, the access
   point's legacy rates of the band (from the Supported Rates elements of
   the scan, without CCK on 5 GHz) at 20 MHz.  Once the firmware accepts the
@@ -369,11 +377,29 @@ as their bring-up is not finished.
   management and EAPOL frames, and data before that answer, keep the basic
   rate.  The firmware's rate changes are logged (`intel-wifi: firmware
   rate`, at most once a second, not for a change of antenna alone).
+  On the 8265 the host chooses the rate (`intel-wifi-ratectl`).  After the
+  association stage the driver starts a rate control for the connection
+  (the agreed link's rates at 20 MHz, or the access point's legacy rates of
+  the band without a link) and sends its table of sixteen steps for the
+  access point's station without waiting for the answer; the connection's
+  data frames keep the basic rate until the firmware accepts the table, and
+  then go from the station's table.  The link's full width (up to 80 MHz) is
+  added once the keys are active.  Every transmit response of data queue 4
+  that names the current table's colour is counted (the rate it started at,
+  the retries, the outcome); a response of an older table or of a frame that
+  did not go from the table is not.  Each poll advances the rate control,
+  which sends a new table (with the next colour) when its best rates change.
+  One table awaits its answer at a time: a newer one is held in the command
+  table and replaces an older held one, and a table that finds no room is
+  sent again by the next poll.  The best rate is logged when it changes
+  (`intel-wifi: wlan0 ratectl best=`, at most once a second).  The rate
+  control ends with the connection or the firmware epoch.
 - **HT and VHT (AX211).**  When the interface opens, the AX211 registers
   WMM, HT on both bands and VHT on 5 GHz (160 MHz, two streams as the NVM
-  allows, no beamformee, smallest A-MSDU) with the WLAN layer; receive
-  block-ack sessions are not offered yet, so the WLAN layer declines the
-  access point's.  The link the association agrees is narrowed until every
+  allows, no beamformee, smallest A-MSDU) with the WLAN layer, and receive
+  block-ack sessions with the firmware's reordering when the image lists
+  the session command at the layout the driver encodes (`intel-wifi-fwapi`).
+  The link the association agrees is narrowed until every
   20 MHz channel it covers allows its width in the regulatory channel
   words (the country answer's under the firmware's regulatory domain, else
   the NVM's) and the regulatory domain allows that width at all, and
@@ -383,12 +409,48 @@ as their bring-up is not finished.
   the association stage then widens the channel context, sets
   the link's QoS, EDCA and HT protection and the station's MIMO and
   A-MPDU limits, and adds the data queue.
+- **HE (AX211).**  The AX211 also registers HE capabilities, a limited
+  set (5 GHz at 40, 80 and 160 MHz, two streams, HE-MCS 0 to 11, LDPC,
+  STBC, a nominal packet padding of 16 us; no beamformee, no DCM, no
+  OFDMA options and no HT-control field; 2.4 GHz at 20 MHz), when the NVM
+  allows 802.11ax and the country answer's capability word does not
+  forbid it (bit 10 of the layout the driver decodes; a word that does
+  not apply forbids nothing).  The registration line ends with `he=1` or
+  `he=0`.  Only the unified AX211 image describes HE; the 8265 never
+  does.  When the access point's association response agrees an HE link,
+  the driver narrows it with the VHT rules (so HE160 needs the radio,
+  the access point and the regulatory domain to allow 160 MHz), logs
+  `link mode=HE`, and gives the association stage the access point's BSS
+  colour and whether the colour is disabled; the station's packet
+  extension is always 16 us.  An HT or VHT link carries none of these, so
+  its association commands are unchanged.  The firmware's rate lines name
+  `he` and its HE-MCS.
+- **Receive aggregation (AX211).**  When the access point asks for a
+  receive block-ack session (window up to 64), the driver opens it in the
+  firmware without waiting (the answer names the firmware's session number,
+  which is tied to the TID and reported to the WLAN layer, which then
+  accepts the ADDBA request).  Each received frame of the session carries
+  the firmware's reorder word, which the driver hands on as the next
+  sequence number the firmware expects; the WLAN layer holds and releases
+  the frames by it.  The firmware's own timeout and a block-ack request of
+  the access point arrive as release notifications, which the driver turns
+  into `wlan_station_report_rx_release`.  The association's rollback
+  closes every session before the keys and the station go.  A-MSDU inside
+  a session is declined.
 - **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
-  data goes at HT or VHT rates with transmit aggregation, but received
-  aggregates are not taken (no receive session) and HE is not used; on
-  the 8265 every frame is sent at the lowest basic rate of the band
-  (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz) with no rate control,
-  so its throughput is low.  The 6 GHz band is not used.  On the
+  data goes at HT, VHT or HE rates with aggregation both ways.  The 8265
+  registers its capabilities and connects with HT and VHT links (up to
+  80 MHz, narrowed to the regulatory width) and sends its data at the rates
+  its host rate control chooses; management frames, EAPOL and data before
+  the firmware accepts the first table go at the lowest basic rate of the
+  band (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz).  On a QoS link
+  the 8265 sends the QoS data of TID 0 on data queue 4, set up as an
+  aggregation queue at the end of the association stage, and the driver (its transport), not the WLAN layer,
+  numbers that queue's QoS data for the whole connection (the exception
+  that `wlan.h` allows a first-generation Intel scheduler); EAPOL,
+  management frames and QoS Null go on queue 5.  Receive block-ack
+  sessions and transmit completion reports are not offered yet.  The 6 GHz
+  band is not used.  On the
   8265 a scan can miss a 2.4 GHz network that other systems see: the
   firmware does not pass its beacons up, and the cause is not known.
 - **High-throughput paths of the WLAN layer.**  The common WLAN layer can
@@ -1001,7 +1063,7 @@ Each step is checked on its own. The last part of this section lists what each s
 - Software GSO is dropped. Each segment already has its own packet, the route is cached (`tcp_route_cached`), and the headers of each frame are built anyway, so a software split before the driver saves nothing.
 
 **TCP Small Queues (built).** Off by default; the boot token `tcp.tsq=on` turns it on (`kernel-boot-parameters.md`, section 12), and without it a segment is handed to a device uncounted, as through a device without completions. A connection keeps no more than about a millisecond of its data in a device's queue, so a fast sender does not fill the transmit ring (on a 1 Gbit/s Intel controller, a bulk send was refused tens of thousands of times per 256 MiB before), and what it holds back waits in TCP, where it costs nothing, instead of being built, refused and rewound (`tcp_mark_sent_locked`'s effects are not undone by a refusal). Linux 7.2's TSQ is the model.
-- What counts. Only a device that gives back every packet its transmit accepted, through `net_device_tx_done`, once it no longer reads it (`NET_DEVICE_CAP_TX_DONE`): `intel-gbe`, `rtl8168` and `usb-rtl815x` now. Through any other device nothing is counted or held.
+- What counts. Only a device that gives back every packet its transmit accepted, through `net_device_tx_done`, once it no longer reads it (`NET_DEVICE_CAP_TX_DONE`): `intel-gbe`, `rtl8168`, `usb-rtl815x` and `intel-wifi` on the AX211 (through the WLAN layer, which holds each data packet until the driver reports it) now. Through any other device nothing is counted or held.
   - `tcp_output_segment` counts every segment with payload (first sendings, resends, probes; not pure acknowledgements, as Linux does not) against the connection's `tsq_state` before it hands the segment over: the packet carries `tx_done` = `tcp_tsq_done`, `tx_owner` = the connection and `tx_bytes` (its TCP header and payload, a TSO packet's fragments included).
   - The bytes come back once, at the first of `net_device_tx_done`, `packet_buf_tx_done` and the packet's last free. `tcp_output_segment` keeps a reference across the hand-over, so a refusal anywhere on the way (route, neighbour, device) gives the bytes back at once.
   - `usb-rtl815x` gives a packet back once it is copied into a transfer's block, as Linux's `r8152` frees each buffer in `r8152_tx_agg_fill`; the four transfers are the device's own queue.
