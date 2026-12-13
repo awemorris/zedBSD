@@ -38,7 +38,7 @@ static const char *const zc_x86_64_runtime[] = {
  * thread-local address function of the general-dynamic access model.
  *
  * Values referenced: the function names of the tree's src/libc/compiler-runtime128.c;
- * [TLS] section 3 (__tls_get_addr).
+ * [RVPSABI] "Thread Local Storage" (the call of __tls_get_addr in the general-dynamic sequence).
  */
 static const char *const zc_binary128_runtime[] = {
 	"memcpy",
