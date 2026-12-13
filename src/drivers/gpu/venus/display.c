@@ -184,7 +184,8 @@ const struct drv_gpu_display_ops drv_venus_display_operations = {
 	NULL, 0,
 	NULL, NULL,
 	NULL,
-	display_edid
+	display_edid,
+	NULL
 };
 
 /* Native sharing is supported only within this Venus controller's resource namespace. */

@@ -41,10 +41,11 @@ static struct mutex graphics_lock __attribute__((section(".vfs_bss")));
 static int graphics_lock_ready __attribute__((section(".vfs_bss")));
 
 /*
- * Whether the console has left the display for good: every open and request
- * is refused from now on.  Written under graphics_lock, or before the lock
- * exists (the boot, with no open yet); not in .vfs_bss, since it may be set
- * before the device is registered.
+ * Whether the console has left the display: every open and request is
+ * refused from now on, for the rest of the boot (the console may come back
+ * to draw its text, but /dev/graphics does not).  Written under
+ * graphics_lock, or before the lock exists (the boot, with no open yet);
+ * not in .vfs_bss, since it may be set before the device is registered.
  */
 static int graphics_ended;
 
@@ -128,7 +129,7 @@ drv_graphics_device_restore_text(
 }
 
 /*
- * Ends /dev/graphics for good once the console has left the display: a
+ * Ends /dev/graphics once the console has left the display: a
  * graphics mode entered is dropped without writing the hardware, every
  * open and request is refused from now on, and the backend removes its
  * mappings.  Returns what the backend returns.  Thread context, no lock
@@ -166,6 +167,44 @@ drv_pcat_graphics_end(
 		return error;
 
 	/* Succeeded: nothing the backend mapped is left in the ranges. */
+	return 0;
+}
+
+/*
+ * Maps the boot framebuffer again for the text console once the display
+ * core brought it back.  /dev/graphics stays ended: only the console's
+ * mapping returns.  Takes the graphics lock when /dev/graphics has one.
+ * Returns what the backend returns.  Thread context.
+ */
+int
+drv_pcat_graphics_restart(
+	const struct kern_boot_framebuffer *surface,
+	volatile uint32_t **pixels)
+{
+	int error;
+
+	/* Before the device is registered there is no lock and no open. */
+	if (!graphics_lock_ready) {
+		error = drv_pcat_graphics_backend_restart(surface, pixels);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the backend maps the boot framebuffer again. */
+		return 0;
+	}
+
+	mutex_lock(&graphics_lock);
+
+	/* The backend maps the framebuffer under the lock that guards its state. */
+	error = drv_pcat_graphics_backend_restart(surface, pixels);
+
+	mutex_unlock(&graphics_lock);
+
+	/* Reports why the framebuffer was not mapped again. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the backend maps the boot framebuffer again. */
 	return 0;
 }
 

@@ -73,14 +73,28 @@ void drv_pcat_graphics_framebuffer_moved(
 	uint64_t length);
 
 struct kern_text_range;
+struct kern_boot_framebuffer;
 
 /*
- * Ends the console's use of the display for good: /dev/graphics refuses
- * every request from now on and the backend removes its mappings
+ * Ends the console's use of the display: /dev/graphics refuses every
+ * request until the end of the boot and the backend removes its mappings
  * (drv_pcat_graphics_end, in pcat-graphics.c); the backend's own part,
  * under the graphics lock (drv_pcat_graphics_backend_end).
  */
 int drv_pcat_graphics_end(const struct kern_text_range *ranges, unsigned count);
 int drv_pcat_graphics_backend_end(const struct kern_text_range *ranges, unsigned count);
+
+/*
+ * Maps the boot framebuffer again for the text console after the display
+ * core gave it back (drv_pcat_graphics_restart, in pcat-graphics.c, under
+ * the graphics lock; the backend's own part is
+ * drv_pcat_graphics_backend_restart).  Only the console's mapping comes
+ * back: /dev/graphics stays refused.  Returns 0 with the new mapping in
+ * *pixels, ENOTSUP when the backend has no linear framebuffer, ESTALE when
+ * surface is not the screen the console drew on, EINVAL when the backend
+ * has not ended, or the error of the mapping.
+ */
+int drv_pcat_graphics_restart(const struct kern_boot_framebuffer *surface, volatile uint32_t **pixels);
+int drv_pcat_graphics_backend_restart(const struct kern_boot_framebuffer *surface, volatile uint32_t **pixels);
 
 #endif

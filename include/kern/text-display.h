@@ -25,6 +25,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <kern/platform.h>
 
 struct spinlock;
 struct wait_queue;
@@ -140,12 +141,12 @@ struct kern_text_ops {
 
 	/*
 	 * Optionally shows a console that has been kept off the screen (a quiet
-	 * boot, ws035-p097): the screen is cleared and the retained text drawn.
+	 * boot): the screen is cleared and the retained text drawn.
 	 */
 	void (*reveal)(void);
 
 	/*
-	 * Optionally shows the console for a fatal stop (BUG-158): like reveal,
+	 * Optionally shows the console for a fatal stop: like reveal,
 	 * but also over a graphics mode that suspended the text, and without
 	 * waiting on a lock this CPU may already hold.  Interrupts are disabled.
 	 */
@@ -160,7 +161,7 @@ struct kern_text_ops {
 	void (*progress)(int end);
 
 	/*
-	 * Optionally ends the console's use of the display for good.  After it
+	 * Optionally ends the console's use of the display.  After it
 	 * returns 0 or EBUSY nothing of the console (its text, a quiet boot's
 	 * splash, a graphics mode the board's /dev/graphics entered, the
 	 * reveal of a fatal stop, the hardware layer's early console) draws
@@ -174,9 +175,30 @@ struct kern_text_ops {
 	 * removal that failed for a mapping in the ranges; or ENOTSUP, changing
 	 * nothing, when the board cannot stop drawing.  A later call returns
 	 * the first result, judged again against its own ranges.  Called in
-	 * thread context with no lock held; it may sleep.
+	 * thread context with none of the board's own locks held; it may
+	 * sleep.  The kernel may hold the display core's console mutex and the
+	 * text layer's own mutex across the call.
 	 */
 	int (*end)(const struct kern_text_range *ranges, unsigned count);
+
+	/*
+	 * Optionally draws on the display again after end() returned, on the
+	 * surface surface (the screen a display driver reports as the one it
+	 * scans out now).  It acts only when the face the console drew on
+	 * before it left (kern_text_surface_same()) is that surface: it maps
+	 * the surface again, makes all of it black, draws the cells and the
+	 * cursor it kept (a quiet console only the black), and draws on it
+	 * from then on.  A console that has not left changes nothing and
+	 * returns 0.
+	 *
+	 * Returns 0; ENOTSUP, changing nothing, when this board's surface
+	 * cannot come back; ESTALE, changing nothing, when the surface is not
+	 * the face the console left; or the error of a mapping that failed
+	 * (the console stays off the display).  Called in thread context with
+	 * the display core's console mutex and the text layer's mutex held and
+	 * none of the board's own locks; it may sleep.
+	 */
+	int (*restart)(const struct kern_boot_framebuffer *surface);
 };
 
 /*
@@ -205,7 +227,7 @@ void kern_text_suspend(void);
 void kern_text_resume(void);
 
 /*
- * The quiet console (ws035-p097): reveal shows it and makes the log loud;
+ * The quiet console: reveal shows it and makes the log loud;
  * kernel_putc is the kernel's own character path (the HAL's lines, a fatal
  * error), which goes to the log while the console is quiet.
  */
@@ -228,11 +250,42 @@ void kern_text_progress_end(void);
 extern void (*kernel_putc)(int c);
 
 /*
+ * Tells whether two descriptions of a screen are the same screen: the
+ * same processor physical address, width, height, pitch and pixel format.
+ * The size is not compared, because a driver may count only the bytes of
+ * the rows that show.
+ */
+static inline int
+kern_text_surface_same(
+	const struct kern_boot_framebuffer *first,
+	const struct kern_boot_framebuffer *second)
+{
+	/* The processor address the screen is at. */
+	if (first->physical_base != second->physical_base)
+		return 0;
+
+	/* The visible size in pixels. */
+	if (first->width != second->width)
+		return 0;
+	if (first->height != second->height)
+		return 0;
+
+	/* How the rows lie and what a pixel is. */
+	if (first->pitch != second->pitch)
+		return 0;
+	if (first->format != second->format)
+		return 0;
+
+	/* The same screen. */
+	return 1;
+}
+
+/*
  * Ends the console's use of the display for good, for a display driver
- * that flipped its first image to the display or is about to give the
- * memory behind ranges (the processor physical ranges the driver's device
- * decodes, count of them; count 0, with ranges NULL, gives none) to
- * others.  The console stops drawing on the display whether or not it
+ * that is about to give the memory behind ranges (the processor physical
+ * ranges the driver's device decodes, count of them; count 0, with ranges
+ * NULL, gives none) to others and will not give it back for the rest of
+ * the boot.  The console stops drawing on the display whether or not it
  * lies in the ranges; its serial output goes on.
  *
  * Returns 0 once nothing of the console draws on the display and nothing
@@ -241,10 +294,52 @@ extern void (*kernel_putc)(int c);
  * remove lies in the ranges; ENOTSUP, changing nothing, when no console is
  * published or the board's console cannot stop; EINVAL, changing nothing,
  * for an oversized list or an empty or wrapping range; or the error of a
- * removal that failed for a mapping in the ranges.  The caller holds no
- * lock; the call may sleep.  There is no way back.
+ * removal that failed for a mapping in the ranges.  The caller holds none
+ * of the display driver's locks; the call may sleep.  After it was
+ * called, kern_text_restart() refuses, so the console never draws on the
+ * display again.
  */
 int kern_text_end(const struct kern_text_range *ranges, unsigned count);
+
+/*
+ * Moves the console off the display like kern_text_end(), except that the
+ * display core may bring it back with kern_text_restart().  Only the
+ * display core calls it, for a display a client took; the arguments and
+ * the results are those of kern_text_end().
+ */
+int kern_text_leave(const struct kern_text_range *ranges, unsigned count);
+
+/*
+ * Draws the console on the display again, on surface (the screen the
+ * display drivers agreed is the one now shown, see kern_text_ops.restart).
+ *
+ * Returns 0 once the console draws on it, or at once when it never left;
+ * ENOTSUP, changing nothing, when no console is published, the board's
+ * console has no restart, or kern_text_end() was called (that call is for
+ * good); EINVAL for a missing surface; ESTALE when surface is not the face
+ * the console left; or the error of a mapping that failed.  Only the
+ * display core calls it.  Thread context; it may sleep.
+ */
+int kern_text_restart(const struct kern_boot_framebuffer *surface);
+
+/*
+ * Registers the display core's function that gives the display back to the
+ * console when no client holds it, and asks it to (kern_text_return()).
+ * Only the first registration counts.
+ *
+ * The function returns 0 when the console draws on the display afterwards
+ * and an error number when it does not.  It is called in thread context
+ * with no lock held.
+ */
+void kern_text_set_return(int (*give_back)(void));
+
+/*
+ * Asks the display core to give the display back to the console now.
+ *
+ * Returns what the registered function returns, or ENOTSUP when none is
+ * registered.  Thread context, no lock held.
+ */
+int kern_text_return(void);
 
 /* Renders or queries an optional retained-cell snapshot, without reading display memory. */
 int kern_text_snapshot(struct kern_text_snapshot *snapshot);

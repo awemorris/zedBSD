@@ -83,6 +83,38 @@
 #define P64_DISP_MAX			32767
 
 /*
+ * The bytes at the bottom of every frame that has one: the back chain, the
+ * condition register save, the link register save and the TOC save of the
+ * frame the callee builds below.
+ */
+#define P64_HEADER_BYTES		32
+
+/*
+ * Where a function that calls another saves the link register: in the
+ * header of its caller's frame.
+ */
+#define P64_LR_SAVE_OFFSET		16
+
+/*
+ * The most callee-saved registers a function saves: r14 to r31 and f14 to f31.
+ */
+#define P64_SAVED_LIMIT			36U
+
+/*
+ * The largest frame the prologue builds with one store-with-update: a
+ * multiple of 16 that the signed 16-bit displacement reaches.  A larger frame
+ * is made with the size in a register.
+ */
+#define P64_FRAME_SMALL			32752U
+
+/*
+ * The largest frame size and displacement the frame layout supports: the
+ * size is built from a high and a low half of 16 bits, and a displacement
+ * from a high half added to the base and a low half.
+ */
+#define P64_FRAME_LIMIT			0x70000000UL
+
+/*
  * A place in memory: a register or a frame slot, and a displacement from it.
  */
 struct p64_place {
@@ -101,6 +133,21 @@ struct p64_state {
 	int32_t temp_slot;			/* eight bytes a value passes through between a general and a floating register, or -1 */
 	unsigned first_variable_doubleword;	/* variadic function: the doubleword of the parameter save area where the unnamed arguments start */
 	const struct ir_inst *current_inst;	/* the instruction being lowered, for diagnostics */
+};
+
+/*
+ * What the frame layout of one function works out before it changes anything:
+ * the registers it saves, how much it holds below and above the slots, and
+ * how its slots are addressed.
+ */
+struct p64_frame {
+	cg_reg saved[P64_SAVED_LIMIT];		/* the callee-saved registers to save, general ones first, each in register order */
+	unsigned saved_count;
+	int has_calls;				/* the function calls another, so it saves the link register */
+	int uses_frame_pointer;			/* r1 moves (dynamic allocation), so slots are addressed from r31 */
+	uint64_t outgoing;			/* the bytes at the bottom: the header and the largest parameter save area of a call */
+	uint64_t size;				/* the bytes the prologue takes from r1, a multiple of 16, or 0 when there is no frame */
+	cg_reg base;				/* the register the slots are addressed from */
 };
 
 /*
@@ -211,6 +258,15 @@ static void p64_lower_stackrestore(struct ppc_isel *isel, const struct ir_inst *
 static void p64_lower_vastart(struct ppc_isel *isel, const struct ir_inst *inst);
 static void p64_lower_vaarg(struct ppc_isel *isel, const struct ir_inst *inst);
 static void p64_lower_vacopy(struct ppc_isel *isel, const struct ir_inst *inst);
+static void p64_frame_scan(const struct cg_func *func, struct p64_frame *frame, uint64_t *area_need, int *has_slots);
+static void p64_frame_note_register(uint64_t *named, cg_reg reg);
+static void p64_frame_fix_displacements(struct cg_func *func);
+static uint32_t p64_frame_put(struct cg_block *block, uint32_t position, uint32_t opcode, struct cg_operand first, struct cg_operand second, struct cg_operand third);
+static uint32_t p64_frame_put_save(struct cg_block *block, uint32_t position, cg_reg reg, cg_reg base, int64_t disp, int is_load);
+static void p64_frame_insert_prologue(struct cg_func *func, const struct p64_frame *frame);
+static uint32_t p64_frame_insert_epilogue(struct cg_block *block, uint32_t position, const struct p64_frame *frame);
+static int64_t p64_displacement_high(int64_t displacement);
+static int p64_displacement_fits(int64_t displacement);
 
 /*
  * The code generator of the 64-bit PowerPC.
@@ -515,6 +571,9 @@ p64_isel_address(
 
 /*
  * Appends the load or store of a physical register from or to a spill slot.
+ *
+ * A floating-point register is spilled as a double, whatever the value in it
+ * was made from, so a single survives unchanged.
  */
 void
 p64_spill_code(
@@ -525,26 +584,147 @@ p64_spill_code(
 	int32_t slot,
 	int is_load)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(insts);
-	ZC_UNUSED_PARAMETER(reg);
-	ZC_UNUSED_PARAMETER(reg_class);
-	ZC_UNUSED_PARAMETER(slot);
-	ZC_UNUSED_PARAMETER(is_load);
+	struct cg_inst *inst;
+	uint32_t load_opcode;
+	uint32_t store_opcode;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(func);
+
+	/* The two classes differ only in the instruction that moves the register. */
+	load_opcode = PPC_LOAD;
+	store_opcode = PPC_STORE;
+	if (reg_class == PPC_CLASS_FPR) {
+		load_opcode = PPC_LFD;
+		store_opcode = PPC_STFD;
+	}
+
+	/* A load reads the slot into the register; a store writes the register to the slot. */
+	inst = zc_vec_push(insts);
+	memset(inst, 0, sizeof(*inst));
+	inst->operand_count = 2;
+	if (is_load) {
+		inst->opcode = load_opcode;
+		inst->op[0] = cg_opd_reg(reg, 8);
+		inst->op[1] = cg_opd_slot((uint32_t)slot, 0, 8);
+	} else {
+		inst->opcode = store_opcode;
+		inst->op[0] = cg_opd_slot((uint32_t)slot, 0, 8);
+		inst->op[1] = cg_opd_reg(reg, 8);
+	}
 }
 
 /*
  * Lays out the frame of an allocated function: slots, saves, prologue and epilogues.
+ *
+ * From the stack pointer upward: the header and the largest parameter save
+ * area of a call (the outgoing area), the callee-saved registers the function
+ * uses, then the slots.  The frame is a multiple of 16 bytes.  Above it, in the
+ * caller's frame, are the link register save word and the parameter save
+ * area the caller gave this function, which the slot of size zero stands for.
+ *
+ * A function that calls nothing, saves nothing and has no slot has no frame.
+ * A function that moves r1 for a dynamic allocation addresses its slots from
+ * r31, set to r1 after the prologue, and gives the frame back by adding its
+ * size to r31 (the back chain of the old frame may have been overwritten by the
+ * allocation).  A frame too large for one store-with-update is made with the
+ * size in a register.
+ *
+ * Values referenced: [ELFV2] 2.2.2 "The Stack Frame" (the back chain at the stack pointer,
+ * the link register save word at 16 of the caller's frame, the parameter save
+ * area at 32 of the caller's frame, a frame size that is a multiple of 16) and 2.3.3.1
+ * "Prologue and Epilogue".
  */
 void
 p64_finish_frame(
 	struct cg_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	struct p64_frame frame;
+	struct cg_block *block;
+	struct cg_inst *inst;
+	struct cg_slot *slot;
+	uint64_t area_need;
+	uint64_t slots_end;
+	uint32_t block_number;
+	uint32_t inst_number;
+	uint32_t slot_number;
+	unsigned max_align;
+	int has_slots;
+	int frame_needed;
 
-	ZC_STUB();
+	/* Finds the registers to save and what the calls and the slots need. */
+	memset(&frame, 0, sizeof(frame));
+	p64_frame_scan(func, &frame, &area_need, &has_slots);
+
+	/* A function with nothing to keep in memory and no call needs no frame. */
+	frame_needed = 0;
+	if (frame.has_calls || frame.saved_count != 0 || has_slots || frame.uses_frame_pointer)
+		frame_needed = 1;
+
+	/* Sizes the frame: the outgoing area, then the saves, then the slots, rounded up to 16 bytes. */
+	frame.base = PPC_R1;
+	if (frame.uses_frame_pointer)
+		frame.base = PPC_R31;
+
+	frame.outgoing = 0;
+	frame.size = 0;
+	if (frame_needed) {
+		frame.outgoing = cg_align_up(P64_HEADER_BYTES + area_need, 16);
+		slots_end = cg_frame_assign(func, frame.outgoing + (uint64_t)frame.saved_count * 8, &max_align);
+		if (max_align > 16)
+			zc_internal_error(__FILE__, __LINE__, "slot aligned more than the stack");
+
+		frame.size = cg_align_up(slots_end, 16);
+		if (frame.size > P64_FRAME_LIMIT)
+			zc_internal_error(__FILE__, __LINE__, "frame too large");
+	}
+
+	/* The slot of size zero stands for the start of the parameter save area the caller made, above the frame and the header. */
+	for (slot_number = 0;
+	     slot_number < cg_slot_count(func);
+	     slot_number++) {
+		slot = cg_slot_at(func, slot_number);
+		if (slot->size == 0)
+			slot->offset = (int64_t)(frame.size + P64_HEADER_BYTES);
+	}
+
+	/* Names every slot by its base register and a displacement. */
+	cg_frame_resolve_slots(func, frame.base, 0);
+
+	/* A dynamic allocation starts above the outgoing area: the text output adds its size to r1. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode == PPC_ALLOCA_ADDR && inst->operand_count == 1) {
+				inst->operand_count = 2;
+				inst->op[1] = cg_opd_imm((int64_t)frame.outgoing, 8);
+			}
+		}
+	}
+
+	/* Adds the epilogues first, so that the prologue's insertion at the top of block 0 cannot move the returns they look for. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		inst_number = 0;
+		while (inst_number < cg_inst_count(block)) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode == PPC_BLR)
+				inst_number = p64_frame_insert_epilogue(block, inst_number, &frame);
+
+			inst_number++;
+		}
+	}
+
+	p64_frame_insert_prologue(func, &frame);
+
+	/* Rewrites the accesses whose displacement an instruction cannot hold, the prologue and the epilogues included. */
+	p64_frame_fix_displacements(func);
 }
 
 /* Returns the state of the 64-bit lowering that holds this isel. */
@@ -2463,4 +2643,505 @@ p64_lower_vacopy(
 	pointer = p64_new_gpr(isel);
 	p64_emit2(isel, PPC_LOAD, p64_reg(pointer, 8), p64_memory(isel, &source, 0, 8));
 	p64_emit2(isel, PPC_STORE, p64_memory(isel, &dest, 0, 8), p64_reg(pointer, 8));
+}
+
+/*
+ * Reads the allocated function to find what its frame must hold.
+ *
+ * It finds the registers to save (the callee-saved ones the allocation used, the ones
+ * an instruction names, r31 when r1 moves, and f31 when the function spills
+ * since f31 is a spill scratch register), whether the function calls, how
+ * large a parameter save area its calls need, and whether it has any slot.
+ *
+ * A call that has arguments reserves at least the eight doublewords the
+ * registers are the home of, and its packed operand carries the size the
+ * layout gave from bit 8 up.
+ */
+static void
+p64_frame_scan(
+	const struct cg_func *func,
+	struct p64_frame *frame,
+	uint64_t *area_need,
+	int *has_slots)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	const struct cg_slot *slot;
+	uint64_t named;
+	uint64_t mask;
+	uint64_t packed;
+	uint64_t save_area;
+	uint32_t block_number;
+	uint32_t inst_number;
+	uint32_t slot_number;
+	unsigned position;
+	unsigned reg;
+	int alloca_seen;
+
+	/* Looks at every instruction: calls and the registers it names. */
+	named = 0;
+	save_area = 0;
+	alloca_seen = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+
+			/* A call: its parameter save area is the size in its packed operand, and eight doublewords at least when it has arguments. */
+			if (inst->opcode == PPC_BL || inst->opcode == PPC_BCTRL) {
+				if (inst->opcode == PPC_BL)
+					packed = (uint64_t)inst->op[1].u.imm;
+				else
+					packed = (uint64_t)inst->op[0].u.imm;
+
+				frame->has_calls = 1;
+				if ((packed & 0xFFU) != 0 && (packed >> 8) < 64)
+					packed = ((packed & 0xFFU) | ((uint64_t)64 << 8));
+
+				if ((packed >> 8) > save_area)
+					save_area = packed >> 8;
+			}
+
+			if (inst->opcode == PPC_ALLOCA_ADDR)
+				alloca_seen = 1;
+
+			/* A register an instruction names is in use even when the allocation did not record it. */
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				if (inst->op[position].kind == CG_OPD_REG) {
+					p64_frame_note_register(&named, inst->op[position].u.reg);
+				} else if (inst->op[position].kind == CG_OPD_MEM) {
+					p64_frame_note_register(&named, inst->op[position].u.mem.base);
+					p64_frame_note_register(&named, inst->op[position].u.mem.index);
+				}
+			}
+		}
+	}
+
+	/* The function's own flag for a call, which the lowering sets. */
+	if (func->has_calls)
+		frame->has_calls = 1;
+
+	/* Whether there is any slot with a place in the frame, and a spill slot, which means f31 is used. */
+	*has_slots = 0;
+	mask = func->used_callee_saved | named;
+	for (slot_number = 0;
+	     slot_number < cg_slot_count(func);
+	     slot_number++) {
+		slot = cg_slot_at(func, slot_number);
+		if (slot->size != 0)
+			*has_slots = 1;
+
+		if (slot->is_spill)
+			mask |= (uint64_t)1 << PPC_F31;
+	}
+
+	/* r1 moves in a function with a dynamic allocation, so r31 keeps the frame base. */
+	if (func->needs_frame_pointer || alloca_seen) {
+		frame->uses_frame_pointer = 1;
+		mask |= (uint64_t)1 << PPC_R31;
+	}
+
+	/* Only the callee-saved registers are saved, general ones first. */
+	mask &= PPC_GPR_CALLEE_SAVED | PPC_FPR_CALLEE_SAVED;
+	frame->saved_count = 0;
+	for (reg = PPC_R14;
+	     reg <= PPC_F31;
+	     reg++) {
+		if (reg > PPC_R31 && reg < PPC_F14)
+			continue;
+
+		if ((mask & ((uint64_t)1 << reg)) != 0) {
+			frame->saved[frame->saved_count] = reg;
+			frame->saved_count++;
+		}
+	}
+
+	*area_need = save_area;
+}
+
+/* Marks a register in a mask of the registers 0 to 63, when it is one of them. */
+static void
+p64_frame_note_register(
+	uint64_t *named,
+	cg_reg reg)
+{
+	/* The registers above 63 (r0, the link register, the fields of the condition register) are never saved. */
+	if (reg != CG_REG_NONE && reg < 64)
+		*named |= (uint64_t)1 << reg;
+}
+
+/*
+ * Returns the high half of a displacement that does not fit 16 bits: what is
+ * added to the base so that the low half, a signed 16-bit value, finishes
+ * the address.
+ */
+static int64_t
+p64_displacement_high(
+	int64_t displacement)
+{
+	uint64_t biased;
+	int64_t high;
+
+	/* Adds the bias that makes the shift round down, and the 0x8000 that makes the low half signed. */
+	biased = (uint64_t)displacement + (uint64_t)0x80000000UL + (uint64_t)0x8000UL;
+	high = (int64_t)(biased >> 16) - 0x8000;
+
+	/* Succeeded: the high half. */
+	return high;
+}
+
+/* Tells whether a displacement fits the signed 16-bit field of a load, a store or an add: 1 or 0. */
+static int
+p64_displacement_fits(
+	int64_t displacement)
+{
+	/* The field holds -32768 to 32767. */
+	if (displacement < P64_DISP_MIN)
+		return 0;
+
+	if (displacement > P64_DISP_MAX)
+		return 0;
+
+	/* Succeeded: it fits. */
+	return 1;
+}
+
+/*
+ * Inserts one instruction before a position of a block; returns the position
+ * after it.
+ *
+ * Operands that are none are not counted.
+ */
+static uint32_t
+p64_frame_put(
+	struct cg_block *block,
+	uint32_t position,
+	uint32_t opcode,
+	struct cg_operand first,
+	struct cg_operand second,
+	struct cg_operand third)
+{
+	struct cg_inst *inst;
+	unsigned count;
+
+	/* The operands are used from the first up to the last that is given. */
+	count = 0;
+	if (first.kind != CG_OPD_NONE)
+		count = 1;
+
+	if (second.kind != CG_OPD_NONE)
+		count = 2;
+
+	if (third.kind != CG_OPD_NONE)
+		count = 3;
+
+	/* Inserts the instruction and sets its operands. */
+	inst = cg_insert(block, position, opcode, count, NULL);
+	inst->op[0] = first;
+	inst->op[1] = second;
+	inst->op[2] = third;
+
+	/* Succeeded: the position after the new instruction. */
+	return position + 1;
+}
+
+/*
+ * Inserts the load or the store of a callee-saved register from or to a
+ * place at base plus displacement, before a position of a block; returns the position after it.
+ */
+static uint32_t
+p64_frame_put_save(
+	struct cg_block *block,
+	uint32_t position,
+	cg_reg reg,
+	cg_reg base,
+	int64_t disp,
+	int is_load)
+{
+	struct cg_operand memory;
+	struct cg_operand value;
+	uint32_t opcode;
+	uint32_t next;
+
+	/* The place and the register. */
+	memory = cg_opd_mem(base, CG_REG_NONE, 1, disp, 8);
+	value = cg_opd_reg(reg, 8);
+
+	/* A floating-point register is moved with the floating-point instructions. */
+	if (reg >= PPC_F0 && reg <= PPC_F31) {
+		if (is_load)
+			opcode = PPC_LFD;
+		else
+			opcode = PPC_STFD;
+	} else {
+		if (is_load)
+			opcode = PPC_LOAD;
+		else
+			opcode = PPC_STORE;
+	}
+
+	/* A load names the register first and a store the place. */
+	if (is_load)
+		next = p64_frame_put(block, position, opcode, value, memory, cg_opd_none());
+	else
+		next = p64_frame_put(block, position, opcode, memory, value, cg_opd_none());
+
+	/* Succeeded: the position after the instruction. */
+	return next;
+}
+
+/*
+ * Inserts the prologue at the top of block 0.
+ *
+ * It saves the link register in the caller's frame (when the function calls), takes the
+ * frame from r1 with the back chain written, saves the callee-saved registers and sets
+ * r31 to the frame base (when slots are addressed from it).  A frame that one
+ * store-with-update cannot reach is taken by subtracting the size, held in r11,
+ * from r1 and writing the old r1, kept in r12, as the back chain.
+ *
+ * Values referenced: [ELFV2] 2.3.3.1 "Prologue and Epilogue" (mflr r0, std r0 16(r1), stdu r1 -N(r1)).
+ */
+static void
+p64_frame_insert_prologue(
+	struct cg_func *func,
+	const struct p64_frame *frame)
+{
+	struct cg_block *block;
+	struct cg_operand r0;
+	struct cg_operand r1;
+	struct cg_operand r11;
+	struct cg_operand r12;
+	uint32_t position;
+	unsigned number;
+
+	block = cg_block_at(func, 0);
+	r0 = cg_opd_reg(PPC_R0, 8);
+	r1 = cg_opd_reg(PPC_R1, 8);
+	r11 = cg_opd_reg(PPC_R11, 8);
+	r12 = cg_opd_reg(PPC_R12, 8);
+	position = 0;
+
+	/* Saves the return address where the function's caller keeps room for it. */
+	if (frame->has_calls) {
+		position = p64_frame_put(block, position, PPC_MFLR, r0, cg_opd_none(), cg_opd_none());
+		position = p64_frame_put(block, position, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, P64_LR_SAVE_OFFSET, 8), r0, cg_opd_none());
+	}
+
+	/* Takes the frame, with the old r1 written at the new one as the back chain. */
+	if (frame->size != 0 && frame->size <= P64_FRAME_SMALL) {
+		position = p64_frame_put(block, position, PPC_STU, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, -(int64_t)frame->size, 8), r1, cg_opd_none());
+	} else if (frame->size != 0) {
+		/* The size is built in r11 from its two halves and subtracted from r1. */
+		position = p64_frame_put(block, position, PPC_MR, r12, r1, cg_opd_none());
+		position = p64_frame_put(block, position, PPC_LIS, r11, cg_opd_imm((int64_t)(frame->size >> 16), 8), cg_opd_none());
+		position = p64_frame_put(block, position, PPC_ORI, r11, r11, cg_opd_imm((int64_t)(frame->size & 0xFFFFU), 8));
+		position = p64_frame_put(block, position, PPC_SUBF, r1, r11, r1);
+		position = p64_frame_put(block, position, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 8), r12, cg_opd_none());
+	}
+
+	/* Saves the callee-saved registers the function uses, above the outgoing area. */
+	for (number = 0;
+	     number < frame->saved_count;
+	     number++)
+		position = p64_frame_put_save(block, position, frame->saved[number], PPC_R1, (int64_t)(frame->outgoing + (uint64_t)number * 8), 0);
+
+	/* The frame base register takes r1 once r1 has its final value. */
+	if (frame->uses_frame_pointer)
+		position = p64_frame_put(block, position, PPC_MR, cg_opd_reg(PPC_R31, 8), r1, cg_opd_none());
+}
+
+/*
+ * Inserts the epilogue before the return at a position of a block; returns
+ * the position of the return after the insertion.
+ *
+ * It restores the callee-saved registers, gives the frame back (from the frame
+ * base by adding the size, which also lets r31 be restored last since the slots
+ * are addressed from it), and restores the link register from the caller's
+ * frame.
+ */
+static uint32_t
+p64_frame_insert_epilogue(
+	struct cg_block *block,
+	uint32_t position,
+	const struct p64_frame *frame)
+{
+	struct cg_operand r0;
+	struct cg_operand r1;
+	cg_reg base;
+	unsigned number;
+	unsigned frame_register_number;
+	int has_frame_register;
+
+	r0 = cg_opd_reg(PPC_R0, 8);
+	r1 = cg_opd_reg(PPC_R1, 8);
+	base = PPC_R1;
+	if (frame->uses_frame_pointer)
+		base = PPC_R31;
+
+	/* Restores the saved registers from where they were saved, r31 last because it is the base. */
+	has_frame_register = 0;
+	frame_register_number = 0;
+	for (number = 0;
+	     number < frame->saved_count;
+	     number++) {
+		if (frame->uses_frame_pointer && frame->saved[number] == PPC_R31) {
+			has_frame_register = 1;
+			frame_register_number = number;
+			continue;
+		}
+
+		position = p64_frame_put_save(block, position, frame->saved[number], base, (int64_t)(frame->outgoing + (uint64_t)number * 8), 1);
+	}
+
+	/*
+	 * Gives the frame back: r1 is the frame base plus the size, from r31 when r1 moved.  The back chain
+	 * is not read, since a dynamic allocation may have left it overwritten (the new outgoing area and the
+	 * block reach into the header of the frame they were taken from).
+	 */
+	if (frame->size != 0)
+		position = p64_frame_put(block, position, PPC_ADDI, r1, cg_opd_mem(base, CG_REG_NONE, 1, (int64_t)frame->size, 8), cg_opd_none());
+
+	/* r31 comes back last: it is the base of the load, which has gone with r1. */
+	if (has_frame_register)
+		position = p64_frame_put_save(block, position, PPC_R31, PPC_R31, (int64_t)(frame->outgoing + (uint64_t)frame_register_number * 8), 1);
+
+	/* The return address is in the caller's frame, which r1 now points at. */
+	if (frame->has_calls) {
+		position = p64_frame_put(block, position, PPC_LOAD, r0, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, P64_LR_SAVE_OFFSET, 8), cg_opd_none());
+		position = p64_frame_put(block, position, PPC_MTLR, r0, cg_opd_none(), cg_opd_none());
+	}
+
+	/* Succeeded: where the return is now. */
+	return position;
+}
+
+/*
+ * Rewrites the memory operands whose displacement does not fit 16 bits, and
+ * the addresses of memory, into forms that do.
+ *
+ * An address of memory (ADDI with a memory operand) becomes an add of the
+ * displacement to the base, in two when the displacement needs 32 bits.
+ * Any other access gets the high half of the displacement added to the base
+ * in a register first: the destination of a load of a general register, and
+ * r11 (or r12 when r11 is the value being stored) otherwise, which are the
+ * scratch registers nothing else holds across a memory access.
+ */
+static void
+p64_frame_fix_displacements(
+	struct cg_func *func)
+{
+	struct cg_block *block;
+	struct cg_inst *inst;
+	struct cg_inst *added;
+	struct cg_mem *mem;
+	int64_t displacement;
+	int64_t high;
+	int64_t low;
+	uint32_t block_number;
+	uint32_t inst_number;
+	cg_reg base;
+	cg_reg temporary;
+	unsigned position;
+	unsigned size;
+	int is_store;
+
+	/* Looks at every instruction that has a memory operand. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		inst_number = 0;
+		while (inst_number < cg_inst_count(block)) {
+			inst = cg_inst_at(block, inst_number);
+
+			/* Finds the memory operand: the second of a load and an address, the first of a store. */
+			position = CG_MAX_OPERANDS;
+			is_store = 0;
+			if (inst->opcode == PPC_LOAD || inst->opcode == PPC_LFS || inst->opcode == PPC_LFD)
+				position = 1;
+
+			if (inst->opcode == PPC_ADDI && inst->operand_count == 2)
+				position = 1;
+
+			if (inst->opcode == PPC_STORE || inst->opcode == PPC_STU || inst->opcode == PPC_STFS || inst->opcode == PPC_STFD) {
+				position = 0;
+				is_store = 1;
+			}
+
+			if (position == CG_MAX_OPERANDS) {
+				inst_number++;
+				continue;
+			}
+
+			/* Every slot has been named by a register by now. */
+			mem = &inst->op[position].u.mem;
+			if (inst->op[position].kind != CG_OPD_MEM || mem->slot >= 0 || mem->symbol != 0)
+				zc_internal_error(__FILE__, __LINE__, "memory operand that is not resolved");
+
+			displacement = mem->disp;
+			size = inst->op[position].size;
+
+			/* A doubleword access has a displacement that is a multiple of 4: the instruction has no room for the low bits. */
+			if ((inst->opcode == PPC_LOAD || inst->opcode == PPC_STORE || inst->opcode == PPC_STU) && size == 8 && (displacement & 3) != 0)
+				zc_internal_error(__FILE__, __LINE__, "doubleword access at a displacement that is not a multiple of 4");
+
+			/* A displacement that fits needs no change, except that an address of memory becomes a plain add. */
+			if (p64_displacement_fits(displacement)) {
+				if (inst->opcode == PPC_ADDI) {
+					base = mem->base;
+					inst->operand_count = 3;
+					inst->op[1] = cg_opd_reg(base, 8);
+					inst->op[2] = cg_opd_imm(displacement, 8);
+				}
+
+				inst_number++;
+				continue;
+			}
+
+			/* A displacement of more than 32 bits is a frame too large. */
+			high = p64_displacement_high(displacement);
+			low = displacement - high * 65536;
+			if (high < -32768 || high > 32767)
+				zc_internal_error(__FILE__, __LINE__, "displacement too large");
+
+			base = mem->base;
+
+			/* An address of memory is the base plus the high half, plus the low half. */
+			if (inst->opcode == PPC_ADDI) {
+				temporary = inst->op[0].u.reg;
+				inst->opcode = PPC_ADDIS;
+				inst->operand_count = 3;
+				inst->op[1] = cg_opd_reg(base, 8);
+				inst->op[2] = cg_opd_imm(high, 8);
+				added = cg_insert(block, inst_number + 1, PPC_ADDI, 3, NULL);
+				added->op[0] = cg_opd_reg(temporary, 8);
+				added->op[1] = cg_opd_reg(temporary, 8);
+				added->op[2] = cg_opd_imm(low, 8);
+				inst_number += 2;
+				continue;
+			}
+
+			/* The register that holds base plus the high half: a loaded register itself, else a scratch register that is not the stored one. */
+			temporary = PPC_R11;
+			if (inst->opcode == PPC_LOAD)
+				temporary = inst->op[0].u.reg;
+
+			if (is_store && inst->op[1].kind == CG_OPD_REG && inst->op[1].u.reg == PPC_R11)
+				temporary = PPC_R12;
+
+			mem->base = temporary;
+			mem->disp = low;
+			added = cg_insert(block, inst_number, PPC_ADDIS, 3, NULL);
+			added->op[0] = cg_opd_reg(temporary, 8);
+			added->op[1] = cg_opd_reg(base, 8);
+			added->op[2] = cg_opd_imm(high, 8);
+			inst_number += 2;
+		}
+	}
 }

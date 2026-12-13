@@ -30,11 +30,14 @@
  * Takeover happens only at boot, so nothing here waits for graphics to be
  * left before a backend changes.
  *
- * Once the console's use of the display ends for good (kern_text_end(),
- * when a GPU flipped its first image), the front end refuses every open
- * and request and has the chosen backend give its mappings back through
- * its optional end operation; the firmware framebuffer's driver gives its
- * own mapping back then too, chosen or not.
+ * Once the console's use of the display ends (kern_text_end() or
+ * kern_text_leave(), when a GPU flipped its first image), the front end
+ * refuses every open and request for the rest of the boot and has the
+ * chosen backend give its mappings back through its optional end
+ * operation; the firmware framebuffer's driver gives its own mapping back
+ * then too, chosen or not.  The text console alone may draw again
+ * (kern_text_restart()): the firmware framebuffer's driver maps it again
+ * for the console, and /dev/graphics stays refused.
  */
 
 #ifndef KERN_KERN_GRAPHICS_BACKEND_H
@@ -84,7 +87,7 @@ struct drv_graphics_row {
  *
  * end is optional (NULL for a backend with nothing to give back). It runs
  * under the same lock, or before /dev/graphics registers with no lock at
- * all, once the console has left the display for good: nothing is drawn
+ * all, once the console has left the display: nothing is drawn
  * through the backend again and every kernel mapping of display memory it
  * made is removed, without writing the hardware. It returns 0 when
  * nothing left mapped lies in the count ranges, the error of a removal
@@ -128,7 +131,8 @@ const struct drv_graphics_backend *
 drv_graphics_backend_selected(void);
 
 /*
- * Ends /dev/graphics for good once the console has left the display.
+ * Ends /dev/graphics once the console has left the display, for the rest
+ * of the boot.
  *
  * A graphics mode entered is dropped without writing the hardware, every
  * open and request is refused with ENODEV from now on, closing does not

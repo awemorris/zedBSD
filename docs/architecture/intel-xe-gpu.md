@@ -139,9 +139,16 @@ nonzero, finds `/dev/gpu0`.
   leaves the rest as the claim cleared it. Frames can tear, since the copy
   does not wait for the panel's refresh. A Tile4 frame is gathered from its
   tiles.
-- A claim stops the kernel's text console and clears the framebuffer; the
-  end of the lease, also by the holder's exit, gives the console the screen
-  back.
+- A claim stops the kernel's text console and clears the framebuffer. The
+  end of the lease, also by the holder's exit, points the plane back at the
+  firmware's framebuffer; a lease that showed no frame lets the console
+  draw again at once. After a frame, the console stays off the screen until
+  no display lease is left in the system and 2 s have passed, when the GPU
+  core asks the display (`console_surface`) and gives the console the screen
+  back (`docs/specs/gpu-display.md` §12). The display answers yes when no
+  session holds the lease and the plane's live surface, control and stride
+  registers (not the surface last armed, which a flip back that did not
+  latch also sets) are the firmware's.
 
 ### 3.2 External outputs (display 20)
 

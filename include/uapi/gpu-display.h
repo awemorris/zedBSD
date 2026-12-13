@@ -434,8 +434,9 @@ struct gpu_display_plane_state {
  * disconnected.  ETIMEDOUT when the adoption did not come: the output keeps
  * every borrowed image, the lease's later commits and presents fail with
  * EBUSY, and releasing the lease or closing the open lets the images go
- * (the output then shows what the driver leaves: the text console, which
- * the first flip of the system ended, does not draw on it again).  The
+ * (the output then shows what the driver leaves; the text console, which
+ * the first flip of the system moved off the display, draws on it again only
+ * when no lease is left in the system and the driver agrees).  The
  * drivers differ here: powervr fails them with ENXIO only until the output
  * counts refreshes again, then shows the latest recorded state and adopts
  * it as usual.  A record made while an earlier one is not yet shown is

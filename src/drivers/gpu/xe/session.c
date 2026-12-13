@@ -209,7 +209,7 @@ xe_close(
 	node = device->node;
 	session = private_session;
 
-	/* A display lease the session still holds ends, and the text console gets the screen back. */
+	/* A display lease the session still holds ends; the plane shows the firmware's framebuffer again. */
 	drv_xe_bootfb_session_close(device, session);
 
 	/* A completion a fault cancel left with the driver ends now. */

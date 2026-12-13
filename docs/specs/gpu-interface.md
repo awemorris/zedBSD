@@ -199,8 +199,9 @@ state as it was. `close` from another thread does not end a wait.
 the kernel stops new work, withdraws uncommitted job reservations, lets
 committed jobs finish, ends fences still bound with the open's recorded error
 (`ENODEV` if none), destroys every resource and closes the driver session. A
-display lease ends with the open; a claimed lease keeps the text console off
-the display until released or closed.
+display lease ends with the open (after the driver's close, the core counts it
+gone); a claimed lease keeps the text console off the display until released or
+closed.
 
 **poll.** All events are level-triggered; failure events are reported whatever
 the caller asked for.
@@ -444,10 +445,13 @@ refused and the swapchain copies its frames through ordinary storage.
 A node that does both jobs answers only
 `GPU_SCANOUT_SHARED` and `GPU_SCANOUT_COPY`.
 
-Where a display lease ends the driver asks the text console to draw again; the
-core ends the console's use of the display at the first flip any node accepts,
-and afterwards the output shows what the driver leaves, so a program must not
-count on the text console coming back.
+The core moves the text console off the display at the first flip any node
+accepts. When no lease is left in the system for two seconds the core asks the
+display drivers (the optional `console_surface` display operation) whether the
+boot framebuffer is shown again as it was, and gives the display back to the
+console if exactly one says so; see
+[the display ABI](gpu-display.md#12-user-visible-side-effects). A program must
+not count on the text console coming back.
 
 The `/usr/sbin/gpu` command ([`userland/base/gpu/`](../../userland/base/gpu/)) is
 root's tool for these nodes: it lists nodes and capabilities, shows each

@@ -374,6 +374,8 @@ tests/unit/test_p32_fp.c
 tests/unit/test_p32_isel.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c
+tests/unit/test_p64_fp.c
+tests/unit/test_p64_frame.c
 tests/unit/test_p64_isel.c
 tests/unit/test_p64_reloc.c
 tests/unit/test_pp_c99.c
@@ -383,6 +385,7 @@ tests/unit/test_pp_lex.c
 tests/unit/test_pp_macro.c
 tests/unit/test_pp_out.c
 tests/unit/test_ppc_dec.c
+tests/unit/test_ppc_emit.c
 tests/unit/test_ppc_enc.c
 tests/unit/test_ppc_isel.c
 tests/unit/test_ppc_link.c

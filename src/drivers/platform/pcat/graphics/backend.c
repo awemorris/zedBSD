@@ -107,9 +107,9 @@ static unsigned retired_count;
 
 /*
  * Whether the console has left the display (backend_ended), and what the
- * end could not remove (left_count ranges of left).  Written once by the
- * end, under the graphics lock when /dev/graphics has one; a later end
- * reads them under the same lock.
+ * end could not remove (left_count ranges of left).  Written by the end and
+ * by a restart (which clears backend_ended), under the graphics lock when
+ * /dev/graphics has one; a later end reads them under the same lock.
  */
 static int backend_ended;
 static struct pcat_mapping left[PCAT_LEFT_MAX];
@@ -1444,7 +1444,8 @@ drv_pcat_graphics_backend_end(
 		 * The hardware layer's early console mapping, handed over by a
 		 * mapping of exactly the boot framebuffer and removed at once.
 		 * Without the hand-over the mapping made is an ordinary one, and
-		 * it goes the same way.
+		 * it goes the same way.  It is gone after the first end, so a
+		 * later end after a restart has none to remove.
 		 */
 		if (linear_framebuffer != NULL && !early_window_released) {
 			error = kern_device_map(linear_framebuffer->physical_base, (size_t)linear_framebuffer->size, KERN_DEVICE_UNCACHED, &handed);
@@ -1454,6 +1455,7 @@ drv_pcat_graphics_backend_end(
 				left_add(linear_framebuffer->physical_base, (size_t)linear_framebuffer->size, error);
 			}
 		}
+		early_window_released = 1;
 
 		/* The Cirrus aperture (the device stays claimed; its registers are not written). */
 		if (cirrus_mapping.address != NULL) {
@@ -1491,6 +1493,68 @@ drv_pcat_graphics_backend_end(
 	}
 
 	/* Succeeded: nothing the backend mapped is left in the ranges. */
+	return 0;
+}
+
+/*
+ * Maps the boot framebuffer again for the text console, after the console
+ * left the display and the display core gave it back.
+ *
+ * Only the console's mapping returns: the graphics paths stay off (the
+ * active backend and its preparation are not restored), so /dev/graphics
+ * keeps refusing.  The screen asked for must be the one the console drew on
+ * (the address the framebuffer is at now, the width, the height, the pitch
+ * and the format the boot handed over).  The mapping has the cache policy
+ * the framebuffer had; when that is write-combining and the map fails the
+ * restart fails, because drawing the whole screen again through an
+ * uncached mapping would hold the interrupts off for a long time.  The
+ * caller holds the graphics lock, or it runs before /dev/graphics has one.
+ * Returns 0 with the mapping in *pixels, EINVAL for a backend that has not
+ * ended, ENOTSUP for one with no linear framebuffer, ESTALE for another
+ * screen, or the error of the map.
+ */
+int
+drv_pcat_graphics_backend_restart(
+	const struct kern_boot_framebuffer *surface,
+	volatile uint32_t **pixels)
+{
+	struct kern_boot_framebuffer face;
+	void *mapped;
+	int same;
+	int error;
+
+	/* A backend that did not end has its mapping already. */
+	if (!backend_ended)
+		return EINVAL;
+
+	/* Text memory and the Cirrus have no linear framebuffer to come back to. */
+	if (linear_framebuffer == NULL || linear_bytes == 0U)
+		return ENOTSUP;
+
+	/* The screen the console drew on: where it is now, and the rest as the boot handed it over. */
+	face.physical_base = linear_physical;
+	face.size = linear_bytes;
+	face.width = linear_framebuffer->width;
+	face.height = linear_framebuffer->height;
+	face.pitch = linear_framebuffer->pitch;
+	face.format = linear_framebuffer->format;
+	same = kern_text_surface_same(&face, surface);
+	if (same == 0)
+		return ESTALE;
+
+	/* Maps it as before; a failed write-combining map is not retried uncached. */
+	error = kern_device_map(linear_physical, linear_bytes, linear_policy, &mapped);
+	if (error != 0) {
+		kern_logf("graphics: boot framebuffer not mapped again (%d)\n", error);
+		return error;
+	}
+
+	/* The console draws through the new mapping; the old one was removed by the end. */
+	linear_pixels = mapped;
+	backend_ended = 0;
+	*pixels = mapped;
+
+	/* Succeeded: the console has a mapping of the boot framebuffer again. */
 	return 0;
 }
 
