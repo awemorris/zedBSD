@@ -332,6 +332,10 @@ target_from_emulation(
 		return zc_target_find("riscv64");
 	if (strcmp(emulation, "elf_i386") == 0)
 		return zc_target_find("i386");
+	if (strcmp(emulation, "elf32ppc") == 0)
+		return zc_target_find("ppc32");
+	if (strcmp(emulation, "elf64ppc") == 0)
+		return zc_target_find("ppc64");
 
 	/* No such emulation. */
 	return NULL;
