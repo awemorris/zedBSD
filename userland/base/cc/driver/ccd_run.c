@@ -277,6 +277,13 @@ open_preprocessor(
 	pp_options_init(pp_options, options->target);
 	ccd_add_feature_macros(pp_options, options->target, options->features);
 	pp_options->standard = options->standard;
+
+	/* C99 and C17 are the strict modes: the C library shows only the names of the revision asked for.  A -U of the command line still cancels it. */
+	if (options->standard != PP_STD_C89) {
+		define = zc_vec_push(&pp_options->predefines);
+		define->undefine = 0;
+		define->text = "__STRICT_ANSI__=1";
+	}
 	pp_options->standard_dir = paths->include_dir;
 	pp_options->no_standard_includes = options->no_standard_includes;
 	pp_options->assembler = 0;
