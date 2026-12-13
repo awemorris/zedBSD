@@ -738,6 +738,12 @@ test_complex_static_initializers(void)
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xBF
 	};
 
+	/* 5 / (4 + 2i) = 1 - 0.5i; -0.5 is 0xBFE0000000000000. */
+	static const unsigned char real_over_uneven[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE0, 0xBF
+	};
+
 	/* 5, 0 and 1 as ints, least significant byte first. */
 	static const unsigned char five[4] = { 0x05, 0x00, 0x00, 0x00 };
 	static const unsigned char zero_int[4] = { 0x00, 0x00, 0x00, 0x00 };
@@ -782,6 +788,8 @@ test_complex_static_initializers(void)
 	check_object_bytes("static double _Complex y3 = __zcc_complex(1.0, 2.0) - 1.0;\n", "y3", minus_real, 16);
 	check_object_bytes("static double _Complex y4 = 2.0 * __zcc_complex(3.0, 4.0);\n", "y4", real_times, 16);
 	check_object_bytes("static double _Complex y5 = 4.0 / __zcc_complex(2.0, 2.0);\n", "y5", real_over, 16);
+
+	check_object_bytes("static double _Complex y6 = 5.0 / __zcc_complex(4.0, 2.0);\n", "y6", real_over_uneven, 16);
 
 	/* A complex value in a condition is true when either part is not zero. */
 	check_object_bytes("static int m = __zcc_complex(0.0, 1.0) ? 5 : 6;\n", "m", five, 4);
@@ -907,6 +915,8 @@ test_complex_arith_run(void)
 		"\tif (!same(&r, 6.0, 2.0)) return 31;\n",
 		"\tr = 4.0 / __zcc_complex(2.0, 2.0);\n",
 		"\tif (!same(&r, 1.0, -1.0)) return 32;\n",
+		"\tr = 5.0 / __zcc_complex(4.0, 2.0);\n",
+		"\tif (!same(&r, 1.0, -0.5)) return 38;\n",
 		"\tq = z1;\n",
 		"\tr = (q += z2);\n",
 		"\tif (!same(&r, 4.0, 6.0)) return 33;\n",
@@ -998,6 +1008,8 @@ test_complex_compare_run(void)
 		"\tif ((holder.z && 1) != 1) return 29;\n",
 		"\tif ((holder.z == __zcc_complex(0.0, 1.0)) != 1) return 30;\n",
 		"\tzero = 2.5;\n",
+		"\tif ((1 && holder.z) != 1) return 34;\n",
+		"\tif ((0 || holder.z) != 1) return 35;\n",
 		"\tif (!zero) return 31;\n",
 		"\tzero = 0.0;\n",
 		"\tif (!zero != 1) return 32;\n",
