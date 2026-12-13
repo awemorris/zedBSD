@@ -274,12 +274,25 @@ zc_get_endian(
 	unsigned size,
 	int big_endian)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(big_endian);
+	uint64_t value;
+	unsigned index;
 
-	ZC_STUB();
-	return 0;
+	/* Little endian is the existing reader. */
+	if (!big_endian)
+		return zc_get_le(bytes, size);
+
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
+
+	/* Assembles the value from the first byte, the most significant. */
+	value = 0;
+	for (index = 0; index < size; index++) {
+		value = value << 8;
+		value = value | bytes[index];
+	}
+
+	/* Succeeded: the value, whatever the host's byte order. */
+	return value;
 }
 
 /*
@@ -292,12 +305,22 @@ zc_put_endian(
 	unsigned size,
 	int big_endian)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(big_endian);
+	unsigned index;
 
-	ZC_STUB();
+	/* Little endian is the existing writer. */
+	if (!big_endian) {
+		zc_put_le(bytes, value, size);
+		return;
+	}
+
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
+
+	/* Stores the least significant byte last. */
+	for (index = size; index > 0; index--) {
+		bytes[index - 1] = (unsigned char)(value & 0xff);
+		value = value >> 8;
+	}
 }
 
 /*
@@ -310,12 +333,13 @@ zc_buf_put_endian(
 	unsigned size,
 	int big_endian)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(big_endian);
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
 
-	ZC_STUB();
+	/* Makes room, then stores the bytes in the given order. */
+	buf_reserve(buf, size);
+	zc_put_endian(buf->data + buf->length, value, size, big_endian);
+	buf->length += size;
 }
 
 /*
@@ -329,13 +353,15 @@ zc_buf_patch_endian(
 	unsigned size,
 	int big_endian)
 {
-	ZC_UNUSED_PARAMETER(buf);
-	ZC_UNUSED_PARAMETER(offset);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(big_endian);
+	/* Refuses a width the object formats do not use. */
+	check_le_size(size);
 
-	ZC_STUB();
+	/* Refuses a patch that reaches past the bytes written so far. */
+	if (offset > buf->length || size > buf->length - offset)
+		zc_internal_error(__FILE__, __LINE__, "patch is outside the buffer");
+
+	/* Rewrites the existing bytes in the given order. */
+	zc_put_endian(buf->data + offset, value, size, big_endian);
 }
 
 /*
@@ -346,10 +372,22 @@ zc_bytes_reverse(
 	unsigned char *bytes,
 	size_t size)
 {
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
+	size_t low;
+	size_t high;
+	unsigned char saved;
 
-	ZC_STUB();
+	/* Swaps the outer pair, then the next pair in, until the ends meet. */
+	if (size < 2)
+		return;
+	low = 0;
+	high = size - 1;
+	while (low < high) {
+		saved = bytes[low];
+		bytes[low] = bytes[high];
+		bytes[high] = saved;
+		low++;
+		high--;
+	}
 }
 
 /*
