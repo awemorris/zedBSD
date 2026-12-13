@@ -7505,9 +7505,14 @@ tcp_sack_resend(
 				continue;
 			}
 
-			/* Lost when more than the threshold's bytes are held above it, or the loss detection found it so. */
-			lost = held_above > threshold;
-			if (entry->lost != 0)
+			/*
+			 * Lost when the loss detection found it so; with RACK off also
+			 * when more than the threshold's bytes are held above it (RFC
+			 * 6675's IsLost).  With RACK on only its marks count (RFC 8985
+			 * section 9.2).
+			 */
+			lost = entry->lost != 0;
+			if (tcp_rack_enabled == 0 && held_above > threshold)
 				lost = 1;
 
 			/* A segment not lost is in the network once. */
@@ -9583,7 +9588,11 @@ tcp_retire_acknowledged(
 	 * recovery (RFC 6582 section 3.2), an acknowledgement short of recover
 	 * is a partial one: the next hole is resent at once rather than after
 	 * another timeout; one that reaches recover ends the recovery.  The
-	 * duplicates in a row start over.
+	 * duplicates in a row start over.  With SACK and RACK on the new
+	 * oldest segment goes at once only when RACK has marked it lost
+	 * (otherwise RACK marks it, and the resend follows then): RFC 8985
+	 * section 9.2 keeps RFC 6675's rules, and NewReno's guess that the
+	 * next hole is lost, out of a connection that RACK serves.
 	 */
 	recovering = 0;
 	if (endpoint->tcp.recovery != 0)
@@ -9726,7 +9735,8 @@ tcp_retire_acknowledged(
 	/* Sets the deadline by whether anything is in flight and whether to resend at once. */
 	if (sent == 0) {
 		endpoint->tcp.retransmit_deadline = 0;
-	} else if (recovering && !going_back && !oldest_resent) {
+	} else if (recovering && !going_back && !oldest_resent &&
+	    (endpoint->tcp.sack_on == 0 || tcp_rack_enabled == 0 || endpoint->tcp.send_queue[endpoint->tcp.send_first].lost != 0)) {
 		endpoint->tcp.retransmit_deadline = now;
 		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
 		endpoint->tcp.counters.immediate_resends++;
@@ -16354,26 +16364,25 @@ tcp_segment_input(
 		}
 
 		/*
-		 * So is a duplicate acknowledgement (RFC 5681 section 2): one
-		 * that takes nothing new while data waits, carries no data, no
-		 * SYN or FIN, and leaves the window as it was.  With SACK only
-		 * one that reports a segment newly held counts (RFC 6675
-		 * section 2): a D-SACK alone answers a resend that was not
-		 * needed.
+		 * So is a duplicate acknowledgement: one that takes nothing new
+		 * while data waits and carries no SYN or FIN.  With SACK it is
+		 * RFC 6675 section 2's: one that reports a segment newly held,
+		 * whatever its window or payload (a D-SACK alone, or a window
+		 * update alone, answers no loss).  Without SACK, or with an
+		 * acknowledgement that carries no SACK option, it is RFC 5681
+		 * section 2's: no data and the window as it was.
 		 */
 		sent = tcp_sent_count_locked(endpoint);
 		duplicate = 0;
 		if (retransmit.count == 0 &&
 		    acknowledgement == previous_unacknowledged &&
 		    sent != 0 &&
-		    endpoint->tcp.peer_window == previous_window &&
-		    payload_length == 0 &&
-		    (flags & (TCP_SYN | TCP_FIN)) == 0)
-			duplicate = 1;
-
-		/* With SACK, an acknowledgement that reports no segment newly held does not count. */
-		if (duplicate && sack_new == 0)
-			duplicate = 0;
+		    (flags & (TCP_SYN | TCP_FIN)) == 0) {
+			if (sack_new > 0)
+				duplicate = 1;
+			else if (sack_new < 0 && endpoint->tcp.peer_window == previous_window && payload_length == 0)
+				duplicate = 1;
+		}
 
 		/*
 		 * An acknowledgement into the middle of the oldest segment moved
@@ -16430,7 +16439,8 @@ tcp_segment_input(
 		 * not compared outside a recovery.
 		 */
 		fast = 0;
-		if (counted && endpoint->tcp.duplicate_acks == TCP_DUPLICATE_ACKS_FAST && endpoint->tcp.recovery == 0)
+		if (counted && endpoint->tcp.duplicate_acks == TCP_DUPLICATE_ACKS_FAST && endpoint->tcp.recovery == 0 &&
+		    !(endpoint->tcp.sack_on != 0 && tcp_rack_enabled != 0))
 			fast = 1;
 
 		/* The fast retransmit: the window halved, a recovery up to what was sent, and the oldest resent at once. */
@@ -16438,20 +16448,24 @@ tcp_segment_input(
 			tcp_recovery_enter_locked(endpoint, 1);
 
 		/*
-		 * With SACK, the scoreboard (RFC 6675's IsLost of the oldest
-		 * segment) and RACK (RFC 8985) find losses too, and either starts
-		 * the recovery that three duplicates would.
+		 * With SACK and RACK on, only RACK's lost marks start a recovery
+		 * (RFC 8985 section 9.2 rules RFC 6675's algorithm out beside
+		 * RACK-TLP; its DupThresh is RACK's reordering window of 0, section
+		 * 6.2 step 4, and Linux marks losses by RACK alone in that case).
+		 * With RACK off the scoreboard's IsLost of the oldest segment
+		 * (RFC 6675) or three duplicates start it.
 		 */
 		sack_lost = 0;
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old) {
 			sack_lost = tcp_rack_detect_locked(endpoint, dsack_any);
 			oldest_lost = 0;
-			if (endpoint->tcp.recovery == 0 && sack_new > 0)
+			if (tcp_rack_enabled == 0 && endpoint->tcp.recovery == 0 && sack_new > 0)
 				oldest_lost = tcp_sack_oldest_lost_locked(endpoint);
 
 			/*
-			 * Marks the loss that the SACK blocks show: the oldest segment
-			 * is lost for the recovery that follows, as RACK would mark it.
+			 * Marks the loss that the SACK blocks show (RACK off): the oldest
+			 * segment is lost for the recovery that follows, as RACK would
+			 * mark it.
 			 */
 			if (oldest_lost) {
 				sack_lost = 1;
@@ -18194,7 +18208,9 @@ tcp_switch_set(
  * window cut, a recovery up to what was sent, the resend marks cleared and
  * Limited Transmit ended; the oldest segment resent at once when three
  * duplicates started it or the loss detection found it lost (the other
- * lost segments go by the SACK resends).  The caller holds the socket lock.
+ * lost segments go by the SACK resends).  Three duplicates start it for a
+ * peer without SACK, or with SACK when RACK is off; with SACK and RACK on
+ * only RACK's lost marks do.  The caller holds the socket lock.
  */
 static void
 tcp_recovery_enter_locked(
