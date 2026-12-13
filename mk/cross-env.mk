@@ -16,10 +16,8 @@
 #   meson-cross.ini     a Meson cross file, with meson-native.ini
 #   lib/                the shared libraries a program links against
 #
-# The in-tree external packages (userland/packages/external.mk) use this same
-# directory and these same files, so a package and a ports tree see one cross
-# environment.  The root build makes it before those packages
-# (packages-cross-toolchain, mk/userland.mk); nothing else runs it unless
+# The ports tree (zedBSD-ports) uses these files, and so do the desktop
+# parts that include mk/external.mk.  Nothing makes this directory unless
 # cross-env is named.
 #
 

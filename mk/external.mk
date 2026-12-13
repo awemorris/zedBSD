@@ -5,9 +5,9 @@
 
 #
 # Common verified source-distribution lifecycle for external userland
-# packages.  A package under userland/packages/ that is built from an
-# upstream release tarball declares the archive's identity and calls
-# ZEDBSD_EXTERNAL_SOURCE.  It gets, for <name>:
+# packages.  A part that is built from an upstream release tarball declares
+# the archive's identity and calls EXTERNAL_SOURCE (or EXTERNAL_FILE).  It
+# gets, for <name>:
 #
 #   <name>-download    acquire and verify the archive (network, on request)
 #   <name>-source      extracted and patched tree, as a stamped target
@@ -16,8 +16,8 @@
 #
 # The declared size and SHA-256 are the package's statement about immutable
 # upstream bytes.  Nothing is extracted, and no name becomes visible, until
-# those hold; the checks themselves live in tools/archive.sh so that they can
-# be tested without a build.
+# those hold; the checks themselves live in mk/tools/archive.sh so that they
+# can be tested without a build.
 #
 
 ifndef EXTERNAL_MK
@@ -25,10 +25,10 @@ ifndef EXTERNAL_MK
 EXTERNAL_MK := $(lastword $(MAKEFILE_LIST))
 
 # The repository Makefile includes every package Makefile from the
-# repository root, a standalone `make -C userland/packages/...` has
-# package.mk set ZEDBSD_REPO_ROOT instead.
+# repository root, a standalone `make -C userland/...` has package.mk set
+# REPO_ROOT instead.
 EXTERNAL_ROOT := $(if $(TOPLEVEL_BUILD),$(CURDIR),$(REPO_ROOT))
-EXTERNAL_TOOLS := $(abspath $(EXTERNAL_ROOT)/userland/packages/tools)
+EXTERNAL_TOOLS := $(abspath $(EXTERNAL_ROOT)/mk/tools)
 
 # How many jobs a nested build tool (cmake, ninja) may run; the
 # top-level build reads the same file, and a standalone package build
@@ -61,7 +61,7 @@ EXTERNAL_WORKROOT := $(abspath $(EXTERNAL_ROOT)/build/packages-$(ARCHITECTURE))
 # ---------------------------------------------------------------- cross build
 
 # The configured target, derived here rather than taken from the repository
-# Makefile, so that `make -C userland/packages/...` and the top-level build
+# Makefile, so that `make -C userland/...` and the top-level build
 # agree without depending on include order.
 EXTERNAL_TRIPLE := $(strip \
 	$(if $(filter x86_64,$(ARCHITECTURE)),x86_64-unknown-zedbsd,\
@@ -145,7 +145,7 @@ $(EXTERNAL_MESON_STAMP):
 # it depends on is read from that package's Makefile, where it is one line.
 EXTERNAL_DEPENDS_OF = $(if $(filter undefined,$(origin EXT_$(1)_DEPENDS)),\
 	$(shell sed -n 's/^EXT_$(1)_DEPENDS :=//p' \
-		$(wildcard $(EXTERNAL_ROOT)/userland/packages/$(1)/Makefile)),\
+		$(wildcard $(EXTERNAL_ROOT)/userland/desktop/$(1)/Makefile)),\
 	$(EXT_$(1)_DEPENDS))
 EXTERNAL_CLOSURE = $(if $(strip $(1)),$(sort $(1) $(call \
 	EXTERNAL_CLOSURE,$(foreach dependency,$(1),$(call EXTERNAL_DEPENDS_OF,$(dependency))))))
@@ -287,13 +287,9 @@ endef
 
 # The stage of a package this make does not read is made by that package's
 # own make, which is asked for the stage itself: its default goal is what it
-# puts in the root, which for a package only built against (wayland-client,
-# wayland-protocols) is nothing.
+# puts in the root, which for a package only built against is nothing.
 $(EXTERNAL_WORKROOT)/%/stage/.zedbsd-staged:
-	@target_dir=$$(find $(EXTERNAL_ROOT)/userland/packages $(EXTERNAL_ROOT)/userland/desktop -maxdepth 3 -type d -name "$*" | head -n 1); \
-	if [ -z "$$target_dir" ] && [ "$*" = "wayland-client" ]; then \
-		target_dir="$(EXTERNAL_ROOT)/userland/desktop/libwayland"; \
-	fi; \
+	@target_dir=$$(find $(EXTERNAL_ROOT)/userland/desktop -maxdepth 3 -type d -name "$*" | head -n 1); \
 	if [ -n "$$target_dir" ] && [ -d "$$target_dir" ]; then \
 		echo "Building dependency $* in $$target_dir..."; \
 		$(MAKE) -C "$$target_dir" '$@'; \

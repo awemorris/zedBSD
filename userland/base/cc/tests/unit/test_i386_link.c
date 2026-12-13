@@ -404,7 +404,7 @@ check_refused(
 	fclose(log);
 }
 
-/* Checks the relocations the linker's i386 part refuses for now. */
+/* Checks the relocations the linker's i386 part refuses. */
 static void
 test_refused(void)
 {
@@ -415,11 +415,8 @@ test_refused(void)
 	check_refused(LK_OUTPUT_EXEC, ZC_R_386_8, 2, 0, 0x81, "does not fit the field");
 	check_refused(LK_OUTPUT_EXEC, ZC_R_386_PC8, 1, 0, 0, "does not fit the field");
 
-	/* The types that need the global offset table or a rewrite of the instructions are not made yet. */
-	check_refused(LK_OUTPUT_EXEC, ZC_R_386_GOT32, 0, 0, 0, "global offset table");
-	check_refused(LK_OUTPUT_EXEC, ZC_R_386_GOTOFF, 0, 0, 0, "global offset table");
-	check_refused(LK_OUTPUT_EXEC, ZC_R_386_GOTPC, 0, 0, 0, "global offset table");
-	check_refused(LK_OUTPUT_EXEC, ZC_R_386_TLS_LE, 0, 0, 0, "thread-local");
+	/* A thread-local model against a symbol that is not thread-local (the tables and the rewrites are checked by test_ld_i386). */
+	check_refused(LK_OUTPUT_EXEC, ZC_R_386_TLS_LE, 0, 0, 0, "which is not thread-local");
 
 	/* A type only a dynamic linker writes. */
 	check_refused(LK_OUTPUT_EXEC, ZC_R_386_RELATIVE, 0, 0, 0, "dynamic linker");

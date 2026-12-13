@@ -11,7 +11,11 @@
  * version-eight handoff is taken with or without the framebuffer flag,
  * but not without any other flag it requires, nor with a flag it does not
  * know.  Earlier versions still require the framebuffer, and a
- * framebuffer that is flagged is still checked.
+ * framebuffer that is flagged is still checked.  The runtime part of a
+ * version-eight handoff is checked for where its descriptors are and for
+ * how they lie in the runtime window: the window's edge to the byte, a
+ * 256 MiB configuration space among them, and a status that says the
+ * services stayed.
  *
  * Build and run:
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
@@ -23,6 +27,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../src/hal/x86_64/bsp-pcat/handoff-validation.c"
 
@@ -45,6 +50,8 @@ static void test_v8_classification(void);
 static void test_earlier_versions(void);
 static void test_framebuffer_handoff(void);
 static void test_framebuffer_geometry(void);
+static void test_runtime_envelope(void);
+static void test_runtime_descriptors(void);
 
 /* How many checks failed. */
 static int failures;
@@ -61,6 +68,8 @@ main(
 	test_earlier_versions();
 	test_framebuffer_handoff();
 	test_framebuffer_geometry();
+	test_runtime_envelope();
+	test_runtime_descriptors();
 
 	/* Reports a failed check. */
 	if (failures != 0) {
@@ -219,4 +228,152 @@ test_framebuffer_geometry(
 	expect(geometry == ZBL6_FRAMEBUFFER_EXTENT_INVALID, "picture larger than its extent refused");
 	geometry = zbl6_framebuffer_geometry_check(GOOD_BASE, 0x3f000000ULL, GOOD_WIDTH, GOOD_HEIGHT, GOOD_WIDTH, ZBL6_FRAMEBUFFER_RGBX8888);
 	expect(geometry == ZBL6_FRAMEBUFFER_EXTENT_INVALID, "extent larger than the window refused");
+}
+
+/* The runtime window's size in pages, and a descriptor as the loader copies it. */
+#define WINDOW_PAGES	(ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE / 4096ULL)
+#define DESCRIPTOR_SIZE	48U
+
+/* Writes one descriptor's physical start, virtual start and page count. */
+static void
+descriptor_set(
+	uint8_t *descriptors,
+	uint32_t index,
+	uint64_t physical,
+	uint64_t virtual_start,
+	uint64_t pages)
+{
+	uint8_t *descriptor;
+
+	descriptor = descriptors + (size_t)index * DESCRIPTOR_SIZE;
+	memset(descriptor, 0, DESCRIPTOR_SIZE);
+	memcpy(descriptor + 8, &physical, sizeof(physical));
+	memcpy(descriptor + 16, &virtual_start, sizeof(virtual_start));
+	memcpy(descriptor + 24, &pages, sizeof(pages));
+}
+
+/* Checks where the runtime part says its descriptors are. */
+static void
+test_runtime_envelope(
+	void)
+{
+	struct zbl6_uefi_runtime_handoff runtime;
+	struct zbl6_memory_handoff memory;
+	struct zbl6_boot_allocation allocations[1];
+
+	/* One reservation holds the descriptors the loader copied to the low block. */
+	memset(&memory, 0, sizeof(memory));
+	memory.allocation_count = 1;
+	memory.allocation_entry_size = ZBL6_BOOT_ALLOCATION_SIZE;
+	allocations[0].base = 0x1000;
+	allocations[0].size = 0x10000;
+	allocations[0].owner = ZBL6_BOOT_OWNER_LOADER;
+	allocations[0].lifetime = ZBL6_BOOT_AFTER_HANDOFF;
+
+	/* A record as the loader fills it when the services were moved. */
+	memset(&runtime, 0, sizeof(runtime));
+	runtime.system_table = 0x6e000000ULL;
+	runtime.descriptors = 0xb000;
+	runtime.descriptor_count = 6;
+	runtime.descriptor_size = DESCRIPTOR_SIZE;
+	runtime.descriptor_version = 1;
+	expect(zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "moved runtime services accepted");
+
+	/* A status that says the services stayed is refused, whatever else is filled. */
+	runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_WINDOW, 297U);
+	expect(!zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "a runtime status of window too small refused");
+	runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_REFUSED, 2U);
+	expect(!zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "a runtime status of refused refused");
+	runtime.status = 0;
+
+	/* A record without a system table, descriptors the low block does not hold, or none. */
+	runtime.system_table = 0;
+	expect(!zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "no system table refused");
+	runtime.system_table = 0x6e000000ULL;
+	runtime.descriptors = 0x20000;
+	expect(!zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "descriptors outside every reservation refused");
+	runtime.descriptors = 0xb000;
+	runtime.descriptor_count = 0;
+	expect(!zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "no descriptors refused");
+	runtime.descriptor_count = 6;
+
+	/* The copy limit: 170 descriptors of 48 bytes fit 8 KiB and 171 do not. */
+	runtime.descriptor_count = 170;
+	expect(zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "170 descriptors accepted");
+	runtime.descriptor_count = 171;
+	expect(!zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "171 descriptors refused");
+	runtime.descriptor_count = 6;
+	runtime.descriptor_size = 44;
+	expect(!zbl6_uefi_runtime_envelope_valid(&runtime, &memory, allocations), "an unaligned descriptor size refused");
+}
+
+/* Checks how the runtime descriptors lie in the window. */
+static void
+test_runtime_descriptors(
+	void)
+{
+	static uint8_t descriptors[6 * DESCRIPTOR_SIZE];
+	struct zbl6_uefi_runtime_handoff runtime;
+	uint64_t base;
+	uint64_t ecam;
+
+	base = ZBL6_UEFI_RUNTIME_VIRTUAL_BASE;
+	ecam = 256ULL * 0x100000ULL;
+	memset(&runtime, 0, sizeof(runtime));
+	runtime.system_table = 0x6e000000ULL;
+	runtime.descriptor_size = DESCRIPTOR_SIZE;
+
+	/* The window is 1 GiB. */
+	expect(ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE == 0x40000000ULL, "the runtime window is 1 GiB");
+
+	/* Runtime code and data, then a 256 MiB configuration space, then the flash: all in the window. */
+	runtime.descriptor_count = 4;
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base, 0x800);
+	descriptor_set(descriptors, 1, 0x6e800000ULL, base + 0x800000ULL, 0xc00);
+	descriptor_set(descriptors, 2, 0xc0000000ULL, base + 0x1400000ULL, ecam / 4096ULL);
+	descriptor_set(descriptors, 3, 0xff000000ULL, base + 0x1400000ULL + ecam, 0x1000);
+	expect(zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a client firmware's ranges accepted");
+
+	/* A range that ends exactly at the window's end is accepted and one page more is not. */
+	runtime.descriptor_count = 2;
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base, 0x10);
+	descriptor_set(descriptors, 1, 0xc0000000ULL, base + 0x10000ULL, WINDOW_PAGES - 0x10);
+	expect(zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a range ending at the window's end accepted");
+	descriptor_set(descriptors, 1, 0xc0000000ULL, base + 0x10000ULL, WINDOW_PAGES - 0x10 + 1U);
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a range one page past the window's end refused");
+
+	/* One range of the whole window, and one page more than the window. */
+	runtime.descriptor_count = 1;
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base, WINDOW_PAGES);
+	expect(zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a range of the whole window accepted");
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base, WINDOW_PAGES + 1U);
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a range of one page over the window refused");
+
+	/* A range before the window, and ranges out of order or overlapping. */
+	runtime.descriptor_count = 1;
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base - 0x1000ULL, 0x10);
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a range below the window refused");
+	runtime.descriptor_count = 2;
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base + 0x10000ULL, 0x10);
+	descriptor_set(descriptors, 1, 0x6e100000ULL, base, 0x10);
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "ranges out of order refused");
+
+	/* A system table that no range holds, with the last byte of a range held and the one past it not. */
+	runtime.descriptor_count = 1;
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base, 0x10);
+	runtime.system_table = 0x6e000000ULL + 0x10000ULL - 1U;
+	expect(zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a system table at a range's last byte accepted");
+	runtime.system_table = 0x6e000000ULL + 0x10000ULL;
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a system table past the ranges refused");
+	runtime.system_table = 0xc0000000ULL;
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a system table outside every range refused");
+
+	/* An empty range, an unaligned one, and one that wraps physical memory. */
+	runtime.system_table = 0x6e000000ULL;
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base, 0);
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "an empty range refused");
+	descriptor_set(descriptors, 0, 0x6e000000ULL, base + 0x800ULL, 0x10);
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "an unaligned range refused");
+	descriptor_set(descriptors, 0, UINT64_MAX - 0x7fffULL, base, 0x10);
+	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a range wrapping physical memory refused");
 }
