@@ -442,6 +442,10 @@ test_alignas_errors(void)
 	CHECK_U64(count_errors("void k(void) { struct { _Alignas(32) char c; } s; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A a; }\n", FE_STD_C17), 1);
 
+	/* A compound literal of automatic storage is an object of automatic storage too. */
+	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A *p = &(struct A){ 0 }; }\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nstruct A *p = &(struct A){ 0 };\n", FE_STD_C17), 0);
+
 	/* Up to 16 is accepted in a block, and any valid alignment outside one. */
 	CHECK_U64(count_errors("void h(void) { _Alignas(16) int x; _Alignas(8) char c; }\n", FE_STD_C17), 0);
 	CHECK_U64(count_errors("_Alignas(32) static int t;\n", FE_STD_C17), 0);
