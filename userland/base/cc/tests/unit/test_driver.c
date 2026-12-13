@@ -6,101 +6,1951 @@
  */
 
 /*
- * Unit tests of the driver: option parsing and, once every part works, end to end.
+ * Unit tests of the driver: option parsing, the target's paths, the library
+ * search, the file names the stages make and, with the tools built and the
+ * target's sysroot at hand, end to end through the cc program.
+ *
+ * The expected values are worked out from the option and operand rules of
+ * the C compiler utility in POSIX.1-2024 and from the layout of the
+ * development files (/usr/include, /usr/lib, /lib/ld.so), not taken from the
+ * driver's output.  The file names the stages make are the ones the utility
+ * description gives (a .c source makes a .o in the current directory).
  */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <time.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
 #include "driver/ccd.h"
 
-/* Checks parse posix options. */
+/* The stages' own functions are tested where they are static. */
+#include "driver/ccd_run.c"
+
+/* The longest path or command the tests build. */
+#define PATH_MAX_TEST 2048
+
+/* The most words one test command line has. */
+#define WORDS_MAX 64
+
+/*
+ * One driver command line under test: its options, the diagnostics (written
+ * to a temporary file that can be read back) and the words.
+ */
+struct session {
+	struct ccd_options options;
+	struct zc_diag diag;
+	FILE *log;
+	char *words[WORDS_MAX];
+	char line[1024];
+	int count;
+};
+
+/*
+ * The directory the tests work in, a fixed name under the temporary
+ * directory; files in it are overwritten by every run.  Files whose absence
+ * is checked go into a directory made for the run alone.
+ */
+static char work_directory[PATH_MAX_TEST];
+
+/* The directory made for this run alone (the process number and the time are in its name). */
+static char run_directory[PATH_MAX_TEST];
+
+/* Starts a session for utility; the diagnostics go to a temporary file. */
+static void
+session_start(
+	struct session *session,
+	enum ccd_utility utility)
+{
+	/* The diagnostics are read back by the tests, so they go to a file. */
+	memset(session, 0, sizeof(*session));
+	session->log = tmpfile();
+	CHECK(session->log != NULL);
+	zc_diag_init(&session->diag, "cc", session->log);
+	ccd_options_init(&session->options, utility, "cc");
+}
+
+/* Ends a session. */
+static void
+session_stop(
+	struct session *session)
+{
+	/* Frees the options and closes the log. */
+	ccd_options_free(&session->options);
+	if (session->log != NULL)
+		fclose(session->log);
+}
+
+/* Parses a command line given as words separated by single spaces (the program name is added); 0 or -1. */
+static int
+session_parse(
+	struct session *session,
+	const char *line)
+{
+	char *cursor;
+	size_t length;
+
+	/* Copies the line, and cuts it into words at the spaces. */
+	length = strlen(line);
+	CHECK(length < sizeof(session->line));
+	memcpy(session->line, line, length + 1);
+	session->words[0] = (char *)"cc";
+	session->count = 1;
+	cursor = session->line;
+	while (*cursor != '\0') {
+		if (*cursor == ' ') {
+			cursor++;
+			continue;
+		}
+		CHECK(session->count < WORDS_MAX);
+		session->words[session->count] = cursor;
+		session->count++;
+		while (*cursor != '\0' && *cursor != ' ')
+			cursor++;
+		if (*cursor == ' ') {
+			*cursor = '\0';
+			cursor++;
+		}
+	}
+
+	/* Parses the words. */
+	return ccd_parse_options(&session->options, session->count, session->words, &session->diag);
+}
+
+/* Tells whether the diagnostics written so far contain text: 1 or 0. */
+static int
+session_log_has(
+	struct session *session,
+	const char *text)
+{
+	char buffer[4096];
+	size_t length;
+
+	/* Reads the whole log back. */
+	fflush(session->log);
+	rewind(session->log);
+	length = fread(buffer, 1, sizeof(buffer) - 1, session->log);
+	buffer[length] = '\0';
+	fseek(session->log, 0, SEEK_END);
+
+	/* Looks for the text. */
+	if (strstr(buffer, text) != NULL)
+		return 1;
+	return 0;
+}
+
+/* Returns operand number index of a session. */
+static const struct ccd_operand *
+session_operand(
+	const struct session *session,
+	size_t index)
+{
+	/* The operands are in command-line order. */
+	return zc_vec_at(&session->options.operands, index);
+}
+
+/* Returns the string number index of a vector of strings. */
+static const char *
+string_at(
+	const struct zc_vec *vec,
+	size_t index)
+{
+	/* The vectors of directories hold string pointers. */
+	return *(const char *const *)zc_vec_at(vec, index);
+}
+
+/* Checks that a command line is refused, by the parse or by the finish, with a message that contains text (when not NULL). */
+static void
+expect_usage_error(
+	enum ccd_utility utility,
+	const char *line,
+	const char *text)
+{
+	struct session session;
+	int status;
+	int has_text;
+
+	/* A sysroot is given, so that a missing one is not the reason of the refusal. */
+	session_start(&session, utility);
+	status = session_parse(&session, line);
+	if (status == 0)
+		status = ccd_finish_options(&session.options, &session.diag);
+	if (status != -1)
+		printf("  not refused: %s\n", line);
+	CHECK_I64(status, -1);
+
+	/* The message says why. */
+	if (text != NULL) {
+		has_text = session_log_has(&session, text);
+		if (has_text == 0)
+			printf("  message of `%s' lacks `%s'\n", line, text);
+		CHECK_I64(has_text, 1);
+	}
+	session_stop(&session);
+}
+
+/* Checks that a command line is accepted by the parse and the finish. */
+static void
+expect_accepted(
+	enum ccd_utility utility,
+	const char *line)
+{
+	struct session session;
+	int status;
+
+	/* Parses and finishes. */
+	session_start(&session, utility);
+	status = session_parse(&session, line);
+	if (status == 0)
+		status = ccd_finish_options(&session.options, &session.diag);
+	if (status != 0)
+		printf("  refused: %s\n", line);
+	CHECK_I64(status, 0);
+	session_stop(&session);
+}
+
+/* Makes the working directory and the directory of this run. */
+static void
+work_setup(void)
+{
+	const char *temporary;
+	int status;
+
+	/* The fixed directory under the temporary directory; one left by an earlier run is as good. */
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+	CHECK(strlen(temporary) + 64 < sizeof(work_directory));
+	snprintf(work_directory, sizeof(work_directory), "%s/zcc-test-driver", temporary);
+	status = mkdir(work_directory, 0777);
+	if (status != 0)
+		CHECK(errno == EEXIST);
+
+	/* The directory of this run, which no earlier run has made. */
+	snprintf(run_directory, sizeof(run_directory), "%s/run-%ld-%ld", work_directory, (long)getpid(), (long)time(NULL));
+	status = mkdir(run_directory, 0777);
+	CHECK_I64(status, 0);
+}
+
+/* Writes a file with the given contents. */
+static void
+write_file(
+	const char *path,
+	const char *contents)
+{
+	int error;
+
+	/* Writes it whole. */
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+}
+
+/* Makes a directory (and accepts one that exists). */
+static void
+make_directory(
+	const char *path)
+{
+	int status;
+
+	/* One left by an earlier run is as good. */
+	status = mkdir(path, 0777);
+	if (status != 0)
+		CHECK(errno == EEXIST);
+}
+
+/* Writes a file of the run's directory (a name may have a directory part that exists). */
+static void
+write_file_in_run(
+	const char *name,
+	const char *contents)
+{
+	char path[PATH_MAX_TEST];
+
+	/* The run's directory and the name. */
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	write_file(path, contents);
+}
+
+/* Makes a directory inside the run's directory. */
+static void
+make_directory_in_run(
+	const char *name)
+{
+	char path[PATH_MAX_TEST];
+
+	/* The run's directory and the name. */
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	make_directory(path);
+}
+
+/* Runs a command with the shell; returns its exit status, or 128 and more for a signal. */
+static int
+run_command(
+	const char *command)
+{
+	pid_t child;
+	pid_t waited;
+	int status;
+
+	/* The child leaves no core file if a tool aborts. */
+	child = fork();
+	if (child < 0)
+		return -1;
+	if (child == 0) {
+		check_child_no_core();
+		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+		_exit(127);
+	}
+
+	/* Waits for it. */
+	waited = waitpid(child, &status, 0);
+	if (waited != child)
+		return -1;
+	if (WIFEXITED(status))
+		return WEXITSTATUS(status);
+	if (WIFSIGNALED(status))
+		return 128 + WTERMSIG(status);
+	return -1;
+}
+
+/* Tells whether a file exists: 1 or 0. */
+static int
+file_exists(
+	const char *path)
+{
+	struct stat information;
+	int status;
+
+	/* stat succeeds for a name that exists. */
+	status = stat(path, &information);
+	if (status == 0)
+		return 1;
+	return 0;
+}
+
+/* Checks the options init sets and the POSIX options that every utility has. */
 static void
 test_parse_posix_options(void)
 {
-	CHECK_TODO();
+	struct session session;
+	const struct ccd_operand *operand;
+	const struct pp_define *define;
+	int status;
+
+	/* Initialization: link, dynamic, optimized, C89, no sysroot yet; cc is not pedantic. */
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session.options.mode, CCD_MODE_LINK);
+	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
+	CHECK_I64(session.options.optimize, 1);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK(session.options.sysroot == NULL);
+	CHECK(session.options.output == NULL);
+	CHECK(session.options.target == NULL);
+	CHECK_I64(session.options.pedantic, 0);
+	CHECK_I64(session.options.strip, 0);
+	CHECK_I64(session.options.debug, 0);
+	session_stop(&session);
+
+	/* The line of the utility description: each option and its argument in the attached or the separate form. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-c -D A -DB=2 -U A -I x -Iy -L z -O 0 -o out.o a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_COMPILE);
+	CHECK_U64(session.options.defines.count, 3);
+	define = zc_vec_at(&session.options.defines, 0);
+	CHECK_I64(define->undefine, 0);
+	CHECK_STR(define->text, "A");
+	define = zc_vec_at(&session.options.defines, 1);
+	CHECK_I64(define->undefine, 0);
+	CHECK_STR(define->text, "B=2");
+	define = zc_vec_at(&session.options.defines, 2);
+	CHECK_I64(define->undefine, 1);
+	CHECK_STR(define->text, "A");
+	CHECK_U64(session.options.include_dirs.count, 2);
+	CHECK_STR(string_at(&session.options.include_dirs, 0), "x");
+	CHECK_STR(string_at(&session.options.include_dirs, 1), "y");
+	CHECK_U64(session.options.library_dirs.count, 1);
+	CHECK_STR(string_at(&session.options.library_dirs, 0), "z");
+	CHECK_I64(session.options.optimize, 0);
+	CHECK_STR(session.options.output, "out.o");
+	CHECK_U64(session.options.operands.count, 1);
+	operand = session_operand(&session, 0);
+	CHECK_I64(operand->kind, CCD_OPERAND_FILE);
+	CHECK_STR(operand->text, "a.c");
+	CHECK_I64(operand->language, CCD_LANG_BY_SUFFIX);
+	session_stop(&session);
+
+	/* -O: the level is 0 or any other (one level); a lone -O takes a following word only when it is a level. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-O a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.optimize, 1);
+	CHECK_U64(session.options.operands.count, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-O0 -O 2 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.optimize, 1);
+	CHECK_U64(session.options.operands.count, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-O2 -Os -O0 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.optimize, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-O0 -O3 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.optimize, 1);
+	session_stop(&session);
+
+	/* -g keeps symbols; -s drops them; -E and -S choose their stop. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-g -s -E a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.debug, 1);
+	CHECK_I64(session.options.strip, 1);
+	CHECK_I64(session.options.mode, CCD_MODE_PREPROCESS);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-S a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_ASSEMBLY);
+	session_stop(&session);
+
+	/* -B and -G choose the kind of link; the last one wins. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-B static a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-Bstatic -B dynamic a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-G a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_SHARED);
+	session_stop(&session);
+
+	/* -R collects the run-time directories in order. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-R /a -R/b a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.runpath_dirs.count, 2);
+	CHECK_STR(string_at(&session.options.runpath_dirs, 0), "/a");
+	CHECK_STR(string_at(&session.options.runpath_dirs, 1), "/b");
+	session_stop(&session);
+
+	/* Options and operands may be mixed; "--" ends the options. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c -c b.c -- -x.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 3);
+	CHECK_STR(session_operand(&session, 0)->text, "a.c");
+	CHECK_STR(session_operand(&session, 1)->text, "b.c");
+	CHECK_STR(session_operand(&session, 2)->text, "-x.c");
+	CHECK_I64(session.options.mode, CCD_MODE_COMPILE);
+	session_stop(&session);
 }
 
-/* Checks parse operand order. */
+/* Checks that operands, libraries and linker words keep the order of the command line. */
 static void
 test_parse_operand_order(void)
 {
-	CHECK_TODO();
+	struct session session;
+	const struct ccd_operand *operand;
+	int status;
+
+	/* The line has files, libraries and the words of -Wl, in one order, which is the order of the link. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.o -lm b.c -Wl,--start-group,-lx -lc");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 6);
+	operand = session_operand(&session, 0);
+	CHECK_I64(operand->kind, CCD_OPERAND_FILE);
+	CHECK_STR(operand->text, "a.o");
+	operand = session_operand(&session, 1);
+	CHECK_I64(operand->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(operand->text, "m");
+	operand = session_operand(&session, 2);
+	CHECK_I64(operand->kind, CCD_OPERAND_FILE);
+	CHECK_STR(operand->text, "b.c");
+	operand = session_operand(&session, 3);
+	CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(operand->text, "--start-group");
+	operand = session_operand(&session, 4);
+	CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(operand->text, "-lx");
+	operand = session_operand(&session, 5);
+	CHECK_I64(operand->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(operand->text, "c");
+	session_stop(&session);
+
+	/* The separate form of -l, -Xlinker and an empty item of -Wl, (dropped). */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-l q -Xlinker -z -Xlinker now -Wl,-soname,,x.so a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 6);
+	CHECK_STR(session_operand(&session, 0)->text, "q");
+	CHECK_I64(session_operand(&session, 0)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 1)->text, "-z");
+	CHECK_I64(session_operand(&session, 1)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 2)->text, "now");
+	CHECK_STR(session_operand(&session, 3)->text, "-soname");
+	CHECK_STR(session_operand(&session, 4)->text, "x.so");
+	CHECK_I64(session_operand(&session, 4)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 5)->text, "a.c");
+	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_FILE);
+	session_stop(&session);
 }
 
-/* Checks parse traditional. */
+/* Checks the traditional cc options and the ones that are accepted without effect. */
 static void
 test_parse_traditional(void)
 {
-	CHECK_TODO();
+	struct session session;
+	const struct pp_define *define;
+	int status;
+
+	/* The target in the three spellings, and a triple whose first part is the CPU. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--target=x86_64-unknown-zedbsd a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.target == &zc_target_x86_64);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--target arm64 a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.target == &zc_target_arm64);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-target riscv64 a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.target == &zc_target_riscv64);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--target=aarch64-unknown-zedbsd a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.target == &zc_target_arm64);
+	session_stop(&session);
+
+	/* The sysroot in both forms; the last one wins. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s a.c");
+	CHECK_I64(status, 0);
+	CHECK_STR(session.options.sysroot, "/s");
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --sysroot /t a.c");
+	CHECK_I64(status, 0);
+	CHECK_STR(session.options.sysroot, "/t");
+	session_stop(&session);
+
+	/* The kinds of link and the flags that change nothing: no operand is made by them. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-static -fPIC -ffreestanding -fno-builtin -mno-red-zone -m64 -march=x86-64 -mtune=generic -Wextra -Wno-unused a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
+	CHECK_U64(session.options.operands.count, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-static -shared -pie a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-shared a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.link_kind, CCD_LINK_SHARED);
+	session_stop(&session);
+
+	/* Dependency output. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-MMD -MP -MF d.d -MT t.o -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_USER);
+	CHECK_I64(session.options.dependency_phony, 1);
+	CHECK_STR(session.options.dependency_file, "d.d");
+	CHECK_STR(session.options.dependency_target, "t.o");
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-MD -c a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.dependencies, CCD_DEPS_ALL);
+	CHECK_I64(session.options.dependency_phony, 0);
+	CHECK(session.options.dependency_file == NULL);
+	session_stop(&session);
+
+	/* -l:file is a library operand whose text keeps the colon. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-l:libc.so a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session_operand(&session, 0)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 0)->text, ":libc.so");
+	session_stop(&session);
+
+	/* -x applies to the files after it, until -x none. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-x assembler-with-cpp f.S -x c g.txt -x none h.s -x assembler i.x -x c-cpp-output j.i");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 5);
+	CHECK_I64(session_operand(&session, 0)->language, CCD_LANG_ASM_CPP);
+	CHECK_I64(session_operand(&session, 1)->language, CCD_LANG_C);
+	CHECK_I64(session_operand(&session, 2)->language, CCD_LANG_BY_SUFFIX);
+	CHECK_I64(session_operand(&session, 3)->language, CCD_LANG_ASM);
+	CHECK_I64(session_operand(&session, 4)->language, CCD_LANG_PREPROCESSED);
+	session_stop(&session);
+
+	/* The language standard: c89 and its names, and -ansi; the later ones are recorded (finish refuses them). */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-std=c99 -std=c89 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-std=c99 -ansi a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-std=iso9899:1990 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-std=c99 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C99);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-std=c18 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C17);
+	session_stop(&session);
+
+	/* -pedantic-errors turns the extension diagnostics on as well as into errors. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-pedantic-errors a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.pedantic, 1);
+	CHECK_I64(session.options.pedantic_errors, 1);
+	session_stop(&session);
+
+	/* A lone -O as the last word has no level to take; two ABIs are both checked; a target name that is too long is refused. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c -O");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.optimize, 1);
+	CHECK_U64(session.options.operands.count, 1);
+	session_stop(&session);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -mabi=lp64 -mabi=lp64d --target arm64 a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-unknown a.c", "unknown target");
+
+	/* Diagnostics switches and the other flags with a field of their own. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-pedantic -pedantic-errors -w -Wall -Werror -v -nostdinc -isystem /sys -nostdlib a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.pedantic, 1);
+	CHECK_I64(session.options.pedantic_errors, 1);
+	CHECK_I64(session.options.no_warnings, 1);
+	CHECK_I64(session.options.warn_all, 1);
+	CHECK_I64(session.options.warnings_are_errors, 1);
+	CHECK_I64(session.options.verbose, 1);
+	CHECK_I64(session.options.no_standard_includes, 1);
+	CHECK_U64(session.options.system_dirs.count, 1);
+	CHECK_STR(string_at(&session.options.system_dirs, 0), "/sys");
+	CHECK_I64(session.options.no_start_files, 1);
+	CHECK_I64(session.options.no_default_libraries, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-nostartfiles a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.no_start_files, 1);
+	CHECK_I64(session.options.no_default_libraries, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-nodefaultlibs a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.no_start_files, 0);
+	CHECK_I64(session.options.no_default_libraries, 1);
+	session_stop(&session);
+
+	/* Words that belong to the linker become linker operands, in place. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-rdynamic a.c -Bsymbolic-functions");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 3);
+	CHECK_STR(session_operand(&session, 0)->text, "--export-dynamic");
+	CHECK_I64(session_operand(&session, 0)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 2)->text, "-Bsymbolic-functions");
+	CHECK_I64(session_operand(&session, 2)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	session_stop(&session);
+
+	/* -D keeps its text whole, "=" included; -U undefines. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-DX= -DY=a=b -UZ a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.defines.count, 3);
+	define = zc_vec_at(&session.options.defines, 0);
+	CHECK_STR(define->text, "X=");
+	define = zc_vec_at(&session.options.defines, 1);
+	CHECK_STR(define->text, "Y=a=b");
+	define = zc_vec_at(&session.options.defines, 2);
+	CHECK_I64(define->undefine, 1);
+	session_stop(&session);
+
+	/* The ABI options: equal to the target's ABI, they do nothing. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64d a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -mabi=lp64 --target arm64 a.c");
 }
 
-/* Checks usage errors. */
+/* Checks the command lines that are refused. */
 static void
 test_usage_errors(void)
 {
-	CHECK_TODO();
+	/* An option no table row has. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -bogus a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -pipe a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Mx a.c", "unknown option");
+
+	/* An option without its argument. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -o", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -D", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -I", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -l", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -Xlinker", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c --target", "needs an argument");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s a.c -B", "needs an argument");
+
+	/* Values no option accepts. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=gnu89 a.c", "unknown language standard");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=c11 a.c", "unknown language standard");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -x fortran a.c", "unknown language");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target nosuch a.c", "unknown target");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target=-unknown a.c", "unknown target");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -B foo a.c", "dynamic or static");
+
+	/* Targets the tools do not make code for. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -m32 a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -msoft-float a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -mfoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mabi=lp64d a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mabi=lp64d a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 a.c", "ABI");
+
+	/* A dynamic program is always position independent; -no-pie is allowed with -static in either order. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -no-pie a.c", "-no-pie");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -no-pie -static a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -static -no-pie a.c");
+
+	/* A run-time directory cannot hold the separators of DT_RUNPATH. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -R a:b a.c", "must not contain");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -R a$b a.c", "must not contain");
+
+	/* A command needs at least one file operand; -v alone only shows the version. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s", "no input files");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -lm", "no input files");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c -o x.o", "no input files");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -v");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -v -lm", "no input files");
+
+	/* The standard input is not an operand. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -", "standard input");
+
+	/* One output name cannot name several outputs. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c -o x a.c b.c", "-o cannot be used");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -S -o x a.c b.c", "-o cannot be used");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -E -o x a.c b.c", "-o cannot be used");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -o x a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c a.c b.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -o x a.c b.c");
+
+	/* The stops contradict one another. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c -S a.c", "cannot be used together");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -E -c a.c", "cannot be used together");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -c a.c");
+
+	/* A shared object needs a name; a library or a linker word with -c only warns. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -shared a.c", "needs a name");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -G a.c", "needs a name");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -shared -o x.so a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c -lm -Wl,-z,now a.c");
+	{
+		struct session unused;
+
+		/* The warnings name the library and the linker word that the stop before the link makes useless. */
+		session_start(&unused, CCD_UTILITY_CC);
+		CHECK_I64(session_parse(&unused, "--sysroot=/s -c -lm -Wl,-z,now a.c"), 0);
+		CHECK_I64(ccd_finish_options(&unused.options, &unused.diag), 0);
+		CHECK_I64(session_log_has(&unused, "-lm is unused"), 1);
+		CHECK_I64(session_log_has(&unused, "linker option -z is unused"), 1);
+		CHECK_U64(unused.diag.warning_count, 3);
+		session_stop(&unused);
+	}
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -lm a.c");
 }
 
-/* Checks c89 defaults. */
+/* Checks the defaults of c89 and the difference between it and cc. */
 static void
 test_c89_defaults(void)
 {
-	CHECK_TODO();
+	struct session session;
+	int status;
+
+	/* c89 warns about extensions by default, cc does not; both take _Bool as an extension. */
+	session_start(&session, CCD_UTILITY_C89);
+	CHECK_I64(session.options.pedantic, 1);
+	CHECK_I64(session.options.allow_bool, 1);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.utility, CCD_UTILITY_C89);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	CHECK_I64(session.options.pedantic, 0);
+	CHECK_I64(session.options.allow_bool, 1);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.utility, CCD_UTILITY_CC);
+	session_stop(&session);
+
+	/* The utilities of the later standards start in their own language. */
+	session_start(&session, CCD_UTILITY_C99);
+	CHECK_I64(session.options.standard, PP_STD_C99);
+	CHECK_I64(session.options.pedantic, 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_C17);
+	CHECK_I64(session.options.standard, PP_STD_C17);
+	session_stop(&session);
+
+	/* c89 takes -std= only for C90, and the options of cc are accepted by it as well. */
+	session_start(&session, CCD_UTILITY_C89);
+	status = session_parse(&session, "-std=c99 a.c");
+	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "not accepted by c89"), 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_C89);
+	status = session_parse(&session, "-std=c17 a.c");
+	CHECK_I64(status, -1);
+	session_stop(&session);
+	expect_accepted(CCD_UTILITY_C89, "--sysroot=/s -std=c89 a.c");
+	expect_accepted(CCD_UTILITY_C89, "--sysroot=/s -std=c90 a.c");
+	expect_accepted(CCD_UTILITY_C89, "--sysroot=/s -std=iso9899:1990 a.c");
+	expect_accepted(CCD_UTILITY_C89, "--sysroot=/s -ansi -static -fPIC -Wall -o x a.c");
+	session_start(&session, CCD_UTILITY_C89);
+	status = session_parse(&session, "-c -pedantic a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.pedantic, 1);
+	session_stop(&session);
 }
 
-/* Checks std c99 reserved. */
+/* Checks that a later standard is refused with its own message. */
 static void
 test_std_c99_reserved(void)
 {
-	CHECK_TODO();
+	struct session session;
+	int status;
+
+	/* cc takes -std=c99 in the parse, and the finish says it is not supported yet. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -std=c99 a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "not supported yet"), 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -std=c17 a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, -1);
+	session_stop(&session);
+
+	/* C89 in any of its names is supported. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -std=c90 a.c");
 }
 
-/* Checks sysroot required. */
+/* Checks that a cross driver (built without __ZEDBSD__) needs --sysroot, and that --target is decided. */
 static void
 test_sysroot_required(void)
 {
-	CHECK_TODO();
+	struct session session;
+	int status;
+
+#if defined(__ZEDBSD__)
+	/* A program for zedBSD uses the root of the running system. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_STR(session.options.sysroot, "");
+	session_stop(&session);
+#else
+	/* The host's headers must not be taken for the target's: without --sysroot the command is refused. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-c a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.sysroot == NULL);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "--sysroot is required"), 1);
+	session_stop(&session);
+
+	/* With it the command is accepted and the sysroot is kept as given. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_STR(session.options.sysroot, "/s");
+	session_stop(&session);
+
+	/* An empty sysroot is the root of the system; it counts as given. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot= -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_STR(session.options.sysroot, "");
+	session_stop(&session);
+#endif
+
+	/* The target the command line names stays; without one the host's is taken when it has a back end. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target arm64 -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK(session.options.target == &zc_target_arm64);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	if (zc_target_default() != NULL) {
+		CHECK_I64(status, 0);
+		CHECK(session.options.target == zc_target_default());
+	} else {
+		CHECK_I64(status, -1);
+	}
+	session_stop(&session);
+
+	/* SOURCE_DATE_EPOCH: a number of seconds is taken as it is. */
+	setenv("SOURCE_DATE_EPOCH", "1799999999", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 1);
+	CHECK_I64(session.options.source_epoch, 1799999999L);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 0);
+	session_stop(&session);
+
+	/* Anything that is not a plain number (or does not fit) is left out with a warning, and the command still works. */
+	setenv("SOURCE_DATE_EPOCH", "17x", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 1);
+	session_stop(&session);
+	setenv("SOURCE_DATE_EPOCH", "99999999999999999999999", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 1);
+	session_stop(&session);
+	setenv("SOURCE_DATE_EPOCH", "", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 1);
+	session_stop(&session);
+	unsetenv("SOURCE_DATE_EPOCH");
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	session_stop(&session);
 }
 
-/* Checks target paths. */
+/* Checks the target's paths under a sysroot. */
 static void
 test_target_paths(void)
 {
-	CHECK_TODO();
+	struct session session;
+	struct ccd_target_paths paths;
+	int status;
+
+	/* Every path is the sysroot followed by the layout of the development files; the loader is not under the sysroot. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target x86_64 a.c");
+	CHECK_I64(status, 0);
+	status = ccd_target_paths(&session.options, &paths);
+	CHECK_I64(status, 0);
+	CHECK_STR(paths.include_dir, "/s/usr/include");
+	CHECK_STR(paths.library_dirs[0], "/s/usr/lib");
+	CHECK_STR(paths.library_dirs[1], "/s/lib");
+	CHECK_STR(paths.crt_static, "/s/usr/lib/crt0.o");
+	CHECK_STR(paths.crt_dynamic, "/s/usr/lib/crt1.o");
+	CHECK_STR(paths.static_libraries[0], "/s/usr/lib/libm.a");
+	CHECK_STR(paths.static_libraries[1], "/s/usr/lib/libc.a");
+	CHECK_STR(paths.static_libraries[2], "/s/usr/lib/libzedbsd-compiler-rt.a");
+	CHECK_STR(paths.static_libraries[3], "/s/usr/lib/libclang_rt.builtins.a");
+	CHECK_STR(paths.shared_libc, "/s/usr/lib/libc.so");
+	CHECK_STR(paths.interpreter, "/lib/ld.so");
+	CHECK_U64(paths.stack_size, 0x100000);
+	ccd_target_paths_release();
+	session_stop(&session);
+
+	/* A trailing slash of the sysroot is not doubled. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s/ a.c");
+	CHECK_I64(status, 0);
+	ccd_target_paths(&session.options, &paths);
+	CHECK_STR(paths.include_dir, "/s/usr/include");
+	CHECK_STR(paths.crt_static, "/s/usr/lib/crt0.o");
+	ccd_target_paths_release();
+	session_stop(&session);
+
+	/* The root of the running system has an empty sysroot. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot= a.c");
+	CHECK_I64(status, 0);
+	ccd_target_paths(&session.options, &paths);
+	CHECK_STR(paths.include_dir, "/usr/include");
+	CHECK_STR(paths.library_dirs[1], "/lib");
+	CHECK_STR(paths.shared_libc, "/usr/lib/libc.so");
+	CHECK_STR(paths.interpreter, "/lib/ld.so");
+	ccd_target_paths_release();
+	session_stop(&session);
+
+	/* The other targets have the same layout and the same loader. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/r --target riscv64 a.c");
+	CHECK_I64(status, 0);
+	ccd_target_paths(&session.options, &paths);
+	CHECK_STR(paths.crt_dynamic, "/r/usr/lib/crt1.o");
+	CHECK_STR(paths.interpreter, "/lib/ld.so");
+	ccd_target_paths_release();
+	session_stop(&session);
 }
 
-/* Checks find library. */
+/* Checks the search of -l names and of -l:file names. */
 static void
 test_find_library(void)
 {
-	CHECK_TODO();
+	struct session session;
+	char first[PATH_MAX_TEST];
+	char second[PATH_MAX_TEST];
+	char sysroot[PATH_MAX_TEST];
+	char expected[PATH_MAX_TEST];
+	char line[PATH_MAX_TEST];
+	char *path;
+	int status;
+
+	/* Two library directories and a sysroot with a library directory, each with some libraries. */
+	snprintf(first, sizeof(first), "%s/lib1", work_directory);
+	snprintf(second, sizeof(second), "%s/lib2", work_directory);
+	snprintf(sysroot, sizeof(sysroot), "%s/sysroot", work_directory);
+	make_directory(first);
+	make_directory(second);
+	make_directory(sysroot);
+	snprintf(expected, sizeof(expected), "%s/usr", sysroot);
+	make_directory(expected);
+	snprintf(expected, sizeof(expected), "%s/usr/lib", sysroot);
+	make_directory(expected);
+	snprintf(expected, sizeof(expected), "%s/libq.a", first);
+	write_file(expected, "archive");
+	snprintf(expected, sizeof(expected), "%s/libq.so", first);
+	write_file(expected, "shared");
+	snprintf(expected, sizeof(expected), "%s/libq.so", second);
+	write_file(expected, "shared");
+	snprintf(expected, sizeof(expected), "%s/libonly.a", second);
+	write_file(expected, "archive");
+	snprintf(expected, sizeof(expected), "%s/usr/lib/libdeep.so", sysroot);
+	write_file(expected, "shared");
+	snprintf(expected, sizeof(expected), "%s/usr/lib/libq.a", sysroot);
+	write_file(expected, "archive");
+
+	/* The options: -L first, second, and the sysroot. */
+	session_start(&session, CCD_UTILITY_CC);
+	snprintf(line, sizeof(line), "-L %s -L %s --sysroot=%s a.c", first, second, sysroot);
+	status = session_parse(&session, line);
+	CHECK_I64(status, 0);
+
+	/* A dynamic link takes the shared object of the first directory that has either. */
+	path = NULL;
+	status = ccd_find_library(&session.options, "q", 1, &path);
+	CHECK_I64(status, 0);
+	snprintf(expected, sizeof(expected), "%s/libq.so", first);
+	CHECK_STR(path, expected);
+	free(path);
+
+	/* A static link takes the archive only. */
+	path = NULL;
+	status = ccd_find_library(&session.options, "q", 0, &path);
+	CHECK_I64(status, 0);
+	snprintf(expected, sizeof(expected), "%s/libq.a", first);
+	CHECK_STR(path, expected);
+	free(path);
+
+	/* -l:file is the file as named, with no prefix or suffix added. */
+	path = NULL;
+	status = ccd_find_library(&session.options, ":libq.a", 1, &path);
+	CHECK_I64(status, 0);
+	snprintf(expected, sizeof(expected), "%s/libq.a", first);
+	CHECK_STR(path, expected);
+	free(path);
+	path = NULL;
+	status = ccd_find_library(&session.options, ":libq.so", 0, &path);
+	CHECK_I64(status, 0);
+	snprintf(expected, sizeof(expected), "%s/libq.so", first);
+	CHECK_STR(path, expected);
+	free(path);
+
+	/* A library only the second directory has; the archive is the fallback of a dynamic link. */
+	path = NULL;
+	status = ccd_find_library(&session.options, "only", 1, &path);
+	CHECK_I64(status, 0);
+	snprintf(expected, sizeof(expected), "%s/libonly.a", second);
+	CHECK_STR(path, expected);
+	free(path);
+
+	/* A static link does not take a shared object. */
+	path = NULL;
+	status = ccd_find_library(&session.options, "deep", 0, &path);
+	CHECK_I64(status, ENOENT);
+	CHECK(path == NULL);
+
+	/* The sysroot's library directory is searched after the -L directories. */
+	path = NULL;
+	status = ccd_find_library(&session.options, "deep", 1, &path);
+	CHECK_I64(status, 0);
+	snprintf(expected, sizeof(expected), "%s/usr/lib/libdeep.so", sysroot);
+	CHECK_STR(path, expected);
+	free(path);
+
+	/* The names the C library satisfies need no file: success with no path. */
+	path = (char *)"unset";
+	status = ccd_find_library(&session.options, "m", 1, &path);
+	CHECK_I64(status, 0);
+	CHECK(path == NULL);
+	path = (char *)"unset";
+	status = ccd_find_library(&session.options, "c", 0, &path);
+	CHECK_I64(status, 0);
+	CHECK(path == NULL);
+	path = (char *)"unset";
+	status = ccd_find_library(&session.options, "pthread", 1, &path);
+	CHECK_I64(status, 0);
+	CHECK(path == NULL);
+	path = (char *)"unset";
+	status = ccd_find_library(&session.options, "rt", 1, &path);
+	CHECK_I64(status, 0);
+	CHECK(path == NULL);
+	path = (char *)"unset";
+	status = ccd_find_library(&session.options, "xnet", 1, &path);
+	CHECK_I64(status, 0);
+	CHECK(path == NULL);
+
+	/* Other names have no stand-in: lex and yacc libraries do not exist, and neither does a name nobody has. */
+	path = NULL;
+	status = ccd_find_library(&session.options, "y", 1, &path);
+	CHECK_I64(status, ENOENT);
+	status = ccd_find_library(&session.options, "l", 1, &path);
+	CHECK_I64(status, ENOENT);
+	status = ccd_find_library(&session.options, "nosuchlib", 1, &path);
+	CHECK_I64(status, ENOENT);
+	status = ccd_find_library(&session.options, ":nosuchfile", 1, &path);
+	CHECK_I64(status, ENOENT);
+
+	/* A file name given with -l: that is a standard name is a file, not a name. */
+	status = ccd_find_library(&session.options, ":m", 1, &path);
+	CHECK_I64(status, ENOENT);
+	ccd_target_paths_release();
+	session_stop(&session);
 }
 
-/* Checks output names. */
+/* Checks the names of the files the stages make. */
 static void
 test_output_names(void)
 {
-	CHECK_TODO();
+	struct ccd_options options;
+	char *name;
+
+	/* A source in another directory makes its object in the current one, named after its basename. */
+	ccd_options_init(&options, CCD_UTILITY_CC, "cc");
+	name = output_name(&options, "dir/a.c", ".o", 1);
+	CHECK_STR(name, "a.o");
+	free(name);
+	name = output_name(&options, "dir/a.c", ".s", 1);
+	CHECK_STR(name, "a.s");
+	free(name);
+	name = output_name(&options, "a.b.c", ".o", 0);
+	CHECK_STR(name, "a.b.o");
+	free(name);
+	name = output_name(&options, "noext", ".o", 0);
+	CHECK_STR(name, "noext.o");
+	free(name);
+
+	/* -o names the output of a command with one file operand, and only then. */
+	options.output = "x/y.o";
+	name = output_name(&options, "dir/a.c", ".o", 1);
+	CHECK_STR(name, "x/y.o");
+	free(name);
+	name = output_name(&options, "dir/a.c", ".o", 0);
+	CHECK_STR(name, "a.o");
+	free(name);
+
+	/* The dependency file sits next to the object file, with its suffix replaced; -MF names it. */
+	name = dependency_file_name(&options, "x/a.o");
+	CHECK_STR(name, "x/a.d");
+	free(name);
+	name = dependency_file_name(&options, "a.o");
+	CHECK_STR(name, "a.d");
+	free(name);
+	name = dependency_file_name(&options, "dir.d/a");
+	CHECK_STR(name, "dir.d/a.d");
+	free(name);
+	options.dependency_file = "m/f.dep";
+	name = dependency_file_name(&options, "x/a.o");
+	CHECK_STR(name, "m/f.dep");
+	free(name);
+	ccd_options_free(&options);
 }
 
-/* Checks dependency text. */
+/* Reads a whole file into a buffer, or reports a failure. */
+static void
+read_binary(
+	const char *path,
+	struct zc_buf *contents)
+{
+	int error;
+
+	/* The file was just written by the code under test. */
+	zc_buf_init(contents);
+	error = zc_file_read(path, contents);
+	CHECK_I64(error, 0);
+}
+
+/* Reads a whole file into a buffer with a NUL after it (not counted in the length), or reports a failure. */
+static void
+read_text(
+	const char *path,
+	struct zc_buf *contents)
+{
+	int error;
+
+	/* The file was just written by the code under test. */
+	zc_buf_init(contents);
+	error = zc_file_read(path, contents);
+	CHECK_I64(error, 0);
+	zc_buf_putc(contents, '\0');
+	contents->length--;
+}
+
+/* Checks the text of the dependency file for -MD, -MMD, -MP, -MT and -MF. */
 static void
 test_dependency_text(void)
 {
-	CHECK_TODO();
+	struct ccd_options options;
+	struct zc_diag diag;
+	struct pp_options pp_options;
+	struct pp_state *pp;
+	struct pp_token token;
+	struct zc_buf text;
+	char source[PATH_MAX_TEST];
+	char header[PATH_MAX_TEST];
+	char system_directory[PATH_MAX_TEST];
+	char system_header[PATH_MAX_TEST];
+	char dependency[PATH_MAX_TEST];
+	char expected[PATH_MAX_TEST * 2];
+	int status;
+
+	/* A source that includes a header of its own directory and then one found through -isystem. */
+	snprintf(source, sizeof(source), "%s/dep.c", work_directory);
+	snprintf(header, sizeof(header), "%s/dep-user.h", work_directory);
+	snprintf(system_directory, sizeof(system_directory), "%s/depsys", work_directory);
+	snprintf(system_header, sizeof(system_header), "%s/depsys/dep-sys.h", work_directory);
+	snprintf(dependency, sizeof(dependency), "%s/dep.d", work_directory);
+	make_directory(system_directory);
+	write_file(source, "#include \"dep-user.h\"\n#include <dep-sys.h>\nint main_value;\n");
+	write_file(header, "int user_value;\n");
+	write_file(system_header, "int system_value;\n");
+
+	/* Preprocesses it to the end, so that every header it reads is known. */
+	zc_diag_init(&diag, "cc", stderr);
+	pp_options_init(&pp_options, &zc_target_x86_64);
+	pp_options.no_standard_includes = 1;
+	*(const char **)zc_vec_push(&pp_options.system_dirs) = system_directory;
+	pp = pp_open(&pp_options, source, &diag);
+	CHECK(pp != NULL);
+	if (pp == NULL)
+		return;
+	while (pp_next(pp, &token) == 1)
+		;
+
+	/* -MMD -MP: the rule lists the user's header only, and an empty rule is made for it. */
+	ccd_options_init(&options, CCD_UTILITY_CC, "cc");
+	options.dependencies = CCD_DEPS_USER;
+	options.dependency_phony = 1;
+	options.dependency_file = dependency;
+	status = write_dependencies(&options, pp, "a.c", "a.o", &diag);
+	CHECK_I64(status, 0);
+	read_text(dependency, &text);
+	snprintf(expected, sizeof(expected), "a.o: a.c \\\n %s\n%s:\n", header, header);
+	CHECK_STR((const char *)text.data, expected);
+	zc_buf_free(&text);
+
+	/* -MD: both headers, in the order they were opened, with no empty rules. */
+	options.dependencies = CCD_DEPS_ALL;
+	options.dependency_phony = 0;
+	status = write_dependencies(&options, pp, "a.c", "a.o", &diag);
+	CHECK_I64(status, 0);
+	read_text(dependency, &text);
+	snprintf(expected, sizeof(expected), "a.o: a.c \\\n %s \\\n %s\n", header, system_header);
+	CHECK_STR((const char *)text.data, expected);
+	zc_buf_free(&text);
+
+	/* -MT names the target; a space and a '$' are escaped for make. */
+	options.dependency_target = "t g$.o";
+	status = write_dependencies(&options, pp, "s r$.c", "a.o", &diag);
+	CHECK_I64(status, 0);
+	read_text(dependency, &text);
+	snprintf(expected, sizeof(expected), "t\\ g$$.o: s\\ r$$.c \\\n %s \\\n %s\n", header, system_header);
+	CHECK_STR((const char *)text.data, expected);
+	zc_buf_free(&text);
+
+	/* Without -MF the file is next to the object file. */
+	options.dependency_file = NULL;
+	options.dependency_target = NULL;
+	options.dependencies = CCD_DEPS_USER;
+	snprintf(expected, sizeof(expected), "%s/dep-object.o", work_directory);
+	status = write_dependencies(&options, pp, "a.c", expected, &diag);
+	CHECK_I64(status, 0);
+	snprintf(dependency, sizeof(dependency), "%s/dep-object.d", work_directory);
+	read_text(dependency, &text);
+	snprintf(expected, sizeof(expected), "%s/dep-object.o: a.c \\\n %s\n", work_directory, header);
+	CHECK_STR((const char *)text.data, expected);
+	zc_buf_free(&text);
+
+	/* A source with no headers has the one line. */
+	pp_close(pp);
+	write_file(source, "int only;\n");
+	pp = pp_open(&pp_options, source, &diag);
+	CHECK(pp != NULL);
+	if (pp != NULL) {
+		while (pp_next(pp, &token) == 1)
+			;
+		options.dependency_file = dependency;
+		options.dependency_phony = 1;
+		status = write_dependencies(&options, pp, "a.c", "a.o", &diag);
+		CHECK_I64(status, 0);
+		read_text(dependency, &text);
+		CHECK_STR((const char *)text.data, "a.o: a.c\n");
+		zc_buf_free(&text);
+		pp_close(pp);
+	}
+	pp_options_free(&pp_options);
+	ccd_options_free(&options);
 }
 
-/* Checks end to end. */
+/* Builds the command that runs a tool of the host build in the directory directory. */
+static void
+tool_command(
+	char *command,
+	const char *directory,
+	const char *host_bin,
+	const char *tool,
+	const char *sysroot,
+	const char *arguments)
+{
+	/* The tool's output and messages are kept for the checks. */
+	CHECK(strlen(directory) + strlen(host_bin) + strlen(sysroot) + strlen(arguments) + 200 < PATH_MAX_TEST);
+	snprintf(command, PATH_MAX_TEST, "cd '%s' && '%s/%s' --target x86_64 --sysroot '%s' %s > out.txt 2> err.txt", directory, host_bin, tool, sysroot, arguments);
+}
+
+/* Finds the root of the tree that holds this file: the part of the path before "/userland/base/cc/"; 1 and the root, or 0. */
+static int
+tree_root(
+	char *root,
+	size_t size)
+{
+	const char *here;
+	const char *marker;
+	size_t length;
+
+	/* The compiler gives the path it was given, which run-host.sh makes absolute. */
+	here = __FILE__;
+	marker = strstr(here, "/userland/base/cc/");
+	if (marker == NULL)
+		return 0;
+	length = (size_t)(marker - here);
+	if (length + 1 > size)
+		return 0;
+	memcpy(root, here, length);
+	root[length] = '\0';
+	return 1;
+}
+
+/* Finds the sysroot of the target the tests link against: ZCC_SYSROOT names its library directory, else the tree's own; 1 and the path, or 0. */
+static int
+find_sysroot(
+	const char *root,
+	char *sysroot,
+	size_t size)
+{
+	const char *environment;
+	size_t length;
+	char probe[PATH_MAX_TEST];
+
+	/* ZCC_SYSROOT is the library directory <sysroot>/usr/lib. */
+	environment = getenv("ZCC_SYSROOT");
+	if (environment != NULL && environment[0] != '\0') {
+		length = strlen(environment);
+		if (length > 8 && strcmp(environment + length - 8, "/usr/lib") == 0 && length - 8 < size) {
+			memcpy(sysroot, environment, length - 8);
+			sysroot[length - 8] = '\0';
+		} else {
+			return 0;
+		}
+	} else {
+		if (strlen(root) + 40 >= size)
+			return 0;
+		snprintf(sysroot, size, "%s/build/x86_64/sysroot", root);
+	}
+
+	/* The start file and the C library must be there. */
+	snprintf(probe, sizeof(probe), "%s/usr/lib/crt0.o", sysroot);
+	if (file_exists(probe) == 0)
+		return 0;
+	snprintf(probe, sizeof(probe), "%s/usr/lib/libc.a", sysroot);
+	if (file_exists(probe) == 0)
+		return 0;
+	return 1;
+}
+
+/* Runs cc -v with arguments in the run's directory; returns the exit status and puts the line of the linker command in line ("" when there is none). */
+static int
+link_line(
+	char *line,
+	size_t size,
+	const char *host_bin,
+	const char *sysroot,
+	const char *arguments)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf messages;
+	const char *start;
+	const char *end;
+	size_t length;
+	int status;
+
+	/* Runs the command with -v, so that the linker command is shown. */
+	line[0] = '\0';
+	snprintf(path, sizeof(path), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -v %s > out.txt 2> err.txt", run_directory, host_bin, sysroot, arguments);
+	status = run_command(path);
+
+	/* Takes the line that starts with "ld ". */
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	start = strstr((const char *)messages.data, "\nld ");
+	if (start != NULL) {
+		start++;
+		end = strchr(start, '\n');
+		length = strlen(start);
+		if (end != NULL)
+			length = (size_t)(end - start);
+		if (length < size) {
+			memcpy(line, start, length);
+			line[length] = '\0';
+		}
+	}
+	zc_buf_free(&messages);
+	return status;
+}
+
+/* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */
 static void
 test_end_to_end(void)
 {
-	CHECK_TODO();
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	char root[PATH_MAX_TEST];
+	char sysroot[PATH_MAX_TEST];
+	char line_buffer[PATH_MAX_TEST];
+	char c90_directory[PATH_MAX_TEST];
+	char name[PATH_MAX_TEST];
+	char stem[PATH_MAX_TEST];
+	char source_second[PATH_MAX_TEST];
+	struct zc_buf bytes;
+	struct zc_buf second;
+	struct zc_buf messages;
+	struct zc_obj obj;
+	struct zc_diag diag;
+	uint32_t symbol;
+	struct dirent *entry;
+	DIR *directory;
+	const char *host_bin;
+	const char *line;
+	const char *end;
+	size_t length;
+	size_t built;
+	size_t expected_built;
+	int found;
+	int status;
+	int error;
+
+	/* Without the tools or the target's files there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	found = tree_root(root, sizeof(root));
+	if (found == 0) {
+		printf("SKIP test_end_to_end: the tree of the sources is not known\n");
+		return;
+	}
+	found = find_sysroot(root, sysroot, sizeof(sysroot));
+	if (found == 0) {
+		printf("SKIP test_end_to_end: no sysroot (set ZCC_SYSROOT to its usr/lib)\n");
+		return;
+	}
+
+	/* A cross driver needs a sysroot: without one the command is a usage error, status 2. */
+	write_file_in_run("t.c", "int main(void)\n{\n\treturn 3;\n}\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -c t.c > out.txt 2> err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 2);
+	snprintf(path, sizeof(path), "%s/t.o", run_directory);
+	CHECK_I64(file_exists(path), 0);
+
+	/* An unknown option and a missing input are usage errors; a missing file is a compile error, status 1. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-bogus t.c");
+	status = run_command(command);
+	CHECK_I64(status, 2);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c");
+	status = run_command(command);
+	CHECK_I64(status, 2);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c missing.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+
+	/* -c: t.o appears in the current directory, and holds the global function main. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c t.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/t.o", run_directory);
+	CHECK_I64(file_exists(path), 1);
+	zc_buf_init(&bytes);
+	error = zc_file_read(path, &bytes);
+	CHECK_I64(error, 0);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	status = zc_elf_read(bytes.data, bytes.length, "t.o", &zc_target_x86_64, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		symbol = zc_obj_find_symbol(&obj, "main");
+		CHECK(symbol != ZC_OBJ_NONE);
+		if (symbol != ZC_OBJ_NONE) {
+			CHECK_I64(zc_obj_symbol_at(&obj, symbol)->binding, ZC_STB_GLOBAL);
+			CHECK_I64(zc_obj_symbol_at(&obj, symbol)->type, ZC_STT_FUNC);
+			CHECK(zc_obj_symbol_at(&obj, symbol)->section != ZC_OBJ_UNDEF);
+		}
+	}
+	zc_obj_free(&obj);
+	zc_buf_free(&bytes);
+
+	/* -o names the object of a single input, in another directory. */
+	make_directory_in_run("sub");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -o sub/named.o t.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/sub/named.o", run_directory);
+	CHECK_I64(file_exists(path), 1);
+
+	/* -E: the text begins with the marker of the main file at its first line that is not a directive (line 2 here), and macros and -D are expanded. */
+	write_file_in_run("e.c", "#define TWICE(x) ((x) + (x))\nint value = TWICE(FOO);\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -DFOO=21 e.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/out.txt", run_directory);
+	read_text(path, &bytes);
+	CHECK(strncmp((const char *)bytes.data, "# 2 \"e.c\"", 9) == 0);
+	CHECK(strstr((const char *)bytes.data, "int value = ((21) + (21));") != NULL);
+	zc_buf_free(&bytes);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -DFOO=21 -o e.i e.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/e.i", run_directory);
+	read_text(path, &bytes);
+	CHECK(strstr((const char *)bytes.data, "int value = ((21) + (21));") != NULL);
+	zc_buf_free(&bytes);
+
+	/* -S: assembly text with main, which the as program accepts. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-S t.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/t.s", run_directory);
+	read_text(path, &bytes);
+	CHECK(strstr((const char *)bytes.data, "main:") != NULL);
+	zc_buf_free(&bytes);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/as' --target=x86_64 -o t-from-s.o t.s > out.txt 2> err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/t-from-s.o", run_directory);
+	CHECK_I64(file_exists(path), 1);
+
+	/* A .S file goes through the preprocessor, a .s file does not: both make an object that defines f. */
+	write_file_in_run("f.S", "#define VALUE 5\n\t.text\n\t.globl f\nf:\tmovl $VALUE, %eax\n\tret\n");
+	write_file_in_run("g.s", "\t.text\n\t.globl g\ng:\tmovl $6, %eax\n\tret\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c f.S g.s");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/f.o", run_directory);
+	read_binary(path, &bytes);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	status = zc_elf_read(bytes.data, bytes.length, "f.o", &zc_target_x86_64, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0)
+		CHECK(zc_obj_find_symbol(&obj, "f") != ZC_OBJ_NONE);
+	zc_obj_free(&obj);
+	zc_buf_free(&bytes);
+	snprintf(path, sizeof(path), "%s/g.o", run_directory);
+	CHECK_I64(file_exists(path), 1);
+
+	/* Static link: a.out is an executable at a fixed address of the x86_64 machine. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-static t.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/a.out", run_directory);
+	read_binary(path, &bytes);
+	CHECK(bytes.length > 64);
+	CHECK(memcmp(bytes.data, "\177ELF", 4) == 0);
+	CHECK_U64(zc_get_le(bytes.data + 16, 2), 2);
+	CHECK_U64(zc_get_le(bytes.data + 18, 2), 62);
+	zc_buf_free(&bytes);
+
+	/* Dynamic link (the default): a position independent executable. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-o dyn t.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/dyn", run_directory);
+	read_binary(path, &bytes);
+	CHECK(bytes.length > 64);
+	CHECK_U64(zc_get_le(bytes.data + 16, 2), 3);
+	zc_buf_free(&bytes);
+
+	/* The link command -v prints, given to the ld program, makes the same bytes (for object file operands). */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-v -static -o t2 t.o");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	line = strstr((const char *)messages.data, "\nld ");
+	CHECK(line != NULL);
+	if (line != NULL) {
+		line++;
+		end = strchr(line, '\n');
+		CHECK(end != NULL);
+		length = (size_t)(end - line);
+		CHECK(length < sizeof(name));
+		memcpy(name, line, length);
+		name[length] = '\0';
+
+		/* The line is "ld ... -o t2 ..."; the second link writes t3. */
+		CHECK(strstr(name, " -o t2 ") != NULL);
+		snprintf(command, sizeof(command), "cd '%s' && '%s/ld' %s", run_directory, host_bin, name + 3);
+		found = 0;
+		if (strstr(command, " -o t2 ") != NULL)
+			found = 1;
+		if (found != 0)
+			memcpy(strstr(command, " -o t2 ") + 4, "t3", 2);
+		strcat(command, " > out.txt 2> err.txt");
+		status = run_command(command);
+		CHECK_I64(status, 0);
+		snprintf(path, sizeof(path), "%s/t2", run_directory);
+		read_binary(path, &bytes);
+		snprintf(path, sizeof(path), "%s/t3", run_directory);
+		read_binary(path, &second);
+		CHECK_U64(bytes.length, second.length);
+		if (bytes.length == second.length)
+			CHECK_MEM(bytes.data, second.data, bytes.length);
+		CHECK(bytes.length > 64);
+		zc_buf_free(&bytes);
+		zc_buf_free(&second);
+	}
+	zc_buf_free(&messages);
+
+	/* Dependencies: -MMD leaves out the header found through the system directory; the file is next to the object. */
+	write_file_in_run("m.c", "#include \"m-user.h\"\n#include <m-sys.h>\nint m;\n");
+	write_file_in_run("m-user.h", "int mu;\n");
+	make_directory_in_run("msys");
+	write_file_in_run("msys/m-sys.h", "int ms;\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-MMD -MP -isystem msys -c -o sub/m.o m.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/sub/m.d", run_directory);
+	read_text(path, &bytes);
+	CHECK_STR((const char *)bytes.data, "sub/m.o: m.c \\\n m-user.h\nm-user.h:\n");
+	zc_buf_free(&bytes);
+
+	/* An error in one operand does not stop the others; the good one's object is made, and nothing is linked. */
+	write_file_in_run("bad.c", "int bad(void) { return undeclared_name; }\n");
+	write_file_in_run("good.c", "int good(void) { return 1; }\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c bad.c good.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/good.o", run_directory);
+	CHECK_I64(file_exists(path), 1);
+	snprintf(path, sizeof(path), "%s/bad.o", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	make_directory_in_run("linkfail");
+	snprintf(command, sizeof(command), "cd '%s/linkfail' && '%s/cc' --target x86_64 --sysroot '%s' -static ../bad.c ../good.c > out.txt 2> err.txt", run_directory, host_bin, sysroot);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/linkfail/a.out", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	snprintf(path, sizeof(path), "%s/linkfail/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "undeclared") != NULL);
+	zc_buf_free(&messages);
+
+	/* A library that cannot be found is an error of the link, status 1, and no output. */
+	snprintf(command, sizeof(command), "cd '%s/linkfail' && '%s/cc' --target x86_64 --sysroot '%s' -static ../t.c -lnosuchlib > out.txt 2> err.txt", run_directory, host_bin, sysroot);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/linkfail/a.out", run_directory);
+	CHECK_I64(file_exists(path), 0);
+
+	/* -v alone prints the version line and succeeds. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-v");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "zedBSD cc 0.1 (target x86_64)") != NULL);
+	zc_buf_free(&messages);
+
+	/* A library named twice with the C library is no problem, for a static and a dynamic link. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-static -o libs-static t.c -lm -lc");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-o libs-dynamic t.c -lm -lc");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The warning switches: -Wall warns and compiles, -Werror turns the warning into a failure with no object, -w silences it. */
+	write_file_in_run("w.c", "int w(void)\n{\n\treturn implicit_function(1);\n}\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -o w-warn.o w.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "warning") != NULL);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -Werror -o w-error.o w.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/w-error.o", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -w -o w-quiet.o w.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK_U64(messages.length, 0);
+	zc_buf_free(&messages);
+
+	/* c89 warns about an extension without being asked; cc does not until -pedantic; -pedantic-errors fails. */
+	write_file_in_run("ll.c", "long long ll;\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -o ll-cc.o ll.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK_U64(messages.length, 0);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "c89", sysroot, "-c -o ll-c89.o ll.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "long long") != NULL);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "c89", sysroot, "-c -pedantic-errors -o ll-c89e.o ll.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+
+	/* The linker command shows the choices of the link: the start file and the libraries of each kind, the order of the inputs, the run-time directories. */
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-o l1 t.c -lutil");
+	CHECK_I64(status, 0);
+	CHECK(strncmp(line_buffer, "ld -pie --dynamic-linker /lib/ld.so -z stack-size=0x100000 -o l1 ", 65) == 0);
+	CHECK(strstr(line_buffer, "/usr/lib/crt1.o <memory:t.c> ") != NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") != NULL);
+	CHECK(strstr(line_buffer, "libutil.a") == NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") < strstr(line_buffer, "/usr/lib/libc.so"));
+	CHECK(strstr(line_buffer, "--start-group") == NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-static -o l2 t.c -lutil");
+	CHECK_I64(status, 0);
+	CHECK(strncmp(line_buffer, "ld -static -z stack-size=0x100000 -o l2 ", 40) == 0);
+	CHECK(strstr(line_buffer, "--dynamic-linker") == NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/crt0.o <memory:t.c> ") != NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libutil.a --start-group /") != NULL);
+	CHECK(strstr(line_buffer, "libutil.so") == NULL);
+	CHECK(strstr(line_buffer, "/libm.a ") != NULL);
+	CHECK(strstr(line_buffer, "/libm.a ") < strstr(line_buffer, "/libc.a "));
+	CHECK(strstr(line_buffer, "/libc.a ") < strstr(line_buffer, "/libzedbsd-compiler-rt.a "));
+	CHECK(strstr(line_buffer, "/libzedbsd-compiler-rt.a ") < strstr(line_buffer, "/libclang_rt.builtins.a --end-group"));
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -o s2.so t.c");
+	CHECK_I64(status, 0);
+	CHECK(strncmp(line_buffer, "ld -shared -soname s2.so -z stack-size=0x100000 -o s2.so ", 57) == 0);
+	CHECK(strstr(line_buffer, "crt") == NULL);
+	CHECK(strstr(line_buffer, "--dynamic-linker") == NULL);
+	CHECK(strstr(line_buffer, " <memory:t.c> ") != NULL);
+	CHECK(strstr(line_buffer, "/usr/lib/libc.so") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -Wl,-soname,foo.so -o s1.so t.c");
+	CHECK_I64(status, 0);
+	CHECK(strstr(line_buffer, " -soname foo.so ") != NULL);
+	CHECK(strstr(line_buffer, " -soname s1.so ") == NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-o l3 -R /opt/lib -R /usr/x t.c");
+	CHECK_I64(status, 0);
+	CHECK(strstr(line_buffer, " -rpath /opt/lib:/usr/x ") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-static -nostartfiles -nodefaultlibs -s -rdynamic -o l4 t.c");
+	CHECK_I64(status, 1);
+	CHECK(strstr(line_buffer, "crt") == NULL);
+	CHECK(strstr(line_buffer, "libc") == NULL);
+	CHECK(strstr(line_buffer, " -s ") != NULL);
+	CHECK(strstr(line_buffer, " --export-dynamic ") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-Wl,-z,relro -Wl,-Bsymbolic -Xlinker --no-relax -o l5 t.c");
+	CHECK_I64(status, 0);
+	CHECK(strstr(line_buffer, " -Bsymbolic ") != NULL);
+	CHECK(strstr(line_buffer, " --no-relax ") != NULL);
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-o l6 t.c -Wl,-bogus");
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "unknown linker option `-bogus'") != NULL);
+	zc_buf_free(&messages);
+	snprintf(path, sizeof(path), "%s/l6", run_directory);
+	CHECK_I64(file_exists(path), 0);
+
+	/* -nostdlib leaves out the start file and the libraries. */
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-nostdlib -o l7 t.c");
+	CHECK(strstr(line_buffer, "crt") == NULL);
+	CHECK(strstr(line_buffer, "libc") == NULL);
+
+	/* Dependency files: none without -MD or -MMD, none for a source that fails, and a file that cannot be written is an error. */
+	snprintf(path, sizeof(path), "%s/t.d", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-MMD -c bad.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/bad.d", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-MD -MF nodir/x.d -c -o depfail.o t.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/depfail.o", run_directory);
+	CHECK_I64(file_exists(path), 0);
+
+	/* SOURCE_DATE_EPOCH reaches the preprocessor: 86400 is the second day of 1970 at midnight. */
+	write_file_in_run("d.c", "char *d = __DATE__;\nchar *t = __TIME__;\n");
+	snprintf(command, sizeof(command), "cd '%s' && SOURCE_DATE_EPOCH=86400 '%s/cc' --target x86_64 --sysroot '%s' -E d.c > out.txt 2> err.txt", run_directory, host_bin, sysroot);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/out.txt", run_directory);
+	read_text(path, &bytes);
+	CHECK(strstr((const char *)bytes.data, "char *d = \"Jan  2 1970\";") != NULL);
+	CHECK(strstr((const char *)bytes.data, "char *t = \"00:00:00\";") != NULL);
+	zc_buf_free(&bytes);
+
+	/* -pedantic warns about a long long constant in #if, -pedantic-errors fails on it, neither is needed without. */
+	write_file_in_run("pe.c", "#if 10000000000LL > 0\n#endif\nint pe;\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E pe.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -pedantic pe.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "warning") != NULL);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-E -pedantic-errors pe.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+
+	/* Every conformance test program builds as a static executable (those with two files link both). */
+	snprintf(c90_directory, sizeof(c90_directory), "%s/userland/base/cc/tests/c90", root);
+	directory = opendir(c90_directory);
+	CHECK(directory != NULL);
+	if (directory == NULL)
+		return;
+	built = 0;
+	expected_built = 0;
+	make_directory_in_run("c90");
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		length = strlen(entry->d_name);
+		if (length < 3 || strcmp(entry->d_name + length - 2, ".c") != 0)
+			continue;
+
+		/* The second file of a pair is built with the first. */
+		memcpy(stem, entry->d_name, length - 2);
+		stem[length - 2] = '\0';
+		if (length >= 4 && strcmp(stem + strlen(stem) - 2, "-b") == 0)
+			continue;
+		expected_built++;
+		snprintf(path, sizeof(path), "%s/%s", c90_directory, entry->d_name);
+		source_second[0] = '\0';
+		if (strlen(stem) >= 2 && strcmp(stem + strlen(stem) - 2, "-a") == 0) {
+			stem[strlen(stem) - 2] = '\0';
+			snprintf(source_second, sizeof(source_second), " '%s/%s-b.c'", c90_directory, stem);
+		}
+		snprintf(command, sizeof(command), "cd '%s/c90' && '%s/cc' --target x86_64 --sysroot '%s' -std=c89 -static -isystem '%s/include/libc' -isystem '%s/include' -o '%s' '%s'%s > '%s.log' 2>&1", run_directory, host_bin, sysroot, root, root, stem, path, source_second, stem);
+		status = run_command(command);
+		if (status != 0)
+			printf("  %s does not build (status %d)\n", entry->d_name, status);
+		CHECK_I64(status, 0);
+		if (status == 0)
+			built++;
+	}
+	closedir(directory);
+	CHECK(expected_built >= 50);
+	CHECK_U64(built, expected_built);
 }
 
 /*
@@ -110,6 +1960,9 @@ int
 main(void)
 {
 	int status;
+
+	/* The directories the tests that write files use. */
+	work_setup();
 
 	/* Runs the tests in the order they are written. */
 	test_parse_posix_options();
@@ -128,6 +1981,6 @@ main(void)
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_driver");
 
-	/* Reports PASS, FAIL or TODO as the exit status. */
+	/* The exit status is the report's. */
 	return status;
 }
