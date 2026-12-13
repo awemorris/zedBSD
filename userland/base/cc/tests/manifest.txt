@@ -334,6 +334,7 @@ tests/unit/test_ir_text.c
 tests/unit/test_ir_verify.c
 tests/unit/test_ld_a64.c
 tests/unit/test_ld_dyn.c
+tests/unit/test_ld_dyn_wide.c
 tests/unit/test_ld_i386.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_rv.c

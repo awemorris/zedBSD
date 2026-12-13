@@ -623,6 +623,364 @@ static const char *const rejected_texts[] = {
 	"bra.s next\nnext:", "bra.s .+1", "beq.s .+2", "bsr.b .+1", "bra.s .+130", "bra.s .-127", "bra.w .+40000", "bra.w .-32767"
 };
 
+/*
+ * One floating point operation that reads a source and writes a destination register: its name, its opmode and
+ * whether one register may be written for both.
+ */
+struct fp_operation {
+	const char *name;
+	unsigned opmode;
+	int monadic;
+};
+
+/*
+ * One data format of a floating point operand: its suffix and its code in the format field of the command word.
+ */
+struct fp_format {
+	char suffix;
+	unsigned code;
+};
+
+/*
+ * The floating point instructions, worked by hand.
+ *
+ * Values referenced: [M68KPRM] Section 5 (FMOVE, FMOVEM, FMOVECR, FSINCOS, FTST, FBcc, FScc, FNOP) and Section 8
+ * (the instruction format summary): the operation word is 1111 001 and three bits of type (000 for an operation,
+ * 001 for fscc, 010 for fbcc with a word displacement, 011 for fbcc with a long displacement, which here is bit 6 of
+ * the word) and the effective address; the command word of an operation is class (000 register to register, 010
+ * memory to register, 011 register to memory), the source register or the data format (long 000, single 001,
+ * extended 010, word 100, double 101, byte 110), the destination register and the opmode.
+ */
+static const struct m68k_vector fpu_vectors[] = {
+	{ "fmove.x %fp0,%fp1", "F2 00 00 80", "command word 000 000 001 0000000: source fp0, destination fp1, opmode 0" },
+	{ "fmove.x %fp7,%fp0", "F2 00 1C 00", "000 111 000 0000000" },
+	{ "fmove %fp1,%fp2", "F2 00 05 00", "the suffix is extended when left out: 000 001 010 0000000 is 0x0500" },
+	{ "fmove.l (%a0),%fp0", "F2 10 40 00", "operation word 1111 001 000 010 000; command word 010 000 000 0000000: memory source, format long" },
+	{ "fmove.s (%a0),%fp0", "F2 10 44 00", "format single 001: 010 001 000 0000000" },
+	{ "fmove.x (%a0),%fp0", "F2 10 48 00", "format extended 010: 010 010 000 0000000" },
+	{ "fmove.w (%a0),%fp0", "F2 10 50 00", "format word 100: 010 100 000 0000000" },
+	{ "fmove.d (%a0),%fp0", "F2 10 54 00", "format double 101: 010 101 000 0000000" },
+	{ "fmove.b (%a0),%fp0", "F2 10 58 00", "format byte 110: 010 110 000 0000000" },
+	{ "fmove.d (%a0)+,%fp2", "F2 18 55 00", "mode 011 register 000; destination fp2 is 010 in bits 9 to 7: 010 101 010 0000000" },
+	{ "fmove.x -(%sp),%fp0", "F2 27 48 00", "mode 100 register 111" },
+	{ "fmove.x 8(%a1),%fp3", "F2 29 49 80 00 08", "mode 101 register 001; destination fp3: 010 010 011 0000000; then the displacement word" },
+	{ "fmove.x 6(%a0,%d1.l*4),%fp0", "F2 30 48 00 1C 06", "mode 110 register 000; the brief word 0 001 1 10 0 00000110: d1, long, scale 4, displacement 6" },
+	{ "fmove.d 8(%pc),%fp0", "F2 3A 54 00 00 08", "mode 111 register 010; the displacement word follows the command word" },
+	{ "fmove.d 0x1000:w,%fp0", "F2 38 54 00 10 00", "mode 111 register 000: an absolute short address" },
+	{ "fmove.d 0x12345678,%fp0", "F2 39 54 00 12 34 56 78", "mode 111 register 001: an absolute long address" },
+	{ "fmove.l %d0,%fp0", "F2 00 40 00", "a data register source: mode 000 register 000" },
+	{ "fmove.s %d0,%fp0", "F2 00 44 00", "a data register holds a single" },
+	{ "fmove.w %d1,%fp7", "F2 01 53 80", "010 100 111 0000000: the word format and destination fp7" },
+	{ "fmove.b %d2,%fp1", "F2 02 58 80", "010 110 001 0000000" },
+	{ "fmove.l #5,%fp0", "F2 3C 40 00 00 00 00 05", "mode 111 register 100: an immediate long word follows" },
+	{ "fmove.w #-2,%fp0", "F2 3C 50 00 FF FE", "an immediate word" },
+	{ "fmove.b #-1,%fp0", "F2 3C 58 00 00 FF", "an immediate byte is the low byte of a word whose high byte is 0" },
+	{ "fmove.s #0x3f800000,%fp1", "F2 3C 44 80 3F 80 00 00", "a single is its 32 bits: 1.0 is 0x3F800000" },
+	{ "fmove.d #0x3ff0000000000000,%fp0", "F2 3C 54 00 3F F0 00 00 00 00 00 00", "a double is its 64 bits, the high word first: 1.0 is 0x3FF0000000000000" },
+	{ "fmove.d #0xbff0000000000000,%fp0", "F2 3C 54 00 BF F0 00 00 00 00 00 00", "the sign bit is bit 63" },
+	{ "fmove.x %fp0,(%a0)", "F2 10 68 00", "operation word mode 010 register 000; command word 011 010 000 0000000: register to memory, format extended, source fp0" },
+	{ "fmove.d %fp1,-(%sp)", "F2 27 74 80", "011 101 001 0000000: format double, source fp1" },
+	{ "fmove.s %fp2,%d0", "F2 00 65 00", "011 001 010 0000000: format single, source fp2, to a data register" },
+	{ "fmove.l %fp0,4(%a6)", "F2 2E 60 00 00 04", "011 000 000 0000000: format long; mode 101 register 110" },
+	{ "fmove.b %fp7,%d3", "F2 03 7B 80", "011 110 111 0000000: format byte, source fp7" },
+	{ "fmove.w %fp3,%d4", "F2 04 71 80", "011 100 011 0000000" },
+	{ "fmove.d %fp0,0x12345678", "F2 39 74 00 12 34 56 78", "to an absolute long address" },
+	{ "fmove.l %fpcr,%d0", "F2 00 B0 00", "a control register move: 101 for a move to the effective address, register select 100 (fpcr): 101 100 0000000000" },
+	{ "fmove.l %d0,%fpcr", "F2 00 90 00", "100 100 0000000000: a move from the effective address" },
+	{ "fmove.l %fpsr,%d1", "F2 01 A8 00", "101 010: register select fpsr" },
+	{ "fmove.l %d2,%fpsr", "F2 02 88 00", "100 010" },
+	{ "fmove.l %fpiar,%a0", "F2 08 A4 00", "101 001: register select fpiar; an address register is mode 001" },
+	{ "fmove.l %a1,%fpiar", "F2 09 84 00", "100 001" },
+	{ "fmove.l #0x10,%fpcr", "F2 3C 90 00 00 00 00 10", "an immediate long word" },
+	{ "fmove.l (%a0),%fpsr", "F2 10 88 00", "mode 010 register 000" },
+	{ "fmove.l %fpcr,-(%sp)", "F2 27 B0 00", "mode 100 register 111" },
+	{ "fmove.l (%sp)+,%fpcr", "F2 1F 90 00", "mode 011 register 111" },
+	{ "fmove %fpcr,%d0", "F2 00 B0 00", "the size is long when left out" },
+	{ "fmovem.x %fp0-%fp3,-(%sp)", "F2 27 E0 0F", "11 dr=1, mode 00 (static, predecrement), 000, list fp7 to fp0 in bits 7 to 0: fp0 to fp3 is 0x0F" },
+	{ "fmovem.x %fp2-%fp7,-(%sp)", "F2 27 E0 FC", "fp2 to fp7 is bits 2 to 7: 0xFC" },
+	{ "fmovem.x (%sp)+,%fp2-%fp7", "F2 1F D0 3F", "dr=0, mode 10 (static, postincrement), list fp0 to fp7 in bits 7 to 0: fp2 to fp7 is 0x3F" },
+	{ "fmovem.x (%sp)+,%fp0-%fp3", "F2 1F D0 F0", "fp0 to fp3 is 0xF0" },
+	{ "fmovem.x %fp0-%fp3,(%a0)", "F2 10 F0 F0", "dr=1, mode 10 with a control address: 111 10 000 and the list" },
+	{ "fmovem.x (%a0),%fp7", "F2 10 D0 01", "dr=0: fp7 is bit 0" },
+	{ "fmovem.x %fp7,(%a0)", "F2 10 F0 01", "a single register is a list of one" },
+	{ "fmovem.x %fp0/%fp7,-(%sp)", "F2 27 E0 81", "a predecrement list: fp0 is bit 0 and fp7 is bit 7" },
+	{ "fmovem.x %fp0/%fp7,(%a0)", "F2 10 F0 81", "a control list: fp0 is bit 7 and fp7 is bit 0" },
+	{ "fmovem.x 4(%a1),%fp1", "F2 29 D0 40 00 04", "mode 101 register 001; fp1 is bit 6; then the displacement" },
+	{ "fmovem.x 4(%pc),%fp1", "F2 3A D0 40 00 04", "a PC-relative source" },
+	{ "fmovem.x %d0,-(%sp)", "F2 27 E8 00", "mode 01 (dynamic, predecrement): 111 01 000 and the data register in bits 6 to 4" },
+	{ "fmovem.x (%sp)+,%d7", "F2 1F D8 70", "mode 11 (dynamic, postincrement), d7: 110 11 000 0 111 0000" },
+	{ "fmovem.x %d3,(%a0)", "F2 10 F8 30", "mode 11 with a control address: 111 11 000 0 011 0000" },
+	{ "fmovem.l %fpcr/%fpsr,-(%sp)", "F2 27 B8 00", "the control registers: 10 dr=1 then fpcr (bit 12), fpsr (bit 11), fpiar (bit 10)" },
+	{ "fmovem.l (%sp)+,%fpcr/%fpsr/%fpiar", "F2 1F 9C 00", "dr=0: 100 111" },
+	{ "fmovem.l %fpsr/%fpiar,(%a0)", "F2 10 AC 00", "101 011" },
+	{ "fmovem.l (%a0),%fpcr/%fpiar", "F2 10 94 00", "100 101" },
+	{ "fmovem.l %fpcr,%d0", "F2 00 B0 00", "one control register is the control register move" },
+	{ "fmovem %fpcr/%fpsr/%fpiar,(%a0)", "F2 10 BC 00", "the size is long when left out" },
+	{ "fmovecr.x #0,%fp0", "F2 00 5C 00", "010 111 000 and the offset 0000000: pi" },
+	{ "fmovecr.x #0x30,%fp3", "F2 00 5D B0", "010 111 011 0110000: destination fp3, offset 0x30" },
+	{ "fmovecr.x #0x0F,%fp7", "F2 00 5F 8F", "010 111 111 0001111" },
+	{ "fmovecr #0x3F,%fp1", "F2 00 5C BF", "the suffix is extended when left out" },
+	{ "fsincos.x %fp0,%fp1:%fp2", "F2 00 01 31", "000 000 010 0110 001: the sine register fp2 is the destination field, the cosine register fp1 follows 0110" },
+	{ "fsincos.d (%a0),%fp3:%fp4", "F2 10 56 33", "010 101 100 0110 011: memory source, double" },
+	{ "fsincos.x %fp5,%fp0:%fp0", "F2 00 14 30", "000 101 000 0110 000" },
+	{ "ftst.x %fp3", "F2 00 0C 3A", "000 011 000 0111010: the destination field is zero" },
+	{ "ftst.l %d0", "F2 00 40 3A", "010 000 000 0111010" },
+	{ "ftst.d (%a0)", "F2 10 54 3A", "010 101 000 0111010" },
+	{ "ftst.s #0x3f800000", "F2 3C 44 3A 3F 80 00 00", "an immediate single" },
+	{ "fnop", "F2 80 00 00", "1111 001 010 000 000 and a zero word" },
+	{ "fbeq.w .+10", "F2 81 00 08", "1111 001 010 000001 and the displacement 10 - 2 = 8 from the instruction plus 2" },
+	{ "fbne.l .+10", "F2 CE 00 00 00 08", "the long form sets bit 6: 1111 001 011 001110, then a long displacement" },
+	{ "fbf.w .+2", "F2 80 00 00", "the false predicate with a zero displacement is fnop" },
+	{ "fbt.w .-4", "F2 8F FF FA", "predicate 001111; displacement -4 - 2 = -6" },
+	{ "fbgt .+4", "F2 92 00 02", "no suffix is the word form; predicate 010010" },
+	{ "fbor.l .-10", "F2 C7 FF FF FF F4", "predicate 000111; displacement -12" },
+	{ "fseq %d0", "F2 40 00 01", "operation word 1111 001 001 000 000; command word 0000000000 predicate 000001" },
+	{ "fsne (%a0)", "F2 50 00 0E", "mode 010 register 000; predicate 001110" },
+	{ "fsgt -(%sp)", "F2 67 00 12", "mode 100 register 111; predicate 010010" },
+	{ "fsf 4(%a0)", "F2 68 00 00 00 04", "mode 101; predicate 000000; then the displacement" },
+	{ "fsst %d7", "F2 47 00 1F", "predicate 011111" },
+	{ "fseq.b %d1", "F2 41 00 01", "a byte" },
+	{ "fsadd.x %fp1,%fp0", "F2 00 04 62", "the 68040 single precision add: opmode 1100010" },
+	{ "fdmove.d (%a0),%fp0", "F2 10 54 44", "opmode 1000100: double precision rounding" },
+	{ "fssqrt.x %fp0", "F2 00 00 41", "opmode 1000001" },
+	{ "fdabs.x %fp1,%fp2", "F2 00 05 5C", "opmode 1011100" },
+	{ "fsmul.s #0x3f800000,%fp1", "F2 3C 44 E3 3F 80 00 00", "010 001 001 1100011" },
+	{ "fcmp.l #-2147483648,%fp0", "F2 3C 40 38 80 00 00 00", "the compare with a long immediate: opmode 0111000" },
+	{ "fadd.l %d0,%fp0", "F2 00 40 22", "an integer register source: format long, opmode 0100010" },
+	{ "fadd.x (%a0),%fp1", "F2 10 48 A2", "010 010 001 0100010" },
+	{ "fabs.x %fp2", "F2 00 09 18", "000 010 010 0011000" },
+	{ "FADD.X %FP1,%FP0", "F2 00 04 22", "the case of a mnemonic and a register is not significant" },
+	{ "fadd (%a0),%fp1", "F2 10 48 A2", "the format is extended when the suffix is left out" },
+	{ "fmove (%a0),%fp3", "F2 10 49 80", "010 010 011 0000000" },
+	{ "fmove %fp0,(%a0)", "F2 10 68 00", "to memory in extended precision: 011 010 000 0000000" },
+	{ "ftst (%a0)", "F2 10 48 3A", "010 010 000 0111010" },
+	{ "fsincos (%a0),%fp1:%fp2", "F2 10 49 31", "010 010 010 0110 001" },
+	{ "fmovem.l %fpsr,%d1", "F2 01 A8 00", "one control register is the control register move: fpsr 010" },
+	{ "fmovem.l %d2,%fpiar", "F2 02 84 00", "fpiar 001, a move from the data register" },
+	{ "fmovem.l %fpiar,%a0", "F2 08 A4 00", "an address register is mode 001" },
+	{ "fmovem.l %a3,%fpiar", "F2 0B 84 00", "mode 001 register 011" },
+	{ "fmovem.l %d0,%fpcr", "F2 00 90 00", "fpcr 100" },
+	{ "fbeq .+5", "F2 81 00 03", "an odd target: 5 - 2 = 3" },
+	{ "fbne.l .+7", "F2 CE 00 00 00 05", "7 - 2 = 5" },
+	{ "fbge .-3", "F2 93 FF FB", "-3 - 2 = -5 = 0xFFFB" }
+};
+
+/*
+ * The relocation vectors of the floating point instructions: the program counter of an operand's extension word is
+ * the address of its first word, which follows the command word, so the field of a displacement is at the program counter.
+ */
+static const struct m68k_reloc_vector fpu_reloc_vectors[] = {
+	{ "fmove.l #sym,%fp0", "F2 3C 40 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "a long immediate after the command word" },
+	{ "fmove.w #sym,%fp0", "F2 3C 50 00 00 00", 1, { { ZC_R_68K_16, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "a word immediate" },
+	{ "fmove.d sym(%a0),%fp0", "F2 28 54 00 00 00", 1, { { ZC_R_68K_16, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "a 16-bit displacement" },
+	{ "fmove.x sym,%fp1", "F2 39 48 80 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "an absolute long address" },
+	{ "fmove.l %fp0,sym+8", "F2 39 60 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 8, "sym" }, { 0, 0, 0, NULL } }, "a destination address with an addend" },
+	{ "fmove.d sym(%pc),%fp0", "F2 3A 54 00 00 00", 1, { { ZC_R_68K_PC16, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "PC-relative 16: the field is the extension word, which holds the program counter" },
+	{ "fmove.d sym+6(%pc),%fp0", "F2 3A 54 00 00 00", 1, { { ZC_R_68K_PC16, 4, 6, "sym" }, { 0, 0, 0, NULL } }, "the constant is the addend" },
+	{ "fmove.x (sym,%pc,%d0.w),%fp0", "F2 3B 48 00 01 30 00 00 00 00", 1, { { ZC_R_68K_PC32, 6, 2, "sym" }, { 0, 0, 0, NULL } }, "the full extension word 0x0130 is the program counter; the field is 2 bytes after it" },
+	{ "fmove.l #sym,%fpcr", "F2 3C 90 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "a control register from an immediate symbol" },
+	{ "fseq sym", "F2 79 00 01 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "the address follows the command word" },
+	{ "fmovem.x sym(%pc),%fp0-%fp1", "F2 3A D0 C0 00 00", 1, { { ZC_R_68K_PC16, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "a PC-relative source of fmovem" },
+	{ "fbeq sym", "F2 81 00 00", 1, { { ZC_R_68K_PC16, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "a 16-bit displacement at the program counter: no bias" },
+	{ "fbne.w sym+4", "F2 8E 00 00", 1, { { ZC_R_68K_PC16, 2, 4, "sym" }, { 0, 0, 0, NULL } }, "with an addend" },
+	{ "fbne.l sym+4", "F2 CE 00 00 00 00", 1, { { ZC_R_68K_PC32, 2, 4, "sym" }, { 0, 0, 0, NULL } }, "a 32-bit displacement" },
+	{ "nop\nfbgt sym", "4E 71 F2 92 00 00", 1, { { ZC_R_68K_PC16, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "the offset counts from the section start" },
+	{ "fmove.x abcdefg,%fp0", "F2 39 48 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "abcdefg" }, { 0, 0, 0, NULL } }, "a symbol of seven letters is no register name" },
+	{ "fmove.x abcdefgh,%fp0", "F2 39 48 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "abcdefgh" }, { 0, 0, 0, NULL } }, "a symbol of eight letters" },
+	{ "fmove.x abcdefghi,%fp0", "F2 39 48 00 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "abcdefghi" }, { 0, 0, 0, NULL } }, "a symbol of nine letters" }
+};
+
+/*
+ * Floating point texts the encoder refuses.
+ */
+static const char *const fpu_rejected_texts[] = {
+	/* Operands of the wrong number or kind. */
+	"fmove.x %fp0", "fmove.x", "fmove.x %fp0,%fp1,%fp2", "fadd.x %fp0", "fadd.x (%a0)", "fadd.x %fp0,(%a0)", "fadd.x %fp0,%d0", "fadd.x %a0,%fp0", "fsin.x (%a0)",
+	"fsin.x %fp0,%fp1,%fp2", "fcmp.x %fp0", "fabs.x %d0", "fabs.x %fp0,%fp0,%fp0", "fnop %d0", "fnop.x", "ftst.x", "ftst.x %fp0,%fp1", "ftst.x %a0",
+	"fmove.x %d0,%d1", "fmove.x (%a0),(%a1)", "fmove.x %fp0,#1", "fmove.x %fp0,4(%pc)", "fmove.x %fp0,(4,%pc,%d1.w)", "fmove.l %fp0,%a0", "fmove.l %a0,%fp0",
+	"fmove.x %fp0,%d0", "fmove.d %fp0,%d0", "fmove.d %d0,%fp0", "fadd.x %d0,%fp0", "fadd.d %d0,%fp0", "fmove.p (%a0),%fp0", "fmove.p %fp0,(%a0)",
+
+	/* Sizes the instruction does not take. */
+	"fadd.d %fp1,%fp0", "fadd.s %fp1,%fp0", "fadd.l %fp1,%fp0", "fmove.d %fp0,%fp1", "fmove.w %fp0,%fp1", "fmove.b %fp0,%fp1", "fadd.b %fp1,%fp0", "fabs.w %fp0",
+	"fnop.l", "fseq.l %d0", "fseq.w %d0", "fbeq.s .+4", "fbeq.b .+4", "fbeq.x .+4", "fbeq.d .+4", "fbeq.s sym", "fmovecr.d #0,%fp0", "fmovecr.l #0,%fp0",
+	"fmovem.w %fp0,(%a0)", "fmovem.l %fp0,(%a0)", "fmovem.x %fpcr/%fpsr,(%a0)", "fmovem.b %fpcr/%fpsr,(%a0)", "fmove.b %fpcr,%d0", "fmove.w %fpcr,%d0",
+	"fmove.x %fpcr,%d0", "fmove.s %fpsr,%d0", "ftst.p %fp0",
+
+	/* Control registers. */
+	"fmove.l %fpcr,%fpsr", "fmove.l %fpcr,%a0", "fmove.l %fpsr,%a0", "fmove.l %a0,%fpcr", "fmove.l %a0,%fpsr", "fmove.l %fpcr,4(%pc)", "fmove.l %fpcr,#1",
+	"fmove.l %fpcr,(4,%pc,%d0.w)", "fmove.l %fp0,%fpcr", "fmove.l %fpcr,%fp0", "fmove.l %fpcr", "fmove.l %fpcr/%fpsr,%d0", "fmove.l #1,%fpcr/%fpsr",
+
+	/* Register lists. */
+	"fmovem.x %fp0,%fp1", "fmovem.x %d0,%d1", "fmovem.x %fp0-%fp3,%d0", "fmovem.x %d0,%fp0", "fmovem.x %fp0-%fp3,(%a0)+", "fmovem.x -(%a0),%fp0", "fmovem.x %fp0,4(%pc)",
+	"fmovem.x %fp0,(4,%pc,%d0.w)", "fmovem.x %fp0,#1", "fmovem.x #1,%fp0", "fmovem.x %fp0,%a0", "fmovem.x %fp0/%d0,(%a0)", "fmovem.x %fp0/%fpcr,(%a0)", "fmovem.x %fp0/%a1,-(%sp)",
+	"fmovem.x %d0/%d1,(%a0)", "fmovem.x %a0,(%a1)", "fmovem.x (%a0)", "fmovem.x %fp0", "fmovem.x %d0,(%a0)+", "fmovem.x -(%a0),%d0",
+	"fmovem.l %fpcr/%fpsr,%d0", "fmovem.l %fpcr/%fpsr,%a0", "fmovem.l %fpcr/%fpsr,(%a0)+", "fmovem.l -(%a0),%fpcr/%fpsr", "fmovem.l %fpcr/%fpsr,#1", "fmovem.l #1,%fpcr/%fpsr",
+	"fmovem.l %fpcr/%fpsr,4(%pc)", "fmovem.l %fpcr/%fpsr,%fpiar", "fmovem.l %fpcr/%fp0,(%a0)", "fmovem.l %fpcr/%d0,(%a0)", "fmovem.l (%a0),(%a1)", "fmovem.l %fpcr/%fpsr",
+	"fmovem.x %fp0-%fp3/%fpsr,(%a0)", "fmove.l %fpcr-%fpsr,%d0", "fmove.l %fpsr-%fpiar,%d0", "fmove.l %fpcr:%fp0,%d0", "fmove.l %fpiar:,%d0",
+	"fmove.l %fpcr-%fpcr,%d0", "fmovem.x %fp0/%d1:%d2,(%a0)",
+
+	/* Constants and symbols that do not fit. */
+	"fmove.x #1,%fp0", "fadd.x #1,%fp0", "fmove.s #sym,%fp0", "fmove.d #sym,%fp0", "fmove.s #4294967296,%fp0", "fmove.s #-2147483649,%fp0", "fmove.b #256,%fp0",
+	"fmove.b #-129,%fp0", "fmove.w #65536,%fp0", "fmove.w #-32769,%fp0", "fmove.l #4294967296,%fp0", "fmove.b #sym,%fp0", "fmove.x #1.5,%fp0", "fmove.l #1,%fpcr/%fpsr",
+	"fmovecr.x #128,%fp0", "fmovecr.x #-1,%fp0", "fmovecr.x #sym,%fp0", "fmovecr.x 0,%fp0", "fmovecr.x %d0,%fp0", "fmovecr.x #0,%d0", "fmovecr.x #0", "fmovecr.x %fp0",
+	"fbeq.w .+32771", "fbeq.w .-32767", "fbeq %d0", "fbeq (%a0)", "fbeq #1", "fbeq 4(%pc)", "fbeq", "fbeq.w .+2,.+4", "fseq %a0", "fseq #1", "fseq 4(%pc)", "fseq", "fseq %d0,%d1",
+	"fmove.x 40000(%a0),%fp0", "fmove.x (4294967296,%a0,%d1.l),%fp0",
+
+	/* Registers and pairs that are not the ones of the instruction. */
+	"fabs.x %fp8", "fmove.x %fp8,%fp0", "fmove.x %fp0,%fp8", "fsincos.x %fp0,%fp1", "fsincos.x %fp0,%d0:%d1", "fsincos.x %fp0,%fp1:%d1", "fsincos.x %fp0,%fp1:%fp8",
+	"fsincos.x %fp0", "fsincos.x %fp0,%fp1:%fp2,%fp3", "fmove.x %fp0:%fp1,%fp2", "fadd.x %fp0,%fp1:%fp2", "fmove.x %fp0,%fpsr",
+
+	/* Instructions the encoder does not know. */
+	"fdbeq %d0,.+4", "ftrapeq", "ftrapt.w #1", "fsave (%a0)", "frestore (%a0)", "fbogus %fp0", "fmovex %fp0,%fp1", "fsqrtx %fp0", "fb .+4", "fs %d0", "fbxx .+4", "fsxx %d0",
+	"fbra .+4", "fbsr .+4", "fcpy %fp0,%fp1", "fmovep %fp0,(%a0)", "abeq .+4", "ssne %d0", "xseq %d0", "fabeq .+4", "gbeq .+4", "ffeq %d0",
+	"xeq %d0", "feq %d0", "geq %d0", "xne .+4", "gne .+4", "fne .+4"
+};
+
+
+/*
+ * The floating point operations of one source and one destination register, from the opmode tables of the manual
+ * (the single and double precision forms are the 68040's), and one worked vector of each.
+ */
+static const struct fp_operation fp_operations[] = {
+	{ "fint", 0x01, 1 },
+	{ "fsinh", 0x02, 1 },
+	{ "fintrz", 0x03, 1 },
+	{ "fsqrt", 0x04, 1 },
+	{ "flognp1", 0x06, 1 },
+	{ "fetoxm1", 0x08, 1 },
+	{ "ftanh", 0x09, 1 },
+	{ "fatan", 0x0A, 1 },
+	{ "fasin", 0x0C, 1 },
+	{ "fatanh", 0x0D, 1 },
+	{ "fsin", 0x0E, 1 },
+	{ "ftan", 0x0F, 1 },
+	{ "fetox", 0x10, 1 },
+	{ "ftwotox", 0x11, 1 },
+	{ "ftentox", 0x12, 1 },
+	{ "flogn", 0x14, 1 },
+	{ "flog10", 0x15, 1 },
+	{ "flog2", 0x16, 1 },
+	{ "fabs", 0x18, 1 },
+	{ "fcosh", 0x19, 1 },
+	{ "fneg", 0x1A, 1 },
+	{ "facos", 0x1C, 1 },
+	{ "fcos", 0x1D, 1 },
+	{ "fgetexp", 0x1E, 1 },
+	{ "fgetman", 0x1F, 1 },
+	{ "fdiv", 0x20, 0 },
+	{ "fmod", 0x21, 0 },
+	{ "fadd", 0x22, 0 },
+	{ "fmul", 0x23, 0 },
+	{ "fsgldiv", 0x24, 0 },
+	{ "frem", 0x25, 0 },
+	{ "fscale", 0x26, 0 },
+	{ "fsglmul", 0x27, 0 },
+	{ "fsub", 0x28, 0 },
+	{ "fcmp", 0x38, 0 },
+	{ "fsmove", 0x40, 0 },
+	{ "fdmove", 0x44, 0 },
+	{ "fssqrt", 0x41, 1 },
+	{ "fdsqrt", 0x45, 1 },
+	{ "fsabs", 0x58, 1 },
+	{ "fdabs", 0x5C, 1 },
+	{ "fsneg", 0x5A, 1 },
+	{ "fdneg", 0x5E, 1 },
+	{ "fsdiv", 0x60, 0 },
+	{ "fddiv", 0x64, 0 },
+	{ "fsadd", 0x62, 0 },
+	{ "fdadd", 0x66, 0 },
+	{ "fsmul", 0x63, 0 },
+	{ "fdmul", 0x67, 0 },
+	{ "fssub", 0x68, 0 },
+	{ "fdsub", 0x6C, 0 }
+};
+
+static const struct m68k_vector fp_arith_vectors[] = {
+	{ "fint.x %fp1,%fp2", "F2 00 05 01", "1111 001 000 000 000, then 000 001 010 0000001: source fp1, destination fp2, opmode 0000001" },
+	{ "fint.x %fp2", "F2 00 09 01", "one register is both source and destination: 000 010 010 0000001" },
+	{ "fsinh.x %fp2,%fp5", "F2 00 0A 82", "1111 001 000 000 000, then 000 010 101 0000010: source fp2, destination fp5, opmode 0000010" },
+	{ "fsinh.x %fp5", "F2 00 16 82", "one register is both source and destination: 000 101 101 0000010" },
+	{ "fintrz.x %fp3,%fp0", "F2 00 0C 03", "1111 001 000 000 000, then 000 011 000 0000011: source fp3, destination fp0, opmode 0000011" },
+	{ "fintrz.x %fp0", "F2 00 00 03", "one register is both source and destination: 000 000 000 0000011" },
+	{ "fsqrt.x %fp4,%fp3", "F2 00 11 84", "1111 001 000 000 000, then 000 100 011 0000100: source fp4, destination fp3, opmode 0000100" },
+	{ "fsqrt.x %fp3", "F2 00 0D 84", "one register is both source and destination: 000 011 011 0000100" },
+	{ "flognp1.x %fp5,%fp6", "F2 00 17 06", "1111 001 000 000 000, then 000 101 110 0000110: source fp5, destination fp6, opmode 0000110" },
+	{ "flognp1.x %fp6", "F2 00 1B 06", "one register is both source and destination: 000 110 110 0000110" },
+	{ "fetoxm1.x %fp6,%fp1", "F2 00 18 88", "1111 001 000 000 000, then 000 110 001 0001000: source fp6, destination fp1, opmode 0001000" },
+	{ "fetoxm1.x %fp1", "F2 00 04 88", "one register is both source and destination: 000 001 001 0001000" },
+	{ "ftanh.x %fp7,%fp4", "F2 00 1E 09", "1111 001 000 000 000, then 000 111 100 0001001: source fp7, destination fp4, opmode 0001001" },
+	{ "ftanh.x %fp4", "F2 00 12 09", "one register is both source and destination: 000 100 100 0001001" },
+	{ "fatan.x %fp0,%fp7", "F2 00 03 8A", "1111 001 000 000 000, then 000 000 111 0001010: source fp0, destination fp7, opmode 0001010" },
+	{ "fatan.x %fp7", "F2 00 1F 8A", "one register is both source and destination: 000 111 111 0001010" },
+	{ "fasin.x %fp1,%fp2", "F2 00 05 0C", "1111 001 000 000 000, then 000 001 010 0001100: source fp1, destination fp2, opmode 0001100" },
+	{ "fasin.x %fp2", "F2 00 09 0C", "one register is both source and destination: 000 010 010 0001100" },
+	{ "fatanh.x %fp2,%fp5", "F2 00 0A 8D", "1111 001 000 000 000, then 000 010 101 0001101: source fp2, destination fp5, opmode 0001101" },
+	{ "fatanh.x %fp5", "F2 00 16 8D", "one register is both source and destination: 000 101 101 0001101" },
+	{ "fsin.x %fp3,%fp0", "F2 00 0C 0E", "1111 001 000 000 000, then 000 011 000 0001110: source fp3, destination fp0, opmode 0001110" },
+	{ "fsin.x %fp0", "F2 00 00 0E", "one register is both source and destination: 000 000 000 0001110" },
+	{ "ftan.x %fp4,%fp3", "F2 00 11 8F", "1111 001 000 000 000, then 000 100 011 0001111: source fp4, destination fp3, opmode 0001111" },
+	{ "ftan.x %fp3", "F2 00 0D 8F", "one register is both source and destination: 000 011 011 0001111" },
+	{ "fetox.x %fp5,%fp6", "F2 00 17 10", "1111 001 000 000 000, then 000 101 110 0010000: source fp5, destination fp6, opmode 0010000" },
+	{ "fetox.x %fp6", "F2 00 1B 10", "one register is both source and destination: 000 110 110 0010000" },
+	{ "ftwotox.x %fp6,%fp1", "F2 00 18 91", "1111 001 000 000 000, then 000 110 001 0010001: source fp6, destination fp1, opmode 0010001" },
+	{ "ftwotox.x %fp1", "F2 00 04 91", "one register is both source and destination: 000 001 001 0010001" },
+	{ "ftentox.x %fp7,%fp4", "F2 00 1E 12", "1111 001 000 000 000, then 000 111 100 0010010: source fp7, destination fp4, opmode 0010010" },
+	{ "ftentox.x %fp4", "F2 00 12 12", "one register is both source and destination: 000 100 100 0010010" },
+	{ "flogn.x %fp0,%fp7", "F2 00 03 94", "1111 001 000 000 000, then 000 000 111 0010100: source fp0, destination fp7, opmode 0010100" },
+	{ "flogn.x %fp7", "F2 00 1F 94", "one register is both source and destination: 000 111 111 0010100" },
+	{ "flog10.x %fp1,%fp2", "F2 00 05 15", "1111 001 000 000 000, then 000 001 010 0010101: source fp1, destination fp2, opmode 0010101" },
+	{ "flog10.x %fp2", "F2 00 09 15", "one register is both source and destination: 000 010 010 0010101" },
+	{ "flog2.x %fp2,%fp5", "F2 00 0A 96", "1111 001 000 000 000, then 000 010 101 0010110: source fp2, destination fp5, opmode 0010110" },
+	{ "flog2.x %fp5", "F2 00 16 96", "one register is both source and destination: 000 101 101 0010110" },
+	{ "fabs.x %fp3,%fp0", "F2 00 0C 18", "1111 001 000 000 000, then 000 011 000 0011000: source fp3, destination fp0, opmode 0011000" },
+	{ "fabs.x %fp0", "F2 00 00 18", "one register is both source and destination: 000 000 000 0011000" },
+	{ "fcosh.x %fp4,%fp3", "F2 00 11 99", "1111 001 000 000 000, then 000 100 011 0011001: source fp4, destination fp3, opmode 0011001" },
+	{ "fcosh.x %fp3", "F2 00 0D 99", "one register is both source and destination: 000 011 011 0011001" },
+	{ "fneg.x %fp5,%fp6", "F2 00 17 1A", "1111 001 000 000 000, then 000 101 110 0011010: source fp5, destination fp6, opmode 0011010" },
+	{ "fneg.x %fp6", "F2 00 1B 1A", "one register is both source and destination: 000 110 110 0011010" },
+	{ "facos.x %fp6,%fp1", "F2 00 18 9C", "1111 001 000 000 000, then 000 110 001 0011100: source fp6, destination fp1, opmode 0011100" },
+	{ "facos.x %fp1", "F2 00 04 9C", "one register is both source and destination: 000 001 001 0011100" },
+	{ "fcos.x %fp7,%fp4", "F2 00 1E 1D", "1111 001 000 000 000, then 000 111 100 0011101: source fp7, destination fp4, opmode 0011101" },
+	{ "fcos.x %fp4", "F2 00 12 1D", "one register is both source and destination: 000 100 100 0011101" },
+	{ "fgetexp.x %fp0,%fp7", "F2 00 03 9E", "1111 001 000 000 000, then 000 000 111 0011110: source fp0, destination fp7, opmode 0011110" },
+	{ "fgetexp.x %fp7", "F2 00 1F 9E", "one register is both source and destination: 000 111 111 0011110" },
+	{ "fgetman.x %fp1,%fp2", "F2 00 05 1F", "1111 001 000 000 000, then 000 001 010 0011111: source fp1, destination fp2, opmode 0011111" },
+	{ "fgetman.x %fp2", "F2 00 09 1F", "one register is both source and destination: 000 010 010 0011111" },
+	{ "fdiv.x %fp2,%fp5", "F2 00 0A A0", "1111 001 000 000 000, then 000 010 101 0100000: source fp2, destination fp5, opmode 0100000" },
+	{ "fmod.x %fp3,%fp0", "F2 00 0C 21", "1111 001 000 000 000, then 000 011 000 0100001: source fp3, destination fp0, opmode 0100001" },
+	{ "fadd.x %fp4,%fp3", "F2 00 11 A2", "1111 001 000 000 000, then 000 100 011 0100010: source fp4, destination fp3, opmode 0100010" },
+	{ "fmul.x %fp5,%fp6", "F2 00 17 23", "1111 001 000 000 000, then 000 101 110 0100011: source fp5, destination fp6, opmode 0100011" },
+	{ "fsgldiv.x %fp6,%fp1", "F2 00 18 A4", "1111 001 000 000 000, then 000 110 001 0100100: source fp6, destination fp1, opmode 0100100" },
+	{ "frem.x %fp7,%fp4", "F2 00 1E 25", "1111 001 000 000 000, then 000 111 100 0100101: source fp7, destination fp4, opmode 0100101" },
+	{ "fscale.x %fp0,%fp7", "F2 00 03 A6", "1111 001 000 000 000, then 000 000 111 0100110: source fp0, destination fp7, opmode 0100110" },
+	{ "fsglmul.x %fp1,%fp2", "F2 00 05 27", "1111 001 000 000 000, then 000 001 010 0100111: source fp1, destination fp2, opmode 0100111" },
+	{ "fsub.x %fp2,%fp5", "F2 00 0A A8", "1111 001 000 000 000, then 000 010 101 0101000: source fp2, destination fp5, opmode 0101000" },
+	{ "fcmp.x %fp3,%fp0", "F2 00 0C 38", "1111 001 000 000 000, then 000 011 000 0111000: source fp3, destination fp0, opmode 0111000" },
+	{ "fsmove.x %fp4,%fp3", "F2 00 11 C0", "1111 001 000 000 000, then 000 100 011 1000000: source fp4, destination fp3, opmode 1000000" },
+	{ "fdmove.x %fp5,%fp6", "F2 00 17 44", "1111 001 000 000 000, then 000 101 110 1000100: source fp5, destination fp6, opmode 1000100" },
+	{ "fssqrt.x %fp6,%fp1", "F2 00 18 C1", "1111 001 000 000 000, then 000 110 001 1000001: source fp6, destination fp1, opmode 1000001" },
+	{ "fssqrt.x %fp1", "F2 00 04 C1", "one register is both source and destination: 000 001 001 1000001" },
+	{ "fdsqrt.x %fp7,%fp4", "F2 00 1E 45", "1111 001 000 000 000, then 000 111 100 1000101: source fp7, destination fp4, opmode 1000101" },
+	{ "fdsqrt.x %fp4", "F2 00 12 45", "one register is both source and destination: 000 100 100 1000101" },
+	{ "fsabs.x %fp0,%fp7", "F2 00 03 D8", "1111 001 000 000 000, then 000 000 111 1011000: source fp0, destination fp7, opmode 1011000" },
+	{ "fsabs.x %fp7", "F2 00 1F D8", "one register is both source and destination: 000 111 111 1011000" },
+	{ "fdabs.x %fp1,%fp2", "F2 00 05 5C", "1111 001 000 000 000, then 000 001 010 1011100: source fp1, destination fp2, opmode 1011100" },
+	{ "fdabs.x %fp2", "F2 00 09 5C", "one register is both source and destination: 000 010 010 1011100" },
+	{ "fsneg.x %fp2,%fp5", "F2 00 0A DA", "1111 001 000 000 000, then 000 010 101 1011010: source fp2, destination fp5, opmode 1011010" },
+	{ "fsneg.x %fp5", "F2 00 16 DA", "one register is both source and destination: 000 101 101 1011010" },
+	{ "fdneg.x %fp3,%fp0", "F2 00 0C 5E", "1111 001 000 000 000, then 000 011 000 1011110: source fp3, destination fp0, opmode 1011110" },
+	{ "fdneg.x %fp0", "F2 00 00 5E", "one register is both source and destination: 000 000 000 1011110" },
+	{ "fsdiv.x %fp4,%fp3", "F2 00 11 E0", "1111 001 000 000 000, then 000 100 011 1100000: source fp4, destination fp3, opmode 1100000" },
+	{ "fddiv.x %fp5,%fp6", "F2 00 17 64", "1111 001 000 000 000, then 000 101 110 1100100: source fp5, destination fp6, opmode 1100100" },
+	{ "fsadd.x %fp6,%fp1", "F2 00 18 E2", "1111 001 000 000 000, then 000 110 001 1100010: source fp6, destination fp1, opmode 1100010" },
+	{ "fdadd.x %fp7,%fp4", "F2 00 1E 66", "1111 001 000 000 000, then 000 111 100 1100110: source fp7, destination fp4, opmode 1100110" },
+	{ "fsmul.x %fp0,%fp7", "F2 00 03 E3", "1111 001 000 000 000, then 000 000 111 1100011: source fp0, destination fp7, opmode 1100011" },
+	{ "fdmul.x %fp1,%fp2", "F2 00 05 67", "1111 001 000 000 000, then 000 001 010 1100111: source fp1, destination fp2, opmode 1100111" },
+	{ "fssub.x %fp2,%fp5", "F2 00 0A E8", "1111 001 000 000 000, then 000 010 101 1101000: source fp2, destination fp5, opmode 1101000" },
+	{ "fdsub.x %fp3,%fp0", "F2 00 0C 6C", "1111 001 000 000 000, then 000 011 000 1101100: source fp3, destination fp0, opmode 1101100" }
+};
+
+
 static int capture_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
 static int parse_operands(const char *text);
 static void open_diagnostic_stream(void);
@@ -1134,11 +1492,12 @@ name_has_vector(
 {
 	static const struct m68k_vector *const tables[] = {
 		move_vectors, address_vectors, unary_vectors, arith_vectors, immediate_vectors, muldiv_vectors,
-		shift_vectors, misc_vectors, branch_vectors
+		shift_vectors, misc_vectors, branch_vectors, fpu_vectors, fp_arith_vectors
 	};
 	static const unsigned counts[] = {
 		ZC_COUNTOF(move_vectors), ZC_COUNTOF(address_vectors), ZC_COUNTOF(unary_vectors), ZC_COUNTOF(arith_vectors),
-		ZC_COUNTOF(immediate_vectors), ZC_COUNTOF(muldiv_vectors), ZC_COUNTOF(shift_vectors), ZC_COUNTOF(misc_vectors), ZC_COUNTOF(branch_vectors)
+		ZC_COUNTOF(immediate_vectors), ZC_COUNTOF(muldiv_vectors), ZC_COUNTOF(shift_vectors), ZC_COUNTOF(misc_vectors), ZC_COUNTOF(branch_vectors),
+		ZC_COUNTOF(fpu_vectors), ZC_COUNTOF(fp_arith_vectors)
 	};
 	const char *text;
 	unsigned table;
@@ -2428,8 +2787,8 @@ test_enc_format(void)
 	check_format("bra", M68K_SIZE_W, 1, op_symbol(M68K_OPD_TARGET, 0, 5, 0), none, "bra.w\tsym5", 0);
 
 	/* An instruction the encoder does not know keeps the size suffix it has. */
-	check_format("fmove", M68K_SIZE_D, 2, op_kind(M68K_OPD_FREG, 0, 0), op_kind(M68K_OPD_FREG, 1, 0), "fmove.d\t%fp0, %fp1", 0);
-	check_format("fmove", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FPCR, 0, 0), op_dreg(1), "fmove\t%fpcr, %d1", 0);
+	check_format("frob", M68K_SIZE_D, 2, op_kind(M68K_OPD_FREG, 0, 0), op_kind(M68K_OPD_FREG, 1, 0), "frob.d\t%fp0, %fp1", 0);
+	check_format("frob", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FPCR, 0, 0), op_dreg(1), "frob\t%fpcr, %d1", 0);
 
 	/* A text that does not fit the buffer is refused, whatever part does not fit. */
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_dreg(0), op_dreg(1));
@@ -2610,7 +2969,8 @@ check_parsed(
 
 	/* An operand with an expression says whether the expression is a constant. */
 	if (expected->kind != M68K_OPD_DREG && expected->kind != M68K_OPD_AREG && expected->kind != M68K_OPD_FREG &&
-	    expected->kind != M68K_OPD_FPCR && expected->kind != M68K_OPD_DPAIR && expected->kind != M68K_OPD_REGLIST &&
+	    expected->kind != M68K_OPD_FPCR && expected->kind != M68K_OPD_FPSR && expected->kind != M68K_OPD_FPIAR &&
+	    expected->kind != M68K_OPD_DPAIR && expected->kind != M68K_OPD_FPAIR && expected->kind != M68K_OPD_REGLIST &&
 	    expected->kind != M68K_OPD_IND && expected->kind != M68K_OPD_POSTINC && expected->kind != M68K_OPD_PREDEC) {
 		sprintf(check_message, "[%.150s] expression is_constant", expected->text);
 		check_count++;
@@ -2637,6 +2997,20 @@ test_enc_operands(void)
 		{ "fp3", M68K_OPD_FREG, 3, 0, 0, 0, 0, 0, 0 },
 		{ "%FP5", M68K_OPD_FREG, 5, 0, 0, 0, 0, 0, 0 },
 		{ "%fpcr", M68K_OPD_FPCR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "FPCR", M68K_OPD_FPCR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%fpsr", M68K_OPD_FPSR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "fpsr", M68K_OPD_FPSR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%fpiar", M68K_OPD_FPIAR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%FPIAR", M68K_OPD_FPIAR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%fp1:%fp2", M68K_OPD_FPAIR, 1, 2, 0, 0, 0, 0, 0 },
+		{ "fp7:fp0", M68K_OPD_FPAIR, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%fp3:%fp3", M68K_OPD_FPAIR, 3, 3, 0, 0, 0, 0, 0 },
+		{ "%fpcr/%fpsr", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x3000000 },
+		{ "%fpsr/%fpiar", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x6000000 },
+		{ "%fpiar/%fpcr", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x5000000 },
+		{ "%fpcr/%fpsr/%fpiar", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x7000000 },
+		{ "%fp0-%fp3/%fpcr", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x10F0000 },
+		{ "%fpiar/%d0", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x4000001 },
 		{ "%d1:%d2", M68K_OPD_DPAIR, 1, 2, 0, 0, 0, 0, 0 },
 		{ "d7:d0", M68K_OPD_DPAIR, 7, 0, 0, 0, 0, 0, 0 },
 		{ "%d0-%d3/%a2", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x040F },
@@ -2689,7 +3063,7 @@ test_enc_operands(void)
 		"%d8", "%a8", "%fp8", "%foo", "%", "(%d0)", "(%fp0)", "(%a0,%d1)", "(%a0,%d1*2)", "(%a0,%d1.l*3)", "(%a0,%d1.b)",
 		"(%a0,%d1.l*)", "(%a0,%fp0.l)", "(%a0,%pc.l)", "(%a0", "4(%a0", "(4,%a0", "(4,%d0)", "4(%d0)", "-(%d0)", "-(%pc)", "-(%a0",
 		"%d0:%a1", "%d0:", "%d0:5", "%d0-", "%d0-%a1", "%a0-%d1", "%d3-%d1", "%d0/", "%d0/5", "%fp0-%d1", "%pc", "%d0-%pc", "100:x", "100:",
-		"#", "#%d0", "(", ")", "(,%a0)", "()"
+		"#", "#%d0", "(", ")", "(,%a0)", "()", "%fp0:%d1", "%fp0:", "%fp0:5", "%fp0:%fp8", "%fpcr/", "%fpcr/%fp8", "%fp0:%fpcr", "%fp0-%fpcr", "%fpcr/%fpsr-%fpsr", "%fpcr/%fpiar-%fpiar", "%fpsr/%fpcr-%fpcr", "%fpcr/%fpsr-%fpiar"
 	};
 	unsigned index;
 	int status;
@@ -2953,6 +3327,646 @@ test_enc_errors(void)
 	check_rejected("move.l %d0,#4\nnop");
 }
 
+/* The data formats of a floating point operand and their codes in the command word ([M68KPRM] FMOVE, source specifier). */
+static const struct fp_format fp_formats[] = {
+	{ 'l', 0 }, { 's', 1 }, { 'x', 2 }, { 'w', 4 }, { 'd', 5 }, { 'b', 6 }
+};
+
+/* The floating point condition names in the order of their predicates ([M68KPRM] Table 3-23). */
+static const char *const fp_condition_names[32] = {
+	"f", "eq", "ogt", "oge", "olt", "ole", "ogl", "or", "un", "ueq", "ugt", "uge", "ult", "ule", "ne", "t",
+	"sf", "seq", "gt", "ge", "lt", "le", "gl", "gle", "ngle", "ngl", "nle", "nlt", "nge", "ngt", "sne", "st"
+};
+
+/*
+ * Builds the pair of floating point registers of fsincos: the first register written (the cosine) and the second.
+ */
+static struct m68k_asm_operand
+op_fpair(
+	unsigned first,
+	unsigned second)
+{
+	struct m68k_asm_operand operand;
+
+	/* A pair of floating point registers. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = M68K_OPD_FPAIR;
+	operand.number = first;
+	operand.index_reg = second;
+
+	/* The operand. */
+	return operand;
+}
+
+/* Checks the worked vectors of the floating point instructions and the relocations they leave. */
+static void
+test_enc_fpu_vectors(void)
+{
+	unsigned index;
+
+	/* The worked vectors, group by group. */
+	run_vectors(fpu_vectors, ZC_COUNTOF(fpu_vectors));
+	run_vectors(fp_arith_vectors, ZC_COUNTOF(fp_arith_vectors));
+
+	/* The relocations. */
+	for (index = 0;
+	     index < ZC_COUNTOF(fpu_reloc_vectors);
+	     index++)
+		check_reloc_vector(&fpu_reloc_vectors[index]);
+}
+
+/*
+ * Checks the words of the registers moved by fmovem for one list: the list is every register of a mask, written one
+ * by one, and the words are those of the manual's tables.
+ */
+static void
+check_fmovem_mask(
+	unsigned mask)
+{
+	char list[64];
+	char text[TEXT_SIZE];
+	unsigned words[3];
+	unsigned reversed;
+	unsigned number;
+	size_t used;
+
+	/* The list text and the mask with fp0 in bit 7. */
+	used = 0;
+	reversed = 0;
+	for (number = 0;
+	     number < 8;
+	     number++) {
+		if ((mask & (1U << number)) == 0)
+			continue;
+		if (used != 0)
+			list[used++] = '/';
+		sprintf(list + used, "%%fp%u", number);
+		used += 4;
+		reversed |= 0x80U >> number;
+	}
+
+	/* Predecrement: the bit of fpn is bit n.  Operation word 1111 001 000 100 011, command word 111 00 000 and the mask. */
+	sprintf(text, "fmovem.x %s,-(%%a3)", list);
+	words[0] = 0xF223;
+	words[1] = 0xE000U | mask;
+	check_words(text, words, 2);
+
+	/* Postincrement, a load: the bit of fpn is bit 7 - n.  Mode 011 register 011, command word 110 10 000 and the mask. */
+	sprintf(text, "fmovem.x (%%a3)+,%s", list);
+	words[0] = 0xF21B;
+	words[1] = 0xC000U | 0x1000U | reversed;
+	check_words(text, words, 2);
+
+	/* A control address, a store: mode 010 register 011, command word 111 10 000 and the mask. */
+	sprintf(text, "fmovem.x %s,(%%a3)", list);
+	words[0] = 0xF213;
+	words[1] = 0xE000U | 0x1000U | reversed;
+	check_words(text, words, 2);
+}
+
+/* Checks the sweeps: every register, every format, every condition and every list, with words from the formulas of the manual. */
+static void
+test_enc_fpu_sweeps(void)
+{
+	char text[TEXT_SIZE];
+	unsigned words[4];
+	unsigned operation;
+	unsigned format;
+	unsigned source;
+	unsigned destination;
+	unsigned condition;
+	unsigned mask;
+	unsigned offset;
+	unsigned number;
+	unsigned select;
+	unsigned bits;
+
+	/* Every operation between every pair of registers: operation word 1111 001 000 000 000, command word 000 source destination opmode. */
+	for (operation = 0;
+	     operation < ZC_COUNTOF(fp_operations);
+	     operation++) {
+		for (source = 0;
+		     source < 8;
+		     source++) {
+			for (destination = 0;
+			     destination < 8;
+			     destination++) {
+				sprintf(text, "%s.x %%fp%u,%%fp%u", fp_operations[operation].name, source, destination);
+				words[0] = 0xF200;
+				words[1] = (source << 10) | (destination << 7) | fp_operations[operation].opmode;
+				check_words(text, words, 2);
+			}
+		}
+
+		/* A monadic operation with one register: it is both the source and the destination. */
+		if (fp_operations[operation].monadic) {
+			for (number = 0;
+			     number < 8;
+			     number++) {
+				sprintf(text, "%s.x %%fp%u", fp_operations[operation].name, number);
+				words[0] = 0xF200;
+				words[1] = (number << 10) | (number << 7) | fp_operations[operation].opmode;
+				check_words(text, words, 2);
+			}
+		}
+
+		/* A memory source in every format: operation word with mode 010 register 001, command word 010 format destination opmode. */
+		for (format = 0;
+		     format < ZC_COUNTOF(fp_formats);
+		     format++) {
+			for (destination = 0;
+			     destination < 8;
+			     destination++) {
+				sprintf(text, "%s.%c (%%a1),%%fp%u", fp_operations[operation].name, fp_formats[format].suffix, destination);
+				words[0] = 0xF211;
+				words[1] = 0x4000U | (fp_formats[format].code << 10) | (destination << 7) | fp_operations[operation].opmode;
+				check_words(text, words, 2);
+			}
+		}
+	}
+
+	/* fmove from an effective address and between registers is the operation with opmode 0, and to memory the class 011. */
+	for (format = 0;
+	     format < ZC_COUNTOF(fp_formats);
+	     format++) {
+		for (source = 0;
+		     source < 8;
+		     source++) {
+			sprintf(text, "fmove.%c %%fp%u,(%%a2)", fp_formats[format].suffix, source);
+			words[0] = 0xF212;
+			words[1] = 0x6000U | (fp_formats[format].code << 10) | (source << 7);
+			check_words(text, words, 2);
+
+			/* A data register holds the formats of at most one long word. */
+			if (fp_formats[format].suffix == 'x' || fp_formats[format].suffix == 'd')
+				continue;
+			for (destination = 0;
+			     destination < 8;
+			     destination++) {
+				sprintf(text, "fmove.%c %%fp%u,%%d%u", fp_formats[format].suffix, source, destination);
+				words[0] = 0xF200U | destination;
+				words[1] = 0x6000U | (fp_formats[format].code << 10) | (source << 7);
+				check_words(text, words, 2);
+				sprintf(text, "fmove.%c %%d%u,%%fp%u", fp_formats[format].suffix, destination, source);
+				words[1] = 0x4000U | (fp_formats[format].code << 10) | (source << 7);
+				check_words(text, words, 2);
+			}
+		}
+	}
+
+	/* Every control register against every data register: the register select field is fpcr 100, fpsr 010, fpiar 001. */
+	for (select = 0;
+	     select < 3;
+	     select++) {
+		static const char *const control_names[3] = { "%fpcr", "%fpsr", "%fpiar" };
+		static const unsigned control_select[3] = { 4, 2, 1 };
+
+		for (number = 0;
+		     number < 8;
+		     number++) {
+			sprintf(text, "fmove.l %s,%%d%u", control_names[select], number);
+			words[0] = 0xF200U | number;
+			words[1] = 0xA000U | (control_select[select] << 10);
+			check_words(text, words, 2);
+			sprintf(text, "fmove.l %%d%u,%s", number, control_names[select]);
+			words[1] = 0x8000U | (control_select[select] << 10);
+			check_words(text, words, 2);
+		}
+	}
+
+	/* Every combination of two or three control registers in memory: bit 12 fpcr, bit 11 fpsr, bit 10 fpiar. */
+	for (bits = 3;
+	     bits < 8;
+	     bits++) {
+		char list[64];
+		size_t used;
+
+		if (bits == 4)
+			continue;
+		used = 0;
+		list[0] = '\0';
+		if ((bits & 1U) != 0) {
+			strcpy(list + used, "%fpcr");
+			used += 5;
+		}
+		if ((bits & 2U) != 0) {
+			if (used != 0)
+				list[used++] = '/';
+			strcpy(list + used, "%fpsr");
+			used += 5;
+		}
+		if ((bits & 4U) != 0) {
+			if (used != 0)
+				list[used++] = '/';
+			strcpy(list + used, "%fpiar");
+			used += 6;
+		}
+		sprintf(text, "fmovem.l %s,(%%a4)", list);
+		words[0] = 0xF214;
+		words[1] = 0xA000U | ((bits & 1U) << 12) | ((bits & 2U) << 10) | ((bits & 4U) << 8);
+		check_words(text, words, 2);
+		sprintf(text, "fmovem.l (%%a4)+,%s", list);
+		words[0] = 0xF21C;
+		words[1] = 0x8000U | ((bits & 1U) << 12) | ((bits & 2U) << 10) | ((bits & 4U) << 8);
+		check_words(text, words, 2);
+	}
+
+	/* Every non-empty list of the data registers. */
+	for (mask = 1;
+	     mask < 256;
+	     mask++)
+		check_fmovem_mask(mask);
+
+	/* A dynamic list names a data register in bits 6 to 4. */
+	for (number = 0;
+	     number < 8;
+	     number++) {
+		sprintf(text, "fmovem.x %%d%u,-(%%a0)", number);
+		words[0] = 0xF220;
+		words[1] = 0xE800U | (number << 4);
+		check_words(text, words, 2);
+		sprintf(text, "fmovem.x (%%a0)+,%%d%u", number);
+		words[0] = 0xF218;
+		words[1] = 0xD800U | (number << 4);
+		check_words(text, words, 2);
+	}
+
+	/* Every ROM offset: command word 010 111 destination offset. */
+	for (offset = 0;
+	     offset < 128;
+	     offset++) {
+		sprintf(text, "fmovecr.x #%u,%%fp%u", offset, offset % 8);
+		words[0] = 0xF200;
+		words[1] = 0x5C00U | ((offset % 8) << 7) | offset;
+		check_words(text, words, 2);
+	}
+
+	/* Every pair of the sine and cosine registers: the destination field is the sine, the cosine follows the opmode 0110. */
+	for (source = 0;
+	     source < 8;
+	     source++) {
+		for (destination = 0;
+		     destination < 8;
+		     destination++) {
+			sprintf(text, "fsincos.x %%fp%u,%%fp%u:%%fp%u", (source + destination) % 8, source, destination);
+			words[0] = 0xF200;
+			words[1] = (((source + destination) % 8) << 10) | (destination << 7) | 0x30U | source;
+			check_words(text, words, 2);
+		}
+	}
+
+	/* Every condition: the branch in both sizes, and the set; the predicate is the number of the condition. */
+	for (condition = 0;
+	     condition < 32;
+	     condition++) {
+		sprintf(text, "fb%s.w .+10", fp_condition_names[condition]);
+		words[0] = 0xF280U | condition;
+		words[1] = 8;
+		check_words(text, words, 2);
+		sprintf(text, "fb%s.l .+10", fp_condition_names[condition]);
+		words[0] = 0xF2C0U | condition;
+		words[1] = 0;
+		words[2] = 8;
+		check_words(text, words, 3);
+		sprintf(text, "fb%s .-2", fp_condition_names[condition]);
+		words[0] = 0xF280U | condition;
+		words[1] = 0xFFFC;
+		check_words(text, words, 2);
+		sprintf(text, "fs%s %%d3", fp_condition_names[condition]);
+		words[0] = 0xF243;
+		words[1] = condition;
+		check_words(text, words, 2);
+		sprintf(text, "FS%s.B (%%a1)", fp_condition_names[condition]);
+		words[0] = 0xF251;
+		check_words(text, words, 2);
+	}
+}
+
+/* Checks the parser and the canonical text of the floating point operands and instructions. */
+static void
+test_enc_fpu_format(void)
+{
+	struct m68k_asm_operand none;
+
+	none = op_none();
+
+	/* The suffix: a size left out is extended (or long for a control register) and is always written. */
+	check_format("fadd", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 1, 0), op_kind(M68K_OPD_FREG, 0, 0), "fadd.x\t%fp1, %fp0", 1);
+	check_format("fadd", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FREG, 1, 0), op_kind(M68K_OPD_FREG, 0, 0), "fadd.x\t%fp1, %fp0", 0);
+	check_format("fmove", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_IND, 0, 0), op_kind(M68K_OPD_FREG, 2, 0), "fmove.x\t(%a0), %fp2", 0);
+	check_format("fmove", M68K_SIZE_D, 2, op_kind(M68K_OPD_FREG, 2, 0), op_kind(M68K_OPD_PREDEC, 7, 0), "fmove.d\t%fp2, -(%sp)", 1);
+	check_format("fmove", M68K_SIZE_L, 2, op_kind(M68K_OPD_FPCR, 0, 0), op_dreg(1), "fmove.l\t%fpcr, %d1", 1);
+	check_format("fmove", M68K_SIZE_L, 2, op_dreg(1), op_kind(M68K_OPD_FPSR, 0, 0), "fmove.l\t%d1, %fpsr", 1);
+	check_format("fmove", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FPIAR, 0, 0), op_areg(0), "fmove.l\t%fpiar, %a0", 0);
+	check_format("fmove", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FPCR, 0, 0), op_dreg(0), "fmove.l\t%fpcr, %d0", 0);
+	check_format("fmove", M68K_SIZE_NONE, 2, op_dreg(0), op_kind(M68K_OPD_FPSR, 0, 0), "fmove.l\t%d0, %fpsr", 0);
+	check_format("fabs", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 3, 0), op_kind(M68K_OPD_FREG, 4, 0), "fabs.x\t%fp3, %fp4", 1);
+	check_format("fsincos", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_fpair(1, 2), "fsincos.x\t%fp0, %fp1:%fp2", 1);
+	check_format("fsincos", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FREG, 0, 0), op_fpair(7, 7), "fsincos.x\t%fp0, %fp7:%fp7", 0);
+	check_format("ftst", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 3, 0), none, "ftst.x\t%fp3", 1);
+	check_format("fmovecr", M68K_SIZE_X, 2, op_imm(11), op_kind(M68K_OPD_FREG, 0, 0), "fmovecr.x\t#11, %fp0", 1);
+	check_format("fmovecr", M68K_SIZE_NONE, 2, op_imm(63), op_kind(M68K_OPD_FREG, 7, 0), "fmovecr.x\t#63, %fp7", 0);
+	check_format("fnop", M68K_SIZE_NONE, 0, none, none, "fnop", 1);
+	check_format("fseq", M68K_SIZE_NONE, 1, op_dreg(0), none, "fseq\t%d0", 1);
+	check_format("fseq", M68K_SIZE_B, 1, op_dreg(0), none, "fseq\t%d0", 0);
+	check_format("fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, 10), none, "fbeq.w\t.+10", 1);
+	check_format("fbne", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, -6), none, "fbne.l\t.-6", 1);
+	check_format("fbgt", M68K_SIZE_NONE, 1, op_kind(M68K_OPD_TARGET, 0, 4), none, "fbgt.w\t.+4", 0);
+	check_format("fbgt", M68K_SIZE_W, 1, op_symbol(M68K_OPD_TARGET, 0, 3, 4), none, "fbgt.w\tsym3+4", 0);
+
+	/* The immediate value of an integer format is a signed number of the size; of a real format it is the bits in hex. */
+	check_format("fmove", M68K_SIZE_L, 2, op_imm(5), op_kind(M68K_OPD_FREG, 0, 0), "fmove.l\t#5, %fp0", 1);
+	check_format("fmove", M68K_SIZE_L, 2, op_imm(4294967295), op_kind(M68K_OPD_FREG, 0, 0), "fmove.l\t#-1, %fp0", 1);
+	check_format("fmove", M68K_SIZE_W, 2, op_imm(65535), op_kind(M68K_OPD_FREG, 0, 0), "fmove.w\t#-1, %fp0", 1);
+	check_format("fmove", M68K_SIZE_B, 2, op_imm(255), op_kind(M68K_OPD_FREG, 0, 0), "fmove.b\t#-1, %fp0", 1);
+	check_format("fmove", M68K_SIZE_B, 2, op_imm(-1), op_kind(M68K_OPD_FREG, 0, 0), "fmove.b\t#-1, %fp0", 1);
+	check_format("fmove", M68K_SIZE_S, 2, op_imm(0x3F800000), op_kind(M68K_OPD_FREG, 1, 0), "fmove.s\t#0x3f800000, %fp1", 1);
+	check_format("fmove", M68K_SIZE_S, 2, op_imm(1), op_kind(M68K_OPD_FREG, 1, 0), "fmove.s\t#0x00000001, %fp1", 1);
+	check_format("fmove", M68K_SIZE_S, 2, op_imm(-1), op_kind(M68K_OPD_FREG, 1, 0), "fmove.s\t#0xffffffff, %fp1", 1);
+	check_format("fmove", M68K_SIZE_D, 2, op_imm(0x3FF0000000000000), op_kind(M68K_OPD_FREG, 0, 0), "fmove.d\t#0x3ff0000000000000, %fp0", 1);
+	check_format("fmove", M68K_SIZE_D, 2, op_imm(-1), op_kind(M68K_OPD_FREG, 0, 0), "fmove.d\t#0xffffffffffffffff, %fp0", 1);
+	check_format("fmove", M68K_SIZE_D, 2, op_imm(0x0000000100000002), op_kind(M68K_OPD_FREG, 0, 0), "fmove.d\t#0x0000000100000002, %fp0", 1);
+	check_format("fadd", M68K_SIZE_S, 2, op_imm(0x40000000), op_kind(M68K_OPD_FREG, 0, 0), "fadd.s\t#0x40000000, %fp0", 1);
+	check_format("fmove", M68K_SIZE_X, 2, op_imm(1), op_kind(M68K_OPD_FREG, 0, 0), "fmove.x\t#0x000000000000000000000001, %fp0", 0);
+
+	/* The register lists: the data registers as ranges, then the control registers each alone, in the order fpcr, fpsr, fpiar. */
+	check_format("fmovem", M68K_SIZE_X, 2, op_list(0x8F0000), op_kind(M68K_OPD_PREDEC, 7, 0), "fmovem.x\t%fp0-%fp3/%fp7, -(%sp)", 1);
+	check_format("fmovem", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_POSTINC, 7, 0), op_list(0xFC0000), "fmovem.x\t(%sp)+, %fp2-%fp7", 0);
+	check_format("fmovem", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_FREG, 7, 0), op_kind(M68K_OPD_IND, 0, 0), "fmovem.x\t%fp7, (%a0)", 0);
+	check_format("fmovem", M68K_SIZE_L, 2, op_list(0x7000000), op_kind(M68K_OPD_IND, 0, 0), "fmovem.l\t%fpcr/%fpsr/%fpiar, (%a0)", 1);
+	check_format("fmovem", M68K_SIZE_NONE, 2, op_list(0x5000000), op_kind(M68K_OPD_IND, 0, 0), "fmovem.l\t%fpcr/%fpiar, (%a0)", 0);
+	check_format("fmovem", M68K_SIZE_NONE, 2, op_kind(M68K_OPD_POSTINC, 1, 0), op_list(0x6000000), "fmovem.l\t(%a1)+, %fpsr/%fpiar", 0);
+	check_format("fmovem", M68K_SIZE_X, 2, op_dreg(3), op_kind(M68K_OPD_PREDEC, 7, 0), "fmovem.x\t%d3, -(%sp)", 1);
+	check_format("movem", M68K_SIZE_L, 2, op_list(0x10101), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%d0/%a0/%fp0, (%a0)", 0);
+}
+
+/* Checks the refusals of the floating point instructions, as text and with operands built by hand. */
+static void
+test_enc_fpu_errors(void)
+{
+	struct m68k_asm_inst inst;
+	struct m68k_asm_operand none;
+	unsigned index;
+
+	none = op_none();
+
+	/* Every text of the list is refused and reported. */
+	for (index = 0;
+	     index < ZC_COUNTOF(fpu_rejected_texts);
+	     index++)
+		check_rejected(fpu_rejected_texts[index]);
+
+	/* The reasons of some refusals. */
+	make_inst(&inst, "fabs", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 8, 0), none);
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fadd", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 8, 0), op_kind(M68K_OPD_FREG, 0, 0));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fadd", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_kind(M68K_OPD_FREG, 8, 0));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fmove", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 8, 0), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fsincos", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_fpair(0, 8));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fsincos", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_fpair(8, 0));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fsincos", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "the destination must be two floating point registers");
+	make_inst(&inst, "fadd", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_dreg(0));
+	check_error(&inst, "the destination must be a floating point register");
+	make_inst(&inst, "fadd", M68K_SIZE_D, 2, op_kind(M68K_OPD_FREG, 0, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "a register source is extended precision");
+	make_inst(&inst, "fmove", M68K_SIZE_X, 2, op_imm(1), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "an extended precision immediate cannot be written");
+	make_inst(&inst, "fmove", M68K_SIZE_S, 2, op_symbol(M68K_OPD_IMM, 0, 3, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "the bits of a floating point immediate cannot hold a symbol");
+	make_inst(&inst, "fmove", M68K_SIZE_D, 2, op_symbol(M68K_OPD_IMM, 0, 3, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "the bits of a floating point immediate cannot hold a symbol");
+	make_inst(&inst, "fmove", M68K_SIZE_B, 2, op_symbol(M68K_OPD_IMM, 0, 3, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "a byte immediate cannot hold a symbol");
+	make_inst(&inst, "fmove", M68K_SIZE_S, 2, op_imm(4294967296), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "immediate value out of range for a long word");
+	make_inst(&inst, "fmovecr", M68K_SIZE_X, 2, op_imm(128), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "the ROM offset must be a number from 0 to 127");
+	make_inst(&inst, "fmovecr", M68K_SIZE_X, 2, op_imm(-1), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "the ROM offset must be a number from 0 to 127");
+	make_inst(&inst, "fmovecr", M68K_SIZE_X, 2, op_symbol(M68K_OPD_IMM, 0, 3, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "the ROM offset must be a number from 0 to 127");
+	make_inst(&inst, "fmovecr", M68K_SIZE_X, 2, op_imm(1), op_kind(M68K_OPD_FREG, 8, 0));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fnop", M68K_SIZE_NONE, 1, op_dreg(0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fnop", M68K_SIZE_X, 0, none, none);
+	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fbeq", M68K_SIZE_S, 1, op_kind(M68K_OPD_TARGET, 0, 4), none);
+	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fbeq", M68K_SIZE_B, 1, op_kind(M68K_OPD_TARGET, 0, 4), none);
+	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_dreg(0), none);
+	check_error(&inst, "the operand of a branch must be a target");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, 32770), none);
+	check_error(&inst, "branch displacement out of range");
+	make_inst(&inst, "fbeq", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, 2147483650), none);
+	check_error(&inst, "branch displacement out of range");
+	make_inst(&inst, "fseq", M68K_SIZE_W, 1, op_dreg(0), none);
+	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fseq", M68K_SIZE_NONE, 1, op_areg(0), none);
+	check_error(&inst, "invalid operand for this instruction");
+	make_inst(&inst, "fmove", M68K_SIZE_B, 2, op_kind(M68K_OPD_FPCR, 0, 0), op_dreg(0));
+	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x1000000), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x8001), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x8000000), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x9000000), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_list(0x80010000), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid register list");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_symbol(M68K_OPD_TARGET, 0, 5, 0), none);
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_dreg(8), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 8, 0), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "bad register number");
+	make_inst(&inst, "fmovem", M68K_SIZE_L, 2, op_list(0x30000), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid operand size for this instruction");
+	make_inst(&inst, "fmovecr", M68K_SIZE_X, 1, op_imm(0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fmove", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fmovem", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fsincos", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "ftst", M68K_SIZE_X, 2, op_kind(M68K_OPD_FREG, 0, 0), op_kind(M68K_OPD_FREG, 1, 0));
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fadd", M68K_SIZE_X, 1, op_kind(M68K_OPD_FREG, 0, 0), none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 0, none, none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fseq", M68K_SIZE_NONE, 0, none, none);
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fseq", M68K_SIZE_NONE, 2, op_dreg(0), op_dreg(1));
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "fdbeq", M68K_SIZE_NONE, 0, none, none);
+	check_error(&inst, "unknown instruction");
+	make_inst(&inst, "ftrapeq", M68K_SIZE_NONE, 0, none, none);
+	check_error(&inst, "unknown instruction");
+}
+
+/* Checks the fixups of the floating point instructions built by hand: the offsets, sizes, types and the bias of the program counter. */
+static void
+test_enc_fpu_api(void)
+{
+	struct m68k_asm_inst inst;
+	struct m68k_encoded encoded;
+	const char *message;
+	unsigned index;
+	int status;
+
+	/* A PC-relative 16-bit displacement after the command word: offset 4, no bias. */
+	make_inst(&inst, "fmove", M68K_SIZE_D, 2, op_symbol(M68K_OPD_PC_DISP, 0, 9, 6), op_kind(M68K_OPD_FREG, 0, 0));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.word_count, 3);
+	CHECK_U64(encoded.words[0], 0xF23A);
+	CHECK_U64(encoded.words[1], 0x5400);
+	CHECK_U64(encoded.fixup_count, 1);
+	CHECK_U64(encoded.fixups[0].offset, 4);
+	CHECK_U64(encoded.fixups[0].size, 2);
+	CHECK_I64(encoded.fixups[0].pc_relative, 1);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_68K_PC16);
+	CHECK_I64(encoded.fixups[0].pc_bias, 0);
+	CHECK_U64(encoded.fixups[0].expr.symbol, 9);
+	CHECK_I64(encoded.fixups[0].expr.value, 6);
+
+	/* A full PC-index word: the program counter is the extension word at offset 4 and the field is at offset 6. */
+	make_inst(&inst, "fadd", M68K_SIZE_X, 2, op_symbol(M68K_OPD_PC_INDEX, 0, 9, 0), op_kind(M68K_OPD_FREG, 2, 0));
+	inst.op[0].index_reg = 1;
+	inst.op[0].index_size = 4;
+	inst.op[0].scale = 1;
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.word_count, 5);
+	CHECK_U64(encoded.words[0], 0xF23B);
+	CHECK_U64(encoded.words[1], 0x4922);
+	CHECK_U64(encoded.words[2], 0x1930);
+	CHECK_U64(encoded.fixups[0].offset, 6);
+	CHECK_U64(encoded.fixups[0].size, 4);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_68K_PC32);
+	CHECK_I64(encoded.fixups[0].pc_bias, 2);
+
+	/* The branches: the fields are at offset 2, counted from the program counter. */
+	make_inst(&inst, "fbne", M68K_SIZE_W, 1, op_symbol(M68K_OPD_TARGET, 0, 5, 12), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.word_count, 2);
+	CHECK_U64(encoded.words[0], 0xF28E);
+	CHECK_U64(encoded.fixup_count, 1);
+	CHECK_U64(encoded.fixups[0].offset, 2);
+	CHECK_U64(encoded.fixups[0].size, 2);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_68K_PC16);
+	CHECK_I64(encoded.fixups[0].pc_bias, 0);
+	CHECK_I64(encoded.fixups[0].expr.value, 12);
+	make_inst(&inst, "fbne", M68K_SIZE_L, 1, op_symbol(M68K_OPD_ABS_L, 0, 5, 0), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.word_count, 3);
+	CHECK_U64(encoded.words[0], 0xF2CE);
+	CHECK_U64(encoded.fixups[0].offset, 2);
+	CHECK_U64(encoded.fixups[0].size, 4);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_68K_PC32);
+
+	/* A double immediate is two long words and no fixup. */
+	make_inst(&inst, "fmove", M68K_SIZE_D, 2, op_imm((int64_t)0x4000000000000000), op_kind(M68K_OPD_FREG, 3, 0));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.word_count, 6);
+	CHECK_U64(encoded.words[0], 0xF23C);
+	CHECK_U64(encoded.words[1], 0x5580);
+	CHECK_U64(encoded.words[2], 0x4000);
+	CHECK_U64(encoded.words[3], 0x0000);
+	CHECK_U64(encoded.words[4], 0x0000);
+	CHECK_U64(encoded.words[5], 0x0000);
+	CHECK_U64(encoded.fixup_count, 0);
+
+	/* A relocation modifier means nothing on this target, whatever the format of the immediate. */
+	for (index = 0;
+	     index < 6;
+	     index++) {
+		static const enum m68k_size sizes[6] = {
+			M68K_SIZE_B, M68K_SIZE_W, M68K_SIZE_L, M68K_SIZE_S, M68K_SIZE_D, M68K_SIZE_X
+		};
+		struct m68k_asm_operand immediate;
+
+		immediate = op_imm(1);
+		immediate.expr.modifier = 1;
+		make_inst(&inst, "fmove", sizes[index], 2, immediate, op_kind(M68K_OPD_FREG, 0, 0));
+		check_error(&inst, "relocation modifier not allowed");
+	}
+
+	/* The ends of the range of a long displacement: the program counter is the instruction plus 2. */
+	make_inst(&inst, "fbeq", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, 2147483649), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x7FFF);
+	CHECK_U64(encoded.words[2], 0xFFFF);
+	make_inst(&inst, "fbeq", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, -2147483646), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x8000);
+	CHECK_U64(encoded.words[2], 0x0000);
+	make_inst(&inst, "fbeq", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, -2147483647), op_none());
+	check_error(&inst, "branch displacement out of range");
+
+	/* The ends of the range of a word displacement. */
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, 32769), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x7FFF);
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, -32766), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x8000);
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, -32767), op_none());
+	check_error(&inst, "branch displacement out of range");
+	make_inst(&inst, "fbeq", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, 3), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x0001);
+
+	/* An extended immediate is not written, and an instruction that is refused leaves no word. */
+	make_inst(&inst, "fmove", M68K_SIZE_X, 2, op_imm(1), op_kind(M68K_OPD_FREG, 3, 0));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, -1);
+	CHECK_U64(encoded.word_count, 0);
+	CHECK_U64(encoded.fixup_count, 0);
+}
+
+/* Checks that every floating point instruction of the encoder has a worked vector. */
+static void
+test_enc_fpu_coverage(void)
+{
+	static const char *const mnemonics[] = {
+		"fmove", "fmovem", "fmovecr", "fsincos", "ftst", "fnop", "fbeq", "fbne", "fseq", "fsne", "fsf", "fsst", "fbf", "fbt", "fbgt", "fbor", "fcmp",
+		"fint", "fsinh", "fintrz", "fsqrt", "flognp1", "fetoxm1", "ftanh", "fatan", "fasin", "fatanh", "fsin", "ftan", "fetox", "ftwotox", "ftentox",
+		"flogn", "flog10", "flog2", "fabs", "fcosh", "fneg", "facos", "fcos", "fgetexp", "fgetman", "fdiv", "fmod", "fadd", "fmul", "fsgldiv",
+		"frem", "fscale", "fsglmul", "fsub", "fsmove", "fdmove", "fssqrt", "fdsqrt", "fsabs", "fdabs", "fsneg", "fdneg", "fsdiv", "fddiv",
+		"fsadd", "fdadd", "fsmul", "fdmul", "fssub", "fdsub"
+	};
+	unsigned index;
+
+	/* Every mnemonic is the first word of some vector. */
+	for (index = 0;
+	     index < ZC_COUNTOF(mnemonics);
+	     index++)
+		check_mnemonic_has_vector(mnemonics[index]);
+}
+
 int
 main(void)
 {
@@ -2976,6 +3990,12 @@ main(void)
 	test_enc_sequence();
 	test_enc_coverage();
 	test_enc_errors();
+	test_enc_fpu_vectors();
+	test_enc_fpu_sweeps();
+	test_enc_fpu_format();
+	test_enc_fpu_errors();
+	test_enc_fpu_api();
+	test_enc_fpu_coverage();
 
 	/* Reports the result. */
 	status = check_report("test_m68k_enc");
