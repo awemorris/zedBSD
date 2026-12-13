@@ -519,6 +519,23 @@ test_tls_object_file(void)
 	CHECK(strstr(output, "type=R_X86_64_PLT32(4) symbol=\"__tls_get_addr\"") != NULL);
 	CHECK(strstr(output, "R_X86_64_TPOFF32") == NULL);
 	CHECK(strstr(output, "R_X86_64_GOTTPOFF") == NULL);
+
+	/* The same for -fpic, and for the object of a shared object (-shared names the kind of link, and the code is made for it). */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -c -fpic t.c -o q.o 2>&1 && '%s/elfdump' -r q.o 2>&1", directory, host_bin, directory, host_bin);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(strstr(output, "type=R_X86_64_TLSGD(19) symbol=\"a\"") != NULL);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -c -shared t.c -o s.o 2>&1 && '%s/elfdump' -r s.o 2>&1", directory, host_bin, directory, host_bin);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(strstr(output, "type=R_X86_64_TLSGD(19) symbol=\"a\"") != NULL);
+
+	/* -fno-pic after -fPIC takes the executable's models again. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -c -fPIC -fno-pic t.c -o n.o 2>&1 && '%s/elfdump' -r n.o 2>&1", directory, host_bin, directory, host_bin);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(strstr(output, "type=R_X86_64_TPOFF32(23) symbol=\"a\"") != NULL);
+	CHECK(strstr(output, "R_X86_64_TLSGD") == NULL);
 }
 
 /*
