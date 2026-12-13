@@ -561,7 +561,7 @@ struct iwifi_pci_controller {
 	uint32_t command_hw_causes;
 	uint32_t command_raw_fh_causes;
 	uint32_t command_raw_hw_causes;
-	uint8_t tx_report_completion[INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS];
+	uint8_t tx_report_completion[INTEL_WIFI_TX_PATH_SLOTS_MAX];
 	uint32_t scan_step_index;
 	uint64_t bss_staging_generation;
 	uint64_t bss_published_generation;
@@ -7339,7 +7339,7 @@ iwifi_pci_assoc_queue_stop(
 	void *argument,
 	uint8_t queue)
 {
-	uint64_t cookies[INTEL_WIFI_GEN1_DATA_SLOTS];
+	uint64_t cookies[INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX];
 	struct iwifi_pci_controller *controller;
 	struct intel_wifi_trans_gen1 *gen1;
 	size_t count;
@@ -7356,7 +7356,7 @@ iwifi_pci_assoc_queue_stop(
 	/* Stops the queue and drops what it holds. */
 	count = 0U;
 	result = drv_intel_wifi_trans_gen1_txq_disable(
-		gen1, queue, cookies, INTEL_WIFI_GEN1_DATA_SLOTS, &count);
+		gen1, queue, cookies, INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX, &count);
 	if (result != INTEL_WIFI_TRANS_OK) {
 		kern_logf("intel-wifi: transmit queue %u stop failed "
 			   "result=%d\n",
