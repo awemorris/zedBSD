@@ -102,6 +102,7 @@ lib/zc_target.h
 lib/zc_vec.c
 m68k/m68k.h
 m68k/m68k_abi.c
+m68k/m68k_enc.c
 m68k/m68k_reloc.c
 ppc/p32_abi.c
 ppc/p32_reloc.c
@@ -339,6 +340,7 @@ tests/unit/test_ld_wide.c
 tests/unit/test_ld_x64.c
 tests/unit/test_m68k_abi.c
 tests/unit/test_m68k_dec.c
+tests/unit/test_m68k_enc.c
 tests/unit/test_m68k_reloc.c
 tests/unit/test_p32_abi.c
 tests/unit/test_p32_reloc.c
