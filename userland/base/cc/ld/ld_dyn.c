@@ -25,11 +25,6 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
-/*
- * The size of one GOT slot, an address.
- */
-#define LK_GOT_SLOT_SIZE	8U
-
 
 /*
  * The size of one dynamic symbol table entry, one relocation entry with an addend, and one dynamic table entry.
@@ -110,9 +105,9 @@ lk_got_prepare(
 	/* The table exists when some slot is reserved, or when something names its start. */
 	if (ctx->got.count != 0 || ctx->got_referenced != 0) {
 		got = lk_output_section_get(ctx, ".got", ZC_SHT_PROGBITS, ZC_SHF_WRITE | ZC_SHF_ALLOC, LK_RANK_GOT);
-		got->align = LK_GOT_SLOT_SIZE;
+		got->align = lk_got_slot_size(ctx);
 		got->synthetic = 1;
-		got->size = (uint64_t)ctx->got.count * LK_GOT_SLOT_SIZE;
+		got->size = (uint64_t)ctx->got.count * lk_got_slot_size(ctx);
 	}
 
 	/* The jump table exists when some symbol has an entry. */
@@ -149,7 +144,7 @@ lk_got_fill_static(
 		entry = zc_vec_at(&ctx->got, index);
 		value = got_static_value(ctx, entry);
 		place = lk_image_at(ctx, lk_got_slot_address(ctx, (uint32_t)index));
-		zc_put_le(place, value, LK_GOT_SLOT_SIZE);
+		zc_put_endian(place, value, (unsigned)lk_got_slot_size(ctx), ctx->target->big_endian);
 	}
 }
 
@@ -577,7 +572,7 @@ fill_got_dynamic(
 		plan_got_entry(ctx, entry, &plan);
 		address = lk_got_slot_address(ctx, (uint32_t)index);
 		place = lk_image_at(ctx, address);
-		zc_put_le(place, plan.value, LK_GOT_SLOT_SIZE);
+		zc_put_endian(place, plan.value, (unsigned)lk_got_slot_size(ctx), ctx->target->big_endian);
 		if (plan.has_relocation == 0)
 			continue;
 

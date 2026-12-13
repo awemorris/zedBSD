@@ -73,6 +73,17 @@ static uint64_t linear_physical;
 static size_t linear_bytes;
 
 /*
+ * The cache policy the kernel's mapping of the boot framebuffer has now
+ * (KERN_DEVICE_WRITECOMBINE once linear_write_combine() switched it,
+ * KERN_DEVICE_UNCACHED otherwise), which a map of the place the framebuffer
+ * moves to repeats; and whether the hardware layer's early console mapping
+ * of the framebuffer was handed over and removed already (the end then has
+ * no such mapping to remove).
+ */
+static unsigned linear_policy = KERN_DEVICE_UNCACHED;
+static int early_window_released;
+
+/*
  * One kernel mapping of display memory the backend keeps (pixels at
  * physical, bytes long), or one range a removal left mapped (pixels NULL,
  * error the removal's error, 0 for one that cannot be removed at all).
@@ -135,6 +146,7 @@ static uint8_t rgb_to_vga(uint32_t color);
 static int pattern_bit(uint64_t pattern, unsigned x, unsigned y);
 static int pcat_graphics_prepare_hardware(void);
 static void text_console_start(void);
+static void linear_write_combine(void);
 static int cirrus_attach(struct drv_pci_device *device, const struct drv_pci_id *id);
 static int cirrus_detach(struct drv_pci_device *device, unsigned flags);
 
@@ -1178,10 +1190,107 @@ text_console_start(
 			&kernel_putc,
 			kern_text_kernel_putc,
 			__ATOMIC_RELEASE);
+
+		/* The kernel's console draws a full screen at a time, so the framebuffer gets the faster mapping. */
+		if (linear_pixels != NULL)
+			linear_write_combine();
 	}
 
 	/* Succeeded: available kernel text now uses the same redraw notification as console writes. */
 	return;
+}
+
+/*
+ * Maps the boot framebuffer write-combining, as the kernel's text console
+ * draws a whole screen of cells for every line that scrolls: an uncached
+ * mapping makes each store a bus transaction of its own.  The x86 page
+ * attribute table has a write-combining type, which gathers the stores of
+ * a line into whole bursts (Intel SDM vol. 3, "Page Attribute Table (PAT)"
+ * and "Methods of Caching Available", and the table of effective memory
+ * types for a PAT and MTRR pair).
+ *
+ * No page of the framebuffer may be mapped with two memory types at once
+ * (SDM vol. 3, "Programming the PAT": conflicting aliases are undefined),
+ * so the uncached mappings go before the new one comes, in this order:
+ *   (a) the hardware layer's early console window, handed over by a map of
+ *       exactly the framebuffer once the kernel prints, and removed;
+ *   (b) the text console stops drawing (its cells are kept);
+ *   (c) the kernel's uncached mapping is removed;
+ *   (d) the write-combining mapping is made, the uncached one again when
+ *       it fails;
+ *   (e) the console is pointed at the new mapping;
+ *   (f) the console draws the whole screen again.
+ * Nothing is mapped or removed under the console's lock: a removal asks
+ * every CPU to drop its translations, and one that spins on the lock with
+ * interrupts off could not answer.  A line written during (b) to (f) is
+ * not drawn (the log keeps it).
+ *
+ * When the early window or the uncached mapping cannot be removed, the
+ * framebuffer stays as it is (uncached).
+ */
+static void
+linear_write_combine(
+	void)
+{
+	volatile uint32_t *previous;
+	void *handed;
+	void *mapped;
+	int error;
+
+	/* (a) The early console's window, handed over by a map of exactly the framebuffer. */
+	error = kern_device_map(linear_physical, linear_bytes, KERN_DEVICE_UNCACHED, &handed);
+	if (error != 0) {
+		kern_logf("graphics: boot framebuffer stays uncached (the early window was not handed over, %d)\n", error);
+		return;
+	}
+	error = kern_device_unmap(handed, linear_bytes);
+	if (error != 0) {
+		kern_logf("graphics: boot framebuffer stays uncached (the early window cannot be removed, %d)\n", error);
+		return;
+	}
+	early_window_released = 1;
+
+	/* (b) The console keeps its cells and stops drawing. */
+	drv_pcat_text_suspend();
+
+	/* (c) The uncached mapping goes. */
+	previous = linear_pixels;
+	error = kern_device_unmap((void *)(uintptr_t)previous, linear_bytes);
+	if (error != 0) {
+		/* Still mapped as it was: the console goes on with it. */
+		kern_logf("graphics: boot framebuffer stays uncached (its mapping cannot be removed, %d)\n", error);
+		drv_pcat_text_resume();
+		return;
+	}
+
+	/* (d) The write-combining mapping, or the uncached one again. */
+	linear_policy = KERN_DEVICE_WRITECOMBINE;
+	error = kern_device_map(linear_physical, linear_bytes, KERN_DEVICE_WRITECOMBINE, &mapped);
+	if (error != 0) {
+		kern_logf("graphics: boot framebuffer write-combining not mapped (%d), uncached\n", error);
+		linear_policy = KERN_DEVICE_UNCACHED;
+		error = kern_device_map(linear_physical, linear_bytes, KERN_DEVICE_UNCACHED, &mapped);
+		if (error != 0) {
+			/* No mapping: the console stays suspended, and nothing draws through the old one. */
+			kern_logf("graphics: boot framebuffer not mapped (%d)\n", error);
+			linear_pixels = NULL;
+			return;
+		}
+	}
+
+	/* (e) The console draws through it. */
+	drv_pcat_text_retarget(previous, mapped);
+	linear_pixels = mapped;
+
+	/* (f) The whole screen again. */
+	drv_pcat_text_resume();
+	if (linear_policy == KERN_DEVICE_WRITECOMBINE) {
+		kern_logf("graphics: boot framebuffer %ux%u mapped write-combining\n", (unsigned)linear_framebuffer->width,
+			  (unsigned)linear_framebuffer->height);
+	} else {
+		kern_logf("graphics: boot framebuffer %ux%u mapped uncached\n", (unsigned)linear_framebuffer->width,
+			  (unsigned)linear_framebuffer->height);
+	}
 }
 
 /* Supports the cirrus attach operation. */
@@ -1261,8 +1370,12 @@ drv_pcat_graphics_framebuffer_moved(
 		return;
 	physical = to + (linear_physical - from);
 
-	/* The new place, mapped as the old one. */
-	error = kern_device_map(physical, linear_bytes, KERN_DEVICE_UNCACHED, &mapped);
+	/* The new place, mapped as the old one (write-combining falls back to uncached). */
+	error = kern_device_map(physical, linear_bytes, linear_policy, &mapped);
+	if (error != 0 && linear_policy != KERN_DEVICE_UNCACHED) {
+		linear_policy = KERN_DEVICE_UNCACHED;
+		error = kern_device_map(physical, linear_bytes, KERN_DEVICE_UNCACHED, &mapped);
+	}
 	if (error != 0) {
 		kern_logf("graphics: boot framebuffer moved to 0x%llx, not mapped (%d)\n", (unsigned long long)physical, error);
 		return;
@@ -1292,7 +1405,8 @@ drv_pcat_graphics_framebuffer_moved(
  * memory it made (the framebuffer, the places it moved away from, the
  * legacy and Cirrus apertures) is removed, with the hardware layer's early
  * console mapping of the boot framebuffer, which the hardware layer hands
- * over to one mapping of exactly that framebuffer once the kernel prints.
+ * over to one mapping of exactly that framebuffer once the kernel prints
+ * (unless the switch to write-combining removed it already).
  * Returns 0 when nothing left mapped lies in the count ranges, the error
  * of a removal that failed for a range in them, or EBUSY for a range in
  * them that cannot be removed.  A later call judges what the first left
@@ -1332,7 +1446,7 @@ drv_pcat_graphics_backend_end(
 		 * Without the hand-over the mapping made is an ordinary one, and
 		 * it goes the same way.
 		 */
-		if (linear_framebuffer != NULL) {
+		if (linear_framebuffer != NULL && !early_window_released) {
 			error = kern_device_map(linear_framebuffer->physical_base, (size_t)linear_framebuffer->size, KERN_DEVICE_UNCACHED, &handed);
 			if (error == 0) {
 				mapping_remove(handed, linear_framebuffer->physical_base, (size_t)linear_framebuffer->size);

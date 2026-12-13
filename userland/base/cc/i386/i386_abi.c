@@ -158,6 +158,49 @@ i386_va_arg_size(
 }
 
 /*
+ * Places the parameters and the return value of an IR function.
+ *
+ * The types and aggregates are copied out of the function's parameter list into
+ * arrays of the arena, since i386_layout_call takes them as arrays.
+ */
+void
+i386_layout_params(
+	const struct ir_module *module,
+	const struct ir_func *func,
+	struct zc_arena *arena,
+	struct i386_call_layout *layout)
+{
+	const struct ir_param *param;
+	enum ir_type *types;
+	const struct ir_agg **aggs;
+	unsigned count;
+	unsigned number;
+	int soft_float;
+
+	/* One entry per parameter; the arrays are never empty so that the allocation has a size. */
+	count = (unsigned)func->params.count;
+	types = zc_arena_alloc(arena, ((size_t)count + 1) * sizeof(enum ir_type), sizeof(enum ir_type));
+	aggs = zc_arena_alloc(arena, ((size_t)count + 1) * sizeof(const struct ir_agg *), sizeof(const struct ir_agg *));
+
+	/* Takes the type and the aggregate layout of each parameter. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		types[number] = param->type;
+		aggs[number] = param->agg;
+	}
+
+	/* Software floating point is a property of the module: it decides where a float result comes back. */
+	soft_float = 0;
+	if ((module->features & ZC_FEAT_SOFT_FLOAT) != 0)
+		soft_float = 1;
+
+	/* The placement is the caller's. */
+	i386_layout_call(count, types, (const struct ir_agg *const *)aggs, func->ret_type, func->ret_agg, soft_float, arena, layout);
+}
+
+/*
  * Returns the bytes a value of type takes before rounding to words.
  *
  * Integers narrower than a word are widened by the caller, so they take one

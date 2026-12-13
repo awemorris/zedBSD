@@ -30,16 +30,12 @@
 #define LK_MESSAGE_MAX	512
 
 /*
- * The size of one GOT slot, an address.
- */
-#define LK_GOT_SLOT_SIZE	8U
-
-/*
- * The relocation tables of the three targets, defined by their relocation parts.
+ * The relocation tables of the targets, defined by their relocation parts.
  */
 extern const struct lk_target_ops x64_lk_target_ops;
 extern const struct lk_target_ops a64_lk_target_ops;
 extern const struct lk_target_ops rv_lk_target_ops;
+extern const struct lk_target_ops i386_lk_target_ops;
 
 static void make_site(struct lk_ctx *ctx, struct lk_input_section *input, uint32_t index, int with_addresses, struct lk_reloc_site *site);
 static uint64_t site_symbol_value(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
@@ -68,6 +64,8 @@ lk_target_ops_for(
 		return &rv_lk_target_ops;
 
 	case ZC_ARCH_I386:
+		return &i386_lk_target_ops;
+
 	case ZC_ARCH_PPC32:
 	case ZC_ARCH_PPC64:
 	case ZC_ARCH_M68K:
@@ -336,6 +334,17 @@ lk_has_plt_entry(
 }
 
 /*
+ * The size of one GOT slot: the target's pointer size.
+ */
+uint64_t
+lk_got_slot_size(
+	const struct lk_ctx *ctx)
+{
+	/* A slot holds an address, so it is as large as a pointer. */
+	return ctx->target->size[ZC_CT_POINTER];
+}
+
+/*
  * After layout.
  */
 uint64_t
@@ -348,7 +357,7 @@ lk_got_slot_address(
 		zc_internal_error(__FILE__, __LINE__, "a GOT slot address was asked for without a .got");
 
 	/* The table's start plus the slot's offset in it. */
-	return ctx->s_got->address + (uint64_t)index * LK_GOT_SLOT_SIZE;
+	return ctx->s_got->address + (uint64_t)index * lk_got_slot_size(ctx);
 }
 
 /*

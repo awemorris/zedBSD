@@ -57,8 +57,12 @@ fe/fe_tok.c
 fe/fe_type.c
 i386/i386.h
 i386/i386_abi.c
+i386/i386_emit.c
 i386/i386_enc.c
+i386/i386_isel.c
+i386/i386_pair.c
 i386/i386_reloc.c
+i386/i386_x87.c
 ir/ir.h
 ir/ir_core.c
 ir/ir_interp.c
@@ -97,6 +101,8 @@ lib/zc_target.c
 lib/zc_target.h
 lib/zc_vec.c
 m68k/m68k.h
+m68k/m68k_abi.c
+m68k/m68k_reloc.c
 ppc/p32_abi.c
 ppc/p32_reloc.c
 ppc/p64_abi.c
@@ -245,6 +251,8 @@ tests/ir/switch.ir
 tests/ir/varargs.ir
 tests/irrun.c
 tests/ld/count-inputs.sh
+tests/m68kdec.c
+tests/m68kdec.h
 tests/manifest.txt
 tests/ppcdec.c
 tests/ppcdec.h
@@ -314,6 +322,7 @@ tests/unit/test_gen_expr.c
 tests/unit/test_i386_abi.c
 tests/unit/test_i386_dec.c
 tests/unit/test_i386_enc.c
+tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c
@@ -326,7 +335,11 @@ tests/unit/test_ld_dyn.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c
+tests/unit/test_ld_wide.c
 tests/unit/test_ld_x64.c
+tests/unit/test_m68k_abi.c
+tests/unit/test_m68k_dec.c
+tests/unit/test_m68k_reloc.c
 tests/unit/test_p32_abi.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c

@@ -3608,6 +3608,52 @@ check_info_group(
 		check_info(opcodes[number], flag0, flag1, flag2, flag3, is_terminator, is_call, is_copy);
 }
 
+/* Checks the description of the sub-word atomic with three or four operands: the three registers are fixed to t0, t1 and t2 and are read and written, the first only written by the read-modify-write. */
+static void
+check_subword_info(
+	unsigned operand_count)
+{
+	struct cg_inst inst;
+	struct cg_operand_info info;
+	unsigned position;
+
+	/* Three registers, and for the read-modify-write the immediate of the ordering and the operation. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = RV_ATOMIC_SUBWORD;
+	inst.operand_count = operand_count;
+	inst.op[0] = cg_opd_reg(RV_X5, 1);
+	inst.op[1] = cg_opd_reg(RV_X6, 8);
+	inst.op[2] = cg_opd_reg(RV_X7, 8);
+	if (operand_count == 4)
+		inst.op[3] = cg_opd_imm(0, 8);
+
+	ask_operand_info(&inst, &info);
+
+	/* The first register is read as the expected value of an exchange; the others are read and written. */
+	if (operand_count == 4)
+		CHECK_U64(info.flags[0], CG_DEF);
+	else
+		CHECK_U64(info.flags[0], CG_USE | CG_DEF);
+
+	CHECK_U64(info.flags[1], CG_USE | CG_DEF);
+	CHECK_U64(info.flags[2], CG_USE | CG_DEF);
+	CHECK_U64(info.flags[3], 0);
+	CHECK_U64(info.fixed[0], RV_X5);
+	CHECK_U64(info.fixed[1], RV_X6);
+	CHECK_U64(info.fixed[2], RV_X7);
+	CHECK_U64(info.fixed[3], CG_REG_NONE);
+	CHECK_I64(info.is_terminator, 0);
+	CHECK_I64(info.is_call, 0);
+	CHECK_I64(info.is_copy, 0);
+	CHECK(info.clobbers == NULL);
+	CHECK(info.implicit_uses == NULL);
+	CHECK(info.implicit_defs == NULL);
+	for (position = 0;
+	     position < CG_MAX_OPERANDS;
+	     position++)
+		CHECK_I64(info.tied[position], -1);
+}
+
 /* Checks rv operand info every opcode: the flags of every operand, terminator, call and copy, and the implicit lists of calls and returns. */
 static void
 test_rv_operand_info_every_opcode(void)
@@ -3671,15 +3717,15 @@ test_rv_operand_info_every_opcode(void)
 	check_info(RV_CAS, CG_EARLY_DEF, CG_USE, CG_USE, CG_USE, 0, 0, 0);
 	check_info(RV_TLS_GD, 0, 0, 0, 0, 0, 1, 0);
 
-	/* Every opcode that has a description was described exactly once; the sub-word atomic form has none yet. */
+	/* The sub-word atomic has two forms: the read-modify-write of four operands and the compare and exchange of three. */
+	check_subword_info(4);
+	check_subword_info(3);
+	described_opcodes[RV_ATOMIC_SUBWORD]++;
+
+	/* Every opcode was described exactly once. */
 	for (number = 1;
 	     number < RV_OP_LIMIT;
 	     number++) {
-		if (number == RV_ATOMIC_SUBWORD) {
-			CHECK_U64(described_opcodes[number], 0);
-			continue;
-		}
-
 		if (described_opcodes[number] != 1)
 			printf("  opcode %s described %u times\n", opcode_names[number], (unsigned)described_opcodes[number]);
 
@@ -3717,7 +3763,30 @@ test_rv_operand_info_every_opcode(void)
 	CHECK_U64(list_has(info.implicit_defs, RV_F10), 1);
 	CHECK_U64(list_has(info.implicit_defs, RV_F11), 1);
 
+	/* The general-dynamic thread-local sequence is a call: the same caller-saved registers are destroyed, it reads nothing and writes the result registers. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = RV_TLS_GD;
+	inst.operand_count = 1;
+	inst.op[0] = cg_opd_sym(3, 0, CG_REF_TLS_GD);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(list_length(info.implicit_uses), 0);
+	CHECK_U64(list_length(info.clobbers), 36);
+	for (number = 0;
+	     number < 36;
+	     number++)
+		CHECK_U64(list_has(info.clobbers, expected_clobbers[number]), 1);
+
+	CHECK_U64(list_length(info.implicit_defs), 4);
+	CHECK_U64(list_has(info.implicit_defs, RV_X10), 1);
+	CHECK_U64(list_has(info.implicit_defs, RV_X11), 1);
+	CHECK_U64(list_has(info.implicit_defs, RV_F10), 1);
+	CHECK_U64(list_has(info.implicit_defs, RV_F11), 1);
+
 	/* A call with integer registers only, or with floating registers only, reads just those. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = RV_CALL;
+	inst.operand_count = 2;
+	inst.op[0] = cg_opd_sym(3, 0, CG_REF_CALL);
 	inst.op[1] = cg_opd_imm(3, 8);
 	ask_operand_info(&inst, &info);
 	CHECK_U64(list_length(info.implicit_uses), 3);
@@ -4164,6 +4233,55 @@ test_rv_lower_floating_operations(void)
 	expect_function("floating", ir, "f", expected);
 }
 
+/* Checks rv lower c17 operations: the stack save and restore, the atomic operations and the fence each lower to the machine form the C99 and C17 back end defines (the details are the tests of test_rv_c17). */
+static void
+test_rv_lower_c17_operations(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = stacksave",
+		"  v4 = atomic.load.i64 [v1] seq_cst",
+		"  atomic.store.i64 [v1], v2 release",
+		"  v5 = atomic.rmw.add.i64 [v1], v2 acq_rel",
+		"  v6 = cmpxchg.i64 [v1], [v2], v4 seq_cst seq_cst",
+		"  fence seq_cst",
+		"  stackrestore v3",
+		"  ret v5",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: J b1",
+		"1: SP_SAVE v2",
+		"1: FENCE $51",
+		"1: LD v3, [v0+0].8",
+		"1: FENCE $35",
+		"1: FENCE $49",
+		"1: SD [v0+0].8, v1",
+		"1: AMO v4, v0, v1, $7",
+		"1: LD %t1, [v1+0].8",
+		"1: MV %t2, v3",
+		"1: CAS v6, v0, %t1, %t2",
+		"1: SUB v7, v6, %t1",
+		"1: SLTIU v5, v7, $1",
+		"1: BCC NE, v5, %zero, b3",
+		"1: J b2",
+		"2: SD [v1+0].8, v6",
+		"2: J b3",
+		"3: FENCE $51",
+		"3: SP_RESTORE v2",
+		"3: MV %a0, v4",
+		"3: RET mask=1",
+		NULL
+	};
+
+	/* A seq_cst load is fenced on both sides, a release store before, an acq_rel AMO carries both ordering bits, and the exchange makes the loop and a block that writes the old value back. */
+	expect_function("c17 operations", ir, "f", expected);
+}
+
 /* Checks rv every ir opcode covered: every IR operation that has a lowering was lowered by a test of this file. */
 static void
 test_rv_every_ir_opcode_covered(void)
@@ -4174,17 +4292,10 @@ test_rv_every_ir_opcode_covered(void)
 	unsigned char skipped[IR_UNREACHABLE + 1];
 	unsigned op;
 
-	/* The stack save and restore and the atomics are lowered by later work; they are the only operations left out. */
+	/* No operation is left out. */
 	memcpy(skipped, excluded, sizeof(skipped));
-	skipped[IR_STACKSAVE] = 1;
-	skipped[IR_STACKRESTORE] = 1;
-	skipped[IR_ATOMIC_LOAD] = 1;
-	skipped[IR_ATOMIC_STORE] = 1;
-	skipped[IR_ATOMIC_RMW] = 1;
-	skipped[IR_CMPXCHG] = 1;
-	skipped[IR_FENCE] = 1;
 
-	/* Every other operation was lowered. */
+	/* Every operation was lowered. */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
@@ -4449,6 +4560,7 @@ main(void)
 	test_rv_register_classes();
 	test_rv_lower_allocates_with_target_tables();
 	test_rv_lower_floating_operations();
+	test_rv_lower_c17_operations();
 	test_rv_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
