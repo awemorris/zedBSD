@@ -360,6 +360,7 @@ tests/unit/test_ld_x64.c
 tests/unit/test_m68k_abi.c
 tests/unit/test_m68k_dec.c
 tests/unit/test_m68k_enc.c
+tests/unit/test_m68k_isel.c
 tests/unit/test_m68k_link.c
 tests/unit/test_m68k_reloc.c
 tests/unit/test_m68k_roundtrip.c
