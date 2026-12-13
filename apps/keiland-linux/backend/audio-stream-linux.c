@@ -7,7 +7,7 @@
 
 /*
  * The sound's playback streams on Linux (keiland-backend.h, WS191 p004):
- * the pump (libkeiland-backend/audio/pump.c) writes to alsa-lib's PCM
+ * the pump (apps/keiland-linux/backend/audio/pump.c) writes to alsa-lib's PCM
  * "default", which on a desktop with PipeWire goes through pipewire-alsa.
  * alsa-lib is opened with dlopen (the user's decision, plan/ws191/
  * design.md H2): without it, or without one of the calls used, there are
@@ -17,7 +17,7 @@
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
-#include "userland/desktop/libkeiland-backend/audio/pump.h"
+#include "apps/keiland-linux/backend/audio/pump.h"
 
 #include <dlfcn.h>
 #include <errno.h>

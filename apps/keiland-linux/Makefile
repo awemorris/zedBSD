@@ -9,8 +9,42 @@
 # Makefile.linux, into $(KEILAND_LINUX_BUILD), and install copies the
 # result under $(DESTDIR)$(KEILAND_PREFIX).
 #
-#   make keiland-linux (from the top-level Makefile: make -f userland/desktop/keiland-linux.mk all)
-#   make keiland-linux-install DESTDIR=... (install)
+#   make -C apps/keiland-linux (check the host's packages, build, offer the install)
+#   make -C apps/keiland-linux install DESTDIR=... (install)
+#   make -f apps/keiland-linux/Makefile ... (the same from the repository root)
+#
+# Every path below is written from the repository root, so a make started in
+# another directory runs again there with the same goals.
+
+KEILAND_REPO_ROOT := $(abspath $(dir $(abspath $(lastword $(MAKEFILE_LIST))))../..)
+
+# Started outside the repository root: run the same goals again from the root.
+ifneq ($(CURDIR),$(KEILAND_REPO_ROOT))
+
+# A make already sent here that still is not in the root would loop.
+ifneq ($(KEILAND_FORWARDED),)
+$(error apps/keiland-linux/Makefile: the repository root $(KEILAND_REPO_ROOT) is not the current directory $(CURDIR))
+endif
+
+KEILAND_FORWARD_GOALS := $(or $(MAKECMDGOALS),build)
+.PHONY: keiland-forward $(KEILAND_FORWARD_GOALS)
+keiland-forward:
+	@$(MAKE) -C $(KEILAND_REPO_ROOT) -f apps/keiland-linux/Makefile KEILAND_FORWARDED=1 $(MAKECMDGOALS)
+$(KEILAND_FORWARD_GOALS): keiland-forward
+	@:
+
+else
+
+.DEFAULT_GOAL := build
+
+# The packages the build needs first, then the build, then the install offered
+# (mk/tools/keiland-prerequisites.sh; KEILAND_ASK=n asks nothing and only prints).
+KEILAND_ASK ?=
+.PHONY: build
+build:
+	@KEILAND_ASK=$(KEILAND_ASK) sh mk/tools/keiland-prerequisites.sh check linux
+	$(MAKE) -f apps/keiland-linux/Makefile all
+	@KEILAND_ASK=$(KEILAND_ASK) sh mk/tools/keiland-prerequisites.sh offer-install linux $(MAKE) -C $(CURDIR) -f apps/keiland-linux/Makefile install $(filter-out KEILAND_FORWARDED=%,$(MAKEOVERRIDES))
 
 KEILAND_LINUX_BUILD ?= build/keiland-linux
 KEILAND_PREFIX ?= /opt/keiland
@@ -103,7 +137,7 @@ KEILAND_LINUX_PACKAGES ?= userland/base/libz-compat/Makefile.linux \
 	userland/desktop/libwayland/Makefile.linux \
 	userland/desktop/libtruetype/Makefile.linux \
 	userland/desktop/libvulkan-compat/Makefile.linux \
-	userland/desktop/libkeiland-backend-linux/Makefile.linux \
+	apps/keiland-linux/backend/Makefile.linux \
 	userland/desktop/libkeiland/Makefile.linux \
 	userland/desktop/wayland/Makefile.linux \
 	userland/tests/wlshm/Makefile.linux
@@ -204,3 +238,5 @@ header-dependencies: $(KEILAND_LINUX_HEADER_DEPS)
 $(KEILAND_LINUX_BUILD)/header-check/%.d: %.c | $(KEILAND_LINUX_HEADER_COPIES)
 	@mkdir -p $(dir $@)
 	$(CC) $(KEILAND_LINUX_CFLAGS) $(KEILAND_LINUX_CPPFLAGS) $(KEILAND_LINUX_CPPFLAGS_$(subst /,_,$(dir $<))) -M $< -o $@
+
+endif

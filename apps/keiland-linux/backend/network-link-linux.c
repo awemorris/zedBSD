@@ -9,7 +9,7 @@
  * Reads Linux interface metadata and packs native supplicant endpoints.
  * Address acquisition remains the system's responsibility.
  */
-#include "userland/desktop/libkeiland-backend/wpa/network-wpa.h"
+#include "apps/keiland-linux/backend/wpa/network-wpa.h"
 #include <inttypes.h>
 #include <arpa/inet.h>
 #include <errno.h>
