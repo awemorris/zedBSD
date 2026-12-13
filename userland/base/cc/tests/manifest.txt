@@ -332,6 +332,7 @@ tests/unit/test_gen_expr.c
 tests/unit/test_i386_abi.c
 tests/unit/test_i386_dec.c
 tests/unit/test_i386_enc.c
+tests/unit/test_i386_isel.c
 tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
@@ -343,6 +344,7 @@ tests/unit/test_ir_verify.c
 tests/unit/test_ld_a64.c
 tests/unit/test_ld_dyn.c
 tests/unit/test_ld_dyn_wide.c
+tests/unit/test_ld_i386.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c

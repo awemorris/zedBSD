@@ -152,26 +152,19 @@ WAYLAND_FREEBSD_SOURCES := \
 
 $(eval $(call KEILAND_FREEBSD_PROGRAM,wayland,bin,$(WAYLAND_FREEBSD_SOURCES),libkeiland.so libkeiland-backend.a libtruetype.so libpng-compat.so libjpeg-compat.so libz-compat.so libvulkan.so.1 libseat.so.1,-lm -pthread))
 
-$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland.ttf,userland/desktop/fonts/Mahora-Regular.ttf))
-$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-bold.ttf,userland/desktop/fonts/Mahora-Bold.ttf))
-$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-mono.ttf,userland/desktop/fonts/Mahora-Mono.ttf))
-$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-fallback-mono.ttf,userland/desktop/fonts/JetBrainsMono-Regular.ttf))
-$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-fallback.ttf,userland/desktop/fonts/DroidSansFallbackFull.ttf))
-$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/Mahora-LICENSE.txt,userland/desktop/fonts/Mahora-LICENSE.txt))
-$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/JetBrainsMono-OFL.txt,userland/desktop/fonts/JetBrainsMono-OFL.txt))
-$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt,userland/desktop/fonts/DroidSansFallback-LICENSE.txt))
+$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland.ttf,userland/desktop/fonts/mahora/Mahora-Regular.ttf))
+$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-bold.ttf,userland/desktop/fonts/mahora/Mahora-Bold.ttf))
+$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-mono.ttf,userland/desktop/fonts/mahora/Mahora-Mono.ttf))
+$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-fallback-mono.ttf,userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf))
+$(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-fallback.ttf,userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/Mahora-LICENSE.txt,userland/desktop/fonts/mahora/LICENSE.txt))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/JetBrainsMono-OFL.txt,userland/desktop/fonts/jetbrains-mono/LICENSE.txt))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt,userland/desktop/fonts/droid-sans-fallback/LICENSE.txt))
 
-# Verify the pinned external font on both initial download and installation into the build tree.
-KEILAND_FREEBSD_EMOJI := build/distfiles/NotoColorEmoji-2.047.ttf
-
-$(KEILAND_FREEBSD_EMOJI):
-	@mkdir -p $(dir $@)
-	fetch -o $@.tmp https://github.com/googlefonts/noto-emoji/raw/v2.047/fonts/NotoColorEmoji.ttf
-	test "$$(sha256 -q $@.tmp)" = "39ee3c587e10e89669b9ff32703261d10d5f9c4dd5ad147b6b5a1c5200591817"
-	mv $@.tmp $@
+# The emoji font is the file committed with its directory.
+KEILAND_FREEBSD_EMOJI := userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf
 
 $(KEILAND_FREEBSD_BUILD)/share/fonts/keiland-emoji.ttf: $(KEILAND_FREEBSD_EMOJI)
-	test "$$(sha256 -q $<)" = "39ee3c587e10e89669b9ff32703261d10d5f9c4dd5ad147b6b5a1c5200591817"
 	@mkdir -p $(dir $@)
 	cp $< $@
 
@@ -179,4 +172,4 @@ KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_BUILD)/share/fonts/keiland-emoji.ttf
 
 KEILAND_FREEBSD_INSTALL += share/fonts/keiland-emoji.ttf
 
-$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/OFL-1.1.txt))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/LICENSE.txt))
