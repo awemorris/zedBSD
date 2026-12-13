@@ -408,6 +408,15 @@ test_alignas(void)
 	/* A static object may ask for more. */
 	check_symbol_align("_Alignas(64) static int t = 5;\nint use(void) { return t; }\n", "t", 64);
 
+	/* The syntax-only reading declares the object without knowing the value. */
+	status = open_unit(&unit, "_Alignas(8) int a;\n", FE_TEST_SYNTAX_ONLY, FE_STD_C17);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK(fe_scope_lookup(&unit.ctx, "a") != NULL);
+		fe_test_close(&unit);
+	}
+
 	/* The specifier is an extension name in C99, where _Alignas is only an identifier. */
 	CHECK(count_errors("_Alignas(8) int a;\n", FE_STD_C99) != 0);
 }
@@ -448,7 +457,16 @@ test_alignas_errors(void)
 	CHECK_U64(count_errors("void k(void) { struct { _Alignas(32) char c; } s; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A a; }\n", FE_STD_C17), 1);
 
-	/* A compound literal of automatic storage is an object of automatic storage too. */
+	/* The smallest alignment is valid, and a bit-field refuses even that. */
+	CHECK_U64(count_errors("_Alignas(1) char c;\n", FE_STD_C17), 0);
+	CHECK_U64(count_errors("struct S { _Alignas(1) int f : 3; };\n", FE_STD_C17), 1);
+
+	/* A member too is checked against its type, and the alignment of its declaration applies to every declarator. */
+	CHECK_U64(count_errors("struct S { _Alignas(1) int m; };\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("struct S { _Alignas(8) int a, b; };\n_Static_assert(__builtin_offsetof(struct S, b) == 8, \"second declarator\");\n", FE_STD_C17), 0);
+
+	/* A compound literal of automatic storage is an object of automatic storage too, with its suffixes read once. */
+	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { char x = (struct A){ 0 }.c; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nvoid m(void) { struct A *p = &(struct A){ 0 }; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("struct A { _Alignas(32) char c; };\nstruct A *p = &(struct A){ 0 };\n", FE_STD_C17), 0);
 
@@ -644,6 +662,12 @@ test_generic_errors(void)
 	CHECK_U64(count_errors("void f(void) { int a = _Generic(1, void: 1, default: 2); }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("void f(void) { int a = _Generic(1, int (void): 1, default: 2); }\n", FE_STD_C17), 1);
 
+	/* After a mistake the rest of the selection is read over, up to its parenthesis, and no further: the last case is the missing comma, the missing semicolon before the brace, and the undeclared y. */
+	CHECK_U64(count_errors("void f(int x) { int a = _Generic(1, (int)x: 1); int b = 2; }\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("void f(int x) { int a = _Generic(1 x, int: 1); int b = 2; }\n", FE_STD_C17), 1);
+	CHECK_U64(count_errors("void f(void) { int a = _Generic(1; int b = y; }\n", FE_STD_C17), 2);
+	CHECK_U64(count_errors("void f(void) { int a = _Generic(1 }\nint b = y;\n", FE_STD_C17), 3);
+
 	/* A selection with no association, and a missing colon. */
 	CHECK_U64(count_errors("void f(void) { int a = _Generic(1); }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("void f(void) { int a = _Generic(1, int 1); }\n", FE_STD_C17), 1);
@@ -679,6 +703,10 @@ test_utf_literals(void)
 	check_string("u8\"\\u00e9\"", FE_CHAR_UTF8, 1, utf8_e_acute, 3);
 	check_string("u\"\\U0001F600\"", FE_CHAR_UTF16, 2, utf16_emoji, 3);
 	check_string("U\"\\U0001F600a\"", FE_CHAR_UTF32, 4, utf32_emoji, 3);
+
+	/* A UTF-8 string and a plain one keep the bytes of the source. */
+	check_string("u8\"\xC3\xA9\"", FE_CHAR_UTF8, 1, utf8_e_acute, 3);
+	check_string("\"\xC3\xA9\"", FE_CHAR_PLAIN, 1, utf8_e_acute, 3);
 
 	/* A character written in the source as UTF-8 is one code point. */
 	check_string("u\"\xC3\xA9\"", FE_CHAR_UTF16, 2, utf16_e_acute, 2);
@@ -803,6 +831,21 @@ test_utf_literal_errors(void)
 		CHECK_U64(token.int_value, 0xD83D);
 		CHECK_U64(fe_test_error_count(&unit), 0);
 		CHECK_U64(unit.diag.warning_count, 1);
+		fe_test_close(&unit);
+	}
+
+	/* Two elements that are not a surrogate pair are several characters. */
+	status = open_lexer(&unit, "u'\\xD83D\\x61'", FE_STD_C17);
+	if (status == 0) {
+		take(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		fe_test_close(&unit);
+	}
+
+	status = open_lexer(&unit, "u'\\xD83D\\xE000'", FE_STD_C17);
+	if (status == 0) {
+		take(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
 		fe_test_close(&unit);
 	}
 

@@ -2578,7 +2578,6 @@ check_alignas(
 	const char *name)
 {
 	unsigned natural;
-	int is_complete;
 
 	/* The kinds of declaration that cannot be aligned. */
 	if (kind == FE_SYM_TYPEDEF) {
@@ -2596,12 +2595,7 @@ check_alignas(
 		return;
 	}
 
-	/* A type whose alignment is not known yet cannot be compared. */
-	is_complete = fe_type_is_complete(type);
-	if (is_complete == 0 && type->kind != FE_TY_ARRAY)
-		return;
-
-	/* The request cannot be less strict than the type's own alignment. */
+	/* The request cannot be less strict than the type's own alignment (an incomplete type has the alignment 1, which no request is below). */
 	natural = fe_type_align(ctx, type);
 	if (spec->alignas < natural)
 		zc_error(ctx->diag, loc, "the alignment requested for '%s' is less strict than its type needs", name);
@@ -4252,16 +4246,12 @@ apply_member_alignment(
 	const struct zc_loc *loc)
 {
 	unsigned natural;
-	int is_complete;
 
-	/* A type that is not complete has no alignment to compare; the layout reports it. */
-	is_complete = fe_type_is_complete(type);
-	if (is_complete != 0 || type->kind == FE_TY_ARRAY) {
-		natural = fe_type_align(ctx, type);
-		if (requested_align < natural) {
-			zc_error(ctx->diag, loc, "the alignment requested for a member is less strict than its type needs");
-			return;
-		}
+	/* The request cannot be less strict than the type's own alignment (an incomplete type has the alignment 1, which no request is below). */
+	natural = fe_type_align(ctx, type);
+	if (requested_align < natural) {
+		zc_error(ctx->diag, loc, "the alignment requested for a member is less strict than its type needs");
+		return;
 	}
 
 	/* The strictest of the member's own requests is the one. */
