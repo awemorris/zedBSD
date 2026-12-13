@@ -591,20 +591,16 @@ caps_band_he(
 {
 	uint8_t width;
 	uint8_t stbc;
-	int wide;
 
 	/*
 	 * The 5 GHz band announces 40 and 80 MHz, and 160 MHz when the adapter
 	 * supports it; the 2.4 GHz band stays at 20 MHz and announces none.
 	 */
 	width = 0U;
-	wide = 0;
 	if (band_index == WLAN_BAND_5GHZ) {
 		width = CAPS_HE_PHY0_WIDTH_80_5G;
-		if (max_width_mhz == 160U) {
+		if (max_width_mhz == 160U)
 			width |= CAPS_HE_PHY0_WIDTH_160_5G;
-			wide = 1;
-		}
 	}
 
 	/* Receives STBC always; transmits it when both directions have two streams. */
@@ -623,7 +619,7 @@ caps_band_he(
 	/* Describes the MCS maps of 80 MHz and less, and of 160 MHz when announced. */
 	band->he_mcs[0] = caps_he_map(rx_streams);
 	band->he_mcs[1] = caps_he_map(tx_streams);
-	if (wide != 0) {
+	if ((width & CAPS_HE_PHY0_WIDTH_160_5G) != 0U) {
 		band->he_mcs[2] = band->he_mcs[0];
 		band->he_mcs[3] = band->he_mcs[1];
 	}
