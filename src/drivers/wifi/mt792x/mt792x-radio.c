@@ -12,11 +12,20 @@
  *
  * The station is SoftMAC: the WLAN layer asks for scans, connections, frames
  * and keys, and the radio turns them into firmware commands.  The table
- * offers the complete method set the WLAN layer requires.  The scan and the
- * stop side do their work; the methods that start a connection, a frame or
- * a key refuse it, so no connection ever begins, and the methods that undo
- * one have nothing to undo and succeed, so a close or a detach never fails
- * for them.
+ * offers the complete method set the WLAN layer requires.  The scan, the
+ * connection and the transmit side do their work; the methods that install,
+ * activate or delete keys are not built yet, so a frame that needs the
+ * chip's encryption is refused, and the delete has nothing to undo.
+ *
+ * A connection starts with the BSS and the access point's station record
+ * (state "none") and a reservation of the channel for the join; the
+ * reservation's grant is waited for inside connect_start.  The association
+ * gives the reservation back and describes the BSS, the access point and the
+ * station's own group record in the associated state.  Disconnecting undoes
+ * what the firmware holds, in reverse; a firmware that is stopped or dead
+ * has nothing to undo, and the copy is only forgotten.  What the firmware
+ * holds is tracked by flags set before the command that creates it, so a
+ * command whose answer was lost is undone as well.
  *
  * A scan is one hardware scan per channel.  The WLAN layer starts a channel
  * (scan_channel_start) and the radio sends the scan command, numbered with
@@ -50,6 +59,8 @@
 #include <kern/net/net-device.h>
 #include <kern/sched.h>
 
+#include "mt792x-caps.h"
+#include "mt792x-cmdbss.h"
 #include "mt792x-cmdfw.h"
 #include "mt792x-cmdscan.h"
 #include "mt792x-hw.h"
@@ -80,6 +91,37 @@
 /* How long the radio sleeps between two tries to send a command, in us. */
 #define MT792X_RADIO_RETRY_US 1000U
 
+/* The largest payload of the BSS and station record commands (the builders' scratch size). */
+#define MT792X_RADIO_PAYLOAD_MAX 512U
+
+/* How long the teardown of a connection may take when the WLAN layer gives no deadline, in ms. */
+#define MT792X_RADIO_LEAVE_WAIT_MS 2000U
+
+/* The longest channel reservation asked for the join, in ms. */
+#define MT792X_RADIO_ROC_MAX_MS 1000U
+
+/* The largest payload of the reservation grant event this file reads. */
+#define MT792X_RADIO_ROC_EVENT_MAX 64U
+
+/* The DTIM period given to the firmware: the access point's is not known to the WLAN layer. */
+#define MT792X_RADIO_DTIM_PERIOD 1U
+
+/* The legacy rate bits (1, 2, 5.5, 11, 6, 9, 12, 18, 24, 36, 48, 54 Mbit/s). */
+#define MT792X_RADIO_RATES_MASK 0x0fffU
+#define MT792X_RADIO_RATES_2GHZ 0x0fffU
+#define MT792X_RADIO_RATES_5GHZ 0x0ff0U
+
+/* The rates every station of the band must support: 1, 2, 5.5, 11 on 2.4 GHz; 6, 12, 24 on 5 GHz. */
+#define MT792X_RADIO_REQUIRED_2GHZ 0x000fU
+#define MT792X_RADIO_REQUIRED_5GHZ 0x0150U
+
+/* The rates of the OFDM modulation. */
+#define MT792X_RADIO_RATES_OFDM 0x0ff0U
+
+/* The signal value of the station record: 2 * dBm + 220, at most 220. */
+#define MT792X_RADIO_RCPI_OFFSET 220
+#define MT792X_RADIO_RCPI_MAX 220
+
 /* How many scan-done events and unknown events are logged for their raw bytes. */
 #define MT792X_RADIO_SCAN_DONE_LOG_MAX 4U
 #define MT792X_RADIO_UNKNOWN_LOG_MAX 8U
@@ -100,19 +142,40 @@ static int radio_stop_retry(void *context);
 static int radio_station_close(struct wlan_station *station);
 static int radio_stop_locked(struct mt792x_controller *controller, struct wlan_station *station, int led);
 static void radio_led_off(struct mt792x_controller *controller);
-static int radio_scan_available(const struct mt792x_controller *controller);
+static int radio_available(const struct mt792x_controller *controller);
 static int radio_channel_band(uint32_t channel, uint8_t *band, uint8_t *active);
 static int radio_command_send(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline_ticks);
 static const char *radio_interface(const struct mt792x_controller *controller);
 static void radio_scan_done(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
 static void radio_beacon_lost(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
 static void radio_event_unknown(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
+static int radio_command_wait(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline_ticks);
+static int radio_bss_send(struct mt792x_controller *controller, const struct mt792x_bss_info *info, uint64_t deadline_ticks);
+static int radio_station_send(struct mt792x_controller *controller, const struct mt792x_sta_info *info, uint64_t deadline_ticks);
+static void radio_bss_base(const struct mt792x_controller *controller, struct mt792x_bss_info *info);
+static void radio_connection_begin(struct mt792x_controller *controller, uint64_t generation, const struct wlan_bss_record *bss, uint8_t band);
+static void radio_connection_reset(struct mt792x_controller *controller);
+static int radio_connection_join(struct mt792x_controller *controller, uint64_t deadline_ticks);
+static int radio_roc_acquire(struct mt792x_controller *controller, uint64_t deadline_ticks);
+static int radio_roc_abort(struct mt792x_controller *controller, uint64_t deadline_ticks);
+static int radio_channel_set(struct mt792x_controller *controller, uint64_t deadline_ticks);
+static uint8_t radio_width_max(const struct mt792x_controller *controller);
+static uint16_t radio_basic_rates(uint8_t band, uint16_t legacy_rates);
+static uint8_t radio_rcpi(int32_t rssi_dbm);
+static int radio_association_values(const struct mt792x_controller *controller, struct mt792x_bss_info *bss_info, struct mt792x_sta_caps *caps, uint16_t *basic_rates);
+static int radio_association_join(struct mt792x_controller *controller, uint16_t aid, uint64_t deadline_ticks);
+static int radio_leave_check(struct mt792x_controller *controller, int error);
+static int radio_connection_leave(struct mt792x_controller *controller, uint64_t deadline_ticks);
+static void radio_connection_abandon(struct mt792x_controller *controller);
+static int radio_frame_send(struct mt792x_controller *controller, uint64_t generation, uint64_t cookie, enum wlan_radio_frame_class frame_class, uint8_t tid, const uint8_t *frame, size_t length, uint64_t deadline_ticks);
+static void radio_roc_granted(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
+static int radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline_ticks);
 
 /*
  * The radio methods given to the WLAN layer.
  *
- * The block-ack, capability and restart methods stay empty: no capability is
- * registered yet, and a restart is asked for only by the recovery.
+ * The block-ack and restart methods stay empty: no capability is registered
+ * yet, and a restart is asked for only by the recovery.
  */
 const struct wlan_radio_ops drv_mt792x_radio_ops = {
 	radio_scan_channel_start,
@@ -131,7 +194,7 @@ const struct wlan_radio_ops drv_mt792x_radio_ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL,
+	radio_link_capabilities_set,
 	NULL,
 	NULL,
 	NULL,
@@ -142,11 +205,11 @@ const struct wlan_radio_ops drv_mt792x_radio_ops = {
 /*
  * Handles an unsolicited event of the firmware.
  *
- * The end of a channel scan completes the channel in the WLAN layer, and the
- * loss of the connection's beacons is queued as a link loss.  The grant of a
- * channel reservation is not handled here yet, and any other event is only
- * logged for the first few, so a new kind shows up without flooding the log.
- * The lifecycle lock is held.
+ * The end of a channel scan completes the channel in the WLAN layer, the
+ * loss of the connection's beacons is queued as a link loss, and the grant of
+ * a channel reservation is noted for the connection that holds it.  Any other
+ * event is only logged for the first few, so a new kind shows up without
+ * flooding the log.  The lifecycle lock is held.
  */
 void
 drv_mt792x_radio_event(
@@ -170,7 +233,14 @@ drv_mt792x_radio_event(
 		}
 	}
 
-	/* Anything else is not this module's yet. */
+	/* The channel reservation's grant is a unified event. */
+	if (event->kind == MT792X_MCU_EVENT_UNI_UNSOLICITED &&
+	    event->eid == MT792X_EVENT_ROC_GRANTED) {
+		radio_roc_granted(controller, event);
+		return;
+	}
+
+	/* Anything else is not this module's. */
 	radio_event_unknown(controller, event);
 }
 
@@ -271,7 +341,7 @@ radio_scan_channel_start(
 	mutex_lock(&controller->lifecycle_lock);
 
 	/* Only a running adapter with a station scans. */
-	error = radio_scan_available(controller);
+	error = radio_available(controller);
 	if (error != 0) {
 		mutex_unlock(&controller->lifecycle_lock);
 		return error;
@@ -395,7 +465,15 @@ radio_scan_stop(
 	return 0;
 }
 
-/* Refuses to start a connection: connecting is not built yet. */
+/*
+ * Starts a connection: the BSS and the access point's station record are
+ * created and the channel is held for the join.
+ *
+ * The WLAN layer retires a connection only when this method succeeded, so a
+ * start that fails undoes what it did itself.  A connection of an older
+ * generation that was never retired is retired first.  The grant of the
+ * channel reservation is waited for here, until the deadline.
+ */
 static int
 radio_connect_start(
 	void *context,
@@ -403,27 +481,112 @@ radio_connect_start(
 	const struct wlan_bss_record *bss,
 	uint64_t deadline_ticks)
 {
-	(void)context;
-	(void)generation;
-	(void)bss;
-	(void)deadline_ticks;
+	struct mt792x_controller *controller;
+	uint64_t leave_deadline;
+	uint8_t band;
+	uint8_t active;
+	int error;
 
-	return EOPNOTSUPP;
+	/* Refuses a missing controller or description. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+	if (bss == NULL)
+		return EINVAL;
+
+	/* Finds the channel's band; a channel the table forbids is not joined. */
+	error = radio_channel_band(bss->channel, &band, &active);
+	if (error != 0)
+		return error;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only a running adapter with a station connects. */
+	error = radio_available(controller);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	/* A second start of one generation is refused. */
+	if (controller->connection.active != 0U &&
+	    controller->connection.generation == generation) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return EBUSY;
+	}
+
+	/* A connection of an older generation that nobody retired is retired first. */
+	if (controller->connection.active != 0U) {
+		leave_deadline = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_LEAVE_WAIT_MS);
+		error = radio_connection_leave(controller, leave_deadline);
+		if (error != 0) {
+			mutex_unlock(&controller->lifecycle_lock);
+			return error;
+		}
+	}
+
+	/* Creates the connection in the firmware. */
+	radio_connection_begin(controller, generation, bss, band);
+	error = radio_connection_join(controller, deadline_ticks);
+
+	/* A start that failed leaves nothing behind. */
+	if (error != 0) {
+		kern_logf("mt792x: %s connect failed error=%d\n",
+			  radio_interface(controller), error);
+		radio_connection_abandon(controller);
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Succeeded: the connection exists and the channel is held. */
+	return 0;
 }
 
-/* Succeeds: no connection was ever made, so there is nothing to drop. */
+/*
+ * Retires the connection of the generation: undoes what the firmware holds.
+ *
+ * The WLAN layer gives no deadline, so it takes at most the teardown bound;
+ * a failure is retried by the WLAN layer.
+ */
 static int
 radio_disconnect(
 	void *context,
 	uint64_t generation)
 {
-	(void)context;
-	(void)generation;
+	struct mt792x_controller *controller;
+	uint64_t leave_deadline;
+	int error;
 
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* A generation this radio holds nothing for has nothing to retire. */
+	if (controller->connection.active == 0U ||
+	    controller->connection.generation != generation) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+
+	/* Undoes the connection. */
+	leave_deadline = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_LEAVE_WAIT_MS);
+	error = radio_connection_leave(controller, leave_deadline);
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a teardown that did not finish, for the WLAN layer to retry. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the connection is retired. */
 	return 0;
 }
 
-/* Refuses to send a management frame: sending is not built yet. */
+/* Sends an authentication, association or other management frame of the connection. */
 static int
 radio_management_transmit(
 	void *context,
@@ -432,16 +595,35 @@ radio_management_transmit(
 	size_t length,
 	uint64_t deadline_ticks)
 {
-	(void)context;
-	(void)generation;
-	(void)frame;
-	(void)length;
-	(void)deadline_ticks;
+	struct mt792x_controller *controller;
+	int error;
 
-	return EOPNOTSUPP;
+	/* Refuses a missing controller or frame. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+	if (frame == NULL)
+		return EINVAL;
+
+	/* Queues the frame. */
+	mutex_lock(&controller->lifecycle_lock);
+	error = radio_frame_send(controller, generation, 0U, WLAN_RADIO_FRAME_MANAGEMENT,
+				 WLAN_TID_NONE, frame, length, deadline_ticks);
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a frame that could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the chip has the frame. */
+	return 0;
 }
 
-/* Refuses to set up an association: connecting is not built yet. */
+/*
+ * Records the association in the firmware: the channel reservation is given
+ * back, the BSS is described in its connected state, and the access point's
+ * and the station's own group records are written.
+ */
 static int
 radio_association_set(
 	void *context,
@@ -450,39 +632,157 @@ radio_association_set(
 	uint16_t aid,
 	uint64_t deadline_ticks)
 {
-	(void)context;
-	(void)generation;
-	(void)bssid;
-	(void)aid;
-	(void)deadline_ticks;
+	struct mt792x_controller *controller;
+	int different;
+	int error;
 
-	return EOPNOTSUPP;
+	/* Refuses a missing controller or address. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+	if (bssid == NULL)
+		return EINVAL;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only a running adapter associates. */
+	error = radio_available(controller);
+	if (error != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return error;
+	}
+
+	/* Only the connection that was started is associated. */
+	different = kern_memcmp(controller->connection.bssid, bssid, 6U);
+	if (controller->connection.active == 0U ||
+	    controller->connection.generation != generation ||
+	    different != 0) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return ESTALE;
+	}
+
+	/* Writes the association into the firmware. */
+	error = radio_association_join(controller, aid, deadline_ticks);
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a failure; the WLAN layer clears what was written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the firmware holds the association. */
+	return 0;
 }
 
-/* Succeeds: no association was ever set up, so there is nothing to clear. */
+/* Clears the association: the same teardown as a disconnect, bounded by the WLAN layer's deadline. */
 static int
 radio_association_clear(
 	void *context,
 	uint64_t generation,
 	uint64_t deadline_ticks)
 {
-	(void)context;
-	(void)generation;
-	(void)deadline_ticks;
+	struct mt792x_controller *controller;
+	int error;
 
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* A generation this radio holds nothing for has nothing to clear. */
+	if (controller->connection.active == 0U ||
+	    controller->connection.generation != generation) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+
+	/* Undoes the connection. */
+	error = radio_connection_leave(controller, deadline_ticks);
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a teardown that did not finish, for the WLAN layer to retry. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the association is cleared. */
 	return 0;
 }
 
-/* Refuses to send a frame: sending is not built yet. */
+/*
+ * Sends a data or EAPOL frame of the connection.
+ *
+ * A frame the chip would have to encrypt is refused: keys are not built yet.
+ */
 static int
 radio_frame_transmit(
 	void *context,
 	const struct wlan_radio_tx_request *request)
 {
-	(void)context;
-	(void)request;
+	struct mt792x_controller *controller;
+	int error;
 
-	return EOPNOTSUPP;
+	/* Refuses a missing controller or request. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+	if (request == NULL || request->frame == NULL)
+		return EINVAL;
+
+	/* The chip's encryption needs the keys, which are not built yet. */
+	if (request->encrypted != 0U)
+		return EINVAL;
+
+	/* Queues the frame. */
+	mutex_lock(&controller->lifecycle_lock);
+	error = radio_frame_send(controller, request->generation, request->cookie,
+				 request->frame_class, request->tid, request->frame,
+				 request->length, request->deadline_ticks);
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports a frame that could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the chip has the frame. */
+	return 0;
+}
+
+/* Keeps the agreed link for the association that follows. */
+static int
+radio_link_capabilities_set(
+	void *context,
+	uint64_t generation,
+	const struct wlan_link_capabilities *link,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_controller *controller;
+
+	(void)deadline_ticks;
+
+	/* Refuses a missing controller or link. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+	if (link == NULL)
+		return EINVAL;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Only the connection that was started takes a link. */
+	if (controller->connection.active == 0U ||
+	    controller->connection.generation != generation) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return ESTALE;
+	}
+
+	/* Copies the link for the association's commands. */
+	controller->connection.link = *link;
+	controller->connection.has_link = 1U;
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Succeeded: the link is kept. */
+	return 0;
 }
 
 /* Refuses to install a key: keys are not built yet. */
@@ -757,15 +1057,15 @@ radio_led_off(
 }
 
 /*
- * Tells whether the adapter can scan now: it runs, its recovery is not under
- * way, and its station is attached and not being detached.  The lifecycle
- * lock is held.
+ * Tells whether the adapter can work for the WLAN layer now: it runs, its
+ * recovery is not under way, and its station is attached and not being
+ * detached.  The lifecycle lock is held.
  */
 static int
-radio_scan_available(
+radio_available(
 	const struct mt792x_controller *controller)
 {
-	/* A stopped adapter has no firmware to scan with. */
+	/* A stopped adapter has no firmware to work with. */
 	if (controller->state != MT792X_STATE_RUNNING)
 		return ENODEV;
 
@@ -783,7 +1083,7 @@ radio_scan_available(
 	if (controller->detaching != 0U)
 		return ENODEV;
 
-	/* Succeeded: the adapter can scan. */
+	/* Succeeded: the adapter can work. */
 	return 0;
 }
 
@@ -995,4 +1295,935 @@ radio_event_unknown(
 		  radio_interface(controller), (unsigned)event->kind,
 		  (unsigned)event->eid, (unsigned)event->seq,
 		  (unsigned)event->payload_length);
+}
+
+/*
+ * Sends a command and waits for its answer, waiting for a free sequence
+ * number until the deadline.
+ *
+ * A caller whose deadline passes first gets ETIMEDOUT (the firmware is not
+ * taken for dead); a command the firmware refuses is EIO.  The lifecycle lock
+ * is held.
+ */
+static int
+radio_command_wait(
+	struct mt792x_controller *controller,
+	const struct mt792x_mcu_command *command,
+	const uint8_t *payload,
+	size_t length,
+	uint64_t deadline_ticks)
+{
+	int32_t status;
+	int error;
+
+	/* Sends the command, trying again while no sequence number is free. */
+	for (;;) {
+		status = 0;
+		error = drv_mt792x_mcuq_send_wait(controller, command, payload, length,
+						  deadline_ticks, NULL, 0U, NULL, &status);
+		if (error != ENOBUFS)
+			break;
+
+		/* Gives up when the deadline passed. */
+		if (clock_ticks() >= deadline_ticks)
+			return ETIMEDOUT;
+
+		/* Services the rings, which frees the numbers of answered commands. */
+		(void)drv_mt792x_txrx_poll(controller, MT792X_RADIO_POLL_BUDGET);
+		kern_usleep_range(MT792X_RADIO_RETRY_US, MT792X_RADIO_RETRY_US * 2U);
+	}
+
+	/* A command still waiting when the caller's deadline passed is a timeout. */
+	if (error == EINPROGRESS)
+		return ETIMEDOUT;
+
+	/* Reports any other failure of the transport. */
+	if (error != 0)
+		return error;
+
+	/* The firmware refused the command. */
+	if (status != 0) {
+		kern_logf("mt792x: %s command 0x%04x refused status %d\n",
+			  radio_interface(controller), (unsigned)command->id, (int)status);
+		return EIO;
+	}
+
+	/* Succeeded: the command was answered. */
+	return 0;
+}
+
+/* Builds the BSS information command of a description and sends it. */
+static int
+radio_bss_send(
+	struct mt792x_controller *controller,
+	const struct mt792x_bss_info *info,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_PAYLOAD_MAX];
+	size_t length;
+	int error;
+
+	/* Builds the command. */
+	error = drv_mt792x_cmd_bss_info_build(controller->row->gen, info, payload,
+					      sizeof(payload), &length, &command);
+	if (error != 0)
+		return error;
+
+	/* Sends it and waits for the answer. */
+	error = radio_command_wait(controller, &command, payload, length, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the firmware took the BSS information. */
+	return 0;
+}
+
+/* Builds the station record command of a description and sends it. */
+static int
+radio_station_send(
+	struct mt792x_controller *controller,
+	const struct mt792x_sta_info *info,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_PAYLOAD_MAX];
+	size_t length;
+	int error;
+
+	/* Builds the command. */
+	error = drv_mt792x_cmd_sta_rec_build(controller->row->gen, info, payload,
+					     sizeof(payload), &length, &command);
+	if (error != 0)
+		return error;
+
+	/* Sends it and waits for the answer. */
+	error = radio_command_wait(controller, &command, payload, length, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the firmware took the station record. */
+	return 0;
+}
+
+/* Fills the description of the station's BSS with what it has before and after the association. */
+static void
+radio_bss_base(
+	const struct mt792x_controller *controller,
+	struct mt792x_bss_info *info)
+{
+	const struct mt792x_connection *connection;
+
+	connection = &controller->connection;
+
+	/* Describes the BSS the connection names. */
+	kern_memset(info, 0, sizeof(*info));
+	info->active = 1U;
+	info->band = connection->band;
+	info->ap_wcid = connection->ap_wcid;
+	info->group_wcid = MT792X_WCID_GROUP;
+	info->beacon_interval = connection->beacon_interval;
+	info->dtim_period = MT792X_RADIO_DTIM_PERIOD;
+	kern_memcpy(info->bssid, connection->bssid, 6U);
+
+	/* The radio's streams and chains. */
+	info->tx_streams = controller->nic.tx_streams;
+	info->rx_chains = (uint8_t)((1U << controller->nic.rx_streams) - 1U);
+
+	/* The radio's own HE maps are not described until HE is. */
+	info->he_tx_mcs_80 = 0xffffU;
+	info->he_tx_mcs_160 = 0xffffU;
+}
+
+/* Starts the connection's copy: the access point's identity and the table index it gets. */
+static void
+radio_connection_begin(
+	struct mt792x_controller *controller,
+	uint64_t generation,
+	const struct wlan_bss_record *bss,
+	uint8_t band)
+{
+	struct mt792x_connection *connection;
+
+	/* Starts from an empty copy. */
+	radio_connection_reset(controller);
+
+	/* Records the access point the WLAN layer chose. */
+	connection = &controller->connection;
+	connection->generation = generation;
+	connection->active = 1U;
+	connection->band = band;
+	connection->channel = bss->channel;
+	connection->ap_wcid = MT792X_WCID_AP_FIRST;
+	kern_memcpy(connection->bssid, bss->bssid, 6U);
+	connection->rssi_dbm = bss->rssi_dbm;
+
+	/* The beacon interval is 16 bits in the firmware's description. */
+	connection->beacon_interval = 0xffffU;
+	if (bss->beacon_interval_tu < 0xffffU)
+		connection->beacon_interval = (uint16_t)bss->beacon_interval_tu;
+}
+
+/* Forgets the connection's copy, keeping its generation. */
+static void
+radio_connection_reset(
+	struct mt792x_controller *controller)
+{
+	uint64_t generation;
+
+	/* Clears the copy but keeps the generation. */
+	generation = controller->connection.generation;
+	kern_memset(&controller->connection, 0, sizeof(controller->connection));
+	controller->connection.generation = generation;
+}
+
+/*
+ * Creates the connection in the firmware: the BSS (not connected), the
+ * access point's station record (state "none") and the channel for the join.
+ */
+static int
+radio_connection_join(
+	struct mt792x_controller *controller,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_connection *connection;
+	struct mt792x_bss_info bss_info;
+	struct mt792x_sta_info station;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Creates the BSS, named by the access point's address. */
+	radio_bss_base(controller, &bss_info);
+	connection->bss_bound = 1U;
+	error = radio_bss_send(controller, &bss_info, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Creates the access point's station record, not yet associated. */
+	kern_memset(&station, 0, sizeof(station));
+	station.wcid = connection->ap_wcid;
+	station.enable = 1U;
+	station.state = MT792X_STA_STATE_NONE;
+	kern_memcpy(station.address, connection->bssid, 6U);
+	connection->ap_record = 1U;
+	error = radio_station_send(controller, &station, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Holds the channel: a reservation when the firmware manages channels, a switch otherwise. */
+	if (controller->firmware_cnm != 0U)
+		error = radio_roc_acquire(controller, deadline_ticks);
+	else
+		error = radio_channel_set(controller, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the channel is held for the join. */
+	return 0;
+}
+
+/*
+ * Asks for the channel for the join and waits for the grant.
+ *
+ * The reservation lasts the shorter of the time left and a second, and is
+ * asked for once.  Grants of other reservations are skipped.
+ */
+static int
+radio_roc_acquire(
+	struct mt792x_controller *controller,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_connection *connection;
+	struct mt792x_roc_request request;
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_ROC_EVENT_MAX];
+	uint8_t token;
+	uint32_t duration;
+	uint64_t now;
+	uint64_t started;
+	size_t length;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Takes the time left, which bounds the reservation. */
+	started = clock_ticks();
+	now = started;
+	if (deadline_ticks <= now)
+		return ETIMEDOUT;
+
+	duration = (uint32_t)kern_ticks_to_ms(deadline_ticks - now);
+	if (duration > MT792X_RADIO_ROC_MAX_MS)
+		duration = MT792X_RADIO_ROC_MAX_MS;
+	if (duration == 0U)
+		return ETIMEDOUT;
+
+	/* Numbers the reservation; 0 names none. */
+	controller->roc_token_seq = (uint8_t)(controller->roc_token_seq + 1U);
+	if (controller->roc_token_seq == 0U)
+		controller->roc_token_seq = 1U;
+	connection->roc_token = controller->roc_token_seq;
+
+	/* Describes the reservation. */
+	kern_memset(&request, 0, sizeof(request));
+	request.bss_index = MT792X_RADIO_SCAN_BSS;
+	request.token = connection->roc_token;
+	request.band = connection->band;
+	request.channel = connection->channel;
+	request.duration_ms = duration;
+
+	/* Builds the command. */
+	error = drv_mt792x_cmd_roc_build(controller->row->gen, &request, payload,
+					 sizeof(payload), &length, &command);
+	if (error != 0)
+		return error;
+
+	/* Sends it; the answer is dropped, the grant is the event. */
+	connection->roc_held = 1U;
+	error = radio_command_send(controller, &command, payload, length, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Waits for the grant of this reservation, skipping the grants of others. */
+	for (;;) {
+		error = drv_mt792x_mcuq_wait_event(controller, MT792X_MCU_EVENT_UNI_UNSOLICITED,
+						   MT792X_EVENT_ROC_GRANTED, deadline_ticks,
+						   payload, sizeof(payload), &length);
+		if (error != 0) {
+			kern_logf("mt792x: %s channel grant not seen token %u error=%d\n",
+				  radio_interface(controller),
+				  (unsigned)connection->roc_token, error);
+			return error;
+		}
+
+		/* A grant that is not readable is skipped. */
+		error = drv_mt792x_cmd_roc_grant_parse(controller->row->gen, payload, length,
+						       &token, &duration);
+		if (error != 0)
+			continue;
+
+		/* The grant of this reservation ends the wait. */
+		if (token == connection->roc_token)
+			break;
+	}
+
+	/* Notes the grant. */
+	connection->roc_granted = 1U;
+	kern_logf("mt792x: %s channel granted token %u duration %u ms after %u ms\n",
+		  radio_interface(controller), (unsigned)token, (unsigned)duration,
+		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+
+	/* Succeeded: the channel is held for the join. */
+	return 0;
+}
+
+/* Gives the channel reservation back, without waiting for the answer. */
+static int
+radio_roc_abort(
+	struct mt792x_controller *controller,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_COMMAND_MAX];
+	size_t length;
+	int error;
+
+	/* Builds the command. */
+	error = drv_mt792x_cmd_roc_abort_build(controller->row->gen, MT792X_RADIO_SCAN_BSS,
+					       controller->connection.roc_token, payload,
+					       sizeof(payload), &length, &command);
+	if (error != 0)
+		return error;
+
+	/* Sends it. */
+	error = radio_command_send(controller, &command, payload, length, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* The channel is no longer held. */
+	controller->connection.roc_held = 0U;
+	controller->connection.roc_granted = 0U;
+
+	/* Succeeded: the reservation is given back. */
+	return 0;
+}
+
+/* Tunes the radio to the connection's channel, for firmware that has no channel reservation. */
+static int
+radio_channel_set(
+	struct mt792x_controller *controller,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_channel_info info;
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_COMMAND_MAX];
+	size_t length;
+	int error;
+
+	/* Describes the channel: 20 MHz on the access point's channel. */
+	kern_memset(&info, 0, sizeof(info));
+	info.band = controller->connection.band;
+	info.primary = controller->connection.channel;
+	info.center = controller->connection.channel;
+	info.width_code = WLAN_LINK_WIDTH_20;
+	info.tx_streams = controller->nic.tx_streams;
+	info.rx_stream_mask = (uint8_t)((1U << controller->nic.rx_streams) - 1U);
+
+	/* Builds the command. */
+	error = drv_mt792x_cmd_channel_build(controller->row->gen, &info, 0, payload,
+					     sizeof(payload), &length, &command);
+	if (error != 0)
+		return error;
+
+	/* Sends it and waits for the answer. */
+	error = radio_command_wait(controller, &command, payload, length, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the radio is on the channel. */
+	return 0;
+}
+
+/*
+ * Tells the widest width the radio itself offers: what the row allows, and
+ * 160 MHz only when the chip reports it.
+ */
+static uint8_t
+radio_width_max(
+	const struct mt792x_controller *controller)
+{
+	uint8_t width;
+
+	/* The row's limit, lowered when the chip lacks 160 MHz. */
+	width = controller->row->max_width_code;
+	if (width >= WLAN_LINK_WIDTH_160 && controller->nic.has_160mhz == 0U)
+		width = WLAN_LINK_WIDTH_80;
+
+	/* Reports the radio's widest width. */
+	return width;
+}
+
+/*
+ * Chooses the BSS's basic rates among the access point's rates: the band's
+ * required rates it has; else the OFDM required rates it has; else its
+ * lowest rate; else the band's required rates.
+ */
+static uint16_t
+radio_basic_rates(
+	uint8_t band,
+	uint16_t legacy_rates)
+{
+	uint16_t required;
+	uint16_t rates;
+
+	/* Only the twelve legacy rates count. */
+	legacy_rates = (uint16_t)(legacy_rates & MT792X_RADIO_RATES_MASK);
+
+	/* The rates every station of the band must support. */
+	required = MT792X_RADIO_REQUIRED_2GHZ;
+	if (band == WLAN_BAND_5GHZ)
+		required = MT792X_RADIO_REQUIRED_5GHZ;
+
+	/* The band's required rates the access point has. */
+	rates = (uint16_t)(required & legacy_rates);
+	if (rates != 0U)
+		return rates;
+
+	/* Else the OFDM required rates it has (an access point of 2.4 GHz without CCK). */
+	rates = (uint16_t)(MT792X_RADIO_REQUIRED_5GHZ & legacy_rates);
+	if (rates != 0U)
+		return rates;
+
+	/* Else its lowest rate. */
+	if (legacy_rates != 0U)
+		return (uint16_t)(legacy_rates & (uint16_t)(0U - legacy_rates));
+
+	/* Else the band's required rates. */
+	return required;
+}
+
+/* Turns the access point's signal in dBm into the station record's value. */
+static uint8_t
+radio_rcpi(
+	int32_t rssi_dbm)
+{
+	int32_t value;
+
+	/* An unknown signal (0 dBm or above) is the lowest value. */
+	if (rssi_dbm >= 0)
+		return 0U;
+
+	/* The value is 2 * dBm + 220, kept within 0 and 220. */
+	value = 2 * rssi_dbm + MT792X_RADIO_RCPI_OFFSET;
+	if (value < 0)
+		return 0U;
+	if (value > MT792X_RADIO_RCPI_MAX)
+		return (uint8_t)MT792X_RADIO_RCPI_MAX;
+
+	/* Reports the value. */
+	return (uint8_t)value;
+}
+
+/*
+ * Describes the associated BSS and the access point for the firmware.
+ *
+ * With a link the width is narrowed by the regulatory table and the record
+ * carries what the link agreed; without one the access point is described
+ * as a legacy station of the band with the band's rates.
+ */
+static int
+radio_association_values(
+	const struct mt792x_controller *controller,
+	struct mt792x_bss_info *bss_info,
+	struct mt792x_sta_caps *caps,
+	uint16_t *basic_rates)
+{
+	const struct mt792x_connection *connection;
+	struct wlan_link_capabilities narrowed;
+	uint16_t legacy;
+	uint8_t width;
+	uint8_t center;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Starts from the BSS the connection names, now connected. */
+	radio_bss_base(controller, bss_info);
+	bss_info->connected = 1U;
+
+	/* Without a link the access point is a legacy station on its own channel. */
+	if (connection->has_link == 0U) {
+		legacy = MT792X_RADIO_RATES_2GHZ;
+		if (connection->band == WLAN_BAND_5GHZ)
+			legacy = MT792X_RADIO_RATES_5GHZ;
+
+		error = drv_mt792x_caps_sta_legacy(connection->band, legacy, caps);
+		if (error != 0)
+			return error;
+
+		bss_info->primary = connection->channel;
+		bss_info->center = connection->channel;
+		bss_info->width_code = WLAN_LINK_WIDTH_20;
+		bss_info->legacy_rates = (uint16_t)(legacy & MT792X_RADIO_RATES_MASK);
+		*basic_rates = radio_basic_rates(connection->band, legacy);
+
+		/* Succeeded: the access point is described as a legacy station. */
+		return 0;
+	}
+
+	/* Narrows the link to what the regulatory table allows. */
+	narrowed = connection->link;
+	error = drv_mt792x_regd_link_width(0U, connection->band, narrowed.primary_channel,
+					   narrowed.center_channel, narrowed.width_code,
+					   radio_width_max(controller), &width, &center);
+	if (error != 0)
+		return error;
+
+	narrowed.width_code = width;
+	narrowed.center_channel = center;
+
+	/* Describes the access point's record from the narrowed link. */
+	error = drv_mt792x_caps_sta(&controller->nic, &narrowed, caps);
+	if (error != 0)
+		return error;
+
+	/* Describes the BSS's channel, width and QoS. */
+	bss_info->primary = narrowed.primary_channel;
+	bss_info->center = center;
+	bss_info->width_code = width;
+	if ((narrowed.flags & WLAN_LINK_QOS) != 0U)
+		bss_info->qos = 1U;
+
+	/* The access point's rates and the BSS's basic rates among them. */
+	bss_info->legacy_rates = (uint16_t)(narrowed.legacy_rates & MT792X_RADIO_RATES_MASK);
+	*basic_rates = radio_basic_rates(connection->band, narrowed.legacy_rates);
+
+	/* Succeeded: the BSS and the access point are described. */
+	return 0;
+}
+
+/*
+ * Writes the association into the firmware.
+ *
+ * The channel reservation is given back first.  The BSS goes to its
+ * connected state with its channel and width, then the access point's
+ * record to the associated state with its capabilities, then the station's
+ * own group record.  A QoS access point's channel access parameters follow,
+ * sent without waiting for an answer.  A failure leaves what was written to
+ * be undone by the WLAN layer's clear.
+ */
+static int
+radio_association_join(
+	struct mt792x_controller *controller,
+	uint16_t aid,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_connection *connection;
+	struct mt792x_bss_info bss_info;
+	struct mt792x_sta_info station;
+	struct mt792x_edca_info edca;
+	struct mt792x_mcu_command command;
+	uint8_t payload[MT792X_RADIO_PAYLOAD_MAX];
+	uint16_t basic_rates;
+	size_t length;
+	uint8_t rcpi;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Gives the channel back. */
+	if (connection->roc_held != 0U) {
+		error = radio_roc_abort(controller, deadline_ticks);
+		if (error != 0)
+			return error;
+	}
+
+	/* Describes the BSS and the access point. */
+	kern_memset(&station, 0, sizeof(station));
+	error = radio_association_values(controller, &bss_info, &station.caps, &basic_rates);
+	if (error != 0)
+		return error;
+
+	/* Moves the BSS to its connected state. */
+	error = radio_bss_send(controller, &bss_info, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Moves the access point's record to the associated state. */
+	rcpi = radio_rcpi(connection->rssi_dbm);
+	station.wcid = connection->ap_wcid;
+	station.aid = aid;
+	station.enable = 1U;
+	station.state = MT792X_STA_STATE_ASSOC;
+	kern_memcpy(station.address, connection->bssid, 6U);
+	station.has_caps = 1U;
+	station.rcpi = rcpi;
+	station.basic_rates = basic_rates;
+	error = radio_station_send(controller, &station, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Writes the station's own group record, which later takes the group keys. */
+	kern_memset(&station, 0, sizeof(station));
+	station.wcid = MT792X_WCID_GROUP;
+	station.aid = aid;
+	station.enable = 1U;
+	station.state = MT792X_STA_STATE_ASSOC;
+	station.group = 1U;
+	kern_memcpy(station.address, connection->bssid, 6U);
+	connection->group_record = 1U;
+	error = radio_station_send(controller, &station, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* Sends the channel access parameters of a QoS access point, without waiting for an answer. */
+	if (bss_info.qos != 0U) {
+		kern_memset(&edca, 0, sizeof(edca));
+		edca.bss_index = MT792X_RADIO_SCAN_BSS;
+		kern_memcpy(edca.ac, connection->link.edca, sizeof(edca.ac));
+		error = drv_mt792x_cmd_edca_build(controller->row->gen, &edca, payload,
+						  sizeof(payload), &length, &command);
+		if (error != 0)
+			return error;
+
+		error = radio_command_send(controller, &command, payload, length,
+					   deadline_ticks);
+		if (error != 0)
+			return error;
+	}
+
+	/* Notes the association in the connection's copy. */
+	connection->associated = 1U;
+	connection->aid = aid;
+	connection->basic_rates = basic_rates;
+
+	/* Logs the link, so the values given to the firmware can be read off. */
+	kern_logf("mt792x: %s link bssid %02x:%02x:%02x:%02x:%02x:%02x aid %u band %u primary %u center %u width %u mode %u qos %u rcpi %u basic 0x%04x\n",
+		  radio_interface(controller), (unsigned)connection->bssid[0],
+		  (unsigned)connection->bssid[1], (unsigned)connection->bssid[2],
+		  (unsigned)connection->bssid[3], (unsigned)connection->bssid[4],
+		  (unsigned)connection->bssid[5], (unsigned)aid, (unsigned)bss_info.band,
+		  (unsigned)bss_info.primary, (unsigned)bss_info.center,
+		  (unsigned)bss_info.width_code, (unsigned)connection->link.mode,
+		  (unsigned)bss_info.qos, (unsigned)rcpi, (unsigned)basic_rates);
+
+	/* Succeeded: the firmware holds the association. */
+	return 0;
+}
+
+/*
+ * Decides how a teardown goes on after one command.
+ *
+ * Returns 0 to go on, 1 to stop with success (the firmware is gone and the
+ * copy is forgotten), -1 to stop with the error.  A command the firmware
+ * refused names a record that is not there, so the teardown goes on.
+ */
+static int
+radio_leave_check(
+	struct mt792x_controller *controller,
+	int error)
+{
+	/* The command was answered. */
+	if (error == 0)
+		return 0;
+
+	/* A halted firmware has nothing to undo; a refusal was logged and is passed. */
+	if (error == EIO) {
+		if (controller->mcuq.halted != 0U)
+			return 1;
+
+		return 0;
+	}
+
+	/* Any other failure is retried by the WLAN layer. */
+	return -1;
+}
+
+/*
+ * Undoes what the firmware holds for the connection, in reverse: the channel
+ * reservation, the access point's record, the group record and the BSS
+ * (back to the interface's own, not connected), then forgets the copy.
+ *
+ * A firmware that is not running has nothing to undo.  Each step clears its
+ * flag when it is done, so a retry repeats only what is left.
+ */
+static int
+radio_connection_leave(
+	struct mt792x_controller *controller,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_connection *connection;
+	struct mt792x_bss_info bss_info;
+	struct mt792x_sta_info station;
+	int verdict;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Nothing is held. */
+	if (connection->active == 0U)
+		return 0;
+
+	/* A firmware that is stopped, recovering or dead holds nothing to undo. */
+	if (controller->state != MT792X_STATE_RUNNING ||
+	    controller->session_stopped != 0U ||
+	    controller->mcuq.halted != 0U) {
+		radio_connection_reset(controller);
+		return 0;
+	}
+
+	/* Gives the channel back. */
+	if (connection->roc_held != 0U) {
+		error = radio_roc_abort(controller, deadline_ticks);
+		verdict = radio_leave_check(controller, error);
+		if (verdict > 0) {
+			radio_connection_reset(controller);
+			return 0;
+		}
+		if (verdict < 0)
+			return error;
+	}
+
+	/* Removes the access point's record. */
+	if (connection->ap_record != 0U) {
+		kern_memset(&station, 0, sizeof(station));
+		station.wcid = connection->ap_wcid;
+		kern_memcpy(station.address, connection->bssid, 6U);
+		error = radio_station_send(controller, &station, deadline_ticks);
+		verdict = radio_leave_check(controller, error);
+		if (verdict > 0) {
+			radio_connection_reset(controller);
+			return 0;
+		}
+		if (verdict < 0)
+			return error;
+
+		connection->ap_record = 0U;
+	}
+
+	/* Removes the station's own group record. */
+	if (connection->group_record != 0U) {
+		kern_memset(&station, 0, sizeof(station));
+		station.wcid = MT792X_WCID_GROUP;
+		station.group = 1U;
+		kern_memcpy(station.address, connection->bssid, 6U);
+		error = radio_station_send(controller, &station, deadline_ticks);
+		verdict = radio_leave_check(controller, error);
+		if (verdict > 0) {
+			radio_connection_reset(controller);
+			return 0;
+		}
+		if (verdict < 0)
+			return error;
+
+		connection->group_record = 0U;
+	}
+
+	/* Returns the BSS to the interface's own, not connected. */
+	if (connection->bss_bound != 0U) {
+		kern_memset(&bss_info, 0, sizeof(bss_info));
+		bss_info.active = 1U;
+		bss_info.band = WLAN_BAND_2GHZ;
+		bss_info.group_wcid = MT792X_WCID_GROUP;
+		error = radio_bss_send(controller, &bss_info, deadline_ticks);
+		verdict = radio_leave_check(controller, error);
+		if (verdict > 0) {
+			radio_connection_reset(controller);
+			return 0;
+		}
+		if (verdict < 0)
+			return error;
+
+		connection->bss_bound = 0U;
+	}
+
+	/* Forgets the copy: everything is undone. */
+	radio_connection_reset(controller);
+
+	/* Succeeded: the firmware holds nothing of the connection. */
+	return 0;
+}
+
+/*
+ * Undoes a connection whose start failed.  A teardown that cannot finish
+ * forgets the copy anyway: the WLAN layer does not retire a connection whose
+ * start failed, and the next start writes the same records again.
+ */
+static void
+radio_connection_abandon(
+	struct mt792x_controller *controller)
+{
+	uint64_t leave_deadline;
+	int error;
+
+	/* Undoes what the start did. */
+	leave_deadline = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_LEAVE_WAIT_MS);
+	error = radio_connection_leave(controller, leave_deadline);
+	if (error == 0)
+		return;
+
+	/* A teardown that cannot finish is given up. */
+	kern_logf("mt792x: %s connect teardown failed error=%d\n",
+		  radio_interface(controller), error);
+	radio_connection_reset(controller);
+}
+
+/*
+ * Sends one 802.11 frame of the connection.
+ *
+ * A frame that finds no token or ring slot is tried again for a short time
+ * (the rings are serviced meanwhile) and at most until the deadline.  The
+ * lifecycle lock is held.
+ */
+static int
+radio_frame_send(
+	struct mt792x_controller *controller,
+	uint64_t generation,
+	uint64_t cookie,
+	enum wlan_radio_frame_class frame_class,
+	uint8_t tid,
+	const uint8_t *frame,
+	size_t length,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_token_owner owner;
+	uint64_t limit;
+	int fixed_rate;
+	int error;
+
+	/* Only a running adapter with a live firmware sends. */
+	error = radio_available(controller);
+	if (error != 0)
+		return error;
+	if (controller->mcuq.halted != 0U)
+		return EIO;
+
+	/* Only the connection that was started sends. */
+	if (controller->connection.active == 0U ||
+	    controller->connection.generation != generation)
+		return ESTALE;
+
+	/* Says whose frame it is, for its completion; only data is sent at the chip's rate. */
+	kern_memset(&owner, 0, sizeof(owner));
+	owner.generation = generation;
+	owner.cookie = cookie;
+	owner.tid = tid;
+	fixed_rate = 1;
+
+	/* Takes the frame's class from the WLAN layer's. */
+	switch (frame_class) {
+	case WLAN_RADIO_FRAME_MANAGEMENT:
+		owner.frame_class = MT792X_TOKEN_MANAGEMENT;
+		break;
+	case WLAN_RADIO_FRAME_EAPOL:
+		owner.frame_class = MT792X_TOKEN_EAPOL;
+		break;
+	case WLAN_RADIO_FRAME_DATA:
+		owner.frame_class = MT792X_TOKEN_DATA;
+		fixed_rate = 0;
+		break;
+	default:
+		return EINVAL;
+	}
+
+	/* Waits for a free token or ring slot, a short time at most. */
+	limit = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_SEND_WAIT_MS);
+	if (deadline_ticks < limit)
+		limit = deadline_ticks;
+
+	for (;;) {
+		error = drv_mt792x_txrx_send(controller, frame, length, &owner, 0, fixed_rate);
+		if (error != ENOBUFS)
+			break;
+
+		/* Gives up when the time passed. */
+		if (clock_ticks() >= limit)
+			return ENOBUFS;
+
+		/* Services the rings, which returns the tokens of sent frames. */
+		(void)drv_mt792x_txrx_poll(controller, MT792X_RADIO_POLL_BUDGET);
+		kern_usleep_range(MT792X_RADIO_RETRY_US, MT792X_RADIO_RETRY_US * 2U);
+	}
+
+	/* Reports a frame that could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the chip has the frame. */
+	return 0;
+}
+
+/*
+ * Handles the grant of a channel reservation.
+ *
+ * The connection start waits for its own grant itself; one that arrives
+ * when nobody waits (the wait timed out, or the reservation was given back)
+ * is a late one and only logged for the first few.
+ */
+static void
+radio_roc_granted(
+	struct mt792x_controller *controller,
+	const struct mt792x_mcu_event *event)
+{
+	struct mt792x_connection *connection;
+	uint32_t duration;
+	uint8_t token;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Reads the grant. */
+	error = drv_mt792x_cmd_roc_grant_parse(controller->row->gen, event->payload,
+					       event->payload_length, &token, &duration);
+
+	/* A grant of the reservation the connection holds is recorded. */
+	if (error == 0 && connection->active != 0U && connection->roc_held != 0U &&
+	    connection->roc_token == token) {
+		connection->roc_granted = 1U;
+		return;
+	}
+
+	/* Any other grant is late. */
+	radio_event_unknown(controller, event);
 }
