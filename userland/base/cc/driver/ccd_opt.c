@@ -35,6 +35,8 @@ enum flag_action {
 	FLAG_SHARED,
 	FLAG_PIE,
 	FLAG_NO_PIE,
+	FLAG_PIC,
+	FLAG_NO_PIC,
 	FLAG_NO_STANDARD_INCLUDES,
 	FLAG_NO_STANDARD_LIBRARIES,
 	FLAG_NO_START_FILES,
@@ -101,18 +103,28 @@ struct value_entry {
 };
 
 /*
+ * One -m word (other than -mabi=), kept with where it came from because its
+ * meaning depends on the target, which the whole command line decides.
+ */
+struct machine_word {
+	const char *text;
+	int from_default;		/* 1 when the platform's default flags had it, 0 when the command line did */
+};
+
+/*
  * What the parser carries from one word to the next: the language -x
  * chose, whether "--" ended the options, the words that are only judged
- * once the whole command line is known (-no-pie needs -static, -mabi=,
- * -march= and -mcpu= need the target).
+ * once the whole command line is known (-no-pie needs -static; -mabi= and
+ * every other -m word need the target).
  */
 struct parse_state {
 	enum ccd_language language;
 	int only_operands;
 	int no_pie;
+	int in_default;			/* 1 while the platform's default flags are being read */
+	const struct zc_target *default_target;	/* the target those flags chose, or NULL */
 	struct zc_vec abis;		/* const char *, the values of -mabi= */
-	struct zc_vec marches;		/* const char *, the values of -march= */
-	struct zc_vec mcpus;		/* const char *, the values of -mcpu= */
+	struct zc_vec machine;		/* struct machine_word, every other -m word in order */
 };
 
 /*
@@ -186,6 +198,14 @@ static const struct flag_entry flag_table[] = {
 	{ "-G", FLAG_SHARED },
 	{ "-pie", FLAG_PIE },
 	{ "-no-pie", FLAG_NO_PIE },
+	{ "-fPIC", FLAG_PIC },
+	{ "-fpic", FLAG_PIC },
+	{ "-fPIE", FLAG_PIC },
+	{ "-fpie", FLAG_PIC },
+	{ "-fno-pic", FLAG_NO_PIC },
+	{ "-fno-PIC", FLAG_NO_PIC },
+	{ "-fno-pie", FLAG_NO_PIC },
+	{ "-fno-PIE", FLAG_NO_PIC },
 	{ "-nostdinc", FLAG_NO_STANDARD_INCLUDES },
 	{ "-nostdlib", FLAG_NO_STANDARD_LIBRARIES },
 	{ "-nostartfiles", FLAG_NO_START_FILES },
@@ -238,7 +258,18 @@ static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_d
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_optimize_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_link_kind_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
-static int parse_machine_word(struct parse_state *state, const char *word, struct zc_diag *diag);
+static int parse_machine_word(struct parse_state *state, const char *word);
+static void parse_default_flags(struct ccd_options *options, struct parse_state *state, struct zc_diag *diag);
+static int machine_word_applies(const struct parse_state *state, const struct machine_word *word, const struct zc_target *target);
+static void apply_machine_words(struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
+static int apply_machine_word(const struct zc_target *target, const char *word, unsigned *features, struct zc_diag *diag);
+static int apply_lp64_word(const struct zc_target *target, const char *word, struct zc_diag *diag);
+static int apply_i386_word(const char *word, unsigned *features, struct zc_diag *diag);
+static int apply_ppc32_word(const char *word, struct zc_diag *diag);
+static int apply_ppc64_word(const char *word, struct zc_diag *diag);
+static int apply_m68k_word(const char *word, unsigned *features, struct zc_diag *diag);
+static int i386_level(const char *name, unsigned *level);
+static int name_in_list(const char *name, const char *const *list, size_t count);
 static void check_abis(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
 static void check_cpu_options(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
 static enum arm64_extension_status check_arm64_extensions(const char *text, const char **unsupported);
@@ -278,6 +309,7 @@ ccd_options_init(
 	options->standard = PP_STD_C89;
 	options->optimize = 1;
 	options->allow_bool = 1;
+	options->default_flags = ccd_default_machine_flags();
 
 	/* The utilities of the later standards start in their own language. */
 	if (utility == CCD_UTILITY_C99)
@@ -343,8 +375,10 @@ ccd_parse_options(
 	memset(&state, 0, sizeof(state));
 	state.language = CCD_LANG_BY_SUFFIX;
 	zc_vec_init(&state.abis, sizeof(const char *));
-	zc_vec_init(&state.marches, sizeof(const char *));
-	zc_vec_init(&state.mcpus, sizeof(const char *));
+	zc_vec_init(&state.machine, sizeof(struct machine_word));
+
+	/* The platform's own options come first, so that the command line overrides them. */
+	parse_default_flags(options, &state, diag);
 
 	/* Reads the words in order; a bad word is reported (parse_word counts it in diag) and the next one is read. */
 	for (index = 1; index < argc; index++)
@@ -359,9 +393,11 @@ ccd_parse_options(
 
 	/* -march= and -mcpu= are judged against the target of the whole line too. */
 	check_cpu_options(options, &state, diag);
+
+	/* The other -m words decide the features of the target of the whole line. */
+	apply_machine_words(options, &state, diag);
 	zc_vec_free(&state.abis);
-	zc_vec_free(&state.marches);
-	zc_vec_free(&state.mcpus);
+	zc_vec_free(&state.machine);
 
 	/* The command line had a usage error. */
 	if (diag->error_count != errors_before)
@@ -383,6 +419,7 @@ ccd_finish_options(
 	unsigned long errors_before;
 	size_t file_count;
 	size_t index;
+	int has_dynamic;
 	int status;
 
 	/* Counts the errors of this call, so that earlier ones do not decide it. */
@@ -393,6 +430,30 @@ ccd_finish_options(
 		options->target = zc_target_default();
 	if (options->target == NULL)
 		zc_error(diag, NULL, "no code can be made for this CPU: give --target");
+
+	/* The target's link: one without a dynamic link yet is static unless the command line chose, and none can be dynamic without a run-time loader. */
+	if (options->target != NULL) {
+		has_dynamic = ccd_target_has_dynamic_link(options->target);
+		if (has_dynamic == 0 && options->link_kind_given == 0 && options->link_kind == CCD_LINK_DYNAMIC)
+			options->link_kind = CCD_LINK_STATIC;
+		if (options->target->dynamic_linker == NULL && options->link_kind != CCD_LINK_STATIC && options->mode == CCD_MODE_LINK)
+			zc_error(diag, NULL, "the %s target has no dynamic link: link with -static", options->target->name);
+	}
+
+	/* Position independent code: asked for by -fPIC and its kin, and needed by an output that is dynamic. */
+	options->pic = 0;
+	if (options->link_kind != CCD_LINK_STATIC)
+		options->pic = 1;
+	if (options->pic_option > 0)
+		options->pic = 1;
+	if (options->pic_option < 0)
+		options->pic = 0;
+
+	/* The code of i386 and ppc32 is only position independent when asked for, so a dynamic link cannot take code made without. */
+	if (options->target != NULL && options->mode == CCD_MODE_LINK && options->link_kind != CCD_LINK_STATIC && options->pic == 0) {
+		if (options->target->arch == ZC_ARCH_I386 || options->target->arch == ZC_ARCH_PPC32)
+			zc_error(diag, NULL, "a dynamic link needs position independent code: do not give -fno-pic or -fno-pie, or link with -static");
+	}
 
 	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are. */
 	if (options->sysroot == NULL) {
@@ -618,29 +679,18 @@ split_linker_words(
 	return count;
 }
 
-/* Tells whether word is a -f, -m or -W option that the driver takes and does nothing for: 1 or 0. */
+/* Tells whether word is a -f or -W option that the driver takes and does nothing for: 1 or 0. */
 static int
 accepted_and_ignored(
 	const char *word)
 {
-	static const char *const exact_words[] = {
-		"-m64", "-mno-red-zone", "-mno-outline-atomics", "-mno-relax"
-	};
 	static const char *const prefixes[] = {
-		"-f", "-W", "-mtune="
+		"-f", "-W"
 	};
 	size_t index;
-	int comparison;
 	int matched;
 
-	/* The exact spellings of the machine options that change nothing here. */
-	for (index = 0; index < ZC_COUNTOF(exact_words); index++) {
-		comparison = strcmp(word, exact_words[index]);
-		if (comparison == 0)
-			return 1;
-	}
-
-	/* The families: every -f and -W option, and the tuning option. */
+	/* The families: every -f and -W option. */
 	for (index = 0; index < ZC_COUNTOF(prefixes); index++) {
 		matched = has_prefix(word, prefixes[index]);
 		if (matched != 0)
@@ -764,11 +814,11 @@ parse_word(
 
 	/* The -m options: the ABI is checked at the end, the unsupported ones are refused, the others change nothing. */
 	if (word[1] == 'm') {
-		status = parse_machine_word(state, word, diag);
+		status = parse_machine_word(state, word);
 		return status;
 	}
 
-	/* The options that are accepted and do nothing: -f..., -W... and the CPU selection. */
+	/* The options that are accepted and do nothing: -f... and -W.... */
 	matched = accepted_and_ignored(word);
 	if (matched != 0)
 		return 0;
@@ -807,15 +857,24 @@ apply_flag(
 		break;
 	case FLAG_STATIC:
 		options->link_kind = CCD_LINK_STATIC;
+		options->link_kind_given = 1;
 		break;
 	case FLAG_SHARED:
 		options->link_kind = CCD_LINK_SHARED;
+		options->link_kind_given = 1;
 		break;
 	case FLAG_PIE:
 		options->link_kind = CCD_LINK_DYNAMIC;
+		options->link_kind_given = 1;
 		break;
 	case FLAG_NO_PIE:
 		state->no_pie = 1;
+		break;
+	case FLAG_PIC:
+		options->pic_option = 1;
+		break;
+	case FLAG_NO_PIC:
+		options->pic_option = -1;
 		break;
 	case FLAG_NO_STANDARD_INCLUDES:
 		options->no_standard_includes = 1;
@@ -1092,10 +1151,12 @@ parse_link_kind_word(
 	}
 	if (is_dynamic == 0) {
 		options->link_kind = CCD_LINK_DYNAMIC;
+		options->link_kind_given = 1;
 		return 0;
 	}
 	if (is_static == 0) {
 		options->link_kind = CCD_LINK_STATIC;
+		options->link_kind_given = 1;
 		return 0;
 	}
 
@@ -1106,18 +1167,15 @@ parse_link_kind_word(
 	return 0;
 }
 
-/* Reads a word that starts with -m: -mabi=, -march= and -mcpu= are kept for the check at the end, -m32 and -msoft-float are refused, the others are accepted. */
+/* Reads a word that starts with -m: -mabi= and every other word are kept for the check at the end, when the target is known. */
 static int
 parse_machine_word(
 	struct parse_state *state,
-	const char *word,
-	struct zc_diag *diag)
+	const char *word)
 {
+	struct machine_word *entry;
 	const char **abi;
-	const char **cpu_value;
 	int matched;
-	int is_m32;
-	int is_soft_float;
 
 	/* The ABI is compared with the target's once the target is known. */
 	matched = has_prefix(word, "-mabi=");
@@ -1127,41 +1185,661 @@ parse_machine_word(
 		return 0;
 	}
 
-	/* The architecture level is compared with the target's once the target is known. */
+	/* Every other word means what the target says: the architecture level, the CPU, the floating point, the width. */
+	entry = zc_vec_push(&state->machine);
+	entry->text = word;
+	entry->from_default = state->in_default;
+
+	/* Succeeded: the word is kept. */
+	return 0;
+}
+
+/* Reads the platform's default flags (the words of options->default_flags) before the command line. */
+static void
+parse_default_flags(
+	struct ccd_options *options,
+	struct parse_state *state,
+	struct zc_diag *diag)
+{
+	char *copy;
+	char **words;
+	size_t length;
+	size_t cursor;
+	int count;
+	int index;
+
+	/* No default flags is the common case. */
+	if (options->default_flags == NULL)
+		return;
+	if (options->default_flags[0] == '\0')
+		return;
+
+	/* Cuts a copy at the spaces; at most half the characters plus one are words, and the first slot is the program name. */
+	length = strlen(options->default_flags);
+	copy = zc_arena_alloc(&options->arena, length + 1U, 1U);
+	memcpy(copy, options->default_flags, length + 1U);
+	words = zc_arena_alloc(&options->arena, (length / 2U + 2U) * sizeof(char *), sizeof(char *));
+	words[0] = (char *)"cc";
+	count = 1;
+	cursor = 0;
+	while (copy[cursor] != '\0') {
+		if (copy[cursor] == ' ') {
+			copy[cursor] = '\0';
+			cursor++;
+			continue;
+		}
+		words[count] = copy + cursor;
+		count++;
+		while (copy[cursor] != '\0' && copy[cursor] != ' ')
+			cursor++;
+	}
+
+	/* Reads them as a command line, marking the -m words as the platform's. */
+	state->in_default = 1;
+	for (index = 1; index < count; index++)
+		parse_word(options, state, count, words, &index, diag);
+	state->in_default = 0;
+
+	/* The target they chose: a command line that names another target drops their -m words. */
+	state->default_target = options->target;
+}
+
+/* Tells whether a -m word counts for target: the platform's words count only for the target they chose. */
+static int
+machine_word_applies(
+	const struct parse_state *state,
+	const struct machine_word *word,
+	const struct zc_target *target)
+{
+	/* A word of the command line always counts. */
+	if (word->from_default == 0)
+		return 1;
+
+	/* The platform's words count when they chose no target, or the one in force. */
+	if (state->default_target == NULL)
+		return 1;
+	if (state->default_target == target)
+		return 1;
+
+	/* The command line chose another target. */
+	return 0;
+}
+
+/*
+ * Works out the features of the target from the -m words in order (a later
+ * word wins), closes the implications and checks the target accepts them.
+ */
+static void
+apply_machine_words(
+	struct ccd_options *options,
+	const struct parse_state *state,
+	struct zc_diag *diag)
+{
+	const struct machine_word *word;
+	const struct zc_target *target;
+	unsigned features;
+	size_t index;
+	int applies;
+
+	/* The target of the command line, or the one this tool runs on; with none, finish_options reports it. */
+	target = options->target;
+	if (target == NULL)
+		target = zc_target_default();
+	if (target == NULL)
+		return;
+
+	/* Starts from what the target does when no option says otherwise. */
+	features = target->default_features;
+
+	/* Applies each word that counts for this target, in the order of the command line. */
+	for (index = 0; index < state->machine.count; index++) {
+		word = zc_vec_at(&state->machine, index);
+		applies = machine_word_applies(state, word, target);
+		if (applies == 0)
+			continue;
+		apply_machine_word(target, word->text, &features, diag);
+	}
+
+	/* A level implies the lower ones, and the m68k coprocessor follows the CPU and the floating point. */
+	features = ccd_close_features(target, features);
+
+	/* A bit the target does not take is a usage error (the words above refuse each such option by name). */
+	if ((features & ~target->allowed_features) != 0)
+		zc_error(diag, NULL, "the options choose a CPU feature the %s target does not have", target->name);
+	options->features = features;
+}
+
+/* Applies one -m word to the features of target; 0, or -1 after a usage error. */
+static int
+apply_machine_word(
+	const struct zc_target *target,
+	const char *word,
+	unsigned *features,
+	struct zc_diag *diag)
+{
+	static const char *const harmless[] = {
+		"-mno-red-zone", "-mno-outline-atomics", "-mno-relax"
+	};
+	int found;
+	int status;
+
+	/* The words that change nothing on any target. */
+	found = name_in_list(word, harmless, ZC_COUNTOF(harmless));
+	if (found != 0)
+		return 0;
+
+	/* The rest depends on the CPU. */
+	switch (target->arch) {
+	case ZC_ARCH_I386:
+		status = apply_i386_word(word, features, diag);
+		return status;
+	case ZC_ARCH_PPC32:
+		status = apply_ppc32_word(word, diag);
+		return status;
+	case ZC_ARCH_PPC64:
+		status = apply_ppc64_word(word, diag);
+		return status;
+	case ZC_ARCH_M68K:
+		status = apply_m68k_word(word, features, diag);
+		return status;
+	case ZC_ARCH_X86_64:
+	case ZC_ARCH_ARM64:
+	case ZC_ARCH_RISCV64:
+		break;
+	}
+
+	/* x86_64, arm64 and riscv64. */
+	status = apply_lp64_word(target, word, diag);
+	return status;
+}
+
+/* Applies one -m word of x86_64, arm64 or riscv64: -march=, -mcpu= and -mtune= are judged elsewhere, -m32 and -msoft-float are refused. */
+static int
+apply_lp64_word(
+	const struct zc_target *target,
+	const char *word,
+	struct zc_diag *diag)
+{
+	int matched;
+	int different;
+
+	/* The CPU selection of these targets is checked by check_cpu_options; -mtune= takes any value. */
 	matched = has_prefix(word, "-march=");
-	if (matched != 0) {
-		cpu_value = zc_vec_push(&state->marches);
-		*cpu_value = word + 7;
+	if (matched != 0)
 		return 0;
-	}
-
-	/* The CPU name is compared with the target's once the target is known. */
 	matched = has_prefix(word, "-mcpu=");
-	if (matched != 0) {
-		cpu_value = zc_vec_push(&state->mcpus);
-		*cpu_value = word + 6;
+	if (matched != 0)
 		return 0;
-	}
+	matched = has_prefix(word, "-mtune=");
+	if (matched != 0)
+		return 0;
 
-	/* The targets of the tools are all 64-bit with hardware floating point. */
-	is_m32 = strcmp(word, "-m32");
-	is_soft_float = strcmp(word, "-msoft-float");
-	if (is_m32 == 0 || is_soft_float == 0) {
-		zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit with hardware floating point", word);
+	/* The target's own width. */
+	different = strcmp(word, "-m64");
+	if (different == 0)
+		return 0;
+
+	/* 32 bit code is another target. */
+	different = strcmp(word, "-m32");
+	if (different == 0) {
+		if (target->arch == ZC_ARCH_X86_64)
+			zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit (use --target i386 for 32-bit code)", word);
+		else
+			zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit with hardware floating point", word);
 		return -1;
 	}
 
-	/* The machine options that change nothing. */
-	matched = accepted_and_ignored(word);
-	if (matched != 0)
-		return 0;
+	/* The 64-bit targets have hardware floating point only. */
+	different = strcmp(word, "-msoft-float");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit with hardware floating point", word);
+		return -1;
+	}
 
 	/* Any other -m option is unknown. */
 	zc_error(diag, NULL, "unknown option `%s'", word);
 	return -1;
 }
 
-/* Checks the -mabi= values against the target's ABI: lp64d on riscv64, lp64 on arm64, none on x86_64. */
+/* Applies one -m word of i386: the level, the floating point, the width and the refused SSE family; 0, or -1 after a usage error. */
+static int
+apply_i386_word(
+	const char *word,
+	unsigned *features,
+	struct zc_diag *diag)
+{
+	static const char *const ignored[] = {
+		"-m32", "-mlong-double-64"
+	};
+	static const char *const refused_sse[] = {
+		"-msse", "-mmmx", "-m3dnow", "-mavx"
+	};
+	static const char *const accepted_off[] = {
+		"-mno-sse", "-mno-mmx", "-mno-3dnow", "-mno-avx"
+	};
+	const char *value;
+	unsigned level;
+	size_t index;
+	int found;
+	int matched;
+	int status;
+	int different;
+	int is_march;
+
+	/* Words that change nothing. */
+	found = name_in_list(word, ignored, ZC_COUNTOF(ignored));
+	if (found != 0)
+		return 0;
+
+	/* The level of -march= and -mcpu= (a CPU name is a level name here), and the same names for -mtune=, which only has to be right. */
+	is_march = has_prefix(word, "-march=");
+	matched = has_prefix(word, "-mcpu=");
+	if (is_march != 0 || matched != 0) {
+		value = word + 7;
+		if (matched != 0)
+			value = word + 6;
+		status = i386_level(value, &level);
+		if (status != 0) {
+			zc_error(diag, NULL, "`%s' is not an i386 level: the levels are i386, i486, i586 and i686", word);
+			return -1;
+		}
+		*features &= ~(ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686);
+		*features |= level;
+		return 0;
+	}
+	matched = has_prefix(word, "-mtune=");
+	if (matched != 0) {
+		status = i386_level(word + 7, &level);
+		if (status != 0) {
+			zc_error(diag, NULL, "`%s' is not an i386 level: the levels are i386, i486, i586 and i686", word);
+			return -1;
+		}
+		return 0;
+	}
+
+	/* The floating point: x87 hardware, or soft float. */
+	different = strcmp(word, "-msoft-float");
+	if (different == 0) {
+		*features |= ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+	different = strcmp(word, "-mno-80387");
+	if (different == 0) {
+		*features |= ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+	different = strcmp(word, "-mhard-float");
+	if (different == 0) {
+		*features &= ~ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+	different = strcmp(word, "-m80387");
+	if (different == 0) {
+		*features &= ~ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+
+	/* GCC's return-value convention switch is not something this cc makes. */
+	different = strcmp(word, "-mno-fp-ret-in-387");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported", word);
+		return -1;
+	}
+
+	/* long double is binary64. */
+	different = strcmp(word, "-mlong-double-80");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: long double is binary64", word);
+		return -1;
+	}
+	different = strcmp(word, "-mlong-double-128");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: long double is binary64", word);
+		return -1;
+	}
+
+	/* 64 bit code is another target. */
+	different = strcmp(word, "-m64");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the target is 32 bit", word);
+		return -1;
+	}
+
+	/* Turning the vector units off changes nothing here; turning them on is refused. */
+	for (index = 0; index < ZC_COUNTOF(accepted_off); index++) {
+		matched = has_prefix(word, accepted_off[index]);
+		if (matched != 0)
+			return 0;
+	}
+	for (index = 0; index < ZC_COUNTOF(refused_sse); index++) {
+		matched = has_prefix(word, refused_sse[index]);
+		if (matched != 0) {
+			zc_error(diag, NULL, "`%s' is not supported: this cc does not emit SSE or MMX instructions", word);
+			return -1;
+		}
+	}
+
+	/* Any other -m option is unknown. */
+	zc_error(diag, NULL, "unknown option `%s'", word);
+	return -1;
+}
+
+/*
+ * Applies one -m word of ppc32; 0, or -1 after a usage error.
+ *
+ * Values referenced: the 32-bit PowerPC CPU names of the GCC and clang
+ * PowerPC options (601 to 750, the G3 and G4 names, 7400 and 7450); the
+ * 64-bit names (970, G5, POWER4 and later) are refused for this target.
+ */
+static int
+apply_ppc32_word(
+	const char *word,
+	struct zc_diag *diag)
+{
+	static const char *const cpus[] = {
+		"ppc", "powerpc", "common", "601", "603", "603e", "604", "604e",
+		"750", "g3", "7400", "7450", "g4"
+	};
+	static const char *const cpus_64[] = {
+		"ppc64", "powerpc64", "620", "970", "g5", "power4", "power5",
+		"power6", "power7", "power8", "power9", "power10", "rs64", "cell"
+	};
+	static const char *const ignored[] = {
+		"-m32", "-mno-altivec", "-mhard-float", "-msecure-plt", "-msdata=none"
+	};
+	int found;
+	int matched;
+	int different;
+
+	/* Words that change nothing. */
+	found = name_in_list(word, ignored, ZC_COUNTOF(ignored));
+	if (found != 0)
+		return 0;
+
+	/* -mtune= takes any value; -mcpu= takes a 32-bit PowerPC name, and every name gives the same code. */
+	matched = has_prefix(word, "-mtune=");
+	if (matched != 0)
+		return 0;
+	matched = has_prefix(word, "-mcpu=");
+	if (matched != 0) {
+		found = name_in_list(word + 6, cpus, ZC_COUNTOF(cpus));
+		if (found != 0)
+			return 0;
+		found = name_in_list(word + 6, cpus_64, ZC_COUNTOF(cpus_64));
+		if (found != 0) {
+			zc_error(diag, NULL, "`%s' is a 64-bit CPU: the ppc32 target takes only 32-bit PowerPC CPUs", word);
+			return -1;
+		}
+		zc_error(diag, NULL, "`%s' is not a known PowerPC CPU", word);
+		return -1;
+	}
+
+	/* The refusals. */
+	different = strcmp(word, "-maltivec");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: this cc does not emit AltiVec instructions", word);
+		return -1;
+	}
+	different = strcmp(word, "-msoft-float");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the ppc32 target uses hardware floating point", word);
+		return -1;
+	}
+	different = strcmp(word, "-mbss-plt");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the ppc32 target uses the secure PLT", word);
+		return -1;
+	}
+	different = strcmp(word, "-m64");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the target is 32 bit (use --target ppc64 for 64-bit code)", word);
+		return -1;
+	}
+	matched = has_prefix(word, "-msdata=");
+	if (matched != 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the ppc32 code uses no small data area", word);
+		return -1;
+	}
+	matched = has_prefix(word, "-march=");
+	if (matched != 0) {
+		zc_error(diag, NULL, "`%s' is not supported on PowerPC: choose the CPU with -mcpu=", word);
+		return -1;
+	}
+
+	/* Any other -m option is unknown. */
+	zc_error(diag, NULL, "unknown option `%s'", word);
+	return -1;
+}
+
+/*
+ * Applies one -m word of ppc64; 0, or -1 after a usage error.
+ *
+ * Values referenced: the 64-bit PowerPC CPU names of the GCC PowerPC
+ * options.  The code is the 970 (PowerPC G5) instruction set whatever the
+ * CPU, so a newer CPU only warns.
+ */
+static int
+apply_ppc64_word(
+	const char *word,
+	struct zc_diag *diag)
+{
+	static const char *const cpus[] = {
+		"ppc64", "powerpc64", "970", "g5", "power4"
+	};
+	static const char *const newer_cpus[] = {
+		"power5", "power6", "power7", "power8", "power9", "power10"
+	};
+	static const char *const ignored[] = {
+		"-m64", "-mno-altivec", "-mno-vsx", "-mhard-float", "-mcmodel=medium"
+	};
+	int found;
+	int matched;
+	int different;
+
+	/* Words that change nothing. */
+	found = name_in_list(word, ignored, ZC_COUNTOF(ignored));
+	if (found != 0)
+		return 0;
+
+	/* -mtune= takes any value; -mcpu= takes a 64-bit PowerPC name. */
+	matched = has_prefix(word, "-mtune=");
+	if (matched != 0)
+		return 0;
+	matched = has_prefix(word, "-mcpu=");
+	if (matched != 0) {
+		found = name_in_list(word + 6, cpus, ZC_COUNTOF(cpus));
+		if (found != 0)
+			return 0;
+		found = name_in_list(word + 6, newer_cpus, ZC_COUNTOF(newer_cpus));
+		if (found != 0) {
+			zc_warning(diag, NULL, "`%s': this cc emits only the 970 instruction set", word);
+			return 0;
+		}
+		zc_error(diag, NULL, "`%s' is not a known 64-bit PowerPC CPU", word);
+		return -1;
+	}
+
+	/* The refusals. */
+	different = strcmp(word, "-maltivec");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: this cc does not emit AltiVec instructions", word);
+		return -1;
+	}
+	different = strcmp(word, "-mvsx");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: this cc does not emit VSX instructions", word);
+		return -1;
+	}
+	different = strcmp(word, "-msoft-float");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the ppc64 target uses hardware floating point", word);
+		return -1;
+	}
+	different = strcmp(word, "-m32");
+	if (different == 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit (use --target ppc32 for 32-bit code)", word);
+		return -1;
+	}
+	matched = has_prefix(word, "-mcmodel=");
+	if (matched != 0) {
+		zc_error(diag, NULL, "`%s' is not supported: the ppc64 target uses the medium code model", word);
+		return -1;
+	}
+	matched = has_prefix(word, "-march=");
+	if (matched != 0) {
+		zc_error(diag, NULL, "`%s' is not supported on PowerPC: choose the CPU with -mcpu=", word);
+		return -1;
+	}
+
+	/* Any other -m option is unknown. */
+	zc_error(diag, NULL, "unknown option `%s'", word);
+	return -1;
+}
+
+/*
+ * Applies one -m word of m68k: the 68030 or 68040, and the floating point;
+ * 0, or -1 after a usage error.
+ *
+ * Values referenced: the GCC M680x0 options (-m68030, -m68040, -mcpu=,
+ * -march=, -msoft-float, -mhard-float, -m68881, -mno-68881).
+ */
+static int
+apply_m68k_word(
+	const char *word,
+	unsigned *features,
+	struct zc_diag *diag)
+{
+	const char *value;
+	int matched;
+	int different;
+	int is_030;
+	int is_040;
+
+	/* -mtune= takes any value. */
+	matched = has_prefix(word, "-mtune=");
+	if (matched != 0)
+		return 0;
+
+	/* The CPU: -m680xx, or the same names after -mcpu= and -march=. */
+	value = NULL;
+	matched = has_prefix(word, "-m680");
+	if (matched != 0)
+		value = word + 2;
+	matched = has_prefix(word, "-mcpu=");
+	if (matched != 0)
+		value = word + 6;
+	matched = has_prefix(word, "-march=");
+	if (matched != 0)
+		value = word + 7;
+	if (value != NULL) {
+		is_030 = strcmp(value, "68030");
+		is_040 = strcmp(value, "68040");
+		if (is_030 == 0) {
+			*features &= ~ZC_FEAT_M68K_040;
+			return 0;
+		}
+		if (is_040 == 0) {
+			*features |= ZC_FEAT_M68K_040;
+			return 0;
+		}
+		zc_error(diag, NULL, "`%s' is not supported: the m68k target takes the 68030 and the 68040", word);
+		return -1;
+	}
+
+	/* The floating point. */
+	different = strcmp(word, "-msoft-float");
+	if (different == 0) {
+		*features |= ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+	different = strcmp(word, "-mno-68881");
+	if (different == 0) {
+		*features |= ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+	different = strcmp(word, "-mhard-float");
+	if (different == 0) {
+		*features &= ~ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+	different = strcmp(word, "-m68881");
+	if (different == 0) {
+		*features &= ~ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+
+	/* Any other -m option is unknown. */
+	zc_error(diag, NULL, "unknown option `%s'", word);
+	return -1;
+}
+
+/*
+ * Gives the feature bits of an i386 CPU level name: 0, or -1 when the name
+ * is not one.
+ *
+ * Values referenced: GCC's i386 -march= names (i386, i486, i586 or pentium
+ * or pentium-mmx, i686 or pentiumpro, pentium2 and pentium3 as 686 CPUs).
+ * The code is the same for every CPU of a level.
+ */
+static int
+i386_level(
+	const char *name,
+	unsigned *level)
+{
+	static const char *const level_386[] = { "i386" };
+	static const char *const level_486[] = { "i486" };
+	static const char *const level_586[] = { "i586", "pentium", "pentium-mmx" };
+	static const char *const level_686[] = { "i686", "pentiumpro", "pentium2", "pentium3" };
+	int found;
+
+	/* Each level in turn, the lowest first. */
+	found = name_in_list(name, level_386, ZC_COUNTOF(level_386));
+	if (found != 0) {
+		*level = 0;
+		return 0;
+	}
+	found = name_in_list(name, level_486, ZC_COUNTOF(level_486));
+	if (found != 0) {
+		*level = ZC_FEAT_X86_486;
+		return 0;
+	}
+	found = name_in_list(name, level_586, ZC_COUNTOF(level_586));
+	if (found != 0) {
+		*level = ZC_FEAT_X86_486 | ZC_FEAT_X86_586;
+		return 0;
+	}
+	found = name_in_list(name, level_686, ZC_COUNTOF(level_686));
+	if (found != 0) {
+		*level = ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686;
+		return 0;
+	}
+
+	/* Not a level of the i386 target. */
+	return -1;
+}
+
+/* Tells whether name is one of the strings of list: 1 or 0. */
+static int
+name_in_list(
+	const char *name,
+	const char *const *list,
+	size_t count)
+{
+	size_t index;
+	int comparison;
+
+	/* Compares with each string. */
+	for (index = 0; index < count; index++) {
+		comparison = strcmp(name, list[index]);
+		if (comparison == 0)
+			return 1;
+	}
+
+	/* Not in the list. */
+	return 0;
+}
+
+/* Checks the -mabi= values against the target's ABI: lp64d on riscv64, lp64 on arm64, elfv2 on ppc64, none on the others. */
 static void
 check_abis(
 	const struct ccd_options *options,
@@ -1184,6 +1862,8 @@ check_abis(
 		expected = "lp64";
 	if (target != NULL && target->arch == ZC_ARCH_RISCV64)
 		expected = "lp64d";
+	if (target != NULL && target->arch == ZC_ARCH_PPC64)
+		expected = "elfv2";
 
 	/* Each -mabi= must name that ABI. */
 	for (index = 0; index < state->abis.count; index++) {
@@ -1196,8 +1876,9 @@ check_abis(
 
 /*
  * Checks the -march= and -mcpu= values against the target: arm64 and
- * riscv64 take only what the code they make runs on; the other targets
- * take any value and do nothing with it.
+ * riscv64 take only what the code they make runs on; x86_64 takes any
+ * value and does nothing with it, and the 32-bit targets and ppc64 judge
+ * theirs with the other -m words.
  */
 static void
 check_cpu_options(
@@ -1205,24 +1886,32 @@ check_cpu_options(
 	const struct parse_state *state,
 	struct zc_diag *diag)
 {
+	const struct machine_word *word;
 	const struct zc_target *target;
 	const char *value;
 	size_t index;
+	int applies;
+	int matched;
 
 	/* The target of the command line, or the one this tool runs on. */
 	target = options->target;
 	if (target == NULL)
 		target = zc_target_default();
 
-	/* Only arm64 and riscv64 judge the values. */
+	/* Only arm64 and riscv64 judge the values here; the other targets judge every -m word in apply_machine_words. */
 	if (target == NULL)
 		return;
 	if (target->arch != ZC_ARCH_ARM64 && target->arch != ZC_ARCH_RISCV64)
 		return;
 
 	/* Each -march= must be an architecture of the target that includes what the code needs. */
-	for (index = 0; index < state->marches.count; index++) {
-		value = *(const char *const *)zc_vec_at(&state->marches, index);
+	for (index = 0; index < state->machine.count; index++) {
+		word = zc_vec_at(&state->machine, index);
+		applies = machine_word_applies(state, word, target);
+		matched = has_prefix(word->text, "-march=");
+		if (applies == 0 || matched == 0)
+			continue;
+		value = word->text + 7;
 		if (target->arch == ZC_ARCH_ARM64)
 			check_arm64_march(value, diag);
 		else
@@ -1230,8 +1919,13 @@ check_cpu_options(
 	}
 
 	/* Each -mcpu= must name a CPU of the target. */
-	for (index = 0; index < state->mcpus.count; index++) {
-		value = *(const char *const *)zc_vec_at(&state->mcpus, index);
+	for (index = 0; index < state->machine.count; index++) {
+		word = zc_vec_at(&state->machine, index);
+		applies = machine_word_applies(state, word, target);
+		matched = has_prefix(word->text, "-mcpu=");
+		if (applies == 0 || matched == 0)
+			continue;
+		value = word->text + 6;
 		if (target->arch == ZC_ARCH_ARM64)
 			check_arm64_mcpu(value, diag);
 		else

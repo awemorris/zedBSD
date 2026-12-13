@@ -318,3 +318,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ca-certificates \
 	mview \
 	zgears
+
+# The cc driver's machine flags for this platform, read before the command line.
+ZCC_DEFAULT_TARGET_FLAGS := --target i386 -march=i386 -msoft-float
