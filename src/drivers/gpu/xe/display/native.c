@@ -53,8 +53,8 @@
  * Frames the GPU drew must have completed when presented, and the GPU's
  * writes reach memory with its cached coherent page attribute, so a
  * direct frame needs no flush.  The end of a lease points the plane back
- * at the firmware's framebuffer, so the text console is on the screen
- * again, and gives every direct frame back.  A flip that does not latch
+ * at the firmware's framebuffer, which the kernel's text console draws on
+ * (once the GPU core returns it), and gives every direct frame back.  A flip that does not latch
  * within XE_NATIVE_LATCH_MS, or buffers that cannot be made, fail the
  * native display for the rest of the boot: the plane goes back to the
  * firmware's framebuffer and the boot framebuffer display copies again.
@@ -517,6 +517,47 @@ drv_xe_native_lease_end(
 	kern_logf("xe: display: lease ended after %llu direct and %llu copied frames; the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)native->direct_frames,
 	    (unsigned long long)native->copied_frames);
+}
+
+/*
+ * Reports whether the panel's plane shows the firmware's framebuffer.
+ */
+int
+drv_xe_native_shows_firmware(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+	uint32_t surface;
+	uint32_t control;
+	uint32_t stride;
+
+	native = device->native;
+
+	/* A plane the driver never moved is the firmware's. */
+	if (native == NULL)
+		return 1;
+
+	/* The registers as they are now, not as the driver last armed them. */
+	surface = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
+	control = drv_xe_de_read(&native->de, XE_DE_PLANE_CONTROL + native->plane_offset);
+	stride = drv_xe_de_read(&native->de, XE_DE_PLANE_STRIDE + native->plane_offset);
+
+	/* The same surface, control and stride as the firmware left. */
+	if ((surface & XE_DE_PLANE_SURFACE_MASK) == (native->firmware.surface & XE_DE_PLANE_SURFACE_MASK) &&
+	    control == native->firmware.control &&
+	    stride == native->firmware.stride)
+		return 1;
+
+	kern_logf("xe: display: the plane is not the firmware's yet (surface 0x%08x control 0x%08x stride 0x%x; the firmware's 0x%08x 0x%08x 0x%x)\n",
+	    (unsigned)surface,
+	    (unsigned)control,
+	    (unsigned)stride,
+	    (unsigned)native->firmware.surface,
+	    (unsigned)native->firmware.control,
+	    (unsigned)native->firmware.stride);
+
+	/* Succeeded: another picture is on the plane. */
+	return 0;
 }
 
 /*

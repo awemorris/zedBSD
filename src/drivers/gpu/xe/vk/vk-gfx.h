@@ -1239,10 +1239,11 @@ uint32_t drv_xe_gfx_view_format(const struct xe_gfx_view *view);
 int drv_xe_gfx_storage_view(const struct xe_gfx_view *view, uint64_t *va, uint64_t *range, uint32_t shape[8]);
 
 /*
- * The format a copy moves a format's texels in, bit for bit (an unsigned
- * integer one of the same layout for a format the sampler and the render
- * target would change on the way); and the shared exponent word of four
- * clear words, float bits (vk-image.c).
+ * The format a copy moves a format's texels in, bit for bit (the unsigned
+ * integer one of the texel's size for every colour format, so that the
+ * sampler and the render target change nothing on the way) (vk-format.c);
+ * and the shared exponent word of four clear words, float bits
+ * (vk-image.c).
  */
 uint32_t drv_xe_gfx_copy_format(uint32_t format);
 uint32_t drv_xe_gfx_rgb9e5(const uint32_t words[4]);

@@ -164,12 +164,24 @@ drv_xe_native_wait(
 	uint64_t *latched_tick);
 
 /*
- * Ends a lease: the plane goes back to the firmware's framebuffer, so the
- * text console is on the screen again, and every frame scanned out where
- * it lay is given back.
+ * Ends a lease: the plane goes back to the firmware's framebuffer, so its
+ * picture is on the screen again, and every frame scanned out where it lay
+ * is given back.
  */
 void
 drv_xe_native_lease_end(
+	struct xe_device *device);
+
+/*
+ * Reports nonzero when the panel's plane shows the firmware's framebuffer:
+ * without the native display (the plane was never moved), or when the
+ * plane's live surface, control and stride are the ones the firmware left.
+ * The live registers are read, not the surface last armed, which a failed
+ * flip back also sets to the firmware's.  The caller holds the display's
+ * lease mutex.
+ */
+int
+drv_xe_native_shows_firmware(
 	struct xe_device *device);
 
 /*

@@ -13,6 +13,7 @@
  */
 
 #include "vk-format.h"
+#include "vk-gfx.h"
 
 #include <libc/vulkan/vulkan_core.h>
 
@@ -491,4 +492,53 @@ drv_xe_gfx_vertex_format(
 
 	/* Any other format. */
 	return ENOTSUP;
+}
+
+/*
+ * Gives the format a copy moves a format's texels in, so that every bit
+ * arrives as it was: the unsigned integer format of as many bits, with
+ * four channels where the texel has them (8 bits R8_UINT, 16 R8G8_UINT, 32
+ * R8G8B8A8_UINT, 64 R16G16B16A16_UINT, 128 R32G32B32A32_UINT).  The sampler
+ * and the render target then move the integers untouched: no
+ * normalization, no float conversion (which turns a NaN into another one),
+ * no red-blue exchange of a BGRA format, no sRGB encoding.  A format of
+ * another texel size, and the depth and stencil formats (copied through the
+ * planes' own surfaces), are returned as they are.  Only a blit converts a
+ * format.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/blorp/blorp_blit.c
+ * (get_copy_format_for_bpb, blorp_copy_get_formats: a copy of colour
+ * surfaces views both sides as the UINT format of their bits per texel).
+ */
+uint32_t
+drv_xe_gfx_copy_format(
+	uint32_t format)
+{
+	/* The depth and stencil formats are copied as the planes they are. */
+	switch (format) {
+	case VK_FORMAT_D16_UNORM:
+	case VK_FORMAT_D32_SFLOAT:
+	case VK_FORMAT_D32_SFLOAT_S8_UINT:
+	case VK_FORMAT_S8_UINT:
+		return format;
+	default:
+		break;
+	}
+
+	/* A colour texel moves as the integer format of its size. */
+	switch (drv_xe_gfx_format_bytes(format)) {
+	case 1U:
+		return VK_FORMAT_R8_UINT;
+	case 2U:
+		return VK_FORMAT_R8G8_UINT;
+	case 4U:
+		return VK_FORMAT_R8G8B8A8_UINT;
+	case 8U:
+		return VK_FORMAT_R16G16B16A16_UINT;
+	case 16U:
+		return VK_FORMAT_R32G32B32A32_UINT;
+	default:
+		/* Succeeded: a texel of a size the executor does not lay out keeps its format. */
+		return format;
+	}
 }

@@ -1134,6 +1134,14 @@ system_show_console(
 	/* Notes whether the log was kept off the console until now (kmsg=quiet). */
 	quiet = kern_log_quiet();
 
+	/*
+	 * The display core is asked to give the display back to the console when
+	 * no display lease is held and the display drivers agree.  It answers
+	 * EBUSY when it does not, which leaves the console where it is: the
+	 * reveal below then only has an effect where the console draws.
+	 */
+	(void)kern_text_return();
+
 	/* The log is loud again, and the console draws what it kept, over the logo. */
 	kern_text_reveal();
 

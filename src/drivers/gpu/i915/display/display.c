@@ -218,7 +218,8 @@ static const struct drv_gpu_display_ops i915_display_ops = {
 	drv_i915_overlay_display_commit,
 	drv_i915_overlay_display_info,
 	NULL,
-	i915_display_edid
+	i915_display_edid,
+	NULL
 };
 
 /*

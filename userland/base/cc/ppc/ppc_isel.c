@@ -33,8 +33,13 @@
  *   LOAD d, mem              STORE mem, s            (the access size is the mem's)
  *   ADDI d, mem              the address of a frame slot or of base + disp
  *   BL symbol, packed        BCTRL packed            packed = argument GPRs | argument FPRs << 4
- *   BLR mask                 mask = r3 (1) | r4 (2) | f1 (4) are read by the return
+ *   BLR mask                 mask = r3 (1) | r4 (2) | f1 (4) | f2 (8) | ... | f8 (512) are read by the return
  *   JMP_TABLE index, table   followed by one JT_TARGET block for each entry
+ *   FADD, FSUB, FMUL, FDIV d, a, b       size 4 is the single form (fadds), size 8 the double form
+ *   FNEG d, a    FMR d, a    FRSP d, a   FCTIWZ d, a     (FMR to a size 8 d from a size 4 a extends)
+ *   FCMPU a, b               (no destination: it writes cr1)
+ *   CROR bt, ba, bb          bit numbers of the whole condition register: cr1 less 4, greater 5, equal 6, unordered 7
+ *   LFS d, mem    LFD d, mem    STFS mem, s    STFD mem, s
  * The immediate of LI, LIS, ADDI, ADDIS, SUBFIC, MULLI and CMPI is signed
  * 16 bits; that of ORI, ORIS, XORI, XORIS, ANDI_DOT and CMPLI is unsigned
  * 16 bits.  LIS and ADDIS take the high half as a signed 16-bit number.
@@ -124,10 +129,10 @@ static const cg_reg ppc_fpr_arguments[13] = {
 static cg_reg ppc_call_uses[2][9][14][23];
 
 /*
- * The implicit uses of a return, by the mask of r3 (1), r4 (2) and f1 (4),
- * each terminated.  Filled once by ppc_init_tables.
+ * The implicit uses of a return, by the mask of r3 (1), r4 (2) and f1 to f8
+ * (4 << 0 to 4 << 7), each terminated.  Filled once by ppc_init_tables.
  */
-static cg_reg ppc_return_uses[8][4];
+static cg_reg ppc_return_uses[1024][11];
 
 /*
  * Whether ppc_init_tables has filled the two tables above.  They depend on
@@ -153,6 +158,28 @@ static const unsigned char ppc_condition_of[10] = {
 static const unsigned char ppc_swapped_condition[10] = {
 	IR_EQ, IR_NE, IR_SGT, IR_SGE, IR_SLT, IR_SLE, IR_UGT, IR_UGE, IR_ULT, IR_ULE
 };
+
+/*
+ * The bit of cr1 a floating comparison tests, by the condition (enum ir_cond
+ * from IR_FEQ to IR_FGE).  A less-or-equal and a greater-or-equal test the
+ * equal bit, into which PPC_CROR has put "less or equal" and "greater or
+ * equal"; a not-equal is true when the equal bit is clear, which holds for an
+ * unordered pair too.
+ *
+ * Values referenced: [PEM32] 8 "Floating-Point Compare Unordered Instruction" (fcmpu sets exactly one
+ * of the four bits of the field: less, greater, equal, unordered).
+ */
+static const unsigned char ppc_float_condition_of[6] = {
+	PPC_CC_EQ, PPC_CC_NE, PPC_CC_LT, PPC_CC_EQ, PPC_CC_GT, PPC_CC_EQ
+};
+
+/*
+ * The bit numbers of the less, greater and equal bits of cr1 in the whole
+ * condition register, the operands of PPC_CROR.
+ */
+#define PPC_CR1_LESS		4
+#define PPC_CR1_GREATER		5
+#define PPC_CR1_EQUAL		6
 
 static void ppc_init_tables(void);
 static struct cg_inst *ppc_append(struct ppc_isel *isel, uint32_t opcode, unsigned operand_count);
@@ -204,6 +231,11 @@ static void ppc_lower_memset(struct ppc_isel *isel, const struct ir_inst *inst);
 static cg_reg ppc_fill_pattern(struct ppc_isel *isel, const struct ir_operand *byte, unsigned piece);
 static void ppc_runtime_call(struct ppc_isel *isel, const char *name, cg_reg first, cg_reg second, uint64_t size);
 static unsigned ppc_compare_condition(const struct ir_inst *inst);
+static unsigned ppc_float_condition(const struct ir_inst *inst);
+static cg_reg ppc_float_operand(const struct ppc_isel *isel, const struct ir_operand *operand);
+static void ppc_lower_float_arith(struct ppc_isel *isel, const struct ir_inst *inst);
+static void ppc_lower_float_compare(struct ppc_isel *isel, const struct ir_inst *inst);
+static void ppc_lower_float_constant(struct ppc_isel *isel, const struct ir_inst *inst);
 static void ppc_lower_return(struct ppc_isel *isel, const struct ir_inst *inst);
 static void ppc_lower_conditional_branch(struct ppc_isel *isel, const struct ir_inst *inst);
 static void ppc_lower_switch_table(struct ppc_isel *isel, const struct ir_inst *inst, cg_reg value);
@@ -451,7 +483,7 @@ ppc_operand_info(
 
 	case PPC_BLR:
 		/* The result registers named by the mask are read by the return. */
-		info->implicit_uses = ppc_return_uses[(unsigned)inst->op[0].u.imm & 7U];
+		info->implicit_uses = ppc_return_uses[(unsigned)inst->op[0].u.imm & 1023U];
 		info->is_terminator = 1;
 		break;
 
@@ -771,17 +803,54 @@ ppc_isel_constant(
 }
 
 /*
- * Lowers a floating-point arithmetic, comparison, negation, extension or truncation instruction.
+ * Lowers a floating-point arithmetic, comparison, negation, extension or
+ * truncation instruction, and a floating constant.
+ *
+ * A floating register holds a binary32 value as the double that equals it,
+ * so an extension is a register move and a truncation rounds.  The result of
+ * a binary32 operation is rounded to binary32 by the single-precision form
+ * of the instruction: a register operand of size 4 is the single form, of
+ * size 8 the double form.  A comparison writes cr1 (FCMPU); when the branch
+ * after it is the only reader, the caller has put it in isel->fused_compare
+ * and the branch reads cr1, else a set makes the 0 or 1.  A less-or-equal
+ * and a greater-or-equal first copy "less or equal" into the equal bit of
+ * cr1 (CROR on the absolute bit numbers 4 less, 5 greater, 6 equal, 7
+ * unordered), since a compare of a number with a NaN sets the unordered bit
+ * alone and the two conditions are false then.
  */
 void
 ppc_isel_fp_op(
 	struct ppc_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	/* Only binary32 and binary64 have registers (the CPU's lowering refuses the others before it gets here). */
+	if (inst->type != IR_F32 && inst->type != IR_F64)
+		zc_internal_error(__FILE__, __LINE__, "floating operation on a type that has no register");
 
-	ZC_STUB();
+	/* Lowers the instruction by its operation. */
+	switch (inst->op) {
+	case IR_CONST:
+		ppc_lower_float_constant(isel, inst);
+		break;
+
+	case IR_FADD:
+	case IR_FSUB:
+	case IR_FMUL:
+	case IR_FDIV:
+	case IR_FNEG:
+	case IR_FPEXT:
+	case IR_FPTRUNC:
+		ppc_lower_float_arith(isel, inst);
+		break;
+
+	case IR_FCMP:
+		ppc_lower_float_compare(isel, inst);
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "operation that is not a floating operation");
+		break;
+	}
 }
 
 /* Fills the implicit-use tables of calls and returns. */
@@ -836,7 +905,7 @@ ppc_init_tables(void)
 
 	/* A return reads the result registers its mask names. */
 	for (mask = 0;
-	     mask < 8;
+	     mask < 1024;
 	     mask++) {
 		count = 0;
 		if ((mask & 1U) != 0) {
@@ -849,9 +918,13 @@ ppc_init_tables(void)
 			count++;
 		}
 
-		if ((mask & 4U) != 0) {
-			ppc_return_uses[mask][count] = PPC_F1;
-			count++;
+		for (number = 0;
+		     number < 8;
+		     number++) {
+			if ((mask & (4U << number)) != 0) {
+				ppc_return_uses[mask][count] = PPC_F1 + number;
+				count++;
+			}
 		}
 
 		ppc_return_uses[mask][count] = CG_REG_NONE;
@@ -1987,6 +2060,181 @@ ppc_compare_condition(
 }
 
 /*
+ * Returns the condition a floating comparison tests in cr1.
+ */
+static unsigned
+ppc_float_condition(
+	const struct ir_inst *inst)
+{
+	unsigned cond;
+
+	cond = (unsigned)inst->cond;
+	if (cond < (unsigned)IR_FEQ || cond > (unsigned)IR_FGE)
+		zc_internal_error(__FILE__, __LINE__, "floating comparison with an integer condition");
+
+	/* Succeeded: the bit of cr1 and its sense. */
+	return ppc_float_condition_of[cond - (unsigned)IR_FEQ];
+}
+
+/*
+ * Returns the register of a floating operand, which is always a register.
+ */
+static cg_reg
+ppc_float_operand(
+	const struct ppc_isel *isel,
+	const struct ir_operand *operand)
+{
+	cg_reg reg;
+
+	if (operand->kind != IR_OPD_VREG)
+		zc_internal_error(__FILE__, __LINE__, "floating operand that is no register");
+
+	reg = ppc_vreg(isel, operand->u.vreg);
+
+	/* Succeeded: the register. */
+	return reg;
+}
+
+/*
+ * Lowers the arithmetic, the negation and the two format changes of floating
+ * point: one instruction each, of the single form for binary32.
+ */
+static void
+ppc_lower_float_arith(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	cg_reg dest;
+	cg_reg left;
+	cg_reg right;
+	uint32_t opcode;
+	unsigned size;
+
+	dest = ppc_result(isel, inst);
+	left = ppc_float_operand(isel, &inst->a[0]);
+	size = ir_type_size(inst->type);
+
+	/* An extension keeps the value, which the register already holds as a double. */
+	if (inst->op == IR_FPEXT) {
+		ppc_emit2(isel, PPC_FMR, ppc_reg(dest, 8), ppc_reg(left, 4));
+		return;
+	}
+
+	/* A truncation rounds to binary32. */
+	if (inst->op == IR_FPTRUNC) {
+		ppc_emit2(isel, PPC_FRSP, ppc_reg(dest, 4), ppc_reg(left, 8));
+		return;
+	}
+
+	/* A negation flips the sign bit and nothing else, for a NaN and a zero too. */
+	if (inst->op == IR_FNEG) {
+		ppc_emit_rr(isel, PPC_FNEG, dest, left, size);
+		return;
+	}
+
+	/* The four operations take two registers. */
+	right = ppc_float_operand(isel, &inst->a[1]);
+	switch (inst->op) {
+	case IR_FADD:
+		opcode = PPC_FADD;
+		break;
+
+	case IR_FSUB:
+		opcode = PPC_FSUB;
+		break;
+
+	case IR_FMUL:
+		opcode = PPC_FMUL;
+		break;
+
+	default:
+		opcode = PPC_FDIV;
+		break;
+	}
+
+	ppc_emit_rrr(isel, opcode, dest, left, right, size);
+}
+
+/*
+ * Lowers a floating comparison: the compare writes cr1, then a set makes the
+ * 0 or 1 unless the branch after it reads cr1 itself.
+ */
+static void
+ppc_lower_float_compare(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	cg_reg left;
+	cg_reg right;
+	cg_reg dest;
+	unsigned size;
+
+	size = ir_type_size(inst->type);
+	left = ppc_float_operand(isel, &inst->a[0]);
+	right = ppc_float_operand(isel, &inst->a[1]);
+	ppc_emit2(isel, PPC_FCMPU, ppc_reg(left, size), ppc_reg(right, size));
+
+	/* The equal bit takes "less or equal" or "greater or equal"; both are false for an unordered pair. */
+	if (inst->cond == IR_FLE)
+		ppc_emit3(isel, PPC_CROR, ppc_imm(PPC_CR1_EQUAL), ppc_imm(PPC_CR1_LESS), ppc_imm(PPC_CR1_EQUAL));
+	else if (inst->cond == IR_FGE)
+		ppc_emit3(isel, PPC_CROR, ppc_imm(PPC_CR1_EQUAL), ppc_imm(PPC_CR1_GREATER), ppc_imm(PPC_CR1_EQUAL));
+
+	/* A comparison that the branch after it reads has no value of its own. */
+	if (isel->fused_compare == inst)
+		return;
+
+	/* The value is the bit of cr1 the condition tests. */
+	dest = ppc_result(isel, inst);
+	ppc_emit3(isel, PPC_SETCC, ppc_reg(dest, 4), ppc_imm(1), ppc_imm((int64_t)ppc_float_condition(inst)));
+}
+
+/*
+ * Lowers a floating constant on the 32-bit CPU: its bits are made in general
+ * registers, written to a temporary slot and read back into the floating
+ * register (the code generator has no constant pool).  A binary64 constant is
+ * two words, the high word first as in memory.  The 64-bit CPU makes its own
+ * constants (a doubleword is one register there).
+ */
+static void
+ppc_lower_float_constant(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	cg_reg dest;
+	cg_reg high;
+	cg_reg low;
+	uint32_t slot;
+	uint64_t bits;
+
+	if (isel->variant.word != 4)
+		zc_internal_error(__FILE__, __LINE__, "floating constant made by the shared core on the 64-bit CPU");
+
+	dest = ppc_result(isel, inst);
+	bits = inst->imm_low;
+
+	/* A binary32 constant is one word. */
+	if (inst->type == IR_F32) {
+		slot = cg_slot_new(isel->out, 4, 4);
+		low = ppc_isel_constant(isel, bits & 0xffffffffU, 4);
+		ppc_emit2(isel, PPC_STORE, cg_opd_slot(slot, 0, 4), ppc_reg(low, 4));
+		ppc_emit2(isel, PPC_LFS, ppc_reg(dest, 4), cg_opd_slot(slot, 0, 4));
+		return;
+	}
+
+	/* A binary64 constant is two words; equal words share one register. */
+	slot = cg_slot_new(isel->out, 8, 8);
+	high = ppc_isel_constant(isel, bits >> 32, 4);
+	low = high;
+	if ((bits & 0xffffffffU) != (bits >> 32))
+		low = ppc_isel_constant(isel, bits & 0xffffffffU, 4);
+
+	ppc_emit2(isel, PPC_STORE, cg_opd_slot(slot, 0, 4), ppc_reg(high, 4));
+	ppc_emit2(isel, PPC_STORE, cg_opd_slot(slot, 4, 4), ppc_reg(low, 4));
+	ppc_emit2(isel, PPC_LFD, ppc_reg(dest, 8), cg_opd_slot(slot, 0, 8));
+}
+
+/*
  * Compares a register that holds a value, zero-extended when it is narrow,
  * for equality with a constant: a signed immediate, an unsigned immediate,
  * or the constant in a register.
@@ -2690,8 +2938,15 @@ ppc_lower_conditional_branch(
 	fused = isel->fused_compare;
 	isel->fused_compare = NULL;
 	if (fused != NULL && inst->a[0].kind == IR_OPD_VREG && inst->a[0].u.vreg == fused->result) {
+		if (fused->op == IR_FCMP) {
+			/* A floating comparison wrote cr1. */
+			ppc_emit3(isel, PPC_BC, ppc_imm(1), ppc_imm((int64_t)ppc_float_condition(fused)), cg_opd_block(true_block));
+			ppc_emit1(isel, PPC_B, cg_opd_block(false_block));
+			return;
+		}
+
 		if (fused->op != IR_ICMP)
-			zc_internal_error(__FILE__, __LINE__, "branch on a comparison that is not an integer one");
+			zc_internal_error(__FILE__, __LINE__, "branch on a comparison that is neither an integer nor a floating one");
 
 		ppc_emit3(isel, PPC_BC, ppc_imm(0), ppc_imm((int64_t)ppc_compare_condition(fused)), cg_opd_block(true_block));
 		ppc_emit1(isel, PPC_B, cg_opd_block(false_block));

@@ -110,7 +110,8 @@ from a query.
   (see the failure rules in
   [submission](gpu-submission-and-sync.md#4-session-failure-device-failure-and-recovery)).
 - After a lease ends the output belongs to nobody and the next claim succeeds.
-  What it shows meanwhile is driver-defined (section 12).
+  What it shows meanwhile is driver-defined; once no lease is left in the system
+  the text console may come back (section 12).
 
 ## 4. Modes and EDID
 
@@ -483,18 +484,34 @@ See [the device interface](gpu-interface.md) for the general rules.
 
 ## 12. User-visible side effects
 
-- **The first flip ends the text console.** After the first successful
-  `GPU_PRESENT`, `GPU_DISPLAY_PRESENT`, `GPU_DISPLAY_PRESENT_SYNC` or
-  `GPU_DISPLAY_COMMIT` on any GPU node, the kernel asks the text console to stop
-  drawing on the display and release its mapping of the boot framebuffer. This
-  happens once per boot, is not undone when a lease ends, and a failed flip does
-  not trigger it. The console's characters then reach only the serial line and the
-  log. A board without a display console is unaffected.
+- **The first flip moves the text console off the display.** After the first
+  successful `GPU_PRESENT`, or a `GPU_DISPLAY_PRESENT`, `GPU_DISPLAY_PRESENT_SYNC`
+  or `GPU_DISPLAY_COMMIT` while a lease is held, on any GPU node, the kernel asks
+  the text console to stop drawing on the display and release its mapping of the
+  boot framebuffer. A failed flip does not trigger it, and neither does a flip
+  that arrives after its lease ended. The console's characters then reach only
+  the serial line and the log. A board without a display console is unaffected.
+- **The text console may come back.** The kernel counts the display leases of the
+  whole system (a claim counts from the moment it is asked). When none is left and
+  the display has been without one for two seconds, the kernel asks every display
+  device whether the boot framebuffer is its own and shown again exactly as it
+  was, with no other user of its memory. If exactly one device says so and the
+  screen it names is the boot framebuffer, the console maps it again, makes it
+  black, and draws the text and cursor it kept (a quiet console only the black;
+  the text appears when the console is revealed). A claim during the two seconds
+  cancels the return, so handing the display from one client to the next does
+  not show the console. `KERN_SYSTEM_SHOW_CONSOLE` asks for the return at once
+  when no lease is held. If a device cannot say (it has no such operation, as every
+  driver at present), is busy or not showing the boot screen, the console stays
+  off the display, and the kernel logs the reason once per boot. The boot's splash
+  and logo and `/dev/graphics` do not come back. The console never comes back on a
+  board where the display driver gave the boot framebuffer's memory away for good
+  (`kern_text_end()`).
 - **A claim holds the keyboard.** The first claim ends the boot's progress display
   if the board shows one. While any claim exists anywhere in the system, keyboard
   events do not reach the text console. `GPU_DISPLAY_RELEASE` or closing the open
   gives back the hold; the keyboard returns to the console when the last hold ends.
 - **When a lease ends** the output shows what the driver leaves: some keep the last
-  picture, some blank, some ask the console to redraw. The last has an effect only
-  if no flip has ended the console. Programs must not rely on the text console
-  coming back after a lease.
+  picture, some blank. The text console draws again only by the rule above, after
+  the whole system has been without a lease for the delay and the driver agrees.
+  Programs must not rely on the text console coming back.

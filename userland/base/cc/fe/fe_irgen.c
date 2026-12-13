@@ -115,9 +115,20 @@ static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static struct ir_block *label_block(struct fe_irgen *gen, struct fe_symbol *label);
 static void sort_switch_cases(struct ir_switch *table);
 static int gen_compound_literal(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_vla_declaration(struct fe_irgen *gen, struct fe_symbol *symbol);
-ZC_STUB_STATIC static int gen_vla_sizeof(struct fe_irgen *gen, const struct fe_type *type, struct fe_value *value);
-ZC_STUB_STATIC static void gen_vla_scope_exit(struct fe_irgen *gen, ir_vreg saved_stack);
+static int gen_vla_declaration(struct fe_irgen *gen, struct fe_symbol *symbol);
+static int gen_vla_sizeof(struct fe_irgen *gen, const struct fe_type *type, struct fe_value *value);
+static void gen_vla_scope_exit(struct fe_irgen *gen, ir_vreg saved_stack);
+static int gen_vla_evaluate(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner);
+static int vla_type_size(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner, int evaluate, struct ir_operand *size);
+static int vla_node_size(struct fe_irgen *gen, const struct fe_type *node, const struct fe_symbol *owner, int evaluate, struct ir_operand *size);
+static int vla_read_size(struct fe_irgen *gen, const struct fe_type *node, struct ir_operand *size);
+static const struct fe_type *vla_find_owned_node(const struct fe_type *type, const struct fe_type *node);
+static int type_is_vla_array(const struct fe_type *type);
+static unsigned vla_element_align(struct fe_irgen *gen, const struct fe_type *type);
+static int vla_pointee_size(struct fe_irgen *gen, const struct fe_type *pointer_type, struct ir_operand *size);
+static struct ir_operand scale_index_by(struct fe_irgen *gen, struct ir_operand index, const struct fe_type *index_type, struct ir_operand size);
+static int gen_sizeof_vla(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static void gen_vla_restore_to(struct fe_irgen *gen, unsigned depth);
 ZC_STUB_STATIC static int gen_atomic_load(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct fe_value *value);
 ZC_STUB_STATIC static int gen_atomic_store(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct ir_operand value);
 ZC_STUB_STATIC static int gen_atomic_compound(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
@@ -381,6 +392,9 @@ fe_irgen_function(
 	gen.function = function;
 	zc_vec_init(&gen.break_blocks, sizeof(struct ir_block *));
 	zc_vec_init(&gen.continue_blocks, sizeof(struct ir_block *));
+	zc_vec_init(&gen.vla_saves, sizeof(ir_vreg));
+	zc_vec_init(&gen.break_vla_depths, sizeof(unsigned));
+	zc_vec_init(&gen.continue_vla_depths, sizeof(unsigned));
 	errors_before = ctx->diag->error_count;
 
 	/* The signature: what the function returns and whether it takes a variable list. */
@@ -424,6 +438,9 @@ fe_irgen_function(
 
 	zc_vec_free(&gen.break_blocks);
 	zc_vec_free(&gen.continue_blocks);
+	zc_vec_free(&gen.vla_saves);
+	zc_vec_free(&gen.break_vla_depths);
+	zc_vec_free(&gen.continue_vla_depths);
 
 	/* Reports a diagnostic raised while generating as a failure. */
 	if (ctx->diag->error_count != errors_before)
@@ -572,6 +589,10 @@ fe_irgen_expr(
 
 	case FE_E_FUNC_NAME:
 		status = gen_func_name(gen, expr, value);
+		break;
+
+	case FE_E_SIZEOF_VLA:
+		status = gen_sizeof_vla(gen, expr, value);
 		break;
 
 	default:
@@ -2007,11 +2028,14 @@ gen_ident(
 	struct fe_value *value)
 {
 	struct fe_symbol *symbol;
+	struct fe_value holder;
 	struct ir_operand address;
 	enum ir_type ir_type;
 	unsigned align;
 	uint32_t number;
 	uint32_t slot;
+	ir_vreg loaded;
+	int is_variable_array;
 	int is_volatile;
 	int is_static;
 
@@ -2021,6 +2045,18 @@ gen_ident(
 	if (symbol->kind == FE_SYM_FUNCTION) {
 		number = fe_irgen_symbol(gen->ctx, symbol);
 		set_scalar(value, address_ir_type(gen), ir_opd_global(number, 0));
+		return 0;
+	}
+
+	/* An array of variable length lives where its declaration allocated it; its slot holds the address. */
+	is_variable_array = type_is_vla_array(symbol->type);
+	if (is_variable_array != 0 && symbol->slot != 0) {
+		slot = symbol->slot - 1;
+		address = emit_slot_address(gen, slot);
+		set_address(&holder, address, address_ir_type(gen), 0, ir_type_size(address_ir_type(gen)), 0);
+		loaded = emit_load(gen, &holder, address_ir_type(gen));
+		align = vla_element_align(gen, symbol->type);
+		set_address(value, ir_opd_vreg(loaded), IR_BLK, 0, align, 0);
 		return 0;
 	}
 
@@ -2114,8 +2150,19 @@ gen_convert(
 	struct fe_value operand;
 	struct ir_operand converted;
 	enum ir_type ir_type;
+	int is_variable;
 	int is_complex;
 	int status;
+
+	/* The type name of a cast to a pointer to a variable length array is evaluated with the cast (C99 6.5.4). */
+	if (expr->kind == FE_E_CAST) {
+		is_variable = fe_type_is_variably_modified(expr->type);
+		if (is_variable != 0) {
+			status = gen_vla_evaluate(gen, expr->type, NULL);
+			if (status != 0)
+				return -1;
+		}
+	}
 
 	/* A cast or conversion to void evaluates its operand and keeps nothing. */
 	if (expr->type->kind == FE_TY_VOID) {
@@ -2364,7 +2411,7 @@ gen_pointer_arith(
 	const struct fe_expr *integer;
 	const struct fe_value *pointer_value;
 	const struct fe_value *integer_value;
-	uint64_t size;
+	struct ir_operand size;
 	int status;
 
 	/* The left operand is evaluated first. */
@@ -2378,10 +2425,13 @@ gen_pointer_arith(
 
 	/* The difference of two pointers is the number of elements between them. */
 	if (expr->left->type->kind == FE_TY_POINTER && expr->right->type->kind == FE_TY_POINTER) {
-		size = pointee_size(gen, expr->left->type);
+		status = vla_pointee_size(gen, expr->left->type, &size);
+		if (status != 0)
+			return -1;
+
 		result = emit_binary(gen, IR_SUB, address_ir_type(gen), left.operand, right.operand);
-		if (size != 1)
-			result = emit_binary(gen, IR_SDIV, address_ir_type(gen), result, ir_opd_imm(size));
+		if (size.kind != IR_OPD_IMM || size.u.imm != 1)
+			result = emit_binary(gen, IR_SDIV, address_ir_type(gen), result, size);
 
 		set_scalar(value, address_ir_type(gen), result);
 		return 0;
@@ -2399,8 +2449,11 @@ gen_pointer_arith(
 		integer_value = &left;
 	}
 
-	size = pointee_size(gen, pointer->type);
-	offset = scale_index(gen, integer_value->operand, integer->type, size);
+	status = vla_pointee_size(gen, pointer->type, &size);
+	if (status != 0)
+		return -1;
+
+	offset = scale_index_by(gen, integer_value->operand, integer->type, size);
 	if (expr->op == FE_P_PLUS)
 		result = emit_binary(gen, IR_ADD, address_ir_type(gen), pointer_value->operand, offset);
 	else
@@ -2761,8 +2814,8 @@ gen_compound_assign(
 	struct ir_operand result;
 	struct ir_operand stored;
 	const struct fe_type *computation;
+	struct ir_operand size;
 	enum ir_type ir_type;
-	uint64_t size;
 	int is_complex;
 	int status;
 
@@ -2787,8 +2840,11 @@ gen_compound_assign(
 
 	/* A pointer moved by an integer counts elements. */
 	if (computation->kind == FE_TY_POINTER) {
-		size = pointee_size(gen, computation);
-		offset = scale_index(gen, right.operand, expr->right->type, size);
+		status = vla_pointee_size(gen, computation, &size);
+		if (status != 0)
+			return -1;
+
+		offset = scale_index_by(gen, right.operand, expr->right->type, size);
 		if (expr->op == FE_P_PLUS)
 			result = emit_binary(gen, IR_ADD, address_ir_type(gen), old, offset);
 		else
@@ -2826,9 +2882,9 @@ gen_incdec(
 	struct ir_operand stored;
 	struct ir_operand truth;
 	const struct fe_type *type;
+	struct ir_operand size;
 	enum ir_type ir_type;
 	enum ir_op op;
-	uint64_t size;
 	int is_increment;
 	int is_post;
 	int is_float;
@@ -2853,12 +2909,15 @@ gen_incdec(
 
 	/* The step: an element for a pointer, 1.0 for a floating type, 1 for an integer. */
 	if (type->kind == FE_TY_POINTER) {
-		size = pointee_size(gen, type);
+		status = vla_pointee_size(gen, type, &size);
+		if (status != 0)
+			return -1;
+
 		op = IR_SUB;
 		if (is_increment != 0)
 			op = IR_ADD;
 
-		updated = emit_binary(gen, op, address_ir_type(gen), old, ir_opd_imm(size));
+		updated = emit_binary(gen, op, address_ir_type(gen), old, size);
 	} else if (is_float != 0) {
 		one = float_one(gen, type);
 		op = IR_FSUB;
@@ -3351,6 +3410,8 @@ gen_function_entry(
 	enum ir_type object_ir;
 	ir_vreg parameter_vreg;
 	int is_volatile;
+	int is_variable;
+	int status;
 	unsigned index;
 	unsigned align;
 	uint32_t number;
@@ -3401,6 +3462,14 @@ gen_function_entry(
 		object_ir = fe_type_ir(gen->ctx, object_type);
 		set_address(&target, address, object_ir, 0, align, is_volatile);
 		emit_store(gen, &target, target.type, converted);
+
+		/* The sizes in a parameter's type are taken when the function is entered, in parameter order (C99 6.9.1p10). */
+		is_variable = fe_type_is_variably_modified(object_type);
+		if (is_variable != 0) {
+			status = gen_vla_evaluate(gen, object_type, NULL);
+			if (status != 0)
+				return -1;
+		}
 	}
 
 	/* Succeeded: the parameters are in their slots. */
@@ -3463,9 +3532,14 @@ gen_compound(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
+	ir_vreg saved_stack;
 	unsigned index;
+	unsigned base;
 	int status;
 	int failed;
+
+	/* The arrays declared from here on end with the block. */
+	base = (unsigned)gen->vla_saves.count;
 
 	/* Each declaration and statement of the block, in order. */
 	failed = 0;
@@ -3475,6 +3549,13 @@ gen_compound(
 		status = fe_irgen_stmt(gen, stmt->items[index]);
 		if (status != 0)
 			failed = 1;
+	}
+
+	/* Leaving the block gives back the stack taken by the arrays it declared (C99 6.2.4p5). */
+	if (gen->vla_saves.count > base) {
+		saved_stack = *(ir_vreg *)zc_vec_at(&gen->vla_saves, base);
+		gen_vla_scope_exit(gen, saved_stack);
+		zc_vec_truncate(&gen->vla_saves, base);
 	}
 
 	if (failed != 0)
@@ -3497,14 +3578,43 @@ gen_local_declaration(
 	const struct fe_local_decl *decl)
 {
 	struct fe_symbol *symbol;
+	int is_variable_array;
+	int is_variable;
 	int status;
 
 	symbol = decl->symbol;
 
-	/* Only an automatic object has anything to do here. */
+	/* A typedef name of a variably modified type is the one declaration of a typedef that has code: its sizes are taken here. */
+	if (symbol->kind == FE_SYM_TYPEDEF) {
+		is_variable = fe_type_is_variably_modified(symbol->type);
+		if (is_variable == 0)
+			return 0;
+
+		status = gen_vla_declaration(gen, symbol);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* Only an object has anything to do here. */
 	if (symbol->kind != FE_SYM_OBJECT)
 		return 0;
 
+	/* A variably modified object has its sizes evaluated where it is declared, and an array of variable length is allocated. */
+	is_variable = fe_type_is_variably_modified(symbol->type);
+	if (is_variable != 0) {
+		status = gen_vla_declaration(gen, symbol);
+		if (status != 0)
+			return -1;
+
+		/* An array of variable length has no initializer and its storage is made; a pointer to one goes on like any pointer. */
+		is_variable_array = type_is_vla_array(symbol->type);
+		if (is_variable_array != 0)
+			return 0;
+	}
+
+	/* Only an automatic object has anything more to do here. */
 	if (symbol->linkage != FE_LINK_NONE || symbol->storage == FE_SC_STATIC || symbol->storage == FE_SC_EXTERN)
 		return 0;
 
@@ -3684,10 +3794,15 @@ enter_jump_scope(
 	struct ir_block *continue_block)
 {
 	struct ir_block **slot;
+	unsigned *depth;
 
 	/* The innermost break target is the last one. */
 	slot = zc_vec_push(&gen->break_blocks);
 	*slot = leave_block;
+
+	/* A break leaves the variable length arrays declared after this point, so it remembers how many were in scope. */
+	depth = zc_vec_push(&gen->break_vla_depths);
+	*depth = (unsigned)gen->vla_saves.count;
 
 	/* A switch does not take continue; the loop around it keeps its own target. */
 	if (continue_block == NULL)
@@ -3695,6 +3810,10 @@ enter_jump_scope(
 
 	slot = zc_vec_push(&gen->continue_blocks);
 	*slot = continue_block;
+
+	/* A continue starts the next pass with only the arrays that were in scope when the loop began. */
+	depth = zc_vec_push(&gen->continue_vla_depths);
+	*depth = (unsigned)gen->vla_saves.count;
 }
 
 /* Closes what enter_jump_scope opened. */
@@ -3703,12 +3822,15 @@ leave_jump_scope(
 	struct fe_irgen *gen,
 	int has_continue)
 {
-	/* Drops the innermost break target. */
+	/* Drops the innermost break target and the depth it kept. */
 	zc_vec_truncate(&gen->break_blocks, gen->break_blocks.count - 1);
+	zc_vec_truncate(&gen->break_vla_depths, gen->break_vla_depths.count - 1);
 
-	/* A loop also drops its continue target. */
-	if (has_continue != 0)
+	/* A loop also drops its continue target and the depth it kept. */
+	if (has_continue != 0) {
 		zc_vec_truncate(&gen->continue_blocks, gen->continue_blocks.count - 1);
+		zc_vec_truncate(&gen->continue_vla_depths, gen->continue_vla_depths.count - 1);
+	}
 }
 
 /* Generates an if statement (C90 6.6.4.1). */
@@ -4058,6 +4180,25 @@ gen_goto(
 	const struct fe_stmt *stmt)
 {
 	struct ir_block *target;
+	unsigned goto_depth;
+	unsigned label_depth;
+
+	/* How many variable length arrays are in scope at the goto and at the label (none when no node). */
+	goto_depth = 0;
+	if (stmt->vla_scope != NULL)
+		goto_depth = stmt->vla_scope->depth;
+
+	label_depth = 0;
+	if (stmt->label->vla_scope != NULL)
+		label_depth = stmt->label->vla_scope->depth;
+
+	/* The two counts the parser and this pass keep must agree, or the stack would be restored to the wrong place. */
+	if (goto_depth != gen->vla_saves.count)
+		zc_internal_error(__FILE__, __LINE__, "the variable length array scopes of the parser and the code generator differ");
+
+	/* A jump out of the scope of an array gives its stack back; a jump to the same scope keeps it. */
+	if (goto_depth > label_depth)
+		gen_vla_restore_to(gen, label_depth);
 
 	/* Jumps to the block of the label, which is made at the first mention. */
 	target = label_block(gen, stmt->label);
@@ -4098,16 +4239,25 @@ gen_break_continue(
 	const struct fe_stmt *stmt)
 {
 	struct zc_vec *targets;
+	struct zc_vec *depths;
 	struct ir_block *target;
+	unsigned depth;
 
 	/* A break leaves the innermost loop or switch; a continue goes to the innermost loop's next pass. */
 	targets = &gen->continue_blocks;
-	if (stmt->kind == FE_S_BREAK)
+	depths = &gen->continue_vla_depths;
+	if (stmt->kind == FE_S_BREAK) {
 		targets = &gen->break_blocks;
+		depths = &gen->break_vla_depths;
+	}
 
 	/* The parser refused a jump outside a loop or a switch. */
 	if (targets->count == 0)
 		zc_internal_error(__FILE__, __LINE__, "a break or continue without a target");
+
+	/* The arrays declared inside the loop or the switch end with the jump, so their stack is given back first. */
+	depth = *(unsigned *)zc_vec_at(depths, depths->count - 1);
+	gen_vla_restore_to(gen, depth);
 
 	/* Jumps to the innermost target. */
 	target = *(struct ir_block **)zc_vec_at(targets, targets->count - 1);
@@ -4209,44 +4359,488 @@ gen_compound_literal(
 	return 0;
 }
 
-/* Generates the allocation of a variable length array. */
-ZC_STUB_STATIC static int
+/*
+ * Generates the declaration of an identifier of variably modified type.
+ *
+ * Procedure referenced: [C99] 6.7.5.2p5 (the size expression of a variable
+ * length array is evaluated each time the declaration is reached and the
+ * size does not change while the object lives), 6.7.7p3 (a typedef name's
+ * size expressions are evaluated where the typedef is declared), 6.2.4p5
+ * (the storage of a variable length array lasts until its block ends) and
+ * 6.8.6.1p1 (the scope of the identifier begins at the declaration).
+ *
+ * Every such identifier saves the stack position first, so that the count
+ * of saved positions follows the nesting of the scopes the parser noted.
+ * An array of variable length then gets its storage with an allocation and
+ * keeps the address in a slot of its own; a typedef and a pointer to such an
+ * array keep only the sizes.
+ */
+static int
 gen_vla_declaration(
 	struct fe_irgen *gen,
 	struct fe_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(symbol);
+	struct fe_value holder;
+	struct ir_operand size;
+	struct ir_operand address;
+	const struct fe_symbol *owner;
+	ir_vreg *saved_slot;
+	ir_vreg saved_stack;
+	ir_vreg storage;
+	unsigned align;
+	uint32_t slot;
+	int is_variable_array;
+	int status;
 
-	ZC_STUB();
+	/* The position of the stack before this identifier is what the end of its scope restores. */
+	current_block(gen);
+	saved_stack = ir_emit_stacksave(&gen->builder);
+	saved_slot = zc_vec_push(&gen->vla_saves);
+	*saved_slot = saved_stack;
+
+	/* A typedef owns the sizes its declarator wrote; any other identifier owns the ones no typedef does. */
+	owner = NULL;
+	if (symbol->kind == FE_SYM_TYPEDEF)
+		owner = symbol;
+
+	status = gen_vla_evaluate(gen, symbol->type, owner);
+	if (status != 0)
+		return -1;
+
+	/* Only an array of variable length takes storage. */
+	is_variable_array = type_is_vla_array(symbol->type);
+	if (symbol->kind != FE_SYM_OBJECT || is_variable_array == 0)
+		return 0;
+
+	/* The whole size of the array is the value its type's size register holds. */
+	status = vla_type_size(gen, symbol->type, NULL, 0, &size);
+	if (status != 0)
+		return -1;
+
+	/* The storage comes from the stack and is aligned as its elements are, up to the stack's own alignment. */
+	align = vla_element_align(gen, symbol->type);
+	storage = ir_emit_alloca(&gen->builder, size, align);
+
+	/* The address is kept in a slot of the object so that every use reads the one allocated by the latest declaration. */
+	slot = temporary_slot(gen, ir_type_size(address_ir_type(gen)), ir_type_size(address_ir_type(gen)));
+	symbol->slot = slot + 1;
+	address = emit_slot_address(gen, slot);
+	set_address(&holder, address, address_ir_type(gen), 0, ir_type_size(address_ir_type(gen)), 0);
+	emit_store(gen, &holder, address_ir_type(gen), ir_opd_vreg(storage));
+
+	/* Succeeded: the array has its storage. */
 	return 0;
 }
 
-/* Generates the run-time size of a variably modified type. */
-ZC_STUB_STATIC static int
+/*
+ * Generates the run-time size of a variably modified type, reading the size registers the declarations and type names filled.
+ *
+ * Procedure referenced: [C99] 6.5.3.4p2 (the size of a variable length array
+ * type is its size at run time).
+ */
+static int
 gen_vla_sizeof(
 	struct fe_irgen *gen,
 	const struct fe_type *type,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_operand size;
+	int status;
 
-	ZC_STUB();
+	/* The size is the register of the type's own node, or that of its elements times the length. */
+	status = vla_type_size(gen, type, NULL, 0, &size);
+	if (status != 0)
+		return -1;
+
+	set_scalar(value, address_ir_type(gen), size);
+
+	/* Succeeded: the size in bytes. */
 	return 0;
 }
 
 /* Generates the stack restore at the end of a block with a variable length array. */
-ZC_STUB_STATIC static void
+static void
 gen_vla_scope_exit(
 	struct fe_irgen *gen,
 	ir_vreg saved_stack)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(saved_stack);
+	/* The code after a jump is unreachable and has nothing to give back. */
+	if (gen->builder.block == NULL)
+		return;
 
-	ZC_STUB();
+	/* The stack goes back to where it was before the first array of the block. */
+	ir_emit_stackrestore(&gen->builder, ir_opd_vreg(saved_stack));
+}
+
+/*
+ * Gives back the stack taken by the arrays declared since depth arrays were in scope.
+ *
+ * Nothing is restored when no array was declared after that point.
+ */
+static void
+gen_vla_restore_to(
+	struct fe_irgen *gen,
+	unsigned depth)
+{
+	ir_vreg saved_stack;
+
+	/* A jump that leaves no array's scope has nothing to restore. */
+	if (gen->vla_saves.count <= depth)
+		return;
+
+	/* The position saved before the first array that the jump leaves. */
+	saved_stack = *(ir_vreg *)zc_vec_at(&gen->vla_saves, depth);
+	current_block(gen);
+	ir_emit_stackrestore(&gen->builder, ir_opd_vreg(saved_stack));
+}
+
+/* Tells whether a type is an array of variable length: 1 or 0. */
+static int
+type_is_vla_array(
+	const struct fe_type *type)
+{
+	/* Only an array type can be one, and the parser marked those whose size is not constant. */
+	if (type->kind == FE_TY_ARRAY && type->is_vla != 0)
+		return 1;
+
+	/* Any other type has a size known at translation time. */
+	return 0;
+}
+
+/* Returns the alignment of the storage of an array of variable length: that of its elements, at most the stack's. */
+static unsigned
+vla_element_align(
+	struct fe_irgen *gen,
+	const struct fe_type *type)
+{
+	const struct fe_type *element;
+	unsigned align;
+
+	/* The innermost element of a multidimensional array decides. */
+	element = type;
+	while (element->kind == FE_TY_ARRAY)
+		element = element->base;
+
+	align = fe_type_align(gen->ctx, element);
+	if (align > 16)
+		align = 16;
+
+	/* Succeeded: the alignment. */
+	return align;
+}
+
+/*
+ * Evaluates the size expressions of the variable length arrays in a type that its declaration owns.
+ *
+ * owner is the typedef whose declaration is evaluated, or NULL for an
+ * object, a parameter and a type name: the nodes marked as the owner's are
+ * evaluated and every other node is left to the declaration that owns it.
+ */
+static int
+gen_vla_evaluate(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	const struct fe_symbol *owner)
+{
+	const struct fe_type *current;
+	struct ir_operand size;
+	int status;
+
+	/* Follows the derivation from the outside in: pointers, arrays and the return type of a function. */
+	current = type;
+	while (current != NULL) {
+		if (current->kind == FE_TY_ARRAY) {
+			/* An array node of this declaration evaluates itself and the array nodes below it. */
+			if (current->is_vla != 0 && current->vla_typedef == owner) {
+				status = vla_node_size(gen, current, owner, 1, &size);
+				if (status != 0)
+					return -1;
+			}
+
+			/* The arrays that follow one another were covered by it. */
+			while (current != NULL && current->kind == FE_TY_ARRAY)
+				current = current->base;
+
+			continue;
+		}
+
+		if (current->kind != FE_TY_POINTER && current->kind != FE_TY_FUNCTION)
+			break;
+
+		current = current->base;
+	}
+
+	/* Succeeded: every size of this declaration is in its register. */
+	return 0;
+}
+
+/*
+ * Returns the size of a type in bytes as an operand, evaluating the nodes the owner has when asked.
+ *
+ * A type that is not an array of variable length has a constant size.
+ */
+static int
+vla_type_size(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	const struct fe_symbol *owner,
+	int evaluate,
+	struct ir_operand *size)
+{
+	uint64_t constant;
+	int is_variable_array;
+	int status;
+
+	/* An array of variable length is measured by its node. */
+	is_variable_array = type_is_vla_array(type);
+	if (is_variable_array != 0) {
+		status = vla_node_size(gen, type, owner, evaluate, size);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* Any other type has a size known now. */
+	constant = fe_type_size(gen->ctx, type, &gen->builder.loc);
+	*size = immediate(address_ir_type(gen), constant);
+
+	/* Succeeded: the constant size. */
+	return 0;
+}
+
+/*
+ * Returns the size of one array of variable length as an operand.
+ *
+ * Procedure referenced: [C99] 6.7.5.2p4 and p5 (the size is the size of the
+ * element times the value of the size expression, taken once where the
+ * declaration is reached).  The node that is evaluated here writes its size
+ * into a register kept in the node; one that is only read hands that
+ * register back.
+ */
+static int
+vla_node_size(
+	struct fe_irgen *gen,
+	const struct fe_type *node,
+	const struct fe_symbol *owner,
+	int evaluate,
+	struct ir_operand *size)
+{
+	struct fe_value length;
+	struct ir_operand count;
+	struct ir_operand element;
+	struct ir_operand product;
+	struct fe_type *writable;
+	ir_vreg vreg;
+	int status;
+
+	/* A node that is not the evaluator's own is read from the register its declaration filled. */
+	if (evaluate == 0 || node->vla_typedef != owner) {
+		status = vla_read_size(gen, node, size);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* An array whose size is * has no expression to evaluate; the declaration of such an array in a function body was refused. */
+	if (node->vla_length == NULL) {
+		zc_error(gen->ctx->diag, &gen->builder.loc, "the size of a variable length array is not known");
+		return -1;
+	}
+
+	/* The length is evaluated first and brought to the type that sizes are counted in. */
+	status = fe_irgen_rvalue(gen, node->vla_length, &length);
+	if (status != 0)
+		return -1;
+
+	count = convert_operand(gen, length.operand, node->vla_length->type, gen->ctx->size_type);
+
+	/* The element's size follows, evaluating the arrays below this one. */
+	status = vla_type_size(gen, node->base, owner, evaluate, &element);
+	if (status != 0)
+		return -1;
+
+	/* The size of the whole array is the element's size times the count. */
+	product = emit_binary(gen, IR_MUL, address_ir_type(gen), element, count);
+
+	/* The node keeps one register for its size; a declaration reached again writes the same one. */
+	writable = (struct fe_type *)node;
+	if (writable->vla_size_vreg == 0) {
+		vreg = new_vreg(gen, address_ir_type(gen));
+		writable->vla_size_vreg = vreg + 1;
+	}
+
+	vreg = writable->vla_size_vreg - 1;
+	emit_copy_to(gen, vreg, address_ir_type(gen), product);
+	*size = ir_opd_vreg(vreg);
+
+	/* Succeeded: the node's size register. */
+	return 0;
+}
+
+/*
+ * Reads the size register of an array of variable length that a declaration or a type name filled.
+ *
+ * A copy of a typedef's node made when the typedef is qualified has no
+ * register of its own; its size is that of the typedef's node, found by the
+ * size expression the two share.
+ */
+static int
+vla_read_size(
+	struct fe_irgen *gen,
+	const struct fe_type *node,
+	struct ir_operand *size)
+{
+	const struct fe_type *holder;
+	uint32_t number;
+
+	/* The node's own register. */
+	number = node->vla_size_vreg;
+
+	/* A qualified copy of a typedef's array shares the expression with the original that was evaluated. */
+	if (number == 0 && node->vla_typedef != NULL) {
+		holder = vla_find_owned_node(node->vla_typedef->type, node);
+		if (holder != NULL)
+			number = holder->vla_size_vreg;
+	}
+
+	/* A size that was never evaluated here would be read as an unset register, which is refused instead. */
+	if (number == 0) {
+		zc_error(gen->ctx->diag, &gen->builder.loc, "the size of this variable length array type cannot be taken here");
+		return -1;
+	}
+
+	*size = ir_opd_vreg(number - 1);
+
+	/* Succeeded: the register that holds the size. */
+	return 0;
+}
+
+/* Finds in a typedef's type the node that has the same size expression as node and a register of its own, or NULL. */
+static const struct fe_type *
+vla_find_owned_node(
+	const struct fe_type *type,
+	const struct fe_type *node)
+{
+	const struct fe_type *current;
+
+	/* Walks down the derivation of the typedef's type. */
+	current = type;
+	while (current != NULL) {
+		if (current->kind == FE_TY_ARRAY &&
+		    current->is_vla != 0 &&
+		    current != node &&
+		    current->vla_length == node->vla_length &&
+		    current->vla_size_vreg != 0)
+			return current;
+
+		if (current->kind != FE_TY_POINTER && current->kind != FE_TY_ARRAY && current->kind != FE_TY_FUNCTION)
+			break;
+
+		current = current->base;
+	}
+
+	/* There is none. */
+	return NULL;
+}
+
+/*
+ * Returns the size of what a pointer points to as an operand.
+ *
+ * It is a constant except when the pointer points to an array of variable
+ * length, whose size is taken from its register.
+ */
+static int
+vla_pointee_size(
+	struct fe_irgen *gen,
+	const struct fe_type *pointer_type,
+	struct ir_operand *size)
+{
+	uint64_t constant;
+	int is_variable_array;
+	int status;
+
+	/* A pointer to an array of variable length steps by that array's size at run time. */
+	is_variable_array = type_is_vla_array(pointer_type->base);
+	if (is_variable_array != 0) {
+		status = vla_type_size(gen, pointer_type->base, NULL, 0, size);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* Any other pointee has a constant size. */
+	constant = pointee_size(gen, pointer_type);
+	*size = immediate(address_ir_type(gen), constant);
+
+	/* Succeeded: the size of the pointee. */
+	return 0;
+}
+
+/* Converts an index to a byte offset like scale_index, for a size that may be a register. */
+static struct ir_operand
+scale_index_by(
+	struct fe_irgen *gen,
+	struct ir_operand index,
+	const struct fe_type *index_type,
+	struct ir_operand size)
+{
+	struct ir_operand wide;
+	struct ir_operand scaled;
+
+	/* A constant size is the ordinary case. */
+	if (size.kind == IR_OPD_IMM) {
+		scaled = scale_index(gen, index, index_type, size.u.imm);
+		return scaled;
+	}
+
+	/* The index is brought to the width of a pointer by its own signedness, then multiplied by the run-time size. */
+	wide = convert_operand(gen, index, index_type, gen->ctx->ptrdiff_type);
+	scaled = emit_binary(gen, IR_MUL, address_ir_type(gen), wide, size);
+
+	/* Succeeded: the byte offset. */
+	return scaled;
+}
+
+/*
+ * Generates sizeof of an operand whose type is an array of variable length.
+ *
+ * Procedure referenced: [C99] 6.5.3.4p2 (the operand is evaluated when its
+ * type is a variable length array type; the result is the size at run time).
+ */
+static int
+gen_sizeof_vla(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value discarded;
+	const struct fe_type *type;
+	int status;
+
+	/* An expression operand is evaluated for its effects; a type name's sizes are evaluated where it is written. */
+	if (expr->left != NULL) {
+		status = fe_irgen_expr(gen, expr->left, &discarded);
+		if (status != 0)
+			return -1;
+
+		type = expr->left->type;
+	} else {
+		type = expr->type_operand;
+		status = gen_vla_evaluate(gen, type, NULL);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The result is the size the operand's type has now. */
+	status = gen_vla_sizeof(gen, type, value);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the size as a value of the size type. */
+	return 0;
 }
 
 /* Generates an atomic load. */
@@ -4976,8 +5570,13 @@ gen_for_decl(
 	const struct fe_stmt *stmt)
 {
 	struct fe_stmt loop;
+	ir_vreg saved_stack;
 	unsigned index;
+	unsigned base;
 	int status;
+
+	/* The arrays the declaration makes end with the statement. */
+	base = (unsigned)gen->vla_saves.count;
 
 	/* Each declared object is initialized in order. */
 	for (index = 0;
@@ -4994,6 +5593,13 @@ gen_for_decl(
 	status = gen_for(gen, &loop);
 	if (status != 0)
 		return -1;
+
+	/* The end of the statement gives back the stack of an array the declaration made (C99 6.8.5p5). */
+	if (gen->vla_saves.count > base) {
+		saved_stack = *(ir_vreg *)zc_vec_at(&gen->vla_saves, base);
+		gen_vla_scope_exit(gen, saved_stack);
+		zc_vec_truncate(&gen->vla_saves, base);
+	}
 
 	/* Succeeded: the for statement is generated. */
 	return 0;
