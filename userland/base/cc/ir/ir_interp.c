@@ -3053,7 +3053,6 @@ exec_atomic(
 	uint64_t operand;
 	uint64_t updated;
 	unsigned size;
-	unsigned width;
 	int is_write;
 	int checked;
 
@@ -3066,7 +3065,6 @@ exec_atomic(
 		return trap(interp, inst, "atomic operation on a non-integer type");
 
 	size = ir_type_size(inst->type);
-	width = type_width(inst->type);
 	address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 
 	/* A load reads the object; every other operation may write it. */
@@ -3077,7 +3075,7 @@ exec_atomic(
 
 	old = zc_get_endian(bytes, size, interp->big_endian);
 
-	/* Runs by operation. */
+	/* Runs by operation; a write keeps the low size bytes of the value, which is the wrap to the type's width. */
 	switch (inst->op) {
 	case IR_ATOMIC_LOAD:
 		frame_set_int(frame, inst->result, inst->type, old);
@@ -3085,7 +3083,7 @@ exec_atomic(
 
 	case IR_ATOMIC_STORE:
 		operand = get_int(interp, frame, &inst->a[1], inst->type);
-		zc_put_endian(bytes, zc_int_wrap(operand, width, 0), size, interp->big_endian);
+		zc_put_endian(bytes, operand, size, interp->big_endian);
 		break;
 
 	case IR_ATOMIC_RMW:
@@ -3093,7 +3091,7 @@ exec_atomic(
 		if (atomic_rmw_value(inst->rmw_op, old, operand, &updated) != 0)
 			return trap(interp, inst, "unknown atomic operation");
 
-		zc_put_endian(bytes, zc_int_wrap(updated, width, 0), size, interp->big_endian);
+		zc_put_endian(bytes, updated, size, interp->big_endian);
 		frame_set_int(frame, inst->result, inst->type, old);
 		break;
 
@@ -3106,7 +3104,7 @@ exec_atomic(
 
 		operand = get_int(interp, frame, &inst->a[2], inst->type);
 		if (old == zc_get_endian(expected_bytes, size, interp->big_endian)) {
-			zc_put_endian(bytes, zc_int_wrap(operand, width, 0), size, interp->big_endian);
+			zc_put_endian(bytes, operand, size, interp->big_endian);
 			frame_set_int(frame, inst->result, IR_I32, 1);
 		} else {
 			zc_put_endian(expected_bytes, old, size, interp->big_endian);

@@ -1800,6 +1800,10 @@ test_atomics_sequential(void)
 	expect_atomic("rmw byte order",
 		"  store.i8 [v1+0], 0 align 1\n  store.i8 [v1+1], 0 align 1\n  store.i8 [v1+2], 0 align 1\n  store.i8 [v1+3], 1 align 1\n  v3 = atomic.rmw.add.i32 [v1], 0x100 seq_cst\n  v4 = load.i8 [v1+2] align 1\n  v5 = zext.i32.i8 v4\n  ret v5\n", 0, 1, NULL);
 
+	/* The result register of a compare-exchange is written on a failure too: a success (1) and then a failure into the same register leaves 0. */
+	expect_atomic("cmpxchg success then failure in one register",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 5 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst seq_cst\n  atomic.store.i32 [v2], 6 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 7 seq_cst seq_cst\n  ret v3\n", 0, 0, NULL);
+
 	/* A fence changes nothing, thread or signal. */
 	expect_atomic("fences",
 		"  atomic.store.i32 [v1], 77 seq_cst\n  fence seq_cst\n  fence.signal acquire\n  fence relaxed\n  v3 = atomic.load.i32 [v1] seq_cst\n  ret v3\n", 77, 77, NULL);
@@ -1811,6 +1815,13 @@ test_atomics_sequential(void)
 		"  v3 = add.%s v1, 16\n  atomic.store.i8 [v3], 1 seq_cst\n  ret 0\n", 0, 0, "store out of bounds");
 	expect_atomic("rmw across the end",
 		"  v3 = add.%s v1, 12\n  v4 = atomic.rmw.add.i64 [v3], 1 seq_cst\n  ret 0\n", 0, 0, "store out of bounds");
+	/* A read-only object can be read atomically (its first byte is 1) but not written by a store, an exchange or a compare-exchange, and not used as the expected cell of one. */
+	expect_end(&zc_target_x86_64, NULL, "atomic load of a read-only object", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = globaladdr $rom\n  v2 = atomic.load.i8 [v1] seq_cst\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", IR_INTERP_EXIT, NULL);
+	expect_end(&zc_target_x86_64, NULL, "atomic store to a read-only object", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = globaladdr $rom\n  atomic.store.i8 [v1], 2 seq_cst\n  ret 0\n}\n", IR_INTERP_TRAP, "store to read-only");
+	expect_end(&zc_target_x86_64, NULL, "atomic rmw on a read-only object", MEMORY_PRELUDE "func $main global () -> i32 {\nb0:\n  v1 = globaladdr $rom\n  v2 = atomic.rmw.add.i8 [v1], 2 seq_cst\n  ret 0\n}\n", IR_INTERP_TRAP, "store to read-only");
+	expect_end(&zc_target_x86_64, NULL, "cmpxchg on a read-only object", MEMORY_PRELUDE "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = globaladdr $rom\n  v2 = slotaddr s0\n  store.i8 [v2+0], 1 align 1\n  v3 = cmpxchg.i8 [v1], [v2], 2 seq_cst seq_cst\n  ret 0\n}\n", IR_INTERP_TRAP, "store to read-only");
+	expect_end(&zc_target_x86_64, NULL, "cmpxchg with a read-only expected cell", MEMORY_PRELUDE "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = globaladdr $rom\n  v2 = slotaddr s0\n  store.i8 [v2+0], 1 align 1\n  v3 = cmpxchg.i8 [v2], [v1], 2 seq_cst seq_cst\n  ret 0\n}\n", IR_INTERP_TRAP, "store to read-only");
+
 	expect_atomic("cmpxchg expected out of bounds",
 		"  v3 = add.%s v1, 16\n  v4 = cmpxchg.i32 [v1], [v3], 1 seq_cst seq_cst\n  ret 0\n", 0, 0, "store out of bounds");
 }
