@@ -26,6 +26,8 @@
 static int fake32_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int fake32_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static void fake32_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+static int fake32_scan_abs(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int fake32_apply_abs(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int fake32_store(struct lk_ctx *ctx, const struct lk_reloc_site *site, int64_t value, unsigned width);
 
 /*
@@ -45,8 +47,10 @@ const struct zc_target lk_fake32_target = {
 };
 
 /*
- * The test target's relocation part: no dynamic relocation numbers, an
- * 8-byte PLT entry.
+ * The test target's relocation part: the dynamic relocation numbers of the
+ * Intel386 (RELATIVE 8, GLOB_DAT 6, JUMP_SLOT 7, the absolute word 1, TPOFF 14,
+ * DTPMOD 35, DTPOFF 36) so that an i386 test link reads as one, and an 8-byte
+ * PLT entry.
  */
 const struct lk_target_ops lk_fake32_ops = {
 	&lk_fake32_target,
@@ -54,7 +58,7 @@ const struct lk_target_ops lk_fake32_ops = {
 	fake32_apply,
 	8,
 	fake32_write_plt_entry,
-	0, 0, 0, 0, 0, 0, 0,
+	8, 6, 7, 1, 14, 35, 36,
 	0,
 	0
 };
@@ -67,10 +71,23 @@ fake32_scan(
 	struct lk_ctx *ctx,
 	struct lk_reloc_site *site)
 {
-	/* Only the GOT type needs something: a slot for its symbol. */
+	/* The GOT type needs a slot for its symbol, the PLT type an entry, and a word in a position-independent output the loader's help. */
 	switch (site->reloc->type) {
-	case LK_FAKE32_R_NONE:
 	case LK_FAKE32_R_ABS:
+		return fake32_scan_abs(ctx, site);
+
+	case LK_FAKE32_R_PLT:
+		if (site->symbol != NULL && lk_symbol_is_dynamic(ctx, site->symbol) != 0)
+			lk_plt_entry(ctx, site->symbol);
+		return 0;
+
+	case LK_FAKE32_R_TLS_IE:
+		if (site->symbol == NULL)
+			return lk_reloc_error(ctx, site, "a TLS relocation needs a symbol");
+		lk_tls_ie_slot(ctx, site->symbol);
+		return 0;
+
+	case LK_FAKE32_R_NONE:
 	case LK_FAKE32_R_PCREL32:
 	case LK_FAKE32_R_TPOFF:
 	case LK_FAKE32_R_ABS16:
@@ -110,8 +127,20 @@ fake32_apply(
 		return 0;
 
 	case LK_FAKE32_R_ABS:
-		width = ctx->target->size[ZC_CT_POINTER];
-		return fake32_store(ctx, site, sum, width);
+		return fake32_apply_abs(ctx, site);
+
+	case LK_FAKE32_R_TLS_IE:
+		sum = (int64_t)lk_got_slot_address(ctx, lk_symbol_tls_ie_index(site->symbol)) + site->reloc->addend;
+		return fake32_store(ctx, site, sum, 4);
+
+	case LK_FAKE32_R_PLT:
+		sum = (int64_t)site->value + site->reloc->addend;
+		if (site->symbol != NULL && lk_has_plt_entry(site->symbol) != 0)
+			sum = (int64_t)lk_plt_entry_address(ctx, lk_symbol_plt_index(site->symbol)) + site->reloc->addend;
+		status = lk_check_signed(ctx, site, sum - (int64_t)site->place, 32);
+		if (status != 0)
+			return -1;
+		return fake32_store(ctx, site, sum - (int64_t)site->place, 4);
 
 	case LK_FAKE32_R_PCREL32:
 		status = lk_check_signed(ctx, site, sum - (int64_t)site->place, 32);
@@ -155,6 +184,71 @@ fake32_apply(
 
 	/* The scan refused every other type. */
 	return lk_reloc_error(ctx, site, "unknown relocation type %lu", (unsigned long)site->reloc->type);
+}
+
+/*
+ * Scans a pointer-sized word: in a position-independent output a word that holds an address the loader decides needs a dynamic relocation.
+ */
+static int
+fake32_scan_abs(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+
+	/* A static executable keeps the address as linked. */
+	if (lk_output_is_pic(ctx) == 0)
+		return 0;
+
+	/* No symbol, an absolute value, or a name bound at link time that no definition here moves, needs nothing. */
+	symbol = site->symbol;
+	if (symbol == NULL || (symbol->state == LK_SYM_DEFINED && symbol->section == NULL))
+		return 0;
+	if (lk_symbol_is_dynamic(ctx, symbol) == 0 && lk_symbol_is_local_definition(ctx, symbol) == 0)
+		return 0;
+
+	/* The loader must write the word. */
+	if (lk_section_is_writable(site->section) == 0)
+		return lk_reloc_error(ctx, site, "a word in a read-only section would need a text relocation");
+	lk_reserve_dynamic(ctx, 1);
+	return 0;
+}
+
+/*
+ * Writes a pointer-sized word; in a position-independent output also its dynamic relocation: the symbol's name for a name found at run time, RELATIVE for a definition here.
+ */
+static int
+fake32_apply_abs(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+	int64_t sum;
+	unsigned width;
+	int status;
+
+	/* S + A in a static executable, and for the values the loader need not touch. */
+	sum = (int64_t)site->value + site->reloc->addend;
+	width = ctx->target->size[ZC_CT_POINTER];
+	symbol = site->symbol;
+	if (lk_output_is_pic(ctx) == 0 || symbol == NULL || (symbol->state == LK_SYM_DEFINED && symbol->section == NULL))
+		return fake32_store(ctx, site, sum, width);
+	if (lk_symbol_is_dynamic(ctx, symbol) == 0 && lk_symbol_is_local_definition(ctx, symbol) == 0)
+		return fake32_store(ctx, site, sum, width);
+
+	/* A name found at run time: the word starts as 0 (a REL target's addend then goes in). */
+	if (lk_symbol_is_dynamic(ctx, symbol) != 0) {
+		status = fake32_store(ctx, site, 0, width);
+		if (status != 0)
+			return -1;
+		return lk_emit_dynamic(ctx, site->place, lk_fake32_ops.dyn_abs64, symbol, site->reloc->addend);
+	}
+
+	/* A definition here: the loader adds the load address to S + A. */
+	status = fake32_store(ctx, site, sum, width);
+	if (status != 0)
+		return -1;
+	return lk_emit_dynamic(ctx, site->place, lk_fake32_ops.dyn_relative, NULL, sum);
 }
 
 /*

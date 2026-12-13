@@ -452,6 +452,8 @@ lk_reserve_dynamic(
 
 /*
  * Apply; symbol NULL for none.
+ *
+ * A target whose objects use REL has no addend field in its dynamic relocations: the addend goes into the word at address, as wide as a pointer, and the entry carries none.  Such a target's apply writes any other value of the word first and calls this last.
  */
 int
 lk_emit_dynamic(
@@ -473,6 +475,12 @@ lk_emit_dynamic(
 	reloc->type = type;
 	reloc->symbol = symbol;
 	reloc->addend = addend;
+
+	/* A REL entry has no addend field: the addend goes into the word the loader will patch, and the entry carries none. */
+	if (ctx->target->rel_objects != 0) {
+		zc_put_endian(lk_image_at(ctx, address), (uint64_t)addend, (unsigned)lk_got_slot_size(ctx), ctx->target->big_endian);
+		reloc->addend = 0;
+	}
 
 	/* Succeeded. */
 	return 0;
