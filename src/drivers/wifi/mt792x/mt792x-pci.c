@@ -209,7 +209,6 @@ static void pci_station_ops_prepare(void);
 static void pci_test_fatal(struct mt792x_controller *controller, uint64_t now);
 #endif
 
-/* The network device operations of the adapter's interface. */
 /*
  * The radio methods the station is attached with: the driver's own table
  * with the restart method added.  The restart needs the open path of this
@@ -219,6 +218,7 @@ static void pci_test_fatal(struct mt792x_controller *controller, uint64_t now);
 static struct wlan_radio_ops pci_station_ops;
 static int pci_station_ops_ready;
 
+/* The network device operations of the adapter's interface. */
 static const struct net_device_ops mt792x_net_ops = {
 	pci_net_open,
 	pci_net_close,
