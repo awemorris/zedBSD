@@ -119,7 +119,7 @@ struct mt792x_channel_info {
  * 0 when passive; function split scan; dwell times 0), SSID (wildcard type
  * bit 0, no SSID entries), BSSID (broadcast), CHANNEL (type "specified",
  * one channel {band 1 for 2.4 GHz or 2 for 5 GHz, number}), MISC (no random
- * address); no IE TLV (as connac2, design section 9.3).  Answered with the
+ * address); no IE TLV (as connac2).  Answered with the
  * unified result; completion is the unified scan-done event.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/

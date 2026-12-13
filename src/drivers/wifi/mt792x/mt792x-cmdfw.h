@@ -247,8 +247,8 @@ int drv_mt792x_cmd_rts_threshold_build(enum mt792x_gen gen, uint32_t bytes,
  * A chip configuration text command (connac3 only: unified CHIP_CONFIG,
  * chip-configuration tag, {le16 id 0, type 0, response type 0, le16 data
  * size = strlen(text) + 1, 2 reserved, 320 data bytes holding text and its
- * NUL}).  Used for "KeepFullPwr 1" and the two thermal protection lines
- * (design connac3 §5.3).  Option 0x06 (no acknowledgement, as the
+ * NUL}).  Used for "KeepFullPwr 1" (the firmware's deep sleep off) and the
+ * two thermal protection lines.  Option 0x06 (no acknowledgement, as the
  * reference driver sends it) and answer kind NONE.  EINVAL for NULL, an
  * empty text or one of MT792X_CHIP_CONFIG_TEXT_MAX bytes or more;
  * connac2: ENOTSUP.

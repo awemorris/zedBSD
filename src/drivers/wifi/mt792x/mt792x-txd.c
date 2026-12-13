@@ -433,7 +433,6 @@ txd_queue_valid(
  *
  * It returns 0xffff to say the operation is not available yet.
  */
-
 uint16_t
 drv_mt792x_txd_legacy_rate_code(
 	enum mt792x_gen gen,

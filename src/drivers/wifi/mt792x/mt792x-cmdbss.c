@@ -2177,7 +2177,6 @@ edca_info_check(
  *
  * It returns 0 to say the operation is not available yet.
  */
-
 int
 drv_mt792x_cmd_sta_ba_needs_wtbl(
 	enum mt792x_gen gen)

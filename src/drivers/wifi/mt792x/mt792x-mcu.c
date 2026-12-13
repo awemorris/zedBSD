@@ -614,7 +614,6 @@ mcu_status_from_word(
  *
  * It returns MT792X_MCU_EVENT_ID_OTHER to say the operation is not available yet.
  */
-
 enum mt792x_mcu_event_id
 drv_mt792x_mcu_event_identify(
 	enum mt792x_gen gen,

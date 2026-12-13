@@ -1034,7 +1034,6 @@ cmdscan_count_bits(
  *
  * It returns ENOSYS to say the operation is not available yet.
  */
-
 int
 drv_mt792x_cmd_roc_grant_band_parse(
 	enum mt792x_gen gen,
@@ -1055,7 +1054,6 @@ drv_mt792x_cmd_roc_grant_band_parse(
  *
  * It returns ENOSYS to say the operation is not available yet.
  */
-
 int
 drv_mt792x_cmd_clc3_build(
 	enum mt792x_gen gen,

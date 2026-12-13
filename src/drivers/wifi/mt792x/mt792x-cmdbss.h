@@ -214,7 +214,9 @@ int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
  *
  * Connac3, access point record with enable = 1: BASIC, PHY, then (when
  * has_caps and state is ASSOC, as phy_modes says) HT, VHT and HE_V2, then
- * RA, STATE (the version-2 layout, rcpi in its place), MLD when state is
+ * RA, STATE (the version-2 layout: state, flags 0, and for a VHT record
+ * vht_opmode = width code | nss << 4, the stream count not less one as on
+ * connac2; it has no rcpi byte, so rcpi is unused), MLD when state is
  * not NONE (the peer address, primary and station index = wcid, one link
  * {wcid, bss_index}), HDR_TRANS (to-DS, receive header translation off).
  * Group record (group = 1, enable = 1): HDR_TRANS only (the reference
@@ -234,7 +236,10 @@ int drv_mt792x_cmd_sta_rec_build(enum mt792x_gen gen,
  * Connac3: add 1 installs and 0 removes (the opposite of connac2's wire
  * byte), the CCMP cipher number of connac3, tx_key and key_type 1 for a
  * pairwise key (wcid other than MT792X_WCID_GROUP), 0 for the group key,
- * peer_address, management protection 1, the 16 key bytes.
+ * peer_address, management protection 1, the 16 key bytes.  A removal
+ * (add 0) writes the same record fields (tx_key, key_type, peer_address,
+ * BSS and wcid, management protection) and leaves the cipher, key index,
+ * key length and key bytes 0.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_sta_key_tlv) and mt7925/mcu.h

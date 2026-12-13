@@ -981,7 +981,6 @@ cmdfw_caps_read_element(
  *
  * It returns ENOSYS to say the operation is not available yet.
  */
-
 int
 drv_mt792x_cmd_chip_config_build(
 	enum mt792x_gen gen,
@@ -1006,7 +1005,6 @@ drv_mt792x_cmd_chip_config_build(
  *
  * It returns ENOSYS to say the operation is not available yet.
  */
-
 int
 drv_mt792x_cmd_dbdc_build(
 	enum mt792x_gen gen,

@@ -72,6 +72,8 @@ drv_mt792x_remap_translate(
 	plan.remap_register = 0U;
 	plan.remap_value = 0U;
 	plan.remap_mask = 0U;
+	plan.second_register = 0U;
+	plan.second_value = 0U;
 
 	/* A low address is a BAR offset already, if its access fits the BAR. */
 	if (address < layout->direct_limit) {

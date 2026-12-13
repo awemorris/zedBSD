@@ -911,7 +911,6 @@ release_walk(
  *
  * It returns 0 to say the operation is not available yet.
  */
-
 int
 drv_mt792x_fwfile_clc3_table_applies(
 	const struct mt792x_clc_table *table,
@@ -928,7 +927,6 @@ drv_mt792x_fwfile_clc3_table_applies(
  *
  * It returns ENOSYS to say the operation is not available yet.
  */
-
 int
 drv_mt792x_fwfile_clc3_rule_next(
 	const uint8_t *bytes,

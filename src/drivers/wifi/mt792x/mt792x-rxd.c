@@ -423,7 +423,6 @@ rxd_group_fits(
  *
  * It returns 0 to say the operation is not available yet.
  */
-
 int
 drv_mt792x_rxd_deliverable_bands(
 	const struct mt792x_rxd_info *info,
