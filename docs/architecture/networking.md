@@ -392,6 +392,22 @@ as their bring-up is not finished.
   the association stage then widens the channel context, sets
   the link's QoS, EDCA and HT protection and the station's MIMO and
   A-MPDU limits, and adds the data queue.
+- **HE (AX211).**  The AX211 also registers HE capabilities, a limited
+  set (5 GHz at 40, 80 and 160 MHz, two streams, HE-MCS 0 to 11, LDPC,
+  STBC, a nominal packet padding of 16 us; no beamformee, no DCM, no
+  OFDMA options and no HT-control field; 2.4 GHz at 20 MHz), when the NVM
+  allows 802.11ax and the country answer's capability word does not
+  forbid it (bit 10 of the layout the driver decodes; a word that does
+  not apply forbids nothing).  The registration line ends with `he=1` or
+  `he=0`.  Only the unified AX211 image describes HE; the 8265 never
+  does.  When the access point's association response agrees an HE link,
+  the driver narrows it with the VHT rules (so HE160 needs the radio,
+  the access point and the regulatory domain to allow 160 MHz), logs
+  `link mode=HE`, and gives the association stage the access point's BSS
+  colour and whether the colour is disabled; the station's packet
+  extension is always 16 us.  An HT or VHT link carries none of these, so
+  its association commands are unchanged.  The firmware's rate lines name
+  `he` and its HE-MCS.
 - **Receive aggregation (AX211).**  When the access point asks for a
   receive block-ack session (window up to 64), the driver opens it in the
   firmware without waiting (the answer names the firmware's session number,
@@ -405,9 +421,9 @@ as their bring-up is not finished.
   closes every session before the keys and the station go.  A-MSDU inside
   a session is declined.
 - **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
-  data goes at HT or VHT rates with aggregation both ways, but HE is not
-  used.  The 8265 registers its capabilities and connects with HT and VHT
-  links (up to 80 MHz, narrowed to the regulatory width), but until its
+  data goes at HT, VHT or HE rates with aggregation both ways.  The 8265
+  registers its capabilities and connects with HT and VHT links (up to
+  80 MHz, narrowed to the regulatory width), but until its
   rate control exists every frame is still sent at the lowest basic rate of
   the band (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz), so its
   throughput is low.  On a QoS link the 8265 sends the QoS data of TID 0 on
