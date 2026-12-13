@@ -38,6 +38,7 @@ extern const struct lk_target_ops rv_lk_target_ops;
 extern const struct lk_target_ops i386_lk_target_ops;
 extern const struct lk_target_ops p32_lk_target_ops;
 extern const struct lk_target_ops p64_lk_target_ops;
+extern const struct lk_target_ops m68k_lk_target_ops;
 
 static void make_site(struct lk_ctx *ctx, struct lk_input_section *input, uint32_t index, int with_addresses, struct lk_reloc_site *site);
 static uint64_t site_symbol_value(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
@@ -75,7 +76,7 @@ lk_target_ops_for(
 		return &p64_lk_target_ops;
 
 	case ZC_ARCH_M68K:
-		return NULL;
+		return &m68k_lk_target_ops;
 	}
 
 	/* An architecture without a relocation part. */

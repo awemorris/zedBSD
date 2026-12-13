@@ -20,6 +20,7 @@
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
 #include "lib/zc.h"
+#include "lib/zc_target.h"
 #include "ir/ir.h"
 #include "cg/cg.h"
 #include "as/as.h"
@@ -637,6 +638,82 @@ call_aborts(
 	return 0;
 }
 
+/*
+ * Checks the layout of an IR function's own parameters: the types come from its
+ * parameter list and the features of the module decide where a floating point
+ * result comes back.
+ */
+static void
+test_layout_params(void)
+{
+	struct zc_arena arena;
+	struct zc_diag diag;
+	struct ir_module module;
+	struct m68k_call_layout layout;
+	struct ir_agg twelve;
+	struct ir_func *func;
+	uint32_t symbol;
+	FILE *stream;
+	/* int, char, double, a 12 byte struct: 4, 4, 8 and 12 byte slots one after the other end at 28; the char is at slot + 3. */
+	static const struct place expected[4] = {
+		{0, 4, 0}, {4, 4, 3}, {8, 8, 0}, {16, 12, 0}
+	};
+
+	make_agg(&twelve, 12, 2);
+	zc_arena_init(&arena, 0);
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test_m68k_abi", stream);
+	ir_module_init(&module, &zc_target_m68k, &diag);
+
+	/* A double result of a hard-float module is in fp0. */
+	symbol = ir_symbol_get(&module, "f", IR_SYM_FUNCTION);
+	func = ir_func_new(&module, symbol, IR_F64, NULL, 0);
+	ir_param_add(func, IR_I32, NULL);
+	ir_param_add(func, IR_I8, NULL);
+	ir_param_add(func, IR_F64, NULL);
+	ir_param_add(func, IR_BLK, &twelve);
+	module.features = 0;
+	m68k_layout_params(&module, func, &arena, &layout);
+	check_layout("params hard", &layout, 4, expected, 28);
+	check_return("params hard result", &layout.ret, 0, 1, 0);
+
+	/* The same function in a soft-float module returns the double in d0:d1. */
+	module.features = ZC_FEAT_SOFT_FLOAT;
+	m68k_layout_params(&module, func, &arena, &layout);
+	check_layout("params soft", &layout, 4, expected, 28);
+	check_return("params soft result", &layout.ret, 2, 0, 0);
+
+	/* A float result is one register in a soft-float module. */
+	symbol = ir_symbol_get(&module, "g", IR_SYM_FUNCTION);
+	func = ir_func_new(&module, symbol, IR_F32, NULL, 0);
+	m68k_layout_params(&module, func, &arena, &layout);
+	check_layout("no params", &layout, 0, NULL, 0);
+	check_return("float soft result", &layout.ret, 1, 0, 0);
+
+	/* A function with no parameters and a struct result by buffer has no argument at all: the address is in a0. */
+	symbol = ir_symbol_get(&module, "h", IR_SYM_FUNCTION);
+	func = ir_func_new(&module, symbol, IR_BLK, &twelve, 0);
+	m68k_layout_params(&module, func, &arena, &layout);
+	check_layout("hidden only", &layout, 0, NULL, 0);
+	check_return("hidden result", &layout.ret, 0, 0, 1);
+
+	/* The parameters do not move for a buffer result. */
+	symbol = ir_symbol_get(&module, "k", IR_SYM_FUNCTION);
+	func = ir_func_new(&module, symbol, IR_BLK, &twelve, 0);
+	ir_param_add(func, IR_I32, NULL);
+	ir_param_add(func, IR_I8, NULL);
+	ir_param_add(func, IR_F64, NULL);
+	ir_param_add(func, IR_BLK, &twelve);
+	m68k_layout_params(&module, func, &arena, &layout);
+	check_layout("hidden params", &layout, 4, expected, 28);
+	check_return("hidden params result", &layout.ret, 0, 0, 1);
+
+	ir_module_free(&module);
+	fclose(stream);
+	zc_arena_free(&arena);
+}
+
 /* Checks that the types and layouts the convention cannot place stop the program, and a valid call does not. */
 static void
 test_internal_errors(void)
@@ -674,6 +751,7 @@ main(void)
 	test_scalar_results();
 	test_aggregate_results();
 	test_variadic();
+	test_layout_params();
 	test_internal_errors();
 
 	/* Prints the summary line the test runner reads. */
