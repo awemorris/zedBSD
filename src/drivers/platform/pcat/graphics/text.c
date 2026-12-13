@@ -394,6 +394,14 @@ redraw_locked(
 
 /*
  * Moves every row up by one and clears the last row.
+ *
+ * Only the cells whose character or attribute changed are drawn: the screen
+ * shows the cells as they stood before the shift (every writer that leaves
+ * it otherwise, a graphics mode, a suspension, a quiet console, repaints the
+ * whole grid when it returns), so a cell equal to the one above it already
+ * shows the right pixels.  A cursor image never survives to this point (the
+ * writer erases it before a control character, and an ordinary character is
+ * drawn over it), but the cell the cursor stands on is drawn anyway.
  */
 static void
 scroll_locked(
@@ -402,25 +410,36 @@ scroll_locked(
 	unsigned row;
 	unsigned column;
 	uint16_t blank;
+	uint16_t value;
 
 	/* Keeps the attribute of the current cursor cell for the new row. */
 	blank = (uint16_t)((text_cells[text_cursor_row * text_columns] &
 	    0xff00U) | (uint16_t)' ');
 
-	/* Shifts the stored rows up by one. */
+	/* Shifts the stored rows up by one, drawing the cells that changed. */
 	for (row = 1; row < text_rows; row++) {
 		for (column = 0; column < text_columns; column++) {
-			text_cells[(row - 1U) * text_columns + column] =
-			    text_cells[row * text_columns + column];
+			value = text_cells[row * text_columns + column];
+			if (text_cells[(row - 1U) * text_columns + column] == value)
+				continue;
+			text_cells[(row - 1U) * text_columns + column] = value;
+			draw_cell_locked(row - 1U, column, 0);
 		}
 	}
 
-	/* Empties the last row. */
-	for (column = 0; column < text_columns; column++)
+	/* Empties the last row, drawing the cells that were not blank already. */
+	for (column = 0; column < text_columns; column++) {
+		if (text_cells[(text_rows - 1U) * text_columns + column] == blank)
+			continue;
 		text_cells[(text_rows - 1U) * text_columns + column] = blank;
+		draw_cell_locked(text_rows - 1U, column, 0);
+	}
 
-	/* Repaints the whole grid after the shift. */
-	redraw_locked();
+	/* The cell under the cursor is drawn without the cursor's image whatever it held. */
+	draw_cell_locked(text_cursor_row, text_cursor_column, 0);
+
+	/* Pushes the write-combined stores of the shift out to the display. */
+	kern_io_write_barrier();
 }
 
 /*
@@ -697,6 +716,10 @@ drv_pcat_text_putc(
 	/* Serializes the write with every other text operation. */
 	irq = spin_lock_irqsave(&text_lock);
 	putc_locked(character);
+
+	/* A finished line is pushed out of the write-combining buffers. */
+	if (character == '\n')
+		kern_io_write_barrier();
 	spin_unlock_irqrestore(&text_lock, irq);
 }
 
@@ -729,6 +752,7 @@ drv_pcat_text_write(
 			    (uint16_t)(*utf8 & 0xff));
 			draw_cell_locked(row, index, 0);
 		}
+		kern_io_write_barrier();
 	}
 	spin_unlock_irqrestore(&text_lock, irq);
 }
@@ -841,6 +865,7 @@ drv_pcat_text_update_cursor(
 	draw_cell_locked(text_cursor_row, text_cursor_column,
 			 text_cursor_visible);
 	vga_cursor_locked();
+	kern_io_write_barrier();
 	spin_unlock_irqrestore(&text_lock, irq);
 }
 
@@ -883,6 +908,7 @@ drv_pcat_text_resume(
 		draw_cell_locked(text_cursor_row, text_cursor_column,
 				 text_cursor_visible);
 		vga_cursor_locked();
+		kern_io_write_barrier();
 	}
 	spin_unlock_irqrestore(&text_lock, irq);
 }
@@ -907,8 +933,8 @@ drv_pcat_text_progress(
 		drv_pcat_splash_stop();
 	}
 
-	/* The next frame, only over the splash (a console that is shown has none). */
-	if (text_hidden && !text_splash_ended)
+	/* The next frame, only over the splash (a console that is shown has none) and while the surface can be drawn to. */
+	if (text_hidden && !text_splash_ended && text_ready)
 		drv_pcat_splash_step();
 
 	/* Lets the other console writers draw again. */
@@ -953,6 +979,7 @@ drv_pcat_text_reveal(
 		redraw_locked();
 		draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
 		vga_cursor_locked();
+		kern_io_write_barrier();
 	}
 
 	/* Lets the other console writers draw again. */
@@ -1027,6 +1054,9 @@ drv_pcat_text_reveal_fatal(
 	redraw_locked();
 	draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
 	vga_cursor_locked();
+
+	/* The write-combined stores reach the display before the stop goes on. */
+	kern_io_write_barrier();
 
 	/* Gives the lock back when it was taken. */
 	if (locked)
@@ -1148,7 +1178,8 @@ text_splash_ticker(
 		going = 0;
 		if (text_hidden && !text_splash_ended) {
 			going = 1;
-			drv_pcat_splash_step();
+			if (text_ready)
+				drv_pcat_splash_step();
 		}
 
 		/* Lets the other console writers draw again. */
