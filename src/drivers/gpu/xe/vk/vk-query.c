@@ -6,7 +6,7 @@
  */
 
 /*
- * Occlusion and timestamp query pools (see vk-query.h).
+ * Occlusion, timestamp and result status query pools (see vk-query.h).
  *
  * A pool is a session object of its queries' counters: query q has the
  * pixel pipe's depth count at its begin at byte 16 q and at its end at
@@ -20,7 +20,10 @@
  * reads the counters on the CPU; vkCmdCopyQueryPoolResults runs what the
  * batch holds, then copies the results into the buffer on the CPU.  The
  * counters' object is cached and coherent, so the CPU reads what the GPU
- * wrote without a flush.  XXX: pipeline statistics pools are refused.
+ * wrote without a flush.  A result status pool of a device with video
+ * decode has the same layout: the status of a query is written on the CPU
+ * as the end's word (the begin's stays zero), then the availability, and a
+ * reset clears both on the CPU.  XXX: pipeline statistics pools are refused.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_query.c
  * (emit_ps_depth_count(), emit_query_pc_availability(), the timestamp
@@ -46,9 +49,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* VK_QUERY_TYPE_OCCLUSION and VK_QUERY_TYPE_TIMESTAMP. */
+/* VK_QUERY_TYPE_OCCLUSION, VK_QUERY_TYPE_TIMESTAMP and VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR. */
 #define XE_VK_QUERY_TYPE_OCCLUSION	0U
 #define XE_VK_QUERY_TYPE_TIMESTAMP	2U
+#define XE_VK_QUERY_TYPE_RESULT_STATUS	1000023000U
 
 /* The result flags vkGetQueryPoolResults and vkCmdCopyQueryPoolResults take: 64-bit words, with availability, partial. */
 #define XE_VK_QUERY_RESULT_64		1U
@@ -68,7 +72,7 @@
 #define XE_VK_QUERY_BYTES		24U
 
 /*
- * One occlusion or timestamp query pool.
+ * One occlusion, timestamp or result status query pool.
  *
  * The object table owns it from vkCreateQueryPool to vkDestroyQueryPool.
  */
@@ -79,6 +83,7 @@ struct xe_gfx_query_pool {
 	uint32_t type;
 };
 
+static void xe_query_status_reset(struct xe_gfx_query_pool *pool, uint32_t first, uint32_t count);
 static int xe_query_check_kind(const struct xe_gfx_query_pool *pool, const struct xe_gfx_op *op);
 static void xe_query_emit(struct xe_gfx_batch *batch, uint32_t flags, uint64_t address, uint64_t data);
 static void xe_query_reply_zeros(struct i915_wire_writer *reply, const uint8_t *zeros, uint64_t bytes);
@@ -88,8 +93,9 @@ static void xe_query_reply_zeros(struct i915_wire_writer *reply, const uint8_t *
  * [flags][queryType][queryCount][pipelineStatistics][pAllocator][present]
  * [wire_id] -> [result]{[present][identity]}.
  *
- * Only an occlusion or a timestamp pool of 1 to XE_VK_QUERY_MAX queries is
- * made; any other is answered with a failed result.
+ * Only an occlusion or a timestamp pool, or a result status pool of a device
+ * with video decode, of 1 to XE_VK_QUERY_MAX queries is made; any other is
+ * answered with a failed result.
  */
 int
 drv_xe_gfx_query_pool_create(
@@ -103,6 +109,7 @@ drv_xe_gfx_query_pool_create(
 	uint64_t bytes;
 	uint32_t type;
 	uint32_t count;
+	int supported;
 	int error;
 
 	/* Decodes the type, the count and the identity; a chained structure is read past. */
@@ -125,9 +132,14 @@ drv_xe_gfx_query_pool_create(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* Refuses a pool of another type, and one of no or too many queries. */
+	/* Refuses a pool of another type (a result status pool without video decode too), and one of no or too many queries. */
 	error = 0;
-	if (type != XE_VK_QUERY_TYPE_OCCLUSION && type != XE_VK_QUERY_TYPE_TIMESTAMP) {
+	supported = 0;
+	if (type == XE_VK_QUERY_TYPE_OCCLUSION || type == XE_VK_QUERY_TYPE_TIMESTAMP)
+		supported = 1;
+	if (type == XE_VK_QUERY_TYPE_RESULT_STATUS && session->vk->video != 0)
+		supported = 1;
+	if (supported == 0) {
 		error = ENOTSUP;
 	} else if (count == 0U || count > XE_VK_QUERY_MAX) {
 		error = ENOTSUP;
@@ -366,6 +378,20 @@ drv_xe_gfx_query_execute(
 	if (op->u.query.first > pool->count || op->u.query.count > pool->count - op->u.query.first)
 		return EINVAL;
 
+	/*
+	 * A result status pool is reset on the CPU, in the order of the
+	 * operations; its begin, end and timestamp write break the API's
+	 * rules (the submission is lost).
+	 */
+	if (pool->type == XE_VK_QUERY_TYPE_RESULT_STATUS) {
+		if (op->kind != XE_GFX_OP_QUERY_RESET) {
+			kern_logf("xe: vk: result status query begun, ended or timestamped\n");
+			return EIO;
+		}
+		xe_query_status_reset(pool, op->u.query.first, op->u.query.count);
+		return 0;
+	}
+
 	/* Refuses a timestamp into an occlusion pool, and a begin or an end into a timestamp pool. */
 	error = xe_query_check_kind(pool, op);
 	if (error != 0)
@@ -518,6 +544,101 @@ drv_xe_gfx_query_copy(
 
 	/* Succeeded: the records are in the buffer. */
 	return 0;
+}
+
+/*
+ * Finds a result status pool by its identity: 0 and the pool, EINVAL for a
+ * pool of another type, ENOENT for none.  The pool is NULL unless 0 is
+ * returned.
+ */
+int
+drv_xe_gfx_query_status_pool(
+	struct xe_vk_session *session,
+	uint64_t pool,
+	struct xe_gfx_query_pool **out)
+{
+	struct xe_gfx_query_pool *found;
+
+	/* The pool of that identity. */
+	*out = NULL;
+	found = drv_xe_vk_object_lookup(session, XE_VK_OBJ_QUERY_POOL, pool);
+	if (found == NULL)
+		return ENOENT;
+
+	/* Only a result status pool is one. */
+	if (found->type != XE_VK_QUERY_TYPE_RESULT_STATUS)
+		return EINVAL;
+
+	/* Succeeded: the result status pool. */
+	*out = found;
+	return 0;
+}
+
+/*
+ * Tells whether a range of queries lies within the pool: 0 when it does,
+ * EINVAL when it runs past the pool.
+ */
+int
+drv_xe_gfx_query_in_range(
+	const struct xe_gfx_query_pool *pool,
+	uint32_t first,
+	uint32_t count)
+{
+	/* A pool that went has no range. */
+	if (pool == NULL)
+		return EINVAL;
+
+	/* The range must lie within the pool's queries. */
+	if (first > pool->count || count > pool->count - first)
+		return EINVAL;
+
+	/* Succeeded: the range is the pool's. */
+	return 0;
+}
+
+/*
+ * Ends a result status query with its status (VkQueryResultStatusKHR): the
+ * status, then the availability, written on the CPU.  The caller has found
+ * the pool (drv_xe_gfx_query_status_pool); a query past it is ignored.
+ */
+void
+drv_xe_gfx_query_status_end(
+	struct xe_gfx_query_pool *pool,
+	uint32_t query,
+	int32_t status)
+{
+	uint64_t *counters;
+
+	/* Only a query of a result status pool has a status. */
+	if (pool == NULL || pool->type != XE_VK_QUERY_TYPE_RESULT_STATUS || query >= pool->count)
+		return;
+
+	/* The begin's word is zero and the end's the status, so their difference is the status. */
+	counters = pool->object->address;
+	counters[2U * query] = 0U;
+	counters[2U * query + 1U] = (uint64_t)(int64_t)status;
+
+	/* Available from now. */
+	counters[2U * pool->count + query] = 1U;
+}
+
+/* Makes a range of a result status pool's queries unavailable with no status, on the CPU. */
+static void
+xe_query_status_reset(
+	struct xe_gfx_query_pool *pool,
+	uint32_t first,
+	uint32_t count)
+{
+	uint64_t *counters;
+	uint32_t query;
+
+	/* Each query of the range: its two words and its availability. */
+	counters = pool->object->address;
+	for (query = first; query < first + count; query++) {
+		counters[2U * query] = 0U;
+		counters[2U * query + 1U] = 0U;
+		counters[2U * pool->count + query] = 0U;
+	}
 }
 
 /*

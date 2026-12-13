@@ -158,7 +158,8 @@ drv_xe_gfx_view_lookup(
 /*
  * Tells whether a recorded operation names an object: a buffer, an image,
  * a descriptor set, a pipeline, a render pass, a framebuffer or a query
- * pool it was recorded with.  Returns 1 when it does, 0 otherwise.
+ * pool it was recorded with.  Returns 1 when it does, 0 otherwise (a video
+ * operation names its own record alone).
  */
 int
 drv_xe_gfx_op_names(
@@ -248,6 +249,17 @@ drv_xe_gfx_op_names(
 	case XE_GFX_OP_UPDATE_BUFFER:
 		if (op->u.fill.buffer == object)
 			return 1;
+		break;
+	case XE_GFX_OP_VIDEO_BEGIN:
+	case XE_GFX_OP_VIDEO_CONTROL:
+	case XE_GFX_OP_VIDEO_DECODE:
+	case XE_GFX_OP_VIDEO_END:
+		/*
+		 * A video operation's record holds the identities of its session,
+		 * parameters, buffer and pictures, not pointers; they are looked
+		 * up when the submission runs, so a destroyed object is simply
+		 * not found then and nothing is left to let go of.
+		 */
 		break;
 	default:
 		/* The other operations name no object. */
