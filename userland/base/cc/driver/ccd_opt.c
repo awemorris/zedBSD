@@ -161,9 +161,9 @@ static const char *const arm64_cpus[] = {
 /*
  * The CPU names a riscv64 -mcpu= value may be.
  *
- * Values referenced: the SiFive U54, U74 and P550 core documentation and
- * the SpacemiT X60 core (the StarFive JH7110 of the VisionFive 2 has U74
- * cores), all of which implement RV64GC; "generic-rv64" is an unnamed
+ * Values referenced: the SiFive U-series 54 and 74 and the P550 core
+ * documentation and the SpacemiT X60 core (the StarFive JH7110 of the
+ * VisionFive 2 has SiFive U-series 74 cores), all of which implement RV64GC; "generic-rv64" is an unnamed
  * RV64GC CPU.  The code the back end makes is RV64G (IMAFD).
  */
 static const char *const riscv64_cpus[] = {

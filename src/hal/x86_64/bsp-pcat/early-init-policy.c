@@ -21,7 +21,8 @@
 #define IOAPIC_MAX_REDIRECTIONS 120U
 
 /*
- * Classifies whether one CPU can use the required legacy xAPIC mode.
+ * Classifies whether one CPU runs a local APIC mode the kernel can drive:
+ * the xAPIC register page, or the x2APIC register interface of MSRs.
  */
 enum amd64_apic_policy_result
 amd64_apic_policy_evaluate(
@@ -44,23 +45,50 @@ amd64_apic_policy_evaluate(
 	if ((input->cpuid1_edx & CPUID_APIC) == 0)
 		return AMD64_APIC_POLICY_NO_CPUID_APIC;
 
-	/* Rejects firmware which locked legacy xAPIC access off. */
+	/* Classifies the enable and x2APIC bits as an architectural pair. */
+	mode = input->apic_base & (APIC_BASE_ENABLE | APIC_BASE_X2APIC);
+
+	/*
+	 * Accepts x2APIC whether or not firmware locked legacy xAPIC access
+	 * off: the registers are MSRs, so neither the MADT base nor the lock
+	 * applies, and the identifier is the 32-bit x2APIC one.
+	 */
+	if (mode == (APIC_BASE_ENABLE | APIC_BASE_X2APIC)) {
+		/* Distinguishes valid x2APIC from inconsistent enumeration. */
+		if ((input->cpuid1_ecx & CPUID_X2APIC) == 0)
+			return AMD64_APIC_POLICY_X2APIC_UNSUPPORTED;
+
+		/* Requires the x2APIC identifier the caller read from its MSR. */
+		if (!input->x2apic_id_valid)
+			return AMD64_APIC_POLICY_INVALID_MODE;
+
+		/* Publishes the 32-bit identifier and bounds it to what the I/O APIC and MSI can address. */
+		*apic_id = input->x2apic_id;
+		if (input->x2apic_id > 255U)
+			return AMD64_APIC_POLICY_ID_RANGE;
+
+		/* Applies a caller-supplied expected identifier when present. */
+		if (input->expected_apic_id != AMD64_APIC_EXPECT_ANY) {
+			if (input->expected_apic_id > 255U)
+				return AMD64_APIC_POLICY_ID_RANGE;
+			if (input->x2apic_id != input->expected_apic_id)
+				return AMD64_APIC_POLICY_ID_MISMATCH;
+		}
+
+		/* Accepts an enabled x2APIC configuration. */
+		return AMD64_APIC_POLICY_X2APIC;
+	}
+
+	/* Rejects a locked legacy xAPIC on a CPU that is not in x2APIC mode. */
 	if (input->lock_status_valid &&
 	    (input->xapic_disable_status & 1U) != 0)
 		return AMD64_APIC_POLICY_LEGACY_LOCKED;
 
-	/* Classifies the enable and x2APIC bits as an architectural pair. */
-	mode = input->apic_base & (APIC_BASE_ENABLE | APIC_BASE_X2APIC);
+	/* Rejects a disabled APIC and the reserved extended-only pair. */
 	if (mode == 0)
 		return AMD64_APIC_POLICY_DISABLED;
 	if (mode == APIC_BASE_X2APIC)
 		return AMD64_APIC_POLICY_INVALID_MODE;
-	if (mode == (APIC_BASE_ENABLE | APIC_BASE_X2APIC)) {
-		/* Distinguishes valid x2APIC from inconsistent enumeration. */
-		if ((input->cpuid1_ecx & CPUID_X2APIC) != 0)
-			return AMD64_APIC_POLICY_X2APIC;
-		return AMD64_APIC_POLICY_X2APIC_UNSUPPORTED;
-	}
 
 	/* Requires an aligned MADT local-APIC address. */
 	if (input->madt_base == 0 || (input->madt_base & 0xfffU) != 0)
@@ -87,7 +115,7 @@ amd64_apic_policy_evaluate(
 }
 
 /*
- * Returns a stable diagnostic name for an xAPIC policy result.
+ * Returns a stable diagnostic name for a local APIC policy result.
  */
 const char *
 amd64_apic_policy_result_name(
@@ -117,9 +145,54 @@ amd64_apic_policy_result_name(
 		return "apic-id-over-255";
 	case AMD64_APIC_POLICY_ID_MISMATCH:
 		return "apic-id-mismatch";
+	case AMD64_APIC_POLICY_MODE_MISMATCH:
+		return "apic-mode-mismatch";
 	default:
 		return "unknown";
 	}
+}
+
+/*
+ * Tells whether a policy result is a mode the kernel drives.
+ */
+bool
+amd64_apic_policy_accepted(
+	enum amd64_apic_policy_result result)
+{
+	/* Accepts the xAPIC and the x2APIC classifications only. */
+	return result == AMD64_APIC_POLICY_OK ||
+	    result == AMD64_APIC_POLICY_X2APIC;
+}
+
+/*
+ * Maps a local APIC register offset of the xAPIC page to its x2APIC MSR.
+ *
+ * Value referenced: Intel SDM Vol. 3A, Extended XAPIC (x2APIC), x2APIC
+ * register address space: MSR 0x800 plus the memory-mapped offset shifted
+ * right by four.
+ */
+uint32_t
+amd64_x2apic_msr(
+	unsigned offset)
+{
+	/* Returns the MSR in the architectural x2APIC range. */
+	return 0x800U + (offset >> 4);
+}
+
+/*
+ * Builds the 64-bit x2APIC interrupt command: destination in the upper
+ * half, command in the lower half.
+ *
+ * Value referenced: Intel SDM Vol. 3A, Extended XAPIC (x2APIC), interrupt
+ * command register: one 64-bit MSR with the destination in bits 63:32.
+ */
+uint64_t
+amd64_x2apic_icr(
+	uint32_t destination,
+	uint32_t low)
+{
+	/* Joins the two halves of the command. */
+	return ((uint64_t)destination << 32) | low;
 }
 
 /*
