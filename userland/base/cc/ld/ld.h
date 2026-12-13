@@ -112,6 +112,7 @@ struct lk_options {
 	int symbolic_functions;		/* -Bsymbolic-functions: a shared object's functions bind to themselves */
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
 	int no_relax;			/* --no-relax: keep every GOT load */
+	const struct lk_target_ops *ops;	/* a relocation part to use in place of the target's own (the tests' target without one), or NULL */
 };
 
 
@@ -452,6 +453,11 @@ uint32_t lk_tls_ld_slots(struct lk_ctx *ctx);
 int lk_has_plt_entry(const struct lk_symbol *symbol);
 
 /*
+ * The size of one GOT slot: the target's pointer size.
+ */
+uint64_t lk_got_slot_size(const struct lk_ctx *ctx);
+
+/*
  * After layout.
  */
 uint64_t lk_got_slot_address(const struct lk_ctx *ctx, uint32_t index);
@@ -664,7 +670,7 @@ struct lk_reloc_site *lk_reloc_site_at(struct lk_ctx *ctx, struct lk_input_secti
 uint32_t lk_input_elf_flags(const struct lk_input_section *section);
 
 /*
- * Sizes .got (8 bytes per reserved slot) and .plt (one entry size per
+ * Sizes .got (a pointer's size per reserved slot) and .plt (one entry size per
  * entry), for every kind of output.
  */
 void lk_got_prepare(struct lk_ctx *ctx);
