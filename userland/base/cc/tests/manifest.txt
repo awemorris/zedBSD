@@ -354,6 +354,7 @@ tests/unit/test_ld_dyn_wide.c
 tests/unit/test_ld_i386.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_m68k.c
+tests/unit/test_ld_p32.c
 tests/unit/test_ld_p64.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c

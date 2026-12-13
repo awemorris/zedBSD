@@ -192,7 +192,8 @@ static const struct drv_gpu_display_ops i915_bootfb_ops = {
 	NULL,
 	NULL,
 	NULL,
-	i915_bootfb_edid
+	i915_bootfb_edid,
+	NULL
 };
 
 static int i915_bootfb_view(struct i915_device *device, struct i915_bootfb *bootfb);

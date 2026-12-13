@@ -161,7 +161,7 @@ Three independent display paths exist within the kernel and driver tiers, ensuri
 The kernel enforces clean, flicker-free handover rules:
 1. Loading a GPU driver and publishing `/dev/gpu0` does not disturb `/dev/console` or overwrite the firmware's visual state. The boot splash or console text remains intact on screen.
 2. The GPU driver claims scanout display pipes only when a client (the Keiland compositor) issues an explicit display lease.
-3. Upon the very first successful page flip or commit (`GPU_PRESENT`, `GPU_DISPLAY_PRESENT`, `GPU_DISPLAY_PRESENT_SYNC`, or `GPU_DISPLAY_COMMIT`), the kernel notifies the text console driver to permanently retire its use of the physical display. From that point forward, console log messages are routed exclusively to memory ring buffers and serial debug ports, ensuring the compositor retains exclusive, tearing-free display control.
+3. Upon the very first successful page flip or commit (`GPU_PRESENT`, or `GPU_DISPLAY_PRESENT`, `GPU_DISPLAY_PRESENT_SYNC`, `GPU_DISPLAY_COMMIT` under a lease), the kernel notifies the text console driver to retire its use of the physical display. From that point forward, console log messages are routed exclusively to memory ring buffers and serial debug ports, ensuring the compositor retains exclusive, tearing-free display control. The kernel counts the display leases of the whole system; when none is left for two seconds and the display driver confirms it shows the boot framebuffer again as it was, the console draws on it again (`kern_text_restart()`), and `KERN_SYSTEM_SHOW_CONSOLE` asks for that at once. A driver without the confirming operation leaves the console off the display.
 
 ---
 
