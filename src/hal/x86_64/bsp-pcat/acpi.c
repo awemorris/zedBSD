@@ -88,6 +88,7 @@ static uint64_t discovered_rsdp_physical;
  * structure).
  */
 #define DMAR_STRUCTURES_OFFSET	48U
+#define DMAR_FLAGS_OFFSET	37U
 #define DMAR_TYPE_DRHD		0U
 #define DMAR_DRHD_BASE_OFFSET	8U
 #define DMAR_DRHD_LENGTH_MIN	16U
@@ -917,6 +918,7 @@ discover_dmar(
 	size_t remaining;
 	uint16_t length;
 	uint16_t type;
+	unsigned flags;
 
 	/* The optional table. */
 	dmar = find_sdt(
@@ -928,6 +930,12 @@ discover_dmar(
 		hal_puts("A64 ACPI DMAR NONE\n");
 		return;
 	}
+
+	/*
+	 * The table's flags byte (interrupt remapping, x2APIC opt-out, DMA
+	 * control opt-in), which follows the host address width byte.
+	 */
+	flags = ((const uint8_t *)dmar)[DMAR_FLAGS_OFFSET];
 
 	/* Each remapping structure, as long as a whole header remains. */
 	entry = (const uint8_t *)dmar + DMAR_STRUCTURES_OFFSET;
@@ -956,7 +964,7 @@ discover_dmar(
 	}
 
 	/* Tells how many units were found. */
-	hal_printf("A64 ACPI DMAR READY units=%u known=%u\n", discovered_dmar_total, discovered_dmar_count);
+	hal_printf("A64 ACPI DMAR READY units=%u known=%u flags=%02X\n", discovered_dmar_total, discovered_dmar_count, flags);
 }
 
 /* Adds one unique xAPIC-width processor identifier. */

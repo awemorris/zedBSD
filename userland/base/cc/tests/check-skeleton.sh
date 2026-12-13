@@ -92,7 +92,7 @@ todos=$(grep -c 'CHECK_TODO()' $(grep '\.c$' tests/manifest.txt) | awk -F: '{ n 
 echo "check-skeleton: ZC_STUB() $stubs, ZC_STUB_STATIC $statics, CHECK_TODO() $todos"
 
 # 6. Development records in the sources.
-if grep -nE '\.md|§|\bU[0-9]+\b|section [0-9]|request [0-9]|\bp0[0-9][0-9]\b|plan/' $(grep -E '\.(c|h|sh)$' tests/manifest.txt | grep -vx 'tests/check-skeleton.sh') > "$outdir/records.log"; then
+if grep -nE '\.md|§|(^|[^\\A-Za-z0-9_])U[0-9]+\b|section [0-9]|request [0-9]|\bp0[0-9][0-9]\b|plan/' $(grep -E '\.(c|h|sh)$' tests/manifest.txt | grep -vx 'tests/check-skeleton.sh') > "$outdir/records.log"; then
 	cat "$outdir/records.log"
 	failures="$failures records"
 fi

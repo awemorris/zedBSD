@@ -8,7 +8,9 @@
  */
 
 /*
- * The amd64 xAPIC controller, periodic timer, and CPU notification path.
+ * The amd64 local APIC controller, periodic timer, and CPU notification
+ * path.  The registers are the xAPIC's memory-mapped page or the x2APIC's
+ * model-specific registers, whichever mode firmware left the processors in.
  */
 
 #include <hal/hal.h>
@@ -84,6 +86,20 @@
 #define MSR_IA32_XAPIC_DISABLE_STATUS 0x0bdU
 #define MSR_IA32_TSC_DEADLINE         0x6e0U
 
+/* The x2APIC's identifier and interrupt command registers, as model-specific registers. */
+#define MSR_X2APIC_ID                 0x802U
+#define MSR_X2APIC_ICR                0x830U
+
+/* The enable and x2APIC bits of the APIC base register. */
+#define APIC_BASE_ENABLE              (1ULL << 11)
+#define APIC_BASE_X2APIC              (1ULL << 10)
+
+/* CPUID leaf 1's ECX: the processor has the x2APIC mode. */
+#define CPUID_X2APIC                  (1U << 21)
+
+/* An interrupt command sent to every other CPU as a non-maskable interrupt. */
+#define ICR_PANIC_NMI_ALL_OTHERS      0x000c0400U
+
 /* CPUID leaf 1's ECX: the local APIC timer has the TSC-deadline mode. */
 #define CPUID_TSC_DEADLINE            (1U << 24)
 
@@ -107,6 +123,16 @@
 
 static volatile uint32_t *lapic;
 static uint32_t lapic_physical_address;
+
+/*
+ * Whether the local APICs are driven through their MSRs (x2APIC) instead of
+ * the memory-mapped page.  The BSP sets it once, before it starts any other
+ * CPU, and no CPU changes it afterwards.
+ */
+static bool lapic_x2apic;
+
+/* Whether the BSP has initialized the local APIC; the page need not be mapped in x2APIC mode. */
+static bool lapic_ready;
 
 /* The local APIC timer's count of the fastest tick's period; 0 before the calibration. */
 static uint32_t timer_base;
@@ -153,6 +179,9 @@ static int tsc_wait_window(uint64_t window_ticks, unsigned *polls, const char **
 static int pit_wait_level(struct amd64_pit_poll *poll, int expected_high, uint8_t *last_port61);
 static int pit_wait_10ms(uint8_t *last_port61, unsigned *polls, const char **stage, int measure_tsc, uint64_t *tsc_start, uint64_t *tsc_end, uint32_t *lapic_start, uint32_t *lapic_end);
 static int send_icr(uint32_t apic_id, uint32_t low);
+static void write_msr_ordered(uint32_t msr, uint64_t value);
+static void fence_before_ipi(void);
+static void enter_x2apic_if_possible(void);
 static uint32_t quiet_entry(unsigned offset);
 static void restore_entry(unsigned offset, uint32_t value);
 static bool entry_quietable(uint32_t value);
@@ -175,13 +204,21 @@ prekern_amd64_lapic_init(
 	if (acpi == NULL)
 		return HAL_ERR_INVALID;
 
-	/* Validates the CPU's xAPIC mode and MADT base. */
+#ifdef CONFIG_X86_64_LAPIC_FORCE_X2APIC
+	/* Test configuration: moves an xAPIC-mode BSP into x2APIC mode. */
+	enter_x2apic_if_possible();
+#endif
+
+	/* Validates the CPU's xAPIC or x2APIC mode and the MADT base. */
 	policy = preflight_cpu(
 		AMD64_APIC_EXPECT_ANY,
 		acpi->lapic_address,
 		&apic_id);
-	if (policy != AMD64_APIC_POLICY_OK)
+	if (!amd64_apic_policy_accepted(policy))
 		return HAL_ERR_UNSUPPORTED;
+
+	/* Selects the register interface before any register is touched. */
+	lapic_x2apic = (policy == AMD64_APIC_POLICY_X2APIC);
 
 	/* Requires the running BSP APIC identifier in the MADT CPU set. */
 	present = acpi_has_apic_id(acpi, apic_id);
@@ -192,18 +229,22 @@ prekern_amd64_lapic_init(
 		return HAL_ERR_UNSUPPORTED;
 	}
 
-	/* Maps the uncached local APIC MMIO page. */
-	error = amd64_device_map(acpi->lapic_address, 4096, &mmio);
-	if (error != HAL_OK) {
-		hal_puts("A64 LAPIC MAP FAIL\n");
-		return HAL_ERR_UNSUPPORTED;
+	/* Maps the uncached local APIC MMIO page; x2APIC has no page to map. */
+	if (!lapic_x2apic) {
+		error = amd64_device_map(acpi->lapic_address, 4096, &mmio);
+		if (error != HAL_OK) {
+			hal_puts("A64 LAPIC MAP FAIL\n");
+			return HAL_ERR_UNSUPPORTED;
+		}
+
+		/* Publishes the persistent MMIO mapping. */
+		lapic = mmio;
 	}
 
-	/* Publishes the persistent MMIO mapping and physical base. */
-	lapic = mmio;
+	/* Publishes the physical base. */
 	lapic_physical_address = acpi->lapic_address;
 
-	/* Verifies the volatile MMIO identity against CPUID. */
+	/* Verifies the register-read identity against CPUID. */
 	mmio_id = amd64_lapic_id();
 	if (mmio_id != apic_id) {
 		mmio_id = amd64_lapic_id();
@@ -215,11 +256,13 @@ prekern_amd64_lapic_init(
 	}
 
 	/* Enables local APIC service and error vectors. */
+	lapic_ready = true;
 	init_registers();
 	hal_printf(
-		"A64 LAPIC READY id=%u base=%08X\n",
+		"A64 LAPIC READY id=%u base=%08X mode=%s\n",
 		apic_id,
-		lapic_physical_address);
+		lapic_physical_address,
+		lapic_x2apic ? "x2apic" : "xapic");
 
 	/* Reports successful BSP local APIC initialization. */
 	return HAL_OK;
@@ -242,23 +285,33 @@ amd64_lapic_init_secondary(
 		return HAL_ERR_INVALID;
 	*failure_reason = AMD64_APIC_POLICY_OK;
 
-	/* Requires the BSP to have published the shared mapping. */
-	if (lapic == NULL) {
+	/* Requires the BSP to have published its mode and, for xAPIC, the shared mapping. */
+	if (!lapic_ready) {
 		*failure_reason = AMD64_APIC_POLICY_INVALID_MODE;
 		return HAL_ERR_STATE;
 	}
 
-	/* Validates this CPU's xAPIC mode, base, and expected identity. */
+	/* Brings an xAPIC-mode CPU into the x2APIC mode the BSP runs in. */
+	if (lapic_x2apic)
+		enter_x2apic_if_possible();
+
+	/* Validates this CPU's mode, base, and expected identity. */
 	policy = preflight_cpu(
 		expected_apic_id,
 		lapic_physical_address,
 		&actual_apic_id);
-	if (policy != AMD64_APIC_POLICY_OK) {
+	if (!amd64_apic_policy_accepted(policy)) {
 		*failure_reason = (unsigned)policy;
 		return HAL_ERR_UNSUPPORTED;
 	}
 
-	/* Verifies the volatile MMIO identity against CPU preflight. */
+	/* Requires the same register interface as the BSP, which is never changed down. */
+	if ((policy == AMD64_APIC_POLICY_X2APIC) != lapic_x2apic) {
+		*failure_reason = AMD64_APIC_POLICY_MODE_MISMATCH;
+		return HAL_ERR_UNSUPPORTED;
+	}
+
+	/* Verifies the register-read identity against CPU preflight. */
 	mmio_id = amd64_lapic_id();
 	if (mmio_id != actual_apic_id) {
 		mmio_id = amd64_lapic_id();
@@ -278,7 +331,7 @@ amd64_lapic_init_secondary(
 }
 
 /*
- * Reads the current CPU's xAPIC identifier.
+ * Reads the current CPU's local APIC identifier.
  */
 uint32_t
 amd64_lapic_id(
@@ -288,6 +341,10 @@ amd64_lapic_id(
 
 	/* Samples the volatile local APIC identifier register. */
 	value = read_reg(LAPIC_ID);
+
+	/* Returns the whole 32-bit identifier of the x2APIC register. */
+	if (lapic_x2apic)
+		return value;
 
 	/* Returns its eight-bit xAPIC destination field. */
 	return value >> 24;
@@ -340,7 +397,8 @@ amd64_lapic_timer_start(
 	 * Arms the first deadline at the next multiple of the period.  The
 	 * LVT write is fenced (write_reg) before the deadline MSR write, so
 	 * the deadline is not written while the timer is still in another mode,
-	 * where the write would be ignored.
+	 * where the write would be ignored.  In x2APIC mode the LVT entry is
+	 * itself an MSR write, which the deadline write follows in order.
 	 */
 	if (deadline) {
 		write_reg(LAPIC_LVT_TIMER, LAPIC_TSC_DEADLINE | INT_IRQ_BASE);
@@ -632,8 +690,17 @@ amd64_lapic_panic_all(
 {
 	/* Waits best-effort for an earlier ICR before broadcasting the NMI. */
 	(void)wait_icr();
-	write_reg(LAPIC_ICR_HIGH, 0);
-	write_reg(LAPIC_ICR_LOW, 0x000c0400U);
+
+	/* Broadcasts to every other CPU: one 64-bit write in x2APIC mode, two 32-bit writes in xAPIC mode. */
+	if (lapic_x2apic) {
+		fence_before_ipi();
+		write_msr_ordered(
+			MSR_X2APIC_ICR,
+			amd64_x2apic_icr(0, ICR_PANIC_NMI_ALL_OTHERS));
+	} else {
+		write_reg(LAPIC_ICR_HIGH, 0);
+		write_reg(LAPIC_ICR_LOW, ICR_PANIC_NMI_ALL_OTHERS);
+	}
 	(void)hal_irq_disable();
 
 	/* Halts the panic-broadcasting CPU permanently. */
@@ -648,6 +715,10 @@ read_reg(
 {
 	uint32_t value;
 
+	/* Samples the selected model-specific register in x2APIC mode. */
+	if (lapic_x2apic)
+		return (uint32_t)asm_read_msr(amd64_x2apic_msr(offset));
+
 	/* Samples the selected volatile MMIO register. */
 	value = lapic[offset / 4U];
 
@@ -661,9 +732,83 @@ write_reg(
 	unsigned offset,
 	uint32_t value)
 {
+	/* Writes the model-specific register in x2APIC mode. */
+	if (lapic_x2apic) {
+		write_msr_ordered(amd64_x2apic_msr(offset), value);
+		return;
+	}
+
 	/* Publishes the volatile write before later I/O operations. */
 	lapic[offset / 4U] = value;
 	hal_io_mb();
+}
+
+/* Writes one model-specific register, keeping the compiler from moving memory accesses across it. */
+static void
+write_msr_ordered(
+	uint32_t msr,
+	uint64_t value)
+{
+	/* Executes WRMSR with a memory clobber. */
+	__asm__ volatile("wrmsr"
+	    :
+	    : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32))
+	    : "memory");
+}
+
+/*
+ * Orders earlier stores before an x2APIC interrupt command.
+ *
+ * Procedure referenced: Intel SDM Vol. 3A, Extended XAPIC (x2APIC), x2APIC
+ * register access ordering: WRMSR to the x2APIC registers is not
+ * serializing, so the stores which an IPI announces are made visible
+ * before it; Linux 7.2 arch/x86/kernel/apic/x2apic_phys.c
+ * (x2apic_send_IPI), which fences ahead of the write.
+ */
+static void
+fence_before_ipi(
+	void)
+{
+	/* Completes earlier loads and stores before the command is written. */
+	__asm__ volatile("mfence; lfence" ::: "memory");
+}
+
+/*
+ * Moves a CPU from xAPIC to x2APIC mode when it is enabled in xAPIC mode and
+ * CPUID enumerates x2APIC; any other state is left as firmware set it.
+ *
+ * Procedure referenced: Intel SDM Vol. 3A, Extended XAPIC (x2APIC), enabling
+ * x2APIC mode (the xAPIC to x2APIC transition is permitted); Linux 7.2
+ * arch/x86/kernel/apic/apic.c (x2apic_setup, __x2apic_enable), which sets
+ * the extended bit of a CPU that firmware left in xAPIC mode.
+ */
+static void
+enter_x2apic_if_possible(
+	void)
+{
+	uint32_t eax;
+	uint32_t ebx;
+	uint32_t ecx;
+	uint32_t edx;
+	uint32_t max_leaf;
+	uint64_t base;
+
+	/* Requires the CPU to enumerate x2APIC. */
+	cpuid_count(0, 0, &max_leaf, &ebx, &ecx, &edx);
+	if (max_leaf < 1U)
+		return;
+	cpuid_count(1, 0, &eax, &ebx, &ecx, &edx);
+	UNUSED_PARAMETER(eax);
+	if ((ecx & CPUID_X2APIC) == 0)
+		return;
+
+	/* Leaves a disabled APIC and a CPU already in x2APIC mode alone. */
+	base = asm_read_msr(MSR_IA32_APIC_BASE);
+	if ((base & APIC_BASE_ENABLE) == 0 || (base & APIC_BASE_X2APIC) != 0)
+		return;
+
+	/* Sets the extended bit, keeping the base address and enable. */
+	asm_write_msr(MSR_IA32_APIC_BASE, base | APIC_BASE_X2APIC);
 }
 
 /* Executes one counted CPUID query and returns every register. */
@@ -693,7 +838,7 @@ cpuid_count(
 	*edx = d;
 }
 
-/* Evaluates xAPIC policy against one CPU's architectural state. */
+/* Evaluates local APIC mode policy against one CPU's architectural state. */
 static enum amd64_apic_policy_result
 preflight_cpu(
 	uint32_t expected_apic_id,
@@ -730,6 +875,17 @@ preflight_cpu(
 		/* Reads the APIC base only when CPUID enumerates the feature. */
 		if ((input.cpuid1_edx & (1U << 9)) != 0)
 			input.apic_base = asm_read_msr(MSR_IA32_APIC_BASE);
+
+		/*
+		 * Reads the x2APIC identifier only in x2APIC mode: the register
+		 * is not there in xAPIC mode, and reading it raises a fault.
+		 */
+		if ((input.apic_base & (APIC_BASE_ENABLE | APIC_BASE_X2APIC)) ==
+		    (APIC_BASE_ENABLE | APIC_BASE_X2APIC) &&
+		    (input.cpuid1_ecx & CPUID_X2APIC) != 0) {
+			input.x2apic_id = (uint32_t)asm_read_msr(MSR_X2APIC_ID);
+			input.x2apic_id_valid = 1;
+		}
 	}
 
 	/* Collects the architectural legacy-xAPIC lock status when present. */
@@ -755,7 +911,7 @@ preflight_cpu(
 	result = amd64_apic_policy_evaluate(&input, actual_apic_id);
 
 	/* Selects the stable diagnostic format and policy name. */
-	if (result == AMD64_APIC_POLICY_OK) {
+	if (amd64_apic_policy_accepted(result)) {
 		format = "A64 APIC PREFLIGHT PASS id=%u base=%08X:%08X "
 		    "madt=%08X lock=%u result=%s\n";
 	} else {
@@ -808,6 +964,10 @@ wait_icr(
 {
 	uint32_t value;
 	unsigned count;
+
+	/* The x2APIC command register has no delivery-status bit to wait on. */
+	if (lapic_x2apic)
+		return HAL_OK;
 
 	/* Polls the volatile delivery-status bit for a bounded interval. */
 	for (count = 0; count < 1000000U; count++) {
@@ -1301,6 +1461,17 @@ send_icr(
 
 	/* Keeps an interrupt on this CPU from overwriting ICR_HIGH mid-write. */
 	enabled = hal_irq_disable();
+
+	/* Sends the whole command as one 64-bit write in x2APIC mode. */
+	if (lapic_x2apic) {
+		fence_before_ipi();
+		write_msr_ordered(
+			MSR_X2APIC_ICR,
+			amd64_x2apic_icr(apic_id, low));
+		if (enabled)
+			hal_irq_enable();
+		return HAL_OK;
+	}
 
 	/* Requires the earlier command to complete before overwriting the ICR. */
 	error = wait_icr();
