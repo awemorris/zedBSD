@@ -466,6 +466,7 @@ test_refusals(void)
 	struct zc_obj *object;
 	uint32_t text;
 	uint32_t tdata;
+	uint32_t data;
 	uint32_t start;
 	uint32_t missing;
 	uint32_t tls_symbol;
@@ -502,6 +503,16 @@ test_refusals(void)
 	tls_section = zc_obj_add_symbol(object, ".tdata", ZC_STB_LOCAL, ZC_STT_SECTION, tdata, 0, 0);
 	zc_obj_add_reloc(object, text, 4, ZC_R_68K_PC32, tls_section, 0);
 	link_refused(object, "against the thread-local symbol");
+	free_object(object);
+
+	/* A symbol of the thread-local type is refused wherever it is defined, even in an ordinary section. */
+	object = new_object();
+	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 8, 0xaa);
+	data = add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 4, 8, 0x55);
+	zc_obj_add_symbol(object, "_start", ZC_STB_GLOBAL, ZC_STT_FUNC, text, 0, 4);
+	tls_symbol = zc_obj_add_symbol(object, "odd_tls", ZC_STB_GLOBAL, ZC_STT_TLS, data, 0, 4);
+	zc_obj_add_reloc(object, text, 0, ZC_R_68K_32, tls_symbol, 0);
+	link_refused(object, "thread-local symbol `odd_tls'");
 	free_object(object);
 
 	/* A TLS type of the psABI is not handled even against an ordinary symbol, and says which type. */
