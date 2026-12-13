@@ -837,15 +837,21 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   loss probe or RACK's reordering timer, `loss_deadline`), the output retry
   of refused, paced or held segments, keepalive, and the closing states'
   waits.  The scheduler's clock, `sched_ticks()`, is in milliseconds; TCP's
-  own clock, `tcp_now_us()`, is in microseconds.
+  own clock, `tcp_now_us()`, is in microseconds.  An acknowledgement that
+  makes an immediate resend or a send due asks for one more pass
+  (`tcp_timer_pass_request()`), which the worker takes as work before it
+  sleeps, so the resend does not wait for the next tick; the cost is one more
+  pass over the connections for each batch of input that asks.
 - **Round trip.**  Every acknowledgement that retires or newly SACKs an
   entry never resent gives a sample in microseconds (1.3.3), and with
   timestamps an echo gives one where Karn's rule leaves none (1.3.7).  The
   timeout is RFC 6298's with a 200 ms floor on the variation term, Karn's
   rule and exponential backoff.
-- **Loss recovery.**  A loss is found by the SACK scoreboard (RFC 6675's
-  IsLost), by three duplicate acknowledgements, by RACK (RFC 8985) and, for a
-  tail, by the probe timeout (1.3.4).  Recovery spreads the window's
+- **Loss recovery.**  A loss is found, with SACK and RACK on, by RACK
+  (RFC 8985); with SACK and RACK off, by RFC 6675's IsLost and three
+  duplicate acknowledgements; without SACK, by three duplicate
+  acknowledgements (NewReno); and for a tail by the probe timeout (1.3.4).
+  Recovery spreads the window's
   reduction (PRR) and undoes it when the resends were needless (D-SACK,
   Eifel, F-RTO; 1.3.5).  A timeout is checked for being spurious (F-RTO) and
   otherwise rewinds every segment after the oldest (go-back-N) and restarts
@@ -971,27 +977,54 @@ the reach of the path.  Each step builds and is checked on its own.
 
 - **Marks.**  `struct tcp_pending` gains `lost`.  NextSeg resends entries
   marked lost, lowest first (RFC 6675 rule 1 becomes "lost and not yet
-  resent in this recovery"); SetPipe counts a lost entry as out of the
-  network.
-- **IsLost (RFC 6675 section 4).**  An entry with DupThresh (3) SACKed
-  entries above it, or more than (DupThresh - 1) x SMSS SACKed bytes above
-  it, is lost; recovery starts when the oldest entry is lost, not only on
-  the third duplicate.  It is the rule when RACK is off.
+  resent in this recovery"; with RACK off an entry IsLost finds counts as
+  lost too), all but the oldest: the oldest entry is resent by the timer's
+  immediate resend (the fast retransmit, a partial acknowledgement, or the
+  oldest found lost in a fast recovery by whichever detection, at once and
+  outside the window, as RFC 6675's step (4.3)), and the SACK resends pass
+  it by.  With RACK on a partial acknowledgement resends the new oldest only
+  when it is marked lost.  SetPipe counts a lost entry as out of the
+  network.  Each send also takes the connection's next send number
+  (`tx_order`), which breaks RACK's ties between equal send times: a resend
+  sent after a later segment in the same microsecond is not taken for one
+  sent before it.
+- **IsLost (RFC 6675 section 4), with RACK off.**  An entry with DupThresh
+  (3) SACKed entries above it, or more than (DupThresh - 1) x SMSS SACKed
+  bytes above it, is lost and is marked so; a recovery starts when the
+  oldest entry is lost or on the third duplicate acknowledgement.  With RACK
+  on, neither starts one (see RACK).
+- **Duplicate acknowledgements.**  Without SACK, a duplicate is RFC 5681's:
+  it acknowledges nothing new while data is outstanding, carries no data, no
+  SYN or FIN, and leaves the window as it was.  With SACK it is RFC 6675's:
+  one that acknowledges nothing new and reports a segment newly SACKed,
+  whatever its window or payload; one with SACK blocks that report nothing
+  newly SACKed (a D-SACK alone) is not; one without the SACK option is
+  judged by RFC 5681's rule.  Limited Transmit counts them, and with RACK
+  off so does the third-duplicate rule.
 - **Limited Transmit (RFC 3042).**  The first and second duplicate
   acknowledgements each let one new segment go beyond the congestion window
   when the peer's window allows, so a small flight still produces the
   duplicates that fast retransmit needs.  It applies with and without SACK.
 - **RACK (RFC 8985 section 6).**  With SACK, an entry sent before the most
-  recently delivered entry (by `sent_us`, ties by sequence) is lost once
+  recently delivered entry (by `sent_us`, ties by send number) is lost once
   `RACK.rtt + reo_wnd` has passed since its send; otherwise the reordering
   timer (`TCP_LOSS_TIMER_RACK`) is armed for the earliest such entry.
-  `reo_wnd` is 0 until reordering is seen, then `min_RTT / 4` times
+  `reo_wnd` is 0 while no reordering has been seen and either a recovery
+  runs or DupThresh entries are SACKed (the RFC's section 6.2 step 4, RACK's
+  form of the duplicate threshold); otherwise `min_RTT / 4` times
   `reo_wnd_mult`, which D-SACKs raise (the RFC's section 6.2.4), and never
-  more than SRTT.  Connection state:
+  more than SRTT.  Reordering is seen when an acknowledgement newly
+  delivers, cumulatively or by SACK and taken in ascending order of end, an
+  entry never resent that ends below `rack_fack`; an entry SACKed before and
+  covered later by the cumulative acknowledgement is not newly delivered.
+  When the SACK marks are dropped (a timeout, a peer that reneged),
+  `rack_fack` goes back to `SND.UNA`.  Connection state:
   `rack_xmit_us`, `rack_end_seq`, `rack_rtt_us`, `rack_min_rtt_us` (a windowed
   minimum), `rack_reo_wnd_mult`, `rack_dsack_round`, `rack_reordering_seen`.
-  With RACK on, the duplicate threshold no longer starts recovery for SACK
-  peers (as Linux); peers without SACK keep NewReno with Limited Transmit.
+  With RACK on, a SACK connection's recovery starts only when RACK marks an
+  entry lost (RFC 8985 section 9.2 rules out RFC 6675's algorithm alongside
+  RACK-TLP; as Linux); the duplicate threshold and IsLost do not start it.
+  Peers without SACK keep NewReno with Limited Transmit.
 - **TLP on RACK.**  The probe stays as it is (the last segment resent), and
   its outcome is judged as now; with RACK the loss the probe reveals is
   marked by RACK rather than waiting for three duplicates.  Probe timeout:
@@ -1005,8 +1038,9 @@ the reach of the path.  Each step builds and is checked on its own.
   in recovery adds the bytes newly delivered (cumulative and SACK), and the
   sending is allowed `sndcnt` as the RFC computes it, instead of the window
   dropping to ssthresh at once.  The window is ssthresh when recovery ends.
-  It applies to recovery started by duplicates, IsLost, RACK or a repaired
-  probe; not to a timeout.
+  It applies to a fast recovery, whichever detection started it (RACK with
+  RACK on; duplicates or IsLost with RACK off), and to one a repaired probe
+  started; not to a timeout.
 - **D-SACK undo (RFC 3708, Linux's `undo_retrans`).**  At the start of a
   recovery the window and threshold before the cut are kept (`undo_cwnd`,
   `undo_ssthresh`, `undo_marker`), and `undo_retrans` counts the resends.
@@ -1107,6 +1141,17 @@ the reach of the path.  Each step builds and is checked on its own.
   `ts_recent`.  RTTM: where Karn's rule leaves an acknowledgement no sample,
   the echo gives one (whole milliseconds, at least one, as Linux's
   `tcp_rtt_tsopt_us`) for the timeout estimator only, not for HyStart++.
+- **Receiver silly window avoidance (RFC 9293 section 3.8.6.2.2).**  The
+  right edge offered moves on only by min(half the buffer, a segment) or
+  more, and a window update after a read follows the same segment.  The
+  segment is measured from what the peer sends, as Linux measures `rcv_mss`
+  (`receive_segment`): before any data the smaller of the offered MSS and
+  536, raised at once to the largest payload seen (of a GRO-merged packet,
+  its first segment's), at most the offered MSS less the timestamps option
+  when it is on, and lowered when two segments in a row without PSH or FIN
+  are equal and smaller (a path that carries less).  A step larger than what
+  the peer sends would hold the edge every other segment, and the window
+  field would move on every acknowledgement.
 - **Eifel detection (RFC 3522).**  With timestamps on, a cut that may be
   undone arms it (`eifel_state`): the first resend after a fast recovery's
   cut, or the resend of a timeout F-RTO checks, keeps its TSval (read

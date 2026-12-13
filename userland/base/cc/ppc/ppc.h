@@ -521,6 +521,7 @@ struct ppc_isel {
 	unsigned jump_table_count;
 	const struct ir_inst *fused_compare;	/* the comparison whose result the next conditional branch consumes, or NULL */
 	const struct ir_inst **folded_address;	/* IR vreg -> the address computation folded into its one load or store, else NULL */
+	void (*symbol_address)(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);	/* puts the address of a symbol plus offset in dest: set by the CPU's lowering, called by the shared core for a symbol operand */
 };
 
 /*
