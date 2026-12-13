@@ -962,6 +962,72 @@ test_type_helpers(void)
 }
 
 /*
+ * Checks the IR type of an address: the target's pointer width decides, and
+ * the builder gives the address-producing operations a register of it.
+ */
+static void
+test_pointer_type(void)
+{
+	struct pointer_case {
+		const struct zc_target *target;
+		enum ir_type pointer;
+	};
+	static const struct pointer_case cases[] = {
+		{ &zc_target_x86_64, IR_I64 },
+		{ &zc_target_arm64, IR_I64 },
+		{ &zc_target_riscv64, IR_I64 },
+		{ &zc_target_ppc64, IR_I64 },
+		{ &zc_target_i386, IR_I32 },
+		{ &zc_target_ppc32, IR_I32 },
+		{ &zc_target_m68k, IR_I32 }
+	};
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_func *func;
+	struct ir_builder builder;
+	struct ir_inst *inst;
+	struct ir_block *block;
+	uint32_t function;
+	ir_vreg slot_register;
+	ir_vreg global_register;
+	ir_vreg alloca_register;
+	ir_vreg save_register;
+	size_t index;
+
+	zc_diag_init(&diag, "test_ir_core", stderr);
+	for (index = 0;
+	     index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		ir_module_init(&module, cases[index].target, &diag);
+		CHECK_I64(ir_pointer_type(&module), cases[index].pointer);
+
+		/* The four address-producing operations take the pointer type for the instruction and the register. */
+		function = ir_symbol_get(&module, "f", IR_SYM_FUNCTION);
+		func = ir_func_new(&module, function, IR_VOID, NULL, 0);
+		block = ir_block_new(func);
+		ir_builder_init(&builder, &module, func);
+		ir_builder_set_block(&builder, block);
+		slot_register = ir_emit_slotaddr(&builder, ir_slot_new(func, 8, 8, NULL));
+		global_register = ir_emit_globaladdr(&builder, function, 4);
+		alloca_register = ir_emit_alloca(&builder, ir_opd_imm(8), 8);
+		save_register = ir_emit_stacksave(&builder);
+		CHECK_I64(ir_vreg_type(func, slot_register), cases[index].pointer);
+		CHECK_I64(ir_vreg_type(func, global_register), cases[index].pointer);
+		CHECK_I64(ir_vreg_type(func, alloca_register), cases[index].pointer);
+		CHECK_I64(ir_vreg_type(func, save_register), cases[index].pointer);
+		inst = ir_inst_at(block, 0);
+		CHECK_I64(inst->type, cases[index].pointer);
+		inst = ir_inst_at(block, 1);
+		CHECK_I64(inst->type, cases[index].pointer);
+		inst = ir_inst_at(block, 2);
+		CHECK_I64(inst->type, cases[index].pointer);
+		inst = ir_inst_at(block, 3);
+		CHECK_I64(inst->type, cases[index].pointer);
+		ir_module_free(&module);
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -980,6 +1046,7 @@ main(void)
 	test_builder_closes_block();
 	test_switch_sorts_cases();
 	test_type_helpers();
+	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_core");

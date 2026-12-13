@@ -15,17 +15,26 @@
  * values are computed with the software arithmetic of lib/zc_float.c, so
  * the results do not depend on the host.  External calls are limited to a
  * small built-in set (putchar, exit, abort, malloc, free, memcpy, memset,
- * strlen and a subset of printf).
+ * strlen and a subset of printf) and to the runtime helpers a lowered module
+ * calls (64-bit division, remainder, multiplication and shifts, and software
+ * floating-point arithmetic, conversion and comparison), which are computed
+ * with the software arithmetic of lib/zc_num.c.
  *
- * The interpreted address space is 64 bits wide and never holds a host
- * pointer.  From low to high: functions at 0x10000, globals at 0x1000000,
- * the stack at 0x40000000, the argv block at 0x80000000, the heap at 2^32
- * and the variable-argument areas at 2^36.  Every region is aligned to 16
- * bytes and separated from the next by at least 16 bytes, so that an access
- * one past the end of an object lands in a gap and traps.  A stack frame's
- * regions are dropped when the call returns, and the next call reuses their
- * addresses; the heap never reuses an address, so a use after free is always
- * caught.
+ * The interpreted address space is as wide as the module's pointers (64 or 32
+ * bits) and never holds a host pointer.  From low to high: functions at
+ * 0x10000, globals at 0x1000000, the stack at 0x40000000, the argv block at
+ * 0x80000000, then the heap and the variable-argument areas: at 2^32 and 2^36
+ * for 64-bit pointers, at 0x90000000 and 0xE0000000 (up to 0xFFFFFFF0) for
+ * 32-bit ones.  Every region is aligned to 16 bytes and separated from the
+ * next by at least 16 bytes, so that an access one past the end of an object
+ * lands in a gap and traps.  A stack frame's regions are dropped when the call
+ * returns, and the next call reuses their addresses; the heap never reuses an
+ * address, so a use after free is always caught.
+ *
+ * Integers in memory use the target's byte order (the target's big_endian);
+ * a pointer is as many bytes as the target's pointer and its register has
+ * the pointer's IR type.  The private cells the interpreter keeps for "..."
+ * arguments and va_list cursors do not depend on the target's byte order.
  *
  * Design idea from: the basic-block execution of a typed three-address code
  * as in [LLVMLR] "Functions"; integer operations wrap modulo 2^width as in
@@ -56,11 +65,18 @@
 /* The address of the argv block, which is also the end of the stack. */
 #define ADDRESS_ARGV ((uint64_t)0x80000000)
 
-/* The address where the heap regions start. */
-#define ADDRESS_HEAP ((uint64_t)1 << 32)
+/* The address where the heap regions start, for 64-bit pointers. */
+#define ADDRESS_HEAP_64 ((uint64_t)1 << 32)
 
-/* The address where the variable-argument regions start. */
-#define ADDRESS_AUX ((uint64_t)1 << 36)
+/* The address where the variable-argument regions start, for 64-bit pointers. */
+#define ADDRESS_AUX_64 ((uint64_t)1 << 36)
+
+/* The addresses where the heap and the variable-argument regions start, for 32-bit pointers. */
+#define ADDRESS_HEAP_32 ((uint64_t)0x90000000)
+#define ADDRESS_AUX_32 ((uint64_t)0xE0000000)
+
+/* The end of the 32-bit address space the interpreter hands out; a region must end below it. */
+#define ADDRESS_LIMIT_32 ((uint64_t)0xFFFFFFF0)
 
 /* The smallest gap left between two regions. */
 #define REGION_GAP ((uint64_t)16)
@@ -155,6 +171,104 @@ static const struct builtin_entry builtin_table[] = {
 };
 
 /*
+ * The operations of the runtime helper functions (the libgcc and compiler-rt
+ * names a lowered module calls).
+ */
+enum helper_op {
+	HELPER_SDIV,
+	HELPER_UDIV,
+	HELPER_SREM,
+	HELPER_UREM,
+	HELPER_MUL,
+	HELPER_SHL,
+	HELPER_LSHR,
+	HELPER_ASHR,
+	HELPER_FADD,
+	HELPER_FSUB,
+	HELPER_FMUL,
+	HELPER_FDIV,
+	HELPER_FPEXT,
+	HELPER_FPTRUNC,
+	HELPER_SITOFP,
+	HELPER_UITOFP,
+	HELPER_FPTOSI,
+	HELPER_FPTOUI,
+	HELPER_FEQ,
+	HELPER_FNE,
+	HELPER_FGE,
+	HELPER_FGT,
+	HELPER_FLE,
+	HELPER_FLT
+};
+
+/*
+ * One runtime helper: its name, operation, and the IR types of its result and
+ * of its one or two arguments (right is IR_VOID for a one-argument helper).
+ */
+struct helper_entry {
+	const char *name;
+	enum helper_op op;
+	enum ir_type result;
+	enum ir_type left;
+	enum ir_type right;
+};
+
+/*
+ * The runtime helpers the interpreter runs itself, computed with the
+ * software arithmetic of lib/zc_num.c.  The names and argument types follow
+ * the compiler runtime library; a call whose types differ from the entry is
+ * a trap.
+ */
+static const struct helper_entry helper_table[] = {
+	{ "__divdi3", HELPER_SDIV, IR_I64, IR_I64, IR_I64 },
+	{ "__udivdi3", HELPER_UDIV, IR_I64, IR_I64, IR_I64 },
+	{ "__moddi3", HELPER_SREM, IR_I64, IR_I64, IR_I64 },
+	{ "__umoddi3", HELPER_UREM, IR_I64, IR_I64, IR_I64 },
+	{ "__muldi3", HELPER_MUL, IR_I64, IR_I64, IR_I64 },
+	{ "__ashldi3", HELPER_SHL, IR_I64, IR_I64, IR_I32 },
+	{ "__lshrdi3", HELPER_LSHR, IR_I64, IR_I64, IR_I32 },
+	{ "__ashrdi3", HELPER_ASHR, IR_I64, IR_I64, IR_I32 },
+	{ "__addsf3", HELPER_FADD, IR_F32, IR_F32, IR_F32 },
+	{ "__subsf3", HELPER_FSUB, IR_F32, IR_F32, IR_F32 },
+	{ "__mulsf3", HELPER_FMUL, IR_F32, IR_F32, IR_F32 },
+	{ "__divsf3", HELPER_FDIV, IR_F32, IR_F32, IR_F32 },
+	{ "__adddf3", HELPER_FADD, IR_F64, IR_F64, IR_F64 },
+	{ "__subdf3", HELPER_FSUB, IR_F64, IR_F64, IR_F64 },
+	{ "__muldf3", HELPER_FMUL, IR_F64, IR_F64, IR_F64 },
+	{ "__divdf3", HELPER_FDIV, IR_F64, IR_F64, IR_F64 },
+	{ "__extendsfdf2", HELPER_FPEXT, IR_F64, IR_F32, IR_VOID },
+	{ "__truncdfsf2", HELPER_FPTRUNC, IR_F32, IR_F64, IR_VOID },
+	{ "__floatsisf", HELPER_SITOFP, IR_F32, IR_I32, IR_VOID },
+	{ "__floatsidf", HELPER_SITOFP, IR_F64, IR_I32, IR_VOID },
+	{ "__floatdisf", HELPER_SITOFP, IR_F32, IR_I64, IR_VOID },
+	{ "__floatdidf", HELPER_SITOFP, IR_F64, IR_I64, IR_VOID },
+	{ "__floatunsisf", HELPER_UITOFP, IR_F32, IR_I32, IR_VOID },
+	{ "__floatunsidf", HELPER_UITOFP, IR_F64, IR_I32, IR_VOID },
+	{ "__floatundisf", HELPER_UITOFP, IR_F32, IR_I64, IR_VOID },
+	{ "__floatundidf", HELPER_UITOFP, IR_F64, IR_I64, IR_VOID },
+	{ "__fixsfsi", HELPER_FPTOSI, IR_I32, IR_F32, IR_VOID },
+	{ "__fixdfsi", HELPER_FPTOSI, IR_I32, IR_F64, IR_VOID },
+	{ "__fixsfdi", HELPER_FPTOSI, IR_I64, IR_F32, IR_VOID },
+	{ "__fixdfdi", HELPER_FPTOSI, IR_I64, IR_F64, IR_VOID },
+	{ "__fixunssfsi", HELPER_FPTOUI, IR_I32, IR_F32, IR_VOID },
+	{ "__fixunsdfsi", HELPER_FPTOUI, IR_I32, IR_F64, IR_VOID },
+	{ "__fixunssfdi", HELPER_FPTOUI, IR_I64, IR_F32, IR_VOID },
+	{ "__fixunsdfdi", HELPER_FPTOUI, IR_I64, IR_F64, IR_VOID },
+	{ "__eqsf2", HELPER_FEQ, IR_I32, IR_F32, IR_F32 },
+	{ "__nesf2", HELPER_FNE, IR_I32, IR_F32, IR_F32 },
+	{ "__gesf2", HELPER_FGE, IR_I32, IR_F32, IR_F32 },
+	{ "__gtsf2", HELPER_FGT, IR_I32, IR_F32, IR_F32 },
+	{ "__lesf2", HELPER_FLE, IR_I32, IR_F32, IR_F32 },
+	{ "__ltsf2", HELPER_FLT, IR_I32, IR_F32, IR_F32 },
+	{ "__eqdf2", HELPER_FEQ, IR_I32, IR_F64, IR_F64 },
+	{ "__nedf2", HELPER_FNE, IR_I32, IR_F64, IR_F64 },
+	{ "__gedf2", HELPER_FGE, IR_I32, IR_F64, IR_F64 },
+	{ "__gtdf2", HELPER_FGT, IR_I32, IR_F64, IR_F64 },
+	{ "__ledf2", HELPER_FLE, IR_I32, IR_F64, IR_F64 },
+	{ "__ltdf2", HELPER_FLT, IR_I32, IR_F64, IR_F64 }
+};
+
+/*
  * One region of interpreted memory: its base address, size, bytes, kind
  * (global, function, heap, stack), whether it is still live, and its owner.
  *
@@ -227,6 +341,11 @@ struct interp {
 	uint64_t heap_next;
 	uint64_t aux_next;
 	uint64_t heap_live;		/* bytes of live heap blocks */
+	uint64_t aux_start;		/* where the variable-argument area begins, which is also where the heap must stop */
+	uint64_t address_limit;		/* no region may end past this address */
+	enum ir_type pointer_type;	/* the IR type of an address: I32 or I64 */
+	unsigned pointer_size;		/* the bytes of a pointer in memory: 4 or 8 */
+	int big_endian;			/* 1 when integers in memory are most significant byte first */
 	unsigned depth;			/* nested calls now */
 	int stopped;
 	struct interp_frame *frame;	/* the innermost frame, which runs next; NULL when the entry has returned */
@@ -293,6 +412,13 @@ ZC_STUB_STATIC static int exec_atomic(struct interp *interp, struct interp_frame
 static enum builtin_id builtin_find(const char *name);
 static int exec_builtin(struct interp *interp, const char *name, const uint64_t *args, unsigned count, uint64_t *result);
 static int builtin_printf(struct interp *interp, const uint64_t *args, unsigned count, uint64_t *result);
+static const struct helper_entry *helper_find(const char *name);
+static int helper_signature_ok(const struct helper_entry *helper, const struct ir_call *call);
+static int exec_helper(struct interp *interp, const struct ir_inst *inst, const struct helper_entry *helper, const uint64_t *args, const struct zc_fp *fargs, uint64_t *value, struct zc_fp *fvalue);
+static int helper_integer(struct interp *interp, const struct ir_inst *inst, const struct helper_entry *helper, const uint64_t *args, uint64_t *value);
+static int helper_to_int(struct interp *interp, const struct ir_inst *inst, const struct helper_entry *helper, const struct zc_fp *fargs, uint64_t *value);
+static void helper_float(const struct helper_entry *helper, const uint64_t *args, const struct zc_fp *fargs, struct zc_fp *fvalue);
+static uint64_t helper_compare(const struct helper_entry *helper, const struct zc_fp *fargs);
 static uint64_t operand_value(const struct interp_frame *frame, const struct ir_module *module, const struct interp *interp, const struct ir_operand *operand, enum ir_type type);
 static void operand_fvalue(const struct interp_frame *frame, const struct ir_operand *operand, struct zc_fp *value);
 static int trap(struct interp *interp, const struct ir_inst *inst, const char *reason);
@@ -395,8 +521,20 @@ ir_interp_run(
 	interp.function_next = ADDRESS_FUNCTIONS;
 	interp.global_next = ADDRESS_GLOBALS;
 	interp.stack_top = ADDRESS_STACK;
-	interp.heap_next = ADDRESS_HEAP;
-	interp.aux_next = ADDRESS_AUX;
+	interp.pointer_type = ir_pointer_type(module);
+	interp.pointer_size = module->target->size[ZC_CT_POINTER];
+	interp.big_endian = module->target->big_endian;
+	if (interp.pointer_size == 4) {
+		interp.heap_next = ADDRESS_HEAP_32;
+		interp.aux_start = ADDRESS_AUX_32;
+		interp.address_limit = ADDRESS_LIMIT_32;
+	} else {
+		interp.heap_next = ADDRESS_HEAP_64;
+		interp.aux_start = ADDRESS_AUX_64;
+		interp.address_limit = UINT64_MAX;
+	}
+
+	interp.aux_next = interp.aux_start;
 	zc_vec_init(&interp.regions, sizeof(struct interp_region *));
 
 	/* Places the functions, the global objects and their relocations. */
@@ -643,8 +781,8 @@ interp_layout(
 			}
 
 			/* The pointer is the target symbol's address plus the addend. */
-			value = interp->symbol_base[reloc->symbol] + (uint64_t)reloc->addend;
-			zc_put_le(region->bytes + reloc->offset, value, pointer_size);
+			value = zc_int_wrap(interp->symbol_base[reloc->symbol] + (uint64_t)reloc->addend, pointer_size * 8, 0);
+			zc_put_endian(region->bytes + reloc->offset, value, pointer_size, interp->big_endian);
 		}
 	}
 
@@ -903,7 +1041,7 @@ aux_alloc(
 		return run_limit(interp, "memory limit exceeded");
 
 	place = zc_align_up(interp->aux_next, 16);
-	if (place == 0)
+	if (place == 0 || place > interp->address_limit || size + REGION_GAP > interp->address_limit - place)
 		return run_limit(interp, "memory limit exceeded");
 
 	/* Makes the region owned by the current call and moves the top past it. */
@@ -1163,8 +1301,9 @@ operand_value(
 		if (operand->u.global.symbol >= symbol_count)
 			zc_internal_error(__FILE__, __LINE__, "symbol out of range");
 
-		/* Succeeded: the symbol's address plus the offset. */
+		/* Succeeded: the symbol's address plus the offset, wrapped to the address width. */
 		value = interp->symbol_base[operand->u.global.symbol] + (uint64_t)operand->u.global.offset;
+		value = zc_int_wrap(value, type_width(type), 0);
 		return value;
 
 	default:
@@ -1405,7 +1544,7 @@ interp_return(
 
 	/* An aggregate result is copied to the caller's object before the frame's memory goes. */
 	if (frame->func->ret_type == IR_BLK && call != NULL && call->ret_type == IR_BLK && caller != NULL) {
-		destination = get_int(interp, caller, &call->ret_address, IR_I64);
+		destination = get_int(interp, caller, &call->ret_address, interp->pointer_type);
 		checked = region_access(interp, frame->return_value, frame->func->ret_agg->size, 0, &source_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, NULL, checked, 0);
@@ -1891,13 +2030,13 @@ exec_value(
 		if (inst->slot >= frame->func->slots.count)
 			return trap(interp, inst, "slot out of range");
 
-		frame_set_int(frame, inst->result, IR_I64, frame->slot_bases[inst->slot]);
+		frame_set_int(frame, inst->result, interp->pointer_type, frame->slot_bases[inst->slot]);
 		break;
 
 	default:
 		/* IR_GLOBALADDR: the symbol's address plus the offset. */
-		value = get_int(interp, frame, &inst->a[0], IR_I64);
-		frame_set_int(frame, inst->result, IR_I64, value);
+		value = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+		frame_set_int(frame, inst->result, interp->pointer_type, value);
 		break;
 	}
 
@@ -2317,8 +2456,8 @@ exec_load(
 	int is_floating;
 
 	/* The address is the base operand plus the instruction's offset. */
-	address = get_int(interp, frame, &inst->a[0], IR_I64);
-	address += (uint64_t)inst->offset;
+	address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+	address = zc_int_wrap(address + (uint64_t)inst->offset, interp->pointer_size * 8, 0);
 	size = ir_type_size(inst->type);
 	is_floating = ir_type_is_float(inst->type);
 
@@ -2327,14 +2466,17 @@ exec_load(
 	if (checked != ACCESS_OK)
 		return trap_access(interp, inst, checked, 0);
 
-	/* A floating object is decoded from its bytes; an integer is read little endian. */
+	/* A floating object is decoded from its bytes (its object bytes are reversed in a big-endian target); an integer is read in the target's byte order. */
 	if (is_floating) {
 		memset(object, 0, sizeof(object));
 		memcpy(object, bytes, size);
+		if (interp->big_endian)
+			zc_bytes_reverse(object, size);
+
 		zc_fp_decode(object, type_format(inst->type), &fvalue);
 		frame_set_float(frame, inst->result, &fvalue);
 	} else {
-		value = zc_get_le(bytes, size);
+		value = zc_get_endian(bytes, size, interp->big_endian);
 		frame_set_int(frame, inst->result, inst->type, value);
 	}
 
@@ -2361,8 +2503,8 @@ exec_store(
 	int is_floating;
 
 	/* The address is the base operand plus the instruction's offset. */
-	address = get_int(interp, frame, &inst->a[0], IR_I64);
-	address += (uint64_t)inst->offset;
+	address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+	address = zc_int_wrap(address + (uint64_t)inst->offset, interp->pointer_size * 8, 0);
 	size = ir_type_size(inst->type);
 	is_floating = ir_type_is_float(inst->type);
 
@@ -2371,15 +2513,18 @@ exec_store(
 	if (checked != ACCESS_OK)
 		return trap_access(interp, inst, checked, 1);
 
-	/* A floating value is written as its object bytes; an integer little endian. */
+	/* A floating value is written as its object bytes (reversed in a big-endian target); an integer in the target's byte order. */
 	if (is_floating) {
 		operand_fvalue(frame, &inst->a[1], &fvalue);
 		memset(object, 0, sizeof(object));
 		zc_fp_encode(&fvalue, type_format(inst->type), object);
+		if (interp->big_endian)
+			zc_bytes_reverse(object, size);
+
 		memcpy(bytes, object, size);
 	} else {
 		value = get_int(interp, frame, &inst->a[1], inst->type);
-		zc_put_le(bytes, value, size);
+		zc_put_endian(bytes, value, size, interp->big_endian);
 	}
 
 	/* Succeeded: the memory holds the value. */
@@ -2445,13 +2590,13 @@ exec_memory_block(
 	/* Runs by operation. */
 	switch (inst->op) {
 	case IR_MEMCPY:
-		destination = get_int(interp, frame, &inst->a[0], IR_I64);
-		source = get_int(interp, frame, &inst->a[1], IR_I64);
+		destination = get_int(interp, frame, &inst->a[0], interp->pointer_type);
+		source = get_int(interp, frame, &inst->a[1], interp->pointer_type);
 		stopped = copy_bytes(interp, inst, destination, source, inst->size);
 		return stopped;
 
 	case IR_MEMSET:
-		destination = get_int(interp, frame, &inst->a[0], IR_I64);
+		destination = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 		fill = get_int(interp, frame, &inst->a[1], IR_I32) & 0xff;
 		checked = region_access(interp, destination, inst->size, 1, &bytes);
 		if (checked != ACCESS_OK)
@@ -2467,12 +2612,12 @@ exec_memory_block(
 	}
 
 	/* IR_ALLOCA: a block on the stack that lives until the function returns. */
-	size = get_int(interp, frame, &inst->a[0], IR_I64);
+	size = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 	stopped = stack_alloc(interp, size, inst->align, &base);
 	if (stopped != 0)
 		return 1;
 
-	frame_set_int(frame, inst->result, IR_I64, base);
+	frame_set_int(frame, inst->result, interp->pointer_type, base);
 
 	/* Succeeded: the block's address is in the result register. */
 	return 0;
@@ -2547,7 +2692,7 @@ exec_terminator(
 		else if (returns_floating)
 			operand_fvalue(frame, &inst->a[0], &frame->return_fvalue);
 		else if (frame->func->ret_type == IR_BLK)
-			frame->return_value = get_int(interp, frame, &inst->a[0], IR_I64);
+			frame->return_value = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 
 		*returned = 1;
 		return 0;
@@ -2572,8 +2717,10 @@ exec_call(
 	const struct ir_call *call;
 	const struct ir_call_arg *arg;
 	const struct ir_symbol *symbol;
+	const struct helper_entry *helper;
 	struct interp_region *region;
 	struct zc_fp *fargs;
+	struct zc_fp fvalue;
 	uint64_t *args;
 	uint64_t address;
 	uint64_t value;
@@ -2587,7 +2734,7 @@ exec_call(
 	count = call->arg_count;
 
 	/* Finds the function the callee address names; anything else is not callable. */
-	address = get_int(interp, frame, &call->callee, IR_I64);
+	address = get_int(interp, frame, &call->callee, interp->pointer_type);
 	region = region_find(interp, address);
 	if (region == NULL || region->kind != REGION_FUNCTION || region->base != address)
 		return trap(interp, inst, "call through non-function pointer");
@@ -2605,15 +2752,22 @@ exec_call(
 		if (is_floating)
 			operand_fvalue(frame, &arg->value, &fargs[index]);
 		else if (arg->type == IR_BLK)
-			args[index] = get_int(interp, frame, &arg->value, IR_I64);
+			args[index] = get_int(interp, frame, &arg->value, interp->pointer_type);
 		else
 			args[index] = get_int(interp, frame, &arg->value, arg->type);
 	}
 
-	/* Runs the callee: an IR function, or a built-in for an external one. */
+	/* Runs the callee: an IR function, or for an external one a runtime helper or a built-in. */
 	value = 0;
+	memset(&fvalue, 0, sizeof(fvalue));
+	helper = NULL;
+	if (symbol->func == NULL)
+		helper = helper_find(symbol->name);
+
 	if (symbol->func != NULL) {
 		status = interp_call(interp, symbol->func, args, fargs, call, frame, NULL, NULL);
+	} else if (helper != NULL) {
+		status = exec_helper(interp, inst, helper, args, fargs, &value, &fvalue);
 	} else {
 		status = exec_builtin(interp, symbol->name, args, count, &value);
 	}
@@ -2633,6 +2787,12 @@ exec_call(
 	if (symbol->func != NULL)
 		return 0;
 
+	/* A helper with a floating result stores it in the call's register now. */
+	if (helper != NULL && ir_type_is_float(call->ret_type)) {
+		frame_set_float(frame, inst->result, &fvalue);
+		return 0;
+	}
+
 	/* A built-in's result is an integer, stored in the call's register now. */
 	returns_integer = ir_type_is_int(call->ret_type);
 	if (returns_integer)
@@ -2645,7 +2805,8 @@ exec_call(
 /*
  * Runs va_start, va_arg, va_copy or va_end.
  *
- * A va_list object holds, in its first 8 bytes, the address of a 24-byte
+ * A va_list object holds, in its first pointer-size bytes (in the target's
+ * byte order), the address of a 24-byte
  * cursor region: the base of the "..." cells, the offset of the next cell and
  * the total size of the cells.  va_arg reads a cell and moves the offset on.
  */
@@ -2682,7 +2843,7 @@ exec_va(
 		return 0;
 
 	/* The first operand is the address of the va_list object the instruction names. */
-	list_address = get_int(interp, frame, &inst->a[0], IR_I64);
+	list_address = get_int(interp, frame, &inst->a[0], interp->pointer_type);
 
 	/* va_start makes a fresh cursor over this call's "..." cells and stores its address. */
 	if (inst->op == IR_VASTART) {
@@ -2693,22 +2854,22 @@ exec_va(
 		zc_put_le(region->bytes, frame->vararg_base, 8);
 		zc_put_le(region->bytes + 8, 0, 8);
 		zc_put_le(region->bytes + 16, frame->vararg_size, 8);
-		checked = region_access(interp, list_address, 8, 1, &list_bytes);
+		checked = region_access(interp, list_address, interp->pointer_size, 1, &list_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 1);
 
-		zc_put_le(list_bytes, region->base, 8);
+		zc_put_endian(list_bytes, region->base, interp->pointer_size, interp->big_endian);
 		return 0;
 	}
 
 	/* va_copy reads the source list's cursor and makes an equal one for the destination. */
 	if (inst->op == IR_VACOPY) {
-		source_list = get_int(interp, frame, &inst->a[1], IR_I64);
-		checked = region_access(interp, source_list, 8, 0, &list_bytes);
+		source_list = get_int(interp, frame, &inst->a[1], interp->pointer_type);
+		checked = region_access(interp, source_list, interp->pointer_size, 0, &list_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 0);
 
-		cursor_address = zc_get_le(list_bytes, 8);
+		cursor_address = zc_get_endian(list_bytes, interp->pointer_size, interp->big_endian);
 		checked = region_access(interp, cursor_address, CURSOR_SIZE, 0, &cursor);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 0);
@@ -2719,20 +2880,20 @@ exec_va(
 			return 1;
 
 		memcpy(copy->bytes, cursor, (size_t)CURSOR_SIZE);
-		checked = region_access(interp, list_address, 8, 1, &list_bytes);
+		checked = region_access(interp, list_address, interp->pointer_size, 1, &list_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 1);
 
-		zc_put_le(list_bytes, copy->base, 8);
+		zc_put_endian(list_bytes, copy->base, interp->pointer_size, interp->big_endian);
 		return 0;
 	}
 
 	/* va_arg: finds the cursor the list points at. */
-	checked = region_access(interp, list_address, 8, 0, &list_bytes);
+	checked = region_access(interp, list_address, interp->pointer_size, 0, &list_bytes);
 	if (checked != ACCESS_OK)
 		return trap_access(interp, inst, checked, 0);
 
-	cursor_address = zc_get_le(list_bytes, 8);
+	cursor_address = zc_get_endian(list_bytes, interp->pointer_size, interp->big_endian);
 	region = region_find(interp, cursor_address);
 	if (region == NULL || region->kind != REGION_VARARG || region->base != cursor_address || region->size != CURSOR_SIZE)
 		return trap(interp, inst, "invalid va_list");
@@ -2757,7 +2918,7 @@ exec_va(
 		return trap_access(interp, inst, checked, 0);
 
 	if (inst->type == IR_BLK) {
-		destination = get_int(interp, frame, &inst->a[1], IR_I64);
+		destination = get_int(interp, frame, &inst->a[1], interp->pointer_type);
 		checked = region_access(interp, destination, inst->agg->size, 1, &destination_bytes);
 		if (checked != ACCESS_OK)
 			return trap_access(interp, inst, checked, 1);
@@ -2964,6 +3125,332 @@ exec_builtin(
 }
 
 /*
+ * Returns the runtime helper named name, or NULL when it is not one.
+ */
+static const struct helper_entry *
+helper_find(
+	const char *name)
+{
+	size_t index;
+	int difference;
+
+	/* Looks through the table for the name. */
+	for (index = 0;
+	     index < ZC_COUNTOF(helper_table);
+	     index++) {
+		difference = strcmp(name, helper_table[index].name);
+		if (difference == 0)
+			return &helper_table[index];
+	}
+
+	/* No helper has this name. */
+	return NULL;
+}
+
+/*
+ * Reports whether a call's result and argument types are the ones the helper
+ * takes: 1 when they match, 0 otherwise.
+ */
+static int
+helper_signature_ok(
+	const struct helper_entry *helper,
+	const struct ir_call *call)
+{
+	unsigned count;
+
+	/* A helper takes one argument, or two when it has a right type. */
+	count = 1;
+	if (helper->right != IR_VOID)
+		count = 2;
+
+	if (call->arg_count != count)
+		return 0;
+
+	if (call->ret_type != helper->result)
+		return 0;
+
+	if (call->args[0].type != helper->left)
+		return 0;
+
+	if (count == 2 && call->args[1].type != helper->right)
+		return 0;
+
+	/* The types are the helper's. */
+	return 1;
+}
+
+/*
+ * Runs a runtime helper for the call inst.
+ *
+ * An integer result goes to *value and a floating one to *fvalue.  Returns 0,
+ * or 1 when the run stopped on a trap: a call with other types than the
+ * helper takes, a division by zero or overflow, a shift count of 64 or more
+ * and a float that does not fit the integer type trap as the instructions the
+ * helper stands for do.
+ */
+static int
+exec_helper(
+	struct interp *interp,
+	const struct ir_inst *inst,
+	const struct helper_entry *helper,
+	const uint64_t *args,
+	const struct zc_fp *fargs,
+	uint64_t *value,
+	struct zc_fp *fvalue)
+{
+	int stopped;
+	int ok;
+
+	/* A call that does not match the helper's types is not run. */
+	ok = helper_signature_ok(helper, inst->call);
+	if (!ok)
+		return trap_named(interp, inst, "bad call of runtime function", helper->name);
+
+	/* Dispatches by the kind of the operation. */
+	switch (helper->op) {
+	case HELPER_SDIV:
+	case HELPER_UDIV:
+	case HELPER_SREM:
+	case HELPER_UREM:
+	case HELPER_MUL:
+	case HELPER_SHL:
+	case HELPER_LSHR:
+	case HELPER_ASHR:
+		stopped = helper_integer(interp, inst, helper, args, value);
+		if (stopped != 0)
+			return 1;
+
+		break;
+
+	case HELPER_FPTOSI:
+	case HELPER_FPTOUI:
+		stopped = helper_to_int(interp, inst, helper, fargs, value);
+		if (stopped != 0)
+			return 1;
+
+		break;
+
+	case HELPER_FEQ:
+	case HELPER_FNE:
+	case HELPER_FGE:
+	case HELPER_FGT:
+	case HELPER_FLE:
+	case HELPER_FLT:
+		*value = helper_compare(helper, fargs);
+		break;
+
+	default:
+		/* The arithmetic, the format changes and the integer to floating conversions. */
+		helper_float(helper, args, fargs, fvalue);
+		break;
+	}
+
+	/* Succeeded: the result is in *value or *fvalue. */
+	return 0;
+}
+
+/*
+ * Runs a 64-bit integer helper: division, remainder, multiplication or shift.
+ *
+ * A shift count is an I32 taken as unsigned.  Returns 0, or 1 after a trap.
+ */
+static int
+helper_integer(
+	struct interp *interp,
+	const struct ir_inst *inst,
+	const struct helper_entry *helper,
+	const uint64_t *args,
+	uint64_t *value)
+{
+	enum zc_int_status status;
+	enum zc_int_op operation;
+	uint64_t left;
+	uint64_t right;
+	int is_signed;
+
+	/* Chooses the arithmetic operation and whether the operands are signed. */
+	is_signed = 0;
+	switch (helper->op) {
+	case HELPER_SDIV:
+		operation = ZC_INT_DIV;
+		is_signed = 1;
+		break;
+
+	case HELPER_UDIV:
+		operation = ZC_INT_DIV;
+		break;
+
+	case HELPER_SREM:
+		operation = ZC_INT_REM;
+		is_signed = 1;
+		break;
+
+	case HELPER_UREM:
+		operation = ZC_INT_REM;
+		break;
+
+	case HELPER_MUL:
+		operation = ZC_INT_MUL;
+		break;
+
+	case HELPER_SHL:
+		operation = ZC_INT_SHL;
+		break;
+
+	case HELPER_LSHR:
+		operation = ZC_INT_SHR;
+		break;
+
+	default:
+		/* HELPER_ASHR: the shift fills with the sign bit. */
+		operation = ZC_INT_SHR;
+		is_signed = 1;
+		break;
+	}
+
+	/* Reads the operands; the count of a shift is 32 bits wide and never signed. */
+	left = zc_int_wrap(args[0], 64, is_signed);
+	right = zc_int_wrap(args[1], 64, is_signed);
+	if (helper->right == IR_I32)
+		right = zc_int_wrap(args[1], 32, 0);
+
+	/* Computes; the status tells a zero divisor, the minimum divided by -1 and a count of 64 or more. */
+	status = zc_int_binary(operation, left, right, 64, is_signed, value);
+	if (status == ZC_INT_DIVIDE_BY_ZERO)
+		return trap(interp, inst, "division by zero");
+
+	if (status == ZC_INT_OVERFLOW)
+		return trap(interp, inst, "division overflow");
+
+	if (status == ZC_INT_BAD_SHIFT)
+		return trap(interp, inst, "shift count out of range");
+
+	/* Succeeded: *value is the wrapped result. */
+	return 0;
+}
+
+/*
+ * Runs a floating to integer helper, truncating toward zero.
+ *
+ * Returns 0, or 1 after a trap for a NaN or a value outside the integer type.
+ */
+static int
+helper_to_int(
+	struct interp *interp,
+	const struct ir_inst *inst,
+	const struct helper_entry *helper,
+	const struct zc_fp *fargs,
+	uint64_t *value)
+{
+	unsigned status;
+	int is_signed;
+
+	/* Converts to the result's width, signed or unsigned. */
+	is_signed = (helper->op == HELPER_FPTOSI);
+	status = zc_fp_to_int(&fargs[0], type_width(helper->result), is_signed, value);
+	if ((status & ZC_FP_INVALID) != 0)
+		return trap(interp, inst, "float to integer out of range");
+
+	/* Succeeded: *value holds the integer. */
+	return 0;
+}
+
+/*
+ * Runs a helper with a floating result: the four operations, the change of
+ * format and the conversion of an integer.
+ *
+ * The result is rounded to the result type's format.
+ */
+static void
+helper_float(
+	const struct helper_entry *helper,
+	const uint64_t *args,
+	const struct zc_fp *fargs,
+	struct zc_fp *fvalue)
+{
+	enum zc_fp_format format;
+	uint64_t integer;
+	int is_signed;
+
+	/* The result's format rounds every result. */
+	format = type_format(helper->result);
+	switch (helper->op) {
+	case HELPER_FADD:
+		zc_fp_add(&fargs[0], &fargs[1], format, fvalue);
+		break;
+
+	case HELPER_FSUB:
+		zc_fp_sub(&fargs[0], &fargs[1], format, fvalue);
+		break;
+
+	case HELPER_FMUL:
+		zc_fp_mul(&fargs[0], &fargs[1], format, fvalue);
+		break;
+
+	case HELPER_FDIV:
+		zc_fp_div(&fargs[0], &fargs[1], format, fvalue);
+		break;
+
+	case HELPER_SITOFP:
+	case HELPER_UITOFP:
+		/* The integer is read at its width, signed or unsigned, and converted. */
+		is_signed = (helper->op == HELPER_SITOFP);
+		integer = zc_int_wrap(args[0], type_width(helper->left), is_signed);
+		zc_fp_from_int(integer, is_signed, format, fvalue);
+		break;
+
+	default:
+		/* HELPER_FPEXT and HELPER_FPTRUNC: the value is rounded to the result's format. */
+		*fvalue = fargs[0];
+		zc_fp_round(fvalue, format);
+		break;
+	}
+}
+
+/*
+ * Runs a comparison helper and returns its int result as 64 bits (the caller
+ * wraps it to I32).
+ *
+ * Equal gives 0.  For eq and ne an unequal or unordered pair gives 1; for ge
+ * and gt an unordered pair gives -1 and for le and lt it gives 1, so that the
+ * test the caller makes (r >= 0, r > 0, r <= 0, r < 0) is false.
+ */
+static uint64_t
+helper_compare(
+	const struct helper_entry *helper,
+	const struct zc_fp *fargs)
+{
+	int order;
+
+	/* Orders the two values; 2 means unordered (a NaN). */
+	order = zc_fp_compare(&fargs[0], &fargs[1]);
+
+	/* Chooses the answer by helper. */
+	switch (helper->op) {
+	case HELPER_FEQ:
+	case HELPER_FNE:
+		if (order != 0)
+			return 1;
+
+		return 0;
+
+	case HELPER_FGE:
+	case HELPER_FGT:
+		if (order == 2)
+			return (uint64_t)(int64_t)-1;
+
+		return (uint64_t)(int64_t)order;
+
+	default:
+		/* HELPER_FLE and HELPER_FLT. */
+		if (order == 2)
+			return 1;
+
+		return (uint64_t)(int64_t)order;
+	}
+}
+
+/*
  * putchar: appends the low byte to the output and returns it.
  */
 static int
@@ -3020,7 +3507,7 @@ builtin_malloc(
 
 	/* The heap grows upward through its own address range; running out ends the run. */
 	base = zc_align_up(interp->heap_next, 16);
-	if (base == 0 || base + room + REGION_GAP >= ADDRESS_AUX)
+	if (base == 0 || base + room + REGION_GAP >= interp->aux_start)
 		return run_limit(interp, "memory limit exceeded");
 
 	region = region_new(interp, REGION_HEAP, base, room);
@@ -3600,8 +4087,8 @@ build_argv(
 	uint64_t length;
 	int index;
 
-	/* The array holds one 8-byte pointer per argument and a final NULL. */
-	array = region_new(interp, REGION_ARGV, ADDRESS_ARGV, ((uint64_t)argc + 1) * 8);
+	/* The array holds one pointer per argument and a final NULL. */
+	array = region_new(interp, REGION_ARGV, ADDRESS_ARGV, ((uint64_t)argc + 1) * interp->pointer_size);
 	*address = array->base;
 	next = zc_align_up(array->base + array->size + REGION_GAP, 16);
 
@@ -3615,7 +4102,7 @@ build_argv(
 
 		string = region_new(interp, REGION_ARGV, next, length);
 		memcpy(string->bytes, argv[index], (size_t)length);
-		zc_put_le(array->bytes + (size_t)index * 8, string->base, 8);
+		zc_put_endian(array->bytes + (size_t)index * interp->pointer_size, string->base, interp->pointer_size, interp->big_endian);
 		next = zc_align_up(next + length + REGION_GAP, 16);
 	}
 

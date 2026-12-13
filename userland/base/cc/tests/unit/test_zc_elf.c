@@ -6,7 +6,8 @@
  */
 
 /*
- * Unit tests of the target table, the ELF constants and codecs, the relocatable writer and the reader.
+ * Unit tests of the target table, the ELF constants and codecs, the relocatable writer and the reader
+ * (ELF32 and ELF64, both byte orders, REL and RELA, COMDAT groups).
  */
 
 #include <stdio.h>
@@ -1692,7 +1693,7 @@ test_write_errors(void)
 	zc_buf_free(&out);
 	zc_obj_free(&obj);
 
-	/* A section that is a group is one the writer cannot write. */
+	/* A group without a signature symbol is one the writer cannot write. */
 	zc_diag_init(&diag, "test", stream);
 	zc_obj_init(&obj, &zc_target_x86_64);
 	zc_obj_add_section(&obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
@@ -2053,8 +2054,11 @@ test_read_rejects(void)
 
 	/* The identification: magic, class, byte order, version. */
 	reject_minimal(1, 'X', 1, "not an ELF file");
-	reject_minimal(4, 1, 1, "not a 64-bit");
-	reject_minimal(5, 2, 1, "little-endian");
+	reject_minimal(4, 1, 1, "does not match the CPU");
+	reject_minimal(4, 3, 1, "unsupported ELF class");
+	reject_minimal(5, 0, 1, "unsupported ELF byte order");
+	reject_minimal(5, 3, 1, "unsupported ELF byte order");
+	reject_minimal(5, 2, 1, "version");
 	reject_minimal(6, 0, 1, "version");
 	reject_minimal(20, 2, 4, "version");
 
@@ -2316,6 +2320,1097 @@ test_read_fuzz(void)
 	fuzz_image(image, size, 5000);
 }
 
+/* Appends count bytes of value to buf. */
+static void
+fill_data(struct zc_buf *buf, unsigned char value, unsigned count)
+{
+	unsigned index;
+
+	/* One byte at a time: the tests' sections are a few bytes long. */
+	for (index = 0; index < count; index++)
+		zc_buf_putc(buf, value);
+}
+
+/* The size of the ELF32 images test_write_elf32 expects, computed by hand in the two expected-image functions. */
+#define TEST_ELF32_SIZE	480
+
+/* Writes value in size bytes, big endian when big is not 0; the tests' own writer for the files of every form. */
+static void
+t_putx(unsigned char *bytes, uint64_t value, unsigned size, int big)
+{
+	unsigned index;
+
+	/* The least significant byte is first in a little-endian file and last in a big-endian one. */
+	for (index = 0; index < size; index++) {
+		if (big != 0)
+			bytes[size - 1 - index] = (unsigned char)((value >> (8 * index)) & 0xff);
+		else
+			bytes[index] = (unsigned char)((value >> (8 * index)) & 0xff);
+	}
+}
+
+/* Reads a value of size bytes, big endian when big is not 0; the tests' own reader for the files of every form. */
+static uint64_t
+t_getx(const unsigned char *bytes, unsigned size, int big)
+{
+	uint64_t value;
+	unsigned index;
+
+	/* Takes the bytes from the most significant one. */
+	value = 0;
+	for (index = 0; index < size; index++) {
+		if (big != 0)
+			value = (value << 8) | bytes[index];
+		else
+			value = (value << 8) | bytes[size - 1 - index];
+	}
+
+	/* Succeeded: the value. */
+	return value;
+}
+
+/* Writes an ELF32 section header: name, type, flags, offset, size, link, info, alignment and entry size (addr is 0). */
+static void
+put_shdr32(unsigned char *header, int big, uint32_t name, uint32_t type, uint32_t flags, uint32_t offset, uint32_t size, uint32_t link, uint32_t info, uint32_t align, uint32_t entsize)
+{
+	/* The fields in the order of the Elf32_Shdr declaration, 4 bytes each. */
+	t_putx(header + 0, name, 4, big);
+	t_putx(header + 4, type, 4, big);
+	t_putx(header + 8, flags, 4, big);
+	t_putx(header + 16, offset, 4, big);
+	t_putx(header + 20, size, 4, big);
+	t_putx(header + 24, link, 4, big);
+	t_putx(header + 28, info, 4, big);
+	t_putx(header + 32, align, 4, big);
+	t_putx(header + 36, entsize, 4, big);
+}
+
+/* Writes an ELF32 symbol: name, value, size, info, shndx (other is 0). */
+static void
+put_sym32(unsigned char *entry, int big, uint32_t name, uint32_t value, uint32_t size, unsigned info, unsigned shndx)
+{
+	/* The fields in the order of the Elf32_Sym declaration. */
+	t_putx(entry + 0, name, 4, big);
+	t_putx(entry + 4, value, 4, big);
+	t_putx(entry + 8, size, 4, big);
+	entry[12] = (unsigned char)info;
+	t_putx(entry + 14, shndx, 2, big);
+}
+
+/* Writes the file header of the 480-byte images: ELF32, version 1, ET_REL, seven sections, header table at 200. */
+static void
+put_ehdr32(unsigned char *image, int big, unsigned machine, uint32_t flags)
+{
+	/* The identification: class 1, then the byte order, then version 1. */
+	image[0] = 0x7f;
+	image[1] = 'E';
+	image[2] = 'L';
+	image[3] = 'F';
+	image[4] = 1;
+	image[5] = (unsigned char)(big != 0 ? 2 : 1);
+	image[6] = 1;
+
+	/* The fields in the order of the Elf32_Ehdr declaration. */
+	t_putx(image + 16, 1, 2, big);
+	t_putx(image + 18, machine, 2, big);
+	t_putx(image + 20, 1, 4, big);
+	t_putx(image + 32, 200, 4, big);
+	t_putx(image + 36, flags, 4, big);
+	t_putx(image + 40, 52, 2, big);
+	t_putx(image + 46, 40, 2, big);
+	t_putx(image + 48, 7, 2, big);
+	t_putx(image + 50, 6, 2, big);
+}
+
+/*
+ * Writes the image the writer must make of make_i386_object, field by field:
+ * header 52 bytes; .text (align 16) at 64, 8 bytes with the two addends
+ * patched in; .rel.text (SHT_REL, align 4, 2 entries of 8) at 72; the empty
+ * .note.GNU-stack at 88; .symtab (align 4, three 16-byte entries) at 88;
+ * .strtab at 136; .shstrtab (59 bytes) at 141; the header table at 200,
+ * seven 40-byte entries; 480 bytes in all.
+ */
+static void
+i386_expected(unsigned char *image)
+{
+	static const char section_names[] = "\0.text\0.rel.text\0.note.GNU-stack\0.symtab\0.strtab\0.shstrtab";
+	unsigned char *header;
+
+	/* Starts from zeros, and fills in the file header: EM_386, no flags. */
+	memset(image, 0, TEST_ELF32_SIZE);
+	put_ehdr32(image, 0, 3, 0);
+
+	/* .text: the 0x90 bytes with R_386_32's addend 0x10 at 0 and R_386_PC32's -4 at 4, little endian. */
+	memset(image + 64, 0x90, 8);
+	image[64] = 0x10;
+	image[65] = 0;
+	image[66] = 0;
+	image[67] = 0;
+	image[68] = 0xfc;
+	image[69] = 0xff;
+	image[70] = 0xff;
+	image[71] = 0xff;
+
+	/* .rel.text: offset 0 with r_info = symbol 2 << 8 | type 1, and offset 4 with symbol 2 and type 2. */
+	t_putx(image + 72, 0, 4, 0);
+	t_putx(image + 76, 0x201, 4, 0);
+	t_putx(image + 80, 4, 4, 0);
+	t_putx(image + 84, 0x202, 4, 0);
+
+	/* .symtab: the null symbol, then f (global function in the first section, size 8) and g (undefined global). */
+	put_sym32(image + 88 + 16, 0, 1, 0, 8, 0x12, 1);
+	put_sym32(image + 88 + 32, 0, 3, 0, 0, 0x10, 0);
+
+	/* .strtab and .shstrtab. */
+	memcpy(image + 136, "\0f\0g", 5);
+	memcpy(image + 141, section_names, sizeof(section_names));
+
+	/* The headers: .text, .rel.text (INFO_LINK, link .symtab 4, info .text 1), the stack note, .symtab (link 5, first non-local 1), .strtab, .shstrtab. */
+	header = image + 200;
+	put_shdr32(header + 40 * 1, 0, 1, 1, 6, 64, 8, 0, 0, 16, 0);
+	put_shdr32(header + 40 * 2, 0, 7, 9, 0x40, 72, 16, 4, 1, 4, 8);
+	put_shdr32(header + 40 * 3, 0, 17, 1, 0, 88, 0, 0, 0, 1, 0);
+	put_shdr32(header + 40 * 4, 0, 33, 2, 0, 88, 48, 5, 1, 4, 16);
+	put_shdr32(header + 40 * 5, 0, 41, 3, 0, 136, 5, 0, 0, 1, 0);
+	put_shdr32(header + 40 * 6, 0, 49, 3, 0, 141, 59, 0, 0, 1, 0);
+}
+
+/* Fills obj with the i386 object i386_expected is written from. */
+static void
+make_i386_object(struct zc_obj *obj)
+{
+	struct zc_obj_section *text;
+	uint32_t section;
+	uint32_t undefined;
+
+	/* An 8-byte .text of 0x90, a global function and an undefined global, in that order. */
+	zc_obj_init(obj, &zc_target_i386);
+	section = zc_obj_add_section(obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 0);
+	text = zc_obj_section_at(obj, section);
+	fill_data(&text->data, 0x90, 8);
+	text->size = 8;
+	zc_obj_add_symbol(obj, "f", ZC_STB_GLOBAL, ZC_STT_FUNC, section, 0, 8);
+	undefined = zc_obj_add_symbol(obj, "g", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0, 0);
+
+	/* A 32-bit absolute relocation with addend 0x10 and a PC-relative one with addend -4. */
+	zc_obj_add_reloc(obj, section, 0, ZC_R_386_32, undefined, 0x10);
+	zc_obj_add_reloc(obj, section, 4, ZC_R_386_PC32, undefined, -4);
+}
+
+/*
+ * Writes the image the writer must make of make_ppc32_object: the same
+ * layout as i386_expected but big endian and RELA: .text (align 4) at 52,
+ * .rela.text (align 4, 2 entries of 12) at 60, the empty stack note and
+ * .symtab at 84, .strtab at 132, .shstrtab (60 bytes) at 137, the header
+ * table at 200; 480 bytes in all.
+ */
+static void
+ppc32_expected(unsigned char *image)
+{
+	static const char section_names[] = "\0.text\0.rela.text\0.note.GNU-stack\0.symtab\0.strtab\0.shstrtab";
+	unsigned char *header;
+
+	/* Starts from zeros, and fills in the file header: EM_PPC, flags 0x12345678 as the object sets them. */
+	memset(image, 0, TEST_ELF32_SIZE);
+	put_ehdr32(image, 1, 20, 0x12345678UL);
+
+	/* .text is unchanged: a RELA target keeps addends in its entries. */
+	memset(image + 52, 0x90, 8);
+
+	/* .rela.text: offset 0, symbol 2 << 8 | type 10 (REL24), addend -4; offset 4, symbol 2 << 8 | type 1 (ADDR32), addend 0x10. */
+	t_putx(image + 60, 0, 4, 1);
+	t_putx(image + 64, 0x20a, 4, 1);
+	t_putx(image + 68, 0xfffffffcUL, 4, 1);
+	t_putx(image + 72, 4, 4, 1);
+	t_putx(image + 76, 0x201, 4, 1);
+	t_putx(image + 80, 0x10, 4, 1);
+
+	/* .symtab, .strtab and .shstrtab as in the i386 image, at their places. */
+	put_sym32(image + 84 + 16, 1, 1, 0, 8, 0x12, 1);
+	put_sym32(image + 84 + 32, 1, 3, 0, 0, 0x10, 0);
+	memcpy(image + 132, "\0f\0g", 5);
+	memcpy(image + 137, section_names, sizeof(section_names));
+
+	/* The headers: .rela.text is SHT_RELA (4) with entry size 12. */
+	header = image + 200;
+	put_shdr32(header + 40 * 1, 1, 1, 1, 6, 52, 8, 0, 0, 4, 0);
+	put_shdr32(header + 40 * 2, 1, 7, 4, 0x40, 60, 24, 4, 1, 4, 12);
+	put_shdr32(header + 40 * 3, 1, 18, 1, 0, 84, 0, 0, 0, 1, 0);
+	put_shdr32(header + 40 * 4, 1, 34, 2, 0, 84, 48, 5, 1, 4, 16);
+	put_shdr32(header + 40 * 5, 1, 42, 3, 0, 132, 5, 0, 0, 1, 0);
+	put_shdr32(header + 40 * 6, 1, 50, 3, 0, 137, 60, 0, 0, 1, 0);
+}
+
+/* Fills obj with the ppc32 object ppc32_expected is written from. */
+static void
+make_ppc32_object(struct zc_obj *obj)
+{
+	struct zc_obj_section *text;
+	uint32_t section;
+	uint32_t undefined;
+
+	/* An 8-byte .text of 0x90, a global function and an undefined global, and the flags the image carries. */
+	zc_obj_init(obj, &zc_target_ppc32);
+	obj->elf_flags = 0x12345678UL;
+	section = zc_obj_add_section(obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 0);
+	text = zc_obj_section_at(obj, section);
+	fill_data(&text->data, 0x90, 8);
+	text->size = 8;
+	zc_obj_add_symbol(obj, "f", ZC_STB_GLOBAL, ZC_STT_FUNC, section, 0, 8);
+	undefined = zc_obj_add_symbol(obj, "g", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0, 0);
+
+	/* A 24-bit branch with addend -4 and a 32-bit absolute with addend 0x10. */
+	zc_obj_add_reloc(obj, section, 0, ZC_R_PPC_REL24, undefined, -4);
+	zc_obj_add_reloc(obj, section, 4, ZC_R_PPC_ADDR32, undefined, 0x10);
+}
+
+/* Checks the ELF32 writer byte for byte: little endian REL for i386, big endian RELA for ppc32. */
+static void
+test_write_elf32(void)
+{
+	unsigned char expected[TEST_ELF32_SIZE];
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_buf out;
+	const struct zc_obj_section *text;
+	struct zc_obj_section *plain;
+	int status;
+
+	/* The i386 object: the image is the hand-made one. */
+	zc_diag_init(&diag, "test", stderr);
+	make_i386_object(&obj);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	i386_expected(expected);
+	CHECK_U64(out.length, TEST_ELF32_SIZE);
+	if (out.length == TEST_ELF32_SIZE)
+		CHECK_MEM(out.data, expected, TEST_ELF32_SIZE);
+
+	/* The object's own contents are not changed: the addends went into a copy. */
+	text = zc_obj_section_at(&obj, 1);
+	CHECK_U64(text->data.length, 8);
+	CHECK_MEM(text->data.data, "\x90\x90\x90\x90\x90\x90\x90\x90", 8);
+
+	/* A second write gives the same bytes. */
+	zc_buf_free(&out);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(out.length, TEST_ELF32_SIZE);
+	if (out.length == TEST_ELF32_SIZE)
+		CHECK_MEM(out.data, expected, TEST_ELF32_SIZE);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+
+	/*
+	 * An object with a one-byte .text and no symbols or relocations: the header
+	 * table of a 32-bit file is on a 4-byte boundary.  The layout: header 52; .text
+	 * and the empty stack note at 52 and 53; .symtab (the null symbol, 16 bytes,
+	 * align 4) at 56; .strtab (1 byte) at 72; .shstrtab (49 bytes) at 73; the table
+	 * at 124, six 40-byte entries; 364 bytes in all.
+	 */
+	zc_obj_init(&obj, &zc_target_i386);
+	zc_obj_add_section(&obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 1, 0);
+	plain = zc_obj_section_at(&obj, 1);
+	fill_data(&plain->data, 0xc3, 1);
+	plain->size = 1;
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(out.length, 364);
+	if (out.length == 364) {
+		CHECK_U64(t_getx(out.data + 32, 4, 0), 124);
+		CHECK_U64(t_getx(out.data + 48, 2, 0), 6);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 3 + 16, 4, 0), 56);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 3 + 20, 4, 0), 16);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 4 + 16, 4, 0), 72);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 5 + 16, 4, 0), 73);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 5 + 20, 4, 0), 49);
+	}
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+
+	/* The ppc32 object: big endian, RELA with 12-byte entries. */
+	make_ppc32_object(&obj);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	ppc32_expected(expected);
+	CHECK_U64(out.length, TEST_ELF32_SIZE);
+	if (out.length == TEST_ELF32_SIZE)
+		CHECK_MEM(out.data, expected, TEST_ELF32_SIZE);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+}
+
+/* Checks an ELF64 big-endian object (ppc64): header, one RELA entry and one symbol, from the layout worked out by hand. */
+static void
+test_write_elf64_msb(void)
+{
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_obj_section *text;
+	struct zc_buf out;
+	const unsigned char *image;
+	uint32_t section;
+	uint32_t undefined;
+	int status;
+
+	/*
+	 * A 4-byte .text (align 4) and the undefined global g.  The layout: header 64;
+	 * .text at 64; .rela.text (align 8, 24 bytes) at 72; the empty stack note and
+	 * .symtab (two 24-byte entries) at 96; .strtab (3 bytes) at 144; .shstrtab (60
+	 * bytes) at 147; the header table at 208, seven 64-byte entries; 656 in all.
+	 */
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, &zc_target_ppc64);
+	section = zc_obj_add_section(&obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 0);
+	text = zc_obj_section_at(&obj, section);
+	fill_data(&text->data, 0x60, 4);
+	text->size = 4;
+	undefined = zc_obj_add_symbol(&obj, "g", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 8, 8);
+	zc_obj_add_reloc(&obj, section, 0, ZC_R_PPC64_REL24, undefined, -4);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	CHECK_U64(out.length, 656);
+	if (out.length != 656) {
+		zc_buf_free(&out);
+		zc_obj_free(&obj);
+		return;
+	}
+	image = out.data;
+
+	/* The identification: ELF64, big endian; EM_PPC64; the flags of the target (ABI version 2); the table's place and size. */
+	CHECK_MEM(image, "\x7f" "ELF\x02\x02\x01", 7);
+	CHECK_U64(t_getx(image + 16, 2, 1), ZC_ET_REL);
+	CHECK_U64(t_getx(image + 18, 2, 1), 21);
+	CHECK_U64(t_getx(image + 20, 4, 1), 1);
+	CHECK_U64(t_getx(image + 40, 8, 1), 208);
+	CHECK_U64(t_getx(image + 48, 4, 1), 2);
+	CHECK_U64(t_getx(image + 52, 2, 1), 64);
+	CHECK_U64(t_getx(image + 58, 2, 1), 64);
+	CHECK_U64(t_getx(image + 60, 2, 1), 7);
+	CHECK_U64(t_getx(image + 62, 2, 1), 6);
+
+	/* The one RELA entry: offset 0, r_info = symbol 1 << 32 | 10, addend -4, each 8 bytes big endian. */
+	CHECK_U64(t_getx(image + 72, 8, 1), 0);
+	CHECK_U64(t_getx(image + 80, 8, 1), ((uint64_t)1 << 32) | 10);
+	CHECK_U64(t_getx(image + 88, 8, 1), UINT64_MAX - 3);
+
+	/* The symbol g: name 1, info 0x10, undefined, value 8, size 8. */
+	CHECK_U64(t_getx(image + 120, 4, 1), 1);
+	CHECK_U64(image[124], 0x10);
+	CHECK_U64(t_getx(image + 126, 2, 1), 0);
+	CHECK_U64(t_getx(image + 128, 8, 1), 8);
+	CHECK_U64(t_getx(image + 136, 8, 1), 8);
+
+	/* The .rela.text header (index 2): type 4, entry size 24, align 8, link 4, info 1. */
+	CHECK_U64(t_getx(image + 208 + 64 * 2 + 4, 4, 1), 4);
+	CHECK_U64(t_getx(image + 208 + 64 * 2 + 24, 8, 1), 72);
+	CHECK_U64(t_getx(image + 208 + 64 * 2 + 32, 8, 1), 24);
+	CHECK_U64(t_getx(image + 208 + 64 * 2 + 40, 4, 1), 4);
+	CHECK_U64(t_getx(image + 208 + 64 * 2 + 44, 4, 1), 1);
+	CHECK_U64(t_getx(image + 208 + 64 * 2 + 48, 8, 1), 8);
+	CHECK_U64(t_getx(image + 208 + 64 * 2 + 56, 8, 1), 24);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+}
+
+/* Makes the object of a COMDAT group for target: .group (1), .text.a (2) with a relocation, .text.b (3), signed by the global sig in .text.a, then a local symbol. */
+static void
+make_group_object(struct zc_obj *obj, const struct zc_target *target)
+{
+	struct zc_obj_section *section;
+	uint32_t group;
+	uint32_t text_a;
+	uint32_t text_b;
+	uint32_t signature;
+
+	/* The group section first, so that it is the first section; its signature is symbol 1. */
+	zc_obj_init(obj, target);
+	group = zc_obj_add_section(obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
+	text_a = zc_obj_add_section(obj, ".text.a", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 0);
+	text_b = zc_obj_add_section(obj, ".text.b", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 0);
+	signature = zc_obj_add_symbol(obj, "sig", ZC_STB_GLOBAL, ZC_STT_FUNC, text_a, 0, 4);
+	zc_obj_section_at(obj, group)->info = signature;
+
+	/* A local symbol after it: the writer puts locals first, so the signature is symbol 2 in the file. */
+	zc_obj_add_symbol(obj, "loc", ZC_STB_LOCAL, ZC_STT_NOTYPE, text_b, 0, 0);
+
+	/* Both members hold 4 bytes and belong to the group; .text.a has one relocation. */
+	section = zc_obj_section_at(obj, text_a);
+	fill_data(&section->data, 0x90, 4);
+	section->size = 4;
+	section->group = group;
+	section = zc_obj_section_at(obj, text_b);
+	fill_data(&section->data, 0x90, 4);
+	section->size = 4;
+	section->group = group;
+	zc_obj_add_reloc(obj, text_a, 0, (target->rel_objects != 0) ? ZC_R_386_PC32 : ZC_R_PPC_ADDR32, signature, 0);
+}
+
+/*
+ * Checks the group the writer makes for one target.  The sections are .group 1, .text.a 2,
+ * .text.b 3, the relocation section of .text.a 4, the stack note 5, .symtab 6; the group's
+ * words are the COMDAT flag 1 and the members 2, 3 and 4.
+ */
+static void
+check_group_write(const struct zc_target *target)
+{
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_obj read_back;
+	struct zc_buf out;
+	const struct zc_obj_section *section;
+	const unsigned char *image;
+	const unsigned char *header;
+	size_t offset;
+	unsigned shdr_size;
+	int big;
+	int status;
+
+	/* Writes the object. */
+	big = target->big_endian;
+	shdr_size = 40;
+	zc_diag_init(&diag, "test", stderr);
+	make_group_object(&obj, target);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	image = out.data;
+	CHECK_U64(t_getx(image + 48, 2, big), 9);
+	header = image + t_getx(image + 32, 4, big);
+
+	/* The group section: type GROUP, no flags, link .symtab (6), info the signature's number in the file (2: the local comes first), align 4, entry size 4, 16 bytes. */
+	CHECK_U64(t_getx(header + shdr_size * 1 + 4, 4, big), ZC_SHT_GROUP);
+	CHECK_U64(t_getx(header + shdr_size * 1 + 8, 4, big), 0);
+	CHECK_U64(t_getx(header + shdr_size * 1 + 20, 4, big), 16);
+	CHECK_U64(t_getx(header + shdr_size * 1 + 24, 4, big), 6);
+	CHECK_U64(t_getx(header + shdr_size * 1 + 28, 4, big), 2);
+	CHECK_U64(t_getx(header + shdr_size * 1 + 32, 4, big), 4);
+	CHECK_U64(t_getx(header + shdr_size * 1 + 36, 4, big), 4);
+
+	/* Its words: COMDAT, the two members, then the relocation section of the first. */
+	offset = (size_t)t_getx(header + shdr_size * 1 + 16, 4, big);
+	CHECK_U64(t_getx(image + offset, 4, big), ZC_GRP_COMDAT);
+	CHECK_U64(t_getx(image + offset + 4, 4, big), 2);
+	CHECK_U64(t_getx(image + offset + 8, 4, big), 3);
+	CHECK_U64(t_getx(image + offset + 12, 4, big), 4);
+
+	/* The members carry SHF_GROUP, and so does the relocation section; the group section does not. */
+	CHECK_U64(t_getx(header + shdr_size * 2 + 8, 4, big), ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GROUP);
+	CHECK_U64(t_getx(header + shdr_size * 3 + 8, 4, big), ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GROUP);
+	CHECK_U64(t_getx(header + shdr_size * 4 + 8, 4, big), ZC_SHF_INFO_LINK | ZC_SHF_GROUP);
+	CHECK_U64(t_getx(header + shdr_size * 5 + 8, 4, big), 0);
+
+	/* The reader gives the same group back: members 2, 3 and the fourth section (the relocation one) point at the first section; the signature is symbol 2 (the local is first). */
+	zc_obj_init(&read_back, NULL);
+	status = zc_elf_read(image, out.length, "group.o", target, &read_back, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	CHECK_U64(zc_obj_section_at(&read_back, 1)->type, ZC_SHT_GROUP);
+	CHECK_U64(zc_obj_section_at(&read_back, 1)->info, 2);
+	CHECK_U64(zc_obj_section_at(&read_back, 1)->group, ZC_OBJ_NONE);
+	section = zc_obj_section_at(&read_back, 2);
+	CHECK_U64(section->group, 1);
+	CHECK_U64(section->relocs.count, 1);
+	CHECK_U64(zc_obj_section_at(&read_back, 3)->group, 1);
+	CHECK_U64(zc_obj_section_at(&read_back, 4)->group, 1);
+	CHECK_U64(zc_obj_section_at(&read_back, 5)->group, ZC_OBJ_NONE);
+	CHECK_STR(zc_obj_symbol_at(&read_back, 1)->name, "loc");
+	CHECK_STR(zc_obj_symbol_at(&read_back, 2)->name, "sig");
+	zc_obj_free(&read_back);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+}
+
+/* Checks the COMDAT group on a little-endian REL target and a big-endian RELA one. */
+static void
+test_write_group(void)
+{
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_buf out;
+	FILE *stream;
+	int status;
+
+	/* The group is written for i386 (ELF32, REL) and ppc32 (ELF32, MSB, RELA). */
+	check_group_write(&zc_target_i386);
+	check_group_write(&zc_target_ppc32);
+
+	/* The refusals go to a scratch file nobody reads. */
+	stream = tmpfile();
+	CHECK(stream != NULL);
+
+	/* A section whose group is not a group section is refused. */
+	zc_diag_init(&diag, "test", stream);
+	make_group_object(&obj, &zc_target_i386);
+	zc_obj_section_at(&obj, 3)->group = 2;
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == -1);
+	CHECK_U64(diag.error_count, 1);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+
+	/* A group whose signature is a symbol the object does not have (the symbols are 0 to 2) is refused. */
+	zc_diag_init(&diag, "test", stream);
+	make_group_object(&obj, &zc_target_i386);
+	zc_obj_section_at(&obj, 1)->info = 3;
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == -1);
+	CHECK_U64(diag.error_count, 1);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+
+	/* A group in a group is refused, and so is a group that does not exist. */
+	zc_diag_init(&diag, "test", stream);
+	make_group_object(&obj, &zc_target_i386);
+	zc_obj_section_at(&obj, 1)->group = 1;
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == -1);
+	CHECK_U64(diag.error_count, 1);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+	zc_diag_init(&diag, "test", stream);
+	make_group_object(&obj, &zc_target_i386);
+	zc_obj_section_at(&obj, 2)->group = 9;
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == -1);
+	CHECK_U64(diag.error_count, 1);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+	fclose(stream);
+}
+
+/* Writes an object of target with one 8-byte .text and one relocation of type at offset with addend; returns the writer's status. */
+static int
+write_one_reloc(const struct zc_target *target, uint32_t type, uint64_t offset, int64_t addend)
+{
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_obj_section *text;
+	struct zc_buf out;
+	FILE *stream;
+	uint32_t section;
+	uint32_t undefined;
+	int status;
+
+	/* The refusal goes to a scratch file nobody reads. */
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+	zc_obj_init(&obj, target);
+	section = zc_obj_add_section(&obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 4, 0);
+	text = zc_obj_section_at(&obj, section);
+	fill_data(&text->data, 0, 8);
+	text->size = 8;
+	undefined = zc_obj_add_symbol(&obj, "g", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0, 0);
+	zc_obj_add_reloc(&obj, section, offset, type, undefined, addend);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	if (status != 0)
+		CHECK_U64(diag.error_count, 1);
+	else
+		CHECK_U64(diag.error_count, 0);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+	fclose(stream);
+
+	/* Succeeded: the status. */
+	return status;
+}
+
+/* Checks what the writer refuses of a 32-bit file: addends that do not fit, fields outside the contents, values over 32 bits. */
+static void
+test_write_elf32_errors(void)
+{
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_obj_section *section;
+	struct zc_buf out;
+	FILE *stream;
+	uint32_t index;
+	int status;
+
+	/* A REL type with no field takes only the addend 0: R_386_NONE. */
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_NONE, 0, 0) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_NONE, 0, 1) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, 200, 0, 0) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, 200, 0, 1) == -1);
+
+	/* A PC-relative 4-byte field is signed: the largest is 0x7fffffff and the smallest -0x80000000. */
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC32, 0, 0x7fffffffL) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC32, 0, 0x80000000UL) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC32, 0, -0x7fffffffL - 1) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC32, 0, -0x7fffffffL - 2) == -1);
+
+	/* An absolute 4-byte field takes up to 0xffffffff as well. */
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_32, 0, 0xffffffffUL) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_32, 0, (int64_t)make_u64(1, 0)) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_32, 0, -0x7fffffffL - 1) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_32, 0, -0x7fffffffL - 2) == -1);
+
+	/* The 2- and 1-byte fields: 16 and 8 take up to 0xffff and 0xff, the PC-relative ones the signed ranges. */
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_16, 0, 0xffff) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_16, 0, 0x10000L) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC16, 0, 32767) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC16, 0, 32768L) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_8, 0, 255) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_8, 0, 256) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC8, 0, -128) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC8, 0, -129) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC8, 0, 127) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_PC8, 0, 128) == -1);
+
+	/* The field must lie inside the 8 bytes of contents: a 4-byte field at 4 does, at 5 it does not. */
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_32, 4, 0) == 0);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_32, 5, 0) == -1);
+	CHECK(write_one_reloc(&zc_target_i386, ZC_R_386_8, 7, 0) == 0);
+
+	/* A RELA entry of a 32-bit file holds a signed 32-bit addend and an 8-bit type. */
+	CHECK(write_one_reloc(&zc_target_ppc32, ZC_R_PPC_ADDR32, 0, 0x7fffffffL) == 0);
+	CHECK(write_one_reloc(&zc_target_ppc32, ZC_R_PPC_ADDR32, 0, 0x80000000UL) == -1);
+	CHECK(write_one_reloc(&zc_target_ppc32, ZC_R_PPC_ADDR32, 0, -0x7fffffffL - 1) == 0);
+	CHECK(write_one_reloc(&zc_target_ppc32, ZC_R_PPC_ADDR32, 0, -0x7fffffffL - 2) == -1);
+	CHECK(write_one_reloc(&zc_target_ppc32, 255, 0, 0) == 0);
+	CHECK(write_one_reloc(&zc_target_ppc32, 256, 0, 0) == -1);
+
+	/* The same addend in a 64-bit file is not refused. */
+	CHECK(write_one_reloc(&zc_target_ppc64, ZC_R_PPC64_ADDR64, 0, (int64_t)make_u64(1, 0)) == 0);
+
+	/* A section or a symbol that does not fit 32 bits is refused. */
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+	zc_obj_init(&obj, &zc_target_i386);
+	index = zc_obj_add_section(&obj, ".bss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 4, 0);
+	section = zc_obj_section_at(&obj, index);
+	section->size = 0xffffffffUL;
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	zc_buf_free(&out);
+	section->size = make_u64(1, 0);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == -1);
+	CHECK_U64(diag.error_count, 1);
+	zc_buf_free(&out);
+	section->size = 16;
+	zc_obj_add_symbol(&obj, "big", ZC_STB_GLOBAL, ZC_STT_OBJECT, index, make_u64(1, 0), 4);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == -1);
+	CHECK_U64(diag.error_count, 2);
+	zc_buf_free(&out);
+	zc_obj_symbol_at(&obj, 1)->value = 0;
+	zc_obj_symbol_at(&obj, 1)->size = make_u64(1, 0);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == -1);
+	CHECK_U64(diag.error_count, 3);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+	fclose(stream);
+
+	/* A 64-bit file holds the same values. */
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, &zc_target_x86_64);
+	index = zc_obj_add_section(&obj, ".bss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 4, 0);
+	zc_obj_section_at(&obj, index)->size = make_u64(1, 0);
+	zc_obj_add_symbol(&obj, "big", ZC_STB_GLOBAL, ZC_STT_OBJECT, index, make_u64(1, 0), make_u64(2, 0));
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+}
+
+/* Reads image with diagnostics to a scratch file and returns the status and the error count in *errors. */
+static int
+read_status(const unsigned char *image, size_t size, const struct zc_target *expected, unsigned long *errors)
+{
+	FILE *stream;
+	int status;
+
+	/* The messages are not wanted here. */
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	status = read_with(image, size, expected, stream, errors);
+	fclose(stream);
+
+	/* Succeeded: the status. */
+	return status;
+}
+
+/* Checks the reader on the hand-made ELF32 images: the objects, the addends it takes from the contents, and what it refuses. */
+static void
+test_read_elf32(void)
+{
+	unsigned char image[TEST_ELF32_SIZE];
+	struct zc_diag diag;
+	struct zc_obj obj;
+	const struct zc_obj_section *text;
+	const struct zc_obj_symbol *symbol;
+	const struct zc_obj_reloc *reloc;
+	unsigned long errors;
+	int status;
+
+	/* The i386 image: .text of 0x10 and -4 patched in; the reader takes the addends from the contents. */
+	i386_expected(image);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	status = zc_elf_read(image, TEST_ELF32_SIZE, "i386.o", &zc_target_i386, &obj, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	CHECK(obj.target == &zc_target_i386);
+	CHECK_U64(obj.sections.count, 7);
+	CHECK_U64(obj.symbols.count, 3);
+	text = zc_obj_section_at(&obj, 1);
+	CHECK_STR(text->name, ".text");
+	CHECK_U64(text->size, 8);
+	CHECK_U64(text->relocs.count, 2);
+	reloc = zc_vec_at(&text->relocs, 0);
+	CHECK_U64(reloc->offset, 0);
+	CHECK_U64(reloc->type, ZC_R_386_32);
+	CHECK_U64(reloc->symbol, 2);
+	CHECK_I64(reloc->addend, 0x10);
+	reloc = zc_vec_at(&text->relocs, 1);
+	CHECK_U64(reloc->offset, 4);
+	CHECK_U64(reloc->type, ZC_R_386_PC32);
+	CHECK_I64(reloc->addend, -4);
+	symbol = zc_obj_symbol_at(&obj, 1);
+	CHECK_STR(symbol->name, "f");
+	CHECK_U64(symbol->size, 8);
+	CHECK_U64(symbol->type, ZC_STT_FUNC);
+	zc_obj_free(&obj);
+
+	/* The ppc32 image, big endian with RELA entries: the addends are in the entries. */
+	ppc32_expected(image);
+	zc_obj_init(&obj, NULL);
+	status = zc_elf_read(image, TEST_ELF32_SIZE, "ppc32.o", &zc_target_ppc32, &obj, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	CHECK(obj.target == &zc_target_ppc32);
+	CHECK_U64(obj.elf_flags, 0x12345678UL);
+	text = zc_obj_section_at(&obj, 1);
+	CHECK_U64(text->relocs.count, 2);
+	reloc = zc_vec_at(&text->relocs, 0);
+	CHECK_U64(reloc->type, ZC_R_PPC_REL24);
+	CHECK_U64(reloc->symbol, 2);
+	CHECK_I64(reloc->addend, -4);
+	reloc = zc_vec_at(&text->relocs, 1);
+	CHECK_U64(reloc->offset, 4);
+	CHECK_U64(reloc->type, ZC_R_PPC_ADDR32);
+	CHECK_I64(reloc->addend, 0x10);
+	symbol = zc_obj_symbol_at(&obj, 2);
+	CHECK_STR(symbol->name, "g");
+	CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+	zc_obj_free(&obj);
+
+	/* A file for another CPU than the one asked for, and one whose form is not its CPU's. */
+	i386_expected(image);
+	expect_reject(image, TEST_ELF32_SIZE, &zc_target_ppc32, "different CPU");
+	image[4] = 2;
+	expect_reject(image, TEST_ELF32_SIZE, &zc_target_i386, "does not match the CPU");
+	i386_expected(image);
+	t_put(image + 18, 62, 2);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "does not match the CPU");
+	i386_expected(image);
+	t_put(image + 18, 20, 2);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "does not match the CPU");
+	i386_expected(image);
+	image[5] = 3;
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "byte order");
+
+	/* A file too short for its header: the identification is 16 bytes, an ELF32 header 52. */
+	i386_expected(image);
+	expect_reject(image, 15, NULL, "too short");
+	expect_reject(image, 51, NULL, "too short");
+	image[1] = 'X';
+	expect_reject(image, 12, NULL, "too short");
+	expect_reject(image, 16, NULL, "not an ELF file");
+
+	/* The section header size must be 40. */
+	i386_expected(image);
+	t_put(image + 46, 64, 2);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "header size");
+
+	/* The relocation form must be the CPU's: a RELA section in an i386 file, a REL one in a ppc32 file. */
+	i386_expected(image);
+	t_put(image + 200 + 40 * 2 + 4, ZC_SHT_RELA, 4);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "RELA relocations");
+	ppc32_expected(image);
+	t_putx(image + 200 + 40 * 2 + 4, ZC_SHT_REL, 4, 1);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "REL relocations");
+
+	/* The entry size of the relocation section, the symbol table and a symbol's section. */
+	i386_expected(image);
+	t_put(image + 200 + 40 * 2 + 36, 12, 4);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "malformed");
+	i386_expected(image);
+	t_put(image + 200 + 40 * 4 + 36, 24, 4);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "malformed");
+	i386_expected(image);
+	t_put(image + 88 + 16 + 14, 9, 2);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "does not exist");
+
+	/* A REL entry whose place is outside its section: offset 5 + 4 bytes > 8, and an offset far out. */
+	i386_expected(image);
+	t_put(image + 72, 5, 4);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "outside its section");
+	i386_expected(image);
+	t_put(image + 72, 0xfffffffeUL, 4);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "outside its section");
+
+	/* A REL entry of a type that has no field is refused, except R_386_NONE, whose addend is 0. */
+	i386_expected(image);
+	image[76] = 0x30;
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "no field");
+	i386_expected(image);
+	image[76] = 0;
+	status = read_status(image, TEST_ELF32_SIZE, NULL, &errors);
+	CHECK(status == 0);
+	CHECK_U64(errors, 0);
+
+	/* A relocation section that applies to a relocation section has no contents to patch. */
+	i386_expected(image);
+	t_put(image + 200 + 40 * 2 + 28, 2, 4);
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "without contents");
+
+	/* A relocation naming a symbol past the table. */
+	i386_expected(image);
+	image[77] = 9;
+	expect_reject(image, TEST_ELF32_SIZE, NULL, "does not exist");
+}
+
+/* Writes an object, reads it back and checks the addends of every width (i386, REL). */
+static void
+test_roundtrip_rel(void)
+{
+	static const struct {
+		uint32_t type;
+		uint64_t offset;
+		int64_t written;
+		int64_t read;
+		unsigned width;
+	} cases[7] = {
+		{ ZC_R_386_32, 0, 0xfffffffcL, -4, 4 },
+		{ ZC_R_386_PC32, 4, -4, -4, 4 },
+		{ ZC_R_386_16, 8, 0xfffe, 0xfffe, 2 },
+		{ ZC_R_386_PC16, 10, -2, -2, 2 },
+		{ ZC_R_386_8, 12, 0xfe, 0xfe, 1 },
+		{ ZC_R_386_PC8, 13, -3, -3, 1 },
+		{ ZC_R_386_NONE, 14, 0, 0, 0 }
+	};
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_obj read_back;
+	struct zc_obj_section *text;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	struct zc_buf out;
+	uint32_t undefined;
+	unsigned index;
+	int status;
+
+	/* A 16-byte .text at file offset 64 and an undefined symbol, with one relocation of each width. */
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, &zc_target_i386);
+	zc_obj_add_section(&obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 16, 0);
+	text = zc_obj_section_at(&obj, 1);
+	fill_data(&text->data, 0, 16);
+	text->size = 16;
+	undefined = zc_obj_add_symbol(&obj, "g", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_UNDEF, 0, 0);
+	for (index = 0; index < 7; index++)
+		zc_obj_add_reloc(&obj, 1, cases[index].offset, cases[index].type, undefined, cases[index].written);
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+
+	/* The bytes in the file are the addends, little endian: fc ff ff ff, fc ff ff ff, fe ff, fe ff, fe, fd. */
+	CHECK_MEM(out.data + 64, "\xfc\xff\xff\xff\xfc\xff\xff\xff\xfe\xff\xfe\xff\xfe\xfd\x00\x00", 16);
+
+	/* The reader takes them back: sign-extended for the 4-byte fields and the PC-relative narrow ones, not for the others. */
+	zc_obj_init(&read_back, NULL);
+	status = zc_elf_read(out.data, out.length, "rel.o", &zc_target_i386, &read_back, &diag);
+	CHECK(status == 0);
+	CHECK_U64(diag.error_count, 0);
+	section = zc_obj_section_at(&read_back, 2);
+	CHECK_U64(section->type, ZC_SHT_REL);
+	CHECK_U64(section->size, 56);
+	CHECK_U64(section->data.length, 0);
+	section = zc_obj_section_at(&read_back, 1);
+	CHECK_U64(section->relocs.count, 7);
+	for (index = 0; index < 7; index++) {
+		reloc = zc_vec_at(&section->relocs, index);
+		CHECK_U64(reloc->offset, cases[index].offset);
+		CHECK_U64(reloc->type, cases[index].type);
+		CHECK_U64(reloc->symbol, 1);
+		CHECK_I64(reloc->addend, cases[index].read);
+	}
+	zc_obj_free(&read_back);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+}
+
+/*
+ * Builds a 32-bit shared object image for a CPU of the byte order: three
+ * dynamic symbols and the soname "libc.so" as the 64-bit one has: .dynsym
+ * (4 entries of 16) at 52, .dynstr (28 bytes) at 116, .dynamic (3 entries of
+ * 8) at 144, .shstrtab (36 bytes) at 168, the header table at 204, five
+ * 40-byte entries; 404 bytes in all.
+ */
+static size_t
+make_shared_image32(unsigned char *image, int big, unsigned machine)
+{
+	static const unsigned char dynstr[28] = {
+		0,
+		'l', 'i', 'b', 'c', '.', 's', 'o', 0,
+		'p', 'u', 't', 's', 0,
+		's', 't', 'd', 'o', 'u', 't', 0,
+		'a', 'b', 'o', 'r', 't', 0
+	};
+	static const char section_names[] = "\0.dynsym\0.dynstr\0.dynamic\0.shstrtab";
+	unsigned char *header;
+
+	/* The file header, then ET_DYN and the five sections of this image. */
+	memset(image, 0, 404);
+	put_ehdr32(image, big, machine, 0);
+	t_putx(image + 16, ZC_ET_DYN, 2, big);
+	t_putx(image + 32, 204, 4, big);
+	t_putx(image + 48, 5, 2, big);
+	t_putx(image + 50, 4, 2, big);
+
+	/* The dynamic symbols: puts (function, defined), stdout (object, defined) and abort (undefined). */
+	put_sym32(image + 52 + 16, big, 9, 0x1000, 8, 0x12, 1);
+	put_sym32(image + 52 + 32, big, 14, 0x2000, 8, 0x11, 1);
+	put_sym32(image + 52 + 48, big, 21, 0, 0, 0x10, 0);
+	memcpy(image + 116, dynstr, 28);
+
+	/* The dynamic entries: DT_NEEDED (to be skipped), DT_SONAME at offset 1 of .dynstr, and the end mark. */
+	t_putx(image + 144, 1, 4, big);
+	t_putx(image + 148, 9, 4, big);
+	t_putx(image + 152, 14, 4, big);
+	t_putx(image + 156, 1, 4, big);
+	memcpy(image + 168, section_names, sizeof(section_names));
+
+	/* The headers: .dynsym (DYNSYM, link .dynstr 2, info 1), .dynstr, .dynamic (link 2), .shstrtab. */
+	header = image + 204;
+	put_shdr32(header + 40 * 1, big, 1, ZC_SHT_DYNSYM, ZC_SHF_ALLOC, 52, 64, 2, 1, 4, 16);
+	put_shdr32(header + 40 * 2, big, 9, ZC_SHT_STRTAB, ZC_SHF_ALLOC, 116, 28, 0, 0, 1, 0);
+	put_shdr32(header + 40 * 3, big, 17, ZC_SHT_DYNAMIC, ZC_SHF_ALLOC | ZC_SHF_WRITE, 144, 24, 2, 0, 4, 8);
+	put_shdr32(header + 40 * 4, big, 26, ZC_SHT_STRTAB, 0, 168, 36, 0, 0, 1, 0);
+
+	/* Succeeded: the size of the image. */
+	return 404;
+}
+
+/* Checks the dynamic symbols and soname of 32-bit shared objects of both byte orders. */
+static void
+test_read_shared32(void)
+{
+	unsigned char image[TEST_IMAGE_MAX];
+	struct zc_diag diag;
+	struct zc_obj obj;
+	const struct zc_obj_symbol *symbol;
+	int big;
+	int status;
+
+	/* i386 (little endian) and ppc32 (big endian) read alike. */
+	for (big = 0; big < 2; big++) {
+		make_shared_image32(image, big, big != 0 ? 20 : 3);
+		zc_diag_init(&diag, "test", stderr);
+		zc_obj_init(&obj, NULL);
+		status = zc_elf_read(image, 404, "libc.so", big != 0 ? &zc_target_ppc32 : &zc_target_i386, &obj, &diag);
+		CHECK(status == 0);
+		CHECK_U64(diag.error_count, 0);
+		CHECK_U64(obj.elf_type, ZC_ET_DYN);
+		CHECK_STR(obj.soname, "libc.so");
+		CHECK_U64(obj.symbols.count, 4);
+		symbol = zc_obj_symbol_at(&obj, 1);
+		CHECK_STR(symbol->name, "puts");
+		CHECK_U64(symbol->type, ZC_STT_FUNC);
+		CHECK_U64(symbol->value, 0x1000);
+		CHECK_U64(symbol->size, 8);
+		symbol = zc_obj_symbol_at(&obj, 2);
+		CHECK_STR(symbol->name, "stdout");
+		CHECK_U64(symbol->type, ZC_STT_OBJECT);
+		CHECK_U64(symbol->value, 0x2000);
+		symbol = zc_obj_symbol_at(&obj, 3);
+		CHECK_STR(symbol->name, "abort");
+		CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+		zc_obj_free(&obj);
+	}
+
+	/* A symbol entry size of 24 (the 64-bit one) and a dynamic entry size of 16 are refused. */
+	make_shared_image32(image, 0, 3);
+	t_put(image + 204 + 40 * 1 + 36, 24, 4);
+	expect_reject(image, 404, NULL, "malformed");
+	make_shared_image32(image, 0, 3);
+	t_put(image + 204 + 40 * 3 + 36, 16, 4);
+	expect_reject(image, 404, NULL, "malformed");
+
+	/* A soname outside the string table is refused. */
+	make_shared_image32(image, 1, 20);
+	t_putx(image + 156, 1000, 4, 1);
+	expect_reject(image, 404, NULL, "outside the string table");
+}
+
+/* Makes a ppc32 image with a group, for the fuzz test. */
+static size_t
+make_group_image_ppc32(unsigned char *image)
+{
+	struct zc_diag diag;
+	struct zc_obj obj;
+	struct zc_buf out;
+	size_t size;
+
+	/* The writer's image of the group object, copied out. */
+	zc_diag_init(&diag, "test", stderr);
+	make_group_object(&obj, &zc_target_ppc32);
+	zc_buf_init(&out);
+	CHECK(zc_elf_write_rel(&obj, &out, &diag) == 0);
+	CHECK(out.length <= TEST_IMAGE_MAX);
+	size = out.length;
+	memcpy(image, out.data, size);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+
+	/* Succeeded: the size. */
+	return size;
+}
+
+/* Checks that damaged ELF32 files never crash the reader: 10000 damaged copies of each image. */
+static void
+test_read_fuzz_elf32(void)
+{
+	unsigned char image[TEST_IMAGE_MAX];
+	size_t size;
+
+	/* The i386 REL image, the ppc32 RELA image and the group images of both byte orders. */
+	random_seed();
+	i386_expected(image);
+	fuzz_image(image, TEST_ELF32_SIZE, 10000);
+	ppc32_expected(image);
+	fuzz_image(image, TEST_ELF32_SIZE, 10000);
+	size = make_group_image_ppc32(image);
+	fuzz_image(image, size, 10000);
+	size = make_shared_image32(image, 1, 20);
+	fuzz_image(image, size, 10000);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -2341,6 +3436,14 @@ main(void)
 	test_read_group();
 	test_read_shared();
 	test_read_fuzz();
+	test_write_elf32();
+	test_write_elf64_msb();
+	test_write_group();
+	test_write_elf32_errors();
+	test_read_elf32();
+	test_roundtrip_rel();
+	test_read_shared32();
+	test_read_fuzz_elf32();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_zc_elf");

@@ -391,6 +391,104 @@ struct bad_case {
 	const char *fragment;
 };
 
+/* The first part of the program of test_pointer_roundtrip; the object $link follows, as wide as a pointer plus 4 bytes. */
+static const char pointer_program_head[] =
+	"object $count size 4 align 4 global {\n"
+	"  bytes 2a 00 00 00\n"
+	"}\n";
+
+/* The rest of the program: every address operation and an address written as an immediate. */
+static const char pointer_program_tail[] =
+	"func $f global (i32 v1) -> i32 {\n"
+	"  slot s0 size 16 align 8 taken\n"
+	"b0:\n"
+	"  v2 = slotaddr s0\n"
+	"  store.i32 [v2+4], v1 align 4\n"
+	"  v3 = globaladdr $count+0\n"
+	"  v4 = load.i32 [v3+0] align 4\n"
+	"  v5 = alloca 8 align 8\n"
+	"  v6 = stacksave\n"
+	"  stackrestore v6\n"
+	"  memcpy [v5], [v2] size 8 align 4\n"
+	"  v7 = load.i8 [0xfffffffc+0] align 1\n"
+	"  v8 = call.i32 v3(i32 v4)\n"
+	"  ret v8\n"
+	"}\n";
+
+/*
+ * Checks that a module of a 32-bit target reads, prints and reads again as
+ * itself, with the address registers typed I32 and an address immediate
+ * written at 32 bits (0xfffffffc is -4), while on a 64-bit target the same
+ * immediate stays the large positive address.
+ */
+static void
+test_pointer_roundtrip(void)
+{
+	struct zc_buf first;
+	struct zc_buf second;
+	struct zc_diag diag;
+	struct ir_module module;
+	FILE *log;
+	int status;
+	int parsed;
+	size_t index;
+	size_t length;
+	char pointer_program[1024];
+	static const struct zc_target *const targets[] = {
+		&zc_target_i386, &zc_target_ppc32, &zc_target_m68k, &zc_target_ppc64, &zc_target_x86_64
+	};
+
+	for (index = 0;
+	     index < ZC_COUNTOF(targets);
+	     index++) {
+		/* The object $link holds one pointer and 4 bytes, so its size is 8 or 12. */
+		sprintf(pointer_program, "%sobject $link size %u align 4 local {\n  ptr $count+0\n  bytes 01 02 03 04\n}\n%s",
+			pointer_program_head, targets[index]->size[ZC_CT_POINTER] + 4, pointer_program_tail);
+		length = strlen(pointer_program);
+
+		/* The text reads and verifies, and prints. */
+		status = read_and_print(targets[index], pointer_program, length, &first);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		/* The address written 0xfffffffc is -4 at 32 bits and stays 0xfffffffc at 64 bits. */
+		if (targets[index]->size[ZC_CT_POINTER] == 4)
+			CHECK(strstr((const char *)first.data, "[-4+0]") != NULL);
+		else
+			CHECK(strstr((const char *)first.data, "[0xfffffffc+0]") != NULL);
+
+		/* The printed text reads and prints as itself. */
+		status = read_and_print(targets[index], (const char *)first.data, first.length, &second);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_U64(second.length, first.length);
+			if (second.length == first.length)
+				CHECK_MEM(second.data, first.data, first.length);
+
+			zc_buf_free(&second);
+		}
+
+		zc_buf_free(&first);
+
+		/* The registers of the address operations have the pointer's type. */
+		log = tmpfile();
+		zc_diag_init(&diag, "test_ir_text", log);
+		ir_module_init(&module, targets[index], &diag);
+		parsed = ir_parse(pointer_program, length, "sample.ir", &module);
+		CHECK_I64(parsed, 0);
+		if (parsed == 0) {
+			CHECK_I64(ir_vreg_type(ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func, 2), ir_pointer_type(&module));
+			CHECK_I64(ir_vreg_type(ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func, 3), ir_pointer_type(&module));
+			CHECK_I64(ir_vreg_type(ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func, 5), ir_pointer_type(&module));
+			CHECK_I64(ir_vreg_type(ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func, 6), ir_pointer_type(&module));
+		}
+
+		ir_module_free(&module);
+		fclose(log);
+	}
+}
+
 /* Checks parse errors. */
 static void
 test_parse_errors(void)
@@ -1309,6 +1407,7 @@ main(void)
 	test_const_bits();
 	test_frontend_roundtrip();
 	test_parse_errors();
+	test_pointer_roundtrip();
 	test_parse_fuzz();
 
 	/* Prints the summary line the test runner reads. */
