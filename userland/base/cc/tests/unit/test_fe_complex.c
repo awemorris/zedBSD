@@ -744,6 +744,12 @@ test_complex_static_initializers(void)
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE0, 0xBF
 	};
 
+	/* (1 - 0i) * 2 = 2 - 0i: scaling keeps the sign of a zero imaginary part; -0.0 is 0x8000000000000000. */
+	static const unsigned char scaled_negative_zero[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80
+	};
+
 	/* 5, 0 and 1 as ints, least significant byte first. */
 	static const unsigned char five[4] = { 0x05, 0x00, 0x00, 0x00 };
 	static const unsigned char zero_int[4] = { 0x00, 0x00, 0x00, 0x00 };
@@ -789,6 +795,7 @@ test_complex_static_initializers(void)
 	check_object_bytes("static double _Complex y4 = 2.0 * __zcc_complex(3.0, 4.0);\n", "y4", real_times, 16);
 	check_object_bytes("static double _Complex y5 = 4.0 / __zcc_complex(2.0, 2.0);\n", "y5", real_over, 16);
 
+	check_object_bytes("static double _Complex y7 = __zcc_complex(1.0, -0.0) * 2.0;\n", "y7", scaled_negative_zero, 16);
 	check_object_bytes("static double _Complex y6 = 5.0 / __zcc_complex(4.0, 2.0);\n", "y6", real_over_uneven, 16);
 
 	/* A complex value in a condition is true when either part is not zero. */
