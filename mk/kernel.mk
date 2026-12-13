@@ -763,6 +763,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-video-h264-tables.c \
 	src/drivers/gpu/xe/vk/vk-video-h265.c \
 	src/drivers/gpu/xe/vk/vk-video-mfx.c \
+	src/drivers/gpu/xe/vk/vk-video-wire.c \
 	src/drivers/gpu/xe/vk/vk.c
 endif
 
