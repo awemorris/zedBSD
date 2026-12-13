@@ -1169,6 +1169,13 @@ static atomic_uint_t tcp_receive_extra_packets;
 static atomic_uint_t tcp_time_wait_count;
 
 /*
+ * Set when input made an immediate resend or output due and the network
+ * worker should run another pass of tcp_timer_run() before it sleeps;
+ * tcp_timer_run() clears it as a pass starts.  No lock guards it.
+ */
+static atomic_uint_t tcp_pass_wanted;
+
+/*
  * The secret keys of the initial sequence numbers' hash: the first made
  * when TCP starts, from what the random number generator has by then, and
  * the second made once from a seeded generator when the first was made
@@ -1295,6 +1302,9 @@ static uint32_t tcp_path_mss(struct tcp_endpoint *endpoint, struct net_device *d
 static uint32_t tcp_path_mss_to(struct net_device *device, int ipv6, uint32_t remote, const struct in6_addr *remote6, unsigned user_mss);
 static int tcp_copy_is_jumbo(const struct packet_buf *packet);
 static uint32_t tcp_receive_mss(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_receive_segment_ceiling(const struct tcp_endpoint *endpoint);
+static uint32_t tcp_receive_segment(const struct tcp_endpoint *endpoint);
+static void tcp_receive_segment_note_locked(struct tcp_endpoint *endpoint, uint32_t length, uint8_t flags);
 static uint32_t tcp_segment_size_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_send_limit_locked(const struct tcp_endpoint *endpoint);
 static int tcp_send_room_locked(const struct tcp_endpoint *endpoint, size_t length);
@@ -1393,6 +1403,7 @@ static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack);
 static void tcp_rack_dsack_locked(struct tcp_endpoint *endpoint, int dsack);
 static uint32_t tcp_rack_reo_wnd_locked(const struct tcp_endpoint *endpoint);
 static int tcp_rack_timer_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static int tcp_recovery_oldest_due_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_tlp_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_tlp_take_locked(struct tcp_endpoint *endpoint, uint64_t now, uint8_t *payload, uint32_t *sequence, uint8_t *flags, size_t *length);
 static void tcp_tlp_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, uint32_t previous_unacknowledged, int sack_new, int dsack);
@@ -2037,6 +2048,28 @@ tcp4_path_mtu_lowered(
 static uint8_t tcp_timer_payload[TCP_SEGMENT_MAX_JUMBO];
 
 /*
+ * Asks the network worker for another pass of tcp_timer_run() before it
+ * sleeps: an acknowledgement made an immediate resend or output due.
+ * Safe from any context; the flag is cleared when the pass starts.
+ */
+void
+tcp_timer_pass_request(
+	void)
+{
+	/* Publishes the request, then keeps the worker from sleeping past it. */
+	atomic_store_release(&tcp_pass_wanted, 1U);
+	net_worker_wakeup();
+}
+
+/* Tells whether a pass was asked for since the last one started. */
+int
+tcp_timer_pass_wanted(
+	void)
+{
+	return atomic_load_acquire(&tcp_pass_wanted) != 0;
+}
+
+/*
  * Retransmits expired segments, abandoning attempts that failed too often.
  *
  * Each pass also sends what the device or the packet pool refused before,
@@ -2095,6 +2128,9 @@ tcp_timer_run(
 	registered = 0;
 	payload = tcp_timer_payload;
 	now = sched_ticks();
+
+	/* A request made from here on asks for the next pass. */
+	atomic_store_release(&tcp_pass_wanted, 0U);
 
 	/* The acknowledgements delayed since the last pass go first. */
 	tcp_ack_flush();
@@ -2528,6 +2564,7 @@ tcp_timer_run(
 		 */
 		oldest->retransmitted = 1;
 		oldest->sent_us = tcp_now_us();
+		oldest->tx_order = ++endpoint->tcp.send_order;
 		tcp_rate_sent_locked(endpoint, oldest);
 
 		/*
@@ -7234,14 +7271,17 @@ tcp_sack_take_locked(
 	uint32_t right;
 	uint32_t low;
 	uint32_t high;
+	uint32_t edges[TCP_SACK_BLOCKS_MAX][2];
 	unsigned blocks;
 	unsigned index;
+	unsigned count;
 	unsigned sent;
 	unsigned position;
 	int newly;
 	int empty;
 	int below;
 	int above;
+	int held;
 	int starts_inside;
 	int ends_inside;
 	int resend_held;
@@ -7252,14 +7292,15 @@ tcp_sack_take_locked(
 	if (block == NULL)
 		return -1;
 
-	/* Each block marks the sent segments it holds whole. */
+	/* Reads and cuts the blocks first, so that the segments can then be taken in sequence order. */
 	low = endpoint->tcp.send_unacknowledged;
 	high = endpoint->tcp.send_max;
 	sent = tcp_sent_count_locked(endpoint);
 	newly = 0;
 	resend_held = 0;
 	latest = 0;
-	for (index = 0; index < blocks; index++) {
+	count = 0;
+	for (index = 0; index < blocks && count < TCP_SACK_BLOCKS_MAX; index++) {
 		left = wire_get32(block + 8U * index);
 		right = wire_get32(block + 4U + 8U * index);
 
@@ -7283,38 +7324,51 @@ tcp_sack_take_locked(
 		if (empty)
 			continue;
 
-		/* The segments within it. */
-		for (position = 0; position < sent; position++) {
-			entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+		/* Keeps the cut block. */
+		edges[count][0] = left;
+		edges[count][1] = right;
+		count++;
+	}
 
-			/* A segment already marked, or one that carries no data, is passed by. */
-			if (entry->sacked != 0 || entry->length == 0)
-				continue;
+	/*
+	 * The segments are taken from the lowest, whatever the order the
+	 * blocks came in, so that what RACK learns within one
+	 * acknowledgement is in ascending order of the segments' end
+	 * (RFC 8985 section 6.2, step 3).  Procedure referenced: Linux 7.2
+	 * net/ipv4/tcp_input.c (tcp_sacktag_write_queue, which sorts the
+	 * blocks and tags the write queue in sequence order).
+	 */
+	for (position = 0; count != 0 && position < sent; position++) {
+		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
 
-			/* Only a segment that lies wholly within the block is held. */
-			starts_inside = tcp_sequence_at_or_before(left, entry->sequence);
-			if (!starts_inside)
-				continue;
+		/* A segment already marked, or one that carries no data, is passed by. */
+		if (entry->sacked != 0 || entry->length == 0)
+			continue;
 
-			/* The segment's end must not pass the block's right edge. */
-			ends_inside = tcp_sequence_at_or_before(entry->sequence + entry->length, right);
-			if (!ends_inside)
-				continue;
+		/* Only a segment that lies wholly within one block is held. */
+		held = 0;
+		for (index = 0; !held && index < count; index++) {
+			starts_inside = tcp_sequence_at_or_before(edges[index][0], entry->sequence);
+			ends_inside = tcp_sequence_at_or_before(entry->sequence + entry->length, edges[index][1]);
+			if (starts_inside && ends_inside)
+				held = 1;
+		}
+		if (!held)
+			continue;
 
-			/* Marks the segment as held by the peer, delivered for RACK and the rate estimation. */
-			entry->sacked = 1;
-			endpoint->tcp.sacked_bytes += entry->length;
-			newly++;
-			tcp_rack_note_delivered_locked(endpoint, entry);
-			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
+		/* Marks the segment as held by the peer, delivered for RACK and the rate estimation. */
+		entry->sacked = 1;
+		endpoint->tcp.sacked_bytes += entry->length;
+		newly++;
+		tcp_rack_note_delivered_locked(endpoint, entry);
+		tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
 
-			/* The latest resend the peer now reports held. */
-			if (entry->resent != 0 &&
-			    (!resend_held ||
-			     (int16_t)(entry->resend_order - latest) > 0)) {
-				latest = entry->resend_order;
-				resend_held = 1;
-			}
+		/* The latest resend the peer now reports held. */
+		if (entry->resent != 0 &&
+		    (!resend_held ||
+		     (int16_t)(entry->resend_order - latest) > 0)) {
+			latest = entry->resend_order;
+			resend_held = 1;
 		}
 	}
 
@@ -7370,9 +7424,18 @@ tcp_sack_clear_locked(
 		}
 	}
 
-	/* No SACKed bytes are left with the marks. */
-	if (sacked)
+	/*
+	 * No SACKed bytes are left with the marks, and RACK.fack, the
+	 * highest end delivered, no longer counts what those marks said was
+	 * delivered: it falls back to the acknowledgement (RFC 8985 section
+	 * 6.2, step 3, "newly acknowledged").  The times RACK kept stay.
+	 * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+	 * (tcp_highest_sack_reset).
+	 */
+	if (sacked) {
 		endpoint->tcp.sacked_bytes = 0;
+		endpoint->tcp.rack_fack = endpoint->tcp.send_unacknowledged;
+	}
 }
 
 /*
@@ -7445,9 +7508,14 @@ tcp_sack_resend(
 				continue;
 			}
 
-			/* Lost when more than the threshold's bytes are held above it, or the loss detection found it so. */
-			lost = held_above > threshold;
-			if (entry->lost != 0)
+			/*
+			 * Lost when the loss detection found it so; with RACK off also
+			 * when more than the threshold's bytes are held above it (RFC
+			 * 6675's IsLost).  With RACK on only its marks count (RFC 8985
+			 * section 9.2).
+			 */
+			lost = entry->lost != 0;
+			if (tcp_rack_enabled == 0 && held_above > threshold)
 				lost = 1;
 
 			/* A segment not lost is in the network once. */
@@ -7484,6 +7552,7 @@ tcp_sack_resend(
 		flags = chosen->flags;
 		chosen->retransmitted = 1;
 		chosen->sent_us = tcp_now_us();
+		chosen->tx_order = ++endpoint->tcp.send_order;
 		tcp_rate_sent_locked(endpoint, chosen);
 
 		spin_unlock_irqrestore(&socket->lock, irq);
@@ -7852,6 +7921,92 @@ tcp_receive_mss(
 
 	/* Succeeded: the IPv4 default. */
 	return TCP_RECEIVE_MSS;
+}
+
+/*
+ * Gives the most a peer's segment carries: the segment size this end's
+ * SYN offered, less the timestamps option when the connection uses it
+ * (RFC 9293 section 3.7.1: the option's value leaves the options out).
+ */
+static uint32_t
+tcp_receive_segment_ceiling(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t ceiling;
+
+	/* What the SYN offered. */
+	ceiling = tcp_receive_mss(endpoint);
+
+	/* Less the timestamps option each segment then carries. */
+	if (endpoint->tcp.ts_on != 0 && ceiling > 2U * TCP_TIMESTAMP_BYTES)
+		ceiling -= TCP_TIMESTAMP_BYTES;
+	return ceiling;
+}
+
+/*
+ * Gives the segment the peer really sends, which the receiver's silly
+ * window avoidance steps by (RFC 9293 section 3.8.6.2.2, measured from
+ * what the peer sends as Linux does): the measured size, or before any
+ * was measured the smaller of the ceiling and TCP_DEFAULT_MSS.  Read
+ * without the socket lock, as the window.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+ * (tcp_initialize_rcv_mss: the estimate starts no higher than the default
+ * segment size).
+ */
+static uint32_t
+tcp_receive_segment(
+	const struct tcp_endpoint *endpoint)
+{
+	uint32_t ceiling;
+	uint32_t segment;
+
+	/* Never more than the peer can send. */
+	ceiling = tcp_receive_segment_ceiling(endpoint);
+
+	/* Not measured yet: low, so that a wrong guess only weakens the avoidance. */
+	segment = endpoint->tcp.receive_segment;
+	if (segment == 0)
+		segment = TCP_DEFAULT_MSS;
+	if (segment > ceiling)
+		segment = ceiling;
+	return segment;
+}
+
+/*
+ * Takes a data segment's payload length into the measurement: a larger
+ * one raises it (up to the ceiling) at once; a smaller one lowers it only
+ * when two in a row without PSH or FIN have the same length of at least
+ * TCP_DEFAULT_MSS (a path that now carries less).  The caller holds the
+ * socket lock.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+ * (tcp_measure_rcv_mss: raise at once to a larger segment, lower only on
+ * two equal segments in a row without PSH).
+ */
+static void
+tcp_receive_segment_note_locked(
+	struct tcp_endpoint *endpoint,
+	uint32_t length,
+	uint8_t flags)
+{
+	uint32_t ceiling;
+
+	/* No payload says nothing. */
+	if (length == 0)
+		return;
+
+	/* A larger segment raises it at once, as far as the peer can send. */
+	ceiling = tcp_receive_segment_ceiling(endpoint);
+	if (length >= tcp_receive_segment(endpoint))
+		endpoint->tcp.receive_segment = length < ceiling ? length : ceiling;
+	else if (length == endpoint->tcp.receive_segment_last &&
+	    (flags & (TCP_PSH | TCP_FIN)) == 0 &&
+	    length >= TCP_DEFAULT_MSS)
+		endpoint->tcp.receive_segment = length;
+
+	/* The next segment is compared with this one. */
+	endpoint->tcp.receive_segment_last = length;
 }
 
 /*
@@ -9403,12 +9558,21 @@ tcp_retire_acknowledged(
 		if (entry->retransmitted != 0)
 			karn = 1;
 
-		/* What RACK and the rate estimation learn from a segment delivered; a SACKed one was, and leaves the SACKed bytes. */
-		tcp_rack_note_delivered_locked(endpoint, entry);
-		if (entry->sacked == 0)
+		/*
+		 * What RACK and the rate estimation learn from a segment
+		 * delivered.  A SACKed one was counted when its block came, so
+		 * only a segment newly delivered here is noted: RACK's
+		 * reordering check sees what the acknowledgement newly
+		 * delivers (RFC 8985 section 6.2, step 3).  Procedure
+		 * referenced: Linux 7.2 net/ipv4/tcp_input.c
+		 * (tcp_clean_rtx_queue, which skips a segment already SACKed).
+		 */
+		if (entry->sacked == 0) {
+			tcp_rack_note_delivered_locked(endpoint, entry);
 			tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
+		}
 
-		/* An entry already counted as selectively acknowledged leaves that count. */
+		/* A SACKed entry leaves the SACKed bytes. */
 		if (entry->sacked != 0 && endpoint->tcp.sacked_bytes >= entry->length)
 			endpoint->tcp.sacked_bytes -= entry->length;
 
@@ -9513,7 +9677,11 @@ tcp_retire_acknowledged(
 	 * recovery (RFC 6582 section 3.2), an acknowledgement short of recover
 	 * is a partial one: the next hole is resent at once rather than after
 	 * another timeout; one that reaches recover ends the recovery.  The
-	 * duplicates in a row start over.
+	 * duplicates in a row start over.  With SACK and RACK on the new
+	 * oldest segment goes at once only when RACK has marked it lost
+	 * (otherwise RACK marks it, and the resend follows then): RFC 8985
+	 * section 9.2 rules RFC 6675's algorithm out beside RACK-TLP, and
+	 * NewReno's guess that the next hole is lost is not RACK's mark.
 	 */
 	recovering = 0;
 	if (endpoint->tcp.recovery != 0)
@@ -9656,7 +9824,8 @@ tcp_retire_acknowledged(
 	/* Sets the deadline by whether anything is in flight and whether to resend at once. */
 	if (sent == 0) {
 		endpoint->tcp.retransmit_deadline = 0;
-	} else if (recovering && !going_back && !oldest_resent) {
+	} else if (recovering && !going_back && !oldest_resent &&
+	    (endpoint->tcp.sack_on == 0 || tcp_rack_enabled == 0 || endpoint->tcp.send_queue[endpoint->tcp.send_first].lost != 0)) {
 		endpoint->tcp.retransmit_deadline = now;
 		endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
 		endpoint->tcp.counters.immediate_resends++;
@@ -10306,6 +10475,7 @@ tcp_mark_sent_locked(
 	/* When it goes, and whether it went before (a resend after a rewind gives no sample: Karn); it is not lost now. */
 	now_us = tcp_now_us();
 	entry->sent_us = now_us;
+	entry->tx_order = ++endpoint->tcp.send_order;
 	entry->lost = 0;
 	if (entry->rewound != 0)
 		entry->retransmitted = 1;
@@ -12425,7 +12595,7 @@ tcp_recvfrom(
 	 * window's promise).
 	 */
 	window = tcp_receive_window(endpoint);
-	mss = tcp_receive_mss(endpoint);
+	mss = tcp_receive_segment(endpoint);
 	offered = tcp_receive_offered(endpoint);
 	update = 0;
 	if (window > offered) {
@@ -12487,8 +12657,8 @@ tcp_receive_offered(
 
 /*
  * Reports the least step the offered window's right edge moves by (RFC
- * 9293 section 3.8.6.2.2): half the receive buffer or a segment of this
- * end's size, the smaller.
+ * 9293 section 3.8.6.2.2): half the receive buffer or a segment of the
+ * size the peer sends, the smaller.
  */
 static uint32_t
 tcp_receive_sws_step(
@@ -12499,7 +12669,7 @@ tcp_receive_sws_step(
 
 	/* The smaller of the two. */
 	half = (uint32_t)(endpoint->tcp.inet.socket.receive_hiwat_bytes / 2U);
-	mss = tcp_receive_mss(endpoint);
+	mss = tcp_receive_segment(endpoint);
 	if (half < mss)
 		return half;
 
@@ -15451,7 +15621,9 @@ tcp_segment_input(
 	uint16_t destination_port;
 	size_t header_length;
 	size_t payload_length;
+	size_t head_payload;
 	uint8_t flags;
+	uint8_t note_flags;
 	enum tcp_state state;
 	unsigned long socket_irq;
 	struct tcp_discard retransmit;
@@ -15477,6 +15649,7 @@ tcp_segment_input(
 	int dsack_any;
 	int sack_lost;
 	int oldest_lost;
+	struct tcp_pending *oldest;
 	int limited_wake;
 	int frto_output;
 	int eifel_output;
@@ -15577,6 +15750,7 @@ tcp_segment_input(
 	acknowledgement = wire_get32(tcp->acknowledgement);
 	flags = tcp->flags;
 	payload_length = packet->length - header_length;
+	head_payload = payload_length;
 
 	/*
 	 * A packet GRO merged (ipv4.c) stands for its segments: one sequence
@@ -16282,26 +16456,25 @@ tcp_segment_input(
 		}
 
 		/*
-		 * So is a duplicate acknowledgement (RFC 5681 section 2): one
-		 * that takes nothing new while data waits, carries no data, no
-		 * SYN or FIN, and leaves the window as it was.  With SACK only
-		 * one that reports a segment newly held counts (RFC 6675
-		 * section 2): a D-SACK alone answers a resend that was not
-		 * needed.
+		 * So is a duplicate acknowledgement: one that takes nothing new
+		 * while data waits and carries no SYN or FIN.  With SACK it is
+		 * RFC 6675 section 2's: one that reports a segment newly held,
+		 * whatever its window or payload (a D-SACK alone, or a window
+		 * update alone, answers no loss).  Without SACK, or with an
+		 * acknowledgement that carries no SACK option, it is RFC 5681
+		 * section 2's: no data and the window as it was.
 		 */
 		sent = tcp_sent_count_locked(endpoint);
 		duplicate = 0;
 		if (retransmit.count == 0 &&
 		    acknowledgement == previous_unacknowledged &&
 		    sent != 0 &&
-		    endpoint->tcp.peer_window == previous_window &&
-		    payload_length == 0 &&
-		    (flags & (TCP_SYN | TCP_FIN)) == 0)
-			duplicate = 1;
-
-		/* With SACK, an acknowledgement that reports no segment newly held does not count. */
-		if (duplicate && sack_new == 0)
-			duplicate = 0;
+		    (flags & (TCP_SYN | TCP_FIN)) == 0) {
+			if (sack_new > 0)
+				duplicate = 1;
+			else if (sack_new < 0 && endpoint->tcp.peer_window == previous_window && payload_length == 0)
+				duplicate = 1;
+		}
 
 		/*
 		 * An acknowledgement into the middle of the oldest segment moved
@@ -16358,7 +16531,8 @@ tcp_segment_input(
 		 * not compared outside a recovery.
 		 */
 		fast = 0;
-		if (counted && endpoint->tcp.duplicate_acks == TCP_DUPLICATE_ACKS_FAST && endpoint->tcp.recovery == 0)
+		if (counted && endpoint->tcp.duplicate_acks == TCP_DUPLICATE_ACKS_FAST && endpoint->tcp.recovery == 0 &&
+		    !(endpoint->tcp.sack_on != 0 && tcp_rack_enabled != 0))
 			fast = 1;
 
 		/* The fast retransmit: the window halved, a recovery up to what was sent, and the oldest resent at once. */
@@ -16366,25 +16540,41 @@ tcp_segment_input(
 			tcp_recovery_enter_locked(endpoint, 1);
 
 		/*
-		 * With SACK, the scoreboard (RFC 6675's IsLost of the oldest
-		 * segment) and RACK (RFC 8985) find losses too, and either starts
-		 * the recovery that three duplicates would.
+		 * With SACK and RACK on, only RACK's lost marks start a recovery
+		 * (RFC 8985 section 9.2 rules RFC 6675's algorithm out beside
+		 * RACK-TLP; its DupThresh is RACK's reordering window of 0, section
+		 * 6.2 step 4, and Linux marks losses by RACK alone in that case).
+		 * With RACK off the scoreboard's IsLost of the oldest segment
+		 * (RFC 6675) or three duplicates start it.
 		 */
 		sack_lost = 0;
 		if (endpoint->tcp.sack_on != 0 && !acknowledges_old) {
 			sack_lost = tcp_rack_detect_locked(endpoint, dsack_any);
 			oldest_lost = 0;
-			if (endpoint->tcp.recovery == 0 && sack_new > 0)
+			if (tcp_rack_enabled == 0 && endpoint->tcp.recovery == 0 && sack_new > 0)
 				oldest_lost = tcp_sack_oldest_lost_locked(endpoint);
 
-			/* Marks the loss that the SACK blocks show. */
-			if (oldest_lost)
+			/*
+			 * Marks the loss that the SACK blocks show (RACK off): the oldest
+			 * segment is lost for the recovery that follows, as RACK would
+			 * mark it.
+			 */
+			if (oldest_lost) {
 				sack_lost = 1;
+				oldest = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+				oldest->lost = 1;
+				oldest->resent = 0;
+				tcp_rate_lost_locked(endpoint, oldest);
+			}
 		}
 
 		/* Enough SACKed data below the oldest segment starts a recovery. */
 		if (sack_lost && endpoint->tcp.recovery == 0)
 			tcp_recovery_enter_locked(endpoint, 0);
+
+		/* A loss found in a recovery that runs, of the oldest segment, has it resent at once. */
+		if (endpoint->tcp.sack_on != 0 && !acknowledges_old)
+			(void)tcp_recovery_oldest_due_locked(endpoint, sched_ticks());
 
 		/*
 		 * ECN's feedback (RFC 3168, RFC 9768), from an acknowledgement
@@ -16498,15 +16688,25 @@ tcp_segment_input(
 		    endpoint->tcp.recovery_by_timeout == 0)
 			sack_resend = 1;
 
+		/*
+		 * An immediate resend this acknowledgement made due (or left
+		 * due) goes out in a pass of the worker now, not at its next
+		 * tick.
+		 */
+		if (endpoint->tcp.retransmit_immediate != 0 &&
+		    endpoint->tcp.retransmit_deadline <= sched_ticks() &&
+		    tcp_sent_count_locked(endpoint) != 0)
+			limited_wake = 1;
+
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 		if (retired)
 			tcp_discard_free(&retransmit);
 		if (wake)
 			socket_wake_send(&endpoint->tcp.inet.socket);
 
-		/* The worker sends what Limited Transmit lets go. */
+		/* The worker sends what Limited Transmit and an immediate resend let go. */
 		if (limited_wake)
-			net_worker_wakeup();
+			tcp_timer_pass_request();
 
 		/* Resends the holes outside the socket lock. */
 		if (sack_resend)
@@ -16598,6 +16798,16 @@ tcp_segment_input(
 		 * the rest is taken in order (RFC 9293 section 3.10.7.4).
 		 */
 		overlap = 0;
+
+		/*
+		 * The peer's segment size is measured from the segment as it came
+		 * (a merged packet's head stands for the segments' size; its flags
+		 * lack the last segment's PSH, so none is read from them).
+		 */
+		note_flags = flags;
+		if (segments > 1)
+			note_flags = (uint8_t)(flags & ~TCP_PSH);
+		tcp_receive_segment_note_locked(endpoint, (uint32_t)head_payload, note_flags);
 		if (!after_fin && !accept_payload && !old_payload) {
 			starts_before = tcp_sequence_before(sequence, endpoint->tcp.receive_next);
 			if (starts_before)
@@ -17490,6 +17700,7 @@ tcp_tlp_take_locked(
 	/* A segment sent again gives no round-trip sample (Karn); this is its latest sending. */
 	last->retransmitted = 1;
 	last->sent_us = tcp_now_us();
+	last->tx_order = ++endpoint->tcp.send_order;
 	tcp_rate_sent_locked(endpoint, last);
 
 	/* The probe is out until an acknowledgement tells what became of it. */
@@ -18099,7 +18310,9 @@ tcp_switch_set(
  * window cut, a recovery up to what was sent, the resend marks cleared and
  * Limited Transmit ended; the oldest segment resent at once when three
  * duplicates started it or the loss detection found it lost (the other
- * lost segments go by the SACK resends).  The caller holds the socket lock.
+ * lost segments go by the SACK resends).  Three duplicates start it for a
+ * peer without SACK, or with SACK when RACK is off; with SACK and RACK on
+ * only RACK's lost marks do.  The caller holds the socket lock.
  */
 static void
 tcp_recovery_enter_locked(
@@ -18228,6 +18441,19 @@ tcp_sack_oldest_lost_locked(
  * delivered, the highest end delivered (RACK.fack), and a reordering when a
  * segment never resent is delivered below it.  The caller holds the socket
  * lock.
+ *
+ * Of two segments sent at the same microsecond, the later is the one with
+ * the larger send number (tx_order), not the larger sequence number.
+ *
+ * Procedure referenced: RFC 8985 section 6.2 (RACK_sent_after, which breaks
+ * a tie of send times by end sequence number); Linux 7.2
+ * include/net/tcp.h (tcp_skb_sent_after, which net/ipv4/tcp_recovery.c
+ * uses for the same tie-break).  The
+ * tie-break by sequence assumes that segments sent at one time go in
+ * sequence order, which a resend (the lowest sequence, sent after newer
+ * data in the same microsecond) breaks; the send number is the true order,
+ * so it gives the RFC's result where the assumption holds and the right one
+ * where it does not.
  */
 static void
 tcp_rack_note_delivered_locked(
@@ -18258,7 +18484,7 @@ tcp_rack_note_delivered_locked(
 	if (newer)
 		endpoint->tcp.rack_fack = end;
 
-	/* The most recently sent of the ones delivered (ties by sequence). */
+	/* The most recently sent of the ones delivered (ties by send number). */
 	later = (int32_t)(entry->sent_us - endpoint->tcp.delivered_xmit_us);
 	newer = 0;
 	if (endpoint->tcp.delivered_valid == 0) {
@@ -18266,13 +18492,14 @@ tcp_rack_note_delivered_locked(
 	} else if (later > 0) {
 		newer = 1;
 	} else if (later == 0) {
-		newer = tcp_sequence_before(endpoint->tcp.delivered_end, end);
+		newer = (int32_t)(entry->tx_order - endpoint->tcp.delivered_order) > 0;
 	}
 
 	/* A segment newer than the last delivered moves the delivered mark forward. */
 	if (newer) {
 		endpoint->tcp.delivered_xmit_us = entry->sent_us;
 		endpoint->tcp.delivered_end = end;
+		endpoint->tcp.delivered_order = entry->tx_order;
 		endpoint->tcp.delivered_retransmitted = entry->retransmitted;
 		endpoint->tcp.delivered_valid = 1;
 	}
@@ -18343,12 +18570,13 @@ tcp_rack_detect_locked(
 			if (endpoint->tcp.rack_valid == 0 || later > 0)
 				newer = 1;
 			else if (later == 0)
-				newer = tcp_sequence_before(endpoint->tcp.rack_end, endpoint->tcp.delivered_end);
+				newer = (int32_t)(endpoint->tcp.delivered_order - endpoint->tcp.rack_order) > 0;
 
 			/* Keeps the delivery that was sent last. */
 			if (newer) {
 				endpoint->tcp.rack_xmit_us = endpoint->tcp.delivered_xmit_us;
 				endpoint->tcp.rack_end = endpoint->tcp.delivered_end;
+				endpoint->tcp.rack_order = endpoint->tcp.delivered_order;
 			}
 
 			/* RACK now has a delivered segment to measure against. */
@@ -18395,7 +18623,7 @@ tcp_rack_detect_locked(
 			continue;
 
 		/*
-		 * Only one sent before RACK.xmit_ts (ties by sequence).  Outside
+		 * Only one sent before RACK.xmit_ts (ties by send number).  Outside
 		 * a recovery the segments never resent went in sequence order, so
 		 * the first of them sent later ends the search.
 		 */
@@ -18407,10 +18635,9 @@ tcp_rack_detect_locked(
 			continue;
 		}
 
-		/* Segments sent at the same moment compare by sequence. */
+		/* Segments sent at the same moment compare by send number; one sent with or after RACK.xmit_ts's is not older. */
 		if (later == 0) {
-			newer = tcp_sequence_before(endpoint->tcp.rack_end, entry->sequence + entry->advance);
-			if (newer || entry->sequence + entry->advance == endpoint->tcp.rack_end)
+			if ((int32_t)(entry->tx_order - endpoint->tcp.rack_order) >= 0)
 				continue;
 		}
 
@@ -18574,7 +18801,60 @@ tcp_rack_timer_locked(
 	if (endpoint->tcp.recovery == 0)
 		tcp_recovery_enter_locked(endpoint, 0);
 
+	/* The oldest segment, when the timer found it lost, goes in this pass whether the recovery began just now or before. */
+	(void)tcp_recovery_oldest_due_locked(endpoint, now);
+
 	/* Succeeded: the lost ones are to go. */
+	return 1;
+}
+
+/*
+ * Schedules the oldest segment's resend at once when a fast recovery runs
+ * and a loss detection has found it lost but it has not gone again in this
+ * recovery.  RFC 6675 section 5 step (4.3) has the first segment of a
+ * recovery sent whatever the window allows, and RFC 8985 section 6.2 step 5
+ * has every segment found lost sent again; the SACK resends leave the oldest
+ * to the timer's path (its backoff, its Karn and Eifel bookkeeping), so the
+ * path has to be asked for it whichever detection marked the oldest and
+ * whenever it did, at the recovery's start or later.  A resend the device
+ * refused keeps its wait, which this does not shorten.  Reports whether a
+ * resend is now due; the caller holds the socket lock.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+ * (tcp_cwnd_reduction: the window is left to take one retransmission on
+ * entering a recovery; tcp_xmit_recovery: the queue's lost segments go).
+ */
+static int
+tcp_recovery_oldest_due_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	const struct tcp_pending *oldest;
+
+	/* Only a fast recovery: a timeout's recovery resends in sequence from the oldest by itself. */
+	if (endpoint->tcp.recovery == 0 || endpoint->tcp.recovery_by_timeout != 0)
+		return 0;
+
+	/* A data segment sent, and not yet delivered, held, or sent again in this recovery. */
+	if (tcp_sent_count_locked(endpoint) == 0)
+		return 0;
+	oldest = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+	if (oldest->length == 0 || oldest->sacked != 0 || oldest->lost == 0 || oldest->resent != 0)
+		return 0;
+
+	/*
+	 * The resend is of a loss, even when a window probe's is pending:
+	 * only a loss's resend marks the segment sent again in this
+	 * recovery, and a probe's would be asked for once more.
+	 */
+	if (endpoint->tcp.retransmit_immediate == 0)
+		endpoint->tcp.counters.immediate_resends++;
+	endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
+
+	/* Due now, unless the device refused the last try and the wait for it holds. */
+	if (endpoint->tcp.retransmit_refused == 0 && endpoint->tcp.retransmit_deadline > now)
+		endpoint->tcp.retransmit_deadline = now;
+
 	return 1;
 }
 
