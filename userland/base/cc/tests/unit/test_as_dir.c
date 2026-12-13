@@ -352,7 +352,7 @@ test_dir_section_redefine_error(void)
 
 	/* Faulty .section directives. */
 	expect_failure(".section .x,\"az\"\n", "unsupported section flag");
-	expect_failure(".section .x,\"aG\"\n", "unsupported section flag");
+	expect_failure(".section .x,\"aZ\"\n", "unsupported section flag");
 	expect_failure(".section .x,\"a\",@bogus\n", "unknown name");
 	expect_failure(".section .x,\"aM\",@progbits\n", "entry size");
 	expect_failure(".section .x,a\n", "quoted flags string");
@@ -690,6 +690,289 @@ test_dir_word_per_target(void)
 	run_cpu(&result, &zc_target_arm64, "//", ".data\n.word 65536\n");
 	CHECK_I64(result.status, 0);
 	run_free(&result);
+}
+
+/* Checks that the data directives write the byte order of the target. */
+static void
+test_dir_data_endian(void)
+{
+	/* The same values in the byte order of a big-endian target, and the size and range rules unchanged. */
+	static const unsigned char big[] = {
+		0x01,
+		0x12, 0x34, 0xff, 0xff,
+		0x01, 0x02, 0x03, 0x04, 0xff, 0xff, 0xff, 0xfe,
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+		0x00, 0x07,
+		0x00, 0x00, 0x00, 0x09
+	};
+	static const unsigned char little[] = {
+		0x01,
+		0x34, 0x12, 0xff, 0xff,
+		0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff,
+		0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0x07, 0x00,
+		0x09, 0x00, 0x00, 0x00
+	};
+	static const unsigned char difference[] = {
+		0x00, 0x01,
+		0x00, 0x00, 0x00, 0x02,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08
+	};
+	static const unsigned char difference_little[] = {
+		0x01, 0x00,
+		0x02, 0x00, 0x00, 0x00,
+		0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const char *const source =
+		".data\n.byte 1\n.short 0x1234,-1\n.long 0x01020304,-2\n"
+		".quad 0x0102030405060708,-2\n.2byte 7\n.int 9\n";
+	static const char *const source_difference =
+		".data\na:\n.short 1\nb:\n.long b-a\nc:\n.quad c-a+2\n";
+	static const struct zc_target *const big_targets[] = { &zc_target_ppc32, &zc_target_ppc64, &zc_target_m68k };
+	static const struct zc_target *const little_targets[] = { &zc_target_i386, &zc_target_arm64 };
+	struct run result;
+	size_t index;
+
+	/* Big-endian targets write the most significant byte first. */
+	for (index = 0; index < ZC_COUNTOF(big_targets); index++) {
+		run_cpu(&result, big_targets[index], "#", source);
+		CHECK_I64(result.status, 0);
+		expect_bytes(&result, ".data", big, sizeof(big));
+		run_free(&result);
+	}
+
+	/* Little-endian targets still write the least significant byte first. */
+	for (index = 0; index < ZC_COUNTOF(little_targets); index++) {
+		run_cpu(&result, little_targets[index], "#", source);
+		CHECK_I64(result.status, 0);
+		expect_bytes(&result, ".data", little, sizeof(little));
+		run_free(&result);
+	}
+
+	/* The range checks follow the size, whatever the byte order. */
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.byte 256\n");
+	CHECK_I64(result.status, -1);
+	CHECK_I64(run_said(&result, "does not fit"), 1);
+	run_free(&result);
+	run_cpu(&result, &zc_target_m68k, "#", ".data\n.long 4294967296\n");
+	CHECK_I64(result.status, -1);
+	run_free(&result);
+
+	/* The difference of two labels of one section is a constant written when the assembly ends, in the byte order of the target; it needs no relocation. */
+	run_cpu(&result, &zc_target_ppc32, "#", source_difference);
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", difference, sizeof(difference));
+	CHECK_U64(run_section(&result, ".data")->relocs.count, 0);
+	run_free(&result);
+	run_cpu(&result, &zc_target_i386, "#", source_difference);
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", difference_little, sizeof(difference_little));
+	CHECK_U64(run_section(&result, ".data")->relocs.count, 0);
+	run_free(&result);
+
+	/* A data value with a symbol is left zero for the relocation, in either byte order. */
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.long foo\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->relocs.count, 1);
+	CHECK_U64(run_section(&result, ".data")->data.length, 4);
+	run_free(&result);
+}
+
+/* Checks that .word is two bytes on every target of the tools that has a 16-bit word. */
+static void
+test_dir_word_two_bytes(void)
+{
+	static const unsigned char big_word[] = { 0x12, 0x34, 0x00, 0x05 };
+	static const unsigned char little_word[] = { 0x34, 0x12, 0x05, 0x00 };
+	static const struct zc_target *const big_targets[] = { &zc_target_ppc32, &zc_target_ppc64, &zc_target_m68k };
+	struct run result;
+	size_t index;
+
+	for (index = 0; index < ZC_COUNTOF(big_targets); index++) {
+		run_cpu(&result, big_targets[index], "#", ".data\n.word 0x1234,5\n");
+		CHECK_I64(result.status, 0);
+		expect_bytes(&result, ".data", big_word, sizeof(big_word));
+		run_free(&result);
+
+		run_cpu(&result, big_targets[index], "#", ".data\n.word 65536\n");
+		CHECK_I64(result.status, -1);
+		CHECK_I64(run_said(&result, "does not fit"), 1);
+		run_free(&result);
+	}
+	run_cpu(&result, &zc_target_i386, "#", ".data\n.word 0x1234,5\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", little_word, sizeof(little_word));
+	run_free(&result);
+	run_cpu(&result, &zc_target_i386, "#", ".data\n.word 65536\n");
+	CHECK_I64(result.status, -1);
+	run_free(&result);
+}
+
+/* Returns the number of the symbol called name, or ZC_OBJ_NONE. */
+static uint32_t
+run_symbol_index(
+	struct run *result,
+	const char *name)
+{
+	return zc_obj_find_symbol(&result->obj, name);
+}
+
+/* Checks the group section a COMDAT .section makes, in both byte orders. */
+static void
+test_dir_section_group(void)
+{
+	/* The sections: 0 null, 1 .text, 2 .data, 3 .bss, 4 .text.f, 5 its group, 6 .text.g. */
+	static const unsigned char group_little[] = {
+		0x01, 0x00, 0x00, 0x00,
+		0x04, 0x00, 0x00, 0x00,
+		0x06, 0x00, 0x00, 0x00
+	};
+	static const unsigned char group_big[] = {
+		0x00, 0x00, 0x00, 0x01,
+		0x00, 0x00, 0x00, 0x04,
+		0x00, 0x00, 0x00, 0x06
+	};
+	static const unsigned char group_plain[] = {
+		0x00, 0x00, 0x00, 0x00,
+		0x04, 0x00, 0x00, 0x00
+	};
+	static const char *const source =
+		".section .text.f,\"axG\",@progbits,sig,comdat\n"
+		".globl sig\n.hidden sig\n.type sig, @function\nsig:\nt.nop\n"
+		".section .text.g,\"axG\",@progbits,sig,comdat\n"
+		"t.nop\n"
+		".text\nt.nop\n";
+	struct run result;
+	const struct zc_obj_section *group;
+	const struct zc_obj_section *member;
+	uint32_t sig_index;
+	uint32_t index;
+	unsigned sections_of_group;
+	unsigned section_symbols;
+
+	/* Two sections of one group on a little-endian target: one group section, with the COMDAT flag word and both members. */
+	run_cpu(&result, &zc_target_i386, "#", source);
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 7);
+	group = zc_obj_section_at(&result.obj, 5);
+	CHECK_STR(group->name, ".group");
+	CHECK_U64(group->type, ZC_SHT_GROUP);
+	CHECK_U64(group->flags, 0);
+	CHECK_U64(group->align, 4);
+	CHECK_U64(group->entry_size, 4);
+	CHECK_U64(group->size, 12);
+	CHECK_U64(group->data.length, 12);
+	CHECK_MEM(group->data.data, group_little, 12);
+	CHECK_U64(group->group, ZC_OBJ_NONE);
+
+	/* Its signature is the symbol sig, which keeps its own binding, visibility and place. */
+	sig_index = run_symbol_index(&result, "sig");
+	CHECK(sig_index != ZC_OBJ_NONE);
+	CHECK_U64(group->info, sig_index);
+	expect_symbol(&result, "sig", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_STV_HIDDEN, 4, 0, 0);
+
+	/* Each member names the group and carries the group flag; the text section outside the group does not. */
+	member = zc_obj_section_at(&result.obj, 4);
+	CHECK_STR(member->name, ".text.f");
+	CHECK_U64(member->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GROUP);
+	CHECK_U64(member->group, 5);
+	member = zc_obj_section_at(&result.obj, 6);
+	CHECK_STR(member->name, ".text.g");
+	CHECK_U64(member->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GROUP);
+	CHECK_U64(member->group, 5);
+	member = zc_obj_section_at(&result.obj, 1);
+	CHECK_U64(member->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR);
+	CHECK_U64(member->group, ZC_OBJ_NONE);
+
+	/* The group has no section symbol: the others have one each. */
+	sections_of_group = 0;
+	section_symbols = 0;
+	for (index = 1; index < result.obj.symbols.count; index++) {
+		if (zc_obj_symbol_at(&result.obj, index)->type == ZC_STT_SECTION)
+			section_symbols++;
+		if (zc_obj_symbol_at(&result.obj, index)->section == 5)
+			sections_of_group++;
+	}
+	CHECK_U64(section_symbols, 5);
+	CHECK_U64(sections_of_group, 0);
+	run_free(&result);
+
+	/* On a big-endian target the words are big-endian. */
+	run_cpu(&result, &zc_target_ppc32, "#", source);
+	CHECK_I64(result.status, 0);
+	group = zc_obj_section_at(&result.obj, 5);
+	CHECK_U64(group->type, ZC_SHT_GROUP);
+	CHECK_U64(group->size, 12);
+	CHECK_MEM(group->data.data, group_big, 12);
+	run_free(&result);
+
+	/* A group without the word comdat has no flag; naming the same section in it again adds no member. */
+	run_cpu(&result, &zc_target_i386, "#",
+		".section .text.f,\"axG\",@progbits,plain\n"
+		".section .text.f,\"axG\",@progbits,plain\n"
+		"t.nop\n");
+	CHECK_I64(result.status, 0);
+	group = zc_obj_section_at(&result.obj, 5);
+	CHECK_U64(group->type, ZC_SHT_GROUP);
+	CHECK_U64(group->size, 8);
+	CHECK_MEM(group->data.data, group_plain, 8);
+	/* The signature was never defined: it is an undefined global symbol of the object. */
+	expect_symbol(&result, "plain", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, ZC_OBJ_UNDEF, 0, 0);
+	CHECK_U64(group->info, run_symbol_index(&result, "plain"));
+	run_free(&result);
+
+	/* Two groups make two group sections, each with its own signature and members; a group section comes right after the first section of it. */
+	run_cpu(&result, &zc_target_i386, "#",
+		".section .a,\"axG\",@progbits,ga,comdat\nga:\nt.nop\n"
+		".section .b,\"axG\",@progbits,gb,comdat\ngb:\nt.nop\n"
+		".section .c,\"axG\",@progbits,ga,comdat\nt.nop\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 9);
+	CHECK_U64(zc_obj_section_at(&result.obj, 4)->group, 5);
+	CHECK_U64(zc_obj_section_at(&result.obj, 6)->group, 7);
+	CHECK_U64(zc_obj_section_at(&result.obj, 8)->group, 5);
+	CHECK_U64(zc_obj_section_at(&result.obj, 5)->type, ZC_SHT_GROUP);
+	CHECK_U64(zc_obj_section_at(&result.obj, 7)->type, ZC_SHT_GROUP);
+	CHECK_U64(zc_obj_section_at(&result.obj, 5)->info, run_symbol_index(&result, "ga"));
+	CHECK_U64(zc_obj_section_at(&result.obj, 7)->info, run_symbol_index(&result, "gb"));
+	CHECK_U64(zc_obj_section_at(&result.obj, 5)->size, 12);
+	CHECK_U64(zc_obj_section_at(&result.obj, 7)->size, 8);
+	run_free(&result);
+}
+
+/* Checks the other forms and the mistakes of the group flag. */
+static void
+test_dir_section_group_forms(void)
+{
+	struct run result;
+	const struct zc_obj_section *group;
+
+	/* A merging section names its entry size before the group. */
+	run_cpu(&result, &zc_target_i386, "#", ".section .rodata.s,\"aMSG\",@progbits,1,sg,comdat\n.byte 0\n");
+	CHECK_I64(result.status, 0);
+	expect_section(&result, ".rodata.s", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_MERGE | ZC_SHF_STRINGS | ZC_SHF_GROUP, 1);
+	group = zc_obj_section_at(&result.obj, 5);
+	CHECK_U64(group->type, ZC_SHT_GROUP);
+	CHECK_U64(group->size, 8);
+	run_free(&result);
+
+	/* .pushsection takes the same form. */
+	run_cpu(&result, &zc_target_i386, "#", ".pushsection .text.p,\"axG\",@progbits,pg,comdat\n.popsection\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(zc_obj_section_at(&result.obj, 4)->group, 5);
+	run_free(&result);
+
+	/* A quoted group name is a name too. */
+	run_cpu(&result, &zc_target_i386, "#", ".section .text.q,\"axG\",@progbits,\"qg\",comdat\n");
+	CHECK_I64(result.status, 0);
+	CHECK(run_symbol(&result, "qg") != NULL);
+	run_free(&result);
+
+	/* The mistakes. */
+	expect_failure(".section .x,\"axG\",@progbits\n", "needs the name of a group");
+	expect_failure(".section .x,\"axG\",@progbits,g,other\n", "unknown group option");
+	expect_failure(".section .x,\"axG\",@progbits,g,comdat\n.section .x,\"axG\",@progbits,h,comdat\n", "already in another group");
+	expect_failure(".section .x,\"aMG\",@progbits\n", "needs an entry size");
 }
 
 /* Checks dir strings. */
@@ -1114,6 +1397,10 @@ main(void)
 	test_dir_align_fill_max();
 	test_dir_data_sizes_and_ranges();
 	test_dir_word_per_target();
+	test_dir_data_endian();
+	test_dir_word_two_bytes();
+	test_dir_section_group();
+	test_dir_section_group_forms();
 	test_dir_strings();
 	test_dir_space();
 	test_dir_comm_lcomm();

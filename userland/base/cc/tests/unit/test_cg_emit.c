@@ -420,6 +420,83 @@ test_data_relocs(void)
 	ir_module_free(&module);
 }
 
+/* Checks that a pointer word is .long on a target whose pointers are four bytes and .quad on the others, and that the bytes are written as they are. */
+static void
+test_data_relocs_pointer_size(void)
+{
+	/* Two bytes, a pointer, a pointer plus eight, two bytes, a pointer minus four; the bytes are in the order of the target and are never turned over. */
+	static const unsigned char image[] = {
+		0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x04, 0, 0, 0, 0
+	};
+	static const unsigned char image64[] = {
+		0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x04
+	};
+	static const struct zc_target *const targets32[] = { &zc_target_i386, &zc_target_ppc32, &zc_target_m68k };
+	struct ir_module module;
+	struct zc_diag diag;
+	struct zc_buf out;
+	struct ir_data *data;
+	uint32_t target;
+	uint32_t holder;
+	size_t index;
+
+	/* Four-byte pointers at offsets 2, 6 and 12 of a 16-byte image. */
+	for (index = 0; index < ZC_COUNTOF(targets32); index++) {
+		start_module(&module, &diag, targets32[index]);
+		target = add_object(&module, "target", 4, 4, NULL);
+		holder = add_object(&module, "holder", sizeof(image), 4, image);
+		data = ir_symbol_at(&module, holder)->data;
+		ir_data_add_reloc(&module, data, 2, target, 0);
+		ir_data_add_reloc(&module, data, 6, target, 8);
+		ir_data_add_reloc(&module, data, 12, target, -4);
+		zc_buf_init(&out);
+		cg_emit_data(&module, holder, &out);
+		zc_buf_putc(&out, 0);
+		CHECK_STR((const char *)out.data,
+			  "\t.data\n"
+			  "\t.globl holder\n"
+			  "\t.type holder, @object\n"
+			  "\t.p2align 2\n"
+			  "holder:\n"
+			  "\t.byte 0x01,0x02\n"
+			  "\t.long target\n"
+			  "\t.long target+8\n"
+			  "\t.byte 0x03,0x04\n"
+			  "\t.long target-4\n"
+			  "\t.size holder, 16\n");
+		zc_buf_free(&out);
+		ir_module_free(&module);
+	}
+
+	/* A pointer of eight bytes on a big-endian target is still .quad, with its two bytes before and after. */
+	start_module(&module, &diag, &zc_target_ppc64);
+	target = add_object(&module, "target", 8, 8, NULL);
+	holder = add_object(&module, "holder", sizeof(image64), 8, image64);
+	data = ir_symbol_at(&module, holder)->data;
+	ir_data_add_reloc(&module, data, 2, target, 0);
+	ir_data_add_reloc(&module, data, 10, target, 8);
+	zc_buf_init(&out);
+	cg_emit_data(&module, holder, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "\t.byte 0x01,0x02\n\t.quad target\n\t.quad target+8\n") != NULL);
+	CHECK(strstr((const char *)out.data, ".long") == NULL);
+	zc_buf_free(&out);
+	ir_module_free(&module);
+
+	/* A pointer word that fills the whole image has nothing before or after it. */
+	start_module(&module, &diag, &zc_target_i386);
+	target = add_object(&module, "target", 4, 4, NULL);
+	holder = add_object(&module, "holder", 4, 4, image);
+	data = ir_symbol_at(&module, holder)->data;
+	ir_data_add_reloc(&module, data, 0, target, 0);
+	zc_buf_init(&out);
+	cg_emit_data(&module, holder, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "holder:\n\t.long target\n\t.size holder, 4\n") != NULL);
+	zc_buf_free(&out);
+	ir_module_free(&module);
+}
+
 /* Checks linkage directives. */
 static void
 test_linkage_directives(void)
@@ -605,6 +682,7 @@ main(void)
 	test_tls_type_marker();
 	test_data_bytes_and_zero_runs();
 	test_data_relocs();
+	test_data_relocs_pointer_size();
 	test_linkage_directives();
 	test_block_label();
 	test_local_label();
