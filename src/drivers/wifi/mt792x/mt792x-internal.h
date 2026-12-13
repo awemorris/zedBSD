@@ -159,6 +159,7 @@ struct mt792x_tx_ring {
 	uint64_t last_progress_ticks;
 	uint8_t index_refusals;
 	uint8_t reserved2[7];
+	uint64_t index_log_ticks;
 };
 
 /* One receive ring's memory and indexes. */
@@ -205,6 +206,15 @@ struct mt792x_mcuq {
 	unsigned event_count;
 	uint64_t seq_quiet_until[16];
 	unsigned events_dropped;
+	unsigned quiet_answers;
+	unsigned unmatched_answers;
+	unsigned ignore_expired;
+	unsigned seq_exhausted;
+	unsigned events_malformed;
+	int answer_error;
+	uint64_t ignore_log_ticks;
+	uint8_t coredump_logged;
+	uint8_t reserved_queue[7];
 };
 
 /* The connection copy of one WLAN generation (written by mt792x-radio). */
