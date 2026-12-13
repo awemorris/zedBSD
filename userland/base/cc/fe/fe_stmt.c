@@ -1898,7 +1898,7 @@ check_goto_scopes(
 		while (scope != NULL && scope != label_scope)
 			scope = scope->parent;
 
-		if (label_scope != NULL && scope != label_scope)
+		if (scope != label_scope)
 			zc_error(ctx->diag, &stmt->loc, "jump into the scope of a variable length array");
 	}
 

@@ -2374,9 +2374,9 @@ apply_parameter_forms(
 	const struct fe_type *adjusted;
 	struct fe_type *node;
 
-	/* Only a parameter written as an array has brackets to read. */
+	/* Only a parameter written as an array has anything written inside brackets. */
 	last = declarator_last_derive(declarator);
-	if (last == NULL || last->kind != FE_DERIVE_ARRAY)
+	if (last == NULL)
 		return type;
 
 	if (last->array_quals == 0 && last->array_static == 0)
@@ -2843,9 +2843,6 @@ claim_vla_nodes(
 			node->vla_typedef = symbol;
 		}
 
-		if (current->kind != FE_TY_POINTER && current->kind != FE_TY_ARRAY && current->kind != FE_TY_FUNCTION)
-			break;
-
 		current = current->base;
 	}
 }
@@ -3115,7 +3112,6 @@ parse_init_declarators(
 		is_vm_kept = 0;
 		if (at_file_scope == 0 &&
 		    is_function == 0 &&
-		    spec->storage != FE_SC_EXTERN &&
 		    failed == 0 &&
 		    (is_typedef != 0 || is_static != 0))
 			is_vm_kept = fe_type_is_variably_modified(type);
@@ -3603,7 +3599,6 @@ parse_vla_suffix(
 	const struct fe_token *token;
 	struct fe_expr *typed;
 	struct fe_const constant;
-	unsigned long errors_before;
 	unsigned quals;
 	unsigned qualifier;
 	enum fe_keyword keyword;
@@ -3611,7 +3606,6 @@ parse_vla_suffix(
 	int has_static;
 	int is_close;
 	int is_star;
-	int is_paren;
 	int is_integer;
 	int status;
 
@@ -3633,11 +3627,8 @@ parse_vla_suffix(
 			qualifier = FE_QUAL_VOLATILE;
 		else if (keyword == FE_KW_RESTRICT)
 			qualifier = FE_QUAL_RESTRICT;
-		else if (keyword == FE_KW_ATOMIC) {
-			is_paren = token_is_punct(ctx, 1, FE_P_LPAREN);
-			if (is_paren == 0)
-				qualifier = FE_QUAL_ATOMIC;
-		}
+		else if (keyword == FE_KW_ATOMIC)
+			qualifier = FE_QUAL_ATOMIC;
 
 		/* static is written once. */
 		if (keyword == FE_KW_STATIC) {
@@ -3725,7 +3716,6 @@ parse_vla_suffix(
 		return 0;
 
 	/* Types the length now, to tell a constant from a length only known at run time. */
-	errors_before = ctx->diag->error_count;
 	typed = fe_sema_full_expr(ctx, derive->length);
 	derive->length = typed;
 	status = fe_const_eval(ctx, typed, FE_CONST_INTEGRAL, &constant);
@@ -3735,10 +3725,6 @@ parse_vla_suffix(
 	/* A constant length is built into the type later; any other has to be an integer. */
 	if (status != 0)
 		return 0;
-
-	/* The typing already reported what was wrong with the expression. */
-	if (ctx->diag->error_count != errors_before)
-		return -1;
 
 	is_integer = fe_type_is_integer(typed->type);
 	if (is_integer == 0) {

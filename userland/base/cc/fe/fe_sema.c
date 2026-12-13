@@ -3419,10 +3419,6 @@ sema_sizeof_vla(
 	unsigned long errors_before;
 	uint64_t size;
 
-	/* A node that was made a run-time size already stays one. */
-	if (expr->kind == FE_E_SIZEOF_VLA)
-		return expr;
-
 	/* The operand's type: the type written, or that of the expression. */
 	type = expr->type_operand;
 	if (expr->kind != FE_E_SIZEOF_TYPE)

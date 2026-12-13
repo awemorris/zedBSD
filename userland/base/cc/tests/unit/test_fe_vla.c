@@ -480,8 +480,43 @@ test_vla_prototype_star(void)
 	CHECK_U64(count_errors("void g(int *p, int a[*p]);\n", FE_STD_C99), 0);
 
 	/* The star is not an array size with static, and it is a form only of the later standards. */
-	CHECK_U64(count_errors("void g(int a[static *]);\n", FE_STD_C99), 1);
+	found = 0;
+	CHECK_U64(count_errors_text("void g(int a[static *]);\n", FE_STD_C99, "needs a size, not '*'", &found), 1);
+	CHECK_I64(found, 1);
 	CHECK_U64(count_errors("void g(int a[*]);\n", FE_STD_C89), 1);
+
+	/* An element of unspecified size is a variable length array without a size expression, which the pointer parameter points to. */
+	status = open_standard(&unit, "void g(int a[2][*]);\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		symbol = fe_scope_lookup(&unit.ctx, "g");
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_I64(symbol->type->func->params[0].type->kind, FE_TY_POINTER);
+			CHECK_I64(symbol->type->func->params[0].type->base->kind, FE_TY_ARRAY);
+			CHECK_I64(symbol->type->func->params[0].type->base->is_vla, 1);
+			CHECK(symbol->type->func->params[0].type->base->vla_length == NULL);
+		}
+
+		fe_test_close(&unit);
+	}
+
+	/* A star inside parentheses is still the parameter's, and a definition may not have it. */
+	CHECK_U64(count_errors("void g(int (a[*]));\n", FE_STD_C99), 0);
+	CHECK_U64(count_errors("void g(int (a[*])) {}\n", FE_STD_C99), 1);
+
+	/* A definition with two of them reports the first one's place (line 1). */
+	status = open_standard(&unit, "void g(int a[*],\n int b[*]) {}\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		CHECK_I64(fe_test_diag_contains(&unit, ":1:"), 1);
+		CHECK_I64(fe_test_diag_contains(&unit, ":2:"), 0);
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -546,6 +581,36 @@ test_param_array_static_and_qualifiers(void)
 	CHECK_STR(fe_test_type_of(&unit, "h"), "function(pointer to int, const pointer to int, const restrict pointer to int, pointer to int, restrict pointer to int) returning void");
 	fe_test_close(&unit);
 
+	/* volatile is a qualifier of the pointer too, alone and with the others. */
+	status = open_standard(&unit, "void w(int a[volatile 2], int b[const volatile 3]);\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		symbol = fe_scope_lookup(&unit.ctx, "w");
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_U64(symbol->type->func->params[0].type->quals, FE_QUAL_VOLATILE);
+			CHECK_U64(symbol->type->func->params[1].type->quals, FE_QUAL_CONST | FE_QUAL_VOLATILE);
+		}
+
+		fe_test_close(&unit);
+	}
+
+	/* _Atomic is one too in C17. */
+	status = open_standard(&unit, "void w(int a[_Atomic 2]);\n", FE_TEST_NO_CODEGEN, FE_STD_C17);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		symbol = fe_scope_lookup(&unit.ctx, "w");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->type->func->params[0].type->quals, FE_QUAL_ATOMIC);
+
+		fe_test_close(&unit);
+	}
+
 	/* An array of pointers as a parameter is still an array in its outermost derivation. */
 	status = open_standard(&unit, "void t(int *a[static 3]);\nvoid v(int (a)[const 2]);\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
 	CHECK_I64(status, 0);
@@ -577,6 +642,11 @@ test_param_array_static_and_qualifiers(void)
 	CHECK_U64(count_errors("void k(int a[2][const 3]);\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("void k(int (*a)[static 3]);\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("void k(int a[static 2][static 3]);\n", FE_STD_C99), 1);
+
+	/* A declarator inside parentheses is read like the rest. */
+	CHECK_U64(count_errors("void k(int (a[2][static 3]));\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void k(int (a[static 3])[2]);\n", FE_STD_C99), 0);
+	CHECK_U64(count_errors("void k(int (a[static 3])[static 2]);\n", FE_STD_C99), 1);
 
 	/* A declaration that is not a parameter may not. */
 	CHECK_U64(count_errors("void f(void) { int m[static 3]; }\n", FE_STD_C99), 1);
@@ -638,6 +708,9 @@ test_vla_constraints(void)
 	CHECK_U64(count_errors("void f(int n) { struct s { int a[n]; int b; }; }\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("void f(int n) { struct s { int a[4]; int (*b)[3]; }; }\n", FE_STD_C99), 0);
 
+	/* A member that was refused is kept as an int, so its struct has a size and nothing else is reported. */
+	CHECK_U64(count_errors("extern int n;\nstruct s { int a[n]; };\nint z[sizeof(struct s)];\n", FE_STD_C99), 1);
+
 	/* A function does not have one. */
 	CHECK_U64(count_errors("extern int n;\nint (*f(void))[n];\n", FE_STD_C99), 1);
 
@@ -672,6 +745,8 @@ test_vla_initializer_error(void)
 
 	found = 0;
 	CHECK_U64(count_errors_text("void f(int n) { int a[n] = { 0 }; }\n", FE_STD_C99, "a variable length array cannot be initialized", &found), 1);
+	CHECK_I64(found, 1);
+	CHECK_I64(count_errors_text("void f(int n) { int a[n] = { 0 }; }\n", FE_STD_C99, ":1:28:", &found), 1);
 	CHECK_I64(found, 1);
 	CHECK_U64(count_errors("void f(int n) { int a[n] = { 0 }; }\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("void f(int n) { int a[n] = 0; }\n", FE_STD_C99), 1);
@@ -717,6 +792,7 @@ test_vla_sizeof_kind(void)
 		CHECK_I64(expr->kind, FE_E_SIZEOF_VLA);
 		CHECK_I64(expr->type->kind, FE_TY_ULONG);
 		CHECK(expr->left != NULL);
+		CHECK_I64(expr->is_lvalue, 0);
 		evaluated = fe_const_eval(&unit.ctx, expr, FE_CONST_INTEGRAL, &constant);
 		CHECK_I64(evaluated, 0);
 	}
@@ -782,6 +858,7 @@ test_vla_sizeof_kind(void)
 			CHECK_I64(expr->kind, FE_E_INT);
 			CHECK_U64(expr->int_value, 8);
 			CHECK_I64(expr->type->kind, FE_TY_ULONG);
+			CHECK_I64(expr->is_lvalue, 0);
 		}
 
 		fe_test_close(&unit);
@@ -867,6 +944,9 @@ test_vla_sizeof_kind(void)
 
 		fe_test_close(&unit);
 	}
+
+	/* A function type has no size, even when its result type is variably modified. */
+	CHECK_U64(count_errors("void f(int n) { sizeof(int (*(void))[n]); }\n", FE_STD_C99), 1);
 
 	/* A constant array still folds. */
 	status = open_standard(&unit, "void f(int n) { int d[5]; sizeof d; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
@@ -974,6 +1054,27 @@ test_vla_compatibility(void)
 	composite = fe_type_composite(&unit.ctx, a->type, a->type);
 	CHECK_I64(composite->is_vla, 1);
 	fe_test_close(&unit);
+
+	/* An array of no size gives way to a variable length array, in both orders. */
+	status = open_standard(&unit, "extern int e[];\nvoid f(int n) { int a[n]; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	b = fe_scope_lookup(&unit.ctx, "e");
+	a = find_local(fe_test_function_body(&unit, "f"), "a");
+	CHECK(a != NULL && b != NULL);
+	if (a != NULL && b != NULL) {
+		composite = fe_type_composite(&unit.ctx, b->type, a->type);
+		CHECK_I64(composite->is_vla, 1);
+		composite = fe_type_composite(&unit.ctx, a->type, b->type);
+		CHECK_I64(composite->is_vla, 1);
+		CHECK_I64(fe_type_compatible(a->type, b->type), 1);
+	}
+
+	fe_test_close(&unit);
 }
 
 /*
@@ -1033,6 +1134,58 @@ test_vla_typedef(void)
 	CHECK_I64(fixed->type->is_vla, 0);
 	CHECK(fixed->type->vla_typedef == NULL);
 	fe_test_close(&unit);
+
+	/* A typedef of a two-dimensional array owns both of its arrays. */
+	status = open_standard(&unit, "void f(int n) { typedef int W[n][n]; W w; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		body = fe_test_function_body(&unit, "f");
+		t = find_local(body, "W");
+		CHECK(t != NULL);
+		if (t != NULL) {
+			CHECK(t->type->vla_typedef == t);
+			CHECK_I64(t->type->base->is_vla, 1);
+			CHECK(t->type->base->vla_typedef == t);
+		}
+
+		fe_test_close(&unit);
+	}
+
+	/* The block keeps what the code generator evaluates: not a static object of fixed size, not a typedef of fixed size. */
+	status = open_standard(&unit, "void f(int n) { static int s; typedef int U[4]; int a[n]; extern int e; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		body = fe_test_function_body(&unit, "f");
+		CHECK(find_local(body, "a") != NULL);
+		CHECK(find_local(body, "s") == NULL);
+		CHECK(find_local(body, "U") == NULL);
+		CHECK(find_local(body, "e") == NULL);
+		CHECK_U64(body->scope->count, 1);
+		fe_test_close(&unit);
+	}
+
+	/* A typedef of an array of T owns its own node; T keeps the node it owns. */
+	status = open_standard(&unit, "void f(int n) { typedef int T[n]; typedef T V[3]; V v; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		body = fe_test_function_body(&unit, "f");
+		t = find_local(body, "T");
+		x = find_local(body, "V");
+		CHECK(t != NULL && x != NULL);
+		if (t != NULL && x != NULL) {
+			CHECK(t->type->vla_typedef == t);
+			CHECK(x->type->vla_typedef == x);
+			CHECK(x->type->base == t->type);
+		}
+
+		fe_test_close(&unit);
+	}
 
 	/* A typedef of a pointer to a variable length array owns the array. */
 	status = open_standard(&unit, "void f(int n) { typedef int (*P)[n]; P p; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
@@ -1122,6 +1275,16 @@ test_vla_goto_into_scope(void)
 
 	/* A for statement's own declaration has the scope of the loop. */
 	CHECK_U64(count_errors("void f(int n) { goto L; for (int a[n]; ; ) { L: ; } }\n", FE_STD_C99), 1);
+
+	/* A goto inside any statement is checked: the then and else parts, loops, labels, switch bodies and blocks. */
+	CHECK_U64(count_errors("void f(int n) { if (n) goto L; { int a[n]; L: ; } }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { if (n) n++; else goto L; { int a[n]; L: ; } }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { while (n) goto L; { int a[n]; L: ; } }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { do goto L; while (n); { int a[n]; L: ; } }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { for (;;) { goto L; } { int a[n]; L: ; } }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { K: goto L; { int a[n]; L: ; } }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { switch (n) { case 1: goto L; } { int a[n]; L: ; } }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { switch (n) { default: goto L; } { int a[n]; L: ; } }\n", FE_STD_C99), 1);
 }
 
 /*
@@ -1296,7 +1459,7 @@ test_vla_depths_recorded(void)
 		fe_test_close(&unit);
 	}
 
-	/* A pointer to a variable length array and a typedef of one are scopes too: depth 2 after both. */
+	/* A pointer to a variable length array and a typedef of one are scopes too: depth 2 after both, and the block keeps both for the code generator. */
 	status = open_standard(&unit, "void f(int n) { typedef int T[n]; static int (*p)[n]; L: ; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
 	CHECK_I64(status, 0);
 	if (status == 0) {
@@ -1304,6 +1467,8 @@ test_vla_depths_recorded(void)
 		CHECK_U64(fe_test_error_count(&unit), 0);
 		body = fe_test_function_body(&unit, "f");
 		CHECK_U64(scope_depth(find_label(body, "L")->label->vla_scope), 2);
+		CHECK(find_local(body, "T") != NULL);
+		CHECK(find_local(body, "p") != NULL);
 		fe_test_close(&unit);
 	}
 }
