@@ -49,6 +49,12 @@
 /* Only register may be written (parameters). */
 #define DECL_STORAGE_REGISTER		2
 
+/* The largest alignment _Alignas may request (the page size of the targets). */
+#define ALIGNAS_LIMIT			4096U
+
+/* The largest alignment an object of automatic storage can have: the stack slots of every target are laid out at 16 at most. */
+#define AUTOMATIC_ALIGN_LIMIT		16U
+
 /*
  * The type-specifier words a declaration-specifiers sequence counts.
  */
@@ -169,6 +175,8 @@ static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_de
 static const struct fe_type *adjust_parameter_type(struct fe_ctx *ctx, const struct fe_type *type);
 static struct fe_derive *declarator_last_derive(const struct fe_declarator *declarator);
 static struct fe_derive *declarator_function(const struct fe_declarator *declarator);
+static void check_alignas(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, enum fe_symbol_kind kind, enum fe_storage storage, const struct zc_loc *loc, const char *name);
+static void check_automatic_alignment(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc, const char *name);
 static struct fe_symbol *declare(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int is_definition, int has_initializer);
 static enum fe_linkage decide_linkage(struct fe_ctx *ctx, enum fe_storage storage, int is_function, const char *name, struct fe_symbol **prior);
 static int redeclare(struct fe_ctx *ctx, struct fe_symbol *prior, struct fe_symbol *entity, const struct fe_type *type, const struct zc_loc *loc);
@@ -177,7 +185,7 @@ static int parse_function_definition(struct fe_ctx *ctx, struct fe_declspec *spe
 static int parse_old_style_declarations(struct fe_ctx *ctx, struct fe_derive *derive);
 static int parse_static_assert(struct fe_ctx *ctx);
 static void skip_declaration(struct fe_ctx *ctx);
-ZC_STUB_STATIC static int parse_alignas(struct fe_ctx *ctx, struct fe_declspec *spec);
+static int parse_alignas(struct fe_ctx *ctx, struct fe_declspec *spec);
 ZC_STUB_STATIC static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx);
 static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
 static void skip_array_bracket(struct fe_ctx *ctx);
@@ -214,7 +222,8 @@ static int parse_parameter_list(struct fe_ctx *ctx, struct fe_derive *derive);
 static int declarator_is_flexible(const struct fe_declarator *declarator);
 static int record_names_collide(const struct fe_member *members, unsigned count, const char *name);
 static int anonymous_names_collide(struct fe_ctx *ctx, const struct fe_member *members, unsigned count, const struct fe_record *inner);
-static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base);
+static void apply_member_alignment(struct fe_ctx *ctx, struct fe_member *entry, const struct fe_type *type, unsigned requested_align, const struct zc_loc *loc);
+static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align);
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
 static int declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value);
 static struct fe_function *function_new(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_type *type, struct fe_derive *derive);
@@ -824,6 +833,10 @@ parse_declspec(
 			break;
 
 		case FE_KW_ALIGNAS:
+			/* A parameter cannot carry an alignment specifier (C17 6.7.5p2: not with register). */
+			if (allow_storage == DECL_STORAGE_REGISTER)
+				zc_error(ctx->diag, &loc, "an alignment specifier is not allowed on a parameter");
+
 			/* Reads the whole specifier. */
 			status = parse_alignas(ctx, spec);
 			if (status != 0)
@@ -1292,7 +1305,7 @@ parse_member_declarations(
 
 		/* Reads the declarators of this declaration. */
 		for (;;) {
-			status = parse_member_declarator(ctx, &members, base);
+			status = parse_member_declarator(ctx, &members, base, spec.alignas);
 			if (status != 0) {
 				failed = 1;
 				skip_declaration(ctx);
@@ -2227,6 +2240,7 @@ apply_derive(
 	const struct fe_type *base)
 {
 	const struct fe_type *type;
+	struct fe_type *vla_node;
 	uint64_t value;
 	int status;
 	int complete;
@@ -2312,6 +2326,10 @@ apply_derive(
 		/* An element of variable length makes the array one too, whatever its own length (C99 6.7.5.2p4). */
 		if (base->kind == FE_TY_ARRAY && base->is_vla != 0) {
 			type = fe_type_vla(ctx, base, derive->length);
+
+			/* The length of this array is a constant, which the compatibility of two such types compares (C99 6.7.5.2p6); a length that is not constant stays 0. */
+			vla_node = (struct fe_type *)(void *)type;
+			vla_node->array_length = value;
 			return type;
 		}
 
@@ -2541,6 +2559,75 @@ declarator_function(
 	return last;
 }
 
+/*
+ * Checks the alignment specifiers of a declaration that declares name.
+ *
+ * Procedure referenced: [C17] 6.7.5p2 (an alignment specifier shall not be
+ * used with typedef or register, nor in a declaration of a function or
+ * bit-field) and p5 (the specified alignment shall not be less strict than the
+ * alignment the type needs).
+ */
+static void
+check_alignas(
+	struct fe_ctx *ctx,
+	const struct fe_declspec *spec,
+	const struct fe_type *type,
+	enum fe_symbol_kind kind,
+	enum fe_storage storage,
+	const struct zc_loc *loc,
+	const char *name)
+{
+	unsigned natural;
+
+	/* The kinds of declaration that cannot be aligned. */
+	if (kind == FE_SYM_TYPEDEF) {
+		zc_error(ctx->diag, loc, "an alignment specifier cannot be used in the typedef '%s'", name);
+		return;
+	}
+
+	if (type->kind == FE_TY_FUNCTION) {
+		zc_error(ctx->diag, loc, "an alignment specifier cannot be used in the declaration of the function '%s'", name);
+		return;
+	}
+
+	if (storage == FE_SC_REGISTER) {
+		zc_error(ctx->diag, loc, "an alignment specifier cannot be used with register in the declaration of '%s'", name);
+		return;
+	}
+
+	/* The request cannot be less strict than the type's own alignment (an incomplete type has the alignment 1, which no request is below). */
+	natural = fe_type_align(ctx, type);
+	if (spec->alignas < natural)
+		zc_error(ctx->diag, loc, "the alignment requested for '%s' is less strict than its type needs", name);
+}
+
+/*
+ * Checks that an object of automatic storage can have its alignment.
+ *
+ * The slots of the stack frames are laid out at 16 at most, so a request
+ * above that, or a type that needs more, is refused (C17 6.7.5p3 and p4: an
+ * object shall not be declared with an extended alignment the implementation
+ * does not support for its storage duration).
+ */
+static void
+check_automatic_alignment(
+	struct fe_ctx *ctx,
+	const struct fe_declspec *spec,
+	const struct fe_type *type,
+	const struct zc_loc *loc,
+	const char *name)
+{
+	unsigned align;
+
+	/* The strictest of the type's alignment and the request is the object's. */
+	align = fe_type_align(ctx, type);
+	if (spec->alignas > align)
+		align = spec->alignas;
+
+	if (align > AUTOMATIC_ALIGN_LIMIT)
+		zc_error(ctx->diag, loc, "requested alignment is not supported for the automatic object '%s'", name);
+}
+
 /* Declares the identifier of a declarator in the current scope with its linkage. */
 static struct fe_symbol *
 declare(
@@ -2625,6 +2712,14 @@ declare(
 	if (is_main != 0)
 		zc_error(ctx->diag, &loc, "'main' cannot be declared inline");
 
+	/* _Noreturn is a function specifier too (C17 6.7.4p2). */
+	if (spec->is_noreturn != 0 && is_function == 0)
+		zc_error(ctx->diag, &loc, "'_Noreturn' is only allowed on functions");
+
+	/* An alignment specifier is not for a typedef, a function or a register object, and cannot weaken the type's own alignment (C17 6.7.5p2, p5). */
+	if (spec->alignas != 0)
+		check_alignas(ctx, spec, type, kind, storage, &loc, name);
+
 	/* The same scope may not declare a name twice, except for names with linkage. */
 	existing = fe_scope_lookup_current(ctx, name);
 
@@ -2685,6 +2780,13 @@ declare(
 		if (status != 0)
 			is_vm = 0;
 	}
+
+	/* An object of automatic storage lives in a stack slot, which cannot be aligned more than the slots of the targets are. */
+	if (kind == FE_SYM_OBJECT &&
+	    linkage == FE_LINK_NONE &&
+	    at_file_scope == 0 &&
+	    storage != FE_SC_STATIC)
+		check_automatic_alignment(ctx, spec, type, &loc, name);
 
 	/* Makes the symbol that this declaration adds to the scope. */
 	symbol = fe_scope_declare(ctx, name, kind, &loc);
@@ -3552,16 +3654,98 @@ skip_declaration(
 	}
 }
 
-/* Parses an _Alignas specifier (C11 6.7.5) */
-ZC_STUB_STATIC static int
+/*
+ * Parses an _Alignas specifier and raises the declaration's requested alignment (C17 6.7.5).
+ *
+ * Procedure referenced: [C17] 6.7.5p3 (the constant expression is an integer
+ * constant expression that is zero or a valid alignment), p6 (_Alignas of a
+ * type name is _Alignas(_Alignof(type-name))) and p7 (zero has no effect; of
+ * several specifiers the strictest counts).
+ *
+ * Values referenced: a valid alignment here is a power of two up to ALIGNAS_LIMIT,
+ * the largest alignment the sections of an object file can carry.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
 parse_alignas(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
+	struct fe_expr *expr;
+	const struct fe_type *type;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	uint64_t value;
+	int status;
+	int known;
+	int starts_type;
+	int is_complete;
 
-	ZC_STUB();
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "_Alignas");
+	if (status == 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* A type name asks for the alignment of that type; anything else is a constant expression. */
+	known = 1;
+	value = 0;
+	starts_type = fe_is_type_name_start(ctx, 0);
+	if (starts_type != 0) {
+		type = fe_parse_type_name(ctx);
+		is_complete = fe_type_is_complete(type);
+		if (is_complete == 0) {
+			zc_error(ctx->diag, &loc, "_Alignas names a function or an incomplete type");
+			skip_to_close_paren(ctx);
+			return -1;
+		}
+
+		value = fe_type_align(ctx, type);
+	} else {
+		status = parse_constant_expression(ctx, "alignment specifier", &expr);
+		if (status != 0) {
+			skip_to_close_paren(ctx);
+			return -1;
+		}
+
+		known = evaluate_constant(ctx, expr, "alignment specifier", &value);
+		if (known < 0) {
+			skip_to_close_paren(ctx);
+			return -1;
+		}
+	}
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the alignment specifier");
+	if (status == 0) {
+		skip_to_close_paren(ctx);
+		return -1;
+	}
+
+	/* The syntax-only mode does not know the value. */
+	if (known == 0)
+		return 0;
+
+	/* An alignment is zero, or a positive power of two the target can lay out. */
+	if ((int64_t)value < 0 || (value & (value - 1)) != 0) {
+		zc_error(ctx->diag, &loc, "an alignment must be a power of two");
+		return -1;
+	}
+
+	if (value > ALIGNAS_LIMIT) {
+		zc_error(ctx->diag, &loc, "an alignment of more than %u is not supported", (unsigned)ALIGNAS_LIMIT);
+		return -1;
+	}
+
+	/* Zero has no effect; otherwise the strictest of the specifiers counts. */
+	if (value > spec->alignas)
+		spec->alignas = (unsigned)value;
+
+	/* Succeeded: the requested alignment is recorded. */
 	return 0;
 }
 
@@ -3905,12 +4089,13 @@ check_inline_definitions(
 	}
 }
 
-/* Reads one member declarator, with its bit-field width if any, and appends the member. */
+/* Reads one member declarator, with its bit-field width if any, and appends the member; requested_align is the strictest _Alignas of the declaration, 0 for none. */
 static int
 parse_member_declarator(
 	struct fe_ctx *ctx,
 	struct zc_vec *members,
-	const struct fe_type *base)
+	const struct fe_type *base,
+	unsigned requested_align)
 {
 	struct fe_declarator *declarator;
 	struct fe_member entry;
@@ -3961,6 +4146,11 @@ parse_member_declarator(
 	has_colon = token_is_punct(ctx, 0, FE_P_COLON);
 	if (has_colon != 0) {
 		fe_advance(&ctx->lexer);
+
+		/* A bit-field has no alignment of its own to request (C17 6.7.5p2). */
+		if (requested_align != 0)
+			zc_error(ctx->diag, &loc, "an alignment specifier cannot be used on a bit-field");
+
 		status = parse_constant_expression(ctx, "bit-field width", &width_expr);
 		if (status != 0)
 			return -1;
@@ -4027,6 +4217,10 @@ parse_member_declarator(
 		}
 	}
 
+	/* The alignment the declaration asked for raises the member's own, but cannot weaken the type's (C17 6.7.5p5, p7). */
+	if (requested_align != 0 && has_colon == 0)
+		apply_member_alignment(ctx, &entry, type, requested_align, &loc);
+
 	/* Appends the member. */
 	entry.type = type;
 	entry.loc = loc;
@@ -4035,6 +4229,34 @@ parse_member_declarator(
 
 	/* Succeeded: the member is recorded. */
 	return 0;
+}
+
+/*
+ * Records the alignment a member declaration asked for.
+ *
+ * Procedure referenced: [C17] 6.7.5p5 (not less strict than the type needs)
+ * and p7 (the alignment requirement of the member is the one specified).
+ */
+static void
+apply_member_alignment(
+	struct fe_ctx *ctx,
+	struct fe_member *entry,
+	const struct fe_type *type,
+	unsigned requested_align,
+	const struct zc_loc *loc)
+{
+	unsigned natural;
+
+	/* The request cannot be less strict than the type's own alignment (an incomplete type has the alignment 1, which no request is below). */
+	natural = fe_type_align(ctx, type);
+	if (requested_align < natural) {
+		zc_error(ctx->diag, loc, "the alignment requested for a member is less strict than its type needs");
+		return;
+	}
+
+	/* The strictest of the member's own requests is the one. */
+	if (requested_align > entry->forced_align)
+		entry->forced_align = requested_align;
 }
 
 /* Tells whether the outermost derivation of a declarator is an array with no length written. */

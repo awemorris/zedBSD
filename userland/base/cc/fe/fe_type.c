@@ -2273,17 +2273,25 @@ types_match(
 
 	case FE_TY_ARRAY:
 		/*
-		 * The elements must agree, and the lengths when both are known.
+		 * The elements must agree, and the lengths when both are integer
+		 * constant expressions.
 		 *
-		 * Procedure referenced: [C99] 6.7.5.2p6 (a variable length array is
-		 * compatible with an array of any length; the sizes are compared only
-		 * when both are integer constant expressions).
+		 * Procedure referenced: [C99] 6.7.5.2p6 (for two array types to be
+		 * compatible both shall have compatible element types, and if both size
+		 * specifiers are present and are integer constant expressions they
+		 * have the same value).  A variable length array node whose own length
+		 * is a constant (its element is the variable one) keeps that length in
+		 * array_length, which is 0 for a length that is not constant.
 		 */
 		match = fe_type_compatible(left->base, right->base);
 		if (match == 0)
 			return 0;
 
-		if (left->is_vla != 0 || right->is_vla != 0)
+		/* A length that is not constant matches any length. */
+		if (left->is_vla != 0 && left->array_length == 0)
+			return 1;
+
+		if (right->is_vla != 0 && right->array_length == 0)
 			return 1;
 
 		if (left->array_complete != 0 && right->array_complete != 0) {

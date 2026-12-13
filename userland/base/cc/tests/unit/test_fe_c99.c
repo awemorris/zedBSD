@@ -982,7 +982,7 @@ test_c99_implicit_function_error(void)
 }
 
 /*
- * Checks that the front end translates C99 and still refuses C17.
+ * Checks that the front end translates C99 and C17.
  */
 static void
 test_c99_translate_gate(void)
@@ -1007,13 +1007,13 @@ test_c99_translate_gate(void)
 		fe_test_close(&unit);
 	}
 
-	/* C17 is not translated yet. */
+	/* A C17 unit is translated as well. */
 	status = open_unit(&unit, "int main(void) { return 0; }\n", 0, FE_STD_C17);
 	if (status == 0) {
 		status = fe_test_compile(&unit);
-		CHECK_I64(status, -1);
-		CHECK_U64(fe_test_error_count(&unit), 1);
-		CHECK(fe_test_diag_contains(&unit, "only ISO C90 and C99 can be translated") != 0);
+		CHECK_I64(status, 0);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK(fe_test_diag_contains(&unit, "can be translated") == 0);
 		fe_test_close(&unit);
 	}
 }

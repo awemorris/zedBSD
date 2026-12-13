@@ -69,12 +69,6 @@ fe_translate(
 
 	errors_before = diag->error_count;
 
-	/* C17 is not supported yet, and is refused rather than read as C99. */
-	if (options->standard == FE_STD_C17) {
-		zc_error(diag, NULL, "only ISO C90 and C99 can be translated");
-		return -1;
-	}
-
 	/* Makes the context the translation works in. */
 	status = fe_ctx_init(&ctx, options, pp, module, diag);
 	if (status != 0)

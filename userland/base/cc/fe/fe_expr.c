@@ -29,6 +29,9 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
+/* The largest alignment an object of automatic storage can have: the stack slots of every target are laid out at 16 at most. */
+#define AUTOMATIC_ALIGN_LIMIT		16U
+
 /*
  * The spelling of one binary or compound-assignment operator, for the
  * S-expression dump.
@@ -78,8 +81,9 @@ static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
 static enum fe_punct compound_operator(enum fe_punct punct);
 static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
 static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
-ZC_STUB_STATIC static struct fe_expr *parse_generic(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_expr *parse_alignof(struct fe_ctx *ctx);
+static void skip_to_closing_parenthesis(struct fe_ctx *ctx);
+static struct fe_expr *parse_generic(struct fe_ctx *ctx);
+static struct fe_expr *parse_alignof(struct fe_ctx *ctx);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_expr *error_expression(struct fe_ctx *ctx, const struct zc_loc *loc);
@@ -1383,6 +1387,7 @@ parse_compound_literal(
 	struct fe_expr *node;
 	struct fe_symbol *object;
 	struct fe_init *init;
+	unsigned align;
 	int is_static;
 	int is_variable;
 
@@ -1419,6 +1424,17 @@ parse_compound_literal(
 		node = error_expression(ctx, loc);
 		node = parse_postfix_tail(ctx, node);
 		return node;
+	}
+
+	/* A literal of automatic storage lives in a stack slot, which cannot be aligned more than 16 (C17 6.7.5p4). */
+	if (is_static == 0) {
+		align = fe_type_align(ctx, init->type);
+		if (align > AUTOMATIC_ALIGN_LIMIT) {
+			zc_error(ctx->diag, loc, "requested alignment is not supported for a compound literal of automatic storage");
+			node = error_expression(ctx, loc);
+			node = parse_postfix_tail(ctx, node);
+			return node;
+		}
 	}
 
 	/* The unnamed object of the completed type. */
@@ -1485,26 +1501,191 @@ skip_braces(
 	}
 }
 
-/* Parses a _Generic selection (C11 6.5.1.1) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Reads over the tokens up to and including the parenthesis that closes the construct being read, after a mistake in it.
+ */
+static void
+skip_to_closing_parenthesis(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned depth;
+
+	depth = 0;
+
+	/* Drops tokens, keeping track of the parentheses opened in between. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_LPAREN)
+				depth++;
+
+			/* The parenthesis of the construct ends the skip. */
+			if (token->punct == FE_P_RPAREN) {
+				fe_advance(&ctx->lexer);
+				if (depth == 0)
+					return;
+
+				depth--;
+				continue;
+			}
+
+			/* A semicolon or a brace belongs to the statement around the construct. */
+			if (token->punct == FE_P_SEMICOLON ||
+			    token->punct == FE_P_LBRACE ||
+			    token->punct == FE_P_RBRACE)
+				return;
+		}
+
+		fe_advance(&ctx->lexer);
+	}
+}
+
+/*
+ * Parses a _Generic selection, from the keyword (C17 6.5.1.1).
+ *
+ * Procedure referenced: [C17] 6.5.1.1 (the syntax: the controlling
+ * assignment-expression, then a comma-separated list of associations, each a
+ * type name or default, a colon and an assignment-expression).
+ *
+ * The associations are kept in written order; the semantic pass chooses.
+ */
+static struct fe_expr *
 parse_generic(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *node;
+	struct fe_generic_assoc *assocs;
+	struct fe_generic_assoc entry;
+	struct fe_generic_assoc *slot;
+	const struct fe_token *token;
+	struct zc_vec list;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	unsigned count;
+	int status;
+	int starts_type;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	node = fe_expr_new(ctx, FE_E_GENERIC, &loc);
+	errors_before = ctx->diag->error_count;
+
+	/* The controlling expression is in parentheses; a missing parenthesis is reported once. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "_Generic");
+	if (status == 0)
+		return error_expression(ctx, &loc);
+
+	node->left = fe_parse_assignment(ctx);
+	status = fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the controlling expression of _Generic");
+	if (status == 0) {
+		skip_to_closing_parenthesis(ctx);
+		return error_expression(ctx, &loc);
+	}
+
+	/* Reads the associations: a type name or default, a colon, an expression. */
+	zc_vec_init(&list, sizeof(struct fe_generic_assoc));
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		memset(&entry, 0, sizeof(entry));
+
+		/* default names no type. */
+		if (token->kind == FE_T_KEYWORD && token->keyword == FE_KW_DEFAULT) {
+			fe_advance(&ctx->lexer);
+		} else {
+			starts_type = fe_is_type_name_start(ctx, 0);
+			if (starts_type == 0) {
+				zc_error(ctx->diag, &token->loc, "expected a type name or 'default' in a _Generic association");
+				zc_vec_free(&list);
+				skip_to_closing_parenthesis(ctx);
+				return error_expression(ctx, &loc);
+			}
+
+			entry.type = fe_parse_type_name(ctx);
+		}
+
+		status = fe_expect_punct(&ctx->lexer, FE_P_COLON, "the type name of a _Generic association");
+		if (status == 0) {
+			zc_vec_free(&list);
+			skip_to_closing_parenthesis(ctx);
+			return error_expression(ctx, &loc);
+		}
+
+		entry.expr = fe_parse_assignment(ctx);
+		slot = zc_vec_push(&list);
+		*slot = entry;
+
+		/* Another association follows a comma. */
+		status = fe_accept_punct(&ctx->lexer, FE_P_COMMA);
+		if (status == 0)
+			break;
+	}
+
+	expect_closing(ctx, FE_P_RPAREN, "the associations of _Generic", errors_before);
+
+	/* Every pass of the loop added an association or left the function. */
+	count = (unsigned)list.count;
+
+	/* Keeps the associations in the arena. */
+	assocs = zc_arena_alloc(&ctx->arena, count * sizeof(*assocs), 8);
+	memcpy(assocs, list.items, count * sizeof(*assocs));
+	zc_vec_free(&list);
+	node->assocs = assocs;
+	node->assoc_count = count;
+
+	/* Succeeded: the selection. */
+	return node;
 }
 
-/* Parses _Alignof(type) (C11 6.5.3.4) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Parses _Alignof ( type-name ), from the keyword (C17 6.5.3.4).
+ *
+ * Procedure referenced: [C17] 6.5.3.4 paragraph 1 (the operand of _Alignof is
+ * a parenthesized type name; an expression operand is not standard).
+ */
+static struct fe_expr *
 parse_alignof(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	struct fe_expr *node;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int starts_type;
+	int is_paren;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+	errors_before = ctx->diag->error_count;
+
+	/* Only a parenthesized type name is an operand. */
+	is_paren = token_is_punct(ctx, 0, FE_P_LPAREN);
+	starts_type = 0;
+	if (is_paren != 0)
+		starts_type = fe_is_type_name_start(ctx, 1);
+
+	if (starts_type == 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		zc_error(ctx->diag, &token->loc, "_Alignof needs a parenthesized type name");
+
+		/* The operand that was written instead is read over, so the mistake is reported once. */
+		parse_unary(ctx);
+		return error_expression(ctx, &loc);
+	}
+
+	fe_advance(&ctx->lexer);
+	node = fe_expr_new(ctx, FE_E_ALIGNOF, &loc);
+	node->type_operand = fe_parse_type_name(ctx);
+	expect_closing(ctx, FE_P_RPAREN, "the type name of _Alignof", errors_before);
+
+	/* Succeeded: the alignment of a type. */
+	return node;
 }
 
 /* Tells whether the token at distance is the punctuator. */

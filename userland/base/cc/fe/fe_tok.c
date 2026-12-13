@@ -130,7 +130,7 @@ static const struct keyword_entry keyword_table[] = {
 	{ "_Alignas", FE_KW_ALIGNAS, KW_LEVEL_C17 },
 	{ "_Alignof", FE_KW_ALIGNOF, KW_LEVEL_C17 },
 	{ "_Atomic", FE_KW_ATOMIC, KW_LEVEL_C17 },
-	{ "_Generic", FE_KW_GENERIC, KW_LEVEL_C17 },
+	{ "_Generic", FE_KW_GENERIC, KW_LEVEL_C99 },
 	{ "_Noreturn", FE_KW_NORETURN, KW_LEVEL_C17 },
 	{ "_Thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C17 }
 };
@@ -197,18 +197,21 @@ static int integer_suffix(const char *text, size_t length, int *is_unsigned, uns
 static enum fe_int_const_type integer_type(const struct zc_target *target, enum fe_standard standard, uint64_t value, int is_decimal, int is_unsigned, unsigned long_count, int *fits);
 static int float_syntax(const char *text, size_t length, size_t *mantissa_length, enum fe_float_const_type *type);
 static int decode_escape(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t limit, uint64_t *value, const struct zc_loc *loc);
-static int decode_literal(struct fe_lexer *lexer, const struct pp_token *pp_token, int wide, struct zc_vec *elements);
+static int decode_literal(struct fe_lexer *lexer, const struct pp_token *pp_token, enum fe_char_kind kind, struct zc_vec *elements);
+static enum fe_char_kind literal_kind(const struct pp_token *pp_token);
+static unsigned literal_element_size(const struct zc_target *target, enum fe_char_kind kind);
+static uint64_t literal_element_limit(const struct zc_target *target, enum fe_char_kind kind);
 static int decode_utf8(const char **cursor, const char *end, uint64_t *code_point);
 static int read_ucn(const char **cursor, const char *end, uint64_t *code_point, int *forbidden);
 static int ucn_is_forbidden(uint64_t code_point);
 static unsigned encode_utf8(uint64_t code_point, unsigned char bytes[4]);
-static int push_ucn_elements(struct fe_lexer *lexer, const struct zc_loc *loc, int wide, uint64_t limit, uint64_t code_point, struct zc_vec *elements);
+static int push_ucn_elements(struct fe_lexer *lexer, const struct zc_loc *loc, enum fe_char_kind kind, uint64_t limit, uint64_t code_point, struct zc_vec *elements);
 static const char *identifier_spelling(struct fe_lexer *lexer, const struct pp_token *pp_token, size_t *length);
 static uint64_t signed_limit(const struct zc_target *target, enum zc_ctype ctype);
 static uint64_t unsigned_limit(const struct zc_target *target, enum zc_ctype ctype);
 static int parse_hex_float(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
 static int decode_ucn(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t *code_point, const struct zc_loc *loc);
-ZC_STUB_STATIC static int encode_utf16(uint64_t code_point, struct zc_vec *elements);
+static int encode_utf16(uint64_t code_point, struct zc_vec *elements);
 static int keyword_accepted(const struct fe_options *options, enum keyword_level level);
 static void token_begin(struct fe_token *token, const struct pp_token *pp_token, enum fe_token_kind kind);
 static void token_set_zero_int(struct fe_token *token);
@@ -477,7 +480,7 @@ fe_convert_pp_number(
 /*
  * Converts a character constant to its value (C90 6.1.3.4): 1, or 0 after a diagnostic.
  *
- * Procedure referenced: [C90] 6.1.3.4 (character constants).
+ * Procedure referenced: [C90] 6.1.3.4 (character constants); [C17] 6.4.4.4p10 and p11 (the u and U constants and their implementation-defined values).
  *
  * A narrow constant of one character has the value of its byte as the
  * target's char widened to int; one of several characters has the bytes
@@ -493,11 +496,13 @@ fe_convert_char_constant(
 	const struct zc_target *target;
 	struct zc_vec elements;
 	const uint64_t *element_array;
+	enum fe_char_kind kind;
 	uint64_t first;
 	uint64_t accumulated;
 	size_t index;
 	unsigned width;
 	int is_wide;
+	int is_pair;
 	int status;
 
 	target = lexer->target;
@@ -506,19 +511,18 @@ fe_convert_char_constant(
 	token_begin(token, pp_token, FE_T_CHAR_CONST);
 	token->int_type = FE_ICT_INT;
 
-	/* An L prefix makes the constant wide. */
+	/* The prefix decides the type of the constant; L makes it wide. */
+	kind = literal_kind(pp_token);
 	is_wide = 0;
-	if (pp_token->spelling[0] == 'L')
+	if (kind == FE_CHAR_WIDE)
 		is_wide = 1;
 
 	token->wide = is_wide;
-	token->char_kind = FE_CHAR_PLAIN;
-	if (is_wide != 0)
-		token->char_kind = FE_CHAR_WIDE;
+	token->char_kind = kind;
 
 	/* Decodes the characters between the quotes. */
 	zc_vec_init(&elements, sizeof(uint64_t));
-	status = decode_literal(lexer, pp_token, is_wide, &elements);
+	status = decode_literal(lexer, pp_token, kind, &elements);
 	if (status == 0) {
 		zc_vec_free(&elements);
 		return 0;
@@ -533,6 +537,33 @@ fe_convert_char_constant(
 
 	element_array = elements.items;
 	first = element_array[0];
+
+	/* A u or U constant is its character as char16_t or char32_t. */
+	if (kind == FE_CHAR_UTF16 || kind == FE_CHAR_UTF32) {
+		width = literal_element_size(target, kind) * 8;
+
+		/* A character above FFFF takes two char16_t elements; the constant keeps the first (implementation-defined, C17 6.4.4.4p11). */
+		is_pair = 0;
+		if (kind == FE_CHAR_UTF16 &&
+		    elements.count == 2 &&
+		    first >= 0xD800 && first <= 0xDBFF &&
+		    element_array[1] >= 0xDC00 && element_array[1] <= 0xDFFF)
+			is_pair = 1;
+
+		if (is_pair != 0) {
+			zc_warning(lexer->diag, &pp_token->loc, "the character does not fit in char16_t: its first surrogate is the value");
+		} else if (elements.count > 1) {
+			zc_error(lexer->diag, &pp_token->loc, "a character constant with a u or U prefix has more than one character");
+			zc_vec_free(&elements);
+			return 0;
+		}
+
+		token->int_value = zc_int_wrap(first, width, 0);
+		zc_vec_free(&elements);
+
+		/* Succeeded: the constant has its value. */
+		return 1;
+	}
 
 	/* A wide constant is its first element converted to wchar_t. */
 	if (is_wide != 0) {
@@ -576,7 +607,9 @@ fe_convert_char_constant(
 /*
  * Concatenates adjacent string literals into one token with its element bytes in target order (C90 6.1.4): 1, or 0 after a diagnostic.
  *
- * Procedure referenced: [C90] 6.1.4 (string literals), 5.1.1.2 (translation phase 6).
+ * Procedure referenced: [C90] 6.1.4 (string literals), 5.1.1.2 (translation phase 6);
+ * [C99] 6.4.5p4 and [C17] 6.4.5p5 (a literal with a prefix joined to one
+ * without takes the prefix; two different prefixes are refused here).
  *
  * A failed conversion leaves an empty string, so the parser can go on.
  */
@@ -593,44 +626,47 @@ fe_convert_string(
 	unsigned char *bytes;
 	unsigned index;
 	unsigned element_size;
-	int is_wide;
-	int literal_wide;
+	enum fe_char_kind kind;
+	enum fe_char_kind literal;
 	int status;
 
 	target = lexer->target;
 
-	/* Starts the token from the first literal. */
-	token_begin(token, &literals[0], FE_T_STRING);
-	is_wide = 0;
-	if (literals[0].spelling[0] == 'L')
-		is_wide = 1;
-
-	token->wide = is_wide;
-	token->char_kind = FE_CHAR_PLAIN;
-	element_size = 1;
-	if (is_wide != 0) {
-		token->char_kind = FE_CHAR_WIDE;
-		element_size = target->size[target->wchar_type];
+	/* The prefix of the whole string: the one every prefixed literal writes. */
+	kind = FE_CHAR_PLAIN;
+	for (index = 0; index < literal_count; index++) {
+		literal = literal_kind(&literals[index]);
+		if (literal != FE_CHAR_PLAIN) {
+			kind = literal;
+			break;
+		}
 	}
 
+	/* Starts the token from the first literal. */
+	token_begin(token, &literals[0], FE_T_STRING);
+	token->wide = 0;
+	if (kind == FE_CHAR_WIDE)
+		token->wide = 1;
+
+	token->char_kind = kind;
+	element_size = literal_element_size(target, kind);
 	token->element_size = element_size;
 
 	/* Decodes every literal into the one run of elements. */
 	zc_vec_init(&elements, sizeof(uint64_t));
 	status = 1;
 	for (index = 0; index < literal_count; index++) {
-		literal_wide = 0;
-		if (literals[index].spelling[0] == 'L')
-			literal_wide = 1;
+		literal = literal_kind(&literals[index]);
 
-		if (literal_wide != is_wide) {
-			zc_error(lexer->diag, &literals[index].loc, "cannot concatenate a narrow and a wide string literal");
+		/* C90 joins only literals of one kind; the later standards let an unprefixed literal join a prefixed one (C99 6.4.5p4, C17 6.4.5p5), but not two different prefixes. */
+		if (literal != kind && (literal != FE_CHAR_PLAIN || lexer->options->standard == FE_STD_C89)) {
+			zc_error(lexer->diag, &literals[index].loc, "cannot concatenate string literals with different prefixes");
 			zc_vec_truncate(&elements, 0);
 			status = 0;
 			break;
 		}
 
-		status = decode_literal(lexer, &literals[index], is_wide, &elements);
+		status = decode_literal(lexer, &literals[index], kind, &elements);
 		if (status == 0) {
 			zc_vec_truncate(&elements, 0);
 			break;
@@ -1355,19 +1391,22 @@ decode_escape(
  * Decodes the characters between the quotes of a character constant or string literal into element values.
  *
  * Procedure referenced: [C90] 6.1.3.4 and 6.1.4 (the characters and escape
- * sequences of constants and literals), 5.2.1.2 (multibyte characters).
+ * sequences of constants and literals), 5.2.1.2 (multibyte characters);
+ * [C17] 6.4.4.4 and 6.4.5 (the prefixes L, u, U and u8).
  *
  * Each element is pushed as a uint64_t.  An escape's value must fit an
- * unsigned char, or in a wide literal a wchar_t.  A source byte of a wide
- * literal is decoded as UTF-8.  A universal character name is one element
- * in a wide literal and its UTF-8 bytes in a narrow one (the execution
- * character set is UTF-8).  Returns 1, or 0 after a diagnostic.
+ * unsigned char, or in a literal with a prefix the element type of the
+ * prefix.  A source byte of a wide, u or U literal is decoded as UTF-8.  A
+ * universal character name is one element in a wide or U literal, one or two
+ * in a u literal (a surrogate pair above FFFF) and its UTF-8 bytes in a
+ * narrow or u8 one (the execution character set is UTF-8).  Returns 1, or 0
+ * after a diagnostic.
  */
 static int
 decode_literal(
 	struct fe_lexer *lexer,
 	const struct pp_token *pp_token,
-	int wide,
+	enum fe_char_kind kind,
 	struct zc_vec *elements)
 {
 	const struct zc_target *target;
@@ -1378,6 +1417,7 @@ decode_literal(
 	uint64_t limit;
 	char quote;
 	int status;
+	int is_narrow;
 
 	target = lexer->target;
 	cursor = pp_token->spelling;
@@ -1402,10 +1442,11 @@ decode_literal(
 	cursor++;
 	end--;
 
-	/* An escape's value is limited by the element type. */
-	limit = NARROW_ELEMENT_MAX;
-	if (wide != 0)
-		limit = unsigned_limit(target, target->wchar_type);
+	/* An escape's value is limited by the element type; the characters and u8 elements are bytes. */
+	limit = literal_element_limit(target, kind);
+	is_narrow = 0;
+	if (kind == FE_CHAR_PLAIN || kind == FE_CHAR_UTF8)
+		is_narrow = 1;
 
 	/* Decodes the body one element at a time. */
 	while (cursor < end) {
@@ -1417,15 +1458,22 @@ decode_literal(
 
 			/* A universal character name becomes the elements of its code point, which is not one element in a narrow literal. */
 			if (status == 2) {
-				status = push_ucn_elements(lexer, &pp_token->loc, wide, limit, element, elements);
+				status = push_ucn_elements(lexer, &pp_token->loc, kind, limit, element, elements);
 				if (status == 0)
 					return 0;
 
 				continue;
 			}
-		} else if (wide != 0) {
+		} else if (is_narrow == 0) {
+			/* A source character of a wide, u or U literal is a code point of its UTF-8 form. */
 			status = decode_utf8(&cursor, end, &element);
 			ZC_UNUSED_PARAMETER(status);
+
+			/* A u literal holds a code point above FFFF as a surrogate pair. */
+			if (kind == FE_CHAR_UTF16) {
+				encode_utf16(element, elements);
+				continue;
+			}
 		} else {
 			element = (unsigned char)*cursor;
 			cursor++;
@@ -1437,6 +1485,87 @@ decode_literal(
 
 	/* Succeeded: every element is decoded. */
 	return 1;
+}
+
+/*
+ * Returns the prefix of a character constant or string literal from its spelling.
+ *
+ * Values referenced: [C17] 6.4.4.4 and 6.4.5 (the prefixes L, u, U and u8).
+ */
+static enum fe_char_kind
+literal_kind(
+	const struct pp_token *pp_token)
+{
+	const char *text;
+
+	text = pp_token->spelling;
+
+	/* The prefixes are written before the quote. */
+	if (text[0] == 'L')
+		return FE_CHAR_WIDE;
+
+	if (text[0] == 'U')
+		return FE_CHAR_UTF32;
+
+	if (text[0] == 'u' && text[1] == '8')
+		return FE_CHAR_UTF8;
+
+	if (text[0] == 'u')
+		return FE_CHAR_UTF16;
+
+	/* No prefix. */
+	return FE_CHAR_PLAIN;
+}
+
+/*
+ * Returns the size in bytes of one element of a literal with the prefix.
+ *
+ * Values referenced: [C17] 6.4.5p5 and p6 (char16_t is 16 bits and char32_t 32
+ * bits; u8 elements are char); wchar_t is the target's.
+ */
+static unsigned
+literal_element_size(
+	const struct zc_target *target,
+	enum fe_char_kind kind)
+{
+	/* The sizes the prefixes give. */
+	if (kind == FE_CHAR_WIDE)
+		return target->size[target->wchar_type];
+
+	if (kind == FE_CHAR_UTF16)
+		return 2;
+
+	if (kind == FE_CHAR_UTF32)
+		return 4;
+
+	/* A character and a u8 element are one byte. */
+	return 1;
+}
+
+/*
+ * Returns the largest value an escape sequence may have in a literal with the prefix.
+ */
+static uint64_t
+literal_element_limit(
+	const struct zc_target *target,
+	enum fe_char_kind kind)
+{
+	uint64_t limit;
+
+	/* The widest value an element can hold. */
+	if (kind == FE_CHAR_WIDE) {
+		limit = unsigned_limit(target, target->wchar_type);
+		return limit;
+	}
+
+	if (kind == FE_CHAR_UTF16)
+		return 0xFFFF;
+
+	if (kind == FE_CHAR_UTF32)
+		return 0xFFFFFFFFU;
+
+	/* A character and a u8 element are one byte. */
+	return NARROW_ELEMENT_MAX;
 }
 
 /*
@@ -2191,7 +2320,7 @@ static int
 push_ucn_elements(
 	struct fe_lexer *lexer,
 	const struct zc_loc *loc,
-	int wide,
+	enum fe_char_kind kind,
 	uint64_t limit,
 	uint64_t code_point,
 	struct zc_vec *elements)
@@ -2201,8 +2330,14 @@ push_ucn_elements(
 	unsigned index;
 	uint64_t *slot;
 
-	/* A wide literal holds the code point in one element. */
-	if (wide != 0) {
+	/* A u literal holds a code point above FFFF as a surrogate pair. */
+	if (kind == FE_CHAR_UTF16) {
+		encode_utf16(code_point, elements);
+		return 1;
+	}
+
+	/* A wide or U literal holds the code point in one element, which must fit. */
+	if (kind == FE_CHAR_WIDE || kind == FE_CHAR_UTF32) {
 		if (code_point > limit) {
 			zc_error(lexer->diag, loc, "universal character name is out of range for a wide character");
 			return 0;
@@ -2291,15 +2426,42 @@ identifier_spelling(
 	return interned;
 }
 
-/* Appends a code point as UTF-16 elements (C11 6.4.5) */
-ZC_STUB_STATIC static int
+/*
+ * Appends a code point as UTF-16 elements: 1, or 0 for a value that is not a code point.
+ *
+ * Procedure referenced: [C17] 6.4.5p6 (a u literal is encoded as UTF-16, the
+ * code points above FFFF as a surrogate pair) and RFC 2781 clause 2.1: the
+ * pair is D800 + ((c - 10000) >> 10) and DC00 + ((c - 10000) & 3FF).
+ *
+ * The values D800 to DFFF are not code points; the callers have refused them
+ * as universal character names, and a source character cannot be one.
+ */
+static int
 encode_utf16(
 	uint64_t code_point,
 	struct zc_vec *elements)
 {
-	ZC_UNUSED_PARAMETER(code_point);
-	ZC_UNUSED_PARAMETER(elements);
+	uint64_t *slot;
+	uint64_t offset;
 
-	ZC_STUB();
-	return 0;
+	/* Nothing above U+10FFFF is a code point. */
+	if (code_point > 0x10FFFF)
+		return 0;
+
+	/* A code point of the basic plane is one element. */
+	if (code_point < 0x10000) {
+		slot = zc_vec_push(elements);
+		*slot = code_point;
+		return 1;
+	}
+
+	/* Any other is the high and the low surrogate. */
+	offset = code_point - 0x10000;
+	slot = zc_vec_push(elements);
+	*slot = 0xD800 + (offset >> 10);
+	slot = zc_vec_push(elements);
+	*slot = 0xDC00 + (offset & 0x3FF);
+
+	/* Succeeded: the elements are appended. */
+	return 1;
 }
