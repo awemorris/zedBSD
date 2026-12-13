@@ -32,8 +32,13 @@
  * failed GPU does not stop the picture.
  *
  * While a lease is held the kernel's text console does not draw (it would
- * draw over the frames); it is given the screen back when the lease ends,
- * also when its holder exits or crashes.
+ * draw over the frames).  When the lease ends, also when its holder exits
+ * or crashes, the plane shows the firmware's framebuffer again, and the
+ * console draws on it at once when no frame was presented.  After a frame
+ * the console stays off the screen until no lease is left in the system and
+ * the core asks the display (console_surface) whether the plane shows the
+ * firmware's framebuffer; it does when no lease holds the display and the
+ * live plane registers are the firmware's.
  *
  * Where the display is driven natively, the external ports the VBT names
  * are further displays (outputs.c), from display 2 on, each with a lease
@@ -106,8 +111,9 @@ struct xe_bootfb {
 	/* The device the display belongs to. */
 	struct xe_device *device;
 
-	/* The framebuffer as the display uses it. */
+	/* The framebuffer as the display uses it, and the loader's record of it, which the text console is given back. */
 	struct xe_bootfb_layout layout;
+	struct kern_boot_framebuffer boot;
 
 	/* The CPU's write-combining view of the visible rows, the view's start and its page-rounded extent. */
 	volatile uint8_t *fb_cpu;
@@ -161,6 +167,7 @@ static int xe_bootfb_cursor_move(void *opaque, void *private_session, const stru
 static int xe_bootfb_cursor_hide(void *opaque, void *private_session, const struct gpu_display_cursor_hide *request);
 static int xe_bootfb_edid(void *opaque, void *private_session, struct gpu_display_edid *request);
 static int xe_bootfb_cursor_lease(struct xe_bootfb *bootfb, void *private_session, uint64_t lease, uint64_t generation);
+static int xe_bootfb_console_surface(void *opaque, struct kern_boot_framebuffer *surface);
 
 /*
  * The display operations of the boot framebuffer display and the
@@ -191,7 +198,7 @@ static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	NULL,
 	NULL,
 	xe_bootfb_edid,
-	NULL
+	xe_bootfb_console_surface
 };
 
 /*
@@ -291,6 +298,7 @@ drv_xe_bootfb_init(
 	/* The framebuffer, its extent at 60 Hz, and leases from 1. */
 	bootfb->device = device;
 	bootfb->layout = layout;
+	bootfb->boot = boot_framebuffer;
 	bootfb->width = layout.width;
 	bootfb->height = layout.height;
 	bootfb->refresh_millihz = XE_BOOTFB_REFRESH_MILLIHZ;
@@ -374,7 +382,9 @@ drv_xe_bootfb_ready(
 /*
  * Ends the lease a closing session still holds.
  *
- * The text console gets the screen back.
+ * The plane shows the firmware's framebuffer again; the console draws on
+ * it at once when no frame was presented, and otherwise when the core
+ * returns it.
  */
 void
 drv_xe_bootfb_session_close(
@@ -1587,9 +1597,10 @@ xe_bootfb_time(
 }
 
 /*
- * Ends the current lease, and the text console gets the screen back.  The
- * framebuffer keeps the lease's last frame until the console draws.  The
- * caller holds the lease mutex.
+ * Ends the current lease.  The framebuffer keeps the lease's last frame
+ * until the console draws.  The console draws at once only when no frame
+ * was presented, since one that stopped drawing at a flip comes back by the
+ * core's return.  The caller holds the lease mutex.
  */
 static void
 xe_bootfb_end_lease(
@@ -1600,7 +1611,7 @@ xe_bootfb_end_lease(
 	drv_xe_native_lease_end(bootfb->device);
 	(void)drv_xe_backlight_power(bootfb->device, 1);
 
-	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the screen goes back to the text console\n",
+	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)bootfb->lease,
 	    (unsigned long long)bootfb->sequence,
 	    (unsigned long long)bootfb->frames);
@@ -1610,8 +1621,51 @@ xe_bootfb_end_lease(
 	bootfb->lease = 0U;
 	bootfb->sequence = 0U;
 
-	/* The text console draws its retained screen again. */
+	/* The console draws its retained screen again, when a lease that showed no frame stopped it. */
 	kern_text_resume();
+}
+
+/*
+ * Answers whether the plane shows the firmware's framebuffer again (the
+ * display console_surface operation).
+ *
+ * The core asks with no lease left in the system and the text console off
+ * the screen.  The answer is the boot framebuffer's record when no session
+ * holds the lease and the live plane registers are the firmware's (a flip
+ * back that did not latch leaves them different, whatever the driver armed);
+ * EBUSY otherwise.
+ */
+static int
+xe_bootfb_console_surface(
+	void *opaque,
+	struct kern_boot_framebuffer *surface)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int shows;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* A device without the display is not asked; it shows nothing of the boot framebuffer. */
+	if (bootfb == NULL)
+		return ENODEV;
+
+	/* The lease and the registers are read together, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	shows = 0;
+	if (bootfb->owner == NULL)
+		shows = drv_xe_native_shows_firmware(device);
+	if (shows != 0)
+		*surface = bootfb->boot;
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Succeeded when the firmware's framebuffer is on the screen again. */
+	if (shows == 0)
+		return EBUSY;
+	return 0;
 }
 
 /*
