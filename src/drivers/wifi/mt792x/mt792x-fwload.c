@@ -1230,6 +1230,7 @@ fwload_wait(
 {
 	int error;
 
+	/* Starts from "no answer" in case the command fails. */
 	*answer_length = 0U;
 	*status = 0;
 
