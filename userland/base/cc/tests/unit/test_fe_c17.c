@@ -372,7 +372,6 @@ test_alignas(void)
 	struct fe_test_unit unit;
 	const struct ir_symbol *symbol;
 	int status;
-	int exit_status;
 
 	/* An object is aligned as asked; the type name form asks for the alignment of the type. */
 	check_symbol_align("_Alignas(16) int a;\n", "a", 16);
@@ -411,8 +410,6 @@ test_alignas(void)
 
 	/* The specifier is an extension name in C99, where _Alignas is only an identifier. */
 	CHECK(count_errors("_Alignas(8) int a;\n", FE_STD_C99) != 0);
-
-	(void)exit_status;
 }
 
 /*
@@ -558,6 +555,11 @@ test_noreturn(void)
 static void
 test_generic_selection(void)
 {
+	unsigned long errors;
+	unsigned long warnings;
+	int exit_status;
+	int status;
+
 	/* The matching type wins; default is the fallback. */
 	check_run("int main(void) { return _Generic(1, int: 10, long: 20, default: 30); }\n", 10);
 	check_run("int main(void) { return _Generic(1L, int: 10, long: 20); }\n", 20);
@@ -592,20 +594,13 @@ test_generic_selection(void)
 	CHECK_U64(count_errors("void f(void) { int a = _Generic(1, int: 1, const int: 2, default: 3); }\n", FE_STD_C17), 0);
 
 	/* The keyword is accepted in C99 as an extension of the reserved spelling, without a diagnostic under -pedantic. */
-	{
-		int exit_status;
-		int status;
-		unsigned long errors;
-		unsigned long warnings;
+	status = run_program("int main(void) { return _Generic(1, int: 4, default: 5); }\n", FE_STD_C99, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 4);
 
-		status = run_program("int main(void) { return _Generic(1, int: 4, default: 5); }\n", FE_STD_C99, &exit_status);
-		CHECK_I64(status, 0);
-		CHECK_I64(exit_status, 4);
-
-		count_diagnostics("int a = _Generic(1, int: 1, default: 2);\n", FE_STD_C99, FE_TEST_PEDANTIC, &errors, &warnings);
-		CHECK_U64(errors, 0);
-		CHECK_U64(warnings, 0);
-	}
+	count_diagnostics("int a = _Generic(1, int: 1, default: 2);\n", FE_STD_C99, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
 
 	/* In C90 _Generic is a name. */
 	CHECK(count_errors("int a = _Generic(1, int: 1, default: 2);\n", FE_STD_C89) != 0);
@@ -826,8 +821,10 @@ test_utf_literal_errors(void)
 static void
 test_c17_extension_table(void)
 {
+	struct fe_test_unit unit;
 	unsigned long errors;
 	unsigned long warnings;
+	int status;
 
 	/* Nothing C17 has is an extension under -pedantic. */
 	count_diagnostics("_Static_assert(1, \"\");\n", FE_STD_C17, FE_TEST_PEDANTIC, &errors, &warnings);
@@ -853,16 +850,11 @@ test_c17_extension_table(void)
 	CHECK_U64(warnings, 1);
 
 	/* The messages name the standard. */
-	{
-		struct fe_test_unit unit;
-		int status;
-
-		status = open_unit(&unit, "", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C17);
-		if (status == 0) {
-			fe_test_parse(&unit);
-			CHECK_I64(fe_test_diag_contains(&unit, "ISO C17"), 1);
-			fe_test_close(&unit);
-		}
+	status = open_unit(&unit, "", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C17);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_I64(fe_test_diag_contains(&unit, "ISO C17"), 1);
+		fe_test_close(&unit);
 	}
 }
 

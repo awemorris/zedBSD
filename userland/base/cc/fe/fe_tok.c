@@ -480,7 +480,7 @@ fe_convert_pp_number(
 /*
  * Converts a character constant to its value (C90 6.1.3.4): 1, or 0 after a diagnostic.
  *
- * Procedure referenced: [C90] 6.1.3.4 (character constants).
+ * Procedure referenced: [C90] 6.1.3.4 (character constants); [C17] 6.4.4.4p10 and p11 (the u and U constants and their implementation-defined values).
  *
  * A narrow constant of one character has the value of its byte as the
  * target's char widened to int; one of several characters has the bytes
@@ -607,7 +607,9 @@ fe_convert_char_constant(
 /*
  * Concatenates adjacent string literals into one token with its element bytes in target order (C90 6.1.4): 1, or 0 after a diagnostic.
  *
- * Procedure referenced: [C90] 6.1.4 (string literals), 5.1.1.2 (translation phase 6).
+ * Procedure referenced: [C90] 6.1.4 (string literals), 5.1.1.2 (translation phase 6);
+ * [C99] 6.4.5p4 and [C17] 6.4.5p5 (a literal with a prefix joined to one
+ * without takes the prefix; two different prefixes are refused here).
  *
  * A failed conversion leaves an empty string, so the parser can go on.
  */
@@ -1389,13 +1391,16 @@ decode_escape(
  * Decodes the characters between the quotes of a character constant or string literal into element values.
  *
  * Procedure referenced: [C90] 6.1.3.4 and 6.1.4 (the characters and escape
- * sequences of constants and literals), 5.2.1.2 (multibyte characters).
+ * sequences of constants and literals), 5.2.1.2 (multibyte characters);
+ * [C17] 6.4.4.4 and 6.4.5 (the prefixes L, u, U and u8).
  *
  * Each element is pushed as a uint64_t.  An escape's value must fit an
- * unsigned char, or in a wide literal a wchar_t.  A source byte of a wide
- * literal is decoded as UTF-8.  A universal character name is one element
- * in a wide literal and its UTF-8 bytes in a narrow one (the execution
- * character set is UTF-8).  Returns 1, or 0 after a diagnostic.
+ * unsigned char, or in a literal with a prefix the element type of the
+ * prefix.  A source byte of a wide, u or U literal is decoded as UTF-8.  A
+ * universal character name is one element in a wide or U literal, one or two
+ * in a u literal (a surrogate pair above FFFF) and its UTF-8 bytes in a
+ * narrow or u8 one (the execution character set is UTF-8).  Returns 1, or 0
+ * after a diagnostic.
  */
 static int
 decode_literal(
