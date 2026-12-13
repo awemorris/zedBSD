@@ -13,6 +13,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -327,6 +328,7 @@ check_object_bytes(
 {
 	struct fe_test_unit unit;
 	const struct ir_symbol *symbol;
+	unsigned char *zero_bytes;
 	int status;
 
 	/* Translates the unit. */
@@ -350,9 +352,19 @@ check_object_bytes(
 	}
 
 	if (symbol != NULL && symbol->data != NULL) {
-		CHECK_U64(symbol->data->bytes.length, length);
-		if (symbol->data->bytes.length == length)
-			CHECK_MEM(symbol->data->bytes.data, expected, length);
+		/* An image that is all zero is kept as no bytes at all. */
+		if (symbol->data->bytes.length == 0) {
+			zero_bytes = (unsigned char *)calloc(length, 1);
+			CHECK(zero_bytes != NULL);
+			if (zero_bytes != NULL) {
+				CHECK_MEM(zero_bytes, expected, length);
+				free(zero_bytes);
+			}
+		} else {
+			CHECK_U64(symbol->data->bytes.length, length);
+			if (symbol->data->bytes.length == length)
+				CHECK_MEM(symbol->data->bytes.data, expected, length);
+		}
 	}
 
 	fe_test_close(&unit);
@@ -450,6 +462,11 @@ test_complex_usual_conversions(void)
 	check_type(declarations, "i ? z : r", "double _Complex");
 	check_type(declarations, "i ? f : r", "double _Complex");
 	check_type(declarations, "i ? f : s", "float _Complex");
+	check_type(declarations, "i ? r : z", "double _Complex");
+	check_type(declarations, "i ? s : f", "float _Complex");
+	check_type(declarations, "i ? r : s", "double");
+	check_type(declarations, "i ? z : f", "double _Complex");
+	check_type(declarations, "i ? f : z", "double _Complex");
 
 	/* An assignment has the type of its left operand. */
 	check_type(declarations, "f = z", "float _Complex");
@@ -523,6 +540,7 @@ test_complex_constraints(void)
 
 	/* A structure is not a complex operand. */
 	CHECK_U64(count_expression_errors("struct s { int a; } v; double _Complex z;", "z = z + v;"), 1);
+	CHECK_U64(count_expression_errors("struct s { int a; } v; double _Complex z; int i;", "i = (i ? v : z) == z;"), 1);
 }
 
 /*
@@ -563,7 +581,12 @@ test_complex_builtin_constant(void)
 	/* The arguments are real numbers: a complex argument or a pointer is an error. */
 	CHECK_U64(count_errors("double _Complex z; double _Complex y = __zcc_complex(z, 1.0);\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("int *p; double _Complex y = __zcc_complex(1.0, p);\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("double _Complex z; double _Complex y = __zcc_complex(1.0, z);\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("double _Complex y = __zcc_complex(1.0);\n", FE_STD_C99), 1);
+
+	/* A function the program declares with that name is an ordinary function, and an undeclared call stays implicit in C90. */
+	CHECK_U64(count_errors("int __zcc_complex(int a);\nint f(void) { return __zcc_complex(1); }\n", FE_STD_C99), 0);
+	CHECK_U64(count_errors("int f(void) { return g(); }\n", FE_STD_C89), 0);
 	CHECK_U64(count_errors("double _Complex y = __zcc_complex(1.0, 2.0, 3.0);\n", FE_STD_C99), 1);
 
 	/* The type of the call is the complex type of the common real type. */
@@ -629,6 +652,35 @@ test_complex_static_initializers(void)
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0
 	};
 
+	/* -(-1 - 2i) = 1 + 2i. */
+	static const unsigned char double_negated[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+
+	/* (1 + 2i) / 2 = 0.5 + 1i; 0.5 is 0x3FE0000000000000. */
+	static const unsigned char half[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F
+	};
+
+	/* 4 / (1 + 1i) = 2 - 2i. */
+	static const unsigned char real_quotient[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0
+	};
+
+	/* (8 + 16i) / (2 + 2i) = 6 + 2i; 6.0 is 0x4018000000000000. */
+	static const unsigned char big_quotient[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x40,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+
+	/* 5, 0 and 1 as ints, least significant byte first. */
+	static const unsigned char five[4] = { 0x05, 0x00, 0x00, 0x00 };
+	static const unsigned char zero_int[4] = { 0x00, 0x00, 0x00, 0x00 };
+	static const unsigned char one_int[4] = { 0x01, 0x00, 0x00, 0x00 };
+
 	/* An integer becomes 3.0f + 0i. */
 	static const unsigned char from_integer[8] = {
 		0x00, 0x00, 0x40, 0x40, 0x00, 0x00, 0x00, 0x00
@@ -656,8 +708,21 @@ test_complex_static_initializers(void)
 	/* An integer is converted to the real part of a float complex. */
 	check_object_bytes("static float _Complex n = 3;\n", "n", from_integer, 8);
 
+	/* The negative parts are negated back, the quotients follow the formulas. */
+	check_object_bytes("static double _Complex x1 = -__zcc_complex(-1.0, -2.0);\n", "x1", double_negated, 16);
+	check_object_bytes("static double _Complex x2 = __zcc_complex(1.0, 2.0) / 2.0;\n", "x2", half, 16);
+	check_object_bytes("static double _Complex x3 = 4.0 / __zcc_complex(1.0, 1.0);\n", "x3", real_quotient, 16);
+	check_object_bytes("static double _Complex x4 = __zcc_complex(8.0, 16.0) / __zcc_complex(2.0, 2.0);\n", "x4", big_quotient, 16);
+
+	/* A complex value in a condition is true when either part is not zero. */
+	check_object_bytes("static int m = __zcc_complex(0.0, 1.0) ? 5 : 6;\n", "m", five, 4);
+	check_object_bytes("static int n = !__zcc_complex(0.0, 1.0);\n", "n", zero_int, 4);
+	check_object_bytes("static int o = !__zcc_complex(0.0, 0.0);\n", "o", one_int, 4);
+
 	/* A value that is not constant is refused. */
 	CHECK_U64(count_errors("double _Complex a; static double _Complex b = a;\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("static int e = __zcc_complex(1.0, 2.0) == __zcc_complex(1.0, 2.0);\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("int k; static double _Complex c = k ? __zcc_complex(1.0, 2.0) : 1.0;\n", FE_STD_C99), 1);
 }
 
 /*
@@ -697,6 +762,7 @@ test_complex_arith_run(void)
 		"{\n",
 		"\tdouble _Complex z1, z2, r, q;\n",
 		"\tfloat _Complex f;\n",
+		"\tunsigned long long *bits;\n",
 		"\tdouble d;\n",
 		"\tz1 = __zcc_complex(1.0, 2.0);\n",
 		"\tz2 = __zcc_complex(3.0, 4.0);\n",
@@ -758,7 +824,28 @@ test_complex_arith_run(void)
 		"\tif (!same(&r, 2.0, 2.0)) return 25;\n",
 		"\tr = (z1 + z2) * (z1 - z2);\n",
 		"\tif (!same(&r, 4.0, -20.0)) return 26;\n",
+		"\tbits = (unsigned long long *)&r;\n",
+		"\tr = 5.0 - __zcc_complex(1.0, 0.0);\n",
+		"\tif (bits[1] != 0x8000000000000000ULL) return 27;\n",
+		"\tr = __zcc_complex(1.0, -0.0) + 2.0;\n",
+		"\tif (bits[0] != 0x4008000000000000ULL || bits[1] != 0x8000000000000000ULL) return 28;\n",
+		"\tf = __zcc_complex(1.0f, 2.0f);\n",
+		"\tr = z2 + f;\n",
+		"\tif (!same(&r, 4.0, 6.0)) return 29;\n",
+		"\tr = f * z2;\n",
+		"\tif (!same(&r, -5.0, 10.0)) return 30;\n",
+		"\tr = __zcc_complex(8.0, 16.0) / __zcc_complex(2.0, 2.0);\n",
+		"\tif (!same(&r, 6.0, 2.0)) return 31;\n",
+		"\tr = 4.0 / __zcc_complex(2.0, 2.0);\n",
+		"\tif (!same(&r, 1.0, -1.0)) return 32;\n",
+		"\tq = z1;\n",
+		"\tr = (q += z2);\n",
+		"\tif (!same(&r, 4.0, 6.0)) return 33;\n",
+		"\tif (!same(&q, 4.0, 6.0)) return 34;\n",
+		"\tr = z2 - z1 * z1;\n",
+		"\tif (!same(&r, 6.0, 0.0)) return 35;\n",
 		"\treturn 0;\n",
+
 		"}\n",
 		NULL
 	};
@@ -788,6 +875,7 @@ test_complex_compare_run(void)
 		"int main(void)\n",
 		"{\n",
 		"\tdouble _Complex z1, z2, nan;\n",
+		"\tstruct { int pad; double _Complex z; } holder;\n",
 		"\tdouble zero, n;\n",
 		"\tint i;\n",
 		"\tz1 = __zcc_complex(1.0, 2.0);\n",
@@ -827,7 +915,22 @@ test_complex_compare_run(void)
 		"\tif ((nan != nan) != 1) return 24;\n",
 		"\tif ((__zcc_complex(1.0, n) == 1.0) != 0) return 25;\n",
 		"\tif ((__zcc_complex(1.0, n) != 1.0) != 1) return 26;\n",
+		"\tholder.pad = 1;\n",
+		"\tholder.z = __zcc_complex(0.0, 1.0);\n",
+		"\ti = 0;\n",
+		"\tif (holder.z) i = 1;\n",
+		"\tif (i != 1) return 27;\n",
+		"\tif (!holder.z) return 28;\n",
+		"\tif ((holder.z && 1) != 1) return 29;\n",
+		"\tif ((holder.z == __zcc_complex(0.0, 1.0)) != 1) return 30;\n",
+		"\tzero = 2.5;\n",
+		"\tif (!zero) return 31;\n",
+		"\tzero = 0.0;\n",
+		"\tif (!zero != 1) return 32;\n",
+		"\ti = 5;\n",
+		"\tif (!i) return 33;\n",
 		"\treturn 0;\n",
+
 		"}\n",
 		NULL
 	};
