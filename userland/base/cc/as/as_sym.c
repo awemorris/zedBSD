@@ -77,6 +77,7 @@ static int as_eval_final(struct as_ctx *ctx, const struct as_expr *in, struct as
 static int as_resolve_equated(struct as_ctx *ctx, uint32_t symbol, uint32_t *target, int64_t *offset, unsigned depth);
 static int as_finish_equates(struct as_ctx *ctx);
 static int as_finish_sizes(struct as_ctx *ctx);
+static void as_finish_groups(struct as_ctx *ctx);
 static void as_emit_symbols(struct as_ctx *ctx);
 static void as_emit_one_symbol(struct as_ctx *ctx, struct as_symbol *symbol, unsigned binding);
 static uint32_t as_section_symbol(struct as_ctx *ctx, uint32_t section);
@@ -217,6 +218,9 @@ as_finish(
 
 	/* Writes the symbols into the object in their fixed order. */
 	as_emit_symbols(ctx);
+
+	/* Points each group at the object's symbol that is its signature. */
+	as_finish_groups(ctx);
 
 	/* Resolves the fixups in the order they were written. */
 	for (index = 0;
@@ -1193,10 +1197,12 @@ as_emit_symbols(
 	if (ctx->file_symbol != NULL)
 		zc_obj_add_symbol(ctx->obj, ctx->file_symbol, ZC_STB_LOCAL, ZC_STT_FILE, ZC_OBJ_ABS, 0, 0);
 
-	/* Writes one nameless section symbol per section, in section order. */
+	/* Writes one nameless section symbol per section, in section order; a group names no place, so it has none. */
 	for (index = 1;
 	     index < section_count;
 	     index++) {
+		if (zc_obj_section_at(ctx->obj, (uint32_t)index)->type == ZC_SHT_GROUP)
+			continue;
 		symbol_index = zc_obj_add_symbol(ctx->obj, "", ZC_STB_LOCAL, ZC_STT_SECTION, (uint32_t)index, 0, 0);
 		ctx->section_symbols[index] = symbol_index;
 	}
@@ -1245,6 +1251,32 @@ as_emit_symbols(
 		if (symbol->binding != ZC_STB_LOCAL)
 			continue;
 		as_emit_one_symbol(ctx, symbol, ZC_STB_GLOBAL);
+	}
+}
+
+/* Replaces the assembler's symbol id that a group section holds as its signature by the symbol's index in the object. */
+static void
+as_finish_groups(
+	struct as_ctx *ctx)
+{
+	struct zc_obj_section *section;
+	const struct as_symbol *signature;
+	size_t index;
+
+	for (index = 1;
+	     index < ctx->obj->sections.count;
+	     index++) {
+		section = zc_obj_section_at(ctx->obj, (uint32_t)index);
+		if (section->type != ZC_SHT_GROUP)
+			continue;
+
+		/* A signature that no symbol of the object stands for cannot be written. */
+		signature = zc_vec_at(&ctx->symbols, section->info - 1);
+		if (signature->obj_index == 0) {
+			zc_error(ctx->diag, &signature->defined_at, "the group signature '%s' is not a symbol of the object", signature->name);
+			continue;
+		}
+		section->info = signature->obj_index;
 	}
 }
 
@@ -1424,8 +1456,8 @@ as_write_data_constant(
 		}
 	}
 
-	/* Writes the value least significant byte first. */
-	zc_put_le(place, (uint64_t)value, pending->fixup.size);
+	/* Writes the value in the byte order of the target. */
+	zc_put_endian(place, (uint64_t)value, pending->fixup.size, ctx->target->big_endian);
 	return 0;
 }
 
