@@ -1052,6 +1052,27 @@ test_sequences_refused(void)
 	link_refused(&test, "outside the section");
 	free_object(&test);
 
+	/* The instruction before a half-word field lies in the section: a field at the start has none, one at the last byte is cut off. */
+	put32(text + 0, 0x387f0000UL);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_GOT_TLSGD16, test.tv8, 0);
+	link_refused(&test, "it does not fit in the section");
+	free_object(&test);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, TEXT_SIZE - 1U, ZC_R_PPC_GOT_TLSGD16, test.tv8, 0);
+	link_refused(&test, "it does not fit in the section");
+	free_object(&test);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 1, ZC_R_PPC_GOT_TPREL16_HA, test.tv8, 0);
+	link_refused(&test, "it does not fit in the section");
+	free_object(&test);
+
+	/* The instruction of the use sits on a word. */
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC_TLS, test.tv8, 0);
+	link_refused(&test, "not word aligned");
+	free_object(&test);
+
 	/* The load of the initial-exec sequence must be an lwz. */
 	put32(text + 0, NOP);
 	make_object(&test, text, sizeof(text));
