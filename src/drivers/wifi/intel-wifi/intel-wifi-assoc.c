@@ -100,6 +100,7 @@
 #define IWIFI_ASSOC_LINK_CHANGES_PROTECTION 0x04U
 #define IWIFI_ASSOC_LINK_CHANGES_ACCESS_PARAMETERS 0x08U
 #define IWIFI_ASSOC_LINK_CHANGES_BEACON_CLOCK 0x10U
+#define IWIFI_ASSOC_LINK_CHANGES_HE 0x20U
 #define IWIFI_ASSOC_PEER_KIND_ACCESS_POINT 0U
 #define IWIFI_ASSOC_QUEUE_OPERATION_ADD 0U
 #define IWIFI_ASSOC_QUEUE_OPERATION_REMOVE 1U
@@ -112,6 +113,21 @@
 #define IWIFI_ASSOC_LINK_QOS_EDCA 0x01U
 #define IWIFI_ASSOC_LINK_QOS_HT 0x02U
 #define IWIFI_ASSOC_DATA_TID 0U
+
+/*
+ * The HE fields of the link and station commands of an HE association: the
+ * BSS colour byte of the link command (the highest colour is 63), the flag
+ * that marks the colour disabled, the TXOP duration RTS threshold that turns
+ * the threshold off, and the packet extension constellations (7: no
+ * extension, 0: BPSK) that together give a 16 microsecond extension for every
+ * constellation.
+ */
+#define IWIFI_ASSOC_HE_COLOR_MAX 63U
+#define IWIFI_ASSOC_HE_COLOR_DISABLED 0x01U
+#define IWIFI_ASSOC_HE_RTS_THRESHOLD_OFF 1023U
+#define IWIFI_ASSOC_HE_EXTENSION_NONE 7U
+#define IWIFI_ASSOC_HE_EXTENSION_BPSK 0U
+#define IWIFI_ASSOC_HE_EXTENSION_PAIRS 10U
 
 /*
  * The largest codes of an agreed link: width code 3 (160 MHz), primary
@@ -145,6 +161,7 @@ static void iwifi_assoc_mac_config_encode(const struct intel_wifi_assoc_state *s
 static void iwifi_assoc_link_config_encode(const struct intel_wifi_assoc_state *state, uint32_t action, uint32_t modify_mask, uint32_t active, uint32_t phy_id, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_edca_encode(const struct intel_wifi_assoc_edca *categories, uint8_t *output);
 static int iwifi_assoc_link_valid(const struct intel_wifi_assoc_link *link);
+static void iwifi_assoc_he_packet_extension(uint8_t *field);
 static int iwifi_assoc_edca_valid(const struct intel_wifi_assoc_edca *categories);
 static const struct intel_wifi_assoc_link *iwifi_assoc_agreed_link(const struct intel_wifi_assoc_state *state);
 static void iwifi_assoc_phy_encode(const struct intel_wifi_assoc_state *state, uint32_t action, struct intel_wifi_assoc_command *command);
@@ -1118,6 +1135,9 @@ iwifi_assoc_link_valid(
 	    link->ampdu_exponent > IWIFI_ASSOC_LINK_EXPONENT_MAX ||
 	    link->qos > 1U ||
 	    link->ht > 1U ||
+	    link->he > 1U ||
+	    link->he_bss_color > IWIFI_ASSOC_HE_COLOR_MAX ||
+	    link->he_color_disabled > 1U ||
 	    link->protection > 1U ||
 	    link->mimo > 1U ||
 	    link->data_queue > 1U) {
@@ -1126,6 +1146,10 @@ iwifi_assoc_link_valid(
 
 	/* A 20 MHz channel has its primary channel at the only position. */
 	if (link->width_code == 0U && link->position != 0U)
+		return 0;
+
+	/* An HE link is also an HT link. */
+	if (link->he != 0U && link->ht == 0U)
 		return 0;
 
 	/* QoS data needs the data queue, which only QoS data uses. */
@@ -1374,6 +1398,10 @@ iwifi_assoc_command_encode(
 		link = iwifi_assoc_agreed_link(state);
 		if (link != NULL)
 			changes |= IWIFI_ASSOC_LINK_CHANGES_PROTECTION;
+
+		/* An HE link also sends the HE parameters. */
+		if (link != NULL && link->he != 0U)
+			changes |= IWIFI_ASSOC_LINK_CHANGES_HE;
 		iwifi_assoc_link_config_encode(state, IWIFI_ASSOC_ACTION_MODIFY,
 					       changes, 1U, 0U, command);
 		break;
@@ -1446,6 +1474,7 @@ iwifi_assoc_mac_config_encode(
 	int associated,
 	struct intel_wifi_assoc_command *command)
 {
+	const struct intel_wifi_assoc_link *link;
 	uint32_t filter;
 
 	/* Builds the MAC configuration command. */
@@ -1484,6 +1513,22 @@ iwifi_assoc_mac_config_encode(
 		command->payload[36U] = 1U;
 		iwifi_assoc_put_le16(command->payload + 40U,
 				     state->update.association_id);
+
+		/*
+		 * An HE link tells the firmware the interface uses HE.
+		 *
+		 * Values referenced: Linux v7.2
+		 * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
+		 * iwl_mac_config_cmd, he_support at byte 24 of the layout of
+		 * version 2).
+		 *
+		 * Procedure referenced: Linux v7.2
+		 * drivers/net/wireless/intel/iwlwifi/mvm/mld-mac.c
+		 * (iwl_mvm_mld_set_he_support).
+		 */
+		link = iwifi_assoc_agreed_link(state);
+		if (link != NULL && link->he != 0U)
+			iwifi_assoc_put_le16(command->payload + 24U, 1U);
 	} else {
 		command->payload[36U] = 0U;
 	}
@@ -1572,6 +1617,39 @@ iwifi_assoc_link_config_encode(
 		if (link->protection != 0U)
 			protection = IWIFI_ASSOC_LINK_PROTECTION_HT;
 		iwifi_assoc_put_le32(command->payload + 52U, protection);
+	}
+
+	/*
+	 * An HE association's modification sends the HE parameters: the BSS
+	 * colour and whether it is disabled, and no TXOP duration RTS
+	 * threshold.  The access point's own threshold is not carried, so the
+	 * threshold is always off.  The MU EDCA, UORA and uplink MU data fields
+	 * stay zero, and so does the trigger-based packet extension byte.
+	 * Linux sends them only after the association too.
+	 *
+	 * Values referenced: Linux v7.2
+	 * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
+	 * iwl_link_config_cmd: htc_trig_based_pkt_ext at byte 100,
+	 * frame_time_rts_th at 146, flags at 148, flags_mask at 152, bss_color
+	 * at 165; enum iwl_link_ctx_modify_flags LINK_CONTEXT_MODIFY_HE_PARAMS;
+	 * enum iwl_link_ctx_flags LINK_FLG_BSS_COLOR_DIS); include/linux/
+	 * ieee80211-he.h (IEEE80211_HE_OPERATION_RTS_THRESHOLD_MASK, 1023 means
+	 * the threshold is not used).
+	 *
+	 * Procedure referenced: Linux v7.2
+	 * drivers/net/wireless/intel/iwlwifi/mvm/link.c (iwl_mvm_link_changed).
+	 */
+	if (link != NULL && link->he != 0U &&
+	    (modify_mask & IWIFI_ASSOC_LINK_CHANGES_HE) != 0U) {
+		command->payload[165U] = link->he_bss_color;
+		iwifi_assoc_put_le16(command->payload + 146U,
+				     IWIFI_ASSOC_HE_RTS_THRESHOLD_OFF);
+		if (link->he_color_disabled != 0U) {
+			iwifi_assoc_put_le32(command->payload + 148U,
+					     IWIFI_ASSOC_HE_COLOR_DISABLED);
+			iwifi_assoc_put_le32(command->payload + 152U,
+					     IWIFI_ASSOC_HE_COLOR_DISABLED);
+		}
 	}
 
 	/* Describes the beacon interval and the DTIM interval. */
@@ -1745,6 +1823,40 @@ iwifi_assoc_station_config_encode(
 				     link->ampdu_spacing);
 		iwifi_assoc_put_le32(command->payload + 60U,
 				     link->ampdu_exponent);
+
+		/* An HE peer takes the packet extension; the HT control stays off. */
+		if (link->he != 0U)
+			iwifi_assoc_he_packet_extension(command->payload + 72U);
+	}
+}
+
+/*
+ * Fills the 20 bytes of the station command's packet extension: for each of
+ * the two stream counts and five widths, the lower constellation's extension
+ * is none and the higher one's is BPSK, which is a 16 microsecond extension
+ * for every constellation.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
+ * iwl_sta_cfg_cmd pkt_ext, struct iwl_he_pkt_ext_v2 pkt_ext_qam_th[2][5][2]
+ * at byte 72) and fw/api/mac.h (IWL_HE_PKT_EXT_BPSK 0, IWL_HE_PKT_EXT_NONE
+ * 7).
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/net/wireless/intel/iwlwifi/mvm/mac80211.c
+ * (iwl_mvm_set_pkt_ext_from_nominal_padding: a 16 microsecond nominal
+ * padding gives none for the low and BPSK for the high threshold).
+ */
+static void
+iwifi_assoc_he_packet_extension(
+	uint8_t *field)
+{
+	size_t index;
+
+	/* Writes the low and the high threshold of every stream count and width. */
+	for (index = 0U; index < IWIFI_ASSOC_HE_EXTENSION_PAIRS; index++) {
+		field[index * 2U] = IWIFI_ASSOC_HE_EXTENSION_NONE;
+		field[index * 2U + 1U] = IWIFI_ASSOC_HE_EXTENSION_BPSK;
 	}
 }
 
