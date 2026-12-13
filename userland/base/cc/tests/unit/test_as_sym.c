@@ -485,6 +485,86 @@ test_sym_pc_relative_data(void)
 	run_free(&result);
 }
 
+/* Checks sym data label difference. */
+static void
+test_sym_data_label_difference(void)
+{
+	static const unsigned char backward[] = { 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00, 0x00, 0x00 };
+	static const unsigned char forward[] = { 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00 };
+	static const unsigned char quad[] = { 0xd4, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	const struct zc_obj_section *section;
+	struct run result;
+
+	/* A difference of two labels of one section is a number, so a backward one is negative: a - b = 0 - 1 = -1 as four bytes, b - a = 1. */
+	run_toy(&result, ".text\na: t.nop\nb: t.nop\n.long a-b\n.long b-a\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".text", backward, sizeof(backward));
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 0);
+	run_free(&result);
+
+	/* The labels may be defined after the directive: g at 8 and f at 9 give f - g = 1 and g - f = -1. */
+	run_toy(&result, ".text\n.long f-g\n.long g-f\ng: t.nop\nf: t.nop\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".text", forward, sizeof(forward));
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 0);
+	run_free(&result);
+
+	/* A quad takes the whole 64 bits: 0 - 300 is 0xfffffffffffffed4 (little endian d4 fe ff ff ff ff ff ff). */
+	run_toy(&result, ".data\na: .space 300\nb: .quad a-b\n");
+	CHECK_I64(result.status, 0);
+	section = run_section(&result, ".data");
+	CHECK(section != NULL);
+	if (section != NULL && section->data.length == 308)
+		CHECK_MEM(section->data.data + 300, quad, sizeof(quad));
+	run_free(&result);
+
+	/* One byte takes -128 to 255: 255 and -128 are written, 256 and -129 are errors. */
+	run_toy(&result, ".data\na: .space 255\nb: .byte b-a\n");
+	CHECK_I64(result.status, 0);
+	section = run_section(&result, ".data");
+	if (section != NULL && section->data.length == 256)
+		CHECK_U64(section->data.data[255], 0xff);
+	run_free(&result);
+	run_toy(&result, ".data\na: .space 128\nb: .byte a-b\n");
+	CHECK_I64(result.status, 0);
+	section = run_section(&result, ".data");
+	if (section != NULL && section->data.length == 129)
+		CHECK_U64(section->data.data[128], 0x80);
+	run_free(&result);
+	expect_failure(".data\na: .space 256\nb: .byte b-a\n", "does not fit in 1 bytes");
+	expect_failure(".data\na: .space 129\nb: .byte a-b\n", "does not fit in 1 bytes");
+
+	/* Two bytes take -32768 to 65535. */
+	run_toy(&result, ".data\na: .space 32768\nb: .short a-b\n");
+	CHECK_I64(result.status, 0);
+	section = run_section(&result, ".data");
+	if (section != NULL && section->data.length == 32770) {
+		CHECK_U64(section->data.data[32768], 0x00);
+		CHECK_U64(section->data.data[32769], 0x80);
+	}
+	run_free(&result);
+	run_toy(&result, ".data\na: .space 65535\nb: .short b-a\n");
+	CHECK_I64(result.status, 0);
+	section = run_section(&result, ".data");
+	if (section != NULL && section->data.length == 65537) {
+		CHECK_U64(section->data.data[65535], 0xff);
+		CHECK_U64(section->data.data[65536], 0xff);
+	}
+	run_free(&result);
+	expect_failure(".data\na: .space 65536\nb: .short b-a\n", "does not fit in 2 bytes");
+	expect_failure(".data\na: .space 32769\nb: .short a-b\n", "does not fit in 2 bytes");
+
+	/* A difference with a label of the place's section and a symbol of another section is still a relocation: tgt - lab, with lab at 0 of .data and tgt at 1 of .text, is a PC-relative one against .text with addend 1. */
+	run_toy(&result, ".text\nt.nop\ntgt: t.nop\n.data\nlab: .long tgt-lab\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->relocs.count, 1);
+	expect_reloc_section(&result, ".data", 0, 0, 114, ".text", 1);
+	run_free(&result);
+
+	/* A difference whose subtracted label is in another section than the place cannot be represented. */
+	expect_failure(".text\nx: t.nop\n.data\ny: .long y-x\n", "different sections");
+}
+
 /* Checks sym equated chain and cycle. */
 static void
 test_sym_equated_chain_and_cycle(void)
@@ -649,6 +729,7 @@ main(void)
 	test_sym_undefined_becomes_global();
 	test_sym_weak_undefined();
 	test_sym_pc_relative_data();
+	test_sym_data_label_difference();
 	test_sym_equated_chain_and_cycle();
 	test_sym_size_eval();
 	test_sym_symbol_order();
