@@ -2430,7 +2430,7 @@ identifier_spelling(
  * Appends a code point as UTF-16 elements: 1, or 0 for a value that is not a code point.
  *
  * Procedure referenced: [C17] 6.4.5p6 (a u literal is encoded as UTF-16, the
- * code points above FFFF as a surrogate pair) and RFC 2781 section 2.1: the
+ * code points above FFFF as a surrogate pair) and RFC 2781 clause 2.1: the
  * pair is D800 + ((c - 10000) >> 10) and DC00 + ((c - 10000) & 3FF).
  *
  * The values D800 to DFFF are not code points; the callers have refused them

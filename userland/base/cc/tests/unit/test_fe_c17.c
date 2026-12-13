@@ -643,7 +643,7 @@ test_generic_errors(void)
  * char16_t elements in UTF-16, which holds a character above FFFF as a
  * surrogate pair; U is char32_t elements, one per character; a prefixed
  * literal joined to a plain one has the prefix), 6.4.4.4p10 and p11 (the
- * constants have the types char16_t and char32_t); RFC 2781 section 2.1 (the
+ * constants have the types char16_t and char32_t); RFC 2781 clause 2.1 (the
  * surrogates of U+1F600 are D83D and DE00, of U+10000 D800 and DC00, of
  * U+10FFFF DBFF and DFFF); char16_t is unsigned short and char32_t unsigned
  * int; the target is little endian.
