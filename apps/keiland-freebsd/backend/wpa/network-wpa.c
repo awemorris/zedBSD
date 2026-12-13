@@ -26,7 +26,7 @@
 #define WPA_DEADLINE_MS 2000U
 #define WPA_RETRY_MS 1000U
 
-/* While scans are asked for (ws089-p021), how often the supplicant is asked for one. */
+/* While scans are asked for, how often the supplicant is asked for one. */
 #define WPA_SCAN_MS 10000U
 
 /* Each command has one response and a continuation, never an event response. */
@@ -47,7 +47,7 @@ enum network_command {
 /*
  * One caller owns both sockets, the cached state and scan, and one request.
  * Closed sockets are -1; pending commands retain their deadline until reply.
- * scan_wanted is set while the compositor asks for scans (ws089-p021), and
+ * scan_wanted is set while the compositor asks for scans, and
  * scan_due is when the supplicant is asked for the next one; such a scan is
  * no request and never finishes one.
  */
@@ -306,7 +306,7 @@ kl_backend_network_request(
 }
 
 /*
- * Configures a wired interface (ws089-p022): not on Linux and FreeBSD yet
+ * Configures a wired interface: not on Linux and FreeBSD yet
  * (the beta's backends are zedBSD's; the system's own tools set these).
  */
 int
@@ -322,7 +322,7 @@ kl_backend_network_configure_wired(
 }
 
 /*
- * Asks the supplicant for scans every WPA_SCAN_MS while on (ws089-p021).
+ * Asks the supplicant for scans every WPA_SCAN_MS while on.
  */
 int
 kl_backend_network_set_scanning(

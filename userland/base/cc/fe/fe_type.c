@@ -725,8 +725,24 @@ fe_type_composite(
 		return result;
 	}
 
-	/* Combines the element types and takes whichever length is known. */
+	/*
+	 * Combines the element types and takes whichever length is known.
+	 *
+	 * Procedure referenced: [C99] 6.2.7p3 (an array of known constant size
+	 * gives its size; otherwise a variable length array is the composite).
+	 */
 	if (left->kind == FE_TY_ARRAY) {
+		if (left->is_vla != 0 && (right->is_vla != 0 || right->array_complete == 0))
+			return left;
+
+		if (right->is_vla != 0 && left->is_vla == 0 && left->array_complete == 0)
+			return right;
+
+		if (left->is_vla != 0) {
+			result = fe_type_composite(ctx, right, left);
+			return result;
+		}
+
 		base = fe_type_composite(ctx, left->base, right->base);
 		if (base == left->base && left->array_complete != 0)
 			return left;
@@ -1183,7 +1199,13 @@ fe_type_is_complex(
 }
 
 /*
- * C99; ZC_STUB until then.
+ * Makes a new variable length array type of element (header contract).
+ *
+ * Procedure referenced: [C99] 6.7.5.2p4 (an array whose size is not a
+ * constant, or whose element type has no constant size, is a variable
+ * length array type; one with size * is of unspecified size and is
+ * complete).  The node is complete and its size is not known here, so its
+ * array_length stays 0 and fe_type_size gives 0.
  */
 const struct fe_type *
 fe_type_vla(
@@ -1191,27 +1213,59 @@ fe_type_vla(
 	const struct fe_type *element,
 	struct fe_expr *length)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(element);
-	ZC_UNUSED_PARAMETER(length);
+	struct fe_type *type;
 
-	ZC_STUB();
-	return NULL;
+	/* Every call makes its own node, so two declarations never share a run-time size. */
+	type = type_new(ctx, FE_TY_ARRAY);
+	type->base = element;
+	type->array_complete = 1;
+	type->is_vla = 1;
+	type->vla_length = length;
+
+	/* Succeeded: the variable length array type. */
+	return type;
 }
 
 /*
- * C99: float for float _Complex; ZC_STUB until then.
+ * Returns the real type of a complex type: float for float _Complex, double
+ * for double _Complex and long double for long double _Complex.
+ *
+ * The type is the shared unqualified node, so the qualifiers of the complex
+ * type play no part.
+ *
+ * Values referenced: [C99] 6.2.5 paragraphs 11 to 13 (a complex type is
+ * named after the real floating type of its two parts).
  */
 const struct fe_type *
 fe_type_complex_part(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *part;
 
-	ZC_STUB();
-	return NULL;
+	/* The part type is chosen by the kind of the complex type. */
+	switch (type->kind) {
+	case FE_TY_COMPLEX_FLOAT:
+		part = ctx->basic[FE_TY_FLOAT];
+		break;
+
+	case FE_TY_COMPLEX_DOUBLE:
+		part = ctx->basic[FE_TY_DOUBLE];
+		break;
+
+	case FE_TY_COMPLEX_LDOUBLE:
+		part = ctx->basic[FE_TY_LDOUBLE];
+		break;
+
+	default:
+		/* The caller promised a complex type. */
+		zc_internal_error(__FILE__, __LINE__, "the real type of a type that is not complex");
+		part = ctx->basic[FE_TY_DOUBLE];
+		break;
+	}
+
+	/* Succeeded: the shared node of the part type. */
+	return part;
 }
 
 /*
@@ -2218,10 +2272,19 @@ types_match(
 		return match;
 
 	case FE_TY_ARRAY:
-		/* The elements must agree, and the lengths when both are known. */
+		/*
+		 * The elements must agree, and the lengths when both are known.
+		 *
+		 * Procedure referenced: [C99] 6.7.5.2p6 (a variable length array is
+		 * compatible with an array of any length; the sizes are compared only
+		 * when both are integer constant expressions).
+		 */
 		match = fe_type_compatible(left->base, right->base);
 		if (match == 0)
 			return 0;
+
+		if (left->is_vla != 0 || right->is_vla != 0)
+			return 1;
 
 		if (left->array_complete != 0 && right->array_complete != 0) {
 			if (left->array_length != right->array_length)

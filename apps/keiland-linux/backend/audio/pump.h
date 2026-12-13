@@ -6,12 +6,11 @@
  */
 
 /*
- * The pump of the sound's playback streams on Linux and FreeBSD (WS191
- * p004, plan/ws191/design.md section 6.4): pump.c makes a stream's ring in
- * a sealed memfd and runs a thread that carries the frames from the ring
- * to a sound device; each system gives its device through these calls
- * (alsa-lib on Linux, OSS on FreeBSD).  Every call of a device is made on
- * the pump's thread only, and none waits.
+ * The pump of the sound's playback streams on Linux and FreeBSD: pump.c
+ * makes a stream's ring in a sealed memfd and runs a thread that carries
+ * the frames from the ring to a sound device; each system gives its device
+ * through these calls (alsa-lib on Linux, OSS on FreeBSD).  Every call of
+ * a device is made on the pump's thread only, and none waits.
  */
 
 #ifndef KL_BACKEND_AUDIO_PUMP_H

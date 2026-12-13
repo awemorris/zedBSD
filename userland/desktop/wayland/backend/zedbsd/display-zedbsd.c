@@ -6,7 +6,7 @@
  */
 
 /*
- * The display on zedBSD (libkeiland-backend since ws131-p008; from the
+ * The display on zedBSD (libkeiland-backend; from the
  * compositor's os-zedbsd.c).
  *
  * sessiond hands the display over before the compositor starts, and

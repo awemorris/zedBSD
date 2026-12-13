@@ -6,7 +6,7 @@
  */
 
 /*
- * The input devices on zedBSD (libkeiland-backend since ws131-p007): the
+ * The input devices on zedBSD (libkeiland-backend): the
  * evdev nodes, opened by the session manager when it started the
  * compositor with a seat socket (sessiond's --seat-fd), and directly
  * otherwise.
@@ -613,7 +613,7 @@ read_capabilities(
 	if (error < 0)
 		return errno;
 
-	/* Its properties; a kernel without EVIOCGPROP leaves them empty (ws159-p004). */
+	/* Its properties; a kernel without EVIOCGPROP leaves them empty. */
 	error = ioctl(descriptor, EVIOCGPROP(sizeof(capabilities->properties)), capabilities->properties);
 	if (error < 0)
 		memset(capabilities->properties, 0, sizeof(capabilities->properties));

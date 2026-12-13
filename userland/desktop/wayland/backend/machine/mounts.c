@@ -6,7 +6,7 @@
  */
 
 /*
- * The mounted file systems (ws188-p004): which file system types are
+ * The mounted file systems: which file system types are
  * pseudo ones and are left out, and which mounts are the system's own and
  * come last, shared by every operating system's mount table
  * (machine/mounts-mntent.c on zedBSD and Linux, mounts-freebsd.c on

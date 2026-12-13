@@ -6,9 +6,7 @@
  */
 
 /*
- * Bluetooth on zedBSD (ws143-p006, plan/ws143/phase006/phase.md section 3):
- * bluetoothd's text lines on /run/bluetoothd.sock (plan/ws143/phase004
- * section 5, phase005 section 5).
+ * Bluetooth on zedBSD: bluetoothd's text lines on /run/bluetoothd.sock.
  *
  * Three conversations at most, each a connection of its own and none
  * waited for: the reading (SHOW, BONDS, DEVICES and STATUS, one after the
@@ -550,7 +548,7 @@ kl_backend_bluetooth_request(
 			return EINVAL;
 		(void)snprintf(line, sizeof(line), "%s %s %s\n", verb, address, bt_type_name(type));
 
-		/* A phone of the user's is paired over BR/EDR, as the user's (ws197-p004 section 5.1). */
+		/* A phone of the user's is paired over BR/EDR, as the user's. */
 		if (request == KL_BACKEND_BT_PAIR_PHONE) {
 			if (type != KL_BACKEND_BT_BREDR)
 				return EINVAL;

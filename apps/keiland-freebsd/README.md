@@ -18,23 +18,23 @@ sudo pkg install gmake python3 meson ninja vulkan-headers vulkan-loader libdrm m
 From the repository root, build with the host compiler and install:
 
 ```sh
-make -j8 keiland-freebsd
-sudo make keiland-freebsd-install
+gmake -j4 -C apps/keiland-freebsd
+sudo gmake -C apps/keiland-freebsd install
 ```
 
-`make keiland-freebsd` first checks with `pkg info` that these packages are
+`gmake -C apps/keiland-freebsd` first checks with `pkg info` that these packages are
 installed; on a terminal it lists the missing ones and asks before installing
 them with `sudo pkg install` (y/N), and after a build that succeeded it asks
 before running the install (y/N).  Without a terminal, or with `KEILAND_ASK=n`,
 it asks nothing: it prints the missing packages and stops, or prints the
 install command.
 
-Neither `make toolchain` nor a zedBSD `config.mk` is required. FreeBSD's base
-`make` forwards these native targets to the installed `gmake`; GNU make can
-also run the same targets directly. A staged installation is optional:
+Neither `make toolchain` nor a zedBSD `config.mk` is required. The build needs
+GNU make (`gmake`); FreeBSD's base `make` cannot read the Makefile. A staged
+installation is optional:
 
 ```sh
-make keiland-freebsd-install DESTDIR=/tmp/keiland-stage
+gmake -C apps/keiland-freebsd install DESTDIR=/tmp/keiland-stage
 ```
 
 The default prefix is `/opt/keiland`; its private RUNPATH supplies the libraries.
@@ -46,9 +46,9 @@ Use the same selections for build and install. The default interpreter is
 package supplies that command. Set `KEILAND_FREEBSD_PYTHON=python3.11` for the
 earlier verified environment if it has only the versioned interpreter.
 
-Linux likewise uses the host compiler: `make keiland-linux`, then
-`sudo make keiland-linux-install`. Linux GDM registration is a separate step:
-`sudo make keiland-linux-install-session`. FreeBSD GDM launch is outside the
+Linux likewise uses the host compiler: `make -C apps/keiland-linux`, then
+`sudo make -C apps/keiland-linux install`. Linux GDM registration is a separate
+step: `sudo make -C apps/keiland-linux install-session`. FreeBSD GDM launch is outside the
 accepted scope; use the local VT procedure below.
 
 The build independently fetches and verifies the pinned MIT seatd client source,
@@ -155,7 +155,7 @@ live. The FreeBSD adapters recognize this precise file-query result and report
 unsupported transport to Keiland's existing CPU completion/release fallback.
 Closed descriptors and invalid completion descriptors keep their original
 errors; no fake fence is published. Actual mapped GPU windows and descriptor
-ownership were tested. The upstream driver defect remains tracked as BUG-130;
+ownership were tested. The upstream driver defect remains open;
 this workaround does not claim to repair its sync-file implementation.
 
 ## Verification and limits
@@ -166,7 +166,7 @@ Native seatd VT withdrawal retires input and primary leases asynchronously;
 restored VT activation acquires fresh leases and resumes actual GPU frames.
 QEMU USB input was observed through the native kernel and Wayland path. CPU
 UI/PDF, UFS attributes/mounts, PTY, OSS controls and wired state have separate
-native evidence. See WS109's final acceptance record for the application results.
+native evidence. The application results were checked on that machine.
 
 The original Venus configuration booted, but the native guest lacked the
 required DRM/Venus ICD path. The current upstream virtio driver also lacks the

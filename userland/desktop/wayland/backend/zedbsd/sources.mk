@@ -1,7 +1,7 @@
-# The zedBSD side of libkeiland-backend (WS131, plan/ws131/design.md section 3.6): the compositor's
+# The zedBSD side of libkeiland-backend: the compositor's
 # operating system, linked into the compositor.  This fragment is not a package Makefile (the top-level
-# Makefile includes every userland/*/*/Makefile as a package); the compositor's Makefile includes it.  Since
-# ws131-p011 nothing else links it: libkeiland reaches the system only through the compositor.
+# Makefile includes every userland/*/*/Makefile as a package); the compositor's Makefile includes it.  Nothing
+# else links it: libkeiland reaches the system only through the compositor.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/wayland/backend/backend.c userland/desktop/wayland/backend/media/media.c \
 	userland/desktop/wayland/backend/print/print.c \

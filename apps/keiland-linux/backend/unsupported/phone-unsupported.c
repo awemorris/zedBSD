@@ -6,9 +6,9 @@
  */
 
 /*
- * The phone where no backend is written (ws197-p004a, the user's decision
- * Q10: Linux's and FreeBSD's Keiland have no phone link): there is no
- * phone, nothing comes, and every request is refused with ENOTSUP.
+ * The phone where no backend is written (Linux's and FreeBSD's Keiland
+ * have no phone link): there is no phone, nothing comes, and every request
+ * is refused with ENOTSUP.
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"

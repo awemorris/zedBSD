@@ -47,6 +47,16 @@ struct case_key {
 	size_t index;		/* position in the case list, so equal values keep source order */
 };
 
+/*
+ * A switch statement being read: its case list, and the scope of variable
+ * length arrays the statement itself is in.  The case list is the first
+ * member, so a pointer to it also points to the frame.
+ */
+struct switch_frame {
+	struct fe_switch_info info;
+	const struct fe_vla_scope *vla_scope;
+};
+
 static struct fe_stmt *parse_if(struct fe_ctx *ctx);
 static struct fe_stmt *parse_switch(struct fe_ctx *ctx);
 static struct fe_stmt *parse_while(struct fe_ctx *ctx);
@@ -77,6 +87,7 @@ static void add_case(struct fe_switch_info *info, struct fe_stmt *stmt, uint64_t
 static void freeze_cases(struct fe_ctx *ctx, struct fe_switch_info *info);
 static int compare_case_keys(const void *left, const void *right);
 static void check_labels_defined(struct fe_ctx *ctx, struct fe_function *function);
+static void check_goto_scopes(struct fe_ctx *ctx, const struct fe_stmt *stmt);
 static void dump_declarations(const struct fe_stmt *stmt, struct zc_buf *out);
 static void dump_optional(const struct fe_expr *expr, struct zc_buf *out);
 
@@ -202,6 +213,7 @@ fe_parse_compound(
 	struct fe_scope_record *record;
 	struct fe_symbol **symbols;
 	const struct fe_token *token;
+	const struct fe_vla_scope *outer_vla_scope;
 	struct zc_vec items;
 	struct zc_vec locals;
 	struct zc_loc loc;
@@ -230,6 +242,11 @@ fe_parse_compound(
 	/* A nested block is its own scope; a function body shares the scope of its parameters. */
 	if (open_scope != 0)
 		fe_scope_push(ctx, FE_SCOPE_BLOCK);
+
+	/* The scopes of the variable length arrays declared in the block end with it (C99 6.8.6.1p1). */
+	outer_vla_scope = NULL;
+	if (ctx->function != NULL)
+		outer_vla_scope = ctx->function->vla_scope;
 
 	zc_vec_init(&items, sizeof(struct fe_stmt *));
 	zc_vec_init(&locals, sizeof(struct fe_local_decl));
@@ -329,6 +346,14 @@ fe_parse_compound(
 	block->scope = record;
 	zc_vec_free(&items);
 	zc_vec_free(&locals);
+
+	/* A scope that is still open here was begun by a declaration of this block. */
+	if (ctx->function != NULL) {
+		if (ctx->function->vla_scope != outer_vla_scope)
+			block->has_vla = 1;
+
+		ctx->function->vla_scope = outer_vla_scope;
+	}
 
 	/* The block's scope ends with the block. */
 	if (open_scope != 0)
@@ -473,6 +498,7 @@ parse_switch(
 	struct fe_stmt *stmt;
 	struct fe_expr *control;
 	struct fe_switch_info *info;
+	struct switch_frame *frame;
 	struct fe_function *function;
 	const struct fe_token *token;
 	struct zc_loc loc;
@@ -485,7 +511,9 @@ parse_switch(
 
 	/* Reads the controlling expression and, after typing it, requires an integer. */
 	control = parse_parenthesized(ctx, "switch");
-	info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
+	frame = zc_arena_alloc(&ctx->arena, sizeof(*frame), 8);
+	frame->vla_scope = function->vla_scope;
+	info = &frame->info;
 	zc_vec_init(&info->cases, sizeof(struct fe_case));
 	if (ctx->options->syntax_only == 0) {
 		control = full_expression(ctx, control);
@@ -502,6 +530,7 @@ parse_switch(
 	stmt = fe_stmt_new(ctx, FE_S_SWITCH, &loc);
 	stmt->expr = control;
 	stmt->switch_info = info;
+	stmt->vla_scope = function->vla_scope;
 
 	/* The switch is the innermost one, and a break leaves it, while its body is read. */
 	*(struct fe_switch_info **)zc_vec_push(&function->switch_stack) = info;
@@ -708,6 +737,7 @@ parse_jump(
 	/* A goto names a label, which may be defined later in the function. */
 	if (keyword == FE_KW_GOTO) {
 		stmt = fe_stmt_new(ctx, FE_S_GOTO, &loc);
+		stmt->vla_scope = ctx->function->vla_scope;
 		token = fe_peek(&ctx->lexer, 0);
 		if (token->kind == FE_T_IDENT) {
 			label = fe_label_lookup(ctx, token->spelling, &token->loc);
@@ -758,6 +788,7 @@ parse_labeled(
 	struct fe_expr *expr;
 	struct fe_symbol *label;
 	struct fe_switch_info *info;
+	const struct switch_frame *frame;
 	struct fe_function *function;
 	const struct fe_token *token;
 	struct zc_loc loc;
@@ -784,6 +815,7 @@ parse_labeled(
 			zc_error(ctx->diag, &loc, "label '%s' is defined twice", name);
 
 		label->label_defined = 1;
+		label->vla_scope = function->vla_scope;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
 		stmt->body = parse_label_body(ctx);
@@ -808,6 +840,7 @@ parse_labeled(
 	}
 
 	expect_closing(ctx, FE_P_COLON, "the label", errors_before);
+	stmt->vla_scope = function->vla_scope;
 
 	/* Outside a switch the label has no list to join. */
 	if (function->switch_stack.count == 0) {
@@ -822,6 +855,12 @@ parse_labeled(
 
 	/* The innermost switch gets the value, in source order. */
 	info = *(struct fe_switch_info **)zc_vec_at(&function->switch_stack, function->switch_stack.count - 1);
+
+	/* The switch jumps to the label, which may not be in the scope of a variable length array the switch is not in (C99 6.8.4.2p2). */
+	frame = (const struct switch_frame *)info;
+	if (frame->vla_scope != stmt->vla_scope)
+		zc_error(ctx->diag, &loc, "switch jumps into the scope of a variable length array");
+
 	if (is_default != 0) {
 		if (info->has_default != 0)
 			zc_error(ctx->diag, &loc, "a switch has more than one default label");
@@ -1354,6 +1393,7 @@ parse_for_declaration(
 	struct fe_scope_record *record;
 	struct fe_symbol **symbols;
 	const struct fe_token *token;
+	const struct fe_vla_scope *outer_vla_scope;
 	struct zc_vec locals;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -1366,7 +1406,8 @@ parse_for_declaration(
 	loc = token->loc;
 	errors_before = ctx->diag->error_count;
 
-	/* The declaration lives in a scope of its own. */
+	/* The declaration lives in a scope of its own, which ends the scopes of the variable length arrays it declares. */
+	outer_vla_scope = ctx->function->vla_scope;
 	fe_scope_push(ctx, FE_SCOPE_BLOCK);
 	zc_vec_init(&locals, sizeof(struct fe_local_decl));
 
@@ -1420,6 +1461,12 @@ parse_for_declaration(
 	/* The body is inside the scope of the declaration. */
 	stmt->body = parse_loop_body(ctx);
 	fe_scope_pop(ctx);
+
+	/* A scope still open here was begun by the declaration of the statement. */
+	if (ctx->function->vla_scope != outer_vla_scope)
+		stmt->has_vla = 1;
+
+	ctx->function->vla_scope = outer_vla_scope;
 
 	/* Succeeded: the for statement. */
 	return stmt;
@@ -1819,6 +1866,52 @@ check_labels_defined(
 		if (label->used != 0 && label->label_defined == 0)
 			zc_error(ctx->diag, &label->loc, "label '%s' is used but not defined", label->name);
 	}
+
+	/* No goto may enter the scope of a variable length array. */
+	check_goto_scopes(ctx, function->body);
+}
+
+/*
+ * Reports each goto whose label is in the scope of a variable length array that the goto is not in.
+ *
+ * Procedure referenced: [C99] 6.8.6.1p1 (a goto shall not jump from outside
+ * the scope of an identifier having a variably modified type to inside that
+ * scope).  The scope of the label is allowed when it is the scope of the
+ * goto or one that contains it, so the walk goes up from the goto.
+ */
+static void
+check_goto_scopes(
+	struct fe_ctx *ctx,
+	const struct fe_stmt *stmt)
+{
+	const struct fe_vla_scope *label_scope;
+	const struct fe_vla_scope *scope;
+	unsigned index;
+
+	/* A statement that is not there has nothing to check. */
+	if (stmt == NULL)
+		return;
+
+	/* A goto to a label that was defined is checked; one that was not has been reported. */
+	if (stmt->kind == FE_S_GOTO && stmt->label != NULL && stmt->label->label_defined != 0) {
+		label_scope = stmt->label->vla_scope;
+		scope = stmt->vla_scope;
+
+		/* Walks up from the goto's scope until the label's scope, or the outermost, is reached. */
+		while (scope != NULL && scope != label_scope)
+			scope = scope->parent;
+
+		/* Not reaching it means the label is inside a scope the goto is not in. */
+		if (scope != label_scope)
+			zc_error(ctx->diag, &stmt->loc, "jump into the scope of a variable length array");
+	}
+
+	/* The statements inside it. */
+	for (index = 0; index < stmt->item_count; index++)
+		check_goto_scopes(ctx, stmt->items[index]);
+
+	check_goto_scopes(ctx, stmt->body);
+	check_goto_scopes(ctx, stmt->else_body);
 }
 
 /*

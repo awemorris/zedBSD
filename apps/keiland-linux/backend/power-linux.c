@@ -7,7 +7,7 @@
 
 /*
  * The power on Linux: logind's PowerOff, Reboot and Suspend
- * (libkeiland-backend, ws131-p006).
+ * (libkeiland-backend).
  *
  * Each question and each action opens its own connection to the system
  * bus and closes it after the answer, so the power does not depend on
@@ -175,7 +175,7 @@ kl_backend_power_outcome(
 	if (backend == NULL || outcome == NULL)
 		return EINVAL;
 
-	/* No sessiond answers a sleep here (ws052-p011). */
+	/* No sessiond answers a sleep here. */
 	return ENOTSUP;
 }
 
@@ -190,6 +190,6 @@ kl_backend_power_cancel_sleep(
 	if (backend == NULL)
 		return EINVAL;
 
-	/* No sessiond to ask (ws052-p011). */
+	/* No sessiond to ask. */
 	return ENOTSUP;
 }

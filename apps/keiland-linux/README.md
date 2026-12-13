@@ -4,34 +4,34 @@ Debian 13 / amd64 / glibc で検証した Linux 版。compositor、独自 Waylan
 
 ## Build と install
 
-`make keiland-linux` は、まず build に要る package が入っているかを package manager（apt・dnf/yum・pacman）で確かめる。足りない物があれば一覧を出し、端末なら導入してよいかを聞いて（y/N）、y なら sudo で導入する。build が成功したら、install してよいかを聞いて（y/N）、y なら `sudo make keiland-linux-install` と同じ install を行う。端末でない時と `KEILAND_ASK=n` の時は何も聞かず、足りない package と install の命令を出すだけにする（足りない時は build を始めずに止まる）。
+`make -C apps/keiland-linux` は、まず build に要る package が入っているかを package manager（apt・dnf/yum・pacman）で確かめる。足りない物があれば一覧を出し、端末なら導入してよいかを聞いて（y/N）、y なら sudo で導入する。build が成功したら、install してよいかを聞いて（y/N）、y なら `sudo make -C apps/keiland-linux install` と同じ install を行う。端末でない時と `KEILAND_ASK=n` の時は何も聞かず、足りない package と install の命令を出すだけにする（足りない時は build を始めずに止まる）。
 
 ```sh
-make -j$(nproc) keiland-linux
+make -j$(nproc) -C apps/keiland-linux
 ```
 
 Debian 13 で要る package（apt の名前。dnf/yum・pacman の名前は `mk/tools/keiland-prerequisites.sh` の表）:
 
 ```sh
 sudo apt install build-essential libvulkan-dev linux-libc-dev python3 curl
-sudo make keiland-linux-install
+sudo make -C apps/keiland-linux install
 ```
 
 clang は任意。別 build directory で実行できる。
 
 ```sh
-make -j$(nproc) keiland-linux CC=clang KEILAND_LINUX_BUILD=build/keiland-linux-clang
+make -j$(nproc) -C apps/keiland-linux CC=clang KEILAND_LINUX_BUILD=build/keiland-linux-clang
 ```
 
 image / font / compression libraries は、この repository の実装を build する。system の Wayland、libdrm、alsa-lib、libdbus、libsystemd の development package は production build に要らない。
 IME の辞書は初回 build で取得し、archive と辞書の SHA256 を検証する。
 
 `KEILAND_PREFIX` は build と install の両方で同じ値を指定する。既定は `/opt/keiland`。ELF の RUNPATH もその prefix の `lib` に固定される。
-`DESTDIR` は install の配置先を変えるだけで、埋め込んだ prefix は変えない。
+`DESTDIR` は install の配置先を変えるだけで、埋め込んだ prefix は変えない。下の例の `$PWD` は repository の root で実行した時の絶対 path で、`DESTDIR` には絶対 path を渡す。
 
 ```sh
-make keiland-linux-install DESTDIR="$PWD/build/keiland-linux/stage"
-make keiland-linux-clean
+make -C apps/keiland-linux install DESTDIR="$PWD/build/keiland-linux/stage"
+make -C apps/keiland-linux clean
 ```
 
 `bin/` は app と compositor 、`sbin/` は zedBSD 独自の base の命令（`passkey`）、`lib/` は共有 library、`libexec/` は IME、`share/` は font・辞書・wallpaper、`etc/keiland/apps.conf` は App Home の一覧。
@@ -56,7 +56,7 @@ App Home の Log Out は compositor を終了する。SIGTERM でも正常終了
 gdm と systemd-logind が動いている環境で、session の登録を行う。
 
 ```sh
-sudo make keiland-linux-install-session
+sudo make -C apps/keiland-linux install-session
 ```
 
 この command は唯一 prefix 外の file、`/usr/share/wayland-sessions/keiland.desktop` を置く。gdm の session chooser で **Keiland** を選んで通常の利用者でログインする。
@@ -93,7 +93,6 @@ Settings と system bar は ALSA kernel control interface を直接使う。Mast
 
 ## 検証と制限
 
-再利用できる試験手順は [Linux tools](../../plan/tools/keiland-linux/README.md)、仕組みと方針は [WS105 design](../../plan/ws105/design.md)。
 試験用 host dependencies は `clang`、`pkg-config`、`libwayland-dev`、`libwayland-bin`、`wayland-protocols`、`mesa-vulkan-drivers`、`vulkan-tools`、`qemu-system-x86`、`qemu-utils`、`mmdebstrap`、`e2fsprogs`。
 実際の network / audio / gdm 試験は disposable Debian guest で行い、host の画面・入力を使用しない。
 
@@ -101,5 +100,5 @@ Settings と system bar は ALSA kernel control interface を直接使う。Mast
 KMS は Vulkan image → CPU readback → dumb buffer の複写経路。Wayland dma-buf は version 3、implicit sync と CPU completion の fallback を使う。
 cooperative `PauseDevice` の ACK は source を確認したが、検証した systemd の VT switch は `force` notification のため実際の ACK は未観測。
 
-FreeBSD、browser、X server、EGL / GLES、外部 Wayland app、Qt / GTK、explicit sync、zero-copy KMS、lock screen、session 内 Shut Down は [design §8](../../plan/ws105/design.md#8-範囲の外ws105-では作らないfuture-work-か後の-ws) の範囲外。
-move / resize の既存問題は BUG-125・BUG-127 として追跡し、今回の Linux 移植では修復済みと扱わない。
+FreeBSD（別の build は [apps/keiland-freebsd/README.md](../keiland-freebsd/README.md)）、browser、X server、EGL / GLES、外部 Wayland app、Qt / GTK、explicit sync、zero-copy KMS、lock screen、session 内 Shut Down は Linux 版の範囲外。
+move / resize の既知の問題は Linux 版でも直っていない。

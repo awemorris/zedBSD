@@ -6,8 +6,8 @@
  */
 
 /*
- * The file systems' sizes as Settings' Storage shows them (ws188-p002,
- * moved from Settings' look.c): the file system of each of the usual
+ * The file systems' sizes as Settings' Storage shows them (moved
+ * from Settings' look.c): the file system of each of the usual
  * places, once for a file system, with its total, available and used
  * bytes.
  *

@@ -6,8 +6,9 @@
  */
 
 /*
- * The power where the backend does not offer it yet (ws131-p005): FreeBSD.  The state says the source is unknown and no action may be
- * taken; an action answers ENOTSUP.
+ * The power where the backend does not offer it yet: FreeBSD.  The state
+ * says the source is unknown and no action may be taken; an action answers
+ * ENOTSUP.
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -68,7 +69,7 @@ kl_backend_power_outcome(
 	if (backend == NULL || outcome == NULL)
 		return EINVAL;
 
-	/* No sessiond answers a sleep here (ws052-p011). */
+	/* No sessiond answers a sleep here. */
 	return ENOTSUP;
 }
 
@@ -83,6 +84,6 @@ kl_backend_power_cancel_sleep(
 	if (backend == NULL)
 		return EINVAL;
 
-	/* No sessiond to ask (ws052-p011). */
+	/* No sessiond to ask. */
 	return ENOTSUP;
 }

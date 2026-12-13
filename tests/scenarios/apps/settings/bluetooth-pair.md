@@ -3,14 +3,14 @@ id: apps.settings.bluetooth-pair
 title: Settings の Bluetooth の頁で電源・一覧・scan・pairing・削除ができ、pairing の問いは compositor の窓で答える
 status: draft
 areas: [settings, compositor, bluetooth]
-paths: [userland/desktop/settings/page-bluetooth.c, userland/desktop/wayland/bluetooth-shell.c, userland/desktop/wayland/bluetooth-ask.c, userland/desktop/libkeiland/system/system.c, userland/desktop/libkeiland-backend-zedbsd/bluetooth-zedbsd.c, userland/base/bluetoothd/main.c]
+paths: [userland/desktop/settings/page-bluetooth.c, userland/desktop/wayland/bluetooth-shell.c, userland/desktop/wayland/bluetooth-ask.c, userland/desktop/libkeiland/system/system.c, userland/desktop/wayland/backend/zedbsd/bluetooth-zedbsd.c, userland/base/bluetoothd/main.c]
 machine: qemu
 human: look
 since: ws143-p006
 ---
 
 ## 目的
-WS143 p006 の desktop: app（Settings）→ libkeiland `kl_system_bluetooth_*` → compositor → libkeiland-backend → bluetoothd の経路で、電源の switch、
+desktop: app（Settings）→ libkeiland `kl_system_bluetooth_*` → compositor → libkeiland-backend → bluetoothd の経路で、電源の switch、
 自分の機器・周りの機器の一覧、scan、pairing（数字の確認・同意・他の人が始めた pairing の窓・lock の間の断り）、削除が動くことを確かめる。
 
 ## 準備

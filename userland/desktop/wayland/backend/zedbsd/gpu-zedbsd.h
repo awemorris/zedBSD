@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* The image description used only inside the zedBSD GPU module (libkeiland-backend, WS131 p009). */
+/* The image description used only inside the zedBSD GPU module (libkeiland-backend). */
 #ifndef KWL_GPU_ZEDBSD_H
 #define KWL_GPU_ZEDBSD_H
 

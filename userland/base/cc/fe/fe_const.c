@@ -75,7 +75,12 @@ static int int_operation(struct fe_ctx *ctx, enum zc_int_op op, const struct fe_
 static int float_operation(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *type, const struct zc_fp *left, const struct zc_fp *right, struct zc_fp *result, const struct zc_loc *loc);
 static enum zc_fp_format float_format(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned type_width(struct fe_ctx *ctx, const struct fe_type *type);
-ZC_STUB_STATIC static int eval_complex(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static int eval_complex(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static int eval_complex_operand(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, enum zc_fp_format format, struct zc_fp *real, struct zc_fp *imag, int *is_complex);
+static int eval_complex_binary(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
+static void complex_fold(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *part, int left_complex, int right_complex, const struct zc_fp *a, const struct zc_fp *b, const struct zc_fp *c, const struct zc_fp *d, struct zc_fp *real, struct zc_fp *imag, const struct zc_loc *loc);
+static void negate_fp(struct zc_fp *fp);
+static int set_complex(struct fe_const *value, const struct fe_type *type, const struct zc_fp *real, const struct zc_fp *imag);
 
 /*
  * Evaluates a typed expression as a constant of context (C90 6.4).
@@ -470,8 +475,17 @@ eval_compare(
 	int is_signed;
 	int is_integer;
 	int is_arithmetic;
+	int is_complex;
 	int order;
 	int status;
+
+	/* A comparison of complex operands is not folded. */
+	is_complex = fe_type_is_complex(expr->left->type);
+	if (is_complex == 0)
+		is_complex = fe_type_is_complex(expr->right->type);
+
+	if (is_complex != 0)
+		return 0;
 
 	/* Floating operands are ordered by value, not by bits. */
 	is_integer = fe_type_is_integer(expr->left->type);
@@ -621,6 +635,7 @@ eval_truth(
 	int *truth)
 {
 	struct fe_const operand;
+	int is_complex;
 	int status;
 
 	/* Folds the operand. */
@@ -637,11 +652,15 @@ eval_truth(
 		return 1;
 	}
 
-	/* A floating value is true unless it is a zero of either sign. */
+	/* A floating value is true unless it is a zero of either sign; a complex one unless both its parts are. */
 	if (operand.kind == FE_CONST_FLOAT) {
 		*truth = 1;
 		if (operand.fp.kind == ZC_FP_ZERO)
 			*truth = 0;
+
+		is_complex = fe_type_is_complex(expr->type);
+		if (is_complex != 0 && operand.imag.kind != ZC_FP_ZERO)
+			*truth = 1;
 
 		return 1;
 	}
@@ -1876,19 +1895,342 @@ type_width(
 	return (unsigned)(size * 8);
 }
 
-/* Evaluates a complex constant expression. */
-ZC_STUB_STATIC static int
+/* Flips the sign of a part of a complex number, a zero or a NaN included. */
+static void
+negate_fp(
+	struct zc_fp *fp)
+{
+	/* The sign bit is flipped, which turns +0 into -0 and the other way. */
+	if (fp->negative == 0)
+		fp->negative = 1;
+	else
+		fp->negative = 0;
+}
+
+/* Fills value with a complex constant: its two parts in the format of the part type; returns 1. */
+static int
+set_complex(
+	struct fe_const *value,
+	const struct fe_type *type,
+	const struct zc_fp *real,
+	const struct zc_fp *imag)
+{
+	/* The real part is in fp and the imaginary part in imag. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_CONST_FLOAT;
+	value->type = type;
+	value->fp = *real;
+	value->imag = *imag;
+
+	/* Succeeded: the constant is filled. */
+	return 1;
+}
+
+/*
+ * Evaluates an operand of a complex expression into its two parts.
+ *
+ * A complex operand gives both parts; a real operand gives its value as the
+ * real part, rounded to format, and +0 as the imaginary part, and
+ * *is_complex tells which it was.
+ */
+static int
+eval_complex_operand(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	enum fe_const_context context,
+	enum zc_fp_format format,
+	struct zc_fp *real,
+	struct zc_fp *imag,
+	int *is_complex)
+{
+	struct fe_const constant;
+	int is_integer;
+	int is_signed;
+	int status;
+
+	*is_complex = fe_type_is_complex(expr->type);
+	memset(imag, 0, sizeof(*imag));
+	imag->kind = ZC_FP_ZERO;
+
+	/* A complex operand is folded as a complex expression. */
+	if (*is_complex != 0) {
+		status = eval(ctx, expr, context, &constant);
+		if (status != 1)
+			return status;
+
+		*real = constant.fp;
+		*imag = constant.imag;
+		return 1;
+	}
+
+	/* An integer operand becomes the nearest value of the part format. */
+	is_integer = fe_type_is_integer(expr->type);
+	if (is_integer != 0) {
+		status = eval_operand(ctx, expr, context, &constant);
+		if (status != 1)
+			return status;
+
+		is_signed = fe_type_is_signed(ctx, expr->type);
+		zc_fp_from_int(constant.bits, is_signed, format, real);
+		return 1;
+	}
+
+	/* A floating operand is rounded to the part format. */
+	status = eval_float_operand(ctx, expr, context, &constant);
+	if (status != 1)
+		return status;
+
+	*real = constant.fp;
+	zc_fp_round(real, format);
+
+	/* Succeeded: the parts of the operand. */
+	return 1;
+}
+
+/*
+ * Folds z op w for + - * / with the same formulas as the code generator, each
+ * step rounded to the format of the part type.
+ *
+ * Procedure referenced: [C99] 6.5.5 and 6.5.6 (the usual mathematical
+ * formulas; Annex G's treatment of infinities is not supported).
+ */
+static void
+complex_fold(
+	struct fe_ctx *ctx,
+	enum fe_punct op,
+	const struct fe_type *part,
+	int left_complex,
+	int right_complex,
+	const struct zc_fp *a,
+	const struct zc_fp *b,
+	const struct zc_fp *c,
+	const struct zc_fp *d,
+	struct zc_fp *real,
+	struct zc_fp *imag,
+	const struct zc_loc *loc)
+{
+	struct zc_fp first;
+	struct zc_fp second;
+	struct zc_fp denominator;
+	struct zc_fp numerator;
+
+	/* z + w and z - w. */
+	if (op == FE_P_PLUS || op == FE_P_MINUS) {
+		float_operation(ctx, op, part, a, c, real, loc);
+		if (left_complex != 0 && right_complex != 0) {
+			/* Both parts are combined one by one. */
+			float_operation(ctx, op, part, b, d, imag, loc);
+		} else if (left_complex != 0) {
+			/* A real right operand leaves the imaginary part alone. */
+			*imag = *b;
+		} else if (op == FE_P_PLUS) {
+			/* A real left operand leaves the imaginary part of the right one alone. */
+			*imag = *d;
+		} else {
+			/* r - (c + di) has the imaginary part -d. */
+			*imag = *d;
+			negate_fp(imag);
+		}
+
+		return;
+	}
+
+	/* z * w. */
+	if (op == FE_P_STAR) {
+		if (left_complex != 0 && right_complex != 0) {
+			/* (ac - bd) + (ad + bc)i. */
+			float_operation(ctx, FE_P_STAR, part, a, c, &first, loc);
+			float_operation(ctx, FE_P_STAR, part, b, d, &second, loc);
+			float_operation(ctx, FE_P_MINUS, part, &first, &second, real, loc);
+			float_operation(ctx, FE_P_STAR, part, a, d, &first, loc);
+			float_operation(ctx, FE_P_STAR, part, b, c, &second, loc);
+			float_operation(ctx, FE_P_PLUS, part, &first, &second, imag, loc);
+		} else if (left_complex != 0) {
+			/* (a + bi) r scales both parts by r. */
+			float_operation(ctx, FE_P_STAR, part, a, c, real, loc);
+			float_operation(ctx, FE_P_STAR, part, b, c, imag, loc);
+		} else {
+			/* r (c + di) scales both parts by r. */
+			float_operation(ctx, FE_P_STAR, part, a, c, real, loc);
+			float_operation(ctx, FE_P_STAR, part, a, d, imag, loc);
+		}
+
+		return;
+	}
+
+	/* z / r divides both parts by r. */
+	if (right_complex == 0) {
+		float_operation(ctx, FE_P_SLASH, part, a, c, real, loc);
+		float_operation(ctx, FE_P_SLASH, part, b, c, imag, loc);
+		return;
+	}
+
+	/* The denominator of a division by c + di is cc + dd. */
+	float_operation(ctx, FE_P_STAR, part, c, c, &first, loc);
+	float_operation(ctx, FE_P_STAR, part, d, d, &second, loc);
+	float_operation(ctx, FE_P_PLUS, part, &first, &second, &denominator, loc);
+
+	if (left_complex != 0) {
+		/* ((ac + bd) / (cc + dd)) + ((bc - ad) / (cc + dd))i. */
+		float_operation(ctx, FE_P_STAR, part, a, c, &first, loc);
+		float_operation(ctx, FE_P_STAR, part, b, d, &second, loc);
+		float_operation(ctx, FE_P_PLUS, part, &first, &second, &numerator, loc);
+		float_operation(ctx, FE_P_SLASH, part, &numerator, &denominator, real, loc);
+		float_operation(ctx, FE_P_STAR, part, b, c, &first, loc);
+		float_operation(ctx, FE_P_STAR, part, a, d, &second, loc);
+		float_operation(ctx, FE_P_MINUS, part, &first, &second, &numerator, loc);
+		float_operation(ctx, FE_P_SLASH, part, &numerator, &denominator, imag, loc);
+	} else {
+		/* ((rc) / (cc + dd)) + ((-rd) / (cc + dd))i. */
+		float_operation(ctx, FE_P_STAR, part, a, c, &numerator, loc);
+		float_operation(ctx, FE_P_SLASH, part, &numerator, &denominator, real, loc);
+		float_operation(ctx, FE_P_STAR, part, a, d, &numerator, loc);
+		negate_fp(&numerator);
+		float_operation(ctx, FE_P_SLASH, part, &numerator, &denominator, imag, loc);
+	}
+}
+
+/* Evaluates + - * / of complex operands, either of which may be real. */
+static int
+eval_complex_binary(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	enum fe_const_context context,
+	struct fe_const *value)
+{
+	struct zc_fp a;
+	struct zc_fp b;
+	struct zc_fp c;
+	struct zc_fp d;
+	struct zc_fp real;
+	struct zc_fp imag;
+	const struct fe_type *part;
+	enum zc_fp_format format;
+	int left_complex;
+	int right_complex;
+	int status;
+
+	/* Only the four arithmetic operators give a complex result. */
+	if (expr->op != FE_P_PLUS &&
+	    expr->op != FE_P_MINUS &&
+	    expr->op != FE_P_STAR &&
+	    expr->op != FE_P_SLASH)
+		return 0;
+
+	part = fe_type_complex_part(ctx, expr->type);
+	format = float_format(ctx, part);
+
+	/* Folds both operands into their parts. */
+	status = eval_complex_operand(ctx, expr->left, context, format, &a, &b, &left_complex);
+	if (status != 1)
+		return status;
+
+	status = eval_complex_operand(ctx, expr->right, context, format, &c, &d, &right_complex);
+	if (status != 1)
+		return status;
+
+	/* Applies the formulas of the operator. */
+	complex_fold(ctx, expr->op, part, left_complex, right_complex, &a, &b, &c, &d, &real, &imag, &expr->loc);
+	status = set_complex(value, expr->type, &real, &imag);
+
+	/* Succeeded: the folded complex number. */
+	return status;
+}
+
+/*
+ * Evaluates a complex constant expression (C99 6.6 paragraph 8).
+ *
+ * A complex constant is a conversion of a real or a complex constant, a call
+ * of the builtin that makes a complex number from its two parts, a unary sign,
+ * or a sum, difference, product or quotient of constants.  The real part is
+ * left in fp and the imaginary part in imag, each rounded to the format of
+ * the part type.
+ *
+ * Values referenced: [C99] 6.3.1.6, 6.3.1.7 paragraph 1, 6.6 paragraph 8.
+ */
+static int
 eval_complex(
 	struct fe_ctx *ctx,
 	const struct fe_expr *expr,
 	enum fe_const_context context,
 	struct fe_const *value)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(context);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_const real_constant;
+	struct fe_const imag_constant;
+	struct zc_fp real;
+	struct zc_fp imag;
+	const struct fe_type *part;
+	enum zc_fp_format format;
+	int is_complex;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* A complex value is never an integral constant. */
+	if (context == FE_CONST_INTEGRAL)
+		return 0;
+
+	part = fe_type_complex_part(ctx, expr->type);
+	format = float_format(ctx, part);
+
+	/* Folds the node by its kind. */
+	status = 0;
+	switch (expr->kind) {
+	case FE_E_BUILTIN_CALL:
+		/* The call that builds a number from its two parts has two constant parts. */
+		if (expr->builtin != FE_BUILTIN_COMPLEX)
+			return 0;
+
+		status = eval_float_operand(ctx, expr->args[0], context, &real_constant);
+		if (status != 1)
+			return status;
+
+		status = eval_float_operand(ctx, expr->args[1], context, &imag_constant);
+		if (status != 1)
+			return status;
+
+		real = real_constant.fp;
+		imag = imag_constant.fp;
+		zc_fp_round(&real, format);
+		zc_fp_round(&imag, format);
+		status = set_complex(value, expr->type, &real, &imag);
+		break;
+
+	case FE_E_CAST:
+	case FE_E_CONVERT:
+		/* A complex part keeps its value in the new format; a real value gets the imaginary part +0. */
+		status = eval_complex_operand(ctx, expr->left, context, format, &real, &imag, &is_complex);
+		if (status != 1)
+			return status;
+
+		zc_fp_round(&real, format);
+		zc_fp_round(&imag, format);
+		status = set_complex(value, expr->type, &real, &imag);
+		break;
+
+	case FE_E_POS:
+	case FE_E_NEG:
+		/* The sign operators act on both parts. */
+		status = eval_complex_operand(ctx, expr->left, context, format, &real, &imag, &is_complex);
+		if (status != 1)
+			return status;
+
+		if (expr->kind == FE_E_NEG) {
+			negate_fp(&real);
+			negate_fp(&imag);
+		}
+
+		status = set_complex(value, expr->type, &real, &imag);
+		break;
+
+	case FE_E_BINARY:
+		status = eval_complex_binary(ctx, expr, context, value);
+		break;
+
+	default:
+		/* A name, a call, an assignment and the rest are not constants. */
+		status = 0;
+		break;
+	}
+
+	/* Reports what the node folded to. */
+	return status;
 }

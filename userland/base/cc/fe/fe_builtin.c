@@ -132,8 +132,9 @@ struct builtin_entry {
 /*
  * The function-like builtins that are typed here.
  *
- * A name is looked up only when it begins with __builtin_.  The table is
- * read-only and lives for the whole run.
+ * A name is looked up only when it begins with __builtin_ or is
+ * __zcc_complex, the builtin that builds a complex value from its two
+ * parts.  The table is read-only and lives for the whole run.
  */
 static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_bswap16", FE_BUILTIN_BSWAP16, 1 },
@@ -149,7 +150,8 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_nan", FE_BUILTIN_NAN, 1 },
 	{ "__builtin_nanl", FE_BUILTIN_NANL, 1 },
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
-	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 }
+	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
+	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 }
 };
 
 static const char *attribute_base_name(struct fe_ctx *ctx, const char *spelling, size_t length);
@@ -170,6 +172,8 @@ static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, e
 static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_complex(struct fe_ctx *ctx, struct fe_expr *call);
+static int irgen_complex(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_bswap(struct fe_irgen *gen, const struct fe_expr *call, unsigned bytes, struct fe_value *value);
 
 /*
@@ -412,6 +416,10 @@ fe_builtin_sema(
 		node = builtin_alloca(ctx, call);
 		break;
 
+	case FE_BUILTIN_COMPLEX:
+		node = builtin_complex(ctx, call);
+		break;
+
 	default:
 		node = builtin_expect(ctx, call);
 		break;
@@ -479,6 +487,11 @@ fe_builtin_irgen(
 			return -1;
 
 		status = fe_irgen_rvalue(gen, call->args[1], &discarded);
+		break;
+
+	case FE_BUILTIN_COMPLEX:
+		/* The two parts are stored into a temporary that holds the complex value. */
+		status = irgen_complex(gen, call, value);
 		break;
 
 	default:
@@ -1220,6 +1233,136 @@ builtin_expect(
 
 	/* Succeeded: the typed call. */
 	return call;
+}
+
+/*
+ * Types __zcc_complex(re, im): the complex number re + im * i.
+ *
+ * Both arguments are real numbers.  An integer counts as double, and the two
+ * parts are converted to the common real type of the two arguments, which
+ * the complex type of the result is named after.  The call is a constant
+ * expression when both arguments are, which is how the front end writes the
+ * imaginary unit of <complex.h>.
+ *
+ * Values referenced: [C99] 6.2.5 paragraphs 11 to 13, 7.3.1 paragraph 4
+ * (the macro I has the value of the imaginary unit).
+ */
+static struct fe_expr *
+builtin_complex(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	const struct fe_type *real_type;
+	const struct fe_type *imag_type;
+	const struct fe_type *part;
+	unsigned index;
+	int is_valid;
+	int is_integer;
+
+	/* Each argument is a real number: an integer or a real floating type. */
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		is_valid = fe_type_is_arithmetic(call->args[index]->type);
+		if (is_valid == 0) {
+			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not a real number", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* An integer argument counts as double. */
+	real_type = call->args[0]->type;
+	is_integer = fe_type_is_integer(real_type);
+	if (is_integer != 0)
+		real_type = ctx->basic[FE_TY_DOUBLE];
+
+	imag_type = call->args[1]->type;
+	is_integer = fe_type_is_integer(imag_type);
+	if (is_integer != 0)
+		imag_type = ctx->basic[FE_TY_DOUBLE];
+
+	/* The common real type names the complex type of the result. */
+	part = fe_type_usual_arith(ctx, real_type, imag_type);
+	call->args[0] = fe_sema_convert(ctx, call->args[0], part);
+	call->args[1] = fe_sema_convert(ctx, call->args[1], part);
+	call->type = ctx->basic[FE_TY_COMPLEX_DOUBLE];
+	if (part->kind == FE_TY_FLOAT)
+		call->type = ctx->basic[FE_TY_COMPLEX_FLOAT];
+	else if (part->kind == FE_TY_LDOUBLE)
+		call->type = ctx->basic[FE_TY_COMPLEX_LDOUBLE];
+
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Generates __zcc_complex: the real part and the imaginary part are stored
+ * one after the other into a temporary, whose address is the value.
+ */
+static int
+irgen_complex(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value real_value;
+	struct fe_value imag_value;
+	struct ir_block *block;
+	const struct fe_type *part;
+	enum ir_type part_ir;
+	uint64_t part_size;
+	uint64_t size;
+	unsigned align;
+	unsigned imag_align;
+	uint32_t slot;
+	ir_vreg address;
+	int status;
+
+	/* The real part is evaluated first. */
+	status = fe_irgen_rvalue(gen, call->args[0], &real_value);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &imag_value);
+	if (status != 0)
+		return -1;
+
+	if (gen->builder.block == NULL) {
+		block = ir_block_new(gen->func);
+		ir_builder_set_block(&gen->builder, block);
+	}
+
+	/* The temporary has the size and alignment of the complex type. */
+	part = fe_type_complex_part(gen->ctx, call->type);
+	part_ir = fe_type_ir(gen->ctx, part);
+	part_size = fe_type_size(gen->ctx, part, &call->loc);
+	size = fe_type_size(gen->ctx, call->type, &call->loc);
+	align = fe_type_align(gen->ctx, call->type);
+	slot = ir_slot_new(gen->func, size, align, NULL);
+	address = ir_emit_slotaddr(&gen->builder, slot);
+
+	/* The imaginary part is known to be aligned as far as its offset allows. */
+	imag_align = align;
+	while (imag_align > 1 && (part_size % imag_align) != 0)
+		imag_align = imag_align / 2;
+
+	/* The real part is the first element of the pair, the imaginary part the second. */
+	ir_emit_store(&gen->builder, part_ir, ir_opd_vreg(address), 0, real_value.operand, align, 0);
+	ir_emit_store(&gen->builder, part_ir, ir_opd_vreg(address), (int64_t)part_size, imag_value.operand, imag_align, 0);
+
+	/* The value is the address of the temporary. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_VALUE_ADDRESS;
+	value->type = IR_BLK;
+	value->operand = ir_opd_vreg(address);
+	value->align = align;
+
+	/* Succeeded: the address of the complex value. */
+	return 0;
 }
 
 /*
