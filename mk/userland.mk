@@ -226,6 +226,9 @@ $(BUILD)/packages/media-probe/.stamp:      $(BUILD)/packages/libmedia/.stamp
 $(BUILD)/packages/gpu-selftest/.stamp:     $(BUILD)/packages/vkcompute/.stamp $(BUILD)/packages/vkdemo/.stamp $(BUILD)/packages/vkimage/.stamp $(BUILD)/packages/vkstage/.stamp
 $(BUILD)/packages/glxtest/.stamp $(BUILD)/packages/zgears/.stamp: $(BUILD)/packages/xserver/.stamp
 $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stamp
+$(BUILD)/packages/klsudo/.stamp:           $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp: $(BUILD)/packages/libz-compat/.stamp
+$(BUILD)/packages/overlay-probe/.stamp:    $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libwayland/.stamp
 
 #
 # External Packages
