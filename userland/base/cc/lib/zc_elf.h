@@ -684,6 +684,56 @@
 #define ZC_R_PPC64_REL16_HA	252
 
 /*
+ * Motorola 68000 family relocation types.
+ *
+ * Values referenced: GNU binutils 2.46.1 m68k-elf-as, relocation type numbers
+ * (0..42) of the objects it assembles from .reloc directives naming each type.
+ */
+#define ZC_R_68K_NONE	0
+#define ZC_R_68K_32	1
+#define ZC_R_68K_16	2
+#define ZC_R_68K_8	3
+#define ZC_R_68K_PC32	4
+#define ZC_R_68K_PC16	5
+#define ZC_R_68K_PC8	6
+#define ZC_R_68K_GOT32	7
+#define ZC_R_68K_GOT16	8
+#define ZC_R_68K_GOT8	9
+#define ZC_R_68K_GOT32O	10
+#define ZC_R_68K_GOT16O	11
+#define ZC_R_68K_GOT8O	12
+#define ZC_R_68K_PLT32	13
+#define ZC_R_68K_PLT16	14
+#define ZC_R_68K_PLT8	15
+#define ZC_R_68K_PLT32O	16
+#define ZC_R_68K_PLT16O	17
+#define ZC_R_68K_PLT8O	18
+#define ZC_R_68K_COPY	19
+#define ZC_R_68K_GLOB_DAT	20
+#define ZC_R_68K_JMP_SLOT	21
+#define ZC_R_68K_RELATIVE	22
+#define ZC_R_68K_GNU_VTINHERIT	23
+#define ZC_R_68K_GNU_VTENTRY	24
+#define ZC_R_68K_TLS_GD32	25
+#define ZC_R_68K_TLS_GD16	26
+#define ZC_R_68K_TLS_GD8	27
+#define ZC_R_68K_TLS_LDM32	28
+#define ZC_R_68K_TLS_LDM16	29
+#define ZC_R_68K_TLS_LDM8	30
+#define ZC_R_68K_TLS_LDO32	31
+#define ZC_R_68K_TLS_LDO16	32
+#define ZC_R_68K_TLS_LDO8	33
+#define ZC_R_68K_TLS_IE32	34
+#define ZC_R_68K_TLS_IE16	35
+#define ZC_R_68K_TLS_IE8	36
+#define ZC_R_68K_TLS_LE32	37
+#define ZC_R_68K_TLS_LE16	38
+#define ZC_R_68K_TLS_LE8	39
+#define ZC_R_68K_TLS_DTPMOD32	40
+#define ZC_R_68K_TLS_DTPREL32	41
+#define ZC_R_68K_TLS_TPREL32	42
+
+/*
  * Field codecs.
  *
  * Values referenced: [GABI] 2013 draft, the Elf64_Ehdr, Elf64_Shdr, Elf64_Phdr, Elf64_Sym and
