@@ -2573,6 +2573,7 @@ test_write_elf32(void)
 	struct zc_obj obj;
 	struct zc_buf out;
 	const struct zc_obj_section *text;
+	struct zc_obj_section *plain;
 	int status;
 
 	/* The i386 object: the image is the hand-made one. */
@@ -2600,6 +2601,34 @@ test_write_elf32(void)
 	CHECK_U64(out.length, TEST_ELF32_SIZE);
 	if (out.length == TEST_ELF32_SIZE)
 		CHECK_MEM(out.data, expected, TEST_ELF32_SIZE);
+	zc_buf_free(&out);
+	zc_obj_free(&obj);
+
+	/*
+	 * An object with a one-byte .text and no symbols or relocations: the header
+	 * table of a 32-bit file is on a 4-byte boundary.  The layout: header 52; .text
+	 * and the empty stack note at 52 and 53; .symtab (the null symbol, 16 bytes,
+	 * align 4) at 56; .strtab (1 byte) at 72; .shstrtab (49 bytes) at 73; the table
+	 * at 124, six 40-byte entries; 364 bytes in all.
+	 */
+	zc_obj_init(&obj, &zc_target_i386);
+	zc_obj_add_section(&obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 1, 0);
+	plain = zc_obj_section_at(&obj, 1);
+	fill_data(&plain->data, 0xc3, 1);
+	plain->size = 1;
+	zc_buf_init(&out);
+	status = zc_elf_write_rel(&obj, &out, &diag);
+	CHECK(status == 0);
+	CHECK_U64(out.length, 364);
+	if (out.length == 364) {
+		CHECK_U64(t_getx(out.data + 32, 4, 0), 124);
+		CHECK_U64(t_getx(out.data + 48, 2, 0), 6);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 3 + 16, 4, 0), 56);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 3 + 20, 4, 0), 16);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 4 + 16, 4, 0), 72);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 5 + 16, 4, 0), 73);
+		CHECK_U64(t_getx(out.data + 124 + 40 * 5 + 20, 4, 0), 49);
+	}
 	zc_buf_free(&out);
 	zc_obj_free(&obj);
 
@@ -2692,7 +2721,7 @@ test_write_elf64_msb(void)
 	zc_obj_free(&obj);
 }
 
-/* Makes the object of a COMDAT group for target: .group (1), .text.a (2) with a relocation, .text.b (3), signed by the global sig in .text.a. */
+/* Makes the object of a COMDAT group for target: .group (1), .text.a (2) with a relocation, .text.b (3), signed by the global sig in .text.a, then a local symbol. */
 static void
 make_group_object(struct zc_obj *obj, const struct zc_target *target)
 {
@@ -2709,6 +2738,9 @@ make_group_object(struct zc_obj *obj, const struct zc_target *target)
 	text_b = zc_obj_add_section(obj, ".text.b", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 0);
 	signature = zc_obj_add_symbol(obj, "sig", ZC_STB_GLOBAL, ZC_STT_FUNC, text_a, 0, 4);
 	zc_obj_section_at(obj, group)->info = signature;
+
+	/* A local symbol after it: the writer puts locals first, so the signature is symbol 2 in the file. */
+	zc_obj_add_symbol(obj, "loc", ZC_STB_LOCAL, ZC_STT_NOTYPE, text_b, 0, 0);
 
 	/* Both members hold 4 bytes and belong to the group; .text.a has one relocation. */
 	section = zc_obj_section_at(obj, text_a);
@@ -2755,12 +2787,12 @@ check_group_write(const struct zc_target *target)
 	CHECK_U64(t_getx(image + 48, 2, big), 9);
 	header = image + t_getx(image + 32, 4, big);
 
-	/* The group section: type GROUP, no flags, link .symtab (6), info symbol 1, align 4, entry size 4, 16 bytes. */
+	/* The group section: type GROUP, no flags, link .symtab (6), info the signature's number in the file (2: the local comes first), align 4, entry size 4, 16 bytes. */
 	CHECK_U64(t_getx(header + shdr_size * 1 + 4, 4, big), ZC_SHT_GROUP);
 	CHECK_U64(t_getx(header + shdr_size * 1 + 8, 4, big), 0);
 	CHECK_U64(t_getx(header + shdr_size * 1 + 20, 4, big), 16);
 	CHECK_U64(t_getx(header + shdr_size * 1 + 24, 4, big), 6);
-	CHECK_U64(t_getx(header + shdr_size * 1 + 28, 4, big), 1);
+	CHECK_U64(t_getx(header + shdr_size * 1 + 28, 4, big), 2);
 	CHECK_U64(t_getx(header + shdr_size * 1 + 32, 4, big), 4);
 	CHECK_U64(t_getx(header + shdr_size * 1 + 36, 4, big), 4);
 
@@ -2777,13 +2809,13 @@ check_group_write(const struct zc_target *target)
 	CHECK_U64(t_getx(header + shdr_size * 4 + 8, 4, big), ZC_SHF_INFO_LINK | ZC_SHF_GROUP);
 	CHECK_U64(t_getx(header + shdr_size * 5 + 8, 4, big), 0);
 
-	/* The reader gives the same group back: members 2, 3 and the fourth section (the relocation one) point at the first section; the signature is symbol 1. */
+	/* The reader gives the same group back: members 2, 3 and the fourth section (the relocation one) point at the first section; the signature is symbol 2 (the local is first). */
 	zc_obj_init(&read_back, NULL);
 	status = zc_elf_read(image, out.length, "group.o", target, &read_back, &diag);
 	CHECK(status == 0);
 	CHECK_U64(diag.error_count, 0);
 	CHECK_U64(zc_obj_section_at(&read_back, 1)->type, ZC_SHT_GROUP);
-	CHECK_U64(zc_obj_section_at(&read_back, 1)->info, 1);
+	CHECK_U64(zc_obj_section_at(&read_back, 1)->info, 2);
 	CHECK_U64(zc_obj_section_at(&read_back, 1)->group, ZC_OBJ_NONE);
 	section = zc_obj_section_at(&read_back, 2);
 	CHECK_U64(section->group, 1);
@@ -2791,7 +2823,8 @@ check_group_write(const struct zc_target *target)
 	CHECK_U64(zc_obj_section_at(&read_back, 3)->group, 1);
 	CHECK_U64(zc_obj_section_at(&read_back, 4)->group, 1);
 	CHECK_U64(zc_obj_section_at(&read_back, 5)->group, ZC_OBJ_NONE);
-	CHECK_STR(zc_obj_symbol_at(&read_back, 1)->name, "sig");
+	CHECK_STR(zc_obj_symbol_at(&read_back, 1)->name, "loc");
+	CHECK_STR(zc_obj_symbol_at(&read_back, 2)->name, "sig");
 	zc_obj_free(&read_back);
 	zc_buf_free(&out);
 	zc_obj_free(&obj);
@@ -2826,10 +2859,10 @@ test_write_group(void)
 	zc_buf_free(&out);
 	zc_obj_free(&obj);
 
-	/* A group whose signature is a symbol the object does not have is refused. */
+	/* A group whose signature is a symbol the object does not have (the symbols are 0 to 2) is refused. */
 	zc_diag_init(&diag, "test", stream);
 	make_group_object(&obj, &zc_target_i386);
-	zc_obj_section_at(&obj, 1)->info = 2;
+	zc_obj_section_at(&obj, 1)->info = 3;
 	zc_buf_init(&out);
 	status = zc_elf_write_rel(&obj, &out, &diag);
 	CHECK(status == -1);
@@ -3220,6 +3253,109 @@ test_roundtrip_rel(void)
 	zc_obj_free(&obj);
 }
 
+/*
+ * Builds a 32-bit shared object image for a CPU of the byte order: three
+ * dynamic symbols and the soname "libc.so" as the 64-bit one has: .dynsym
+ * (4 entries of 16) at 52, .dynstr (28 bytes) at 116, .dynamic (3 entries of
+ * 8) at 144, .shstrtab (36 bytes) at 168, the header table at 204, five
+ * 40-byte entries; 404 bytes in all.
+ */
+static size_t
+make_shared_image32(unsigned char *image, int big, unsigned machine)
+{
+	static const unsigned char dynstr[28] = {
+		0,
+		'l', 'i', 'b', 'c', '.', 's', 'o', 0,
+		'p', 'u', 't', 's', 0,
+		's', 't', 'd', 'o', 'u', 't', 0,
+		'a', 'b', 'o', 'r', 't', 0
+	};
+	static const char section_names[] = "\0.dynsym\0.dynstr\0.dynamic\0.shstrtab";
+	unsigned char *header;
+
+	/* The file header, then ET_DYN and the five sections of this image. */
+	memset(image, 0, 404);
+	put_ehdr32(image, big, machine, 0);
+	t_putx(image + 16, ZC_ET_DYN, 2, big);
+	t_putx(image + 32, 204, 4, big);
+	t_putx(image + 48, 5, 2, big);
+	t_putx(image + 50, 4, 2, big);
+
+	/* The dynamic symbols: puts (function, defined), stdout (object, defined) and abort (undefined). */
+	put_sym32(image + 52 + 16, big, 9, 0x1000, 8, 0x12, 1);
+	put_sym32(image + 52 + 32, big, 14, 0x2000, 8, 0x11, 1);
+	put_sym32(image + 52 + 48, big, 21, 0, 0, 0x10, 0);
+	memcpy(image + 116, dynstr, 28);
+
+	/* The dynamic entries: DT_NEEDED (to be skipped), DT_SONAME at offset 1 of .dynstr, and the end mark. */
+	t_putx(image + 144, 1, 4, big);
+	t_putx(image + 148, 9, 4, big);
+	t_putx(image + 152, 14, 4, big);
+	t_putx(image + 156, 1, 4, big);
+	memcpy(image + 168, section_names, sizeof(section_names));
+
+	/* The headers: .dynsym (DYNSYM, link .dynstr 2, info 1), .dynstr, .dynamic (link 2), .shstrtab. */
+	header = image + 204;
+	put_shdr32(header + 40 * 1, big, 1, ZC_SHT_DYNSYM, ZC_SHF_ALLOC, 52, 64, 2, 1, 4, 16);
+	put_shdr32(header + 40 * 2, big, 9, ZC_SHT_STRTAB, ZC_SHF_ALLOC, 116, 28, 0, 0, 1, 0);
+	put_shdr32(header + 40 * 3, big, 17, ZC_SHT_DYNAMIC, ZC_SHF_ALLOC | ZC_SHF_WRITE, 144, 24, 2, 0, 4, 8);
+	put_shdr32(header + 40 * 4, big, 26, ZC_SHT_STRTAB, 0, 168, 36, 0, 0, 1, 0);
+
+	/* Succeeded: the size of the image. */
+	return 404;
+}
+
+/* Checks the dynamic symbols and soname of 32-bit shared objects of both byte orders. */
+static void
+test_read_shared32(void)
+{
+	unsigned char image[TEST_IMAGE_MAX];
+	struct zc_diag diag;
+	struct zc_obj obj;
+	const struct zc_obj_symbol *symbol;
+	int big;
+	int status;
+
+	/* i386 (little endian) and ppc32 (big endian) read alike. */
+	for (big = 0; big < 2; big++) {
+		make_shared_image32(image, big, big != 0 ? 20 : 3);
+		zc_diag_init(&diag, "test", stderr);
+		zc_obj_init(&obj, NULL);
+		status = zc_elf_read(image, 404, "libc.so", big != 0 ? &zc_target_ppc32 : &zc_target_i386, &obj, &diag);
+		CHECK(status == 0);
+		CHECK_U64(diag.error_count, 0);
+		CHECK_U64(obj.elf_type, ZC_ET_DYN);
+		CHECK_STR(obj.soname, "libc.so");
+		CHECK_U64(obj.symbols.count, 4);
+		symbol = zc_obj_symbol_at(&obj, 1);
+		CHECK_STR(symbol->name, "puts");
+		CHECK_U64(symbol->type, ZC_STT_FUNC);
+		CHECK_U64(symbol->value, 0x1000);
+		CHECK_U64(symbol->size, 8);
+		symbol = zc_obj_symbol_at(&obj, 2);
+		CHECK_STR(symbol->name, "stdout");
+		CHECK_U64(symbol->type, ZC_STT_OBJECT);
+		CHECK_U64(symbol->value, 0x2000);
+		symbol = zc_obj_symbol_at(&obj, 3);
+		CHECK_STR(symbol->name, "abort");
+		CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+		zc_obj_free(&obj);
+	}
+
+	/* A symbol entry size of 24 (the 64-bit one) and a dynamic entry size of 16 are refused. */
+	make_shared_image32(image, 0, 3);
+	t_put(image + 204 + 40 * 1 + 36, 24, 4);
+	expect_reject(image, 404, NULL, "malformed");
+	make_shared_image32(image, 0, 3);
+	t_put(image + 204 + 40 * 3 + 36, 16, 4);
+	expect_reject(image, 404, NULL, "malformed");
+
+	/* A soname outside the string table is refused. */
+	make_shared_image32(image, 1, 20);
+	t_putx(image + 156, 1000, 4, 1);
+	expect_reject(image, 404, NULL, "outside the string table");
+}
+
 /* Makes a ppc32 image with a group, for the fuzz test. */
 static size_t
 make_group_image_ppc32(unsigned char *image)
@@ -3259,6 +3395,8 @@ test_read_fuzz_elf32(void)
 	fuzz_image(image, TEST_ELF32_SIZE, 10000);
 	size = make_group_image_ppc32(image);
 	fuzz_image(image, size, 10000);
+	size = make_shared_image32(image, 1, 20);
+	fuzz_image(image, size, 10000);
 }
 
 /*
@@ -3292,6 +3430,7 @@ main(void)
 	test_write_elf32_errors();
 	test_read_elf32();
 	test_roundtrip_rel();
+	test_read_shared32();
 	test_read_fuzz_elf32();
 
 	/* Prints the summary line the test runner reads. */
