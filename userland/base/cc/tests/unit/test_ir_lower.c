@@ -1177,6 +1177,105 @@ test_lower_missing_helper(void)
 }
 
 /*
+ * What a lowered call says about itself: a direct call of a prototyped
+ * function with a fixed argument list, arguments with no extension, the
+ * helper's result type, and the location of the instruction it replaced.
+ */
+static void
+test_lower_call_description(void)
+{
+	static const char *const input[] = {
+		"func $f global (i64 v1, i64 v2, f64 v3, f32 v4) -> i32 {\n",
+		"b0:\n",
+		"  v5 = sdiv.i64 v1, v2\n",
+		"  v6 = shl.i64 v1, v2\n",
+		"  v7 = fadd.f64 v3, v3\n",
+		"  v8 = fcmp.flt.f64 v3, v7\n",
+		"  v9 = fptosi.i8.f32 v4\n",
+		"  v10 = sitofp.f32.i64 v1\n",
+		"  ret v8\n",
+		"}\n",
+		NULL
+	};
+	char text[TEXT_SIZE];
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_symbol *symbol;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	struct ir_call *call;
+	FILE *log;
+	uint32_t index;
+	unsigned arg_number;
+	unsigned calls;
+	int prepared;
+	int status;
+
+	/* Reads the function on i386 with soft float and gives every instruction a location. */
+	join_lines(text, input);
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_lower", log);
+	prepared = prepare(&configs[2], text, 0, &module, &diag, log);
+	if (!prepared) {
+		ir_module_free(&module);
+		fclose(log);
+		return;
+	}
+
+	symbol = ir_symbol_at(&module, ir_symbol_find(&module, "f"));
+	block = ir_block_at(symbol->func, 0);
+	for (index = 0;
+	     index < ir_inst_count(block);
+	     index++) {
+		inst = ir_inst_at(block, index);
+		inst->loc.file = "lower.ir";
+		inst->loc.line = 7;
+		inst->loc.column = 3;
+	}
+
+	/* Lowers it. */
+	status = ir_lower_run(&module);
+	CHECK_I64(status, 0);
+
+	/* Every instruction, new or copied, carries the location of the original. */
+	block = ir_block_at(symbol->func, 0);
+	calls = 0;
+	for (index = 0;
+	     index < ir_inst_count(block);
+	     index++) {
+		inst = ir_inst_at(block, index);
+		CHECK_U64(inst->loc.line, 7);
+		CHECK_U64(inst->loc.column, 3);
+		CHECK_STR(inst->loc.file, "lower.ir");
+		if (inst->op != IR_CALL)
+			continue;
+
+		/* A call of a helper: direct, prototyped, fixed, with plain arguments, typed as its result. */
+		calls++;
+		call = inst->call;
+		CHECK_I64(call->callee.kind, IR_OPD_GLOBAL);
+		CHECK_I64(call->callee.u.global.offset, 0);
+		CHECK_I64(call->variadic, 0);
+		CHECK_I64(call->unprototyped, 0);
+		CHECK_U64(call->fixed_count, call->arg_count);
+		CHECK_I64(inst->type, call->ret_type);
+		CHECK_I64(ir_vreg_type(symbol->func, inst->result), call->ret_type);
+		for (arg_number = 0;
+		     arg_number < call->arg_count;
+		     arg_number++) {
+			CHECK_I64(call->args[arg_number].ext, IR_EXT_NONE);
+			CHECK(call->args[arg_number].agg == NULL);
+		}
+	}
+
+	/* The divide, the shift, the addition, the comparison, the narrow conversion and the 64-bit conversion are six calls. */
+	CHECK_U64(calls, 6);
+
+	ir_module_free(&module);
+	fclose(log);
+}
+
+/*
  * Runs the tests in the order they are written and prints the summary.
  */
 int
@@ -1188,6 +1287,7 @@ main(void)
 	test_lower_shapes();
 	test_lower_nothing_on_64bit();
 	test_lower_missing_helper();
+	test_lower_call_description();
 	test_lower_int64();
 	test_lower_float_soft();
 	test_lower_convert();
