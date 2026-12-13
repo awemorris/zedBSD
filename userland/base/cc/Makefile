@@ -75,6 +75,13 @@ cc_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	i386/i386_abi.c \
+	i386/i386_emit.c \
+	i386/i386_enc.c \
+	i386/i386_isel.c \
+	i386/i386_pair.c \
+	i386/i386_reloc.c \
+	i386/i386_x87.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -154,6 +161,13 @@ c89_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	i386/i386_abi.c \
+	i386/i386_emit.c \
+	i386/i386_enc.c \
+	i386/i386_isel.c \
+	i386/i386_pair.c \
+	i386/i386_reloc.c \
+	i386/i386_x87.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -233,6 +247,13 @@ c99_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	i386/i386_abi.c \
+	i386/i386_emit.c \
+	i386/i386_enc.c \
+	i386/i386_isel.c \
+	i386/i386_pair.c \
+	i386/i386_reloc.c \
+	i386/i386_x87.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -312,6 +333,13 @@ c17_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	i386/i386_abi.c \
+	i386/i386_emit.c \
+	i386/i386_enc.c \
+	i386/i386_isel.c \
+	i386/i386_pair.c \
+	i386/i386_reloc.c \
+	i386/i386_x87.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -370,6 +398,7 @@ as_SRCS := \
 	x86_64/x64_enc.c \
 	arm64/a64_enc.c \
 	riscv64/rv_enc.c \
+	i386/i386_enc.c \
 	arm64/a64_bits.c
 
 ld_SRCS := \
@@ -398,6 +427,7 @@ ld_SRCS := \
 	x86_64/x64_reloc.c \
 	arm64/a64_reloc.c \
 	riscv64/rv_reloc.c \
+	i386/i386_reloc.c \
 	arm64/a64_bits.c
 
 cc_INSTALL_DIR := usr/bin

@@ -323,13 +323,15 @@ static const struct zc_target *
 target_from_emulation(
 	const char *emulation)
 {
-	/* The names the traditional linkers use for the three CPUs. */
+	/* The names the traditional linkers use for the CPUs. */
 	if (strcmp(emulation, "elf_x86_64") == 0)
 		return zc_target_find("x86_64");
 	if (strcmp(emulation, "aarch64elf") == 0 || strcmp(emulation, "aarch64linux") == 0)
 		return zc_target_find("arm64");
 	if (strcmp(emulation, "elf64lriscv") == 0)
 		return zc_target_find("riscv64");
+	if (strcmp(emulation, "elf_i386") == 0)
+		return zc_target_find("i386");
 
 	/* No such emulation. */
 	return NULL;
