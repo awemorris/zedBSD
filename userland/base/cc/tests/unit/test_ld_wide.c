@@ -171,7 +171,7 @@ make_object(
 	bvar = zc_obj_add_symbol(object, "bvar", ZC_STB_GLOBAL, ZC_STT_OBJECT, bss_index, 8, 4);
 	rovar = zc_obj_add_symbol(object, "rovar", ZC_STB_GLOBAL, ZC_STT_OBJECT, rodata_index, 2, 4);
 	low = zc_obj_add_symbol(object, "low", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_ABS, 0x10, 0);
-	hi = zc_obj_add_symbol(object, "hi", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_ABS, 0x1234, 0);
+	hi = zc_obj_add_symbol(object, "high", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_OBJ_ABS, 0x1234, 0);
 
 	/* The relocations of .text, at offsets the pointer-sized words do not overlap. */
 	zc_obj_add_reloc(object, text_index, 0, LK_FAKE32_R_ABS, datum, 8);
@@ -266,11 +266,11 @@ run_elfdump(
 		return -1;
 	return (status >> 8) & 0xff;
 }
-/* i386 */
+/* ---- i386 ---- */
 static const unsigned char i386_headers[244] = {
 	0x7f, 0x45, 0x4c, 0x46, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00,
-	0x00, 0x10, 0x40, 0x00, 0x34, 0x00, 0x00, 0x00, 0x08, 0x21, 0x00, 0x00,
+	0x00, 0x10, 0x40, 0x00, 0x34, 0x00, 0x00, 0x00, 0x0c, 0x21, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x20, 0x00, 0x06, 0x00, 0x28, 0x00,
 	0x0b, 0x00, 0x0a, 0x00, 0x06, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x00,
 	0x34, 0x00, 0x40, 0x00, 0x34, 0x00, 0x40, 0x00, 0xc0, 0x00, 0x00, 0x00,
@@ -316,13 +316,16 @@ static const char *const i386_dump[] = {
 	" .got type=PROGBITS flags=WA addr=0x402008 size=0x4 align=4 link=0 info=0 entsize=0",
 	" .data type=PROGBITS flags=WA addr=0x40200c size=0x10 align=4 link=0 info=0 entsize=0",
 	" .bss type=NOBITS flags=WA addr=0x402020 size=0x10 align=8 link=0 info=0 entsize=0",
+	" .symtab type=SYMTAB flags=0 addr=0x0 size=0x80 align=4 link=9 info=1 entsize=16",
+	" .strtab type=STRTAB flags=0 addr=0x0 size=0x27 align=1 link=0 info=0 entsize=0",
+	" .shstrtab type=STRTAB flags=0 addr=0x0 size=0x46 align=1 link=0 info=0 entsize=0",
 	"symbol 1 \"_start\" value=0x401000 size=4 bind=GLOBAL type=FUNC vis=DEFAULT shndx=2",
 	"symbol 2 \"datum\" value=0x402010 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=6",
 	"symbol 3 \"tvar\" value=0x4 size=4 bind=GLOBAL type=TLS vis=DEFAULT shndx=3",
 	"symbol 4 \"bvar\" value=0x402028 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=7",
 	"symbol 5 \"rovar\" value=0x4000f6 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=1",
 	"symbol 6 \"low\" value=0x10 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
-	"symbol 7 \"hi\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
+	"symbol 7 \"high\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
 	"segment PHDR offset=0x34 vaddr=0x400034 paddr=0x400034 filesz=0xc0 memsz=0xc0 flags=R align=0x4",
 	"segment LOAD offset=0x0 vaddr=0x400000 paddr=0x400000 filesz=0xfc memsz=0xfc flags=R align=0x1000",
 	"segment LOAD offset=0x1000 vaddr=0x401000 paddr=0x401000 filesz=0x28 memsz=0x28 flags=RX align=0x1000",
@@ -332,13 +335,13 @@ static const char *const i386_dump[] = {
 	NULL
 };
 
-/* i386: B=0x400000 ro=0x4000f4 text=0x401000 tdata=0x402000 tbss=0x402008 got=0x402008 data=0x40200c bss=0x402020 end=0x402030 shoff=0x2108 symoff=0x201c file_end=0x22c0 */
-/* {'_start': '0x401000', 'datum': '0x402010', 'tvar': '0x402004', 'bvar': '0x402028', 'rovar': '0x4000f6', 'low': '0x10', 'hi': '0x1234'} tpoff -20 */
-/* ppc32 */
+/* The layout of this case, worked out by hand: base 0x400000; .rodata 0x4000f4; .text 0x401000; .tdata 0x402000; .tbss 0x402008 (over .got); .got 0x402008; .data 0x40200c; .bss 0x402020 to 0x402030; the symbol table at file offset 0x201c, the section headers at 0x210c, the file ends at 0x22c4. */
+/* Symbols: _start 0x401000, bvar 0x402028, datum 0x402010, hi 0x1234, low 0x10, rovar 0x4000f6, tvar 0x402004; the local-exec offset of tvar is -20 (written 0xffffffec). */
+/* ---- ppc32 ---- */
 static const unsigned char ppc32_headers[244] = {
 	0x7f, 0x45, 0x4c, 0x46, 0x01, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x14, 0x00, 0x00, 0x00, 0x01,
-	0x40, 0x40, 0x10, 0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x21, 0x08,
+	0x40, 0x40, 0x10, 0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x21, 0x0c,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x20, 0x00, 0x06, 0x00, 0x28,
 	0x00, 0x0b, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x34,
 	0x40, 0x40, 0x00, 0x34, 0x40, 0x40, 0x00, 0x34, 0x00, 0x00, 0x00, 0xc0,
@@ -384,13 +387,16 @@ static const char *const ppc32_dump[] = {
 	" .got type=PROGBITS flags=WA addr=0x40402008 size=0x4 align=4 link=0 info=0 entsize=0",
 	" .data type=PROGBITS flags=WA addr=0x4040200c size=0x10 align=4 link=0 info=0 entsize=0",
 	" .bss type=NOBITS flags=WA addr=0x40402020 size=0x10 align=8 link=0 info=0 entsize=0",
+	" .symtab type=SYMTAB flags=0 addr=0x0 size=0x80 align=4 link=9 info=1 entsize=16",
+	" .strtab type=STRTAB flags=0 addr=0x0 size=0x27 align=1 link=0 info=0 entsize=0",
+	" .shstrtab type=STRTAB flags=0 addr=0x0 size=0x46 align=1 link=0 info=0 entsize=0",
 	"symbol 1 \"_start\" value=0x40401000 size=4 bind=GLOBAL type=FUNC vis=DEFAULT shndx=2",
 	"symbol 2 \"datum\" value=0x40402010 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=6",
 	"symbol 3 \"tvar\" value=0x4 size=4 bind=GLOBAL type=TLS vis=DEFAULT shndx=3",
 	"symbol 4 \"bvar\" value=0x40402028 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=7",
 	"symbol 5 \"rovar\" value=0x404000f6 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=1",
 	"symbol 6 \"low\" value=0x10 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
-	"symbol 7 \"hi\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
+	"symbol 7 \"high\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
 	"segment PHDR offset=0x34 vaddr=0x40400034 paddr=0x40400034 filesz=0xc0 memsz=0xc0 flags=R align=0x4",
 	"segment LOAD offset=0x0 vaddr=0x40400000 paddr=0x40400000 filesz=0xfc memsz=0xfc flags=R align=0x1000",
 	"segment LOAD offset=0x1000 vaddr=0x40401000 paddr=0x40401000 filesz=0x28 memsz=0x28 flags=RX align=0x1000",
@@ -400,13 +406,13 @@ static const char *const ppc32_dump[] = {
 	NULL
 };
 
-/* ppc32: B=0x40400000 ro=0x404000f4 text=0x40401000 tdata=0x40402000 tbss=0x40402008 got=0x40402008 data=0x4040200c bss=0x40402020 end=0x40402030 shoff=0x2108 symoff=0x201c file_end=0x22c0 */
-/* {'_start': '0x40401000', 'datum': '0x40402010', 'tvar': '0x40402004', 'bvar': '0x40402028', 'rovar': '0x404000f6', 'low': '0x10', 'hi': '0x1234'} tpoff -28668 */
-/* m68k */
+/* The layout of this case, worked out by hand: base 0x40400000; .rodata 0x404000f4; .text 0x40401000; .tdata 0x40402000; .tbss 0x40402008 (over .got); .got 0x40402008; .data 0x4040200c; .bss 0x40402020 to 0x40402030; the symbol table at file offset 0x201c, the section headers at 0x210c, the file ends at 0x22c4. */
+/* Symbols: _start 0x40401000, bvar 0x40402028, datum 0x40402010, hi 0x1234, low 0x10, rovar 0x404000f6, tvar 0x40402004; the local-exec offset of tvar is -28668 (written 0xffff9004). */
+/* ---- m68k ---- */
 static const unsigned char m68k_headers[244] = {
 	0x7f, 0x45, 0x4c, 0x46, 0x01, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01,
-	0x40, 0x40, 0x10, 0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x21, 0x08,
+	0x40, 0x40, 0x10, 0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x21, 0x0c,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x20, 0x00, 0x06, 0x00, 0x28,
 	0x00, 0x0b, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x34,
 	0x40, 0x40, 0x00, 0x34, 0x40, 0x40, 0x00, 0x34, 0x00, 0x00, 0x00, 0xc0,
@@ -452,13 +458,16 @@ static const char *const m68k_dump[] = {
 	" .got type=PROGBITS flags=WA addr=0x40402008 size=0x4 align=4 link=0 info=0 entsize=0",
 	" .data type=PROGBITS flags=WA addr=0x4040200c size=0x10 align=4 link=0 info=0 entsize=0",
 	" .bss type=NOBITS flags=WA addr=0x40402020 size=0x10 align=8 link=0 info=0 entsize=0",
+	" .symtab type=SYMTAB flags=0 addr=0x0 size=0x80 align=4 link=9 info=1 entsize=16",
+	" .strtab type=STRTAB flags=0 addr=0x0 size=0x27 align=1 link=0 info=0 entsize=0",
+	" .shstrtab type=STRTAB flags=0 addr=0x0 size=0x46 align=1 link=0 info=0 entsize=0",
 	"symbol 1 \"_start\" value=0x40401000 size=4 bind=GLOBAL type=FUNC vis=DEFAULT shndx=2",
 	"symbol 2 \"datum\" value=0x40402010 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=6",
 	"symbol 3 \"tvar\" value=0x4 size=4 bind=GLOBAL type=TLS vis=DEFAULT shndx=3",
 	"symbol 4 \"bvar\" value=0x40402028 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=7",
 	"symbol 5 \"rovar\" value=0x404000f6 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=1",
 	"symbol 6 \"low\" value=0x10 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
-	"symbol 7 \"hi\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
+	"symbol 7 \"high\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
 	"segment PHDR offset=0x34 vaddr=0x40400034 paddr=0x40400034 filesz=0xc0 memsz=0xc0 flags=R align=0x4",
 	"segment LOAD offset=0x0 vaddr=0x40400000 paddr=0x40400000 filesz=0xfc memsz=0xfc flags=R align=0x1000",
 	"segment LOAD offset=0x1000 vaddr=0x40401000 paddr=0x40401000 filesz=0x28 memsz=0x28 flags=RX align=0x1000",
@@ -468,9 +477,9 @@ static const char *const m68k_dump[] = {
 	NULL
 };
 
-/* m68k: B=0x40400000 ro=0x404000f4 text=0x40401000 tdata=0x40402000 tbss=0x40402008 got=0x40402008 data=0x4040200c bss=0x40402020 end=0x40402030 shoff=0x2108 symoff=0x201c file_end=0x22c0 */
-/* {'_start': '0x40401000', 'datum': '0x40402010', 'tvar': '0x40402004', 'bvar': '0x40402028', 'rovar': '0x404000f6', 'low': '0x10', 'hi': '0x1234'} tpoff -28668 */
-/* ppc64 */
+/* The layout of this case, worked out by hand: base 0x40400000; .rodata 0x404000f4; .text 0x40401000; .tdata 0x40402000; .tbss 0x40402008 (over .got); .got 0x40402008; .data 0x4040200c; .bss 0x40402020 to 0x40402030; the symbol table at file offset 0x201c, the section headers at 0x210c, the file ends at 0x22c4. */
+/* Symbols: _start 0x40401000, bvar 0x40402028, datum 0x40402010, hi 0x1234, low 0x10, rovar 0x404000f6, tvar 0x40402004; the local-exec offset of tvar is -28668 (written 0xffff9004). */
+/* ---- ppc64 ---- */
 static const unsigned char ppc64_headers[400] = {
 	0x7f, 0x45, 0x4c, 0x46, 0x02, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x15, 0x00, 0x00, 0x00, 0x01,
@@ -533,13 +542,16 @@ static const char *const ppc64_dump[] = {
 	" .got type=PROGBITS flags=WA addr=0x100402008 size=0x8 align=8 link=0 info=0 entsize=0",
 	" .data type=PROGBITS flags=WA addr=0x100402010 size=0x10 align=4 link=0 info=0 entsize=0",
 	" .bss type=NOBITS flags=WA addr=0x100402020 size=0x10 align=8 link=0 info=0 entsize=0",
+	" .symtab type=SYMTAB flags=0 addr=0x0 size=0xc0 align=8 link=9 info=1 entsize=24",
+	" .strtab type=STRTAB flags=0 addr=0x0 size=0x27 align=1 link=0 info=0 entsize=0",
+	" .shstrtab type=STRTAB flags=0 addr=0x0 size=0x46 align=1 link=0 info=0 entsize=0",
 	"symbol 1 \"_start\" value=0x100401000 size=4 bind=GLOBAL type=FUNC vis=DEFAULT shndx=2",
 	"symbol 2 \"datum\" value=0x100402014 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=6",
 	"symbol 3 \"tvar\" value=0x4 size=4 bind=GLOBAL type=TLS vis=DEFAULT shndx=3",
 	"symbol 4 \"bvar\" value=0x100402028 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=7",
 	"symbol 5 \"rovar\" value=0x100400192 size=4 bind=GLOBAL type=OBJECT vis=DEFAULT shndx=1",
 	"symbol 6 \"low\" value=0x10 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
-	"symbol 7 \"hi\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
+	"symbol 7 \"high\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS",
 	"segment PHDR offset=0x40 vaddr=0x100400040 paddr=0x100400040 filesz=0x150 memsz=0x150 flags=R align=0x8",
 	"segment LOAD offset=0x0 vaddr=0x100400000 paddr=0x100400000 filesz=0x198 memsz=0x198 flags=R align=0x1000",
 	"segment LOAD offset=0x1000 vaddr=0x100401000 paddr=0x100401000 filesz=0x28 memsz=0x28 flags=RX align=0x1000",
@@ -549,12 +561,12 @@ static const char *const ppc64_dump[] = {
 	NULL
 };
 
-/* ppc64: B=0x100400000 ro=0x100400190 text=0x100401000 tdata=0x100402000 tbss=0x100402008 got=0x100402008 data=0x100402010 bss=0x100402020 end=0x100402030 shoff=0x2150 symoff=0x2020 file_end=0x2410 */
-/* {'_start': '0x100401000', 'datum': '0x100402014', 'tvar': '0x100402004', 'bvar': '0x100402028', 'rovar': '0x100400192', 'low': '0x10', 'hi': '0x1234'} tpoff -28668 */
+/* The layout of this case, worked out by hand: base 0x100400000; .rodata 0x100400190; .text 0x100401000; .tdata 0x100402000; .tbss 0x100402008 (over .got); .got 0x100402008; .data 0x100402010; .bss 0x100402020 to 0x100402030; the symbol table at file offset 0x2020, the section headers at 0x2150, the file ends at 0x2410. */
+/* Symbols: _start 0x100401000, bvar 0x100402028, datum 0x100402014, hi 0x1234, low 0x10, rovar 0x100400192, tvar 0x100402004; the local-exec offset of tvar is -28668 (written 0xffff9004). */
 static const struct wide_case wide_cases[4] = {
-	{ "i386", &zc_target_i386, 1, 0, i386_headers, sizeof(i386_headers), i386_text, i386_data, 0x200c, i386_got, 4, 0xf4, 0x22c0, i386_dump },
-	{ "ppc32", &zc_target_ppc32, 1, 1, ppc32_headers, sizeof(ppc32_headers), ppc32_text, ppc32_data, 0x200c, ppc32_got, 4, 0xf4, 0x22c0, ppc32_dump },
-	{ "m68k", &zc_target_m68k, 0, 1, m68k_headers, sizeof(m68k_headers), m68k_text, m68k_data, 0x200c, m68k_got, 4, 0xf4, 0x22c0, m68k_dump },
+	{ "i386", &zc_target_i386, 1, 0, i386_headers, sizeof(i386_headers), i386_text, i386_data, 0x200c, i386_got, 4, 0xf4, 0x22c4, i386_dump },
+	{ "ppc32", &zc_target_ppc32, 1, 1, ppc32_headers, sizeof(ppc32_headers), ppc32_text, ppc32_data, 0x200c, ppc32_got, 4, 0xf4, 0x22c4, ppc32_dump },
+	{ "m68k", &zc_target_m68k, 0, 1, m68k_headers, sizeof(m68k_headers), m68k_text, m68k_data, 0x200c, m68k_got, 4, 0xf4, 0x22c4, m68k_dump },
 	{ "ppc64", &zc_target_ppc64, 0, 1, ppc64_headers, sizeof(ppc64_headers), ppc64_text, ppc64_data, 0x2010, ppc64_got, 8, 0x190, 0x2410, ppc64_dump },
 };
 
