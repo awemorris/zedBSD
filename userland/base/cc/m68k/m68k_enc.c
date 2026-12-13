@@ -36,7 +36,9 @@
  * whose displacement fits 8 bits uses the brief extension word; any other
  * indexed displacement (a larger constant, or a symbol) uses the full
  * extension word with a 16-bit or a 32-bit base displacement.  The memory
- * indirect modes are not encoded.
+ * indirect modes are not encoded.  The size of an index register (.w or .l) must
+ * be written, because assemblers disagree on the size that is meant when it is
+ * left out.
  *
  * A PC-relative field holds the distance from the program counter, which is
  * the address of the first extension word of the operand (the address of
@@ -3275,7 +3277,7 @@ m68k_parse_register_operand(
 }
 
 /*
- * Parses an index register: [%]dN or [%]aN, an optional ".w" or ".l" (default .w), and an optional "*scale".
+ * Parses an index register: [%]dN or [%]aN, its size ".w" or ".l", and an optional "*scale".
  */
 static int
 m68k_parse_index(
@@ -3316,17 +3318,18 @@ m68k_parse_index(
 	if (reference.kind == M68K_RK_ADDRESS)
 		operand->index_reg += 8;
 
-	/* The size after the dot: w or l, and w when none is written. */
-	operand->index_size = 2;
-	if (dot < name_length) {
-		if (name_length - dot == 2 && (token.text[dot + 1] == 'l' || token.text[dot + 1] == 'L')) {
-			operand->index_size = 4;
-		} else if (name_length - dot == 2 && (token.text[dot + 1] == 'w' || token.text[dot + 1] == 'W')) {
-			operand->index_size = 2;
-		} else {
-			zc_error(as_diag(ctx), as_location(ctx), "the index size must be .w or .l");
-			return -1;
-		}
+	/* The size after the dot is w or l.  A size left out is refused: assemblers disagree on the default. */
+	if (dot >= name_length) {
+		zc_error(as_diag(ctx), as_location(ctx), "the index size (.w or .l) must be written");
+		return -1;
+	}
+	if (name_length - dot == 2 && (token.text[dot + 1] == 'l' || token.text[dot + 1] == 'L')) {
+		operand->index_size = 4;
+	} else if (name_length - dot == 2 && (token.text[dot + 1] == 'w' || token.text[dot + 1] == 'W')) {
+		operand->index_size = 2;
+	} else {
+		zc_error(as_diag(ctx), as_location(ctx), "the index size must be .w or .l");
+		return -1;
 	}
 
 	/* The scale after '*': 1, 2, 4 or 8, and 1 when none is written. */
@@ -3435,7 +3438,6 @@ m68k_parse_parenthesis(
 			return -1;
 		}
 		operand->number = base.number;
-		operand->expr.is_constant = 1;
 
 		/* An index follows a comma. */
 		has_index = 0;
@@ -3455,6 +3457,7 @@ m68k_parse_parenthesis(
 		/* The program counter as the base. */
 		if (base.kind == M68K_RK_PC) {
 			operand->number = 0;
+			operand->expr.is_constant = 1;
 			if (has_index)
 				operand->kind = M68K_OPD_PC_INDEX;
 			else
@@ -3465,6 +3468,7 @@ m68k_parse_parenthesis(
 		/* An address register with an index. */
 		if (has_index) {
 			operand->kind = M68K_OPD_INDEX;
+			operand->expr.is_constant = 1;
 			return 0;
 		}
 

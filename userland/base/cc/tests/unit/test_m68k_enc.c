@@ -86,6 +86,20 @@ struct fixup_case {
 };
 
 /*
+ * The operation table of the parser tests: its instruction hook only parses the operands of a statement and
+ * keeps them, so that the parsed form can be examined.
+ */
+static struct as_target_ops capture_ops;
+
+/*
+ * The operands the last statement of a parser test held, and how many; capture_status is -1 when an operand
+ * was refused.  They are replaced by every parser test.
+ */
+static struct m68k_asm_operand captured[2];
+static unsigned captured_count;
+static int capture_status;
+
+/*
  * The assembler core's target for these tests: a copy of the m68k target's description under another name.
  * It is filled once by main and lives to the end of the program.
  */
@@ -136,14 +150,21 @@ static const struct m68k_vector move_vectors[] = {
 	{ "move.l 8(%a6),%d0", "20 2E 00 08", "0010 000 000 101 110" },
 	{ "move.l (8,%a6),%d0", "20 2E 00 08", "the Motorola form of the same operand" },
 	{ "move.l %d0,-4(%a6)", "2D 40 FF FC", "0010 110 101 000 000: destination a6 displacement mode, then -4" },
+	{ "move.l (%a1,%a0.w),%d0", "20 31 80 00", "index a0: D/A 1, register 000, word, scale 1: 1 000 0 00 0 00000000" },
 	{ "move.l (%a0,%d1.l*4),%d2", "24 30 1C 00", "source 110 000; brief word: d1 (001), long (1), scale 4 (10), displacement 0: 0 001 1 10 0 00000000" },
-	{ "move.l (%a0,%d1),%d0", "20 30 10 00", "an index size left out is .w and a scale left out is 1: 0 001 0 00 0 00000000" },
+	{ "move.l (%a0,%d1.w),%d0", "20 30 10 00", "a scale left out is 1: 0 001 0 00 0 00000000" },
 	{ "move.l (%a0,%d1.w*2),%d0", "20 30 12 00", "word index, scale 2 (01): 0 001 0 01 0 00000000" },
 	{ "move.l (127,%a0,%d0.w),%d0", "20 30 00 7F", "the largest brief displacement" },
 	{ "move.l (-128,%a0,%d0.w),%d0", "20 30 00 80", "the smallest brief displacement" },
 	{ "move.l (128,%a0,%d0.w),%d0", "20 30 01 20 00 80", "full word: bit 8, BD size 10 (0x20); then the base displacement" },
 	{ "move.l (4660,%a0,%d1.l*2),%d0", "20 30 1B 20 12 34", "full word 0 001 1 01 1 0 0 10 0 000 = 0x1B20, base displacement 0x1234" },
 	{ "move.l (70000,%a0,%d1.w),%d0", "20 30 11 30 00 01 11 70", "BD size 11 (0x30): a 32-bit base displacement 0x00011170" },
+	{ "move.l (32767,%a0,%d1.w),%d0", "20 30 11 20 7F FF", "the largest word base displacement: BD size 10" },
+	{ "move.l (32768,%a0,%d1.w),%d0", "20 30 11 30 00 00 80 00", "one more is a long base displacement" },
+	{ "move.l (-32768,%a0,%d1.w),%d0", "20 30 11 20 80 00", "the smallest word base displacement" },
+	{ "move.l (-32769,%a0,%d1.w),%d0", "20 30 11 30 FF FF 7F FF", "one less is a long base displacement" },
+	{ "move.l (-2147483648,%a0,%d1.w),%d0", "20 30 11 30 80 00 00 00", "the smallest long base displacement" },
+	{ "move.l (4294967295,%a0,%d1.w),%d0", "20 30 11 30 FF FF FF FF", "an unsigned long base displacement" },
 	{ "move.l (-200,%a1,%a2.w),%d0", "20 31 A1 20 FF 38", "index a2: D/A 1, register 010; displacement -200 is 0xFF38" },
 	{ "move.l (4,%pc,%d1.l),%d0", "20 3B 18 04", "0010 000 000 111 011, brief word d1 long displacement 4" },
 	{ "move.l 6(%pc),%d0", "20 3A 00 06", "source mode 111 register 010, then the displacement" },
@@ -457,6 +478,9 @@ static const struct m68k_reloc_vector reloc_vectors[] = {
 	{ "jsr sym", "4E B9 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "jsr to a symbol is an absolute long address" },
 	{ "jmp sym+2", "4E F9 00 00 00 00", 1, { { ZC_R_68K_32, 2, 2, "sym" }, { 0, 0, 0, NULL } }, "jmp the same" },
 	{ "nop\njsr sym", "4E 71 4E B9 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "the offset counts from the section start" },
+	{ "jsr __libc_init", "4E B9 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "__libc_init" }, { 0, 0, 0, NULL } }, "a symbol name longer than a register name is a symbol" },
+	{ "move.l averylongsymbolname+12,%d0", "20 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 12, "averylongsymbolname" }, { 0, 0, 0, NULL } }, "a long name with an addend" },
+	{ "move.w #sym,%d0", "30 3C 00 00", 1, { { ZC_R_68K_16, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "a word immediate with a symbol" },
 	{ "pea sym", "48 79 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "pea of an address" },
 	{ ".long sym", "00 00 00 00", 1, { { ZC_R_68K_32, 0, 0, "sym" }, { 0, 0, 0, NULL } }, "a data long: R_68K_32" },
 	{ ".short sym", "00 00", 1, { { ZC_R_68K_16, 0, 0, "sym" }, { 0, 0, 0, NULL } }, "a data short: R_68K_16" },
@@ -550,6 +574,8 @@ static const char *const rejected_texts[] = {
 	"bra %d0", "bra (%a0)", "bra #1", "bra 4(%a0)", "bra -(%a0)", "bra %a0", "bsr %d0", "beq (%a0)", "bne 4(%pc)",
 
 	/* Constants out of range. */
+	"addq.l #sym+2,%d0", "subq.l #sym+1,%d0", "moveq #sym+2,%d0", "trap #sym+2", "lsl.l #sym+2,%d0", "asr.w #sym+1,%d1", "link.w %a6,#0,%d0",
+	"move.l %d0,%d1 junk", "move.l %d0,%d1 %d2", "rts junk junk", "nop 1 2 3",
 	"moveq #128,%d0", "moveq #-129,%d0", "moveq #256,%d0", "addq.l #0,%d0", "addq.l #9,%d0", "addq.l #-1,%d0", "subq.l #0,%d0", "subq.l #9,%d0",
 	"addq.l %d0,%d1", "addq.l #sym,%d0", "moveq #sym,%d0", "trap #16", "trap #-1", "trap #sym", "lsl.l #9,%d0", "lsl.l #0,%d0", "lsl.l #-1,%d0",
 	"asr.l #sym,%d0", "move.b #256,%d0", "move.b #-129,%d0", "move.w #65536,%d0", "move.w #-32769,%d0", "move.l #4294967296,%d0",
@@ -579,13 +605,16 @@ static const char *const rejected_texts[] = {
 	"movem.l %d0,%a1", "movem.l %d0/%a1,%d2",
 
 	/* Index operands that are not allowed. */
-	"move.l (%a0,%d1.l*3),%d0", "move.l (%a0,%d1.l*16),%d0", "move.l (%a0,%d1.b),%d0", "move.l (%a0,%d1.x),%d0", "move.l (%a0,%a1.l,%d2.l),%d0",
+	"move.l (%a0,%d1),%d0", "move.l (%a0,%d1*2),%d0", "move.l (%a0,%d1.l*3),%d0", "move.l (%a0,%d1.l*16),%d0", "move.l (%a0,%d1.b),%d0", "move.l (%a0,%d1.x),%d0", "move.l (%a0,%a1.l,%d2.l),%d0",
 	"move.l (%a0,%fp0.l),%d0", "move.l (%a0,#1),%d0", "move.l (%a0,sym),%d0", "move.l (%d0),%d1", "move.l 4(%d0),%d1", "move.l (4,%d0),%d1",
 	"move.l (%a0,%pc),%d0", "move.l (%pc,%pc),%d0", "move.l (%a0,%d1.l*),%d0", "move.l (%a0,%d1.l*x),%d0", "move.l (%a0",
 	"move.l 4(%a0",
 
 	/* Registers and operand shapes that do not exist. */
 	"move.l %d8,%d0", "move.l %a8,%d0", "move.l %pc,%d0", "move.l %fp0,%d0", "move.l %fpcr,%d0", "move.l %d0:%d1,%d2", "move.l %d0-%d1,%d2",
+	"move.l %d1x,%d0", "move.l %d10,%d0", "move.l %a12,%d0", "move.l %dd,%d0", "move.l %fp,%d0x", "move.l %fpx,%d0", "move.l %fp00,%d0", "move.l %fp1x,%d0", "move.l %spp,%d0",
+	"move.l -2147483649,%d0", "bxx sym", "sxx %d0", "bz %d0", "bfoo sym", "bhs2 sym",
+	"abcdefghijklmnopqrstuvwxyzabcd %d0", "abcdefghijklmnopqrstuvw %d0", "abcdefghijklmnopqrstuvwx %d0",
 	"move.l %foo,%d0", "move.l %,%d0", "move.l #,%d0", "move.l 4(,%d0", "move.l (),%d0", "move.l %d0:,%d1", "move.l %d0:%a1,%d1", "move.l 100:x,%d0",
 	"move.l 100:,%d0", "move.l -(%d0),%d1", "move.l -(%pc),%d1", "move.l %d0-%a1,%d2", "movem.l %d1-%d0,(%a0)", "movem.l %d0/,(%a0)", "movem.l %fp0-%d1,(%a0)",
 	"move.l (%a0)+ x,%d0", "move.l %d0 %d1",
@@ -594,6 +623,8 @@ static const char *const rejected_texts[] = {
 	"bra.s next\nnext:", "bra.s .+1", "beq.s .+2", "bsr.b .+1", "bra.s .+130", "bra.s .-127", "bra.w .+40000", "bra.w .-32767"
 };
 
+static int capture_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+static int parse_operands(const char *text);
 static void open_diagnostic_stream(void);
 static void make_test_ops(void);
 static int assemble_text(const char *text, struct zc_obj *obj, struct zc_diag *diag);
@@ -658,6 +689,71 @@ make_test_ops(void)
 	test_ops.directive = m68k_as_directive;
 	test_ops.data_reloc = m68k_as_data_reloc;
 	test_ops.fill_code = m68k_as_fill_code;
+
+	/* The parser tests use the same table with an instruction hook that only parses. */
+	capture_ops = test_ops;
+	capture_ops.instruction = capture_instruction;
+}
+
+/*
+ * The instruction hook of the parser tests: parses up to two operands and keeps them.
+ */
+static int
+capture_instruction(
+	struct as_ctx *ctx,
+	const char *mnemonic,
+	struct as_lexer *lex)
+{
+	int at_end;
+	int accepted;
+	int status;
+
+	/* The mnemonic is only a marker. */
+	ZC_UNUSED_PARAMETER(mnemonic);
+
+	/* Parses the operands separated by commas. */
+	memset(captured, 0, sizeof(captured));
+	captured_count = 0;
+	capture_status = 0;
+	at_end = as_lex_at_end(lex);
+	while (!at_end && captured_count < 2) {
+		status = m68k_parse_operand(ctx, lex, &captured[captured_count]);
+		if (status != 0) {
+			capture_status = -1;
+			return -1;
+		}
+		captured_count++;
+		accepted = as_lex_accept(lex, ',');
+		if (!accepted)
+			break;
+	}
+
+	/* Succeeded: the operands are kept. */
+	return 0;
+}
+
+/*
+ * Parses the operands of a text with the parser tests' hook: the assembler's status.
+ */
+static int
+parse_operands(
+	const char *text)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	char statement[TEXT_SIZE];
+	int status;
+
+	/* Writes the statement with a marker mnemonic and assembles it. */
+	sprintf(statement, "p %s", text);
+	open_diagnostic_stream();
+	zc_diag_init(&diag, "test_m68k_enc", diagnostic_stream);
+	zc_obj_init(&obj, &test_target);
+	status = as_assemble_ops("test.s", statement, strlen(statement), &test_target, &capture_ops, &obj, &diag);
+	zc_obj_free(&obj);
+
+	/* The status of the assembly. */
+	return status;
 }
 
 /*
@@ -1315,6 +1411,17 @@ check_format(
 	status = m68k_format_inst(&inst, text, sizeof(text));
 	CHECK_I64(status, 0);
 	CHECK_STR(text, expected);
+
+	/* Every buffer too small for the text is refused, whichever piece of the text does not fit. */
+	for (index = 0;
+	     index <= strlen(expected);
+	     index++) {
+		status = m68k_format_inst(&inst, text, index);
+		CHECK_I64(status, -1);
+	}
+	status = m68k_format_inst(&inst, text, strlen(expected) + 1);
+	CHECK_I64(status, 0);
+	CHECK_STR(text, expected);
 	if (!reassemble)
 		return;
 
@@ -1656,7 +1763,7 @@ test_enc_parse(void)
 		{ "move.l (8,fp),d0", "20 2E 00 08", "bare names inside the parentheses" },
 		{ "move.l 8(a6,d1.l),d0", "20 36 18 08", "the displacement before the parentheses with an index: 0 001 1 00 0 00001000" },
 		{ "move.l (a0,a1.w*4),d0", "20 30 94 00", "an address register index: 1 001 0 10 0 00000000" },
-		{ "move.l (a0,a1),d0", "20 30 90 00", "the index size left out is a word" },
+		{ "move.l (a0,a1.w),d0", "20 30 90 00", "an address register index, no scale: 1 001 0 00 0 00000000" },
 		{ "move.l (a0,d1.W*2),d0", "20 30 12 00", "an upper case size" },
 		{ "move.l (a0,d1.L*2),d0", "20 30 1A 00", "an upper case long size: 0 001 1 01 0 00000000" },
 		{ "move.l (8,%pc),%d0", "20 3A 00 08", "the program counter with a displacement" },
@@ -1690,7 +1797,13 @@ test_enc_parse(void)
 		{ "movem.l (%a0),%a2-%sp", "4C D0 FC 00", "mem to reg: bits 10 to 15" },
 		{ "muls.l %d1,%d0:%d2", "4C 01 2C 00", "Dh is the first register written, Dl the second: 0x2000 | 0x0800 | 0x0400 | 0" },
 		{ "mulu.l %d1,%d0:%d2", "4C 01 24 00", "unsigned" },
-		{ "move.l (%a0)+,(%a1)+ | a comment", "22 D8", "a comment after the operands" }
+		{ "move.l (%a0)+,(%a1)+ | a comment", "22 D8", "a comment after the operands" },
+		{ "MOVE.L %A1,%D2", "24 09", "an upper case A in a register and a mnemonic: 0010 010 000 001 001" },
+		{ "ADD.L %D1,%D0", "D0 81", "an upper case A in a mnemonic" },
+		{ "move.l -2147483648,%d0", "20 39 80 00 00 00", "the smallest long address" },
+		{ "move.l 0xFFFFFFFF,%d0", "20 39 FF FF FF FF", "the largest long address" },
+		{ "addx.w -(%sp),-(%a0)", "D1 4F", "1101 000 1 01 00 1 111: the source is a7" },
+		{ "move.l 8(%a6,%d1.l*1),%d0", "20 36 18 08", "a scale of 1 written" }
 	};
 	unsigned index;
 
@@ -1859,6 +1972,22 @@ test_enc_targets(void)
 	CHECK_U64(encoded.words[2], 0xFFFC);
 	make_inst(&inst, "bra", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, 2147483650), op_none());
 	check_error(&inst, "branch displacement out of range");
+	make_inst(&inst, "bra", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, 2147483649), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x7FFF);
+	CHECK_U64(encoded.words[2], 0xFFFF);
+	make_inst(&inst, "bra", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, -2147483646), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x8000);
+	CHECK_U64(encoded.words[2], 0x0000);
+	make_inst(&inst, "bra", M68K_SIZE_L, 1, op_kind(M68K_OPD_TARGET, 0, -2147483647), op_none());
+	check_error(&inst, "branch displacement out of range");
+	make_inst(&inst, "bra", M68K_SIZE_W, 1, op_kind(M68K_OPD_TARGET, 0, 32769), op_none());
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.words[1], 0x7FFF);
 
 	/* A symbol in the target is a PC-relative fixup: 8, 16 or 32 bits, counted from the instruction plus 2. */
 	make_inst(&inst, "bra", M68K_SIZE_S, 1, op_symbol(M68K_OPD_TARGET, 0, 7, 12), op_none());
@@ -1944,6 +2073,42 @@ test_enc_api(void)
 	CHECK_I64(encoded.fixups[0].pc_relative, 1);
 	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_68K_PC32);
 	CHECK_I64(encoded.fixups[0].pc_bias, 2);
+
+	/* A word immediate with a symbol is an absolute 16-bit field. */
+	make_inst(&inst, "move", M68K_SIZE_W, 2, op_symbol(M68K_OPD_IMM, 0, 8, 0), op_dreg(0));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.fixups[0].offset, 2);
+	CHECK_U64(encoded.fixups[0].size, 2);
+	CHECK_I64(encoded.fixups[0].pc_relative, 0);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_68K_16);
+	CHECK_I64(encoded.fixups[0].pc_bias, 0);
+
+	/* A long base displacement of an address register mode is absolute and has no bias. */
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_symbol(M68K_OPD_INDEX, 0, 6, 0), op_dreg(0));
+	inst.op[0].index_reg = 1;
+	inst.op[0].index_size = 2;
+	inst.op[0].scale = 1;
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.fixups[0].offset, 4);
+	CHECK_I64(encoded.fixups[0].pc_relative, 0);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_68K_32);
+	CHECK_I64(encoded.fixups[0].pc_bias, 0);
+
+	/* Mnemonics at and beyond the size of the buffer the encoder folds them into are unknown, and none overruns it. */
+	make_inst(&inst, "abcdefghijklmnopqrstuvw", M68K_SIZE_NONE, 0, op_none(), op_none());
+	check_error(&inst, "unknown instruction");
+	make_inst(&inst, "abcdefghijklmnopqrstuvwx", M68K_SIZE_NONE, 0, op_none(), op_none());
+	check_error(&inst, "unknown instruction");
+	make_inst(&inst, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz", M68K_SIZE_NONE, 0, op_none(), op_none());
+	check_error(&inst, "unknown instruction");
+
+	/* A register number 8 in a register list operand of movem. */
+	make_inst(&inst, "movem", M68K_SIZE_L, 2, op_areg(8), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "movem needs a register list and a memory operand");
+	make_inst(&inst, "movem", M68K_SIZE_L, 2, op_dreg(8), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "movem needs a register list and a memory operand");
 
 	/* A long immediate with a symbol and a long address with a symbol: two fixups, in the order of the words. */
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_symbol(M68K_OPD_IMM, 0, 8, 1), op_symbol(M68K_OPD_ABS_L, 0, 9, 2));
@@ -2065,6 +2230,46 @@ test_enc_api(void)
 	make_inst(&inst, "move", M68K_SIZE_B, 2, op_symbol(M68K_OPD_IMM, 0, 1, 0), op_dreg(1));
 	check_error(&inst, "a byte immediate cannot hold a symbol");
 
+	/* The two fixups of an immediate and an address are both absolute. */
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_symbol(M68K_OPD_IMM, 0, 8, 1), op_symbol(M68K_OPD_ABS_L, 0, 9, 2));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_I64(encoded.fixups[0].pc_relative, 0);
+	CHECK_I64(encoded.fixups[1].pc_relative, 0);
+	CHECK_I64(encoded.fixups[0].pc_bias, 0);
+	CHECK_I64(encoded.fixups[1].pc_bias, 0);
+
+	/* A data register source of a memory destination that is no data register. */
+	make_inst(&inst, "and", M68K_SIZE_L, 2, op_dreg(8), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid operands for this instruction");
+	make_inst(&inst, "add", M68K_SIZE_L, 2, op_areg(0), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "invalid operands for this instruction");
+	make_inst(&inst, "eor", M68K_SIZE_L, 2, op_dreg(8), op_kind(M68K_OPD_IND, 0, 0));
+	check_error(&inst, "the source of eor must be a data register");
+
+	/* A modifier has no meaning on this target, whichever operand it is on. */
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_imm(5), op_dreg(0));
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_DISP, 1, 5), op_dreg(0));
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_ABS_W, 0, 5), op_dreg(0));
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_ABS_L, 0, 5), op_dreg(0));
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_PC_DISP, 0, 5), op_dreg(0));
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_index(M68K_OPD_INDEX, 0, 5, 1, 2, 1), op_dreg(0));
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_index(M68K_OPD_PC_INDEX, 0, 500, 1, 2, 1), op_dreg(0));
+	inst.op[0].expr.modifier = 1;
+	check_error(&inst, "relocation modifier not allowed");
+
 	/* A modifier has no meaning on this target. */
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_symbol(M68K_OPD_ABS_L, 0, 1, 0), op_dreg(1));
 	inst.op[0].expr.modifier = 1;
@@ -2165,6 +2370,8 @@ test_enc_format(void)
 	check_format("move", M68K_SIZE_L, 2, op_kind(M68K_OPD_DISP, 6, 8), op_dreg(0), "move.l\t8(%a6), %d0", 1);
 	check_format("move", M68K_SIZE_L, 2, op_dreg(0), op_kind(M68K_OPD_DISP, 6, -4), "move.l\t%d0, -4(%a6)", 1);
 	check_format("move", M68K_SIZE_L, 2, op_kind(M68K_OPD_DISP, 0, 0), op_dreg(0), "move.l\t0(%a0), %d0", 1);
+	check_format("move", M68K_SIZE_L, 2, op_kind(M68K_OPD_DISP, 0, 1000), op_dreg(0), "move.l\t1000(%a0), %d0", 1);
+	check_format("move", M68K_SIZE_L, 2, op_kind(M68K_OPD_PC_DISP, 0, -1000), op_dreg(0), "move.l\t-1000(%pc), %d0", 1);
 	check_format("move", M68K_SIZE_L, 2, op_index(M68K_OPD_INDEX, 0, 8, 1, 4, 4), op_dreg(0), "move.l\t(8,%a0,%d1.l*4), %d0", 1);
 	check_format("move", M68K_SIZE_L, 2, op_index(M68K_OPD_INDEX, 3, 0, 8, 2, 1), op_dreg(0), "move.l\t(0,%a3,%a0.w*1), %d0", 1);
 	check_format("move", M68K_SIZE_L, 2, op_index(M68K_OPD_INDEX, 3, 1000, 15, 4, 8), op_dreg(0), "move.l\t(1000,%a3,%sp.l*8), %d0", 1);
@@ -2184,6 +2391,22 @@ test_enc_format(void)
 	check_format("movem", M68K_SIZE_L, 2, op_list(0xFFFF), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%d0-%d7/%a0-%sp, (%a0)", 1);
 	check_format("movem", M68K_SIZE_L, 2, op_list(0x0001), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%d0, (%a0)", 1);
 	check_format("movem", M68K_SIZE_L, 2, op_list(0x00FF0000), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%fp0-%fp7, (%a0)", 0);
+
+	/* Lists of one register in each file, including the last register of each. */
+	check_format("movem", M68K_SIZE_L, 2, op_list(0x80), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%d7, (%a0)", 1);
+	check_format("movem", M68K_SIZE_L, 2, op_list(0x8000), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%sp, (%a0)", 1);
+	check_format("movem", M68K_SIZE_L, 2, op_list(0x00800000), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%fp7, (%a0)", 0);
+	check_format("movem", M68K_SIZE_L, 2, op_list(0x00000180), op_kind(M68K_OPD_IND, 0, 0), "movem.l\t%d7/%a0, (%a0)", 1);
+
+	/* Expressions with a subtracted symbol and a negative constant. */
+	inst.op[0] = op_symbol(M68K_OPD_IMM, 0, 5, 0);
+	inst.op[0].expr.minus_symbol = 3;
+	check_format("move", M68K_SIZE_L, 2, inst.op[0], op_dreg(0), "move.l\t#sym5-sym3, %d0", 0);
+	inst.op[0].expr.value = -8;
+	check_format("move", M68K_SIZE_L, 2, inst.op[0], op_dreg(0), "move.l\t#sym5-sym3-8, %d0", 0);
+	inst.op[0].expr.symbol = 0;
+	inst.op[0].expr.value = 4;
+	check_format("move", M68K_SIZE_L, 2, inst.op[0], op_dreg(0), "move.l\t#-sym3+4, %d0", 0);
 
 	/* Register pairs. */
 	check_format("muls", M68K_SIZE_L, 2, op_kind(M68K_OPD_IND, 0, 0), op_pair(3, 4), "muls.l\t(%a0), %d3:%d4", 1);
@@ -2315,6 +2538,408 @@ test_enc_coverage(void)
 		check_mnemonic_has_vector(mnemonics[index]);
 }
 
+
+/*
+ * One operand text of the parser tests with the operand it must give.
+ */
+struct parsed_case {
+	const char *text;
+	enum m68k_operand_kind kind;
+	unsigned number;		/* the register, or the base register */
+	unsigned index_reg;
+	unsigned index_size;
+	unsigned scale;
+	int64_t value;			/* the constant of the expression */
+	int symbolic;			/* the expression holds a symbol */
+	uint32_t reglist;
+};
+
+/*
+ * Checks that an operand text parses to the operand of a case.
+ */
+static void
+check_parsed(
+	const struct parsed_case *expected)
+{
+	int status;
+
+	/* The statement assembles and has one operand. */
+	status = parse_operands(expected->text);
+	check_count++;
+	if (status != 0 || capture_status != 0 || captured_count != 1) {
+		sprintf(check_message, "[%.200s] was not parsed as one operand", expected->text);
+		check_fail(__FILE__, __LINE__, check_message);
+		return;
+	}
+
+	/* Every field of the operand is the one the syntax gives. */
+	sprintf(check_message, "[%.150s] kind", expected->text);
+	check_count++;
+	if ((int)captured[0].kind != (int)expected->kind) {
+		check_fail(__FILE__, __LINE__, check_message);
+		return;
+	}
+	sprintf(check_message, "[%.150s] number", expected->text);
+	check_count++;
+	if (captured[0].number != expected->number)
+		check_fail(__FILE__, __LINE__, check_message);
+	sprintf(check_message, "[%.150s] index register", expected->text);
+	check_count++;
+	if (captured[0].index_reg != expected->index_reg)
+		check_fail(__FILE__, __LINE__, check_message);
+	sprintf(check_message, "[%.150s] index size", expected->text);
+	check_count++;
+	if (captured[0].index_size != expected->index_size)
+		check_fail(__FILE__, __LINE__, check_message);
+	sprintf(check_message, "[%.150s] scale", expected->text);
+	check_count++;
+	if (captured[0].scale != expected->scale)
+		check_fail(__FILE__, __LINE__, check_message);
+	sprintf(check_message, "[%.150s] register list", expected->text);
+	check_count++;
+	if (captured[0].reglist != expected->reglist)
+		check_fail(__FILE__, __LINE__, check_message);
+	sprintf(check_message, "[%.150s] expression value", expected->text);
+	check_count++;
+	if (captured[0].expr.value != expected->value)
+		check_fail(__FILE__, __LINE__, check_message);
+	sprintf(check_message, "[%.150s] expression symbol", expected->text);
+	check_count++;
+	if ((captured[0].expr.symbol != 0) != expected->symbolic)
+		check_fail(__FILE__, __LINE__, check_message);
+
+	/* An operand with an expression says whether the expression is a constant. */
+	if (expected->kind != M68K_OPD_DREG && expected->kind != M68K_OPD_AREG && expected->kind != M68K_OPD_FREG &&
+	    expected->kind != M68K_OPD_FPCR && expected->kind != M68K_OPD_DPAIR && expected->kind != M68K_OPD_REGLIST &&
+	    expected->kind != M68K_OPD_IND && expected->kind != M68K_OPD_POSTINC && expected->kind != M68K_OPD_PREDEC) {
+		sprintf(check_message, "[%.150s] expression is_constant", expected->text);
+		check_count++;
+		if ((captured[0].expr.is_constant != 0) == expected->symbolic)
+			check_fail(__FILE__, __LINE__, check_message);
+	}
+}
+
+/* Checks the parsed form of every operand syntax. */
+static void
+test_enc_operands(void)
+{
+	static const struct parsed_case cases[] = {
+		{ "%d3", M68K_OPD_DREG, 3, 0, 0, 0, 0, 0, 0 },
+		{ "d7", M68K_OPD_DREG, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%D0", M68K_OPD_DREG, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%a5", M68K_OPD_AREG, 5, 0, 0, 0, 0, 0, 0 },
+		{ "A1", M68K_OPD_AREG, 1, 0, 0, 0, 0, 0, 0 },
+		{ "%sp", M68K_OPD_AREG, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%SP", M68K_OPD_AREG, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%fp", M68K_OPD_AREG, 6, 0, 0, 0, 0, 0, 0 },
+		{ "%fp0", M68K_OPD_FREG, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%fp7", M68K_OPD_FREG, 7, 0, 0, 0, 0, 0, 0 },
+		{ "fp3", M68K_OPD_FREG, 3, 0, 0, 0, 0, 0, 0 },
+		{ "%FP5", M68K_OPD_FREG, 5, 0, 0, 0, 0, 0, 0 },
+		{ "%fpcr", M68K_OPD_FPCR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%d1:%d2", M68K_OPD_DPAIR, 1, 2, 0, 0, 0, 0, 0 },
+		{ "d7:d0", M68K_OPD_DPAIR, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%d0-%d3/%a2", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x040F },
+		{ "%a6-%sp", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0xC000 },
+		{ "%fp0-%fp1", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x30000 },
+		{ "%d7-%d7", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x80 },
+		{ "%d0/%d2/%a0/%fp7", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x800105 },
+		{ "%a0/%d7", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x180 },
+		{ "#5", M68K_OPD_IMM, 0, 0, 0, 0, 5, 0, 0 },
+		{ "#-7", M68K_OPD_IMM, 0, 0, 0, 0, -7, 0, 0 },
+		{ "#sym", M68K_OPD_IMM, 0, 0, 0, 0, 0, 1, 0 },
+		{ "#sym+3", M68K_OPD_IMM, 0, 0, 0, 0, 3, 1, 0 },
+		{ "(%a2)", M68K_OPD_IND, 2, 0, 0, 0, 0, 0, 0 },
+		{ "(%sp)", M68K_OPD_IND, 7, 0, 0, 0, 0, 0, 0 },
+		{ "(a3)", M68K_OPD_IND, 3, 0, 0, 0, 0, 0, 0 },
+		{ "( %a1 )", M68K_OPD_IND, 1, 0, 0, 0, 0, 0, 0 },
+		{ "(%a2)+", M68K_OPD_POSTINC, 2, 0, 0, 0, 0, 0, 0 },
+		{ "-(%sp)", M68K_OPD_PREDEC, 7, 0, 0, 0, 0, 0, 0 },
+		{ "-(a4)", M68K_OPD_PREDEC, 4, 0, 0, 0, 0, 0, 0 },
+		{ "8(%a6)", M68K_OPD_DISP, 6, 0, 0, 0, 8, 0, 0 },
+		{ "(8,%a6)", M68K_OPD_DISP, 6, 0, 0, 0, 8, 0, 0 },
+		{ "-4(%a6)", M68K_OPD_DISP, 6, 0, 0, 0, -4, 0, 0 },
+		{ "(-4,%a6)", M68K_OPD_DISP, 6, 0, 0, 0, -4, 0, 0 },
+		{ "sym(%a1)", M68K_OPD_DISP, 1, 0, 0, 0, 0, 1, 0 },
+		{ "(sym+2,%a1)", M68K_OPD_DISP, 1, 0, 0, 0, 2, 1, 0 },
+		{ "(%a0,%d1.l*4)", M68K_OPD_INDEX, 0, 1, 4, 4, 0, 0, 0 },
+		{ "4(%a3,%a2.w)", M68K_OPD_INDEX, 3, 10, 2, 1, 4, 0, 0 },
+		{ "(-8,%a1,%d7.w*8)", M68K_OPD_INDEX, 1, 7, 2, 8, -8, 0, 0 },
+		{ "(%sp,%sp.l*2)", M68K_OPD_INDEX, 7, 15, 4, 2, 0, 0, 0 },
+		{ "(4,%a3,%d2.L*2)", M68K_OPD_INDEX, 3, 2, 4, 2, 4, 0, 0 },
+		{ "(sym,%a0,%d0.w)", M68K_OPD_INDEX, 0, 0, 2, 1, 0, 1, 0 },
+		{ "(%pc)", M68K_OPD_PC_DISP, 0, 0, 0, 0, 0, 0, 0 },
+		{ "8(%pc)", M68K_OPD_PC_DISP, 0, 0, 0, 0, 8, 0, 0 },
+		{ "(8,%pc)", M68K_OPD_PC_DISP, 0, 0, 0, 0, 8, 0, 0 },
+		{ "sym(%pc)", M68K_OPD_PC_DISP, 0, 0, 0, 0, 0, 1, 0 },
+		{ "(8,%pc,%d1.w*2)", M68K_OPD_PC_INDEX, 0, 1, 2, 2, 8, 0, 0 },
+		{ "(%pc,%a0.l)", M68K_OPD_PC_INDEX, 0, 8, 4, 1, 0, 0, 0 },
+		{ "100", M68K_OPD_ABS_L, 0, 0, 0, 0, 100, 0, 0 },
+		{ "100:l", M68K_OPD_ABS_L, 0, 0, 0, 0, 100, 0, 0 },
+		{ "100:w", M68K_OPD_ABS_W, 0, 0, 0, 0, 100, 0, 0 },
+		{ "-2:W", M68K_OPD_ABS_W, 0, 0, 0, 0, -2, 0, 0 },
+		{ "sym", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "sym+4", M68K_OPD_ABS_L, 0, 0, 0, 0, 4, 1, 0 },
+		{ "sym:w", M68K_OPD_ABS_W, 0, 0, 0, 0, 0, 1, 0 },
+		{ "(1+2)", M68K_OPD_ABS_L, 0, 0, 0, 0, 3, 0, 0 },
+		{ "(sym)", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "(sym+8)", M68K_OPD_ABS_L, 0, 0, 0, 0, 8, 1, 0 }
+	};
+	static const char *const refused[] = {
+		"%d8", "%a8", "%fp8", "%foo", "%", "(%d0)", "(%fp0)", "(%a0,%d1)", "(%a0,%d1*2)", "(%a0,%d1.l*3)", "(%a0,%d1.b)",
+		"(%a0,%d1.l*)", "(%a0,%fp0.l)", "(%a0,%pc.l)", "(%a0", "4(%a0", "(4,%a0", "(4,%d0)", "4(%d0)", "-(%d0)", "-(%pc)", "-(%a0",
+		"%d0:%a1", "%d0:", "%d0:5", "%d0-", "%d0-%a1", "%a0-%d1", "%d3-%d1", "%d0/", "%d0/5", "%fp0-%d1", "%pc", "%d0-%pc", "100:x", "100:",
+		"#", "#%d0", "(", ")", "(,%a0)", "()"
+	};
+	unsigned index;
+	int status;
+
+	/* Each text gives its operand. */
+	for (index = 0;
+	     index < ZC_COUNTOF(cases);
+	     index++)
+		check_parsed(&cases[index]);
+
+	/* Two operands, with the comma between. */
+	status = parse_operands("%d0, (%a1)+");
+	CHECK_I64(status, 0);
+	CHECK_U64(captured_count, 2);
+	CHECK_U64(captured[0].kind, M68K_OPD_DREG);
+	CHECK_U64(captured[1].kind, M68K_OPD_POSTINC);
+	CHECK_U64(captured[1].number, 1);
+	status = parse_operands("");
+	CHECK_I64(status, 0);
+	CHECK_U64(captured_count, 0);
+
+	/* A text that is no operand is refused by the parser itself, which says so. */
+	for (index = 0;
+	     index < ZC_COUNTOF(refused);
+	     index++) {
+		status = parse_operands(refused[index]);
+		check_count++;
+		if (status == 0 || capture_status != -1) {
+			sprintf(check_message, "[%.150s] was accepted by the operand parser", refused[index]);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+}
+
+/*
+ * Checks that an instruction with valid operands is encoded and that each kind of damage is refused: an operand
+ * count it does not take, a size it does not take, a floating point register, nothing or register number 8 in
+ * any place.  min_count and max_count are the operand counts the instruction takes.
+ */
+static void
+check_form(
+	const char *mnemonic,
+	enum m68k_size size,
+	enum m68k_size bad_size,
+	unsigned count,
+	struct m68k_asm_operand first,
+	struct m68k_asm_operand second,
+	unsigned min_count,
+	unsigned max_count)
+{
+	struct m68k_asm_inst inst;
+	struct m68k_asm_inst damaged;
+	struct m68k_encoded encoded;
+	const char *message;
+	unsigned place;
+	unsigned other;
+	int status;
+
+	/* The instruction itself is encoded. */
+	make_inst(&inst, mnemonic, size, count, first, second);
+	status = m68k_encode(&inst, &encoded, &message);
+	check_count++;
+	if (status != 0) {
+		sprintf(check_message, "[%s] valid operands were refused: %s", mnemonic, message);
+		check_fail(__FILE__, __LINE__, check_message);
+		return;
+	}
+
+	/* Every operand count it does not take is refused. */
+	for (other = 0;
+	     other <= 2;
+	     other++) {
+		if (other >= min_count && other <= max_count)
+			continue;
+		damaged = inst;
+		damaged.operand_count = other;
+		check_error(&damaged, "wrong number of operands");
+	}
+
+	/* A size it does not take is refused. */
+	damaged = inst;
+	damaged.size = bad_size;
+	status = m68k_encode(&damaged, &encoded, &message);
+	check_count++;
+	if (status == 0) {
+		sprintf(check_message, "[%s] was accepted with a size it does not take", mnemonic);
+		check_fail(__FILE__, __LINE__, check_message);
+	}
+
+	/* Each place in turn: a floating point register, nothing, and register number 8. */
+	for (place = 0;
+	     place < count;
+	     place++) {
+		damaged = inst;
+		damaged.op[place] = op_kind(M68K_OPD_FREG, 0, 0);
+		status = m68k_encode(&damaged, &encoded, &message);
+		check_count++;
+		if (status == 0) {
+			sprintf(check_message, "[%s] was accepted with a floating point register in place %u", mnemonic, place);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		damaged = inst;
+		damaged.op[place] = op_none();
+		status = m68k_encode(&damaged, &encoded, &message);
+		check_count++;
+		if (status == 0) {
+			sprintf(check_message, "[%s] was accepted with no operand in place %u", mnemonic, place);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		if (inst.op[place].kind == M68K_OPD_DREG || inst.op[place].kind == M68K_OPD_AREG ||
+		    inst.op[place].kind == M68K_OPD_IND || inst.op[place].kind == M68K_OPD_DPAIR) {
+			damaged = inst;
+			damaged.op[place].number = 8;
+			status = m68k_encode(&damaged, &encoded, &message);
+			check_count++;
+			if (status == 0) {
+				sprintf(check_message, "[%s] was accepted with register number 8 in place %u", mnemonic, place);
+				check_fail(__FILE__, __LINE__, check_message);
+			}
+		}
+		if (inst.op[place].kind == M68K_OPD_DPAIR) {
+			damaged = inst;
+			damaged.op[place].index_reg = 8;
+			status = m68k_encode(&damaged, &encoded, &message);
+			check_count++;
+			if (status == 0) {
+				sprintf(check_message, "[%s] was accepted with the second register 8 in place %u", mnemonic, place);
+				check_fail(__FILE__, __LINE__, check_message);
+			}
+		}
+	}
+}
+
+/* Checks the damage to every instruction with valid operands. */
+static void
+test_enc_forms(void)
+{
+	static const char *const sized[] = {
+		"move", "add", "sub", "and", "or", "eor", "cmp", "addx", "subx"
+	};
+	static const char *const unary[] = {
+		"clr", "neg", "negx", "not", "tst"
+	};
+	static const char *const immediate[] = {
+		"addi", "subi", "andi", "ori", "eori", "cmpi", "addq", "subq"
+	};
+	static const char *const address[] = {
+		"adda", "suba", "cmpa"
+	};
+	static const char *const word_muldiv[] = {
+		"muls", "mulu", "divs", "divu"
+	};
+	static const char *const shifts[] = {
+		"asl", "asr", "lsl", "lsr"
+	};
+	static const char *const branches[] = {
+		"bra", "bsr", "bhi", "bls", "bcc", "bcs", "bne", "beq", "bvc", "bvs", "bpl", "bmi", "bge", "blt", "bgt", "ble"
+	};
+	static const char *const sets[] = {
+		"st", "sf", "shi", "sls", "scc", "scs", "sne", "seq", "svc", "svs", "spl", "smi", "sge", "slt", "sgt", "sle"
+	};
+	unsigned index;
+
+	/* The instructions with a data register source and destination. */
+	for (index = 0;
+	     index < ZC_COUNTOF(sized);
+	     index++)
+		check_form(sized[index], M68K_SIZE_L, M68K_SIZE_X, 2, op_dreg(0), op_dreg(1), 2, 2);
+	for (index = 0;
+	     index < ZC_COUNTOF(unary);
+	     index++)
+		check_form(unary[index], M68K_SIZE_L, M68K_SIZE_X, 1, op_dreg(0), op_none(), 1, 1);
+	for (index = 0;
+	     index < ZC_COUNTOF(immediate);
+	     index++)
+		check_form(immediate[index], M68K_SIZE_L, M68K_SIZE_X, 2, op_imm(1), op_dreg(0), 2, 2);
+	for (index = 0;
+	     index < ZC_COUNTOF(address);
+	     index++)
+		check_form(address[index], M68K_SIZE_L, M68K_SIZE_B, 2, op_dreg(0), op_areg(1), 2, 2);
+	for (index = 0;
+	     index < ZC_COUNTOF(word_muldiv);
+	     index++) {
+		check_form(word_muldiv[index], M68K_SIZE_W, M68K_SIZE_B, 2, op_dreg(0), op_dreg(1), 2, 2);
+		check_form(word_muldiv[index], M68K_SIZE_L, M68K_SIZE_B, 2, op_dreg(0), op_dreg(1), 2, 2);
+	}
+	for (index = 0;
+	     index < ZC_COUNTOF(shifts);
+	     index++) {
+		check_form(shifts[index], M68K_SIZE_L, M68K_SIZE_X, 2, op_imm(1), op_dreg(0), 1, 2);
+		check_form(shifts[index], M68K_SIZE_W, M68K_SIZE_L, 1, op_kind(M68K_OPD_IND, 0, 0), op_none(), 1, 2);
+		check_form(shifts[index], M68K_SIZE_B, M68K_SIZE_X, 2, op_dreg(2), op_dreg(0), 1, 2);
+	}
+	for (index = 0;
+	     index < ZC_COUNTOF(branches);
+	     index++)
+		check_form(branches[index], M68K_SIZE_W, M68K_SIZE_X, 1, op_symbol(M68K_OPD_TARGET, 0, 1, 0), op_none(), 1, 1);
+	for (index = 0;
+	     index < ZC_COUNTOF(sets);
+	     index++)
+		check_form(sets[index], M68K_SIZE_NONE, M68K_SIZE_L, 1, op_dreg(0), op_none(), 1, 1);
+
+	/* The instructions with their own shapes. */
+	check_form("movea", M68K_SIZE_L, M68K_SIZE_B, 2, op_dreg(0), op_areg(1), 2, 2);
+	check_form("moveq", M68K_SIZE_NONE, M68K_SIZE_W, 2, op_imm(1), op_dreg(0), 2, 2);
+	check_form("lea", M68K_SIZE_NONE, M68K_SIZE_W, 2, op_kind(M68K_OPD_IND, 0, 0), op_areg(1), 2, 2);
+	check_form("pea", M68K_SIZE_NONE, M68K_SIZE_W, 1, op_kind(M68K_OPD_IND, 0, 0), op_none(), 1, 1);
+	check_form("divsl", M68K_SIZE_L, M68K_SIZE_W, 2, op_dreg(0), op_pair(1, 2), 2, 2);
+	check_form("divul", M68K_SIZE_L, M68K_SIZE_W, 2, op_dreg(0), op_pair(1, 2), 2, 2);
+	check_form("muls", M68K_SIZE_L, M68K_SIZE_B, 2, op_dreg(0), op_pair(1, 2), 2, 2);
+	check_form("divu", M68K_SIZE_L, M68K_SIZE_B, 2, op_dreg(0), op_pair(1, 2), 2, 2);
+	check_form("ext", M68K_SIZE_W, M68K_SIZE_B, 1, op_dreg(0), op_none(), 1, 1);
+	check_form("ext", M68K_SIZE_L, M68K_SIZE_X, 1, op_dreg(0), op_none(), 1, 1);
+	check_form("extb", M68K_SIZE_L, M68K_SIZE_W, 1, op_dreg(0), op_none(), 1, 1);
+	check_form("swap", M68K_SIZE_NONE, M68K_SIZE_L, 1, op_dreg(0), op_none(), 1, 1);
+	check_form("jsr", M68K_SIZE_NONE, M68K_SIZE_W, 1, op_kind(M68K_OPD_IND, 0, 0), op_none(), 1, 1);
+	check_form("jmp", M68K_SIZE_NONE, M68K_SIZE_W, 1, op_kind(M68K_OPD_IND, 0, 0), op_none(), 1, 1);
+	check_form("link", M68K_SIZE_W, M68K_SIZE_B, 2, op_areg(6), op_imm(0), 2, 2);
+	check_form("link", M68K_SIZE_L, M68K_SIZE_X, 2, op_areg(6), op_imm(0), 2, 2);
+	check_form("unlk", M68K_SIZE_NONE, M68K_SIZE_W, 1, op_areg(6), op_none(), 1, 1);
+	check_form("movem", M68K_SIZE_L, M68K_SIZE_B, 2, op_list(1), op_kind(M68K_OPD_IND, 0, 0), 2, 2);
+	check_form("movem", M68K_SIZE_W, M68K_SIZE_X, 2, op_kind(M68K_OPD_POSTINC, 0, 0), op_list(1), 2, 2);
+	check_form("trap", M68K_SIZE_NONE, M68K_SIZE_W, 1, op_imm(0), op_none(), 1, 1);
+	check_form("nop", M68K_SIZE_NONE, M68K_SIZE_W, 0, op_none(), op_none(), 0, 0);
+	check_form("rts", M68K_SIZE_NONE, M68K_SIZE_W, 0, op_none(), op_none(), 0, 0);
+	check_form("illegal", M68K_SIZE_NONE, M68K_SIZE_W, 0, op_none(), op_none(), 0, 0);
+
+	/* An address register operand that is valid where it is written, with a garbage number where none is read. */
+	{
+		struct m68k_asm_inst inst;
+		struct m68k_encoded encoded;
+		const char *message;
+		int status;
+
+		/* The number field of an absolute address, a PC-relative operand and an immediate value is not read. */
+		make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_ABS_L, 99, 4), op_kind(M68K_OPD_ABS_W, 99, 4));
+		status = m68k_encode(&inst, &encoded, &message);
+		CHECK_I64(status, 0);
+		make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_PC_DISP, 99, 4), op_dreg(0));
+		status = m68k_encode(&inst, &encoded, &message);
+		CHECK_I64(status, 0);
+		make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_IMM, 99, 4), op_dreg(0));
+		status = m68k_encode(&inst, &encoded, &message);
+		CHECK_I64(status, 0);
+		make_inst(&inst, "move", M68K_SIZE_L, 2, op_index(M68K_OPD_PC_INDEX, 99, 4, 1, 2, 1), op_dreg(0));
+		status = m68k_encode(&inst, &encoded, &message);
+		CHECK_I64(status, 0);
+	}
+}
+
 /* Checks that text the encoder cannot take is refused with an error. */
 static void
 test_enc_errors(void)
@@ -2344,6 +2969,8 @@ main(void)
 	test_enc_vectors();
 	test_enc_sweeps();
 	test_enc_parse();
+	test_enc_operands();
+	test_enc_forms();
 	test_enc_relocs();
 	test_enc_apply_fixup();
 	test_enc_targets();
