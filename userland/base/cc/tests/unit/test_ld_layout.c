@@ -2965,6 +2965,8 @@ test_nobits_header_offset(void)
 	struct lk_output_section *bss;
 	uint32_t text;
 	unsigned bss_header;
+	uint64_t length;
+	unsigned delta;
 	int status;
 
 	/*
@@ -3043,11 +3045,71 @@ test_nobits_header_offset(void)
 	free_object(object);
 
 	/*
-	 * A section the linker builds with size 0 and a place past the end of the
-	 * loaded part: the layout puts the empty .interp at 0x190 in this link; it is
-	 * moved to 0x9000 before the image is made, which no layout would do, to see
-	 * what the header of such a section says.  It is the end of the loaded part.
+	 * A section with no bytes whose place is inside the file keeps it: .tdata (8,
+	 * align 8), .tbss (16, align 8) and .data (8, align 8) in a static executable.
+	 * .tdata at 0x402000 to 0x402008; .tbss takes no room, so it is at 0x402008
+	 * and .data is there too, to 0x402010.  The writable load has 0x10 bytes in
+	 * the file, ending at 0x2010, so .tbss (file offset 0x2008) is inside it.
 	 */
+	object = new_object();
+	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+	add_section(object, ".tdata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 8, 8, 0x40);
+	add_section(object, ".tbss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 8, 16, 0);
+	add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x50);
+	add_global(object, "_start", ZC_STT_FUNC, text, 0);
+	start(&fixture, LK_OUTPUT_EXEC);
+	status = link_one(&fixture, object);
+	check_clean_and_accepted(&fixture, status);
+	CHECK_U64(address_of(&fixture, ".tbss"), 0x402008);
+	CHECK_U64(address_of(&fixture, ".data"), 0x402008);
+	CHECK_U64(loaded_end(&fixture), 0x2010);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".tbss"), 24, 8), 0x2008);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".data"), 24, 8), 0x2008);
+	stop(&fixture);
+	free_object(object);
+
+	/*
+	 * A section the linker builds with size 0 and a place beyond the loaded part: the
+	 * layout puts the empty .interp at 0x190 in this link; it is moved before the
+	 * file is made, which no layout would do, to see what the header says.  The
+	 * loaded part ends where the image ends once it is made (the check on the
+	 * program headers confirms it).  One byte before that end the place is inside
+	 * the file and stays; at the end and one byte past it the header says the end.
+	 */
+	for (delta = 0; delta < 3; delta++) {
+		object = new_object();
+		text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+		add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x20);
+		add_global(object, "_start", ZC_STT_FUNC, text, 0);
+		start(&fixture, LK_OUTPUT_PIE);
+		fixture.dynamic_parts = 2;
+		objects[0] = object;
+		status = run_link_without_relocations(&fixture, objects, 1, STAGE_LAYOUT);
+		CHECK_I64(status, 0);
+		interp = output_named(&fixture, ".interp");
+		CHECK(interp != NULL);
+		if (interp != NULL) {
+			CHECK_U64(interp->size, 0);
+			CHECK_U64(interp->offset, 0x190);
+			status = lk_image_prepare(&fixture.ctx);
+			CHECK_I64(status, 0);
+			length = fixture.ctx.image.length;
+			interp->offset = length - 1U + delta;
+			status = lk_write_output(&fixture.ctx);
+			CHECK_I64(status, 0);
+			CHECK_U64(loaded_end(&fixture), length);
+			if (delta == 0)
+				CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), length - 1U);
+			else
+				CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), length);
+			CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 32, 8), 0);
+			check_header_offsets_inside(&fixture);
+		}
+		stop(&fixture);
+		free_object(object);
+	}
+
+	/* The same past the end by far: the end of the loaded part. */
 	object = new_object();
 	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
 	add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x20);
@@ -3060,15 +3122,14 @@ test_nobits_header_offset(void)
 	interp = output_named(&fixture, ".interp");
 	CHECK(interp != NULL);
 	if (interp != NULL) {
-		CHECK_U64(interp->size, 0);
-		CHECK_U64(interp->offset, 0x190);
 		interp->offset = 0x9000;
 		status = lk_image_prepare(&fixture.ctx);
 		CHECK_I64(status, 0);
+		length = fixture.ctx.image.length;
 		status = lk_write_output(&fixture.ctx);
 		CHECK_I64(status, 0);
-		CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), loaded_end(&fixture));
-		CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 32, 8), 0);
+		CHECK_U64(loaded_end(&fixture), length);
+		CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), length);
 		check_header_offsets_inside(&fixture);
 	}
 	stop(&fixture);
