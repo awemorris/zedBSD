@@ -31,8 +31,3 @@ modules:
           - .git
           - build
           - plan
-      - type: file
-        url: https://github.com/googlefonts/noto-emoji/raw/v2.047/fonts/NotoColorEmoji.ttf
-        sha256: 39ee3c587e10e89669b9ff32703261d10d5f9c4dd5ad147b6b5a1c5200591817
-        dest: distfiles
-        dest-filename: NotoColorEmoji-2.047.ttf

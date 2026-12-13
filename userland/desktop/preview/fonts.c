@@ -31,15 +31,15 @@ __asm__(
 	".pushsection .rodata\n"
 	".balign 16\n"
 	"preview_font_sans:\n"
-	".incbin \"userland/desktop/fonts/Mahora-Regular.ttf\"\n"
+	".incbin \"userland/desktop/fonts/mahora/Mahora-Regular.ttf\"\n"
 	"preview_font_sans_end:\n"
 	".balign 16\n"
 	"preview_font_bold:\n"
-	".incbin \"userland/desktop/fonts/Mahora-Bold.ttf\"\n"
+	".incbin \"userland/desktop/fonts/mahora/Mahora-Bold.ttf\"\n"
 	"preview_font_bold_end:\n"
 	".balign 16\n"
 	"preview_font_mono:\n"
-	".incbin \"userland/desktop/fonts/Mahora-Mono.ttf\"\n"
+	".incbin \"userland/desktop/fonts/mahora/Mahora-Mono.ttf\"\n"
 	"preview_font_mono_end:\n"
 	".popsection\n");
 

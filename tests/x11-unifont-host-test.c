@@ -31,8 +31,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define TEST_UNIFONT_PATH	"build/distfiles/unifont_jp-15.0.06.ttf"
-#define TEST_MONO_PATH		"userland/desktop/fonts/Mahora-Mono.ttf"
+#define TEST_UNIFONT_PATH	"userland/desktop/fonts/unifont/unifont_jp-15.0.06.ttf"
+#define TEST_MONO_PATH		"userland/desktop/fonts/mahora/Mahora-Mono.ttf"
 
 static unsigned test_checks;
 static unsigned test_failures;
