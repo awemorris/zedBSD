@@ -288,6 +288,11 @@ struct mt792x_connection {
 	uint8_t ap_record;
 	uint8_t roc_held;
 	uint8_t reserved_connection[5];
+	/* The keys installed for a rekey, held until the WLAN layer activates them (the chip holds none of them yet); their generations are pending_*_key_generation. */
+	uint8_t pending_pairwise_key[16];
+	uint8_t pending_group_key[16];
+	uint8_t pending_group_key_index;
+	uint8_t reserved_keys[7];
 };
 
 /* One adapter. */
