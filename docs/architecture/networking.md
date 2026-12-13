@@ -153,7 +153,14 @@ Both drivers share the same contract with the stack:
   stack counts it as a queue drop (`tx_dropped`, not `tx_errors`), and TCP
   keeps the refused segment and the ones behind it and sends them again on the
   network worker's next pass (see the comment at the top of
-  [`tcp.c`](../../src/kern/net/tcp.c)), so a refusal costs time, not data.
+  [`tcp.c`](../../src/kern/net/tcp.c)), so for TCP a refusal costs time, not
+  data.  No queue stands in front of the driver, so for a sender that does not
+  send again (an ICMP echo reply, UDP, an ARP or neighbour answer, a TCP
+  reset) a refusal loses the packet.  TCP marks the packets its output retry
+  would send again (`PACKET_BUF_TX_RETRIED`, in `packet-buf.h`), and a driver
+  may refuse those a little before its ring is full, so that the last slots
+  stay for the other senders; the Wi-Fi data rings do (section 1.2.2), and the
+  Ethernet drivers here take every frame alike.
 - Both offer `NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`: the controller fills in the
   IPv4 header's and the TCP checksum; for a frame shorter than 60 bytes, which
   the driver pads in a copy, the driver computes them itself.  Received IPv4,
@@ -356,7 +363,16 @@ as their bring-up is not finished.
   it; every other frame a position retires is reported as sent.  A ring
   holds at most 255 frames, so the driver never writes a descriptor the
   firmware has not released, and a free descriptor points at a one-buffer
-  invalid command instead of being left empty or stale.
+  invalid command instead of being left empty or stale.  The ring of TID 0
+  keeps its last 16 slots from frames whose sender sends again after a
+  refusal: the WLAN layer passes a packet's `PACKET_BUF_TX_RETRIED` to the
+  radio as `WLAN_RADIO_TX_YIELD`, and such a frame is refused (`EBUSY`,
+  the ring untouched) once 239 frames are in flight, while any other frame
+  may take the ring up to 255.  One TCP connection would otherwise keep the
+  ring full and every echo reply or datagram that came between its refusals
+  would be lost.  The 8265's data queue 4 keeps the same 16 slots while it
+  aggregates (256 slots, 255 frames); before that it holds 31 frames and
+  only keeps its four slots for the key handshake.
   Every frame's completion is reported to the WLAN layer exactly once (TX
   response, block-ack notice or watchdog) or left to the end of the
   connection when a queue or the connection goes away, so the AX211
@@ -1458,7 +1474,13 @@ network configuration without manual user intervention.
   to 5 minutes.
   After a firmware failure the driver's recovery stops the device first, sends
   no command to the failed firmware, and only then reports the lost link; the
-  association itself is made again by `networkd`.
+  association itself is made again by `networkd`. This holds for the older
+  two-image devices (the Intel 8265) as for the newer ones: a failure found
+  while the driver waits for a command's answer starts the same recovery, and
+  a device stop whose DMA does not report idle in time still succeeds once the
+  reset has halted it. The restarted firmware keeps nothing of the earlier
+  scan, so the WLAN layer forgets its scan results when the driver gives it
+  the new epoch's scan profile, and the next join waits for a new scan.
 - **Diagnostics**:
   The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
   of each client admission stays on the standard error it was started with.

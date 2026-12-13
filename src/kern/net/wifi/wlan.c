@@ -28,6 +28,11 @@
  * it lives under the control gate and is discarded when the generation
  * ends.  A radio that registers nothing sees exactly the frames it saw
  * before.
+ *
+ * A data packet whose sender sends it again after a refusal
+ * (PACKET_BUF_TX_RETRIED) goes to the radio with WLAN_RADIO_TX_YIELD, so a
+ * radio may keep the last places of its queue for the senders that do not.
+ * The connected access point's beacons keep the station's signal current.
  */
 
 #include "kern/net/wlan.h"
@@ -1329,6 +1334,15 @@ wlan_station_report_frame(
 				station_beacon_watch_refresh_locked(station,
 				    station_now_locked(station));
 
+				/*
+				 * The signal of the connected access point as
+				 * its latest beacon came; a radio that gives no
+				 * signal reports 0, which leaves the last one.
+				 */
+				if (management_bss.rssi_dbm != 0)
+					station->selected.rssi_dbm =
+					    management_bss.rssi_dbm;
+
 				/* Latches an announced switch and a changed operation for the timer. */
 				if (announcement_found) {
 					channel_wake = station_channel_switch_latch_locked(
@@ -1713,6 +1727,8 @@ wlan_station_transmit(
 	request.encrypted = 1U;
 	request.key_index = 0U;
 	request.tid = tid;
+	if ((packet->flags & PACKET_BUF_TX_RETRIED) != 0U)
+		request.flags = WLAN_RADIO_TX_YIELD;
 	request.frame = mpdu;
 	request.length = mpdu_length;
 	result = station->ops->frame_transmit(station->radio_context, &request);

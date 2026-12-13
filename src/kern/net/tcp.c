@@ -171,11 +171,16 @@
 
 /*
  * What tcp_output_segment is asked (output): a pure acknowledgement that
- * would tell nothing new is not sent (NEWS_ONLY), and the segment carries
- * new data, sent for the first time, which may go ECN-capable (NEW_DATA).
+ * would tell nothing new is not sent (NEWS_ONLY), the segment carries new
+ * data, sent for the first time, which may go ECN-capable (NEW_DATA), and
+ * a refusal by the device (TCP_REFUSAL_DEVICE) keeps the segment for the
+ * output retry, so its packet is marked PACKET_BUF_TX_RETRIED (RETRIED).
+ * A segment that nothing sends again after a refusal (a reset, a probe, a
+ * SYN-ACK resent once) goes without RETRIED.
  */
 #define TCP_OUTPUT_NEWS_ONLY 0x1U
 #define TCP_OUTPUT_NEW_DATA 0x2U
+#define TCP_OUTPUT_RETRIED 0x4U
 
 /*
  * The largest payload a segment of this end carries: one standard packet
@@ -2557,7 +2562,7 @@ tcp_timer_run(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends the oldest segment, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip, 0);
+		error = tcp_send_segment_cut(endpoint, sequence + skip, flags, payload, length - skip, TCP_OUTPUT_RETRIED);
 		refusal = tcp_refusal_of(error);
 
 		/*
@@ -4229,7 +4234,7 @@ tcp_send_segment_carried(
 	int error;
 
 	/* Builds the segment around the payload, its first sending, and hands it to the device. */
-	error = tcp_output_segment(endpoint, sequence, flags, NULL, 0, carrier, TCP_OUTPUT_NEW_DATA);
+	error = tcp_output_segment(endpoint, sequence, flags, NULL, 0, carrier, TCP_OUTPUT_NEW_DATA | TCP_OUTPUT_RETRIED);
 
 	/* Counts the segment as tcp_send_segment_at does. */
 	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
@@ -5637,7 +5642,11 @@ tcp_output_segment_owned(
 #endif
 
 	/* A copy sent before may carry the marks of its last way out. */
-	packet->flags &= ~(PACKET_BUF_TX_CSUM_TCP | PACKET_BUF_TX_CSUM_IPV4);
+	packet->flags &= ~(PACKET_BUF_TX_CSUM_TCP | PACKET_BUF_TX_CSUM_IPV4 | PACKET_BUF_TX_RETRIED);
+
+	/* One the output retry sends again after a refusal tells the device so. */
+	if ((output & TCP_OUTPUT_RETRIED) != 0)
+		packet->flags |= PACKET_BUF_TX_RETRIED;
 
 	/* The Type of Service byte or traffic class the socket's packets go with (IP_TOS, IPV6_TCLASS). */
 	packet->traffic_class = inet_socket_send_class(&endpoint->tcp.inet, ipv6);
@@ -7480,7 +7489,7 @@ tcp_sack_resend(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Resends it, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, TCP_OUTPUT_RETRIED);
 		refusal = tcp_refusal_of(error);
 		retries = tcp_refusal_retries(refusal);
 
@@ -10656,7 +10665,8 @@ tcp_send_unsent(
 			spin_unlock_irqrestore(&socket->lock, irq);
 
 			/* Hands the packet to the device, which cuts it. */
-			error = tcp_output_segment(endpoint, sequence, tso_flags, NULL, 0, tso, TCP_OUTPUT_NEW_DATA);
+			error = tcp_output_segment(endpoint, sequence, tso_flags, NULL, 0, tso,
+			    TCP_OUTPUT_NEW_DATA | TCP_OUTPUT_RETRIED);
 			refusal = tcp_refusal_of(error);
 			retries = tcp_refusal_retries(refusal);
 
@@ -10721,7 +10731,7 @@ tcp_send_unsent(
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Hands it to the device, cut to the segment size. */
-		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, output);
+		error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, output | TCP_OUTPUT_RETRIED);
 		refusal = tcp_refusal_of(error);
 
 		/*
@@ -11098,7 +11108,7 @@ tcp_send_ack_pending(
 	refusal = TCP_REFUSAL_NONE;
 	retries = 0;
 	for (sent = 0; sent < count; sent++) {
-		error = tcp_send_segment_at(endpoint, sequence, TCP_ACK, NULL, 0);
+		error = tcp_send_segment_news(endpoint, sequence, TCP_ACK, NULL, 0, TCP_OUTPUT_RETRIED);
 		refusal = tcp_refusal_of(error);
 		retries = tcp_refusal_retries(refusal);
 		if (retries)
@@ -11206,10 +11216,10 @@ tcp_send_ack_news(
 
 	spin_unlock_irqrestore(&socket->lock, irq);
 
-	/* Hands it to the device, unless it would tell nothing new. */
-	output = 0;
+	/* Hands it to the device, unless it would tell nothing new; a refused one is kept for the output retry. */
+	output = TCP_OUTPUT_RETRIED;
 	if (news_only)
-		output = TCP_OUTPUT_NEWS_ONLY;
+		output |= TCP_OUTPUT_NEWS_ONLY;
 
 	/* Sends the acknowledgement. */
 	error = tcp_send_segment_news(endpoint, sequence, TCP_ACK, NULL, 0, output);
