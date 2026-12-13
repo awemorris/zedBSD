@@ -25,8 +25,12 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 
+#include "lib/zc.h"
 #include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
+#include "ld/ld.h"
 #include "i386/i386.h"
 
 /*
@@ -44,6 +48,12 @@
  * The mask of a value written to an 8-bit field.
  */
 #define I386_RELOC_MASK8	0xffU
+
+/*
+ * The size of one entry of the procedure linkage table, which a jump through
+ * the global offset table and padding fill.
+ */
+#define I386_PLT_ENTRY_SIZE	16U
 
 /*
  * The diagnostic for a 16-bit or 8-bit field the value does not fit; it
@@ -74,6 +84,39 @@ static const char i386_reloc_message_dynamic[] = "relocation type is made only b
  * not given the inputs for.
  */
 static const char i386_reloc_message_unknown[] = "relocation type is not handled";
+
+/* The two passes of the linker's relocation part and the writing of a PLT entry. */
+static int i386_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int i386_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static void i386_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+
+/*
+ * The relocation part of i386 for the linker.
+ *
+ * Only the relocations that need no table (the 32-, 16- and 8-bit absolute
+ * and PC-relative types and the PLT type of a static link) are made, in a
+ * static executable; the tables, the thread-local rewrites and the dynamic
+ * outputs are refused with a diagnostic.
+ *
+ * Values referenced: [I386ABI] 1.0, 4.4.1 (Table 4.9: R_386_RELATIVE 8, GLOB_DAT 6, JMP_SLOT 7, 32 1,
+ * TLS_TPOFF 14, TLS_DTPMOD32 35, TLS_DTPOFF32 36) and 4.4.3 (the PLT entry is 16 bytes).
+ */
+const struct lk_target_ops i386_lk_target_ops = {
+	&zc_target_i386,
+	i386_lk_scan,
+	i386_lk_apply,
+	I386_PLT_ENTRY_SIZE,
+	i386_lk_write_plt_entry,
+	8,
+	6,
+	7,
+	1,
+	14,
+	35,
+	36,
+	0,
+	0xcc
+};
 
 /* Reads a 64-bit two's complement bit pattern as a signed number. */
 static int64_t i386_reloc_signed(uint64_t bits);
@@ -287,4 +330,100 @@ i386_reloc_narrow(
 	/* Keeps the bits the field holds. */
 	*value = bits & mask;
 	return 0;
+}
+
+/*
+ * Checks that a relocation can be made without the tables of the linker, in a static executable.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_lk_scan(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct i386_reloc_input input;
+	uint64_t value;
+	unsigned field_size;
+	const char *message;
+	int status;
+
+	/* Only a static executable is linked for now: a dynamic output needs relocations of its own. */
+	if (ctx->options->kind != LK_OUTPUT_EXEC)
+		return lk_reloc_error(ctx, site, "a dynamic i386 output is not supported");
+
+	/* A type that needs the global offset table or a rewrite is refused by the calculation, given the static form. */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.is_static = 1;
+	status = i386_reloc_compute(&input, &value, &field_size, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* The types that read the table need its address, which this part does not have yet. */
+	if (site->reloc->type == ZC_R_386_GOT32 || site->reloc->type == ZC_R_386_GOTOFF || site->reloc->type == ZC_R_386_GOTPC)
+		return lk_reloc_error(ctx, site, "a global offset table relocation is not supported");
+
+	/* Succeeded: nothing to record. */
+	return 0;
+}
+
+/*
+ * Computes one relocation and writes it into the output image.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_lk_apply(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct i386_reloc_input input;
+	uint64_t value;
+	unsigned field_size;
+	const char *message;
+	int status;
+
+	/* The inputs of the calculation: the symbol, the place and the addend. */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.S = site->value;
+	input.P = site->place;
+	input.A = site->reloc->addend;
+	input.is_static = 1;
+
+	/* The calculation, which refuses a value the field cannot hold. */
+	status = i386_reloc_compute(&input, &value, &field_size, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* The relocation that writes nothing is done. */
+	if (field_size == 0)
+		return 0;
+
+	/* The field must lie inside the section it belongs to. */
+	if (site->reloc->offset + field_size > lk_section_size(site->section))
+		return lk_reloc_error(ctx, site, "the %u-byte field extends past the end of the section", field_size);
+
+	/* Stores the low bytes, least significant first. */
+	zc_put_le(site->bytes, value, field_size);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes one entry of the procedure linkage table.
+ */
+static void
+i386_lk_write_plt_entry(
+	unsigned char *entry,
+	uint64_t entry_address,
+	uint64_t got_slot_address)
+{
+	ZC_UNUSED_PARAMETER(entry);
+	ZC_UNUSED_PARAMETER(entry_address);
+	ZC_UNUSED_PARAMETER(got_slot_address);
+
+	ZC_STUB();
 }

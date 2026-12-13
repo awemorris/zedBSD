@@ -72,6 +72,9 @@ static int old_style_matches(const struct fe_func_info *prototype, const struct 
 static void layout_struct(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
 static void layout_union(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
 static int place_bitfield(struct fe_ctx *ctx, struct fe_member *member, uint64_t *bit_cursor, unsigned *record_align, int packed);
+static int place_window_bitfield(struct fe_ctx *ctx, struct fe_member *member, uint64_t *bit_cursor, uint64_t unit_bytes, unsigned align);
+static unsigned covering_unit(struct fe_ctx *ctx, struct fe_member *member, uint64_t span);
+static int place_union_bitfield(struct fe_ctx *ctx, struct fe_member *member);
 static int member_has_const(const struct fe_type *type);
 static void agg_collect(struct fe_ctx *ctx, const struct fe_type *type, uint64_t base, struct zc_vec *leaves);
 static void agg_sort(struct zc_vec *leaves);
@@ -1515,6 +1518,7 @@ layout_union(
 
 			/* A bit-field counts the bytes of its bits; only a named one sets the alignment. */
 			size = (member->bit_width + 7) / 8;
+			place_union_bitfield(ctx, member);
 			if (member->name != NULL) {
 				align = fe_type_align(ctx, member->type);
 				if (align > record->align)
@@ -1547,15 +1551,26 @@ layout_union(
  *
  * Every target puts a bit-field in a unit of its declared type and starts it
  * at the next unit boundary when it would cross the end of the unit.  The
- * targets differ in one thing, whether an unnamed or zero-width bit-field
- * gives its type's alignment to the struct:
+ * targets differ in two things.
+ *
+ * Whether an unnamed or zero-width bit-field gives its type's alignment to
+ * the struct:
  * - x86_64: no ([X64] 3.1.2 "Bit-Fields": unnamed bit-fields' types do not
  *   affect the alignment of a structure or union);
  * - arm64: yes ([AAPCS64] 10.1.8: the container type contributes to the
  *   alignment of the aggregate without exception for zero-sized or
  *   anonymous bit-fields);
  * - riscv64: the psABI (v1.0, chapter 4) does not say; an unnamed bit-field
- *   is taken not to be a member, as on x86_64.
+ *   is taken not to be a member, as on x86_64;
+ * - the other targets: no, as on x86_64.
+ *
+ * The order in which the bits of a unit are given out: a little endian
+ * target starts at the least significant bit of the unit; a big endian
+ * target starts at the most significant bit ([PPCABI] 3 "Bit-fields",
+ * [ELFV2] 2.1.2.3).  The position kept in the member counts from the least
+ * significant bit of the unit's value in both, so the code that reads and
+ * writes a field needs one set of shifts.  m68k also places a field by its
+ * own rule (place_window_bitfield).
  */
 static int
 place_bitfield(
@@ -1568,6 +1583,7 @@ place_bitfield(
 	uint64_t unit_bytes;
 	uint64_t unit_bits;
 	uint64_t unit_start;
+	uint64_t start;
 	unsigned align;
 	unsigned width;
 	int affects_align;
@@ -1584,6 +1600,7 @@ place_bitfield(
 	if (status != SIZE_OK)
 		unit_bytes = 1;
 
+	member->bit_unit = (unsigned)unit_bytes;
 	align = fe_type_align(ctx, member->type);
 	width = member->bit_width;
 	unit_bits = unit_bytes * 8;
@@ -1602,7 +1619,11 @@ place_bitfield(
 
 	/* A zero width moves the next member to the next unit boundary and takes no bits. */
 	if (width == 0) {
-		*bit_cursor = round_up(*bit_cursor, unit_bits);
+		if (ctx->target->arch == ZC_ARCH_M68K)
+			*bit_cursor = round_up(*bit_cursor, (uint64_t)align * 8);
+		else
+			*bit_cursor = round_up(*bit_cursor, unit_bits);
+
 		member->offset = *bit_cursor / 8;
 		member->bit_offset = 0;
 		if (affects_align != 0 && align > *record_align)
@@ -1612,17 +1633,176 @@ place_bitfield(
 		return 0;
 	}
 
+	/* m68k gives a field a window of the type's size at any multiple of the type's alignment. */
+	if (ctx->target->arch == ZC_ARCH_M68K) {
+		status = place_window_bitfield(ctx, member, bit_cursor, unit_bytes, align);
+		if (status != 0)
+			return -1;
+
+		if (affects_align != 0 && align > *record_align)
+			*record_align = align;
+
+		/* Succeeded: the bit-field is placed. */
+		return 0;
+	}
+
 	/* A bit-field that would cross the end of its unit starts at the next unit that has its alignment. */
 	unit_start = (*bit_cursor / unit_bits) * unit_bits;
 	if (*bit_cursor + width > unit_start + unit_bits)
 		*bit_cursor = round_up(*bit_cursor, (uint64_t)align * 8);
 
-	/* The member is the unit that holds its first bit, and the bit offset counts from the unit's low end. */
+	/* A type aligned to less than its size (long long on i386) can still leave the field across two units: then the next unit. */
+	unit_start = (*bit_cursor / unit_bits) * unit_bits;
+	if (*bit_cursor + width > unit_start + unit_bits)
+		*bit_cursor = round_up(*bit_cursor, unit_bits);
+
+	/* The member is the unit that holds its first bit, and the bit offset counts from the unit value's low end. */
 	member->offset = (*bit_cursor / unit_bits) * unit_bytes;
-	member->bit_offset = (unsigned)(*bit_cursor - member->offset * 8);
+	start = *bit_cursor - member->offset * 8;
+	if (ctx->target->big_endian != 0)
+		member->bit_offset = (unsigned)(unit_bits - start - width);
+	else
+		member->bit_offset = (unsigned)start;
+
 	*bit_cursor = *bit_cursor + width;
 	if (affects_align != 0 && align > *record_align)
 		*record_align = align;
+
+	/* Succeeded: the bit-field is placed. */
+	return 0;
+}
+
+/*
+ * Places a non-empty bit-field by the m68k rule: 0, or -1 after a diagnostic.
+ *
+ * Values referenced: the struct layouts that the GCC of the tree's
+ * toolchain gives for m68k, observed on sample structs: bits are given out from the most
+ * significant end; a field of type T goes where it lies within a window of
+ * sizeof(T) bytes that starts at a multiple of the alignment of T (2, or 1
+ * for char), else it starts at the next such multiple.
+ *
+ * The window can reach beyond the struct (a struct holding one unsigned
+ * bit-field of 3 bits is 2 bytes), so the unit that is read and written is
+ * the smallest of 1, 2, 4 and 8 bytes that covers the field, set to end at
+ * the field's last byte (or to start at the struct when that is not
+ * possible).  member->offset and bit_offset are given for that unit.
+ */
+static int
+place_window_bitfield(
+	struct fe_ctx *ctx,
+	struct fe_member *member,
+	uint64_t *bit_cursor,
+	uint64_t unit_bytes,
+	unsigned align)
+{
+	uint64_t window_start;
+	uint64_t first;
+	uint64_t last;
+	uint64_t span;
+	uint64_t start;
+	unsigned unit;
+	unsigned width;
+
+	/* The field starts where it fits in the window, or at the next multiple of the alignment. */
+	width = member->bit_width;
+	window_start = (*bit_cursor / 8 / align) * align;
+	if (*bit_cursor + width > window_start * 8 + unit_bytes * 8)
+		*bit_cursor = round_up(*bit_cursor, (uint64_t)align * 8);
+
+	/* The bytes the field touches decide the unit. */
+	first = *bit_cursor / 8;
+	last = (*bit_cursor + width - 1) / 8;
+	span = last - first + 1;
+	unit = covering_unit(ctx, member, span);
+	if (unit == 0)
+		return -1;
+
+	/* The unit ends at the last byte when the struct has the bytes before it, or else starts at the struct. */
+	start = first;
+	if (span != unit) {
+		if (last + 1 >= unit)
+			start = last + 1 - unit;
+		else
+			start = 0;
+	}
+
+	member->offset = start;
+	member->bit_unit = unit;
+	member->bit_offset = (unsigned)((uint64_t)unit * 8 - (*bit_cursor - start * 8) - width);
+	*bit_cursor = *bit_cursor + width;
+
+	/* Succeeded: the bit-field is placed. */
+	return 0;
+}
+
+/*
+ * Returns the size in bytes (1, 2, 4 or 8) of the smallest unit that holds
+ * span bytes, or 0 after a diagnostic: a span of 5, 6 or 7 bytes has no
+ * unit that stays inside the struct.  A C90 bit-field (int or unsigned int,
+ * 4 bytes) never spans more than 4 bytes because it lies in a window of its
+ * own type's size; only a long long bit-field, which is an extension, can.
+ */
+static unsigned
+covering_unit(
+	struct fe_ctx *ctx,
+	struct fe_member *member,
+	uint64_t span)
+{
+	/* The sizes the IR can load. */
+	if (span <= 1)
+		return 1;
+
+	if (span == 2)
+		return 2;
+
+	if (span <= 4)
+		return 4;
+
+	if (span == 8)
+		return 8;
+
+	zc_error(ctx->diag, &member->loc, "bit-field '%s' spans %u bytes, which this target does not support", member_label(member), (unsigned)span);
+	return 0;
+}
+
+/*
+ * Gives a union's bit-field its unit and bit position.
+ *
+ * A bit-field in a union starts at the unit's first bit (the least
+ * significant on a little endian target, the most significant on a big
+ * endian one).  Returns 0, or -1 after a diagnostic.
+ */
+static int
+place_union_bitfield(
+	struct fe_ctx *ctx,
+	struct fe_member *member)
+{
+	uint64_t unit_bytes;
+	unsigned unit;
+	int status;
+
+	/* The unit is the declared type's size, or the covering bytes on m68k. */
+	status = type_size_status(ctx, member->type, &unit_bytes);
+	if (status != SIZE_OK)
+		unit_bytes = 1;
+
+	unit = (unsigned)unit_bytes;
+	member->bit_unit = unit;
+	if (member->bit_width > unit * 8) {
+		zc_error(ctx->diag, &member->loc, "width of bit-field '%s' exceeds its type", member_label(member));
+		return -1;
+	}
+
+	if (ctx->target->arch == ZC_ARCH_M68K && member->bit_width != 0) {
+		unit = covering_unit(ctx, member, ((uint64_t)member->bit_width + 7) / 8);
+		if (unit == 0)
+			return -1;
+	}
+
+	member->bit_unit = unit;
+	member->bit_offset = 0;
+	if (ctx->target->big_endian != 0)
+		member->bit_offset = unit * 8 - member->bit_width;
 
 	/* Succeeded: the bit-field is placed. */
 	return 0;
@@ -1711,11 +1891,7 @@ agg_collect(
 			if (member->name == NULL || member->bit_width == 0)
 				continue;
 
-			status = type_size_status(ctx, member->type, &element_size);
-			if (status != SIZE_OK)
-				continue;
-
-			scalar_type = int_ir_type((unsigned)element_size);
+			scalar_type = int_ir_type(member->bit_unit);
 			leaf_add(leaves, base + member->offset, scalar_type, 1);
 		}
 

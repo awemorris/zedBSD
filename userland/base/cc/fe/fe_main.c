@@ -252,12 +252,19 @@ build_basic_types(
 	for (kind = (unsigned)FE_TY_COMPLEX_FLOAT; kind <= (unsigned)FE_TY_COMPLEX_LDOUBLE; kind++)
 		ctx->basic[kind] = basic_node(ctx, (enum fe_type_kind)kind);
 
-	/* sizeof gives unsigned long and a pointer difference gives long; the targets are LP64. */
-	ctx->size_type = ctx->basic[FE_TY_ULONG];
-	ctx->ptrdiff_type = ctx->basic[FE_TY_LONG];
+	/* sizeof gives the unsigned type the target names for size_t and a pointer difference gives its signed type. */
+	target = ctx->target;
+	if (target->size_type == ZC_CT_INT) {
+		ctx->size_type = ctx->basic[FE_TY_UINT];
+		ctx->ptrdiff_type = ctx->basic[FE_TY_INT];
+	} else if (target->size_type == ZC_CT_LONG) {
+		ctx->size_type = ctx->basic[FE_TY_ULONG];
+		ctx->ptrdiff_type = ctx->basic[FE_TY_LONG];
+	} else {
+		zc_internal_error(__FILE__, __LINE__, "the size type of the target is neither int nor long");
+	}
 
 	/* wchar_t is the integer type the target names, signed or unsigned as the target says. */
-	target = ctx->target;
 	switch (target->wchar_type) {
 	case ZC_CT_SHORT:
 		wchar_kind = FE_TY_SHORT;

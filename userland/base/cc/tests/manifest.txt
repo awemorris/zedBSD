@@ -57,8 +57,12 @@ fe/fe_tok.c
 fe/fe_type.c
 i386/i386.h
 i386/i386_abi.c
+i386/i386_emit.c
 i386/i386_enc.c
+i386/i386_isel.c
+i386/i386_pair.c
 i386/i386_reloc.c
+i386/i386_x87.c
 ir/ir.h
 ir/ir_core.c
 ir/ir_interp.c
@@ -318,6 +322,7 @@ tests/unit/test_gen_expr.c
 tests/unit/test_i386_abi.c
 tests/unit/test_i386_dec.c
 tests/unit/test_i386_enc.c
+tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c
