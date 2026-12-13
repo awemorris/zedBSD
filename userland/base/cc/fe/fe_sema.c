@@ -3399,15 +3399,61 @@ sema_atomic_operand(
 	return NULL;
 }
 
-/* Types sizeof of a variable length array, evaluated at run time. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Types sizeof of an operand of variably modified type (C99 6.5.3.4p2).
+ *
+ * Procedure referenced: [C99] 6.5.3.4p2 (if the type of the operand is a
+ * variable length array type, the operand is evaluated and the result is
+ * the size at run time; otherwise the result is an integer constant).  A
+ * pointer to a variable length array, or an array of such pointers, has a
+ * constant size.  The node of a variable length array keeps its operand:
+ * left for an expression, type_operand for a type name.
+ */
+static struct fe_expr *
 sema_sizeof_vla(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	struct fe_expr *node;
+	const struct fe_type *type;
+	unsigned long errors_before;
+	uint64_t size;
 
-	ZC_STUB();
-	return NULL;
+	/* A node that was made a run-time size already stays one. */
+	if (expr->kind == FE_E_SIZEOF_VLA)
+		return expr;
+
+	/* The operand's type: the type written, or that of the expression. */
+	type = expr->type_operand;
+	if (expr->kind != FE_E_SIZEOF_TYPE)
+		type = expr->left->type;
+
+	/* A variable length array is measured when the program runs. */
+	if (type->kind == FE_TY_ARRAY && type->is_vla != 0) {
+		expr->kind = FE_E_SIZEOF_VLA;
+		expr->type = ctx->size_type;
+		expr->is_lvalue = 0;
+
+		/* Succeeded: the run-time size. */
+		return expr;
+	}
+
+	/* Any other variably modified type has a size known now. */
+	errors_before = ctx->diag->error_count;
+	size = fe_type_size(ctx, type, &expr->loc);
+	if (ctx->diag->error_count != errors_before) {
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	expr->kind = FE_E_INT;
+	expr->type = ctx->size_type;
+	expr->int_type = FE_ICT_ULONG;
+	expr->int_value = size;
+	expr->is_lvalue = 0;
+	expr->left = NULL;
+	expr->type_operand = NULL;
+
+	/* Succeeded: the size as a constant. */
+	return expr;
 }

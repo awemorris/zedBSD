@@ -90,7 +90,13 @@ enum fe_derive_kind {
 struct fe_derive {
 	enum fe_derive_kind kind;
 	unsigned quals;			/* POINTER */
-	struct fe_expr *length;		/* ARRAY; NULL for [] */
+	struct fe_expr *length;		/* ARRAY; NULL for [] and [*]; typed once the length is not a syntax-only operand */
+	int is_vla;			/* ARRAY: the length is an expression that is not constant */
+	int is_star;			/* ARRAY: the size is * (C99 6.7.5.2) */
+	unsigned array_quals;		/* ARRAY: the type qualifiers written inside the brackets (C99 6.7.5.3p7) */
+	int array_static;		/* ARRAY: static written inside the brackets */
+	int has_star_parameter;		/* FUNCTION: a parameter wrote [*] in its declarator */
+	struct zc_loc star_loc;		/* FUNCTION with has_star_parameter: the first such [ */
 	struct fe_func_info *func;	/* FUNCTION */
 	struct fe_symbol **param_symbols;	/* FUNCTION in a definition: the parameter objects */
 	const char **identifiers;	/* FUNCTION with an identifier list (old style) */
@@ -175,6 +181,13 @@ ZC_STUB_STATIC static int parse_alignas(struct fe_ctx *ctx, struct fe_declspec *
 ZC_STUB_STATIC static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx);
 static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
 static void skip_array_bracket(struct fe_ctx *ctx);
+static int in_parameter_list(struct fe_ctx *ctx);
+static void check_array_forms(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_derive *outermost);
+static int declarator_find_star(const struct fe_declarator *declarator, struct zc_loc *loc);
+static const struct fe_type *apply_parameter_forms(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *type);
+static int check_vm_identifier(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct zc_loc *loc, const char *name, const struct fe_type *type, int at_file_scope, enum fe_linkage linkage);
+static void claim_vla_nodes(const struct fe_type *type, const struct fe_symbol *symbol);
+static void enter_vla_scope(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
 static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
 static void check_inline_definitions(struct fe_ctx *ctx);
@@ -1818,6 +1831,7 @@ parse_parameter_list(
 	const struct fe_type *type;
 	const struct fe_token *token;
 	struct zc_loc loc;
+	struct zc_loc star_loc;
 	unsigned count;
 	int is_close;
 	int is_void;
@@ -1825,6 +1839,7 @@ parse_parameter_list(
 	int is_comma;
 	int is_typedef_name;
 	int is_empty;
+	int has_star;
 	int failed;
 	int status;
 
@@ -1917,7 +1932,17 @@ parse_parameter_list(
 
 		type = declarator_type(ctx, declarator, base);
 		type = adjust_parameter_type(ctx, type);
+		type = apply_parameter_forms(ctx, declarator, type);
 		loc = declarator->loc;
+
+		/* A [*] in a parameter is remembered, since a definition cannot have one. */
+		if (derive->has_star_parameter == 0) {
+			has_star = declarator_find_star(declarator, &star_loc);
+			if (has_star != 0) {
+				derive->has_star_parameter = 1;
+				derive->star_loc = star_loc;
+			}
+		}
 
 		/* A parameter of type void is only the single "(void)" form. */
 		if (type->kind == FE_TY_VOID) {
@@ -2141,6 +2166,11 @@ declarator_type(
 	const struct fe_type *base)
 {
 	const struct fe_type *type;
+	const struct fe_derive *outermost;
+
+	/* The qualifiers and static inside brackets belong to the outermost array of a parameter. */
+	outermost = declarator_last_derive(declarator);
+	check_array_forms(ctx, declarator, outermost);
 
 	/* A restrict that the specifiers put on something that is not a pointer. */
 	if ((base->quals & FE_QUAL_RESTRICT) != 0 &&
@@ -2235,11 +2265,27 @@ apply_derive(
 			base = ctx->basic[FE_TY_INT];
 		}
 
+		/* The size * is a variable length array of unspecified size (C99 6.7.5.2p4). */
+		if (derive->is_star != 0) {
+			type = fe_type_vla(ctx, base, NULL);
+
+			/* Succeeded: the variable length array of unspecified size. */
+			return type;
+		}
+
 		/* No length written means an array of unknown length. */
 		if (derive->length == NULL) {
 			type = fe_type_array(ctx, base, 0, 0);
 
 			/* Succeeded: the array of unknown length. */
+			return type;
+		}
+
+		/* A length that is not constant makes a variable length array (C99 6.7.5.2p4). */
+		if (derive->is_vla != 0) {
+			type = fe_type_vla(ctx, base, derive->length);
+
+			/* Succeeded: the variable length array. */
 			return type;
 		}
 
@@ -2260,6 +2306,12 @@ apply_derive(
 		if ((int64_t)value <= 0) {
 			zc_error(ctx->diag, &derive->loc, "the size of an array must be greater than zero");
 			type = fe_type_array(ctx, base, 1, 1);
+			return type;
+		}
+
+		/* An element of variable length makes the array one too, whatever its own length (C99 6.7.5.2p4). */
+		if (base->kind == FE_TY_ARRAY && base->is_vla != 0) {
+			type = fe_type_vla(ctx, base, derive->length);
 			return type;
 		}
 
@@ -2300,6 +2352,139 @@ adjust_parameter_type(
 
 	/* Succeeded: the type the parameter really has. */
 	return adjusted;
+}
+
+/*
+ * Gives the adjusted type of a parameter the qualifiers and the static its array brackets wrote.
+ *
+ * Procedure referenced: [C99] 6.7.5.3p7 (a parameter declared "array of
+ * type" is adjusted to "qualified pointer to type", with the qualifiers
+ * written inside the brackets; static says how many elements the argument
+ * gives access to).  type is the pointer adjust_parameter_type made from
+ * the declared array, a node of its own; the qualifiers and static are
+ * also kept in param_array_quals and param_array_static.
+ */
+static const struct fe_type *
+apply_parameter_forms(
+	struct fe_ctx *ctx,
+	const struct fe_declarator *declarator,
+	const struct fe_type *type)
+{
+	const struct fe_derive *last;
+	const struct fe_type *adjusted;
+	struct fe_type *node;
+
+	/* Only a parameter written as an array has brackets to read. */
+	last = declarator_last_derive(declarator);
+	if (last == NULL || last->kind != FE_DERIVE_ARRAY)
+		return type;
+
+	if (last->array_quals == 0 && last->array_static == 0)
+		return type;
+
+	/* The qualifiers qualify the pointer. */
+	adjusted = type;
+	if (last->array_quals != 0)
+		adjusted = fe_type_qualified(ctx, type, last->array_quals);
+
+	/* The node is the adjustment's own copy, so it can say what its brackets wrote. */
+	node = (struct fe_type *)adjusted;
+	node->param_array_quals = last->array_quals;
+	node->param_array_static = last->array_static;
+
+	/* Succeeded: the pointer with what the brackets wrote. */
+	return adjusted;
+}
+
+/*
+ * Tells whether a parameter list is being read: 1 or 0.
+ *
+ * The scope of the parameters of a definition stays open as the outermost
+ * scope of the body, so the prototype scope that is a child of the file
+ * scope inside a function is the body, not a list.
+ */
+static int
+in_parameter_list(
+	struct fe_ctx *ctx)
+{
+	/* Only a prototype scope holds parameters. */
+	if (ctx->scope->kind != FE_SCOPE_PROTOTYPE)
+		return 0;
+
+	/* The outermost scope of a body is the parameters' scope after the list. */
+	if (ctx->function != NULL && ctx->scope->parent == ctx->file_scope)
+		return 0;
+
+	/* Succeeded: a list is being read. */
+	return 1;
+}
+
+/*
+ * Reports the static and the qualifiers inside brackets that are not on the outermost array of a parameter.
+ *
+ * Procedure referenced: [C99] 6.7.5.2p1 (the optional type qualifiers and
+ * the keyword static shall appear only in a declaration of a function
+ * parameter with an array type, and then only in the outermost array type
+ * derivation).  outermost is the derivation applied last to the declared
+ * name; a declarator outside a parameter list has none that is allowed.
+ */
+static void
+check_array_forms(
+	struct fe_ctx *ctx,
+	const struct fe_declarator *declarator,
+	const struct fe_derive *outermost)
+{
+	const struct fe_derive *derive;
+	unsigned index;
+
+	/* Looks at the array suffixes that wrote something inside the brackets. */
+	for (index = 0; index < declarator->suffix_count; index++) {
+		derive = &declarator->suffixes[index];
+		if (derive->kind != FE_DERIVE_ARRAY)
+			continue;
+
+		if (derive->array_static == 0 && derive->array_quals == 0)
+			continue;
+
+		if (derive == outermost && in_parameter_list(ctx) != 0)
+			continue;
+
+		zc_error(ctx->diag, &derive->loc, "'static' and type qualifiers in an array declarator are only allowed in the outermost array of a function parameter");
+	}
+
+	/* The declarator inside parentheses has its own suffixes. */
+	if (declarator->inner != NULL)
+		check_array_forms(ctx, declarator->inner, outermost);
+}
+
+/*
+ * Finds the first array of a declarator whose size is *: 1 with its place, or 0.
+ */
+static int
+declarator_find_star(
+	const struct fe_declarator *declarator,
+	struct zc_loc *loc)
+{
+	unsigned index;
+	int found;
+
+	/* The suffixes written for this declarator. */
+	for (index = 0; index < declarator->suffix_count; index++) {
+		if (declarator->suffixes[index].kind == FE_DERIVE_ARRAY &&
+		    declarator->suffixes[index].is_star != 0) {
+			*loc = declarator->suffixes[index].loc;
+			return 1;
+		}
+	}
+
+	/* Then the declarator inside parentheses. */
+	if (declarator->inner != NULL) {
+		found = declarator_find_star(declarator->inner, loc);
+		return found;
+	}
+
+	/* No such array. */
+	return 0;
 }
 
 /*
@@ -2379,6 +2564,7 @@ declare(
 	int is_function;
 	int is_const;
 	int is_main;
+	int is_vm;
 	int at_file_scope;
 	int compatible;
 	int from_system;
@@ -2444,6 +2630,14 @@ declare(
 
 	/* A typedef may be repeated only by a system header, which the later standards allow. */
 	if (kind == FE_SYM_TYPEDEF) {
+		/* A typedef name of a variably modified type is an ordinary identifier with no linkage (C99 6.7.5.2p2). */
+		is_vm = fe_type_is_variably_modified(type);
+		if (is_vm != 0) {
+			status = check_vm_identifier(ctx, spec, &loc, name, type, at_file_scope, FE_LINK_NONE);
+			if (status != 0)
+				is_vm = 0;
+		}
+
 		if (existing != NULL) {
 			compatible = 0;
 			if (existing->kind == FE_SYM_TYPEDEF)
@@ -2463,6 +2657,12 @@ declare(
 		symbol->attrs = spec->attrs;
 		merge_attrs(&symbol->attrs, &declarator->attrs);
 
+		/* The sizes of a variably modified typedef are those of this declaration, and its scope begins here. */
+		if (is_vm != 0) {
+			claim_vla_nodes(type, symbol);
+			enter_vla_scope(ctx);
+		}
+
 		/* Succeeded: the typedef name. */
 		return symbol;
 	}
@@ -2476,6 +2676,14 @@ declare(
 		zc_error(ctx->diag, &loc, "redeclaration of '%s'", name);
 		zc_note(ctx->diag, &existing->loc, "previous declaration of '%s' was here", name);
 		return existing;
+	}
+
+	/* A variably modified type is allowed only on an identifier of a block with no linkage (C99 6.7.5.2p2). */
+	is_vm = fe_type_is_variably_modified(type);
+	if (is_vm != 0) {
+		status = check_vm_identifier(ctx, spec, &loc, name, type, at_file_scope, linkage);
+		if (status != 0)
+			is_vm = 0;
 	}
 
 	/* Makes the symbol that this declaration adds to the scope. */
@@ -2492,6 +2700,10 @@ declare(
 	merge_attrs(&symbol->attrs, &declarator->attrs);
 	if (symbol->attrs.noreturn != 0)
 		symbol->is_noreturn = 1;
+
+	/* The scope of a variably modified identifier begins at its declaration (C99 6.8.6.1p1). */
+	if (is_vm != 0)
+		enter_vla_scope(ctx);
 
 	/* An identifier with linkage is one entity for the whole translation unit. */
 	if (linkage != FE_LINK_NONE) {
@@ -2566,6 +2778,104 @@ declare(
 
 	/* Succeeded: the declared symbol. */
 	return symbol;
+}
+
+/*
+ * Checks that an identifier of a variably modified type may be declared here: 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C99] 6.7.5.2p2 (an ordinary identifier that has a
+ * variably modified type shall have either block scope and no linkage or
+ * function prototype scope; if it is an object with static storage
+ * duration it shall not have a variable length array type) and 6.7.5.2
+ * EXAMPLE 4 (an object of static storage may point to a variable length
+ * array).  Thread storage duration is static in its lifetime ([C11] 6.2.4p4).
+ */
+static int
+check_vm_identifier(
+	struct fe_ctx *ctx,
+	const struct fe_declspec *spec,
+	const struct zc_loc *loc,
+	const char *name,
+	const struct fe_type *type,
+	int at_file_scope,
+	enum fe_linkage linkage)
+{
+	/* File scope and linkage are both refused. */
+	if (at_file_scope != 0 || linkage != FE_LINK_NONE) {
+		zc_error(ctx->diag, loc, "'%s' has a variably modified type, which needs block scope and no linkage", name);
+		return -1;
+	}
+
+	/* A variable length array is not an object of static storage. */
+	if (type->kind == FE_TY_ARRAY &&
+	    type->is_vla != 0 &&
+	    (spec->storage == FE_SC_STATIC || spec->is_thread_local != 0)) {
+		zc_error(ctx->diag, loc, "'%s' has static storage duration and a variable length array type", name);
+		return -1;
+	}
+
+	/* Succeeded: the identifier may have the type. */
+	return 0;
+}
+
+/*
+ * Marks the variable length array nodes of the type that no typedef owns yet as owned by symbol.
+ *
+ * Procedure referenced: [C99] 6.7.7p3 (the size expressions of a typedef
+ * are evaluated where the typedef is declared, and the typedef name only
+ * stands for that type afterwards).  The nodes reached through pointers,
+ * arrays and functions are those the declarator of this typedef made; a
+ * node that belongs to another typedef already says so.
+ */
+static void
+claim_vla_nodes(
+	const struct fe_type *type,
+	const struct fe_symbol *symbol)
+{
+	const struct fe_type *current;
+	struct fe_type *node;
+
+	/* Follows the derivation down the types the declarator made. */
+	current = type;
+	while (current != NULL) {
+		if (current->kind == FE_TY_ARRAY && current->is_vla != 0 && current->vla_typedef == NULL) {
+			node = (struct fe_type *)current;
+			node->vla_typedef = symbol;
+		}
+
+		if (current->kind != FE_TY_POINTER && current->kind != FE_TY_ARRAY && current->kind != FE_TY_FUNCTION)
+			break;
+
+		current = current->base;
+	}
+}
+
+/*
+ * Begins the scope of a variably modified identifier in the function being parsed.
+ *
+ * Procedure referenced: [C99] 6.8.6.1p1 and 6.8.4.2p2 (a jump may not enter
+ * the scope of an identifier of variably modified type, a scope that begins
+ * at the declaration and ends with its block).  The scopes nest, so a jump
+ * is allowed when the scope at its label is the one at the jump or one that
+ * contains it; the block that ends restores the outer scope.
+ */
+static void
+enter_vla_scope(
+	struct fe_ctx *ctx)
+{
+	struct fe_vla_scope *scope;
+
+	/* A declaration outside a function body begins no scope. */
+	if (ctx->function == NULL)
+		return;
+
+	scope = zc_arena_alloc(&ctx->arena, sizeof(*scope), 8);
+	scope->parent = ctx->function->vla_scope;
+	scope->depth = 1;
+	if (scope->parent != NULL)
+		scope->depth = scope->parent->depth + 1;
+
+	ctx->function->vla_scope = scope;
 }
 
 /* Decides an identifier's linkage from its storage class and prior declarations (C90 6.1.2.2) */
@@ -2682,6 +2992,7 @@ parse_init_declarators(
 	int is_function;
 	int is_static;
 	int is_block_static;
+	int is_vm_kept;
 	int is_comma;
 	int at_file_scope;
 	int status;
@@ -2800,12 +3111,20 @@ parse_init_declarators(
 				failed = 1;
 		}
 
+		/* A typedef name and a static pointer of a variably modified type have sizes to evaluate where they are declared. */
+		is_vm_kept = 0;
+		if (at_file_scope == 0 &&
+		    is_function == 0 &&
+		    spec->storage != FE_SC_EXTERN &&
+		    failed == 0 &&
+		    (is_typedef != 0 || is_static != 0))
+			is_vm_kept = fe_type_is_variably_modified(type);
+
 		/* An object with automatic storage in a block is kept for the code generator. */
 		if (locals != NULL &&
 		    at_file_scope == 0 &&
-		    is_typedef == 0 &&
 		    is_function == 0 &&
-		    is_static == 0) {
+		    ((is_typedef == 0 && is_static == 0) || is_vm_kept != 0)) {
 			local = zc_vec_push(locals);
 			local->symbol = symbol;
 			local->init = init;
@@ -2886,6 +3205,12 @@ parse_function_definition(
 				break;
 			}
 		}
+	}
+
+	/* A definition names the sizes of its parameters (C99 6.7.5.3p12: [*] belongs to a declaration that is not a definition). */
+	if (derive->has_star_parameter != 0) {
+		zc_error(ctx->diag, &derive->star_loc, "'[*]' is not allowed in the parameters of a function definition");
+		failed = 1;
 	}
 
 	/* A damaged parameter list leaves nothing to define. */
@@ -3258,14 +3583,17 @@ parse_atomic_specifier(
 /*
  * Parses what follows the opening bracket of an array declarator in the later standards: 0, or -1 after a diagnostic.
  *
- * Procedure referenced: [C99] 6.7.5.2 (an array declarator is [ and then
- * an optional assignment-expression, or the forms with qualifiers, static
- * and *).
+ * Procedure referenced: [C99] 6.7.5.2p1 and p3 (an array declarator is [
+ * and then type qualifiers and static in any order, then an assignment
+ * expression, or * for a size of unspecified size, or nothing) and
+ * 6.7.5.2p4 and p5 (a size that is not an integer constant expression
+ * makes a variable length array).  [C99] 6.7.5.3p7 gives the qualifiers
+ * and static a meaning for a parameter; where they may stand is checked
+ * with the whole declarator, by check_array_forms.
  *
- * Only an empty bracket and a length that is an integer constant expression
- * are read here, the way C90 reads them.  A length that is not constant, and
- * the forms with qualifiers, static or *, need variable length arrays and
- * are reported as not supported yet.  The closing bracket is consumed.
+ * The qualifiers, static, the star and a length that is not constant are
+ * written into the derivation; a length that is a constant expression is
+ * kept typed, as the C90 form kept it.  The closing bracket is consumed.
  */
 static int
 parse_vla_suffix(
@@ -3276,37 +3604,105 @@ parse_vla_suffix(
 	struct fe_expr *typed;
 	struct fe_const constant;
 	unsigned long errors_before;
+	unsigned quals;
+	unsigned qualifier;
+	enum fe_keyword keyword;
+	int from_system;
+	int has_static;
 	int is_close;
-	int is_form;
+	int is_star;
+	int is_paren;
+	int is_integer;
 	int status;
 
-	/* An empty bracket is an array of unknown length. */
+	quals = 0;
+	has_static = 0;
+
+	/* The qualifiers and static come before the size, in any order. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind != FE_T_KEYWORD)
+			break;
+
+		keyword = token->keyword;
+		from_system = token->from_system_header;
+		qualifier = 0;
+		if (keyword == FE_KW_CONST || keyword == FE_KW_CONST_ALT)
+			qualifier = FE_QUAL_CONST;
+		else if (keyword == FE_KW_VOLATILE || keyword == FE_KW_VOLATILE_ALT)
+			qualifier = FE_QUAL_VOLATILE;
+		else if (keyword == FE_KW_RESTRICT)
+			qualifier = FE_QUAL_RESTRICT;
+		else if (keyword == FE_KW_ATOMIC) {
+			is_paren = token_is_punct(ctx, 1, FE_P_LPAREN);
+			if (is_paren == 0)
+				qualifier = FE_QUAL_ATOMIC;
+		}
+
+		/* static is written once. */
+		if (keyword == FE_KW_STATIC) {
+			if (has_static != 0) {
+				zc_error(ctx->diag, &token->loc, "'static' is written twice in an array declarator");
+				skip_array_bracket(ctx);
+				return -1;
+			}
+
+			has_static = 1;
+			fe_advance(&ctx->lexer);
+			continue;
+		}
+
+		/* A word that is neither ends the list. */
+		if (qualifier == 0)
+			break;
+
+		if (keyword == FE_KW_RESTRICT)
+			fe_extension(ctx, &token->loc, from_system, FE_EXT_RESTRICT, token->spelling);
+
+		quals |= qualifier;
+		fe_advance(&ctx->lexer);
+	}
+
+	derive->array_quals = quals;
+	derive->array_static = has_static;
+
+	/* An empty bracket is an array of unknown length; static needs a size. */
 	is_close = token_is_punct(ctx, 0, FE_P_RBRACKET);
 	if (is_close != 0) {
+		if (has_static != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			zc_error(ctx->diag, &token->loc, "'static' in an array declarator needs a size");
+			fe_advance(&ctx->lexer);
+			return -1;
+		}
+
 		fe_advance(&ctx->lexer);
 		return 0;
 	}
 
-	/* A qualifier, static or * after the bracket is a form of a variable length array or of a parameter that is not supported yet. */
-	token = fe_peek(&ctx->lexer, 0);
-	is_form = 0;
-	if (token->kind == FE_T_KEYWORD) {
-		if (token->keyword == FE_KW_STATIC ||
-		    token->keyword == FE_KW_CONST ||
-		    token->keyword == FE_KW_CONST_ALT ||
-		    token->keyword == FE_KW_VOLATILE ||
-		    token->keyword == FE_KW_VOLATILE_ALT ||
-		    token->keyword == FE_KW_RESTRICT ||
-		    token->keyword == FE_KW_ATOMIC)
-			is_form = 1;
-	} else if (token->kind == FE_T_PUNCT && token->punct == FE_P_STAR) {
-		is_form = 1;
-	}
+	/* A * alone is the size of unspecified size, which only a prototype can say; "[*p]" is an expression. */
+	is_star = token_is_punct(ctx, 0, FE_P_STAR);
+	if (is_star != 0)
+		is_star = token_is_punct(ctx, 1, FE_P_RBRACKET);
 
-	if (is_form != 0) {
-		zc_error(ctx->diag, &token->loc, "variable length arrays are not supported yet");
-		skip_array_bracket(ctx);
-		return -1;
+	if (is_star != 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (has_static != 0) {
+			zc_error(ctx->diag, &token->loc, "'static' in an array declarator needs a size, not '*'");
+			skip_array_bracket(ctx);
+			return -1;
+		}
+
+		if (in_parameter_list(ctx) == 0) {
+			zc_error(ctx->diag, &token->loc, "'[*]' is only allowed in the declaration of a function parameter");
+			skip_array_bracket(ctx);
+			return -1;
+		}
+
+		derive->is_star = 1;
+		fe_advance(&ctx->lexer);
+		fe_advance(&ctx->lexer);
+		return 0;
 	}
 
 	/* Reads the length; the syntax-only mode keeps it as a node that is not evaluated. */
@@ -3336,15 +3732,22 @@ parse_vla_suffix(
 	if (status < 0)
 		return -1;
 
-	/* A length that is not constant is a variable length array, unless the typing already reported what was wrong. */
-	if (status == 0) {
-		if (ctx->diag->error_count == errors_before)
-			zc_error(ctx->diag, &typed->loc, "variable length arrays are not supported yet");
+	/* A constant length is built into the type later; any other has to be an integer. */
+	if (status != 0)
+		return 0;
 
+	/* The typing already reported what was wrong with the expression. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	is_integer = fe_type_is_integer(typed->type);
+	if (is_integer == 0) {
+		zc_error(ctx->diag, &typed->loc, "the size of an array has to have an integer type");
 		return -1;
 	}
 
-	/* Succeeded: a constant length, which the type is built from later. */
+	/* Succeeded: a length known at run time makes a variable length array. */
+	derive->is_vla = 1;
 	return 0;
 }
 
@@ -3542,6 +3945,7 @@ parse_member_declarator(
 	int bad;
 	int collides;
 	int flexible;
+	int is_vm;
 	int status;
 	int from_system;
 
@@ -3563,6 +3967,13 @@ parse_member_declarator(
 		entry.name = declarator->name;
 		entry.forced_align = declarator->attrs.aligned;
 		loc = declarator->loc;
+
+		/* A member is not an ordinary identifier, so it cannot have a variably modified type (C99 6.7.5.2p2). */
+		is_vm = fe_type_is_variably_modified(type);
+		if (is_vm != 0) {
+			zc_error(ctx->diag, &loc, "member '%s' has a variably modified type", entry.name);
+			type = ctx->basic[FE_TY_INT];
+		}
 	}
 
 	/* A bit-field has a width after a colon. */

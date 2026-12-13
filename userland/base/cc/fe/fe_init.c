@@ -83,6 +83,20 @@ fe_init_parse(
 
 	errors_before = ctx->diag->error_count;
 
+	/*
+	 * A variable length array cannot be initialized.
+	 *
+	 * Procedure referenced: [C99] 6.7.8p3 (the type of the entity to be
+	 * initialized shall be an array of unknown size or an object type that
+	 * is not a variable length array type).
+	 */
+	if (type->kind == FE_TY_ARRAY && type->is_vla != 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		zc_error(ctx->diag, &token->loc, "a variable length array cannot be initialized");
+		skip_initializer_tail(ctx);
+		return NULL;
+	}
+
 	/* Starts an empty initializer for the object. */
 	init = zc_arena_alloc(&ctx->arena, sizeof(*init), 8);
 	memset(init, 0, sizeof(*init));
