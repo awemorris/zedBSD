@@ -4197,8 +4197,8 @@ gen_complex_convert(
 /*
  * Generates the address of __func__'s array (C99 6.4.2.2).
  *
- * The name of the function is one string of the module, which every use in
- * the function shares.
+ * The node holds the string the check made for the function, so every use in
+ * the function names the same object of the module.
  */
 static int
 gen_func_name(
@@ -4209,10 +4209,8 @@ gen_func_name(
 	struct ir_operand address;
 	uint32_t number;
 
-	ZC_UNUSED_PARAMETER(expr);
-
 	/* The string is a read-only object of the module, made once. */
-	number = fe_irgen_string(gen->ctx, gen->function->func_name);
+	number = fe_irgen_string(gen->ctx, expr->string);
 	address = emit_global_address(gen, number, 0);
 	set_address(value, address, IR_BLK, 0, 1, 0);
 
