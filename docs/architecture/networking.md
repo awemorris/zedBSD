@@ -329,11 +329,12 @@ as their bring-up is not finished.
   their answers are matched by ring slot as they arrive, in the poll or
   during a waited command, and an answer missing after one second resets
   the firmware epoch like a waited command's timeout.
-- **Transmit watchdog.**  On the AX211 a frame's deadline from the WLAN
-  layer only bounds its acceptance; a ring is reset when its head has not
-  been retired for 2.5 s since that ring last advanced (a retired frame, or
-  a frame queued on an empty ring), so a deep queue at a low rate is not
-  taken for a stuck one.  The 8265 keeps a deadline per frame.
+- **Transmit watchdog.**  On the AX211 and the 8265 a frame's deadline from
+  the WLAN layer only bounds its acceptance; a ring is reset when its head
+  has not been retired for 2.5 s since that ring last advanced (a retired
+  frame, or a frame queued on an empty ring), so a deep queue at a low rate
+  is not taken for a stuck one.  The 8265's two data queues (4 and 5) are
+  watched as one, by a single time of last progress.
 - **Transmit rings (AX211).**  Management frames, EAPOL and data that is
   not QoS data go on the ring of TID 15.  A QoS link adds, at the end of the
   association stage, a second ring for the QoS data of TID 0 (allocated with
@@ -405,10 +406,18 @@ as their bring-up is not finished.
   a session is declined.
 - **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
   data goes at HT or VHT rates with aggregation both ways, but HE is not
-  used; on
-  the 8265 every frame is sent at the lowest basic rate of the band
-  (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz) with no rate control,
-  so its throughput is low.  The 6 GHz band is not used.  On the
+  used.  The 8265 registers its capabilities and connects with HT and VHT
+  links (up to 80 MHz, narrowed to the regulatory width), but until its
+  rate control exists every frame is still sent at the lowest basic rate of
+  the band (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz), so its
+  throughput is low.  On a QoS link the 8265 sends the QoS data of TID 0 on
+  data queue 4, set up as an aggregation queue at the end of the
+  association stage, and the driver (its transport), not the WLAN layer,
+  numbers that queue's QoS data for the whole connection (the exception
+  that `wlan.h` allows a first-generation Intel scheduler); EAPOL,
+  management frames and QoS Null go on queue 5.  Receive block-ack
+  sessions and transmit completion reports are not offered yet.  The 6 GHz
+  band is not used.  On the
   8265 a scan can miss a 2.4 GHz network that other systems see: the
   firmware does not pass its beacons up, and the cause is not known.
 - **High-throughput paths of the WLAN layer.**  The common WLAN layer can
