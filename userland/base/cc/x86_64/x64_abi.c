@@ -65,7 +65,7 @@ static void x64_set_memory(struct x64_classification *out);
 static enum x64_class x64_leaf_class(enum ir_type type, uint64_t eightbyte_in_leaf);
 static void x64_count_classes(const struct x64_classification *classification, unsigned *gp_needed, unsigned *sse_needed);
 static void x64_place_in_registers(struct x64_arg_loc *loc, const struct x64_classification *classification, uint64_t size, const cg_reg *gp_registers, unsigned *gp_next, const cg_reg *sse_registers, unsigned *sse_next);
-ZC_STUB_STATIC static void x64_classify_complex(const struct ir_agg *agg, struct x64_classification *out);
+static void x64_classify_complex(const struct ir_agg *agg, struct x64_classification *out);
 static unsigned x64_callee_saved_list(const struct cg_func *func, cg_reg *list);
 static uint64_t x64_layout_slots(struct cg_func *func, uint64_t save_bytes);
 static uint64_t x64_outgoing_area(const struct cg_func *func);
@@ -258,6 +258,9 @@ x64_layout_call(
 		} else if (classification.is_x87) {
 			/* A long double comes back in st(0). */
 			layout->ret.in_x87 = 1;
+		} else if (classification.is_complex_x87) {
+			/* A long double _Complex comes back in st(0) and st(1). */
+			layout->ret.in_x87_pair = 1;
 		} else {
 			/* The eightbytes come back in rax, rdx and xmm0, xmm1, each sequence in order. */
 			ret_gp_next = 0;
@@ -288,8 +291,8 @@ x64_layout_call(
 			align = size;
 		}
 
-		/* MEMORY, and X87 which the passing rules also put in memory, go on the stack. */
-		if (classification.in_memory || classification.is_x87) {
+		/* MEMORY, and X87 and COMPLEX_X87 which the passing rules also put in memory, go on the stack. */
+		if (classification.in_memory || classification.is_x87 || classification.is_complex_x87) {
 			x64_place_on_stack(layout, loc, size, align, &stack_cursor);
 			continue;
 		}
@@ -691,16 +694,42 @@ x64_place_in_registers(
 	}
 }
 
-/* Classifies a C99 _Complex aggregate (COMPLEX_X87 for long double) */
-ZC_STUB_STATIC static void
+/*
+ * Classifies a C99 _Complex aggregate (COMPLEX_X87 for long double).
+ *
+ * A complex float or double is classified as the struct of its two parts, which puts
+ * float _Complex in one SSE eightbyte and double _Complex in two; a long double
+ * _Complex is COMPLEX_X87, passed in memory and returned in st(0) and st(1).
+ *
+ * Procedure referenced: [X64] 3.2.3 "Parameter Passing" (classification, COMPLEX_X87) and
+ * "Returning of Values" (rule 8 for complex long double).
+ */
+static void
 x64_classify_complex(
 	const struct ir_agg *agg,
 	struct x64_classification *out)
 {
-	ZC_UNUSED_PARAMETER(agg);
-	ZC_UNUSED_PARAMETER(out);
+	struct ir_agg plain;
 
-	ZC_STUB();
+	/* A complex value is the two parts of one floating type. */
+	if (agg->leaf_count != 2 || agg->leaves[0].type != agg->leaves[1].type)
+		zc_internal_error(__FILE__, __LINE__, "complex aggregate without two equal parts");
+
+	/* A long double pair is the class of its own: no eightbyte, not in memory by itself. */
+	if (agg->leaves[0].type == IR_F80) {
+		memset(out, 0, sizeof(*out));
+		out->eightbyte_count = 0;
+		out->in_memory = 0;
+		out->is_complex_x87 = 1;
+		out->classes[0] = X64_CLASS_COMPLEX_X87;
+		out->classes[1] = X64_CLASS_NO_CLASS;
+		return;
+	}
+
+	/* A float or double pair is classified as the struct without the complex mark. */
+	plain = *agg;
+	plain.flags &= ~IR_AGG_COMPLEX;
+	x64_classify_agg(&plain, out);
 }
 
 /* Lists the callee-saved registers the function uses, in register order. */

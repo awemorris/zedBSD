@@ -46,6 +46,14 @@
 #define X64_FP_ROUND_TOWARD_ZERO	0x0C00
 
 /*
+ * The imaginary part of a long double _Complex follows the real part, which
+ * takes 16 bytes (the 10 bytes of the value and 6 of padding).
+ *
+ * Value referenced: [X64] 3.1.2 "Data Representation" (long double is 16 bytes, aligned to 16).
+ */
+#define X64_FP_COMPLEX_PART_OFFSET	16
+
+/*
  * How one floating comparison condition is computed from ucomis flags:
  * whether to swap the operands, the first SETCC, the second SETCC (0xff
  * when one suffices) and whether the two combine with OR or AND.
@@ -1357,28 +1365,50 @@ x64_fp_store_f80_constant(
 
 /*
  * Puts a long double _Complex return value on the x87 stack: the imaginary part, then the real part.
+ *
+ * The real part is loaded last so that it is st(0) and the imaginary part st(1).
+ *
+ * Procedure referenced: [X64] 3.2.3 "Returning of Values" (rule 8: complex long double in st0 and st1).
  */
 void
 x64_fp_complex_return(
 	struct x64_isel *isel,
 	const struct cg_operand *object)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(object);
+	struct cg_operand part;
 
-	ZC_STUB();
+	/* The imaginary part is the second long double of the object. */
+	part = *object;
+	part.u.mem.disp += X64_FP_COMPLEX_PART_OFFSET;
+	part.size = 10;
+	x64_fp_emit1(isel, X64_FLD, part);
+
+	/* The real part is the first, loaded on top. */
+	part = *object;
+	part.size = 10;
+	x64_fp_emit1(isel, X64_FLD, part);
 }
 
 /*
  * Stores a long double _Complex call result from the x87 stack: the real part, then the imaginary part.
+ *
+ * Procedure referenced: [X64] 3.2.3 "Returning of Values" (rule 8: complex long double in st0 and st1).
  */
 void
 x64_fp_complex_call_result(
 	struct x64_isel *isel,
 	const struct cg_operand *result)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(result);
+	struct cg_operand part;
 
-	ZC_STUB();
+	/* st(0) is the real part: it goes to the first long double and is popped. */
+	part = *result;
+	part.size = 10;
+	x64_fp_emit1(isel, X64_FSTP, part);
+
+	/* The imaginary part is now st(0), and goes to the second. */
+	part = *result;
+	part.u.mem.disp += X64_FP_COMPLEX_PART_OFFSET;
+	part.size = 10;
+	x64_fp_emit1(isel, X64_FSTP, part);
 }

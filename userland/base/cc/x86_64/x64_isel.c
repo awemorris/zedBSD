@@ -236,14 +236,15 @@ static void x64_load_pieces(struct x64_isel *isel, cg_reg dst, const struct cg_o
 static void x64_store_pieces(struct x64_isel *isel, const struct cg_operand *address, cg_reg src, unsigned size);
 static void x64_move_constant(struct x64_isel *isel, cg_reg dst, uint64_t value, unsigned size);
 static void x64_init_call_tables(void);
-ZC_STUB_STATIC static void x64_lower_stacksave(struct x64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void x64_lower_stackrestore(struct x64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void x64_lower_tls_address(struct x64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
-ZC_STUB_STATIC static void x64_lower_atomic_load(struct x64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void x64_lower_atomic_store(struct x64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void x64_lower_atomic_rmw(struct x64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void x64_lower_cmpxchg(struct x64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void x64_lower_fence(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_stacksave(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_stackrestore(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_tls_address(struct x64_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
+static void x64_lower_atomic_load(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_atomic_store(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_atomic_rmw(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_cmpxchg(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_fence(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_add_offset(struct x64_isel *isel, cg_reg address, int64_t offset);
 
 /* The helpers of this file that the design does not name. */
 static void x64_note_use(unsigned *use_count, const struct ir_operand *operand);
@@ -2855,6 +2856,12 @@ x64_take_call_result(
 			return;
 		}
 
+		/* A long double _Complex is in st(0) and st(1); both are taken off even when nobody reads them. */
+		if (loc->in_x87_pair) {
+			x64_fp_complex_call_result(isel, &request->result_memory);
+			return;
+		}
+
 		for (part_number = 0;
 		     part_number < loc->part_count;
 		     part_number++)
@@ -3058,6 +3065,9 @@ x64_lower_return(
 		} else if (loc->in_x87) {
 			/* A struct of one long double comes back in st(0). */
 			x64_emit1(isel, X64_FLD, x64_memory_at(&object, 0, 10));
+		} else if (loc->in_x87_pair) {
+			/* A long double _Complex comes back in st(0) and st(1). */
+			x64_fp_complex_return(isel, &object);
 		} else {
 			/* The eightbytes go to rax, rdx, xmm0 and xmm1 by their class. */
 			for (part_number = 0;
@@ -3569,7 +3579,7 @@ x64_lower_vaarg(
 	list = x64_memory_address(isel, &list_memory);
 
 	/* An argument that is in memory is always on the stack, so the sequence has no branch. */
-	if (classification.in_memory || classification.is_x87) {
+	if (classification.in_memory || classification.is_x87 || classification.is_complex_x87) {
 		x64_lower_va_overflow(isel, inst, list, 0xffffffffU);
 		return;
 	}
@@ -3698,102 +3708,330 @@ x64_init_call_tables(void)
 	x64_call_tables_ready = 1;
 }
 
-/* Lowers the save of the stack position (C99) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers the save of the stack position (C99): the stack pointer is copied into the result.
+ *
+ * Procedure referenced: [X64] 3.2.2 "The Stack Frame" (rsp is the end of the frame).
+ */
+static void
 x64_lower_stacksave(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
-
-	ZC_STUB();
+	/* The position is the value of rsp, which later allocations move down. */
+	x64_emit2(isel, X64_MOV, cg_opd_reg(isel->vreg_map[inst->result], 8), cg_opd_reg(X64_RSP, 8));
 }
 
-/* Lowers the restore of a stack position (C99) */
-ZC_STUB_STATIC static void
+/* Lowers the restore of a stack position (C99): the stack pointer takes the saved value back. */
+static void
 x64_lower_stackrestore(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_operand position;
 
-	ZC_STUB();
+	/* The saved position is a register of the function (or a constant a test supplies). */
+	position = x64_register_value(isel, &inst->a[0], IR_I64);
+	x64_emit2(isel, X64_MOV, cg_opd_reg(X64_RSP, 8), position);
 }
 
-/* Lowers the address of a thread-local symbol by the TLS model (C11) */
-ZC_STUB_STATIC static void
+/* Adds a constant offset to a register that holds an address; an offset that is no 32-bit immediate goes through a register. */
+static void
+x64_add_offset(
+	struct x64_isel *isel,
+	cg_reg address,
+	int64_t offset)
+{
+	cg_reg far_reg;
+	int fits;
+
+	/* Nothing is added for no offset. */
+	if (offset == 0)
+		return;
+
+	/* An offset that fits is one add of an immediate. */
+	fits = x64_immediate_fits(offset, 8);
+	if (fits) {
+		x64_emit2(isel, X64_ADD, cg_opd_reg(address, 8), cg_opd_imm(offset, 8));
+		return;
+	}
+
+	/* Any other offset is built in a register first. */
+	far_reg = x64_new_register(isel, X64_CLASS_GPR);
+	x64_emit2(isel, X64_MOVABS, cg_opd_reg(far_reg, 8), cg_opd_imm(offset, 8));
+	x64_emit2(isel, X64_ADD, cg_opd_reg(address, 8), cg_opd_reg(far_reg, 8));
+}
+
+/*
+ * Lowers the address of a thread-local symbol by the TLS model (C11).
+ *
+ * An object that may go into a shared object uses general-dynamic; an executable uses
+ * local-exec for a symbol it defines and initial-exec for one it does not.  The thread
+ * pointer is the word at %fs:0 (variant II, the thread pointer points to itself).
+ *
+ * Procedure referenced: [TLS] 4.1.6 (x86-64 general dynamic), 4.3.6 (initial exec) and
+ * 4.4.6 (local exec).
+ */
+static void
 x64_lower_tls_address(
 	struct x64_isel *isel,
 	cg_reg result,
 	uint32_t symbol,
 	int64_t offset)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(result);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(offset);
+	const struct ir_symbol *definition;
+	struct cg_operand place;
+	cg_reg got_offset;
 
-	ZC_STUB();
+	definition = ir_symbol_at(isel->module, symbol);
+
+	/* General-dynamic: the call finds the address in rax, and the offset is added after it. */
+	if (isel->module->may_be_shared) {
+		x64_emit1(isel, X64_TLS_GD, cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD));
+		x64_emit2(isel, X64_MOV, cg_opd_reg(result, 8), cg_opd_reg(X64_RAX, 8));
+		x64_add_offset(isel, result, offset);
+		return;
+	}
+
+	/* Every other model starts from the thread pointer. */
+	x64_emit1(isel, X64_FS_BASE, cg_opd_reg(result, 8));
+
+	/* Local-exec: the symbol is in this executable, so its offset from the thread pointer is a constant. */
+	if (definition->defined) {
+		place = cg_opd_symmem(symbol + 1, offset, CG_REF_TLS_LE, 8);
+		place.u.mem.base = result;
+		x64_emit2(isel, X64_LEA, cg_opd_reg(result, 8), place);
+		return;
+	}
+
+	/* Initial-exec: the offset is in the symbol's GOT slot. */
+	got_offset = x64_new_register(isel, X64_CLASS_GPR);
+	x64_emit2(isel, X64_MOV, cg_opd_reg(got_offset, 8), cg_opd_symmem(symbol + 1, 0, CG_REF_TLS_IE, 8));
+	x64_emit2(isel, X64_ADD, cg_opd_reg(result, 8), cg_opd_reg(got_offset, 8));
+	x64_add_offset(isel, result, offset);
 }
 
-/* Lowers an atomic load (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic load (C11): every order is a plain load.
+ *
+ * Procedure referenced: [SDM3] Vol.3A 8.2.2 "Memory Ordering in P6 and More Recent Processor
+ * Families" (loads are not reordered with other loads).
+ */
+static void
 x64_lower_atomic_load(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_operand source;
+	unsigned size;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+	source = x64_address(isel, &inst->a[0], 0, size);
+	x64_copy_value(isel, inst->type, isel->vreg_map[inst->result], &source);
 }
 
-/* Lowers an atomic store (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic store (C11): a plain store, and for seq_cst an exchange, which
+ * is locked and so orders the store with later loads.
+ *
+ * Procedure referenced: [SDM3] Vol.3A 8.1.2.2 "Software Controlled Bus Locking" (XCHG with a
+ * memory operand asserts the lock) and 8.2.2 (a store is not reordered with other stores).
+ */
+static void
 x64_lower_atomic_store(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_operand destination;
+	struct cg_operand value;
+	cg_reg exchanged;
+	unsigned size;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+	value = x64_encodable_value(isel, &inst->a[1], inst->type);
+	destination = x64_address(isel, &inst->a[0], 0, size);
+
+	/* A store that need not be ordered with later loads is a move. */
+	if (inst->order != IR_ORDER_SEQ_CST) {
+		x64_emit2(isel, X64_MOV, destination, value);
+		return;
+	}
+
+	/* A sequentially consistent store exchanges the value into memory. */
+	exchanged = x64_new_register(isel, X64_CLASS_GPR);
+	if (value.kind == CG_OPD_IMM)
+		x64_move_constant(isel, exchanged, (uint64_t)value.u.imm, size);
+	else
+		x64_emit2(isel, X64_MOV, cg_opd_reg(exchanged, size), value);
+
+	x64_emit2(isel, X64_XCHG, cg_opd_reg(exchanged, size), destination);
 }
 
-/* Lowers an atomic read-modify-write (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic read-modify-write (C11).
+ *
+ * Exchange, add and subtract are one locked instruction; and, or and xor are one locked
+ * instruction when nobody reads the old value, and otherwise a compare-and-exchange loop.
+ *
+ * Procedure referenced: [SDM2] Vol.2 XCHG, XADD, CMPXCHG and the LOCK prefix pages; [SDM3]
+ * Vol.3A 8.1.2 "Bus Locking".
+ */
+static void
 x64_lower_atomic_rmw(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_operand memory;
+	struct cg_operand value;
+	cg_reg old_value;
+	cg_reg work;
+	cg_reg attempt;
+	uint32_t loop_block;
+	uint32_t done_block;
+	uint32_t opcode;
+	unsigned size;
+	int unused;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+
+	/* The result may be absent from the maps only for a result nobody asked for. */
+	if (inst->result != 0)
+		old_value = isel->vreg_map[inst->result];
+	else
+		old_value = x64_new_register(isel, X64_CLASS_GPR);
+
+	unused = 0;
+	if (inst->result == 0)
+		unused = 1;
+	else if (isel->use_count[inst->result] == 0)
+		unused = 1;
+
+	value = x64_encodable_value(isel, &inst->a[1], inst->type);
+	memory = x64_address(isel, &inst->a[0], 0, size);
+
+	/* Exchange, add and subtract put the operand in a register and swap or add it into memory. */
+	if (inst->rmw_op == IR_RMW_XCHG || inst->rmw_op == IR_RMW_ADD || inst->rmw_op == IR_RMW_SUB) {
+		/* A result that is also the register of the address cannot be written before the memory is reached: a new register takes its place. */
+		work = old_value;
+		if (memory.u.mem.base == old_value || memory.u.mem.index == old_value)
+			work = x64_new_register(isel, X64_CLASS_GPR);
+
+		if (value.kind == CG_OPD_IMM)
+			x64_move_constant(isel, work, (uint64_t)value.u.imm, size);
+		else
+			x64_emit2(isel, X64_MOV, cg_opd_reg(work, size), value);
+
+		if (inst->rmw_op == IR_RMW_SUB)
+			x64_emit1(isel, X64_NEG, cg_opd_reg(work, size));
+
+		if (inst->rmw_op == IR_RMW_XCHG)
+			x64_emit2(isel, X64_XCHG, cg_opd_reg(work, size), memory);
+		else
+			x64_emit2(isel, X64_LOCK_XADD, cg_opd_reg(work, size), memory);
+
+		if (work != old_value)
+			x64_emit2(isel, X64_MOV, cg_opd_reg(old_value, size), cg_opd_reg(work, size));
+
+		return;
+	}
+
+	/* The bit operations pick their instructions. */
+	if (inst->rmw_op == IR_RMW_AND)
+		opcode = X64_AND;
+	else if (inst->rmw_op == IR_RMW_OR)
+		opcode = X64_OR;
+	else
+		opcode = X64_XOR;
+
+	/* Nobody reads the old value: one locked instruction on memory. */
+	if (unused) {
+		if (opcode == X64_AND)
+			x64_emit2(isel, X64_LOCK_AND, memory, value);
+		else if (opcode == X64_OR)
+			x64_emit2(isel, X64_LOCK_OR, memory, value);
+		else
+			x64_emit2(isel, X64_LOCK_XOR, memory, value);
+
+		return;
+	}
+
+	/* The old value is read: try the new value against the last value seen until memory still holds it. */
+	loop_block = x64_new_block(isel);
+	done_block = x64_new_block(isel);
+	x64_emit2(isel, X64_MOV, cg_opd_reg(X64_RAX, size), memory);
+	x64_emit1(isel, X64_JMP, cg_opd_block(loop_block));
+	isel->current = loop_block;
+	attempt = x64_new_register(isel, X64_CLASS_GPR);
+	x64_emit2(isel, X64_MOV, cg_opd_reg(attempt, size), cg_opd_reg(X64_RAX, size));
+	x64_emit2(isel, opcode, cg_opd_reg(attempt, size), value);
+	x64_emit3(isel, X64_LOCK_CMPXCHG, cg_opd_reg(X64_RAX, size), cg_opd_reg(attempt, size), memory);
+	x64_emit2(isel, X64_JCC, cg_opd_imm(X64_CC_NE, 4), cg_opd_block(loop_block));
+	x64_emit1(isel, X64_JMP, cg_opd_block(done_block));
+	isel->current = done_block;
+	x64_emit2(isel, X64_MOV, cg_opd_reg(old_value, size), cg_opd_reg(X64_RAX, size));
 }
 
-/* Lowers a compare-and-exchange (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers a compare-and-exchange (C11).
+ *
+ * The expected value is read into rax; a locked compare-and-exchange stores the desired
+ * value when memory holds it, and otherwise leaves the value it found in rax, which is
+ * written back to the expected object.  The result is 1 on success, else 0.
+ *
+ * Procedure referenced: [SDM2] Vol.2 CMPXCHG page (rax compared with the destination; ZF set
+ * and the source stored on equal, ZF clear and the destination loaded into rax on unequal).
+ */
+static void
 x64_lower_cmpxchg(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_operand object;
+	struct cg_operand expected;
+	struct cg_operand desired;
+	cg_reg flag;
+	uint32_t failed_block;
+	uint32_t done_block;
+	unsigned size;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+	object = x64_address(isel, &inst->a[0], 0, size);
+	expected = x64_address(isel, &inst->a[1], 0, size);
+	desired = x64_register_value(isel, &inst->a[2], inst->type);
+	failed_block = x64_new_block(isel);
+	done_block = x64_new_block(isel);
+	flag = x64_new_register(isel, X64_CLASS_GPR);
+
+	x64_emit2(isel, X64_MOV, cg_opd_reg(X64_RAX, size), expected);
+	x64_emit3(isel, X64_LOCK_CMPXCHG, cg_opd_reg(X64_RAX, size), desired, object);
+	x64_emit2(isel, X64_SETCC, cg_opd_reg(flag, 1), cg_opd_imm(X64_CC_E, 4));
+	x64_emit2(isel, X64_JCC, cg_opd_imm(X64_CC_E, 4), cg_opd_block(done_block));
+	x64_emit1(isel, X64_JMP, cg_opd_block(failed_block));
+
+	/* A failed exchange tells the caller what memory held. */
+	isel->current = failed_block;
+	x64_emit2(isel, X64_MOV, expected, cg_opd_reg(X64_RAX, size));
+	x64_emit1(isel, X64_JMP, cg_opd_block(done_block));
+
+	/* The result is the flag as a 32-bit value. */
+	isel->current = done_block;
+	x64_emit2(isel, X64_MOVZX, cg_opd_reg(isel->vreg_map[inst->result], 4), cg_opd_reg(flag, 1));
 }
 
-/* Lowers a fence (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers a fence (C11): only a sequentially consistent thread fence emits an instruction.
+ *
+ * Procedure referenced: [SDM3] Vol.3A 8.2.2 (only a store followed by a load of another
+ * location is reordered, and MFENCE orders it); a signal fence only orders the compiler.
+ */
+static void
 x64_lower_fence(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	/* A signal fence and every weaker order need no instruction: the code is emitted in the IR order. */
+	if ((inst->flags & IR_FLAG_SIGNAL_FENCE) != 0 || inst->order != IR_ORDER_SEQ_CST)
+		return;
 
-	ZC_STUB();
+	x64_append(isel, X64_MFENCE, 0);
 }
