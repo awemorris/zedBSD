@@ -15,6 +15,18 @@
  * floating-point registers.  This file also holds the frame of an allocated
  * function and the spill code, since the frame of this CPU is its own.
  *
+ * The parameters are read from r3 to r10, f1 to f8 and the caller's parameter
+ * area, which is reached through the back chain (the word at 0(r1)), so the
+ * size of the frame does not matter to the entry.  The arguments of a call
+ * are written to the same registers and to 8(r1) and above.  A comparison of
+ * 64-bit values that decides by the high words and then by the low ones adds
+ * blocks of its own, and so does the fetch of a variable argument.
+ *
+ * The halves of a 64-bit value are given to the shared core as 32-bit IR
+ * instructions over a few extra IR registers (stand-ins) that are bound, for
+ * the call, to the machine registers of the halves, so that the core picks the
+ * immediate forms and the displacements for them.
+ *
  * The register classes are the general registers (a spilled value is one
  * word) and the floating-point registers (a spilled value is a doubleword).
  * r0 is never allocated: it reads as zero in the base of an address and the

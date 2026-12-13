@@ -1128,6 +1128,7 @@ test_text_call_variadic(void)
 		"b0:",
 		"  call.void $g(i32 7, f64 v1) fixed 1 variadic",
 		"  call.void $g(i32 7) fixed 1 variadic",
+		"  call.void $g(f64 v1) unprototyped",
 		"  ret",
 		"}",
 		NULL
@@ -1144,6 +1145,9 @@ test_text_call_variadic(void)
 		"1: MR %r3.4, v2.4",
 		"1: CR6_CLEAR",
 		"1: BL $g+0 call, {gpr=1 fpr=0}",
+		"1: FMR %f1.8, v0.8",
+		"1: CR6_SET",
+		"1: BL $g+0 call, {gpr=0 fpr=1}",
 		"1: BLR mask=0",
 		NULL
 	};
