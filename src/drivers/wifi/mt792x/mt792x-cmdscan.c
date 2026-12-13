@@ -311,7 +311,6 @@
 #define DOMAIN3_OFFSET_TAG 8U
 #define DOMAIN3_OFFSET_COUNT_2GHZ 12U
 #define DOMAIN3_OFFSET_COUNT_5GHZ 13U
-#define DOMAIN3_TLV_HEADER_BYTES 8U
 
 /*
  * The connac3 CLC rule: the unified command SET_POWER_LIMIT with tag 3.  An
