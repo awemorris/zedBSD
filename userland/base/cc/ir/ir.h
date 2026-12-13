@@ -365,6 +365,8 @@ struct ir_module {
 	struct zc_hash symbol_index;	/* name -> (index + 1) cast to void * */
 	struct zc_diag *diag;
 	int may_be_shared;		/* the object may go into a shared object (-G, -shared, -fPIC): C17 TLS model choice */
+	int pic;			/* 1 when the code must be position independent (a dynamic link or -fPIC and its kin); x86_64, arm64 and riscv64 do not read it */
+	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
 };
 
 /* "No such symbol, block or slot". */
@@ -472,6 +474,12 @@ int ir_type_is_int(enum ir_type type);
  * Tells whether type is F32 to F128: 1 or 0.
  */
 int ir_type_is_float(enum ir_type type);
+
+/*
+ * Returns the IR type of a pointer value of the module's target: IR_I32 for
+ * 4-byte pointers, IR_I64 for 8-byte ones.
+ */
+enum ir_type ir_pointer_type(const struct ir_module *module);
 
 /*
  * Returns the text name of a type: "i8" ... "f128", "blk", "void".
@@ -913,6 +921,20 @@ void ir_interp_result_free(struct ir_interp_result *result);
  * most 8 rounds.
  */
 void ir_opt_run(struct ir_module *module, int level);
+
+/*
+ * Rewrites the operations the module's target and features cannot do in
+ * instructions into calls of the runtime functions (libgcc and compiler-rt
+ * names): software floating point when ZC_FEAT_SOFT_FLOAT is set, and on
+ * 32-bit targets the 64-bit integer division, remainder, multiplication,
+ * variable shifts and conversions between 64-bit integers and floating
+ * point.
+ *
+ * Runs after ir_opt_run and before cg_compile; the module verifies before
+ * and after.  Changes nothing for x86_64, arm64 and riscv64.  Returns 0, or
+ * -1 after a diagnostic.
+ */
+int ir_lower_run(struct ir_module *module);
 
 /*
  * Removes unreachable blocks, folds constant branches, threads empty

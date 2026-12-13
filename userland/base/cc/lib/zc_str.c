@@ -266,6 +266,93 @@ zc_put_le(
 }
 
 /*
+ * Reads a value of size bytes (1, 2, 4 or 8) in the given byte order from bytes.
+ */
+uint64_t
+zc_get_endian(
+	const unsigned char *bytes,
+	unsigned size,
+	int big_endian)
+{
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(size);
+	ZC_UNUSED_PARAMETER(big_endian);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Writes value as size bytes (1, 2, 4 or 8) in the given byte order at bytes.
+ */
+void
+zc_put_endian(
+	unsigned char *bytes,
+	uint64_t value,
+	unsigned size,
+	int big_endian)
+{
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(value);
+	ZC_UNUSED_PARAMETER(size);
+	ZC_UNUSED_PARAMETER(big_endian);
+
+	ZC_STUB();
+}
+
+/*
+ * Appends the low size bytes of value (1, 2, 4 or 8) in the given byte order.
+ */
+void
+zc_buf_put_endian(
+	struct zc_buf *buf,
+	uint64_t value,
+	unsigned size,
+	int big_endian)
+{
+	ZC_UNUSED_PARAMETER(buf);
+	ZC_UNUSED_PARAMETER(value);
+	ZC_UNUSED_PARAMETER(size);
+	ZC_UNUSED_PARAMETER(big_endian);
+
+	ZC_STUB();
+}
+
+/*
+ * Overwrites size bytes (1, 2, 4 or 8) at offset with value in the given byte order.
+ */
+void
+zc_buf_patch_endian(
+	struct zc_buf *buf,
+	size_t offset,
+	uint64_t value,
+	unsigned size,
+	int big_endian)
+{
+	ZC_UNUSED_PARAMETER(buf);
+	ZC_UNUSED_PARAMETER(offset);
+	ZC_UNUSED_PARAMETER(value);
+	ZC_UNUSED_PARAMETER(size);
+	ZC_UNUSED_PARAMETER(big_endian);
+
+	ZC_STUB();
+}
+
+/*
+ * Reverses the order of size bytes in place.
+ */
+void
+zc_bytes_reverse(
+	unsigned char *bytes,
+	size_t size)
+{
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(size);
+
+	ZC_STUB();
+}
+
+/*
  * Tells whether the buffer holds exactly the size bytes at data: 1 or 0.
  */
 int

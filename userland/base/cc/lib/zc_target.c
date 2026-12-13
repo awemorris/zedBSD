@@ -6,7 +6,7 @@
  */
 
 /*
- * The table of the three targets and its lookups.
+ * The table of the targets and its lookups.
  *
  * The values are the C type sizes and alignments, the signedness of char
  * and wchar_t, the long double format and the ELF values of each target's
@@ -83,7 +83,8 @@ const struct zc_target zc_target_x86_64 = {
 	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
 	1, ZC_CT_INT, 1, ZC_FP_X87_80, 16,
 	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
-	zc_x86_64_runtime
+	zc_x86_64_runtime,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0
 };
 
 /*
@@ -98,7 +99,8 @@ const struct zc_target zc_target_arm64 = {
 	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
 	0, ZC_CT_INT, 0, ZC_FP_BINARY128, 16,
 	ZC_EM_AARCH64, 0, 4096, 0x400000, "/lib/ld.so",
-	zc_binary128_runtime
+	zc_binary128_runtime,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0
 };
 
 /*
@@ -113,7 +115,8 @@ const struct zc_target zc_target_riscv64 = {
 	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
 	0, ZC_CT_INT, 1, ZC_FP_BINARY128, 16,
 	ZC_EM_RISCV, ZC_EF_RISCV_FLOAT_ABI_DOUBLE, 4096, 0x400000, "/lib/ld.so",
-	zc_binary128_runtime
+	zc_binary128_runtime,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0
 };
 
 /*
