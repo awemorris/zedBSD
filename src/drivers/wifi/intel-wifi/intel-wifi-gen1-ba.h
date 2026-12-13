@@ -370,7 +370,13 @@ drv_intel_wifi_gen1_ba_rx_stop(
  * (stay CLOSING, close_after_open cleared); failure → IDLE.  No report.
  * CLOSING, close answered: IDLE (a failure is only the caller's log).
  * CLOSING_REOPEN, close answered: OPENING and out->rx_send 1 with the kept
- * ssn and window.  Any other answer changes nothing (STALE).
+ * ssn and window.  CLOSING_REOPEN with close_after_open set (a stop and
+ * then a new request came while the open was on its way), open answered:
+ * success → out->rx_send 2, close_after_open cleared, stay CLOSING_REOPEN;
+ * failure → OPENING with out->rx_send 1 and the kept ssn and window,
+ * close_after_open cleared, no report.  close_after_open is nonzero only in
+ * CLOSING and CLOSING_REOPEN, and a close answer to a TID with it set is
+ * STALE.  Any other answer changes nothing (STALE).
  * Errors: INVALID for NULL arguments, a tid above 7, opened or success
  * above 1; STALE as above and for another generation.
  */
