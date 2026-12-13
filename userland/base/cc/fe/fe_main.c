@@ -30,6 +30,7 @@ static int finish_translation_unit(struct fe_ctx *ctx);
 static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static int emit_functions(struct fe_ctx *ctx);
 static void warn_unused(struct fe_ctx *ctx);
+static int extension_is_standard(enum fe_standard standard, unsigned extension);
 
 /*
  * Sets the default options: C89 with the E1 extensions accepted silently, _Bool accepted, no -Wall, everything else 0.
@@ -68,9 +69,9 @@ fe_translate(
 
 	errors_before = diag->error_count;
 
-	/* The later standards are not supported yet, and are refused rather than read as C90. */
-	if (options->standard != FE_STD_C89) {
-		zc_error(diag, NULL, "only ISO C90 can be translated");
+	/* C17 is not supported yet, and is refused rather than read as C99. */
+	if (options->standard == FE_STD_C17) {
+		zc_error(diag, NULL, "only ISO C90 and C99 can be translated");
 		return -1;
 	}
 
@@ -191,7 +192,9 @@ fe_extension(
 	const char *name)
 {
 	unsigned long bit;
+	const char *standard_name;
 	int reserved_spelling;
+	int is_standard;
 
 	/* A system header may use any extension. */
 	if (from_system_header != 0)
@@ -201,8 +204,9 @@ fe_extension(
 	if (name == NULL)
 		name = "this construct";
 
-	/* The later standards take some of these into the language; their tables are filled when those standards are supported. */
-	if (ctx->options->standard != FE_STD_C89)
+	/* The later standards take some of these into the language; what a standard has in its own language is no extension there. */
+	is_standard = extension_is_standard(ctx->options->standard, extension);
+	if (is_standard != 0)
 		return;
 
 	/* Only -pedantic and -pedantic-errors ask for a diagnostic. */
@@ -221,9 +225,16 @@ fe_extension(
 	if (reserved_spelling != 0)
 		return;
 
+	/* The messages name the standard the diagnostic is against. */
+	standard_name = "ISO C90";
+	if (ctx->options->standard == FE_STD_C99)
+		standard_name = "ISO C99";
+	else if (ctx->options->standard == FE_STD_C17)
+		standard_name = "ISO C17";
+
 	/* With -pedantic-errors every use is an error. */
 	if (ctx->options->pedantic_errors != 0) {
-		zc_error(ctx->diag, loc, "ISO C90 does not support %s", name);
+		zc_error(ctx->diag, loc, "%s does not support %s", standard_name, name);
 		return;
 	}
 
@@ -233,7 +244,46 @@ fe_extension(
 		return;
 
 	ctx->extension_warned |= bit;
-	zc_warning(ctx->diag, loc, "ISO C90 does not support %s", name);
+	zc_warning(ctx->diag, loc, "%s does not support %s", standard_name, name);
+}
+
+/*
+ * Tells whether an extension of C90 is part of the language of a standard: 1 or 0.
+ *
+ * Values referenced: [C99] 6.4.4.1 (long long), 6.7.3 (restrict), 6.7.4
+ * (inline), 6.2.5 (_Bool), 6.7.8 (initializers of aggregates are not limited
+ * to constants), 6.7.2.1 (flexible array member), 6.7.2.2 (the comma after
+ * the last enumerator); [C17] 6.7.10 (_Static_assert), 6.7.2.1 (anonymous
+ * structures and unions); [C99] 6.9 paragraph 1 (a translation unit has at
+ * least one external declaration, in every standard).
+ */
+static int
+extension_is_standard(
+	enum fe_standard standard,
+	unsigned extension)
+{
+	/* C90 has none of them. */
+	if (standard == FE_STD_C89)
+		return 0;
+
+	/* The later standards have these. */
+	if (extension == FE_EXT_LONG_LONG ||
+	    extension == FE_EXT_RESTRICT ||
+	    extension == FE_EXT_INLINE ||
+	    extension == FE_EXT_BOOL ||
+	    extension == FE_EXT_NONCONST_AGG_INIT ||
+	    extension == FE_EXT_FLEXIBLE_MEMBER ||
+	    extension == FE_EXT_ENUM_COMMA)
+		return 1;
+
+	/* _Static_assert and anonymous members came with C11. */
+	if (standard == FE_STD_C17) {
+		if (extension == FE_EXT_STATIC_ASSERT || extension == FE_EXT_ANON_MEMBER)
+			return 1;
+	}
+
+	/* Everything else stays an extension. */
+	return 0;
 }
 
 /* Builds the shared basic types and the target-dependent ones. */
