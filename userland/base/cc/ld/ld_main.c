@@ -18,10 +18,16 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
-ZC_STUB_STATIC static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
-ZC_STUB_STATIC static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
-ZC_STUB_STATIC static const struct zc_target *target_from_emulation(const char *emulation);
-ZC_STUB_STATIC static void usage(void);
+/* The directory the linker searches after the ones named with -L; a build for another system layout names another. */
+#ifndef LD_DEFAULT_LIBRARY_DIRECTORY
+#define LD_DEFAULT_LIBRARY_DIRECTORY	"/usr/lib"
+#endif
+
+static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
+static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
+static const struct zc_target *target_from_emulation(const char *emulation);
+static void usage(void);
+static int is_kind_word(const char *word);
 
 /*
  * Links the inputs named on the command line.
@@ -31,15 +37,88 @@ main(
 	int argc,
 	char **argv)
 {
-	ZC_UNUSED_PARAMETER(argc);
-	ZC_UNUSED_PARAMETER(argv);
+	struct zc_diag diag;
+	struct lk_options options;
+	struct zc_vec inputs;
+	struct zc_vec library_dirs;
+	const struct zc_target *target;
+	const struct lk_input *input;
+	const char *word;
+	size_t index;
+	int status;
 
-	ZC_STUB();
-	return 2;
+	/* Diagnostics go to the standard error under the program's name. */
+	zc_diag_init(&diag, "ld", stderr);
+
+	/* Without any word there is nothing to link. */
+	if (argc < 2) {
+		usage();
+		return 2;
+	}
+
+	/* The target comes from the words --target= and -m, or the CPU this tool runs on; it decides the defaults of the other options. */
+	target = NULL;
+	for (index = 1; (int)index < argc; index++) {
+		word = argv[index];
+		if (strncmp(word, "--target=", 9) == 0) {
+			target = zc_target_find(word + 9);
+			if (target == NULL) {
+				zc_error(&diag, NULL, "unknown target `%s'", word + 9);
+				return 2;
+			}
+		} else if (strcmp(word, "-m") == 0 && (int)index + 1 < argc) {
+			target = target_from_emulation(argv[index + 1]);
+			if (target == NULL) {
+				zc_error(&diag, NULL, "unknown emulation `%s'", argv[index + 1]);
+				return 2;
+			}
+		} else if (strncmp(word, "-m", 2) == 0 && word[2] != '\0') {
+			target = target_from_emulation(word + 2);
+			if (target == NULL) {
+				zc_error(&diag, NULL, "unknown emulation `%s'", word + 2);
+				return 2;
+			}
+		}
+	}
+	if (target == NULL)
+		target = zc_target_default();
+	if (target == NULL) {
+		zc_error(&diag, NULL, "no default target; use --target");
+		return 2;
+	}
+
+	/* Reads the words into options and inputs. */
+	lk_options_init(&options, target);
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	zc_vec_init(&library_dirs, sizeof(const char *));
+	status = parse_arguments(argc, argv, &options, &inputs, &library_dirs, &diag);
+	if (status == 0 && inputs.count == 0) {
+		usage();
+		status = 2;
+	}
+
+	/* Links; the exit status says whether it worked. */
+	if (status == 0) {
+		status = lk_link(&options, inputs.items, inputs.count, &diag);
+		if (status != 0)
+			status = 1;
+	}
+
+	/* Frees the file names the library search made. */
+	for (index = 0; index < inputs.count; index++) {
+		input = zc_vec_at(&inputs, index);
+		if (input->name != NULL)
+			free((void *)input->path);
+	}
+	zc_vec_free(&inputs);
+	zc_vec_free(&library_dirs);
+
+	/* Succeeded when the link did: 0, 1 for a link error, 2 for a usage error. */
+	return status;
 }
 
 /* Reads the ld program's options and operands; 0, or 2 for a usage error. */
-ZC_STUB_STATIC static int
+static int
 parse_arguments(
 	int argc,
 	char **argv,
@@ -48,48 +127,235 @@ parse_arguments(
 	struct zc_vec *library_dirs,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(argc);
-	ZC_UNUSED_PARAMETER(argv);
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(inputs);
-	ZC_UNUSED_PARAMETER(library_dirs);
-	ZC_UNUSED_PARAMETER(diag);
+	struct lk_input *input;
+	const char **slot;
+	const char *word;
+	const char *name;
+	char *path;
+	size_t position;
+	int static_link;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	/* The directories named with -L apply to every -l, wherever they stand, and the kind of output decides whether shared objects are looked for, so both are read first. */
+	static_link = 0;
+	for (position = 1; (int)position < argc; position++) {
+		word = argv[position];
+		if (strcmp(word, "-L") == 0 && (int)position + 1 < argc) {
+			slot = zc_vec_push(library_dirs);
+			*slot = argv[position + 1];
+			position++;
+		} else if (strncmp(word, "-L", 2) == 0 && word[2] != '\0') {
+			slot = zc_vec_push(library_dirs);
+			*slot = word + 2;
+		} else if (strcmp(word, "-static") == 0 || strcmp(word, "-Bstatic") == 0) {
+			options->kind = LK_OUTPUT_EXEC;
+			static_link = 1;
+		} else if (strcmp(word, "-shared") == 0) {
+			options->kind = LK_OUTPUT_SHARED;
+			static_link = 0;
+		} else if (strcmp(word, "-pie") == 0 || strcmp(word, "-Bdynamic") == 0) {
+			options->kind = LK_OUTPUT_PIE;
+			static_link = 0;
+		}
+	}
+
+	/* Takes the words in order: operands and libraries become inputs in that order. */
+	failed = 0;
+	position = 1;
+	while ((int)position < argc) {
+		word = argv[position];
+
+		/* Words already read above, and the ones that only the target choice used. */
+		if (is_kind_word(word) != 0) {
+			position++;
+			continue;
+		}
+		if (strcmp(word, "-L") == 0 || strcmp(word, "-m") == 0) {
+			if ((int)position + 1 >= argc) {
+				zc_error(diag, NULL, "option %s needs a value", word);
+				return 2;
+			}
+			position += 2;
+			continue;
+		}
+		if ((strncmp(word, "-L", 2) == 0 || strncmp(word, "-m", 2) == 0) && word[2] != '\0') {
+			position++;
+			continue;
+		}
+		if (strncmp(word, "--target=", 9) == 0) {
+			position++;
+			continue;
+		}
+
+		/* The output file name. */
+		if (strcmp(word, "-o") == 0) {
+			if ((int)position + 1 >= argc) {
+				zc_error(diag, NULL, "option -o needs a file name");
+				return 2;
+			}
+			options->output = argv[position + 1];
+			position += 2;
+			continue;
+		}
+
+		/* The entry symbol. */
+		if (strcmp(word, "-e") == 0) {
+			if ((int)position + 1 >= argc) {
+				zc_error(diag, NULL, "option -e needs a symbol name");
+				return 2;
+			}
+			options->entry = argv[position + 1];
+			position += 2;
+			continue;
+		}
+
+		/* No symbol table. */
+		if (strcmp(word, "-s") == 0) {
+			options->strip = 1;
+			position++;
+			continue;
+		}
+
+		/* A library: -l name, -lname, or -l:file. */
+		if (strncmp(word, "-l", 2) == 0) {
+			if (word[2] != '\0') {
+				name = word + 2;
+				position++;
+			} else if ((int)position + 1 < argc) {
+				name = argv[position + 1];
+				position += 2;
+			} else {
+				zc_error(diag, NULL, "option -l needs a library name");
+				return 2;
+			}
+			status = find_library(library_dirs, name, static_link, &path);
+			if (status != 0) {
+				zc_error(diag, NULL, "cannot find -l%s", name);
+				failed = 1;
+				continue;
+			}
+			input = zc_vec_push(inputs);
+			input->path = path;
+			input->name = path;
+			continue;
+		}
+
+		/* Any other word starting with a dash is one of the linker's own options. */
+		if (word[0] == '-' && word[1] != '\0') {
+			status = lk_options_parse_word(options, inputs, argv, (size_t)argc, &position, diag);
+			if (status != 0)
+				return 2;
+			continue;
+		}
+
+		/* An operand is an input file. */
+		input = zc_vec_push(inputs);
+		input->path = word;
+		position++;
+	}
+
+	/* A library that was not found is a link failure, not a usage error: the link is not attempted. */
+	if (failed != 0)
+		return 1;
+
+	/* Succeeded: the options and the inputs are read. */
 	return 0;
 }
 
-/* Malloc'd path. */
-ZC_STUB_STATIC static int
+/* Finds -lname (libname.so, then libname.a) or -l:file in the -L directories, then /usr/lib; 0 with a malloc'd path, or -1. */
+static int
 find_library(
 	const struct zc_vec *library_dirs,
 	const char *name,
 	int static_only,
 	char **path)
 {
-	ZC_UNUSED_PARAMETER(library_dirs);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(static_only);
-	ZC_UNUSED_PARAMETER(path);
+	const char *directory;
+	char *file_name;
+	char *candidate;
+	size_t length;
+	size_t index;
+	int round;
 
-	ZC_STUB();
-	return 0;
+	/* Each directory in turn: the -L ones in the order given, then the default. */
+	for (index = 0; index <= library_dirs->count; index++) {
+		if (index < library_dirs->count)
+			directory = *(const char **)zc_vec_at(library_dirs, index);
+		else
+			directory = LD_DEFAULT_LIBRARY_DIRECTORY;
+
+		/* A name that starts with a colon is a file name as it is. */
+		if (name[0] == ':') {
+			candidate = zc_path_join(directory, name + 1);
+			if (zc_file_exists(candidate) != 0) {
+				*path = candidate;
+				return 0;
+			}
+			free(candidate);
+			continue;
+		}
+
+		/* The shared object, unless the output is static, then the archive. */
+		length = strlen(name) + 8U;
+		file_name = zc_xmalloc(length);
+		for (round = 0; round < 2; round++) {
+			if (round == 0 && static_only != 0)
+				continue;
+			sprintf(file_name, "lib%s.%s", name, round == 0 ? "so" : "a");
+			candidate = zc_path_join(directory, file_name);
+			if (zc_file_exists(candidate) != 0) {
+				free(file_name);
+				*path = candidate;
+				return 0;
+			}
+			free(candidate);
+		}
+		free(file_name);
+	}
+
+	/* Nowhere to be found. */
+	return -1;
 }
 
 /* Returns the target of an -m emulation name, or NULL. */
-ZC_STUB_STATIC static const struct zc_target *
+static const struct zc_target *
 target_from_emulation(
 	const char *emulation)
 {
-	ZC_UNUSED_PARAMETER(emulation);
+	/* The names the traditional linkers use for the three CPUs. */
+	if (strcmp(emulation, "elf_x86_64") == 0)
+		return zc_target_find("x86_64");
+	if (strcmp(emulation, "aarch64elf") == 0 || strcmp(emulation, "aarch64linux") == 0)
+		return zc_target_find("arm64");
+	if (strcmp(emulation, "elf64lriscv") == 0)
+		return zc_target_find("riscv64");
 
-	ZC_STUB();
+	/* No such emulation. */
 	return NULL;
 }
 
 /* Prints the ld program's usage. */
-ZC_STUB_STATIC static void
+static void
 usage(void)
 {
-	ZC_STUB();
+	/* The command line form. */
+	fprintf(stderr, "usage: ld [-o file] [-static | -Bstatic | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n");
+	fprintf(stderr, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n");
+	fprintf(stderr, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n");
+}
+
+/* Tells whether a word only chooses the kind of output (read before the options): 1 or 0. */
+static int
+is_kind_word(
+	const char *word)
+{
+	/* The words that set the kind of output. */
+	if (strcmp(word, "-static") == 0 || strcmp(word, "-Bstatic") == 0)
+		return 1;
+	if (strcmp(word, "-shared") == 0 || strcmp(word, "-pie") == 0 || strcmp(word, "-Bdynamic") == 0)
+		return 1;
+
+	/* Any other word. */
+	return 0;
 }

@@ -56,6 +56,22 @@
 #define INTEL_WIFI_TX_RING_HEADER_COPY_SIZE 20U
 #define INTEL_WIFI_TX_RING_TB_SIZE_MAX 4092U
 
+/*
+ * The size of the invalid command a free descriptor points at.
+ *
+ * The command is the 8-byte wide command header of the write-pointer
+ * invalidation command in the debug group, with sequence 0xffff, length 0
+ * and version 0.
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/fw/api/debug.h (the invalid write
+ * pointer command, 0x6), fw/api/commands.h (the debug group, 0xf),
+ * fw/api/cmdhdr.h (the 8-byte wide command header) and
+ * pcie/gen1_2/trans.c (iwl_pcie_alloc_invalid_tx_cmd: sequence 0xffff,
+ * length 0, version 0).
+ */
+#define INTEL_WIFI_TX_RING_INVALID_COMMAND_SIZE 8U
+
 /* The transmit write-index doorbell named above. */
 #define INTEL_WIFI_TX_RING_WRITE_POINTER_REGISTER 0x460U
 
@@ -88,6 +104,13 @@ enum intel_wifi_tx_ring_result {
 	INTEL_WIFI_TX_RING_FULL = 6,
 	INTEL_WIFI_TX_RING_STALE = 7,
 	INTEL_WIFI_TX_RING_DUPLICATE = 8,
+
+	/*
+	 * On the AX210-generation ring: a TX response names a frame in flight
+	 * but its position has not passed the oldest frame yet, so the ring
+	 * kept the outcome and retired nothing.  On the first-generation path:
+	 * a younger frame's response arrived before the oldest one's.
+	 */
 	INTEL_WIFI_TX_RING_OUT_OF_ORDER = 9,
 	INTEL_WIFI_TX_RING_PENDING = 10,
 	INTEL_WIFI_TX_RING_TIMEOUT = 11,
@@ -153,6 +176,11 @@ struct intel_wifi_tx_ring_retired {
  * flight in it.
  *
  * An uncertain slot may still be owned by the device; it stays until reset.
+ *
+ * A TX response for a frame whose queue position the firmware has not
+ * passed yet keeps the response's outcome in the outcome fields until a
+ * later position retires the frame, so a failure the firmware reported is
+ * not turned into a success.
  */
 struct intel_wifi_tx_ring_slot {
 	struct drv_dma_buffer command;
@@ -161,6 +189,12 @@ struct intel_wifi_tx_ring_slot {
 	uint16_t frame_length;
 	uint8_t active;
 	uint8_t uncertain;
+	uint16_t outcome_sequence_control;
+	uint8_t outcome_recorded;
+	uint8_t outcome_acknowledged;
+	uint8_t outcome_rts_retries;
+	uint8_t outcome_frame_retries;
+	uint8_t reserved[2];
 };
 
 /*
@@ -174,12 +208,12 @@ struct intel_wifi_frame_ring {
 	void *ops_argument;
 	struct drv_dma_buffer tfd;
 	struct drv_dma_buffer byte_count;
+	struct drv_dma_buffer invalid_command;
 	struct intel_wifi_tx_ring_slot slot[INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS];
 	uint64_t connection_generation;
 	uint32_t hardware_generation;
 	uint16_t read_sequence;
 	uint16_t write_sequence;
-	uint16_t last_completion_sequence;
 	uint16_t pending_count;
 	uint16_t queue;
 	uint8_t station_id;
@@ -188,7 +222,6 @@ struct intel_wifi_frame_ring {
 	uint8_t enabled;
 	uint8_t poisoned;
 	uint8_t reset_barrier_required;
-	uint8_t has_last_completion;
 	uint8_t reserved[2];
 };
 
@@ -236,7 +269,7 @@ drv_intel_wifi_tx_ring_complete(
 int
 drv_intel_wifi_tx_ring_retire_before(
 	struct intel_wifi_frame_ring *ring,
-	uint8_t index,
+	uint16_t position,
 	struct intel_wifi_tx_ring_retired *retired);
 
 int

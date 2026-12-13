@@ -13,8 +13,8 @@ SECTOR = 512
 PARTITION_LBA = 2048
 PARTITION_BLOCKS = 262144
 IMAGE_BLOCKS = 524288
-# The boot partition is FAT32 (the user's decision of 2026-09-24), the type
-# the firmware and every SD card tool expect of it.  0x0C is FAT32 addressed
+# The boot partition is FAT32 (the type the firmware and
+# every SD card tool expect of it).  0x0C is FAT32 addressed
 # by LBA.
 PARTITION_TYPE = 0x0C
 # The firmware files each board's boot partition carries, and its overlays.

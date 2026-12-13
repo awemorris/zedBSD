@@ -81,6 +81,7 @@ static void as_emit_symbols(struct as_ctx *ctx);
 static void as_emit_one_symbol(struct as_ctx *ctx, struct as_symbol *symbol, unsigned binding);
 static uint32_t as_section_symbol(struct as_ctx *ctx, uint32_t section);
 static int as_resolve_fixup(struct as_ctx *ctx, const struct as_pending_fixup *pending);
+static int as_write_data_constant(struct as_ctx *ctx, const struct as_pending_fixup *pending, unsigned char *place, int64_t value);
 static void as_relocate_symbol(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, const struct as_symbol *symbol, int64_t addend);
 static void as_emit_relocation(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, uint32_t symbol, int64_t addend);
 static int as_symbol_is_local_definition(const struct as_symbol *symbol);
@@ -1322,6 +1323,14 @@ as_resolve_fixup(
 	if (status != 0)
 		return -1;
 
+	/* The value of a data directive that turned out constant (for example the difference of two labels of one section) is written like any data constant; the type the target chose for a relocation does not matter, because there is none. */
+	if (expr.is_constant &&
+	    (fixup->flags & AS_FIXUP_DATA) != 0 &&
+	    !fixup->pc_relative &&
+	    expr.modifier == 0) {
+		return as_write_data_constant(ctx, pending, place, expr.value);
+	}
+
 	/* A constant is written into the bytes by the target, which checks its range. */
 	if (expr.is_constant) {
 		if (fixup->pc_relative) {
@@ -1389,6 +1398,34 @@ as_resolve_fixup(
 	as_relocate_symbol(ctx, pending->section, fixup, symbol, expr.value);
 
 	/* Succeeded: the fixup is a relocation. */
+	return 0;
+}
+
+/* Writes the constant value of a data fixup: it must fit the size as a signed or an unsigned number, as the constants of data directives do. */
+static int
+as_write_data_constant(
+	struct as_ctx *ctx,
+	const struct as_pending_fixup *pending,
+	unsigned char *place,
+	int64_t value)
+{
+	int64_t minimum;
+	int64_t maximum;
+	unsigned bits;
+
+	/* Every 64-bit value fits eight bytes; smaller sizes have a range. */
+	if (pending->fixup.size < 8) {
+		bits = pending->fixup.size * 8;
+		minimum = -((int64_t)1 << (bits - 1));
+		maximum = ((int64_t)1 << bits) - 1;
+		if (value < minimum || value > maximum) {
+			zc_error(ctx->diag, &pending->loc, "value %ld does not fit in %u bytes", (long)value, pending->fixup.size);
+			return -1;
+		}
+	}
+
+	/* Writes the value least significant byte first. */
+	zc_put_le(place, (uint64_t)value, pending->fixup.size);
 	return 0;
 }
 

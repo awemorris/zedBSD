@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "lib/zc.h"
+#include "lib/zc_num.h"
 #include "ir/ir.h"
 
 /*
@@ -42,6 +43,16 @@ enum parse_vreg_state {
 	PARSE_VREG_UNTYPED,
 	PARSE_VREG_USED,
 	PARSE_VREG_DEFINED
+};
+
+/*
+ * What a slot of the function being read is: made by its own line, made by
+ * an aggregate parameter, or only made room for until its line comes.
+ */
+enum parse_slot_state {
+	PARSE_SLOT_MADE,
+	PARSE_SLOT_PARAM,
+	PARSE_SLOT_PENDING
 };
 
 /*
@@ -87,7 +98,8 @@ struct parse_state {
 	struct zc_vec aggs;		/* const struct ir_agg *, by text number */
 	struct zc_vec vreg_state;	/* unsigned char (enum parse_vreg_state), by register */
 	unsigned label_count;		/* blocks whose label was read; the next label's number */
-	unsigned param_slots;		/* slots made for aggregate parameters by the head */
+	unsigned param_slots;		/* slots made by the head: the aggregate parameters' and the room below them */
+	struct zc_vec slot_state;	/* unsigned char (enum parse_slot_state), by slot */
 	struct zc_buf scratch;		/* a NUL-terminated copy of a name, for lookups */
 	struct zc_buf string;		/* the decoded bytes of a string */
 	const char *last_file;		/* the file name of the last position read, to share it */
@@ -182,6 +194,7 @@ ir_parse(
 	state.module = module;
 	zc_vec_init(&state.aggs, sizeof(const struct ir_agg *));
 	zc_vec_init(&state.vreg_state, 1);
+	zc_vec_init(&state.slot_state, 1);
 	zc_buf_init(&state.scratch);
 	zc_buf_init(&state.string);
 
@@ -245,6 +258,7 @@ ir_parse(
 	/* Releases the reader's own tables; the module keeps what was built. */
 	zc_vec_free(&state.aggs);
 	zc_vec_free(&state.vreg_state);
+	zc_vec_free(&state.slot_state);
 	zc_buf_free(&state.scratch);
 	zc_buf_free(&state.string);
 
@@ -724,6 +738,7 @@ parse_func_head(
 	unsigned position;
 	unsigned long slot_number;
 	struct ir_func *func;
+	const struct ir_param *parameter;
 	unsigned char *state_entry;
 	int status;
 
@@ -853,27 +868,45 @@ parse_func_head(
 		return status;
 	}
 
-	/* Makes the function and its parameters, whose registers and slots must have the numbers the text gave them. */
+	/*
+	 * Makes the function and its parameters, which keep the register and
+	 * slot numbers the text gave them.  The numbers rise; the numbers
+	 * between two parameters are made room for, because the body names
+	 * them later (a register by its first use or definition, a slot by
+	 * its own line).
+	 */
 	func = ir_func_new(state->module, index, ret_type, ret_agg, variadic);
+	zc_vec_truncate(&state->slot_state, 0);
 	for (position = 0;
 	     position < params.count;
 	     position++) {
 		param = zc_vec_at(&params, position);
 		if (param->type == IR_BLK) {
 			slot_number = func->slots.count;
-			if (param->number != slot_number) {
-				error_format(state, "aggregate parameter slot must be s%lu", slot_number);
+			if (param->number < slot_number || param->number - slot_number > PARSE_MAX_GAP) {
+				error_format(state, "aggregate parameter slot must be s%lu or a larger number", slot_number);
 				zc_vec_free(&params);
 				return -1;
 			}
 
+			while (func->slots.count < param->number) {
+				ir_slot_new(func, 1, 1, NULL);
+				state_entry = zc_vec_push(&state->slot_state);
+				*state_entry = PARSE_SLOT_PENDING;
+			}
+
 			ir_param_add(func, IR_BLK, param->agg);
+			state_entry = zc_vec_push(&state->slot_state);
+			*state_entry = PARSE_SLOT_PARAM;
 		} else {
-			if (param->number != (unsigned long)func->vreg_count + 1) {
-				error_format(state, "parameter register must be v%lu", (unsigned long)func->vreg_count + 1);
+			if (param->number <= (unsigned long)func->vreg_count || param->number - func->vreg_count > PARSE_MAX_GAP) {
+				error_format(state, "parameter register must be v%lu or a larger number", (unsigned long)func->vreg_count + 1);
 				zc_vec_free(&params);
 				return -1;
 			}
+
+			while ((unsigned long)func->vreg_count + 1 < param->number)
+				ir_vreg_new(func, IR_I32);
 
 			ir_param_add(func, param->type, NULL);
 		}
@@ -881,7 +914,7 @@ parse_func_head(
 
 	zc_vec_free(&params);
 
-	/* Starts the body: a builder with no block yet, and a table that says every parameter register is defined. */
+	/* Starts the body: a builder with no block yet, and a table that says which registers are defined (the parameters) and which are not named yet. */
 	state->func = func;
 	state->in_func = 1;
 	state->label_count = 0;
@@ -892,6 +925,17 @@ parse_func_head(
 	     position <= func->vreg_count;
 	     position++) {
 		state_entry = zc_vec_push(&state->vreg_state);
+		*state_entry = PARSE_VREG_UNTYPED;
+	}
+
+	for (position = 0;
+	     position < func->params.count;
+	     position++) {
+		parameter = zc_vec_at(&func->params, position);
+		if (parameter->type == IR_BLK)
+			continue;
+
+		state_entry = zc_vec_at(&state->vreg_state, parameter->vreg);
 		*state_entry = PARSE_VREG_DEFINED;
 	}
 
@@ -908,6 +952,7 @@ parse_slot(
 	uint64_t size;
 	uint64_t align;
 	struct ir_slot *slot;
+	unsigned char *entry;
 	const char *name;
 	uint32_t made;
 	int taken;
@@ -977,11 +1022,24 @@ parse_slot(
 		has_name = 1;
 	}
 
-	/* The slot an aggregate parameter made is completed; any other slot must be the next one. */
+	/* A slot the head made is completed: an aggregate parameter's must agree, room made between parameters takes the line's values. */
 	if (number < state->param_slots) {
 		slot = ir_slot_at(state->func, (uint32_t)number);
-		if (slot->size != size || slot->align != align || !taken) {
-			parse_error(state, "slot does not agree with its aggregate parameter");
+		entry = zc_vec_at(&state->slot_state, number);
+		if (*entry == PARSE_SLOT_PARAM) {
+			if (slot->size != size || slot->align != align || !taken) {
+				parse_error(state, "slot does not agree with its aggregate parameter");
+				return -1;
+			}
+
+			*entry = PARSE_SLOT_MADE;
+		} else if (*entry == PARSE_SLOT_PENDING) {
+			slot->size = size;
+			slot->align = (unsigned)align;
+			slot->address_taken = taken;
+			*entry = PARSE_SLOT_MADE;
+		} else {
+			error_format(state, "slot s%lu is defined twice", number);
 			return -1;
 		}
 
@@ -2425,6 +2483,9 @@ static int
 finish_func(
 	struct parse_state *state)
 {
+	unsigned char *entry;
+	size_t position;
+
 	/* A branch to a block whose label never came leaves a block without a definition. */
 	if (state->func == NULL) {
 		parse_error(state, "} outside a function");
@@ -2434,6 +2495,17 @@ finish_func(
 	if ((unsigned long)ir_block_count(state->func) != state->label_count) {
 		error_format(state, "block b%lu is used but has no label", (unsigned long)state->label_count);
 		return -1;
+	}
+
+	/* A slot made room for between parameters needs its own line. */
+	for (position = 0;
+	     position < state->slot_state.count;
+	     position++) {
+		entry = zc_vec_at(&state->slot_state, position);
+		if (*entry == PARSE_SLOT_PENDING) {
+			error_format(state, "slot s%lu has no line", (unsigned long)position);
+			return -1;
+		}
 	}
 
 	/* The function is complete. */
@@ -3065,7 +3137,8 @@ parse_const_value(
 		if (status != 0)
 			return status;
 
-		draft->imm_low = (uint64_t)value;
+		/* The value is held in its type's bits with the upper bits zero, as the front end holds it (a negative number is its two's complement). */
+		draft->imm_low = zc_int_wrap((uint64_t)value, ir_type_size(draft->type) * 8, 0);
 		return 0;
 	}
 

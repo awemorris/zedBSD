@@ -36,6 +36,8 @@
 #define TARGET_FSTAB		"etc/fstab"
 #define TARGET_SSHD_CONFIG	"etc/ssh/sshd_config"
 #define TARGET_AUTOLOGIN	"etc/keiland/autologin"
+#define TARGET_IMAGE_PACKAGES	"usr/share/zedbsd/image-packages"
+#define TARGET_IMAGE_PACKAGES_DONE	"var/db/sysinst/image-packages.done"
 
 /* The swap file's line of /etc/fstab. */
 #define TARGET_SWAPFILE_LINE	"/swapfile none swap sw 0 0\n"
@@ -63,5 +65,6 @@ int target_accounts(int root, const struct install_plan *plan);
 int target_hostname_set(int root, const char *hostname);
 int target_sshd_set(int root);
 int target_fstab_set(int root);
+int target_image_packages_done(int root);
 
 #endif

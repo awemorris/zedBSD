@@ -23,11 +23,14 @@
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
-ZC_STUB_STATIC static int lk_stage_failed(const struct lk_ctx *ctx);
-ZC_STUB_STATIC static int parse_z_word(struct lk_options *options, const char *word, struct zc_diag *diag);
-ZC_STUB_STATIC static int parse_value_word(char **words, size_t count, size_t *index, const char *long_name, const char *short_name, const char **value, struct zc_diag *diag);
-ZC_STUB_STATIC static char *join_runpath(const char *old_path, const char *new_path);
-ZC_STUB_STATIC static int parse_stack_size(const char *text, uint64_t *size);
+static int lk_stage_failed(const struct lk_ctx *ctx);
+static int parse_z_word(struct lk_options *options, const char *word, struct zc_diag *diag);
+static int parse_value_word(char **words, size_t count, size_t *index, const char *long_name, const char *short_name, const char **value, struct zc_diag *diag);
+static char *join_runpath(const char *old_path, const char *new_path);
+static int parse_stack_size(const char *text, uint64_t *size);
+
+/* The largest stack the kernel's loader accepts for a program: 1 MiB. */
+#define LK_STACK_SIZE_MAX	0x100000U
 
 /*
  * Sets every option to its default for target (not NULL).
@@ -63,14 +66,143 @@ lk_options_parse_word(
 	size_t *index,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(inputs);
-	ZC_UNUSED_PARAMETER(words);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(index);
-	ZC_UNUSED_PARAMETER(diag);
+	struct lk_input *marker;
+	const char *word;
+	const char *value;
+	char *joined;
+	size_t position;
+	int matched;
+	int status;
 
-	ZC_STUB();
+	/* The word under examination. */
+	position = *index;
+	word = words[position];
+
+	/* -z keyword, in two words or one. */
+	if (strcmp(word, "-z") == 0) {
+		if (position + 1 >= count) {
+			zc_error(diag, NULL, "option -z needs a keyword");
+			return -1;
+		}
+		status = parse_z_word(options, words[position + 1], diag);
+		if (status != 0)
+			return -1;
+		*index = position + 2;
+		return 0;
+	}
+	if (strncmp(word, "-z", 2) == 0 && word[2] != '\0') {
+		status = parse_z_word(options, word + 2, diag);
+		if (status != 0)
+			return -1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* The run-time loader's path. */
+	matched = parse_value_word(words, count, &position, "--dynamic-linker", "-dynamic-linker", &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		options->interpreter = value;
+		*index = position;
+		return 0;
+	}
+
+	/* The name a shared object is known by. */
+	matched = parse_value_word(words, count, &position, "-soname", "-h", &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		options->soname = value;
+		*index = position;
+		return 0;
+	}
+
+	/* The directories searched for shared objects at run time; further ones join the first with a colon. */
+	matched = parse_value_word(words, count, &position, "-rpath", "-R", &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		if (options->runpath == NULL) {
+			options->runpath = value;
+		} else {
+			joined = join_runpath(options->runpath, value);
+			options->runpath = joined;
+		}
+		*index = position;
+		return 0;
+	}
+
+	/* A directory for finding the shared objects the inputs name: not needed, the run-time loader finds them. */
+	matched = parse_value_word(words, count, &position, "-rpath-link", NULL, &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		*index = position;
+		return 0;
+	}
+
+	/* Only the one kind of hash table is made, so the choice is accepted and ignored. */
+	matched = parse_value_word(words, count, &position, "--hash-style", NULL, &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		*index = position;
+		return 0;
+	}
+
+	/* Switches that change nothing: unused sections are kept, no build id is made, and unresolved names in shared objects are allowed. */
+	if (strcmp(word, "--gc-sections") == 0 || strcmp(word, "--no-gc-sections") == 0 ||
+	    strcmp(word, "--build-id=none") == 0 || strcmp(word, "--allow-shlib-undefined") == 0) {
+		*index = position + 1;
+		return 0;
+	}
+
+	/* Keeps every load from the GOT as it is. */
+	if (strcmp(word, "--no-relax") == 0) {
+		options->no_relax = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* Exports the executable's own symbols. */
+	if (strcmp(word, "--export-dynamic") == 0 || strcmp(word, "-E") == 0) {
+		options->export_dynamic = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* A shared object's symbols bind to themselves. */
+	if (strcmp(word, "-Bsymbolic-functions") == 0) {
+		options->symbolic_functions = 1;
+		*index = position + 1;
+		return 0;
+	}
+	if (strcmp(word, "-Bsymbolic") == 0) {
+		options->symbolic = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* The markers of a group of archives: they are accepted and make an input without a file. */
+	if (strcmp(word, "--start-group") == 0 || strcmp(word, "--end-group") == 0) {
+		marker = zc_vec_push(inputs);
+		if (strcmp(word, "--start-group") == 0)
+			marker->group_start = 1;
+		else
+			marker->group_end = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* Linker scripts and version scripts are not made use of. */
+	if (strncmp(word, "-T", 2) == 0 || strncmp(word, "--version-script", 16) == 0) {
+		zc_error(diag, NULL, "the linker option `%s' is not supported (the layout is fixed)", word);
+		return -1;
+	}
+
+	/* Anything else is not an option the linker has. */
+	zc_error(diag, NULL, "unknown linker option `%s'", word);
 	return -1;
 }
 
@@ -84,43 +216,145 @@ lk_link(
 	size_t count,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(inputs);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(diag);
+	struct lk_ctx ctx;
+	unsigned long errors_before;
+	int stage_failed;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* A stack larger than the kernel's loader accepts would make a program that cannot start. */
+	errors_before = diag->error_count;
+	if (options->stack_size > LK_STACK_SIZE_MAX) {
+		zc_error(diag, NULL, "the stack size 0x%lx is above the limit 0x%lx", (unsigned long)options->stack_size, (unsigned long)LK_STACK_SIZE_MAX);
+		return -1;
+	}
+
+	/* Starts the link. */
+	status = lk_ctx_init(&ctx, options, diag);
+	if (status != 0)
+		goto finish;
+
+	/* Reads the inputs and resolves the names; an error stops the link after the stage that found it, so that all its errors are shown. */
+	status = lk_load_inputs(&ctx, inputs, count);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+	status = lk_resolve_archives(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+	status = lk_symbols_finish(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+
+	/* Puts the sections in order, and finds what the relocations need. */
+	status = lk_assign_sections(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+	status = lk_scan_relocations(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+	status = lk_symbols_check_undefined(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+
+	/* Sizes the tables the output builds itself. */
+	lk_got_prepare(&ctx);
+	if (options->kind != LK_OUTPUT_EXEC) {
+		status = lk_dynamic_prepare(&ctx);
+		stage_failed = lk_stage_failed(&ctx);
+		if (status != 0 || stage_failed != 0)
+			goto finish;
+	}
+
+	/* Lays the output out and makes its image. */
+	status = lk_layout(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+	status = lk_image_prepare(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+
+	/* Applies the relocations, then fills the GOT (and, for a dynamic output, the dynamic sections). */
+	status = lk_apply_relocations(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (status != 0 || stage_failed != 0)
+		goto finish;
+	if (options->kind == LK_OUTPUT_EXEC) {
+		lk_got_fill_static(&ctx);
+	} else {
+		status = lk_dynamic_finish(&ctx);
+		stage_failed = lk_stage_failed(&ctx);
+		if (status != 0 || stage_failed != 0)
+			goto finish;
+	}
+
+	/* Writes the file. */
+	status = lk_write_output(&ctx);
+
+finish:
+	/* Frees the link, whether it worked or not. */
+	lk_ctx_free(&ctx);
+
+	/* The link failed when it reported an error. */
+	if (status != 0 || diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the output file is written. */
+	return 0;
 }
 
-/* Diag errors increased since errors_at_start. */
-ZC_STUB_STATIC static int
+/* Tells whether the link has reported an error since it began: 1 or 0. */
+static int
 lk_stage_failed(
 	const struct lk_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	/* Errors counted when the link began are not this link's. */
+	if (ctx->diag->error_count > ctx->errors_at_start)
+		return 1;
 
-	ZC_STUB();
+	/* No new error. */
 	return 0;
 }
 
 /* One -z keyword. */
-ZC_STUB_STATIC static int
+static int
 parse_z_word(
 	struct lk_options *options,
 	const char *word,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(options);
-	ZC_UNUSED_PARAMETER(word);
-	ZC_UNUSED_PARAMETER(diag);
+	uint64_t size;
+	int status;
 
-	ZC_STUB();
-	return 0;
+	/* Keywords that name what the linker does anyway: immediate binding, protection of relocated data, code on pages of its own, a stack that cannot execute. */
+	if (strcmp(word, "now") == 0 || strcmp(word, "relro") == 0 ||
+	    strcmp(word, "separate-code") == 0 || strcmp(word, "noexecstack") == 0)
+		return 0;
+
+	/* The stack size. */
+	if (strncmp(word, "stack-size=", 11) == 0) {
+		status = parse_stack_size(word + 11, &size);
+		if (status != 0) {
+			zc_error(diag, NULL, "-z stack-size: `%s' is not a number from 1 to %lu", word + 11, (unsigned long)LK_STACK_SIZE_MAX);
+			return -1;
+		}
+		options->stack_size = size;
+		return 0;
+	}
+
+	/* A keyword the linker does not have. */
+	zc_error(diag, NULL, "unknown -z keyword `%s'", word);
+	return -1;
 }
 
-/* "--x=v", "--x v", "-x v". */
-ZC_STUB_STATIC static int
+/* Matches "--x=v", "--x v" and "-x v": returns 1 and the value (advancing *index) when the word is this option, 0 when it is not, -1 when its value is missing. */
+static int
 parse_value_word(
 	char **words,
 	size_t count,
@@ -130,40 +364,115 @@ parse_value_word(
 	const char **value,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(words);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(index);
-	ZC_UNUSED_PARAMETER(long_name);
-	ZC_UNUSED_PARAMETER(short_name);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(diag);
+	const char *word;
+	const char *name;
+	size_t length;
+	int round;
 
-	ZC_STUB();
+	/* Tries the long name, then the short name. */
+	word = words[*index];
+	for (round = 0; round < 2; round++) {
+		name = long_name;
+		if (round == 1)
+			name = short_name;
+		if (name == NULL)
+			continue;
+		length = strlen(name);
+		if (strncmp(word, name, length) != 0)
+			continue;
+
+		/* The value follows an equals sign in the same word. */
+		if (word[length] == '=') {
+			*value = word + length + 1;
+			*index += 1;
+			return 1;
+		}
+
+		/* The value is the next word. */
+		if (word[length] == '\0') {
+			if (*index + 1 >= count) {
+				zc_error(diag, NULL, "option `%s' needs a value", word);
+				return -1;
+			}
+			*value = words[*index + 1];
+			*index += 2;
+			return 1;
+		}
+	}
+
+	/* The word is another option. */
 	return 0;
 }
 
 /* "a" + "b" -> "a:b". */
-ZC_STUB_STATIC static char *
+static char *
 join_runpath(
 	const char *old_path,
 	const char *new_path)
 {
-	ZC_UNUSED_PARAMETER(old_path);
-	ZC_UNUSED_PARAMETER(new_path);
+	char *joined;
+	size_t old_length;
+	size_t new_length;
 
-	ZC_STUB();
-	return NULL;
+	/* Makes room for both, a colon and the end. */
+	old_length = strlen(old_path);
+	new_length = strlen(new_path);
+	joined = zc_xmalloc(old_length + 1U + new_length + 1U);
+
+	/* The two lists, in the order given. */
+	memcpy(joined, old_path, old_length);
+	joined[old_length] = ':';
+	memcpy(joined + old_length + 1U, new_path, new_length);
+	joined[old_length + 1U + new_length] = '\0';
+
+	/* Succeeded: the new string, which the caller keeps for the process. */
+	return joined;
 }
 
 /* Decimal or 0x hex, > 0 and at most 1 MiB, the kernel's EXEC_STACK_HARD_MAX. */
-ZC_STUB_STATIC static int
+static int
 parse_stack_size(
 	const char *text,
 	uint64_t *size)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(size);
+	const char *cursor;
+	uint64_t value;
+	unsigned base;
+	unsigned digit;
 
-	ZC_STUB();
+	/* A leading 0x selects hexadecimal. */
+	cursor = text;
+	base = 10;
+	if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+		base = 16;
+		cursor += 2;
+	}
+
+	/* At least one digit is needed. */
+	if (*cursor == '\0')
+		return -1;
+
+	/* Reads the digits; a value above the limit stops the read, so no digit string overflows. */
+	value = 0;
+	for (; *cursor != '\0'; cursor++) {
+		if (*cursor >= '0' && *cursor <= '9')
+			digit = (unsigned)(*cursor - '0');
+		else if (base == 16 && *cursor >= 'a' && *cursor <= 'f')
+			digit = (unsigned)(*cursor - 'a') + 10U;
+		else if (base == 16 && *cursor >= 'A' && *cursor <= 'F')
+			digit = (unsigned)(*cursor - 'A') + 10U;
+		else
+			return -1;
+		value = value * base + digit;
+		if (value > LK_STACK_SIZE_MAX)
+			return -1;
+	}
+
+	/* A stack of no bytes is no stack request. */
+	if (value == 0)
+		return -1;
+
+	/* Succeeded: the size. */
+	*size = value;
 	return 0;
 }

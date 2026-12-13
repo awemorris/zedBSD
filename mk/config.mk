@@ -225,6 +225,12 @@ CONFIG_DRIVER_LGY98               ?= n
 CONFIG_DRIVER_PCI_INTEL_WIFI      ?= n
 CONFIG_DRIVER_PCI_INTEL_AX211     ?=
 
+# [MediaTek MT792x PCIe Wi-Fi driver (MT7920/MT7921/MT7922/MT7925/MT7927)]
+#  - Depends: CONFIG_KERN_NET
+#  - Depends: CONFIG_KERN_NET_ETHERNET
+#  - Depends: CONFIG_KERN_NET_WIFI
+CONFIG_DRIVER_PCI_MT792X          ?= n
+
 # [Realtek RTL8822BU USB WiFi driver]
 #  - Depends: CONFIG_KERN_NET
 #  - Depends: CONFIG_KERN_NET_ETHERNET
@@ -629,3 +635,10 @@ CONFIG_USERLAND_STATIC            ?= n
 #    share one text in memory and one file on the disk.  The packages are
 #    selected as well; a set-user-ID program stays a program of its own.
 CONFIG_USERLAND_SINGLEBINARY      ?=
+
+# [Image Packages]
+#  - Description: The packages the image is made with (for example chromium):
+#    taken from the package repository (IMAGE_PACKAGES_REPO), with the
+#    packages they need, and installed into the root's tree by "make rootfs",
+#    so that the root and the disk image hold them.  Empty: none.
+CONFIG_IMAGE_PACKAGES             ?=

@@ -64,7 +64,7 @@
 #define SESSION_SWAPON		"/sbin/swapon"
 #define SESSION_SWAPOFF		"/sbin/swapoff"
 #define SESSION_EFIBOOT		"/sbin/efiboot"
-#define SESSION_PKG		"/usr/sbin/pkg"
+#define SESSION_SYSINST		"/sbin/sysinst"
 
 /* Where the new root and the ESP are mounted while they are written. */
 #define SESSION_TARGET		PAYLOAD_DIRECTORY "/target"
@@ -104,24 +104,24 @@
 /*
  * The room the default packages take besides the units.  The index does
  * not carry the size of a package; Chromium, the default, is about 420 MiB
- * installed.  The files pkg downloaded are removed from /var/pkg/cache of
+ * installed.  The files sysinst downloaded are removed from /var/pkg/cache of
  * the new root once the packages are installed, but they are there while
- * pkg works, and the allowance keeps a margin over the installed size.
+ * sysinst works, and the allowance keeps a margin over the installed size.
  */
 #define SESSION_PACKAGES_BYTES	(512ULL << 20)
 
-/* The new root's package cache, which holds what pkg downloaded. */
+/* The new root's package cache, which holds what sysinst downloaded. */
 #define SESSION_PACKAGES_CACHE	SESSION_TARGET "/var/pkg/cache"
 
-/* The seconds the packages' installation may take (it downloads them), and the longest line of pkg's output kept. */
+/* The seconds the packages' installation may take (it downloads them), and the longest line of sysinst's output kept. */
 #define SESSION_PACKAGES_SECONDS	7200U
 #define SESSION_PACKAGES_LINE	1024U
 
 /* The longest text of a failure the step describes itself. */
 #define SESSION_FAIL_TEXT	192U
 
-/* The environment pkg runs with: only a search path. */
-#define SESSION_PKG_PATH	"PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+/* The environment sysinst runs with: only a search path. */
+#define SESSION_SYSINST_PATH	"PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
 /* The seconds a trial swapon or swapoff of the new swap file may take. */
 #define SESSION_SWAP_SECONDS	30U
@@ -2783,9 +2783,9 @@ session_install_boot_files(
 
 /*
  * Step 7: the default packages, installed into the new root by the live
- * system's pkg (pkg -r ROOT install NAMES).  pkg downloads them with
+ * system's sysinst (sysinst -r ROOT install NAMES).  It downloads them with
  * fetch, so this needs the network the installer already uses.  Its
- * output goes to the log.  A failure, or a pkg that cannot run, stops the
+ * output goes to the log.  A failure, or a sysinst that cannot run, stops the
  * installation.
  */
 static int
@@ -2815,15 +2815,15 @@ session_install_packages(
 		return 0;
 	}
 
-	/* The command: pkg -r the new root install each name. */
-	error = release_packages_argument(SESSION_PKG, SESSION_TARGET, installation->packages, names, sizeof(names), argument, SESSION_ARGUMENTS_MAX);
+	/* The command: sysinst -r the new root install each name. */
+	error = release_packages_argument(SESSION_SYSINST, SESSION_TARGET, installation->packages, names, sizeof(names), argument, SESSION_ARGUMENTS_MAX);
 	if (error != 0)
 		return error;
 
-	/* Starts pkg with its output into a pipe. */
+	/* Starts sysinst with its output into a pipe. */
 	error = session_packages_spawn(argument, &output, &child);
 	if (error != 0) {
-		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "cannot run %s: %s", SESSION_PKG, strerror(error));
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "cannot run %s: %s", SESSION_SYSINST, strerror(error));
 		return error;
 	}
 
@@ -2839,13 +2839,13 @@ session_install_packages(
 	/* Only an ordinary exit with status 0 is an installation. */
 	if (status != 0) {
 		if (status < 0)
-			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "pkg was ended by a signal: %s", installation->output_line);
+			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "sysinst was ended by a signal: %s", installation->output_line);
 		else
-			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "pkg failed (status %d): %s", status, installation->output_line);
+			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "sysinst failed (status %d): %s", status, installation->output_line);
 		return EIO;
 	}
 
-	/* Removes what pkg downloaded; a failure of it is logged and does not fail the installation. */
+	/* Removes what sysinst downloaded; a failure of it is logged and does not fail the installation. */
 	error = pkgcache_clean(SESSION_PACKAGES_CACHE, &removed);
 	if (error != 0)
 		syslog(LOG_WARNING, "the package cache was not fully cleaned (%u files removed): %s", removed, strerror(error));
@@ -2862,7 +2862,7 @@ session_install_packages(
 }
 
 /*
- * Starts pkg with a search path alone as its environment, no input, and
+ * Starts sysinst with a search path alone as its environment, no input, and
  * its output and errors into a pipe whose reading end is given back.  The
  * signals the helper ignores are restored to their defaults for it.
  * Returns 0 or an errno value.
@@ -2873,7 +2873,7 @@ session_packages_spawn(
 	int *output,
 	pid_t *child)
 {
-	static char *const environment[2] = { SESSION_PKG_PATH, NULL };
+	static char *const environment[2] = { SESSION_SYSINST_PATH, NULL };
 	posix_spawn_file_actions_t actions;
 	posix_spawnattr_t attributes;
 	sigset_t defaults;
@@ -2919,13 +2919,13 @@ session_packages_spawn(
 	/* The helper keeps the reading end. */
 	*output = pipe_ends[0];
 
-	/* Succeeded: pkg runs. */
+	/* Succeeded: sysinst runs. */
 	return 0;
 }
 
 /*
- * Reads pkg's output line by line into the log until it ends, looking
- * for a cancellation and for the time limit every tenth of a second; pkg
+ * Reads sysinst's output line by line into the log until it ends, looking
+ * for a cancellation and for the time limit every tenth of a second; sysinst
  * is killed on either.  Returns 0 with its exit status (-1 when a signal
  * ended it), ECANCELED, ETIMEDOUT or an errno value.
  */
@@ -2952,7 +2952,7 @@ session_packages_watch(
 	int polled;
 	int stopped;
 
-	/* The clock the time limit counts from; no line yet; pkg not yet gone. */
+	/* The clock the time limit counts from; no line yet; sysinst not yet gone. */
 	(void)clock_gettime(CLOCK_MONOTONIC, &now);
 	started = (uint64_t)now.tv_sec;
 	used = 0;
@@ -2962,7 +2962,7 @@ session_packages_watch(
 
 	/* Each piece of output, until the end of it. */
 	for (;;) {
-		/* The installer's cancellation ends pkg at once; what it put down stays (nothing is rolled back). */
+		/* The installer's cancellation ends sysinst at once; what it put down stays (nothing is rolled back). */
 		canceled = session_look_for_cancel(installation->session);
 		if (canceled) {
 			stopped = ECANCELED;
@@ -2988,7 +2988,7 @@ session_packages_watch(
 			break;
 		}
 
-		/* Nothing came: has pkg ended (a program it started may still hold the pipe)? */
+		/* Nothing came: has sysinst ended (a program it started may still hold the pipe)? */
 		if (polled == 0) {
 			ended = waitpid(child, &raw, WNOHANG);
 			if (ended == child) {
@@ -3025,7 +3025,7 @@ session_packages_watch(
 	}
 	close(output);
 
-	/* pkg stopped before its end when the installation was cancelled or too slow. */
+	/* sysinst stopped before its end when the installation was cancelled or too slow. */
 	if (stopped != 0)
 		(void)kill(child, SIGKILL);
 
@@ -3047,12 +3047,12 @@ session_packages_watch(
 	if (exited)
 		*status = WEXITSTATUS(raw);
 
-	/* Succeeded: pkg ended. */
+	/* Succeeded: sysinst ended. */
 	return 0;
 }
 
 /*
- * Logs one line of pkg's output, and keeps the last line that has text,
+ * Logs one line of sysinst's output, and keeps the last line that has text,
  * with anything unprintable made a '?', for the failure screen.
  */
 static void
@@ -3065,7 +3065,7 @@ session_packages_line(
 	unsigned char byte;
 
 	/* The log. */
-	syslog(LOG_INFO, "pkg: %s", line);
+	syslog(LOG_INFO, "sysinst: %s", line);
 
 	/* A line without text is not kept. */
 	if (line[0] == '\0')
@@ -3105,6 +3105,11 @@ session_install_settings(
 	error = target_sshd_set(installation->root_fd);
 	if (error != 0)
 		return error;
+
+	/* The packages the image has by default are recorded as handled; a failure only means a later upgrade may put one back. */
+	error = target_image_packages_done(installation->root_fd);
+	if (error != 0)
+		syslog(LOG_WARNING, "the default packages are not recorded: %s", strerror(error));
 
 	/* The swap file. */
 	if (!installation->has_swap_partition) {

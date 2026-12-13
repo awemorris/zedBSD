@@ -97,7 +97,7 @@ enum x64_form_operand {
 	X64F_IMM8,	/* sign-extended 8-bit: the value fits in -128..127 */
 	X64F_IMM8U,	/* 8-bit unsigned (int, shift counts): 0..255 */
 	X64F_IMM16,
-	X64F_IMM32,	/* sign-extended 32-bit, or a symbol (R_X86_64_32S) */
+	X64F_IMM32,	/* sign-extended 32-bit, or a symbol (R_X86_64_32S; R_X86_64_32 when the operand is 32 bits wide) */
 	X64F_IMM32U,	/* zero-extended 32-bit (movl $sym: R_X86_64_32) */
 	X64F_IMM64,
 	X64F_REL32,
@@ -158,6 +158,7 @@ struct x64_modifier_name {
 };
 
 static int x64_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+static int x64_reloc_uses_got(uint32_t type);
 static int x64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
 static unsigned x64_as_modifier(const char *name);
 static int x64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
@@ -1008,6 +1009,7 @@ x64_as_instruction(
 	int different;
 	int at_end;
 	int accepted;
+	int uses_got;
 	int status;
 
 	/* Starts from an instruction with no operands. */
@@ -1068,10 +1070,43 @@ x64_as_instruction(
 		fixup.expr.value += encoded.fixups[fixup_index].pc_bias;
 		fixup.pc_relative = encoded.fixups[fixup_index].pc_relative;
 		fixup.size = encoded.fixups[fixup_index].size;
+
+		/* A relocation that goes through the GOT is made for the symbol itself, even when it is defined in this object. */
+		uses_got = x64_reloc_uses_got(fixup.reloc_type);
+		if (uses_got)
+			fixup.flags = AS_FIXUP_KEEP_SYMBOL;
 		as_add_fixup(ctx, &fixup);
 	}
 
 	/* Succeeded: the instruction is in the section. */
+	return 0;
+}
+
+/*
+ * Tells whether a relocation type makes the linker give its symbol a slot in the GOT (1), or not (0).
+ *
+ * Values referenced: [X64] 4.4.1 Table 4.9 (GOTPCREL, GOTPCRELX, REX_GOTPCRELX), and [TLS] 4 (GOTTPOFF, TLSGD, TLSLD).
+ * The slot belongs to the symbol, so the relocation cannot be rewritten against the section the symbol is in.
+ */
+static int
+x64_reloc_uses_got(
+	uint32_t type)
+{
+	/* The types whose calculation names a GOT entry of the symbol. */
+	switch (type) {
+	case ZC_R_X86_64_GOTPCREL:
+	case ZC_R_X86_64_GOTPCRELX:
+	case ZC_R_X86_64_REX_GOTPCRELX:
+	case ZC_R_X86_64_GOTTPOFF:
+	case ZC_R_X86_64_TLSGD:
+	case ZC_R_X86_64_TLSLD:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Any other type is computed from the symbol's address or offset and may name its section. */
 	return 0;
 }
 
@@ -2176,6 +2211,10 @@ x64_emit_immediate(
 	type = ZC_R_X86_64_32S;
 	if (form_operand == X64F_IMM32U)
 		type = ZC_R_X86_64_32;
+	if (form_operand == X64F_IMM32 && form->rex_w == 0) {
+		/* The operand is 32 bits wide, so the value is not sign-extended and a 32-bit address is zero-extended. */
+		type = ZC_R_X86_64_32;
+	}
 	if (form_operand == X64F_IMM64)
 		type = ZC_R_X86_64_64;
 	if (form_operand == X64F_IMM32) {

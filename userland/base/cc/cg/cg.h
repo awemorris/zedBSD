@@ -428,37 +428,37 @@ uint64_t cg_align_up(uint64_t value, uint64_t align);
 
 /* Assembly text (cg_emit.c) */
 /*
- * Symbol = index + 1.
+ * Writes the name of a symbol.  Only here, as in a symbol operand, symbol is the index + 1.
  */
 void cg_emit_symbol_name(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 
 /*
- * ".L<index>.<block>".
+ * Writes ".L<index>.<block>", where func_symbol is the 0-based index of the function's symbol in the module (what ir_symbol_find returns).
  */
 void cg_emit_block_label(const struct ir_module *module, uint32_t func_symbol, uint32_t block, struct zc_buf *out);
 
 /*
- * ".L<index>.<kind><number>", e.g. ".L12.j0".
+ * Writes ".L<index>.<kind><number>", e.g. ".L12.j0", where func_symbol is the 0-based index of the function's symbol.
  */
 void cg_emit_local_label(const struct ir_module *module, uint32_t func_symbol, char kind, uint32_t number, struct zc_buf *out);
 
 /*
- * Writes the section, alignment, linkage, type and label lines that open a function.
+ * Writes the section, alignment, linkage, type and label lines that open a function.  symbol is the 0-based index in the module.  The section line is written for every symbol, even when the previous one was in the same section.
  */
 void cg_emit_function_begin(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 
 /*
- * Writes the .size line that closes a function.
+ * Writes the .size line that closes a function.  symbol is the 0-based index in the module.
  */
 void cg_emit_function_end(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 
 /*
- * Writes a defined object: section, linkage, alignment, label, bytes, zero runs and pointer words.
+ * Writes a defined object: section, linkage, alignment, label, bytes, zero runs and pointer words.  symbol is the 0-based index in the module.
  */
 void cg_emit_data(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 
 /*
- * Writes the .weak line of an undefined weak symbol.
+ * Writes the .weak line of an undefined weak symbol.  symbol is the 0-based index in the module.
  */
 void cg_emit_weak_reference(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 

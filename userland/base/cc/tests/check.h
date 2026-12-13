@@ -61,6 +61,14 @@ void check_fail_str(const char *file, int line, const char *text, const char *ac
 void check_fail_mem(const char *file, int line, const char *text, const void *actual, const void *expected, size_t size);
 
 /*
+ * Called in a child process made with fork, before it does anything that
+ * may abort: keeps the child from writing a core dump.  A core size limit
+ * of 0 is not enough, because a core pattern that pipes the dump to a
+ * program ignores it; a limit of 1 byte stops the dump in both cases.
+ */
+void check_child_no_core(void);
+
+/*
  * Prints the summary line of program and returns the exit status: 0 when
  * every check passed (TODO included), 1 when one failed.
  */
@@ -94,6 +102,8 @@ int check_report(const char *program);
 #define CHECK_TODO() ((void)check_todos++)
 
 #ifdef CHECK_IMPLEMENTATION
+
+#include <sys/resource.h>
 
 unsigned long check_count;
 unsigned long check_failures;
@@ -217,6 +227,20 @@ check_fail_mem(
 	for (index = start; index < end; index++)
 		printf(" %02x", right[index]);
 	printf("\n");
+}
+
+/*
+ * Keeps a child process from writing a core dump.
+ */
+void
+check_child_no_core(void)
+{
+	struct rlimit limit;
+
+	/* Sets the core size limit to 1 byte, which also stops a dump that is piped to a program. */
+	limit.rlim_cur = 1;
+	limit.rlim_max = 1;
+	setrlimit(RLIMIT_CORE, &limit);
 }
 
 /*

@@ -166,6 +166,8 @@ struct rv_isel {
 	uint64_t max_call_stack;
 	unsigned jump_table_count;
 	unsigned label_count;		/* .L labels for %pcrel_lo, numbered per function */
+	const struct ir_inst **folded_address;	/* IR vreg -> the SLOTADDR that folds into its one load or store, or NULL */
+	int32_t save_mark_slot;		/* the slot that marks the variadic register save area, or -1 */
 };
 
 /*
@@ -338,5 +340,79 @@ int rv_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct rv_asm_ope
 extern const struct cg_target_ops rv_cg_target_ops;	/* rv_isel.c */
 extern const struct as_target_ops rv_as_target_ops;	/* rv_enc.c */
 extern const struct lk_target_ops rv_lk_target_ops;	/* rv_reloc.c */
+
+/*
+ * What the common call lowering needs of one call site, whether it came from
+ * an IR call or from a helper call of the backend: the callee, the evaluated
+ * arguments, and where the result goes.
+ */
+struct rv_call_request {
+	struct cg_operand callee;		/* a symbol or a register operand */
+	const unsigned *fixed_count;		/* the count of named arguments of a variadic call, or NULL */
+	unsigned arg_count;
+	const enum ir_type *types;
+	const struct ir_agg *const *aggs;
+	const struct cg_operand *values;	/* scalars: a register; long double and aggregates: the memory they are in */
+	enum ir_type ret_type;
+	const struct ir_agg *ret_agg;
+	cg_reg result;				/* scalar result register, or CG_REG_NONE */
+	int32_t result_slot;			/* long double result slot, or -1 when the value is dropped */
+	struct cg_operand result_memory;	/* aggregate result: the memory the result is stored in, or CG_OPD_NONE */
+};
+
+/* rv_isel.c: the selection helpers that rv_fp.c shares. */
+cg_reg rv_value(struct rv_isel *isel, const struct ir_operand *operand, enum ir_type type);
+void rv_address(struct rv_isel *isel, const struct ir_operand *base, int64_t offset, cg_reg *base_reg, int64_t *disp, int32_t *slot);
+struct cg_operand rv_memory(cg_reg base, int64_t disp, int32_t slot, unsigned size);
+cg_reg rv_new_register(struct rv_isel *isel, unsigned reg_class);
+struct cg_inst *rv_append(struct rv_isel *isel, uint32_t opcode, unsigned operand_count);
+struct cg_operand rv_reg_operand(cg_reg reg);
+struct cg_operand rv_imm_operand(int64_t value);
+void rv_emit1(struct rv_isel *isel, uint32_t opcode, struct cg_operand first);
+void rv_emit2(struct rv_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second);
+void rv_emit3(struct rv_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second, struct cg_operand third);
+void rv_emit_rr(struct rv_isel *isel, uint32_t opcode, cg_reg dest, cg_reg source);
+void rv_emit_rrr(struct rv_isel *isel, uint32_t opcode, cg_reg dest, cg_reg left, cg_reg right);
+void rv_emit_rri(struct rv_isel *isel, uint32_t opcode, cg_reg dest, cg_reg source, int64_t immediate);
+void rv_move_constant(struct rv_isel *isel, cg_reg dst, int64_t value);
+uint32_t rv_ir_block(const struct rv_isel *isel, uint32_t block);
+int rv_branch_fused(const struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+void rv_canonicalize(struct rv_isel *isel, cg_reg reg, enum ir_type type);
+cg_reg rv_zero_extended(struct rv_isel *isel, const struct ir_operand *operand, enum ir_type type);
+void rv_copy_memory(struct rv_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size, unsigned align);
+struct cg_operand rv_object_address(struct rv_isel *isel, const struct ir_operand *base, int64_t offset, uint64_t size);
+void rv_emit_call(struct rv_isel *isel, const struct rv_call_request *request);
+
+/*
+ * The immediate of the atomic and fence instructions.
+ *
+ * RV_LR (operand 2), RV_SC (operand 3): RV_ATOMIC_WIDE selects the doubleword
+ * form (the word form when clear), RV_ATOMIC_AQ and RV_ATOMIC_RL the ordering
+ * bits.  RV_AMO (operand 3) adds the funct5 field above them.
+ *
+ * RV_FENCE (operand 0): the successor set in bits 0 to 3, the predecessor set
+ * in bits 4 to 7 and the fence mode in bits 8 to 11 (RV_FENCE_FM_TSO with the
+ * sets read and write on both sides is written as fence.tso).
+ *
+ * Values referenced: [RVISA] "A" Standard Extension (the funct5 values of the
+ * AMO instructions) and "Memory-Ordering Instructions" (the set bits of FENCE).
+ */
+#define RV_ATOMIC_WIDE		1U
+#define RV_ATOMIC_AQ		2U
+#define RV_ATOMIC_RL		4U
+#define RV_ATOMIC_FUNCT5_SHIFT	3U
+#define RV_AMO_ADD		0U
+#define RV_AMO_SWAP		1U
+#define RV_AMO_XOR		4U
+#define RV_AMO_OR		8U
+#define RV_AMO_AND		12U
+
+#define RV_FENCE_W		1U
+#define RV_FENCE_R		2U
+#define RV_FENCE_O		4U
+#define RV_FENCE_I		8U
+#define RV_FENCE_PRED_SHIFT	4U
+#define RV_FENCE_FM_SHIFT	8U
+#define RV_FENCE_FM_TSO		8U
 
 #endif

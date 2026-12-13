@@ -20,11 +20,20 @@
 #include "lib/zc_target.h"
 #include "ir/ir.h"
 #include "cg/cg.h"
+#include "as/as.h"
+#include "ld/ld.h"
+#include "arm64/a64.h"
+#include "x86_64/x64.h"
+#include "riscv64/rv.h"
 
-ZC_STUB_STATIC static int compile_function(const struct ir_module *module, const struct cg_target_ops *ops, uint32_t symbol, int optimize, struct zc_buf *out, struct zc_diag *diag);
-ZC_STUB_STATIC static void mark_referenced(const struct ir_module *module, unsigned char *referenced);
-ZC_STUB_STATIC static void mark_from_func(const struct ir_module *module, const struct ir_func *func, unsigned char *referenced, struct zc_vec *worklist);
-ZC_STUB_STATIC static void mark_from_data(const struct ir_module *module, const struct ir_data *data, unsigned char *referenced, struct zc_vec *worklist);
+static int compile_function(const struct ir_module *module, const struct cg_target_ops *ops, uint32_t symbol, int optimize, struct zc_buf *out, struct zc_diag *diag);
+static void mark_referenced(const struct ir_module *module, unsigned char *referenced);
+static void mark_from_func(const struct ir_module *module, const struct ir_func *func, unsigned char *referenced, struct zc_vec *worklist);
+static void mark_from_data(const struct ir_module *module, const struct ir_data *data, unsigned char *referenced, struct zc_vec *worklist);
+static void mark_symbol(const struct ir_module *module, uint32_t symbol, unsigned char *referenced, struct zc_vec *worklist);
+static void mark_operand(const struct ir_module *module, const struct ir_operand *operand, unsigned char *referenced, struct zc_vec *worklist);
+static int is_discardable_definition(const struct ir_symbol *symbol);
+static int verify_symbols(const struct ir_module *module, const struct cg_func *machine, struct zc_diag *diag);
 
 /*
  * Returns the code generator of arch, or NULL when the tools have none for it.
@@ -38,16 +47,13 @@ cg_target_ops_for(
 	/* Picks the code generator of the CPU. */
 	switch (arch) {
 	case ZC_ARCH_X86_64:
-		ZC_STUB();
-		return NULL;
+		return &x64_cg_target_ops;
 
 	case ZC_ARCH_ARM64:
-		ZC_STUB();
-		return NULL;
+		return &a64_cg_target_ops;
 
 	case ZC_ARCH_RISCV64:
-		ZC_STUB();
-		return NULL;
+		return &rv_cg_target_ops;
 	}
 
 	/* An architecture without a code generator. */
@@ -64,17 +70,31 @@ cg_compile(
 	struct zc_buf *out,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(optimize);
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(diag);
+	const struct cg_target_ops *ops;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Finds the code generator of the module's CPU. */
+	ops = cg_target_ops_for(module->target->arch);
+	if (ops == NULL) {
+		zc_error(diag, NULL, "there is no code generator for the target %s", module->target->name);
+		return -1;
+	}
+
+	/* Compiles the module with it. */
+	status = cg_compile_with(module, ops, optimize, out, diag);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the module is written to out. */
+	return 0;
 }
 
 /*
  * 0, or -1.
+ *
+ * Writes the symbols in their numbering order.  A function that fails is
+ * reported and skipped, and the rest of the module goes on, so that one run
+ * reports every faulty function.
  */
 int
 cg_compile_with(
@@ -84,18 +104,65 @@ cg_compile_with(
 	struct zc_buf *out,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(ops);
-	ZC_UNUSED_PARAMETER(optimize);
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(diag);
+	unsigned char *referenced;
+	const struct ir_symbol *symbol;
+	uint32_t symbol_count;
+	uint32_t symbol_number;
+	int status;
+	int function_status;
+	int discardable;
 
-	ZC_STUB();
-	return -1;
+	/* Finds out which discardable definitions something written refers to. */
+	symbol_count = ir_symbol_count(module);
+	referenced = zc_xcalloc((size_t)symbol_count + 1, 1);
+	mark_referenced(module, referenced);
+
+	/* Writes every symbol in order. */
+	status = 0;
+	for (symbol_number = 0;
+	     symbol_number < symbol_count;
+	     symbol_number++) {
+		symbol = ir_symbol_at(module, symbol_number);
+
+		/* A discardable internal definition nobody refers to is not written. */
+		discardable = is_discardable_definition(symbol);
+		if (discardable && !referenced[symbol_number])
+			continue;
+
+		/* An undefined symbol is written only when it is weak, so a link without it still works. */
+		if (!symbol->defined) {
+			if (symbol->weak)
+				cg_emit_weak_reference(module, symbol_number, out);
+
+			continue;
+		}
+
+		/* A defined function goes through lowering, allocation and emission. */
+		if (symbol->kind == IR_SYM_FUNCTION) {
+			function_status = compile_function(module, ops, symbol_number, optimize, out, diag);
+			if (function_status != 0)
+				status = -1;
+
+			continue;
+		}
+
+		/* A defined object is written as data. */
+		cg_emit_data(module, symbol_number, out);
+	}
+
+	/* Releases the marks. */
+	free(referenced);
+
+	/* Reports whether any function failed. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the whole module is written. */
+	return 0;
 }
 
 /* Compiles one IR function to text through lowering, allocation, frame layout and emission. */
-ZC_STUB_STATIC static int
+static int
 compile_function(
 	const struct ir_module *module,
 	const struct cg_target_ops *ops,
@@ -104,57 +171,317 @@ compile_function(
 	struct zc_buf *out,
 	struct zc_diag *diag)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(ops);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(optimize);
-	ZC_UNUSED_PARAMETER(out);
-	ZC_UNUSED_PARAMETER(diag);
+	const struct ir_symbol *entry;
+	struct zc_arena arena;
+	struct cg_func machine;
+	struct zc_buf text;
+	int status;
+	int failed;
 
-	ZC_STUB();
+	/* Gives the function an arena of its own, freed with the function. */
+	entry = ir_symbol_at(module, symbol);
+	if (entry->func == NULL)
+		zc_internal_error(__FILE__, __LINE__, "defined function without a body");
+
+	zc_arena_init(&arena, 0);
+	cg_func_init(&machine, &arena, entry->name);
+	machine.is_global = (entry->linkage == IR_LINK_EXTERNAL);
+	machine.visibility = entry->visibility;
+	machine.section = entry->section;
+	zc_buf_init(&text);
+
+	/* Lowers the function into machine form: the calling convention and the instruction selection. */
+	failed = 0;
+	status = ops->lower_function(&machine, module, entry->func, diag);
+	if (status != 0)
+		failed = 1;
+
+	/* Checks what the target produced before anything relies on it. */
+	if (!failed) {
+		status = cg_verify(&machine, ops, 0, diag);
+		if (status != 0)
+			failed = 1;
+	}
+
+	if (!failed) {
+		status = verify_symbols(module, &machine, diag);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Finds the flow between the blocks and assigns registers. */
+	if (!failed) {
+		cg_func_compute_cfg(&machine, ops);
+		status = cg_allocate(&machine, ops, optimize, diag);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Lays out the frame and checks that nothing is left to resolve. */
+	if (!failed) {
+		ops->finish_frame(&machine);
+		status = cg_verify(&machine, ops, 1, diag);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* Writes the function: its opening lines, its body and its size. */
+	if (!failed) {
+		cg_emit_function_begin(module, symbol, &text);
+		ops->emit_body(&machine, module, &text);
+		cg_emit_function_end(module, symbol, &text);
+		zc_buf_append(out, text.data, text.length);
+	}
+
+	/* Releases the function's memory. */
+	zc_buf_free(&text);
+	cg_func_free(&machine);
+	zc_arena_free(&arena);
+
+	/* Reports a function that could not be compiled. */
+	if (failed)
+		return -1;
+
+	/* Succeeded: the function's text is in out. */
 	return 0;
 }
 
 /* Referenced discardable definitions. */
-ZC_STUB_STATIC static void
+static void
 mark_referenced(
 	const struct ir_module *module,
 	unsigned char *referenced)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(referenced);
+	const struct ir_symbol *symbol;
+	struct zc_vec worklist;
+	uint32_t symbol_count;
+	uint32_t symbol_number;
+	uint32_t pending;
+	int discardable;
 
-	ZC_STUB();
+	/* The symbols whose references still have to be followed wait in a list. */
+	zc_vec_init(&worklist, sizeof(uint32_t));
+
+	/* Follows the references of everything that is written whatever else happens: the definitions that are not discardable. */
+	symbol_count = ir_symbol_count(module);
+	for (symbol_number = 0;
+	     symbol_number < symbol_count;
+	     symbol_number++) {
+		symbol = ir_symbol_at(module, symbol_number);
+		if (!symbol->defined)
+			continue;
+
+		discardable = is_discardable_definition(symbol);
+		if (discardable)
+			continue;
+
+		if (symbol->func != NULL)
+			mark_from_func(module, symbol->func, referenced, &worklist);
+
+		if (symbol->data != NULL)
+			mark_from_data(module, symbol->data, referenced, &worklist);
+	}
+
+	/* Follows the references of each discardable definition that turned out to be needed, which may need more of them. */
+	while (worklist.count > 0) {
+		pending = *(uint32_t *)zc_vec_at(&worklist, worklist.count - 1);
+		zc_vec_truncate(&worklist, worklist.count - 1);
+		symbol = ir_symbol_at(module, pending);
+
+		if (symbol->func != NULL)
+			mark_from_func(module, symbol->func, referenced, &worklist);
+
+		if (symbol->data != NULL)
+			mark_from_data(module, symbol->data, referenced, &worklist);
+	}
+
+	/* Releases the list. */
+	zc_vec_free(&worklist);
 }
 
 /* Marks the discardable definitions one function refers to. */
-ZC_STUB_STATIC static void
+static void
 mark_from_func(
 	const struct ir_module *module,
 	const struct ir_func *func,
 	unsigned char *referenced,
 	struct zc_vec *worklist)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(referenced);
-	ZC_UNUSED_PARAMETER(worklist);
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	const struct ir_call *call;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned operand_number;
+	unsigned argument_number;
 
-	ZC_STUB();
+	/* Looks at every operand of every instruction. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+
+			for (operand_number = 0;
+			     operand_number < 3;
+			     operand_number++)
+				mark_operand(module, &inst->a[operand_number], referenced, worklist);
+
+			/* A call names its target, its arguments and the place of an aggregate result. */
+			call = inst->call;
+			if (inst->op != IR_CALL || call == NULL)
+				continue;
+
+			mark_operand(module, &call->callee, referenced, worklist);
+			mark_operand(module, &call->ret_address, referenced, worklist);
+			for (argument_number = 0;
+			     argument_number < call->arg_count;
+			     argument_number++)
+				mark_operand(module, &call->args[argument_number].value, referenced, worklist);
+		}
+	}
 }
 
 /* Marks the discardable definitions one object's data refers to. */
-ZC_STUB_STATIC static void
+static void
 mark_from_data(
 	const struct ir_module *module,
 	const struct ir_data *data,
 	unsigned char *referenced,
 	struct zc_vec *worklist)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(data);
-	ZC_UNUSED_PARAMETER(referenced);
-	ZC_UNUSED_PARAMETER(worklist);
+	const struct ir_data_reloc *reloc;
+	size_t reloc_number;
 
-	ZC_STUB();
+	/* Every pointer word of the object names a symbol. */
+	for (reloc_number = 0;
+	     reloc_number < data->relocs.count;
+	     reloc_number++) {
+		reloc = zc_vec_at(&data->relocs, reloc_number);
+		mark_symbol(module, reloc->symbol, referenced, worklist);
+	}
+}
+
+/* Marks the symbol an operand names, if it names one. */
+static void
+mark_operand(
+	const struct ir_module *module,
+	const struct ir_operand *operand,
+	unsigned char *referenced,
+	struct zc_vec *worklist)
+{
+	/* Only the address of a symbol is a reference. */
+	if (operand->kind != IR_OPD_GLOBAL)
+		return;
+
+	/* Marks that symbol. */
+	mark_symbol(module, operand->u.global.symbol, referenced, worklist);
+}
+
+/* Marks a symbol as referenced and queues it when it is a discardable definition seen for the first time. */
+static void
+mark_symbol(
+	const struct ir_module *module,
+	uint32_t symbol,
+	unsigned char *referenced,
+	struct zc_vec *worklist)
+{
+	const struct ir_symbol *entry;
+	uint32_t *pending;
+	int discardable;
+
+	/* A symbol that is not a discardable definition is written anyway. */
+	entry = ir_symbol_at(module, symbol);
+	discardable = is_discardable_definition(entry);
+	if (!discardable)
+		return;
+
+	/* A symbol already marked has had its references followed. */
+	if (referenced[symbol])
+		return;
+
+	/* Marks the symbol and queues it so that what it refers to is marked too. */
+	referenced[symbol] = 1;
+	pending = zc_vec_push(worklist);
+	*pending = symbol;
+}
+
+/* Tells whether a symbol is a definition with internal linkage that may be dropped when nothing refers to it. */
+static int
+is_discardable_definition(
+	const struct ir_symbol *symbol)
+{
+	/* Only a definition can be dropped; an undefined symbol writes nothing anyway. */
+	if (!symbol->defined)
+		return 0;
+
+	/* The mark means nothing for a symbol with external linkage: it may be used from other objects. */
+	if (symbol->linkage != IR_LINK_INTERNAL)
+		return 0;
+
+	/* The program or the front end must have marked it as droppable, and the program must not have asked to keep it. */
+	if (!symbol->discardable)
+		return 0;
+
+	if (symbol->keep)
+		return 0;
+
+	/* Succeeded: an internal discardable definition. */
+	return 1;
+}
+
+/* Checks the symbol numbers of a function's operands against the module, which the machine function alone cannot do. */
+static int
+verify_symbols(
+	const struct ir_module *module,
+	const struct cg_func *machine,
+	struct zc_diag *diag)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	const struct cg_operand *operand;
+	uint32_t symbol_count;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned position;
+	uint32_t symbol;
+
+	/* A symbol operand holds the symbol's number plus one, a memory operand the same or zero for none. */
+	symbol_count = ir_symbol_count(module);
+	for (block_number = 0;
+	     block_number < cg_block_count(machine);
+	     block_number++) {
+		block = cg_block_at(machine, block_number);
+
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				operand = &inst->op[position];
+				symbol = 0;
+
+				if (operand->kind == CG_OPD_SYM)
+					symbol = operand->u.sym.symbol;
+
+				if (operand->kind == CG_OPD_MEM)
+					symbol = operand->u.mem.symbol;
+
+				if (symbol > symbol_count) {
+					zc_error(diag, &inst->loc, "%s: operand %u names a symbol that does not exist", machine->name, position);
+					return -1;
+				}
+			}
+		}
+	}
+
+	/* Succeeded: every symbol operand names a symbol of the module. */
+	return 0;
 }

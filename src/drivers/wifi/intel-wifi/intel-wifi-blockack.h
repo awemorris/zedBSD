@@ -110,9 +110,9 @@ enum intel_wifi_blockack_result {
 /*
  * One queue position a compressed block-ack notification retires.
  *
- * queue is the firmware queue and index the ring slot before which every
- * frame of that queue is now done; scheduler_queue and tid are what the
- * firmware reported alongside.
+ * queue is the firmware queue and index the 16-bit queue position before
+ * which every frame of that queue is now done; scheduler_queue and tid are
+ * what the firmware reported alongside.
  */
 struct intel_wifi_blockack_retire {
 	uint16_t queue;

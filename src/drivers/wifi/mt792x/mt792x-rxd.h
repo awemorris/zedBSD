@@ -1,0 +1,112 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The MT792x receive descriptor (RXD).
+ *
+ * Every packet on a receive ring starts with an RXD whose type says whether
+ * it is a received frame, an MCU event, a TX-free notice or a transmit
+ * status.  For a frame, optional groups of words follow the base words, then
+ * padding, then the 802.11 frame.  This module classifies packets, finds the
+ * frame and reads the security and signal information.  Pure.
+ */
+
+#ifndef KERN_DRIVERS_MT792X_RXD_H
+#define KERN_DRIVERS_MT792X_RXD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "mt792x-devices.h"
+
+/* What a receive packet is. */
+enum mt792x_rx_kind {
+	MT792X_RX_FRAME = 1,
+	MT792X_RX_EVENT = 2,
+	MT792X_RX_TXFREE = 3,
+	MT792X_RX_TXS = 4,
+	MT792X_RX_OTHER = 5
+};
+
+/*
+ * The cipher the chip reports for CCMP (the only one this driver accepts).
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt76.h
+ * (enum mt76_cipher_type).
+ */
+#define MT792X_RX_CIPHER_CCMP 4U
+
+/*
+ * What one received packet is.  For a frame: frame_offset/frame_length
+ * locate the 802.11 frame in the packet; the security fields say what the
+ * chip did; rssi_dbm is the strongest chain, -128 when unknown.
+ */
+struct mt792x_rxd_info {
+	enum mt792x_rx_kind kind;
+	uint16_t wcid;
+	uint8_t channel;
+	uint8_t band_index;
+	uint8_t cipher;
+	uint8_t key_index;
+	uint8_t decrypted;
+	uint8_t integrity_error;
+	uint8_t fcs_error;
+	uint8_t length_error;
+	uint8_t header_translated;
+	uint8_t amsdu;
+	uint8_t fragment;
+	uint8_t non_ampdu;
+	uint8_t has_packet_number;
+	uint8_t reserved;
+	int32_t rssi_dbm;
+	uint64_t packet_number;
+	size_t frame_offset;
+	size_t frame_length;
+};
+
+/*
+ * Classifies a receive packet and, for a frame, parses its descriptor.
+ *
+ * The packet type is bits 31:27 of word 0: 2 (normal) and 8 (normal, via
+ * the MCU) are frames; 7 is an event, except that a flag (bits 19:16) of 1
+ * makes it a frame; 6 is a TX-free notice; 0 a transmit status; the rest
+ * OTHER.  rssi_dbm is (RCPI - 220) / 2 of the strongest chain, the RCPIs
+ * being bytes 0..3 of the second word of group 3 (connac2); a chain whose
+ * value is 0 dBm or more is not a measurement and is skipped.  The driver
+ * keeps group 5 off (the band setup clears its enable bit, as the reference
+ * driver does); a packet that carries group 5 anyway has it skipped and its
+ * RSSI still taken from group 3 (the reference driver reads the RCPIs from
+ * word 6 of group 5 in that case).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/mac.c (mt7921_mac_fill_rx) and mt792x_mac.c
+ * (mt792x_mac_init_band, group 5 cleared).
+ *
+ * length is the packet's bytes (the ring descriptor's length).  The
+ * descriptor's own length field is not trusted beyond length.  For a frame,
+ * each present group is skipped by its size (connac2: group 4 and 1 four
+ * words, group 2 and 3 two words, group 5 eighteen; connac3: group 4 and 1
+ * four, group 2 and 3 four, group 5 twenty-four, after eight base words);
+ * the header offset field adds 2 bytes per unit.  Decrypted: the security
+ * mode is nonzero and neither cipher-mismatch bit is set.  The packet number
+ * comes from group 1 bytes 0..5 (byte 0 the least significant) when the
+ * frame is decrypted CCMP.  Returns 0 with *info written (kind always set);
+ * EINVAL for NULL or a packet shorter than the base descriptor or than the
+ * groups it announces (kind and the fields read so far are written).
+ */
+int drv_mt792x_rxd_parse(enum mt792x_gen gen, const uint8_t *packet,
+	size_t length, struct mt792x_rxd_info *info);
+
+/*
+ * Tests whether a parsed frame may go to the WLAN layer: a frame kind,
+ * no FCS or length error, band index 0, not header-translated, not an
+ * A-MSDU part, not a fragment, and for an encrypted frame CCMP, decrypted
+ * and with a packet number.  Returns 1 or 0 (0 for NULL).
+ */
+int drv_mt792x_rxd_deliverable(const struct mt792x_rxd_info *info);
+
+#endif

@@ -573,6 +573,10 @@ static const struct x64_reloc_vector reloc_vectors[] = {
 	{ "movq $foo, %rax", "48 C7 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "a symbol in a 64-bit immediate is R_X86_64_32S (11)" },
 	{ "movq $foo+4, %rax", "48 C7 C0 00 00 00 00", 1, { { 11, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "addend 4" },
 	{ "movl $foo, %eax", "B8 00 00 00 00", 1, { { 10, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "MOV r32,imm32 is zero extended: R_X86_64_32 (10)" },
+	{ "movl $foo, (%rax)", "C7 00 00 00 00 00", 1, { { 10, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "C7 /0 id: the operand is 32 bits wide, so the immediate is not sign-extended: R_X86_64_32 (10)" },
+	{ "addl $foo, %eax", "81 C0 00 00 00 00", 1, { { 10, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "81 /0 id on a 32-bit operand: R_X86_64_32 (10)" },
+	{ "cmpl $foo+4, 8(%rbx)", "81 7B 08 00 00 00 00", 1, { { 10, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "81 /7 id, disp8 before the immediate: R_X86_64_32 (10), addend 4" },
+	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "the 64-bit form sign-extends: R_X86_64_32S (11)" },
 	{ "movabsq $foo+8, %rax", "48 B8 00 00 00 00 00 00 00 00", 1, { { 1, 2, +8, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_64 (1)" },
 	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "81 /0 id with a symbol" },
 	{ "movl foo, %eax", "8B 04 25 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "absolute: mod 00 rm 100, SIB 00 100 101, disp32: R_X86_64_32S" },
@@ -2100,6 +2104,53 @@ test_enc_fixups(void)
 	CHECK_I64(encoded.fixups[1].pc_bias, 0);
 }
 
+/* Checks that the difference of two labels of one section is written as a number in a data directive, signed or unsigned, with no relocation. */
+static void
+test_enc_data_label_difference(void)
+{
+	static const unsigned char backward_long[] = { 0x90, 0x90, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00 };
+	static const unsigned char forward_long[] = { 0x01, 0x00, 0x00, 0x00, 0x90, 0x90 };
+	static const unsigned char narrow[] = { 0x90, 0x90, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	struct zc_obj obj;
+	struct zc_diag diag;
+	int status;
+
+	/* A backward label difference is negative: a - b = 0 - 1 = -1 as four bytes (FF FF FF FF), b - a = 1. */
+	check_expected_text(".text\n.La:\nnop\n.Lb:\nnop\n.long .La-.Lb\n.long .Lb-.La\n", backward_long, sizeof(backward_long));
+
+	/* A label defined after the directive: g at 4 and f at 5 give f - g = 1. */
+	check_expected_text(".text\n.long .Lf-.Lg\n.Lg:\nnop\n.Lf:\nnop\n", forward_long, sizeof(forward_long));
+
+	/* Each size takes the signed and the unsigned range: -1 as one byte, two bytes and eight bytes. */
+	check_expected_text(".text\n.La:\nnop\n.Lb:\nnop\n.byte .La-.Lb\n.short .La-.Lb\n.quad .La-.Lb\n", narrow, sizeof(narrow));
+
+	/* A value outside both ranges is an error: 256 as one byte. */
+	status = assemble_text(".data\n.La:\n.zero 256\n.Lb:\n.byte .Lb-.La\n", &obj, &diag);
+	check_count++;
+	if (status == 0) {
+		sprintf(check_message, "a difference of 256 in a byte was accepted");
+		check_fail(__FILE__, __LINE__, check_message);
+	}
+
+	zc_obj_free(&obj);
+
+	/* A difference with a label of another section stays a relocation. */
+	status = assemble_text(".text\n.La:\nnop\n.data\n.Lb:\n.long .La-.Lb\n", &obj, &diag);
+	check_count++;
+	if (status != 0) {
+		sprintf(check_message, "a cross-section difference did not assemble");
+		check_fail(__FILE__, __LINE__, check_message);
+	} else {
+		check_count++;
+		if (zc_obj_find_section(&obj, ".data") == ZC_OBJ_NONE || zc_obj_section_at(&obj, zc_obj_find_section(&obj, ".data"))->relocs.count != 1) {
+			sprintf(check_message, "a cross-section difference lost its relocation");
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+
+	zc_obj_free(&obj);
+}
+
 /* Checks the writer of fixups: every field size and range, the types left to the linker, and local labels. */
 static void
 test_enc_apply_fixup(void)
@@ -2362,6 +2413,7 @@ main(void)
 	test_enc_sse();
 	test_enc_x87();
 	test_enc_fixups();
+	test_enc_data_label_difference();
 	test_enc_apply_fixup();
 	test_enc_atomics_tls();
 	test_enc_errors();

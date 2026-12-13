@@ -45,7 +45,8 @@
  * shows its tile in the picture's own colours with the picture cut out
  * (icons.c, ws128-p012), one without shows its name's first letter on a
  * tile in its colour.  An application whose command names
- * an absolute path that is not there is not shown.  An application is
+ * an absolute path that is not there is not shown, and a name shown once
+ * is not shown again (a later line gives another place it may be installed).  An application is
  * started with /bin/sh -c and the compositor's socket in its environment.
  */
 
@@ -1832,11 +1833,18 @@ home_add_app(
 	const char *picture)
 {
 	struct home_app *app;
+	unsigned index;
 	int present;
 
 	/* A full list takes no more. */
 	if (list->count >= HOME_APPS_MAX)
 		return;
+
+	/* A name already shown keeps its first line; a later line is another place the same application may be. */
+	for (index = 0U; index < list->count; index++) {
+		if (strcmp(list->apps[index].name, name) == 0)
+			return;
+	}
 
 	/* An application whose program or files are not on this system is not shown. */
 	present = home_present(name, command);

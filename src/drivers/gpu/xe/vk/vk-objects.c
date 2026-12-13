@@ -30,6 +30,7 @@
 #include "vk-query.h"
 #include "vk-render-pass.h"
 #include "vk-sync.h"
+#include "vk-video.h"
 
 #include <kern/kmem.h>
 
@@ -363,6 +364,9 @@ drv_xe_gfx_objects_release(
 		/* Frees the one taken. */
 		drv_xe_gfx_query_pool_free(session, object);
 	}
+
+	/* The video sessions and parameters objects, after the command buffers whose records name them. */
+	drv_xe_video_objects_release(session);
 
 	/* The allocations, which leave the list the blob attach searches. */
 	for (;;) {

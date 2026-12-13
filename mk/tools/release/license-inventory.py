@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # zedBSD; Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
-"""The license inventory of a zedBSD image (ws129-p002).
+"""The license inventory of a zedBSD image.
 
 For one or more image configurations (their union is the release), it asks make what the image holds -- the
 userland packages selected after dependencies, the kernel options, the license files each package puts under
@@ -10,8 +10,8 @@ from -- and checks it against mk/tools/release/license-components.json:
   * every selected package is either the project's own (its sources say SPDX Zlib) or a listed component;
   * every non-Zlib SPDX line in the built sources lies under a component's paths;
   * every notice a present component needs is among the files the image installs (and, with --rootfs, on disk);
-  * no component of the image is GPL-family unless it is marked for the user's decision ("decision", which fails
-    the run until the user decides) or carries the user's decision ("decided" with its "decision" source);
+  * no component of the image is GPL-family unless it is marked as awaiting a decision ("decision", which fails
+    the run until one is made) or carries the recorded decision ("decided" with its "decision" source);
   * with --distfiles, the external packages' archives are searched for GPL text (as audit-licenses.sh does).
 
 It writes the inventory as Markdown (--markdown) and as the plain index the image could carry as
@@ -20,7 +20,7 @@ The exit status is 0 when nothing is missing, 1 when a gap, an unlisted package,
 undecided GPL component remains, and 2 for a usage or make error.
 
   mk/tools/release/license-inventory.py --config config/ci/config-amd64.mk \
-      [--config plan/ws075/demo/config-demo-hdmi.mk] [--rootfs BUILD/rootfs] [--distfiles build/distfiles] \
+      [--config OTHER-config.mk] [--rootfs BUILD/rootfs] [--distfiles build/distfiles] \
       [--markdown OUT.md] [--index OUT.txt]
 """
 

@@ -206,6 +206,20 @@ struct iwifi_pci_traffic_counts {
 };
 
 /*
+ * At most one log line a second about a queue position the driver refuses
+ * to retire up to, and at most one about a TX response that names a frame
+ * its position has not passed yet.
+ */
+#define IWIFI_TX_POSITION_LOG_INTERVAL_MS 1000U
+
+/*
+ * A queue position at least this far behind the oldest frame in flight,
+ * counted around the 16-bit position space, is behind it; a smaller
+ * distance past the frames in flight is ahead of the newest.
+ */
+#define IWIFI_TX_POSITION_BEHIND_MIN 0x8000U
+
+/*
  * The antennas of a rate word of the firmware's rate control (bits 14-15
  * of the newer rate format).  The firmware alternates the antenna of a
  * single-stream rate on its own; a rate log line is written only when
@@ -307,6 +321,20 @@ struct iwifi_pci_traffic_counts {
  */
 #define IWIFI_PRPH_FIRMWARE_DOORBELL 0xa05c04U
 #define IWIFI_FIRMWARE_DOORBELL_PNVM_READY (1U << 20)
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+/*
+ * The test kernel forces a firmware NMI this long after the keys become
+ * active, at most this many times per boot, to exercise the recovery.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-prph.h
+ * (the upper-CPU doorbell to the interrupt-service register; bit 0 raises
+ * the NMI) and iwl-io.c (iwl_force_nmi).
+ */
+#define IWIFI_TEST_NMI_DELAY_MS 30000U
+#define IWIFI_TEST_NMI_LIMIT 12U
+#define IWIFI_FIRMWARE_DOORBELL_NMI (1U << 0)
+#endif
 
 /*
  * The PCI Express latency tolerance (LTR) enable of the root port side.
@@ -597,6 +625,19 @@ struct iwifi_pci_controller {
 
 	/* True only after every runtime/DMA owner passed the checked stop. */
 	unsigned session_stopped;
+
+	/*
+	 * The epoch's firmware takes no more commands: a device reset follows.
+	 * Set when a recovery is taken; cleared when a stop succeeds or a new
+	 * epoch starts.
+	 */
+	unsigned firmware_halted;
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+	/* When the forced NMI is due (0: none armed) and how many fired. */
+	uint64_t test_nmi_deadline;
+	unsigned test_nmi_count;
+#endif
 	unsigned close_pending;
 	uint64_t reject_log_deadline;
 	unsigned net_live;
@@ -722,6 +763,15 @@ struct iwifi_pci_controller {
 	struct iwifi_pci_rx_session rx_session[WLAN_TID_DATA_COUNT];
 	struct iwifi_pci_traffic_counts counts;
 	unsigned blockack_notice_logged;
+
+	/* The clock tick before which no refused queue position is logged. */
+	uint64_t tx_position_log_ticks;
+
+	/*
+	 * The clock tick before which no TX response that names a frame its
+	 * position has not passed yet is logged.
+	 */
+	uint64_t tx_early_response_log_ticks;
 };
 
 /*
@@ -859,7 +909,8 @@ static const struct wlan_link_capabilities *iwifi_pci_link(const struct iwifi_pc
 static void iwifi_pci_link_narrow(const struct iwifi_pci_controller *controller, struct wlan_link_capabilities *link, unsigned *regulatory_code);
 static int iwifi_pci_link_update(struct iwifi_pci_controller *controller, struct intel_wifi_assoc_link *assoc_link);
 static int iwifi_pci_tx_report(struct iwifi_pci_controller *controller, unsigned ring_index, const struct intel_wifi_tx_ring_retired *retired, int result);
-static int iwifi_pci_ring_retire_before(struct iwifi_pci_controller *controller, unsigned ring_index, uint8_t index, unsigned *count);
+static int iwifi_pci_ring_retire_before(struct iwifi_pci_controller *controller, unsigned ring_index, uint16_t position, uint32_t hardware_generation, uint64_t connection_generation, unsigned *count);
+static void iwifi_pci_position_check(struct iwifi_pci_controller *controller, unsigned ring_index, const char *source, uint16_t position);
 static int iwifi_pci_blockack_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static int iwifi_pci_ring_timeout_check(struct iwifi_pci_controller *controller, unsigned ring_index, uint64_t now_us);
 static uint8_t *iwifi_pci_ring_reports(struct iwifi_pci_controller *controller, unsigned ring_index);
@@ -2353,7 +2404,24 @@ iwifi_pci_recovery_latch_locked(
 		net_device_schedule_poll(controller->net_device);
 }
 
-/* Retires common link truth before globally stopping an uncertain epoch. */
+/*
+ * Stops the device of an uncertain epoch, then hands the lost link to the
+ * common layer.
+ *
+ * The firmware of the epoch may be dead, so no command is sent to it: the
+ * device is reset first, and the key and association inverses that the link
+ * loss then runs only forget host state.  Sending them first would wait out
+ * a command timeout on a firmware that cannot answer and fail the stop that
+ * follows.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/mac80211.c
+ * (iwl_mvm_restart_cleanup): stops the device first and forgets the
+ * interface, context and key state without sending a command.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/iwl-trans.c
+ * (iwl_trans_send_cmd): refuses every host command at once while the
+ * firmware is in error.
+ */
 static int
 iwifi_pci_recovery_run_locked(
 	struct iwifi_pci_controller *controller)
@@ -2419,11 +2487,32 @@ iwifi_pci_recovery_run_locked(
 		return join_error;
 	}
 
-	/* Takes the recovery and pins the station of a connection. */
+	/* Takes the recovery; no command goes to this epoch's firmware now. */
 	controller->recovery_pending = 0U;
 	controller->recovery_error = 0;
 	controller->recovery_generation = 0U;
 	controller->recovery_running = 1U;
+	controller->firmware_halted = 1U;
+
+	/* Stops the device before anything is reported. */
+	stop_error = iwifi_pci_session_stop(controller);
+	if (stop_error != 0)
+		controller->quarantined = 1U;
+	else
+		controller->quarantined = 0U;
+
+	/* Defers a failed stop to the retirement owner. */
+	if (stop_error != 0) {
+		/*
+		 * An inactive, quarantined runtime cannot drive another poll
+		 * retry.
+		 */
+		iwifi_pci_stop_defer_locked(controller, stop_error);
+		kern_logf("intel-wifi: fatal poll cleanup failed (%d)\n",
+			   stop_error);
+	}
+
+	/* Pins the station of a connection. */
 	station = NULL;
 	pin_error = 0;
 	if (generation != 0U)
@@ -2444,15 +2533,10 @@ iwifi_pci_recovery_run_locked(
 	/* Retakes the lifecycle lock. */
 	mutex_lock(&controller->lifecycle_lock);
 
-	/* Unpins the station and stops the session. */
+	/* Unpins the station. */
 	if (station != NULL)
 		iwifi_pci_operation_leave_locked(controller);
-	stop_error = iwifi_pci_session_stop(controller);
 	controller->recovery_running = 0U;
-	if (stop_error != 0)
-		controller->quarantined = 1U;
-	else
-		controller->quarantined = 0U;
 
 	/* Logs a failed pin. */
 	if (pin_error != 0 && pin_error != ENODEV) {
@@ -2475,17 +2559,6 @@ iwifi_pci_recovery_run_locked(
 		kern_logf(
 			"intel-wifi: recovery link retirement failed (%d)\n",
 			link_error);
-	}
-
-	/* Defers a failed stop to the retirement owner. */
-	if (stop_error != 0) {
-		/*
-		 * An inactive, quarantined runtime cannot drive another poll
-		 * retry.
-		 */
-		iwifi_pci_stop_defer_locked(controller, stop_error);
-		kern_logf("intel-wifi: fatal poll cleanup failed (%d)\n",
-			   stop_error);
 	}
 
 	/*
@@ -2590,7 +2663,9 @@ iwifi_pci_session_stop(
 	hardware_quiesced = 0;
 
 	/* Rolls back the association of a running runtime. */
-	if (controller->association_initialized && controller->runtime_active) {
+	if (controller->association_initialized &&
+	    controller->runtime_active &&
+	    !controller->firmware_halted) {
 		controller->control_deadline_ticks =
 			iwifi_pci_lifecycle_deadline();
 		association_result = iwifi_pci_assoc_rollback(
@@ -2715,6 +2790,7 @@ iwifi_pci_session_stop(
 	if (result == 0) {
 		iwifi_pci_connection_clear(controller);
 		controller->session_stopped = 1U;
+		controller->firmware_halted = 0U;
 
 		/*
 		 * A global reset is stronger than a failed per-resource
@@ -5315,8 +5391,8 @@ iwifi_pci_sram_read_locked(
  * so the dump takes its own hold for the reads and releases it after.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/
- * pcie/trans.c (iwl_trans_pcie_read_mem: the device memory is read with
- * NIC access grabbed, also after a firmware error).
+ * pcie/gen1_2/trans.c (iwl_trans_pcie_read_mem: the device memory is read
+ * with NIC access grabbed, also after a firmware error).
  */
 static void
 iwifi_pci_firmware_error_dump(
@@ -5542,6 +5618,10 @@ iwifi_pci_direct_command(
 	commands = iwifi_pci_running_commands(controller);
 	if (commands == NULL || !controller->runtime_active)
 		return EBUSY;
+
+	/* Refuses a firmware that a recovery has given up on, without waiting. */
+	if (controller->firmware_halted)
+		return EIO;
 
 	/*
 	 * Refuses a second waited command while another command is
@@ -5995,6 +6075,10 @@ iwifi_pci_cmdq_submit(
 	    !controller->ratefw_enabled) {
 		return ENETDOWN;
 	}
+
+	/* Refuses a firmware that a recovery has given up on. */
+	if (controller->firmware_halted)
+		return EIO;
 
 	/* Refuses a command the table has no entry left for. */
 	count = drv_intel_wifi_cmdq_count(&controller->cmdq);
@@ -8551,15 +8635,25 @@ iwifi_pci_tx_report(
 }
 
 /*
- * Retires every frame of a second-generation ring before a queue position,
- * as sent, and reports them; *count says how many.  A position that names
- * no frame in flight retires nothing.
+ * Retires every frame of a second-generation ring before a 16-bit queue
+ * position and reports them; *count says how many.  The frames the ring
+ * retires are the ones the firmware is done with: a frame whose TX response
+ * kept a failure is reported as failed, every other as sent.  A position
+ * that is not one in flight retires nothing.
+ *
+ * The caller passes the hardware and connection generations it read from
+ * the ring before it first released the lifecycle lock.  Reporting a frame
+ * releases the lock, and the ring may be reset and set up again for another
+ * connection meanwhile; the loop stops as soon as the ring is not the one
+ * the position was named for.
  */
 static int
 iwifi_pci_ring_retire_before(
 	struct iwifi_pci_controller *controller,
 	unsigned ring_index,
-	uint8_t index,
+	uint16_t position,
+	uint32_t hardware_generation,
+	uint64_t connection_generation,
 	unsigned *count)
 {
 	struct intel_wifi_tx_ring_retired retired;
@@ -8567,6 +8661,7 @@ iwifi_pci_ring_retire_before(
 	uint64_t now_us;
 	unsigned retired_count;
 	int clock_result;
+	int report_error;
 	int result;
 
 	/* Takes the ring. */
@@ -8579,25 +8674,45 @@ iwifi_pci_ring_retire_before(
 	retired_count = 0U;
 	*count = 0U;
 
+	/* Retires nothing in a ring that is not the one the position names. */
+	if (!ring->enabled ||
+	    ring->hardware_generation != hardware_generation ||
+	    ring->connection_generation != connection_generation) {
+		return 0;
+	}
+
 	/*
 	 * Retires the frames one at a time, oldest first, until the position;
 	 * a ring holds at most INTEL_WIFI_TX_RING_INFLIGHT_LIMIT of them.
 	 */
 	for (;;) {
-		/* Retires the oldest frame when it lies before the position. */
+		/* Retires the oldest frame when the position has passed it. */
 		kern_memset(&retired, 0, sizeof(retired));
-		result = drv_intel_wifi_tx_ring_retire_before(ring, index,
+		result = drv_intel_wifi_tx_ring_retire_before(ring, position,
 							      &retired);
-		if (result != INTEL_WIFI_TX_RING_OK)
+		if (result != INTEL_WIFI_TX_RING_OK &&
+		    result != INTEL_WIFI_TX_RING_TX_FAILED) {
 			break;
+		}
 		retired_count++;
 
 		/* Reports it; a failed report fails the dispatch. */
-		result = iwifi_pci_tx_report(controller, ring_index, &retired,
-					     INTEL_WIFI_TX_RING_OK);
-		if (result != 0) {
+		report_error = iwifi_pci_tx_report(controller, ring_index,
+						   &retired, result);
+		if (report_error != 0) {
 			*count = retired_count;
-			return result;
+			return report_error;
+		}
+
+		/*
+		 * Stops when the report let the ring be reset or set up for
+		 * another connection: the position is not its position.
+		 */
+		if (!ring->enabled ||
+		    ring->hardware_generation != hardware_generation ||
+		    ring->connection_generation != connection_generation) {
+			result = INTEL_WIFI_TX_RING_NOT_READY;
+			break;
 		}
 
 		/* Stops a loop the ring's limit cannot explain. */
@@ -8627,12 +8742,65 @@ iwifi_pci_ring_retire_before(
 }
 
 /*
+ * Logs a queue position the firmware named that is not one in flight,
+ * without changing the ring.
+ *
+ * A position behind the oldest frame is a repeat or an old notice; one
+ * beyond the newest frame disagrees with what the driver queued.  Either
+ * way the ring retires nothing for it, and the line is written at most once
+ * a second.  source says where the position came from.
+ */
+static void
+iwifi_pci_position_check(
+	struct iwifi_pci_controller *controller,
+	unsigned ring_index,
+	const char *source,
+	uint16_t position)
+{
+	struct intel_wifi_frame_ring *ring;
+	uint64_t now_ticks;
+	uint16_t distance;
+	const char *side;
+
+	/* Takes the ring. */
+	if (ring_index == IWIFI_RING_DATA)
+		ring = &controller->data_ring;
+	else
+		ring = &controller->frame_ring;
+
+	/* A position in flight needs no log. */
+	distance = (uint16_t)(position - ring->read_sequence);
+	if (distance <= ring->pending_count)
+		return;
+
+	/* Writes the line at most once a second. */
+	now_ticks = clock_ticks();
+	if (now_ticks < controller->tx_position_log_ticks)
+		return;
+	controller->tx_position_log_ticks =
+		now_ticks + kern_ms_to_ticks(IWIFI_TX_POSITION_LOG_INTERVAL_MS);
+
+	/* Says on which side of the frames in flight the position lies. */
+	if (distance >= IWIFI_TX_POSITION_BEHIND_MIN)
+		side = "behind";
+	else
+		side = "ahead";
+	kern_logf("intel-wifi: TX position refused source=%s ring=%u "
+		  "position=%u oldest=%u pending=%u (%s)\n",
+		  source, ring_index, (unsigned)position,
+		  (unsigned)ring->read_sequence, (unsigned)ring->pending_count,
+		  side);
+}
+
+/*
  * Retires an exact TX response before publishing its common completion.
  *
- * On a second-generation device the response's queue picks the ring.  A
- * response for a frame after the ring's oldest one also retires the frames
- * before it, which the firmware sent in an aggregate whose block-ack notice
- * has not been seen.
+ * On a second-generation device the response's queue picks the ring.  The
+ * response carries a queue position, the one before which the firmware is
+ * done with every frame; the ring retires only up to that position.  The
+ * frame the response names keeps its outcome in the ring until a position
+ * passes it, which a response that precedes its own position leaves for a
+ * later response or a block-ack notice.
  */
 static int
 iwifi_pci_tx_dispatch(
@@ -8641,7 +8809,11 @@ iwifi_pci_tx_dispatch(
 {
 	struct intel_wifi_tx_ring_retired retired;
 	struct intel_wifi_protocol_message tx_message;
+	struct intel_wifi_frame_ring *ring;
+	uint64_t connection_generation;
 	uint64_t now_us;
+	uint64_t now_ticks;
+	uint32_t hardware_generation;
 	uint16_t next_position;
 	uint16_t response_queue;
 	unsigned ring_index;
@@ -8675,7 +8847,18 @@ iwifi_pci_tx_dispatch(
 			ring_index = IWIFI_RING_DATA;
 	}
 
-	/* Retires the frame the response names. */
+	/*
+	 * Remembers which connection of the ring the response belongs to,
+	 * before the lock is released for the first time.
+	 */
+	if (ring_index == IWIFI_RING_DATA)
+		ring = &controller->data_ring;
+	else
+		ring = &controller->frame_ring;
+	hardware_generation = ring->hardware_generation;
+	connection_generation = ring->connection_generation;
+
+	/* Takes the response into the ring. */
 	if (ring_index == IWIFI_RING_DATA) {
 		result = drv_intel_wifi_tx_ring_complete(&controller->data_ring,
 							 &tx_message, &retired);
@@ -8685,25 +8868,60 @@ iwifi_pci_tx_dispatch(
 	}
 
 	/*
-	 * A second-generation response past the oldest frame retires the
-	 * frames before it, then the frame itself.
+	 * A second-generation ring that retired no frame for the response
+	 * has nothing to report; what it kept or refused is logged.
 	 */
-	if (result == INTEL_WIFI_TX_RING_OUT_OF_ORDER &&
-	    controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
-		/* Retires the frames before the response's slot. */
-		result = iwifi_pci_ring_retire_before(controller, ring_index,
-						      tx_message.index, &count);
-		if (result != 0)
-			return result;
+	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
+		/*
+		 * The response names a frame in flight that its position has
+		 * not passed; the ring kept its outcome.
+		 */
+		if (result == INTEL_WIFI_TX_RING_OUT_OF_ORDER) {
+			now_ticks = clock_ticks();
+			if (now_ticks >= controller->tx_early_response_log_ticks &&
+			    message->payload != NULL &&
+			    message->payload_length >= 46U) {
+				controller->tx_early_response_log_ticks =
+					now_ticks +
+					kern_ms_to_ticks(IWIFI_TX_POSITION_LOG_INTERVAL_MS);
+				next_position = (uint16_t)((uint16_t)message->payload[44U] |
+							   ((uint16_t)message->payload[45U] << 8));
+				kern_logf("intel-wifi: TX response before its position "
+					  "ring=%u slot=%u oldest=%u pending=%u "
+					  "position=%u acknowledged=%u\n",
+					  ring_index, (unsigned)tx_message.index,
+					  (unsigned)ring->read_sequence,
+					  (unsigned)ring->pending_count,
+					  (unsigned)next_position,
+					  (unsigned)ring->slot[tx_message.index].outcome_acknowledged);
+			}
+			return 0;
+		}
 
-		/* Retires the frame of the response. */
-		kern_memset(&retired, 0, sizeof(retired));
-		if (ring_index == IWIFI_RING_DATA) {
-			result = drv_intel_wifi_tx_ring_complete(
-				&controller->data_ring, &tx_message, &retired);
-		} else {
-			result = drv_intel_wifi_tx_path_complete(
-				&controller->tx_path, &tx_message, &retired);
+		/* The position is the oldest frame; nothing is retired. */
+		if (result == INTEL_WIFI_TX_RING_PENDING)
+			return 0;
+
+		/*
+		 * The ring refused the position as not in flight.  A response
+		 * of another queue was refused by the decoder instead, and its
+		 * position is not this ring's.
+		 */
+		if (result == INTEL_WIFI_TX_RING_STALE) {
+			if (message->payload != NULL &&
+			    message->payload_length >= 46U) {
+				response_queue = (uint16_t)((uint16_t)message->payload[36U] |
+							    ((uint16_t)message->payload[37U] << 8));
+				next_position = (uint16_t)((uint16_t)message->payload[44U] |
+							   ((uint16_t)message->payload[45U] << 8));
+				if (response_queue == ring->queue) {
+					iwifi_pci_position_check(controller,
+								 ring_index,
+								 "response",
+								 next_position);
+				}
+			}
+			return 0;
 		}
 	}
 
@@ -8739,10 +8957,10 @@ iwifi_pci_tx_dispatch(
 
 	/*
 	 * A second-generation response also retires the frames up to the
-	 * scheduler position it names (the low 16 bits of the word at byte
-	 * 44 of the transmit response, intel-wifi-tx.c): the firmware sent
-	 * them in an aggregate.  The ring already checked that the position
-	 * lies in flight.
+	 * queue position it names (the low 16 bits of the word at byte 44 of
+	 * the transmit response, intel-wifi-tx.c): the firmware is done with
+	 * them.  The ring checks that the position lies in flight; a position
+	 * short of the next frame retires nothing.
 	 */
 	if (controller->model->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3 &&
 	    message->payload != NULL &&
@@ -8750,7 +8968,9 @@ iwifi_pci_tx_dispatch(
 		next_position = (uint16_t)((uint16_t)message->payload[44U] |
 					   ((uint16_t)message->payload[45U] << 8));
 		result = iwifi_pci_ring_retire_before(controller, ring_index,
-						      (uint8_t)next_position,
+						      next_position,
+						      hardware_generation,
+						      connection_generation,
 						      &count);
 		if (result != 0)
 			return result;
@@ -8766,10 +8986,11 @@ iwifi_pci_tx_dispatch(
  * The firmware sends the frames of TID 0 in aggregates on its own, and
  * those frames get no TX response: the notice names, for each queue it
  * concerns, the position before which every frame is done.  Each frame is
- * reported as sent; the firmware kept its retries.  A notice that does not
- * decode, or that names a queue of no ring of the connection, is dropped
- * and logged at most once a second; the ring then advances with the next
- * response or notice, or its watchdog.
+ * reported as sent unless a TX response kept a failure for it; the firmware
+ * kept its retries.  A position that is not one in flight retires nothing.
+ * A notice that does not decode, or that names a queue of no ring of the
+ * connection, is dropped and logged at most once a second; the ring then
+ * advances with the next response or notice, or its watchdog.
  */
 static int
 iwifi_pci_blockack_dispatch(
@@ -8778,7 +8999,9 @@ iwifi_pci_blockack_dispatch(
 {
 	struct intel_wifi_blockack_retire retire[IWIFI_BLOCKACK_RETIRE_MAX];
 	struct intel_wifi_blockack_notice notice;
+	uint64_t connection_generation[IWIFI_RING_COUNT];
 	uint64_t now_ticks;
+	uint32_t hardware_generation[IWIFI_RING_COUNT];
 	unsigned ring_index;
 	unsigned count;
 	unsigned entry;
@@ -8789,6 +9012,19 @@ iwifi_pci_blockack_dispatch(
 	/* Nothing to retire without a ring. */
 	if (!controller->tx_ring_allocated)
 		return 0;
+
+	/*
+	 * Remembers which connection each ring belongs to, before the lock
+	 * is released for the first time.
+	 */
+	hardware_generation[IWIFI_RING_MANAGEMENT] =
+		controller->frame_ring.hardware_generation;
+	connection_generation[IWIFI_RING_MANAGEMENT] =
+		controller->frame_ring.connection_generation;
+	hardware_generation[IWIFI_RING_DATA] =
+		controller->data_ring.hardware_generation;
+	connection_generation[IWIFI_RING_DATA] =
+		controller->data_ring.connection_generation;
 
 	/* Decodes the notice and its queue entries. */
 	kern_memset(&notice, 0, sizeof(notice));
@@ -8832,15 +9068,18 @@ iwifi_pci_blockack_dispatch(
 				continue;
 			}
 
+			/* Logs a position that is not one in flight. */
+			iwifi_pci_position_check(controller, ring_index,
+						 "notice", retire[entry].index);
+
 			/*
-			 * Retires up to the position, which counts in the
-			 * ring's slots like the firmware's.
+			 * Retires up to the position, the 16-bit queue
+			 * position, which the ring counts in the same space.
 			 */
 			result = iwifi_pci_ring_retire_before(
-				controller, ring_index,
-				(uint8_t)(retire[entry].index &
-					  (INTEL_WIFI_TX_RING_DESCRIPTOR_SLOTS - 1U)),
-				&count);
+				controller, ring_index, retire[entry].index,
+				hardware_generation[ring_index],
+				connection_generation[ring_index], &count);
 			controller->counts.notice_retired += count;
 			if (result != 0)
 				return result;
@@ -9972,6 +10211,7 @@ iwifi_pci_open_locked(
 		/* Starts from a closed admission and a fresh session. */
 		controller->operation_admission_open = 0U;
 		controller->session_stopped = 0U;
+		controller->firmware_halted = 0U;
 		dma_device = drv_pci_device_dma(controller->device);
 		kern_memset(&table, 0, sizeof(table));
 		kern_memset(&nvm, 0, sizeof(nvm));
@@ -10106,6 +10346,20 @@ iwifi_pci_open_locked(
 		 */
 		if (error == 0) {
 			controller->operation_admission_open = 1U;
+
+			/*
+			 * An interrupt that arrives while the epoch starts is
+			 * only latched, because the handler polls an active
+			 * runtime alone, and the vector stays masked until a
+			 * receive re-arms it.  Gives the active epoch one poll
+			 * to claim the pending cause, read the ring and
+			 * re-arm.  A user open gets this poll from the
+			 * network device after the driver open returns; a
+			 * recovery restart does not pass through it.
+			 */
+			if (controller->net_device != NULL)
+				net_device_schedule_poll(
+					controller->net_device);
 		} else {
 			kern_logf(
 				"intel-wifi: open failed stage=%s error=%d\n",
@@ -11219,6 +11473,62 @@ iwifi_net_transmit(
 	return 0;
 }
 
+#if CONFIG_INTEL_WIFI_TEST_NMI
+/*
+ * Arms the forced NMI once the initial keys are active and none is armed,
+ * while the budget of this boot lasts.
+ */
+static void
+iwifi_pci_test_nmi_arm(
+	struct iwifi_pci_controller *controller)
+{
+	/* Arms once per set of keys, within the budget of the boot. */
+	if (controller->test_nmi_deadline != 0U ||
+	    controller->test_nmi_count >= IWIFI_TEST_NMI_LIMIT ||
+	    !iwifi_pci_keys_have_active(controller)) {
+		return;
+	}
+	controller->test_nmi_deadline =
+		clock_ticks() + kern_ms_to_ticks(IWIFI_TEST_NMI_DELAY_MS);
+}
+
+/*
+ * Forces a firmware NMI once the armed time has come: rings the NMI bit of
+ * the upper-CPU doorbell while the device is held awake.
+ */
+static void
+iwifi_pci_test_nmi_check(
+	struct iwifi_pci_controller *controller)
+{
+	int result;
+	int release_result;
+
+	/* Nothing to do while none is armed or the time has not come. */
+	if (controller->test_nmi_deadline == 0U ||
+	    clock_ticks() < controller->test_nmi_deadline) {
+		return;
+	}
+
+	/* Fires only once per arming. */
+	controller->test_nmi_deadline = 0U;
+	controller->test_nmi_count++;
+	result = drv_intel_wifi_mmio_wake_hold(&controller->mmio);
+	if (result == INTEL_WIFI_MMIO_OK) {
+		result = drv_intel_wifi_mmio_prph_write32(
+			&controller->mmio,
+			controller->mmio.profile.upper_cpu_prph_base +
+				IWIFI_PRPH_FIRMWARE_DOORBELL,
+			IWIFI_FIRMWARE_DOORBELL_NMI);
+		release_result =
+			drv_intel_wifi_mmio_wake_release(&controller->mmio);
+		if (result == INTEL_WIFI_MMIO_OK)
+			result = release_result;
+	}
+	kern_logf("intel-wifi: test NMI fired count=%u result=%d\n",
+		   controller->test_nmi_count, result);
+}
+#endif
+
 /*
  * Drains up to budget runtime events, checks transmit timeouts, starts a
  * recovery on a fatal error, and reports the number of events handled.
@@ -11370,6 +11680,15 @@ iwifi_net_poll_receive(
 		if (result != 0)
 			fatal_error = result;
 	}
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+	/* Forces the test NMI of a healthy controller when it is due. */
+	if (fatal_error == 0 &&
+	    controller->runtime_active &&
+	    !controller->quarantined) {
+		iwifi_pci_test_nmi_check(controller);
+	}
+#endif
 
 	/* Runs the recovery of a fatal error. */
 	if (fatal_error != 0) {
@@ -12725,6 +13044,11 @@ iwifi_radio_key_install(
 		 */
 		if (result == 0)
 			iwifi_pci_ratefw_widen(controller);
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+		if (result == 0)
+			iwifi_pci_test_nmi_arm(controller);
+#endif
 	}
 
 	/* Clears the private copy of the key. */
@@ -13084,6 +13408,11 @@ iwifi_radio_keys_activate(
 		/* Lets the rate control use the link's width once keys are set. */
 		if (result == 0)
 			iwifi_pci_ratefw_widen(controller);
+
+#if CONFIG_INTEL_WIFI_TEST_NMI
+		if (result == 0)
+			iwifi_pci_test_nmi_arm(controller);
+#endif
 	}
 
 	mutex_unlock(&controller->lifecycle_lock);

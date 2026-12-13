@@ -31,19 +31,24 @@ CROSS_ENV_DYNAMIC := $(CROSS_ENV_BUILD)/dynamic
 CROSS_ENV_LLVM_BIN := $(abspath build/llvm/bin)
 CROSS_ENV_TOOLS := $(abspath mk/tools)
 
+# The platform's architecture, from its defaults.mk (the top-level build
+# does not include it); the configured ARCHITECTURE when it names none.
+CROSS_ENV_ARCHITECTURE := $(or $(shell sed -n 's/^override ARCHITECTURE *:= *//p' \
+	mk/platform-$(PLATFORM)/defaults.mk 2>/dev/null),$(ARCHITECTURE))
+
 # The target triple of the configured architecture; empty for one that has
 # no cross environment.
 CROSS_ENV_TRIPLE := $(strip \
-	$(if $(filter x86_64,$(ARCHITECTURE)),x86_64-unknown-zedbsd,\
-	$(if $(filter i386,$(ARCHITECTURE)),i386-unknown-zedbsd,\
-	$(if $(filter arm64,$(ARCHITECTURE)),aarch64-unknown-zedbsd,\
-	$(if $(filter riscv64,$(ARCHITECTURE)),riscv64-unknown-zedbsd,\
-	$(if $(filter armv7,$(ARCHITECTURE)),armv7-unknown-zedbsd-eabihf,))))))
+	$(if $(filter x86_64,$(CROSS_ENV_ARCHITECTURE)),x86_64-unknown-zedbsd,\
+	$(if $(filter i386,$(CROSS_ENV_ARCHITECTURE)),i386-unknown-zedbsd,\
+	$(if $(filter arm64,$(CROSS_ENV_ARCHITECTURE)),aarch64-unknown-zedbsd,\
+	$(if $(filter riscv64,$(CROSS_ENV_ARCHITECTURE)),riscv64-unknown-zedbsd,\
+	$(if $(filter armv7,$(CROSS_ENV_ARCHITECTURE)),armv7-unknown-zedbsd-eabihf,))))))
 
 # The shared libraries a program links against: the C library, and libutil
 # (openpty) where the platform builds it.
 CROSS_ENV_LINK_LIBS := libc.so \
-	$(if $(filter x86_64 arm64 riscv64 armv7,$(ARCHITECTURE)),libutil.so)
+	$(if $(filter x86_64 arm64 riscv64 armv7,$(CROSS_ENV_ARCHITECTURE)),libutil.so)
 
 # What says the entry points are current: one stamp for the compiler wrappers
 # and files, and one for the Meson files, which are written after them.
@@ -74,7 +79,7 @@ $(CROSS_ENV_LINK_DIR)/%.so: $(CROSS_ENV_DYNAMIC)/%.so
 $(CROSS_ENV_STAMP): $(CROSS_ENV_GEN_CROSS) $(CROSS_ENV_SYSROOT)/.zedbsd-sysroot-complete \
 	| $(addprefix $(CROSS_ENV_LINK_DIR)/,$(CROSS_ENV_LINK_LIBS))
 	@test -n '$(CROSS_ENV_TRIPLE)' || \
-		{ echo 'cross-env: no cross environment for $(ARCHITECTURE)' >&2; exit 1; }
+		{ echo 'cross-env: no cross environment for $(CROSS_ENV_ARCHITECTURE)' >&2; exit 1; }
 	'$(CROSS_ENV_GEN_CROSS)' '$(CROSS_ENV_TRIPLE)' '$(CROSS_ENV_LLVM_BIN)' '$(CROSS_ENV_SYSROOT)' '$(CROSS_ENV_LINK_DIR)' '$(CROSS_ENV_DIR)'
 	@touch '$@'
 

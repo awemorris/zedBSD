@@ -55,3 +55,14 @@ endif
 ifneq ($(filter y,$(CONFIG_TCP_TEST_LOSS)),)
 KERN_CPPFLAGS += -DCONFIG_TCP_TEST_LOSS=1
 endif
+
+# [Kernel Test] Intel Wi-Fi test NMI (the driver forces a firmware NMI 30 s after the keys are active, at most 12 times per boot, to test recovery)
+ifneq ($(filter y,$(CONFIG_INTEL_WIFI_TEST_NMI)),)
+KERN_CPPFLAGS += -DCONFIG_INTEL_WIFI_TEST_NMI=1
+endif
+
+# [Kernel Test] MT792x test fatal (the driver raises a fatal error on request, to test recovery)
+CONFIG_MT792X_TEST_FATAL ?= n
+ifneq ($(filter y,$(CONFIG_MT792X_TEST_FATAL)),)
+KERN_CPPFLAGS += -DCONFIG_MT792X_TEST_FATAL=1
+endif

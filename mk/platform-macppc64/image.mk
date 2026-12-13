@@ -21,7 +21,7 @@ MACPPC64_BOOT_MIB ?= 16
 ROOT_MIB ?= 1024
 SWAP_MIB ?= 64
 
-$(DISK_IMAGE_ARTIFACT): $(BUILD)/vmunix.elf32 $(BUILD)/rootfs/.stamp \
+$(DISK_IMAGE_ARTIFACT): $(BUILD)/vmunix.elf32 $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP) \
 		mk/tools/make-macppc32-image.py \
 		mk/tools/hfs.py
 	$(PYTHON) mk/tools/make-macppc32-image.py --kernel $(BUILD)/vmunix.elf32 --root-tree $(BUILD)/rootfs --boot-mib $(MACPPC64_BOOT_MIB) --root-mib $(ROOT_MIB) --swap-mib $(SWAP_MIB) --output $@
@@ -29,5 +29,5 @@ $(DISK_IMAGE_ARTIFACT): $(BUILD)/vmunix.elf32 $(BUILD)/rootfs/.stamp \
 .PHONY: disk-image image-platform image-macppc64
 
 disk-image: $(DISK_IMAGE_ARTIFACT)
-image-platform: rootfs $(DISK_IMAGE_ARTIFACT)
+image-platform: rootfs-platform $(DISK_IMAGE_ARTIFACT)
 image-macppc64: image-platform

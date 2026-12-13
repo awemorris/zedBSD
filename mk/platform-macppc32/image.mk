@@ -19,7 +19,7 @@ MACPPC32_BOOT_MIB ?= 16
 ROOT_MIB ?= 1024
 SWAP_MIB ?= 64
 
-$(DISK_IMAGE_ARTIFACT): $(BUILD)/vmunix $(BUILD)/rootfs/.stamp \
+$(DISK_IMAGE_ARTIFACT): $(BUILD)/vmunix $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP) \
 		mk/tools/make-macppc32-image.py \
 		mk/tools/hfs.py
 	$(PYTHON) mk/tools/make-macppc32-image.py \

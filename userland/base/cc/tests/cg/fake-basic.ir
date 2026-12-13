@@ -1,1 +1,23 @@
-; to be written
+object $counter size 8 align 8 global zero
+declare func $out
+declare func $triple
+func $main global (i64 v1, i64 v2) -> i64 {
+  slot s0 size 8 align 8 local "acc"
+b0:
+  v3 = slotaddr s0
+  v4 = add.i64 v1, v2
+  store.i64 [v3+0], v4 align 8
+  v5 = const.i64 3
+  br b1
+b1:
+  v6 = load.i64 [v3+0] align 8
+  v7 = sub.i64 v6, 1
+  store.i64 [v3+0], v7 align 8
+  call.void $out(i64 v7)
+  v8 = trunc.i32.i64 v7
+  cbr v8, b1, b2
+b2:
+  v9 = call.i64 $triple(i64 v4, i64 v5)
+  v10 = mul.i64 v9, 2
+  ret v10
+}

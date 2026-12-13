@@ -96,18 +96,21 @@ struct corner_target {
 	const char *command;
 	const char *label;
 	int fullscreen;
+	const char *fallback_program;
+	const char *fallback_command;
 };
 
 static const struct corner_target corner_targets[2] = {
 	[CORNER_RIGHT] = {
 		"notes", "notes", NULL,
 		KEILAND_BINDIR "/notes", KEILAND_BINDIR "/notes --fullscreen",
-		"Notes", 1
+		"Notes", 1, NULL, NULL
 	},
 	[CORNER_LEFT] = {
 		"chromium", "org.chromium.Chromium", "chromium",
-		"/usr/bin/chromium", "/usr/bin/chromium",
-		"Chromium", 0
+		"/usr/local/bin/chromium", "/usr/local/bin/chromium",
+		"Chromium", 0,
+		"/usr/bin/chromium", "/usr/bin/chromium"
 	}
 };
 
@@ -841,6 +844,7 @@ corner_act(
 	struct kwl_object *surface;
 	struct kwl_object *top;
 	int error;
+	const char *command;
 	int missing;
 
 	target = &corner_targets[side];
@@ -890,8 +894,13 @@ corner_act(
 		return;
 	}
 
-	/* Without the program there is nothing to start. */
+	/* Without the program (nor its other place) there is nothing to start. */
+	command = target->command;
 	missing = access(target->program, X_OK);
+	if (missing != 0 && target->fallback_program != NULL) {
+		missing = access(target->fallback_program, X_OK);
+		command = target->fallback_command;
+	}
 	if (missing != 0) {
 		printf("KWL CORNER %s missing errno=%d\n", target->name, errno);
 		return;
@@ -900,7 +909,7 @@ corner_act(
 	/* Start the target (its window waited for from now). */
 	corner.launching[side] = 1;
 	corner.launch_ms[side] = kwl_milliseconds();
-	error = kwl_spawn(server, target->command, corner_started, (void *)(uintptr_t)side);
+	error = kwl_spawn(server, command, corner_started, (void *)(uintptr_t)side);
 	if (error != 0) {
 		corner.launching[side] = 0;
 		printf("KWL CORNER %s launch error=%d\n", target->name, error);

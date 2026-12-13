@@ -108,10 +108,10 @@ enum x64_class {
  * The classification of one argument or return value.
  */
 struct x64_classification {
-	unsigned eightbyte_count;	/* 1 or 2 when in registers; 0 for void */
+	unsigned eightbyte_count;	/* 1 or 2 when in registers or st(0); 0 for void and for MEMORY */
 	enum x64_class classes[2];
-	int in_memory;			/* MEMORY, or X87 for an argument */
-	int is_x87;			/* long double: X87 + X87UP */
+	int in_memory;			/* class MEMORY */
+	int is_x87;			/* long double: X87 + X87UP; an argument in memory, a result in st(0) */
 };
 
 /*
@@ -331,6 +331,7 @@ struct x64_isel {
 	int32_t save_area_slot;		/* variadic register save area, or -1 */
 	uint64_t max_call_stack;	/* largest outgoing argument area */
 	unsigned jump_table_count;
+	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr or globaladdr that defines it when its one use is the address of a load or store and is folded into it, else NULL */
 };
 
 /*

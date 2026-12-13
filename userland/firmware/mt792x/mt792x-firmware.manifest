@@ -1,0 +1,66 @@
+# zedBSD optional firmware package manifest
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+
+package=mt792x-firmware
+package-version=20260410
+installed-patch-7921=/lib/firmware/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin
+installed-ram-7921=/lib/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin
+installed-patch-7920=/lib/firmware/mediatek/WIFI_MT7961_patch_mcu_1a_2_hdr.bin
+installed-ram-7920=/lib/firmware/mediatek/WIFI_RAM_CODE_MT7961_1a.bin
+installed-patch-7922=/lib/firmware/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin
+installed-ram-7922=/lib/firmware/mediatek/WIFI_RAM_CODE_MT7922_1.bin
+installed-patch-7925=/lib/firmware/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin
+installed-ram-7925=/lib/firmware/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin
+installed-license=/usr/share/licenses/mt792x-firmware/LICENCE.mediatek
+
+acquisition-repository=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+acquisition-tag=20260410
+acquisition-tag-object=4585dd5a5f0cee08990d754701d8866d9e9266e6
+acquisition-revision=dc85ccedc9c973682fbcf4d628ca61174bcc3120
+acquisition-base-url=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
+acquisition-url-suffix=?id=dc85ccedc9c973682fbcf4d628ca61174bcc3120
+acquisition-patch-7921-path=mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin
+acquisition-patch-7921-size=92192
+acquisition-patch-7921-sha256=a276c06c2b772adb50b86639d33c82824ff4c21d617feb78caea74c040b873f6
+acquisition-patch-7921-version=20260224110909a
+acquisition-ram-7921-path=mediatek/WIFI_RAM_CODE_MT7961_1.bin
+acquisition-ram-7921-size=792036
+acquisition-ram-7921-sha256=b94217a951518a9c14095765f367bc5dd7698f2dc033941d6f18fc2ebd6a2ab9
+acquisition-ram-7921-version=20260224110949
+acquisition-patch-7920-path=mediatek/WIFI_MT7961_patch_mcu_1a_2_hdr.bin
+acquisition-patch-7920-size=100384
+acquisition-patch-7920-sha256=a766c4e39815e554c80ce5b1596095ff283a60db93356679fecd6494f71cee23
+acquisition-patch-7920-version=20260224110857a
+acquisition-ram-7920-path=mediatek/WIFI_RAM_CODE_MT7961_1a.bin
+acquisition-ram-7920-size=802808
+acquisition-ram-7920-sha256=3edec74ffe341b917e7fa4ddb2b68851411f2416555f10619a5900fa4b141e6c
+acquisition-ram-7920-version=20260224110939
+acquisition-patch-7922-path=mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin
+acquisition-patch-7922-size=137632
+acquisition-patch-7922-sha256=6d04988f5f44fc41e9404a492291a7a519b38e6aea6369b2f939cd0c70765f5a
+acquisition-patch-7922-version=20260224103145a
+acquisition-ram-7922-path=mediatek/WIFI_RAM_CODE_MT7922_1.bin
+acquisition-ram-7922-size=1003092
+acquisition-ram-7922-sha256=1226f5b30531b2f027897a4a499fb77c31f4a39025c98e5a9896769aaa781fda
+acquisition-ram-7922-version=20260224103233
+acquisition-patch-7925-path=mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin
+acquisition-patch-7925-size=197792
+acquisition-patch-7925-sha256=8b68c73d375cff6dc21a2dd2f29d6f3633e8a2b0875255c9158660fad3abeeb3
+acquisition-patch-7925-version=20260106153007a
+acquisition-ram-7925-path=mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin
+acquisition-ram-7925-size=1246968
+acquisition-ram-7925-sha256=f156ca1008bc1f37c110e3028450819f3e6f5226d4c57a36582dc95c5a21451d
+acquisition-ram-7925-version=20260106152802
+acquisition-license-path=LICENCE.mediatek
+acquisition-license-size=561
+acquisition-license-sha256=a90d3f66704d85889945fec5525ea77622549da83aced1aac99828383f8f1805
+acquisition-whence-path=WHENCE
+acquisition-whence-size=425450
+acquisition-whence-sha256=c282239a5a2d849677e9304e6f361e475e1b6e71e7c771c03f8986f71b309527
+whence-use=kept in the acquisition cache for the version records only; not installed and not a licence file
+
+redistribution=unmodified files only, used only with devices containing MediaTek chipsets, as a separate data package with LICENCE.mediatek; never as part of the Linux kernel and never in a form that would put the files under the GNU GPL or LGPL
+redistribution-notice=LICENCE.mediatek grants permission to use and redistribute the firmware files for devices containing MediaTek chipsets; the installed LICENCE.mediatek accompanies the files
+license=LicenseRef-mediatek-firmware (LICENCE.mediatek: redistribution and use with devices containing MediaTek chipsets, not under the GPL or LGPL, no warranty)
+source-tree-blob=absent
+runtime-network-fetch=forbidden

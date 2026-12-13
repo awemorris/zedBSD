@@ -919,6 +919,7 @@ assembly_aborts(
 	child = fork();
 	if (child == 0) {
 		/* The child assembles, with its error output thrown away, and ends normally if nothing aborts. */
+		check_child_no_core();
 		freopen("/dev/null", "w", stderr);
 		run_toy(&result, source);
 		run_free(&result);
