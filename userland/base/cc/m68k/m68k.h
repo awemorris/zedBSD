@@ -10,11 +10,13 @@
  * ABI, the Motorola assembly text, the instruction encoder of the assembler
  * and the relocation arithmetic of the linker.
  *
- * This header declares the pure parts: nothing here depends on the code
- * generator's instruction selection or on the linker's core, so the encoder,
- * the calling convention and the relocation arithmetic can be built and
- * tested alone.  The tables that connect them to the driver come with the
- * instruction selection.
+ * The first half of this header declares the pure parts: nothing there
+ * depends on the code generator's instruction selection or on the linker's
+ * core, so the encoder, the calling convention and the relocation arithmetic
+ * can be built and tested alone.  The second half declares the parts that
+ * connect them to the driver: the code generator's table with its
+ * instruction selection, frame and text output, the assembler's table and
+ * the linker's table.
  *
  * The data registers d0..d7 hold integer values and the address registers
  * a0..a5 hold memory bases; a6 is the frame pointer and a7 the stack
@@ -324,5 +326,154 @@ struct m68k_reloc_input {
  * that is not handled.
  */
 int m68k_reloc_compute(const struct m68k_reloc_input *in, uint64_t *value, unsigned *field_size, const char **message);
+
+/*
+ * The tables the target layer registers: the code generator's
+ * (m68k_isel.c), the assembler's (m68k_enc.c) and the linker's
+ * (m68k_reloc.c).
+ */
+struct lk_target_ops;
+extern const struct cg_target_ops m68k_cg_target_ops;
+extern const struct as_target_ops m68k_as_target_ops;
+extern const struct lk_target_ops m68k_lk_target_ops;
+
+/*
+ * Calling convention of a function (m68k_abi.c)
+ */
+
+/*
+ * Places the parameters and the return value of an IR function as a caller
+ * would have placed them: the types are taken from the function's parameter
+ * list and m68k_layout_call does the placement.  Software floating point is
+ * in force when the module's features say so.
+ */
+void m68k_layout_params(const struct ir_module *module, const struct ir_func *func, struct zc_arena *arena, struct m68k_call_layout *layout);
+
+/*
+ * Instruction selection (m68k_isel.c)
+ */
+
+/*
+ * Lowers one IR function into MIR with virtual registers: the calling
+ * convention, then each instruction: 0, or -1 after a diagnostic.
+ */
+int m68k_lower_function(struct cg_func *out, const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
+
+/*
+ * Reports the uses, definitions, ties, fixed registers, clobbers and
+ * terminator, call and copy flags of one MIR instruction.
+ */
+void m68k_operand_info(const struct cg_inst *inst, struct cg_operand_info *info);
+
+/*
+ * Appends the blocks one terminator can reach.
+ */
+void m68k_successors(const struct cg_inst *terminator, struct zc_vec *succs);
+
+/*
+ * The state of lowering one IR function into MIR, shared by the integer,
+ * 64-bit pair and floating parts of instruction selection.
+ */
+struct m68k_isel {
+	struct cg_func *out;
+	const struct ir_module *module;
+	const struct ir_func *func;
+	struct zc_diag *diag;
+	struct zc_arena *arena;
+	int soft_float;			/* floating point values travel in data registers and the arithmetic is a call */
+	cg_reg *vreg_map;		/* IR vreg -> cg virtual register, or CG_REG_NONE for a pair or a value in a frame slot */
+	struct cg_pair_map pairs;	/* IR vreg -> the two registers of a 64-bit integer or a soft-float double */
+	int32_t *fp_slot;		/* IR vreg -> the 8-byte slot of a hard-float value, or -1 */
+	int32_t *slot_map;		/* IR slot -> cg slot */
+	unsigned *use_count;		/* IR vreg -> number of uses in the function */
+	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
+	uint32_t current;		/* MIR block being appended to */
+	struct m68k_call_layout params;	/* layout of the function's own parameters */
+	cg_reg hidden_return;		/* vreg holding the caller's result buffer address (passed in a0), or CG_REG_NONE */
+	uint64_t max_call_stack;	/* largest outgoing argument area */
+	unsigned jump_table_count;
+	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr or globaladdr folded into its one load or store, else NULL */
+};
+
+/*
+ * 64-bit integers in register pairs (m68k_isel.c)
+ */
+
+/*
+ * Lowers a 64-bit ADD, SUB or NEG: the low halves, then the high halves with
+ * the carry or borrow.
+ */
+void m68k_pair_add(struct m68k_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a 64-bit SHL, LSHR or ASHR by a constant count.
+ */
+void m68k_pair_shift_imm(struct m68k_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a 64-bit comparison.  next is the following instruction, for a
+ * comparison fused with its branch.
+ */
+void m68k_pair_compare(struct m68k_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+
+/*
+ * Lowers a 64-bit SEXT, ZEXT or TRUNC to or from a 32-bit value.
+ */
+void m68k_pair_extend(struct m68k_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Floating point (m68k_fp.c)
+ */
+
+/*
+ * Lowers a hardware floating point arithmetic or negation instruction: the
+ * operands are loaded from their frame slots into fp0 and fp1, the result is
+ * stored back to the slot of its register.
+ */
+void m68k_fp_arith(struct m68k_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a floating point comparison.  next is the following instruction,
+ * for a comparison fused with its branch.
+ */
+void m68k_fp_compare(struct m68k_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+
+/*
+ * Lowers a conversion between integer and floating point, or between float
+ * and double.
+ */
+void m68k_fp_convert(struct m68k_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers the negation of a software-floating value: the sign bit of a
+ * float, or of the high word of a double, is flipped.
+ */
+void m68k_soft_fneg(struct m68k_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Frame and spill code, assembly text (m68k_emit.c)
+ */
+
+/*
+ * Appends the load or store of a physical register from or to a spill slot.
+ */
+void m68k_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
+
+/*
+ * Lays out the frame of an allocated function: slot offsets from a6,
+ * callee-saved saves, the outgoing argument area, prologue and epilogues.
+ */
+void m68k_finish_frame(struct cg_func *func);
+
+/*
+ * Writes one function's body as Motorola assembly: block labels,
+ * instructions and jump tables.
+ */
+void m68k_emit_body(const struct cg_func *func, const struct ir_module *module, struct zc_buf *out);
+
+/*
+ * Returns the name of a register accessed with size bytes, without '%'.
+ */
+const char *m68k_register_name(cg_reg reg, unsigned size);
 
 #endif

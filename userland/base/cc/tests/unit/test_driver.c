@@ -983,26 +983,28 @@ test_c89_defaults(void)
 	session_stop(&session);
 }
 
-/* Checks that a later standard is refused with its own message. */
+/* Checks that C99 is accepted and C17, which the front end cannot translate yet, is refused with its own message. */
 static void
 test_std_c99_reserved(void)
 {
 	struct session session;
 	int status;
 
-	/* cc takes -std=c99 in the parse, and the finish says it is not supported yet. */
+	/* cc takes -std=c99 and the finish accepts it: the front end translates C99. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s -std=c99 a.c");
 	CHECK_I64(status, 0);
 	status = ccd_finish_options(&session.options, &session.diag);
-	CHECK_I64(status, -1);
-	CHECK_I64(session_log_has(&session, "not supported yet"), 1);
+	CHECK_I64(status, 0);
 	session_stop(&session);
+
+	/* cc takes -std=c17 in the parse, and the finish says it is not supported yet. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s -std=c17 a.c");
 	CHECK_I64(status, 0);
 	status = ccd_finish_options(&session.options, &session.diag);
 	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "not supported yet"), 1);
 	session_stop(&session);
 
 	/* C89 in any of its names is supported. */
