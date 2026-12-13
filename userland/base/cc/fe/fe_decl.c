@@ -158,6 +158,7 @@ static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
 static int nested_declarator_follows(struct fe_ctx *ctx, int allow_abstract);
 static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
+static const struct fe_type *declarator_derive(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
 static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_derive *derive, const struct fe_type *base);
 static const struct fe_type *adjust_parameter_type(struct fe_ctx *ctx, const struct fe_type *type);
 static struct fe_derive *declarator_last_derive(const struct fe_declarator *declarator);
@@ -172,7 +173,8 @@ static int parse_static_assert(struct fe_ctx *ctx);
 static void skip_declaration(struct fe_ctx *ctx);
 ZC_STUB_STATIC static int parse_alignas(struct fe_ctx *ctx, struct fe_declspec *spec);
 ZC_STUB_STATIC static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx);
-ZC_STUB_STATIC static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
+static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
+static void skip_array_bracket(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
 ZC_STUB_STATIC static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
@@ -761,8 +763,10 @@ parse_declspec(
 			if (keyword == FE_KW_RESTRICT)
 				fe_extension(ctx, &loc, from_system, FE_EXT_RESTRICT, spelling);
 
-			/* Writing the same qualifier twice in one list is refused outside a system header. */
-			if ((spec->quals & qualifier) != 0 && from_system == 0)
+			/* Writing the same qualifier twice in one list is refused outside a system header in C90; the later standards allow it ([C99] 6.7.3 paragraph 4). */
+			if ((spec->quals & qualifier) != 0 &&
+			    from_system == 0 &&
+			    ctx->options->standard == FE_STD_C89)
 				zc_error(ctx->diag, &loc, "duplicate '%s'", spelling);
 
 			spec->quals |= qualifier;
@@ -900,9 +904,11 @@ declspec_type(
 		return type;
 	}
 
-	/* No type word at all is the implicit int, which -Wall mentions. */
+	/* No type word at all is the implicit int: -Wall mentions it in C90, and the later standards require a type specifier ([C99] 6.7.2 paragraph 2). */
 	if (has_words == 0) {
-		if (ctx->options->warn_all != 0)
+		if (ctx->options->standard != FE_STD_C89)
+			zc_error(ctx->diag, &spec->loc, "type specifier missing in declaration");
+		else if (ctx->options->warn_all != 0)
 			zc_warning(ctx->diag, &spec->loc, "type defaults to 'int' in declaration");
 
 		type = ctx->basic[FE_TY_INT];
@@ -2113,9 +2119,39 @@ nested_declarator_follows(
 	return 0;
 }
 
-/* Builds the type a declarator gives to base. */
+/*
+ * Builds the type a declarator gives to base.
+ *
+ * Procedure referenced: [C99] 6.7.3 paragraph 2 (types other than pointer
+ * types derived from object or incomplete types shall not be
+ * restrict-qualified): a restrict in the specifiers of a type that is not a
+ * pointer is diagnosed once per declarator.  C90 has no restrict qualifier,
+ * and its reserved spellings are accepted as they were.
+ */
 static const struct fe_type *
 declarator_type(
+	struct fe_ctx *ctx,
+	const struct fe_declarator *declarator,
+	const struct fe_type *base)
+{
+	const struct fe_type *type;
+
+	/* A restrict that the specifiers put on something that is not a pointer. */
+	if ((base->quals & FE_QUAL_RESTRICT) != 0 &&
+	    ctx->options->standard != FE_STD_C89 &&
+	    base->kind != FE_TY_POINTER)
+		zc_error(ctx->diag, &declarator->loc, "restrict requires a pointer type");
+
+	/* Applies the derivations of the declarator, the nested ones last. */
+	type = declarator_derive(ctx, declarator, base);
+
+	/* Succeeded: the declared type. */
+	return type;
+}
+
+/* Applies the pointers, the suffixes and then the nested declarator to a type. */
+static const struct fe_type *
+declarator_derive(
 	struct fe_ctx *ctx,
 	const struct fe_declarator *declarator,
 	const struct fe_type *base)
@@ -2125,8 +2161,15 @@ declarator_type(
 
 	/* The pointers apply to the specifiers' type first, left to right. */
 	type = base;
-	for (index = 0; index < declarator->pointer_count; index++)
+	for (index = 0; index < declarator->pointer_count; index++) {
+		/* A restrict pointer to a function is not a restrict pointer to an object or incomplete type. */
+		if ((declarator->pointers[index].quals & FE_QUAL_RESTRICT) != 0 &&
+		    ctx->options->standard != FE_STD_C89 &&
+		    type->kind == FE_TY_FUNCTION)
+			zc_error(ctx->diag, &declarator->pointers[index].loc, "restrict requires a pointer to an object type");
+
 		type = apply_derive(ctx, &declarator->pointers[index], type);
+	}
 
 	/* The suffixes apply from the right, so "a[2][3]" is an array of 2 arrays of 3. */
 	for (index = declarator->suffix_count; index > 0; index--)
@@ -2134,9 +2177,9 @@ declarator_type(
 
 	/* A parenthesized declarator then works on the type built so far. */
 	if (declarator->inner != NULL)
-		type = declarator_type(ctx, declarator->inner, type);
+		type = declarator_derive(ctx, declarator->inner, type);
 
-	/* Succeeded: the declared type. */
+	/* Succeeded: the type the derivations give. */
 	return type;
 }
 
@@ -2988,7 +3031,9 @@ parse_old_style_declarations(
 			continue;
 
 		loc = derive->identifier_locs[index];
-		if (ctx->options->warn_all != 0)
+		if (ctx->options->standard != FE_STD_C89)
+			zc_error(ctx->diag, &loc, "no declaration for parameter '%s'", derive->identifiers[index]);
+		else if (ctx->options->warn_all != 0)
 			zc_warning(ctx->diag, &loc, "type of parameter '%s' defaults to 'int'", derive->identifiers[index]);
 
 		symbol = fe_scope_declare(ctx, derive->identifiers[index], FE_SYM_OBJECT, &loc);
@@ -3179,17 +3224,134 @@ parse_atomic_specifier(
 	return NULL;
 }
 
-/* Parses a variable length array suffix and C99 array parameter qualifiers. */
-ZC_STUB_STATIC static int
+/*
+ * Parses what follows the opening bracket of an array declarator in the later standards: 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C99] 6.7.5.2 (an array declarator is [ and then
+ * an optional assignment-expression, or the forms with qualifiers, static
+ * and *).
+ *
+ * Only an empty bracket and a length that is an integer constant expression
+ * are read here, the way C90 reads them.  A length that is not constant, and
+ * the forms with qualifiers, static or *, need variable length arrays and
+ * are reported as not supported yet.  The closing bracket is consumed.
+ */
+static int
 parse_vla_suffix(
 	struct fe_ctx *ctx,
 	struct fe_derive *derive)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(derive);
+	const struct fe_token *token;
+	struct fe_expr *typed;
+	struct fe_const constant;
+	unsigned long errors_before;
+	int is_close;
+	int is_form;
+	int status;
 
-	ZC_STUB();
+	/* An empty bracket is an array of unknown length. */
+	is_close = token_is_punct(ctx, 0, FE_P_RBRACKET);
+	if (is_close != 0) {
+		fe_advance(&ctx->lexer);
+		return 0;
+	}
+
+	/* A qualifier, static or * after the bracket is a form of a variable length array or of a parameter that is not supported yet. */
+	token = fe_peek(&ctx->lexer, 0);
+	is_form = 0;
+	if (token->kind == FE_T_KEYWORD) {
+		if (token->keyword == FE_KW_STATIC ||
+		    token->keyword == FE_KW_CONST ||
+		    token->keyword == FE_KW_CONST_ALT ||
+		    token->keyword == FE_KW_VOLATILE ||
+		    token->keyword == FE_KW_VOLATILE_ALT ||
+		    token->keyword == FE_KW_RESTRICT ||
+		    token->keyword == FE_KW_ATOMIC)
+			is_form = 1;
+	} else if (token->kind == FE_T_PUNCT && token->punct == FE_P_STAR) {
+		is_form = 1;
+	}
+
+	if (is_form != 0) {
+		zc_error(ctx->diag, &token->loc, "variable length arrays are not supported yet");
+		skip_array_bracket(ctx);
+		return -1;
+	}
+
+	/* Reads the length; the syntax-only mode keeps it as a node that is not evaluated. */
+	if (ctx->options->syntax_only != 0) {
+		status = parse_constant_expression(ctx, "array size", &derive->length);
+		if (status != 0)
+			return -1;
+	} else {
+		derive->length = fe_parse_assignment(ctx);
+		if (derive->length == NULL)
+			return -1;
+	}
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_RBRACKET, "the array size");
+	if (status == 0)
+		return -1;
+
+	/* The syntax-only mode does not evaluate anything. */
+	if (ctx->options->syntax_only != 0)
+		return 0;
+
+	/* Types the length now, to tell a constant from a length only known at run time. */
+	errors_before = ctx->diag->error_count;
+	typed = fe_sema_full_expr(ctx, derive->length);
+	derive->length = typed;
+	status = fe_const_eval(ctx, typed, FE_CONST_INTEGRAL, &constant);
+	if (status < 0)
+		return -1;
+
+	/* A length that is not constant is a variable length array, unless the typing already reported what was wrong. */
+	if (status == 0) {
+		if (ctx->diag->error_count == errors_before)
+			zc_error(ctx->diag, &typed->loc, "variable length arrays are not supported yet");
+
+		return -1;
+	}
+
+	/* Succeeded: a constant length, which the type is built from later. */
 	return 0;
+}
+
+/* Skips the rest of an array bracket, through its closing bracket. */
+static void
+skip_array_bracket(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned depth;
+
+	depth = 0;
+
+	/* Drops tokens until the bracket that closes this one, or the end of the declaration. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		if (token->kind == FE_T_PUNCT) {
+			if (token->punct == FE_P_LBRACKET)
+				depth++;
+
+			if (token->punct == FE_P_RBRACKET) {
+				if (depth == 0) {
+					fe_advance(&ctx->lexer);
+					return;
+				}
+
+				depth--;
+			}
+
+			if (token->punct == FE_P_SEMICOLON && depth == 0)
+				return;
+		}
+
+		fe_advance(&ctx->lexer);
+	}
 }
 
 /* Checks the placement of a flexible array member. */

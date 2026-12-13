@@ -185,6 +185,16 @@ test_lex_names(void)
 	expect_name(&lex, "x");
 	expect_end(&lex);
 
+	/* The bytes of a UTF-8 sequence belong to a name, at its start and inside it (U+00E9 is C3 A9, U+1F600 is F0 9F 98 80). */
+	as_lex_free(&lex);
+	lex_start(&lex, sink, "caf\xc3\xa9 \xf0\x9f\x98\x80x .L\xc3\xa9 b");
+	expect_name(&lex, "caf\xc3\xa9");
+	expect_name(&lex, "\xf0\x9f\x98\x80x");
+	expect_name(&lex, ".L\xc3\xa9");
+	expect_name(&lex, "b");
+	expect_end(&lex);
+	CHECK_U64(lex_diag.error_count, 0);
+
 	/* Blank text has no token. */
 	as_lex_free(&lex);
 	lex_start(&lex, sink, "  \t ");

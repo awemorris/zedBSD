@@ -2398,11 +2398,119 @@ test_random_double_ops(void)
 	}
 }
 
-/* Checks parse hex. */
+/* Converts the hexadecimal constant text in format and returns the status; the object bytes go to *high and *low. */
+static unsigned
+parse_hex_bits(
+	const char *text,
+	enum zc_fp_format format,
+	uint64_t *high,
+	uint64_t *low)
+{
+	struct zc_fp value;
+	unsigned status;
+
+	/* Converts the whole text, then looks at the encoded result. */
+	status = zc_fp_parse_hex(text, strlen(text), format, &value);
+	value_bits(&value, format, high, low);
+
+	/* Succeeded: the status bits. */
+	return status;
+}
+
+/* Checks one hexadecimal conversion against the expected bytes and status, naming the case when it fails. */
+static void
+check_hex_one(
+	const char *text,
+	enum zc_fp_format format,
+	uint64_t high,
+	uint64_t low,
+	unsigned status)
+{
+	uint64_t actual_high;
+	uint64_t actual_low;
+	unsigned actual_status;
+
+	/* Converts and compares bytes and status. */
+	actual_status = parse_hex_bits(text, format, &actual_high, &actual_low);
+	if (actual_status != status || actual_high != high || actual_low != low) {
+		printf("parse hex \"%.60s\" format %d: got %lx:%lx status %u, expected %lx:%lx status %u\n",
+		       text, (int)format, (unsigned long)actual_high, (unsigned long)actual_low, actual_status,
+		       (unsigned long)high, (unsigned long)low, status);
+	}
+	CHECK_U64(actual_status, status);
+	CHECK_U64(actual_high, high);
+	CHECK_U64(actual_low, low);
+}
+
+/*
+ * Checks the conversion of hexadecimal floating constants (C99 6.4.4.2).
+ *
+ * Every expected encoding is worked out by hand from the layout of the format
+ * (IEEE 754-2008 3.4, Intel SDM volume 1 4.2.2) and from round to nearest,
+ * ties to even.
+ */
 static void
 test_parse_hex(void)
 {
-	CHECK_TODO();
+	char long_text[128];
+	size_t index;
+
+	/* Exact binary64 values: 2^-2, 1.5 * 2, 1.0 written three ways, and zero. */
+	check_hex_one("1p-2", ZC_FP_BINARY64, 0, BITS64(0x3fd00000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("1.8p1", ZC_FP_BINARY64, 0, BITS64(0x40080000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one(".8p1", ZC_FP_BINARY64, 0, BITS64(0x3ff00000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("1p+0", ZC_FP_BINARY64, 0, BITS64(0x3ff00000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("0001P0", ZC_FP_BINARY64, 0, BITS64(0x3ff00000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("0.0p0", ZC_FP_BINARY64, 0, 0, ZC_FP_EXACT);
+
+	/* The smallest subnormal binary64 is exact; half of it ties to even, which is zero. */
+	check_hex_one("1p-1074", ZC_FP_BINARY64, 0, 1, ZC_FP_EXACT);
+	check_hex_one("1p-1075", ZC_FP_BINARY64, 0, 0, ZC_FP_INEXACT | ZC_FP_UNDERFLOW);
+
+	/* A tie with an odd last kept bit rounds up into 2.0; a lower guard digit rounds down. */
+	check_hex_one("1.fffffffffffff8p0", ZC_FP_BINARY64, 0, BITS64(0x40000000, 0x00000000UL), ZC_FP_INEXACT);
+	check_hex_one("1.fffffffffffff7p0", ZC_FP_BINARY64, 0, BITS64(0x3fffffff, 0xffffffffUL), ZC_FP_INEXACT);
+
+	/* 2^1024 is past the largest binary64. */
+	check_hex_one("1p1024", ZC_FP_BINARY64, 0, BITS64(0x7ff00000, 0x00000000UL), ZC_FP_OVERFLOW | ZC_FP_INEXACT);
+
+	/* A digit past the 64 that are kept still breaks a tie upward. */
+	strcpy(long_text, "1.00000000000008");
+	for (index = 0; index < 70; index++)
+		strcat(long_text, "0");
+	strcat(long_text, "p0");
+	check_hex_one(long_text, ZC_FP_BINARY64, 0, BITS64(0x3ff00000, 0x00000000UL), ZC_FP_INEXACT);
+	strcpy(long_text, "1.00000000000008");
+	for (index = 0; index < 70; index++)
+		strcat(long_text, "0");
+	strcat(long_text, "1p0");
+	check_hex_one(long_text, ZC_FP_BINARY64, 0, BITS64(0x3ff00000, 0x00000001UL), ZC_FP_INEXACT);
+
+	/* An exponent of any size saturates instead of wrapping. */
+	check_hex_one("1p99999999999999999999", ZC_FP_BINARY64, 0, BITS64(0x7ff00000, 0x00000000UL), ZC_FP_OVERFLOW | ZC_FP_INEXACT);
+	check_hex_one("1p-99999999999999999999", ZC_FP_BINARY64, 0, 0, ZC_FP_INEXACT | ZC_FP_UNDERFLOW);
+
+	/* binary32: the smallest subnormal, and the three halfway cases of the 24th bit. */
+	check_hex_one("1p-149", ZC_FP_BINARY32, 0, 1, ZC_FP_EXACT);
+	check_hex_one("1.000002p0", ZC_FP_BINARY32, 0, 0x3f800001UL, ZC_FP_EXACT);
+	check_hex_one("1.000001p0", ZC_FP_BINARY32, 0, 0x3f800000UL, ZC_FP_INEXACT);
+	check_hex_one("1.000003p0", ZC_FP_BINARY32, 0, 0x3f800002UL, ZC_FP_INEXACT);
+
+	/* x87: the smallest subnormal has the explicit integer bit clear; 1.0 has it set and the exponent bias 0x3fff. */
+	check_hex_one("1p-16445", ZC_FP_X87_80, 0, 1, ZC_FP_EXACT);
+	check_hex_one("1p0", ZC_FP_X87_80, 0x3fff, BITS64(0x80000000, 0x00000000UL), ZC_FP_EXACT);
+
+	/* binary128: the smallest subnormal is the last fraction bit. */
+	check_hex_one("1p-16494", ZC_FP_BINARY128, 0, 1, ZC_FP_EXACT);
+
+	/* Text without a binary exponent, without a digit or without exponent digits is invalid. */
+	check_hex_one("1.0", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
+	check_hex_one("p3", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
+	check_hex_one("1p", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
+	check_hex_one("1p+", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
+	check_hex_one("1.p", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
+	check_hex_one("1..2p0", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
+	check_hex_one("1p1x", ZC_FP_BINARY64, 0, 0, ZC_FP_INVALID);
 }
 
 /*
