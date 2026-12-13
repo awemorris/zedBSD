@@ -12,8 +12,12 @@
  *
  * Usage: ccrun [-O0|-O1] [-std=c89] [-pedantic] [-pedantic-errors] [-nostdinc]
  *              [-I DIR]... [-isystem DIR]... [-D NAME[=VALUE]]... [-U NAME]...
- *              [--target x86_64|arm64|riscv64] [--emit-ir] [-fsyntax-only]
+ *              [--target x86_64|arm64|riscv64] [--emit-ir] [--lower] [-fsyntax-only]
  *              FILE.c [ARG...]
+ *
+ * --lower rewrites the operations the target cannot do in instructions into
+ * calls of runtime functions (after -O1) before the module is printed or
+ * run.
  *
  * The words after the file are the program's arguments; the program sees the
  * file name as argv[0].  What the program wrote comes first, with a newline
@@ -45,6 +49,7 @@ struct command_line {
 	const struct zc_target *target;
 	int optimize;			/* -O1 */
 	int emit_ir;			/* --emit-ir */
+	int lower;			/* --lower */
 	int syntax_only;		/* -fsyntax-only */
 	int pedantic;
 	int pedantic_errors;
@@ -132,6 +137,17 @@ main(
 			status = ir_verify(&module, &diag);
 			if (status != 0)
 				zc_internal_error(__FILE__, __LINE__, "the optimizer made IR that does not verify");
+		}
+
+		/* Lowers the operations the target cannot do, when asked, and checks the module again. */
+		if (command.lower != 0) {
+			status = ir_lower_run(&module);
+			if (status != 0)
+				zc_internal_error(__FILE__, __LINE__, "the lowering failed");
+
+			status = ir_verify(&module, &diag);
+			if (status != 0)
+				zc_internal_error(__FILE__, __LINE__, "the lowering made IR that does not verify");
 		}
 
 		if (command.emit_ir != 0) {
@@ -223,6 +239,12 @@ parse_arguments(
 		same = strcmp(word, "--emit-ir");
 		if (same == 0) {
 			command->emit_ir = 1;
+			continue;
+		}
+
+		same = strcmp(word, "--lower");
+		if (same == 0) {
+			command->lower = 1;
 			continue;
 		}
 
