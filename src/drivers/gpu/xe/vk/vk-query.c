@@ -622,6 +622,19 @@ drv_xe_gfx_query_status_end(
 	counters[2U * pool->count + query] = 1U;
 }
 
+/*
+ * Tells whether a query operation's pool is a result status pool.
+ */
+int
+drv_xe_gfx_query_pool_is_status(
+	const struct xe_gfx_query_pool *pool)
+{
+	UNUSED_PARAMETER(pool);
+
+	/* XXX unimplemented: no pool is told a result status pool yet. */
+	return 0;
+}
+
 /* Makes a range of a result status pool's queries unavailable with no status, on the CPU. */
 static void
 xe_query_status_reset(

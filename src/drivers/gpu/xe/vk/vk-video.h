@@ -1,0 +1,318 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The video decode part of the Vulkan executor: H.264 and H.265 decode on
+ * the media GT's first video decoder (VCS0), offered only on a device
+ * whose executor has `video` set (vk-internal.h).
+ *
+ * The commands are zedBSD's own (uapi/gpu-op.h, GPU_OP_OWN_FIRST onward).
+ * The dispatcher routes the physical-device queries, the sessions and the
+ * parameters objects here; the command buffer part records the four video
+ * coding commands into operations that hold a record made here; and a
+ * submission on the video decode queue family (family 1) runs here.
+ *
+ * What is shared and what is not:
+ *
+ *  - A video session (VkVideoSessionKHR) and a parameters object
+ *    (VkVideoSessionParametersKHR, struct xe_video_parameters of
+ *    vk-video-wire.h) are published in the object table under the kinds
+ *    XE_VK_OBJ_VIDEO_SESSION and XE_VK_OBJ_VIDEO_SESSION_PARAMETERS from
+ *    their create to their destroy, or to the close of the node session
+ *    (drv_xe_video_objects_release()).  This part allocates and frees
+ *    both; nothing else holds a pointer to them.
+ *  - A recorded command (struct xe_video_command) is private to
+ *    vk-video.c.  It names the objects it uses by their wire identities
+ *    (the session, the parameters, the bitstream buffer, the image views
+ *    of its pictures), never by pointer, and a submission looks every one
+ *    of them up again; an object destroyed after the recording is a use
+ *    against the API's rules that refuses the submission.  So the command
+ *    buffer's forget walk has nothing of a video record to forget.
+ *  - The node session's command stream runs one command at a time, so the
+ *    video sessions, parameters and records need no lock of their own.
+ *    The object table has its own lock (vk-object.c).
+ *
+ * Errors follow the executor's convention: a malformed stream marks
+ * reader->error and the call returns EINVAL (the stream fails); a
+ * well-formed call the API refuses replies its VkResult and returns 0.
+ *
+ * The limits the device reports (vk-video-wire.h): coded extents up to
+ * 4096 x 4096, 17 DPB slots and 16 active references, levels 5.1, picture
+ * access granularity of one macroblock (H.264) or one 64-sample CTB
+ * (H.265), NV12 pictures in Tile4.
+ */
+
+#ifndef DRIVERS_GPU_XE_VK_VK_VIDEO_H
+#define DRIVERS_GPU_XE_VK_VK_VIDEO_H
+
+#include "vk-internal.h"
+
+#include <uapi/gpu-op.h>
+#include <stdint.h>
+
+struct xe_gfx_op;
+
+/* The last opcode of the video range: the commands of the video part run up to it. */
+#define XE_VK_VIDEO_OP_LAST		GPU_OP_CMD_ENCODE_VIDEO
+
+/*
+ * The last opcode the dispatcher routes to drv_xe_video_dispatch(): from
+ * GPU_OP_OWN_FIRST to here, and the two encode queries after it
+ * (GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES and
+ * GPU_OP_GET_ENCODED_VIDEO_SESSION_PARAMETERS).  The opcodes from
+ * GPU_OP_CMD_BEGIN_VIDEO_CODING to GPU_OP_CMD_DECODE_VIDEO, and
+ * GPU_OP_CMD_ENCODE_VIDEO, are recordings.
+ */
+#define XE_VK_VIDEO_OP_LAST_ROUTED	GPU_OP_DESTROY_VIDEO_SESSION_PARAMETERS
+
+/* One recorded video command; what it holds is private to vk-video.c. */
+struct xe_video_command;
+
+/*
+ * Runs one routed video command and writes its reply.
+ *
+ * The commands and their replies (the wire is libvulkan's,
+ * userland/desktop/libvulkan/video.c; the results are the Vulkan
+ * specification's):
+ *
+ *  - GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_CAPABILITIES: a profile the decoder
+ *    takes (drv_xe_video_read_profile() returns 0) replies VK_SUCCESS and
+ *    the capabilities record with the records the caller's shape chains,
+ *    each record nested before the fields of the one it chains to.  The
+ *    general record: flags SEPARATE_REFERENCE_IMAGES, bitstream buffer
+ *    offset alignment 32 and size alignment 1, picture access
+ *    granularity XE_VIDEO_MB (H.264) or XE_VIDEO_H265_GRANULARITY (H.265)
+ *    both ways, least coded extent XE_VIDEO_MB both ways, largest
+ *    XE_VIDEO_MAX_EXTENT, XE_VIDEO_MAX_DPB_SLOTS slots,
+ *    XE_VIDEO_MAX_REFERENCES active references, the codec's std header
+ *    name (padded to VK_MAX_EXTENSION_NAME_SIZE) and version.  The decode
+ *    record: DPB_AND_OUTPUT_COINCIDE.  The H.264 record: level 5.1 and no
+ *    field offset granularity; the H.265 record: level 5.1.  Any other
+ *    profile replies only the reason drv_xe_video_read_profile() gave.  A
+ *    shape whose first record is not a capabilities record, deeper than
+ *    XE_VIDEO_MAX_CHAIN, or naming a record the decoder does not answer
+ *    (an encode record) is malformed.
+ *  - GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_FORMAT_PROPERTIES: with a profile
+ *    list (chained to the format info) whose every profile the decoder
+ *    takes, and a usage within DECODE_DST | DECODE_DPB | TRANSFER_SRC |
+ *    TRANSFER_DST | SAMPLED, replies one property: NV12, identity swizzle,
+ *    create flags MUTABLE_FORMAT | EXTENDED_USAGE, 2D, optimal tiling,
+ *    image usage DECODE_DST | DECODE_DPB | TRANSFER_SRC | TRANSFER_DST |
+ *    SAMPLED (an image may be sampled through its plane views; the
+ *    format's own features carry no SAMPLED_IMAGE).  No profile list
+ *    replies VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR, a profile
+ *    the decoder does not take its reason, any other usage bit (an encode
+ *    usage) VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR.
+ *  - GPU_OP_GET_PHYSICAL_DEVICE_QUEUE_FAMILY_VIDEO_PROPERTIES: the count
+ *    must be the device's two families (else malformed); one word a
+ *    family, 0 for family 0 and
+ *    VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR |
+ *    VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR for family 1.
+ *  - GPU_OP_CREATE_VIDEO_SESSION: checks, in this order, the profile (its
+ *    reason), the queue family (1, else VK_ERROR_INITIALIZATION_FAILED),
+ *    the flags (0, else VK_ERROR_FEATURE_NOT_PRESENT), the picture and
+ *    reference formats (NV12, else
+ *    VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR), the maximum coded
+ *    extent (1 to 4096 each way), the DPB slots (at most 17) and active
+ *    references (at most 16), else VK_ERROR_INITIALIZATION_FAILED, and the
+ *    std header (pStdHeaderVersion, read with drv_xe_video_read_extension()
+ *    into the call's own buffer: the name must be the codec's own and the
+ *    version at most the codec's own, else
+ *    VK_ERROR_VIDEO_STD_VERSION_NOT_SUPPORTED_KHR; an absent one has an
+ *    empty name).  A session that passes is published with every slot
+ *    inactive and nothing bound, and replies VK_SUCCESS and its identity.
+ *    It makes no hardware context: the video context of the node session
+ *    is made at its first run (drv_xe_gfx_batch_run_on()).
+ *  - GPU_OP_GET_VIDEO_SESSION_MEMORY_REQUIREMENTS: the session's bindings
+ *    in index order, each 4 KiB aligned, of memory type bit 0 only, in
+ *    whole 4 KiB pages.  An H.264 session has 4 row stores (intra,
+ *    deblocking, BSD/MPC, MPR: 64, 256, 128 and 128 bytes a macroblock of
+ *    the widest row) then one motion vector buffer for each DPB slot and a
+ *    spare one, each 128 bytes a macroblock of the largest picture.  An
+ *    H.265 session has the 9 line buffers of drv_xe_video_hcp_line_bytes()
+ *    then a motion vector buffer of drv_xe_video_hcp_motion_bytes() for each
+ *    slot and a spare one.  The library asks with the capacity of its
+ *    own array (32, enough for the 27 of the largest session); a capacity
+ *    smaller than the count, or an unknown session, replies
+ *    VK_ERROR_INITIALIZATION_FAILED.
+ *  - GPU_OP_BIND_VIDEO_SESSION_MEMORY: binds every binding of the call or
+ *    none.  A binding index past the session's, an unknown memory, an
+ *    offset not 4 KiB aligned, a range past the memory or smaller than the
+ *    binding's size refuses the call with VK_ERROR_INITIALIZATION_FAILED.
+ *    The memory is kept by its identity and looked up again at each
+ *    submission.  Binding an index again replaces it.
+ *  - GPU_OP_CREATE_VIDEO_SESSION_PARAMETERS: the session must exist, its
+ *    codec's create record be chained, the chain's add be well formed
+ *    (add_error 0) and a template, if named, belong to the same session;
+ *    else VK_ERROR_INITIALIZATION_FAILED.  The template's sets are copied
+ *    (drv_xe_video_parameters_copy()), then the chain's taken with
+ *    replace (drv_xe_video_parameters_take()); ENOMEM replies
+ *    VK_ERROR_OUT_OF_HOST_MEMORY, any other error
+ *    VK_ERROR_INITIALIZATION_FAILED.  The update sequence starts at 0.
+ *  - GPU_OP_UPDATE_VIDEO_SESSION_PARAMETERS: the object must exist, the
+ *    update's sequence count be the object's plus one and the chain's add
+ *    be well formed; the sets are taken without replace.  A refused update
+ *    changes nothing (not even the sequence count) and replies
+ *    VK_ERROR_INITIALIZATION_FAILED (VK_ERROR_OUT_OF_HOST_MEMORY for
+ *    ENOMEM).
+ *  - GPU_OP_DESTROY_VIDEO_SESSION and
+ *    GPU_OP_DESTROY_VIDEO_SESSION_PARAMETERS: no reply body; a null or
+ *    unknown identity is nothing.  A destroyed session's bound memory
+ *    stays the application's; its batch object is destroyed.
+ *  - The two encode queries: refused as on a device without video
+ *    (the device offers no encode profile, so a well-behaved library never
+ *    sends them).
+ *
+ * Input: `session` is the node session's executor side (not NULL);
+ * `opcode` one of the routed opcodes; `reader` stands at the command's
+ * first argument; `reply` receives the reply body.
+ *
+ * Output: 0 when the command was decoded, whatever VkResult its reply
+ * carries.  On a device without video decode (session->vk->video 0) every
+ * opcode marks reader->error and returns ENOTSUP, as does an opcode that
+ * is not routed here.  A malformed or truncated command marks
+ * reader->error and returns EINVAL, with any parameter sets its chain had
+ * read freed; nothing is published.
+ *
+ * Preconditions: the node session is open and its command stream calls
+ * this one command at a time.
+ *
+ * Errors: ENOTSUP, EINVAL as above.  A failed allocation is a reply
+ * (VK_ERROR_OUT_OF_HOST_MEMORY), not an error.
+ *
+ * References: Vulkan 1.3 specification, chapter Video Coding, with
+ * VK_KHR_video_queue, VK_KHR_video_decode_queue, VK_KHR_video_decode_h264
+ * and VK_KHR_video_decode_h265.
+ *
+ * Untrusted input: the stream is the program's.  Every count and length is
+ * checked against the bytes left (the readers of vk-video-wire.h), every
+ * index against its array, and the call ends after a bounded walk of the
+ * stream.
+ */
+int drv_xe_video_dispatch(struct xe_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+
+/*
+ * Decodes one recorded video coding command into a new record.
+ *
+ * GPU_OP_CMD_BEGIN_VIDEO_CODING: [flags][session][parameters][count]
+ * [array]{slot}; GPU_OP_CMD_END_VIDEO_CODING and
+ * GPU_OP_CMD_CONTROL_VIDEO_CODING: [flags]; GPU_OP_CMD_DECODE_VIDEO:
+ * [flags][buffer][offset][range][resource][present]{setup slot}[count]
+ * [array]{reference slot}, with the codec's picture record (H.264 or
+ * H.265) chained to it.  Every structure is preceded by its presence word
+ * and type and followed by its chain.  A begin keeps at most
+ * XE_VIDEO_MAX_BEGIN_SLOTS slots and a decode XE_VIDEO_MAX_REFERENCES
+ * references; one past them is read and dropped and marks the record
+ * oversize, which refuses its submission (drv_xe_video_record_slots()).
+ * Parameter sets a chain carries here are not the command's and are
+ * freed.
+ *
+ * Input: `session` not NULL; `opcode` one of the four recordings;
+ * `reader` stands after the command buffer's identity; `result` not NULL.
+ *
+ * Output: 0 and the record in `*result`, which the caller keeps in an
+ * operation and frees with drv_xe_video_command_free().  On any error
+ * `*result` is NULL.  The command is always decoded to its end, so the
+ * stream stays in step even when the record cannot be made.
+ *
+ * Preconditions: as drv_xe_video_dispatch().
+ *
+ * Errors: ENOTSUP on a device without video decode, or for
+ * GPU_OP_CMD_ENCODE_VIDEO or any other opcode (reader->error marked);
+ * EINVAL for a malformed or truncated command, or a structure of the
+ * wrong type; ENOMEM when the record cannot be allocated.
+ *
+ * References: Vulkan 1.3 specification, Video Coding Scope and Video
+ * Decode Operations.
+ *
+ * Untrusted input: as drv_xe_video_dispatch(); slice offsets past
+ * XE_VIDEO_MAX_SLICES are read and dropped.
+ */
+int drv_xe_video_record(struct xe_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader, struct xe_video_command **result);
+
+/*
+ * Frees one recorded video command.
+ *
+ * Input: `command` is a record drv_xe_video_record() made, or NULL
+ * (nothing is done).  The record names objects only by identity, so the
+ * free touches nothing else.
+ */
+void drv_xe_video_command_free(struct xe_video_command *command);
+
+/*
+ * Runs the command buffers of a submission on the video decode queue
+ * family.
+ *
+ * `lists[i]` points to the array of `counts[i]` operations of one command
+ * buffer, in submission order.  Only the video coding commands and the
+ * queries run on the video family: a query reset outside a coding scope
+ * (a result status pool's runs on the CPU, drv_xe_gfx_query_execute()),
+ * and one result status query begun and ended within a scope
+ * (drv_xe_gfx_query_pool_is_status()).  First the whole submission is
+ * checked and its slot transitions simulated on a copy of the sessions'
+ * state: any other operation, a query out of those rules or past its
+ * pool, an oversize record, a coding scope not begun and ended within one
+ * command buffer, a decode outside a scope, a decode before
+ * the session's first reset, a session or parameters object that is
+ * unknown or not the begin's, a session not fully bound, a reference to an
+ * inactive slot or a picture that is not the slot's refuses the
+ * submission with VK_ERROR_DEVICE_LOST before anything runs.  Then the
+ * operations run in order: a control with the reset flag deactivates
+ * every slot; each decode is checked against what the decoder takes (the
+ * sets of drv_xe_video_mfx_check_sets() and drv_xe_video_h265_check(),
+ * slices inside the bitstream range, pictures large enough) and skipped
+ * with a log line when it does not, still activating its setup slot; a
+ * decode that passes is resolved, built (drv_xe_video_mfx_build() or
+ * drv_xe_video_hcp_build()) into the session's own batch object and run
+ * on XE_SESSION_VIDEO, waiting for it to end.  A result-status query the
+ * begin's scope named is written with drv_xe_gfx_query_status_end():
+ * VK_QUERY_RESULT_STATUS_COMPLETE_KHR for a decode that ran,
+ * VK_QUERY_RESULT_STATUS_ERROR_KHR for one that was skipped.
+ *
+ * Input: `session` not NULL; `lists` and `counts` hold `list_count`
+ * entries (both may be NULL when it is 0); every operation was recorded by
+ * the command buffer part.
+ *
+ * Output: the VkResult of the submission as an unsigned word: 0
+ * (VK_SUCCESS) once every operation ran or was skipped,
+ * VK_ERROR_DEVICE_LOST for a refused submission or a run that failed or
+ * timed out (EIO, ETIMEDOUT), VK_ERROR_OUT_OF_DEVICE_MEMORY when the
+ * batch object cannot be made (ENOSPC), VK_ERROR_OUT_OF_HOST_MEMORY for
+ * ENOMEM.  A refused submission changes no slot.
+ *
+ * Preconditions: as drv_xe_video_dispatch(); the caller routed here only
+ * a submission on a queue of family 1 (drv_xe_vk_queue_family()).  Sleeps.
+ *
+ * Errors: carried in the VkResult as above.
+ *
+ * References: Vulkan 1.3 specification, the valid usage of
+ * vkCmdBeginVideoCodingKHR, vkCmdControlVideoCodingKHR and
+ * vkCmdDecodeVideoKHR), and ITU-T H.264 and H.265 for what
+ * the decoder takes.
+ *
+ * Untrusted input: the records and the bitstream are the program's; every
+ * identity is looked up, every slot index and offset checked against its
+ * bound, and the bitstream read only inside the bound range of its buffer.
+ */
+uint32_t drv_xe_video_submit(struct xe_vk_session *session, const struct xe_gfx_op *const *lists, const uint32_t *counts, uint32_t list_count);
+
+/*
+ * Frees every video session and parameters object a closing node session
+ * left: the parameters objects with their sets first, then the sessions
+ * with their batch objects.
+ *
+ * Input: `session` not NULL.
+ *
+ * Preconditions: called from drv_xe_gfx_objects_release(), after the
+ * command pools (whose operations hold records naming these objects) and
+ * before the allocations are freed, so a session's batch object is
+ * destroyed while the node session's address space still holds it.  Every
+ * submission has finished by its reply, so no engine reads them.
+ */
+void drv_xe_video_objects_release(struct xe_vk_session *session);
+
+#endif

@@ -36,4 +36,16 @@ int drv_xe_gfx_query_status_pool(struct xe_vk_session *session, uint64_t pool, s
 int drv_xe_gfx_query_in_range(const struct xe_gfx_query_pool *pool, uint32_t first, uint32_t count);
 void drv_xe_gfx_query_status_end(struct xe_gfx_query_pool *pool, uint32_t query, int32_t status);
 
+/*
+ * Tells whether a pool a recorded query operation names is a result status
+ * pool (VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR), for a video submission,
+ * which holds the pool by pointer, not by identity.
+ *
+ * Input: `pool` is the pool of a query operation, or NULL.
+ * Output: 1 for a result status pool, 0 for any other pool or NULL.
+ * Preconditions: the pool is live (the submission's forget walk checked
+ * the operations).  It reads only the pool's type.
+ */
+int drv_xe_gfx_query_pool_is_status(const struct xe_gfx_query_pool *pool);
+
 #endif
