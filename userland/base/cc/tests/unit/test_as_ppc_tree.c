@@ -1301,6 +1301,9 @@ test_localentry(void)
 	CHECK_I64(source_other("\t.text\n\t.globl f\nf:\n\tblr\n"), 0x00);
 	CHECK_I64(source_other("\t.text\n\t.globl f\n\t.hidden f\nf:\n\tblr\n"), 0x02);
 
+	/* Two places of different sections have no distance. */
+	CHECK(assemble_refused(&zc_target_ppc64, "\t.data\nd:\n\t.text\nf:\n\tnop\n\tnop\n\t.localentry f, . - d\n") >= 1);
+
 	/* The directive may come before the label it names. */
 	CHECK_I64(source_other("\t.text\n\t.globl f\n\t.localentry f, 16\nf:\n\tblr\n"), 0x80);
 
@@ -1352,7 +1355,7 @@ static void
 test_abiversion(void)
 {
 	static const char abi_source[] = "\t.abiversion 2\n\t.text\n\tnop\n";
-	static const char *const refused[] = { "1", "3", "0", "", "sym", "2 3", "-2" };
+	static const char *const refused[] = { "1", "3", "0", "", "sym", "sym + 2", "2 3", "-2" };
 	struct zc_obj obj;
 	struct zc_buf dump;
 	char source[128];

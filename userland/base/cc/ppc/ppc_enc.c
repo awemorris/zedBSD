@@ -920,28 +920,6 @@ ppc_as_modifier(
 }
 
 /*
- * Refuses text left after the operands of a directive: 0, or -1 after a diagnostic.
- */
-static int
-ppc_expect_end(
-	struct as_ctx *ctx,
-	struct as_lexer *lex,
-	const char *name)
-{
-	int at_end;
-
-	/* Nothing may follow. */
-	at_end = as_lex_at_end(lex);
-	if (!at_end) {
-		zc_error(as_diag(ctx), as_location(ctx), "unexpected text after the operands of .%s", name);
-		return -1;
-	}
-
-	/* Succeeded: the statement is complete. */
-	return 0;
-}
-
-/*
  * Handles .abiversion, which says which version of the 64-bit ABI the file follows.
  *
  * Only version 2 exists here: the file's flags word then holds 2.
@@ -968,9 +946,6 @@ ppc_directive_abiversion(
 		zc_error(as_diag(ctx), as_location(ctx), "only ABI version 2 is supported");
 		return -1;
 	}
-	status = ppc_expect_end(ctx, lex, "abiversion");
-	if (status != 0)
-		return -1;
 
 	/* The object's flags word is the version. */
 	ctx->obj->elf_flags = (uint32_t)expr.value;
@@ -1044,14 +1019,10 @@ ppc_directive_localentry(
 	status = as_parse_expr(ctx, lex, &expr);
 	if (status != 0)
 		return -1;
-	status = ppc_expect_end(ctx, lex, "localentry");
-	if (status != 0)
-		return -1;
-
 	/* Folds the distance: a constant, or two places of one section. */
 	offset = expr.value;
 	if (!expr.is_constant) {
-		if (expr.symbol == 0 || expr.minus_symbol == 0 || expr.modifier != 0) {
+		if (expr.symbol == 0 || expr.minus_symbol == 0) {
 			zc_error(as_diag(ctx), as_location(ctx), "the distance of .localentry must be a constant or a difference of two places");
 			return -1;
 		}

@@ -274,7 +274,10 @@ unsigned ppc_as_modifier(const char *name);
 
 /*
  * Handles a target directive: 1 when handled, 0 when the name is not a
- * directive of this target, -1 after a diagnostic.
+ * directive of this target, -1 after a diagnostic.  The directives are
+ * .machine, and for the 64-bit target .abiversion (the ABI version, 2) and
+ * .localentry (a function's local entry point, kept in the high bits of
+ * st_other).
  */
 int ppc_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 
