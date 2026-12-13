@@ -27,6 +27,7 @@
 #include "riscv64/rv.h"
 #include "i386/i386.h"
 #include "ppc/ppc.h"
+#include "m68k/m68k.h"
 
 static int compile_function(const struct ir_module *module, const struct cg_target_ops *ops, uint32_t symbol, int optimize, struct zc_buf *out, struct zc_diag *diag);
 static void mark_referenced(const struct ir_module *module, unsigned char *referenced);
@@ -67,7 +68,7 @@ cg_target_ops_for(
 		return &p64_cg_target_ops;
 
 	case ZC_ARCH_M68K:
-		return NULL;
+		return &m68k_cg_target_ops;
 	}
 
 	/* An architecture without a code generator. */

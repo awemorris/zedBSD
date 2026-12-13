@@ -498,9 +498,9 @@ ccd_finish_options(
 	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->output == NULL)
 		zc_error(diag, NULL, "a shared object needs a name: give -o");
 
-	/* The later standards are not supported yet. */
-	if (options->standard != PP_STD_C89)
-		zc_error(diag, NULL, "this standard is not supported yet: only C89 (-std=c89) is");
+	/* The front end translates C89 and C99; C17 is not supported yet. */
+	if (options->standard == PP_STD_C17)
+		zc_error(diag, NULL, "this standard is not supported yet: only C89 and C99 are");
 
 	/* The translation date the build asks for. */
 	status = read_source_epoch(options);
@@ -577,9 +577,17 @@ parse_standard(
 		if (comparison != 0)
 			continue;
 
-		/* c89 is C90 and nothing else. */
+		/* The POSIX utilities accept the one standard they are named for and nothing else. */
 		if (options->utility == CCD_UTILITY_C89 && names[index].standard != PP_STD_C89) {
 			zc_error(diag, NULL, "-std=%s is not accepted by c89: only c89, c90 and iso9899:1990 are", value);
+			return -1;
+		}
+		if (options->utility == CCD_UTILITY_C99 && names[index].standard != PP_STD_C99) {
+			zc_error(diag, NULL, "-std=%s is not accepted by c99: only c99 and iso9899:1999 are", value);
+			return -1;
+		}
+		if (options->utility == CCD_UTILITY_C17 && names[index].standard != PP_STD_C17) {
+			zc_error(diag, NULL, "-std=%s is not accepted by c17: only c17, c18 and iso9899:2017 are", value);
 			return -1;
 		}
 		options->standard = names[index].standard;
