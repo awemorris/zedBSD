@@ -35,6 +35,7 @@ $(KEILAND_FORWARD_GOALS): keiland-forward
 
 else
 
+# Started in the repository root: the goals are run here, and a make without a goal builds.
 .DEFAULT_GOAL := build
 
 # The packages the build needs first, then the build, then the install offered
@@ -58,7 +59,7 @@ KEILAND_LINUX_CPPFLAGS := -D_GNU_SOURCE \
 	-DKEILAND_BINDIR='"$(KEILAND_PREFIX)/bin"' -DKEILAND_LIBEXECDIR='"$(KEILAND_PREFIX)/libexec"' \
 	-DKEILAND_DATADIR='"$(KEILAND_PREFIX)/share"' -DKEILAND_SYSCONFDIR='"$(KEILAND_PREFIX)/etc"' \
 	$(KEILAND_LINUX_EXTRA_CPPFLAGS) -I. -Iuserland/desktop/include -I$(KEILAND_LINUX_BUILD)/include
-# -Wno-format-truncation: gcc's guess that a display string may be cut short (the strings are cut on purpose; D24).
+# -Wno-format-truncation: gcc's guess that a display string may be cut short (the strings are cut on purpose).
 KEILAND_LINUX_CFLAGS := $(KEILAND_LINUX_OPT) -std=gnu17 -Wall -Wextra -Werror -Wno-format-truncation -fPIC
 KEILAND_LINUX_LDFLAGS := -Wl,-rpath,$(KEILAND_PREFIX)/lib -Wl,--enable-new-dtags \
 	-Wl,-rpath-link,$(KEILAND_LINUX_BUILD)/lib -L$(KEILAND_LINUX_BUILD)/lib
@@ -181,7 +182,7 @@ $(KEILAND_LINUX_BUILD)/bin/keiland-desktop: userland/desktop/wayland/keiland-des
 KEILAND_LINUX_ALL += $(KEILAND_LINUX_BUILD)/bin/keiland-desktop
 KEILAND_LINUX_INSTALL += bin/keiland-desktop
 
-# Bundled gradients are generated outside git (PNG, ws138-p002); the default picture is the generated Dawn (2026-10-08 user), the tree's Birch-Lake.png (U3's default) is in the catalogue.
+# Bundled gradients are generated outside git (PNG); the default picture is the generated Dawn; the tree's Birch-Lake.png is in the catalogue.
 KEILAND_LINUX_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Twilight
 KEILAND_LINUX_WALLPAPERS := $(addprefix $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_LINUX_WALLPAPER_NAMES)))
 $(KEILAND_LINUX_WALLPAPERS) &: userland/desktop/wallpapers/generate.py
@@ -189,24 +190,24 @@ $(KEILAND_LINUX_WALLPAPERS) &: userland/desktop/wallpapers/generate.py
 KEILAND_LINUX_WALLPAPER ?= $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/Dawn.png
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpaper.png,$(KEILAND_LINUX_WALLPAPER)))
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Birch-Lake.png,userland/desktop/wallpapers/Birch-Lake.png))
-# The compositor's own landscape is offered in the catalogue too (ws099-p019, 2026-10-05 user).
+# The compositor's own landscape is offered in the catalogue too.
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Lakeside.png,userland/desktop/wallpapers/Lakeside.png))
 KEILAND_LINUX_ALL += $(KEILAND_LINUX_WALLPAPERS)
 KEILAND_LINUX_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_LINUX_WALLPAPER_NAMES))))
 
 # The Japanese dictionary is in the tree (userland/desktop/ime/dict/SKK-JISYO.ja, one file of the supplement and
-# REmacs's dictionary since ws095-p017); the copyright holder's WS095 D1 relicensing places it under the project license.
+# REmacs's dictionary); the copyright holder's relicensing places it under the project license.
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/ime/ja/SKK-JISYO.ja,userland/desktop/ime/dict/SKK-JISYO.ja))
-# The catalogs of the desktop's translations (WS158): share/keiland/locale/LANGUAGE/DOMAIN.tr.
+# The catalogs of the desktop's translations: share/keiland/locale/LANGUAGE/DOMAIN.tr.
 $(foreach catalog,$(sort $(wildcard userland/desktop/locale/*/*.tr)),$(eval $(call KEILAND_LINUX_DATA,share/keiland/locale/$(patsubst userland/desktop/locale/%,%,$(catalog)),$(catalog))))
-# The SKK engine's dictionaries (WS154): REmacs's two, copied apart into userland/desktop/ime/skk-dict, under zlib.
+# The SKK engine's dictionaries: REmacs's two, copied apart into userland/desktop/ime/skk-dict, under zlib.
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/ime/skk/SKK-JISYO.X,userland/desktop/ime/skk-dict/SKK-JISYO.X))
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/ime/skk/SKK-JISYO.remacs,userland/desktop/ime/skk-dict/SKK-JISYO.remacs))
 
 .PHONY: all install clean
 all: $(KEILAND_LINUX_ALL)
 
-# Libraries an earlier Keiland installed that are part of another now: the widgets joined libkeiland (WS131 p012).
+# Libraries an earlier Keiland installed that are part of another now: the widgets joined libkeiland.
 # An install over an earlier one removes them, so that nothing loads a stale copy.
 KEILAND_LINUX_RETIRED := lib/libkeiui.so
 

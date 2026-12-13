@@ -6,8 +6,8 @@
  */
 
 /*
- * The machine's monitor on Linux (WS134 p011, plan/ws134/design.md section
- * 1.3): the counters /proc and /sys keep, as the System Monitor shows them.
+ * The machine's monitor on Linux: the counters /proc and /sys keep, as the
+ * System Monitor shows them.
  *
  *   the CPUs     /proc/stat's cpuN lines: user and nice are user, system,
  *                irq and softirq are system, idle and iowait are idle,

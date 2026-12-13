@@ -6,8 +6,7 @@
  */
 
 /*
- * The interface between the Keiland compositor and its operating system
- * (WS131, plan/ws131/design.md section 3).
+ * The interface between the Keiland compositor and its operating system.
  *
  * libkeiland-backend holds every piece of the desktop that differs between
  * zedBSD, Linux and FreeBSD.  This header is the one interface they share:
@@ -18,7 +17,7 @@
  * the compositor or of libkeiland, and an implementation reports to the
  * compositor only through the callbacks of struct kl_backend_host.
  *
- * The areas move here one at a time (plan/ws131/design.md section 7): the
+ * The areas move here one at a time: the
  * network first, then the sound, the power, the seat and the session, the
  * input devices, the display and the GPU buffers.  An area an operating
  * system does not offer answers ENOTSUP.
@@ -83,7 +82,7 @@ struct kl_backend_host {
 };
 
 /*
- * The system's events (ws132-p003), told through the host's last four
+ * The system's events, told through the host's last four
  * callbacks from kl_backend_poll_done: input_changed when an input device
  * came or went (the compositor scans the devices again), power_changed
  * when the AC adapter or a battery changed (kl_backend_power_get_state
@@ -129,7 +128,7 @@ struct kl_backend_threads {
  * manager (zedBSD's sessiond, --auth-fd), or -1 when the compositor is not
  * the login screen; session_descriptor is a session's descriptor to it
  * (--control-fd), or -1 when no session manager started the session.  The
- * session (ws131-p006) and the power (ws131-p005) speak on them; the
+ * session and the power speak on them; the
  * compositor makes them nonblocking and keeps them from its children.
  * seat_descriptor is the socket the session manager opens the input
  * devices on for the compositor (zedBSD's sessiond, --seat-fd): -1, or 0
@@ -204,7 +203,7 @@ int kl_backend_wakes(const struct kl_backend *backend);
 int kl_backend_input_events(const struct kl_backend *backend);
 
 /*
- * The network (ws035-p013).
+ * The network.
  *
  * The desktop's view of the network and its Wi-Fi switch, for the system
  * bar: whether the machine is connected and through what (a wired
@@ -260,7 +259,7 @@ struct kl_backend_network;
 #define KL_BACKEND_NETWORK_REQUEST_WIFI_ON	4U
 #define KL_BACKEND_NETWORK_REQUEST_WIFI_OFF	5U
 #define KL_BACKEND_NETWORK_REQUEST_PROFILES	6U	/* the user's saved networks changed */
-#define KL_BACKEND_NETWORK_REQUEST_WIRED	7U	/* a wired interface configured (ws089-p022) */
+#define KL_BACKEND_NETWORK_REQUEST_WIRED	7U	/* a wired interface configured */
 
 /*
  * The network as last reported: connected (an interface is up with an
@@ -336,7 +335,7 @@ unsigned kl_backend_network_get_request(const struct kl_backend_network *network
 
 /*
  * Asks the daemon for fresh scans while on is 1, and no longer when it is 0
- * (ws089-p021: the compositor counts the windows that show the networks
+ * (the compositor counts the windows that show the networks
  * around).  It is no request: it goes beside the one outstanding and never
  * makes one busy.  While it is on, the scan is read again every few
  * seconds and a new one comes as KL_BACKEND_NETWORK_CHANGED_SCAN; a radio
@@ -346,7 +345,7 @@ unsigned kl_backend_network_get_request(const struct kl_backend_network *network
 int kl_backend_network_set_scanning(struct kl_backend_network *network, unsigned on);
 
 /*
- * The network's details for Settings (ws089-p003): each
+ * The network's details for Settings: each
  * interface as the kernel reports it, the DNS servers, and the keys of the
  * Wi-Fi networks the user has saved.  These read the kernel and the files
  * directly and do not wait for the daemon.
@@ -377,8 +376,8 @@ int kl_backend_network_set_scanning(struct kl_backend_network *network, unsigned
  * One interface: its name, whether it is up and has its link, whether it
  * is the loopback, its IPv4 address and netmask (empty when it has none),
  * its hardware address and MTU, the bytes it has received and sent, its
- * link's speed in Mb/s (0 while not known, BUG-222), whether it is a
- * radio (Wi-Fi), as the system tells it (BUG-284: not by its name), its
+ * link's speed in Mb/s (0 while not known), whether it is a
+ * radio (Wi-Fi), as the system tells it (not by its name), its
  * IPv6 addresses as "ADDRESS/LENGTH" (the global ones kept before the
  * link-local ones when there are more than fit), and the router of its
  * IPv6 default route (empty when none or not known).
@@ -409,13 +408,13 @@ struct kl_backend_network_link {
  */
 size_t kl_backend_network_get_links(struct kl_backend_network_link *links, size_t capacity);
 
-/* How a wired interface is configured (ws089-p022): not known, DHCP, a static IPv4 address. */
+/* How a wired interface is configured: not known, DHCP, a static IPv4 address. */
 #define KL_BACKEND_WIRED_UNKNOWN	0U
 #define KL_BACKEND_WIRED_DHCP		1U
 #define KL_BACKEND_WIRED_STATIC		2U
 
 /*
- * A wired interface's configuration asked for (ws089-p022): its name, the
+ * A wired interface's configuration asked for: its name, the
  * mode, the address, netmask and router of a static one (the router may be
  * empty), and up to two DNS servers (empty: the servers DHCP gives).
  */
@@ -460,7 +459,7 @@ size_t kl_backend_network_get_saved(char (*ssids)[KL_BACKEND_NETWORK_SSID_MAX], 
 
 
 /*
- * The sound output's volume (ws100-p003, ws131-p004).
+ * The sound output's volume.
  *
  * The device volume the system's sound service applies to everything it
  * plays, 0 to 100 per channel, and whether it is muted, for the system
@@ -596,7 +595,7 @@ int kl_backend_audio_set_format(struct kl_backend_audio *audio,
 int kl_backend_audio_available(void);
 
 /*
- * The sound's playback streams (WS191, plan/ws191/design.md).
+ * The sound's playback streams.
  *
  * A stream is a ring of frames in shared memory that the backend makes and
  * reads, and that the compositor hands to a client to write into: audiod's
@@ -756,7 +755,7 @@ void kl_backend_audio_stream_reap(void);
 void kl_backend_audio_stream_reap_all(void);
 
 /*
- * The removable media (ws132-p004): the volumes zedBSD's volumed lists (a
+ * The removable media: the volumes zedBSD's volumed lists (a
  * USB stick's FAT or UFS filesystem), mounted only when the user asks.
  * Like the sound, nothing here waits: kl_backend_volumes_update reads what
  * has arrived and connects again when the service went (at most every two
@@ -828,14 +827,14 @@ int kl_backend_volumes_eject(struct kl_backend_volumes *volumes, const char *id,
 int kl_backend_volumes_take_result(struct kl_backend_volumes *volumes, uint32_t *request, int *error, char *user, size_t size);
 
 /*
- * Bluetooth (ws143-p006, plan/ws143/phase006/phase.md section 2): the
+ * Bluetooth: the
  * controller's state and the user's switch, the devices (paired, seen by
  * a scan, connected), and the requests of the desktop (power, pair,
  * forget, connect, disconnect), whose answers come later as results.  A
  * pairing's questions (compare a number, agree, type a number shown on the
  * device) come as questions the compositor asks the user and answers.
  * zedBSD's is bluetoothd's socket, Linux's BlueZ's org.bluez on the
- * system bus (ws143-p007); on FreeBSD the state is unreachable (D7).
+ * system bus; on FreeBSD the state is unreachable.
  *
  * Nothing here waits: kl_backend_bluetooth_update reads what has arrived,
  * and reads the state again every two seconds while someone watches
@@ -886,7 +885,7 @@ struct kl_backend_bluetooth;
 #define KL_BACKEND_BT_FORGET		4U
 #define KL_BACKEND_BT_CONNECT		5U
 #define KL_BACKEND_BT_DISCONNECT	6U
-#define KL_BACKEND_BT_PAIR_PHONE	7U	/* pair a phone as this user's phone (bluetoothd's PAIR ... phone=1, ws197-p004c) */
+#define KL_BACKEND_BT_PAIR_PHONE	7U	/* pair a phone as this user's phone (bluetoothd's PAIR ... phone=1) */
 
 /* A pairing's questions. */
 #define KL_BACKEND_BT_ASK_CONFIRM	1U	/* the same number on both sides? (yes or no) */
@@ -1005,7 +1004,7 @@ int kl_backend_bluetooth_answer(struct kl_backend_bluetooth *bluetooth, uint32_t
 int kl_backend_bluetooth_cancel(struct kl_backend_bluetooth *bluetooth);
 
 /*
- * The phone (ws197-p004a, plan/ws197/phase004/phase.md section 5.3): the
+ * The phone: the
  * user's paired phone's messages as bluetoothd relays them (MAP), the
  * phone link's state, and the requests of the desktop: a page of the
  * synchronisation, a message marked read on the phone, a text sent, the
@@ -1026,11 +1025,11 @@ struct kl_backend_phone;
 #define KL_BACKEND_PHONE_CHANGED_RESULT		4U	/* a request's result came */
 #define KL_BACKEND_PHONE_CHANGED_SENT		8U	/* a sent message's state came on the events */
 #define KL_BACKEND_PHONE_CHANGED_DROPPED	16U	/* bluetoothd or this dropped an event (synchronise again) */
-#define KL_BACKEND_PHONE_CHANGED_CALL		32U	/* a call's state came (ws197-p006) */
-#define KL_BACKEND_PHONE_CHANGED_HF		64U	/* the hands-free unit's state came (ws197-p006) */
+#define KL_BACKEND_PHONE_CHANGED_CALL		32U	/* a call's state came */
+#define KL_BACKEND_PHONE_CHANGED_HF		64U	/* the hands-free unit's state came */
 
 /*
- * The calls (ws197-p006, HFP): a call's state (keiland.h's KL_PHONE_CALL_*
+ * The calls (HFP): a call's state (keiland.h's KL_PHONE_CALL_*
  * have the same values), the hands-free unit's state, and what the owner
  * asks of a call (keiland.h's KL_PHONE_ASK_*).
  */
@@ -1069,7 +1068,7 @@ struct kl_backend_phone;
 #define KL_BACKEND_PHONE_PROFILE_CONTACTS	2U
 #define KL_BACKEND_PHONE_PROFILE_CALLS		4U
 
-/* What a page asks for: the messages (MAP), the phone's contacts and its calls' history (PBAP, ws197-p005). */
+/* What a page asks for: the messages (MAP), the phone's contacts and its calls' history (PBAP). */
 #define KL_BACKEND_PHONE_WHAT_MESSAGES		0U
 #define KL_BACKEND_PHONE_WHAT_CONTACTS		1U
 #define KL_BACKEND_PHONE_WHAT_CALLS		2U
@@ -1114,9 +1113,9 @@ struct kl_backend_phone;
  * (KL_BACKEND_PHONE_MESSAGES_*), whether a text can be sent, whether new
  * messages are told, whether the owner is at the seat, the phone's switch
  * and its profiles (KL_BACKEND_PHONE_PROFILE_*), the phone's address, and
- * why the link or the messages stopped (a word of section 3.5, or empty).
+ * why the link or the messages stopped (a word of bluetoothd's protocol, or empty).
  *
- * ws197-p005: the contacts' state (PBAP, the values of the messages'),
+ * The contacts' state (PBAP, the values of the messages'),
  * why they stopped (a word, or empty), and whether have_record is known:
  * record_known is 0 while bluetoothd does not answer and from the moment
  * it answers again until SHOW or the events have said whether there is a
@@ -1152,7 +1151,7 @@ struct kl_backend_phone_state {
  * cut, and its text (UTF-8 ended by a NUL, in the backend's buffer until
  * the next take).
  *
- * A contact (ws197-p005): its key, how many numbers it has (folder), its
+ * A contact: its key, how many numbers it has (folder), its
  * first number (peer), its name, and its reduced vCard 3.0 as the text.
  * A call: its key, its kind (folder, KL_BACKEND_PHONE_CALL_*), out for a
  * call dialed (direction), its time and where that came from (phone,
@@ -1182,10 +1181,10 @@ struct kl_backend_phone_item {
 };
 
 /*
- * A request's result: its id, its errno value (section 3.5), and for a
+ * A request's result: its id, its errno value, and for a
  * page where the next starts, whether more follow, how many items came,
  * how many were skipped and capped's bits (1 a limit stopped it; for the
- * contacts, ws197-p005: 2 the phone's count changed while it was read, 4
+ * contacts: 2 the phone's count changed while it was read, 4
  * a card did not end, so the count is not to be trusted); for a text
  * sent, bluetoothd's number for its later states.
  */
@@ -1229,7 +1228,7 @@ int kl_backend_phone_read(struct kl_backend_phone *phone, const char *handle, ui
 int kl_backend_phone_send(struct kl_backend_phone *phone, const char *to, const uint8_t *text, size_t length, uint32_t *id);
 
 /*
- * Sends an MMS (ws197-p010): its MIME body, the whole of a regular file the
+ * Sends an MMS: its MIME body, the whole of a regular file the
  * caller keeps open (1 to KL_BACKEND_PHONE_MIME_MAX bytes, read from its
  * start), to a number, answered and followed as kl_backend_phone_send.
  * Returns as kl_backend_phone_page, and EMSGSIZE for a body too long.
@@ -1252,7 +1251,7 @@ int kl_backend_phone_take_sent(struct kl_backend_phone *phone, uint32_t *sent_re
 void kl_backend_phone_refresh(struct kl_backend_phone *phone);
 
 /*
- * One change of a call (ws197-p006): the phone's index of it, its state
+ * One change of a call: the phone's index of it, its state
  * (KL_BACKEND_PHONE_CALL_*, ENDED once when it ends), whether it was
  * dialed here or there, the number and the name the phone gave (UTF-8,
  * possibly empty).
@@ -1266,7 +1265,7 @@ struct kl_backend_phone_call {
 };
 
 /*
- * The hands-free unit's state (ws197-p006): KL_BACKEND_PHONE_HF_*, the
+ * The hands-free unit's state: KL_BACKEND_PHONE_HF_*, the
  * phone's network service (0 or 1), signal (0 to 5), battery (0 to 5),
  * roaming (0 or 1), the speaker's volume (0 to 15, -1 not told), whether
  * voice recognition is on, and whether calls can be held.
@@ -1297,7 +1296,7 @@ int kl_backend_phone_take_call(struct kl_backend_phone *phone, struct kl_backend
 void kl_backend_phone_get_hf(const struct kl_backend_phone *phone, struct kl_backend_phone_hf *hf);
 
 /*
- * The printers (ws145-p003, plan/ws145/design.md section 4): the user's
+ * The printers: the user's
  * printers, kept in a file of the user's (~/.config/keiland/printers.conf),
  * and the jobs sent to them.  The jobs go to the user's printer daemon,
  * keiland-printd, which this starts when there is something to do (with a
@@ -1439,7 +1438,7 @@ int kl_backend_print_cancel(struct kl_backend_print *print, uint32_t job, uint32
 
 /*
  * Ask for a printer's name and its IPP path or LPD queue to be changed
- * ("" keeps each, ws177-p025); *request numbers the answer.  Returns 0
+ * ("" keeps each); *request numbers the answer.  Returns 0
  * when asked, or EINVAL (a path with a space or too long, a name too long).
  */
 int kl_backend_print_edit(struct kl_backend_print *print, uint32_t printer, const char *name, const char *path, uint32_t *request);
@@ -1452,7 +1451,7 @@ int kl_backend_print_edit(struct kl_backend_print *print, uint32_t printer, cons
 int kl_backend_print_take_result(struct kl_backend_print *print, uint32_t *request, int *error, unsigned *saved);
 
 /*
- * The machine's monitor (WS134 p008, plan/ws134/design.md section 1.3): what
+ * The machine's monitor: what
  * the System Monitor shows, as counters that only grow (the CPUs' ticks,
  * the links' and the disks' bytes, the GPUs' busy time) and present values
  * (the memory), for the compositor to sample on a thread of its own and
@@ -1628,8 +1627,7 @@ int kl_backend_monitor_sample(struct kl_backend_monitor *monitor, struct kl_back
 void kl_backend_monitor_close(struct kl_backend_monitor *monitor);
 
 /*
- * The computer as Settings shows it (ws188-p002, plan/ws188/phase001/
- * phase.md section D4): the system's names, the file systems' sizes and
+ * The computer as Settings shows it: the system's names, the file systems' sizes and
  * the people's accounts, read when a client asks (kl_system_machine_v1).
  *
  * Like the monitor, nothing here touches struct kl_backend or calls the
@@ -1699,7 +1697,7 @@ struct kl_backend_user {
 };
 
 /*
- * One mounted file system a user may keep files on (ws188-p004): where it
+ * One mounted file system a user may keep files on: where it
  * is mounted and its file system's type.
  */
 struct kl_backend_mount {
@@ -1731,7 +1729,7 @@ size_t kl_backend_filesystems_read(struct kl_backend_filesystem *list, size_t ca
 size_t kl_backend_users_read(struct kl_backend_user *list, size_t capacity, unsigned *skipped);
 
 /*
- * Reads the mounted file systems (ws188-p004): every mount with files in
+ * Reads the mounted file systems: every mount with files in
  * it, tmpfs and overlays included (zedBSD's root is an overlay; a user's
  * own tmpfs keeps a Trash); only the pseudo file systems without files of
  * their own (the kernel's and the devices' views, control files) are left
@@ -1746,34 +1744,33 @@ size_t kl_backend_users_read(struct kl_backend_user *list, size_t capacity, unsi
 int kl_backend_mounts_read(struct kl_backend_mount *list, size_t capacity, size_t *count, unsigned *skipped);
 
 /*
- * The peer of a client's connection (WS135, plan/ws135/design.md section
- * 4.2): which user runs the process at the other end of a connected local
- * socket, so that the compositor shows its system extension only to its
- * own user.  Returns 0, or an errno value (the caller then treats the
- * peer as another user).
+ * The peer of a client's connection: which user runs the process at the
+ * other end of a connected local socket, so that the compositor shows its
+ * system extension only to its own user.  Returns 0, or an errno value (the
+ * caller then treats the peer as another user).
  */
 int kl_backend_peer_uid(int descriptor, uid_t *uid);
 
 /*
- * The process at the other end of a client's connection (WS191): the one
+ * The process at the other end of a client's connection: the one
  * the kernel recorded when the connection was made, so that the compositor
  * counts a process's sound streams.  Returns 0, or an errno value.
  */
 int kl_backend_peer_pid(int descriptor, pid_t *pid);
 
 /*
- * The power (ws131-p005).
+ * The power.
  *
  * The machine's power source and the actions a user may take on the
  * machine: power it off, restart it, suspend it.  An action is asked of
  * the system's session manager (zedBSD's sessiond from the login screen or
- * a session, ws131-p027; logind on Linux) and the machine then ends or
+ * a session; logind on Linux) and the machine then ends or
  * sleeps.  On zedBSD sessiond's answer comes as
  * session_answer(KL_BACKEND_SESSION_POWER) (EACCES when it refused: the
  * session's user is neither root nor in wheel); on
  * Linux logind answers the call itself and the action's return value is
  * the answer.  One action is asked at a time.  The power source is read on
- * zedBSD (ws132-p003, the kernel's KERN_SYSTEM_GET_POWER); elsewhere the
+ * zedBSD (the kernel's KERN_SYSTEM_GET_POWER); elsewhere the
  * state says unknown.  The state may be read from any thread.
  */
 
@@ -1793,8 +1790,8 @@ int kl_backend_peer_pid(int descriptor, pid_t *pid);
  * percent (-1 when unknown), whether it charges, and the
  * KL_BACKEND_POWER_ACTION_BIT of each action a user may take now (0 when
  * none: without a session manager, or a zedBSD session of a user neither
- * root nor in wheel, ws131-p027); the lid (1 open, 0 closed, -1 unknown)
- * and whether the machine can sleep to idle (ws052-p011, zedBSD's
+ * root nor in wheel); the lid (1 open, 0 closed, -1 unknown)
+ * and whether the machine can sleep to idle (zedBSD's
  * KERN_SYSTEM_POWER_FLAG_CAN_SLEEP; 0 elsewhere).
  */
 struct kl_backend_power_state {
@@ -1808,8 +1805,7 @@ struct kl_backend_power_state {
 
 /*
  * What a sleep (kl_backend_power_action(KL_BACKEND_POWER_SUSPEND)) came to,
- * as zedBSD's sessiond answered it (ws052-p011,
- * plan/ws052/phase007/phase.md section 1.1): the kind, the error the
+ * as zedBSD's sessiond answered it: the kind, the error the
  * session_answer carried (0 slept; EOPNOTSUPP unsupported; the device's
  * error; EBUSY networkd or busy; ECANCELED; EIO), the wake's name as the
  * kernel's events say it ("lid", "power-button", "keyboard", "usb", "ac",
@@ -1872,7 +1868,7 @@ int kl_backend_power_outcome(const struct kl_backend *backend, struct kl_backend
 
 /*
  * Asks sessiond to stop the sleep asked for before the kernel is asked
- * (ws052-p011: a lid opened while the sleep waits for networkd); it is
+ * (a lid opened while the sleep waits for networkd); it is
  * never answered, the sleep's own answer still comes.  Returns 0, EALREADY
  * when no sleep is asked for, ENOTSUP where there is no sessiond, or the
  * error of sending.
@@ -1881,7 +1877,7 @@ int kl_backend_power_cancel_sleep(struct kl_backend *backend);
 
 
 /*
- * The backlight (ws113-p013): the brightness of the machine's built-in
+ * The backlight: the brightness of the machine's built-in
  * panel, in percent (0 is the panel's lowest light, not off).  zedBSD
  * reads and sets /dev/backlight/backlight0 (the GPU driver's panel, the
  * device FreeBSD's backlight(9) also has); Linux and FreeBSD answer ENOTSUP
@@ -1918,7 +1914,7 @@ int kl_backend_backlight_set(struct kl_backend_backlight *backlight, unsigned pe
 void kl_backend_backlight_close(struct kl_backend_backlight *backlight);
 
 /*
- * The account (ws160-p002): the password of the user the compositor runs
+ * The account: the password of the user the compositor runs
  * as.  zedBSD changes it with passwd (its batch mode, the passwords on a
  * pipe), which checks the current password and the system's rules and
  * writes the shadow file; Linux and FreeBSD answer ENOTSUP until the
@@ -1931,7 +1927,7 @@ void kl_backend_backlight_close(struct kl_backend_backlight *backlight);
 int kl_backend_account_set_password(const char *current, const char *fresh);
 
 /*
- * The administration of the people's accounts (ws089-p026;
+ * The administration of the people's accounts (see
  * docs/architecture/security.md): zedBSD runs account-admin with the
  * caller's password and the operation's lines (kl-system-protocol.h,
  * administer) on its standard input and reads its answer; Linux and
@@ -1948,11 +1944,11 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 
 
 /*
- * The session (ws131-p006): the session manager that started the
+ * The session: the session manager that started the
  * compositor, and the hand-over of the display between the login screen
  * and a session.
  *
- * On zedBSD that is sessiond (plan/ws035/login-manager-design.md): the
+ * On zedBSD that is sessiond: the
  * login screen asks it to log a user in on its descriptor, a session asks
  * it to log out or to unlock its lock screen on its own descriptor, and
  * both say when they first take the display and when they have given it
@@ -1975,20 +1971,20 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_SESSION_AUTH		1U	/* the login screen's log in */
 #define KL_BACKEND_SESSION_UNLOCK	2U	/* a session's lock screen */
 #define KL_BACKEND_SESSION_POWER	3U	/* kl_backend_power_action */
-#define KL_BACKEND_SESSION_SERVICE	4U	/* kl_backend_sharing_request (ws089-p025) */
-#define KL_BACKEND_SESSION_STYLES	5U	/* kl_backend_session_styles (ws172-p002) */
-#define KL_BACKEND_SESSION_ENROLL	6U	/* kl_backend_session_set_pin (ws172-p002) */
-#define KL_BACKEND_SESSION_ENROLLED	7U	/* kl_backend_session_enrolled (ws172-p002) */
-#define KL_BACKEND_SESSION_TOUCH	8U	/* not an answer: a security key waits to be touched (ws172-p003) */
-#define KL_BACKEND_SESSION_KEYINFO	9U	/* kl_backend_session_key_info (ws199-p001) */
-#define KL_BACKEND_SESSION_KEYOP	10U	/* kl_backend_session_key_pin, kl_backend_session_key_reset (ws199-p001) */
-#define KL_BACKEND_SESSION_REPLUG	11U	/* not an answer: the key is to be plugged in again (ws199-p001) */
-#define KL_BACKEND_SESSION_KEYOWNER	12U	/* kl_backend_session_key_owner (ws199-p001) */
+#define KL_BACKEND_SESSION_SERVICE	4U	/* kl_backend_sharing_request */
+#define KL_BACKEND_SESSION_STYLES	5U	/* kl_backend_session_styles */
+#define KL_BACKEND_SESSION_ENROLL	6U	/* kl_backend_session_set_pin */
+#define KL_BACKEND_SESSION_ENROLLED	7U	/* kl_backend_session_enrolled */
+#define KL_BACKEND_SESSION_TOUCH	8U	/* not an answer: a security key waits to be touched */
+#define KL_BACKEND_SESSION_KEYINFO	9U	/* kl_backend_session_key_info */
+#define KL_BACKEND_SESSION_KEYOP	10U	/* kl_backend_session_key_pin, kl_backend_session_key_reset */
+#define KL_BACKEND_SESSION_REPLUG	11U	/* not an answer: the key is to be plugged in again */
+#define KL_BACKEND_SESSION_KEYOWNER	12U	/* kl_backend_session_key_owner */
 #define KL_BACKEND_SESSION_RDP_SERVICE	13U	/* rdpd service status/on/off */
 #define KL_BACKEND_SESSION_RDP_USER	14U	/* rdp user registration status/add */
 
 /*
- * The ways to log in or unlock (ws172-p002, docs/architecture/security.md
+ * The ways to log in or unlock (docs/architecture/security.md
  * "Login authentication"): the password, the PIN, a security key.
  */
 #define KL_BACKEND_STYLE_PASSWORD	0x1U
@@ -1999,7 +1995,7 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_SESSION_REASON	24U
 
 /*
- * A registered security key as ENROLLED lists it (ws172-p003): its
+ * A registered security key as ENROLLED lists it: its
  * reference (16 hexadecimal digits, what kl_backend_session_remove_key
  * takes) and its label, and the most an account has.
  */
@@ -2090,12 +2086,12 @@ int kl_backend_session_enrolled(struct kl_backend *backend);
 void kl_backend_session_enrolled_get(const struct kl_backend *backend, unsigned *pin, unsigned *keys);
 
 /*
- * The session user's key options as the last ENROLLED told them
- * (ws199-p001): whether the key's PIN is asked to sign in, and whether its
- * touch is asked to unlock (1 and 1 until told).  kl_backend_session_
- * set_options sets them, checked by the user's password (SETOPTIONS, a
- * session); the answer is session_answer(KL_BACKEND_SESSION_ENROLL, error)
- * as kl_backend_session_set_pin's.  Returns as
+ * The session user's key options as the last ENROLLED told them: whether
+ * the key's PIN is asked to sign in, and whether its touch is asked to
+ * unlock (1 and 1 until told).  kl_backend_session_set_options sets them,
+ * checked by the user's password (SETOPTIONS, a session); the answer is
+ * session_answer(KL_BACKEND_SESSION_ENROLL, error) as
+ * kl_backend_session_set_pin's.  Returns as
  * kl_backend_session_authenticate.
  */
 void kl_backend_session_options_get(const struct kl_backend *backend, unsigned *key_pin, unsigned *key_touch);
@@ -2103,7 +2099,7 @@ int kl_backend_session_set_options(struct kl_backend *backend, const char *passw
 
 /*
  * The methods the login and locked screens take for the session user, as
- * the last ENROLLED told them (WS200): KL_BACKEND_METHOD_* bits, every
+ * the last ENROLLED told them: KL_BACKEND_METHOD_* bits, every
  * method until told.  kl_backend_session_set_methods sets them, checked by
  * the user's password (SETMETHODS, a session), answered as
  * kl_backend_session_set_options.  Returns as
@@ -2117,7 +2113,7 @@ unsigned kl_backend_session_methods_get(const struct kl_backend *backend);
 int kl_backend_session_set_methods(struct kl_backend *backend, const char *password, unsigned methods);
 
 /*
- * Gives the security keys of the last ENROLLED answer (ws172-p003): at
+ * Gives the security keys of the last ENROLLED answer: at
  * most capacity of them in keys; returns how many there are.
  */
 size_t kl_backend_session_keys_get(const struct kl_backend *backend, struct kl_backend_key *keys, size_t capacity);
@@ -2139,7 +2135,7 @@ int kl_backend_session_add_key(struct kl_backend *backend, const char *password,
 int kl_backend_session_remove_key(struct kl_backend *backend, const char *password, const char *ref);
 
 /*
- * What the security keys there are (ws199-p001 section 4.1): how many,
+ * What the security keys there are: how many,
  * and for one key its name, whether it has a PIN, its PIN's retries and
  * its PIN's fewest characters.
  */
@@ -2184,7 +2180,7 @@ int kl_backend_session_key_reset(struct kl_backend *backend, const char *passwor
 unsigned kl_backend_session_key_removed(const struct kl_backend *backend);
 
 /*
- * Whose the security key there is (KEYOWNER, ws199-p001 section 4.2):
+ * Whose the security key there is (KEYOWNER):
  * found 1 with the owner's account name, whether the key's PIN is asked
  * to sign in, whether its touch is asked to unlock, and whether the key
  * is a card held to a reader; found 0 with the manager's reason (none: no
@@ -2334,7 +2330,7 @@ int kl_backend_session_admin_forget(struct kl_backend *backend, uint64_t client)
 
 
 /*
- * The seat (ws131-p006): who may use the display and the input devices.
+ * The seat: who may use the display and the input devices.
  *
  * Linux takes them through logind (the session's TakeDevice) or directly as
  * root, FreeBSD through seatd (libseat); zedBSD's compositor uses its own
@@ -2370,7 +2366,7 @@ int kl_backend_session_admin_forget(struct kl_backend *backend, uint64_t client)
  * might still read it could be another file's by then.
  * A failed authority calls session_stop(KL_BACKEND_SESSION_LOST).
  *
- * The input devices' scan (keiland-backend-evdev.h, ws131-p007) asks
+ * The input devices' scan (keiland-backend-evdev.h) asks
  * input_known(path) (1 when the compositor already reads the device) and
  * offers each new device with input_found(descriptor, path, caps), which
  * returns 1 when the compositor keeps it (it then owns the descriptor
@@ -2441,7 +2437,7 @@ void kl_backend_seat_device_let_go(struct kl_backend *backend, int descriptor);
 void kl_backend_seat_paused_done(struct kl_backend *backend);
 
 /*
- * Sharing (ws089-p025): the Remote Login (sshd) the Sharing page turns on
+ * Sharing: the Remote Login (sshd) the Sharing page turns on
  * and off.  On zedBSD the session's manager does it (sessiond's SERVICE,
  * root or a member of wheel), on the session's descriptor like the lock
  * screen's requests; its answer comes as
@@ -2534,7 +2530,7 @@ size_t kl_backend_media_poll(const struct kl_backend_media *media, struct pollfd
 int kl_backend_media_take(struct kl_backend_media *media, uint32_t *id, int *error, int *descriptor);
 
 /*
- * The applications' notifications of the desktop's bus (ws156-p006).
+ * The applications' notifications of the desktop's bus.
  *
  * On Linux the backend serves org.freedesktop.Notifications (the Desktop
  * Notifications Specification 1.2) on the user's session bus, so the

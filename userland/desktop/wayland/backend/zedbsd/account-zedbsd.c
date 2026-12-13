@@ -6,9 +6,9 @@
  */
 
 /*
- * The account on zedBSD (ws160-p002): the user's password changed by
- * passwd's batch mode (userland/base/passwd, ws160-p001); and the
- * administration of the people's accounts (ws089-p026) by account-admin
+ * The account on zedBSD: the user's password changed by
+ * passwd's batch mode (userland/base/passwd); and the
+ * administration of the people's accounts by account-admin
  * (userland/base/account-admin), which reads the caller's password and the
  * operation's lines on its standard input and answers one line ("ok" or
  * "error WORD") on its standard output, run the same way.
@@ -23,7 +23,7 @@
  * passwd ends before it read them, is held for this thread and taken back
  * before the thread goes on.
  *
- * The people's accounts as Settings lists them (ws188-p002) are read by
+ * The people's accounts as Settings lists them are read by
  * the shared machine/users.c with zedBSD's group of administrators.
  */
 
@@ -347,7 +347,7 @@ kl_backend_account_administer(
 }
 
 /*
- * Reads the people's accounts (ws188-p002): zedBSD's administrators are
+ * Reads the people's accounts: zedBSD's administrators are
  * wheel's members (account-admin's rule, docs/architecture/security.md).
  */
 size_t

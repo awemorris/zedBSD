@@ -140,7 +140,7 @@ kl_backend_network_get_links(
 		links[index].received_bytes = link_counter(links[index].name, "rx_bytes");
 		links[index].sent_bytes = link_counter(links[index].name, "tx_bytes");
 
-		/* A radio, as the kernel's interface tree tells it (BUG-284). */
+		/* A radio, as the kernel's interface tree tells it. */
 		wireless = kwpa_wireless(links[index].name);
 		if (wireless)
 			links[index].wireless = 1U;

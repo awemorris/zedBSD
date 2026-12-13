@@ -6,13 +6,13 @@
  */
 
 /*
- * The backend object every operating system shares (WS131 p003).
+ * The backend object every operating system shares.
  *
  * It keeps the compositor's callbacks and options for the areas that
  * report through them (struct kl_backend is in backend-private.h, which the
  * operating systems' areas share).  The network and the sound are read by
  * the compositor's own updates, and the session's manager by the tick, as
- * the compositor read it before; the poll is the seat's (ws131-p006).
+ * the compositor read it before; the poll is the seat's.
  */
 
 #include "userland/desktop/wayland/backend/backend-private.h"
@@ -67,7 +67,7 @@ kl_backend_open(
 	backend_threads = options->threads;
 	backend_threads_set = 1U;
 
-	/* The system's events, when the system has them (ws132-p003). */
+	/* The system's events, when the system has them. */
 	opened->events_descriptor = -1;
 	kl_backend_events_open(opened);
 
@@ -87,7 +87,7 @@ kl_backend_close(
 	if (backend == NULL)
 		return;
 
-	/* The bus's notifications (ws156-p006), the system's events, then the backend. */
+	/* The bus's notifications, the system's events, then the backend. */
 	kl_backend_notify_close(backend);
 	kl_backend_events_close(backend);
 	free(backend);
@@ -131,7 +131,7 @@ kl_backend_poll_count(
 	if (backend == NULL)
 		return 0;
 
-	/* The seat's service (ws131-p006), the system's events (ws132-p003), then the bus's notifications (ws156-p006). */
+	/* The seat's service, the system's events, then the bus's notifications. */
 	count = kl_backend_seat_poll_count(backend);
 	count += kl_backend_events_poll_count(backend);
 	count += kl_backend_notify_poll_count(backend);
@@ -153,7 +153,7 @@ kl_backend_poll_fill(
 	if (backend == NULL)
 		return;
 
-	/* The seat's service (ws131-p006), the system's events after it (ws132-p003), then the bus's notifications (ws156-p006). */
+	/* The seat's service, the system's events after it, then the bus's notifications. */
 	seat = kl_backend_seat_poll_count(backend);
 	events = kl_backend_events_poll_count(backend);
 	kl_backend_seat_poll_fill(backend, descriptors);
@@ -177,8 +177,8 @@ kl_backend_poll_done(
 		return;
 
 	/*
-	 * The seat's pauses and resumes (ws131-p006), the system's events after
-	 * them (ws132-p003), then the bus's notifications (ws156-p006).  The
+	 * The seat's pauses and resumes, the system's events after
+	 * them, then the bus's notifications.  The
 	 * counts are taken before any is handled: a handler may close its
 	 * descriptor, and the places filled stay where they were.
 	 */
@@ -201,7 +201,7 @@ kl_backend_tick(
 	if (backend == NULL)
 		return;
 
-	/* The session manager's lines and the Log Out's deadline (ws131-p006). */
+	/* The session manager's lines and the Log Out's deadline. */
 	kl_backend_session_tick(backend, now_ms);
 }
 

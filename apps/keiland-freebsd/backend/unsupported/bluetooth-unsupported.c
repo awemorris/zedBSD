@@ -6,8 +6,8 @@
  */
 
 /*
- * Bluetooth where Keiland does not support it (FreeBSD, WS143 design D7;
- * Linux has BlueZ's backend since ws143-p007): the state is unreachable,
+ * Bluetooth where Keiland does not support it (FreeBSD;
+ * Linux has BlueZ's backend): the state is unreachable,
  * which Settings shows as not supported, there is no device, and every
  * request is refused with ENOTSUP.
  */

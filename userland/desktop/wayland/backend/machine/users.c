@@ -6,8 +6,7 @@
  */
 
 /*
- * The people's accounts as Settings' Users shows them (ws188-p002, moved
- * from Settings' page-users.c of ws089-p026): the accounts with a user ID
+ * The people's accounts as Settings' Users shows them: the accounts with a user ID
  * from 1000 (not nobody's) and a shell to log in with, each with its full
  * name and whether it is an administrator or may control Wi-Fi, and the
  * account of the compositor's own user (the client's, since the

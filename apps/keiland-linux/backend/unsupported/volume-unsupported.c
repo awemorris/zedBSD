@@ -6,8 +6,8 @@
  */
 
 /*
- * The removable media where the backend does not offer them yet
- * (ws132-p004): Linux and FreeBSD.  The list is always empty, and a mount
+ * The removable media where the backend does not offer them yet: Linux and
+ * FreeBSD.  The list is always empty, and a mount
  * or an eject answers ENOTSUP.
  */
 

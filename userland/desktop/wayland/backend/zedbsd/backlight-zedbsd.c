@@ -6,7 +6,7 @@
  */
 
 /*
- * The backlight on zedBSD (ws113-p013): the built-in panel's light is
+ * The backlight on zedBSD: the built-in panel's light is
  * /dev/backlight/backlight0, which the GPU driver registers while it lights
  * the panel, with the requests of FreeBSD's backlight(9)
  * (uapi/backlight.h).  sessiond gives the device to the seat's user, so the

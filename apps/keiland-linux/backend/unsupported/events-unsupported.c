@@ -6,10 +6,10 @@
  */
 
 /*
- * The system's events where the backend does not offer them (ws132-p003):
- * Linux and FreeBSD until the beta (2026-10-05 user: "libkeiland-backendの
- * Linux、FreeBSDの実装は、ベータ1までにはやらなくていいです").  Nothing is
- * heard, and the compositor finds input devices by its own scans.
+ * The system's events where the backend does not offer them: Linux and
+ * FreeBSD until the beta, which does not need the backends of
+ * libkeiland-backend for them.  Nothing is heard, and the compositor finds
+ * input devices by its own scans.
  */
 
 #include "userland/desktop/wayland/backend/backend-private.h"

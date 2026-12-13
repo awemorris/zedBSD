@@ -6,9 +6,8 @@
  */
 
 /*
- * The bus's notifications where the backend does not serve them
- * (ws156-p006): zedBSD has no D-Bus, and FreeBSD's backend does not serve
- * its session bus yet (plan/ws156/phase001/phase.md section 11.1).
+ * The bus's notifications where the backend does not serve them: zedBSD has
+ * no D-Bus, and FreeBSD's backend does not serve its session bus yet.
  * Keiland's programs post through the compositor's own protocol there.
  */
 
