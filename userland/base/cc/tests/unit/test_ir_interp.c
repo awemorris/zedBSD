@@ -1932,6 +1932,27 @@ check_helper(
 }
 
 /*
+ * Checks that a runtime function with a binary32 result gives a value that is
+ * already rounded to binary32: the result is widened by an instruction and
+ * the bits of the binary64 value are compared.
+ */
+static void
+check_helper_rounded(
+	const struct width_case *c,
+	const char *name,
+	const char *left_type,
+	const char *left_bits,
+	const char *expected_bits)
+{
+	char text[TEXT_SIZE];
+	char label[160];
+
+	sprintf(text, "declare func $%s\nfunc $main global () -> i32 {\n  slot s0 size 16 align 16 taken\nb0:\n  v3 = const.%s %s\n  v1 = call.f32 $%s(%s v3)\n  v5 = fpext.f64.f32 v1\n  v90 = slotaddr s0\n  store.f64 [v90+0], v5 align 8\n  v91 = load.i64 [v90+0] align 8\n  v92 = icmp.eq.i64 v91, %s\n  ret v92\n}\n", name, left_type, left_bits, name, left_type, expected_bits);
+	sprintf(label, "%s(%s) widened expected %s", name, left_bits, expected_bits);
+	expect_exit_on(c, label, text, 1);
+}
+
+/*
  * Checks that a call of a runtime function on a target traps with the reason.
  */
 static void
@@ -2067,6 +2088,9 @@ test_runtime_helpers(void)
 		check_helper_trap(c, "__divdi3", "i32", "i32", "6", "i32", "3", "bad call of runtime function");
 		check_helper_trap(c, "__ashldi3", "i64", "i64", "1", "i64", "1", "bad call of runtime function");
 		check_helper_trap(c, "__adddf3", "f64", "f64", "0x3ff0000000000000", NULL, NULL, "bad call of runtime function");
+		check_helper_trap(c, "__divdi3", "i32", "i64", "6", "i64", "3", "bad call of runtime function");
+		check_helper_trap(c, "__extendsfdf2", "f32", "f32", "0x3f800000", NULL, NULL, "bad call of runtime function");
+		check_helper_trap(c, "__extendsfdf2", "f64", "f32", "0x3f800000", "f32", "0x3f800000", "bad call of runtime function");
 
 		/* binary32 arithmetic: 1.0 + 2.0 = 3.0, 0.1f + 0.2f = 0x3e99999a, 3.0 - 2.0 = 1.0, 3.0 * 0.5 = 1.5, 1.0 / 3.0 = 0x3eaaaaab, 1.0 / 0 = +inf. */
 		check_helper(c, "__addsf3", "f32", "f32", "0x3f800000", "f32", "0x40000000", "0x40400000");
@@ -2089,6 +2113,12 @@ test_runtime_helpers(void)
 		check_helper(c, "__extendsfdf2", "f64", "f32", "0xff800000", NULL, NULL, "0xfff0000000000000");
 		check_helper(c, "__truncdfsf2", "f32", "f64", "0x3fb999999999999a", NULL, NULL, "0x3dcccccd");
 		check_helper(c, "__truncdfsf2", "f32", "f64", "0x47f0000000000000", NULL, NULL, "0x7f800000");
+
+		/* A binary32 result is rounded to binary32 itself: 0.1 narrows to 0x3dcccccd, which widens to 0x3fb99999a0000000, and 2^24 + 1 converts to 2^24, which widens to 0x4170000000000000 (not 0x4170000010000000). */
+		check_helper_rounded(c, "__truncdfsf2", "f64", "0x3fb999999999999a", "0x3fb99999a0000000");
+		check_helper_rounded(c, "__floatdisf", "i64", "16777217", "0x4170000000000000");
+		check_helper_rounded(c, "__floatundisf", "i64", "16777217", "0x4170000000000000");
+		check_helper_rounded(c, "__floatsisf", "i32", "16777217", "0x4170000000000000");
 
 		/* Signed integer to floating: -2 and 2^31 - 1 from 32 bits; -1, 2^24 + 1 (a tie, to even), 2^53 + 1 (a tie, to even) and -2^63 from 64 bits. */
 		check_helper(c, "__floatsisf", "f32", "i32", "0xfffffffe", NULL, NULL, "0xc0000000");
