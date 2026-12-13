@@ -19160,6 +19160,16 @@ tcp_undo_try_locked(
 	if (endpoint->tcp.undo_resent == 0 || endpoint->tcp.undo_retrans != 0)
 		return;
 
+	/*
+	 * Every resend of the recovery proved needless (D-SACK): the segments
+	 * the loss detection took for lost arrived later than RACK's window
+	 * allowed, a reordering to remember (with reordering seen, the window
+	 * is min_RTT / 4 and D-SACKs widen it).
+	 *
+	 * RFC 8985 section 6.2 step 4.
+	 */
+	endpoint->tcp.rack_reordering_seen = 1;
+
 	/* Succeeded: the cut is undone. */
 	tcp_undo_locked(endpoint);
 }
@@ -19415,6 +19425,19 @@ tcp_eifel_ack_locked(
 			}
 		}
 	}
+
+	/*
+	 * The first resend's segment had arrived (Eifel): the segments the
+	 * loss detection took for lost arrived later than RACK's window
+	 * allowed, a reordering to remember (with reordering seen, the window
+	 * is min_RTT / 4 and D-SACKs widen it).
+	 *
+	 * RFC 8985 section 6.2 step 4.
+	 * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+	 * (tcp_try_undo_partial: a hole filled by the delayed original notes
+	 * reordering, tcp_check_sack_reordering).
+	 */
+	endpoint->tcp.rack_reordering_seen = 1;
 
 	/* The window and threshold as they were; the output sends what they let go. */
 	tcp_undo_locked(endpoint);
