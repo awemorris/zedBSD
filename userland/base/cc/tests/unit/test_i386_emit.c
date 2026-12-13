@@ -931,15 +931,15 @@ test_emit_x87(void)
 	add2(block, I386_FISTP, cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -4, 4), imm(4));
 	add2(block, I386_FISTP, cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 8), imm(8));
 
-	/* The arithmetic: the operation is the first operand (0 add, 1 subtract, 2 multiply, 3 divide), the memory the second. */
-	add3(block, I386_FARITH, imm(0), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 8, 4), imm(4));
-	add3(block, I386_FARITH, imm(0), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 8, 8), imm(8));
-	add3(block, I386_FARITH, imm(1), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 4), imm(4));
-	add3(block, I386_FARITH, imm(1), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 8), imm(8));
-	add3(block, I386_FARITH, imm(2), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 4), imm(4));
-	add3(block, I386_FARITH, imm(2), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 8), imm(8));
-	add3(block, I386_FARITH, imm(3), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 4), imm(4));
-	add3(block, I386_FARITH, imm(3), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 8), imm(8));
+	/* The arithmetic: the operation is the first operand, the memory the second. */
+	add3(block, I386_FARITH, imm(I386_FARITH_ADD), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 8, 4), imm(4));
+	add3(block, I386_FARITH, imm(I386_FARITH_ADD), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 8, 8), imm(8));
+	add3(block, I386_FARITH, imm(I386_FARITH_SUB), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 4), imm(4));
+	add3(block, I386_FARITH, imm(I386_FARITH_SUB), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 8), imm(8));
+	add3(block, I386_FARITH, imm(I386_FARITH_MUL), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 4), imm(4));
+	add3(block, I386_FARITH, imm(I386_FARITH_MUL), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 8), imm(8));
+	add3(block, I386_FARITH, imm(I386_FARITH_DIV), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 4), imm(4));
+	add3(block, I386_FARITH, imm(I386_FARITH_DIV), cg_opd_mem(I386_EBP, CG_REG_NONE, 1, -8, 8), imm(8));
 
 	/* The instructions with no operand in the text. */
 	add0(block, I386_FCHS);
@@ -1100,6 +1100,7 @@ check_compiled(
 	const char *const *lines,
 	int has_call,
 	int decode,
+	int soft,
 	const char *const *required)
 {
 	struct zc_diag diag;
@@ -1114,6 +1115,9 @@ check_compiled(
 	zc_diag_init(&diag, "test_i386_emit", stderr);
 	ir_module_init(&module, &zc_target_i386, &diag);
 	module.features = zc_target_i386.default_features & ~ZC_FEAT_SOFT_FLOAT;
+	if (soft)
+		module.features |= ZC_FEAT_SOFT_FLOAT;
+
 	zc_buf_init(&ir_text);
 	for (number = 0;
 	     lines[number] != NULL;
@@ -1149,6 +1153,10 @@ check_compiled(
 			CHECK(frame > 0);
 			CHECK_I64(frame % 16, 8);
 		}
+
+		/* A function of software floating point has no x87 instruction. */
+		if (soft)
+			CHECK(strstr((const char *)text.data, "\tf") == NULL);
 
 		/* The lines a case names are in the text. */
 		for (number = 0;
@@ -1281,23 +1289,102 @@ test_emit_compiled_functions(void)
 		NULL
 	};
 
+	static const char *const x87_arith_ir[] = {
+		"func $f global (f64 v1, f64 v2) -> f64 {",
+		"b0:",
+		"  v3 = fadd.f64 v1, v2",
+		"  v4 = fsub.f64 v3, v1",
+		"  v5 = fmul.f64 v4, v2",
+		"  v6 = fdiv.f64 v5, v3",
+		"  v7 = fneg.f64 v6",
+		"  ret v7",
+		"}",
+		NULL
+	};
+	static const char *const x87_compare_ir[] = {
+		"func $f global (f64 v1, f64 v2) -> i32 {",
+		"b0:",
+		"  v3 = fcmp.flt.f64 v1, v2",
+		"  v4 = fcmp.feq.f64 v1, v2",
+		"  v5 = or.i32 v3, v4",
+		"  cbr v5, b1, b2",
+		"b1:",
+		"  ret v5",
+		"b2:",
+		"  v6 = fcmp.fne.f64 v2, v1",
+		"  ret v6",
+		"}",
+		NULL
+	};
+	static const char *const x87_convert_ir[] = {
+		"func $f global (i32 v1, f64 v2, f32 v3) -> i32 {",
+		"b0:",
+		"  v4 = sitofp.f64.i32 v1",
+		"  v5 = fadd.f64 v4, v2",
+		"  v6 = fpext.f64.f32 v3",
+		"  v7 = fadd.f64 v5, v6",
+		"  v8 = fptosi.i32.f64 v7",
+		"  ret v8",
+		"}",
+		NULL
+	};
+	static const char *const x87_arith_required[] = {
+		"\tfaddl\t",
+		"\tfsubl\t",
+		"\tfmull\t",
+		"\tfdivl\t",
+		"\tfchs\n",
+		"\tfstpl\t",
+		NULL
+	};
+	static const char *const x87_compare_required[] = {
+		"\tfucompp\n",
+		"\tfnstsw\t%ax\n",
+		"\tsahf\n",
+		NULL
+	};
+	static const char *const x87_convert_required[] = {
+		"\tfildl\t",
+		"\tfnstcw\t",
+		"\tfldcw\t",
+		"\tflds\t",
+		NULL
+	};
+	static const char *const soft_ir[] = {
+		"func $f global (f64 v1, f32 v2) -> f64 {",
+		"b0:",
+		"  v3 = fneg.f64 v1",
+		"  v4 = fneg.f32 v2",
+		"  ret v3",
+		"}",
+		NULL
+	};
+
 	/*
 	 * A leaf needs no frame beyond its slots, and a function that calls does.  The name of
 	 * a function is the symbol's name; the call's target is a symbol this module does not
 	 * define, so it goes through the table of procedures.
 	 */
-	check_compiled("leaf", leaf_ir, 0, 1, NULL);
-	check_compiled("call", call_ir, 1, 1, NULL);
-	check_compiled("spill", spill_ir, 1, 1, spill_required);
-	check_compiled("alloca", alloca_ir, 0, 1, NULL);
-	check_compiled("struct result", struct_ir, 0, 1, struct_required);
-	check_compiled("pair", pair_ir, 1, 1, pair_required);
+	check_compiled("leaf", leaf_ir, 0, 1, 0, NULL);
+	check_compiled("call", call_ir, 1, 1, 0, NULL);
+	check_compiled("spill", spill_ir, 1, 1, 0, spill_required);
+	check_compiled("alloca", alloca_ir, 0, 1, 0, NULL);
+	check_compiled("struct result", struct_ir, 0, 1, 0, struct_required);
+	check_compiled("pair", pair_ir, 1, 1, 0, pair_required);
 
 	/* The table switch writes data after its jump, so the decoder is not run over it. */
-	check_compiled("switch", switch_ir, 0, 0, switch_required);
+	check_compiled("switch", switch_ir, 0, 0, 0, switch_required);
 
 	/* The call that keeps a value in ebx saves and restores it around the function. */
-	check_compiled("call saves", call_ir, 1, 1, call_required);
+	check_compiled("call saves", call_ir, 1, 1, 0, call_required);
+
+	/* Hardware floating point: arithmetic, comparisons, conversions and the moves between float and double. */
+	check_compiled("x87 arithmetic", x87_arith_ir, 0, 1, 0, x87_arith_required);
+	check_compiled("x87 compare", x87_compare_ir, 0, 1, 0, x87_compare_required);
+	check_compiled("x87 convert", x87_convert_ir, 0, 1, 0, x87_convert_required);
+
+	/* Software floating point writes no x87 instruction at all. */
+	check_compiled("soft float", soft_ir, 0, 1, 1, NULL);
 }
 
 /*

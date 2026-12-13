@@ -87,14 +87,13 @@ static const char *const i386_condition_names[16] = {
 };
 
 /*
- * How many operations the FARITH instruction names.
- * The numbers are those of I386_FARITH_ADD, I386_FARITH_SUB, I386_FARITH_MUL and I386_FARITH_DIV in i386.h.
+ * How many operations the FARITH instruction names: the operations run from I386_FARITH_ADD to I386_FARITH_DIV.
  */
-#define I386_EMIT_FARITH_COUNT	4
+#define I386_EMIT_FARITH_COUNT	(I386_FARITH_DIV + 1)
 
 /*
- * The x87 arithmetic by the operation number of the FARITH instruction: add (0), subtract (1), multiply (2), divide (3).
- * The instruction computes st(0) = st(0) op memory.
+ * The x87 arithmetic by the operation number of the FARITH instruction, in the order of I386_FARITH_ADD,
+ * I386_FARITH_SUB, I386_FARITH_MUL and I386_FARITH_DIV.  The instruction computes st(0) = st(0) op memory.
  */
 static const char *const i386_farith_names[I386_EMIT_FARITH_COUNT] = {
 	"fadd", "fsub", "fmul", "fdiv"
