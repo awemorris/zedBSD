@@ -1,0 +1,208 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The relocation arithmetic of the m68k linker: the value of one relocation
+ * and the size of the field it is written to, from the symbol, the place and
+ * the addend.  The linker's core, which finds the symbol and writes the
+ * field, is not involved, so the arithmetic is built and tested alone.
+ *
+ * The object files are RELA, so the addend is the one the ELF reader took
+ * from the relocation entry; the field itself holds nothing to add.  The
+ * place is the address of the field, and for a PC-relative type the assembler
+ * has already folded the distance from the field to the PC base of the
+ * instruction into the addend, so the value is S + A - P for all of them.
+ *
+ * Values referenced: the relocation type numbers and their sizes are those
+ * of GNU binutils 2.46.1 m68k-elf-as, observed in objects assembled with
+ * .reloc; the formulas S + A and S + A - P are those of the generic ELF
+ * relocation definitions.  The address space is 32 bits, so a 32-bit field
+ * takes the value modulo 2^32.  A 16-bit or 8-bit absolute field accepts a
+ * number that is either signed or unsigned in that width, because the same
+ * field is read as an unsigned data word or a sign-extended address; a
+ * PC-relative narrow field is a signed displacement.
+ */
+
+#include <stdint.h>
+
+#include "lib/zc_elf.h"
+#include "m68k/m68k.h"
+
+/*
+ * The mask of a value written to a 32-bit field: the address space of the
+ * m68k is 32 bits, so every such value is taken modulo 2^32.
+ */
+#define M68K_RELOC_MASK32	0xffffffffU
+
+/*
+ * The mask of a value written to a 16-bit field.
+ */
+#define M68K_RELOC_MASK16	0xffffU
+
+/*
+ * The mask of a value written to an 8-bit field.
+ */
+#define M68K_RELOC_MASK8	0xffU
+
+/*
+ * The diagnostic for a 16-bit or 8-bit field the value does not fit; it
+ * lives for the whole run and the caller only reads it.
+ */
+static const char m68k_reloc_message_range[] = "relocation value does not fit the field";
+
+/*
+ * The diagnostic for a type this arithmetic does not compute: the global
+ * offset table, PLT, dynamic-only and thread-local types, and any number that
+ * is no type.
+ */
+static const char m68k_reloc_message_unhandled[] = "relocation type is not handled";
+
+/* Reads a 64-bit two's complement bit pattern as a signed number. */
+static int64_t m68k_reloc_signed(uint64_t bits);
+
+/* Checks a calculation against the range of a narrow field and keeps its low bits. */
+static int m68k_reloc_narrow(uint64_t bits, int64_t low, int64_t high, uint64_t mask, uint64_t *value, const char **message);
+
+/*
+ * Computes the value of one relocation.
+ *
+ * Returns 0 with the value and the size of the field it is written to (1, 2
+ * or 4 bytes; 0 for R_68K_NONE), or -1 with message set for a type that is
+ * not handled or a value that does not fit a 16-bit or 8-bit field.  A 32-bit
+ * field takes the value modulo 2^32.  The value and the field size are 0 when
+ * the result is -1.  The message may be NULL, and is NULL after a success.
+ */
+int
+m68k_reloc_compute(
+	const struct m68k_reloc_input *in,
+	uint64_t *value,
+	unsigned *field_size,
+	const char **message)
+{
+	uint64_t bits;
+	int error;
+
+	/* Starts from an empty answer, so every refusal leaves it the same. */
+	*value = 0;
+	*field_size = 0;
+	if (message != NULL)
+		*message = NULL;
+
+	/* Computes the type's calculation as a 64-bit two's complement pattern. */
+	switch (in->type) {
+	case ZC_R_68K_NONE:
+		/* Writes nothing. */
+		return 0;
+
+	case ZC_R_68K_32:
+		/* S + A. */
+		bits = in->S + (uint64_t)in->A;
+		*field_size = 4;
+		*value = bits & M68K_RELOC_MASK32;
+		return 0;
+
+	case ZC_R_68K_PC32:
+		/* S + A - P. */
+		bits = in->S + (uint64_t)in->A - in->P;
+		*field_size = 4;
+		*value = bits & M68K_RELOC_MASK32;
+		return 0;
+
+	case ZC_R_68K_16:
+		/* S + A, as a signed or an unsigned 16-bit number. */
+		bits = in->S + (uint64_t)in->A;
+		error = m68k_reloc_narrow(bits, -((int64_t)1 << 15), ((int64_t)1 << 16) - 1, M68K_RELOC_MASK16, value, message);
+		if (error != 0)
+			return -1;
+		*field_size = 2;
+		return 0;
+
+	case ZC_R_68K_PC16:
+		/* S + A - P, as a signed 16-bit number. */
+		bits = in->S + (uint64_t)in->A - in->P;
+		error = m68k_reloc_narrow(bits, -((int64_t)1 << 15), ((int64_t)1 << 15) - 1, M68K_RELOC_MASK16, value, message);
+		if (error != 0)
+			return -1;
+		*field_size = 2;
+		return 0;
+
+	case ZC_R_68K_8:
+		/* S + A, as a signed or an unsigned 8-bit number. */
+		bits = in->S + (uint64_t)in->A;
+		error = m68k_reloc_narrow(bits, -((int64_t)1 << 7), ((int64_t)1 << 8) - 1, M68K_RELOC_MASK8, value, message);
+		if (error != 0)
+			return -1;
+		*field_size = 1;
+		return 0;
+
+	case ZC_R_68K_PC8:
+		/* S + A - P, as a signed 8-bit number. */
+		bits = in->S + (uint64_t)in->A - in->P;
+		error = m68k_reloc_narrow(bits, -((int64_t)1 << 7), ((int64_t)1 << 7) - 1, M68K_RELOC_MASK8, value, message);
+		if (error != 0)
+			return -1;
+		*field_size = 1;
+		return 0;
+
+	default:
+		/*
+		 * The global offset table, PLT, copy, glob-dat, jump-slot,
+		 * relative and vtable types (7 to 24) and the thread-local
+		 * types (25 to 42) need a dynamic linker or a libc this
+		 * target does not have, and no other number is a type.
+		 */
+		if (message != NULL)
+			*message = m68k_reloc_message_unhandled;
+		return -1;
+	}
+}
+
+/*
+ * Reads a 64-bit two's complement bit pattern as a signed number.
+ */
+static int64_t
+m68k_reloc_signed(
+	uint64_t bits)
+{
+	/* A pattern with the top bit set stands for a negative number, whose magnitude is the complement plus one. */
+	if ((bits >> 63) != 0)
+		return -(int64_t)(~bits) - 1;
+
+	return (int64_t)bits;
+}
+
+/*
+ * Checks that a calculation fits a narrow field and writes it to value.
+ *
+ * The calculation is a 64-bit pattern read as a signed number, which must lie in [low, high]; the field gets the low
+ * bits selected by mask.  Returns 0, or -1 with message set.
+ */
+static int
+m68k_reloc_narrow(
+	uint64_t bits,
+	int64_t low,
+	int64_t high,
+	uint64_t mask,
+	uint64_t *value,
+	const char **message)
+{
+	int64_t number;
+
+	/* Reads the calculation as a signed number. */
+	number = m68k_reloc_signed(bits);
+
+	/* Refuses a number outside the field's range. */
+	if (number < low || number > high) {
+		if (message != NULL)
+			*message = m68k_reloc_message_range;
+		return -1;
+	}
+
+	/* Keeps the bits the field holds. */
+	*value = bits & mask;
+	return 0;
+}
