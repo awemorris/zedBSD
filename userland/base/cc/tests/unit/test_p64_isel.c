@@ -267,7 +267,7 @@ print_operand(
 
 	case CG_OPD_SYM:
 		print_symbol(out, module, operand->u.sym.symbol, operand->u.sym.addend);
-		zc_buf_puts(out, operand->u.sym.ref == CG_REF_CALL ? " call" : " toc");
+		zc_buf_puts(out, operand->u.sym.ref == CG_REF_CALL ? " call" : (operand->u.sym.ref == CG_REF_GOT ? " got" : " toc"));
 		break;
 
 	case CG_OPD_BLOCK:
@@ -511,24 +511,99 @@ fixture_lower(
 	return status;
 }
 
-/* Lowers the function f of the IR text and compares the MIR with the expected lines. */
+/*
+ * Checks the memory operands of a lowered function: every displacement is 16
+ * signed bits, a doubleword load or store has a multiple of 4, and an access
+ * to a frame slot of some size lies inside it (the slot of size zero stands
+ * for the caller's parameter save area and has no bound).
+ */
 static void
-expect_function(
+check_memory_operands(
+	const struct cg_func *func)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	const struct cg_slot *slot;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned position;
+	int64_t disp;
+	unsigned size;
+
+	/* Every memory operand of every instruction. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				if (inst->op[position].kind != CG_OPD_MEM)
+					continue;
+
+				disp = inst->op[position].u.mem.disp;
+				size = inst->op[position].size;
+				CHECK(disp >= -32768 && disp + (int64_t)size - 1 <= 32767);
+				if ((inst->opcode == PPC_LOAD || inst->opcode == PPC_STORE) && size == 8)
+					CHECK(((uint64_t)disp & 3U) == 0);
+
+				/* An addi on a slot makes an address and reads nothing there. */
+				if (inst->opcode == PPC_ADDI)
+					continue;
+
+				if (inst->op[position].u.mem.slot >= 0) {
+					slot = cg_slot_at(func, (uint32_t)inst->op[position].u.mem.slot);
+					if (slot->size != 0)
+						CHECK(disp >= 0 && (uint64_t)disp + size <= slot->size);
+				}
+			}
+		}
+	}
+}
+
+/*
+ * Lowers the function f of the IR text and compares the MIR with the expected lines.
+ *
+ * Bit n of zero_mask marks argument n of the first instruction of the first block (a call) as
+ * zero-extended, the way the front end does for an unsigned C type.
+ */
+static void
+expect_function_ext(
 	const char *case_name,
 	const char *const *ir_lines,
-	const char *const *expected_lines)
+	const char *const *expected_lines,
+	unsigned zero_mask)
 {
 	struct fixture fx;
 	struct zc_buf actual;
 	struct zc_buf expected;
+	const struct ir_func *func;
+	struct ir_inst *inst;
+	unsigned number;
 	int status;
 
 	status = fixture_parse(&fx, ir_lines);
+	if (status == 0 && zero_mask != 0) {
+		func = fixture_function(&fx, "f");
+		inst = ir_inst_at(ir_block_at(func, 0), 0);
+		for (number = 0;
+		     number < inst->call->arg_count;
+		     number++) {
+			if ((zero_mask & (1U << number)) != 0)
+				inst->call->args[number].ext = IR_EXT_ZERO;
+		}
+	}
+
 	if (status == 0)
 		status = fixture_lower(&fx, "f");
 
 	CHECK_I64(status, 0);
 	if (status == 0) {
+		check_memory_operands(&fx.out);
 		zc_buf_init(&actual);
 		print_function(&actual, &fx.module, &fx.out);
 		zc_buf_init(&expected);
@@ -543,6 +618,16 @@ expect_function(
 	}
 
 	fixture_free(&fx);
+}
+
+/* Lowers the function f of the IR text and compares the MIR with the expected lines. */
+static void
+expect_function(
+	const char *case_name,
+	const char *const *ir_lines,
+	const char *const *expected_lines)
+{
+	expect_function_ext(case_name, ir_lines, expected_lines, 0);
 }
 
 /* Checks the parameters that arrive in registers: narrow and wide integers, and floats that take a floating register and skip the general one. */
@@ -931,49 +1016,9 @@ test_argument_extension(void)
 		"1: BLR mask=0",
 		NULL
 	};
-	struct fixture fx;
-	struct zc_buf actual;
-	struct zc_buf expected_text;
-	struct ir_inst *inst;
-	struct ir_block *block;
-	const struct ir_func *func;
-	unsigned number;
-	int status;
 
-	/* Marks every argument as zero-extended except the last two, which are signed, the way the front end does for unsigned and signed C types. */
-	status = fixture_parse(&fx, ir);
-	if (status != 0) {
-		fixture_free(&fx);
-		return;
-	}
-
-	func = fixture_function(&fx, "f");
-	block = ir_block_at(func, 0);
-	inst = ir_inst_at(block, 0);
-	for (number = 0;
-	     number < 3;
-	     number++)
-		inst->call->args[number].ext = IR_EXT_ZERO;
-
-	inst->call->args[3].ext = IR_EXT_ZERO;
-	inst->call->args[4].ext = IR_EXT_SIGN;
-	status = fixture_lower(&fx, "f");
-	CHECK_I64(status, 0);
-	if (status == 0) {
-		zc_buf_init(&actual);
-		print_function(&actual, &fx.module, &fx.out);
-		zc_buf_init(&expected_text);
-		join_lines(&expected_text, expected);
-		zc_buf_putc(&expected_text, 0);
-		if (getenv("P64_DUMP") != NULL)
-			printf("--- argument extension\n%s", (const char *)actual.data);
-
-		compare_text("argument extension", (const char *)actual.data, (const char *)expected_text.data);
-		zc_buf_free(&actual);
-		zc_buf_free(&expected_text);
-	}
-
-	fixture_free(&fx);
+	/* The first three arguments are marked zero-extended and the constant byte too; the last, a constant short, is signed. */
+	expect_function_ext("argument extension", ir, expected, 0xFU);
 }
 
 /* Checks an indirect call: r2 is saved, the target goes through r12 to the count register, r2 is restored, and a floating argument takes a floating register while its general register is zeroed. */
@@ -1007,6 +1052,102 @@ test_indirect_call(void)
 
 	/* The double is f1 and its doubleword 0 is skipped, so r3 is not an argument; it is zeroed so that the call reads only registers that were written. */
 	expect_function("indirect call", ir, expected);
+}
+
+/* Checks floating arguments in registers of both sizes, and a float that finds no floating register left although a general register is still free. */
+static void
+test_float_register_arguments(void)
+{
+	static const char *const ir_sizes[] = {
+		"declare func $g",
+		"func $f global (f32 v1, f64 v2) -> void {",
+		"b0:",
+		"  call.void $g(f32 v1, f64 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_sizes[] = {
+		"0: FMR v0.4, %f1.4",
+		"0: FMR v1.8, %f2.8",
+		"0: B b1",
+		"1: FMR %f1.4, v0.4",
+		"1: FMR %f2.8, v1.8",
+		"1: LI %r3.8, $0",
+		"1: LI %r4.8, $0",
+		"1: BL $g call, {gpr=2 fpr=2 psa=64}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_exhausted[] = {
+		"agg A0 size 16 align 4 leaves 0:f32 4:f32 8:f32 12:f32",
+		"declare func $g",
+		"func $f global (blk A0 s0, blk A0 s1, blk A0 s2, f32 v1, f32 v2) -> void {",
+		"  slot s0 size 16 align 4 taken",
+		"  slot s1 size 16 align 4 taken",
+		"  slot s2 size 16 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  v4 = slotaddr s1",
+		"  v5 = slotaddr s2",
+		"  call.void $g(blk A0 v3, blk A0 v4, blk A0 v5, f32 v1, f32 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_exhausted[] = {
+		"0: STFS [s0+0].4, %f1.4",
+		"0: STFS [s0+4].4, %f2.4",
+		"0: STFS [s0+8].4, %f3.4",
+		"0: STFS [s0+12].4, %f4.4",
+		"0: STFS [s1+0].4, %f5.4",
+		"0: STFS [s1+4].4, %f6.4",
+		"0: STFS [s1+8].4, %f7.4",
+		"0: STFS [s1+12].4, %f8.4",
+		"0: STFS [s2+0].4, %f9.4",
+		"0: STFS [s2+4].4, %f10.4",
+		"0: STFS [s2+8].4, %f11.4",
+		"0: STFS [s2+12].4, %f12.4",
+		"0: FMR v0.4, %f13.4",
+		"0: STORE [s3+0].4, %r10.4",
+		"0: LFS v1.4, [s3+0].4",
+		"0: B b1",
+		"1: ADDI v2.8, [s0+0].8",
+		"1: ADDI v3.8, [s1+0].8",
+		"1: ADDI v4.8, [s2+0].8",
+		"1: LFS %f1.4, [v2+0].4",
+		"1: LFS %f2.4, [v2+4].4",
+		"1: LFS %f3.4, [v2+8].4",
+		"1: LFS %f4.4, [v2+12].4",
+		"1: LFS %f5.4, [v3+0].4",
+		"1: LFS %f6.4, [v3+4].4",
+		"1: LFS %f7.4, [v3+8].4",
+		"1: LFS %f8.4, [v3+12].4",
+		"1: LFS %f9.4, [v4+0].4",
+		"1: LFS %f10.4, [v4+4].4",
+		"1: LFS %f11.4, [v4+8].4",
+		"1: LFS %f12.4, [v4+12].4",
+		"1: FMR %f13.4, v0.4",
+		"1: STFS [s3+0].4, v1.4",
+		"1: LOAD %r10.4, [s3+0].4",
+		"1: LI %r3.8, $0",
+		"1: LI %r4.8, $0",
+		"1: LI %r5.8, $0",
+		"1: LI %r6.8, $0",
+		"1: LI %r7.8, $0",
+		"1: LI %r8.8, $0",
+		"1: LI %r9.8, $0",
+		"1: BL $g call, {gpr=8 fpr=13 psa=64}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("float registers of both sizes", ir_sizes, expected_sizes);
+
+	/* Three aggregates of four floats take f1 to f12 and six doublewords; the next float is f13, and the one after it, with no floating register left, is doubleword 7: r10, its bits moved through the temporary slot (s3, after the three slots of the function). */
+	expect_function("float with no floating register left", ir_exhausted, expected_exhausted);
 }
 
 /* Checks a call that has ten integer arguments. */
@@ -1657,6 +1798,907 @@ test_folded_slot_addresses(void)
 	expect_function("folded slot addresses", ir, expected);
 }
 
+/* Checks a variadic function whose named parameters reach into the save area: the unnamed arguments start after them. */
+static void
+test_variadic_with_many_named(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, i64 v9, i64 v10, ...) -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v11 = slotaddr s0",
+		"  vastart [v11]",
+		"  ret v10",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: STORE [s1+0].8, %r3.8",
+		"0: STORE [s1+8].8, %r4.8",
+		"0: STORE [s1+16].8, %r5.8",
+		"0: STORE [s1+24].8, %r6.8",
+		"0: STORE [s1+32].8, %r7.8",
+		"0: STORE [s1+40].8, %r8.8",
+		"0: STORE [s1+48].8, %r9.8",
+		"0: STORE [s1+56].8, %r10.8",
+		"0: MR v0.8, %r3.8",
+		"0: MR v1.8, %r4.8",
+		"0: MR v2.8, %r5.8",
+		"0: MR v3.8, %r6.8",
+		"0: MR v4.8, %r7.8",
+		"0: MR v5.8, %r8.8",
+		"0: MR v6.8, %r9.8",
+		"0: MR v7.8, %r10.8",
+		"0: LOAD v8.8, [s1+64].8",
+		"0: LOAD v9.8, [s1+72].8",
+		"0: B b1",
+		"1: ADDI v10.8, [s0+0].8",
+		"1: ADDI v11.8, [s1+80].8",
+		"1: STORE [v10+0].8, v11.8",
+		"1: MR %r3.8, v9.8",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	/* The ten named parameters cover ten doublewords, so the first unnamed argument is at 80 of the area. */
+	expect_function("variadic with many named", ir, expected);
+}
+
+/* Checks an aggregate of 6 bytes that lies wholly in the save area: it sits at the high end of its doubleword, 2 bytes in. */
+static void
+test_small_aggregate_in_the_save_area(void)
+{
+	static const char *const ir_callee[] = {
+		"agg A0 size 6 align 2 leaves 0:i16 2:i16 4:i16",
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, blk A0 s0) -> void {",
+		"  slot s0 size 6 align 2 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_callee[] = {
+		"0: MR v0.8, %r3.8",
+		"0: MR v1.8, %r4.8",
+		"0: MR v2.8, %r5.8",
+		"0: MR v3.8, %r6.8",
+		"0: MR v4.8, %r7.8",
+		"0: MR v5.8, %r8.8",
+		"0: MR v6.8, %r9.8",
+		"0: MR v7.8, %r10.8",
+		"0: LOAD v8.4, [s1+66].2",
+		"0: STORE [s0+0].2, v8.4",
+		"0: LOAD v9.4, [s1+68].2",
+		"0: STORE [s0+2].2, v9.4",
+		"0: LOAD v10.4, [s1+70].2",
+		"0: STORE [s0+4].2, v10.4",
+		"0: B b1",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_caller[] = {
+		"agg A0 size 6 align 2 leaves 0:i16 2:i16 4:i16",
+		"declare func $g",
+		"func $f global (i64 v1) -> void {",
+		"  slot s0 size 6 align 2 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  call.void $g(i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, blk A0 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_caller[] = {
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: LOAD v2.4, [v1+0].2",
+		"1: STORE [%r1+98].2, v2.4",
+		"1: LOAD v3.4, [v1+2].2",
+		"1: STORE [%r1+100].2, v3.4",
+		"1: LOAD v4.4, [v1+4].2",
+		"1: STORE [%r1+102].2, v4.4",
+		"1: MR %r3.8, v0.8",
+		"1: MR %r4.8, v0.8",
+		"1: MR %r5.8, v0.8",
+		"1: MR %r6.8, v0.8",
+		"1: MR %r7.8, v0.8",
+		"1: MR %r8.8, v0.8",
+		"1: MR %r9.8, v0.8",
+		"1: MR %r10.8, v0.8",
+		"1: BL $g call, {gpr=8 fpr=0 psa=72}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	/* The ninth doubleword is at 64 of the area and the six bytes are its last six: from 66. */
+	expect_function("small aggregate param in the save area", ir_callee, expected_callee);
+
+	/* The caller stores them at 32 + 64 + 2 from the stack pointer, a halfword at a time. */
+	expect_function("small aggregate argument in the save area", ir_caller, expected_caller);
+}
+
+/* Checks scalar arguments in the save area: floats at the low word or the whole doubleword, narrow integers extended to a doubleword by their signedness. */
+static void
+test_scalar_arguments_in_the_save_area(void)
+{
+	static const char *const ir_floats[] = {
+		"declare func $g",
+		"func $f global (f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f64 v10, f64 v11, f64 v12, f64 v13, f32 v14, f64 v15) -> void {",
+		"b0:",
+		"  call.void $g(f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f64 v10, f64 v11, f64 v12, f64 v13, f32 v14, f64 v15)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_floats[] = {
+		"0: FMR v0.8, %f1.8",
+		"0: FMR v1.8, %f2.8",
+		"0: FMR v2.8, %f3.8",
+		"0: FMR v3.8, %f4.8",
+		"0: FMR v4.8, %f5.8",
+		"0: FMR v5.8, %f6.8",
+		"0: FMR v6.8, %f7.8",
+		"0: FMR v7.8, %f8.8",
+		"0: FMR v8.8, %f9.8",
+		"0: FMR v9.8, %f10.8",
+		"0: FMR v10.8, %f11.8",
+		"0: FMR v11.8, %f12.8",
+		"0: FMR v12.8, %f13.8",
+		"0: LFS v13.4, [s0+108].4",
+		"0: LFD v14.8, [s0+112].8",
+		"0: B b1",
+		"1: STFS [%r1+140].4, v13.4",
+		"1: STFD [%r1+144].8, v14.8",
+		"1: FMR %f1.8, v0.8",
+		"1: FMR %f2.8, v1.8",
+		"1: FMR %f3.8, v2.8",
+		"1: FMR %f4.8, v3.8",
+		"1: FMR %f5.8, v4.8",
+		"1: FMR %f6.8, v5.8",
+		"1: FMR %f7.8, v6.8",
+		"1: FMR %f8.8, v7.8",
+		"1: FMR %f9.8, v8.8",
+		"1: FMR %f10.8, v9.8",
+		"1: FMR %f11.8, v10.8",
+		"1: FMR %f12.8, v11.8",
+		"1: FMR %f13.8, v12.8",
+		"1: LI %r3.8, $0",
+		"1: LI %r4.8, $0",
+		"1: LI %r5.8, $0",
+		"1: LI %r6.8, $0",
+		"1: LI %r7.8, $0",
+		"1: LI %r8.8, $0",
+		"1: LI %r9.8, $0",
+		"1: LI %r10.8, $0",
+		"1: BL $g call, {gpr=8 fpr=13 psa=120}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_narrow[] = {
+		"declare func $g",
+		"func $f global (i64 v1, i8 v2, i16 v3) -> void {",
+		"b0:",
+		"  call.void $g(i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i8 v2, i16 v3)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_narrow[] = {
+		"0: MR v0.8, %r3.8",
+		"0: MR v1.4, %r4.4",
+		"0: MR v2.4, %r5.4",
+		"0: B b1",
+		"1: EXTSB v3.4, v1.4",
+		"1: STORE [%r1+96].8, v3.8",
+		"1: RLWINM v4.4, v2.4, $0, mb=16 me=31",
+		"1: STORE [%r1+104].8, v4.8",
+		"1: MR %r3.8, v0.8",
+		"1: MR %r4.8, v0.8",
+		"1: MR %r5.8, v0.8",
+		"1: MR %r6.8, v0.8",
+		"1: MR %r7.8, v0.8",
+		"1: MR %r8.8, v0.8",
+		"1: MR %r9.8, v0.8",
+		"1: MR %r10.8, v0.8",
+		"1: BL $g call, {gpr=8 fpr=0 psa=80}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	/* The float after thirteen doubles is doubleword 13 (104 of the area, its value in the low word: 108), the double doubleword 14 (112); the caller stores them at 32 more. */
+	expect_function("float arguments in the save area", ir_floats, expected_floats);
+
+	/* The byte is extended as signed, the short (marked unsigned) as unsigned, to a whole doubleword. */
+	expect_function_ext("narrow arguments in the save area", ir_narrow, expected_narrow, 1U << 9);
+}
+
+/* Checks the result of a call of each integer width: a narrow result is a word register, a long one a doubleword. */
+static void
+test_result_widths(void)
+{
+	static const char *const ir[] = {
+		"declare func $g",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = call.i8 $g()",
+		"  v2 = call.i64 $g()",
+		"  v3 = call.i16 $g()",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: BL $g call, {gpr=0 fpr=0 psa=0}",
+		"1: NOP_AFTER_CALL",
+		"1: MR v0.4, %r3.4",
+		"1: BL $g call, {gpr=0 fpr=0 psa=0}",
+		"1: NOP_AFTER_CALL",
+		"1: MR v1.8, %r3.8",
+		"1: BL $g call, {gpr=0 fpr=0 psa=0}",
+		"1: NOP_AFTER_CALL",
+		"1: MR v2.4, %r3.4",
+		"1: MR %r3.8, v1.8",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_function("result widths", ir, expected);
+}
+
+/* Checks a complex double whose second element does not fit in a register: the first is f13, the second is a doubleword of the save area. */
+static void
+test_complex_split_between_register_and_area(void)
+{
+	static const char *const ir_callee[] = {
+		"agg A0 size 16 align 8 complex leaves 0:f64 8:f64",
+		"func $f global (f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f64 v10, f64 v11, f64 v12, blk A0 s0) -> void {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_callee[] = {
+		"0: FMR v0.8, %f1.8",
+		"0: FMR v1.8, %f2.8",
+		"0: FMR v2.8, %f3.8",
+		"0: FMR v3.8, %f4.8",
+		"0: FMR v4.8, %f5.8",
+		"0: FMR v5.8, %f6.8",
+		"0: FMR v6.8, %f7.8",
+		"0: FMR v7.8, %f8.8",
+		"0: FMR v8.8, %f9.8",
+		"0: FMR v9.8, %f10.8",
+		"0: FMR v10.8, %f11.8",
+		"0: FMR v11.8, %f12.8",
+		"0: STFD [s0+0].8, %f13.8",
+		"0: LOAD v12.8, [s1+104].8",
+		"0: STORE [s0+8].8, v12.8",
+		"0: B b1",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_caller[] = {
+		"agg A0 size 16 align 8 complex leaves 0:f64 8:f64",
+		"declare func $g",
+		"func $f global (f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f64 v10, f64 v11, f64 v12) -> void {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v13 = slotaddr s0",
+		"  call.void $g(f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f64 v10, f64 v11, f64 v12, blk A0 v13)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_caller[] = {
+		"0: FMR v0.8, %f1.8",
+		"0: FMR v1.8, %f2.8",
+		"0: FMR v2.8, %f3.8",
+		"0: FMR v3.8, %f4.8",
+		"0: FMR v4.8, %f5.8",
+		"0: FMR v5.8, %f6.8",
+		"0: FMR v6.8, %f7.8",
+		"0: FMR v7.8, %f8.8",
+		"0: FMR v8.8, %f9.8",
+		"0: FMR v9.8, %f10.8",
+		"0: FMR v10.8, %f11.8",
+		"0: FMR v11.8, %f12.8",
+		"0: B b1",
+		"1: ADDI v12.8, [s0+0].8",
+		"1: LOAD v13.8, [v12+8].8",
+		"1: STORE [%r1+136].8, v13.8",
+		"1: FMR %f1.8, v0.8",
+		"1: FMR %f2.8, v1.8",
+		"1: FMR %f3.8, v2.8",
+		"1: FMR %f4.8, v3.8",
+		"1: FMR %f5.8, v4.8",
+		"1: FMR %f6.8, v5.8",
+		"1: FMR %f7.8, v6.8",
+		"1: FMR %f8.8, v7.8",
+		"1: FMR %f9.8, v8.8",
+		"1: FMR %f10.8, v9.8",
+		"1: FMR %f11.8, v10.8",
+		"1: FMR %f12.8, v11.8",
+		"1: LFD %f13.8, [v12+0].8",
+		"1: LI %r3.8, $0",
+		"1: LI %r4.8, $0",
+		"1: LI %r5.8, $0",
+		"1: LI %r6.8, $0",
+		"1: LI %r7.8, $0",
+		"1: LI %r8.8, $0",
+		"1: LI %r9.8, $0",
+		"1: LI %r10.8, $0",
+		"1: BL $g call, {gpr=8 fpr=13 psa=112}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	/* After twelve doubles the real part takes f13 and the imaginary part is doubleword 13 (104 of the area). */
+	expect_function("complex split, callee", ir_callee, expected_callee);
+	expect_function("complex split, caller", ir_caller, expected_caller);
+}
+
+/* Checks an aggregate of 80 bytes passed by value: eight doublewords in registers and the last two in the save area, copied first. */
+static void
+test_large_aggregate_argument(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 80 align 8",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 80 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: ADDI v0.8, [s0+0].8",
+		"1: LOAD v1.8, [v0+64].8",
+		"1: STORE [%r1+96].8, v1.8",
+		"1: LOAD v2.8, [v0+72].8",
+		"1: STORE [%r1+104].8, v2.8",
+		"1: LOAD %r3.8, [v0+0].8",
+		"1: LOAD %r4.8, [v0+8].8",
+		"1: LOAD %r5.8, [v0+16].8",
+		"1: LOAD %r6.8, [v0+24].8",
+		"1: LOAD %r7.8, [v0+32].8",
+		"1: LOAD %r8.8, [v0+40].8",
+		"1: LOAD %r9.8, [v0+48].8",
+		"1: LOAD %r10.8, [v0+56].8",
+		"1: BL $g call, {gpr=8 fpr=0 psa=80}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("large aggregate argument", ir, expected);
+}
+
+/* Checks that a slot address that something other than one access reads is not folded: a call argument, the callee, or the place of a result. */
+static void
+test_unfolded_slot_addresses(void)
+{
+	static const char *const ir_argument[] = {
+		"declare func $g",
+		"func $f global (i64 v1) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  store.i64 [v2+0], v1 align 8",
+		"  call.void $g(i64 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_argument[] = {
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: STORE [v1+0].8, v0.8",
+		"1: MR %r3.8, v1.8",
+		"1: BL $g call, {gpr=1 fpr=0 psa=64}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_callee[] = {
+		"func $f global (i64 v1) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  store.i64 [v2+0], v1 align 8",
+		"  call.void v2()",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_callee[] = {
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: STORE [v1+0].8, v0.8",
+		"1: STORE [%r1+24].8, %r2.8",
+		"1: MR %r12.8, v1.8",
+		"1: MTCTR %r12.8",
+		"1: BCTRL {gpr=0 fpr=0 psa=0}",
+		"1: TOC_RESTORE",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_result[] = {
+		"agg A0 size 16 align 8 leaves 0:i64 8:i64",
+		"declare func $make",
+		"func $f global (i64 v1) -> void {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  store.i64 [v2+0], v1 align 8",
+		"  call.blk $make() ret A0 [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_result[] = {
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: STORE [v1+0].8, v0.8",
+		"1: BL $make call, {gpr=0 fpr=0 psa=0}",
+		"1: NOP_AFTER_CALL",
+		"1: STORE [v1+0].8, %r3.8",
+		"1: STORE [v1+8].8, %r4.8",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_twice[] = {
+		"func $f global (i64 v1) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"  slot s1 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  store.i64 [v2+0], v1 align 8",
+		"  v2 = slotaddr s1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_twice[] = {
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: STORE [v1+0].8, v0.8",
+		"1: ADDI v1.8, [s1+0].8",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("slot address as an argument", ir_argument, expected_argument);
+	expect_function("slot address as the callee", ir_callee, expected_callee);
+	expect_function("slot address as the result place", ir_result, expected_result);
+
+	/* A register defined twice is not one slot address. */
+	expect_function("slot address defined twice", ir_twice, expected_twice);
+}
+
+/* Checks the fill and the copy of a block of memory at a slot address that folds. */
+static void
+test_folded_block_operations(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"  slot s1 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  memset [v2], 0 size 8 align 8",
+		"  v3 = slotaddr s1",
+		"  memcpy [v3], [v1] size 8 align 8",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: LI v3.8, $0",
+		"1: STORE [s0+0].8, v3.8",
+		"1: LOAD v4.8, [v0+0].8",
+		"1: STORE [s1+0].8, v4.8",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("folded fill and copy", ir, expected);
+}
+
+/* Checks va_arg of the kinds the first test leaves out: a float, an aggregate aligned to 16 bytes, one of 12 bytes, and complex values. */
+static void
+test_variable_argument_kinds(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 16 align 16 leaves 0:i64 8:i64",
+		"agg A1 size 12 align 4 leaves 0:i32 4:i32 8:i32",
+		"agg A2 size 8 align 4 complex leaves 0:f32 4:f32",
+		"agg A3 size 16 align 8 complex leaves 0:f64 8:f64",
+		"func $f global (i64 v1, ...) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"  slot s1 size 16 align 16 taken",
+		"  slot s2 size 12 align 4 taken",
+		"  slot s3 size 8 align 4 taken",
+		"  slot s4 size 16 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  v4 = slotaddr s2",
+		"  v5 = slotaddr s3",
+		"  v6 = slotaddr s4",
+		"  v7 = vaarg.f32 [v2]",
+		"  vaarg.blk A0 [v2], [v3]",
+		"  vaarg.blk A1 [v2], [v4]",
+		"  vaarg.blk A2 [v2], [v5]",
+		"  vaarg.blk A3 [v2], [v6]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: STORE [s5+0].8, %r3.8",
+		"0: STORE [s5+8].8, %r4.8",
+		"0: STORE [s5+16].8, %r5.8",
+		"0: STORE [s5+24].8, %r6.8",
+		"0: STORE [s5+32].8, %r7.8",
+		"0: STORE [s5+40].8, %r8.8",
+		"0: STORE [s5+48].8, %r9.8",
+		"0: STORE [s5+56].8, %r10.8",
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: ADDI v2.8, [s1+0].8",
+		"1: ADDI v3.8, [s2+0].8",
+		"1: ADDI v4.8, [s3+0].8",
+		"1: ADDI v5.8, [s4+0].8",
+		"1: LOAD v7.8, [v1+0].8",
+		"1: LFD v8.8, [v7+0].8",
+		"1: FRSP v6.4, v8.8",
+		"1: ADDI v9.8, v7.8, $8",
+		"1: STORE [v1+0].8, v9.8",
+		"1: LOAD v10.8, [v1+0].8",
+		"1: ADDI v11.8, v10.8, $15",
+		"1: RLDICR v12.8, v11.8, $0, $59",
+		"1: LOAD v13.8, [v12+0].8",
+		"1: STORE [v2+0].8, v13.8",
+		"1: LOAD v14.8, [v12+8].8",
+		"1: STORE [v2+8].8, v14.8",
+		"1: ADDI v15.8, v12.8, $16",
+		"1: STORE [v1+0].8, v15.8",
+		"1: LOAD v16.8, [v1+0].8",
+		"1: LOAD v17.4, [v16+0].4",
+		"1: STORE [v3+0].4, v17.4",
+		"1: LOAD v18.4, [v16+4].4",
+		"1: STORE [v3+4].4, v18.4",
+		"1: LOAD v19.4, [v16+8].4",
+		"1: STORE [v3+8].4, v19.4",
+		"1: ADDI v20.8, v16.8, $16",
+		"1: STORE [v1+0].8, v20.8",
+		"1: LOAD v21.8, [v1+0].8",
+		"1: LOAD v22.4, [v21+4].4",
+		"1: STORE [v4+0].4, v22.4",
+		"1: LOAD v23.4, [v21+12].4",
+		"1: STORE [v4+4].4, v23.4",
+		"1: ADDI v24.8, v21.8, $16",
+		"1: STORE [v1+0].8, v24.8",
+		"1: LOAD v25.8, [v1+0].8",
+		"1: LOAD v26.8, [v25+0].8",
+		"1: STORE [v5+0].8, v26.8",
+		"1: LOAD v27.8, [v25+8].8",
+		"1: STORE [v5+8].8, v27.8",
+		"1: ADDI v28.8, v25.8, $16",
+		"1: STORE [v1+0].8, v28.8",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	/* A float is a double rounded.  A 16-byte-aligned aggregate starts on an even doubleword (the pointer plus 15, the low four bits cleared).  The 12-byte one takes two doublewords.  A complex float is two floats, the low word of a doubleword each (+4 and +12); a complex double is two doublewords. */
+	expect_function("variable argument kinds", ir, expected);
+}
+
+/* Checks a call with thousands of arguments: the displacements of the ones in the save area outgrow 16 bits and are made in registers. */
+static void
+test_huge_call(void)
+{
+	struct zc_buf text;
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	unsigned number;
+	unsigned adds;
+	unsigned stores;
+	char line[32];
+	int status;
+
+	/* The call has 4200 constant arguments; the ones after the eighth are in the save area, from 32 + 64 on. */
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "declare func $g\nfunc $f global () -> void {\nb0:\n  call.void $g(");
+	for (number = 1;
+	     number <= 4200;
+	     number++) {
+		if (number > 1)
+			zc_buf_puts(&text, ", ");
+
+		sprintf(line, "i64 %u", number);
+		zc_buf_puts(&text, line);
+	}
+
+	zc_buf_puts(&text, ")\n  ret\n}\n");
+	status = fixture_parse_text(&fx, (const char *)text.data, text.length);
+	zc_buf_free(&text);
+	if (status == 0)
+		status = fixture_lower(&fx, "f");
+
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		check_memory_operands(&fx.out);
+
+		/* The stores past 32767 go through an address made in a register: an add of the base and a constant. */
+		adds = 0;
+		stores = 0;
+		block = cg_block_at(&fx.out, 1);
+		for (number = 0;
+		     number < cg_inst_count(block);
+		     number++) {
+			inst = cg_inst_at(block, number);
+			if (inst->opcode == PPC_ADD)
+				adds++;
+
+			if (inst->opcode == PPC_STORE)
+				stores++;
+		}
+
+		CHECK_U64(stores, 4192);
+		CHECK_U64(adds, 4200 - 4092);
+		CHECK_I64(fx.out.has_calls, 1);
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks the slots the lowering makes: the one that stands for the caller's save area has no size, the one a value passes through between register classes is a doubleword, and a function without a call is not marked as calling. */
+static void
+test_made_slots(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, i64 v9, f64 v10) -> f64 {",
+		"b0:",
+		"  v11 = const.f64 0x3ff0000000000000",
+		"  ret v10",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	int status;
+
+	/* The ninth integer is in the save area (slot 0, made first); the constant needs the temporary (slot 1). */
+	status = fixture_parse(&fx, ir);
+	if (status == 0)
+		status = fixture_lower(&fx, "f");
+
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(cg_slot_count(&fx.out), 2);
+		CHECK_U64(cg_slot_at(&fx.out, 0)->size, 0);
+		CHECK_U64(cg_slot_at(&fx.out, 0)->align, 16);
+		CHECK_U64(cg_slot_at(&fx.out, 1)->size, 8);
+		CHECK_U64(cg_slot_at(&fx.out, 1)->align, 8);
+		CHECK_I64(fx.out.has_calls, 0);
+		CHECK_I64(fx.out.needs_frame_pointer, 0);
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks forms the lowering keeps on a plain footing: an 8-byte aggregate of alignment 1 is stored through a register (a doubleword store wants an offset known to be a multiple of 4), a slot address read in another block is not folded, and a comparison read twice is a value. */
+static void
+test_conservative_forms(void)
+{
+	static const char *const ir_unaligned[] = {
+		"agg A0 size 8 align 1 leaves 0:i8 1:i8 2:i8 3:i8 4:i8 5:i8 6:i8 7:i8",
+		"func $f global (blk A0 s0) -> void {",
+		"  slot s0 size 8 align 1 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_unaligned[] = {
+		"0: ADDI v0.8, [s0+0].8",
+		"0: STORE [v0+0].8, %r3.8",
+		"0: B b1",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_blocks[] = {
+		"func $f global (i64 v1) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  br b1",
+		"b1:",
+		"  store.i64 [v2+0], v1 align 8",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected_blocks[] = {
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: B b2",
+		"2: STORE [v1+0].8, v0.8",
+		"2: BLR mask=0",
+		NULL
+	};
+	static const char *const ir_twice[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = icmp.slt.i32 v1, 5",
+		"  cbr v2, b1, b2",
+		"b1:",
+		"  ret v2",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const expected_twice[] = {
+		"0: MR v0.4, %r3.4",
+		"0: B b1",
+		"1: CMPI v0.4, $5",
+		"1: SETCC v1.4, cr0.lt",
+		"1: CMPI v1.4, $0",
+		"1: BC cr0.ne, b2",
+		"1: B b3",
+		"2: EXTSW %r3.8, v1.4",
+		"2: BLR mask=1",
+		"3: LI v2.4, $0",
+		"3: EXTSW %r3.8, v2.4",
+		"3: BLR mask=1",
+		NULL
+	};
+
+	expect_function("aggregate of alignment 1", ir_unaligned, expected_unaligned);
+	expect_function("slot address in another block", ir_blocks, expected_blocks);
+	expect_function("comparison read twice", ir_twice, expected_twice);
+}
+
+/* Checks va_arg of a 4-byte aggregate (at the high end of its doubleword, copied as a word) and of a floating aggregate aligned to 16 bytes (which does not start on an even doubleword). */
+static void
+test_variable_argument_small_and_floating(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 4 align 4 leaves 0:i32",
+		"agg A1 size 16 align 16 leaves 0:f64 8:f64",
+		"func $f global (i64 v1, ...) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"  slot s1 size 4 align 4 taken",
+		"  slot s2 size 16 align 16 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  v4 = slotaddr s2",
+		"  vaarg.blk A0 [v2], [v3]",
+		"  vaarg.blk A1 [v2], [v4]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: STORE [s3+0].8, %r3.8",
+		"0: STORE [s3+8].8, %r4.8",
+		"0: STORE [s3+16].8, %r5.8",
+		"0: STORE [s3+24].8, %r6.8",
+		"0: STORE [s3+32].8, %r7.8",
+		"0: STORE [s3+40].8, %r8.8",
+		"0: STORE [s3+48].8, %r9.8",
+		"0: STORE [s3+56].8, %r10.8",
+		"0: MR v0.8, %r3.8",
+		"0: B b1",
+		"1: ADDI v1.8, [s0+0].8",
+		"1: ADDI v2.8, [s1+0].8",
+		"1: ADDI v3.8, [s2+0].8",
+		"1: LOAD v4.8, [v1+0].8",
+		"1: LOAD v5.4, [v4+4].4",
+		"1: STORE [v2+0].4, v5.4",
+		"1: ADDI v6.8, v4.8, $8",
+		"1: STORE [v1+0].8, v6.8",
+		"1: LOAD v7.8, [v1+0].8",
+		"1: LOAD v8.8, [v7+0].8",
+		"1: STORE [v3+0].8, v8.8",
+		"1: LOAD v9.8, [v7+8].8",
+		"1: STORE [v3+8].8, v9.8",
+		"1: ADDI v10.8, v7.8, $16",
+		"1: STORE [v1+0].8, v10.8",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("variable argument small and floating", ir, expected);
+}
+
+/* Checks a direct call to a symbol with an offset: the offset is the addend of the branch. */
+static void
+test_call_with_offset(void)
+{
+	static const char *const ir[] = {
+		"declare func $g",
+		"func $f global () -> void {",
+		"b0:",
+		"  call.void $g+8()",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: BL $g+8 call, {gpr=0 fpr=0 psa=0}",
+		"1: NOP_AFTER_CALL",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("call with an offset", ir, expected);
+}
+
+/* Checks a complex float whose real part takes the last floating register and whose imaginary part is in a general register: it is the low word of r10, not the high end of it. */
+static void
+test_complex_split_between_float_and_general_register(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 16 align 4 leaves 0:f32 4:f32 8:f32 12:f32",
+		"agg A1 size 8 align 4 complex leaves 0:f32 4:f32",
+		"func $f global (blk A0 s0, blk A0 s1, blk A0 s2, blk A1 s3) -> void {",
+		"  slot s0 size 16 align 4 taken",
+		"  slot s1 size 16 align 4 taken",
+		"  slot s2 size 16 align 4 taken",
+		"  slot s3 size 8 align 4 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: STFS [s0+0].4, %f1.4",
+		"0: STFS [s0+4].4, %f2.4",
+		"0: STFS [s0+8].4, %f3.4",
+		"0: STFS [s0+12].4, %f4.4",
+		"0: STFS [s1+0].4, %f5.4",
+		"0: STFS [s1+4].4, %f6.4",
+		"0: STFS [s1+8].4, %f7.4",
+		"0: STFS [s1+12].4, %f8.4",
+		"0: STFS [s2+0].4, %f9.4",
+		"0: STFS [s2+4].4, %f10.4",
+		"0: STFS [s2+8].4, %f11.4",
+		"0: STFS [s2+12].4, %f12.4",
+		"0: STFS [s3+0].4, %f13.4",
+		"0: STORE [s3+4].4, %r10.4",
+		"0: B b1",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	/* The three aggregates take f1 to f12 and six doublewords.  The complex float is f13 and, the floating registers being used up, doubleword 7 (r10), in its low word. */
+	expect_function("complex split between float and general register", ir, expected);
+}
+
 /* Checks the forms the lowering refuses: atomics, thread-local objects and extended floating types are reported as errors. */
 static void
 test_refusals(void)
@@ -2061,6 +3103,7 @@ check_signature(
 	status = fixture_lower(&fx, "callee");
 	CHECK_I64(status, 0);
 	if (status == 0) {
+		check_memory_operands(&fx.out);
 		memset(first_access, 0, sizeof(first_access));
 		machine_block = cg_block_at(&fx.out, 0);
 		for (inst_number = 0;
@@ -2087,6 +3130,7 @@ check_signature(
 	status = fixture_lower(&fx, "f");
 	CHECK_I64(status, 0);
 	if (status == 0) {
+		check_memory_operands(&fx.out);
 		memset(defined, 0, sizeof(defined));
 		machine_block = cg_block_at(&fx.out, 1);
 		call = NULL;
@@ -2182,11 +3226,27 @@ main(void)
 	test_argument_extension();
 	test_indirect_call();
 	test_call_ten_arguments();
+	test_float_register_arguments();
 	test_float_argument_modes();
 	test_aggregate_calls();
 	test_complex_params();
 	test_call_with_complex_in_the_save_area();
 	test_aggregate_argument_bytes();
+	test_variadic_with_many_named();
+	test_small_aggregate_in_the_save_area();
+	test_scalar_arguments_in_the_save_area();
+	test_result_widths();
+	test_complex_split_between_register_and_area();
+	test_large_aggregate_argument();
+	test_unfolded_slot_addresses();
+	test_folded_block_operations();
+	test_variable_argument_kinds();
+	test_huge_call();
+	test_made_slots();
+	test_complex_split_between_float_and_general_register();
+	test_call_with_offset();
+	test_conservative_forms();
+	test_variable_argument_small_and_floating();
 	test_symbols();
 	test_stack_allocation();
 	test_variable_arguments();

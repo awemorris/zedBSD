@@ -184,7 +184,7 @@ static struct p64_place p64_place_of_operand(struct ppc_isel *isel, const struct
 static struct cg_operand p64_memory(struct ppc_isel *isel, const struct p64_place *place, int64_t delta, unsigned size);
 static cg_reg p64_address_of_place(struct ppc_isel *isel, const struct p64_place *place, int64_t delta);
 static void p64_runtime_call(struct ppc_isel *isel, const char *name, cg_reg first, cg_reg second, uint64_t size);
-static unsigned p64_piece_size(uint64_t remaining, unsigned align, uint64_t offset);
+static unsigned p64_piece_size(uint64_t remaining, unsigned align);
 static void p64_copy(struct ppc_isel *isel, const struct p64_place *dest, const struct p64_place *source, uint64_t size, unsigned align);
 static void p64_load_part(struct ppc_isel *isel, cg_reg dest, const struct p64_place *place, uint64_t value_offset, unsigned size, int left);
 static void p64_store_part(struct ppc_isel *isel, const struct p64_place *place, uint64_t value_offset, unsigned size, cg_reg source, int left);
@@ -1469,19 +1469,18 @@ p64_runtime_call(
 	p64_append(isel, PPC_NOP_AFTER_CALL, 0);
 }
 
-/* Returns the size of the next piece of a block copy: the widest that the alignment, the bytes left and the offset allow. */
+/* Returns the size of the next piece of a block copy: the widest that the alignment and the bytes left allow (the pieces shrink, so each starts at a multiple of its size). */
 static unsigned
 p64_piece_size(
 	uint64_t remaining,
-	unsigned align,
-	uint64_t offset)
+	unsigned align)
 {
 	unsigned piece;
 
 	/* The widest piece is a doubleword, and no wider than the alignment. */
 	piece = 8;
 	while (piece > 1) {
-		if (piece <= align && piece <= remaining && (offset % piece) == 0)
+		if (piece <= align && piece <= remaining)
 			break;
 
 		piece = piece / 2;
@@ -1523,7 +1522,7 @@ p64_copy(
 	/* A small block is copied piece by piece through a register. */
 	offset = 0;
 	while (offset < size) {
-		piece = p64_piece_size(size - offset, align, offset);
+		piece = p64_piece_size(size - offset, align);
 		register_size = 4;
 		if (piece == 8)
 			register_size = 8;
@@ -1808,10 +1807,8 @@ p64_tail_of(
 	rounded = (agg->size + 7) / 8 * 8;
 	*value_offset = rounded - loc->psa_size;
 	*size = agg->size - *value_offset;
-	if (*size > loc->psa_size)
-		*size = loc->psa_size;
 
-	/* A value smaller than a doubleword is at the high end of it, which breaks the alignment. */
+	/* A value smaller than a doubleword is at the high end of it; the size is a multiple of the alignment, so the alignment holds there too. */
 	*dest_adjust = 0;
 	*align = agg->align;
 	if (*align > 8)
@@ -1820,10 +1817,8 @@ p64_tail_of(
 	if (*align == 0)
 		*align = 1;
 
-	if (agg->size < 8) {
+	if (agg->size < 8)
 		*dest_adjust = (int64_t)(8 - agg->size);
-		*align = 1;
-	}
 }
 
 /*
@@ -2432,7 +2427,7 @@ p64_lower_vaarg(
 	if (align > 8)
 		align = 8;
 
-	if (align == 0 || size < 8)
+	if (align == 0)
 		align = 1;
 
 	if (size > 0)
