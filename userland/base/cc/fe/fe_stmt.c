@@ -54,13 +54,14 @@ static struct fe_stmt *parse_do(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx);
+static struct fe_stmt *parse_label_body(struct fe_ctx *ctx);
 static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
 static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info);
 static void skip_statement(struct fe_ctx *ctx);
 static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
 static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
-ZC_STUB_STATIC static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt);
+static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_stmt *null_statement(struct fe_ctx *ctx, const struct zc_loc *loc);
@@ -628,13 +629,14 @@ parse_for(
 	is_declaration = fe_is_declaration_start(ctx);
 	if (is_declaration != 0) {
 		if (ctx->options->standard != FE_STD_C89) {
+			/* The later standards read the whole statement, the body included, inside the scope of the declaration. */
 			stmt = parse_for_declaration(ctx, stmt);
-		} else {
-			token = fe_peek(&ctx->lexer, 0);
-			zc_error(ctx->diag, &token->loc, "a declaration in a for statement is not allowed in C90");
-			skip_for_header(ctx);
+			return stmt;
 		}
 
+		token = fe_peek(&ctx->lexer, 0);
+		zc_error(ctx->diag, &token->loc, "a declaration in a for statement is not allowed in C90");
+		skip_for_header(ctx);
 		stmt->body = parse_loop_body(ctx);
 		return stmt;
 	}
@@ -782,7 +784,7 @@ parse_labeled(
 		label->label_defined = 1;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
-		stmt->body = fe_parse_statement(ctx);
+		stmt->body = parse_label_body(ctx);
 		return stmt;
 	}
 
@@ -812,7 +814,7 @@ parse_labeled(
 		else
 			zc_error(ctx->diag, &loc, "a case label is not inside a switch");
 
-		stmt->body = fe_parse_statement(ctx);
+		stmt->body = parse_label_body(ctx);
 		return stmt;
 	}
 
@@ -830,10 +832,51 @@ parse_labeled(
 			add_case(info, stmt, value, 0);
 	}
 
-	stmt->body = fe_parse_statement(ctx);
+	stmt->body = parse_label_body(ctx);
 
 	/* Succeeded: the labeled statement. */
 	return stmt;
+}
+
+/*
+ * Parses the statement a label labels.
+ *
+ * In C99 and C17 a declaration is not a statement, so a declaration after a
+ * label is one error; the declaration is still read, so the names it
+ * declares are known to the code that follows (C99 6.8.1, 6.8.2).
+ */
+static struct fe_stmt *
+parse_label_body(
+	struct fe_ctx *ctx)
+{
+	struct fe_stmt *body;
+	const struct fe_token *token;
+	struct zc_vec locals;
+	struct zc_loc loc;
+	int starts_declaration;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+
+	/* A statement is read as usual. */
+	starts_declaration = 0;
+	if (ctx->options->standard != FE_STD_C89)
+		starts_declaration = fe_is_declaration_start(ctx);
+
+	if (starts_declaration == 0) {
+		body = fe_parse_statement(ctx);
+		return body;
+	}
+
+	/* A declaration is reported once and read for the names it declares. */
+	zc_error(ctx->diag, &loc, "a label has to be followed by a statement, not a declaration");
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+	fe_parse_block_declaration(ctx, &locals);
+	zc_vec_free(&locals);
+	body = null_statement(ctx, &loc);
+
+	/* Succeeded: a null statement stands for the declaration. */
+	return body;
 }
 
 /*
@@ -1220,17 +1263,168 @@ parse_block_item_c99(
 	return 0;
 }
 
-/* Parses the declaration clause of a for statement (C99 6.8.5) */
-ZC_STUB_STATIC static struct fe_stmt *
+/*
+ * Tells whether the symbol may be declared by the first clause of a for
+ * statement: an object with automatic storage.
+ *
+ * Procedure referenced: [C99] 6.8.5p3 (the declaration part of a for
+ * statement shall only declare identifiers for objects having storage class
+ * auto or register).
+ */
+static int
+for_symbol_is_allowed(
+	const struct fe_symbol *symbol)
+{
+	/* Only an object is allowed: not a function, a typedef name or an enumeration constant. */
+	if (symbol->kind != FE_SYM_OBJECT)
+		return 0;
+
+	/* Its storage is automatic when it has no storage class, auto or register. */
+	if (symbol->storage == FE_SC_NONE ||
+	    symbol->storage == FE_SC_AUTO ||
+	    symbol->storage == FE_SC_REGISTER)
+		return 1;
+
+	/* static and extern are refused. */
+	return 0;
+}
+
+/*
+ * Checks what the declaration of a for statement declared in its scope:
+ * 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C99] 6.8.5p3.  A tag declared there is an identifier
+ * that is not an object, and so is a declaration that declares no object.
+ */
+static int
+check_for_declaration(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	unsigned count)
+{
+	const struct zc_hash_entry *entry;
+	const struct fe_symbol *symbol;
+	size_t index;
+	size_t total;
+	int allowed;
+
+	allowed = 1;
+
+	/* Every ordinary identifier of the scope has to be an automatic object. */
+	total = zc_hash_count(&ctx->scope->ordinary);
+	for (index = 0; index < total; index++) {
+		entry = zc_hash_entry_at(&ctx->scope->ordinary, index);
+		symbol = entry->value;
+		if (for_symbol_is_allowed(symbol) == 0)
+			allowed = 0;
+	}
+
+	/* A tag is not an object. */
+	if (zc_hash_count(&ctx->scope->tags) != 0)
+		allowed = 0;
+
+	/* A declaration with no object declares nothing the loop can use. */
+	if (count == 0)
+		allowed = 0;
+
+	if (allowed == 0) {
+		zc_error(ctx->diag, loc, "the declaration in a for statement may only declare objects with automatic storage");
+		return -1;
+	}
+
+	/* Succeeded: only automatic objects were declared. */
+	return 0;
+}
+
+/*
+ * Parses the declaration clause of a for statement (C99 6.8.5) and the rest of the statement.
+ *
+ * The statement is a block of its own: the scope opened here holds the
+ * declared objects and ends after the body, so the objects are not visible
+ * after the loop (6.8.5p5).
+ *
+ * Procedure referenced: [C99] 6.8.5p3 and p5.
+ */
+static struct fe_stmt *
 parse_for_declaration(
 	struct fe_ctx *ctx,
 	struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct fe_stmt *decl_stmt;
+	struct fe_expr *expr;
+	struct fe_local_decl *local;
+	struct fe_scope_record *record;
+	struct fe_symbol **symbols;
+	const struct fe_token *token;
+	struct zc_vec locals;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	unsigned count;
+	unsigned index;
+	int is_semicolon;
+	int is_close;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	errors_before = ctx->diag->error_count;
+
+	/* The declaration lives in a scope of its own. */
+	fe_scope_push(ctx, FE_SCOPE_BLOCK);
+	zc_vec_init(&locals, sizeof(struct fe_local_decl));
+
+	/* The declaration takes its own semicolon. */
+	fe_parse_block_declaration(ctx, &locals);
+	count = (unsigned)locals.count;
+
+	/* A mistake the declaration already reported is not reported again. */
+	if (ctx->diag->error_count == errors_before)
+		check_for_declaration(ctx, &loc, count);
+
+	/* The objects become one declaration item, run once before the loop. */
+	record = zc_arena_alloc(&ctx->arena, sizeof(*record), 8);
+	if (count != 0) {
+		decl_stmt = fe_stmt_new(ctx, FE_S_DECL, &loc);
+		decl_stmt->decls = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_local_decl), 8);
+		symbols = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(struct fe_symbol *), 8);
+		for (index = 0; index < count; index++) {
+			local = zc_vec_at(&locals, index);
+			decl_stmt->decls[index] = *local;
+			symbols[index] = local->symbol;
+		}
+
+		decl_stmt->decl_count = count;
+		stmt->init_decl = decl_stmt;
+		record->symbols = symbols;
+		record->count = count;
+	}
+
+	stmt->scope = record;
+	zc_vec_free(&locals);
+
+	/* The condition is tested before each pass; a missing one means forever. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (is_semicolon == 0) {
+		expr = fe_parse_expression(ctx);
+		stmt->cond = condition_expression(ctx, expr);
+	}
+
+	expect_closing(ctx, FE_P_SEMICOLON, "the condition of for", errors_before);
+
+	/* The step is evaluated after each pass. */
+	is_close = token_is_punct(ctx, 0, FE_P_RPAREN);
+	if (is_close == 0) {
+		expr = fe_parse_expression(ctx);
+		stmt->step = full_expression(ctx, expr);
+	}
+
+	expect_closing(ctx, FE_P_RPAREN, "the header of for", errors_before);
+
+	/* The body is inside the scope of the declaration. */
+	stmt->body = parse_loop_body(ctx);
+	fe_scope_pop(ctx);
+
+	/* Succeeded: the for statement. */
+	return stmt;
 }
 
 /* Tells whether the token at distance is the punctuator. */
@@ -1414,7 +1608,8 @@ skip_for_header(
  * Parses a return statement (C90 6.6.6.4) after the keyword.
  *
  * A value is an error in a function that returns void; a missing value in
- * another function is a warning under -Wall.  A returned value is converted to
+ * another function is an error in C99 and C17 (C99 6.8.6.4p1) and a warning
+ * under -Wall in C90.  A returned value is converted to
  * the return type by the rules of assignment.
  */
 static struct fe_stmt *
@@ -1450,6 +1645,9 @@ parse_return(
 		/* The value is converted to the type the function returns. */
 		if (is_void == 0 && ctx->options->syntax_only == 0)
 			stmt->expr = fe_sema_assign_convert(ctx, stmt->expr, result_type, "return");
+	} else if (is_void == 0 && ctx->options->standard != FE_STD_C89) {
+		/* The later standards make a return without an expression in such a function a constraint violation (C99 6.8.6.4p1). */
+		zc_error(ctx->diag, loc, "a return statement without a value in a function that returns a value");
 	} else if (is_void == 0 && ctx->options->warn_all != 0) {
 		/* A function that returns a value should not return without one. */
 		zc_warning(ctx->diag, loc, "a return statement without a value in a function that returns a value");

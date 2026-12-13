@@ -176,7 +176,9 @@ ZC_STUB_STATIC static const struct fe_type *parse_atomic_specifier(struct fe_ctx
 static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
 static void skip_array_bracket(struct fe_ctx *ctx);
 static int check_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
-ZC_STUB_STATIC static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
+static int c99_inline_definition(struct fe_ctx *ctx, struct fe_symbol *symbol);
+static void check_inline_definitions(struct fe_ctx *ctx);
+static int object_is_const(const struct fe_type *type);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static int token_is_keyword(struct fe_ctx *ctx, unsigned distance, enum fe_keyword keyword);
 static int token_is_end(struct fe_ctx *ctx);
@@ -251,6 +253,10 @@ fe_parse_translation_unit(
 				fe_advance(&ctx->lexer);
 		}
 	}
+
+	/* Whether a definition is an inline definition is known only when every declaration of the function has been read. */
+	if (ctx->options->standard != FE_STD_C89)
+		check_inline_definitions(ctx);
 
 	/* A translation unit with no declaration is outside C90. */
 	if (declaration_count == 0) {
@@ -2371,6 +2377,7 @@ declare(
 	enum fe_linkage linkage;
 	enum fe_storage storage;
 	int is_function;
+	int is_const;
 	int at_file_scope;
 	int compatible;
 	int from_system;
@@ -2422,6 +2429,13 @@ declare(
 	if (spec->is_inline != 0 && is_function == 0) {
 		zc_error(ctx->diag, &loc, "'inline' is only allowed on functions");
 	}
+
+	/* The later standards forbid inline in a declaration of main in a hosted environment (C99 6.7.4p4). */
+	if (spec->is_inline != 0 &&
+	    is_function != 0 &&
+	    ctx->options->standard != FE_STD_C89 &&
+	    strcmp(name, "main") == 0)
+		zc_error(ctx->diag, &loc, "'main' cannot be declared inline");
 
 	/* The same scope may not declare a name twice, except for names with linkage. */
 	existing = fe_scope_lookup_current(ctx, name);
@@ -2499,6 +2513,25 @@ declare(
 	entity = symbol;
 	if (linkage != FE_LINK_NONE)
 		entity = symbol->entity;
+
+	/* A file-scope declaration without inline, or with extern, makes an inline definition an external definition (C99 6.7.4p7). */
+	if (is_function != 0 &&
+	    at_file_scope != 0 &&
+	    (spec->is_inline == 0 || storage == FE_SC_EXTERN))
+		entity->inline_external = 1;
+
+	/* A function body that defines a modifiable object of static storage is noted for the inline rules (C99 6.7.4p3). */
+	if (is_function == 0 &&
+	    at_file_scope == 0 &&
+	    storage == FE_SC_STATIC &&
+	    ctx->function != NULL &&
+	    ctx->function->has_static_object == 0) {
+		is_const = object_is_const(type);
+		if (is_const == 0) {
+			ctx->function->has_static_object = 1;
+			ctx->function->static_object_loc = loc;
+		}
+	}
 
 	/* A function is defined by its body, an object by its initializer or its storage. */
 	if (is_function != 0) {
@@ -2882,10 +2915,6 @@ parse_function_definition(
 	status = fe_parse_function_body(ctx, function);
 	ctx->function = NULL;
 	fe_scope_pop(ctx);
-
-	/* The later standards give inline definitions their own rules. */
-	if (symbol->is_inline != 0 && ctx->options->standard != FE_STD_C89)
-		c99_inline_definition(ctx, symbol);
 
 	/* Reports whether the body was read. */
 	if (status != 0)
@@ -3411,17 +3440,88 @@ check_flexible_member(
 	return 0;
 }
 
-/* Applies the C99 rules of inline definitions to a function. */
-ZC_STUB_STATIC static int
+/*
+ * Tells whether an object of type may not be modified: it is const, or an
+ * array of const elements.
+ */
+static int
+object_is_const(
+	const struct fe_type *type)
+{
+	/* An array is as const as its element. */
+	if (type->kind == FE_TY_ARRAY)
+		return object_is_const(type->base);
+
+	/* Any other type says it itself. */
+	if ((type->quals & FE_QUAL_CONST) != 0)
+		return 1;
+
+	/* Nothing makes it const. */
+	return 0;
+}
+
+/*
+ * Applies the C99 rules of inline definitions to a function: 1 when its
+ * definition is an inline definition, else 0.
+ *
+ * Procedure referenced: [C99] 6.7.4p3 (an inline definition of a function
+ * with external linkage shall not define a modifiable object with static
+ * storage duration, and shall not refer to an identifier with internal
+ * linkage) and 6.7.4p7 (a definition is an inline definition when every
+ * file-scope declaration of the function has inline and none has extern).
+ * The constraints are reported at the place the body gave.
+ */
+static int
 c99_inline_definition(
 	struct fe_ctx *ctx,
 	struct fe_symbol *symbol)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(symbol);
+	struct fe_function *function;
+	int is_inline;
 
-	ZC_STUB();
-	return 0;
+	function = symbol->function;
+
+	/* Only a function with a body and external linkage can have an inline definition. */
+	if (symbol->kind != FE_SYM_FUNCTION || function == NULL)
+		return 0;
+
+	if (symbol->linkage != FE_LINK_EXTERNAL)
+		return 0;
+
+	/* Some declaration without inline, or with extern, makes the definition an external one. */
+	is_inline = symbol->is_inline;
+	if (function->symbol != NULL && function->symbol->is_inline != 0)
+		is_inline = 1;
+
+	if (is_inline == 0 || symbol->inline_external != 0)
+		return 0;
+
+	/* The body of an inline definition may not depend on anything private to this unit. */
+	if (function->has_static_object != 0)
+		zc_error(ctx->diag, &function->static_object_loc, "an inline definition of '%s' defines a modifiable object with static storage duration", symbol->name);
+
+	if (function->refers_internal != 0)
+		zc_error(ctx->diag, &function->internal_ref_loc, "an inline definition of '%s' refers to an identifier with internal linkage", symbol->name);
+
+	/* Succeeded: an inline definition. */
+	return 1;
+}
+
+/* Applies the rules of inline definitions to every function the unit defines. */
+static void
+check_inline_definitions(
+	struct fe_ctx *ctx)
+{
+	struct fe_symbol *entity;
+	size_t index;
+
+	/* Each function with a body is looked at once, after all its declarations. */
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		c99_inline_definition(ctx, entity);
+	}
 }
 
 /* Reads one member declarator, with its bit-field width if any, and appends the member. */

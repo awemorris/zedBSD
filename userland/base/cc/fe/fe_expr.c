@@ -716,6 +716,16 @@ parse_primary(
 	/* Chooses by the kind of the current token. */
 	switch (token->kind) {
 	case FE_T_IDENT:
+		/* The predefined identifier of a function body is typed by its own check, unless a declaration of the name is visible (C99 6.4.2.2). */
+		if (ctx->options->standard != FE_STD_C89 &&
+		    ctx->function != NULL &&
+		    strcmp(token->spelling, "__func__") == 0 &&
+		    fe_scope_lookup(ctx, token->spelling) == NULL) {
+			expr = fe_expr_new(ctx, FE_E_FUNC_NAME, &loc);
+			fe_advance(&ctx->lexer);
+			return expr;
+		}
+
 		/* A name; the semantic pass finds what it denotes. */
 		expr = fe_expr_new(ctx, FE_E_IDENT, &loc);
 		expr->name = token->spelling;
