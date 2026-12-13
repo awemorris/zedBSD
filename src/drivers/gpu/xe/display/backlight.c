@@ -18,8 +18,19 @@
  * VESA eDP AUX method asks the panel over the AUX channel of the port the
  * firmware's transcoder drives: a panel that can take its brightness over
  * AUX is put in that mode (and its light enabled over AUX when it can be),
- * and the brightness registers (one or two bytes) move.  The brightness
- * the firmware left is read first and never changed by the driver itself.
+ * and the brightness registers (one or two bytes) move.  The Intel AUX
+ * method asks a panel that carries Intel's brightness interface: the panel
+ * is told the source's OUI, given the luminance range its nits scale spans
+ * (from its EDID's HDR static metadata when it has one), put in the mode
+ * that takes its brightness in nits over AUX, and the nits move.  The
+ * brightness the firmware left is read first and never changed by the
+ * driver itself.
+ *
+ * The method is chosen from what the eDP panel answers, before the VBT's
+ * method: Intel's interface when the panel offers it (and is an eDP 1.4b
+ * or older panel), else the VESA interface when the VBT names it, the
+ * panel is eDP 1.5 or newer, or the display's PWM does not run; else the
+ * VBT's PWM.
  *
  * An AUX request writes its bytes into the channel's data registers (the
  * first byte in a register's high byte), then the control with the
@@ -31,9 +42,9 @@
  * The light's operations take the light's mutex; the class calls them one
  * at a time, and the display's power request comes from the lease holder.
  *
- * XXX: the VBT's panel type 0xff (match the panel's PnP ID) and the Intel
- * HDR AUX interface are not read; such a panel takes entry 0, or offers no
- * light.
+ * XXX: the VBT's panel type 0xff (match the panel's PnP ID) is not read;
+ * such a panel takes entry 0, or offers no light.  Intel's interface is
+ * used only when the panel takes its SDR brightness over AUX too.
  */
 
 #include "backlight.h"
@@ -142,8 +153,81 @@
  */
 #define XE_DPCD_TCON_CAP		0x340U
 
+/*
+ * Intel's brightness interface: the eDP versions that bound its use
+ * (1.4b is the newest that takes it, 1.5 the first that takes the VESA
+ * interface in its place), the capability bits it needs (the nits scale
+ * in the second byte, SDR brightness over AUX in the third), the source
+ * OUI the panel must be told, the control byte (bit 4 takes the brightness
+ * over AUX in nits, bit 7 lets the source's own colorimetry packet stand),
+ * the panel's luminance range (minimum and maximum, two bytes each) and
+ * the brightness (two bytes of nits, then the frame delay and the steps
+ * per frame, which are 0 for an immediate change).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c
+ * (INTEL_EDP_HDR_TCON_CAP1, INTEL_EDP_HDR_TCON_BRIGHTNESS_NITS_CAP,
+ * INTEL_EDP_HDR_TCON_CAP2, INTEL_EDP_SDR_TCON_BRIGHTNESS_AUX_CAP,
+ * INTEL_EDP_HDR_GETSET_CTRL_PARAMS, INTEL_EDP_HDR_TCON_BRIGHTNESS_AUX_ENABLE,
+ * INTEL_EDP_HDR_TCON_SDP_OVERRIDE_AUX,
+ * INTEL_EDP_HDR_PANEL_LUMINANCE_OVERRIDE, INTEL_EDP_BRIGHTNESS_NITS_LSB,
+ * the 512 nits range of intel_dp_aux_hdr_setup_backlight()),
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_dp_init_source_oui(): the
+ * OUI 00 aa 01 at DP_SOURCE_OUI) and the eDP versions DP_EDP_14b and
+ * DP_EDP_15 of Linux 7.1 include/drm/display/drm_dp.h.
+ */
+#define XE_DPCD_EDP_14B			0x05U
+#define XE_DPCD_EDP_15			0x06U
+#define XE_DPCD_SOURCE_OUI		0x300U
+#define XE_DPCD_TCON_CAP1_NITS		0x10U
+#define XE_DPCD_TCON_CAP2_SDR_AUX	0x01U
+#define XE_DPCD_TCON_CONTROL		0x344U
+#define XE_DPCD_TCON_CONTROL_AUX	0x10U
+#define XE_DPCD_TCON_CONTROL_SDP	0x80U
+#define XE_DPCD_TCON_LUMINANCE		0x34aU
+#define XE_DPCD_TCON_NITS		0x354U
+#define XE_TCON_BYTES			4U
+#define XE_INTEL_OUI_WAIT_MS		30U
+#define XE_INTEL_NITS_MAX		512U
+
+/*
+ * The panel's maximum luminance and its encoding in the EDID's HDR static
+ * metadata: the CTA-861 extension block's tag and the extended data block
+ * that holds it, where the data blocks lie in the extension (from byte 4
+ * to the byte the third byte names), the bytes of the static metadata
+ * (the extension tag, the EOTFs, the metadata types, the maximum
+ * luminance, the maximum frame-average luminance and the minimum
+ * luminance, a coded byte each), and the 32 values of 50 * 2^(n/32) the
+ * code's low five bits give.
+ *
+ * Values referenced: Linux 7.1 drivers/gpu/drm/drm_edid.c
+ * (CTA_EXT_DB_HDR_STATIC_METADATA, drm_parse_hdr_metadata_block(),
+ * drm_calculate_luminance_range(): pre_computed_values).
+ */
+#define XE_EDID_BLOCK_BYTES		128U
+#define XE_EDID_EXTENSION_COUNT		126U
+#define XE_EDID_BLOCKS_MAX		4U
+#define XE_EDID_CTA_TAG			0x02U
+#define XE_EDID_CTA_DATA_START		4U
+#define XE_CTA_BLOCK_EXTENDED		7U
+#define XE_CTA_EXTENDED_HDR_STATIC	6U
+#define XE_CTA_HDR_MIN_LENGTH		6U
+#define XE_CTA_HDR_TYPE1		0x01U
+static const uint8_t xe_luminance_steps[32] = {
+	50, 51, 52, 53, 55, 56, 57, 58, 59, 61, 62, 63, 65, 66, 68, 69,
+	71, 72, 74, 75, 77, 79, 81, 82, 84, 86, 88, 90, 92, 94, 96, 98
+};
+
 /* How many bytes of each capability block the report reads. */
 #define XE_DPCD_REPORT_BYTES		4U
+
+/* What the panel's eDP and Intel capability bytes said, and whether they were read. */
+struct xe_dpcd_probe {
+	int edp_read;
+	int intel_read;
+	uint8_t edp[XE_DPCD_REPORT_BYTES];
+	uint8_t intel[XE_DPCD_REPORT_BYTES];
+};
 
 /* The range of a backlight device's brightness: a percentage. */
 #define XE_LIGHT_PERCENT_MAX		100U
@@ -170,6 +254,8 @@ struct xe_backlight {
 	int aux_enable;
 	uint32_t aux_max;
 	uint32_t min_level;
+	uint32_t nits_min;
+	uint32_t nits_max;
 	uint32_t percent;
 	int off;
 	struct kern_backlight *published;
@@ -180,8 +266,15 @@ static int xe_backlight_set(void *context, uint32_t percent);
 static int xe_backlight_read_vbt(struct xe_device *device, struct xe_vbt_light *light);
 static int xe_backlight_pwm_start(struct xe_backlight *backlight, const struct xe_vbt_light *light);
 static int xe_backlight_aux_start(struct xe_backlight *backlight, const struct xe_vbt_light *light, unsigned port);
+static int xe_backlight_intel_start(struct xe_backlight *backlight, unsigned port);
+static int xe_backlight_intel_usable(const struct xe_dpcd_probe *probe);
+static int xe_backlight_vesa_wanted(struct xe_backlight *backlight, const struct xe_vbt_light *light, const struct xe_dpcd_probe *probe);
+static int xe_backlight_source_oui(struct xe_backlight *backlight);
+static void xe_backlight_luminance(struct xe_backlight *backlight);
+static int xe_backlight_nits_read(struct xe_backlight *backlight, uint32_t *nits);
+static int xe_backlight_nits_write(struct xe_backlight *backlight, uint32_t nits);
 static int xe_backlight_channel(unsigned port, unsigned *channel);
-static void xe_backlight_report_dpcd(struct xe_device *device, unsigned pipe);
+static void xe_backlight_report_dpcd(struct xe_device *device, unsigned pipe, struct xe_dpcd_probe *probe);
 static int xe_backlight_level(struct xe_backlight *backlight, uint32_t percent);
 static int xe_backlight_read_level(struct xe_backlight *backlight, uint32_t *percent);
 static uint32_t xe_le16(const uint8_t *bytes);
@@ -202,8 +295,10 @@ drv_xe_backlight_init(
 {
 	struct xe_backlight *backlight;
 	struct xe_vbt_light light;
+	struct xe_dpcd_probe probe;
 	uint32_t ddi;
 	unsigned port;
+	int tried_vesa;
 	int error;
 
 	/* A light offered already is the answer. */
@@ -211,7 +306,7 @@ drv_xe_backlight_init(
 		return 0;
 
 	/* What the panel says about its light, once, before the method is chosen. */
-	xe_backlight_report_dpcd(device, pipe);
+	xe_backlight_report_dpcd(device, pipe, &probe);
 
 	/* The VBT's description of the panel's light. */
 	error = xe_backlight_read_vbt(device, &light);
@@ -235,14 +330,33 @@ drv_xe_backlight_init(
 	ddi = drv_xe_de_read(&backlight->de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
 	port = ((ddi >> 27) & 0x0fU) - 1U;
 
-	/* The method the VBT names. */
-	if (light.method == XE_VBT_METHOD_DISPLAY) {
-		error = xe_backlight_pwm_start(backlight, &light);
-	} else if (light.method == XE_VBT_METHOD_VESA_AUX) {
+	/*
+	 * The panel's AUX interfaces come before the VBT's method, Intel's
+	 * first, as Linux orders them.  Linux tries the VESA interface only
+	 * when the VBT names it or the panel is eDP 1.5 or newer; this driver
+	 * also tries it when the display's PWM does not run, as a panel that
+	 * takes its brightness over AUX is then the only light there is.
+	 */
+	error = ENOTSUP;
+	tried_vesa = 0;
+	if (xe_backlight_intel_usable(&probe))
+		error = xe_backlight_intel_start(backlight, port);
+	if (error != 0 && xe_backlight_vesa_wanted(backlight, &light, &probe)) {
+		tried_vesa = 1;
 		error = xe_backlight_aux_start(backlight, &light, port);
-	} else {
-		kern_logf("xe: backlight: control method %u of panel %u is not driven; no backlight device\n", light.method, light.panel_type);
-		error = ENOTSUP;
+	}
+
+	/* Without an AUX interface, the method the VBT names. */
+	if (error != 0) {
+		if (light.method == XE_VBT_METHOD_DISPLAY) {
+			error = xe_backlight_pwm_start(backlight, &light);
+		} else if (light.method == XE_VBT_METHOD_VESA_AUX) {
+			if (!tried_vesa)
+				error = xe_backlight_aux_start(backlight, &light, port);
+		} else {
+			kern_logf("xe: backlight: control method %u of panel %u is not driven; no backlight device\n", light.method, light.panel_type);
+			error = ENOTSUP;
+		}
 	}
 	if (error != 0) {
 		kern_free(backlight);
@@ -266,7 +380,8 @@ drv_xe_backlight_init(
 
 	kern_logf("xe: backlight: panel %u, %s, brightness %u%%\n",
 	    light.panel_type,
-	    (backlight->kind == XE_LIGHT_PWM) ? "the display's PWM" : "the panel's AUX brightness",
+	    (backlight->kind == XE_LIGHT_PWM) ? "the display's PWM" :
+	    (backlight->kind == XE_LIGHT_INTEL) ? "the panel's Intel AUX brightness" : "the panel's AUX brightness",
 	    (unsigned)backlight->percent);
 
 	/* Succeeded: the light is offered. */
@@ -332,6 +447,9 @@ drv_xe_backlight_power(
 		/* Off: no duty, or the panel's light disabled. */
 		if (backlight->kind == XE_LIGHT_PWM) {
 			drv_xe_de_write(&backlight->de, XE_PWM_DUTY + backlight->pwm_at, 0U);
+		} else if (backlight->kind == XE_LIGHT_INTEL) {
+			/* Intel's interface has no way to switch the light: the least nits is as dark as it goes. */
+			error = xe_backlight_level(backlight, 0U);
 		} else {
 			control = 0U;
 			if (backlight->aux_enable)
@@ -502,6 +620,77 @@ drv_xe_light_percent(
 	return (uint32_t)(((uint64_t)(duty - min_duty) * XE_LIGHT_PERCENT_MAX + (period - min_duty) / 2U) / (period - min_duty));
 }
 
+/*
+ * Reads the luminance range from an EDID's HDR static metadata: the CTA
+ * extension block's data blocks are walked for the extended block of the
+ * static metadata, which must name metadata type 1 and carry the minimum
+ * luminance byte.  The maximum is 50 * 2^(code / 32) nits of the maximum
+ * frame-average luminance byte (as Linux takes it) and the minimum a
+ * share of it by the minimum luminance byte.  Returns 0 with the range,
+ * or ENOENT when the EDID has no such block.
+ *
+ * Procedure referenced: Linux 7.1 drivers/gpu/drm/drm_edid.c
+ * (drm_parse_hdr_metadata_block(), drm_calculate_luminance_range()).
+ */
+int
+drv_xe_edid_luminance(
+	const uint8_t *edid,
+	size_t length,
+	uint32_t *min_nits,
+	uint32_t *max_nits)
+{
+	const uint8_t *extension;
+	const uint8_t *data;
+	unsigned block;
+	unsigned end;
+	unsigned at;
+	unsigned size;
+	uint32_t average;
+	uint32_t darkest;
+	uint32_t maximum;
+	uint32_t share;
+
+	/* Each extension block of the CTA kind. */
+	for (block = 1U; (block + 1U) * XE_EDID_BLOCK_BYTES <= length; block++) {
+		extension = edid + block * XE_EDID_BLOCK_BYTES;
+		if (extension[0] != XE_EDID_CTA_TAG)
+			continue;
+
+		/* Its data blocks lie from byte 4 to the byte the third byte names. */
+		end = extension[2];
+		if (end > XE_EDID_BLOCK_BYTES - 1U)
+			end = XE_EDID_BLOCK_BYTES - 1U;
+		for (at = XE_EDID_CTA_DATA_START; at < end; at += 1U + size) {
+			data = extension + at;
+			size = data[0] & 0x1fU;
+			if (at + 1U + size > end)
+				break;
+
+			/* The extended block of the HDR static metadata. */
+			if ((data[0] >> 5) != XE_CTA_BLOCK_EXTENDED || size < 1U || data[1] != XE_CTA_EXTENDED_HDR_STATIC)
+				continue;
+
+			/* Metadata type 1 and the block's six bytes (through the minimum luminance) must be there. */
+			if (size < XE_CTA_HDR_MIN_LENGTH || (data[3] & XE_CTA_HDR_TYPE1) == 0U)
+				return ENOENT;
+
+			/* The maximum from 50 * 2^(code / 32), the minimum from the minimum byte's share. */
+			average = data[5];
+			darkest = data[6];
+			maximum = (1U << (average >> 5)) * xe_luminance_steps[average & 0x1fU];
+			share = (darkest + 127U) / 255U;
+			*max_nits = maximum;
+			*min_nits = maximum * ((share * share + 50U) / 100U);
+
+			/* Succeeded: the panel's range. */
+			return 0;
+		}
+	}
+
+	/* No HDR static metadata. */
+	return ENOENT;
+}
+
 /* Reads the brightness for the class: the provider's get. */
 static int
 xe_backlight_get(
@@ -642,23 +831,31 @@ xe_backlight_channel(
 /*
  * Reads and logs the panel's eDP capability bytes (0x700 to 0x703) and its
  * Intel capability bytes (0x340 to 0x343), one line each, to show which
- * brightness interface the panel offers.  Changes nothing: a port without
- * an AUX channel or a panel that does not answer only gets its error logged.
+ * brightness interface the panel offers, and keeps them for the choice of
+ * the interface.  Changes nothing on the panel: a port without an AUX
+ * channel or a panel that does not answer only gets its error logged, and
+ * its bytes are marked not read.
  */
 static void
 xe_backlight_report_dpcd(
 	struct xe_device *device,
-	unsigned pipe)
+	unsigned pipe,
+	struct xe_dpcd_probe *probe)
 {
 	struct xe_de de;
 	struct xe_aux aux;
-	uint8_t edp[XE_DPCD_REPORT_BYTES];
-	uint8_t intel[XE_DPCD_REPORT_BYTES];
+	uint8_t *edp;
+	uint8_t *intel;
 	uint32_t ddi;
 	unsigned port;
 	unsigned channel;
 	int edp_error;
 	int intel_error;
+
+	/* Nothing read yet. */
+	kern_memset(probe, 0, sizeof(*probe));
+	edp = probe->edp;
+	intel = probe->intel;
 
 	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one). */
 	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
@@ -674,6 +871,8 @@ xe_backlight_report_dpcd(
 	edp_error = drv_xe_aux_dpcd(&aux, 0, XE_DPCD_EDP_REVISION, edp, XE_DPCD_REPORT_BYTES);
 	intel_error = drv_xe_aux_dpcd(&aux, 0, XE_DPCD_TCON_CAP, intel, XE_DPCD_REPORT_BYTES);
 
+	probe->edp_read = (edp_error == 0);
+	probe->intel_read = (intel_error == 0);
 	if (edp_error == 0) {
 		kern_logf("xe: backlight: port %c eDP DPCD 0x700: %02x %02x %02x %02x\n",
 		    'A' + (int)port, (unsigned)edp[0], (unsigned)edp[1], (unsigned)edp[2], (unsigned)edp[3]);
@@ -686,6 +885,286 @@ xe_backlight_report_dpcd(
 	} else {
 		kern_logf("xe: backlight: port %c Intel DPCD 0x340 not read: %d\n", 'A' + (int)port, intel_error);
 	}
+}
+
+/*
+ * Reports nonzero when the panel offers Intel's brightness interface: an
+ * eDP 1.4b or older panel (a newer one is for the VESA interface) whose
+ * Intel capability block names version 1 or later, brightness in nits and
+ * SDR brightness over AUX.  A panel whose SDR brightness is the display's
+ * PWM is left to the PWM, as the interface's own PWM half is not driven.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c
+ * (intel_dp_aux_supports_hdr_backlight(), intel_dp_aux_init_backlight_funcs()).
+ */
+static int
+xe_backlight_intel_usable(
+	const struct xe_dpcd_probe *probe)
+{
+	/* Both blocks must have been read. */
+	if (!probe->edp_read || !probe->intel_read)
+		return 0;
+
+	/* A newer eDP panel takes the VESA interface. */
+	if (probe->edp[0] > XE_DPCD_EDP_14B)
+		return 0;
+
+	/* Intel's version, the nits scale and SDR brightness over AUX. */
+	if (probe->intel[0] < 1U)
+		return 0;
+	if ((probe->intel[1] & XE_DPCD_TCON_CAP1_NITS) == 0U)
+		return 0;
+	if ((probe->intel[2] & XE_DPCD_TCON_CAP2_SDR_AUX) == 0U)
+		return 0;
+
+	/* Succeeded: Intel's interface is the panel's. */
+	return 1;
+}
+
+/*
+ * Reports nonzero when the VESA interface is to be tried: the VBT names
+ * it, the panel is eDP 1.5 or newer, or the display's PWM does not run
+ * (Linux does not try it for a VBT that names the display's PWM on an eDP
+ * 1.4b panel, but then the PWM is the light; here there is none without it).
+ */
+static int
+xe_backlight_vesa_wanted(
+	struct xe_backlight *backlight,
+	const struct xe_vbt_light *light,
+	const struct xe_dpcd_probe *probe)
+{
+	uint32_t control;
+	uint32_t period;
+	uint32_t at;
+
+	/* The VBT names it. */
+	if (light->method == XE_VBT_METHOD_VESA_AUX)
+		return 1;
+
+	/* The panel is eDP 1.5 or newer. */
+	if (probe->edp_read && probe->edp[0] >= XE_DPCD_EDP_15)
+		return 1;
+
+	/* The display's PWM controller the VBT names does not run, and the panel answers. */
+	at = (light->controller & 1U) * XE_PWM_CONTROLLER_STRIDE;
+	control = drv_xe_de_read(&backlight->de, XE_PWM_CONTROL + at);
+	period = drv_xe_de_read(&backlight->de, XE_PWM_PERIOD + at);
+	if (probe->edp_read && ((control & XE_PWM_ENABLE) == 0U || period == 0U))
+		return 1;
+
+	/* Succeeded: the VESA interface is not needed. */
+	return 0;
+}
+
+/*
+ * Tells the panel the source's OUI, unless it holds it already (so that
+ * what the panel keeps for the OUI is not cleared), and waits for the
+ * panel to take it up, as the panel's capabilities and brightness
+ * registers answer only after that.  Returns 0 or the AUX error.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_dp_init_source_oui(),
+ * intel_dp_wait_source_oui()).
+ */
+static int
+xe_backlight_source_oui(
+	struct xe_backlight *backlight)
+{
+	static const uint8_t wanted[3] = { 0x00U, 0xaaU, 0x01U };
+	uint8_t current[3];
+	unsigned index;
+	int same;
+	int error;
+
+	/* The OUI the panel holds. */
+	error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_SOURCE_OUI, current, 3U);
+	same = (error == 0);
+	for (index = 0U; same && index < 3U; index++) {
+		if (current[index] != wanted[index])
+			same = 0;
+	}
+
+	/* The OUI is written, and the panel given time, when it differs. */
+	if (!same) {
+		current[0] = wanted[0];
+		current[1] = wanted[1];
+		current[2] = wanted[2];
+		error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_SOURCE_OUI, current, 3U);
+		if (error != 0)
+			return error;
+		sched_sleep(sched_ticks() + kern_ms_to_ticks(XE_INTEL_OUI_WAIT_MS));
+	}
+
+	/* Succeeded: the panel holds the OUI. */
+	return 0;
+}
+
+/*
+ * Finds the luminance range the panel's nits scale spans, from its EDID's
+ * HDR static metadata when it has one, else 0 to 512 nits, and tells the
+ * panel (the range it overrides its own with).  A panel that does not
+ * take the range is still driven in nits against it.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c
+ * (intel_dp_aux_hdr_setup_backlight(),
+ * intel_dp_aux_write_panel_luminance_override()).
+ */
+static void
+xe_backlight_luminance(
+	struct xe_backlight *backlight)
+{
+	uint8_t edid[XE_EDID_BLOCKS_MAX * XE_EDID_BLOCK_BYTES];
+	uint8_t range[XE_TCON_BYTES];
+	unsigned extensions;
+	unsigned length;
+	unsigned block;
+	int from_edid;
+	int error;
+
+	/* The EDID's blocks over the AUX channel: the base block, then its extensions. */
+	backlight->nits_min = 0U;
+	backlight->nits_max = XE_INTEL_NITS_MAX;
+	from_edid = 0;
+	length = 0U;
+	error = drv_xe_aux_edid_block(&backlight->aux, 0U, edid);
+	if (error == 0) {
+		length = XE_EDID_BLOCK_BYTES;
+		extensions = edid[XE_EDID_EXTENSION_COUNT];
+		if (extensions > XE_EDID_BLOCKS_MAX - 1U)
+			extensions = XE_EDID_BLOCKS_MAX - 1U;
+		for (block = 1U; block <= extensions; block++) {
+			if (drv_xe_aux_edid_block(&backlight->aux, block, edid + block * XE_EDID_BLOCK_BYTES) != 0)
+				break;
+			length += XE_EDID_BLOCK_BYTES;
+		}
+
+		/* The range the HDR static metadata gives, if there is one. */
+		if (drv_xe_edid_luminance(edid, length, &backlight->nits_min, &backlight->nits_max) == 0) {
+			from_edid = 1;
+		} else {
+			backlight->nits_min = 0U;
+			backlight->nits_max = XE_INTEL_NITS_MAX;
+		}
+	}
+
+	kern_logf("xe: backlight: Intel AUX interface, %u..%u nits (%s)\n",
+	    (unsigned)backlight->nits_min,
+	    (unsigned)backlight->nits_max,
+	    from_edid ? "the EDID's HDR static metadata" : (length != 0U) ? "the EDID has none" : "the EDID was not read");
+
+	/* The panel's range: minimum then maximum, two bytes each, low byte first. */
+	range[0] = (uint8_t)backlight->nits_min;
+	range[1] = (uint8_t)(backlight->nits_min >> 8);
+	range[2] = (uint8_t)backlight->nits_max;
+	range[3] = (uint8_t)(backlight->nits_max >> 8);
+	(void)drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_TCON_LUMINANCE, range, XE_TCON_BYTES);
+}
+
+/* Reads the panel's brightness in nits.  Returns 0 or the AUX error. */
+static int
+xe_backlight_nits_read(
+	struct xe_backlight *backlight,
+	uint32_t *nits)
+{
+	uint8_t bytes[2];
+	int error;
+
+	/* Low byte first. */
+	error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_TCON_NITS, bytes, 2U);
+	if (error != 0)
+		return error;
+	*nits = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8);
+
+	/* Succeeded: the nits. */
+	return 0;
+}
+
+/* Sets the panel's brightness in nits, taking effect at once.  Returns 0 or the AUX error. */
+static int
+xe_backlight_nits_write(
+	struct xe_backlight *backlight,
+	uint32_t nits)
+{
+	uint8_t bytes[XE_TCON_BYTES];
+
+	/* The nits low byte first, then no frame delay and no steps per frame. */
+	bytes[0] = (uint8_t)nits;
+	bytes[1] = (uint8_t)(nits >> 8);
+	bytes[2] = 0U;
+	bytes[3] = 0U;
+
+	/* Succeeded when the panel took the four bytes. */
+	return drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_TCON_NITS, bytes, XE_TCON_BYTES);
+}
+
+/*
+ * Takes Intel's brightness interface: the channel of the port, powered;
+ * the panel told the source's OUI and its luminance range; the brightness
+ * it shows kept (or the brightest when the brightness was not on the AUX
+ * channel yet), and its brightness put on the AUX channel in nits.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c
+ * (intel_dp_aux_hdr_setup_backlight(), intel_dp_aux_hdr_get_backlight(),
+ * intel_dp_aux_hdr_enable_backlight()).
+ */
+static int
+xe_backlight_intel_start(
+	struct xe_backlight *backlight,
+	unsigned port)
+{
+	uint8_t control;
+	uint8_t wanted;
+	uint32_t nits;
+	unsigned channel;
+	int error;
+
+	/* The port's channel. */
+	backlight->kind = XE_LIGHT_INTEL;
+	if (xe_backlight_channel(port, &channel) != 0)
+		return ENOTSUP;
+	error = drv_xe_aux_init(&backlight->aux, &backlight->de, channel);
+	if (error != 0)
+		return ENOTSUP;
+
+	/* The channel's power, the OUI and the luminance range. */
+	drv_xe_aux_power(&backlight->aux, 1);
+	error = xe_backlight_source_oui(backlight);
+	if (error != 0) {
+		kern_logf("xe: backlight: the panel on port %c did not take the source OUI: %d\n", 'A' + (int)port, error);
+		return EIO;
+	}
+	xe_backlight_luminance(backlight);
+
+	/* The brightness the panel shows: in nits when they are on the AUX channel already, else the brightest. */
+	error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_TCON_CONTROL, &control, 1U);
+	if (error != 0) {
+		kern_logf("xe: backlight: the panel's brightness control was not read: %d\n", error);
+		return EIO;
+	}
+	nits = backlight->nits_max;
+	if ((control & XE_DPCD_TCON_CONTROL_AUX) != 0U) {
+		error = xe_backlight_nits_read(backlight, &nits);
+		if (error != 0) {
+			kern_logf("xe: backlight: the panel's brightness was not read: %d\n", error);
+			return EIO;
+		}
+	}
+
+	/* The brightness on the AUX channel, then taken from it: the source's own colorimetry packet is not sent. */
+	error = xe_backlight_nits_write(backlight, nits);
+	wanted = (uint8_t)((control | XE_DPCD_TCON_CONTROL_AUX) & ~XE_DPCD_TCON_CONTROL_SDP);
+	if (error == 0 && wanted != control)
+		error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_TCON_CONTROL, &wanted, 1U);
+	if (error != 0) {
+		kern_logf("xe: backlight: the panel's AUX brightness could not be set: %d\n", error);
+		return EIO;
+	}
+
+	/* Succeeded: the panel takes its brightness in nits over AUX. */
+	return 0;
 }
 
 /*
@@ -773,6 +1252,10 @@ xe_backlight_level(
 		return 0;
 	}
 
+	/* Intel's interface: the nits between the panel's range. */
+	if (backlight->kind == XE_LIGHT_INTEL)
+		return xe_backlight_nits_write(backlight, drv_xe_light_duty(percent, backlight->nits_min, backlight->nits_max));
+
 	/* The panel: its brightness, high byte first. */
 	level = drv_xe_light_duty(percent, backlight->min_level, backlight->aux_max);
 	bytes[0] = (uint8_t)level;
@@ -804,6 +1287,23 @@ xe_backlight_read_level(
 	if (backlight->kind == XE_LIGHT_PWM) {
 		duty = drv_xe_de_read(&backlight->de, XE_PWM_DUTY + backlight->pwm_at);
 		*percent = drv_xe_light_percent(duty, backlight->min_duty, backlight->period);
+		return 0;
+	}
+
+	/* Intel's interface: the nits when they are on the AUX channel, else the brightest. */
+	if (backlight->kind == XE_LIGHT_INTEL) {
+		bytes[0] = 0U;
+		error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_TCON_CONTROL, bytes, 1U);
+		if (error != 0)
+			return error;
+		if ((bytes[0] & XE_DPCD_TCON_CONTROL_AUX) == 0U) {
+			*percent = XE_LIGHT_PERCENT_MAX;
+			return 0;
+		}
+		error = xe_backlight_nits_read(backlight, &level);
+		if (error != 0)
+			return error;
+		*percent = drv_xe_light_percent(level, backlight->nits_min, backlight->nits_max);
 		return 0;
 	}
 

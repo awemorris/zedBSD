@@ -440,6 +440,9 @@ struct xe_context {
 	 * the GT's next reset, which forgets it, gives its ID and memory back.
 	 */
 	unsigned abandoned;
+
+	/* The memory faults the GuC reported under the context, under the state lock. */
+	unsigned memory_errors;
 };
 
 /* The most words one job of the kernel's own may write into a ring. */
@@ -488,6 +491,10 @@ struct xe_submission {
 	/* What the submission has seen, for its report. */
 	uint64_t events;
 	uint64_t strays;
+
+	/* The memory faults under no known context, and the GuC's state captures. */
+	uint64_t memory_unknown;
+	uint64_t state_captures;
 
 	/*
 	 * Why new work is refused (drv_xe_submission_admit()): 0 while the GT
