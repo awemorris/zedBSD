@@ -3137,6 +3137,647 @@ test_lower_frame_pointer(void)
 	fixture_close(&fx);
 }
 
+/* Checks lower boundaries: the edges of the ranges the selection chooses forms by: a quick constant, a displacement of 16 bits, a shift count held in the instruction, a table of twelve entries. */
+static void
+test_lower_boundaries(void)
+{
+	static const char *const constants_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = const.i32 127",
+		"  v2 = const.i32 128",
+		"  v3 = const.i32 -128",
+		"  v4 = const.i32 -129",
+		"  v5 = copy.i32 v4",
+		"  v5 = copy.i32 v5",
+		"  v6 = add.i32 v1, v2",
+		"  v7 = add.i32 v3, v4",
+		"  v8 = add.i32 v6, v7",
+		"  v8 = add.i32 v8, v8",
+		"  v9 = neg.i32 v8",
+		"  v10 = not.i32 v9",
+		"  ret v10",
+		"}",
+		NULL
+	};
+	static const char *const constants_expected[] = {
+		"0: BRA b1",
+		"1: MOVEQ $127, v0.4",
+		"1: MOVE $128, v1.4",
+		"1: MOVEQ $-128, v2.4",
+		"1: MOVE $-129, v3.4",
+		"1: MOVE v3.4, v4.4",
+		"1: MOVE v0.4, v5.4",
+		"1: ADD v1.4, v5.4",
+		"1: MOVE v2.4, v6.4",
+		"1: ADD v3.4, v6.4",
+		"1: MOVE v5.4, v7.4",
+		"1: ADD v6.4, v7.4",
+		"1: ADD v7.4, v7.4",
+		"1: MOVE v7.4, v8.4",
+		"1: NEG v8.4",
+		"1: MOVE v8.4, v9.4",
+		"1: NOT v9.4",
+		"1: MOVE v9.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const pair_constants_ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = zext.i64.i32 127",
+		"  v2 = zext.i64.i32 128",
+		"  v3 = sext.i64.i32 0xffffff80",
+		"  v4 = sext.i64.i32 0xffffff7f",
+		"  v5 = add.i64 v1, v2",
+		"  v6 = add.i64 v3, v4",
+		"  v7 = add.i64 v5, v6",
+		"  v7 = add.i64 v7, v7",
+		"  ret v7",
+		"}",
+		NULL
+	};
+	static const char *const pair_constants_expected[] = {
+		"0: BRA b1",
+		"1: MOVEQ $127, v0.4",
+		"1: MOVEQ $0, v1.4",
+		"1: MOVE $128, v2.4",
+		"1: MOVEQ $0, v3.4",
+		"1: MOVEQ $-128, v4.4",
+		"1: MOVEQ $-1, v5.4",
+		"1: MOVE $-129, v6.4",
+		"1: MOVEQ $-1, v7.4",
+		"1: MOVE v0.4, v8.4",
+		"1: ADD v2.4, v8.4",
+		"1: MOVE v1.4, v9.4",
+		"1: ADDX v3.4, v9.4",
+		"1: MOVE v4.4, v10.4",
+		"1: ADD v6.4, v10.4",
+		"1: MOVE v5.4, v11.4",
+		"1: ADDX v7.4, v11.4",
+		"1: MOVE v8.4, v12.4",
+		"1: ADD v10.4, v12.4",
+		"1: MOVE v9.4, v13.4",
+		"1: ADDX v11.4, v13.4",
+		"1: ADD v12.4, v12.4",
+		"1: ADDX v13.4, v13.4",
+		"1: MOVE v13.4, %d0.4",
+		"1: MOVE v12.4, %d1.4",
+		"1: RTS mask=3",
+		NULL
+	};
+	static const char *const displacement_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = load.i32 [v1+32767] align 2",
+		"  v3 = load.i32 [v1+32768] align 2",
+		"  v4 = load.i32 [v1-32768] align 2",
+		"  v5 = load.i32 [v1-32769] align 2",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const displacement_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v5.4",
+		"1: MOVE [v5+32767].4, v1.4",
+		"1: MOVEA v0.4, v6.4",
+		"1: MOVEA v6.4, v7.4",
+		"1: ADD $32768, v7.4",
+		"1: MOVE [v7+0].4, v2.4",
+		"1: MOVEA v0.4, v8.4",
+		"1: MOVE [v8-32768].4, v3.4",
+		"1: MOVEA v0.4, v9.4",
+		"1: MOVEA v9.4, v10.4",
+		"1: ADD $-32769, v10.4",
+		"1: MOVE [v10+0].4, v4.4",
+		"1: MOVE v1.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const shift_counts_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = shl.i32 v1, 8",
+		"  v3 = lshr.i32 v2, 9",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const shift_counts_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: BRA b1",
+		"1: MOVE v0.4, v1.4",
+		"1: LSL $8, v1.4",
+		"1: MOVE v1.4, v2.4",
+		"1: MOVEQ $9, v3.4",
+		"1: LSR v3.4, v2.4",
+		"1: MOVE v2.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const pair_shift_count_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = shl.i64 v1, 8",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const pair_shift_count_expected[] = {
+		"0: MOVE [%a6+12].4, v0.4",
+		"0: MOVE [%a6+8].4, v1.4",
+		"0: BRA b1",
+		"1: MOVE v0.4, v4.4",
+		"1: MOVEQ $24, v5.4",
+		"1: LSR v5.4, v4.4",
+		"1: MOVE v1.4, v3.4",
+		"1: LSL $8, v3.4",
+		"1: OR v4.4, v3.4",
+		"1: MOVE v0.4, v2.4",
+		"1: LSL $8, v2.4",
+		"1: MOVE v3.4, %d0.4",
+		"1: MOVE v2.4, %d1.4",
+		"1: RTS mask=3",
+		NULL
+	};
+	static const char *const widened_constants_ir[] = {
+		"declare func $g",
+		"func $f global (i8 v1) -> void {",
+		"b0:",
+		"  call.void $g(i8 200, i8 -56)",
+		"  v2 = zext.i32.i8 -56",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const enum ir_ext widened_extensions[2] = { IR_EXT_SIGN, IR_EXT_ZERO };
+	static const char *const widened_constants_expected[] = {
+		"0: MOVE [%a6+11].1, v0.1",
+		"0: BRA b1",
+		"1: MOVEQ $-56, v2.4",
+		"1: MOVE v2.4, [%a7+0].4",
+		"1: MOVE $200, v3.4",
+		"1: MOVE v3.4, [%a7+4].4",
+		"1: JSR $g+0 call, {stack=8}, {hidden=0}",
+		"1: MOVE $200, v1.4",
+		"1: RTS mask=0",
+		NULL
+	};
+	static const char *const fill_ir[] = {
+		"func $f global (i32 v1, i32 v2) -> void {",
+		"b0:",
+		"  memset [v1], v2 size 6 align 2",
+		"  memset [v1], 128 size 4 align 4",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const fill_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v2.4",
+		"1: MOVE v1.4, v3.4",
+		"1: AND $255, v3.4",
+		"1: MULS $16843009, v3.4",
+		"1: MOVE v3.4, [v2+0].4",
+		"1: MOVE v3.2, [v2+4].2",
+		"1: MOVEA v0.4, v4.4",
+		"1: MOVE $-2139062144, [v4+0].4",
+		"1: RTS mask=0",
+		NULL
+	};
+	static const char *const word_result_ir[] = {
+		"agg A0 size 4 align 2",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 4 align 2 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const word_result_expected[] = {
+		"0: BRA b1",
+		"1: LEA [s0+0].4, v1.4",
+		"1: MOVE v1.4, v0.4",
+		"1: MOVEA v0.4, v2.4",
+		"1: MOVE [v2+0].4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const half_result_ir[] = {
+		"agg A0 size 2 align 2",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 2 align 2 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const half_result_expected[] = {
+		"0: BRA b1",
+		"1: LEA [s0+0].4, v1.4",
+		"1: MOVE v1.4, v0.4",
+		"1: MOVEA v0.4, v2.4",
+		"1: MOVE [v2+0].2, %d0.2",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const byte_result_ir[] = {
+		"agg A0 size 1 align 1",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 1 align 1 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const byte_result_expected[] = {
+		"0: BRA b1",
+		"1: LEA [s0+0].4, v1.4",
+		"1: MOVE v1.4, v0.4",
+		"1: MOVEA v0.4, v2.4",
+		"1: MOVE [v2+0].1, %d0.1",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const double_result_ir[] = {
+		"declare func $h",
+		"func $f global () -> f64 {",
+		"b0:",
+		"  v1 = call.f64 $h()",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const double_result_expected[] = {
+		"0: BRA b1",
+		"1: JSR $h+0 call, {stack=0}, {hidden=0}",
+		"1: FMOVE %fp0.4, [s0+0].8",
+		"1: FMOVE [s0+0].8, %fp0.4",
+		"1: RTS mask=0",
+		NULL
+	};
+	static const char *const constant_false_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  cbr 0, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const constant_false_expected[] = {
+		"0: BRA b1",
+		"1: BRA b3",
+		"2: MOVEQ $1, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $2, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const constant_first_case_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  switch.i32 1 [1: b1, 5: b2] default b3",
+		"b1:",
+		"  ret 10",
+		"b2:",
+		"  ret 20",
+		"b3:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const constant_first_case_expected[] = {
+		"0: BRA b1",
+		"1: BRA b2",
+		"2: MOVEQ $10, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $20, %d0.4",
+		"3: RTS mask=1",
+		"4: MOVEQ $0, %d0.4",
+		"4: RTS mask=1",
+		NULL
+	};
+	static const char *const not_fused_constant_ir[] = {
+		"func $f global (i32 v1, i32 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.eq.i32 v1, v2",
+		"  cbr 1, b1, b2",
+		"b1:",
+		"  ret v3",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const not_fused_constant_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: CMP v1.4, v0.4",
+		"1: SCC EQ, v2.1",
+		"1: AND $1, v2.4",
+		"1: BRA b2",
+		"2: MOVE v2.4, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $0, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const not_fused_other_ir[] = {
+		"func $f global (i32 v1, i32 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.eq.i32 v1, v2",
+		"  cbr v1, b1, b2",
+		"b1:",
+		"  ret v3",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const not_fused_other_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: CMP v1.4, v0.4",
+		"1: SCC EQ, v2.1",
+		"1: AND $1, v2.4",
+		"1: TST v0.4",
+		"1: BCC NE, b2",
+		"1: BRA b3",
+		"2: MOVE v2.4, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $0, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const table_edge_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  switch.i32 v1 [0: b1, 1: b2, 5: b1, 11: b2] default b3",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"}",
+		NULL
+	};
+	static const char *const table_edge_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: BRA b1",
+		"1: MOVE v0.4, v1.4",
+		"1: CMP $11, v1.4",
+		"1: BCC HI, b4",
+		"1: BRA b5",
+		"2: MOVEQ $1, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $2, %d0.4",
+		"3: RTS mask=1",
+		"4: MOVEQ $3, %d0.4",
+		"4: RTS mask=1",
+		"5: LEA $0, v2.4",
+		"5: MOVE [v2+v1*4+0].4, v3.4",
+		"5: JMP_TABLE [v2+v3*1+0].4, $0",
+		"5: JT_TARGET b2",
+		"5: JT_TARGET b3",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b2",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b4",
+		"5: JT_TARGET b3",
+		NULL
+	};
+	static const char *const dense_prefix_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  switch.i32 v1 [1: b1, 2: b2, 3: b3, 100: b1] default b4",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"b4:",
+		"  ret 4",
+		"}",
+		NULL
+	};
+	static const char *const dense_prefix_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: BRA b1",
+		"1: CMP $1, v0.4",
+		"1: BCC EQ, b2",
+		"1: BRA b6",
+		"2: MOVEQ $1, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $2, %d0.4",
+		"3: RTS mask=1",
+		"4: MOVEQ $3, %d0.4",
+		"4: RTS mask=1",
+		"5: MOVEQ $4, %d0.4",
+		"5: RTS mask=1",
+		"6: CMP $2, v0.4",
+		"6: BCC EQ, b3",
+		"6: BRA b7",
+		"7: CMP $3, v0.4",
+		"7: BCC EQ, b4",
+		"7: BRA b8",
+		"8: CMP $100, v0.4",
+		"8: BCC EQ, b2",
+		"8: BRA b5",
+		NULL
+	};
+	static const char *const wide_one_case_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  switch.i64 v1 [7: b1] default b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const wide_one_case_expected[] = {
+		"0: MOVE [%a6+12].4, v0.4",
+		"0: MOVE [%a6+8].4, v1.4",
+		"0: BRA b1",
+		"1: CMP $7, v0.4",
+		"1: BCC NE, b3",
+		"1: BRA b4",
+		"2: MOVEQ $1, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $2, %d0.4",
+		"3: RTS mask=1",
+		"4: CMP $0, v1.4",
+		"4: BCC EQ, b2",
+		"4: BRA b3",
+		NULL
+	};
+	static const char *const wide_no_case_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  switch.i64 v1 [] default b1",
+		"b1:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const wide_no_case_expected[] = {
+		"0: MOVE [%a6+12].4, v0.4",
+		"0: MOVE [%a6+8].4, v1.4",
+		"0: BRA b1",
+		"1: BRA b2",
+		"2: MOVEQ $2, %d0.4",
+		"2: RTS mask=1",
+		NULL
+	};
+	static const char *const byte_constant_ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = zext.i64.i8 -56",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const byte_constant_expected[] = {
+		"0: BRA b1",
+		"1: MOVE $200, v0.4",
+		"1: MOVEQ $0, v1.4",
+		"1: MOVE v1.4, %d0.4",
+		"1: MOVE v0.4, %d1.4",
+		"1: RTS mask=3",
+		NULL
+	};
+	static const char *const byte_selector_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  switch.i8 -56 [200: b1] default b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const byte_selector_expected[] = {
+		"0: BRA b1",
+		"1: BRA b2",
+		"2: MOVEQ $1, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $2, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const wide_selector_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  switch.i64 5 [5: b1] default b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const wide_selector_expected[] = {
+		"0: BRA b1",
+		"1: BRA b2",
+		"2: MOVEQ $1, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $2, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const first_register_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = icmp.slt.i32 3, 4",
+		"  cbr v1, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"}",
+		NULL
+	};
+	static const char *const first_register_expected[] = {
+		"0: BRA b1",
+		"1: MOVEQ $3, v1.4",
+		"1: CMP $4, v1.4",
+		"1: BCC LT, b2",
+		"1: BRA b3",
+		"2: MOVEQ $1, %d0.4",
+		"2: RTS mask=1",
+		"3: MOVEQ $2, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf actual;
+	struct zc_buf expected;
+
+	expect_function_with("byte constant widened", byte_constant_ir, "f", 0, 0, byte_constant_expected);
+	expect_function_with("byte selector", byte_selector_ir, "f", 0, 0, byte_selector_expected);
+	expect_function_with("wide selector", wide_selector_ir, "f", 0, 0, wide_selector_expected);
+	expect_function_with("first register compare", first_register_ir, "f", 0, 0, first_register_expected);
+	expect_function_with("quick constants", constants_ir, "f", 0, 0, constants_expected);
+	expect_function_with("pair constants", pair_constants_ir, "f", 0, 0, pair_constants_expected);
+	expect_function_with("displacement edges", displacement_ir, "f", 0, 0, displacement_expected);
+	expect_function_with("shift counts", shift_counts_ir, "f", 0, 0, shift_counts_expected);
+	expect_function_with("pair shift count", pair_shift_count_ir, "f", 0, 0, pair_shift_count_expected);
+	expect_function_with("fill", fill_ir, "f", 0, 0, fill_expected);
+	expect_function_with("word result", word_result_ir, "f", 0, 0, word_result_expected);
+	expect_function_with("half result", half_result_ir, "f", 0, 0, half_result_expected);
+	expect_function_with("byte result", byte_result_ir, "f", 0, 0, byte_result_expected);
+	expect_function_with("double result", double_result_ir, "f", 0, 0, double_result_expected);
+	expect_function_with("false constant", constant_false_ir, "f", 0, 0, constant_false_expected);
+	expect_function_with("constant first case", constant_first_case_ir, "f", 0, 0, constant_first_case_expected);
+	expect_function_with("compare before a constant branch", not_fused_constant_ir, "f", 0, 0, not_fused_constant_expected);
+	expect_function_with("compare before another branch", not_fused_other_ir, "f", 0, 0, not_fused_other_expected);
+	expect_function_with("table of twelve entries", table_edge_ir, "f", 0, 0, table_edge_expected);
+	expect_function_with("dense start, far end", dense_prefix_ir, "f", 0, 0, dense_prefix_expected);
+	expect_function_with("wide one case", wide_one_case_ir, "f", 0, 0, wide_one_case_expected);
+	expect_function_with("wide no case", wide_no_case_ir, "f", 0, 0, wide_no_case_expected);
+
+	/* Constants of a call widened by the signedness of their C type, and a constant converted. */
+	fixture_parse(&fx, widened_constants_ir, 0);
+	if (fx.parsed) {
+		set_extensions(&fx, "f", widened_extensions, 2, IR_EXT_NONE);
+		fixture_lower(&fx, "f");
+	}
+
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		zc_buf_init(&expected);
+		print_function(&actual, &fx.module, &fx.func);
+		join_lines(&expected, widened_constants_expected);
+		zc_buf_putc(&expected, 0);
+		compare_text("widened constants", (const char *)actual.data, (const char *)expected.data);
+		zc_buf_free(&actual);
+		zc_buf_free(&expected);
+	}
+
+	fixture_close(&fx);
+}
+
 /*
  * What the target says about one MIR opcode in its register form: the flags of the first three operands, the
  * registers they must be, and whether the instruction ends a block or is a copy.
@@ -3325,6 +3966,7 @@ test_operand_info_every_opcode(void)
 	/* A move is a copy only between two full-width registers: a move of a byte or a half, to or from memory, or of a constant is no copy. */
 	inst = make_register_inst(M68K_MOVE);
 	inst.operand_count = 2;
+	inst.op[2] = cg_opd_none();
 	ask_operand_info(&inst, &info);
 	CHECK_U64(info.is_copy, 1);
 
@@ -6038,6 +6680,7 @@ main(void)
 	test_lower_runtime_calls();
 	test_lower_refusals();
 	test_lower_frame_pointer();
+	test_lower_boundaries();
 	test_operand_info_every_opcode();
 	test_successors();
 	test_register_classes();
