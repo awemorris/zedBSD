@@ -6,8 +6,7 @@
  */
 
 /*
- * The session on zedBSD: sessiond's lines (ws035-p095, ws035-p101,
- * ws035-p102; libkeiland-backend since ws131-p006).
+ * The session on zedBSD: sessiond's lines.
  *
  * sessiond starts the compositor with one descriptor: the login screen's
  * (--auth-fd, options.greeter_descriptor) or a session's (--control-fd,
@@ -25,13 +24,13 @@
  *   ENROLL pin / REMOVE pin then the password's line (and the PIN's for
  *                           ENROLL): OK; FAIL reason (a session)
  *   ENROLL fido2 LABEL      then the password's and the key PIN's lines:
- *                           TOUCH..., OK id=ID; FAIL reason (ws172-p003)
+ *                           TOUCH..., OK id=ID; FAIL reason
  *   KEYINFO                 KEYINFO count=N [name=HEX pin= retries= min=]
  *   KEYOWNER                KEYOWNER user=NAME key-pin= key-touch= card=, or
- *                           KEYOWNER REASON (login screen and session, ws199-p001)
+ *                           KEYOWNER REASON (login screen and session)
  *   KEYPIN set|change       then the PINs' lines: OK; FAIL reason
  *   KEYRESET                then the password's line: REPLUG, TOUCH...,
- *                           OK removed=N; FAIL reason (ws199-p001)
+ *                           OK removed=N; FAIL reason
  *   REMOVE fido2 REF        then the password's line: OK; FAIL reason
  *   CANCEL                  (none): a security key's attempt stops
  *   POWER poweroff|reboot   OK; FAIL others; ERROR (login screen and session, power-zedbsd.c)
@@ -65,8 +64,8 @@
  *
  * The descriptors do not block: the tick reads what has come, cuts it into
  * lines and answers the request awaited (one at a time).  A secret goes on
- * a line of its own after its request (ws172-p002), and TOUCH lines (a
- * security key waits to be touched, ws172-p003) answer nothing yet: the
+ * a line of its own after its request, and TOUCH lines (a
+ * security key waits to be touched) answer nothing yet: the
  * host hears session_answer(KL_BACKEND_SESSION_TOUCH, 0) for each.
  *
  * The admin requests' answers all start with ADMIN and name their
@@ -211,7 +210,7 @@ kl_backend_session_ready(
 	/*
 	 * GO, a line of its own, read a byte at a time (nothing after it is
 	 * taken).  A line before it answers a request asked before READY (the
-	 * login screen's STYLES, ws172-p002): it is kept for the tick.
+	 * login screen's STYLES): it is kept for the tick.
 	 */
 	started = session_milliseconds();
 	used = 0;
@@ -665,7 +664,7 @@ kl_backend_session_remove_key(
 }
 
 /*
- * Gives the session user's key options as the last ENROLLED told them (ws199-p001).
+ * Gives the session user's key options as the last ENROLLED told them.
  */
 void
 kl_backend_session_options_get(
@@ -685,7 +684,7 @@ kl_backend_session_options_get(
 }
 
 /*
- * Asks sessiond to set the session user's key options (SETOPTIONS, ws199-p001).
+ * Asks sessiond to set the session user's key options (SETOPTIONS).
  */
 int
 kl_backend_session_set_options(
@@ -722,7 +721,7 @@ kl_backend_session_set_options(
 
 /*
  * Gives the methods the login and locked screens take for the session user,
- * as the last ENROLLED told them (WS200).
+ * as the last ENROLLED told them.
  */
 unsigned
 kl_backend_session_methods_get(
@@ -738,7 +737,7 @@ kl_backend_session_methods_get(
 
 /*
  * Asks sessiond to set the methods the login and locked screens take
- * (SETMETHODS, WS200): the password or a key among them.
+ * (SETMETHODS): the password or a key among them.
  */
 int
 kl_backend_session_set_methods(
@@ -799,7 +798,7 @@ kl_backend_session_set_methods(
 }
 
 /*
- * Asks sessiond what the security keys there are (KEYINFO, ws199-p001).
+ * Asks sessiond what the security keys there are (KEYINFO).
  */
 int
 kl_backend_session_key_info(
@@ -826,7 +825,7 @@ kl_backend_session_key_info(
 }
 
 /*
- * Asks sessiond whose the security key there is (KEYOWNER, ws199-p001).
+ * Asks sessiond whose the security key there is (KEYOWNER).
  */
 int
 kl_backend_session_key_owner(
@@ -887,7 +886,7 @@ kl_backend_session_key_info_get(
 }
 
 /*
- * Asks sessiond to set the key's first PIN (current NULL) or to change it (KEYPIN, ws199-p001).
+ * Asks sessiond to set the key's first PIN (current NULL) or to change it (KEYPIN).
  */
 int
 kl_backend_session_key_pin(
@@ -933,7 +932,7 @@ kl_backend_session_key_pin(
 }
 
 /*
- * Asks sessiond to reset the key the user plugs in again (KEYRESET, ws199-p001).
+ * Asks sessiond to reset the key the user plugs in again (KEYRESET).
  */
 int
 kl_backend_session_key_reset(
@@ -1267,7 +1266,7 @@ kl_backend_session_tick(
 
 	/*
 	 * A session carries on without sessiond, whose descriptor is closed; a
-	 * sleep asked is over (ws052-p011), and so is an admin answer awaited
+	 * sleep asked is over, and so is an admin answer awaited
 	 * (the descriptors kept go with it).
 	 */
 	if (count == 0) {
@@ -1487,7 +1486,7 @@ session_answered(
 		return;
 	}
 
-	/* TOUCH: a security key waits to be touched; the request is still under way and the host shows it (ws172-p003). */
+	/* TOUCH: a security key waits to be touched; the request is still under way and the host shows it. */
 	same = strcmp(line, "TOUCH");
 	if (same == 0) {
 		if (backend->host.session_answer != NULL)
@@ -1495,7 +1494,7 @@ session_answered(
 		return;
 	}
 
-	/* REPLUG: the key is to be plugged in again for its reset; the request is still under way (ws199-p001). */
+	/* REPLUG: the key is to be plugged in again for its reset; the request is still under way. */
 	same = strcmp(line, "REPLUG");
 	if (same == 0) {
 		if (backend->host.session_answer != NULL)
@@ -1503,13 +1502,13 @@ session_answered(
 		return;
 	}
 
-	/* A sleep's answer is its outcome, never a login's or an action's answer (ws052-p011). */
+	/* A sleep's answer is its outcome, never a login's or an action's answer. */
 	if (backend->session_request == KL_BACKEND_SESSION_POWER && backend->power_asked == KL_BACKEND_POWER_SUSPEND) {
 		session_slept(backend, line);
 		return;
 	}
 
-	/* What the answer says: a SERVICE request's is the state, or why not (ws089-p025). */
+	/* What the answer says: a SERVICE request's is the state, or why not. */
 	backend->session_reason[0] = '\0';
 	kind = SESSION_ANSWER_SERVICE;
 	if (backend->session_request != KL_BACKEND_SESSION_SERVICE &&
@@ -1580,7 +1579,7 @@ session_answered(
 }
 
 /*
- * Takes sessiond's answer to "POWER suspend" (ws052-p011): its outcome is
+ * Takes sessiond's answer to "POWER suspend": its outcome is
  * kept for kl_backend_power_outcome, the sleep may be asked again, and the
  * host hears session_answer(KL_BACKEND_SESSION_POWER) with its error.
  */
@@ -1625,8 +1624,8 @@ session_kind(
 }
 
 /*
- * Takes STYLES' list ("password pin fido2", or part of it: WS200 may turn
- * the password off): the KL_BACKEND_STYLE_* bits; an empty list leaves
+ * Takes STYLES' list ("password pin fido2", or part of it: the password may
+ * be turned off): the KL_BACKEND_STYLE_* bits; an empty list leaves
  * none (kl_backend_session_styles_get then gives the password).
  */
 static void
@@ -1699,7 +1698,7 @@ session_take_enrolled(
 		backend->session_pin = 1U;
 	backend->session_keys = keys;
 
-	/* The key's options (ws199-p001): asked unless said otherwise. */
+	/* The key's options: asked unless said otherwise. */
 	backend->session_key_pin = 1U;
 	backend->session_key_touch = 1U;
 	option = strstr(list, " key-pin=0");
@@ -1709,7 +1708,7 @@ session_take_enrolled(
 	if (option != NULL)
 		backend->session_key_touch = 0U;
 
-	/* The methods the screens take (WS200): every one unless said otherwise. */
+	/* The methods the screens take: every one unless said otherwise. */
 	backend->session_methods = KL_BACKEND_METHODS_ALL;
 	option = strstr(list, " methods=");
 	if (option != NULL) {

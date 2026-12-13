@@ -7,7 +7,7 @@
 
 /*
  * The session where no session manager speaks to the compositor (Linux and
- * FreeBSD; libkeiland-backend since ws131-p006).
+ * FreeBSD).
  *
  * A native system session takes the display at once, has no login screen
  * and no lock through a manager, and ends with Log Out through the
@@ -205,7 +205,7 @@ kl_backend_session_add_key(
 	return ENOTSUP;
 }
 
-/* Gives the key options' defaults (ws199-p001). */
+/* Gives the key options' defaults. */
 void
 kl_backend_session_options_get(
 	const struct kl_backend *backend,
@@ -235,7 +235,7 @@ kl_backend_session_set_options(
 	return ENOTSUP;
 }
 
-/* Gives every method: nothing is turned off without a session manager (WS200). */
+/* Gives every method: nothing is turned off without a session manager. */
 unsigned
 kl_backend_session_methods_get(
 	const struct kl_backend *backend)
@@ -260,7 +260,7 @@ kl_backend_session_set_methods(
 	return ENOTSUP;
 }
 
-/* Asks nothing about the keys (ws199-p001). */
+/* Asks nothing about the keys. */
 int
 kl_backend_session_key_info(
 	struct kl_backend *backend)
@@ -282,7 +282,7 @@ kl_backend_session_key_info_get(
 	memset(info, 0, sizeof(*info));
 }
 
-/* Asks nobody whose a key is (ws199-p001). */
+/* Asks nobody whose a key is. */
 int
 kl_backend_session_key_owner(
 	struct kl_backend *backend)

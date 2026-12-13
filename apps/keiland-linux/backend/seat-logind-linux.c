@@ -6,7 +6,7 @@
  */
 
 /*
- * logind's seat on Linux (libkeiland-backend since ws131-p006): session
+ * logind's seat on Linux (libkeiland-backend): session
  * control, one TakeDevice lease a device, and the PauseDevice and
  * ResumeDevice signals.  The compositor hears them through the backend's
  * callbacks and knows its inputs by their device path; it is told to stop
@@ -1118,8 +1118,7 @@ seat_resume(
 	 * The old file closes only after the compositor has let go of it: its
 	 * input thread may still read the old descriptor after the callback
 	 * returns (it answers with kl_backend_seat_device_let_go), and a number
-	 * closed earlier could already be another file's (ws213-p004, the
-	 * design's 6.1 N-1).
+	 * closed earlier could already be another file's.
 	 */
 	if (old_descriptor >= 0) {
 		if (later != 0)

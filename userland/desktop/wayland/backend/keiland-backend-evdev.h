@@ -6,12 +6,12 @@
  */
 
 /*
- * The input devices of libkeiland-backend (ws131-p007): the evdev types and
+ * The input devices of libkeiland-backend: the evdev types and
  * codes, and the calls that find, read and close the devices.
  *
  * zedBSD, Linux and FreeBSD share the evdev interface; only the header
  * that defines it differs, and this is the one place that chooses it (the
- * one block of the desktop selected by operating system, decision D3).
+ * one block of the desktop selected by operating system).
  * The compositor includes this header for the event types and codes it
  * interprets; nothing else of the operating system reaches it.
  */
@@ -38,10 +38,9 @@ struct kl_backend;
 
 /*
  * The capability bitmaps of one evdev node, as EVIOCGBIT reports them, and
- * its INPUT_PROP_* properties as EVIOCGPROP reports them (ws159-p004: a
- * touch pad is a pointer, a touch screen is direct; WS217: a pen on the
- * display is direct).  Every backend reads them (Linux and FreeBSD since
- * WS217's decision D11); a kernel without EVIOCGPROP leaves them empty.
+ * its INPUT_PROP_* properties as EVIOCGPROP reports them (a touch pad is a
+ * pointer, a touch screen is direct, and so is a pen on the display).  Every
+ * backend reads them; a kernel without EVIOCGPROP leaves them empty.
  *
  * One instance lives on the stack while a node is classified.
  */

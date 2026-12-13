@@ -29,7 +29,7 @@
  * An import copies its files, which takes as long as they are large: its
  * time is MEDIA_JOB_SECONDS and a second for each MEDIA_IMPORT_RATE bytes
  * of the files named, MEDIA_IMPORT_SECONDS at most (a folder named counts
- * as that much; ws157-p013).
+ * as that much).
  */
 #define MEDIA_IMPORT_RATE (8U * 1024U * 1024U)
 #define MEDIA_IMPORT_SECONDS 3600

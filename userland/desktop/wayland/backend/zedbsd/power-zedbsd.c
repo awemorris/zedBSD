@@ -6,29 +6,28 @@
  */
 
 /*
- * The power on zedBSD (ws131-p005, ws131-p027): the login screen's Shut
+ * The power on zedBSD: the login screen's Shut
  * Down and Restart, and a session's Power Off and Restart (the Power Off
- * dialog, ws099-p037), through sessiond.
+ * dialog), through sessiond.
  *
  * sessiond takes "POWER poweroff" and "POWER reboot" on the login screen's
- * descriptor (sessiond/greeter.c) and, since ws131-p027, on a session's
- * from root or a member of wheel only (sessiond/session.c, power.c; the
- * 2026-10-06 user decision; plan/ws131/design.md, decision D12 as
- * revised): a session of another user is offered no action.  The request
- * is one short line written whole.  sessiond's answer (OK, FAIL wheel,
+ * descriptor (sessiond/greeter.c) and on a session's descriptor, from root
+ * or a member of wheel only (sessiond/session.c, power.c): a session of
+ * another user is offered no action.  The request is one short line
+ * written whole.  sessiond's answer (OK, FAIL wheel,
  * ERROR) comes back on the same descriptor as its answers to the other
  * requests, and the session (session-zedbsd.c) reads them all; a refusal
  * lets the action be asked again.
  *
- * A sleep (ws052-p011): "POWER suspend" on either descriptor, any user's,
+ * A sleep: "POWER suspend" on either descriptor, any user's,
  * when the kernel says the machine can sleep (KERN_SYSTEM_POWER_FLAG_CAN_SLEEP);
  * sessiond answers once the machine slept and woke, or did not
  * (power-outcome.c reads the answer into kl_backend_power_outcome), and
  * "POWER cancel" asks it to stop before the kernel is asked (no answer).
  *
- * The power source and the battery are the kernel's KERN_SYSTEM_GET_POWER
- * (ws132-p003), read on a descriptor of /dev/system of their own, so that
- * the state may be read from any thread: AC when the adapter is plugged,
+ * The power source and the battery are the kernel's KERN_SYSTEM_GET_POWER,
+ * read on a descriptor of /dev/system of their own, so that the state may
+ * be read from any thread: AC when the adapter is plugged,
  * the battery when it is not, unknown when the machine has no adapter the
  * kernel knows; the charge in percent of the first battery, -1 without one.
  */
@@ -168,8 +167,8 @@ kl_backend_power_action(
 /*
  * The actions sessiond takes: power off and restart, from the login screen
  * or a session of root or wheel; and a sleep, from the login screen or any
- * user's session, when the machine can sleep (ws052-p012, N2) and sessiond
- * has not answered that it cannot (none without sessiond).
+ * user's session, when the machine can sleep and sessiond has not answered
+ * that it cannot (none without sessiond).
  */
 static unsigned
 power_actions(
@@ -246,20 +245,20 @@ power_read(
 			state->charging = 1U;
 	}
 
-	/* The lid: open or closed (ws052-p011). */
+	/* The lid: open or closed. */
 	if ((info.known & KERN_SYSTEM_POWER_HAS_LID) != 0U) {
 		state->lid = 0;
 		if (info.lid_open != 0U)
 			state->lid = 1;
 	}
 
-	/* Whether the machine can sleep to idle (ws052-p011). */
+	/* Whether the machine can sleep to idle. */
 	if ((info.flags & KERN_SYSTEM_POWER_FLAG_CAN_SLEEP) != 0U)
 		state->can_sleep = 1U;
 }
 
 /*
- * Asks sessiond to sleep the machine (ws052-p011): any user's, from the
+ * Asks sessiond to sleep the machine: any user's, from the
  * login screen or a session, when the machine can sleep.  EALREADY while a
  * sleep is asked; EBUSY while another action or another request awaits
  * its answer (to be asked again).

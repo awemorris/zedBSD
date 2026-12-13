@@ -6,9 +6,8 @@
  */
 
 /*
- * Bluetooth on Linux (ws143-p007, plan/ws143/phase007/phase.md section 9):
- * BlueZ's org.bluez on the system bus, behind the backend's Bluetooth
- * calls (keiland-backend.h).
+ * Bluetooth on Linux: BlueZ's org.bluez on the system bus, behind the
+ * backend's Bluetooth calls (keiland-backend.h).
  *
  * One connection of its own, opened and authenticated before anything
  * else and never waited on after that: every call goes out with
@@ -566,7 +565,7 @@ kl_backend_bluetooth_request(
 	if (bluetooth->request_kind != 0U)
 		return EBUSY;
 
-	/* A phone of the user's is zedBSD's alone (ws197). */
+	/* A phone of the user's is zedBSD's alone. */
 	if (request == KL_BACKEND_BT_PAIR_PHONE)
 		return ENOTSUP;
 
@@ -668,7 +667,7 @@ kl_backend_bluetooth_take_question(
  * this program's own pairing also ends that pairing at once, as refused
  * (ECONNREFUSED, "rejected", as zedBSD's bluetoothd answers it), and
  * BlueZ is asked to stop it: BlueZ would otherwise wait for the device's
- * side to end it (T1-604).  Returns 0, ENOENT when that question is not
+ * side to end it.  Returns 0, ENOENT when that question is not
  * the one asked now, or the error of sending.
  */
 int
@@ -2737,7 +2736,7 @@ bt_agent_call(
 		return;
 	}
 
-	/* A code to type here: this agent types nothing (phase.md section 9.8). */
+	/* A code to type here: this agent types nothing. */
 	same = strcmp(member, "RequestPinCode");
 	if (same != 0)
 		same = strcmp(member, "RequestPasskey");

@@ -83,6 +83,25 @@ enum m68k_op {
 };
 
 /*
+ * The operations of the FARITH instruction, which is its first operand:
+ * fp0 = fp0 op the second operand.
+ */
+enum m68k_farith {
+	M68K_FARITH_ADD = 0, M68K_FARITH_SUB, M68K_FARITH_MUL, M68K_FARITH_DIV
+};
+
+/*
+ * The floating point conditional predicates of FBCC and FSCC, numbered as the
+ * predicate field of the instruction.
+ *
+ * Values referenced: [M68KPRM] 3.6 Table 3-23 (EQ 000001, OGT 000010, OGE 000011, OLT 000100, OLE 000101, NE 001110).
+ */
+enum m68k_fcc {
+	M68K_FCC_EQ = 1, M68K_FCC_OGT, M68K_FCC_OGE, M68K_FCC_OLT, M68K_FCC_OLE,
+	M68K_FCC_NE = 14
+};
+
+/*
  * Where one argument or the return value travels.
  */
 struct m68k_arg_loc {

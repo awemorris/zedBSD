@@ -6,7 +6,7 @@
  */
 
 /*
- * The two Linux seats of libkeiland-backend (ws131-p006): logind's
+ * The two Linux seats of libkeiland-backend: logind's
  * (seat-logind-linux.c) and the direct root seat (seat-direct-linux.c).
  * seat-linux.c chooses one at open and forwards the seat's calls to it.
  */

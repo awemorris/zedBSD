@@ -6,9 +6,8 @@
  */
 
 /*
- * The machine's monitor on FreeBSD (WS134 p011, plan/ws134/design.md
- * section 1.3): the counters the kernel's sysctls keep, as the System
- * Monitor shows them.
+ * The machine's monitor on FreeBSD: the counters the kernel's sysctls keep,
+ * as the System Monitor shows them.
  *
  *   the CPUs     kern.cp_times: user and nice are user, sys and intr are
  *                system, idle is idle; the ticks are kern.clockrate's
@@ -22,8 +21,8 @@
  *   temperature  dev.cpu.0.temperature (coretemp, amdtemp), else the
  *                first ACPI thermal zone
  *
- * The GPUs keep nothing a program can read on FreeBSD (design.md section
- * 1.1); their bits stay out of valid.  Nothing here touches struct
+ * The GPUs keep nothing a program can read on FreeBSD; their bits stay out
+ * of valid.  Nothing here touches struct
  * kl_backend: the compositor samples on a thread of its own.
  */
 

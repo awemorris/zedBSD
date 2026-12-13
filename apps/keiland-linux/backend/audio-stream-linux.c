@@ -6,14 +6,13 @@
  */
 
 /*
- * The sound's playback streams on Linux (keiland-backend.h, WS191 p004):
- * the pump (apps/keiland-linux/backend/audio/pump.c) writes to alsa-lib's PCM
+ * The sound's playback streams on Linux (keiland-backend.h): the pump
+ * (apps/keiland-linux/backend/audio/pump.c) writes to alsa-lib's PCM
  * "default", which on a desktop with PipeWire goes through pipewire-alsa.
- * alsa-lib is opened with dlopen (the user's decision, plan/ws191/
- * design.md H2): without it, or without one of the calls used, there are
- * no streams, and the compositor does not offer them.  Its declarations
- * are written here (the types are opaque, the values alsa-lib's ABI), so
- * that the build needs no alsa-lib headers.
+ * alsa-lib is opened with dlopen: without it, or without one of the calls
+ * used, there are no streams, and the compositor does not offer them.  Its
+ * declarations are written here (the types are opaque, the values
+ * alsa-lib's ABI), so that the build needs no alsa-lib headers.
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -49,7 +48,7 @@
 /*
  * How many times a PCM is tried, and how long apart (milliseconds): the
  * sound service of a session that has just started (PipeWire) can refuse
- * the first open or its format for a moment (T1-451).  The open runs on the
+ * the first open or its format for a moment.  The open runs on the
  * stream's pump, so the waiting holds nothing else up.
  */
 #define ALSA_OPEN_TRIES			5U

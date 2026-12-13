@@ -7,7 +7,7 @@
 
 /*
  * Reads sessiond's answer to "POWER suspend" (sessiond/sleep-rules.c says
- * the lines, ws052-p011) into a sleep's outcome:
+ * the lines) into a sleep's outcome:
  *
  *   SLEPT woke=REASON [resume-error=ERRNO]
  *   NOSLEEP unsupported

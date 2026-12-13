@@ -8,7 +8,7 @@
 /*
  * Receives one-plane standard dma-bufs on Linux and FreeBSD and passes their Vulkan images and
  * implicit acquire fences to the compositor's common ownership machinery (libkeiland-backend's GPU
- * buffers, keiland-backend-gpu.h; WS131 p009).  The compositor's wire objects and device are the
+ * buffers, keiland-backend-gpu.h).  The compositor's wire objects and device are the
  * protocol host's, which every public call is given.
  */
 #include "userland/desktop/wayland/backend/keiland-backend-gpu.h"

@@ -6,7 +6,7 @@
  */
 
 /*
- * Sharing where the backend does not offer it (ws089-p025: Linux and
+ * Sharing where the backend does not offer it (Linux and
  * FreeBSD for the beta, whose own tools turn sshd on and off): no Remote
  * Login to change, and a state that says it is not available.
  */

@@ -272,6 +272,9 @@ init_object(
 	/* A scalar takes one expression, with or without braces. */
 	if (is_aggregate == 0) {
 		is_scalar = fe_type_is_scalar(type);
+		if (is_scalar == 0)
+			is_scalar = fe_type_is_complex(type);
+
 		if (is_scalar == 0) {
 			zc_error(ctx->diag, &token->loc, "an object of this type cannot be initialized");
 			return -1;
@@ -904,12 +907,15 @@ write_item(
 	struct fe_const constant;
 	struct zc_loc loc;
 	unsigned char encoded[16];
+	const struct fe_type *part;
 	enum zc_fp_format format;
 	uint64_t size;
+	uint64_t part_size;
 	uint64_t unit;
 	uint64_t mask;
 	unsigned pointer_size;
 	int big_endian;
+	int is_complex;
 	int status;
 
 	loc = item->value->loc;
@@ -953,6 +959,25 @@ write_item(
 		break;
 
 	case FE_CONST_FLOAT:
+		/* A complex object holds its real part and then its imaginary part, each in the format of the part type (C99 6.2.5 paragraph 13). */
+		is_complex = fe_type_is_complex(item->type);
+		if (is_complex != 0) {
+			part = fe_type_complex_part(ctx, item->type);
+			format = float_format_of(ctx, part);
+			part_size = fe_type_size(ctx, part, &loc);
+			zc_fp_encode(&constant.fp, format, encoded);
+			memcpy(data->bytes.data + item->offset, encoded, (size_t)part_size);
+			if (big_endian != 0)
+				zc_bytes_reverse(data->bytes.data + item->offset, (size_t)part_size);
+
+			zc_fp_encode(&constant.imag, format, encoded);
+			memcpy(data->bytes.data + item->offset + part_size, encoded, (size_t)part_size);
+			if (big_endian != 0)
+				zc_bytes_reverse(data->bytes.data + item->offset + part_size, (size_t)part_size);
+
+			break;
+		}
+
 		/* The bytes of the format, which the object's size covers. */
 		format = float_format_of(ctx, item->type);
 		zc_fp_encode(&constant.fp, format, encoded);
@@ -1115,6 +1140,7 @@ store_value(
 	unsigned long errors_before;
 	int is_whole;
 	int is_aggregate_object;
+	int is_complex;
 	int fits;
 	int status;
 
@@ -1138,7 +1164,16 @@ store_value(
 			return -1;
 		}
 
-		fits = constant_fits(ctx, type, bitfield, &constant);
+		is_complex = fe_type_is_complex(type);
+		if (is_complex != 0) {
+			/* A complex object takes a floating constant, which carries both parts. */
+			fits = 0;
+			if (constant.kind == FE_CONST_FLOAT)
+				fits = 1;
+		} else {
+			fits = constant_fits(ctx, type, bitfield, &constant);
+		}
+
 		if (fits == 0) {
 			zc_error(ctx->diag, loc, "initializer element is not a constant that fits the object");
 			return -1;

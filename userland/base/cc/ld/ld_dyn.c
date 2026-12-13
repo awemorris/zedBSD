@@ -114,6 +114,10 @@ lk_got_prepare(
 		got->align = lk_got_slot_size(ctx);
 		got->synthetic = 1;
 		got->size = (uint64_t)ctx->got.count * lk_got_slot_size(ctx);
+
+		/* The 64-bit PowerPC table is never empty: its TOC base lies 0x8000 bytes into it, so it is at least a word, which also places the base on the table's alignment. */
+		if (got->size == 0 && ctx->target->arch == ZC_ARCH_PPC64)
+			got->size = lk_got_slot_size(ctx);
 	}
 
 	/* The jump table exists when some symbol has an entry. */
