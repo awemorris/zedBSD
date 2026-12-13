@@ -126,7 +126,7 @@ ccd_run(
 	/* Links the objects when every operand went well; one failure means no output file. */
 	if (options->mode == CCD_MODE_LINK && diag->error_count == errors_before) {
 		status = link_all(options, &paths, &link_objects, diag);
-		if (status != 0)
+		if (status != 0 && diag->error_count == errors_before)
 			zc_error(diag, NULL, "the link failed");
 	}
 

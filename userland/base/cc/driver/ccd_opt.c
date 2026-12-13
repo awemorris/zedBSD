@@ -178,6 +178,7 @@ static int apply_flag(struct ccd_options *options, struct parse_state *state, en
 static int apply_value(struct ccd_options *options, struct parse_state *state, enum value_action action, const char *value, struct zc_diag *diag);
 static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
+static int parse_optimize_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_link_kind_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_machine_word(struct parse_state *state, const char *word, struct zc_diag *diag);
 static void check_abis(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
@@ -640,17 +641,8 @@ parse_word(
 
 	/* -O: the level is the rest of the word, or the next word when it is one level letter. */
 	if (word[1] == 'O') {
-		if (word[2] != '\0') {
-			status = parse_optimize(options, word + 2, diag);
-			return status;
-		}
-		if (*index + 1 < argc && strlen(argv[*index + 1]) == 1 && strchr("0123sz", argv[*index + 1][0]) != NULL) {
-			*index = *index + 1;
-			status = parse_optimize(options, argv[*index], diag);
-			return status;
-		}
-		options->optimize = 1;
-		return 0;
+		status = parse_optimize_word(options, argc, argv, index, diag);
+		return status;
 	}
 
 	/* -B names the kind of link; -Bsymbolic-functions and the like belong to the linker. */
@@ -812,6 +804,8 @@ apply_value(
 {
 	struct pp_define *define;
 	const char **directory;
+	const char *colon;
+	const char *dollar;
 	int status;
 
 	/* Each option puts its argument where the design says. */
@@ -849,7 +843,9 @@ apply_value(
 		options->output = value;
 		break;
 	case VALUE_RUNPATH:
-		if (strchr(value, ':') != NULL || strchr(value, '$') != NULL) {
+		colon = strchr(value, ':');
+		dollar = strchr(value, '$');
+		if (colon != NULL || dollar != NULL) {
 			zc_error(diag, NULL, "the directory `%s' of -R must not contain ':' or '$'", value);
 			return -1;
 		}
@@ -940,6 +936,49 @@ parse_target(
 	return 0;
 }
 
+/* Reads a word that starts with -O: the level follows in the word, or in the next word when that is one level letter; a lone -O is -O1. */
+static int
+parse_optimize_word(
+	struct ccd_options *options,
+	int argc,
+	char **argv,
+	int *index,
+	struct zc_diag *diag)
+{
+	const char *word;
+	const char *next;
+	const char *known;
+	size_t next_length;
+	int status;
+
+	/* The level written after the letter, as in -O2. */
+	word = argv[*index];
+	if (word[2] != '\0') {
+		status = parse_optimize(options, word + 2, diag);
+		return status;
+	}
+
+	/* A lone -O may be followed by its level as a separate word, but only a one-letter level: any other word is an operand. */
+	if (*index + 1 < argc) {
+		next = argv[*index + 1];
+		next_length = strlen(next);
+		if (next_length == 1) {
+			known = strchr("0123sz", next[0]);
+			if (known != NULL) {
+				*index = *index + 1;
+				status = parse_optimize(options, next, diag);
+				return status;
+			}
+		}
+	}
+
+	/* A lone -O asks for the one level there is. */
+	options->optimize = 1;
+
+	/* Succeeded: the level is set. */
+	return 0;
+}
+
 /* Reads a word that starts with -B: -B dynamic and -B static choose the link, the others (-Bsymbolic) belong to the linker. */
 static int
 parse_link_kind_word(
@@ -951,10 +990,14 @@ parse_link_kind_word(
 {
 	const char *word;
 	const char *value;
+	int separate;
+	int is_dynamic;
+	int is_static;
 
 	/* The words -Bdynamic, -Bstatic and the separate form -B dynamic. */
 	word = argv[*index];
 	value = word + 2;
+	separate = 0;
 	if (value[0] == '\0') {
 		if (*index + 1 >= argc) {
 			zc_error(diag, NULL, "option -B needs an argument");
@@ -962,16 +1005,19 @@ parse_link_kind_word(
 		}
 		*index = *index + 1;
 		value = argv[*index];
-		if (strcmp(value, "dynamic") != 0 && strcmp(value, "static") != 0) {
-			zc_error(diag, NULL, "-B takes dynamic or static, not `%s'", value);
-			return -1;
-		}
+		separate = 1;
 	}
-	if (strcmp(value, "dynamic") == 0) {
+	is_dynamic = strcmp(value, "dynamic");
+	is_static = strcmp(value, "static");
+	if (separate != 0 && is_dynamic != 0 && is_static != 0) {
+		zc_error(diag, NULL, "-B takes dynamic or static, not `%s'", value);
+		return -1;
+	}
+	if (is_dynamic == 0) {
 		options->link_kind = CCD_LINK_DYNAMIC;
 		return 0;
 	}
-	if (strcmp(value, "static") == 0) {
+	if (is_static == 0) {
 		options->link_kind = CCD_LINK_STATIC;
 		return 0;
 	}
@@ -992,6 +1038,8 @@ parse_machine_word(
 {
 	const char **abi;
 	int matched;
+	int is_m32;
+	int is_soft_float;
 
 	/* The ABI is compared with the target's once the target is known. */
 	matched = has_prefix(word, "-mabi=");
@@ -1002,7 +1050,9 @@ parse_machine_word(
 	}
 
 	/* The targets of the tools are all 64-bit with hardware floating point. */
-	if (strcmp(word, "-m32") == 0 || strcmp(word, "-msoft-float") == 0) {
+	is_m32 = strcmp(word, "-m32");
+	is_soft_float = strcmp(word, "-msoft-float");
+	if (is_m32 == 0 || is_soft_float == 0) {
 		zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit with hardware floating point", word);
 		return -1;
 	}

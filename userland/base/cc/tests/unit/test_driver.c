@@ -912,6 +912,55 @@ test_sysroot_required(void)
 		CHECK_I64(status, -1);
 	}
 	session_stop(&session);
+
+	/* SOURCE_DATE_EPOCH: a number of seconds is taken as it is. */
+	setenv("SOURCE_DATE_EPOCH", "1700000000", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 1);
+	CHECK_I64(session.options.source_epoch, 1700000000L);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 0);
+	session_stop(&session);
+
+	/* Anything that is not a plain number (or does not fit) is left out with a warning, and the command still works. */
+	setenv("SOURCE_DATE_EPOCH", "17x", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 1);
+	session_stop(&session);
+	setenv("SOURCE_DATE_EPOCH", "99999999999999999999999", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 1);
+	session_stop(&session);
+	setenv("SOURCE_DATE_EPOCH", "", 1);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	CHECK_I64(session_log_has(&session, "SOURCE_DATE_EPOCH"), 1);
+	session_stop(&session);
+	unsetenv("SOURCE_DATE_EPOCH");
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s -c a.c");
+	CHECK_I64(status, 0);
+	status = ccd_finish_options(&session.options, &session.diag);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.has_source_epoch, 0);
+	session_stop(&session);
 }
 
 /* Checks the target's paths under a sysroot. */
@@ -1623,6 +1672,65 @@ test_end_to_end(void)
 	CHECK_I64(status, 1);
 	snprintf(path, sizeof(path), "%s/linkfail/a.out", run_directory);
 	CHECK_I64(file_exists(path), 0);
+
+	/* -v alone prints the version line and succeeds. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-v");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "zedBSD cc 0.1 (target x86_64)") != NULL);
+	zc_buf_free(&messages);
+
+	/* A library named twice with the C library is no problem, for a static and a dynamic link. */
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-static -o libs-static t.c -lm -lc");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-o libs-dynamic t.c -lm -lc");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The warning switches: -Wall warns and compiles, -Werror turns the warning into a failure with no object, -w silences it. */
+	write_file_in_run("w.c", "int w(void)\n{\n\treturn implicit_function(1);\n}\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -o w-warn.o w.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "warning") != NULL);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -Werror -o w-error.o w.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/w-error.o", run_directory);
+	CHECK_I64(file_exists(path), 0);
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -w -o w-quiet.o w.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK_U64(messages.length, 0);
+	zc_buf_free(&messages);
+
+	/* c89 warns about an extension without being asked; cc does not until -pedantic; -pedantic-errors fails. */
+	write_file_in_run("ll.c", "long long ll;\n");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -o ll-cc.o ll.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK_U64(messages.length, 0);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "c89", sysroot, "-c -o ll-c89.o ll.c");
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &messages);
+	CHECK(strstr((const char *)messages.data, "long long") != NULL);
+	zc_buf_free(&messages);
+	tool_command(command, run_directory, host_bin, "c89", sysroot, "-c -pedantic-errors -o ll-c89e.o ll.c");
+	status = run_command(command);
+	CHECK_I64(status, 1);
 
 	/* Every conformance test program builds as a static executable (those with two files link both). */
 	snprintf(c90_directory, sizeof(c90_directory), "%s/userland/base/cc/tests/c90", root);
