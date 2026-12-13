@@ -6,39 +6,29 @@
 # which libtruetype rasterizes crisply at 16px and integer multiples.
 # Dual-licensed under SIL OFL 1.1 and GNU GPLv2+ with the GNU Font
 # Embedding Exception; redistributed here under SIL OFL 1.1, whose text
-# sits beside this Makefile.
+# is LICENSE.txt beside this Makefile.
 #
-# Installed as /usr/share/fonts/unifont.ttf for the X11 server's fixed
-# core fonts.
+# The font is the release's file as published (unifont_jp-15.0.06.ttf, beside
+# this Makefile).  Installed as /usr/share/fonts/unifont.ttf for the X11
+# server's fixed core fonts.
+#
+# Origin: https://ftp.gnu.org/gnu/unifont/unifont-15.0.06/unifont_jp-15.0.06.ttf
+#   size 12366012, SHA-256 7a5697ebb9d1451896371d294cc14a42b8f3c5158ce481acc81c2af6307ba160
 UNIFONT_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 UNIFONT_DIR := $(patsubst %/,%,$(dir $(UNIFONT_MAKEFILE)))
 include $(UNIFONT_DIR)/../../../base/package.mk
-include $(UNIFONT_DIR)/../../../../mk/external.mk
 
-# GNU Unifont 15.0.06 (unifont_jp-15.0.06.ttf).
-EXT_unifont_VERSION := 15.0.06
-EXT_unifont_ARCHIVE := unifont_jp-15.0.06.ttf
-EXT_unifont_URL := https://ftp.gnu.org/gnu/unifont/unifont-15.0.06/unifont_jp-15.0.06.ttf
-EXT_unifont_SIZE := 12366012
-EXT_unifont_SHA256 := 7a5697ebb9d1451896371d294cc14a42b8f3c5158ce481acc81c2af6307ba160
+UNIFONT_FONT := $(abspath $(UNIFONT_DIR)/unifont_jp-15.0.06.ttf)
+UNIFONT_LICENSE := $(abspath $(UNIFONT_DIR)/LICENSE.txt)
 
-$(eval $(call EXTERNAL_FILE,unifont))
-
-UNIFONT_LICENSE := $(abspath $(UNIFONT_DIR)/OFL-1.1.txt)
-
+# Nothing is made: the font is the committed file.
 .PHONY: unifont
-unifont: $(EXT_unifont_ARCHIVE_VERIFIED)
+unifont:
 	@:
-
-build: unifont
 
 # ---------------------------------------------------------------- packaging
 
 $(eval $(call USERLAND_PACKAGE,unifont,GNU Unifont core font,*,n,package,,y,\
 	desktop,desktop/fonts/unifont,,0644,custom,\
-	/usr/share/fonts/unifont.ttf=$(EXT_unifont_DISTFILE) \
+	/usr/share/fonts/unifont.ttf=$(UNIFONT_FONT) \
 	/usr/share/licenses/unifont/OFL-1.1.txt=$(UNIFONT_LICENSE)))
-
-# The copy into the image waits for the check of the download, not for
-# the bare download.
-$(STANDALONE_BUILD_DIR)/usr/share/fonts/unifont.ttf: $(EXT_unifont_ARCHIVE_VERIFIED)
