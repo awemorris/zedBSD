@@ -88,6 +88,7 @@ static void expect_text(const struct run_result *result, const char *expected, u
 static void expect_diagnostic(const struct run_result *result, const char *fragment);
 static void expect_kind(const struct run_result *result, unsigned index, enum pp_token_kind expected);
 static void check_undefined(enum pp_standard standard, const char *name);
+static void probe_pragma_token(const char *source, const char *include_dir, struct pp_token *found, char *spelling, size_t size);
 static void tree_setup(void);
 
 /*
@@ -314,6 +315,81 @@ check_undefined(
 }
 
 /*
+ * Runs a text with the reader that keeps pragma lines and copies out the first such token.
+ *
+ * found gets the token and spelling (of size bytes) its spelling, which dies with the run.
+ * A text without a pragma leaves found zeroed.
+ */
+static void
+probe_pragma_token(
+	const char *source,
+	const char *include_dir,
+	struct pp_token *found,
+	char *spelling,
+	size_t size)
+{
+	struct pp_options options;
+	struct zc_diag diag;
+	struct pp_state *pp;
+	struct pp_token token;
+	const char **directory;
+	FILE *stream;
+	size_t length;
+	unsigned guard;
+	int status;
+
+	memset(found, 0, sizeof(*found));
+	spelling[0] = '\0';
+
+	/* Starts a C99 run, with the header directory when there is one. */
+	pp_options_init(&options, NULL);
+	options.standard_dir = NULL;
+	options.standard = PP_STD_C99;
+	if (include_dir != NULL) {
+		directory = zc_vec_push(&options.include_dirs);
+		*directory = include_dir;
+	}
+
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+	length = strlen(source);
+	pp = pp_open_memory(&options, "t.c", source, length, &diag);
+	CHECK(pp != NULL);
+
+	/* Asks for the pragma lines, as the writer of -E text does, and reads until the pragma token or the end. */
+	if (pp != NULL) {
+		pp->keep_pragmas = 1;
+		guard = 0;
+		for (;;) {
+			status = pp_next(pp, &token);
+			if (status <= 0)
+				break;
+
+			guard++;
+			if (guard > RUN_GUARD)
+				break;
+
+			if ((token.flags & PP_TOKEN_PRAGMA) != 0) {
+				*found = token;
+				CHECK(token.length < size);
+				if (token.length < size) {
+					memcpy(spelling, token.spelling, token.length);
+					spelling[token.length] = '\0';
+				}
+
+				break;
+			}
+		}
+
+		pp_close(pp);
+	}
+
+	pp_options_free(&options);
+	fclose(stream);
+}
+
+/*
  * Makes the directory and the header of the _Pragma test under the temporary directory.
  */
 static void
@@ -342,6 +418,13 @@ tree_setup(void)
 	strcpy(path, tree_root);
 	strcat(path, "/once.h");
 	contents = "_Pragma(\"once\")\nONCE\n";
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+
+	/* A header whose pragma is not once. */
+	strcpy(path, tree_root);
+	strcat(path, "/plain.h");
+	contents = "_Pragma(\"foo\")\nTWICE\n";
 	error = zc_file_write(path, contents, strlen(contents), 0644);
 	CHECK_I64(error, 0);
 }
@@ -480,6 +563,20 @@ test_ucn(void)
 	expect_kind(&result, 0, PP_TOKEN_OTHER);
 	expect_kind(&result, 1, PP_TOKEN_IDENTIFIER);
 
+	/* The error names the value as written and the place of the backslash. */
+	run_standard(PP_STD_C99, "a\\u0041", &result);
+	expect_diagnostic(&result, "t.c:1:2: error: universal character name \\u0041 is not allowed");
+
+	/* Every hexadecimal digit counts, in either case, and nothing else does. */
+	run_standard(PP_STD_C99, "\\u00ff \\u00FF \\u00aA", &result);
+	expect_text(&result, "\\u00ff \\u00FF \\u00aA", 0, 0);
+	run_standard(PP_STD_C99, "\\u00eg", &result);
+	expect_text(&result, "\\ u00eg", 0, 0);
+	run_standard(PP_STD_C99, "\\ug000", &result);
+	expect_text(&result, "\\ ug000", 0, 0);
+	run_standard(PP_STD_C99, "\\u00e`", &result);
+	expect_text(&result, "\\ u00e `", 0, 0);
+
 	/* A skipped group is not diagnosed. */
 	run_standard(PP_STD_C99, "#if 0\n\\u0041\n#endif\nok", &result);
 	expect_text(&result, "ok", 0, 0);
@@ -559,6 +656,20 @@ test_pragma_operator(void)
 	config.source = "#include \"once.h\"\n#include \"once.h\"\n";
 	run_text(&config, &result);
 	expect_text(&result, "ONCE", 0, 0);
+
+	/* A pragma that is not once leaves the header open to a second reading. */
+	tree_setup();
+	config.source = "#include \"plain.h\"\n#include \"plain.h\"\n";
+	run_text(&config, &result);
+	expect_text(&result, "TWICE TWICE", 0, 0);
+
+	/* The text of the pragma is lexed without a diagnostic of its own. */
+	run_standard(PP_STD_C99, "_Pragma(\"a'b\")", &result);
+	expect_text(&result, "", 0, 0);
+
+	/* The operator without anything after it is an error. */
+	run_standard(PP_STD_C99, "_Pragma", &result);
+	CHECK_U64(result.errors, 1);
 
 	/* The L prefix is dropped in C99. */
 	run_standard(PP_STD_C99, "_Pragma(L\"x\")", &result);
@@ -714,6 +825,12 @@ test_pp_numbers(void)
 	expect_text(&result, "1\\u00e9", 0, 0);
 	CHECK_U64(result.count, 1);
 
+	/* A backslash that does not begin a name ends the number, in every standard. */
+	run_standard(PP_STD_C99, "1\\x41", &result);
+	expect_text(&result, "1 \\ x41", 0, 0);
+	run_standard(PP_STD_C89, "1\\u00e9", &result);
+	expect_text(&result, "1 \\ u00e9", 0, 0);
+
 	/* C90 has no p in its pp-numbers: the sign ends the number. */
 	run_standard(PP_STD_C89, "0x1p-2", &result);
 	expect_text(&result, "0x1p - 2", 0, 0);
@@ -743,9 +860,15 @@ test_va_args_misuse(void)
 	run_standard(PP_STD_C99, "#define g2 __VA_ARGS__\n", &result);
 	CHECK_U64(result.errors, 1);
 
-	/* A macro with the dots may use it. */
+	/* A macro with the dots may use it, even with no replacement list. */
 	run_standard(PP_STD_C99, "#define h(a, ...) a\n", &result);
 	CHECK_U64(result.errors, 0);
+	run_standard(PP_STD_C99, "#define e(...)\ne(1)", &result);
+	expect_text(&result, "", 0, 0);
+
+	/* A definition that was refused leaves the name an ordinary identifier. */
+	run_standard(PP_STD_C99, "#define g(a) __VA_ARGS__\ng(1)", &result);
+	expect_text(&result, "g ( 1 )", 1, 0);
 
 	/* Outside a macro it violates a constraint: a warning without -pedantic. */
 	run_standard(PP_STD_C99, "int __VA_ARGS__;", &result);
@@ -771,6 +894,10 @@ test_va_args_misuse(void)
 	CHECK_U64(result.warnings, 1);
 	CHECK_U64(result.errors, 0);
 	run_standard(PP_STD_C99, "#define X +1\n", &result);
+	CHECK_U64(result.warnings, 0);
+	run_standard(PP_STD_C99, "#define X\"a\"\n", &result);
+	CHECK_U64(result.warnings, 1);
+	run_standard(PP_STD_C99, "#define X\n", &result);
 	CHECK_U64(result.warnings, 0);
 	run_standard(PP_STD_C89, "#define X+1\n", &result);
 	CHECK_U64(result.warnings, 0);
@@ -894,6 +1021,12 @@ test_line_limit(void)
 	config.source = "#line 40000\nx";
 	run_text(&config, &result);
 	expect_text(&result, "x", 0, 1);
+	config.source = "#line 32767\nx";
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 0);
+	config.source = "#line 32768\nx";
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
 }
 
 /* Checks pragma operator output. */
@@ -902,6 +1035,8 @@ test_pragma_operator_output(void)
 {
 	struct run_result result;
 	struct run_config config;
+	struct pp_token token;
+	char spelling[64];
 
 	/* The operator becomes a #pragma line of its own in the preprocessed text (C99 6.10.9). */
 	memset(&config, 0, sizeof(config));
@@ -917,6 +1052,23 @@ test_pragma_operator_output(void)
 	    "P(listing on \"..\\\\listing.dir\")\n";
 	run_text(&config, &result);
 	expect_text(&result, "#pragma listing on \"..\\\\listing.dir\"\n", 0, 0);
+
+	/* The pragma stands on the line of the operator, so the lines before it are kept as they were. */
+	config.source = "a\n\n_Pragma(\"x\")\nb\n";
+	run_text(&config, &result);
+	expect_text(&result, "a\n\n#pragma x\nb\n", 0, 0);
+
+	/* The kept pragma is one token of its own: a line start, of the include depth it was written at. */
+	probe_pragma_token("a _Pragma(\"foo bar\") b\n", NULL, &token, spelling, sizeof(spelling));
+	CHECK_STR(spelling, "#pragma foo bar");
+	CHECK_I64(token.kind, PP_TOKEN_OTHER);
+	CHECK_U64(token.flags & PP_TOKEN_LINE_START, PP_TOKEN_LINE_START);
+	CHECK_U64(token.depth, 0);
+	CHECK_U64(token.loc.line, 1);
+	tree_setup();
+	probe_pragma_token("#include \"plain.h\"\n", tree_root, &token, spelling, sizeof(spelling));
+	CHECK_STR(spelling, "#pragma foo");
+	CHECK_U64(token.depth, 1);
 
 	/* C17 drops the u8 prefix of the string. */
 	config.standard = PP_STD_C17;

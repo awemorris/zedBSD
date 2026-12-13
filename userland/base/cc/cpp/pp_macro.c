@@ -1026,6 +1026,7 @@ collect_arguments(
 	int is_comma;
 	int finished;
 	int failed;
+	int splits;
 	int status;
 
 	/* Reads the token after the name, setting #pragma lines aside, since they are not part of the invocation. */
@@ -1089,11 +1090,16 @@ collect_arguments(
 		is_close = is_punctuator(&token, ")");
 		is_comma = is_punctuator(&token, ",");
 
+		/* Every argument but the "..." one ends at a comma; the "..." argument keeps its commas (C99 6.10.3 paragraph 12). */
+		splits = 1;
+		if (macro->variadic != 0 && arguments->count >= macro->param_count)
+			splits = 0;
+
 		if (is_close != 0 && depth == 1) {
 			/* The parenthesis that matches the opening one ends the list. */
 			*close_paren = token;
 			finished = 1;
-		} else if (is_comma != 0 && depth == 1 && (macro->variadic == 0 || arguments->count < macro->param_count)) {
+		} else if (is_comma != 0 && depth == 1 && splits != 0) {
 			/* A comma outside inner parentheses starts the next argument, until the "..." argument begins. */
 			current = zc_vec_push(arguments);
 			zc_vec_init(current, sizeof(struct pp_token));
