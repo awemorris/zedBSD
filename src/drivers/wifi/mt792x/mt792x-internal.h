@@ -302,6 +302,12 @@ struct mt792x_controller {
 	uint8_t scan_seq;
 	uint8_t hw_type;
 	uint8_t reserved_fw;
+	/* How many tries the last firmware start took (1 or 2). */
+	uint8_t fwload_attempts;
+	/* Whether the chip reported the power-on state before the download. */
+	uint8_t fwload_power_seen;
+	/* How many CLC rules the last firmware start sent. */
+	uint16_t fwload_clc_rules;
 
 	/* Written by mt792x-radio. */
 	struct mt792x_connection connection;
