@@ -94,6 +94,12 @@ cc_SRCS := \
 	ppc/ppc_emit.c \
 	ppc/ppc_enc.c \
 	ppc/ppc_isel.c \
+	m68k/m68k_abi.c \
+	m68k/m68k_emit.c \
+	m68k/m68k_enc.c \
+	m68k/m68k_fp.c \
+	m68k/m68k_isel.c \
+	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -192,6 +198,12 @@ c89_SRCS := \
 	ppc/ppc_emit.c \
 	ppc/ppc_enc.c \
 	ppc/ppc_isel.c \
+	m68k/m68k_abi.c \
+	m68k/m68k_emit.c \
+	m68k/m68k_enc.c \
+	m68k/m68k_fp.c \
+	m68k/m68k_isel.c \
+	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -290,6 +302,12 @@ c99_SRCS := \
 	ppc/ppc_emit.c \
 	ppc/ppc_enc.c \
 	ppc/ppc_isel.c \
+	m68k/m68k_abi.c \
+	m68k/m68k_emit.c \
+	m68k/m68k_enc.c \
+	m68k/m68k_fp.c \
+	m68k/m68k_isel.c \
+	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -388,6 +406,12 @@ c17_SRCS := \
 	ppc/ppc_emit.c \
 	ppc/ppc_enc.c \
 	ppc/ppc_isel.c \
+	m68k/m68k_abi.c \
+	m68k/m68k_emit.c \
+	m68k/m68k_enc.c \
+	m68k/m68k_fp.c \
+	m68k/m68k_isel.c \
+	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -449,6 +473,7 @@ as_SRCS := \
 	i386/i386_enc.c \
 	ppc/ppc_bits.c \
 	ppc/ppc_enc.c \
+	m68k/m68k_enc.c \
 	arm64/a64_bits.c
 
 ld_SRCS := \
@@ -481,6 +506,7 @@ ld_SRCS := \
 	ppc/p32_reloc.c \
 	ppc/p64_reloc.c \
 	ppc/ppc_bits.c \
+	m68k/m68k_reloc.c \
 	arm64/a64_bits.c
 
 cc_INSTALL_DIR := usr/bin

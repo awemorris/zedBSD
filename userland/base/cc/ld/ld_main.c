@@ -336,6 +336,8 @@ target_from_emulation(
 		return zc_target_find("ppc32");
 	if (strcmp(emulation, "elf64ppc") == 0)
 		return zc_target_find("ppc64");
+	if (strcmp(emulation, "m68kelf") == 0 || strcmp(emulation, "elf32-m68k") == 0)
+		return zc_target_find("m68k");
 
 	/* No such emulation. */
 	return NULL;

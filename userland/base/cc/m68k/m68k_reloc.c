@@ -28,8 +28,12 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 
+#include "lib/zc.h"
 #include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
+#include "ld/ld.h"
 #include "m68k/m68k.h"
 
 /*
@@ -60,6 +64,40 @@ static const char m68k_reloc_message_range[] = "relocation value does not fit th
  * is no type.
  */
 static const char m68k_reloc_message_unhandled[] = "relocation type is not handled";
+
+/* The two passes of the linker's relocation part and the writing of a PLT entry. */
+static int m68k_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int m68k_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static void m68k_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+
+/*
+ * The relocation part of m68k for the linker.
+ *
+ * Only the relocations that need no table (the 32-, 16- and 8-bit absolute
+ * and PC-relative types) are made, in a static executable; the dynamic
+ * outputs are refused with a diagnostic.  There is no dynamic linker, no
+ * procedure linkage table and no thread-local storage on this target, so the
+ * entry size and the dynamic relocation numbers are 0.
+ *
+ * The padding byte of executable sections is 0: the nop word 0x4e71 is two
+ * bytes, which a one-byte fill cannot make.
+ */
+const struct lk_target_ops m68k_lk_target_ops = {
+	&zc_target_m68k,
+	m68k_lk_scan,
+	m68k_lk_apply,
+	0,
+	m68k_lk_write_plt_entry,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0
+};
 
 /* Reads a 64-bit two's complement bit pattern as a signed number. */
 static int64_t m68k_reloc_signed(uint64_t bits);
@@ -205,4 +243,95 @@ m68k_reloc_narrow(
 	/* Keeps the bits the field holds. */
 	*value = bits & mask;
 	return 0;
+}
+
+/*
+ * Checks that a relocation can be made without the tables of the linker, in a static executable.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+m68k_lk_scan(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct m68k_reloc_input input;
+	uint64_t value;
+	unsigned field_size;
+	const char *message;
+	int status;
+
+	/* Only a static executable is linked: there is no dynamic linker on this target. */
+	if (ctx->options->kind != LK_OUTPUT_EXEC)
+		return lk_reloc_error(ctx, site, "a dynamic m68k output is not supported");
+
+	/* A type that needs a table or is not handled is refused by the calculation. */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	status = m68k_reloc_compute(&input, &value, &field_size, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* Succeeded: nothing to record. */
+	return 0;
+}
+
+/*
+ * Computes one relocation and writes it into the output image.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+m68k_lk_apply(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct m68k_reloc_input input;
+	uint64_t value;
+	unsigned field_size;
+	const char *message;
+	int status;
+
+	/* The inputs of the calculation: the symbol, the place and the addend. */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.S = site->value;
+	input.P = site->place;
+	input.A = site->reloc->addend;
+
+	/* The calculation, which refuses a value the field cannot hold. */
+	status = m68k_reloc_compute(&input, &value, &field_size, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* The relocation that writes nothing is done. */
+	if (field_size == 0)
+		return 0;
+
+	/* The field must lie inside the section it belongs to. */
+	if (site->reloc->offset + field_size > lk_section_size(site->section))
+		return lk_reloc_error(ctx, site, "the %u-byte field extends past the end of the section", field_size);
+
+	/* Stores the low bytes, most significant first. */
+	zc_put_endian(site->bytes, value, field_size, 1);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes one entry of the procedure linkage table, which this target has none of.
+ */
+static void
+m68k_lk_write_plt_entry(
+	unsigned char *entry,
+	uint64_t entry_address,
+	uint64_t got_slot_address)
+{
+	ZC_UNUSED_PARAMETER(entry);
+	ZC_UNUSED_PARAMETER(entry_address);
+	ZC_UNUSED_PARAMETER(got_slot_address);
+
+	/* The scan refuses a dynamic output, so no entry is ever asked for. */
+	zc_internal_error(__FILE__, __LINE__, "m68k has no procedure linkage table");
 }
