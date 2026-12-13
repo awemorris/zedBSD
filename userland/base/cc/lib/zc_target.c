@@ -33,10 +33,12 @@ static const char *const zc_x86_64_runtime[] = {
 
 /*
  * The run-time functions an arm64 or riscv64 back end may call: block copy
- * and fill, and the binary128 long double helpers the C library provides
- * (static link: libzedbsd-compiler-rt.a; dynamic link: libc.so).
+ * and fill, the binary128 long double helpers the C library provides
+ * (static link: libzedbsd-compiler-rt.a; dynamic link: libc.so), and the
+ * thread-local address function of the general-dynamic access model.
  *
- * Values referenced: the function names of the tree's src/libc/compiler-runtime128.c.
+ * Values referenced: the function names of the tree's src/libc/compiler-runtime128.c;
+ * [TLS] section 3 (__tls_get_addr).
  */
 static const char *const zc_binary128_runtime[] = {
 	"memcpy",
@@ -65,6 +67,7 @@ static const char *const zc_binary128_runtime[] = {
 	"__lttf2",
 	"__cmptf2",
 	"__unordtf2",
+	"__tls_get_addr",
 	NULL
 };
 

@@ -240,14 +240,16 @@ static void rv_lower_vaarg(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_load_pieces(struct rv_isel *isel, cg_reg dst, cg_reg base, int64_t disp, int32_t slot, unsigned size);
 static void rv_store_pieces(struct rv_isel *isel, cg_reg base, int64_t disp, int32_t slot, cg_reg src, unsigned size);
 static void rv_init_call_tables(void);
-ZC_STUB_STATIC static void rv_lower_stacksave(struct rv_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void rv_lower_stackrestore(struct rv_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void rv_lower_tls_address(struct rv_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
-ZC_STUB_STATIC static void rv_lower_atomic_load(struct rv_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void rv_lower_atomic_store(struct rv_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void rv_lower_atomic_rmw(struct rv_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void rv_lower_cmpxchg(struct rv_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void rv_lower_fence(struct rv_isel *isel, const struct ir_inst *inst);
+static void rv_lower_stacksave(struct rv_isel *isel, const struct ir_inst *inst);
+static void rv_lower_stackrestore(struct rv_isel *isel, const struct ir_inst *inst);
+static void rv_lower_tls_address(struct rv_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
+static void rv_lower_atomic_load(struct rv_isel *isel, const struct ir_inst *inst);
+static void rv_lower_atomic_store(struct rv_isel *isel, const struct ir_inst *inst);
+static void rv_lower_atomic_rmw(struct rv_isel *isel, const struct ir_inst *inst);
+static void rv_lower_cmpxchg(struct rv_isel *isel, const struct ir_inst *inst);
+static void rv_lower_fence(struct rv_isel *isel, const struct ir_inst *inst);
+static unsigned rv_atomic_ordering(enum ir_memory_order order);
+static void rv_emit_fence_sets(struct rv_isel *isel, unsigned predecessor, unsigned successor, unsigned mode);
 
 /* The helpers of this file that the design does not name. */
 static void rv_note_use(unsigned *use_count, const struct ir_operand *operand);
@@ -3752,102 +3754,394 @@ rv_init_call_tables(void)
 	rv_call_tables_ready = 1;
 }
 
-/* Lowers the save of the stack position (C99) */
-ZC_STUB_STATIC static void
+/* Lowers the save of the stack position: the stack pointer is copied into the result. */
+static void
 rv_lower_stacksave(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
-
-	ZC_STUB();
+	/* The position is the stack pointer itself. */
+	rv_emit1(isel, RV_SP_SAVE, rv_reg_operand(isel->vreg_map[inst->result]));
 }
 
-/* Lowers the restore of a stack position (C99) */
-ZC_STUB_STATIC static void
+/* Lowers the restore of a stack position: the stack pointer is set back, which frees every block allocated after the save. */
+static void
 rv_lower_stackrestore(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg position;
 
-	ZC_STUB();
+	/* The slots stay reachable from the frame pointer while the stack pointer moves. */
+	position = rv_value(isel, &inst->a[0], IR_I64);
+	rv_emit1(isel, RV_SP_RESTORE, rv_reg_operand(position));
+	isel->out->needs_frame_pointer = 1;
 }
 
-/* Lowers the address of a thread-local symbol by the TLS model (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers the address of a thread-local symbol by the access model.
+ *
+ * A module that may go into a shared object calls the thread-local address
+ * function (general-dynamic); an executable reaches a symbol it defines by its
+ * offset from the thread pointer (local-exec) and any other symbol through its
+ * GOT slot (initial-exec).  The offset of the reference is part of the
+ * local-exec relocation and is added afterwards in the other two models.
+ *
+ * Procedure referenced: [RVPSABI] "Thread Local Storage" (the local-exec, initial-exec and
+ * general-dynamic code sequences and their relocations).
+ */
+static void
 rv_lower_tls_address(
 	struct rv_isel *isel,
 	cg_reg result,
 	uint32_t symbol,
 	int64_t offset)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(result);
-	ZC_UNUSED_PARAMETER(symbol);
-	ZC_UNUSED_PARAMETER(offset);
+	const struct ir_symbol *definition;
 
-	ZC_STUB();
+	/* Code that may be shared asks the runtime for the address: the call leaves it in a0. */
+	if (isel->module->may_be_shared) {
+		rv_emit1(isel, RV_TLS_GD, cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD));
+		rv_emit_rr(isel, RV_MV, result, RV_A0);
+		if (offset != 0)
+			rv_add_immediate(isel, result, result, offset);
+
+		return;
+	}
+
+	/* A symbol this module defines is at a fixed offset from the thread pointer, and the offset of the reference goes into that offset. */
+	definition = ir_symbol_at(isel->module, symbol);
+	if (definition->defined) {
+		rv_emit2(isel, RV_TLS_LE, rv_reg_operand(result), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
+		return;
+	}
+
+	/* Any other symbol's offset is read from its GOT slot. */
+	rv_emit2(isel, RV_TLS_IE, rv_reg_operand(result), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_IE));
+	if (offset != 0)
+		rv_add_immediate(isel, result, result, offset);
 }
 
-/* Lowers an atomic load (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Returns the aq and rl bits of an atomic read-modify-write for a memory order.
+ *
+ * Values referenced: [RVISA] Table "Mappings from C/C++ primitives to RISC-V primitives"
+ * (RVWMO AMO Mapping: relaxed none, acquire .aq, release .rl, acq_rel and seq_cst .aqrl);
+ * consume is acquire.
+ */
+static unsigned
+rv_atomic_ordering(
+	enum ir_memory_order order)
+{
+	/* Each order sets the bits it needs. */
+	switch (order) {
+	case IR_ORDER_RELAXED:
+		return 0;
+
+	case IR_ORDER_CONSUME:
+	case IR_ORDER_ACQUIRE:
+		return RV_ATOMIC_AQ;
+
+	case IR_ORDER_RELEASE:
+		return RV_ATOMIC_RL;
+
+	default:
+		break;
+	}
+
+	/* Both acq_rel and seq_cst need both bits. */
+	return RV_ATOMIC_AQ | RV_ATOMIC_RL;
+}
+
+/* Appends a fence that orders the predecessor set before the successor set (sets of RV_FENCE_R and RV_FENCE_W). */
+static void
+rv_emit_fence_sets(
+	struct rv_isel *isel,
+	unsigned predecessor,
+	unsigned successor,
+	unsigned mode)
+{
+	int64_t immediate;
+
+	/* The immediate packs the successor, the predecessor and the mode. */
+	immediate = (int64_t)(successor | (predecessor << RV_FENCE_PRED_SHIFT) | (mode << RV_FENCE_FM_SHIFT));
+	rv_emit1(isel, RV_FENCE, rv_imm_operand(immediate));
+}
+
+/*
+ * Lowers an atomic load: the load, with the fences the order needs.
+ *
+ * A byte or a halfword is loaded by its own load, which is atomic when aligned.
+ *
+ * Values referenced: [RVISA] Table "Mappings from C/C++ primitives to RISC-V primitives"
+ * (relaxed: the load; acquire: the load and fence r,rw; seq_cst: fence rw,rw, the load and
+ * fence r,rw); consume is acquire.
+ */
+static void
 rv_lower_atomic_load(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg base;
+	int64_t disp;
+	int32_t slot;
+	unsigned size;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+
+	/* A sequentially consistent load is preceded by a full fence. */
+	if (inst->order == IR_ORDER_SEQ_CST)
+		rv_emit_fence_sets(isel, RV_FENCE_R | RV_FENCE_W, RV_FENCE_R | RV_FENCE_W, 0);
+
+	/* The load extends the sign, which is the canonical form of the register. */
+	rv_address(isel, &inst->a[0], 0, &base, &disp, &slot);
+	rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(isel->vreg_map[inst->result]), rv_memory(base, disp, slot, size));
+
+	/* Every order but relaxed keeps later accesses after the load. */
+	if (inst->order != IR_ORDER_RELAXED)
+		rv_emit_fence_sets(isel, RV_FENCE_R, RV_FENCE_R | RV_FENCE_W, 0);
 }
 
-/* Lowers an atomic store (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic store: the store, after the fence the order needs.
+ *
+ * Values referenced: [RVISA] Table "Mappings from C/C++ primitives to RISC-V primitives"
+ * (relaxed: the store; release and seq_cst: fence rw,w and the store).
+ */
+static void
 rv_lower_atomic_store(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	cg_reg base;
+	cg_reg value;
+	int64_t disp;
+	int32_t slot;
+	unsigned size;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+
+	/* Every order but relaxed keeps earlier accesses before the store. */
+	value = rv_value(isel, &inst->a[1], inst->type);
+	if (inst->order != IR_ORDER_RELAXED)
+		rv_emit_fence_sets(isel, RV_FENCE_R | RV_FENCE_W, RV_FENCE_W, 0);
+
+	rv_address(isel, &inst->a[0], 0, &base, &disp, &slot);
+	rv_emit2(isel, rv_store_opcode(size), rv_memory(base, disp, slot, size), rv_reg_operand(value));
 }
 
-/* Lowers an atomic read-modify-write (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers an atomic read-modify-write of a word or a doubleword into one AMO instruction.
+ *
+ * A subtraction adds the negated value.  The result is the old value, which the
+ * instruction sign-extends for a word.
+ *
+ * Values referenced: [RVISA] "A" Standard Extension (amoswap, amoadd, amoxor, amoand, amoor
+ * with the aq and rl bits).
+ */
+static void
 rv_lower_atomic_rmw(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_inst *amo;
+	cg_reg address;
+	cg_reg value;
+	cg_reg negated;
+	cg_reg result;
+	unsigned funct5;
+	unsigned bits;
+	unsigned size;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+
+	/* A byte or a halfword has no AMO instruction of its own. */
+	if (size < 4) {
+		zc_error(isel->diag, &inst->loc, "%s: an atomic operation on a byte or a halfword is not supported", isel->out->name);
+		return;
+	}
+
+	/* Picks the operation. */
+	switch (inst->rmw_op) {
+	case IR_RMW_XCHG:
+		funct5 = RV_AMO_SWAP;
+		break;
+
+	case IR_RMW_AND:
+		funct5 = RV_AMO_AND;
+		break;
+
+	case IR_RMW_OR:
+		funct5 = RV_AMO_OR;
+		break;
+
+	case IR_RMW_XOR:
+		funct5 = RV_AMO_XOR;
+		break;
+
+	default:
+		funct5 = RV_AMO_ADD;
+		break;
+	}
+
+	address = rv_value(isel, &inst->a[0], IR_I64);
+	value = rv_value(isel, &inst->a[1], inst->type);
+
+	/* A subtraction adds the negated value. */
+	if (inst->rmw_op == IR_RMW_SUB) {
+		negated = rv_new_register(isel, RV_CLASS_GPR);
+		if (size == 4)
+			rv_emit_rrr(isel, RV_SUBW, negated, RV_ZERO, value);
+		else
+			rv_emit_rrr(isel, RV_SUB, negated, RV_ZERO, value);
+
+		value = negated;
+	}
+
+	/* An old value nobody reads goes to the zero register. */
+	result = RV_ZERO;
+	if (inst->result != 0)
+		result = isel->vreg_map[inst->result];
+
+	/* The width, the ordering and the operation are in the immediate. */
+	bits = rv_atomic_ordering(inst->order) | (funct5 << RV_ATOMIC_FUNCT5_SHIFT);
+	if (size == 8)
+		bits |= RV_ATOMIC_WIDE;
+
+	amo = rv_append(isel, RV_AMO, 4);
+	amo->op[0] = rv_reg_operand(result);
+	amo->op[1] = rv_reg_operand(address);
+	amo->op[2] = rv_reg_operand(value);
+	amo->op[3] = rv_imm_operand((int64_t)bits);
 }
 
-/* Lowers a compare-and-exchange (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers a compare-and-exchange of a word or a doubleword.
+ *
+ * The expected value is loaded into t1 (x6) and the desired value copied into t2 (x7), so that
+ * the pseudo-instruction has two vregs only (address and old value) and the allocator
+ * keeps within its scratch registers.  The loop is the same for every order, which is
+ * the strongest one: lr.aqrl and sc.rl.  The result is 1 when the old value is the
+ * expected one; otherwise the old value is stored where the expected value was.
+ *
+ * Values referenced: [RVISA] "A" Standard Extension and the LR/SC mapping of the table
+ * "Mappings from C/C++ primitives to RISC-V primitives" (seq_cst: lr.aqrl, sc.rl).
+ */
+static void
 rv_lower_cmpxchg(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	struct cg_inst *swap;
+	struct cg_inst *branch;
+	struct cg_operand memory;
+	cg_reg address;
+	cg_reg expected_address;
+	cg_reg desired;
+	cg_reg old;
+	cg_reg difference;
+	cg_reg result;
+	uint32_t store_block;
+	uint32_t join_block;
+	unsigned size;
 
-	ZC_STUB();
+	size = ir_type_size(inst->type);
+
+	/* A byte or a halfword has no load-reserved instruction of its own. */
+	if (size < 4) {
+		zc_error(isel->diag, &inst->loc, "%s: an atomic operation on a byte or a halfword is not supported", isel->out->name);
+		return;
+	}
+
+	address = rv_value(isel, &inst->a[0], IR_I64);
+	expected_address = rv_value(isel, &inst->a[1], IR_I64);
+
+	/* The expected value is read into t1, and the desired value is moved to t2 unless it is zero. */
+	memory = rv_memory(expected_address, 0, -1, size);
+	rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(RV_X6), memory);
+	desired = rv_value(isel, &inst->a[2], inst->type);
+	if (desired != RV_ZERO) {
+		rv_emit_rr(isel, RV_MV, RV_X7, desired);
+		desired = RV_X7;
+	}
+
+	/* The loop leaves the old value in a register of the width of the access. */
+	old = rv_new_register(isel, RV_CLASS_GPR);
+	swap = rv_append(isel, RV_CAS, 4);
+	swap->op[0] = cg_opd_reg(old, size);
+	swap->op[1] = rv_reg_operand(address);
+	swap->op[2] = rv_reg_operand(RV_X6);
+	swap->op[3] = rv_reg_operand(desired);
+
+	/* The exchange succeeded when the old value is the expected one. */
+	difference = rv_new_register(isel, RV_CLASS_GPR);
+	rv_emit_rrr(isel, RV_SUB, difference, old, RV_X6);
+	result = rv_new_register(isel, RV_CLASS_GPR);
+	if (inst->result != 0)
+		result = isel->vreg_map[inst->result];
+
+	rv_emit_rri(isel, RV_SLTIU, result, difference, 1);
+
+	/* A failure writes the old value over the expected one, which a success leaves alone. */
+	store_block = rv_new_block(isel);
+	join_block = rv_new_block(isel);
+	branch = rv_append(isel, RV_BCC, 4);
+	branch->op[0] = rv_imm_operand(RV_CC_NE);
+	branch->op[1] = rv_reg_operand(result);
+	branch->op[2] = rv_reg_operand(RV_ZERO);
+	branch->op[3] = cg_opd_block(join_block);
+	rv_emit1(isel, RV_J, cg_opd_block(store_block));
+
+	isel->current = store_block;
+	rv_emit2(isel, rv_store_opcode(size), memory, rv_reg_operand(old));
+	rv_emit1(isel, RV_J, cg_opd_block(join_block));
+
+	/* The instructions that follow go to the joined block. */
+	isel->current = join_block;
 }
 
-/* Lowers a fence (C11) */
-ZC_STUB_STATIC static void
+/*
+ * Lowers a fence.
+ *
+ * A signal fence and a relaxed fence emit nothing.
+ *
+ * Values referenced: [RVISA] Table "Mappings from C/C++ primitives to RISC-V primitives"
+ * (acquire: fence r,rw; release: fence rw,w; acq_rel: fence.tso; seq_cst: fence rw,rw);
+ * consume is acquire.
+ */
+static void
 rv_lower_fence(
 	struct rv_isel *isel,
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	unsigned readwrite;
 
-	ZC_STUB();
+	readwrite = RV_FENCE_R | RV_FENCE_W;
+
+	/* A signal fence orders nothing between processors. */
+	if ((inst->flags & IR_FLAG_SIGNAL_FENCE) != 0)
+		return;
+
+	/* Each order has its own fence. */
+	switch (inst->order) {
+	case IR_ORDER_RELAXED:
+		break;
+
+	case IR_ORDER_CONSUME:
+	case IR_ORDER_ACQUIRE:
+		rv_emit_fence_sets(isel, RV_FENCE_R, readwrite, 0);
+		break;
+
+	case IR_ORDER_RELEASE:
+		rv_emit_fence_sets(isel, readwrite, RV_FENCE_W, 0);
+		break;
+
+	case IR_ORDER_ACQ_REL:
+		rv_emit_fence_sets(isel, readwrite, readwrite, RV_FENCE_FM_TSO);
+		break;
+
+	default:
+		rv_emit_fence_sets(isel, readwrite, readwrite, 0);
+		break;
+	}
 }

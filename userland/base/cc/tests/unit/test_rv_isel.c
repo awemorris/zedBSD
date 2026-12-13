@@ -4164,6 +4164,55 @@ test_rv_lower_floating_operations(void)
 	expect_function("floating", ir, "f", expected);
 }
 
+/* Checks rv lower c17 operations: the stack save and restore, the atomic operations and the fence each lower to the machine form the C99 and C17 back end defines (the details are the tests of test_rv_c17). */
+static void
+test_rv_lower_c17_operations(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = stacksave",
+		"  v4 = atomic.load.i64 [v1] seq_cst",
+		"  atomic.store.i64 [v1], v2 release",
+		"  v5 = atomic.rmw.add.i64 [v1], v2 acq_rel",
+		"  v6 = cmpxchg.i64 [v1], [v2], v4 seq_cst seq_cst",
+		"  fence seq_cst",
+		"  stackrestore v3",
+		"  ret v5",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: J b1",
+		"1: SP_SAVE v2",
+		"1: FENCE $51",
+		"1: LD v3, [v0+0].8",
+		"1: FENCE $35",
+		"1: FENCE $49",
+		"1: SD [v0+0].8, v1",
+		"1: AMO v4, v0, v1, $7",
+		"1: LD %t1, [v1+0].8",
+		"1: MV %t2, v3",
+		"1: CAS v6, v0, %t1, %t2",
+		"1: SUB v7, v6, %t1",
+		"1: SLTIU v5, v7, $1",
+		"1: BCC NE, v5, %zero, b3",
+		"1: J b2",
+		"2: SD [v1+0].8, v6",
+		"2: J b3",
+		"3: FENCE $51",
+		"3: SP_RESTORE v2",
+		"3: MV %a0, v4",
+		"3: RET mask=1",
+		NULL
+	};
+
+	/* A seq_cst load is fenced on both sides, a release store before, an acq_rel AMO carries both ordering bits, and the exchange makes the loop and a block that writes the old value back. */
+	expect_function("c17 operations", ir, "f", expected);
+}
+
 /* Checks rv every ir opcode covered: every IR operation that has a lowering was lowered by a test of this file. */
 static void
 test_rv_every_ir_opcode_covered(void)
@@ -4174,17 +4223,10 @@ test_rv_every_ir_opcode_covered(void)
 	unsigned char skipped[IR_UNREACHABLE + 1];
 	unsigned op;
 
-	/* The stack save and restore and the atomics are lowered by later work; they are the only operations left out. */
+	/* No operation is left out. */
 	memcpy(skipped, excluded, sizeof(skipped));
-	skipped[IR_STACKSAVE] = 1;
-	skipped[IR_STACKRESTORE] = 1;
-	skipped[IR_ATOMIC_LOAD] = 1;
-	skipped[IR_ATOMIC_STORE] = 1;
-	skipped[IR_ATOMIC_RMW] = 1;
-	skipped[IR_CMPXCHG] = 1;
-	skipped[IR_FENCE] = 1;
 
-	/* Every other operation was lowered. */
+	/* Every operation was lowered. */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
@@ -4449,6 +4491,7 @@ main(void)
 	test_rv_register_classes();
 	test_rv_lower_allocates_with_target_tables();
 	test_rv_lower_floating_operations();
+	test_rv_lower_c17_operations();
 	test_rv_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
