@@ -331,6 +331,21 @@ test_thread_local_storage_rules(void)
 		fe_test_close(&unit);
 	}
 
+	/* The refusals say which rule they are about. */
+	status = open_standard(&unit, "int f(void) { auto _Thread_local int g; return 0; }\n", FE_TEST_NO_CODEGEN, FE_STD_C17);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK(fe_test_diag_contains(&unit, "auto or register") != 0);
+		fe_test_close(&unit);
+	}
+
+	status = open_standard(&unit, "int f(void) { _Thread_local int g; return 0; }\n", FE_TEST_NO_CODEGEN, FE_STD_C17);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK(fe_test_diag_contains(&unit, "needs static or extern") != 0);
+		fe_test_close(&unit);
+	}
+
 	/* A type name does not start with a storage class, so the parentheses do not read as one (the same for static). */
 	errors = count_errors("unsigned long n = sizeof(_Thread_local int);\n", FE_STD_C17);
 	CHECK(errors > 0);
