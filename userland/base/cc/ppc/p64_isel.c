@@ -101,9 +101,9 @@
 #define P64_SAVED_LIMIT			36U
 
 /*
- * The largest frame the prologue builds with one store-with-update and the
- * epilogue pops with one add: a multiple of 16 that the signed 16-bit
- * displacement reaches.  A larger frame is made with the size in a register.
+ * The largest frame the prologue builds with one store-with-update: a
+ * multiple of 16 that the signed 16-bit displacement reaches.  A larger frame
+ * is made with the size in a register.
  */
 #define P64_FRAME_SMALL			32752U
 
@@ -624,9 +624,10 @@ p64_spill_code(
  *
  * A function that calls nothing, saves nothing and has no slot has no frame.
  * A function that moves r1 for a dynamic allocation addresses its slots from
- * r31, set to r1 after the prologue, and pops the frame through the back
- * chain.  A frame too large for one store-with-update is made with the size
- * in a register.
+ * r31, set to r1 after the prologue, and gives the frame back by adding its
+ * size to r31 (the back chain of the old frame may have been overwritten by the
+ * allocation).  A frame too large for one store-with-update is made with the
+ * size in a register.
  *
  * Values referenced: [ELFV2] 2.2.2 "The Stack Frame" (the back chain at the stack pointer,
  * the link register save word at 16 of the caller's frame, the parameter save
@@ -2950,10 +2951,10 @@ p64_frame_insert_prologue(
  * Inserts the epilogue before the return at a position of a block; returns
  * the position of the return after the insertion.
  *
- * It restores the callee-saved registers, gives the frame back (through the
- * back chain when r1 moved or the frame is large, which also restores r31 last since
- * the slots are addressed from it), and restores the link register from the
- * caller's frame.
+ * It restores the callee-saved registers, gives the frame back (from the frame
+ * base by adding the size, which also lets r31 be restored last since the slots
+ * are addressed from it), and restores the link register from the caller's
+ * frame.
  */
 static uint32_t
 p64_frame_insert_epilogue(
@@ -2989,14 +2990,13 @@ p64_frame_insert_epilogue(
 		position = p64_frame_put_save(block, position, frame->saved[number], base, (int64_t)(frame->outgoing + (uint64_t)number * 8), 1);
 	}
 
-	/* Gives the frame back. */
-	if (frame->uses_frame_pointer) {
-		position = p64_frame_put(block, position, PPC_LOAD, r1, cg_opd_mem(PPC_R31, CG_REG_NONE, 1, 0, 8), cg_opd_none());
-	} else if (frame->size != 0 && frame->size <= P64_FRAME_SMALL) {
-		position = p64_frame_put(block, position, PPC_ADDI, r1, r1, cg_opd_imm((int64_t)frame->size, 8));
-	} else if (frame->size != 0) {
-		position = p64_frame_put(block, position, PPC_LOAD, r1, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 8), cg_opd_none());
-	}
+	/*
+	 * Gives the frame back: r1 is the frame base plus the size, from r31 when r1 moved.  The back chain
+	 * is not read, since a dynamic allocation may have left it overwritten (the new outgoing area and the
+	 * block reach into the header of the frame they were taken from).
+	 */
+	if (frame->size != 0)
+		position = p64_frame_put(block, position, PPC_ADDI, r1, cg_opd_mem(base, CG_REG_NONE, 1, (int64_t)frame->size, 8), cg_opd_none());
 
 	/* r31 comes back last: it is the base of the load, which has gone with r1. */
 	if (has_frame_register)

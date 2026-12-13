@@ -159,12 +159,12 @@ p64_fp_integer_source(
 			extend = p64_fp_append(isel, inst, PPC_EXTSW, 2);
 
 		extend->op[0] = cg_opd_reg(extended, 8);
-		extend->op[1] = cg_opd_reg(source, 8);
+		extend->op[1] = cg_opd_reg(source, 4);
 	} else {
 		/* A zero extension clears the bits above the width: the rotate with a mask that begins at 64 minus the width. */
 		extend = p64_fp_append(isel, inst, PPC_RLDICL, 4);
 		extend->op[0] = cg_opd_reg(extended, 8);
-		extend->op[1] = cg_opd_reg(source, 8);
+		extend->op[1] = cg_opd_reg(source, 4);
 		extend->op[2] = cg_opd_imm(0, 8);
 		extend->op[3] = cg_opd_imm((int64_t)(64 - bits), 8);
 	}
@@ -255,9 +255,13 @@ p64_fp_to_integer(
 	cg_reg rounded;
 	cg_reg result;
 	int32_t slot;
+	unsigned source_size;
 	unsigned size;
 
 	size = ir_type_size(inst->type);
+
+	/* A single is a 4-byte value held as a double, a double is 8 bytes. */
+	source_size = ir_type_size(inst->from_type);
 
 	/* The conversion to an unsigned 64-bit integer is a call. */
 	if (inst->op == IR_FPTOUI && size == 8)
@@ -273,7 +277,7 @@ p64_fp_to_integer(
 	rounded = p64_fp_new_register(isel, PPC_CLASS_FPR);
 	added = p64_fp_append(isel, inst, PPC_FCTIDZ, 2);
 	added->op[0] = cg_opd_reg(rounded, 8);
-	added->op[1] = cg_opd_reg(source, 8);
+	added->op[1] = cg_opd_reg(source, source_size);
 
 	/* Stores the doubleword where a general register can load it. */
 	slot = (int32_t)cg_slot_new(isel->out, 8, 8);
