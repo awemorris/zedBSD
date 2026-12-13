@@ -35,6 +35,12 @@
 /* The bit at the top of a 64-bit word. */
 #define FP_TOP_BIT ((uint64_t)1 << 63)
 
+/* A binary exponent of a hexadecimal constant beyond this size overflows or rounds to zero in every format. */
+#define HEX_EXPONENT_LIMIT ((int64_t)1 << 20)
+
+/* The significant hexadecimal digits kept exactly: 256 bits. */
+#define HEX_DIGITS_KEPT 64U
+
 /* The quotient of a long division keeps this many bits, enough for the widest format's rounding. */
 #define FP_QUOTIENT_BITS 131
 
@@ -140,6 +146,9 @@ static void decode_binary(const unsigned char bytes[16], const struct fp_format_
 static void decode_x87(const unsigned char bytes[16], struct zc_fp *value);
 static uint64_t read_le(const unsigned char *bytes, unsigned count);
 static void write_le(unsigned char *bytes, uint64_t value);
+static int hex_float_mantissa(const char *text, size_t length, struct fp_wide *significand, int *sticky, unsigned *significant_digits, unsigned *first_bits, unsigned *fraction_digits, size_t *end);
+static int hex_float_exponent(const char *text, size_t length, size_t start, int64_t *exponent);
+static int hex_digit_of(int character);
 
 /*
  * Converts a decimal floating constant to the nearest value of format.
@@ -226,6 +235,16 @@ zc_fp_parse_decimal(
 
 /*
  * Converts a hexadecimal floating constant (C99 6.4.4.2) to format.
+ *
+ * Procedure referenced: [C99] 6.4.4.2 paragraph 3 (the value is the digit
+ * sequence read in base 16 times the power of 2 the exponent gives);
+ * IEEE Std 754-2008 4.3.1 (rounding to nearest, ties to even, done once by
+ * round_to_format).
+ *
+ * Only the first 64 significant hexadecimal digits (256 bits) are kept; any
+ * nonzero digit after them acts as one sticky bit, which is enough for every
+ * format.  A binary exponent beyond 2^20 in size is treated as 2^20, which
+ * overflows or rounds to zero in every format.
  */
 unsigned
 zc_fp_parse_hex(
@@ -234,13 +253,60 @@ zc_fp_parse_hex(
 	enum zc_fp_format format,
 	struct zc_fp *value)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(length);
-	ZC_UNUSED_PARAMETER(format);
-	ZC_UNUSED_PARAMETER(value);
+	struct fp_wide significand;
+	size_t end;
+	int64_t written_exponent;
+	int64_t exponent;
+	unsigned significant_digits;
+	unsigned first_bits;
+	unsigned fraction_digits;
+	unsigned status;
+	int sticky;
+	int status_code;
 
-	ZC_STUB();
-	return 0;
+	/* Reads the digits of the significand and where they end. */
+	sticky = 0;
+	significant_digits = 0;
+	first_bits = 0;
+	fraction_digits = 0;
+	status_code = hex_float_mantissa(text, length, &significand, &sticky, &significant_digits, &first_bits, &fraction_digits, &end);
+	if (status_code != 0) {
+		fp_set_zero(value, 0);
+		return ZC_FP_INVALID;
+	}
+
+	/* Reads the required binary exponent, which must end the text. */
+	status_code = hex_float_exponent(text, length, end, &written_exponent);
+	if (status_code != 0) {
+		fp_set_zero(value, 0);
+		return ZC_FP_INVALID;
+	}
+
+	/* A constant whose digits are all zero is exactly zero. */
+	if (significant_digits == 0) {
+		fp_set_zero(value, 0);
+		return ZC_FP_EXACT;
+	}
+
+	/*
+	 * The weight of the leading bit: the first digit holds first_bits bits,
+	 * each later digit is 4 bits further down, and each fraction digit lowers
+	 * every weight by 4.
+	 */
+	exponent = (int64_t)4 * ((int64_t)significant_digits - 1) + (int64_t)first_bits - 1 + written_exponent - (int64_t)4 * (int64_t)fraction_digits;
+	if (exponent > HEX_EXPONENT_LIMIT)
+		exponent = HEX_EXPONENT_LIMIT;
+	if (exponent < -HEX_EXPONENT_LIMIT)
+		exponent = -HEX_EXPONENT_LIMIT;
+
+	/* Moves the leading bit of the first digit to the top of the 256 bits. */
+	wide_shift_left(&significand, 4 - first_bits);
+
+	/* Rounds once to the format. */
+	status = round_to_format(0, (int32_t)exponent, &significand, sticky, format, value);
+
+	/* Succeeded: the value and the status of its rounding. */
+	return status;
 }
 
 /*
@@ -2323,4 +2389,185 @@ write_le(
 	/* Stores the least significant byte first. */
 	for (index = 0; index < 8; index++)
 		bytes[index] = (unsigned char)((value >> (8 * index)) & 0xff);
+}
+
+/*
+ * Reads the hexadecimal digits and the optional point of a hexadecimal floating constant.
+ *
+ * The first 64 digits after the leading zeros go into the top of significand,
+ * four bits each, and any nonzero digit past them sets *sticky.
+ * *significant_digits counts every digit from the first nonzero one, kept or
+ * not; *first_bits is the bit length of that first digit; *fraction_digits
+ * counts the digits after the point, zeros included.  *end is the index of
+ * the first character that is not a digit or the point.  Returns 0, or -1
+ * when there is no digit or there are two points.
+ */
+static int
+hex_float_mantissa(
+	const char *text,
+	size_t length,
+	struct fp_wide *significand,
+	int *sticky,
+	unsigned *significant_digits,
+	unsigned *first_bits,
+	unsigned *fraction_digits,
+	size_t *end)
+{
+	size_t index;
+	unsigned placed;
+	unsigned word_index;
+	unsigned shift;
+	unsigned digit_count;
+	int character;
+	int digit;
+	int seen_point;
+
+	/* Starts with no digit placed, and the exponent expected at the start until the digits say where they end. */
+	memset(significand, 0, sizeof(*significand));
+	*end = 0;
+	placed = 0;
+	digit_count = 0;
+	seen_point = 0;
+
+	/* Walks the digits and the point, stopping at the first other character. */
+	for (index = 0; index < length; index++) {
+		character = (unsigned char)text[index];
+		if (character == '.') {
+			/* A second point cannot belong to the constant. */
+			if (seen_point != 0)
+				return -1;
+
+			seen_point = 1;
+			continue;
+		}
+
+		digit = hex_digit_of(character);
+		if (digit < 0)
+			break;
+
+		digit_count++;
+		if (seen_point != 0)
+			(*fraction_digits)++;
+
+		/* Zeros before the first nonzero digit change no weight but the fraction count. */
+		if (*significant_digits == 0 && digit == 0)
+			continue;
+
+		/* The first nonzero digit fixes where the leading bit is. */
+		if (*significant_digits == 0) {
+			*first_bits = 1;
+			if (digit >= 2)
+				*first_bits = 2;
+			if (digit >= 4)
+				*first_bits = 3;
+			if (digit >= 8)
+				*first_bits = 4;
+		}
+
+		(*significant_digits)++;
+
+		/* Keeps the digit when there is room, otherwise only remembers that something nonzero was dropped. */
+		if (placed < HEX_DIGITS_KEPT) {
+			word_index = 3 - placed / 16;
+			shift = 60 - 4 * (placed % 16);
+			significand->word[word_index] = significand->word[word_index] | ((uint64_t)digit << shift);
+			placed++;
+		} else if (digit != 0) {
+			*sticky = 1;
+		}
+	}
+
+	/* A constant needs at least one digit. */
+	if (digit_count == 0)
+		return -1;
+
+	/* Succeeded: the digits are read. */
+	*end = index;
+	return 0;
+}
+
+/*
+ * Reads the binary exponent that ends a hexadecimal floating constant: 'p' or 'P', an optional sign and decimal digits to the end of the text.
+ *
+ * The value saturates at the limit in either direction.  Returns 0, or -1
+ * when the exponent is missing, has no digit or is followed by anything.
+ */
+static int
+hex_float_exponent(
+	const char *text,
+	size_t length,
+	size_t start,
+	int64_t *exponent)
+{
+	size_t index;
+	int64_t magnitude;
+	int character;
+	int negative;
+	unsigned digit_count;
+
+	index = start;
+
+	/* The exponent letter is required. */
+	if (index >= length)
+		return -1;
+
+	character = (unsigned char)text[index];
+	if (character != 'p' && character != 'P')
+		return -1;
+
+	index++;
+
+	/* An optional sign. */
+	negative = 0;
+	if (index < length && (text[index] == '+' || text[index] == '-')) {
+		if (text[index] == '-')
+			negative = 1;
+
+		index++;
+	}
+
+	/* Reads the decimal digits, holding the value at the limit once it gets there. */
+	magnitude = 0;
+	digit_count = 0;
+	while (index < length && text[index] >= '0' && text[index] <= '9') {
+		if (magnitude < HEX_EXPONENT_LIMIT)
+			magnitude = magnitude * 10 + (text[index] - '0');
+
+		if (magnitude > HEX_EXPONENT_LIMIT)
+			magnitude = HEX_EXPONENT_LIMIT;
+
+		digit_count++;
+		index++;
+	}
+
+	/* An exponent needs a digit and nothing may follow it. */
+	if (digit_count == 0)
+		return -1;
+
+	if (index != length)
+		return -1;
+
+	/* Succeeded: the signed exponent. */
+	*exponent = magnitude;
+	if (negative != 0)
+		*exponent = -magnitude;
+
+	return 0;
+}
+
+/* Returns the value of a hexadecimal digit, or -1 for any other character. */
+static int
+hex_digit_of(
+	int character)
+{
+	/* The digits 0 to 9, a to f and A to F. */
+	if (character >= '0' && character <= '9')
+		return character - '0';
+	if (character >= 'a' && character <= 'f')
+		return character - 'a' + 10;
+	if (character >= 'A' && character <= 'F')
+		return character - 'A' + 10;
+
+	/* Any other character is not a digit. */
+	return -1;
 }

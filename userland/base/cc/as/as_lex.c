@@ -26,7 +26,7 @@
 
 /* Character class bits of as_char_class. */
 #define AS_CHAR_DIGIT		0x01U	/* '0' to '9' */
-#define AS_CHAR_NAME_START	0x08U	/* may begin a name: letters, '_' and '.' */
+#define AS_CHAR_NAME_START	0x08U	/* may begin a name: letters, '_', '.' and the bytes 0x80 to 0xFF */
 #define AS_CHAR_NAME		0x10U	/* may continue a name: those and digits and '$' */
 #define AS_CHAR_SPACE		0x20U	/* a space or a tab */
 
@@ -197,6 +197,10 @@ as_char_class(
 	if (c >= 'A' && c <= 'Z')
 		class_bits |= AS_CHAR_NAME_START | AS_CHAR_NAME;
 	if (c == '_' || c == '.')
+		class_bits |= AS_CHAR_NAME_START | AS_CHAR_NAME;
+
+	/* The bytes of a UTF-8 sequence, which spell a character of a name, begin and continue a name. */
+	if (c >= 0x80 && c <= 0xFF)
 		class_bits |= AS_CHAR_NAME_START | AS_CHAR_NAME;
 
 	/* '$' continues a name but cannot begin one (it marks x86_64 immediates). */
