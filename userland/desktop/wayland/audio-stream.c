@@ -24,7 +24,7 @@
 #include "kwl.h"
 
 #include "userland/desktop/libkeiland/audio/kl-audio-protocol.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <stddef.h>

@@ -15,7 +15,7 @@
  * out (OSS cannot pause a stream it plays); a flush drops it.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/libkeiland-backend/audio/pump.h"
 
 #include <errno.h>

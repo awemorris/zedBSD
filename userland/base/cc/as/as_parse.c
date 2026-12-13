@@ -618,6 +618,7 @@ as_strip_comment(
 	int in_string;
 	int at_start;
 	int is_arm64;
+	int hash_starts_comment;
 	int different;
 	int c;
 	int next_c;
@@ -627,6 +628,9 @@ as_strip_comment(
 	if (comment != NULL)
 		comment_length = strlen(comment);
 	is_arm64 = (ctx->target->arch == ZC_ARCH_ARM64);
+
+	/* A '#' that begins the line is a comment on arm64 and m68k, whose comment character is not '#'. */
+	hash_starts_comment = (is_arm64 || ctx->target->arch == ZC_ARCH_M68K);
 
 	/* Scans for the first comment character that is not inside a string. */
 	in_string = 0;
@@ -663,16 +667,18 @@ as_strip_comment(
 				return index;
 		}
 
-		/* arm64 also accepts "//", and a '#' that begins the line (elsewhere '#' marks an immediate). */
+		/* arm64 also accepts "//". */
 		if (is_arm64) {
 			next_c = 0;
 			if (index + 1 < length)
 				next_c = (unsigned char)line[index + 1];
 			if (c == '/' && next_c == '/')
 				return index;
-			if (c == '#' && at_start)
-				return index;
 		}
+
+		/* A '#' that begins the line is a comment (elsewhere '#' marks an immediate). */
+		if (hash_starts_comment && c == '#' && at_start)
+			return index;
 		at_start = 0;
 	}
 

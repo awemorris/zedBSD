@@ -4,14 +4,14 @@
 # SPDX-License-Identifier: Zlib
 
 KEILAND_LINUX_BACKEND_SOURCES := \
-	userland/desktop/libkeiland-backend/backend.c \
-	userland/desktop/libkeiland-backend/media/media.c \
-	userland/desktop/libkeiland-backend/print/print.c \
-	userland/desktop/libkeiland-backend/machine/machine.c \
-	userland/desktop/libkeiland-backend/machine/filesystems.c \
-	userland/desktop/libkeiland-backend/machine/users.c \
-	userland/desktop/libkeiland-backend/machine/mounts.c \
-	userland/desktop/libkeiland-backend/machine/mounts-mntent.c \
+	userland/desktop/wayland/backend/backend.c \
+	userland/desktop/wayland/backend/media/media.c \
+	userland/desktop/wayland/backend/print/print.c \
+	userland/desktop/wayland/backend/machine/machine.c \
+	userland/desktop/wayland/backend/machine/filesystems.c \
+	userland/desktop/wayland/backend/machine/users.c \
+	userland/desktop/wayland/backend/machine/mounts.c \
+	userland/desktop/wayland/backend/machine/mounts-mntent.c \
 	userland/desktop/libkeiland-backend-linux/users-linux.c \
 	userland/desktop/libkeiland-backend/wpa/network-wpa.c \
 	userland/desktop/libkeiland-backend/wpa/network-config-wpa.c \

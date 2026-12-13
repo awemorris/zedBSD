@@ -20,8 +20,8 @@
 #include "compose.h"
 #include "kwl.h"
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend-display.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend-display.h"
 
 #include <errno.h>
 #include <stdio.h>

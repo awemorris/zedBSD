@@ -7,14 +7,14 @@
 
 /*
  * The compositor's side of the GPU buffers' protocol (WS131 p009,
- * libkeiland-backend/keiland-backend-gpu.h): the wire objects, the
+ * userland/desktop/wayland/backend/keiland-backend-gpu.h): the wire objects, the
  * buffers' images and the surfaces' acquire fences lent to the backend,
  * which owns the protocol itself.  A struct kl_backend_resource is a
  * struct kwl_object; nothing of the backend's records is read here.
  */
 
 #include "kwl.h"
-#include "userland/desktop/libkeiland-backend-zedbsd/gpu-zedbsd.h"
+#include "userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.h"
 
 #include <uapi/gpu.h>
 #include <errno.h>

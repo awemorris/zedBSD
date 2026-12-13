@@ -26,7 +26,7 @@
  * One compositor runs one seat, so the state lives for the process.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <errno.h>
 #include <fcntl.h>

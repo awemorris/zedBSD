@@ -17,7 +17,7 @@
 #ifndef KL_BACKEND_AUDIO_PUMP_H
 #define KL_BACKEND_AUDIO_PUMP_H
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <poll.h>
 

@@ -44,9 +44,9 @@
 #ifndef KWL_H
 #define KWL_H
 
-#include "userland/desktop/libkeiland-backend/keiland-backend-gpu.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend-evdev.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend-gpu.h"
+#include "userland/desktop/wayland/backend/keiland-backend-evdev.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "touchpad.h"
 #include "pointer-accel.h"
 #include "apps.h"

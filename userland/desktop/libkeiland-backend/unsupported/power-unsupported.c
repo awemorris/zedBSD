@@ -10,7 +10,7 @@
  * taken; an action answers ENOTSUP.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <stddef.h>

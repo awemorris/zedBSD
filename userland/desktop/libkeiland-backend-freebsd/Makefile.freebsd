@@ -4,13 +4,13 @@
 # SPDX-License-Identifier: Zlib
 
 KEILAND_FREEBSD_BACKEND_SOURCES := \
-	userland/desktop/libkeiland-backend/backend.c \
-	userland/desktop/libkeiland-backend/media/media.c \
-	userland/desktop/libkeiland-backend/print/print.c \
-	userland/desktop/libkeiland-backend/machine/machine.c \
-	userland/desktop/libkeiland-backend/machine/filesystems.c \
-	userland/desktop/libkeiland-backend/machine/users.c \
-	userland/desktop/libkeiland-backend/machine/mounts.c \
+	userland/desktop/wayland/backend/backend.c \
+	userland/desktop/wayland/backend/media/media.c \
+	userland/desktop/wayland/backend/print/print.c \
+	userland/desktop/wayland/backend/machine/machine.c \
+	userland/desktop/wayland/backend/machine/filesystems.c \
+	userland/desktop/wayland/backend/machine/users.c \
+	userland/desktop/wayland/backend/machine/mounts.c \
 	userland/desktop/libkeiland-backend-freebsd/mounts-freebsd.c \
 	userland/desktop/libkeiland-backend-freebsd/users-freebsd.c \
 	userland/desktop/libkeiland-backend/wpa/network-wpa.c \
@@ -28,12 +28,12 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	userland/desktop/libkeiland-backend/unsupported/bluetooth-unsupported.c \
 	userland/desktop/libkeiland-backend/unsupported/phone-unsupported.c \
 	userland/desktop/libkeiland-backend/unsupported/sharing-unsupported.c \
-	userland/desktop/libkeiland-backend/unsupported/notify-unsupported.c \
+	userland/desktop/wayland/backend/unsupported/notify-unsupported.c \
 	userland/desktop/libkeiland-backend/session/session-none.c \
 	userland/desktop/libkeiland-backend-freebsd/seat-freebsd.c \
 	userland/desktop/libkeiland-backend/evdev/input-evdev.c \
 	userland/desktop/libkeiland-backend/drm/display-drm.c \
-	userland/desktop/libkeiland-backend/peer/peer-getpeereid.c \
+	userland/desktop/wayland/backend/peer/peer-getpeereid.c \
 	userland/desktop/libkeiland-backend-freebsd/peer-freebsd.c \
 	userland/desktop/libkeiland-backend/dmabuf/gpu-dmabuf.c \
 	userland/desktop/libkeiland-backend-freebsd/sync-freebsd.c

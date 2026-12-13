@@ -11,7 +11,7 @@
  * phone, nothing comes, and every request is refused with ENOTSUP.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <stdio.h>

@@ -35,7 +35,7 @@
 #include "threads.h"
 
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <pthread.h>
