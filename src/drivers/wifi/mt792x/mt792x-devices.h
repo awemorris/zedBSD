@@ -135,11 +135,12 @@ struct mt792x_remap_layout {
 	uint32_t l1_register;
 	uint32_t l1_window;
 	uint8_t l1_shift;
-	uint8_t l1_restore;
-	uint8_t reserved[2];
+	uint8_t reserved[3];
 	uint32_t l1_ranges[3][2];
 	uint32_t l2_register;
 	uint32_t l2_window;
+	uint8_t l1_restore;
+	uint8_t reserved_restore[3];
 };
 
 /*
@@ -211,8 +212,7 @@ struct mt792x_device {
 	uint8_t max_width_code;
 	uint8_t ldpc;
 	uint8_t rx_stbc;
-	uint8_t band_mode;
-	uint8_t reserved;
+	uint8_t reserved[2];
 	const char *name;
 	enum mt792x_reset_kind reset_kind;
 	uint32_t wfsys_reset_register;
@@ -220,6 +220,8 @@ struct mt792x_device {
 	struct mt792x_ring_layout rings;
 	struct mt792x_firmware_file ram;
 	struct mt792x_firmware_file patch;
+	uint8_t band_mode;
+	uint8_t reserved_band[3];
 };
 
 /*

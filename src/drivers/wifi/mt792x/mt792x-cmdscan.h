@@ -67,8 +67,9 @@ struct mt792x_scan_request {
 	uint8_t band;
 	uint8_t channel;
 	uint8_t active;
+	uint8_t reserved[3];
 	uint8_t band_index;
-	uint8_t reserved[2];
+	uint8_t reserved2[3];
 };
 
 /* Remain-on-channel for the join: one 20 MHz channel for duration_ms. */
