@@ -46,7 +46,10 @@
  *
  * A token buffer holds the frame's TXD and TXP (MT792X_TXWI_SIZE) and then
  * the frame; the data ring's descriptors point into token buffers, so a
- * TXD and TXP live as long as their token.  An MCU slot holds one command's
+ * TXD and TXP live as long as their token.  Token slot s (the slot
+ * drv_mt792x_token_slot() names) owns bytes s * MT792X_TX_TOKEN_BUFFER_SIZE
+ * up to (s + 1) * MT792X_TX_TOKEN_BUFFER_SIZE of token_buffers; the table
+ * has MT792X_TX_TOKEN_COUNT slots.  An MCU slot holds one command's
  * headers and payload; an FWDL slot one firmware piece.
  */
 #define MT792X_RX_BUFFER_SIZE 4096U

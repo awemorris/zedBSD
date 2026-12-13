@@ -199,8 +199,10 @@ int drv_mt792x_cmd_sta_ba_build(enum mt792x_gen gen,
 
 /*
  * The EDCA command (connac2: CE SET_EDCA_PARMS; connac3: unified EDCA).
- * Contention windows are sent as 2^ecw - 1, TXOP in 32 us units.
- * Payload answer.
+ * Contention windows are sent as 2^ecw - 1, TXOP in 32 us units.  Answer
+ * kind NONE: the reference driver sends it without waiting, and a CE
+ * command does not ask the firmware for an acknowledgement, so waiting for
+ * an answer could end in the firmware limit.
  */
 int drv_mt792x_cmd_edca_build(enum mt792x_gen gen,
 	const struct mt792x_edca_info *info, uint8_t *out, size_t capacity,

@@ -124,7 +124,9 @@ int drv_mt792x_dma_tx_copy(struct mt792x_controller *controller,
 	const uint8_t *body, size_t body_length);
 /*
  * Queues one data-ring descriptor for token's buffer (TXD, TXP and frame
- * already written there), length bytes of TXD and TXP.  ENOBUFS when full.
+ * already written there), length bytes of TXD and TXP.  The buffer is the
+ * one of the slot drv_mt792x_token_slot() names; EINVAL when the token is
+ * not out.  ENOBUFS when full.
  */
 int drv_mt792x_dma_tx_token(struct mt792x_controller *controller,
 	uint16_t token, uint16_t length);
@@ -270,8 +272,10 @@ int drv_mt792x_txrx_send(struct mt792x_controller *controller,
 /*
  * Services the receive rings and transmit reclaim for at most budget
  * packets: frames and completions to the report queue, events to the
- * transport (drv_mt792x_mcuq_event()), TX-free notices to the tokens.
- * Stops early when the report queue has no frame slot.  Called by the poll
+ * transport (drv_mt792x_mcuq_event()), TX-free notices to the tokens.  A
+ * notice entry whose token the table refuses (ERANGE, ENOENT or ESTALE from
+ * drv_mt792x_token_release()) frees and reports nothing; it is counted by
+ * reason and logged at most once per second.  Stops early when the report queue has no frame slot.  Called by the poll
  * and by drv_mt792x_mcuq_send_wait() while it waits.  Returns the packets
  * handled.
  */
